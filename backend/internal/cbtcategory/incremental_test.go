@@ -333,3 +333,16 @@ func TestValidIncrementalCandidateLabel(t *testing.T) {
 		}
 	}
 }
+
+
+func TestSafeIncrementalLLMSourceRejectsAmbiguousPaths(t *testing.T) {
+	if !safeIncrementalLLMSource([]PathNode{{ID: "CBT1", Name: "Home"}, {ID: "CBT2", Name: "Kettles"}}) {
+		t.Fatal("valid full category path was rejected")
+	}
+	if safeIncrementalLLMSource([]PathNode{{ID: "CBT1", Name: "Home | Pets"}}) {
+		t.Fatal("category name containing the path separator was accepted")
+	}
+	if safeIncrementalLLMSource([]PathNode{{ID: "CBT1", Name: strings.Repeat("a", 1200)}, {ID: "CBT2", Name: strings.Repeat("b", 1200)}}) {
+		t.Fatal("oversized full category path was accepted")
+	}
+}
