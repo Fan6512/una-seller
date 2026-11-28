@@ -600,3 +600,14 @@ func TestExpectedIncrementalRetiredKeepsLatestReintroducedCategory(t *testing.T)
 		t.Fatalf("latest removed category revision was not appended to retired history: %+v", result["CBT900"])
 	}
 }
+
+func TestIncrementalProgressDetectsOrphanedSource(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, incrementalSourceFile), []byte("{}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	progress, err := incrementalProgressExists(dir)
+	if err != nil || !progress {
+		t.Fatalf("orphaned incremental source was not treated as unfinished evidence: progress=%v err=%v", progress, err)
+	}
+}

@@ -171,7 +171,7 @@ func ensureNoIncrementalPending(dir string) error {
 
 func incrementalProgressExists(dir string) (bool, error) {
 	for _, name := range []string{
-		incrementalCandidatesFile, incrementalDeferredFile, incrementalReceiptsFile,
+		incrementalSourceFile, incrementalCandidatesFile, incrementalDeferredFile, incrementalReceiptsFile,
 		incrementalCandidateFile, incrementalReviewFile, incrementalApprovalFile, incrementalApprovedFile, incrementalPublishedFile,
 	} {
 		_, err := os.Lstat(filepath.Join(dir, name))
