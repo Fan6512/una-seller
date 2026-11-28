@@ -113,7 +113,8 @@ func PublishIncremental(dir string, input IncrementalPublishInput, apply bool) (
 		} else if row.Origin == "existing" {
 			expectedLabel = row.ExistingLabel
 		}
-		fallback := expectedLabel == "" || expectedLabel == item.Name
+		fallback := expectedOrigin == "deferred_english" ||
+			((expectedOrigin == "existing" || expectedOrigin == "llm") && (expectedLabel == "" || expectedLabel == item.Name))
 		if fallback {
 			expectedLabel = item.Name
 		}
