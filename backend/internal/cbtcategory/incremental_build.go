@@ -568,7 +568,8 @@ func expectedIncrementalRetired(active snapshot, manifest incrementalManifest) m
 
 func validateIncrementalCandidateIdentity(active, source, candidate snapshot, manifest incrementalManifest) error {
 	if candidate.Version != source.Version || len(candidate.Categories) != len(source.Categories) ||
-		!reflect.DeepEqual(candidate.Retired, expectedIncrementalRetired(active, manifest)) {
+		!reflect.DeepEqual(candidate.Retired, expectedIncrementalRetired(active, manifest)) ||
+		!reflect.DeepEqual(candidate.Skipped, active.Skipped) {
 		return errors.New("incremental candidate version, category count or retired history mismatch")
 	}
 	rows := make(map[string]incrementalRow, len(manifest.Rows))
@@ -667,6 +668,7 @@ func AssembleIncremental(dir string) (IncrementalAssembleReport, error) {
 	}
 	target := source
 	target.Retired = expectedIncrementalRetired(active, manifest)
+	target.Skipped = active.Skipped
 	rows := make(map[string]incrementalRow, len(manifest.Rows))
 	for _, row := range manifest.Rows {
 		rows[row.ID] = row
