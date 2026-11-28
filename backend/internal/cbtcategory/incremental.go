@@ -255,6 +255,13 @@ func prepareIncrementalPlanRotation(dir string, active snapshot, activeHash stri
 	manifestPath := filepath.Join(dir, incrementalManifestFile)
 	raw, err := readIncrementalFile(manifestPath)
 	if errors.Is(err, os.ErrNotExist) {
+		progress, progressErr := incrementalProgressExists(dir)
+		if progressErr != nil {
+			return progressErr
+		}
+		if progress {
+			return errors.New("incremental artifacts exist without a manifest; manual investigation required")
+		}
 		return nil
 	}
 	if err != nil {
@@ -266,6 +273,10 @@ func prepareIncrementalPlanRotation(dir string, active snapshot, activeHash stri
 		return errors.New("previous incremental manifest is invalid; archive and inspect before continuing")
 	}
 	manifestHash := incrementalHash(raw)
+	sourceRaw, sourceErr := readIncrementalFile(filepath.Join(dir, incrementalSourceFile))
+	if sourceErr != nil || incrementalHash(sourceRaw) != previous.SourceSHA256 {
+		return errors.New("previous incremental source is missing or does not match its manifest; cannot rotate evidence")
+	}
 	if previous.ActiveSHA256 == activeHash {
 		if previous.NoOp {
 			return archiveIncrementalArtifacts(dir, manifestHash)
