@@ -716,10 +716,6 @@ func AssembleIncremental(dir string) (IncrementalAssembleReport, error) {
 	for _, row := range manifest.Rows {
 		item := target.Categories[row.ID]
 		label := item.Zh
-		fallback := label == "" || label == item.Name
-		if fallback {
-			label = item.Name
-		}
 		origin := row.Origin
 		if row.NeedsTranslation {
 			switch {
@@ -728,6 +724,11 @@ func AssembleIncremental(dir string) (IncrementalAssembleReport, error) {
 			case deferred.Rows[row.ID] != "":
 				origin = "deferred_english"
 			}
+		}
+		fallback := origin == "deferred_english" ||
+			((origin == "existing" || origin == "llm") && (label == "" || label == item.Name))
+		if fallback {
+			label = item.Name
 		}
 		review.Rows = append(review.Rows, incrementalReviewRow{
 			ID: row.ID, Kind: row.Kind, Path: slices.Clone(row.Path), Source: row.Source,
