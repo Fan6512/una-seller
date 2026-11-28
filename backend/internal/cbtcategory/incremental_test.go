@@ -1,10 +1,10 @@
 package cbtcategory
 
 import (
-	"maps"
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
