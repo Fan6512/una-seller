@@ -22,6 +22,7 @@ type IncrementalSwitchReport struct {
 	AfterSHA256  string `json:"after_sha256"`
 	Backup       string `json:"backup"`
 	ReviewRows   int    `json:"review_rows"`
+	RemovedRows  int    `json:"removed_rows"`
 }
 
 func PublishIncremental(dir string, input IncrementalPublishInput, apply bool) (out IncrementalSwitchReport, err error) {
@@ -75,8 +76,8 @@ func PublishIncremental(dir string, input IncrementalPublishInput, apply bool) (
 		review.ManifestSHA256 != manifestHash || review.CandidateSHA256 != candidateHash {
 		return out, errors.New("incremental review hash binding does not match current candidate")
 	}
-	if len(review.Rows) != len(manifest.Rows) {
-		return out, errors.New("incremental review does not include every enabled delta row")
+	if len(review.Rows) != len(manifest.Rows) || len(review.RemovedRows) != len(manifest.RemovedIDs) {
+		return out, errors.New("incremental review does not include every enabled delta and removed category row")
 	}
 	candidates, deferred, err := loadIncrementalBuildState(dir, manifest.ActiveSHA256, manifest.SourceSHA256, manifestHash, manifest)
 	if err != nil {
@@ -129,6 +130,26 @@ func PublishIncremental(dir string, input IncrementalPublishInput, apply bool) (
 		} else if item.Zh != expectedLabel {
 			return out, fmt.Errorf("incremental candidate label differs from review: %s", row.ID)
 		}
+	}
+	removedIDs := make(map[string]bool, len(manifest.RemovedIDs))
+	for _, id := range manifest.RemovedIDs {
+		removedIDs[id] = true
+	}
+	seenRemoved := make(map[string]bool, len(review.RemovedRows))
+	for _, reviewRow := range review.RemovedRows {
+		old, exists := active.Categories[reviewRow.ID]
+		if !exists || !removedIDs[reviewRow.ID] || seenRemoved[reviewRow.ID] ||
+			candidate.Categories[reviewRow.ID].ID != "" ||
+			!slices.Equal(reviewRow.Path, old.Path) ||
+			reviewRow.Source != reviewSource(old.Path, true) ||
+			reviewRow.SourceSHA256 != sourceHash(reviewRow.Source) ||
+			reviewRow.Original != old.Name || reviewRow.ExistingLabel != old.Zh {
+			return out, fmt.Errorf("incremental removed-category review mismatch: %s", reviewRow.ID)
+		}
+		seenRemoved[reviewRow.ID] = true
+	}
+	if len(seenRemoved) != len(removedIDs) {
+		return out, errors.New("incremental review omitted one or more removed categories")
 	}
 	if err := validateIncrementalCandidateIdentity(active, source, candidate, manifest); err != nil {
 		return out, err
@@ -195,6 +216,24 @@ func PublishIncremental(dir string, input IncrementalPublishInput, apply bool) (
 	if len(judgments) != 0 {
 		return out, errors.New("incremental approval contains unreviewed extra rows")
 	}
+	removedJudgments := make(map[string]incrementalApprovalRemoval, len(approval.RemovedRows))
+	for _, judgment := range approval.RemovedRows {
+		if !idPattern.MatchString(judgment.ID) || !validReleaseHash(judgment.SourceSHA256) ||
+			!judgment.Accepted || removedJudgments[judgment.ID].ID != "" {
+			return out, errors.New("incremental approval has a missing, duplicate or rejected removal judgment")
+		}
+		removedJudgments[judgment.ID] = judgment
+	}
+	for _, row := range review.RemovedRows {
+		judgment, ok := removedJudgments[row.ID]
+		if !ok || judgment.SourceSHA256 != row.SourceSHA256 {
+			return out, fmt.Errorf("incremental removal approval missing or stale: %s", row.ID)
+		}
+		delete(removedJudgments, row.ID)
+	}
+	if len(removedJudgments) != 0 {
+		return out, errors.New("incremental approval contains unreviewed extra removals")
+	}
 	if err := validateIncrementalCandidateIdentity(active, source, candidate, manifest); err != nil {
 		return out, err
 	}
@@ -205,6 +244,7 @@ func PublishIncremental(dir string, input IncrementalPublishInput, apply bool) (
 	out = IncrementalSwitchReport{
 		BeforeSHA256: manifest.ActiveSHA256, AfterSHA256: finalHash,
 		Backup: releaseBackupName(manifest.ActiveSHA256), ReviewRows: len(review.Rows),
+		RemovedRows: len(review.RemovedRows),
 	}
 	if out.BeforeSHA256 == out.AfterSHA256 {
 		return out, nil
