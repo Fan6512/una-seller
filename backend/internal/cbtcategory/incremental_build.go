@@ -63,6 +63,7 @@ type incrementalReceipt struct {
 
 type IncrementalBuildReport struct {
 	Selected              int                  `json:"selected"`
+	PendingID             string               `json:"pending_id,omitempty"`
 	Completed             int                  `json:"completed"`
 	Deferred              int                  `json:"deferred_english"`
 	RemainingRows         int                  `json:"remaining_rows"`
@@ -378,6 +379,11 @@ func runIncrementalBuild(ctx context.Context, dir string, maxRows, budget int, p
 		budget <= 0 || budget > LLMReviewHardLimit || provider.limit != budget {
 		return out, errors.New("incremental build requires 1-200 rows and a cumulative budget <= 900000")
 	}
+	defer func() {
+		if usage, err := loadLLMUsage(dir); err == nil {
+			out.UsageChars = usage.Chars
+		}
+	}()
 	runLock, err := LockFile(filepath.Join(dir, "llm-review-run.lock"))
 	if err != nil {
 		return out, err
@@ -451,7 +457,9 @@ func runIncrementalBuild(ctx context.Context, dir string, maxRows, budget int, p
 		if _, err := writeIncrementalJSON(dir, incrementalPendingFile, pending); err != nil {
 			return out, err
 		}
+		out.PendingID = row.ID
 		label, reserved, err := provider.translate(ctx, dir, row.Source)
+		out.ReservedChars += reserved
 		if err != nil {
 			return out, fmt.Errorf("incremental LLM row %s failed; pending marker retained and automatic retry blocked: %w", row.ID, err)
 		}
@@ -491,7 +499,7 @@ func runIncrementalBuild(ctx context.Context, dir string, maxRows, budget int, p
 		if err := syncIncrementalDir(dir); err != nil {
 			return out, err
 		}
-		out.ReservedChars += reserved
+		out.PendingID = ""
 		out.Attempts = append(out.Attempts, receipt)
 	}
 	usage, err = loadLLMUsage(dir)
