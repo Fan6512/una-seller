@@ -167,7 +167,8 @@ func PublishIncremental(dir string, input IncrementalPublishInput, apply bool) (
 		approval.ManifestSHA256 != manifestHash ||
 		approval.CandidateSHA256 != candidateHash ||
 		approval.ReviewSHA256 != reviewHash ||
-		len(approval.Rows) != len(review.Rows) {
+		len(approval.Rows) != len(review.Rows) ||
+		len(approval.RemovedRows) != len(review.RemovedRows) {
 		return out, errors.New("incremental approval is incomplete or bound to stale evidence")
 	}
 	judgments := make(map[string]incrementalApprovalRow, len(approval.Rows))
