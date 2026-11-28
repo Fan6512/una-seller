@@ -569,7 +569,7 @@ func TestExpectedIncrementalRetiredKeepsLatestReintroducedCategory(t *testing.T)
 	latest := category{ID: "CBT900", Name: "Electric Kettles", Path: path, Depth: 1, Status: "enabled", Zh: "新电水壶"}
 	active := snapshot{
 		Categories: map[string]category{"CBT900": latest},
-		Retired: map[string][]category{"CBT900": {older}},
+		Retired:    map[string][]category{"CBT900": {older}},
 	}
 	result := expectedIncrementalRetired(active, incrementalManifest{RemovedIDs: []string{"CBT900"}})
 	if len(result["CBT900"]) != 2 || result["CBT900"][1].Zh != "新电水壶" {

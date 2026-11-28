@@ -201,7 +201,7 @@ func archiveIncrementalArtifacts(dir, manifestHash string) error {
 		source      string
 		destination string
 	}
-	moves := make([]archiveMove, 0, 9)
+	moves := make([]archiveMove, 0, 10)
 	reserved := make(map[string]bool)
 	for _, name := range []string{
 		incrementalSourceFile, incrementalManifestFile, incrementalCandidatesFile,
