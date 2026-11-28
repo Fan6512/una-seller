@@ -155,6 +155,26 @@ func TestIncrementalBuildAssemblePublishAndRollback(t *testing.T) {
 	if err != nil || assembled.ReviewRows != 2 || assembled.RemovedRows != 1 || assembled.DeferredEnglish != 0 {
 		t.Fatalf("incremental assemble failed: %+v %v", assembled, err)
 	}
+	approvalTemplatePath := filepath.Join(dir, incrementalApprovalFile)
+	approvalTemplateRaw, err := os.ReadFile(approvalTemplatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operatorEdit := []byte("{\"reviewer\":\"operator-edit\"}\n")
+	if err := os.WriteFile(approvalTemplatePath, operatorEdit, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AssembleIncremental(dir); err == nil ||
+		!strings.Contains(err.Error(), "approval file has been edited") {
+		t.Fatalf("assemble overwrote or accepted an operator-edited approval: %v", err)
+	}
+	preservedApproval, err := os.ReadFile(approvalTemplatePath)
+	if err != nil || !bytes.Equal(preservedApproval, operatorEdit) {
+		t.Fatal("reassemble overwrote the operator-edited approval file")
+	}
+	if err := os.WriteFile(approvalTemplatePath, approvalTemplateRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
 	currentActive, err := os.ReadFile(filepath.Join(dir, activeFile))
 	if err != nil || !bytes.Equal(activeRaw, currentActive) {
 		t.Fatal("incremental build or assemble modified active.json")
