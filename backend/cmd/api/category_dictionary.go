@@ -303,7 +303,7 @@ func incrementalCBTCategories(args []string, dir string) error {
 		command := flag.NewFlagSet("cbt-categories incremental publish", flag.ContinueOnError)
 		apply := command.Bool("apply", false, "explicitly replace active.json; default is a read-only dry-run")
 		active := command.String("active-sha256", "", "expected active snapshot SHA256")
-		approval := command.String("approval", "llm-incremental-approval.json", "operator-approved incremental approval JSON")
+		approval := command.String("approval", filepath.Join(dir, "llm-incremental-approval.json"), "operator-approved incremental approval JSON")
 		approvalHash := command.String("approval-sha256", "", "exact approved JSON SHA256")
 		if err := command.Parse(args[1:]); err != nil {
 			return err
