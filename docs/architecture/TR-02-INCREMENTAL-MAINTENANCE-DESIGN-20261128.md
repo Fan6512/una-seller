@@ -115,6 +115,7 @@ assemble 从冻结 source + active 基线 + manifest + candidates + deferred + o
 - 所有官方已移除类目另进入 `removed_rows`，包含旧 ID、完整路径、原文、现有译文与 source SHA；审批模板为每个移除项提供独立 `accepted`，不得仅凭快照整体哈希自动接受删除。
 - 第一阶段要求**本轮全部新增/变化译文逐条人工确认**，不以小样本 95% 代替逐条审核；无译文回退官方英文必须明确显示并单独确认。
 - 审批文件绑定 active SHA、官方 version/MD5、source SHA、manifest SHA、candidate SHA、review SHA、reviewer，以及每个启用增量 ID 的 final label / accepted 判定和每个移除 ID 的 source SHA / accepted 判定；缺项、重复、过期、哈希不一致均拒绝。
+- `assemble` 不覆盖已被人工编辑的审批文件；需要重新组装时，操作者必须先显式归档旧审批，避免误丢人工裁决。
 
 ## 7. 发布与回滚
 
