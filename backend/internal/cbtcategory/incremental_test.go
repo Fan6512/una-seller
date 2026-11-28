@@ -456,3 +456,25 @@ func TestIncrementalManualOverridePrecedesGlossary(t *testing.T) {
 		t.Fatalf("manual override did not take priority over glossary: %+v", manual.Rows)
 	}
 }
+
+func TestIncrementalBuildFailureReportsReservationAndPendingRow(t *testing.T) {
+	dir, _, _, server, _ := prepareIncrementalFixture(t)
+	runIncrementalPlanFixture(t, dir, server)
+	translator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		http.Error(w, "upstream unavailable", http.StatusBadGateway)
+	}))
+	defer translator.Close()
+	provider := llmReviewProvider{
+		appID: "fixture", key: "fixture", endpoint: translator.URL,
+		client: translator.Client(), limit: LLMReviewHardLimit,
+	}
+	report, err := runIncrementalBuild(context.Background(), dir, 200, LLMReviewHardLimit, provider)
+	if err == nil || report.PendingID != "CBT201" ||
+		report.ReservedChars != len([]rune("Pets | Cats")) ||
+		report.UsageChars != 1000+len([]rune("Pets | Cats")) {
+		t.Fatalf("failed attempt did not report its reservation and pending row: %+v %v", report, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, incrementalPendingFile)); err != nil {
+		t.Fatalf("failed upstream attempt did not retain its pending marker: %v", err)
+	}
+}
