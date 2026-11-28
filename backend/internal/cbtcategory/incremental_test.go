@@ -320,3 +320,16 @@ func TestIncrementalPlanNoOpAndSameTimestampCollision(t *testing.T) {
 		t.Fatalf("same timestamp with different official dump must fail closed: %v", err)
 	}
 }
+
+
+func TestValidIncrementalCandidateLabel(t *testing.T) {
+	item := category{ID: "CBT101", Name: "Cats"}
+	if !validIncrementalCandidateLabel("猫 Nintendo", item) {
+		t.Fatal("valid Chinese label containing an ordinary Latin character was rejected")
+	}
+	for _, label := range []string{"猫|狗", "猫｜狗", "猫\n", "猫\r"} {
+		if validIncrementalCandidateLabel(label, item) {
+			t.Fatalf("unsafe incremental candidate label was accepted: %q", label)
+		}
+	}
+}
