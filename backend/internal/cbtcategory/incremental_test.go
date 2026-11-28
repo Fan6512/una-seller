@@ -179,6 +179,27 @@ func TestIncrementalBuildAssemblePublishAndRollback(t *testing.T) {
 		t.Fatalf("removed category is missing from approval template: %+v", approval.RemovedRows)
 	}
 	approval.RemovedRows[0].Accepted = true
+	invalidLabelApproval := approval
+	invalidLabelApproval.Rows = slices.Clone(approval.Rows)
+	for i := range invalidLabelApproval.Rows {
+		if invalidLabelApproval.Rows[i].ID == "CBT201" {
+			invalidLabelApproval.Rows[i].FinalLabel = "猫\ninvalid"
+		}
+	}
+	invalidLabelRaw, _, err := incrementalJSON(invalidLabelApproval)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalidLabelPath := filepath.Join(dir, "invalid-label-approval.json")
+	if err := os.WriteFile(invalidLabelPath, invalidLabelRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PublishIncremental(dir, IncrementalPublishInput{
+		ApprovalPath: invalidLabelPath, ApprovalSHA256: incrementalHash(invalidLabelRaw),
+		ActiveSHA256: plan.ActiveSHA256,
+	}, false); err == nil {
+		t.Fatal("publish accepted an invalid corrected LLM label")
+	}
 	approvalRaw, _, err := incrementalJSON(approval)
 	if err != nil {
 		t.Fatal(err)
