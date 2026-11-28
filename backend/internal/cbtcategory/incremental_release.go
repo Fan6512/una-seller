@@ -393,22 +393,21 @@ func RollbackIncremental(dir, expectedActive, backupHash string, apply bool) (ou
 	if expectedActive == backupHash {
 		return out, nil
 	}
-	if !apply {
-		return out, nil
-	}
-	if err := switchIncrementalLocked(dir, expectedActive, current, backup); err != nil {
-		return out, err
-	}
-	out.Applied = true
+
+	// If a current incremental round exists, validate that this rollback targets
+	// exactly its pre-publish snapshot before touching active.json. Never apply a
+	// rollback and only afterwards discover that its evidence cannot be archived.
 	manifestRaw, manifestErr := readIncrementalFile(filepath.Join(dir, incrementalManifestFile))
+	archiveRound := false
 	if manifestErr == nil {
 		var previous incrementalManifest
 		var published snapshot
 		if json.Unmarshal(manifestRaw, &previous) != nil || json.Unmarshal(current, &published) != nil {
-			return out, errors.New("rollback applied but incremental manifest is invalid; evidence retained")
+			return out, errors.New("incremental rollback manifest or active snapshot is invalid")
 		}
-		if previous.ActiveSHA256 != backupHash || previous.SourceVersion != published.Version {
-			return out, errors.New("rollback applied to a different backup; incremental evidence retained for manual review")
+		if previous.ActiveSHA256 != backupHash || previous.SourceVersion != published.Version ||
+			!validReleaseHash(previous.SourceSHA256) {
+			return out, errors.New("incremental rollback target does not match the current round's pre-publish snapshot")
 		}
 		publishedRaw, err := readIncrementalFile(filepath.Join(dir, incrementalPublishedFile))
 		var receipt incrementalPublishedReceipt
@@ -417,17 +416,27 @@ func RollbackIncremental(dir, expectedActive, backupHash string, apply bool) (ou
 			receipt.SourceSHA256 != previous.SourceSHA256 ||
 			receipt.ManifestSHA256 != incrementalHash(manifestRaw) ||
 			!validReleaseHash(receipt.ApprovalSHA256) {
-			return out, errors.New("rollback applied but active snapshot does not match its publish receipt; evidence retained")
+			return out, errors.New("incremental rollback publish receipt is missing or invalid")
 		}
 		approvedRaw, err := readIncrementalFile(filepath.Join(dir, incrementalApprovedFile))
 		if err != nil || incrementalHash(approvedRaw) != receipt.ApprovalSHA256 {
-			return out, errors.New("rollback applied but approved evidence is missing or invalid; evidence retained")
+			return out, errors.New("incremental rollback approved evidence is missing or invalid")
 		}
+		archiveRound = true
+	} else if !errors.Is(manifestErr, os.ErrNotExist) {
+		return out, fmt.Errorf("could not inspect incremental rollback manifest: %w", manifestErr)
+	}
+	if !apply {
+		return out, nil
+	}
+	if err := switchIncrementalLocked(dir, expectedActive, current, backup); err != nil {
+		return out, err
+	}
+	out.Applied = true
+	if archiveRound {
 		if err := archiveIncrementalArtifacts(dir, incrementalHash(manifestRaw)); err != nil {
 			return out, fmt.Errorf("rollback applied but incremental evidence archival failed: %w", err)
 		}
-	} else if !errors.Is(manifestErr, os.ErrNotExist) {
-		return out, fmt.Errorf("rollback applied but incremental manifest could not be inspected: %w", manifestErr)
 	}
 	return out, nil
 }

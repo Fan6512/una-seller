@@ -1,6 +1,6 @@
 package cbtcategory
 
-import (
+import (\n\t"maps"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -304,6 +304,25 @@ func TestIncrementalBuildAssemblePublishAndRollback(t *testing.T) {
 	if _, err := update(context.Background(), dir, nil, "", nil, 0); err == nil ||
 		!strings.Contains(err.Error(), "ordinary CBT dictionary updater disabled") {
 		t.Fatalf("ordinary updater was not blocked after incremental release: %v", err)
+	}
+	fakeBackup := active
+	fakeBackup.Categories = maps.Clone(active.Categories)
+	fakeCategory := fakeBackup.Categories["CBT101"]
+	fakeCategory.Zh = "不属于本轮的备份"
+	fakeBackup.Categories["CBT101"] = fakeCategory
+	fakeBackupRaw, fakeBackupHash, err := incrementalJSON(fakeBackup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeReleaseBytes(dir, releaseBackupName(fakeBackupHash), fakeBackupRaw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RollbackIncremental(dir, published.AfterSHA256, fakeBackupHash, true); err == nil {
+		t.Fatal("rollback applied a backup that does not match the current round")
+	}
+	stillPublished, err := os.ReadFile(filepath.Join(dir, activeFile))
+	if err != nil || !bytes.Equal(stillPublished, publishedActiveRaw) {
+		t.Fatal("rejected rollback target changed active.json")
 	}
 	rolled, err := RollbackIncremental(dir, published.AfterSHA256, plan.ActiveSHA256, true)
 	if err != nil || !rolled.Applied {
