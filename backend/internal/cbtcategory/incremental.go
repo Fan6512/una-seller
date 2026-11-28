@@ -184,6 +184,9 @@ func incrementalProgressExists(dir string) (bool, error) {
 }
 
 func archiveIncrementalArtifacts(dir, manifestHash string) error {
+	if !validReleaseHash(manifestHash) {
+		return errors.New("invalid incremental manifest hash for evidence archival")
+	}
 	archiveDir := filepath.Join(dir, "incremental-archive")
 	if err := os.MkdirAll(archiveDir, 0700); err != nil {
 		return err
@@ -192,10 +195,13 @@ func archiveIncrementalArtifacts(dir, manifestHash string) error {
 	if err != nil || !info.IsDir() {
 		return errors.New("incremental archive path is not a directory")
 	}
-	prefix := manifestHash
-	if len(prefix) > 12 {
-		prefix = prefix[:12]
+	prefix := manifestHash[:12]
+	type archiveMove struct {
+		source      string
+		destination string
 	}
+	moves := make([]archiveMove, 0, 9)
+	reserved := make(map[string]bool)
 	for _, name := range []string{
 		incrementalSourceFile, incrementalManifestFile, incrementalCandidatesFile,
 		incrementalDeferredFile, incrementalPendingFile, incrementalReceiptsFile,
@@ -213,17 +219,31 @@ func archiveIncrementalArtifacts(dir, manifestHash string) error {
 		destination := filepath.Join(archiveDir, prefix+"-"+name)
 		for suffix := 1; ; suffix++ {
 			_, err := os.Lstat(destination)
-			if errors.Is(err, os.ErrNotExist) {
+			if errors.Is(err, os.ErrNotExist) && !reserved[destination] {
 				break
 			}
-			if err != nil {
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 			destination = filepath.Join(archiveDir, fmt.Sprintf("%s-%d-%s", prefix, suffix, name))
 		}
-		if err := os.Rename(sourcePath, destination); err != nil {
-			return err
+		reserved[destination] = true
+		moves = append(moves, archiveMove{source: sourcePath, destination: destination})
+	}
+	moved := make([]archiveMove, 0, len(moves))
+	for _, move := range moves {
+		if err := os.Rename(move.source, move.destination); err != nil {
+			var rollbackErr error
+			for i := len(moved) - 1; i >= 0; i-- {
+				if restoreErr := os.Rename(moved[i].destination, moved[i].source); restoreErr != nil {
+					rollbackErr = errors.Join(rollbackErr, restoreErr)
+				}
+			}
+			_ = syncIncrementalDir(archiveDir)
+			_ = syncIncrementalDir(dir)
+			return errors.Join(err, rollbackErr)
 		}
+		moved = append(moved, move)
 	}
 	if err := syncIncrementalDir(archiveDir); err != nil {
 		return err
