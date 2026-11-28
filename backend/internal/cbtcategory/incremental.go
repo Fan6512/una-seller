@@ -293,13 +293,6 @@ func prepareIncrementalPlanRotation(dir string, active snapshot, activeHash stri
 		if previous.NoOp {
 			return archiveIncrementalArtifacts(dir, manifestHash)
 		}
-		progress, err := incrementalProgressExists(dir)
-		if err != nil {
-			return err
-		}
-		if progress {
-			return errors.New("an incremental run is already in progress for this active snapshot; resume it or archive its evidence manually before planning again")
-		}
 		return errors.New("an unfinished incremental plan already exists for this active snapshot; assemble/publish it or archive its evidence manually before planning again")
 	}
 	if active.Version != previous.SourceVersion {

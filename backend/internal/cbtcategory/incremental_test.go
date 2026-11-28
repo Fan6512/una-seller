@@ -113,7 +113,7 @@ func TestIncrementalPlanProtectsManagedSnapshotAndDetectsDelta(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := planIncremental(context.Background(), dir, server.Client(), server.URL+"/sites/CBT/categories/all"); err == nil ||
-		!strings.Contains(err.Error(), "already in progress") {
+		!strings.Contains(err.Error(), "unfinished incremental plan already exists") {
 		t.Fatalf("a new plan overwrote an in-progress incremental run: %v", err)
 	}
 	if err := os.Remove(filepath.Join(dir, incrementalCandidatesFile)); err != nil {
