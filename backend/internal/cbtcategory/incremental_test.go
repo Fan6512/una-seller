@@ -528,6 +528,17 @@ func TestIncrementalMetadataPreservesPublishedLabel(t *testing.T) {
 		t.Fatal("metadata-only candidate overwrote a published translation")
 	}
 
+	item.Zh = ""
+	active.Categories[item.ID] = item
+	manifest = buildIncrementalManifest(active, source, strings.Repeat("a", 64), overrides)
+	if len(manifest.Rows) != 1 || manifest.Rows[0].Origin != "manual" || manifest.Rows[0].Label != "人工水壶" {
+		t.Fatalf("metadata-only untranslated category did not accept an explicit manual override: %+v", manifest.Rows)
+	}
+	candidate.Categories[item.ID] = categoryWithLabel(official, "人工水壶")
+	if err := validateIncrementalCandidateIdentity(active, source, candidate, manifest); err != nil {
+		t.Fatalf("metadata-only manual correction was rejected: %v", err)
+	}
+
 	item.Status, item.Zh = "disabled", ""
 	active.Categories[item.ID] = item
 	manifest = buildIncrementalManifest(active, source, strings.Repeat("a", 64), overrides)
