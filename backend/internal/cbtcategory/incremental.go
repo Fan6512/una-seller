@@ -289,6 +289,18 @@ func prepareIncrementalPlanRotation(dir string, active snapshot, activeHash stri
 	return archiveIncrementalArtifacts(dir, manifestHash)
 }
 
+func safeIncrementalLLMSource(path []PathNode) bool {
+	if len(path) == 0 {
+		return false
+	}
+	for _, node := range path {
+		if !validName(node.Name) || strings.ContainsAny(node.Name, "\r\n|｜") {
+			return false
+		}
+	}
+	return safeReviewSource(reviewSource(path, true))
+}
+
 func compareIncrementalVersions(active, source version) (int, error) {
 	activeTime, err := time.Parse(time.RFC3339Nano, active.Created)
 	if err != nil {
@@ -493,6 +505,11 @@ func planIncremental(ctx context.Context, dir string, client *http.Client, endpo
 		return out, err
 	}
 	manifest := buildIncrementalManifest(active, source, activeHash, overrides)
+	for _, row := range manifest.Rows {
+		if row.NeedsTranslation && !safeIncrementalLLMSource(row.Path) {
+			return out, fmt.Errorf("incremental LLM source is unsafe or ambiguous for category %s; manual investigation required", row.ID)
+		}
+	}
 	manifest.OverridesSHA256 = overridesHash
 	if manifest.NoOp && (manifest.Counts.Added+manifest.Counts.ChangedPath+
 		manifest.Counts.MetadataChanged+manifest.Counts.Removed != 0) {
