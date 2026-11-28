@@ -379,11 +379,6 @@ func runIncrementalBuild(ctx context.Context, dir string, maxRows, budget int, p
 		budget <= 0 || budget > LLMReviewHardLimit || provider.limit != budget {
 		return out, errors.New("incremental build requires 1-200 rows and a cumulative budget <= 900000")
 	}
-	defer func() {
-		if usage, err := loadLLMUsage(dir); err == nil {
-			out.UsageChars = usage.Chars
-		}
-	}()
 	runLock, err := LockFile(filepath.Join(dir, "llm-review-run.lock"))
 	if err != nil {
 		return out, err
@@ -394,6 +389,11 @@ func runIncrementalBuild(ctx context.Context, dir string, maxRows, budget int, p
 		return out, err
 	}
 	defer lock.Close()
+	defer func() {
+		if usage, err := loadLLMUsage(dir); err == nil {
+			out.UsageChars = usage.Chars
+		}
+	}()
 	if err := ensureIncrementalManaged(dir); err != nil {
 		return out, err
 	}
