@@ -805,8 +805,23 @@ func AssembleIncremental(dir string) (IncrementalAssembleReport, error) {
 			ID: row.ID, SourceSHA256: row.SourceSHA256,
 		})
 	}
-	if _, err := writeIncrementalJSON(dir, incrementalApprovalFile, approval); err != nil {
+	approvalRaw, _, err := incrementalJSON(approval)
+	if err != nil {
 		return out, err
+	}
+	approvalPath := filepath.Join(dir, incrementalApprovalFile)
+	existingApproval, approvalErr := readIncrementalFile(approvalPath)
+	switch {
+	case approvalErr == nil:
+		if incrementalHash(existingApproval) != incrementalHash(approvalRaw) {
+			return out, errors.New("incremental approval file has been edited; archive it explicitly before reassembling")
+		}
+	case errors.Is(approvalErr, os.ErrNotExist):
+		if _, err := writeIncrementalJSON(dir, incrementalApprovalFile, approval); err != nil {
+			return out, err
+		}
+	default:
+		return out, approvalErr
 	}
 	out = IncrementalAssembleReport{
 		ActiveSHA256: manifest.ActiveSHA256, SourceSHA256: manifest.SourceSHA256,
