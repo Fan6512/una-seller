@@ -428,7 +428,10 @@ func buildIncrementalManifest(active, source snapshot, activeHash string, overri
 			ExistingLabel: old.Zh,
 		}
 		row.SourceSHA256 = sourceHash(row.Source)
-		if item.Status == "enabled" && kind != "unchanged" {
+		hasCorrection := item.Status == "enabled" && found && !pathChanged &&
+			!hasAcceptedIncrementalLabel(old) &&
+			(overrides[pathKey(item.Path)] != "" || incrementalGlossaryLabel(item) != "")
+		if item.Status == "enabled" && (kind != "unchanged" || hasCorrection) {
 			switch {
 			case preserveExisting:
 				row.Origin = "existing"

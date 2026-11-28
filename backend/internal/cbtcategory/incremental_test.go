@@ -631,3 +631,31 @@ func TestIncrementalProgressDetectsOrphanedSource(t *testing.T) {
 		t.Fatalf("orphaned incremental source was not treated as unfinished evidence: progress=%v err=%v", progress, err)
 	}
 }
+
+func TestIncrementalCorrectionAppliesToUnchangedUntranslatedAndKnownBadRows(t *testing.T) {
+	path := []PathNode{{ID: "CBT900", Name: "Space Heaters"}}
+	item := category{
+		ID: "CBT900", Name: "Space Heaters", Path: path,
+		Depth: 1, Status: "enabled", Zh: "太空加热器",
+	}
+	active := snapshot{Version: version{Created: version1}, Categories: map[string]category{item.ID: item}}
+	source := snapshot{Version: version{Created: version2}, Categories: map[string]category{item.ID: item}}
+
+	glossary := buildIncrementalManifest(active, source, strings.Repeat("a", 64), nil)
+	if len(glossary.Rows) != 1 || glossary.Rows[0].Kind != "unchanged" ||
+		glossary.Rows[0].Origin != "glossary" || glossary.Rows[0].Label != "取暖器" ||
+		glossary.Rows[0].NeedsTranslation {
+		t.Fatalf("known-bad unchanged label was not corrected by glossary: %+v", glossary.Rows)
+	}
+
+	item.Zh = ""
+	active.Categories[item.ID] = item
+	source.Categories[item.ID] = item
+	overrides := map[string]string{pathKey(path): "空间取暖器"}
+	manual := buildIncrementalManifest(active, source, strings.Repeat("a", 64), overrides)
+	if len(manual.Rows) != 1 || manual.Rows[0].Kind != "unchanged" ||
+		manual.Rows[0].Origin != "manual" || manual.Rows[0].Label != "空间取暖器" ||
+		manual.Rows[0].NeedsTranslation {
+		t.Fatalf("unchanged untranslated label was not filled by manual override: %+v", manual.Rows)
+	}
+}
