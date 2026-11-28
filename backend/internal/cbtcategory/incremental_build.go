@@ -623,8 +623,8 @@ func validateIncrementalCandidateIdentity(active, source, candidate snapshot, ma
 		if hasRow {
 			switch row.Origin {
 			case "manual", "glossary":
-				if item.Zh != row.Label {
-					return fmt.Errorf("incremental candidate did not preserve %s label for %s", row.Origin, id)
+				if !validIncrementalCandidateLabel(row.Label, item) || item.Zh != row.Label {
+					return fmt.Errorf("incremental candidate did not preserve a valid %s label for %s", row.Origin, id)
 				}
 			case "existing":
 				if row.ExistingLabel == "" || row.ExistingLabel == official.Name {
@@ -644,8 +644,10 @@ func validateIncrementalCandidateIdentity(active, source, candidate snapshot, ma
 		}
 		if existed && slices.Equal(old.Path, official.Path) {
 			newlyEnabledUntranslated := old.Status != "enabled" && official.Status == "enabled" &&
-				(old.Zh == "" || old.Zh == old.Name)
-			if (!newlyEnabledUntranslated || !hasRow) && item.Zh != old.Zh {
+				!hasAcceptedIncrementalLabel(old)
+			explicitCorrection := hasRow && (row.Origin == "manual" || row.Origin == "glossary") &&
+				!hasAcceptedIncrementalLabel(old)
+			if ((!newlyEnabledUntranslated && !explicitCorrection) || !hasRow) && item.Zh != old.Zh {
 				return fmt.Errorf("incremental candidate overwrote unchanged translation for %s", id)
 			}
 		} else if official.Status == "enabled" && !hasRow {
