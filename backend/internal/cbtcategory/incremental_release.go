@@ -204,9 +204,14 @@ func PublishIncremental(dir string, input IncrementalPublishInput, apply bool) (
 				return out, fmt.Errorf("unexpected English fallback acceptance for %s", row.ID)
 			}
 			switch row.Origin {
-			case "manual", "glossary", "existing":
-				if judgment.FinalLabel != row.Candidate {
-					return out, fmt.Errorf("protected %s label cannot be changed in approval: %s", row.Origin, row.ID)
+			case "manual", "glossary":
+				if judgment.FinalLabel != row.Candidate || !validIncrementalCandidateLabel(judgment.FinalLabel, item) {
+					return out, fmt.Errorf("protected %s label is invalid or changed in approval: %s", row.Origin, row.ID)
+				}
+			case "existing":
+				if judgment.FinalLabel != row.Candidate || !validName(judgment.FinalLabel) ||
+					strings.ContainsAny(judgment.FinalLabel, "\r\n|｜") {
+					return out, fmt.Errorf("protected existing label is invalid or changed in approval: %s", row.ID)
 				}
 			case "llm":
 				// The reviewer may correct an LLM candidate, but must approve
