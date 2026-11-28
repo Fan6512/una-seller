@@ -404,12 +404,30 @@ func RollbackIncremental(dir, expectedActive, backupHash string, apply bool) (ou
 	if manifestErr == nil {
 		var previous incrementalManifest
 		var published snapshot
-		if json.Unmarshal(manifestRaw, &previous) == nil && json.Unmarshal(current, &published) == nil &&
-			previous.ActiveSHA256 == backupHash && previous.SourceVersion == published.Version {
-			if err := archiveIncrementalArtifacts(dir, incrementalHash(manifestRaw)); err != nil {
-				return out, fmt.Errorf("rollback applied but incremental evidence archival failed: %w", err)
-			}
+		if json.Unmarshal(manifestRaw, &previous) != nil || json.Unmarshal(current, &published) != nil {
+			return out, errors.New("rollback applied but incremental manifest is invalid; evidence retained")
 		}
+		if previous.ActiveSHA256 != backupHash || previous.SourceVersion != published.Version {
+			return out, errors.New("rollback applied to a different backup; incremental evidence retained for manual review")
+		}
+		publishedRaw, err := readIncrementalFile(filepath.Join(dir, incrementalPublishedFile))
+		var receipt incrementalPublishedReceipt
+		if err != nil || json.Unmarshal(publishedRaw, &receipt) != nil ||
+			receipt.BeforeSHA256 != backupHash || receipt.AfterSHA256 != expectedActive ||
+			receipt.SourceSHA256 != previous.SourceSHA256 ||
+			receipt.ManifestSHA256 != incrementalHash(manifestRaw) ||
+			!validReleaseHash(receipt.ApprovalSHA256) {
+			return out, errors.New("rollback applied but active snapshot does not match its publish receipt; evidence retained")
+		}
+		approvedRaw, err := readIncrementalFile(filepath.Join(dir, incrementalApprovedFile))
+		if err != nil || incrementalHash(approvedRaw) != receipt.ApprovalSHA256 {
+			return out, errors.New("rollback applied but approved evidence is missing or invalid; evidence retained")
+		}
+		if err := archiveIncrementalArtifacts(dir, incrementalHash(manifestRaw)); err != nil {
+			return out, fmt.Errorf("rollback applied but incremental evidence archival failed: %w", err)
+		}
+	} else if !errors.Is(manifestErr, os.ErrNotExist) {
+		return out, fmt.Errorf("rollback applied but incremental manifest could not be inspected: %w", manifestErr)
 	}
 	return out, nil
 }
