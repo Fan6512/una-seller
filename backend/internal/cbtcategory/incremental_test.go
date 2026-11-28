@@ -444,8 +444,8 @@ func TestIncrementalManualOverridePrecedesGlossary(t *testing.T) {
 		Path:  []PathNode{{ID: "CBT900", Name: "Electric Kettles"}},
 		Depth: 1, Status: "enabled",
 	}
-	active := snapshot{Version: version1, Categories: map[string]category{}}
-	source := snapshot{Version: version2, Categories: map[string]category{"CBT900": item}}
+	active := snapshot{Version: version{Created: version1}, Categories: map[string]category{}}
+	source := snapshot{Version: version{Created: version2}, Categories: map[string]category{"CBT900": item}}
 	plain := buildIncrementalManifest(active, source, strings.Repeat("a", 64), nil)
 	if len(plain.Rows) != 1 || plain.Rows[0].Origin != "glossary" || plain.Rows[0].Label != "电水壶" {
 		t.Fatalf("incremental glossary was not applied: %+v", plain.Rows)
