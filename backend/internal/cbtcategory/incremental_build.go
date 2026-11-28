@@ -689,6 +689,9 @@ func AssembleIncremental(dir string) (IncrementalAssembleReport, error) {
 	if err != nil {
 		return out, err
 	}
+	if manifest.NoOp {
+		return out, errors.New("official CBT dictionary is unchanged; incremental assemble is not required")
+	}
 	candidates, deferred, err := loadIncrementalBuildState(dir, manifest.ActiveSHA256, manifest.SourceSHA256, manifestHash, manifest)
 	if err != nil {
 		return out, err
