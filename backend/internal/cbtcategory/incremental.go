@@ -255,7 +255,7 @@ func prepareIncrementalPlanRotation(dir string, active snapshot, activeHash stri
 			return err
 		}
 		if progress {
-			return errors.New("an incremental run is already in progress for this active snapshot; resume it or explicitly rollback before planning again")
+			return errors.New("an incremental run is already in progress for this active snapshot; resume it or archive its evidence manually before planning again")
 		}
 		return nil
 	}
