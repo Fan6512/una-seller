@@ -202,12 +202,12 @@ func archiveIncrementalArtifacts(dir, manifestHash string) error {
 		source      string
 		destination string
 	}
-	moves := make([]archiveMove, 0, 10)
+	moves := make([]archiveMove, 0, 11)
 	reserved := make(map[string]bool)
 	for _, name := range []string{
 		incrementalSourceFile, incrementalManifestFile, incrementalCandidatesFile,
 		incrementalDeferredFile, incrementalPendingFile, incrementalReceiptsFile,
-		incrementalCandidateFile, incrementalReviewFile, incrementalApprovalFile, incrementalApprovedFile,
+		incrementalCandidateFile, incrementalReviewFile, incrementalApprovalFile, incrementalApprovedFile, incrementalPublishedFile,
 	} {
 		sourcePath := filepath.Join(dir, name)
 		if _, err := os.Lstat(sourcePath); errors.Is(err, os.ErrNotExist) {
