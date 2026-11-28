@@ -321,7 +321,6 @@ func TestIncrementalPlanNoOpAndSameTimestampCollision(t *testing.T) {
 	}
 }
 
-
 func TestValidIncrementalCandidateLabel(t *testing.T) {
 	item := category{ID: "CBT101", Name: "Cats"}
 	if !validIncrementalCandidateLabel("猫 Nintendo", item) {
@@ -334,7 +333,6 @@ func TestValidIncrementalCandidateLabel(t *testing.T) {
 	}
 }
 
-
 func TestSafeIncrementalLLMSourceRejectsAmbiguousPaths(t *testing.T) {
 	if !safeIncrementalLLMSource([]PathNode{{ID: "CBT1", Name: "Home"}, {ID: "CBT2", Name: "Kettles"}}) {
 		t.Fatal("valid full category path was rejected")
@@ -346,7 +344,6 @@ func TestSafeIncrementalLLMSourceRejectsAmbiguousPaths(t *testing.T) {
 		t.Fatal("oversized full category path was accepted")
 	}
 }
-
 
 func TestIncrementalEnglishFallbackRequiresSeparateApproval(t *testing.T) {
 	dir, _, _, server, _ := prepareIncrementalFixture(t)
