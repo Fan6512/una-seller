@@ -441,7 +441,7 @@ func TestIncrementalEnglishFallbackRequiresSeparateApproval(t *testing.T) {
 func TestIncrementalManualOverridePrecedesGlossary(t *testing.T) {
 	item := category{
 		ID: "CBT900", Name: "Electric Kettles",
-		Path: []PathNode{{ID: "CBT900", Name: "Electric Kettles"}},
+		Path:  []PathNode{{ID: "CBT900", Name: "Electric Kettles"}},
 		Depth: 1, Status: "enabled",
 	}
 	active := snapshot{Version: version1, Categories: map[string]category{}}
