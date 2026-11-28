@@ -585,7 +585,7 @@ func expectedIncrementalRetired(active snapshot, manifest incrementalManifest) m
 		}
 		duplicate := false
 		for _, existing := range out[id] {
-			if existing.ID == old.ID && slices.Equal(existing.Path, old.Path) {
+			if reflect.DeepEqual(existing, old) {
 				duplicate = true
 				break
 			}

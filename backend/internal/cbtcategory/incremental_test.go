@@ -86,6 +86,10 @@ func TestIncrementalPlanProtectsManagedSnapshotAndDetectsDelta(t *testing.T) {
 	if result.SourceChars != len([]rune("Pets | Cats")) || result.BudgetRemaining != LLMReviewHardLimit-1000 || !result.BudgetFits {
 		t.Fatalf("incorrect incremental quota estimate: %+v", result)
 	}
+	if _, err := planIncremental(context.Background(), dir, server.Client(), server.URL+"/sites/CBT/categories/all"); err == nil ||
+		!strings.Contains(err.Error(), "unfinished incremental plan already exists") {
+		t.Fatalf("a plan with no LLM progress was overwritten: %v", err)
+	}
 	after, err := os.ReadFile(filepath.Join(dir, activeFile))
 	if err != nil || !bytes.Equal(activeRaw, after) {
 		t.Fatal("incremental plan modified active dictionary")
@@ -260,6 +264,10 @@ func TestIncrementalBuildAssemblePublishAndRollback(t *testing.T) {
 	if err != nil || !published.Applied || published.RemovedRows != 1 {
 		t.Fatalf("incremental publish failed: %+v %v", published, err)
 	}
+	approvedEvidence, err := os.ReadFile(filepath.Join(dir, incrementalApprovedFile))
+	if err != nil || !bytes.Equal(approvedEvidence, approvalRaw) {
+		t.Fatal("publish did not preserve the exact externally supplied approval evidence")
+	}
 	active, err := loadSnapshot(filepath.Join(dir, activeFile))
 	if err != nil {
 		t.Fatal(err)
@@ -293,6 +301,11 @@ func TestIncrementalBuildAssemblePublishAndRollback(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "incremental-archive")); err != nil {
 		t.Fatal("successful rollback did not archive incremental evidence")
+	}
+	archivedApproval := filepath.Join(dir, "incremental-archive", plan.ManifestSHA256[:12]+"-"+incrementalApprovedFile)
+	archivedApprovalRaw, err := os.ReadFile(archivedApproval)
+	if err != nil || !bytes.Equal(archivedApprovalRaw, approvalRaw) {
+		t.Fatal("successful rollback did not archive the exact approved evidence")
 	}
 	if _, err := planIncremental(context.Background(), dir, server.Client(), server.URL+"/sites/CBT/categories/all"); err != nil {
 		t.Fatalf("new incremental plan after rollback failed: %v", err)
@@ -547,5 +560,19 @@ func TestIncrementalMetadataPreservesPublishedLabel(t *testing.T) {
 	}
 	if err := validateIncrementalCandidateIdentity(active, source, candidate, manifest); err != nil {
 		t.Fatalf("newly enabled manual translation was rejected: %v", err)
+	}
+}
+
+func TestExpectedIncrementalRetiredKeepsLatestReintroducedCategory(t *testing.T) {
+	path := []PathNode{{ID: "CBT900", Name: "Electric Kettles"}}
+	older := category{ID: "CBT900", Name: "Electric Kettles", Path: path, Depth: 1, Status: "enabled", Zh: "旧电水壶"}
+	latest := category{ID: "CBT900", Name: "Electric Kettles", Path: path, Depth: 1, Status: "enabled", Zh: "新电水壶"}
+	active := snapshot{
+		Categories: map[string]category{"CBT900": latest},
+		Retired: map[string][]category{"CBT900": {older}},
+	}
+	result := expectedIncrementalRetired(active, incrementalManifest{RemovedIDs: []string{"CBT900"}})
+	if len(result["CBT900"]) != 2 || result["CBT900"][1].Zh != "新电水壶" {
+		t.Fatalf("latest removed category revision was not appended to retired history: %+v", result["CBT900"])
 	}
 }

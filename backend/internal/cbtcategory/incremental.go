@@ -25,6 +25,7 @@ const (
 	incrementalCandidateFile  = "llm-incremental-candidate.json"
 	incrementalReviewFile     = "llm-incremental-review.json"
 	incrementalApprovalFile   = "llm-incremental-approval.json"
+	incrementalApprovedFile   = "llm-incremental-approved.json"
 )
 
 type incrementalCounts struct {
@@ -170,7 +171,7 @@ func ensureNoIncrementalPending(dir string) error {
 func incrementalProgressExists(dir string) (bool, error) {
 	for _, name := range []string{
 		incrementalCandidatesFile, incrementalDeferredFile, incrementalReceiptsFile,
-		incrementalCandidateFile, incrementalReviewFile, incrementalApprovalFile,
+		incrementalCandidateFile, incrementalReviewFile, incrementalApprovalFile, incrementalApprovedFile,
 	} {
 		_, err := os.Lstat(filepath.Join(dir, name))
 		if err == nil {
@@ -205,7 +206,7 @@ func archiveIncrementalArtifacts(dir, manifestHash string) error {
 	for _, name := range []string{
 		incrementalSourceFile, incrementalManifestFile, incrementalCandidatesFile,
 		incrementalDeferredFile, incrementalPendingFile, incrementalReceiptsFile,
-		incrementalCandidateFile, incrementalReviewFile, incrementalApprovalFile,
+		incrementalCandidateFile, incrementalReviewFile, incrementalApprovalFile, incrementalApprovedFile,
 	} {
 		sourcePath := filepath.Join(dir, name)
 		if _, err := os.Lstat(sourcePath); errors.Is(err, os.ErrNotExist) {
@@ -231,24 +232,34 @@ func archiveIncrementalArtifacts(dir, manifestHash string) error {
 		moves = append(moves, archiveMove{source: sourcePath, destination: destination})
 	}
 	moved := make([]archiveMove, 0, len(moves))
+	rollbackMoves := func(cause error) error {
+		var rollbackErr error
+		for i := len(moved) - 1; i >= 0; i-- {
+			if restoreErr := os.Rename(moved[i].destination, moved[i].source); restoreErr != nil {
+				rollbackErr = errors.Join(rollbackErr, restoreErr)
+			}
+		}
+		if syncErr := syncIncrementalDir(archiveDir); syncErr != nil {
+			rollbackErr = errors.Join(rollbackErr, syncErr)
+		}
+		if syncErr := syncIncrementalDir(dir); syncErr != nil {
+			rollbackErr = errors.Join(rollbackErr, syncErr)
+		}
+		return errors.Join(cause, rollbackErr)
+	}
 	for _, move := range moves {
 		if err := os.Rename(move.source, move.destination); err != nil {
-			var rollbackErr error
-			for i := len(moved) - 1; i >= 0; i-- {
-				if restoreErr := os.Rename(moved[i].destination, moved[i].source); restoreErr != nil {
-					rollbackErr = errors.Join(rollbackErr, restoreErr)
-				}
-			}
-			_ = syncIncrementalDir(archiveDir)
-			_ = syncIncrementalDir(dir)
-			return errors.Join(err, rollbackErr)
+			return rollbackMoves(err)
 		}
 		moved = append(moved, move)
 	}
 	if err := syncIncrementalDir(archiveDir); err != nil {
-		return err
+		return rollbackMoves(err)
 	}
-	return syncIncrementalDir(dir)
+	if err := syncIncrementalDir(dir); err != nil {
+		return rollbackMoves(err)
+	}
+	return nil
 }
 
 func prepareIncrementalPlanRotation(dir string, active snapshot, activeHash string) error {
@@ -288,7 +299,7 @@ func prepareIncrementalPlanRotation(dir string, active snapshot, activeHash stri
 		if progress {
 			return errors.New("an incremental run is already in progress for this active snapshot; resume it or archive its evidence manually before planning again")
 		}
-		return nil
+		return errors.New("an unfinished incremental plan already exists for this active snapshot; assemble/publish it or archive its evidence manually before planning again")
 	}
 	if active.Version != previous.SourceVersion {
 		return errors.New("active dictionary changed outside the previous incremental release; manual investigation required")

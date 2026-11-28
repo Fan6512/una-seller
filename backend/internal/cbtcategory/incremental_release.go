@@ -1,6 +1,7 @@
 package cbtcategory
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -265,6 +266,20 @@ func PublishIncremental(dir string, input IncrementalPublishInput, apply bool) (
 	}
 	if !apply {
 		return out, nil
+	}
+	approvedPath := filepath.Join(dir, incrementalApprovedFile)
+	approvedRaw, approvedErr := readIncrementalFile(approvedPath)
+	switch {
+	case approvedErr == nil:
+		if !bytes.Equal(approvedRaw, approvalRaw) {
+			return out, errors.New("a different incremental approval receipt already exists; archive and inspect before publishing")
+		}
+	case errors.Is(approvedErr, os.ErrNotExist):
+		if err := writeReleaseBytes(dir, incrementalApprovedFile, approvalRaw); err != nil {
+			return out, fmt.Errorf("could not preserve approved incremental evidence: %w", err)
+		}
+	default:
+		return out, approvedErr
 	}
 	if err := switchIncrementalLocked(dir, manifest.ActiveSHA256, activeRaw, finalRaw); err != nil {
 		return out, err

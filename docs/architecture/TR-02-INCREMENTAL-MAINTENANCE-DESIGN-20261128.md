@@ -59,10 +59,11 @@ una-seller-api cbt-categories incremental rollback ... -apply
 - `llm-incremental-pending.json` / `llm-incremental-receipts.jsonl`：逐条请求意图与 fsync 回执。
 - `llm-incremental-candidate.json`：完整候选 snapshot。
 - `llm-incremental-review.json`：本轮所有新增/变化启用类目的逐条审查清单。
-- `llm-incremental-approval.json`：人工审批材料；审批文件由操作者确认后提供，不自动伪造 reviewer。
-- `incremental-archive/`：已完成发布/回滚轮次的 source、manifest、候选、回执、review 与 approval 归档；文件名绑定 manifest SHA 前缀，冲突追加序号。
+- `llm-incremental-approval.json`：人工审批模板；审批文件由操作者确认后提供，不自动伪造 reviewer。
+- `llm-incremental-approved.json`：发布前保存的精确审批文件副本，确保自定义审批路径也能进入轮次归档。
+- `incremental-archive/`：已完成发布/回滚轮次的 source、manifest、候选、回执、review、approval 模板与精确 approved receipt 归档；文件名绑定 manifest SHA 前缀，冲突追加序号。
 
-文件需限制大小、校验 JSON/UTF-8、原子写入；pending/receipt 尾部损坏时停止，人工核查后才可继续。已有增量轮次未完成时禁止重新 plan 覆盖；成功 publish 后，下次 plan 自动归档上一轮证据；成功 rollback 后归档已回滚轮次。
+文件需限制大小、校验 JSON/UTF-8、原子写入；pending/receipt 尾部损坏时停止，人工核查后才可继续。只要存在未完成的非 no-op manifest，即使尚无 LLM 请求，也禁止重新 plan 覆盖；成功 publish 后，下次 plan 自动归档上一轮证据；成功 rollback 后归档已回滚轮次。
 
 ## 4. 增量比较规则
 
