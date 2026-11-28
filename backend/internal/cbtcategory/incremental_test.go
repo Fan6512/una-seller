@@ -152,7 +152,7 @@ func TestIncrementalBuildAssemblePublishAndRollback(t *testing.T) {
 		t.Fatalf("incremental build failed: %+v calls=%d err=%v", build, calls, err)
 	}
 	assembled, err := AssembleIncremental(dir)
-	if err != nil || assembled.ReviewRows != 2 || assembled.DeferredEnglish != 0 {
+	if err != nil || assembled.ReviewRows != 2 || assembled.RemovedRows != 1 || assembled.DeferredEnglish != 0 {
 		t.Fatalf("incremental assemble failed: %+v %v", assembled, err)
 	}
 	currentActive, err := os.ReadFile(filepath.Join(dir, activeFile))
@@ -175,6 +175,10 @@ func TestIncrementalBuildAssemblePublishAndRollback(t *testing.T) {
 	for i := range approval.Rows {
 		approval.Rows[i].Accepted = true
 	}
+	if len(approval.RemovedRows) != 1 || approval.RemovedRows[0].ID != "CBT202" {
+		t.Fatalf("removed category is missing from approval template: %+v", approval.RemovedRows)
+	}
+	approval.RemovedRows[0].Accepted = true
 	approvalRaw, _, err := incrementalJSON(approval)
 	if err != nil {
 		t.Fatal(err)
@@ -187,15 +191,32 @@ func TestIncrementalBuildAssemblePublishAndRollback(t *testing.T) {
 		ApprovalPath: approvalPath, ApprovalSHA256: incrementalHash(approvalRaw),
 		ActiveSHA256: plan.ActiveSHA256,
 	}
+	rejected := approval
+	rejected.RemovedRows = slices.Clone(approval.RemovedRows)
+	rejected.RemovedRows[0].Accepted = false
+	rejectedRaw, _, err := incrementalJSON(rejected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejectedPath := filepath.Join(dir, "rejected-incremental.json")
+	if err := os.WriteFile(rejectedPath, rejectedRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PublishIncremental(dir, IncrementalPublishInput{
+		ApprovalPath: rejectedPath, ApprovalSHA256: incrementalHash(rejectedRaw),
+		ActiveSHA256: plan.ActiveSHA256,
+	}, false); err == nil {
+		t.Fatal("publish accepted a removed category without explicit approval")
+	}
 	dryRun, err := PublishIncremental(dir, input, false)
-	if err != nil || dryRun.Applied || dryRun.ReviewRows != 2 {
+	if err != nil || dryRun.Applied || dryRun.ReviewRows != 2 || dryRun.RemovedRows != 1 {
 		t.Fatalf("incremental publish dry-run failed: %+v %v", dryRun, err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, releaseBackupName(plan.ActiveSHA256))); !os.IsNotExist(err) {
 		t.Fatal("incremental dry-run created a backup")
 	}
 	published, err := PublishIncremental(dir, input, true)
-	if err != nil || !published.Applied {
+	if err != nil || !published.Applied || published.RemovedRows != 1 {
 		t.Fatalf("incremental publish failed: %+v %v", published, err)
 	}
 	active, err := loadSnapshot(filepath.Join(dir, activeFile))
@@ -215,15 +236,6 @@ func TestIncrementalBuildAssemblePublishAndRollback(t *testing.T) {
 		!strings.Contains(err.Error(), "ordinary CBT dictionary updater disabled") {
 		t.Fatalf("ordinary updater was not blocked after incremental release: %v", err)
 	}
-	if err := prepareIncrementalPlanRotation(dir, active, published.AfterSHA256); err != nil {
-		t.Fatalf("next incremental cycle could not archive completed evidence: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, incrementalManifestFile)); !os.IsNotExist(err) {
-		t.Fatal("completed incremental manifest was not archived for the next cycle")
-	}
-	if _, err := os.Stat(filepath.Join(dir, "incremental-archive")); err != nil {
-		t.Fatal("completed incremental evidence archive was not created")
-	}
 	rolled, err := RollbackIncremental(dir, published.AfterSHA256, plan.ActiveSHA256, true)
 	if err != nil || !rolled.Applied {
 		t.Fatalf("incremental rollback failed: %+v %v", rolled, err)
@@ -234,6 +246,15 @@ func TestIncrementalBuildAssemblePublishAndRollback(t *testing.T) {
 	}
 	if err := ensureIncrementalManaged(dir); err != nil {
 		t.Fatalf("rollback removed managed marker: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, incrementalManifestFile)); !os.IsNotExist(err) {
+		t.Fatal("successful rollback did not archive the completed incremental manifest")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "incremental-archive")); err != nil {
+		t.Fatal("successful rollback did not archive incremental evidence")
+	}
+	if _, err := planIncremental(context.Background(), dir, server.Client(), server.URL+"/sites/CBT/categories/all"); err != nil {
+		t.Fatalf("new incremental plan after rollback failed: %v", err)
 	}
 }
 
