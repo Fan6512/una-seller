@@ -112,8 +112,9 @@ assemble 从冻结 source + active 基线 + manifest + candidates + deferred + o
 - 未变化路径的 `Zh` 必须与 active 一致；新/变化路径不得继承旧路径译文。
 - manual override > glossary > 新 LLM candidate > 官方英文（空 `Zh`）；不使用普通未复核译文兜底。
 - 所有新/变化且需要翻译的 enabled 行都进入 review 文件，包含 ID、完整路径、原文、source SHA、候选中文、来源（manual/glossary/LLM/deferred）。
+- 所有官方已移除类目另进入 `removed_rows`，包含旧 ID、完整路径、原文、现有译文与 source SHA；审批模板为每个移除项提供独立 `accepted`，不得仅凭快照整体哈希自动接受删除。
 - 第一阶段要求**本轮全部新增/变化译文逐条人工确认**，不以小样本 95% 代替逐条审核；无译文回退官方英文必须明确显示并单独确认。
-- 审批文件绑定 active SHA、官方 version/MD5、source SHA、manifest SHA、candidate SHA、review SHA、reviewer，以及每个 delta ID 的 final label / accepted 判定；缺项、重复、过期、哈希不一致均拒绝。
+- 审批文件绑定 active SHA、官方 version/MD5、source SHA、manifest SHA、candidate SHA、review SHA、reviewer，以及每个启用增量 ID 的 final label / accepted 判定和每个移除 ID 的 source SHA / accepted 判定；缺项、重复、过期、哈希不一致均拒绝。
 
 ## 7. 发布与回滚
 
@@ -136,14 +137,14 @@ publish 必须在 `llm-review-run.lock → update.lock` 下重新读取全部证
 3. overrides / glossary 优先，disabled 不请求翻译；历史空译文不在每日增量自动重试。
 4. 完整剩余额度预检在首个请求前阻断；共享累计计数只增不减；pending、receipt 中断后阻断重发。
 5. build/assemble 不修改 active、staging、progress、overrides 或普通额度。
-6. active/source/candidate/approval 任一哈希变化均阻止 publish；dry-run 零写入；apply 原子切换并留备份；rollback 恢复原 bytes 且 managed 标记仍在。
+6. active/source/candidate/approval 任一哈希变化均阻止 publish；新增/变化项与官方移除项均需逐条审批；dry-run 零写入；apply 原子切换并留备份；rollback 恢复原 bytes 且 managed 标记仍在。
 7. Reader 能热加载新 active；官方 ID / path / status / listing_allowed 全部与 source 完全一致。
 
 只跑本包定向测试与现有 Go Backend CI；不引入大规模测试矩阵、不新增迁移、不启用 timer。
 
 ## 9. 实施与上线分阶段
 
-- **A · 实现 PR**：[Draft PR #133](https://github.com/Fan6512/una-seller/pull/133) 已提交独立 incremental 子命令、状态/回执、候选审批、发布/回滚、轮次归档和定点测试；保持 Draft 直至当前 HEAD CI 与代码复审通过。
+- **A · 实现 PR**：[Draft PR #133](https://github.com/Fan6512/una-seller/pull/133) 已提交独立 incremental 子命令、状态/回执、候选审批（含移除项逐条确认）、发布/回滚、轮次归档和定点测试；保持 Draft 直至当前 HEAD CI 与代码复审通过。
 - **B · 生产只读部署**：合并后仅升级 API 二进制；无 migration、无桌面构建、无 timer。核对旧 update 仍阻断、managed 标记未变、健康 200 / 匿名 401；只运行 incremental plan，检查官方版本、delta 计数与额度估算，不请求翻译、不写 active。
 - **C · 首轮真实增量**：先把 plan 输出、实际 LLM 累计余额、预估字符与预计成本交负责人确认；获批后 build。逐条审查全部 delta，dry-run 复核后再单独批准 apply。发布后核对 active SHA、Reader 热加载、官方身份和备份。
 - **D · 定时任务（本期不做）**：至少完成若干次人工增量、回滚演练和额度对账后，再单独立项。第一版定时任务最多自动 plan/build 生成候选并报告，不自动 apply；timer 需独立审批与开关。
