@@ -437,3 +437,22 @@ func TestIncrementalEnglishFallbackRequiresSeparateApproval(t *testing.T) {
 		t.Fatalf("explicit English fallback acceptance was not honored: %v", err)
 	}
 }
+
+func TestIncrementalManualOverridePrecedesGlossary(t *testing.T) {
+	item := category{
+		ID: "CBT900", Name: "Electric Kettles",
+		Path: []PathNode{{ID: "CBT900", Name: "Electric Kettles"}},
+		Depth: 1, Status: "enabled",
+	}
+	active := snapshot{Version: version1, Categories: map[string]category{}}
+	source := snapshot{Version: version2, Categories: map[string]category{"CBT900": item}}
+	plain := buildIncrementalManifest(active, source, strings.Repeat("a", 64), nil)
+	if len(plain.Rows) != 1 || plain.Rows[0].Origin != "glossary" || plain.Rows[0].Label != "电水壶" {
+		t.Fatalf("incremental glossary was not applied: %+v", plain.Rows)
+	}
+	overrides := map[string]string{pathKey(item.Path): "手动水壶"}
+	manual := buildIncrementalManifest(active, source, strings.Repeat("a", 64), overrides)
+	if len(manual.Rows) != 1 || manual.Rows[0].Origin != "manual" || manual.Rows[0].Label != "手动水壶" {
+		t.Fatalf("manual override did not take priority over glossary: %+v", manual.Rows)
+	}
+}
