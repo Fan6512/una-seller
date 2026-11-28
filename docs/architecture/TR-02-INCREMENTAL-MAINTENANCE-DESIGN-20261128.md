@@ -113,7 +113,8 @@ assemble 从冻结 source + active 基线 + manifest + candidates + deferred + o
 - Retired 必须等于 active 历史 Retired 加本轮真实移除项，不得静默丢历史；其他 legacy snapshot metadata（如 Skipped）保持原值。
 - 未变化路径已有验收译文必须与 active 一致；仅元数据变化不得覆盖已验收译文。原译文为空、仍为官方英文或命中已知错误词时，可应用人工覆盖/术语；新启用且原先无有效译文的类目才可进入 LLM。新/变化路径不得继承旧路径译文。
 - manual override > glossary > 新 LLM candidate > 官方英文（空 `Zh`）；不使用普通未复核译文兜底。
-- 所有新/变化且需要翻译的 enabled 行都进入 review 文件，包含 ID、完整路径、原文、source SHA、候选中文、来源（manual/glossary/LLM/deferred）。
+- 即使官方元数据与路径均未变化，原译文为空或命中已知错误词时，只要有明确 manual override / glossary 修正，也生成逐条 review 行；没有修正来源时不对 unchanged 类目自动重试 LLM。
+- 所有新/变化且需要翻译的 enabled 行，以及上述明确修正行，都进入 review 文件，包含 ID、完整路径、原文、source SHA、候选中文、来源（manual/glossary/LLM/deferred）。
 - 所有官方已移除类目另进入 `removed_rows`，包含旧 ID、完整路径、原文、现有译文与 source SHA；审批模板为每个移除项提供独立 `accepted`，不得仅凭快照整体哈希自动接受删除。
 - 第一阶段要求**本轮全部新增/变化译文逐条人工确认**，不以小样本 95% 代替逐条审核；无译文回退官方英文必须明确显示并单独确认。
 - 审批文件绑定 active SHA、官方 version/MD5、source SHA、manifest SHA、candidate SHA、review SHA、reviewer，以及每个启用增量 ID 的 final label / accepted 判定和每个移除 ID 的 source SHA / accepted 判定；缺项、重复、过期、哈希不一致均拒绝。
@@ -128,7 +129,7 @@ publish 必须在 `llm-review-run.lock → update.lock` 下重新读取全部证
 - 默认 dry-run：只返回 before/after SHA、版本、delta 计数和 backup 名称，不写 active、backup 或 managed 标记。
 - `-apply` 才能执行：先按当前 active SHA 创建内容寻址备份，再用同目录临时文件 + fsync + rename + 目录 fsync 原子替换 active。已有 managed 标记必须保持存在且内容不被删除。
 - 发布失败不得删除 managed 标记；失败后停止并留证据。
-- rollback 需要 expected active SHA + backup SHA + 显式 `-apply`；验证备份 SHA 与 snapshot 可解析，先备份当前 active，再原子切回。rollback 不解除 managed 标记，不调用旧 updater。成功回滚后自动归档本轮增量证据；下一轮可重新 plan。
+- rollback 需要 expected active SHA + backup SHA + 显式 `-apply`；验证备份 SHA 与 snapshot 可解析，先备份当前 active，再原子切回。若当前轮次 manifest 存在，rollback target 必须等于该轮发布前的 active SHA，并在切换前验证 published receipt 与精确 approved receipt；错误目标或证据缺失时不得改写 active。rollback 不解除 managed 标记，不调用旧 updater。成功回滚后自动归档本轮增量证据；下一轮可重新 plan。
 - active 替换后通过 Reader 热加载；不得为词典切换无必要地重启 API。生产部署另行批准。
 
 ## 8. 第一阶段验收（保持简单、定点）
