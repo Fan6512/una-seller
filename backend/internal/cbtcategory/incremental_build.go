@@ -734,7 +734,7 @@ func AssembleIncremental(dir string) (IncrementalAssembleReport, error) {
 	review := incrementalReview{
 		ActiveSHA256: manifest.ActiveSHA256, SourceSHA256: manifest.SourceSHA256,
 		ManifestSHA256: manifestHash, CandidateSHA256: candidateHash,
-		Rows: make([]incrementalReviewRow, 0, len(manifest.Rows)),
+		Rows:        make([]incrementalReviewRow, 0, len(manifest.Rows)),
 		RemovedRows: make([]incrementalRemovedReviewRow, 0, len(manifest.RemovedIDs)),
 	}
 	for _, row := range manifest.Rows {
@@ -778,7 +778,7 @@ func AssembleIncremental(dir string) (IncrementalAssembleReport, error) {
 	approval := incrementalApproval{
 		ActiveSHA256: manifest.ActiveSHA256, SourceSHA256: manifest.SourceSHA256,
 		ManifestSHA256: manifestHash, CandidateSHA256: candidateHash, ReviewSHA256: reviewHash,
-		Rows: make([]incrementalApprovalRow, 0, len(review.Rows)),
+		Rows:        make([]incrementalApprovalRow, 0, len(review.Rows)),
 		RemovedRows: make([]incrementalApprovalRemoval, 0, len(review.RemovedRows)),
 	}
 	for _, row := range review.Rows {
