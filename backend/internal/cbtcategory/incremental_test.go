@@ -155,6 +155,15 @@ func TestIncrementalBuildAssemblePublishAndRollback(t *testing.T) {
 	if err != nil || assembled.ReviewRows != 2 || assembled.DeferredEnglish != 0 {
 		t.Fatalf("incremental assemble failed: %+v %v", assembled, err)
 	}
+	currentActive, err := os.ReadFile(filepath.Join(dir, activeFile))
+	if err != nil || !bytes.Equal(activeRaw, currentActive) {
+		t.Fatal("incremental build or assemble modified active.json")
+	}
+	for _, name := range []string{stagingFile, progressFile} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("incremental workflow reused legacy state file %s", name)
+		}
+	}
 	if assembled.ActiveSHA256 != plan.ActiveSHA256 || assembled.SourceSHA256 != plan.SourceSHA256 {
 		t.Fatal("assembled evidence does not bind to plan")
 	}
