@@ -1,6 +1,7 @@
 package cbtcategory
 
-import (\n\t"maps"
+import (
+	"maps"
 	"bytes"
 	"context"
 	"encoding/json"
