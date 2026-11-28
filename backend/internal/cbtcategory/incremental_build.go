@@ -234,6 +234,11 @@ func validateIncrementalManifest(active, source snapshot, manifest incrementalMa
 	return nil
 }
 
+func validIncrementalCandidateLabel(label string, item category) bool {
+	return validName(label) && validReviewLanguage(label, item) &&
+		!strings.ContainsAny(label, "\r\n|｜")
+}
+
 func countIncrementalTranslations(rows []incrementalRow) int {
 	count := 0
 	for _, row := range rows {
@@ -285,7 +290,7 @@ func loadIncrementalBuildState(dir string, activeHash, sourceSnapshotHash, manif
 		sourceRow, ok := allowed[id]
 		item := category{ID: id, Name: sourceRow.Original}
 		if !ok || row.ID != id || row.SourceSHA256 != sourceRow.SourceSHA256 ||
-			!validName(row.Label) || !validReviewLanguage(row.Label, item) || strings.ContainsAny(row.Label, "\r\n|｜") {
+			!validIncrementalCandidateLabel(row.Label, item) {
 			return candidates, deferred, fmt.Errorf("invalid or stale incremental candidate %s", id)
 		}
 	}
@@ -458,7 +463,7 @@ func runIncrementalBuild(ctx context.Context, dir string, maxRows, budget int, p
 		}
 		item := source.Categories[row.ID]
 		switch {
-		case validReviewLanguage(label, item):
+		case validIncrementalCandidateLabel(label, item):
 			candidates.Rows[row.ID] = incrementalCandidateRow{ID: row.ID, SourceSHA256: row.SourceSHA256, Label: label}
 			if _, err := writeIncrementalJSON(dir, incrementalCandidatesFile, candidates); err != nil {
 				return out, err
@@ -619,7 +624,7 @@ func validateIncrementalCandidateIdentity(active, source, candidate snapshot, ma
 					return fmt.Errorf("incremental candidate did not preserve existing label for %s", id)
 				}
 			case "pending":
-				if item.Zh != "" && !validReviewLanguage(item.Zh, item) {
+				if item.Zh != "" && !validIncrementalCandidateLabel(item.Zh, item) {
 					return fmt.Errorf("incremental candidate contains an invalid LLM label for %s", id)
 				}
 			default:
