@@ -330,6 +330,10 @@ func TestIncrementalPlanNoOpAndSameTimestampCollision(t *testing.T) {
 		result.Counts.MetadataChanged+result.Counts.Removed+result.Counts.TranslationNeeded != 0 {
 		t.Fatalf("same official version should be a no-op: %+v %v", result, err)
 	}
+	if _, err := AssembleIncremental(dir); err == nil ||
+		!strings.Contains(err.Error(), "dictionary is unchanged") {
+		t.Fatalf("unchanged official dictionary should not be assembled: %v", err)
+	}
 	tree := fixtureTree()
 	leaf := tree["CBT101"]
 	allowed := false
