@@ -784,7 +784,6 @@ func AssembleIncremental(dir string) (IncrementalAssembleReport, error) {
 	for _, row := range review.Rows {
 		approval.Rows = append(approval.Rows, incrementalApprovalRow{
 			ID: row.ID, SourceSHA256: row.SourceSHA256, FinalLabel: row.Candidate,
-			AcceptEnglishFallback: row.FallbackEnglish,
 		})
 	}
 	for _, row := range review.RemovedRows {
