@@ -390,9 +390,12 @@ func runIncrementalBuild(ctx context.Context, dir string, maxRows, budget int, p
 	}
 	defer lock.Close()
 	defer func() {
-		if usage, err := loadLLMUsage(dir); err == nil {
-			out.UsageChars = usage.Chars
+		usage, err := loadLLMUsage(dir)
+		if err != nil {
+			runErr = errors.Join(runErr, fmt.Errorf("LLM usage report unavailable: %w", err))
+			return
 		}
+		out.UsageChars = usage.Chars
 	}()
 	if err := ensureIncrementalManaged(dir); err != nil {
 		return out, err
