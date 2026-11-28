@@ -196,10 +196,12 @@ func PublishIncremental(dir string, input IncrementalPublishInput, apply bool) (
 			if !judgment.AcceptEnglishFallback || judgment.FinalLabel != row.Original {
 				return out, fmt.Errorf("English fallback requires explicit acceptance for %s", row.ID)
 			}
-			item.Zh = ""
+			if row.Origin != "existing" {
+				item.Zh = ""
+			}
 		} else {
-			if judgment.AcceptEnglishFallback || !validIncrementalCandidateLabel(judgment.FinalLabel, item) {
-				return out, fmt.Errorf("invalid final Chinese label for %s", row.ID)
+			if judgment.AcceptEnglishFallback {
+				return out, fmt.Errorf("unexpected English fallback acceptance for %s", row.ID)
 			}
 			switch row.Origin {
 			case "manual", "glossary", "existing":
@@ -209,6 +211,9 @@ func PublishIncremental(dir string, input IncrementalPublishInput, apply bool) (
 			case "llm":
 				// The reviewer may correct an LLM candidate, but must approve
 				// the exact final label that will be published.
+				if !validIncrementalCandidateLabel(judgment.FinalLabel, item) {
+					return out, fmt.Errorf("invalid final Chinese label for %s", row.ID)
+				}
 			default:
 				return out, fmt.Errorf("unknown incremental review origin for %s", row.ID)
 			}

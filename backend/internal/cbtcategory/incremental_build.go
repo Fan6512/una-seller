@@ -643,13 +643,15 @@ func validateIncrementalCandidateIdentity(active, source, candidate snapshot, ma
 			}
 		}
 		if existed && slices.Equal(old.Path, official.Path) {
-			if !hasRow || !row.NeedsTranslation {
-				if item.Zh != old.Zh {
-					return fmt.Errorf("incremental candidate overwrote unchanged translation for %s", id)
-				}
+			newlyEnabledUntranslated := old.Status != "enabled" && official.Status == "enabled" &&
+				(old.Zh == "" || old.Zh == old.Name)
+			if (!newlyEnabledUntranslated || !hasRow) && item.Zh != old.Zh {
+				return fmt.Errorf("incremental candidate overwrote unchanged translation for %s", id)
 			}
 		} else if official.Status == "enabled" && !hasRow {
 			return fmt.Errorf("incremental candidate omitted an enabled delta row for %s", id)
+		} else if official.Status != "enabled" && item.Zh != "" {
+			return fmt.Errorf("incremental candidate added a translation to a new or changed disabled category: %s", id)
 		}
 	}
 	for _, id := range manifest.RemovedIDs {

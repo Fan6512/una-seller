@@ -502,3 +502,39 @@ func TestIncrementalBuildFailureReportsReservationAndPendingRow(t *testing.T) {
 		t.Fatalf("failed upstream attempt did not retain its pending marker: %v", err)
 	}
 }
+
+func TestIncrementalMetadataPreservesPublishedLabel(t *testing.T) {
+	item := category{
+		ID: "CBT900", Name: "Electric Kettles",
+		Path:  []PathNode{{ID: "CBT900", Name: "Electric Kettles"}},
+		Depth: 1, Status: "enabled", Zh: "已复核电热水壶",
+	}
+	active := snapshot{Version: version{Created: version1}, Categories: map[string]category{item.ID: item}}
+	official := item
+	official.Zh = ""
+	official.ListingAllowed = true
+	source := snapshot{Version: version{Created: version2}, Categories: map[string]category{item.ID: official}}
+	overrides := map[string]string{pathKey(item.Path): "人工水壶"}
+	manifest := buildIncrementalManifest(active, source, strings.Repeat("a", 64), overrides)
+	if len(manifest.Rows) != 1 || manifest.Rows[0].Origin != "existing" || manifest.Rows[0].Label != item.Zh {
+		t.Fatalf("metadata-only change replaced a published translation: %+v", manifest.Rows)
+	}
+	candidate := snapshot{Version: source.Version, Categories: map[string]category{item.ID: categoryWithLabel(official, item.Zh)}}
+	if err := validateIncrementalCandidateIdentity(active, source, candidate, manifest); err != nil {
+		t.Fatal(err)
+	}
+	candidate.Categories[item.ID] = categoryWithLabel(official, "人工水壶")
+	if err := validateIncrementalCandidateIdentity(active, source, candidate, manifest); err == nil {
+		t.Fatal("metadata-only candidate overwrote a published translation")
+	}
+
+	item.Status, item.Zh = "disabled", ""
+	active.Categories[item.ID] = item
+	manifest = buildIncrementalManifest(active, source, strings.Repeat("a", 64), overrides)
+	if len(manifest.Rows) != 1 || manifest.Rows[0].Origin != "manual" || manifest.Rows[0].NeedsTranslation {
+		t.Fatalf("newly enabled untranslated category did not use its manual override: %+v", manifest.Rows)
+	}
+	if err := validateIncrementalCandidateIdentity(active, source, candidate, manifest); err != nil {
+		t.Fatalf("newly enabled manual translation was rejected: %v", err)
+	}
+}

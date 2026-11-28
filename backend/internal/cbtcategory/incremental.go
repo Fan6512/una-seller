@@ -402,6 +402,9 @@ func buildIncrementalManifest(active, source snapshot, activeHash string, overri
 		row.SourceSHA256 = sourceHash(row.Source)
 		if item.Status == "enabled" && kind != "unchanged" {
 			switch {
+			case !needsTranslation:
+				row.Origin = "existing"
+				row.Label = old.Zh
 			case overrides[pathKey(item.Path)] != "":
 				row.Origin = "manual"
 				row.Label = overrides[pathKey(item.Path)]
@@ -410,13 +413,9 @@ func buildIncrementalManifest(active, source snapshot, activeHash string, overri
 				row.Origin = "glossary"
 				row.Label = incrementalGlossaryLabel(item)
 				row.NeedsTranslation = false
-			case needsTranslation:
+			default:
 				row.Origin = "pending"
 				row.NeedsTranslation = true
-			default:
-				row.Origin = "existing"
-				row.Label = old.Zh
-				row.NeedsTranslation = false
 			}
 			out.Rows = append(out.Rows, row)
 		} else if needsTranslation {

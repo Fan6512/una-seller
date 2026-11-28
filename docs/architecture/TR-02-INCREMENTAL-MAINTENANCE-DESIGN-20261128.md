@@ -109,7 +109,7 @@ assemble 从冻结 source + active 基线 + manifest + candidates + deferred + o
 
 - 官方 version、category 数量、所有 ID、Name、ParentID、Depth、HasChildren、ListingAllowed、Status、完整 Path 必须与冻结官方 source 完全一致。
 - Retired 必须等于 active 历史 Retired 加本轮真实移除项，不得静默丢历史；其他 legacy snapshot metadata（如 Skipped）保持原值。
-- 未变化路径的 `Zh` 必须与 active 一致；新/变化路径不得继承旧路径译文。
+- 未变化路径的 `Zh` 必须与 active 一致（唯有新启用且原先无译文的类目可生成候选）；仅元数据变化不得将人工覆盖或术语写入原已验收译文。新/变化路径不得继承旧路径译文。
 - manual override > glossary > 新 LLM candidate > 官方英文（空 `Zh`）；不使用普通未复核译文兜底。
 - 所有新/变化且需要翻译的 enabled 行都进入 review 文件，包含 ID、完整路径、原文、source SHA、候选中文、来源（manual/glossary/LLM/deferred）。
 - 所有官方已移除类目另进入 `removed_rows`，包含旧 ID、完整路径、原文、现有译文与 source SHA；审批模板为每个移除项提供独立 `accepted`，不得仅凭快照整体哈希自动接受删除。
