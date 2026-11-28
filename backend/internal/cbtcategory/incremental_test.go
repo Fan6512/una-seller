@@ -268,6 +268,26 @@ func TestIncrementalBuildAssemblePublishAndRollback(t *testing.T) {
 	if err != nil || !bytes.Equal(approvedEvidence, approvalRaw) {
 		t.Fatal("publish did not preserve the exact externally supplied approval evidence")
 	}
+	var publishedReceipt incrementalPublishedReceipt
+	if err := readJSONFile(filepath.Join(dir, incrementalPublishedFile), &publishedReceipt); err != nil ||
+		publishedReceipt.BeforeSHA256 != plan.ActiveSHA256 || publishedReceipt.AfterSHA256 != published.AfterSHA256 ||
+		publishedReceipt.ApprovalSHA256 != incrementalHash(approvalRaw) {
+		t.Fatalf("publish receipt does not bind the exact approved active switch: %+v %v", publishedReceipt, err)
+	}
+	publishedActiveRaw, err := os.ReadFile(filepath.Join(dir, activeFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, activeFile), append(slices.Clone(publishedActiveRaw), ' '), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := planIncremental(context.Background(), dir, server.Client(), server.URL+"/sites/CBT/categories/all"); err == nil ||
+		!strings.Contains(err.Error(), "does not match the previous incremental publish receipt") {
+		t.Fatalf("plan accepted an active snapshot modified after publication: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, activeFile), publishedActiveRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
 	active, err := loadSnapshot(filepath.Join(dir, activeFile))
 	if err != nil {
 		t.Fatal(err)
@@ -306,6 +326,10 @@ func TestIncrementalBuildAssemblePublishAndRollback(t *testing.T) {
 	archivedApprovalRaw, err := os.ReadFile(archivedApproval)
 	if err != nil || !bytes.Equal(archivedApprovalRaw, approvalRaw) {
 		t.Fatal("successful rollback did not archive the exact approved evidence")
+	}
+	archivedPublish := filepath.Join(dir, "incremental-archive", plan.ManifestSHA256[:12]+"-"+incrementalPublishedFile)
+	if _, err := os.Stat(archivedPublish); err != nil {
+		t.Fatal("successful rollback did not archive the exact active-switch receipt")
 	}
 	if _, err := planIncremental(context.Background(), dir, server.Client(), server.URL+"/sites/CBT/categories/all"); err != nil {
 		t.Fatalf("new incremental plan after rollback failed: %v", err)

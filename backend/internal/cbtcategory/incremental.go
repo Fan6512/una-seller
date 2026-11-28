@@ -26,6 +26,7 @@ const (
 	incrementalReviewFile     = "llm-incremental-review.json"
 	incrementalApprovalFile   = "llm-incremental-approval.json"
 	incrementalApprovedFile   = "llm-incremental-approved.json"
+	incrementalPublishedFile  = "llm-incremental-published.json"
 )
 
 type incrementalCounts struct {
@@ -171,7 +172,7 @@ func ensureNoIncrementalPending(dir string) error {
 func incrementalProgressExists(dir string) (bool, error) {
 	for _, name := range []string{
 		incrementalCandidatesFile, incrementalDeferredFile, incrementalReceiptsFile,
-		incrementalCandidateFile, incrementalReviewFile, incrementalApprovalFile, incrementalApprovedFile,
+		incrementalCandidateFile, incrementalReviewFile, incrementalApprovalFile, incrementalApprovedFile, incrementalPublishedFile,
 	} {
 		_, err := os.Lstat(filepath.Join(dir, name))
 		if err == nil {
@@ -303,6 +304,18 @@ func prepareIncrementalPlanRotation(dir string, active snapshot, activeHash stri
 	}
 	if active.Version != previous.SourceVersion {
 		return errors.New("active dictionary changed outside the previous incremental release; manual investigation required")
+	}
+	publishedRaw, publishedErr := readIncrementalFile(filepath.Join(dir, incrementalPublishedFile))
+	var published incrementalPublishedReceipt
+	if publishedErr != nil || json.Unmarshal(publishedRaw, &published) != nil ||
+		published.BeforeSHA256 != previous.ActiveSHA256 || published.AfterSHA256 != activeHash ||
+		published.SourceSHA256 != previous.SourceSHA256 || published.ManifestSHA256 != manifestHash ||
+		!validReleaseHash(published.ApprovalSHA256) {
+		return errors.New("active dictionary does not match the previous incremental publish receipt; manual investigation required")
+	}
+	approvedRaw, approvedErr := readIncrementalFile(filepath.Join(dir, incrementalApprovedFile))
+	if approvedErr != nil || incrementalHash(approvedRaw) != published.ApprovalSHA256 {
+		return errors.New("previous incremental approval receipt is missing or invalid; manual investigation required")
 	}
 	backup, err := readIncrementalFile(filepath.Join(dir, releaseBackupName(previous.ActiveSHA256)))
 	if err != nil || incrementalHash(backup) != previous.ActiveSHA256 {

@@ -17,6 +17,14 @@ type IncrementalPublishInput struct {
 	ActiveSHA256   string
 }
 
+type incrementalPublishedReceipt struct {
+	BeforeSHA256   string `json:"before_sha256"`
+	AfterSHA256    string `json:"after_sha256"`
+	SourceSHA256   string `json:"source_sha256"`
+	ManifestSHA256 string `json:"manifest_sha256"`
+	ApprovalSHA256 string `json:"approval_sha256"`
+}
+
 type IncrementalSwitchReport struct {
 	Applied      bool   `json:"applied"`
 	BeforeSHA256 string `json:"before_sha256"`
@@ -280,6 +288,29 @@ func PublishIncremental(dir string, input IncrementalPublishInput, apply bool) (
 		}
 	default:
 		return out, approvedErr
+	}
+	publishedReceipt := incrementalPublishedReceipt{
+		BeforeSHA256: manifest.ActiveSHA256, AfterSHA256: finalHash,
+		SourceSHA256: manifest.SourceSHA256, ManifestSHA256: manifestHash,
+		ApprovalSHA256: input.ApprovalSHA256,
+	}
+	publishedReceiptRaw, _, err := incrementalJSON(publishedReceipt)
+	if err != nil {
+		return out, err
+	}
+	publishedPath := filepath.Join(dir, incrementalPublishedFile)
+	existingPublished, publishedErr := readIncrementalFile(publishedPath)
+	switch {
+	case publishedErr == nil:
+		if !bytes.Equal(existingPublished, publishedReceiptRaw) {
+			return out, errors.New("a different incremental publish receipt already exists; archive and inspect before publishing")
+		}
+	case errors.Is(publishedErr, os.ErrNotExist):
+		if err := writeReleaseBytes(dir, incrementalPublishedFile, publishedReceiptRaw); err != nil {
+			return out, fmt.Errorf("could not preserve incremental publish receipt: %w", err)
+		}
+	default:
+		return out, publishedErr
 	}
 	if err := switchIncrementalLocked(dir, manifest.ActiveSHA256, activeRaw, finalRaw); err != nil {
 		return out, err
