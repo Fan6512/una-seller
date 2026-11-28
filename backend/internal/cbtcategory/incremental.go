@@ -341,6 +341,16 @@ func categoryMetadataEqual(a, b category) bool {
 		a.Status == b.Status
 }
 
+func hasAcceptedIncrementalLabel(item category) bool {
+	if item.Zh == "" || item.Zh == item.Name {
+		return false
+	}
+	if term, ok := categoryTerms[item.Name]; ok && item.Zh == term.bad {
+		return false
+	}
+	return true
+}
+
 func incrementalGlossaryLabel(item category) string {
 	term, ok := categoryTerms[item.Name]
 	if !ok {
