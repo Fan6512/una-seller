@@ -346,3 +346,76 @@ func TestSafeIncrementalLLMSourceRejectsAmbiguousPaths(t *testing.T) {
 		t.Fatal("oversized full category path was accepted")
 	}
 }
+
+
+func TestIncrementalEnglishFallbackRequiresSeparateApproval(t *testing.T) {
+	dir, _, _, server, _ := prepareIncrementalFixture(t)
+	plan := runIncrementalPlanFixture(t, dir, server)
+	translator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var body llmReviewRequest
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"from": "en", "to": "zh",
+			"trans_result": []map[string]string{{"src": body.Query, "dst": body.Query}},
+		})
+	}))
+	defer translator.Close()
+	provider := llmReviewProvider{
+		appID: "fixture", key: "fixture", endpoint: translator.URL,
+		client: translator.Client(), limit: LLMReviewHardLimit,
+	}
+	build, err := runIncrementalBuild(context.Background(), dir, 200, LLMReviewHardLimit, provider)
+	if err != nil || build.Deferred != 1 || build.RemainingRows != 0 {
+		t.Fatalf("English fallback was not recorded as deferred: %+v %v", build, err)
+	}
+	if _, err := AssembleIncremental(dir); err != nil {
+		t.Fatal(err)
+	}
+	var approval incrementalApproval
+	if err := readJSONFile(filepath.Join(dir, incrementalApprovalFile), &approval); err != nil {
+		t.Fatal(err)
+	}
+	approval.Reviewer = "fixture-reviewer"
+	for i := range approval.Rows {
+		approval.Rows[i].Accepted = true
+		if approval.Rows[i].ID == "CBT201" && approval.Rows[i].AcceptEnglishFallback {
+			t.Fatal("approval template pre-accepted an English fallback")
+		}
+	}
+	for i := range approval.RemovedRows {
+		approval.RemovedRows[i].Accepted = true
+	}
+	approvalRaw, _, err := incrementalJSON(approval)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvalPath := filepath.Join(dir, "fallback-approval.json")
+	if err := os.WriteFile(approvalPath, approvalRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	input := IncrementalPublishInput{
+		ApprovalPath: approvalPath, ApprovalSHA256: incrementalHash(approvalRaw),
+		ActiveSHA256: plan.ActiveSHA256,
+	}
+	if _, err := PublishIncremental(dir, input, false); err == nil {
+		t.Fatal("publish accepted an English fallback without its separate acceptance flag")
+	}
+	for i := range approval.Rows {
+		if approval.Rows[i].ID == "CBT201" {
+			approval.Rows[i].AcceptEnglishFallback = true
+		}
+	}
+	approvalRaw, _, err = incrementalJSON(approval)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(approvalPath, approvalRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	input.ApprovalSHA256 = incrementalHash(approvalRaw)
+	if _, err := PublishIncremental(dir, input, false); err != nil {
+		t.Fatalf("explicit English fallback acceptance was not honored: %v", err)
+	}
+}
