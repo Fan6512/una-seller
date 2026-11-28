@@ -85,6 +85,7 @@ type IncrementalAssembleReport struct {
 	ApprovalTemplate string            `json:"approval_template"`
 	Counts           incrementalCounts `json:"counts"`
 	ReviewRows       int               `json:"review_rows"`
+	RemovedRows      int               `json:"removed_rows"`
 	DeferredEnglish  int               `json:"deferred_english"`
 }
 
@@ -284,7 +285,7 @@ func loadIncrementalBuildState(dir string, activeHash, sourceSnapshotHash, manif
 		sourceRow, ok := allowed[id]
 		item := category{ID: id, Name: sourceRow.Original}
 		if !ok || row.ID != id || row.SourceSHA256 != sourceRow.SourceSHA256 ||
-			!validReviewLanguage(row.Label, item) || strings.ContainsAny(row.Label, "\\r\\n|｜") {
+			!validName(row.Label) || !validReviewLanguage(row.Label, item) || strings.ContainsAny(row.Label, "\r\n|｜") {
 			return candidates, deferred, fmt.Errorf("invalid or stale incremental candidate %s", id)
 		}
 	}
@@ -513,12 +514,22 @@ type incrementalReviewRow struct {
 	FallbackEnglish bool       `json:"fallback_english"`
 }
 
+type incrementalRemovedReviewRow struct {
+	ID            string     `json:"id"`
+	Path          []PathNode `json:"path"`
+	Source        string     `json:"source"`
+	SourceSHA256  string     `json:"source_sha256"`
+	Original      string     `json:"original"`
+	ExistingLabel string     `json:"existing_label,omitempty"`
+}
+
 type incrementalReview struct {
-	ActiveSHA256    string                 `json:"active_sha256"`
-	SourceSHA256    string                 `json:"source_sha256"`
-	ManifestSHA256  string                 `json:"manifest_sha256"`
-	CandidateSHA256 string                 `json:"candidate_sha256"`
-	Rows            []incrementalReviewRow `json:"rows"`
+	ActiveSHA256    string                        `json:"active_sha256"`
+	SourceSHA256    string                        `json:"source_sha256"`
+	ManifestSHA256  string                        `json:"manifest_sha256"`
+	CandidateSHA256 string                        `json:"candidate_sha256"`
+	Rows            []incrementalReviewRow        `json:"rows"`
+	RemovedRows     []incrementalRemovedReviewRow `json:"removed_rows"`
 }
 
 type incrementalApprovalRow struct {
@@ -529,14 +540,21 @@ type incrementalApprovalRow struct {
 	AcceptEnglishFallback bool   `json:"accept_english_fallback"`
 }
 
+type incrementalApprovalRemoval struct {
+	ID           string `json:"id"`
+	SourceSHA256 string `json:"source_sha256"`
+	Accepted     bool   `json:"accepted"`
+}
+
 type incrementalApproval struct {
-	ActiveSHA256    string                   `json:"active_sha256"`
-	SourceSHA256    string                   `json:"source_sha256"`
-	ManifestSHA256  string                   `json:"manifest_sha256"`
-	CandidateSHA256 string                   `json:"candidate_sha256"`
-	ReviewSHA256    string                   `json:"review_sha256"`
-	Reviewer        string                   `json:"reviewer"`
-	Rows            []incrementalApprovalRow `json:"rows"`
+	ActiveSHA256    string                       `json:"active_sha256"`
+	SourceSHA256    string                       `json:"source_sha256"`
+	ManifestSHA256  string                       `json:"manifest_sha256"`
+	CandidateSHA256 string                       `json:"candidate_sha256"`
+	ReviewSHA256    string                       `json:"review_sha256"`
+	Reviewer        string                       `json:"reviewer"`
+	Rows            []incrementalApprovalRow     `json:"rows"`
+	RemovedRows     []incrementalApprovalRemoval `json:"removed_rows"`
 }
 
 func expectedIncrementalRetired(active snapshot, manifest incrementalManifest) map[string][]category {
@@ -712,6 +730,7 @@ func AssembleIncremental(dir string) (IncrementalAssembleReport, error) {
 		ActiveSHA256: manifest.ActiveSHA256, SourceSHA256: manifest.SourceSHA256,
 		ManifestSHA256: manifestHash, CandidateSHA256: candidateHash,
 		Rows: make([]incrementalReviewRow, 0, len(manifest.Rows)),
+		RemovedRows: make([]incrementalRemovedReviewRow, 0, len(manifest.RemovedIDs)),
 	}
 	for _, row := range manifest.Rows {
 		item := target.Categories[row.ID]
@@ -736,6 +755,17 @@ func AssembleIncremental(dir string) (IncrementalAssembleReport, error) {
 			Origin: origin, FallbackEnglish: fallback,
 		})
 	}
+	for _, id := range manifest.RemovedIDs {
+		old, ok := active.Categories[id]
+		if !ok {
+			return out, fmt.Errorf("removed category is missing from active snapshot: %s", id)
+		}
+		sourceText := reviewSource(old.Path, true)
+		review.RemovedRows = append(review.RemovedRows, incrementalRemovedReviewRow{
+			ID: id, Path: slices.Clone(old.Path), Source: sourceText,
+			SourceSHA256: sourceHash(sourceText), Original: old.Name, ExistingLabel: old.Zh,
+		})
+	}
 	reviewHash, err := writeIncrementalJSON(dir, incrementalReviewFile, review)
 	if err != nil {
 		return out, err
@@ -744,11 +774,17 @@ func AssembleIncremental(dir string) (IncrementalAssembleReport, error) {
 		ActiveSHA256: manifest.ActiveSHA256, SourceSHA256: manifest.SourceSHA256,
 		ManifestSHA256: manifestHash, CandidateSHA256: candidateHash, ReviewSHA256: reviewHash,
 		Rows: make([]incrementalApprovalRow, 0, len(review.Rows)),
+		RemovedRows: make([]incrementalApprovalRemoval, 0, len(review.RemovedRows)),
 	}
 	for _, row := range review.Rows {
 		approval.Rows = append(approval.Rows, incrementalApprovalRow{
 			ID: row.ID, SourceSHA256: row.SourceSHA256, FinalLabel: row.Candidate,
 			AcceptEnglishFallback: row.FallbackEnglish,
+		})
+	}
+	for _, row := range review.RemovedRows {
+		approval.RemovedRows = append(approval.RemovedRows, incrementalApprovalRemoval{
+			ID: row.ID, SourceSHA256: row.SourceSHA256,
 		})
 	}
 	if _, err := writeIncrementalJSON(dir, incrementalApprovalFile, approval); err != nil {
@@ -758,7 +794,8 @@ func AssembleIncremental(dir string) (IncrementalAssembleReport, error) {
 		ActiveSHA256: manifest.ActiveSHA256, SourceSHA256: manifest.SourceSHA256,
 		ManifestSHA256: manifestHash, CandidateSHA256: candidateHash,
 		ReviewSHA256: reviewHash, ApprovalTemplate: incrementalApprovalFile,
-		Counts: manifest.Counts, ReviewRows: len(review.Rows), DeferredEnglish: deferredCount,
+		Counts: manifest.Counts, ReviewRows: len(review.Rows), RemovedRows: len(review.RemovedRows),
+		DeferredEnglish: deferredCount,
 	}
 	return out, nil
 }
