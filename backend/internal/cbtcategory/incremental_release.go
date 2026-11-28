@@ -53,6 +53,9 @@ func PublishIncremental(dir string, input IncrementalPublishInput, apply bool) (
 	if err != nil {
 		return out, err
 	}
+	if manifest.NoOp {
+		return out, errors.New("official CBT dictionary is unchanged; incremental publish is not required")
+	}
 	if manifest.ActiveSHA256 != input.ActiveSHA256 {
 		return out, errors.New("publish active SHA256 does not match the frozen plan")
 	}
