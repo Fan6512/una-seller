@@ -195,7 +195,7 @@ func PublishIncremental(dir string, input IncrementalPublishInput, apply bool) (
 			}
 			item.Zh = ""
 		} else {
-			if judgment.AcceptEnglishFallback || !validReviewLanguage(judgment.FinalLabel, item) {
+			if judgment.AcceptEnglishFallback || !validIncrementalCandidateLabel(judgment.FinalLabel, item) {
 				return out, fmt.Errorf("invalid final Chinese label for %s", row.ID)
 			}
 			switch row.Origin {
