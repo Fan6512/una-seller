@@ -72,7 +72,7 @@ func fixedPoint(whole string, places int) string {
 // runtime route or UI. Do not expose it before reconciliation is verified.
 // EstimateProfitFromVerifiedNet never derives net USD from order total,
 // tax base, sale_fee.net, charge totals, or listing net_proceeds.
-func EstimateProfitFromVerifiedNet(receipt VerifiedUSDNet, fx ProfitFXRate, purchaseCNY, extraCNY string) (EstimatedProfitUSD, error) {
+func EstimateProfitFromVerifiedNet(receipt VerifiedUSDNet, fx ProfitFXRate, purchaseCNY, packingCNY string) (EstimatedProfitUSD, error) {
 	if strings.TrimSpace(receipt.Source) == "" || receipt.SettledAt.IsZero() {
 		return EstimatedProfitUSD{}, ErrProfitInputsInvalid
 	}
@@ -81,10 +81,10 @@ func EstimateProfitFromVerifiedNet(receipt VerifiedUSDNet, fx ProfitFXRate, purc
 
 // calculateProfitUSD shares exact arithmetic, not evidence semantics. Callers
 // must validate their own estimated-versus-settled net source before using it.
-func calculateProfitUSD(amount string, fx ProfitFXRate, purchaseCNY, extraCNY string) (EstimatedProfitUSD, error) {
+func calculateProfitUSD(amount string, fx ProfitFXRate, purchaseCNY, packingCNY string) (EstimatedProfitUSD, error) {
 	if !moneyUSDPattern.MatchString(amount) || !fxRatePattern.MatchString(fx.CNYPerUSD) ||
 		strings.TrimSpace(fx.Source) == "" || fx.AsOf.IsZero() ||
-		!purchaseCostPattern.MatchString(purchaseCNY) || !purchaseCostPattern.MatchString(extraCNY) {
+		!purchaseCostPattern.MatchString(purchaseCNY) || !purchaseCostPattern.MatchString(packingCNY) {
 		return EstimatedProfitUSD{}, ErrProfitInputsInvalid
 	}
 	net, _ := ratOf(amount)
@@ -93,8 +93,8 @@ func calculateProfitUSD(amount string, fx ProfitFXRate, purchaseCNY, extraCNY st
 		return EstimatedProfitUSD{}, ErrProfitInputsInvalid
 	}
 	purchase, _ := ratOf(purchaseCNY)
-	extra, _ := ratOf(extraCNY)
-	costUSD := new(big.Rat).Quo(new(big.Rat).Add(purchase, extra), rate)
+	packing, _ := ratOf(packingCNY)
+	costUSD := new(big.Rat).Quo(new(big.Rat).Add(purchase, packing), rate)
 	profit := new(big.Rat).Sub(net, costUSD)
 	out := EstimatedProfitUSD{NetUSD: fixedPoint(roundRatio(net, 100), 2),
 		ProfitUSD: fixedPoint(roundRatio(profit, 100), 2), FX: fx}
