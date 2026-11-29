@@ -67,12 +67,12 @@ export default function ExpectedProfitPanel({order, scope, disabled, billingChec
     if (!path || loadedPath.current!==path || !data || disabled || loading || needsRefresh || action.current) return;
     const onlyCost=costOnly && !clear;
     if (!clear && ((!onlyCost && (!data.can_confirm || !/^-?(0|[1-9][0-9]{0,15})(\.[0-9]{1,8})?$/.test(net))) ||
-        (onlyCost && !data.can_set_extra_cost) || !/^(0|[1-9][0-9]{0,11})(\.[0-9]{1,2})?$/.test(extra))) {
-      setError(onlyCost?"请输入真实人民币额外成本（实际为零请填0）":"请输入已核实的订单级美元预计净额及人民币额外成本（实际为零请填0）"); return;
+        (onlyCost && !(data.can_set_packing_cost || data.can_set_extra_cost)) || !/^(0|[1-9][0-9]{0,11})(\.[0-9]{1,2})?$/.test(extra))) {
+      setError(onlyCost?"请输入真实人民币打包成本（实际为零请填0）":"请输入已核实的订单级美元预计净额及人民币打包成本（实际为零请填0）"); return;
     }
-    if (!window.confirm(clear ? "清除这笔订单的预计净额确认？额外成本保留。" : onlyCost ?
+    if (!window.confirm(clear ? "清除这笔订单的预计净额确认？打包成本保留。" : onlyCost ?
       "确认这笔订单的人民币打包成本准确？这不会确认平台净额。" :
-      "确认卖家中心显示的是当前订单的美元预计净回款（已包含应扣费用与退款，非商品售价或货件合计），且额外成本准确？")) return;
+      "确认卖家中心显示的是当前订单的美元预计净回款（已包含应扣费用与退款，非商品售价或货件合计），且打包成本准确？")) return;
     const request=new AbortController();
     action.current=request; setBusy(true); setError("");
     try {
