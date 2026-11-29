@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import { orderDate, orderMoney, orderUSD, type OrderRecord, type OrderScope } from "./orders";
+import { orderDate, orderUSD, type OrderRecord, type OrderScope } from "./orders";
 import { StoreRequestError, storeRequest } from "./stores";
 import ExpectedProfitPanel from "./ExpectedProfitPanel";
 import OrderActualProfitPanel from "./OrderActualProfitPanel";
