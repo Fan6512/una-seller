@@ -1,5 +1,5 @@
 -- FIN-02A: independently collected billing estimates, not confirmation or settlement.
--- Extra cost is an explicit owner input independent of the net source.
+-- Packing cost is an explicit owner input independent of the net source.
 ALTER TABLE app.meli_orders
     ADD COLUMN IF NOT EXISTS expected_profit_billing_estimate jsonb
     CHECK (expected_profit_billing_estimate IS NULL OR jsonb_typeof(expected_profit_billing_estimate) = 'object'),
