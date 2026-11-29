@@ -28,27 +28,27 @@ type ExpectedOrderProfitUSD struct {
 }
 
 // EstimateProfitFromExpectedNet requires an explicitly confirmed expected net,
-// actual CNY costs and an explicit dated accounting FX rate. A blank extra
+// actual CNY costs and an explicit dated accounting FX rate. A blank packing
 // cost is unknown, not zero. Already-netted platform fees are not deducted again.
-func EstimateProfitFromExpectedNet(net ConfirmedExpectedUSDNet, fx ProfitFXRate, purchaseCNY, extraCNY string) (ExpectedOrderProfitUSD, error) {
+func EstimateProfitFromExpectedNet(net ConfirmedExpectedUSDNet, fx ProfitFXRate, purchaseCNY, packingCNY string) (ExpectedOrderProfitUSD, error) {
 	if net.Source != ExpectedNetSellerCenter || net.ObservedAt.IsZero() {
 		return ExpectedOrderProfitUSD{}, ErrProfitInputsInvalid
 	}
-	return estimateProfitWithSource(net.Amount, net.Source, "", net.ObservedAt, "expected", fx, purchaseCNY, extraCNY)
+	return estimateProfitWithSource(net.Amount, net.Source, "", net.ObservedAt, "expected", fx, purchaseCNY, packingCNY)
 }
 
 // EstimateProfitFromBillingNet never turns an estimate into a confirmed net.
-// Costs still require actual values, including an explicit zero extra cost.
-func EstimateProfitFromBillingNet(net BillingEstimatedUSDNet, fx ProfitFXRate, purchaseCNY, extraCNY string) (ExpectedOrderProfitUSD, error) {
+// Costs still require actual values, including an explicit zero packing cost.
+func EstimateProfitFromBillingNet(net BillingEstimatedUSDNet, fx ProfitFXRate, purchaseCNY, packingCNY string) (ExpectedOrderProfitUSD, error) {
 	if net.Source != ExpectedNetBillingEstimate || net.ObservedAt.IsZero() ||
 		(net.Risk != "" && net.Risk != BillingEstimateShipmentUnknown) {
 		return ExpectedOrderProfitUSD{}, ErrProfitInputsInvalid
 	}
-	return estimateProfitWithSource(net.Amount, net.Source, net.Risk, net.ObservedAt, "billing_estimate", fx, purchaseCNY, extraCNY)
+	return estimateProfitWithSource(net.Amount, net.Source, net.Risk, net.ObservedAt, "billing_estimate", fx, purchaseCNY, packingCNY)
 }
 
-func estimateProfitWithSource(amount, source, risk string, observedAt time.Time, kind string, fx ProfitFXRate, purchaseCNY, extraCNY string) (ExpectedOrderProfitUSD, error) {
-	profit, err := calculateProfitUSD(amount, fx, purchaseCNY, extraCNY)
+func estimateProfitWithSource(amount, source, risk string, observedAt time.Time, kind string, fx ProfitFXRate, purchaseCNY, packingCNY string) (ExpectedOrderProfitUSD, error) {
+	profit, err := calculateProfitUSD(amount, fx, purchaseCNY, packingCNY)
 	if err != nil {
 		return ExpectedOrderProfitUSD{}, err
 	}
@@ -56,8 +56,8 @@ func estimateProfitWithSource(amount, source, risk string, observedAt time.Time,
 	usd, _ := ratOf(amount)
 	rate, _ := ratOf(fx.CNYPerUSD)
 	purchase, _ := ratOf(purchaseCNY)
-	extra, _ := ratOf(extraCNY)
-	cny := new(big.Rat).Sub(new(big.Rat).Mul(usd, rate), new(big.Rat).Add(purchase, extra))
+	packing, _ := ratOf(packingCNY)
+	cny := new(big.Rat).Sub(new(big.Rat).Mul(usd, rate), new(big.Rat).Add(purchase, packing))
 	return ExpectedOrderProfitUSD{
 		ProfitCNY:          fixedPoint(roundRatio(cny, 100), 2),
 		EstimatedProfitUSD: profit,
