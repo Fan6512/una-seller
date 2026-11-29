@@ -106,7 +106,6 @@ func calculateProfitUSD(amount string, fx ProfitFXRate, purchaseCNY, packingCNY 
 	return out, nil
 }
 
-
 const OrderProfitNetSellerCenter = "seller_center_order_total"
 
 // ConfirmedOrderProfitUSDNet is a manually verified order-level total from
