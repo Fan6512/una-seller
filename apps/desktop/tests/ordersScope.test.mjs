@@ -547,12 +547,14 @@ try {
     ![...document.querySelectorAll("button")].some((item) => item.textContent === "订单设置"),
     "nonexistent finance settings should not be visible");
   const profit = () => document.querySelector('section[aria-label="订单账单与利润"]');
-  assert(billingFetches === 0 && profit()?.textContent.includes("待核账"), "billing ran automatically or invented net proceeds");
+  assert(billingFetches === 0 && profit()?.textContent.includes("订单利润（人民币）") &&
+    !profit()?.textContent.includes("实际结算回款"), "opening order must not auto-fetch billing or show payout as order profit");
   await waitFor(() => billingCacheReads > 0, "opening order must read local billing cache");
   flushSync(() => profit().querySelector("button").click());
   await waitFor(() => billingFetches === 1 && profit()?.textContent.includes("-USD 3.38") &&
     profit()?.textContent.includes("+USD 7.72") && profit()?.textContent.includes("-USD 11.10") &&
-    profit()?.textContent.includes("待释放，待核账"), "billing must show scoped shipping amounts and keep net proceeds pending");
+    profit()?.textContent.includes("订单利润（人民币）") && !profit()?.textContent.includes("待释放"),
+    "billing must show scoped shipping amounts without payout-release status");
   assert(profit().textContent.includes("USD 12.00") && profit().textContent.includes("-USD 1.12") &&
     profit().textContent.match(/11\.10/g)?.length === 1 &&
     !["67.23", "1.25", "7.90"].some(amount => profit().textContent.includes(amount)),
@@ -561,7 +563,8 @@ try {
     profit().textContent.includes("USD 2.45") && !profit().textContent.includes("USD 13.55"),
     "mixed shipping group must expose remaining charges without showing a misleading subtotal");
   assert(profit().textContent.includes("不可相加或重复扣减") && profit().textContent.includes("同货件多单时未分摊") &&
-    profit().textContent.includes("已批准 / 待释放"), "shipping scope and payment status must be explicit");
+    !profit().textContent.includes("已批准") && !profit().textContent.includes("待释放"),
+    "shipping scope must be explicit without payout-release status");
   const subtotal = [...profit().querySelectorAll("dl")].find(dl => dl.textContent.includes("CHARGE 小计"));
   assert(subtotal && getComputedStyle(subtotal).display === "grid" && subtotal.children.length === 4,
     "subtotal groups must be direct grid pairs");
