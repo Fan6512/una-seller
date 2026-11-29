@@ -106,7 +106,7 @@ type expectedProfitInput struct {
 
 func (i *expectedProfitInput) scanArgs() []any {
 	return []any{&i.created, &i.eligible, &i.estimateEligible, &i.evidence, &i.revision, &i.confirmation,
-		&i.estimate, &i.attempt, &i.extra, &i.purchase, &i.rate, &i.source, &i.observation}
+		&i.estimate, &i.attempt, &i.packing, &i.purchase, &i.rate, &i.source, &i.observation}
 }
 
 func (i expectedProfitInput) result() OrderExpectedProfit {
@@ -133,18 +133,19 @@ func (i expectedProfitInput) result() OrderExpectedProfit {
 	var c expectedProfitConfirmation
 	var e storedBillingEstimate
 	if i.eligible && len(i.confirmation) > 0 {
-		if json.Unmarshal(i.confirmation, &c) == nil && c.Evidence == i.evidence &&
-			c.Source == ExpectedNetSellerCenter && !c.ObservedAt.IsZero() &&
-					packing := c.PackingCostCNY
-		if packing == "" {
-			packing = c.ExtraCNY
-		}
-		if json.Unmarshal(i.confirmation, &c) == nil && c.Evidence == i.evidence &&
-			c.Source == ExpectedNetSellerCenter && !c.ObservedAt.IsZero() &&
-			moneyUSDPattern.MatchString(c.NetUSD) && (packing == "" || purchaseCostPattern.MatchString(packing)) {
-			out.NetUSD, out.NetSource, out.NetObservedAt = &c.NetUSD, c.Source, &c.ObservedAt
-			if out.PackingCostCNY == nil && packing != "" {
-				out.PackingCostCNY, out.ExtraCNY = &packing, &packing
+		if json.Unmarshal(i.confirmation, &c) == nil {
+			packing := c.PackingCostCNY
+			if packing == "" {
+				packing = c.ExtraCNY
+			}
+			if c.Evidence == i.evidence && c.Source == ExpectedNetSellerCenter && !c.ObservedAt.IsZero() &&
+				moneyUSDPattern.MatchString(c.NetUSD) && (packing == "" || purchaseCostPattern.MatchString(packing)) {
+				out.NetUSD, out.NetSource, out.NetObservedAt = &c.NetUSD, c.Source, &c.ObservedAt
+				if out.PackingCostCNY == nil && packing != "" {
+					out.PackingCostCNY, out.ExtraCNY = &packing, &packing
+				}
+			} else {
+				out.Reason = "confirmation_stale"
 			}
 		} else {
 			out.Reason = "confirmation_stale"
@@ -179,7 +180,7 @@ func (i expectedProfitInput) result() OrderExpectedProfit {
 		out.Reason = "fx_missing"
 		return out
 	}
-		if out.PackingCostCNY == nil {
+	if out.PackingCostCNY == nil {
 		out.Reason = "packing_missing"
 		return out
 	}
@@ -245,7 +246,7 @@ func (s *Service) ConfirmExpectedOrderProfit(ctx context.Context, owner, store s
 		packing_cost_cny=CASE WHEN $9::boolean THEN o.packing_cost_cny ELSE NULLIF($8,'')::numeric END
 	FROM authorized c WHERE o.store_id=c.id AND `+expectedProfitScope+`
 	AND `+expectedProfitRevision+`=$6 AND ($9::boolean OR `+expectedProfitEligible+`)
-	RETURNING o.order_id`, store, owner, scope.Site, scope.Logistic, orderID, revision, netUSD, extraCNY, clear, ExpectedNetSellerCenter).Scan(&id)
+	RETURNING o.order_id`, store, owner, scope.Site, scope.Logistic, orderID, revision, netUSD, packingCostCNY, clear, ExpectedNetSellerCenter).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OrderExpectedProfit{}, ErrOrderAuthorizationChanged
 	}
