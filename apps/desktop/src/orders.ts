@@ -162,14 +162,27 @@ export function orderFulfillmentStatus(order: OrderRecord): string {
   }
   return order.status;
 }
+// Keep the raw platform status and detailed shipment state available for
+// finance and diagnostics. Unpaid/unknown orders stay in All, not a paid bucket.
+export function orderBusinessStatus(order: OrderRecord): string {
+  if (["refunded", "partially_refunded"].includes(order.status)) return "refunded";
+  if (order.status === "cancelled") return "cancelled";
+  if (order.status === "delivered") return "delivered";
+  if (order.status !== "paid") return "";
+  const shipment = order.shipment_id && order.shipment?.shipment_id === order.shipment_id ? order.shipment : undefined;
+  if (shipment?.status === "delivered") return "delivered";
+  // Shipment exceptions form a separate business bucket; a cancelled shipment
+  // is not a cancelled transaction. Keep the official details unchanged.
+  if (["logistics_exception", "shipment_cancelled"].includes(orderFulfillmentStatus(order))) return "logistics_exception";
+  if (shipment?.status === "shipped") return "shipped";
+  return hasProcurement(order) ? "purchased" : "unpurchased";
+}
 export function displayOrderStatus(order: OrderRecord) {
-  const state = orderFulfillmentStatus(order);
   const labels: Record<string, string> = {
-    label_printed: "标签已打印", awaiting_dispatch: "待发货", delivered: "已签收",
-    shipment_cancelled: "物流已取消", logistics_exception: "物流异常",
-    out_for_delivery: "派送中", in_transit: "运输中", shipped: "已发货",
+    unpurchased: "未采购", purchased: "已采购", shipped: "已发货",
+    delivered: "已签收", cancelled: "已取消", refunded: "已退款", logistics_exception: "物流异常",
   };
-  return Object.hasOwn(labels, state) ? labels[state] : orderStatusLabel(state);
+  return labels[orderBusinessStatus(order)] || orderStatusLabel(order.status);
 }
 
 export function shipmentStatusLabel(shipment?: Pick<OrderShipment, "status" | "substatus">) {
@@ -188,7 +201,7 @@ export function shipmentStatusLabel(shipment?: Pick<OrderShipment, "status" | "s
   return Object.hasOwn(labels, status) ? labels[status] : "未知状态";
 }
 export function hasProcurement(order: OrderRecord) {
-  return Boolean(order.purchase_order_id || order.purchase_tracking_number);
+  return Boolean(order.purchase_order_id);
 }
 export function orderVariationText(line?: OrderLine) {
   const attributes = line?.variation_attributes?.filter((attr) => attr.name && attr.value_name)

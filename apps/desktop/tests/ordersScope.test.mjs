@@ -16,7 +16,7 @@ import { createFeedback } from "/src/operationFeedback.ts";
 import { listStores } from "/src/stores.ts";
 import { OperationFeedbackContext } from "/src/operationFeedbackContext.ts";
 import { displayOrderStatus, hasProcurement, orderMoney, orderStatusLabel, orderVariationText,
-  shouldApplyOrderRefresh, shouldStopLogisticsBatch, shipmentStatusLabel, orderDate, officialTrackingURL, orderUSD, orderFulfillmentStatus } from "/src/orders.ts";
+  shouldApplyOrderRefresh, shouldStopLogisticsBatch, shipmentStatusLabel, orderDate, officialTrackingURL, orderUSD, orderFulfillmentStatus, orderBusinessStatus } from "/src/orders.ts";
 
 const assert = (value, message) => { if (!value) throw new Error(message); };
 const waitFor = async (check, message) => {
@@ -195,7 +195,7 @@ window.fetch = (path, options) => {
       ...(distinctImageItems ? { order_items: [{ ...order.order_items[0], item_id: "MLB702" }] } : {}) };
     const rows = (filter === "linked" ? [linked] : filter === "unlinked" ? [order] : [order, linked])
       .filter(row => !status || (status.startsWith("fulfillment_") ?
-        "fulfillment_" + orderFulfillmentStatus(row) === status : row.status === status));
+        "fulfillment_" + orderFulfillmentStatus(row) === status : status.startsWith("business_") ? "business_" + orderBusinessStatus(row) === status : row.status === status));
     return Promise.resolve(Response.json({ items: rows, has_more: false, purchase_filter: filter }));
   }
    if (pathname.endsWith("/sync-state")) return Promise.resolve(Response.json({ next_offset: 0, can_reset: false }));
@@ -281,8 +281,8 @@ try {
   assert(!document.querySelector(".orders-row-cost") && !document.querySelector(".orders-shipping-refs .orders-purchase-badge") &&
     document.querySelector(".orders-shipping-refs")?.textContent.includes("12345678"),
     "list must show the actual 1688 purchase ID, without duplicate procurement badge or cost");
-  assert(document.querySelector(".orders-status")?.textContent === "已付款",
-    "existing official status filter contract must remain unchanged");
+  assert(document.querySelector(".orders-status")?.textContent === "已采购",
+    "linked order must display purchased business state");
   flushSync(() => filter("全部").click());
   await waitFor(() => purchaseFilters.at(-1) === "", "clear purchase filter not sent");
   for (const [field, value, response] of [
@@ -375,15 +375,26 @@ try {
 
   // Preserve both existing purchase filters and the new SLA/refund behavior.
   assert(orderStatusLabel("partially_refunded") === "部分退款", "partial refund label missing");
-  assert(displayOrderStatus({ ...order, purchase_order_id: "12345678" }) === "已付款",
-    "purchase link must not replace the official paid label");
+  assert(displayOrderStatus({ ...order, purchase_order_id: "12345678" }) === "已采购",
+    "purchase link must select purchased business state");
   assert(displayOrderStatus({ ...order, shipment: shipmentDetails }) === "已签收", "delivered order must display fulfillment state");
   assert(displayOrderStatus({ ...order, status: "refunded", shipment: shipmentDetails }) === "已退款", "refund must win over delivery");
-  assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, shipment_id: "stale" } }) === "已付款", "stale shipment must not change order state");
-  assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, status: "ready_to_ship", substatus: "printed" } }) === "标签已打印", "printed label must not imply dispatch");
+  assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, shipment_id: "stale" } }) === "未采购", "stale shipment must not change order state");
+  assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, status: "ready_to_ship", substatus: "printed" } }) === "未采购", "printed label must not imply dispatch");
+  assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, status: "not_delivered" } }) === "物流异常", "failed delivery must enter the exception bucket");
+  assert(orderFulfillmentStatus({ ...order, shipment: { ...shipmentDetails, status: "not_delivered" } }) === "logistics_exception", "failed delivery must retain warning/filter evidence");
+  assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, status: "shipped", substatus: "bad_address" } }) === "物流异常", "shipped exception substatus must enter exception bucket");
+  assert(displayOrderStatus({ ...order, status: "partially_refunded", shipment: { ...shipmentDetails, status: "not_delivered" } }) === "已退款", "refund must win over exception");
+  assert(displayOrderStatus({ ...order, status: "cancelled", shipment: { ...shipmentDetails, status: "not_delivered" } }) === "已取消", "transaction cancellation must win over exception");
+  assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, status: "shipped", substatus: "in_transit" } }) === "已发货", "recovered shipment must leave exception bucket");
+  assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, status: "cancelled", shipped_at: undefined } }) === "物流异常", "cancelled shipment must be an exception, not a cancelled transaction");
+  assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, status: "cancelled", shipped_at: "2026-11-20T00:00:00Z" } }) === "物流异常", "shipment cancelled after dispatch must enter exception bucket");
+  assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, shipment_id: "stale", status: "not_delivered" } }) === "未采购", "stale exception must not prove dispatch");
   assert(orderDate("2026-11-09T16:14:00-03:00").includes("2026/11/10") && orderDate("2026-11-09T16:14:00-03:00").includes("03:14"), "Beijing timezone must be independent of machine timezone");
   assert(hasProcurement({ ...order, purchase_order_id: "12345678" }), "purchase badge predicate incorrect");
-  assert(!hasProcurement(order), "unlinked order must not be marked procured");
+  assert(!hasProcurement(order) && !hasProcurement({ ...order, purchase_tracking_number: "TRACK" }), "tracking alone must not be marked procured");
+  assert(displayOrderStatus({ ...order, status: "partially_refunded", shipment: shipmentDetails }) === "已退款", "partial refund must win over delivery");
+  assert(orderBusinessStatus({ ...order, status: "payment_required" }) === "", "unpaid order must not enter a paid bucket");
   assert(orderVariationText({ item_id: "MLM111", title: "", variation_id: "998" }) ===
     "变体 998（属性未返回）", "variation ID fallback missing");
   assert(orderVariationText({ item_id: "MLM111", title: "",
@@ -407,6 +418,8 @@ try {
   });
   assert(dispatchDeadlineLabel(sample(42), now, "remote").countdown === "剩余1天18小时", "show remaining days and hours");
   assert(dispatchDeadlineLabel({ ...sample(-2), shipment: shipmentDetails }, now, "remote").countdown === "已签收", "delivered orders must not show expired countdown");
+  assert(dispatchDeadlineLabel({ ...sample(-2), shipment: { ...shipmentDetails, status: "not_delivered" } }, now, "remote").countdown === "已发货", "failed delivery must not show pre-dispatch deadline");
+  assert(dispatchDeadlineLabel({ ...sample(-2), shipment: { ...shipmentDetails, status: "cancelled", shipped_at: undefined } }, now, "remote").countdown === "物流已取消", "cancelled shipment must not show active countdown");
   assert(dispatchDeadlineLabel(sample(24), now, "remote").state === "neutral",
     "24h must not be red");
   assert(dispatchDeadlineLabel(sample(23.9), now, "remote").state === "late",
@@ -417,7 +430,7 @@ try {
     now, "remote").countdown === "平台标记逾期", "official delay without date lost");
   assert(dispatchDeadlineLabel(sample(72), now, "fulfillment").countdown === "不适用",
     "fulfillment incorrectly displays SLA");
-  assert(slaFetchCount === 0, "SLA must not run automatically");
+  assert(slaFetchCount === 0, "client must not run automatic SLA requests");
   assert(document.querySelector(".orders-product-title")?.textContent === "Original title without translation",
     "an untranslated title did not fall back to the original");
   assert([...document.querySelectorAll("th")].filter((h) => h.textContent.trim()).length === 8,
@@ -442,7 +455,7 @@ try {
   dueShipmentIDs=["102"]; order.shipment={shipment_id:order.shipment_id,status:"ready_to_ship",substatus:"printed",checked_at:"2026-11-24T00:00:00Z"};
   const beforeDue=dueReads;
   (await start()).resolve(Response.json({...progress,saved:0,has_more:false}));
-  await waitFor(()=>dueReads===beforeDue+1&&shipmentFetchCount===1&&document.querySelector(".orders-status")?.textContent.includes("运输中"),"zero-new-order sync failed to refresh stale logistics");
+  await waitFor(()=>dueReads===beforeDue+1&&shipmentFetchCount===1&&document.querySelector(".orders-status")?.textContent.includes("已发货"),"zero-new-order sync failed to refresh stale logistics");
   assert(shipmentDetailsCount===0,"sync must not read full history");
   // A successful bounded pass with more due shipments is not a legacy banner.
   dueShipmentIDs=["102"]; dueHasMore=true;
@@ -463,11 +476,11 @@ try {
   await waitFor(() => shipmentFetchCount === 1 &&
     document.querySelector(".orders-shipping-refs")?.textContent.includes("OFFICIAL-TRACK-102") &&
     !document.querySelector(".orders-shipping-refs")?.textContent.includes("运输中") &&
-    document.querySelector(".orders-status")?.textContent.includes("运输中"),
+    document.querySelector(".orders-status")?.textContent.includes("已发货"),
     "main order state must follow current shipment");
   const stateFilter = label => [...document.querySelectorAll(".orders-tabs button")].find(item => item.textContent === label);
-  flushSync(() => stateFilter("运输中").click());
-  await waitFor(() => statusReads.at(-1) === "fulfillment_in_transit" && document.querySelectorAll(".orders-id").length === 1,
+  flushSync(() => stateFilter("已发货").click());
+  await waitFor(() => statusReads.at(-1) === "business_shipped" && document.querySelectorAll(".orders-id").length === 1,
     "server transport filter did not select the expected order");
   let transportReads = statusReads.length;
   flushSync(() => document.querySelector(".orders-id").click());
@@ -489,7 +502,7 @@ try {
     document.querySelector(".orders-detail-fields time")?.dateTime === shipmentDetails.shipped_at &&
     document.querySelector(".orders-detail-fields")?.textContent.includes("Fixture official carrier"),
     "single-order shipment refresh did not show carrier and dispatch time");
-  await waitFor(() => statusReads.length > transportReads && statusReads.at(-1) === "fulfillment_in_transit" &&
+  await waitFor(() => statusReads.length > transportReads && statusReads.at(-1) === "business_shipped" &&
     document.querySelectorAll(".orders-id").length === 0 && document.querySelector("dialog.orders-modal:not(.orders-purchase-modal)")?.open,
     "single-order delivery must requery the filtered list without closing details");
   const detailsFields = document.querySelector(".orders-detail-fields");
@@ -542,7 +555,7 @@ try {
   assert(shipmentFetchCount === beforeReopen && shipmentDetailsCount === 1,
     "reopening cached detail must not request official shipment");
   flushSync(() => [...document.querySelectorAll(".orders-detail-refresh")][0].click());
-  await waitFor(() => document.querySelector(".orders-detail-summary")?.textContent.includes("部分退款"),
+  await waitFor(() => document.querySelector(".orders-detail-summary")?.textContent.includes("已退款") && document.querySelector(".orders-detail-fields")?.textContent.includes("部分退款"),
     "manual order refresh did not display refunded state");
   assert(!document.querySelector(".orders-money-net") &&
     ![...document.querySelectorAll("button")].some((item) => item.textContent === "订单设置"),

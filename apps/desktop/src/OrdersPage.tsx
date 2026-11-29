@@ -4,7 +4,7 @@ import { cachedStores, listStores, watchStoreList, StoreRequestError, type Store
 import {
   getOrder, getOrderSyncState, listShipmentRefreshCandidates, listOrders, searchOrders, orderRecordScope, orderRecordKey, orderDate, orderUSD, officialTrackingURL,
   OrderRequestError, refreshOrderImage, refreshOneOrder, refreshOrderLogistics, resetOrderCursor, skipOrder, syncOrders,
-  shouldApplyOrderRefresh, shouldStopLogisticsBatch, displayOrderStatus, orderFulfillmentStatus, orderStatusLabel, hasProcurement, orderVariationText, shipmentStatusLabel,
+  shouldApplyOrderRefresh, shouldStopLogisticsBatch, displayOrderStatus, orderBusinessStatus, orderStatusLabel, orderVariationText, shipmentStatusLabel,
   type OrderPage, type OrderProgress, type OrderRecord, type OrderReview, type OrderScope, type OrderSyncState,
 } from "./orders";
 import { loadPurchase, savePurchase, type OrderPurchase } from "./orderPurchases";
@@ -22,20 +22,13 @@ function logisticLabel(value?: string) {
 }
 const FILTERS = [
   { value: "", label: "全部订单" },
-  { value: "paid", label: "全部已付款" },
-  { value: "fulfillment_paid", label: "已付款（物流待确认）" },
-  { value: "fulfillment_awaiting_dispatch", label: "待发货" },
-  { value: "fulfillment_label_printed", label: "标签已打印" },
-  { value: "fulfillment_shipped", label: "已发货" },
-  { value: "fulfillment_in_transit", label: "运输中" },
-  { value: "fulfillment_out_for_delivery", label: "派送中" },
-  { value: "fulfillment_delivered", label: "已签收" },
-  { value: "fulfillment_logistics_exception", label: "物流异常" },
-  { value: "fulfillment_shipment_cancelled", label: "物流已取消" },
-  { value: "payment_required", label: "待付款" },
-  { value: "cancelled", label: "已取消" },
-  { value: "refunded", label: "已退款" },
-  { value: "partially_refunded", label: "部分退款" },
+  { value: "business_unpurchased", label: "未采购" },
+  { value: "business_purchased", label: "已采购" },
+  { value: "business_shipped", label: "已发货" },
+  { value: "business_delivered", label: "已签收" },
+  { value: "business_cancelled", label: "已取消" },
+  { value: "business_refunded", label: "已退款" },
+  { value: "business_logistics_exception", label: "物流异常" },
 ];
 const REVIEW_LABELS: Record<string, string> = {
   invalid_detail: "平台订单详情字段异常",
@@ -51,8 +44,10 @@ function displayError(error: unknown) {
 function orderCount(order: OrderRecord) {
   return order.order_items_review_required ? "件数待核实" : order.order_items.reduce((sum, item) => sum + item.quantity, 0) + " 件";
 }
-function safeOrderStatus(status: string) {
-  return ["paid", "delivered"].includes(status) ? "paid" : ["cancelled", "shipment_cancelled", "logistics_exception", "refunded", "partially_refunded"].includes(status) ? "cancelled" : "other";
+function safeOrderStatus(order: OrderRecord) {
+  const status = orderBusinessStatus(order);
+  return status === "delivered" ? "paid" : ["cancelled", "refunded", "logistics_exception"].includes(status) ? "cancelled" :
+    status === "shipped" ? "shipped" : status === "unpurchased" ? "unpurchased" : "other";
 }
 function trustedOrderImage(src?: string) {
   if (!src) return false;
@@ -73,11 +68,17 @@ export function dispatchDeadlineLabel(order: OrderRecord, now = Date.now(), logi
   if (!order.shipment_id)
     return { date: "无平台物流", countdown: "无平台物流", hint: "", state: "neutral" };
   const currentShipment = order.shipment?.shipment_id === order.shipment_id ? order.shipment : undefined;
-  if (currentShipment && ["shipped", "delivered"].includes(currentShipment.status)) {
+  if (currentShipment && (["shipped", "delivered", "not_delivered"].includes(currentShipment.status) ||
+      (currentShipment.status === "cancelled" && currentShipment.shipped_at))) {
     return { date: order.dispatch_deadline ? orderDate(order.dispatch_deadline) : "暂无截止时间",
       countdown: currentShipment.status === "delivered" ? "已签收" : "已发货",
-      hint: "", state: "neutral" };
+      hint: ["not_delivered", "cancelled"].includes(currentShipment.status) ? shipmentStatusLabel(currentShipment) : "", state: "neutral" };
   }
+  if (currentShipment?.status === "cancelled")
+    return { date: order.dispatch_deadline ? orderDate(order.dispatch_deadline) : "暂无截止时间",
+      countdown: "物流已取消", hint: "请核实订单及物流", state: "neutral" };
+  if (order.dispatch_sla_status === "unavailable")
+    return { date: "待核实", countdown: "待核实", hint: "官方 SLA 暂不可用", state: "neutral" };
   if (!order.dispatch_deadline) {
     if (order.dispatch_sla_status === "delayed")
       return { date: "暂无截止时间", countdown: "平台标记逾期", hint: "请核实是否已发货", state: "late" };
@@ -85,7 +86,7 @@ export function dispatchDeadlineLabel(order: OrderRecord, now = Date.now(), logi
     return {
       date: checked ? "暂无截止时间" : "待获取",
       countdown: checked ? "暂无截止时间" : "待获取",
-      hint: checked ? "官方未提供，请后台核实" : "可在手动核验中读取",
+      hint: checked ? "官方未提供，请后台核实" : "等待后台更新，可手动核验",
       state: "neutral",
     };
   }
@@ -712,7 +713,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
     let stoppedReason = "";
     try {
       // One user click, up to one page (20 orders), sequential and cancellable.
-      // Never run the official SLA fetch automatically in the background.
+      // This manual fallback is independent of server-side compensation.
       for (const { item, target } of snapshot) {
         if (controller.signal.aborted) break;
         try {
@@ -740,7 +741,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
         }
         setSLAProgress((done + failed) + "/" + snapshot.length);
       }
-      if (!controller.signal.aborted && !isSLA && done && statusFilter.startsWith("fulfillment_")) loadRows();
+      if (!controller.signal.aborted && !isSLA && done && statusFilter.startsWith("business_")) loadRows();
       if (!controller.signal.aborted && stoppedReason) {
         const unattempted = snapshot.length - done - failed;
         setNotice(label + "读取已停止：" + stoppedReason + "。成功 " + done +
@@ -1042,6 +1043,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
       {stores.length > 0 && <>
         <div className="orders-tabs" role="group" aria-label="订单状态筛选">
           {FILTERS.map((filter) => <button type="button" key={filter.value}
+            className={filter.value === "business_logistics_exception" ? "orders-issue-filter" : undefined}
             aria-pressed={statusFilter === filter.value} onClick={() => selectStatus(filter.value)}>
             {filter.label}
           </button>)}
@@ -1142,7 +1144,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                       <small title="净收益待官方结算费用数据，尚未核算">净收益：待核账</small>
                       <small title="利润待实际采购成本、费用和汇率核算">利润：待核算</small>
                     </td>
-                    <td><span className={"orders-status " + safeOrderStatus(orderFulfillmentStatus(order))}>{displayOrderStatus(order)}</span>
+                    <td><span className={"orders-status " + safeOrderStatus(order)}>{displayOrderStatus(order)}</span>
                     </td>
                     <td className="orders-shipping-refs">
                       <span><small>1688采购单</small>{order.purchase_order_id || "—"}</span>
@@ -1188,8 +1190,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
             {detailError && <p className="orders-alert" role="alert">{detailError}</p>}
             {detail && <>
               <div className="orders-detail-summary">
-                <span className={"orders-status " + safeOrderStatus(orderFulfillmentStatus(detail))}>{displayOrderStatus(detail)}</span>
-                {hasProcurement(detail) && <small className="orders-purchase-badge">已采购</small>}
+                <span className={"orders-status " + safeOrderStatus(detail)}>{displayOrderStatus(detail)}</span>
                 <strong title={detail.sales_amount_usd ? "精确金额 USD " + detail.sales_amount_usd : undefined}>{orderUSD(detail.sales_amount_usd)}</strong>
                 <small>下单：{orderDate(detail.date_created)}</small>
                 <small>更新：{orderDate(detail.last_updated)}</small>

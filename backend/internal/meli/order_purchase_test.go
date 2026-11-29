@@ -46,6 +46,80 @@ func TestOrderPurchaseManualLinkAndSellerIsolation(t *testing.T) {
 		unlinked.Items[0].PurchaseOrderID != "" || unlinked.Items[0].PurchaseCostCNY != nil {
 		t.Fatalf("unlinked purchase filter returned %+v, %v", unlinked, err)
 	}
+	for _, tc := range []struct{ state, id string }{
+		{"business_purchased", "401"}, {"business_unpurchased", "402"},
+	} {
+		page, err := s.ListOrders(ctx, owner, store, scope, tc.state, "", 0)
+		if err != nil || len(page.Items) != 1 || page.Items[0].ID != tc.id {
+			t.Fatalf("business filter %s: %+v %v", tc.state, page, err)
+		}
+		search, err := s.SearchOrders(ctx, owner, OrderSearchFilter{Store: store, Site: "MLB", Logistic: "remote", Status: tc.state})
+		if err != nil || len(search.Items) != 1 || search.Items[0].ID != tc.id {
+			t.Fatalf("business search %s: %+v %v", tc.state, search, err)
+		}
+	}
+	// Both refunds are one business bucket; the raw transaction remains intact.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET status=CASE WHEN order_id='401' THEN 'partially_refunded' ELSE 'refunded' END
+ WHERE store_id=$1 AND order_id IN ('401','402')`, store); err != nil {
+		t.Fatal(err)
+	}
+	refunded, err := s.ListOrders(ctx, owner, store, scope, "business_refunded", "", 0)
+	if err != nil || len(refunded.Items) != 2 {
+		t.Fatalf("full/partial refund filter: %+v %v", refunded, err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET status='paid' WHERE store_id=$1 AND order_id IN ('401','402')`, store); err != nil {
+		t.Fatal(err)
+	}
+	// Logistics exceptions are a distinct business bucket, not transaction
+	// cancellation. List and search must derive the same business state.
+	for _, tc := range []struct {
+		snapshot, state string
+		issue           bool
+	}{
+		{`{"shipment_id":"991","status":"not_delivered"}`, "business_logistics_exception", true},
+		{`{"shipment_id":"991","status":"cancelled","shipped_at":"2026-11-20T00:00:00Z"}`, "business_logistics_exception", true},
+		{`{"shipment_id":"991","status":"cancelled"}`, "business_logistics_exception", true},
+		{`{"shipment_id":"991","status":"shipped","substatus":"bad_address"}`, "business_logistics_exception", true},
+		{`{"shipment_id":"991","status":"shipped","substatus":"in_transit"}`, "business_shipped", false},
+		{`{"shipment_id":"991","status":"delivered"}`, "business_delivered", false},
+		{`{"shipment_id":"992","status":"not_delivered"}`, "business_purchased", false},
+	} {
+		if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET shipment_id='991',shipment_snapshot=$2::jsonb
+ WHERE store_id=$1 AND order_id='401'`, store, tc.snapshot); err != nil {
+			t.Fatal(err)
+		}
+		page, err := s.ListOrders(ctx, owner, store, scope, tc.state, "", 0)
+		if err != nil || len(page.Items) != 1 || page.Items[0].ID != "401" {
+			t.Fatalf("exception list %s: %+v %v", tc.state, page, err)
+		}
+		search, err := s.SearchOrders(ctx, owner, OrderSearchFilter{Store: store, Site: "MLB", Logistic: "remote", Status: tc.state})
+		if err != nil || len(search.Items) != 1 || search.Items[0].ID != "401" {
+			t.Fatalf("exception search %s: %+v %v", tc.state, search, err)
+		}
+		issues, err := s.ListOrders(ctx, owner, store, scope, "business_logistics_exception", "", 0)
+		if err != nil || (len(issues.Items) == 1) != tc.issue {
+			t.Fatalf("exception bucket: %+v %v", issues, err)
+		}
+		if tc.issue {
+			for _, state := range []string{"business_shipped", "business_purchased"} {
+				normal, err := s.ListOrders(ctx, owner, store, scope, state, "", 0)
+				if err != nil || len(normal.Items) != 0 {
+					t.Fatalf("exception leaked into %s: %+v %v", state, normal, err)
+				}
+			}
+		}
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET status='cancelled',shipment_snapshot='{"shipment_id":"991","status":"not_delivered"}'::jsonb
+ WHERE store_id=$1 AND order_id='401'`, store); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, err := s.ListOrders(ctx, owner, store, scope, "business_cancelled", "", 0)
+	if err != nil || len(cancelled.Items) != 1 || cancelled.Items[0].ID != "401" {
+		t.Fatalf("cancelled business filter: %+v %v", cancelled, err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET status='paid' WHERE store_id=$1 AND order_id='401'`, store); err != nil {
+		t.Fatal(err)
+	}
 	detail, err := s.GetOrder(ctx, owner, store, scope, "401")
 	if err != nil || detail.PurchaseOrderID != purchaseID {
 		t.Fatalf("order purchase detail missing: %+v, %v", detail, err)

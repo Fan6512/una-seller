@@ -22,16 +22,27 @@ func (p PostgresInbox) CompensationSweep(ctx context.Context, appID string) erro
 	}
 	rows, err := p.DB.Query(ctx, `WITH eligible AS (
 		SELECT c.id AS store_id,c.owner_user_id,c.seller_id AS parent_id,
-		       o.seller_id AS child_id,o.order_id,o.shipment_id,o.updated_at,o.shipment_snapshot,o.status
+		       o.seller_id AS child_id,o.order_id,o.shipment_id,o.updated_at,o.shipment_snapshot,o.status,o.logistic_type,
+		       CASE WHEN sla.shipment_id=o.shipment_id THEN sla.checked_at END AS sla_checked,
+		       CASE WHEN sla.shipment_id=o.shipment_id THEN sla.sla_status END AS sla_status
 		FROM app.meli_orders o JOIN app.meli_store_connections c ON c.id=o.store_id
+		LEFT JOIN app.meli_order_dispatch_sla sla ON
+		  (sla.store_id,sla.site_id,sla.logistic_type,sla.seller_id,sla.order_id)=
+		  (o.store_id,o.site_id,o.logistic_type,o.seller_id,o.order_id)
 		WHERE c.status='connected' AND c.marketplaces_status='verified' AND o.status IN ('paid','payment_required','payment_in_process','confirmed')
 		  AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.marketplaces) m(value)
 		    WHERE m.value->>'user_id'=o.seller_id AND m.value->>'site_id'=o.site_id
 		      AND m.value->>'logistic_type'=o.logistic_type)
 	), candidates AS (
 		SELECT store_id,owner_user_id,parent_id,child_id,'marketplace_orders' AS topic,
-		       order_id AS resource,updated_at AS checked,interval '30 minutes' AS cadence FROM eligible
-		WHERE updated_at<now()-interval '30 minutes'
+		       order_id AS resource,
+		       CASE WHEN status='paid' AND logistic_type='remote'
+		         AND shipment_id ~ '^[1-9][0-9]{0,29}$' AND shipment_snapshot->>'shipment_id'=shipment_id
+		         AND shipment_snapshot->>'status' IN ('pending','handling','ready_to_ship')
+		         AND COALESCE(shipment_snapshot->>'shipped_at','')=''
+		         THEN CASE WHEN sla_status='unavailable' AND sla_checked>=now()-interval '24 hours'
+		           THEN updated_at ELSE least(updated_at,COALESCE(sla_checked,updated_at)) END
+		         ELSE updated_at END AS checked,interval '30 minutes' AS cadence FROM eligible
 		UNION ALL
 		SELECT store_id,owner_user_id,parent_id,child_id,'marketplace_shipments',shipment_id,
 		       CASE WHEN shipment_snapshot->>'shipment_id'=shipment_id

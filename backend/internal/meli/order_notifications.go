@@ -157,6 +157,7 @@ func (s *Service) prepareOrderNotification(ctx context.Context, job notification
 	if err != nil {
 		return notifications.VerifiedResource{}, err
 	}
+	sla := s.prepareAutomaticDispatchSLA(ctx, auth.AccessToken, job.StoreID, order)
 	return notifications.VerifiedResource{
 		Topic: job.Topic, ResourceID: order.record.ID, SellerID: order.seller,
 		Apply: func(ctx context.Context, tx notifications.LocalWriter) error {
@@ -166,7 +167,10 @@ func (s *Service) prepareOrderNotification(ctx context.Context, job notification
 			if err := upsertOrderRecord(ctx, tx, job.StoreID, order.scope, order.seller, order.record); err != nil {
 				return err
 			}
-			return inheritKnownShipmentSnapshot(ctx, tx, job, order)
+			if err := inheritKnownShipmentSnapshot(ctx, tx, job, order); err != nil {
+				return err
+			}
+			return applyAutomaticDispatchSLA(ctx, tx, job.StoreID, order, sla)
 		},
 	}, nil
 }
