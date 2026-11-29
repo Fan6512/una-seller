@@ -4,7 +4,7 @@ import { cachedStores, listStores, watchStoreList, StoreRequestError, type Store
 import {
   getOrder, getOrderSyncState, listShipmentRefreshCandidates, listOrders, searchOrders, orderRecordScope, orderRecordKey, orderDate, orderUSD, officialTrackingURL,
   OrderRequestError, refreshOrderImage, refreshOneOrder, refreshOrderLogistics, resetOrderCursor, skipOrder, syncOrders,
-  shouldApplyOrderRefresh, shouldStopLogisticsBatch, displayOrderStatus, orderBusinessStatus, orderFulfillmentStatus, orderStatusLabel, orderVariationText, shipmentStatusLabel,
+  shouldApplyOrderRefresh, shouldStopLogisticsBatch, displayOrderStatus, orderBusinessStatus, orderStatusLabel, orderVariationText, shipmentStatusLabel,
   type OrderPage, type OrderProgress, type OrderRecord, type OrderReview, type OrderScope, type OrderSyncState,
 } from "./orders";
 import { loadPurchase, savePurchase, type OrderPurchase } from "./orderPurchases";
@@ -47,7 +47,7 @@ function orderCount(order: OrderRecord) {
 function safeOrderStatus(order: OrderRecord) {
   const status = orderBusinessStatus(order);
   return status === "delivered" ? "paid" : ["cancelled", "refunded", "logistics_exception"].includes(status) ? "cancelled" :
-    status === "shipped" ? "shipped" : "other";
+    status === "shipped" ? "shipped" : status === "unpurchased" ? "unpurchased" : "other";
 }
 function trustedOrderImage(src?: string) {
   if (!src) return false;

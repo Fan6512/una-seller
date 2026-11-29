@@ -162,6 +162,8 @@ func (s *Service) prepareAutomaticDispatchSLA(ctx context.Context, token, store 
 	result, err := s.fetchDispatchSLA(fetchCtx, token, order.record.ShipmentID)
 	if errors.Is(err, ErrOrderSLANoShipment) || errors.Is(err, ErrOrderSLAInvalid) {
 		// Local observation, never a fabricated official SLA or deadline.
+		log.Printf("automatic dispatch SLA unavailable store=%s order=%s shipment=%s reason=%v",
+			store, order.record.ID, order.record.ShipmentID, err)
 		return &dispatchSLA{status: "unavailable", checkedAt: checkedAt}
 	}
 	if err != nil {
@@ -196,7 +198,14 @@ func applyAutomaticDispatchSLA(ctx context.Context, tx orderWriter, store string
 		if _, rollbackErr := tx.Exec(ctx, "ROLLBACK TO SAVEPOINT automatic_dispatch_sla"); rollbackErr != nil {
 			return rollbackErr
 		}
-		log.Print("automatic dispatch SLA observation not saved")
+		// SQLSTATE/type are sufficient for diagnosis without logging database details or credentials.
+		var state interface{ SQLState() string }
+		code := "unknown"
+		if errors.As(err, &state) {
+			code = state.SQLState()
+		}
+		log.Printf("automatic dispatch SLA observation not saved store=%s order=%s shipment=%s sqlstate=%s error_type=%T",
+			store, order.record.ID, order.record.ShipmentID, code, err)
 	}
 	_, err = tx.Exec(ctx, "RELEASE SAVEPOINT automatic_dispatch_sla")
 	return err

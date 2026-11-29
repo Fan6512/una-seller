@@ -81,6 +81,7 @@ func TestOrderPurchaseManualLinkAndSellerIsolation(t *testing.T) {
 		{`{"shipment_id":"991","status":"cancelled"}`, "business_logistics_exception", true},
 		{`{"shipment_id":"991","status":"shipped","substatus":"bad_address"}`, "business_logistics_exception", true},
 		{`{"shipment_id":"991","status":"shipped","substatus":"in_transit"}`, "business_shipped", false},
+		{`{"shipment_id":"991","status":"delivered"}`, "business_delivered", false},
 		{`{"shipment_id":"992","status":"not_delivered"}`, "business_purchased", false},
 	} {
 		if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET shipment_id='991',shipment_snapshot=$2::jsonb
@@ -107,6 +108,17 @@ func TestOrderPurchaseManualLinkAndSellerIsolation(t *testing.T) {
 				}
 			}
 		}
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET status='cancelled',shipment_snapshot='{"shipment_id":"991","status":"not_delivered"}'::jsonb
+ WHERE store_id=$1 AND order_id='401'`, store); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, err := s.ListOrders(ctx, owner, store, scope, "business_cancelled", "", 0)
+	if err != nil || len(cancelled.Items) != 1 || cancelled.Items[0].ID != "401" {
+		t.Fatalf("cancelled business filter: %+v %v", cancelled, err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET status='paid' WHERE store_id=$1 AND order_id='401'`, store); err != nil {
+		t.Fatal(err)
 	}
 	detail, err := s.GetOrder(ctx, owner, store, scope, "401")
 	if err != nil || detail.PurchaseOrderID != purchaseID {
