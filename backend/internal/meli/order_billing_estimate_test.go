@@ -116,10 +116,10 @@ func TestBillingEstimateProfitSourceAndMissingCost(t *testing.T) {
 		purchase: ns("20"), rate: ns("6.6"), source: ns(dailyFXSource), observation: ns("2026-11-26"),
 	}
 	out := i.result()
-	if out.NetUSD == nil || out.NetSource != ExpectedNetBillingEstimate || out.Profit != nil || out.Reason != "extra_missing" {
+	if out.NetUSD == nil || out.NetSource != ExpectedNetBillingEstimate || out.Profit != nil || out.Reason != "packing_missing" {
 		t.Fatalf("missing cost: %+v", out)
 	}
-	i.extra = ns("5")
+	i.packing = ns("5")
 	out = i.result()
 	if out.Profit == nil || out.Profit.ProfitCNY != "4.70" || out.Reason != "ready_estimate" {
 		t.Fatalf("estimated runtime: %+v", out)
