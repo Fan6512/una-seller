@@ -22,7 +22,7 @@ const expectedProfitEvidence = `encode(sha256(convert_to(jsonb_build_array(
 	o.billing_snapshot->'shipment_id',(o.billing_snapshot->'preview')-'checked_at'
 	)::text,'UTF8')),'hex')`
 const expectedProfitRevision = `encode(sha256(convert_to(jsonb_build_array(
-	` + expectedProfitEvidence + `,o.expected_profit_confirmation,o.expected_profit_billing_estimate,o.expected_profit_extra_cny)::text,'UTF8')),'hex')`
+	` + expectedProfitEvidence + `,o.expected_profit_confirmation,o.expected_profit_billing_estimate,o.packing_cost_cny)::text,'UTF8')),'hex')`
 const expectedProfitEligible = `COALESCE(o.status='paid'
 	AND o.billing_snapshot->>'shipment_id'=COALESCE(o.shipment_id,'')
 	AND o.billing_snapshot->'preview'->>'order_id'=o.order_id
@@ -41,7 +41,7 @@ const expectedProfitEstimateEligible = `COALESCE(o.status='paid' AND o.site_id I
 		AND other.shipment_id=o.shipment_id)=1,false)`
 const expectedProfitFields = `o.date_created,` + expectedProfitEligible + `,` + expectedProfitEstimateEligible + `,` +
 	expectedProfitEvidence + `,` + expectedProfitRevision + `,
-	o.expected_profit_confirmation,o.expected_profit_billing_estimate,o.expected_profit_billing_attempt,trim_scale(o.expected_profit_extra_cny)::text,trim_scale(p.cost_cny)::text,
+	o.expected_profit_confirmation,o.expected_profit_billing_estimate,o.expected_profit_billing_attempt,trim_scale(o.packing_cost_cny)::text,trim_scale(p.cost_cny)::text,
 	f.locked_rate::text,f.source,f.observation_day::text`
 const expectedProfitJoins = `LEFT JOIN app.meli_order_purchases p ON
 	(p.store_id,p.site_id,p.logistic_type,p.seller_id,p.order_id)=
@@ -60,11 +60,12 @@ const expectedProfitOwnerScope = `c.id=$1::uuid AND c.owner_user_id=$2::uuid
 const expectedProfitScope = expectedProfitOwnerScope + ` AND o.order_id=$5`
 
 type expectedProfitConfirmation struct {
-	NetUSD     string    `json:"net_usd"`
-	ExtraCNY   string    `json:"extra_cny"`
-	Source     string    `json:"source"`
-	ObservedAt time.Time `json:"observed_at"`
-	Evidence   string    `json:"evidence"`
+	NetUSD         string    `json:"net_usd"`
+	PackingCostCNY string    `json:"packing_cost_cny"`
+	ExtraCNY       string    `json:"extra_cny,omitempty"` // legacy client compatibility
+	Source         string    `json:"source"`
+	ObservedAt     time.Time `json:"observed_at"`
+	Evidence       string    `json:"evidence"`
 }
 
 type storedBillingEstimate struct {
@@ -79,14 +80,16 @@ type OrderExpectedProfit struct {
 	Revision         string                  `json:"revision"`
 	CanConfirm       bool                    `json:"can_confirm"`
 	HasConfirmation  bool                    `json:"has_confirmation"`
-	CanSetExtraCost  bool                    `json:"can_set_extra_cost"`
+	CanSetPackingCost bool                    `json:"can_set_packing_cost"`
+	CanSetExtraCost   bool                    `json:"can_set_extra_cost,omitempty"` // legacy client compatibility
 	NetSource        string                  `json:"net_source,omitempty"`
 	NetRisk          string                  `json:"net_risk,omitempty"`
 	NetObservedAt    *time.Time              `json:"net_observed_at,omitempty"`
 	CollectionReason string                  `json:"collection_reason,omitempty"`
 	Reason           string                  `json:"reason"`
 	NetUSD           *string                 `json:"net_usd"`
-	ExtraCNY         *string                 `json:"extra_cny"`
+	PackingCostCNY   *string                 `json:"packing_cost_cny"`
+	ExtraCNY          *string                 `json:"extra_cny,omitempty"` // legacy client compatibility
 	PurchaseCNY      *string                 `json:"purchase_cny"`
 	FX               *ProfitFXRate           `json:"fx"`
 	Profit           *ExpectedOrderProfitUSD `json:"profit"`
@@ -97,7 +100,7 @@ type expectedProfitInput struct {
 	eligible, estimateEligible      bool
 	evidence, revision              string
 	confirmation, estimate, attempt []byte
-	extra, purchase, rate, source   sql.NullString
+	packing, purchase, rate, source sql.NullString
 	observation                     sql.NullString
 }
 
@@ -109,9 +112,10 @@ func (i *expectedProfitInput) scanArgs() []any {
 func (i expectedProfitInput) result() OrderExpectedProfit {
 	day, _, _ := salesDay(i.created)
 	out := OrderExpectedProfit{Day: day, Revision: i.revision, CanConfirm: i.eligible,
-		HasConfirmation: len(i.confirmation) > 0, CanSetExtraCost: i.eligible || i.estimateEligible, Reason: "net_unconfirmed"}
-	if i.extra.Valid && purchaseCostPattern.MatchString(i.extra.String) {
-		out.ExtraCNY = &i.extra.String
+		HasConfirmation: len(i.confirmation) > 0, CanSetPackingCost: i.eligible || i.estimateEligible,
+		CanSetExtraCost: i.eligible || i.estimateEligible, Reason: "net_unconfirmed"}
+	if i.packing.Valid && purchaseCostPattern.MatchString(i.packing.String) {
+		out.PackingCostCNY, out.ExtraCNY = &i.packing.String, &i.packing.String
 	}
 	if i.purchase.Valid && purchaseCostPattern.MatchString(i.purchase.String) {
 		out.PurchaseCNY = &i.purchase.String
@@ -131,10 +135,16 @@ func (i expectedProfitInput) result() OrderExpectedProfit {
 	if i.eligible && len(i.confirmation) > 0 {
 		if json.Unmarshal(i.confirmation, &c) == nil && c.Evidence == i.evidence &&
 			c.Source == ExpectedNetSellerCenter && !c.ObservedAt.IsZero() &&
-			moneyUSDPattern.MatchString(c.NetUSD) && purchaseCostPattern.MatchString(c.ExtraCNY) {
+					packing := c.PackingCostCNY
+		if packing == "" {
+			packing = c.ExtraCNY
+		}
+		if json.Unmarshal(i.confirmation, &c) == nil && c.Evidence == i.evidence &&
+			c.Source == ExpectedNetSellerCenter && !c.ObservedAt.IsZero() &&
+			moneyUSDPattern.MatchString(c.NetUSD) && (packing == "" || purchaseCostPattern.MatchString(packing)) {
 			out.NetUSD, out.NetSource, out.NetObservedAt = &c.NetUSD, c.Source, &c.ObservedAt
-			if out.ExtraCNY == nil {
-				out.ExtraCNY = &c.ExtraCNY
+			if out.PackingCostCNY == nil && packing != "" {
+				out.PackingCostCNY, out.ExtraCNY = &packing, &packing
 			}
 		} else {
 			out.Reason = "confirmation_stale"
@@ -169,17 +179,17 @@ func (i expectedProfitInput) result() OrderExpectedProfit {
 		out.Reason = "fx_missing"
 		return out
 	}
-	if out.ExtraCNY == nil {
-		out.Reason = "extra_missing"
+		if out.PackingCostCNY == nil {
+		out.Reason = "packing_missing"
 		return out
 	}
 	var value ExpectedOrderProfitUSD
 	var err error
 	if out.NetSource == ExpectedNetBillingEstimate {
-		value, err = EstimateProfitFromBillingNet(e.BillingEstimatedUSDNet, *out.FX, *out.PurchaseCNY, *out.ExtraCNY)
+		value, err = EstimateProfitFromBillingNet(e.BillingEstimatedUSDNet, *out.FX, *out.PurchaseCNY, *out.PackingCostCNY)
 	} else {
 		value, err = EstimateProfitFromExpectedNet(ConfirmedExpectedUSDNet{Amount: c.NetUSD, Source: c.Source, ObservedAt: c.ObservedAt},
-			*out.FX, *out.PurchaseCNY, *out.ExtraCNY)
+			*out.FX, *out.PurchaseCNY, *out.PackingCostCNY)
 	}
 	if err != nil {
 		out.Reason = "inputs_invalid"
@@ -217,10 +227,10 @@ func (s *Service) GetExpectedOrderProfit(ctx context.Context, owner, store strin
 // ConfirmExpectedOrderProfit records an explicit owner attestation of the
 // order-level USD expected net read in Seller Center, not an official write.
 // The CAS revision binds the full current order and previous confirmation.
-func (s *Service) ConfirmExpectedOrderProfit(ctx context.Context, owner, store string, scope OrderScope, orderID, revision, netUSD, extraCNY string, clear bool) (OrderExpectedProfit, error) {
+func (s *Service) ConfirmExpectedOrderProfit(ctx context.Context, owner, store string, scope OrderScope, orderID, revision, netUSD, packingCostCNY string, clear bool) (OrderExpectedProfit, error) {
 	if !validExpectedProfitScope(owner, store, scope, orderID) || !profitRevisionPattern.MatchString(revision) ||
-		(clear && (netUSD != "" || extraCNY != "")) ||
-		(!clear && (!moneyUSDPattern.MatchString(netUSD) || !purchaseCostPattern.MatchString(extraCNY))) {
+		(clear && (netUSD != "" || packingCostCNY != "")) ||
+		(!clear && (!moneyUSDPattern.MatchString(netUSD) || !purchaseCostPattern.MatchString(packingCostCNY))) {
 		return OrderExpectedProfit{}, ErrOrderBillingInvalid
 	}
 	// Lock the connection; the UPDATE rechecks evidence and revision.
@@ -230,9 +240,9 @@ func (s *Service) ConfirmExpectedOrderProfit(ctx context.Context, owner, store s
 		WHERE c.id=$1::uuid AND c.owner_user_id=$2::uuid FOR SHARE
 	)
 	UPDATE app.meli_orders o SET expected_profit_confirmation=CASE WHEN $9::boolean THEN NULL ELSE
-		jsonb_build_object('net_usd',$7::text,'extra_cny',$8::text,'source',$10::text,
+		jsonb_build_object('net_usd',$7::text,'packing_cost_cny',$8::text,'extra_cny',$8::text,'source',$10::text,
 		'observed_at',to_jsonb(clock_timestamp()),'evidence',`+expectedProfitEvidence+`) END,
-		expected_profit_extra_cny=CASE WHEN $9::boolean THEN o.expected_profit_extra_cny ELSE NULLIF($8,'')::numeric END
+		packing_cost_cny=CASE WHEN $9::boolean THEN o.packing_cost_cny ELSE NULLIF($8,'')::numeric END
 	FROM authorized c WHERE o.store_id=c.id AND `+expectedProfitScope+`
 	AND `+expectedProfitRevision+`=$6 AND ($9::boolean OR `+expectedProfitEligible+`)
 	RETURNING o.order_id`, store, owner, scope.Site, scope.Logistic, orderID, revision, netUSD, extraCNY, clear, ExpectedNetSellerCenter).Scan(&id)
@@ -245,11 +255,11 @@ func (s *Service) ConfirmExpectedOrderProfit(ctx context.Context, owner, store s
 	return s.GetExpectedOrderProfit(ctx, owner, store, scope, orderID)
 }
 
-// SetExpectedProfitExtraCost records an explicit order cost without asserting
-// a platform net. It uses the same owner scope and CAS as confirmation.
-func (s *Service) SetExpectedProfitExtraCost(ctx context.Context, owner, store string, scope OrderScope, orderID, revision, extraCNY string) (OrderExpectedProfit, error) {
+// SetExpectedProfitPackingCost records the order's packaging cost without
+// asserting a platform net. It uses the same owner scope and CAS as confirmation.
+func (s *Service) SetExpectedProfitPackingCost(ctx context.Context, owner, store string, scope OrderScope, orderID, revision, packingCostCNY string) (OrderExpectedProfit, error) {
 	if !validExpectedProfitScope(owner, store, scope, orderID) || !profitRevisionPattern.MatchString(revision) ||
-		!purchaseCostPattern.MatchString(extraCNY) {
+		!purchaseCostPattern.MatchString(packingCostCNY) {
 		return OrderExpectedProfit{}, ErrOrderBillingInvalid
 	}
 	var id string
@@ -257,10 +267,10 @@ func (s *Service) SetExpectedProfitExtraCost(ctx context.Context, owner, store s
 		SELECT c.* FROM app.meli_store_connections c
 		WHERE c.id=$1::uuid AND c.owner_user_id=$2::uuid FOR SHARE
 	)
-	UPDATE app.meli_orders o SET expected_profit_extra_cny=$7::numeric
+	UPDATE app.meli_orders o SET packing_cost_cny=$7::numeric
 	FROM authorized c WHERE o.store_id=c.id AND `+expectedProfitScope+`
 	AND `+expectedProfitRevision+`=$6 AND (`+expectedProfitEligible+` OR `+expectedProfitEstimateEligible+`)
-	RETURNING o.order_id`, store, owner, scope.Site, scope.Logistic, orderID, revision, extraCNY).Scan(&id)
+	RETURNING o.order_id`, store, owner, scope.Site, scope.Logistic, orderID, revision, packingCostCNY).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OrderExpectedProfit{}, ErrOrderAuthorizationChanged
 	}
@@ -268,4 +278,11 @@ func (s *Service) SetExpectedProfitExtraCost(ctx context.Context, owner, store s
 		return OrderExpectedProfit{}, err
 	}
 	return s.GetExpectedOrderProfit(ctx, owner, store, scope, orderID)
+}
+
+
+// SetExpectedProfitExtraCost is retained for older internal callers. New code
+// and API surfaces use the explicit packing-cost name.
+func (s *Service) SetExpectedProfitExtraCost(ctx context.Context, owner, store string, scope OrderScope, orderID, revision, costCNY string) (OrderExpectedProfit, error) {
+	return s.SetExpectedProfitPackingCost(ctx, owner, store, scope, orderID, revision, costCNY)
 }
