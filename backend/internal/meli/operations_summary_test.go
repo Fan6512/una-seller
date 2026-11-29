@@ -120,7 +120,8 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	if overview.Messages.ScopeCount != 1 || overview.Messages.Questions.Pending == nil || *overview.Messages.Questions.Pending != 1 ||
-		overview.Messages.Messages.Pending == nil || *overview.Messages.Messages.Pending != 0 || overview.Messages.Claims.Pending != nil {
+		overview.Messages.Messages.Pending == nil || *overview.Messages.Messages.Pending != 0 ||
+		overview.Messages.Claims.Pending != nil || overview.Messages.Claims.Uncertain != 1 {
 		t.Fatalf("scoped customer metrics: %+v", overview.Messages)
 	}
 	// An opened claim alone is not evidence of new pending action.
@@ -139,6 +140,23 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 	emptySite, err := svc.operationsMessages(ctx, ownerA, storeA, "MLM", got)
 	if err != nil || emptySite.ScopeCount != 0 || emptySite.Questions.Pending != nil {
 		t.Fatalf("unavailable site: %+v %v", emptySite, err)
+	}
+	// A second authorized site with no observations must not turn a partial
+	// zero into a complete all-clear. A known positive remains a lower bound.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections
+		SET marketplaces=marketplaces||'[{"user_id":"112","site_id":"MLM","logistic_type":"remote"}]'::jsonb
+		WHERE id=$1`, storeA); err != nil {
+		t.Fatal(err)
+	}
+	partial, err := svc.OperationsOverview(ctx, ownerA, storeA, "")
+	if err != nil || partial.Messages.ScopeCount != 2 ||
+		partial.Messages.Messages.ObservedScopes != 1 || partial.Messages.Messages.Pending != nil ||
+		partial.Messages.Questions.ObservedScopes != 1 || partial.Messages.Questions.Pending == nil ||
+		*partial.Messages.Questions.Pending != 1 {
+		t.Fatalf("partial customer metrics: %+v %v", partial.Messages, err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET marketplaces=$2::jsonb WHERE id=$1`, storeA, mapping); err != nil {
+		t.Fatal(err)
 	}
 	// Deliberately different raw total: the official USD merchandise line wins.
 	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET order_items='[{"item_id":"MLB1","quantity":2,"unit_price":"3.25","currency_id":"USD"}]'::jsonb WHERE store_id=$1 AND order_id='901'`, storeA); err != nil {

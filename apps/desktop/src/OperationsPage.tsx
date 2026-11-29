@@ -9,15 +9,15 @@ type StoreSummary = {
 };
 type WorkRow = { store_id: string; site: string; kind: string; resource_id: string; status: string; observed_at: string; due_at?: string };
 type Sales = { day: string; amount_usd: string | null; paid_orders: number; included_orders: number; review_orders: number; refunded_orders: number; cancelled_orders: number; other_orders: number; scope_available: boolean; truncated: boolean; expected_profit_cny?: string | null; profit_orders?: number; billing_estimated_profit_cny?: string | null; billing_estimated_orders?: number; profit_rate?: string | null };
-type MessageMetric = { pending: number | null; observed_scopes: number };
+type MessageMetric = { pending: number | null; observed_scopes: number; uncertain?: number };
 type MessageCounts = { scope_count: number; questions: MessageMetric; messages: MessageMetric; claims: MessageMetric };
 type Summary = { messages?: MessageCounts; sales?: Sales; stores: StoreSummary[]; checked_at: string; truncated: boolean; cache_only: boolean; activity: WorkRow[]; todos: WorkRow[] };
 type Target = "orders" | "published";
 const SITE_NAMES: Record<string, string> = { MLB: "巴西", MLM: "墨西哥", MLA: "阿根廷", MLC: "智利", MCO: "哥伦比亚" };
 const messageCards = [
-  ["questions", "新售前消息", "已同步的未回答问答"],
-  ["messages", "新售后消息", "已同步的待回复会话，按会话去重"],
-  ["claims", "新索赔消息", "已同步的有强制处理期限的开放索赔；其他新进展尚未接入"],
+  ["questions", "待回答问答", "已同步的未回答问答"],
+  ["messages", "待回复会话", "已同步的待回复会话，按会话去重"],
+  ["claims", "待处理索赔", "已同步的有强制处理期限的开放索赔；其他新进展尚未接入"],
 ] as const;
 const syncMetrics = [["pending_jobs", "待处理通知"], ["dead_jobs", "待核实失败通知"]] as const;
 const kinds: Record<string, string> = { order: "订单", question: "问答", message: "消息", claim: "投诉", item: "商品", sync_failure: "同步异常" };
@@ -163,13 +163,20 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
           const scopes = currentRows?.messages?.scope_count ?? 0;
           const partial = metric != null && metric.observed_scopes < scopes;
           const count = metric?.pending;
-          const title = description + "；通知覆盖未完全核实，不代表平台全部未读" +
-            (metric ? "；已观察 " + metric.observed_scopes + "/" + scopes + " 个授权范围" : "；暂无可用数据") +
-            (error ? "；上次同步结果" : "");
+          const uncertain = metric?.uncertain ?? 0;
+          const stale = Boolean(error && currentRows?.messages);
+          const title = description + "；通知覆盖未完全核实，不代表平台全部待办" +
+            (metric && scopes > 0 ? "；已观察 " + metric.observed_scopes + "/" + scopes + " 个授权范围" : "；暂无可用数据") +
+            (uncertain > 0 ? "；另有 " + uncertain + " 条未分类索赔未计入" : "") +
+            (stale ? "；显示上次同步结果" : "");
           return <article className="operations-kpi" key={key} title={title}
             aria-label={label + "：" + (count == null ? "暂无可用数据" : count + "（已同步记录）")}>
             <span>{label}</span><strong>{count ?? "—"}</strong>
-            {count != null && (partial || error) && <small>{error ? "上次同步" : "部分范围已同步"}</small>}
+            {(partial || stale || uncertain > 0) && <small>{[
+              stale ? "上次同步" : "",
+              partial ? (metric?.observed_scopes === 0 ? "尚无已同步范围" : "部分范围已同步") : "",
+              uncertain > 0 ? "另有待核实索赔" : "",
+            ].filter(Boolean).join(" · ")}</small>}
           </article>;
         })}
       </div>

@@ -7,6 +7,7 @@ import "context"
 type OperationsMessageMetric struct {
 	Pending        *int `json:"pending"`
 	ObservedScopes int  `json:"observed_scopes"`
+	Uncertain      int  `json:"uncertain,omitempty"`
 }
 
 type OperationsMessages struct {
@@ -17,7 +18,7 @@ type OperationsMessages struct {
 }
 
 func observedMessageMetric(pending, observed, scopes, uncertain int) OperationsMessageMetric {
-	out := OperationsMessageMetric{ObservedScopes: observed}
+	out := OperationsMessageMetric{ObservedScopes: observed, Uncertain: uncertain}
 	// A positive number can describe known pending work. Do not turn missing
 	// scope observations or unclassified claim states into an all-clear zero.
 	if pending > 0 || (scopes > 0 && observed == scopes && uncertain == 0) {
