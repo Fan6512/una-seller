@@ -55,6 +55,7 @@ WHERE id=$1 RETURNING seller_id`, store).Scan(&parent); err != nil {
 	}
 	var old atomic.Bool
 	var limited atomic.Bool
+	var slaUnavailable atomic.Bool
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -70,6 +71,10 @@ WHERE id=$1 RETURNING seller_id`, store).Scan(&parent); err != nil {
 		}
 		switch r.URL.Path {
 		case "/marketplace/shipments/801/sla":
+			if slaUnavailable.Load() {
+				http.NotFound(w, r)
+				return
+			}
 			fmt.Fprint(w, `{"status":"on_time","expected_date":"2026-11-25T08:30:00-03:00"}`)
 		case "/marketplace/shipments/801":
 			if r.Header.Get("x-format-new") != "true" {
@@ -149,6 +154,31 @@ WHERE store_id=$1 AND order_id='10001'`, store); err != nil {
 	resource, err = handlers[job.Topic](ctx, job)
 	if err != nil || calls.Load() != beforeSLAReplay+1 {
 		t.Fatalf("fresh SLA must not trigger another official read: %v", err)
+	}
+	// A permanent negative observation is recorded without retrying each cycle.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_order_dispatch_sla SET checked_at=now()-interval '31 minutes'
+ WHERE store_id=$1 AND order_id='10001'`, store); err != nil {
+		t.Fatal(err)
+	}
+	slaUnavailable.Store(true)
+	resource, err = handlers[job.Topic](ctx, job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := apply(resource); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_order_dispatch_sla WHERE store_id=$1 AND order_id='10001'
+ AND sla_status='unavailable' AND expected_date IS NULL`, store).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("negative SLA observation not saved: %d %v", count, err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_order_dispatch_sla SET checked_at=now()-interval '31 minutes'
+ WHERE store_id=$1 AND order_id='10001'`, store); err != nil {
+		t.Fatal(err)
+	}
+	beforeSLAReplay = calls.Load()
+	if _, err := handlers[job.Topic](ctx, job); err != nil || calls.Load() != beforeSLAReplay+1 {
+		t.Fatalf("unavailable SLA must back off: %v", err)
 	}
 	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET shipment_snapshot=jsonb_set(shipment_snapshot,'{status}','"delivered"')
  WHERE store_id=$1 AND shipment_id='801'`, store); err != nil {

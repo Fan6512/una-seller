@@ -292,3 +292,7 @@
 .orders-manual-check > summary { cursor: pointer; padding: 8px 10px; white-space: nowrap; }
 .orders-manual-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 4px 8px; }
 .orders-manual-actions button.orders-sla-update { min-height: 30px; border: 1px solid var(--order-border); border-radius: 7px; background: var(--order-surface); color: var(--order-primary); font-size: 12px; }
+
+.orders-status.shipped { background: #e9f1ff; color: #345d9d; }
+.orders-logistics-issue { display: block; margin-top: 4px; color: #b13838; font-size: 11px; }
+.orders-tabs .orders-issue-filter { color: #ac4b3c; }

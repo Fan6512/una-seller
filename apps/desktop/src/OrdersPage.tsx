@@ -4,7 +4,7 @@ import { cachedStores, listStores, watchStoreList, StoreRequestError, type Store
 import {
   getOrder, getOrderSyncState, listShipmentRefreshCandidates, listOrders, searchOrders, orderRecordScope, orderRecordKey, orderDate, orderUSD, officialTrackingURL,
   OrderRequestError, refreshOrderImage, refreshOneOrder, refreshOrderLogistics, resetOrderCursor, skipOrder, syncOrders,
-  shouldApplyOrderRefresh, shouldStopLogisticsBatch, displayOrderStatus, orderFulfillmentStatus, orderStatusLabel, orderVariationText, shipmentStatusLabel,
+  shouldApplyOrderRefresh, shouldStopLogisticsBatch, displayOrderStatus, orderBusinessStatus, orderFulfillmentStatus, orderStatusLabel, orderVariationText, shipmentStatusLabel,
   type OrderPage, type OrderProgress, type OrderRecord, type OrderReview, type OrderScope, type OrderSyncState,
 } from "./orders";
 import { loadPurchase, savePurchase, type OrderPurchase } from "./orderPurchases";
@@ -43,8 +43,15 @@ function displayError(error: unknown) {
 function orderCount(order: OrderRecord) {
   return order.order_items_review_required ? "件数待核实" : order.order_items.reduce((sum, item) => sum + item.quantity, 0) + " 件";
 }
-function safeOrderStatus(status: string) {
-  return ["paid", "delivered"].includes(status) ? "paid" : ["cancelled", "shipment_cancelled", "logistics_exception", "refunded", "partially_refunded"].includes(status) ? "cancelled" : "other";
+function safeOrderStatus(order: OrderRecord) {
+  const status = orderBusinessStatus(order);
+  return status === "delivered" ? "paid" : ["cancelled", "refunded"].includes(status) ? "cancelled" :
+    status === "shipped" ? "shipped" : "other";
+}
+function LogisticsIssue({ order }: { order: OrderRecord }) {
+  const status = orderFulfillmentStatus(order);
+  if (status !== "logistics_exception" && status !== "shipment_cancelled") return null;
+  return <small className="orders-logistics-issue">{status === "shipment_cancelled" ? "物流已取消" : "物流异常"}</small>;
 }
 function trustedOrderImage(src?: string) {
   if (!src) return false;
@@ -74,6 +81,8 @@ export function dispatchDeadlineLabel(order: OrderRecord, now = Date.now(), logi
   if (currentShipment?.status === "cancelled")
     return { date: order.dispatch_deadline ? orderDate(order.dispatch_deadline) : "暂无截止时间",
       countdown: "物流已取消", hint: "请核实订单及物流", state: "neutral" };
+  if (order.dispatch_sla_status === "unavailable")
+    return { date: "待核实", countdown: "待核实", hint: "官方 SLA 暂不可用", state: "neutral" };
   if (!order.dispatch_deadline) {
     if (order.dispatch_sla_status === "delayed")
       return { date: "暂无截止时间", countdown: "平台标记逾期", hint: "请核实是否已发货", state: "late" };
@@ -736,7 +745,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
         }
         setSLAProgress((done + failed) + "/" + snapshot.length);
       }
-      if (!controller.signal.aborted && !isSLA && done && statusFilter.startsWith("business_")) loadRows();
+      if (!controller.signal.aborted && !isSLA && done && (statusFilter.startsWith("business_") || statusFilter === "fulfillment_issue")) loadRows();
       if (!controller.signal.aborted && stoppedReason) {
         const unattempted = snapshot.length - done - failed;
         setNotice(label + "读取已停止：" + stoppedReason + "。成功 " + done +
@@ -1041,6 +1050,8 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
             aria-pressed={statusFilter === filter.value} onClick={() => selectStatus(filter.value)}>
             {filter.label}
           </button>)}
+          <button type="button" className="orders-issue-filter" aria-pressed={statusFilter === "fulfillment_issue"}
+            onClick={() => selectStatus("fulfillment_issue")}>物流异常</button>
           <span className="orders-tabs-meta">本页 {page.items.length} 笔 · 每页 {PAGE_SIZE} 笔</span>
           <details className="orders-manual-check">
             <summary>手动核验{logisticsAction ? " · " + slaProgress : ""}</summary>
@@ -1138,7 +1149,8 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                       <small title="净收益待官方结算费用数据，尚未核算">净收益：待核账</small>
                       <small title="利润待实际采购成本、费用和汇率核算">利润：待核算</small>
                     </td>
-                    <td><span className={"orders-status " + safeOrderStatus(orderFulfillmentStatus(order))}>{displayOrderStatus(order)}</span>
+                    <td><span className={"orders-status " + safeOrderStatus(order)}>{displayOrderStatus(order)}</span>
+                      <LogisticsIssue order={order}/>
                     </td>
                     <td className="orders-shipping-refs">
                       <span><small>1688采购单</small>{order.purchase_order_id || "—"}</span>
@@ -1184,7 +1196,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
             {detailError && <p className="orders-alert" role="alert">{detailError}</p>}
             {detail && <>
               <div className="orders-detail-summary">
-                <span className={"orders-status " + safeOrderStatus(orderFulfillmentStatus(detail))}>{displayOrderStatus(detail)}</span>
+                <span className={"orders-status " + safeOrderStatus(detail)}>{displayOrderStatus(detail)}</span>
                 <strong title={detail.sales_amount_usd ? "精确金额 USD " + detail.sales_amount_usd : undefined}>{orderUSD(detail.sales_amount_usd)}</strong>
                 <small>下单：{orderDate(detail.date_created)}</small>
                 <small>更新：{orderDate(detail.last_updated)}</small>

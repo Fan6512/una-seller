@@ -194,7 +194,7 @@ window.fetch = (path, options) => {
       purchase_order_id: "12345678", purchase_cost_cny: "16",
       ...(distinctImageItems ? { order_items: [{ ...order.order_items[0], item_id: "MLB702" }] } : {}) };
     const rows = (filter === "linked" ? [linked] : filter === "unlinked" ? [order] : [order, linked])
-      .filter(row => !status || (status.startsWith("fulfillment_") ?
+      .filter(row => !status || (status === "fulfillment_issue" ? ["logistics_exception", "shipment_cancelled"].includes(orderFulfillmentStatus(row)) : status.startsWith("fulfillment_") ?
         "fulfillment_" + orderFulfillmentStatus(row) === status : status.startsWith("business_") ? "business_" + orderBusinessStatus(row) === status : row.status === status));
     return Promise.resolve(Response.json({ items: rows, has_more: false, purchase_filter: filter }));
   }
@@ -382,6 +382,7 @@ try {
   assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, shipment_id: "stale" } }) === "未采购", "stale shipment must not change order state");
   assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, status: "ready_to_ship", substatus: "printed" } }) === "未采购", "printed label must not imply dispatch");
   assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, status: "not_delivered" } }) === "已发货", "failed delivery must not regress to procurement");
+  assert(orderFulfillmentStatus({ ...order, shipment: { ...shipmentDetails, status: "not_delivered" } }) === "logistics_exception", "failed delivery must retain warning/filter evidence");
   assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, status: "cancelled", shipped_at: undefined } }) === "未采购", "cancelled shipment alone must not cancel or dispatch the order");
   assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, status: "cancelled", shipped_at: "2026-11-20T00:00:00Z" } }) === "已发货", "official dispatch evidence survives shipment cancellation");
   assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, shipment_id: "stale", status: "not_delivered" } }) === "未采购", "stale exception must not prove dispatch");

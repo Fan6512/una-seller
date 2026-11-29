@@ -72,11 +72,14 @@ func TestOrderPurchaseManualLinkAndSellerIsolation(t *testing.T) {
 	}
 	// Logistics exceptions are not transaction cancellation and cannot erase
 	// confirmed dispatch. List and search must derive the same business state.
-	for _, tc := range []struct{ snapshot, state string }{
-		{`{"shipment_id":"991","status":"not_delivered"}`, "business_shipped"},
-		{`{"shipment_id":"991","status":"cancelled","shipped_at":"2026-11-20T00:00:00Z"}`, "business_shipped"},
-		{`{"shipment_id":"991","status":"cancelled"}`, "business_purchased"},
-		{`{"shipment_id":"992","status":"not_delivered"}`, "business_purchased"},
+	for _, tc := range []struct {
+		snapshot, state string
+		issue           bool
+	}{
+		{`{"shipment_id":"991","status":"not_delivered"}`, "business_shipped", true},
+		{`{"shipment_id":"991","status":"cancelled","shipped_at":"2026-11-20T00:00:00Z"}`, "business_shipped", true},
+		{`{"shipment_id":"991","status":"cancelled"}`, "business_purchased", true},
+		{`{"shipment_id":"992","status":"not_delivered"}`, "business_purchased", false},
 	} {
 		if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET shipment_id='991',shipment_snapshot=$2::jsonb
  WHERE store_id=$1 AND order_id='401'`, store, tc.snapshot); err != nil {
@@ -89,6 +92,10 @@ func TestOrderPurchaseManualLinkAndSellerIsolation(t *testing.T) {
 		search, err := s.SearchOrders(ctx, owner, OrderSearchFilter{Store: store, Site: "MLB", Logistic: "remote", Status: tc.state})
 		if err != nil || len(search.Items) != 1 || search.Items[0].ID != "401" {
 			t.Fatalf("exception search %s: %+v %v", tc.state, search, err)
+		}
+		issues, err := s.ListOrders(ctx, owner, store, scope, "fulfillment_issue", "", 0)
+		if err != nil || (len(issues.Items) == 1) != tc.issue {
+			t.Fatalf("exception shortcut: %+v %v", issues, err)
 		}
 	}
 	detail, err := s.GetOrder(ctx, owner, store, scope, "401")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"regexp"
 	"strings"
@@ -146,7 +147,8 @@ func (s *Service) prepareAutomaticDispatchSLA(ctx context.Context, token, store 
  WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3
  AND o.seller_id=$4 AND o.order_id=$5 AND o.shipment_id=$6
  AND o.last_updated<=$7 AND `+autoDispatchSLAPending+`
- AND (sla.shipment_id IS DISTINCT FROM o.shipment_id OR sla.checked_at<now()-interval '30 minutes'))`,
+ AND (sla.shipment_id IS DISTINCT FROM o.shipment_id OR sla.checked_at<now()-
+ CASE WHEN sla.sla_status='unavailable' THEN interval '24 hours' ELSE interval '30 minutes' END))`,
 		store, order.scope.Site, order.scope.Logistic, order.seller, order.record.ID,
 		order.record.ShipmentID, order.record.LastUpdated).Scan(&due)
 	if err != nil || !due {
@@ -156,7 +158,12 @@ func (s *Service) prepareAutomaticDispatchSLA(ctx context.Context, token, store 
 	// orderGET still applies the shared upstream cooldown, including 429.
 	fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	checkedAt := time.Now().UTC()
 	result, err := s.fetchDispatchSLA(fetchCtx, token, order.record.ShipmentID)
+	if errors.Is(err, ErrOrderSLANoShipment) || errors.Is(err, ErrOrderSLAInvalid) {
+		// Local observation, never a fabricated official SLA or deadline.
+		return &dispatchSLA{status: "unavailable", checkedAt: checkedAt}
+	}
 	if err != nil {
 		return nil
 	}
@@ -170,6 +177,10 @@ func applyAutomaticDispatchSLA(ctx context.Context, tx orderWriter, store string
 	if result == nil {
 		return nil
 	}
+	// Optional persistence must not abort the fenced order transaction.
+	if _, err := tx.Exec(ctx, "SAVEPOINT automatic_dispatch_sla"); err != nil {
+		return err
+	}
 	_, err := tx.Exec(ctx, `INSERT INTO app.meli_order_dispatch_sla
  (store_id,site_id,logistic_type,seller_id,order_id,shipment_id,sla_status,expected_date,checked_at)
  SELECT o.store_id,o.site_id,o.logistic_type,o.seller_id,o.order_id,o.shipment_id,$7,$8,$9
@@ -181,5 +192,12 @@ func applyAutomaticDispatchSLA(ctx context.Context, tx orderWriter, store string
  WHERE meli_order_dispatch_sla.checked_at<=EXCLUDED.checked_at`,
 		store, order.scope.Site, order.scope.Logistic, order.seller, order.record.ID,
 		order.record.ShipmentID, result.status, result.cutoff, result.checkedAt)
+	if err != nil {
+		if _, rollbackErr := tx.Exec(ctx, "ROLLBACK TO SAVEPOINT automatic_dispatch_sla"); rollbackErr != nil {
+			return rollbackErr
+		}
+		log.Print("automatic dispatch SLA observation not saved")
+	}
+	_, err = tx.Exec(ctx, "RELEASE SAVEPOINT automatic_dispatch_sla")
 	return err
 }

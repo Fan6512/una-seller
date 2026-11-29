@@ -1051,7 +1051,8 @@ const orderBusinessStatusSQL = `CASE
  WHEN p.purchase_order_id IS NOT NULL AND p.purchase_order_id<>'' THEN 'purchased'
  ELSE 'unpurchased' END`
 const orderStatusFilterSQL = `($5='' OR o.status=$5 OR ('fulfillment_' || (` + orderFulfillmentStatusSQL + `))=$5
- OR ('business_' || (` + orderBusinessStatusSQL + `))=$5)`
+ OR ('business_' || (` + orderBusinessStatusSQL + `))=$5
+ OR ($5='fulfillment_issue' AND (` + orderFulfillmentStatusSQL + `) IN ('logistics_exception','shipment_cancelled')))`
 
 func (s *Service) ListOrders(ctx context.Context, owner, store string,
 	scope OrderScope, status, purchaseLink string, offset int) (OrderPage, error) {
