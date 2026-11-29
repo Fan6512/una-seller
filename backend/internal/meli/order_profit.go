@@ -76,7 +76,7 @@ func EstimateProfitFromVerifiedNet(receipt VerifiedUSDNet, fx ProfitFXRate, purc
 	if strings.TrimSpace(receipt.Source) == "" || receipt.SettledAt.IsZero() {
 		return EstimatedProfitUSD{}, ErrProfitInputsInvalid
 	}
-	return calculateProfitUSD(receipt.Amount, fx, purchaseCNY, extraCNY)
+	return calculateProfitUSD(receipt.Amount, fx, purchaseCNY, packingCNY)
 }
 
 // calculateProfitUSD shares exact arithmetic, not evidence semantics. Callers
