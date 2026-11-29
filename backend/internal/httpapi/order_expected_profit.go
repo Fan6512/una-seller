@@ -31,12 +31,14 @@ func (a storeAPI) orderExpectedProfit(w http.ResponseWriter, r *http.Request, st
 		out, err = a.service.GetExpectedOrderProfit(r.Context(), owner, store, scope, orderID)
 	} else {
 		var input struct {
-			Revision      string `json:"revision"`
-			NetUSD        string `json:"net_usd"`
-			ExtraCNY      string `json:"extra_cny"`
-			Clear         bool   `json:"clear"`
-			Confirmed     bool   `json:"confirmed"`
-			ExtraCostOnly bool   `json:"extra_cost_only"`
+			Revision        string `json:"revision"`
+			NetUSD          string `json:"net_usd"`
+			PackingCostCNY  string `json:"packing_cost_cny"`
+			ExtraCNY        string `json:"extra_cny"` // legacy client compatibility
+			Clear           bool   `json:"clear"`
+			Confirmed       bool   `json:"confirmed"`
+			PackingCostOnly bool   `json:"packing_cost_only"`
+			ExtraCostOnly   bool   `json:"extra_cost_only"` // legacy client compatibility
 		}
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 		decoder.DisallowUnknownFields()
@@ -44,14 +46,22 @@ func (a storeAPI) orderExpectedProfit(w http.ResponseWriter, r *http.Request, st
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "order_billing_invalid"})
 			return
 		}
-		if input.ExtraCostOnly {
+		packingCost := input.PackingCostCNY
+		if input.ExtraCNY != "" {
+			if packingCost != "" && packingCost != input.ExtraCNY {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "order_billing_invalid"})
+				return
+			}
+			packingCost = input.ExtraCNY
+		}
+		if input.PackingCostOnly || input.ExtraCostOnly {
 			if input.Clear || input.NetUSD != "" {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "order_billing_invalid"})
 				return
 			}
-			out, err = a.service.SetExpectedProfitExtraCost(r.Context(), owner, store, scope, orderID, input.Revision, input.ExtraCNY)
+			out, err = a.service.SetExpectedProfitPackingCost(r.Context(), owner, store, scope, orderID, input.Revision, packingCost)
 		} else {
-			out, err = a.service.ConfirmExpectedOrderProfit(r.Context(), owner, store, scope, orderID, input.Revision, input.NetUSD, input.ExtraCNY, input.Clear)
+			out, err = a.service.ConfirmExpectedOrderProfit(r.Context(), owner, store, scope, orderID, input.Revision, input.NetUSD, packingCost, input.Clear)
 		}
 	}
 	if err != nil {
