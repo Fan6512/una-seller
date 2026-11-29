@@ -58,6 +58,18 @@ func TestOrderPurchaseManualLinkAndSellerIsolation(t *testing.T) {
 			t.Fatalf("business search %s: %+v %v", tc.state, search, err)
 		}
 	}
+	// Both refunds are one business bucket; the raw transaction remains intact.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET status=CASE WHEN order_id='401' THEN 'partially_refunded' ELSE 'refunded' END
+ WHERE store_id=$1 AND order_id IN ('401','402')`, store); err != nil {
+		t.Fatal(err)
+	}
+	refunded, err := s.ListOrders(ctx, owner, store, scope, "business_refunded", "", 0)
+	if err != nil || len(refunded.Items) != 2 {
+		t.Fatalf("full/partial refund filter: %+v %v", refunded, err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET status='paid' WHERE store_id=$1 AND order_id IN ('401','402')`, store); err != nil {
+		t.Fatal(err)
+	}
 	detail, err := s.GetOrder(ctx, owner, store, scope, "401")
 	if err != nil || detail.PurchaseOrderID != purchaseID {
 		t.Fatalf("order purchase detail missing: %+v, %v", detail, err)

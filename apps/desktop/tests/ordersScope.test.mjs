@@ -544,7 +544,7 @@ try {
   assert(shipmentFetchCount === beforeReopen && shipmentDetailsCount === 1,
     "reopening cached detail must not request official shipment");
   flushSync(() => [...document.querySelectorAll(".orders-detail-refresh")][0].click());
-  await waitFor(() => document.querySelector(".orders-detail-summary")?.textContent.includes("部分退款"),
+  await waitFor(() => document.querySelector(".orders-detail-summary")?.textContent.includes("已退款") && document.querySelector(".orders-detail-fields")?.textContent.includes("部分退款"),
     "manual order refresh did not display refunded state");
   assert(!document.querySelector(".orders-money-net") &&
     ![...document.querySelectorAll("button")].some((item) => item.textContent === "订单设置"),
