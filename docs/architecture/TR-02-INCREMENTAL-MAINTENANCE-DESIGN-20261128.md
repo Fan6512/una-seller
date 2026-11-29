@@ -1,7 +1,7 @@
 # TR-02F · Managed CBT 类目词典受保护增量维护
 
 日期：2026-11-28  
-状态：设计基线，等待实现 PR。  
+状态：实现 PR #133 已创建并保持 Draft；当前分支实现与定点测试持续复核中，尚未合并或部署。  
 前置：TR-02E 已正式发布，当前生产 `active.json` SHA-256 前缀 `b3b9f46d`，`llm-release-managed.json` 已存在；普通 `cbt-categories update` 已被联网前阻断。  
 范围：只处理官方 CBT dump 新增/变化的类目，不重建全量词典，不修改商品/刊登数据，不创建或启用定时器。
 
@@ -42,7 +42,7 @@
 una-seller-api cbt-categories incremental plan
 una-seller-api cbt-categories incremental build -max-rows 1..200 -budget N
 una-seller-api cbt-categories incremental assemble
-una-seller-api cbt-categories incremental publish -active-sha256 HASH -approval FILE -approval-sha256 HASH
+una-seller-api cbt-categories incremental publish -active-sha256 HASH [-approval DATA_DIR/llm-incremental-approval.json] -approval-sha256 HASH
 una-seller-api cbt-categories incremental publish ... -apply
 una-seller-api cbt-categories incremental rollback -active-sha256 HASH -backup-sha256 HASH
 una-seller-api cbt-categories incremental rollback ... -apply
@@ -59,9 +59,12 @@ una-seller-api cbt-categories incremental rollback ... -apply
 - `llm-incremental-pending.json` / `llm-incremental-receipts.jsonl`：逐条请求意图与 fsync 回执。
 - `llm-incremental-candidate.json`：完整候选 snapshot。
 - `llm-incremental-review.json`：本轮所有新增/变化启用类目的逐条审查清单。
-- `llm-incremental-approval.json`：人工审批材料；审批文件由操作者确认后提供，不自动伪造 reviewer。
+- `llm-incremental-approval.json`：人工审批模板；审批文件由操作者确认后提供，不自动伪造 reviewer。
+- `llm-incremental-approved.json`：发布前保存的精确审批文件副本，确保自定义审批路径也能进入轮次归档。
+- `llm-incremental-published.json`：绑定发布前后 active SHA、source/manifest SHA 与审批 SHA；下一轮 plan 必须验证当前 active 与该回执完全一致。
+- `incremental-archive/`：已完成发布/回滚轮次的 source、manifest、候选、回执、review、approval 模板、approved receipt 与 published receipt 归档；文件名绑定 manifest SHA 前缀，冲突追加序号。
 
-文件需限制大小、校验 JSON/UTF-8、原子写入；pending/receipt 尾部损坏时停止，归档核查后才可继续。
+文件需限制大小、校验 JSON/UTF-8、原子写入；pending/receipt 尾部损坏时停止，人工核查后才可继续。只要存在未完成的非 no-op manifest，即使尚无 LLM 请求，也禁止重新 plan 覆盖；成功 publish 后，下次 plan 自动归档上一轮证据；成功 rollback 后归档已回滚轮次。
 
 ## 4. 增量比较规则
 
@@ -98,7 +101,7 @@ una-seller-api cbt-categories incremental rollback ... -apply
 - 同时检查全量 `llm-build-pending.json` 与增量 pending；任一未解决即停止，不自动重发。
 - 使用现有 `llmReviewProvider`、`BAIDU_LLM_APP_ID`、`BAIDU_LLM_API_KEY` 和共享累计额度；不使用普通机器翻译的月额度文件。
 - 每次 build 先估算**全部剩余增量**完整路径字符数，再读取累计用量并确认 `usage + remaining <= budget <= 900000`。不满足则在第一条请求前停止。
-- 每条请求前持久化 pending；请求后保存候选或 deferred，追加并 fsync receipt，最后才删除 pending。额度只增不减；未知结果必须人工对账并归档。
+- 每条请求前持久化 pending；请求后保存候选或 deferred，追加并 fsync receipt，最后才删除 pending。receipt 绑定 active/source/manifest/行 source SHA、result SHA、source/reserved 字符数和调用前额度；候选/延期状态必须有匹配 receipt。额度只增不减；未知结果必须人工对账并归档。
 - 每条一次请求、沿用现有 1 秒间隔和 15 秒超时，不自动重试；只允许每次最多 200 行，重复运行只处理尚未完成行。
 - plan 只取官方 dump 并估算，不调用翻译 API；build 是唯一会消耗 LLM 额度的命令，需单独授权。
 
@@ -107,12 +110,15 @@ una-seller-api cbt-categories incremental rollback ... -apply
 assemble 从冻结 source + active 基线 + manifest + candidates + deferred + overrides + glossary 构造完整 snapshot：
 
 - 官方 version、category 数量、所有 ID、Name、ParentID、Depth、HasChildren、ListingAllowed、Status、完整 Path 必须与冻结官方 source 完全一致。
-- Retired 必须等于 active 历史 Retired 加本轮真实移除项，不得静默丢历史。
-- 未变化路径的 `Zh` 必须与 active 一致；新/变化路径不得继承旧路径译文。
+- Retired 必须等于 active 历史 Retired 加本轮真实移除项，不得静默丢历史；其他 legacy snapshot metadata（如 Skipped）保持原值。
+- 未变化路径已有验收译文必须与 active 一致；仅元数据变化不得覆盖已验收译文。原译文为空、仍为官方英文或命中已知错误词时，可应用人工覆盖/术语；新启用且原先无有效译文的类目才可进入 LLM。新/变化路径不得继承旧路径译文。
 - manual override > glossary > 新 LLM candidate > 官方英文（空 `Zh`）；不使用普通未复核译文兜底。
-- 所有新/变化且需要翻译的 enabled 行都进入 review 文件，包含 ID、完整路径、原文、source SHA、候选中文、来源（manual/glossary/LLM/deferred）。
+- 即使官方元数据与路径均未变化，原译文为空或命中已知错误词时，只要有明确 manual override / glossary 修正，也生成逐条 review 行；没有修正来源时不对 unchanged 类目自动重试 LLM。
+- 所有新/变化且需要翻译的 enabled 行，以及上述明确修正行，都进入 review 文件，包含 ID、完整路径、原文、source SHA、候选中文、来源（manual/glossary/LLM/deferred）。
+- 所有官方已移除类目另进入 `removed_rows`，包含旧 ID、完整路径、原文、现有译文与 source SHA；审批模板为每个移除项提供独立 `accepted`，不得仅凭快照整体哈希自动接受删除。
 - 第一阶段要求**本轮全部新增/变化译文逐条人工确认**，不以小样本 95% 代替逐条审核；无译文回退官方英文必须明确显示并单独确认。
-- 审批文件绑定 active SHA、官方 version/MD5、source SHA、manifest SHA、candidate SHA、review SHA、reviewer，以及每个 delta ID 的 final label / accepted 判定；缺项、重复、过期、哈希不一致均拒绝。
+- 审批文件绑定 active SHA、官方 version/MD5、source SHA、manifest SHA、candidate SHA、review SHA、reviewer，以及每个启用增量 ID 的 final label / accepted 判定和每个移除 ID 的 source SHA / accepted 判定；缺项、重复、过期、哈希不一致均拒绝。
+- `assemble` 不覆盖已被人工编辑的审批文件；需要重新组装时，操作者必须先显式归档旧审批，避免误丢人工裁决。
 
 ## 7. 发布与回滚
 
@@ -123,7 +129,7 @@ publish 必须在 `llm-review-run.lock → update.lock` 下重新读取全部证
 - 默认 dry-run：只返回 before/after SHA、版本、delta 计数和 backup 名称，不写 active、backup 或 managed 标记。
 - `-apply` 才能执行：先按当前 active SHA 创建内容寻址备份，再用同目录临时文件 + fsync + rename + 目录 fsync 原子替换 active。已有 managed 标记必须保持存在且内容不被删除。
 - 发布失败不得删除 managed 标记；失败后停止并留证据。
-- rollback 需要 expected active SHA + backup SHA + 显式 `-apply`；验证备份 SHA 与 snapshot 可解析，先备份当前 active，再原子切回。rollback 不解除 managed 标记，不调用旧 updater。
+- rollback 需要 expected active SHA + backup SHA + 显式 `-apply`；验证备份 SHA 与 snapshot 可解析，先备份当前 active，再原子切回。若当前轮次 manifest 存在，rollback target 必须等于该轮发布前的 active SHA，并在切换前验证 published receipt 与精确 approved receipt；错误目标或证据缺失时不得改写 active。rollback 不解除 managed 标记，不调用旧 updater。成功回滚后自动归档本轮增量证据；下一轮可重新 plan。
 - active 替换后通过 Reader 热加载；不得为词典切换无必要地重启 API。生产部署另行批准。
 
 ## 8. 第一阶段验收（保持简单、定点）
@@ -135,14 +141,14 @@ publish 必须在 `llm-review-run.lock → update.lock` 下重新读取全部证
 3. overrides / glossary 优先，disabled 不请求翻译；历史空译文不在每日增量自动重试。
 4. 完整剩余额度预检在首个请求前阻断；共享累计计数只增不减；pending、receipt 中断后阻断重发。
 5. build/assemble 不修改 active、staging、progress、overrides 或普通额度。
-6. active/source/candidate/approval 任一哈希变化均阻止 publish；dry-run 零写入；apply 原子切换并留备份；rollback 恢复原 bytes 且 managed 标记仍在。
+6. active/source/candidate/approval 任一哈希变化均阻止 publish；新增/变化项与官方移除项均需逐条审批；dry-run 零写入；apply 原子切换并留备份；rollback 恢复原 bytes 且 managed 标记仍在。
 7. Reader 能热加载新 active；官方 ID / path / status / listing_allowed 全部与 source 完全一致。
 
 只跑本包定向测试与现有 Go Backend CI；不引入大规模测试矩阵、不新增迁移、不启用 timer。
 
 ## 9. 实施与上线分阶段
 
-- **A · 实现 PR**：新增独立 incremental 子命令、数据结构、候选/审批/发布/回滚和上述定点测试。保持 Draft 直至 CI 与代码复审通过。
+- **A · 实现 PR**：[Draft PR #133](https://github.com/Fan6512/una-seller/pull/133) 已提交独立 incremental 子命令、状态/回执、候选审批（含移除项逐条确认）、发布/回滚、轮次归档和定点测试；保持 Draft 直至当前 HEAD CI 与代码复审通过。
 - **B · 生产只读部署**：合并后仅升级 API 二进制；无 migration、无桌面构建、无 timer。核对旧 update 仍阻断、managed 标记未变、健康 200 / 匿名 401；只运行 incremental plan，检查官方版本、delta 计数与额度估算，不请求翻译、不写 active。
 - **C · 首轮真实增量**：先把 plan 输出、实际 LLM 累计余额、预估字符与预计成本交负责人确认；获批后 build。逐条审查全部 delta，dry-run 复核后再单独批准 apply。发布后核对 active SHA、Reader 热加载、官方身份和备份。
 - **D · 定时任务（本期不做）**：至少完成若干次人工增量、回滚演练和额度对账后，再单独立项。第一版定时任务最多自动 plan/build 生成候选并报告，不自动 apply；timer 需独立审批与开关。
