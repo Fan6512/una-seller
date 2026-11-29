@@ -11,11 +11,9 @@ type WorkRow = { store_id: string; site: string; kind: string; resource_id: stri
 type Sales = { day: string; amount_usd: string | null; paid_orders: number; included_orders: number; review_orders: number; refunded_orders: number; cancelled_orders: number; other_orders: number; scope_available: boolean; truncated: boolean; expected_profit_cny?: string | null; profit_orders?: number; billing_estimated_profit_cny?: string | null; billing_estimated_orders?: number; profit_rate?: string | null };
 type Summary = { sales?: Sales; stores: StoreSummary[]; checked_at: string; truncated: boolean; cache_only: boolean; activity: WorkRow[]; todos: WorkRow[] };
 type Target = "orders" | "published";
-const metrics = [
-  ["paid_orders", "缓存已付款订单"], ["cached_unanswered", "缓存未回答问答"],
-  ["pending_message_conversations", "待回复会话"], ["open_claims", "缓存进行中投诉"],
-  ["paused_items", "缓存暂停商品"], ["pending_jobs", "待处理通知"], ["dead_jobs", "待核实失败通知"],
-] as const;
+const SITE_NAMES: Record<string, string> = { MLB: "巴西", MLM: "墨西哥", MLA: "阿根廷", MLC: "智利", MCO: "哥伦比亚" };
+const messageCards = ["新售前消息", "新售后消息", "新索赔消息"] as const;
+const syncMetrics = [["pending_jobs", "待处理通知"], ["dead_jobs", "待核实失败通知"]] as const;
 const kinds: Record<string, string> = { order: "订单", question: "问答", message: "消息", claim: "投诉", item: "商品", sync_failure: "同步异常" };
 const states: Record<string, string> = { paid: "已付款", cancelled: "已取消", awaiting_dispatch: "待发货", label_printed: "已打印面单",
   logistics_exception: "物流异常", shipment_cancelled: "物流取消", delivered: "已签收", shipped: "已发货", in_transit: "运输中", out_for_delivery: "派送中",
@@ -113,13 +111,6 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
       (sales.review_orders ? " · 金额待核实 " + sales.review_orders + " 笔" : "") +
       (sales.cancelled_orders ? " · 已取消 " + sales.cancelled_orders + " 笔" : "") +
       " · 非实收，平台覆盖未确认";
-  // These existing counts are store-wide, not site-wide. Unknown or partial
-  // coverage must never be silently summed into a seemingly complete total.
-  const total = (key: (typeof metrics)[number][0]) => {
-    if (!currentRows || selected.length === 0 || (!scope && currentRows.truncated) ||
-        selected.some(store => !store.connected || store[key] == null)) return "—";
-    return selected.reduce((sum, store) => sum + (store[key] ?? 0), 0).toLocaleString("zh-CN");
-  };
   const list = (rows: WorkRow[], todos: boolean) => {
     const sorted = [...rows].sort((a, b) => {
       if (todos) {
@@ -131,7 +122,7 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
     });
     return sorted.length ? <ul className="operations-list">{sorted.map((row, index) => <li key={row.store_id + row.site + row.kind + row.resource_id + index}>
       <div><strong>{kinds[row.kind] ?? row.kind} · {states[row.status] ?? row.status}</strong>
-        <span>{stores.find(s => s.store_id === row.store_id)?.nickname || "店铺"} · {row.site || "站点未确认"} · {row.kind === "message" ? "会话 " : ""}{row.resource_id}</span></div>
+        <span>{stores.find(s => s.store_id === row.store_id)?.nickname || "店铺"} · {SITE_NAMES[row.site] ?? (row.site || "站点未确认")} · {row.kind === "message" ? "会话 " : ""}{row.resource_id}</span></div>
       <div className="operations-row-time">{row.due_at && <strong>缓存期限：{date(row.due_at)}</strong>}<span>{date(row.observed_at)}</span>
         {todos && row.kind === "order" && <button type="button" onClick={() => onNavigate("orders")}>订单管理</button>}
         {todos && row.kind === "item" && <button type="button" onClick={() => onNavigate("published")}>已刊登商品</button>}
@@ -146,7 +137,7 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
     <div className="operations-filter-row">
       <div className="operations-filters">
         <label>店铺 <select value={scope} onChange={e => { setScope(e.target.value); setSite(""); }}><option value="">全部店铺</option>{stores.map(s => <option key={s.store_id} value={s.store_id}>{s.nickname || "店铺"}</option>)}</select></label>
-        <label>销售额 / 预计利润 / 待办 / 动态站点 <select value={site} onChange={e => setSite(e.target.value)}><option value="">全部站点</option>{sites.map(s => <option key={s} value={s}>{s}</option>)}</select></label>
+        <label>站点 <select value={site} onChange={e => setSite(e.target.value)}><option value="">全部站点</option>{sites.map(s => <option key={s} value={s}>{SITE_NAMES[s] ?? s}</option>)}</select></label>
       </div>
     </div>
     {error && <p role="alert" className="operations-error">{error}{currentRows ? " 保留上次读取的摘要。" : ""}</p>}
@@ -156,19 +147,18 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
     <section className="operations-section" aria-label="经营总览">
       <div className="operations-section-heading"><h2>经营总览</h2><BeijingClock onDay={setDay} /></div>
       <div className="operations-overview-cards">
-        <article className="operations-kpi operations-financial"><span>今日销售额（缓存）</span><strong>{isCurrentSales && sales?.amount_usd != null ? "USD " + sales.amount_usd : "—"}</strong><small>{salesNote}</small></article>
-        <article className="operations-kpi operations-financial"><span>今日预计利润（已核实）</span><strong>{isCurrentSales && sales?.scope_available && !sales.truncated && sales.expected_profit_cny != null ? "¥" + sales.expected_profit_cny : "—"}</strong><small>{!isCurrentSales || !sales?.scope_available || sales.truncated || sales.profit_orders == null ? "当前范围暂无可用预计利润" : "已核算 " + sales.profit_orders + "/" + sales.paid_orders + " 笔已付款订单" + (sales.profit_rate ? " · 固定汇率 " + sales.profit_rate : " · 汇率待获取") + " · 非实收"}</small><small>{isCurrentSales && sales?.scope_available && !sales.truncated && sales.billing_estimated_orders != null ? "账单估算：" + (sales.billing_estimated_profit_cny == null ? "—" : "¥" + sales.billing_estimated_profit_cny) + " · " + sales.billing_estimated_orders + "/" + sales.paid_orders + " 笔；仅供参考，未计入已核实金额" : "账单估算暂无数据"}</small></article>
+        <article className="operations-kpi operations-financial" title={salesNote}><span>今日销售额</span><strong>{isCurrentSales && sales?.amount_usd != null ? "USD " + sales.amount_usd : "—"}</strong></article>
+        <article className="operations-kpi operations-financial" title={(!isCurrentSales || !sales?.scope_available || sales.truncated || sales.profit_orders == null ? "当前范围暂无可用预计利润" : "已核算 " + sales.profit_orders + "/" + sales.paid_orders + " 笔已付款订单" + (sales.profit_rate ? " · 固定汇率 " + sales.profit_rate : " · 汇率待获取") + " · 非实收") + "；" + (isCurrentSales && sales?.scope_available && !sales.truncated && sales.billing_estimated_orders != null ? "账单估算：" + (sales.billing_estimated_profit_cny == null ? "—" : "¥" + sales.billing_estimated_profit_cny) + " · " + sales.billing_estimated_orders + "/" + sales.paid_orders + " 笔；仅供参考，未计入已核实金额" : "账单估算暂无数据")}><span>今日预计利润（已核实）</span><strong>{isCurrentSales && sales?.scope_available && !sales.truncated && sales.expected_profit_cny != null ? "¥" + sales.expected_profit_cny : "—"}</strong></article>
       </div>
-      <div className="operations-section-heading operations-subheading"><h3>运营指标</h3><span className="operations-note">店铺整体缓存 · 不随站点筛选</span></div>
+      <div className="operations-section-heading operations-subheading"><h3>消息中心</h3></div>
       <div className="operations-overview-cards operations-count-cards">
-        {metrics.slice(0, 4).map(([key,label]) => <article className="operations-kpi" key={key}><span>{label}</span><strong>{total(key)}</strong></article>)}
+        {messageCards.map(label => <article className="operations-kpi" key={label} title="真实消息统计尚未接入，暂无可用数量" aria-label={label + "：暂无可用数据"}><span>{label}</span><strong>—</strong></article>)}
       </div>
-      <p className="operations-note operations-coverage">— 表示暂无完整可用数据；缓存指标不代表平台全部数据或实时未读数。</p>
       {selected.length > 0 && <details className="operations-breakdown">
-        <summary>店铺指标明细与同步状态</summary>
+        <summary>店铺同步状态</summary>
         {selected.map(store => <article className="operations-store" key={store.store_id}>
           <div className="operations-store-header"><h3>{store.nickname || "店铺"}</h3></div>
-          {currentRows && store.connected ? <div className="operations-metrics">{metrics.map(([key,label]) =>
+          {currentRows && store.connected ? <div className="operations-metrics">{syncMetrics.map(([key,label]) =>
             <div className="operations-metric" key={key}><span>{label}</span><strong>{store[key] ?? "—"}</strong></div>
           )}</div> : <p className="operations-note">{!store.connected ? "当前授权不可用，请前往设置检查店铺连接。" : "当前范围尚未读取摘要。"}</p>}
         </article>)}

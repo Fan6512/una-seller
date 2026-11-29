@@ -13,6 +13,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import OrdersPage, { dispatchDeadlineLabel } from "/src/OrdersPage.tsx";
 import { createFeedback } from "/src/operationFeedback.ts";
+import { listStores } from "/src/stores.ts";
 import { OperationFeedbackContext } from "/src/operationFeedbackContext.ts";
 import { displayOrderStatus, hasProcurement, orderMoney, orderStatusLabel, orderVariationText,
   shouldApplyOrderRefresh, shouldStopLogisticsBatch, shipmentStatusLabel, orderDate, officialTrackingURL, orderUSD, orderFulfillmentStatus } from "/src/orders.ts";
@@ -277,11 +278,11 @@ try {
   await waitFor(() => purchaseFilters.includes("linked") &&
     document.querySelector(".orders-row-purchase")?.textContent === "编辑采购",
     "linked row must expose edit purchase CTA");
-  assert(document.querySelector(".orders-row-cost")?.textContent.includes("¥16"),
-    "linked procurement cost must remain visible on the list");
-  assert(document.querySelector(".orders-status")?.textContent === "已付款" &&
-    document.querySelector(".orders-purchase-badge")?.textContent === "已采购",
-    "official paid status must remain distinct from procurement");
+  assert(!document.querySelector(".orders-row-cost") && !document.querySelector(".orders-shipping-refs .orders-purchase-badge") &&
+    document.querySelector(".orders-shipping-refs")?.textContent.includes("12345678"),
+    "list must show the actual 1688 purchase ID, without duplicate procurement badge or cost");
+  assert(document.querySelector(".orders-status")?.textContent === "已付款",
+    "existing official status filter contract must remain unchanged");
   flushSync(() => filter("全部").click());
   await waitFor(() => purchaseFilters.at(-1) === "", "clear purchase filter not sent");
   for (const [field, value, response] of [
@@ -349,13 +350,13 @@ try {
 
   // Store state can change after a connection check while OrdersPage is open;
   // use a fresh status read, rather than a stale snapshot, to gate actions.
-  assert(refreshStoreStatus(), "refresh connection control missing");
+  assert(!refreshStoreStatus(), "redundant store refresh control must be removed");
   stores[0].status = "reauth_required";
-  flushSync(() => refreshStoreStatus().click());
+  await listStores(true);
   await waitFor(() => button()?.disabled && document.querySelector(".orders-filter-note")?.textContent.includes("重新授权"),
     "reauthorization status did not disable sync");
   stores[0].status = "token_expired";
-  flushSync(() => refreshStoreStatus().click());
+  await listStores(true);
   await waitFor(() => button() && !button().disabled &&
     document.querySelector(".orders-filter-note")?.textContent.includes("访问令牌已到期"),
     "expired-token store remained disabled after refreshing status");
@@ -767,7 +768,7 @@ try {
     [...document.querySelectorAll(".orders-id")].every(btn => btn.textContent === "920") &&
     document.querySelector(".orders-money")?.textContent === "USD 22.59", "Pack ID or rounded list sale missing");
   const packRows = [...document.querySelectorAll(".orders-id")].map(btn => btn.closest("tr"));
-  assert(packRows[0].textContent.includes("内部 Order ID：102") && packRows[1].textContent.includes("内部 Order ID：103") &&
+  assert(packRows.every(row => !row.textContent.includes("内部 Order ID：")) &&
     packRows[0].querySelector(".orders-product-meta").textContent.includes("2 件") &&
     packRows[0].querySelector(".orders-money").title.includes("22.59000003"), "Pack rows, exact sale tooltip or count incorrect");
   flushSync(() => packRows[0].querySelector(".orders-id").click());

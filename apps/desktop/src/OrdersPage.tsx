@@ -138,14 +138,12 @@ export default function OrdersPage({ beginSync, installingUpdate, visible = true
 }) {
   const [stores, setStores] = useState<StoreConnection[]>(() => cachedStores() ?? []);
   const [storeError, setStoreError] = useState("");
-  const [storeRefreshing, setStoreRefreshing] = useState(false);
   const [storeChoice, setStoreChoice] = useState("");
   const [scopeChoice, setScopeChoice] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [searchText, setSearchText] = useState("");
   const [activeQuery, setActiveQuery] = useState("");
   const reloadStores = useCallback(async () => {
-    setStoreRefreshing(true);
     setStoreError("");
     try {
       // Read the latest store/token state; a cached status may have changed
@@ -154,8 +152,6 @@ export default function OrdersPage({ beginSync, installingUpdate, visible = true
       setStores(items);
     } catch (error) {
       setStoreError(displayError(error));
-    } finally {
-      setStoreRefreshing(false);
     }
   }, []);
 
@@ -198,12 +194,12 @@ export default function OrdersPage({ beginSync, installingUpdate, visible = true
     selectStore={(id) => { setStoreChoice(id); setScopeChoice(id === "all" ? "all" : ""); }}
     selectScope={setScopeChoice}
     beginSync={beginSync} installingUpdate={installingUpdate} visible={visible}
-    reloadStores={reloadStores} storeRefreshing={storeRefreshing} />;
+    reloadStores={reloadStores} />;
 }
 
 function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter, setStatusFilter,
   searchText, setSearchText, activeQuery, setActiveQuery, storeFilter, siteFilter, logisticFilter, marketplaces,
-  selectStore, selectScope, beginSync, installingUpdate, visible, reloadStores, storeRefreshing }: {
+  selectStore, selectScope, beginSync, installingUpdate, visible, reloadStores }: {
   scope: OrderScope | null;
   scopeKey: string;
   store: StoreConnection | undefined;
@@ -225,7 +221,6 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   installingUpdate: boolean;
   visible: boolean;
   reloadStores: () => Promise<void>;
-  storeRefreshing: boolean;
 }) {
   const feedback = useOperationFeedback();
   const feedbackScope = JSON.stringify([scope, storeFilter, siteFilter, logisticFilter]);
@@ -986,10 +981,8 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   return (
     <div className="orders-page">
       <div className="page-heading">
-        <div><h1>订单管理</h1><p>按店铺与站点查看 Mercado Libre 订单 · 订单详情不包含买家隐私资料</p></div>
+        <div><h1>订单管理</h1></div>
         <div className="orders-heading-actions">
-          <button className="refresh-button" type="button" onClick={() => void reloadStores()}
-            disabled={storeRefreshing || running}>{storeRefreshing ? "读取店铺中…" : "刷新店铺状态"}</button>
           <button className="refresh-button" type="button" onClick={loadRows} disabled={loading || running}>刷新订单</button>
           <button className="refresh-button" type="button" disabled={!visibleOrders.length || imageBusy || loading || running}
             onClick={() => void refreshPageImages(true)}>{imageBusy ? "补图中…" : "补全本页主图"}</button>
@@ -1039,7 +1032,6 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
           </span>
         </label>
       </div>
-      <p className="orders-filter-note">输入完整 Order ID（至少 6 位）跨所选店铺全部站点精确查询；商品标题在当前站点的全部已同步订单中搜索。搜索期间暂不可批量补图或刷新发货截止。{activeQuery && " · 当前搜索：" + activeQuery}</p>
 
       {storeError && <p className="orders-alert" role="alert">{storeError}</p>}
       {!stores.length && <div className="orders-empty">
@@ -1085,7 +1077,6 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
             onClick={() => { setPurchaseLink(item.value); setOffset(0); }}>
             {item.label}
           </button>)}
-          <span>按数据库关联状态筛选 · 不代表厂家已发货</span>
         </div>
 
         {notice && <div className="orders-notice" role="status">
@@ -1124,7 +1115,6 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                         selectedRowScope?.logistic ?? scope?.logistic ?? "", selectedId].join("|") ? "selected" : ""}>
                     <td><button type="button" className="orders-id" title={order.pack_id ? "销售订单号" : "内部 Order ID"} onClick={() =>
                         openOrder(order.order_id, orderRecordScope(order, scope))}>{order.pack_id || order.order_id}</button>
-                      {order.pack_id && <small className="orders-subline">内部 Order ID：{order.order_id}</small>}
                       <span className="orders-subline">{(
                         stores.find((item) => item.id === (order.store_id ?? scope?.storeId))?.nickname ||
                         store?.nickname || "店铺").trim().slice(0, 12)}（{
@@ -1155,9 +1145,9 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                     <td><span className={"orders-status " + safeOrderStatus(orderFulfillmentStatus(order))}>{displayOrderStatus(order)}</span>
                     </td>
                     <td className="orders-shipping-refs">
-                      {hasProcurement(order) && <small className="orders-purchase-badge">已采购</small>}
-                      <span><small>采购运单</small>{order.purchase_tracking_number || "待填写"}</span>
-                      <span><small>平台运单</small>{order.shipment?.tracking_number || (order.shipment ? "平台未提供" : "尚未读取")}</span>
+                      <span><small>1688采购单</small>{order.purchase_order_id || "—"}</span>
+                       <span><small>国内运单</small>{order.purchase_tracking_number || "—"}</span>
+                       <span><small>平台运单</small>{order.shipment?.tracking_number || "—"}</span>
                     </td>
                     <td><DispatchCountdown order={order} now={clockNow}
                       logistic={order.logistic_type ?? scope?.logistic ?? ""} /></td>
@@ -1167,9 +1157,6 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                         onClick={() => openOrder(order.order_id, orderRecordScope(order, scope))}>订单详情</button>
                       <button className="orders-table-action orders-row-purchase" type="button"
                         onClick={() => openPurchase(order.order_id, orderRecordScope(order, scope))}>{order.purchase_order_id ? "编辑采购" : "采购"}</button>
-                      {order.purchase_order_id && <small className="orders-row-cost">
-                        成本：{order.purchase_cost_cny == null ? "待补录" : "¥" + order.purchase_cost_cny}
-                      </small>}
                     </div></td>
                   </tr>)}
                 </tbody>
