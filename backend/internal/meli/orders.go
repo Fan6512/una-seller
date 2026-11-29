@@ -1036,7 +1036,19 @@ const orderFulfillmentStatusSQL = `CASE
    WHEN o.shipment_snapshot->>'substatus'='in_transit' THEN 'in_transit'
    ELSE 'shipped' END
  ELSE o.status END`
-const orderStatusFilterSQL = `($5='' OR o.status=$5 OR ('fulfillment_' || (` + orderFulfillmentStatusSQL + `))=$5)`
+// Business filters are derived, not persisted. Keep the raw and fulfillment
+// contracts for older desktop clients; apply all filters before pagination.
+const orderBusinessStatusSQL = `CASE
+ WHEN o.status IN ('refunded','partially_refunded') THEN 'refunded'
+ WHEN o.status='cancelled' THEN 'cancelled'
+ WHEN o.status='delivered' THEN 'delivered'
+ WHEN o.status<>'paid' THEN ''
+ WHEN o.shipment_snapshot->>'shipment_id'=o.shipment_id AND o.shipment_snapshot->>'status'='delivered' THEN 'delivered'
+ WHEN o.shipment_snapshot->>'shipment_id'=o.shipment_id AND o.shipment_snapshot->>'status'='shipped' THEN 'shipped'
+ WHEN p.purchase_order_id IS NOT NULL AND p.purchase_order_id<>'' THEN 'purchased'
+ ELSE 'unpurchased' END`
+const orderStatusFilterSQL = `($5='' OR o.status=$5 OR ('fulfillment_' || (` + orderFulfillmentStatusSQL + `))=$5
+ OR ('business_' || (` + orderBusinessStatusSQL + `))=$5)`
 
 func (s *Service) ListOrders(ctx context.Context, owner, store string,
 	scope OrderScope, status, purchaseLink string, offset int) (OrderPage, error) {

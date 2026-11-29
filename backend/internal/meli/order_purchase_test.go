@@ -46,6 +46,18 @@ func TestOrderPurchaseManualLinkAndSellerIsolation(t *testing.T) {
 		unlinked.Items[0].PurchaseOrderID != "" || unlinked.Items[0].PurchaseCostCNY != nil {
 		t.Fatalf("unlinked purchase filter returned %+v, %v", unlinked, err)
 	}
+	for _, tc := range []struct{ state, id string }{
+		{"business_purchased", "401"}, {"business_unpurchased", "402"},
+	} {
+		page, err := s.ListOrders(ctx, owner, store, scope, tc.state, "", 0)
+		if err != nil || len(page.Items) != 1 || page.Items[0].ID != tc.id {
+			t.Fatalf("business filter %s: %+v %v", tc.state, page, err)
+		}
+		search, err := s.SearchOrders(ctx, owner, OrderSearchFilter{Store: store, Site: "MLB", Logistic: "remote", Status: tc.state})
+		if err != nil || len(search.Items) != 1 || search.Items[0].ID != tc.id {
+			t.Fatalf("business search %s: %+v %v", tc.state, search, err)
+		}
+	}
 	detail, err := s.GetOrder(ctx, owner, store, scope, "401")
 	if err != nil || detail.PurchaseOrderID != purchaseID {
 		t.Fatalf("order purchase detail missing: %+v, %v", detail, err)

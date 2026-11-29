@@ -69,6 +69,8 @@ WHERE id=$1 RETURNING seller_id`, store).Scan(&parent); err != nil {
 			return
 		}
 		switch r.URL.Path {
+		case "/marketplace/shipments/801/sla":
+			fmt.Fprint(w, `{"status":"on_time","expected_date":"2026-11-25T08:30:00-03:00"}`)
 		case "/marketplace/shipments/801":
 			if r.Header.Get("x-format-new") != "true" {
 				t.Error("missing shipment format header")
@@ -125,6 +127,31 @@ VALUES($1,'MLB','remote','987654','10001','12345678',15.50)`, store); err != nil
 	}
 	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET billing_snapshot='{"sentinel":true}'::jsonb
 WHERE store_id=$1 AND order_id='10001'`, store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET shipment_snapshot=jsonb_build_object(
+ 'shipment_id','801','status','ready_to_ship','checked_at',now()) WHERE store_id=$1 AND shipment_id='801'`, store); err != nil {
+		t.Fatal(err)
+	}
+	job.Topic, job.ResourceID = "marketplace_orders", "10001"
+	resource, err = handlers[job.Topic](ctx, job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := apply(resource); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_order_dispatch_sla WHERE store_id=$1 AND order_id='10001'
+ AND shipment_id='801' AND expected_date='2026-11-25T11:30:00Z'::timestamptz`, store).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("automatic SLA not saved: %d %v", count, err)
+	}
+	beforeSLAReplay := calls.Load()
+	resource, err = handlers[job.Topic](ctx, job)
+	if err != nil || calls.Load() != beforeSLAReplay+1 {
+		t.Fatalf("fresh SLA must not trigger another official read: %v", err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET shipment_snapshot=jsonb_set(shipment_snapshot,'{status}','"delivered"')
+ WHERE store_id=$1 AND shipment_id='801'`, store); err != nil {
 		t.Fatal(err)
 	}
 	old.Store(true)
