@@ -142,8 +142,10 @@ func CalculateOrderProfit(net ConfirmedOrderProfitUSDNet, fx ProfitFXRate, purch
 	packing, _ := ratOf(packingCNY)
 	cny := new(big.Rat).Sub(new(big.Rat).Mul(usd, rate), new(big.Rat).Add(purchase, packing))
 	return OrderProfitCalculation{
-		NetUSD: base.NetUSD, ProfitUSD: base.ProfitUSD,
-		ProfitCNY: fixedPoint(roundRatio(cny, 100), 2),
-		MarginPercent: base.MarginPercent, FX: fx,
+		NetUSD:        base.NetUSD,
+		ProfitUSD:     base.ProfitUSD,
+		ProfitCNY:     fixedPoint(roundRatio(cny, 100), 2),
+		MarginPercent: base.MarginPercent,
+		FX:            fx,
 	}, nil
 }
