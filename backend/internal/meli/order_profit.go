@@ -72,19 +72,19 @@ func fixedPoint(whole string, places int) string {
 // runtime route or UI. Do not expose it before reconciliation is verified.
 // EstimateProfitFromVerifiedNet never derives net USD from order total,
 // tax base, sale_fee.net, charge totals, or listing net_proceeds.
-func EstimateProfitFromVerifiedNet(receipt VerifiedUSDNet, fx ProfitFXRate, purchaseCNY, extraCNY string) (EstimatedProfitUSD, error) {
+func EstimateProfitFromVerifiedNet(receipt VerifiedUSDNet, fx ProfitFXRate, purchaseCNY, packingCNY string) (EstimatedProfitUSD, error) {
 	if strings.TrimSpace(receipt.Source) == "" || receipt.SettledAt.IsZero() {
 		return EstimatedProfitUSD{}, ErrProfitInputsInvalid
 	}
-	return calculateProfitUSD(receipt.Amount, fx, purchaseCNY, extraCNY)
+	return calculateProfitUSD(receipt.Amount, fx, purchaseCNY, packingCNY)
 }
 
 // calculateProfitUSD shares exact arithmetic, not evidence semantics. Callers
 // must validate their own estimated-versus-settled net source before using it.
-func calculateProfitUSD(amount string, fx ProfitFXRate, purchaseCNY, extraCNY string) (EstimatedProfitUSD, error) {
+func calculateProfitUSD(amount string, fx ProfitFXRate, purchaseCNY, packingCNY string) (EstimatedProfitUSD, error) {
 	if !moneyUSDPattern.MatchString(amount) || !fxRatePattern.MatchString(fx.CNYPerUSD) ||
 		strings.TrimSpace(fx.Source) == "" || fx.AsOf.IsZero() ||
-		!purchaseCostPattern.MatchString(purchaseCNY) || !purchaseCostPattern.MatchString(extraCNY) {
+		!purchaseCostPattern.MatchString(purchaseCNY) || !purchaseCostPattern.MatchString(packingCNY) {
 		return EstimatedProfitUSD{}, ErrProfitInputsInvalid
 	}
 	net, _ := ratOf(amount)
@@ -93,8 +93,8 @@ func calculateProfitUSD(amount string, fx ProfitFXRate, purchaseCNY, extraCNY st
 		return EstimatedProfitUSD{}, ErrProfitInputsInvalid
 	}
 	purchase, _ := ratOf(purchaseCNY)
-	extra, _ := ratOf(extraCNY)
-	costUSD := new(big.Rat).Quo(new(big.Rat).Add(purchase, extra), rate)
+	packing, _ := ratOf(packingCNY)
+	costUSD := new(big.Rat).Quo(new(big.Rat).Add(purchase, packing), rate)
 	profit := new(big.Rat).Sub(net, costUSD)
 	out := EstimatedProfitUSD{NetUSD: fixedPoint(roundRatio(net, 100), 2),
 		ProfitUSD: fixedPoint(roundRatio(profit, 100), 2), FX: fx}
@@ -104,4 +104,47 @@ func calculateProfitUSD(amount string, fx ProfitFXRate, purchaseCNY, extraCNY st
 		out.MarginPercent = &val
 	}
 	return out, nil
+}
+
+const OrderProfitNetSellerCenter = "seller_center_order_total"
+
+// ConfirmedOrderProfitUSDNet is a manually verified order-level total from
+// Seller Center. It is separate from FIN-02A estimates and does not represent
+// a bank payout or a transfer into the seller's receiving account.
+type ConfirmedOrderProfitUSDNet struct {
+	Amount     string
+	Source     string
+	ObservedAt time.Time
+}
+
+type OrderProfitCalculation struct {
+	NetUSD        string       `json:"net_usd"`
+	ProfitUSD     string       `json:"profit_usd"`
+	ProfitCNY     string       `json:"profit_cny"`
+	MarginPercent *string      `json:"margin_percent"`
+	FX            ProfitFXRate `json:"fx"`
+}
+
+// CalculateOrderProfit calculates net USD converted at the order's locked
+// accounting rate, less the verified procurement and packing costs.
+func CalculateOrderProfit(net ConfirmedOrderProfitUSDNet, fx ProfitFXRate, purchaseCNY, packingCNY string) (OrderProfitCalculation, error) {
+	if net.Source != OrderProfitNetSellerCenter || net.ObservedAt.IsZero() {
+		return OrderProfitCalculation{}, ErrProfitInputsInvalid
+	}
+	base, err := calculateProfitUSD(net.Amount, fx, purchaseCNY, packingCNY)
+	if err != nil {
+		return OrderProfitCalculation{}, err
+	}
+	usd, _ := ratOf(net.Amount)
+	rate, _ := ratOf(fx.CNYPerUSD)
+	purchase, _ := ratOf(purchaseCNY)
+	packing, _ := ratOf(packingCNY)
+	cny := new(big.Rat).Sub(new(big.Rat).Mul(usd, rate), new(big.Rat).Add(purchase, packing))
+	return OrderProfitCalculation{
+		NetUSD:        base.NetUSD,
+		ProfitUSD:     base.ProfitUSD,
+		ProfitCNY:     fixedPoint(roundRatio(cny, 100), 2),
+		MarginPercent: base.MarginPercent,
+		FX:            fx,
+	}, nil
 }

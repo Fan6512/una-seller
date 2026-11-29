@@ -83,6 +83,9 @@ var orderExpectedProfitSQL string
 //go:embed 0025_order_billing_estimates.sql
 var orderBillingEstimatesSQL string
 
+//go:embed 0026_order_profit.sql
+var orderProfitSQL string
+
 // Apply is explicit (the API never migrates automatically). The SQL is idempotent.
 func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	conn, err := db.Acquire(ctx)
@@ -189,6 +192,10 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	_, err = conn.Conn().PgConn().Exec(ctx, orderBillingEstimatesSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply order billing estimate schema: %w", err)
+	}
+	_, err = conn.Conn().PgConn().Exec(ctx, orderProfitSQL).ReadAll()
+	if err != nil {
+		return fmt.Errorf("apply order profit schema: %w", err)
 	}
 	return nil
 }

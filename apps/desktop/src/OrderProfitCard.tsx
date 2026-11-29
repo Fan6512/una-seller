@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import { orderDate, orderMoney, orderUSD, type OrderRecord, type OrderScope } from "./orders";
+import { orderDate, orderUSD, type OrderRecord, type OrderScope } from "./orders";
 import { StoreRequestError, storeRequest } from "./stores";
 import ExpectedProfitPanel from "./ExpectedProfitPanel";
+import OrderActualProfitPanel from "./OrderActualProfitPanel";
 
 type BillingPreview = {
   items: Array<{
@@ -154,9 +155,6 @@ export default function OrderProfitCard({ order, scope, disabled, rateLimit }: {
     }
   }
 
-  const pendingRelease = billing?.payments.some(payment => payment.money_release_status === "pending");
-  const status = !billing ? "待读取官方账单" : !billing.available ? "官方未返回账单" :
-    pendingRelease ? "账单有待释放款项" : "账单待对账确认";
   const shipping = billing?.shipping;
   const otherCharges = billing?.charges.filter(charge => charge.currency === "USD" &&
     (!shipping?.seller_charge_detail_id || charge.detail_id !== shipping.seller_charge_detail_id)) ?? [];
@@ -187,21 +185,12 @@ export default function OrderProfitCard({ order, scope, disabled, rateLimit }: {
         <dt>　卖家承担运费（账单原额）</dt><dd>{signedUSD(shipping.seller_charge_usd, "-")}</dd>
         <dt>运费说明</dt><dd>以下运费为本货件相关金额；同货件多单时未分摊，不可跨订单累加。同一货件的不同费用口径，不可相加或重复扣减。</dd>
       </>}
-      <dt>当前官方总计</dt><dd>待核账</dd>
-      <dt>实际结算回款</dt><dd>{pendingRelease ? "待释放，待核账" : "待核账"}</dd>
-      <dt>结算核账状态</dt><dd>{status}</dd>
-      <dt>采购成本</dt><dd>{order.purchase_cost_cny == null ? "待补录" : orderMoney(order.purchase_cost_cny, "CNY")}</dd>
-      <dt>实际利润</dt><dd>待核算</dd>
       {preview?.checked != null && <><dt>账单最近成功保存</dt><dd title="北京时间">{orderDate(new Date(preview.checked).toISOString())}</dd></>}
       {preview && preview.checked === null && billing?.available && <><dt>账单保存状态</dt><dd>本次预览未保存</dd></>}
     </dl>
     <ExpectedProfitPanel order={order} scope={scope} disabled={disabled || busy || loadingCache} billingChecked={preview?.checked ?? null}/>
+    <OrderActualProfitPanel order={order} scope={scope} disabled={disabled || busy || loadingCache}/>
     {billing?.available && <>
-      {billing.payments.length > 0 && <p className="orders-muted">
-        官方款项状态：{billing.payments.map(payment =>
-          [payment.status === "approved" ? "已批准" : payment.status,
-            payment.money_release_status === "pending" ? "待释放" : payment.money_release_status === "released" ? "已释放" : payment.money_release_status].filter(Boolean).join(" / ") || "未知").join("；")}
-      </p>}
       <h4>官方费用、退款及冲正明细</h4>
       {!otherCharges.length && !billing.taxes.length && !hasUnverifiedUSDCharges && <p className="orders-muted">平台未返回其他费用或税务明细。</p>}
       {hasUnverifiedUSDCharges && <p className="orders-muted">部分官方费用缺少已核实的美元金额，暂不展示。</p>}

@@ -668,7 +668,7 @@ func TestBillingSnapshotPostgresRestartPersistence(t *testing.T) {
 		if _, err := db.Exec(ctx, `UPDATE app.meli_orders o SET
 			expected_profit_billing_estimate=$2::jsonb || jsonb_build_object('evidence',`+expectedProfitEvidence+`),
 			expected_profit_billing_attempt='{"state":"done","billing_attempts":1,"relation_attempts":1}'::jsonb,
-			expected_profit_extra_cny=2.50
+			packing_cost_cny=2.50
 			FROM app.meli_store_connections c
 			WHERE o.store_id=c.id AND o.store_id=$1::uuid AND o.order_id='10001'`, store, string(proof)); err != nil {
 			t.Fatal(err)
@@ -695,7 +695,7 @@ func TestBillingSnapshotPostgresRestartPersistence(t *testing.T) {
 	}
 	var attemptOK, extraOK, rlsOK bool
 	if err := db.QueryRow(ctx, `SELECT expected_profit_billing_attempt='{"state":"done","billing_attempts":1,"relation_attempts":1}'::jsonb,
-		expected_profit_extra_cny=2.50,
+		packing_cost_cny=2.50,
 		(SELECT relrowsecurity FROM pg_class WHERE oid='app.meli_orders'::regclass)
 		FROM app.meli_orders WHERE store_id=$1::uuid AND order_id='10001'`, store).Scan(&attemptOK, &extraOK, &rlsOK); err != nil || !attemptOK || !extraOK || !rlsOK {
 		t.Fatalf("billing estimate state/cost/RLS lost: %v", err)
@@ -708,8 +708,8 @@ func TestBillingSnapshotPostgresRestartPersistence(t *testing.T) {
 	for _, invalid := range []string{
 		"expected_profit_billing_estimate='[]'::jsonb",
 		"expected_profit_billing_attempt='[]'::jsonb",
-		"expected_profit_extra_cny=-1",
-		"expected_profit_extra_cny=1.001",
+		"packing_cost_cny=-1",
+		"packing_cost_cny=1.001",
 	} {
 		if _, err := db.Exec(ctx, "UPDATE app.meli_orders SET "+invalid+" WHERE store_id=$1::uuid AND order_id='10001'", store); err == nil {
 			t.Fatalf("0025 accepted invalid value: %s", invalid)
