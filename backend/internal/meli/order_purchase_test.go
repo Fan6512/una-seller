@@ -70,15 +70,17 @@ func TestOrderPurchaseManualLinkAndSellerIsolation(t *testing.T) {
 	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET status='paid' WHERE store_id=$1 AND order_id IN ('401','402')`, store); err != nil {
 		t.Fatal(err)
 	}
-	// Logistics exceptions are not transaction cancellation and cannot erase
-	// confirmed dispatch. List and search must derive the same business state.
+	// Logistics exceptions are a distinct business bucket, not transaction
+	// cancellation. List and search must derive the same business state.
 	for _, tc := range []struct {
 		snapshot, state string
 		issue           bool
 	}{
-		{`{"shipment_id":"991","status":"not_delivered"}`, "business_shipped", true},
-		{`{"shipment_id":"991","status":"cancelled","shipped_at":"2026-11-20T00:00:00Z"}`, "business_shipped", true},
-		{`{"shipment_id":"991","status":"cancelled"}`, "business_purchased", true},
+		{`{"shipment_id":"991","status":"not_delivered"}`, "business_logistics_exception", true},
+		{`{"shipment_id":"991","status":"cancelled","shipped_at":"2026-11-20T00:00:00Z"}`, "business_logistics_exception", true},
+		{`{"shipment_id":"991","status":"cancelled"}`, "business_logistics_exception", true},
+		{`{"shipment_id":"991","status":"shipped","substatus":"bad_address"}`, "business_logistics_exception", true},
+		{`{"shipment_id":"991","status":"shipped","substatus":"in_transit"}`, "business_shipped", false},
 		{`{"shipment_id":"992","status":"not_delivered"}`, "business_purchased", false},
 	} {
 		if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET shipment_id='991',shipment_snapshot=$2::jsonb
@@ -93,9 +95,17 @@ func TestOrderPurchaseManualLinkAndSellerIsolation(t *testing.T) {
 		if err != nil || len(search.Items) != 1 || search.Items[0].ID != "401" {
 			t.Fatalf("exception search %s: %+v %v", tc.state, search, err)
 		}
-		issues, err := s.ListOrders(ctx, owner, store, scope, "fulfillment_issue", "", 0)
+		issues, err := s.ListOrders(ctx, owner, store, scope, "business_logistics_exception", "", 0)
 		if err != nil || (len(issues.Items) == 1) != tc.issue {
-			t.Fatalf("exception shortcut: %+v %v", issues, err)
+			t.Fatalf("exception bucket: %+v %v", issues, err)
+		}
+		if tc.issue {
+			for _, state := range []string{"business_shipped", "business_purchased"} {
+				normal, err := s.ListOrders(ctx, owner, store, scope, state, "", 0)
+				if err != nil || len(normal.Items) != 0 {
+					t.Fatalf("exception leaked into %s: %+v %v", state, normal, err)
+				}
+			}
 		}
 	}
 	detail, err := s.GetOrder(ctx, owner, store, scope, "401")

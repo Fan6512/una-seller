@@ -1045,14 +1045,12 @@ const orderBusinessStatusSQL = `CASE
  WHEN o.status='delivered' THEN 'delivered'
  WHEN o.status<>'paid' THEN ''
  WHEN o.shipment_snapshot->>'shipment_id'=o.shipment_id AND o.shipment_snapshot->>'status'='delivered' THEN 'delivered'
- WHEN o.shipment_snapshot->>'shipment_id'=o.shipment_id
-   AND (o.shipment_snapshot->>'status' IN ('shipped','not_delivered')
-     OR (o.shipment_snapshot->>'status'='cancelled' AND COALESCE(o.shipment_snapshot->>'shipped_at','')<>'')) THEN 'shipped'
+ WHEN (` + orderFulfillmentStatusSQL + `) IN ('logistics_exception','shipment_cancelled') THEN 'logistics_exception'
+ WHEN o.shipment_snapshot->>'shipment_id'=o.shipment_id AND o.shipment_snapshot->>'status'='shipped' THEN 'shipped'
  WHEN p.purchase_order_id IS NOT NULL AND p.purchase_order_id<>'' THEN 'purchased'
  ELSE 'unpurchased' END`
 const orderStatusFilterSQL = `($5='' OR o.status=$5 OR ('fulfillment_' || (` + orderFulfillmentStatusSQL + `))=$5
- OR ('business_' || (` + orderBusinessStatusSQL + `))=$5
- OR ($5='fulfillment_issue' AND (` + orderFulfillmentStatusSQL + `) IN ('logistics_exception','shipment_cancelled')))`
+ OR ('business_' || (` + orderBusinessStatusSQL + `))=$5)`
 
 func (s *Service) ListOrders(ctx context.Context, owner, store string,
 	scope OrderScope, status, purchaseLink string, offset int) (OrderPage, error) {

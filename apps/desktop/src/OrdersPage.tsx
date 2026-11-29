@@ -28,6 +28,7 @@ const FILTERS = [
   { value: "business_delivered", label: "已签收" },
   { value: "business_cancelled", label: "已取消" },
   { value: "business_refunded", label: "已退款" },
+  { value: "business_logistics_exception", label: "物流异常" },
 ];
 const REVIEW_LABELS: Record<string, string> = {
   invalid_detail: "平台订单详情字段异常",
@@ -45,13 +46,8 @@ function orderCount(order: OrderRecord) {
 }
 function safeOrderStatus(order: OrderRecord) {
   const status = orderBusinessStatus(order);
-  return status === "delivered" ? "paid" : ["cancelled", "refunded"].includes(status) ? "cancelled" :
+  return status === "delivered" ? "paid" : ["cancelled", "refunded", "logistics_exception"].includes(status) ? "cancelled" :
     status === "shipped" ? "shipped" : "other";
-}
-function LogisticsIssue({ order }: { order: OrderRecord }) {
-  const status = orderFulfillmentStatus(order);
-  if (status !== "logistics_exception" && status !== "shipment_cancelled") return null;
-  return <small className="orders-logistics-issue">{status === "shipment_cancelled" ? "物流已取消" : "物流异常"}</small>;
 }
 function trustedOrderImage(src?: string) {
   if (!src) return false;
@@ -745,7 +741,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
         }
         setSLAProgress((done + failed) + "/" + snapshot.length);
       }
-      if (!controller.signal.aborted && !isSLA && done && (statusFilter.startsWith("business_") || statusFilter === "fulfillment_issue")) loadRows();
+      if (!controller.signal.aborted && !isSLA && done && statusFilter.startsWith("business_")) loadRows();
       if (!controller.signal.aborted && stoppedReason) {
         const unattempted = snapshot.length - done - failed;
         setNotice(label + "读取已停止：" + stoppedReason + "。成功 " + done +
@@ -1047,11 +1043,10 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
       {stores.length > 0 && <>
         <div className="orders-tabs" role="group" aria-label="订单状态筛选">
           {FILTERS.map((filter) => <button type="button" key={filter.value}
+            className={filter.value === "business_logistics_exception" ? "orders-issue-filter" : undefined}
             aria-pressed={statusFilter === filter.value} onClick={() => selectStatus(filter.value)}>
             {filter.label}
           </button>)}
-          <button type="button" className="orders-issue-filter" aria-pressed={statusFilter === "fulfillment_issue"}
-            onClick={() => selectStatus("fulfillment_issue")}>物流异常</button>
           <span className="orders-tabs-meta">本页 {page.items.length} 笔 · 每页 {PAGE_SIZE} 笔</span>
           <details className="orders-manual-check">
             <summary>手动核验{logisticsAction ? " · " + slaProgress : ""}</summary>
@@ -1150,7 +1145,6 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                       <small title="利润待实际采购成本、费用和汇率核算">利润：待核算</small>
                     </td>
                     <td><span className={"orders-status " + safeOrderStatus(order)}>{displayOrderStatus(order)}</span>
-                      <LogisticsIssue order={order}/>
                     </td>
                     <td className="orders-shipping-refs">
                       <span><small>1688采购单</small>{order.purchase_order_id || "—"}</span>

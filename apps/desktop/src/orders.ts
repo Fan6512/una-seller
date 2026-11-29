@@ -171,16 +171,16 @@ export function orderBusinessStatus(order: OrderRecord): string {
   if (order.status !== "paid") return "";
   const shipment = order.shipment_id && order.shipment?.shipment_id === order.shipment_id ? order.shipment : undefined;
   if (shipment?.status === "delivered") return "delivered";
-  // Delivery failure does not undo dispatch. A cancelled shipment is not a
-  // cancelled transaction; only a recorded dispatch proves it was shipped.
-  if (shipment && (["shipped", "not_delivered"].includes(shipment.status) ||
-      (shipment.status === "cancelled" && Boolean(shipment.shipped_at)))) return "shipped";
+  // Shipment exceptions form a separate business bucket; a cancelled shipment
+  // is not a cancelled transaction. Keep the official details unchanged.
+  if (["logistics_exception", "shipment_cancelled"].includes(orderFulfillmentStatus(order))) return "logistics_exception";
+  if (shipment?.status === "shipped") return "shipped";
   return hasProcurement(order) ? "purchased" : "unpurchased";
 }
 export function displayOrderStatus(order: OrderRecord) {
   const labels: Record<string, string> = {
     unpurchased: "未采购", purchased: "已采购", shipped: "已发货",
-    delivered: "已签收", cancelled: "已取消", refunded: "已退款",
+    delivered: "已签收", cancelled: "已取消", refunded: "已退款", logistics_exception: "物流异常",
   };
   return labels[orderBusinessStatus(order)] || orderStatusLabel(order.status);
 }
