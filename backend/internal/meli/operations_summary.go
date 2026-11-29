@@ -133,9 +133,10 @@ type OperationsRow struct {
 
 type OperationsOverview struct {
 	OperationsSummary
-	Sales    OperationsSales `json:"sales"`
-	Activity []OperationsRow `json:"activity"`
-	Todos    []OperationsRow `json:"todos"`
+	Sales    OperationsSales    `json:"sales"`
+	Messages OperationsMessages `json:"messages"`
+	Activity []OperationsRow    `json:"activity"`
+	Todos    []OperationsRow    `json:"todos"`
 }
 
 func ValidOperationsFilter(store, site string) bool {
@@ -237,5 +238,9 @@ func (s *Service) OperationsOverview(ctx context.Context, owner, store, site str
 	}
 	rows.Close()
 	out.Sales, err = s.operationsSales(ctx, owner, store, site, out.OperationsSummary)
+	if err != nil {
+		return out, err
+	}
+	out.Messages, err = s.operationsMessages(ctx, owner, store, site, out.OperationsSummary)
 	return out, err
 }
