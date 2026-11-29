@@ -110,6 +110,14 @@ window.fetch = (path, options) => {
       "translation must send scoped IDs only");
     return Promise.resolve(Response.json(refs.some(ref => ref.order_id === "200002") ? { "Lemon massage tool": "柠檬按摩工具" } : {}));
   }
+  if (pathname.endsWith("/order-profit")) {
+    assert(options.method === "GET", "opening order details must not write order profit");
+    return Promise.resolve(Response.json({
+      day: "2026-11-24", revision: "0".repeat(64), can_edit: false,
+      has_confirmation: false, reason: "order_or_scope_unavailable",
+      net_usd: null, purchase_cny: null, packing_cost_cny: null, fx: null, profit: null,
+    }));
+  }
   if (pathname.endsWith("/orders/102/sla")) {
     slaFetchCount++;
     order.dispatch_deadline = new Date(Date.now() + 3 * 86_400_000).toISOString();
