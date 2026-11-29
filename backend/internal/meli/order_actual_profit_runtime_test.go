@@ -23,10 +23,15 @@ func TestOrderProfitConfirmationAndCostRevision(t *testing.T) {
 	VALUES($1::uuid,'MLB','remote','987654','2000019697477114','5127617306351014126',16.80,'manual')`, store); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(ctx, `INSERT INTO app.daily_usd_cny_rates
+	rateWrite, err := db.Exec(ctx, `INSERT INTO app.daily_usd_cny_rates
 	(accounting_day,observation_day,raw_rate,locked_rate,source)
-	VALUES('2026-11-22','2026-11-20',6.6777,6.6,$1)`, dailyFXSource); err != nil {
+	VALUES('2026-11-22','2026-11-20',6.6777,6.6,$1)
+	ON CONFLICT (accounting_day) DO NOTHING`, dailyFXSource)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if rateWrite.RowsAffected() == 1 {
+		defer db.Exec(context.Background(), `DELETE FROM app.daily_usd_cny_rates WHERE accounting_day='2026-11-22'`)
 	}
 	before, err := s.GetOrderProfit(ctx, owner, store, scope, "2000019697477114")
 	if err != nil || !before.CanEdit || before.Reason != "net_unconfirmed" ||
