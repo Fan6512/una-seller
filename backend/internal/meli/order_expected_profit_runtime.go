@@ -76,23 +76,23 @@ type storedBillingEstimate struct {
 }
 
 type OrderExpectedProfit struct {
-	Day              string                  `json:"day"`
-	Revision         string                  `json:"revision"`
-	CanConfirm       bool                    `json:"can_confirm"`
-	HasConfirmation  bool                    `json:"has_confirmation"`
+	Day               string                  `json:"day"`
+	Revision          string                  `json:"revision"`
+	CanConfirm        bool                    `json:"can_confirm"`
+	HasConfirmation   bool                    `json:"has_confirmation"`
 	CanSetPackingCost bool                    `json:"can_set_packing_cost"`
 	CanSetExtraCost   bool                    `json:"can_set_extra_cost,omitempty"` // legacy client compatibility
-	NetSource        string                  `json:"net_source,omitempty"`
-	NetRisk          string                  `json:"net_risk,omitempty"`
-	NetObservedAt    *time.Time              `json:"net_observed_at,omitempty"`
-	CollectionReason string                  `json:"collection_reason,omitempty"`
-	Reason           string                  `json:"reason"`
-	NetUSD           *string                 `json:"net_usd"`
-	PackingCostCNY   *string                 `json:"packing_cost_cny"`
+	NetSource         string                  `json:"net_source,omitempty"`
+	NetRisk           string                  `json:"net_risk,omitempty"`
+	NetObservedAt     *time.Time              `json:"net_observed_at,omitempty"`
+	CollectionReason  string                  `json:"collection_reason,omitempty"`
+	Reason            string                  `json:"reason"`
+	NetUSD            *string                 `json:"net_usd"`
+	PackingCostCNY    *string                 `json:"packing_cost_cny"`
 	ExtraCNY          *string                 `json:"extra_cny,omitempty"` // legacy client compatibility
-	PurchaseCNY      *string                 `json:"purchase_cny"`
-	FX               *ProfitFXRate           `json:"fx"`
-	Profit           *ExpectedOrderProfitUSD `json:"profit"`
+	PurchaseCNY       *string                 `json:"purchase_cny"`
+	FX                *ProfitFXRate           `json:"fx"`
+	Profit            *ExpectedOrderProfitUSD `json:"profit"`
 }
 
 type expectedProfitInput struct {
@@ -280,7 +280,6 @@ func (s *Service) SetExpectedProfitPackingCost(ctx context.Context, owner, store
 	}
 	return s.GetExpectedOrderProfit(ctx, owner, store, scope, orderID)
 }
-
 
 // SetExpectedProfitExtraCost is retained for older internal callers. New code
 // and API surfaces use the explicit packing-cost name.
