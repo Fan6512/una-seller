@@ -381,6 +381,10 @@ try {
   assert(displayOrderStatus({ ...order, status: "refunded", shipment: shipmentDetails }) === "已退款", "refund must win over delivery");
   assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, shipment_id: "stale" } }) === "未采购", "stale shipment must not change order state");
   assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, status: "ready_to_ship", substatus: "printed" } }) === "未采购", "printed label must not imply dispatch");
+  assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, status: "not_delivered" } }) === "已发货", "failed delivery must not regress to procurement");
+  assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, status: "cancelled", shipped_at: undefined } }) === "未采购", "cancelled shipment alone must not cancel or dispatch the order");
+  assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, status: "cancelled", shipped_at: "2026-11-20T00:00:00Z" } }) === "已发货", "official dispatch evidence survives shipment cancellation");
+  assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, shipment_id: "stale", status: "not_delivered" } }) === "未采购", "stale exception must not prove dispatch");
   assert(orderDate("2026-11-09T16:14:00-03:00").includes("2026/11/10") && orderDate("2026-11-09T16:14:00-03:00").includes("03:14"), "Beijing timezone must be independent of machine timezone");
   assert(hasProcurement({ ...order, purchase_order_id: "12345678" }), "purchase badge predicate incorrect");
   assert(!hasProcurement(order) && !hasProcurement({ ...order, purchase_tracking_number: "TRACK" }), "tracking alone must not be marked procured");
@@ -409,6 +413,8 @@ try {
   });
   assert(dispatchDeadlineLabel(sample(42), now, "remote").countdown === "剩余1天18小时", "show remaining days and hours");
   assert(dispatchDeadlineLabel({ ...sample(-2), shipment: shipmentDetails }, now, "remote").countdown === "已签收", "delivered orders must not show expired countdown");
+  assert(dispatchDeadlineLabel({ ...sample(-2), shipment: { ...shipmentDetails, status: "not_delivered" } }, now, "remote").countdown === "已发货", "failed delivery must not show pre-dispatch deadline");
+  assert(dispatchDeadlineLabel({ ...sample(-2), shipment: { ...shipmentDetails, status: "cancelled", shipped_at: undefined } }, now, "remote").countdown === "物流已取消", "cancelled shipment must not show active countdown");
   assert(dispatchDeadlineLabel(sample(24), now, "remote").state === "neutral",
     "24h must not be red");
   assert(dispatchDeadlineLabel(sample(23.9), now, "remote").state === "late",

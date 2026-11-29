@@ -65,11 +65,15 @@ export function dispatchDeadlineLabel(order: OrderRecord, now = Date.now(), logi
   if (!order.shipment_id)
     return { date: "无平台物流", countdown: "无平台物流", hint: "", state: "neutral" };
   const currentShipment = order.shipment?.shipment_id === order.shipment_id ? order.shipment : undefined;
-  if (currentShipment && ["shipped", "delivered"].includes(currentShipment.status)) {
+  if (currentShipment && (["shipped", "delivered", "not_delivered"].includes(currentShipment.status) ||
+      (currentShipment.status === "cancelled" && currentShipment.shipped_at))) {
     return { date: order.dispatch_deadline ? orderDate(order.dispatch_deadline) : "暂无截止时间",
       countdown: currentShipment.status === "delivered" ? "已签收" : "已发货",
-      hint: "", state: "neutral" };
+      hint: ["not_delivered", "cancelled"].includes(currentShipment.status) ? shipmentStatusLabel(currentShipment) : "", state: "neutral" };
   }
+  if (currentShipment?.status === "cancelled")
+    return { date: order.dispatch_deadline ? orderDate(order.dispatch_deadline) : "暂无截止时间",
+      countdown: "物流已取消", hint: "请核实订单及物流", state: "neutral" };
   if (!order.dispatch_deadline) {
     if (order.dispatch_sla_status === "delayed")
       return { date: "暂无截止时间", countdown: "平台标记逾期", hint: "请核实是否已发货", state: "late" };

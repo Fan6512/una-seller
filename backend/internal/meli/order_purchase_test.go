@@ -70,6 +70,27 @@ func TestOrderPurchaseManualLinkAndSellerIsolation(t *testing.T) {
 	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET status='paid' WHERE store_id=$1 AND order_id IN ('401','402')`, store); err != nil {
 		t.Fatal(err)
 	}
+	// Logistics exceptions are not transaction cancellation and cannot erase
+	// confirmed dispatch. List and search must derive the same business state.
+	for _, tc := range []struct{ snapshot, state string }{
+		{`{"shipment_id":"991","status":"not_delivered"}`, "business_shipped"},
+		{`{"shipment_id":"991","status":"cancelled","shipped_at":"2026-11-20T00:00:00Z"}`, "business_shipped"},
+		{`{"shipment_id":"991","status":"cancelled"}`, "business_purchased"},
+		{`{"shipment_id":"992","status":"not_delivered"}`, "business_purchased"},
+	} {
+		if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET shipment_id='991',shipment_snapshot=$2::jsonb
+ WHERE store_id=$1 AND order_id='401'`, store, tc.snapshot); err != nil {
+			t.Fatal(err)
+		}
+		page, err := s.ListOrders(ctx, owner, store, scope, tc.state, "", 0)
+		if err != nil || len(page.Items) != 1 || page.Items[0].ID != "401" {
+			t.Fatalf("exception list %s: %+v %v", tc.state, page, err)
+		}
+		search, err := s.SearchOrders(ctx, owner, OrderSearchFilter{Store: store, Site: "MLB", Logistic: "remote", Status: tc.state})
+		if err != nil || len(search.Items) != 1 || search.Items[0].ID != "401" {
+			t.Fatalf("exception search %s: %+v %v", tc.state, search, err)
+		}
+	}
 	detail, err := s.GetOrder(ctx, owner, store, scope, "401")
 	if err != nil || detail.PurchaseOrderID != purchaseID {
 		t.Fatalf("order purchase detail missing: %+v, %v", detail, err)

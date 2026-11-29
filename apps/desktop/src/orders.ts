@@ -171,7 +171,10 @@ export function orderBusinessStatus(order: OrderRecord): string {
   if (order.status !== "paid") return "";
   const shipment = order.shipment_id && order.shipment?.shipment_id === order.shipment_id ? order.shipment : undefined;
   if (shipment?.status === "delivered") return "delivered";
-  if (shipment?.status === "shipped") return "shipped";
+  // Delivery failure does not undo dispatch. A cancelled shipment is not a
+  // cancelled transaction; only a recorded dispatch proves it was shipped.
+  if (shipment && (["shipped", "not_delivered"].includes(shipment.status) ||
+      (shipment.status === "cancelled" && Boolean(shipment.shipped_at)))) return "shipped";
   return hasProcurement(order) ? "purchased" : "unpurchased";
 }
 export function displayOrderStatus(order: OrderRecord) {

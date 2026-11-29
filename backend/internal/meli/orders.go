@@ -1036,6 +1036,7 @@ const orderFulfillmentStatusSQL = `CASE
    WHEN o.shipment_snapshot->>'substatus'='in_transit' THEN 'in_transit'
    ELSE 'shipped' END
  ELSE o.status END`
+
 // Business filters are derived, not persisted. Keep the raw and fulfillment
 // contracts for older desktop clients; apply all filters before pagination.
 const orderBusinessStatusSQL = `CASE
@@ -1044,7 +1045,9 @@ const orderBusinessStatusSQL = `CASE
  WHEN o.status='delivered' THEN 'delivered'
  WHEN o.status<>'paid' THEN ''
  WHEN o.shipment_snapshot->>'shipment_id'=o.shipment_id AND o.shipment_snapshot->>'status'='delivered' THEN 'delivered'
- WHEN o.shipment_snapshot->>'shipment_id'=o.shipment_id AND o.shipment_snapshot->>'status'='shipped' THEN 'shipped'
+ WHEN o.shipment_snapshot->>'shipment_id'=o.shipment_id
+   AND (o.shipment_snapshot->>'status' IN ('shipped','not_delivered')
+     OR (o.shipment_snapshot->>'status'='cancelled' AND COALESCE(o.shipment_snapshot->>'shipped_at','')<>'')) THEN 'shipped'
  WHEN p.purchase_order_id IS NOT NULL AND p.purchase_order_id<>'' THEN 'purchased'
  ELSE 'unpurchased' END`
 const orderStatusFilterSQL = `($5='' OR o.status=$5 OR ('fulfillment_' || (` + orderFulfillmentStatusSQL + `))=$5
