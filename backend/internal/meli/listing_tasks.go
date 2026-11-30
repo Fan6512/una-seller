@@ -232,7 +232,6 @@ func (s *Service) getListingTaskStatus(ctx context.Context, owner, store string,
 		counts.discovered,t.scan_complete,counts.processed,counts.saved,counts.partial,counts.skipped,
 		CASE WHEN t.state='needs_review' THEN 1 ELSE 0 END,t.error_code,t.updated_at,t.finished_at,t.review
 		FROM app.meli_listing_tasks t
-		LEFT JOIN app.meli_listing_sync_run_tasks rt ON rt.task_id=t.id
 		JOIN app.meli_store_connections c ON c.id=t.store_id AND c.owner_user_id=t.owner_user_id
 		CROSS JOIN LATERAL (
 			SELECT count(*) AS discovered,count(*) FILTER (WHERE state<>'pending') AS processed,
@@ -701,6 +700,7 @@ func (s *Service) ListListingTaskStatuses(ctx context.Context, owner string) ([]
 		CASE WHEN t.state='needs_review' THEN 1 ELSE 0 END,
 		t.error_code,t.updated_at,t.finished_at,t.review,t.store_id::text,COALESCE(c.nickname,''),t.site_id,t.logistic_type
 		FROM app.meli_listing_tasks t
+		LEFT JOIN app.meli_listing_sync_run_tasks rt ON rt.task_id=t.id
 		JOIN app.meli_store_connections c ON c.id=t.store_id AND c.owner_user_id=t.owner_user_id
 		CROSS JOIN LATERAL (
 			SELECT count(*) AS discovered,count(*) FILTER (WHERE state<>'pending') AS processed,
