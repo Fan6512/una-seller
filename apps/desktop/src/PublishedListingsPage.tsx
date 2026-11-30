@@ -225,7 +225,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
         {busy ? "正在提交…" : active ? "全站点初始化进行中" : needsReview ? "部分站点待人工核实"
           : status?.state === "completed" || status?.state === "failed" ? "重新初始化全部站点" : "全店全站点初始化同步"}
       </button>
-      {status?.state === "needs_review" && <span role="status">请在对应站点中完成商品核实后，子任务会继续执行。</span>}
+      {!!status?.needs_review_scopes && <span role="status">有 {status.needs_review_scopes} 个站点/物流范围待人工核实；其他范围按各自状态继续执行，处理后可恢复。</span>}
     </p>
     {loading && <p role="status">正在读取服务器初始化状态…</p>}
     {status && <p role="status">{stateLabel} · {progressText}</p>}
