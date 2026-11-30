@@ -408,7 +408,11 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 		runID, err := a.service.StartListingInitialization(r.Context(), owner, store)
 		switch {
 		case err == nil:
-			writeJSON(w, http.StatusAccepted, map[string]string{"run_id": runID, "state": "queued"})
+			state := "queued"
+			if current, statusErr := a.service.GetListingInitializationStatus(r.Context(), owner, store); statusErr == nil {
+				state = current.State
+			}
+			writeJSON(w, http.StatusAccepted, map[string]string{"run_id": runID, "state": state})
 		case errors.Is(err, meli.ErrStoreNotFound):
 			writeError(w, http.StatusNotFound, "store not found")
 		case errors.Is(err, meli.ErrSiteNotAuthorized):
