@@ -145,10 +145,12 @@ func main() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		var ready bool
 		err := store.DB.QueryRow(ctx, `SELECT to_regclass('app.meli_listing_tasks') IS NOT NULL
-			AND to_regclass('app.meli_listing_task_items') IS NOT NULL`).Scan(&ready)
+			AND to_regclass('app.meli_listing_task_items') IS NOT NULL
+			AND to_regclass('app.meli_listing_sync_runs') IS NOT NULL
+			AND to_regclass('app.meli_listing_sync_run_tasks') IS NOT NULL`).Scan(&ready)
 		cancel()
 		if err != nil || !ready {
-			log.Fatal("background listing sync enabled but migration 0028 is not applied")
+			log.Fatal("background listing sync enabled but migrations 0028/0029 are not applied")
 		}
 		go meliService.RunListingWorker(context.Background(), log.Default())
 	}
