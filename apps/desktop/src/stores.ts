@@ -43,6 +43,10 @@ export type Review = { listing_id?: string; offset: number; reason: string; skip
 export type ListingPage = { items: Listing[]; has_more: boolean; synced_at: string | null; next_offset: number | null; scan_required: boolean; review?: Review };
 export type ListingSyncTask = {
   id: string;
+  store_id?: string;
+  store_nickname?: string;
+  site_id?: string;
+  logistic_type?: string;
   state: "queued" | "running" | "retry_wait" | "needs_review" | "completed" | "failed";
   total: number | null;
   discovered: number;
