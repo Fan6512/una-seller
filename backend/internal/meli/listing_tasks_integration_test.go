@@ -93,7 +93,6 @@ func TestListingTaskDurableScanCheckpoint(t *testing.T) {
 	}
 }
 
-
 func TestListingTaskWorkerCompletesAndPersistsListing(t *testing.T) {
 	s, db, owner, store := setupRefreshTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
