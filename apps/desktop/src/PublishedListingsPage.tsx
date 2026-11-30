@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { authLifetime } from "./auth";
 import { recordCacheHit } from "./DevelopmentDiagnostics";
-import { cachedListingPage, cachedStores, ensureStoreConnection, invalidateListingPages, listingAccessDenied, listingErrorMessage, listStores, loadListingPage, storeRequest, watchStoreList, readableStoreError, type ListingPage, type Review, type StoreConnection } from "./stores";
-import { runListingBatches, type ListingBatch } from "./listingBatches";
+import { cachedListingPage, cachedStores, ensureStoreConnection, invalidateListingPages, listingAccessDenied, listingErrorMessage, listStores, loadListingPage, storeRequest, watchStoreList, readableStoreError, StoreRequestError, type ListingPage, type ListingSyncTask, type Review, type StoreConnection } from "./stores";
+import { useOperationFeedback } from "./operationFeedbackContext";
 import PublishedListingView, { type PublishedViewMode } from "./PublishedListingView";
 import { usePublishedDraftGuard } from "./publishedDraftGuard";
 
@@ -15,8 +14,6 @@ const reviewReasons: Record<string, string> = {
   search_response_invalid: "搜索响应格式异常",
   search_identity_mismatch: "搜索归属与授权范围不一致",
 };
-type Progress = Pick<ListingBatch, "processed" | "saved" | "skipped" | "needs_review" | "partial">;
-const emptyProgress: Progress = { processed: 0, saved: 0, skipped: 0, needs_review: 0, partial: 0 };
 const pageSize = 20;
 type BeginSync = () => (() => void) | undefined;
 
