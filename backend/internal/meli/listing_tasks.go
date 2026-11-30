@@ -24,6 +24,7 @@ type listingTaskClaim struct {
 
 type ListingTaskStatus struct {
 	ID            string         `json:"id"`
+	RunID         string         `json:"run_id,omitempty"`
 	StoreID       string         `json:"store_id,omitempty"`
 	StoreNickname string         `json:"store_nickname,omitempty"`
 	Site          string         `json:"site_id,omitempty"`
@@ -231,6 +232,7 @@ func (s *Service) getListingTaskStatus(ctx context.Context, owner, store string,
 		counts.discovered,t.scan_complete,counts.processed,counts.saved,counts.partial,counts.skipped,
 		CASE WHEN t.state='needs_review' THEN 1 ELSE 0 END,t.error_code,t.updated_at,t.finished_at,t.review
 		FROM app.meli_listing_tasks t
+		LEFT JOIN app.meli_listing_sync_run_tasks rt ON rt.task_id=t.id
 		JOIN app.meli_store_connections c ON c.id=t.store_id AND c.owner_user_id=t.owner_user_id
 		CROSS JOIN LATERAL (
 			SELECT count(*) AS discovered,count(*) FILTER (WHERE state<>'pending') AS processed,
@@ -693,7 +695,7 @@ func (s *Service) RestartListingTask(ctx context.Context, owner, store string, s
 }
 
 func (s *Service) ListListingTaskStatuses(ctx context.Context, owner string) ([]ListingTaskStatus, error) {
-	rows, err := s.db.Query(ctx, `SELECT t.id::text,t.state,
+	rows, err := s.db.Query(ctx, `SELECT COALESCE(rt.run_id::text,''),t.id::text,t.state,
 		CASE WHEN t.scan_complete THEN counts.discovered ELSE t.reported_total END,
 		counts.discovered,t.scan_complete,counts.processed,counts.saved,counts.partial,counts.skipped,
 		CASE WHEN t.state='needs_review' THEN 1 ELSE 0 END,
@@ -706,12 +708,20 @@ func (s *Service) ListListingTaskStatuses(ctx context.Context, owner string) ([]
 				count(*) FILTER (WHERE state='partial') AS partial,count(*) FILTER (WHERE state='skipped') AS skipped
 			FROM app.meli_listing_task_items WHERE task_id=t.id
 		) counts
-		WHERE t.owner_user_id=$1::uuid AND
-			(t.state IN ('queued','running','retry_wait','needs_review')
-			 OR t.finished_at>clock_timestamp()-interval '10 minutes')
+		WHERE t.owner_user_id=$1::uuid AND (
+			t.state IN ('queued','running','retry_wait','needs_review')
+			OR t.finished_at>clock_timestamp()-interval '10 minutes'
+			OR EXISTS (
+				SELECT 1 FROM app.meli_listing_sync_run_tasks sibling_link
+				JOIN app.meli_listing_tasks sibling ON sibling.id=sibling_link.task_id
+				WHERE sibling_link.run_id=rt.run_id
+					AND (sibling.state IN ('queued','running','retry_wait','needs_review')
+						OR sibling.finished_at>clock_timestamp()-interval '10 minutes')
+			)
+		)
 		ORDER BY CASE WHEN t.state='needs_review' THEN 0
 			WHEN t.state IN ('queued','running','retry_wait') THEN 1 ELSE 2 END,t.updated_at DESC
-		LIMIT 100`, owner)
+		LIMIT 500`, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -719,7 +729,7 @@ func (s *Service) ListListingTaskStatuses(ctx context.Context, owner string) ([]
 	items := make([]ListingTaskStatus, 0)
 	for rows.Next() {
 		var item ListingTaskStatus
-		if err := rows.Scan(&item.ID, &item.State, &item.Total, &item.Discovered, &item.ScanComplete,
+		if err := rows.Scan(&item.RunID, &item.ID, &item.State, &item.Total, &item.Discovered, &item.ScanComplete,
 			&item.Processed, &item.Saved, &item.Partial, &item.Skipped, &item.NeedsReview, &item.ErrorCode,
 			&item.UpdatedAt, &item.FinishedAt, &item.Review, &item.StoreID, &item.StoreNickname,
 			&item.Site, &item.Logistic); err != nil {
