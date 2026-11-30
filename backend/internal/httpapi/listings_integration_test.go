@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -93,13 +94,9 @@ func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 
 	call := func(method, path string, body ...string) (int, http.Header, map[string]any) {
 		t.Helper()
-		var payload *strings.Reader
+		var requestBody io.Reader
 		if len(body) > 0 {
-			payload = strings.NewReader(body[0])
-		}
-		var requestBody = http.NoBody
-		if payload != nil {
-			requestBody = payload
+			requestBody = strings.NewReader(body[0])
 		}
 		req := httptest.NewRequest(method, path, requestBody)
 		req.Header.Set("Authorization", "Bearer synthetic-session")
