@@ -316,6 +316,18 @@ func TestListingTaskStartIsIdempotentPerStoreAndScope(t *testing.T) {
 	if err != nil || len(items) != 2 {
 		t.Fatalf("expected exactly two explicitly-created scoped tasks, got %d err=%v", len(items), err)
 	}
+	if _, err := s.db.Exec(ctx, `UPDATE app.meli_listing_tasks
+		SET state='failed',finished_at=clock_timestamp() WHERE id=$1::uuid`, first); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := s.RestartListingTask(ctx, owner, store, global)
+	if err != nil || restarted != first {
+		t.Fatalf("failed task restart changed identity: got=%s want=%s err=%v", restarted, first, err)
+	}
+	repeated, err := s.RestartListingTask(ctx, owner, store, global)
+	if err != nil || repeated != first {
+		t.Fatalf("repeated restart did not return the active task: got=%s want=%s err=%v", repeated, first, err)
+	}
 }
 
 func TestListingRetryDelay(t *testing.T) {
