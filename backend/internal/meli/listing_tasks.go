@@ -481,12 +481,12 @@ func (s *Service) completeListingTask(ctx context.Context, c listingTaskClaim, r
 	if tag.RowsAffected() != 1 {
 		return errListingTaskLease
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO app.meli_listing_syncs AS state
-		(store_id,site_id,logistic_type,seller_id,synced_at,next_offset,scan_required,review)
-		VALUES ($1::uuid,$2,$3,$4,clock_timestamp(),NULL,false,NULL)
+	_, err = tx.Exec(ctx, `INSERT INTO app.meli_listing_syncs
+		(store_id,site_id,logistic_type,seller_id,synced_at)
+		VALUES ($1::uuid,$2,$3,$4,clock_timestamp())
 		ON CONFLICT (store_id,site_id,logistic_type) DO UPDATE SET
-		seller_id=EXCLUDED.seller_id,synced_at=EXCLUDED.synced_at,next_offset=NULL,
-		scan_required=false,review=NULL`, c.Store, c.Scope.Site, c.Scope.Logistic, c.Seller)
+		seller_id=EXCLUDED.seller_id,synced_at=EXCLUDED.synced_at`,
+		c.Store, c.Scope.Site, c.Scope.Logistic, c.Seller)
 	if err != nil {
 		return err
 	}
