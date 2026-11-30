@@ -13,12 +13,12 @@ func (a storeAPI) publishedDescription(w http.ResponseWriter, r *http.Request, o
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
-		writeListingError(w, http.StatusMethodNotAllowed, "listing_method", "method not allowed", nil, meli.ListingSync{})
+		writeListingError(w, http.StatusMethodNotAllowed, "listing_method", "method not allowed")
 		return
 	}
 	q := r.URL.Query()
 	if len(q["site"]) != 1 || len(q["logistic_type"]) != 1 {
-		writeListingError(w, http.StatusBadRequest, "listing_invalid_response", "invalid description scope", nil, meli.ListingSync{})
+		writeListingError(w, http.StatusBadRequest, "listing_invalid_response", "invalid description scope")
 		return
 	}
 	desc, err := a.service.GetPublishedDescription(r.Context(), owner, store,
@@ -62,5 +62,5 @@ func (a storeAPI) publishedDescription(w http.ResponseWriter, r *http.Request, o
 			status, code = http.StatusForbidden, "listing_platform_auth"
 		}
 	}
-	writeListingError(w, status, code, "listing description could not be retrieved", nil, meli.ListingSync{})
+	writeListingError(w, status, code, "listing description could not be retrieved")
 }
