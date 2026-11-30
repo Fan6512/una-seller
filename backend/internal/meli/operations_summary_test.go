@@ -296,16 +296,16 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 	// The card counts are independent of the bounded activity and todo lists.
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_customer_notifications
 		(store_id,owner_user_id,parent_seller_id,seller_id,site_id,topic,resource_id,related_id,status,direction,created_at,checked_at)
-		SELECT $1,$2,'900','111','MLB','marketplace_questions',i::text,'CBT1','UNANSWERED','',now(),now()
+		SELECT $1::uuid,$2::uuid,'900','111','MLB','marketplace_questions',i::text,'CBT1','UNANSWERED','',now(),now()
 		FROM generate_series(1001,1031) i
 		UNION ALL
-		SELECT $1,$2,'900','111','MLB','marketplace_messages',lpad(i::text,16,'0'),i::text,'available','incoming',now(),now()
+		SELECT $1::uuid,$2::uuid,'900','111','MLB','marketplace_messages',lpad(i::text,16,'0'),i::text,'available','incoming',now(),now()
 		FROM generate_series(1001,1031) i`, storeA, ownerA); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_claim_notifications
 		(store_id,owner_user_id,parent_seller_id,seller_id,site_id,claim_id,resource_type,related_id,status,stage,claim_type,reason_code,due_at,last_updated,checked_at)
-		SELECT $1,$2,'900','111','MLB',i::text,'order',i::text,'opened','claim','mediations','PNR1',
+		SELECT $1::uuid,$2::uuid,'900','111','MLB',i::text,'order',i::text,'opened','claim','mediations','PNR1',
 			now()+interval '1 day',now(),now() FROM generate_series(1001,1031) i`, storeA, ownerA); err != nil {
 		t.Fatal(err)
 	}
