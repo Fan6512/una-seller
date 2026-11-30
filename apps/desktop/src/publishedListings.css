@@ -11,6 +11,14 @@
 .published-sync-bar .page-actions { flex-wrap:wrap; gap:8px; }
 .published-sync-bar .page-actions button { min-height:34px; padding:0 12px; }
 .published-sync-bar .page-actions .primary-action { color:white; border-color:var(--ui-accent, #2872e5); background:var(--ui-accent, #2872e5); }
+.published-sync-bar > div { flex:1 1 320px; min-width:0; }
+.published-sync-bar h2 { margin:0 0 4px; font-size:14px; line-height:1.4; }
+.published-initialization-sites { flex:1 1 100%; display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));
+  gap:7px 12px; list-style:none; margin:0; padding:0; }
+.published-initialization-sites li { display:flex; flex-direction:column; gap:3px; min-width:0;
+  padding:8px 10px; background:var(--ui-elevated, #f5f7fa); border-radius:9px; }
+.published-initialization-sites strong { font-size:12px; font-weight:600; }
+.published-initialization-sites span { color:var(--ui-muted, #657181); font-size:11px; line-height:1.5; }
 .published-sync-time { color:var(--ui-muted, #657181); }
 .published-alert { color:#a13f3f; background:#fff4f1; padding:10px 14px; border-radius:10px; }
 .published-empty { color:var(--ui-muted, #657181); font-size:13px; padding:22px; line-height:1.7; }
