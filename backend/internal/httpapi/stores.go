@@ -468,6 +468,8 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 				writeError(w, http.StatusConflict, "listing task cannot be restarted before review")
 			} else if errors.Is(err, meli.ErrListingAuthorizationChanged) {
 				writeError(w, http.StatusConflict, "store authorization changed")
+			} else if errors.Is(err, meli.ErrListingBusy) {
+				writeError(w, http.StatusConflict, "another listing sync is already running for this store")
 			} else {
 				writeError(w, http.StatusServiceUnavailable, "listing sync task could not be restarted")
 			}
