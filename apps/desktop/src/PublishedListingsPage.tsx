@@ -152,6 +152,11 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
           timer = setTimeout(poll, 10_000);
           return;
         }
+        if (e instanceof StoreRequestError && e.status === 409) {
+          // The store's verified site/child-seller mapping changed. Do not
+          // keep presenting an old parent run as if it covered the new map.
+          setStatus(null);
+        }
         setError(message(e));
         timer = setTimeout(poll, 8_000);
       }
