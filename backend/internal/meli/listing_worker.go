@@ -11,8 +11,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// RunListingWorker is a single bounded worker loop. Multiple API instances
-// may run it safely because claims are fenced by a database lease.
+// RunListingWorker is a single bounded loop per API instance. Task leases
+// prevent duplicate claims for the same child task, but do not impose a shared
+// API rate limit across instances. Keep one worker instance enabled until a
+// database-wide limiter is introduced.
 func (s *Service) RunListingWorker(ctx context.Context, logger *log.Logger) {
 	if logger == nil {
 		logger = log.Default()
