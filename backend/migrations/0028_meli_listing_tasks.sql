@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS app.meli_listing_tasks (
     scroll_id text NOT NULL DEFAULT '',
     scan_complete boolean NOT NULL DEFAULT false,
     reported_total integer CHECK (reported_total >= 0),
-    scan_restarts integer NOT NULL DEFAULT 0 CHECK (scan_restarts BETWEEN 0 AND 3),
+    scan_restarts integer NOT NULL DEFAULT 0 CHECK (scan_restarts >= 0),
     review jsonb CHECK (review IS NULL OR jsonb_typeof(review)='object'),
     next_due_at timestamptz NOT NULL DEFAULT now(),
     lease_token uuid,
