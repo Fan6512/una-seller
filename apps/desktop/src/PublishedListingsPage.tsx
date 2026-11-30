@@ -16,6 +16,7 @@ const reviewReasons: Record<string, string> = {
 };
 const pageSize = 20;
 type BeginSync = () => (() => void) | undefined;
+type FeedbackTaskHandle = { update(title: string, progress?: number, description?: string): void; finish(kind: "success" | "error" | "warning" | "info", title: string, description?: string): void };
 
 const SITE_LABELS: Record<string, string> = { MLM: "墨西哥 MX", MLB: "巴西 BR", MLA: "阿根廷 AR", MLC: "智利 CL", MCO: "哥伦比亚 CO" };
 
@@ -108,10 +109,17 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
   const [revision, setRevision] = useState(0);
   const [selectedId, setSelectedId] = useState("");
   const [mode, setMode] = useState<PublishedViewMode>("family");
-  const [progress, setProgress] = useState<Progress>();
   const [notice, setNotice] = useState("");
   const active = useRef<AbortController | null>(null);
   const lastCacheHitPath = useRef("");
+  const feedback = useOperationFeedback();
+  const feedbackTask = useRef<{ id: string; handle: FeedbackTaskHandle } | null>(null);
+  const lastProcessed = useRef<number | null>(null);
+  const activeTaskRef = useRef(false);
+  const initialStatusRead = useRef(true);
+  const [task, setTask] = useState<ListingSyncTask | null>(null);
+  const [taskLoading, setTaskLoading] = useState(true);
+  const [taskRefresh, setTaskRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [readError, setReadError] = useState("");
@@ -119,9 +127,105 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
   const [site, logistic = ""] = scope.split(":");
   const path = "/api/v1/stores/" + encodeURIComponent(store) + "/published-listings?" +
     new URLSearchParams({ site, logistic_type: logistic }).toString();
+  const taskPath = "/api/v1/stores/" + encodeURIComponent(store) + "/published-listings/sync?" +
+    new URLSearchParams({ site, logistic_type: logistic }).toString();
   const pagePath = path + "&offset=" + offset;
   const [loaded, setLoaded] = useState<{ path: string; page?: ListingPage }>();
   const page = loaded?.path === pagePath ? loaded.page : cachedListingPage(pagePath);
+
+  function showTaskFeedback(status: ListingSyncTask, restoring: boolean) {
+    const running = status.state === "queued" || status.state === "running" || status.state === "retry_wait";
+    const description = status.scan_complete
+      ? `已处理 ${status.processed}/${status.total ?? status.discovered} 件 · 保存 ${status.saved} · 跳过 ${status.skipped} · 部分响应 ${status.partial} · 服务器后台同步中，关闭客户端不影响同步`
+      : `已发现 ${status.discovered}/${status.total ?? "未知"} 件 · 服务器后台同步中，关闭客户端不影响同步`;
+    if (running) {
+      activeTaskRef.current = true;
+      if (!feedbackTask.current || feedbackTask.current.id !== status.id) {
+        if (feedbackTask.current) feedbackTask.current.handle.finish("warning", "商品同步任务已切换");
+        feedbackTask.current = {
+          id: status.id,
+          handle: feedback.task({ scope: store, key: "published-listing-sync:" + scope }, "正在后台同步商品"),
+        };
+      }
+      const numerator = status.scan_complete ? status.processed : status.discovered;
+      const denominator = status.total ?? (status.scan_complete ? status.discovered : null);
+      const progress = denominator && denominator > 0 ? Math.min(0.99, numerator / denominator) : undefined;
+      const title = status.state === "retry_wait" ? "商品同步遇到限流，稍后自动继续"
+        : status.scan_complete ? "正在保存商品详情" : "正在后台扫描商品";
+      feedbackTask.current.handle.update(title, progress, description);
+      return;
+    }
+    activeTaskRef.current = false;
+    let kind: "success" | "warning" | "error" = "success";
+    let title = "商品同步完成";
+    let detail = `共发现 ${status.discovered} 件 · 保存 ${status.saved} · 跳过 ${status.skipped} · 部分响应 ${status.partial}`;
+    if (status.state === "needs_review") {
+      kind = "warning";
+      title = "商品同步暂停，等待人工核实";
+      detail = status.review?.reason
+        ? (reviewReasons[status.review.reason] ?? status.review.reason) + " · 已保存的同步进度不会丢失"
+        : listingErrorMessage(status.error_code) + " · 已保存的同步进度不会丢失";
+    } else if (status.state === "failed") {
+      kind = "error";
+      title = "商品同步失败";
+      detail = listingErrorMessage(status.error_code);
+    } else if (status.state === "completed" && (status.skipped > 0 || status.partial > 0)) {
+      kind = "warning";
+      title = "商品同步完成，部分商品需注意";
+    }
+    if (feedbackTask.current?.id === status.id) {
+      feedbackTask.current.handle.finish(kind, title, detail);
+      feedbackTask.current = null;
+    } else if (restoring && (status.state === "needs_review" ||
+      (status.finished_at && Date.now() - Date.parse(status.finished_at) < 10 * 60_000))) {
+      const handle = feedback.task({ scope: store, key: "published-listing-sync:" + scope }, "商品同步状态");
+      handle.finish(kind, title, detail);
+    }
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let controller: AbortController | undefined;
+    const poll = async () => {
+      controller = new AbortController();
+      try {
+        const status = await storeRequest<ListingSyncTask>(taskPath, "GET",
+          AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]));
+        if (cancelled) return;
+        setTask(status);
+        setTaskLoading(false);
+        showTaskFeedback(status, initialStatusRead.current);
+        initialStatusRead.current = false;
+        if (lastProcessed.current !== status.processed || status.state === "completed") {
+          lastProcessed.current = status.processed;
+          invalidateListingPages(store);
+          setRevision((value) => value + 1);
+        }
+        if (status.state === "queued" || status.state === "running" || status.state === "retry_wait") {
+          timer = setTimeout(poll, 2_000);
+        }
+      } catch (e) {
+        if (cancelled || controller?.signal.aborted) return;
+        setTaskLoading(false);
+        initialStatusRead.current = false;
+        if (e instanceof StoreRequestError && e.status === 404) {
+          setTask(null);
+          activeTaskRef.current = false;
+          return;
+        }
+        setError(message(e));
+        if (activeTaskRef.current) timer = setTimeout(poll, 5_000);
+      }
+    };
+    setTaskLoading(true);
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      controller?.abort();
+    };
+  }, [taskPath, taskRefresh, store]);
 
   useEffect(() => {
     // One cache-hit event per page navigation; background GET still revalidates.
@@ -155,95 +259,76 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
     active.current?.abort();
     active.current = null;
   }, []);
-
-  async function sync(restart: boolean, skip?: Review) {
+  async function sync(skip?: Review) {
     if (active.current) return;
-    const remoteOffset = skip?.offset ?? (restart ? 0 : page?.next_offset);
-    if (remoteOffset == null) return;
+    if (hasUnsaved() && !allowDiscard()) return;
     const finishSync = beginSync();
     if (!finishSync) return;
-    if (hasUnsaved()) {
-      if (!allowDiscard()) { finishSync(); return; }
-    }
-    setSelectedId("");
     const controller = new AbortController();
-    const lifetime = authLifetime();
     active.current = controller;
     setBusy(true);
     setError("");
     setNotice("");
-    setProgress(emptyProgress);
     try {
-      await runListingBatches(remoteOffset, restart, controller.signal, async (next, reset, signal) => {
-        await ensureStoreConnection(store, signal);
-        signal.throwIfAborted();
-        const confirmSkip = skip && next === skip.offset;
-        return storeRequest<ListingBatch>(
-          path + "&offset=" + next + (reset ? "&restart=1" : "") + (confirmSkip ? "&skip_invalid=1" : ""),
-          "POST", signal, true, confirmSkip ? JSON.stringify({ listing_id: skip.listing_id }) : undefined,
-        );
-      },
-      (batch) => {
-        setProgress((previous) => {
-          const total = previous ?? emptyProgress;
-          return {
-            saved: total.saved + batch.saved, processed: total.processed + batch.processed,
-            skipped: total.skipped + batch.skipped, needs_review: total.needs_review + batch.needs_review,
-            partial: total.partial + batch.partial,
-          };
-        });
-        if (batch.interruption) {
-          const interruption = batch.interruption;
-          setError(listingErrorMessage(interruption.code, interruption.platform_status));
-        } else if (batch.next_offset == null && !batch.scan_required) {
-          setNotice("已到本轮搜索末尾。");
-        } else {
-          setNotice("已保存进度，可继续下一轮。");
-        }
-      });
-    } catch (e) {
-      if (active.current === controller) {
-        if (controller.signal.aborted || (e instanceof Error && e.name === "AbortError")) {
-          setNotice("已停止。刷新后可从服务端保存的位置继续。");
-        } else setError(message(e));
+      await ensureStoreConnection(store, controller.signal);
+      controller.signal.throwIfAborted();
+      if (skip) {
+        await storeRequest<{ state: string }>(taskPath + "&skip_invalid=1", "POST", controller.signal, false,
+          JSON.stringify({ listing_id: skip.listing_id }));
+      } else {
+        await storeRequest<{ task_id: string; state: string }>(taskPath, "POST", controller.signal);
       }
+      setNotice("同步任务已提交到服务器。关闭客户端不影响同步。");
+      setTaskLoading(true);
+      setTaskRefresh((value) => value + 1);
+    } catch (e) {
+      setError(message(e));
+      setNotice("如果提交响应中断，请刷新任务状态确认服务器是否已接收。");
+      setTaskRefresh((value) => value + 1);
     } finally {
-      invalidateListingPages(store, lifetime);
       finishSync();
       if (active.current === controller) {
         active.current = null;
         setBusy(false);
-        setReading(true);
-        setRevision((old) => old + 1);
       }
     }
   }
 
-  const review = page?.review;
+  const taskActive = task?.state === "queued" || task?.state === "running" || task?.state === "retry_wait";
+  const review = task?.review ?? page?.review;
+  const taskNeedsReview = task?.state === "needs_review";
+
   return <>
     <div className="published-sync-bar">
     <p className="page-actions">
-      <button className="primary-action" type="button" onClick={() => void sync(false)}
-        disabled={installingUpdate || busy || reading || !!readError || page?.next_offset == null}>{review ? "重新核实并继续" : page?.next_offset ? "继续同步" : "同步商品"}</button>
-      <button type="button" onClick={() => active.current?.abort()} disabled={!busy}>停止</button>
-      <button type="button" onClick={() => void sync(true)} disabled={installingUpdate || busy || reading || !!readError || !page}>从头同步</button>
+      <button className="primary-action" type="button" onClick={() => void sync()}
+        disabled={installingUpdate || busy || reading || taskLoading || !!readError || !!taskActive || !!taskNeedsReview}>
+        {taskActive ? "后台同步中" : taskNeedsReview ? "同步暂停，待人工核实" : task?.state === "completed" ? "重新全量同步" : task?.state === "failed" ? "重新同步" : "全量同步商品"}
+      </button>
+      {task?.state === "needs_review" && task.review?.skippable && task.review.listing_id &&
+        <button type="button" disabled={installingUpdate || busy || reading || taskLoading || !!readError}
+          onClick={() => {
+            if (window.confirm("若刊登 " + task.review?.listing_id + " 复核后仍有格式异常，将记录跳过并继续。确认吗？")) {
+              void sync(task.review);
+            }
+          }}>确认跳过并继续</button>}
     </p>
-    {installingUpdate && <p role="status">正在启动更新安装，重启后可同步商品。</p>}
-    {review && <p role="status">
-      待核实 · {review.listing_id ? "刊登 " + review.listing_id + " · " : ""}位置 {review.offset + 1} · {reviewReasons[review.reason] ?? review.reason}{" "}
-      {review.skippable && review.listing_id && <button type="button" disabled={installingUpdate || busy || reading || !!readError} onClick={() => {
-        if (window.confirm("若刊登 " + review.listing_id + " 复核后仍有格式异常，将记录跳过并继续。确认吗？")) {
-          void sync(false, review);
-        }
-      }}>确认跳过并继续</button>}
+    {installingUpdate && <p role="status">正在启动更新安装，重启后可查看服务器同步任务。</p>}
+    {task && <p role="status">
+      {task.state === "queued" || task.state === "running" || task.state === "retry_wait"
+        ? task.scan_complete
+          ? `正在处理商品详情：已处理 ${task.processed}/${task.total ?? task.discovered} 件，保存 ${task.saved}，跳过 ${task.skipped}，部分响应 ${task.partial}。`
+          : `正在扫描商品：已发现 ${task.discovered}/${task.total ?? "未知"} 件。`
+        : task.state === "completed"
+          ? `同步完成：共 ${task.discovered} 件，保存 ${task.saved}，跳过 ${task.skipped}，部分响应 ${task.partial}。`
+          : task.state === "needs_review"
+            ? "同步暂停，等待人工核实：" + (task.review?.reason ? (reviewReasons[task.review.reason] ?? task.review.reason) : listingErrorMessage(task.error_code))
+            : "同步失败：" + listingErrorMessage(task.error_code)}
+      {taskActive && " 服务器后台同步中，关闭客户端不影响同步。"}
     </p>}
-    {progress && <p role="status">
-      {busy ? "同步中。" : notice} 本轮已处理 {progress.processed} 条，保存 {progress.saved} 条，跳过 {progress.skipped} 条。
-      {progress.needs_review > 0 && " " + progress.needs_review + " 条待人工核实。"}
-      {progress.partial > 0 && " " + progress.partial + " 条来自平台部分响应。"}
-    </p>}
-    {page?.scan_required && <p role="status">已达到常规分页上限，继续读取需要扫描模式。</p>}
-    <p className="published-sync-time">已保存同步位置 {reading || readError || !page ? "待确认" : page.next_offset ?? "已结束"} · 最近成功 {page?.synced_at ? new Date(page.synced_at).toLocaleString() : "暂无"}</p>
+    {notice && <p role="status">{notice}</p>}
+    {taskLoading && <p role="status">正在读取服务器同步状态…</p>}
+    <p className="published-sync-time">最近成功 {page?.synced_at ? new Date(page.synced_at).toLocaleString() : "暂无"} · 服务器后台任务独立运行</p>
     </div>
     {error && <p role="alert">{error}</p>}
     {readError && <p role="alert">{readError} <button type="button" disabled={busy || reading}
