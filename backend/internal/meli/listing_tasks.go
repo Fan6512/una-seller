@@ -234,7 +234,7 @@ func (s *Service) getListingTaskStatus(ctx context.Context, owner, store string,
 		JOIN app.meli_store_connections c ON c.id=t.store_id AND c.owner_user_id=t.owner_user_id
 		CROSS JOIN LATERAL (
 			SELECT count(*) AS discovered,count(*) FILTER (WHERE state<>'pending') AS processed,
-				count(*) FILTER (WHERE state IN ('saved','partial')) AS saved,
+				count(*) FILTER (WHERE state='saved') AS saved,
 				count(*) FILTER (WHERE state='partial') AS partial,count(*) FILTER (WHERE state='skipped') AS skipped
 			FROM app.meli_listing_task_items WHERE task_id=t.id
 		) counts
@@ -702,7 +702,7 @@ func (s *Service) ListListingTaskStatuses(ctx context.Context, owner string) ([]
 		JOIN app.meli_store_connections c ON c.id=t.store_id AND c.owner_user_id=t.owner_user_id
 		CROSS JOIN LATERAL (
 			SELECT count(*) AS discovered,count(*) FILTER (WHERE state<>'pending') AS processed,
-				count(*) FILTER (WHERE state IN ('saved','partial')) AS saved,
+				count(*) FILTER (WHERE state='saved') AS saved,
 				count(*) FILTER (WHERE state='partial') AS partial,count(*) FILTER (WHERE state='skipped') AS skipped
 			FROM app.meli_listing_task_items WHERE task_id=t.id
 		) counts
