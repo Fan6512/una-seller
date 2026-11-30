@@ -138,6 +138,7 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
           AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]));
         if (cancelled) return;
         setTask(status);
+        setError("");
         setTaskLoading(false);
         if (lastProcessed.current !== status.processed || status.state === "completed") {
           lastProcessed.current = status.processed;
@@ -199,7 +200,7 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
     active.current?.abort();
     active.current = null;
   }, []);
-  async function sync(restart = false, skip?: Review) {
+  async function sync(restart = false, skip?: Review, retryReview?: Review) {
     if (active.current) return;
     if (hasUnsaved() && !allowDiscard()) return;
     const finishSync = beginSync();
@@ -212,7 +213,10 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
     try {
       await ensureStoreConnection(store, controller.signal);
       controller.signal.throwIfAborted();
-      if (skip) {
+      if (retryReview) {
+        await storeRequest<{ state: string }>(taskPath + "&retry_review=1", "POST", controller.signal, false,
+          JSON.stringify({ listing_id: retryReview.listing_id }));
+      } else if (skip) {
         await storeRequest<{ state: string }>(taskPath + "&skip_invalid=1", "POST", controller.signal, false,
           JSON.stringify({ listing_id: skip.listing_id }));
       } else if (restart) {
@@ -247,6 +251,15 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
         disabled={installingUpdate || busy || reading || taskLoading || !!readError || !!taskActive || (!!taskNeedsReview && !canRestart)}>
         {taskActive ? "后台同步中" : taskNeedsReview ? (canRestart ? "重新开始扫描" : "同步暂停，待人工核实") : task?.state === "completed" ? "重新全量同步" : task?.state === "failed" ? "重新同步" : "全量同步商品"}
       </button>
+      {task?.state === "needs_review" && task.review?.listing_id &&
+        <button type="button" disabled={installingUpdate || busy || reading || taskLoading || !!readError}
+          onClick={() => {
+            const current = task.review;
+            if (current && window.confirm("请先在 Mercado Libre 后台核实刊登 " + current.listing_id +
+              " 的归属或数据。此操作不会跳过商品，而是重新读取；若异常仍存在会再次暂停。确认已核实并重新读取吗？")) {
+              void sync(false, undefined, current);
+            }
+          }}>重新读取此商品</button>}
       {task?.state === "needs_review" && task.review?.skippable && task.review.listing_id &&
         <button type="button" disabled={installingUpdate || busy || reading || taskLoading || !!readError}
           onClick={() => {
