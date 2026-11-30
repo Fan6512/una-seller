@@ -423,7 +423,6 @@ func writeListingError(w http.ResponseWriter, status int, code, message string, 
 	writeJSON(w, status, response)
 }
 
-
 func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, owner, store string) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !a.service.ListingTasksEnabled() {
@@ -520,7 +519,6 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"task_id": id, "state": "queued"})
 }
-
 
 func (a storeAPI) listingSyncTasks(w http.ResponseWriter, r *http.Request, owner string) {
 	w.Header().Set("Cache-Control", "no-store")
