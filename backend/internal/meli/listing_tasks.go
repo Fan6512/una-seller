@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -45,6 +46,13 @@ type ListingTaskStatus struct {
 // Start is idempotent for an active task. A terminal task is replaced only
 // on an explicit new start; prior published listing snapshots are untouched.
 func (s *Service) startListingTask(ctx context.Context, owner, store string, scope ListingScope) (string, error) {
+	// Share the legacy per-store sync gate so an old client cannot overlap
+	// a newly-created durable task in this API process.
+	key := strings.ToLower(store)
+	if _, busy := s.listingRuns.LoadOrStore(key, struct{}{}); busy {
+		return "", ErrListingBusy
+	}
+	defer s.listingRuns.Delete(key)
 	row, seller, err := s.listingScope(ctx, owner, store, scope)
 	if err != nil {
 		return "", err
@@ -253,6 +261,46 @@ func (s *Service) nextListingTaskItem(ctx context.Context, c listingTaskClaim) (
 	err := s.db.QueryRow(ctx, `SELECT listing_id FROM app.meli_listing_task_items
 		WHERE task_id=$1::uuid AND state='pending' ORDER BY listing_id LIMIT 1`, c.ID).Scan(&id)
 	return id, err
+}
+
+// If a scan request may have reached the platform but its response was lost,
+// do not reuse a possibly-consumed scroll cursor. Restart discovery after the
+// normal backoff; staged IDs and completed detail rows remain intact.
+func (s *Service) retryListingTaskScan(ctx context.Context, c listingTaskClaim, row tokenSnapshot, delay time.Duration, code string) error {
+	if c.ScanComplete {
+		return errListingTaskLease
+	}
+	if delay < time.Second {
+		delay = time.Second
+	}
+	if delay > 15*time.Minute {
+		delay = 15 * time.Minute
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockListingTaskScope(ctx, tx, c.Owner, c.Store, row); err != nil {
+		return err
+	}
+	if err := lockListingTaskLease(ctx, tx, c); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',scroll_id='',
+		reported_total=NULL,scan_restarts=scan_restarts+1,
+		consecutive_failures=consecutive_failures+1,error_code=$3,
+		next_due_at=clock_timestamp()+($4::double precision * interval '1 millisecond'),
+		lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
+		WHERE id=$1::uuid AND state='running' AND lease_token=$2::uuid AND NOT scan_complete`,
+		c.ID, c.LeaseToken, code, delay.Milliseconds())
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errListingTaskLease
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Service) retryListingTask(ctx context.Context, c listingTaskClaim, delay time.Duration, code string) error {
@@ -508,6 +556,68 @@ func (s *Service) skipListingTaskItem(ctx context.Context, owner, store string, 
 
 func (s *Service) ListingTasksEnabled() bool { return s.cfg.ListingTasksEnabled }
 
+func (s *Service) hasActiveListingTask(ctx context.Context, store string, scope ListingScope) (bool, error) {
+	var active bool
+	err := s.db.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM app.meli_listing_tasks
+		WHERE store_id=$1::uuid AND site_id=$2 AND logistic_type=$3
+			AND state IN ('queued','running','retry_wait','needs_review')
+	)`, store, scope.Site, scope.Logistic).Scan(&active)
+	return active, err
+}
+
+func (s *Service) retryListingTaskReview(ctx context.Context, owner, store string, scope ListingScope, id string) error {
+	row, seller, err := s.listingScope(ctx, owner, store, scope)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockListingTaskScope(ctx, tx, owner, store, row); err != nil {
+		return err
+	}
+	var taskID, state string
+	var raw []byte
+	err = tx.QueryRow(ctx, `SELECT id::text,state,review FROM app.meli_listing_tasks
+		WHERE owner_user_id=$1::uuid AND store_id=$2::uuid AND site_id=$3 AND logistic_type=$4
+		AND seller_id=$5 AND parent_seller_id=$6 FOR UPDATE`,
+		owner, store, scope.Site, scope.Logistic, seller, row.sellerID).Scan(&taskID, &state, &raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrListingTaskNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if state != "needs_review" {
+		return ErrListingReviewChanged
+	}
+	var review ListingReview
+	if err := json.Unmarshal(raw, &review); err != nil || review.ListingID != id {
+		return ErrListingReviewChanged
+	}
+	var itemState string
+	if err := tx.QueryRow(ctx, `SELECT state FROM app.meli_listing_task_items
+		WHERE task_id=$1::uuid AND listing_id=$2 FOR UPDATE`, taskID, id).Scan(&itemState); err != nil {
+		return err
+	}
+	if itemState != "pending" {
+		return ErrListingReviewChanged
+	}
+	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='queued',review=NULL,error_code='',
+		next_due_at=clock_timestamp(),updated_at=clock_timestamp()
+		WHERE id=$1::uuid AND state='needs_review'`, taskID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrListingReviewChanged
+	}
+	return tx.Commit(ctx)
+}
+
 func (s *Service) StartListingTask(ctx context.Context, owner, store string, scope ListingScope) (string, error) {
 	if !s.ListingTasksEnabled() {
 		return "", errors.New("background listing sync is disabled")
@@ -524,6 +634,16 @@ func (s *Service) SkipListingTaskItem(ctx context.Context, owner, store string, 
 		return ErrListingReviewChanged
 	}
 	return s.skipListingTaskItem(ctx, owner, store, scope, id)
+}
+
+func (s *Service) RetryListingTaskReview(ctx context.Context, owner, store string, scope ListingScope, id string) error {
+	if !s.ListingTasksEnabled() {
+		return errors.New("background listing sync is disabled")
+	}
+	if !listingID.MatchString(id) {
+		return ErrListingReviewChanged
+	}
+	return s.retryListingTaskReview(ctx, owner, store, scope, id)
 }
 
 func (s *Service) restartListingTask(ctx context.Context, owner, store string, scope ListingScope) (string, error) {
