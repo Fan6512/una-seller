@@ -258,7 +258,9 @@ func (s *Service) nextListingTaskItem(ctx context.Context, c listingTaskClaim) (
 // If a scan request may have reached the platform but its response was lost,
 // do not reuse a possibly-consumed scroll cursor. Restart discovery after the
 // normal backoff; staged IDs and completed detail rows remain intact.
-const maxListingRetryDelay = 30 * 24 * time.Hour
+// Use the largest representable duration so a valid Retry-After is not
+// shortened by an arbitrary operational cap.
+const maxListingRetryDelay = time.Duration(1<<63 - 1)
 
 func (s *Service) retryListingTaskScan(ctx context.Context, c listingTaskClaim, row tokenSnapshot, delay time.Duration, code string) error {
 	if c.ScanComplete || row.sellerID != c.ParentSeller {
