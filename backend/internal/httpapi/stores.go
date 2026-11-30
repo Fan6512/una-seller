@@ -364,6 +364,10 @@ func (a storeAPI) publishedListings(w http.ResponseWriter, r *http.Request, owne
 	writeJSON(w, status, map[string]string{"error": message, "code": code})
 }
 
+func writeListingError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, map[string]string{"error": message, "code": code})
+}
+
 func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, owner, store string) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !a.service.ListingTasksEnabled() {
