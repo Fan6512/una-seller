@@ -258,6 +258,8 @@ func (s *Service) nextListingTaskItem(ctx context.Context, c listingTaskClaim) (
 // If a scan request may have reached the platform but its response was lost,
 // do not reuse a possibly-consumed scroll cursor. Restart discovery after the
 // normal backoff; staged IDs and completed detail rows remain intact.
+const maxListingRetryDelay = 30 * 24 * time.Hour
+
 func (s *Service) retryListingTaskScan(ctx context.Context, c listingTaskClaim, row tokenSnapshot, delay time.Duration, code string) error {
 	if c.ScanComplete || row.sellerID != c.ParentSeller {
 		return errListingTaskLease
@@ -265,8 +267,8 @@ func (s *Service) retryListingTaskScan(ctx context.Context, c listingTaskClaim, 
 	if delay < time.Second {
 		delay = time.Second
 	}
-	if delay > 15*time.Minute {
-		delay = 15 * time.Minute
+	if delay > maxListingRetryDelay {
+		delay = maxListingRetryDelay
 	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -299,8 +301,8 @@ func (s *Service) retryListingTask(ctx context.Context, c listingTaskClaim, dela
 	if delay < time.Second {
 		delay = time.Second
 	}
-	if delay > 15*time.Minute {
-		delay = 15 * time.Minute
+	if delay > maxListingRetryDelay {
+		delay = maxListingRetryDelay
 	}
 	tag, err := s.db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',
 		consecutive_failures=consecutive_failures+1,error_code=$3,
