@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -46,13 +45,6 @@ type ListingTaskStatus struct {
 // Start is idempotent for an active task. A terminal task is replaced only
 // on an explicit new start; prior published listing snapshots are untouched.
 func (s *Service) startListingTask(ctx context.Context, owner, store string, scope ListingScope) (string, error) {
-	// Share the legacy per-store sync gate so an old client cannot overlap
-	// a newly-created durable task in this API process.
-	key := strings.ToLower(store)
-	if _, busy := s.listingRuns.LoadOrStore(key, struct{}{}); busy {
-		return "", ErrListingBusy
-	}
-	defer s.listingRuns.Delete(key)
 	row, seller, err := s.listingScope(ctx, owner, store, scope)
 	if err != nil {
 		return "", err
@@ -556,15 +548,6 @@ func (s *Service) skipListingTaskItem(ctx context.Context, owner, store string, 
 
 func (s *Service) ListingTasksEnabled() bool { return s.cfg.ListingTasksEnabled }
 
-func (s *Service) hasActiveListingTask(ctx context.Context, store string) (bool, error) {
-	var active bool
-	err := s.db.QueryRow(ctx, `SELECT EXISTS (
-		SELECT 1 FROM app.meli_listing_tasks
-		WHERE store_id=$1::uuid AND state IN ('queued','running','retry_wait','needs_review')
-	)`, store).Scan(&active)
-	return active, err
-}
-
 func (s *Service) retryListingTaskReview(ctx context.Context, owner, store string, scope ListingScope, id string) error {
 	row, seller, err := s.listingScope(ctx, owner, store, scope)
 	if err != nil {
@@ -649,11 +632,6 @@ func (s *Service) RetryListingTaskReview(ctx context.Context, owner, store strin
 }
 
 func (s *Service) restartListingTask(ctx context.Context, owner, store string, scope ListingScope) (string, error) {
-	key := strings.ToLower(store)
-	if _, busy := s.listingRuns.LoadOrStore(key, struct{}{}); busy {
-		return "", ErrListingBusy
-	}
-	defer s.listingRuns.Delete(key)
 	row, seller, err := s.listingScope(ctx, owner, store, scope)
 	if err != nil {
 		return "", err
