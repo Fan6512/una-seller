@@ -23,23 +23,23 @@ type listingTaskClaim struct {
 }
 
 type ListingTaskStatus struct {
-	ID         string     `json:"id"`
-	StoreID string `json:"store_id,omitempty"`
-	StoreNickname string `json:"store_nickname,omitempty"`
-	Site string `json:"site_id,omitempty"`
-	Logistic string `json:"logistic_type,omitempty"`
-	State      string     `json:"state"`
-	Total      *int       `json:"total"`
-	Discovered int       `json:"discovered"`
-	ScanComplete bool    `json:"scan_complete"`
-	Processed  int        `json:"processed"`
-	Saved      int        `json:"saved"`
-	Partial    int        `json:"partial"`
-	Skipped    int        `json:"skipped"`
-	ErrorCode  string     `json:"error_code,omitempty"`
-	UpdatedAt  time.Time  `json:"updated_at"`
-	FinishedAt *time.Time `json:"finished_at,omitempty"`
-	Review *ListingReview `json:"review,omitempty"`
+	ID            string         `json:"id"`
+	StoreID       string         `json:"store_id,omitempty"`
+	StoreNickname string         `json:"store_nickname,omitempty"`
+	Site          string         `json:"site_id,omitempty"`
+	Logistic      string         `json:"logistic_type,omitempty"`
+	State         string         `json:"state"`
+	Total         *int           `json:"total"`
+	Discovered    int            `json:"discovered"`
+	ScanComplete  bool           `json:"scan_complete"`
+	Processed     int            `json:"processed"`
+	Saved         int            `json:"saved"`
+	Partial       int            `json:"partial"`
+	Skipped       int            `json:"skipped"`
+	ErrorCode     string         `json:"error_code,omitempty"`
+	UpdatedAt     time.Time      `json:"updated_at"`
+	FinishedAt    *time.Time     `json:"finished_at,omitempty"`
+	Review        *ListingReview `json:"review,omitempty"`
 }
 
 // Start is idempotent for an active task. A terminal task is replaced only
