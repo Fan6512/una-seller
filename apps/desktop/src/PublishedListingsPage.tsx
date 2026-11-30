@@ -111,7 +111,6 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
   const active = useRef<AbortController | null>(null);
   const lastCacheHitPath = useRef("");
   const lastProcessed = useRef<number | null>(null);
-  const activeTaskRef = useRef(false);
   const [task, setTask] = useState<ListingSyncTask | null>(null);
   const [taskLoading, setTaskLoading] = useState(true);
   const [taskRefresh, setTaskRefresh] = useState(0);
@@ -127,7 +126,6 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
   const pagePath = path + "&offset=" + offset;
   const [loaded, setLoaded] = useState<{ path: string; page?: ListingPage }>();
   const page = loaded?.path === pagePath ? loaded.page : cachedListingPage(pagePath);
-
 
   useEffect(() => {
     let cancelled = false;
@@ -154,11 +152,10 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
         setTaskLoading(false);
         if (e instanceof StoreRequestError && e.status === 404) {
           setTask(null);
-          activeTaskRef.current = false;
           return;
         }
         setError(message(e));
-        if (activeTaskRef.current) timer = setTimeout(poll, 5_000);
+        timer = setTimeout(poll, 5_000);
       }
     };
     setTaskLoading(true);
