@@ -136,7 +136,8 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
         setLoading(false);
         // Keep the parent summary in sync while any child is running or awaits
         // manual review; a child can be restarted from its selected site view.
-        timer = setTimeout(poll, active || next.state === "needs_review" ? 3_000 : 8_000);
+        timer = setTimeout(poll, next.state === "queued" || next.state === "running" ||
+          next.state === "retry_wait" || next.state === "needs_review" ? 3_000 : 8_000);
       } catch (e) {
         if (cancelled || controller?.signal.aborted) return;
         setLoading(false);
@@ -354,7 +355,7 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
       } else if (restart) {
         await storeRequest<{ task_id: string; state: string }>(taskPath + "&restart=1", "POST");
       } else {
-        await storeRequest<{ task_id: string; state: string }>(taskPath, "POST");
+        throw new Error("全量初始化请使用页面顶部的全店全站点入口");
       }
       setNotice("同步任务已提交到服务器。关闭客户端不影响同步。");
       setTaskLoading(true);
@@ -377,10 +378,10 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
   return <>
     <div className="published-sync-bar">
     <p className="page-actions">
-      <button className="primary-action" type="button" onClick={() => void sync(canRestart)}
-        disabled={installingUpdate || busy || reading || taskLoading || !!readError || !!taskActive || (!!taskNeedsReview && !canRestart)}>
-        {taskActive ? "后台同步中" : taskNeedsReview ? (canRestart ? "重新开始扫描" : "同步暂停，待人工核实") : task?.state === "completed" ? "重新全量同步" : task?.state === "failed" ? "重新同步" : "全量同步商品"}
-      </button>
+      {canRestart && <button className="primary-action" type="button" onClick={() => void sync(true)}
+        disabled={installingUpdate || busy || reading || taskLoading || !!readError || !!taskActive}>
+        {taskNeedsReview ? "重新开始此站点扫描" : "重新扫描此站点"}
+      </button>}
       {task?.state === "needs_review" && task.review?.listing_id &&
         <button type="button" disabled={installingUpdate || busy || reading || taskLoading || !!readError}
           onClick={() => {
