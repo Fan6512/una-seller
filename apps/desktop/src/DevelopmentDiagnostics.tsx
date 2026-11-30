@@ -2,7 +2,8 @@ import { useState, useSyncExternalStore } from "react";
 
 export const diagnosticsEnabled = import.meta.env.VITE_UNA_SELLER_DEV_DIAGNOSTICS === "1";
 
-type Operation = "stores_get" | "listings_get" | "description_get" | "store_token_check" | "sync_post"
+type Operation = "stores_get" | "listings_get" | "description_get" | "store_token_check"
+  | "listing_tasks_get" | "listing_task_get" | "listing_task_post" | "legacy_sync_retired"
   | "orders_get" | "order_state_get" | "order_detail_get" | "order_purchase_get"
   | "orders_sync_post" | "orders_skip_post" | "orders_reset_post" | "order_purchase_post"
   | "order_refresh_post" | "order_sla_post";
@@ -26,10 +27,9 @@ const listeners = new Set<() => void>();
 const knownCodes = new Set([
   "description_unavailable", "description_link_missing", "listing_unavailable", "listing_method",
   "listing_store_missing", "listing_site_unverified", "listing_reauthorization", "listing_platform_auth", "listing_platform_error",
-  "listing_token_expired", "listing_refresh_unknown", "listing_auth_changed", "listing_cursor_changed",
-  "listing_busy", "listing_rate_limited", "listing_timeout", "listing_commit_unknown", "listing_transport",
+  "listing_rate_limited", "listing_timeout", "listing_transport",
   "listing_identity_mismatch", "listing_review_changed", "listing_review_invalid", "listing_offset",
-  "listing_canceled", "listing_invalid_response",
+  "listing_canceled", "listing_invalid_response", "listing_scan_cursor_rejected", "listing_sync_legacy_retired",
   "order_purchase_conflict", "order_needs_review", "order_review_conflict",
   "order_invalid_response", "order_platform_unavailable", "order_site_not_authorized",
   "order_reauth_required", "order_refresh_unknown", "order_busy", "order_auth_changed",
@@ -61,9 +61,16 @@ export function beginRequestDiagnostic(path: string, method: "GET" | "POST") {
   const route = path.split("?", 1)[0];
   let operation: Operation;
   if (method === "GET" && route === "/api/v1/stores") operation = "stores_get";
-  else if (/^\/api\/v1\/stores\/[^/]+\/published-listings$/.test(route)) {
-    operation = method === "GET" ? "listings_get" : "sync_post";
-  } else if (method === "GET" && /^\/api\/v1\/stores\/[^/]+\/published-listings\/[^/]+\/description$/.test(route)) {
+  else if (method === "GET" && route === "/api/v1/stores/listing-sync-tasks") operation = "listing_tasks_get";
+  else if (/^\\/api\\/v1\\/stores\\/[^/]+\\/published-listings\\/sync$/.test(route)) {
+    if (method === "GET") operation = "listing_task_get";
+    else if (method === "POST") operation = "listing_task_post";
+    else return;
+  } else if (/^\\/api\\/v1\\/stores\\/[^/]+\\/published-listings$/.test(route)) {
+    if (method === "GET") operation = "listings_get";
+    else if (method === "POST") operation = "legacy_sync_retired";
+    else return;
+  } else if (method === "GET" && /^\\/api\\/v1\\/stores\\/[^/]+\\/published-listings\\/[^/]+\\/description$/.test(route)) {
     operation = "description_get";
   } else if (method === "POST" && /^\/api\/v1\/stores\/[^/]+\/connection-check$/.test(route)) {
     operation = "store_token_check";
