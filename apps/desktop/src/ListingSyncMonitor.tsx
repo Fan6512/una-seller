@@ -139,15 +139,17 @@ export default function ListingSyncMonitor() {
           const waitingToStart = running.every(task =>
             task.state === "queued" && !task.scan_complete && task.discovered === 0);
           const detailProcessing = executingTasks.length > 0 && executingTasks.every(task => task.scan_complete);
-          const title = needsReview
-            ? "商品同步暂停，等待人工核实"
-            : rateLimited
-              ? "商品同步遇到限流，稍后自动继续"
-              : retrying
-                ? "商品同步暂时中断，稍后自动继续"
-                : waitingToStart
-                  ? "商品同步任务排队中"
-                  : detailProcessing ? "正在处理商品详情" : "正在扫描商品";
+          const title = needsReview && executingTasks.length === 0
+            ? "部分站点等待人工核实"
+            : needsReview
+              ? "部分站点待核实，其他站点继续同步"
+              : rateLimited
+                ? "商品同步遇到限流，稍后自动继续"
+                : retrying
+                  ? "商品同步暂时中断，稍后自动继续"
+                  : waitingToStart
+                    ? "商品同步任务排队中"
+                    : detailProcessing ? "正在处理商品详情" : "正在扫描商品";
           const saved = running.reduce((sum, task) => sum + task.saved, 0);
           const skipped = running.reduce((sum, task) => sum + task.skipped, 0);
           const partial = running.reduce((sum, task) => sum + task.partial, 0);
