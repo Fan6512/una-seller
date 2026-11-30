@@ -398,6 +398,8 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 				writeError(w, http.StatusNotFound, "store not found")
 			case errors.Is(err, meli.ErrSiteNotAuthorized):
 				writeError(w, http.StatusForbidden, "store marketplaces are not verified")
+			case errors.Is(err, meli.ErrListingAuthorizationChanged):
+				writeError(w, http.StatusConflict, "store marketplace mapping changed; finish or restart the previous initialization")
 			case errors.Is(err, meli.ErrReauthorizationRequired), errors.Is(err, meli.ErrRefreshUnknown):
 				writeError(w, http.StatusConflict, "store needs reauthorization")
 			default:
