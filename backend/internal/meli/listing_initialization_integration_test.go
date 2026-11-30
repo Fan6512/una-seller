@@ -1,0 +1,87 @@
+package meli
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+func TestListingInitializationCreatesOneChildPerVerifiedSiteScope(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	s.cfg.ListingTasksEnabled = true
+
+	markets := `[
+		{"user_id":987654,"site_id":"MLB","logistic_type":"remote"},
+		{"user_id":987655,"site_id":"MLC","logistic_type":"remote"},
+		{"user_id":987656,"site_id":"MLM","logistic_type":"cross_docking"}
+	]`
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections
+		SET marketplaces=$2::jsonb,marketplaces_status='verified' WHERE id=$1::uuid`, store, markets); err != nil {
+		t.Fatal(err)
+	}
+	var before int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_listing_tasks WHERE store_id=$1::uuid`, store).Scan(&before); err != nil || before != 0 {
+		t.Fatalf("reading/binding the store must not create child tasks: count=%d err=%v", before, err)
+	}
+
+	runID, err := s.StartListingInitialization(ctx, owner, store)
+	if err != nil || runID == "" {
+		t.Fatalf("start all-site initialization: run=%s err=%v", runID, err)
+	}
+	duplicate, err := s.StartListingInitialization(ctx, owner, store)
+	if err != nil || duplicate != runID {
+		t.Fatalf("duplicate click created another parent run: first=%s duplicate=%s err=%v", runID, duplicate, err)
+	}
+	status, err := s.GetListingInitializationStatus(ctx, owner, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.ID != runID || status.State != "queued" || status.TotalScopes != 3 ||
+		status.ActiveScopes != 3 || status.CompletedScopes != 0 || len(status.Items) != 3 {
+		t.Fatalf("unexpected parent initialization status: %+v", status)
+	}
+	seen := map[string]bool{}
+	for _, item := range status.Items {
+		seen[item.Site+"/"+item.Logistic] = true
+	}
+	for _, scope := range []string{"MLB/remote", "MLC/remote", "MLM/cross_docking"} {
+		if !seen[scope] {
+			t.Fatalf("missing child task for verified scope %s: %+v", scope, status.Items)
+		}
+	}
+	var tasks, children int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_listing_tasks WHERE store_id=$1::uuid`, store).Scan(&tasks); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_listing_sync_run_tasks WHERE run_id=$1::uuid`, runID).Scan(&children); err != nil {
+		t.Fatal(err)
+	}
+	if tasks != 3 || children != 3 {
+		t.Fatalf("expected three independent site child tasks: tasks=%d children=%d", tasks, children)
+	}
+}
+
+func TestListingInitializationRequiresVerifiedMappings(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	s.cfg.ListingTasksEnabled = true
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET marketplaces_status='unverified' WHERE id=$1::uuid`, store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StartListingInitialization(ctx, owner, store); err != ErrSiteNotAuthorized {
+		t.Fatalf("unverified mapping must not start an all-site run: %v", err)
+	}
+	var runs, tasks int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_listing_sync_runs WHERE store_id=$1::uuid`, store).Scan(&runs); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_listing_tasks WHERE store_id=$1::uuid`, store).Scan(&tasks); err != nil {
+		t.Fatal(err)
+	}
+	if runs != 0 || tasks != 0 {
+		t.Fatalf("unverified store created work: runs=%d tasks=%d", runs, tasks)
+	}
+}
