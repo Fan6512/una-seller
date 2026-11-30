@@ -43,6 +43,7 @@ export type Review = { listing_id?: string; reason: string; skippable: boolean }
 export type ListingPage = { items: Listing[]; has_more: boolean; synced_at: string | null };
 export type ListingSyncTask = {
   id: string;
+  run_id?: string;
   store_id?: string;
   store_nickname?: string;
   site_id?: string;
