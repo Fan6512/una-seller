@@ -26,6 +26,8 @@ type ListingTaskStatus struct {
 	ID         string     `json:"id"`
 	State      string     `json:"state"`
 	Total      *int       `json:"total"`
+	Discovered int       `json:"discovered"`
+	ScanComplete bool    `json:"scan_complete"`
 	Processed  int        `json:"processed"`
 	Saved      int        `json:"saved"`
 	Partial    int        `json:"partial"`
@@ -221,7 +223,7 @@ func (s *Service) getListingTaskStatus(ctx context.Context, owner, store string,
 	var status ListingTaskStatus
 	err = s.db.QueryRow(ctx, `SELECT t.id::text,t.state,
 		CASE WHEN t.scan_complete THEN counts.discovered ELSE t.reported_total END,
-		counts.processed,counts.saved,counts.partial,counts.skipped,t.error_code,t.updated_at,t.finished_at,t.review
+		counts.discovered,t.scan_complete,counts.processed,counts.saved,counts.partial,counts.skipped,t.error_code,t.updated_at,t.finished_at,t.review
 		FROM app.meli_listing_tasks t
 		JOIN app.meli_store_connections c ON c.id=t.store_id AND c.owner_user_id=t.owner_user_id
 		CROSS JOIN LATERAL (
@@ -234,7 +236,7 @@ func (s *Service) getListingTaskStatus(ctx context.Context, owner, store string,
 		AND t.seller_id=$5 AND t.parent_seller_id=$6 AND c.seller_id=$6 AND c.status='connected'
 		AND c.marketplaces=$7::jsonb AND c.marketplaces_status=$8`,
 		owner, store, scope.Site, scope.Logistic, seller, row.sellerID, row.marketsJSON, row.marketsStatus).
-		Scan(&status.ID, &status.State, &status.Total, &status.Processed, &status.Saved,
+		Scan(&status.ID, &status.State, &status.Total, &status.Discovered, &status.ScanComplete, &status.Processed, &status.Saved,
 			&status.Partial, &status.Skipped, &status.ErrorCode, &status.UpdatedAt, &status.FinishedAt, &status.Review)
 	return status, err
 }
@@ -256,10 +258,10 @@ func (s *Service) retryListingTask(ctx context.Context, c listingTaskClaim, dela
 	}
 	tag, err := s.db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',
 		consecutive_failures=consecutive_failures+1,error_code=$3,
-		next_due_at=clock_timestamp()+$4::interval,lease_token=NULL,lease_until=NULL,
+		next_due_at=clock_timestamp()+($4::double precision * interval '1 millisecond'),lease_token=NULL,lease_until=NULL,
 		updated_at=clock_timestamp()
 		WHERE id=$1::uuid AND state='running' AND lease_token=$2::uuid AND lease_until>clock_timestamp()`,
-		c.ID, c.LeaseToken, code, delay.String())
+		c.ID, c.LeaseToken, code, delay.Milliseconds())
 	if err != nil {
 		return err
 	}
@@ -283,9 +285,13 @@ func (s *Service) failListingTask(ctx context.Context, c listingTaskClaim, code 
 }
 
 func (s *Service) reviewListingTask(ctx context.Context, c listingTaskClaim, row tokenSnapshot, review *ListingReview, code string) error {
-	raw, err := json.Marshal(review)
-	if err != nil {
-		return err
+	var raw any
+	if review != nil {
+		encoded, err := json.Marshal(review)
+		if err != nil {
+			return err
+		}
+		raw = string(encoded)
 	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -481,7 +487,7 @@ func (s *Service) skipListingTaskItem(ctx context.Context, owner, store string, 
 		VALUES ($1::uuid,$2,$3,$4,$5::jsonb || jsonb_build_object('confirmed_at',clock_timestamp()))
 		ON CONFLICT (store_id,site_id,logistic_type) DO UPDATE SET
 		seller_id=EXCLUDED.seller_id,last_skipped_review=EXCLUDED.last_skipped_review`,
-		store, scope.Site, scope.Logistic, seller, reviewRaw)
+		store, scope.Site, scope.Logistic, seller, string(reviewRaw))
 	if err != nil {
 		return err
 	}
