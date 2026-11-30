@@ -87,6 +87,13 @@ func (a storeAPI) start(w http.ResponseWriter, r *http.Request) {
 // storeAction is a reusable ownership/status gate for store-scoped operations.
 // The platform Access Token never leaves Go, including on a successful check.
 func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/v1/stores/listing-sync-tasks" {
+		owner, ok := a.requireOwner(w, r)
+		if ok {
+			a.listingSyncTasks(w, r, owner)
+		}
+		return
+	}
 	// Orders stay isolated from listing sync and desktop diagnostics.
 	orderPath := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/stores/"), "/")
 	if len(orderPath) == 3 && orderPath[0] != "" && orderPath[1] == "orders" && orderPath[2] == "billing-preview" {
@@ -512,4 +519,24 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"task_id": id, "state": "queued"})
+}
+
+
+func (a storeAPI) listingSyncTasks(w http.ResponseWriter, r *http.Request, owner string) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if !a.service.ListingTasksEnabled() {
+		writeJSON(w, http.StatusOK, map[string]any{"items": []meli.ListingTaskStatus{}})
+		return
+	}
+	items, err := a.service.ListListingTaskStatuses(r.Context(), owner)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "listing sync tasks unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
