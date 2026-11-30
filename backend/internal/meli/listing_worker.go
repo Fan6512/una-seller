@@ -173,12 +173,13 @@ func (s *Service) handleListingTaskFailure(ctx context.Context, c listingTaskCla
 			retryAfter = timing.retryAfter
 		}
 		delay := listingRetryDelay(c.Failures, retryAfter)
-		// 429 is an explicit rejection and can safely reuse the current cursor.
-		// A lost response or 5xx may have consumed it, so restart discovery
-		// after backoff while retaining the deduplicated IDs already staged.
-		ambiguousScan := !c.ScanComplete && timing != nil &&
+		// Scroll IDs expire after five minutes. If a rate-limit cooldown or
+		// backoff approaches that TTL, restart discovery after the persisted
+		// delay rather than waking with an expired cursor. Staged IDs remain.
+		cursorMayExpire := !c.ScanComplete && c.ScrollID != "" && delay >= 4*time.Minute
+		ambiguousScan := cursorMayExpire || (!c.ScanComplete && timing != nil &&
 			(timing.failedPhase == "response_headers" || timing.failedPhase == "response_body" ||
-				(timing.httpStatus >= 500 && timing.httpStatus < 600))
+				(timing.httpStatus >= 500 && timing.httpStatus < 600)))
 		if ambiguousScan {
 			return s.retryListingTaskScan(ctx, c, row, delay, interruption.Code)
 		}
