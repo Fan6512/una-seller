@@ -19,16 +19,18 @@ func (s *Service) RunListingWorker(ctx context.Context, logger *log.Logger) {
 	if logger == nil {
 		logger = log.Default()
 	}
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
 	for {
 		if err := s.runListingTaskStep(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			logger.Printf("listing sync worker step failed: %s", listingWorkerErrorCode(err))
 		}
+		// Delay after each completed step, not on a fixed ticker: if a network
+		// request takes longer than one second, the next step must still wait.
+		timer := time.NewTimer(time.Second)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
 }
