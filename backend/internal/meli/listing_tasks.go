@@ -2,6 +2,7 @@ package meli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -16,6 +17,7 @@ type listingTaskClaim struct {
 	ID, Owner, Store, ParentSeller, Seller string
 	Scope                                  ListingScope
 	ScrollID, LeaseToken                   string
+	Failures                               int
 	ScanComplete, Reclaimed                bool
 }
 
@@ -110,9 +112,9 @@ func (s *Service) claimListingTask(ctx context.Context) (listingTaskClaim, error
 		lease_until=clock_timestamp()+interval '60 seconds',updated_at=clock_timestamp()
 	FROM candidate c WHERE t.id=c.id
 	RETURNING t.id::text,t.owner_user_id::text,t.store_id::text,t.parent_seller_id,t.seller_id,
-		t.site_id,t.logistic_type,t.scroll_id,t.lease_token::text,t.scan_complete,c.reclaimed`).
+		t.site_id,t.logistic_type,t.scroll_id,t.lease_token::text,t.scan_complete,c.reclaimed,t.consecutive_failures`).
 		Scan(&c.ID, &c.Owner, &c.Store, &c.ParentSeller, &c.Seller,
-			&c.Scope.Site, &c.Scope.Logistic, &c.ScrollID, &c.LeaseToken, &c.ScanComplete, &c.Reclaimed)
+			&c.Scope.Site, &c.Scope.Logistic, &c.ScrollID, &c.LeaseToken, &c.ScanComplete, &c.Reclaimed, &c.Failures)
 	return c, err
 }
 
@@ -195,9 +197,9 @@ func (s *Service) resetListingTaskScan(ctx context.Context, c listingTaskClaim, 
 	if err := lockListingTaskLease(ctx, tx, c); err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='',reported_total=NULL,
+	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='',reported_total=NULL,scan_restarts=scan_restarts+1,
 		state='queued',lease_token=NULL,lease_until=NULL,next_due_at=clock_timestamp(),updated_at=clock_timestamp()
-		WHERE id=$1::uuid AND NOT scan_complete`, c.ID)
+		WHERE id=$1::uuid AND NOT scan_complete AND scan_restarts<3`, c.ID)
 	if err != nil {
 		return err
 	}
