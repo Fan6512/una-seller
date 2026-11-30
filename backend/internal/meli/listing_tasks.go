@@ -238,9 +238,11 @@ func (s *Service) getListingTaskStatus(ctx context.Context, owner, store string,
 		owner, store, scope.Site, scope.Logistic, seller, row.sellerID, row.marketsJSON, row.marketsStatus).
 		Scan(&status.ID, &status.State, &status.Total, &status.Discovered, &status.ScanComplete, &status.Processed, &status.Saved,
 			&status.Partial, &status.Skipped, &status.ErrorCode, &status.UpdatedAt, &status.FinishedAt, &status.Review)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ListingTaskStatus{}, ErrListingTaskNotFound
+	}
 	return status, err
 }
-
 
 func (s *Service) nextListingTaskItem(ctx context.Context, c listingTaskClaim) (string, error) {
 	var id string
