@@ -24,6 +24,10 @@ type listingTaskClaim struct {
 
 type ListingTaskStatus struct {
 	ID         string     `json:"id"`
+	StoreID string `json:"store_id,omitempty"`
+	StoreNickname string `json:"store_nickname,omitempty"`
+	Site string `json:"site_id,omitempty"`
+	Logistic string `json:"logistic_type,omitempty"`
 	State      string     `json:"state"`
 	Total      *int       `json:"total"`
 	Discovered int       `json:"discovered"`
@@ -570,4 +574,44 @@ func (s *Service) RestartListingTask(ctx context.Context, owner, store string, s
 		return "", errors.New("background listing sync is disabled")
 	}
 	return s.restartListingTask(ctx, owner, store, scope)
+}
+
+func (s *Service) ListListingTaskStatuses(ctx context.Context, owner string) ([]ListingTaskStatus, error) {
+	rows, err := s.db.Query(ctx, `SELECT t.id::text,t.state,
+		CASE WHEN t.scan_complete THEN counts.discovered ELSE t.reported_total END,
+		counts.discovered,t.scan_complete,counts.processed,counts.saved,counts.partial,counts.skipped,
+		t.error_code,t.updated_at,t.finished_at,t.review,t.store_id::text,COALESCE(c.nickname,''),t.site_id,t.logistic_type
+		FROM app.meli_listing_tasks t
+		JOIN app.meli_store_connections c ON c.id=t.store_id AND c.owner_user_id=t.owner_user_id
+		CROSS JOIN LATERAL (
+			SELECT count(*) AS discovered,count(*) FILTER (WHERE state<>'pending') AS processed,
+				count(*) FILTER (WHERE state IN ('saved','partial')) AS saved,
+				count(*) FILTER (WHERE state='partial') AS partial,count(*) FILTER (WHERE state='skipped') AS skipped
+			FROM app.meli_listing_task_items WHERE task_id=t.id
+		) counts
+		WHERE t.owner_user_id=$1::uuid AND
+			(t.state IN ('queued','running','retry_wait','needs_review')
+			 OR t.finished_at>clock_timestamp()-interval '10 minutes')
+		ORDER BY CASE WHEN t.state IN ('queued','running','retry_wait') THEN 0
+			WHEN t.state='needs_review' THEN 1 ELSE 2 END,t.updated_at DESC
+		LIMIT 25`, owner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]ListingTaskStatus, 0)
+	for rows.Next() {
+		var item ListingTaskStatus
+		if err := rows.Scan(&item.ID, &item.State, &item.Total, &item.Discovered, &item.ScanComplete,
+			&item.Processed, &item.Saved, &item.Partial, &item.Skipped, &item.ErrorCode,
+			&item.UpdatedAt, &item.FinishedAt, &item.Review, &item.StoreID, &item.StoreNickname,
+			&item.Site, &item.Logistic); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
