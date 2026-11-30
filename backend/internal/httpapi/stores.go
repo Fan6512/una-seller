@@ -399,7 +399,7 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 			case errors.Is(err, meli.ErrSiteNotAuthorized):
 				writeError(w, http.StatusForbidden, "store marketplaces are not verified")
 			case errors.Is(err, meli.ErrListingAuthorizationChanged):
-				writeError(w, http.StatusConflict, "store marketplace mapping changed; finish or restart the previous initialization")
+				writeListingError(w, http.StatusConflict, "listing_auth_changed", "店铺站点映射已变化，请等待旧任务结束后重新初始化")
 			case errors.Is(err, meli.ErrReauthorizationRequired), errors.Is(err, meli.ErrRefreshUnknown):
 				writeError(w, http.StatusConflict, "store needs reauthorization")
 			default:
@@ -420,7 +420,7 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 		case errors.Is(err, meli.ErrSiteNotAuthorized):
 			writeError(w, http.StatusForbidden, "store marketplaces are not verified")
 		case errors.Is(err, meli.ErrListingAuthorizationChanged):
-			writeError(w, http.StatusConflict, "store authorization changed")
+			writeListingError(w, http.StatusConflict, "listing_auth_changed", "店铺授权映射已变化，请等待旧任务结束后重新初始化")
 		case errors.Is(err, meli.ErrReauthorizationRequired), errors.Is(err, meli.ErrRefreshUnknown):
 			writeError(w, http.StatusConflict, "store needs reauthorization")
 		default:
