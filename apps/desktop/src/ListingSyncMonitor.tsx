@@ -124,9 +124,6 @@ export default function ListingSyncMonitor() {
             previous.handle.finish("warning", "商品同步状态已变化", "请重新进入已刊登商品查看服务器保存的同步结果");
           }
           current.current = null;
-        } else {            current.current.handle.finish("warning", "商品同步状态已变化", "请重新进入已刊登商品查看服务器保存的同步结果");
-          }
-          current.current = null;
         } else {
           const recent = tasks.find(task =>
             !seenTerminal.current.has(task.id) &&
