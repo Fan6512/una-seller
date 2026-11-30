@@ -176,6 +176,9 @@ jobs:
       - name: Verify two-part version display
         run: node --experimental-strip-types --test tests/desktopVersion.test.mjs
 
+      - name: Verify operations message card states
+        run: node --experimental-strip-types --test tests/operationsMessageDisplay.test.mjs
+
       - name: Verify readable and bounded API errors
         run: node --experimental-strip-types --test tests/apiErrors.test.mjs
 

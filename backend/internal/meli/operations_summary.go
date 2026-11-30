@@ -122,13 +122,16 @@ func (s *Service) OperationsSummary(ctx context.Context, owner string) (Operatio
 // store-level counters. A row describes the last locally observed state,
 // not an unread notification or proof of a current platform-wide backlog.
 type OperationsRow struct {
-	StoreID    string     `json:"store_id"`
-	Site       string     `json:"site"`
-	Kind       string     `json:"kind"`
-	ResourceID string     `json:"resource_id"`
-	Status     string     `json:"status"`
-	ObservedAt time.Time  `json:"observed_at"`
-	DueAt      *time.Time `json:"due_at,omitempty"`
+	StoreID          string     `json:"store_id"`
+	Site             string     `json:"site"`
+	Kind             string     `json:"kind"`
+	ResourceID       string     `json:"resource_id"`
+	Status           string     `json:"status"`
+	ObservedAt       time.Time  `json:"observed_at"`
+	DueAt            *time.Time `json:"due_at,omitempty"`
+	Pending          bool       `json:"pending"`
+	ClaimEvidence    string     `json:"claim_evidence,omitempty"`
+	ClaimResponsible string     `json:"claim_responsible,omitempty"`
 }
 
 type OperationsOverview struct {
@@ -175,11 +178,12 @@ func (s *Service) OperationsOverview(ctx context.Context, owner, store, site str
 	), observed AS (
 		SELECT o.store_id::text AS store_id,o.site_id AS site,'order'::text AS kind,o.order_id AS resource_id,o.status,
 		  o.updated_at AS observed_at,CASE WHEN o.status IN ('awaiting_dispatch','label_printed') THEN o.expected_date END AS due_at,
-		  o.status IN ('awaiting_dispatch','label_printed','logistics_exception','shipment_cancelled') AS todo
+		  o.status IN ('awaiting_dispatch','label_printed','logistics_exception','shipment_cancelled') AS todo,
+		  ''::text AS claim_evidence,''::text AS claim_responsible
 		FROM order_states o
 		UNION ALL
 		SELECT n.store_id::text,n.site_id,'question',
-		  n.resource_id,n.status,n.checked_at,NULL::timestamptz,n.status='UNANSWERED'
+		  n.resource_id,n.status,n.checked_at,NULL::timestamptz,n.status='UNANSWERED','',''
 		FROM app.meli_customer_notifications n
 		WHERE n.topic='marketplace_questions' AND EXISTS (SELECT 1 FROM markets m WHERE m.id=n.store_id AND m.owner_user_id=n.owner_user_id
 		  AND m.parent_id=n.parent_seller_id AND m.site=n.site_id AND m.child=n.seller_id)
@@ -187,33 +191,35 @@ func (s *Service) OperationsOverview(ctx context.Context, owner, store, site str
 		SELECT n.store_id::text,n.site_id,'message',n.related_id,
 		  CASE WHEN `+operationsMessagePendingSQL+` THEN 'pending_reply'
 		       WHEN n.last_incoming IS NOT NULL THEN 'replied' ELSE 'sent' END,
-		  greatest(n.last_incoming,n.last_outgoing),NULL::timestamptz,`+operationsMessagePendingSQL+`
+		  greatest(n.last_incoming,n.last_outgoing),NULL::timestamptz,`+operationsMessagePendingSQL+`,'',''
 		FROM (`+operationsMessageConversationsSQL+`) n
 		WHERE EXISTS (SELECT 1 FROM markets m WHERE m.id=n.store_id AND m.owner_user_id=n.owner_user_id
 		  AND m.parent_id=n.parent_seller_id AND m.site=n.site_id AND m.child=n.seller_id)
 		UNION ALL
 		SELECT n.store_id::text,n.site_id,'claim',n.claim_id,n.status,n.checked_at,
-		  CASE WHEN n.status='opened' THEN n.due_at END,n.status='opened'
+		  `+claimDueSQL+`,`+claimPendingSQL+`,
+		  CASE WHEN n.status='closed' THEN '' WHEN `+claimEvidenceCurrentSQL+` THEN n.claim_evidence ELSE 'unknown' END,
+		  CASE WHEN n.status='opened' AND `+claimEvidenceCurrentSQL+` THEN n.action_responsible ELSE '' END
 		FROM app.meli_claim_notifications n
 		WHERE EXISTS (SELECT 1 FROM markets m WHERE m.id=n.store_id AND m.owner_user_id=n.owner_user_id
 		  AND m.parent_id=n.parent_seller_id AND m.site=n.site_id AND m.child=n.seller_id)
 		UNION ALL
-		SELECT n.store_id::text,n.site_id,'item',n.item_id,n.status,n.checked_at,NULL::timestamptz,n.status='paused'
+		SELECT n.store_id::text,n.site_id,'item',n.item_id,n.status,n.checked_at,NULL::timestamptz,n.status='paused','',''
 		FROM app.meli_item_notifications n
 		WHERE EXISTS (SELECT 1 FROM markets m WHERE m.id=n.store_id AND m.owner_user_id=n.owner_user_id
 		  AND m.parent_id=n.parent_seller_id AND m.site=n.site_id AND m.child=n.seller_id)
 		UNION ALL
-		SELECT j.store_id::text,'','sync_failure',j.resource_id,'failed',j.dead_at,NULL::timestamptz,true
+		SELECT j.store_id::text,'','sync_failure',j.resource_id,'failed',j.dead_at,NULL::timestamptz,true,'',''
 		FROM app.meli_notification_jobs j JOIN stores c ON c.id=j.store_id
 		WHERE $4='' AND j.owner_user_id=c.owner_user_id AND j.parent_seller_id=c.seller_id
 		  AND j.application_id=$2 AND j.dead_at IS NOT NULL
 		  AND (j.notification_user_id=c.seller_id OR EXISTS (SELECT 1 FROM markets m
 		    WHERE m.id=c.id AND m.child=j.notification_user_id))
 	)
-	(SELECT 'activity',store_id,site,kind,resource_id,status,observed_at,due_at FROM observed
+	(SELECT 'activity',store_id,site,kind,resource_id,status,observed_at,due_at,todo,claim_evidence,claim_responsible FROM observed
 	 ORDER BY observed_at DESC,store_id,site,kind,resource_id LIMIT 30)
 	UNION ALL
-	(SELECT 'todo',store_id,site,kind,resource_id,status,observed_at,due_at FROM observed WHERE todo
+	(SELECT 'todo',store_id,site,kind,resource_id,status,observed_at,due_at,todo,claim_evidence,claim_responsible FROM observed WHERE todo
 	 ORDER BY due_at ASC NULLS LAST,observed_at DESC,store_id,site,kind,resource_id LIMIT 30)`,
 		owner, s.cfg.ClientID, store, site)
 	if err != nil {
@@ -224,7 +230,7 @@ func (s *Service) OperationsOverview(ctx context.Context, owner, store, site str
 		var bucket string
 		var row OperationsRow
 		if err := rows.Scan(&bucket, &row.StoreID, &row.Site, &row.Kind, &row.ResourceID,
-			&row.Status, &row.ObservedAt, &row.DueAt); err != nil {
+			&row.Status, &row.ObservedAt, &row.DueAt, &row.Pending, &row.ClaimEvidence, &row.ClaimResponsible); err != nil {
 			return out, err
 		}
 		if bucket == "todo" {

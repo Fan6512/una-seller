@@ -30,8 +30,8 @@ func observedMessageMetric(pending, observed, scopes, uncertain int) OperationsM
 // Reuse the verified customer projections and exact conversation grouping.
 // Counts are independent of the 30-row activity/todo display limit. An open
 // claim alone does not prove new buyer activity or mandatory seller action;
-// only a stored mandatory deadline is affirmative action evidence. No new
-// claim-message or read/ack state is inferred.
+// seller action evidence and review state are independent. No new claim
+// message or read/ack state is inferred.
 func (s *Service) operationsMessages(ctx context.Context, owner, store, site string, summary OperationsSummary) (OperationsMessages, error) {
 	var out OperationsMessages
 	if !salesScopeAvailable(summary, store, site) {
@@ -58,8 +58,7 @@ func (s *Service) operationsMessages(ctx context.Context, owner, store, site str
 		  AND n.owner_user_id=m.owner_user_id AND n.parent_seller_id=m.parent_id
 		  AND n.site_id=m.site AND n.seller_id=m.child
 		UNION ALL
-		SELECT m.id,m.site,m.child,'claim',n.status='opened' AND n.due_at IS NOT NULL,
-		  n.status<>'closed' AND (n.status<>'opened' OR n.due_at IS NULL)
+		SELECT m.id,m.site,m.child,'claim',`+claimPendingSQL+`,`+claimUncertainSQL+`
 		FROM markets m JOIN app.meli_claim_notifications n ON n.store_id=m.id
 		  AND n.owner_user_id=m.owner_user_id AND n.parent_seller_id=m.parent_id
 		  AND n.site_id=m.site AND n.seller_id=m.child
