@@ -39,8 +39,8 @@ export type PublicationEvidence = {
   checked_at: string;
 };
 
-export type Review = { listing_id?: string; offset: number; reason: string; skippable: boolean };
-export type ListingPage = { items: Listing[]; has_more: boolean; synced_at: string | null; next_offset: number | null; scan_required: boolean; review?: Review };
+export type Review = { listing_id?: string; reason: string; skippable: boolean };
+export type ListingPage = { items: Listing[]; has_more: boolean; synced_at: string | null };
 export type ListingSyncTask = {
   id: string;
   store_id?: string;
