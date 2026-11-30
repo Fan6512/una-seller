@@ -259,7 +259,7 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
     active.current?.abort();
     active.current = null;
   }, []);
-  async function sync(skip?: Review) {
+  async function sync(restart = false, skip?: Review) {
     if (active.current) return;
     if (hasUnsaved() && !allowDiscard()) return;
     const finishSync = beginSync();
@@ -275,6 +275,8 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
       if (skip) {
         await storeRequest<{ state: string }>(taskPath + "&skip_invalid=1", "POST", controller.signal, false,
           JSON.stringify({ listing_id: skip.listing_id }));
+      } else if (restart) {
+        await storeRequest<{ task_id: string; state: string }>(taskPath + "&restart=1", "POST", controller.signal);
       } else {
         await storeRequest<{ task_id: string; state: string }>(taskPath, "POST", controller.signal);
       }
@@ -296,20 +298,21 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
 
   const taskActive = task?.state === "queued" || task?.state === "running" || task?.state === "retry_wait";
   const taskNeedsReview = task?.state === "needs_review";
+  const canRestart = task?.state === "failed" || (taskNeedsReview && !task?.review);
 
   return <>
     <div className="published-sync-bar">
     <p className="page-actions">
-      <button className="primary-action" type="button" onClick={() => void sync()}
-        disabled={installingUpdate || busy || reading || taskLoading || !!readError || !!taskActive || !!taskNeedsReview}>
-        {taskActive ? "后台同步中" : taskNeedsReview ? "同步暂停，待人工核实" : task?.state === "completed" ? "重新全量同步" : task?.state === "failed" ? "重新同步" : "全量同步商品"}
+      <button className="primary-action" type="button" onClick={() => void sync(canRestart)}
+        disabled={installingUpdate || busy || reading || taskLoading || !!readError || !!taskActive || (!!taskNeedsReview && !canRestart)}>
+        {taskActive ? "后台同步中" : taskNeedsReview ? (canRestart ? "重新开始扫描" : "同步暂停，待人工核实") : task?.state === "completed" ? "重新全量同步" : task?.state === "failed" ? "重新同步" : "全量同步商品"}
       </button>
       {task?.state === "needs_review" && task.review?.skippable && task.review.listing_id &&
         <button type="button" disabled={installingUpdate || busy || reading || taskLoading || !!readError}
           onClick={() => {
             const current = task.review;
             if (current && window.confirm("若刊登 " + current.listing_id + " 复核后仍有格式异常，将记录跳过并继续。确认吗？")) {
-              void sync(current);
+              void sync(false, current);
             }
           }}>确认跳过并继续</button>}
     </p>
