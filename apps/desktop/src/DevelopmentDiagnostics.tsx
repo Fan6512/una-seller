@@ -27,7 +27,7 @@ const listeners = new Set<() => void>();
 const knownCodes = new Set([
   "description_unavailable", "description_link_missing", "listing_unavailable", "listing_method",
   "listing_store_missing", "listing_site_unverified", "listing_reauthorization", "listing_auth_changed", "listing_platform_auth", "listing_platform_error",
-  "listing_rate_limited", "listing_timeout", "listing_transport",
+  "listing_token_expired", "listing_refresh_unknown", "listing_rate_limited", "listing_timeout", "listing_transport",
   "listing_identity_mismatch", "listing_review_changed", "listing_review_invalid", "listing_offset",
   "listing_canceled", "listing_invalid_response", "listing_scan_cursor_rejected", "listing_sync_legacy_retired",
   "order_purchase_conflict", "order_needs_review", "order_review_conflict",
