@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -189,6 +190,128 @@ func TestListingTaskRestartPreservesDiscoveredItems(t *testing.T) {
 	if err != nil || status.State != "queued" || status.ScanComplete || status.Discovered != 2 ||
 		status.Processed != 1 || status.Saved != 1 {
 		t.Fatalf("restart did not preserve committed item state: %+v, %v", status, err)
+	}
+}
+
+
+func TestListingTaskAmbiguousScanRetryRestartsCursor(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	scope := ListingScope{Site: "CBT"}
+	row, seller, err := s.listingScope(ctx, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.startListingTask(ctx, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET next_due_at='-infinity' WHERE id=$1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := s.claimListingTask(ctx)
+	if err != nil || claim.ID != id {
+		t.Fatalf("claim task: same=%t err=%v", claim.ID == id, err)
+	}
+	if err := s.stageListingTaskPage(ctx, claim, row, listingScanPage{
+		Seller: json.Number(seller), ScrollID: "scroll-before-timeout", IDs: []string{"CBT101", "CBT102"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	claim, err = s.claimListingTask(ctx)
+	if err != nil || claim.ID != id || claim.ScrollID != "scroll-before-timeout" {
+		t.Fatalf("claim continuation: %+v err=%v", claim, err)
+	}
+	timing := &listingGETTiming{failedPhase: "response_headers"}
+	if err := s.handleListingTaskFailure(ctx, claim, row, ErrListingTransport, timing); err != nil {
+		t.Fatal(err)
+	}
+	var state, scroll string
+	var restarts, items int
+	var hasTotal bool
+	if err := db.QueryRow(ctx, `SELECT state,scroll_id,scan_restarts,reported_total IS NOT NULL,
+		(SELECT count(*) FROM app.meli_listing_task_items WHERE task_id=$1::uuid)
+		FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).
+		Scan(&state, &scroll, &restarts, &hasTotal, &items); err != nil {
+		t.Fatal(err)
+	}
+	if state != "retry_wait" || scroll != "" || restarts != 1 || hasTotal || items != 2 {
+		t.Fatalf("ambiguous cursor was not safely reset: state=%s scroll=%q restarts=%d total=%t items=%d",
+			state, scroll, restarts, hasTotal, items)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET next_due_at='-infinity' WHERE id=$1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	retry, err := s.claimListingTask(ctx)
+	if err != nil || retry.ID != id || retry.ScrollID != "" || retry.Reclaimed {
+		t.Fatalf("retry did not start a fresh scan: %+v err=%v", retry, err)
+	}
+	if err := s.stageListingTaskPage(ctx, retry, row, listingScanPage{
+		Seller: json.Number(seller), ScrollID: "fresh-scroll", IDs: []string{"CBT102", "CBT103"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_listing_task_items WHERE task_id=$1::uuid`, id).Scan(&items); err != nil || items != 3 {
+		t.Fatalf("scan restart did not deduplicate IDs: items=%d err=%v", items, err)
+	}
+}
+
+func TestListingTaskReviewCanBeRetriedWithoutSkipping(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	s.cfg.ListingTasksEnabled = true
+	scope := ListingScope{Site: "CBT"}
+	id, err := s.startListingTask(ctx, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_listing_task_items(task_id,listing_id,state)
+		VALUES ($1::uuid,'CBT201','pending')`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='needs_review',
+		review='{"listing_id":"CBT201","reason":"detail_identity_mismatch","skippable":false}',
+		error_code='detail_identity_mismatch' WHERE id=$1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SkipListingTaskItem(ctx, owner, store, scope, "CBT201"); !errors.Is(err, ErrListingReviewChanged) {
+		t.Fatalf("non-skippable review was skipped: %v", err)
+	}
+	if err := s.RetryListingTaskReview(ctx, owner, store, scope, "CBT201"); err != nil {
+		t.Fatal(err)
+	}
+	status, err := s.getListingTaskStatus(ctx, owner, store, scope)
+	if err != nil || status.State != "queued" || status.Review != nil || status.Processed != 0 {
+		t.Fatalf("review retry did not return the item to the queue: %+v err=%v", status, err)
+	}
+	var itemState string
+	if err := db.QueryRow(ctx, `SELECT state FROM app.meli_listing_task_items
+		WHERE task_id=$1::uuid AND listing_id='CBT201'`, id).Scan(&itemState); err != nil || itemState != "pending" {
+		t.Fatalf("review retry skipped or lost the item: state=%s err=%v", itemState, err)
+	}
+}
+
+func TestListingTaskAndLegacySyncDoNotOverlap(t *testing.T) {
+	s, _, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	s.cfg.ListingTasksEnabled = true
+	scope := ListingScope{Site: "CBT"}
+	key := strings.ToLower(store)
+	if _, busy := s.listingRuns.LoadOrStore(key, struct{}{}); busy {
+		t.Fatal("unexpected legacy sync lock")
+	}
+	if _, err := s.StartListingTask(ctx, owner, store, scope); !errors.Is(err, ErrListingBusy) {
+		t.Fatalf("background task overlapped a legacy sync: %v", err)
+	}
+	s.listingRuns.Delete(key)
+	if _, err := s.StartListingTask(ctx, owner, store, scope); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SyncPublished(ctx, owner, store, scope, nil, false); !errors.Is(err, ErrListingBusy) {
+		t.Fatalf("legacy sync overlapped an active background task: %v", err)
 	}
 }
 
