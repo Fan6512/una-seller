@@ -177,7 +177,7 @@ func (s *Service) GetListingInitializationStatus(ctx context.Context, owner, sto
 	if err != nil {
 		return ListingInitializationStatus{}, err
 	}
-	rows, err := s.db.Query(ctx, `SELECT t.id::text,t.state,
+	rows, err := s.db.Query(ctx, `SELECT rt.run_id::text,t.id::text,t.state,
 		CASE WHEN t.scan_complete THEN counts.discovered ELSE t.reported_total END,
 		counts.discovered,t.scan_complete,counts.processed,counts.saved,counts.partial,counts.skipped,
 		CASE WHEN t.state='needs_review' THEN 1 ELSE 0 END,
@@ -202,7 +202,7 @@ func (s *Service) GetListingInitializationStatus(ctx context.Context, owner, sto
 	total := 0
 	for rows.Next() {
 		var item ListingTaskStatus
-		if err := rows.Scan(&item.ID, &item.State, &item.Total, &item.Discovered, &item.ScanComplete,
+		if err := rows.Scan(&item.RunID, &item.ID, &item.State, &item.Total, &item.Discovered, &item.ScanComplete,
 			&item.Processed, &item.Saved, &item.Partial, &item.Skipped, &item.NeedsReview, &item.ErrorCode,
 			&item.UpdatedAt, &item.FinishedAt, &item.Review, &item.StoreID, &item.StoreNickname,
 			&item.Site, &item.Logistic); err != nil {
