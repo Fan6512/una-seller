@@ -13,6 +13,40 @@ import (
 
 var ErrListingInitializationNotFound = errors.New("all-site listing initialization not found")
 
+type listingInitializationQueryer interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+// A parent run is reusable only while its exact verified site/logistic/child
+// seller mapping still matches the store's current OAuth mapping.
+func listingInitializationScopesMatch(ctx context.Context, q listingInitializationQueryer, runID string, markets []Marketplace) (bool, error) {
+	rows, err := q.Query(ctx, `SELECT rt.site_id,rt.logistic_type,t.seller_id
+		FROM app.meli_listing_sync_run_tasks rt
+		JOIN app.meli_listing_tasks t ON t.id=rt.task_id
+		WHERE rt.run_id=$1::uuid
+		ORDER BY rt.site_id,rt.logistic_type`, runID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	index := 0
+	for rows.Next() {
+		var site, logistic, seller string
+		if err := rows.Scan(&site, &logistic, &seller); err != nil {
+			return false, err
+		}
+		if index >= len(markets) || site != markets[index].SiteID ||
+			logistic != markets[index].LogisticType || seller != markets[index].UserID.String() {
+			return false, nil
+		}
+		index++
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	return index == len(markets), nil
+}
+
 type ListingInitializationStatus struct {
 	ID                string              `json:"id"`
 	State             string              `json:"state"`
@@ -101,6 +135,13 @@ func (s *Service) StartListingInitialization(ctx context.Context, owner, store s
 			return "", err
 		}
 		if active {
+			matches, err := listingInitializationScopesMatch(ctx, tx, latest, markets)
+			if err != nil {
+				return "", err
+			}
+			if !matches {
+				return "", ErrListingAuthorizationChanged
+			}
 			return latest, tx.Commit(ctx)
 		}
 	}
@@ -165,6 +206,16 @@ func (s *Service) GetListingInitializationStatus(ctx context.Context, owner, sto
 	if row.marketsStatus != "verified" {
 		return ListingInitializationStatus{}, ErrSiteNotAuthorized
 	}
+	var markets []Marketplace
+	if err := json.Unmarshal(row.marketsJSON, &markets); err != nil {
+		return ListingInitializationStatus{}, err
+	}
+	sort.Slice(markets, func(i, j int) bool {
+		if markets[i].SiteID == markets[j].SiteID {
+			return markets[i].LogisticType < markets[j].LogisticType
+		}
+		return markets[i].SiteID < markets[j].SiteID
+	})
 	var result ListingInitializationStatus
 	err = s.db.QueryRow(ctx, `SELECT id::text,total_scopes,created_at
 		FROM app.meli_listing_sync_runs
@@ -176,6 +227,13 @@ func (s *Service) GetListingInitializationStatus(ctx context.Context, owner, sto
 	}
 	if err != nil {
 		return ListingInitializationStatus{}, err
+	}
+	matches, err := listingInitializationScopesMatch(ctx, s.db, result.ID, markets)
+	if err != nil {
+		return ListingInitializationStatus{}, err
+	}
+	if !matches {
+		return ListingInitializationStatus{}, ErrListingAuthorizationChanged
 	}
 	rows, err := s.db.Query(ctx, `SELECT rt.run_id::text,t.id::text,t.state,
 		CASE WHEN t.scan_complete THEN counts.discovered ELSE t.reported_total END,
