@@ -190,7 +190,14 @@ func (s *Service) handleListingTaskFailure(ctx context.Context, c listingTaskCla
 
 func listingRetryDelay(failures int, retryAfter string) time.Duration {
 	if retryAfter != "" {
-		if seconds, err := strconv.Atoi(retryAfter); err == nil && seconds >= 0 {
+		if seconds, err := strconv.ParseInt(retryAfter, 10, 64); err == nil && seconds >= 0 {
+			if seconds == 0 {
+				return time.Second
+			}
+			maxSeconds := int64((1<<63 - 1) / int64(time.Second))
+			if seconds > maxSeconds {
+				return time.Duration(1<<63 - 1)
+			}
 			return time.Duration(seconds) * time.Second
 		}
 		if at, err := http.ParseTime(retryAfter); err == nil {
