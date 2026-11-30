@@ -20,7 +20,7 @@
 | 生产后端 | 业务源码 6705d5db，2026-11-30 09:13 北京时间已部署；二进制 SHA-256 7be3b78c…；无新增迁移 |
 | 桌面客户端 | V0.8.0 签名测试版已发布；V0.9.0 版本文件已合并，但签名构建、Tag、Release/OTA 按负责人决定暂缓 |
 | 店铺与账号 | 两个独立账号、两家 UP 店；每家店五个已验证站点映射 |
-| 当前开放 PR | 仅 #141（PUB-06A），Draft；未合并、未部署 |
+| 当前开放 PR | 仅 #141（PUB-06A），Ready for review；未合并、未部署 |
 | 词典 | TR-02E 正式词典 active；中文 10,928/10,954（99.76%），115 条人工覆盖，26 条英文延期；managed 保护有效 |
 
 **生产部署边界：** 生产 API 当前运行的业务代码基线是 6705d5db，不是最新文档 main 055043e7。后续只有经过批准的业务代码部署才会改变生产基线。生产回执：[2026-11-30 #137/#138 联合部署](../architecture/JOINT-137-138-PRODUCTION-DEPLOY-20261130.md)。
@@ -55,11 +55,12 @@
 目标：已刊登商品后台全量同步、持久断点续传、真实 Ding 进度；关闭客户端后服务器继续，重新打开后恢复任务状态。
 
 - Issue：[ #140](https://github.com/Fan6512/una-seller/issues/140)
-- Draft PR：[ #141](https://github.com/Fan6512/una-seller/pull/141)
-- 当前 HEAD：4598543c
-- PR 状态：Draft；52 commits、15 files；GitHub 当前未报告可合并状态。
-- 最新可见 CI：[46381718310](https://github.com/Fan6512/una-seller/actions/runs/46381718310) 的 Changed Files job 在无步骤情况下失败；Go Backend、Desktop Frontend、MV3 均被跳过。**当前没有可用的 Go/PG17 或 Desktop CI PASS 证据。**
-- 代码候选已覆盖数据库任务、唯一商品队列、租约与恢复、扫描断点、后台 Worker、状态查询和 Ding 展示，但仍需独立复审及可用 CI 验证。
+- PR：[ #141](https://github.com/Fan6512/una-seller/pull/141)
+- 当前 HEAD：76614f4e
+- PR 状态：Ready for review；GitHub 当前报告可合并。
+- 当前 HEAD CI：[46449561957](https://github.com/Fan6512/una-seller/actions/runs/46449561957) SUCCESS，Go Backend（含 PG17 重启持久化）、Desktop Frontend、MV3、Changed Files 全部 PASS。
+- Windows x64 原生编译、Rust 测试、NSIS 安装包和候选产物上传：[46448830453](https://github.com/Fan6512/una-seller/actions/runs/46448830453) SUCCESS；该 Windows run 在最后一笔环境示例注释修正前执行，最新 HEAD 的差异不改变 Windows 构建代码。
+- 代码候选已覆盖数据库任务、唯一商品队列、租约与恢复、扫描断点、后台 Worker、状态查询和 Ding 展示；仍需独立最终复审及真实业务验收。
 - 未执行生产迁移、生产部署、Worker 启用、客户端发布或 Mercado Libre 写操作。
 - 下一步：先解决 CI 检查无法启动的问题，再按当前 HEAD 做 Go/PG17 与 Desktop 验证、代码复审和 Windows 最小实机验收；所有生产动作另行批准。
 
@@ -78,7 +79,7 @@
 
 | ID | 功能范围 | 当前状态与下一步 | 关联 |
 |---|---|---|---|
-| PUB-06A | 商品服务器后台全量同步、断点续传、Ding 真实进度 | Draft #141；当前 HEAD 4598543c。实现候选已覆盖服务端持久任务、扫描断点、去重、Worker、状态查询和 Ding；CI 仍无有效 Go/PG17、Desktop PASS。先解决 CI 启动问题并完成复审、Windows 验收；不部署、不启用 Worker，直至另行批准。 | [Issue #140](https://github.com/Fan6512/una-seller/issues/140) · [Draft PR #141](https://github.com/Fan6512/una-seller/pull/141) |
+| PUB-06A | 商品服务器后台全量同步、断点续传、Ding 真实进度 | Ready for review #141；当前 HEAD 76614f4e。当前 HEAD CI PASS，Windows x64/Rust/NSIS QA PASS（环境示例注释修正前的代码等价候选）。待最终复审与合并；不部署、不启用 Worker，直至另行批准。 | [Issue #140](https://github.com/Fan6512/una-seller/issues/140) · [PR #141](https://github.com/Fan6512/una-seller/pull/141) |
 
 ### 3.2 待实测 / 待联调 / 自然样本观察（35）
 
