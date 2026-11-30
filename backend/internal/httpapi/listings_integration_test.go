@@ -81,7 +81,7 @@ func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 
 	service, err := meli.NewService(db, meli.Config{
 		ClientID: "synthetic", ClientSecret: "synthetic",
-		RedirectURI: "https://example.invalid" + meli.CallbackPath,
+		RedirectURI:        "https://example.invalid" + meli.CallbackPath,
 		TokenEncryptionKey: key, ListingTasksEnabled: true,
 	})
 	if err != nil {
