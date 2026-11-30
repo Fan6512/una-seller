@@ -329,8 +329,9 @@ func TestListingTaskAndLegacySyncDoNotOverlap(t *testing.T) {
 	if err != nil || restarted != id {
 		t.Fatalf("background task did not restart: id=%s restarted=%s err=%v", id, restarted, err)
 	}
-	if _, err := s.SyncPublished(ctx, owner, store, scope, nil, false); !errors.Is(err, ErrListingBusy) {
-		t.Fatalf("legacy sync overlapped an active background task: %v", err)
+	otherScope := ListingScope{Site: "MLB", Logistic: "remote"}
+	if _, err := s.SyncPublished(ctx, owner, store, otherScope, nil, false); !errors.Is(err, ErrListingBusy) {
+		t.Fatalf("legacy sync in another store scope overlapped an active background task: %v", err)
 	}
 }
 
