@@ -41,6 +41,21 @@ export type PublicationEvidence = {
 
 export type Review = { listing_id?: string; offset: number; reason: string; skippable: boolean };
 export type ListingPage = { items: Listing[]; has_more: boolean; synced_at: string | null; next_offset: number | null; scan_required: boolean; review?: Review };
+export type ListingSyncTask = {
+  id: string;
+  state: "queued" | "running" | "retry_wait" | "needs_review" | "completed" | "failed";
+  total: number | null;
+  discovered: number;
+  scan_complete: boolean;
+  processed: number;
+  saved: number;
+  partial: number;
+  skipped: number;
+  error_code: string;
+  updated_at: string;
+  finished_at?: string;
+  review?: Review;
+};
 
 export class StoreRequestError extends Error {
   readonly status: number;
