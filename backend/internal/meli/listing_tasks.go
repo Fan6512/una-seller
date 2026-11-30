@@ -658,6 +658,11 @@ func (s *Service) restartListingTask(ctx context.Context, owner, store string, s
 	if taskOwner != owner || parent != row.sellerID || taskSeller != seller {
 		return "", ErrListingAuthorizationChanged
 	}
+	// Repeated clicks from another window after a restart should observe the
+	// same queued/running task, not fail or create another task.
+	if state == "queued" || state == "running" || state == "retry_wait" {
+		return id, tx.Commit(ctx)
+	}
 	if (state != "failed" && state != "needs_review") || hasReview {
 		return "", ErrListingReviewChanged
 	}
