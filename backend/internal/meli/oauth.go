@@ -36,6 +36,7 @@ type Config struct {
 	RedirectURI        string
 	PKCE               bool
 	TokenEncryptionKey string
+	ListingTasksEnabled bool
 	// HTTPClient is optional. A nil value uses the standard restricted client.
 	HTTPClient *http.Client
 }
