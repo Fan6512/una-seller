@@ -298,6 +298,10 @@ func TestListingTaskReviewCanBeRetriedWithoutSkipping(t *testing.T) {
 	if err != nil || reviewStatus.State != "needs_review" || reviewStatus.NeedsReview != 1 {
 		t.Fatalf("pending review count was not exposed: %+v err=%v", reviewStatus, err)
 	}
+	monitorItems, err := s.ListListingTaskStatuses(ctx, owner)
+	if err != nil || len(monitorItems) != 1 || monitorItems[0].NeedsReview != 1 {
+		t.Fatalf("global Ding feed omitted the pending review count: %+v err=%v", monitorItems, err)
+	}
 	if err := s.SkipListingTaskItem(ctx, owner, store, scope, "CBT201"); !errors.Is(err, ErrListingReviewChanged) {
 		t.Fatalf("non-skippable review was skipped: %v", err)
 	}
