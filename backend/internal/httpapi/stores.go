@@ -456,7 +456,7 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 		return
 	}
 	if query.Has("restart") {
-		if query.Get("restart") != "1" || query.Has("skip_invalid") || r.Method != http.MethodPost {
+		if query.Get("restart") != "1" || query.Has("skip_invalid") || query.Has("retry_review") || r.Method != http.MethodPost {
 			writeError(w, http.StatusBadRequest, "invalid listing sync restart")
 			return
 		}
@@ -476,8 +476,40 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 		writeJSON(w, http.StatusAccepted, map[string]string{"task_id": id, "state": "queued"})
 		return
 	}
+	if query.Has("retry_review") {
+		if query.Get("retry_review") != "1" || query.Has("skip_invalid") || r.Method != http.MethodPost {
+			writeError(w, http.StatusBadRequest, "invalid listing review retry")
+			return
+		}
+		var body struct {
+			ListingID string `json:"listing_id"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body); err != nil || body.ListingID == "" {
+			writeError(w, http.StatusBadRequest, "invalid listing review retry")
+			return
+		}
+		if err := a.service.RetryListingTaskReview(r.Context(), owner, store, scope, body.ListingID); err != nil {
+			switch {
+			case errors.Is(err, meli.ErrListingReviewChanged):
+				writeError(w, http.StatusConflict, "listing review changed or is no longer pending")
+			case errors.Is(err, meli.ErrListingTaskNotFound):
+				writeError(w, http.StatusNotFound, "listing sync task not found")
+			case errors.Is(err, meli.ErrStoreNotFound):
+				writeError(w, http.StatusNotFound, "store not found")
+			case errors.Is(err, meli.ErrSiteNotAuthorized):
+				writeError(w, http.StatusForbidden, "marketplace site is not verified")
+			case errors.Is(err, meli.ErrListingAuthorizationChanged):
+				writeError(w, http.StatusConflict, "store authorization changed")
+			default:
+				writeError(w, http.StatusInternalServerError, "listing review could not be retried")
+			}
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]string{"state": "queued"})
+		return
+	}
 	if query.Has("skip_invalid") {
-		if query.Get("skip_invalid") != "1" {
+		if query.Get("skip_invalid") != "1" || query.Has("retry_review") {
 			writeError(w, http.StatusBadRequest, "invalid listing review confirmation")
 			return
 		}
@@ -510,6 +542,8 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 			writeError(w, http.StatusForbidden, "marketplace site is not verified")
 		case errors.Is(err, meli.ErrListingAuthorizationChanged):
 			writeError(w, http.StatusConflict, "store authorization changed")
+		case errors.Is(err, meli.ErrListingBusy):
+			writeError(w, http.StatusConflict, "another listing sync is already running for this store")
 		case errors.Is(err, meli.ErrReauthorizationRequired), errors.Is(err, meli.ErrRefreshUnknown):
 			writeError(w, http.StatusConflict, "store needs reauthorization")
 		default:
