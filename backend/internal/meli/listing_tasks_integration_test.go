@@ -163,3 +163,44 @@ func TestListingTaskWorkerCompletesAndPersistsListing(t *testing.T) {
 		t.Fatalf("unexpected platform calls: %d", unexpected.Load())
 	}
 }
+
+func TestListingTaskRestartPreservesDiscoveredItems(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	scope := ListingScope{Site: "CBT"}
+	id, err := s.startListingTask(ctx, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_listing_task_items(task_id,listing_id,state)
+		VALUES ($1::uuid,'CBT1','saved'),($1::uuid,'CBT2','pending')`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='failed',
+		finished_at=clock_timestamp(),error_code='listing_scan_cursor_rejected'
+		WHERE id=$1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := s.restartListingTask(ctx, owner, store, scope)
+	if err != nil || restarted != id {
+		t.Fatalf("restart changed task identity: id=%s restarted=%s err=%v", id, restarted, err)
+	}
+	status, err := s.getListingTaskStatus(ctx, owner, store, scope)
+	if err != nil || status.State != "queued" || status.ScanComplete || status.Discovered != 2 ||
+		status.Processed != 1 || status.Saved != 1 {
+		t.Fatalf("restart did not preserve committed item state: %+v, %v", status, err)
+	}
+}
+
+func TestListingRetryDelay(t *testing.T) {
+	if got := listingRetryDelay(3, ""); got != 8*time.Second {
+		t.Fatalf("exponential backoff = %s, want 8s", got)
+	}
+	if got := listingRetryDelay(0, "5"); got != 5*time.Second {
+		t.Fatalf("Retry-After = %s, want 5s", got)
+	}
+	if got := listingRetryDelay(0, "invalid"); got != time.Second {
+		t.Fatalf("invalid Retry-After fallback = %s, want 1s", got)
+	}
+}
