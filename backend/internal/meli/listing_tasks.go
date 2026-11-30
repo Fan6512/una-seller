@@ -556,13 +556,12 @@ func (s *Service) skipListingTaskItem(ctx context.Context, owner, store string, 
 
 func (s *Service) ListingTasksEnabled() bool { return s.cfg.ListingTasksEnabled }
 
-func (s *Service) hasActiveListingTask(ctx context.Context, store string, scope ListingScope) (bool, error) {
+func (s *Service) hasActiveListingTask(ctx context.Context, store string) (bool, error) {
 	var active bool
 	err := s.db.QueryRow(ctx, `SELECT EXISTS (
 		SELECT 1 FROM app.meli_listing_tasks
-		WHERE store_id=$1::uuid AND site_id=$2 AND logistic_type=$3
-			AND state IN ('queued','running','retry_wait','needs_review')
-	)`, store, scope.Site, scope.Logistic).Scan(&active)
+		WHERE store_id=$1::uuid AND state IN ('queued','running','retry_wait','needs_review')
+	)`, store).Scan(&active)
 	return active, err
 }
 
