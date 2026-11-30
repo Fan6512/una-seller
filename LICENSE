@@ -8,7 +8,7 @@ This repository and the project materials contained in it—including source cod
 
 The Project Materials are not offered under the MIT, Apache-2.0, GPL, AGPL, BSD, or any other open-source license. No general license or other permission is granted by the availability, possession, download, or inspection of the Project Materials.
 
-If and to the extent a repository or any Project Materials have been made public through GitHub, this License does not revoke or modify any limited rights that GitHub's Terms of Service already grant to users through GitHub's platform functionality (including viewing and forking public repositories). Those platform-specific rights do not constitute a separate commercial license or grant additional rights beyond the applicable platform terms.
+If and to the extent a repository or any Project Materials have been made public through GitHub, Section D.5 of GitHub's Terms of Service (or its successor provision) grants other GitHub users a nonexclusive, worldwide license to use, display, perform, and reproduce that public content by forking, but only through the GitHub Service and as permitted by GitHub's functionality. This License does not revoke or modify those platform-specific rights, including rights that may continue where other users have forked the content. Those rights do not constitute a separate license for off-platform distribution or independent commercial exploitation.
 
 ## 2. Restrictions
 
@@ -33,9 +33,9 @@ Third-party libraries, tools, fonts, icons, assets, and other materials remain s
 
 ## 5. Contributions
 
-This License does not retroactively relicense contributions or other materials submitted before this License was added to the repository. The ownership of those materials remains with their respective rights holders, subject to any permissions already granted under applicable law or the GitHub Terms of Service while the repository or relevant content was public.
+This License does not retroactively relicense contributions or other materials submitted before this License was merged into the repository's default branch. The ownership of those materials remains with their respective rights holders, subject to any permissions already granted under applicable law or the GitHub Terms of Service while the repository or relevant content was public.
 
-For contributions submitted after this License is present in the repository, Section D.6 of the GitHub Terms of Service (or its successor provision) may apply the repository's license terms to that contributed content. A contributor must have the rights necessary to make that grant. This provision does not, by itself, transfer ownership of a contribution to the Project rights holder.
+For contributions submitted after this License has been merged into the repository's default branch, Section D.6 of the GitHub Terms of Service (or its successor provision) may apply the repository's license terms to that contributed content. A contributor must have the rights necessary to make that grant. This provision does not, by itself, transfer ownership of a contribution to the Project rights holder.
 
 Before incorporating a third-party contribution into a commercial product, distributing it, sublicensing it, or otherwise exercising rights that require broader permission, the Project rights holder must obtain a separate written contributor agreement or other written permission sufficient for the intended use. A separate signed agreement may specify different terms and will control to the extent of any conflict.
 
@@ -61,7 +61,7 @@ This License is provided in English and Chinese for convenience. If the two vers
 4. **禁止未经授权的使用**：未经权利人事先明确书面许可，不得在许可范围外使用、运行、部署、复制、修改、翻译、制作衍生作品、发布、分发、转授权、销售、出租、托管或以 SaaS 等方式向第三方提供项目材料；在适用法律允许限制的范围内，不得反向工程、反编译或反汇编。
 5. **商业授权**：商业部署、销售、转售、白标、再许可、托管服务及基于本项目的商业化使用，必须另行签署书面许可协议。协议应明确授权范围、用户范围、地域、期限及其他条件。不得推定商业授权。
 6. **第三方组件**：第三方依赖、字体、图标、素材及其他第三方内容仍按其各自许可执行，本声明不改变其许可。
-7. **贡献与支持**：本许可不追溯重新许可其加入仓库前已提交的贡献，相关权利仍归各自权利人所有，但受提交时已授予的法律或 GitHub《服务条款》权限约束。对于本许可生效后提交的贡献，GitHub《服务条款》D.6 条（或其后继条款）可能使该贡献适用仓库许可；贡献者必须拥有作出该授权所需的权利。该规则本身不转让贡献的著作权。将第三方贡献纳入商业产品、分发或再许可前，权利人必须另行取得足以覆盖预期用途的书面贡献协议或授权。本项目不默认提供维护、技术支持、更新或服务等级承诺。
+7. **贡献与支持**：本许可不追溯重新许可其合并进入仓库默认分支前已提交的贡献，相关权利仍归各自权利人所有，但受提交时已授予的法律或 GitHub《服务条款》权限约束。对于本许可合并进入仓库默认分支后提交的贡献，GitHub《服务条款》D.6 条（或其后继条款）可能使该贡献适用仓库许可；贡献者必须拥有作出该授权所需的权利。该规则本身不转让贡献的著作权。将第三方贡献纳入商业产品、分发或再许可前，权利人必须另行取得足以覆盖预期用途的书面贡献协议或授权。本项目不默认提供维护、技术支持、更新或服务等级承诺。
 8. **权利保留与语言**：除另行签署的书面协议或适用法律强制规定外，所有权利均予保留。本文件提供中英文版本；如两种文本存在冲突或解释差异，以英文版本为准。
 
 本文件用于明确项目的专有许可政策，不替代针对具体司法辖区、权利归属或商业交易的正式法律审查。
