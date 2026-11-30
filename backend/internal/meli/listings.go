@@ -213,6 +213,15 @@ func (s *Service) syncPublished(ctx context.Context, owner, store string, scope 
 		return ListingSync{}, ErrListingBusy
 	}
 	defer s.listingRuns.Delete(key)
+	if s.ListingTasksEnabled() {
+		active, checkErr := s.hasActiveListingTask(readCtx, store, scope)
+		if checkErr != nil {
+			return ListingSync{}, checkErr
+		}
+		if active {
+			return ListingSync{}, ErrListingBusy
+		}
+	}
 	started = time.Now()
 	cursor, err := readListingCursor(readCtx, s.db, store, scope, seller)
 	endRead()
