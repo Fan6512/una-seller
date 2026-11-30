@@ -193,7 +193,6 @@ func TestListingTaskRestartPreservesDiscoveredItems(t *testing.T) {
 	}
 }
 
-
 func TestListingTaskAmbiguousScanRetryRestartsCursor(t *testing.T) {
 	s, db, owner, store := setupRefreshTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
