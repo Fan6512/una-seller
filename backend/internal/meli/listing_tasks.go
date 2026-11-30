@@ -14,21 +14,21 @@ var errListingTaskLease = errors.New("listing task lease changed")
 // or lease token in a desktop response.
 type listingTaskClaim struct {
 	ID, Owner, Store, ParentSeller, Seller string
-	Scope                                 ListingScope
-	ScrollID, LeaseToken                  string
-	ScanComplete, Reclaimed               bool
+	Scope                                  ListingScope
+	ScrollID, LeaseToken                   string
+	ScanComplete, Reclaimed                bool
 }
 
 type ListingTaskStatus struct {
-	ID        string     `json:"id"`
-	State     string     `json:"state"`
-	Total     *int       `json:"total"`
-	Processed int       `json:"processed"`
-	Saved     int        `json:"saved"`
-	Partial   int        `json:"partial"`
-	Skipped   int        `json:"skipped"`
-	ErrorCode string     `json:"error_code,omitempty"`
-	UpdatedAt time.Time  `json:"updated_at"`
+	ID         string     `json:"id"`
+	State      string     `json:"state"`
+	Total      *int       `json:"total"`
+	Processed  int        `json:"processed"`
+	Saved      int        `json:"saved"`
+	Partial    int        `json:"partial"`
+	Skipped    int        `json:"skipped"`
+	ErrorCode  string     `json:"error_code,omitempty"`
+	UpdatedAt  time.Time  `json:"updated_at"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
 
@@ -202,4 +202,33 @@ func (s *Service) resetListingTaskScan(ctx context.Context, c listingTaskClaim, 
 		return errListingTaskLease
 	}
 	return tx.Commit(ctx)
+}
+
+// The status contract exposes only counts derived from persisted unique IDs.
+// Until discovery completes, the upstream reported total is informational;
+// it may be absent or change as the seller's catalog changes.
+func (s *Service) getListingTaskStatus(ctx context.Context, owner, store string, scope ListingScope) (ListingTaskStatus, error) {
+	row, seller, err := s.listingScope(ctx, owner, store, scope)
+	if err != nil {
+		return ListingTaskStatus{}, err
+	}
+	var status ListingTaskStatus
+	err = s.db.QueryRow(ctx, `SELECT t.id::text,t.state,
+		CASE WHEN t.scan_complete THEN counts.discovered ELSE t.reported_total END,
+		counts.processed,counts.saved,counts.partial,counts.skipped,t.error_code,t.updated_at,t.finished_at
+		FROM app.meli_listing_tasks t
+		JOIN app.meli_store_connections c ON c.id=t.store_id AND c.owner_user_id=t.owner_user_id
+		CROSS JOIN LATERAL (
+			SELECT count(*) AS discovered,count(*) FILTER (WHERE state<>'pending') AS processed,
+				count(*) FILTER (WHERE state IN ('saved','partial')) AS saved,
+				count(*) FILTER (WHERE state='partial') AS partial,count(*) FILTER (WHERE state='skipped') AS skipped
+			FROM app.meli_listing_task_items WHERE task_id=t.id
+		) counts
+		WHERE t.owner_user_id=$1::uuid AND t.store_id=$2::uuid AND t.site_id=$3 AND t.logistic_type=$4
+		AND t.seller_id=$5 AND t.parent_seller_id=$6 AND c.seller_id=$6 AND c.status='connected'
+		AND c.marketplaces=$7::jsonb AND c.marketplaces_status=$8`,
+		owner, store, scope.Site, scope.Logistic, seller, row.sellerID, row.marketsJSON, row.marketsStatus).
+		Scan(&status.ID, &status.State, &status.Total, &status.Processed, &status.Saved,
+			&status.Partial, &status.Skipped, &status.ErrorCode, &status.UpdatedAt, &status.FinishedAt)
+	return status, err
 }
