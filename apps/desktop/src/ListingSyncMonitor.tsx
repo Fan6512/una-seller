@@ -33,13 +33,19 @@ function taskProgress(task: ListingSyncTask) {
 function taskDescription(task: ListingSyncTask) {
   const progress = taskProgress(task);
   const label = taskLabel(task);
+  const counts = "保存 " + task.saved + " · 跳过 " + task.skipped + " · 部分响应 " + task.partial;
+  if (task.state === "queued") {
+    return label + " · 任务排队中 · " + counts + " · 服务器后台同步中，关闭客户端不影响同步";
+  }
+  if (task.state === "retry_wait") {
+    return label + " · 等待自动重试 · " + counts + " · 服务器后台同步中，关闭客户端不影响同步";
+  }
   if (!task.scan_complete) {
     return label + " · 已发现 " + progress.count + "/" + (progress.total ?? "未知") +
-      " 件 · 服务器后台同步中，关闭客户端不影响同步";
+      " 件 · " + counts + " · 服务器后台同步中，关闭客户端不影响同步";
   }
   return label + " · 已处理 " + task.processed + "/" + (progress.total ?? task.discovered) +
-    " 件 · 保存 " + task.saved + " · 跳过 " + task.skipped + " · 部分响应 " + task.partial +
-    " · 服务器后台同步中，关闭客户端不影响同步";
+    " 件 · " + counts + " · 服务器后台同步中，关闭客户端不影响同步";
 }
 
 function terminalResult(tasks: ListingSyncTask[]) {
@@ -107,15 +113,22 @@ export default function ListingSyncMonitor() {
           const progress = knownTotals && total > 0 ? Math.min(0.99, count / total) : undefined;
           const rateLimited = running.some(task => task.state === "retry_wait" && task.error_code === "listing_rate_limited");
           const retrying = running.some(task => task.state === "retry_wait");
+          const queued = running.every(task => task.state === "queued");
           const title = rateLimited
             ? "商品同步遇到限流，稍后自动继续"
             : retrying
               ? "商品同步暂时中断，稍后自动继续"
-              : running.every(task => task.scan_complete) ? "正在保存商品详情" : "正在后台扫描商品";
+              : queued
+                ? "商品同步任务排队中"
+                : running.every(task => task.scan_complete) ? "正在保存商品详情" : "正在后台扫描商品";
+          const saved = running.reduce((sum, task) => sum + task.saved, 0);
+          const skipped = running.reduce((sum, task) => sum + task.skipped, 0);
+          const partial = running.reduce((sum, task) => sum + task.partial, 0);
+          const counts = "保存 " + saved + " · 跳过 " + skipped + " · 部分响应 " + partial;
           const description = running.length === 1
             ? taskDescription(running[0]!)
             : "正在同步 " + running.length + " 个店铺/站点范围 · 已处理或发现 " + count + "/" +
-              (knownTotals ? total : "未知") + " 件 · 服务器后台同步中，关闭客户端不影响同步";
+              (knownTotals ? total : "未知") + " 件 · " + counts + " · 服务器后台同步中，关闭客户端不影响同步";
           current.current.handle.update(title, progress, description);
         } else if (current.current) {
           const previous = current.current;
