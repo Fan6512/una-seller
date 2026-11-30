@@ -10,6 +10,7 @@ import (
 )
 
 var errListingTaskLease = errors.New("listing task lease changed")
+var ErrListingTaskNotFound = errors.New("listing sync task not found")
 
 // listingTaskClaim is server-only: never serialize the opaque scan cursor
 // or lease token in a desktop response.
