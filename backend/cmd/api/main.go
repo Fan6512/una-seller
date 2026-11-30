@@ -88,7 +88,7 @@ func main() {
 			ClientID:           id,
 			ClientSecret:       secret,
 			RedirectURI:        redirect,
-			TokenEncryptionKey: key,
+			TokenEncryptionKey:  key,
 			ListingTasksEnabled: os.Getenv("MELI_LISTING_SYNC_WORKER_ENABLED") == "1",
 			PKCE:               os.Getenv("MELI_PKCE_ENABLED") == "1",
 		})
