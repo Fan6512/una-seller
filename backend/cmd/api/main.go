@@ -96,17 +96,6 @@ func main() {
 			log.Fatalf("invalid Mercado Libre OAuth config: %v", err)
 		}
 	}
-	if meliService != nil && meliService.ListingTasksEnabled() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		var ready bool
-		err := store.DB.QueryRow(ctx, `SELECT to_regclass('app.meli_listing_tasks') IS NOT NULL
-			AND to_regclass('app.meli_listing_task_items') IS NOT NULL`).Scan(&ready)
-		cancel()
-		if err != nil || !ready {
-			log.Fatal("background listing sync enabled but migration 0028 is not applied")
-		}
-		go meliService.RunListingWorker(context.Background(), log.Default())
-	}
 	if billingProbeCommand {
 		if len(os.Args) != 7 || store == nil || meliService == nil ||
 			os.Getenv("UNA_SELLER_BILLING_PROBE_ENABLED") != "1" {
@@ -151,6 +140,17 @@ func main() {
 		}
 		log.Printf("missed feed replay offset=%d next_offset=%d records=%d cycle_complete=%t", result.Offset, result.NextOffset, result.Records, result.CycleComplete)
 		return
+	}
+	if meliService != nil && meliService.ListingTasksEnabled() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		var ready bool
+		err := store.DB.QueryRow(ctx, `SELECT to_regclass('app.meli_listing_tasks') IS NOT NULL
+			AND to_regclass('app.meli_listing_task_items') IS NOT NULL`).Scan(&ready)
+		cancel()
+		if err != nil || !ready {
+			log.Fatal("background listing sync enabled but migration 0028 is not applied")
+		}
+		go meliService.RunListingWorker(context.Background(), log.Default())
 	}
 	log.Printf("Una Seller API at http://%s (collections configured: %t; Mercado Libre OAuth configured: %t)", addr, store != nil, meliService != nil)
 	dictionary := cbtcategory.NewReader(dictionaryDir)
