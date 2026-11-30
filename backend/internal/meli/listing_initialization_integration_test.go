@@ -61,6 +61,39 @@ func TestListingInitializationCreatesOneChildPerVerifiedSiteScope(t *testing.T) 
 	if tasks != 3 || children != 3 {
 		t.Fatalf("expected three independent site child tasks: tasks=%d children=%d", tasks, children)
 	}
+
+	// A completed site must remain in the global Ding aggregate while another
+	// child from the same parent run is still active, even after the recent-
+	// completion window. Otherwise progress would shrink as sites finish.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks
+		SET state='completed',scan_complete=true,
+			finished_at=clock_timestamp()-interval '11 minutes',
+			updated_at=clock_timestamp()-interval '11 minutes'
+		WHERE store_id=$1::uuid AND site_id='MLB' AND logistic_type='remote'`, store); err != nil {
+		t.Fatal(err)
+	}
+	monitorItems, err := s.ListListingTaskStatuses(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(monitorItems) != 3 {
+		t.Fatalf("global monitor must retain all parent children while any child is active: got %d tasks", len(monitorItems))
+	}
+	completed, active := 0, 0
+	for _, item := range monitorItems {
+		if item.RunID != runID {
+			t.Fatalf("global monitor lost parent run identity: got %q want %q", item.RunID, runID)
+		}
+		if item.State == "completed" {
+			completed++
+		}
+		if item.State == "queued" {
+			active++
+		}
+	}
+	if completed != 1 || active != 2 {
+		t.Fatalf("unexpected parent child states in Ding feed: completed=%d queued=%d", completed, active)
+	}
 }
 
 func TestListingInitializationRequiresVerifiedMappings(t *testing.T) {
