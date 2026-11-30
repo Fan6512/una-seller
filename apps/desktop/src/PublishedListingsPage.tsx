@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { recordCacheHit } from "./DevelopmentDiagnostics";
-import { cachedListingPage, cachedStores, ensureStoreConnection, invalidateListingPages, listingAccessDenied, listingErrorMessage, listStores, loadListingPage, storeRequest, watchStoreList, readableStoreError, StoreRequestError, type ListingPage, type ListingSyncTask, type Review, type StoreConnection } from "./stores";
+import { cachedListingPage, cachedStores, ensureStoreConnection, invalidateListingPages, listingAccessDenied, listingErrorMessage, listStores, loadListingPage, storeRequest, watchStoreList, readableStoreError, StoreRequestError, type ListingInitializationStatus, type ListingPage, type ListingSyncTask, type Review, type StoreConnection, type StoreMarketplace } from "./stores";
 import PublishedListingView, { type PublishedViewMode } from "./PublishedListingView";
 import { usePublishedDraftGuard } from "./publishedDraftGuard";
 
@@ -90,6 +90,9 @@ export default function PublishedListingsPage({ beginSync, installingUpdate }: {
         </label>
         <span className="published-filter-hint">每个站点的数据独立显示</span>
       </div>
+      <ListingInitialization key={store.id} store={store} markets={markets}
+        beginSync={beginSync} installingUpdate={installingUpdate}
+        allowDiscard={allowDiscard} hasUnsaved={hasUnsaved} />
       {scopeValue
         ? <ListingScope key={store.id + ":" + scopeValue} store={store.id} scope={scopeValue}
             beginSync={beginSync} installingUpdate={installingUpdate} allowDiscard={allowDiscard}
@@ -97,6 +100,139 @@ export default function PublishedListingsPage({ beginSync, installingUpdate }: {
         : <p className="published-empty">该店铺尚无已验证的站点，请到店铺管理检查站点关联。</p>}
     </>}
   </div>;
+}
+
+function ListingInitialization({ store, markets, beginSync, installingUpdate, allowDiscard, hasUnsaved }: {
+  store: StoreConnection;
+  markets: StoreMarketplace[];
+  beginSync: BeginSync;
+  installingUpdate: boolean;
+  allowDiscard: () => boolean;
+  hasUnsaved: () => boolean;
+}) {
+  const [status, setStatus] = useState<ListingInitializationStatus | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const path = "/api/v1/stores/" + encodeURIComponent(store.id) + "/published-listings/sync";
+  const verified = store.marketplaces_status === "verified" && markets.length > 0;
+  const active = status?.state === "queued" || status?.state === "running" || status?.state === "retry_wait";
+  const needsReview = status?.state === "needs_review";
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let controller: AbortController | undefined;
+    const poll = async () => {
+      controller = new AbortController();
+      try {
+        const next = await storeRequest<ListingInitializationStatus>(path, "GET",
+          AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]));
+        if (cancelled) return;
+        setStatus(next);
+        setError("");
+        setLoading(false);
+        // Keep the parent summary in sync while any child is running or awaits
+        // manual review; a child can be restarted from its selected site view.
+        timer = setTimeout(poll, active || next.state === "needs_review" ? 3_000 : 8_000);
+      } catch (e) {
+        if (cancelled || controller?.signal.aborted) return;
+        setLoading(false);
+        if (e instanceof StoreRequestError && e.status === 404) {
+          setStatus(null);
+          setError("");
+          timer = setTimeout(poll, 10_000);
+          return;
+        }
+        setError(message(e));
+        timer = setTimeout(poll, 8_000);
+      }
+    };
+    setLoading(true);
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      controller?.abort();
+    };
+  }, [path, refresh, store.id]);
+
+  async function start() {
+    if (busy || !verified || active || needsReview || installingUpdate) return;
+    if (hasUnsaved() && !allowDiscard()) return;
+    if (status && !window.confirm("这将重新扫描当前店铺全部 " + markets.length +
+      " 个已验证站点/物流范围，并更新本地商品数据。已保存的商品不会删除。确认重新初始化全部站点吗？")) return;
+    const finish = beginSync();
+    if (!finish) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await storeRequest<{ run_id: string; state: string }>(path, "POST");
+      setNotice("全店全站点初始化任务已提交。服务器将分别执行各站点子任务，关闭客户端不影响进度。");
+      setRefresh(value => value + 1);
+    } catch (e) {
+      setError(message(e));
+      setNotice("如果提交响应中断，请刷新初始化状态确认服务器是否已接收。");
+      setRefresh(value => value + 1);
+    } finally {
+      finish();
+      setBusy(false);
+    }
+  }
+
+  function childState(item: ListingSyncTask) {
+    if (item.state === "completed") return "已完成";
+    if (item.state === "failed") return "失败：" + listingErrorMessage(item.error_code);
+    if (item.state === "needs_review") return "等待人工核实";
+    if (item.state === "retry_wait") return "限流/等待重试";
+    if (item.state === "running") return item.scan_complete
+      ? "处理详情 " + item.processed + "/" + (item.total ?? item.discovered)
+      : "扫描中，已发现 " + item.discovered + "/" + (item.total ?? "未知");
+    return "排队中";
+  }
+
+  const stateLabel = status?.state === "completed" ? "全部站点初始化完成"
+    : status?.state === "failed" ? "初始化有站点失败"
+      : status?.state === "needs_review" ? "初始化暂停，等待人工核实"
+        : status?.state === "retry_wait" ? "初始化等待自动重试"
+          : status ? "正在初始化全店商品" : "尚未初始化";
+  const progressText = status
+    ? "站点范围 " + status.total_scopes + " · 已完成 " + status.completed_scopes +
+      " · 执行中 " + status.active_scopes + " · 待核实 " + status.needs_review_scopes +
+      " · 失败 " + status.failed_scopes + " · 发现 " + status.discovered +
+      " · 保存 " + status.saved + " · 跳过 " + status.skipped + " · 部分响应 " + status.partial
+    : "一次创建全部已验证站点的独立子任务；不自动开始，只有点击后才执行。";
+
+  return <section className="published-sync-bar" aria-label="全店全站点初始化同步">
+    <div>
+      <h2>全店全站点初始化同步</h2>
+      <p>{verified
+        ? "当前店铺已验证 " + markets.length + " 个站点/物流范围。一次点击，后台分别创建子任务并按平台限流调度。"
+        : "当前店铺尚未完成站点映射验证，暂不能执行全站点初始化同步。"}</p>
+    </div>
+    <p className="page-actions">
+      <button className="primary-action" type="button" onClick={() => void start()}
+        disabled={!verified || installingUpdate || busy || loading || !!active || !!needsReview}>
+        {busy ? "正在提交…" : active ? "全站点初始化进行中" : needsReview ? "部分站点待人工核实"
+          : status?.state === "completed" || status?.state === "failed" ? "重新初始化全部站点" : "全店全站点初始化同步"}
+      </button>
+      {status?.state === "needs_review" && <span role="status">请在对应站点中完成商品核实后，子任务会继续执行。</span>}
+    </p>
+    {loading && <p role="status">正在读取服务器初始化状态…</p>}
+    {status && <p role="status">{stateLabel} · {progressText}</p>}
+    {!status && !loading && verified && <p>{progressText}</p>}
+    {notice && <p role="status">{notice}</p>}
+    {error && <p role="alert">{error}</p>}
+    {status?.items?.length ? <ul className="published-initialization-sites">
+      {status.items.map(item => <li key={item.id}>
+        <strong>{SITE_LABELS[item.site_id ?? ""] || item.site_id} · {item.logistic_type}</strong>
+        <span>{childState(item)} · 发现 {item.discovered} · 保存 {item.saved} · 跳过 {item.skipped} · 部分响应 {item.partial}</span>
+      </li>)}
+    </ul> : null}
+  </section>;
 }
 
 function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard, onDirtyChange, hasUnsaved }: {
