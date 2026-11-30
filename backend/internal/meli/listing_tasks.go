@@ -521,3 +521,53 @@ func (s *Service) SkipListingTaskItem(ctx context.Context, owner, store string, 
 	}
 	return s.skipListingTaskItem(ctx, owner, store, scope, id)
 }
+
+func (s *Service) restartListingTask(ctx context.Context, owner, store string, scope ListingScope) (string, error) {
+	row, seller, err := s.listingScope(ctx, owner, store, scope)
+	if err != nil {
+		return "", err
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockListingTaskScope(ctx, tx, owner, store, row); err != nil {
+		return "", err
+	}
+	var id, state, taskOwner, parent, taskSeller string
+	var hasReview bool
+	err = tx.QueryRow(ctx, `SELECT id::text,state,owner_user_id::text,parent_seller_id,seller_id,review IS NOT NULL
+		FROM app.meli_listing_tasks WHERE (store_id,site_id,logistic_type)=($1::uuid,$2,$3)
+		FOR UPDATE`, store, scope.Site, scope.Logistic).Scan(&id, &state, &taskOwner, &parent, &taskSeller, &hasReview)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrListingTaskNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if taskOwner != owner || parent != row.sellerID || taskSeller != seller {
+		return "", ErrListingAuthorizationChanged
+	}
+	if (state != "failed" && state != "needs_review") || hasReview {
+		return "", ErrListingReviewChanged
+	}
+	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='queued',scroll_id='',
+		scan_complete=false,reported_total=NULL,scan_restarts=scan_restarts+1,review=NULL,error_code='',
+		finished_at=NULL,lease_token=NULL,lease_until=NULL,next_due_at=clock_timestamp(),
+		updated_at=clock_timestamp() WHERE id=$1::uuid`, id)
+	if err != nil {
+		return "", err
+	}
+	if tag.RowsAffected() != 1 {
+		return "", ErrListingTaskNotFound
+	}
+	return id, tx.Commit(ctx)
+}
+
+func (s *Service) RestartListingTask(ctx context.Context, owner, store string, scope ListingScope) (string, error) {
+	if !s.ListingTasksEnabled() {
+		return "", errors.New("background listing sync is disabled")
+	}
+	return s.restartListingTask(ctx, owner, store, scope)
+}
