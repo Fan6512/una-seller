@@ -29,6 +29,10 @@ function taskLabel(task: ListingSyncTask) {
   return store + (scope ? " · " + scope : "");
 }
 
+function pendingReviewCount(task: ListingSyncTask) {
+  return task.needs_review ?? (task.state === "needs_review" ? 1 : 0);
+}
+
 function taskProgress(task: ListingSyncTask) {
   const count = task.scan_complete ? task.processed : task.discovered;
   const total = task.total ?? (task.scan_complete ? task.discovered : null);
@@ -39,7 +43,7 @@ function taskDescription(task: ListingSyncTask) {
   const progress = taskProgress(task);
   const label = taskLabel(task);
   const counts = "保存 " + task.saved + " · 跳过 " + task.skipped + " · 部分响应 " + task.partial +
-    " · 待核实 " + task.needs_review;
+    " · 待核实 " + pendingReviewCount(task);
   if (task.state === "needs_review") {
     const reason = task.review?.reason
       ? (reviewReasons[task.review.reason] ?? task.review.reason)
@@ -75,7 +79,7 @@ function terminalResult(tasks: ListingSyncTask[]) {
       kind: "warning" as const,
       title: "商品同步暂停，等待人工核实",
       description: taskLabel(review) + " · " + reason + " · 保存 " + review.saved +
-        " · 跳过 " + review.skipped + " · 部分响应 " + review.partial + " · 待核实 " + review.needs_review,
+        " · 跳过 " + review.skipped + " · 部分响应 " + review.partial + " · 待核实 " + pendingReviewCount(review),
     };
   }
   const total = tasks.reduce((sum, task) => sum + task.discovered, 0);
@@ -147,7 +151,7 @@ export default function ListingSyncMonitor() {
           const saved = running.reduce((sum, task) => sum + task.saved, 0);
           const skipped = running.reduce((sum, task) => sum + task.skipped, 0);
           const partial = running.reduce((sum, task) => sum + task.partial, 0);
-          const needsReviewCount = running.reduce((sum, task) => sum + task.needs_review, 0);
+          const needsReviewCount = running.reduce((sum, task) => sum + pendingReviewCount(task), 0);
           const counts = "保存 " + saved + " · 跳过 " + skipped + " · 部分响应 " + partial +
             " · 待核实 " + needsReviewCount;
           const description = running.length === 1
