@@ -335,6 +335,130 @@ func TestListingTaskAndLegacySyncDoNotOverlap(t *testing.T) {
 	}
 }
 
+
+func TestListingTaskScanPersistsMoreThanOffsetLimit(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	scope := ListingScope{Site: "CBT"}
+	row, seller, err := s.listingScope(ctx, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.startListingTask(ctx, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET next_due_at='-infinity' WHERE id=$1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	const pageSize = 50
+	total := 1001
+	ids := make([]string, total)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("CBT%06d", i+1)
+	}
+	for start := 0; start < len(ids); start += pageSize {
+		end := min(start+pageSize, len(ids))
+		claim, err := s.claimListingTask(ctx)
+		if err != nil || claim.ID != id {
+			t.Fatalf("claim page at %d: task=%s err=%v", start, claim.ID, err)
+		}
+		page := listingScanPage{
+			Seller: json.Number(seller), ScrollID: fmt.Sprintf("cursor-%d", start/pageSize+1),
+			IDs: ids[start:end],
+		}
+		page.Paging.Total = &total
+		page.Paging.Limit = new(int)
+		*page.Paging.Limit = pageSize
+		if err := s.stageListingTaskPage(ctx, claim, row, page); err != nil {
+			t.Fatalf("persist page at %d: %v", start, err)
+		}
+	}
+	claim, err := s.claimListingTask(ctx)
+	if err != nil || claim.ID != id {
+		t.Fatalf("claim terminal page: task=%s err=%v", claim.ID, err)
+	}
+	terminal := listingScanPage{Seller: json.Number(seller), IDs: []string{}}
+	terminal.Paging.Total = &total
+	terminal.Paging.Limit = new(int)
+	*terminal.Paging.Limit = pageSize
+	if err := s.stageListingTaskPage(ctx, claim, row, terminal); err != nil {
+		t.Fatal(err)
+	}
+	status, err := s.getListingTaskStatus(ctx, owner, store, scope)
+	if err != nil || status.State != "queued" || !status.ScanComplete ||
+		status.Discovered != total || status.Total == nil || *status.Total != total || status.Processed != 0 {
+		t.Fatalf("scan above offset limit was truncated or misreported: %+v err=%v", status, err)
+	}
+}
+
+func TestListingTaskWorkerUsesChildSellerForSiteListings(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections
+		SET access_token_expires_at=now()+interval '30 minutes' WHERE id=$1::uuid`, store); err != nil {
+		t.Fatal(err)
+	}
+	var childSeller string
+	if err := db.QueryRow(ctx, `SELECT marketplaces->0->>'user_id'
+		FROM app.meli_store_connections WHERE id=$1::uuid`, store).Scan(&childSeller); err != nil {
+		t.Fatal(err)
+	}
+	var unexpected atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer synthetic_old_access" {
+			t.Errorf("unexpected child listing method or authorization")
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/marketplace/users/" + childSeller + "/items/search":
+			if r.URL.Query().Get("search_type") != "scan" {
+				t.Errorf("child listing scan mode missing")
+			}
+			if r.URL.Query().Get("scroll_id") == "" {
+				_, _ = fmt.Fprintf(w, `{"seller_id":"%s","scroll_id":"child-next","results":["MLM900"],"paging":{"limit":50,"total":1}}`, childSeller)
+			} else if r.URL.Query().Get("scroll_id") == "child-next" {
+				_, _ = fmt.Fprintf(w, `{"seller_id":"%s","results":[],"paging":{"limit":50,"total":1}}`, childSeller)
+			} else {
+				unexpected.Add(1)
+				http.Error(w, "unexpected child scroll", http.StatusBadRequest)
+			}
+		case "/marketplace/items/MLM900":
+			_, _ = fmt.Fprintf(w, `{"id":"MLM900","seller_id":"%s","site_id":"MLB","user_logistic_type":"remote","title":"Child listing","status":"active"}`, childSeller)
+		default:
+			unexpected.Add(1)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	s.apiURL = server.URL
+	s.client = &http.Client{Transport: server.Client().Transport, Timeout: 12 * time.Second}
+	s.cfg.ListingTasksEnabled = true
+	scope := ListingScope{Site: "MLB", Logistic: "remote"}
+	id, err := s.StartListingTask(ctx, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for step := 0; step < 4; step++ {
+		if err := s.runListingTaskStep(ctx); err != nil {
+			t.Fatalf("child listing worker step %d: %v", step+1, err)
+		}
+	}
+	status, err := s.getListingTaskStatus(ctx, owner, store, scope)
+	if err != nil || status.ID != id || status.State != "completed" ||
+		status.Total == nil || *status.Total != 1 || status.Discovered != 1 ||
+		status.Processed != 1 || status.Saved != 1 {
+		t.Fatalf("child listing task did not complete: %+v err=%v", status, err)
+	}
+	if unexpected.Load() != 0 {
+		t.Fatalf("unexpected child platform calls: %d", unexpected.Load())
+	}
+}
+
 func TestListingRetryDelay(t *testing.T) {
 	if got := listingRetryDelay(3, ""); got != 8*time.Second {
 		t.Fatalf("exponential backoff = %s, want 8s", got)
