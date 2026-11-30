@@ -89,11 +89,23 @@ func main() {
 			ClientSecret:       secret,
 			RedirectURI:        redirect,
 			TokenEncryptionKey: key,
+			ListingTasksEnabled: os.Getenv("MELI_LISTING_SYNC_WORKER_ENABLED") == "1",
 			PKCE:               os.Getenv("MELI_PKCE_ENABLED") == "1",
 		})
 		if err != nil {
 			log.Fatalf("invalid Mercado Libre OAuth config: %v", err)
 		}
+	}
+	if meliService != nil && meliService.ListingTasksEnabled() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		var ready bool
+		err := store.DB.QueryRow(ctx, `SELECT to_regclass('app.meli_listing_tasks') IS NOT NULL
+			AND to_regclass('app.meli_listing_task_items') IS NOT NULL`).Scan(&ready)
+		cancel()
+		if err != nil || !ready {
+			log.Fatal("background listing sync enabled but migration 0028 is not applied")
+		}
+		go meliService.RunListingWorker(context.Background(), log.Default())
 	}
 	if billingProbeCommand {
 		if len(os.Args) != 7 || store == nil || meliService == nil ||
