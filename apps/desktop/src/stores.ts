@@ -64,7 +64,7 @@ export type ListingSyncTask = {
 
 export type ListingInitializationStatus = {
   id: string;
-  state: "running" | "retry_wait" | "needs_review" | "completed" | "failed";
+  state: "queued" | "running" | "retry_wait" | "needs_review" | "completed" | "failed";
   total_scopes: number;
   completed_scopes: number;
   active_scopes: number;
