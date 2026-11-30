@@ -379,10 +379,54 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 		return
 	}
 	query := r.URL.Query()
-	scope := meli.ListingScope{Site: query.Get("site"), Logistic: query.Get("logistic_type")}
-	if scope.Site == "" {
-		scope.Site = "CBT"
+	// No site scope means one explicit all-site initialization run. It fans
+	// out only across the store's verified marketplace mappings.
+	hasSite, hasLogistic := query.Has("site"), query.Has("logistic_type")
+	if !hasSite && !hasLogistic {
+		if query.Has("restart") || query.Has("retry_review") || query.Has("skip_invalid") {
+			writeError(w, http.StatusBadRequest, "site scope is required for a child task action")
+			return
+		}
+		if r.Method == http.MethodGet {
+			status, err := a.service.GetListingInitializationStatus(r.Context(), owner, store)
+			switch {
+			case err == nil:
+				writeJSON(w, http.StatusOK, status)
+			case errors.Is(err, meli.ErrListingInitializationNotFound):
+				writeError(w, http.StatusNotFound, "listing initialization not found")
+			case errors.Is(err, meli.ErrStoreNotFound):
+				writeError(w, http.StatusNotFound, "store not found")
+			case errors.Is(err, meli.ErrSiteNotAuthorized):
+				writeError(w, http.StatusForbidden, "store marketplaces are not verified")
+			case errors.Is(err, meli.ErrReauthorizationRequired), errors.Is(err, meli.ErrRefreshUnknown):
+				writeError(w, http.StatusConflict, "store needs reauthorization")
+			default:
+				writeError(w, http.StatusInternalServerError, "listing initialization status unavailable")
+			}
+			return
+		}
+		runID, err := a.service.StartListingInitialization(r.Context(), owner, store)
+		switch {
+		case err == nil:
+			writeJSON(w, http.StatusAccepted, map[string]string{"run_id": runID, "state": "queued"})
+		case errors.Is(err, meli.ErrStoreNotFound):
+			writeError(w, http.StatusNotFound, "store not found")
+		case errors.Is(err, meli.ErrSiteNotAuthorized):
+			writeError(w, http.StatusForbidden, "store marketplaces are not verified")
+		case errors.Is(err, meli.ErrListingAuthorizationChanged):
+			writeError(w, http.StatusConflict, "store authorization changed")
+		case errors.Is(err, meli.ErrReauthorizationRequired), errors.Is(err, meli.ErrRefreshUnknown):
+			writeError(w, http.StatusConflict, "store needs reauthorization")
+		default:
+			writeError(w, http.StatusServiceUnavailable, "all-site listing initialization could not be started")
+		}
+		return
 	}
+	if !hasSite || (query.Get("site") != "CBT" && (!hasLogistic || query.Get("logistic_type") == "")) {
+		writeError(w, http.StatusBadRequest, "a complete site/logistic scope is required")
+		return
+	}
+	scope := meli.ListingScope{Site: query.Get("site"), Logistic: query.Get("logistic_type")}
 	if r.Method == http.MethodGet {
 		status, err := a.service.GetListingTaskStatus(r.Context(), owner, store, scope)
 		switch {
@@ -477,23 +521,10 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 		writeJSON(w, http.StatusOK, map[string]string{"state": "queued"})
 		return
 	}
-	id, err := a.service.StartListingTask(r.Context(), owner, store, scope)
-	if err != nil {
-		switch {
-		case errors.Is(err, meli.ErrStoreNotFound):
-			writeError(w, http.StatusNotFound, "store not found")
-		case errors.Is(err, meli.ErrSiteNotAuthorized):
-			writeError(w, http.StatusForbidden, "marketplace site is not verified")
-		case errors.Is(err, meli.ErrListingAuthorizationChanged):
-			writeError(w, http.StatusConflict, "store authorization changed")
-		case errors.Is(err, meli.ErrReauthorizationRequired), errors.Is(err, meli.ErrRefreshUnknown):
-			writeError(w, http.StatusConflict, "store needs reauthorization")
-		default:
-			writeError(w, http.StatusServiceUnavailable, "listing sync task could not be started")
-		}
-		return
-	}
-	writeJSON(w, http.StatusAccepted, map[string]string{"task_id": id, "state": "queued"})
+	// New full scans are store-wide only. A site-scoped POST is reserved
+	// for explicit restart/review actions on an existing child task.
+	writeError(w, http.StatusBadRequest, "start full initialization without a site scope");
+
 }
 
 func (a storeAPI) listingSyncTasks(w http.ResponseWriter, r *http.Request, owner string) {
