@@ -72,10 +72,14 @@ func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	marketplaces := `[
+		{"user_id":678902,"site_id":"MLM","logistic_type":"remote"},
+		{"user_id":678903,"site_id":"MLB","logistic_type":"remote"}
+	]`
 	if err := db.QueryRow(ctx, `INSERT INTO app.meli_store_connections
-		(owner_user_id,seller_id,access_token_ciphertext,refresh_token_ciphertext,access_token_expires_at)
-		VALUES ($1::uuid,$2,$3,$3,now()+interval '30 minutes') RETURNING id::text`,
-		owner, seller, encrypted).Scan(&store); err != nil {
+		(owner_user_id,seller_id,access_token_ciphertext,refresh_token_ciphertext,access_token_expires_at,marketplaces,marketplaces_status)
+		VALUES ($1::uuid,$2,$3,$3,now()+interval '30 minutes',$4::jsonb,'verified') RETURNING id::text`,
+		owner, seller, encrypted, marketplaces).Scan(&store); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_published_listings
@@ -96,7 +100,9 @@ func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 	handler := HandlerWithCollections(collectionStore, stubVerifier{id: owner}, service)
 	base := "/api/v1/stores/" + store
 	listingPath := base + "/published-listings"
-	taskPath := listingPath + "/sync?site=CBT"
+	initPath := listingPath + "/sync"
+	firstChildPath := initPath + "?site=MLM&logistic_type=remote"
+	secondChildPath := initPath + "?site=MLB&logistic_type=remote"
 
 	call := func(method, path string, body ...string) (int, http.Header, map[string]any) {
 		t.Helper()
@@ -118,9 +124,13 @@ func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 	}
 
 	// Reading the task endpoint and the global Ding monitor must not create work.
-	status, _, _ := call(http.MethodGet, taskPath)
+	status, _, _ := call(http.MethodGet, initPath)
 	if status != http.StatusNotFound {
-		t.Fatalf("GET task status without a task: HTTP %d", status)
+		t.Fatalf("GET all-site initialization without a run: HTTP %d", status)
+	}
+	status, _, _ = call(http.MethodGet, firstChildPath)
+	if status != http.StatusNotFound {
+		t.Fatalf("GET child task status without a task: HTTP %d", status)
 	}
 	status, headers, monitor := call(http.MethodGet, "/api/v1/stores/listing-sync-tasks")
 	if status != http.StatusOK || headers.Get("Cache-Control") != "no-store" ||
@@ -133,9 +143,9 @@ func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 	if status != http.StatusGone || legacy["code"] != "listing_sync_legacy_retired" {
 		t.Fatalf("legacy POST was not retired: HTTP %d body=%v", status, legacy)
 	}
-	status, _, _ = call(http.MethodGet, taskPath)
+	status, _, _ = call(http.MethodGet, initPath)
 	if status != http.StatusNotFound {
-		t.Fatalf("legacy POST created a background task: GET status HTTP %d", status)
+		t.Fatalf("legacy POST created an initialization run: GET status HTTP %d", status)
 	}
 
 	// The ordinary listing GET still reads the cached product list and uses its
@@ -161,28 +171,44 @@ func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 		t.Fatal("ordinary list response exposed the retired scan flag")
 	}
 
-	// Only the explicit POST to the new task endpoint creates work.
-	status, headers, started := call(http.MethodPost, taskPath)
-	taskID, ok := started["task_id"].(string)
-	if status != http.StatusAccepted || !ok || taskID == "" || started["state"] != "queued" ||
+	// One explicit click creates a parent initialization and one child task
+	// for every verified site/logistic mapping.
+	status, headers, started := call(http.MethodPost, initPath)
+	runID, ok := started["run_id"].(string)
+	if status != http.StatusAccepted || !ok || runID == "" || started["state"] != "queued" ||
 		headers.Get("Cache-Control") != "no-store" {
-		t.Fatalf("explicit task start failed: HTTP %d body=%v", status, started)
+		t.Fatalf("explicit all-site initialization failed: HTTP %d body=%v", status, started)
 	}
-	status, _, taskStatus := call(http.MethodGet, taskPath)
-	if status != http.StatusOK || taskStatus["id"] != taskID || taskStatus["state"] != "queued" {
-		t.Fatalf("task status did not restore: HTTP %d body=%v", status, taskStatus)
+	status, _, runStatus := call(http.MethodGet, initPath)
+	runItems, ok := runStatus["items"].([]any)
+	if status != http.StatusOK || runStatus["id"] != runID || runStatus["state"] != "queued" ||
+		runStatus["total_scopes"] != float64(2) || !ok || len(runItems) != 2 {
+		t.Fatalf("parent status did not restore both site children: HTTP %d body=%v", status, runStatus)
 	}
-	status, _, duplicate := call(http.MethodPost, taskPath)
-	if status != http.StatusAccepted || duplicate["task_id"] != taskID {
-		t.Fatalf("repeated click created a duplicate task: HTTP %d body=%v", status, duplicate)
+	status, _, duplicate := call(http.MethodPost, initPath)
+	if status != http.StatusAccepted || duplicate["run_id"] != runID {
+		t.Fatalf("repeated click created a duplicate parent run: HTTP %d body=%v", status, duplicate)
+	}
+	for _, childPath := range []string{firstChildPath, secondChildPath} {
+		status, _, child := call(http.MethodGet, childPath)
+		if status != http.StatusOK || child["state"] != "queued" {
+			t.Fatalf("child task status missing for %s: HTTP %d body=%v", childPath, status, child)
+		}
+	}
+	status, _, scopedStart := call(http.MethodPost, firstChildPath)
+	if status != http.StatusBadRequest || scopedStart["error"] == nil {
+		t.Fatalf("site-scoped POST must not start an independent full scan: HTTP %d body=%v", status, scopedStart)
 	}
 	status, _, monitor = call(http.MethodGet, "/api/v1/stores/listing-sync-tasks")
 	items, ok := monitor["items"].([]any)
-	if status != http.StatusOK || !ok || len(items) != 1 || items[0].(map[string]any)["id"] != taskID {
-		t.Fatalf("Ding monitor did not return the one durable task: HTTP %d body=%v", status, monitor)
+	if status != http.StatusOK || !ok || len(items) != 2 {
+		t.Fatalf("Ding monitor did not return both durable site tasks: HTTP %d body=%v", status, monitor)
 	}
-	var taskCount int
-	if err := db.QueryRow(ctx, "SELECT count(*) FROM app.meli_listing_tasks WHERE owner_user_id=$1::uuid", owner).Scan(&taskCount); err != nil || taskCount != 1 {
-		t.Fatalf("expected one task after one explicit start and a duplicate click: count=%d err=%v", taskCount, err)
+	var taskCount, childCount int
+	if err := db.QueryRow(ctx, "SELECT count(*) FROM app.meli_listing_tasks WHERE owner_user_id=$1::uuid", owner).Scan(&taskCount); err != nil || taskCount != 2 {
+		t.Fatalf("expected two site child tasks after one explicit click: count=%d err=%v", taskCount, err)
+	}
+	if err := db.QueryRow(ctx, "SELECT count(*) FROM app.meli_listing_sync_run_tasks WHERE run_id=$1::uuid", runID).Scan(&childCount); err != nil || childCount != 2 {
+		t.Fatalf("expected parent run to own both child tasks: count=%d err=%v", childCount, err)
 	}
 }
