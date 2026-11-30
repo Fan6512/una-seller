@@ -267,7 +267,7 @@ func (s *Service) nextListingTaskItem(ctx context.Context, c listingTaskClaim) (
 // do not reuse a possibly-consumed scroll cursor. Restart discovery after the
 // normal backoff; staged IDs and completed detail rows remain intact.
 func (s *Service) retryListingTaskScan(ctx context.Context, c listingTaskClaim, row tokenSnapshot, delay time.Duration, code string) error {
-	if c.ScanComplete {
+	if c.ScanComplete || row.sellerID != c.ParentSeller {
 		return errListingTaskLease
 	}
 	if delay < time.Second {
@@ -650,6 +650,11 @@ func (s *Service) RetryListingTaskReview(ctx context.Context, owner, store strin
 }
 
 func (s *Service) restartListingTask(ctx context.Context, owner, store string, scope ListingScope) (string, error) {
+	key := strings.ToLower(store)
+	if _, busy := s.listingRuns.LoadOrStore(key, struct{}{}); busy {
+		return "", ErrListingBusy
+	}
+	defer s.listingRuns.Delete(key)
 	row, seller, err := s.listingScope(ctx, owner, store, scope)
 	if err != nil {
 		return "", err
