@@ -86,8 +86,8 @@ func (s *Service) StartListingInitialization(ctx context.Context, owner, store s
 
 	var latest string
 	err = tx.QueryRow(ctx, `SELECT id::text FROM app.meli_listing_sync_runs
-		WHERE store_id=$1::uuid AND owner_user_id=$2::uuid
-		ORDER BY created_at DESC,id DESC LIMIT 1`, store, owner).Scan(&latest)
+		WHERE store_id=$1::uuid AND owner_user_id=$2::uuid AND parent_seller_id=$3
+		ORDER BY created_at DESC,id DESC LIMIT 1`, store, owner, row.sellerID).Scan(&latest)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
