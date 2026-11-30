@@ -14,7 +14,12 @@ const reviewReasons: Record<string, string> = {
   listing_scan_cursor_rejected: "平台拒绝了扫描游标，可重新开始扫描",
 };
 
-function active(task: ListingSyncTask) {
+function tracked(task: ListingSyncTask) {
+  return task.state === "queued" || task.state === "running" ||
+    task.state === "retry_wait" || task.state === "needs_review";
+}
+
+function executing(task: ListingSyncTask) {
   return task.state === "queued" || task.state === "running" || task.state === "retry_wait";
 }
 
@@ -33,7 +38,14 @@ function taskProgress(task: ListingSyncTask) {
 function taskDescription(task: ListingSyncTask) {
   const progress = taskProgress(task);
   const label = taskLabel(task);
-  const counts = "保存 " + task.saved + " · 跳过 " + task.skipped + " · 部分响应 " + task.partial;
+  const counts = "保存 " + task.saved + " · 跳过 " + task.skipped + " · 部分响应 " + task.partial +
+    " · 待核实 " + task.needs_review;
+  if (task.state === "needs_review") {
+    const reason = task.review?.reason
+      ? (reviewReasons[task.review.reason] ?? task.review.reason)
+      : listingErrorMessage(task.error_code);
+    return label + " · 等待人工核实 · " + reason + " · " + counts;
+  }
   if (task.state === "queued") {
     return label + " · 任务排队中 · " + counts + " · 服务器后台同步中，关闭客户端不影响同步";
   }
@@ -59,7 +71,12 @@ function terminalResult(tasks: ListingSyncTask[]) {
     const reason = review.review?.reason
       ? (reviewReasons[review.review.reason] ?? review.review.reason)
       : listingErrorMessage(review.error_code);
-    return { kind: "warning" as const, title: "商品同步暂停，等待人工核实", description: taskLabel(review) + " · " + reason };
+    return {
+      kind: "warning" as const,
+      title: "商品同步暂停，等待人工核实",
+      description: taskLabel(review) + " · " + reason + " · 保存 " + review.saved +
+        " · 跳过 " + review.skipped + " · 部分响应 " + review.partial + " · 待核实 " + review.needs_review,
+    };
   }
   const total = tasks.reduce((sum, task) => sum + task.discovered, 0);
   const saved = tasks.reduce((sum, task) => sum + task.saved, 0);
@@ -93,7 +110,8 @@ export default function ListingSyncMonitor() {
         );
         if (stopped) return;
         const tasks = response.items ?? [];
-        const running = tasks.filter(active);
+        const running = tasks.filter(tracked);
+        const executingTasks = running.filter(executing);
         if (running.length > 0) {
           const ids = running.map(task => task.id).sort();
           const key = ids.join(",");
@@ -111,20 +129,26 @@ export default function ListingSyncMonitor() {
           const total = running.reduce((sum, task) => sum + (task.total ?? (task.scan_complete ? task.discovered : 0)), 0);
           const count = running.reduce((sum, task) => sum + (task.scan_complete ? task.processed : task.discovered), 0);
           const progress = knownTotals && total > 0 ? Math.min(0.99, count / total) : undefined;
+          const needsReview = running.some(task => task.state === "needs_review");
           const rateLimited = running.some(task => task.state === "retry_wait" && task.error_code === "listing_rate_limited");
           const retrying = running.some(task => task.state === "retry_wait");
           const queued = running.every(task => task.state === "queued");
-          const title = rateLimited
-            ? "商品同步遇到限流，稍后自动继续"
-            : retrying
-              ? "商品同步暂时中断，稍后自动继续"
-              : queued
-                ? "商品同步任务排队中"
-                : running.every(task => task.scan_complete) ? "正在保存商品详情" : "正在后台扫描商品";
+          const detailProcessing = executingTasks.length > 0 && executingTasks.every(task => task.scan_complete);
+          const title = needsReview
+            ? "商品同步暂停，等待人工核实"
+            : rateLimited
+              ? "商品同步遇到限流，稍后自动继续"
+              : retrying
+                ? "商品同步暂时中断，稍后自动继续"
+                : queued
+                  ? "商品同步任务排队中"
+                  : detailProcessing ? "正在处理商品详情" : "正在扫描商品";
           const saved = running.reduce((sum, task) => sum + task.saved, 0);
           const skipped = running.reduce((sum, task) => sum + task.skipped, 0);
           const partial = running.reduce((sum, task) => sum + task.partial, 0);
-          const counts = "保存 " + saved + " · 跳过 " + skipped + " · 部分响应 " + partial;
+          const needsReviewCount = running.reduce((sum, task) => sum + task.needs_review, 0);
+          const counts = "保存 " + saved + " · 跳过 " + skipped + " · 部分响应 " + partial +
+            " · 待核实 " + needsReviewCount;
           const description = running.length === 1
             ? taskDescription(running[0]!)
             : "正在同步 " + running.length + " 个店铺/站点范围 · 已处理或发现 " + count + "/" +
@@ -133,7 +157,7 @@ export default function ListingSyncMonitor() {
         } else if (current.current) {
           const previous = current.current;
           const finished = tasks.filter(task => previous.ids.includes(task.id));
-          if (finished.length === previous.ids.length && finished.every(task => !active(task))) {
+          if (finished.length === previous.ids.length && finished.every(task => !tracked(task))) {
             const result = terminalResult(finished);
             previous.handle.finish(result.kind, result.title, result.description);
             for (const task of finished) seenTerminal.current.add(task.id);
@@ -156,7 +180,7 @@ export default function ListingSyncMonitor() {
         if (seenTerminal.current.size > 50) {
           seenTerminal.current = new Set([...seenTerminal.current].slice(-25));
         }
-        timer = setTimeout(poll, running.length > 0 ? 2_000 : 5_000);
+        timer = setTimeout(poll, executingTasks.length > 0 ? 2_000 : 5_000);
       } catch {
         if (!stopped && !controller?.signal.aborted) timer = setTimeout(poll, 5_000);
       }
