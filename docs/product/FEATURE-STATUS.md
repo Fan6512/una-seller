@@ -20,7 +20,7 @@
 | 生产后端 | 业务源码 6705d5db，2026-11-30 09:13 北京时间已部署；二进制 SHA-256 7be3b78c…；无新增迁移 |
 | 桌面客户端 | V0.8.0 签名测试版已发布；V0.9.0 版本文件已合并，但签名构建、Tag、Release/OTA 按负责人决定暂缓 |
 | 店铺与账号 | 两个独立账号、两家 UP 店；每家店五个已验证站点映射 |
-| 当前开放 PR | 仅 #141（PUB-06A），Draft；全站点父/子任务改造与复验中，未合并、未部署 |
+| 当前开放 PR | 仅 #141（PUB-06A），Ready for review；全站点父/子任务已完成代码改造，Windows QA 待验收，未合并、未部署 |
 | 词典 | TR-02E 正式词典 active；中文 10,928/10,954（99.76%），115 条人工覆盖，26 条英文延期；managed 保护有效 |
 
 **生产部署边界：** 生产 API 当前运行的业务代码基线是 6705d5db，不是最新文档 main 055043e7。后续只有经过批准的业务代码部署才会改变生产基线。生产回执：[2026-11-30 #137/#138 联合部署](../architecture/JOINT-137-138-PRODUCTION-DEPLOY-20261130.md)。
@@ -56,13 +56,14 @@
 
 - Issue：[ #140](https://github.com/Fan6512/una-seller/issues/140)
 - PR：[ #141](https://github.com/Fan6512/una-seller/pull/141)
-- 当前 HEAD：f79986eb
-- PR 状态：Draft；正在把单站点启动改为一次点击创建全店全站点父任务及独立子任务。
+- 当前 HEAD：22a3fe56
+- PR 状态：Ready for review；GitHub 当前报告可合并。
+- 当前 HEAD CI：[46459057735](https://github.com/Fan6512/una-seller/actions/runs/46459057735) SUCCESS：Go Backend（含 Go vet、测试、构建及 PostgreSQL 17 重启持久化）、Desktop Frontend（TypeScript/Vite）、Browser Extension MV3、Changed Files 全部 PASS。
 - 已新增迁移 0029：父初始化运行与站点子任务关系；迁移 0028 继续承载每个站点/物流范围的独立扫描任务。
 - 已实现候选：按已验证 marketplace 映射创建所有子任务、重复点击返回未结束父任务、父任务聚合站点进度、顶层全站点初始化 UI、站点级失败/人工核实处理；未验证映射拒绝创建任务。
-- 上一轮 CI 曾因 Go 格式检查失败；已修正两处格式问题，当前 HEAD 的 Go/PG17 CI 和 Windows x64/Rust/NSIS 复验尚待完成。
+- Windows x64/Rust/NSIS QA 已因 Ready 转换触发，待当前 HEAD 结果。
 - 未执行生产迁移、生产部署、Worker 启用、客户端发布或 Mercado Libre 写操作。
-- 下一步：先完成当前 HEAD CI 和 Windows QA，再独立复审父/子任务幂等、站点隔离、限流调度及 Ding 汇总；通过后由负责人决定是否批准 Squash Merge。生产迁移、Worker 启用和客户端发布仍需单独批准。
+- 下一步：完成当前 HEAD Windows QA，再独立复审父/子任务幂等、站点隔离、限流调度及 Ding 汇总；通过后由负责人决定是否批准 Squash Merge。生产迁移、Worker 启用和客户端发布仍需单独批准。
 
 ### 后续顺序
 
@@ -79,7 +80,7 @@
 
 | ID | 功能范围 | 当前状态与下一步 | 关联 |
 |---|---|---|---|
-| PUB-06A | 一次点击启动全店全站点初始化；父任务汇总、每个已验证站点/物流范围独立子任务、断点续传与 Ding 进度 | Draft #141；当前 HEAD f79986eb。已新增父/子任务表和全站点初始化入口；当前 HEAD Go/PG17 CI 与 Windows QA 待复验。未合并、未部署、Worker 未启用。 | [Issue #140](https://github.com/Fan6512/una-seller/issues/140) · [PR #141](https://github.com/Fan6512/una-seller/pull/141) |
+| PUB-06A | 一次点击启动全店全站点初始化；父任务汇总、每个已验证站点/物流范围独立子任务、断点续传与 Ding 进度 | Ready for review #141；当前 HEAD 22a3fe56。当前 HEAD CI 全部 PASS；Windows x64/Rust/NSIS QA 待验收。未合并、未部署、Worker 未启用。 | [Issue #140](https://github.com/Fan6512/una-seller/issues/140) · [PR #141](https://github.com/Fan6512/una-seller/pull/141) |
 
 ### 3.2 待实测 / 待联调 / 自然样本观察（35）
 
