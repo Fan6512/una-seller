@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { recordCacheHit } from "./DevelopmentDiagnostics";
 import { cachedListingPage, cachedStores, ensureStoreConnection, invalidateListingPages, listingAccessDenied, listingErrorMessage, listStores, loadListingPage, storeRequest, watchStoreList, readableStoreError, StoreRequestError, type ListingPage, type ListingSyncTask, type Review, type StoreConnection } from "./stores";
-import { useOperationFeedback } from "./operationFeedbackContext";
 import PublishedListingView, { type PublishedViewMode } from "./PublishedListingView";
 import { usePublishedDraftGuard } from "./publishedDraftGuard";
 
@@ -16,7 +15,6 @@ const reviewReasons: Record<string, string> = {
 };
 const pageSize = 20;
 type BeginSync = () => (() => void) | undefined;
-type FeedbackTaskHandle = { update(title: string, progress?: number, description?: string): void; finish(kind: "success" | "error" | "warning" | "info", title: string, description?: string): void };
 
 const SITE_LABELS: Record<string, string> = { MLM: "墨西哥 MX", MLB: "巴西 BR", MLA: "阿根廷 AR", MLC: "智利 CL", MCO: "哥伦比亚 CO" };
 
@@ -112,11 +110,8 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
   const [notice, setNotice] = useState("");
   const active = useRef<AbortController | null>(null);
   const lastCacheHitPath = useRef("");
-  const feedback = useOperationFeedback();
-  const feedbackTask = useRef<{ id: string; handle: FeedbackTaskHandle } | null>(null);
   const lastProcessed = useRef<number | null>(null);
   const activeTaskRef = useRef(false);
-  const initialStatusRead = useRef(true);
   const [task, setTask] = useState<ListingSyncTask | null>(null);
   const [taskLoading, setTaskLoading] = useState(true);
   const [taskRefresh, setTaskRefresh] = useState(0);
@@ -133,55 +128,6 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
   const [loaded, setLoaded] = useState<{ path: string; page?: ListingPage }>();
   const page = loaded?.path === pagePath ? loaded.page : cachedListingPage(pagePath);
 
-  function showTaskFeedback(status: ListingSyncTask, restoring: boolean) {
-    const running = status.state === "queued" || status.state === "running" || status.state === "retry_wait";
-    const description = status.scan_complete
-      ? `已处理 ${status.processed}/${status.total ?? status.discovered} 件 · 保存 ${status.saved} · 跳过 ${status.skipped} · 部分响应 ${status.partial} · 服务器后台同步中，关闭客户端不影响同步`
-      : `已发现 ${status.discovered}/${status.total ?? "未知"} 件 · 服务器后台同步中，关闭客户端不影响同步`;
-    if (running) {
-      activeTaskRef.current = true;
-      if (!feedbackTask.current || feedbackTask.current.id !== status.id) {
-        if (feedbackTask.current) feedbackTask.current.handle.finish("warning", "商品同步任务已切换");
-        feedbackTask.current = {
-          id: status.id,
-          handle: feedback.task({ scope: store, key: "published-listing-sync:" + scope }, "正在后台同步商品"),
-        };
-      }
-      const numerator = status.scan_complete ? status.processed : status.discovered;
-      const denominator = status.total ?? (status.scan_complete ? status.discovered : null);
-      const progress = denominator && denominator > 0 ? Math.min(0.99, numerator / denominator) : undefined;
-      const title = status.state === "retry_wait" ? "商品同步遇到限流，稍后自动继续"
-        : status.scan_complete ? "正在保存商品详情" : "正在后台扫描商品";
-      feedbackTask.current.handle.update(title, progress, description);
-      return;
-    }
-    activeTaskRef.current = false;
-    let kind: "success" | "warning" | "error" = "success";
-    let title = "商品同步完成";
-    let detail = `共发现 ${status.discovered} 件 · 保存 ${status.saved} · 跳过 ${status.skipped} · 部分响应 ${status.partial}`;
-    if (status.state === "needs_review") {
-      kind = "warning";
-      title = "商品同步暂停，等待人工核实";
-      detail = status.review?.reason
-        ? (reviewReasons[status.review.reason] ?? status.review.reason) + " · 已保存的同步进度不会丢失"
-        : listingErrorMessage(status.error_code) + " · 已保存的同步进度不会丢失";
-    } else if (status.state === "failed") {
-      kind = "error";
-      title = "商品同步失败";
-      detail = listingErrorMessage(status.error_code);
-    } else if (status.state === "completed" && (status.skipped > 0 || status.partial > 0)) {
-      kind = "warning";
-      title = "商品同步完成，部分商品需注意";
-    }
-    if (feedbackTask.current?.id === status.id) {
-      feedbackTask.current.handle.finish(kind, title, detail);
-      feedbackTask.current = null;
-    } else if (restoring && (status.state === "needs_review" ||
-      (status.finished_at && Date.now() - Date.parse(status.finished_at) < 10 * 60_000))) {
-      const handle = feedback.task({ scope: store, key: "published-listing-sync:" + scope }, "商品同步状态");
-      handle.finish(kind, title, detail);
-    }
-  }
 
   useEffect(() => {
     let cancelled = false;
@@ -195,8 +141,6 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
         if (cancelled) return;
         setTask(status);
         setTaskLoading(false);
-        showTaskFeedback(status, initialStatusRead.current);
-        initialStatusRead.current = false;
         if (lastProcessed.current !== status.processed || status.state === "completed") {
           lastProcessed.current = status.processed;
           invalidateListingPages(store);
@@ -208,7 +152,6 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
       } catch (e) {
         if (cancelled || controller?.signal.aborted) return;
         setTaskLoading(false);
-        initialStatusRead.current = false;
         if (e instanceof StoreRequestError && e.status === 404) {
           setTask(null);
           activeTaskRef.current = false;
