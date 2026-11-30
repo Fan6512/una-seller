@@ -214,7 +214,7 @@ func (s *Service) syncPublished(ctx context.Context, owner, store string, scope 
 	}
 	defer s.listingRuns.Delete(key)
 	if s.ListingTasksEnabled() {
-		active, checkErr := s.hasActiveListingTask(readCtx, store, scope)
+		active, checkErr := s.hasActiveListingTask(readCtx, store)
 		if checkErr != nil {
 			return ListingSync{}, checkErr
 		}
