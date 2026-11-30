@@ -30,6 +30,7 @@ type ListingTaskStatus struct {
 	ErrorCode  string     `json:"error_code,omitempty"`
 	UpdatedAt  time.Time  `json:"updated_at"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	Review *ListingReview `json:"review,omitempty"`
 }
 
 // Start is idempotent for an active task. A terminal task is replaced only
@@ -55,8 +56,10 @@ func (s *Service) startListingTask(ctx context.Context, owner, store string, sco
 		return "", err
 	}
 	if err == nil {
-		if taskOwner == owner && parent == row.sellerID && taskSeller == seller &&
-			state != "completed" && state != "failed" {
+		if taskOwner != owner || parent != row.sellerID || taskSeller != seller {
+			return "", ErrListingAuthorizationChanged
+		}
+		if state != "completed" && state != "failed" {
 			return id, tx.Commit(ctx)
 		}
 		if _, err = tx.Exec(ctx, `DELETE FROM app.meli_listing_tasks WHERE id=$1::uuid`, id); err != nil {
@@ -215,7 +218,7 @@ func (s *Service) getListingTaskStatus(ctx context.Context, owner, store string,
 	var status ListingTaskStatus
 	err = s.db.QueryRow(ctx, `SELECT t.id::text,t.state,
 		CASE WHEN t.scan_complete THEN counts.discovered ELSE t.reported_total END,
-		counts.processed,counts.saved,counts.partial,counts.skipped,t.error_code,t.updated_at,t.finished_at
+		counts.processed,counts.saved,counts.partial,counts.skipped,t.error_code,t.updated_at,t.finished_at,t.review
 		FROM app.meli_listing_tasks t
 		JOIN app.meli_store_connections c ON c.id=t.store_id AND c.owner_user_id=t.owner_user_id
 		CROSS JOIN LATERAL (
@@ -229,6 +232,261 @@ func (s *Service) getListingTaskStatus(ctx context.Context, owner, store string,
 		AND c.marketplaces=$7::jsonb AND c.marketplaces_status=$8`,
 		owner, store, scope.Site, scope.Logistic, seller, row.sellerID, row.marketsJSON, row.marketsStatus).
 		Scan(&status.ID, &status.State, &status.Total, &status.Processed, &status.Saved,
-			&status.Partial, &status.Skipped, &status.ErrorCode, &status.UpdatedAt, &status.FinishedAt)
+			&status.Partial, &status.Skipped, &status.ErrorCode, &status.UpdatedAt, &status.FinishedAt, &status.Review)
 	return status, err
+}
+
+
+func (s *Service) nextListingTaskItem(ctx context.Context, c listingTaskClaim) (string, error) {
+	var id string
+	err := s.db.QueryRow(ctx, `SELECT listing_id FROM app.meli_listing_task_items
+		WHERE task_id=$1::uuid AND state='pending' ORDER BY listing_id LIMIT 1`, c.ID).Scan(&id)
+	return id, err
+}
+
+func (s *Service) retryListingTask(ctx context.Context, c listingTaskClaim, delay time.Duration, code string) error {
+	if delay < time.Second {
+		delay = time.Second
+	}
+	if delay > 15*time.Minute {
+		delay = 15 * time.Minute
+	}
+	tag, err := s.db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',
+		consecutive_failures=consecutive_failures+1,error_code=$3,
+		next_due_at=clock_timestamp()+$4::interval,lease_token=NULL,lease_until=NULL,
+		updated_at=clock_timestamp()
+		WHERE id=$1::uuid AND state='running' AND lease_token=$2::uuid AND lease_until>clock_timestamp()`,
+		c.ID, c.LeaseToken, code, delay.String())
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errListingTaskLease
+	}
+	return nil
+}
+
+func (s *Service) failListingTask(ctx context.Context, c listingTaskClaim, code string) error {
+	tag, err := s.db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='failed',error_code=$3,
+		finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
+		WHERE id=$1::uuid AND state='running' AND lease_token=$2::uuid`, c.ID, c.LeaseToken, code)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errListingTaskLease
+	}
+	return nil
+}
+
+func (s *Service) reviewListingTask(ctx context.Context, c listingTaskClaim, row tokenSnapshot, review *ListingReview, code string) error {
+	raw, err := json.Marshal(review)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockListingTaskScope(ctx, tx, c.Owner, c.Store, row); err != nil {
+		return err
+	}
+	if err := lockListingTaskLease(ctx, tx, c); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='needs_review',review=$3::jsonb,
+		error_code=$4,lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
+		WHERE id=$1::uuid AND state='running' AND lease_token=$2::uuid`, c.ID, c.LeaseToken, raw, code)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errListingTaskLease
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Service) saveListingTaskItem(ctx context.Context, c listingTaskClaim, row tokenSnapshot, id string, detail *listingDetail, unavailableAt *time.Time) error {
+	if (detail == nil) == (unavailableAt == nil) {
+		return ErrListingResponse
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockListingTaskScope(ctx, tx, c.Owner, c.Store, row); err != nil {
+		return err
+	}
+	if err := lockListingTaskLease(ctx, tx, c); err != nil {
+		return err
+	}
+	var state string
+	if err := tx.QueryRow(ctx, `SELECT state FROM app.meli_listing_task_items
+		WHERE task_id=$1::uuid AND listing_id=$2 FOR UPDATE`, c.ID, id).Scan(&state); err != nil {
+		return err
+	}
+	if state != "pending" {
+		return errListingTaskLease
+	}
+	nextState := "skipped"
+	if unavailableAt != nil {
+		_, err = tx.Exec(ctx, `UPDATE app.meli_published_listings SET detail_unavailable_at=$6
+			WHERE (store_id,site_id,logistic_type,listing_id)=($1::uuid,$2,$3,$4)
+			AND details->>'seller_id'=$5`, c.Store, c.Scope.Site, c.Scope.Logistic, id, c.Seller, unavailableAt)
+		if err != nil {
+			return err
+		}
+	} else {
+		raw, marshalErr := json.Marshal(detail)
+		if marshalErr != nil {
+			return marshalErr
+		}
+		if detail.Partial {
+			var previous json.RawMessage
+			readErr := tx.QueryRow(ctx, `SELECT details FROM app.meli_published_listings
+				WHERE (store_id,site_id,logistic_type,listing_id)=($1::uuid,$2,$3,$4)
+				AND details->>'seller_id'=$5`, c.Store, c.Scope.Site, c.Scope.Logistic, id, c.Seller).Scan(&previous)
+			if readErr != nil && !errors.Is(readErr, pgx.ErrNoRows) {
+				return readErr
+			}
+			if readErr == nil {
+				raw, err = mergePartialListing(previous, raw)
+				if err != nil {
+					return err
+				}
+			}
+			nextState = "partial"
+		} else {
+			nextState = "saved"
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO app.meli_published_listings
+			(store_id,site_id,logistic_type,listing_id,details) VALUES ($1::uuid,$2,$3,$4,$5)
+			ON CONFLICT (store_id,site_id,logistic_type,listing_id)
+			DO UPDATE SET details=EXCLUDED.details,detail_unavailable_at=NULL`,
+			c.Store, c.Scope.Site, c.Scope.Logistic, id, raw)
+		if err != nil {
+			return err
+		}
+	}
+	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_task_items SET state=$3
+		WHERE task_id=$1::uuid AND listing_id=$2 AND state='pending'`, c.ID, id, nextState)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errListingTaskLease
+	}
+	tag, err = tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='queued',lease_token=NULL,
+		lease_until=NULL,next_due_at=clock_timestamp(),consecutive_failures=0,error_code='',
+		updated_at=clock_timestamp() WHERE id=$1::uuid AND lease_token=$2::uuid`, c.ID, c.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errListingTaskLease
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Service) completeListingTask(ctx context.Context, c listingTaskClaim, row tokenSnapshot) error {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockListingTaskScope(ctx, tx, c.Owner, c.Store, row); err != nil {
+		return err
+	}
+	if err := lockListingTaskLease(ctx, tx, c); err != nil {
+		return err
+	}
+	var pending int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM app.meli_listing_task_items
+		WHERE task_id=$1::uuid AND state='pending'`, c.ID).Scan(&pending); err != nil {
+		return err
+	}
+	if pending != 0 {
+		return errListingTaskLease
+	}
+	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='completed',scan_complete=true,
+		finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL,error_code='',
+		updated_at=clock_timestamp() WHERE id=$1::uuid AND lease_token=$2::uuid AND scan_complete`,
+		c.ID, c.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errListingTaskLease
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO app.meli_listing_syncs AS state
+		(store_id,site_id,logistic_type,seller_id,synced_at,next_offset,scan_required,review)
+		VALUES ($1::uuid,$2,$3,$4,clock_timestamp(),NULL,false,NULL)
+		ON CONFLICT (store_id,site_id,logistic_type) DO UPDATE SET
+		seller_id=EXCLUDED.seller_id,synced_at=EXCLUDED.synced_at,next_offset=NULL,
+		scan_required=false,review=NULL`, c.Store, c.Scope.Site, c.Scope.Logistic, c.Seller)
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Service) skipListingTaskItem(ctx context.Context, owner, store string, scope ListingScope, id string) error {
+	row, seller, err := s.listingScope(ctx, owner, store, scope)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockListingTaskScope(ctx, tx, owner, store, row); err != nil {
+		return err
+	}
+	var taskID, state string
+	var raw []byte
+	err = tx.QueryRow(ctx, `SELECT id::text,state,review FROM app.meli_listing_tasks
+		WHERE owner_user_id=$1::uuid AND store_id=$2::uuid AND site_id=$3 AND logistic_type=$4
+		AND seller_id=$5 AND parent_seller_id=$6 FOR UPDATE`,
+		owner, store, scope.Site, scope.Logistic, seller, row.sellerID).Scan(&taskID, &state, &raw)
+	if err != nil {
+		return err
+	}
+	if state != "needs_review" {
+		return ErrListingReviewChanged
+	}
+	var review ListingReview
+	if err := json.Unmarshal(raw, &review); err != nil || !review.Skippable || review.ListingID != id {
+		return ErrListingReviewChanged
+	}
+	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_task_items SET state='skipped'
+		WHERE task_id=$1::uuid AND listing_id=$2 AND state='pending'`, taskID, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrListingReviewChanged
+	}
+	reviewRaw, err := json.Marshal(review)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO app.meli_listing_syncs AS state
+		(store_id,site_id,logistic_type,seller_id,last_skipped_review)
+		VALUES ($1::uuid,$2,$3,$4,$5::jsonb || jsonb_build_object('confirmed_at',clock_timestamp()))
+		ON CONFLICT (store_id,site_id,logistic_type) DO UPDATE SET
+		seller_id=EXCLUDED.seller_id,last_skipped_review=EXCLUDED.last_skipped_review`,
+		store, scope.Site, scope.Logistic, seller, reviewRaw)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='queued',review=NULL,error_code='',
+		next_due_at=clock_timestamp(),updated_at=clock_timestamp()
+		WHERE id=$1::uuid AND state='needs_review'`, taskID)
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
