@@ -36,6 +36,7 @@ type ListingTaskStatus struct {
 	Saved         int            `json:"saved"`
 	Partial       int            `json:"partial"`
 	Skipped       int            `json:"skipped"`
+	NeedsReview   int            `json:"needs_review"`
 	ErrorCode     string         `json:"error_code,omitempty"`
 	UpdatedAt     time.Time      `json:"updated_at"`
 	FinishedAt    *time.Time     `json:"finished_at,omitempty"`
@@ -227,7 +228,8 @@ func (s *Service) getListingTaskStatus(ctx context.Context, owner, store string,
 	var status ListingTaskStatus
 	err = s.db.QueryRow(ctx, `SELECT t.id::text,t.state,
 		CASE WHEN t.scan_complete THEN counts.discovered ELSE t.reported_total END,
-		counts.discovered,t.scan_complete,counts.processed,counts.saved,counts.partial,counts.skipped,t.error_code,t.updated_at,t.finished_at,t.review
+		counts.discovered,t.scan_complete,counts.processed,counts.saved,counts.partial,counts.skipped,
+		CASE WHEN t.state='needs_review' THEN 1 ELSE 0 END,t.error_code,t.updated_at,t.finished_at,t.review
 		FROM app.meli_listing_tasks t
 		JOIN app.meli_store_connections c ON c.id=t.store_id AND c.owner_user_id=t.owner_user_id
 		CROSS JOIN LATERAL (
@@ -241,7 +243,7 @@ func (s *Service) getListingTaskStatus(ctx context.Context, owner, store string,
 		AND c.marketplaces=$7::jsonb AND c.marketplaces_status=$8`,
 		owner, store, scope.Site, scope.Logistic, seller, row.sellerID, row.marketsJSON, row.marketsStatus).
 		Scan(&status.ID, &status.State, &status.Total, &status.Discovered, &status.ScanComplete, &status.Processed, &status.Saved,
-			&status.Partial, &status.Skipped, &status.ErrorCode, &status.UpdatedAt, &status.FinishedAt, &status.Review)
+			&status.Partial, &status.Skipped, &status.NeedsReview, &status.ErrorCode, &status.UpdatedAt, &status.FinishedAt, &status.Review)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ListingTaskStatus{}, ErrListingTaskNotFound
 	}
@@ -694,6 +696,7 @@ func (s *Service) ListListingTaskStatuses(ctx context.Context, owner string) ([]
 	rows, err := s.db.Query(ctx, `SELECT t.id::text,t.state,
 		CASE WHEN t.scan_complete THEN counts.discovered ELSE t.reported_total END,
 		counts.discovered,t.scan_complete,counts.processed,counts.saved,counts.partial,counts.skipped,
+		CASE WHEN t.state='needs_review' THEN 1 ELSE 0 END,
 		t.error_code,t.updated_at,t.finished_at,t.review,t.store_id::text,COALESCE(c.nickname,''),t.site_id,t.logistic_type
 		FROM app.meli_listing_tasks t
 		JOIN app.meli_store_connections c ON c.id=t.store_id AND c.owner_user_id=t.owner_user_id
@@ -717,7 +720,7 @@ func (s *Service) ListListingTaskStatuses(ctx context.Context, owner string) ([]
 	for rows.Next() {
 		var item ListingTaskStatus
 		if err := rows.Scan(&item.ID, &item.State, &item.Total, &item.Discovered, &item.ScanComplete,
-			&item.Processed, &item.Saved, &item.Partial, &item.Skipped, &item.ErrorCode,
+			&item.Processed, &item.Saved, &item.Partial, &item.Skipped, &item.NeedsReview, &item.ErrorCode,
 			&item.UpdatedAt, &item.FinishedAt, &item.Review, &item.StoreID, &item.StoreNickname,
 			&item.Site, &item.Logistic); err != nil {
 			return nil, err
