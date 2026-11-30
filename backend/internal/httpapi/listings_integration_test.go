@@ -256,6 +256,10 @@ func TestPublishedListingHandler(t *testing.T) {
 		tasksResult.Items[0]["id"] != taskID || tasksResult.Items[0]["store_id"] != store {
 		t.Fatalf("global task monitor response invalid: HTTP %d %s", tasksResponse.Code, tasksResponse.Body.String())
 	}
+	// The remaining assertions exercise the backward-compatible offset sync path.
+	if _, err := db.Exec(ctx, "DELETE FROM app.meli_listing_tasks WHERE id=$1::uuid", taskID); err != nil {
+		t.Fatal(err)
+	}
 	call("DELETE", "", 405, "listing_method")
 	call("POST", "?offset=1000", 400, "listing_offset")
 	call("POST", "?offset=-1", 400, "listing_offset")
