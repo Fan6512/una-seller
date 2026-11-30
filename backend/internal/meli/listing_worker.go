@@ -20,7 +20,7 @@ func (s *Service) RunListingWorker(ctx context.Context, logger *log.Logger) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
-		if err := s.runListingTaskStep(ctx, logger); err != nil && !errors.Is(err, context.Canceled) {
+		if err := s.runListingTaskStep(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			logger.Printf("listing sync worker step failed: %s", listingWorkerErrorCode(err))
 		}
 		select {
@@ -46,7 +46,7 @@ func listingWorkerErrorCode(err error) string {
 	}
 }
 
-func (s *Service) runListingTaskStep(parent context.Context, logger *log.Logger) error {
+func (s *Service) runListingTaskStep(parent context.Context) error {
 	claim, err := s.claimListingTask(parent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -62,7 +62,7 @@ func (s *Service) runListingTaskStep(parent context.Context, logger *log.Logger)
 		if permanentListingTaskAuthError(err) {
 			return s.failListingTask(ctx, claim, listingWorkerErrorCode(err))
 		}
-		return s.retryListingTask(ctx, claim, listingRetryDelay(0, ""), "listing_authorization_temporary")
+		return s.retryListingTask(ctx, claim, listingRetryDelay(claim.Failures, ""), "listing_authorization_temporary")
 	}
 
 	// A worker that lost its lease cannot know whether the previous scan
@@ -157,6 +157,9 @@ func permanentListingTaskAuthError(err error) bool {
 }
 
 func (s *Service) handleListingTaskFailure(ctx context.Context, c listingTaskClaim, row tokenSnapshot, cause error, timing *listingGETTiming) error {
+	if errors.Is(cause, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+		return context.Canceled
+	}
 	var platform ListingPlatformError
 	if errors.As(cause, &platform) && (platform == http.StatusBadRequest || platform == http.StatusNotFound || platform == http.StatusGone) && c.ScrollID != "" && !c.ScanComplete {
 		// The official contract does not document cursor-expiry status codes.
@@ -169,7 +172,7 @@ func (s *Service) handleListingTaskFailure(ctx context.Context, c listingTaskCla
 		if timing != nil {
 			retryAfter = timing.retryAfter
 		}
-		delay := listingRetryDelay(0, retryAfter)
+		delay := listingRetryDelay(c.Failures, retryAfter)
 		return s.retryListingTask(ctx, c, delay, interruption.Code)
 	}
 	return s.failListingTask(ctx, c, interruption.Code)
