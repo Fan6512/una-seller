@@ -12,7 +12,7 @@ If and to the extent a repository or any Project Materials have been made public
 
 ## 2. Restrictions
 
-Except where the rights holder has given prior express written permission, and except for rights that cannot lawfully be restricted, you may not:
+Subject to Section 1 and except where the rights holder has given prior express written permission or where rights cannot lawfully be restricted, you may not:
 
 - use, execute, install, or deploy the Project Materials;
 - copy, reproduce, modify, adapt, translate, or create derivative works from the Project Materials;
@@ -33,15 +33,21 @@ Third-party libraries, tools, fonts, icons, assets, and other materials remain s
 
 ## 5. Contributions
 
-No contribution, patch, submission, or other material is accepted under an implied open-source or inbound=outbound license. Contributions may be incorporated only under a separate written agreement that establishes the necessary rights.
+This License does not retroactively relicense contributions or other materials submitted before this License was added to the repository. The ownership of those materials remains with their respective rights holders, subject to any permissions already granted under applicable law or the GitHub Terms of Service while the repository or relevant content was public.
+
+For contributions submitted after this License is present in the repository, Section D.6 of the GitHub Terms of Service (or its successor provision) may apply the repository's license terms to that contributed content. A contributor must have the rights necessary to make that grant. This provision does not, by itself, transfer ownership of a contribution to the Project rights holder.
+
+Before incorporating a third-party contribution into a commercial product, distributing it, sublicensing it, or otherwise exercising rights that require broader permission, the Project rights holder must obtain a separate written contributor agreement or other written permission sufficient for the intended use. A separate signed agreement may specify different terms and will control to the extent of any conflict.
 
 ## 6. No Warranty or Support
 
 To the maximum extent permitted by applicable law, the Project Materials are provided "AS IS", without warranties or conditions of any kind. No maintenance, support, updates, or service-level commitment is provided unless separately agreed in writing.
 
-## 7. Reservation of Rights
+## 7. Reservation of Rights and Language
 
 All rights not expressly granted in a separate written agreement or by mandatory applicable law are reserved by the rights holder. If any provision of this License is unenforceable under applicable law, the remaining provisions continue to apply to the maximum extent permitted.
+
+This License is provided in English and Chinese for convenience. If the two versions conflict or differ in interpretation, the English version prevails.
 
 ---
 
@@ -56,6 +62,6 @@ All rights not expressly granted in a separate written agreement or by mandatory
 5. **商业授权**：商业部署、销售、转售、白标、再许可、托管服务及基于本项目的商业化使用，必须另行签署书面许可协议。协议应明确授权范围、用户范围、地域、期限及其他条件。不得推定商业授权。
 6. **第三方组件**：第三方依赖、字体、图标、素材及其他第三方内容仍按其各自许可执行，本声明不改变其许可。
 7. **贡献与支持**：除非另有书面协议，项目不接受基于开源或默认贡献授权机制的代码贡献；本项目不默认提供维护、技术支持、更新或服务等级承诺。
-8. **权利保留**：除另行签署的书面协议或适用法律强制规定外，所有权利均予保留。
+8. **权利保留与语言**：除另行签署的书面协议或适用法律强制规定外，所有权利均予保留。本文件提供中英文版本；如两种文本存在冲突或解释差异，以英文版本为准。
 
 本文件用于明确项目的专有许可政策，不替代针对具体司法辖区、权利归属或商业交易的正式法律审查。
