@@ -166,14 +166,18 @@ func (s *Service) StartListingInitialization(ctx context.Context, owner, store s
 			return "", err
 		}
 		if err == nil {
-			if taskOwner != owner || parentSeller != row.sellerID || seller != childSeller {
+			if taskOwner != owner {
 				return "", ErrListingAuthorizationChanged
 			}
 			if state == "completed" || state == "failed" {
+				// Terminal tasks can be replaced after a reverified seller/site
+				// mapping change; their saved listing snapshots remain untouched.
 				if _, err := tx.Exec(ctx, `DELETE FROM app.meli_listing_tasks WHERE id=$1::uuid`, taskID); err != nil {
 					return "", err
 				}
 				taskID = ""
+			} else if parentSeller != row.sellerID || seller != childSeller {
+				return "", ErrListingAuthorizationChanged
 			}
 		}
 		if taskID == "" {
