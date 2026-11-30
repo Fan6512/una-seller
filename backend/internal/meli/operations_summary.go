@@ -122,16 +122,16 @@ func (s *Service) OperationsSummary(ctx context.Context, owner string) (Operatio
 // store-level counters. A row describes the last locally observed state,
 // not an unread notification or proof of a current platform-wide backlog.
 type OperationsRow struct {
-	StoreID    string     `json:"store_id"`
-	Site       string     `json:"site"`
-	Kind       string     `json:"kind"`
-	ResourceID string     `json:"resource_id"`
-	Status     string     `json:"status"`
-	ObservedAt time.Time  `json:"observed_at"`
-	DueAt      *time.Time `json:"due_at,omitempty"`
-	Pending    bool       `json:"pending"`
-	ClaimEvidence string  `json:"claim_evidence,omitempty"`
-	ClaimResponsible string `json:"claim_responsible,omitempty"`
+	StoreID          string     `json:"store_id"`
+	Site             string     `json:"site"`
+	Kind             string     `json:"kind"`
+	ResourceID       string     `json:"resource_id"`
+	Status           string     `json:"status"`
+	ObservedAt       time.Time  `json:"observed_at"`
+	DueAt            *time.Time `json:"due_at,omitempty"`
+	Pending          bool       `json:"pending"`
+	ClaimEvidence    string     `json:"claim_evidence,omitempty"`
+	ClaimResponsible string     `json:"claim_responsible,omitempty"`
 }
 
 type OperationsOverview struct {

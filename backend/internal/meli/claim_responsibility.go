@@ -8,12 +8,12 @@ import (
 
 // Only minimal, non-text metadata from the optional claim detail is retained.
 type claimResponsibility struct {
-	sellerRole, otherRole string
-	sellerRoleCount, otherRoleCount int
-	actionsKnown, mandatory, mandatoryDateIncomplete bool
+	sellerRole, otherRole                                 string
+	sellerRoleCount, otherRoleCount                       int
+	actionsKnown, mandatory, mandatoryDateIncomplete      bool
 	responsible, rawResponsible, detailDueState, evidence string
-	detailDue *time.Time
-	httpStatus int
+	detailDue                                             *time.Time
+	httpStatus                                            int
 }
 
 func (c claimResponsibility) dueState() string {
@@ -39,7 +39,7 @@ func applyClaimDetail(n *marketplaceStatusNotice, raw json.RawMessage, status in
 	}
 	var detail struct {
 		Responsible json.RawMessage `json:"action_responsible"`
-		DueDate json.RawMessage `json:"due_date"`
+		DueDate     json.RawMessage `json:"due_date"`
 	}
 	if json.Unmarshal(raw, &detail) != nil {
 		return
