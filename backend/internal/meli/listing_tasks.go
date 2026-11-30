@@ -492,3 +492,23 @@ func (s *Service) skipListingTaskItem(ctx context.Context, owner, store string, 
 	}
 	return tx.Commit(ctx)
 }
+
+func (s *Service) ListingTasksEnabled() bool { return s.cfg.ListingTasksEnabled }
+
+func (s *Service) StartListingTask(ctx context.Context, owner, store string, scope ListingScope) (string, error) {
+	if !s.ListingTasksEnabled() {
+		return "", errors.New("background listing sync is disabled")
+	}
+	return s.startListingTask(ctx, owner, store, scope)
+}
+
+func (s *Service) GetListingTaskStatus(ctx context.Context, owner, store string, scope ListingScope) (ListingTaskStatus, error) {
+	return s.getListingTaskStatus(ctx, owner, store, scope)
+}
+
+func (s *Service) SkipListingTaskItem(ctx context.Context, owner, store string, scope ListingScope, id string) error {
+	if !listingID.MatchString(id) {
+		return ErrListingReviewChanged
+	}
+	return s.skipListingTaskItem(ctx, owner, store, scope, id)
+}
