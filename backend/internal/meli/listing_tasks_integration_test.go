@@ -294,6 +294,10 @@ func TestListingTaskReviewCanBeRetriedWithoutSkipping(t *testing.T) {
 		error_code='detail_identity_mismatch' WHERE id=$1::uuid`, id); err != nil {
 		t.Fatal(err)
 	}
+	reviewStatus, err := s.getListingTaskStatus(ctx, owner, store, scope)
+	if err != nil || reviewStatus.State != "needs_review" || reviewStatus.NeedsReview != 1 {
+		t.Fatalf("pending review count was not exposed: %+v err=%v", reviewStatus, err)
+	}
 	if err := s.SkipListingTaskItem(ctx, owner, store, scope, "CBT201"); !errors.Is(err, ErrListingReviewChanged) {
 		t.Fatalf("non-skippable review was skipped: %v", err)
 	}
