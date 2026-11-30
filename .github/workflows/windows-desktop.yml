@@ -146,7 +146,7 @@ jobs:
         run: npm ci
 
       - name: Compile and test native desktop
-        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.check_only)
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.check_only || !inputs.desktop_only))
         run: |
           npm run icons
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
