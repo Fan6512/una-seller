@@ -180,7 +180,6 @@ export default function ListingSyncMonitor() {
           const saved = group.reduce((sum, task) => sum + task.saved, 0);
           const skipped = group.reduce((sum, task) => sum + task.skipped, 0);
           const partial = group.reduce((sum, task) => sum + task.partial, 0);
-          const needsReviewCount = group.reduce((sum, task) => sum + pendingReviewCount(task), 0);
           const completedScopes = group.filter(task => task.state === "completed").length;
           const failedScopes = group.filter(task => task.state === "failed").length;
           const reviewScopes = group.filter(task => task.state === "needs_review").length;
