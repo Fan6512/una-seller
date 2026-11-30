@@ -280,7 +280,7 @@ func (s *Service) retryListingTask(ctx context.Context, c listingTaskClaim, dela
 func (s *Service) failListingTask(ctx context.Context, c listingTaskClaim, code string) error {
 	tag, err := s.db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='failed',error_code=$3,
 		finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
-		WHERE id=$1::uuid AND state='running' AND lease_token=$2::uuid`, c.ID, c.LeaseToken, code)
+		WHERE id=$1::uuid AND state='running' AND lease_token=$2::uuid AND lease_until>clock_timestamp()`, c.ID, c.LeaseToken, code)
 	if err != nil {
 		return err
 	}
