@@ -253,6 +253,26 @@ func TestListingTaskAmbiguousScanRetryRestartsCursor(t *testing.T) {
 	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_listing_task_items WHERE task_id=$1::uuid`, id).Scan(&items); err != nil || items != 3 {
 		t.Fatalf("scan restart did not deduplicate IDs: items=%d err=%v", items, err)
 	}
+	claim, err = s.claimListingTask(ctx)
+	if err != nil || claim.ID != id || claim.ScrollID != "fresh-scroll" {
+		t.Fatalf("claim after safe rescan: %+v err=%v", claim, err)
+	}
+	timing = &listingGETTiming{httpStatus: http.StatusTooManyRequests, retryAfter: "3600", failedPhase: "http_status"}
+	if err := s.handleListingTaskFailure(ctx, claim, row, ListingPlatformError(http.StatusTooManyRequests), timing); err != nil {
+		t.Fatal(err)
+	}
+	var delaySeconds int
+	if err := db.QueryRow(ctx, `SELECT state,scroll_id,scan_restarts,
+		EXTRACT(EPOCH FROM (next_due_at-clock_timestamp()))::int,
+		(SELECT count(*) FROM app.meli_listing_task_items WHERE task_id=$1::uuid)
+		FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).
+		Scan(&state, &scroll, &restarts, &delaySeconds, &items); err != nil {
+		t.Fatal(err)
+	}
+	if state != "retry_wait" || scroll != "" || restarts != 2 || delaySeconds < 3500 || items != 3 {
+		t.Fatalf("long 429 cooldown must preserve Retry-After and restart the expired cursor: state=%s scroll=%q restarts=%d delay=%d items=%d",
+			state, scroll, restarts, delaySeconds, items)
+	}
 }
 
 func TestListingTaskReviewCanBeRetriedWithoutSkipping(t *testing.T) {
