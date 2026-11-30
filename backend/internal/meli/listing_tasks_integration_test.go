@@ -310,8 +310,24 @@ func TestListingTaskAndLegacySyncDoNotOverlap(t *testing.T) {
 		t.Fatalf("background task overlapped a legacy sync: %v", err)
 	}
 	s.listingRuns.Delete(key)
-	if _, err := s.StartListingTask(ctx, owner, store, scope); err != nil {
+	id, err := s.StartListingTask(ctx, owner, store, scope)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks
+		SET state='failed',finished_at=clock_timestamp() WHERE id=$1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, busy := s.listingRuns.LoadOrStore(key, struct{}{}); busy {
+		t.Fatal("unexpected legacy sync lock")
+	}
+	if _, err := s.RestartListingTask(ctx, owner, store, scope); !errors.Is(err, ErrListingBusy) {
+		t.Fatalf("background task restart overlapped a legacy sync: %v", err)
+	}
+	s.listingRuns.Delete(key)
+	restarted, err := s.RestartListingTask(ctx, owner, store, scope)
+	if err != nil || restarted != id {
+		t.Fatalf("background task did not restart: id=%s restarted=%s err=%v", id, restarted, err)
 	}
 	if _, err := s.SyncPublished(ctx, owner, store, scope, nil, false); !errors.Is(err, ErrListingBusy) {
 		t.Fatalf("legacy sync overlapped an active background task: %v", err)
