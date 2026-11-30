@@ -173,6 +173,15 @@ func (s *Service) handleListingTaskFailure(ctx context.Context, c listingTaskCla
 			retryAfter = timing.retryAfter
 		}
 		delay := listingRetryDelay(c.Failures, retryAfter)
+		// 429 is an explicit rejection and can safely reuse the current cursor.
+		// A lost response or 5xx may have consumed it, so restart discovery
+		// after backoff while retaining the deduplicated IDs already staged.
+		ambiguousScan := !c.ScanComplete && timing != nil &&
+			(timing.failedPhase == "response_headers" || timing.failedPhase == "response_body" ||
+				(timing.httpStatus >= 500 && timing.httpStatus < 600))
+		if ambiguousScan {
+			return s.retryListingTaskScan(ctx, c, row, delay, interruption.Code)
+		}
 		return s.retryListingTask(ctx, c, delay, interruption.Code)
 	}
 	return s.failListingTask(ctx, c, interruption.Code)
