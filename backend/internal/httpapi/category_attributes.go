@@ -101,7 +101,7 @@ func (a storeAPI) categoryRules(w http.ResponseWriter, r *http.Request, owner, s
 	scope := meli.ListingScope{Site: q.Get("site"), Logistic: q.Get("logistic_type")}
 	category := strings.TrimSpace(q.Get("category_id"))
 	if len(q["site"]) != 1 || len(q["logistic_type"]) != 1 || len(q["category_id"]) != 1 {
-		writeListingError(w, http.StatusBadRequest, "category_invalid", "missing category scope", nil, meli.ListingSync{})
+		writeListingError(w, http.StatusBadRequest, "category_invalid", "missing category scope")
 		return
 	}
 	result, err := a.service.GetCategoryRules(r.Context(), owner, store, scope, category)
@@ -137,5 +137,5 @@ func (a storeAPI) categoryRules(w http.ResponseWriter, r *http.Request, owner, s
 			status, code = http.StatusNotFound, "category_unavailable"
 		}
 	}
-	writeListingError(w, status, code, "category rules could not be retrieved", nil, meli.ListingSync{})
+	writeListingError(w, status, code, "category rules could not be retrieved")
 }
