@@ -175,7 +175,7 @@ func TestPublishedListingHandler(t *testing.T) {
 	})
 	defer func() { http.DefaultTransport = originalTransport }()
 	service, err := meli.NewService(db, meli.Config{ClientID: "synthetic", ClientSecret: "synthetic",
-		RedirectURI: "https://example.invalid" + meli.CallbackPath, TokenEncryptionKey: key})
+		RedirectURI: "https://example.invalid" + meli.CallbackPath, TokenEncryptionKey: key, ListingTasksEnabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,6 +206,42 @@ func TestPublishedListingHandler(t *testing.T) {
 			t.Fatal("missing read timing")
 		}
 		return result
+	}
+	taskPath := path + "/sync?site=CBT"
+	taskCall := func(method string) map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(method, taskPath, nil)
+		req.Header.Set("Authorization", "Bearer synthetic-session")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("task response must not be cached")
+		}
+		want := http.StatusOK
+		if method == http.MethodPost {
+			want = http.StatusAccepted
+		}
+		if w.Code != want {
+			t.Fatalf("task %s: HTTP %d %s", method, w.Code, w.Body.String())
+		}
+		var result map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	startedTask := taskCall(http.MethodPost)
+	taskID, ok := startedTask["task_id"].(string)
+	if !ok || taskID == "" || startedTask["state"] != "queued" {
+		t.Fatalf("invalid task start response: %#v", startedTask)
+	}
+	statusTask := taskCall(http.MethodGet)
+	if statusTask["id"] != taskID || statusTask["state"] != "queued" || statusTask["processed"] != float64(0) {
+		t.Fatalf("invalid task status response: %#v", statusTask)
+	}
+	duplicateTask := taskCall(http.MethodPost)
+	if duplicateTask["task_id"] != taskID {
+		t.Fatalf("duplicate start created a second task: %#v", duplicateTask)
 	}
 	call("DELETE", "", 405, "listing_method")
 	call("POST", "?offset=1000", 400, "listing_offset")
