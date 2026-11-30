@@ -295,7 +295,6 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
   }
 
   const taskActive = task?.state === "queued" || task?.state === "running" || task?.state === "retry_wait";
-  const review = task?.review ?? page?.review;
   const taskNeedsReview = task?.state === "needs_review";
 
   return <>
@@ -308,8 +307,9 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
       {task?.state === "needs_review" && task.review?.skippable && task.review.listing_id &&
         <button type="button" disabled={installingUpdate || busy || reading || taskLoading || !!readError}
           onClick={() => {
-            if (window.confirm("若刊登 " + task.review?.listing_id + " 复核后仍有格式异常，将记录跳过并继续。确认吗？")) {
-              void sync(task.review);
+            const current = task.review;
+            if (current && window.confirm("若刊登 " + current.listing_id + " 复核后仍有格式异常，将记录跳过并继续。确认吗？")) {
+              void sync(current);
             }
           }}>确认跳过并继续</button>}
     </p>
