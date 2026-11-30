@@ -62,6 +62,24 @@ export type ListingSyncTask = {
   review?: Review;
 };
 
+export type ListingInitializationStatus = {
+  id: string;
+  state: "running" | "retry_wait" | "needs_review" | "completed" | "failed";
+  total_scopes: number;
+  completed_scopes: number;
+  active_scopes: number;
+  needs_review_scopes: number;
+  failed_scopes: number;
+  total: number | null;
+  discovered: number;
+  processed: number;
+  saved: number;
+  partial: number;
+  skipped: number;
+  created_at: string;
+  items: ListingSyncTask[];
+};
+
 export class StoreRequestError extends Error {
   readonly status: number;
   readonly code: string;
