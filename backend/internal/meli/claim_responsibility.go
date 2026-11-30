@@ -14,6 +14,8 @@ type claimResponsibility struct {
 	responsible, rawResponsible, detailDueState, evidence string
 	detailDue                                             *time.Time
 	httpStatus                                            int
+
+	mandatoryDates []time.Time // transient; only the earliest resource deadline is persisted
 }
 
 func (c claimResponsibility) dueState() string {
@@ -76,12 +78,32 @@ func applyClaimDetail(n *marketplaceStatusNotice, raw json.RawMessage, status in
 	}
 	// A positive resource obligation always survives missing detail or a
 	// conflicting counterparty. A detail-only deadline is used only for seller.
-	if c.mandatory && (c.responsible == "buyer" || c.responsible == "mediator") ||
-		(c.responsible == "seller" && n.dueAt != nil && c.detailDue != nil && !n.dueAt.Equal(*c.detailDue)) {
+	if c.mandatory && (c.responsible == "buyer" || c.responsible == "mediator") {
 		c.evidence = "conflict"
 		return
 	}
-	if status == http.StatusOK && c.actionsKnown && !c.mandatoryDateIncomplete &&
+	// Detail describes one deadline, not necessarily the earliest action.
+	// Compare it against all valid seller mandatory dates, never optional
+	// actions. If some mandatory dates are unknown, a mismatch is inconclusive.
+	if c.responsible == "seller" && c.detailDue != nil && len(c.mandatoryDates) > 0 {
+		matches := false
+		for _, due := range c.mandatoryDates {
+			if due.Equal(*c.detailDue) {
+				matches = true
+				break
+			}
+		}
+		if !matches {
+			if !c.mandatoryDateIncomplete {
+				c.evidence = "conflict"
+			}
+			return
+		}
+	}
+	// Both 200 and 206 can provide complete operational fields. The
+	// HTTP status is retained separately; missing or invalid fields,
+	// not a partial status by itself, prevent verification.
+	if c.actionsKnown && !c.mandatoryDateIncomplete &&
 		c.responsible != "" && c.detailDueState != "invalid" && c.detailDueState != "missing" &&
 		(c.responsible != "seller" || c.detailDue != nil) {
 		c.evidence = "verified"

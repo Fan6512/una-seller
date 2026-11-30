@@ -149,6 +149,38 @@ func TestClaimActionScopeAndMandatoryDeadline(t *testing.T) {
 	if n.claim.responsible != "mediator" || n.claim.evidence != "verified" {
 		t.Fatalf("mediator responsibility: %+v", n.claim)
 	}
+
+	// 206 is not evidence of missing operational fields by itself.
+	for _, tc := range []struct {
+		name, actions, detail, responsible, evidence, earliest string
+	}{
+		{"partial buyer", `[]`, `{"action_responsible":"respondent","due_date":null}`, "buyer", "verified", ""},
+		{"partial mediator", `[]`, `{"action_responsible":"mediator","due_date":null}`, "mediator", "verified", ""},
+		{"partial missing date field", `[]`, `{"action_responsible":"mediator"}`, "mediator", "incomplete", ""},
+		{"partial missing actions", `null`, `{"action_responsible":"respondent","due_date":null}`, "buyer", "incomplete", ""},
+		{"partial observed seller", actions, `{"action_responsible":"complainant","due_date":null}`, "seller", "incomplete", "2026-11-23T09:00:00Z"},
+		{"partial matching seller", actions, `{"action_responsible":"complainant","due_date":"2026-11-23T05:00:00-04:00"}`, "seller", "verified", "2026-11-23T09:00:00Z"},
+		{"later mandatory", `[{"action":"refund","mandatory":true,"due_date":"2026-11-23T09:00:00Z"},{"action":"add_shipping_evidence","mandatory":true,"due_date":"2026-11-24T09:00:00Z"}]`, `{"action_responsible":"seller","due_date":"2026-11-24T05:00:00-04:00"}`, "seller", "verified", "2026-11-23T09:00:00Z"},
+		{"unmatched mandatory", actions, `{"action_responsible":"seller","due_date":"2026-11-25T09:00:00Z"}`, "seller", "conflict", "2026-11-23T09:00:00Z"},
+		{"optional deadline is not a match", actions, `{"action_responsible":"seller","due_date":"2026-11-22T02:00:00Z"}`, "seller", "conflict", "2026-11-23T09:00:00Z"},
+		{"unknown second mandatory date", `[{"action":"refund","mandatory":true,"due_date":"2026-11-23T09:00:00Z"},{"action":"add_shipping_evidence","mandatory":true,"due_date":null}]`, `{"action_responsible":"seller","due_date":"2026-11-24T09:00:00Z"}`, "seller", "incomplete", "2026-11-23T09:00:00Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, err := decodeMarketplaceStatusNotice(payload("111", tc.actions), job, auth, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			applyClaimDetail(&n, json.RawMessage(tc.detail), http.StatusPartialContent, nil)
+			earliest := ""
+			if n.dueAt != nil {
+				earliest = n.dueAt.Format(time.RFC3339)
+			}
+			if n.claim.responsible != tc.responsible || n.claim.evidence != tc.evidence ||
+				n.claim.httpStatus != http.StatusPartialContent || earliest != tc.earliest {
+				t.Fatalf("unexpected detail reconciliation: %+v earliest=%q", n.claim, earliest)
+			}
+		})
+	}
 }
 
 func TestItemNotificationOptionalFieldsAndStaleSnapshotPostgres(t *testing.T) {

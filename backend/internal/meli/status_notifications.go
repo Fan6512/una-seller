@@ -120,6 +120,7 @@ func decodeMarketplaceStatusNotice(raw json.RawMessage, job notifications.Job, a
 				n.claim.mandatoryDateIncomplete = true
 				continue
 			}
+			n.claim.mandatoryDates = append(n.claim.mandatoryDates, due)
 			if n.dueAt == nil || due.Before(*n.dueAt) {
 				n.dueAt = &due
 			}
