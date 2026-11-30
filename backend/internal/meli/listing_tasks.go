@@ -202,7 +202,7 @@ func (s *Service) resetListingTaskScan(ctx context.Context, c listingTaskClaim, 
 	}
 	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='',reported_total=NULL,scan_restarts=scan_restarts+1,
 		state='queued',lease_token=NULL,lease_until=NULL,next_due_at=clock_timestamp(),updated_at=clock_timestamp()
-		WHERE id=$1::uuid AND NOT scan_complete AND scan_restarts<3`, c.ID)
+		WHERE id=$1::uuid AND NOT scan_complete`, c.ID)
 	if err != nil {
 		return err
 	}
