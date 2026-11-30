@@ -122,6 +122,7 @@ export function listingErrorMessage(code: string, platformStatus?: number): stri
     case "listing_auth_changed": return "店铺授权在请求期间变化，请重试";
     case "listing_cursor_changed": return "同步位置已更新，请按最新位置继续";
     case "listing_busy": return "此店铺已有同步在执行，请稍后继续";
+    case "listing_scan_cursor_rejected": return "平台拒绝了当前扫描游标，可重新开始扫描，已保存的商品不会丢失";
     case "listing_rate_limited": return "美客多限制请求频率，请稍后继续";
     case "listing_timeout": return "商品请求超时，请刷新后以服务端同步位置为准";
     case "listing_commit_unknown": return "同步提交结果待确认，请刷新后以服务端同步位置为准";
