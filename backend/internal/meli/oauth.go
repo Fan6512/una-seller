@@ -49,7 +49,6 @@ type Service struct {
 	authorizeURL     string
 	apiURL           string
 	refreshGroup     singleflight.Group
-	listingRuns      sync.Map
 	orderRequests    orderRequestGate
 	orderNextRequest time.Time
 	orderNextSearch  time.Time
