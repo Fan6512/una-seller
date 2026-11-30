@@ -108,7 +108,7 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
   const [selectedId, setSelectedId] = useState("");
   const [mode, setMode] = useState<PublishedViewMode>("family");
   const [notice, setNotice] = useState("");
-  const active = useRef<AbortController | null>(null);
+  const active = useRef(false);
   const lastCacheHitPath = useRef("");
   const lastProcessed = useRef<number | null>(null);
   const [task, setTask] = useState<ListingSyncTask | null>(null);
@@ -196,33 +196,29 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
     return () => controller.abort();
   }, [pagePath, revision, store]);
 
-  useEffect(() => () => {
-    active.current?.abort();
-    active.current = null;
-  }, []);
   async function sync(restart = false, skip?: Review, retryReview?: Review) {
     if (active.current) return;
     if (hasUnsaved() && !allowDiscard()) return;
     const finishSync = beginSync();
     if (!finishSync) return;
-    const controller = new AbortController();
-    active.current = controller;
+    active.current = true;
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      await ensureStoreConnection(store, controller.signal);
-      controller.signal.throwIfAborted();
+      // Only this explicit user action creates or resumes a durable server task.
+      // The request is short-lived; aborting the client request must never own
+      // the lifetime of the background worker.
       if (retryReview) {
-        await storeRequest<{ state: string }>(taskPath + "&retry_review=1", "POST", controller.signal, false,
+        await storeRequest<{ state: string }>(taskPath + "&retry_review=1", "POST", undefined, false,
           JSON.stringify({ listing_id: retryReview.listing_id }));
       } else if (skip) {
-        await storeRequest<{ state: string }>(taskPath + "&skip_invalid=1", "POST", controller.signal, false,
+        await storeRequest<{ state: string }>(taskPath + "&skip_invalid=1", "POST", undefined, false,
           JSON.stringify({ listing_id: skip.listing_id }));
       } else if (restart) {
-        await storeRequest<{ task_id: string; state: string }>(taskPath + "&restart=1", "POST", controller.signal);
+        await storeRequest<{ task_id: string; state: string }>(taskPath + "&restart=1", "POST");
       } else {
-        await storeRequest<{ task_id: string; state: string }>(taskPath, "POST", controller.signal);
+        await storeRequest<{ task_id: string; state: string }>(taskPath, "POST");
       }
       setNotice("同步任务已提交到服务器。关闭客户端不影响同步。");
       setTaskLoading(true);
@@ -233,10 +229,8 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
       setTaskRefresh((value) => value + 1);
     } finally {
       finishSync();
-      if (active.current === controller) {
-        active.current = null;
-        setBusy(false);
-      }
+      active.current = false;
+      setBusy(false);
     }
   }
 
@@ -290,7 +284,7 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
     </div>
     {error && <p role="alert">{error}</p>}
     {readError && <p role="alert">{readError} <button type="button" disabled={busy || reading}
-      onClick={() => { if (hasUnsaved() && !allowDiscard()) return; setSelectedId(""); setReading(true); setRevision((old) => old + 1); }}>刷新同步位置</button></p>}
+      onClick={() => { if (hasUnsaved() && !allowDiscard()) return; setSelectedId(""); setReading(true); setRevision((old) => old + 1); }}>重新读取商品列表</button></p>}
     {reading && <p role="status">{page ? "正在更新已保存商品…" : "正在读取已保存商品…"}</p>}
     {!reading && page?.items.length === 0 && <p>此范围暂无已保存商品。</p>}
     {!!page?.items.length && <PublishedListingView
