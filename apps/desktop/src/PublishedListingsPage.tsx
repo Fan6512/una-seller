@@ -284,7 +284,9 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
     </p>}
     {notice && <p role="status">{notice}</p>}
     {taskLoading && <p role="status">正在读取服务器同步状态…</p>}
-    <p className="published-sync-time">最近成功 {page?.synced_at ? new Date(page.synced_at).toLocaleString() : "暂无"} · 服务器后台任务独立运行</p>
+    <p className="published-sync-time">最近成功 {page?.synced_at
+      ? new Date(page.synced_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hourCycle: "h23" })
+      : "暂无"}（北京时间） · 服务器后台任务独立运行</p>
     </div>
     {error && <p role="alert">{error}</p>}
     {readError && <p role="alert">{readError} <button type="button" disabled={busy || reading}
