@@ -20,7 +20,7 @@
 | 生产后端 | 业务源码 6705d5db，2026-11-30 09:13 北京时间已部署；二进制 SHA-256 7be3b78c…；无新增迁移 |
 | 桌面客户端 | V0.8.0 签名测试版已发布；V0.9.0 版本文件已合并，但签名构建、Tag、Release/OTA 按负责人决定暂缓 |
 | 店铺与账号 | 两个独立账号、两家 UP 店；每家店五个已验证站点映射 |
-| 当前开放 PR | 仅 #141（PUB-06A），Ready for review；最新 HEAD CI 全部 PASS，Windows x64/Rust/NSIS QA 正在验收，未合并、未部署 |
+| 当前开放 PR | 仅 #141（PUB-06A），Ready for review；最新 HEAD CI 与 Windows x64/Rust/NSIS QA 全部 PASS，未合并、未部署 |
 | 词典 | TR-02E 正式词典 active；中文 10,928/10,954（99.76%），115 条人工覆盖，26 条英文延期；managed 保护有效 |
 
 **生产部署边界：** 生产 API 当前运行的业务代码基线是 6705d5db，不是最新文档 main 055043e7。后续只有经过批准的业务代码部署才会改变生产基线。生产回执：[2026-11-30 #137/#138 联合部署](../architecture/JOINT-137-138-PRODUCTION-DEPLOY-20261130.md)。
@@ -59,12 +59,12 @@
 - 当前 HEAD：fef126f1
 - PR 状态：Ready for review；GitHub 当前报告可合并，无未解决 review thread。
 - 当前 HEAD CI：[46469676598](https://github.com/Fan6512/una-seller/actions/runs/46469676598) SUCCESS：Go Backend（含 Go vet、集成测试、构建及 PostgreSQL 17 重启持久化）、Desktop Frontend（TypeScript/Vite）、Browser Extension MV3、Changed Files 全部 PASS。
-- Windows x64/Rust/NSIS QA：[46470219894](https://github.com/Fan6512/una-seller/actions/runs/46470219894) 正在针对当前 HEAD 执行；Windows API 构建已 PASS，原生桌面编译进行中。
+- Windows x64/Rust/NSIS QA：[46470219894](https://github.com/Fan6512/una-seller/actions/runs/46470219894) SUCCESS：Windows API 构建与 VCS 元数据校验、Tauri x64 原生编译/测试、NSIS 安装包构建、Windows app/API/installer QA 产物上传全部 PASS。
 - 迁移 0028 承载每个站点/物流范围的持久化子任务；迁移 0029 新增父初始化运行及父子任务关系。Worker 启动前检查两项迁移的四张任务表。
 - 已实现候选：一次点击创建全部已验证子任务、重复点击幂等、父任务复用前校验站点/物流/子卖家映射、旧映射变化保护、站点级失败与人工核实恢复、Ding 按父任务 ID 汇总且保留已完成站点进度。
 - Worker 首版单实例顺序轮转，每个任务步骤结束后至少等待 1 秒；详情请求另有 250ms 间隔，严格遵守官方 Retry-After。多实例前必须补共享限流门闩。
 - 未执行生产迁移、生产部署、Worker 启用、客户端发布或 Mercado Libre 写操作。
-- 下一步：完成当前 HEAD Windows QA；通过后等待负责人批准 Squash Merge。合并后再单独安排 API 迁移/启用与签名桌面客户端的协调发布，并进行真实店铺全站点初始化验收。
+- 下一步：代码与构建验收已完成，等待负责人批准 Squash Merge。合并后再单独安排 API 迁移/启用与签名桌面客户端的协调发布，并进行真实店铺全站点初始化验收。
 
 ### 后续顺序
 
@@ -81,7 +81,7 @@
 
 | ID | 功能范围 | 当前状态与下一步 | 关联 |
 |---|---|---|---|
-| PUB-06A | 一次点击启动全店全站点初始化；父任务汇总、每个已验证站点/物流范围独立子任务、断点续传与 Ding 进度 | Ready for review #141；当前 HEAD 22a3fe56。当前 HEAD CI 全部 PASS；Windows x64/Rust/NSIS QA 待验收。未合并、未部署、Worker 未启用。 | [Issue #140](https://github.com/Fan6512/una-seller/issues/140) · [PR #141](https://github.com/Fan6512/una-seller/pull/141) |
+| PUB-06A | 一次点击启动全店全站点初始化；父任务汇总、每个已验证站点/物流范围独立子任务、断点续传与 Ding 进度 | Ready for review #141；当前 HEAD fef126f1。CI #46469676598 与 Windows x64/Rust/NSIS QA #46470219894 全部 PASS。未合并、未部署、Worker 未启用。 | [Issue #140](https://github.com/Fan6512/una-seller/issues/140) · [PR #141](https://github.com/Fan6512/una-seller/pull/141) |
 
 ### 3.2 待实测 / 待联调 / 自然样本观察（35）
 
@@ -226,7 +226,7 @@
 |---|---|
 | 2026-11-30 | PR #143 Squash Merge：LICENSE 中文权利人改为范宾朋（FAN BINPENG），README 重整为产品介绍、核心流程、架构、项目结构和文档导航 |
 | 2026-11-30 | PR #137/#138 联合生产部署完成；生产业务源码基线为 6705d5db，七态订单、自动 SLA 和消息中心统计上线 |
-| 2026-11-30 | PUB-06A 收口：一次点击创建全店全站点父/子任务；Ding 按父任务 ID 聚合并保留已完成站点进度，校验站点/物流/子卖家映射；迁移 0029、CI PASS，Windows QA 复验中，未合并/部署 |
+| 2026-11-30 | PUB-06A 收口：一次点击创建全店全站点父/子任务；Ding 按父任务 ID 聚合并保留已完成站点进度，校验站点/物流/子卖家映射；迁移 0029、CI 与 Windows x64/Rust/NSIS QA 全 PASS，未合并/部署 |
 | 2026-11-30 | 新增 PUB-06B：增量商品刷新只提交变更商品 ID，复用 PUB-06A 的服务端持久队列与统一详情处理流程；Webhook、定时补偿、手动触发分阶段接入，不扫描全店 |
 | 2026-11-30 | PUB-06A 优先级提升为当前 P0；PR #141 正在开发/复审，生产尚未迁移或启用 |
 | 2026-11-29 | FIN-02B 后端生产部署，0026 已应用；真实净额和成本端到端验收仍待办 |
