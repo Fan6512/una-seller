@@ -62,7 +62,7 @@
 - Windows x64 原生编译、Rust 测试、NSIS 安装包和候选产物上传：[46448830453](https://github.com/Fan6512/una-seller/actions/runs/46448830453) SUCCESS；该 Windows run 在最后一笔环境示例注释修正前执行，最新 HEAD 的差异不改变 Windows 构建代码。
 - 代码候选已覆盖数据库任务、唯一商品队列、租约与恢复、扫描断点、后台 Worker、状态查询和 Ding 展示；仍需独立最终复审及真实业务验收。
 - 未执行生产迁移、生产部署、Worker 启用、客户端发布或 Mercado Libre 写操作。
-- 下一步：先解决 CI 检查无法启动的问题，再按当前 HEAD 做 Go/PG17 与 Desktop 验证、代码复审和 Windows 最小实机验收；所有生产动作另行批准。
+- 下一步：按当前 HEAD 完成独立最终代码复审；Windows x64/Rust/NSIS 构建与候选产物上传已 PASS，若需真实 GUI 安装验收再单独执行；复审通过后由负责人决定是否批准 Squash Merge。生产迁移、Worker 启用和客户端发布仍需单独批准。
 
 ### 后续顺序
 
