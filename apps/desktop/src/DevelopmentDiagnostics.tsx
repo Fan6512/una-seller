@@ -26,7 +26,7 @@ const entries: Entry[] = [];
 const listeners = new Set<() => void>();
 const knownCodes = new Set([
   "description_unavailable", "description_link_missing", "listing_unavailable", "listing_method",
-  "listing_store_missing", "listing_site_unverified", "listing_reauthorization", "listing_platform_auth", "listing_platform_error",
+  "listing_store_missing", "listing_site_unverified", "listing_reauthorization", "listing_auth_changed", "listing_platform_auth", "listing_platform_error",
   "listing_rate_limited", "listing_timeout", "listing_transport",
   "listing_identity_mismatch", "listing_review_changed", "listing_review_invalid", "listing_offset",
   "listing_canceled", "listing_invalid_response", "listing_scan_cursor_rejected", "listing_sync_legacy_retired",
@@ -62,15 +62,15 @@ export function beginRequestDiagnostic(path: string, method: "GET" | "POST") {
   let operation: Operation;
   if (method === "GET" && route === "/api/v1/stores") operation = "stores_get";
   else if (method === "GET" && route === "/api/v1/stores/listing-sync-tasks") operation = "listing_tasks_get";
-  else if (/^\\/api\\/v1\\/stores\\/[^/]+\\/published-listings\\/sync$/.test(route)) {
+  else if (/^\/api\/v1\/stores\/[^/]+\/published-listings\/sync$/.test(route)) {
     if (method === "GET") operation = "listing_task_get";
     else if (method === "POST") operation = "listing_task_post";
     else return;
-  } else if (/^\\/api\\/v1\\/stores\\/[^/]+\\/published-listings$/.test(route)) {
+  } else if (/^\/api\/v1\/stores\/[^/]+\/published-listings$/.test(route)) {
     if (method === "GET") operation = "listings_get";
     else if (method === "POST") operation = "legacy_sync_retired";
     else return;
-  } else if (method === "GET" && /^\\/api\\/v1\\/stores\\/[^/]+\\/published-listings\\/[^/]+\\/description$/.test(route)) {
+  } else if (method === "GET" && /^\/api\/v1\/stores\/[^/]+\/published-listings\/[^/]+\/description$/.test(route)) {
     operation = "description_get";
   } else if (method === "POST" && /^\/api\/v1\/stores\/[^/]+\/connection-check$/.test(route)) {
     operation = "store_token_check";
