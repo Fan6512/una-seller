@@ -62,7 +62,8 @@ func (s *Service) StartListingInitialization(ctx context.Context, owner, store s
 			market.SiteID != strings.ToUpper(market.SiteID) ||
 			market.SiteID != strings.TrimSpace(market.SiteID) ||
 			market.LogisticType == "" || market.LogisticType != strings.TrimSpace(market.LogisticType) ||
-			len(market.LogisticType) > 40 || !sellerID.MatchString(market.UserID.String()) || seen[key] {
+			len(market.LogisticType) > 40 || market.UserID.String() == "0" ||
+			!sellerID.MatchString(market.UserID.String()) || seen[key] {
 			return "", ErrSiteNotAuthorized
 		}
 		seen[key] = true
@@ -241,7 +242,7 @@ func (s *Service) GetListingInitializationStatus(ctx context.Context, owner, sto
 	result.Items = items
 	switch {
 	case result.ActiveScopes > 0:
-		result.State = "running"
+		result.State = "queued"
 		for _, item := range items {
 			if item.State == "running" {
 				result.State = "running"
