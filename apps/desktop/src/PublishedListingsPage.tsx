@@ -122,6 +122,11 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
   const needsReview = status?.state === "needs_review";
 
   useEffect(() => {
+    if (!verified) {
+      setStatus(null);
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | undefined;
@@ -158,7 +163,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
       if (timer) clearTimeout(timer);
       controller?.abort();
     };
-  }, [path, refresh, store.id]);
+  }, [path, refresh, store.id, verified]);
 
   async function start() {
     if (busy || !verified || active || needsReview || installingUpdate) return;
