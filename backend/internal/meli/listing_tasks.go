@@ -711,7 +711,7 @@ func (s *Service) ListListingTaskStatuses(ctx context.Context, owner string) ([]
 			 OR t.finished_at>clock_timestamp()-interval '10 minutes')
 		ORDER BY CASE WHEN t.state='needs_review' THEN 0
 			WHEN t.state IN ('queued','running','retry_wait') THEN 1 ELSE 2 END,t.updated_at DESC
-		LIMIT 25`, owner)
+		LIMIT 100`, owner)
 	if err != nil {
 		return nil, err
 	}
