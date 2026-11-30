@@ -105,9 +105,13 @@ export default function ListingSyncMonitor() {
           const total = running.reduce((sum, task) => sum + (task.total ?? (task.scan_complete ? task.discovered : 0)), 0);
           const count = running.reduce((sum, task) => sum + (task.scan_complete ? task.processed : task.discovered), 0);
           const progress = knownTotals && total > 0 ? Math.min(0.99, count / total) : undefined;
-          const title = running.some(task => task.state === "retry_wait")
+          const rateLimited = running.some(task => task.state === "retry_wait" && task.error_code === "listing_rate_limited");
+          const retrying = running.some(task => task.state === "retry_wait");
+          const title = rateLimited
             ? "商品同步遇到限流，稍后自动继续"
-            : running.every(task => task.scan_complete) ? "正在保存商品详情" : "正在后台扫描商品";
+            : retrying
+              ? "商品同步暂时中断，稍后自动继续"
+              : running.every(task => task.scan_complete) ? "正在保存商品详情" : "正在后台扫描商品";
           const description = running.length === 1
             ? taskDescription(running[0]!)
             : "正在同步 " + running.length + " 个店铺/站点范围 · 已处理或发现 " + count + "/" +
