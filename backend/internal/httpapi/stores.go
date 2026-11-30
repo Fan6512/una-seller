@@ -525,7 +525,7 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 	}
 	// New full scans are store-wide only. A site-scoped POST is reserved
 	// for explicit restart/review actions on an existing child task.
-	writeError(w, http.StatusBadRequest, "start full initialization without a site scope");
+	writeError(w, http.StatusBadRequest, "start full initialization without a site scope")
 
 }
 
