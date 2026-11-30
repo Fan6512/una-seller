@@ -94,6 +94,31 @@ func TestListingInitializationCreatesOneChildPerVerifiedSiteScope(t *testing.T) 
 	if completed != 1 || active != 2 {
 		t.Fatalf("unexpected parent child states in Ding feed: completed=%d queued=%d", completed, active)
 	}
+
+	// A reverified mapping change must not silently reuse an old parent run
+	// that omits a newly enabled site or points at an old child seller.
+	changedMarkets := `[
+		{"user_id":987657,"site_id":"MLA","logistic_type":"remote"},
+		{"user_id":987654,"site_id":"MLB","logistic_type":"remote"},
+		{"user_id":987656,"site_id":"MLM","logistic_type":"cross_docking"}
+	]`
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections
+		SET marketplaces=$2::jsonb,marketplaces_status='verified' WHERE id=$1::uuid`, store, changedMarkets); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StartListingInitialization(ctx, owner, store); err != ErrListingAuthorizationChanged {
+		t.Fatalf("must not reuse a parent run with stale site scopes: %v", err)
+	}
+	if _, err := s.GetListingInitializationStatus(ctx, owner, store); err != ErrListingAuthorizationChanged {
+		t.Fatalf("must not report a stale parent run as current: %v", err)
+	}
+	var runCount int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_listing_sync_runs WHERE store_id=$1::uuid`, store).Scan(&runCount); err != nil {
+		t.Fatal(err)
+	}
+	if runCount != 1 {
+		t.Fatalf("stale mapping must not create a second parent run before old tasks finish: runs=%d", runCount)
+	}
 }
 
 func TestListingInitializationRequiresVerifiedMappings(t *testing.T) {
