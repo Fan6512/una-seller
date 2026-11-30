@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { storeRequest } from "./stores";
 import "./operations.css";
+import { messageCardDisplay, type MessageMetric } from "./operationsMessageDisplay";
 
 type StoreSummary = {
   store_id: string; nickname: string; connected: boolean; sites: string[];
@@ -9,7 +10,6 @@ type StoreSummary = {
 };
 type WorkRow = { store_id: string; site: string; kind: string; resource_id: string; status: string; observed_at: string; due_at?: string; pending?: boolean; claim_evidence?: string; claim_responsible?: string };
 type Sales = { day: string; amount_usd: string | null; paid_orders: number; included_orders: number; review_orders: number; refunded_orders: number; cancelled_orders: number; other_orders: number; scope_available: boolean; truncated: boolean; expected_profit_cny?: string | null; profit_orders?: number; billing_estimated_profit_cny?: string | null; billing_estimated_orders?: number; profit_rate?: string | null };
-type MessageMetric = { pending: number | null; observed_scopes: number; uncertain?: number };
 type MessageCounts = { scope_count: number; questions: MessageMetric; messages: MessageMetric; claims: MessageMetric };
 type Summary = { messages?: MessageCounts; sales?: Sales; stores: StoreSummary[]; checked_at: string; truncated: boolean; cache_only: boolean; activity: WorkRow[]; todos: WorkRow[] };
 type Target = "orders" | "published";
@@ -172,22 +172,11 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
         {messageCards.map(([key, label, description]) => {
           const metric = currentRows?.messages?.[key];
           const scopes = currentRows?.messages?.scope_count ?? 0;
-          const partial = metric != null && metric.observed_scopes < scopes;
-          const count = metric?.pending;
-          const uncertain = metric?.uncertain ?? 0;
-          const stale = Boolean(error && currentRows?.messages);
-          const title = description + "；通知覆盖未完全核实，不代表平台全部待办" +
-            (metric && scopes > 0 ? "；已观察 " + metric.observed_scopes + "/" + scopes + " 个授权范围" : "；暂无可用数据") +
-            (uncertain > 0 ? "；" + uncertain + " 条索赔证据待核实（可能包含已计入待办的索赔）" : "") +
-            (stale ? "；显示上次同步结果" : "");
+          const { count, title, note } = messageCardDisplay(metric, scopes, Boolean(error && currentRows?.messages), description);
           return <article className="operations-kpi" key={key} title={title}
             aria-label={label + "：" + (count == null ? "暂无可用数据" : count + "（已同步记录）")}>
             <span>{label}</span><strong>{count ?? "—"}</strong>
-            {(partial || stale || uncertain > 0) && <small>{[
-              stale ? "上次同步" : "",
-              partial ? (metric?.observed_scopes === 0 ? "尚无已同步范围" : "部分范围已同步") : "",
-              uncertain > 0 ? "有索赔待核实" : "",
-            ].filter(Boolean).join(" · ")}</small>}
+            {note && <small>{note}</small>}
           </article>;
         })}
       </div>

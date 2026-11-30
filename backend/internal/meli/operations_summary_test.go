@@ -293,6 +293,29 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 			t.Fatalf("incorrect conversation todo: %+v", row)
 		}
 	}
+	// The card counts are independent of the bounded activity and todo lists.
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_customer_notifications
+		(store_id,owner_user_id,parent_seller_id,seller_id,site_id,topic,resource_id,related_id,status,direction,created_at,checked_at)
+		SELECT $1,$2,'900','111','MLB','marketplace_questions',i::text,'CBT1','UNANSWERED','',now(),now()
+		FROM generate_series(1001,1031) i
+		UNION ALL
+		SELECT $1,$2,'900','111','MLB','marketplace_messages',lpad(i::text,16,'0'),i::text,'available','incoming',now(),now()
+		FROM generate_series(1001,1031) i`, storeA, ownerA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_claim_notifications
+		(store_id,owner_user_id,parent_seller_id,seller_id,site_id,claim_id,resource_type,related_id,status,stage,claim_type,reason_code,due_at,last_updated,checked_at)
+		SELECT $1,$2,'900','111','MLB',i::text,'order',i::text,'opened','claim','mediations','PNR1',
+			now()+interval '1 day',now(),now() FROM generate_series(1001,1031) i`, storeA, ownerA); err != nil {
+		t.Fatal(err)
+	}
+	bounded, err := svc.OperationsOverview(ctx, ownerA, storeA, "MLB")
+	if err != nil || len(bounded.Activity) != 30 || len(bounded.Todos) != 30 ||
+		bounded.Messages.Questions.Pending == nil || *bounded.Messages.Questions.Pending != 32 ||
+		bounded.Messages.Messages.Pending == nil || *bounded.Messages.Messages.Pending != 32 ||
+		bounded.Messages.Claims.Pending == nil || *bounded.Messages.Claims.Pending != 31 {
+		t.Fatalf("message counts must not inherit list limits: %+v %v", bounded, err)
+	}
 	foreign, err := svc.OperationsOverview(ctx, ownerB, storeA, "")
 	if err != nil || len(foreign.Activity) != 0 || len(foreign.Todos) != 0 || foreign.Sales.ScopeAvailable || foreign.Sales.AmountUSD != nil {
 		t.Fatalf("foreign operations rows: %+v %v", foreign, err)
