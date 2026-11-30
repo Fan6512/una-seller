@@ -601,6 +601,9 @@ func (s *Service) retryListingTaskReview(ctx context.Context, owner, store strin
 	var itemState string
 	if err := tx.QueryRow(ctx, `SELECT state FROM app.meli_listing_task_items
 		WHERE task_id=$1::uuid AND listing_id=$2 FOR UPDATE`, taskID, id).Scan(&itemState); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrListingReviewChanged
+		}
 		return err
 	}
 	if itemState != "pending" {
