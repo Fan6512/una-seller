@@ -119,6 +119,34 @@ func TestListingInitializationCreatesOneChildPerVerifiedSiteScope(t *testing.T) 
 	if runCount != 1 {
 		t.Fatalf("stale mapping must not create a second parent run before old tasks finish: runs=%d", runCount)
 	}
+
+	// Once old child tasks are terminal, the next explicit initialization may
+	// replace those task rows using the newly verified child seller identity.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks
+		SET state='failed',finished_at=clock_timestamp(),updated_at=clock_timestamp(),error_code='test'
+		WHERE store_id=$1::uuid`, store); err != nil {
+		t.Fatal(err)
+	}
+	remappedMarkets := `[
+		{"user_id":987657,"site_id":"MLA","logistic_type":"remote"},
+		{"user_id":987659,"site_id":"MLB","logistic_type":"remote"},
+		{"user_id":987656,"site_id":"MLM","logistic_type":"cross_docking"}
+	]`
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections
+		SET marketplaces=$2::jsonb,marketplaces_status='verified' WHERE id=$1::uuid`, store, remappedMarkets); err != nil {
+		t.Fatal(err)
+	}
+	newRunID, err := s.StartListingInitialization(ctx, owner, store)
+	if err != nil || newRunID == "" || newRunID == runID {
+		t.Fatalf("terminal tasks should be replaced after a verified child seller remap: old=%s new=%s err=%v", runID, newRunID, err)
+	}
+	newStatus, err := s.GetListingInitializationStatus(ctx, owner, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newStatus.ID != newRunID || newStatus.TotalScopes != 3 || len(newStatus.Items) != 3 {
+		t.Fatalf("new run did not use the remapped marketplace set: %+v", newStatus)
+	}
 }
 
 func TestListingInitializationRequiresVerifiedMappings(t *testing.T) {
