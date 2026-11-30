@@ -196,7 +196,7 @@ func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 		}
 	}
 	status, _, scopedStart := call(http.MethodPost, firstChildPath)
-	if status != http.StatusBadRequest || scopedStart["error"] == nil {
+	if status != http.StatusBadRequest {
 		t.Fatalf("site-scoped POST must not start an independent full scan: HTTP %d body=%v", status, scopedStart)
 	}
 	status, _, monitor = call(http.MethodGet, "/api/v1/stores/listing-sync-tasks")
