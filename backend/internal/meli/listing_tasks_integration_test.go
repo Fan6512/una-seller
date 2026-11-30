@@ -294,10 +294,14 @@ func TestListingTaskReviewCanBeRetriedWithoutSkipping(t *testing.T) {
 }
 
 func TestListingTaskAndLegacySyncDoNotOverlap(t *testing.T) {
-	s, _, owner, store := setupRefreshTest(t)
+	s, db, owner, store := setupRefreshTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	s.cfg.ListingTasksEnabled = true
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections
+		SET access_token_expires_at=now()+interval '30 minutes' WHERE id=$1::uuid`, store); err != nil {
+		t.Fatal(err)
+	}
 	scope := ListingScope{Site: "CBT"}
 	key := strings.ToLower(store)
 	if _, busy := s.listingRuns.LoadOrStore(key, struct{}{}); busy {
