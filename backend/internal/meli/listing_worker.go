@@ -91,7 +91,7 @@ func (s *Service) runListingTaskStep(parent context.Context) error {
 		return s.completeListingTask(ctx, claim, row)
 	}
 	if err != nil {
-		return s.retryListingTask(ctx, claim, listingRetryDelay(0, ""), "listing_queue_read_failed")
+		return s.retryListingTask(ctx, claim, listingRetryDelay(claim.Failures, ""), "listing_queue_read_failed")
 	}
 
 	// Keep the existing conservative request pacing. Detail requests are
