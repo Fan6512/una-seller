@@ -17,6 +17,12 @@ import (
 	"github.com/Fan6512/una-seller/backend/migrations"
 )
 
+type listingTestTransport func(*http.Request) (*http.Response, error)
+
+func (f listingTestTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
 func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
