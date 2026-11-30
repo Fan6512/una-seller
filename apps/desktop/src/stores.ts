@@ -55,7 +55,7 @@ export type ListingSyncTask = {
   saved: number;
   partial: number;
   skipped: number;
-  needs_review: number;
+  needs_review?: number;
   error_code: string;
   updated_at: string;
   finished_at?: string;
