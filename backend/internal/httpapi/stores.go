@@ -449,6 +449,27 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 		}
 		return
 	}
+	if query.Has("restart") {
+		if query.Get("restart") != "1" || query.Has("skip_invalid") || r.Method != http.MethodPost {
+			writeError(w, http.StatusBadRequest, "invalid listing sync restart")
+			return
+		}
+		id, err := a.service.RestartListingTask(r.Context(), owner, store, scope)
+		if err != nil {
+			if errors.Is(err, meli.ErrListingTaskNotFound) {
+				writeError(w, http.StatusNotFound, "listing sync task not found")
+			} else if errors.Is(err, meli.ErrListingReviewChanged) {
+				writeError(w, http.StatusConflict, "listing task cannot be restarted before review")
+			} else if errors.Is(err, meli.ErrListingAuthorizationChanged) {
+				writeError(w, http.StatusConflict, "store authorization changed")
+			} else {
+				writeError(w, http.StatusServiceUnavailable, "listing sync task could not be restarted")
+			}
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]string{"task_id": id, "state": "queued"})
+		return
+	}
 	if query.Has("skip_invalid") {
 		if query.Get("skip_invalid") != "1" {
 			writeError(w, http.StatusBadRequest, "invalid listing review confirmation")
