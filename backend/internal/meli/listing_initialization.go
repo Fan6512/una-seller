@@ -14,21 +14,21 @@ import (
 var ErrListingInitializationNotFound = errors.New("all-site listing initialization not found")
 
 type ListingInitializationStatus struct {
-	ID               string              `json:"id"`
-	State            string              `json:"state"`
-	TotalScopes      int                 `json:"total_scopes"`
-	CompletedScopes  int                 `json:"completed_scopes"`
-	ActiveScopes     int                 `json:"active_scopes"`
-	NeedsReviewScopes int                `json:"needs_review_scopes"`
-	FailedScopes     int                 `json:"failed_scopes"`
-	Total            *int                `json:"total"`
-	Discovered       int                 `json:"discovered"`
-	Processed        int                 `json:"processed"`
-	Saved            int                 `json:"saved"`
-	Partial          int                 `json:"partial"`
-	Skipped          int                 `json:"skipped"`
-	CreatedAt        time.Time           `json:"created_at"`
-	Items            []ListingTaskStatus `json:"items"`
+	ID                string              `json:"id"`
+	State             string              `json:"state"`
+	TotalScopes       int                 `json:"total_scopes"`
+	CompletedScopes   int                 `json:"completed_scopes"`
+	ActiveScopes      int                 `json:"active_scopes"`
+	NeedsReviewScopes int                 `json:"needs_review_scopes"`
+	FailedScopes      int                 `json:"failed_scopes"`
+	Total             *int                `json:"total"`
+	Discovered        int                 `json:"discovered"`
+	Processed         int                 `json:"processed"`
+	Saved             int                 `json:"saved"`
+	Partial           int                 `json:"partial"`
+	Skipped           int                 `json:"skipped"`
+	CreatedAt         time.Time           `json:"created_at"`
+	Items             []ListingTaskStatus `json:"items"`
 }
 
 // StartListingInitialization creates one parent run and one durable child task
