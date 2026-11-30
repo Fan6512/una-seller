@@ -422,7 +422,9 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 		}
 		return
 	}
-	if !hasSite || (query.Get("site") != "CBT" && (!hasLogistic || query.Get("logistic_type") == "")) {
+	if !hasSite || query.Get("site") == "" ||
+		(query.Get("site") == "CBT" && hasLogistic && query.Get("logistic_type") != "") ||
+		(query.Get("site") != "CBT" && (!hasLogistic || query.Get("logistic_type") == "")) {
 		writeError(w, http.StatusBadRequest, "a complete site/logistic scope is required")
 		return
 	}
