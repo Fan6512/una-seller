@@ -7,7 +7,7 @@ type StoreSummary = {
   paid_orders: number; cached_unanswered: number | null; pending_message_conversations: number | null;
   open_claims: number | null; paused_items: number | null; pending_jobs: number; dead_jobs: number;
 };
-type WorkRow = { store_id: string; site: string; kind: string; resource_id: string; status: string; observed_at: string; due_at?: string };
+type WorkRow = { store_id: string; site: string; kind: string; resource_id: string; status: string; observed_at: string; due_at?: string; pending?: boolean; claim_evidence?: string; claim_responsible?: string };
 type Sales = { day: string; amount_usd: string | null; paid_orders: number; included_orders: number; review_orders: number; refunded_orders: number; cancelled_orders: number; other_orders: number; scope_available: boolean; truncated: boolean; expected_profit_cny?: string | null; profit_orders?: number; billing_estimated_profit_cny?: string | null; billing_estimated_orders?: number; profit_rate?: string | null };
 type MessageMetric = { pending: number | null; observed_scopes: number; uncertain?: number };
 type MessageCounts = { scope_count: number; questions: MessageMetric; messages: MessageMetric; claims: MessageMetric };
@@ -17,13 +17,22 @@ const SITE_NAMES: Record<string, string> = { MLB: "巴西", MLM: "墨西哥", ML
 const messageCards = [
   ["questions", "待回答问答", "已同步的未回答问答"],
   ["messages", "待回复会话", "已同步的待回复会话，按会话去重"],
-  ["claims", "待处理索赔", "已同步的有强制处理期限的开放索赔；其他新进展尚未接入"],
+  ["claims", "待处理索赔", "已同步的卖家待处理索赔；期限与责任方独立核对"],
 ] as const;
 const syncMetrics = [["pending_jobs", "待处理通知"], ["dead_jobs", "待核实失败通知"]] as const;
 const kinds: Record<string, string> = { order: "订单", question: "问答", message: "消息", claim: "投诉", item: "商品", sync_failure: "同步异常" };
 const states: Record<string, string> = { paid: "已付款", cancelled: "已取消", awaiting_dispatch: "待发货", label_printed: "已打印面单",
   logistics_exception: "物流异常", shipment_cancelled: "物流取消", delivered: "已签收", shipped: "已发货", in_transit: "运输中", out_for_delivery: "派送中",
   UNANSWERED: "未回答", ANSWERED: "已回答", available: "已收录", pending_reply: "待回复", replied: "已回复 / 已处理", sent: "已发送", opened: "进行中", closed: "已关闭", paused: "暂停", active: "在售", failed: "待核实" };
+function workStatus(row: WorkRow): string {
+  if (row.kind === "claim" && row.status === "opened" && row.pending !== undefined) {
+    if (row.pending) return "待处理";
+    if (row.claim_responsible === "buyer" && row.claim_evidence === "verified") return "等待买家";
+    if (row.claim_responsible === "mediator" && row.claim_evidence === "verified") return "等待平台";
+    return "待核实";
+  }
+  return states[row.status] ?? row.status;
+}
 const date = (value: string) => new Date(value).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
 const beijingMinute = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
@@ -127,9 +136,11 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
       return Date.parse(b.observed_at) - Date.parse(a.observed_at);
     });
     return sorted.length ? <ul className="operations-list">{sorted.map((row, index) => <li key={row.store_id + row.site + row.kind + row.resource_id + index}>
-      <div><strong>{kinds[row.kind] ?? row.kind} · {states[row.status] ?? row.status}</strong>
+      <div><strong>{kinds[row.kind] ?? row.kind} · {workStatus(row)}</strong>
         <span>{stores.find(s => s.store_id === row.store_id)?.nickname || "店铺"} · {SITE_NAMES[row.site] ?? (row.site || "站点未确认")} · {row.kind === "message" ? "会话 " : ""}{row.resource_id}</span></div>
-      <div className="operations-row-time">{row.due_at && <strong>缓存期限：{date(row.due_at)}</strong>}<span>{date(row.observed_at)}</span>
+      <div className="operations-row-time">{row.due_at && <strong>{row.kind === "claim" ? "处理期限：" : "缓存期限："}{date(row.due_at)}</strong>}<span>{date(row.observed_at)}</span>
+        {row.kind === "claim" && row.pending && !row.due_at && <span>期限待核实</span>}
+        {row.kind === "claim" && row.claim_evidence && row.claim_evidence !== "verified" && <span title="责任或期限证据尚不完整，已确认的待办仍保留">待核实</span>}
         {todos && row.kind === "order" && <button type="button" onClick={() => onNavigate("orders")}>订单管理</button>}
         {todos && row.kind === "item" && <button type="button" onClick={() => onNavigate("published")}>已刊登商品</button>}
       </div>
@@ -167,7 +178,7 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
           const stale = Boolean(error && currentRows?.messages);
           const title = description + "；通知覆盖未完全核实，不代表平台全部待办" +
             (metric && scopes > 0 ? "；已观察 " + metric.observed_scopes + "/" + scopes + " 个授权范围" : "；暂无可用数据") +
-            (uncertain > 0 ? "；另有 " + uncertain + " 条未分类索赔未计入" : "") +
+            (uncertain > 0 ? "；" + uncertain + " 条索赔证据待核实（可能包含已计入待办的索赔）" : "") +
             (stale ? "；显示上次同步结果" : "");
           return <article className="operations-kpi" key={key} title={title}
             aria-label={label + "：" + (count == null ? "暂无可用数据" : count + "（已同步记录）")}>
@@ -175,7 +186,7 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
             {(partial || stale || uncertain > 0) && <small>{[
               stale ? "上次同步" : "",
               partial ? (metric?.observed_scopes === 0 ? "尚无已同步范围" : "部分范围已同步") : "",
-              uncertain > 0 ? "另有待核实索赔" : "",
+              uncertain > 0 ? "有索赔待核实" : "",
             ].filter(Boolean).join(" · ")}</small>}
           </article>;
         })}

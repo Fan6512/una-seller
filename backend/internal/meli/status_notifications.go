@@ -27,6 +27,7 @@ type marketplaceStatusNotice struct {
 	subStatus *string
 
 	dueAt *time.Time
+	claim claimResponsibility
 
 	updated, checked time.Time
 }
@@ -89,6 +90,19 @@ func decodeMarketplaceStatusNotice(raw json.RawMessage, job notifications.Job, a
 		if _, err := customerSeller(auth, job.NotificationUserID, n.sourceSeller, p.SiteID); err != nil {
 			return n, err
 		}
+		n.claim.sellerRole = p.Players[selected].Role
+		for i, player := range p.Players {
+			if player.Role == n.claim.sellerRole {
+				n.claim.sellerRoleCount++
+			}
+			if i != selected && (player.Role == "respondent" || player.Role == "complainant") && player.Role != n.claim.sellerRole {
+				n.claim.otherRoleCount++
+				if orderNumber(player.ID.String()) && player.ID.String() != "0" && player.ID.String() != n.sourceSeller {
+					n.claim.otherRole = player.Role
+				}
+			}
+		}
+		n.claim.actionsKnown = p.Players[selected].AvailableActions != nil
 		// Store only the identified seller's advertised action names, as
 		// read-only metadata. A deadline is urgent only when mandatory=true.
 		actions := map[string]bool{}
@@ -97,12 +111,14 @@ func decodeMarketplaceStatusNotice(raw json.RawMessage, job notifications.Job, a
 				return n, ErrOrderInvalidResponse
 			}
 			actions[action.Action] = true
-			if !action.Mandatory || action.DueDate == "" {
+			if !action.Mandatory {
 				continue
 			}
+			n.claim.mandatory = true
 			due, err := time.Parse(time.RFC3339, action.DueDate)
 			if err != nil {
-				return n, ErrOrderInvalidResponse
+				n.claim.mandatoryDateIncomplete = true
+				continue
 			}
 			if n.dueAt == nil || due.Before(*n.dueAt) {
 				n.dueAt = &due
@@ -207,6 +223,16 @@ func (s *Service) prepareMarketplaceStatusNotification(ctx context.Context, job 
 	if err != nil {
 		return notifications.VerifiedResource{}, err
 	}
+	if job.Topic == "marketplace_claims" && n.status == "opened" {
+		// The detail endpoint is supplemental. Keep resource evidence even
+		// when it is partial/unavailable; orderGET still shares the rate gate.
+		var detail json.RawMessage
+		detailStatus, detailErr := s.orderGET(ctx, auth.AccessToken, prefix+job.ResourceID+"/detail", &detail)
+		if ctx.Err() != nil {
+			return notifications.VerifiedResource{}, ctx.Err()
+		}
+		applyClaimDetail(&n, detail, detailStatus, detailErr)
+	}
 	return notifications.VerifiedResource{
 		Topic: job.Topic, ResourceID: n.id, SellerID: n.seller,
 		Apply: func(ctx context.Context, tx notifications.LocalWriter) error {
@@ -222,16 +248,22 @@ func writeMarketplaceStatusNotice(ctx context.Context, tx notifications.LocalWri
 	switch job.Topic {
 	case "marketplace_claims":
 		_, err := tx.Exec(ctx, `INSERT INTO app.meli_claim_notifications AS c
-(store_id,owner_user_id,parent_seller_id,seller_id,site_id,claim_id,resource_type,related_id,status,stage,claim_type,reason_code,due_at,allowed_actions,last_updated,checked_at)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+(store_id,owner_user_id,parent_seller_id,seller_id,site_id,claim_id,resource_type,related_id,status,stage,claim_type,reason_code,due_at,allowed_actions,last_updated,checked_at,
+seller_mandatory,action_responsible,detail_responsible_raw,detail_due_at,detail_due_state,detail_http_status,claim_evidence,claim_evidence_checked_at)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$16)
 ON CONFLICT(store_id,site_id,seller_id,claim_id) DO UPDATE SET
 resource_type=EXCLUDED.resource_type,related_id=EXCLUDED.related_id,status=EXCLUDED.status,
 stage=EXCLUDED.stage,claim_type=EXCLUDED.claim_type,reason_code=EXCLUDED.reason_code,
 due_at=EXCLUDED.due_at,allowed_actions=EXCLUDED.allowed_actions,
+seller_mandatory=EXCLUDED.seller_mandatory,action_responsible=EXCLUDED.action_responsible,
+detail_responsible_raw=EXCLUDED.detail_responsible_raw,detail_due_at=EXCLUDED.detail_due_at,
+detail_due_state=EXCLUDED.detail_due_state,detail_http_status=EXCLUDED.detail_http_status,
+claim_evidence=EXCLUDED.claim_evidence,claim_evidence_checked_at=EXCLUDED.claim_evidence_checked_at,
 last_updated=EXCLUDED.last_updated,checked_at=EXCLUDED.checked_at
 WHERE c.owner_user_id=EXCLUDED.owner_user_id AND c.parent_seller_id=EXCLUDED.parent_seller_id
 AND (c.last_updated,c.checked_at)<=(EXCLUDED.last_updated,EXCLUDED.checked_at)`,
-			job.StoreID, job.OwnerID, job.ParentSellerID, n.seller, n.site, n.id, n.resourceType, n.related, n.status, n.stage, n.kind, n.reason, n.dueAt, n.actions, n.updated, n.checked)
+			job.StoreID, job.OwnerID, job.ParentSellerID, n.seller, n.site, n.id, n.resourceType, n.related, n.status, n.stage, n.kind, n.reason, n.dueAt, n.actions, n.updated, n.checked,
+			n.claim.mandatory, n.claim.responsible, n.claim.rawResponsible, n.claim.detailDue, n.claim.dueState(), n.claim.httpStatus, n.claim.evidenceState())
 		return err
 	case "marketplace_items":
 		_, err := tx.Exec(ctx, `INSERT INTO app.meli_item_notifications AS c

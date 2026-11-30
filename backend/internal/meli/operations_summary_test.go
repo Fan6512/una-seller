@@ -133,9 +133,38 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 	if err != nil || claimMetrics.Claims.Pending == nil || *claimMetrics.Claims.Pending != 1 {
 		t.Fatalf("mandatory claim deadline count: %+v %v", claimMetrics, err)
 	}
-	// Restore the original fixture so the existing todo assertions remain independent.
-	if _, err := db.Exec(ctx, `UPDATE app.meli_claim_notifications SET due_at=NULL WHERE store_id=$1 AND claim_id='1'`, storeA); err != nil {
+	// Detail-only seller responsibility remains a todo without a fabricated deadline.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_claim_notifications SET due_at=NULL,
+		action_responsible='seller',claim_evidence='incomplete',claim_evidence_checked_at=checked_at
+		WHERE store_id=$1 AND claim_id='1'`, storeA); err != nil {
 		t.Fatal(err)
+	}
+	pending, err := svc.OperationsOverview(ctx, ownerA, storeA, "MLB")
+	if err != nil || pending.Messages.Claims.Pending == nil || *pending.Messages.Claims.Pending != 1 ||
+		pending.Messages.Claims.Uncertain != 1 || len(pending.Todos) != 3 {
+		t.Fatalf("seller responsibility without deadline: %+v %v", pending, err)
+	}
+	for _, row := range pending.Todos {
+		if row.Kind == "claim" && (!row.Pending || row.DueAt != nil || row.ClaimEvidence != "incomplete") {
+			t.Fatalf("claim todo evidence: %+v", row)
+		}
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_claim_notifications SET action_responsible='buyer',
+		claim_evidence='verified' WHERE store_id=$1 AND claim_id='1'`, storeA); err != nil {
+		t.Fatal(err)
+	}
+	waiting, err := svc.OperationsOverview(ctx, ownerA, storeA, "MLB")
+	if err != nil || waiting.Messages.Claims.Pending == nil || *waiting.Messages.Claims.Pending != 0 || len(waiting.Todos) != 2 {
+		t.Fatalf("buyer responsibility must not be a seller todo: %+v %v", waiting, err)
+	}
+	// A legacy writer changes checked_at without the new evidence marker.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_claim_notifications SET checked_at=checked_at+interval '1 second'
+		WHERE store_id=$1 AND claim_id='1'`, storeA); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := svc.operationsMessages(ctx, ownerA, storeA, "MLB", got)
+	if err != nil || legacy.Claims.Pending != nil || legacy.Claims.Uncertain != 1 {
+		t.Fatalf("legacy writer must not reuse stale detail: %+v %v", legacy, err)
 	}
 	emptySite, err := svc.operationsMessages(ctx, ownerA, storeA, "MLM", got)
 	if err != nil || emptySite.ScopeCount != 0 || emptySite.Questions.Pending != nil {
@@ -227,7 +256,7 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 	if _, err := svc.ConfirmExpectedOrderProfit(ctx, ownerA, storeA, ps, "901", confirmed.Revision, "9", "0", false); err == nil {
 		t.Fatal("changed billing evidence accepted old revision")
 	}
-	if len(overview.Activity) != 9 || len(overview.Todos) != 3 {
+	if len(overview.Activity) != 9 || len(overview.Todos) != 2 {
 		t.Fatalf("filtered activity/todos: %+v", overview)
 	}
 	for _, row := range overview.Todos {
@@ -243,7 +272,7 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	processed, err := svc.OperationsOverview(ctx, ownerA, storeA, "MLB")
-	if err != nil || len(processed.Todos) != 3 || processed.Stores[0].PendingMessages == nil || *processed.Stores[0].PendingMessages != 0 {
+	if err != nil || len(processed.Todos) != 2 || processed.Stores[0].PendingMessages == nil || *processed.Stores[0].PendingMessages != 0 {
 		t.Fatalf("late old message reopened replied conversation: %+v %v", processed, err)
 	}
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_customer_notifications
@@ -253,7 +282,7 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	reopened, err := svc.OperationsOverview(ctx, ownerA, storeA, "MLB")
-	if err != nil || len(reopened.Todos) != 4 || reopened.Stores[0].PendingMessages == nil || *reopened.Stores[0].PendingMessages != 1 {
+	if err != nil || len(reopened.Todos) != 3 || reopened.Stores[0].PendingMessages == nil || *reopened.Stores[0].PendingMessages != 1 {
 		t.Fatalf("new messages did not reopen exactly one conversation: %+v %v", reopened, err)
 	}
 	if reopened.Messages.Messages.Pending == nil || *reopened.Messages.Messages.Pending != 1 {

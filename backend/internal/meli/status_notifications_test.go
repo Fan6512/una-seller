@@ -27,6 +27,9 @@ func TestMarketplaceStatusNotificationsPostgres(t *testing.T) {
 {"action":"refund","mandatory":true,"due_date":"2026-11-23T09:00:00.000Z"},
 {"action":"allow_return","mandatory":false,"due_date":"2026-11-24T09:00:00.000Z"}]},
 {"type":"receiver","role":"complainant","user_id":111}]}`, status, updated)
+		case "/marketplace/v2/claims/123/detail":
+			w.WriteHeader(http.StatusPartialContent)
+			fmt.Fprint(w, `{"action_responsible":"respondent","due_date":null}`)
 		case "/marketplace/items/MLB123":
 			fmt.Fprint(w, `{"id":"MLB123","site_id":"MLB","seller_id":987654,"status":"paused","sub_status":["under_review"],
 "price":29.87,"available_quantity":0,"last_updated":"2026-11-22T00:00:00Z"}`)
@@ -44,6 +47,13 @@ func TestMarketplaceStatusNotificationsPostgres(t *testing.T) {
 	}
 	if err := c.apply(t, first); err != nil {
 		t.Fatal(err)
+	}
+	if got := c.count(t, `SELECT count(*) FROM app.meli_claim_notifications WHERE store_id=$1
+AND claim_id='123' AND seller_mandatory AND action_responsible='seller'
+AND detail_responsible_raw='respondent' AND detail_http_status=206 AND detail_due_state='null'
+AND claim_evidence='incomplete' AND due_at='2026-11-23T09:00:00Z'::timestamptz
+AND claim_evidence_checked_at=checked_at`, c.store); got != 1 {
+		t.Fatal("partial detail erased mandatory claim evidence")
 	}
 	closed.Store(true)
 	newer, err := c.prepare(t, job)
@@ -115,8 +125,29 @@ func TestClaimActionScopeAndMandatoryDeadline(t *testing.T) {
 	if _, err := decodeMarketplaceStatusNotice(payload("987655", actions), job, auth, time.Now()); !errors.Is(err, notifications.ErrScope) {
 		t.Fatalf("notification user disambiguated two mapped participants: %v", err)
 	}
-	if _, err := decodeMarketplaceStatusNotice(payload("111", `[{"action":"refund","mandatory":true,"due_date":"bad"}]`), job, auth, time.Now()); !errors.Is(err, ErrOrderInvalidResponse) {
-		t.Fatalf("invalid mandatory deadline accepted: %v", err)
+	n, err = decodeMarketplaceStatusNotice(payload("111", `[{"action":"refund","mandatory":true,"due_date":"bad"}]`), job, auth, time.Now())
+	if err != nil || !n.claim.mandatory || !n.claim.mandatoryDateIncomplete || n.dueAt != nil {
+		t.Fatalf("invalid mandatory deadline must retain obligation without invented date: %+v %v", n, err)
+	}
+	applyClaimDetail(&n, json.RawMessage(`{"action_responsible":"complainant","due_date":null}`), http.StatusPartialContent, nil)
+	if n.claim.responsible != "seller" || n.claim.evidence != "incomplete" {
+		t.Fatalf("seller complainant responsibility not resolved: %+v", n.claim)
+	}
+	n, err = decodeMarketplaceStatusNotice(payload("111", actions), job, auth, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyClaimDetail(&n, json.RawMessage(`{"action_responsible":"respondent","due_date":null}`), http.StatusOK, nil)
+	if n.claim.responsible != "buyer" || n.claim.evidence != "conflict" || n.dueAt == nil {
+		t.Fatalf("conflict must retain mandatory obligation: %+v", n.claim)
+	}
+	n, err = decodeMarketplaceStatusNotice(payload("111", `[]`), job, auth, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyClaimDetail(&n, json.RawMessage(`{"action_responsible":"mediator","due_date":null}`), http.StatusOK, nil)
+	if n.claim.responsible != "mediator" || n.claim.evidence != "verified" {
+		t.Fatalf("mediator responsibility: %+v", n.claim)
 	}
 }
 
