@@ -129,6 +129,15 @@ func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
 		a.orders(w, r, orderPath[0], tail)
 		return
 	}
+	listingSyncParts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/stores/"), "/")
+	if len(listingSyncParts) == 3 && listingSyncParts[0] != "" &&
+		listingSyncParts[1] == "published-listings" && listingSyncParts[2] == "sync" {
+		owner, ok := a.requireOwner(w, r)
+		if ok {
+			a.publishedListingSync(w, r, owner, listingSyncParts[0])
+		}
+		return
+	}
 	descriptionParts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/stores/"), "/")
 	if len(descriptionParts) == 4 && descriptionParts[0] != "" && descriptionParts[1] == "published-listings" &&
 		descriptionParts[2] != "" && descriptionParts[3] == "description" {
@@ -405,4 +414,81 @@ func writeListingError(w http.ResponseWriter, status int, code, message string, 
 		}
 	}
 	writeJSON(w, status, response)
+}
+
+
+func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, owner, store string) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !a.service.ListingTasksEnabled() {
+		writeError(w, http.StatusServiceUnavailable, "background listing sync is not enabled")
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		w.Header().Set("Allow", "GET, POST")
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	query := r.URL.Query()
+	scope := meli.ListingScope{Site: query.Get("site"), Logistic: query.Get("logistic_type")}
+	if scope.Site == "" {
+		scope.Site = "CBT"
+	}
+	if r.Method == http.MethodGet {
+		status, err := a.service.GetListingTaskStatus(r.Context(), owner, store, scope)
+		switch {
+		case err == nil:
+			writeJSON(w, http.StatusOK, status)
+		case errors.Is(err, meli.ErrListingTaskNotFound):
+			writeError(w, http.StatusNotFound, "listing sync task not found")
+		case errors.Is(err, meli.ErrStoreNotFound):
+			writeError(w, http.StatusNotFound, "store not found")
+		case errors.Is(err, meli.ErrSiteNotAuthorized):
+			writeError(w, http.StatusForbidden, "marketplace site is not verified")
+		default:
+			writeError(w, http.StatusInternalServerError, "listing sync status unavailable")
+		}
+		return
+	}
+	if query.Has("skip_invalid") {
+		if query.Get("skip_invalid") != "1" {
+			writeError(w, http.StatusBadRequest, "invalid listing review confirmation")
+			return
+		}
+		var body struct {
+			ListingID string `json:"listing_id"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body); err != nil || body.ListingID == "" {
+			writeError(w, http.StatusBadRequest, "invalid listing review confirmation")
+			return
+		}
+		if err := a.service.SkipListingTaskItem(r.Context(), owner, store, scope, body.ListingID); err != nil {
+			if errors.Is(err, meli.ErrListingReviewChanged) {
+				writeError(w, http.StatusConflict, "listing review changed or cannot be skipped")
+			} else if errors.Is(err, meli.ErrStoreNotFound) {
+				writeError(w, http.StatusNotFound, "store not found")
+			} else {
+				writeError(w, http.StatusInternalServerError, "listing review could not be confirmed")
+			}
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"state": "queued"})
+		return
+	}
+	id, err := a.service.StartListingTask(r.Context(), owner, store, scope)
+	if err != nil {
+		switch {
+		case errors.Is(err, meli.ErrStoreNotFound):
+			writeError(w, http.StatusNotFound, "store not found")
+		case errors.Is(err, meli.ErrSiteNotAuthorized):
+			writeError(w, http.StatusForbidden, "marketplace site is not verified")
+		case errors.Is(err, meli.ErrListingAuthorizationChanged):
+			writeError(w, http.StatusConflict, "store authorization changed")
+		case errors.Is(err, meli.ErrReauthorizationRequired), errors.Is(err, meli.ErrRefreshUnknown):
+			writeError(w, http.StatusConflict, "store needs reauthorization")
+		default:
+			writeError(w, http.StatusServiceUnavailable, "listing sync task could not be started")
+		}
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"task_id": id, "state": "queued"})
 }
