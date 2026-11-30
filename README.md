@@ -2,6 +2,10 @@
 
 > **当前阶段：最简自用 ERP 的开发准备。** 只做 Mercado Libre 运营；Windows/macOS 双平台桌面客户端；Amazon 仅作为商品研究和采集来源；暂不建设支付、订阅、计费及商业化 SaaS 后台。
 
+> **软件许可：完全闭源的专有商业许可（Proprietary / All Rights Reserved）。** 本项目不提供开源许可。未经权利人事先书面授权，不得在授权范围外使用、复制、修改、分发、部署或商业化。商业合作须另行签署书面许可协议。第三方组件仍按各自许可执行。详见 [LICENSE](LICENSE)。
+>
+> **License:** Proprietary and closed-source. No open-source license is granted. Commercial use requires a separate written license. Third-party components remain subject to their own licenses. See [LICENSE](LICENSE).
+
 ## 先读这两份
 
 - [开发原则与技术地基（Foundation v2.1）](docs/architecture/FOUNDATION.md)：第一性原理、真实问题优先、简单可用、安全不过度。

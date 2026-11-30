@@ -1,0 +1,69 @@
+# UNA SELLER PROPRIETARY SOFTWARE LICENSE
+
+Copyright (c) 2026 FAN BINPENG. All rights reserved.
+
+This repository and the project materials contained in it—including source code, object code, software, architecture, designs, user interfaces, documentation, schemas, scripts, and project-specific assets (collectively, the "Project Materials")—are proprietary and closed-source, except for third-party components that are expressly identified as being subject to separate license terms.
+
+## 1. No Open-Source License
+
+The Project Materials are not offered under the MIT, Apache-2.0, GPL, AGPL, BSD, or any other open-source license. No general license or other permission is granted by the availability, possession, download, or inspection of the Project Materials.
+
+If and to the extent a repository or any Project Materials have been made public through GitHub, Section D.5 of GitHub's Terms of Service (or its successor provision) grants other GitHub users a nonexclusive, worldwide license to use, display, perform, and reproduce that public content by forking, but only through the GitHub Service and as permitted by GitHub's functionality. This License does not revoke or modify those platform-specific rights, including rights that may continue where other users have forked the content. Those rights do not constitute a separate license for off-platform distribution or independent commercial exploitation.
+
+## 2. Restrictions
+
+Subject to Section 1 and except where the rights holder has given prior express written permission or where rights cannot lawfully be restricted, you may not:
+
+- use, execute, install, or deploy the Project Materials;
+- copy, reproduce, modify, adapt, translate, or create derivative works from the Project Materials;
+- publish, distribute, sublicense, sell, rent, lease, or otherwise make the Project Materials available to any third party;
+- incorporate the Project Materials into another product or service, or offer a product or service based on them, including as hosted software or SaaS;
+- remove, obscure, or alter copyright, proprietary, or other rights notices; or
+- to the extent permitted by applicable law, reverse engineer, decompile, or disassemble the Project Materials.
+
+## 3. Commercial Licensing
+
+Commercial use, deployment, redistribution, resale, white-labeling, sublicensing, and provision of hosted services based on the Project Materials require a separate written license agreement signed by the rights holder. Any such agreement must define the authorized scope, users, territory, term, and other applicable conditions. No commercial rights arise by implication.
+
+For commercial licensing inquiries, contact the rights holder through the official project owner or maintainer. Do not assume that a GitHub account, organization membership, repository access, or a contribution grants commercial rights.
+
+## 4. Third-Party Components
+
+Third-party libraries, tools, fonts, icons, assets, and other materials remain subject to their own applicable license terms and notices. This License does not replace, expand, or restrict those separate licenses. Where a third-party license grants rights that differ from this License, that third-party license governs the relevant third-party component only.
+
+## 5. Contributions
+
+This License does not retroactively relicense contributions or other materials submitted before this License was merged into the repository's default branch. The ownership of those materials remains with their respective rights holders, subject to any permissions already granted under applicable law or the GitHub Terms of Service while the repository or relevant content was public.
+
+For contributions submitted after this License has been merged into the repository's default branch, Section D.6 of the GitHub Terms of Service (or its successor provision) may apply the repository's license terms to that contributed content. A contributor must have the rights necessary to make that grant. This provision does not, by itself, transfer ownership of a contribution to the Project rights holder.
+
+Before incorporating a third-party contribution into a commercial product, distributing it, sublicensing it, or otherwise exercising rights that require broader permission, the Project rights holder must obtain a separate written contributor agreement or other written permission sufficient for the intended use. A separate signed agreement may specify different terms and will control to the extent of any conflict.
+
+## 6. No Warranty or Support
+
+To the maximum extent permitted by applicable law, the Project Materials are provided "AS IS", without warranties or conditions of any kind. No maintenance, support, updates, or service-level commitment is provided unless separately agreed in writing.
+
+## 7. Reservation of Rights and Language
+
+All rights not expressly granted in a separate written agreement or by mandatory applicable law are reserved by the rights holder. If any provision of this License is unenforceable under applicable law, the remaining provisions continue to apply to the maximum extent permitted.
+
+This License is provided in English and Chinese for convenience. If the two versions conflict or differ in interpretation, the English version prevails.
+
+---
+
+# 中文说明（与英文条款共同阅读）
+
+**权利人：FAN BINPENG。**
+
+**UNA Seller 是完全闭源的专有软件项目，不是开源软件。**
+
+1. **权利保留**：除明确标注并适用独立许可的第三方组件外，项目源代码、目标代码、软件、架构、界面设计、文档、数据结构、脚本及项目专属素材均保留专有权利。
+2. **不授予一般使用许可**：访问、查看、下载、持有项目材料本身，不代表获得一般使用、部署、复制、修改、制作衍生作品、发布或分发许可。
+3. **GitHub 平台例外**：仓库或材料曾在 GitHub 公开时，GitHub《服务条款》可能已经授予用户在 GitHub 平台功能范围内查看和 Fork 的有限权限。本声明不追溯撤销该等既有权限，也不将其扩大为独立的商业许可。
+4. **禁止未经授权的使用**：未经权利人事先明确书面许可，不得在许可范围外使用、运行、部署、复制、修改、翻译、制作衍生作品、发布、分发、转授权、销售、出租、托管或以 SaaS 等方式向第三方提供项目材料；在适用法律允许限制的范围内，不得反向工程、反编译或反汇编。
+5. **商业授权**：商业部署、销售、转售、白标、再许可、托管服务及基于本项目的商业化使用，必须另行签署书面许可协议。协议应明确授权范围、用户范围、地域、期限及其他条件。不得推定商业授权。
+6. **第三方组件**：第三方依赖、字体、图标、素材及其他第三方内容仍按其各自许可执行，本声明不改变其许可。
+7. **贡献与支持**：本许可不追溯重新许可其合并进入仓库默认分支前已提交的贡献，相关权利仍归各自权利人所有，但受提交时已授予的法律或 GitHub《服务条款》权限约束。对于本许可合并进入仓库默认分支后提交的贡献，GitHub《服务条款》D.6 条（或其后继条款）可能使该贡献适用仓库许可；贡献者必须拥有作出该授权所需的权利。该规则本身不转让贡献的著作权。将第三方贡献纳入商业产品、分发或再许可前，权利人必须另行取得足以覆盖预期用途的书面贡献协议或授权。本项目不默认提供维护、技术支持、更新或服务等级承诺。
+8. **权利保留与语言**：除另行签署的书面协议或适用法律强制规定外，所有权利均予保留。本文件提供中英文版本；如两种文本存在冲突或解释差异，以英文版本为准。
+
+本文件用于明确项目的专有许可政策，不替代针对具体司法辖区、权利归属或商业交易的正式法律审查。
