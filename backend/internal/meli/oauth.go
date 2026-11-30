@@ -31,14 +31,14 @@ var ErrSellerOwned = errors.New("seller account already belongs to another user"
 var ErrStoreNotFound = errors.New("store not found")
 
 type Config struct {
-	ClientID           string
-	ClientSecret       string
-	RedirectURI        string
-	PKCE               bool
+	ClientID            string
+	ClientSecret        string
+	RedirectURI         string
+	PKCE                bool
 	TokenEncryptionKey  string
 	ListingTasksEnabled bool
 	// HTTPClient is optional. A nil value uses the standard restricted client.
-	HTTPClient *http.Client
+	HTTPClient          *http.Client
 }
 
 type Service struct {
