@@ -14,6 +14,7 @@ import TitleModeSettingsPage from "./TitleModeSettingsPage";
 import { cachedStores, checkStoreConnection, listStores, watchStoreList } from "./stores";
 import { checkStoresOnLogin, resolveManualStoreCheck, storeHealthFromList, type StoreHealth } from "./storeLoginCheck";
 import PublishedListingsPage from "./PublishedListingsPage";
+import ListingSyncMonitor from "./ListingSyncMonitor";
 import OrdersPage from "./OrdersPage";
 import OperationsPage from "./OperationsPage";
 import WorkingDraftEditor from "./WorkingDraftEditor";
@@ -250,8 +251,6 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
   feedbackSound: boolean; setFeedbackSound: (enabled: boolean) => void;
 }) {
   const [section, setSection] = useState<DesktopSection>("operations");
-  const [publishedVisited, setPublishedVisited] = useState(false);
-  useEffect(() => { if (section === "published") setPublishedVisited(true); }, [section]);
   const [workspaceTab,setWorkspaceTab] = useState<"inbox"|"products">("inbox");
   const [showTransferred,setShowTransferred] = useState(false);
   const [checked,setChecked] = useState<Set<string>>(()=>new Set());
@@ -483,6 +482,7 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
         onSettings={() => { if (!leavingDirty()) return; setSettings(true); setSettingsSection("updates"); }} />
       <div className="desktop-content">
       <OperationFeedbackToaster sound={feedbackSound} />
+      <ListingSyncMonitor />
       <main className="main-content">
         {settings && <>
           <nav className="settings-navigation" aria-label="设置分类">
@@ -519,8 +519,8 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
             }
           }} />}
         </>}
-        {publishedVisited && <div hidden={section !== "published" || settings} data-motion-view="true"><PublishedListingsPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} /></div>}
-        {section === "published" ? null : section === "orders" ? <div hidden={settings} data-motion-view="true"><OrdersPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings} /></div>
+        {section === "published" ? <div hidden={settings} data-motion-view="true"><PublishedListingsPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} /></div>
+          : section === "orders" ? <div hidden={settings} data-motion-view="true"><OrdersPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings} /></div>
           : section === "operations" ? (!settings && <OperationsPage onNavigate={target => { if (!leavingDirty()) return; setSection(target); }} />)
           : section === "afterSales" ? (!settings && <section className="desktop-module-preview">
               <div className="page-heading"><h1>售后管理</h1></div>
