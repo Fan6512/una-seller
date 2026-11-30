@@ -46,11 +46,11 @@ function taskDescription(task: ListingSyncTask) {
       : listingErrorMessage(task.error_code);
     return label + " · 等待人工核实 · " + reason + " · " + counts;
   }
-  if (task.state === "queued") {
-    return label + " · 任务排队中 · " + counts + " · 服务器后台同步中，关闭客户端不影响同步";
-  }
   if (task.state === "retry_wait") {
     return label + " · 等待自动重试 · " + counts + " · 服务器后台同步中，关闭客户端不影响同步";
+  }
+  if (task.state === "queued" && !task.scan_complete && task.discovered === 0) {
+    return label + " · 任务排队中 · " + counts + " · 服务器后台同步中，关闭客户端不影响同步";
   }
   if (!task.scan_complete) {
     return label + " · 已发现 " + progress.count + "/" + (progress.total ?? "未知") +
@@ -132,7 +132,8 @@ export default function ListingSyncMonitor() {
           const needsReview = running.some(task => task.state === "needs_review");
           const rateLimited = running.some(task => task.state === "retry_wait" && task.error_code === "listing_rate_limited");
           const retrying = running.some(task => task.state === "retry_wait");
-          const queued = running.every(task => task.state === "queued");
+          const waitingToStart = running.every(task =>
+            task.state === "queued" && !task.scan_complete && task.discovered === 0);
           const detailProcessing = executingTasks.length > 0 && executingTasks.every(task => task.scan_complete);
           const title = needsReview
             ? "商品同步暂停，等待人工核实"
@@ -140,7 +141,7 @@ export default function ListingSyncMonitor() {
               ? "商品同步遇到限流，稍后自动继续"
               : retrying
                 ? "商品同步暂时中断，稍后自动继续"
-                : queued
+                : waitingToStart
                   ? "商品同步任务排队中"
                   : detailProcessing ? "正在处理商品详情" : "正在扫描商品";
           const saved = running.reduce((sum, task) => sum + task.saved, 0);
