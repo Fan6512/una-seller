@@ -109,18 +109,22 @@ export default function ListingSyncMonitor() {
             ? "商品同步遇到限流，稍后自动继续"
             : running.every(task => task.scan_complete) ? "正在保存商品详情" : "正在后台扫描商品";
           const description = running.length === 1
-            ? taskDescription(running[0])
+            ? taskDescription(running[0]!)
             : "正在同步 " + running.length + " 个店铺/站点范围 · 已处理或发现 " + count + "/" +
               (knownTotals ? total : "未知") + " 件 · 服务器后台同步中，关闭客户端不影响同步";
           current.current.handle.update(title, progress, description);
         } else if (current.current) {
-          const finished = tasks.filter(task => current.current?.ids.includes(task.id));
-          if (finished.length === current.current.ids.length && finished.every(task => !active(task))) {
+          const previous = current.current;
+          const finished = tasks.filter(task => previous.ids.includes(task.id));
+          if (finished.length === previous.ids.length && finished.every(task => !active(task))) {
             const result = terminalResult(finished);
-            current.current.handle.finish(result.kind, result.title, result.description);
+            previous.handle.finish(result.kind, result.title, result.description);
             for (const task of finished) seenTerminal.current.add(task.id);
           } else {
-            current.current.handle.finish("warning", "商品同步状态已变化", "请重新进入已刊登商品查看服务器保存的同步结果");
+            previous.handle.finish("warning", "商品同步状态已变化", "请重新进入已刊登商品查看服务器保存的同步结果");
+          }
+          current.current = null;
+        } else {            current.current.handle.finish("warning", "商品同步状态已变化", "请重新进入已刊登商品查看服务器保存的同步结果");
           }
           current.current = null;
         } else {
