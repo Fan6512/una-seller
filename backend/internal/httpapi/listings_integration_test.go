@@ -243,6 +243,19 @@ func TestPublishedListingHandler(t *testing.T) {
 	if duplicateTask["task_id"] != taskID {
 		t.Fatalf("duplicate start created a second task: %#v", duplicateTask)
 	}
+
+	tasksRequest := httptest.NewRequest(http.MethodGet, "/api/v1/stores/listing-sync-tasks", nil)
+	tasksRequest.Header.Set("Authorization", "Bearer synthetic-session")
+	tasksResponse := httptest.NewRecorder()
+	handler.ServeHTTP(tasksResponse, tasksRequest)
+	var tasksResult struct {
+		Items []map[string]any `json:"items"`
+	}
+	if tasksResponse.Code != http.StatusOK || tasksResponse.Header().Get("Cache-Control") != "no-store" ||
+		json.Unmarshal(tasksResponse.Body.Bytes(), &tasksResult) != nil || len(tasksResult.Items) != 1 ||
+		tasksResult.Items[0]["id"] != taskID || tasksResult.Items[0]["store_id"] != store {
+		t.Fatalf("global task monitor response invalid: HTTP %d %s", tasksResponse.Code, tasksResponse.Body.String())
+	}
 	call("DELETE", "", 405, "listing_method")
 	call("POST", "?offset=1000", 400, "listing_offset")
 	call("POST", "?offset=-1", 400, "listing_offset")
