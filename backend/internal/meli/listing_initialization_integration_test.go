@@ -38,7 +38,7 @@ func TestListingInitializationCreatesOneChildPerVerifiedSiteScope(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status.ID != runID || status.State != "queued" || status.TotalScopes != 3 ||
+	if status.ID != runID || status.State != "queued" || status.TotalScopes != 3 || status.ScopesChanged ||
 		status.ActiveScopes != 3 || status.CompletedScopes != 0 || len(status.Items) != 3 {
 		t.Fatalf("unexpected parent initialization status: %+v", status)
 	}
