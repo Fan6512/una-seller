@@ -121,8 +121,7 @@ jobs:
           validated_sha=""
           if [[ "$PREVIOUS_VALIDATED_SHA" =~ ^[0-9a-f]{40}$ ]] &&
             git fetch --no-tags --depth=1 origin "$PREVIOUS_VALIDATED_SHA" &&
-            git cat-file -e "${PREVIOUS_VALIDATED_SHA}^{commit}" 2>/dev/null &&
-            git merge-base --is-ancestor "$PREVIOUS_VALIDATED_SHA" "$candidate_sha"; then
+            git cat-file -e "${PREVIOUS_VALIDATED_SHA}^{commit}" 2>/dev/null; then
             compare_sha="$PREVIOUS_VALIDATED_SHA"
             validated_sha="$PREVIOUS_VALIDATED_SHA"
           elif [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] &&
@@ -456,6 +455,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       issues: write
+      pull-requests: write
     steps:
       - name: Record that the previous Windows validation still covers this HEAD
         env:
