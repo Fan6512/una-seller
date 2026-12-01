@@ -40,11 +40,10 @@ expect $'apps/desktop/src-tauri/src/lib.rs\n.github/workflows/windows-desktop.ym
 
 # Exercise the same trusted-classifier execution form used by Windows scope.
 # The classifier source is supplied with -c, leaving stdin available for changed paths.
-actual="$(printf '%s\\n' 'backend/cmd/api/main.go' | bash -c "$(cat changed-scopes.sh)")"
-expected=
-backend=true\\ndesktop=false\\nextension=false\\npersistence=false\\nwindows=false\\nwindows_mode=none'
+actual="$(printf '%s\n' 'backend/cmd/api/main.go' | bash -c "$(cat changed-scopes.sh)")"
+expected=$'backend=true\ndesktop=false\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
 if [[ "$actual" != "$expected" ]]; then
-  printf 'FAIL: trusted classifier stdin forwarding\\nexpected:\\n%s\\ngot:\\n%s\\n' "$expected" "$actual" >&2
+  printf 'FAIL: trusted classifier stdin forwarding\nexpected:\n%s\ngot:\n%s\n' "$expected" "$actual" >&2
   exit 1
 fi
 
