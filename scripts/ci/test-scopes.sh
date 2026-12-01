@@ -38,4 +38,14 @@ expect 'deploy/una-seller/desktop.env.example' $'backend=true\ndesktop=false\nex
 expect $'apps/desktop/src-tauri/src/lib.rs\napps/desktop/src-tauri/tauri.conf.json' $'backend=false\ndesktop=true\nextension=false\npersistence=false\nwindows=true\nwindows_mode=test_nsis'
 expect $'apps/desktop/src-tauri/src/lib.rs\n.github/workflows/windows-desktop.yml' $'backend=true\ndesktop=true\nextension=true\npersistence=false\nwindows=true\nwindows_mode=signed_smoke'
 
-printf '26 scope checks PASS\n'
+# Exercise the same trusted-classifier execution form used by Windows scope.
+# The classifier source is supplied with -c, leaving stdin available for changed paths.
+actual="$(printf '%s\\n' 'backend/cmd/api/main.go' | bash -c "$(cat changed-scopes.sh)")"
+expected=
+backend=true\\ndesktop=false\\nextension=false\\npersistence=false\\nwindows=false\\nwindows_mode=none'
+if [[ "$actual" != "$expected" ]]; then
+  printf 'FAIL: trusted classifier stdin forwarding\\nexpected:\\n%s\\ngot:\\n%s\\n' "$expected" "$actual" >&2
+  exit 1
+fi
+
+printf '27 scope checks PASS\\n'
