@@ -12,10 +12,12 @@ func TestListingScanProbeScopePaginatesAndDeduplicates(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/marketplace/users/12345/items/search" ||
 			r.URL.Query().Get("search_type") != "scan" {
-			t.Fatalf("unexpected scan request: %s %s", r.Method, r.URL.String())
+			t.Errorf("unexpected scan request: %s %s", r.Method, r.URL.String())
+			http.Error(w, "unexpected scan request", http.StatusBadRequest)
+			return
 		}
 		if r.Header.Get("Authorization") != "Bearer probe-token" {
-			t.Fatal("scan request did not use the supplied in-memory token")
+			t.Errorf("scan request did not use the supplied in-memory token")
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Query().Get("scroll_id") {
