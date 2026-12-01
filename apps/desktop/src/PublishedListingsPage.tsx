@@ -194,7 +194,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
     if (item.state === "completed") return "已完成";
     if (item.state === "failed") return "失败：" + listingErrorMessage(item.error_code);
     if (item.state === "needs_review") return "等待人工核实";
-    if (item.state === "retry_wait") return "限流/等待重试";
+    if (item.state === "retry_wait") return item.error_code === "listing_scan_incomplete" ? "商品总数未对齐，等待重新扫描" : "限流/等待重试";
     if (item.state === "running") return item.scan_complete
       ? "处理详情 " + item.processed + "/" + (item.total ?? item.discovered)
       : "扫描中，已发现 " + item.discovered + "/" + (item.total ?? "未知");
@@ -417,9 +417,11 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
     {installingUpdate && <p role="status">正在启动更新安装，重启后可查看服务器同步任务。</p>}
     {task && <p role="status">
       {task.state === "queued" || task.state === "running" || task.state === "retry_wait"
-        ? task.scan_complete
-          ? `正在处理商品详情：已处理 ${task.processed}/${task.total ?? task.discovered} 件，保存 ${task.saved}，跳过 ${task.skipped}，部分响应 ${task.partial}。`
-          : `正在扫描商品：已发现 ${task.discovered}/${task.total ?? "未知"} 件。`
+        ? task.state === "retry_wait" && task.error_code === "listing_scan_incomplete"
+          ? `平台报告总数尚未全部发现，正在重新扫描：已发现 ${task.discovered}/${task.total ?? "未知"} 件。`
+          : task.scan_complete
+            ? `正在处理商品详情：已处理 ${task.processed}/${task.total ?? task.discovered} 件，保存 ${task.saved}，跳过 ${task.skipped}，部分响应 ${task.partial}。`
+            : `正在扫描商品：已发现 ${task.discovered}/${task.total ?? "未知"} 件。`
         : task.state === "completed"
           ? `同步完成：共 ${task.discovered} 件，保存 ${task.saved}，跳过 ${task.skipped}，部分响应 ${task.partial}。`
           : task.state === "needs_review"
