@@ -44,52 +44,9 @@ type ListingTaskStatus struct {
 	Review        *ListingReview `json:"review,omitempty"`
 }
 
-// Start is idempotent for an active task. A terminal task is replaced only
-// on an explicit new start; prior published listing snapshots are untouched.
-func (s *Service) startListingTask(ctx context.Context, owner, store string, scope ListingScope) (string, error) {
-	row, seller, err := s.listingScope(ctx, owner, store, scope)
-	if err != nil {
-		return "", err
-	}
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback(ctx)
-	if err := lockListingTaskScope(ctx, tx, owner, store, row); err != nil {
-		return "", err
-	}
-	var id, state, taskOwner, parent, taskSeller string
-	err = tx.QueryRow(ctx, `SELECT id::text,state,owner_user_id::text,parent_seller_id,seller_id
-		FROM app.meli_listing_tasks WHERE (store_id,site_id,logistic_type)=($1::uuid,$2,$3)
-		FOR UPDATE`, store, scope.Site, scope.Logistic).Scan(&id, &state, &taskOwner, &parent, &taskSeller)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return "", err
-	}
-	if err == nil {
-		if taskOwner != owner || parent != row.sellerID || taskSeller != seller {
-			return "", ErrListingAuthorizationChanged
-		}
-		if state != "completed" && state != "failed" {
-			return id, tx.Commit(ctx)
-		}
-		if _, err = tx.Exec(ctx, `DELETE FROM app.meli_listing_tasks WHERE id=$1::uuid`, id); err != nil {
-			return "", err
-		}
-	}
-	err = tx.QueryRow(ctx, `INSERT INTO app.meli_listing_tasks
-		(store_id,owner_user_id,parent_seller_id,site_id,logistic_type,seller_id)
-		VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6) RETURNING id::text`,
-		store, owner, row.sellerID, scope.Site, scope.Logistic, seller).Scan(&id)
-	if err != nil {
-		return "", err
-	}
-	return id, tx.Commit(ctx)
-}
-
 // Recheck the current authorization inside the same transaction that
-// advances a checkpoint. The store lock is always acquired before a task
-// lock, including start, to avoid lock-order inversions.
+// advances a checkpoint. Acquire the store lock before the task lock to
+// avoid lock-order inversions across worker and review operations.
 func lockListingTaskScope(ctx context.Context, tx pgx.Tx, owner, store string, row tokenSnapshot) error {
 	var valid bool
 	err := tx.QueryRow(ctx, `SELECT COALESCE(status='connected' AND seller_id=$3
@@ -579,6 +536,9 @@ func (s *Service) skipListingTaskItem(ctx context.Context, owner, store string, 
 		WHERE owner_user_id=$1::uuid AND store_id=$2::uuid AND site_id=$3 AND logistic_type=$4
 		AND seller_id=$5 AND parent_seller_id=$6 FOR UPDATE`,
 		owner, store, scope.Site, scope.Logistic, seller, row.sellerID).Scan(&taskID, &state, &raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrListingTaskNotFound
+	}
 	if err != nil {
 		return err
 	}
@@ -674,13 +634,6 @@ func (s *Service) retryListingTaskReview(ctx context.Context, owner, store strin
 		return ErrListingReviewChanged
 	}
 	return tx.Commit(ctx)
-}
-
-func (s *Service) StartListingTask(ctx context.Context, owner, store string, scope ListingScope) (string, error) {
-	if !s.ListingTasksEnabled() {
-		return "", errors.New("background listing sync is disabled")
-	}
-	return s.startListingTask(ctx, owner, store, scope)
 }
 
 func (s *Service) GetListingTaskStatus(ctx context.Context, owner, store string, scope ListingScope) (ListingTaskStatus, error) {
