@@ -147,8 +147,9 @@ jobs:
           fi
 
           changed="$(git diff --name-only "$compare_sha" "$candidate_sha")"
-          classifier="$(git show "$BASE_SHA:scripts/ci/changed-scopes.sh")"
-          scopes="$(printf '%s\n' "$changed" | bash -c "$classifier")"
+          classifier_path="$RUNNER_TEMP/changed-scopes.sh"
+          git show "$BASE_SHA:scripts/ci/changed-scopes.sh" > "$classifier_path"
+          scopes="$(printf '%s\n' "$changed" | bash "$classifier_path")"
           echo "Trusted base classifier output:"
           printf '%s\n' "$scopes"
           windows="$(awk -F= '$1 == "windows" { print $2 }' <<< "$scopes")"
