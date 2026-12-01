@@ -71,7 +71,7 @@ func NewReadOnlyListingScanProbe(db *pgxpool.Pool, encryptionKey string) (*Servi
 // ProbeListingScan reads one exact connected store, decrypts its existing
 // access token in memory without refreshing it, then scans each verified
 // site/logistics child seller using official GET requests only.
-func (s *Service) ProbeListingScan(ctx context.Context, storeID, expectedNickname, expectedParentSeller string) (ListingScanProbeReport, error) {
+func (s *Service) ProbeListingScan(ctx context.Context, expectedNickname string) (ListingScanProbeReport, error) {
 	started := time.Now().UTC()
 	report := ListingScanProbeReport{
 		StoreNickname: expectedNickname,
@@ -83,25 +83,25 @@ func (s *Service) ProbeListingScan(ctx context.Context, storeID, expectedNicknam
 		report.FinishedAt = time.Now().UTC()
 	}
 	if s == nil || s.db == nil || s.cipher == nil || s.client == nil || s.apiURL == "" ||
-		!validUUID(storeID) || strings.TrimSpace(expectedNickname) == "" ||
-		!sellerID.MatchString(expectedParentSeller) {
+		strings.TrimSpace(expectedNickname) == "" {
 		finish()
 		return report, errors.New("listing scan probe configuration is invalid")
 	}
 
+	var matches int
 	var owner, nickname, parentSeller, status, marketsStatus string
 	var accessCipher, marketsJSON []byte
 	var expires *time.Time
-	if err := s.db.QueryRow(ctx, `SELECT owner_user_id::text,nickname,seller_id,status,
+	if err := s.db.QueryRow(ctx, `SELECT count(*) OVER(),owner_user_id::text,nickname,seller_id,status,
 		access_token_ciphertext,access_token_expires_at,marketplaces,marketplaces_status
-		FROM app.meli_store_connections WHERE id=$1::uuid`, storeID).
-		Scan(&owner, &nickname, &parentSeller, &status, &accessCipher, &expires, &marketsJSON, &marketsStatus); err != nil {
+		FROM app.meli_store_connections WHERE nickname=$1 ORDER BY id LIMIT 2`, expectedNickname).
+		Scan(&matches, &owner, &nickname, &parentSeller, &status, &accessCipher, &expires, &marketsJSON, &marketsStatus); err != nil {
 		finish()
 		return report, errors.New("listing scan probe store lookup failed")
 	}
-	if nickname != expectedNickname || parentSeller != expectedParentSeller {
+	if matches != 1 || nickname != expectedNickname || !sellerID.MatchString(parentSeller) {
 		finish()
-		return report, errors.New("listing scan probe store identity mismatch")
+		return report, errors.New("listing scan probe store nickname is not unique or identity is invalid")
 	}
 	if err := tokenStatusError(status); err != nil {
 		finish()
