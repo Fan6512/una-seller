@@ -109,7 +109,7 @@ func (s *Service) ProbeListingScan(ctx context.Context, expectedNickname string)
 	}
 	// Read only the encrypted Access Token. Never read, decrypt, refresh, or
 	// rotate the stored Refresh Token during this one-off diagnostic.
-	if expires == nil || !expires.After(time.Now().Add(5*time.Minute)) {
+	if expires == nil || !expires.After(time.Now().Add(2*time.Minute)) {
 		finish()
 		return report, errors.New("listing scan probe access token is expired or too close to expiry")
 	}
