@@ -231,7 +231,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
     </p>
     {loading && <p role="status">正在读取服务器初始化状态…</p>}
     {status && <p role="status">{stateLabel} · {progressText}</p>}
-    {status?.scopes_changed && <p role="alert">当前店铺的站点或卖家映射已变化。旧任务进度已保留；请等待旧任务结束后，再按当前已验证映射重新初始化。</p>}
+    {status?.scopes_changed && <p role="alert">当前店铺的站点或卖家映射已变化。这里显示的是旧范围的进度，不代表新范围已同步；旧任务结束后，可按当前已验证映射重新初始化。</p>}
     {!status && !loading && verified && <p>{progressText}</p>}
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert">{error}</p>}
