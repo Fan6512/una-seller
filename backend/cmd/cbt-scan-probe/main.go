@@ -13,8 +13,8 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 4 {
-		fmt.Fprintln(os.Stderr, "usage: cbt-scan-probe STORE_UUID EXPECTED_NICKNAME EXPECTED_PARENT_SELLER_ID")
+	if len(os.Args) != 2 {
+		fmt.Fprintln(os.Stderr, "usage: cbt-scan-probe UNIQUE_STORE_NICKNAME")
 		os.Exit(2)
 	}
 	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
@@ -40,7 +40,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	report, probeErr := service.ProbeListingScan(ctx, os.Args[1], os.Args[2], os.Args[3])
+	report, probeErr := service.ProbeListingScan(ctx, os.Args[1])
 	if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
 		fmt.Fprintln(os.Stderr, "could not write the sanitized scan report")
 		os.Exit(1)
