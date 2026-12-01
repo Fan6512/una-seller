@@ -117,6 +117,18 @@ jobs:
             candidate_sha="$PR_HEAD_SHA"
           fi
 
+          # The path classifier is a security-sensitive gate. Always execute
+          # the trusted base-branch version; the PR version is used only by
+          # the self-test step above.
+          if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+            ! git fetch --no-tags --depth=1 origin "$BASE_SHA" ||
+            ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null ||
+            ! git cat-file -e "$BASE_SHA:scripts/ci/changed-scopes.sh" 2>/dev/null; then
+            echo "Cannot fetch the trusted base classifier; fail closed to signed_smoke."
+            printf 'windows=true\nwindows_mode=signed_smoke\nvalidated_sha=\nreuse=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           compare_sha=""
           validated_sha=""
           if [[ "$PREVIOUS_VALIDATED_SHA" =~ ^[0-9a-f]{40}$ ]] &&
@@ -135,7 +147,7 @@ jobs:
           fi
 
           changed="$(git diff --name-only "$compare_sha" "$candidate_sha")"
-          scopes="$(printf '%s\n' "$changed" | bash scripts/ci/changed-scopes.sh)"
+          scopes="$(printf '%s\n' "$changed" | git show "$BASE_SHA:scripts/ci/changed-scopes.sh" | bash)"
           windows="$(awk -F= '$1 == "windows" { print $2 }' <<< "$scopes")"
           mode="$(awk -F= '$1 == "windows_mode" { print $2 }' <<< "$scopes")"
           if [[ "$windows" != "true" && "$windows" != "false" ]] || [[ -z "$mode" ]]; then
@@ -190,6 +202,7 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
 
       - name: Check release tag and versions
@@ -226,9 +239,11 @@ jobs:
       - name: Build and verify clean local API for Windows
         if: github.event_name != 'push' && !inputs.desktop_only && !inputs.signed_smoke && !inputs.check_only && (github.event_name != 'pull_request' || needs.scope.outputs.windows_mode == 'test_nsis')
         working-directory: backend
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           $revision = (git rev-parse HEAD).Trim()
-          if ($LASTEXITCODE -ne 0 -or $revision -cne $env:GITHUB_SHA) { throw 'Checkout revision does not match this workflow run.' }
+          if ($LASTEXITCODE -ne 0 -or $revision -cne $env:EXPECTED_SOURCE_SHA) { throw 'Checkout revision does not match the expected source commit.' }
           $before = @(git status --porcelain=v1 --untracked-files=all)
           if ($LASTEXITCODE -ne 0) { throw 'Could not inspect API source worktree.' }
           if ($before.Count -ne 0) { $before | Write-Host; throw 'API source worktree is not clean.' }
