@@ -39,7 +39,7 @@ func TestListingScanPageValidation(t *testing.T) {
 		{"first page", `{"seller_id":"12345","scroll_id":"next","results":["CBT123"],"paging":{"limit":50,"total":1250}}`, nil},
 		{"numeric seller", `{"seller_id":12345,"scroll_id":"next","results":["MLM123"]}`, nil},
 		{"unknown total", `{"seller_id":"12345","scroll_id":"next","results":["CBT123"]}`, nil},
-		{"empty page", `{"seller_id":"12345","results":[]}`, nil},
+		{"empty page shape; worker checks reported total", `{"seller_id":"12345","results":[]}`, nil},
 		{"duplicate IDs for worker dedup", `{"seller_id":"12345","scroll_id":"next","results":["CBT123","CBT123"]}`, nil},
 		{"different seller", `{"seller_id":"54321","results":[]}`, ErrListingIdentity},
 		{"missing seller", `{"results":[]}`, ErrListingIdentity},
