@@ -128,9 +128,9 @@ func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 	if status != http.StatusNotFound {
 		t.Fatalf("GET all-site initialization without a run: HTTP %d", status)
 	}
-	status, _, _ = call(http.MethodGet, firstChildPath)
-	if status != http.StatusNotFound {
-		t.Fatalf("GET child task status without a task: HTTP %d", status)
+	status, _, missingChild := call(http.MethodGet, firstChildPath)
+	if status != http.StatusNotFound || missingChild["code"] != "listing_task_not_found" {
+		t.Fatalf("GET child task status without a task must return structured 404: HTTP %d body=%v", status, missingChild)
 	}
 	status, _, missingSkip := call(http.MethodPost, firstChildPath+"&skip_invalid=1", `{"listing_id":"MLM123456"}`)
 	if status != http.StatusNotFound || missingSkip["code"] != "listing_task_not_found" {
