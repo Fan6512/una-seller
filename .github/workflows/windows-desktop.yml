@@ -1,20 +1,17 @@
 name: Windows Desktop Build
 
-# Native packaging is a review/release gate, not an every-push check.
-# Build only on Ready transition, manual dispatch, or protected release tags.
-# If the candidate changes, rerun manually against the new HEAD.
+# Every PR gets a cheap Ubuntu scope check. Windows runners only start when
+# changed-scopes.sh says the failure mode requires Windows validation.
+# Successful Windows validation SHAs are recorded on the PR and reused only
+# while no Windows-triggering paths change after that SHA.
 on:
   pull_request:
-    types: [ready_for_review]
+    types: [opened, reopened, synchronize, ready_for_review]
     branches: [main]
-    # CI/document-only PRs never need a Windows native installer.
-    paths:
-      - 'apps/desktop/**'
-      - 'backend/**'
   workflow_dispatch:
     inputs:
       check_only:
-        description: Compile and test the native desktop without packaging
+        description: Compile and test without packaging; use for new WebView2 APIs or npm dependency changes
         type: boolean
         default: false
       desktop_only:
@@ -42,6 +39,135 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
+  previous-validation:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: read
+    outputs:
+      sha: ${{ steps.read.outputs.sha }}
+      tier: ${{ steps.read.outputs.tier }}
+      run: ${{ steps.read.outputs.run }}
+    steps:
+      - name: Read last successful Windows validation from PR
+        id: read
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          comments="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" | jq -s 'add // []')"
+          body="$(jq -r '[.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- una-seller-windows-validation -->")))] | sort_by(.updated_at) | last | .body // ""' <<< "$comments")"
+          sha="$(sed -nE 's/^Validated SHA: ([0-9a-f]{40})$/\1/p' <<< "$body" | tail -n1)"
+          tier="$(sed -nE 's/^Tier: (.+)$/\1/p' <<< "$body" | tail -n1)"
+          run="$(sed -nE 's/^Run: (https:\/\/[^[:space:]]+)$/\1/p' <<< "$body" | tail -n1)"
+          printf 'sha=%s\ntier=%s\nrun=%s\n' "$sha" "$tier" "$run" >> "$GITHUB_OUTPUT"
+
+  scope:
+    if: always()
+    needs: [previous-validation]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      windows: ${{ steps.scope.outputs.windows }}
+      windows_mode: ${{ steps.scope.outputs.windows_mode }}
+      validated_sha: ${{ steps.scope.outputs.validated_sha }}
+      reuse: ${{ steps.scope.outputs.reuse }}
+    steps:
+      - name: Check out candidate
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Validate changed-file rules
+        run: bash scripts/ci/test-scopes.sh
+
+      - name: Determine Windows scope since last validation
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PREVIOUS_VALIDATED_SHA: ${{ needs.previous-validation.outputs.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            printf 'windows=true\nwindows_mode=signed_smoke\nvalidated_sha=\nreuse=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            printf 'windows=true\nwindows_mode=none\nvalidated_sha=\nreuse=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          candidate_sha=HEAD
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            if ! git fetch --no-tags --depth=1 origin "refs/pull/$PR_NUMBER/head" ||
+              [[ "$(git rev-parse FETCH_HEAD)" != "$PR_HEAD_SHA" ]]; then
+              echo "Cannot fetch the exact PR head SHA; fail closed to signed_smoke."
+              printf 'windows=true\nwindows_mode=signed_smoke\nvalidated_sha=\nreuse=false\n' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            candidate_sha="$PR_HEAD_SHA"
+          fi
+
+          # The path classifier is a security-sensitive gate. Always execute
+          # the trusted base-branch version; the PR version is used only by
+          # the self-test step above.
+          if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+            ! git fetch --no-tags --depth=1 origin "$BASE_SHA" ||
+            ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null ||
+            ! git cat-file -e "$BASE_SHA:scripts/ci/changed-scopes.sh" 2>/dev/null; then
+            echo "Cannot fetch the trusted base classifier; fail closed to signed_smoke."
+            printf 'windows=true\nwindows_mode=signed_smoke\nvalidated_sha=\nreuse=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          compare_sha=""
+          validated_sha=""
+          if [[ "$PREVIOUS_VALIDATED_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+            git fetch --no-tags --depth=1 origin "$PREVIOUS_VALIDATED_SHA" &&
+            git cat-file -e "${PREVIOUS_VALIDATED_SHA}^{commit}" 2>/dev/null; then
+            compare_sha="$PREVIOUS_VALIDATED_SHA"
+            validated_sha="$PREVIOUS_VALIDATED_SHA"
+          elif [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+            git fetch --no-tags --depth=1 origin "$BASE_SHA" &&
+            git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            compare_sha="$BASE_SHA"
+          else
+            echo "Cannot establish a trusted comparison SHA; fail closed to signed_smoke."
+            printf 'windows=true\nwindows_mode=signed_smoke\nvalidated_sha=\nreuse=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          changed="$(git diff --name-only "$compare_sha" "$candidate_sha")"
+          scopes="$(printf '%s\n' "$changed" | git show "$BASE_SHA:scripts/ci/changed-scopes.sh" | bash)"
+          windows="$(awk -F= '$1 == "windows" { print $2 }' <<< "$scopes")"
+          mode="$(awk -F= '$1 == "windows_mode" { print $2 }' <<< "$scopes")"
+          if [[ "$windows" != "true" && "$windows" != "false" ]] || [[ -z "$mode" ]]; then
+            echo "Scope output is incomplete; fail closed to signed_smoke."
+            windows=true
+            mode=signed_smoke
+          fi
+          reuse=false
+          if [[ "$windows" == "false" && -n "$validated_sha" ]]; then reuse=true; fi
+          printf 'windows=%s\nwindows_mode=%s\nvalidated_sha=%s\nreuse=%s\n' \
+            "$windows" "$mode" "$validated_sha" "$reuse" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Windows scope"
+            echo "- Candidate SHA: $CANDIDATE_SHA"
+            echo "- Comparison SHA: $compare_sha"
+            echo "- Windows required: $windows"
+            echo "- Required tier: $mode"
+            if [[ "$reuse" == "true" ]]; then echo "- Previous successful Windows validation remains valid."; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
   production-environment:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
@@ -56,12 +182,13 @@ jobs:
             jq -e 'any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length > 0))' > /dev/null
 
   build:
-    needs: production-environment
+    needs: [production-environment, scope]
     if: >-
       !cancelled() &&
       (github.event_name != 'push' || needs.production-environment.result == 'success') &&
-      (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
-    name: ${{ inputs.check_only && 'Windows Tauri x64 compile and tests' || 'Windows Tauri x64 (NSIS)' }}
+      (github.event_name != 'pull_request' || github.event.pull_request.draft == false) &&
+      (github.event_name != 'pull_request' || needs.scope.outputs.windows == 'true')
+    name: ${{ github.event_name == 'push' && 'Windows Tauri x64 signed release' || (inputs.check_only || (github.event_name == 'pull_request' && needs.scope.outputs.windows_mode == 'check_only')) && 'Windows Tauri x64 compile and tests' || (inputs.signed_smoke || (github.event_name == 'pull_request' && needs.scope.outputs.windows_mode == 'signed_smoke')) && 'Windows Tauri x64 signed updater smoke' || 'Windows Tauri x64 (NSIS)' }}
     environment: ${{ github.event_name == 'push' && 'desktop-production' || 'desktop-ci' }}
     env:
       VITE_API_BASE_URL: ${{ github.event_name == 'workflow_dispatch' && inputs.loopback_api && 'http://127.0.0.1:8787' || '' }}
@@ -75,6 +202,7 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
 
       - name: Check release tag and versions
@@ -102,18 +230,20 @@ jobs:
       # Build the API before any desktop dependency install or generated assets.
       # A dirty checkout must fail QA rather than suppressing Go VCS metadata.
       - name: Set up Go for local API
-        if: github.event_name != 'push' && !inputs.desktop_only && !inputs.signed_smoke && !inputs.check_only
+        if: github.event_name != 'push' && !inputs.desktop_only && !inputs.signed_smoke && !inputs.check_only && (github.event_name != 'pull_request' || needs.scope.outputs.windows_mode == 'test_nsis')
         uses: actions/setup-go@v7
         with:
           go-version-file: backend/go.mod
           cache: false
 
       - name: Build and verify clean local API for Windows
-        if: github.event_name != 'push' && !inputs.desktop_only && !inputs.signed_smoke && !inputs.check_only
+        if: github.event_name != 'push' && !inputs.desktop_only && !inputs.signed_smoke && !inputs.check_only && (github.event_name != 'pull_request' || needs.scope.outputs.windows_mode == 'test_nsis')
         working-directory: backend
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           $revision = (git rev-parse HEAD).Trim()
-          if ($LASTEXITCODE -ne 0 -or $revision -cne $env:GITHUB_SHA) { throw 'Checkout revision does not match this workflow run.' }
+          if ($LASTEXITCODE -ne 0 -or $revision -cne $env:EXPECTED_SOURCE_SHA) { throw 'Checkout revision does not match the expected source commit.' }
           $before = @(git status --porcelain=v1 --untracked-files=all)
           if ($LASTEXITCODE -ne 0) { throw 'Could not inspect API source worktree.' }
           if ($before.Count -ne 0) { $before | Write-Host; throw 'API source worktree is not clean.' }
@@ -146,7 +276,9 @@ jobs:
         run: npm ci
 
       - name: Compile and test native desktop
-        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.check_only || !inputs.desktop_only))
+        if: >-
+          (github.event_name == 'workflow_dispatch' && inputs.check_only) ||
+          (github.event_name == 'pull_request' && needs.scope.outputs.windows_mode == 'check_only')
         run: |
           npm run icons
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -155,15 +287,20 @@ jobs:
           cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       - name: Build test NSIS installer
-        if: github.event_name != 'push' && !inputs.signed_smoke && !inputs.check_only
+        if: >-
+          github.event_name != 'push' && !inputs.signed_smoke && !inputs.check_only &&
+          (github.event_name != 'pull_request' || needs.scope.outputs.windows_mode == 'test_nsis')
         env:
           VITE_UNA_SELLER_DEV_DIAGNOSTICS: '1'
         run: npm run tauri:build -- --bundles nsis -- --locked
 
       - name: Build signed NSIS installer
-        if: github.event_name == 'push' || (inputs.signed_smoke && !inputs.check_only)
+        if: >-
+          github.event_name == 'push' ||
+          (github.event_name == 'workflow_dispatch' && inputs.signed_smoke && !inputs.check_only) ||
+          (github.event_name == 'pull_request' && needs.scope.outputs.windows_mode == 'signed_smoke')
         env:
-          SIGNED_SMOKE: ${{ inputs.signed_smoke }}
+          SIGNED_SMOKE: ${{ (github.event_name == 'workflow_dispatch' && inputs.signed_smoke) || (github.event_name == 'pull_request' && needs.scope.outputs.windows_mode == 'signed_smoke') }}
           UPDATER_PUBLIC_KEY: ${{ github.event_name == 'push' && vars.TAURI_UPDATER_PUBLIC_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name == 'push' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.event_name == 'push' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
@@ -220,7 +357,9 @@ jobs:
           }
 
       - name: Upload isolated signed smoke artifacts
-        if: inputs.signed_smoke && !inputs.check_only
+        if: >-
+          (github.event_name == 'workflow_dispatch' && inputs.signed_smoke && !inputs.check_only) ||
+          (github.event_name == 'pull_request' && needs.scope.outputs.windows_mode == 'signed_smoke')
         uses: actions/upload-artifact@v4
         with:
           name: una-seller-updater-smoke
@@ -238,7 +377,7 @@ jobs:
           retention-days: 1
 
       - name: Record QA desktop build worktree changes
-        if: github.event_name != 'push' && !inputs.signed_smoke && !inputs.check_only
+        if: github.event_name != 'push' && !inputs.signed_smoke && !inputs.check_only && (github.event_name != 'pull_request' || needs.scope.outputs.windows_mode == 'test_nsis')
         run: |
           git status --porcelain=v1 --untracked-files=all
           if ($LASTEXITCODE -ne 0) { throw 'Could not inspect desktop build worktree.' }
@@ -246,7 +385,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not inspect desktop build diff.' }
 
       - name: Stage verified local API
-        if: github.event_name != 'push' && !inputs.desktop_only && !inputs.signed_smoke && !inputs.check_only
+        if: github.event_name != 'push' && !inputs.desktop_only && !inputs.signed_smoke && !inputs.check_only && (github.event_name != 'pull_request' || needs.scope.outputs.windows_mode == 'test_nsis')
         run: |
           $source = Join-Path $env:RUNNER_TEMP 'una-seller-api.exe'
           $destination = 'src-tauri/target/release/una-seller-api.exe'
@@ -256,7 +395,7 @@ jobs:
           }
 
       - name: Upload Windows app, installer and local API
-        if: github.event_name != 'push' && !inputs.signed_smoke && !inputs.check_only
+        if: github.event_name != 'push' && !inputs.signed_smoke && !inputs.check_only && (github.event_name != 'pull_request' || needs.scope.outputs.windows_mode == 'test_nsis')
         uses: actions/upload-artifact@v4
         with:
           name: una-seller-windows-x64
@@ -266,6 +405,97 @@ jobs:
             apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
           retention-days: 14
+
+  record-windows-validation:
+    needs: [scope, build]
+    if: >-
+      always() &&
+      needs.build.result == 'success' &&
+      (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Record successful Windows validation SHA on the PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SCOPE_MODE: ${{ needs.scope.outputs.windows_mode }}
+          INPUT_CHECK_ONLY: ${{ inputs.check_only }}
+          INPUT_SIGNED_SMOKE: ${{ inputs.signed_smoke }}
+          INPUT_DESKTOP_ONLY: ${{ inputs.desktop_only }}
+        run: |
+          set -euo pipefail
+          pr_number="$EVENT_PR_NUMBER"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            pr_number="$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/pulls" --jq '.[0].number // empty')"
+          fi
+          if [[ -z "$pr_number" ]]; then
+            echo "No associated PR; validation remains visible in this workflow run."
+            exit 0
+          fi
+          pr_data="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr_number")"
+          if [[ "$(jq -r '.head.repo.full_name // ""' <<< "$pr_data")" != "$GITHUB_REPOSITORY" ]]; then
+            echo "Fork PR: do not write validation evidence with a base-repository token."
+            exit 0
+          fi
+          tier="$SCOPE_MODE"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ "$INPUT_CHECK_ONLY" == "true" ]]; then tier=check_only
+            elif [[ "$INPUT_SIGNED_SMOKE" == "true" ]]; then tier=signed_smoke
+            else tier=test_nsis
+            fi
+            if [[ "$INPUT_DESKTOP_ONLY" == "true" ]]; then tier="$tier (desktop_only)"; fi
+          fi
+          marker='<!-- una-seller-windows-validation -->'
+          body="$(printf '%s\n' "$marker" '' 'Windows QA: PASS' "Validated SHA: $HEAD_SHA" "Tier: $tier" "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")"
+          comment_id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$pr_number/comments?per_page=100" | jq -s --arg marker "$marker" 'add // [] | [ .[] | select(.user.login == "github-actions[bot]" and (.body | contains($marker))) ] | sort_by(.updated_at) | last | .id // empty')"
+          if [[ -n "$comment_id" ]]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$comment_id" -f body="$body" >/dev/null
+          else
+            gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$pr_number/comments" -f body="$body" >/dev/null
+          fi
+
+  record-reused-windows-validation:
+    needs: [previous-validation, scope]
+    if: >-
+      github.event_name == 'pull_request' &&
+      needs.scope.outputs.windows == 'false' &&
+      needs.scope.outputs.reuse == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Record that the previous Windows validation still covers this HEAD
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          VALIDATED_SHA: ${{ needs.previous-validation.outputs.sha }}
+          VALIDATED_TIER: ${{ needs.previous-validation.outputs.tier }}
+          VALIDATED_RUN: ${{ needs.previous-validation.outputs.run }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          pr_data="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
+          if [[ "$(jq -r '.head.repo.full_name // ""' <<< "$pr_data")" != "$GITHUB_REPOSITORY" ]]; then
+            echo "Fork PR: do not write validation evidence with a base-repository token."
+            exit 0
+          fi
+          marker='<!-- una-seller-windows-validation -->'
+          body="$(printf '%s\n' "$marker" '' 'Windows QA: REUSED' "Validated SHA: $VALIDATED_SHA" "Tier: $VALIDATED_TIER" "Current HEAD covered: $HEAD_SHA" "Scope: no Windows-triggering paths changed in $VALIDATED_SHA..$HEAD_SHA." "Run: $VALIDATED_RUN")"
+          comment_id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" | jq -s --arg marker "$marker" 'add // [] | [ .[] | select(.user.login == "github-actions[bot]" and (.body | contains($marker))) ] | sort_by(.updated_at) | last | .id // empty')"
+          if [[ -n "$comment_id" ]]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$comment_id" -f body="$body" >/dev/null
+          else
+            echo "Prior validation marker disappeared; cannot claim reuse."
+            exit 1
+          fi
 
   draft-release:
     if: github.event_name == 'push'

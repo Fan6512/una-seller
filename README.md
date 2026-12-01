@@ -1,65 +1,111 @@
-# Una Seller — Mercado Libre AI ERP
+# UNA Seller
 
-> **当前阶段：最简自用 ERP 的开发准备。** 只做 Mercado Libre 运营；Windows/macOS 双平台桌面客户端；Amazon 仅作为商品研究和采集来源；暂不建设支付、订阅、计费及商业化 SaaS 后台。
+**面向 Mercado Libre 跨境卖家的桌面运营 ERP**
 
-## 先读这两份
+UNA Seller 聚焦 Mercado Libre CBT 业务，目标是把商品采集、商品整理、多站点刊登和日常订单运营整合到一个桌面工作台中。产品以真实业务闭环为导向，按需建设能力，不做大而全的通用 ERP。
 
-- [开发原则与技术地基（Foundation v2.1）](docs/architecture/FOUNDATION.md)：第一性原理、真实问题优先、简单可用、安全不过度。
-- [精简开发路线（Delivery v2.1）](docs/architecture/DELIVERY.md)：先基础 CI → M0 采集箱 → M1 草稿/AI/刊登 → M2 商品维护 → M3 按需运营；M4 商业化冻结。
+> **软件许可：完全闭源的专有软件（Proprietary Software）。** 本项目不是开源软件，不授予一般使用、复制、修改、分发或商业化许可。商业使用须事先取得权利人的书面授权。公开仓库仅表示 GitHub 上可见；GitHub 平台内对公开内容的访问和 Fork 权限，依 GitHub《服务条款》处理。详见 [LICENSE](LICENSE)。
+>
+> **版权权利人：范宾朋（FAN BINPENG）。**  
+> **Copyright holder: FAN BINPENG (范宾朋).**
 
-## 最新功能进度
+---
 
-**[功能状态总台账：已完成 / 进行中 / 待完成 + 对应 PR](docs/product/FEATURE-STATUS.md)**。这是日常进度和新需求登记入口；以下早期进度文字仅保留历史上下文，不作为当前验收结论。
+## 产品定位
 
-## 产品目标及开发路线
+- **核心平台：** Mercado Libre，重点服务 CBT 跨境运营场景。
+- **辅助来源：** Amazon 等平台可作为商品研究和信息采集来源，不代表在这些平台提供完整店铺运营能力。
+- **产品形态：** Windows / macOS 桌面客户端，配套 Go 后端和 Chrome / Edge 浏览器采集扩展。
+- **设计原则：** 自用与真实运营需求优先；先完成可验证的业务闭环，再扩展模块；避免不必要的微服务、复杂插件运行时和通用 ERP 功能。
 
-**采集箱 → AI 整理 → 产品库 → Mercado Libre 多站点刊登 → 已发布产品列表 → 日常运营**。桌面端保持一个统一主题/主程序，内置业务插件按需开发，仍只用一个后端与数据库。
+## 核心业务流程
 
-- [商品工作流、智赢编辑器参考和插件规划](docs/product/PRODUCT-WORKFLOW-AND-EDITOR.md)
-- [Delivery v2.1 分阶段开发路线](docs/architecture/DELIVERY.md)
+`商品采集 → 工作稿整理 → 产品库 → AI 辅助 → CBT 多站点刊登 → 已刊登商品管理 → 订单 / 物流 / 售后 / 财务`
 
-## 当前 MVP 开发任务书
+主要业务模块：
 
-- [ERP 后端与 Windows/macOS 桌面客户端 MVP](docs/architecture/ERP-MVP.md)
-- [浏览器商品采集插件 MVP](docs/product/BROWSER-COLLECTION-PLUGIN-MVP.md)
+| 模块 | 用途 |
+|---|---|
+| 商品采集 | 通过浏览器扩展采集商品信息、图片、描述和真实变体 |
+| 工作稿与产品库 | 保存来源快照，整理商品资料，并形成独立产品数据 |
+| AI 辅助 | 辅助翻译、商品文案和图片处理；结果由用户审核采纳 |
+| 店铺与刊登 | 管理 Mercado Libre 店铺、站点、商品发布及发布结果 |
+| 商品运营 | 查看和维护已刊登商品 |
+| 订单与经营 | 订单、物流、售后、回款和利润等日常运营能力 |
 
-## 其他正式文档
+以上是产品模块范围，不代表每个模块的所有功能均已交付。各功能的开发、部署、发布和实测状态，以[功能状态总台账](docs/product/FEATURE-STATUS.md)为准。
 
-- [CI 与初期运行环境](docs/architecture/CI_AND_RUNTIME.md)：公开仓库的 Actions 分阶段启用、现有 Ubuntu 服务器 + Supabase 托管库、本机工具链分工。
-- [M0 基础设施与部署验收](docs/architecture/DEPLOYMENT_M0.md)：已有 Ubuntu/Nginx + Supabase 选型、HTTPS 步骤与尚未验收清单。
-- [Windows/macOS 双平台规范](docs/architecture/CROSS_PLATFORM.md)
-- [最小领域与写操作契约](docs/architecture/DOMAIN_AND_EXECUTION.md)
-- [架构决策 ADR](docs/decisions/README.md)
-- [全部文档索引](docs/README.md)
+## 技术架构
 
-## 研究资料（与产品代码隔离）
+| 层次 | 技术 |
+|---|---|
+| 桌面客户端 | Tauri 2、React、TypeScript、Rust |
+| 后端 API | Go |
+| 数据库 | PostgreSQL |
+| 用户认证 | Supabase Auth |
+| 浏览器扩展 | Chrome / Edge Manifest V3 |
+| AI 能力 | 通过后端服务接入和管理 |
 
-- [智赢静态研究](research/zying/README.md)
+采用**单一 Go 后端 + PostgreSQL** 的主体架构。桌面端和浏览器扩展通过 API 访问业务数据；桌面客户端不直接连接数据库。业务能力按领域模块化，按真实需求逐步拆分，浏览器扩展与桌面端内置业务模块是两种不同的扩展形态。
 
-**当前交付状态（2026-11-16）**：M0-00 基础 CI 与 Go 1.26 已合并；Issue #6 / PR-A 的采集 POST/GET、去重、图片、变体和 PostgreSQL 17 集成测试已合并。Supabase `una-seller` 已执行四张业务表迁移，并完成可回滚的 SQL 合成数据验证；Go API 连接云库、Windows/macOS Tauri 实机与浏览器插件尚未验收。合并历史请查看 GitHub PR #9、#10、#11；后续任务以 Issue #6 为准。
+## 项目结构
 
-## M0-01 工程（基础工程；尚未在 Win/mac 实机验收）
-
-[运行步骤](docs/architecture/M0-01-IMPLEMENTATION.md) · [验证状态](docs/architecture/M0-01-STATUS.md)
-
-目前 `backend/` 具有本地 Go 健康接口和 PostgreSQL 采集 POST/GET；仅供本地开发，不具备公网认证，不得将采集 API 对外发布。桌面端尚无已验收的真实采集箱 GUI；新的 [PR-B 桌面采集箱](https://github.com/Fan6512/una-seller/pull/13) 正在独立开发。暂未验收 `mkd.186512.xyz` 的 DNS/HTTPS，OAuth 和收费未开发。
-
-Windows PowerShell 示例（在仓库根目录打开两个终端）：
-
-```powershell
-# 终端 A
-cd backend
-go test ./...
-# 先在本地单独设置 DATABASE_URL 与 UNA_SELLER_LOCAL_USER_ID
-# 全新数据库才运行 go run ./cmd/api migrate；现有 Supabase 已做迁移
-go run ./cmd/api
+```text
+.
+├── apps/
+│   ├── desktop/             # Tauri 桌面客户端
+│   └── browser-extension/   # Chrome / Edge MV3 采集扩展
+├── backend/                 # Go API、业务逻辑与数据库迁移
+├── deploy/                  # 部署配置模板
+├── docs/
+│   ├── architecture/        # 架构、技术规范与实施说明
+│   ├── decisions/           # 架构决策记录（ADR）
+│   └── product/             # 产品定义、功能台账与任务书
+└── research/                # 独立研究资料
 ```
 
-```powershell
-# 终端 B
-cd apps/desktop
-npm install
-npm run tauri:dev
-```
+## 项目进度
 
-**M0-00 基础 CI 与 PR-A PostgreSQL 集成测试已建立并在真实 PR 上通过。** 桌面原生构建、Windows/macOS 真机验收和 MV3 插件仍属后续任务；不得把 Vite 编译当作桌面端验收。
+项目持续迭代中。请通过以下入口了解真实状态：
+
+- **[功能状态总台账](docs/product/FEATURE-STATUS.md)**：已完成、进行中、待开发、待部署、待实测及对应 PR / 验收记录。
+- **[产品工作流与编辑器规划](docs/product/PRODUCT-WORKFLOW-AND-EDITOR.md)**：商品工作流、编辑体验和模块边界。
+- **[文档索引](docs/README.md)**：现行规范、架构资料、实施任务书和历史研究入口。
+
+注意：代码合并、CI 通过、生产部署和真实业务验收是不同阶段；请以台账中的最新证据为准，不要仅凭 PR 状态判断功能已经交付。
+
+## 文档导航
+
+### 产品与规划
+
+- [产品工作流与编辑器](docs/product/PRODUCT-WORKFLOW-AND-EDITOR.md)
+- [功能状态总台账](docs/product/FEATURE-STATUS.md)
+- [精简开发路线（Delivery）](docs/architecture/DELIVERY.md)
+- [产品与技术原则（Foundation）](docs/architecture/FOUNDATION.md)
+
+### 架构与工程
+
+- [后端设计](docs/architecture/BACKEND-DESIGN.md)
+- [领域模型与写操作契约](docs/architecture/DOMAIN_AND_EXECUTION.md)
+- [Windows / macOS 跨平台规范](docs/architecture/CROSS_PLATFORM.md)
+- [CI 与运行环境](docs/architecture/CI_AND_RUNTIME.md)
+- [架构决策记录（ADR）](docs/decisions/README.md)
+
+### 各组件说明
+
+- [桌面客户端说明](apps/desktop/README.md)
+- [Go 后端说明](backend/README.md)
+- [浏览器采集扩展说明](apps/browser-extension/README.md)
+- [完整文档索引](docs/README.md)
+
+## 许可与贡献
+
+UNA Seller 采用**完全闭源的 Proprietary Software 许可模式**，不使用 MIT、Apache-2.0、GPL 等开源许可证。未经权利人事先书面授权，不得在授权范围外使用、运行、部署、复制、修改、分发、转授权或商业化本项目材料。
+
+第三方依赖、字体、图标和素材仍适用其各自的许可证。本项目不默认接受代码贡献；任何贡献及其权利安排须事先取得权利人的书面确认。
+
+完整条款：[LICENSE](LICENSE)。
+
+---
+
+*README 是项目介绍与导航入口，不作为详细开发日志或实时验收记录。功能状态请始终以功能状态总台账为准。*
