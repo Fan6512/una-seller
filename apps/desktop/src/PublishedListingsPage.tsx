@@ -12,6 +12,7 @@ const reviewReasons: Record<string, string> = {
   detail_identity_mismatch: "详情归属与授权范围不一致",
   search_response_invalid: "搜索响应格式异常",
   search_identity_mismatch: "搜索归属与授权范围不一致",
+  listing_scan_incomplete: "平台报告的商品总数尚未全部发现，已暂停以防漏同步",
 };
 const pageSize = 20;
 type BeginSync = () => (() => void) | undefined;
@@ -134,7 +135,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
       controller = new AbortController();
       try {
         const next = await storeRequest<ListingInitializationStatus>(path, "GET",
-          AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]));
+          AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]), true);
         if (cancelled) return;
         setStatus(next);
         setError("");
@@ -151,11 +152,6 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
           setError("");
           timer = setTimeout(poll, 10_000);
           return;
-        }
-        if (e instanceof StoreRequestError && e.status === 409) {
-          // The store's verified site/child-seller mapping changed. Do not
-          // keep presenting an old parent run as if it covered the new map.
-          setStatus(null);
         }
         setError(message(e));
         timer = setTimeout(poll, 8_000);
@@ -181,7 +177,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
     setError("");
     setNotice("");
     try {
-      await storeRequest<{ run_id: string; state: string }>(path, "POST");
+      await storeRequest<{ run_id: string; state: string }>(path, "POST", undefined, true);
       setNotice("全店全站点初始化任务已提交。服务器将分别执行各站点子任务，关闭客户端不影响进度。");
       setRefresh(value => value + 1);
     } catch (e) {
@@ -205,11 +201,12 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
     return "排队中";
   }
 
-  const stateLabel = status?.state === "completed" ? "全部站点初始化完成"
-    : status?.state === "failed" ? "初始化有站点失败"
-      : status?.state === "needs_review" ? "初始化暂停，等待人工核实"
-        : status?.state === "retry_wait" ? "初始化等待自动重试"
-          : status ? "正在初始化全店商品" : "尚未初始化";
+  const stateLabel = status?.scopes_changed ? "店铺站点映射已变化，以下为旧任务进度"
+    : status?.state === "completed" ? "全部站点初始化完成"
+      : status?.state === "failed" ? "初始化有站点失败"
+        : status?.state === "needs_review" ? "初始化暂停，等待人工核实"
+          : status?.state === "retry_wait" ? "初始化等待自动重试"
+            : status ? "正在初始化全店商品" : "尚未初始化";
   const progressText = status
     ? "站点范围 " + status.total_scopes + " · 已完成 " + status.completed_scopes +
       " · 执行中 " + status.active_scopes + " · 待核实 " + status.needs_review_scopes +
@@ -234,6 +231,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
     </p>
     {loading && <p role="status">正在读取服务器初始化状态…</p>}
     {status && <p role="status">{stateLabel} · {progressText}</p>}
+    {status?.scopes_changed && <p role="alert">当前店铺的站点或卖家映射已变化。旧任务进度已保留；请等待旧任务结束后，再按当前已验证映射重新初始化。</p>}
     {!status && !loading && verified && <p>{progressText}</p>}
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert">{error}</p>}
@@ -299,7 +297,12 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
         if (cancelled || controller?.signal.aborted) return;
         setTaskLoading(false);
         if (e instanceof StoreRequestError && e.status === 404) {
+          // The parent initialization may have just created this child task,
+          // or the selected scope may not have one yet. Keep a slow poll so
+          // this panel recovers without changing stores or reopening the app.
           setTask(null);
+          setError("");
+          timer = setTimeout(poll, 30_000);
           return;
         }
         setError(message(e));
@@ -383,7 +386,8 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
 
   const taskActive = task?.state === "queued" || task?.state === "running" || task?.state === "retry_wait";
   const taskNeedsReview = task?.state === "needs_review";
-  const canRestart = task?.state === "failed" || (taskNeedsReview && !task?.review);
+  const canRestart = task?.state === "failed" || (taskNeedsReview &&
+    (!task?.review || task.review.reason === "listing_scan_incomplete"));
 
   return <>
     <div className="published-sync-bar">
