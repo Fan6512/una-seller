@@ -474,7 +474,7 @@ jobs:
           fi
           marker='<!-- una-seller-windows-validation -->'
           body="$(printf '%s\n' "$marker" '' 'Windows QA: REUSED' "Validated SHA: $VALIDATED_SHA" "Tier: $VALIDATED_TIER" "Current HEAD covered: $HEAD_SHA" "Scope: no Windows-triggering paths changed in $VALIDATED_SHA..$HEAD_SHA." "Run: $VALIDATED_RUN")"
-          comment_id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" | jq -s --arg marker "$marker" 'add // [] | [ .[] | select(.body | contains($marker)) ] | sort_by(.updated_at) | last | .id // empty')"
+          comment_id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" | jq -s --arg marker "$marker" 'add // [] | [ .[] | select(.user.login == "github-actions[bot]" and (.body | contains($marker))) ] | sort_by(.updated_at) | last | .id // empty')"
           if [[ -n "$comment_id" ]]; then
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$comment_id" -f body="$body" >/dev/null
           else
