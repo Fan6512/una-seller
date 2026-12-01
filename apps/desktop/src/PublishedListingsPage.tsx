@@ -280,7 +280,7 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
       controller = new AbortController();
       try {
         const status = await storeRequest<ListingSyncTask>(taskPath, "GET",
-          AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]));
+          AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]), true);
         if (cancelled) return;
         setTask(status);
         setError("");
@@ -360,13 +360,13 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
       // The request is short-lived; aborting the client request must never own
       // the lifetime of the background worker.
       if (retryReview) {
-        await storeRequest<{ state: string }>(taskPath + "&retry_review=1", "POST", undefined, false,
+        await storeRequest<{ state: string }>(taskPath + "&retry_review=1", "POST", undefined, true,
           JSON.stringify({ listing_id: retryReview.listing_id }));
       } else if (skip) {
-        await storeRequest<{ state: string }>(taskPath + "&skip_invalid=1", "POST", undefined, false,
+        await storeRequest<{ state: string }>(taskPath + "&skip_invalid=1", "POST", undefined, true,
           JSON.stringify({ listing_id: skip.listing_id }));
       } else if (restart) {
-        await storeRequest<{ task_id: string; state: string }>(taskPath + "&restart=1", "POST");
+        await storeRequest<{ task_id: string; state: string }>(taskPath + "&restart=1", "POST", undefined, true);
       } else {
         throw new Error("全量初始化请使用页面顶部的全店全站点入口");
       }
