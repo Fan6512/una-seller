@@ -18,8 +18,8 @@ type listingTaskClaim struct {
 	ID, Owner, Store, ParentSeller, Seller string
 	Scope                                  ListingScope
 	ScrollID, LeaseToken                   string
-	Failures, IncompleteScanRetries int
-	ScanComplete, Reclaimed          bool
+	Failures, IncompleteScanRetries        int
+	ScanComplete, Reclaimed                bool
 }
 
 type ListingTaskStatus struct {
