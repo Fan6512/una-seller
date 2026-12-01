@@ -20,7 +20,7 @@
 | 生产后端 | 业务源码 6705d5db，2026-11-30 09:13 北京时间已部署；二进制 SHA-256 7be3b78c…；无新增迁移 |
 | 桌面客户端 | V0.8.0 签名测试版已发布；V0.9.0 版本文件已合并，但签名构建、Tag、Release/OTA 按负责人决定暂缓 |
 | 店铺与账号 | 两个独立账号、两家 UP 店；每家店五个已验证站点映射 |
-| 当前开放 PR | 仅 #141（PUB-06A），当前 HEAD `fef126f1`；CI 与 Windows x64/Rust/NSIS QA PASS。最新复审仍有 2 项 P1、2 项 P2 待修，未合并、未部署 |
+| 当前开放 PR | 仅 #141（PUB-06A），当前 HEAD `6d5647d2`；本轮 2 项 P1 + 2 项 P2 已修复，CI run 46563476626 全 PASS。Windows x64/Rust/NSIS QA 的旧 run 46470219894 对应 fef126f1，不覆盖本轮；当前 HEAD 的 Windows QA 待手动 dispatch。未合并、未部署 |
 | 词典 | TR-02E 正式词典 active；中文 10,928/10,954（99.76%），115 条人工覆盖，26 条英文延期；managed 保护有效 |
 
 **生产部署边界：** 生产 API 当前运行的业务代码基线是 6705d5db，不是最新文档 main 055043e7。后续只有经过批准的业务代码部署才会改变生产基线。生产回执：[2026-11-30 #137/#138 联合部署](../architecture/JOINT-137-138-PRODUCTION-DEPLOY-20261130.md)。
@@ -56,16 +56,16 @@
 
 - Issue：[ #140](https://github.com/Fan6512/una-seller/issues/140)
 - PR：[ #141](https://github.com/Fan6512/una-seller/pull/141)
-- 当前 HEAD：`fef126f1b2afbb2125ddda5d325a2009799c13aa`。
-- 当前复审待修：P1 空扫描页不能仅凭 `results=[]` 判定扫描完成，必须结合 `paging.total` / 已发现数校验，有限重试后仍不一致进入 `needs_review`；P1 迁移 0028 属于尚未生产发布的新表，采用确定的最终结构与开发/验收库清理重建策略，不为分支中间态增加旧架构兼容层；P2 修复映射变化 409 的状态保留、正确文案与二次确认；P2 修复子任务 404 后站点面板停止轮询/不刷新。P3 不扩大为本轮合并阻塞。
-- CI：[46469676598](https://github.com/Fan6512/una-seller/actions/runs/46469676598) SUCCESS：Go Backend（含 Go vet、集成测试、构建及 PostgreSQL 17 重启持久化）、Desktop Frontend、Browser Extension MV3、Changed Files 全部 PASS。
-- Windows x64/Rust/NSIS QA：[46470219894](https://github.com/Fan6512/una-seller/actions/runs/46470219894) SUCCESS；以上是 `fef126f1` 的验证记录，修复后必须在最新 HEAD 重新运行。
+- 当前 HEAD：`6d5647d2625c9cadc57779cacd52d5f3c4163652`。
+- 本轮已修复原复审的 2 项 P1 + 2 项 P2：空扫描页要求无 continuation cursor、已知 `paging.total`/`reported_total` 且唯一已发现数达到总数；总数未知或仍有缺口时保留已发现 ID、30 秒后重扫，连续三次仍不完整进入 `needs_review`，支持用户显式重启。0028/0029 采用最终结构，不兼容未发布中间架构；开发/QA 旧草稿按 FK 顺序清理四张任务表，Worker 启动守卫检查四表、`incomplete_scan_retries` 列及旧 `scan_restarts` 上限约束。映射变化 GET 保留旧 run 并返回 `scopes_changed`，POST 使用专用 `listing_scope_changed` 文案且不清空前端状态；子任务 404 改为 30 秒慢轮询。P3 不扩大为本轮合并阻塞。
+- 当前 HEAD CI：[46563476626](https://github.com/Fan6512/una-seller/actions/runs/46563476626) SUCCESS：Go Backend（含 gofmt、vet、PG17 集成测试、构建及重启持久化）、Desktop Frontend/TypeScript/Vite、Browser Extension MV3、Changed Files 全部 PASS。历史基线 CI 46469676598 不代表本轮 HEAD。
+- Windows x64/Rust/NSIS QA：[46470219894](https://github.com/Fan6512/una-seller/actions/runs/46470219894) SUCCESS，但仅覆盖旧 HEAD `fef126f1`。工作流只在 Ready 转换、手动 dispatch 或发布 Tag 时运行；当前 HEAD 必须在 Actions 手动运行 Windows Desktop Build。
 - 迁移 0028 承载每个站点/物流范围的持久化子任务；迁移 0029 新增父初始化运行及父子任务关系。Worker 启动前检查两项迁移的四张任务表。
 - 已实现候选：一次点击创建全部已验证子任务、重复点击幂等、父任务复用前校验站点/物流/子卖家映射、旧映射变化保护、站点级失败与人工核实恢复、Ding 按父任务 ID 汇总且保留已完成站点进度。
 - Worker 首版单实例顺序轮转，每个任务步骤结束后至少等待 1 秒；详情请求另有 250ms 间隔，严格遵守官方 Retry-After。多实例前必须补共享限流门闩。
 - **迁移策略：** 0028/0029 尚未应用生产，当前不为开发分支中间版本做兼容性迁移。曾执行过旧版 0028/0029 的开发/验收数据库，只清理并重建 PUB-06A 的四张任务表后重新迁移；不得触碰工作台产品库、已刊登商品业务数据、订单、采购成本。首次正式应用生产后，已发布迁移不再原地修改，后续结构变化使用新迁移。
 - 未执行生产迁移、生产部署、Worker 启用、客户端发布或 Mercado Libre 写操作。
-- 下一步：修复 2 项 P1 + 2 项 P2 → 最新 HEAD CI/Windows QA → 最终复审 → 批准 Squash Merge。合并后单独安排 API 迁移/启用与签名桌面客户端协调发布，再进行真实店铺全站点初始化验收。
+- 下一步：在 Actions 手动触发当前 HEAD 的 Windows Desktop Build → 核对最新 CI/Windows QA → 第三次最终复审 → 批准 Squash Merge。合并后单独安排 API 迁移/启用与签名桌面客户端协调发布，再进行真实店铺全站点初始化验收。
 
 ### 后续顺序
 
@@ -84,7 +84,7 @@
 
 | ID | 功能范围 | 当前状态与下一步 | 关联 |
 |---|---|---|---|
-| PUB-06A | 一次点击启动全店全站点初始化；父任务汇总、每个已验证站点/物流范围独立子任务、断点续传与 Ding 进度 | Ready for review #141；当前 HEAD fef126f1。CI #46469676598 与 Windows x64/Rust/NSIS QA #46470219894 全部 PASS。未合并、未部署、Worker 未启用。 | [Issue #140](https://github.com/Fan6512/una-seller/issues/140) · [PR #141](https://github.com/Fan6512/una-seller/pull/141) |
+| PUB-06A | 一次点击启动全店全站点初始化；父任务汇总、每个已验证站点/物流范围独立子任务、断点续传与 Ding 进度 | Ready for review #141；当前 HEAD 6d5647d2。原复审 2 P1 + 2 P2 已修复；当前 HEAD CI #46563476626 全 PASS。Windows x64/Rust/NSIS QA #46470219894 仅覆盖旧 HEAD fef126f1，当前 HEAD 待手动 QA。未合并、未部署、Worker 未启用。 | [Issue #140](https://github.com/Fan6512/una-seller/issues/140) · [PR #141](https://github.com/Fan6512/una-seller/pull/141) |
 
 ### 3.2 待实测 / 待联调 / 自然样本观察（35）
 
@@ -227,6 +227,7 @@
 
 | 日期（北京时间） | 变更 |
 |---|---|
+| 2026-12-01 | PUB-06A 复审修复：空扫描页总数核验、有限重扫/needs_review、最终 0028/0029 结构与旧草稿清理边界、Worker 最终结构守卫、父 run scopes_changed 状态保留、子任务 404 慢轮询；当前 HEAD 6d5647d2，CI #46563476626 PASS，Windows QA 待手动 dispatch。 | 
 | 2026-12-01 | 明确商品数据边界：工作台产品库是用户主数据，不从 Mercado Libre 自动同步或自动删除；已刊登商品是独立 Listing 记录，平台删除/下架/不可见只更新状态并保留本地记录。一个 Product 可关联多个店铺/站点 Listing。 |
 | 2026-12-01 | 明确二次编辑规则：已刊登商品必须支持编辑；账户级「编辑刊登时同步修改产品库」默认关闭，开启后仅在平台更新成功后同步本次修改的对应站点/语言字段，不影响其他刊登。 |
 | 2026-12-01 | 商品状态同步采用事件驱动：Webhook + 持久化去重队列为主，手动刷新只查选中商品，补偿只处理漏通知/长期未核实记录；禁止高频轮询全店商品。PUB-06B、PUB-06、PUB-04 与 ACC-01 的依赖顺序已更新。 |
@@ -239,9 +240,6 @@
 | 2026-11-29 | TR-02F 首次生产只读 plan 为 no-op；官方 dump 无变化，未调用 LLM、未写 active、未启用 timer |
 | 2026-11-28 | TR-02E 完成正式词典发布；中文 10,928/10,954，managed 保护生效 |
 
-| 2026-12-01 | 明确商品数据边界：工作台产品库是用户主数据，不从 Mercado Libre 自动同步或自动删除；已刊登商品是独立 Listing 记录，平台删除/下架/不可见只更新状态并保留本地记录。一个 Product 可关联多个店铺/站点 Listing。 | 
-| 2026-12-01 | 明确二次编辑规则：已刊登商品必须支持编辑；账户级「编辑刊登时同步修改产品库」默认关闭，开启后仅在平台更新成功后同步本次修改的对应站点/语言字段，不影响其他刊登。 | 
-| 2026-12-01 | 商品状态同步采用事件驱动：Webhook + 持久化去重队列为主，手动刷新只查选中商品，补偿只处理漏通知/长期未核实记录；禁止高频轮询全店商品。PUB-06B/ PUB-06 与 PUB-04、ACC-01 依赖顺序已更新。 | 
 
 ## 7. 历史记录与产品文档
 
