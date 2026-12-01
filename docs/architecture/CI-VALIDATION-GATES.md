@@ -60,10 +60,11 @@ For each same-repository PR, the Windows workflow maintains one machine-readable
 After a successful Windows run, the comment records the actual validated commit SHA, tier, and workflow run URL. On later PR updates:
 
 1. Read the most recent recorded successful validation SHA.
-2. Run `git diff --name-only <validated_sha>..HEAD` through `changed-scopes.sh`.
-3. If `windows=false`, retain the original validation SHA and record that the current PR HEAD remains covered because no Windows-triggering path changed.
-4. If `windows=true`, run the tier selected by the changed paths. Only after success is the validation SHA advanced to the new HEAD.
-5. If the validation SHA cannot be fetched, the comparison base is unavailable, or the scope output is invalid, fail closed and run the strongest Windows tier rather than reusing stale evidence.
+2. For a PR, compare against the actual source-branch commit `github.event.pull_request.head.sha`, not GitHub's synthetic `github.sha` merge commit. Fetch `refs/pull/<number>/head` and verify it matches that exact SHA.
+3. Run `git diff --name-only <validated_sha>..<pr_head_sha>` through `changed-scopes.sh`. If no prior validation exists, compare the PR head tree with the event's base SHA.
+4. If `windows=false`, retain the original successful validation SHA and record that the current PR head remains covered because no Windows-triggering path changed. Tree comparison also handles force-pushed PR branches safely.
+5. If `windows=true`, run the tier selected by the changed paths. Only after the Windows job succeeds is the validation SHA advanced to the actual PR head SHA.
+6. If the validation SHA cannot be fetched, the PR head ref cannot be verified, the comparison base is unavailable, or the scope output is invalid, fail closed and run the strongest Windows tier rather than reusing stale evidence.
 
 A documentation-only or other non-Windows commit therefore does not invalidate a previous Windows result. A Windows-triggering change always does. The SHA and comparison range remain visible in the PR comment for review.
 
