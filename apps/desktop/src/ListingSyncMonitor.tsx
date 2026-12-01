@@ -48,7 +48,9 @@ function taskDescription(task: ListingSyncTask) {
     return label + " · 等待人工核实 · " + reason + " · " + counts;
   }
   if (task.state === "retry_wait") {
-    return label + " · 等待自动重试 · " + counts + " · 服务器后台同步中，关闭客户端不影响同步";
+    const reason = task.error_code ? listingErrorMessage(task.error_code) : "";
+    return label + " · 等待自动重试" + (reason ? " · " + reason : "") + " · " + counts +
+      " · 服务器后台同步中，关闭客户端不影响同步";
   }
   if (task.state === "queued" && !task.scan_complete && task.discovered === 0) {
     return label + " · 任务排队中 · " + counts + " · 服务器后台同步中，关闭客户端不影响同步";
