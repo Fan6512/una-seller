@@ -52,13 +52,14 @@ jobs:
     steps:
       - name: Read last successful Windows validation from PR
         id: read
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
           comments="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" | jq -s 'add // []')"
-          body="$(jq -r '[.[] | select(.body | contains("<!-- una-seller-windows-validation -->"))] | sort_by(.updated_at) | last | .body // ""' <<< "$comments")"
+          body="$(jq -r '[.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- una-seller-windows-validation -->")))] | sort_by(.updated_at) | last | .body // ""' <<< "$comments")"
           sha="$(sed -nE 's/^Validated SHA: ([0-9a-f]{40})$/\1/p' <<< "$body" | tail -n1)"
           tier="$(sed -nE 's/^Tier: (.+)$/\1/p' <<< "$body" | tail -n1)"
           run="$(sed -nE 's/^Run: (https:\/\/[^[:space:]]+)$/\1/p' <<< "$body" | tail -n1)"
@@ -423,7 +424,7 @@ jobs:
           fi
           marker='<!-- una-seller-windows-validation -->'
           body="$(printf '%s\n' "$marker" '' 'Windows QA: PASS' "Validated SHA: $HEAD_SHA" "Tier: $tier" "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")"
-          comment_id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$pr_number/comments?per_page=100" | jq -s --arg marker "$marker" 'add // [] | [ .[] | select(.body | contains($marker)) ] | sort_by(.updated_at) | last | .id // empty')"
+          comment_id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$pr_number/comments?per_page=100" | jq -s --arg marker "$marker" 'add // [] | [ .[] | select(.user.login == "github-actions[bot]" and (.body | contains($marker))) ] | sort_by(.updated_at) | last | .id // empty')"
           if [[ -n "$comment_id" ]]; then
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$comment_id" -f body="$body" >/dev/null
           else
