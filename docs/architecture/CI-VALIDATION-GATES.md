@@ -33,7 +33,7 @@ The `workflow_dispatch` `check_only` input is also the required manual path when
 
 ## Single source of truth for path scope
 
-`scripts/ci/changed-scopes.sh` defines the path classifier. For a pull request, the Windows gate executes the copy from the trusted base commit (`bash -c "$(git show <base-sha>:scripts/ci/changed-scopes.sh)"` with the changed-path list piped to the classifier's stdin), never the candidate PR copy. The PR copy is used only by `scripts/ci/test-scopes.sh` for self-tests. If the base classifier cannot be fetched or is absent, the gate fails closed to `signed_smoke`. Its outputs are:
+`scripts/ci/changed-scopes.sh` defines the path classifier. For a pull request, the Windows gate executes the copy from the trusted base commit (write `git show <base-sha>:scripts/ci/changed-scopes.sh` to a temporary file, then pipe the changed-path list to `bash "$RUNNER_TEMP/changed-scopes.sh"`; this keeps classifier source and changed paths on separate streams), never the candidate PR copy. The PR copy is used only by `scripts/ci/test-scopes.sh` for self-tests. If the base classifier cannot be fetched or is absent, the gate fails closed to `signed_smoke`. Its outputs are:
 
 - `backend`, `desktop`, `extension`, and `persistence` for the existing CI module gates.
 - `windows` to decide whether a Windows runner is required.
