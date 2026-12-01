@@ -146,6 +146,7 @@ export function listingErrorMessage(code: string, platformStatus?: number): stri
     case "listing_refresh_unknown": return "店铺 Token 续签状态待确认，请在店铺管理处理";
     case "listing_auth_changed": return "店铺授权在请求期间变化，请重试";
     case "listing_scope_changed": return "店铺站点/卖家映射已变化，请等待旧任务结束后重新初始化";
+    case "listing_task_not_found": return "商品同步任务不存在或已被重建，请刷新任务状态";
     case "listing_scan_incomplete": return "平台报告的商品总数尚未全部发现，扫描已重新开始；多次仍不一致会暂停等待核实";
     case "listing_scan_cursor_rejected": return "平台拒绝了当前扫描游标，可重新开始扫描，已保存的商品不会丢失";
     case "listing_rate_limited": return "美客多限制请求频率，请稍后继续";
