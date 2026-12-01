@@ -33,7 +33,7 @@ The `workflow_dispatch` `check_only` input is also the required manual path when
 
 ## Single source of truth for path scope
 
-`scripts/ci/changed-scopes.sh` is the shared path classifier. Its outputs are:
+`scripts/ci/changed-scopes.sh` defines the path classifier. For a pull request, the Windows gate executes the copy from the trusted base commit (`git show <base-sha>:scripts/ci/changed-scopes.sh | bash`), never the candidate PR copy. The PR copy is used only by `scripts/ci/test-scopes.sh` for self-tests. If the base classifier cannot be fetched or is absent, the gate fails closed to `signed_smoke`. Its outputs are:
 
 - `backend`, `desktop`, `extension`, and `persistence` for the existing CI module gates.
 - `windows` to decide whether a Windows runner is required.
@@ -57,14 +57,14 @@ For each same-repository PR, the Windows workflow maintains one machine-readable
 
 `<!-- una-seller-windows-validation -->`
 
-After a successful Windows run, the comment records the actual validated commit SHA, tier, and workflow run URL. On later PR updates:
+After a successful Windows run, the comment records the actual validated source commit SHA, tier, and workflow run URL. The Windows build checkout is explicitly pinned to `github.event.pull_request.head.sha` for PRs (and `github.sha` otherwise); local API revision checks use the same expected source SHA. GitHub's synthetic `refs/pull/<number>/merge` commit is not labelled as the validated source SHA. On later PR updates:
 
 1. Read the most recent recorded successful validation SHA.
 2. For a PR, compare against the actual source-branch commit `github.event.pull_request.head.sha`, not GitHub's synthetic `github.sha` merge commit. Fetch `refs/pull/<number>/head` and verify it matches that exact SHA.
 3. Run `git diff --name-only <validated_sha>..<pr_head_sha>` through `changed-scopes.sh`. If no prior validation exists, compare the PR head tree with the event's base SHA.
 4. If `windows=false`, retain the original successful validation SHA and record that the current PR head remains covered because no Windows-triggering path changed. Tree comparison also handles force-pushed PR branches safely.
 5. If `windows=true`, run the tier selected by the changed paths. Only after the Windows job succeeds is the validation SHA advanced to the actual PR head SHA.
-6. If the validation SHA cannot be fetched, the PR head ref cannot be verified, the comparison base is unavailable, or the scope output is invalid, fail closed and run the strongest Windows tier rather than reusing stale evidence.
+6. If the validation SHA cannot be fetched, the PR head ref cannot be verified, the comparison base or its trusted classifier is unavailable, or the scope output is invalid, fail closed and run the strongest Windows tier rather than reusing stale evidence.
 
 A documentation-only or other non-Windows commit therefore does not invalidate a previous Windows result. A Windows-triggering change always does. The SHA and comparison range remain visible in the PR comment for review.
 
