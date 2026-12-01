@@ -84,7 +84,7 @@
 
 | ID | 功能范围 | 当前状态与下一步 | 关联 |
 |---|---|---|---|
-| PUB-06A | 一次点击启动全店全站点初始化；父任务汇总、每个已验证站点/物流范围独立子任务、断点续传与 Ding 进度 | Ready for review #141；当前 HEAD 6d5647d2。原复审 2 P1 + 2 P2 已修复；当前 HEAD CI #46563476626 全 PASS。Windows QA #46470219894 仅作旧 HEAD 历史记录；本 PR 不涉及原生客户端/安装器/签名/OTA，合并不要求 Windows 客户端构建。未合并、未部署、Worker 未启用。 | [Issue #140](https://github.com/Fan6512/una-seller/issues/140) · [PR #141](https://github.com/Fan6512/una-seller/pull/141) |
+| PUB-06A | 一次点击启动全店全站点初始化；父任务汇总、每个已验证站点/物流范围独立子任务、断点续传与 Ding 进度 | Ready for review #141；当前 HEAD 6d5647d2。原复审 2 P1 + 2 P2 已修复；当前 HEAD CI #46563476626 全 PASS。Windows QA #46470219894 仅作旧 HEAD 历史记录；本 PR 不涉及原生客户端/安装器/签名/OTA，合并不要求 Windows 客户端构建。未合并、未部署、Worker 未启用；真实 CBT `paging.total` 可达性是生产启用前置验收门禁。 | [Issue #140](https://github.com/Fan6512/una-seller/issues/140) · [PR #141](https://github.com/Fan6512/una-seller/pull/141) |
 
 ### 3.2 待实测 / 待联调 / 自然样本观察（35）
 
@@ -227,7 +227,7 @@
 
 | 日期（北京时间） | 变更 |
 |---|---|
-| 2026-12-01 | PUB-06A 复审修复：空扫描页总数核验、有限重扫/needs_review、最终 0028/0029 结构与旧草稿清理边界、Worker 最终结构守卫、父 run scopes_changed 状态保留、子任务 404 慢轮询；当前 HEAD 6d5647d2，CI #46563476626 PASS；按本次改动范围无需 Windows 客户端构建。 |
+| 2026-12-01 | PUB-06A 复审修复：空扫描页总数核验、有限重扫/needs_review、最终 0028/0029 结构与旧草稿清理边界、Worker 最终结构守卫、父 run scopes_changed 状态保留、子任务 404 慢轮询；当前 HEAD 6d5647d2，CI #46563476626 PASS；按本次改动范围无需 Windows 客户端构建；生产启用前必须用真实 CBT 样本验证 `paging.total` 与唯一发现数一致及终页契约。 |
 | 2026-12-01 | 明确商品数据边界：工作台产品库是用户主数据，不从 Mercado Libre 自动同步或自动删除；已刊登商品是独立 Listing 记录，平台删除/下架/不可见只更新状态并保留本地记录。一个 Product 可关联多个店铺/站点 Listing。 |
 | 2026-12-01 | 明确二次编辑规则：已刊登商品必须支持编辑；账户级「编辑刊登时同步修改产品库」默认关闭，开启后仅在平台更新成功后同步本次修改的对应站点/语言字段，不影响其他刊登。 |
 | 2026-12-01 | 商品状态同步采用事件驱动：Webhook + 持久化去重队列为主，手动刷新只查选中商品，补偿只处理漏通知/长期未核实记录；禁止高频轮询全店商品。PUB-06B、PUB-06、PUB-04 与 ACC-01 的依赖顺序已更新。 |
