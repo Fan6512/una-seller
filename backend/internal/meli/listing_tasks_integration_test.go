@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -256,6 +258,157 @@ func TestListingTaskWorkerCompletesAndPersistsListing(t *testing.T) {
 	}
 	if unexpected.Load() != 0 {
 		t.Fatalf("unexpected platform calls: %d", unexpected.Load())
+	}
+}
+
+func TestListingTaskScanDiscoversThousandItemCatalog(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections
+		SET access_token_expires_at=now()+interval '30 minutes' WHERE id=$1::uuid`, store); err != nil {
+		t.Fatal(err)
+	}
+	var seller string
+	if err := db.QueryRow(ctx, `SELECT seller_id FROM app.meli_store_connections WHERE id=$1::uuid`, store).Scan(&seller); err != nil {
+		t.Fatal(err)
+	}
+
+	const catalogSize = 1025
+	const pageLimit = 50
+	catalog := make([]string, catalogSize)
+	for i := range catalog {
+		catalog[i] = fmt.Sprintf("CBT%d", i+1)
+	}
+	// 21 pages carry the whole catalog, then the worker asks for one more page
+	// and receives the empty terminal response.
+	const pageCount = 21
+	pages := make([][]string, pageCount)
+	next := 0
+	for p := range pages {
+		duplicates, repeated := 0, 0
+		if p > 0 {
+			// A scan may re-serve an earlier ID after the catalog shifts.
+			duplicates = 1
+		}
+		if p == 10 {
+			// A duplicate inside one page must not consume the page budget.
+			repeated = 1
+		}
+		remaining := catalogSize - next
+		if budget := pageLimit - duplicates - repeated; remaining > budget {
+			remaining = budget
+		}
+		ids := append([]string{}, catalog[next:next+remaining]...)
+		next += remaining
+		if duplicates > 0 {
+			ids = append(ids, catalog[:duplicates]...)
+		}
+		if repeated > 0 {
+			ids = append(ids, ids[0])
+		}
+		pages[p] = ids
+	}
+	if next != catalogSize {
+		t.Fatalf("page split left %d catalog IDs uncovered", catalogSize-next)
+	}
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer synthetic_old_access" {
+			t.Errorf("scan must use the official authenticated GET")
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		if r.URL.Path != "/marketplace/users/"+seller+"/items/search" {
+			t.Errorf("unexpected scan path %q", r.URL.Path)
+			http.Error(w, "unexpected path", http.StatusBadRequest)
+			return
+		}
+		query := r.URL.Query()
+		for key := range query {
+			if key != "search_type" && key != "scroll_id" {
+				t.Errorf("scan sent an unsupported parameter %q", key)
+			}
+		}
+		if query.Get("search_type") != "scan" {
+			t.Errorf("scan mode missing")
+		}
+		index := 0
+		if scroll := query.Get("scroll_id"); scroll != "" {
+			n, err := strconv.Atoi(strings.TrimPrefix(scroll, "scroll-"))
+			if err != nil || n < 1 || n > pageCount {
+				t.Errorf("unexpected scan cursor %q", scroll)
+				http.Error(w, "unexpected cursor", http.StatusBadRequest)
+				return
+			}
+			index = n
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if index == pageCount {
+			_, _ = fmt.Fprintf(w, `{"seller_id":%s,"results":[],"paging":{"limit":%d,"total":%d}}`,
+				seller, pageLimit, catalogSize)
+			return
+		}
+		results, err := json.Marshal(pages[index])
+		if err != nil {
+			t.Errorf("encode scan page: %v", err)
+			http.Error(w, "encode failure", http.StatusInternalServerError)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"seller_id":%s,"scroll_id":"scroll-%d","results":%s,"paging":{"limit":%d,"total":%d}}`,
+			seller, index+1, results, pageLimit, catalogSize)
+	}))
+	defer server.Close()
+	s.apiURL = server.URL
+	s.client = &http.Client{Transport: server.Client().Transport, Timeout: 12 * time.Second}
+
+	scope := ListingScope{Site: "CBT"}
+	id, err := insertListingTaskFixture(ctx, s, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Discovery only: detail GETs are covered by the worker test above.
+	for step := 1; step <= pageCount+3; step++ {
+		status, err := s.getListingTaskStatus(ctx, owner, store, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.ScanComplete {
+			break
+		}
+		if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET next_due_at='-infinity' WHERE id=$1::uuid`, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.runListingTaskStep(ctx); err != nil {
+			t.Fatalf("discovery step %d: %v", step, err)
+		}
+	}
+
+	status, err := s.getListingTaskStatus(ctx, owner, store, scope)
+	if err != nil || !status.ScanComplete || status.Discovered != catalogSize ||
+		status.Total == nil || *status.Total != catalogSize || status.Processed != 0 || status.State != "queued" {
+		t.Fatalf("full catalog scan: %+v err=%v", status, err)
+	}
+	if got := int(requests.Load()); got != pageCount+1 {
+		t.Fatalf("scan stopped after %d requests, want %d", got, pageCount+1)
+	}
+	var items, lastItem, reported int
+	var complete bool
+	if err := db.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM app.meli_listing_task_items WHERE task_id=$1::uuid),
+		(SELECT count(*) FROM app.meli_listing_task_items WHERE task_id=$1::uuid AND listing_id=$2),
+		COALESCE(t.reported_total,-1),t.scan_complete
+		FROM app.meli_listing_tasks t WHERE t.id=$1::uuid`, id, catalog[catalogSize-1]).
+		Scan(&items, &lastItem, &reported, &complete); err != nil {
+		t.Fatal(err)
+	}
+	if items != catalogSize || lastItem != 1 {
+		t.Fatalf("discovery truncated or duplicated: items=%d want=%d last=%d", items, catalogSize, lastItem)
+	}
+	if !complete || reported != catalogSize {
+		t.Fatalf("persisted scan state: complete=%t reported_total=%d want=%d", complete, reported, catalogSize)
 	}
 }
 
