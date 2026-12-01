@@ -1,5 +1,13 @@
 -- PUB-06A: private durable listing scan tasks and unique discovered IDs.
 -- Only the Go API/worker accesses these tables. No Data API policies or grants.
+-- This is the first release schema, not an in-place upgrade for unpublished branch revisions.
+-- If a development/QA database applied an earlier draft, manually drop only these four
+-- PUB-06A task tables in FK order before rerunning api migrate:
+--   DROP TABLE IF EXISTS app.meli_listing_sync_run_tasks;
+--   DROP TABLE IF EXISTS app.meli_listing_sync_runs;
+--   DROP TABLE IF EXISTS app.meli_listing_task_items;
+--   DROP TABLE IF EXISTS app.meli_listing_tasks;
+-- Do not put DROP statements here: migrations.Apply re-runs embedded SQL.
 CREATE TABLE IF NOT EXISTS app.meli_listing_tasks (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     store_id uuid NOT NULL REFERENCES app.meli_store_connections(id) ON DELETE CASCADE,
@@ -14,6 +22,7 @@ CREATE TABLE IF NOT EXISTS app.meli_listing_tasks (
     scan_complete boolean NOT NULL DEFAULT false,
     reported_total integer CHECK (reported_total >= 0),
     scan_restarts integer NOT NULL DEFAULT 0 CHECK (scan_restarts >= 0),
+    incomplete_scan_retries integer NOT NULL DEFAULT 0 CHECK (incomplete_scan_retries >= 0),
     review jsonb CHECK (review IS NULL OR jsonb_typeof(review)='object'),
     next_due_at timestamptz NOT NULL DEFAULT now(),
     lease_token uuid,
