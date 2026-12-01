@@ -13,6 +13,7 @@ const reviewReasons: Record<string, string> = {
   detail_field_format: "商品详情字段格式异常",
   detail_payload_unreadable: "商品详情无法解析，归属待核实",
   detail_identity_mismatch: "商品归属与店铺授权不一致",
+  listing_scan_incomplete: "平台报告的商品总数尚未全部发现，已暂停以防漏同步",
   listing_scan_cursor_rejected: "平台拒绝了扫描游标，可重新开始扫描",
 };
 
