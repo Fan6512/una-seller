@@ -18,8 +18,8 @@ type listingTaskClaim struct {
 	ID, Owner, Store, ParentSeller, Seller string
 	Scope                                  ListingScope
 	ScrollID, LeaseToken                   string
-	Failures, IncompleteScanRetries       int
-	ScanComplete, Reclaimed                bool
+	Failures, IncompleteScanRetries int
+	ScanComplete, Reclaimed          bool
 }
 
 type ListingTaskStatus struct {
@@ -141,8 +141,8 @@ func lockListingTaskLease(ctx context.Context, tx pgx.Tx, c listingTaskClaim) er
 	return err
 }
 
-// An empty scan response is terminal only when it has no continuation cursor and
-// the platform's reported total is not ahead of the unique IDs already staged.
+// An empty scan response is terminal only when it has no continuation cursor,
+// a reported total is known, and that total is not ahead of the unique IDs staged.
 // Mismatches restart discovery while preserving IDs; repeated mismatches pause
 // for review instead of recording a false successful sync.
 const maxListingIncompleteScanRetries = 2
@@ -190,7 +190,7 @@ func (s *Service) stageListingTaskPage(ctx context.Context, c listingTaskClaim, 
 	}
 
 	incomplete := len(page.IDs) == 0 &&
-		(page.ScrollID != "" || (knownTotal != nil && *knownTotal > discovered))
+		(page.ScrollID != "" || knownTotal == nil || *knownTotal > discovered)
 	if incomplete {
 		if c.IncompleteScanRetries >= maxListingIncompleteScanRetries {
 			review, marshalErr := json.Marshal(&ListingReview{Reason: "listing_scan_incomplete"})
