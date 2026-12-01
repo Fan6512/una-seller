@@ -445,7 +445,7 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 		case err == nil:
 			writeJSON(w, http.StatusOK, status)
 		case errors.Is(err, meli.ErrListingTaskNotFound):
-			writeError(w, http.StatusNotFound, "listing sync task not found")
+			writeListingError(w, http.StatusNotFound, "listing_task_not_found", "listing sync task not found")
 		case errors.Is(err, meli.ErrStoreNotFound):
 			writeError(w, http.StatusNotFound, "store not found")
 		case errors.Is(err, meli.ErrSiteNotAuthorized):
@@ -463,7 +463,7 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 		id, err := a.service.RestartListingTask(r.Context(), owner, store, scope)
 		if err != nil {
 			if errors.Is(err, meli.ErrListingTaskNotFound) {
-				writeError(w, http.StatusNotFound, "listing sync task not found")
+				writeListingError(w, http.StatusNotFound, "listing_task_not_found", "listing sync task not found")
 			} else if errors.Is(err, meli.ErrListingReviewChanged) {
 				writeError(w, http.StatusConflict, "listing task cannot be restarted before review")
 			} else if errors.Is(err, meli.ErrListingAuthorizationChanged) {
@@ -493,7 +493,7 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 			case errors.Is(err, meli.ErrListingReviewChanged):
 				writeError(w, http.StatusConflict, "listing review changed or is no longer pending")
 			case errors.Is(err, meli.ErrListingTaskNotFound):
-				writeError(w, http.StatusNotFound, "listing sync task not found")
+				writeListingError(w, http.StatusNotFound, "listing_task_not_found", "listing sync task not found")
 			case errors.Is(err, meli.ErrStoreNotFound):
 				writeError(w, http.StatusNotFound, "store not found")
 			case errors.Is(err, meli.ErrSiteNotAuthorized):
