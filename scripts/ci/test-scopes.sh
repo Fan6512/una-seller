@@ -43,7 +43,13 @@ tmp_classifier="$(mktemp)"
 trap 'rm -f "$tmp_classifier"' EXIT
 cp changed-scopes.sh "$tmp_classifier"
 actual="$(printf '%s\n' 'backend/cmd/api/main.go' | bash "$tmp_classifier")"
-expected=printf '27 scope checks PASS\n'
+expected="$(printf 'backend=true\ndesktop=false\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none')"
+if [[ "$actual" != "$expected" ]]; then
+  printf 'FAIL: trusted classifier stdin forwarding\nexpected:\n%s\ngot:\n%s\n' "$expected" "$actual" >&2
+  exit 1
+fi
+
+printf '27 scope checks PASS\n'
 backend=true\ndesktop=false\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
 if [[ "$actual" != "$expected" ]]; then
   printf 'FAIL: trusted classifier stdin forwarding\nexpected:\n%s\ngot:\n%s\n' "$expected" "$actual" >&2
