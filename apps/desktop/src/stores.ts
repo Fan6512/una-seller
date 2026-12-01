@@ -65,6 +65,7 @@ export type ListingSyncTask = {
 
 export type ListingInitializationStatus = {
   id: string;
+  scopes_changed?: boolean;
   state: "queued" | "running" | "retry_wait" | "needs_review" | "completed" | "failed";
   total_scopes: number;
   completed_scopes: number;
@@ -143,7 +144,8 @@ export function listingErrorMessage(code: string, platformStatus?: number): stri
     case "listing_platform_auth": return "美客多拒绝商品访问，请在店铺管理验证连接和权限";
     case "listing_token_expired": return "店铺访问令牌已到期，请重新发起操作以先检查续签状态";
     case "listing_refresh_unknown": return "店铺 Token 续签状态待确认，请在店铺管理处理";
-    case "listing_auth_changed": return "店铺授权在请求期间变化，请重试";
+    case "listing_auth_changed": return "店铺站点/卖家映射已变化，请等待旧任务结束后重新初始化";
+    case "listing_scan_incomplete": return "平台报告的商品总数尚未全部发现，扫描已重新开始；多次仍不一致会暂停等待核实";
     case "listing_scan_cursor_rejected": return "平台拒绝了当前扫描游标，可重新开始扫描，已保存的商品不会丢失";
     case "listing_rate_limited": return "美客多限制请求频率，请稍后继续";
     case "listing_timeout": return "商品请求超时，请稍后查看后台任务状态或重试读取";
