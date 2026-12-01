@@ -90,6 +90,9 @@ jobs:
         id: scope
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           PREVIOUS_VALIDATED_SHA: ${{ needs.previous-validation.outputs.sha }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
@@ -103,11 +106,23 @@ jobs:
             exit 0
           fi
 
+          candidate_sha=HEAD
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            if ! git fetch --no-tags --depth=1 origin "refs/pull/$PR_NUMBER/head" ||
+              [[ "$(git rev-parse FETCH_HEAD)" != "$PR_HEAD_SHA" ]]; then
+              echo "Cannot fetch the exact PR head SHA; fail closed to signed_smoke."
+              printf 'windows=true\nwindows_mode=signed_smoke\nvalidated_sha=\nreuse=false\n' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            candidate_sha="$PR_HEAD_SHA"
+          fi
+
           compare_sha=""
           validated_sha=""
           if [[ "$PREVIOUS_VALIDATED_SHA" =~ ^[0-9a-f]{40}$ ]] &&
             git fetch --no-tags --depth=1 origin "$PREVIOUS_VALIDATED_SHA" &&
-            git cat-file -e "${PREVIOUS_VALIDATED_SHA}^{commit}" 2>/dev/null; then
+            git cat-file -e "${PREVIOUS_VALIDATED_SHA}^{commit}" 2>/dev/null &&
+            git merge-base --is-ancestor "$PREVIOUS_VALIDATED_SHA" "$candidate_sha"; then
             compare_sha="$PREVIOUS_VALIDATED_SHA"
             validated_sha="$PREVIOUS_VALIDATED_SHA"
           elif [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] &&
@@ -120,7 +135,7 @@ jobs:
             exit 0
           fi
 
-          changed="$(git diff --name-only "$compare_sha" HEAD)"
+          changed="$(git diff --name-only "$compare_sha" "$candidate_sha")"
           scopes="$(printf '%s\n' "$changed" | bash scripts/ci/changed-scopes.sh)"
           windows="$(awk -F= '$1 == "windows" { print $2 }' <<< "$scopes")"
           mode="$(awk -F= '$1 == "windows_mode" { print $2 }' <<< "$scopes")"
@@ -135,7 +150,7 @@ jobs:
             "$windows" "$mode" "$validated_sha" "$reuse" >> "$GITHUB_OUTPUT"
           {
             echo "### Windows scope"
-            echo "- Candidate SHA: $GITHUB_SHA"
+            echo "- Candidate SHA: $CANDIDATE_SHA"
             echo "- Comparison SHA: $compare_sha"
             echo "- Windows required: $windows"
             echo "- Required tier: $mode"
@@ -387,14 +402,14 @@ jobs:
     timeout-minutes: 5
     permissions:
       issues: write
-      pull-requests: read
+      pull-requests: write
     steps:
       - name: Record successful Windows validation SHA on the PR
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           EVENT_PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           SCOPE_MODE: ${{ needs.scope.outputs.windows_mode }}
           INPUT_CHECK_ONLY: ${{ inputs.check_only }}
           INPUT_SIGNED_SMOKE: ${{ inputs.signed_smoke }}
@@ -449,7 +464,7 @@ jobs:
           VALIDATED_SHA: ${{ needs.previous-validation.outputs.sha }}
           VALIDATED_TIER: ${{ needs.previous-validation.outputs.tier }}
           VALIDATED_RUN: ${{ needs.previous-validation.outputs.run }}
-          HEAD_SHA: ${{ github.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           pr_data="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
