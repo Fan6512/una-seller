@@ -76,6 +76,8 @@ func TestListingTaskDurableScanCheckpoint(t *testing.T) {
 	}
 	page.ScrollID = "new"
 	page.IDs = []string{"CBT1", "CBT2", "CBT3"}
+	page.Paging.Total = new(int)
+	*page.Paging.Total = 3
 	if err := s.stageListingTaskPage(ctx, restarted, row, page); err != nil {
 		t.Fatal(err)
 	}
