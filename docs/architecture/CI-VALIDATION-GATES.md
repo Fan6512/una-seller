@@ -33,7 +33,7 @@ The `workflow_dispatch` `check_only` input is also the required manual path when
 
 ## Single source of truth for path scope
 
-`scripts/ci/changed-scopes.sh` defines the path classifier. For a pull request, the Windows gate executes the copy from the trusted base commit (write `git show <base-sha>:scripts/ci/changed-scopes.sh` to a temporary file, then pipe the changed-path list to `bash "$RUNNER_TEMP/changed-scopes.sh"`; this keeps classifier source and changed paths on separate streams), never the candidate PR copy. The PR copy is used only by `scripts/ci/test-scopes.sh` for self-tests. If the base classifier cannot be fetched or is absent, the gate fails closed to `signed_smoke`. Its outputs are:
+`scripts/ci/changed-scopes.sh` defines the path classifier. For a pull request, the Windows gate executes the copy from the trusted base commit (write `git show <base-sha>:scripts/ci/changed-scopes.sh` to a unique temporary file under `$RUNNER_TEMP`, then pipe the changed-path list to `bash "$classifier_path"`; this keeps classifier source and changed paths on separate streams), never the candidate PR copy. The PR copy is used only by `scripts/ci/test-scopes.sh` for self-tests. If the base classifier cannot be fetched, materialized or executed, or its Windows output is missing or inconsistent, the gate fails closed to `signed_smoke`. Its outputs are:
 
 - `backend`, `desktop`, `extension`, and `persistence` for the existing CI module gates.
 - `windows` to decide whether a Windows runner is required.
@@ -49,7 +49,9 @@ The Windows scope rules are deliberately conservative:
 - Documentation-only changes do not trigger Windows QA.
 - An unclassified path defaults to `windows=true` and the strongest tier, `signed_smoke`. Missing or invalid comparison data also fails closed to `signed_smoke`.
 
-The path classifier is covered by `scripts/ci/test-scopes.sh`. Keep those self-tests in sync whenever path rules change.
+The path classifier is covered by `scripts/ci/test-scopes.sh`. Each case checks both the regular and temporary-file invocation against the same expected output. The test count is computed automatically. Keep those self-tests in sync whenever path rules change.
+
+The base classifier protects against accidental changes to the candidate classifier, but candidate self-tests currently run earlier in the same job. This is defense in depth, not strong isolation from untrusted PR code; separate runner/job and workflow trust boundaries require a follow-up.
 
 ## Reusing a successful Windows validation SHA
 
