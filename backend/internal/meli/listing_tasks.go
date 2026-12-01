@@ -189,6 +189,8 @@ func (s *Service) stageListingTaskPage(ctx context.Context, c listingTaskClaim, 
 		reportedValue = *page.Paging.Total
 	}
 
+	// Missing total is ambiguous too: without a total from this or an earlier
+	// page, an empty response cannot prove that discovery is complete.
 	incomplete := len(page.IDs) == 0 &&
 		(page.ScrollID != "" || knownTotal == nil || *knownTotal > discovered)
 	if incomplete {
