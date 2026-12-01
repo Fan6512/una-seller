@@ -39,8 +39,48 @@ export type PublicationEvidence = {
   checked_at: string;
 };
 
-export type Review = { listing_id?: string; offset: number; reason: string; skippable: boolean };
-export type ListingPage = { items: Listing[]; has_more: boolean; synced_at: string | null; next_offset: number | null; scan_required: boolean; review?: Review };
+export type Review = { listing_id?: string; reason: string; skippable: boolean };
+export type ListingPage = { items: Listing[]; has_more: boolean; synced_at: string | null };
+export type ListingSyncTask = {
+  id: string;
+  run_id?: string;
+  store_id?: string;
+  store_nickname?: string;
+  site_id?: string;
+  logistic_type?: string;
+  state: "queued" | "running" | "retry_wait" | "needs_review" | "completed" | "failed";
+  total: number | null;
+  discovered: number;
+  scan_complete: boolean;
+  processed: number;
+  saved: number;
+  partial: number;
+  skipped: number;
+  needs_review?: number;
+  error_code: string;
+  updated_at: string;
+  finished_at?: string;
+  review?: Review;
+};
+
+export type ListingInitializationStatus = {
+  id: string;
+  scopes_changed?: boolean;
+  state: "queued" | "running" | "retry_wait" | "needs_review" | "completed" | "failed";
+  total_scopes: number;
+  completed_scopes: number;
+  active_scopes: number;
+  needs_review_scopes: number;
+  failed_scopes: number;
+  total: number | null;
+  discovered: number;
+  processed: number;
+  saved: number;
+  partial: number;
+  skipped: number;
+  created_at: string;
+  items: ListingSyncTask[];
+};
 
 export class StoreRequestError extends Error {
   readonly status: number;
@@ -105,15 +145,16 @@ export function listingErrorMessage(code: string, platformStatus?: number): stri
     case "listing_token_expired": return "店铺访问令牌已到期，请重新发起操作以先检查续签状态";
     case "listing_refresh_unknown": return "店铺 Token 续签状态待确认，请在店铺管理处理";
     case "listing_auth_changed": return "店铺授权在请求期间变化，请重试";
-    case "listing_cursor_changed": return "同步位置已更新，请按最新位置继续";
-    case "listing_busy": return "此店铺已有同步在执行，请稍后继续";
+    case "listing_scope_changed": return "店铺站点/卖家映射已变化，请等待旧任务结束后重新初始化";
+    case "listing_task_not_found": return "商品同步任务不存在或已被重建，请刷新任务状态";
+    case "listing_scan_incomplete": return "平台报告的商品总数尚未全部发现，扫描已重新开始；多次仍不一致会暂停等待核实";
+    case "listing_scan_cursor_rejected": return "平台拒绝了当前扫描游标，可重新开始扫描，已保存的商品不会丢失";
     case "listing_rate_limited": return "美客多限制请求频率，请稍后继续";
-    case "listing_timeout": return "商品请求超时，请刷新后以服务端同步位置为准";
-    case "listing_commit_unknown": return "同步提交结果待确认，请刷新后以服务端同步位置为准";
+    case "listing_timeout": return "商品请求超时，请稍后查看后台任务状态或重试读取";
     case "listing_transport": return "连接美客多时网络中断，请重试";
     case "listing_identity_mismatch": return "刊登归属与授权范围不一致，需要人工核实";
-    case "listing_review_changed": return "待核实商品或位置已变化，请重新核实后继续";
-    case "listing_canceled": return "已停止读取，可从已保存位置继续";
+    case "listing_review_changed": return "待核实商品状态已变化，请重新读取任务状态";
+    case "listing_canceled": return "读取请求已取消，请重新读取商品";
     case "listing_invalid_response": return "美客多返回了无法识别的刊登数据，需要人工核实";
     default: return platformStatus ? "美客多商品请求失败（HTTP " + platformStatus + "）" : "商品请求失败";
   }
@@ -135,8 +176,8 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST", sign
     signal?.throwIfAborted();
   };
   const unreadable = () => new Error(method === "POST"
-    ? "未收到可读取的同步响应，请刷新后以服务端同步位置为准"
-    : "无法读取服务端商品和同步位置，请重试读取");
+    ? "未收到可读取的任务响应，请刷新任务状态确认服务器是否已接收"
+    : "无法读取服务端已保存商品，请重试读取");
   const request = async (refresh = false) => {
     let duringPreflight = true;
     try {

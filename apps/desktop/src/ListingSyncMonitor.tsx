@@ -1,0 +1,246 @@
+import { useEffect, useRef } from "react";
+import { listingErrorMessage, storeRequest, type ListingSyncTask } from "./stores";
+import { useOperationFeedback } from "./operationFeedbackContext";
+
+type FeedbackTaskHandle = {
+  update(title: string, progress?: number, description?: string): void;
+  finish(kind: "success" | "error" | "warning" | "info", title: string, description?: string): void;
+};
+
+type ActiveFeedback = { ids: string[]; handle: FeedbackTaskHandle };
+
+const reviewReasons: Record<string, string> = {
+  detail_field_format: "商品详情字段格式异常",
+  detail_payload_unreadable: "商品详情无法解析，归属待核实",
+  detail_identity_mismatch: "商品归属与店铺授权不一致",
+  listing_scan_incomplete: "平台报告的商品总数尚未全部发现，已暂停以防漏同步",
+  listing_scan_cursor_rejected: "平台拒绝了扫描游标，可重新开始扫描",
+};
+
+function tracked(task: ListingSyncTask) {
+  return task.state === "queued" || task.state === "running" ||
+    task.state === "retry_wait" || task.state === "needs_review";
+}
+
+function executing(task: ListingSyncTask) {
+  return task.state === "queued" || task.state === "running" || task.state === "retry_wait";
+}
+
+function pendingReviewCount(task: ListingSyncTask) {
+  return task.needs_review ?? (task.state === "needs_review" ? 1 : 0);
+}
+
+function taskProgress(task: ListingSyncTask) {
+  const count = task.scan_complete ? task.processed : task.discovered;
+  const total = task.total ?? (task.scan_complete ? task.discovered : null);
+  return { count, total, ratio: total && total > 0 ? Math.min(0.99, count / total) : undefined };
+}
+
+function taskDescription(task: ListingSyncTask) {
+  const progress = taskProgress(task);
+  const label = [task.store_nickname || "店铺", task.site_id, task.logistic_type].filter(Boolean).join(" · ");
+  const counts = "保存 " + task.saved + " · 跳过 " + task.skipped + " · 部分响应 " + task.partial +
+    " · 待核实 " + pendingReviewCount(task);
+  if (task.state === "needs_review") {
+    const reason = task.review?.reason
+      ? (reviewReasons[task.review.reason] ?? task.review.reason)
+      : listingErrorMessage(task.error_code);
+    return label + " · 等待人工核实 · " + reason + " · " + counts;
+  }
+  if (task.state === "retry_wait") {
+    const reason = task.error_code ? listingErrorMessage(task.error_code) : "";
+    return label + " · 等待自动重试" + (reason ? " · " + reason : "") + " · " + counts +
+      " · 服务器后台同步中，关闭客户端不影响同步";
+  }
+  if (task.state === "queued" && !task.scan_complete && task.discovered === 0) {
+    return label + " · 任务排队中 · " + counts + " · 服务器后台同步中，关闭客户端不影响同步";
+  }
+  if (!task.scan_complete) {
+    return label + " · 已发现 " + progress.count + "/" + (progress.total ?? "未知") +
+      " 件 · " + counts + " · 服务器后台同步中，关闭客户端不影响同步";
+  }
+  return label + " · 已处理 " + task.processed + "/" + (progress.total ?? task.discovered) +
+    " 件 · " + counts + " · 服务器后台同步中，关闭客户端不影响同步";
+}
+
+function terminalResult(tasks: ListingSyncTask[]) {
+  const failed = tasks.find(task => task.state === "failed");
+  const review = tasks.find(task => task.state === "needs_review");
+  const partial = tasks.some(task => task.skipped > 0 || task.partial > 0);
+  if (failed) {
+    return { kind: "error" as const, title: "商品后台同步失败", description: taskLabel(failed) + " · " + listingErrorMessage(failed.error_code) };
+  }
+  if (review) {
+    const reason = review.review?.reason
+      ? (reviewReasons[review.review.reason] ?? review.review.reason)
+      : listingErrorMessage(review.error_code);
+    return {
+      kind: "warning" as const,
+      title: "商品同步暂停，等待人工核实",
+      description: taskLabel(review) + " · " + reason + " · 保存 " + review.saved +
+        " · 跳过 " + review.skipped + " · 部分响应 " + review.partial + " · 待核实 " + pendingReviewCount(review),
+    };
+  }
+  const total = tasks.reduce((sum, task) => sum + task.discovered, 0);
+  const saved = tasks.reduce((sum, task) => sum + task.saved, 0);
+  const skipped = tasks.reduce((sum, task) => sum + task.skipped, 0);
+  const partialCount = tasks.reduce((sum, task) => sum + task.partial, 0);
+  return {
+    kind: partial ? "warning" as const : "success" as const,
+    title: partial ? "商品同步完成，部分商品需注意" : "商品同步完成",
+    description: "共 " + total + " 件 · 保存 " + saved + " · 跳过 " + skipped + " · 部分响应 " + partialCount,
+  };
+}
+
+function taskLabel(task: ListingSyncTask) {
+  const store = task.store_nickname || (task.store_id ? "店铺 " + task.store_id.slice(0, 8) : "店铺");
+  const scope = [task.site_id, task.logistic_type].filter(Boolean).join("/");
+  return store + (scope ? " · " + scope : "");
+}
+
+// Mounted for the authenticated desktop session, independent of the visible page.
+// One Ding is maintained per durable parent run; completed child scopes remain
+// in its aggregate until every child reaches a terminal state.
+export default function ListingSyncMonitor() {
+  const feedback = useOperationFeedback();
+  const current = useRef(new Map<string, ActiveFeedback>());
+  const seenTerminal = useRef(new Set<string>());
+
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let controller: AbortController | undefined;
+
+    const poll = async () => {
+      controller = new AbortController();
+      try {
+        const response = await storeRequest<{ items: ListingSyncTask[] }>(
+          "/api/v1/stores/listing-sync-tasks", "GET",
+          AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]),
+        );
+        if (stopped) return;
+        const tasks = response.items ?? [];
+        const groups = new Map<string, ListingSyncTask[]>();
+        for (const task of tasks) {
+          const key = task.run_id || "task:" + task.id;
+          const group = groups.get(key) ?? [];
+          group.push(task);
+          groups.set(key, group);
+        }
+
+        const activeKeys = new Set<string>();
+        for (const [key, group] of groups) {
+          if (group.some(tracked)) activeKeys.add(key);
+        }
+
+        for (const key of activeKeys) {
+          const group = groups.get(key)!;
+          const ids = group.map(task => task.id).sort();
+          let entry = current.current.get(key);
+          if (!entry) {
+            entry = {
+              ids,
+              handle: feedback.task({ scope: "listing-sync", key }, "正在后台同步商品"),
+            };
+            current.current.set(key, entry);
+          } else if (ids.join(",") !== entry.ids.join(",")) {
+            // The parent run is immutable after creation. A changed child set
+            // means the server replaced/repaired a run while this client was away.
+            entry.handle.finish("warning", "商品同步任务范围已更新", "服务器已调整子任务集合，正在按最新状态重新汇总");
+            entry = {
+              ids,
+              handle: feedback.task({ scope: "listing-sync", key: key + ":" + ids.join(",") }, "正在后台同步商品"),
+            };
+            current.current.set(key, entry);
+          }
+
+          const activeTasks = group.filter(tracked);
+          const executingTasks = activeTasks.filter(executing);
+          const knownTotals = group.every(task => {
+            const value = task.total ?? (task.scan_complete ? task.discovered : null);
+            return value !== null && value > 0;
+          });
+          const total = group.reduce((sum, task) => sum + (task.total ?? (task.scan_complete ? task.discovered : 0)), 0);
+          const count = group.reduce((sum, task) => sum + (task.scan_complete ? task.processed : task.discovered), 0);
+          const progress = knownTotals && total > 0 ? Math.min(0.99, count / total) : undefined;
+          const needsReview = activeTasks.some(task => task.state === "needs_review");
+          const rateLimited = activeTasks.some(task => task.state === "retry_wait" && task.error_code === "listing_rate_limited");
+          const retrying = activeTasks.some(task => task.state === "retry_wait");
+          const waitingToStart = executingTasks.length > 0 && executingTasks.every(task =>
+            task.state === "queued" && !task.scan_complete && task.discovered === 0);
+          const detailProcessing = executingTasks.length > 0 && executingTasks.every(task => task.scan_complete);
+          const title = needsReview && executingTasks.length === 0
+            ? "部分站点等待人工核实"
+            : needsReview
+              ? "部分站点待核实，其他站点继续同步"
+              : rateLimited
+                ? "商品同步遇到限流，稍后自动继续"
+                : retrying
+                  ? "商品同步暂时中断，稍后自动继续"
+                  : waitingToStart
+                    ? "商品同步任务排队中"
+                    : detailProcessing ? "正在处理商品详情" : "正在扫描商品";
+          const saved = group.reduce((sum, task) => sum + task.saved, 0);
+          const skipped = group.reduce((sum, task) => sum + task.skipped, 0);
+          const partial = group.reduce((sum, task) => sum + task.partial, 0);
+          const completedScopes = group.filter(task => task.state === "completed").length;
+          const failedScopes = group.filter(task => task.state === "failed").length;
+          const reviewScopes = group.filter(task => task.state === "needs_review").length;
+          const description = group.length === 1
+            ? taskDescription(group[0]!)
+            : "全店全站点初始化 · 已完成 " + completedScopes + "/" + group.length +
+              " 个范围 · 已处理/发现 " + count + "/" + (knownTotals ? total : "未知") +
+              " 件 · 执行中 " + executingTasks.length + " · 待核实 " + reviewScopes +
+              " · 失败 " + failedScopes + " · 保存 " + saved + " · 跳过 " + skipped +
+              " · 部分响应 " + partial + " · 服务器后台同步中，关闭客户端不影响同步";
+          entry.handle.update(title, progress, description);
+        }
+
+        for (const [key, entry] of current.current) {
+          if (activeKeys.has(key)) continue;
+          const group = groups.get(key) ?? [];
+          const finished = group.filter(task => entry.ids.includes(task.id));
+          if (finished.length === entry.ids.length && finished.every(task => !tracked(task))) {
+            const result = terminalResult(finished);
+            entry.handle.finish(result.kind, result.title, result.description);
+            seenTerminal.current.add(key);
+          } else {
+            entry.handle.finish("warning", "商品同步状态暂时不可用", "服务器仍保留任务数据；请重新进入已刊登商品查看最新状态");
+          }
+          current.current.delete(key);
+        }
+
+        for (const [key, group] of groups) {
+          if (activeKeys.has(key) || current.current.has(key) || seenTerminal.current.has(key)) continue;
+          const recent = group.some(task => task.finished_at && Date.now() - Date.parse(task.finished_at) < 10 * 60_000);
+          if (recent && group.every(task => !tracked(task))) {
+            const result = terminalResult(group);
+            const handle = feedback.task({ scope: "listing-sync", key }, "商品同步状态");
+            handle.finish(result.kind, result.title, result.description);
+            seenTerminal.current.add(key);
+          }
+        }
+
+        if (seenTerminal.current.size > 50) {
+          seenTerminal.current = new Set([...seenTerminal.current].slice(-25));
+        }
+        timer = setTimeout(poll, activeKeys.size > 0 ? 2_000 : 5_000);
+      } catch {
+        if (!stopped && !controller?.signal.aborted) timer = setTimeout(poll, 5_000);
+      }
+    };
+
+    void poll();
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      controller?.abort();
+      for (const entry of current.current.values()) {
+        entry.handle.finish("warning", "商品同步监控已暂停", "服务器后台任务会继续运行，重新打开客户端后可恢复进度");
+      }
+      current.current.clear();
+    };
+  }, [feedback]);
+
+  return null;
+}

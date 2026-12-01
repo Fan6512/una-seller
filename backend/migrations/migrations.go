@@ -89,6 +89,12 @@ var orderProfitSQL string
 //go:embed 0027_claim_responsibility.sql
 var claimResponsibilitySQL string
 
+//go:embed 0028_meli_listing_tasks.sql
+var listingTasksSQL string
+
+//go:embed 0029_meli_listing_sync_runs.sql
+var listingSyncRunsSQL string
+
 // Apply is explicit (the API never migrates automatically). The SQL is idempotent.
 func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	conn, err := db.Acquire(ctx)
@@ -203,6 +209,14 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	_, err = conn.Conn().PgConn().Exec(ctx, claimResponsibilitySQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply claim responsibility schema: %w", err)
+	}
+	_, err = conn.Conn().PgConn().Exec(ctx, listingTasksSQL).ReadAll()
+	if err != nil {
+		return fmt.Errorf("apply durable listing task schema: %w", err)
+	}
+	_, err = conn.Conn().PgConn().Exec(ctx, listingSyncRunsSQL).ReadAll()
+	if err != nil {
+		return fmt.Errorf("apply all-site listing initialization schema: %w", err)
 	}
 	return nil
 }

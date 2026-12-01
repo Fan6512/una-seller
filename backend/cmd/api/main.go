@@ -85,11 +85,12 @@ func main() {
 			log.Fatal("Mercado Libre OAuth needs configured database and Supabase Auth")
 		}
 		meliService, err = meli.NewService(store.DB, meli.Config{
-			ClientID:           id,
-			ClientSecret:       secret,
-			RedirectURI:        redirect,
-			TokenEncryptionKey: key,
-			PKCE:               os.Getenv("MELI_PKCE_ENABLED") == "1",
+			ClientID:            id,
+			ClientSecret:        secret,
+			RedirectURI:         redirect,
+			TokenEncryptionKey:  key,
+			ListingTasksEnabled: os.Getenv("MELI_LISTING_SYNC_WORKER_ENABLED") == "1",
+			PKCE:                os.Getenv("MELI_PKCE_ENABLED") == "1",
 		})
 		if err != nil {
 			log.Fatalf("invalid Mercado Libre OAuth config: %v", err)
@@ -139,6 +140,30 @@ func main() {
 		}
 		log.Printf("missed feed replay offset=%d next_offset=%d records=%d cycle_complete=%t", result.Offset, result.NextOffset, result.Records, result.CycleComplete)
 		return
+	}
+	if meliService != nil && meliService.ListingTasksEnabled() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		var ready bool
+		err := store.DB.QueryRow(ctx, `SELECT to_regclass('app.meli_listing_tasks') IS NOT NULL
+			AND to_regclass('app.meli_listing_task_items') IS NOT NULL
+			AND to_regclass('app.meli_listing_sync_runs') IS NOT NULL
+			AND to_regclass('app.meli_listing_sync_run_tasks') IS NOT NULL
+			AND EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema='app' AND table_name='meli_listing_tasks'
+				AND column_name='incomplete_scan_retries' AND data_type='integer'
+			)
+			AND NOT EXISTS (
+				SELECT 1 FROM pg_constraint
+				WHERE conrelid=to_regclass('app.meli_listing_tasks') AND contype='c'
+				AND pg_get_constraintdef(oid) ILIKE '%scan_restarts%'
+				AND (pg_get_constraintdef(oid) ILIKE '%<= 3%' OR pg_get_constraintdef(oid) ILIKE '%BETWEEN 0 AND 3%')
+			)`).Scan(&ready)
+		cancel()
+		if err != nil || !ready {
+			log.Fatal("background listing sync enabled but migrations 0028/0029 final schema is not ready; reset unpublished task tables before migrate if needed")
+		}
+		go meliService.RunListingWorker(context.Background(), log.Default())
 	}
 	log.Printf("Una Seller API at http://%s (collections configured: %t; Mercado Libre OAuth configured: %t)", addr, store != nil, meliService != nil)
 	dictionary := cbtcategory.NewReader(dictionaryDir)

@@ -14,6 +14,7 @@ import TitleModeSettingsPage from "./TitleModeSettingsPage";
 import { cachedStores, checkStoreConnection, listStores, watchStoreList } from "./stores";
 import { checkStoresOnLogin, resolveManualStoreCheck, storeHealthFromList, type StoreHealth } from "./storeLoginCheck";
 import PublishedListingsPage from "./PublishedListingsPage";
+import ListingSyncMonitor from "./ListingSyncMonitor";
 import OrdersPage from "./OrdersPage";
 import OperationsPage from "./OperationsPage";
 import WorkingDraftEditor from "./WorkingDraftEditor";
@@ -481,6 +482,7 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
         onSettings={() => { if (!leavingDirty()) return; setSettings(true); setSettingsSection("updates"); }} />
       <div className="desktop-content">
       <OperationFeedbackToaster sound={feedbackSound} />
+      <ListingSyncMonitor />
       <main className="main-content">
         {settings && <>
           <nav className="settings-navigation" aria-label="设置分类">
