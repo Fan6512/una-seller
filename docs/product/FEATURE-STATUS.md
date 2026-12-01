@@ -20,8 +20,8 @@
 | 生产后端 | 业务源码 6705d5db，2026-11-30 09:13 北京时间已部署；二进制 SHA-256 7be3b78c…；无新增迁移 |
 | 桌面客户端 | V0.8.0 签名测试版已发布；V0.9.0 版本文件已合并，但签名构建、Tag、Release/OTA 按负责人决定暂缓 |
 | 店铺与账号 | 两个独立账号、两家 UP 店；每家店五个已验证站点映射 |
-| 当前开放 PR | #141（PUB-06A）当前 HEAD `d0ae4ab1`，最终 P3 与 UI 错误码接线已完成，CI #46570246245 四项 PASS；#144（CI Windows scope gate）正在验证，未合并。#141 未合并、未部署 |
-| 词典 | TR-02E 正式词典 active；中文 10,928/10,954（99.76%），115 条人工覆盖，26 条英文延期；managed 保护有效 |
+| 当前开放 PR | #141（PUB-06A）当前 HEAD `d0ae4ab1`，最终 P3 与 UI 错误码接线已完成，CI #46570246245 四项 PASS；#144（CI Windows scope gate）当前 HEAD `a2b24a2e`，CI #46585955474 四项 PASS、Windows `signed_smoke` #46585955517 PASS，SHA 证据已写入 PR。两项均未合并；#141 未部署 |
+| CI 门禁 | PR #144 已验证 Windows 三档按路径分级、实际 PR source SHA 记录及文档-only 复用；Issue #145 跟进上一正式版本 schema 升级演练自动化 |
 
 **生产部署边界：** 生产 API 当前运行的业务代码基线是 6705d5db，不是最新文档 main 055043e7。后续只有经过批准的业务代码部署才会改变生产基线。生产回执：[2026-11-30 #137/#138 联合部署](../architecture/JOINT-137-138-PRODUCTION-DEPLOY-20261130.md)。
 
@@ -59,13 +59,13 @@
 - 当前 HEAD：`d0ae4ab17dcf8dd7b8f2c57a120d5e37813a67a9`。
 - 原复审 2 项 P1 + 2 项 P2 已修复：空扫描页要求无 continuation cursor、已知 `paging.total`/`reported_total` 且唯一已发现 ID 数达到总数；总数未知或仍有缺口时保留 ID、30 秒后重扫，连续三次仍不完整进入 `needs_review`。0028/0029 采用最终结构，不兼容未发布中间架构；旧草稿按 FK 顺序清理四张任务表，Worker 启动守卫检查四表、`incomplete_scan_retries` 字段及旧 `scan_restarts` 上限约束。映射变化保留旧父 run 进度，子任务 404 慢轮询。最终 P3 收尾：父任务 GET/POST 对站点未验证、重新授权、续签结果未知返回结构化错误码；子任务缺失统一返回 `listing_task_not_found`；`skip_invalid` 将 `pgx.ErrNoRows` 映射为 404；删除不可达的 `StartListingTask/startListingTask` 站点级独立启动代码，集成测试改用 test-only SQL fixture。子任务 GET/restart/retry_review/skip_invalid 均传入 `listing=true`，确保 `listing_task_not_found` 在桌面端显示准确提示。
 - 当前 HEAD CI：[46570246245](https://github.com/Fan6512/una-seller/actions/runs/46570246245) SUCCESS：Go Backend/PG17、Desktop Frontend/TypeScript/Vite、Browser Extension MV3、Changed Files 四项全部 PASS；包含最终 P3 收尾及前端错误码接线。
-- Windows x64/Rust/NSIS QA：[46470219894](https://github.com/Fan6512/una-seller/actions/runs/46470219894) SUCCESS，仅作旧 HEAD `fef126f1` 的历史记录。本 PR 未修改 Tauri/Rust 原生逻辑、Windows 安装器、签名或 OTA，按改动范围不要求 Windows 客户端构建；专项 Windows QA 留给原生客户端/安装升级改动或正式版本发布。
+- Windows x64/Rust/NSIS QA：[46470219894](https://github.com/Fan6512/una-seller/actions/runs/46470219894) SUCCESS，验证 SHA `fef126f1`。对比 `fef126f1..d0ae4ab1` 的 12 个文件仅涉及 Go、迁移和桌面 TSX/状态层，不含 Tauri/Rust、安装器、签名或 OTA 路径；按 PR #144 的分级规则应为 `windows=false`，旧 Windows PASS 可继续引用。该自动门禁尚待 #144 合并生效。
 - 迁移 0028 承载每个站点/物流范围的持久化子任务；迁移 0029 新增父初始化运行及父子任务关系。Worker 启动前检查两项迁移的四张任务表。
 - 已实现候选：一次点击创建全部已验证子任务、重复点击幂等、父任务复用前校验站点/物流/子卖家映射、旧映射变化保护、站点级失败与人工核实恢复、Ding 按父任务 ID 汇总且保留已完成站点进度。
 - Worker 首版单实例顺序轮转，每个任务步骤结束后至少等待 1 秒；详情请求另有 250ms 间隔，严格遵守官方 Retry-After。多实例前必须补共享限流门闩。
 - **迁移策略：** 0028/0029 尚未应用生产，当前不为开发分支中间版本做兼容性迁移。曾执行过旧版 0028/0029 的开发/验收数据库，只清理并重建 PUB-06A 的四张任务表后重新迁移；不得触碰工作台产品库、已刊登商品业务数据、订单、采购成本。首次正式应用生产后，已发布迁移不再原地修改，后续结构变化使用新迁移。
 - 未执行生产迁移、生产部署、Worker 启用、客户端发布或 Mercado Libre 写操作。
-- 下一步：第三次最终复审已确认代码层面可 approve；核对本轮 CI #46568367124 后，按负责人批准执行 Squash Merge。合并后单独安排 API 迁移/启用与签名桌面客户端协调发布；真实 CBT `paging.total` 可达性验证通过前，不启用生产 Worker。
+- 下一步：第四次最终复审已确认代码层面可 approve；当前 HEAD CI #46570246245 四项 PASS，等待负责人批准 Squash Merge。合并后单独安排 API 迁移/启用与签名桌面客户端协调发布；真实 CBT `paging.total` 可达性验证通过前，不启用生产 Worker。
 
 ### 后续顺序
 
