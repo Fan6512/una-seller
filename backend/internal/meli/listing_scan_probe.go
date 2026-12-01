@@ -89,10 +89,13 @@ func (s *Service) ProbeListingScan(ctx context.Context, storeID, expectedNicknam
 		return report, errors.New("listing scan probe configuration is invalid")
 	}
 
-	var owner, nickname, parentSeller string
-	if err := s.db.QueryRow(ctx, `SELECT owner_user_id::text,nickname,seller_id
+	var owner, nickname, parentSeller, status, marketsStatus string
+	var accessCipher, marketsJSON []byte
+	var expires *time.Time
+	if err := s.db.QueryRow(ctx, `SELECT owner_user_id::text,nickname,seller_id,status,
+		access_token_ciphertext,access_token_expires_at,marketplaces,marketplaces_status
 		FROM app.meli_store_connections WHERE id=$1::uuid`, storeID).
-		Scan(&owner, &nickname, &parentSeller); err != nil {
+		Scan(&owner, &nickname, &parentSeller, &status, &accessCipher, &expires, &marketsJSON, &marketsStatus); err != nil {
 		finish()
 		return report, errors.New("listing scan probe store lookup failed")
 	}
@@ -100,37 +103,32 @@ func (s *Service) ProbeListingScan(ctx context.Context, storeID, expectedNicknam
 		finish()
 		return report, errors.New("listing scan probe store identity mismatch")
 	}
-
-	row, err := s.snapshot(ctx, owner, storeID)
-	if err != nil {
-		finish()
-		return report, errors.New("listing scan probe authorization lookup failed")
-	}
-	if err := tokenStatusError(row.status); err != nil {
+	if err := tokenStatusError(status); err != nil {
 		finish()
 		return report, errors.New("listing scan probe store is not connected")
 	}
-	// Keep enough validity for the complete scan. This probe deliberately
-	// refuses to refresh or rotate credentials.
-	if row.expires == nil || !row.expires.After(time.Now().Add(5*time.Minute)) {
+	// Read only the encrypted Access Token. Never read, decrypt, refresh, or
+	// rotate the stored Refresh Token during this one-off diagnostic.
+	if expires == nil || !expires.After(time.Now().Add(5*time.Minute)) {
 		finish()
 		return report, errors.New("listing scan probe access token is expired or too close to expiry")
 	}
-	if row.marketsStatus != "verified" {
+	if marketsStatus != "verified" {
 		finish()
 		return report, errors.New("listing scan probe marketplace mapping is not verified")
 	}
-	auth, err := s.accessFromSnapshot(owner, row)
-	if err != nil || !auth.Verified || auth.SellerID != expectedParentSeller {
+	token, err := s.cipher.Open(accessCipher, tokenAAD(owner, parentSeller, "access"))
+	if err != nil {
 		finish()
-		return report, errors.New("listing scan probe authorization identity mismatch")
+		return report, errors.New("listing scan probe access token could not be decrypted")
 	}
 
 	var markets []Marketplace
-	if err := json.Unmarshal(row.marketsJSON, &markets); err != nil || len(markets) == 0 || len(markets) > 32 {
+	if err := json.Unmarshal(marketsJSON, &markets); err != nil || len(markets) == 0 || len(markets) > 32 {
 		finish()
 		return report, errors.New("listing scan probe marketplace mapping is invalid")
 	}
+	auth := AuthorizedStore{SellerID: parentSeller, AccessToken: token, Markets: markets, Verified: true}
 	sort.Slice(markets, func(i, j int) bool {
 		if markets[i].SiteID == markets[j].SiteID {
 			return markets[i].LogisticType < markets[j].LogisticType
