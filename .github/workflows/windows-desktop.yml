@@ -380,9 +380,9 @@ jobs:
   record-windows-validation:
     needs: [scope, build]
     if: >-
+      always() &&
       needs.build.result == 'success' &&
-      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
-       github.event_name == 'workflow_dispatch')
+      (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -435,7 +435,6 @@ jobs:
     needs: [previous-validation, scope]
     if: >-
       github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
       needs.scope.outputs.windows == 'false' &&
       needs.scope.outputs.reuse == 'true'
     runs-on: ubuntu-latest
@@ -453,6 +452,11 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          pr_data="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
+          if [[ "$(jq -r '.head.repo.full_name // ""' <<< "$pr_data")" != "$GITHUB_REPOSITORY" ]]; then
+            echo "Fork PR: do not write validation evidence with a base-repository token."
+            exit 0
+          fi
           marker='<!-- una-seller-windows-validation -->'
           body="$(printf '%s\n' "$marker" '' 'Windows QA: REUSED' "Validated SHA: $VALIDATED_SHA" "Tier: $VALIDATED_TIER" "Current HEAD covered: $HEAD_SHA" "Scope: no Windows-triggering paths changed in $VALIDATED_SHA..$HEAD_SHA." "Run: $VALIDATED_RUN")"
           comment_id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" | jq -s --arg marker "$marker" 'add // [] | [ .[] | select(.body | contains($marker)) ] | sort_by(.updated_at) | last | .id // empty')"
