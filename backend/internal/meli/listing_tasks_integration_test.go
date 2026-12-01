@@ -84,12 +84,97 @@ func TestListingTaskDurableScanCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	status, err = s.getListingTaskStatus(ctx, owner, store, scope)
-	if err != nil || status.Total == nil || *status.Total != 3 || status.Processed != 0 || status.State != "queued" {
+	if err != nil || status.Total == nil || *status.Total != 3 || status.Processed != 0 || status.State != "queued" || !status.ScanComplete {
 		t.Fatalf("discovery must not count as completed detail sync: %+v, %v", status, err)
 	}
 	var count int
 	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_listing_task_items WHERE task_id=$1::uuid`, id).Scan(&count); err != nil || count != 3 {
 		t.Fatalf("deduplication: count=%d err=%v", count, err)
+	}
+}
+
+func TestListingTaskEmptyScanPageDoesNotCompleteAheadOfReportedTotal(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	scope := ListingScope{Site: "CBT"}
+	row, seller, err := s.listingScope(ctx, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.startListingTask(ctx, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const reportedTotal = 1250
+	ids := make([]string, 50)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("CBT%d", i+1)
+	}
+	claim := func() listingTaskClaim {
+		t.Helper()
+		if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET next_due_at='-infinity' WHERE id=$1::uuid`, id); err != nil {
+			t.Fatal(err)
+		}
+		c, err := s.claimListingTask(ctx)
+		if err != nil || c.ID != id {
+			t.Fatalf("claim fixture task: same=%t err=%v", c.ID == id, err)
+		}
+		return c
+	}
+
+	for attempt := 1; attempt <= 3; attempt++ {
+		first := claim()
+		page := listingScanPage{Seller: json.Number(seller), ScrollID: fmt.Sprintf("cursor-%d", attempt), IDs: ids}
+		page.Paging.Total = new(int)
+		*page.Paging.Total = reportedTotal
+		if err := s.stageListingTaskPage(ctx, first, row, page); err != nil {
+			t.Fatal(err)
+		}
+
+		emptyClaim := claim()
+		empty := listingScanPage{Seller: json.Number(seller), IDs: []string{}}
+		empty.Paging.Total = new(int)
+		*empty.Paging.Total = reportedTotal
+		if err := s.stageListingTaskPage(ctx, emptyClaim, row, empty); err != nil {
+			t.Fatal(err)
+		}
+
+		status, err := s.getListingTaskStatus(ctx, owner, store, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.ScanComplete || status.Discovered != len(ids) || status.Total == nil || *status.Total != reportedTotal ||
+			status.ErrorCode != "listing_scan_incomplete" {
+			t.Fatalf("empty page must not complete with outstanding reported items: %+v", status)
+		}
+		if attempt < 3 {
+			if status.State != "retry_wait" {
+				t.Fatalf("incomplete scan attempt %d should restart: %+v", attempt, status)
+			}
+			var retries int
+			if err := db.QueryRow(ctx, `SELECT incomplete_scan_retries FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).Scan(&retries); err != nil || retries != attempt {
+				t.Fatalf("incomplete scan retry count: got=%d want=%d err=%v", retries, attempt, err)
+			}
+			continue
+		}
+		if status.State != "needs_review" || status.Review == nil || status.Review.Reason != "listing_scan_incomplete" {
+			t.Fatalf("repeated incomplete scans must stop for review: %+v", status)
+		}
+	}
+
+	restarted, err := s.restartListingTask(ctx, owner, store, scope)
+	if err != nil || restarted != id {
+		t.Fatalf("explicit restart after scan-integrity review: id=%s restarted=%s err=%v", id, restarted, err)
+	}
+	status, err := s.getListingTaskStatus(ctx, owner, store, scope)
+	if err != nil || status.State != "queued" || status.ScanComplete || status.Review != nil {
+		t.Fatalf("manual restart must clear the scan-integrity review: %+v err=%v", status, err)
+	}
+	var retries int
+	if err := db.QueryRow(ctx, `SELECT incomplete_scan_retries FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).Scan(&retries); err != nil || retries != 0 {
+		t.Fatalf("manual restart did not reset incomplete scan retry budget: retries=%d err=%v", retries, err)
 	}
 }
 
