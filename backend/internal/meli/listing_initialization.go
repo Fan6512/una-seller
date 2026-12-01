@@ -55,6 +55,7 @@ type ListingInitializationStatus struct {
 	ActiveScopes      int                 `json:"active_scopes"`
 	NeedsReviewScopes int                 `json:"needs_review_scopes"`
 	FailedScopes      int                 `json:"failed_scopes"`
+	ScopesChanged     bool                `json:"scopes_changed"`
 	Total             *int                `json:"total"`
 	Discovered        int                 `json:"discovered"`
 	Processed         int                 `json:"processed"`
@@ -221,23 +222,26 @@ func (s *Service) GetListingInitializationStatus(ctx context.Context, owner, sto
 		return markets[i].SiteID < markets[j].SiteID
 	})
 	var result ListingInitializationStatus
-	err = s.db.QueryRow(ctx, `SELECT id::text,total_scopes,created_at
+	var runParentSeller string
+	err = s.db.QueryRow(ctx, `SELECT id::text,parent_seller_id,total_scopes,created_at
 		FROM app.meli_listing_sync_runs
-		WHERE store_id=$1::uuid AND owner_user_id=$2::uuid AND parent_seller_id=$3
-		ORDER BY created_at DESC,id DESC LIMIT 1`, store, owner, row.sellerID).
-		Scan(&result.ID, &result.TotalScopes, &result.CreatedAt)
+		WHERE store_id=$1::uuid AND owner_user_id=$2::uuid
+		ORDER BY created_at DESC,id DESC LIMIT 1`, store, owner).
+		Scan(&result.ID, &runParentSeller, &result.TotalScopes, &result.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ListingInitializationStatus{}, ErrListingInitializationNotFound
 	}
 	if err != nil {
 		return ListingInitializationStatus{}, err
 	}
-	matches, err := listingInitializationScopesMatch(ctx, s.db, result.ID, markets)
-	if err != nil {
-		return ListingInitializationStatus{}, err
-	}
-	if !matches {
-		return ListingInitializationStatus{}, ErrListingAuthorizationChanged
+	if runParentSeller != row.sellerID {
+		result.ScopesChanged = true
+	} else {
+		matches, err := listingInitializationScopesMatch(ctx, s.db, result.ID, markets)
+		if err != nil {
+			return ListingInitializationStatus{}, err
+		}
+		result.ScopesChanged = !matches
 	}
 	rows, err := s.db.Query(ctx, `SELECT rt.run_id::text,t.id::text,t.state,
 		CASE WHEN t.scan_complete THEN counts.discovered ELSE t.reported_total END,
