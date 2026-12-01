@@ -15,7 +15,7 @@
 | 软件许可 | Proprietary Software，完全闭源专有许可；不授予一般开源使用权 |
 | 版权权利人 | 范宾朋（FAN BINPENG） |
 | 组织迁移 / Blacksmith | 负责人已决定暂不迁移，暂不接入 Blacksmith；继续使用个人仓库与现有 GitHub Actions |
-| main | e3ec5204（本次台账更新；PR #143 已 Squash Merge） |
+| main | 本轮功能台账已直接提交 main；PR #143 已 Squash Merge |
 | 最近 Main CI | [46414720794](https://github.com/Fan6512/una-seller/actions/runs/46414720794) SUCCESS |
 | 生产后端 | 业务源码 6705d5db，2026-11-30 09:13 北京时间已部署；二进制 SHA-256 7be3b78c…；无新增迁移 |
 | 桌面客户端 | V0.8.0 签名测试版已发布；V0.9.0 版本文件已合并，但签名构建、Tag、Release/OTA 按负责人决定暂缓 |
