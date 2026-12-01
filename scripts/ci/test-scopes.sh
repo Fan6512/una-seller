@@ -47,4 +47,4 @@ if [[ "$actual" != "$expected" ]]; then
   exit 1
 fi
 
-printf '27 scope checks PASS\\n'
+printf '27 scope checks PASS\n'
