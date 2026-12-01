@@ -2,13 +2,21 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# Exercise both normal and file-backed invocation for every case.
+tmp_classifier="$(mktemp)"
+trap 'rm -f "$tmp_classifier"' EXIT
+cp changed-scopes.sh "$tmp_classifier"
+checks=0
+
 expect() {
-  local files="$1" desired="$2" actual
+  local files="$1" desired="$2" actual file_backed
   actual=$(printf '%s\n' "$files" | bash changed-scopes.sh)
-  if [[ "$actual" != "$desired" ]]; then
-    printf 'FAIL: %s\nexpected:\n%s\ngot:\n%s\n' "$files" "$desired" "$actual" >&2
+  file_backed=$(printf '%s\n' "$files" | bash "$tmp_classifier")
+  if [[ "$actual" != "$desired" || "$file_backed" != "$desired" ]]; then
+    printf 'FAIL: %s\nexpected:\n%s\nnormal:\n%s\nfile-backed:\n%s\n' "$files" "$desired" "$actual" "$file_backed" >&2
     exit 1
   fi
+  ((checks += 1))
 }
 
 expect 'docs/architecture/DELIVERY.md' $'backend=false\ndesktop=false\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
@@ -38,4 +46,6 @@ expect 'deploy/una-seller/desktop.env.example' $'backend=true\ndesktop=false\nex
 expect $'apps/desktop/src-tauri/src/lib.rs\napps/desktop/src-tauri/tauri.conf.json' $'backend=false\ndesktop=true\nextension=false\npersistence=false\nwindows=true\nwindows_mode=test_nsis'
 expect $'apps/desktop/src-tauri/src/lib.rs\n.github/workflows/windows-desktop.yml' $'backend=true\ndesktop=true\nextension=true\npersistence=false\nwindows=true\nwindows_mode=signed_smoke'
 
-printf '26 scope checks PASS\n'
+expect 'backend/cmd/api/main.go' $'backend=true\ndesktop=false\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
+
+printf '%d scope checks PASS (both invocation forms)\n' "$checks"

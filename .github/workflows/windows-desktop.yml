@@ -146,15 +146,32 @@ jobs:
             exit 0
           fi
 
-          changed="$(git diff --name-only "$compare_sha" "$candidate_sha")"
-          scopes="$(printf '%s\n' "$changed" | git show "$BASE_SHA:scripts/ci/changed-scopes.sh" | bash)"
+          if ! changed="$(git diff --name-only "$compare_sha" "$candidate_sha")" ||
+            ! classifier_path="$(mktemp "$RUNNER_TEMP/changed-scopes.XXXXXX")"; then
+            echo "Cannot prepare changed paths or classifier file; fail closed to signed_smoke."
+            printf 'windows=true\nwindows_mode=signed_smoke\nvalidated_sha=\nreuse=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          trap 'rm -f "$classifier_path"' EXIT
+          if ! git show "$BASE_SHA:scripts/ci/changed-scopes.sh" > "$classifier_path" ||
+            ! scopes="$(printf '%s\n' "$changed" | bash "$classifier_path")"; then
+            echo "Cannot materialize or execute the trusted base classifier; fail closed to signed_smoke."
+            printf 'windows=true\nwindows_mode=signed_smoke\nvalidated_sha=\nreuse=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Trusted base classifier output:"
+          printf '%s\n' "$scopes"
           windows="$(awk -F= '$1 == "windows" { print $2 }' <<< "$scopes")"
           mode="$(awk -F= '$1 == "windows_mode" { print $2 }' <<< "$scopes")"
-          if [[ "$windows" != "true" && "$windows" != "false" ]] || [[ -z "$mode" ]]; then
-            echo "Scope output is incomplete; fail closed to signed_smoke."
-            windows=true
-            mode=signed_smoke
-          fi
+          case "$windows:$mode" in
+            false:none|true:check_only|true:test_nsis|true:signed_smoke) ;;
+            *)
+              echo "Scope output is incomplete or invalid; fail closed to signed_smoke."
+              windows=true
+              mode=signed_smoke
+              validated_sha=""
+              ;;
+          esac
           reuse=false
           if [[ "$windows" == "false" && -n "$validated_sha" ]]; then reuse=true; fi
           printf 'windows=%s\nwindows_mode=%s\nvalidated_sha=%s\nreuse=%s\n' \
