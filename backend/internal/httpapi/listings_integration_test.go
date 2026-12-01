@@ -132,6 +132,10 @@ func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 	if status != http.StatusNotFound {
 		t.Fatalf("GET child task status without a task: HTTP %d", status)
 	}
+	status, _, missingSkip := call(http.MethodPost, firstChildPath+"&skip_invalid=1", `{"listing_id":"MLM123456"}`)
+	if status != http.StatusNotFound || missingSkip["code"] != "listing_task_not_found" {
+		t.Fatalf("skip_invalid for a missing child task must return structured 404: HTTP %d body=%v", status, missingSkip)
+	}
 	status, headers, monitor := call(http.MethodGet, "/api/v1/stores/listing-sync-tasks")
 	if status != http.StatusOK || headers.Get("Cache-Control") != "no-store" ||
 		len(monitor["items"].([]any)) != 0 {
@@ -204,6 +208,41 @@ func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 	if status != http.StatusOK || !ok || len(items) != 2 {
 		t.Fatalf("Ding monitor did not return both durable site tasks: HTTP %d body=%v", status, monitor)
 	}
+
+	// Listing requests carry structured error codes so the desktop can show
+	// actionable messages instead of a generic HTTP status.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections
+		SET marketplaces_status='unverified' WHERE id=$1::uuid`, store); err != nil {
+		t.Fatal(err)
+	}
+	status, _, unverified := call(http.MethodGet, initPath)
+	if status != http.StatusForbidden || unverified["code"] != "listing_site_unverified" {
+		t.Fatalf("unverified marketplace GET must return a structured 403: HTTP %d body=%v", status, unverified)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections
+		SET marketplaces_status='verified' WHERE id=$1::uuid`, store); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		storeStatus string
+		code        string
+	}{
+		{storeStatus: "reauth_required", code: "listing_reauthorization"},
+		{storeStatus: "refresh_unknown", code: "listing_refresh_unknown"},
+	} {
+		if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET status=$2 WHERE id=$1::uuid`, store, test.storeStatus); err != nil {
+			t.Fatal(err)
+		}
+		status, _, response := call(http.MethodGet, initPath)
+		if status != http.StatusConflict || response["code"] != test.code {
+			t.Fatalf("%s parent GET must return %s with a structured 409: HTTP %d body=%v",
+				test.storeStatus, test.code, status, response)
+		}
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET status='connected' WHERE id=$1::uuid`, store); err != nil {
+		t.Fatal(err)
+	}
+
 	var taskCount, childCount int
 	if err := db.QueryRow(ctx, "SELECT count(*) FROM app.meli_listing_tasks WHERE owner_user_id=$1::uuid", owner).Scan(&taskCount); err != nil || taskCount != 2 {
 		t.Fatalf("expected two site child tasks after one explicit click: count=%d err=%v", taskCount, err)
