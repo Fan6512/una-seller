@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       check_only:
-        description: Compile and test the native desktop without packaging
+        description: Compile and test without packaging; use for new WebView2 APIs or npm dependency changes
         type: boolean
         default: false
       desktop_only:
