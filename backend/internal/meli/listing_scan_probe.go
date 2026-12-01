@@ -22,13 +22,13 @@ const (
 // ListingScanProbeReport contains counts only. It never exposes listing IDs,
 // scroll tokens, OAuth tokens, owner IDs, or raw provider responses.
 type ListingScanProbeReport struct {
-	StoreNickname    string                       `json:"store_nickname"`
-	ReadOnly         bool                          `json:"read_only"`
-	StartedAt        time.Time                     `json:"started_at"`
-	FinishedAt       time.Time                     `json:"finished_at"`
-	TotalScopes      int                           `json:"total_scopes"`
-	CompletedScopes  int                           `json:"completed_scopes"`
-	Scopes           []ListingScanProbeScopeReport `json:"scopes"`
+	StoreNickname  string                       `json:"store_nickname"`
+	ReadOnly       bool                          `json:"read_only"`
+	StartedAt      time.Time                     `json:"started_at"`
+	FinishedAt     time.Time                     `json:"finished_at"`
+	TotalScopes    int                           `json:"total_scopes"`
+	CompletedScopes int                           `json:"completed_scopes"`
+	Scopes         []ListingScanProbeScopeReport `json:"scopes"`
 }
 
 type ListingScanProbeScopeReport struct {
