@@ -397,11 +397,13 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 			case errors.Is(err, meli.ErrStoreNotFound):
 				writeError(w, http.StatusNotFound, "store not found")
 			case errors.Is(err, meli.ErrSiteNotAuthorized):
-				writeError(w, http.StatusForbidden, "store marketplaces are not verified")
+				writeListingError(w, http.StatusForbidden, "listing_site_unverified", "store marketplaces are not verified")
 			case errors.Is(err, meli.ErrListingAuthorizationChanged):
 				writeListingError(w, http.StatusConflict, "listing_scope_changed", "店铺站点/卖家映射已变化，请等待旧任务结束后重新初始化")
-			case errors.Is(err, meli.ErrReauthorizationRequired), errors.Is(err, meli.ErrRefreshUnknown):
-				writeError(w, http.StatusConflict, "store needs reauthorization")
+			case errors.Is(err, meli.ErrReauthorizationRequired):
+				writeListingError(w, http.StatusConflict, "listing_reauthorization", "store needs reauthorization")
+			case errors.Is(err, meli.ErrRefreshUnknown):
+				writeListingError(w, http.StatusConflict, "listing_refresh_unknown", "store token refresh outcome is unknown; reauthorize or check the store connection")
 			default:
 				writeError(w, http.StatusInternalServerError, "listing initialization status unavailable")
 			}
@@ -418,11 +420,13 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 		case errors.Is(err, meli.ErrStoreNotFound):
 			writeError(w, http.StatusNotFound, "store not found")
 		case errors.Is(err, meli.ErrSiteNotAuthorized):
-			writeError(w, http.StatusForbidden, "store marketplaces are not verified")
+			writeListingError(w, http.StatusForbidden, "listing_site_unverified", "store marketplaces are not verified")
 		case errors.Is(err, meli.ErrListingAuthorizationChanged):
 			writeListingError(w, http.StatusConflict, "listing_scope_changed", "店铺站点/卖家映射已变化，请等待旧任务结束后重新初始化")
-		case errors.Is(err, meli.ErrReauthorizationRequired), errors.Is(err, meli.ErrRefreshUnknown):
-			writeError(w, http.StatusConflict, "store needs reauthorization")
+		case errors.Is(err, meli.ErrReauthorizationRequired):
+			writeListingError(w, http.StatusConflict, "listing_reauthorization", "store needs reauthorization")
+		case errors.Is(err, meli.ErrRefreshUnknown):
+			writeListingError(w, http.StatusConflict, "listing_refresh_unknown", "store token refresh outcome is unknown; reauthorize or check the store connection")
 		default:
 			writeError(w, http.StatusServiceUnavailable, "all-site listing initialization could not be started")
 		}
@@ -445,7 +449,7 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 		case errors.Is(err, meli.ErrStoreNotFound):
 			writeError(w, http.StatusNotFound, "store not found")
 		case errors.Is(err, meli.ErrSiteNotAuthorized):
-			writeError(w, http.StatusForbidden, "marketplace site is not verified")
+			writeListingError(w, http.StatusForbidden, "listing_site_unverified", "marketplace site is not verified")
 		default:
 			writeError(w, http.StatusInternalServerError, "listing sync status unavailable")
 		}
@@ -517,7 +521,9 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 			return
 		}
 		if err := a.service.SkipListingTaskItem(r.Context(), owner, store, scope, body.ListingID); err != nil {
-			if errors.Is(err, meli.ErrListingReviewChanged) {
+			if errors.Is(err, meli.ErrListingTaskNotFound) {
+				writeListingError(w, http.StatusNotFound, "listing_task_not_found", "listing sync task not found")
+			} else if errors.Is(err, meli.ErrListingReviewChanged) {
 				writeError(w, http.StatusConflict, "listing review changed or cannot be skipped")
 			} else if errors.Is(err, meli.ErrStoreNotFound) {
 				writeError(w, http.StatusNotFound, "store not found")
