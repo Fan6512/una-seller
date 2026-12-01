@@ -20,8 +20,8 @@
 | 生产后端 | 业务源码 6705d5db，2026-11-30 09:13 北京时间已部署；二进制 SHA-256 7be3b78c…；无新增迁移 |
 | 桌面客户端 | V0.8.0 签名测试版已发布；V0.9.0 版本文件已合并，但签名构建、Tag、Release/OTA 按负责人决定暂缓 |
 | 店铺与账号 | 两个独立账号、两家 UP 店；每家店五个已验证站点映射 |
-| 当前开放 PR | #141（PUB-06A）当前 HEAD `d0ae4ab1`，最终 P3 与 UI 错误码接线已完成，CI #46570246245 四项 PASS；#144（CI Windows scope gate）当前 HEAD `a2b24a2e`，CI #46585955474 四项 PASS、Windows `signed_smoke` #46585955517 PASS，SHA 证据已写入 PR。两项均未合并；#141 未部署 |
-| CI 门禁 | PR #144 已验证 Windows 三档按路径分级、实际 PR source SHA 记录及文档-only 复用；Issue #145 跟进上一正式版本 schema 升级演练自动化 |
+| 当前开放 PR | #141（PUB-06A）当前 HEAD `d0ae4ab1`，最终 P3 与 UI 错误码接线已完成，CI #46570246245 四项 PASS；#144（CI Windows scope gate）当前 HEAD `22da57c3`，CI #46589657962 四项 PASS，Windows `signed_smoke` #46589657900 正在运行。两项均未合并；#141 未部署 |
+| CI 门禁 | PR #144 已修复 source HEAD 与实际 checkout 不一致、PR 自身分类器控制门禁两个 P2；CI 已 PASS，Windows signed_smoke 待完成。Issue #145 跟进上一正式版本 schema 升级演练；Issue #146 跟进 Windows scope 成本优化与 P3 收尾 |
 
 **生产部署边界：** 生产 API 当前运行的业务代码基线是 6705d5db，不是最新文档 main 055043e7。后续只有经过批准的业务代码部署才会改变生产基线。生产回执：[2026-11-30 #137/#138 联合部署](../architecture/JOINT-137-138-PRODUCTION-DEPLOY-20261130.md)。
 
