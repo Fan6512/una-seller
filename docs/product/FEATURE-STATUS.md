@@ -20,8 +20,8 @@
 | 生产后端 | 业务源码 6705d5db，2026-11-30 09:13 北京时间已部署；二进制 SHA-256 7be3b78c…；无新增迁移 |
 | 桌面客户端 | V0.8.0 签名测试版已发布；V0.9.0 版本文件已合并，但签名构建、Tag、Release/OTA 按负责人决定暂缓 |
 | 店铺与账号 | 两个独立账号、两家 UP 店；每家店五个已验证站点映射 |
-| 当前开放 PR | #141（PUB-06A）当前 HEAD `d0ae4ab1`，最终 P3 与 UI 错误码接线已完成，CI #46570246245 四项 PASS；#144（CI Windows scope gate）当前 HEAD `22da57c3`，CI #46589657962 四项 PASS，Windows `signed_smoke` #46589657900 PASS，checkout 实际 HEAD 与 source SHA 一致，机器人证据已写入。两项均未合并；#141 未部署 |
-| CI 门禁 | PR #144 已修复 source HEAD 与实际 checkout 不一致、PR 自身分类器控制门禁两个 P2；CI 与 Windows signed_smoke 均 PASS。Issue #145 跟进上一正式版本 schema 升级演练；Issue #146 跟进 Windows scope 成本优化与 P3 收尾 |
+| 当前开放 PR | #147（CI trusted base classifier stdin 修复）当前 HEAD `4de0011d`，CI #46592842731 四项 PASS，Windows `signed_smoke` #46592842683 运行中；#144 已 Squash Merge（`154adbc`），#141 PUB-06A 已 Squash Merge（`2efbf98`）。PUB-06A 未部署，Worker 未启用 |
+| CI 门禁 | PR #144 已合并，修复 source HEAD 证据和可信 base classifier 信任边界；合并后发现 classifier stdin 执行方式问题，PR #147 修复并补 27 条 scope self-tests，当前 CI PASS、Windows signed_smoke 待完成。Issue #145 跟进上一正式版本 schema 升级演练；Issue #146 跟进 Windows scope 成本优化与 P3 收尾 |
 
 **生产部署边界：** 生产 API 当前运行的业务代码基线是 6705d5db，不是最新文档 main 055043e7。后续只有经过批准的业务代码部署才会改变生产基线。生产回执：[2026-11-30 #137/#138 联合部署](../architecture/JOINT-137-138-PRODUCTION-DEPLOY-20261130.md)。
 
@@ -50,22 +50,22 @@
 
 ## 2. 当前执行顺序
 
-### P0 · 当前唯一开发主线：PUB-06A
+### P0 · 当前唯一主线：PUB-06A 生产验收
 
 目标：新店只需点击一次「全店全站点初始化同步」；服务端创建父任务，并为全部已验证站点/物流范围建立独立子任务；关闭客户端后服务器继续，重新打开后恢复父/子任务进度。
 
 - Issue：[ #140](https://github.com/Fan6512/una-seller/issues/140)
 - PR：[ #141](https://github.com/Fan6512/una-seller/pull/141)
-- 当前 HEAD：`d0ae4ab17dcf8dd7b8f2c57a120d5e37813a67a9`。
+- 已合并基线：PR #141 于 2026-12-01 Squash Merge，合并提交 `2efbf986f197b2b3bfc3d2030a05420632749b57`；合并前修复基线 `062e8057`。
 - 原复审 2 项 P1 + 2 项 P2 已修复：空扫描页要求无 continuation cursor、已知 `paging.total`/`reported_total` 且唯一已发现 ID 数达到总数；总数未知或仍有缺口时保留 ID、30 秒后重扫，连续三次仍不完整进入 `needs_review`。0028/0029 采用最终结构，不兼容未发布中间架构；旧草稿按 FK 顺序清理四张任务表，Worker 启动守卫检查四表、`incomplete_scan_retries` 字段及旧 `scan_restarts` 上限约束。映射变化保留旧父 run 进度，子任务 404 慢轮询。最终 P3 收尾：父任务 GET/POST 对站点未验证、重新授权、续签结果未知返回结构化错误码；子任务缺失统一返回 `listing_task_not_found`；`skip_invalid` 将 `pgx.ErrNoRows` 映射为 404；删除不可达的 `StartListingTask/startListingTask` 站点级独立启动代码，集成测试改用 test-only SQL fixture。子任务 GET/restart/retry_review/skip_invalid 均传入 `listing=true`，确保 `listing_task_not_found` 在桌面端显示准确提示。
-- 当前 HEAD CI：[46570246245](https://github.com/Fan6512/una-seller/actions/runs/46570246245) SUCCESS：Go Backend/PG17、Desktop Frontend/TypeScript/Vite、Browser Extension MV3、Changed Files 四项全部 PASS；包含最终 P3 收尾及前端错误码接线。
-- Windows x64/Rust/NSIS QA：[46470219894](https://github.com/Fan6512/una-seller/actions/runs/46470219894) SUCCESS，验证 SHA `fef126f1`。对比 `fef126f1..d0ae4ab1` 的 12 个文件仅涉及 Go、迁移和桌面 TSX/状态层，不含 Tauri/Rust、安装器、签名或 OTA 路径；按 PR #144 的分级规则应为 `windows=false`，旧 Windows PASS 可继续引用。该自动门禁尚待 #144 合并生效。
+- 合并后 main CI：[46593157769](https://github.com/Fan6512/una-seller/actions/runs/46593157769) SUCCESS：Go Backend/PG17、Desktop Frontend、Browser Extension MV3、Changed Files 四项全部 PASS；包含 PUB-06A 最终 P3 收尾及前端错误码接线。
+- Windows x64 `signed_smoke`：[46591537722](https://github.com/Fan6512/una-seller/actions/runs/46591537722) PASS，验证 PR #141 合并前 HEAD `062e8057`；临时密钥签名 NSIS 与隔离产物上传成功。该次采用最强 tier，不作为 Windows 必须对所有 Go/前端改动运行的依据；PR #147 正在修复可信 classifier 的 stdin 传递，使后续 scope 能按真实路径选择 tier。
 - 迁移 0028 承载每个站点/物流范围的持久化子任务；迁移 0029 新增父初始化运行及父子任务关系。Worker 启动前检查两项迁移的四张任务表。
 - 已实现候选：一次点击创建全部已验证子任务、重复点击幂等、父任务复用前校验站点/物流/子卖家映射、旧映射变化保护、站点级失败与人工核实恢复、Ding 按父任务 ID 汇总且保留已完成站点进度。
 - Worker 首版单实例顺序轮转，每个任务步骤结束后至少等待 1 秒；详情请求另有 250ms 间隔，严格遵守官方 Retry-After。多实例前必须补共享限流门闩。
 - **迁移策略：** 0028/0029 尚未应用生产，当前不为开发分支中间版本做兼容性迁移。曾执行过旧版 0028/0029 的开发/验收数据库，只清理并重建 PUB-06A 的四张任务表后重新迁移；不得触碰工作台产品库、已刊登商品业务数据、订单、采购成本。首次正式应用生产后，已发布迁移不再原地修改，后续结构变化使用新迁移。
 - 未执行生产迁移、生产部署、Worker 启用、客户端发布或 Mercado Libre 写操作。
-- 下一步：第四次最终复审已确认代码层面可 approve；当前 HEAD CI #46570246245 四项 PASS，等待负责人批准 Squash Merge。合并后单独安排 API 迁移/启用与签名桌面客户端协调发布；真实 CBT `paging.total` 可达性验证通过前，不启用生产 Worker。
+- 下一步：先在受控真实 CBT 店铺/站点样本中验证 `paging.total` 可达性、各页唯一发现 ID、最终游标和终页契约；通过后再安排数据库备份、0028/0029 四张任务表不存在性预检及 API/签名客户端协调发布。生产迁移、Worker 启用仍需单独批准；验证通过前保持 Worker 关闭。
 
 ### 后续顺序
 
@@ -80,11 +80,11 @@
 
 ## 3. 功能状态总表
 
-### 3.1 开发中（1）
+### 3.1 已合并、待生产验收（1）
 
 | ID | 功能范围 | 当前状态与下一步 | 关联 |
 |---|---|---|---|
-| PUB-06A | 一次点击启动全店全站点初始化；父任务汇总、每个已验证站点/物流范围独立子任务、断点续传与 Ding 进度 | Ready for review #141；当前 HEAD d0ae4ab1。原复审 P1/P2、最终 P3 与前端错误码接线均完成；CI #46570246245 四项全 PASS。未合并、未部署、Worker 未启用；真实 CBT `paging.total` 可达性是生产启用前置验收门禁。 | [Issue #140](https://github.com/Fan6512/una-seller/issues/140) · [PR #141](https://github.com/Fan6512/una-seller/pull/141) |
+| PUB-06A | 一次点击启动全店全站点初始化；父任务汇总、每个已验证站点/物流范围独立子任务、断点续传与 Ding 进度 | 已随 PR #141 Squash Merge（`2efbf98`）；main CI #46593157769 四项全 PASS。未部署、未迁移、Worker 未启用；真实 CBT `paging.total` 可达性及终页契约是生产启用前置验收门禁。 | [Issue #140](https://github.com/Fan6512/una-seller/issues/140) · [PR #141](https://github.com/Fan6512/una-seller/pull/141) |
 
 ### 3.2 待实测 / 待联调 / 自然样本观察（35）
 
@@ -218,7 +218,7 @@
 - **生产 API：** 当前业务源码基线 6705d5db，已部署；最近回执见 [联合部署报告](../architecture/JOINT-137-138-PRODUCTION-DEPLOY-20261130.md)。
 - **数据库：** 最近生产部署没有新增迁移；FIN-02B 的 0026 已在 2026-11-29 单独应用。
 - **桌面：** V0.8.0 为现有签名测试版；V0.9.0 不得自行打 Tag、签名构建或发布。
-- **PUB-06A：** PR #141 的 0028/0029 仍属于待合并候选，生产尚未迁移，Worker 未启用；旧客户端与新 API 需协调发布。
+- **PUB-06A：** PR #141 已 Squash Merge（`2efbf98`）；0028/0029 尚未应用生产，Worker 未启用。真实 CBT `paging.total`/终页契约验收与旧客户端、新 API 协调发布仍是生产启用前置条件。
 - **词典：** managed 标记保护正式 active；普通 updater 联网前拒绝；增量 timer 关闭。
 - **官方写入：** CBT 商品创建、图片上传、客服回复、纠纷动作和订阅修改均不因代码合并或本台账记录而获得执行授权。
 - **仓库许可：** Public + Proprietary；公开不等于开源。许可正文见 [LICENSE](../../LICENSE)，版权权利人为范宾朋（FAN BINPENG）。
@@ -227,15 +227,15 @@
 
 | 日期（北京时间） | 变更 |
 |---|---|
-| 2026-12-01 | PUB-06A 复审修复：空扫描页完整性、有限重扫/needs_review、最终 0028/0029 结构、父 run scopes_changed、子任务 404 慢轮询；最终 P3 收尾补齐父任务结构化 403/409 错误码、缺失子任务统一 404、skip_invalid 错误映射，并删除旧站点级独立启动死代码。当前 HEAD d0ae4ab1，CI #46570246245 四项 PASS；前端 404 错误码已接线。生产启用前仍须用真实 CBT 样本验证 `paging.total` 与唯一发现数一致及终页契约。 |
+| 2026-12-01 | PUB-06A 复审收口并合并：空扫描页完整性、有限重扫/needs_review、最终 0028/0029 结构、父 run scopes_changed、子任务 404 慢轮询；最终 P3 补齐父任务结构化错误码、缺失子任务统一 404、skip_invalid 错误映射并删除旧站点级启动死代码。PR #141 Squash Merge `2efbf98`，main CI #46593157769 四项 PASS；生产启用前仍须用真实 CBT 样本验证 `paging.total` 与唯一发现数一致及终页契约。 |
 | 2026-12-01 | 明确商品数据边界：工作台产品库是用户主数据，不从 Mercado Libre 自动同步或自动删除；已刊登商品是独立 Listing 记录，平台删除/下架/不可见只更新状态并保留本地记录。一个 Product 可关联多个店铺/站点 Listing。 |
 | 2026-12-01 | 明确二次编辑规则：已刊登商品必须支持编辑；账户级「编辑刊登时同步修改产品库」默认关闭，开启后仅在平台更新成功后同步本次修改的对应站点/语言字段，不影响其他刊登。 |
 | 2026-12-01 | 商品状态同步采用事件驱动：Webhook + 持久化去重队列为主，手动刷新只查选中商品，补偿只处理漏通知/长期未核实记录；禁止高频轮询全店商品。PUB-06B、PUB-06、PUB-04 与 ACC-01 的依赖顺序已更新。 |
 | 2026-11-30 | PR #143 Squash Merge：LICENSE 中文权利人改为范宾朋（FAN BINPENG），README 重整为产品介绍、核心流程、架构、项目结构和文档导航 |
 | 2026-11-30 | PR #137/#138 联合生产部署完成；生产业务源码基线为 6705d5db，七态订单、自动 SLA 和消息中心统计上线 |
-| 2026-11-30 | PUB-06A 收口：一次点击创建全店全站点父/子任务；Ding 按父任务 ID 聚合并保留已完成站点进度，校验站点/物流/子卖家映射；迁移 0029、CI 与 Windows x64/Rust/NSIS QA 全 PASS，未合并/部署 |
+| 2026-11-30 | PUB-06A 收口：一次点击创建全店全站点父/子任务；Ding 按父任务 ID 聚合并保留已完成站点进度，校验站点/物流/子卖家映射；迁移 0029、CI 与 Windows x64/Rust/NSIS QA 全 PASS，待后续复审与合并 |
 | 2026-11-30 | 新增 PUB-06B：增量商品刷新只提交变更商品 ID，复用 PUB-06A 的服务端持久队列与统一详情处理流程；Webhook、定时补偿、手动触发分阶段接入，不扫描全店 |
-| 2026-11-30 | PUB-06A 优先级提升为当前 P0；PR #141 正在开发/复审，生产尚未迁移或启用 |
+| 2026-12-01 | CI 门禁 PR #144 Squash Merge `154adbc`；修复 source HEAD 证据与可信 base classifier。随后发现 classifier stdin 执行方式需修正，PR #147 已创建并补充文件执行自测，当前 CI 四项 PASS、Windows signed_smoke 运行中。 |
 | 2026-11-29 | FIN-02B 后端生产部署，0026 已应用；真实净额和成本端到端验收仍待办 |
 | 2026-11-29 | TR-02F 首次生产只读 plan 为 no-op；官方 dump 无变化，未调用 LLM、未写 active、未启用 timer |
 | 2026-11-28 | TR-02E 完成正式词典发布；中文 10,928/10,954，managed 保护生效 |
