@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Fan6512/una-seller/backend/internal/collections"
 	"github.com/Fan6512/una-seller/backend/internal/meli"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func main() {
@@ -27,14 +27,14 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 
-	store, err := collections.Open(ctx, dsn)
+	db, err := openReadOnlyDatabase(ctx, dsn)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "could not open the configured database")
+		fmt.Fprintln(os.Stderr, "could not open the configured database in read-only mode")
 		os.Exit(1)
 	}
-	defer store.DB.Close()
+	defer db.Close()
 
-	service, err := meli.NewReadOnlyListingScanProbe(store.DB, key)
+	service, err := meli.NewReadOnlyListingScanProbe(db, key)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "could not initialize the read-only scan probe")
 		os.Exit(1)
@@ -49,4 +49,26 @@ func main() {
 		fmt.Fprintln(os.Stderr, "scan did not pass; inspect the sanitized report and correct the precondition before retrying")
 		os.Exit(1)
 	}
+}
+
+func openReadOnlyDatabase(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	cfg.MaxConns = 2
+	if cfg.ConnConfig.RuntimeParams == nil {
+		cfg.ConnConfig.RuntimeParams = make(map[string]string)
+	}
+	cfg.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
+
+	db, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.Ping(ctx); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
 }
