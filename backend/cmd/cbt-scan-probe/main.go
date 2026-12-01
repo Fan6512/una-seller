@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/Fan6512/una-seller/backend/internal/meli"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -61,6 +63,22 @@ func openReadOnlyDatabase(ctx context.Context, dsn string) (*pgxpool.Pool, error
 		cfg.ConnConfig.RuntimeParams = make(map[string]string)
 	}
 	cfg.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
+	// The pooler in front of the production database drops startup parameters,
+	// so the read-only default is also set and verified on every pooled
+	// connection. The probe fails closed rather than run on a writable session.
+	cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		if _, err := conn.Exec(ctx, "set default_transaction_read_only = on"); err != nil {
+			return err
+		}
+		var readOnly string
+		if err := conn.QueryRow(ctx, "select current_setting('default_transaction_read_only')").Scan(&readOnly); err != nil {
+			return err
+		}
+		if readOnly != "on" {
+			return errors.New("read-only session could not be established")
+		}
+		return nil
+	}
 
 	db, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
