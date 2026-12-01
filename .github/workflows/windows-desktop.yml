@@ -149,6 +149,8 @@ jobs:
           changed="$(git diff --name-only "$compare_sha" "$candidate_sha")"
           classifier="$(git show "$BASE_SHA:scripts/ci/changed-scopes.sh")"
           scopes="$(printf '%s\n' "$changed" | bash -c "$classifier")"
+          echo "Trusted base classifier output:"
+          printf '%s\n' "$scopes"
           windows="$(awk -F= '$1 == "windows" { print $2 }' <<< "$scopes")"
           mode="$(awk -F= '$1 == "windows_mode" { print $2 }' <<< "$scopes")"
           if [[ "$windows" != "true" && "$windows" != "false" ]] || [[ -z "$mode" ]]; then
