@@ -20,8 +20,8 @@
 | 生产后端 | 业务源码 6705d5db，2026-11-30 09:13 北京时间已部署；二进制 SHA-256 7be3b78c…；无新增迁移 |
 | 桌面客户端 | V0.8.0 签名测试版已发布；V0.9.0 版本文件已合并，但签名构建、Tag、Release/OTA 按负责人决定暂缓 |
 | 店铺与账号 | 两个独立账号、两家 UP 店；每家店五个已验证站点映射 |
-| 当前开放 PR | #147（CI trusted base classifier stdin 修复）当前 HEAD `4de0011d`，CI #46592842731 四项 PASS、27 条 scope checks PASS，Windows `signed_smoke` #46592842683 PASS；#144（`154adbc`）与 #141 PUB-06A（`2efbf98`）均已 Squash Merge。PUB-06A 未部署，Worker 未启用 |
-| CI 门禁 | PR #144 已合并，source HEAD 证据与可信 base classifier 信任边界已建立；PR #147 修复 classifier stdin 传递，27 条 scope checks、CI 四项及 Windows signed_smoke 均 PASS，待合并。Issue #145 跟进上一正式版本 schema 升级演练；Issue #146 跟进 Windows scope 成本优化与 P3 收尾 |
+| 当前开放 PR | #147（CI trusted base classifier stdin 修复）当前 HEAD `80025529`，复审收尾已提交，CI #46596403292 与 Windows #46596403396 重新验证中；旧 HEAD `4de0011d` CI/Windows 全 PASS。#144（`154adbc`）与 #141 PUB-06A（`2efbf98`）均已 Squash Merge。PUB-06A 未部署，Worker 未启用 |
+| CI 门禁 | #144 已合并；#147 修复 classifier stdin 传递，并补齐失败显式兜底、27 条双调用形式测试及自动计数，待新 HEAD 验证及合并。Issue #145 跟进上一正式版本 schema 升级演练；#146 跟进 Windows scope 成本优化；#148 跟进候选 self-test 与可信门禁的执行隔离（尚未建立强隔离） |
 
 **生产部署边界：** 生产 API 当前运行的业务代码基线是 6705d5db，不是最新文档 main 055043e7。后续只有经过批准的业务代码部署才会改变生产基线。生产回执：[2026-11-30 #137/#138 联合部署](../architecture/JOINT-137-138-PRODUCTION-DEPLOY-20261130.md)。
 
@@ -235,7 +235,7 @@
 | 2026-11-30 | PR #137/#138 联合生产部署完成；生产业务源码基线为 6705d5db，七态订单、自动 SLA 和消息中心统计上线 |
 | 2026-11-30 | PUB-06A 收口：一次点击创建全店全站点父/子任务；Ding 按父任务 ID 聚合并保留已完成站点进度，校验站点/物流/子卖家映射；迁移 0029、CI 与 Windows x64/Rust/NSIS QA 全 PASS，待后续复审与合并 |
 | 2026-11-30 | 新增 PUB-06B：增量商品刷新只提交变更商品 ID，复用 PUB-06A 的服务端持久队列与统一详情处理流程；Webhook、定时补偿、手动触发分阶段接入，不扫描全店 |
-| 2026-12-01 | CI 门禁 PR #144 Squash Merge `154adbc`；PR #147 修复可信 base classifier 的 stdin 传递，27 条 scope checks、CI 四项与 Windows signed_smoke 全 PASS，待负责人批准合并。 |
+| 2026-12-01 | CI 门禁 #144 Squash Merge `154adbc`；#147 上轮 CI/Windows 全 PASS 后完成复审三项收尾，当前 HEAD `80025529` 重新验证中；执行隔离另立 Issue #148。 |
 | 2026-11-29 | FIN-02B 后端生产部署，0026 已应用；真实净额和成本端到端验收仍待办 |
 | 2026-11-29 | TR-02F 首次生产只读 plan 为 no-op；官方 dump 无变化，未调用 LLM、未写 active、未启用 timer |
 | 2026-11-28 | TR-02E 完成正式词典发布；中文 10,928/10,954，managed 保护生效 |
