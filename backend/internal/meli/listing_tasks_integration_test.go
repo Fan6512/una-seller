@@ -12,6 +12,19 @@ import (
 	"time"
 )
 
+func insertListingTaskFixture(ctx context.Context, s *Service, owner, store string, scope ListingScope) (string, error) {
+	row, seller, err := s.listingScope(ctx, owner, store, scope)
+	if err != nil {
+		return "", err
+	}
+	var id string
+	err = s.db.QueryRow(ctx, `INSERT INTO app.meli_listing_tasks
+		(store_id,owner_user_id,parent_seller_id,site_id,logistic_type,seller_id)
+		VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6) RETURNING id::text`,
+		store, owner, row.sellerID, scope.Site, scope.Logistic, seller).Scan(&id)
+	return id, err
+}
+
 func TestListingTaskDurableScanCheckpoint(t *testing.T) {
 	s, db, owner, store := setupRefreshTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -21,13 +34,9 @@ func TestListingTaskDurableScanCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := s.startListingTask(ctx, owner, store, scope)
+	id, err := insertListingTaskFixture(ctx, s, owner, store, scope)
 	if err != nil {
 		t.Fatal(err)
-	}
-	again, err := s.startListingTask(ctx, owner, store, scope)
-	if err != nil || again != id {
-		t.Fatalf("duplicate start: same=%t err=%v", again == id, err)
 	}
 	// The integration fixture owns only this task. Set its due time ahead
 	// of other fixtures instead of deleting unrelated task rows.
@@ -104,7 +113,7 @@ func TestListingTaskEmptyScanPageDoesNotCompleteAheadOfReportedTotal(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := s.startListingTask(ctx, owner, store, scope)
+	id, err := insertListingTaskFixture(ctx, s, owner, store, scope)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +235,7 @@ func TestListingTaskWorkerCompletesAndPersistsListing(t *testing.T) {
 	s.client = &http.Client{Transport: server.Client().Transport, Timeout: 12 * time.Second}
 
 	scope := ListingScope{Site: "CBT"}
-	id, err := s.startListingTask(ctx, owner, store, scope)
+	id, err := insertListingTaskFixture(ctx, s, owner, store, scope)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +264,7 @@ func TestListingTaskRestartPreservesDiscoveredItems(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	scope := ListingScope{Site: "CBT"}
-	id, err := s.startListingTask(ctx, owner, store, scope)
+	id, err := insertListingTaskFixture(ctx, s, owner, store, scope)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,6 +286,10 @@ func TestListingTaskRestartPreservesDiscoveredItems(t *testing.T) {
 		status.Processed != 1 || status.Saved != 1 {
 		t.Fatalf("restart did not preserve committed item state: %+v, %v", status, err)
 	}
+	repeated, err := s.restartListingTask(ctx, owner, store, scope)
+	if err != nil || repeated != id {
+		t.Fatalf("repeated restart did not return the active task: id=%s repeated=%s err=%v", id, repeated, err)
+	}
 }
 
 func TestListingTaskAmbiguousScanRetryRestartsCursor(t *testing.T) {
@@ -288,7 +301,7 @@ func TestListingTaskAmbiguousScanRetryRestartsCursor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := s.startListingTask(ctx, owner, store, scope)
+	id, err := insertListingTaskFixture(ctx, s, owner, store, scope)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +381,7 @@ func TestListingTaskReviewCanBeRetriedWithoutSkipping(t *testing.T) {
 	defer cancel()
 	s.cfg.ListingTasksEnabled = true
 	scope := ListingScope{Site: "CBT"}
-	id, err := s.startListingTask(ctx, owner, store, scope)
+	id, err := insertListingTaskFixture(ctx, s, owner, store, scope)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,45 +416,6 @@ func TestListingTaskReviewCanBeRetriedWithoutSkipping(t *testing.T) {
 	if err := db.QueryRow(ctx, `SELECT state FROM app.meli_listing_task_items
 		WHERE task_id=$1::uuid AND listing_id='CBT201'`, id).Scan(&itemState); err != nil || itemState != "pending" {
 		t.Fatalf("review retry skipped or lost the item: state=%s err=%v", itemState, err)
-	}
-}
-
-func TestListingTaskStartIsIdempotentPerStoreAndScope(t *testing.T) {
-	s, _, owner, store := setupRefreshTest(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	s.cfg.ListingTasksEnabled = true
-
-	global := ListingScope{Site: "CBT"}
-	first, err := s.StartListingTask(ctx, owner, store, global)
-	if err != nil {
-		t.Fatal(err)
-	}
-	duplicate, err := s.StartListingTask(ctx, owner, store, global)
-	if err != nil || duplicate != first {
-		t.Fatalf("same scope created a duplicate task: first=%s duplicate=%s err=%v", first, duplicate, err)
-	}
-
-	local := ListingScope{Site: "MLB", Logistic: "remote"}
-	other, err := s.StartListingTask(ctx, owner, store, local)
-	if err != nil || other == "" || other == first {
-		t.Fatalf("different site scope did not get its own task: first=%s other=%s err=%v", first, other, err)
-	}
-	items, err := s.ListListingTaskStatuses(ctx, owner)
-	if err != nil || len(items) != 2 {
-		t.Fatalf("expected exactly two explicitly-created scoped tasks, got %d err=%v", len(items), err)
-	}
-	if _, err := s.db.Exec(ctx, `UPDATE app.meli_listing_tasks
-		SET state='failed',finished_at=clock_timestamp() WHERE id=$1::uuid`, first); err != nil {
-		t.Fatal(err)
-	}
-	restarted, err := s.RestartListingTask(ctx, owner, store, global)
-	if err != nil || restarted != first {
-		t.Fatalf("failed task restart changed identity: got=%s want=%s err=%v", restarted, first, err)
-	}
-	repeated, err := s.RestartListingTask(ctx, owner, store, global)
-	if err != nil || repeated != first {
-		t.Fatalf("repeated restart did not return the active task: got=%s want=%s err=%v", repeated, first, err)
 	}
 }
 
