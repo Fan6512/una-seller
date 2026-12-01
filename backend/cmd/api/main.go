@@ -147,10 +147,21 @@ func main() {
 		err := store.DB.QueryRow(ctx, `SELECT to_regclass('app.meli_listing_tasks') IS NOT NULL
 			AND to_regclass('app.meli_listing_task_items') IS NOT NULL
 			AND to_regclass('app.meli_listing_sync_runs') IS NOT NULL
-			AND to_regclass('app.meli_listing_sync_run_tasks') IS NOT NULL`).Scan(&ready)
+			AND to_regclass('app.meli_listing_sync_run_tasks') IS NOT NULL
+			AND EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema='app' AND table_name='meli_listing_tasks'
+				AND column_name='incomplete_scan_retries' AND data_type='integer'
+			)
+			AND NOT EXISTS (
+				SELECT 1 FROM pg_constraint
+				WHERE conrelid=to_regclass('app.meli_listing_tasks') AND contype='c'
+				AND pg_get_constraintdef(oid) ILIKE '%scan_restarts%'
+				AND (pg_get_constraintdef(oid) ILIKE '%<= 3%' OR pg_get_constraintdef(oid) ILIKE '%BETWEEN 0 AND 3%')
+			)`).Scan(&ready)
 		cancel()
 		if err != nil || !ready {
-			log.Fatal("background listing sync enabled but migrations 0028/0029 are not applied")
+			log.Fatal("background listing sync enabled but migrations 0028/0029 final schema is not ready; reset unpublished task tables before migrate if needed")
 		}
 		go meliService.RunListingWorker(context.Background(), log.Default())
 	}
