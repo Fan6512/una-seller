@@ -109,8 +109,9 @@ func TestListingInitializationCreatesOneChildPerVerifiedSiteScope(t *testing.T) 
 	if _, err := s.StartListingInitialization(ctx, owner, store); err != ErrListingAuthorizationChanged {
 		t.Fatalf("must not reuse a parent run with stale site scopes: %v", err)
 	}
-	if _, err := s.GetListingInitializationStatus(ctx, owner, store); err != ErrListingAuthorizationChanged {
-		t.Fatalf("must not report a stale parent run as current: %v", err)
+	staleStatus, err := s.GetListingInitializationStatus(ctx, owner, store)
+	if err != nil || staleStatus.ID != runID || !staleStatus.ScopesChanged || len(staleStatus.Items) != 3 {
+		t.Fatalf("stale parent progress must remain visible with a scope-change marker: status=%+v err=%v", staleStatus, err)
 	}
 	var runCount int
 	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_listing_sync_runs WHERE store_id=$1::uuid`, store).Scan(&runCount); err != nil {
@@ -144,8 +145,34 @@ func TestListingInitializationCreatesOneChildPerVerifiedSiteScope(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if newStatus.ID != newRunID || newStatus.TotalScopes != 3 || len(newStatus.Items) != 3 {
+	if newStatus.ID != newRunID || newStatus.TotalScopes != 3 || len(newStatus.Items) != 3 || newStatus.ScopesChanged {
 		t.Fatalf("new run did not use the remapped marketplace set: %+v", newStatus)
+	}
+}
+
+func TestListingInitializationStatusRetainsRunAfterParentSellerChanges(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	s.cfg.ListingTasksEnabled = true
+	markets := `[{"user_id":987654,"site_id":"MLB","logistic_type":"remote"}]`
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections
+		SET marketplaces=$2::jsonb,marketplaces_status='verified' WHERE id=$1::uuid`, store, markets); err != nil {
+		t.Fatal(err)
+	}
+	runID, err := s.StartListingInitialization(ctx, owner, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET seller_id='987999999' WHERE id=$1::uuid`, store); err != nil {
+		t.Fatal(err)
+	}
+	status, err := s.GetListingInitializationStatus(ctx, owner, store)
+	if err != nil || status.ID != runID || !status.ScopesChanged || len(status.Items) != 1 {
+		t.Fatalf("parent seller rebind must preserve old run progress and mark it stale: status=%+v err=%v", status, err)
+	}
+	if _, err := s.StartListingInitialization(ctx, owner, store); err != ErrListingAuthorizationChanged {
+		t.Fatalf("new seller mapping must not reuse an active old-seller task: %v", err)
 	}
 }
 
