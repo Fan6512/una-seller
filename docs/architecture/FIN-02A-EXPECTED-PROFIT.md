@@ -369,3 +369,20 @@
 本订单 Pack ID `2000016187328071` 不属于 17:30 生产盘点发现的两个多订单 Pack（`2000015112112979`、`2000016346982791`）；其已提供的订单级 USD 7.90 不应与其他共享 Pack 的费用归属问题混为一谈。#154 对其他共享费用的风险门禁仍然有效。
 
 **执行清单修正：** 不再要求负责人重新打开 Seller Center、重新确认 USD 7.90 或再次发送截图。待可用的真实用户会话/获批客户端操作入口具备后，按既有授权分别执行 FIN-02A、FIN-02B 正式 API 确认及 GET 读回；两项记录独立处理，不能互相替代。
+
+
+## 2026-12-02 自动净回款计算门禁修复（FIN-02A）
+
+- 现有自动采集器每 2 小时运行，每轮最多 10 单，处理最近 60 天且创建至少 1 小时的 paid MLB/MLM remote 单；它批量读取 Billing，再逐单核验 Pack、Shipment 与费用。官方建议 Billing 用于售后财务核对、缓存已处理账单并批量请求（单次最多 60 单），不用于实时订单管理。
+- 修正 MLB 零佣金误拒绝：仅当 MLB 的 `sale_fee` 明确为 `null` 时，完整且明确归属的费用集合才可以只有 CCSI（佣金合计为零）；仍须有唯一、可核对的 Shipment CCSI、USD 币种、YES 扣款、无冲正，以及 Seller charge 与 buyer cost / seller net cost 的精确算术关系。MLM 没有同等的 `sale_fee:null` 独立锚点，因此仍要求至少一条明确归属订单的非 CCSI 佣金明细；任何站点只要 `sale_fee` 为非 null 对象都拒绝估算。
+- CCSI 是 Shipment 级费用，不强行要求它一定具有 sales_info。但如果 CCSI 没有唯一订单/operation 引用，只有在官方 `/shipments/{id}/orders` 成功返回并证明 Shipment 仅含当前订单时才可用于订单估算；Shipment 成员请求 401/403 时，未知成员不能用本地单订单计数代替。若 CCSI 有唯一、匹配当前订单的 operation 引用，才可在既有 401/403 风险标记下继续估算。
+- CCSI 的 `SellerChargeDetailID` 与 `SellerChargeUSD` 均来自同一条 CCSI 明细；二者相等只属于同一来源内部的一致性检查，不是独立的跨源证明。真正用于交叉核验的是 CCSI 金额减买家运费，与 Billing shipping 的 `costs.seller_net`（解析为 seller net cost）精确相等；任一字段缺失或金额不一致均拒绝估算。
+- Billing parser 保留 `payment_info[].tax_details` 是否实际返回数组的证据。显式 `[]` 仅表示该 Billing 响应返回空 tax_details 数组；缺字段或 null 不再被初始化空切片伪装成零税，不能生成预计净回款。该标志只证明字段存在，不宣称 API 暴露了所有 CBT 税务/预扣信息；估算仍需保留 Seller Center 对照与风险标签。任何非空税项、退款/冲正、未知费用类型/币种、共享 Pack/Shipment 或费用归属不明仍拒绝估算。
+- MLB/Brazil 的官方 Billing 响应还包含专属 `sale_fee` 汇总字段；官方文档说明它可能为 `null`（不适用），也可能返回 gross/net/rebate/discount。解析器因此区分 `missing` / `null` / `present`；MLB 估算目前只接受明确 `sale_fee:null`。字段缺失或任何非 null 值（包括官方金额对象）均保持待核验，不允许仅凭一条正数 USD 费用明细绕过 `sale_fee` 汇总核验。后续若要支持非 null 对象，必须先实现有官方币种与金额依据的 summary/detail 对账。
+- 采集尝试标记算法版本 3。新增一次性迁移 `0030_fin02a_billing_estimate_reset.sql`：清除所有已知旧版本（算法版本缺失、0、1、2，以及畸形旧状态）的 `expected_profit_billing_attempt` 与对应 `expected_profit_billing_estimate`，不按状态保留旧数据；旧 `done` 成功估算、`pending`、`billing_read`、`review` / `estimate_gate_rejected` 均清除。它们都是可重新获取的派生数据，不做状态转换，也不保留旧算法运行时兼容分支。清理后由当前采集器重新读取 Billing、Pack、Shipment。迁移仅清理 FIN-02A 自动估算及采集状态，不修改人工预计净额确认、FIN-02B 实际净额确认、采购成本、打包成本或固定汇率。迁移可重复执行，算法版本 3 与未来版本的状态不会被清理。
+- 新增回归：使用真实订单 `2000019697477114`（Pack `2000016187328071`、Shipment `48593692641`）作为作用域标识，以用户此前提供的 Seller Center 金额（商品 USD 11.28、买家运费 USD 7.72、卖家运费 USD 11.10、目标 USD 7.90）验证零佣金算术。测试中的 Billing payment/detail/operation ID、CCSI `sales_info` 是合成夹具，不代表已重新读取真实 Billing API 响应；当前尚无该订单最新 Billing 原始响应证据。测试同时覆盖 CCSI 多引用/跨订单引用拒绝、无 `sales_info` 时必须具备官方单订单 Shipment 证明、MLM 必须有非 CCSI 佣金明细、各站点非 null `sale_fee` 拒绝、税项缺失/null fail closed，以及后台 collector 批量读取后持久化估算。生产能否对该订单产出 USD 7.90，仍须在获批真实用户会话下只读核验 Billing 的 `tax_details` 与 CCSI `sales_info`，不能仅凭算术测试宣告通过。
+- 该结果仍是 `billing_estimate`，不是 Seller Center 的直接净额字段、资金释放证明或实际到账。Global Selling 实际 USD 转账报告在转账生成后提供，并按转账批次列出操作；不能把批次总额擅自分摊到单笔订单。FIN-02B 仍使用独立的实际结算确认来源。
+- 生产采集开关 `UNA_SELLER_BILLING_COLLECTOR_ENABLED` 仍默认关闭；本 PR 不修改生产环境变量、不启动生产采集、不写生产财务数据。合并部署后须单独获批启用，并观察脱敏 collector 日志后才能认定自动采集在生产运行。
+- 一次性部署顺序：先停止旧 API 进程（包括进程内 Billing Collector），再切换到新版二进制但暂不启动服务；使用新版二进制执行显式 `api migrate`，确认迁移成功后启动新版 API。必须先停旧写入者，避免迁移后旧进程重新写回旧采集状态。新版采集器仍保持默认关闭，完成生产只读核验并获得单独批准后再启用。
+- **部署后的用户可见影响：** 旧自动估算缓存会被清除；从迁移完成到获批启用采集器并完成重新采集期间，自动预计净回款覆盖率会暂时接近 0。按 #154 盘点口径，约 90 笔旧估算需要重新建立。人工预计净额确认、FIN-02B 实际净额确认、采购成本、打包成本和固定汇率不受影响。
+- **MLM 启用前置核验：** 当前任何站点只要 `sale_fee` 返回非 null 对象就 fail closed；若真实 MLM Billing 响应返回该对象，MLM 订单将持续被拒绝估算。启用 MLM 自动采集前，先用获批真实用户会话只读核验至少一笔代表订单的原始 `sale_fee` 形态；若为对象，先补齐有官方币种与金额依据的 summary/detail 对账，不得为了提高覆盖率直接放宽门禁。

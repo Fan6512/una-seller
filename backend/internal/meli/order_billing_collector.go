@@ -12,6 +12,7 @@ import (
 )
 
 const billingCollectorLock int64 = 2026112702
+const billingEstimateAlgorithmVersion = 3
 
 type billingCollectionTarget struct {
 	owner, store, order, pack, shipment string
@@ -23,6 +24,7 @@ type billingCollectionTarget struct {
 
 type billingCollectionAttempt struct {
 	Evidence         string               `json:"evidence"`
+	Algorithm        int                  `json:"algorithm"`
 	State            string               `json:"state"`
 	BillingAttempts  int                  `json:"billing_attempts"`
 	RelationAttempts int                  `json:"relation_attempts"`
@@ -134,7 +136,8 @@ func (s *Service) saveBillingCollectionState(ctx context.Context, w billingColle
 func reusableBillingPreview(t billingCollectionTarget) *BillingOrderPreview {
 	var snap storedOrderBilling
 	if json.Unmarshal(t.snapshot, &snap) != nil || snap.ShipmentID != t.shipment ||
-		snap.Preview.OrderID != t.order || !snap.Preview.Available || snap.Preview.CheckedAt == nil ||
+		snap.Preview.OrderID != t.order || !snap.Preview.Available || !snap.Preview.TaxDetailsArrayPresent ||
+		(t.scope.Site == "MLB" && snap.Preview.SaleFeeStatus == "missing") || snap.Preview.CheckedAt == nil ||
 		snap.Preview.CheckedAt.Before(t.lastUpdated) {
 		return nil
 	}
@@ -189,7 +192,7 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 	for _, t := range targets {
 		a := billingCollectionAttempt{}
 		if json.Unmarshal(t.attempt, &a) != nil || a.Evidence != t.evidence {
-			a = billingCollectionAttempt{Evidence: t.evidence}
+			a = billingCollectionAttempt{Evidence: t.evidence, Algorithm: billingEstimateAlgorithmVersion}
 		}
 		w := billingCollectionWork{target: t, attempt: a, stats: stats}
 		// Also repairs an exhausted attempt left by a crash before finalization.
