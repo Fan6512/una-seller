@@ -16,6 +16,8 @@ import (
 )
 
 var ErrBillingPackGroupRateLimited = errors.New("pack group diagnostic incomplete: rate limited")
+var ErrBillingPackGroupSnapshotUnavailable = errors.New("pack group authorization snapshot unavailable")
+var ErrBillingPackGroupSharedCoordinationEnabled = errors.New("pack group diagnostic unavailable with shared order coordination enabled")
 
 // These operator-only reports contain hashes, counts and money, never provider
 // payloads or credentials. Nothing in this file is a net-income source.
@@ -103,6 +105,30 @@ type packGroupMember struct {
 	Quantity json.Number `json:"requested_quantity"`
 }
 
+func packGroupSnapshotError(err error) error {
+	if errors.Is(err, ErrStoreNotFound) {
+		return ErrOrderAuthorizationChanged
+	}
+	return fmt.Errorf("%w: %w", ErrBillingPackGroupSnapshotUnavailable, err)
+}
+
+func packGroupChargeEqual(a, b BillingCharge) bool {
+	a.SalesRefs = append([]BillingSaleRef(nil), a.SalesRefs...)
+	b.SalesRefs = append([]BillingSaleRef(nil), b.SalesRefs...)
+	less := func(refs []BillingSaleRef, i, j int) bool {
+		if refs[i].OrderID != refs[j].OrderID {
+			return refs[i].OrderID < refs[j].OrderID
+		}
+		if refs[i].OperationID != refs[j].OperationID {
+			return refs[i].OperationID < refs[j].OperationID
+		}
+		return refs[i].TransactionUSD < refs[j].TransactionUSD
+	}
+	sort.Slice(a.SalesRefs, func(i, j int) bool { return less(a.SalesRefs, i, j) })
+	sort.Slice(b.SalesRefs, func(i, j int) bool { return less(b.SalesRefs, i, j) })
+	return reflect.DeepEqual(a, b)
+}
+
 func packGroupHash(id string) string {
 	if id == "" {
 		return ""
@@ -184,7 +210,9 @@ func packGroupCharges(local []packGroupLocal, membership map[string]bool) ([]Bil
 	operationOwners := map[string]map[string]bool{}
 	for _, o := range local {
 		byOrder[o.id] = o
-		shipmentCounts[o.shipment]++
+		if o.shipment != "" {
+			shipmentCounts[o.shipment]++
+		}
 		for _, c := range o.billing.Charges {
 			for _, r := range c.SalesRefs {
 				if operationOwners[r.OperationID] == nil {
@@ -201,7 +229,7 @@ func packGroupCharges(local []packGroupLocal, membership map[string]bool) ([]Bil
 		for _, c := range o.billing.Charges {
 			if c.DetailID != "" {
 				if old, ok := seen[c.DetailID]; ok {
-					if !reflect.DeepEqual(old, c) {
+					if !packGroupChargeEqual(old, c) {
 						return nil, nil, ErrOrderBillingInvalid
 					}
 					continue
@@ -224,7 +252,7 @@ func packGroupCharges(local []packGroupLocal, membership map[string]bool) ([]Bil
 				}
 				order = r.OrderID
 			}
-			if baseValid && validRefs && len(refs) > 1 {
+			if baseValid && valid && validRefs && len(refs) > 1 {
 				scope = "shared_multi_order"
 			} else if valid {
 				switch {
@@ -235,7 +263,7 @@ func packGroupCharges(local []packGroupLocal, membership map[string]bool) ([]Bil
 					if c.ShipmentID != "" && shipmentCounts[c.ShipmentID] > 0 {
 						scope = "shipment_scoped"
 					}
-				case len(refs) == 1 && len(operations) == 1 && membership[order]:
+				case len(refs) == 1 && len(operations) == 1 && membership[order] && c.DebitedFromOperation == "YES":
 					scope = "order_scoped"
 				case len(refs) == 0 && c.ShipmentID != "" && shipmentCounts[c.ShipmentID] > 0:
 					scope = "shipment_scoped"
@@ -290,6 +318,11 @@ func (s *Service) ProbeBillingPackGroup(ctx context.Context, owner, store string
 	if !validUUID(owner) || !validUUID(store) || !orderScopeValid(scope) || !billingIDsValid([]string{pack}) {
 		return out, ErrOrderBillingInvalid
 	}
+	// orderGET's shared coordinator writes a coordination row. Fail closed so
+	// this explicitly read-only diagnostic can never enter that path.
+	if s.sharedOrderCoordination {
+		return out, ErrBillingPackGroupSharedCoordinationEnabled
+	}
 	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return out, err
@@ -306,8 +339,11 @@ func (s *Service) ProbeBillingPackGroup(ctx context.Context, owner, store string
 	}
 	var row tokenSnapshot
 	err = tx.QueryRow(ctx, `SELECT seller_id,status,access_token_ciphertext,access_token_expires_at,refresh_lock::text,marketplaces,marketplaces_status FROM app.meli_store_connections WHERE id=$1::uuid AND owner_user_id=$2::uuid`, store, owner).Scan(&row.sellerID, &row.status, &row.accessCipher, &row.expires, &row.lock, &row.marketsJSON, &row.marketsStatus)
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return out, ErrOrderNotFound
+	}
+	if err != nil {
+		return out, err
 	}
 	// Do not call RequireSiteConnection: that path can persist an OAuth refresh.
 	if row.lock != nil || row.expires == nil || !row.expires.After(time.Now().Add(refreshAhead)) {
@@ -331,7 +367,10 @@ func (s *Service) ProbeBillingPackGroup(ctx context.Context, owner, store string
 	// A repeatable-read business snapshot is not a live authorization check.
 	checkCurrent := func() error {
 		current, err := s.snapshot(ctx, owner, store)
-		if err != nil || current.lock != nil || current.status != row.status ||
+		if err != nil {
+			return packGroupSnapshotError(err)
+		}
+		if current.lock != nil || current.status != row.status ||
 			current.sellerID != row.sellerID || current.marketsStatus != row.marketsStatus ||
 			!reflect.DeepEqual(current.accessCipher, row.accessCipher) ||
 			!reflect.DeepEqual(current.marketsJSON, row.marketsJSON) ||
@@ -372,6 +411,7 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 	local := []packGroupLocal{}
 	ids := []string{}
 	shipments := map[string]bool{}
+	missingShipment := false
 	for rows.Next() {
 		var o packGroupLocal
 		var data, attempt, estimate []byte
@@ -410,7 +450,11 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 		}
 		local = append(local, o)
 		ids = append(ids, o.id)
-		shipments[o.shipment] = true
+		if o.shipment == "" {
+			missingShipment = true
+		} else {
+			shipments[o.shipment] = true
+		}
 	}
 	err = rows.Err()
 	rows.Close()
@@ -425,7 +469,25 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 	if out.SplitPack {
 		out.Blockers = append(out.Blockers, "pack_split_across_shipments")
 	}
+	if missingShipment {
+		out.Blockers = append(out.Blockers, "missing_shipment")
+	}
 	// The existing request gate serializes and paces every read and tracks 429.
+	stopRead := func(readErr error) error {
+		switch {
+		case errors.Is(readErr, ErrOrderAuthorizationChanged):
+			out.Blockers = append(out.Blockers, "authorization_changed_stop")
+			return readErr
+		case errors.Is(readErr, ErrBillingPackGroupSnapshotUnavailable):
+			out.Blockers = append(out.Blockers, "authorization_snapshot_unavailable_stop")
+			return readErr
+		case errors.Is(readErr, ErrOrderBusy):
+			out.Blockers = append(out.Blockers, "request_busy_stop")
+			return ErrOrderBusy
+		default:
+			return nil
+		}
+	}
 	read := func(path string, target any) (int, error) {
 		if err := checkCurrent(); err != nil {
 			return 0, err
@@ -454,9 +516,8 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 	}
 	code, readErr := read("/marketplace/orders/pack/"+pack, &official)
 	out.PackHTTP = code
-	if errors.Is(readErr, ErrOrderAuthorizationChanged) {
-		out.Blockers = append(out.Blockers, "authorization_changed_stop")
-		return out, readErr
+	if stopErr := stopRead(readErr); stopErr != nil {
+		return out, stopErr
 	}
 	if code == 429 {
 		out.Blockers = append(out.Blockers, "rate_limited_stop")
@@ -480,7 +541,9 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 	out.HasFamilyPack = official.Family != ""
 	out.HasStatusDetail = len(official.Detail) > 0 && string(official.Detail) != "null"
 	out.PackStatus = packGroupClass(official.Status, "paid", "cancelled", "released", "pending", "closed")
-	if !matches {
+	if code == 200 && readErr != nil {
+		out.Blockers = append(out.Blockers, "pack_response_unparseable")
+	} else if !matches {
 		out.Blockers = append(out.Blockers, "pack_membership_mismatch_or_unknown")
 	}
 	if code == 401 || code == 403 {
@@ -495,10 +558,9 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 		}
 		code, e := read("/orders/"+o.id+"/shipments", &links)
 		r.RelationHTTP = code
-		if errors.Is(e, ErrOrderAuthorizationChanged) {
-			out.Blockers = append(out.Blockers, "authorization_changed_stop")
-			return out, e
-		}
+		if stopErr := stopRead(e); stopErr != nil {
+			return out, stopErr
+	}
 		if code == 429 {
 			out.Blockers = append(out.Blockers, "rate_limited_stop")
 			return out, ErrBillingPackGroupRateLimited
@@ -563,10 +625,9 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 		}
 		var members []packGroupMember
 		code, e := read("/shipments/"+id+"/orders", &members)
-		if errors.Is(e, ErrOrderAuthorizationChanged) {
-			out.Blockers = append(out.Blockers, "authorization_changed_stop")
-			return out, e
-		}
+		if stopErr := stopRead(e); stopErr != nil {
+			return out, stopErr
+	}
 		r, ok := packGroupMembership(code, members, all, child)
 		if e != nil && code == 200 {
 			r.Matches = false
@@ -609,10 +670,9 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 		}
 		code, e = read("/marketplace/shipments/"+id+"/costs", &costs)
 		r.CostsHTTP = code
-		if errors.Is(e, ErrOrderAuthorizationChanged) {
-			out.Blockers = append(out.Blockers, "authorization_changed_stop")
-			return out, e
-		}
+		if stopErr := stopRead(e); stopErr != nil {
+			return out, stopErr
+	}
 		if code == 429 {
 			out.Shipments = append(out.Shipments, r)
 			out.Blockers = append(out.Blockers, "rate_limited_stop")
@@ -676,10 +736,9 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 		}
 		var raw json.RawMessage
 		code, e := read(path, &raw)
-		if errors.Is(e, ErrOrderAuthorizationChanged) {
-			out.Blockers = append(out.Blockers, "authorization_changed_stop")
-			return out, e
-		}
+		if stopErr := stopRead(e); stopErr != nil {
+			return out, stopErr
+	}
 		if code == 429 {
 			out.Blockers = append(out.Blockers, "rate_limited_stop")
 			return out, ErrBillingPackGroupRateLimited

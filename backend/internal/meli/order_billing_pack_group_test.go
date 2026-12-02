@@ -13,6 +13,13 @@ import (
 )
 
 func TestPackGroupCharges(t *testing.T) {
+	if got := packGroupSnapshotError(ErrStoreNotFound); !errors.Is(got, ErrOrderAuthorizationChanged) {
+		t.Fatalf("missing store not treated as authorization change: %v", got)
+	}
+	if got := packGroupSnapshotError(context.DeadlineExceeded); !errors.Is(got, ErrBillingPackGroupSnapshotUnavailable) ||
+		!errors.Is(got, context.DeadlineExceeded) || errors.Is(got, ErrOrderAuthorizationChanged) {
+		t.Fatalf("snapshot outage lost its cause or was mislabeled: %v", got)
+	}
 	commission := BillingCharge{DetailID: "70001", Type: "CHARGE", Subtype: "CVMPI", Currency: "USD", Amount: "1.00", DebitedFromOperation: "YES", SalesRefs: []BillingSaleRef{{OrderID: "10001", OperationID: "90001"}}}
 	shipping := BillingCharge{DetailID: "70002", Type: "CHARGE", Subtype: "CCSI", Currency: "USD", Amount: "7.00", ShipmentID: "80001", PackID: "20001", SalesRefs: []BillingSaleRef{{OrderID: "10001", OperationID: "90001"}, {OrderID: "10002", OperationID: "90002"}}}
 	local := []packGroupLocal{{id: "10001", pack: "20001", shipment: "80001", seller: "987654", billing: BillingOrderPreview{Charges: []BillingCharge{commission, shipping}}}, {id: "10002", pack: "20001", shipment: "80001", seller: "987654", billing: BillingOrderPreview{Charges: []BillingCharge{shipping}}}}
@@ -22,6 +29,14 @@ func TestPackGroupCharges(t *testing.T) {
 	}
 	if got[1].Order != "" || got[1].Amount != "7.00" {
 		t.Fatal("shipping allocated to an order")
+	}
+	// sales_info order is not semantically significant for a repeated detail.
+	reversed := shipping
+	reversed.SalesRefs = []BillingSaleRef{shipping.SalesRefs[1], shipping.SalesRefs[0]}
+	local[0].billing.Charges = []BillingCharge{commission, shipping}
+	local[1].billing.Charges = []BillingCharge{reversed}
+	if _, counts, err := packGroupCharges(local, map[string]bool{"10001": true, "10002": true}); err != nil || counts["shared_multi_order"] != 1 {
+		t.Fatalf("reordered sales refs treated as conflicting detail: %+v %v", counts, err)
 	}
 	// Even a shipping detail with only one sales ref does not become order scoped.
 	local[0].billing.Charges[1].SalesRefs = shipping.SalesRefs[:1]
@@ -51,6 +66,21 @@ func TestPackGroupCharges(t *testing.T) {
 	if err != nil || counts["order_scoped"] != 0 || counts["unknown_scope"] != 2 || got[0].UniqueOrderOperation || got[1].UniqueOrderOperation {
 		t.Fatal("operation reused across orders accepted")
 	}
+	outside := commission
+	outside.DetailID = "70004"
+	outside.SalesRefs = []BillingSaleRef{{OrderID: "10001", OperationID: "90001"}, {OrderID: "10003", OperationID: "90003"}}
+	local[0].billing.Charges, local[1].billing.Charges = []BillingCharge{outside}, nil
+	got, counts, err = packGroupCharges(local, map[string]bool{"10001": true, "10002": true})
+	if err != nil || counts["shared_multi_order"] != 0 || counts["unknown_scope"] != 1 {
+		t.Fatalf("out-of-group references classified as shared: %+v %v", counts, err)
+	}
+	notDebited := commission
+	notDebited.DetailID, notDebited.DebitedFromOperation = "70005", "NO"
+	local[0].billing.Charges, local[1].billing.Charges = []BillingCharge{notDebited}, nil
+	got, counts, err = packGroupCharges(local, map[string]bool{"10001": true})
+	if err != nil || counts["order_scoped"] != 0 || counts["unknown_scope"] != 1 {
+		t.Fatalf("non-debited charge classified as order scoped: %+v %v", counts, err)
+	}
 }
 
 func TestPackGroupMembership(t *testing.T) {
@@ -79,7 +109,7 @@ func TestPackGroupProbeReadOnly(t *testing.T) {
 		otherPack bool
 		code      int
 	}{
-		{"single", 1, false, 200}, {"shared", 2, false, 200}, {"multi_pack", 2, true, 200}, {"partial_cache", 2, false, 200}, {"order_401", 1, false, 200}, {"auth_changed", 1, false, 200}, {"group_changed", 1, false, 200},
+		{"single", 1, false, 200}, {"shared", 2, false, 200}, {"multi_pack", 2, true, 200}, {"partial_cache", 2, false, 200}, {"order_401", 1, false, 200}, {"auth_changed", 1, false, 200}, {"group_changed", 1, false, 200}, {"request_busy", 1, false, 200}, {"shared_coordination", 1, false, 200},
 		{"shipment_401", 2, false, 401}, {"shipment_403", 2, false, 403}, {"shipment_204", 2, false, 204}, {"shipment_429", 2, false, 429},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -197,7 +227,26 @@ func TestPackGroupProbeReadOnly(t *testing.T) {
 			if _, err := s.ProbeBillingPackGroup(ctx, "00000000-0000-4000-8000-000000000099", store, OrderScope{Site: "MLB", Logistic: "remote"}, "20001"); err == nil || len(calls) != 0 {
 				t.Fatal("foreign owner reached provider")
 			}
+				if tc.name == "request_busy" {
+				s.orderRequests.Lock()
+			}
+			if tc.name == "shared_coordination" {
+				s.sharedOrderCoordination = true
+			}
 			report, err := s.ProbeBillingPackGroup(ctx, owner, store, OrderScope{Site: "MLB", Logistic: "remote"}, "20001")
+			if tc.name == "request_busy" {
+				s.orderRequests.Unlock()
+				if !errors.Is(err, ErrOrderBusy) || len(calls) != 0 || !strings.Contains(strings.Join(report.Blockers, ","), "request_busy_stop") {
+					t.Fatalf("request contention did not stop immediately: %+v %v %+v", report, err, calls)
+				}
+				return
+			}
+			if tc.name == "shared_coordination" {
+				if !errors.Is(err, ErrBillingPackGroupSharedCoordinationEnabled) || len(calls) != 0 {
+					t.Fatalf("shared coordinator entered write-capable request path: %v %+v", err, calls)
+				}
+				return
+			}
 			if tc.name == "auth_changed" || tc.name == "group_changed" {
 				if !errors.Is(err, ErrOrderAuthorizationChanged) || report.NetComputable || len(report.Charges) != 0 {
 					t.Fatalf("changed evidence accepted: %+v %v", report, err)
@@ -227,6 +276,14 @@ func TestPackGroupProbeReadOnly(t *testing.T) {
 					fetched--
 					if report.CachedBilling != 1 {
 						t.Fatal("cache not reused")
+					}
+				}
+				if tc.code == 200 && tc.name != "order_401" && report.ScopeCounts["order_scoped"] != fetched {
+					t.Fatalf("complete official membership did not enable only the expected order-scoped charges: %+v", report.ScopeCounts)
+				}
+				for _, charge := range report.Charges {
+					if charge.Scope == "order_scoped" && charge.Order == "" {
+						t.Fatal("order-scoped charge omitted its order identity")
 					}
 				}
 				if calls["/marketplace/shipments/80001/costs"] != 1 || calls["/billing/integration/group/ML/order/details"] != 1 || report.FetchedBilling != fetched {

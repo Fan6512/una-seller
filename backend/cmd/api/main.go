@@ -129,6 +129,10 @@ func main() {
 				reason = "billing_pass_busy"
 			case errors.Is(err, meli.ErrBillingPackGroupRateLimited):
 				reason = "rate_limited_incomplete"
+			case errors.Is(err, meli.ErrBillingPackGroupSnapshotUnavailable):
+				reason = "snapshot_unavailable"
+			case errors.Is(err, meli.ErrBillingPackGroupSharedCoordinationEnabled):
+				reason = "shared_coordination_read_only_guard"
 			case errors.Is(err, meli.ErrOrderAuthorizationChanged):
 				reason = "authorization_or_group_changed"
 			}
