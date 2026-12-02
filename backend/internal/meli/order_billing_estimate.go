@@ -55,7 +55,7 @@ func billingEstimatedNet(e billingExpectedNetEvidence, shipmentHTTPStatus, local
 		}
 	}
 	// A zero-commission result needs explicit tax_details and (for MLB) an
-	// explicit null sale_fee. A non-null sale_fee needs positive USD fee details.
+	// explicit null sale_fee. Missing or non-null sale_fee remains unverified.
 	amount, ok := billingNetArithmetic(e, unknown)
 	if !ok {
 		return nil, false
