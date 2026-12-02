@@ -94,7 +94,7 @@ func applyClaimDetail(n *marketplaceStatusNotice, raw json.RawMessage, status in
 			}
 		}
 		if !matches {
-			if !c.mandatoryDateIncomplete {
+			if c.actionsKnown && !c.mandatoryDateIncomplete {
 				c.evidence = "conflict"
 			}
 			return
