@@ -35,6 +35,8 @@ func billingNetArithmetic(e billingExpectedNetEvidence, allowUnknownShipment boo
 		!b.Available || b.OrderID != e.OrderID || b.CheckedAt == nil || b.CheckedAt.Equal(time.Time{}) ||
 		len(b.Payments) != 1 || b.Payments[0].Status != "approved" ||
 		(b.Payments[0].MoneyReleaseStatus != "pending" && b.Payments[0].MoneyReleaseStatus != "released") ||
+		!b.TaxDetailsArrayPresent || b.SaleFeeStatus == "present" ||
+		(e.Scope.Site == "MLB" && b.SaleFeeStatus != "null") ||
 		b.Taxes == nil || len(b.Taxes) != 0 || b.Shipping == nil {
 		return "", false
 	}
@@ -68,6 +70,7 @@ func billingNetArithmetic(e billingExpectedNetEvidence, allowUnknownShipment boo
 	seen := map[string]bool{}
 	fees := new(big.Rat)
 	shippingCount := 0
+	commissionCount := 0
 	for _, charge := range b.Charges {
 		if !billingIDsValid([]string{charge.DetailID}) || seen[charge.DetailID] ||
 			charge.Type != "CHARGE" || charge.Currency != "USD" || charge.ReversalOf != "" ||
@@ -105,11 +108,12 @@ func billingNetArithmetic(e billingExpectedNetEvidence, allowUnknownShipment boo
 				return "", false
 			}
 			fees.Add(fees, amount)
+			commissionCount++
 		default:
 			return "", false
 		}
 	}
-	if shippingCount != 1 {
+	if shippingCount != 1 || (e.Scope.Site == "MLM" && commissionCount == 0) {
 		return "", false
 	}
 	net := new(big.Rat).Sub(gross, fees)

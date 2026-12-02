@@ -24,7 +24,7 @@ func billingCandidateFixture() billingExpectedNetEvidence {
 		Billing: BillingOrderPreview{
 			OrderID: order, Available: true, CheckedAt: &checked,
 			Payments: []BillingPayment{{Status: "approved", MoneyReleaseStatus: "released"}},
-			Taxes:    []BillingTax{},
+			Taxes:    []BillingTax{}, TaxDetailsArrayPresent: true, SaleFeeStatus: "null",
 			Shipping: &BillingShipping{BuyerCostUSD: "7.63", SellerChargeUSD: "10.78", SellerNetCostUSD: "3.15", SellerChargeDetailID: "104"},
 			Charges: []BillingCharge{
 				{DetailID: "101", Type: "CHARGE", Subtype: "CVMPI", Amount: "0.16", Currency: "USD", DebitedFromOperation: "YES", SalesRefs: []BillingSaleRef{{OrderID: order}}},

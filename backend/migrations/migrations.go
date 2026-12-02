@@ -89,6 +89,9 @@ var orderProfitSQL string
 //go:embed 0027_claim_responsibility.sql
 var claimResponsibilitySQL string
 
+//go:embed 0030_fin02a_billing_estimate_reset.sql
+var billingEstimateResetSQL string
+
 // Apply is explicit (the API never migrates automatically). The SQL is idempotent.
 func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	conn, err := db.Acquire(ctx)
@@ -203,6 +206,10 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	_, err = conn.Conn().PgConn().Exec(ctx, claimResponsibilitySQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply claim responsibility schema: %w", err)
+	}
+	_, err = conn.Conn().PgConn().Exec(ctx, billingEstimateResetSQL).ReadAll()
+	if err != nil {
+		return fmt.Errorf("reset legacy FIN-02A Billing estimates: %w", err)
 	}
 	return nil
 }

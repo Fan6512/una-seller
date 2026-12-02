@@ -24,8 +24,9 @@ type BillingEstimatedUSDNet struct {
 
 // billingEstimatedNet accepts only an explicitly denied shipment membership
 // read (or verified single membership), a verified single-order Pack and no
-// known local sharing. All charges, including shipping, must identify the
-// same order and pack. An empty successful response is not permission denial.
+// known local sharing. Order-scoped fee charges must identify the order and
+// pack. Shipment-level CCSI may instead rely on a unique sales_info reference
+// or verified single-order membership.
 func billingEstimatedNet(e billingExpectedNetEvidence, shipmentHTTPStatus, localShipmentOrders int) (*BillingEstimatedUSDNet, bool) {
 	if localShipmentOrders != 1 || e.Billing.Shipping == nil ||
 		e.Billing.Shipping.SenderScope != billingShippingSingleSender {
@@ -35,21 +36,26 @@ func billingEstimatedNet(e billingExpectedNetEvidence, shipmentHTTPStatus, local
 	if !unknown && shipmentHTTPStatus != http.StatusOK {
 		return nil, false
 	}
-	commissionCount := 0
 	for _, charge := range e.Billing.Charges {
-		if charge.PackID != e.PackID || len(charge.SalesRefs) != 1 ||
-			charge.SalesRefs[0].OrderID != e.OrderID ||
-			!billingIDsValid([]string{charge.SalesRefs[0].OperationID}) {
+		if charge.Subtype == "CCSI" {
+			// CCSI is a shipment-level charge. Without sales_info it can only
+			// be assigned after official single-order shipment membership passes.
+			if (charge.PackID != "" && charge.PackID != e.PackID) ||
+				charge.ShipmentID != e.ShipmentID || len(charge.SalesRefs) > 1 ||
+				(len(charge.SalesRefs) == 0 && (unknown || len(e.ShipmentOrders) != 1 || e.ShipmentOrders[0] != e.OrderID)) {
+				return nil, false
+			}
+		} else if charge.PackID != e.PackID || len(charge.SalesRefs) != 1 {
 			return nil, false
 		}
-		if charge.Subtype != "CCSI" {
-			commissionCount++
+		for _, ref := range charge.SalesRefs {
+			if ref.OrderID != e.OrderID || !billingIDsValid([]string{ref.OperationID}) {
+				return nil, false
+			}
 		}
 	}
-	// A missing commission breakdown is not proof of a zero commission.
-	if commissionCount == 0 {
-		return nil, false
-	}
+	// A zero-commission result needs explicit tax_details and (for MLB) an
+	// explicit null sale_fee. Missing or non-null sale_fee remains unverified.
 	amount, ok := billingNetArithmetic(e, unknown)
 	if !ok {
 		return nil, false

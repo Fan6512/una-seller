@@ -32,7 +32,7 @@ func TestBillingPreviewSanitizesAndDoesNotInventNet(t *testing.T) {
 		page.Items[0].Charges[0].PackID != "222333" || len(page.Items[0].Charges[0].SalesRefs) != 2 ||
 		page.Items[0].Charges[0].SalesRefs[0] != (BillingSaleRef{OrderID: "123456789", OperationID: "998877", TransactionUSD: "29.19"}) ||
 		page.Items[0].Charges[0].SalesRefs[1].OrderID != "123456788" ||
-		page.Items[1].Available || page.NetIncomeUSD != nil {
+		page.Items[0].SaleFeeStatus != "present" || page.Items[1].Available || page.NetIncomeUSD != nil {
 		t.Fatalf("unexpected sanitized billing page %+v %v", page, err)
 	}
 	encoded, _ := json.Marshal(page)
@@ -633,6 +633,7 @@ func TestBillingSnapshotPostgresRestartPersistence(t *testing.T) {
 		saved, err := service.saveOrderBillingSnapshot(ctx, owner, store, OrderScope{Site: "MLB", Logistic: "remote"},
 			"900778", "900777", "80001", time.Now().UTC(), BillingOrderPreview{OrderID: "10001", Available: true,
 				Reconciliation: "review_required", Payments: []BillingPayment{}, Taxes: []BillingTax{},
+				TaxDetailsArrayPresent: true, SaleFeeStatus: "null",
 				Charges:  []BillingCharge{{DetailID: "91", Type: "CHARGE", Amount: "11.10", Currency: "USD"}},
 				Shipping: &BillingShipping{SellerNetCostUSD: "3.38"}})
 		if err != nil || saved.CheckedAt == nil {
@@ -667,7 +668,7 @@ func TestBillingSnapshotPostgresRestartPersistence(t *testing.T) {
 		}
 		if _, err := db.Exec(ctx, `UPDATE app.meli_orders o SET
 			expected_profit_billing_estimate=$2::jsonb || jsonb_build_object('evidence',`+expectedProfitEvidence+`),
-			expected_profit_billing_attempt='{"state":"done","billing_attempts":1,"relation_attempts":1}'::jsonb,
+			expected_profit_billing_attempt='{"algorithm":3,"state":"done","billing_attempts":1,"relation_attempts":1}'::jsonb,
 			packing_cost_cny=2.50
 			FROM app.meli_store_connections c
 			WHERE o.store_id=c.id AND o.store_id=$1::uuid AND o.order_id='10001'`, store, string(proof)); err != nil {
@@ -694,7 +695,7 @@ func TestBillingSnapshotPostgresRestartPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	var attemptOK, extraOK, rlsOK bool
-	if err := db.QueryRow(ctx, `SELECT expected_profit_billing_attempt='{"state":"done","billing_attempts":1,"relation_attempts":1}'::jsonb,
+	if err := db.QueryRow(ctx, `SELECT expected_profit_billing_attempt='{"algorithm":3,"state":"done","billing_attempts":1,"relation_attempts":1}'::jsonb,
 		packing_cost_cny=2.50,
 		(SELECT relrowsecurity FROM pg_class WHERE oid='app.meli_orders'::regclass)
 		FROM app.meli_orders WHERE store_id=$1::uuid AND order_id='10001'`, store).Scan(&attemptOK, &extraOK, &rlsOK); err != nil || !attemptOK || !extraOK || !rlsOK {
@@ -730,4 +731,41 @@ func TestBillingSnapshotPostgresRestartPersistence(t *testing.T) {
 func parseBillingShipping(raw []byte, child string) (buyer, sellerNet string) {
 	buyer, sellerNet, _ = parseBillingShippingEvidence(raw, child)
 	return buyer, sellerNet
+}
+
+func TestParseBillingPreviewTaxDetailsArrayPresence(t *testing.T) {
+	cases := []struct {
+		name, raw string
+		want      bool
+	}{
+		{"explicit empty array", `{"results":[{"order_id":10001,"payment_info":[{"status":"approved","money_release_status":"pending","tax_details":[]}],"details":[]}]}`, true},
+		{"null tax details", `{"results":[{"order_id":10001,"payment_info":[{"status":"approved","money_release_status":"pending","tax_details":null}],"details":[]}]}`, false},
+		{"missing tax details", `{"results":[{"order_id":10001,"payment_info":[{"status":"approved","money_release_status":"pending"}],"details":[]}]}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			page, err := parseBillingPreview([]byte(tc.raw), []string{"10001"})
+			if err != nil || len(page.Items) != 1 || page.Items[0].TaxDetailsArrayPresent != tc.want {
+				t.Fatalf("tax details array presence = %+v, err=%v; want array-present=%v", page.Items, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseBillingPreviewSaleFeeStatus(t *testing.T) {
+	cases := []struct {
+		name, raw, want string
+	}{
+		{"explicit null", `{"results":[{"order_id":10001,"payment_info":[{"status":"approved","money_release_status":"pending","tax_details":[]}],"sale_fee":null,"details":[]}]}`, "null"},
+		{"object", `{"results":[{"order_id":10001,"payment_info":[{"status":"approved","money_release_status":"pending","tax_details":[]}],"sale_fee":{"gross":1,"net":1},"details":[]}]}`, "present"},
+		{"missing", `{"results":[{"order_id":10001,"payment_info":[{"status":"approved","money_release_status":"pending","tax_details":[]}],"details":[]}]}`, "missing"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			page, err := parseBillingPreview([]byte(tc.raw), []string{"10001"})
+			if err != nil || len(page.Items) != 1 || page.Items[0].SaleFeeStatus != tc.want {
+				t.Fatalf("sale fee status = %+v, err=%v; want %q", page.Items, err, tc.want)
+			}
+		})
+	}
 }

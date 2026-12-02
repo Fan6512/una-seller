@@ -157,3 +157,79 @@ func TestBillingEstimateProfitSourceAndMissingCost(t *testing.T) {
 		t.Fatalf("confirmed precedence and explicit cost: %+v", out)
 	}
 }
+
+func TestBillingEstimatedNetZeroCommissionShipmentCharge(t *testing.T) {
+	now := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	const order = "2000019697477114"
+	const pack = "2000016187328071"
+	const shipment = "48593692641"
+	// Billing payment/detail/operation IDs below are synthetic fixtures; only the order, Pack and Shipment identifiers are real.
+	e := billingExpectedNetEvidence{Scope: OrderScope{Site: "MLB", Logistic: "remote"}, OrderID: order, PackID: pack, ShipmentID: shipment, Status: "paid", Lines: []OrderLine{{Quantity: 1, UnitPrice: "11.28", CurrencyID: "USD"}}, PackOrders: []string{order}, Billing: BillingOrderPreview{OrderID: order, Available: true, CheckedAt: &now, Payments: []BillingPayment{{PaymentID: "90003", Status: "approved", MoneyReleaseStatus: "pending"}}, Taxes: []BillingTax{}, TaxDetailsArrayPresent: true, SaleFeeStatus: "null", Shipping: &BillingShipping{BuyerCostUSD: "7.72", SellerChargeUSD: "11.10", SellerNetCostUSD: "3.38", SellerChargeDetailID: "90001", SenderScope: billingShippingSingleSender}, Charges: []BillingCharge{{DetailID: "90001", Type: "CHARGE", Subtype: "CCSI", Amount: "11.10", Currency: "USD", DebitedFromOperation: "YES", ShipmentID: shipment, PackID: pack, SalesRefs: []BillingSaleRef{{OrderID: order, OperationID: "90002"}}}}}}
+	got, ok := billingEstimatedNet(e, http.StatusUnauthorized, 1)
+	if !ok || got.Amount != "7.90" || got.Source != ExpectedNetBillingEstimate || got.Risk != BillingEstimateShipmentUnknown {
+		t.Fatalf("zero-commission expected net: %+v, ok=%v", got, ok)
+	}
+	e.Billing.Charges[0].SalesRefs = []BillingSaleRef{
+		{OrderID: order, OperationID: "90002"},
+		{OrderID: order, OperationID: "90005"},
+	}
+	if _, ok := billingEstimatedNet(e, http.StatusUnauthorized, 1); ok {
+		t.Fatal("CCSI with multiple sales_info references accepted")
+	}
+	e.Billing.Charges[0].SalesRefs = []BillingSaleRef{{OrderID: "2000019697477999", OperationID: "90002"}}
+	if _, ok := billingEstimatedNet(e, http.StatusUnauthorized, 1); ok {
+		t.Fatal("CCSI sales_info reference to another order accepted")
+	}
+	e.Billing.Charges[0].SalesRefs = []BillingSaleRef{{OrderID: order, OperationID: "90002"}}
+	e.Billing.Charges[0].SalesRefs = nil
+	if _, ok := billingEstimatedNet(e, http.StatusUnauthorized, 1); ok {
+		t.Fatal("unlinked shipment CCSI accepted with unknown shipment membership")
+	}
+	e.ShipmentOrders = []string{order}
+	if got, ok := billingEstimatedNet(e, http.StatusOK, 1); !ok || got.Amount != "7.90" || got.Risk != "" {
+		t.Fatalf("verified single-order shipment CCSI: %+v, ok=%v", got, ok)
+	}
+	e.Billing.SaleFeeStatus = "present"
+	if _, ok := billingEstimatedNet(e, http.StatusOK, 1); ok {
+		t.Fatal("non-null Brazil sale_fee accepted without a reconciled summary")
+	}
+	e.Billing.Charges = append(e.Billing.Charges, BillingCharge{
+		DetailID: "90004", Type: "CHARGE", Subtype: "CVMPI", Amount: "1.00",
+		Currency: "USD", DebitedFromOperation: "YES", PackID: pack,
+		SalesRefs: []BillingSaleRef{{OrderID: order, OperationID: "90002"}},
+	})
+	if _, ok := billingEstimatedNet(e, http.StatusOK, 1); ok {
+		t.Fatal("positive USD fee detail bypassed non-null Brazil sale_fee gate")
+	}
+	e.Billing.Charges = e.Billing.Charges[:1]
+	e.Billing.SaleFeeStatus = "missing"
+	if _, ok := billingEstimatedNet(e, http.StatusOK, 1); ok {
+		t.Fatal("missing Brazil sale_fee accepted")
+	}
+	e.Billing.SaleFeeStatus = "null"
+	e.Billing.TaxDetailsArrayPresent = false
+	if _, ok := billingEstimatedNet(e, http.StatusOK, 1); ok {
+		t.Fatal("missing tax-details array presence accepted as zero tax")
+	}
+
+	// Zero-commission inference is limited to MLB's explicit sale_fee:null
+	// anchor. MLM must still provide an attributable non-CCSI fee detail.
+	e.Billing.TaxDetailsArrayPresent = true
+	e.Scope.Site = "MLM"
+	e.Billing.SaleFeeStatus = "missing"
+	if _, ok := billingNetArithmetic(e, false); ok {
+		t.Fatal("MLM accepted CCSI-only charges as proof of zero commission")
+	}
+	e.Billing.Charges = append(e.Billing.Charges, BillingCharge{
+		DetailID: "90005", Type: "CHARGE", Subtype: "CVMPI", Amount: "1.00",
+		Currency: "USD", DebitedFromOperation: "YES", PackID: pack,
+		SalesRefs: []BillingSaleRef{{OrderID: order, OperationID: "90002"}},
+	})
+	if amount, ok := billingNetArithmetic(e, false); !ok || amount != "6.90" {
+		t.Fatalf("MLM estimate with attributable commission detail: amount=%s ok=%v", amount, ok)
+	}
+	e.Billing.SaleFeeStatus = "present"
+	if _, ok := billingNetArithmetic(e, false); ok {
+		t.Fatal("non-null sale_fee accepted on non-MLB site")
+	}
+}

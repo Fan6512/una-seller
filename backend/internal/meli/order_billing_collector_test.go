@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Fan6512/una-seller/backend/internal/collectors/billing"
+	"github.com/Fan6512/una-seller/backend/migrations"
 )
 
 func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
@@ -25,23 +26,81 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 	}
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_orders
 		(store_id,site_id,logistic_type,seller_id,order_id,pack_id,shipment_id,status,currency_id,total_amount,date_created,last_updated,order_items)
-		VALUES($1,'MLB','remote','987654','10001','20001','80001','paid','USD',48.07,$2,$2,
-		'[{"quantity":1,"unit_price":"8.74","currency_id":"USD"}]'),
+		VALUES($1,'MLB','remote','987654','10001','20001','80001','paid','USD',11.28,$2,$2,
+		'[{"quantity":1,"unit_price":"11.28","currency_id":"USD"}]'),
 		($1,'MLB','remote','987654','10002','20002','80002','paid','USD',48.07,$2,$2,
-		'[{"quantity":1,"unit_price":"8.74","currency_id":"USD"}]')`, store, created); err != nil {
+		'[{"quantity":1,"unit_price":"8.74","currency_id":"USD"}]'),
+		($1,'MLB','remote','987654','10003','20003','80003','cancelled','USD',20,$2,$2,
+		'[{"quantity":1,"unit_price":"20","currency_id":"USD"}]'),
+		($1,'MLB','remote','987654','10004','20004','80004','cancelled','USD',15,$2,$2,
+		'[{"quantity":1,"unit_price":"15","currency_id":"USD"}]')`, store, created); err != nil {
 		t.Fatal(err)
+	}
+	// Seed legacy successful, unfinished, and rejected collector states.
+	// They are all derived/re-fetchable and must be discarded by the clean break.
+	// The cancelled row also carries user confirmations and packing cost, which
+	// must survive the reset unchanged.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET
+		expected_profit_confirmation='{"net_usd":"7.90"}'::jsonb,
+		order_profit_confirmation='{"net_usd":"7.90"}'::jsonb,
+		packing_cost_cny=2.00
+		WHERE store_id=$1 AND order_id='10003'`, store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_orders o SET
+		expected_profit_billing_attempt = CASE o.order_id
+			WHEN '10001' THEN jsonb_build_object(
+				'evidence',`+expectedProfitEvidence+`,'state','done',
+				'billing_attempts',1,'relation_attempts',1,'retry_unix',0)
+			WHEN '10002' THEN jsonb_build_object(
+				'evidence',`+expectedProfitEvidence+`,'state','billing_read',
+				'billing_attempts',1,'relation_attempts',0,'retry_unix',0,
+				'preview',jsonb_build_object('order_id','10002','available',true,'checked_at',$2::timestamptz))
+			WHEN '10003' THEN jsonb_build_object(
+				'evidence',`+expectedProfitEvidence+`,'state','review',
+				'billing_attempts',3,'relation_attempts',3,'retry_unix',0,
+				'reason','estimate_gate_rejected') || '{"algorithm":2}'::jsonb
+			ELSE jsonb_build_object(
+				'evidence',`+expectedProfitEvidence+`,'state','pending',
+				'billing_attempts',1,'relation_attempts',0,'retry_unix',0)
+				|| '{"algorithm":0}'::jsonb
+		END,
+		expected_profit_billing_estimate=jsonb_build_object('amount_usd','99.99','source','billing_estimate')
+		FROM app.meli_store_connections c
+		WHERE c.id=o.store_id AND o.store_id=$1 AND o.order_id IN ('10001','10002','10003','10004')`, store, created); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrations.Apply(ctx, db); err != nil {
+		t.Fatalf("apply one-time legacy Billing reset: %v", err)
+	}
+	var cleared int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_orders
+		WHERE store_id=$1 AND order_id IN ('10001','10002','10003','10004')
+		AND expected_profit_billing_attempt IS NULL
+		AND expected_profit_billing_estimate IS NULL`, store).Scan(&cleared); err != nil || cleared != 4 {
+		t.Fatalf("pre-v3 Billing states not reset: cleared=%d err=%v", cleared, err)
+	}
+	var preserved bool
+	if err := db.QueryRow(ctx, `SELECT expected_profit_confirmation='{"net_usd":"7.90"}'::jsonb
+		AND order_profit_confirmation='{"net_usd":"7.90"}'::jsonb
+		AND packing_cost_cny=2.00
+		FROM app.meli_orders WHERE store_id=$1 AND order_id='10003'`, store).Scan(&preserved); err != nil || !preserved {
+		t.Fatalf("manual/actual confirmations or packing cost changed: preserved=%v err=%v", preserved, err)
 	}
 	billingCalls, relationCalls := 0, 0
 	failOnce := true
 	record := func(order, pack, shipment, feeID, shippingID int) string {
-		return fmt.Sprintf(`{"order_id":%d,"payment_info":[{"payment_id":90001,"status":"approved","money_release_status":"released","tax_details":[]}],
+		if order == 10001 {
+			return fmt.Sprintf(`{"order_id":%d,"payment_info":[{"payment_id":90001,"status":"approved","money_release_status":"released","tax_details":[]}],"sale_fee":null,"details":[{"charge_info":{"detail_id":%d,"detail_type":"CHARGE","detail_sub_type":"CCSI","detail_amount":11.10,"debited_from_operation":"YES"},"shipping_info":{"pack_id":%d,"shipping_id":%d},"sales_info":[{"order_id":%d,"operation_id":90001}],"currency_info":{"currency_id":"USD"}}]}`,
+				order, shippingID, pack, shipment, order)
+		}
+		return fmt.Sprintf(`{"order_id":%d,"payment_info":[{"payment_id":90001,"status":"approved","money_release_status":"released","tax_details":[]}],"sale_fee":null,
 		"details":[
-		{"charge_info":{"detail_id":%d,"detail_type":"CHARGE","detail_sub_type":"CVMPI","detail_amount":1.09,"debited_from_operation":"YES"},
-		"shipping_info":{"pack_id":%d},"sales_info":[{"order_id":%d,"operation_id":90001}],"currency_info":{"currency_id":"USD"}},
-		{"charge_info":{"detail_id":%d,"detail_type":"CHARGE","detail_sub_type":"CCSI","detail_amount":10.78,"debited_from_operation":"YES"},
-		"shipping_info":{"pack_id":%d,"shipping_id":%d},"sales_info":[{"order_id":%d,"operation_id":90001}],"currency_info":{"currency_id":"USD"}}]}`,
+		{"charge_info":{"detail_id":%d,"detail_type":"CHARGE","detail_sub_type":"CVMPI","detail_amount":1.09,"debited_from_operation":"YES"},"shipping_info":{"pack_id":%d},"sales_info":[{"order_id":%d,"operation_id":90001}],"currency_info":{"currency_id":"USD"}},
+		{"charge_info":{"detail_id":%d,"detail_type":"CHARGE","detail_sub_type":"CCSI","detail_amount":10.78,"debited_from_operation":"YES"},"shipping_info":{"pack_id":%d,"shipping_id":%d},"sales_info":[{"order_id":%d,"operation_id":90001}],"currency_info":{"currency_id":"USD"}}]}`,
 			order, feeID, pack, order, shippingID, pack, shipment, order)
 	}
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer synthetic_old_access" {
 			t.Error("unexpected provider request")
@@ -63,7 +122,11 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 				w.WriteHeader(429)
 				return
 			}
-			fmt.Fprint(w, `{"currency_id":"USD","senders":[{"user_id":987654,"cost":3.15}],"receiver":{"cost":7.63}}`)
+			if strings.Contains(path, "/80001/") {
+				fmt.Fprint(w, `{"currency_id":"USD","senders":[{"user_id":987654,"cost":3.38}],"receiver":{"cost":7.72}}`)
+			} else {
+				fmt.Fprint(w, `{"currency_id":"USD","senders":[{"user_id":987654,"cost":3.15}],"receiver":{"cost":7.63}}`)
+			}
 		case path == "/marketplace/orders/pack/20001":
 			relationCalls++
 			fmt.Fprint(w, `{"id":20001,"shipment":{"id":80001},"orders":[{"id":10001}]}`)
@@ -91,13 +154,25 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 	if err := s.refreshBillingEstimatesPass(ctx, now.Add(billing.Interval), &secondPass); err != nil || billingCalls != 1 || secondPass.targets != 2 || secondPass.done != 2 || secondPass.review != 0 {
 		t.Fatalf("resume refetched Billing: %v, calls=%d", err, billingCalls)
 	}
+	// Re-running the idempotent migration must not clear current algorithm-3
+	// attempts or their newly fetched estimates.
+	if err := migrations.Apply(ctx, db); err != nil {
+		t.Fatalf("reapply legacy Billing reset: %v", err)
+	}
+	var current int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_orders
+		WHERE store_id=$1 AND order_id IN ('10001','10002')
+		AND expected_profit_billing_attempt->>'algorithm'='3'
+		AND expected_profit_billing_estimate IS NOT NULL`, store).Scan(&current); err != nil || current != 2 {
+		t.Fatalf("current Billing estimates were cleared by migration: current=%d err=%v", current, err)
+	}
 	after := relationCalls
 	if err := s.refreshBillingEstimates(ctx, now.Add(2*billing.Interval)); err != nil || billingCalls != 1 || relationCalls != after {
 		t.Fatalf("processed batch repeated: %v", err)
 	}
 	scope := OrderScope{Site: "MLB", Logistic: "remote"}
 	out, err := s.GetExpectedOrderProfit(ctx, owner, store, scope, "10001")
-	if err != nil || out.NetUSD == nil || *out.NetUSD != "4.50" || out.NetSource != ExpectedNetBillingEstimate || out.NetRisk != BillingEstimateShipmentUnknown || out.Profit != nil || out.HasConfirmation {
+	if err != nil || out.NetUSD == nil || *out.NetUSD != "7.90" || out.NetSource != ExpectedNetBillingEstimate || out.NetRisk != BillingEstimateShipmentUnknown || out.Profit != nil || out.HasConfirmation {
 		t.Fatalf("estimated net: %+v %v", out, err)
 	}
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_order_purchases
@@ -115,7 +190,7 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 		defer db.Exec(context.Background(), `DELETE FROM app.daily_usd_cny_rates WHERE accounting_day='2001-02-03'`)
 	}
 	out, err = s.SetExpectedProfitExtraCost(ctx, owner, store, scope, "10001", out.Revision, "0")
-	if err != nil || out.Profit == nil || out.Profit.ProfitCNY != "9.70" || out.HasConfirmation {
+	if err != nil || out.Profit == nil || out.Profit.ProfitCNY != "32.14" || out.HasConfirmation {
 		t.Fatalf("cost-only estimated profit: %+v %v", out, err)
 	}
 	summary, err := s.OperationsSummary(ctx, owner)
@@ -125,7 +200,7 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 	summary.CheckedAt = now
 	sales, err := s.operationsSales(ctx, owner, store, "MLB", summary)
 	if err != nil || sales.ProfitOrders != 0 || sales.ExpectedProfitCNY != nil || sales.BillingEstimatedOrders != 1 ||
-		sales.BillingEstimatedProfitCNY == nil || *sales.BillingEstimatedProfitCNY != "9.70" {
+		sales.BillingEstimatedProfitCNY == nil || *sales.BillingEstimatedProfitCNY != "32.14" {
 		t.Fatalf("estimated rollup: %+v %v", sales, err)
 	}
 	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET shipment_id='80001' WHERE store_id=$1 AND order_id='10002'`, store); err != nil {
