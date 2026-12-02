@@ -303,3 +303,46 @@
 3. 由负责人在已登录的 Seller Center 会话复核订单 `2000019697477114` 当前金额、币种、订单归属、退款状态及观察时间；若金额仍为 USD 7.90，再通过获准的用户会话/API入口分别完成 FIN-02A 与 FIN-02B 所需确认及 GET 读回。两种确认合同独立，不把一项确认自动视为另一项。
 4. 利用今日 3 笔自然订单，按同一账号/店铺/站点/北京时间窗口取得带 Bearer 的订单详情与 `operations-summary`；核对销售额、paid 分母、人工预计利润、账单估算利润及参与数。未知必须保持 null/“—”，不将历史日数据并入今日。
 5. 最后对 FIN-02A、FIN-02B、OPS-05 同一时间截面逐单与首页汇总复核；共享费用、退款/冲正链未证实的订单继续排除利润计算。
+
+
+## 2026-12-02 17:30 北京时间：#154 生产诊断复核与客户端版本差异
+
+### #154 生产诊断结论
+
+#154 是一次性只读 CLI，不是常驻服务功能，不需要替换生产 API 二进制或执行数据库迁移。专项报告已记录 13:08 起的生产只读盘点及代表组官方 GET 观察；PR 合并后的代码修订不改变此前现场响应证据。17:30 通过 Supabase 只读 SQL 再次核对当前群组盘点，结果与报告中的两组共享群组身份/数量一致：
+
+| 指标 | 17:30 生产读数 |
+|---|---:|
+| 缓存订单 | 132 |
+| 唯一 Pack 组 | 129 |
+| 唯一 Shipment 组 | 129 |
+| 多订单 Pack 组 | 2 |
+| 多订单 Shipment 组 | 2 |
+| Shipment 跨多个 Pack | 0 |
+| 缺 Pack ID / Shipment ID | 0 / 0 |
+| 多订单 MLB paid Pack | 2 单 |
+| 多订单 MLM cancelled Pack | 3 单 |
+
+官方 GET 代表样本结果见上方专项诊断报告：Pack 集合匹配成功；paid 共享组的 CCSI USD 57.95 关联两单，严格归类为 shared_multi_order，不能拆分；其余六笔费用为 unknown_scope。cancelled 组的 Billing 响应未通过既有严格解析合同，不能登记为零费用。完整 Shipment 成员仍无法确认，不能将两组费用归属到单笔订单。故 #154 的限定诊断范围已有生产证据，但 FIN-02A 完整费用归属及净额核验仍 BLOCKED。
+
+### 指定订单与 Seller Center 净额
+
+订单 `2000019697477114` 的生产字段复核仍为：paid、订单币种 USD、Pack/Shipment 均存在、订单日汇率 6.6、采购成本 ¥16.80、打包成本 ¥2.00；FIN-02A 人工净额确认与 FIN-02B 实际净额确认均为空。数据库 `total_amount=67.23`、商品行价格 USD 11.28 均不是 Seller Center 净收益，不能替代「收款详情 → 总计」。此前提及的 USD 7.90 仍未在本轮重新取得当前页面凭证，条件利润 ¥33.34 不得写入。
+
+### 客户端未更新导致的显示缺口
+
+已对比已发布 tag `desktop-test-v0.8.0` 与 main：
+
+- V0.8.0 的 `apps/desktop/package.json` 为 0.8.0；`OrderProfitCard.tsx` 只引入 `ExpectedProfitPanel`，tag 中不存在 `OrderActualProfitPanel.tsx`。
+- main 的 `apps/desktop/package.json` 已为 0.9.0；`OrderProfitCard.tsx` 同时引入 `ExpectedProfitPanel` 和 `OrderActualProfitPanel`。实际利润面板通过 `GET /api/v1/stores/{store}/orders/{order}/order-profit` 展示 Seller Center 净额、固定汇率、采购/打包成本、订单利润及利润率。
+- FIN-02B 后端部署回执已确认 `order-profit` 路由存在；因此当前主要显示缺口是客户端版本未更新，而不是该路由尚未部署。
+- V0.9.0 尚未签名、打 Tag 或发布；沿用负责人此前的暂缓决定，本轮不擅自发布。
+
+升级客户端后，若 Seller Center 净额仍未确认，实际利润仍应显示空值/待核实；这是财务保护，不是 UI 故障。
+
+### 下一步
+
+1. 负责人在已登录 Seller Center 打开订单 `2000019697477114`，核对当前「收款详情 → 总计」USD 金额、币种、退款状态和观察时间。
+2. 只有当前页面金额确认后，才经获准的 FIN-02A / FIN-02B 用户会话分别提交各自确认并 GET 读回；两种确认不得互相替代。
+3. 负责人另行决定是否恢复 V0.9.0 签名测试版构建/发布；未获批准前不创建 Tag、不签名、不发布 OTA。
+4. OPS-05 继续待带 Bearer 的 `operations-summary` 和客户端首页自然日对照；数据库计数不代替首页 API 验收。
