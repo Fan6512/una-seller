@@ -24,8 +24,8 @@ type BillingEstimatedUSDNet struct {
 
 // billingEstimatedNet accepts only an explicitly denied shipment membership
 // read (or verified single membership), a verified single-order Pack and no
-// known local sharing. All charges, including shipping, must identify the
-// order-linked fee charges must identify the order and pack. Shipment-level CCSI
+// known local sharing. Order-scoped fee charges must identify the order and
+// pack. Shipment-level CCSI
 // may instead rely on a unique sales_info reference or verified single-order membership.
 func billingEstimatedNet(e billingExpectedNetEvidence, shipmentHTTPStatus, localShipmentOrders int) (*BillingEstimatedUSDNet, bool) {
 	if localShipmentOrders != 1 || e.Billing.Shipping == nil ||
