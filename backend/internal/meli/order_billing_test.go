@@ -750,3 +750,21 @@ func TestParseBillingPreviewTaxDetailsArrayPresence(t *testing.T) {
 		})
 	}
 }
+
+func TestParseBillingPreviewSaleFeeStatus(t *testing.T) {
+	cases := []struct {
+		name, raw, want string
+	}{
+		{"explicit null", `{"results":[{"order_id":10001,"payment_info":[{"status":"approved","money_release_status":"pending","tax_details":[]}],"sale_fee":null,"details":[]}]}`, "null"},
+		{"object", `{"results":[{"order_id":10001,"payment_info":[{"status":"approved","money_release_status":"pending","tax_details":[]}],"sale_fee":{"gross":1,"net":1},"details":[]}]}`, "present"},
+		{"missing", `{"results":[{"order_id":10001,"payment_info":[{"status":"approved","money_release_status":"pending","tax_details":[]}],"details":[]}]}`, "missing"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			page, err := parseBillingPreview([]byte(tc.raw), []string{"10001"})
+			if err != nil || len(page.Items) != 1 || page.Items[0].SaleFeeStatus != tc.want {
+				t.Fatalf("sale fee status = %+v, err=%v; want %q", page.Items, err, tc.want)
+			}
+		})
+	}
+}

@@ -75,6 +75,7 @@ type BillingOrderPreview struct {
 	Payments               []BillingPayment     `json:"payments"`
 	Taxes                  []BillingTax         `json:"taxes"`
 	TaxDetailsArrayPresent bool                 `json:"tax_details_array_present"`
+	SaleFeeStatus          string               `json:"sale_fee_status"`
 	Charges                []BillingCharge      `json:"charges"`
 	Reconciliation         string               `json:"reconciliation"`
 	ChargeGroups           []BillingChargeGroup `json:"charge_groups,omitempty"`
@@ -135,6 +136,7 @@ func parseBillingPreview(raw []byte, requested []string) (BillingPreviewPage, er
 				BaseAmountUSD      json.Number     `json:"base_amount_usd"`
 				TaxDetails         json.RawMessage `json:"tax_details"`
 			} `json:"payment_info"`
+			SaleFee json.RawMessage `json:"sale_fee"`
 			Details []struct {
 				ChargeInfo struct {
 					DetailID             json.Number `json:"detail_id"`
@@ -177,7 +179,14 @@ func parseBillingPreview(raw []byte, requested []string) (BillingPreviewPage, er
 		}
 		out := BillingOrderPreview{OrderID: id, Available: true, Reconciliation: "review_required",
 			Payments: []BillingPayment{}, Taxes: []BillingTax{}, Charges: []BillingCharge{},
-			TaxDetailsArrayPresent: len(bill.PaymentInfo) > 0}
+			TaxDetailsArrayPresent: len(bill.PaymentInfo) > 0, SaleFeeStatus: "missing"}
+		if len(bill.SaleFee) > 0 {
+			if strings.TrimSpace(string(bill.SaleFee)) == "null" {
+				out.SaleFeeStatus = "null"
+			} else {
+				out.SaleFeeStatus = "present"
+			}
+		}
 		for _, pay := range bill.PaymentInfo {
 			base, err := billingAmount(pay.BaseAmountUSD)
 			if err != nil || !optionalBillingID(pay.PaymentID) || len(pay.Status) > 60 || len(pay.MoneyReleaseStatus) > 60 {

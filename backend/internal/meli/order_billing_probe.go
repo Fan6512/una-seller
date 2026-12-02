@@ -17,6 +17,7 @@ type BillingProbeReport struct {
 	MerchandiseUSD         string                  `json:"merchandise_usd,omitempty"`
 	Available              bool                    `json:"billing_available"`
 	TaxDetailsArrayPresent bool                    `json:"tax_details_array_present"`
+	SaleFeeStatus          string                  `json:"sale_fee_status"`
 	Payments               []billingProbePayment   `json:"payments"`
 	Charges                []billingProbeCharge    `json:"charges"`
 	Taxes                  []BillingTax            `json:"taxes"`
@@ -66,7 +67,8 @@ func redactBillingProbe(scope OrderScope, orderID, packID, status string, lines 
 		Site: scope.Site, Logistic: scope.Logistic, OrderStatus: status,
 		MerchandiseUSD: orderSalesAmountUSD(lines), Available: item.Available,
 		Payments: []billingProbePayment{}, Charges: []billingProbeCharge{},
-		Taxes: item.Taxes, TaxDetailsArrayPresent: item.TaxDetailsArrayPresent, OfficialMembership: "not_verified",
+		Taxes: item.Taxes, TaxDetailsArrayPresent: item.TaxDetailsArrayPresent,
+		SaleFeeStatus: item.SaleFeeStatus, OfficialMembership: "not_verified",
 	}
 	for _, p := range item.Payments {
 		out.Payments = append(out.Payments, billingProbePayment{

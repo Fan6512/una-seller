@@ -35,7 +35,8 @@ func billingNetArithmetic(e billingExpectedNetEvidence, allowUnknownShipment boo
 		!b.Available || b.OrderID != e.OrderID || b.CheckedAt == nil || b.CheckedAt.Equal(time.Time{}) ||
 		len(b.Payments) != 1 || b.Payments[0].Status != "approved" ||
 		(b.Payments[0].MoneyReleaseStatus != "pending" && b.Payments[0].MoneyReleaseStatus != "released") ||
-		!b.TaxDetailsArrayPresent || b.Taxes == nil || len(b.Taxes) != 0 || b.Shipping == nil {
+		!b.TaxDetailsArrayPresent || (e.Scope.Site == "MLB" && b.SaleFeeStatus != "null") ||
+		b.Taxes == nil || len(b.Taxes) != 0 || b.Shipping == nil {
 		return "", false
 	}
 	// Require exact cents; do not round uncertain charge allocations.

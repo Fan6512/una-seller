@@ -47,10 +47,10 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 	failOnce := true
 	record := func(order, pack, shipment, feeID, shippingID int) string {
 		if order == 10001 {
-			return fmt.Sprintf(`{"order_id":%d,"payment_info":[{"payment_id":90001,"status":"approved","money_release_status":"released","tax_details":[]}],"details":[{"charge_info":{"detail_id":%d,"detail_type":"CHARGE","detail_sub_type":"CCSI","detail_amount":11.10,"debited_from_operation":"YES"},"shipping_info":{"pack_id":%d,"shipping_id":%d},"sales_info":[{"order_id":%d,"operation_id":90001}],"currency_info":{"currency_id":"USD"}}]}`,
+			return fmt.Sprintf(`{"order_id":%d,"payment_info":[{"payment_id":90001,"status":"approved","money_release_status":"released","tax_details":[]}],"sale_fee":null,"details":[{"charge_info":{"detail_id":%d,"detail_type":"CHARGE","detail_sub_type":"CCSI","detail_amount":11.10,"debited_from_operation":"YES"},"shipping_info":{"pack_id":%d,"shipping_id":%d},"sales_info":[{"order_id":%d,"operation_id":90001}],"currency_info":{"currency_id":"USD"}}]}`,
 				order, shippingID, pack, shipment, order)
 		}
-		return fmt.Sprintf(`{"order_id":%d,"payment_info":[{"payment_id":90001,"status":"approved","money_release_status":"released","tax_details":[]}],
+		return fmt.Sprintf(`{"order_id":%d,"payment_info":[{"payment_id":90001,"status":"approved","money_release_status":"released","tax_details":[]}],"sale_fee":null,
 		"details":[
 		{"charge_info":{"detail_id":%d,"detail_type":"CHARGE","detail_sub_type":"CVMPI","detail_amount":1.09,"debited_from_operation":"YES"},"shipping_info":{"pack_id":%d},"sales_info":[{"order_id":%d,"operation_id":90001}],"currency_info":{"currency_id":"USD"}},
 		{"charge_info":{"detail_id":%d,"detail_type":"CHARGE","detail_sub_type":"CCSI","detail_amount":10.78,"debited_from_operation":"YES"},"shipping_info":{"pack_id":%d,"shipping_id":%d},"sales_info":[{"order_id":%d,"operation_id":90001}],"currency_info":{"currency_id":"USD"}}]}`,

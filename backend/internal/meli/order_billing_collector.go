@@ -12,7 +12,7 @@ import (
 )
 
 const billingCollectorLock int64 = 2026112702
-const billingEstimateAlgorithmVersion = 2
+const billingEstimateAlgorithmVersion = 3
 
 type billingCollectionTarget struct {
 	owner, store, order, pack, shipment string
@@ -62,7 +62,7 @@ func (s *Service) billingCollectionTargets(ctx context.Context, now time.Time) (
 	), due AS (
 	SELECT * FROM candidates WHERE attempt->>'evidence' IS DISTINCT FROM evidence
 	OR (attempt->>'reason'='estimate_gate_rejected'
-	  AND attempt->>'algorithm' IS DISTINCT FROM '2')
+	  AND attempt->>'algorithm' IS DISTINCT FROM '3')
 	OR (attempt->>'state' IN ('pending','billing_read')
 	  AND CASE WHEN attempt->>'retry_unix' ~ '^[0-9]{1,12}$'
 	    THEN (attempt->>'retry_unix')::bigint ELSE 0 END <= $2)
@@ -138,7 +138,8 @@ func (s *Service) saveBillingCollectionState(ctx context.Context, w billingColle
 func reusableBillingPreview(t billingCollectionTarget) *BillingOrderPreview {
 	var snap storedOrderBilling
 	if json.Unmarshal(t.snapshot, &snap) != nil || snap.ShipmentID != t.shipment ||
-		snap.Preview.OrderID != t.order || !snap.Preview.Available || !snap.Preview.TaxDetailsArrayPresent || snap.Preview.CheckedAt == nil ||
+		snap.Preview.OrderID != t.order || !snap.Preview.Available || !snap.Preview.TaxDetailsArrayPresent ||
+		(t.scope.Site == "MLB" && snap.Preview.SaleFeeStatus != "null") || snap.Preview.CheckedAt == nil ||
 		snap.Preview.CheckedAt.Before(t.lastUpdated) {
 		return nil
 	}
@@ -221,7 +222,7 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 				}
 				continue
 			}
-			if !a.Preview.TaxDetailsArrayPresent {
+			if !a.Preview.TaxDetailsArrayPresent || (t.scope.Site == "MLB" && a.Preview.SaleFeeStatus != "null") {
 				// Older persisted previews cannot distinguish an omitted/null tax_details
 				// field from an empty array. Re-read Billing within the existing budget.
 				if w.attempt.BillingAttempts >= billing.MaxAttempts {

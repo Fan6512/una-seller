@@ -164,7 +164,7 @@ func TestBillingEstimatedNetZeroCommissionShipmentCharge(t *testing.T) {
 	const pack = "2000016187328071"
 	const shipment = "48593692641"
 	// Billing payment/detail/operation IDs below are synthetic fixtures; only the order, Pack and Shipment identifiers are real.
-	e := billingExpectedNetEvidence{Scope: OrderScope{Site: "MLB", Logistic: "remote"}, OrderID: order, PackID: pack, ShipmentID: shipment, Status: "paid", Lines: []OrderLine{{Quantity: 1, UnitPrice: "11.28", CurrencyID: "USD"}}, PackOrders: []string{order}, Billing: BillingOrderPreview{OrderID: order, Available: true, CheckedAt: &now, Payments: []BillingPayment{{PaymentID: "90003", Status: "approved", MoneyReleaseStatus: "pending"}}, Taxes: []BillingTax{}, TaxDetailsArrayPresent: true, Shipping: &BillingShipping{BuyerCostUSD: "7.72", SellerChargeUSD: "11.10", SellerNetCostUSD: "3.38", SellerChargeDetailID: "90001", SenderScope: billingShippingSingleSender}, Charges: []BillingCharge{{DetailID: "90001", Type: "CHARGE", Subtype: "CCSI", Amount: "11.10", Currency: "USD", DebitedFromOperation: "YES", ShipmentID: shipment, PackID: pack, SalesRefs: []BillingSaleRef{{OrderID: order, OperationID: "90002"}}}}}}
+	e := billingExpectedNetEvidence{Scope: OrderScope{Site: "MLB", Logistic: "remote"}, OrderID: order, PackID: pack, ShipmentID: shipment, Status: "paid", Lines: []OrderLine{{Quantity: 1, UnitPrice: "11.28", CurrencyID: "USD"}}, PackOrders: []string{order}, Billing: BillingOrderPreview{OrderID: order, Available: true, CheckedAt: &now, Payments: []BillingPayment{{PaymentID: "90003", Status: "approved", MoneyReleaseStatus: "pending"}}, Taxes: []BillingTax{}, TaxDetailsArrayPresent: true, SaleFeeStatus: "null", Shipping: &BillingShipping{BuyerCostUSD: "7.72", SellerChargeUSD: "11.10", SellerNetCostUSD: "3.38", SellerChargeDetailID: "90001", SenderScope: billingShippingSingleSender}, Charges: []BillingCharge{{DetailID: "90001", Type: "CHARGE", Subtype: "CCSI", Amount: "11.10", Currency: "USD", DebitedFromOperation: "YES", ShipmentID: shipment, PackID: pack, SalesRefs: []BillingSaleRef{{OrderID: order, OperationID: "90002"}}}}}}
 	got, ok := billingEstimatedNet(e, http.StatusUnauthorized, 1)
 	if !ok || got.Amount != "7.90" || got.Source != ExpectedNetBillingEstimate || got.Risk != BillingEstimateShipmentUnknown {
 		t.Fatalf("zero-commission expected net: %+v, ok=%v", got, ok)
@@ -177,6 +177,11 @@ func TestBillingEstimatedNetZeroCommissionShipmentCharge(t *testing.T) {
 	if got, ok := billingEstimatedNet(e, http.StatusOK, 1); !ok || got.Amount != "7.90" || got.Risk != "" {
 		t.Fatalf("verified single-order shipment CCSI: %+v, ok=%v", got, ok)
 	}
+	e.Billing.SaleFeeStatus = "present"
+	if _, ok := billingEstimatedNet(e, http.StatusOK, 1); ok {
+		t.Fatal("non-null Brazil sale_fee accepted as zero commission")
+	}
+	e.Billing.SaleFeeStatus = "null"
 	e.Billing.TaxDetailsArrayPresent = false
 	if _, ok := billingEstimatedNet(e, http.StatusOK, 1); ok {
 		t.Fatal("missing tax-details array presence accepted as zero tax")
