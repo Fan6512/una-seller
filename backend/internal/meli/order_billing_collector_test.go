@@ -31,12 +31,15 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 		($1,'MLB','remote','987654','10002','20002','80002','paid','USD',48.07,$2,$2,
 		'[{"quantity":1,"unit_price":"8.74","currency_id":"USD"}]'),
 		($1,'MLB','remote','987654','10003','20003','80003','cancelled','USD',20,$2,$2,
-		'[{"quantity":1,"unit_price":"20","currency_id":"USD"}]')`, store, created); err != nil {
+		'[{"quantity":1,"unit_price":"20","currency_id":"USD"}]'),
+		($1,'MLB','remote','987654','10004','20004','80004','cancelled','USD',15,$2,$2,
+		'[{"quantity":1,"unit_price":"15","currency_id":"USD"}]')`, store, created); err != nil {
 		t.Fatal(err)
 	}
-	// Seed old algorithm-2 and pre-versioned gate rejections, plus an old
-	// derived estimate on a cancelled order that also carries user confirmations
-	// and packing cost. The migration must clear only re-fetchable Billing state.
+	// Seed legacy successful, unfinished, and rejected collector states.
+	// They are all derived/re-fetchable and must be discarded by the clean break.
+	// The cancelled row also carries user confirmations and packing cost, which
+	// must survive the reset unchanged.
 	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET
 		expected_profit_confirmation='{"net_usd":"7.90"}'::jsonb,
 		order_profit_confirmation='{"net_usd":"7.90"}'::jsonb,
@@ -45,14 +48,26 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, `UPDATE app.meli_orders o SET
-		expected_profit_billing_attempt=jsonb_build_object(
-			'evidence',`+expectedProfitEvidence+`,
-			'state','review','billing_attempts',3,'relation_attempts',3,'retry_unix',0,
-			'reason','estimate_gate_rejected')
-			|| CASE WHEN o.order_id IN ('10001','10003') THEN '{"algorithm":2}'::jsonb ELSE '{}'::jsonb END,
+		expected_profit_billing_attempt = CASE o.order_id
+			WHEN '10001' THEN jsonb_build_object(
+				'evidence',`+expectedProfitEvidence+`,'state','done',
+				'billing_attempts',1,'relation_attempts',1,'retry_unix',0)
+			WHEN '10002' THEN jsonb_build_object(
+				'evidence',`+expectedProfitEvidence+`,'state','billing_read',
+				'billing_attempts',1,'relation_attempts',0,'retry_unix',0,
+				'preview',jsonb_build_object('order_id','10002','available',true,'checked_at',$2))
+			WHEN '10003' THEN jsonb_build_object(
+				'evidence',`+expectedProfitEvidence+`,'state','review',
+				'billing_attempts',3,'relation_attempts',3,'retry_unix',0,
+				'reason','estimate_gate_rejected') || '{"algorithm":2}'::jsonb
+			ELSE jsonb_build_object(
+				'evidence',`+expectedProfitEvidence+`,'state','pending',
+				'billing_attempts',1,'relation_attempts',0,'retry_unix',0)
+				|| '{"algorithm":0}'::jsonb
+		END,
 		expected_profit_billing_estimate=jsonb_build_object('amount_usd','99.99','source','billing_estimate')
 		FROM app.meli_store_connections c
-		WHERE c.id=o.store_id AND o.store_id=$1 AND o.order_id IN ('10001','10002','10003')`, store); err != nil {
+		WHERE c.id=o.store_id AND o.store_id=$1 AND o.order_id IN ('10001','10002','10003','10004')`, store, created); err != nil {
 		t.Fatal(err)
 	}
 	if err := migrations.Apply(ctx, db); err != nil {
@@ -60,10 +75,10 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 	}
 	var cleared int
 	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_orders
-		WHERE store_id=$1 AND order_id IN ('10001','10002','10003')
+		WHERE store_id=$1 AND order_id IN ('10001','10002','10003','10004')
 		AND expected_profit_billing_attempt IS NULL
-		AND expected_profit_billing_estimate IS NULL`, store).Scan(&cleared); err != nil || cleared != 3 {
-		t.Fatalf("legacy gate rejections not reset: cleared=%d err=%v", cleared, err)
+		AND expected_profit_billing_estimate IS NULL`, store).Scan(&cleared); err != nil || cleared != 4 {
+		t.Fatalf("pre-v3 Billing states not reset: cleared=%d err=%v", cleared, err)
 	}
 	var preserved bool
 	if err := db.QueryRow(ctx, `SELECT expected_profit_confirmation='{"net_usd":"7.90"}'::jsonb
