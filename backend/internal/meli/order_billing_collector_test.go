@@ -25,7 +25,7 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 	}
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_orders
 		(store_id,site_id,logistic_type,seller_id,order_id,pack_id,shipment_id,status,currency_id,total_amount,date_created,last_updated,order_items)
-		VALUES($1,'MLB','remote','987654','10001','20001','80001','paid','USD',48.07,$2,$2,
+		VALUES($1,'MLB','remote','987654','10001','20001','80001','paid','USD',11.28,$2,$2,
 		'[{"quantity":1,"unit_price":"11.28","currency_id":"USD"}]'),
 		($1,'MLB','remote','987654','10002','20002','80002','paid','USD',48.07,$2,$2,
 		'[{"quantity":1,"unit_price":"8.74","currency_id":"USD"}]')`, store, created); err != nil {

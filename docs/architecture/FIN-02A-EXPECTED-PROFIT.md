@@ -382,4 +382,4 @@
 - 该结果仍是 billing_estimate，不是 Seller Center 的直接净额字段、资金释放证明或实际到账。Global Selling 实际 USD 转账报告在转账生成后提供，并按转账批次列出操作；不能把批次总额擅自分摊到单笔订单。FIN-02B 仍使用独立的实际结算确认来源。
 - 生产采集开关 UNA_SELLER_BILLING_COLLECTOR_ENABLED 仍默认关闭；本 PR 不修改生产环境变量、不启动生产采集、不写生产财务数据。合并部署后须单独获批启用，并观察脱敏 collector 日志后才能认定自动采集在生产运行。
 
-- MLB/Brazil 的官方 Billing 响应还包含专属 `sale_fee` 汇总字段；官方文档说明它可能为 `null`（不适用），也可能返回 gross/net/rebate/discount。解析器因此区分 `missing` / `null` / `present`；MLB 零佣金估算只接受明确 `sale_fee:null`。字段缺失或返回对象时，不擅自忽略该费用摘要，先保持空值待复核。该规则不把 BRL 汇总字段换算成 USD，也不与明细重复相加。
+- MLB/Brazil 的官方 Billing 响应还包含专属 `sale_fee` 汇总字段；官方文档说明它可能为 `null`（不适用），也可能返回 gross/net/rebate/discount。解析器因此区分 `missing` / `null` / `present`；MLB 零佣金估算只接受明确 `sale_fee:null`；若返回对象，则必须同时存在正数的 USD 非 CCSI 费用明细，净额仍按明细计算，不把 BRL 汇总字段重复相加。字段缺失或对象却没有对应费用明细时保持空值待复核。

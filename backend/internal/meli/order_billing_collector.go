@@ -139,7 +139,7 @@ func reusableBillingPreview(t billingCollectionTarget) *BillingOrderPreview {
 	var snap storedOrderBilling
 	if json.Unmarshal(t.snapshot, &snap) != nil || snap.ShipmentID != t.shipment ||
 		snap.Preview.OrderID != t.order || !snap.Preview.Available || !snap.Preview.TaxDetailsArrayPresent ||
-		(t.scope.Site == "MLB" && snap.Preview.SaleFeeStatus != "null") || snap.Preview.CheckedAt == nil ||
+		(t.scope.Site == "MLB" && snap.Preview.SaleFeeStatus == "missing") || snap.Preview.CheckedAt == nil ||
 		snap.Preview.CheckedAt.Before(t.lastUpdated) {
 		return nil
 	}
@@ -222,7 +222,7 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 				}
 				continue
 			}
-			if !a.Preview.TaxDetailsArrayPresent || (t.scope.Site == "MLB" && a.Preview.SaleFeeStatus != "null") {
+			if !a.Preview.TaxDetailsArrayPresent || (t.scope.Site == "MLB" && a.Preview.SaleFeeStatus == "missing") {
 				// Older persisted previews cannot distinguish an omitted/null tax_details
 				// field from an empty array. Re-read Billing within the existing budget.
 				if w.attempt.BillingAttempts >= billing.MaxAttempts {

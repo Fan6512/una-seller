@@ -35,7 +35,7 @@ func billingNetArithmetic(e billingExpectedNetEvidence, allowUnknownShipment boo
 		!b.Available || b.OrderID != e.OrderID || b.CheckedAt == nil || b.CheckedAt.Equal(time.Time{}) ||
 		len(b.Payments) != 1 || b.Payments[0].Status != "approved" ||
 		(b.Payments[0].MoneyReleaseStatus != "pending" && b.Payments[0].MoneyReleaseStatus != "released") ||
-		!b.TaxDetailsArrayPresent || (e.Scope.Site == "MLB" && b.SaleFeeStatus != "null") ||
+		!b.TaxDetailsArrayPresent || (e.Scope.Site == "MLB" && b.SaleFeeStatus == "missing") ||
 		b.Taxes == nil || len(b.Taxes) != 0 || b.Shipping == nil {
 		return "", false
 	}
@@ -110,7 +110,7 @@ func billingNetArithmetic(e billingExpectedNetEvidence, allowUnknownShipment boo
 			return "", false
 		}
 	}
-	if shippingCount != 1 {
+	if shippingCount != 1 || (e.Scope.Site == "MLB" && b.SaleFeeStatus == "present" && fees.Sign() <= 0) {
 		return "", false
 	}
 	net := new(big.Rat).Sub(gross, fees)

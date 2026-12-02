@@ -179,8 +179,17 @@ func TestBillingEstimatedNetZeroCommissionShipmentCharge(t *testing.T) {
 	}
 	e.Billing.SaleFeeStatus = "present"
 	if _, ok := billingEstimatedNet(e, http.StatusOK, 1); ok {
-		t.Fatal("non-null Brazil sale_fee accepted as zero commission")
+		t.Fatal("non-null Brazil sale_fee accepted without a fee detail")
 	}
+	e.Billing.Charges = append(e.Billing.Charges, BillingCharge{
+		DetailID: "90004", Type: "CHARGE", Subtype: "CVMPI", Amount: "1.00",
+		Currency: "USD", DebitedFromOperation: "YES", PackID: pack,
+		SalesRefs: []BillingSaleRef{{OrderID: order, OperationID: "90002"}},
+	})
+	if got, ok := billingEstimatedNet(e, http.StatusOK, 1); !ok || got.Amount != "6.90" {
+		t.Fatalf("non-zero Brazil sale_fee with matching USD fee detail: %+v, ok=%v", got, ok)
+	}
+	e.Billing.Charges = e.Billing.Charges[:1]
 	e.Billing.SaleFeeStatus = "null"
 	e.Billing.TaxDetailsArrayPresent = false
 	if _, ok := billingEstimatedNet(e, http.StatusOK, 1); ok {
