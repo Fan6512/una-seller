@@ -39,7 +39,8 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 		'algorithm',1,'state','billing_read','billing_attempts',1,'relation_attempts',0,'retry_unix',0,
 		'preview',jsonb_build_object('order_id',o.order_id,'available',true,'payments','[]'::jsonb,
 			'taxes','[]'::jsonb,'charges','[]'::jsonb,'checked_at',$2))
-		WHERE o.store_id=$1 AND o.order_id='10002'`, store, now); err != nil {
+		FROM app.meli_store_connections c
+		WHERE c.id=o.store_id AND o.store_id=$1 AND o.order_id='10002'`, store, now); err != nil {
 		t.Fatal(err)
 	}
 	billingCalls, relationCalls := 0, 0
