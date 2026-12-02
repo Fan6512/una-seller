@@ -560,7 +560,7 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 		r.RelationHTTP = code
 		if stopErr := stopRead(e); stopErr != nil {
 			return out, stopErr
-	}
+		}
 		if code == 429 {
 			out.Blockers = append(out.Blockers, "rate_limited_stop")
 			return out, ErrBillingPackGroupRateLimited
@@ -627,7 +627,7 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 		code, e := read("/shipments/"+id+"/orders", &members)
 		if stopErr := stopRead(e); stopErr != nil {
 			return out, stopErr
-	}
+		}
 		r, ok := packGroupMembership(code, members, all, child)
 		if e != nil && code == 200 {
 			r.Matches = false
@@ -672,7 +672,7 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 		r.CostsHTTP = code
 		if stopErr := stopRead(e); stopErr != nil {
 			return out, stopErr
-	}
+		}
 		if code == 429 {
 			out.Shipments = append(out.Shipments, r)
 			out.Blockers = append(out.Blockers, "rate_limited_stop")
@@ -738,7 +738,7 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 		code, e := read(path, &raw)
 		if stopErr := stopRead(e); stopErr != nil {
 			return out, stopErr
-	}
+		}
 		if code == 429 {
 			out.Blockers = append(out.Blockers, "rate_limited_stop")
 			return out, ErrBillingPackGroupRateLimited

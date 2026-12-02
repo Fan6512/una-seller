@@ -227,7 +227,7 @@ func TestPackGroupProbeReadOnly(t *testing.T) {
 			if _, err := s.ProbeBillingPackGroup(ctx, "00000000-0000-4000-8000-000000000099", store, OrderScope{Site: "MLB", Logistic: "remote"}, "20001"); err == nil || len(calls) != 0 {
 				t.Fatal("foreign owner reached provider")
 			}
-				if tc.name == "request_busy" {
+			if tc.name == "request_busy" {
 				s.orderRequests.Lock()
 			}
 			if tc.name == "shared_coordination" {
