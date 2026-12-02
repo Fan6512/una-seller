@@ -634,7 +634,7 @@ func TestBillingSnapshotPostgresRestartPersistence(t *testing.T) {
 			"900778", "900777", "80001", time.Now().UTC(), BillingOrderPreview{OrderID: "10001", Available: true,
 				Reconciliation: "review_required", Payments: []BillingPayment{}, Taxes: []BillingTax{},
 				TaxDetailsArrayPresent: true, SaleFeeStatus: "null",
-				Charges: []BillingCharge{{DetailID: "91", Type: "CHARGE", Amount: "11.10", Currency: "USD"}},
+				Charges:  []BillingCharge{{DetailID: "91", Type: "CHARGE", Amount: "11.10", Currency: "USD"}},
 				Shipping: &BillingShipping{SellerNetCostUSD: "3.38"}})
 		if err != nil || saved.CheckedAt == nil {
 			t.Fatalf("restart fixture not saved: %+v %v", saved, err)
