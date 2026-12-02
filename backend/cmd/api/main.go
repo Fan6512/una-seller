@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -56,8 +57,9 @@ func main() {
 	}
 	replayCommand := len(os.Args) > 1 && os.Args[1] == "missed-feeds-replay"
 	billingProbeCommand := len(os.Args) > 1 && os.Args[1] == "billing-probe"
-	if len(os.Args) > 1 && !replayCommand && !billingProbeCommand {
-		log.Fatal("usage: api [migrate | cbt-categories update [-max-batches N] | cbt-categories review | cbt-categories incremental {plan|build|assemble|publish|rollback} | missed-feeds-replay OWNER_UUID STORE_UUID TOPIC | billing-probe OWNER_UUID STORE_UUID SITE LOGISTIC PACK_ID]")
+	billingPackGroupCommand := len(os.Args) > 1 && os.Args[1] == "billing-pack-group-probe"
+	if len(os.Args) > 1 && !replayCommand && !billingProbeCommand && !billingPackGroupCommand {
+		log.Fatal("usage: api [migrate | cbt-categories update [-max-batches N] | cbt-categories review | cbt-categories incremental {plan|build|assemble|publish|rollback} | missed-feeds-replay OWNER_UUID STORE_UUID TOPIC | billing-probe OWNER_UUID STORE_UUID SITE LOGISTIC PACK_ID | billing-pack-group-probe {inventory | OWNER_UUID STORE_UUID SITE LOGISTIC PACK_ID}]")
 	}
 	if os.Getenv("UNA_SELLER_CLOUD") == "1" && (dsn == "" || supabaseURL == "" || publishableKey == "") {
 		log.Fatal("cloud API requires DATABASE_URL, SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY")
@@ -95,6 +97,56 @@ func main() {
 		if err != nil {
 			log.Fatalf("invalid Mercado Libre OAuth config: %v", err)
 		}
+	}
+	if billingPackGroupCommand {
+		if store == nil || os.Getenv("UNA_SELLER_BILLING_PACK_GROUP_PROBE_ENABLED") != "1" {
+			log.Fatal("pack group diagnostic requires configured database and explicit operator enablement")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		var report any
+		var err error
+		if len(os.Args) == 3 && os.Args[2] == "inventory" {
+			// Inventory does not need OAuth configuration or access credentials.
+			report, err = meli.InventoryBillingGroups(ctx, store.DB)
+		} else if len(os.Args) == 7 && meliService != nil {
+			report, err = meliService.ProbeBillingPackGroup(ctx, os.Args[2], os.Args[3], meli.OrderScope{Site: os.Args[4], Logistic: os.Args[5]}, os.Args[6])
+		} else {
+			log.Fatal("usage: api billing-pack-group-probe {inventory | OWNER_UUID STORE_UUID SITE LOGISTIC PACK_ID}")
+		}
+		if err != nil {
+			reason := "database_or_provider_contract"
+			switch {
+			case errors.Is(err, meli.ErrSiteNotAuthorized):
+				reason = "site_not_authorized"
+			case errors.Is(err, meli.ErrReauthorizationRequired), errors.Is(err, meli.ErrRefreshUnknown):
+				reason = "authorization_unavailable_no_refresh"
+			case errors.Is(err, meli.ErrOrderBillingInvalid):
+				reason = "invalid_group_or_billing_evidence"
+			case errors.Is(err, meli.ErrOrderNotFound):
+				reason = "scoped_order_not_found"
+			case errors.Is(err, meli.ErrOrderBusy):
+				reason = "billing_pass_busy"
+			case errors.Is(err, meli.ErrBillingPackGroupRateLimited):
+				reason = "rate_limited_incomplete"
+			case errors.Is(err, meli.ErrBillingPackGroupSnapshotUnavailable):
+				reason = "snapshot_unavailable"
+			case errors.Is(err, meli.ErrBillingPackGroupSharedCoordinationEnabled):
+				reason = "shared_coordination_read_only_guard"
+			case errors.Is(err, meli.ErrOrderAuthorizationChanged):
+				reason = "authorization_or_group_changed"
+			}
+			if report != nil {
+				if encodeErr := json.NewEncoder(os.Stdout).Encode(report); encodeErr != nil {
+					log.Fatal("pack group report unavailable")
+				}
+			}
+			log.Fatal("pack group diagnostic blocked: " + reason)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
+			log.Fatal("pack group report unavailable")
+		}
+		return
 	}
 	if billingProbeCommand {
 		if len(os.Args) != 7 || store == nil || meliService == nil ||
