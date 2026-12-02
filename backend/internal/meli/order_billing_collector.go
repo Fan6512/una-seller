@@ -138,7 +138,7 @@ func (s *Service) saveBillingCollectionState(ctx context.Context, w billingColle
 func reusableBillingPreview(t billingCollectionTarget) *BillingOrderPreview {
 	var snap storedOrderBilling
 	if json.Unmarshal(t.snapshot, &snap) != nil || snap.ShipmentID != t.shipment ||
-		snap.Preview.OrderID != t.order || !snap.Preview.Available || !snap.Preview.TaxDetailsComplete || snap.Preview.CheckedAt == nil ||
+		snap.Preview.OrderID != t.order || !snap.Preview.Available || !snap.Preview.TaxDetailsArrayPresent || snap.Preview.CheckedAt == nil ||
 		snap.Preview.CheckedAt.Before(t.lastUpdated) {
 		return nil
 	}

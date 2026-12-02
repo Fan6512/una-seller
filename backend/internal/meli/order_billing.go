@@ -74,7 +74,7 @@ type BillingOrderPreview struct {
 	Available          bool                 `json:"available"`
 	Payments           []BillingPayment     `json:"payments"`
 	Taxes              []BillingTax         `json:"taxes"`
-	TaxDetailsComplete bool                 `json:"tax_details_complete"`
+	TaxDetailsArrayPresent bool                 `json:"tax_details_complete"`
 	Charges            []BillingCharge      `json:"charges"`
 	Reconciliation     string               `json:"reconciliation"`
 	ChargeGroups       []BillingChargeGroup `json:"charge_groups,omitempty"`
@@ -177,7 +177,7 @@ func parseBillingPreview(raw []byte, requested []string) (BillingPreviewPage, er
 		}
 		out := BillingOrderPreview{OrderID: id, Available: true, Reconciliation: "review_required",
 			Payments: []BillingPayment{}, Taxes: []BillingTax{}, Charges: []BillingCharge{},
-			TaxDetailsComplete: len(bill.PaymentInfo) > 0}
+			TaxDetailsArrayPresent: len(bill.PaymentInfo) > 0}
 		for _, pay := range bill.PaymentInfo {
 			base, err := billingAmount(pay.BaseAmountUSD)
 			if err != nil || !optionalBillingID(pay.PaymentID) || len(pay.Status) > 60 || len(pay.MoneyReleaseStatus) > 60 {
@@ -191,7 +191,7 @@ func parseBillingPreview(raw []byte, requested []string) (BillingPreviewPage, er
 				RefundedUSD     json.Number `json:"refunded_amount_usd"`
 			}
 			if len(pay.TaxDetails) == 0 || strings.TrimSpace(string(pay.TaxDetails)) == "null" {
-				out.TaxDetailsComplete = false
+				out.TaxDetailsArrayPresent = false
 			} else {
 				if err := json.Unmarshal(pay.TaxDetails, &taxDetails); err != nil || taxDetails == nil || len(taxDetails) > 100 {
 					return BillingPreviewPage{}, ErrOrderBillingInvalid
