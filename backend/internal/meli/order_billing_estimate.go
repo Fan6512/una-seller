@@ -35,21 +35,26 @@ func billingEstimatedNet(e billingExpectedNetEvidence, shipmentHTTPStatus, local
 	if !unknown && shipmentHTTPStatus != http.StatusOK {
 		return nil, false
 	}
-	commissionCount := 0
 	for _, charge := range e.Billing.Charges {
-		if charge.PackID != e.PackID || len(charge.SalesRefs) != 1 ||
-			charge.SalesRefs[0].OrderID != e.OrderID ||
-			!billingIDsValid([]string{charge.SalesRefs[0].OperationID}) {
+		if charge.Subtype == "CCSI" {
+			// CCSI is a shipment-level charge. Without sales_info it can only
+			// be assigned after official single-order shipment membership passes.
+			if (charge.PackID != "" && charge.PackID != e.PackID) ||
+				charge.ShipmentID != e.ShipmentID || len(charge.SalesRefs) > 1 ||
+				(len(charge.SalesRefs) == 0 && (unknown || len(e.ShipmentOrders) != 1 || e.ShipmentOrders[0] != e.OrderID)) {
+				return nil, false
+			}
+		} else if charge.PackID != e.PackID || len(charge.SalesRefs) != 1 {
 			return nil, false
 		}
-		if charge.Subtype != "CCSI" {
-			commissionCount++
+		for _, ref := range charge.SalesRefs {
+			if ref.OrderID != e.OrderID || !billingIDsValid([]string{ref.OperationID}) {
+				return nil, false
+			}
 		}
 	}
-	// A missing commission breakdown is not proof of a zero commission.
-	if commissionCount == 0 {
-		return nil, false
-	}
+	// An explicit zero-commission result is valid only with a complete tax
+	// array and the same strict fee, shipment, and order attribution checks.
 	amount, ok := billingNetArithmetic(e, unknown)
 	if !ok {
 		return nil, false

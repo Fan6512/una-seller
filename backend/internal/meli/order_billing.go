@@ -70,15 +70,16 @@ type BillingShipping struct {
 }
 
 type BillingOrderPreview struct {
-	OrderID        string               `json:"order_id"`
-	Available      bool                 `json:"available"`
-	Payments       []BillingPayment     `json:"payments"`
-	Taxes          []BillingTax         `json:"taxes"`
-	Charges        []BillingCharge      `json:"charges"`
-	Reconciliation string               `json:"reconciliation"`
-	ChargeGroups   []BillingChargeGroup `json:"charge_groups,omitempty"`
-	Shipping       *BillingShipping     `json:"shipping,omitempty"`
-	CheckedAt      *time.Time           `json:"checked_at,omitempty"`
+	OrderID            string               `json:"order_id"`
+	Available          bool                 `json:"available"`
+	Payments           []BillingPayment     `json:"payments"`
+	Taxes              []BillingTax         `json:"taxes"`
+	TaxDetailsComplete bool                 `json:"tax_details_complete"`
+	Charges            []BillingCharge      `json:"charges"`
+	Reconciliation     string               `json:"reconciliation"`
+	ChargeGroups       []BillingChargeGroup `json:"charge_groups,omitempty"`
+	Shipping           *BillingShipping     `json:"shipping,omitempty"`
+	CheckedAt          *time.Time           `json:"checked_at,omitempty"`
 }
 type BillingPreviewPage struct {
 	Items        []BillingOrderPreview `json:"items"`
@@ -131,12 +132,8 @@ func parseBillingPreview(raw []byte, requested []string) (BillingPreviewPage, er
 				PaymentID          json.Number `json:"payment_id"`
 				Status             string      `json:"status"`
 				MoneyReleaseStatus string      `json:"money_release_status"`
-				BaseAmountUSD      json.Number `json:"base_amount_usd"`
-				TaxDetails         []struct {
-					FinancialEntity string      `json:"mov_financial_entity"`
-					OriginalUSD     json.Number `json:"original_amount_usd"`
-					RefundedUSD     json.Number `json:"refunded_amount_usd"`
-				} `json:"tax_details"`
+				BaseAmountUSD      json.Number     `json:"base_amount_usd"`
+				TaxDetails         json.RawMessage `json:"tax_details"`
 			} `json:"payment_info"`
 			Details []struct {
 				ChargeInfo struct {
@@ -179,24 +176,37 @@ func parseBillingPreview(raw []byte, requested []string) (BillingPreviewPage, er
 			return BillingPreviewPage{}, ErrOrderBillingInvalid
 		}
 		out := BillingOrderPreview{OrderID: id, Available: true, Reconciliation: "review_required",
-			Payments: []BillingPayment{}, Taxes: []BillingTax{}, Charges: []BillingCharge{}}
+			Payments: []BillingPayment{}, Taxes: []BillingTax{}, Charges: []BillingCharge{},
+			TaxDetailsComplete: len(bill.PaymentInfo) > 0}
 		for _, pay := range bill.PaymentInfo {
 			base, err := billingAmount(pay.BaseAmountUSD)
-			if err != nil || !optionalBillingID(pay.PaymentID) || len(pay.Status) > 60 || len(pay.MoneyReleaseStatus) > 60 || len(pay.TaxDetails) > 100 {
+			if err != nil || !optionalBillingID(pay.PaymentID) || len(pay.Status) > 60 || len(pay.MoneyReleaseStatus) > 60 {
 				return BillingPreviewPage{}, ErrOrderBillingInvalid
 			}
 			out.Payments = append(out.Payments, BillingPayment{PaymentID: pay.PaymentID.String(), Status: pay.Status,
 				MoneyReleaseStatus: pay.MoneyReleaseStatus, TaxableBaseUSD: base})
-			for _, tax := range pay.TaxDetails {
-				original, err := billingAmount(tax.OriginalUSD)
-				if err != nil {
-					return BillingPreviewPage{}, err
-				}
-				refunded, err := billingAmount(tax.RefundedUSD)
-				if err != nil || len(tax.FinancialEntity) > 80 {
+			var taxDetails []struct {
+				FinancialEntity string      `json:"mov_financial_entity"`
+				OriginalUSD     json.Number `json:"original_amount_usd"`
+				RefundedUSD     json.Number `json:"refunded_amount_usd"`
+			}
+			if len(pay.TaxDetails) == 0 || strings.TrimSpace(string(pay.TaxDetails)) == "null" {
+				out.TaxDetailsComplete = false
+			} else {
+				if err := json.Unmarshal(pay.TaxDetails, &taxDetails); err != nil || taxDetails == nil || len(taxDetails) > 100 {
 					return BillingPreviewPage{}, ErrOrderBillingInvalid
 				}
-				out.Taxes = append(out.Taxes, BillingTax{Type: tax.FinancialEntity, OriginalUSD: original, RefundedUSD: refunded})
+				for _, tax := range taxDetails {
+					original, err := billingAmount(tax.OriginalUSD)
+					if err != nil {
+						return BillingPreviewPage{}, err
+					}
+					refunded, err := billingAmount(tax.RefundedUSD)
+					if err != nil || len(tax.FinancialEntity) > 80 {
+						return BillingPreviewPage{}, ErrOrderBillingInvalid
+					}
+					out.Taxes = append(out.Taxes, BillingTax{Type: tax.FinancialEntity, OriginalUSD: original, RefundedUSD: refunded})
+				}
 			}
 		}
 		chargeIDs := make(map[string]BillingCharge, len(bill.Details))

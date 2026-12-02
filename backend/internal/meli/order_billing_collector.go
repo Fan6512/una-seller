@@ -12,6 +12,7 @@ import (
 )
 
 const billingCollectorLock int64 = 2026112702
+const billingEstimateAlgorithmVersion = 2
 
 type billingCollectionTarget struct {
 	owner, store, order, pack, shipment string
@@ -23,6 +24,7 @@ type billingCollectionTarget struct {
 
 type billingCollectionAttempt struct {
 	Evidence         string               `json:"evidence"`
+	Algorithm        int                  `json:"algorithm"`
 	State            string               `json:"state"`
 	BillingAttempts  int                  `json:"billing_attempts"`
 	RelationAttempts int                  `json:"relation_attempts"`
@@ -59,6 +61,8 @@ func (s *Service) billingCollectionTargets(ctx context.Context, now time.Time) (
 	      AND m.value->>'user_id'=o.seller_id)
 	), due AS (
 	SELECT * FROM candidates WHERE attempt->>'evidence' IS DISTINCT FROM evidence
+	OR (attempt->>'reason'='estimate_gate_rejected'
+	  AND attempt->>'algorithm' IS DISTINCT FROM '2')
 	OR (attempt->>'state' IN ('pending','billing_read')
 	  AND CASE WHEN attempt->>'retry_unix' ~ '^[0-9]{1,12}$'
 	    THEN (attempt->>'retry_unix')::bigint ELSE 0 END <= $2)
@@ -134,7 +138,7 @@ func (s *Service) saveBillingCollectionState(ctx context.Context, w billingColle
 func reusableBillingPreview(t billingCollectionTarget) *BillingOrderPreview {
 	var snap storedOrderBilling
 	if json.Unmarshal(t.snapshot, &snap) != nil || snap.ShipmentID != t.shipment ||
-		snap.Preview.OrderID != t.order || !snap.Preview.Available || snap.Preview.CheckedAt == nil ||
+		snap.Preview.OrderID != t.order || !snap.Preview.Available || !snap.Preview.TaxDetailsComplete || snap.Preview.CheckedAt == nil ||
 		snap.Preview.CheckedAt.Before(t.lastUpdated) {
 		return nil
 	}
@@ -189,7 +193,14 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 	for _, t := range targets {
 		a := billingCollectionAttempt{}
 		if json.Unmarshal(t.attempt, &a) != nil || a.Evidence != t.evidence {
-			a = billingCollectionAttempt{Evidence: t.evidence}
+			a = billingCollectionAttempt{Evidence: t.evidence, Algorithm: billingEstimateAlgorithmVersion}
+		} else if a.Algorithm != billingEstimateAlgorithmVersion {
+			if a.Reason == "estimate_gate_rejected" {
+				// Re-evaluate this rejected observation under the corrected rule.
+				a = billingCollectionAttempt{Evidence: t.evidence, Algorithm: billingEstimateAlgorithmVersion}
+			} else {
+				a.Algorithm = billingEstimateAlgorithmVersion
+			}
 		}
 		w := billingCollectionWork{target: t, attempt: a, stats: stats}
 		// Also repairs an exhausted attempt left by a crash before finalization.

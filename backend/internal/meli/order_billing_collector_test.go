@@ -26,7 +26,7 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_orders
 		(store_id,site_id,logistic_type,seller_id,order_id,pack_id,shipment_id,status,currency_id,total_amount,date_created,last_updated,order_items)
 		VALUES($1,'MLB','remote','987654','10001','20001','80001','paid','USD',48.07,$2,$2,
-		'[{"quantity":1,"unit_price":"8.74","currency_id":"USD"}]'),
+		'[{"quantity":1,"unit_price":"11.28","currency_id":"USD"}]'),
 		($1,'MLB','remote','987654','10002','20002','80002','paid','USD',48.07,$2,$2,
 		'[{"quantity":1,"unit_price":"8.74","currency_id":"USD"}]')`, store, created); err != nil {
 		t.Fatal(err)
@@ -34,14 +34,17 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 	billingCalls, relationCalls := 0, 0
 	failOnce := true
 	record := func(order, pack, shipment, feeID, shippingID int) string {
+		if order == 10001 {
+			return fmt.Sprintf(`{"order_id":%d,"payment_info":[{"payment_id":90001,"status":"approved","money_release_status":"released","tax_details":[]}],"details":[{"charge_info":{"detail_id":%d,"detail_type":"CHARGE","detail_sub_type":"CCSI","detail_amount":11.10,"debited_from_operation":"YES"},"shipping_info":{"pack_id":%d,"shipping_id":%d},"sales_info":[{"order_id":%d,"operation_id":90001}],"currency_info":{"currency_id":"USD"}}]}`,
+				order, shippingID, pack, shipment, order)
+		}
 		return fmt.Sprintf(`{"order_id":%d,"payment_info":[{"payment_id":90001,"status":"approved","money_release_status":"released","tax_details":[]}],
 		"details":[
-		{"charge_info":{"detail_id":%d,"detail_type":"CHARGE","detail_sub_type":"CVMPI","detail_amount":1.09,"debited_from_operation":"YES"},
-		"shipping_info":{"pack_id":%d},"sales_info":[{"order_id":%d,"operation_id":90001}],"currency_info":{"currency_id":"USD"}},
-		{"charge_info":{"detail_id":%d,"detail_type":"CHARGE","detail_sub_type":"CCSI","detail_amount":10.78,"debited_from_operation":"YES"},
-		"shipping_info":{"pack_id":%d,"shipping_id":%d},"sales_info":[{"order_id":%d,"operation_id":90001}],"currency_info":{"currency_id":"USD"}}]}`,
+		{"charge_info":{"detail_id":%d,"detail_type":"CHARGE","detail_sub_type":"CVMPI","detail_amount":1.09,"debited_from_operation":"YES"},"shipping_info":{"pack_id":%d},"sales_info":[{"order_id":%d,"operation_id":90001}],"currency_info":{"currency_id":"USD"}},
+		{"charge_info":{"detail_id":%d,"detail_type":"CHARGE","detail_sub_type":"CCSI","detail_amount":10.78,"debited_from_operation":"YES"},"shipping_info":{"pack_id":%d,"shipping_id":%d},"sales_info":[{"order_id":%d,"operation_id":90001}],"currency_info":{"currency_id":"USD"}}]}`,
 			order, feeID, pack, order, shippingID, pack, shipment, order)
 	}
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer synthetic_old_access" {
 			t.Error("unexpected provider request")
@@ -63,7 +66,11 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 				w.WriteHeader(429)
 				return
 			}
-			fmt.Fprint(w, `{"currency_id":"USD","senders":[{"user_id":987654,"cost":3.15}],"receiver":{"cost":7.63}}`)
+			if strings.Contains(path, "/80001/") {
+				fmt.Fprint(w, `{"currency_id":"USD","senders":[{"user_id":987654,"cost":3.38}],"receiver":{"cost":7.72}}`)
+			} else {
+				fmt.Fprint(w, `{"currency_id":"USD","senders":[{"user_id":987654,"cost":3.15}],"receiver":{"cost":7.63}}`)
+			}
 		case path == "/marketplace/orders/pack/20001":
 			relationCalls++
 			fmt.Fprint(w, `{"id":20001,"shipment":{"id":80001},"orders":[{"id":10001}]}`)
@@ -97,7 +104,7 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 	}
 	scope := OrderScope{Site: "MLB", Logistic: "remote"}
 	out, err := s.GetExpectedOrderProfit(ctx, owner, store, scope, "10001")
-	if err != nil || out.NetUSD == nil || *out.NetUSD != "4.50" || out.NetSource != ExpectedNetBillingEstimate || out.NetRisk != BillingEstimateShipmentUnknown || out.Profit != nil || out.HasConfirmation {
+	if err != nil || out.NetUSD == nil || *out.NetUSD != "7.90" || out.NetSource != ExpectedNetBillingEstimate || out.NetRisk != BillingEstimateShipmentUnknown || out.Profit != nil || out.HasConfirmation {
 		t.Fatalf("estimated net: %+v %v", out, err)
 	}
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_order_purchases
@@ -115,7 +122,7 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 		defer db.Exec(context.Background(), `DELETE FROM app.daily_usd_cny_rates WHERE accounting_day='2001-02-03'`)
 	}
 	out, err = s.SetExpectedProfitExtraCost(ctx, owner, store, scope, "10001", out.Revision, "0")
-	if err != nil || out.Profit == nil || out.Profit.ProfitCNY != "9.70" || out.HasConfirmation {
+	if err != nil || out.Profit == nil || out.Profit.ProfitCNY != "32.14" || out.HasConfirmation {
 		t.Fatalf("cost-only estimated profit: %+v %v", out, err)
 	}
 	summary, err := s.OperationsSummary(ctx, owner)
@@ -125,7 +132,7 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 	summary.CheckedAt = now
 	sales, err := s.operationsSales(ctx, owner, store, "MLB", summary)
 	if err != nil || sales.ProfitOrders != 0 || sales.ExpectedProfitCNY != nil || sales.BillingEstimatedOrders != 1 ||
-		sales.BillingEstimatedProfitCNY == nil || *sales.BillingEstimatedProfitCNY != "9.70" {
+		sales.BillingEstimatedProfitCNY == nil || *sales.BillingEstimatedProfitCNY != "32.14" {
 		t.Fatalf("estimated rollup: %+v %v", sales, err)
 	}
 	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET shipment_id='80001' WHERE store_id=$1 AND order_id='10002'`, store); err != nil {
