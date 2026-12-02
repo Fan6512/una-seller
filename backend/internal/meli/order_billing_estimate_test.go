@@ -165,11 +165,19 @@ func TestBillingEstimatedNetZeroCommissionShipmentCharge(t *testing.T) {
 	const shipment = "10000000001"
 	e := billingExpectedNetEvidence{Scope: OrderScope{Site: "MLB", Logistic: "remote"}, OrderID: order, PackID: pack, ShipmentID: shipment, Status: "paid", Lines: []OrderLine{{Quantity: 1, UnitPrice: "11.28", CurrencyID: "USD"}}, PackOrders: []string{order}, Billing: BillingOrderPreview{OrderID: order, Available: true, CheckedAt: &now, Payments: []BillingPayment{{Status: "approved", MoneyReleaseStatus: "pending"}}, Taxes: []BillingTax{}, TaxDetailsArrayPresent: true, Shipping: &BillingShipping{BuyerCostUSD: "7.72", SellerChargeUSD: "11.10", SellerNetCostUSD: "3.38", SellerChargeDetailID: "90001", SenderScope: billingShippingSingleSender}, Charges: []BillingCharge{{DetailID: "90001", Type: "CHARGE", Subtype: "CCSI", Amount: "11.10", Currency: "USD", DebitedFromOperation: "YES", ShipmentID: shipment, PackID: pack, SalesRefs: []BillingSaleRef{{OrderID: order, OperationID: "90002"}}}}}}
 	got, ok := billingEstimatedNet(e, http.StatusUnauthorized, 1)
-	if !ok || got.Amount != "7.90" || got.Source != ExpectedNetBillingEstimate || got.Risk != BillingEstimateShipmentUnknown { t.Fatalf("zero-commission expected net: %+v, ok=%v", got, ok) }
+	if !ok || got.Amount != "7.90" || got.Source != ExpectedNetBillingEstimate || got.Risk != BillingEstimateShipmentUnknown {
+		t.Fatalf("zero-commission expected net: %+v, ok=%v", got, ok)
+	}
 	e.Billing.Charges[0].SalesRefs = nil
-	if _, ok := billingEstimatedNet(e, http.StatusUnauthorized, 1); ok { t.Fatal("unlinked shipment CCSI accepted with unknown shipment membership") }
+	if _, ok := billingEstimatedNet(e, http.StatusUnauthorized, 1); ok {
+		t.Fatal("unlinked shipment CCSI accepted with unknown shipment membership")
+	}
 	e.ShipmentOrders = []string{order}
-	if got, ok := billingEstimatedNet(e, http.StatusOK, 1); !ok || got.Amount != "7.90" || got.Risk != "" { t.Fatalf("verified single-order shipment CCSI: %+v, ok=%v", got, ok) }
+	if got, ok := billingEstimatedNet(e, http.StatusOK, 1); !ok || got.Amount != "7.90" || got.Risk != "" {
+		t.Fatalf("verified single-order shipment CCSI: %+v, ok=%v", got, ok)
+	}
 	e.Billing.TaxDetailsArrayPresent = false
-	if _, ok := billingEstimatedNet(e, http.StatusOK, 1); ok { t.Fatal("missing tax-details completeness accepted as zero tax") }
+	if _, ok := billingEstimatedNet(e, http.StatusOK, 1); ok {
+		t.Fatal("missing tax-details array presence accepted as zero tax")
+	}
 }

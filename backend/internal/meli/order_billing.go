@@ -70,16 +70,16 @@ type BillingShipping struct {
 }
 
 type BillingOrderPreview struct {
-	OrderID            string               `json:"order_id"`
-	Available          bool                 `json:"available"`
-	Payments           []BillingPayment     `json:"payments"`
-	Taxes              []BillingTax         `json:"taxes"`
+	OrderID                string               `json:"order_id"`
+	Available              bool                 `json:"available"`
+	Payments               []BillingPayment     `json:"payments"`
+	Taxes                  []BillingTax         `json:"taxes"`
 	TaxDetailsArrayPresent bool                 `json:"tax_details_array_present"`
-	Charges            []BillingCharge      `json:"charges"`
-	Reconciliation     string               `json:"reconciliation"`
-	ChargeGroups       []BillingChargeGroup `json:"charge_groups,omitempty"`
-	Shipping           *BillingShipping     `json:"shipping,omitempty"`
-	CheckedAt          *time.Time           `json:"checked_at,omitempty"`
+	Charges                []BillingCharge      `json:"charges"`
+	Reconciliation         string               `json:"reconciliation"`
+	ChargeGroups           []BillingChargeGroup `json:"charge_groups,omitempty"`
+	Shipping               *BillingShipping     `json:"shipping,omitempty"`
+	CheckedAt              *time.Time           `json:"checked_at,omitempty"`
 }
 type BillingPreviewPage struct {
 	Items        []BillingOrderPreview `json:"items"`

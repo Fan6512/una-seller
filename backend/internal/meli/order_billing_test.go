@@ -733,7 +733,10 @@ func parseBillingShipping(raw []byte, child string) (buyer, sellerNet string) {
 }
 
 func TestParseBillingPreviewTaxDetailsArrayPresence(t *testing.T) {
-	cases := []struct { name, raw string; want bool }{
+	cases := []struct {
+		name, raw string
+		want      bool
+	}{
 		{"explicit empty array", `{"results":[{"order_id":10001,"payment_info":[{"status":"approved","money_release_status":"pending","tax_details":[]}],"details":[]}]}`, true},
 		{"null tax details", `{"results":[{"order_id":10001,"payment_info":[{"status":"approved","money_release_status":"pending","tax_details":null}],"details":[]}]}`, false},
 		{"missing tax details", `{"results":[{"order_id":10001,"payment_info":[{"status":"approved","money_release_status":"pending"}],"details":[]}]}`, false},

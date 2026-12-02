@@ -11,20 +11,20 @@ import (
 // confirmed expected-net source, and a local singleton pack is not proof of
 // the official pack or shipment membership.
 type BillingProbeReport struct {
-	Site               string                  `json:"site"`
-	Logistic           string                  `json:"logistic"`
-	OrderStatus        string                  `json:"order_status"`
-	MerchandiseUSD     string                  `json:"merchandise_usd,omitempty"`
-	Available          bool                    `json:"billing_available"`
-	TaxDetailsArrayPresent bool                   `json:"tax_details_array_present"`
-	Payments           []billingProbePayment   `json:"payments"`
-	Charges            []billingProbeCharge    `json:"charges"`
-	Taxes              []BillingTax            `json:"taxes"`
-	Shipping           *billingProbeShipping   `json:"shipping,omitempty"`
-	OfficialMembership string                  `json:"official_membership"`
-	PackMembership     billingProbeMembers     `json:"pack_membership"`
-	ShipmentMembership billingProbeMembers     `json:"shipment_membership"`
-	BillingEstimate    *BillingEstimatedUSDNet `json:"billing_estimate,omitempty"`
+	Site                   string                  `json:"site"`
+	Logistic               string                  `json:"logistic"`
+	OrderStatus            string                  `json:"order_status"`
+	MerchandiseUSD         string                  `json:"merchandise_usd,omitempty"`
+	Available              bool                    `json:"billing_available"`
+	TaxDetailsArrayPresent bool                    `json:"tax_details_array_present"`
+	Payments               []billingProbePayment   `json:"payments"`
+	Charges                []billingProbeCharge    `json:"charges"`
+	Taxes                  []BillingTax            `json:"taxes"`
+	Shipping               *billingProbeShipping   `json:"shipping,omitempty"`
+	OfficialMembership     string                  `json:"official_membership"`
+	PackMembership         billingProbeMembers     `json:"pack_membership"`
+	ShipmentMembership     billingProbeMembers     `json:"shipment_membership"`
+	BillingEstimate        *BillingEstimatedUSDNet `json:"billing_estimate,omitempty"`
 }
 
 type billingProbeMembers struct {

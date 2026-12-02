@@ -25,7 +25,8 @@ type BillingEstimatedUSDNet struct {
 // billingEstimatedNet accepts only an explicitly denied shipment membership
 // read (or verified single membership), a verified single-order Pack and no
 // known local sharing. All charges, including shipping, must identify the
-// same order and pack. An empty successful response is not permission denial.
+// order-linked fee charges must identify the order and pack. Shipment-level CCSI
+// may instead rely on a unique sales_info reference or verified single-order membership.
 func billingEstimatedNet(e billingExpectedNetEvidence, shipmentHTTPStatus, localShipmentOrders int) (*BillingEstimatedUSDNet, bool) {
 	if localShipmentOrders != 1 || e.Billing.Shipping == nil ||
 		e.Billing.Shipping.SenderScope != billingShippingSingleSender {
@@ -53,8 +54,8 @@ func billingEstimatedNet(e billingExpectedNetEvidence, shipmentHTTPStatus, local
 			}
 		}
 	}
-	// An explicit zero-commission result is valid only with a complete tax
-	// array and the same strict fee, shipment, and order attribution checks.
+	// An explicit zero-commission result is valid only when the tax_details
+	// array was returned and the strict fee, shipment, and order checks pass.
 	amount, ok := billingNetArithmetic(e, unknown)
 	if !ok {
 		return nil, false
