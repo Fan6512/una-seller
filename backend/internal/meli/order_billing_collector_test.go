@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Fan6512/una-seller/backend/internal/collectors/billing"
+	"github.com/Fan6512/una-seller/backend/migrations"
 )
 
 func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
@@ -28,20 +29,48 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 		VALUES($1,'MLB','remote','987654','10001','20001','80001','paid','USD',11.28,$2,$2,
 		'[{"quantity":1,"unit_price":"11.28","currency_id":"USD"}]'),
 		($1,'MLB','remote','987654','10002','20002','80002','paid','USD',48.07,$2,$2,
-		'[{"quantity":1,"unit_price":"8.74","currency_id":"USD"}]')`, store, created); err != nil {
+		'[{"quantity":1,"unit_price":"8.74","currency_id":"USD"}]'),
+		($1,'MLB','remote','987654','10003','20003','80003','cancelled','USD',20,$2,$2,
+		'[{"quantity":1,"unit_price":"20","currency_id":"USD"}]')`, store, created); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate a pre-fix persisted billing_read preview. Its missing
-	// tax_details-array marker must trigger a fresh Billing read, not be
-	// treated as an empty tax list or permanently gate-rejected.
-	if _, err := db.Exec(ctx, `UPDATE app.meli_orders o SET expected_profit_billing_attempt=jsonb_build_object(
-		'evidence',`+expectedProfitEvidence+`,
-		'algorithm',1,'state','billing_read','billing_attempts',1,'relation_attempts',0,'retry_unix',0,
-		'preview',jsonb_build_object('order_id',o.order_id,'available',true,'payments','[]'::jsonb,
-			'taxes','[]'::jsonb,'charges','[]'::jsonb,'checked_at',$2::timestamptz))
-		FROM app.meli_store_connections c
-		WHERE c.id=o.store_id AND o.store_id=$1 AND o.order_id='10002'`, store, now); err != nil {
+	// Seed old algorithm-2 and pre-versioned gate rejections, plus an old
+	// derived estimate on a cancelled order that also carries user confirmations
+	// and packing cost. The migration must clear only re-fetchable Billing state.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET
+		expected_profit_confirmation='{"net_usd":"7.90"}'::jsonb,
+		order_profit_confirmation='{"net_usd":"7.90"}'::jsonb,
+		packing_cost_cny=2.00
+		WHERE store_id=$1 AND order_id='10003'`, store); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_orders o SET
+		expected_profit_billing_attempt=jsonb_build_object(
+			'evidence',`+expectedProfitEvidence+`,
+			'state','review','billing_attempts',3,'relation_attempts',3,'retry_unix',0,
+			'reason','estimate_gate_rejected')
+			|| CASE WHEN o.order_id IN ('10001','10003') THEN '{"algorithm":2}'::jsonb ELSE '{}'::jsonb END,
+		expected_profit_billing_estimate=jsonb_build_object('amount_usd','99.99','source','billing_estimate')
+		FROM app.meli_store_connections c
+		WHERE c.id=o.store_id AND o.store_id=$1 AND o.order_id IN ('10001','10002','10003')`, store); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrations.Apply(ctx, db); err != nil {
+		t.Fatalf("apply one-time legacy Billing reset: %v", err)
+	}
+	var cleared int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_orders
+		WHERE store_id=$1 AND order_id IN ('10001','10002','10003')
+		AND expected_profit_billing_attempt IS NULL
+		AND expected_profit_billing_estimate IS NULL`, store).Scan(&cleared); err != nil || cleared != 3 {
+		t.Fatalf("legacy gate rejections not reset: cleared=%d err=%v", cleared, err)
+	}
+	var preserved bool
+	if err := db.QueryRow(ctx, `SELECT expected_profit_confirmation='{"net_usd":"7.90"}'::jsonb
+		AND order_profit_confirmation='{"net_usd":"7.90"}'::jsonb
+		AND packing_cost_cny=2.00
+		FROM app.meli_orders WHERE store_id=$1 AND order_id='10003'`, store).Scan(&preserved); err != nil || !preserved {
+		t.Fatalf("manual/actual confirmations or packing cost changed: preserved=%v err=%v", preserved, err)
 	}
 	billingCalls, relationCalls := 0, 0
 	failOnce := true
@@ -109,6 +138,18 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 	secondPass := billingPassStats{}
 	if err := s.refreshBillingEstimatesPass(ctx, now.Add(billing.Interval), &secondPass); err != nil || billingCalls != 1 || secondPass.targets != 2 || secondPass.done != 2 || secondPass.review != 0 {
 		t.Fatalf("resume refetched Billing: %v, calls=%d", err, billingCalls)
+	}
+	// Re-running the idempotent migration must not clear current algorithm-3
+	// attempts or their newly fetched estimates.
+	if err := migrations.Apply(ctx, db); err != nil {
+		t.Fatalf("reapply legacy Billing reset: %v", err)
+	}
+	var current int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_orders
+		WHERE store_id=$1 AND order_id IN ('10001','10002')
+		AND expected_profit_billing_attempt->>'algorithm'='3'
+		AND expected_profit_billing_estimate IS NOT NULL`, store).Scan(&current); err != nil || current != 2 {
+		t.Fatalf("current Billing estimates were cleared by migration: current=%d err=%v", current, err)
 	}
 	after := relationCalls
 	if err := s.refreshBillingEstimates(ctx, now.Add(2*billing.Interval)); err != nil || billingCalls != 1 || relationCalls != after {

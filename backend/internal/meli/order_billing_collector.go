@@ -61,8 +61,6 @@ func (s *Service) billingCollectionTargets(ctx context.Context, now time.Time) (
 	      AND m.value->>'user_id'=o.seller_id)
 	), due AS (
 	SELECT * FROM candidates WHERE attempt->>'evidence' IS DISTINCT FROM evidence
-	OR (attempt->>'reason'='estimate_gate_rejected'
-	  AND attempt->>'algorithm' IS DISTINCT FROM '3')
 	OR (attempt->>'state' IN ('pending','billing_read')
 	  AND CASE WHEN attempt->>'retry_unix' ~ '^[0-9]{1,12}$'
 	    THEN (attempt->>'retry_unix')::bigint ELSE 0 END <= $2)
@@ -195,13 +193,6 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 		a := billingCollectionAttempt{}
 		if json.Unmarshal(t.attempt, &a) != nil || a.Evidence != t.evidence {
 			a = billingCollectionAttempt{Evidence: t.evidence, Algorithm: billingEstimateAlgorithmVersion}
-		} else if a.Algorithm != billingEstimateAlgorithmVersion {
-			if a.Reason == "estimate_gate_rejected" {
-				// Re-evaluate this rejected observation under the corrected rule.
-				a = billingCollectionAttempt{Evidence: t.evidence, Algorithm: billingEstimateAlgorithmVersion}
-			} else {
-				a.Algorithm = billingEstimateAlgorithmVersion
-			}
 		}
 		w := billingCollectionWork{target: t, attempt: a, stats: stats}
 		// Also repairs an exhausted attempt left by a crash before finalization.
@@ -220,27 +211,6 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 				if err := s.saveBillingCollectionState(ctx, w, true, nil); err != nil && !errors.Is(err, ErrOrderAuthorizationChanged) {
 					return err
 				}
-				continue
-			}
-			if !a.Preview.TaxDetailsArrayPresent || (t.scope.Site == "MLB" && a.Preview.SaleFeeStatus == "missing") {
-				// Older persisted previews cannot distinguish an omitted/null tax_details
-				// field from an empty array. Re-read Billing within the existing budget.
-				if w.attempt.BillingAttempts >= billing.MaxAttempts {
-					w.attempt.State, w.attempt.Preview, w.attempt.Reason = "review", nil, "attempts_exhausted"
-					if err := s.saveBillingCollectionState(ctx, w, true, nil); err != nil && !errors.Is(err, ErrOrderAuthorizationChanged) {
-						return err
-					}
-					continue
-				}
-				w.attempt.State, w.attempt.Preview, w.attempt.Reason = "pending", nil, ""
-				w.attempt.BillingAttempts++
-				w.attempt.RetryUnix = now.Unix()
-				if err := s.saveBillingCollectionState(ctx, w, false, nil); errors.Is(err, ErrOrderAuthorizationChanged) {
-					continue
-				} else if err != nil {
-					return err
-				}
-				fresh = append(fresh, w)
 				continue
 			}
 			ready = append(ready, w)

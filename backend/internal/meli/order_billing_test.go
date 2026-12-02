@@ -32,7 +32,7 @@ func TestBillingPreviewSanitizesAndDoesNotInventNet(t *testing.T) {
 		page.Items[0].Charges[0].PackID != "222333" || len(page.Items[0].Charges[0].SalesRefs) != 2 ||
 		page.Items[0].Charges[0].SalesRefs[0] != (BillingSaleRef{OrderID: "123456789", OperationID: "998877", TransactionUSD: "29.19"}) ||
 		page.Items[0].Charges[0].SalesRefs[1].OrderID != "123456788" ||
-		page.Items[1].Available || page.NetIncomeUSD != nil {
+		page.Items[0].SaleFeeStatus != "present" || page.Items[1].Available || page.NetIncomeUSD != nil {
 		t.Fatalf("unexpected sanitized billing page %+v %v", page, err)
 	}
 	encoded, _ := json.Marshal(page)
