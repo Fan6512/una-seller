@@ -129,6 +129,10 @@ func TestClaimActionScopeAndMandatoryDeadline(t *testing.T) {
 	if err != nil || !n.claim.mandatory || !n.claim.mandatoryDateIncomplete || n.dueAt != nil {
 		t.Fatalf("invalid mandatory deadline must retain obligation without invented date: %+v %v", n, err)
 	}
+	n, err = decodeMarketplaceStatusNotice(payload("111", `[{"action":"refund","mandatory":true,"due_date":123}]`), job, auth, time.Now())
+	if err != nil || !n.claim.mandatory || !n.claim.mandatoryDateIncomplete || n.dueAt != nil {
+		t.Fatalf("malformed mandatory deadline must retain obligation: %+v %v", n, err)
+	}
 	applyClaimDetail(&n, json.RawMessage(`{"action_responsible":"complainant","due_date":null}`), http.StatusPartialContent, nil)
 	if n.claim.responsible != "seller" || n.claim.evidence != "incomplete" {
 		t.Fatalf("seller complainant responsibility not resolved: %+v", n.claim)
@@ -158,6 +162,10 @@ func TestClaimActionScopeAndMandatoryDeadline(t *testing.T) {
 		{"partial mediator", `[]`, `{"action_responsible":"mediator","due_date":null}`, "mediator", "verified", ""},
 		{"partial missing date field", `[]`, `{"action_responsible":"mediator"}`, "mediator", "incomplete", ""},
 		{"partial missing actions", `null`, `{"action_responsible":"respondent","due_date":null}`, "buyer", "incomplete", ""},
+		{"missing mandatory", `[{"action":"refund","due_date":null}]`, `{"action_responsible":"respondent","due_date":null}`, "buyer", "incomplete", ""},
+		{"null mandatory", `[{"action":"refund","mandatory":null}]`, `{"action_responsible":"mediator","due_date":null}`, "mediator", "incomplete", ""},
+		{"malformed mandatory", `[{"action":"refund","mandatory":"false"}]`, `{"action_responsible":"respondent","due_date":null}`, "buyer", "incomplete", ""},
+		{"unknown flag retains known obligation", `[{"action":"refund","mandatory":true,"due_date":"2026-11-23T09:00:00Z"},{"action":"add_shipping_evidence"}]`, `{"action_responsible":"seller","due_date":"2026-11-24T09:00:00Z"}`, "seller", "incomplete", "2026-11-23T09:00:00Z"},
 		{"partial observed seller", actions, `{"action_responsible":"complainant","due_date":null}`, "seller", "incomplete", "2026-11-23T09:00:00Z"},
 		{"partial matching seller", actions, `{"action_responsible":"complainant","due_date":"2026-11-23T05:00:00-04:00"}`, "seller", "verified", "2026-11-23T09:00:00Z"},
 		{"later mandatory", `[{"action":"refund","mandatory":true,"due_date":"2026-11-23T09:00:00Z"},{"action":"add_shipping_evidence","mandatory":true,"due_date":"2026-11-24T09:00:00Z"}]`, `{"action_responsible":"seller","due_date":"2026-11-24T05:00:00-04:00"}`, "seller", "verified", "2026-11-23T09:00:00Z"},
