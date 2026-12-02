@@ -232,6 +232,8 @@ func TestNotificationPostgresACKAndCapacity(t *testing.T) {
 	}
 	assertCount(t, ctx, p, 98, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1`, testStoreA)
 
+	// Fill with expired compensation receipts: official and missed-feed
+	// receipts intentionally retain their seven-day dedupe window.
 	mustExec(t, ctx, p, `INSERT INTO app.meli_notification_inbox
 		(store_id,owner_user_id,parent_seller_id,application_id,notification_user_id,topic,resource_id,event_key,source_received_at,source,enqueued_at)
 		SELECT $1,$2,'99001',$3,'99011','marketplace_orders',(1000000+n)::text,repeat('a',64),now(),'compensation',now()-interval '3 hours'
@@ -261,6 +263,27 @@ func TestNotificationPrunesCompensationReceiptsEarlierPostgres(t *testing.T) {
 	seedStores(t, ctx, p)
 	defer cleanStores(t, ctx, p)
 
+	// Simulate a future source added to the source CHECK constraint. Keep the
+	// test database's production constraint restored even if an assertion fails.
+	mustExec(t, ctx, p, `ALTER TABLE app.meli_notification_inbox
+		DROP CONSTRAINT meli_notification_inbox_wh06_source_check`)
+	mustExec(t, ctx, p, `ALTER TABLE app.meli_notification_inbox
+		ADD CONSTRAINT meli_notification_inbox_wh06_source_check
+		CHECK (source IN ('webhook','compensation','missed_feed','manual_replay'))`)
+	t.Cleanup(func() {
+		cleanupCtx := context.Background()
+		if _, err := p.DB.Exec(cleanupCtx, `ALTER TABLE app.meli_notification_inbox
+			DROP CONSTRAINT IF EXISTS meli_notification_inbox_wh06_source_check`); err != nil {
+			t.Errorf("drop test source constraint: %v", err)
+			return
+		}
+		if _, err := p.DB.Exec(cleanupCtx, `ALTER TABLE app.meli_notification_inbox
+			ADD CONSTRAINT meli_notification_inbox_wh06_source_check
+			CHECK (source IN ('webhook','compensation','missed_feed'))`); err != nil {
+			t.Errorf("restore production source constraint: %v", err)
+		}
+	})
+
 	mustExec(t, ctx, p, `INSERT INTO app.meli_notification_inbox
 		(store_id,owner_user_id,parent_seller_id,application_id,notification_user_id,topic,resource_id,event_key,source_received_at,source,enqueued_at)
 		VALUES
@@ -269,7 +292,9 @@ func TestNotificationPrunesCompensationReceiptsEarlierPostgres(t *testing.T) {
 		($1,$2,'99001',$3,'99011','marketplace_orders','903',repeat('c',64),now(),'webhook',now()-interval '8 days'),
 		($1,$2,'99001',$3,'99011','marketplace_orders','904',repeat('d',64),now(),'webhook',now()-interval '6 days'),
 		($1,$2,'99001',$3,'99011','marketplace_orders','905',repeat('e',64),now(),'missed_feed',now()-interval '8 days'),
-		($1,$2,'99001',$3,'99011','marketplace_orders','906',repeat('f',64),now(),'missed_feed',now()-interval '6 days')`,
+		($1,$2,'99001',$3,'99011','marketplace_orders','906',repeat('f',64),now(),'missed_feed',now()-interval '6 days'),
+		($1,$2,'99001',$3,'99011','marketplace_orders','907',repeat('7',64),now(),'manual_replay',now()-interval '30 days'),
+		($1,$2,'99001',$3,'99011','marketplace_orders','908',repeat('8',64),now(),'manual_replay',now()-interval '6 days')`,
 		testStoreA, testOwnerA, testApp)
 
 	if err := p.prune(ctx); err != nil {
@@ -281,6 +306,8 @@ func TestNotificationPrunesCompensationReceiptsEarlierPostgres(t *testing.T) {
 	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='904'`, testStoreA)
 	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='905'`, testStoreA)
 	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='906'`, testStoreA)
+	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='907'`, testStoreA)
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='908'`, testStoreA)
 }
 
 func TestNotificationPostgresAdmissionScopeAndStats(t *testing.T) {
