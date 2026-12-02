@@ -633,7 +633,8 @@ func TestBillingSnapshotPostgresRestartPersistence(t *testing.T) {
 		saved, err := service.saveOrderBillingSnapshot(ctx, owner, store, OrderScope{Site: "MLB", Logistic: "remote"},
 			"900778", "900777", "80001", time.Now().UTC(), BillingOrderPreview{OrderID: "10001", Available: true,
 				Reconciliation: "review_required", Payments: []BillingPayment{}, Taxes: []BillingTax{},
-				Charges:  []BillingCharge{{DetailID: "91", Type: "CHARGE", Amount: "11.10", Currency: "USD"}},
+				TaxDetailsArrayPresent: true, SaleFeeStatus: "null",
+				Charges: []BillingCharge{{DetailID: "91", Type: "CHARGE", Amount: "11.10", Currency: "USD"}},
 				Shipping: &BillingShipping{SellerNetCostUSD: "3.38"}})
 		if err != nil || saved.CheckedAt == nil {
 			t.Fatalf("restart fixture not saved: %+v %v", saved, err)
@@ -667,7 +668,7 @@ func TestBillingSnapshotPostgresRestartPersistence(t *testing.T) {
 		}
 		if _, err := db.Exec(ctx, `UPDATE app.meli_orders o SET
 			expected_profit_billing_estimate=$2::jsonb || jsonb_build_object('evidence',`+expectedProfitEvidence+`),
-			expected_profit_billing_attempt='{"state":"done","billing_attempts":1,"relation_attempts":1}'::jsonb,
+			expected_profit_billing_attempt='{"algorithm":3,"state":"done","billing_attempts":1,"relation_attempts":1}'::jsonb,
 			packing_cost_cny=2.50
 			FROM app.meli_store_connections c
 			WHERE o.store_id=c.id AND o.store_id=$1::uuid AND o.order_id='10001'`, store, string(proof)); err != nil {
@@ -694,7 +695,7 @@ func TestBillingSnapshotPostgresRestartPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	var attemptOK, extraOK, rlsOK bool
-	if err := db.QueryRow(ctx, `SELECT expected_profit_billing_attempt='{"state":"done","billing_attempts":1,"relation_attempts":1}'::jsonb,
+	if err := db.QueryRow(ctx, `SELECT expected_profit_billing_attempt='{"algorithm":3,"state":"done","billing_attempts":1,"relation_attempts":1}'::jsonb,
 		packing_cost_cny=2.50,
 		(SELECT relrowsecurity FROM pg_class WHERE oid='app.meli_orders'::regclass)
 		FROM app.meli_orders WHERE store_id=$1::uuid AND order_id='10001'`, store).Scan(&attemptOK, &extraOK, &rlsOK); err != nil || !attemptOK || !extraOK || !rlsOK {
