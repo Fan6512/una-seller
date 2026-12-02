@@ -2,6 +2,9 @@ package meli
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -196,5 +199,103 @@ func TestListingInitializationRequiresVerifiedMappings(t *testing.T) {
 	}
 	if runs != 0 || tasks != 0 {
 		t.Fatalf("unverified store created work: runs=%d tasks=%d", runs, tasks)
+	}
+}
+
+func TestListingInitializationWorkerCompletesAllScopes(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	s.cfg.ListingTasksEnabled = true
+	markets := `[
+		{"user_id":987654,"site_id":"MLB","logistic_type":"remote"},
+		{"user_id":987655,"site_id":"MLC","logistic_type":"remote"},
+		{"user_id":987656,"site_id":"MLM","logistic_type":"remote"}
+	]`
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections
+		SET marketplaces=$2::jsonb,marketplaces_status='verified',
+		    access_token_expires_at=now()+interval '30 minutes' WHERE id=$1::uuid`, store, markets); err != nil {
+		t.Fatal(err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer synthetic_old_access" {
+			t.Error("unexpected method or authorization")
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		for _, scope := range []struct {
+			seller, item, site string
+		}{
+			{"987654", "MLB100", "MLB"},
+			{"987655", "", "MLC"},
+			{"987656", "MLM100", "MLM"},
+		} {
+			if r.URL.Path == "/marketplace/users/"+scope.seller+"/items/search" {
+				q := r.URL.Query()
+				cursor := q.Get("scroll_id")
+				if q.Get("search_type") != "scan" || q.Has("offset") || q.Has("limit") {
+					t.Error("unexpected scan parameters")
+					http.Error(w, "unexpected query", http.StatusBadRequest)
+					return
+				}
+				switch {
+				case scope.item == "" && cursor == "":
+					fmt.Fprintf(w, `{"seller_id":%s,"results":[],"paging":{"limit":50,"total":0}}`, scope.seller)
+				case scope.item != "" && cursor == "":
+					fmt.Fprintf(w, `{"seller_id":%s,"scroll_id":"next-%s","results":[%q],"paging":{"limit":50,"total":1}}`, scope.seller, scope.site, scope.item)
+				case scope.item != "" && cursor == "next-"+scope.site:
+					fmt.Fprintf(w, `{"seller_id":%s,"results":[],"paging":{"limit":50,"total":1}}`, scope.seller)
+				default:
+					t.Error("unexpected scan cursor")
+					http.Error(w, "unexpected cursor", http.StatusBadRequest)
+				}
+				return
+			}
+			if scope.item != "" && r.URL.Path == "/marketplace/items/"+scope.item {
+				fmt.Fprintf(w, `{"id":%q,"site_id":%q,"seller_id":%s,"user_logistic_type":"remote","title":"Synthetic item","status":"active"}`, scope.item, scope.site, scope.seller)
+				return
+			}
+		}
+		t.Errorf("unexpected platform path: %s", r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	s.apiURL = server.URL
+	s.client = &http.Client{Transport: server.Client().Transport, Timeout: 12 * time.Second}
+
+	runID, err := s.StartListingInitialization(ctx, owner, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No client polling is necessary while the worker advances the durable
+	// parent run: two nonempty scopes need four steps each; the empty scope
+	// needs two. Allow a bounded extra step to avoid coupling to claim order.
+	for step := 0; step < 11; step++ {
+		if err := s.runListingTaskStep(ctx); err != nil {
+			t.Fatalf("worker step %d: %v", step+1, err)
+		}
+	}
+	status, err := s.GetListingInitializationStatus(ctx, owner, store)
+	if err != nil || status.ID != runID || status.State != "completed" ||
+		status.TotalScopes != 3 || status.CompletedScopes != 3 || status.Total == nil || *status.Total != 2 ||
+		status.Discovered != 2 || status.Processed != 2 || status.Saved != 2 ||
+		status.Partial != 0 || status.Skipped != 0 || status.ScopesChanged {
+		t.Fatalf("unexpected completed parent status: %+v err=%v", status, err)
+	}
+	for _, item := range status.Items {
+		want := 1
+		if item.Site == "MLC" {
+			want = 0
+		}
+		if item.RunID != runID || item.State != "completed" || !item.ScanComplete ||
+			item.Total == nil || *item.Total != want || item.Saved != want {
+			t.Fatalf("unexpected child completion: %+v", item)
+		}
+		page, err := s.ListPublished(ctx, owner, store, ListingScope{Site: item.Site, Logistic: item.Logistic}, 0)
+		if err != nil || len(page.Items) != want || page.SyncedAt == nil {
+			t.Fatalf("persisted site %s: items=%d want=%d synced=%v err=%v", item.Site, len(page.Items), want, page.SyncedAt, err)
+		}
 	}
 }
