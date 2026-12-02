@@ -15,7 +15,7 @@
 | 软件许可 | Proprietary Software，完全闭源专有许可；不授予一般开源使用权 |
 | 版权权利人 | 范宾朋（FAN BINPENG） |
 | 组织迁移 / Blacksmith | 负责人已决定暂不迁移，暂不接入 Blacksmith；继续使用个人仓库与现有 GitHub Actions |
-| main | 本轮功能台账已直接提交 main；PR #143 已 Squash Merge |
+| main | 当前 HEAD `d202c0b4`；PR #154 已 Squash Merge，财务联合验收记录已同步 |
 | 最近 Main CI | [46414720794](https://github.com/Fan6512/una-seller/actions/runs/46414720794) SUCCESS |
 | WH-03/WH-06 Hotfix Linux CI | [Run 46806370917](https://github.com/Fan6512/una-seller/actions/runs/46806370917) SUCCESS；固定源码 fdc32671，Artifact 15568793531，二进制 SHA 与生产运行文件一致 |
 | 生产后端 | 业务源码 fdc3267195adc0b5a3ea370903060fbc7566028b，2026-12-02 13:38 北京时间部署；二进制 SHA-256 6821ce3ec1825dfe02c65ae4e8c2c18c375e572b59c3075dec31c363780c4442；PID 4072475、NRestarts 0，本机/公网 healthz 均 200；无迁移、配置或业务开关变更 |
