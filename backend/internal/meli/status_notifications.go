@@ -112,15 +112,15 @@ func decodeMarketplaceStatusNotice(raw json.RawMessage, job notifications.Job, a
 			}
 			actions[action.Action] = true
 			// Missing, null or malformed mandatory is not an explicit false.
-			switch string(action.Mandatory) {
-			case "false":
-				continue
-			case "true":
-				n.claim.mandatory = true
-			default:
+			var mandatory *bool
+			if err := json.Unmarshal(action.Mandatory, &mandatory); err != nil || mandatory == nil {
 				n.claim.actionsKnown = false
 				continue
 			}
+			if !*mandatory {
+				continue
+			}
+			n.claim.mandatory = true
 			var dueDate string
 			if json.Unmarshal(action.DueDate, &dueDate) != nil {
 				n.claim.mandatoryDateIncomplete = true
