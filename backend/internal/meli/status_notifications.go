@@ -56,9 +56,9 @@ func decodeMarketplaceStatusNotice(raw json.RawMessage, job notifications.Job, a
 				Role             string      `json:"role"`
 				ID               json.Number `json:"user_id"`
 				AvailableActions []struct {
-					Action    string `json:"action"`
-					Mandatory bool   `json:"mandatory"`
-					DueDate   string `json:"due_date"`
+					Action    string          `json:"action"`
+					Mandatory json.RawMessage `json:"mandatory"`
+					DueDate   json.RawMessage `json:"due_date"`
 				} `json:"available_actions"`
 			} `json:"players"`
 		}
@@ -111,11 +111,22 @@ func decodeMarketplaceStatusNotice(raw json.RawMessage, job notifications.Job, a
 				return n, ErrOrderInvalidResponse
 			}
 			actions[action.Action] = true
-			if !action.Mandatory {
+			// Missing, null or malformed mandatory is not an explicit false.
+			var mandatory *bool
+			if err := json.Unmarshal(action.Mandatory, &mandatory); err != nil || mandatory == nil {
+				n.claim.actionsKnown = false
+				continue
+			}
+			if !*mandatory {
 				continue
 			}
 			n.claim.mandatory = true
-			due, err := time.Parse(time.RFC3339, action.DueDate)
+			var dueDate string
+			if json.Unmarshal(action.DueDate, &dueDate) != nil {
+				n.claim.mandatoryDateIncomplete = true
+				continue
+			}
+			due, err := time.Parse(time.RFC3339, dueDate)
 			if err != nil {
 				n.claim.mandatoryDateIncomplete = true
 				continue
