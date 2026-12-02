@@ -31,6 +31,17 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 		'[{"quantity":1,"unit_price":"8.74","currency_id":"USD"}]')`, store, created); err != nil {
 		t.Fatal(err)
 	}
+	// Simulate a pre-fix persisted billing_read preview. Its missing
+	// tax_details-array marker must trigger a fresh Billing read, not be
+	// treated as an empty tax list or permanently gate-rejected.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_orders o SET expected_profit_billing_attempt=jsonb_build_object(
+		'evidence',`+expectedProfitEvidence+`,
+		'algorithm',1,'state','billing_read','billing_attempts',1,'relation_attempts',0,'retry_unix',0,
+		'preview',jsonb_build_object('order_id',o.order_id,'available',true,'payments','[]'::jsonb,
+			'taxes','[]'::jsonb,'charges','[]'::jsonb,'checked_at',$2))
+		WHERE o.store_id=$1 AND o.order_id='10002'`, store, now); err != nil {
+		t.Fatal(err)
+	}
 	billingCalls, relationCalls := 0, 0
 	failOnce := true
 	record := func(order, pack, shipment, feeID, shippingID int) string {

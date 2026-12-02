@@ -221,6 +221,27 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 				}
 				continue
 			}
+			if !a.Preview.TaxDetailsArrayPresent {
+				// Older persisted previews cannot distinguish an omitted/null tax_details
+				// field from an empty array. Re-read Billing within the existing budget.
+				if w.attempt.BillingAttempts >= billing.MaxAttempts {
+					w.attempt.State, w.attempt.Preview, w.attempt.Reason = "review", nil, "attempts_exhausted"
+					if err := s.saveBillingCollectionState(ctx, w, true, nil); err != nil && !errors.Is(err, ErrOrderAuthorizationChanged) {
+						return err
+					}
+					continue
+				}
+				w.attempt.State, w.attempt.Preview, w.attempt.Reason = "pending", nil, ""
+				w.attempt.BillingAttempts++
+				w.attempt.RetryUnix = now.Unix()
+				if err := s.saveBillingCollectionState(ctx, w, false, nil); errors.Is(err, ErrOrderAuthorizationChanged) {
+					continue
+				} else if err != nil {
+					return err
+				}
+				fresh = append(fresh, w)
+				continue
+			}
 			ready = append(ready, w)
 		default:
 			if cached := reusableBillingPreview(t); cached != nil {

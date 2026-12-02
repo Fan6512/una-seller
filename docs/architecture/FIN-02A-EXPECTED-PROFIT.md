@@ -378,6 +378,6 @@
 - CCSI 是 Shipment 级费用，不强行要求它一定具有 sales_info。但如果 CCSI 没有唯一订单/operation 引用，只有在官方 /shipments/{id}/orders 成功返回并证明 Shipment 仅含当前订单时才可用于订单估算；Shipment 成员请求 401/403 时，未知成员不能用本地单订单计数代替。若 CCSI 有唯一、匹配当前订单的 operation 引用，才可在既有 401/403 风险标记下继续估算。
 - Billing parser 保留 payment_info[].tax_details 是否实际返回数组的证据。显式 [] 仅表示该 Billing 响应返回空 tax_details 数组；缺字段或 null 不再被初始化空切片伪装成零税，不能生成预计净回款。该标志只证明字段存在，不宣称 API 暴露了所有 CBT 税务/预扣信息；估算仍需保留 Seller Center 对照与风险标签。任何非空税项、退款/冲正、未知费用类型/币种、共享 Pack/Shipment 或费用归属不明仍拒绝估算。
 - 采集尝试新增算法版本 2：只重新打开此前因 estimate_gate_rejected 而被阻止的旧观察；已完成估算不因本次修复而全库重取 Billing，Provider 失败/429 的重试预算也不重置。旧 Billing 缓存缺少税项完整性标志时不复用，重新按批次读取。
-- 新增回归：商品 USD 11.28、买家运费 USD 7.72、卖家 CCSI USD 11.10、卖家净运费 USD 3.38，零佣金时预计净回款 USD 7.90；同时覆盖 CCSI 无 sales_info 时必须具备官方单订单 Shipment 证明、税项缺失/null fail closed，以及后台 collector 批量读取后持久化估算。
+- 新增回归：真实订单 `2000019697477114`（Pack `2000016187328071`、Shipment `48593692641`）的 Seller Center 记录为商品 USD 11.28、买家运费 USD 7.72、卖家 CCSI USD 11.10、卖家净运费 USD 3.38，零佣金时目标预计净回款 USD 7.90；同时覆盖 CCSI 无 sales_info 时必须具备官方单订单 Shipment 证明、税项缺失/null fail closed，以及后台 collector 批量读取后持久化估算。
 - 该结果仍是 billing_estimate，不是 Seller Center 的直接净额字段、资金释放证明或实际到账。Global Selling 实际 USD 转账报告在转账生成后提供，并按转账批次列出操作；不能把批次总额擅自分摊到单笔订单。FIN-02B 仍使用独立的实际结算确认来源。
 - 生产采集开关 UNA_SELLER_BILLING_COLLECTOR_ENABLED 仍默认关闭；本 PR 不修改生产环境变量、不启动生产采集、不写生产财务数据。合并部署后须单独获批启用，并观察脱敏 collector 日志后才能认定自动采集在生产运行。
