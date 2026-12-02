@@ -127,6 +127,10 @@ func main() {
 				reason = "scoped_order_not_found"
 			case errors.Is(err, meli.ErrOrderBusy):
 				reason = "billing_pass_busy"
+			case errors.Is(err, meli.ErrBillingPackGroupRateLimited):
+				reason = "rate_limited_incomplete"
+			case errors.Is(err, meli.ErrOrderAuthorizationChanged):
+				reason = "authorization_or_group_changed"
 			}
 			if report != nil {
 				if encodeErr := json.NewEncoder(os.Stdout).Encode(report); encodeErr != nil {

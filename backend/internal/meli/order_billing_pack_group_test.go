@@ -3,6 +3,7 @@ package meli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +29,13 @@ func TestPackGroupCharges(t *testing.T) {
 	got, counts, err = packGroupCharges(local, map[string]bool{"10001": true})
 	if err != nil || counts["shipment_scoped"] != 1 || got[1].Order != "" {
 		t.Fatal("CCSI treated as per-order debit")
+	}
+	for _, shipment := range []string{"", "80002"} {
+		local[0].billing.Charges[1].ShipmentID = shipment
+		got, counts, err = packGroupCharges(local, map[string]bool{"10001": true})
+		if err != nil || counts["order_scoped"] != 1 || counts["unknown_scope"] != 1 || got[1].Order != "" {
+			t.Fatalf("CCSI without valid shipment became order scoped: %+v %+v %v", got, counts, err)
+		}
 	}
 	local[1].billing.Charges = []BillingCharge{commission}
 	local[1].billing.Charges[0].Amount = "2.00"
@@ -71,7 +79,7 @@ func TestPackGroupProbeReadOnly(t *testing.T) {
 		otherPack bool
 		code      int
 	}{
-		{"single", 1, false, 200}, {"shared", 2, false, 200}, {"multi_pack", 2, true, 200}, {"partial_cache", 2, false, 200}, {"order_401", 1, false, 200},
+		{"single", 1, false, 200}, {"shared", 2, false, 200}, {"multi_pack", 2, true, 200}, {"partial_cache", 2, false, 200}, {"order_401", 1, false, 200}, {"auth_changed", 1, false, 200}, {"group_changed", 1, false, 200},
 		{"shipment_401", 2, false, 401}, {"shipment_403", 2, false, 403}, {"shipment_204", 2, false, 204}, {"shipment_429", 2, false, 429},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -112,6 +120,16 @@ func TestPackGroupProbeReadOnly(t *testing.T) {
 				}
 				switch {
 				case r.URL.Path == "/marketplace/orders/pack/20001":
+					if tc.name == "auth_changed" {
+						if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=now()-interval '1 hour' WHERE id=$1`, store); err != nil {
+							t.Error("fixture authorization update failed")
+						}
+					}
+					if tc.name == "group_changed" {
+						if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET last_updated=last_updated+interval '1 second' WHERE store_id=$1 AND order_id='10001'`, store); err != nil {
+							t.Error("fixture order update failed")
+						}
+					}
 					fmt.Fprint(w, `{"id":20001,"shipment":{"id":80001},"orders":[{"id":10001}`)
 					if packCount == 2 {
 						fmt.Fprint(w, `,{"id":10002}`)
@@ -180,7 +198,20 @@ func TestPackGroupProbeReadOnly(t *testing.T) {
 				t.Fatal("foreign owner reached provider")
 			}
 			report, err := s.ProbeBillingPackGroup(ctx, owner, store, OrderScope{Site: "MLB", Logistic: "remote"}, "20001")
-			if err != nil {
+			if tc.name == "auth_changed" || tc.name == "group_changed" {
+				if !errors.Is(err, ErrOrderAuthorizationChanged) || report.NetComputable || len(report.Charges) != 0 {
+					t.Fatalf("changed evidence accepted: %+v %v", report, err)
+				}
+				if tc.name == "auth_changed" && len(calls) != 1 {
+					t.Fatalf("provider requests continued after authorization changed: %+v", calls)
+				}
+				return
+			}
+			if tc.code == 429 {
+				if !errors.Is(err, ErrBillingPackGroupRateLimited) {
+					t.Fatalf("partial rate-limited report reported success: %v", err)
+				}
+			} else if err != nil {
 				t.Fatal(err)
 			}
 			if !report.PackMatches || len(report.Shipments) != 1 || report.Shipments[0].Matches != (tc.code == 200) || report.NetComputable {
@@ -243,7 +274,46 @@ func TestPackGroupProbeReadOnly(t *testing.T) {
 			if _, err := s.ProbeBillingPackGroup(ctx, owner, store, OrderScope{Site: "MLB", Logistic: "remote"}, "20001"); err == nil || fmt.Sprint(calls) != total {
 				t.Fatal("expired authorization refreshed")
 			}
+			if tc.name == "single" {
+				if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '1 hour',refresh_lock=gen_random_uuid(),refresh_lease_until=now()+interval '1 minute' WHERE id=$1`, store); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.ProbeBillingPackGroup(ctx, owner, store, OrderScope{Site: "MLB", Logistic: "remote"}, "20001"); !errors.Is(err, ErrReauthorizationRequired) || fmt.Sprint(calls) != total {
+					t.Fatal("refresh-locked authorization reached provider")
+				}
+			}
 		})
+	}
+}
+
+func TestPackGroupEstimatePreview(t *testing.T) {
+	e := qualifiedBillingEstimateFixture()
+	net, ok := billingEstimatedNet(e, http.StatusUnauthorized, 1)
+	if !ok {
+		t.Fatal("estimate fixture rejected")
+	}
+	saved, err := newStoredBillingEstimate(*net, "current-evidence")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := packGroupLocal{id: e.OrderID, pack: e.PackID, shipment: e.ShipmentID}
+	if got := packGroupEstimatePreview(raw, "current-evidence", e.Scope, o); got == nil || got.OrderID != o.id {
+		t.Fatal("valid calculation evidence not reused")
+	}
+	if got := packGroupEstimatePreview(raw, "changed-evidence", e.Scope, o); got != nil {
+		t.Fatal("stale calculation evidence reused")
+	}
+	saved.CalculationSHA256 = "invalid"
+	raw, err = json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := packGroupEstimatePreview(raw, "current-evidence", e.Scope, o); got != nil {
+		t.Fatal("invalid calculation digest reused")
 	}
 }
 

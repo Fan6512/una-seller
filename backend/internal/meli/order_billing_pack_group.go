@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
@@ -13,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+var ErrBillingPackGroupRateLimited = errors.New("pack group diagnostic incomplete: rate limited")
 
 // These operator-only reports contain hashes, counts and money, never provider
 // payloads or credentials. Nothing in this file is a net-income source.
@@ -227,8 +230,11 @@ func packGroupCharges(local []packGroupLocal, membership map[string]bool) ([]Bil
 				switch {
 				case len(refs) > 1:
 					scope = "shared_multi_order"
-				case c.Subtype == "CCSI" && c.ShipmentID != "":
-					scope = "shipment_scoped"
+				case c.Subtype == "CCSI":
+					// A sales reference is not an allocation.
+					if c.ShipmentID != "" && shipmentCounts[c.ShipmentID] > 0 {
+						scope = "shipment_scoped"
+					}
 				case len(refs) == 1 && len(operations) == 1 && membership[order]:
 					scope = "order_scoped"
 				case len(refs) == 0 && c.ShipmentID != "" && shipmentCounts[c.ShipmentID] > 0:
@@ -241,7 +247,7 @@ func packGroupCharges(local []packGroupLocal, membership map[string]bool) ([]Bil
 				order = ""
 			}
 			counts[scope]++
-			x := BillingGroupCharge{Detail: packGroupHash(c.DetailID), Scope: scope, Order: packGroupHash(order), Type: packGroupClass(c.Type, "CHARGE", "BONUS", "REFUND"), Subtype: packGroupClass(c.Subtype, "CCSI", "CVMPI", "CVMPCB", "CVMLCB", "CV"), Currency: packGroupClass(c.Currency, "USD", "BRL", "MXN", "ARS", "CLP", "COP", "PEN"), Amount: c.Amount, Debited: packGroupClass(c.DebitedFromOperation, "YES", "NO"), Reversal: c.ReversalOf != "", Pack: packGroupHash(c.PackID), Shipment: packGroupHash(c.ShipmentID), UniqueOrderOperation: validRefs && len(refs) == 1 && len(operations) == 1}
+			x := BillingGroupCharge{Detail: packGroupHash(c.DetailID), Scope: scope, Order: packGroupHash(order), Type: packGroupClass(c.Type, "CHARGE", "BONUS", "REFUND"), Subtype: packGroupClass(c.Subtype, "CCSI", "CVMPI", "CVMPCB", "CVMLCB", "CV"), Currency: packGroupClass(c.Currency, "USD", "BRL", "MXN", "ARS", "CLP", "COP", "PEN"), Amount: c.Amount, Debited: packGroupClass(c.DebitedFromOperation, "YES", "NO"), Reversal: c.ReversalOf != "", Pack: packGroupHash(c.PackID), Shipment: packGroupHash(c.ShipmentID), UniqueOrderOperation: valid && validRefs && len(refs) == 1 && len(operations) == 1}
 			for id := range refs {
 				x.RefOrders = append(x.RefOrders, packGroupHash(id))
 			}
@@ -257,6 +263,24 @@ func packGroupCharges(local []packGroupLocal, membership map[string]bool) ([]Bil
 		}
 	}
 	return result, counts, nil
+}
+
+// packGroupEstimatePreview reuses the original Billing inputs, not the estimated net.
+func packGroupEstimatePreview(raw []byte, evidence string, scope OrderScope, o packGroupLocal) *BillingOrderPreview {
+	var saved storedBillingEstimate
+	if len(raw) == 0 || json.Unmarshal(raw, &saved) != nil ||
+		saved.Source != ExpectedNetBillingEstimate || saved.Evidence != evidence ||
+		saved.ObservedAt.IsZero() || !saved.calculationValid() {
+		return nil
+	}
+	calc := saved.Calculation
+	if calc.Scope.Site != scope.Site || calc.Scope.Logistic != scope.Logistic ||
+		calc.OrderID != o.id || calc.PackID != o.pack || calc.ShipmentID != o.shipment ||
+		!calc.Billing.Available || calc.Billing.OrderID != o.id ||
+		calc.Billing.CheckedAt == nil || calc.Billing.CheckedAt.IsZero() {
+		return nil
+	}
+	return &calc.Billing
 }
 
 // ProbeBillingPackGroup is strictly diagnostic. The read-only transaction also
@@ -281,12 +305,12 @@ func (s *Service) ProbeBillingPackGroup(ctx context.Context, owner, store string
 		return out, ErrOrderBusy
 	}
 	var row tokenSnapshot
-	err = tx.QueryRow(ctx, `SELECT seller_id,status,access_token_ciphertext,access_token_expires_at,marketplaces,marketplaces_status FROM app.meli_store_connections WHERE id=$1::uuid AND owner_user_id=$2::uuid`, store, owner).Scan(&row.sellerID, &row.status, &row.accessCipher, &row.expires, &row.marketsJSON, &row.marketsStatus)
+	err = tx.QueryRow(ctx, `SELECT seller_id,status,access_token_ciphertext,access_token_expires_at,refresh_lock::text,marketplaces,marketplaces_status FROM app.meli_store_connections WHERE id=$1::uuid AND owner_user_id=$2::uuid`, store, owner).Scan(&row.sellerID, &row.status, &row.accessCipher, &row.expires, &row.lock, &row.marketsJSON, &row.marketsStatus)
 	if err != nil {
 		return out, ErrOrderNotFound
 	}
 	// Do not call RequireSiteConnection: that path can persist an OAuth refresh.
-	if row.expires == nil || !row.expires.After(time.Now().Add(refreshAhead)) {
+	if row.lock != nil || row.expires == nil || !row.expires.After(time.Now().Add(refreshAhead)) {
 		return out, ErrReauthorizationRequired
 	}
 	auth, err := s.accessFromSnapshot(owner, row)
@@ -304,8 +328,42 @@ func (s *Service) ProbeBillingPackGroup(ctx context.Context, owner, store string
 	if !auth.Verified || mappings != 1 || !billingIDsValid([]string{child}) {
 		return out, ErrSiteNotAuthorized
 	}
+	// A repeatable-read business snapshot is not a live authorization check.
+	checkCurrent := func() error {
+		current, err := s.snapshot(ctx, owner, store)
+		if err != nil || current.lock != nil || current.status != row.status ||
+			current.sellerID != row.sellerID || current.marketsStatus != row.marketsStatus ||
+			!reflect.DeepEqual(current.accessCipher, row.accessCipher) ||
+			!reflect.DeepEqual(current.marketsJSON, row.marketsJSON) ||
+			current.expires == nil || !current.expires.Equal(*row.expires) ||
+			!current.expires.After(time.Now().Add(refreshAhead)) {
+			return ErrOrderAuthorizationChanged
+		}
+		return nil
+	}
+	// Include local members in other Packs sharing the selected shipments.
+	groupFingerprint := func(q interface {
+		QueryRow(context.Context, string, ...any) pgx.Row
+	}) (string, error) {
+		var digest string
+		err := q.QueryRow(ctx, `SELECT encode(sha256(convert_to(COALESCE(
+		jsonb_agg(jsonb_build_array(`+expectedProfitEvidence+`,
+		o.expected_profit_billing_attempt,o.expected_profit_billing_estimate)
+		ORDER BY o.seller_id,o.order_id),'[]'::jsonb)::text,'UTF8')),'hex')
+		FROM app.meli_orders o JOIN app.meli_store_connections c ON c.id=o.store_id
+		WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3
+		AND ((o.seller_id=$4 AND o.pack_id=$5) OR o.shipment_id IN (
+		SELECT x.shipment_id FROM app.meli_orders x WHERE x.store_id=$1::uuid
+		AND x.site_id=$2 AND x.logistic_type=$3 AND x.seller_id=$4 AND x.pack_id=$5
+		AND COALESCE(x.shipment_id,'')<>''))`, store, scope.Site, scope.Logistic, child, pack).Scan(&digest)
+		return digest, err
+	}
+	initialGroup, err := groupFingerprint(tx)
+	if err != nil {
+		return out, err
+	}
 	rows, err := tx.Query(ctx, `SELECT o.order_id,COALESCE(o.pack_id,''),COALESCE(o.shipment_id,''),o.seller_id,o.status,o.billing_snapshot,
-o.expected_profit_billing_attempt,`+expectedProfitEvidence+`
+o.expected_profit_billing_attempt,o.expected_profit_billing_estimate,`+expectedProfitEvidence+`
 FROM app.meli_orders o JOIN app.meli_store_connections c ON c.id=o.store_id
 WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_id=$4 AND o.pack_id=$5 ORDER BY o.order_id LIMIT 61`, store, scope.Site, scope.Logistic, child, pack)
 	if err != nil {
@@ -316,9 +374,9 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 	shipments := map[string]bool{}
 	for rows.Next() {
 		var o packGroupLocal
-		var data, attempt []byte
+		var data, attempt, estimate []byte
 		var evidence string
-		if err = rows.Scan(&o.id, &o.pack, &o.shipment, &o.seller, &o.status, &data, &attempt, &evidence); err != nil {
+		if err = rows.Scan(&o.id, &o.pack, &o.shipment, &o.seller, &o.status, &data, &attempt, &estimate, &evidence); err != nil {
 			rows.Close()
 			return out, err
 		}
@@ -339,8 +397,14 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 				rows.Close()
 				return out, ErrOrderBillingInvalid
 			}
-			if cached.Evidence == evidence && cached.Preview != nil && cached.Preview.Available && cached.Preview.OrderID == o.id {
+			if cached.Evidence == evidence && cached.Preview != nil && cached.Preview.Available && cached.Preview.OrderID == o.id && cached.Preview.CheckedAt != nil {
 				o.billing = *cached.Preview
+				out.CachedBilling++
+			}
+		}
+		if !o.billing.Available {
+			if preview := packGroupEstimatePreview(estimate, evidence, scope, o); preview != nil {
+				o.billing = *preview
 				out.CachedBilling++
 			}
 		}
@@ -362,7 +426,20 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 		out.Blockers = append(out.Blockers, "pack_split_across_shipments")
 	}
 	// The existing request gate serializes and paces every read and tracks 429.
-	read := func(path string, target any) (int, error) { return s.orderGET(ctx, auth.AccessToken, path, target) }
+	read := func(path string, target any) (int, error) {
+		if err := checkCurrent(); err != nil {
+			return 0, err
+		}
+		code, err := s.orderGET(ctx, auth.AccessToken, path, target)
+		if authErr := checkCurrent(); authErr != nil {
+			return code, authErr
+		}
+		var limited *OrderRateLimitError
+		if errors.As(err, &limited) {
+			code = 429
+		}
+		return code, err
+	}
 	var official struct {
 		ID     json.Number `json:"id"`
 		Orders []struct {
@@ -377,9 +454,13 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 	}
 	code, readErr := read("/marketplace/orders/pack/"+pack, &official)
 	out.PackHTTP = code
+	if errors.Is(readErr, ErrOrderAuthorizationChanged) {
+		out.Blockers = append(out.Blockers, "authorization_changed_stop")
+		return out, readErr
+	}
 	if code == 429 {
 		out.Blockers = append(out.Blockers, "rate_limited_stop")
-		return out, nil
+		return out, ErrBillingPackGroupRateLimited
 	}
 	got := map[string]bool{}
 	matches := readErr == nil && code == 200 && official.ID.String() == pack && len(official.Orders) == len(local)
@@ -414,9 +495,13 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 		}
 		code, e := read("/orders/"+o.id+"/shipments", &links)
 		r.RelationHTTP = code
+		if errors.Is(e, ErrOrderAuthorizationChanged) {
+			out.Blockers = append(out.Blockers, "authorization_changed_stop")
+			return out, e
+		}
 		if code == 429 {
 			out.Blockers = append(out.Blockers, "rate_limited_stop")
-			return out, nil
+			return out, ErrBillingPackGroupRateLimited
 		}
 		forward := 0
 		correct := true
@@ -478,6 +563,10 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 		}
 		var members []packGroupMember
 		code, e := read("/shipments/"+id+"/orders", &members)
+		if errors.Is(e, ErrOrderAuthorizationChanged) {
+			out.Blockers = append(out.Blockers, "authorization_changed_stop")
+			return out, e
+		}
 		r, ok := packGroupMembership(code, members, all, child)
 		if e != nil && code == 200 {
 			r.Matches = false
@@ -496,7 +585,7 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 		if code == 429 {
 			out.Shipments = append(out.Shipments, r)
 			out.Blockers = append(out.Blockers, "rate_limited_stop")
-			return out, nil
+			return out, ErrBillingPackGroupRateLimited
 		}
 		var costs struct {
 			Currency string `json:"currency_id"`
@@ -520,10 +609,14 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 		}
 		code, e = read("/marketplace/shipments/"+id+"/costs", &costs)
 		r.CostsHTTP = code
+		if errors.Is(e, ErrOrderAuthorizationChanged) {
+			out.Blockers = append(out.Blockers, "authorization_changed_stop")
+			return out, e
+		}
 		if code == 429 {
 			out.Shipments = append(out.Shipments, r)
 			out.Blockers = append(out.Blockers, "rate_limited_stop")
-			return out, nil
+			return out, ErrBillingPackGroupRateLimited
 		}
 		if e == nil && code == 200 {
 			r.Currency = packGroupClass(costs.Currency, "USD", "BRL", "MXN", "ARS", "CLP", "COP", "PEN")
@@ -583,9 +676,13 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 		}
 		var raw json.RawMessage
 		code, e := read(path, &raw)
+		if errors.Is(e, ErrOrderAuthorizationChanged) {
+			out.Blockers = append(out.Blockers, "authorization_changed_stop")
+			return out, e
+		}
 		if code == 429 {
 			out.Blockers = append(out.Blockers, "rate_limited_stop")
-			return out, nil
+			return out, ErrBillingPackGroupRateLimited
 		}
 		if code == 200 && e == nil {
 			page, err := parseBillingPreview(raw, missing)
@@ -623,6 +720,18 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 		if r.HasTax || r.HasRefund || r.ReturnShipments > 0 || o.status != "paid" {
 			out.Blockers = append(out.Blockers, "refund_tax_or_nonpaid_review")
 		}
+	}
+	currentGroup, err := groupFingerprint(s.db)
+	if err != nil {
+		return out, err
+	}
+	if currentGroup != initialGroup {
+		out.Blockers = append(out.Blockers, "order_group_changed_stop")
+		return out, ErrOrderAuthorizationChanged
+	}
+	if err := checkCurrent(); err != nil {
+		out.Blockers = append(out.Blockers, "authorization_changed_stop")
+		return out, err
 	}
 	out.Charges, out.ScopeCounts, err = packGroupCharges(local, verified)
 	if err != nil {
