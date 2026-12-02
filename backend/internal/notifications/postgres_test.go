@@ -233,8 +233,8 @@ func TestNotificationPostgresACKAndCapacity(t *testing.T) {
 	assertCount(t, ctx, p, 98, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1`, testStoreA)
 
 	mustExec(t, ctx, p, `INSERT INTO app.meli_notification_inbox
-		(store_id,owner_user_id,parent_seller_id,application_id,notification_user_id,topic,resource_id,event_key,source_received_at,enqueued_at)
-		SELECT $1,$2,'99001',$3,'99011','marketplace_orders',(1000000+n)::text,repeat('a',64),now(),now()-interval '8 days'
+		(store_id,owner_user_id,parent_seller_id,application_id,notification_user_id,topic,resource_id,event_key,source_received_at,source,enqueued_at)
+		SELECT $1,$2,'99001',$3,'99011','marketplace_orders',(1000000+n)::text,repeat('a',64),now(),'compensation',now()-interval '3 hours'
 		FROM generate_series(1,$4-(SELECT count(*)::int FROM app.meli_notification_inbox)) n`,
 		testStoreA, testOwnerA, testApp, queueCapacity)
 	assertACK(t, h, 200, testOrder, "999", testChildA, "concurrent-retry")
@@ -254,6 +254,33 @@ func TestNotificationPostgresACKAndCapacity(t *testing.T) {
 	assertACK(t, h, 503, testOrder, "997", testChildA, "new-job-over-capacity")
 	assertCount(t, ctx, p, queueCapacity, `SELECT count(*) FROM app.meli_notification_jobs`)
 	assertCount(t, ctx, p, queueCapacity-498, `SELECT count(*) FROM app.meli_notification_inbox`)
+}
+
+func TestNotificationPrunesCompensationReceiptsEarlierPostgres(t *testing.T) {
+	ctx, p := testDatabase(t)
+	seedStores(t, ctx, p)
+	defer cleanStores(t, ctx, p)
+
+	mustExec(t, ctx, p, `INSERT INTO app.meli_notification_inbox
+		(store_id,owner_user_id,parent_seller_id,application_id,notification_user_id,topic,resource_id,event_key,source_received_at,source,enqueued_at)
+		VALUES
+		($1,$2,'99001',$3,'99011','marketplace_orders','901',repeat('a',64),now(),'compensation',now()-interval '3 hours'),
+		($1,$2,'99001',$3,'99011','marketplace_orders','902',repeat('b',64),now(),'compensation',now()-interval '90 minutes'),
+		($1,$2,'99001',$3,'99011','marketplace_orders','903',repeat('c',64),now(),'webhook',now()-interval '8 days'),
+		($1,$2,'99001',$3,'99011','marketplace_orders','904',repeat('d',64),now(),'webhook',now()-interval '6 days'),
+		($1,$2,'99001',$3,'99011','marketplace_orders','905',repeat('e',64),now(),'missed_feed',now()-interval '8 days'),
+		($1,$2,'99001',$3,'99011','marketplace_orders','906',repeat('f',64),now(),'missed_feed',now()-interval '6 days')`,
+		testStoreA, testOwnerA, testApp)
+
+	if err := p.prune(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='901'`, testStoreA)
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='902'`, testStoreA)
+	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='903'`, testStoreA)
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='904'`, testStoreA)
+	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='905'`, testStoreA)
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='906'`, testStoreA)
 }
 
 func TestNotificationPostgresAdmissionScopeAndStats(t *testing.T) {
