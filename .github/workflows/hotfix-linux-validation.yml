@@ -1,0 +1,136 @@
+name: Hotfix WH-03 WH-06 Linux validation
+
+on:
+  push:
+    branches: [ci/hotfix-wh0306-linux]
+    paths: ['.github/hotfix-wh0306.trigger']
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Exact-source Go and PG17 validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      SOURCE_SHA: fdc3267195adc0b5a3ea370903060fbc7566028b
+      BASE_SHA: de4417266a7cad3935e207bd1922f4269dc40f69
+      MERGED_SHA: e18bc65dcb9c66331f9cfa45d94a89c9bd2719ec
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+    defaults:
+      run:
+        shell: bash
+        working-directory: backend
+    steps:
+      - name: Check out fixed Hotfix source
+        uses: actions/checkout@v7
+        with:
+          ref: fdc3267195adc0b5a3ea370903060fbc7566028b
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact source and four-file scope
+        working-directory: .
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          expected=$(printf '%s\n' backend/internal/notifications/postgres.go backend/internal/notifications/postgres_test.go docs/architecture/OPS-01-WEBHOOK-QUEUE-REVIEW.md docs/architecture/OPS-03-COMPENSATION.md | LC_ALL=C sort)
+          actual=$(git diff --name-only "$BASE_SHA" HEAD | LC_ALL=C sort)
+          printf '%s\n' "$actual"
+          test "$actual" = "$expected"
+          git diff --check "$BASE_SHA" HEAD
+          git fetch --no-tags --depth=1 origin "$MERGED_SHA"
+          git diff --exit-code "$MERGED_SHA" HEAD -- backend/internal/notifications/postgres.go backend/internal/notifications/postgres_test.go docs/architecture/OPS-01-WEBHOOK-QUEUE-REVIEW.md docs/architecture/OPS-03-COMPENSATION.md
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Verify Linux and PostgreSQL toolchain
+        run: |
+          set -euo pipefail
+          go version
+          test "$(go env GOVERSION)" = go1.26.11
+          test "$(go env GOOS)" = linux
+          test "$(go env GOARCH)" = amd64
+          docker exec '${{ job.services.postgres.id }}' psql -U postgres -d una_seller_test -c 'SHOW server_version;'
+          docker exec '${{ job.services.postgres.id }}' psql -U postgres -d una_seller_test -Atc 'SHOW server_version_num;' | grep -Eq '^17[0-9]{4}$'
+      - name: Formatting, vet, full Go test and build
+        run: |
+          set -euo pipefail
+          unformatted=$(gofmt -l .)
+          test -z "$unformatted" || { printf '%s\n' "$unformatted"; exit 1; }
+          go vet ./...
+          go test -p 1 -count=1 ./...
+          go build ./...
+      - name: Explicit category and Hotfix test evidence
+        run: |
+          set -euo pipefail
+          go test -v -p 1 -count=1 ./internal/cbtcategory
+          go test -v -p 1 -count=1 -run '^(TestNotificationPrunesCompensationReceiptsEarlierPostgres|TestNotificationPostgresACKAndCapacity)$' ./internal/notifications | tee "$RUNNER_TEMP/hotfix-focused.log"
+          grep -q '^--- PASS: TestNotificationPrunesCompensationReceiptsEarlierPostgres' "$RUNNER_TEMP/hotfix-focused.log"
+          grep -q '^--- PASS: TestNotificationPostgresACKAndCapacity' "$RUNNER_TEMP/hotfix-focused.log"
+      - name: Seed PostgreSQL restart fixture
+        env:
+          TEST_RESTART_PHASE: before
+        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart)$' ./internal/collections ./internal/meli ./internal/notifications
+      - name: Verify offline ACK and restart PostgreSQL
+        run: |
+          set -euo pipefail
+          container='${{ job.services.postgres.id }}'
+          docker stop "$container"
+          trap 'docker start "$container" >/dev/null 2>&1 || true' EXIT
+          TEST_RESTART_PHASE=down go test -v -count=1 -run '^TestNotificationPostgresRestart$' ./internal/notifications
+          docker start "$container"
+          trap - EXIT
+          for attempt in $(seq 1 30); do
+            if docker exec "$container" pg_isready -U postgres -d una_seller_test >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Verify PostgreSQL restart persistence
+        env:
+          TEST_RESTART_PHASE: after
+        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart)$' ./internal/collections ./internal/meli ./internal/notifications
+      - name: Build and verify Linux candidate
+        env:
+          GOOS: linux
+          GOARCH: amd64
+          GOAMD64: v1
+          CGO_ENABLED: '0'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          mkdir -p "$RUNNER_TEMP/hotfix-artifact"
+          go build -buildvcs=true -trimpath -o "$RUNNER_TEMP/hotfix-artifact/una-seller-api" ./cmd/api
+          cd "$RUNNER_TEMP/hotfix-artifact"
+          go version -m una-seller-api | tee buildinfo.txt
+          grep -Eq "^[[:space:]]*build[[:space:]]+vcs\.revision=$SOURCE_SHA$" buildinfo.txt
+          grep -Eq '^[[:space:]]*build[[:space:]]+vcs\.modified=false$' buildinfo.txt
+          grep -Eq '^[[:space:]]*build[[:space:]]+GOOS=linux$' buildinfo.txt
+          grep -Eq '^[[:space:]]*build[[:space:]]+GOARCH=amd64$' buildinfo.txt
+          sha256sum una-seller-api | tee SHA256SUMS
+      - name: Upload verified candidate only
+        uses: actions/upload-artifact@v4
+        with:
+          name: una-seller-wh0306-linux-fdc32671
+          path: ${{ runner.temp }}/hotfix-artifact/
+          if-no-files-found: error
+          retention-days: 1
