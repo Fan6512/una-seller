@@ -16,7 +16,7 @@ type BillingProbeReport struct {
 	OrderStatus        string                  `json:"order_status"`
 	MerchandiseUSD     string                  `json:"merchandise_usd,omitempty"`
 	Available          bool                    `json:"billing_available"`
-	TaxDetailsArrayPresent bool                   `json:"tax_details_complete"`
+	TaxDetailsArrayPresent bool                   `json:"tax_details_array_present"`
 	Payments           []billingProbePayment   `json:"payments"`
 	Charges            []billingProbeCharge    `json:"charges"`
 	Taxes              []BillingTax            `json:"taxes"`

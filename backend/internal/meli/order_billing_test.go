@@ -732,7 +732,7 @@ func parseBillingShipping(raw []byte, child string) (buyer, sellerNet string) {
 	return buyer, sellerNet
 }
 
-func TestParseBillingPreviewTaxDetailsArrayPresentness(t *testing.T) {
+func TestParseBillingPreviewTaxDetailsArrayPresence(t *testing.T) {
 	cases := []struct { name, raw string; want bool }{
 		{"explicit empty array", `{"results":[{"order_id":10001,"payment_info":[{"status":"approved","money_release_status":"pending","tax_details":[]}],"details":[]}]}`, true},
 		{"null tax details", `{"results":[{"order_id":10001,"payment_info":[{"status":"approved","money_release_status":"pending","tax_details":null}],"details":[]}]}`, false},
@@ -742,7 +742,7 @@ func TestParseBillingPreviewTaxDetailsArrayPresentness(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			page, err := parseBillingPreview([]byte(tc.raw), []string{"10001"})
 			if err != nil || len(page.Items) != 1 || page.Items[0].TaxDetailsArrayPresent != tc.want {
-				t.Fatalf("tax details completeness = %+v, err=%v; want %v", page.Items, err, tc.want)
+				t.Fatalf("tax details array presence = %+v, err=%v; want array-present=%v", page.Items, err, tc.want)
 			}
 		})
 	}

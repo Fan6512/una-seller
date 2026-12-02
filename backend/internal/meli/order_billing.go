@@ -74,7 +74,7 @@ type BillingOrderPreview struct {
 	Available          bool                 `json:"available"`
 	Payments           []BillingPayment     `json:"payments"`
 	Taxes              []BillingTax         `json:"taxes"`
-	TaxDetailsArrayPresent bool                 `json:"tax_details_complete"`
+	TaxDetailsArrayPresent bool                 `json:"tax_details_array_present"`
 	Charges            []BillingCharge      `json:"charges"`
 	Reconciliation     string               `json:"reconciliation"`
 	ChargeGroups       []BillingChargeGroup `json:"charge_groups,omitempty"`
