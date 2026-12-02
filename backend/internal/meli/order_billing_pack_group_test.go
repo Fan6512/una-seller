@@ -109,7 +109,7 @@ func TestPackGroupProbeReadOnly(t *testing.T) {
 		otherPack bool
 		code      int
 	}{
-		{"single", 1, false, 200}, {"shared", 2, false, 200}, {"multi_pack", 2, true, 200}, {"partial_cache", 2, false, 200}, {"order_401", 1, false, 200}, {"auth_changed", 1, false, 200}, {"group_changed", 1, false, 200}, {"request_busy", 1, false, 200}, {"shared_coordination", 1, false, 200},
+		{"single", 1, false, 200}, {"shared", 2, false, 200}, {"multi_pack", 2, true, 200}, {"partial_cache", 2, false, 200}, {"stale_cache", 1, false, 200}, {"pack_500", 1, false, 200}, {"bonus", 1, false, 200}, {"refund", 1, false, 200}, {"order_401", 1, false, 200}, {"auth_changed", 1, false, 200}, {"group_changed", 1, false, 200}, {"request_busy", 1, false, 200}, {"shared_coordination", 1, false, 200},
 		{"shipment_401", 2, false, 401}, {"shipment_403", 2, false, 403}, {"shipment_204", 2, false, 204}, {"shipment_429", 2, false, 429},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -132,6 +132,11 @@ func TestPackGroupProbeReadOnly(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if tc.name == "stale_cache" {
+				if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET billing_snapshot=jsonb_build_object('shipment_id','80001','preview',jsonb_build_object('order_id','10001','available',true,'checked_at',last_updated-interval '1 hour','charges','[]'::jsonb)) WHERE store_id=$1 AND order_id='10001'`, store); err != nil {
+					t.Fatal(err)
+				}
+			}
 			var before string
 			if err := db.QueryRow(ctx, `SELECT row_to_json(c)::text FROM app.meli_store_connections c WHERE id=$1`, store).Scan(&before); err != nil {
 				t.Fatal(err)
@@ -150,6 +155,10 @@ func TestPackGroupProbeReadOnly(t *testing.T) {
 				}
 				switch {
 				case r.URL.Path == "/marketplace/orders/pack/20001":
+					if tc.name == "pack_500" {
+						w.WriteHeader(500)
+						return
+					}
 					if tc.name == "auth_changed" {
 						if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=now()-interval '1 hour' WHERE id=$1`, store); err != nil {
 							t.Error("fixture authorization update failed")
@@ -214,7 +223,13 @@ func TestPackGroupProbeReadOnly(t *testing.T) {
 						if i > start {
 							fmt.Fprint(w, `,`)
 						}
-						fmt.Fprintf(w, `{"order_id":%d,"payment_info":[],"details":[{"charge_info":{"detail_id":%d,"detail_type":"CHARGE","detail_sub_type":"CVMPI","detail_amount":1,"debited_from_operation":"YES"},"currency_info":{"currency_id":"USD"},"sales_info":[{"order_id":%d,"operation_id":%d}]}]}`, 10000+i, 70000+i, 10000+i, 90000+i)
+						chargeType := "CHARGE"
+						if tc.name == "bonus" {
+							chargeType = "BONUS"
+						} else if tc.name == "refund" {
+							chargeType = "REFUND"
+						}
+						fmt.Fprintf(w, `{"order_id":%d,"payment_info":[],"details":[{"charge_info":{"detail_id":%d,"detail_type":"%s","detail_sub_type":"CVMPI","detail_amount":1,"debited_from_operation":"YES"},"currency_info":{"currency_id":"USD"},"sales_info":[{"order_id":%d,"operation_id":%d}]}]}`, 10000+i, 70000+i, chargeType, 10000+i, 90000+i)
 					}
 					fmt.Fprint(w, `]}`)
 				default:
@@ -263,7 +278,7 @@ func TestPackGroupProbeReadOnly(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			if !report.PackMatches || len(report.Shipments) != 1 || report.Shipments[0].Matches != (tc.code == 200) || report.NetComputable {
+			if report.PackMatches != (tc.name != "pack_500") || len(report.Shipments) != 1 || report.Shipments[0].Matches != (tc.code == 200) || report.NetComputable {
 				t.Fatalf("invalid report: %+v", report)
 			}
 			if tc.code == 429 {
@@ -278,8 +293,32 @@ func TestPackGroupProbeReadOnly(t *testing.T) {
 						t.Fatal("cache not reused")
 					}
 				}
-				if tc.code == 200 && tc.name != "order_401" && report.ScopeCounts["order_scoped"] != fetched {
-					t.Fatalf("complete official membership did not enable only the expected order-scoped charges: %+v", report.ScopeCounts)
+				wantScoped := 0
+				if tc.code == 200 && tc.name != "order_401" && tc.name != "pack_500" && !tc.otherPack {
+					wantScoped = fetched
+				}
+				if report.ScopeCounts["order_scoped"] != wantScoped {
+					t.Fatalf("unexpected order-scoped charges: %+v", report.ScopeCounts)
+				}
+				if tc.name == "stale_cache" && (report.CachedBilling != 0 || report.FetchedBilling != 1) {
+					t.Fatalf("stale snapshot reused: %+v", report)
+				}
+				if tc.otherPack {
+					if report.ScopeCounts["unknown_scope"] != fetched || !strings.Contains(strings.Join(report.Blockers, ","), "cross_pack_operation_scope_incomplete") {
+						t.Fatalf("cross-Pack operation incorrectly attributed: %+v", report)
+					}
+					for _, charge := range report.Charges {
+						if charge.UniqueOrderOperation || charge.Order != "" {
+							t.Fatal("cross-Pack operation promoted without full Billing evidence")
+						}
+					}
+				}
+				if tc.name == "pack_500" && (!strings.Contains(strings.Join(report.Blockers, ","), "pack_response_unavailable") ||
+					strings.Contains(strings.Join(report.Blockers, ","), "pack_membership_mismatch_or_unknown")) {
+					t.Fatalf("provider failure mislabeled as membership mismatch: %+v", report)
+				}
+				if tc.name == "bonus" && !strings.Contains(strings.Join(report.Blockers, ","), "billing_adjustment_review") {
+					t.Fatal("non-refund adjustment lost its review marker")
 				}
 				for _, charge := range report.Charges {
 					if charge.Scope == "order_scoped" && charge.Order == "" {
@@ -298,7 +337,7 @@ func TestPackGroupProbeReadOnly(t *testing.T) {
 				if tc.name == "order_401" {
 					wantForward, wantReturns = false, 0
 				}
-				if r.ForwardMatches != wantForward || r.ReturnShipments != wantReturns || r.NetComputable {
+				if r.ForwardMatches != wantForward || r.ReturnShipments != wantReturns || r.NetComputable || r.HasRefund != (tc.name == "refund") {
 					t.Fatal("return shipment mixed into forward or shared net promoted")
 				}
 			}
@@ -308,7 +347,7 @@ func TestPackGroupProbeReadOnly(t *testing.T) {
 				t.Fatal("connection was written")
 			}
 			wantWrites := 0
-			if tc.name == "partial_cache" {
+			if tc.name == "partial_cache" || tc.name == "stale_cache" {
 				wantWrites = 1
 			}
 			if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_orders WHERE store_id=$1 AND (billing_snapshot IS NOT NULL OR expected_profit_billing_estimate IS NOT NULL OR expected_profit_confirmation IS NOT NULL)`, store).Scan(&writes); err != nil || writes != wantWrites {

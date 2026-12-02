@@ -17,7 +17,10 @@
 - 诊断请求前后以独立当前连接快照复核授权、刷新锁、有效期及映射；结束分类前比较当前订单组及关联货件证据摘要。观察到变化时停止，不刷新 OAuth，不写业务数据。请求与授权变更之间仍存在并发窗口，不宣称跨外部 HTTP 的原子授权。
 - 只复用订单/Pack/Shipment/作用域及当前证据指纹、计算摘要均匹配的估算原始白名单 Billing 输入；不采用估算净额或其成员结论。
 - 429 和请求协调繁忙均立即停止后续请求并返回非零退出；授权快照的数据库故障单独标记 snapshot_unavailable，不伪装成授权变更。detail_id 去重仅限单次 Pack 报告，跨 Pack 报告不可直接累计货件或共享费用。重复 detail 的 sales_info 顺序先规范化再比较。
-- 人工确认与 Billing 估算是独立来源：经核实的 Seller Center 订单级总净额可按现有确认合同另行验收，不因成员 API 401 自动否定；Pack 合计或算术候选不得替代。此轮未修改 FIN-02A/B 确认合同、未执行新的生产查询或写入，新增测试结果以新 HEAD CI 为准。取消组拒绝字段及官方权限原因仍未核实。\n- `InventoryBillingGroups` 是显式的全数据库只读盘点，输出按 owner/store 摘要分组；owner 级跨 store 关联统计属于全库工作量，后续订单规模增长时应优化聚合查询，不能将其结果理解为单店范围。
+- 人工确认与 Billing 估算是独立来源：经核实的 Seller Center 订单级总净额可按现有确认合同另行验收，不因成员 API 401 自动否定；Pack 合计或算术候选不得替代。此轮未修改 FIN-02A/B 确认合同、未执行新的生产查询或写入，新增测试结果以新 HEAD CI 为准。取消组拒绝字段及官方权限原因仍未核实。
+- `InventoryBillingGroups` 是显式的全数据库只读盘点，输出按 owner/store 摘要分组；owner 级跨 store 关联统计属于全库工作量，后续订单规模增长时应优化聚合查询，不能将其结果理解为单店范围。
+
+- 本轮收尾：直接 Billing 快照须有非零 CheckedAt 且不早于订单 last_updated；否则依次尝试当前证据匹配的 attempt/estimate，再批量读取缺失订单。跨 Pack Shipment 不扩大 Billing 读取范围，保留 operation 唯一性未知及订单级费用待核。最终授权快照错误与请求阶段使用同一错误分类；普通 BONUS 等调整单独提示复核，不冒充退款。原生产证据未重新采集。
 
 ## 生产只读群组盘点
 
@@ -120,16 +123,16 @@ UNA_SELLER_BILLING_PACK_GROUP_PROBE_ENABLED=1 api billing-pack-group-probe OWNER
 - 两类关系请求使用 `X-New-Domain: true`；costs 使用 `x-format-new: true`。每个唯一货件每次诊断只读一次成员和 costs。
 - 401、403、404、204 保留明确未知/阻塞状态；只有 200 且完整合法成员集合匹配才确认。响应中的 `observed_*` 是观察数量，非 200 时的 0 不表示真实成员为 0。
 - 429 立即终止本次诊断的后续请求；遵守现有请求门禁、间隔和 Retry-After。工具复用 collector 的 advisory lock，避免与正在执行的 Billing pass 或另一诊断并发重读，但不修改采集器代码或状态。
-- 优先复用已保存 Billing 快照；attempt.preview 仅在绑定证据匹配时复用。其余缺失订单只发一个 <=60 的批次，不重复读取同一批已处理订单。
+- 优先复用身份匹配且 CheckedAt 不早于订单 last_updated 的 Billing 快照；attempt.preview 仅在绑定证据匹配时复用，estimate 仅复用指纹和摘要有效的原始 Billing 输入。其余缺失订单只发一个 <=60 的批次，不重复读取同一批已处理订单。
 - 所有 detail 全组去重；相同内容仅保留一笔，内容冲突拒绝核算。operation 映射冲突也不能当作订单级费用。输出 detail、Pack、Shipment、订单及 operation 摘要，保留 type、subtype、currency、amount、YES/NO 和冲正标记。
-- `order_scoped` 需要唯一订单、唯一 operation、相符引用及已核对成员；`pack_scoped`、`shipment_scoped`、`shared_multi_order`、`unknown_scope` 均不分摊。CCSI 即使只有一个 sales 引用，也保留在货件层；不会复制到每单。
+- `order_scoped` 需要唯一订单、唯一 operation、相符引用、已核对成员及 `debited_from_operation=YES`；跨 Pack Shipment 的 operation 证据不完整时保持 unknown_scope，不额外读取其他 Pack 的 Billing。`pack_scoped`、`shipment_scoped`、`shared_multi_order`、`unknown_scope` 均不分摊。CCSI 即使只有一个 sales 引用，也不升级为订单级费用；不会复制到每单。
 - 本工具只诊断归属，`net_computable` 保守为 false。即便费用可以标记 order_scoped，也不自动证明完整净额、预计净额确认或实际结算。没有新增计算算法，没有生产写接口。
 
 ## 定向测试与验证
 
 使用专属 PostgreSQL 17.12，监听本机 55574，仅合成 fixture。未在生产创建测试订单。
 
-覆盖单订单、多订单同 Pack/Shipment、多 Pack 同 Shipment、佣金与 CCSI 区别、完整成员 401/403/204/404/429/500、逐单关系 401 后继续独立完整成员核对、return 与 forward 分离、detail 去重及冲突拒绝、部分缓存只取缺失批次、外部 owner 拒绝、超过 60 单请求前拒绝、过期授权不刷新、连接及财务缓存不写入、脱敏输出。
+覆盖单订单、多订单同 Pack/Shipment、多 Pack 同 Shipment、佣金与 CCSI 区别、完整成员 401/403/204/404/429/500、逐单关系 401 后继续独立完整成员核对、return 与 forward 分离、detail 去重及冲突拒绝、部分缓存只取缺失批次、外部 owner 拒绝、超过 60 单请求前拒绝、过期授权不刷新、连接及财务缓存不写入、脱敏输出；复审新增请求繁忙立即停止、共享协调器只读保护、组外引用、非借记费用、SalesRefs 顺序归一、授权/订单组变化、估算摘要失效、过期快照重新读取、跨 Pack operation 拒绝升级、Pack 500 错误分类、BONUS 与 REFUND 区分。新增用例结果以最终 HEAD CI 为准。
 
 ```text
 go test ./internal/meli ./cmd/api -run '^(TestPackGroup|TestBillingProbe|TestRedactBillingProbe|TestBillingExpectedNetCandidate|TestBillingEstimatedNet|TestBillingEstimate|TestBillingCollector)' -count=1
@@ -137,7 +140,7 @@ go vet ./internal/meli ./cmd/api
 git diff --check
 ```
 
-原基线定向测试记录为 12 个顶层测试；PackGroupProbeReadOnly 原有 11 个集成子场景。本次复审补充请求繁忙立即停止、共享协调器只读保护、规范化重复 detail、组外引用、非借记费用及完整成员到订单级分类断言。上述新增用例以新 HEAD CI 结果为准，不沿用旧 HEAD 的 PASS 结论。原基线 meli 包退出码 0，cmd/api 编译、go vet、go build ./cmd/api、git diff --check 均通过；未运行全仓测试或客户端测试，未做真实退款/冲正链验收。
+原基线定向测试记录为 12 个顶层测试；PackGroupProbeReadOnly 原有 11 个集成子场景；上一轮增至 13 个，本轮增至 17 个（新增 stale_cache、pack_500、bonus、refund）。本次复审补充请求繁忙立即停止、共享协调器只读保护、规范化重复 detail、组外引用、非借记费用及完整成员到订单级分类断言。上述新增用例以新 HEAD CI 结果为准，不沿用旧 HEAD 的 PASS 结论。原基线 meli 包退出码 0，cmd/api 编译、go vet、go build ./cmd/api、git diff --check 均通过；未运行全仓测试或客户端测试，未做真实退款/冲正链验收。
 
 ## 八项结论
 

@@ -97,6 +97,7 @@ type BillingGroupCharge struct {
 type packGroupLocal struct {
 	id, pack, shipment, seller, status string
 	billing                            BillingOrderPreview
+	operationScopeIncomplete           bool
 }
 type packGroupMember struct {
 	Order    json.Number `json:"order_id"`
@@ -252,18 +253,18 @@ func packGroupCharges(local []packGroupLocal, membership map[string]bool) ([]Bil
 				}
 				order = r.OrderID
 			}
-			if baseValid && valid && validRefs && len(refs) > 1 {
+			uniqueOrderOperation := valid && validRefs && len(refs) == 1 && len(operations) == 1 &&
+				!byOrder[order].operationScopeIncomplete
+			if valid && validRefs && len(refs) > 1 {
 				scope = "shared_multi_order"
 			} else if valid {
 				switch {
-				case len(refs) > 1:
-					scope = "shared_multi_order"
 				case c.Subtype == "CCSI":
 					// A sales reference is not an allocation.
 					if c.ShipmentID != "" && shipmentCounts[c.ShipmentID] > 0 {
 						scope = "shipment_scoped"
 					}
-				case len(refs) == 1 && len(operations) == 1 && membership[order] && c.DebitedFromOperation == "YES":
+				case uniqueOrderOperation && membership[order] && c.DebitedFromOperation == "YES":
 					scope = "order_scoped"
 				case len(refs) == 0 && c.ShipmentID != "" && shipmentCounts[c.ShipmentID] > 0:
 					scope = "shipment_scoped"
@@ -275,7 +276,7 @@ func packGroupCharges(local []packGroupLocal, membership map[string]bool) ([]Bil
 				order = ""
 			}
 			counts[scope]++
-			x := BillingGroupCharge{Detail: packGroupHash(c.DetailID), Scope: scope, Order: packGroupHash(order), Type: packGroupClass(c.Type, "CHARGE", "BONUS", "REFUND"), Subtype: packGroupClass(c.Subtype, "CCSI", "CVMPI", "CVMPCB", "CVMLCB", "CV"), Currency: packGroupClass(c.Currency, "USD", "BRL", "MXN", "ARS", "CLP", "COP", "PEN"), Amount: c.Amount, Debited: packGroupClass(c.DebitedFromOperation, "YES", "NO"), Reversal: c.ReversalOf != "", Pack: packGroupHash(c.PackID), Shipment: packGroupHash(c.ShipmentID), UniqueOrderOperation: valid && validRefs && len(refs) == 1 && len(operations) == 1}
+			x := BillingGroupCharge{Detail: packGroupHash(c.DetailID), Scope: scope, Order: packGroupHash(order), Type: packGroupClass(c.Type, "CHARGE", "BONUS", "REFUND"), Subtype: packGroupClass(c.Subtype, "CCSI", "CVMPI", "CVMPCB", "CVMLCB", "CV"), Currency: packGroupClass(c.Currency, "USD", "BRL", "MXN", "ARS", "CLP", "COP", "PEN"), Amount: c.Amount, Debited: packGroupClass(c.DebitedFromOperation, "YES", "NO"), Reversal: c.ReversalOf != "", Pack: packGroupHash(c.PackID), Shipment: packGroupHash(c.ShipmentID), UniqueOrderOperation: uniqueOrderOperation}
 			for id := range refs {
 				x.RefOrders = append(x.RefOrders, packGroupHash(id))
 			}
@@ -401,7 +402,7 @@ func (s *Service) ProbeBillingPackGroup(ctx context.Context, owner, store string
 	if err != nil {
 		return out, err
 	}
-	rows, err := tx.Query(ctx, `SELECT o.order_id,COALESCE(o.pack_id,''),COALESCE(o.shipment_id,''),o.seller_id,o.status,o.billing_snapshot,
+	rows, err := tx.Query(ctx, `SELECT o.order_id,COALESCE(o.pack_id,''),COALESCE(o.shipment_id,''),o.seller_id,o.status,o.last_updated,o.billing_snapshot,
 o.expected_profit_billing_attempt,o.expected_profit_billing_estimate,`+expectedProfitEvidence+`
 FROM app.meli_orders o JOIN app.meli_store_connections c ON c.id=o.store_id
 WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_id=$4 AND o.pack_id=$5 ORDER BY o.order_id LIMIT 61`, store, scope.Site, scope.Logistic, child, pack)
@@ -416,7 +417,8 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 		var o packGroupLocal
 		var data, attempt, estimate []byte
 		var evidence string
-		if err = rows.Scan(&o.id, &o.pack, &o.shipment, &o.seller, &o.status, &data, &attempt, &estimate, &evidence); err != nil {
+		var lastUpdated time.Time
+		if err = rows.Scan(&o.id, &o.pack, &o.shipment, &o.seller, &o.status, &lastUpdated, &data, &attempt, &estimate, &evidence); err != nil {
 			rows.Close()
 			return out, err
 		}
@@ -426,7 +428,8 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 				rows.Close()
 				return out, ErrOrderBillingInvalid
 			}
-			if cached.ShipmentID == o.shipment && cached.Preview.OrderID == o.id && cached.Preview.Available && cached.Preview.CheckedAt != nil {
+			if cached.ShipmentID == o.shipment && cached.Preview.OrderID == o.id && cached.Preview.Available && cached.Preview.CheckedAt != nil &&
+				!cached.Preview.CheckedAt.IsZero() && !cached.Preview.CheckedAt.Before(lastUpdated) {
 				o.billing = cached.Preview
 				out.CachedBilling++
 			}
@@ -541,8 +544,10 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 	out.HasFamilyPack = official.Family != ""
 	out.HasStatusDetail = len(official.Detail) > 0 && string(official.Detail) != "null"
 	out.PackStatus = packGroupClass(official.Status, "paid", "cancelled", "released", "pending", "closed")
-	if code == 200 && readErr != nil {
+	if code == 200 && errors.Is(readErr, ErrListingResponse) {
 		out.Blockers = append(out.Blockers, "pack_response_unparseable")
+	} else if code != 200 || readErr != nil {
+		out.Blockers = append(out.Blockers, "pack_response_unavailable")
 	} else if !matches {
 		out.Blockers = append(out.Blockers, "pack_membership_mismatch_or_unknown")
 	}
@@ -635,9 +640,22 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 			ok = false
 		}
 		r.Shipment = packGroupHash(id)
-		for _, o := range local {
+		// This probe reads Billing only for the selected Pack. Even complete
+		// Shipment membership cannot prove operation uniqueness across Packs.
+		crossPack := r.Packs > 1
+		for _, member := range all {
+			if member.pack != pack {
+				crossPack = true
+			}
+		}
+		if crossPack {
+			out.Blockers = append(out.Blockers, "cross_pack_operation_scope_incomplete")
+		}
+		for i := range local {
+			o := &local[i]
 			if o.shipment == id {
-				verified[o.id] = verified[o.id] && ok
+				o.operationScopeIncomplete = crossPack
+				verified[o.id] = verified[o.id] && ok && !crossPack
 			}
 		}
 		if !ok {
@@ -768,10 +786,16 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 		r.BillingAvailable = o.billing.Available
 		r.HasTax = len(o.billing.Taxes) > 0
 		r.HasRefund = o.status == "refunded" || o.status == "partially_refunded"
+		hasOtherAdjustment := false
 		for _, c := range o.billing.Charges {
-			if c.ReversalOf != "" || c.Type != "CHARGE" {
+			if c.ReversalOf != "" || c.Type == "REFUND" {
 				r.HasRefund = true
+			} else if c.Type != "CHARGE" {
+				hasOtherAdjustment = true
 			}
+		}
+		if hasOtherAdjustment {
+			out.Blockers = append(out.Blockers, "billing_adjustment_review")
 		}
 		if !o.billing.Available {
 			out.Blockers = append(out.Blockers, "billing_incomplete")
@@ -789,8 +813,7 @@ WHERE o.store_id=$1::uuid AND o.site_id=$2 AND o.logistic_type=$3 AND o.seller_i
 		return out, ErrOrderAuthorizationChanged
 	}
 	if err := checkCurrent(); err != nil {
-		out.Blockers = append(out.Blockers, "authorization_changed_stop")
-		return out, err
+		return out, stopRead(err)
 	}
 	out.Charges, out.ScopeCounts, err = packGroupCharges(local, verified)
 	if err != nil {
