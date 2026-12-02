@@ -129,9 +129,9 @@ func parseBillingPreview(raw []byte, requested []string) (BillingPreviewPage, er
 		Results []struct {
 			OrderID     json.Number `json:"order_id"`
 			PaymentInfo []struct {
-				PaymentID          json.Number `json:"payment_id"`
-				Status             string      `json:"status"`
-				MoneyReleaseStatus string      `json:"money_release_status"`
+				PaymentID          json.Number     `json:"payment_id"`
+				Status             string          `json:"status"`
+				MoneyReleaseStatus string          `json:"money_release_status"`
 				BaseAmountUSD      json.Number     `json:"base_amount_usd"`
 				TaxDetails         json.RawMessage `json:"tax_details"`
 			} `json:"payment_info"`
