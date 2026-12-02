@@ -55,7 +55,7 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 			WHEN '10002' THEN jsonb_build_object(
 				'evidence',`+expectedProfitEvidence+`,'state','billing_read',
 				'billing_attempts',1,'relation_attempts',0,'retry_unix',0,
-				'preview',jsonb_build_object('order_id','10002','available',true,'checked_at',$2))
+				'preview',jsonb_build_object('order_id','10002','available',true,'checked_at',$2::timestamptz))
 			WHEN '10003' THEN jsonb_build_object(
 				'evidence',`+expectedProfitEvidence+`,'state','review',
 				'billing_attempts',3,'relation_attempts',3,'retry_unix',0,
