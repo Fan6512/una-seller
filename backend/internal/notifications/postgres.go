@@ -301,7 +301,12 @@ func (p PostgresInbox) stats(ctx context.Context, appID string, topics []string)
 func (p PostgresInbox) prune(ctx context.Context) error {
 	_, err := p.DB.Exec(ctx, `
 		WITH old_receipts AS (
-			SELECT id FROM app.meli_notification_inbox WHERE enqueued_at < now()-interval '7 days'
+			-- Compensation receipts only suppress the 30/60-minute sweep cadence;
+			-- keep a two-hour dedupe window. Official and missed-feed receipts
+			-- retain the seven-day delivery/replay dedupe window.
+			SELECT id FROM app.meli_notification_inbox
+			WHERE (source='compensation' AND enqueued_at < now()-interval '2 hours')
+			   OR (source IN ('webhook','missed_feed') AND enqueued_at < now()-interval '7 days')
 			ORDER BY enqueued_at,id LIMIT 500 FOR UPDATE SKIP LOCKED
 		), receipts AS (
 			DELETE FROM app.meli_notification_inbox WHERE id IN (SELECT id FROM old_receipts)
