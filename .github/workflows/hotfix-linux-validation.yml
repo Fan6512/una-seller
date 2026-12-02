@@ -1,9 +1,9 @@
-name: Hotfix WH-03 WH-06 Linux validation
+name: FIN-02A V3 independent Linux validation
 
 on:
   push:
-    branches: [ci/hotfix-wh0306-linux]
-    paths: ['.github/hotfix-wh0306.trigger']
+    branches: [codex/fin02a-v3-linux-ci]
+    paths: ['.github/fin02a-v3.trigger']
 
 permissions:
   contents: read
@@ -28,9 +28,9 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      SOURCE_SHA: fdc3267195adc0b5a3ea370903060fbc7566028b
-      BASE_SHA: de4417266a7cad3935e207bd1922f4269dc40f69
-      MERGED_SHA: e18bc65dcb9c66331f9cfa45d94a89c9bd2719ec
+      SOURCE_SHA: 729072e3dcfb33d89c8ee2c712b8ca008bbc0df9
+      BASE_SHA: fdc3267195adc0b5a3ea370903060fbc7566028b
+      MERGED_SHA: 84e74bc0ef4d63e550ffaa94287f26dbe1a0c79c
       TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
     defaults:
       run:
@@ -40,7 +40,7 @@ jobs:
       - name: Check out fixed Hotfix source
         uses: actions/checkout@v7
         with:
-          ref: fdc3267195adc0b5a3ea370903060fbc7566028b
+          ref: 729072e3dcfb33d89c8ee2c712b8ca008bbc0df9
           fetch-depth: 2
           persist-credentials: false
       - name: Verify exact source and four-file scope
@@ -50,13 +50,12 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(git rev-parse HEAD^)" = "$BASE_SHA"
           test -z "$(git status --porcelain=v1 --untracked-files=all)"
-          expected=$(printf '%s\n' backend/internal/notifications/postgres.go backend/internal/notifications/postgres_test.go docs/architecture/OPS-01-WEBHOOK-QUEUE-REVIEW.md docs/architecture/OPS-03-COMPENSATION.md | LC_ALL=C sort)
-          actual=$(git diff --name-only "$BASE_SHA" HEAD | LC_ALL=C sort)
-          printf '%s\n' "$actual"
-          test "$actual" = "$expected"
+          git diff --stat "$BASE_SHA" HEAD
           git diff --check "$BASE_SHA" HEAD
-          git fetch --no-tags --depth=1 origin "$MERGED_SHA"
-          git diff --exit-code "$MERGED_SHA" HEAD -- backend/internal/notifications/postgres.go backend/internal/notifications/postgres_test.go docs/architecture/OPS-01-WEBHOOK-QUEUE-REVIEW.md docs/architecture/OPS-03-COMPENSATION.md
+          test "$(find backend/migrations -name '*.sql' | wc -l)" = 28
+          test ! -e backend/migrations/0028_meli_listing_tasks.sql
+          test ! -e backend/migrations/0029_meli_listing_sync_runs.sql
+          test ! -e backend/internal/meli/order_billing_pack_group.go
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
@@ -79,13 +78,44 @@ jobs:
           go vet ./...
           go test -p 1 -count=1 ./...
           go build ./...
-      - name: Explicit category and Hotfix test evidence
+      - name: Reviewed V3 clean-break and repeat migration regression
         run: |
           set -euo pipefail
-          go test -v -p 1 -count=1 ./internal/cbtcategory
-          go test -v -p 1 -count=1 -run '^(TestNotificationPrunesCompensationReceiptsEarlierPostgres|TestNotificationPostgresACKAndCapacity)$' ./internal/notifications | tee "$RUNNER_TEMP/hotfix-focused.log"
-          grep -q '^--- PASS: TestNotificationPrunesCompensationReceiptsEarlierPostgres' "$RUNNER_TEMP/hotfix-focused.log"
-          grep -q '^--- PASS: TestNotificationPostgresACKAndCapacity' "$RUNNER_TEMP/hotfix-focused.log"
+          go test -v -p 1 -count=1 -run '^TestBillingCollectorBatchResumeAndProfit$' ./internal/meli | tee "$RUNNER_TEMP/fin02a-migration.log"
+          grep -q '^--- PASS: TestBillingCollectorBatchResumeAndProfit' "$RUNNER_TEMP/fin02a-migration.log"
+          PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -d una_seller_test -v ON_ERROR_STOP=1 -c "DO \$\$ BEGIN IF EXISTS (SELECT 1 FROM pg_tables WHERE schemaname='app' AND tablename IN ('meli_listing_tasks','meli_listing_task_items','meli_listing_sync_runs','meli_listing_sync_run_tasks')) THEN RAISE EXCEPTION '0028/0029 table exists'; END IF; END \$\$;"
+      - name: Production-baseline schema upgrade and preservation proof
+        run: |
+          set -euo pipefail
+          export PGPASSWORD=postgres
+          createdb -h 127.0.0.1 -U postgres fin02a_upgrade
+          for f in migrations/00{01..27}_*.sql; do psql -h 127.0.0.1 -U postgres -d fin02a_upgrade -v ON_ERROR_STOP=1 -f "$f" >/dev/null; done
+          psql -h 127.0.0.1 -U postgres -d fin02a_upgrade -v ON_ERROR_STOP=1 <<'SQL'
+          INSERT INTO app.users(id) VALUES ('00000000-0000-0000-0000-000000000030');
+          INSERT INTO app.meli_store_connections(id,owner_user_id,seller_id,status) VALUES ('00000000-0000-0000-0000-000000000030','00000000-0000-0000-0000-000000000030','v3-isolated','disconnected');
+          INSERT INTO app.meli_orders(store_id,site_id,logistic_type,seller_id,order_id,status,currency_id,total_amount,date_created,last_updated,expected_profit_confirmation,order_profit_confirmation,packing_cost_cny,expected_profit_billing_attempt,expected_profit_billing_estimate)
+          SELECT '00000000-0000-0000-0000-000000000030','MLB','remote','v3-isolated',n::text,'paid','USD',11.28,now(),now(),'{"net_usd":"7.90"}','{"net_usd":"7.90"}',2,jsonb_build_object('algorithm',CASE WHEN n<5 THEN 2 ELSE 3 END,'state',(ARRAY['done','pending','billing_read','review','done'])[n]),'{"amount_usd":"7.90"}' FROM generate_series(1,5) n;
+          INSERT INTO app.meli_order_purchases(store_id,site_id,logistic_type,seller_id,order_id,purchase_order_id,cost_cny) VALUES ('00000000-0000-0000-0000-000000000030','MLB','remote','v3-isolated','1','12345678',16.8);
+          INSERT INTO app.daily_usd_cny_rates(accounting_day,observation_day,raw_rate,locked_rate,source) VALUES ('2001-02-03','2001-02-02',6.68,6.6,'frankfurter_v2_ecb');
+          CREATE TABLE public.before_orders AS SELECT order_id,to_jsonb(o)-'expected_profit_billing_attempt'-'expected_profit_billing_estimate' AS value FROM app.meli_orders o;
+          CREATE TABLE public.before_purchase AS SELECT * FROM app.meli_order_purchases;
+          CREATE TABLE public.before_fx AS SELECT * FROM app.daily_usd_cny_rates;
+          CREATE TABLE public.before_v3 AS SELECT expected_profit_billing_attempt,expected_profit_billing_estimate FROM app.meli_orders WHERE order_id='5';
+          SQL
+          for pass in 1 2; do
+            for f in migrations/*.sql; do psql -h 127.0.0.1 -U postgres -d fin02a_upgrade -v ON_ERROR_STOP=1 -f "$f" >/dev/null; done
+            psql -h 127.0.0.1 -U postgres -d fin02a_upgrade -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$ BEGIN
+          IF (SELECT count(*) FROM app.meli_orders WHERE order_id IN ('1','2','3','4') AND expected_profit_billing_attempt IS NULL AND expected_profit_billing_estimate IS NULL)<>4 THEN RAISE EXCEPTION 'legacy reset failed'; END IF;
+          IF EXISTS ((SELECT order_id,to_jsonb(o)-'expected_profit_billing_attempt'-'expected_profit_billing_estimate' FROM app.meli_orders o EXCEPT SELECT * FROM public.before_orders) UNION ALL (SELECT * FROM public.before_orders EXCEPT SELECT order_id,to_jsonb(o)-'expected_profit_billing_attempt'-'expected_profit_billing_estimate' FROM app.meli_orders o)) THEN RAISE EXCEPTION 'order data changed'; END IF;
+          IF EXISTS ((TABLE app.meli_order_purchases EXCEPT TABLE public.before_purchase) UNION ALL (TABLE public.before_purchase EXCEPT TABLE app.meli_order_purchases)) THEN RAISE EXCEPTION 'purchase changed'; END IF;
+          IF EXISTS ((TABLE app.daily_usd_cny_rates EXCEPT TABLE public.before_fx) UNION ALL (TABLE public.before_fx EXCEPT TABLE app.daily_usd_cny_rates)) THEN RAISE EXCEPTION 'FX changed'; END IF;
+          IF EXISTS ((SELECT expected_profit_billing_attempt,expected_profit_billing_estimate FROM app.meli_orders WHERE order_id='5') EXCEPT TABLE public.before_v3) THEN RAISE EXCEPTION 'V3 changed'; END IF;
+          IF EXISTS (SELECT 1 FROM pg_tables WHERE schemaname='app' AND tablename IN ('meli_listing_tasks','meli_listing_task_items','meli_listing_sync_runs','meli_listing_sync_run_tasks')) THEN RAISE EXCEPTION 'forbidden task tables'; END IF;
+          END $$;
+          SQL
+          done
+          echo 'PG17_UPGRADE DATA_PRESERVATION REPEAT_MIGRATION MIGRATION_SCOPE PASS'
       - name: Seed PostgreSQL restart fixture
         env:
           TEST_RESTART_PHASE: before
@@ -130,7 +160,7 @@ jobs:
       - name: Upload verified candidate only
         uses: actions/upload-artifact@v4
         with:
-          name: una-seller-wh0306-linux-fdc32671
+          name: una-seller-fin02a-v3-linux-729072e3
           path: ${{ runner.temp }}/hotfix-artifact/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
