@@ -84,12 +84,19 @@ export default function CategoryAttributesForm({ category, values, onChange, dis
   const retained = current ? values.filter(value => (value.value || value.unit_id) && !managed.has(value.id) &&
     (value.category_id !== category || !editable.some(rule => rule.id === value.id))) : values.filter(value => !managed.has(value.id));
   const managedRules = rules.filter(rule => managed.has(rule.id));
-  const managedRuleSupported = (rule: CBTAttributeRule) =>
-    (rule.value_type === "number" ||
-      (rule.value_type === "number_unit" && (unitsFor(rule).length > 0 || Boolean(rule.default_unit)))) &&
-    !["CHILD_PK", "CHILD_DEPENDENT"].includes(rule.hierarchy ?? "") &&
-    !["read_only", "fixed", "multivalued", "conditional_required", "size_grid_required"]
-      .some(tag => rule.tags?.[tag]);
+  const managedRuleSupported = (rule: CBTAttributeRule) => {
+    if (["CHILD_PK", "CHILD_DEPENDENT"].includes(rule.hierarchy ?? "") ||
+      ["read_only", "fixed", "multivalued", "conditional_required", "size_grid_required"]
+        .some(tag => rule.tags?.[tag])) return false;
+    if (rule.value_type === "number") return true;
+    if (rule.value_type !== "number_unit") return false;
+    const rawUnits = Array.isArray(rule.allowed_units) ? rule.allowed_units : [];
+    const unitIDs = rawUnits.length
+      ? rawUnits.map(unit => String(unit?.id ?? "").toLowerCase())
+      : [String(rule.default_unit ?? "").toLowerCase()];
+    const metricUnits = rule.id === "PACKAGE_WEIGHT" ? new Set(["g", "kg"]) : new Set(["cm", "mm", "m"]);
+    return unitIDs.some(unit => metricUnits.has(unit));
+  };
   const managedUnsupported = managedRules.filter(rule => !managedRuleSupported(rule));
   const covered = new Set([...editable.map(rule => rule.id),
     ...managedRules.filter(managedRuleSupported).map(rule => rule.id),
