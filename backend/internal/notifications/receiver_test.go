@@ -103,6 +103,20 @@ func TestParseRejectCodes(t *testing.T) {
 	}
 }
 
+func TestParseRejectTopicUsesAllowlistedLabel(t *testing.T) {
+	body := strings.Replace(sample, "marketplace_orders", "items", 1)
+	_, err := parse(strings.NewReader(body), "2069392825111111")
+	if err == nil || parseRejectCode(err) != "unsupported_topic" || parseRejectTopic(err) != "items" {
+		t.Fatalf("unexpected unsupported topic result: code=%q topic=%q err=%v", parseRejectCode(err), parseRejectTopic(err), err)
+	}
+
+	body = strings.Replace(sample, "marketplace_orders", "private-topic-value", 1)
+	_, err = parse(strings.NewReader(body), "2069392825111111")
+	if err == nil || parseRejectTopic(err) != "other" {
+		t.Fatalf("unknown topic label was not redacted: topic=%q err=%v", parseRejectTopic(err), err)
+	}
+}
+
 func TestReceiverLogsFixedRejectReasons(t *testing.T) {
 	var output bytes.Buffer
 	previous := log.Writer()
@@ -119,7 +133,7 @@ func TestReceiverLogsFixedRejectReasons(t *testing.T) {
 	r.Header.Set(ingressHeader, token)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
-	if w.Code != http.StatusBadRequest || !strings.Contains(output.String(), "outcome=invalid_application_id http_status=400") {
+	if w.Code != http.StatusBadRequest || !strings.Contains(output.String(), "outcome=invalid_application_id topic=marketplace_orders http_status=400") {
 		t.Fatalf("400 reason not logged: status=%d logs=%q", w.Code, output.String())
 	}
 	if strings.Contains(output.String(), "1499111111") {
