@@ -21,7 +21,7 @@
 | 生产后端 | 当前运行独立候选 e3f2c038a52dfaf51b723a34b8f4631fe9754c7d（基于 729072e3，仅移植 #157 脱敏日志补丁），Artifact 15690258567，SHA256 20226458886848e7be8c8fa4b7fe96f84ec84db23286f5a3cee1e31b98dc6a49。14:05 部署；17:29:38 仅将 UNA_SELLER_BILLING_COLLECTOR_ENABLED=1 并重启，当前 PID 902078、NRestarts=0，healthz 200、匿名 API 401。#157 部署无迁移；FIN-02A 的 0030 已应用。Collector 当前开启。 |
 | 桌面客户端 | V0.8.0 签名测试版已发布；V0.9.0 版本文件已合并，但签名构建、Tag、Release/OTA 按负责人决定暂缓 |
 | 店铺与账号 | 2026-12-03 生产只读盘点：2 个 UNA Seller 内部 owner、4 条 connected/verified CBT 店铺连接，每条 5 个站点映射；其中 3 家纳入本轮官方授权 scopes 核验，另 1 家仅确认连接状态；不据此推断全部为 UP 店 |
-| 近期 PR | #151–#155、#157 均已合并；#157 独立候选已部署并完成 T+120；#155 V3 已部署且 Collector 已启用，当前进入自然重建；#154 Pack/Shipment 诊断限定范围 PASS、完整费用归属仍 BLOCKED；PUB-06A 已合并但 0028/0029 未应用、Worker 未启用。 |
+| 近期 PR | #151–#155、#157 均已合并；#156 桌面版本自动化 Draft；#158 商品工作台 V2.2 阶段0审计 Draft。#157 独立候选已部署并完成 T+120；#155 V3 已部署且 Collector 已启用，当前进入自然重建；#154 Pack/Shipment 诊断限定范围 PASS、完整费用归属仍 BLOCKED；PUB-06A 已合并但 0028/0029 未应用、Worker 未启用。 |
 | CI 门禁 | #144、#147 均已合并；#147 修复 classifier stdin 传递，补齐失败显式兜底、27 条双调用形式测试及自动计数。Issue #145 跟进上一正式版本 schema 升级演练；#146 跟进 Windows scope 成本优化；#148 跟进候选 self-test 与可信门禁的执行隔离（尚未建立强隔离） |
 
 **生产部署边界：** 当前运行独立候选 e3f2c038a52dfaf51b723a34b8f4631fe9754c7d，非全量 main。#157 仅增加脱敏 reason-code 日志，无业务行为变更。Collector 已开启（仅环境开关变化），无新增迁移；FIN-02A 的 0030 已应用。PUB-06A、0028/0029、商品同步 Worker 和 V0.9.0 客户端发布均未执行。
@@ -81,7 +81,7 @@
 
 ### P3 · 商品工作台 V2.2（阶段0静态审计完成，阶段1待执行）
 
-- **审计基线：** main 9a90c5a57e643fe2841fc34775421fe6b6288aaa；当前 main CI Run 47090631098 SUCCESS；本轮已确认仓库权限 admin。
+- **审计基线：** main 9a90c5a57e643fe2841fc34775421fe2841fc34775421fe6b6288aaa；当前 main CI Run 47090631098 SUCCESS；本轮已确认仓库权限 admin。审计报告与台账更新见 [PR #158（Draft）](https://github.com/Fan6512/una-seller/pull/158)。
 - **阶段0：** SourceProduct / WorkingDraft / OwnProduct 生命周期、ListingFields、SKU 100 本地上限、同步 AI/翻译、UP 创建字段、多站点官方路径、当前刊登尝试防重和桌面 UI 均已完成静态审计。初始 global_net_proceeds USD 映射 PASS；当地货币最终售价和官方 Family 100 SKU 上限仍待 TEST seller 核实。
 - **阶段1：** 复用现有工作稿/产品箱；先完成账户级商品定价、目标净回款计算与快照，再做新版工作台交互和唯一包装属性映射。
 - **阶段2：** 新增最小同款组及成员模型，不合并商品、不做来源历史版本。
