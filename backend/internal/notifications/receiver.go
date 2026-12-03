@@ -83,27 +83,42 @@ func id(raw json.RawMessage) string {
 	return s
 }
 
-type parseRejectReason string
+type parseRejectReason struct {
+	code  string
+	topic string
+}
 
-func (r parseRejectReason) Error() string { return string(r) }
+func (r parseRejectReason) Error() string { return r.code }
 
-const (
-	rejectInvalidJSON          parseRejectReason = "invalid_json"
-	rejectBodyTooLarge         parseRejectReason = "body_too_large"
-	rejectInvalidApplicationID parseRejectReason = "invalid_application_id"
-	rejectInvalidUserID        parseRejectReason = "invalid_user_id"
-	rejectUnsupportedTopic     parseRejectReason = "unsupported_topic"
-	rejectInvalidResourcePath  parseRejectReason = "invalid_resource_path"
-	rejectInvalidResourceID    parseRejectReason = "invalid_resource_id"
-	rejectInvalidReceived      parseRejectReason = "invalid_received"
-)
+func safeTopicCode(topic string) string {
+	switch topic {
+	case "marketplace_orders", "marketplace_shipments", "marketplace_claims",
+		"marketplace_items", "marketplace_questions", "marketplace_messages",
+		"items", "marketplace_item_competition":
+		return topic
+	default:
+		return "other"
+	}
+}
+
+func newParseRejectReason(code, topic string) parseRejectReason {
+	return parseRejectReason{code: code, topic: safeTopicCode(topic)}
+}
 
 func parseRejectCode(err error) string {
 	var reason parseRejectReason
 	if errors.As(err, &reason) {
-		return string(reason)
+		return reason.code
 	}
 	return "invalid_notification"
+}
+
+func parseRejectTopic(err error) string {
+	var reason parseRejectReason
+	if errors.As(err, &reason) {
+		return reason.topic
+	}
+	return "other"
 }
 
 func parse(r io.Reader, appID string) (Event, error) {
@@ -119,38 +134,38 @@ func parse(r io.Reader, appID string) (Event, error) {
 	if err := d.Decode(&in); err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
-			return Event{}, rejectBodyTooLarge
+			return Event{}, newParseRejectReason("body_too_large", in.Topic)
 		}
-		return Event{}, rejectInvalidJSON
+		return Event{}, newParseRejectReason("invalid_json", in.Topic)
 	}
 	if err := d.Decode(new(any)); err != io.EOF {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
-			return Event{}, rejectBodyTooLarge
+			return Event{}, newParseRejectReason("body_too_large", in.Topic)
 		}
-		return Event{}, rejectInvalidJSON
+		return Event{}, newParseRejectReason("invalid_json", in.Topic)
 	}
 	a, u := id(in.ApplicationID), id(in.UserID)
 	if a == "" || a != appID {
-		return Event{}, rejectInvalidApplicationID
+		return Event{}, newParseRejectReason("invalid_application_id", in.Topic)
 	}
 	if u == "" {
-		return Event{}, rejectInvalidUserID
+		return Event{}, newParseRejectReason("invalid_user_id", in.Topic)
 	}
 	prefix, supported := topicPaths[in.Topic]
 	if !supported {
-		return Event{}, rejectUnsupportedTopic
+		return Event{}, newParseRejectReason("unsupported_topic", in.Topic)
 	}
 	resource, ok := strings.CutPrefix(in.Resource, prefix)
 	if !ok {
-		return Event{}, rejectInvalidResourcePath
+		return Event{}, newParseRejectReason("invalid_resource_path", in.Topic)
 	}
 	if !ValidResourceID(in.Topic, resource) {
-		return Event{}, rejectInvalidResourceID
+		return Event{}, newParseRejectReason("invalid_resource_id", in.Topic)
 	}
 	received, err := time.Parse(time.RFC3339Nano, in.Received)
 	if err != nil || received.IsZero() {
-		return Event{}, rejectInvalidReceived
+		return Event{}, newParseRejectReason("invalid_received", in.Topic)
 	}
 	// Retry counters and sent timestamps can vary per delivery. An official ID
 	// is preferred; only when absent use the original received timestamp.
@@ -239,7 +254,7 @@ func NewReceiverForTopics(appID, ingressToken string, sink Sink, topics []string
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
-			log.Printf("notification receiver outcome=%s http_status=400", parseRejectCode(err))
+			log.Printf("notification receiver outcome=%s topic=%s http_status=400", parseRejectCode(err), parseRejectTopic(err))
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
