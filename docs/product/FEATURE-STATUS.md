@@ -20,7 +20,7 @@
 | WH-03/WH-06 Hotfix Linux CI | [Run 46806370917](https://github.com/Fan6512/una-seller/actions/runs/46806370917) SUCCESS；固定源码 fdc32671，Artifact 15568793531，二进制 SHA 与本次 FIN-02A 部署前运行文件一致；当前生产身份见下行 |
 | 生产后端 | 独立源码 e3f2c038a52dfaf51b723a34b8f4631fe9754c7d（基于 729072e3），2026-12-03 14:05 北京时间部署；固定 Artifact 15690258567，运行 SHA256 20226458886848e7be8c8fa4b7fe96f84ec84db23286f5a3cee1e31b98dc6a49；无迁移，配置/unit 未变，Collector=0。T+120 完成：400 全为 unsupported_topic、503 全为 topic_disabled，capacity 拒绝 0，未回滚；[部署回执](../architecture/WH-157-WEBHOOK-REASON-DIAGNOSTICS-DEPLOY-20261203.md) · [前一版回执](../architecture/FIN-02A-V3-PRODUCTION-DEPLOY-20261203.md) |
 | 桌面客户端 | V0.8.0 签名测试版已发布；V0.9.0 版本文件已合并，但签名构建、Tag、Release/OTA 按负责人决定暂缓 |
-| 店铺与账号 | 两个独立账号、两家 UP 店；每家店五个已验证站点映射 |
+| 店铺与账号 | 2026-12-03 生产只读盘点：2 个 UNA Seller 内部 owner、4 条 connected/verified CBT 店铺连接，每条 5 个站点映射；其中 3 家纳入本轮官方授权 scopes 核验，另 1 家仅确认连接状态；不据此推断全部为 UP 店 |
 | 近期 PR | #151、#152、#153、#154、#155 均已于 2026-12-02 Squash Merge；#157 已 Squash Merge `949ea1b8`，其诊断日志候选已部署并完成 T+120；#155 经独立候选部署，Collector 关闭，T+30 核心检查通过、Webhook 保留 WARN；#154 合并提交 `49585b18`，生产只读 Pack/Shipment 诊断限定范围 PASS，完整费用归属仍 BLOCKED；#141/#149/#150 亦已合并；PUB-06A 仍未部署、0028/0029 未应用、Worker 未启用 |
 | CI 门禁 | #144、#147 均已合并；#147 修复 classifier stdin 传递，补齐失败显式兜底、27 条双调用形式测试及自动计数。Issue #145 跟进上一正式版本 schema 升级演练；#146 跟进 Windows scope 成本优化；#148 跟进候选 self-test 与可信门禁的执行隔离（尚未建立强隔离） |
 
@@ -169,7 +169,7 @@
 |---|---|---|
 | BASE-01 | Go + PostgreSQL 基础采集 API、去重、入库读回及按范围 CI | 不代表所有业务模块完成 |
 | AUTH-01 | Windows 登录/退出、重开恢复、双账号切换及核心数据隔离 | API 主动越权、长期 Token 续签、公开注册策略专项验证仍待安全核对 |
-| AUTH-02 | 两家独立 CBT 店铺连接、每店五条 verified 站点映射 | 新店铺重授权、Token 自动续签未专项验收 |
+| AUTH-02 | 生产只读盘点：4 条 connected/verified CBT 店铺连接，分属 2 个内部 owner，每条 5 个站点映射；本轮三店卖家授权 scopes 核验通过 | 第四条连接未纳入本轮官方授权核验；新店铺重授权、Token 自动续签未专项验收 |
 | COL-01 | Amazon 单商品点击采集 → Go 入库 → Windows 采集箱读回 | 复杂变体与图片质量由 COL-02 跟踪 |
 | CBT-01 | C0 官方发布模型、真实只读探针和五站点授权模式识别 | 不包含图片上传、商品创建或官方写权限 |
 | OPS-01 | Webhook 统一入口、持久队列、Worker 基础设施及 0014–0020 | 基础设施范围完成；#153 将 compensation 回执保留期调整为 2 小时、其他 source 默认 7 天，已部署并完成容量恢复验收。主题启用、ACK、自然样本及遗漏回放仍由 WH-03/WH-06 按范围跟踪 |
