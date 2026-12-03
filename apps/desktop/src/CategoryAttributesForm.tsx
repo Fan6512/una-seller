@@ -83,18 +83,24 @@ export default function CategoryAttributesForm({ category, values, onChange, dis
     .map(value => [value.id, value]));
   const retained = current ? values.filter(value => (value.value || value.unit_id) && !managed.has(value.id) &&
     (value.category_id !== category || !editable.some(rule => rule.id === value.id))) : values.filter(value => !managed.has(value.id));
+  const managedRules = rules.filter(rule => managed.has(rule.id));
+  const managedRuleSupported = (rule: CBTAttributeRule) =>
+    (rule.value_type === "number" ||
+      (rule.value_type === "number_unit" && (unitsFor(rule).length > 0 || Boolean(rule.default_unit)))) &&
+    !["CHILD_PK", "CHILD_DEPENDENT"].includes(rule.hierarchy ?? "") &&
+    !["read_only", "fixed", "multivalued", "conditional_required", "size_grid_required"]
+      .some(tag => rule.tags?.[tag]);
+  const managedUnsupported = managedRules.filter(rule => !managedRuleSupported(rule));
   const covered = new Set([...editable.map(rule => rule.id),
-    ...rules.filter(rule => managed.has(rule.id) &&
-      (rule.value_type === "number" || (rule.value_type === "number_unit" && (unitsFor(rule).length > 0 || Boolean(rule.default_unit)))) &&
-      rule.hierarchy !== "CHILD_DEPENDENT" && !["read_only","fixed","multivalued"].some(tag => rule.tags?.[tag]))
-      .map(rule => rule.id),
+    ...managedRules.filter(managedRuleSupported).map(rule => rule.id),
     ...(hasVariants ? rules.filter(rule => rule.hierarchy === "CHILD_PK" && variantRuleEditable(rule)).map(rule => rule.id) : [])]);
   const deferredRequired = [...new Set([...(current?.technical_requirements ?? []),
     ...rules.filter(rule => requiredAttribute(rule)).map(rule => rule.id)])].filter(id => !covered.has(id));
   const platformManaged = (rule?: CBTAttributeRule) => Boolean(rule &&
     (rule.hierarchy === "CHILD_DEPENDENT" || rule.tags?.read_only || rule.tags?.fixed || rule.tags?.hidden));
   const special = current && (!current.technical_specs_verified || current.special_requirements ||
-    deferredRequired.length > 0 || commonRules.some(rule => !covered.has(rule.id) && !platformManaged(rule)));
+    deferredRequired.length > 0 || managedUnsupported.length > 0 ||
+    commonRules.some(rule => !covered.has(rule.id) && !platformManaged(rule)));
   const recordKey = (value: CategoryAttributeValue) => value.category_id + ":" + value.id;
 
   function setField(id: string, value: string, valueID?: string, unitID?: string) {
@@ -118,6 +124,10 @@ export default function CategoryAttributesForm({ category, values, onChange, dis
       </>}
       {special && <p className="listing-validation" role="status">该分类存在特殊官方要求，需要在刊登前进一步校验。
         {!current.technical_specs_verified && " 补充技术规范尚未核实。"}</p>}
+      {managedUnsupported.length > 0 && <p className="listing-validation" role="status">
+        当前类目的包装属性不能由统一包装字段安全映射：{managedUnsupported.map(rule => display(rule.name || rule.id)).join("、")}。
+        官方层级、数值类型或限制不兼容；刊登前需要核实，系统不会伪造映射。
+      </p>}
       {deferredRequired.length > 0 && <p className="listing-validation">必填项，刊登前核实：{deferredRequired.map(id => {
         const names = current.technical_requirement_names;
         const rule = rules.find(r => r.id === id);
