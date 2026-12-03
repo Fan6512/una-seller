@@ -1,0 +1,68 @@
+name: WH-157 independent Linux build
+
+on:
+  push:
+    branches: [codex/wh157-linux-build]
+    paths: ['.github/workflows/wh157-linux-build.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      SOURCE_SHA: e3f2c038a52dfaf51b723a34b8f4631fe9754c7d
+      BASE_SHA: 729072e3dcfb33d89c8ee2c712b8ca008bbc0df9
+    steps:
+      - name: Check out exact production candidate
+        uses: actions/checkout@v7
+        with:
+          ref: e3f2c038a52dfaf51b723a34b8f4631fe9754c7d
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify fixed source and two-file scope
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          expected=$(printf '%s\n' backend/internal/notifications/receiver.go backend/internal/notifications/receiver_test.go)
+          test "$(git diff --name-only "$BASE_SHA" HEAD)" = "$expected"
+          git diff --check "$BASE_SHA" HEAD
+          test "$(git rev-parse HEAD:backend/internal/notifications/receiver.go)" = 383bd4763aa05002f204be32248db0c5d3eb5b55
+          test "$(git rev-parse HEAD:backend/internal/notifications/receiver_test.go)" = 06834562f90ddbbe9ebdc1426e22f90011e64ce3
+          git diff --exit-code "$BASE_SHA" HEAD -- backend/migrations
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Build and verify Linux candidate
+        working-directory: backend
+        env:
+          GOOS: linux
+          GOARCH: amd64
+          GOAMD64: v1
+          CGO_ENABLED: '0'
+        run: |
+          set -euo pipefail
+          test "$(go env GOVERSION)" = go1.26.11
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          mkdir -p "$RUNNER_TEMP/hotfix-artifact"
+          go build -buildvcs=true -trimpath -o "$RUNNER_TEMP/hotfix-artifact/una-seller-api" ./cmd/api
+          cd "$RUNNER_TEMP/hotfix-artifact"
+          go version -m una-seller-api | tee buildinfo.txt
+          grep -Eq "^[[:space:]]*build[[:space:]]+vcs\.revision=$SOURCE_SHA$" buildinfo.txt
+          grep -Eq '^[[:space:]]*build[[:space:]]+vcs\.modified=false$' buildinfo.txt
+          grep -Eq '^[[:space:]]*build[[:space:]]+GOOS=linux$' buildinfo.txt
+          grep -Eq '^[[:space:]]*build[[:space:]]+GOARCH=amd64$' buildinfo.txt
+          sha256sum una-seller-api | tee SHA256SUMS
+      - name: Upload verified Linux candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: una-seller-wh157-linux-e3f2c038
+          path: ${{ runner.temp }}/hotfix-artifact/
+          if-no-files-found: error
+          retention-days: 7
