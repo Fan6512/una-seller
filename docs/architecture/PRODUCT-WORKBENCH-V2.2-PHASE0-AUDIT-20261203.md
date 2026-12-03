@@ -38,7 +38,7 @@ V2.2 不需要推倒现有商品数据模型重建。当前仓库已经有三层
 - [工作稿级联删除](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/migrations/0007_collection_working_drafts.sql#L2-L17)
 - [OwnProduct 来源外键](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/migrations/0008_own_products.sql#L3-L26)
 - [Promote 与 OwnProduct 更新](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/internal/collections/own_products.go#L100-L310)
-- [WorkingDraft revision/CAS 保存](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/internal/collections/working_draft.go#L85-L200)
+- [WorkingDraft revision/CAS 保存](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/internal/collections/working_draft.go#L85-L199)
 
 ### 2.2 ListingFields 已有字段
 
@@ -54,7 +54,8 @@ SKU 的独立采购成本为空时，当前没有按商品基础采购价格自�
 证据：
 - [ListingFields 与 ListingVariant](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/internal/collections/listing_fields.go#L45-L150)
 - [字段验证与每商品 100 SKU 上限](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/internal/collections/listing_fields.go#L390-L485)
-- [刊登时目标净回款必填](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/internal/meli/product_publication.go#L190-L285)
+- [刊登准备阶段的目标净回款非空/格式校验](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/internal/publication/prepare.go#L160-L175)
+- [makeVariant 对 SKU 目标净回款的映射](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/internal/meli/product_publication.go#L424-L470)
 
 ## 3. 商品定价与汇率
 
@@ -83,7 +84,7 @@ SKU 的独立采购成本为空时，当前没有按商品基础采购价格自�
 - 将对应 SKU 的目标净回款写入 global_net_proceeds；
 - 变体数组按 Price per Variation 模型转换为多个独立 UP，而不是向平台发送传统 variations 数组。
 
-这与 Mercado Libre 官方 User Products / Price per Variation 文档中的初始创建字段一致。
+这与 Mercado Libre 官方 User Products / Price per Variation 文档中的初始创建字段一致。代码映射位置为 [publication/prepare.go#L90-L99](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/internal/publication/prepare.go#L90-L99)。
 
 官方多站点模型进一步明确：
 - 一个 UP Siteless 表示商品本身；
@@ -91,11 +92,20 @@ SKU 的独立采购成本为空时，当前没有按商品基础采购价格自�
 - 新增站点可对既有 siteless_user_product_id 调用 POST /global/user-products/{siteless_user_product_id}，在 sites_to_sell 中传入目标站点及 net_proceeds；
 - 更新某站点销售条件使用 PUT /global/user-products/{siteless_user_product_id}，通过 listing_sites 指定 listing_id 和 net_proceeds。
 
-当前 UNA Seller 只实现单站点创建路径，没有实现对既有 Siteless UP 增加新站点的流程。
+当前 UNA Seller 只实现单站点创建路径，没有实现对既有 Siteless UP 增加新站点的流程，也没有实现官方 Family 批量创建接口。
+
+**官方批量创建与更新约束（影响阶段 4）：**
+- 初始创建一组变体可调用 `POST /global/user-products/families`，请求体为数组；数组中每个元素创建一个独立 UP Siteless。相同 `family_name` 的元素会归入同一个产品 Family，并在一次 HTTP 请求中提交，不需要按 100 个 SKU 拆成 100 次创建请求。
+- 向既有 Family 追加变体是另一条路径：`POST /global/user-products/families/{siteless_family_id}`。不能把“首次批量创建”与“既有 Family 追加变体”混为一谈。
+- 官方文档没有在本次核查中明确该数组的最大元素数，因此一次请求可批量提交不等于已证明 100 个 SKU 一定被平台接受；本地 100 SKU 上限保留，真实 100 SKU Family 仍需 TEST seller 验证。
+- 创建响应必须逐站点读取 `site_items[]`。自 2026-10-16 起，HTTP 200 仅表示请求已处理，不代表所有目标站点均创建成功；`site_items[]` 中无 error 才表示该站点成功。部分成功时保留成功站点 ID，仅分析失败站点原因后再对失败部分处理，不能整组盲目重试。
+- Family 更新中，`variants.global_net_proceeds` 优先于 `variants.listing_sites.net_proceeds`。若后续要使用站点级净回款，不能同时发送一个与站点值冲突的 `variants.global_net_proceeds` 并期待 `listing_sites.net_proceeds` 覆盖它；需要在请求映射层明确唯一价格来源及优先级。
 
 官方依据：
 - [User Products CBT：模型、站点销售条件和新增站点说明](https://global-selling.mercadolibre.com/devsite/manage-questions-answers-global-selling/user-products-cbt)
-- [Price per Variation CBT：global_net_proceeds、sites_to_sell、listing_sites](https://global-selling.mercadolibre.com/devsite/en_us/price-per-variation-cbt)
+- [Price per Variation CBT：global_net_proceeds、sites_to_sell、listing_sites 与 Family 更新优先级](https://global-selling.mercadolibre.com/devsite/en_us/price-per-variation-cbt)
+- [Price per Variation：一次请求批量创建多个 UP Siteless](https://global-selling.mercadolibre.com/devsite/en_us/pricing-reference/price-per-variation-cbt)
+- [User Products 创建响应：逐站点检查 site_items，HTTP 200 不代表每站点成功（2026-10-16 起）](https://global-selling.mercadolibre.com/devsite/en_us/api-docs/user-products-with-a-size-chart)
 
 ### 3.3 平台最终当地货币售价
 
@@ -135,7 +145,7 @@ SKU 的独立采购成本为空时，当前没有按商品基础采购价格自�
 
 代码证据：
 - [variant_identity.go](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/internal/collections/variant_identity.go)
-- [ListingFieldsEditor SKU 行与 100 上限](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/apps/desktop/src/ListingFieldsEditor.tsx#L450-L632)
+- [ListingFieldsEditor SKU 行与 100 上限](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/apps/desktop/src/ListingFieldsEditor.tsx#L450-L631)
 - [publication.Prepare 的 100 上限与 UP 数组构建](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/internal/publication/prepare.go#L1-L220)
 
 ### 4.2 包装数据唯一入口
@@ -172,7 +182,7 @@ SKU 的独立采购成本为空时，当前没有按商品基础采购价格自�
 
 证据：
 - [AICopy Prompt 与输出结构](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/internal/httpapi/ai_copy.go#L100-L145)
-- [AICopy 同步请求和操作分发](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/internal/httpapi/ai_copy.go#L470-L563)
+- [AICopy 同步请求和操作分发](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/internal/httpapi/ai_copy.go#L470-L562)
 - [savedAICopyProduct / aiCopyFacts](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/internal/httpapi/ai_copy_product.go)
 - [AICopyPanel](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/apps/desktop/src/AICopyPanel.tsx)
 - [TranslationService 的 zh-Hans 目标](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/internal/httpapi/translation.go#L19-L30)
@@ -212,12 +222,15 @@ SKU 的独立采购成本为空时，当前没有按商品基础采购价格自�
 
 V2.2 需要把“Siteless UP 身份”和“站点 Item 身份”分层：
 1. 每个商品/店铺/SKU 保留 Siteless UP ID。
-2. 每个商品/店铺/站点保存独立刊登记录和当前状态。
-3. 每次站点创建/新增/更新形成独立 attempt history。
-4. 成功站点不重复创建；其他站点失败只重试对应站点。
-5. 超时/断连保持待核实，先通过已知 UP ID、站点 Item ID 或官方查询接口核实。
-6. 新站点通过官方 User Products add marketplace 流程挂接既有 Siteless UP，不重复创建整个商品。
-7. 平台当地货币售价只有在官方接口返回可核实 current_price.amount 时保存；缺失时保留空值/待核实。
+2. 初次创建一组 SKU 时，优先评估 `POST /global/user-products/families` 数组批量创建；相同 `family_name` 的元素归入同一 Family。不得把“单次请求可提交数组”误写成“官方已承诺支持 100 个元素”；100 SKU 上限仍需 TEST seller 验证。
+3. 每个商品/店铺/站点保存独立刊登记录和当前状态。
+4. 每次站点创建/新增/更新形成独立 attempt history。
+5. 按 `site_items[]` 逐站点判定结果；HTTP 200 不能单独标记整组成功。保存成功站点 ID 和失败站点错误证据；只处理失败站点，避免重复创建已成功站点。
+6. 成功站点不重复创建；其他站点失败只重试对应站点。
+7. 超时/断连保持待核实，先通过已知 UP ID、站点 Item ID 或官方查询接口核实。
+8. 新站点通过官方 User Products add marketplace 流程挂接既有 Siteless UP，不重复创建整个商品。
+9. Family 更新时 `variants.global_net_proceeds` 优先于 `variants.listing_sites.net_proceeds`；实现站点级价格前，必须明确是否省略全局值及每站点净回款的权威来源。
+10. 平台当地货币售价只有在官方接口返回可核实 current_price.amount 时保存；缺失时保留空值/待核实。
 
 证据：
 - [0021 刊登输入与尝试表](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/migrations/0021_cbt_publication.sql)
@@ -226,6 +239,9 @@ V2.2 需要把“Siteless UP 身份”和“站点 Item 身份”分层：
 - [UP create response hints](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/internal/publication/create_response.go)
 - [VerifiedListing 当前字段](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/internal/publication/readback.go)
 - [listingDetail price/currency 原始字段](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/backend/internal/meli/listings.go)
+- [官方 Family 批量创建与同 family_name 分组](https://global-selling.mercadolibre.com/devsite/en_us/pricing-reference/price-per-variation-cbt)
+- [官方逐站点创建结果与 2026-10-16 起的 site_items 判定规则](https://global-selling.mercadolibre.com/devsite/en_us/api-docs/user-products-with-a-size-chart)
+- [官方 Family 更新中 global_net_proceeds 的优先级](https://global-selling.mercadolibre.com/devsite/en_us/price-per-variation-cbt)
 
 ## 8. 当前工作台 UI
 
@@ -240,7 +256,7 @@ V2.2 需要把“Siteless UP 身份”和“站点 Item 身份”分层：
 证据：
 - [OwnProductsPage 自动选中首件](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/apps/desktop/src/OwnProductsPage.tsx#L1-L70)
 - [WorkingDraftEditor](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/apps/desktop/src/WorkingDraftEditor.tsx)
-- [ListingFieldsEditor 图片与 SKU 编辑](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/apps/desktop/src/ListingFieldsEditor.tsx#L400-L632)
+- [ListingFieldsEditor 图片与 SKU 编辑](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/apps/desktop/src/ListingFieldsEditor.tsx#L400-L631)
 - [desktopShell.css](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/apps/desktop/src/desktopShell.css)
 - [publishedDraftGuard.ts](https://github.com/Fan6512/una-seller/blob/9a90c5a57e643fe2841fc34775421fe6b6288aaa/apps/desktop/src/publishedDraftGuard.ts)
 
@@ -253,8 +269,8 @@ V2.2 需要把“Siteless UP 身份”和“站点 Item 身份”分层：
 | 商品定价设置/计算/快照 | NOT IMPLEMENTED | 新增账户设置、计算服务、模式字段和转库快照 |
 | SKU 100 本地上限 | PASS | 前后端及刊登准备均限制 100 |
 | 官方 Family 100 SKU 上限 | NOT VERIFIED | 官方文档未找到明确 Family 100 上限；TEST seller 验证待做 |
-| 初始 UP global_net_proceeds 字段 | PASS（文档+代码） | USD 输入字段映射已确认 |
-| 多站点新增/更新官方路径 | PASS（文档级） | 官方端点已找到；当前代码未实现，真实账号权限/响应待测 |
+| 初始 UP global_net_proceeds 字段 | PASS（文档+代码） | USD 输入字段映射已确认；代码位置 prepare.go#L90-L99 |
+| Family 批量创建端点 | PASS（文档级） | POST /global/user-products/families 接受数组；每元素创建独立 UP，相同 family_name 归组；100 元素是否可用仍需 TEST seller |\n| 创建响应逐站点结果 | PASS（文档级） | HTTP 200 不等于所有站点成功；必须逐项检查 site_items[] 并保存成功 ID / 失败原因 |\n| Family 净回款字段优先级 | PASS（文档级） | variants.global_net_proceeds 优先于 variants.listing_sites.net_proceeds；站点级价格映射须避免冲突 |\n| 多站点新增/更新官方路径 | PASS（文档级） | 官方端点已找到；当前代码未实现，真实账号权限/响应待测 |
 | 平台当地货币最终售价 | PARTIAL | Pricing Reference 可返回本地 current_price，但不是所有 item 都有；需测试卖家读回 |
 | 同款组模型/候选持久化 | NOT IMPLEMENTED | 按两表最小模型新增 |
 | 同款 AI 无五点/多源详情输入 | NOT IMPLEMENTED | 专用 Prompt 和组级 API；不能全局破坏现有 AI-02 |
@@ -319,6 +335,5 @@ V2.2 需要把“Siteless UP 身份”和“站点 Item 身份”分层：
 
 - main 审计基线：9a90c5a57e643fe2841fc34775421fe6b6288aaa。
 - 当前 main 的 GitHub Actions CI：Run 47090631098，SUCCESS。
-- 当前 GitHub 连接对仓库权限：admin。
 - 在本审计 PR 创建前，仓库已有开放 PR #156（桌面版本准备/Tag 自动化，与本次商品工作台无关）；本次新增文档审计 PR #158。
 - 本报告及台账登记为文档变更；未修改业务代码、数据库或生产环境。
