@@ -161,6 +161,9 @@ test("workbench keeps one editable selling-points area at the bottom of the basi
   assert.ok(basicPanel.indexOf("<legend>商品卖点</legend>")>basicPanel.indexOf("<legend>附加属性</legend>"));
   assert.match(source,/set\("bullet_points",points\)/);
   const own=readFileSync(new URL("../src/OwnProductsPage.tsx",import.meta.url),"utf8");
+  assert.match(own,/const \[selected,setSelected\]=useState<string\|null>\(null\)/);
+  assert.match(own,/setSelected\(prev=>page\.items\.some\(p=>p\.id===prev\)\?prev:null\)/);
+  assert.match(own,/if\(!selected\)\{setProduct\(null\)/);
   assert.doesNotMatch(own,/旧版商品描述（历史参考，非默认刊登）/);
   assert.match(own,/legacyDescriptionOversize&&<details/);
   assert.match(own,/清空超长历史描述/);
