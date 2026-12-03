@@ -31,7 +31,7 @@ func TestBuildPackagePublicationAttributesUsesOfficialUnits(t *testing.T) {
 	rules["PACKAGE_WEIGHT"].Tags["hidden"] = true
 	rules["PACKAGE_LENGTH"] = packageTestRule("PACKAGE_LENGTH", "number_unit", "mm", "cm", "mm")
 	rules["PACKAGE_WIDTH"] = packageTestRule("PACKAGE_WIDTH", "number", "", "")
-	rules["PACKAGE_HEIGHT"] = packageTestRule("PACKAGE_HEIGHT", "number_unit", "m", "cm", "m")
+	rules["PACKAGE_HEIGHT"] = packageTestRule("PACKAGE_HEIGHT", "number_unit", "m")
 	attributes, err := buildPackagePublicationAttributes(fields, rules)
 	if err != nil {
 		t.Fatal(err)
