@@ -1,10 +1,10 @@
 # UNA Seller · 功能状态总台账
 
-> **当前唯一状态入口** · 更新日期：2026-12-03（北京时间）
+> **当前唯一状态入口** · 更新日期：2026-12-03 18:40（北京时间）
 >
 > 产品范围：Mercado Libre CBT 跨境运营 ERP。核心链路：商品采集 → 工作稿/产品箱 → AI 整理 → CBT 刊登 → 已刊登管理 → 订单、物流、售后与财务。Amazon 等平台主要作为采集来源。
 >
-> **状态统计：81 个固定功能 ID。** 本台账只维护当前状态和下一步；详细历史、旧流程图、旧验收快照见 [历史归档](FEATURE-STATUS-ARCHIVE-20261130.md)。
+> **状态统计：81 个固定功能 ID。** 当前状态与执行顺序只以本文件为准；重整前历史快照见 [2026-12-03 归档](FEATURE-STATUS-ARCHIVE-20261203.md) 和 [2026-11-30 归档](FEATURE-STATUS-ARCHIVE-20261130.md)。
 
 ## 0. 项目当前快照
 
@@ -15,16 +15,16 @@
 | 软件许可 | Proprietary Software，完全闭源专有许可；不授予一般开源使用权 |
 | 版权权利人 | 范宾朋（FAN BINPENG） |
 | 组织迁移 / Blacksmith | 负责人已决定暂不迁移，暂不接入 Blacksmith；继续使用个人仓库与现有 GitHub Actions |
-| main | PR #155 已 Squash Merge（`84e74bc0ef4d63e550ffaa94287f26dbe1a0c79c`）；#157 已 Squash Merge `949ea1b8`，其诊断日志候选 e3f2c038 已独立部署并接替 729072e3，Collector 关闭，Webhook 400/503 已定因 |
-| 最近 Main CI | [46918699312](https://github.com/Fan6512/una-seller/actions/runs/46918699312) SUCCESS（#155 合并 SHA，Go/PG17 及停库重启通过；无部署 Artifact） |
+| main | 整理前基线 97320afe04f6e2f22c0e494f3b06ad5c6b0924bb；#155 FIN-02A V3、#157 Webhook 诊断补丁均已合并；本次为台账/归档文档整理，直接提交 main。 |
+| 最近 Main CI | [47077173856](https://github.com/Fan6512/una-seller/actions/runs/47077173856) SUCCESS（整理前 HEAD 97320afe）；上一业务代码基线 [47044035347](https://github.com/Fan6512/una-seller/actions/runs/47044035347) Go/PG17 PASS。本次仅文档更新，不重复业务测试。 |
 | WH-03/WH-06 Hotfix Linux CI | [Run 46806370917](https://github.com/Fan6512/una-seller/actions/runs/46806370917) SUCCESS；固定源码 fdc32671，Artifact 15568793531，二进制 SHA 与本次 FIN-02A 部署前运行文件一致；当前生产身份见下行 |
-| 生产后端 | 独立源码 e3f2c038a52dfaf51b723a34b8f4631fe9754c7d（基于 729072e3），2026-12-03 14:05 北京时间部署；固定 Artifact 15690258567，运行 SHA256 20226458886848e7be8c8fa4b7fe96f84ec84db23286f5a3cee1e31b98dc6a49；无迁移，配置/unit 未变，Collector=0。T+120 完成：400 全为 unsupported_topic、503 全为 topic_disabled，capacity 拒绝 0，未回滚；[部署回执](../architecture/WH-157-WEBHOOK-REASON-DIAGNOSTICS-DEPLOY-20261203.md) · [前一版回执](../architecture/FIN-02A-V3-PRODUCTION-DEPLOY-20261203.md) |
+| 生产后端 | 当前运行独立候选 e3f2c038a52dfaf51b723a34b8f4631fe9754c7d（基于 729072e3，仅移植 #157 脱敏日志补丁），Artifact 15690258567，SHA256 20226458886848e7be8c8fa4b7fe96f84ec84db23286f5a3cee1e31b98dc6a49。14:05 部署；17:29:38 仅将 UNA_SELLER_BILLING_COLLECTOR_ENABLED=1 并重启，当前 PID 902078、NRestarts=0，healthz 200、匿名 API 401。#157 部署无迁移；FIN-02A 的 0030 已应用。Collector 当前开启。 |
 | 桌面客户端 | V0.8.0 签名测试版已发布；V0.9.0 版本文件已合并，但签名构建、Tag、Release/OTA 按负责人决定暂缓 |
 | 店铺与账号 | 2026-12-03 生产只读盘点：2 个 UNA Seller 内部 owner、4 条 connected/verified CBT 店铺连接，每条 5 个站点映射；其中 3 家纳入本轮官方授权 scopes 核验，另 1 家仅确认连接状态；不据此推断全部为 UP 店 |
-| 近期 PR | #151、#152、#153、#154、#155 均已于 2026-12-02 Squash Merge；#157 已 Squash Merge `949ea1b8`，其诊断日志候选已部署并完成 T+120；#155 经独立候选部署，Collector 关闭，T+30 核心检查通过、Webhook 保留 WARN；#154 合并提交 `49585b18`，生产只读 Pack/Shipment 诊断限定范围 PASS，完整费用归属仍 BLOCKED；#141/#149/#150 亦已合并；PUB-06A 仍未部署、0028/0029 未应用、Worker 未启用 |
+| 近期 PR | #151–#155、#157 均已合并；#157 独立候选已部署并完成 T+120；#155 V3 已部署且 Collector 已启用，当前进入自然重建；#154 Pack/Shipment 诊断限定范围 PASS、完整费用归属仍 BLOCKED；PUB-06A 已合并但 0028/0029 未应用、Worker 未启用。 |
 | CI 门禁 | #144、#147 均已合并；#147 修复 classifier stdin 传递，补齐失败显式兜底、27 条双调用形式测试及自动计数。Issue #145 跟进上一正式版本 schema 升级演练；#146 跟进 Windows scope 成本优化；#148 跟进候选 self-test 与可信门禁的执行隔离（尚未建立强隔离） |
 
-**生产部署边界：** 当前运行独立候选 e3f2c038a52dfaf51b723a34b8f4631fe9754c7d，基于 729072e3，仅移植已审查的 #157 脱敏日志补丁（2 文件，仅日志，无行为变更），不等同于全量 main。无迁移，配置与 unit 逐字未变，Collector 保持 0。PUB-06A、0028/0029、商品同步 Worker 和 V0.9.0 客户端发布均未执行。
+**生产部署边界：** 当前运行独立候选 e3f2c038a52dfaf51b723a34b8f4631fe9754c7d，非全量 main。#157 仅增加脱敏 reason-code 日志，无业务行为变更。Collector 已开启（仅环境开关变化），无新增迁移；FIN-02A 的 0030 已应用。PUB-06A、0028/0029、商品同步 Worker 和 V0.9.0 客户端发布均未执行。
 
 ## 1. 状态定义与维护规则
 
@@ -51,16 +51,18 @@
 
 ## 2. 当前执行顺序
 
-### P0 · FIN-02A + FIN-02B + OPS-05 财务联合验收
+### P0 · FIN-02A V3 自然重建 + FIN-02B + OPS-05 财务联合验收
 
-目标：以真实订单完成 Seller Center 净回款、1688 采购成本、打包成本、订单日固定汇率、订单利润及运营中心每日销售额的一致性核对。**账单估算不能冒充实际回款；Pack/共享 Shipment 费用没有可靠官方归属证据时，不得自行分摊到单笔订单。**
+目标：以同一批真实订单核对 Seller Center 净回款、采购/打包成本、订单日固定汇率、订单利润及运营中心每日销售额。账单估算不冒充实际回款；共享 Pack/Shipment 费用没有可靠官方归属证据时，不得分摊。
 
-- **FIN-02A 关键前置：** PR [#154](https://github.com/Fan6512/una-seller/pull/154) 已于 2026-12-02 Squash Merge（`49585b18`），只读 Pack/Shipment 费用归属诊断开发完成、尚未部署，列入「已合并、待生产验收」。原生产只读诊断覆盖 129 单、126 个 Pack、126 个 Shipment；发现两组多订单 Pack（分别 2 单、3 单），其中只有一组含两笔 paid。三个代表 Shipment 的完整成员接口均返回 401；paid 组 USD 57.95 CCSI 关联多单，只保留一次；取消组 Billing 被现有解析合同拒绝。**完整订单级费用归属链仍 BLOCKED**；#154 不新增净额来源或分摊算法，跨 Pack operation 证据不足时保持 `unknown_scope`，不得自动分摊。
-- **FIN-02A #155：** 已合并 `84e74bc0`；2026-12-03 获明确授权，以独立候选 `729072e3`、[CI 46922567553](https://github.com/Fan6512/una-seller/actions/runs/46922567553)、固定 Artifact 15629715556 部署。0030 已清除 115 笔旧采集状态、96 笔旧估算；137 单其余字段、人工/实际确认、采购/打包成本和 49 条固定汇率保留。Collector=0，未重建；预计净回款为空属预期。T+30 核心检查通过，但既存 Webhook 400/503 未定位，自然物流有样本、自然订单样本缺失，完整验收保留 WARN。准备阶段固定 Artifact 真实只读探针得到带 shipment_membership_unknown 的 USD7.90 预计值，不等于生产自动生成或实际结算。[部署回执](../architecture/FIN-02A-V3-PRODUCTION-DEPLOY-20261203.md)。
-- **FIN-02A Collector 首轮生产验收（2026-12-03 17:31 北京时间）**：现场回执确认 17:29:38 启用、17:30:05 首轮结束，现行生产 `e3f2c038` 不变，仅 Collector=1 后重启，内外健康 200、匿名 401、NRestarts=0。Supabase 只读交叉核验：138 单；V3 attempt 10（MLB done 9、review 1，deferred 0），estimate 9；9/9 净额、物流净成本、费用归属、Pack/本地 Shipment、MLB 税费门禁复算一致，9/9 保留 shipment_membership_unknown；摘要存在且 evidence 标识一致，未重算 Go 摘要或重新调用官方接口。1 笔 estimate_gate_rejected 未生成估算，具体子门禁未核实。旧算法 0，人工/实际确认各 0、采购/打包各 1、固定汇率 50 行与启用前计数一致；指定验收订单采购/打包/固定汇率保持原值，尚未采集；9 笔估算均缺完整成本，完整利润覆盖 0。启用及首轮重建限定范围 PASS，全部重建、指定订单自动净额/利润和 FIN-02B/OPS-05 联合验收仍未完成。Collector 保持开启，每 2 小时、单 scope 最多 10 单、现有门禁与重试策略不变；启用前 92 笔分属 8 scopes，静态无重试模拟 12 轮首次覆盖、指定订单第 7 轮，仅作参考。禁止加速、插队、手工写净额或恢复旧估算；不迁移、不重复 CI/PG17/Windows 构建。
-- **FIN-02B：** 后端已于 2026-11-29 部署，迁移 0026 已应用；实际结算仍需用真实净额与成本完成订单级利润、带 Bearer API 和客户端 GUI 核验。
-- **OPS-05：** 销售额与利润后端接线已部署；待有新订单的自然日样本，核对北京时间、店铺/站点范围和覆盖率。无订单显示“—”，不回填历史；趋势图后置。
-- **联合验收完成条件：** 同一批真实订单的净额、成本、固定汇率、利润公式和首页日汇总能互相对账；共享费用归属未证实的订单明确标记风险，不强行计算。
+- **生产版本与开关：** 生产运行独立候选 e3f2c038，Artifact 15690258567；2026-12-03 17:29:38（北京时间）仅启用 UNA_SELLER_BILLING_COLLECTOR_ENABLED=1 并重启既有 API，PID 902078、NRestarts=0、内外健康 200、匿名 API 401。没有改业务代码、迁移、采集间隔或门禁。启用前备份：/var/backups/una-seller/fin02a-v3-collector-enable-20261203T092938Z/api.env。
+- **生产只读快照（2026-12-03 18:36，北京时间）：** app.meli_orders 共 138 单、126 单 paid；按 V3 当前 SQL 条件可采集 92 单、分属 8 个有效 scope（MLB 52 单/4 scope，MLM 40 单/4 scope）。V3 attempt 10：9 done、1 review、0 deferred；已生成 9 笔估算，另有 82 笔尚未尝试。9 笔估算全部带 shipment_membership_unknown，不能视为无风险确认净回款。唯一 review 为 estimate_gate_rejected，数据库只保存固定原因及 evidence hash，未保存具体子门禁，不能推断失败细节。
+- **采集节律与队列位置：** Collector 启动时立即执行一轮，此后每 2 小时执行；每轮只处理一个已授权店铺/站点/物流/子卖家 scope，最多 10 单。当前最早 scope 有 26 个候选，首轮已处理其中排序第 1–10 的订单，尚余 16 单；下一轮预计约 19:29 处理接下来的 10 单，再下一轮预计约 21:29 处理最后 6 单。指定订单 2000019697477114 在该 scope 排序第 25，若候选证据及排序不变，预计第三轮（约 21:29）才会进入采集。当前 92 单按 scope 静态计算共需 12 轮，首轮已完成、尚余 11 轮；仅为当前数据下的排程估算，429、网络失败或订单证据变化会延后。禁止加速、插队或手工写入。
+- **财务覆盖：** 138/138 订单已有订单日固定汇率；采购成本 1 单、打包成本 1 单，且为同一指定订单；9 笔估算均没有完整成本组合，当前可计算利润 0 单。人工预计净额确认 0、实际结算确认 0；旧算法记录 0。
+- **指定订单 2000019697477114：** 当前生产库确认采购 ¥16.80、打包 ¥2.00、订单日固定汇率 6.6；V3 attempt 与 estimate 均为空，尚未进入采集。Seller Center USD 7.90 的证据及操作授权已由负责人提供，不是待补资料；无需重复索要截图或金额。正式 API 确认尚未执行，不得用管理员 SQL 绕过正式 API。
+- **FIN-02B：** 后端与迁移 0026 已部署；实际净额确认仍为 0。V0.8.0 客户端没有实际利润面板；main 中 V0.9.0 已有面板代码，但签名构建、Tag、Release/OTA 仍按负责人决定暂缓。后续需有效用户会话、正式 API 和客户端 GUI 读回。
+- **OPS-05：** 销售额/利润后端接线已部署；带 Bearer 的 operations-summary 响应及首页 GUI 读回仍未核实。未知利润不得按 0 展示，无订单日显示“—”，趋势图后置。
+- **联合验收完成条件：** 同一批订单的净额来源、成本、固定汇率、利润公式和首页日汇总可互相对账；共享费用归属未证实的订单明确保留风险，不强行计算。Collector 保持现行每 2 小时、每 scope 最多 10 单及现有重试策略，不重复 CI/PG17/Windows 测试。
 
 ### P1 · ORD-03 订单状态与发货 SLA 专项验收
 
@@ -77,27 +79,15 @@
 - **生产仍未迁移/部署/启用：** 0028/0029 尚未应用，四张任务表不存在，Worker 未启用。后端候选需再次锁定 SHA，并在隔离 PG17 验证生产基线升级、重复迁移及业务数据保留；确认备份后分别批准迁移、API 发布及 Worker 启用。
 - V0.8.0 不兼容新服务端同步流程；旧客户端商品同步已退役，不保留旧执行引擎。客户端暂不构建；首次全量初始化必须由负责人显式点击触发。不得因后台任务能力而自动启动全量同步。
 
-### 并行只读排查 · WH-03 / WH-06 残余异常
+### WH-03 / WH-06 · Webhook 拒绝原因已定因（本轮只读诊断完成）
 
-- 本次容量 Hotfix 已通过限定范围生产验收；容量恢复不再阻塞财务联合验收。
-- HTTP 400/503/499 保留独立归因：此前最终一致性复核累计 400=1,195、503=291、499=113；明确应用层 capacity 拒绝为 0。FIN-02A V3 部署窗口专用五字段日志：部署前 30 分钟 400=213、503=22、200=3、499=1；部署后 T+0—T+30 为 400=164、503=25、200=1、499=2。400 数量下降、503 小幅上升，但样本不足且未按 upstream_status 分组，不能推断根因或部署回归。
-- 代码只读审计（生产候选 729072e3 与 main 的 receiver.go、ack_trace.go Blob 完全一致）：HTTP 400 可能来自 Nginx 请求拒绝，或 Go parse 对 JSON / application_id / user_id / topic / resource / received 的严格校验；Go 当前只返回通用 400，不记录拒绝类别。HTTP 503 可能来自 Nginx limit_req_status 503、Go 8 槽并发上限、禁用主题、请求体 deadline，或 Postgres 连接/准入锁/事务/授权可用性/容量错误；现有 notification admission outcome 日志只覆盖进入 PostgresInbox 的错误及慢请求，不覆盖 Nginx 限流、槽位耗尽、禁用主题和解析超时。五字段日志必须先按 HTTP status + upstream_status 拆分；upstream 空值与 upstream 503 不能混为一谈。
-- 生产 DB 补充只读证据（约 2026-12-03 10:08 北京时间）：截至 2026-12-03 10:53:33 北京时间，自 FIN-02A 部署后有 3 条 marketplace_orders + 10 条 marketplace_shipments 自然收据，13/13 均对应订单行在收据后更新；其中09:40:03北京物流通知已确认HTTP200 + admission committed；收件箱741/20000（3.705%），活动任务/死信/冷却均0。过去 24h 另有 7 条 marketplace_claims webhook 收据，最近一条在部署前 09:15；12-02 进程环境审计确认 claims 已启用，12-03 部署保持该配置，部署后暂无新的 claims 自然样本。DB 收据证明持久化/资源更新，不替代 HTTP ACK 日志关联。
-- Supabase unified logs 只读复核：24h 查询有 PostgreSQL 607 条 LOG/00000、1 条 LOG/08006 connection reset（12-03 03:23 北京时间，实际在 09:19 部署前约5小时56分）；部署后 01:19:15—03:09:30 UTC 新查 44 条 PostgreSQL 日志全部 LOG/00000、无 ERROR/FATAL/PANIC。Supavisor 唯一 level=error 为部署前约6.5秒的 state=busy；部署后至03:09:30 UTC 无 error 级记录。约11:09北京时间 PG max_connections=60、会话10、active1、idle8、idle-in-transaction0、lock waiters0；当前快照未显示连接耗尽/锁等待，但不能还原历史 pgxpool Acquire 峰值。
-- Supabase 日志来源不含 UNA Seller API / Nginx 主机日志；故 HTTP 状态与 upstream_status、Nginx error log、Go early-return / ack_trace 的最终归因仍需生产主机只读日志。首轮完整证据：[WH-03/WH-06 400/503 只读取证报告](../architecture/WH-03-WH-06-WEBHOOK-400-503-TRIAGE-20261203.md)。
-- 主题配置已由 2026-12-02 生产进程只读审计确认：MELI_WEBHOOK_ENABLED=1，MELI_WEBHOOK_TOPICS=marketplace_orders,marketplace_shipments,marketplace_claims，MELI_COMPENSATION_ENABLED=1，MELI_MISSED_FEEDS_REPLAY_ENABLED=0；questions/messages/items 不在启用清单。FIN-02A V3 部署回执确认仅 Collector 开关变化，其余配置不变。
-- PR #157 已于 2026-12-03 获负责人批准并 Squash Merge `949ea1b8f117958080dc9636254fff81612b6c8b`。最终同步 main 的 HEAD `a40b961015d4d65dd9f87e2a843002351c33e39e`，CI [47044035347](https://github.com/Fan6512/una-seller/actions/runs/47044035347) Go/PG17 全过，合并前直接复用已通过的同一 HEAD 验证，未手工重复运行测试。仅 receiver 固定脱敏拒绝原因日志，不改 HTTP 状态、校验、限流、并发、事务或 ACK，无新增迁移。独立候选 `e3f2c038a52dfaf51b723a34b8f4631fe9754c7d` 基于生产 `729072e3`，仅两个文件 Blob 与已合并 #157 完全一致，无迁移差异。精简 Linux 构建 [47045622879](https://github.com/Fan6512/una-seller/actions/runs/47045622879) SUCCESS，Go 1.26.11/Linux amd64，vcs.modified=false；Artifact `15690258567`，构建日志二进制 SHA256 `20226458886848e7be8c8fa4b7fe96f84ec84db23286f5a3cee1e31b98dc6a49`。未重复全量测试或 Windows 构建；待独立部署审批，下载产物哈希须复核；Collector、topic、Nginx、回放保持原配置。
-- 12-03 主机两轮只读取证（现场报告）：24h 400=22815（Go 22798、边缘17），503=3199（Go 3178、Nginx 限流21，与 error log 秒级吻合）；具体 Go reason-code 仍待 #157 部署观察。23 次历史 receipt_sql capacity 全部发生在 12-02 11:56—12:51，早于当日容量 Hotfix，第二轮快照全局 inbox 749/20000、jobs=0。生产启用 orders/shipments/claims 三主题，官方订阅差异仍待只读核实。
-- **官方应用权限增量只读复核（2026-12-03 17:15 北京时间，DevCenter 修改后）**：沿用生产进程内既有 Access Token（未刷新、未重新授权、未改订阅、未改配置、未部署；MainPID 835166 前后一致）。`GET /applications/6889275269791642` **仍为 HTTP 403**，脱敏错误码 `caller_not_user`，未重试。该错误表示调用者不是应用所有者（token 属卖家账号），与 DevCenter 权限勾选无关，故新增权限不会改变此端点的结果。
-- **三层必须分开记录**：
-  - *DevCenter 页面配置*：负责人可视勾选项（权限类别、一级主题复选框、callback、PKCE）。最近一次页面观测为 2026-12-03 17:01 北京时间，显示 16 个一级主题；本轮未重新读取页面，且修改时点未知，故不能据此断言"修改后仍为 16 项"。
-  - *现有卖家授权 scopes*：`GET /users/{用户}/applications` 对三家已绑定店铺 2935040175、3272120221、3692430462 均返回 HTTP 200，各 20 项且三店完全一致；对照 12-03 16:57 基线**新增 0 项、删除 0 项**，即既有授权未取得新增权限，需重新授权才会生效（本轮未执行）。
-  - *API 实际访问能力*：应用级 `/applications/{id}` 403，应用自身 scopes、`notifications_topics`、`active/blocked/disabled`、`callback_url` 机器不可读；卖家级 `/users/{id}/applications` 可读。二者不可互相替代。
-- 官方主题数量仍 NOT_VERIFIED：现有 token 无法读取应用级主题，需应用所有者身份的独立凭据，或由负责人人工在 DevCenter 页面核对；不得据页面快照推断 API 字段。
-- 下一步只读定位：在生产主机按部署前、部署后及最近 24 小时分别统计 (status, upstream_status)、每分钟/每 5 分钟峰值；对照 journalctl 中脱敏 notification admission outcome 阶段分类，并检查 Nginx error log 的 limiting requests / upstream 相关原因。核实有效 Nginx limit_req 区域/速率/突发、实际主题配置、Go 进程与连接池状态。不得读取/输出 token、OAuth 凭据、原始 Webhook body、IP、买家信息或完整带敏感头的 nginx -T。
-- 处理原则：先分类，再决定修复。未知 topic、未启用主题、身份/资源校验失败不得改为 HTTP 200；不得直接提高限流阈值或 ACK 预算掩盖问题。若证据不足，先增加固定枚举的脱敏 reason-code 日志（不记录 payload/ID），经独立复审、隔离 PG17 与 CI 后再部署。
-- 14:34:20 曾出现 1 次 order discovery sweep unavailable，原因 NOT_VERIFIABLE；后续 20 个范围均有完成记录、无 active window 和 pending IDs，但单次失败根因仍待查。
-- 该排查采用只读日志/聚合；不发送合成通知、不主动调用官方 API、不启用 missed-feed replay。
+- **#157 已完成生产部署与 T+120：** 2026-12-03 14:05 部署独立候选 e3f2c038，仅包含 receiver 脱敏 reason-code 日志；无迁移、无业务行为变化、未回滚。应用与 Nginx 969 条逐类对账，日志丢弃 0。
+- **HTTP 400：** 891/891 为 unsupported_topic；脱敏主题桶 other 684、marketplace_item_competition 193、items 14。不是 JSON、资源路径或资源 ID 校验失败。
+- **HTTP 503：** 78/78 为 topic_disabled，全部来自 marketplace_items；slot_exhausted、capacity 拒绝及 Nginx 边缘限流均为 0。结论是官方投递主题覆盖面大于后端处理器/生产启用主题集合，不是系统过载。
+- **自然链路：** 观察窗口内订单与物流各 1 条新通知均 committed（HTTP 200），另 2 次为重投去重；订单/物流补偿 432/91 条有处理证据、无死信。索赔本窗口无自然样本，不据此判定索赔链路 PASS。
+- **未解边界：** other 桶的原始主题名被脱敏白名单折叠，无法从现有日志还原；missed-feed replay 继续关闭。不要把未知主题改为 200 ACK，也不要因 DevCenter 勾选主题就自动启用生产处理器。
+- **官方应用配置边界：** 负责人提供的 DevCenter 页面截图显示 16 个一级通知主题被选中；应用级 GET /applications/{id} 仍因卖家 token 身份返回 403 caller_not_user，应用级机器核验仍 NOT_VERIFIED。三家卖家现有授权 scopes 各 20 项且与修改前一致；卖家授权不等同于应用级订阅配置。生产当前启用主题仍为 orders、shipments、claims；items/questions/messages 尚未启用，其他无处理器主题不得直接开放。
+- 本轮无需重复旧的 400/503 泛化排查；如需改变主题或处理器覆盖，先按明确主题逐项评审处理器、权限、幂等和回滚，再单独批准生产配置变更。只读审计不发送合成通知、不主动调用官方 API、不启用 replay。
 
 ### 图片专项（#149 启动门禁已解除，进入后续排期）
 
@@ -107,14 +97,15 @@
 
 ### 后续顺序
 
-1. **WH-04 / OPS-02：** 继续真实售前/售后消息与运营待办验收；没有样本时保持 null，不伪造为 0，不调用会自动标记已读的端点。
-2. **WH-05：** #151 已合并；生产 0027 schema、真实样本与主题启用仍单独核验/授权，不执行官方纠纷动作。
-3. **WH-06 遗漏事件回放：** 保持关闭；先完成回放范围、幂等、限流、审计和回滚评审，另行审批后才可执行。
-4. **PUB-04：** PUB-06A 生产初始化验收后，核对 Product↔Listing 关联，再推进指定刊登二次编辑；账户级同步产品库开关默认关闭，真实官方写入另行授权。
-5. **PUB-06B / PUB-06：** 在 PUB-06A 稳定后推进商品增量刷新及刊登生命周期事件驱动；只处理变化商品，不高频轮询全店，不自动启动全量扫描。
-6. **TR-02F：** 等待官方 dump 有实际变化后重新执行只读 plan；非空增量的 build、审核、dry-run、apply、rollback 分别过门禁；timer 保持关闭。
-7. **CBT-02：** 等待负责人准备真实可销售商品并明确恢复；之后才联合 CBT-03、IMG-01、PUB-03 做单店单站点真实刊登。
-8. **DESK-01：** V0.9.0 客户端发布继续暂缓；不得自行创建 Tag、签名构建或发布 OTA。
+1. **FIN-02A → FIN-02B → OPS-05：** 保持 Collector 自然运行，按现有 2 小时节律逐 scope 重建；指定订单按当前队列预计第三轮触达。取得估算后仍须审查 shipment membership 风险，再走正式确认 API 与利润/首页对账。
+2. **PUB-06A：** 锁定后端候选 SHA，核对生产迁移基线、备份、0028/0029 与旧客户端兼容；分别审批迁移、API 发布、Worker 启用。首次全量仍必须由负责人显式点击。
+3. **DESK-03A → DESK-03：** 先修已刊登图片模糊，再统一图片显示与本地缓存；#149 启动门禁已解除，不等待 COS，不全量重同步。
+4. **PUB-06B → PUB-06 → PUB-04/ACC-01：** PUB-06A 稳定后再做增量刷新、Listing 生命周期与二次编辑；商品变化只更新 Listing，产品库同步开关默认关闭。
+5. **WH-04 / WH-05 / OPS-02 → CS-01/02/03：** 等待真实消息/索赔样本与无已读副作用读取路径；官方回复和纠纷动作继续单独授权。
+6. **图片与 AI 能力：** 按轻量路线推进 AI-CORE、IMG-01A–E、IMG-02、IMG-004/005；本地/开源优先，不建设复杂动态插件市场或多层网络代理。
+7. **TR-02F：** 等待官方 dump 发生变化后再做只读 plan；非空增量单独审核、dry-run、apply 和 rollback，timer 保持关闭。
+8. **CBT-02 / CBT-03 / IMG-01 / PUB-03：** 等负责人准备真实可销售商品并明确恢复后，再做单店单站点真实刊登；V0.9.0 发布继续暂缓。
+
 ## 3. 功能状态总表
 
 ### 3.1 已合并、待生产验收（1）
@@ -127,14 +118,14 @@
 
 | ID | 功能范围 | 当前状态与下一步 | 关联 |
 |---|---|---|---|
-| FIN-02B | 订单级利润：Seller Center USD 净额 × 订单日固定汇率 − 采购成本 − 打包成本 | 后端已于 2026-11-29 部署，0026 已应用，`order-profit` 路由已存在。生产当前 132 单、132/132 有订单日汇率；92 笔 Billing 估算、FIN-02A/FIN-02B 净额确认各 0；采购成本与打包成本各 1 笔。指定订单 `2000019697477114` 的 USD 7.90 Seller Center 总净收益、采购 ¥16.80、打包 ¥2.00、汇率 6.6 已由用户多次提供，且已明确授权分别确认 FIN-02A/FIN-02B；条件利润 ¥33.34。生产确认仍为空，因先前执行环境无真实用户会话，两项正式 API 写入均 NOT_RUN，不能据此声称写入成功。**V0.8.0 `OrderProfitCard.tsx` 只有 `ExpectedProfitPanel`，没有 `OrderActualProfitPanel`；main 0.9.0 源码已有实际利润面板，但尚未签名/发布。**客户端升级解决完整面板缺失；用户无需重给订单金额/截图，当前后续门槛是有效会话与客户端发布审批。 | [PR #134](https://github.com/Fan6512/una-seller/pull/134) · [部署回执](../architecture/FIN-02B-PRODUCTION-DEPLOY-20261129.md) · [V0.8.0](https://github.com/Fan6512/una-seller/releases/tag/desktop-test-v0.8.0) |
+| FIN-02B | 订单级利润：Seller Center USD 净额 × 订单日固定汇率 − 采购成本 − 打包成本 | 后端已于 2026-11-29 部署，0026 已应用。当前 138 单、138/138 有订单日固定汇率；采购与打包成本各 1 单（同一指定订单），实际结算确认 0。指定订单 2000019697477114 的 USD 7.90 证据、采购 ¥16.80、打包 ¥2.00、汇率 6.6 已提供并获确认操作授权，但 V3 尚未采集该单，正式 API 确认未执行。V0.8.0 缺少 OrderActualProfitPanel；V0.9.0 源码已有面板但签名发布暂缓。后续需有效用户会话、正式 API 与客户端读回；无需重复索要金额/截图。 | [PR #134](https://github.com/Fan6512/una-seller/pull/134) · [部署回执](../architecture/FIN-02B-PRODUCTION-DEPLOY-20261129.md) · [V0.8.0](https://github.com/Fan6512/una-seller/releases/tag/desktop-test-v0.8.0) |
 | TR-02F | Managed CBT 词典受保护增量维护 | 已部署并完成首次只读 plan；官方 dump 11,668 条 unchanged，no_op=true，预计翻译 0。等待官方 dump 变化；非空增量与 rollback 未验收，旧 updater 不得放开，timer 关闭。 | [PR #133](https://github.com/Fan6512/una-seller/pull/133) · [Issue #132](https://github.com/Fan6512/una-seller/issues/132) |
 | PUB-07 | 已刊登商品家族视图、规格展开、图片墙与右侧详情 | V0.8.0 测试版已交付；Windows GUI 仍待核对 3/5/10 规格、展开/收起、窗口重排、详情切换、店铺/站点隔离及未保存编辑保护。 | [PR #114](https://github.com/Fan6512/una-seller/pull/114) |
 | TR-03 | 火山引擎通用机器翻译 | 已接入并随现有版本部署；真实接口曾返回账号状态未同步错误。先解决服务账号状态，再验证配置、保存、错误提示和真实调用；不重复无效请求。 | [PR #120](https://github.com/Fan6512/una-seller/pull/120) |
 | PUB-05A | 单店单站点 UP 多变体 Family 刊登核心 | 代码已合并，0021/0022 已部署；真实图片上传与官方创建未执行。等待 CBT-02 恢复，不得提前真实刊登。 | [PR #115](https://github.com/Fan6512/una-seller/pull/115) |
-| OPS-05 | 运营中心每日销售额与利润总览 | 后端销售额和利润接线已部署。2026-12-02 17:23 北京时间生产只读复核仍有当日新建订单 3 笔且均为 paid；尚未取得带 Bearer 的 `operations-summary` HTTP 响应或客户端首页截图读回，金额、店铺/站点范围、销售纳入数及利润覆盖仍 NOT_RUN。继续与 FIN-02A/FIN-02B 联合验收；未知利润不得按 0 展示，无订单日显示“—”，趋势图后置。 | [PR #116](https://github.com/Fan6512/una-seller/pull/116) · [PR #118](https://github.com/Fan6512/una-seller/pull/118) |
-| FIN-02A | 预计净回款、采购/打包成本、订单日固定汇率 | V3 独立候选 729072e3 已部署，0030 清除 115 笔旧状态/96 笔旧估算；137 单、采购 1、打包 1、固定汇率 49 条保留，人工/实际确认仍各 0。T+30 核心检查通过、Webhook 保留 WARN；Collector 已于 2026-12-03 17:29:38 北京时间启用；首轮 10 笔 V3 attempt、9 笔 estimate、1 笔 review，SQL 复算 9/9 一致，旧算法 0。首轮限定范围 PASS；全量自然重建、指定订单及联合利润验收待完成，Collector 保持开启，客户端由负责人自行人工验证。[部署回执](../architecture/FIN-02A-V3-PRODUCTION-DEPLOY-20261203.md)。PR [#154](https://github.com/Fan6512/una-seller/pull/154) 已 Squash Merge `49585b18`，Go/PG17 CI PASS。生产只读 Pack/Shipment 诊断限定范围 PASS；132 单、129 个 Pack/Shipment 组，多订单 Pack/Shipment 各 2 组，跨 Pack Shipment 0，缺失 ID 0；完整群组费用归属仍 BLOCKED。**指定订单 `2000019697477114` 的净额证据已由用户多次提供，不是待补资料：Seller Center「收款详情→总计」USD 7.90，明细商品 +11.28、买家重量运费 +7.72、卖家物流费 −11.10（物流净成本 −3.38）；Pack `2000016187328071`，北京订单日 2026-11-22；1688 采购单 `5127617306351014126`，采购 ¥16.80、打包 ¥2.00、固定汇率 6.6。用户已明确授权 FIN-02A 与 FIN-02B 分别按 USD 7.90 确认。条件利润为 ¥33.34。两项生产 API 写入仍 NOT_RUN，唯一已记录阻塞是执行环境没有可用的真实用户会话；不是金额、截图或授权缺失。不得再要求用户重复提供截图/金额；不得用管理员 SQL 绕过正式 API。共享费用证据不足的其他订单仍不分摊。 | [诊断报告](../audit/2026-12-02-CBT-PACK-SHIPMENT-ALLOCATION-DIAGNOSTIC.md) · [预计利润专项](../architecture/FIN-02A-EXPECTED-PROFIT.md) · [PR #154](https://github.com/Fan6512/una-seller/pull/154) |
-| WH-06 | Webhook 真实联调、ACK、去重、漏单与故障恢复 | #117 ACK 修复、#153 回执保留期 Hotfix、#157 脱敏 reason-code 日志均已合并并部署。**400/503 根因已实测定因**：T+0—T+120 窗口 400=891 全为 `unsupported_topic`（`other` 684、`marketplace_item_competition` 193、`items` 14），503=78 全为 `topic_disabled`（全部 `marketplace_items`）；`slot_exhausted`、`invalid_json`、`invalid_resource_path`、`invalid_resource_id` 均为 0，capacity 拒绝 0。自然 Webhook 提交 4 次（物流 15:18:25、订单 15:21:29 落库，另 2 次为重投去重），补偿按 30/60 分钟节律无死信。未解：`other` 桶主题名受脱敏白名单限制不可见；missed-feed replay 保持关闭。 | [PR #117](https://github.com/Fan6512/una-seller/pull/117) · [PR #153](https://github.com/Fan6512/una-seller/pull/153) · [PR #157](https://github.com/Fan6512/una-seller/pull/157) · [部署回执](../architecture/WH-157-WEBHOOK-REASON-DIAGNOSTICS-DEPLOY-20261203.md) · [ACK 验收](../architecture/WH-06-ACK-LATENCY.md) |
+| OPS-05 | 运营中心每日销售额与利润总览 | 后端销售额与利润接线已部署；当前生产 138 单、126 单 paid，财务自然重建正在进行。尚未取得带 Bearer 的 operations-summary HTTP 响应或客户端首页截图读回，金额、店铺/站点范围、销售纳入数及利润覆盖仍 NOT_RUN。与 FIN-02A/FIN-02B 联合验收；未知利润不得按 0 展示，无订单日显示“—”，趋势图后置。 | [PR #116](https://github.com/Fan6512/una-seller/pull/116) · [PR #118](https://github.com/Fan6512/una-seller/pull/118) |
+| FIN-02A | 预计净回款、采购/打包成本、订单日固定汇率 | #155 V3 已部署，0030 已应用，旧派生估算/attempt 已清理；Collector 于 2026-12-03 17:29:38 开启。18:36 生产只读复核：92 个 eligible 订单/8 scopes；10 attempt（9 done、1 review）、9 estimates、82 未尝试；9 笔全部带 shipment_membership_unknown，0 笔可计算利润。指定订单 2000019697477114 尚未采集，位于首个 scope 第 25 位，预计第三轮触达。#154 Pack/Shipment 诊断限定范围 PASS，但完整群组费用归属仍 BLOCKED；不得自动分摊共享费用。 | [V3 部署回执](../architecture/FIN-02A-V3-PRODUCTION-DEPLOY-20261203.md) · [诊断报告](../audit/2026-12-02-CBT-PACK-SHIPMENT-ALLOCATION-DIAGNOSTIC.md) |
+| WH-06 | Webhook 真实联调、ACK、去重、漏单与故障恢复 | #117 ACK 修复、#153 容量 Hotfix、#157 脱敏 reason-code 日志均已部署；T+120 已定因：400=891 全为 unsupported_topic，503=78 全为 topic_disabled（marketplace_items），capacity/slot_exhausted/边缘限流均为 0。自然订单/物流各 1 条新回执 committed，另 2 次去重；补偿 432/91 条无死信。剩余仅 other 桶原始主题名不可见、索赔本窗口无样本、missed-feed replay 保持关闭；不重复泛化排查。 | [PR #117](https://github.com/Fan6512/una-seller/pull/117) · [PR #153](https://github.com/Fan6512/una-seller/pull/153) · [PR #157](https://github.com/Fan6512/una-seller/pull/157) · [部署回执](../architecture/WH-157-WEBHOOK-REASON-DIAGNOSTICS-DEPLOY-20261203.md) · [ACK 验收](../architecture/WH-06-ACK-LATENCY.md) |
 | OPS-02 | 运营通知中心、待办统计与最新动态 | #138 已部署；两账号各五个授权站点范围。当前无观测时 pending=null，不伪造为 0。待带有效会话 API、真实问答/消息/索赔样本和 Windows GUI；WH-05 责任映射仍需修订。 | [PR #105](https://github.com/Fan6512/una-seller/pull/105) · [PR #138](https://github.com/Fan6512/una-seller/pull/138) |
 | DESK-05 | 桌面统一状态动效与交互反馈 | 已随 V0.7.0 签名测试版交付；最后一轮专项复验按负责人决定豁免，日常使用发现实际问题再定点修复。 | [PR #114](https://github.com/Fan6512/una-seller/pull/114) |
 | DESK-06 | Ding 全局操作反馈、Batch & Counter、Task 生命周期 | 已随 V0.7.0 签名测试版交付；PUB-06A 复用现有 task 能力，不另建通知组件。日常观察，有实际缺陷再定点修复。 | [PR #114](https://github.com/Fan6512/una-seller/pull/114) |
@@ -160,7 +151,7 @@
 | FIN-01 | 官方 CBT 账单只读、费用/冲正明细与快照 | 持久化、单笔缓存及重启读回 PASS；剩余账单字段、退款/共享货件费用对账和真实 429 来源验证。 | [PR #49](https://github.com/Fan6512/una-seller/pull/49) · [PR #97](https://github.com/Fan6512/una-seller/pull/97) |
 | WH-03 | 订单与物流 Webhook 处理器 | #153 容量 Hotfix 与 #157 日志补丁已部署；本次 T+120 窗口自然样本为物流 1 条、订单 1 条新回执（均 HTTP 200 且 admission committed），另 2 次为重投去重。既有订单/物流 30/60 分钟补偿 432/91 条有处理证据、无死信。订单与物流主题的 400/503 均为 0，说明已启用主题的处理器路径未产生拒绝；共享限流真实 429、其他主题及全部异常场景未因此自动验收。ACK/去重及遗漏回放归 WH-06。 | [PR #100](https://github.com/Fan6512/una-seller/pull/100) · [PR #153](https://github.com/Fan6512/una-seller/pull/153) · [PR #157](https://github.com/Fan6512/una-seller/pull/157) |
 | WH-04 | 售前问答与售后消息只读后端 | 后端已部署，主题未启用；四个站点 questions/search 返回 200、total=0，暂无消息样本。继续寻找不产生已读副作用的读取路径；不得调用会自动标记已读的端点。 | [PR #101](https://github.com/Fan6512/una-seller/pull/101) · [专项验收](../architecture/WH-04-05-OPS-02-LIVE-ACCEPTANCE.md) |
-| WH-05 | 投诉纠纷及商品状态通知只读后端 | #139 责任与期限映射已合并；#151 已 Squash Merge（`3f27befc`）：mandatory 必须为明确 JSON boolean，缺失/null/非法值保持证据 incomplete；畸形 due_date 不覆盖已确认义务；仅当 action 标志和 mandatory 日期均完整时才可将期限不匹配判为 conflict。WH-05 契约文档已同步。生产 0027 schema、真实样本及主题启用仍待单独核验/授权；不执行官方动作。 | [PR #139](https://github.com/Fan6512/una-seller/pull/139) · [PR #151](https://github.com/Fan6512/una-seller/pull/151) · [完整审计](../architecture/WH-05-CLAIM-FIELD-AUDIT-20261130.md) |
+| WH-05 | 投诉纠纷及商品状态通知只读后端 | #139/#151 责任与期限映射已合并；mandatory 必须为明确 JSON boolean，缺失/null/非法值保持证据 incomplete。生产 0027 schema 已应用；真实索赔样本及生产 claims 主题启用仍待单独核验/授权；不执行官方纠纷动作。 | [PR #139](https://github.com/Fan6512/una-seller/pull/139) · [PR #151](https://github.com/Fan6512/una-seller/pull/151) · [完整审计](../architecture/WH-05-CLAIM-FIELD-AUDIT-20261130.md) |
 | DESK-02 | macOS arm64/x64 原生登录、业务 UI 与 OTA 验收 | 待真实 macOS 设备和获批构建；Windows 结果不能代替 macOS PASS。 | [跨平台规范](../architecture/CROSS_PLATFORM.md) |
 
 ### 3.3 已完成（限定范围，9）
@@ -189,7 +180,7 @@
 | ID | 功能范围 | 前置与下一步 |
 |---|---|---|
 | DESK-04 | 冷启动重新登录与缓存隔离 | 已后置；保留设置/图片缓存，ERP 会话不跨冷启动持久化；待排期 |
-| DESK-03A | 已刊登商品高清显示修复 | 图片专项 P0，待 #149 完成后启动；承接 [Issue #83](https://github.com/Fan6512/una-seller/issues/83)；实测官方 CDN 图片真实尺寸，修复封面无条件优先 secure_thumbnail；卡片/SKU 优先适合尺寸的高清候选（如已验证的 -O），详情优先较高清版本，点击大图取最高可用版本（如已验证的 -F），失败回退官方原始 URL；不得盲改任意域名或假定所有图片都有高清版本。验收卡片、展开、详情、大图和 Windows 100%/125%/150%/200% 缩放；不改数据库、不全量同步、不等待对象存储。 |
+| DESK-03A | 已刊登商品高清显示修复 | #149 启动门禁已解除，尚未开发；承接 [Issue #83](https://github.com/Fan6512/una-seller/issues/83)。先实测官方 CDN 图片真实尺寸，修复封面无条件优先 secure_thumbnail；卡片/SKU 优先适合尺寸的高清候选（如已验证的 -O），详情优先较高清版本，点击大图取最高可用版本（如已验证的 -F），失败回退官方原始 URL。验收卡片、展开、详情、大图和 Windows 100%/125%/150%/200% 缩放；不改数据库、不全量同步、不等待对象存储。 |
 | DESK-03 | 统一商品图片组件、高清预览、懒加载与本地磁盘缓存 | [Issue #83](https://github.com/Fan6512/una-seller/issues/83) 已立项；DESK-03A 先修清晰度，随后统一采集箱、产品箱、已刊登及订单图片组件，按显示尺寸/DPI 选择图片，列表建议 240–500px、详情 500–800px、点击大图/编辑取最高可用分辨率；小缩略图限小图场景。有限并发/预加载、失败回退；Tauri 按账号隔离 2GB LRU 磁盘缓存（建议默认），资产 ID+版本+尺寸或规范来源标识为稳定键，不以短期签名 URL 为键；支持清理、账号切换隔离和源变化失效。缓存非持久化素材库，不新增 Go 看图代理。 |
 | ORD-05 | 1688 授权、采购订单自动同步和厂家国内物流 | 先核实合法可靠授权及官方接口；P2 后置 |
 | ORD-06 | 货代仓库签收/转运与官方物流的双物流关联 | 依赖可用货代/国内物流数据源 |
@@ -260,10 +251,10 @@
 
 ## 5. 部署、发布与安全门禁
 
-- **生产 API：** 当前业务源码基线 fdc3267195adc0b5a3ea370903060fbc7566028b，2026-12-02 13:38 北京时间部署；运行二进制 SHA-256 6821ce3ec1825dfe02c65ae4e8c2c18c375e572b59c3075dec31c363780c4442，PID 4072475、NRestarts 0，本机/公网 healthz 均 200。api.env 与 systemd unit 哈希未变；未执行迁移、修改配置或开关。独立回滚副本保留于 /var/backups/una-seller/rollback/20261202T044122439417Z/。
-- **数据库：** #153 Hotfix 无新增迁移；FIN-02B 的 0026 已于 2026-11-29 应用。PUB-06A 的 0028/0029 尚未应用生产，四张任务表仍不存在；#155 的 0030 尚未应用。main 的显式 migrate 将依次重放已嵌入 SQL，故独立候选必须核对实际迁移集合及依赖，不得擅自应用其他未批准迁移；任何生产迁移及 Worker 启用均需独立审批。
+- **生产 API：** 当前运行独立候选 e3f2c038a52dfaf51b723a34b8f4631fe9754c7d，Artifact 15690258567，SHA256 20226458886848e7be8c8fa4b7fe96f84ec84db23286f5a3cee1e31b98dc6a49；14:05 部署，17:29:38 仅开启 Billing Collector 并重启，PID 902078、NRestarts=0、healthz 200、匿名 401。配置备份见 /var/backups/una-seller/fin02a-v3-collector-enable-20261203T092938Z/api.env。候选基于 729072e3，不等同全量 main。
+- **数据库：** FIN-02B 的 0026、WH-05 的 0027 及 FIN-02A V3 的 0030 已应用；生产迁移基线为 0001–0027 + 0030。PUB-06A 的 0028/0029 尚未应用，四张任务表不存在、Worker 未启用。生产迁移必须在核对候选与依赖、备份和恢复点后单独审批；不得因 main 有迁移就直接运行通用 migrate。
 - **桌面：** V0.8.0 为现有签名测试版；V0.9.0 不得自行打 Tag、签名构建或发布。
-- **PUB-06A：** PR #141 已 Squash Merge（`2efbf98`），#149/#150/#152 已合并；#152 补齐 PG17 父子任务至商品读回集成测试。0028/0029 尚未应用生产，Worker 未启用；真实 CBT `paging.total`/终页契约验收、生产迁移备份及旧客户端/新 API 协调发布仍是生产启用前置条件。
+- **PUB-06A：** #141/#149/#150/#152 已合并，#152 已补齐 PG17 父子任务到商品读回集成测试；真实只读扫描与 1025 ID 测试已有证据。0028/0029 未应用，生产任务表不存在，Worker 未启用；生产启用前仍需锁定候选 SHA、核验 paging.total/终页契约、备份及旧客户端协调。首次全量必须由负责人点击触发。
 - **词典：** managed 标记保护正式 active；普通 updater 联网前拒绝；增量 timer 关闭。
 - **官方写入：** CBT 商品创建、图片上传、客服回复、纠纷动作和订阅修改均不因代码合并或本台账记录而获得执行授权。
 - **仓库许可：** Public + Proprietary；公开不等于开源。许可正文见 [LICENSE](../../LICENSE)，版权权利人为范宾朋（FAN BINPENG）。
@@ -272,34 +263,18 @@
 
 | 日期（北京时间） | 变更 |
 |---|---|
-| 2026-12-03 | 官方应用权限修改后增量只读复核：沿用既有 Access Token，`GET /applications/6889275269791642` 仍 403 `caller_not_user`（身份型拒绝，与权限勾选无关），未重试；三店 `GET /users/{id}/applications` 均 200、各 20 项、三店一致，较基线新增/删除均为 0（既有授权未获新增权限，等待负责人决定是否重新授权）；应用级 scopes/主题/回调/状态仍不可读，官方主题是否仍为 16 项 NOT_VERIFIED（最近页面快照 17:01 为 16 项，非本轮读取）。无刷新、无重新授权、无订阅/配置变更、无部署。 |
-| 2026-12-03 | 官方应用配置审计（只读）：应用级 `/applications/{id}` 与 `/grants` 均 403 `caller_not_user`；三店卖家级授权各 20 项 scopes 一致；DevCenter 页面显示 16 个一级主题（10 项无后端处理器、3 项受支持但生产未启用），修改前状态，不等同 API 字段。 |
-| 2026-12-03 | WH-157 Webhook 拒绝原因观测独立部署：固定候选 `e3f2c038`（基于生产 729072e3，仅 `receiver.go` 日志与 reason-code 分类 + 测试，2 文件），[CI 47045622879](https://github.com/Fan6512/una-seller/actions/runs/47045622879)、Artifact `15690258567`、二进制 SHA256 `2022645888…`。14:05:11 停旧、14:05:12 启动，无迁移、配置/unit 未变、Collector 保持 0。T+120：NRestarts=0，healthz 本机/公网全程 200，匿名 401。400=891 全为 `unsupported_topic`（`other` 684、`marketplace_item_competition` 193、`items` 14）；503=78 全为 `topic_disabled` 且全部 `marketplace_items`；`slot_exhausted`/`invalid_json`/`invalid_resource_path`/`invalid_resource_id` 均 0，capacity 拒绝 0；应用与 Nginx 969:969 逐类相等，journal 丢弃 0。自然通知订单/物流各 1 条落库，补偿 432/91 条无死信。未回滚；`other` 桶主题名受脱敏白名单限制不可见。[回执](../architecture/WH-157-WEBHOOK-REASON-DIAGNOSTICS-DEPLOY-20261203.md) |
-| 2026-12-02 | #155 FIN-02A V3 clean break 于 23:46 北京时间 Squash Merge `84e74bc0ef4d63e550ffaa94287f26dbe1a0c79c`，最终代码复审 Approve，合并后 Main CI [46918699312](https://github.com/Fan6512/una-seller/actions/runs/46918699312) PASS；无可部署 Artifact。旧派生估算/attempt 一次性清理并重新采集；保留人工财务数据与实际结算。该记录为 12-02 当时状态；后续于 2026-12-03 完成独立候选部署，详见下一条。 | |
-| 2026-12-03 | FIN-02A V3 独立候选 `729072e3` 正式部署；Artifact `15629715556`，运行二进制 SHA256 与固定产物一致。0030 清理 115 笔旧状态/96 笔旧估算，137 单主数据及受保护财务字段保留；迁移范围仅 0001—0027 + 0030，0028/0029 四表未创建。T+30 核心检查 PASS，Webhook 既存 400/503 未定位且自然订单样本缺失，整体保留 WARN；Collector=0，未回滚、未重建估算。客户端由负责人自行人工验证；后续 Collector 启用需单独审批。[部署回执](../architecture/FIN-02A-V3-PRODUCTION-DEPLOY-20261203.md)。 |
-| 2026-12-03 | WH-03/WH-06 Webhook 400/503 开始分层诊断：部署前/后 30m 五字段日志分别为 400/503=213/22、164/25；代码审计确认 400 可能为 Nginx 拒绝或 Go 严格 payload 校验，503 可能为 Nginx limit_req、Go 并发槽/禁用主题/读取 deadline 或 Postgres 入队失败。当前缺少 status+upstream_status 分组，尚未确认根因。先由本地 AI 只读统计并对照脱敏 ack_trace/error log；禁止改 200 ACK、放宽校验/限流、启用其他主题或主动造通知。 |
-| 2026-12-03 | FIN-02A V3 部署后自然 Webhook 补充只读复核（约 10:08 北京时间）：自 09:19 部署后收到 2 条 marketplace_orders、1 条 marketplace_shipments 自然收据，均有对应本地订单行在收据后更新；当前活动作业 0、死信 0、冷却 0。最近 1 小时收据 262 条（订单补偿 213、物流补偿 46、自然 Webhook 3），队列已清空。仅证明 DB 收据与资源更新，不等于 HTTP ACK 已核实；仍需与五字段 Nginx 日志按时间窗关联。 |
-| 2026-12-02 | WH-03/WH-06 容量 Hotfix：PR #153 Squash Merge `e18bc65d`；固定源码 `fdc3267195adc0b5a3ea370903060fbc7566028b` 经 Linux/PG17 专项 CI [Run 46806370917](https://github.com/Fan6512/una-seller/actions/runs/46806370917) 与 Artifact `15568793531` 验证后，于 13:38 北京时间部署。T+120 完成：最终回执 639/20,000（3.195%），114 个分钟采样持续低于 80%，明确 capacity 拒绝 0；自然订单/物流 Webhook 4/2 条，订单/物流补偿 398/88 条有后续处理证据。Hotfix 限定范围 PASS；HTTP 400/503/499、单次 discovery sweep unavailable 及遗漏回放仍独立跟踪。无迁移、配置/开关变更、手工清理或客户端构建；首次部署误回滚及第二次成功部署均保留在本地详细报告第 25/28 节。 |
-| 2026-12-02 | #154 FIN-02A Pack/Shipment 只读诊断 Squash Merge `49585b18`；main HEAD 已核实一致。诊断开发完成、Go/PG17 CI PASS，**生产未部署**，列入已合并待生产验收。财务生产只读续核：132 单、122 paid、92 笔 Billing 估算、人工预计净额/FIN-02B 净额确认均为 0；132/132 有订单日汇率；当日出现 3 笔新建 paid 订单，OPS-05 授权首页读回待验。总体财务联合验收仍 BLOCKED。 |
-| 2026-12-02 | #151（WH-05）Squash Merge `3f27befc`；#152（PUB-06A）PG17 父子任务/多站点 Worker/详情入库集成测试 Squash Merge `f69f9c86`。两项仅代码/测试合并，未随本次 Hotfix 部署；PUB-06A 0028/0029 仍未应用，Worker 未启用。 |
-| 2026-12-01 | 图片专项登记：DESK-03A 清晰度修复优先，DESK-03 统一显示及磁盘缓存，IMG-01A–E 资产/COS/去重/持久化/清理；IMG-01 保留官方上传授权门禁。不采用 CF Workers/优选网络；仅登记待开发，PUB-06A 当前主线不变。 |
-| 2026-12-01 | PUB-06A 复审收口并合并：空扫描页完整性、有限重扫/needs_review、最终 0028/0029 结构、父 run scopes_changed、子任务 404 慢轮询；最终 P3 补齐父任务结构化错误码、缺失子任务统一 404、skip_invalid 错误映射并删除旧站点级启动死代码。PR #141 Squash Merge `2efbf98`，main CI #46593157769 四项 PASS；生产启用前仍须用真实 CBT 样本验证 `paging.total` 与唯一发现数一致及终页契约。 |
-| 2026-12-01 | 明确商品数据边界：工作台产品库是用户主数据，不从 Mercado Libre 自动同步或自动删除；已刊登商品是独立 Listing 记录，平台删除/下架/不可见只更新状态并保留本地记录。一个 Product 可关联多个店铺/站点 Listing。 |
-| 2026-12-01 | 明确二次编辑规则：已刊登商品必须支持编辑；账户级「编辑刊登时同步修改产品库」默认关闭，开启后仅在平台更新成功后同步本次修改的对应站点/语言字段，不影响其他刊登。 |
-| 2026-12-01 | 商品状态同步采用事件驱动：Webhook + 持久化去重队列为主，手动刷新只查选中商品，补偿只处理漏通知/长期未核实记录；禁止高频轮询全店商品。PUB-06B、PUB-06、PUB-04 与 ACC-01 的依赖顺序已更新。 |
-| 2026-11-30 | PR #143 Squash Merge：LICENSE 中文权利人改为范宾朋（FAN BINPENG），README 重整为产品介绍、核心流程、架构、项目结构和文档导航 |
-| 2026-11-30 | PR #137/#138 联合生产部署完成；生产业务源码基线为 6705d5db，七态订单、自动 SLA 和消息中心统计上线 |
-| 2026-11-30 | PUB-06A 收口：一次点击创建全店全站点父/子任务；Ding 按父任务 ID 聚合并保留已完成站点进度，校验站点/物流/子卖家映射；迁移 0029、CI 与 Windows x64/Rust/NSIS QA 全 PASS，待后续复审与合并 |
-| 2026-11-30 | 新增 PUB-06B：增量商品刷新只提交变更商品 ID，复用 PUB-06A 的服务端持久队列与统一详情处理流程；Webhook、定时补偿、手动触发分阶段接入，不扫描全店 |
-| 2026-12-01 | CI 门禁 #144 Squash Merge `154adbc`；#147 完成复审三项收尾，当前 HEAD `80025529` 的 CI/Windows 全 PASS，随后于 2026-12-01 Squash Merge，合并提交 `7b0726cb976d5593da4e4afbf9adbb9ccfa740ec`；执行隔离另立 Issue #148。 |
-| 2026-11-29 | FIN-02B 后端生产部署，0026 已应用；真实净额和成本端到端验收仍待办 |
-| 2026-11-29 | TR-02F 首次生产只读 plan 为 no-op；官方 dump 无变化，未调用 LLM、未写 active、未启用 timer |
-| 2026-11-28 | TR-02E 完成正式词典发布；中文 10,928/10,954，managed 保护生效 |
-
+| 2026-12-03 18:36 | FIN-02A 生产只读复核：138 单、126 paid；92 个 eligible/8 scopes；10 attempt（9 done、1 review）、9 estimates、82 未尝试；9 笔均有 shipment_membership_unknown，0 笔可计算利润。首个 scope 26 单，已处理排序 1–10；指定订单排序第 25，当前预计第三轮触达。Collector 保持开启；本次仅查询，无生产写入。 |
+| 2026-12-03 17:29 | Billing Collector 启用：仅设置 UNA_SELLER_BILLING_COLLECTOR_ENABLED=1 并重启既有 API，PID 902078、NRestarts=0；首轮 targets=10 done=9 review=1 deferred=0。每 2 小时、每 scope 最多 10 单，未插队、未手工写净额。 |
+| 2026-12-03 17:15 | 官方应用配置只读复核：DevCenter 页面截图显示 16 个一级主题选中；应用级 API 仍 403 caller_not_user，三家卖家授权 scopes 各 20 项且较基线无变化。应用级机器核验仍 NOT_VERIFIED；未刷新 Token、未重新授权、未改生产配置。 |
+| 2026-12-03 16:06 | #157 独立候选 e3f2c038 T+120 完成：400=891 unsupported_topic、503=78 topic_disabled；capacity 拒绝 0，订单/物流自然通知各 1 条 committed，补偿无死信。[回执](../architecture/WH-157-WEBHOOK-REASON-DIAGNOSTICS-DEPLOY-20261203.md) |
+| 2026-12-03 | FIN-02A V3 独立候选 729072e3 部署并应用 0030；清除旧派生 attempt/estimate，保留订单主数据、成本、人工/实际财务字段及固定汇率。后续以独立 #157 候选 e3f2c038 运行；Collector 后经单独批准开启。 |
+| 2026-12-02 | #154 Pack/Shipment 只读诊断 Squash Merge 49585b18；限定范围诊断 PASS，完整群组费用归属仍 BLOCKED，不自动分摊。 |
+| 2026-12-03 | 本次将重整前完整台账快照归档至 [FEATURE-STATUS-ARCHIVE-20261203.md](FEATURE-STATUS-ARCHIVE-20261203.md)；本文件只保留当前状态与近期关键变更。 |
 
 ## 7. 历史记录与产品文档
 
-- [重整前完整台账快照（含历史变更记录与 Mermaid 流程图）](FEATURE-STATUS-ARCHIVE-20261130.md)
+- [2026-12-03 重整前完整台账快照（含本次重整前的过时状态与历史记录）](FEATURE-STATUS-ARCHIVE-20261203.md)
+- [2026-11-30 重整前完整台账快照（含历史变更记录与 Mermaid 流程图）](FEATURE-STATUS-ARCHIVE-20261130.md)
 - [产品工作流与商品编辑器](PRODUCT-WORKFLOW-AND-EDITOR.md)
 - [技术路线 Delivery](../architecture/DELIVERY.md)
 - [架构原则 Foundation](../architecture/FOUNDATION.md)
