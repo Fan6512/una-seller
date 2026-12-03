@@ -1,10 +1,10 @@
 # UNA Seller · 功能状态总台账
 
-> **当前唯一状态入口** · 更新日期：2026-12-03 18:40（北京时间）
+> **当前唯一状态入口** · 更新日期：2026-12-03 19:34（北京时间）
 >
 > 产品范围：Mercado Libre CBT 跨境运营 ERP。核心链路：商品采集 → 工作稿/产品箱 → AI 整理 → CBT 刊登 → 已刊登管理 → 订单、物流、售后与财务。Amazon 等平台主要作为采集来源。
 >
-> **状态统计：81 个固定功能 ID。** 当前状态与执行顺序只以本文件为准；重整前历史快照见 [2026-12-03 归档](FEATURE-STATUS-ARCHIVE-20261203.md) 和 [2026-11-30 归档](FEATURE-STATUS-ARCHIVE-20261130.md)。
+> **状态统计：85 个固定功能 ID。** 当前状态与执行顺序只以本文件为准；重整前历史快照见 [2026-12-03 归档](FEATURE-STATUS-ARCHIVE-20261203.md) 和 [2026-11-30 归档](FEATURE-STATUS-ARCHIVE-20261130.md)。
 
 ## 0. 项目当前快照
 
@@ -15,8 +15,8 @@
 | 软件许可 | Proprietary Software，完全闭源专有许可；不授予一般开源使用权 |
 | 版权权利人 | 范宾朋（FAN BINPENG） |
 | 组织迁移 / Blacksmith | 负责人已决定暂不迁移，暂不接入 Blacksmith；继续使用个人仓库与现有 GitHub Actions |
-| main | 整理前基线 97320afe04f6e2f22c0e494f3b06ad5c6b0924bb；#155 FIN-02A V3、#157 Webhook 诊断补丁均已合并；本次为台账/归档文档整理，直接提交 main。 |
-| 最近已核实 CI | [47090428022](https://github.com/Fan6512/una-seller/actions/runs/47090428022) SUCCESS（台账重整提交 6f4220f0）；业务代码 Go/PG17 验证 [47044035347](https://github.com/Fan6512/una-seller/actions/runs/47044035347) SUCCESS。后续仅文档修订，不重复业务测试。 |
+| main | 当前审计基线 9a90c5a57e643fe2841fc34775421fe6b6288aaa；#155 FIN-02A V3、#157 Webhook 诊断补丁均已合并；本次 V2.2 阶段0静态审计基于该 HEAD。 |
+| 最近已核实 CI | 当前 main [47090631098](https://github.com/Fan6512/una-seller/actions/runs/47090631098) SUCCESS；业务代码 Go/PG17 验证 [47044035347](https://github.com/Fan6512/una-seller/actions/runs/47044035347) SUCCESS。V2.2 阶段0为只读静态审计，未修改业务代码。 |
 | WH-03/WH-06 Hotfix Linux CI | [Run 46806370917](https://github.com/Fan6512/una-seller/actions/runs/46806370917) SUCCESS；固定源码 fdc32671，Artifact 15568793531，二进制 SHA 与本次 FIN-02A 部署前运行文件一致；当前生产身份见下行 |
 | 生产后端 | 当前运行独立候选 e3f2c038a52dfaf51b723a34b8f4631fe9754c7d（基于 729072e3，仅移植 #157 脱敏日志补丁），Artifact 15690258567，SHA256 20226458886848e7be8c8fa4b7fe96f84ec84db23286f5a3cee1e31b98dc6a49。14:05 部署；17:29:38 仅将 UNA_SELLER_BILLING_COLLECTOR_ENABLED=1 并重启，当前 PID 902078、NRestarts=0，healthz 200、匿名 API 401。#157 部署无迁移；FIN-02A 的 0030 已应用。Collector 当前开启。 |
 | 桌面客户端 | V0.8.0 签名测试版已发布；V0.9.0 版本文件已合并，但签名构建、Tag、Release/OTA 按负责人决定暂缓 |
@@ -79,6 +79,16 @@
 - **生产仍未迁移/部署/启用：** 0028/0029 尚未应用，四张任务表不存在，Worker 未启用。后端候选需再次锁定 SHA，并在隔离 PG17 验证生产基线升级、重复迁移及业务数据保留；确认备份后分别批准迁移、API 发布及 Worker 启用。
 - V0.8.0 不兼容新服务端同步流程；旧客户端商品同步已退役，不保留旧执行引擎。客户端暂不构建；首次全量初始化必须由负责人显式点击触发。不得因后台任务能力而自动启动全量同步。
 
+### P3 · 商品工作台 V2.2（阶段0静态审计完成，阶段1待执行）
+
+- **审计基线：** main 9a90c5a57e643fe2841fc34775421fe6b6288aaa；当前 main CI Run 47090631098 SUCCESS；本轮已确认仓库权限 admin。
+- **阶段0：** SourceProduct / WorkingDraft / OwnProduct 生命周期、ListingFields、SKU 100 本地上限、同步 AI/翻译、UP 创建字段、多站点官方路径、当前刊登尝试防重和桌面 UI 均已完成静态审计。初始 global_net_proceeds USD 映射 PASS；当地货币最终售价和官方 Family 100 SKU 上限仍待 TEST seller 核实。
+- **阶段1：** 复用现有工作稿/产品箱；先完成账户级商品定价、目标净回款计算与快照，再做新版工作台交互和唯一包装属性映射。
+- **阶段2：** 新增最小同款组及成员模型，不合并商品、不做来源历史版本。
+- **阶段3：** 同步 AI 顺序调用，专用无五点 Prompt，候选逐步持久化，不新增 Worker。
+- **阶段4：** 建立商品 × 店铺 × 站点刊登记录；新站点复用既有 Siteless UP ID，不重复创建商品。
+- **当前资源阻塞：** GitHub 连接可读写，但当前没有 UNA Seller 本地/Codex 工作区；已发现可连接的 Codex workspace 属于 UnaAPI。为避免在未运行 Go/PG17/React 测试的情况下直接改业务代码，本轮只完成静态审计、技术契约和台账登记；正确工作区连接后继续阶段1。生产迁移、部署、图片上传和真实刊登均未授权。
+
 ### WH-03 / WH-06 · Webhook 拒绝原因已定因（本轮只读诊断完成）
 
 - **#157 已完成生产部署与 T+120：** 2026-12-03 14:05 部署独立候选 e3f2c038，仅包含 receiver 脱敏 reason-code 日志；无迁移、无业务行为变化、未回滚。应用与 Nginx 969 条逐类对账，日志丢弃 0。
@@ -131,9 +141,13 @@
 | DESK-06 | Ding 全局操作反馈、Batch & Counter、Task 生命周期 | 已随 V0.7.0 签名测试版交付；PUB-06A 复用现有 task 能力，不另建通知组件。日常观察，有实际缺陷再定点修复。 | [PR #114](https://github.com/Fan6512/una-seller/pull/114) |
 | DESK-07 | 桌面主导航与运营中心入口 | 已随 V0.7.0 签名测试版交付；日常观察，有实际缺陷再定点修复。 | [PR #114](https://github.com/Fan6512/una-seller/pull/114) |
 | COL-02 | 高清图片、去重、视频过滤、部分成功原因与复杂变体完整性 | 单商品采集闭环已完成；复杂商品仍需真实样本核对高清图、重复图、变体归属和部分失败提示。 | [Issue #6](https://github.com/Fan6512/una-seller/issues/6) |
-| WB-01 | 采集箱整理工作稿编辑、保存、并发冲突与重启恢复 | 旧版核心流程已有 PASS；新版编辑界面需重新核对保存、重启读回和并发冲突，不重复旧版已通过项。 | [Issue #75](https://github.com/Fan6512/una-seller/issues/75) · [PR #76](https://github.com/Fan6512/una-seller/pull/76) |
-| WB-02 | 独立工作台产品库、勾选转库、来源追溯与再次编辑 | 产品库是用户制作并维护的主数据，包含已刊登和未刊登产品；不从 Mercado Libre 自动同步，也不因平台下架/删除/不可见而自动覆盖或删除。旧版转库、编辑、重启读回已有 PASS；新版界面需核对真实商品转库、再次编辑和重启读回。Product 与多个店铺/站点 Listing 的关联规则随 PUB-04 核对。 | [Issue #75](https://github.com/Fan6512/una-seller/issues/75) · [PR #76](https://github.com/Fan6512/una-seller/pull/76) |
-| WB-03 | 多语言编辑、图片墙、变体 SKU/成本/收益、副图复用 | 待真实多规格商品核对主副图、变体图片复用、独立 SKU、成本和目标收益；不允许中文 SKU/颜色值提交。 | [PR #76](https://github.com/Fan6512/una-seller/pull/76) |
+| WB-01 | 采集箱整理工作稿编辑、保存、并发冲突与重启恢复 | 现有 WorkingDraft revision/CAS、保存与重启读回基础可复用。V2.2 阶段0确认当前 dirty guard 仍为两选项 window.confirm，尚无统一保存/放弃/取消三选一、磁吸分栏比例记忆及 Tauri 窗口关闭拦截；阶段1按 V2.2 重做交互并保留现有 CAS。 | [Issue #75](https://github.com/Fan6512/una-seller/issues/75) · [PR #76](https://github.com/Fan6512/una-seller/pull/76) · [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) |
+| WB-02 | 独立工作台产品库、勾选转库、来源追溯与再次编辑 | 产品库主数据边界不变。Promote 已具备事务/幂等转库，来源删除后 OwnProduct 可保留；V2.2 阶段0发现转库尚未冻结定价快照，产品箱列表加载会自动选中第一件商品。阶段1/4补齐快照和默认不选中；多店多站点 Listing 关联由 PUB-08 承接。 | [Issue #75](https://github.com/Fan6512/una-seller/issues/75) · [PR #76](https://github.com/Fan6512/una-seller/pull/76) · [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) |
+| WB-03 | 多语言编辑、图片墙、变体 SKU/成本/收益、副图复用 | 后端/UI 已限制每商品 100 SKU，已有稳定 variant_id、基础采购价、SKU 成本和目标净回款字段；尚无自动定价/成本继承、属性组合预览生成、工作稿包装字段到 CBT Package 属性的唯一映射。本地图片多选/拖动排序及新版三 Tab UI待开发。官方 Family 100 SKU 上限未验证。 | [PR #76](https://github.com/Fan6512/una-seller/pull/76) · [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) |
+| WB-04 | 同款整理组基础模型、采购信息 A、成员生命周期与输入有效性 | 阶段2待开发；只新增 product_groups / product_group_members 两张表，保留每个来源自己的工作稿/OwnProduct；不建来源历史版本，不自动分组。来源删除时成员关联 SET NULL 并保留最小展示快照。 | [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) |
+| WB-05 | 账户级商品定价、阶梯利润率、汇率与目标净回款 | 阶段1待开发；账户级打包费、无限档连续利润率、自动/手动汇率；商品/SKU 自动与手动目标净回款、SKU 成本继承；仅采集箱随全局设置变化，转入产品箱时冻结快照。 | [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) |
+| AI-03 | 同款组同步 AI 整理、无五点输出、逐步保存候选 | 阶段3待开发；复用同步 AICopyService，成员逐款三语言标题、组级英文详情一次、ES/PT 翻译一次；不生成 selling_points，不新增 Worker；每一步成功即持久化并支持独立重试。 | [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) |
+| PUB-08 | 商品 × 店铺 × 站点独立刊登记录、attempt history 与安全重试 | 阶段4待开发；复用 Siteless UP ID，按站点挂接独立 Item；活动唯一键必须包含 site_id；成功站点不重复创建，未知结果先核实，价格/币种只保存官方可验证读回。 | [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) |
 | CAT-01 | 官方 CBT 类目预测、必填属性、枚举与单位 | 待用真实商品核对至少两种官方类目、枚举/单位和切换类目后的历史字段保留；真实写入属于 CBT-02。 | [PR #68](https://github.com/Fan6512/una-seller/pull/68) |
 | ACC-01 | 账号设置、修改密码、必要再验证与账户级商品编辑偏好 | #78 已合并；真实 Supabase 改密、再认证和 Windows GUI 尚无 PASS。新增账户级选项「编辑刊登时同步修改产品库」（默认关闭）随 PUB-04 实施并持久化；开启后仅同步本次成功修改的对应站点/语言字段。 | [PR #78](https://github.com/Fan6512/una-seller/pull/78) |
 | CRED-01 | 用户自有 AI/翻译 Key 绑定、替换、删除与显式测试 | #77/#78 已合并，0011 已部署；待验证用户 Key 的服务端保存、隔离、替换/删除和小样本调用。 | [PR #77](https://github.com/Fan6512/una-seller/pull/77) · [PR #78](https://github.com/Fan6512/una-seller/pull/78) |
@@ -175,7 +189,7 @@
 | TR-02C | 200 条语境/术语样本准确率 89.0%，低于 95% 门槛；未执行全量 | 质量校正转由 TR-02D / TR-02E 承接 |
 | TR-02D | 两轮受限试译完成；独立 200 条样本 190/200（95.0%），仍有 10 条叶子级语义错误；候选 400 条未直接发布 | 最终纠错、全量构建和正式发布由 TR-02E 承接 |
 
-### 3.5 待开发（22）
+### 3.5 待开发（26）
 
 | ID | 功能范围 | 前置与下一步 |
 |---|---|---|
