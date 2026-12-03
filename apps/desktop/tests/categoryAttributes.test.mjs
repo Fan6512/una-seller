@@ -29,7 +29,7 @@ const fields = [
   { id: "MATERIAL", name: "Material", value_type: "list", values: [{ id: 200, name: "Glass" }] },
   { id: "EMPTY_LIST", name: "Empty List", value_type: "list" },
   { id: "PACKAGE_WEIGHT", name: "Package weight", value_type: "number_unit", tags: { required: true, hidden: true },
-    allowed_units: [{ id: "g", name: "g" }, { id: "kg", name: "kg" }], default_unit: "g" },
+    default_unit: "g" },
 ];
 const master = "For home use.";
 const originalDigest = "a".repeat(64);
