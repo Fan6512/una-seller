@@ -277,7 +277,7 @@
 
 | 日期（北京时间） | 变更 |
 |---|---|
-| 2026-12-03 20:50 | 商品工作台 V2.2 阶段0审计复审修订：3.2 计数修正为 39、3.5 修正为 22，总数仍为 85；补齐刊登净回款代码引用、Family 数组批量创建、site_items 逐站点结果及 global_net_proceeds 优先级，并将审计报告登记到 docs 索引。PR #158 保持 Draft；本次仅文档变更，无业务代码、数据库或生产写入。 |
+| 2026-12-03 21:04 | 商品工作台 V2.2 阶段0审计复审收尾：3.2=39、3.5=22、总数 85；补齐净回款代码引用、Family 批量创建、site_items 逐站点结果及 global_net_proceeds 优先级，报告已登记 docs 索引。PR #158 转为 Ready 并 Squash Merge，提交 `41d1f047`；仅文档、台账与索引变更，无业务代码、数据库或生产写入。 |
 | 2026-12-03 18:36 | FIN-02A 生产只读复核：138 单、126 paid；92 个 eligible/8 scopes；10 attempt（9 done、1 review）、9 estimates、82 未尝试；9 笔均有 shipment_membership_unknown，0 笔可计算利润。首个 scope 26 单，已处理排序 1–10；指定订单排序第 25，当前预计第三轮触达。Collector 保持开启；本次仅查询，无生产写入。 |
 | 2026-12-03 17:29 | Billing Collector 启用：仅设置 UNA_SELLER_BILLING_COLLECTOR_ENABLED=1 并重启既有 API，PID 902078、NRestarts=0；首轮 targets=10 done=9 review=1 deferred=0。每 2 小时、每 scope 最多 10 单，未插队、未手工写净额。 |
 | 2026-12-03 17:15 | 官方应用配置只读复核：DevCenter 页面截图显示 16 个一级主题选中；应用级 API 仍 403 caller_not_user，三家卖家授权 scopes 各 20 项且较基线无变化。应用级机器核验仍 NOT_VERIFIED；未刷新 Token、未重新授权、未改生产配置。 |
