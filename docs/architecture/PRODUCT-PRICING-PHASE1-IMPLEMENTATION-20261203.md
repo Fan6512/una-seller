@@ -2,7 +2,7 @@
 
 > 日期：2026-12-03（北京时间）
 > 范围：阶段 1「工作台及定价」的第一批可独立验收交付
-> 状态：阶段 1A 代码已完成并通过 PR CI（PR #160 仍为 Draft）；自动计算与转库快照未启用
+> 状态：阶段 1A 当前代码通过 PR CI（PR #160 仍为 Draft，HEAD `1b41c4a4`）；自动计算与转库快照未启用。最后复核：2026-12-04 00:06（北京时间）
 > 基线：main `0b3a60d1aff8a182944a48f5626795108bf152e2`
 
 ## 本批交付
@@ -14,8 +14,8 @@
 - 新增「设置 → 商品定价」UI；无固定档位数量上限，手动汇率和自动汇率状态均可查看。
 - ListingFieldsEditor 初步改为「基础与类目属性 / 图片管理 / SKU 变体」三个 Tab，采集箱和产品箱共用；产品箱图片墙加载后默认不自动选中第一件商品。
 - 采集箱与产品箱已接入独立分栏比例；拖动后吸附到 30:70、50:50、70:30，并分别保存在本地；分隔条支持键盘方向键/Home/End。
-- 包装重量/尺寸在编辑器中作为唯一输入源；CBT 官方属性表隐藏 PACKAGE_* 重复输入，隐藏属性仍计入已管理必填；刊登准备阶段按当前类目官方数值类型与单位转换，拒绝非公制、缺失规则、只读或 SKU 依赖属性。
-- 工作台未保存修改已接入统一三选一对话框（保存并继续 / 放弃修改 / 取消）；Tauri 原生窗口关闭事件也会拦截未保存修改。
+- 包装重量/尺寸在编辑器中作为唯一输入源；CBT 官方属性表隐藏 PACKAGE_* 重复输入，隐藏属性仍计入已管理必填；刊登准备阶段按当前类目官方数值类型与单位转换，拒绝非公制、缺失规则、只读或 SKU 依赖属性。UI 额外识别并提示无法由统一包装字段映射的 CHILD_PK / CHILD_DEPENDENT、非数值、只读、固定、多值及条件必填规则；不把这些规则错误标记为已覆盖。
+- 工作台未保存修改已接入统一三选一对话框（保存并继续 / 放弃修改 / 取消）；Tauri 原生窗口关闭事件也会拦截未保存修改。保存或明确放弃后，先同步清理关闭保护 ref，再执行导航/关闭，避免 Tauri 再次读到旧 dirty 状态并重复弹窗。
 - API 使用已验证的 Supabase Bearer 身份作为 owner；不接受客户端 owner ID；DB 表启用 RLS 并撤销浏览器角色权限。
 
 ## 明确暂不接入自动计算的原因
@@ -41,8 +41,8 @@ V2.2 第 11.5.2 节明确要求阶段 0 核实打包费计费单位及 FIN-02A �
 
 ## 验收与部署边界
 
-- 最新 PR CI：run `47132404310` SUCCESS；Go Backend（含 PG17 重启持久化验证）与 Desktop Frontend PASS。Windows 编译按分级门禁复用既有验证并跳过；Browser Extension 未涉及并跳过。
+- 最新 PR CI：run `47146028866` SUCCESS，HEAD `1b41c4a4ae40078923c18b0159fd3878a6cfa775`。Go Backend 的 gofmt、go vet、全量 go test、go build 及 PG17 停库/重启持久化验证 PASS；Desktop Frontend TypeScript/Vite PASS，`editorUx.test.mjs` 16/16，`categoryAttributes.test.mjs` 浏览器 fixture 1/1。Windows workflow run `47146028588` 的 previous-validation 与 scope 检查 PASS，但实际 Windows 编译按路径门禁跳过，不计作本轮新构建；Browser Extension 未涉及并跳过。
 
-- Go 单元、PG17 集成、React TypeScript/Vite 由 PR CI 验证；另有 UI fixture 覆盖隐藏 PACKAGE_WEIGHT 的单一输入源和必填展示。
+- Go 单元、PG17 集成、React TypeScript/Vite 由 PR CI 验证；UI fixture 覆盖隐藏 PACKAGE_WEIGHT 的单一输入源/必填展示、SKU 依赖 PACKAGE_WEIGHT 的显式警告，以及工作台三选一 dirty guard 的同步状态清理。
 - 本批迁移只随代码合并，不代表已在生产执行。
 - 不运行生产 `api migrate`，不部署生产 API，不进行图片上传或真实刊登。
