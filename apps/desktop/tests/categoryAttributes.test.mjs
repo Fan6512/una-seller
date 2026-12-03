@@ -97,6 +97,8 @@ window.fetch = (path, options) => {
     ] : id === "CBT1066" ? [
       {id:"PACKAGE_WEIGHT",name:"Package weight",hierarchy:"CHILD_PK",value_type:"number_unit",tags:{hidden:true},
         allowed_units:[{id:"g",name:"g"}]},
+      {id:"PACKAGE_LENGTH",name:"Package length",hierarchy:"PARENT_PK",value_type:"number_unit",
+        allowed_units:[{id:"in",name:"in"}]},
     ] : [],
   }));
 };
@@ -371,8 +373,9 @@ try {
   assert(editor.titles.en === "Refined Glass Pitcher", "error changed adopted title");
   switchCategory("CBT1066");
   const unsupportedPackage = await loaded("p", "当前类目的包装属性不能由统一包装字段安全映射");
-  assert(unsupportedPackage.textContent.includes("Package weight"),
-    "SKU-dependent PACKAGE_WEIGHT was incorrectly treated as covered by a single global package field");
+  assert(unsupportedPackage.textContent.includes("Package weight") &&
+    unsupportedPackage.textContent.includes("Package length"),
+    "SKU-dependent or non-metric PACKAGE_* rules were incorrectly treated as covered by a single global package field");
   switchCategory("CBT1055");
   const commonColor=(await loaded("label","Color · 必填")).querySelector("select");
   assert(commonColor.options.length>1,"single-product official string suggestions missing");
