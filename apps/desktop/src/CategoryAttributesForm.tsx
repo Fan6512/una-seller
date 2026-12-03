@@ -85,7 +85,7 @@ export default function CategoryAttributesForm({ category, values, onChange, dis
     (value.category_id !== category || !editable.some(rule => rule.id === value.id))) : values.filter(value => !managed.has(value.id));
   const covered = new Set([...editable.map(rule => rule.id),
     ...rules.filter(rule => managed.has(rule.id) &&
-      (rule.value_type === "number" || (rule.value_type === "number_unit" && unitsFor(rule).length > 0)) &&
+      (rule.value_type === "number" || (rule.value_type === "number_unit" && (unitsFor(rule).length > 0 || Boolean(rule.default_unit)))) &&
       rule.hierarchy !== "CHILD_DEPENDENT" && !["read_only","fixed","multivalued"].some(tag => rule.tags?.[tag]))
       .map(rule => rule.id),
     ...(hasVariants ? rules.filter(rule => rule.hierarchy === "CHILD_PK" && variantRuleEditable(rule)).map(rule => rule.id) : [])]);
