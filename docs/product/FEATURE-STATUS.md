@@ -16,7 +16,7 @@
 | 版权权利人 | 范宾朋（FAN BINPENG） |
 | 组织迁移 / Blacksmith | 负责人已决定暂不迁移，暂不接入 Blacksmith；继续使用个人仓库与现有 GitHub Actions |
 | main | 整理前基线 97320afe04f6e2f22c0e494f3b06ad5c6b0924bb；#155 FIN-02A V3、#157 Webhook 诊断补丁均已合并；本次为台账/归档文档整理，直接提交 main。 |
-| 最近 Main CI | [47090282418](https://github.com/Fan6512/una-seller/actions/runs/47090282418) SUCCESS（本次台账整理提交 135b35f）；上一业务代码基线 [47044035347](https://github.com/Fan6512/una-seller/actions/runs/47044035347) Go/PG17 PASS。本次仅文档更新，不重复业务测试。 |
+| 最近已核实 CI | [47090428022](https://github.com/Fan6512/una-seller/actions/runs/47090428022) SUCCESS（台账重整提交 6f4220f0）；业务代码 Go/PG17 验证 [47044035347](https://github.com/Fan6512/una-seller/actions/runs/47044035347) SUCCESS。后续仅文档修订，不重复业务测试。 |
 | WH-03/WH-06 Hotfix Linux CI | [Run 46806370917](https://github.com/Fan6512/una-seller/actions/runs/46806370917) SUCCESS；固定源码 fdc32671，Artifact 15568793531，二进制 SHA 与本次 FIN-02A 部署前运行文件一致；当前生产身份见下行 |
 | 生产后端 | 当前运行独立候选 e3f2c038a52dfaf51b723a34b8f4631fe9754c7d（基于 729072e3，仅移植 #157 脱敏日志补丁），Artifact 15690258567，SHA256 20226458886848e7be8c8fa4b7fe96f84ec84db23286f5a3cee1e31b98dc6a49。14:05 部署；17:29:38 仅将 UNA_SELLER_BILLING_COLLECTOR_ENABLED=1 并重启，当前 PID 902078、NRestarts=0，healthz 200、匿名 API 401。#157 部署无迁移；FIN-02A 的 0030 已应用。Collector 当前开启。 |
 | 桌面客户端 | V0.8.0 签名测试版已发布；V0.9.0 版本文件已合并，但签名构建、Tag、Release/OTA 按负责人决定暂缓 |
