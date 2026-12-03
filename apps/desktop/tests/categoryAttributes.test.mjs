@@ -28,6 +28,8 @@ const fields = [
     allowed_units: [{ id: "l", name: "L" }] },
   { id: "MATERIAL", name: "Material", value_type: "list", values: [{ id: 200, name: "Glass" }] },
   { id: "EMPTY_LIST", name: "Empty List", value_type: "list" },
+  { id: "PACKAGE_WEIGHT", name: "Package weight", value_type: "number_unit", tags: { required: true, hidden: true },
+    allowed_units: [{ id: "g", name: "g" }, { id: "kg", name: "kg" }], default_unit: "g" },
 ];
 const master = "For home use.";
 const originalDigest = "a".repeat(64);
@@ -99,6 +101,7 @@ let editor, working, aiRequest, aiCancelled, aiMode, saveAccepted, reloadSaved, 
 function Fixture() {
   const [value, setValue] = useState(() => initialListingFields({
     category_id: "CBT1", category_path: "Home / Jugs",
+    weight_g: "",
     titles: { en: "Sample Jug", es: "", pt: "" },
   }));
   const [saved, setSaved] = useState(undefined);
@@ -148,6 +151,17 @@ try {
     value: feedback,
   }, React.createElement(Fixture))));
   const brand = await loaded("label", "Brand");
+  const packageWeight = await loaded("label", "重量（g） · 必填");
+  assert(packageWeight.querySelector("input").getAttribute("aria-required") === "true",
+    "official package weight requirement was not shown on the unique package field");
+  assert(![...document.querySelectorAll("label")].some(node => node.textContent.includes("Package weight")),
+    "PACKAGE_WEIGHT was duplicated in the generic category attribute form");
+  const deferredPackage = [...document.querySelectorAll("p")].find(node => node.textContent.includes("必填项，刊登前核实"));
+  assert(!deferredPackage || !deferredPackage.textContent.includes("Package weight"),
+    "hidden but explicitly managed PACKAGE_WEIGHT was incorrectly deferred as unsupported");
+  input(packageWeight.querySelector("input"), "250");
+  assert(editor.weight_g === "250" && !working.some(field => field.id === "PACKAGE_WEIGHT"),
+    "package measurement did not use the dedicated single source of truth");
   assert(brand.querySelector("input").getAttribute("aria-required") === "true", "required text missing");
   assert((await loaded("label","Model · 必填")).querySelector("input").getAttribute("aria-required")==="true","official MODEL required flag lost");
   await loaded("small","官方 MODEL 必填，请在官方属性或变体规格填写");
@@ -356,6 +370,7 @@ try {
   const commonColor=(await loaded("label","Color · 必填")).querySelector("select");
   assert(commonColor.options.length>1,"single-product official string suggestions missing");
   input((await loaded("label","Is Dual SIM · 必填 · 家族共用")).querySelector("select"),"242085");
+  await click('[role="tab"]', "SKU 变体");
   await loaded(".listing-variant-rule-search label", "Color（颜色）");
   assert(![...document.querySelectorAll("p")].some(p=>p.textContent.includes("存在特殊官方要求")),"optional dependent field alone produced a warning");
   await click("button", "+ 添加变体");
@@ -392,13 +407,17 @@ try {
   input(secondCustom," black ");
   await loaded("small","重复官方规格组合");
   input(secondColor,"52055");
+  await click('[role="tab"]', "基础与类目属性");
   switchCategory("CBT2");
+  await click('[role="tab"]', "SKU 变体");
   await loaded("small","历史规格：CBT1055 · COLOR · Black");
+  await click('[role="tab"]', "基础与类目属性");
   switchCategory("CBT1055");
+  await click('[role="tab"]', "SKU 变体");
   await loaded(".listing-variant-rule-search label","Color（颜色）");
   assert(document.querySelector('select[aria-label="变体 1 Color"]').value==="52049","category switch lost its historical official selection");
   input(document.querySelector('input[aria-label="变体 1 采购成本（¥）"]'),"20.25");
-  input(document.querySelector('input[aria-label="变体 1 目标净收益（USD）"]'),"8.50");
+  input(document.querySelector('input[aria-label="变体 1 目标净回款（USD）"]'),"8.50");
   const openPicker=async i=>{flushSync(()=>document.querySelectorAll(".listing-variant-images-button")[i].click());};
   const appendImage=async url=>{
     input(document.querySelector('input[aria-label="追加变体图片 URL"]'),url);
@@ -409,7 +428,7 @@ try {
   assert(document.querySelector('article[aria-label="变体 1"] .listing-variant-image-picker'),"picker must appear within the selected variant");
   input(document.querySelector('input[aria-label="变体 1 SKU"]'),"BLACK-01");
   input(document.querySelector('input[aria-label="变体 2 SKU"]'),"WHITE-02");
-  input(document.querySelector('input[aria-label="变体 2 目标净收益（USD）"]'),"12.00");
+  input(document.querySelector('input[aria-label="变体 2 目标净回款（USD）"]'),"12.00");
   await appendImage(img("black"));await appendImage(img("shared"));await appendImage(img("shared2"));
   await click(".listing-variant-image-picker-head button","完成");
   await openPicker(1);
@@ -434,6 +453,7 @@ try {
   await click(".listing-variant-image-picker-head button","完成");
   await click("button","+ 添加变体");
   input(document.querySelector('select[aria-label="变体 3 Color"]'),"52028");
+  await click('[role="tab"]', "图片管理");
   await click(".listing-gallery-toolbar button","批量复用副图");
   await loaded('[aria-label="复用副图"] label',"White（白色） / 64 GB");
   await loaded('[aria-label="复用副图"] label',"Blue（蓝色）");
@@ -444,7 +464,9 @@ try {
   await loaded('[role="status"]',"目标变体尚未设置有效主图");
   assert(editor.variants[2].image_urls.length===0,"bulk reuse fabricated a target main image");
   await click('[aria-label="复用副图"] button',"关闭");
+  await click('[role="tab"]', "SKU 变体");
   await openPicker(2);await appendImage(img("blue"));await click(".listing-variant-image-picker-head button","完成");
+  await click('[role="tab"]', "图片管理");
   await click(".listing-gallery-toolbar button","批量复用副图");
   await click("button","应用复用副图");
   assert(JSON.stringify(editor.variants[2].image_urls)===JSON.stringify([img("blue"),img("shared"),img("shared2")]),"bulk reuse changed main or lost order");

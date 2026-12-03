@@ -33,13 +33,14 @@ function validation(rule: CBTAttributeRule, field: CategoryAttributeValue | unde
   return "";
 }
 
-export default function CategoryAttributesForm({ category, values, onChange, disabled, onRules, hasVariants = false }: {
+export default function CategoryAttributesForm({ category, values, onChange, disabled, onRules, hasVariants = false, managedAttributeIDs = [] }: {
   category: string;
   values: CategoryAttributeValue[];
   onChange: (values: CategoryAttributeValue[]) => void;
   disabled: boolean;
   onRules?: (rules: CBTCategoryRules | null) => void;
   hasVariants?: boolean;
+  managedAttributeIDs?: readonly string[];
 }) {
   const [result, setResult] = useState<CBTCategoryRules | null>(null);
   const [requestError, setRequestError] = useState("");
@@ -70,8 +71,9 @@ export default function CategoryAttributesForm({ category, values, onChange, dis
   const display = (name: string) => Object.hasOwn(translations, name) ? translations[name] + " · " + name : name;
   const categories = current?.path?.map(node => node.name) ?? [];
   const rules = (current?.attributes ?? []).filter(rule => rule && /^[A-Z][A-Z0-9_]{0,79}$/.test(rule.id));
+  const managed = new Set(managedAttributeIDs);
   const commonRules = rules.filter(rule => !hasVariants || rule.hierarchy !== "CHILD_PK");
-  const editable = commonRules.filter(rule => rule.hierarchy !== "CHILD_DEPENDENT" && supportedTypes.has(rule.value_type ?? "") &&
+  const editable = commonRules.filter(rule => !managed.has(rule.id) && rule.hierarchy !== "CHILD_DEPENDENT" && supportedTypes.has(rule.value_type ?? "") &&
     !deferredTags.some(tag => rule.tags?.[tag] &&
       !(rule.hierarchy === "CHILD_PK" && (tag === "allow_variations" || tag === "variation_attribute"))) &&
     (!enumOnly(rule) || choicesFor(rule).length > 0) &&
@@ -79,9 +81,13 @@ export default function CategoryAttributesForm({ category, values, onChange, dis
   const newestFirst = values.slice().reverse();
   const active = new Map(values.filter(value => value.category_id === category)
     .map(value => [value.id, value]));
-  const retained = current ? values.filter(value => (value.value || value.unit_id) &&
-    (value.category_id !== category || !editable.some(rule => rule.id === value.id))) : values;
+  const retained = current ? values.filter(value => (value.value || value.unit_id) && !managed.has(value.id) &&
+    (value.category_id !== category || !editable.some(rule => rule.id === value.id))) : values.filter(value => !managed.has(value.id));
   const covered = new Set([...editable.map(rule => rule.id),
+    ...rules.filter(rule => managed.has(rule.id) &&
+      (rule.value_type === "number" || (rule.value_type === "number_unit" && unitsFor(rule).length > 0)) &&
+      rule.hierarchy !== "CHILD_DEPENDENT" && !["read_only","fixed","multivalued"].some(tag => rule.tags?.[tag]))
+      .map(rule => rule.id),
     ...(hasVariants ? rules.filter(rule => rule.hierarchy === "CHILD_PK" && variantRuleEditable(rule)).map(rule => rule.id) : [])]);
   const deferredRequired = [...new Set([...(current?.technical_requirements ?? []),
     ...rules.filter(rule => requiredAttribute(rule)).map(rule => rule.id)])].filter(id => !covered.has(id));

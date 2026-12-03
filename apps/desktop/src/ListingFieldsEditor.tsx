@@ -7,11 +7,16 @@ import { useEffect, useId, useRef, useState } from "react";
 import { moveGalleryImage, removeDuplicateGalleryLinks, toggleVariantImage, renameVariantAttribute, planSecondaryImageReuse } from "./editorUx";
 import { useOperationFeedback } from "./operationFeedbackContext";
 import { useSiteTitleMode } from "./titleModePreference";
+import "./listingEditorTabs.css";
+
+const PACKAGE_ATTRIBUTE_IDS = ["PACKAGE_WEIGHT","PACKAGE_LENGTH","PACKAGE_WIDTH","PACKAGE_HEIGHT"] as const;
+const isPackageAttribute = (id: string) => (PACKAGE_ATTRIBUTE_IDS as readonly string[]).includes(id);
 
 type Props={value:ListingFields;onChange:(next:ListingFields)=>void;disabled?:boolean;aiProduct?:AICopyProduct;aiSaved?:Partial<ListingFields>};
 export default function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:Props) {
   const feedback = useOperationFeedback();
   const imageFeedbackScope = useId();
+  const [activeTab, setActiveTab] = useState<"basic" | "images" | "variants">("basic");
   const set=(key:keyof ListingFields,val:ListingFields[typeof key])=>onChange({...value,[key]:val});
   const [categoryRules,setCategoryRules]=useState<CBTCategoryRules|null>(null);
   const [suggestions,setSuggestions]=useState<CBTCategorySuggestion[]>([]);
@@ -93,13 +98,17 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
   const variants=value.variants??[];
   const activeRules=categoryRules?.category_id===value.category_id?categoryRules:null;
   const modelRule=activeRules?.attributes.find(rule=>rule.id==="MODEL");
+  const packageRequired=(id:string)=>{
+    const rule=activeRules?.attributes.find(item=>item.id===id);
+    return Boolean(rule&&requiredAttribute(rule,activeRules?.technical_requirements));
+  };
   const modelRequired=Boolean(activeRules&&(activeRules.technical_requirements?.includes("MODEL")||
     (modelRule&&requiredAttribute(modelRule,activeRules.technical_requirements))));
   const modelHint=!activeRules?"选择类目后核实":
     modelRequired?"官方 MODEL 必填，请在官方属性或变体规格填写":
     !activeRules.technical_specs_verified||modelRule?.tags?.conditional_required?"官方要求待核实":
     "当前已读取规则未标记 MODEL 必填";
-  const childRules=(activeRules?.attributes??[]).filter(r=>r?.hierarchy==="CHILD_PK"&&/^[A-Z][A-Z0-9_]{0,79}$/.test(r.id));
+  const childRules=(activeRules?.attributes??[]).filter(r=>r?.hierarchy==="CHILD_PK"&&!isPackageAttribute(r.id)&&/^[A-Z][A-Z0-9_]{0,79}$/.test(r.id));
   // These are display-only hints; never change the platform option's value or ID.
   const glossary:Record<string,string>={Color:"颜色",Colour:"颜色",Size:"尺寸",Style:"款式",Material:"材质",Voltage:"电压",
     Capacity:"容量",Black:"黑色",White:"白色",Red:"红色",Blue:"蓝色",Green:"绿色",Yellow:"黄色",
@@ -120,7 +129,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
   const selectedLanguage=languages.find(item=>item.key===activeLanguage)!;
   const field=(label:string,key:keyof ListingFields,placeholder="",maxLength=120)=>
     <label className="listing-field">{label}
-      <input value={String(value[key]??"")} onChange={e=>set(key,e.target.value)}
+      <input aria-required={label.includes("· 必填")} value={String(value[key]??"")} onChange={e=>set(key,e.target.value)}
         placeholder={placeholder} maxLength={maxLength} disabled={disabled} />
     </label>;
   const updateImage=(index:number,url:string)=>{
@@ -289,6 +298,15 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     </div>
   </>;
   return <section className="listing-fields">
+    <div className="listing-editor-tabs" role="tablist" aria-label="商品编辑分区">
+      <button type="button" role="tab" aria-selected={activeTab === "basic"} aria-controls="listing-basic-panel"
+        onClick={() => setActiveTab("basic")}>基础与类目属性</button>
+      <button type="button" role="tab" aria-selected={activeTab === "images"} aria-controls="listing-images-panel"
+        onClick={() => setActiveTab("images")}>图片管理</button>
+      <button type="button" role="tab" aria-selected={activeTab === "variants"} aria-controls="listing-variants-panel"
+        onClick={() => setActiveTab("variants")}>SKU 变体</button>
+    </div>
+    <div id="listing-basic-panel" className="listing-editor-tab-panel" role="tabpanel" hidden={activeTab !== "basic"}>
     {platformAuto ? <>
       <fieldset key="platform-auto-title" className="listing-editor-panel">
         <legend>UP 英文主标题</legend>
@@ -374,17 +392,18 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
       </div>
     </fieldset>
 
-    <CategoryAttributesForm category={value.category_id} values={value.category_attributes ?? []}
-      onChange={fields => set("category_attributes",fields)} disabled={disabled} onRules={setCategoryRules} hasVariants={variants.length>0}/>
+    <CategoryAttributesForm category={value.category_id} values={(value.category_attributes ?? []).filter(field=>!isPackageAttribute(field.id))}
+      onChange={fields => set("category_attributes",fields.filter(field=>!isPackageAttribute(field.id)))} disabled={disabled}
+      onRules={setCategoryRules} hasVariants={variants.length>0} managedAttributeIDs={PACKAGE_ATTRIBUTE_IDS}/>
 
-    <fieldset className="listing-editor-plain" aria-label="采购成本与目标净收益">
+    <fieldset className="listing-editor-plain" aria-label="采购成本与目标净回款">
       <div className="listing-field-grid">
       <label className="listing-field">采购成本（¥）
         <input value={legacyPurchase ? "" : value.purchase_price} disabled={disabled}
           placeholder={legacyPurchase ? "核实后输入人民币金额" : "人民币金额"}
           onChange={event=>onChange({...value,purchase_price:event.target.value,purchase_currency:"CNY"})}/>
       </label>
-      {field("目标净收益（USD）","target_net_proceeds_usd","目标净回款",21)}
+      {field("目标净回款（USD）","target_net_proceeds_usd","目标净回款",21)}
       </div>
       <small className="listing-fields-note">用于填写刊登时的目标净回款。订单结算金额和利润另行计算。</small>
       {legacyPurchase && <small className="listing-currency-legacy" role="status">
@@ -393,11 +412,12 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     </fieldset>
 
     <fieldset className="listing-editor-plain"><legend>重量与包装尺寸</legend>
+      <small className="listing-fields-note">这里是包装数据的唯一输入入口。刊登准备时按当前 CBT 类目官方规则自动映射到 PACKAGE_WEIGHT / PACKAGE_LENGTH / PACKAGE_WIDTH / PACKAGE_HEIGHT；不需要在上方官方属性区重复填写。</small>
       <div className="listing-dimension-row">
-        {field("重量（g）","weight_g","克",15)}
-        {field("长（cm）","length_cm","厘米",15)}
-        {field("宽（cm）","width_cm","厘米",15)}
-        {field("高（cm）","height_cm","厘米",15)}
+        {field("重量（g）"+(packageRequired("PACKAGE_WEIGHT")?" · 必填":""),"weight_g","克",15)}
+        {field("长（cm）"+(packageRequired("PACKAGE_LENGTH")?" · 必填":""),"length_cm","厘米",15)}
+        {field("宽（cm）"+(packageRequired("PACKAGE_WIDTH")?" · 必填":""),"width_cm","厘米",15)}
+        {field("高（cm）"+(packageRequired("PACKAGE_HEIGHT")?" · 必填":""),"height_cm","厘米",15)}
       </div>
     </fieldset>
 
@@ -412,6 +432,16 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
       <button type="button" disabled={disabled||value.attributes.length>=60}
         onClick={()=>set("attributes",[...value.attributes,{name:"",value:""}])}>+ 添加属性</button>
     </fieldset>
+    <fieldset className="listing-editor-panel">
+      <legend>商品卖点</legend>
+      <label className="listing-field">每行一条
+        <textarea rows={4} disabled={disabled} value={(value.bullet_points??[]).join("\n")}
+          onChange={e=>set("bullet_points",e.target.value.split("\n"))}
+          placeholder="产品特点、适用场景等，仅录入真实信息"/>
+      </label>
+    </fieldset>
+    </div>
+    <div id="listing-images-panel" className="listing-editor-tab-panel" role="tabpanel" hidden={activeTab !== "images"}>
     <fieldset className="listing-editor-panel">
       <legend>图片管理</legend>
       <div className="listing-gallery-toolbar">
@@ -465,6 +495,8 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
           <span>该图片还没有有效的 HTTPS 链接。</span>}
       </div>}
     </fieldset>
+    </div>
+    <div id="listing-variants-panel" className="listing-editor-tab-panel" role="tabpanel" hidden={activeTab !== "variants"}>
     <fieldset className="listing-editor-panel">
       <legend>变体 SKU</legend>
       <div className="listing-variant-toolbar">
@@ -503,7 +535,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
               value={v.available_quantity??""} onChange={event=>updateVariant(i,{available_quantity:event.target.value===""?null:Number(event.target.value)})} placeholder="待填写"/></label>
             <label className="listing-field">采购成本（¥）<input disabled={disabled} aria-label={"变体 "+(i+1)+" 采购成本（¥）"} value={v.purchase_cost_cny??""}
               inputMode="decimal" maxLength={21} onChange={e=>updateVariant(i,{purchase_cost_cny:e.target.value})} placeholder="CNY"/></label>
-            <label className="listing-field">目标净收益（USD）<input disabled={disabled} aria-label={"变体 "+(i+1)+" 目标净收益（USD）"} value={v.target_net_proceeds_usd??""}
+            <label className="listing-field">目标净回款（USD）<input disabled={disabled} aria-label={"变体 "+(i+1)+" 目标净回款（USD）"} value={v.target_net_proceeds_usd??""}
               inputMode="decimal" maxLength={21} onChange={e=>updateVariant(i,{target_net_proceeds_usd:e.target.value})} placeholder="USD"/></label>
           </div>
             <div className="listing-variant-image-action"><button type="button" className="listing-variant-images-button" aria-expanded={variantImageIndex===i} disabled={disabled}
@@ -619,13 +651,6 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
       </div>
       {variants.length===0&&<p className="listing-fields-note">未采集到变体，可点击“添加变体”手动填写真实规格。</p>}
     </fieldset>
-    <fieldset className="listing-editor-panel">
-      <legend>商品卖点</legend>
-      <label className="listing-field">每行一条
-        <textarea rows={4} disabled={disabled} value={(value.bullet_points??[]).join("\n")}
-          onChange={e=>set("bullet_points",e.target.value.split("\n"))}
-          placeholder="产品特点、适用场景等，仅录入真实信息"/>
-      </label>
-    </fieldset>
+    </div>
   </section>;
 }

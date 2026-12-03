@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
+import { isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import type { WorkbenchLeaveRequest, WorkbenchSaveAction } from "./workbenchGuard";
 import { MotionValue } from "./motion";
 import { OperationFeedbackToaster, renderOperationFeedback } from "./OperationFeedbackToaster";
 import { OperationFeedbackContext } from "./operationFeedbackContext";
@@ -11,6 +14,8 @@ import DevelopmentDiagnostics, { diagnosticsEnabled } from "./DevelopmentDiagnos
 import StoresPage from "./StoresPage";
 import AccountSettingsPage from "./AccountSettingsPage";
 import TitleModeSettingsPage from "./TitleModeSettingsPage";
+import ProductPricingSettingsPage from "./ProductPricingSettingsPage";
+import { useWorkbenchSplit, WorkbenchSplitter } from "./workbenchSplit";
 import { cachedStores, checkStoreConnection, listStores, watchStoreList } from "./stores";
 import { checkStoresOnLogin, resolveManualStoreCheck, storeHealthFromList, type StoreHealth } from "./storeLoginCheck";
 import PublishedListingsPage from "./PublishedListingsPage";
@@ -148,9 +153,10 @@ function Description({ value }: { value: string }) {
   );
 }
 
-function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyChange, approving }: {
+function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyChange, onRegisterDraftSave, onRequestLeave, approving }: {
   product: CollectionDetail; onDelete: () => void; deleting: boolean; deleteError: string | null;
-  onDraftDirtyChange: (dirty:boolean)=>void; approving: boolean;
+  onDraftDirtyChange: (dirty:boolean)=>void; onRegisterDraftSave: (save: WorkbenchSaveAction | null)=>void;
+  onRequestLeave: WorkbenchLeaveRequest; approving: boolean;
 }) {
   return (
     <article className="product-detail">
@@ -177,7 +183,8 @@ function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyC
       {product.own_product_id
         ? <p className="converted-draft-hint" role="status">此商品已移入产品箱，原工作稿停止编辑。请切换到「产品箱」继续修改商品。</p>
         : <WorkingDraftEditor key={product.id} collectionId={product.id}
-            sourceTitle={product.title} sourceDescription={product.description} sourceProduct={product} locked={approving} onDirtyChange={onDraftDirtyChange} />}
+            sourceTitle={product.title} sourceDescription={product.description} sourceProduct={product} locked={approving}
+            onDirtyChange={onDraftDirtyChange} onRegisterSave={onRegisterDraftSave} onRequestLeave={onRequestLeave} />}
 
       {product.collection_warnings.length > 0 && (
         <details className="capture-notice">
@@ -252,14 +259,43 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
 }) {
   const [section, setSection] = useState<DesktopSection>("operations");
   const [workspaceTab,setWorkspaceTab] = useState<"inbox"|"products">("inbox");
+  const inboxWorkspaceRef = useRef<HTMLDivElement>(null);
+  const inboxSplit = useWorkbenchSplit("una-seller:workbench-split:inbox");
   const [showTransferred,setShowTransferred] = useState(false);
   const [checked,setChecked] = useState<Set<string>>(()=>new Set());
   const [approving,setApproving] = useState(false);
   const [approveNotice,setApproveNotice] = useState("");
   const [draftDirty,setDraftDirty] = useState(false);
   const [ownDirty,setOwnDirty] = useState(false);
+  const draftDirtyRef = useRef(false);
+  const ownDirtyRef = useRef(false);
+  const closeGuardState = useRef({ workspaceTab, draftDirty: false, ownDirty: false, approving: false });
+  useLayoutEffect(() => {
+    closeGuardState.current = {
+      workspaceTab,
+      draftDirty: draftDirtyRef.current,
+      ownDirty: ownDirtyRef.current,
+      approving,
+    };
+  }, [workspaceTab, draftDirty, ownDirty, approving]);
+  const updateDraftDirty = useCallback((dirty: boolean) => {
+    draftDirtyRef.current = dirty;
+    closeGuardState.current.draftDirty = dirty;
+    setDraftDirty(dirty);
+  }, []);
+  const updateOwnDirty = useCallback((dirty: boolean) => {
+    ownDirtyRef.current = dirty;
+    closeGuardState.current.ownDirty = dirty;
+    setOwnDirty(dirty);
+  }, []);
+  const inboxSaveAction = useRef<WorkbenchSaveAction | null>(null);
+  const ownSaveAction = useRef<WorkbenchSaveAction | null>(null);
+  const pendingLeaveAction = useRef<(() => void) | null>(null);
+  const [leaveDialogOpen,setLeaveDialogOpen] = useState(false);
+  const [leaveBusy,setLeaveBusy] = useState(false);
+  const [leaveError,setLeaveError] = useState("");
   const [settings, setSettings] = useState(false);
-  const [settingsSection, setSettingsSection] = useState<"updates" | "stores" | "account" | "titles">("updates");
+  const [settingsSection, setSettingsSection] = useState<"updates" | "stores" | "account" | "titles" | "pricing">("updates");
   const [storeHealth, setStoreHealth] = useState<StoreHealth>({
     status: "checking", message: "正在核实店铺连接状态",
   });
@@ -282,6 +318,36 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const detailCache = useRef(new Map<string, { value: CollectionDetail; savedAt: number }>());
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    const currentWindow = getCurrentWindow();
+    void currentWindow.onCloseRequested(event => {
+      const state = closeGuardState.current;
+      const dirty = (state.workspaceTab === "inbox" && state.draftDirty) ||
+        (state.workspaceTab === "products" && state.ownDirty);
+      if (!state.approving && !dirty) return;
+      event.preventDefault();
+      if (state.approving) {
+        pendingLeaveAction.current = null;
+        setLeaveError("商品正在转入产品箱，完成前不能关闭窗口。");
+        setLeaveDialogOpen(true);
+        return;
+      }
+      pendingLeaveAction.current = () => { void currentWindow.destroy(); };
+      setLeaveError("");
+      setLeaveDialogOpen(true);
+    }).then(stop => {
+      if (active) unlisten = stop;
+      else stop();
+    }).catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
 
   // One nonblocking verification round per authenticated workspace mount.
   // A later plain GET must never turn a failed POST verification green.
@@ -307,20 +373,61 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
     return () => { active = false; unwatch(); };
   }, []);
 
-  const leavingDirty = () => {
-    if (approving) return false;
-    if ((workspaceTab==="inbox"&&draftDirty)||(workspaceTab==="products"&&ownDirty)) {
-      return window.confirm("当前工作台存在未保存的修改，离开将丢失这些修改。确定继续吗？");
+  const registerInboxSave = useCallback((save: WorkbenchSaveAction | null) => {
+    inboxSaveAction.current = save;
+  }, []);
+  const registerOwnSave = useCallback((save: WorkbenchSaveAction | null) => {
+    ownSaveAction.current = save;
+  }, []);
+  const requestLeave: WorkbenchLeaveRequest = (action, dirtyOverride) => {
+    if (approving || leaveBusy) return;
+    const dirty = dirtyOverride ?? (workspaceTab === "inbox" ? draftDirtyRef.current : ownDirtyRef.current);
+    if (dirty) {
+      pendingLeaveAction.current = action;
+      setLeaveError("");
+      setLeaveDialogOpen(true);
+      return;
     }
-    return true;
+    action();
+  };
+  const finishPendingLeave = () => {
+    const action = pendingLeaveAction.current;
+    pendingLeaveAction.current = null;
+    setLeaveDialogOpen(false);
+    setLeaveError("");
+    action?.();
+  };
+  const cancelPendingLeave = () => {
+    pendingLeaveAction.current = null;
+    setLeaveDialogOpen(false);
+    setLeaveError("");
+  };
+  const saveAndLeave = async () => {
+    if (approving || leaveBusy) return;
+    const save = workspaceTab === "inbox" ? inboxSaveAction.current : ownSaveAction.current;
+    if (!save) {
+      setLeaveError("编辑器尚未准备好保存，请稍后重试或取消离开。");
+      return;
+    }
+    setLeaveBusy(true);
+    setLeaveError("");
+    try {
+      const saved = await save();
+      if (saved) finishPendingLeave();
+      else setLeaveError("保存未完成，当前修改仍保留。请检查编辑区的提示，修正后重试，或选择取消。");
+    } catch {
+      setLeaveError("保存结果未确认，当前修改仍保留。请重新读取核实后再离开。");
+    } finally {
+      setLeaveBusy(false);
+    }
   };
   const chooseSource = (id:string) => {
-    if (id !== selectedId && !leavingDirty()) return;
-    setSelectedId(id);
+    if (id === selectedId) return;
+    requestLeave(() => setSelectedId(id), draftDirtyRef.current);
   };
   const approveSelected=async()=>{
     if (approving || listLoading || deletingId) return;
-    const reason=approvalBlockReason(checked.size,draftDirty);
+    const reason=approvalBlockReason(checked.size,draftDirtyRef.current);
     if(reason){setApproveNotice(reason);return;}
     setApproving(true);setApproveNotice("");
     const outcomes:ApprovalOutcome[]=[];
@@ -351,8 +458,12 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
     setRefresh((n) => n + 1);
   };
 
-  async function removeCollection(product: CollectionDetail) {
+  async function removeCollection(product: CollectionDetail, afterGuard = false) {
     if (deletingId) return;
+    if (!afterGuard && draftDirtyRef.current) {
+      requestLeave(() => { void removeCollection(product, true); }, true);
+      return;
+    }
     if (!window.confirm("确定永久删除采集商品“" + product.title + "”吗？采集图片、规格以及该商品尚未转库的人工整理工作稿都会一并永久删除，无法恢复。")) return;
     setDeletingId(product.id);
     setDeleteError(null);
@@ -477,9 +588,9 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
         accountSelected={settings && settingsSection === "account"}
         settingsSelected={settings && settingsSection !== "account"}
         updateAvailable={Boolean(updates.update)}
-        onNavigate={target => { if (!leavingDirty()) return; setSettings(false); setSection(target); }}
-        onAccount={() => { if (!leavingDirty()) return; setSettings(true); setSettingsSection("account"); }}
-        onSettings={() => { if (!leavingDirty()) return; setSettings(true); setSettingsSection("updates"); }} />
+        onNavigate={target => requestLeave(() => { setSettings(false); setSection(target); })}
+        onAccount={() => requestLeave(() => { setSettings(true); setSettingsSection("account"); })}
+        onSettings={() => requestLeave(() => { setSettings(true); setSettingsSection("updates"); })} />
       <div className="desktop-content">
       <OperationFeedbackToaster sound={feedbackSound} />
       <ListingSyncMonitor />
@@ -494,6 +605,8 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
               onClick={() => setSettingsSection("account")}>账号管理</button>
             <button type="button" aria-pressed={settingsSection === "titles"}
               onClick={() => setSettingsSection("titles")}>刊登与标题</button>
+            <button type="button" aria-pressed={settingsSection === "pricing"}
+              onClick={() => setSettingsSection("pricing")}>商品定价</button>
           </nav>
           {settingsSection === "updates" && <>
             <DesktopUpdates updates={updates} syncCount={syncCount} onLater={() => setSettings(false)} />
@@ -508,9 +621,10 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
           </>}
           {settingsSection === "account" && <>
             <AccountSettingsPage email={email} />
-            <div className="desktop-account-actions"><button type="button" className="logout-action" onClick={() => { if(leavingDirty())onLogout(); }}>退出登录</button></div>
+            <div className="desktop-account-actions"><button type="button" className="logout-action" onClick={() => requestLeave(onLogout)}>退出登录</button></div>
           </>}
           {settingsSection === "titles" && <TitleModeSettingsPage />}
+          {settingsSection === "pricing" && <ProductPricingSettingsPage />}
           {settingsSection === "stores" && <StoresPage onConnectionChecked={(id) => {
             const latest = cachedStores();
             if (latest) {
@@ -521,13 +635,13 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
         </>}
         {section === "published" ? <div hidden={settings} data-motion-view="true"><PublishedListingsPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} /></div>
           : section === "orders" ? <div hidden={settings} data-motion-view="true"><OrdersPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings} /></div>
-          : section === "operations" ? (!settings && <OperationsPage onNavigate={target => { if (!leavingDirty()) return; setSection(target); }} />)
+          : section === "operations" ? (!settings && <OperationsPage onNavigate={target => requestLeave(() => setSection(target))} />)
           : section === "afterSales" ? (!settings && <section className="desktop-module-preview">
               <div className="page-heading"><h1>售后管理</h1></div>
               <div className="desktop-module-panel">
                 <h2>客服与售后</h2>
                 <p>售前问答、买家消息和投诉纠纷管理将逐步开放。目前可在运营中心查看已支持的待办与动态。</p>
-                <button type="button" className="refresh-button" onClick={() => { if(leavingDirty())setSection("operations"); }}>查看运营中心</button>
+                <button type="button" className="refresh-button" onClick={() => requestLeave(() => setSection("operations"))}>查看运营中心</button>
               </div>
             </section>)
           : !settings && <>
@@ -536,13 +650,13 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
           {workspaceTab==="inbox" && <button type="button" className="refresh-button" onClick={reload} disabled={listLoading || draftDirty || approving} aria-label="刷新采集箱"><Icon name="refresh" size={17} /> 刷新</button>}
         </div>
         <div className="workbench-tabs" role="tablist" aria-label="工作台分区">
-          <button type="button" role="tab" aria-selected={workspaceTab==="inbox"} onClick={()=>{if(!leavingDirty())return;setChecked(new Set());setWorkspaceTab("inbox");}}>采集箱</button>
-          <button type="button" role="tab" aria-selected={workspaceTab==="products"} onClick={()=>{if(!leavingDirty())return;setChecked(new Set());setWorkspaceTab("products");}}>产品箱</button>
+          <button type="button" role="tab" aria-selected={workspaceTab==="inbox"} onClick={()=>requestLeave(()=>{setChecked(new Set());setWorkspaceTab("inbox");})}>采集箱</button>
+          <button type="button" role="tab" aria-selected={workspaceTab==="products"} onClick={()=>requestLeave(()=>{setChecked(new Set());setWorkspaceTab("products");})}>产品箱</button>
         </div>
-        {workspaceTab==="products"? <OwnProductsPage onDirtyChange={setOwnDirty} /> : <>
+        {workspaceTab==="products"? <OwnProductsPage onDirtyChange={updateOwnDirty} onRegisterSave={registerOwnSave} onRequestLeave={requestLeave} /> : <>
         <div className="workbench-approval">
           <label><input type="checkbox" checked={showTransferred} disabled={approving}
-            onClick={e=>{if(draftDirty&&!leavingDirty())e.preventDefault();}}
+            onClick={e=>{if(draftDirtyRef.current){e.preventDefault();requestLeave(()=>{setShowTransferred(v=>!v);setOffset(0);setChecked(new Set());},true);}}}
             onChange={e=>{setShowTransferred(e.target.checked);setOffset(0);setChecked(new Set());}} /> 包含已转入来源</label>
           <span>已勾选 <MotionValue value={checked.size} /> 件</span>
           <button type="button" className="approval-select-current" disabled={!selectedId||approving||!items.some(item=>item.id===selectedId)}
@@ -555,7 +669,8 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
           <button type="button" className="primary-button" disabled={approving || listLoading || deletingId !== null} onClick={()=>void approveSelected()}>{approving?"转入中…":"通过并移入产品箱"}</button>
         </div>
         {approveNotice&&<p className="workspace-feedback" role="status">{approveNotice}</p>}
-        <div className={"workspace " + (!showDetail ? "workspace-single" : "")}>
+        <div ref={inboxWorkspaceRef} className={"workspace " + (!showDetail ? "workspace-single" : "")}
+          style={{ gridTemplateColumns: showDetail ? `minmax(275px, ${inboxSplit.ratio}fr) 12px minmax(300px, ${100-inboxSplit.ratio}fr)` : "minmax(0,1fr)", columnGap: 0, rowGap: 0 }}>
           <section className="list-pane" aria-label="采集商品列表">
             <div className="list-toolbar">
               <label className="search-box">
@@ -607,6 +722,7 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
             )}
           </section>
 
+          {showDetail && <WorkbenchSplitter containerRef={inboxWorkspaceRef} ratio={inboxSplit.ratio} onRatioChange={inboxSplit.update} onCommit={inboxSplit.commit} />}
           {showDetail && (
             <section className="detail-pane" aria-label="选中商品的详情">
               {detailError ? (
@@ -614,7 +730,7 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
               ) : detailLoading || !detail || detail.id !== selectedId ? (
                 <div className="loading-state detail-loading" role="status"><span className="spinner" />正在加载详情…</div>
               ) : (
-                <ProductDetail key={detail.id} product={detail} onDelete={() => void removeCollection(detail)} deleting={deletingId !== null} deleteError={deleteError} onDraftDirtyChange={setDraftDirty} approving={approving} />
+                <ProductDetail key={detail.id} product={detail} onDelete={() => void removeCollection(detail)} deleting={deletingId !== null} deleteError={deleteError} onDraftDirtyChange={updateDraftDirty} onRegisterDraftSave={registerInboxSave} onRequestLeave={requestLeave} approving={approving} />
               )}
             </section>
           )}
@@ -623,6 +739,20 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
         </>}
       </main>
       </div>
+      {leaveDialogOpen && <div className="workbench-guard-backdrop">
+        <section className="workbench-guard-dialog" role="dialog" aria-modal="true" aria-labelledby="workbench-guard-title">
+          <h2 id="workbench-guard-title">当前有未保存的修改</h2>
+          <p>先保存再继续，或放弃本次修改。取消会留在当前页面。</p>
+          {leaveError && <p className="workbench-guard-error" role="alert">{leaveError}</p>}
+          <div className="workbench-guard-actions">
+            <button type="button" className="workbench-guard-save" onClick={() => void saveAndLeave()} disabled={leaveBusy || approving}>
+              {leaveBusy ? "正在保存…" : "保存并继续"}
+            </button>
+            <button type="button" onClick={finishPendingLeave} disabled={leaveBusy || approving}>放弃修改</button>
+            <button type="button" onClick={cancelPendingLeave} disabled={leaveBusy}>取消</button>
+          </div>
+        </section>
+      </div>}
       {service === "offline" && <ConnectionAlert key="service"
         title="服务连接异常" message="暂时无法连接 UNA Seller 服务，请检查网络后重试。"
         actionLabel="重新检查" onAction={() => { setService("checking"); setHealthRefresh(n => n + 1); return true; }} />}
@@ -630,8 +760,7 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
         hidden={service !== "online" || (settings && settingsSection === "stores")}
         title="店铺连接需要检查" message={storeHealth.message}
         actionLabel="店铺管理" onAction={() => {
-          if (!leavingDirty()) return false;
-          setSettings(true); setSettingsSection("stores"); return true;
+          requestLeave(() => { setSettings(true); setSettingsSection("stores"); }); return true;
         }} />}
     </div>
   );
