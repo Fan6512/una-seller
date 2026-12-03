@@ -105,7 +105,8 @@ func TestParseRejectCodes(t *testing.T) {
 
 func TestParseRejectsOversizedBodyWithFixedCode(t *testing.T) {
 	body := sample + strings.Repeat(" ", maxBody)
-	reader := http.MaxBytesReader(httptest.NewRecorder(), strings.NewReader(body), maxBody)
+	request := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(body))
+	reader := http.MaxBytesReader(httptest.NewRecorder(), request.Body, maxBody)
 	_, err := parse(reader, "2069392825111111")
 	if err == nil || parseRejectCode(err) != "body_too_large" {
 		t.Fatalf("oversized body reject code = %q, want body_too_large (err=%v)", parseRejectCode(err), err)
