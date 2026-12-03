@@ -1,6 +1,6 @@
 # UNA Seller · 功能状态总台账
 
-> **当前唯一状态入口** · 更新日期：2026-12-03 20:50（北京时间）
+> **当前唯一状态入口** · 更新日期：2026-12-03 22:16（北京时间）
 >
 > 产品范围：Mercado Libre CBT 跨境运营 ERP。核心链路：商品采集 → 工作稿/产品箱 → AI 整理 → CBT 刊登 → 已刊登管理 → 订单、物流、售后与财务。Amazon 等平台主要作为采集来源。
 >
@@ -15,13 +15,13 @@
 | 软件许可 | Proprietary Software，完全闭源专有许可；不授予一般开源使用权 |
 | 版权权利人 | 范宾朋（FAN BINPENG） |
 | 组织迁移 / Blacksmith | 负责人已决定暂不迁移，暂不接入 Blacksmith；继续使用个人仓库与现有 GitHub Actions |
-| main | 当前审计基线 9a90c5a57e643fe2841fc34775421fe6b6288aaa；#155 FIN-02A V3、#157 Webhook 诊断补丁均已合并；本次 V2.2 阶段0静态审计基于该 HEAD。 |
-| 最近已核实 CI | 当前 main [47090631098](https://github.com/Fan6512/una-seller/actions/runs/47090631098) SUCCESS；业务代码 Go/PG17 验证 [47044035347](https://github.com/Fan6512/una-seller/actions/runs/47044035347) SUCCESS。V2.2 阶段0为只读静态审计，未修改业务代码。 |
+| main | 当前审计基线 `16eb6e6cfb80b6e4557cbe9ef2f96adfbae235ff`；#155 FIN-02A V3、#157 Webhook 诊断补丁、#158 商品工作台 V2.2 阶段0台账整理、#159 FIN-02A Collector 竞争修复均已合并。 |
+| 最近已核实 CI | #159 最终 HEAD `42ca6498` 的 [PR CI 47115810855](https://github.com/Fan6512/una-seller/actions/runs/47115810855) SUCCESS（Go 格式、vet、全量测试、Build、PG17 停库重启验证、Changed Files）；[Windows Desktop Build 47115810785](https://github.com/Fan6512/una-seller/actions/runs/47115810785) SUCCESS。Squash 后未重复运行已通过的测试。 |
 | WH-03/WH-06 Hotfix Linux CI | [Run 46806370917](https://github.com/Fan6512/una-seller/actions/runs/46806370917) SUCCESS；固定源码 fdc32671，Artifact 15568793531，二进制 SHA 与本次 FIN-02A 部署前运行文件一致；当前生产身份见下行 |
 | 生产后端 | 当前运行独立候选 e3f2c038a52dfaf51b723a34b8f4631fe9754c7d（基于 729072e3，仅移植 #157 脱敏日志补丁），Artifact 15690258567，SHA256 20226458886848e7be8c8fa4b7fe96f84ec84db23286f5a3cee1e31b98dc6a49。14:05 部署；17:29:38 仅将 UNA_SELLER_BILLING_COLLECTOR_ENABLED=1 并重启，当前 PID 902078、NRestarts=0，healthz 200、匿名 API 401。#157 部署无迁移；FIN-02A 的 0030 已应用。Collector 当前开启。 |
 | 桌面客户端 | V0.8.0 签名测试版已发布；V0.9.0 版本文件已合并，但签名构建、Tag、Release/OTA 按负责人决定暂缓 |
 | 店铺与账号 | 2026-12-03 生产只读盘点：2 个 UNA Seller 内部 owner、4 条 connected/verified CBT 店铺连接，每条 5 个站点映射；其中 3 家纳入本轮官方授权 scopes 核验，另 1 家仅确认连接状态；不据此推断全部为 UP 店 |
-| 近期 PR | #151–#155、#157 均已合并；#156 桌面版本自动化 Draft；#158 商品工作台 V2.2 阶段0审计 Draft。#157 独立候选已部署并完成 T+120；#155 V3 已部署且 Collector 已启用，当前进入自然重建；#154 Pack/Shipment 诊断限定范围 PASS、完整费用归属仍 BLOCKED；PUB-06A 已合并但 0028/0029 未应用、Worker 未启用。 |
+| 近期 PR | #151–#155、#157、#158、#159 均已合并；#156 桌面版本自动化仍为 Draft。#157 独立候选已部署并完成 T+120；#155 V3 已部署且 Collector 已启用，正在自然重建；#159 已合并但尚未构建/部署生产补丁候选；#154 Pack/Shipment 诊断限定范围 PASS、完整费用归属仍 BLOCKED；PUB-06A 已合并但 0028/0029 未应用、Worker 未启用。 |
 | CI 门禁 | #144、#147 均已合并；#147 修复 classifier stdin 传递，补齐失败显式兜底、27 条双调用形式测试及自动计数。Issue #145 跟进上一正式版本 schema 升级演练；#146 跟进 Windows scope 成本优化；#148 跟进候选 self-test 与可信门禁的执行隔离（尚未建立强隔离） |
 
 **生产部署边界：** 当前运行独立候选 e3f2c038a52dfaf51b723a34b8f4631fe9754c7d，非全量 main。#157 仅增加脱敏 reason-code 日志，无业务行为变更。Collector 已开启（仅环境开关变化），无新增迁移；FIN-02A 的 0030 已应用。PUB-06A、0028/0029、商品同步 Worker 和 V0.9.0 客户端发布均未执行。
@@ -55,9 +55,10 @@
 
 目标：以同一批真实订单核对 Seller Center 净回款、采购/打包成本、订单日固定汇率、订单利润及运营中心每日销售额。账单估算不冒充实际回款；共享 Pack/Shipment 费用没有可靠官方归属证据时，不得分摊。
 
-- **生产版本与开关：** 生产运行独立候选 e3f2c038，Artifact 15690258567；2026-12-03 17:29:38（北京时间）仅启用 UNA_SELLER_BILLING_COLLECTOR_ENABLED=1 并重启既有 API，PID 902078、NRestarts=0、内外健康 200、匿名 API 401。没有改业务代码、迁移、采集间隔或门禁。启用前备份：/var/backups/una-seller/fin02a-v3-collector-enable-20261203T092938Z/api.env。
+- **生产版本与开关：** 生产运行独立候选 `e3f2c038`，Artifact 15690258567；2026-12-03 17:29:38（北京时间）仅启用 `UNA_SELLER_BILLING_COLLECTOR_ENABLED=1` 并重启既有 API，PID 902078、NRestarts=0、内外健康 200、匿名 API 401。启用前备份：`/var/backups/una-seller/fin02a-v3-collector-enable-20261203T092938Z/api.env`。Collector 当前保持开启；#159 尚未进入生产。
 - **生产只读快照（2026-12-03 18:36，北京时间）：** app.meli_orders 共 138 单、126 单 paid；按 V3 当前 SQL 条件可采集 92 单、分属 8 个有效 scope（MLB 52 单/4 scope，MLM 40 单/4 scope）。V3 attempt 10：9 done、1 review、0 deferred；已生成 9 笔估算，另有 82 笔尚未尝试。9 笔估算全部带 shipment_membership_unknown，不能视为无风险确认净回款。唯一 review 为 estimate_gate_rejected，数据库只保存固定原因及 evidence hash，未保存具体子门禁，不能推断失败细节。
-- **采集节律与队列位置：** Collector 启动时立即执行一轮，此后每 2 小时执行；每轮只处理一个已授权店铺/站点/物流/子卖家 scope，最多 10 单。当前最早 scope 有 26 个候选，首轮已处理其中排序第 1–10 的订单，尚余 16 单；下一轮预计约 19:29 处理接下来的 10 单，再下一轮预计约 21:29 处理最后 6 单。指定订单 2000019697477114 在该 scope 排序第 25，若候选证据及排序不变，预计第三轮（约 21:29）才会进入采集。当前 92 单按 scope 静态计算共需 12 轮，首轮已完成、尚余 11 轮；仅为当前数据下的排程估算，429、网络失败或订单证据变化会延后。禁止加速、插队或手工写入。
+- **采集节律与队列位置：** 生产当前仍运行未包含 #159 的 `e3f2c038`，Collector 启动时立即执行一轮，此后每 2 小时执行；每轮一个授权 scope、最多 10 单。17:30:05 首轮 `ok`（10 targets、9 done、1 review）；19:29:41 第二轮 `unavailable`（10 deferred、0 done/review），仅 2.4 秒，审计判断未发出 Provider 请求，`billing_attempts` 未增加。只读审计认为与补偿任务的订单读锁竞争高度相关，但实际锁持有者仍 UNKNOWN。#159 已合并但未部署，生产尚未获得其 37 秒调度相位偏移及 1/3/7 秒有界 busy admission 重试。21:29 附近自然轮次的实际结果尚未在本台账核实；不得手工加速、插队或写入净额。
+- **#159 Collector 竞争修复：** 已于 2026-12-03 Squash Merge，提交 `16eb6e6cfb80b6e4557cbe9ef2f96adfbae235ff`。修复保留启动立即首轮，首个定时轮次延后 37 秒，此后维持每 2 小时相位；仅对尚未触达 Provider 传输边界的 `ErrOrderBusy` 做最多三次轮内 admission 重试（等待 1/3/7 秒），不重放已发送请求、不增加 durable attempt 次数；聚合日志增加 `retries=N`。架构合同、确定性 synctest 与 PG17 回归已更新。PR HEAD CI 47115810855、Windows Desktop Build 47115810785 均 PASS；Squash 后未重复测试。当前生产仍为 `e3f2c038`，未包含 #159；尚待基于生产版本构建独立 Linux 候选，随后另行审批部署。
 - **财务覆盖：** 138/138 订单已有订单日固定汇率；采购成本 1 单、打包成本 1 单，且为同一指定订单；9 笔估算均没有完整成本组合，当前可计算利润 0 单。人工预计净额确认 0、实际结算确认 0；旧算法记录 0。
 - **指定订单 2000019697477114：** 当前生产库确认采购 ¥16.80、打包 ¥2.00、订单日固定汇率 6.6；V3 attempt 与 estimate 均为空，尚未进入采集。Seller Center USD 7.90 的证据及操作授权已由负责人提供，不是待补资料；无需重复索要截图或金额。正式 API 确认尚未执行，不得用管理员 SQL 绕过正式 API。
 - **FIN-02B：** 后端与迁移 0026 已部署；实际净额确认仍为 0。V0.8.0 客户端没有实际利润面板；main 中 V0.9.0 已有面板代码，但签名构建、Tag、Release/OTA 仍按负责人决定暂缓。后续需有效用户会话、正式 API 和客户端 GUI 读回。
@@ -277,7 +278,7 @@
 
 | 日期（北京时间） | 变更 |
 |---|---|
-| 2026-12-03 21:04 | 商品工作台 V2.2 阶段0审计复审收尾：3.2=39、3.5=22、总数 85；补齐净回款代码引用、Family 批量创建、site_items 逐站点结果及 global_net_proceeds 优先级，报告已登记 docs 索引。PR #158 转为 Ready 并 Squash Merge，提交 `41d1f047`；仅文档、台账与索引变更，无业务代码、数据库或生产写入。 |
+| 2026-12-03 22:16 | FIN-02A Collector P0 竞争修复：PR #159 `42ca6498` Squash Merge，main 提交 `16eb6e6c`；CI 47115810855（Go/PG17）及 Windows Desktop Build 47115810785 均 PASS。补充 37 秒调度相位、未发送 `ErrOrderBusy` 最多 3 次 1/3/7 秒 admission 重试、聚合 `retries` 计数及架构合同。仅代码/文档合并，未构建生产候选、未部署、未重启、未手动触发采集。 |
 | 2026-12-03 18:36 | FIN-02A 生产只读复核：138 单、126 paid；92 个 eligible/8 scopes；10 attempt（9 done、1 review）、9 estimates、82 未尝试；9 笔均有 shipment_membership_unknown，0 笔可计算利润。首个 scope 26 单，已处理排序 1–10；指定订单排序第 25，当前预计第三轮触达。Collector 保持开启；本次仅查询，无生产写入。 |
 | 2026-12-03 17:29 | Billing Collector 启用：仅设置 UNA_SELLER_BILLING_COLLECTOR_ENABLED=1 并重启既有 API，PID 902078、NRestarts=0；首轮 targets=10 done=9 review=1 deferred=0。每 2 小时、每 scope 最多 10 单，未插队、未手工写净额。 |
 | 2026-12-03 17:15 | 官方应用配置只读复核：DevCenter 页面截图显示 16 个一级主题选中；应用级 API 仍 403 caller_not_user，三家卖家授权 scopes 各 20 项且较基线无变化。应用级机器核验仍 NOT_VERIFIED；未刷新 Token、未重新授权、未改生产配置。 |
