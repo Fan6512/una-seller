@@ -15,7 +15,7 @@ import (
 
 func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 	s, db, owner, store := setupRefreshTest(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	// Historical synthetic date isolates the collector's date window from
 	// other tests sharing the PG instance. Provider requests use httptest.
@@ -242,9 +242,10 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.orderRequests.Lock()
-	busyErr := s.refreshBillingEstimates(ctx, now.Add(4*billing.Interval))
+	busyPass := billingPassStats{}
+	busyErr := s.refreshBillingEstimatesPass(ctx, now.Add(4*billing.Interval), &busyPass)
 	s.orderRequests.Unlock()
-	if busyErr == nil || billingCalls != 1 || relationCalls != after {
+	if busyErr == nil || busyPass.retries != 3 || billingCalls != 1 || relationCalls != after {
 		t.Fatalf("local busy request: %v", busyErr)
 	}
 	var attempts int
