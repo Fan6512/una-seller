@@ -15,7 +15,7 @@
 | 软件许可 | Proprietary Software，完全闭源专有许可；不授予一般开源使用权 |
 | 版权权利人 | 范宾朋（FAN BINPENG） |
 | 组织迁移 / Blacksmith | 负责人已决定暂不迁移，暂不接入 Blacksmith；继续使用个人仓库与现有 GitHub Actions |
-| main | 当前审计基线 `150fee30f45e697d3eef395e0d28f3d309c731e9`；#155 FIN-02A V3、#157 Webhook 诊断补丁、#158 商品工作台 V2.2 阶段0台账整理、#159 FIN-02A Collector 竞争修复均已合并；#159 独立生产补丁候选已构建并通过产物验收，待生产部署审批。 |
+| main | #155 FIN-02A V3、#157 Webhook 诊断补丁、#158 商品工作台 V2.2 阶段0台账整理、#159 FIN-02A Collector 竞争修复均已合并；当前业务代码审计基线 `150fee30f45e697d3eef395e0d28f3d309c731e9`（之后仅有台账 docs-only 更新）；#159 独立生产补丁候选已构建并通过产物验收，待生产部署审批。 |
 | 最近已核实 CI | #159 最终 HEAD `42ca6498` 的 [PR CI 47115810855](https://github.com/Fan6512/una-seller/actions/runs/47115810855) SUCCESS（Go 格式、vet、全量测试、Build、PG17 停库重启验证、Changed Files）；[Windows Desktop Build 47115810785](https://github.com/Fan6512/una-seller/actions/runs/47115810785) SUCCESS。独立生产候选构建 [Run 47131579990](https://github.com/Fan6512/una-seller/actions/runs/47131579990) SUCCESS，Artifact 15735039356。Squash 后未重复运行已通过的测试。 |
 | WH-03/WH-06 Hotfix Linux CI | [Run 46806370917](https://github.com/Fan6512/una-seller/actions/runs/46806370917) SUCCESS；固定源码 fdc32671，Artifact 15568793531，二进制 SHA 与本次 FIN-02A 部署前运行文件一致；当前生产身份见下行 |
 | 生产后端 | 当前运行独立候选 e3f2c038a52dfaf51b723a34b8f4631fe9754c7d（基于 729072e3，仅移植 #157 脱敏日志补丁），Artifact 15690258567，SHA256 20226458886848e7be8c8fa4b7fe96f84ec84db23286f5a3cee1e31b98dc6a49。14:05 部署；17:29:38 仅将 UNA_SELLER_BILLING_COLLECTOR_ENABLED=1 并重启，当前 PID 902078、NRestarts=0，healthz 200、匿名 API 401。#157 部署无迁移；FIN-02A 的 0030 已应用。Collector 当前开启。 |
