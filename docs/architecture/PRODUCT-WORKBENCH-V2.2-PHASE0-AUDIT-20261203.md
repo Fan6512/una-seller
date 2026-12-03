@@ -270,7 +270,10 @@ V2.2 需要把“Siteless UP 身份”和“站点 Item 身份”分层：
 | SKU 100 本地上限 | PASS | 前后端及刊登准备均限制 100 |
 | 官方 Family 100 SKU 上限 | NOT VERIFIED | 官方文档未找到明确 Family 100 上限；TEST seller 验证待做 |
 | 初始 UP global_net_proceeds 字段 | PASS（文档+代码） | USD 输入字段映射已确认；代码位置 prepare.go#L90-L99 |
-| Family 批量创建端点 | PASS（文档级） | POST /global/user-products/families 接受数组；每元素创建独立 UP，相同 family_name 归组；100 元素是否可用仍需 TEST seller |\n| 创建响应逐站点结果 | PASS（文档级） | HTTP 200 不等于所有站点成功；必须逐项检查 site_items[] 并保存成功 ID / 失败原因 |\n| Family 净回款字段优先级 | PASS（文档级） | variants.global_net_proceeds 优先于 variants.listing_sites.net_proceeds；站点级价格映射须避免冲突 |\n| 多站点新增/更新官方路径 | PASS（文档级） | 官方端点已找到；当前代码未实现，真实账号权限/响应待测 |
+| Family 批量创建端点 | PASS（文档级） | POST /global/user-products/families 接受数组；每元素创建独立 UP，相同 family_name 归组；100 元素是否可用仍需 TEST seller |
+| 创建响应逐站点结果 | PASS（文档级） | HTTP 200 不等于所有站点成功；必须逐项检查 site_items[] 并保存成功 ID / 失败原因 |
+| Family 净回款字段优先级 | PASS（文档级） | variants.global_net_proceeds 优先于 variants.listing_sites.net_proceeds；站点级价格映射须避免冲突 |
+| 多站点新增/更新官方路径 | PASS（文档级） | 官方端点已找到；当前代码未实现，真实账号权限/响应待测 |
 | 平台当地货币最终售价 | PARTIAL | Pricing Reference 可返回本地 current_price，但不是所有 item 都有；需测试卖家读回 |
 | 同款组模型/候选持久化 | NOT IMPLEMENTED | 按两表最小模型新增 |
 | 同款 AI 无五点/多源详情输入 | NOT IMPLEMENTED | 专用 Prompt 和组级 API；不能全局破坏现有 AI-02 |
@@ -313,10 +316,12 @@ V2.2 需要把“Siteless UP 身份”和“站点 Item 身份”分层：
 
 - 每个来源独立转成 OwnProduct；同款组成员转库后不再作为默认回填目标。
 - 每个 OwnProduct × store_id × site_id 有独立刊登记录和 attempt history。
-- 初次创建保存每个 SKU 的 Siteless UP ID；新增站点复用该 ID 挂接 site Item，不重新创建商品。
-- 成功、明确失败、校验失败、提交中、待核实状态分离。
-- 超时/断连先读回；待核实不能直接当失败重试。
-- 成功站点排除在重试之外；重试追加新 attempt，不覆盖历史证据。
+- 初次创建一组 SKU 时，评估使用 `POST /global/user-products/families` 数组批量创建；相同 `family_name` 的元素归入同一 Family。不得把数组批量请求误认为已验证平台接受 100 个元素；100 SKU 实测仍需 TEST seller。
+- 向已有 Family 追加变体使用 `POST /global/user-products/families/{siteless_family_id}`；与首次批量创建区分。
+- 每个 SKU 保存 Siteless UP ID；站点创建结果逐项解析 `site_items[]`。HTTP 200 不能单独作为全站点成功依据；保存成功站点 ID 和失败原因，只对失败站点做受控处理。
+- 每个商品/店铺/站点保存独立刊登记录和当前状态；成功、明确失败、校验失败、提交中、待核实状态分离。
+- 超时/断连先读回；待核实不能直接当失败重试。成功站点排除在重试之外；重试追加新 attempt，不覆盖历史证据。
+- Family 更新时 `variants.global_net_proceeds` 优先于 `variants.listing_sites.net_proceeds`；实现站点级价格前，必须明确唯一价格来源和请求字段映射，避免冲突值。
 - 价格/币种只显示官方 API 可验证返回值；无本地价格返回时保持空值/待核实。
 - 图片 Picture ID 上传与真实刊登仍遵守 IMG-01 / CBT-02 的单独授权。
 
