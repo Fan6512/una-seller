@@ -94,6 +94,9 @@ window.fetch = (path, options) => {
       {id:"INTERNAL_MEMORY",name:"Internal memory",hierarchy:"CHILD_PK",value_type:"number_unit",
         allowed_units:[{id:"GB",name:"GB"},{id:"MB",name:"MB"}]},
       {id:"MAIN_COLOR",name:"Main color",hierarchy:"CHILD_DEPENDENT",value_type:"list",values:[{id:"2450295",name:"Black"}]},
+    ] : id === "CBT1066" ? [
+      {id:"PACKAGE_WEIGHT",name:"Package weight",hierarchy:"CHILD_PK",value_type:"number_unit",tags:{hidden:true},
+        allowed_units:[{id:"g",name:"g"}]},
     ] : [],
   }));
 };
@@ -366,6 +369,10 @@ try {
   await click("button", "AI 优化标题");
   await loaded('[role="alert"]', "AI fixture unavailable");
   assert(editor.titles.en === "Refined Glass Pitcher", "error changed adopted title");
+  switchCategory("CBT1066");
+  const unsupportedPackage = await loaded("p", "当前类目的包装属性不能由统一包装字段安全映射");
+  assert(unsupportedPackage.textContent.includes("Package weight"),
+    "SKU-dependent PACKAGE_WEIGHT was incorrectly treated as covered by a single global package field");
   switchCategory("CBT1055");
   const commonColor=(await loaded("label","Color · 必填")).querySelector("select");
   assert(commonColor.options.length>1,"single-product official string suggestions missing");
