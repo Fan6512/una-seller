@@ -243,8 +243,9 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 		for i, w := range fresh {
 			ids[i] = w.target.order
 		}
-		var sent bool
-		page, err := s.readOrderBillingMode(withBillingRequestMarker(ctx, &sent), first.owner, first.store, first.scope, ids, false, false)
+		page, sent, err := retryBillingBusy(ctx, func(read context.Context) (BillingPreviewPage, error) {
+			return s.readOrderBillingMode(read, first.owner, first.store, first.scope, ids, false, false)
+		})
 		if err == nil && len(page.Items) != len(fresh) {
 			err = ErrOrderInvalidResponse
 		}
@@ -294,8 +295,9 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 		} else if err != nil {
 			return err
 		}
-		var sent bool
-		report, err := s.probeBillingByPack(withBillingRequestMarker(ctx, &sent), t.owner, t.store, t.scope, t.pack, w.attempt.Preview)
+		report, sent, err := retryBillingBusy(ctx, func(read context.Context) (BillingProbeReport, error) {
+			return s.probeBillingByPack(read, t.owner, t.store, t.scope, t.pack, w.attempt.Preview)
+		})
 		if err != nil {
 			return s.finishBillingCollectionFailure(ctx, []billingCollectionWork{w}, true, sent, err)
 		}
@@ -323,6 +325,39 @@ func markBillingRequest(ctx context.Context) {
 	if sent, ok := ctx.Value(billingRequestMarkerKey{}).(*bool); ok {
 		*sent = true
 	}
+}
+
+// Retry only a busy stage that has not reached the provider transport boundary.
+// Keep the original pass context, authorization checks, foreground priority,
+// pacing and shared locks. No extra durable attempt is reserved for these
+// admission retries, and a partially completed relation stage is never replayed.
+func retryBillingBusy[T any](ctx context.Context, read func(context.Context) (T, error)) (T, bool, error) {
+	var sent bool
+	readCtx := withBillingRequestMarker(ctx, &sent)
+	result, err := read(readCtx)
+	for _, delay := range []time.Duration{time.Second, 2 * time.Second} {
+		if sent || !errors.Is(err, ErrOrderBusy) || ctx.Err() != nil {
+			break
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			// Preserve the unsent busy reason so cleanup refunds the reserved attempt.
+			return result, sent, err
+		case <-timer.C:
+		}
+		if ctx.Err() != nil {
+			return result, sent, err
+		}
+		next, nextErr := read(readCtx)
+		if !sent && ctx.Err() != nil &&
+			(errors.Is(nextErr, context.Canceled) || errors.Is(nextErr, context.DeadlineExceeded)) {
+			return next, sent, errors.Join(err, nextErr)
+		}
+		result, err = next, nextErr
+	}
+	return result, sent, err
 }
 
 func (s *Service) finishBillingCollectionFailure(ctx context.Context, works []billingCollectionWork, relation, sent bool, cause error) error {

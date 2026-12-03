@@ -13,17 +13,25 @@ const Interval = 2 * time.Hour
 const MaxBatch = 10
 const MaxAttempts = 3
 
+// Shift only the first scheduled pass away from the minute-based compensation
+// loop. Keep the immediate startup pass and the regular two-hour interval.
+const startupPhaseOffset = 37 * time.Second
+
 // Run performs one bounded reconciliation pass per interval, never on the
 // order sync, notification ACK or interactive profit read path.
 func Run(ctx context.Context, logger *log.Logger, refresh func(context.Context, time.Time) error) {
-	ticker := time.NewTicker(Interval)
-	defer ticker.Stop()
+	delay := Interval + startupPhaseOffset
 	for {
 		if ctx.Err() != nil {
 			return
 		}
+		// Anchor the next pass to this pass's start, not its completion. A timer
+		// created after capturing now also avoids waking before retry_unix is due.
+		now := time.Now()
+		timer := time.NewTimer(delay)
+		delay = Interval
 		pass, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		err := refresh(pass, time.Now().UTC())
+		err := refresh(pass, now.UTC())
 		cancel()
 		if err != nil && ctx.Err() == nil {
 			// Never log provider bodies, tokens or order identifiers.
@@ -31,8 +39,9 @@ func Run(ctx context.Context, logger *log.Logger, refresh func(context.Context, 
 		}
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
 }
