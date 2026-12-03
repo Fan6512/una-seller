@@ -134,6 +134,7 @@ export type CBTAttributeRule = {
   tags?: Record<string, boolean>;
   values?: { id?: string | number; name: string }[];
   allowed_units?: { id: string; name: string }[];
+  default_unit?: string;
 };
 export type CBTCategoryRules = {
   category_id: string;
