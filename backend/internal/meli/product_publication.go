@@ -405,6 +405,13 @@ func buildPackagePublicationAttributes(f collections.ListingFields, rules map[st
 		if rule.Hierarchy == "CHILD_PK" || rule.Hierarchy == "CHILD_DEPENDENT" {
 			return nil, PublicationInputError{fmt.Errorf("%s cannot be a SKU-dependent package attribute", spec.id)}
 		}
+		// Some official CBT category schemas omit allowed_units when only the
+		// declared default_unit is exposed. Trust that one official unit only.
+		if rule.Type == "number_unit" && len(rule.Units) == 0 && rule.DefaultUnit != "" {
+			rule.Units = append(rule.Units, struct {
+				ID string `json:"id"`
+			}{ID: rule.DefaultUnit})
+		}
 		value, unitID, err := convertPackageMetric(raw, spec.baseUnit, rule)
 		if err != nil {
 			return nil, PublicationInputError{fmt.Errorf("%s: %w", spec.id, err)}
