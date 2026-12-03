@@ -245,7 +245,7 @@ func NewReceiverForTopics(appID, ingressToken string, sink Sink, topics []string
 		}
 		if !allowed[event.Topic] {
 			// Never ACK an event for which the operator has disabled processing.
-			log.Printf("notification receiver outcome=topic_disabled http_status=503")
+			log.Printf("notification receiver outcome=topic_disabled topic=%s http_status=503", event.Topic)
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
