@@ -393,6 +393,10 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
   const finishPendingLeave = () => {
     const action = pendingLeaveAction.current;
     pendingLeaveAction.current = null;
+    // Clear the synchronous close-guard refs before Tauri replays the close
+    // request; React state/effects may not have committed yet.
+    if (workspaceTab === "inbox") updateDraftDirty(false);
+    else updateOwnDirty(false);
     setLeaveDialogOpen(false);
     setLeaveError("");
     action?.();
