@@ -40,8 +40,8 @@ type billingCollectionWork struct {
 }
 
 type billingPassStats struct {
-	targets, done, review int
-	lockBusy              bool
+	targets, done, review, retries int
+	lockBusy                       bool
 }
 
 // One scope, bounded batch, explicit USD source. No full account billing
@@ -243,7 +243,7 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 		for i, w := range fresh {
 			ids[i] = w.target.order
 		}
-		page, sent, err := retryBillingBusy(ctx, func(read context.Context) (BillingPreviewPage, error) {
+		page, sent, err := retryBillingBusy(ctx, stats, func(read context.Context) (BillingPreviewPage, error) {
 			return s.readOrderBillingMode(read, first.owner, first.store, first.scope, ids, false, false)
 		})
 		if err == nil && len(page.Items) != len(fresh) {
@@ -295,7 +295,7 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 		} else if err != nil {
 			return err
 		}
-		report, sent, err := retryBillingBusy(ctx, func(read context.Context) (BillingProbeReport, error) {
+		report, sent, err := retryBillingBusy(ctx, stats, func(read context.Context) (BillingProbeReport, error) {
 			return s.probeBillingByPack(read, t.owner, t.store, t.scope, t.pack, w.attempt.Preview)
 		})
 		if err != nil {
@@ -331,25 +331,29 @@ func markBillingRequest(ctx context.Context) {
 // Keep the original pass context, authorization checks, foreground priority,
 // pacing and shared locks. No extra durable attempt is reserved for these
 // admission retries, and a partially completed relation stage is never replayed.
-func retryBillingBusy[T any](ctx context.Context, read func(context.Context) (T, error)) (T, bool, error) {
+func retryBillingBusy[T any](ctx context.Context, stats *billingPassStats, read func(context.Context) (T, error)) (T, bool, error) {
 	var sent bool
 	readCtx := withBillingRequestMarker(ctx, &sent)
 	result, err := read(readCtx)
-	for _, delay := range []time.Duration{time.Second, 2 * time.Second} {
-		if sent || !errors.Is(err, ErrOrderBusy) || ctx.Err() != nil {
+	for _, delay := range []time.Duration{time.Second, 3 * time.Second, 7 * time.Second} {
+		if sent || !errors.Is(err, ErrOrderBusy) {
 			break
+		}
+		if ctx.Err() != nil {
+			return result, sent, errors.Join(err, ctx.Err())
 		}
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			// Preserve the unsent busy reason so cleanup refunds the reserved attempt.
-			return result, sent, err
+			return result, sent, errors.Join(err, ctx.Err())
 		case <-timer.C:
 		}
 		if ctx.Err() != nil {
-			return result, sent, err
+			return result, sent, errors.Join(err, ctx.Err())
 		}
+		stats.retries++
 		next, nextErr := read(readCtx)
 		if !sent && ctx.Err() != nil &&
 			(errors.Is(nextErr, context.Canceled) || errors.Is(nextErr, context.DeadlineExceeded)) {
@@ -360,18 +364,26 @@ func retryBillingBusy[T any](ctx context.Context, read func(context.Context) (T,
 	return result, sent, err
 }
 
-func (s *Service) finishBillingCollectionFailure(ctx context.Context, works []billingCollectionWork, relation, sent bool, cause error) error {
-	reason := "provider_read_failed"
+// A cancelled busy retry keeps its refund eligibility but reports interruption
+// rather than attributing a shutdown to continued lock contention.
+func billingCollectionFailureReason(cause error) (reason string, refundable bool) {
 	var rateLimit *OrderRateLimitError
 	busy := errors.Is(cause, ErrOrderBusy)
 	limited := errors.As(cause, &rateLimit)
-	if busy {
-		reason = "request_busy"
-	} else if limited {
-		reason = "rate_limited"
-	} else if errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, context.Canceled) {
-		reason = "request_interrupted"
+	switch {
+	case errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, context.Canceled):
+		return "request_interrupted", busy || limited
+	case busy:
+		return "request_busy", true
+	case limited:
+		return "rate_limited", true
+	default:
+		return "provider_read_failed", false
 	}
+}
+
+func (s *Service) finishBillingCollectionFailure(ctx context.Context, works []billingCollectionWork, relation, sent bool, cause error) error {
+	reason, refundable := billingCollectionFailureReason(cause)
 	// A separate bounded cleanup context also records timeouts/cancellation.
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -380,7 +392,7 @@ func (s *Service) finishBillingCollectionFailure(ctx context.Context, works []bi
 		if relation {
 			count = &w.attempt.RelationAttempts
 		}
-		if !sent && (busy || limited) && *count > 0 {
+		if !sent && refundable && *count > 0 {
 			*count--
 		}
 		w.attempt.Reason = reason
@@ -406,8 +418,8 @@ func (s *Service) RunBillingCollector(ctx context.Context, logger *log.Logger) {
 			result = "lock_busy"
 		}
 		// Only aggregate counts and a fixed status; no identifiers or raw errors.
-		logger.Printf("%s pass result=%s targets=%d done=%d review=%d deferred=%d",
-			billing.ID, result, stats.targets, stats.done, stats.review, stats.targets-stats.done-stats.review)
+		logger.Printf("%s pass result=%s targets=%d done=%d review=%d deferred=%d retries=%d",
+			billing.ID, result, stats.targets, stats.done, stats.review, stats.targets-stats.done-stats.review, stats.retries)
 		return err
 	})
 }

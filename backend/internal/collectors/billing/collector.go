@@ -13,8 +13,8 @@ const Interval = 2 * time.Hour
 const MaxBatch = 10
 const MaxAttempts = 3
 
-// Shift only the first scheduled pass away from the minute-based compensation
-// loop. Keep the immediate startup pass and the regular two-hour interval.
+// Offset the first scheduled pass once; later passes retain the shifted phase
+// at two-hour intervals (120 compensation ticks). Startup still runs immediately.
 const startupPhaseOffset = 37 * time.Second
 
 // Run performs one bounded reconciliation pass per interval, never on the

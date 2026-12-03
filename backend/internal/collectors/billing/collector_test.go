@@ -28,7 +28,7 @@ func TestCollectorStartupPhaseOffset(t *testing.T) {
 			}
 			return nil
 		})
-		want := []time.Duration{0, Interval + startupPhaseOffset, 2*Interval + startupPhaseOffset}
+		want := []time.Duration{0, 2*time.Hour + 37*time.Second, 4*time.Hour + 37*time.Second}
 		if !reflect.DeepEqual(starts, want) {
 			t.Fatalf("pass start offsets = %v, want %v", starts, want)
 		}
