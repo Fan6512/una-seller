@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"regexp"
 	"strings"
@@ -82,6 +83,44 @@ func id(raw json.RawMessage) string {
 	return s
 }
 
+type parseRejectReason struct {
+	code  string
+	topic string
+}
+
+func (r parseRejectReason) Error() string { return r.code }
+
+func safeTopicCode(topic string) string {
+	switch topic {
+	case "marketplace_orders", "marketplace_shipments", "marketplace_claims",
+		"marketplace_items", "marketplace_questions", "marketplace_messages",
+		"items", "marketplace_item_competition":
+		return topic
+	default:
+		return "other"
+	}
+}
+
+func newParseRejectReason(code, topic string) parseRejectReason {
+	return parseRejectReason{code: code, topic: safeTopicCode(topic)}
+}
+
+func parseRejectCode(err error) string {
+	var reason parseRejectReason
+	if errors.As(err, &reason) {
+		return reason.code
+	}
+	return "invalid_notification"
+}
+
+func parseRejectTopic(err error) string {
+	var reason parseRejectReason
+	if errors.As(err, &reason) {
+		return reason.topic
+	}
+	return "other"
+}
+
 func parse(r io.Reader, appID string) (Event, error) {
 	var in struct {
 		ID            string          `json:"_id"`
@@ -91,23 +130,42 @@ func parse(r io.Reader, appID string) (Event, error) {
 		Resource      string          `json:"resource"`
 		Received      string          `json:"received"`
 	}
-	bad := errors.New("invalid notification")
 	d := json.NewDecoder(r)
-	if d.Decode(&in) != nil || d.Decode(new(any)) != io.EOF {
-		return Event{}, bad
+	if err := d.Decode(&in); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			return Event{}, newParseRejectReason("body_too_large", in.Topic)
+		}
+		return Event{}, newParseRejectReason("invalid_json", in.Topic)
+	}
+	if err := d.Decode(new(any)); err != io.EOF {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			return Event{}, newParseRejectReason("body_too_large", in.Topic)
+		}
+		return Event{}, newParseRejectReason("invalid_json", in.Topic)
 	}
 	a, u := id(in.ApplicationID), id(in.UserID)
-	if a == "" || a != appID || u == "" {
-		return Event{}, bad
+	if a == "" || a != appID {
+		return Event{}, newParseRejectReason("invalid_application_id", in.Topic)
+	}
+	if u == "" {
+		return Event{}, newParseRejectReason("invalid_user_id", in.Topic)
 	}
 	prefix, supported := topicPaths[in.Topic]
+	if !supported {
+		return Event{}, newParseRejectReason("unsupported_topic", in.Topic)
+	}
 	resource, ok := strings.CutPrefix(in.Resource, prefix)
-	if !supported || !ok || !ValidResourceID(in.Topic, resource) {
-		return Event{}, bad
+	if !ok {
+		return Event{}, newParseRejectReason("invalid_resource_path", in.Topic)
+	}
+	if !ValidResourceID(in.Topic, resource) {
+		return Event{}, newParseRejectReason("invalid_resource_id", in.Topic)
 	}
 	received, err := time.Parse(time.RFC3339Nano, in.Received)
 	if err != nil || received.IsZero() {
-		return Event{}, bad
+		return Event{}, newParseRejectReason("invalid_received", in.Topic)
 	}
 	// Retry counters and sent timestamps can vary per delivery. An official ID
 	// is preferred; only when absent use the original received timestamp.
@@ -170,6 +228,7 @@ func NewReceiverForTopics(appID, ingressToken string, sink Sink, topics []string
 		case slots <- struct{}{}:
 			defer func() { <-slots }()
 		default:
+			log.Printf("notification receiver outcome=slot_exhausted http_status=503")
 			w.Header().Set("Connection", "close")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -187,14 +246,21 @@ func NewReceiverForTopics(appID, ingressToken string, sink Sink, topics []string
 		if err != nil {
 			w.Header().Set("Connection", "close")
 			if ctx.Err() != nil {
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					log.Printf("notification receiver outcome=request_deadline http_status=503")
+				} else {
+					log.Printf("notification receiver outcome=request_cancelled http_status=503")
+				}
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
+			log.Printf("notification receiver outcome=%s topic=%s http_status=400", parseRejectCode(err), parseRejectTopic(err))
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		if !allowed[event.Topic] {
 			// Never ACK an event for which the operator has disabled processing.
+			log.Printf("notification receiver outcome=topic_disabled topic=%s http_status=503", event.Topic)
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
