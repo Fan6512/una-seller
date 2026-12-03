@@ -14,7 +14,7 @@ jobs:
     timeout-minutes: 10
     env:
       SOURCE_SHA: 77566cbd1bfcc8bb377fb7067785ddab34f10d89
-      BASE_SHA: 77566cbda52dfaf51b723a34b8f4631fe9754c7d
+      BASE_SHA: e3f2c038a52dfaf51b723a34b8f4631fe9754c7d
     steps:
       - name: Check out exact production candidate
         uses: actions/checkout@v7
