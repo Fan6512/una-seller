@@ -137,7 +137,7 @@ func TestReceiverLogsFixedRejectReasons(t *testing.T) {
 	r.Header.Set(ingressHeader, token)
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, r)
-	if w.Code != http.StatusServiceUnavailable || !strings.Contains(output.String(), "outcome=topic_disabled http_status=503") {
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(output.String(), "outcome=topic_disabled topic=marketplace_claims http_status=503") {
 		t.Fatalf("503 reason not logged: status=%d logs=%q", w.Code, output.String())
 	}
 	if len(s.events) != 0 {
