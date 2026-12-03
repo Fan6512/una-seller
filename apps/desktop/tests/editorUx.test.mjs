@@ -199,6 +199,11 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
   assert.match(app,/if \(!afterGuard && draftDirtyRef\.current\)/);
   assert.match(app,/registerInboxSave/);
   assert.match(app,/registerOwnSave/);
+  const leaveFinish=app.slice(app.indexOf("const finishPendingLeave"),app.indexOf("const cancelPendingLeave"));
+  assert.match(leaveFinish,/if \(workspaceTab === "inbox"\) updateDraftDirty\(false\)/);
+  assert.match(leaveFinish,/else updateOwnDirty\(false\)/);
+  assert.ok(leaveFinish.indexOf("updateDraftDirty(false)")<leaveFinish.indexOf("action?.()"),
+    "Tauri close guard refs must clear before the pending close/navigation action");
   assert.match(draft,/onRegisterSave\(invokeSave\)/);
   assert.match(draft,/onRequestLeave\(\(\) => setReload/);
   assert.match(own,/onRequestLeave\(\(\)=>setSelected/);
