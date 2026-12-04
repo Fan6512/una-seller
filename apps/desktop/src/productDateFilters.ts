@@ -40,8 +40,13 @@ export function resolveOwnProductDateRange(
   return { createdFrom: shiftCalendarDate(today, -29), createdTo: today };
 }
 
-export function formatOwnProductAddedDate(value: string): string {
+export function formatOwnProductAddedAt(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "时间未知";
-  return formatBeijingDate(date);
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(date);
+  const part = (type: string) => parts.find(item => item.type === type)?.value ?? "";
+  return part("year") + "-" + part("month") + "-" + part("day") + " " + part("hour") + ":" + part("minute");
 }
