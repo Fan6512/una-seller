@@ -519,7 +519,7 @@ func (s *Store) AddProductGroupMember(ctx context.Context, owner, groupID, sourc
 	}
 	if err != nil {
 		if isSourceAlreadyGrouped(err) {
-			return ProductGroup{}, ErrProductGroupConflict
+			return ProductGroup{}, ErrSourceAlreadyGrouped
 		}
 		return ProductGroup{}, err
 	}
