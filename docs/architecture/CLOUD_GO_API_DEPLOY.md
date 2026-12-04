@@ -66,6 +66,7 @@ sudo systemctl is-active una-seller-api
 - `UNA_SELLER_SERVICE_CREDENTIALS_KEY_ID=v1`：每次正式换主密钥必须同时换 ID（例如 `v2`）。旧记录不会被自动删除或不安全降级；旧账号需重新绑定 Key，或者由负责人另行审批全量重加密流程。客户端看到“需重新绑定”的提示。严禁无计划更换或丢失主密钥。
 - 用户可自行配置公开 HTTPS OpenAI-compatible Base URL，无需服务端逐域名审批。`AI_ALLOWED_BASE_URLS` 已停止使用；账号 AI transport 禁用代理和重定向，建立连接时解析、校验全部 DNS 地址并直接拨号到已校验的公网 IP。部署仍应配置网络出口隔离，防止云元数据和私有服务访问。仅支持标准 HTTPS 端口（可省略或显式 `:443`）。旧变量非空时启动记录通用 WARNING，不记录变量内容。
 - **取消白名单部署检查（生产审批前）**：确认旧 `AI_ALLOWED_BASE_URLS` 已不再作为安全控制，计划清理残留配置；确认账号 AI 的 Go 服务可直接出网而非依赖 `HTTP_PROXY`/`HTTPS_PROXY`，并核实出口网络隔离（包括云元数据、私有网段及本机公开 IP 回流路径）；固定运维默认 AI 配置仍沿用旧 transport，不能用默认服务测试替代账号路径验证。真实 Provider 测试须另行授权。
+
 ### AI-CORE 整批部署门禁（生产上线必做）
 
 AI-CORE 的账号凭据解析、Provider 构造和网络传输安全是跨文件闭环，**不得按单个文件挑拣覆盖，也不得把新旧版本文件混搭**。
