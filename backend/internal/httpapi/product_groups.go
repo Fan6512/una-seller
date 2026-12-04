@@ -217,9 +217,9 @@ func productGroupConflictingSourceID(err error) string {
 
 func writeProductGroupSourceAlreadyGrouped(w http.ResponseWriter, sourceProductID string) {
 	writeJSON(w, http.StatusConflict, map[string]string{
-		"error":              "该来源已属于一个有效同款组，不能重复添加。",
-		"code":               "SOURCE_ALREADY_GROUPED",
-		"source_product_id":  sourceProductID,
+		"error":             "该来源已属于一个有效同款组，不能重复添加。",
+		"code":              "SOURCE_ALREADY_GROUPED",
+		"source_product_id": sourceProductID,
 	})
 }
 
