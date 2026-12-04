@@ -46,35 +46,70 @@ func publicAIIP(ip netip.Addr) bool {
 	return true
 }
 
-func safeAccountAIBaseURL(raw string) bool {
+var (
+	errAccountAIURLFormat        = errors.New("AI API 地址格式不正确，请填写公开 HTTPS 域名或公网 IP")
+	errAccountAIURLHTTPS         = errors.New("AI API 地址必须使用 HTTPS")
+	errAccountAIURLPort          = errors.New("AI API 地址仅支持标准 HTTPS 端口 443，可省略端口或显式填写 :443")
+	errAccountAIURLTrailingSlash = errors.New("AI API 地址末尾不能包含 /，请填写不带尾斜杠的地址")
+	errAccountAIURLPublic        = errors.New("AI API 地址必须指向公开互联网地址，不能使用内网、回环或本机地址")
+	errAccountAIURLPath          = errors.New("AI API 地址路径格式不正确，请检查重复斜杠或反斜杠")
+)
+
+func validateAccountAIBaseURL(raw string) error {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
-		u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || (u.Port() != "" && u.Port() != "443") ||
-		u.Hostname() == "" || strings.HasSuffix(raw, "/") || strings.Contains(raw, "\\") ||
-		strings.Contains(u.Path, "//") {
-		return false
+	if err != nil {
+		return errAccountAIURLFormat
 	}
+	if u.Scheme != "https" {
+		return errAccountAIURLHTTPS
+	}
+	if u.Host == "" || u.Hostname() == "" || u.User != nil || u.ForceQuery ||
+		u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || strings.HasSuffix(u.Host, ":") {
+		return errAccountAIURLFormat
+	}
+	if u.Port() != "" && u.Port() != "443" {
+		return errAccountAIURLPort
+	}
+	if strings.HasSuffix(raw, "/") {
+		return errAccountAIURLTrailingSlash
+	}
+	if strings.Contains(raw, "\\") || strings.Contains(u.Path, "//") {
+		return errAccountAIURLPath
+	}
+
 	host := strings.ToLower(u.Hostname())
 	if ip, err := netip.ParseAddr(host); err == nil {
-		return publicAIIP(ip)
+		if !publicAIIP(ip) {
+			return errAccountAIURLPublic
+		}
+		return nil
 	}
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") ||
 		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") ||
 		strings.HasSuffix(host, ".test") || strings.HasSuffix(host, ".invalid") ||
 		strings.HasSuffix(host, ".example") || !strings.Contains(host, ".") {
-		return false
+		return errAccountAIURLPublic
 	}
 	for _, label := range strings.Split(host, ".") {
 		if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
-			return false
+			return errAccountAIURLFormat
 		}
 		for _, c := range label {
 			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
-				return false
+				return errAccountAIURLFormat
 			}
 		}
 	}
-	return len(host) <= 253
+	if len(host) > 253 {
+		return errAccountAIURLFormat
+	}
+	return nil
+}
+
+// safeAccountAIBaseURL preserves the legacy boolean contract. Production callers should use
+// validateAccountAIBaseURL to retain the actionable validation error.
+func safeAccountAIBaseURL(raw string) bool {
+	return validateAccountAIBaseURL(raw) == nil
 }
 
 type aiLookupIP func(context.Context, string, string) ([]netip.Addr, error)

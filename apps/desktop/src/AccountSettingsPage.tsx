@@ -174,6 +174,7 @@ export default function AccountSettingsPage({ email }: { email: string }) {
     <article className="account-card">
       <h2>AI 模型服务</h2>
       <p className="account-help">使用与 OpenAI Chat Completions 兼容的云 API。可填写自定义公网 HTTPS API 地址，无需管理员审批；密钥只在云端加密保存。修改模型或 API 地址也需要重新填写完整 Key。</p>
+      <p className="account-help">地址要求：仅支持公开 HTTPS 域名或公网 IP，端口只能省略或使用 :443。末尾的 / 会在保存前自动去除；内网、回环和特殊用途 IP 不允许。保存配置不会发起网络请求。</p>
       <p className="account-connection" role="status">{loading ? "正在读取配置…" :
         aiStatus?.needs_rebind ? "密钥需要重新绑定（服务端加密主密钥已更换）" : aiStatus?.configured ? "已绑定 · " + aiStatus.provider + " / " + (aiStatus.model || "模型未提供") : "尚未绑定"}</p>
       <form onSubmit={saveAI} className="account-form">
