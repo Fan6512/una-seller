@@ -281,7 +281,7 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
       groupDirty: groupDirtyRef.current,
       approving,
     };
-  }, [workspaceTab, draftDirty, ownDirty, approving]);
+  }, [workspaceTab, draftDirty, ownDirty, groupDirty, approving]);
   const updateDraftDirty = useCallback((dirty: boolean) => {
     draftDirtyRef.current = dirty;
     closeGuardState.current.draftDirty = dirty;
