@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Fan6512/una-seller/backend/internal/aicore"
@@ -26,9 +27,9 @@ func (aicoreFixtureTranslationProvider) translate(ctx context.Context, source st
 }
 
 func TestAICoreAdaptersReuseExistingServices(t *testing.T) {
-	calls := 0
+	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
+		calls.Add(1)
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/chat/completions" ||
 			r.Header.Get("Authorization") != "Bearer synthetic-key" {
 			t.Errorf("unexpected provider request: %s %s", r.Method, r.URL.Path)
@@ -71,14 +72,14 @@ func TestAICoreAdaptersReuseExistingServices(t *testing.T) {
 		Input:        map[string]string{"title": "Glass cup"},
 	}
 	content, err := core.Generate(ctx, "owner-a", request)
-	if err != nil || content != `{"ok":true}` || calls != 1 {
+	if err != nil || content != `{"ok":true}` || calls.Load() != 1 {
 		t.Fatalf("generation content=%q calls=%d err=%v", content, calls, err)
 	}
 	if _, err := core.Generate(ctx, "owner-a", request); !errors.Is(err, aicore.ErrRateLimited) {
 		t.Fatalf("existing per-owner cooldown was not preserved: %v", err)
 	}
-	if _, err := core.Generate(ctx, "owner-b", request); err != nil || calls != 2 {
-		t.Fatalf("another owner should have an independent cooldown: calls=%d err=%v", calls, err)
+	if _, err := core.Generate(ctx, "owner-b", request); err != nil || calls.Load() != 2 {
+		t.Fatalf("another owner should have an independent cooldown: calls=%d err=%v", calls.Load(), err)
 	}
 
 	translated, err := core.Translate(ctx, "owner-a", aicore.TranslationRequest{
