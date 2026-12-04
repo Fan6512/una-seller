@@ -1,4 +1,4 @@
-name: Temporary product-group gofmt
+name: Temporary product-group backend verification
 
 on:
   push:
@@ -9,42 +9,53 @@ on:
       - backend/internal/httpapi/product_groups.go
       - backend/internal/collections/product_groups_integration_test.go
       - backend/internal/httpapi/product_groups_integration_test.go
+      - backend/migrations/0032_product_groups.sql
+      - backend/migrations/migrations.go
+      - backend/internal/collections/own_products.go
       - .github/workflows/_temporary-product-gofmt.yml
 
 permissions:
   contents: write
 
 jobs:
-  format:
+  backend:
     if: github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref }}
           fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: backend/go.mod
-      - name: Format product-group files
+      - name: Check Go formatting
         run: |
-          gofmt -w \
-            backend/internal/collections/product_groups.go \
-            backend/internal/httpapi/product_groups.go \
-            backend/internal/collections/product_groups_integration_test.go \
-            backend/internal/httpapi/product_groups_integration_test.go
-      - name: Commit formatted files
-        run: |
-          if git diff --quiet; then
-            echo "No gofmt changes."
-            exit 0
+          cd backend
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            printf 'Unformatted Go files:\n%s\n' "$unformatted"
+            exit 1
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add \
-            backend/internal/collections/product_groups.go \
-            backend/internal/httpapi/product_groups.go \
-            backend/internal/collections/product_groups_integration_test.go \
-            backend/internal/httpapi/product_groups_integration_test.go
-          git commit -m "style: gofmt product group code and tests"
-          git push origin "HEAD:${GITHUB_REF_NAME}"
+      - name: Vet, full test suite with PostgreSQL 17, and build
+        run: |
+          cd backend
+          go vet ./...
+          go test -p 1 ./...
+          go build ./...
