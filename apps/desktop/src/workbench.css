@@ -480,6 +480,8 @@
   border-radius: 9px; background: #fff; cursor: pointer;
 }
 .product-group-picker-item.selected { border-color: #91acd9; background: var(--ui-selection); }
+.product-group-picker-item.already-grouped { opacity: .62; background: #f5f6f8; cursor: not-allowed; }
+.product-group-picker-item.already-grouped input { cursor: not-allowed; }
 .product-group-picker-item input { margin: 0; }
 .product-group-picker-item img,.product-group-picker-image {
   display: grid; place-items: center; width: 64px; height: 64px; object-fit: contain;
