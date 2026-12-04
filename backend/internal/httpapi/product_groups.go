@@ -62,8 +62,12 @@ func (a collectionAPI) productGroups(w http.ResponseWriter, r *http.Request) {
 				writeError(w, 404, "one or more source products not found")
 				return
 			}
+			if errors.Is(err, collections.ErrSourceAlreadyGrouped) {
+				writeProductGroupSourceAlreadyGrouped(w)
+				return
+			}
 			if errors.Is(err, collections.ErrProductGroupConflict) {
-				writeError(w, 409, "one or more source products already belong to an effective group")
+				writeProductGroupRevisionConflict(w)
 				return
 			}
 			if err != nil {
@@ -192,11 +196,27 @@ func writeProductGroupError(w http.ResponseWriter, err error) {
 		return
 	case errors.Is(err, collections.ErrNotFound):
 		writeError(w, 404, "product group or source product not found")
+	case errors.Is(err, collections.ErrSourceAlreadyGrouped):
+		writeProductGroupSourceAlreadyGrouped(w)
 	case errors.Is(err, collections.ErrProductGroupConflict):
-		writeError(w, 409, "product group changed; reload before saving")
+		writeProductGroupRevisionConflict(w)
 	case errors.Is(err, collections.ErrProductGroupInvalid):
 		writeError(w, 400, "invalid product group")
 	default:
 		writeError(w, 500, "product group operation failed")
 	}
+}
+
+func writeProductGroupSourceAlreadyGrouped(w http.ResponseWriter) {
+	writeJSON(w, http.StatusConflict, map[string]string{
+		"error": "该来源已属于一个有效同款组，不能重复添加。请取消选择已标记的来源后重试。",
+		"code":  "SOURCE_ALREADY_GROUPED",
+	})
+}
+
+func writeProductGroupRevisionConflict(w http.ResponseWriter) {
+	writeJSON(w, http.StatusConflict, map[string]string{
+		"error": "同款组已被其他操作更新，请重新读取服务器版本后再继续。",
+		"code":  "PRODUCT_GROUP_REVISION_CONFLICT",
+	})
 }
