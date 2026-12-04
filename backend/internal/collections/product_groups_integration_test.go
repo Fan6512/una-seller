@@ -483,7 +483,7 @@ func TestPostgresProductGroupDigestFailsClosedOnDirectInputChanges(t *testing.T)
 		t.Fatalf("direct promotion must invalidate the digest: group=%+v err=%v", group, err)
 	}
 
-	// Removing an effective member outside the Store API must fail closed.
+	// A subsequent direct lifecycle mutation must not restore the invalidated digest.
 	if _, err = store.DB.Exec(ctx, `UPDATE app.product_group_members
 		SET lifecycle='removed' WHERE group_id=$1::uuid AND source_product_id=$2::uuid`, group.ID, sources[0].ID); err != nil {
 		t.Fatal(err)

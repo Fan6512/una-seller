@@ -81,7 +81,7 @@ COMMENT ON TABLE app.product_group_members IS
 CREATE OR REPLACE FUNCTION app.mark_product_group_source_unavailable()
 RETURNS trigger
 LANGUAGE plpgsql
-AS $
+AS $$
 BEGIN
     -- Only a source still in the collection workspace becomes unavailable.
     -- A transferred member remains transferred history when its source row is deleted.
@@ -93,7 +93,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$;
+$$;
 
 DROP TRIGGER IF EXISTS product_group_source_unavailable_trigger ON app.product_group_members;
 CREATE TRIGGER product_group_source_unavailable_trigger
@@ -106,7 +106,7 @@ EXECUTE FUNCTION app.mark_product_group_source_unavailable();
 CREATE OR REPLACE FUNCTION app.bump_product_group_source_facts()
 RETURNS trigger
 LANGUAGE plpgsql
-AS $
+AS $$
 BEGIN
     IF OLD.source_product_id IS NOT NULL
        AND NEW.source_product_id IS NULL
@@ -120,7 +120,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$;
+$$;
 
 DROP TRIGGER IF EXISTS product_group_source_facts_trigger ON app.product_group_members;
 CREATE TRIGGER product_group_source_facts_trigger

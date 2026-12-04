@@ -567,7 +567,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
                 const inCurrentGroup = pickerMode === "add" && item.group_id === group?.id;
                 const disabled = alreadyGrouped || alreadyPromoted || (pickerMode === "create" && !checked && pickerSelected.size >= 5);
                 return <label key={item.id} className={"product-group-picker-item " +
-                  (checked ? "selected " : "") + (alreadyGrouped ? "already-grouped " : "") +
+                  (checked ? "selected " : "") + ((alreadyGrouped || alreadyPromoted) ? "already-grouped " : "") +
                   (alreadyPromoted ? "already-promoted" : "")}>
                   <input type="checkbox" checked={checked} disabled={disabled || saving}
                     onChange={() => togglePickerItem(item.id)} />

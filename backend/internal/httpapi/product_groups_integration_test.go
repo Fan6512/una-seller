@@ -39,6 +39,7 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 	defer func() {
 		cleanup := context.Background()
 		store.DB.Exec(cleanup, "DELETE FROM app.product_groups WHERE owner_user_id=$1::uuid", owner)
+		store.DB.Exec(cleanup, "DELETE FROM app.own_products WHERE owner_user_id=$1::uuid", owner)
 		store.DB.Exec(cleanup, "DELETE FROM app.source_products WHERE owner_user_id=$1::uuid", owner)
 		store.DB.Exec(cleanup, "DELETE FROM app.source_products WHERE owner_user_id=$1::uuid", otherOwner)
 		store.DB.Exec(cleanup, "DELETE FROM app.users WHERE id IN ($1::uuid,$2::uuid)", owner, otherOwner)
@@ -179,7 +180,7 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 		t.Fatalf("promote fourth source: created=%t product=%+v err=%v", createdPromoted, promoted, promoteErr)
 	}
 	promotedAdd := request(ownerHandler, http.MethodPost, groupPath+"/members",
-		fmt.Sprintf("{\\"source_product_id\\":%q,\\"expected_revision\\":3}", fourthSource.ID),
+		fmt.Sprintf("{\"source_product_id\":%q,\"expected_revision\":3}", fourthSource.ID),
 		"Bearer owner-session", "application/json")
 	var promotedAddConflict struct {
 		Code            string `json:"code"`
@@ -219,7 +220,7 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 		t.Fatalf("failed create batch partially created a group: %s", listedResponse.Body.String())
 	}
 	collectionList = request(ownerHandler, http.MethodGet, "/api/v1/collections?limit=100", "", "Bearer owner-session", "")
-	if !strings.Contains(collectionList.Body.String(), \`"own_product_id":"\`+promoted.ID+\`"\`) {
+	if !strings.Contains(collectionList.Body.String(), "\"own_product_id\":\""+promoted.ID+"\"") {
 		t.Fatalf("collection picker summary must expose promoted OwnProduct id: %s", collectionList.Body.String())
 	}
 	if got := request(ownerHandler, http.MethodPost, "/api/v1/product-groups", "{\"name\":\"bad\",\"purchase_info\":{},\"default_package\":{},\"source_product_ids\":[],\"unexpected\":true}", "Bearer owner-session", "application/json"); got.Code != http.StatusBadRequest {
