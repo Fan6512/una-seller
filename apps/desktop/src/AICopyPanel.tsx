@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { generateAICopy, type AICopyProduct, type AICopyResults } from "./collections";
 import { isPlainListingText, listingTextCount, localizedTitleLimit,
   type ListingFields, type LocalizedTitles, type TitleLanguage } from "./listingFields";
@@ -19,8 +19,13 @@ type Props = {
 };
 
 export default function AICopyPanel({ product, value, saved, disabled, englishOnly = false, onAdopt, onAdoptPoints }: Props) {
-  const [titles, setTitles] = useState<LocalizedTitles | null>(null);
-  const [english, setEnglish] = useState<AICopyResults["english"] | null>(null);
+  const scope = JSON.stringify([product.source_product_id, product.own_product_id, product.expected_revision]);
+  const [titleCandidate, setTitleCandidate] = useState<{ scope: string; value: LocalizedTitles } | null>(null);
+  const [englishCandidate, setEnglishCandidate] = useState<{ scope: string; value: AICopyResults["english"] } | null>(null);
+  const titles = titleCandidate?.scope === scope ? titleCandidate.value : null;
+  const english = englishCandidate?.scope === scope ? englishCandidate.value : null;
+  const setTitles = (value: LocalizedTitles) => setTitleCandidate({ scope, value });
+  const setEnglish = (value: AICopyResults["english"]) => setEnglishCandidate({ scope, value });
   const [regional, setRegional] = useState<(AICopyResults["translate"] & { revision: number }) | null>(null);
   const [selectedLanguage, setLanguage] = useState<TitleLanguage>("en");
   const language = englishOnly ? "en" : selectedLanguage;
@@ -28,6 +33,7 @@ export default function AICopyPanel({ product, value, saved, disabled, englishOn
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const active = useRef<AbortController | null>(null);
+  const previousScope = useRef(scope);
   const savedEnglish = saved?.descriptions?.en?.normalize("NFC") ?? "";
   const englishDirty = (value.descriptions?.en?.normalize("NFC") ?? "") !== savedEnglish;
   const savedDigest = saved?.description_translation?.en_digest;
@@ -35,6 +41,23 @@ export default function AICopyPanel({ product, value, saved, disabled, englishOn
     (savedDigest ? regional.source_digest !== savedDigest : regional.revision !== product.expected_revision));
 
   useEffect(() => () => active.current?.abort(), []);
+  useLayoutEffect(() => {
+    if (previousScope.current === scope) return;
+    const hadCandidates = titleCandidate?.scope === previousScope.current ||
+      englishCandidate?.scope === previousScope.current;
+    previousScope.current = scope;
+    const hadRequest = active.current !== null;
+    active.current?.abort();
+    active.current = null;
+    setGenerating(false);
+    setTitleCandidate(null);
+    setEnglishCandidate(null);
+    // Regional translation tracks the saved English digest (revision fallback
+    // when absent), so an unrelated save need not invalidate that candidate.
+    setError("");
+    setMessage(hadRequest ? "商品版本已变化，已取消旧版本生成" :
+      hadCandidates ? "商品版本已变化，旧版 AI 候选已作废，请重新生成" : "");
+  }, [scope, titleCandidate, englishCandidate]);
   useEffect(() => {
     if (!disabled || !active.current) return;
     active.current.abort();
@@ -43,7 +66,7 @@ export default function AICopyPanel({ product, value, saved, disabled, englishOn
   }, [disabled]);
 
   const generate = async (operation: Operation) => {
-    if (active.current || (englishOnly && operation === "translate")) return;
+    if (disabled || active.current || (englishOnly && operation === "translate")) return;
     const controller = new AbortController();
     active.current = controller;
     setGenerating(true);
