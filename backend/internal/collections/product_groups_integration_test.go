@@ -225,4 +225,34 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 	if own, getErr := store.GetOwnProduct(ctx, owner, promoted.ID); getErr != nil || own.ID != promoted.ID {
 		t.Fatalf("source deletion affected independent OwnProduct: product=%+v err=%v", own, getErr)
 	}
+
+	// A source removed by the user stays removed even if the source row is later deleted.
+	var removedMemberID string
+	for _, member := range group.Members {
+		if member.SourceProductID != nil && *member.SourceProductID == sources[3].ID {
+			removedMemberID = member.ID
+		}
+	}
+	if removedMemberID == "" {
+		t.Fatal("fourth source member missing")
+	}
+	if err = store.RemoveProductGroupMember(ctx, owner, group.ID, removedMemberID, group.Revision); err != nil {
+		t.Fatalf("remove fourth source: %v", err)
+	}
+	if err = store.Delete(ctx, owner, sources[3].ID); err != nil {
+		t.Fatalf("delete removed source: %v", err)
+	}
+	group, err = store.GetProductGroup(ctx, owner, group.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removedSourcePreserved := false
+	for _, member := range group.Members {
+		if member.ID == removedMemberID && member.SourceProductID == nil && member.Lifecycle == "removed" {
+			removedSourcePreserved = true
+		}
+	}
+	if !removedSourcePreserved {
+		t.Fatalf("source deletion overwrote removed lifecycle: %+v", group.Members)
+	}
 }
