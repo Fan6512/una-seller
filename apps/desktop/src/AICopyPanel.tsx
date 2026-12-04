@@ -43,6 +43,8 @@ export default function AICopyPanel({ product, value, saved, disabled, englishOn
   useEffect(() => () => active.current?.abort(), []);
   useLayoutEffect(() => {
     if (previousScope.current === scope) return;
+    const hadCandidates = titleCandidate?.scope === previousScope.current ||
+      englishCandidate?.scope === previousScope.current;
     previousScope.current = scope;
     const hadRequest = active.current !== null;
     active.current?.abort();
@@ -50,9 +52,12 @@ export default function AICopyPanel({ product, value, saved, disabled, englishOn
     setGenerating(false);
     setTitleCandidate(null);
     setEnglishCandidate(null);
+    // Regional translation tracks the saved English digest (revision fallback
+    // when absent), so an unrelated save need not invalidate that candidate.
     setError("");
-    setMessage(hadRequest ? "商品版本已变化，已取消旧版本生成" : "");
-  }, [scope]);
+    setMessage(hadRequest ? "商品版本已变化，已取消旧版本生成" :
+      hadCandidates ? "商品版本已变化，旧版 AI 候选已作废，请重新生成" : "");
+  }, [scope, titleCandidate, englishCandidate]);
   useEffect(() => {
     if (!disabled || !active.current) return;
     active.current.abort();
