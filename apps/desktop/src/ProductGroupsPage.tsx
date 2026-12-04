@@ -394,10 +394,12 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
         setStatus("成员已从同款组移除；来源商品仍保留");
       } catch (error) {
         const code = errorStatus(error);
-        const uncertain = code === undefined || code >= 500;
-        setUnknown(uncertain);
-        setStatus(uncertain
-          ? "移除结果未确认，请刷新同款组核实，勿重复提交。"
+        const requiresReadback = code === 409 || code === 404 || code === undefined || code >= 500;
+        setUnknown(requiresReadback);
+        setStatus(requiresReadback
+          ? code === 409 ? "同款组版本已变化，请重新读取服务器状态后再继续。"
+            : code === 404 ? "同款组或成员已不存在，请重新读取服务器状态核实。"
+              : "移除结果未确认，请刷新同款组核实，勿重复提交。"
           : error instanceof Error ? error.message : "移除成员失败");
       } finally {
         setSaving(false);
@@ -424,10 +426,12 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
         setReload(value => value + 1);
       } catch (error) {
         const code = errorStatus(error);
-        const uncertain = code === undefined || code >= 500;
-        setUnknown(uncertain);
-        setStatus(uncertain
-          ? "删除结果未确认，请刷新同款组列表核实，勿重复提交。"
+        const requiresReadback = code === 409 || code === 404 || code === undefined || code >= 500;
+        setUnknown(requiresReadback);
+        setStatus(requiresReadback
+          ? code === 409 ? "同款组版本已变化，请重新读取服务器状态后再继续。"
+            : code === 404 ? "同款组已不存在，请刷新列表核实。"
+              : "删除结果未确认，请刷新同款组列表核实，勿重复提交。"
           : error instanceof Error ? error.message : "删除同款组失败");
       } finally {
         setSaving(false);
