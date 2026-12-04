@@ -20,7 +20,7 @@ func (a collectionAPI) productGroups(w http.ResponseWriter,r *http.Request){
    limit,offset:=30,0;var err error
    if v:=r.URL.Query().Get("limit");v!=""{limit,err=strconv.Atoi(v);if err!=nil{writeError(w,400,"invalid limit");return}}
    if v:=r.URL.Query().Get("offset");v!=""{offset,err=strconv.Atoi(v);if err!=nil{writeError(w,400,"invalid offset");return}}
-   items,err:=a.store.ListProductGroups(r.Context(),owner,limit,offset);if err!=nil{writeError(w,400,"invalid product group query");return};w.Header().Set("Cache-Control","no-store");writeJSON(w,200,map[string]any{"items":items,"limit":limit,"offset":offset})
+   items,err:=a.store.ListProductGroups(r.Context(),owner,limit,offset);if errors.Is(err,collections.ErrProductGroupInvalid){writeError(w,400,"invalid product group query");return};if err!=nil{writeError(w,500,"product groups unavailable");return};w.Header().Set("Cache-Control","no-store");writeJSON(w,200,map[string]any{"items":items,"limit":limit,"offset":offset})
   case http.MethodPost:
    in,ok:=decodeProductGroupInput(w,r);if !ok{return};g,err:=a.store.CreateProductGroup(r.Context(),owner,in)
    if errors.Is(err,collections.ErrProductGroupInvalid){writeError(w,400,"invalid product group");return};if errors.Is(err,collections.ErrNotFound){writeError(w,404,"one or more source products not found");return};if err!=nil{writeError(w,500,"product group not created");return};w.Header().Set("Cache-Control","no-store");writeJSON(w,201,map[string]any{"group":g})
