@@ -92,6 +92,7 @@ type Product struct {
 type Summary struct {
 	ID              string  `json:"id"`
 	OwnProductID    *string `json:"own_product_id"`
+	GroupID         *string `json:"group_id"`
 	Title           string  `json:"title"`
 	Platform        string  `json:"source_platform"`
 	Site            string  `json:"source_site"`
