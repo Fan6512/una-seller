@@ -179,7 +179,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
     setNotice("");
     try {
       await storeRequest<{ run_id: string; state: string }>(path, "POST", undefined, true);
-      setNotice("初始化任务已提交，后台会继续运行。");
+      setNotice("已提交 · 后台运行，关闭客户端不影响。");
       setRefresh(value => value + 1);
     } catch (e) {
       setError(message(e));
@@ -229,6 +229,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
           <span>{status.completed_scopes}/{status.total_scopes} 站点完成</span>
           <span>{progressLabel}</span>
           <span>保存 {status.saved}</span>
+          {status.active_scopes>0 && <span>后台运行 · 关闭客户端不影响</span>}
           {!!status.needs_review_scopes && <span>待核实 {status.needs_review_scopes}</span>}
           {!!status.failed_scopes && <span>失败 {status.failed_scopes}</span>}
         </div>
@@ -393,7 +394,7 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
       } else {
         throw new Error("全量初始化请使用页面顶部的全店全站点入口");
       }
-      setNotice("同步任务已提交，后台继续运行。");
+      setNotice("已提交 · 后台运行，关闭客户端不影响。");
       setTaskLoading(true);
       setTaskRefresh((value) => value + 1);
     } catch (e) {
@@ -453,6 +454,7 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
       </div>}
       {task.state === "needs_review" && <span>{task.review?.reason ? reviewReasons[task.review.reason] ?? task.review.reason : listingErrorMessage(task.error_code)}</span>}
       {task.state === "failed" && <span>{listingErrorMessage(task.error_code)}</span>}
+      {taskActive && <span>后台运行 · 关闭客户端不影响</span>}
     </div>}
     {notice && <p role="status">{notice}</p>}
     {taskLoading && <p role="status">正在读取服务器同步状态…</p>}

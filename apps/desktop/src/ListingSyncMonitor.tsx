@@ -57,17 +57,17 @@ function taskDescription(task: ListingSyncTask) {
   }
   if (task.state === "retry_wait") {
     const reason = task.error_code ? listingErrorMessage(task.error_code) : "";
-    return label + " · 等待重试" + (reason ? " · " + reason : "") + " · " + counts + " · 后台运行";
+    return label + " · 等待重试" + (reason ? " · " + reason : "") + " · " + counts + " · 后台运行 · 关闭客户端不影响";
   }
   if (task.state === "queued" && !task.scan_complete && task.discovered === 0) {
-    return label + " · 排队中 · " + counts + " · 后台运行";
+    return label + " · 排队中 · " + counts + " · 后台运行 · 关闭客户端不影响";
   }
   if (!task.scan_complete) {
     return label + " · 发现 " + progress.count + "/" + (progress.total ?? "未知") +
-      " · " + counts + " · 后台运行";
+      " · " + counts + " · 后台运行 · 关闭客户端不影响";
   }
   return label + " · 处理 " + task.processed + "/" + (progress.total ?? task.discovered) +
-    " · " + counts + " · 后台运行";
+    " · " + counts + " · 后台运行 · 关闭客户端不影响";
 }
 
 function terminalResult(tasks: ListingSyncTask[]) {
@@ -207,7 +207,7 @@ export default function ListingSyncMonitor() {
               ...(partial > 0 ? ["部分响应 " + partial] : []),
               ...(reviewScopes > 0 ? ["待核实 " + reviewScopes] : []),
               ...(failedScopes > 0 ? ["失败 " + failedScopes] : []),
-              "后台运行",
+              "后台运行 · 关闭客户端不影响",
             ].join(" · ");
           entry.handle.update(title, progress, description);
         }
