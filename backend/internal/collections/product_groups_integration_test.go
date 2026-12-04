@@ -337,3 +337,88 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 		t.Fatalf("source deletion overwrote removed lifecycle or bumped facts: %+v", group)
 	}
 }
+
+func TestPostgresProductGroupDigestFailsClosedOnDirectInputChanges(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		if os.Getenv("CI") != "" {
+			t.Fatal("TEST_DATABASE_URL missing in CI")
+		}
+		t.Skip("requires disposable PostgreSQL 17")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	store, err := collections.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.DB.Close()
+	if err = migrations.Apply(ctx, store.DB); err != nil {
+		t.Fatal(err)
+	}
+
+	owner := "2a9c0000-0000-4000-8000-000000000163"
+	defer func() {
+		cleanup := context.Background()
+		store.DB.Exec(cleanup, "DELETE FROM app.product_groups WHERE owner_user_id=$1::uuid", owner)
+		store.DB.Exec(cleanup, "DELETE FROM app.source_products WHERE owner_user_id=$1::uuid", owner)
+		store.DB.Exec(cleanup, "DELETE FROM app.users WHERE id=$1::uuid", owner)
+	}()
+
+	sources := []collections.Product{
+		saveProductGroupSource(t, ctx, store, owner, 11),
+		saveProductGroupSource(t, ctx, store, owner, 12),
+		saveProductGroupSource(t, ctx, store, owner, 13),
+	}
+	group, err := store.CreateProductGroup(ctx, owner, collections.ProductGroupInput{
+		Name: "Direct mutation guard",
+		ProcurementRawText: "original supplier note",
+		ProcurementConfirmedFacts: json.RawMessage(`{"material":"steel"}`),
+		SourceProductIDs: []string{sources[0].ID, sources[1].ID, sources[2].ID},
+	})
+	if err != nil || len(group.InputDigest) != 64 {
+		t.Fatalf("create guard group: group=%+v err=%v", group, err)
+	}
+
+	// A direct SQL write to group-owned inputs must clear the digest.
+	if _, err = store.DB.Exec(ctx, `UPDATE app.product_groups
+		SET purchase_cost_cny='17.25' WHERE id=$1::uuid AND owner_user_id=$2::uuid`, group.ID, owner); err != nil {
+		t.Fatal(err)
+	}
+	group, err = store.GetProductGroup(ctx, owner, group.ID)
+	if err != nil || group.InputDigest != "" {
+		t.Fatalf("direct group input mutation did not fail closed: group=%+v err=%v", group, err)
+	}
+
+	// The Store API repairs the digest atomically after validating its revision.
+	group, err = store.UpdateProductGroup(ctx, owner, group.ID, collections.ProductGroupInput{
+		Name: group.Name, ProcurementRawText: group.ProcurementRawText,
+		ProcurementConfirmedFacts: group.ProcurementConfirmedFacts,
+		PurchaseCostCNY: productGroupStringPtr("17.25"),
+		ExpectedRevision: group.Revision,
+	})
+	if err != nil || len(group.InputDigest) != 64 || group.FactsVersion != 2 {
+		t.Fatalf("Store update did not rebuild invalidated digest: group=%+v err=%v", group, err)
+	}
+
+	// Promotion is an effective-input-preserving lifecycle transition.
+	digest := group.InputDigest
+	if _, err = store.DB.Exec(ctx, `UPDATE app.product_group_members
+		SET lifecycle='transferred' WHERE group_id=$1::uuid AND source_product_id=$2::uuid`, group.ID, sources[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	group, err = store.GetProductGroup(ctx, owner, group.ID)
+	if err != nil || group.InputDigest != digest {
+		t.Fatalf("effective lifecycle transition invalidated digest: group=%+v err=%v", group, err)
+	}
+
+	// Removing an effective member outside the Store API must fail closed.
+	if _, err = store.DB.Exec(ctx, `UPDATE app.product_group_members
+		SET lifecycle='removed' WHERE group_id=$1::uuid AND source_product_id=$2::uuid`, group.ID, sources[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	group, err = store.GetProductGroup(ctx, owner, group.ID)
+	if err != nil || group.InputDigest != "" {
+		t.Fatalf("direct member-set mutation did not fail closed: group=%+v err=%v", group, err)
+	}
+}
