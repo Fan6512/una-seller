@@ -17,10 +17,10 @@ func saveProductGroupSource(t *testing.T, ctx context.Context, store *collection
 	t.Helper()
 	input := collections.Input{
 		Platform: "amazon", Site: "US",
-		SourceURL: fmt.Sprintf("https://www.amazon.com/dp/B0G%07d", n),
-		Status: "complete",
-		Title: collections.Field[string]{Present: true, Value: fmt.Sprintf("Synthetic same-product source %d", n)},
-		Description: collections.Field[string]{Present: true, Value: "Synthetic source description"},
+		SourceURL:    fmt.Sprintf("https://www.amazon.com/dp/B0G%07d", n),
+		Status:       "complete",
+		Title:        collections.Field[string]{Present: true, Value: fmt.Sprintf("Synthetic same-product source %d", n)},
+		Description:  collections.Field[string]{Present: true, Value: "Synthetic source description"},
 		BulletPoints: collections.Field[[]string]{Present: true, Value: []string{"Synthetic feature one", "Synthetic feature two"}},
 		Images: collections.Field[[]collections.ImageInput]{Present: true, Value: []collections.ImageInput{
 			{URL: fmt.Sprintf("https://example.com/group-%d-main.jpg", n), Type: "main"},
@@ -73,11 +73,11 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 	}
 	foreignSource := saveProductGroupSource(t, ctx, store, otherOwner, 9)
 	input := collections.ProductGroupInput{
-		Name: "  Same product group  ",
-		PurchaseInfo: json.RawMessage("{\"raw_text\":\"supplier original text\",\"material\":\"steel\"}"),
+		Name:                   "  Same product group  ",
+		PurchaseInfo:           json.RawMessage("{\"raw_text\":\"supplier original text\",\"material\":\"steel\"}"),
 		DefaultPurchaseCostCNY: productGroupStringPtr("16.80"),
-		DefaultPackage: json.RawMessage("{\"weight_g\":\"850\",\"length_cm\":\"32\",\"width_cm\":\"22\",\"height_cm\":\"12\"}"),
-		SourceProductIDs: []string{sources[0].ID, sources[1].ID, sources[2].ID},
+		DefaultPackage:         json.RawMessage("{\"weight_g\":\"850\",\"length_cm\":\"32\",\"width_cm\":\"22\",\"height_cm\":\"12\"}"),
+		SourceProductIDs:       []string{sources[0].ID, sources[1].ID, sources[2].ID},
 	}
 	group, err := store.CreateProductGroup(ctx, owner, input)
 	if err != nil {

@@ -64,11 +64,11 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 		return w
 	}
 	input := map[string]any{
-		"name": "HTTP same-product group",
-		"purchase_info": map[string]any{"raw_text": "supplier original text"},
+		"name":                      "HTTP same-product group",
+		"purchase_info":             map[string]any{"raw_text": "supplier original text"},
 		"default_purchase_cost_cny": "16.80",
-		"default_package": map[string]any{"weight_g": "850"},
-		"source_product_ids": []string{ownedSources[0].ID, ownedSources[1].ID, ownedSources[2].ID},
+		"default_package":           map[string]any{"weight_g": "850"},
+		"source_product_ids":        []string{ownedSources[0].ID, ownedSources[1].ID, ownedSources[2].ID},
 	}
 	bodyBytes, err := json.Marshal(input)
 	if err != nil {
@@ -122,9 +122,9 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 	}
 
 	foreignInput := map[string]any{
-		"name": "cross-owner source must be rejected",
-		"purchase_info": map[string]any{},
-		"default_package": map[string]any{},
+		"name":               "cross-owner source must be rejected",
+		"purchase_info":      map[string]any{},
+		"default_package":    map[string]any{},
 		"source_product_ids": []string{ownedSources[0].ID, ownedSources[1].ID, foreignSource.ID},
 	}
 	foreignBody, _ := json.Marshal(foreignInput)
@@ -138,8 +138,8 @@ func saveHTTPProductGroupSource(t *testing.T, ctx context.Context, store *collec
 	input := collections.Input{
 		Platform: "amazon", Site: "US",
 		SourceURL: fmt.Sprintf("https://www.amazon.com/dp/B0H%07d", n),
-		Status: "complete",
-		Title: collections.Field[string]{Present: true, Value: fmt.Sprintf("HTTP synthetic source %d", n)},
+		Status:    "complete",
+		Title:     collections.Field[string]{Present: true, Value: fmt.Sprintf("HTTP synthetic source %d", n)},
 		Images: collections.Field[[]collections.ImageInput]{Present: true, Value: []collections.ImageInput{
 			{URL: fmt.Sprintf("https://example.com/http-group-%d-main.jpg", n), Type: "main"},
 		}},
