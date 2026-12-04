@@ -47,12 +47,12 @@ func publicAIIP(ip netip.Addr) bool {
 }
 
 var (
-	errAccountAIURLFormat = errors.New("AI API 地址格式不正确，请填写公开 HTTPS 域名或公网 IP")
-	errAccountAIURLHTTPS = errors.New("AI API 地址必须使用 HTTPS")
-	errAccountAIURLPort = errors.New("AI API 地址仅支持标准 HTTPS 端口 443，可省略端口或显式填写 :443")
+	errAccountAIURLFormat        = errors.New("AI API 地址格式不正确，请填写公开 HTTPS 域名或公网 IP")
+	errAccountAIURLHTTPS         = errors.New("AI API 地址必须使用 HTTPS")
+	errAccountAIURLPort          = errors.New("AI API 地址仅支持标准 HTTPS 端口 443，可省略端口或显式填写 :443")
 	errAccountAIURLTrailingSlash = errors.New("AI API 地址末尾不能包含 /，请填写不带尾斜杠的地址")
-	errAccountAIURLPublic = errors.New("AI API 地址必须指向公开互联网地址，不能使用内网、回环或本机地址")
-	errAccountAIURLPath = errors.New("AI API 地址路径格式不正确，请检查重复斜杠或反斜杠")
+	errAccountAIURLPublic        = errors.New("AI API 地址必须指向公开互联网地址，不能使用内网、回环或本机地址")
+	errAccountAIURLPath          = errors.New("AI API 地址路径格式不正确，请检查重复斜杠或反斜杠")
 )
 
 func validateAccountAIBaseURL(raw string) error {
