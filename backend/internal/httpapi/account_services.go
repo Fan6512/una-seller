@@ -12,7 +12,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -29,7 +28,6 @@ var errAccountCredentialRebind = errors.New("credential rebind required after se
 type AccountServices struct {
 	db          *pgxpool.Pool
 	aead        cipher.AEAD
-	allowedAI   map[string]bool
 	keyID       string
 	mu          sync.Mutex
 	ai          map[string]cachedAccountAI
@@ -71,9 +69,8 @@ var accountModelName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`
 var accountSimpleID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)
 var accountKeyID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
-// The exact endpoint (not an arbitrary client-supplied URL) must be permitted
-// by the server operator. All requests remain outbound HTTPS without redirects.
-func NewAccountServices(db *pgxpool.Pool, encodedKey, keyID, extraAIBaseURLs string) (*AccountServices, error) {
+// User-selected AI endpoints are restricted to public HTTPS destinations.
+func NewAccountServices(db *pgxpool.Pool, encodedKey, keyID string) (*AccountServices, error) {
 	if strings.TrimSpace(encodedKey) == "" {
 		return nil, nil // Deployment has not enabled self-managed credentials.
 	}
@@ -98,59 +95,36 @@ func NewAccountServices(db *pgxpool.Pool, encodedKey, keyID, extraAIBaseURLs str
 	if err != nil {
 		return nil, err
 	}
-	allowed := map[string]bool{"https://api.openai.com/v1": true}
-	for _, base := range strings.Split(extraAIBaseURLs, ",") {
-		base = strings.TrimSuffix(strings.TrimSpace(base), "/")
-		if base == "" {
-			continue
-		}
-		if !safeAccountAIBaseURL(base) {
-			log.Printf("WARNING: invalid AI_ALLOWED_BASE_URLS entry ignored (check HTTPS, domain and path)")
-			continue
-		}
-		allowed[base] = true
-	}
-	return &AccountServices{db: db, aead: aead, allowedAI: allowed, keyID: keyID,
+	return &AccountServices{db: db, aead: aead, keyID: keyID,
 		ai: make(map[string]cachedAccountAI), translation: make(map[string]cachedAccountTranslation),
 		lastTest: make(map[string]time.Time)}, nil
 }
 
-func safeAccountAIBaseURL(raw string) bool {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
-		u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || u.Port() != "" ||
-		u.Hostname() == "" || strings.HasSuffix(raw, "/") || strings.Contains(raw, "\\") {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") ||
-		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") ||
-		strings.HasSuffix(host, ".test") || strings.HasSuffix(host, ".invalid") ||
-		strings.HasSuffix(host, ".example") || strings.HasPrefix(host, "127.") ||
-		strings.HasPrefix(host, "10.") || strings.HasPrefix(host, "192.168.") ||
-		strings.HasPrefix(host, "172.") || strings.HasPrefix(host, "169.254.") ||
-		strings.HasPrefix(host, "0.") || strings.Contains(host, ":") {
-		return false
-	}
-	for _, c := range host {
-		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '.' {
-			return false
-		}
-	}
-	return strings.Contains(host, ".") && !strings.Contains(u.Path, "//")
-}
-
-// validateAccountConfig never accepts a caller-provided URL unless the exact
-// canonical endpoint has been approved in the server-side allowlist.
+// Validate the URL on save and read; DNS and destination IPs are additionally
+// validated at connection time by the account AI transport.
 func (s *AccountServices) validateAccountConfig(kind string, c accountServiceConfig) error {
-	if len(c.APIKey) == 0 || len(c.APIKey) > 4096 || strings.ContainsAny(c.APIKey, "\r\n") {
-		return errors.New("invalid service credential")
+	if len(c.APIKey) == 0 {
+		return errors.New("API Key 不能为空")
+	}
+	if len(c.APIKey) > 4096 {
+		return errors.New("API Key 长度不能超过 4096 字节")
+	}
+	if strings.ContainsAny(c.APIKey, "\r\n") {
+		return errors.New("API Key 不能包含换行符")
 	}
 	switch kind {
 	case "ai":
-		if c.Provider != "openai-compatible" || !s.allowedAI[c.BaseURL] ||
-			!accountModelName.MatchString(c.Model) || c.AppID != "" || c.Region != "" {
-			return errors.New("unsupported AI provider, model or endpoint")
+		if c.Provider != "openai-compatible" {
+			return errors.New("目前仅支持 OpenAI 兼容接口")
+		}
+		if err := validateAccountAIBaseURL(c.BaseURL); err != nil {
+			return err
+		}
+		if !accountModelName.MatchString(c.Model) {
+			return errors.New("模型名称格式不正确，请填写服务商提供的模型 ID")
+		}
+		if c.AppID != "" || c.Region != "" {
+			return errors.New("AI 服务配置包含不支持的附加字段")
 		}
 	case "translation":
 		if c.Model != "" || c.BaseURL != "" {
@@ -314,6 +288,7 @@ func (s *AccountServices) AI(ctx context.Context, owner string) (*AICopyService,
 	if err != nil {
 		return nil, err
 	}
+	service.client.Transport = newPublicAITransport()
 	if len(s.ai) >= 128 {
 		clear(s.ai)
 	}
@@ -503,7 +478,12 @@ func (a collectionAPI) accountServiceConfigAction(s *AccountServices) http.Handl
 			c.Region = strings.TrimSpace(c.Region)
 			c.AppID = strings.TrimSpace(c.AppID)
 			if err := s.validateAccountConfig(kind, c); err != nil {
-				writeError(w, 422, "服务商、端点、模型或密钥配置不符合规则")
+				if kind == "ai" {
+					// AI validation errors are static and actionable; never include submitted URLs or credentials.
+					writeError(w, 422, err.Error())
+				} else {
+					writeError(w, 422, "服务商、端点、模型或密钥配置不符合规则")
+				}
 				return
 			}
 			if err := s.save(ctx, owner, kind, c); err != nil {

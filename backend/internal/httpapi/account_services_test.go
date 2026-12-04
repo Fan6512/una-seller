@@ -20,7 +20,7 @@ import (
 func newAccountTestManager(t *testing.T) *AccountServices {
 	t.Helper()
 	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{19}, 32))
-	s, err := NewAccountServices(&pgxpool.Pool{}, key, "", "https://api.vendor.example.org/v1")
+	s, err := NewAccountServices(&pgxpool.Pool{}, key, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,13 +59,27 @@ func TestAccountEndpointAndProviderValidation(t *testing.T) {
 	if err := s.validateAccountConfig("ai", good); err != nil {
 		t.Fatal(err)
 	}
+	custom := good
+	custom.BaseURL = "https://another-provider.example.org/v1"
+	if err := s.validateAccountConfig("ai", custom); err != nil {
+		t.Fatalf("custom public HTTPS provider rejected: %v", err)
+	}
+	for _, raw := range []string{"https://[2606:4700:4700::1111]/v1", "https://api.vendor.example.org:443/v1"} {
+		c := good
+		c.BaseURL = raw
+		if err := s.validateAccountConfig("ai", c); err != nil {
+			t.Errorf("public HTTPS endpoint rejected: %s: %v", raw, err)
+		}
+	}
 	for _, bad := range []string{
+		"https://api.vendor.example.org:8443/v1", "https://api.vendor.example.org:80/v1",
 		"http://api.vendor.example.org/v1", "https://127.0.0.1/v1",
 		"https://169.254.169.254/v1", "https://localhost/v1",
 		"https://api.vendor.example.org@localhost/v1",
 		"https://api.vendor.example.org/v1?redirect=1",
 		"https://api.vendor.example.org/v1/",
-		"https://api.vendor.example.org/v1//other",
+		"https://api.vendor.example.org/v1//other", "https://100.64.0.1/v1",
+		"https://[::ffff:127.0.0.1]/v1", "https://api.vendor.example.org/v1?",
 	} {
 		if safeAccountAIBaseURL(bad) {
 			t.Errorf("unsafe endpoint allowed: %s", bad)
@@ -73,7 +87,7 @@ func TestAccountEndpointAndProviderValidation(t *testing.T) {
 		c := good
 		c.BaseURL = bad
 		if err := s.validateAccountConfig("ai", c); err == nil {
-			t.Errorf("unlisted AI endpoint accepted: %s", bad)
+			t.Errorf("unsafe AI endpoint accepted: %s", bad)
 		}
 	}
 	for _, bad := range []string{"sk-\ntoken", "", strings.Repeat("x", 4097)} {
@@ -109,18 +123,73 @@ func TestAccountEndpointAndProviderValidation(t *testing.T) {
 	}
 }
 
+func TestAccountAIValidationErrorsAreActionable(t *testing.T) {
+	s := newAccountTestManager(t)
+	base := accountServiceConfig{
+		Provider: "openai-compatible",
+		BaseURL:  "https://api.vendor.example.org/v1",
+		Model:    "gpt-6-mini",
+		APIKey:   "synthetic-test-key",
+	}
+	cases := []struct {
+		name string
+		edit func(*accountServiceConfig)
+		want string
+	}{
+		{"https required", func(c *accountServiceConfig) { c.BaseURL = "http://api.vendor.example.org/v1" }, "AI API 地址必须使用 HTTPS"},
+		{"standard port only", func(c *accountServiceConfig) { c.BaseURL = "https://api.vendor.example.org:8443/v1" }, "AI API 地址仅支持标准 HTTPS 端口 443"},
+		{"public destination only", func(c *accountServiceConfig) { c.BaseURL = "https://127.0.0.1/v1" }, "AI API 地址必须指向公开互联网地址"},
+		{"no trailing slash", func(c *accountServiceConfig) { c.BaseURL = "https://api.vendor.example.org/v1/" }, "AI API 地址末尾不能包含 /"},
+		{"valid model identifier", func(c *accountServiceConfig) { c.Model = "invalid model" }, "模型名称格式不正确"},
+		{"required key", func(c *accountServiceConfig) { c.APIKey = "" }, "API Key 不能为空"},
+		{"key cannot contain newlines", func(c *accountServiceConfig) { c.APIKey = "synthetic\nkey" }, "API Key 不能包含换行符"},
+		{"key size bounded", func(c *accountServiceConfig) { c.APIKey = strings.Repeat("x", 4097) }, "API Key 长度不能超过 4096 字节"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			config := base
+			tc.edit(&config)
+			err := s.validateAccountConfig("ai", config)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected actionable validation error containing %q, got %v", tc.want, err)
+			}
+			if strings.Contains(err.Error(), config.APIKey) && config.APIKey != "" {
+				t.Fatal("validation error reflected submitted API Key")
+			}
+		})
+	}
+}
+
+func TestAccountAIBaseURLValidationClassifiesFormatAndPathErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want error
+	}{
+		{"empty explicit port", "https://api.vendor.example.org:/v1", errAccountAIURLFormat},
+		{"backslash in path", `https://api.vendor.example.org/a\b`, errAccountAIURLPath},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := validateAccountAIBaseURL(tc.raw); got != tc.want {
+				t.Fatalf("validateAccountAIBaseURL(%q) = %v, want exact classification %v", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAccountServicesRejectWeakEncryptionKey(t *testing.T) {
-	if _, err := NewAccountServices(&pgxpool.Pool{}, "not-base64", "", ""); err == nil {
+	if _, err := NewAccountServices(&pgxpool.Pool{}, "not-base64", ""); err == nil {
 		t.Fatal("weak key accepted")
 	}
-	if _, err := NewAccountServices(nil, base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)), "", ""); err == nil {
+	if _, err := NewAccountServices(nil, base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)), ""); err == nil {
 		t.Fatal("nil DB accepted")
 	}
 	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
-	if _, err := NewAccountServices(&pgxpool.Pool{}, key, strings.Repeat("v", 65), ""); err == nil {
+	if _, err := NewAccountServices(&pgxpool.Pool{}, key, strings.Repeat("v", 65)); err == nil {
 		t.Fatal("65-character encryption key ID accepted despite DB 64-character limit")
 	}
-	if _, err := NewAccountServices(&pgxpool.Pool{}, key, strings.Repeat("v", 64), ""); err != nil {
+	if _, err := NewAccountServices(&pgxpool.Pool{}, key, strings.Repeat("v", 64)); err != nil {
 		t.Fatalf("64-character encryption key ID rejected: %v", err)
 	}
 }
@@ -161,7 +230,7 @@ func TestAccountCredentialHTTPOwnerIsolationAndEncryptedPersistence(t *testing.T
 		}
 	}()
 	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{99}, 32))
-	services, err := NewAccountServices(store.DB, key, "", "")
+	services, err := NewAccountServices(store.DB, key, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,6 +253,12 @@ func TestAccountCredentialHTTPOwnerIsolationAndEncryptedPersistence(t *testing.T
 	path := "/api/v1/account/service-configs/ai"
 	secret := "integration-should-never-be-returned"
 	body := `{"provider":"openai-compatible","base_url":"https://api.openai.com/v1","model":"gpt-4o-mini","api_key":"` + secret + `"}`
+	badPortBody := strings.Replace(body, "https://api.openai.com/v1", "https://api.openai.com:8443/v1", 1)
+	if result := call(owner, http.MethodPut, path, badPortBody, "http://tauri.localhost"); result.Code != http.StatusUnprocessableEntity ||
+		!strings.Contains(result.Body.String(), "AI API 地址仅支持标准 HTTPS 端口 443") || strings.Contains(result.Body.String(), secret) ||
+		strings.Contains(result.Body.String(), "api.openai.com") {
+		t.Fatalf("AI endpoint validation response was not actionable or exposed a credential: %d %s", result.Code, result.Body.String())
+	}
 	if result := call("", http.MethodPut, path, body, "http://tauri.localhost"); result.Code != 401 {
 		t.Fatalf("unauthenticated write returned %d", result.Code)
 	}
@@ -204,7 +279,7 @@ func TestAccountCredentialHTTPOwnerIsolationAndEncryptedPersistence(t *testing.T
 		t.Fatal("secret leaked in raw PostgreSQL column")
 	}
 	// Changing the server key identifier cannot silently use old ciphertext.
-	rotated, err := NewAccountServices(store.DB, key, "v2", "")
+	rotated, err := NewAccountServices(store.DB, key, "v2")
 	if err != nil {
 		t.Fatal(err)
 	}

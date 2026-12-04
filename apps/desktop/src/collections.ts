@@ -20,6 +20,7 @@ export type CollectionVariant = {
 export type CollectionSummary = {
   id: string;
   own_product_id: string | null;
+  group_id: string | null;
   title: string;
   source_platform: string;
   source_site: string;
@@ -57,12 +58,53 @@ export type CollectionPage = {
   offset: number;
 };
 
+export type ProductGroupMemberLifecycle = "active" | "transferred" | "removed" | "source_unavailable";
+export type ProductGroupMember = {
+  id: string;
+  source_product_id?: string | null;
+  working_draft_id?: string | null;
+  source_title: string;
+  main_image_url?: string | null;
+  lifecycle: ProductGroupMemberLifecycle;
+  created_at: string;
+};
+export type ProductGroup = {
+  id: string;
+  name: string;
+  procurement_raw_text: string;
+  procurement_confirmed_facts: Record<string, unknown>;
+  package_weight_g?: string | null;
+  package_length_cm?: string | null;
+  package_width_cm?: string | null;
+  package_height_cm?: string | null;
+  purchase_cost_cny?: string | null;
+  candidates: Record<string, unknown>;
+  input_digest: string;
+  revision: number;
+  facts_version: number;
+  members: ProductGroupMember[];
+  created_at: string;
+  updated_at: string;
+};
+export type ProductGroupInput = {
+  name: string;
+  procurement_raw_text: string;
+  procurement_confirmed_facts: Record<string, unknown>;
+  package_weight_g?: string | null;
+  package_length_cm?: string | null;
+  package_width_cm?: string | null;
+  package_height_cm?: string | null;
+  purchase_cost_cny?: string | null;
+  source_product_ids?: string[];
+  expected_revision: number;
+};
+
 // Packaged desktop builds use the cloud API; source dev stays on loopback.
 const defaultApiBase = import.meta.env.DEV ? "http://127.0.0.1:8787" : "https://mkd.186512.xyz";
 export const apiBase = (import.meta.env.VITE_API_BASE_URL || defaultApiBase).replace(/\/$/, "");
 
 class CollectionRequestError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string) {
+  constructor(readonly status: number, message: string, readonly code?: string, readonly sourceProductID?: string) {
     super(message);
     this.name = "CollectionRequestError";
   }
@@ -107,7 +149,7 @@ async function requestJSON<T>(path: string, signal: AbortSignal, requiresAuth = 
         ? "商品不存在或不可访问"
         : "请求失败（HTTP " + response.status + "）";
     const details=await readAPIError(response,message);
-    throw new CollectionRequestError(response.status,details.message,details.code);
+    throw new CollectionRequestError(response.status,details.message,details.code,details.sourceProductID);
   }
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
@@ -123,6 +165,46 @@ export async function getCollectionPage(q: string, offset: number, signal: Abort
   });
   const page = await requestJSON<CollectionPage>("/api/v1/collections?" + params.toString(), signal);
   return { items: page.items.slice(0, PAGE_SIZE), hasMore: page.items.length > PAGE_SIZE };
+}
+
+
+export function listProductGroups(limit: number, offset: number, signal: AbortSignal) {
+  const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  return requestJSON<{ items: ProductGroup[]; limit: number; offset: number }>(
+    "/api/v1/product-groups?" + params.toString(), signal);
+}
+
+export function getProductGroup(id: string, signal: AbortSignal) {
+  return requestJSON<{ group: ProductGroup }>(
+    "/api/v1/product-groups/" + encodeURIComponent(id), signal);
+}
+
+export function createProductGroup(input: ProductGroupInput, signal: AbortSignal) {
+  return requestJSON<{ group: ProductGroup }>(
+    "/api/v1/product-groups", signal, true, "POST", JSON.stringify(input));
+}
+
+export function updateProductGroup(id: string, input: ProductGroupInput, signal: AbortSignal) {
+  return requestJSON<{ group: ProductGroup }>(
+    "/api/v1/product-groups/" + encodeURIComponent(id), signal, true, "PUT", JSON.stringify(input));
+}
+
+export function addProductGroupMember(id: string, sourceProductID: string, expectedRevision: number, signal: AbortSignal) {
+  return requestJSON<{ group: ProductGroup }>(
+    "/api/v1/product-groups/" + encodeURIComponent(id) + "/members", signal, true, "POST",
+    JSON.stringify({ source_product_id: sourceProductID, expected_revision: expectedRevision }));
+}
+
+export function removeProductGroupMember(id: string, memberID: string, expectedRevision: number, signal: AbortSignal) {
+  return requestJSON<void>(
+    "/api/v1/product-groups/" + encodeURIComponent(id) + "/members/" + encodeURIComponent(memberID) +
+      "?expected_revision=" + encodeURIComponent(String(expectedRevision)), signal, true, "DELETE");
+}
+
+export function deleteProductGroup(id: string, expectedRevision: number, signal: AbortSignal) {
+  return requestJSON<void>(
+    "/api/v1/product-groups/" + encodeURIComponent(id) +
+      "?expected_revision=" + encodeURIComponent(String(expectedRevision)), signal, true, "DELETE");
 }
 
 export type CBTAttributeRule = {

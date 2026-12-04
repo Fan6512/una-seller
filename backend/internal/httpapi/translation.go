@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Fan6512/una-seller/backend/internal/aicore"
 	"github.com/Fan6512/una-seller/backend/internal/meli"
 	"golang.org/x/text/unicode/norm"
 )
@@ -192,21 +193,17 @@ func (a storeAPI) orderTitleTranslations(w http.ResponseWriter, r *http.Request)
 	}
 	ctx, stop := context.WithTimeout(r.Context(), 6*time.Second)
 	defer stop()
-	translator := a.translator
-	if a.accounts != nil {
-		var err error
-		translator, err = a.accounts.Translation(ctx, owner)
-		if errors.Is(err, errAccountCredentialRebind) {
-			writeError(w, http.StatusConflict, "账号翻译 Key 已因云端加密密钥变更而失效，请进入账号管理重新绑定")
-			return
-		}
-		if err != nil {
-			writeError(w, http.StatusServiceUnavailable, "无法读取当前账号翻译配置")
-			return
-		}
+	translator, err := a.auth.aiCore.ResolveTranslator(ctx, owner)
+	if errors.Is(err, errAccountCredentialRebind) {
+		writeError(w, http.StatusConflict, "账号翻译 Key 已因云端加密密钥变更而失效，请进入账号管理重新绑定")
+		return
 	}
-	if translator == nil {
+	if errors.Is(err, aicore.ErrNotConfigured) {
 		writeJSON(w, http.StatusOK, map[string]string{})
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "无法读取当前账号翻译配置")
 		return
 	}
 	seen := make(map[translationOrderRef]bool)
@@ -231,7 +228,18 @@ func (a storeAPI) orderTitleTranslations(w http.ResponseWriter, r *http.Request)
 			break
 		}
 	}
-	writeJSON(w, http.StatusOK, translator.translate(ctx, "", titles))
+	if len(titles) == 0 {
+		writeJSON(w, http.StatusOK, map[string]string{})
+		return
+	}
+	result, err := translator.Translate(ctx, aicore.TranslationRequest{
+		SourceLanguage: "", TargetLanguage: aicore.TargetSimplifiedChinese, Texts: titles,
+	})
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "当前账号翻译服务暂时不可用")
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func categoryTranslationSource(categoryID string) string {

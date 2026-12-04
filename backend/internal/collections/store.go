@@ -23,16 +23,69 @@ func (s *Store) Delete(ctx context.Context, owner, id string) error {
 	if !ValidUserID(owner) || !ValidUserID(id) {
 		return ErrNotFound
 	}
-	tag, err := s.DB.Exec(ctx,
-		"DELETE FROM app.source_products WHERE id=$1::uuid AND owner_user_id=$2::uuid",
-		id, owner)
+	tx, err := s.DB.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	var sourceID string
+	err = tx.QueryRow(ctx, `SELECT id::text FROM app.source_products
+		WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`, id, owner).Scan(&sourceID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+
+	rows, err := tx.Query(ctx, `SELECT DISTINCT group_id::text
+		FROM app.product_group_members
+		WHERE owner_user_id=$1::uuid AND source_product_id=$2::uuid AND lifecycle='active'
+		ORDER BY group_id`, owner, id)
+	if err != nil {
+		return err
+	}
+	groupIDs := make([]string, 0)
+	for rows.Next() {
+		var groupID string
+		if err = rows.Scan(&groupID); err != nil {
+			rows.Close()
+			return err
+		}
+		groupIDs = append(groupIDs, groupID)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+
+	tag, err := tx.Exec(ctx, `DELETE FROM app.source_products
+		WHERE id=$1::uuid AND owner_user_id=$2::uuid`, id, owner)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	return nil
+	// FK triggers mark active collection members unavailable and invalidate their
+	// facts version. Transferred/removed rows remain history. Recompute the digest
+	// against the remaining active sources.
+	for _, groupID := range groupIDs {
+		digest, digestErr := productGroupInputDigest(ctx, tx, owner, groupID)
+		if errors.Is(digestErr, ErrNotFound) {
+			continue
+		}
+		if digestErr != nil {
+			return digestErr
+		}
+		if _, err = tx.Exec(ctx, `UPDATE app.product_groups SET input_digest=$3
+			WHERE id=$1::uuid AND owner_user_id=$2::uuid`, groupID, owner, digest); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 // Save is a single transaction. The unique key and row lock serialize recaptures.
@@ -55,7 +108,15 @@ func (s *Store) Save(ctx context.Context, owner string, in Input) (Product, bool
 	}
 	var id, title string
 	var existingStatus string
-	err = tx.QueryRow(ctx, `SELECT id::text,title,collection_status FROM app.source_products WHERE owner_user_id=$1 AND source_platform=$2 AND source_site=$3 AND normalized_url=$4 FOR UPDATE`, owner, in.Platform, in.Site, norm).Scan(&id, &title, &existingStatus)
+	var groupIDs []string
+	err = tx.QueryRow(ctx, `SELECT p.id::text,p.title,p.collection_status,
+		COALESCE((SELECT array_agg(m.group_id::text ORDER BY m.group_id)
+			FROM app.product_group_members m
+			WHERE m.owner_user_id=p.owner_user_id AND m.source_product_id=p.id
+			  AND m.lifecycle='active'),ARRAY[]::text[])
+		FROM app.source_products p
+		WHERE p.owner_user_id=$1 AND p.source_platform=$2 AND p.source_site=$3 AND p.normalized_url=$4
+		FOR UPDATE OF p`, owner, in.Platform, in.Site, norm).Scan(&id, &title, &existingStatus, &groupIDs)
 	created := false
 	if errors.Is(err, pgx.ErrNoRows) {
 		title, err = validateTitle(in, "")
@@ -68,7 +129,14 @@ func (s *Store) Save(ctx context.Context, owner string, in Input) (Product, bool
 			existingStatus = in.Status
 		}
 		if errors.Is(err, pgx.ErrNoRows) {
-			err = tx.QueryRow(ctx, `SELECT id::text,title,collection_status FROM app.source_products WHERE owner_user_id=$1 AND source_platform=$2 AND source_site=$3 AND normalized_url=$4 FOR UPDATE`, owner, in.Platform, in.Site, norm).Scan(&id, &title, &existingStatus)
+			err = tx.QueryRow(ctx, `SELECT p.id::text,p.title,p.collection_status,
+				COALESCE((SELECT array_agg(m.group_id::text ORDER BY m.group_id)
+					FROM app.product_group_members m
+					WHERE m.owner_user_id=p.owner_user_id AND m.source_product_id=p.id
+					  AND m.lifecycle='active'),ARRAY[]::text[])
+				FROM app.source_products p
+				WHERE p.owner_user_id=$1 AND p.source_platform=$2 AND p.source_site=$3 AND p.normalized_url=$4
+				FOR UPDATE OF p`, owner, in.Platform, in.Site, norm).Scan(&id, &title, &existingStatus, &groupIDs)
 		}
 	}
 	if err != nil {
@@ -159,6 +227,19 @@ func (s *Store) Save(ctx context.Context, owner string, in Input) (Product, bool
 			}
 		}
 		if err = insertVariantImages(ctx, tx, id, variantImageIDs, variantImageURLs, partial); err != nil {
+			return Product{}, false, err
+		}
+	}
+	// Source title, description and bullet changes invalidate group inputs in
+	// the migration trigger. Recompute only for groups captured by the locked
+	// source lookup; ungrouped collection saves pay no additional SQL query.
+	for _, groupID := range groupIDs {
+		digest, digestErr := productGroupInputDigest(ctx, tx, owner, groupID)
+		if digestErr != nil {
+			return Product{}, false, digestErr
+		}
+		if _, err = tx.Exec(ctx, `UPDATE app.product_groups SET input_digest=$3
+			WHERE id=$1::uuid AND owner_user_id=$2::uuid`, groupID, owner, digest); err != nil {
 			return Product{}, false, err
 		}
 	}
@@ -266,7 +347,10 @@ func (s *Store) ListWithInboxFilter(ctx context.Context, owner, query string, li
 		return nil, fmt.Errorf("invalid paging")
 	}
 	rows, err := s.DB.Query(ctx, `SELECT p.id::text,p.title,p.source_platform,p.source_site,p.price::text,p.currency,(SELECT i.image_url FROM app.source_product_images i WHERE i.source_product_id=p.id AND i.variant_id IS NULL ORDER BY CASE WHEN i.image_type='main' THEN 0 ELSE 1 END,i.image_order LIMIT 1),p.collection_status,p.last_collected_at,
-    (SELECT o.id::text FROM app.own_products o WHERE o.source_product_id=p.id AND o.owner_user_id=p.owner_user_id)
+    (SELECT o.id::text FROM app.own_products o WHERE o.source_product_id=p.id AND o.owner_user_id=p.owner_user_id),
+    (SELECT m.group_id::text FROM app.product_group_members m
+      WHERE m.owner_user_id=p.owner_user_id AND m.source_product_id=p.id
+        AND m.lifecycle='active' LIMIT 1)
     FROM app.source_products p WHERE p.owner_user_id=$1 AND ($2='' OR p.title ILIKE '%'||$2||'%')
  AND (NOT $5::boolean OR NOT EXISTS(
    SELECT 1 FROM app.own_products own WHERE own.source_product_id=p.id AND own.owner_user_id=$1
@@ -280,7 +364,7 @@ func (s *Store) ListWithInboxFilter(ctx context.Context, owner, query string, li
 	for rows.Next() {
 		var x Summary
 		var t time.Time
-		if err = rows.Scan(&x.ID, &x.Title, &x.Platform, &x.Site, &x.Price, &x.Currency, &x.MainImageURL, &x.Status, &t, &x.OwnProductID); err != nil {
+		if err = rows.Scan(&x.ID, &x.Title, &x.Platform, &x.Site, &x.Price, &x.Currency, &x.MainImageURL, &x.Status, &t, &x.OwnProductID, &x.GroupID); err != nil {
 			return nil, err
 		}
 		x.LastCollectedAt = t.UTC().Format(time.RFC3339Nano)

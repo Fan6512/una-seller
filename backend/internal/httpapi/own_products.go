@@ -15,6 +15,49 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+var ownProductDateZone = time.FixedZone("Asia/Shanghai", 8*60*60)
+
+func parseOwnProductDate(raw string) (*time.Time, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	if len(raw) != len("2006-01-02") || raw[4] != '-' || raw[7] != '-' {
+		return nil, errors.New("date must use YYYY-MM-DD")
+	}
+	value, err := time.ParseInLocation("2006-01-02", raw, ownProductDateZone)
+	if err != nil || value.Format("2006-01-02") != raw {
+		return nil, errors.New("invalid date")
+	}
+	return &value, nil
+}
+
+func parseOwnProductListFilter(r *http.Request) (collections.OwnProductListFilter, error) {
+	from, err := parseOwnProductDate(r.URL.Query().Get("created_from"))
+	if err != nil {
+		return collections.OwnProductListFilter{}, err
+	}
+	to, err := parseOwnProductDate(r.URL.Query().Get("created_to"))
+	if err != nil {
+		return collections.OwnProductListFilter{}, err
+	}
+	if from != nil && to != nil && from.After(*to) {
+		return collections.OwnProductListFilter{}, errors.New("start date is after end date")
+	}
+	sort := r.URL.Query().Get("sort")
+	if sort == "" {
+		sort = "created_at_desc"
+	}
+	if sort != "created_at_desc" && sort != "created_at_asc" {
+		return collections.OwnProductListFilter{}, errors.New("invalid sort")
+	}
+	var before *time.Time
+	if to != nil {
+		nextDay := to.AddDate(0, 0, 1)
+		before = &nextDay
+	}
+	return collections.OwnProductListFilter{CreatedFrom: from, CreatedBefore: before, Sort: sort}, nil
+}
+
 func (a collectionAPI) ownProducts(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
@@ -46,7 +89,12 @@ func (a collectionAPI) ownProducts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid query")
 		return
 	}
-	items, err := a.store.ListOwnProducts(r.Context(), owner, q, limit, offset)
+	filter, err := parseOwnProductListFilter(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "加入产品库时间筛选或排序条件无效")
+		return
+	}
+	items, err := a.store.ListOwnProducts(r.Context(), owner, q, filter, limit, offset)
 	if err != nil {
 		writeError(w, 500, "product box unavailable")
 		return

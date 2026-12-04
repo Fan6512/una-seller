@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { getSiteTitleMode, setSiteTitleMode, subscribeSiteTitleMode } from "../src/titleModePreference.ts";
 import { moveGalleryImage, removeDuplicateGalleryLinks, renameVariantAttribute, toggleVariantImage, planSecondaryImageReuse } from "../src/editorUx.ts";
+import { workbenchGridTemplateColumns } from "../src/workbenchSplitLayout.ts";
+import { formatOwnProductAddedAt, getBeijingDate, resolveOwnProductDateRange, shiftCalendarDate } from "../src/productDateFilters.ts";
 
 test("gallery reordering retains links and renormalizes the main image",()=>{
   const original=[
@@ -199,9 +201,12 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
   assert.match(app,/if \(!afterGuard && draftDirtyRef\.current\)/);
   assert.match(app,/registerInboxSave/);
   assert.match(app,/registerOwnSave/);
+  assert.match(app,/registerGroupSave/);
+  assert.match(app,/workspaceTab === "groups" && state\.groupDirty/);
   const leaveFinish=app.slice(app.indexOf("const finishPendingLeave"),app.indexOf("const cancelPendingLeave"));
   assert.match(leaveFinish,/if \(workspaceTab === "inbox"\) updateDraftDirty\(false\)/);
-  assert.match(leaveFinish,/else updateOwnDirty\(false\)/);
+  assert.match(leaveFinish,/else if \(workspaceTab === "products"\) updateOwnDirty\(false\)/);
+  assert.match(leaveFinish,/else updateGroupDirty\(false\)/);
   assert.ok(leaveFinish.indexOf("updateDraftDirty(false)")<leaveFinish.indexOf("action?.()"),
     "Tauri close guard refs must clear before the pending close/navigation action");
   assert.match(draft,/onRegisterSave\(invokeSave\)/);
@@ -209,6 +214,43 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
   assert.match(own,/onRequestLeave\(\(\)=>setSelected/);
   assert.match(own,/onRegisterSave\(invokeSave\)/);
   assert.doesNotMatch(app,/window\.confirm\("当前工作台存在未保存的修改/);
+});
+
+test("workbench splitter ratio changes the actual group workspace grid",()=>{
+  assert.equal(workbenchGridTemplateColumns(30,250,320),"minmax(250px, 30fr) 12px minmax(320px, 70fr)");
+  assert.equal(workbenchGridTemplateColumns(50,250,320),"minmax(250px, 50fr) 12px minmax(320px, 50fr)");
+  assert.equal(workbenchGridTemplateColumns(70,250,320),"minmax(250px, 70fr) 12px minmax(320px, 30fr)");
+});
+
+test("WB-04 same-product groups use explicit sources and safe readback",()=>{
+  const app=readFileSync(new URL("../src/App.tsx",import.meta.url),"utf8");
+  const groups=readFileSync(new URL("../src/ProductGroupsPage.tsx",import.meta.url),"utf8");
+  const api=readFileSync(new URL("../src/collections.ts",import.meta.url),"utf8");
+  assert.match(app,/workspaceTab==="groups"/);
+  assert.match(app,/<ProductGroupsPage onDirtyChange={updateGroupDirty} onRegisterSave={registerGroupSave}/);
+  assert.match(groups,/source_platform === "amazon"/);
+  assert.match(groups,/alreadyPromoted = !!item\.own_product_id/);
+  assert.match(groups,/member\.lifecycle !== "transferred"/);
+  assert.match(groups,/if \(effectiveCount\(result\.group\) === 0\)/);
+  assert.match(groups,/setSelectedID\(remainingGroups\[0\]\?\.id \?\? null\)/);
+  assert.match(groups,/最后一个有效来源已移除/);
+  assert.match(groups,/const costPattern = \/\^\(0\|\[1-9\]\[0-9\]\{0,11\}\)/);
+  assert.match(groups,/SOURCE_ALREADY_PROMOTED/);
+  assert.match(groups,/已转入产品箱，不能加入同款组/);
+  assert.match(groups,/source_product_ids: Array\.from\(pickerSelected\)/);
+  assert.match(groups,/expected_revision: group\.revision/);
+  assert.match(groups,/重新读取核实/);
+  assert.match(groups,/重新读取会覆盖本地未保存修改/);
+  assert.match(groups,/workbenchGridTemplateColumns\(split\.ratio, 250, 320\)/);
+  assert.match(groups,/item\.group_id/);
+  assert.match(groups,/already-grouped/);
+  assert.match(groups,/SOURCE_ALREADY_GROUPED/);
+  assert.match(groups,/next\.delete\(blockedSourceID\)/);
+  assert.match(groups,/errorSourceProductID\(error\)/);
+  assert.match(api,/group_id: string \| null/);
+  assert.match(api,/cache: "no-store"/);
+  assert.match(api,/export function createProductGroup/);
+  assert.match(api,/export function addProductGroupMember/);
 });
 
 test("secondary reuse preserves target main, copies order, deduplicates, and leaves input untouched",()=>{
@@ -276,4 +318,20 @@ test("published metadata localizes labels and official choices without translati
   assert.equal(publishedChoiceLabel("COLOR", "Other", {}), "其他");
   assert.equal(publishedChoiceLabel("MEASURE", "Unit", {}), "Unit");
   assert.equal(publishedChoiceLabel("SALE_FORMAT", "Unit", {}), "单件");
+});
+
+test("product library date presets and added timestamps use Beijing calendar time",()=>{
+  const beforeMidnight=new Date("2026-12-04T15:59:59.000Z");
+  const beijingMidnight=new Date("2026-12-04T16:00:00.000Z");
+  assert.equal(getBeijingDate(beforeMidnight),"2026-12-04");
+  assert.equal(getBeijingDate(beijingMidnight),"2026-12-05");
+  const now=new Date("2026-12-04T08:00:00.000Z");
+  assert.deepEqual(resolveOwnProductDateRange("today","","",now),{createdFrom:"2026-12-04",createdTo:"2026-12-04"});
+  assert.deepEqual(resolveOwnProductDateRange("7d","","",now),{createdFrom:"2026-11-28",createdTo:"2026-12-04"});
+  assert.deepEqual(resolveOwnProductDateRange("30d","","",now),{createdFrom:"2026-11-05",createdTo:"2026-12-04"});
+  assert.deepEqual(resolveOwnProductDateRange("custom","2026-12-01",""),{createdFrom:"2026-12-01"});
+  assert.deepEqual(resolveOwnProductDateRange("all","2026-12-01","2026-12-03"),{});
+  assert.equal(shiftCalendarDate("2026-01-01",-1),"2025-12-31");
+  assert.equal(formatOwnProductAddedAt("2026-12-03T16:00:00.000Z"),"2026-12-04 00:00");
+  assert.equal(formatOwnProductAddedAt("not-a-date"),"时间未知");
 });

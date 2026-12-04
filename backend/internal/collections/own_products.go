@@ -44,6 +44,13 @@ type OwnProductSummary struct {
 	Currency        *string   `json:"currency"`
 	MainImageURL    *string   `json:"main_image_url"`
 	UpdatedAt       time.Time `json:"updated_at"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+type OwnProductListFilter struct {
+	CreatedFrom   *time.Time
+	CreatedBefore *time.Time
+	Sort          string
 }
 
 type OwnProductEdit struct {
@@ -99,19 +106,42 @@ func (s *Store) GetOwnProduct(ctx context.Context, owner, id string) (OwnProduct
 	return p, nil
 }
 
-func (s *Store) ListOwnProducts(ctx context.Context, owner, q string, limit, offset int) ([]OwnProductSummary, error) {
+func (s *Store) ListOwnProducts(ctx context.Context, owner, q string, filter OwnProductListFilter, limit, offset int) ([]OwnProductSummary, error) {
 	if !ValidUserID(owner) {
 		return nil, ErrNotFound
 	}
 	if limit < 1 || limit > 100 || offset < 0 || offset > 100000 || len(q) > 200 {
 		return nil, fmt.Errorf("invalid paging")
 	}
+	orderBy := "created_at DESC,id DESC"
+	switch filter.Sort {
+	case "", "created_at_desc":
+	case "created_at_asc":
+		orderBy = "created_at ASC,id ASC"
+	default:
+		return nil, fmt.Errorf("invalid product sort")
+	}
+	if filter.CreatedFrom != nil && filter.CreatedBefore != nil && !filter.CreatedFrom.Before(*filter.CreatedBefore) {
+		return nil, fmt.Errorf("invalid created-at range")
+	}
+	var createdFrom, createdBefore any
+	if filter.CreatedFrom != nil {
+		createdFrom = *filter.CreatedFrom
+	}
+	if filter.CreatedBefore != nil {
+		createdBefore = *filter.CreatedBefore
+	}
+	// Keep optional date bounds in one parameterized query for now. A generic
+	// plan may scan more owner rows for a narrow date range; use conditional
+	// predicates only if measured product-library scale warrants it.
 	rows, err := s.DB.Query(ctx, `SELECT id::text,source_product_id::text,title,source_platform,source_site,price::text,
     currency,CASE WHEN listing_fields ? 'images'
       THEN NULLIF(listing_fields->'images'->0->>'url','')
-      ELSE images->0->>'url' END,updated_at FROM app.own_products
+      ELSE images->0->>'url' END,updated_at,created_at FROM app.own_products
     WHERE owner_user_id=$1::uuid AND ($2='' OR title ILIKE '%'||$2||'%')
-    ORDER BY updated_at DESC,id DESC LIMIT $3 OFFSET $4`, owner, q, limit, offset)
+      AND ($3::timestamptz IS NULL OR created_at >= $3::timestamptz)
+      AND ($4::timestamptz IS NULL OR created_at < $4::timestamptz)
+    ORDER BY `+orderBy+` LIMIT $5 OFFSET $6`, owner, q, createdFrom, createdBefore, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -120,12 +150,59 @@ func (s *Store) ListOwnProducts(ctx context.Context, owner, q string, limit, off
 	for rows.Next() {
 		var item OwnProductSummary
 		if err = rows.Scan(&item.ID, &item.SourceProductID, &item.Title, &item.SourcePlatform, &item.SourceSite,
-			&item.Price, &item.Currency, &item.MainImageURL, &item.UpdatedAt); err != nil {
+			&item.Price, &item.Currency, &item.MainImageURL, &item.UpdatedAt, &item.CreatedAt); err != nil {
 			return nil, err
 		}
 		result = append(result, item)
 	}
 	return result, rows.Err()
+}
+
+// transferProductGroupMembers removes a promoted source from the active AI input set.
+// It keeps the member row as history and rebuilds each affected group's digest in
+// the same transaction as the OwnProduct write.
+func transferProductGroupMembers(ctx context.Context, tx pgx.Tx, owner, sourceID string) error {
+	// Concurrency invariant: this UPDATE fires product_group_member_inputs_trigger.
+	// Its AFTER trigger updates product_groups.input_digest and acquires the group
+	// row lock before the digest is recomputed below. That lock serializes this
+	// path with UpdateProductGroup; preserve the trigger or add an explicit group
+	// row lock here before changing this ordering.
+	rows, err := tx.Query(ctx, `UPDATE app.product_group_members
+		SET lifecycle='transferred',updated_at=now()
+		WHERE owner_user_id=$1::uuid AND source_product_id=$2::uuid AND lifecycle='active'
+		RETURNING group_id::text`, owner, sourceID)
+	if err != nil {
+		return err
+	}
+	groupIDs := make([]string, 0, 1)
+	for rows.Next() {
+		var groupID string
+		if err = rows.Scan(&groupID); err != nil {
+			rows.Close()
+			return err
+		}
+		groupIDs = append(groupIDs, groupID)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	for _, groupID := range groupIDs {
+		digest, digestErr := productGroupInputDigest(ctx, tx, owner, groupID)
+		if digestErr != nil {
+			return digestErr
+		}
+		if _, err = tx.Exec(ctx, `UPDATE app.product_groups
+			SET revision=revision+1,
+				facts_version=facts_version+CASE WHEN input_digest IS DISTINCT FROM $3 THEN 1 ELSE 0 END,
+				input_digest=$3,updated_at=now()
+			WHERE id=$1::uuid AND owner_user_id=$2::uuid`, groupID, owner, digest); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Promote owns one source per own-product for this MVP. Transaction + source
@@ -162,6 +239,12 @@ func (s *Store) Promote(ctx context.Context, owner, sourceID string, expectedRev
 		return OwnProduct{}, false, err
 	}
 	if existingID != "" {
+		// Older rows may already have an OwnProduct while their group member is
+		// still active. An idempotent Promote repairs that lifecycle without
+		// changing the approved OwnProduct contents.
+		if err = transferProductGroupMembers(ctx, tx, owner, sourceID); err != nil {
+			return OwnProduct{}, false, err
+		}
 		if err = tx.Commit(ctx); err != nil {
 			return OwnProduct{}, false, err
 		}
@@ -244,6 +327,9 @@ func (s *Store) Promote(ctx context.Context, owner, sourceID string, expectedRev
     RETURNING id::text`, owner, sourceID, platform, site, url, sourceTitle, title, *description, draftNotes,
 		price, currency, category, string(bullets), string(images), string(variants), string(listingPayload)).Scan(&productID)
 	if err != nil {
+		return OwnProduct{}, false, err
+	}
+	if err = transferProductGroupMembers(ctx, tx, owner, sourceID); err != nil {
 		return OwnProduct{}, false, err
 	}
 	if err = tx.Commit(ctx); err != nil {
