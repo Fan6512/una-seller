@@ -2,6 +2,7 @@ package meli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -87,7 +88,7 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 		FROM app.meli_orders WHERE store_id=$1 AND order_id='10003'`, store).Scan(&preserved); err != nil || !preserved {
 		t.Fatalf("manual/actual confirmations or packing cost changed: preserved=%v err=%v", preserved, err)
 	}
-	billingCalls, relationCalls := 0, 0
+	billingCalls, relationCalls, manualBillingCalls := 0, 0, 0
 	failOnce := true
 	record := func(order, pack, shipment, feeID, shippingID int) string {
 		if order == 10001 {
@@ -110,6 +111,11 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 		path := r.URL.Path
 		switch {
 		case path == "/billing/integration/group/ML/order/details":
+			if r.URL.Query().Get("order_ids") == "10001" && r.URL.Query().Get("seller_id") == "987654" {
+				manualBillingCalls++
+				fmt.Fprintf(w, `{"results":[%s]}`, record(10001, 20001, 80001, 101, 102))
+				return
+			}
 			billingCalls++
 			if r.URL.Query().Get("order_ids") != "10001,10002" || r.URL.Query().Get("seller_id") != "987654" {
 				t.Errorf("not a scoped batch: %s", r.URL.RawQuery)
@@ -203,6 +209,95 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 		sales.BillingEstimatedProfitCNY == nil || *sales.BillingEstimatedProfitCNY != "32.14" {
 		t.Fatalf("estimated rollup: %+v %v", sales, err)
 	}
+	// First manual cache population after a fresh Collector estimate must not
+	// invalidate identical financial evidence or reopen a completed attempt.
+	// Retain the original calculation observation, digest, counters and risk.
+	var oldEstimate, oldAttempt string
+	var noSnapshot bool
+	if err := db.QueryRow(ctx, `SELECT expected_profit_billing_estimate::text,
+ expected_profit_billing_attempt::text,billing_snapshot IS NULL
+ FROM app.meli_orders WHERE store_id=$1 AND order_id='10001'`, store).
+		Scan(&oldEstimate, &oldAttempt, &noSnapshot); err != nil || !noSnapshot {
+		t.Fatalf("fresh collector precondition: %v, no snapshot=%v", err, noSnapshot)
+	}
+	oldRevision := out.Revision
+	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET order_profit_confirmation='{"sentinel":true}'::jsonb
+ WHERE store_id=$1 AND order_id='10001'`, store); err != nil {
+		t.Fatal(err)
+	}
+	var refreshed BillingOrderPreview
+	for i := 0; i < 2; i++ {
+		page, err := s.PreviewOrderBilling(ctx, owner, store, scope, []string{"10001"})
+		if err != nil || len(page.Items) != 1 || page.Items[0].CheckedAt == nil {
+			t.Fatalf("manual refresh %d: %+v %v", i, page, err)
+		}
+		refreshed = page.Items[0]
+		out, err = s.GetExpectedOrderProfit(ctx, owner, store, scope, "10001")
+		if err != nil || out.Profit == nil || out.Profit.ProfitCNY != "32.14" || out.Reason != "ready_estimate" ||
+			out.NetRisk != BillingEstimateShipmentUnknown || out.HasConfirmation || out.Revision == oldRevision {
+			t.Fatalf("manual refresh lost valid estimate: %+v %v", out, err)
+		}
+	}
+	var unchanged bool
+	if err := db.QueryRow(ctx, `SELECT
+ (o.expected_profit_billing_estimate-'evidence')=($2::jsonb-'evidence')
+ AND (o.expected_profit_billing_attempt-'evidence')=($3::jsonb-'evidence')
+ AND o.expected_profit_billing_estimate->>'evidence'=`+expectedProfitEvidence+`
+ AND o.expected_profit_billing_attempt->>'evidence'=`+expectedProfitEvidence+`
+ AND o.expected_profit_confirmation IS NULL AND o.order_profit_confirmation='{"sentinel":true}'::jsonb
+ FROM app.meli_orders o JOIN app.meli_store_connections c ON c.id=o.store_id
+ WHERE o.store_id=$1 AND o.order_id='10001'`, store, oldEstimate, oldAttempt).Scan(&unchanged); err != nil || !unchanged {
+		t.Fatalf("rebind altered calculation, budget or confirmation: %v %v", unchanged, err)
+	}
+	after = relationCalls
+	if err := s.refreshBillingEstimates(ctx, now.Add(2*billing.Interval)); err != nil ||
+		billingCalls != 1 || manualBillingCalls != 2 || relationCalls != after {
+		t.Fatalf("identical manual preview reopened completed work: %v", err)
+	}
+	sales, err = s.operationsSales(ctx, owner, store, "MLB", summary)
+	if err != nil || sales.BillingEstimatedOrders != 1 || sales.BillingEstimatedProfitCNY == nil ||
+		*sales.BillingEstimatedProfitCNY != "32.14" {
+		t.Fatalf("refresh broke estimated rollup: %+v %v", sales, err)
+	}
+	// Capture the old revision as if a Collector had already started. A real
+	// fee change invalidates it; an earlier response must not undo the change.
+	staleTarget := billingCollectionTarget{owner: owner, store: store, scope: scope, order: "10001", revision: out.Revision}
+	changed := refreshed
+	shipping := *changed.Shipping
+	shipping.SellerNetCostUSD = "4.00"
+	changed.Shipping = &shipping
+	parent := billingTestSeller(t, ctx, db, store)
+	started := time.Now().UTC().Add(time.Second)
+	if _, err := s.saveOrderBillingSnapshot(ctx, owner, store, scope, "987654", parent, "80001", started, changed); err != nil {
+		t.Fatal(err)
+	}
+	out, err = s.GetExpectedOrderProfit(ctx, owner, store, scope, "10001")
+	if err != nil || out.Profit != nil || out.NetUSD != nil || out.Reason != "estimate_stale" {
+		t.Fatalf("changed fee retained old estimate: %+v %v", out, err)
+	}
+	if err := s.saveBillingCollectionState(ctx, billingCollectionWork{target: staleTarget}, false, nil); !errors.Is(err, ErrOrderAuthorizationChanged) {
+		t.Fatalf("stale Collector CAS overwrote current evidence: %v", err)
+	}
+	late, err := s.saveOrderBillingSnapshot(ctx, owner, store, scope, "987654", parent, "80001", started.Add(-time.Second), refreshed)
+	if err != nil || late.Shipping == nil || late.Shipping.SellerNetCostUSD != "4.00" {
+		t.Fatalf("late snapshot overwrote changed fee: %+v %v", late, err)
+	}
+	out, err = s.GetExpectedOrderProfit(ctx, owner, store, scope, "10001")
+	if err != nil || out.Profit != nil || out.Reason != "estimate_stale" {
+		t.Fatalf("late snapshot resurrected stale estimate: %+v %v", out, err)
+	}
+	targets, err := s.billingCollectionTargets(ctx, now.Add(2*billing.Interval))
+	if err != nil || len(targets) != 1 || targets[0].order != "10001" {
+		t.Fatalf("changed bill did not reopen natural work: %+v %v", targets, err)
+	}
+	// Restore the exact financial input for the existing shared-shipment test.
+	if _, err := s.saveOrderBillingSnapshot(ctx, owner, store, scope, "987654", parent, "80001", started.Add(time.Second), refreshed); err != nil {
+		t.Fatal(err)
+	}
+	out, err = s.GetExpectedOrderProfit(ctx, owner, store, scope, "10001")
+	if err != nil || out.Profit == nil || out.Profit.ProfitCNY != "32.14" {
+		t.Fatalf("exact original evidence not restored: %+v %v", out, err)
+	}
 	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET shipment_id='80001' WHERE store_id=$1 AND order_id='10002'`, store); err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +332,7 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 		}
 	}
 	// Local contention before a GET must not consume the Billing budget.
-	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET expected_profit_billing_attempt=NULL
+	if _, err := db.Exec(ctx, `UPDATE app.meli_orders SET expected_profit_billing_attempt=NULL,billing_snapshot=NULL
 		WHERE store_id=$1 AND order_id='10001'`, store); err != nil {
 		t.Fatal(err)
 	}
