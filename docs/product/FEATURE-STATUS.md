@@ -1,6 +1,6 @@
 # UNA Seller · 功能状态总台账
 
-> **当前唯一状态入口** · 更新日期：2026-12-04 20:25（北京时间）
+> **当前唯一状态入口** · 更新日期：2026-12-04 21:14（北京时间）
 >
 > 产品范围：Mercado Libre CBT 跨境运营 ERP。核心链路：商品采集 → 工作稿/产品箱 → AI 整理 → CBT 刊登 → 已刊登管理 → 订单、物流、售后与财务。Amazon 等平台主要作为采集来源。
 >
@@ -83,7 +83,7 @@
 
 ### P3 · 商品工作台 V2.2（阶段0审计完成；阶段1 #160、阶段2 #161 已合并待生产验收；AI-CORE #163 已合并；AI-03 待开发；WB-06 只读审查完成待开发）
 
-- **审计基线：** 阶段0报告随 #158 合并；阶段1A+1B PR #160 已于 2026-12-04 Squash Merge（`c7ad9830b0c27de3f427c6cdfa350e1760b089c8`）；阶段2 WB-04 PR #161 已 Squash Merge（`93d688f9a1a6e66c477c9f2bf8e6e1f9fc1a6e23`）；AI-CORE PR #163 已合并（`b5d15ecf5937b33fb126b51f77942e1a7bfd480a`）。本轮代码审查基线为 main 业务代码 `b5d15ecf`（审查时主线快照 `e46e1ec2`）；WB-06 与 WB-02 台账记录提交 `11c9b5c5`。
+- **审计基线：** 阶段0报告随 #158 合并；阶段1A+1B PR #160 已于 2026-12-04 Squash Merge（`c7ad9830b0c27de3f427c6cdfa350e1760b089c8`）；阶段2 WB-04 PR #161 已 Squash Merge（`93d688f9a1a6e66c477c9f2bf8e6e1f9fc1a6e23`）；AI-CORE PR #163 已合并（`b5d15ecf5937b33fb126b51f77942e1a7bfd480a`）。本轮代码审查基线为 main 业务代码 `b5d15ecf`（审查时主线快照 `e46e1ec2`）；WB-06 与 WB-02 最新台账记录提交 `1719d160`。
 - **阶段0：** SourceProduct / WorkingDraft / OwnProduct 生命周期、ListingFields、SKU 100 本地上限、同步 AI/翻译、UP 创建字段、多站点官方路径、当前刊登尝试防重和桌面 UI 均已完成静态审计。初始 global_net_proceeds USD 映射 PASS；当地货币最终售价和官方 Family 100 SKU 上限仍待 TEST seller 核实。
 - **阶段1：** PR #160 阶段1A+1B 已合并，交付账户级定价设置、三 Tab 工作台、独立分栏记忆、dirty guard/Tauri 关闭保护、包装属性规则映射、商品/SKU 独立自动/手动目标净回款及 Promote 事务内定价快照。**开发完成 / 已合并 / 待生产迁移与部署验收**；0031 未生产迁移，真实 CBT 类目规则只读核实和 Windows GUI 人工验收仍待完成。
 - **阶段2：** WB-04 / PR #161 已合并；同款组仅用于采集箱 AI Listing，转库成员转为 transferred 并退出活动组与 AI 输入，不合并商品、不建立持续来源历史版本。迁移0032未生产执行，待生产验收。
