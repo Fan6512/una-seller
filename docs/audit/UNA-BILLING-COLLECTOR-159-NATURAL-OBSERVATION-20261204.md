@@ -51,7 +51,14 @@
 - `meli_orders`：147 单。
 - Billing attempt：53 条，其中 done 48、review 5。
 - Estimate：48 条。
-- 对应四个自然轮次的 estimate `observed_at` 分组为 5、10、5、9，合计 29 条；journal 的四轮 `done` 合计为 30。两种来源的计数存在 **1 条差异**，当前证据不足以将其强行解释为同一口径，故单独记录为计数对账项，不影响 journal 对四轮 pass 的自洽判定。
+- 直接按 estimate 的 `observed_at` 分组为 5、10、5、9，合计 29 条；但这不是 Collector pass 的可靠分组键，因为 estimate 的 `observed_at` 使用 Billing 预览的 `CheckedAt`。当轮复用已有有效 Billing preview 时，`CheckedAt` 可能早于本轮。
+- 进一步按持久化 attempt 的 `retry_unix - 2 hours` 反推本轮时间（Collector 在关系阶段将 `retry_unix` 设为本轮 `now + billing.Interval`）后，数据库得到：
+  - 01:22 北京时间：6 done；
+  - 03:22：10 done；
+  - 05:22：5 done、2 review；
+  - 07:22：9 done、1 review。
+  这与四条 journal 汇总逐轮完全一致。第一轮 6 笔估算中有 1 笔的 Billing `CheckedAt` 早于本轮，因此按 `observed_at` 小时分组时落在前一小时；不是漏采或缺少 estimate。
+- 该口径解释由当前代码实现支持：[Collector 的 retry 时间与复用 preview](../backend/internal/meli/order_billing_collector.go)；[estimate ObservedAt 取 Billing.CheckedAt](../backend/internal/meli/order_billing_estimate.go)。
 - 已核对的 durable billing/relation attempts 单笔最大均为 1。
 - 当时 jobs、dead、expired leases、DB lock waiters 均为 0。
 
@@ -70,7 +77,7 @@
 | estimates | 53 |
 | 带 `shipment_membership_unknown` 风险的 estimates | 53 |
 
-数据库在 09:22:23 观察到额外一批 5 笔 estimate。指定订单 `2000019697477114` 已自然进入估算：
+数据库在 09:22:23 观察到额外一轮：按 `retry_unix - 2 hours` 反推为 09:00 北京时间的 pass，包含 6 条 attempt（5 done、1 review）及 5 笔 estimate。该轮超出负责人提供的 01:15–07:50 journal 窗口；当前只有数据库证据，未把它计入前述四条 journal pass。指定订单 `2000019697477114` 已自然进入估算：
 
 - attempt state：`done`；algorithm：3。
 - durable billing attempts：1；relation attempts：1。
@@ -91,7 +98,7 @@
 | 整批 deferred | **PASS（均为 0）** |
 | 服务运行与重启状态 | **PASS** |
 | ErrOrderBusy 重试路径 | **NOT_EXERCISED** |
-| journal done 与 DB estimate 行数对账 | **OPEN（差 1 条）** |
+| journal done 与 DB estimate 行数对账 | **PASS（已按 retry_unix 反推 pass 时间解释；一条复用 preview 的 CheckedAt 早于本轮）** |
 | 指定订单自然估算 | **已取得，仍有 shipment membership 风险** |
 | 预计利润 / 实际结算确认 | **未确认，不得计算或写入** |
 
