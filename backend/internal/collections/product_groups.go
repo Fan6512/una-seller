@@ -195,12 +195,18 @@ func productGroupInputDigest(ctx context.Context, queryer productGroupQuerier, o
 }
 
 func groupMembers(ctx context.Context, queryer productGroupQuerier, owner, groupID string) ([]ProductGroupMember, []string, error) {
-	rows, err := queryer.Query(ctx, `SELECT id::text,source_product_id::text,
-		working_draft_source_product_id::text,source_title_snapshot,
-		main_image_url_snapshot,lifecycle,created_at
-		FROM app.product_group_members
-		WHERE group_id=$1::uuid AND owner_user_id=$2::uuid
-		ORDER BY created_at,id`, groupID, owner)
+	rows, err := queryer.Query(ctx, `SELECT m.id::text,m.source_product_id::text,
+		m.working_draft_source_product_id::text,COALESCE(p.title,m.source_title_snapshot),
+		COALESCE((SELECT i.image_url FROM app.source_product_images i
+			WHERE i.source_product_id=p.id AND i.variant_id IS NULL
+			ORDER BY CASE WHEN i.image_type='main' THEN 0 ELSE 1 END,i.image_order,i.id LIMIT 1),
+			m.main_image_url_snapshot),
+		m.lifecycle,m.created_at
+		FROM app.product_group_members m
+		LEFT JOIN app.source_products p
+			ON p.id=m.source_product_id AND p.owner_user_id=m.owner_user_id
+		WHERE m.group_id=$1::uuid AND m.owner_user_id=$2::uuid
+		ORDER BY m.created_at,m.id`, groupID, owner)
 	if err != nil {
 		return nil, nil, err
 	}
