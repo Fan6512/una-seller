@@ -34,3 +34,23 @@ REVOKE ALL ON app.product_groups FROM PUBLIC;
 REVOKE ALL ON app.product_group_members FROM PUBLIC;
 COMMENT ON TABLE app.product_groups IS 'User-owned same-product organization groups; never merges or owns product records.';
 COMMENT ON TABLE app.product_group_members IS 'Membership links with source title/image snapshots; source deletion preserves the member row.';
+
+-- Preserve the group member row and its title/image snapshots when a source is deleted.
+CREATE OR REPLACE FUNCTION app.mark_product_group_source_unavailable()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF OLD.source_product_id IS NOT NULL AND NEW.source_product_id IS NULL THEN
+        NEW.lifecycle := 'source_unavailable';
+        NEW.updated_at := now();
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS product_group_source_unavailable_trigger ON app.product_group_members;
+CREATE TRIGGER product_group_source_unavailable_trigger
+BEFORE UPDATE OF source_product_id ON app.product_group_members
+FOR EACH ROW
+EXECUTE FUNCTION app.mark_product_group_source_unavailable();
