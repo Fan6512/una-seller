@@ -146,3 +146,87 @@ CREATE TRIGGER product_group_source_content_trigger
 AFTER UPDATE OF title, description, bullet_points ON app.source_products
 FOR EACH ROW
 EXECUTE FUNCTION app.bump_product_group_source_content();
+-- Any effective member-set change outside the Store API must invalidate the
+-- digest too. A promotion (active -> transferred) keeps the same effective
+-- inputs and therefore deliberately does not invalidate it.
+CREATE OR REPLACE FUNCTION app.invalidate_product_group_member_inputs()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    old_effective boolean := false;
+    new_effective boolean := false;
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        old_effective := OLD.source_product_id IS NOT NULL
+            AND OLD.lifecycle IN ('active', 'transferred');
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        new_effective := NEW.source_product_id IS NOT NULL
+            AND NEW.lifecycle IN ('active', 'transferred');
+    END IF;
+
+    IF old_effective AND (
+        NOT new_effective
+        OR OLD.group_id IS DISTINCT FROM NEW.group_id
+        OR OLD.source_product_id IS DISTINCT FROM NEW.source_product_id
+    ) THEN
+        UPDATE app.product_groups
+        SET input_digest = '', updated_at = now()
+        WHERE id = OLD.group_id AND owner_user_id = OLD.owner_user_id;
+    END IF;
+    IF new_effective AND (
+        NOT old_effective
+        OR OLD.group_id IS DISTINCT FROM NEW.group_id
+        OR OLD.source_product_id IS DISTINCT FROM NEW.source_product_id
+    ) THEN
+        UPDATE app.product_groups
+        SET input_digest = '', updated_at = now()
+        WHERE id = NEW.group_id AND owner_user_id = NEW.owner_user_id;
+    END IF;
+
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS product_group_member_inputs_trigger ON app.product_group_members;
+CREATE TRIGGER product_group_member_inputs_trigger
+AFTER INSERT OR DELETE OR UPDATE OF group_id, source_product_id, lifecycle
+ON app.product_group_members
+FOR EACH ROW
+EXECUTE FUNCTION app.invalidate_product_group_member_inputs();
+
+-- Group-owned procurement/package facts are part of the digest as well.
+-- Store.UpdateProductGroup recomputes it before commit; direct SQL writes leave
+-- an empty digest so any future candidate consumer must fail closed.
+CREATE OR REPLACE FUNCTION app.invalidate_product_group_owned_inputs()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF (OLD.name, OLD.procurement_raw_text, OLD.procurement_confirmed_facts,
+        OLD.package_weight_g, OLD.package_length_cm, OLD.package_width_cm,
+        OLD.package_height_cm, OLD.purchase_cost_cny)
+       IS DISTINCT FROM
+       (NEW.name, NEW.procurement_raw_text, NEW.procurement_confirmed_facts,
+        NEW.package_weight_g, NEW.package_length_cm, NEW.package_width_cm,
+        NEW.package_height_cm, NEW.purchase_cost_cny) THEN
+        UPDATE app.product_groups
+        SET input_digest = '', updated_at = now()
+        WHERE id = NEW.id AND owner_user_id = NEW.owner_user_id;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS product_group_owned_inputs_trigger ON app.product_groups;
+CREATE TRIGGER product_group_owned_inputs_trigger
+AFTER UPDATE OF name, procurement_raw_text, procurement_confirmed_facts,
+    package_weight_g, package_length_cm, package_width_cm, package_height_cm,
+    purchase_cost_cny
+ON app.product_groups
+FOR EACH ROW
+EXECUTE FUNCTION app.invalidate_product_group_owned_inputs();
