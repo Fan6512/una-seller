@@ -18,8 +18,36 @@ var (
 	ErrProductGroupConflict = errors.New("product group has been updated")
 	ErrSourceAlreadyGrouped = errors.New("source product already belongs to an effective product group")
 	ErrProductGroupInvalid  = errors.New("invalid product group")
-	groupDimensionPattern   = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})(\.[0-9]{1,3})?$`)
+	groupDimensionPattern   = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})(\.[0-9]{1,3})?package collections
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+)
+)
+
+type SourceAlreadyGroupedError struct {
+	SourceProductID string
+}
+
+func (e *SourceAlreadyGroupedError) Error() string {
+	return ErrSourceAlreadyGrouped.Error()
+}
+
+func (e *SourceAlreadyGroupedError) Unwrap() error {
+	return ErrSourceAlreadyGrouped
+}
 
 type ProductGroup struct {
 	ID                        string               `json:"id"`
@@ -308,7 +336,7 @@ func (s *Store) CreateProductGroup(ctx context.Context, owner string, in Product
 			member.SourceTitle, member.MainImageURL)
 		if err != nil {
 			if isSourceAlreadyGrouped(err) {
-				return ProductGroup{}, ErrSourceAlreadyGrouped
+				return ProductGroup{}, &SourceAlreadyGroupedError{SourceProductID: *member.SourceProductID}
 			}
 			return ProductGroup{}, err
 		}
@@ -504,7 +532,7 @@ func (s *Store) AddProductGroupMember(ctx context.Context, owner, groupID, sourc
 		groupID, owner, sourceID).Scan(&existingID, &existingLifecycle)
 	switch {
 	case err == nil && existingLifecycle != "removed":
-		return ProductGroup{}, ErrSourceAlreadyGrouped
+		return ProductGroup{}, &SourceAlreadyGroupedError{SourceProductID: sourceID}
 	case err == nil:
 		_, err = tx.Exec(ctx, `UPDATE app.product_group_members SET lifecycle='active',
 			working_draft_source_product_id=$2::uuid,source_title_snapshot=$3,
@@ -519,7 +547,7 @@ func (s *Store) AddProductGroupMember(ctx context.Context, owner, groupID, sourc
 	}
 	if err != nil {
 		if isSourceAlreadyGrouped(err) {
-			return ProductGroup{}, ErrSourceAlreadyGrouped
+			return ProductGroup{}, &SourceAlreadyGroupedError{SourceProductID: sourceID}
 		}
 		return ProductGroup{}, err
 	}
