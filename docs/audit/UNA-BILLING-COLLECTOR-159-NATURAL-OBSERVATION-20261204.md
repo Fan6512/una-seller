@@ -86,7 +86,7 @@
 - 风险：`shipment_membership_unknown`；Shipment 查询 HTTP 401，官方 `shipment_orders` 不可用，本地关联数量 1 不能替代官方完整归属证明。
 - `expected_profit_confirmation` 与 `order_profit_confirmation` 仍为空。
 
-因此，USD 7.90 是新算法生成的预计净回款估算，不是人工确认、实际结算或可直接用于利润计算的无风险净额。不得因 attempt state 为 done 而清除 shipment 风险；不得使用管理员 SQL 绕过正式 API 确认。
+因此，USD 7.90 是新算法生成的预计净回款估算，不是人工确认或实际结算。现役生产源码允许保留 shipment_membership_unknown 风险的合格账单估算参与预计利润计算，并非无风险净额。不得因 attempt state 为 done 而清除 shipment 风险；不得使用管理员 SQL 绕过正式 API 确认。
 
 ## 6. 最终验收状态与后续动作
 
@@ -100,10 +100,21 @@
 | ErrOrderBusy 重试路径 | **NOT_EXERCISED** |
 | journal done 与 DB estimate 行数对账 | **PASS（已按 retry_unix 反推 pass 时间解释；一条复用 preview 的 CheckedAt 早于本轮）** |
 | 指定订单自然估算 | **已取得，仍有 shipment membership 风险** |
-| 预计利润 / 实际结算确认 | **未确认，不得计算或写入** |
+| 预计利润 | **生产源码允许合格的带风险估算参与计算；09:54 只读复算 33.34 CNY，正式 API/GUI 待读回** |
+| 实际结算确认 | **仍未确认，付款释放状态 pending，不得以估算代替结算** |
 
-不需要再次部署、重启、手动触发采集或重复运行 CI/PG17 测试。后续只在自然运行出现真实 `ErrOrderBusy` 时，利用聚合 `retries=N` 证据核验重试路径；指定订单则继续等待可验证的官方 Shipment 归属证据及既有正式 API 流程。
+不需要再次部署、重启、手动触发采集或重复运行 CI/PG17 测试。后续只在自然运行出现真实 `ErrOrderBusy` 时，利用聚合 `retries=N` 证据核验重试路径；指定订单先执行正式用户会话下的预计利润 GET/GUI 只读验收；Shipment 归属风险继续明确展示，实际结算仍需独立证据。
 
 ---
 
 **证据解释原则：** `result=ok` 证明本轮 pass 正常返回；`done/review/deferred` 是本轮处理分类；`retries=0` 仅说明重试分支未触发。三者不得混为同一个验收结论。
+
+## 7. 2026-12-04 09:54 北京时间补充：预计利润门禁裁决
+
+#159 竞争修复限定范围收口：部署、T+120、四轮自然 pass 和数据库对账 PASS；生产 busy retry 未触发（NOT_EXERCISED），保留自然观察，不作为继续开发的阻塞项。
+
+独立复核实际生产候选 `77566cbd` 的 [预计利润运行时](https://github.com/Fan6512/una-seller/blob/77566cbd1bfcc8bb377fb7067785ddab34f10d89/backend/internal/meli/order_expected_profit_runtime.go)、[计算合同](https://github.com/Fan6512/una-seller/blob/77566cbd1bfcc8bb377fb7067785ddab34f10d89/backend/internal/meli/order_expected_profit.go) 和 [首页汇总](https://github.com/Fan6512/una-seller/blob/77566cbd1bfcc8bb377fb7067785ddab34f10d89/backend/internal/meli/operations_sales.go)：有效 billing_estimate 即使带 shipment_membership_unknown，也允许在成本、日汇率齐全且 calculationValid 等门禁通过时计算带风险的预计利润；人工确认优先；首页分别累计人工确认预计利润与账单估算利润。现役 V0.8.0 的 ExpectedProfitPanel 已含账单估算、风险提示和刷新入口。401 不再作为单订单带风险预计利润验收的阻塞；共享费用仍不得擅自分摊，实际结算仍需独立证据。
+
+09:53:48 数据库只读快照：147 订单、135 paid、59 attempts（53 done/6 review）、53 estimates（全部保留货件风险）；固定汇率 147/147，采购及打包费各 1 单，完整估算输入 1 单，人工预计净额和实际结算确认均 0。09:54:23 指定样本：当前 evidence hash 重算一致，计算摘要存在但未独立重算 Go 序列化摘要；授权站点映射唯一且匹配，本地 Pack/Shipment 各 1；账单估算金额和既有成本、固定汇率独立算术复算为 33.34 CNY。订单创建日为北京时间 2026-11-22，不能将此历史订单利润计入 12-04 今日首页。付款释放仍 pending，不确认实际到账。
+
+预期正式 GET 返回 reason=ready_estimate、net_source=billing_estimate、net_risk=shipment_membership_unknown、profit.kind=billing_estimate、profit.profit_cny=33.34，前提是服务端所有证据校验通过。当前无可用的真实用户会话，HTTP/GUI NOT_RUN；本次仅只读 SQL 和源码复核，未写入确认、未调用官方 API、未重复测试、未部署。不得将条件性复算冒充 HTTP 实测。
