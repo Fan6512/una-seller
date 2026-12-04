@@ -270,6 +270,8 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
   };
   const openPicker = (mode: PickerMode) => {
     const action = () => {
+      const latest = currentGroupRef.current;
+      if (latest) setEditor(editorFromGroup(latest));
       setPickerMode(mode);
       setPickerQueryDraft("");
       setPickerQuery("");
