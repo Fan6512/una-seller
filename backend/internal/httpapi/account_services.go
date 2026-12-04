@@ -103,14 +103,28 @@ func NewAccountServices(db *pgxpool.Pool, encodedKey, keyID string) (*AccountSer
 // Validate the URL on save and read; DNS and destination IPs are additionally
 // validated at connection time by the account AI transport.
 func (s *AccountServices) validateAccountConfig(kind string, c accountServiceConfig) error {
-	if len(c.APIKey) == 0 || len(c.APIKey) > 4096 || strings.ContainsAny(c.APIKey, "\r\n") {
-		return errors.New("invalid service credential")
+	if len(c.APIKey) == 0 {
+		return errors.New("API Key 不能为空")
+	}
+	if len(c.APIKey) > 4096 {
+		return errors.New("API Key 长度不能超过 4096 个字符")
+	}
+	if strings.ContainsAny(c.APIKey, "\\r\\n") {
+		return errors.New("API Key 不能包含换行符")
 	}
 	switch kind {
 	case "ai":
-		if c.Provider != "openai-compatible" || !safeAccountAIBaseURL(c.BaseURL) ||
-			!accountModelName.MatchString(c.Model) || c.AppID != "" || c.Region != "" {
-			return errors.New("unsupported AI provider, model or endpoint")
+		if c.Provider != "openai-compatible" {
+			return errors.New("目前仅支持 OpenAI 兼容接口")
+		}
+		if err := validateAccountAIBaseURL(c.BaseURL); err != nil {
+			return err
+		}
+		if !accountModelName.MatchString(c.Model) {
+			return errors.New("模型名称格式不正确，请填写服务商提供的模型 ID")
+		}
+		if c.AppID != "" || c.Region != "" {
+			return errors.New("AI 服务配置包含不支持的附加字段")
 		}
 	case "translation":
 		if c.Model != "" || c.BaseURL != "" {
@@ -464,7 +478,12 @@ func (a collectionAPI) accountServiceConfigAction(s *AccountServices) http.Handl
 			c.Region = strings.TrimSpace(c.Region)
 			c.AppID = strings.TrimSpace(c.AppID)
 			if err := s.validateAccountConfig(kind, c); err != nil {
-				writeError(w, 422, "服务商、端点、模型或密钥配置不符合规则")
+				if kind == "ai" {
+					// AI validation errors are static and actionable; never include submitted URLs or credentials.
+					writeError(w, 422, err.Error())
+				} else {
+					writeError(w, 422, "服务商、端点、模型或密钥配置不符合规则")
+				}
 				return
 			}
 			if err := s.save(ctx, owner, kind, c); err != nil {
