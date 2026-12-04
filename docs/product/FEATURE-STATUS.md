@@ -1,6 +1,6 @@
 # UNA Seller · 功能状态总台账
 
-> **当前唯一状态入口** · 更新日期：2026-12-04 23:18（北京时间）
+> **当前唯一状态入口** · 更新日期：2026-12-04 23:21（北京时间）
 >
 > 产品范围：Mercado Libre CBT 跨境运营 ERP。核心链路：商品采集 → 工作稿/产品箱 → AI 整理 → CBT 刊登 → 已刊登管理 → 订单、物流、售后与财务。Amazon 等平台主要作为采集来源。
 >
@@ -281,6 +281,7 @@
 
 | 日期（北京时间） | 变更 |
 |---|---|
+| 2026-12-04 23:21 | PR #166 已同步至 main 最新 HEAD `6b577ca9`，GitHub 比较结果 ahead 20 / behind 0、mergeable=true；为触发新 HEAD 的 PR 工作流，补记同步完成状态。当前仅代码/文档，未合并、未执行迁移或部署；CI 以本次提交结果为准。 |
 | 2026-12-04 23:18 | PR #166 再次同步 main 最新文档提交 `6b577ca9`（#165 合并与 CI 台账修正）；该提交仅改 `docs/product/FEATURE-STATUS.md`，已将主线最新台账与 WB-02 状态合并，保留 #166 F1/P3 修复记录。main 当前 HEAD `6b577ca9` 的 Main CI `47363270588` SUCCESS；PR 合并 HEAD 的完整 CI 待核验。PR 保持 Draft，未合并、未迁移、未部署。 |
 | 2026-12-04 23:16 | PR #165 完成独立复审并按负责人授权 Squash Merge：最终 PR HEAD `92e1b238b39c4924086d0b8b215cbe6bfcac7cf4`，merge commit / main HEAD `569f5ac0ff8b2d863f255c53dee06c16a00c845d`。PR CI `47356816648` SUCCESS（Go Backend、Desktop Frontend、Changed Files PASS；Browser Extension 按范围跳过）；Windows workflow `47356821930` SUCCESS（scope PASS，实际 Windows 编译按门禁跳过）；合并后 Main CI `47359475343` SUCCESS。合并内容包括账号 AI 地址输入提示、固定 422 错误信息、错误分类测试及 AI-CORE 整批部署/回滚门禁。仅代码/文档进入 main；未部署、未执行数据库迁移、未发布客户端、未真实调用 Provider。 |
 | 2026-12-04 22:05 | PR #165 最小 P3 代码收尾验收：最终代码 HEAD `300c6ac8ced3a0544210e164212248fedb8a0625` 的 PR CI `47350575368` SUCCESS，Go Backend 的 gofmt/vet/`go test -p 1 ./...`/build、Desktop Frontend、Changed Files 全部 PASS；Browser Extension 按范围跳过，无迁移所以 PG17 停库/重启专项按 scope 跳过。Windows workflow `47350575245` SUCCESS（scope PASS，实际 Windows 构建按门禁跳过）。独立复审待完成；PR 仍为 Draft，未合并、未部署。 |
