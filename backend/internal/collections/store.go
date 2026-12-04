@@ -107,7 +107,15 @@ func (s *Store) Save(ctx context.Context, owner string, in Input) (Product, bool
 	}
 	var id, title string
 	var existingStatus string
-	err = tx.QueryRow(ctx, `SELECT id::text,title,collection_status FROM app.source_products WHERE owner_user_id=$1 AND source_platform=$2 AND source_site=$3 AND normalized_url=$4 FOR UPDATE`, owner, in.Platform, in.Site, norm).Scan(&id, &title, &existingStatus)
+	var groupIDs []string
+	err = tx.QueryRow(ctx, `SELECT p.id::text,p.title,p.collection_status,
+		COALESCE((SELECT array_agg(m.group_id::text ORDER BY m.group_id)
+			FROM app.product_group_members m
+			WHERE m.owner_user_id=p.owner_user_id AND m.source_product_id=p.id
+			  AND m.lifecycle IN ('active','transferred')),ARRAY[]::text[])
+		FROM app.source_products p
+		WHERE p.owner_user_id=$1 AND p.source_platform=$2 AND p.source_site=$3 AND p.normalized_url=$4
+		FOR UPDATE OF p`, owner, in.Platform, in.Site, norm).Scan(&id, &title, &existingStatus, &groupIDs)
 	created := false
 	if errors.Is(err, pgx.ErrNoRows) {
 		title, err = validateTitle(in, "")
@@ -120,7 +128,14 @@ func (s *Store) Save(ctx context.Context, owner string, in Input) (Product, bool
 			existingStatus = in.Status
 		}
 		if errors.Is(err, pgx.ErrNoRows) {
-			err = tx.QueryRow(ctx, `SELECT id::text,title,collection_status FROM app.source_products WHERE owner_user_id=$1 AND source_platform=$2 AND source_site=$3 AND normalized_url=$4 FOR UPDATE`, owner, in.Platform, in.Site, norm).Scan(&id, &title, &existingStatus)
+			err = tx.QueryRow(ctx, `SELECT p.id::text,p.title,p.collection_status,
+				COALESCE((SELECT array_agg(m.group_id::text ORDER BY m.group_id)
+					FROM app.product_group_members m
+					WHERE m.owner_user_id=p.owner_user_id AND m.source_product_id=p.id
+					  AND m.lifecycle IN ('active','transferred')),ARRAY[]::text[])
+				FROM app.source_products p
+				WHERE p.owner_user_id=$1 AND p.source_platform=$2 AND p.source_site=$3 AND p.normalized_url=$4
+				FOR UPDATE OF p`, owner, in.Platform, in.Site, norm).Scan(&id, &title, &existingStatus, &groupIDs)
 		}
 	}
 	if err != nil {
@@ -215,37 +230,16 @@ func (s *Store) Save(ctx context.Context, owner string, in Input) (Product, bool
 		}
 	}
 	// Source title, description and bullet changes invalidate group inputs in
-	// the migration trigger. Recompute the current digest before committing.
-	groupRows, groupErr := tx.Query(ctx, `SELECT DISTINCT group_id::text
-		FROM app.product_group_members
-		WHERE owner_user_id=$1::uuid AND source_product_id=$2::uuid
-		  AND lifecycle IN ('active','transferred')
-		ORDER BY group_id`, owner, id)
-	if groupErr != nil {
-		return Product{}, false, groupErr
-	}
-	groupIDs := make([]string, 0)
-	for groupRows.Next() {
-		var groupID string
-		if groupErr = groupRows.Scan(&groupID); groupErr != nil {
-			groupRows.Close()
-			return Product{}, false, groupErr
-		}
-		groupIDs = append(groupIDs, groupID)
-	}
-	groupErr = groupRows.Err()
-	groupRows.Close()
-	if groupErr != nil {
-		return Product{}, false, groupErr
-	}
+	// the migration trigger. Recompute only for groups captured by the locked
+	// source lookup; ungrouped collection saves pay no additional SQL query.
 	for _, groupID := range groupIDs {
 		digest, digestErr := productGroupInputDigest(ctx, tx, owner, groupID)
 		if digestErr != nil {
 			return Product{}, false, digestErr
 		}
-		if _, groupErr = tx.Exec(ctx, `UPDATE app.product_groups SET input_digest=$3
-			WHERE id=$1::uuid AND owner_user_id=$2::uuid`, groupID, owner, digest); groupErr != nil {
-			return Product{}, false, groupErr
+		if _, err = tx.Exec(ctx, `UPDATE app.product_groups SET input_digest=$3
+			WHERE id=$1::uuid AND owner_user_id=$2::uuid`, groupID, owner, digest); err != nil {
+			return Product{}, false, err
 		}
 	}
 	if err = tx.Commit(ctx); err != nil {
