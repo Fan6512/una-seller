@@ -184,7 +184,7 @@
 }
 .published-sync-stats { display:flex; flex-wrap:wrap; gap:7px 15px; color:var(--ui-muted); font-size:12px; }
 .published-progress { height:7px; width:100%; overflow:hidden; border-radius:99px; background:var(--ui-elevated,#edf1f5); }
-.published-progress > span { display:block; height:100%; border-radius:inherit; background:var(--ui-accent,#2872e5); transition:width .2s ease; }
+.published-progress > span { display:block; height:100%; border-radius:inherit; background:var(--ui-accent,#2872e5); }
 .published-sync-actions { display:flex; align-items:center; justify-content:flex-end; flex:0 0 auto; }
 .published-sync-actions .primary-action { min-height:38px; padding:0 16px; }
 .published-sync-loading { color:var(--ui-muted); font-size:12px; }
