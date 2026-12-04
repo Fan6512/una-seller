@@ -43,6 +43,10 @@ window.fetch = (path, options) => {
       aiCancelled = true;
       reject(options.signal.reason);
     }, { once: true }));
+    if (aiMode === "late") return new Promise(resolve => {
+      options.signal.addEventListener("abort", () => { aiCancelled = true; }, { once: true });
+      lateAI = () => resolve(Response.json({ titles: { en: "Obsolete title", es: "Viejo", pt: "Antigo" } }));
+    });
     if (aiMode === "error") return Promise.resolve(Response.json({ error: "AI fixture unavailable" }, { status: 502 }));
     if (aiRequest.operation === "titles") return Promise.resolve(Response.json({
       titles: { en: "Refined Glass Pitcher " + "X".repeat(45), es: "é".repeat(61), pt: "Jarra de vidro" },
@@ -102,7 +106,7 @@ window.fetch = (path, options) => {
     ] : [],
   }));
 };
-let editor, working, aiRequest, aiCancelled, aiMode, saveAccepted, reloadSaved, setEditorDisabled, setEditorValue;
+let editor, working, aiRequest, aiCancelled, aiMode, lateAI, saveAccepted, reloadSaved, setEditorDisabled, setEditorValue;
 function Fixture() {
   const [value, setValue] = useState(() => initialListingFields({
     category_id: "CBT1", category_path: "Home / Jugs",
@@ -304,6 +308,9 @@ try {
     "English adoption changed regional descriptions");
   assert((await loaded("button", "翻译详情至 MX/BR")).disabled, "unsaved English could be translated");
   flushSync(() => saveAccepted());
+  assert(![...document.querySelectorAll("label")].some(node => /候选标题|候选英文详情|英文卖点候选/.test(node.textContent)),
+    "old title, English description or selling points survived revision change");
+  assert(editor.descriptions.en === master && editor.bullet_points[0] === "Glass body", "revision invalidation changed adopted fields");
   await click("button", "翻译详情至 MX/BR");
   await loaded("li", "Glass body");
   assert(aiRequest.operation === "translate" && aiRequest.expected_revision === 2 &&
@@ -320,6 +327,13 @@ try {
   await click("button", "采纳葡语详情");
   assert(editor.descriptions.pt === "Corpo de vidro\n\nPara uso doméstico." &&
     editor.description_translation.pt_source_digest === originalDigest, "Portuguese adoption lost its source");
+  // Regenerate current-revision candidates before checking the display mode.
+  await click("button", "AI 优化标题");
+  await loaded("label", "候选标题");
+  assert(aiRequest.expected_revision === 2, "new title generation did not use current revision");
+  await click("button", "AI 生成英文详情");
+  await loaded("label", "候选英文详情");
+  await click(candidateTab, "葡语 BR");
   // Switch while both the product editor and AI candidate are on Portuguese.
   const editorTabs = '[aria-label="标题与详情语言"] button';
   await click(editorTabs, "葡语 BR");
@@ -368,6 +382,17 @@ try {
   await loaded("p", "葡语详情可能已过期");
   assert(editor.descriptions.es === copied[1] && editor.descriptions.pt === "Corpo de vidro\n\nPara uso doméstico." &&
     editor.description_translation.en_digest === revisedDigest, "editing and reloading English lost region copy");
+  aiMode = "late";
+  aiCancelled = false;
+  await click("button", "AI 优化标题");
+  assert(typeof lateAI === "function", "late response fixture did not start");
+  flushSync(() => saveAccepted());
+  await loaded('[role="status"]', "商品版本已变化");
+  assert(aiCancelled, "revision change did not abort old request");
+  lateAI();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert(![...document.querySelectorAll("label")].some(node => /候选标题|候选英文标题/.test(node.textContent)),
+    "late response restored obsolete candidate");
   aiMode = "wait";
   await click("button", "AI 优化标题");
   await click("button", "取消生成");
