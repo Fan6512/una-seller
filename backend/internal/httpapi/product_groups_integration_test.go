@@ -64,12 +64,12 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 		return w
 	}
 	input := map[string]any{
-		"name": "HTTP same-product group",
-		"procurement_raw_text": "supplier original text",
+		"name":                        "HTTP same-product group",
+		"procurement_raw_text":        "supplier original text",
 		"procurement_confirmed_facts": map[string]any{"material": "steel"},
-		"package_weight_g": "850",
-		"purchase_cost_cny": "16.80",
-		"source_product_ids": []string{ownedSources[0].ID, ownedSources[1].ID, ownedSources[2].ID},
+		"package_weight_g":            "850",
+		"purchase_cost_cny":           "16.80",
+		"source_product_ids":          []string{ownedSources[0].ID, ownedSources[1].ID, ownedSources[2].ID},
 	}
 	bodyBytes, err := json.Marshal(input)
 	if err != nil {
@@ -126,10 +126,10 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 	}
 
 	foreignInput := map[string]any{
-		"name": "cross-owner source must be rejected",
-		"procurement_raw_text": "",
+		"name":                        "cross-owner source must be rejected",
+		"procurement_raw_text":        "",
 		"procurement_confirmed_facts": map[string]any{},
-		"source_product_ids": []string{ownedSources[0].ID, ownedSources[1].ID, foreignSource.ID},
+		"source_product_ids":          []string{ownedSources[0].ID, ownedSources[1].ID, foreignSource.ID},
 	}
 	foreignBody, _ := json.Marshal(foreignInput)
 	if got := request(ownerHandler, http.MethodPost, "/api/v1/product-groups", string(foreignBody), "Bearer owner-session", "application/json"); got.Code != http.StatusNotFound {

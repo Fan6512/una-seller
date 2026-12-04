@@ -18,25 +18,25 @@ import (
 var (
 	ErrProductGroupConflict = errors.New("product group has been updated")
 	ErrProductGroupInvalid  = errors.New("invalid product group")
-	groupDimensionPattern  = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})(\.[0-9]{1,3})?$`)
+	groupDimensionPattern   = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})(\.[0-9]{1,3})?$`)
 )
 
 type ProductGroup struct {
-	ID                       string               `json:"id"`
-	Name                     string               `json:"name"`
-	ProcurementRawText       string               `json:"procurement_raw_text"`
+	ID                        string               `json:"id"`
+	Name                      string               `json:"name"`
+	ProcurementRawText        string               `json:"procurement_raw_text"`
 	ProcurementConfirmedFacts json.RawMessage      `json:"procurement_confirmed_facts"`
-	PackageWeightG           *string              `json:"package_weight_g,omitempty"`
-	PackageLengthCM          *string              `json:"package_length_cm,omitempty"`
-	PackageWidthCM           *string              `json:"package_width_cm,omitempty"`
-	PackageHeightCM          *string              `json:"package_height_cm,omitempty"`
-	PurchaseCostCNY          *string              `json:"purchase_cost_cny,omitempty"`
-	Candidates               json.RawMessage      `json:"candidates"`
-	Revision                 int64                `json:"revision"`
-	FactsVersion             int64                `json:"facts_version"`
-	Members                  []ProductGroupMember `json:"members"`
-	CreatedAt                time.Time            `json:"created_at"`
-	UpdatedAt                time.Time            `json:"updated_at"`
+	PackageWeightG            *string              `json:"package_weight_g,omitempty"`
+	PackageLengthCM           *string              `json:"package_length_cm,omitempty"`
+	PackageWidthCM            *string              `json:"package_width_cm,omitempty"`
+	PackageHeightCM           *string              `json:"package_height_cm,omitempty"`
+	PurchaseCostCNY           *string              `json:"purchase_cost_cny,omitempty"`
+	Candidates                json.RawMessage      `json:"candidates"`
+	Revision                  int64                `json:"revision"`
+	FactsVersion              int64                `json:"facts_version"`
+	Members                   []ProductGroupMember `json:"members"`
+	CreatedAt                 time.Time            `json:"created_at"`
+	UpdatedAt                 time.Time            `json:"updated_at"`
 }
 
 type ProductGroupMember struct {
@@ -50,16 +50,16 @@ type ProductGroupMember struct {
 }
 
 type ProductGroupInput struct {
-	Name                       string          `json:"name"`
-	ProcurementRawText         string          `json:"procurement_raw_text"`
-	ProcurementConfirmedFacts  json.RawMessage `json:"procurement_confirmed_facts"`
-	PackageWeightG             *string         `json:"package_weight_g,omitempty"`
-	PackageLengthCM            *string         `json:"package_length_cm,omitempty"`
-	PackageWidthCM             *string         `json:"package_width_cm,omitempty"`
-	PackageHeightCM            *string         `json:"package_height_cm,omitempty"`
-	PurchaseCostCNY            *string         `json:"purchase_cost_cny,omitempty"`
-	SourceProductIDs           []string        `json:"source_product_ids,omitempty"`
-	ExpectedRevision           int64           `json:"expected_revision"`
+	Name                      string          `json:"name"`
+	ProcurementRawText        string          `json:"procurement_raw_text"`
+	ProcurementConfirmedFacts json.RawMessage `json:"procurement_confirmed_facts"`
+	PackageWeightG            *string         `json:"package_weight_g,omitempty"`
+	PackageLengthCM           *string         `json:"package_length_cm,omitempty"`
+	PackageWidthCM            *string         `json:"package_width_cm,omitempty"`
+	PackageHeightCM           *string         `json:"package_height_cm,omitempty"`
+	PurchaseCostCNY           *string         `json:"purchase_cost_cny,omitempty"`
+	SourceProductIDs          []string        `json:"source_product_ids,omitempty"`
+	ExpectedRevision          int64           `json:"expected_revision"`
 }
 
 func normalizeGroupObject(raw json.RawMessage) ([]byte, error) {
@@ -123,15 +123,15 @@ func groupFactsDigest(name, rawText string, facts []byte, weight, length, width,
 	ids := append([]string(nil), memberIDs...)
 	sort.Strings(ids)
 	payload, _ := json.Marshal(struct {
-		Name        string
-		RawText     string
-		Facts       json.RawMessage
-		Weight      *string
-		Length      *string
-		Width       *string
-		Height      *string
-		Cost        *string
-		MemberIDs   []string
+		Name      string
+		RawText   string
+		Facts     json.RawMessage
+		Weight    *string
+		Length    *string
+		Width     *string
+		Height    *string
+		Cost      *string
+		MemberIDs []string
 	}{name, rawText, facts, weight, length, width, height, cost, ids})
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:])

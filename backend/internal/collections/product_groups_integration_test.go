@@ -79,15 +79,15 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 		t.Fatalf("save working draft: %v", err)
 	}
 	input := collections.ProductGroupInput{
-		Name: "  Same product group  ",
-		ProcurementRawText: "supplier original text",
+		Name:                      "  Same product group  ",
+		ProcurementRawText:        "supplier original text",
 		ProcurementConfirmedFacts: json.RawMessage("{\"material\":\"steel\"}"),
-		PackageWeightG: productGroupStringPtr("850"),
-		PackageLengthCM: productGroupStringPtr("32"),
-		PackageWidthCM: productGroupStringPtr("22"),
-		PackageHeightCM: productGroupStringPtr("12"),
-		PurchaseCostCNY: productGroupStringPtr("16.80"),
-		SourceProductIDs: []string{sources[0].ID, sources[1].ID, sources[2].ID},
+		PackageWeightG:            productGroupStringPtr("850"),
+		PackageLengthCM:           productGroupStringPtr("32"),
+		PackageWidthCM:            productGroupStringPtr("22"),
+		PackageHeightCM:           productGroupStringPtr("12"),
+		PurchaseCostCNY:           productGroupStringPtr("16.80"),
+		SourceProductIDs:          []string{sources[0].ID, sources[1].ID, sources[2].ID},
 	}
 	group, err := store.CreateProductGroup(ctx, owner, input)
 	if err != nil {
