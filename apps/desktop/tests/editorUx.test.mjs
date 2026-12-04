@@ -227,7 +227,7 @@ test("WB-04 same-product groups use explicit sources and safe readback",()=>{
   assert.match(groups,/重新读取核实/);
   assert.match(groups,/重新读取会覆盖本地未保存修改/);
   assert.ok(groups.includes('gridTemplateColumns: `minmax(250px, ${split.ratio}fr) 12px minmax(320px, ${100 - split.ratio}fr)`'));
-  assert.match(groups,/item\\.group_id/);
+  assert.match(groups,/item\.group_id/);
   assert.match(groups,/already-grouped/);
   assert.match(groups,/SOURCE_ALREADY_GROUPED/);
   assert.match(api,/group_id: string \\| null/);
