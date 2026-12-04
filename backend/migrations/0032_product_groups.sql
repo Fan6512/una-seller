@@ -63,7 +63,7 @@ CREATE INDEX IF NOT EXISTS product_group_members_working_draft_fk_idx
 -- api migrate re-applies embedded SQL on every invocation. Replace the index only
 -- when an older definition is present; do not rebuild a correct index (and take
 -- an unnecessary table lock) on every later migration run.
-DO $
+DO $wb04$
 DECLARE
     existing_predicate text;
 BEGIN
@@ -81,7 +81,7 @@ BEGIN
         DROP INDEX app.product_group_members_source_active_unique;
     END IF;
 END;
-$;
+$wb04$;
 DROP INDEX IF EXISTS app.product_group_members_source_unique;
 CREATE UNIQUE INDEX IF NOT EXISTS product_group_members_source_active_unique
     ON app.product_group_members(source_product_id)
