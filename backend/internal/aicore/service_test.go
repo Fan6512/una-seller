@@ -15,13 +15,19 @@ type resolverStub struct {
 	translatorErr   error
 }
 
-func (r *resolverStub) ResolveTextGenerator(_ context.Context, owner string) (TextGenerator, error) {
+func (r *resolverStub) ResolveTextGenerator(ctx context.Context, owner string) (TextGenerator, error) {
 	r.generatorOwner = owner
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return r.generator, r.generatorErr
 }
 
-func (r *resolverStub) ResolveTranslator(_ context.Context, owner string) (Translator, error) {
+func (r *resolverStub) ResolveTranslator(ctx context.Context, owner string) (Translator, error) {
 	r.translatorOwner = owner
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return r.translator, r.translatorErr
 }
 
