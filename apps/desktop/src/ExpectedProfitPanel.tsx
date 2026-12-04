@@ -88,6 +88,7 @@ export default function ExpectedProfitPanel({order, scope, disabled, billingChec
   }
   const isEstimate=data?.net_source==="billing_estimate";
   const ready=data?.reason==="ready" || data?.reason==="ready_estimate";
+  const packingCost=data?.packing_cost_cny??data?.extra_cny;
   return <section className="orders-detail-block orders-finance-panel" aria-label="预计利润">
     <div className="orders-finance-heading">
       <div>
@@ -100,7 +101,7 @@ export default function ExpectedProfitPanel({order, scope, disabled, billingChec
       <div><dt>预计净回款</dt><dd>{data?.net_usd==null?"待核实":"USD "+data.net_usd}</dd></div>
       <div><dt>订单日汇率</dt><dd>{data?.fx?data.fx.rate+" · "+data.day:"待获取"}</dd></div>
       <div><dt>采购成本</dt><dd>{data?.purchase_cny==null?"待补录":"¥"+data.purchase_cny}</dd></div>
-      <div><dt>打包成本</dt><dd>{(data?.packing_cost_cny??data?.extra_cny)==null?"待确认":"¥"+(data?.packing_cost_cny??data.extra_cny)}</dd></div>
+      <div><dt>打包成本</dt><dd>{packingCost==null?"待确认":"¥"+packingCost}</dd></div>
       <div><dt>利润率</dt><dd>{data?.profit?.margin_percent==null?"—":data.profit.margin_percent+"%"}</dd></div>
     </dl>
     {data && !ready && <p className="orders-finance-note">{reasons[data.reason]??"待核实"}</p>}
