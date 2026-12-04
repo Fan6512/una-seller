@@ -143,7 +143,7 @@ func TestAccountAIValidationErrorsAreActionable(t *testing.T) {
 		{"valid model identifier", func(c *accountServiceConfig) { c.Model = "invalid model" }, "模型名称格式不正确"},
 		{"required key", func(c *accountServiceConfig) { c.APIKey = "" }, "API Key 不能为空"},
 		{"key cannot contain newlines", func(c *accountServiceConfig) { c.APIKey = "synthetic\nkey" }, "API Key 不能包含换行符"},
-		{"key size bounded", func(c *accountServiceConfig) { c.APIKey = strings.Repeat("x", 4097) }, "API Key 长度不能超过 4096 个字符"},
+		{"key size bounded", func(c *accountServiceConfig) { c.APIKey = strings.Repeat("x", 4097) }, "API Key 长度不能超过 4096 字节"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
