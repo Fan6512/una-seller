@@ -421,6 +421,36 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 			t.Fatalf("hidden group still has an active member: %+v", history.Members)
 		}
 	}
+
+	// An idempotent Promote also repairs a stale active membership left by an
+	// older writer, without creating or overwriting the existing OwnProduct.
+	var existingOwnProductID string
+	if err = store.DB.QueryRow(ctx, `SELECT id::text FROM app.own_products
+		WHERE owner_user_id=$1::uuid AND source_product_id=$2::uuid`, owner, sources[0].ID).Scan(&existingOwnProductID); err != nil {
+		t.Fatal(err)
+	}
+	beforeRepairRevision, beforeRepairFacts := history.Revision, history.FactsVersion
+	if _, err = store.DB.Exec(ctx, `UPDATE app.product_group_members SET lifecycle='active'
+		WHERE group_id=$1::uuid AND source_product_id=$2::uuid`, group.ID, sources[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := store.GetProductGroup(ctx, owner, group.ID)
+	if err != nil || stale.InputDigest != "" {
+		t.Fatalf("direct stale lifecycle must invalidate digest: group=%+v err=%v", stale, err)
+	}
+	reused, createdAgain, err := store.Promote(ctx, owner, sources[0].ID, 0)
+	if err != nil || createdAgain || reused.ID != existingOwnProductID {
+		t.Fatalf("idempotent Promote did not reuse OwnProduct and repair membership: created=%t product=%+v err=%v", createdAgain, reused, err)
+	}
+	repaired, err := store.GetProductGroup(ctx, owner, group.ID)
+	if err != nil || repaired.Revision != beforeRepairRevision+1 ||
+		repaired.FactsVersion != beforeRepairFacts+1 || len(repaired.InputDigest) != 64 {
+		t.Fatalf("idempotent Promote did not rebuild group digest/version: group=%+v err=%v", repaired, err)
+	}
+	listed, err = store.ListProductGroups(ctx, owner, 100, 0)
+	if err != nil || len(listed) != 0 {
+		t.Fatalf("idempotently repaired group must remain hidden: groups=%+v err=%v", listed, err)
+	}
 }
 
 func TestPostgresProductGroupDigestFailsClosedOnDirectInputChanges(t *testing.T) {
