@@ -104,7 +104,7 @@ const defaultApiBase = import.meta.env.DEV ? "http://127.0.0.1:8787" : "https://
 export const apiBase = (import.meta.env.VITE_API_BASE_URL || defaultApiBase).replace(/\/$/, "");
 
 class CollectionRequestError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string) {
+  constructor(readonly status: number, message: string, readonly code?: string, readonly sourceProductID?: string) {
     super(message);
     this.name = "CollectionRequestError";
   }
@@ -149,7 +149,7 @@ async function requestJSON<T>(path: string, signal: AbortSignal, requiresAuth = 
         ? "商品不存在或不可访问"
         : "请求失败（HTTP " + response.status + "）";
     const details=await readAPIError(response,message);
-    throw new CollectionRequestError(response.status,details.message,details.code);
+    throw new CollectionRequestError(response.status,details.message,details.code,details.sourceProductID);
   }
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
