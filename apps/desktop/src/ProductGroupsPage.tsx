@@ -111,6 +111,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
   const [pickerHasMore, setPickerHasMore] = useState(false);
   const [pickerLoading, setPickerLoading] = useState(false);
   const [pickerError, setPickerError] = useState("");
+  const [pickerNotice, setPickerNotice] = useState("");
   const [pickerSelected, setPickerSelected] = useState<Set<string>>(() => new Set());
   const [newGroupName, setNewGroupName] = useState("");
   const workspaceRef = useRef<HTMLDivElement>(null);
@@ -296,6 +297,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
       setPickerOffset(0);
       setPickerSelected(new Set());
       setPickerError("");
+      setPickerNotice("");
       setNewGroupName("");
       setPickerReload(value => value + 1);
     };
@@ -329,6 +331,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
         };
         const result = await createProductGroup(input, new AbortController().signal);
         setPickerMode(null);
+        setPickerNotice("");
         setCurrentGroup(result.group);
         setEditor(editorFromGroup(result.group));
         setSelectedID(result.group.id);
@@ -359,9 +362,11 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
             return next;
           });
         }
-        setPickerError("已自动取消已属于有效同款组的来源选择；其他已选来源已保留。列表正在刷新并标记该来源。");
+        setPickerError("");
+        setPickerNotice("已自动取消已属于有效同款组的来源选择；其他已选来源已保留。列表正在刷新并标记该来源。");
         setPickerReload(value => value + 1);
       } else {
+        setPickerNotice("");
         setPickerError(uncertain
           ? "操作结果未确认。请刷新同款组列表核实，勿重复提交。"
           : error instanceof Error ? error.message : "同款组操作失败");
@@ -541,7 +546,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
               onCompositionEnd={event => { setPickerComposing(false); setPickerQueryDraft(event.currentTarget.value); }}
               placeholder="搜索采集商品" aria-label="搜索采集商品" />
           </label>
-          {pickerError && <p role="alert" className="workspace-feedback">{pickerError}</p>}
+          {(pickerError || pickerNotice) && <p role="alert" className="workspace-feedback">{pickerError || pickerNotice}</p>}
           {pickerLoading && !pickerItems.length ? <div className="loading-state">正在读取采集商品…</div>
             : !pickerItems.length ? <div className="empty-state"><h2>没有可选择的商品</h2><p>这里只显示 Amazon 采集商品；已转入产品箱的来源也可以加入同款组。</p></div>
             : <div className="product-group-picker-grid">
