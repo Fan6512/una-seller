@@ -524,7 +524,8 @@ func (s *Store) AddProductGroupMember(ctx context.Context, owner, groupID, sourc
 		return ProductGroup{}, err
 	}
 	_, err = tx.Exec(ctx, `UPDATE app.product_groups SET revision=revision+1,
-		facts_version=facts_version+1,input_digest=$3,updated_at=now()
+		facts_version=facts_version+CASE WHEN input_digest IS DISTINCT FROM $3 THEN 1 ELSE 0 END,
+		input_digest=$3,updated_at=now()
 		WHERE id=$1::uuid AND owner_user_id=$2::uuid`, groupID, owner, digest)
 	if err != nil {
 		return ProductGroup{}, err
@@ -591,7 +592,8 @@ func (s *Store) RemoveProductGroupMember(ctx context.Context, owner, groupID, me
 		return err
 	}
 	_, err = tx.Exec(ctx, `UPDATE app.product_groups SET revision=revision+1,
-		facts_version=facts_version+1,input_digest=$3,updated_at=now()
+		facts_version=facts_version+CASE WHEN input_digest IS DISTINCT FROM $3 THEN 1 ELSE 0 END,
+		input_digest=$3,updated_at=now()
 		WHERE id=$1::uuid AND owner_user_id=$2::uuid`, groupID, owner, digest)
 	if err != nil {
 		return err
