@@ -63,9 +63,7 @@ func (a collectionAPI) productGroups(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if errors.Is(err, collections.ErrSourceAlreadyGrouped) {
-				var groupedErr *collections.SourceAlreadyGroupedError
-				_ = errors.As(err, &groupedErr)
-				writeProductGroupSourceAlreadyGrouped(w, groupedErr.SourceProductID)
+				writeProductGroupSourceAlreadyGrouped(w, productGroupConflictingSourceID(err))
 				return
 			}
 			if errors.Is(err, collections.ErrProductGroupConflict) {
@@ -199,9 +197,7 @@ func writeProductGroupError(w http.ResponseWriter, err error) {
 	case errors.Is(err, collections.ErrNotFound):
 		writeError(w, 404, "product group or source product not found")
 	case errors.Is(err, collections.ErrSourceAlreadyGrouped):
-		var groupedErr *collections.SourceAlreadyGroupedError
-		_ = errors.As(err, &groupedErr)
-		writeProductGroupSourceAlreadyGrouped(w, groupedErr.SourceProductID)
+		writeProductGroupSourceAlreadyGrouped(w, productGroupConflictingSourceID(err))
 	case errors.Is(err, collections.ErrProductGroupConflict):
 		writeProductGroupRevisionConflict(w)
 	case errors.Is(err, collections.ErrProductGroupInvalid):
@@ -209,6 +205,14 @@ func writeProductGroupError(w http.ResponseWriter, err error) {
 	default:
 		writeError(w, 500, "product group operation failed")
 	}
+}
+
+func productGroupConflictingSourceID(err error) string {
+	var groupedErr *collections.SourceAlreadyGroupedError
+	if errors.As(err, &groupedErr) && groupedErr != nil {
+		return groupedErr.SourceProductID
+	}
+	return ""
 }
 
 func writeProductGroupSourceAlreadyGrouped(w http.ResponseWriter, sourceProductID string) {
