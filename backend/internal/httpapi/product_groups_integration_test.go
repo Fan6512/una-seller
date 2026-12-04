@@ -93,13 +93,14 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 	}
 
 	var groupedConflict struct {
-		Error string `json:"error"`
-		Code  string `json:"code"`
+		Error           string `json:"error"`
+		Code            string `json:"code"`
+		SourceProductID string `json:"source_product_id"`
 	}
 	groupedCreate := request(ownerHandler, http.MethodPost, "/api/v1/product-groups", body,
 		"Bearer owner-session", "application/json")
 	if err = json.Unmarshal(groupedCreate.Body.Bytes(), &groupedConflict); err != nil ||
-		groupedConflict.Code != "SOURCE_ALREADY_GROUPED" {
+		groupedConflict.Code != "SOURCE_ALREADY_GROUPED" || groupedConflict.SourceProductID == "" || !strings.Contains(body, groupedConflict.SourceProductID) {
 		t.Fatalf("create should identify an already-grouped source: %+v err=%v", groupedConflict, err)
 	}
 
@@ -139,8 +140,8 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 		Code  string `json:"code"`
 	}{}
 	if err = json.Unmarshal(duplicateMember.Body.Bytes(), &groupedConflict); err != nil ||
-		groupedConflict.Code != "SOURCE_ALREADY_GROUPED" {
-		t.Fatalf("member add should identify an already-grouped source: %+v err=%v", groupedConflict, err)
+		groupedConflict.Code != "SOURCE_ALREADY_GROUPED" || groupedConflict.SourceProductID != ownedSources[0].ID {
+		t.Fatalf("member add should identify the already-grouped source: %+v err=%v", groupedConflict, err)
 	}
 
 	fourthSource := saveHTTPProductGroupSource(t, ctx, store, owner, 4)
