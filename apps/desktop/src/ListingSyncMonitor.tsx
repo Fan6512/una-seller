@@ -207,7 +207,7 @@ export default function ListingSyncMonitor() {
               ...(partial > 0 ? ["部分响应 " + partial] : []),
               ...(reviewScopes > 0 ? ["待核实 " + reviewScopes] : []),
               ...(failedScopes > 0 ? ["失败 " + failedScopes] : []),
-              "后台运行 · 关闭客户端不影响",
+              ...(executingTasks.length > 0 ? ["后台运行 · 关闭客户端不影响"] : reviewScopes > 0 ? ["等待核实"] : []),
             ].join(" · ");
           entry.handle.update(title, progress, description);
         }
