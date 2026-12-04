@@ -113,10 +113,10 @@ export default function ExpectedProfitPanel({order, scope, disabled, billingChec
       <button type="button" className="orders-table-action" disabled={disabled || busy || loading || !path}
         onClick={()=>setRefresh(n=>n+1)}>刷新</button>
       {data?.can_confirm && !editing && <button type="button" className="orders-table-action" disabled={disabled || busy || loading || needsRefresh}
-        onClick={()=>{setCostOnly(false);setNet(isEstimate?"":data.net_usd??"");setExtra(data.packing_cost_cny??data.extra_cny??"");setEditing(true);}}>核实净额</button>}
+        onClick={()=>{if(!data)return;setCostOnly(false);setNet(isEstimate?"":data.net_usd??"");setExtra(data.packing_cost_cny??data.extra_cny??"");setEditing(true);}}>核实净额</button>}
       {(data?.can_set_packing_cost || data?.can_set_extra_cost) && !editing && <button type="button" className="orders-table-action"
         disabled={disabled || busy || loading || needsRefresh}
-        onClick={()=>{setCostOnly(true);setNet("");setExtra(data.packing_cost_cny??data.extra_cny??"");setEditing(true);}}>编辑打包成本</button>}
+        onClick={()=>{if(!data)return;setCostOnly(true);setNet("");setExtra(data.packing_cost_cny??data.extra_cny??"");setEditing(true);}}>编辑打包成本</button>}
       {data?.has_confirmation && !editing && <details className="orders-finance-more">
         <summary>更多</summary>
         <button type="button" className="orders-table-action" disabled={disabled || busy || loading || needsRefresh}
