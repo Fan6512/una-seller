@@ -36,31 +36,38 @@ function taskProgress(task: ListingSyncTask) {
   return { count, total, ratio: total && total > 0 ? Math.min(0.99, count / total) : undefined };
 }
 
+function taskCounts(task: ListingSyncTask) {
+  const parts = ["保存 " + task.saved];
+  if (task.skipped > 0) parts.push("跳过 " + task.skipped);
+  if (task.partial > 0) parts.push("部分响应 " + task.partial);
+  const review = pendingReviewCount(task);
+  if (review > 0) parts.push("待核实 " + review);
+  return parts.join(" · ");
+}
+
 function taskDescription(task: ListingSyncTask) {
   const progress = taskProgress(task);
   const label = [task.store_nickname || "店铺", task.site_id, task.logistic_type].filter(Boolean).join(" · ");
-  const counts = "保存 " + task.saved + " · 跳过 " + task.skipped + " · 部分响应 " + task.partial +
-    " · 待核实 " + pendingReviewCount(task);
+  const counts = taskCounts(task);
   if (task.state === "needs_review") {
     const reason = task.review?.reason
       ? (reviewReasons[task.review.reason] ?? task.review.reason)
       : listingErrorMessage(task.error_code);
-    return label + " · 等待人工核实 · " + reason + " · " + counts;
+    return label + " · 待核实 · " + reason + " · " + counts;
   }
   if (task.state === "retry_wait") {
     const reason = task.error_code ? listingErrorMessage(task.error_code) : "";
-    return label + " · 等待自动重试" + (reason ? " · " + reason : "") + " · " + counts +
-      " · 服务器后台同步中，关闭客户端不影响同步";
+    return label + " · 等待重试" + (reason ? " · " + reason : "") + " · " + counts + " · 后台运行";
   }
   if (task.state === "queued" && !task.scan_complete && task.discovered === 0) {
-    return label + " · 任务排队中 · " + counts + " · 服务器后台同步中，关闭客户端不影响同步";
+    return label + " · 排队中 · " + counts + " · 后台运行";
   }
   if (!task.scan_complete) {
-    return label + " · 已发现 " + progress.count + "/" + (progress.total ?? "未知") +
-      " 件 · " + counts + " · 服务器后台同步中，关闭客户端不影响同步";
+    return label + " · 发现 " + progress.count + "/" + (progress.total ?? "未知") +
+      " · " + counts + " · 后台运行";
   }
-  return label + " · 已处理 " + task.processed + "/" + (progress.total ?? task.discovered) +
-    " 件 · " + counts + " · 服务器后台同步中，关闭客户端不影响同步";
+  return label + " · 处理 " + task.processed + "/" + (progress.total ?? task.discovered) +
+    " · " + counts + " · 后台运行";
 }
 
 function terminalResult(tasks: ListingSyncTask[]) {
@@ -74,21 +81,24 @@ function terminalResult(tasks: ListingSyncTask[]) {
     const reason = review.review?.reason
       ? (reviewReasons[review.review.reason] ?? review.review.reason)
       : listingErrorMessage(review.error_code);
+    const counts = taskCounts(review);
     return {
       kind: "warning" as const,
       title: "商品同步暂停，等待人工核实",
-      description: taskLabel(review) + " · " + reason + " · 保存 " + review.saved +
-        " · 跳过 " + review.skipped + " · 部分响应 " + review.partial + " · 待核实 " + pendingReviewCount(review),
+      description: taskLabel(review) + " · " + reason + " · " + counts,
     };
   }
   const total = tasks.reduce((sum, task) => sum + task.discovered, 0);
   const saved = tasks.reduce((sum, task) => sum + task.saved, 0);
   const skipped = tasks.reduce((sum, task) => sum + task.skipped, 0);
   const partialCount = tasks.reduce((sum, task) => sum + task.partial, 0);
+  const counts = ["共 " + total + " 件", "保存 " + saved];
+  if (skipped > 0) counts.push("跳过 " + skipped);
+  if (partialCount > 0) counts.push("部分响应 " + partialCount);
   return {
     kind: partial ? "warning" as const : "success" as const,
     title: partial ? "商品同步完成，部分商品需注意" : "商品同步完成",
-    description: "共 " + total + " 件 · 保存 " + saved + " · 跳过 " + skipped + " · 部分响应 " + partialCount,
+    description: counts.join(" · "),
   };
 }
 
@@ -188,11 +198,17 @@ export default function ListingSyncMonitor() {
           const reviewScopes = group.filter(task => task.state === "needs_review").length;
           const description = group.length === 1
             ? taskDescription(group[0]!)
-            : "全店全站点初始化 · 已完成 " + completedScopes + "/" + group.length +
-              " 个范围 · 已处理/发现 " + count + "/" + (knownTotals ? total : "未知") +
-              " 件 · 执行中 " + executingTasks.length + " · 待核实 " + reviewScopes +
-              " · 失败 " + failedScopes + " · 保存 " + saved + " · 跳过 " + skipped +
-              " · 部分响应 " + partial + " · 服务器后台同步中，关闭客户端不影响同步";
+            : [
+              "全店全站点",
+              "范围 " + completedScopes + "/" + group.length,
+              (detailProcessing ? "处理 " : "发现 ") + count + "/" + (knownTotals ? total : "未知"),
+              "保存 " + saved,
+              ...(skipped > 0 ? ["跳过 " + skipped] : []),
+              ...(partial > 0 ? ["部分响应 " + partial] : []),
+              ...(reviewScopes > 0 ? ["待核实 " + reviewScopes] : []),
+              ...(failedScopes > 0 ? ["失败 " + failedScopes] : []),
+              "后台运行",
+            ].join(" · ");
           entry.handle.update(title, progress, description);
         }
 

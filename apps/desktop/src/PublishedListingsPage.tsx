@@ -200,7 +200,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
     return "排队中";
   }
 
-  const stateLabel = status?.scopes_changed ? "店铺站点映射已变化，以下为旧任务进度"
+  const stateLabel = status?.scopes_changed ? "站点范围已变化"
     : status?.state === "completed" ? "全部站点初始化完成"
       : status?.state === "failed" ? "初始化有站点失败"
         : status?.state === "needs_review" ? "初始化暂停，等待人工核实"
