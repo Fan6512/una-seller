@@ -28,7 +28,10 @@ func TestNormalizeGroupObjectPreservesExactNumbers(t *testing.T) {
 }
 
 func TestNormalizeGroupObjectRequiresObject(t *testing.T) {
-	for _, raw := range []json.RawMessage{nil, []byte("null"), []byte("[]"), []byte(`"text"`)} {
+	if got, err := normalizeGroupObject(nil); err != nil || string(got) != "{}" {
+		t.Fatalf("empty facts should normalize to object: got=%s err=%v", got, err)
+	}
+	for _, raw := range []json.RawMessage{[]byte("null"), []byte("[]"), []byte(`"text"`)} {
 		if _, err := normalizeGroupObject(raw); err != ErrProductGroupInvalid {
 			t.Fatalf("normalize %q error=%v, want ErrProductGroupInvalid", raw, err)
 		}
