@@ -237,7 +237,8 @@ func TestAccountCredentialHTTPOwnerIsolationAndEncryptedPersistence(t *testing.T
 	body := `{"provider":"openai-compatible","base_url":"https://api.openai.com/v1","model":"gpt-4o-mini","api_key":"` + secret + `"}`
 	badPortBody := strings.Replace(body, "https://api.openai.com/v1", "https://api.openai.com:8443/v1", 1)
 	if result := call(owner, http.MethodPut, path, badPortBody, "http://tauri.localhost"); result.Code != http.StatusUnprocessableEntity ||
-		!strings.Contains(result.Body.String(), "AI API 地址仅支持标准 HTTPS 端口 443") || strings.Contains(result.Body.String(), secret) {
+		!strings.Contains(result.Body.String(), "AI API 地址仅支持标准 HTTPS 端口 443") || strings.Contains(result.Body.String(), secret) ||
+		strings.Contains(result.Body.String(), "api.openai.com") {
 		t.Fatalf("AI endpoint validation response was not actionable or exposed a credential: %d %s", result.Code, result.Body.String())
 	}
 	if result := call("", http.MethodPut, path, body, "http://tauri.localhost"); result.Code != 401 {
