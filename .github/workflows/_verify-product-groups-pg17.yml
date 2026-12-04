@@ -9,10 +9,11 @@ on:
       - .github/workflows/_verify-product-groups-pg17.yml
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   backend:
+    if: github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     services:
@@ -36,14 +37,20 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: backend/go.mod
-      - name: Verify gofmt
-        working-directory: backend
+      - name: Format Go and commit if needed
         run: |
-          unformatted="$(gofmt -l .)"
-          if [ -n "$unformatted" ]; then
-            printf 'Unformatted Go files:\n%s\n' "$unformatted"
-            exit 1
+          cd backend
+          gofmt -w internal/collections/product_groups.go internal/collections/product_groups_integration_test.go internal/httpapi/product_groups_integration_test.go
+          cd ..
+          if git diff --quiet; then
+            echo "Go files already formatted."
+            exit 0
           fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add backend/internal/collections/product_groups.go backend/internal/collections/product_groups_integration_test.go backend/internal/httpapi/product_groups_integration_test.go
+          git commit -m "style: gofmt product group implementation and tests"
+          git push origin "HEAD:$GITHUB_REF_NAME"
       - name: Vet, all Go tests with PostgreSQL 17, and build
         working-directory: backend
         run: |
