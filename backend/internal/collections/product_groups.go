@@ -16,6 +16,7 @@ import (
 
 var (
 	ErrProductGroupConflict = errors.New("product group has been updated")
+	ErrSourceAlreadyGrouped = errors.New("source product already belongs to an effective product group")
 	ErrProductGroupInvalid  = errors.New("invalid product group")
 	groupDimensionPattern   = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})(\.[0-9]{1,3})?$`)
 )
@@ -233,9 +234,10 @@ func groupMembers(ctx context.Context, queryer productGroupQuerier, owner, group
 	return members, inputIDs, rows.Err()
 }
 
-func isProductGroupUniqueViolation(err error) bool {
+func isSourceAlreadyGrouped(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" &&
+		pgErr.ConstraintName == "product_group_members_source_active_unique"
 }
 
 func (s *Store) CreateProductGroup(ctx context.Context, owner string, in ProductGroupInput) (ProductGroup, error) {
@@ -305,8 +307,8 @@ func (s *Store) CreateProductGroup(ctx context.Context, owner string, in Product
 			groupID, owner, member.SourceProductID, member.WorkingDraftID,
 			member.SourceTitle, member.MainImageURL)
 		if err != nil {
-			if isProductGroupUniqueViolation(err) {
-				return ProductGroup{}, ErrProductGroupConflict
+			if isSourceAlreadyGrouped(err) {
+				return ProductGroup{}, ErrSourceAlreadyGrouped
 			}
 			return ProductGroup{}, err
 		}
@@ -502,7 +504,7 @@ func (s *Store) AddProductGroupMember(ctx context.Context, owner, groupID, sourc
 		groupID, owner, sourceID).Scan(&existingID, &existingLifecycle)
 	switch {
 	case err == nil && existingLifecycle != "removed":
-		return ProductGroup{}, ErrProductGroupConflict
+		return ProductGroup{}, ErrSourceAlreadyGrouped
 	case err == nil:
 		_, err = tx.Exec(ctx, `UPDATE app.product_group_members SET lifecycle='active',
 			working_draft_source_product_id=$2::uuid,source_title_snapshot=$3,
@@ -516,7 +518,7 @@ func (s *Store) AddProductGroupMember(ctx context.Context, owner, groupID, sourc
 			groupID, owner, sourceID, workingDraftID, title, image)
 	}
 	if err != nil {
-		if isProductGroupUniqueViolation(err) {
+		if isSourceAlreadyGrouped(err) {
 			return ProductGroup{}, ErrProductGroupConflict
 		}
 		return ProductGroup{}, err
