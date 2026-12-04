@@ -93,7 +93,7 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create group: %v", err)
 	}
-	if group.Name != "Same product group" || len(group.Members) != 3 || group.Revision != 1 || group.FactsVersion != 1 || string(group.Candidates) != "{}" {
+	if group.Name != "Same product group" || len(group.Members) != 3 || group.Revision != 1 || group.FactsVersion != 1 || string(group.Candidates) != "{}" || len(group.InputDigest) != 64 {
 		t.Fatalf("unexpected created group: %+v", group)
 	}
 	workingDraftLinked := false
@@ -164,6 +164,31 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 		t.Fatalf("re-added member not active: %+v", group.Members)
 	}
 
+	// Source title/description/bullets are part of the group candidate input.
+	initialDigest := group.InputDigest
+	updatedSource := collections.Input{
+		Platform: "amazon", Site: "US", SourceURL: sources[0].SourceURL, Status: "complete",
+		Title: collections.Field[string]{Present: true, Value: "Updated source title"},
+		Description: collections.Field[string]{Present: true, Value: "Updated source description"},
+		BulletPoints: collections.Field[[]string]{Present: true, Value: []string{"Updated feature one", "Updated feature two"}},
+	}
+	if _, _, err = store.Save(ctx, owner, updatedSource); err != nil {
+		t.Fatalf("update effective source content: %v", err)
+	}
+	group, err = store.GetProductGroup(ctx, owner, group.ID)
+	if err != nil || group.Revision != 5 || group.FactsVersion != 5 ||
+		len(group.InputDigest) != 64 || group.InputDigest == initialDigest {
+		t.Fatalf("source content change did not invalidate group inputs: group=%+v err=%v", group, err)
+	}
+	changedDigest := group.InputDigest
+	if _, _, err = store.Save(ctx, owner, updatedSource); err != nil {
+		t.Fatalf("repeat unchanged source capture: %v", err)
+	}
+	group, err = store.GetProductGroup(ctx, owner, group.ID)
+	if err != nil || group.Revision != 5 || group.FactsVersion != 5 || group.InputDigest != changedDigest {
+		t.Fatalf("unchanged source capture changed digest/version: group=%+v err=%v", group, err)
+	}
+
 	updates := []collections.ProductGroupInput{
 		{Name: "Concurrent writer A", ProcurementRawText: "A", ProcurementConfirmedFacts: json.RawMessage("{\"material\":\"steel\"}"), PackageWeightG: productGroupStringPtr("850"), PurchaseCostCNY: productGroupStringPtr("16.80"), ExpectedRevision: group.Revision},
 		{Name: "Concurrent writer B", ProcurementRawText: "B", ProcurementConfirmedFacts: json.RawMessage("{\"material\":\"steel\"}"), PackageWeightG: productGroupStringPtr("850"), PurchaseCostCNY: productGroupStringPtr("16.80"), ExpectedRevision: group.Revision},
@@ -198,7 +223,7 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 		t.Fatalf("concurrent CAS results: successes=%d conflicts=%d", successes, conflicts)
 	}
 	group, err = store.GetProductGroup(ctx, owner, group.ID)
-	if err != nil || group.Revision != 5 || group.FactsVersion != 5 {
+	if err != nil || group.Revision != 6 || group.FactsVersion != 6 {
 		t.Fatalf("concurrent revision result: group=%+v err=%v", group, err)
 	}
 
@@ -222,7 +247,7 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 			activeOthers++
 		}
 	}
-	if !transferredFound || activeOthers != 3 || group.FactsVersion != beforeFactsVersion || group.Revision != 6 {
+	if !transferredFound || activeOthers != 3 || group.FactsVersion != beforeFactsVersion || group.Revision != 7 {
 		t.Fatalf("transfer changed unrelated group state: %+v", group)
 	}
 	if again, createdAgain, promoteErr := store.Promote(ctx, owner, sources[1].ID, draft.Revision); promoteErr != nil || createdAgain || again.ID != promoted.ID {
@@ -244,7 +269,7 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 			unavailableFound = true
 		}
 	}
-	if !unavailableFound || group.Revision != 7 || group.FactsVersion != beforeFactsVersion+1 {
+	if !unavailableFound || group.Revision != 8 || group.FactsVersion != beforeFactsVersion+1 || len(group.InputDigest) != 64 {
 		t.Fatalf("source deletion did not preserve snapshot/version transition: group=%+v members=%+v", group, group.Members)
 	}
 	if own, getErr := store.GetOwnProduct(ctx, owner, promoted.ID); getErr != nil || own.ID != promoted.ID {
@@ -277,7 +302,7 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 			removedSourcePreserved = true
 		}
 	}
-	if !removedSourcePreserved || group.Revision != 8 || group.FactsVersion != beforeFactsVersion+2 {
+	if !removedSourcePreserved || group.Revision != 9 || group.FactsVersion != beforeFactsVersion+2 || len(group.InputDigest) != 64 {
 		t.Fatalf("source deletion overwrote removed lifecycle or bumped facts: %+v", group)
 	}
 }
