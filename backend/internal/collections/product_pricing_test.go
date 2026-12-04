@@ -12,15 +12,17 @@ func pricingFixture() ProductPricingSettings {
 }
 
 func TestProductPricingDecimalPackageContext(t *testing.T) {
+	// quoteTarget unit inputs only: product/SKU callers always pass one item cost
+	// with packages=1, so these cases do not model a combined multi-item quote.
 	for _, tc := range []struct {
 		name, cost, fee, profit, fx string
 		packages                    int
 		want                        string
 	}{
 		{"one item one package", "10", "2", "20", "7", 1, "2.0571"},
-		{"multiple items one package aggregated cost", "30", "2", "20", "7", 1, "5.4857"},
-		{"multiple SKUs one package aggregated cost", "50", "2", "20", "7", 1, "8.9143"},
-		{"two evidenced packages", "30", "2", "20", "7", 2, "5.8286"},
+		{"higher cost one package fee", "30", "2", "20", "7", 1, "5.4857"},
+		{"highest cost one package fee", "50", "2", "20", "7", 1, "8.9143"},
+		{"explicit package count two", "30", "2", "20", "7", 2, "5.8286"},
 		{"final half rounds once", "0.0001", "0", "0", "2", 1, "0.0001"},
 		{"no intermediate rounding", "0.0001", "0.0001", "33.3333", "3.123456", 1, "0.0001"},
 		{"large exact decimals", "999999999999.9999", "0.0001", "99.9999", "9.999999", 1, "199999919999.9920"},
@@ -150,5 +152,44 @@ func TestProductPricingLegacyIdentityUpgradeKeepsFrozenBasis(t *testing.T) {
 	got := priceListing(s, upgraded, old, true, time.Now())
 	if (*got.Variants)[0].Pricing.Basis.SettingsRevision != 1 || *(*got.Variants)[0].TargetNetProceedsUSD != *(*old.Variants)[0].TargetNetProceedsUSD {
 		t.Fatal("adding stable identity rewrote a frozen legacy snapshot")
+	}
+}
+
+// Product and SKU quotes are independent: each one adds exactly one package fee
+// to its own purchase cost. There is no combined-quote context in this path, so
+// two products sharing a parcel must not aggregate into one 52 CNY quote.
+func TestProductPricingEachProductAddsOnePackageFee(t *testing.T) {
+	s := ProductPricingSettings{PackageFeeCNY: "2", Revision: 1, FXMode: "manual",
+		FX: ProductPricingFX{Mode: "manual", Available: true, Rate: "1", Source: "manual"},
+		Tiers: []ProductPricingTier{{MinPurchaseCNY: "0", ProfitRatePercent: "0"}}}
+	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct{ name, cost, want string }{
+		{"A 20+2", "20", "22.0000"},
+		{"B 30+2", "30", "32.0000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := priceListing(s, ListingFields{PurchasePrice: tc.cost, PurchaseCurrency: "CNY"}, ListingFields{}, false, now)
+			if got.Pricing == nil || got.Pricing.Mode != "auto" || got.Pricing.Basis == nil ||
+				got.Pricing.Basis.PackageCount != 1 || got.Pricing.Basis.PackingFeePerPackageCNY != "2" ||
+				got.TargetNetProceedsUSD == nil || *got.TargetNetProceedsUSD != tc.want {
+				t.Fatalf("quote %s CNY: %+v", tc.cost, got.Pricing)
+			}
+		})
+	}
+	// Two SKUs priced together still keep their own package fee each.
+	both := priceListing(s, ListingFields{PurchaseCurrency: "CNY", Variants: &[]ListingVariant{
+		{VariantID: "a", PurchaseCostCNY: new("20")},
+		{VariantID: "b", PurchaseCostCNY: new("30")},
+	}}, ListingFields{}, false, now)
+	rows := *both.Variants
+	if rows[0].TargetNetProceedsUSD == nil || *rows[0].TargetNetProceedsUSD != "22.0000" ||
+		rows[1].TargetNetProceedsUSD == nil || *rows[1].TargetNetProceedsUSD != "32.0000" {
+		t.Fatalf("variant quotes were aggregated instead of priced per item: %+v", rows)
+	}
+	for _, row := range rows {
+		if row.Pricing == nil || row.Pricing.Basis == nil ||
+			row.Pricing.Basis.PackageCount != 1 || row.Pricing.Basis.PackingFeePerPackageCNY != "2" {
+			t.Fatalf("variant package basis changed: %+v", row.Pricing)
+		}
 	}
 }
