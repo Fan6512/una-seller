@@ -320,7 +320,6 @@ test("published metadata localizes labels and official choices without translati
   assert.equal(publishedChoiceLabel("SALE_FORMAT", "Unit", {}), "单件");
 });
 
-
 test("product library date presets and added timestamps use Beijing calendar time",()=>{
   const beforeMidnight=new Date("2026-12-04T15:59:59.000Z");
   const beijingMidnight=new Date("2026-12-04T16:00:00.000Z");

@@ -91,7 +91,7 @@ func (a collectionAPI) ownProducts(w http.ResponseWriter, r *http.Request) {
 	}
 	filter, err := parseOwnProductListFilter(r)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid product added-time filter")
+		writeError(w, http.StatusBadRequest, "加入产品库时间筛选或排序条件无效")
 		return
 	}
 	items, err := a.store.ListOwnProducts(r.Context(), owner, q, filter, limit, offset)

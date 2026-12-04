@@ -520,7 +520,6 @@
   .product-group-member button { grid-column: 2; justify-self: start; }
 }
 
-
 /* WB-02: compact product-library added-time filters. */
 .product-list-filters {
   display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr);

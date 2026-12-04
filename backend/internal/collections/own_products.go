@@ -131,6 +131,9 @@ func (s *Store) ListOwnProducts(ctx context.Context, owner, q string, filter Own
 	if filter.CreatedBefore != nil {
 		createdBefore = *filter.CreatedBefore
 	}
+	// Keep optional date bounds in one parameterized query for now. A generic
+	// plan may scan more owner rows for a narrow date range; use conditional
+	// predicates only if measured product-library scale warrants it.
 	rows, err := s.DB.Query(ctx, `SELECT id::text,source_product_id::text,title,source_platform,source_site,price::text,
     currency,CASE WHEN listing_fields ? 'images'
       THEN NULLIF(listing_fields->'images'->0->>'url','')

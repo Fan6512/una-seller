@@ -29,23 +29,29 @@ func TestOwnProductAddedDateFiltersUseBeijingBoundariesAndStableSort(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.DB.Close()
+	t.Cleanup(store.DB.Close)
 	if err = migrations.Apply(ctx, store.DB); err != nil {
 		t.Fatal(err)
 	}
 
-	owner := "2a9c0000-0000-4000-8000-000000000091"
-	other := "2a9c0000-0000-4000-8000-000000000092"
-	for _, id := range []string{owner, other} {
-		if _, err = store.DB.Exec(ctx, `INSERT INTO app.users(id) VALUES($1::uuid) ON CONFLICT(id) DO NOTHING`, id); err != nil {
+	// Create fresh owners; never adopt an existing row on a UUID collision.
+	// Register each cleanup immediately, including when later setup fails.
+	createOwner := func() string {
+		t.Helper()
+		var id string
+		if err := store.DB.QueryRow(ctx, `INSERT INTO app.users(id) VALUES(gen_random_uuid()) RETURNING id::text`).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() {
+			cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if _, err := store.DB.Exec(cleanup, `DELETE FROM app.users WHERE id=$1::uuid`, id); err != nil {
+				t.Errorf("cleanup test owner %s: %v", id, err)
+			}
+		})
+		return id
 	}
-	defer func() {
-		cleanup := context.Background()
-		_, _ = store.DB.Exec(cleanup, `DELETE FROM app.own_products WHERE owner_user_id IN ($1::uuid,$2::uuid)`, owner, other)
-		_, _ = store.DB.Exec(cleanup, `DELETE FROM app.users WHERE id IN ($1::uuid,$2::uuid)`, owner, other)
-	}()
+	owner, other := createOwner(), createOwner()
 
 	insert := func(user, title string, created time.Time) string {
 		t.Helper()
@@ -57,6 +63,13 @@ func TestOwnProductAddedDateFiltersUseBeijingBoundariesAndStableSort(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() {
+			cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if _, err := store.DB.Exec(cleanup, `DELETE FROM app.own_products WHERE id=$1::uuid AND owner_user_id=$2::uuid`, id, user); err != nil {
+				t.Errorf("cleanup test product %s: %v", id, err)
+			}
+		})
 		return id
 	}
 	before := insert(owner, "before-beijing-day", time.Date(2026, 12, 3, 15, 59, 59, 0, time.UTC))
@@ -110,6 +123,8 @@ func TestOwnProductAddedDateFiltersUseBeijingBoundariesAndStableSort(t *testing.
 	assertIDs("/api/v1/products?created_to=2026-12-04&sort=created_at_asc", before, start, end)
 	assertIDs("/api/v1/products?sort=created_at_asc", before, start, end, after)
 	assertIDs("/api/v1/products", after, end, start, before)
+	assertIDs("/api/v1/products?q=day-start&created_from=2026-12-04&created_to=2026-12-04", start)
+	assertIDs("/api/v1/products?q=day-start&created_from=2026-12-05&created_to=2026-12-05", []string{}...)
 
 	for _, path := range []string{
 		"/api/v1/products?created_from=2026-02-30",
@@ -122,6 +137,9 @@ func TestOwnProductAddedDateFiltersUseBeijingBoundariesAndStableSort(t *testing.
 		}
 	}
 
+	// Compare real list responses before and after the edit in both directions.
+	descBefore, _ := readIDs("/api/v1/products")
+	ascBefore, _ := readIDs("/api/v1/products?sort=created_at_asc")
 	var createdBefore time.Time
 	if err = store.DB.QueryRow(ctx, `SELECT created_at FROM app.own_products WHERE id=$1::uuid AND owner_user_id=$2::uuid`, start, owner).Scan(&createdBefore); err != nil {
 		t.Fatal(err)
@@ -138,6 +156,9 @@ func TestOwnProductAddedDateFiltersUseBeijingBoundariesAndStableSort(t *testing.
 	if !createdBefore.Equal(createdAfter) {
 		t.Fatalf("editing changed created_at: before=%s after=%s", createdBefore, createdAfter)
 	}
+
+	assertIDs("/api/v1/products", descBefore...)
+	assertIDs("/api/v1/products?sort=created_at_asc", ascBefore...)
 
 	var indexExists bool
 	if err = store.DB.QueryRow(ctx, `SELECT to_regclass('app.own_products_owner_created_idx') IS NOT NULL`).Scan(&indexExists); err != nil {
