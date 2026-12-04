@@ -128,7 +128,7 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 	if _, err = store.AddProductGroupMember(ctx, owner, group.ID, foreignSource.ID, group.Revision); err != collections.ErrNotFound {
 		t.Fatalf("foreign source add: %v", err)
 	}
-	if _, err = store.AddProductGroupMember(ctx, owner, group.ID, sources[0].ID, group.Revision); err != collections.ErrSourceAlreadyGrouped {
+	if _, err = store.AddProductGroupMember(ctx, owner, group.ID, sources[0].ID, group.Revision); !errors.Is(err, collections.ErrSourceAlreadyGrouped) {
 		t.Fatalf("duplicate member must conflict, got %v", err)
 	}
 
