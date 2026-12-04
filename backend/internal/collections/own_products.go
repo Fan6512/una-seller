@@ -44,6 +44,13 @@ type OwnProductSummary struct {
 	Currency        *string   `json:"currency"`
 	MainImageURL    *string   `json:"main_image_url"`
 	UpdatedAt       time.Time `json:"updated_at"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+type OwnProductListFilter struct {
+	CreatedFrom   *time.Time
+	CreatedBefore *time.Time
+	Sort          string
 }
 
 type OwnProductEdit struct {
@@ -99,19 +106,39 @@ func (s *Store) GetOwnProduct(ctx context.Context, owner, id string) (OwnProduct
 	return p, nil
 }
 
-func (s *Store) ListOwnProducts(ctx context.Context, owner, q string, limit, offset int) ([]OwnProductSummary, error) {
+func (s *Store) ListOwnProducts(ctx context.Context, owner, q string, filter OwnProductListFilter, limit, offset int) ([]OwnProductSummary, error) {
 	if !ValidUserID(owner) {
 		return nil, ErrNotFound
 	}
 	if limit < 1 || limit > 100 || offset < 0 || offset > 100000 || len(q) > 200 {
 		return nil, fmt.Errorf("invalid paging")
 	}
+	orderBy := "created_at DESC,id DESC"
+	switch filter.Sort {
+	case "", "created_at_desc":
+	case "created_at_asc":
+		orderBy = "created_at ASC,id ASC"
+	default:
+		return nil, fmt.Errorf("invalid product sort")
+	}
+	if filter.CreatedFrom != nil && filter.CreatedBefore != nil && !filter.CreatedFrom.Before(*filter.CreatedBefore) {
+		return nil, fmt.Errorf("invalid created-at range")
+	}
+	var createdFrom, createdBefore any
+	if filter.CreatedFrom != nil {
+		createdFrom = *filter.CreatedFrom
+	}
+	if filter.CreatedBefore != nil {
+		createdBefore = *filter.CreatedBefore
+	}
 	rows, err := s.DB.Query(ctx, `SELECT id::text,source_product_id::text,title,source_platform,source_site,price::text,
     currency,CASE WHEN listing_fields ? 'images'
       THEN NULLIF(listing_fields->'images'->0->>'url','')
-      ELSE images->0->>'url' END,updated_at FROM app.own_products
+      ELSE images->0->>'url' END,updated_at,created_at FROM app.own_products
     WHERE owner_user_id=$1::uuid AND ($2='' OR title ILIKE '%'||$2||'%')
-    ORDER BY updated_at DESC,id DESC LIMIT $3 OFFSET $4`, owner, q, limit, offset)
+      AND ($3::timestamptz IS NULL OR created_at >= $3::timestamptz)
+      AND ($4::timestamptz IS NULL OR created_at < $4::timestamptz)
+    ORDER BY `+orderBy+` LIMIT $5 OFFSET $6`, owner, q, createdFrom, createdBefore, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +147,7 @@ func (s *Store) ListOwnProducts(ctx context.Context, owner, q string, limit, off
 	for rows.Next() {
 		var item OwnProductSummary
 		if err = rows.Scan(&item.ID, &item.SourceProductID, &item.Title, &item.SourcePlatform, &item.SourceSite,
-			&item.Price, &item.Currency, &item.MainImageURL, &item.UpdatedAt); err != nil {
+			&item.Price, &item.Currency, &item.MainImageURL, &item.UpdatedAt, &item.CreatedAt); err != nil {
 			return nil, err
 		}
 		result = append(result, item)
