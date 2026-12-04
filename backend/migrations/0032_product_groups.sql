@@ -103,6 +103,7 @@ BEGIN
         UPDATE app.product_groups
         SET revision = revision + 1,
             facts_version = facts_version + 1,
+            input_digest = '',
             updated_at = now()
         WHERE id = NEW.group_id AND owner_user_id = NEW.owner_user_id;
     END IF;
