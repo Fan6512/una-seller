@@ -558,7 +558,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
           </label>
           {(pickerError || pickerNotice) && <p role="alert" className="workspace-feedback">{pickerError || pickerNotice}</p>}
           {pickerLoading && !pickerItems.length ? <div className="loading-state">正在读取采集商品…</div>
-            : !pickerItems.length ? <div className="empty-state"><h2>没有可选择的商品</h2><p>这里只显示尚未转入产品箱、且未加入其他有效同款组的 Amazon 采集商品。</p></div>
+            : !pickerItems.length ? <div className="empty-state"><h2>没有可选择的商品</h2><p>已转入产品箱或已属于其他有效同款组的来源会显示为禁用项；只有仍在采集箱且未分组的 Amazon 来源可以选择。</p></div>
             : <div className="product-group-picker-grid">
               {pickerItems.map(item => {
                 const checked = pickerSelected.has(item.id);

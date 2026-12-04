@@ -69,8 +69,9 @@ func (s *Store) Delete(ctx context.Context, owner, id string) error {
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	// The FK trigger marks effective members unavailable and invalidates their
-	// facts version. Recompute the digest against the remaining effective sources.
+	// FK triggers mark active collection members unavailable and invalidate their
+	// facts version. Transferred/removed rows remain history. Recompute the digest
+	// against the remaining active sources.
 	for _, groupID := range groupIDs {
 		digest, digestErr := productGroupInputDigest(ctx, tx, owner, groupID)
 		if errors.Is(digestErr, ErrNotFound) {

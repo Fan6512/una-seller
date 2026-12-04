@@ -74,7 +74,7 @@ REVOKE ALL ON app.product_group_members FROM PUBLIC;
 COMMENT ON TABLE app.product_groups IS
     'User-owned same-product groups; procurement/package facts and candidate progress live on the group.';
 COMMENT ON TABLE app.product_group_members IS
-    'One effective group per source; source deletion preserves title/image snapshots and independent products.';
+    'One active group per source; transferred rows are history; source deletion preserves title/image snapshots and independent products.';
 
 -- The FK action keeps the member row and its snapshot; this trigger records the
 -- lifecycle transition. Removed members remain removed if their source is later deleted.
