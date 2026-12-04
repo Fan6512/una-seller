@@ -24,6 +24,7 @@ import OrdersPage from "./OrdersPage";
 import OperationsPage from "./OperationsPage";
 import WorkingDraftEditor from "./WorkingDraftEditor";
 import OwnProductsPage from "./OwnProductsPage";
+import ProductGroupsPage from "./ProductGroupsPage";
 import { approveCollection } from "./ownProducts";
 import { approvalBlockReason, countApprovalOutcomes, type ApprovalOutcome } from "./workbenchRules";
 import DesktopUpdates, { useDesktopUpdates } from "./DesktopUpdates";
@@ -258,7 +259,7 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
   feedbackSound: boolean; setFeedbackSound: (enabled: boolean) => void;
 }) {
   const [section, setSection] = useState<DesktopSection>("operations");
-  const [workspaceTab,setWorkspaceTab] = useState<"inbox"|"products">("inbox");
+  const [workspaceTab,setWorkspaceTab] = useState<"inbox"|"products"|"groups">("inbox");
   const inboxWorkspaceRef = useRef<HTMLDivElement>(null);
   const inboxSplit = useWorkbenchSplit("una-seller:workbench-split:inbox");
   const [showTransferred,setShowTransferred] = useState(false);
@@ -267,14 +268,17 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
   const [approveNotice,setApproveNotice] = useState("");
   const [draftDirty,setDraftDirty] = useState(false);
   const [ownDirty,setOwnDirty] = useState(false);
+  const [groupDirty,setGroupDirty] = useState(false);
   const draftDirtyRef = useRef(false);
   const ownDirtyRef = useRef(false);
-  const closeGuardState = useRef({ workspaceTab, draftDirty: false, ownDirty: false, approving: false });
+  const groupDirtyRef = useRef(false);
+  const closeGuardState = useRef({ workspaceTab, draftDirty: false, ownDirty: false, groupDirty: false, approving: false });
   useLayoutEffect(() => {
     closeGuardState.current = {
       workspaceTab,
       draftDirty: draftDirtyRef.current,
       ownDirty: ownDirtyRef.current,
+      groupDirty: groupDirtyRef.current,
       approving,
     };
   }, [workspaceTab, draftDirty, ownDirty, approving]);
@@ -288,8 +292,14 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
     closeGuardState.current.ownDirty = dirty;
     setOwnDirty(dirty);
   }, []);
+  const updateGroupDirty = useCallback((dirty: boolean) => {
+    groupDirtyRef.current = dirty;
+    closeGuardState.current.groupDirty = dirty;
+    setGroupDirty(dirty);
+  }, []);
   const inboxSaveAction = useRef<WorkbenchSaveAction | null>(null);
   const ownSaveAction = useRef<WorkbenchSaveAction | null>(null);
+  const groupSaveAction = useRef<WorkbenchSaveAction | null>(null);
   const pendingLeaveAction = useRef<(() => void) | null>(null);
   const [leaveDialogOpen,setLeaveDialogOpen] = useState(false);
   const [leaveBusy,setLeaveBusy] = useState(false);
@@ -327,7 +337,8 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
     void currentWindow.onCloseRequested(event => {
       const state = closeGuardState.current;
       const dirty = (state.workspaceTab === "inbox" && state.draftDirty) ||
-        (state.workspaceTab === "products" && state.ownDirty);
+        (state.workspaceTab === "products" && state.ownDirty) ||
+        (state.workspaceTab === "groups" && state.groupDirty);
       if (!state.approving && !dirty) return;
       event.preventDefault();
       if (state.approving) {
@@ -379,9 +390,13 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
   const registerOwnSave = useCallback((save: WorkbenchSaveAction | null) => {
     ownSaveAction.current = save;
   }, []);
+  const registerGroupSave = useCallback((save: WorkbenchSaveAction | null) => {
+    groupSaveAction.current = save;
+  }, []);
   const requestLeave: WorkbenchLeaveRequest = (action, dirtyOverride) => {
     if (approving || leaveBusy) return;
-    const dirty = dirtyOverride ?? (workspaceTab === "inbox" ? draftDirtyRef.current : ownDirtyRef.current);
+    const dirty = dirtyOverride ?? (workspaceTab === "inbox" ? draftDirtyRef.current
+      : workspaceTab === "products" ? ownDirtyRef.current : groupDirtyRef.current);
     if (dirty) {
       pendingLeaveAction.current = action;
       setLeaveError("");
@@ -396,7 +411,8 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
     // Clear the synchronous close-guard refs before Tauri replays the close
     // request; React state/effects may not have committed yet.
     if (workspaceTab === "inbox") updateDraftDirty(false);
-    else updateOwnDirty(false);
+    else if (workspaceTab === "products") updateOwnDirty(false);
+    else updateGroupDirty(false);
     setLeaveDialogOpen(false);
     setLeaveError("");
     action?.();
@@ -408,7 +424,8 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
   };
   const saveAndLeave = async () => {
     if (approving || leaveBusy) return;
-    const save = workspaceTab === "inbox" ? inboxSaveAction.current : ownSaveAction.current;
+    const save = workspaceTab === "inbox" ? inboxSaveAction.current
+      : workspaceTab === "products" ? ownSaveAction.current : groupSaveAction.current;
     if (!save) {
       setLeaveError("编辑器尚未准备好保存，请稍后重试或取消离开。");
       return;
@@ -655,9 +672,14 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
         </div>
         <div className="workbench-tabs" role="tablist" aria-label="工作台分区">
           <button type="button" role="tab" aria-selected={workspaceTab==="inbox"} onClick={()=>requestLeave(()=>{setChecked(new Set());setWorkspaceTab("inbox");})}>采集箱</button>
+          <button type="button" role="tab" aria-selected={workspaceTab==="groups"} onClick={()=>requestLeave(()=>{setChecked(new Set());setWorkspaceTab("groups");})}>同款组</button>
           <button type="button" role="tab" aria-selected={workspaceTab==="products"} onClick={()=>requestLeave(()=>{setChecked(new Set());setWorkspaceTab("products");})}>产品箱</button>
         </div>
-        {workspaceTab==="products"? <OwnProductsPage onDirtyChange={updateOwnDirty} onRegisterSave={registerOwnSave} onRequestLeave={requestLeave} /> : <>
+        {workspaceTab==="products"
+          ? <OwnProductsPage onDirtyChange={updateOwnDirty} onRegisterSave={registerOwnSave} onRequestLeave={requestLeave} />
+          : workspaceTab==="groups"
+            ? <ProductGroupsPage onDirtyChange={updateGroupDirty} onRegisterSave={registerGroupSave} onRequestLeave={requestLeave} />
+            : <>
         <div className="workbench-approval">
           <label><input type="checkbox" checked={showTransferred} disabled={approving}
             onClick={e=>{if(draftDirtyRef.current){e.preventDefault();requestLeave(()=>{setShowTransferred(v=>!v);setOffset(0);setChecked(new Set());},true);}}}
