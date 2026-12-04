@@ -233,3 +233,58 @@ func TestBillingEstimatedNetZeroCommissionShipmentCharge(t *testing.T) {
 		t.Fatal("non-null sale_fee accepted on non-MLB site")
 	}
 }
+
+func TestBillingEstimateCanRebind(t *testing.T) {
+	evidence := qualifiedBillingEstimateFixture()
+	net, ok := billingEstimatedNet(evidence, http.StatusUnauthorized, 1)
+	if !ok {
+		t.Fatal("qualified fixture rejected")
+	}
+	stored, err := newStoredBillingEstimate(*net, "current")
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := billingCollectionAttempt{Evidence: "current", Algorithm: billingEstimateAlgorithmVersion, State: "done"}
+	encode := func(v any) []byte {
+		t.Helper()
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	check := func(e storedBillingEstimate, a billingCollectionAttempt, anchor, order, pack, shipment string) bool {
+		return billingEstimateCanRebind(encode(e), encode(a), anchor, evidence.Scope, order, pack, shipment)
+	}
+	if !check(stored, attempt, "current", evidence.OrderID, evidence.PackID, evidence.ShipmentID) {
+		t.Fatal("current digest-verified completed estimate rejected")
+	}
+	if check(stored, attempt, "changed", evidence.OrderID, evidence.PackID, evidence.ShipmentID) ||
+		check(stored, attempt, "current", "99999", evidence.PackID, evidence.ShipmentID) ||
+		check(stored, attempt, "current", evidence.OrderID, "99999", evidence.ShipmentID) ||
+		check(stored, attempt, "current", evidence.OrderID, evidence.PackID, "99999") {
+		t.Fatal("stale or foreign estimate eligible for rebind")
+	}
+	for _, state := range []string{"pending", "billing_read", "review"} {
+		a := attempt
+		a.State = state
+		if check(stored, a, "current", evidence.OrderID, evidence.PackID, evidence.ShipmentID) {
+			t.Fatalf("unfinished attempt eligible: %s", state)
+		}
+	}
+	a := attempt
+	a.Algorithm = 2
+	if check(stored, a, "current", evidence.OrderID, evidence.PackID, evidence.ShipmentID) {
+		t.Fatal("legacy attempt eligible")
+	}
+	a = attempt
+	a.Evidence = "changed"
+	if check(stored, a, "current", evidence.OrderID, evidence.PackID, evidence.ShipmentID) {
+		t.Fatal("stale attempt eligible")
+	}
+	altered := stored
+	altered.Amount = "999.99"
+	if check(altered, attempt, "current", evidence.OrderID, evidence.PackID, evidence.ShipmentID) {
+		t.Fatal("invalid calculation digest eligible")
+	}
+}
