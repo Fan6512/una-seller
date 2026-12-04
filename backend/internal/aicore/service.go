@@ -10,9 +10,9 @@ import (
 )
 
 var (
-	ErrNotConfigured    = errors.New("AI capability is not configured")
-	ErrRateLimited      = errors.New("AI capability rate limited")
-	ErrInvalidRequest   = errors.New("invalid AI capability request")
+	ErrNotConfigured     = errors.New("AI capability is not configured")
+	ErrRateLimited       = errors.New("AI capability rate limited")
+	ErrInvalidRequest    = errors.New("invalid AI capability request")
 	ErrUnsupportedTarget = errors.New("unsupported translation target")
 )
 
