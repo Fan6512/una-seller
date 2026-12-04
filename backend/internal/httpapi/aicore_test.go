@@ -53,7 +53,7 @@ func TestAICoreAdaptersReuseExistingServices(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []any{map[string]any{
 				"finish_reason": "stop",
-				"message": map[string]string{"content": `{"ok":true}`},
+				"message":       map[string]string{"content": `{"ok":true}`},
 			}},
 		})
 	}))
