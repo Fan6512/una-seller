@@ -75,9 +75,6 @@ func (s *Service) ResolveTextGenerator(ctx context.Context, owner string) (TextG
 	if s == nil || s.resolver == nil {
 		return nil, ErrNotConfigured
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	generator, err := s.resolver.ResolveTextGenerator(ctx, owner)
 	if err != nil {
 		return nil, err
