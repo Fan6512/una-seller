@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Fan6512/una-seller/backend/internal/aicore"
 	"github.com/Fan6512/una-seller/backend/internal/collections"
 	"golang.org/x/text/unicode/norm"
 )
@@ -429,7 +430,7 @@ func parseAICopyTranslation(content, source string) (aiCopyTranslation, bool) {
 	return result, true
 }
 
-func (a collectionAPI) aiCopyHandler(service *AICopyService) http.HandlerFunc {
+func (a collectionAPI) aiCopyHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodPost {
@@ -443,21 +444,17 @@ func (a collectionAPI) aiCopyHandler(service *AICopyService) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		resolved := service
-		if a.accounts != nil {
-			var err error
-			resolved, err = a.accounts.AI(ctx, owner)
-			if errors.Is(err, errAccountCredentialRebind) {
-				writeError(w, http.StatusConflict, "账号 AI Key 已因云端加密密钥变更而失效，请进入账号管理重新绑定")
-				return
-			}
-			if err != nil {
-				writeError(w, http.StatusServiceUnavailable, "无法读取当前账号 AI 配置")
-				return
-			}
+		generator, err := a.aiCore.ResolveTextGenerator(ctx, owner)
+		if errors.Is(err, errAccountCredentialRebind) {
+			writeError(w, http.StatusConflict, "账号 AI Key 已因云端加密密钥变更而失效，请进入账号管理重新绑定")
+			return
 		}
-		if resolved == nil {
+		if errors.Is(err, aicore.ErrNotConfigured) {
 			writeError(w, http.StatusServiceUnavailable, "当前账号尚未绑定 AI 服务")
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "无法读取当前账号 AI 配置")
 			return
 		}
 		contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -520,14 +517,12 @@ func (a collectionAPI) aiCopyHandler(service *AICopyService) http.HandlerFunc {
 			data = facts
 		}
 
-		release, ok := resolved.acquire(owner, time.Now())
-		if !ok {
+		content, err := generator.Generate(ctx, aicore.GenerationRequest{SystemPrompt: prompt, Input: data})
+		if errors.Is(err, aicore.ErrRateLimited) {
 			w.Header().Set("Retry-After", "3")
 			writeError(w, http.StatusTooManyRequests, "AI 文案正在生成或请求过于频繁，请稍后重试")
 			return
 		}
-		defer release()
-		content, err := resolved.complete(ctx, prompt, data)
 		if r.Context().Err() != nil {
 			return
 		}

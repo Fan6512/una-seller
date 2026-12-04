@@ -229,7 +229,10 @@ func main() {
 	if store != nil {
 		db = store.DB
 	}
-	accounts, err := httpapi.NewAccountServices(db, os.Getenv("UNA_SELLER_SERVICE_CREDENTIALS_KEY"), os.Getenv("UNA_SELLER_SERVICE_CREDENTIALS_KEY_ID"), os.Getenv("AI_ALLOWED_BASE_URLS"))
+	if os.Getenv("AI_ALLOWED_BASE_URLS") != "" {
+		log.Print("WARNING: AI_ALLOWED_BASE_URLS is deprecated and ignored; account AI endpoints are restricted by public HTTPS destination validation, not a domain allowlist")
+	}
+	accounts, err := httpapi.NewAccountServices(db, os.Getenv("UNA_SELLER_SERVICE_CREDENTIALS_KEY"), os.Getenv("UNA_SELLER_SERVICE_CREDENTIALS_KEY_ID"))
 	if err != nil {
 		log.Fatalf("account credentials config: %v", err)
 	}
