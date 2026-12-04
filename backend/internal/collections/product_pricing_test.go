@@ -136,3 +136,19 @@ func TestProductPricingMissingInputsAndUntrustedBasis(t *testing.T) {
 		}
 	}
 }
+
+func TestProductPricingLegacyIdentityUpgradeKeepsFrozenBasis(t *testing.T) {
+	s := pricingFixture()
+	legacy := ListingFields{PurchasePrice: "10", PurchaseCurrency: "CNY", Variants: &[]ListingVariant{{SellerSKU: "legacy", Pricing: &ProductPricingState{Mode: "auto"}}}}
+	old := priceListing(s, legacy, ListingFields{}, false, time.Now())
+	upgraded := old
+	rows := append([]ListingVariant(nil), (*old.Variants)...)
+	rows[0].VariantID = "new-server-id"
+	upgraded.Variants = &rows
+	s.Revision = 2
+	s.PackageFeeCNY = "90"
+	got := priceListing(s, upgraded, old, true, time.Now())
+	if (*got.Variants)[0].Pricing.Basis.SettingsRevision != 1 || *(*got.Variants)[0].TargetNetProceedsUSD != *(*old.Variants)[0].TargetNetProceedsUSD {
+		t.Fatal("adding stable identity rewrote a frozen legacy snapshot")
+	}
+}

@@ -228,7 +228,7 @@ func priceListing(s ProductPricingSettings, fields, previous ListingFields, froz
 			var old ListingVariant
 			if previous.Variants != nil {
 				for _, o := range *previous.Variants {
-					if (v.VariantID != "" && v.VariantID == o.VariantID) || (v.VariantID == "" && o.VariantID == "" && sameLegacyVariant(*v, o)) {
+					if (v.VariantID != "" && v.VariantID == o.VariantID) || (o.VariantID == "" && sameLegacyVariant(*v, o)) {
 						old = o
 						break
 					}
@@ -244,12 +244,9 @@ func priceListing(s ProductPricingSettings, fields, previous ListingFields, froz
 func priceListingWithSettings(ctx context.Context, q pricingQuery, owner string, fields, previous ListingFields, frozen bool) (ListingFields, error) {
 	if frozen && fields.Variants != nil && previous.Variants != nil {
 		for _, v := range *fields.Variants {
-			if v.VariantID != "" {
-				continue
-			}
 			matches := 0
 			for _, o := range *previous.Variants {
-				if o.Pricing != nil && sameLegacyVariant(v, o) {
+				if o.VariantID == "" && o.Pricing != nil && sameLegacyVariant(v, o) {
 					matches++
 				}
 			}
