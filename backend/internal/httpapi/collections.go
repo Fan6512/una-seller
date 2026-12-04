@@ -52,6 +52,8 @@ func HandlerWithAccountServices(store *collections.Store, verifier IdentityVerif
 	mux.HandleFunc("/api/v1/account/service-configs", api.accountServiceConfigs(accounts))
 	mux.HandleFunc("/api/v1/account/service-configs/", api.accountServiceConfigAction(accounts))
 	mux.HandleFunc("/api/v1/account/product-pricing", api.productPricingSettings)
+	mux.HandleFunc("/api/v1/product-groups", api.productGroups)
+	mux.HandleFunc("/api/v1/product-groups/", api.productGroups)
 	s := storeAPI{auth: api, service: storeService, translator: translator, categoryDictionary: dictionary, accounts: accounts}
 	if translator != nil {
 		s.localizeCategoryAttributes = func(ctx context.Context, rules meli.CategoryRules) map[string]string {
@@ -67,7 +69,7 @@ func HandlerWithAccountServices(store *collections.Store, verifier IdentityVerif
 	mux.HandleFunc("/api/v1/stores/", s.storeAction)
 	mux.HandleFunc(meli.CallbackPath, s.callback)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/api/v1/account/") || strings.HasPrefix(r.URL.Path, "/api/v1/collections") || strings.HasPrefix(r.URL.Path, "/api/v1/stores") || strings.HasPrefix(r.URL.Path, "/api/v1/products") || r.URL.Path == "/api/v1/categories/predict" {
+		if r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/api/v1/account/") || strings.HasPrefix(r.URL.Path, "/api/v1/collections") || strings.HasPrefix(r.URL.Path, "/api/v1/stores") || strings.HasPrefix(r.URL.Path, "/api/v1/products") || strings.HasPrefix(r.URL.Path, "/api/v1/product-groups") || r.URL.Path == "/api/v1/categories/predict" {
 			// Chrome MV3 IDs are per-install; only accept syntactically valid
 			// extension origins, and only for the collection API. Store and OAuth
 			// routes stay Tauri-only. API access still requires a Bearer token.
@@ -84,7 +86,7 @@ func HandlerWithAccountServices(store *collections.Store, verifier IdentityVerif
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Vary", "Origin")
 				if (strings.HasPrefix(r.URL.Path, "/api/v1/collections") && allowedAppOrigin(origin)) ||
-					strings.HasPrefix(r.URL.Path, "/api/v1/products") || strings.HasPrefix(r.URL.Path, "/api/v1/account/") {
+					strings.HasPrefix(r.URL.Path, "/api/v1/products") || strings.HasPrefix(r.URL.Path, "/api/v1/product-groups") || strings.HasPrefix(r.URL.Path, "/api/v1/account/") {
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 				} else {
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
