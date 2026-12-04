@@ -309,7 +309,6 @@
 .orders-finance-grid dd { margin: 0; color: var(--ui-text,#34465d); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .orders-finance-note { margin: 0; color: var(--order-muted,#69798b); font-size: 12px; line-height: 1.5; }
 .orders-finance-risk { margin: 0; padding: 9px 11px; border-radius: 8px; background: var(--ui-warning-bg,#fff7e9); color: var(--ui-warning,#8a5b20); font-size: 12px; }
-.orders-finance-meta { margin: -4px 0 0; color: var(--order-muted); font-size: 11px; }
 .orders-finance-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
 .orders-finance-more { position: relative; }
 .orders-finance-more > summary { cursor: pointer; list-style: none; padding: 6px 9px; color: var(--order-muted); font-size: 12px; }
