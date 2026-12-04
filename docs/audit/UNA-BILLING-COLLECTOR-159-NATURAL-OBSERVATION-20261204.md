@@ -1,0 +1,102 @@
+# UNA-BILLING-COLLECTOR-159 自然轮次只读取证附录
+
+> 日期：2026-12-04（北京时间）
+> 范围：#159 生产部署后的自然 Collector 轮次观察；不包含故障注入、手动触发或重试路径测试。
+> 结论：四轮 journal 自然运行 PASS；ErrOrderBusy admission retry 为 NOT_EXERCISED；指定订单已在后续数据库观察中自然产生估算，但仍有 shipment membership 风险。
+
+## 1. 证据来源与安全边界
+
+1. **生产 journal 与服务状态**：由负责人本地受控环境在 `ubuntu@152.136.41.105` 执行 `journalctl` 只读查询和 `systemctl show`。窗口为 2026-12-04 01:15–07:50（北京时间）。仅提取脱敏的 Collector 聚合行与服务状态；未输出 Token、订单 ID、买家信息或其他原始日志正文。
+2. **生产数据库**：使用 Supabase 对 `app.meli_orders` 执行显式 `BEGIN READ ONLY` 查询；没有 INSERT、UPDATE、DELETE、迁移或任何生产写入。
+3. **运行边界**：未重启服务、未修改配置、未手动触发 Collector、未制造并发冲突、未写入预计净额或实际结算。
+
+生产运行身份沿用 #159 独立候选 `77566cbd1bfcc8bb377fb7067785ddab34f10d89`，PID `995488`。
+
+## 2. 四轮 journal 自然运行证据
+
+窗口内全部匹配到的汇总行共 4 条：
+
+| 轮次（北京时间） | result | targets | done | review | deferred | retries |
+|---|---:|---:|---:|---:|---:|---:|
+| 01:22:42 | ok | 6 | 6 | 0 | 0 | 0 |
+| 03:22:46 | ok | 10 | 10 | 0 | 0 | 0 |
+| 05:22:40 | ok | 7 | 5 | 2 | 0 | 0 |
+| 07:22:46 | ok | 10 | 9 | 1 | 0 | 0 |
+| **合计** | **4/4 ok** | **33** | **30** | **3** | **0** | **0** |
+
+四轮均满足：
+
+`targets = done + review + deferred`
+
+即 6=6+0+0、10=10+0+0、7=5+2+0、10=9+1+0。四轮间隔约两小时，无重复 pass、无漏轮。Review 是评估闸门分类，不是 Collector pass 失败。
+
+同一窗口的错误计数：`ErrOrderBusy=0`、`request_busy=0`。服务状态：
+
+- `ActiveState=active`
+- `MainPID=995488`
+- `NRestarts=0`
+
+## 3. 对 #159 重试修复的判定
+
+- 四轮 `retries=0`，窗口内没有触发 `ErrOrderBusy`。
+- 因此有界等待及 1/3/7 秒 admission retry 路径：**NOT_EXERCISED**。不能登记为重试路径 PASS，也没有理由为取得 PASS 而人为制造生产竞争。
+- 没有整批 deferred；四轮 deferred 均为 0。
+- 负责人指出 2026-12-03 19:29 曾观察到 `ErrOrderBusy → deferred=10`；该场景在本次四轮窗口未复现。
+- 未发现异常重试或计数膨胀。
+
+## 4. 与数据库观察的交叉核对
+
+在 2026-12-04 09:12（北京时间）的数据库快照中：
+
+- `meli_orders`：147 单。
+- Billing attempt：53 条，其中 done 48、review 5。
+- Estimate：48 条。
+- 对应四个自然轮次的 estimate `observed_at` 分组为 5、10、5、9，合计 29 条；journal 的四轮 `done` 合计为 30。两种来源的计数存在 **1 条差异**，当前证据不足以将其强行解释为同一口径，故单独记录为计数对账项，不影响 journal 对四轮 pass 的自洽判定。
+- 已核对的 durable billing/relation attempts 单笔最大均为 1。
+- 当时 jobs、dead、expired leases、DB lock waiters 均为 0。
+
+## 5. 09:22（北京时间）后的补充数据库观察
+
+此部分发生在上述 01:15–07:50 journal 窗口之后，单独登记，不混入前述四轮。
+
+截至 2026-12-04 09:29:51（北京时间）的只读快照：
+
+| 指标 | 数量 |
+|---|---:|
+| 订单 | 147 |
+| Billing attempts | 59 |
+| done | 53 |
+| review | 6 |
+| estimates | 53 |
+| 带 `shipment_membership_unknown` 风险的 estimates | 53 |
+
+数据库在 09:22:23 观察到额外一批 5 笔 estimate。指定订单 `2000019697477114` 已自然进入估算：
+
+- attempt state：`done`；algorithm：3。
+- durable billing attempts：1；relation attempts：1。
+- 估算金额：USD 7.90。
+- estimate `observed_at`：2026-12-04 09:22:23（北京时间）。
+- 风险：`shipment_membership_unknown`；Shipment 查询 HTTP 401，官方 `shipment_orders` 不可用，本地关联数量 1 不能替代官方完整归属证明。
+- `expected_profit_confirmation` 与 `order_profit_confirmation` 仍为空。
+
+因此，USD 7.90 是新算法生成的预计净回款估算，不是人工确认、实际结算或可直接用于利润计算的无风险净额。不得因 attempt state 为 done 而清除 shipment 风险；不得使用管理员 SQL 绕过正式 API 确认。
+
+## 6. 最终验收状态与后续动作
+
+| 验收项 | 结论 |
+|---|---|
+| 四轮自然 Collector pass | **PASS** |
+| 两小时节拍与轮次完整性 | **PASS** |
+| pass 计数自洽 | **PASS** |
+| 整批 deferred | **PASS（均为 0）** |
+| 服务运行与重启状态 | **PASS** |
+| ErrOrderBusy 重试路径 | **NOT_EXERCISED** |
+| journal done 与 DB estimate 行数对账 | **OPEN（差 1 条）** |
+| 指定订单自然估算 | **已取得，仍有 shipment membership 风险** |
+| 预计利润 / 实际结算确认 | **未确认，不得计算或写入** |
+
+不需要再次部署、重启、手动触发采集或重复运行 CI/PG17 测试。后续只在自然运行出现真实 `ErrOrderBusy` 时，利用聚合 `retries=N` 证据核验重试路径；指定订单则继续等待可验证的官方 Shipment 归属证据及既有正式 API 流程。
+
+---
+
+**证据解释原则：** `result=ok` 证明本轮 pass 正常返回；`done/review/deferred` 是本轮处理分类；`retries=0` 仅说明重试分支未触发。三者不得混为同一个验收结论。
