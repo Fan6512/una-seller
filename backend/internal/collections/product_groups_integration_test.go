@@ -257,7 +257,7 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 			activeOthers++
 		}
 	}
-	if !transferredFound || activeOthers != 3 || group.FactsVersion != beforeFactsVersion || group.Revision != 7 {
+	if !transferredFound || activeOthers != 3 || group.FactsVersion != beforeFactsVersion || group.Revision != 7 || len(group.InputDigest) != 64 {
 		t.Fatalf("transfer changed unrelated group state: %+v", group)
 	}
 	if again, createdAgain, promoteErr := store.Promote(ctx, owner, sources[1].ID, draft.Revision); promoteErr != nil || createdAgain || again.ID != promoted.ID {
