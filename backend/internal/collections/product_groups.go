@@ -33,7 +33,6 @@ func (e *SourceAlreadyGroupedError) Unwrap() error {
 	return ErrSourceAlreadyGrouped
 }
 
-
 type ProductGroup struct {
 	ID                        string               `json:"id"`
 	Name                      string               `json:"name"`
