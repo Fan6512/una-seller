@@ -97,7 +97,7 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 	if got := request(otherHandler, http.MethodGet, groupPath, "", "Bearer other-session", ""); got.Code != http.StatusNotFound {
 		t.Fatalf("foreign read status=%d body=%s", got.Code, got.Body.String())
 	}
-	if got := request(otherHandler, http.MethodPut, groupPath, "{\"name\":\"stolen\",\"purchase_info\":{},\"default_package\":{},\"expected_revision\":1}", "Bearer other-session", "application/json"); got.Code != http.StatusNotFound {
+	if got := request(otherHandler, http.MethodPut, groupPath, "{\"name\":\"stolen\",\"procurement_raw_text\":\"\",\"procurement_confirmed_facts\":{},\"expected_revision\":1}", "Bearer other-session", "application/json"); got.Code != http.StatusNotFound {
 		t.Fatalf("foreign update status=%d body=%s", got.Code, got.Body.String())
 	}
 	if got := request(otherHandler, http.MethodDelete, groupPath+"?expected_revision=1", "", "Bearer other-session", ""); got.Code != http.StatusNotFound {
