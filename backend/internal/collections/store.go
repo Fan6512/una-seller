@@ -23,16 +23,68 @@ func (s *Store) Delete(ctx context.Context, owner, id string) error {
 	if !ValidUserID(owner) || !ValidUserID(id) {
 		return ErrNotFound
 	}
-	tag, err := s.DB.Exec(ctx,
-		"DELETE FROM app.source_products WHERE id=$1::uuid AND owner_user_id=$2::uuid",
-		id, owner)
+	tx, err := s.DB.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	var sourceID string
+	err = tx.QueryRow(ctx, `SELECT id::text FROM app.source_products
+		WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`, id, owner).Scan(&sourceID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+
+	rows, err := tx.Query(ctx, `SELECT DISTINCT group_id::text
+		FROM app.product_group_members
+		WHERE owner_user_id=$1::uuid AND source_product_id=$2::uuid
+		ORDER BY group_id`, owner, id)
+	if err != nil {
+		return err
+	}
+	groupIDs := make([]string, 0)
+	for rows.Next() {
+		var groupID string
+		if err = rows.Scan(&groupID); err != nil {
+			rows.Close()
+			return err
+		}
+		groupIDs = append(groupIDs, groupID)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+
+	tag, err := tx.Exec(ctx, `DELETE FROM app.source_products
+		WHERE id=$1::uuid AND owner_user_id=$2::uuid`, id, owner)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	return nil
+	// The FK trigger marks effective members unavailable and invalidates their
+	// facts version. Recompute the digest against the remaining effective sources.
+	for _, groupID := range groupIDs {
+		digest, digestErr := productGroupInputDigest(ctx, tx, owner, groupID)
+		if errors.Is(digestErr, ErrNotFound) {
+			continue
+		}
+		if digestErr != nil {
+			return digestErr
+		}
+		if _, err = tx.Exec(ctx, `UPDATE app.product_groups SET input_digest=$3
+			WHERE id=$1::uuid AND owner_user_id=$2::uuid`, groupID, owner, digest); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 // Save is a single transaction. The unique key and row lock serialize recaptures.
@@ -160,6 +212,40 @@ func (s *Store) Save(ctx context.Context, owner string, in Input) (Product, bool
 		}
 		if err = insertVariantImages(ctx, tx, id, variantImageIDs, variantImageURLs, partial); err != nil {
 			return Product{}, false, err
+		}
+	}
+	// Source title, description and bullet changes invalidate group inputs in
+	// the migration trigger. Recompute the current digest before committing.
+	groupRows, groupErr := tx.Query(ctx, `SELECT DISTINCT group_id::text
+		FROM app.product_group_members
+		WHERE owner_user_id=$1::uuid AND source_product_id=$2::uuid
+		  AND lifecycle IN ('active','transferred')
+		ORDER BY group_id`, owner, id)
+	if groupErr != nil {
+		return Product{}, false, groupErr
+	}
+	groupIDs := make([]string, 0)
+	for groupRows.Next() {
+		var groupID string
+		if groupErr = groupRows.Scan(&groupID); groupErr != nil {
+			groupRows.Close()
+			return Product{}, false, groupErr
+		}
+		groupIDs = append(groupIDs, groupID)
+	}
+	groupErr = groupRows.Err()
+	groupRows.Close()
+	if groupErr != nil {
+		return Product{}, false, groupErr
+	}
+	for _, groupID := range groupIDs {
+		digest, digestErr := productGroupInputDigest(ctx, tx, owner, groupID)
+		if digestErr != nil {
+			return Product{}, false, digestErr
+		}
+		if _, groupErr = tx.Exec(ctx, `UPDATE app.product_groups SET input_digest=$3
+			WHERE id=$1::uuid AND owner_user_id=$2::uuid`, groupID, owner, digest); groupErr != nil {
+			return Product{}, false, groupErr
 		}
 	}
 	if err = tx.Commit(ctx); err != nil {
