@@ -26,7 +26,6 @@ export type OwnProduct = OwnProductSummary & {
   variants: CollectionVariant[];
   listing_fields: Partial<ListingFields>;
   revision: number;
-  created_at: string;
 };
 export class ProductRequestError extends Error {
   constructor(public readonly status: number, message: string) {
