@@ -124,7 +124,7 @@ func TestAICoreResolverScopesCredentialsAndCapabilitiesIndependently(t *testing.
 	accounts := &aicoreAccountServicesStub{
 		ai: ownerAI, translation: ownerTranslation, translationErr: translationErr,
 	}
-	core := newAccountAICore(accounts, defaultAI, defaultTranslation)
+	core := newAccountAICoreWithResolver(accounts, defaultAI, defaultTranslation)
 
 	generator, err := core.ResolveTextGenerator(ctx, "owner-a")
 	if err != nil || generator == nil || accounts.aiOwner != "owner-a" {
