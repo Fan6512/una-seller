@@ -51,3 +51,13 @@ test("a genuine zero is preserved while absent profit sources stay unavailable",
   assert.equal(estimated.value, "—");
   assert.equal(estimated.detail, "自动账单估算 · 0 笔");
 });
+
+test("missing order counts remain unknown rather than becoming zero", () => {
+  const [confirmed, estimated] = operationsFinancialCards({
+    ...sales,
+    profit_orders: null,
+    billing_estimated_orders: undefined,
+  }, "2026-12-05").slice(1);
+  assert.equal(confirmed.detail, "Seller Center · 待统计");
+  assert.equal(estimated.detail, "自动账单估算 · 待统计");
+});

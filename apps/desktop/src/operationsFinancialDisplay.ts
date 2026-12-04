@@ -6,9 +6,9 @@ export type OperationsFinancialSales = {
   scope_available: boolean;
   truncated: boolean;
   expected_profit_cny?: string | null;
-  profit_orders?: number;
+  profit_orders?: number | null;
   billing_estimated_profit_cny?: string | null;
-  billing_estimated_orders?: number;
+  billing_estimated_orders?: number | null;
 };
 
 export type OperationsFinancialMetric = {
@@ -34,14 +34,14 @@ export function operationsFinancialCards(
       id: "confirmed-profit",
       label: "已核实预计利润",
       value: available && sales?.expected_profit_cny != null ? "¥" + sales.expected_profit_cny : "—",
-      detail: available ? "Seller Center · " + (sales!.profit_orders ?? 0) + " 笔" : "暂无可用数据",
+      detail: available ? "Seller Center · " + (sales!.profit_orders == null ? "待统计" : sales!.profit_orders + " 笔") : "暂无可用数据",
     },
     {
       id: "billing-estimate",
       label: "账单估算利润",
       value: available && sales?.billing_estimated_profit_cny != null
         ? "¥" + sales.billing_estimated_profit_cny : "—",
-      detail: available ? "自动账单估算 · " + (sales!.billing_estimated_orders ?? 0) + " 笔" : "暂无可用数据",
+      detail: available ? "自动账单估算 · " + (sales!.billing_estimated_orders == null ? "待统计" : sales!.billing_estimated_orders + " 笔") : "暂无可用数据",
     },
   ];
 }
