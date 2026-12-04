@@ -78,8 +78,9 @@ TDD Route：off；post-change regression，金融路径必须有针对性测试�
 
 ### 提交与交付证据入口
 
-- 正常合并main：fea4de4e；阶段1B实现：df26afe4；旧SKU身份升级保留冻结依据修复及回归：9a58c463。
+- 正常合并main：fea4de4e；阶段1B实现：df26afe4；旧SKU身份升级保留冻结依据修复及回归：9a58c463。2026-12-04 复审合并 main `814a7530`（`53076230`，仅 FEATURE-STATUS 冲突）。
 - 旧SKU增加服务器稳定ID时，按已有唯一规格投影保留冻结依据；重复旧规格无法唯一识别时仍拒绝猜测，沿用升级提示。
 - 全量Linux Go/PG17及Windows路径门禁以[PR #160最新HEAD检查](https://github.com/Fan6512/una-seller/pull/160/checks)为最终入口；PR描述回填具体run与结论，不以阶段1A旧HEAD检查代替阶段1B。
 - GitHub首次未生成检查任务；保留Draft，关闭后重新打开触发既有reopened规则。未改工作流、构建门禁或发布配置。同HEAD重复触发时按最新有效run验收，取消的旧run不算通过。
-- 后续提交仅更新交付台账，业务代码仍为9a58c463。原工作区保持main及10项未跟踪内容；独立工作区提交后无未提交变更。
+- 2026-12-04 独立复审：新增 A=20+2=22、B=30+2=32 直接测试（`514f2e4e`），修正组合报价表述（`6c88c1bf`）并 gofmt（`77ea0c1e`）；CI run `47246499235` 的 Go Backend（gofmt/vet/全量测试/build/PG17）SUCCESS，Desktop Frontend 首次 headless Chrome fixture 在 30s 窗口内未产出期望 DOM、同 HEAD 重跑通过。
+- 后续提交仅更新交付台账与测试/文档，业务代码仍为9a58c463。原工作区保持main及10项未跟踪内容；独立工作区提交后无未提交变更。
