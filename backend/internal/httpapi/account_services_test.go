@@ -20,7 +20,7 @@ import (
 func newAccountTestManager(t *testing.T) *AccountServices {
 	t.Helper()
 	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{19}, 32))
-	s, err := NewAccountServices(&pgxpool.Pool{}, key, "", "https://api.vendor.example.org/v1")
+	s, err := NewAccountServices(&pgxpool.Pool{}, key, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,13 +59,19 @@ func TestAccountEndpointAndProviderValidation(t *testing.T) {
 	if err := s.validateAccountConfig("ai", good); err != nil {
 		t.Fatal(err)
 	}
+	custom := good
+	custom.BaseURL = "https://another-provider.example.org/v1"
+	if err := s.validateAccountConfig("ai", custom); err != nil {
+		t.Fatalf("custom public HTTPS provider rejected: %v", err)
+	}
 	for _, bad := range []string{
 		"http://api.vendor.example.org/v1", "https://127.0.0.1/v1",
 		"https://169.254.169.254/v1", "https://localhost/v1",
 		"https://api.vendor.example.org@localhost/v1",
 		"https://api.vendor.example.org/v1?redirect=1",
 		"https://api.vendor.example.org/v1/",
-		"https://api.vendor.example.org/v1//other",
+		"https://api.vendor.example.org/v1//other", "https://100.64.0.1/v1",
+		"https://[::ffff:127.0.0.1]/v1", "https://api.vendor.example.org/v1?",
 	} {
 		if safeAccountAIBaseURL(bad) {
 			t.Errorf("unsafe endpoint allowed: %s", bad)
@@ -73,7 +79,7 @@ func TestAccountEndpointAndProviderValidation(t *testing.T) {
 		c := good
 		c.BaseURL = bad
 		if err := s.validateAccountConfig("ai", c); err == nil {
-			t.Errorf("unlisted AI endpoint accepted: %s", bad)
+			t.Errorf("unsafe AI endpoint accepted: %s", bad)
 		}
 	}
 	for _, bad := range []string{"sk-\ntoken", "", strings.Repeat("x", 4097)} {
@@ -110,17 +116,17 @@ func TestAccountEndpointAndProviderValidation(t *testing.T) {
 }
 
 func TestAccountServicesRejectWeakEncryptionKey(t *testing.T) {
-	if _, err := NewAccountServices(&pgxpool.Pool{}, "not-base64", "", ""); err == nil {
+	if _, err := NewAccountServices(&pgxpool.Pool{}, "not-base64", ""); err == nil {
 		t.Fatal("weak key accepted")
 	}
-	if _, err := NewAccountServices(nil, base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)), "", ""); err == nil {
+	if _, err := NewAccountServices(nil, base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)), ""); err == nil {
 		t.Fatal("nil DB accepted")
 	}
 	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
-	if _, err := NewAccountServices(&pgxpool.Pool{}, key, strings.Repeat("v", 65), ""); err == nil {
+	if _, err := NewAccountServices(&pgxpool.Pool{}, key, strings.Repeat("v", 65)); err == nil {
 		t.Fatal("65-character encryption key ID accepted despite DB 64-character limit")
 	}
-	if _, err := NewAccountServices(&pgxpool.Pool{}, key, strings.Repeat("v", 64), ""); err != nil {
+	if _, err := NewAccountServices(&pgxpool.Pool{}, key, strings.Repeat("v", 64)); err != nil {
 		t.Fatalf("64-character encryption key ID rejected: %v", err)
 	}
 }
@@ -161,7 +167,7 @@ func TestAccountCredentialHTTPOwnerIsolationAndEncryptedPersistence(t *testing.T
 		}
 	}()
 	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{99}, 32))
-	services, err := NewAccountServices(store.DB, key, "", "")
+	services, err := NewAccountServices(store.DB, key, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +210,7 @@ func TestAccountCredentialHTTPOwnerIsolationAndEncryptedPersistence(t *testing.T
 		t.Fatal("secret leaked in raw PostgreSQL column")
 	}
 	// Changing the server key identifier cannot silently use old ciphertext.
-	rotated, err := NewAccountServices(store.DB, key, "v2", "")
+	rotated, err := NewAccountServices(store.DB, key, "v2")
 	if err != nil {
 		t.Fatal(err)
 	}

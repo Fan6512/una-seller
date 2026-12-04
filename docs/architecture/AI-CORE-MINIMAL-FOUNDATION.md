@@ -32,3 +32,7 @@ AI-03 通过 `TextGenerator.Generate` 执行成员标题、组级英文详情和
 ## 暂不建设
 
 不建设动态插件市场、独立微服务、Agent/复杂工作流引擎、通用计费平台或自动付费 Provider 切换。新 Provider 只在确有业务需求时以随主程序构建的适配器接入。
+
+## OpenAI 兼容协议与自定义地址
+
+文本生成统一使用 OpenAI Chat Completions（Bearer、model、messages、JSON Object 模式）。用户自填 Base URL、Model、Key，无需服务器白名单审批。仅接受公开 HTTPS 地址（标准 HTTPS 端口）；连接时检查 DNS 返回的每个 IP，拒绝私有、回环、链路本地、特殊用途地址，直接连接已校验 IP，保持 TLS 主机名校验，禁止代理及重定向。账号自有凭据路径采用此限制，部署管理员维护的固定服务配置不受本次变更影响。无 DNS 查询或真实请求发生在保存配置时。
