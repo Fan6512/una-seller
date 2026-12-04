@@ -1,0 +1,152 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Fan6512/una-seller/backend/internal/collections"
+	"github.com/Fan6512/una-seller/backend/migrations"
+)
+
+func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		if os.Getenv("CI") != "" {
+			t.Fatal("TEST_DATABASE_URL missing in CI")
+		}
+		t.Skip("requires disposable PostgreSQL 17")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	store, err := collections.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.DB.Close()
+	if err = migrations.Apply(ctx, store.DB); err != nil {
+		t.Fatal(err)
+	}
+
+	owner := "2a9c0000-0000-4000-8000-000000000171"
+	otherOwner := "2a9c0000-0000-4000-8000-000000000172"
+	defer func() {
+		cleanup := context.Background()
+		store.DB.Exec(cleanup, "DELETE FROM app.product_groups WHERE owner_user_id=$1::uuid", owner)
+		store.DB.Exec(cleanup, "DELETE FROM app.source_products WHERE owner_user_id=$1::uuid", owner)
+		store.DB.Exec(cleanup, "DELETE FROM app.source_products WHERE owner_user_id=$1::uuid", otherOwner)
+		store.DB.Exec(cleanup, "DELETE FROM app.users WHERE id IN ($1::uuid,$2::uuid)", owner, otherOwner)
+	}()
+
+	ownedSources := make([]collections.Product, 0, 3)
+	for i := 1; i <= 3; i++ {
+		ownedSources = append(ownedSources, saveHTTPProductGroupSource(t, ctx, store, owner, i))
+	}
+	foreignSource := saveHTTPProductGroupSource(t, ctx, store, otherOwner, 9)
+	ownerHandler := HandlerWithCollections(store, stubVerifier{id: owner})
+	otherHandler := HandlerWithCollections(store, stubVerifier{id: otherOwner})
+	request := func(handler http.Handler, method, path, body, bearer, contentType string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if bearer != "" {
+			req.Header.Set("Authorization", bearer)
+		}
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w
+	}
+	input := map[string]any{
+		"name": "HTTP same-product group",
+		"purchase_info": map[string]any{"raw_text": "supplier original text"},
+		"default_purchase_cost_cny": "16.80",
+		"default_package": map[string]any{"weight_g": "850"},
+		"source_product_ids": []string{ownedSources[0].ID, ownedSources[1].ID, ownedSources[2].ID},
+	}
+	bodyBytes, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(bodyBytes)
+	created := request(ownerHandler, http.MethodPost, "/api/v1/product-groups", body, "Bearer owner-session", "application/json")
+	if created.Code != http.StatusCreated || created.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("owner create status=%d headers=%v body=%s", created.Code, created.Header(), created.Body.String())
+	}
+	var createdResponse struct {
+		Group collections.ProductGroup \`json:"group"\`
+	}
+	if err = json.Unmarshal(created.Body.Bytes(), &createdResponse); err != nil || !collections.ValidUserID(createdResponse.Group.ID) {
+		t.Fatalf("invalid create response: %s err=%v", created.Body.String(), err)
+	}
+	groupID := createdResponse.Group.ID
+	groupPath := "/api/v1/product-groups/" + groupID
+
+	if got := request(ownerHandler, http.MethodGet, groupPath, "", "Bearer owner-session", ""); got.Code != http.StatusOK {
+		t.Fatalf("owner read status=%d body=%s", got.Code, got.Body.String())
+	}
+	if got := request(ownerHandler, http.MethodGet, "/api/v1/product-groups", "", "Bearer owner-session", ""); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), groupID) {
+		t.Fatalf("owner list status=%d body=%s", got.Code, got.Body.String())
+	}
+	if got := request(otherHandler, http.MethodGet, groupPath, "", "Bearer other-session", ""); got.Code != http.StatusNotFound {
+		t.Fatalf("foreign read status=%d body=%s", got.Code, got.Body.String())
+	}
+	if got := request(otherHandler, http.MethodPut, groupPath, "{\"name\":\"stolen\",\"purchase_info\":{},\"default_package\":{},\"expected_revision\":1}", "Bearer other-session", "application/json"); got.Code != http.StatusNotFound {
+		t.Fatalf("foreign update status=%d body=%s", got.Code, got.Body.String())
+	}
+	if got := request(otherHandler, http.MethodDelete, groupPath+"?expected_revision=1", "", "Bearer other-session", ""); got.Code != http.StatusNotFound {
+		t.Fatalf("foreign delete status=%d body=%s", got.Code, got.Body.String())
+	}
+	if got := request(otherHandler, http.MethodPost, groupPath+"/members", fmt.Sprintf("{\"source_product_id\":%q,\"expected_revision\":1}", foreignSource.ID), "Bearer other-session", "application/json"); got.Code != http.StatusNotFound {
+		t.Fatalf("foreign member write status=%d body=%s", got.Code, got.Body.String())
+	}
+
+	duplicateBody := fmt.Sprintf("{\"source_product_id\":%q,\"expected_revision\":1}", ownedSources[0].ID)
+	if got := request(ownerHandler, http.MethodPost, groupPath+"/members", duplicateBody, "Bearer owner-session", "application/json"); got.Code != http.StatusConflict {
+		t.Fatalf("duplicate member status=%d body=%s", got.Code, got.Body.String())
+	}
+	if got := request(ownerHandler, http.MethodPost, "/api/v1/product-groups", "{\"name\":\"bad\",\"purchase_info\":{},\"default_package\":{},\"source_product_ids\":[],\"unexpected\":true}", "Bearer owner-session", "application/json"); got.Code != http.StatusBadRequest {
+		t.Fatalf("unknown field status=%d body=%s", got.Code, got.Body.String())
+	}
+	if got := request(ownerHandler, http.MethodPost, "/api/v1/product-groups", body, "Bearer owner-session", "text/plain"); got.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("content type status=%d body=%s", got.Code, got.Body.String())
+	}
+	if got := request(ownerHandler, http.MethodGet, groupPath, "", "", ""); got.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous read status=%d body=%s", got.Code, got.Body.String())
+	}
+
+	foreignInput := map[string]any{
+		"name": "cross-owner source must be rejected",
+		"purchase_info": map[string]any{},
+		"default_package": map[string]any{},
+		"source_product_ids": []string{ownedSources[0].ID, ownedSources[1].ID, foreignSource.ID},
+	}
+	foreignBody, _ := json.Marshal(foreignInput)
+	if got := request(ownerHandler, http.MethodPost, "/api/v1/product-groups", string(foreignBody), "Bearer owner-session", "application/json"); got.Code != http.StatusNotFound {
+		t.Fatalf("foreign source create status=%d body=%s", got.Code, got.Body.String())
+	}
+}
+
+func saveHTTPProductGroupSource(t *testing.T, ctx context.Context, store *collections.Store, owner string, n int) collections.Product {
+	t.Helper()
+	input := collections.Input{
+		Platform: "amazon", Site: "US",
+		SourceURL: fmt.Sprintf("https://www.amazon.com/dp/B0H%07d", n),
+		Status: "complete",
+		Title: collections.Field[string]{Present: true, Value: fmt.Sprintf("HTTP synthetic source %d", n)},
+		Images: collections.Field[[]collections.ImageInput]{Present: true, Value: []collections.ImageInput{
+			{URL: fmt.Sprintf("https://example.com/http-group-%d-main.jpg", n), Type: "main"},
+		}},
+	}
+	product, _, err := store.Save(ctx, owner, input)
+	if err != nil {
+		t.Fatalf("save HTTP source %d: %v", n, err)
+	}
+	return product
+}
