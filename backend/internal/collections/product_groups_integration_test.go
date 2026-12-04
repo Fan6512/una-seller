@@ -106,9 +106,19 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 	if !workingDraftLinked {
 		t.Fatalf("working draft not linked to group member: %+v", group.Members)
 	}
+
+	summaries, err := store.ListWithInboxFilter(ctx, owner, "", 100, 0, false)
+	if err != nil {
+		t.Fatalf("list collection summaries with group membership: %v", err)
+	}
+	for _, summary := range summaries {
+		if summary.ID == sources[0].ID && (summary.GroupID == nil || *summary.GroupID != group.ID) {
+			t.Fatalf("effective group id missing from collection summary: %+v", summary)
+		}
+	}
 	duplicateGroupInput := input
 	duplicateGroupInput.Name = "duplicate effective group"
-	if _, err = store.CreateProductGroup(ctx, owner, duplicateGroupInput); err != collections.ErrProductGroupConflict {
+	if _, err = store.CreateProductGroup(ctx, owner, duplicateGroupInput); err != collections.ErrSourceAlreadyGrouped {
 		t.Fatalf("source already in an effective group must conflict, got %v", err)
 	}
 	if _, err = store.GetProductGroup(ctx, otherOwner, group.ID); err != collections.ErrNotFound {
@@ -117,7 +127,7 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 	if _, err = store.AddProductGroupMember(ctx, owner, group.ID, foreignSource.ID, group.Revision); err != collections.ErrNotFound {
 		t.Fatalf("foreign source add: %v", err)
 	}
-	if _, err = store.AddProductGroupMember(ctx, owner, group.ID, sources[0].ID, group.Revision); err != collections.ErrProductGroupConflict {
+	if _, err = store.AddProductGroupMember(ctx, owner, group.ID, sources[0].ID, group.Revision); err != collections.ErrSourceAlreadyGrouped {
 		t.Fatalf("duplicate member must conflict, got %v", err)
 	}
 
