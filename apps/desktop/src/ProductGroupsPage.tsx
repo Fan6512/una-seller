@@ -217,9 +217,16 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
       setStatus("采购信息已保存");
       return true;
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "同款组保存失败");
       const code = errorStatus(error);
-      if (code === undefined || code >= 500) setUnknown(true);
+      if (code === 409) {
+        setUnknown(true);
+        setStatus("同款组已被其他操作更新，请重新读取服务器版本后再继续。");
+      } else if (code === undefined || code >= 500) {
+        setUnknown(true);
+        setStatus("保存结果未确认，请重新读取服务器状态，勿重复提交。");
+      } else {
+        setStatus(error instanceof Error ? error.message : "同款组保存失败");
+      }
       return false;
     } finally {
       setSaving(false);
@@ -243,10 +250,18 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
     : "";
   const valid = !validation;
 
-  const refresh = () => onRequestLeave(() => {
-    setUnknown(false);
-    setReload(value => value + 1);
-  }, dirty);
+  const refresh = () => {
+    const reloadFromServer = () => {
+      setUnknown(false);
+      setReload(value => value + 1);
+    };
+    if (unknown) {
+      if (!window.confirm("当前操作需要重新读取服务器状态。重新读取会覆盖本地未保存修改，是否继续？")) return;
+      reloadFromServer();
+      return;
+    }
+    onRequestLeave(reloadFromServer, dirty);
+  };
   const selectGroup = (id: string) => {
     if (id === selectedID) return;
     onRequestLeave(() => setSelectedID(id), dirty);
@@ -413,7 +428,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
             <div className="detail-toolbar">
               <span className="detail-eyebrow">同款组 · {activeMembers} / 5 个有效来源</span>
               <div className="detail-actions">
-                <button type="button" className="refresh-button" onClick={refresh} disabled={saving}>刷新</button>
+                <button type="button" className="refresh-button" onClick={refresh} disabled={saving}>{unknown ? "重新读取核实" : "刷新"}</button>
                 <button type="button" className="refresh-button" onClick={() => openPicker("add")} disabled={saving || unknown || activeMembers >= 5}>添加来源</button>
                 <button type="button" className="delete-source-button" onClick={deleteGroup} disabled={saving || unknown}>删除组</button>
               </div>
@@ -466,7 +481,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
               </button>
             </div>
             {status && <p role="status" className="workspace-feedback">{status}</p>}
-            {unknown && <p role="alert" className="workspace-feedback">保存结果未确认。请刷新同款组核实，勿重复提交。</p>}
+            {unknown && <p role="alert" className="workspace-feedback">当前操作需要重新读取服务器状态。请先点击“重新读取核实”，勿重复提交。</p>}
             <p className="product-group-note">删除同款组只解除成员关系；删除来源商品时，同款组会保留来源标题和图片快照。</p>
           </div>}
       </section>
