@@ -18,23 +18,7 @@ var (
 	ErrProductGroupConflict = errors.New("product group has been updated")
 	ErrSourceAlreadyGrouped = errors.New("source product already belongs to an effective product group")
 	ErrProductGroupInvalid  = errors.New("invalid product group")
-	groupDimensionPattern   = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})(\.[0-9]{1,3})?package collections
-
-import (
-	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
-	"regexp"
-	"strings"
-	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-)
-
-)
+	groupDimensionPattern   = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})(\.[0-9]{1,3})?$`)
 )
 
 type SourceAlreadyGroupedError struct {
@@ -48,6 +32,7 @@ func (e *SourceAlreadyGroupedError) Error() string {
 func (e *SourceAlreadyGroupedError) Unwrap() error {
 	return ErrSourceAlreadyGrouped
 }
+
 
 type ProductGroup struct {
 	ID                        string               `json:"id"`
