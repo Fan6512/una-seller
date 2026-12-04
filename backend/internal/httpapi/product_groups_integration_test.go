@@ -64,11 +64,12 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 		return w
 	}
 	input := map[string]any{
-		"name":                      "HTTP same-product group",
-		"purchase_info":             map[string]any{"raw_text": "supplier original text"},
-		"default_purchase_cost_cny": "16.80",
-		"default_package":           map[string]any{"weight_g": "850"},
-		"source_product_ids":        []string{ownedSources[0].ID, ownedSources[1].ID, ownedSources[2].ID},
+		"name": "HTTP same-product group",
+		"procurement_raw_text": "supplier original text",
+		"procurement_confirmed_facts": map[string]any{"material": "steel"},
+		"package_weight_g": "850",
+		"purchase_cost_cny": "16.80",
+		"source_product_ids": []string{ownedSources[0].ID, ownedSources[1].ID, ownedSources[2].ID},
 	}
 	bodyBytes, err := json.Marshal(input)
 	if err != nil {
@@ -87,6 +88,9 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 	}
 	groupID := createdResponse.Group.ID
 	groupPath := "/api/v1/product-groups/" + groupID
+	if got := request(ownerHandler, http.MethodPost, "/api/v1/product-groups", body, "Bearer owner-session", "application/json"); got.Code != http.StatusConflict {
+		t.Fatalf("source already in an effective group status=%d body=%s", got.Code, got.Body.String())
+	}
 
 	if got := request(ownerHandler, http.MethodGet, groupPath, "", "Bearer owner-session", ""); got.Code != http.StatusOK {
 		t.Fatalf("owner read status=%d body=%s", got.Code, got.Body.String())
@@ -122,9 +126,9 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 	}
 
 	foreignInput := map[string]any{
-		"name":               "cross-owner source must be rejected",
-		"purchase_info":      map[string]any{},
-		"default_package":    map[string]any{},
+		"name": "cross-owner source must be rejected",
+		"procurement_raw_text": "",
+		"procurement_confirmed_facts": map[string]any{},
 		"source_product_ids": []string{ownedSources[0].ID, ownedSources[1].ID, foreignSource.ID},
 	}
 	foreignBody, _ := json.Marshal(foreignInput)
