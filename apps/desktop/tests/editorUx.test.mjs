@@ -149,15 +149,21 @@ test("AI copy UI hides regional candidates and translation in English-only mode"
   assert.match(source,/!englishOnly && language !== "en" && regional/);
 });
 
-test("workbench keeps one editable selling-points area at the bottom and preserves historical descriptions",()=>{
+test("workbench keeps one editable selling-points area at the bottom of the basic tab and preserves historical descriptions",()=>{
   const source=readFileSync(new URL("../src/ListingFieldsEditor.tsx",import.meta.url),"utf8");
   assert.doesNotMatch(source,/卖点与分类属性|采购成本（人民币 CNY）/);
+  assert.doesNotMatch(source,/目标净收益/);
+  assert.match(source,/目标净回款（USD）/);
   assert.match(source,/<legend>附加属性<\/legend>/);
   assert.equal((source.match(/<legend>商品卖点<\/legend>/g)||[]).length,1);
   assert.equal((source.match(/value=\{\(value\.bullet_points\?\?\[\]\)\.join/g)||[]).length,1);
-  assert.ok(source.indexOf("<legend>商品卖点</legend>")>source.indexOf("<legend>变体 SKU</legend>"));
+  const basicPanel=source.slice(source.indexOf('<div id="listing-basic-panel"'),source.indexOf('<div id="listing-images-panel"'));
+  assert.ok(basicPanel.indexOf("<legend>商品卖点</legend>")>basicPanel.indexOf("<legend>附加属性</legend>"));
   assert.match(source,/set\("bullet_points",points\)/);
   const own=readFileSync(new URL("../src/OwnProductsPage.tsx",import.meta.url),"utf8");
+  assert.match(own,/const \[selected,setSelected\]=useState<string\|null>\(null\)/);
+  assert.match(own,/setSelected\(prev=>page\.items\.some\(p=>p\.id===prev\)\?prev:null\)/);
+  assert.match(own,/if\(!selected\)\{setProduct\(null\)/);
   assert.doesNotMatch(own,/旧版商品描述（历史参考，非默认刊登）/);
   assert.match(own,/legacyDescriptionOversize&&<details/);
   assert.match(own,/清空超长历史描述/);
@@ -166,6 +172,43 @@ test("workbench keeps one editable selling-points area at the bottom and preserv
   assert.match(own,/updateOwnProduct\(product\.id,\{\.\.\.fields,revision:product\.revision\}/);
   const app=readFileSync(new URL("../src/App.tsx",import.meta.url),"utf8");
   assert.match(app,/product\.own_product_id && product\.bullet_points\.length > 0/);
+});
+
+test("package fields are the single editor source for official PACKAGE_* attributes",()=>{
+  const editor=readFileSync(new URL("../src/ListingFieldsEditor.tsx",import.meta.url),"utf8");
+  const form=readFileSync(new URL("../src/CategoryAttributesForm.tsx",import.meta.url),"utf8");
+  assert.match(editor,/PACKAGE_WEIGHT/);
+  assert.match(editor,/managedAttributeIDs=\{PACKAGE_ATTRIBUTE_IDS\}/);
+  assert.match(editor,/values=\{\(value\.category_attributes \?\? \[\]\)\.filter\(field=>!isPackageAttribute\(field\.id\)\)\}/);
+  assert.match(editor,/这里是包装数据的唯一输入入口/);
+  assert.match(editor,/packageRequired/);
+  assert.match(form,/managedAttributeIDs\?: readonly string\[\]/);
+  assert.match(form,/!managed\.has\(rule\.id\)/);
+});
+
+test("dirty workbench navigation offers save, discard, cancel, and intercepts Tauri close",()=>{
+  const app=readFileSync(new URL("../src/App.tsx",import.meta.url),"utf8");
+  const draft=readFileSync(new URL("../src/WorkingDraftEditor.tsx",import.meta.url),"utf8");
+  const own=readFileSync(new URL("../src/OwnProductsPage.tsx",import.meta.url),"utf8");
+  assert.match(app,/onCloseRequested/);
+  assert.match(app,/aria-modal="true"/);
+  assert.match(app,/保存并继续/);
+  assert.match(app,/放弃修改/);
+  assert.match(app,/>取消<\/button>/);
+  assert.match(app,/currentWindow\.destroy\(\)/);
+  assert.match(app,/if \(!afterGuard && draftDirtyRef\.current\)/);
+  assert.match(app,/registerInboxSave/);
+  assert.match(app,/registerOwnSave/);
+  const leaveFinish=app.slice(app.indexOf("const finishPendingLeave"),app.indexOf("const cancelPendingLeave"));
+  assert.match(leaveFinish,/if \(workspaceTab === "inbox"\) updateDraftDirty\(false\)/);
+  assert.match(leaveFinish,/else updateOwnDirty\(false\)/);
+  assert.ok(leaveFinish.indexOf("updateDraftDirty(false)")<leaveFinish.indexOf("action?.()"),
+    "Tauri close guard refs must clear before the pending close/navigation action");
+  assert.match(draft,/onRegisterSave\(invokeSave\)/);
+  assert.match(draft,/onRequestLeave\(\(\) => setReload/);
+  assert.match(own,/onRequestLeave\(\(\)=>setSelected/);
+  assert.match(own,/onRegisterSave\(invokeSave\)/);
+  assert.doesNotMatch(app,/window\.confirm\("当前工作台存在未保存的修改/);
 });
 
 test("secondary reuse preserves target main, copies order, deduplicates, and leaves input untouched",()=>{
@@ -186,6 +229,24 @@ test("secondary reuse skips missing main, invalid and empty source without delet
   }
   assert.ok(planSecondaryImageReuse(target,[]).error);
   assert.ok(planSecondaryImageReuse(["https://cdn.example/a",...Array.from({length:30},(_,i)=>"https://cdn.example/"+i)],target).error);
+});
+
+test("workbench split ratios are independently persisted and magnetically snap to 30/50/70",()=>{
+  const source=readFileSync(new URL("../src/workbenchSplit.tsx",import.meta.url),"utf8");
+  assert.match(source,/PRESETS = \[30, 50, 70\]/);
+  assert.match(source,/storageKey/);
+  assert.match(source,/localStorage\.getItem\(storageKey\)/);
+  assert.match(source,/localStorage\.setItem\(storageKey, String\(snapped\)\)/);
+  assert.match(source,/setPointerCapture/);
+  assert.match(source,/ArrowLeft"\) next = ratio > 50 \? 50 : 30/);
+  assert.match(source,/ArrowRight"\) next = ratio < 50 \? 50 : 70/);
+  assert.match(source,/aria-valuetext/);
+  const app=readFileSync(new URL("../src/App.tsx",import.meta.url),"utf8");
+  const own=readFileSync(new URL("../src/OwnProductsPage.tsx",import.meta.url),"utf8");
+  assert.match(app,/una-seller:workbench-split:inbox/);
+  assert.match(own,/una-seller:workbench-split:products/);
+  assert.match(app,/WorkbenchSplitter containerRef=\{inboxWorkspaceRef\}/);
+  assert.match(own,/WorkbenchSplitter containerRef=\{workspaceRef\}/);
 });
 
 test("published gallery inserts only the selected family after its entire current row", async () => {

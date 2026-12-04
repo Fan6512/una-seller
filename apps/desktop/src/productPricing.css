@@ -1,0 +1,61 @@
+.product-pricing-settings { max-width: 1040px; }
+.product-pricing-card-heading,.product-pricing-tier-heading,.product-pricing-actions {
+  display:flex; align-items:flex-start; justify-content:space-between; gap:16px;
+}
+.product-pricing-card-heading h2,.product-pricing-tier-heading h3 { margin:0; }
+.product-pricing-card-heading p,.product-pricing-tier-heading p {
+  margin:6px 0 0; color:var(--ui-muted); font-size:12px; line-height:1.6;
+}
+.product-pricing-revision { color:var(--ui-muted); font-size:11px; white-space:nowrap; }
+.product-pricing-settings-grid {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px 20px; margin-top:22px;
+}
+.product-pricing-settings-grid .account-field { min-width:0; }
+.account-field {
+  display:flex; flex-direction:column; gap:7px; min-width:0;
+  color:var(--ui-text); font-size:12px; font-weight:600;
+}
+.account-field input,.account-field select {
+  box-sizing:border-box; width:100%; min-width:0; height:40px; padding:0 11px;
+  border:1px solid var(--ui-outline); border-radius:8px; background:#fff;
+  color:var(--ui-text); font-size:13px; font-weight:400;
+}
+.account-field small { color:var(--ui-muted); font-size:11px; font-weight:400; line-height:1.55; }
+.product-pricing-current-fx {
+  display:flex; flex-direction:column; justify-content:center; gap:7px;
+  border:1px solid var(--ui-outline); border-radius:10px; padding:12px 14px; min-width:0;
+}
+.product-pricing-current-fx>span { color:var(--ui-muted); font-size:12px; }
+.product-pricing-current-fx strong { color:var(--ui-text); font-size:18px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.product-pricing-current-fx small { color:var(--ui-muted); font-size:11px; font-weight:400; }
+.product-pricing-fx-missing { font-size:13px!important; color:var(--ui-muted)!important; }
+.product-pricing-tier-heading { align-items:center; margin-top:28px; }
+.product-pricing-tier-heading button,.product-pricing-remove-tier {
+  border:1px solid var(--ui-outline); border-radius:8px; padding:8px 11px;
+  background:var(--ui-surface); color:var(--ui-text); font-size:12px; white-space:nowrap;
+}
+.product-pricing-tier-list { display:grid; gap:10px; margin-top:14px; }
+.product-pricing-tier {
+  display:grid; grid-template-columns:1fr 1fr 1fr auto; align-items:end; gap:12px;
+  padding:13px; border:1px solid var(--ui-outline); border-radius:10px; min-width:0;
+}
+.product-pricing-tier .account-field { min-width:0; }
+.product-pricing-tier .account-field span { color:var(--ui-muted); font-size:11px; }
+.product-pricing-remove-tier { color:var(--ui-danger,#b42318); }
+.product-pricing-empty {
+  margin-top:14px; padding:18px; border:1px dashed var(--ui-outline); border-radius:10px;
+  color:var(--ui-muted); font-size:12px;
+}
+.product-pricing-actions { align-items:center; margin-top:22px; }
+.product-pricing-actions>span { color:var(--ui-muted); font-size:11px; line-height:1.6; }
+.product-pricing-save {
+  border:1px solid var(--ui-accent,#2872e5); border-radius:8px; padding:9px 14px;
+  background:var(--ui-accent,#2872e5); color:#fff; font-size:12px; font-weight:650;
+}
+.product-pricing-save:disabled { opacity:.55; cursor:default; }
+@media(max-width:760px) {
+  .product-pricing-settings-grid { grid-template-columns:1fr; }
+  .product-pricing-tier { grid-template-columns:1fr 1fr; }
+  .product-pricing-remove-tier { grid-column:2; justify-self:end; }
+  .product-pricing-actions { align-items:stretch; flex-direction:column; }
+}

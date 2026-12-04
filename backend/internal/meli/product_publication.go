@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -373,6 +374,155 @@ type publicationAttributeRule struct {
 	DefaultUnit string `json:"default_unit"`
 }
 
+func isPackagePublicationAttribute(id string) bool {
+	switch id {
+	case "PACKAGE_WEIGHT", "PACKAGE_LENGTH", "PACKAGE_WIDTH", "PACKAGE_HEIGHT":
+		return true
+	default:
+		return false
+	}
+}
+
+func buildPackagePublicationAttributes(f collections.ListingFields, rules map[string]publicationAttributeRule) ([]publication.Attribute, error) {
+	specs := []struct {
+		id, raw, baseUnit string
+	}{
+		{id: "PACKAGE_WEIGHT", raw: f.WeightG, baseUnit: "g"},
+		{id: "PACKAGE_LENGTH", raw: f.LengthCM, baseUnit: "cm"},
+		{id: "PACKAGE_WIDTH", raw: f.WidthCM, baseUnit: "cm"},
+		{id: "PACKAGE_HEIGHT", raw: f.HeightCM, baseUnit: "cm"},
+	}
+	result := make([]publication.Attribute, 0, len(specs))
+	for _, spec := range specs {
+		raw := strings.TrimSpace(spec.raw)
+		if raw == "" {
+			continue
+		}
+		rule, ok := rules[spec.id]
+		if !ok {
+			return nil, PublicationInputError{fmt.Errorf("current category does not expose %s; package data cannot be mapped safely", spec.id)}
+		}
+		if rule.Hierarchy == "CHILD_PK" || rule.Hierarchy == "CHILD_DEPENDENT" {
+			return nil, PublicationInputError{fmt.Errorf("%s cannot be a SKU-dependent package attribute", spec.id)}
+		}
+		// Some official CBT category schemas omit allowed_units when only the
+		// declared default_unit is exposed. Trust that one official unit only.
+		if rule.Type == "number_unit" && len(rule.Units) == 0 && rule.DefaultUnit != "" {
+			rule.Units = append(rule.Units, struct {
+				ID string `json:"id"`
+			}{ID: rule.DefaultUnit})
+		}
+		value, unitID, err := convertPackageMetric(raw, spec.baseUnit, rule)
+		if err != nil {
+			return nil, PublicationInputError{fmt.Errorf("%s: %w", spec.id, err)}
+		}
+		field := collections.ListingCategoryAttribute{
+			CategoryID: f.CategoryID,
+			ID:         spec.id,
+			Value:      value,
+			UnitID:     unitID,
+		}
+		// PACKAGE_* is deliberately hidden from the generic category editor;
+		// its values come from the dedicated package-measurement fields.
+		// Preserve all other official restrictions while allowing that hidden tag.
+		mappingRule := rule
+		if rule.Tags["hidden"] {
+			mappingRule.Tags = make(map[string]bool, len(rule.Tags))
+			for tag, enabled := range rule.Tags {
+				if tag != "hidden" {
+					mappingRule.Tags[tag] = enabled
+				}
+			}
+		}
+		converted, err := mappingRule.publicationValue(field)
+		if err != nil {
+			return nil, PublicationInputError{err}
+		}
+		result = append(result, publication.Attribute{ID: rule.ID, Values: []publication.Value{converted}})
+	}
+	return result, nil
+}
+
+func convertPackageMetric(raw, baseUnit string, rule publicationAttributeRule) (string, string, error) {
+	if !publicationDecimal.MatchString(raw) {
+		return "", "", errors.New("package measurement must be a plain decimal")
+	}
+	amount, ok := new(big.Rat).SetString(raw)
+	if !ok || amount.Sign() <= 0 {
+		return "", "", errors.New("package measurement must be a positive decimal")
+	}
+	if rule.Type == "number" {
+		return formatPackageRational(amount), "", nil
+	}
+	if rule.Type != "number_unit" {
+		return "", "", errors.New("official package attribute is not a supported numeric field")
+	}
+	unitID, factor, ok := choosePackageMetricUnit(baseUnit, rule)
+	if !ok {
+		return "", "", errors.New("official package attribute has no supported metric unit")
+	}
+	converted := new(big.Rat).Mul(amount, factor)
+	return formatPackageRational(converted), unitID, nil
+}
+
+func choosePackageMetricUnit(baseUnit string, rule publicationAttributeRule) (string, *big.Rat, bool) {
+	candidates := []string{rule.DefaultUnit, baseUnit}
+	if baseUnit == "g" {
+		candidates = append(candidates, "kg")
+	} else if baseUnit == "cm" {
+		candidates = append(candidates, "mm", "m")
+	}
+	for _, candidate := range candidates {
+		if candidate == "" {
+			continue
+		}
+		for _, allowed := range rule.Units {
+			if !strings.EqualFold(allowed.ID, candidate) {
+				continue
+			}
+			factor, ok := packageMetricUnitFactor(baseUnit, allowed.ID)
+			if ok {
+				return allowed.ID, factor, true
+			}
+		}
+	}
+	return "", nil, false
+}
+
+func packageMetricUnitFactor(baseUnit, targetUnit string) (*big.Rat, bool) {
+	switch baseUnit {
+	case "g":
+		switch strings.ToLower(targetUnit) {
+		case "g":
+			return big.NewRat(1, 1), true
+		case "kg":
+			return big.NewRat(1, 1000), true
+		}
+	case "cm":
+		switch strings.ToLower(targetUnit) {
+		case "cm":
+			return big.NewRat(1, 1), true
+		case "mm":
+			return big.NewRat(10, 1), true
+		case "m":
+			return big.NewRat(1, 100), true
+		}
+	}
+	return nil, false
+}
+
+func formatPackageRational(value *big.Rat) string {
+	formatted := value.FloatString(24)
+	if strings.Contains(formatted, ".") {
+		formatted = strings.TrimRight(formatted, "0")
+		formatted = strings.TrimRight(formatted, ".")
+	}
+	if formatted == "" || formatted == "-0" {
+		return "0"
+	}
+	return formatted
+}
+
 var publicationDecimal = regexp.MustCompile(`^-?[0-9]+(?:\.[0-9]+)?$`)
 var publicationNumericID = regexp.MustCompile(`^[1-9][0-9]{0,29}$`)
 
@@ -421,6 +571,10 @@ func (s *Service) prepareProductPublication(ctx context.Context, token string, f
 	if len(technical) != 0 {
 		return publication.Prepared{}, ErrPublicationNotReady
 	}
+	packageAttributes, err := buildPackagePublicationAttributes(f, fields)
+	if err != nil {
+		return publication.Prepared{}, err
+	}
 	makeVariant := func(key, sku string, quantity *int, net *string, child *[]collections.ListingCategoryAttribute) (publication.Variant, error) {
 		var v publication.Variant
 		if net == nil || len(approval.pictures[key]) == 0 {
@@ -433,6 +587,9 @@ func (s *Service) prepareProductPublication(ctx context.Context, token string, f
 			}
 			for _, attribute := range *attributes {
 				if attribute.CategoryID != f.CategoryID {
+					continue
+				}
+				if isPackagePublicationAttribute(attribute.ID) {
 					continue
 				}
 				rule, ok := fields[attribute.ID]
@@ -449,6 +606,7 @@ func (s *Service) prepareProductPublication(ctx context.Context, token string, f
 				v.Attributes = append(v.Attributes, publication.Attribute{ID: rule.ID, Values: []publication.Value{value}})
 			}
 		}
+		v.Attributes = append(v.Attributes, packageAttributes...)
 		return v, nil
 	}
 	if f.Variants == nil || len(*f.Variants) == 0 {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import ListingFieldsEditor from "./ListingFieldsEditor";
 import { initialListingFields,listingTextCount,preferredTitle,validateListingFields,type ListingFields } from "./listingFields";
 import { formatMoney } from "./collections";
@@ -6,12 +6,16 @@ import { getOwnProduct, getOwnProductPage, updateOwnProduct, OWN_PRODUCT_PAGE_SI
 import { confirmPublication, getPublicationTargets, type ProductPublicationTarget } from "./ownProducts";
 import { getSiteTitleMode, type SiteTitleMode } from "./titleModePreference";
 import { emptyProductPageFallback, productSaveNeedsReadback } from "./workbenchRules";
+import { useWorkbenchSplit, WorkbenchSplitter } from "./workbenchSplit";
+import type { WorkbenchLeaveRequest, WorkbenchSaveRegistration, WorkbenchSaveAction } from "./workbenchGuard";
 
 type Editor = Pick<OwnProduct, "title" | "description" | "notes"> & { listing_fields: ListingFields };
 const BLANK:Editor={title:"",description:"",notes:"",listing_fields:initialListingFields()};
 const count=(value:string)=>Array.from(value).length;
 
-export default function OwnProductsPage({ onDirtyChange }: { onDirtyChange?: (dirty:boolean)=>void }) {
+export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onRequestLeave }: {
+  onDirtyChange?: (dirty:boolean)=>void; onRegisterSave: WorkbenchSaveRegistration; onRequestLeave: WorkbenchLeaveRequest;
+}) {
   const [query,setQuery]=useState("");
   const [queryDraft,setQueryDraft]=useState("");
   const [composing,setComposing]=useState(false);
@@ -29,10 +33,13 @@ export default function OwnProductsPage({ onDirtyChange }: { onDirtyChange?: (di
   const [saving,setSaving]=useState(false);
   const [status,setStatus]=useState("");
   const [unknown,setUnknown]=useState(false);
+  const workspaceRef=useRef<HTMLDivElement>(null);
+  const saveAction=useRef<WorkbenchSaveAction>(async()=>false);
+  const split=useWorkbenchSplit("una-seller:workbench-split:products");
   const dirty=!!product&&(fields.title!==product.title||fields.description!==product.description||fields.notes!==product.notes||
     JSON.stringify(fields.listing_fields)!==JSON.stringify(initialListingFields(product.listing_fields,product,product.title)));
-  useEffect(()=>onDirtyChange?.(dirty),[dirty,onDirtyChange]);
-  useEffect(()=>()=>onDirtyChange?.(false),[onDirtyChange]);
+  useLayoutEffect(()=>onDirtyChange?.(dirty),[dirty,onDirtyChange]);
+  useLayoutEffect(()=>()=>onDirtyChange?.(false),[onDirtyChange]);
   useEffect(()=>{
     if(composing||dirty)return;
     const normalized=queryDraft.trim();
@@ -52,7 +59,7 @@ export default function OwnProductsPage({ onDirtyChange }: { onDirtyChange?: (di
       const previous=emptyProductPageFallback(offset,page.items.length,OWN_PRODUCT_PAGE_SIZE);
       if(previous!==null){setOffset(previous);return;}
       setItems(page.items);setHasMore(page.hasMore);
-      setSelected(prev=>page.items.some(p=>p.id===prev)?prev:page.items[0]?.id??null);
+      setSelected(prev=>page.items.some(p=>p.id===prev)?prev:null);
     }).catch(e=>{if(!c.signal.aborted){setListError(e instanceof Error?e.message:"产品箱读取失败");setItems([]);setSelected(null);}})
       .finally(()=>{if(!c.signal.aborted)setLoading(false);});
     return ()=>c.abort();
@@ -72,15 +79,13 @@ export default function OwnProductsPage({ onDirtyChange }: { onDirtyChange?: (di
 
   const changeSelection=(id:string)=>{
     if(id===selected)return;
-    if(dirty&&!window.confirm("当前产品箱商品有尚未保存的修改。确定丢弃并切换吗？"))return;
-    setSelected(id);
+    onRequestLeave(()=>setSelected(id),dirty);
   };
   const refresh=()=>{
-    if(dirty&&!window.confirm("重新加载会丢失尚未保存的修改。确定继续吗？"))return;
-    setReload(n=>n+1);
+    onRequestLeave(()=>setReload(n=>n+1),dirty);
   };
-  const save=async()=>{
-    if(!product||saving||unknown||!dirty||!valid)return;
+  const save=async():Promise<boolean>=>{
+    if(!product||saving||unknown||!dirty||!valid)return false;
     setSaving(true);setStatus("");
     try {
       const {product:next}=await updateOwnProduct(product.id,{...fields,revision:product.revision},new AbortController().signal);
@@ -92,21 +97,30 @@ export default function OwnProductsPage({ onDirtyChange }: { onDirtyChange?: (di
           :next.images[0]?.url??null}:x)
         .sort((a,b)=>b.updated_at.localeCompare(a.updated_at)||b.id.localeCompare(a.id)));
       setStatus("已保存到产品箱，重启后可恢复");
+      return true;
     } catch(e) {
       const message=e instanceof Error?e.message:"保存失败";
       setStatus(message);
       // A timeout or 202 may have committed. Do not replay stale revision.
       const code=e instanceof ProductRequestError?e.status:undefined;
       if(productSaveNeedsReadback(code))setUnknown(true);
+      return false;
     } finally {setSaving(false);}
   };
+  saveAction.current=save;
+  useEffect(()=>{
+    const invokeSave=()=>saveAction.current();
+    onRegisterSave(invokeSave);
+    return ()=>onRegisterSave(null);
+  },[onRegisterSave]);
   const legacyDescriptionOversize = count(fields.description) > 20000;
   const validation = legacyDescriptionOversize ? "历史描述超过 20000 字符，请先在下方处理历史数据"
     : count(fields.notes) > 5000 ? "整理备注不能超过 5000 字符"
     : listingTextCount(fields.title) > 500 ? "商品标题不能超过 500 字符"
     : validateListingFields(fields.listing_fields, product?.listing_fields.titles);
   const valid = !validation && fields.title.trim().length > 0;
-  return <div className="workspace">
+  return <div ref={workspaceRef} className="workspace"
+    style={{gridTemplateColumns:`minmax(275px, ${split.ratio}fr) 12px minmax(300px, ${100-split.ratio}fr)`,columnGap:0,rowGap:0}}>
     <section className="list-pane" aria-label="产品箱商品卡片">
       <div className="list-toolbar">
         <label className="search-box">
@@ -135,6 +149,7 @@ export default function OwnProductsPage({ onDirtyChange }: { onDirtyChange?: (di
         <div className="page-actions"><button disabled={loading||offset===0||dirty} onClick={()=>setOffset(Math.max(0,offset-OWN_PRODUCT_PAGE_SIZE))}>上一页</button>
           <button disabled={loading||!hasMore||dirty} onClick={()=>setOffset(offset+OWN_PRODUCT_PAGE_SIZE)}>下一页</button></div></div>}
     </section>
+    <WorkbenchSplitter containerRef={workspaceRef} ratio={split.ratio} onRatioChange={split.update} onCommit={split.commit} />
     <section className="detail-pane" aria-label="产品箱编辑详情">
       {detailError?<p className="workspace-feedback" role="alert">{detailError}<button onClick={refresh}>重新加载</button></p>
         :detailLoading?<div className="loading-state">正在加载详情…</div>

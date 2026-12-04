@@ -1,16 +1,18 @@
 import { useOperationFeedback } from "./operationFeedbackContext";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import ListingFieldsEditor from "./ListingFieldsEditor";
 import { initialListingFields, listingTextCount, preferredTitle, validateListingFields, type ListingFields, type ListingSource } from "./listingFields";
 import { getWorkingDraft, isDraftConflict, isDraftConverted, isDraftRejected, isVariantUpgradeRequired, saveWorkingDraft, type WorkingDraftInput } from "./collections";
+import type { WorkbenchLeaveRequest, WorkbenchSaveRegistration, WorkbenchSaveAction } from "./workbenchGuard";
 
 type DraftFields = Pick<WorkingDraftInput, "title" | "description" | "notes"> & {listing_fields: ListingFields};
 type LoadState = "loading" | "ready" | "error";
 const charCount = (value: string) => Array.from(value).length;
 
-export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDescription, sourceProduct, onDirtyChange, locked }: {
+export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDescription, sourceProduct, onDirtyChange, onRegisterSave, onRequestLeave, locked }: {
   collectionId: string; sourceTitle: string; sourceDescription: string | null;
   sourceProduct: ListingSource; locked: boolean; onDirtyChange?: (dirty: boolean) => void;
+  onRegisterSave: WorkbenchSaveRegistration; onRequestLeave: WorkbenchLeaveRequest;
 }) {
   const [fields, setFields] = useState<DraftFields>({
     title: sourceTitle, description: sourceDescription ?? "", notes: "",
@@ -25,6 +27,7 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const active = useRef<AbortController | null>(null);
+  const saveAction = useRef<WorkbenchSaveAction>(async () => false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -59,7 +62,7 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
     fields.description !== saved.description || fields.notes !== saved.notes ||
     JSON.stringify(fields.listing_fields) !== JSON.stringify(saved.listing_fields);
   // Only edited text is unsaved: an untouched source copy is not an obstacle.
-  useEffect(() => {
+  useLayoutEffect(() => {
     onDirtyChange?.(touched && dirty);
     return () => onDirtyChange?.(false);
   }, [touched,dirty,onDirtyChange]);
@@ -79,14 +82,11 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
   };
 
   const refreshDraft = () => {
-    if (touched && !window.confirm(
-      "重新加载将丢弃此窗口尚未保存的修改。请先复制需要保留的内容，确定继续吗？",
-    )) return;
-    setReload((n) => n + 1);
+    onRequestLeave(() => setReload(n => n + 1), touched && dirty);
   };
 
-  const save = async () => {
-    if (!valid || !editable || !dirty) return;
+  const save = async (): Promise<boolean> => {
+    if (!valid || !editable || !dirty) return false;
     const controller = new AbortController();
     active.current?.abort();
     active.current = controller;
@@ -99,7 +99,7 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
       const { draft } = await saveWorkingDraft(collectionId, {
         ...fields, expected_revision: revision,
       }, controller.signal);
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) return false;
       const next = { title: draft.title, description: draft.description, notes: draft.notes,
         listing_fields: initialListingFields(draft.listing_fields,sourceProduct,draft.title) };
       setFields(next);
@@ -107,6 +107,7 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
       setTouched(false);
       setRevision(draft.revision);
       task.finish("success", "工作稿已保存", "关闭窗口后可恢复");
+      return true;
     } catch (e) {
       if (!controller.signal.aborted) {
         task.finish("error", "工作稿保存未完成");
@@ -122,11 +123,18 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
             ? "服务器拒绝保存（请求格式或长度不符合要求），内容没有写入。请修改后重新保存。"
             : (e instanceof Error ? e.message : "保存失败") + "。保存状态未确认，请重新加载后再试。");
       }
+      return false;
     } finally {
       controller.signal.removeEventListener("abort", onAbort);
       if (!controller.signal.aborted) setSaving(false);
     }
   };
+  saveAction.current = save;
+  useEffect(() => {
+    const invokeSave = () => saveAction.current();
+    onRegisterSave(invokeSave);
+    return () => onRegisterSave(null);
+  }, [onRegisterSave]);
 
   return <section className="detail-section working-draft">
     <div className="working-draft-heading">

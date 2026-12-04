@@ -75,6 +75,7 @@ func (titles LocalizedTitles) Preferred() string {
 }
 
 type ListingFields struct {
+	Pricing                *ProductPricingState        `json:"pricing,omitempty"`
 	Titles                 LocalizedTitles             `json:"titles"`
 	Descriptions           *LocalizedDescriptions      `json:"descriptions,omitempty"`
 	DescriptionTranslation *DescriptionTranslation     `json:"description_translation,omitempty"`
@@ -86,7 +87,7 @@ type ListingFields struct {
 	GTIN                   string                      `json:"gtin"`
 	PurchasePrice          string                      `json:"purchase_price"`
 	PurchaseCurrency       string                      `json:"purchase_currency"`
-	TargetNetProceedsUSD   *string                     `json:"target_net_proceeds_usd,omitempty"`
+	TargetNetProceedsUSD   *string                     `json:"target_net_proceeds_usd"`
 	WeightG                string                      `json:"weight_g"`
 	LengthCM               string                      `json:"length_cm"`
 	WidthCM                string                      `json:"width_cm"`
@@ -115,13 +116,14 @@ type ListingCategoryAttribute struct {
 var listingCategoryAttributeID = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,79}$`)
 
 type ListingVariant struct {
+	Pricing              *ProductPricingState        `json:"pricing,omitempty"`
 	SellerSKU            string                      `json:"seller_sku"`
 	Attributes           map[string]string           `json:"attributes"`
 	Price                string                      `json:"price"`
 	Currency             string                      `json:"currency"`
 	ImageURLs            []string                    `json:"image_urls"`
 	PurchaseCostCNY      *string                     `json:"purchase_cost_cny,omitempty"`
-	TargetNetProceedsUSD *string                     `json:"target_net_proceeds_usd,omitempty"`
+	TargetNetProceedsUSD *string                     `json:"target_net_proceeds_usd"`
 	CategoryAttributes   *[]ListingCategoryAttribute `json:"category_attributes,omitempty"`
 	VariantID            string                      `json:"variant_id,omitempty"`
 	AvailableQuantity    *int                        `json:"available_quantity,omitempty"`
@@ -319,6 +321,9 @@ func preserveVariantFields(current, previous []ListingVariant) ([]ListingVariant
 
 func (f ListingFields) prepareForSave(previous ListingFields) (*ListingFields, error) {
 	next := f.normalizedCopy()
+	if next.TargetNetProceedsUSD == nil {
+		next.TargetNetProceedsUSD = previous.TargetNetProceedsUSD
+	}
 	if err := next.Titles.validateRegionalLimits(previous.Titles.NFC()); err != nil {
 		return nil, err
 	}
@@ -398,7 +403,7 @@ func (f ListingFields) Validate() error {
 		!validListingText(f.CategoryPath, 400) || !validListingText(f.Brand, 120) ||
 		!validListingText(f.Model, 120) || !validListingText(f.SellerSKU, 120) ||
 		!validListingText(f.GTIN, 50) ||
-		!listingMoney(f.PurchasePrice) || !optionalListingMoney(f.TargetNetProceedsUSD) ||
+		!validPricingState(f.Pricing) || !listingMoney(f.PurchasePrice) || !optionalListingMoney(f.TargetNetProceedsUSD) ||
 		!listingDecimal(f.WeightG, 1000000, true) ||
 		!listingDecimal(f.LengthCM, 10000, false) ||
 		!listingDecimal(f.WidthCM, 10000, false) ||
@@ -455,7 +460,7 @@ func (f ListingFields) Validate() error {
 		for _, v := range *f.Variants {
 			if !validListingText(v.SellerSKU, 120) || len(v.Attributes) > 12 ||
 				(v.VariantID != "" && !variantIDPattern.MatchString(v.VariantID)) || !validAvailableQuantity(v.AvailableQuantity) ||
-				!listingMoney(v.Price) || !optionalListingMoney(v.PurchaseCostCNY) || !optionalListingMoney(v.TargetNetProceedsUSD) || (v.Currency != "" && !currencyPattern.MatchString(v.Currency)) ||
+				!validPricingState(v.Pricing) || !listingMoney(v.Price) || !optionalListingMoney(v.PurchaseCostCNY) || !optionalListingMoney(v.TargetNetProceedsUSD) || (v.Currency != "" && !currencyPattern.MatchString(v.Currency)) ||
 				len(v.ImageURLs) > 30 {
 				return errors.New("invalid variant fields")
 			}

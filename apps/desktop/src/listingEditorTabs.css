@@ -1,0 +1,18 @@
+.listing-editor-tabs {
+  display:flex; flex-wrap:wrap; gap:6px; margin:0 0 14px; padding:0 0 10px;
+  border-bottom:1px solid var(--ui-outline); position:sticky; top:0;
+  z-index:3; background:var(--ui-surface);
+}
+.listing-editor-tabs button {
+  border:1px solid transparent; border-radius:8px; padding:8px 12px;
+  color:var(--ui-muted); background:transparent; font-size:12px; font-weight:600;
+}
+.listing-editor-tabs button[aria-selected="true"] {
+  color:var(--ui-text); background:var(--ui-elevated); border-color:var(--ui-outline);
+}
+.listing-editor-tabs button:focus-visible {
+  outline:2px solid var(--ui-accent); outline-offset:2px;
+}
+.listing-editor-tab-panel { display:grid; gap:14px; min-width:0; }
+
+.listing-editor-tab-panel[hidden] { display: none !important; }

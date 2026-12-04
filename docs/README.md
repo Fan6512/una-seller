@@ -25,6 +25,7 @@
 - [CBT C0 发布模型](architecture/CBT-PUBLISH-C0.md)
 - [PUB-05A 多变体 Family 核心](architecture/PUB-05A-FAMILY-CORE.md)
 - [商品工作台 V2.2 阶段0静态审计与 API 契约](architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md)
+- [商品工作台 V2.2 阶段1A 定价设置实施记录](architecture/PRODUCT-PRICING-PHASE1-IMPLEMENTATION-20261203.md)
 - [商品采集插件 MVP](product/BROWSER-COLLECTION-PLUGIN-MVP.md)
 
 ### 订单与财务

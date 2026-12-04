@@ -55,12 +55,13 @@ func (s *Store) GetWorkingDraft(ctx context.Context, owner, id string) (*Working
 	var updated sql.NullTime
 	var revision sql.NullInt64
 	var fields []byte
-	err := s.DB.QueryRow(ctx, `SELECT p.id::text,d.title,d.description,d.notes,d.revision,d.updated_at,d.listing_fields
+	var converted bool
+	err := s.DB.QueryRow(ctx, `SELECT p.id::text,d.title,d.description,d.notes,d.revision,d.updated_at,d.listing_fields,EXISTS(SELECT 1 FROM app.own_products o WHERE o.source_product_id=p.id AND o.owner_user_id=p.owner_user_id)
 		FROM app.source_products p
 		LEFT JOIN app.collection_working_drafts d
 			ON d.source_product_id=p.id AND d.owner_user_id=p.owner_user_id
 		WHERE p.id=$1::uuid AND p.owner_user_id=$2::uuid`, id, owner).
-		Scan(&sourceID, &title, &description, &notes, &revision, &updated, &fields)
+		Scan(&sourceID, &title, &description, &notes, &revision, &updated, &fields, &converted)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -73,6 +74,12 @@ func (s *Store) GetWorkingDraft(ctx context.Context, owner, id string) (*Working
 	var listing ListingFields
 	if len(fields) > 0 {
 		if err = json.Unmarshal(fields, &listing); err != nil {
+			return nil, err
+		}
+	}
+	if !converted {
+		listing, err = priceListingWithSettings(ctx, s.DB, owner, listing, listing, false)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -89,8 +96,8 @@ func (s *Store) SaveWorkingDraft(ctx context.Context, owner, id string, in Worki
 	if err := in.Validate(); err != nil {
 		return WorkingDraft{}, err
 	}
+	var previous ListingFields
 	if in.ListingFields != nil {
-		var previous ListingFields
 		if in.ExpectedRevision > 0 {
 			draft, err := s.GetWorkingDraft(ctx, owner, id)
 			if err != nil {
@@ -137,7 +144,11 @@ func (s *Store) SaveWorkingDraft(ctx context.Context, owner, id string, in Worki
 	}
 	var listingPayload any
 	if in.ListingFields != nil {
-		raw, marshalErr := json.Marshal(in.ListingFields)
+		priced, priceErr := priceListingWithSettings(ctx, tx, owner, *in.ListingFields, previous, false)
+		if priceErr != nil {
+			return WorkingDraft{}, priceErr
+		}
+		raw, marshalErr := json.Marshal(priced)
 		if marshalErr != nil {
 			return WorkingDraft{}, marshalErr
 		}
