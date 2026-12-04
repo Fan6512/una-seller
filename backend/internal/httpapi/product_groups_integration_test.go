@@ -139,7 +139,7 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 		Error           string `json:"error"`
 		Code            string `json:"code"`
 		SourceProductID string `json:"source_product_id"`
-}{}
+	}{}
 	if err = json.Unmarshal(duplicateMember.Body.Bytes(), &groupedConflict); err != nil ||
 		groupedConflict.Code != "SOURCE_ALREADY_GROUPED" || groupedConflict.SourceProductID != ownedSources[0].ID {
 		t.Fatalf("member add should identify the already-grouped source: %+v err=%v", groupedConflict, err)
