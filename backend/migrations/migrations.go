@@ -101,6 +101,9 @@ var billingEstimateResetSQL string
 //go:embed 0031_user_product_pricing_settings.sql
 var userProductPricingSettingsSQL string
 
+//go:embed 0032_product_groups.sql
+var productGroupsSQL string
+
 // Apply is explicit (the API never migrates automatically). The SQL is idempotent.
 func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	conn, err := db.Acquire(ctx)
@@ -231,6 +234,10 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	_, err = conn.Conn().PgConn().Exec(ctx, userProductPricingSettingsSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply user product pricing settings schema: %w", err)
+	}
+	_, err = conn.Conn().PgConn().Exec(ctx, productGroupsSQL).ReadAll()
+	if err != nil {
+		return fmt.Errorf("apply product groups schema: %w", err)
 	}
 	return nil
 }
