@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 
@@ -32,6 +31,7 @@ type ProductGroup struct {
 	PackageHeightCM           *string              `json:"package_height_cm,omitempty"`
 	PurchaseCostCNY           *string              `json:"purchase_cost_cny,omitempty"`
 	Candidates                json.RawMessage      `json:"candidates"`
+	InputDigest               string               `json:"input_digest"`
 	Revision                  int64                `json:"revision"`
 	FactsVersion              int64                `json:"facts_version"`
 	Members                   []ProductGroupMember `json:"members"`
@@ -119,26 +119,79 @@ func (in ProductGroupInput) Validate(create bool) error {
 	return nil
 }
 
-func groupFactsDigest(name, rawText string, facts []byte, weight, length, width, height, cost *string, memberIDs []string) string {
-	ids := append([]string(nil), memberIDs...)
-	sort.Strings(ids)
-	payload, _ := json.Marshal(struct {
-		Name      string
-		RawText   string
-		Facts     json.RawMessage
-		Weight    *string
-		Length    *string
-		Width     *string
-		Height    *string
-		Cost      *string
-		MemberIDs []string
-	}{name, rawText, facts, weight, length, width, height, cost, ids})
-	sum := sha256.Sum256(payload)
-	return hex.EncodeToString(sum[:])
-}
-
 type productGroupQuerier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+type productGroupSourceInput struct {
+	ID           string          `json:"id"`
+	Title        string          `json:"title"`
+	Description  string          `json:"description"`
+	BulletPoints json.RawMessage `json:"bullet_points"`
+}
+
+func productGroupInputDigest(ctx context.Context, queryer productGroupQuerier, owner, groupID string) (string, error) {
+	var name, rawText string
+	var facts []byte
+	var weight, length, width, height, cost *string
+	err := queryer.QueryRow(ctx, `
+		SELECT name,procurement_raw_text,procurement_confirmed_facts,
+			package_weight_g::text,package_length_cm::text,package_width_cm::text,
+			package_height_cm::text,purchase_cost_cny::text
+		FROM app.product_groups WHERE id=$1::uuid AND owner_user_id=$2::uuid
+	`, groupID, owner).Scan(&name, &rawText, &facts, &weight, &length, &width, &height, &cost)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+
+	rows, err := queryer.Query(ctx, `
+		SELECT p.id::text,p.title,COALESCE(p.description,''),
+			COALESCE(p.bullet_points,'[]'::jsonb)
+		FROM app.product_group_members m
+		JOIN app.source_products p ON p.id=m.source_product_id AND p.owner_user_id=m.owner_user_id
+		WHERE m.group_id=$1::uuid AND m.owner_user_id=$2::uuid
+			AND m.lifecycle IN ('active','transferred')
+		ORDER BY p.id
+	`, groupID, owner)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	members := make([]productGroupSourceInput, 0)
+	for rows.Next() {
+		var member productGroupSourceInput
+		if err = rows.Scan(&member.ID, &member.Title, &member.Description, &member.BulletPoints); err != nil {
+			return "", err
+		}
+		if len(member.BulletPoints) == 0 {
+			member.BulletPoints = json.RawMessage("[]")
+		}
+		members = append(members, member)
+	}
+	if err = rows.Err(); err != nil {
+		return "", err
+	}
+
+	payload, err := json.Marshal(struct {
+		Name        string
+		RawText     string
+		Facts       json.RawMessage
+		Weight      *string
+		Length      *string
+		Width       *string
+		Height      *string
+		Cost        *string
+		Members     []productGroupSourceInput
+	}{name, rawText, facts, weight, length, width, height, cost, members})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func groupMembers(ctx context.Context, queryer productGroupQuerier, owner, groupID string) ([]ProductGroupMember, []string, error) {
@@ -250,6 +303,13 @@ func (s *Store) CreateProductGroup(ctx context.Context, owner string, in Product
 			return ProductGroup{}, err
 		}
 	}
+	digest, err := productGroupInputDigest(ctx, tx, owner, groupID)
+	if err != nil {
+		return ProductGroup{}, err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE app.product_groups SET input_digest=$2 WHERE id=$1::uuid AND owner_user_id=$3::uuid`, groupID, digest, owner); err != nil {
+		return ProductGroup{}, err
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return ProductGroup{}, err
 	}
@@ -264,11 +324,11 @@ func (s *Store) GetProductGroup(ctx context.Context, owner, groupID string) (Pro
 	var facts, candidates []byte
 	err := s.DB.QueryRow(ctx, `SELECT id::text,name,procurement_raw_text,procurement_confirmed_facts,
 		package_weight_g::text,package_length_cm::text,package_width_cm::text,package_height_cm::text,
-		purchase_cost_cny::text,candidates,revision,facts_version,created_at,updated_at
+		purchase_cost_cny::text,candidates,input_digest,revision,facts_version,created_at,updated_at
 		FROM app.product_groups WHERE id=$1::uuid AND owner_user_id=$2::uuid`,
 		groupID, owner).Scan(&group.ID, &group.Name, &group.ProcurementRawText, &facts,
 		&group.PackageWeightG, &group.PackageLengthCM, &group.PackageWidthCM, &group.PackageHeightCM,
-		&group.PurchaseCostCNY, &candidates, &group.Revision, &group.FactsVersion,
+		&group.PurchaseCostCNY, &candidates, &group.InputDigest, &group.Revision, &group.FactsVersion,
 		&group.CreatedAt, &group.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ProductGroup{}, ErrNotFound
@@ -330,17 +390,11 @@ func (s *Store) UpdateProductGroup(ctx context.Context, owner, groupID string, i
 	}
 	defer tx.Rollback(ctx)
 
-	var oldName, oldRawText string
-	var oldFacts []byte
-	var oldWeight, oldLength, oldWidth, oldHeight, oldCost *string
 	var revision int64
-	err = tx.QueryRow(ctx, `SELECT name,procurement_raw_text,procurement_confirmed_facts,
-		package_weight_g::text,package_length_cm::text,package_width_cm::text,
-		package_height_cm::text,purchase_cost_cny::text,revision
-		FROM app.product_groups
-		WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`,
-		groupID, owner).Scan(&oldName, &oldRawText, &oldFacts,
-		&oldWeight, &oldLength, &oldWidth, &oldHeight, &oldCost, &revision)
+	err = tx.QueryRow(ctx, `
+		SELECT revision FROM app.product_groups
+		WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE
+	`, groupID, owner).Scan(&revision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ProductGroup{}, ErrNotFound
 	}
@@ -351,25 +405,28 @@ func (s *Store) UpdateProductGroup(ctx context.Context, owner, groupID string, i
 		return ProductGroup{}, ErrProductGroupConflict
 	}
 
-	_, memberIDs, err := groupMembers(ctx, tx, owner, groupID)
+	_, err = tx.Exec(ctx, `
+		UPDATE app.product_groups SET
+			name=$3,procurement_raw_text=$4,procurement_confirmed_facts=$5::jsonb,
+			package_weight_g=$6,package_length_cm=$7,package_width_cm=$8,package_height_cm=$9,
+			purchase_cost_cny=$10,revision=revision+1,updated_at=now()
+		WHERE id=$1::uuid AND owner_user_id=$2::uuid AND revision=$11
+	`, groupID, owner, name, in.ProcurementRawText, string(facts),
+		in.PackageWeightG, in.PackageLengthCM, in.PackageWidthCM, in.PackageHeightCM,
+		in.PurchaseCostCNY, in.ExpectedRevision)
 	if err != nil {
 		return ProductGroup{}, err
 	}
-	oldDigest := groupFactsDigest(oldName, oldRawText, oldFacts, oldWeight, oldLength, oldWidth, oldHeight, oldCost, memberIDs)
-	newDigest := groupFactsDigest(name, in.ProcurementRawText, facts,
-		in.PackageWeightG, in.PackageLengthCM, in.PackageWidthCM, in.PackageHeightCM,
-		in.PurchaseCostCNY, memberIDs)
-	factsChanged := oldDigest != newDigest
-
-	_, err = tx.Exec(ctx, `UPDATE app.product_groups SET
-		name=$3,procurement_raw_text=$4,procurement_confirmed_facts=$5::jsonb,
-		package_weight_g=$6,package_length_cm=$7,package_width_cm=$8,package_height_cm=$9,
-		purchase_cost_cny=$10,revision=revision+1,
-		facts_version=facts_version+CASE WHEN $11 THEN 1 ELSE 0 END,updated_at=now()
-		WHERE id=$1::uuid AND owner_user_id=$2::uuid AND revision=$12`,
-		groupID, owner, name, in.ProcurementRawText, string(facts),
-		in.PackageWeightG, in.PackageLengthCM, in.PackageWidthCM, in.PackageHeightCM,
-		in.PurchaseCostCNY, factsChanged, in.ExpectedRevision)
+	digest, err := productGroupInputDigest(ctx, tx, owner, groupID)
+	if err != nil {
+		return ProductGroup{}, err
+	}
+	_, err = tx.Exec(ctx, `
+		UPDATE app.product_groups
+		SET facts_version=facts_version+CASE WHEN input_digest IS DISTINCT FROM $2 THEN 1 ELSE 0 END,
+			input_digest=$2
+		WHERE id=$1::uuid AND owner_user_id=$3::uuid
+	`, groupID, digest, owner)
 	if err != nil {
 		return ProductGroup{}, err
 	}
@@ -456,9 +513,13 @@ func (s *Store) AddProductGroupMember(ctx context.Context, owner, groupID, sourc
 		}
 		return ProductGroup{}, err
 	}
+	digest, err := productGroupInputDigest(ctx, tx, owner, groupID)
+	if err != nil {
+		return ProductGroup{}, err
+	}
 	_, err = tx.Exec(ctx, `UPDATE app.product_groups SET revision=revision+1,
-		facts_version=facts_version+1,updated_at=now() WHERE id=$1::uuid AND owner_user_id=$2::uuid`,
-		groupID, owner)
+		facts_version=facts_version+1,input_digest=$3,updated_at=now()
+		WHERE id=$1::uuid AND owner_user_id=$2::uuid`, groupID, owner, digest)
 	if err != nil {
 		return ProductGroup{}, err
 	}
@@ -519,9 +580,13 @@ func (s *Store) RemoveProductGroupMember(ctx context.Context, owner, groupID, me
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
+	digest, err := productGroupInputDigest(ctx, tx, owner, groupID)
+	if err != nil {
+		return err
+	}
 	_, err = tx.Exec(ctx, `UPDATE app.product_groups SET revision=revision+1,
-		facts_version=facts_version+1,updated_at=now()
-		WHERE id=$1::uuid AND owner_user_id=$2::uuid`, groupID, owner)
+		facts_version=facts_version+1,input_digest=$3,updated_at=now()
+		WHERE id=$1::uuid AND owner_user_id=$2::uuid`, groupID, owner, digest)
 	if err != nil {
 		return err
 	}
