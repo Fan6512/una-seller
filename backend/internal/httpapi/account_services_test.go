@@ -168,7 +168,7 @@ func TestAccountAIBaseURLValidationClassifiesFormatAndPathErrors(t *testing.T) {
 		want error
 	}{
 		{"empty explicit port", "https://api.vendor.example.org:/v1", errAccountAIURLFormat},
-		{"backslash in path", `https://api.vendor.example.org/a\\b`, errAccountAIURLPath},
+		{"backslash in path", `https://api.vendor.example.org/a\b`, errAccountAIURLPath},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
