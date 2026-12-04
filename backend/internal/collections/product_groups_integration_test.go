@@ -1,0 +1,339 @@
+package collections_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Fan6512/una-seller/backend/internal/collections"
+	"github.com/Fan6512/una-seller/backend/migrations"
+)
+
+func saveProductGroupSource(t *testing.T, ctx context.Context, store *collections.Store, owner string, n int) collections.Product {
+	t.Helper()
+	input := collections.Input{
+		Platform: "amazon", Site: "US",
+		SourceURL:    fmt.Sprintf("https://www.amazon.com/dp/B0G%07d", n),
+		Status:       "complete",
+		Title:        collections.Field[string]{Present: true, Value: fmt.Sprintf("Synthetic same-product source %d", n)},
+		Description:  collections.Field[string]{Present: true, Value: "Synthetic source description"},
+		BulletPoints: collections.Field[[]string]{Present: true, Value: []string{"Synthetic feature one", "Synthetic feature two"}},
+		Images: collections.Field[[]collections.ImageInput]{Present: true, Value: []collections.ImageInput{
+			{URL: fmt.Sprintf("https://example.com/group-%d-main.jpg", n), Type: "main"},
+		}},
+	}
+	product, _, err := store.Save(ctx, owner, input)
+	if err != nil {
+		t.Fatalf("save source %d: %v", n, err)
+	}
+	return product
+}
+
+func productGroupStringPtr(value string) *string { return &value }
+
+func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		if os.Getenv("CI") != "" {
+			t.Fatal("TEST_DATABASE_URL missing in CI")
+		}
+		t.Skip("requires disposable PostgreSQL 17")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	store, err := collections.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.DB.Close()
+	if err = migrations.Apply(ctx, store.DB); err != nil {
+		t.Fatal(err)
+	}
+
+	owner := "2a9c0000-0000-4000-8000-000000000161"
+	otherOwner := "2a9c0000-0000-4000-8000-000000000162"
+	defer func() {
+		cleanup := context.Background()
+		store.DB.Exec(cleanup, "DELETE FROM app.product_groups WHERE owner_user_id=$1::uuid", owner)
+		store.DB.Exec(cleanup, "DELETE FROM app.own_products WHERE owner_user_id=$1::uuid", owner)
+		store.DB.Exec(cleanup, "DELETE FROM app.source_products WHERE owner_user_id=$1::uuid", owner)
+		store.DB.Exec(cleanup, "DELETE FROM app.source_products WHERE owner_user_id=$1::uuid", otherOwner)
+		store.DB.Exec(cleanup, "DELETE FROM app.users WHERE id IN ($1::uuid,$2::uuid)", owner, otherOwner)
+	}()
+
+	sources := []collections.Product{
+		saveProductGroupSource(t, ctx, store, owner, 1),
+		saveProductGroupSource(t, ctx, store, owner, 2),
+		saveProductGroupSource(t, ctx, store, owner, 3),
+		saveProductGroupSource(t, ctx, store, owner, 4),
+	}
+	foreignSource := saveProductGroupSource(t, ctx, store, otherOwner, 9)
+	draft, err := store.SaveWorkingDraft(ctx, owner, sources[1].ID, collections.WorkingDraftInput{
+		Title: "Draft title for source two",
+	})
+	if err != nil {
+		t.Fatalf("save working draft: %v", err)
+	}
+	input := collections.ProductGroupInput{
+		Name:                      "  Same product group  ",
+		ProcurementRawText:        "supplier original text",
+		ProcurementConfirmedFacts: json.RawMessage("{\"material\":\"steel\"}"),
+		PackageWeightG:            productGroupStringPtr("850"),
+		PackageLengthCM:           productGroupStringPtr("32"),
+		PackageWidthCM:            productGroupStringPtr("22"),
+		PackageHeightCM:           productGroupStringPtr("12"),
+		PurchaseCostCNY:           productGroupStringPtr("16.80"),
+		SourceProductIDs:          []string{sources[0].ID, sources[1].ID, sources[2].ID},
+	}
+	group, err := store.CreateProductGroup(ctx, owner, input)
+	if err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	if group.Name != "Same product group" || len(group.Members) != 3 || group.Revision != 1 || group.FactsVersion != 1 || string(group.Candidates) != "{}" || len(group.InputDigest) != 64 {
+		t.Fatalf("unexpected created group: %+v", group)
+	}
+	workingDraftLinked := false
+	for _, member := range group.Members {
+		if member.SourceProductID != nil && *member.SourceProductID == sources[1].ID &&
+			member.WorkingDraftID != nil && *member.WorkingDraftID == draft.SourceProductID {
+			workingDraftLinked = true
+		}
+	}
+	if !workingDraftLinked {
+		t.Fatalf("working draft not linked to group member: %+v", group.Members)
+	}
+	duplicateGroupInput := input
+	duplicateGroupInput.Name = "duplicate effective group"
+	if _, err = store.CreateProductGroup(ctx, owner, duplicateGroupInput); err != collections.ErrProductGroupConflict {
+		t.Fatalf("source already in an effective group must conflict, got %v", err)
+	}
+	if _, err = store.GetProductGroup(ctx, otherOwner, group.ID); err != collections.ErrNotFound {
+		t.Fatalf("foreign owner read: %v", err)
+	}
+	if _, err = store.AddProductGroupMember(ctx, owner, group.ID, foreignSource.ID, group.Revision); err != collections.ErrNotFound {
+		t.Fatalf("foreign source add: %v", err)
+	}
+	if _, err = store.AddProductGroupMember(ctx, owner, group.ID, sources[0].ID, group.Revision); err != collections.ErrProductGroupConflict {
+		t.Fatalf("duplicate member must conflict, got %v", err)
+	}
+
+	group, err = store.AddProductGroupMember(ctx, owner, group.ID, sources[3].ID, group.Revision)
+	if err != nil || len(group.Members) != 4 || group.Revision != 2 || group.FactsVersion != 2 {
+		t.Fatalf("add member: group=%+v err=%v", group, err)
+	}
+	var removableID string
+	for _, member := range group.Members {
+		if member.SourceProductID != nil && *member.SourceProductID == sources[3].ID {
+			removableID = member.ID
+		}
+	}
+	if removableID == "" {
+		t.Fatal("new member id missing")
+	}
+	if err = store.RemoveProductGroupMember(ctx, owner, group.ID, removableID, group.Revision); err != nil {
+		t.Fatalf("remove member: %v", err)
+	}
+	group, err = store.GetProductGroup(ctx, owner, group.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removedFound := false
+	for _, member := range group.Members {
+		if member.ID == removableID && member.Lifecycle == "removed" {
+			removedFound = true
+		}
+	}
+	if !removedFound || len(group.Members) != 4 || group.Revision != 3 || group.FactsVersion != 3 {
+		t.Fatalf("removed member history not retained: %+v", group)
+	}
+	group, err = store.AddProductGroupMember(ctx, owner, group.ID, sources[3].ID, group.Revision)
+	if err != nil || group.Revision != 4 || group.FactsVersion != 4 {
+		t.Fatalf("re-add removed member: group=%+v err=%v", group, err)
+	}
+	activeFour := 0
+	for _, member := range group.Members {
+		if member.Lifecycle == "active" {
+			activeFour++
+		}
+	}
+	if activeFour != 4 {
+		t.Fatalf("re-added member not active: %+v", group.Members)
+	}
+
+	// Source title/description/bullets are part of the group candidate input.
+	initialDigest := group.InputDigest
+	updatedSource := collections.Input{
+		Platform: "amazon", Site: "US", SourceURL: sources[0].SourceURL, Status: "complete",
+		Title:        collections.Field[string]{Present: true, Value: "Updated source title"},
+		Description:  collections.Field[string]{Present: true, Value: "Updated source description"},
+		BulletPoints: collections.Field[[]string]{Present: true, Value: []string{"Updated feature one", "Updated feature two"}},
+	}
+	if _, _, err = store.Save(ctx, owner, updatedSource); err != nil {
+		t.Fatalf("update effective source content: %v", err)
+	}
+	group, err = store.GetProductGroup(ctx, owner, group.ID)
+	if err != nil || group.Revision != 5 || group.FactsVersion != 5 ||
+		len(group.InputDigest) != 64 || group.InputDigest == initialDigest {
+		t.Fatalf("source content change did not invalidate group inputs: group=%+v err=%v", group, err)
+	}
+	liveSourceTitle := false
+	for _, member := range group.Members {
+		if member.SourceProductID != nil && *member.SourceProductID == sources[0].ID &&
+			member.SourceTitle == "Updated source title" {
+			liveSourceTitle = true
+		}
+	}
+	if !liveSourceTitle {
+		t.Fatalf("group member did not show live source title: %+v", group.Members)
+	}
+	changedDigest := group.InputDigest
+	if _, _, err = store.Save(ctx, owner, updatedSource); err != nil {
+		t.Fatalf("repeat unchanged source capture: %v", err)
+	}
+	group, err = store.GetProductGroup(ctx, owner, group.ID)
+	if err != nil || group.Revision != 5 || group.FactsVersion != 5 || group.InputDigest != changedDigest {
+		t.Fatalf("unchanged source capture changed digest/version: group=%+v err=%v", group, err)
+	}
+
+	updates := []collections.ProductGroupInput{
+		{Name: "Concurrent writer A", ProcurementRawText: "A", ProcurementConfirmedFacts: json.RawMessage("{\"material\":\"steel\"}"), PackageWeightG: productGroupStringPtr("850"), PurchaseCostCNY: productGroupStringPtr("16.80"), ExpectedRevision: group.Revision},
+		{Name: "Concurrent writer B", ProcurementRawText: "B", ProcurementConfirmedFacts: json.RawMessage("{\"material\":\"steel\"}"), PackageWeightG: productGroupStringPtr("850"), PurchaseCostCNY: productGroupStringPtr("16.80"), ExpectedRevision: group.Revision},
+	}
+	type updateResult struct {
+		err error
+	}
+	results := make(chan updateResult, 2)
+	var wg sync.WaitGroup
+	for _, update := range updates {
+		wg.Add(1)
+		go func(in collections.ProductGroupInput) {
+			defer wg.Done()
+			_, updateErr := store.UpdateProductGroup(ctx, owner, group.ID, in)
+			results <- updateResult{err: updateErr}
+		}(update)
+	}
+	wg.Wait()
+	close(results)
+	successes, conflicts := 0, 0
+	for result := range results {
+		switch {
+		case result.err == nil:
+			successes++
+		case result.err == collections.ErrProductGroupConflict:
+			conflicts++
+		default:
+			t.Fatalf("unexpected concurrent update error: %v", result.err)
+		}
+	}
+	if successes != 1 || conflicts != 1 {
+		t.Fatalf("concurrent CAS results: successes=%d conflicts=%d", successes, conflicts)
+	}
+	group, err = store.GetProductGroup(ctx, owner, group.ID)
+	if err != nil || group.Revision != 6 || group.FactsVersion != 6 {
+		t.Fatalf("concurrent revision result: group=%+v err=%v", group, err)
+	}
+
+	beforeFactsVersion := group.FactsVersion
+	promoted, created, err := store.Promote(ctx, owner, sources[1].ID, draft.Revision)
+	if err != nil || !created || !collections.ValidUserID(promoted.ID) {
+		t.Fatalf("independent promote: created=%t product=%+v err=%v", created, promoted, err)
+	}
+	group, err = store.GetProductGroup(ctx, owner, group.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transferredFound, activeOthers := false, 0
+	for _, member := range group.Members {
+		if member.SourceProductID == nil {
+			continue
+		}
+		if *member.SourceProductID == sources[1].ID && member.Lifecycle == "transferred" {
+			transferredFound = true
+		} else if member.Lifecycle == "active" {
+			activeOthers++
+		}
+	}
+	if !transferredFound || activeOthers != 3 || group.FactsVersion != beforeFactsVersion || group.Revision != 7 {
+		t.Fatalf("transfer changed unrelated group state: %+v", group)
+	}
+	if again, createdAgain, promoteErr := store.Promote(ctx, owner, sources[1].ID, draft.Revision); promoteErr != nil || createdAgain || again.ID != promoted.ID {
+		t.Fatalf("duplicate promote was not idempotent: created=%t product=%+v err=%v", createdAgain, again, promoteErr)
+	}
+
+	if err = store.Delete(ctx, owner, sources[1].ID); err != nil {
+		t.Fatalf("delete source: %v", err)
+	}
+	group, err = store.GetProductGroup(ctx, owner, group.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unavailableFound := false
+	for _, member := range group.Members {
+		if member.SourceProductID == nil && member.SourceTitle == sources[1].Title &&
+			member.MainImageURL != nil && *member.MainImageURL == "https://example.com/group-2-main.jpg" &&
+			member.Lifecycle == "source_unavailable" && member.WorkingDraftID == nil {
+			unavailableFound = true
+		}
+	}
+	if !unavailableFound || group.Revision != 8 || group.FactsVersion != beforeFactsVersion+1 || len(group.InputDigest) != 64 {
+		t.Fatalf("source deletion did not preserve snapshot/version transition: group=%+v members=%+v", group, group.Members)
+	}
+	if own, getErr := store.GetOwnProduct(ctx, owner, promoted.ID); getErr != nil || own.ID != promoted.ID {
+		t.Fatalf("source deletion affected independent OwnProduct: product=%+v err=%v", own, getErr)
+	}
+
+	// Removing an already unavailable historical member changes membership
+	// history, not the effective AI input set or its facts version.
+	var unavailableMemberID string
+	for _, member := range group.Members {
+		if member.SourceProductID == nil && member.Lifecycle == "source_unavailable" {
+			unavailableMemberID = member.ID
+		}
+	}
+	if unavailableMemberID == "" {
+		t.Fatal("source-unavailable member id missing")
+	}
+	unavailableDigest := group.InputDigest
+	if err = store.RemoveProductGroupMember(ctx, owner, group.ID, unavailableMemberID, group.Revision); err != nil {
+		t.Fatalf("remove unavailable member: %v", err)
+	}
+	group, err = store.GetProductGroup(ctx, owner, group.ID)
+	if err != nil || group.Revision != 9 || group.FactsVersion != beforeFactsVersion+1 ||
+		group.InputDigest != unavailableDigest {
+		t.Fatalf("removing unavailable history changed effective facts: group=%+v err=%v", group, err)
+	}
+
+	// A source removed by the user stays removed even if the source row is later deleted.
+	var removedMemberID string
+	for _, member := range group.Members {
+		if member.SourceProductID != nil && *member.SourceProductID == sources[3].ID {
+			removedMemberID = member.ID
+		}
+	}
+	if removedMemberID == "" {
+		t.Fatal("fourth source member missing")
+	}
+	if err = store.RemoveProductGroupMember(ctx, owner, group.ID, removedMemberID, group.Revision); err != nil {
+		t.Fatalf("remove fourth source: %v", err)
+	}
+	if err = store.Delete(ctx, owner, sources[3].ID); err != nil {
+		t.Fatalf("delete removed source: %v", err)
+	}
+	group, err = store.GetProductGroup(ctx, owner, group.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removedSourcePreserved := false
+	for _, member := range group.Members {
+		if member.ID == removedMemberID && member.SourceProductID == nil && member.Lifecycle == "removed" {
+			removedSourcePreserved = true
+		}
+	}
+	if !removedSourcePreserved || group.Revision != 10 || group.FactsVersion != beforeFactsVersion+2 || len(group.InputDigest) != 64 {
+		t.Fatalf("source deletion overwrote removed lifecycle or bumped facts: %+v", group)
+	}
+}
