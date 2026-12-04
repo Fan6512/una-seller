@@ -286,6 +286,27 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 		t.Fatalf("source deletion affected independent OwnProduct: product=%+v err=%v", own, getErr)
 	}
 
+	// Removing an already unavailable historical member changes membership
+	// history, not the effective AI input set or its facts version.
+	var unavailableMemberID string
+	for _, member := range group.Members {
+		if member.SourceProductID == nil && member.Lifecycle == "source_unavailable" {
+			unavailableMemberID = member.ID
+		}
+	}
+	if unavailableMemberID == "" {
+		t.Fatal("source-unavailable member id missing")
+	}
+	unavailableDigest := group.InputDigest
+	if err = store.RemoveProductGroupMember(ctx, owner, group.ID, unavailableMemberID, group.Revision); err != nil {
+		t.Fatalf("remove unavailable member: %v", err)
+	}
+	group, err = store.GetProductGroup(ctx, owner, group.ID)
+	if err != nil || group.Revision != 9 || group.FactsVersion != beforeFactsVersion+1 ||
+		group.InputDigest != unavailableDigest {
+		t.Fatalf("removing unavailable history changed effective facts: group=%+v err=%v", group, err)
+	}
+
 	// A source removed by the user stays removed even if the source row is later deleted.
 	var removedMemberID string
 	for _, member := range group.Members {
@@ -312,7 +333,7 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 			removedSourcePreserved = true
 		}
 	}
-	if !removedSourcePreserved || group.Revision != 9 || group.FactsVersion != beforeFactsVersion+2 || len(group.InputDigest) != 64 {
+	if !removedSourcePreserved || group.Revision != 10 || group.FactsVersion != beforeFactsVersion+2 || len(group.InputDigest) != 64 {
 		t.Fatalf("source deletion overwrote removed lifecycle or bumped facts: %+v", group)
 	}
 }
