@@ -500,7 +500,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
             <input value={newGroupName} maxLength={120} onChange={event => setNewGroupName(event.target.value)} placeholder="例如：不锈钢厨房置物架" />
           </label>}
           <label className="search-box product-group-picker-search">
-            <input type="search" value={pickerQueryDraft} onChange={event => setPickerQueryDraft(event.target.value)}
+            <input type="search" value={pickerQueryDraft} maxLength={200} onChange={event => setPickerQueryDraft(event.target.value)}
               onCompositionStart={() => setPickerComposing(true)}
               onCompositionEnd={event => { setPickerComposing(false); setPickerQueryDraft(event.currentTarget.value); }}
               placeholder="搜索采集商品" aria-label="搜索采集商品" />
