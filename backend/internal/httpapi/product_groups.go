@@ -12,6 +12,7 @@ import (
 )
 
 func (a collectionAPI) productGroups(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	owner, ok := a.owner(w, r)
 	if !ok {
 		return
