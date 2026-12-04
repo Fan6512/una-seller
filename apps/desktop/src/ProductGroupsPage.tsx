@@ -63,6 +63,12 @@ function errorCode(error: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+function errorSourceProductID(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null || !("sourceProductID" in error)) return undefined;
+  const value = (error as { sourceProductID?: unknown }).sourceProductID;
+  return typeof value === "string" ? value : undefined;
+}
+
 function lifecycleLabel(value: string) {
   switch (value) {
     case "active": return "整理中";
@@ -345,7 +351,15 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
       const uncertain = code === undefined || code >= 500 || (code === 409 && !sourceAlreadyGrouped);
       setUnknown(uncertain);
       if (sourceAlreadyGrouped) {
-        setPickerError("所选来源中至少有一个已属于有效同款组。列表正在刷新并标记该来源；取消选择后即可继续。");
+        const blockedSourceID = errorSourceProductID(error);
+        if (blockedSourceID) {
+          setPickerSelected(previous => {
+            const next = new Set(previous);
+            next.delete(blockedSourceID);
+            return next;
+          });
+        }
+        setPickerError("已自动取消已属于有效同款组的来源选择；其他已选来源已保留。列表正在刷新并标记该来源。");
         setPickerReload(value => value + 1);
       } else {
         setPickerError(uncertain
