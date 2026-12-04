@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { getSiteTitleMode, setSiteTitleMode, subscribeSiteTitleMode } from "../src/titleModePreference.ts";
 import { moveGalleryImage, removeDuplicateGalleryLinks, renameVariantAttribute, toggleVariantImage, planSecondaryImageReuse } from "../src/editorUx.ts";
 import { workbenchGridTemplateColumns } from "../src/workbenchSplitLayout.ts";
+import { formatOwnProductAddedAt, getBeijingDate, resolveOwnProductDateRange, shiftCalendarDate } from "../src/productDateFilters.ts";
 
 test("gallery reordering retains links and renormalizes the main image",()=>{
   const original=[
@@ -317,4 +318,20 @@ test("published metadata localizes labels and official choices without translati
   assert.equal(publishedChoiceLabel("COLOR", "Other", {}), "其他");
   assert.equal(publishedChoiceLabel("MEASURE", "Unit", {}), "Unit");
   assert.equal(publishedChoiceLabel("SALE_FORMAT", "Unit", {}), "单件");
+});
+
+test("product library date presets and added timestamps use Beijing calendar time",()=>{
+  const beforeMidnight=new Date("2026-12-04T15:59:59.000Z");
+  const beijingMidnight=new Date("2026-12-04T16:00:00.000Z");
+  assert.equal(getBeijingDate(beforeMidnight),"2026-12-04");
+  assert.equal(getBeijingDate(beijingMidnight),"2026-12-05");
+  const now=new Date("2026-12-04T08:00:00.000Z");
+  assert.deepEqual(resolveOwnProductDateRange("today","","",now),{createdFrom:"2026-12-04",createdTo:"2026-12-04"});
+  assert.deepEqual(resolveOwnProductDateRange("7d","","",now),{createdFrom:"2026-11-28",createdTo:"2026-12-04"});
+  assert.deepEqual(resolveOwnProductDateRange("30d","","",now),{createdFrom:"2026-11-05",createdTo:"2026-12-04"});
+  assert.deepEqual(resolveOwnProductDateRange("custom","2026-12-01",""),{createdFrom:"2026-12-01"});
+  assert.deepEqual(resolveOwnProductDateRange("all","2026-12-01","2026-12-03"),{});
+  assert.equal(shiftCalendarDate("2026-01-01",-1),"2025-12-31");
+  assert.equal(formatOwnProductAddedAt("2026-12-03T16:00:00.000Z"),"2026-12-04 00:00");
+  assert.equal(formatOwnProductAddedAt("not-a-date"),"时间未知");
 });

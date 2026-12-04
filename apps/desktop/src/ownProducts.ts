@@ -13,6 +13,7 @@ export type OwnProductSummary = {
   currency: string | null;
   main_image_url: string | null;
   updated_at: string;
+  created_at: string;
 };
 export type OwnProduct = OwnProductSummary & {
   source_url: string;
@@ -25,7 +26,6 @@ export type OwnProduct = OwnProductSummary & {
   variants: CollectionVariant[];
   listing_fields: Partial<ListingFields>;
   revision: number;
-  created_at: string;
 };
 export class ProductRequestError extends Error {
   constructor(public readonly status: number, message: string) {
@@ -66,8 +66,16 @@ async function request<T>(path:string,signal:AbortSignal,method:"GET"|"POST"|"PU
   return await res.json() as T;
 }
 export const OWN_PRODUCT_PAGE_SIZE = 24;
-export async function getOwnProductPage(q:string,offset:number,signal:AbortSignal) {
-  const query=new URLSearchParams({q:q.trim().slice(0,200),limit:String(OWN_PRODUCT_PAGE_SIZE+1),offset:String(offset)});
+export type OwnProductListFilters = {
+  createdFrom?: string;
+  createdTo?: string;
+  sort?: "created_at_desc" | "created_at_asc";
+};
+export async function getOwnProductPage(q:string,offset:number,signal:AbortSignal,filters:OwnProductListFilters={}) {
+  const query=new URLSearchParams({q:q.trim().slice(0,200),limit:String(OWN_PRODUCT_PAGE_SIZE+1),offset:String(offset),
+    sort:filters.sort??"created_at_desc"});
+  if(filters.createdFrom)query.set("created_from",filters.createdFrom);
+  if(filters.createdTo)query.set("created_to",filters.createdTo);
   const data=await request<{items:OwnProductSummary[]}>("/api/v1/products?"+query,signal);
   return {items:data.items.slice(0,OWN_PRODUCT_PAGE_SIZE),hasMore:data.items.length>OWN_PRODUCT_PAGE_SIZE};
 }

@@ -519,3 +519,22 @@
   .product-group-member>img,.product-group-member-image { width: 42px; height: 42px; }
   .product-group-member button { grid-column: 2; justify-self: start; }
 }
+
+/* WB-02: compact product-library added-time filters. */
+.product-list-filters {
+  display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr);
+  gap: 8px; margin-top: 10px;
+}
+.product-list-filters > label, .product-date-range > label {
+  display: grid; gap: 4px; min-width: 0;
+  color: var(--ui-muted); font-size: 11px; font-weight: 600;
+}
+.product-list-filters select, .product-date-range input {
+  width: 100%; min-width: 0; height: 33px; padding: 0 8px;
+  border: 1px solid var(--ui-outline); border-radius: 7px;
+  background: var(--ui-surface); color: var(--ui-text); font: inherit;
+}
+.product-date-range {
+  grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 8px;
+}
+.product-card-tile .product-added-date { color: var(--ui-muted); font-size: 10px; }
