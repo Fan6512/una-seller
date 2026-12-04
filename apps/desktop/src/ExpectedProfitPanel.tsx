@@ -87,33 +87,55 @@ export default function ExpectedProfitPanel({order, scope, disabled, billingChec
     }
   }
   const isEstimate=data?.net_source==="billing_estimate";
-  return <div className="orders-detail-block">
-    <h4>预计利润（人民币）</h4>
-    <dl className="orders-detail-fields">
-      <dt>预计净回款（USD）</dt><dd>{data?.net_usd==null?"待核实":"USD "+data.net_usd+(isEstimate?"（账单估算）":"（卖家中心人工确认）")}</dd>
-      <dt>订单日固定汇率</dt><dd>{data?.fx?data.fx.rate+" · "+data.day+"（参考价 "+data.fx.as_of.slice(0,10)+"）":"待获取"}</dd>
-      <dt>采购成本</dt><dd>{data?.purchase_cny==null?"待补录":"¥"+data.purchase_cny}</dd>
-      <dt>打包成本</dt><dd>{(data?.packing_cost_cny??data?.extra_cny)==null?"待确认":"¥"+(data?.packing_cost_cny??data?.extra_cny)}</dd>
-      <dt>{isEstimate?"预计净利润（账单估算）":"预计净利润"}</dt><dd><strong>{data?.profit?"¥"+data.profit.profit_cny:"—"}</strong></dd>
-      <dt>预计利润率</dt><dd>{data?.profit?.margin_percent==null?"—":data.profit.margin_percent+"%"}</dd>
+  const ready=data?.reason==="ready" || data?.reason==="ready_estimate";
+  return <section className="orders-detail-block orders-finance-panel" aria-label="预计利润">
+    <div className="orders-finance-heading">
+      <div>
+        <h4>预计利润</h4>
+        <span className="orders-finance-source">{isEstimate?"自动账单估算":"Seller Center 净回款"}</span>
+      </div>
+      <strong className="orders-finance-result">{data?.profit?"¥"+data.profit.profit_cny:"—"}</strong>
+    </div>
+    <dl className="orders-finance-grid">
+      <div><dt>预计净回款</dt><dd>{data?.net_usd==null?"待核实":"USD "+data.net_usd}</dd></div>
+      <div><dt>订单日汇率</dt><dd>{data?.fx?data.fx.rate+" · "+data.day:"待获取"}</dd></div>
+      <div><dt>采购成本</dt><dd>{data?.purchase_cny==null?"待补录":"¥"+data.purchase_cny}</dd></div>
+      <div><dt>打包成本</dt><dd>{(data?.packing_cost_cny??data?.extra_cny)==null?"待确认":"¥"+(data?.packing_cost_cny??data.extra_cny)}</dd></div>
+      <div><dt>利润率</dt><dd>{data?.profit?.margin_percent==null?"—":data.profit.margin_percent+"%"}</dd></div>
     </dl>
-    <p className="orders-muted">{data?reasons[data.reason]??"待核实":"预计利润尚未读取"}；不代表实际到账。</p>
-    {isEstimate && <p className="orders-muted">{data?.net_risk==="shipment_membership_unknown"?"官方货件成员关系未完整核验；":""}账单估算仅供经营参考，费用完整性仍待核对。</p>}
-    {isEstimate && data?.net_observed_at && <p className="orders-muted">账单观察时间：{new Date(data.net_observed_at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai"})}（北京时间），非实时数据。</p>}
-    {data?.reason==="billing_review" && data.collection_reason && <p className="orders-muted">{collectionReasons[data.collection_reason]??"需人工核对"}</p>}
-    {error && <p className="orders-alert" role="alert">{error}{needsRefresh?"；保留上次读取值和输入，请刷新核对后再保存。":""}</p>}
-    <button type="button" className="orders-table-action" disabled={disabled || busy || !path} onClick={()=>setRefresh(n=>n+1)}>刷新预计利润</button>
-    {data?.can_confirm && !editing && <button type="button" className="orders-table-action" disabled={disabled || busy}
-      onClick={()=>{setCostOnly(false);setNet(isEstimate?"":data.net_usd??"");setExtra(data.packing_cost_cny??data.extra_cny??"");setEditing(true);}}>核实净额（可选）</button>}
-    {(data?.can_set_packing_cost || data?.can_set_extra_cost) && !editing && <button type="button" className="orders-table-action" disabled={disabled || busy}
-      onClick={()=>{setCostOnly(true);setNet("");setExtra(data.packing_cost_cny??data.extra_cny??"");setEditing(true);}}>编辑打包成本</button>}
-    {data?.has_confirmation && !editing && <button type="button" className="orders-table-action" disabled={disabled || busy || loading || needsRefresh} onClick={()=>void save(true)}>清除确认</button>}
-    {editing && (costOnly?(data?.can_set_packing_cost || data?.can_set_extra_cost):data?.can_confirm) && <div>
-      <p className="orders-muted">{costOnly?"仅保存实际打包成本，不确认净额。":"仅在已核对卖家中心同一订单净额后使用。未核实无需填写。"}</p>
-      {!costOnly && <label>订单预计净回款 USD <input value={net} inputMode="decimal" disabled={busy||disabled} onChange={e=>setNet(e.target.value)}/></label>}
-      <label>打包成本 CNY <input value={extra} inputMode="decimal" placeholder="真实为零填写0" disabled={busy||disabled} onChange={e=>setExtra(e.target.value)}/></label>
-      <button type="button" className="orders-table-action" disabled={busy||disabled||loading||needsRefresh} onClick={()=>void save(false)}>确认保存</button>
-      <button type="button" className="orders-table-action" disabled={busy} onClick={()=>setEditing(false)}>取消</button>
-    </div>}
-  </div>;
+    {data && !ready && <p className="orders-finance-note">{reasons[data.reason]??"待核实"}</p>}
+    {isEstimate && data?.net_risk==="shipment_membership_unknown" &&
+      <p className="orders-finance-risk">货件成员关系尚未核实，估算结果需复核</p>}
+    {isEstimate && data?.reason==="billing_review" && data.collection_reason &&
+      <p className="orders-finance-note">{collectionReasons[data.collection_reason]??"账单采集待核实"}</p>}
+    {error && <p className="orders-alert" role="alert">{error}{needsRefresh?" · 请刷新核对后再保存。":""}</p>}
+    <div className="orders-finance-actions">
+      <button type="button" className="orders-table-action" disabled={disabled || busy || loading || !path}
+        onClick={()=>setRefresh(n=>n+1)}>刷新</button>
+      {data?.can_confirm && !editing && <button type="button" className="orders-table-action" disabled={disabled || busy || loading || needsRefresh}
+        onClick={()=>{setCostOnly(false);setNet(isEstimate?"":data.net_usd??"");setExtra(data.packing_cost_cny??data.extra_cny??"");setEditing(true);}}>核实净额</button>}
+      {(data?.can_set_packing_cost || data?.can_set_extra_cost) && !editing && <button type="button" className="orders-table-action"
+        disabled={disabled || busy || loading || needsRefresh}
+        onClick={()=>{setCostOnly(true);setNet("");setExtra(data.packing_cost_cny??data.extra_cny??"");setEditing(true);}}>编辑打包成本</button>}
+      {data?.has_confirmation && !editing && <details className="orders-finance-more">
+        <summary>更多</summary>
+        <button type="button" className="orders-table-action" disabled={disabled || busy || loading || needsRefresh}
+          onClick={()=>void save(true)}>清除净额确认</button>
+      </details>}
+    </div>
+    {editing && (costOnly?(data?.can_set_packing_cost || data?.can_set_extra_cost):data?.can_confirm) &&
+      <div className="orders-finance-editor">
+        {!costOnly && <label>预计净回款（USD）
+          <input value={net} inputMode="decimal" disabled={busy||disabled} onChange={e=>setNet(e.target.value)}/>
+        </label>}
+        <label>打包成本（CNY）
+          <input value={extra} inputMode="decimal" placeholder="0" disabled={busy||disabled} onChange={e=>setExtra(e.target.value)}/>
+        </label>
+        <div className="orders-finance-actions">
+          <button type="button" className="orders-table-action" disabled={busy||disabled||loading||needsRefresh}
+            onClick={()=>void save(false)}>保存</button>
+          <button type="button" className="orders-table-action" disabled={busy} onClick={()=>setEditing(false)}>取消</button>
+        </div>
+      </div>}
+  </section>;
 }

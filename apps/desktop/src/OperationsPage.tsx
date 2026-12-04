@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { storeRequest } from "./stores";
 import "./operations.css";
 import { messageCardDisplay, type MessageMetric } from "./operationsMessageDisplay";
+import { operationsFinancialCards } from "./operationsFinancialDisplay";
 
 type StoreSummary = {
   store_id: string; nickname: string; connected: boolean; sites: string[];
@@ -119,13 +120,6 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
   const currentRows = loadedScope === scopeKey ? summary : null;
   const sales = currentRows?.sales;
   const isCurrentSales = sales?.day === day;
-  const salesNote = !sales ? "待接入订单销售汇总" : !isCurrentSales ? "等待今日缓存销售额更新" : sales.truncated ? "当日缓存超过汇总上限，暂不显示金额" :
-    !sales.scope_available ? (!scope && currentRows?.truncated ? "店铺汇总范围超过上限，暂不显示金额" : "当前筛选范围暂无可用销售汇总") :
-      sales.day + " · 当日创建、当前已付款商品额 " + sales.included_orders + "/" + sales.paid_orders + " 笔" +
-      (sales.refunded_orders ? " · 退款排除 " + sales.refunded_orders + " 笔" : "") +
-      (sales.review_orders ? " · 金额待核实 " + sales.review_orders + " 笔" : "") +
-      (sales.cancelled_orders ? " · 已取消 " + sales.cancelled_orders + " 笔" : "") +
-      " · 非实收，平台覆盖未确认";
   const list = (rows: WorkRow[], todos: boolean) => {
     const sorted = [...rows].sort((a, b) => {
       if (todos) {
@@ -163,10 +157,17 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
 
     <section className="operations-section" aria-label="经营总览">
       <div className="operations-section-heading"><h2>经营总览</h2><BeijingClock onDay={setDay} /></div>
-      <div className="operations-overview-cards">
-        <article className="operations-kpi operations-financial" title={salesNote}><span>今日销售额</span><strong>{isCurrentSales && sales?.amount_usd != null ? "USD " + sales.amount_usd : "—"}</strong></article>
-        <article className="operations-kpi operations-financial" title={(!isCurrentSales || !sales?.scope_available || sales.truncated || sales.profit_orders == null ? "当前范围暂无可用预计利润" : "已核算 " + sales.profit_orders + "/" + sales.paid_orders + " 笔已付款订单" + (sales.profit_rate ? " · 固定汇率 " + sales.profit_rate : " · 汇率待获取") + " · 非实收") + "；" + (isCurrentSales && sales?.scope_available && !sales.truncated && sales.billing_estimated_orders != null ? "账单估算：" + (sales.billing_estimated_profit_cny == null ? "—" : "¥" + sales.billing_estimated_profit_cny) + " · " + sales.billing_estimated_orders + "/" + sales.paid_orders + " 笔；仅供参考，未计入已核实金额" : "账单估算暂无数据")}><span>今日预计利润（已核实）</span><strong>{isCurrentSales && sales?.scope_available && !sales.truncated && sales.expected_profit_cny != null ? "¥" + sales.expected_profit_cny : "—"}</strong></article>
+      <div className="operations-overview-cards operations-financial-cards">
+        {operationsFinancialCards(sales, day).map(metric => (
+          <article className="operations-kpi operations-financial" key={metric.id}
+            aria-label={metric.label + "：" + metric.value}>
+            <span>{metric.label}</span>
+            <strong>{metric.value}</strong>
+            <small>{metric.detail}</small>
+          </article>
+        ))}
       </div>
+      <p className="operations-financial-footnote">按北京时间订单创建日统计 · 销售额为商品额，不代表平台实际结算</p>
       <div className="operations-section-heading operations-subheading"><h3>消息中心</h3></div>
       <div className="operations-overview-cards operations-count-cards">
         {messageCards.map(([key, label, description]) => {
