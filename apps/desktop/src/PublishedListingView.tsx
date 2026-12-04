@@ -1,4 +1,5 @@
 import { Fragment, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { publishedCardImageUrl } from "./publishedImageSource";
 import { expandedRowEnd, galleryColumns } from "./publishedGalleryLayout";
 import PublishedListingEditor from "./PublishedListingEditor";
 import "./publishedListings.css";
@@ -92,9 +93,7 @@ function statusName(status?: string): string {
 }
 
 function thumb(item: Listing): string | undefined {
-  if (item.secure_thumbnail?.startsWith("https://")) return item.secure_thumbnail;
-  const pic = safePictures(item)[0];
-  return pic?.secure_url || pic?.url;
+  return publishedCardImageUrl(item);
 }
 
 function pictureURL(picture: Picture): string | undefined {
