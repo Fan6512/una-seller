@@ -95,23 +95,23 @@ func(s *Store)AddProductGroupMember(ctx context.Context,owner,id,source string,e
  if !ValidUserID(owner)||!ValidUserID(id)||!ValidUserID(source)||expected<1{return ProductGroup{},ErrProductGroupInvalid}
  tx,err:=s.DB.BeginTx(ctx,pgx.TxOptions{});if err!=nil{return ProductGroup{},err};defer tx.Rollback(ctx)
  var rev int64
- err=tx.QueryRow(ctx,\`SELECT revision FROM app.product_groups WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE\`,id,owner).Scan(&rev)
+ err=tx.QueryRow(ctx,`SELECT revision FROM app.product_groups WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`,id,owner).Scan(&rev)
  if errors.Is(err,pgx.ErrNoRows){return ProductGroup{},ErrNotFound};if err!=nil{return ProductGroup{},err};if rev!=expected{return ProductGroup{},ErrProductGroupConflict}
  var n int
- err=tx.QueryRow(ctx,\`SELECT count(*) FROM app.product_group_members WHERE group_id=$1::uuid AND lifecycle IN ('active','transferred')\`,id).Scan(&n)
+ err=tx.QueryRow(ctx,`SELECT count(*) FROM app.product_group_members WHERE group_id=$1::uuid AND lifecycle IN ('active','transferred')`,id).Scan(&n)
  if err!=nil{return ProductGroup{},err};if n>=5{return ProductGroup{},ErrProductGroupInvalid}
  var title string;var image *string
- err=tx.QueryRow(ctx,\`SELECT p.title,(SELECT image_url FROM app.source_product_images i WHERE i.source_product_id=p.id AND i.variant_id IS NULL ORDER BY CASE WHEN i.image_type='main' THEN 0 ELSE 1 END,i.image_order,i.id LIMIT 1) FROM app.source_products p WHERE p.id=$1::uuid AND p.owner_user_id=$2::uuid AND p.source_platform='amazon' FOR UPDATE\`,source,owner).Scan(&title,&image)
+ err=tx.QueryRow(ctx,`SELECT p.title,(SELECT image_url FROM app.source_product_images i WHERE i.source_product_id=p.id AND i.variant_id IS NULL ORDER BY CASE WHEN i.image_type='main' THEN 0 ELSE 1 END,i.image_order,i.id LIMIT 1) FROM app.source_products p WHERE p.id=$1::uuid AND p.owner_user_id=$2::uuid AND p.source_platform='amazon' FOR UPDATE`,source,owner).Scan(&title,&image)
  if errors.Is(err,pgx.ErrNoRows){return ProductGroup{},ErrNotFound};if err!=nil{return ProductGroup{},err}
  var existingID,existingLifecycle string
- err=tx.QueryRow(ctx,\`SELECT id::text,lifecycle FROM app.product_group_members WHERE group_id=$1::uuid AND owner_user_id=$2::uuid AND source_product_id=$3::uuid FOR UPDATE\`,id,owner,source).Scan(&existingID,&existingLifecycle)
+ err=tx.QueryRow(ctx,`SELECT id::text,lifecycle FROM app.product_group_members WHERE group_id=$1::uuid AND owner_user_id=$2::uuid AND source_product_id=$3::uuid FOR UPDATE`,id,owner,source).Scan(&existingID,&existingLifecycle)
  switch {
  case err==nil&&existingLifecycle!="removed":
   return ProductGroup{},ErrProductGroupConflict
  case err==nil:
-  _,err=tx.Exec(ctx,\`UPDATE app.product_group_members SET lifecycle='active',source_title_snapshot=$2,main_image_url_snapshot=$3,updated_at=now() WHERE id=$1::uuid\`,existingID,title,image)
+  _,err=tx.Exec(ctx,`UPDATE app.product_group_members SET lifecycle='active',source_title_snapshot=$2,main_image_url_snapshot=$3,updated_at=now() WHERE id=$1::uuid`,existingID,title,image)
  case errors.Is(err,pgx.ErrNoRows):
-  _,err=tx.Exec(ctx,\`INSERT INTO app.product_group_members(group_id,owner_user_id,source_product_id,source_title_snapshot,main_image_url_snapshot) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5)\`,id,owner,source,title,image)
+  _,err=tx.Exec(ctx,`INSERT INTO app.product_group_members(group_id,owner_user_id,source_product_id,source_title_snapshot,main_image_url_snapshot) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5)`,id,owner,source,title,image)
  }
  if err!=nil {
   var pgErr *pgconn.PgError
@@ -120,9 +120,9 @@ func(s *Store)AddProductGroupMember(ctx context.Context,owner,id,source string,e
  }
  _,ids,err:=groupMembers(ctx,tx,owner,id);if err!=nil{return ProductGroup{},err}
  var name string;var p,b []byte;var cost *string
- err=tx.QueryRow(ctx,\`SELECT name,purchase_info,default_package,default_purchase_cost_cny::text FROM app.product_groups WHERE id=$1::uuid\`,id).Scan(&name,&p,&b,&cost)
+ err=tx.QueryRow(ctx,`SELECT name,purchase_info,default_package,default_purchase_cost_cny::text FROM app.product_groups WHERE id=$1::uuid`,id).Scan(&name,&p,&b,&cost)
  if err!=nil{return ProductGroup{},err}
- _,err=tx.Exec(ctx,\`UPDATE app.product_groups SET revision=revision+1,facts_version=facts_version+1,input_digest=$2,updated_at=now() WHERE id=$1::uuid\`,id,digestGroup(name,p,b,cost,ids))
+ _,err=tx.Exec(ctx,`UPDATE app.product_groups SET revision=revision+1,facts_version=facts_version+1,input_digest=$2,updated_at=now() WHERE id=$1::uuid`,id,digestGroup(name,p,b,cost,ids))
  if err!=nil{return ProductGroup{},err};if err=tx.Commit(ctx);err!=nil{return ProductGroup{},err};return s.GetProductGroup(ctx,owner,id)
 }
 func(s *Store)RemoveProductGroupMember(ctx context.Context,owner,id,member string,expected int64)error{
