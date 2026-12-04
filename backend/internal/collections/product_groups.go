@@ -66,10 +66,12 @@ func normalizeGroupObject(raw json.RawMessage) ([]byte, error) {
 	if len(raw) == 0 {
 		return []byte(`{}`), nil
 	}
-	var value map[string]any
+	var value map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &value); err != nil || value == nil {
 		return nil, ErrProductGroupInvalid
 	}
+	// Preserve exact numeric tokens in confirmed facts; decoding through
+	// map[string]any would round large integers through float64.
 	return json.Marshal(value)
 }
 
