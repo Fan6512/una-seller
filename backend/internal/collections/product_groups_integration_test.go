@@ -371,10 +371,10 @@ func TestPostgresProductGroupDigestFailsClosedOnDirectInputChanges(t *testing.T)
 		saveProductGroupSource(t, ctx, store, owner, 13),
 	}
 	group, err := store.CreateProductGroup(ctx, owner, collections.ProductGroupInput{
-		Name: "Direct mutation guard",
-		ProcurementRawText: "original supplier note",
+		Name:                      "Direct mutation guard",
+		ProcurementRawText:        "original supplier note",
 		ProcurementConfirmedFacts: json.RawMessage(`{"material":"steel"}`),
-		SourceProductIDs: []string{sources[0].ID, sources[1].ID, sources[2].ID},
+		SourceProductIDs:          []string{sources[0].ID, sources[1].ID, sources[2].ID},
 	})
 	if err != nil || len(group.InputDigest) != 64 {
 		t.Fatalf("create guard group: group=%+v err=%v", group, err)
@@ -392,10 +392,11 @@ func TestPostgresProductGroupDigestFailsClosedOnDirectInputChanges(t *testing.T)
 
 	// The Store API repairs the digest atomically after validating its revision.
 	group, err = store.UpdateProductGroup(ctx, owner, group.ID, collections.ProductGroupInput{
-		Name: group.Name, ProcurementRawText: group.ProcurementRawText,
+		Name:                      group.Name,
+		ProcurementRawText:        group.ProcurementRawText,
 		ProcurementConfirmedFacts: group.ProcurementConfirmedFacts,
-		PurchaseCostCNY: productGroupStringPtr("17.25"),
-		ExpectedRevision: group.Revision,
+		PurchaseCostCNY:           productGroupStringPtr("17.25"),
+		ExpectedRevision:          group.Revision,
 	})
 	if err != nil || len(group.InputDigest) != 64 || group.FactsVersion != 2 {
 		t.Fatalf("Store update did not rebuild invalidated digest: group=%+v err=%v", group, err)
