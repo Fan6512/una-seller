@@ -3,6 +3,7 @@ package collections_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -118,7 +119,7 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 	}
 	duplicateGroupInput := input
 	duplicateGroupInput.Name = "duplicate effective group"
-	if _, err = store.CreateProductGroup(ctx, owner, duplicateGroupInput); err != collections.ErrSourceAlreadyGrouped {
+	if _, err = store.CreateProductGroup(ctx, owner, duplicateGroupInput); !errors.Is(err, collections.ErrSourceAlreadyGrouped) {
 		t.Fatalf("source already in an effective group must conflict, got %v", err)
 	}
 	if _, err = store.GetProductGroup(ctx, otherOwner, group.ID); err != collections.ErrNotFound {
