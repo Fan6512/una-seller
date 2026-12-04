@@ -20,6 +20,7 @@ export type CollectionVariant = {
 export type CollectionSummary = {
   id: string;
   own_product_id: string | null;
+  group_id: string | null;
   title: string;
   source_platform: string;
   source_site: string;
