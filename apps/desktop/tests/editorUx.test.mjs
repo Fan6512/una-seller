@@ -214,6 +214,23 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
   assert.doesNotMatch(app,/window\.confirm\("当前工作台存在未保存的修改/);
 });
 
+test("WB-04 same-product groups use explicit sources and safe readback",()=>{
+  const app=readFileSync(new URL("../src/App.tsx",import.meta.url),"utf8");
+  const groups=readFileSync(new URL("../src/ProductGroupsPage.tsx",import.meta.url),"utf8");
+  const api=readFileSync(new URL("../src/collections.ts",import.meta.url),"utf8");
+  assert.match(app,/workspaceTab==="groups"/);
+  assert.match(app,/<ProductGroupsPage onDirtyChange={updateGroupDirty} onRegisterSave={registerGroupSave}/);
+  assert.match(groups,/source_platform === "amazon"/);
+  assert.doesNotMatch(groups,/!item\.own_product_id/);
+  assert.match(groups,/source_product_ids: Array\.from\(pickerSelected\)/);
+  assert.match(groups,/expected_revision: group\.revision/);
+  assert.match(groups,/重新读取核实/);
+  assert.match(groups,/重新读取会覆盖本地未保存修改/);
+  assert.match(api,/cache: "no-store"/);
+  assert.match(api,/export function createProductGroup/);
+  assert.match(api,/export function addProductGroupMember/);
+});
+
 test("secondary reuse preserves target main, copies order, deduplicates, and leaves input untouched",()=>{
   const source=["https://cdn.example/black","https://cdn.example/b","https://cdn.example/c","https://cdn.example/b","https://cdn.example/white"];
   const target=["https://cdn.example/white","https://cdn.example/old"];
