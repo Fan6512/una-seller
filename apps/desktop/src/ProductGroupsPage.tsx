@@ -218,9 +218,11 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
       return true;
     } catch (error) {
       const code = errorStatus(error);
-      if (code === 409) {
+      if (code === 409 || code === 404) {
         setUnknown(true);
-        setStatus("同款组已被其他操作更新，请重新读取服务器版本后再继续。");
+        setStatus(code === 409
+          ? "同款组已被其他操作更新，请重新读取服务器版本后再继续。"
+          : "同款组已不存在或不可访问，请重新读取服务器状态。");
       } else if (code === undefined || code >= 500) {
         setUnknown(true);
         setStatus("保存结果未确认，请重新读取服务器状态，勿重复提交。");
