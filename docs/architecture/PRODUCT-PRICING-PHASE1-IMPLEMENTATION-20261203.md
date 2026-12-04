@@ -68,7 +68,7 @@ TDD Route：off；post-change regression，金融路径必须有针对性测试�
 当前检查点：代码和定向回归完成。独立PG17.12（55660）上新增定价/CAS/并发转库/失败回滚/FIN订单、采购和锁定汇率不变测试连续三轮通过。TS/Vite和全部52项前端测试通过（浏览器fixtures顺序执行，避免默认5173端口冲突）。迁移0031与阶段1A代码保留；无新增迁移或依赖。
 
 实现合同：
-- 账户设置/API字段仍为package_fee_cny；计算依据明确packing_fee_per_package_cny、per_package和package_count=1。多商品/多SKU是同一报价上下文时合计采购成本，只加一次包裹费；测试中的两个实际包裹使用显式count=2，不根据SKU数量推断。
+- 账户设置/API字段仍为package_fee_cny；计算依据明确packing_fee_per_package_cny、per_package和package_count=1。商品与其每个SKU各自独立报价，每份报价只加一次本商品包裹费，不按SKU或件数推断包裹数。当前没有真正的组合报价上下文：商品与SKU路径固定package_count=1，不会把两个商品的采购成本合计成一份报价（`quoteTarget` 虽接受合计成本与显式包裹数，但无调用方传入合计值或count>1）。直接测试固定该行为：A=20+2=22、B=30+2=32，两个SKU同单仍分别报价22与32。
 - 采购成本匹配[下限,上限)，（采购+包裹费）×（1+百分比/100）÷CNY每USD；big.Rat中间不舍入，最终USD半入到4位；缺输入返回null和原因。JSONB显式null覆盖旧自动目标，避免旧值被合并恢复。
 - 客户端定价依据不受信任，由Go重建；历史非空或显式清空目标保留为手动。SKU依variant_id匹配，无法唯一识别的旧规格快照拒绝保存并要求升级，不按行号猜测。
 - 采集箱GET只计算视图，不修改revision；保存和转库用最新设置，转换后的工作稿不刷新。产品箱普通编辑保留已有依据和目标；restore_auto是一次性命令，保存后清除。自动/手动模式分别属于商品和每个SKU，不继承商品手动目标。
