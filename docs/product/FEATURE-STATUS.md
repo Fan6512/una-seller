@@ -1,6 +1,6 @@
 # UNA Seller · 功能状态总台账
 
-> **当前唯一状态入口** · 更新日期：2026-12-04 23:41（北京时间）
+> **当前唯一状态入口** · 更新日期：2026-12-04 23:43（北京时间）
 >
 > 产品范围：Mercado Libre CBT 跨境运营 ERP。核心链路：商品采集 → 工作稿/产品箱 → AI 整理 → CBT 刊登 → 已刊登管理 → 订单、物流、售后与财务。Amazon 等平台主要作为采集来源。
 >
@@ -281,7 +281,7 @@
 
 | 日期（北京时间） | 变更 |
 |---|---|
-| 2026-12-04 23:41 | WB-02 / PR #166 按负责人批准完成 Ready + Squash Merge。最终 PR HEAD `85d49750`，merge commit `e7c7f5ff2acfbb65d357220887d384346a653fbc`；PR CI `47364850167` SUCCESS（Changed Files、Desktop Frontend、Go Backend PASS；Go vet/全量测试/build、PG17 集成与重启持久化、Desktop editorUx/TypeScript/Vite PASS；Browser Extension 按范围跳过）；Windows workflow `47364850235` SUCCESS，scope PASS，实际 Windows 编译按门禁跳过。开发及合并完成；生产迁移 0033、部署和客户端发布均未执行。合并后 Main CI `47367431293` 已排队，待完成后核对。 |
+| 2026-12-04 23:41 | WB-02 / PR #166 按负责人批准完成 Ready + Squash Merge。最终 PR HEAD `85d49750`，merge commit `e7c7f5ff2acfbb65d357220887d384346a653fbc`；PR CI `47364850167` SUCCESS（Changed Files、Desktop Frontend、Go Backend PASS；Go vet/全量测试/build、PG17 集成与重启持久化、Desktop editorUx/TypeScript/Vite PASS；Browser Extension 按范围跳过）；Windows workflow `47364850235` SUCCESS，scope PASS，实际 Windows 编译按门禁跳过。开发及合并完成；生产迁移 0033、部署和客户端发布均未执行。Squash merge commit 的 Main CI `47367431293` 在后续台账文档提交到 main 后被取消；最新 main 台账 commit `6483d2f2` 的 CI `47367559428` SUCCESS（Changed Files PASS，Go/Desktop/Extension jobs 因纯文档变更按范围跳过）。PR 精确 HEAD 的完整应用 CI `47364850167` 已 SUCCESS。 |
 | 2026-12-04 23:25 | WB-02 / PR #166 最终复审收口：F1 测试数据隔离修复及全部约定 P3 补充完成；最终应用代码 HEAD `fc8ee8ca` 的 PR CI `47363767333` SUCCESS（Go Backend gofmt/vet/全量测试/build、PG17 集成及重启持久化；Desktop editorUx、TypeScript/Vite；Changed Files PASS；Browser Extension 按范围跳过）；Windows workflow `47363767322` SUCCESS，scope PASS、实际 Windows 编译按 windows=false 门禁跳过。独立复审无剩余阻断项；PR 与 main `6b577ca9` 同步，ahead 21 / behind 0、mergeable=true。PR 保持 Draft，未合并、未迁移、未部署，待负责人正式 Squash Merge 授权。 |
 | 2026-12-04 23:21 | PR #166 已同步至 main 最新 HEAD `6b577ca9`，GitHub 比较结果 ahead 20 / behind 0、mergeable=true；为触发新 HEAD 的 PR 工作流，补记同步完成状态。当前仅代码/文档，未合并、未执行迁移或部署；CI 以本次提交结果为准。 |
 | 2026-12-04 23:18 | PR #166 再次同步 main 最新文档提交 `6b577ca9`（#165 合并与 CI 台账修正）；该提交仅改 `docs/product/FEATURE-STATUS.md`，已将主线最新台账与 WB-02 状态合并，保留 #166 F1/P3 修复记录。main 当前 HEAD `6b577ca9` 的 Main CI `47363270588` SUCCESS；PR 合并 HEAD 的完整 CI 待核验。PR 保持 Draft，未合并、未迁移、未部署。 |
