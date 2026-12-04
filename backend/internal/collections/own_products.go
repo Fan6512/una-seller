@@ -132,6 +132,11 @@ func (s *Store) ListOwnProducts(ctx context.Context, owner, q string, limit, off
 // It keeps the member row as history and rebuilds each affected group's digest in
 // the same transaction as the OwnProduct write.
 func transferProductGroupMembers(ctx context.Context, tx pgx.Tx, owner, sourceID string) error {
+	// Concurrency invariant: this UPDATE fires product_group_member_inputs_trigger.
+	// Its AFTER trigger updates product_groups.input_digest and acquires the group
+	// row lock before the digest is recomputed below. That lock serializes this
+	// path with UpdateProductGroup; preserve the trigger or add an explicit group
+	// row lock here before changing this ordering.
 	rows, err := tx.Query(ctx, `UPDATE app.product_group_members
 		SET lifecycle='transferred',updated_at=now()
 		WHERE owner_user_id=$1::uuid AND source_product_id=$2::uuid AND lifecycle='active'

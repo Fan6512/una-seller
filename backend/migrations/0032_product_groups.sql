@@ -60,9 +60,30 @@ CREATE INDEX IF NOT EXISTS product_group_members_working_draft_fk_idx
 -- Only active collection sources occupy a live group. Transferred members are
 -- historical links and no longer reserve the source; OwnProduct prevents them
 -- from being added again while the product remains in the product box.
+-- api migrate re-applies embedded SQL on every invocation. Replace the index only
+-- when an older definition is present; do not rebuild a correct index (and take
+-- an unnecessary table lock) on every later migration run.
+DO $
+DECLARE
+    existing_predicate text;
+BEGIN
+    SELECT pg_get_expr(indpred, indrelid)
+    INTO existing_predicate
+    FROM pg_index
+    WHERE indexrelid = to_regclass('app.product_group_members_source_active_unique');
+
+    IF to_regclass('app.product_group_members_source_active_unique') IS NOT NULL
+       AND (
+           existing_predicate IS NULL
+           OR existing_predicate NOT LIKE '%lifecycle = ''active''%'
+           OR existing_predicate LIKE '%transferred%'
+       ) THEN
+        DROP INDEX app.product_group_members_source_active_unique;
+    END IF;
+END;
+$;
 DROP INDEX IF EXISTS app.product_group_members_source_unique;
-DROP INDEX IF EXISTS app.product_group_members_source_active_unique;
-CREATE UNIQUE INDEX product_group_members_source_active_unique
+CREATE UNIQUE INDEX IF NOT EXISTS product_group_members_source_active_unique
     ON app.product_group_members(source_product_id)
     WHERE source_product_id IS NOT NULL AND lifecycle='active';
 

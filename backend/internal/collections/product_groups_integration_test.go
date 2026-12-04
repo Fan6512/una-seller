@@ -54,6 +54,30 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 	if err = migrations.Apply(ctx, store.DB); err != nil {
 		t.Fatal(err)
 	}
+	var indexOIDBefore, indexOIDAfter string
+	if err = store.DB.QueryRow(ctx, `SELECT oid::text FROM pg_class
+		WHERE oid=to_regclass('app.product_group_members_source_active_unique')`).Scan(&indexOIDBefore); err != nil {
+		t.Fatalf("read active member index OID before repeat migration: %v", err)
+	}
+	if err = migrations.Apply(ctx, store.DB); err != nil {
+		t.Fatalf("repeat idempotent migration: %v", err)
+	}
+	if err = store.DB.QueryRow(ctx, `SELECT oid::text FROM pg_class
+		WHERE oid=to_regclass('app.product_group_members_source_active_unique')`).Scan(&indexOIDAfter); err != nil {
+		t.Fatalf("read active member index OID after repeat migration: %v", err)
+	}
+	if indexOIDBefore != indexOIDAfter {
+		t.Fatalf("repeated migration rebuilt active member index: OID %s -> %s", indexOIDBefore, indexOIDAfter)
+	}
+	var activeOnlyPredicate bool
+	if err = store.DB.QueryRow(ctx, `SELECT pg_get_expr(indpred, indrelid) LIKE '%lifecycle = ''active''%'
+		AND pg_get_expr(indpred, indrelid) NOT LIKE '%transferred%'
+		FROM pg_index WHERE indexrelid=to_regclass('app.product_group_members_source_active_unique')`).Scan(&activeOnlyPredicate); err != nil {
+		t.Fatalf("read active member index predicate: %v", err)
+	}
+	if !activeOnlyPredicate {
+		t.Fatal("active member unique index must exclude transferred history")
+	}
 
 	owner := "2a9c0000-0000-4000-8000-000000000161"
 	otherOwner := "2a9c0000-0000-4000-8000-000000000162"

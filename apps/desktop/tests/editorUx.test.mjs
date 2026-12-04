@@ -230,6 +230,10 @@ test("WB-04 same-product groups use explicit sources and safe readback",()=>{
   assert.match(groups,/source_platform === "amazon"/);
   assert.match(groups,/alreadyPromoted = !!item\.own_product_id/);
   assert.match(groups,/member\.lifecycle !== "transferred"/);
+  assert.match(groups,/if \(effectiveCount\(result\.group\) === 0\)/);
+  assert.match(groups,/setSelectedID\(remainingGroups\[0\]\?\.id \?\? null\)/);
+  assert.match(groups,/最后一个有效来源已移除/);
+  assert.match(groups,/const costPattern = \/\^\(0\|\[1-9\]\[0-9\]\{0,11\}\)/);
   assert.match(groups,/SOURCE_ALREADY_PROMOTED/);
   assert.match(groups,/已转入产品箱，不能加入同款组/);
   assert.match(groups,/source_product_ids: Array\.from\(pickerSelected\)/);

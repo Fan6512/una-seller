@@ -32,7 +32,7 @@ const EMPTY_EDITOR: GroupEditor = {
 };
 
 const dimensionPattern = /^(0|[1-9][0-9]{0,8})(\.[0-9]{1,3})?$/;
-const costPattern = /^\d+(\.\d{1,4})?$/;
+const costPattern = /^(0|[1-9][0-9]{0,11})(\.\d{1,4})?$/;
 const count = (value: string) => Array.from(value).length;
 
 function editorFromGroup(group: ProductGroup): GroupEditor {
@@ -392,10 +392,21 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
       try {
         await removeProductGroupMember(latest.id, memberID, latest.revision, new AbortController().signal);
         const result = await getProductGroup(latest.id, new AbortController().signal);
-        setCurrentGroup(result.group);
-        setEditor(editorFromGroup(result.group));
-        setGroups(previous => previous.map(item => item.id === result.group.id ? result.group : item));
-        setStatus("成员已从同款组移除；来源商品仍保留");
+        if (effectiveCount(result.group) === 0) {
+          // Empty groups are tombstones: remove them from the active workbench
+          // immediately and move selection away from the now-hidden group.
+          const remainingGroups = groups.filter(item => item.id !== result.group.id);
+          setGroups(remainingGroups);
+          setSelectedID(remainingGroups[0]?.id ?? null);
+          setCurrentGroup(null);
+          setEditor(EMPTY_EDITOR);
+          setStatus("最后一个有效来源已移除；同款组已从活动列表隐藏，历史关系仍保留");
+        } else {
+          setCurrentGroup(result.group);
+          setEditor(editorFromGroup(result.group));
+          setGroups(previous => previous.map(item => item.id === result.group.id ? result.group : item));
+          setStatus("成员已从同款组移除；来源商品仍保留");
+        }
       } catch (error) {
         const code = errorStatus(error);
         const requiresReadback = code === 409 || code === 404 || code === undefined || code >= 500;
@@ -567,8 +578,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
                 const inCurrentGroup = pickerMode === "add" && item.group_id === group?.id;
                 const disabled = alreadyGrouped || alreadyPromoted || (pickerMode === "create" && !checked && pickerSelected.size >= 5);
                 return <label key={item.id} className={"product-group-picker-item " +
-                  (checked ? "selected " : "") + ((alreadyGrouped || alreadyPromoted) ? "already-grouped " : "") +
-                  (alreadyPromoted ? "already-promoted" : "")}>
+                  (checked ? "selected " : "") + ((alreadyGrouped || alreadyPromoted) ? "already-grouped" : "")}>
                   <input type="checkbox" checked={checked} disabled={disabled || saving}
                     onChange={() => togglePickerItem(item.id)} />
                   {item.main_image_url ? <img src={item.main_image_url} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <span className="product-group-picker-image">暂无图片</span>}
