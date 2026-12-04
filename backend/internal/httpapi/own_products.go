@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-const ownProductDateZone = time.FixedZone("Asia/Shanghai", 8*60*60)
+var ownProductDateZone = time.FixedZone("Asia/Shanghai", 8*60*60)
 
 func parseOwnProductDate(raw string) (*time.Time, error) {
 	if raw == "" {
