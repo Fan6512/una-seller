@@ -57,6 +57,12 @@ function errorStatus(error: unknown): number | undefined {
   return Number.isFinite(value) ? value : undefined;
 }
 
+function errorCode(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null || !("code" in error)) return undefined;
+  const value = (error as { code?: unknown }).code;
+  return typeof value === "string" ? value : undefined;
+}
+
 function lifecycleLabel(value: string) {
   switch (value) {
     case "active": return "整理中";
@@ -180,7 +186,13 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
     setPickerError("");
     void getCollectionPage(pickerQuery, pickerOffset, controller.signal, false).then(page => {
       if (controller.signal.aborted) return;
-      setPickerItems(page.items.filter(item => item.source_platform === "amazon"));
+      const items = page.items.filter(item => item.source_platform === "amazon");
+      setPickerItems(items);
+      setPickerSelected(previous => {
+        const next = new Set(previous);
+        for (const item of items) if (item.group_id) next.delete(item.id);
+        return next;
+      });
       setPickerHasMore(page.hasMore);
     }).catch(error => {
       if (!controller.signal.aborted) {
@@ -329,11 +341,17 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
       }
     } catch (error) {
       const code = errorStatus(error);
-      const uncertain = code === undefined || code >= 500;
+      const sourceAlreadyGrouped = errorCode(error) === "SOURCE_ALREADY_GROUPED";
+      const uncertain = code === undefined || code >= 500 || (code === 409 && !sourceAlreadyGrouped);
       setUnknown(uncertain);
-      setPickerError(uncertain
-        ? "操作结果未确认。请刷新同款组列表核实，勿重复提交。"
-        : error instanceof Error ? error.message : "同款组操作失败");
+      if (sourceAlreadyGrouped) {
+        setPickerError("所选来源中至少有一个已属于有效同款组。列表正在刷新并标记该来源；取消选择后即可继续。");
+        setPickerReload(value => value + 1);
+      } else {
+        setPickerError(uncertain
+          ? "操作结果未确认。请刷新同款组列表核实，勿重复提交。"
+          : error instanceof Error ? error.message : "同款组操作失败");
+      }
     } finally {
       setSaving(false);
     }
@@ -402,7 +420,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
 
   return (
     <div ref={workspaceRef} className="workspace product-groups-workspace"
-      style={{ gridTemplateColumns: "minmax(250px, 30fr) 12px minmax(320px, 70fr)", columnGap: 0, rowGap: 0 }}>
+      style={{ gridTemplateColumns: `minmax(250px, ${split.ratio}fr) 12px minmax(320px, ${100 - split.ratio}fr)`, columnGap: 0, rowGap: 0 }}>
       <section className="list-pane" aria-label="同款组列表">
         <div className="list-toolbar product-groups-list-toolbar">
           <div><strong>同款整理组</strong><small>{listLoading ? "读取中…" : groups.length + " 个组"}</small></div>
@@ -515,12 +533,18 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
             : <div className="product-group-picker-grid">
               {pickerItems.map(item => {
                 const checked = pickerSelected.has(item.id);
-                const disabled = pickerMode === "create" && !checked && pickerSelected.size >= 5;
-                return <label key={item.id} className={"product-group-picker-item " + (checked ? "selected" : "")}>
+                const alreadyGrouped = !!item.group_id;
+                const inCurrentGroup = pickerMode === "add" && item.group_id === group?.id;
+                const disabled = alreadyGrouped || (pickerMode === "create" && !checked && pickerSelected.size >= 5);
+                return <label key={item.id} className={"product-group-picker-item " +
+                  (checked ? "selected " : "") + (alreadyGrouped ? "already-grouped" : "")}>
                   <input type="checkbox" checked={checked} disabled={disabled || saving}
                     onChange={() => togglePickerItem(item.id)} />
                   {item.main_image_url ? <img src={item.main_image_url} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <span className="product-group-picker-image">暂无图片</span>}
-                  <span><strong>{item.title}</strong><small>{formatMoney(item.price, item.currency)} · {item.source_site}</small></span>
+                  <span><strong>{item.title}</strong>
+                    <small>{formatMoney(item.price, item.currency)} · {item.source_site}</small>
+                    {alreadyGrouped && <small>{inCurrentGroup ? "已在当前同款组" : "已属于其他有效同款组"}</small>}
+                  </span>
                 </label>;
               })}
             </div>}
