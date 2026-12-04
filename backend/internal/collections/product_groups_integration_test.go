@@ -106,6 +106,11 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 	if !workingDraftLinked {
 		t.Fatalf("working draft not linked to group member: %+v", group.Members)
 	}
+	duplicateGroupInput := input
+	duplicateGroupInput.Name = "duplicate effective group"
+	if _, err = store.CreateProductGroup(ctx, owner, duplicateGroupInput); err != collections.ErrProductGroupConflict {
+		t.Fatalf("source already in an effective group must conflict, got %v", err)
+	}
 	if _, err = store.GetProductGroup(ctx, otherOwner, group.ID); err != collections.ErrNotFound {
 		t.Fatalf("foreign owner read: %v", err)
 	}
@@ -217,7 +222,7 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 			activeOthers++
 		}
 	}
-	if !transferredFound || activeOthers != 3 || group.FactsVersion != beforeFactsVersion {
+	if !transferredFound || activeOthers != 3 || group.FactsVersion != beforeFactsVersion || group.Revision != 6 {
 		t.Fatalf("transfer changed unrelated group state: %+v", group)
 	}
 	if again, createdAgain, promoteErr := store.Promote(ctx, owner, sources[1].ID, draft.Revision); promoteErr != nil || createdAgain || again.ID != promoted.ID {
@@ -239,8 +244,8 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 			unavailableFound = true
 		}
 	}
-	if !unavailableFound {
-		t.Fatalf("source deletion did not preserve unavailable member snapshot: %+v", group.Members)
+	if !unavailableFound || group.Revision != 7 || group.FactsVersion != beforeFactsVersion+1 {
+		t.Fatalf("source deletion did not preserve snapshot/version transition: group=%+v members=%+v", group, group.Members)
 	}
 	if own, getErr := store.GetOwnProduct(ctx, owner, promoted.ID); getErr != nil || own.ID != promoted.ID {
 		t.Fatalf("source deletion affected independent OwnProduct: product=%+v err=%v", own, getErr)
@@ -272,7 +277,7 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 			removedSourcePreserved = true
 		}
 	}
-	if !removedSourcePreserved {
-		t.Fatalf("source deletion overwrote removed lifecycle: %+v", group.Members)
+	if !removedSourcePreserved || group.Revision != 8 || group.FactsVersion != beforeFactsVersion+2 {
+		t.Fatalf("source deletion overwrote removed lifecycle or bumped facts: %+v", group)
 	}
 }
