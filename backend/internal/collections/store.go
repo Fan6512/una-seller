@@ -41,7 +41,7 @@ func (s *Store) Delete(ctx context.Context, owner, id string) error {
 
 	rows, err := tx.Query(ctx, `SELECT DISTINCT group_id::text
 		FROM app.product_group_members
-		WHERE owner_user_id=$1::uuid AND source_product_id=$2::uuid
+		WHERE owner_user_id=$1::uuid AND source_product_id=$2::uuid AND lifecycle='active'
 		ORDER BY group_id`, owner, id)
 	if err != nil {
 		return err
