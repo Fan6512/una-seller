@@ -57,7 +57,7 @@
   - 03:22：10 done；
   - 05:22：5 done、2 review；
   - 07:22：9 done、1 review。
-  这与四条 journal 汇总逐轮完全一致。第一轮 6 笔估算中有 1 笔的 Billing `CheckedAt` 早于本轮，因此按 `observed_at` 小时分组时落在前一小时；不是漏采或缺少 estimate。
+  这与四条 journal 汇总逐轮完全一致。第一轮 6 笔 done 在数据库中也对应 6 笔 estimate：其中 5 笔的 `observed_at` 落在 17:00 UTC，另 1 笔落在 13:00 UTC；该笔 Billing `CheckedAt` 早于本轮，Billing/relation durable attempts 仍各为 1。当前实现允许复用仍有效的 Billing preview（保留原 `CheckedAt`），这与该记录相符；不是漏采或缺少 estimate。
 - 该口径解释由当前代码实现支持：[Collector 的 retry 时间与复用 preview](../backend/internal/meli/order_billing_collector.go)；[estimate ObservedAt 取 Billing.CheckedAt](../backend/internal/meli/order_billing_estimate.go)。
 - 已核对的 durable billing/relation attempts 单笔最大均为 1。
 - 当时 jobs、dead、expired leases、DB lock waiters 均为 0。
