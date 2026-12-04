@@ -15,7 +15,7 @@ import (
 )
 
 var (
-	ErrProductGroupConflict   = errors.New("product group has been updated")
+	ErrProductGroupConflict  = errors.New("product group has been updated")
 	ErrSourceAlreadyGrouped  = errors.New("source product already belongs to an active product group")
 	ErrSourceAlreadyPromoted = errors.New("source product has already been promoted to the product box")
 	ErrProductGroupInvalid   = errors.New("invalid product group")
