@@ -398,6 +398,13 @@ func (s *Store) DeleteProductGroup(ctx context.Context, owner, id string, expect
 		return err
 	}
 	if tag.RowsAffected() == 0 {
+		var exists bool
+		if err = s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.product_groups WHERE id=$1::uuid AND owner_user_id=$2::uuid)`, id, owner).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return ErrNotFound
+		}
 		return ErrProductGroupConflict
 	}
 	return nil
