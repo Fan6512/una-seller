@@ -168,8 +168,8 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 	initialDigest := group.InputDigest
 	updatedSource := collections.Input{
 		Platform: "amazon", Site: "US", SourceURL: sources[0].SourceURL, Status: "complete",
-		Title: collections.Field[string]{Present: true, Value: "Updated source title"},
-		Description: collections.Field[string]{Present: true, Value: "Updated source description"},
+		Title:        collections.Field[string]{Present: true, Value: "Updated source title"},
+		Description:  collections.Field[string]{Present: true, Value: "Updated source description"},
 		BulletPoints: collections.Field[[]string]{Present: true, Value: []string{"Updated feature one", "Updated feature two"}},
 	}
 	if _, _, err = store.Save(ctx, owner, updatedSource); err != nil {
