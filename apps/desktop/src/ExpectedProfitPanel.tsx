@@ -106,7 +106,7 @@ export default function ExpectedProfitPanel({order, scope, disabled, billingChec
     {data && !ready && <p className="orders-finance-note">{reasons[data.reason]??"待核实"}</p>}
     {isEstimate && data?.net_risk==="shipment_membership_unknown" &&
       <p className="orders-finance-risk">货件成员关系尚未核实，估算结果需复核</p>}
-    {isEstimate && data?.reason==="billing_review" && data.collection_reason &&
+    {isEstimate && data && data.reason==="billing_review" && data.collection_reason &&
       <p className="orders-finance-note">{collectionReasons[data.collection_reason]??"账单采集待核实"}</p>}
     {error && <p className="orders-alert" role="alert">{error}{needsRefresh?" · 请刷新核对后再保存。":""}</p>}
     <div className="orders-finance-actions">
