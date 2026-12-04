@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -14,203 +15,284 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-var ErrProductGroupConflict = errors.New("product group has been updated")
-var ErrProductGroupInvalid = errors.New("invalid product group")
+var (
+	ErrProductGroupConflict = errors.New("product group has been updated")
+	ErrProductGroupInvalid  = errors.New("invalid product group")
+	groupDimensionPattern  = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})(\.[0-9]{1,3})?$`)
+)
 
 type ProductGroup struct {
-	ID                     string               `json:"id"`
-	Name                   string               `json:"name"`
-	PurchaseInfo           json.RawMessage      `json:"purchase_info"`
-	DefaultPurchaseCostCNY *string              `json:"default_purchase_cost_cny,omitempty"`
-	DefaultPackage         json.RawMessage      `json:"default_package"`
-	Revision               int64                `json:"revision"`
-	FactsVersion           int64                `json:"facts_version"`
-	InputDigest            string               `json:"input_digest"`
-	Members                []ProductGroupMember `json:"members"`
-	CreatedAt              time.Time            `json:"created_at"`
-	UpdatedAt              time.Time            `json:"updated_at"`
+	ID                       string               `json:"id"`
+	Name                     string               `json:"name"`
+	ProcurementRawText       string               `json:"procurement_raw_text"`
+	ProcurementConfirmedFacts json.RawMessage      `json:"procurement_confirmed_facts"`
+	PackageWeightG           *string              `json:"package_weight_g,omitempty"`
+	PackageLengthCM          *string              `json:"package_length_cm,omitempty"`
+	PackageWidthCM           *string              `json:"package_width_cm,omitempty"`
+	PackageHeightCM          *string              `json:"package_height_cm,omitempty"`
+	PurchaseCostCNY          *string              `json:"purchase_cost_cny,omitempty"`
+	Candidates               json.RawMessage      `json:"candidates"`
+	Revision                 int64                `json:"revision"`
+	FactsVersion             int64                `json:"facts_version"`
+	Members                  []ProductGroupMember `json:"members"`
+	CreatedAt                time.Time            `json:"created_at"`
+	UpdatedAt                time.Time            `json:"updated_at"`
 }
+
 type ProductGroupMember struct {
 	ID              string    `json:"id"`
 	SourceProductID *string   `json:"source_product_id,omitempty"`
+	WorkingDraftID  *string   `json:"working_draft_id,omitempty"`
 	SourceTitle     string    `json:"source_title"`
 	MainImageURL    *string   `json:"main_image_url,omitempty"`
 	Lifecycle       string    `json:"lifecycle"`
 	CreatedAt       time.Time `json:"created_at"`
 }
+
 type ProductGroupInput struct {
-	Name                   string          `json:"name"`
-	PurchaseInfo           json.RawMessage `json:"purchase_info"`
-	DefaultPurchaseCostCNY *string         `json:"default_purchase_cost_cny,omitempty"`
-	DefaultPackage         json.RawMessage `json:"default_package"`
-	SourceProductIDs       []string        `json:"source_product_ids,omitempty"`
-	ExpectedRevision       int64           `json:"expected_revision"`
+	Name                       string          `json:"name"`
+	ProcurementRawText         string          `json:"procurement_raw_text"`
+	ProcurementConfirmedFacts  json.RawMessage `json:"procurement_confirmed_facts"`
+	PackageWeightG             *string         `json:"package_weight_g,omitempty"`
+	PackageLengthCM            *string         `json:"package_length_cm,omitempty"`
+	PackageWidthCM             *string         `json:"package_width_cm,omitempty"`
+	PackageHeightCM            *string         `json:"package_height_cm,omitempty"`
+	PurchaseCostCNY            *string         `json:"purchase_cost_cny,omitempty"`
+	SourceProductIDs           []string        `json:"source_product_ids,omitempty"`
+	ExpectedRevision           int64           `json:"expected_revision"`
 }
 
 func normalizeGroupObject(raw json.RawMessage) ([]byte, error) {
 	if len(raw) == 0 {
 		return []byte(`{}`), nil
 	}
-	var v map[string]any
-	if err := json.Unmarshal(raw, &v); err != nil || v == nil {
+	var value map[string]any
+	if err := json.Unmarshal(raw, &value); err != nil || value == nil {
 		return nil, ErrProductGroupInvalid
 	}
-	return json.Marshal(v)
+	return json.Marshal(value)
 }
-func validGroupCost(value string) bool {
-	if !moneyPattern.MatchString(value) {
+
+func validGroupDimension(value *string) bool {
+	return value == nil || groupDimensionPattern.MatchString(*value)
+}
+
+func validGroupCost(value *string) bool {
+	if value == nil {
+		return true
+	}
+	if !moneyPattern.MatchString(*value) {
 		return false
 	}
-	return len(strings.SplitN(value, ".", 2)[0]) <= 12
+	return len(strings.SplitN(*value, ".", 2)[0]) <= 12
 }
+
 func (in ProductGroupInput) Validate(create bool) error {
-	if strings.TrimSpace(in.Name) == "" || len([]rune(in.Name)) > 120 || in.ExpectedRevision < 0 {
+	if strings.TrimSpace(in.Name) == "" || len([]rune(in.Name)) > 120 ||
+		len([]rune(in.ProcurementRawText)) > 20000 || in.ExpectedRevision < 0 {
 		return ErrProductGroupInvalid
 	}
-	if _, e := normalizeGroupObject(in.PurchaseInfo); e != nil {
-		return e
+	if _, err := normalizeGroupObject(in.ProcurementConfirmedFacts); err != nil {
+		return err
 	}
-	if _, e := normalizeGroupObject(in.DefaultPackage); e != nil {
-		return e
-	}
-	if in.DefaultPurchaseCostCNY != nil && !validGroupCost(*in.DefaultPurchaseCostCNY) {
+	if !validGroupDimension(in.PackageWeightG) ||
+		!validGroupDimension(in.PackageLengthCM) ||
+		!validGroupDimension(in.PackageWidthCM) ||
+		!validGroupDimension(in.PackageHeightCM) ||
+		!validGroupCost(in.PurchaseCostCNY) {
 		return ErrProductGroupInvalid
 	}
 	if create {
 		if len(in.SourceProductIDs) < 3 || len(in.SourceProductIDs) > 5 {
 			return ErrProductGroupInvalid
 		}
-		seen := map[string]bool{}
+		seen := make(map[string]bool, len(in.SourceProductIDs))
 		for _, id := range in.SourceProductIDs {
 			if !ValidUserID(id) || seen[id] {
 				return ErrProductGroupInvalid
 			}
 			seen[id] = true
 		}
-	} else if len(in.SourceProductIDs) > 0 {
+	} else if len(in.SourceProductIDs) > 0 || in.ExpectedRevision < 1 {
 		return ErrProductGroupInvalid
 	}
 	return nil
 }
-func digestGroup(name string, purchase, pack []byte, cost *string, ids []string) string {
+
+func groupFactsDigest(name, rawText string, facts []byte, weight, length, width, height, cost *string, memberIDs []string) string {
+	ids := append([]string(nil), memberIDs...)
 	sort.Strings(ids)
-	raw, _ := json.Marshal(struct {
-		Name              string
-		Purchase, Package json.RawMessage
-		Cost              *string
-		Members           []string
-	}{name, purchase, pack, cost, ids})
-	sum := sha256.Sum256(raw)
+	payload, _ := json.Marshal(struct {
+		Name        string
+		RawText     string
+		Facts       json.RawMessage
+		Weight      *string
+		Length      *string
+		Width       *string
+		Height      *string
+		Cost        *string
+		MemberIDs   []string
+	}{name, rawText, facts, weight, length, width, height, cost, ids})
+	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:])
 }
-func groupMembers(ctx context.Context, q interface {
+
+type productGroupQuerier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
-}, owner, id string) ([]ProductGroupMember, []string, error) {
-	rows, err := q.Query(ctx, `SELECT id::text,source_product_id::text,source_title_snapshot,main_image_url_snapshot,lifecycle,created_at FROM app.product_group_members WHERE group_id=$1::uuid AND owner_user_id=$2::uuid ORDER BY created_at,id`, id, owner)
+}
+
+func groupMembers(ctx context.Context, queryer productGroupQuerier, owner, groupID string) ([]ProductGroupMember, []string, error) {
+	rows, err := queryer.Query(ctx, `SELECT id::text,source_product_id::text,
+		working_draft_source_product_id::text,source_title_snapshot,
+		main_image_url_snapshot,lifecycle,created_at
+		FROM app.product_group_members
+		WHERE group_id=$1::uuid AND owner_user_id=$2::uuid
+		ORDER BY created_at,id`, groupID, owner)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer rows.Close()
-	ms := []ProductGroupMember{}
-	ids := []string{}
+
+	members := make([]ProductGroupMember, 0)
+	inputIDs := make([]string, 0)
 	for rows.Next() {
-		var m ProductGroupMember
-		if err = rows.Scan(&m.ID, &m.SourceProductID, &m.SourceTitle, &m.MainImageURL, &m.Lifecycle, &m.CreatedAt); err != nil {
+		var member ProductGroupMember
+		if err = rows.Scan(&member.ID, &member.SourceProductID, &member.WorkingDraftID,
+			&member.SourceTitle, &member.MainImageURL, &member.Lifecycle, &member.CreatedAt); err != nil {
 			return nil, nil, err
 		}
-		if m.SourceProductID == nil && m.Lifecycle == "active" {
-			m.Lifecycle = "source_unavailable"
+		if member.SourceProductID == nil && member.Lifecycle == "active" {
+			member.Lifecycle = "source_unavailable"
 		}
-		ms = append(ms, m)
-		if m.SourceProductID != nil && (m.Lifecycle == "active" || m.Lifecycle == "transferred") {
-			ids = append(ids, *m.SourceProductID)
+		members = append(members, member)
+		if member.SourceProductID != nil && (member.Lifecycle == "active" || member.Lifecycle == "transferred") {
+			inputIDs = append(inputIDs, *member.SourceProductID)
 		}
 	}
-	return ms, ids, rows.Err()
+	return members, inputIDs, rows.Err()
 }
+
+func isProductGroupUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
 func (s *Store) CreateProductGroup(ctx context.Context, owner string, in ProductGroupInput) (ProductGroup, error) {
 	if !ValidUserID(owner) || in.Validate(true) != nil {
 		return ProductGroup{}, ErrProductGroupInvalid
 	}
-	purchase, _ := normalizeGroupObject(in.PurchaseInfo)
-	pack, _ := normalizeGroupObject(in.DefaultPackage)
+	facts, _ := normalizeGroupObject(in.ProcurementConfirmedFacts)
+	name := strings.TrimSpace(in.Name)
+
 	tx, err := s.DB.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return ProductGroup{}, err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `SELECT p.id::text,p.title,(SELECT image_url FROM app.source_product_images i WHERE i.source_product_id=p.id AND i.variant_id IS NULL ORDER BY CASE WHEN i.image_type='main' THEN 0 ELSE 1 END,i.image_order,i.id LIMIT 1) FROM app.source_products p WHERE p.owner_user_id=$1::uuid AND p.source_platform='amazon' AND p.id=ANY($2::uuid[]) ORDER BY p.id FOR UPDATE`, owner, in.SourceProductIDs)
+
+	rows, err := tx.Query(ctx, `SELECT p.id::text,d.source_product_id::text,p.title,
+		(SELECT image_url FROM app.source_product_images i
+		 WHERE i.source_product_id=p.id AND i.variant_id IS NULL
+		 ORDER BY CASE WHEN i.image_type='main' THEN 0 ELSE 1 END,i.image_order,i.id LIMIT 1)
+		FROM app.source_products p
+		LEFT JOIN app.collection_working_drafts d
+		  ON d.source_product_id=p.id AND d.owner_user_id=p.owner_user_id
+		WHERE p.owner_user_id=$1::uuid AND p.source_platform='amazon'
+		  AND p.id=ANY($2::uuid[])
+		ORDER BY p.id FOR UPDATE OF p`, owner, in.SourceProductIDs)
 	if err != nil {
 		return ProductGroup{}, err
 	}
-	ms := []ProductGroupMember{}
+	members := make([]ProductGroupMember, 0, len(in.SourceProductIDs))
 	for rows.Next() {
-		var m ProductGroupMember
-		if err = rows.Scan(&m.SourceProductID, &m.SourceTitle, &m.MainImageURL); err != nil {
+		var member ProductGroupMember
+		if err = rows.Scan(&member.SourceProductID, &member.WorkingDraftID,
+			&member.SourceTitle, &member.MainImageURL); err != nil {
 			rows.Close()
 			return ProductGroup{}, err
 		}
-		m.Lifecycle = "active"
-		ms = append(ms, m)
+		member.Lifecycle = "active"
+		members = append(members, member)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return ProductGroup{}, err
 	}
-	if len(ms) != len(in.SourceProductIDs) {
+	if len(members) != len(in.SourceProductIDs) {
 		return ProductGroup{}, ErrNotFound
 	}
-	var id string
-	err = tx.QueryRow(ctx, `INSERT INTO app.product_groups(owner_user_id,name,purchase_info,default_purchase_cost_cny,default_package) VALUES($1::uuid,$2,$3::jsonb,$4,$5::jsonb) RETURNING id::text`, owner, strings.TrimSpace(in.Name), string(purchase), in.DefaultPurchaseCostCNY, string(pack)).Scan(&id)
+
+	var groupID string
+	err = tx.QueryRow(ctx, `INSERT INTO app.product_groups
+		(owner_user_id,name,procurement_raw_text,procurement_confirmed_facts,
+		 package_weight_g,package_length_cm,package_width_cm,package_height_cm,purchase_cost_cny)
+		VALUES($1::uuid,$2,$3,$4::jsonb,$5,$6,$7,$8,$9)
+		RETURNING id::text`, owner, name, in.ProcurementRawText, string(facts),
+		in.PackageWeightG, in.PackageLengthCM, in.PackageWidthCM, in.PackageHeightCM,
+		in.PurchaseCostCNY).Scan(&groupID)
 	if err != nil {
 		return ProductGroup{}, err
 	}
-	ids := []string{}
-	for i := range ms {
-		m := &ms[i]
-		err = tx.QueryRow(ctx, `INSERT INTO app.product_group_members(group_id,owner_user_id,source_product_id,source_title_snapshot,main_image_url_snapshot) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5) RETURNING id::text,created_at`, id, owner, *m.SourceProductID, m.SourceTitle, m.MainImageURL).Scan(&m.ID, &m.CreatedAt)
+
+	for i := range members {
+		member := &members[i]
+		_, err = tx.Exec(ctx, `INSERT INTO app.product_group_members
+			(group_id,owner_user_id,source_product_id,working_draft_source_product_id,
+			 source_title_snapshot,main_image_url_snapshot)
+			VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6)`,
+			groupID, owner, member.SourceProductID, member.WorkingDraftID,
+			member.SourceTitle, member.MainImageURL)
 		if err != nil {
+			if isProductGroupUniqueViolation(err) {
+				return ProductGroup{}, ErrProductGroupConflict
+			}
 			return ProductGroup{}, err
 		}
-		ids = append(ids, *m.SourceProductID)
-	}
-	_, err = tx.Exec(ctx, `UPDATE app.product_groups SET input_digest=$2 WHERE id=$1::uuid`, id, digestGroup(strings.TrimSpace(in.Name), purchase, pack, in.DefaultPurchaseCostCNY, ids))
-	if err != nil {
-		return ProductGroup{}, err
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return ProductGroup{}, err
 	}
-	return s.GetProductGroup(ctx, owner, id)
+	return s.GetProductGroup(ctx, owner, groupID)
 }
-func (s *Store) GetProductGroup(ctx context.Context, owner, id string) (ProductGroup, error) {
-	if !ValidUserID(owner) || !ValidUserID(id) {
+
+func (s *Store) GetProductGroup(ctx context.Context, owner, groupID string) (ProductGroup, error) {
+	if !ValidUserID(owner) || !ValidUserID(groupID) {
 		return ProductGroup{}, ErrNotFound
 	}
-	var g ProductGroup
-	var p, b []byte
-	err := s.DB.QueryRow(ctx, `SELECT id::text,name,purchase_info,default_purchase_cost_cny::text,default_package,revision,facts_version,input_digest,created_at,updated_at FROM app.product_groups WHERE id=$1::uuid AND owner_user_id=$2::uuid`, id, owner).Scan(&g.ID, &g.Name, &p, &g.DefaultPurchaseCostCNY, &b, &g.Revision, &g.FactsVersion, &g.InputDigest, &g.CreatedAt, &g.UpdatedAt)
+	var group ProductGroup
+	var facts, candidates []byte
+	err := s.DB.QueryRow(ctx, `SELECT id::text,name,procurement_raw_text,procurement_confirmed_facts,
+		package_weight_g::text,package_length_cm::text,package_width_cm::text,package_height_cm::text,
+		purchase_cost_cny::text,candidates,revision,facts_version,created_at,updated_at
+		FROM app.product_groups WHERE id=$1::uuid AND owner_user_id=$2::uuid`,
+		groupID, owner).Scan(&group.ID, &group.Name, &group.ProcurementRawText, &facts,
+		&group.PackageWeightG, &group.PackageLengthCM, &group.PackageWidthCM, &group.PackageHeightCM,
+		&group.PurchaseCostCNY, &candidates, &group.Revision, &group.FactsVersion,
+		&group.CreatedAt, &group.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ProductGroup{}, ErrNotFound
 	}
 	if err != nil {
 		return ProductGroup{}, err
 	}
-	g.PurchaseInfo = json.RawMessage(p)
-	g.DefaultPackage = json.RawMessage(b)
-	g.Members, _, err = groupMembers(ctx, s.DB, owner, id)
-	return g, err
+	group.ProcurementConfirmedFacts = json.RawMessage(facts)
+	group.Candidates = json.RawMessage(candidates)
+	group.Members, _, err = groupMembers(ctx, s.DB, owner, groupID)
+	return group, err
 }
+
 func (s *Store) ListProductGroups(ctx context.Context, owner string, limit, offset int) ([]ProductGroup, error) {
 	if !ValidUserID(owner) || limit < 1 || limit > 100 || offset < 0 || offset > 100000 {
 		return nil, ErrProductGroupInvalid
 	}
-	rows, err := s.DB.Query(ctx, `SELECT id::text FROM app.product_groups WHERE owner_user_id=$1::uuid ORDER BY updated_at DESC,id LIMIT $2 OFFSET $3`, owner, limit, offset)
+	rows, err := s.DB.Query(ctx, `SELECT id::text FROM app.product_groups
+		WHERE owner_user_id=$1::uuid ORDER BY updated_at DESC,id LIMIT $2 OFFSET $3`,
+		owner, limit, offset)
 	if err != nil {
 		return nil, err
 	}
-	ids := []string{}
+	ids := make([]string, 0)
 	for rows.Next() {
 		var id string
 		if err = rows.Scan(&id); err != nil {
@@ -224,54 +306,81 @@ func (s *Store) ListProductGroups(ctx context.Context, owner string, limit, offs
 	if err != nil {
 		return nil, err
 	}
-	out := []ProductGroup{}
+	groups := make([]ProductGroup, 0, len(ids))
 	for _, id := range ids {
-		g, e := s.GetProductGroup(ctx, owner, id)
-		if e != nil {
-			return nil, e
+		group, getErr := s.GetProductGroup(ctx, owner, id)
+		if getErr != nil {
+			return nil, getErr
 		}
-		out = append(out, g)
+		groups = append(groups, group)
 	}
-	return out, nil
+	return groups, nil
 }
-func (s *Store) UpdateProductGroup(ctx context.Context, owner, id string, in ProductGroupInput) (ProductGroup, error) {
-	if !ValidUserID(owner) || !ValidUserID(id) || in.Validate(false) != nil || in.ExpectedRevision < 1 {
+
+func (s *Store) UpdateProductGroup(ctx context.Context, owner, groupID string, in ProductGroupInput) (ProductGroup, error) {
+	if !ValidUserID(owner) || !ValidUserID(groupID) || in.Validate(false) != nil {
 		return ProductGroup{}, ErrProductGroupInvalid
 	}
-	p, _ := normalizeGroupObject(in.PurchaseInfo)
-	b, _ := normalizeGroupObject(in.DefaultPackage)
+	facts, _ := normalizeGroupObject(in.ProcurementConfirmedFacts)
+	name := strings.TrimSpace(in.Name)
+
 	tx, err := s.DB.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return ProductGroup{}, err
 	}
 	defer tx.Rollback(ctx)
-	var rev int64
-	err = tx.QueryRow(ctx, `SELECT revision FROM app.product_groups WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`, id, owner).Scan(&rev)
+
+	var oldName, oldRawText string
+	var oldFacts []byte
+	var oldWeight, oldLength, oldWidth, oldHeight, oldCost *string
+	var revision int64
+	err = tx.QueryRow(ctx, `SELECT name,procurement_raw_text,procurement_confirmed_facts,
+		package_weight_g::text,package_length_cm::text,package_width_cm::text,
+		package_height_cm::text,purchase_cost_cny::text,revision
+		FROM app.product_groups
+		WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`,
+		groupID, owner).Scan(&oldName, &oldRawText, &oldFacts,
+		&oldWeight, &oldLength, &oldWidth, &oldHeight, &oldCost, &revision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ProductGroup{}, ErrNotFound
 	}
 	if err != nil {
 		return ProductGroup{}, err
 	}
-	if rev != in.ExpectedRevision {
+	if revision != in.ExpectedRevision {
 		return ProductGroup{}, ErrProductGroupConflict
 	}
-	_, ids, err := groupMembers(ctx, tx, owner, id)
+
+	_, memberIDs, err := groupMembers(ctx, tx, owner, groupID)
 	if err != nil {
 		return ProductGroup{}, err
 	}
-	digest := digestGroup(strings.TrimSpace(in.Name), p, b, in.DefaultPurchaseCostCNY, ids)
-	_, err = tx.Exec(ctx, `UPDATE app.product_groups SET name=$3,purchase_info=$4::jsonb,default_purchase_cost_cny=$5,default_package=$6::jsonb,revision=revision+1,facts_version=facts_version+CASE WHEN input_digest<>$7 THEN 1 ELSE 0 END,input_digest=$7,updated_at=now() WHERE id=$1::uuid AND owner_user_id=$2::uuid AND revision=$8`, id, owner, strings.TrimSpace(in.Name), string(p), in.DefaultPurchaseCostCNY, string(b), digest, in.ExpectedRevision)
+	oldDigest := groupFactsDigest(oldName, oldRawText, oldFacts, oldWeight, oldLength, oldWidth, oldHeight, oldCost, memberIDs)
+	newDigest := groupFactsDigest(name, in.ProcurementRawText, facts,
+		in.PackageWeightG, in.PackageLengthCM, in.PackageWidthCM, in.PackageHeightCM,
+		in.PurchaseCostCNY, memberIDs)
+	factsChanged := oldDigest != newDigest
+
+	_, err = tx.Exec(ctx, `UPDATE app.product_groups SET
+		name=$3,procurement_raw_text=$4,procurement_confirmed_facts=$5::jsonb,
+		package_weight_g=$6,package_length_cm=$7,package_width_cm=$8,package_height_cm=$9,
+		purchase_cost_cny=$10,revision=revision+1,
+		facts_version=facts_version+CASE WHEN $11 THEN 1 ELSE 0 END,updated_at=now()
+		WHERE id=$1::uuid AND owner_user_id=$2::uuid AND revision=$12`,
+		groupID, owner, name, in.ProcurementRawText, string(facts),
+		in.PackageWeightG, in.PackageLengthCM, in.PackageWidthCM, in.PackageHeightCM,
+		in.PurchaseCostCNY, factsChanged, in.ExpectedRevision)
 	if err != nil {
 		return ProductGroup{}, err
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return ProductGroup{}, err
 	}
-	return s.GetProductGroup(ctx, owner, id)
+	return s.GetProductGroup(ctx, owner, groupID)
 }
-func (s *Store) AddProductGroupMember(ctx context.Context, owner, id, source string, expected int64) (ProductGroup, error) {
-	if !ValidUserID(owner) || !ValidUserID(id) || !ValidUserID(source) || expected < 1 {
+
+func (s *Store) AddProductGroupMember(ctx context.Context, owner, groupID, sourceID string, expectedRevision int64) (ProductGroup, error) {
+	if !ValidUserID(owner) || !ValidUserID(groupID) || !ValidUserID(sourceID) || expectedRevision < 1 {
 		return ProductGroup{}, ErrProductGroupInvalid
 	}
 	tx, err := s.DB.BeginTx(ctx, pgx.TxOptions{})
@@ -279,73 +388,88 @@ func (s *Store) AddProductGroupMember(ctx context.Context, owner, id, source str
 		return ProductGroup{}, err
 	}
 	defer tx.Rollback(ctx)
-	var rev int64
-	err = tx.QueryRow(ctx, `SELECT revision FROM app.product_groups WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`, id, owner).Scan(&rev)
+
+	// Lock the source first. Source deletion and Promote use the same source-first order.
+	var title string
+	var workingDraftID, image *string
+	err = tx.QueryRow(ctx, `SELECT d.source_product_id::text,p.title,
+		(SELECT image_url FROM app.source_product_images i
+		 WHERE i.source_product_id=p.id AND i.variant_id IS NULL
+		 ORDER BY CASE WHEN i.image_type='main' THEN 0 ELSE 1 END,i.image_order,i.id LIMIT 1)
+		FROM app.source_products p
+		LEFT JOIN app.collection_working_drafts d
+		  ON d.source_product_id=p.id AND d.owner_user_id=p.owner_user_id
+		WHERE p.id=$1::uuid AND p.owner_user_id=$2::uuid AND p.source_platform='amazon'
+		FOR UPDATE OF p`, sourceID, owner).Scan(&workingDraftID, &title, &image)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ProductGroup{}, ErrNotFound
 	}
 	if err != nil {
 		return ProductGroup{}, err
 	}
-	if rev != expected {
+
+	var revision int64
+	err = tx.QueryRow(ctx, `SELECT revision FROM app.product_groups
+		WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`, groupID, owner).Scan(&revision)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ProductGroup{}, ErrNotFound
+	}
+	if err != nil {
+		return ProductGroup{}, err
+	}
+	if revision != expectedRevision {
 		return ProductGroup{}, ErrProductGroupConflict
 	}
-	var n int
-	err = tx.QueryRow(ctx, `SELECT count(*) FROM app.product_group_members WHERE group_id=$1::uuid AND lifecycle IN ('active','transferred')`, id).Scan(&n)
+
+	var activeMembers int
+	err = tx.QueryRow(ctx, `SELECT count(*) FROM app.product_group_members
+		WHERE group_id=$1::uuid AND lifecycle IN ('active','transferred')`, groupID).Scan(&activeMembers)
 	if err != nil {
 		return ProductGroup{}, err
 	}
-	if n >= 5 {
+	if activeMembers >= 5 {
 		return ProductGroup{}, ErrProductGroupInvalid
 	}
-	var title string
-	var image *string
-	err = tx.QueryRow(ctx, `SELECT p.title,(SELECT image_url FROM app.source_product_images i WHERE i.source_product_id=p.id AND i.variant_id IS NULL ORDER BY CASE WHEN i.image_type='main' THEN 0 ELSE 1 END,i.image_order,i.id LIMIT 1) FROM app.source_products p WHERE p.id=$1::uuid AND p.owner_user_id=$2::uuid AND p.source_platform='amazon' FOR UPDATE`, source, owner).Scan(&title, &image)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ProductGroup{}, ErrNotFound
-	}
-	if err != nil {
-		return ProductGroup{}, err
-	}
+
 	var existingID, existingLifecycle string
-	err = tx.QueryRow(ctx, `SELECT id::text,lifecycle FROM app.product_group_members WHERE group_id=$1::uuid AND owner_user_id=$2::uuid AND source_product_id=$3::uuid FOR UPDATE`, id, owner, source).Scan(&existingID, &existingLifecycle)
+	err = tx.QueryRow(ctx, `SELECT id::text,lifecycle FROM app.product_group_members
+		WHERE group_id=$1::uuid AND owner_user_id=$2::uuid AND source_product_id=$3::uuid FOR UPDATE`,
+		groupID, owner, sourceID).Scan(&existingID, &existingLifecycle)
 	switch {
 	case err == nil && existingLifecycle != "removed":
 		return ProductGroup{}, ErrProductGroupConflict
 	case err == nil:
-		_, err = tx.Exec(ctx, `UPDATE app.product_group_members SET lifecycle='active',source_title_snapshot=$2,main_image_url_snapshot=$3,updated_at=now() WHERE id=$1::uuid`, existingID, title, image)
+		_, err = tx.Exec(ctx, `UPDATE app.product_group_members SET lifecycle='active',
+			working_draft_source_product_id=$2::uuid,source_title_snapshot=$3,
+			main_image_url_snapshot=$4,updated_at=now() WHERE id=$1::uuid`,
+			existingID, workingDraftID, title, image)
 	case errors.Is(err, pgx.ErrNoRows):
-		_, err = tx.Exec(ctx, `INSERT INTO app.product_group_members(group_id,owner_user_id,source_product_id,source_title_snapshot,main_image_url_snapshot) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5)`, id, owner, source, title, image)
+		_, err = tx.Exec(ctx, `INSERT INTO app.product_group_members
+			(group_id,owner_user_id,source_product_id,working_draft_source_product_id,
+			 source_title_snapshot,main_image_url_snapshot)
+			VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6)`,
+			groupID, owner, sourceID, workingDraftID, title, image)
 	}
 	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		if isProductGroupUniqueViolation(err) {
 			return ProductGroup{}, ErrProductGroupConflict
 		}
 		return ProductGroup{}, err
 	}
-	_, ids, err := groupMembers(ctx, tx, owner, id)
-	if err != nil {
-		return ProductGroup{}, err
-	}
-	var name string
-	var p, b []byte
-	var cost *string
-	err = tx.QueryRow(ctx, `SELECT name,purchase_info,default_package,default_purchase_cost_cny::text FROM app.product_groups WHERE id=$1::uuid`, id).Scan(&name, &p, &b, &cost)
-	if err != nil {
-		return ProductGroup{}, err
-	}
-	_, err = tx.Exec(ctx, `UPDATE app.product_groups SET revision=revision+1,facts_version=facts_version+1,input_digest=$2,updated_at=now() WHERE id=$1::uuid`, id, digestGroup(name, p, b, cost, ids))
+	_, err = tx.Exec(ctx, `UPDATE app.product_groups SET revision=revision+1,
+		facts_version=facts_version+1,updated_at=now() WHERE id=$1::uuid AND owner_user_id=$2::uuid`,
+		groupID, owner)
 	if err != nil {
 		return ProductGroup{}, err
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return ProductGroup{}, err
 	}
-	return s.GetProductGroup(ctx, owner, id)
+	return s.GetProductGroup(ctx, owner, groupID)
 }
-func (s *Store) RemoveProductGroupMember(ctx context.Context, owner, id, member string, expected int64) error {
-	if !ValidUserID(owner) || !ValidUserID(id) || !ValidUserID(member) || expected < 1 {
+
+func (s *Store) RemoveProductGroupMember(ctx context.Context, owner, groupID, memberID string, expectedRevision int64) error {
+	if !ValidUserID(owner) || !ValidUserID(groupID) || !ValidUserID(memberID) || expectedRevision < 1 {
 		return ErrProductGroupInvalid
 	}
 	tx, err := s.DB.BeginTx(ctx, pgx.TxOptions{})
@@ -353,59 +477,123 @@ func (s *Store) RemoveProductGroupMember(ctx context.Context, owner, id, member 
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var rev int64
-	err = tx.QueryRow(ctx, `SELECT revision FROM app.product_groups WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`, id, owner).Scan(&rev)
+
+	var sourceID *string
+	err = tx.QueryRow(ctx, `SELECT source_product_id::text FROM app.product_group_members
+		WHERE id=$1::uuid AND group_id=$2::uuid AND owner_user_id=$3::uuid`,
+		memberID, groupID, owner).Scan(&sourceID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
 	if err != nil {
 		return err
 	}
-	if rev != expected {
+	if sourceID != nil {
+		var lockedSource string
+		err = tx.QueryRow(ctx, `SELECT id::text FROM app.source_products
+			WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`, *sourceID, owner).Scan(&lockedSource)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+	}
+
+	var revision int64
+	err = tx.QueryRow(ctx, `SELECT revision FROM app.product_groups
+		WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`, groupID, owner).Scan(&revision)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if revision != expectedRevision {
 		return ErrProductGroupConflict
 	}
-	tag, err := tx.Exec(ctx, `UPDATE app.product_group_members SET lifecycle='removed',updated_at=now() WHERE id=$1::uuid AND group_id=$2::uuid AND owner_user_id=$3::uuid AND lifecycle IN ('active','transferred','source_unavailable')`, member, id, owner)
+
+	tag, err := tx.Exec(ctx, `UPDATE app.product_group_members SET lifecycle='removed',updated_at=now()
+		WHERE id=$1::uuid AND group_id=$2::uuid AND owner_user_id=$3::uuid
+		  AND lifecycle IN ('active','transferred','source_unavailable')`, memberID, groupID, owner)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	ms, ids, err := groupMembers(ctx, tx, owner, id)
-	if err != nil {
-		return err
-	}
-	_ = ms
-	var name string
-	var p, b []byte
-	var cost *string
-	err = tx.QueryRow(ctx, `SELECT name,purchase_info,default_package,default_purchase_cost_cny::text FROM app.product_groups WHERE id=$1::uuid`, id).Scan(&name, &p, &b, &cost)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `UPDATE app.product_groups SET revision=revision+1,facts_version=facts_version+1,input_digest=$2,updated_at=now() WHERE id=$1::uuid`, id, digestGroup(name, p, b, cost, ids))
+	_, err = tx.Exec(ctx, `UPDATE app.product_groups SET revision=revision+1,
+		facts_version=facts_version+1,updated_at=now()
+		WHERE id=$1::uuid AND owner_user_id=$2::uuid`, groupID, owner)
 	if err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
-func (s *Store) DeleteProductGroup(ctx context.Context, owner, id string, expected int64) error {
-	if !ValidUserID(owner) || !ValidUserID(id) || expected < 1 {
+
+func (s *Store) DeleteProductGroup(ctx context.Context, owner, groupID string, expectedRevision int64) error {
+	if !ValidUserID(owner) || !ValidUserID(groupID) || expectedRevision < 1 {
 		return ErrProductGroupInvalid
 	}
-	tag, err := s.DB.Exec(ctx, `DELETE FROM app.product_groups WHERE id=$1::uuid AND owner_user_id=$2::uuid AND revision=$3`, id, owner, expected)
+	tx, err := s.DB.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		var exists bool
-		if err = s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.product_groups WHERE id=$1::uuid AND owner_user_id=$2::uuid)`, id, owner).Scan(&exists); err != nil {
+	defer tx.Rollback(ctx)
+
+	rows, err := tx.Query(ctx, `SELECT source_product_id::text FROM app.product_group_members
+		WHERE group_id=$1::uuid AND owner_user_id=$2::uuid AND source_product_id IS NOT NULL
+		ORDER BY source_product_id`, groupID, owner)
+	if err != nil {
+		return err
+	}
+	sourceIDs := make([]string, 0)
+	for rows.Next() {
+		var sourceID string
+		if err = rows.Scan(&sourceID); err != nil {
+			rows.Close()
 			return err
 		}
-		if !exists {
-			return ErrNotFound
+		sourceIDs = append(sourceIDs, sourceID)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	if len(sourceIDs) > 0 {
+		lockedRows, lockErr := tx.Query(ctx, `SELECT id::text FROM app.source_products
+			WHERE owner_user_id=$1::uuid AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE`, owner, sourceIDs)
+		if lockErr != nil {
+			return lockErr
 		}
+		for lockedRows.Next() {
+			var ignored string
+			if lockErr = lockedRows.Scan(&ignored); lockErr != nil {
+				lockedRows.Close()
+				return lockErr
+			}
+		}
+		lockErr = lockedRows.Err()
+		lockedRows.Close()
+		if lockErr != nil {
+			return lockErr
+		}
+	}
+
+	var revision int64
+	err = tx.QueryRow(ctx, `SELECT revision FROM app.product_groups
+		WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`, groupID, owner).Scan(&revision)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if revision != expectedRevision {
 		return ErrProductGroupConflict
 	}
-	return nil
+	_, err = tx.Exec(ctx, `DELETE FROM app.product_groups
+		WHERE id=$1::uuid AND owner_user_id=$2::uuid AND revision=$3`, groupID, owner, expectedRevision)
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
