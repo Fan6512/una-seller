@@ -88,7 +88,7 @@ func(s *Store)UpdateProductGroup(ctx context.Context,owner,id string,in ProductG
  if !ValidUserID(owner)||!ValidUserID(id)||in.Validate(false)!=nil||in.ExpectedRevision<1{return ProductGroup{},ErrProductGroupInvalid};p,_:=normalizeGroupObject(in.PurchaseInfo);b,_:=normalizeGroupObject(in.DefaultPackage)
  tx,err:=s.DB.BeginTx(ctx,pgx.TxOptions{});if err!=nil{return ProductGroup{},err};defer tx.Rollback(ctx);var rev int64
  err=tx.QueryRow(ctx,`SELECT revision FROM app.product_groups WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`,id,owner).Scan(&rev);if errors.Is(err,pgx.ErrNoRows){return ProductGroup{},ErrNotFound};if err!=nil{return ProductGroup{},err};if rev!=in.ExpectedRevision{return ProductGroup{},ErrProductGroupConflict}
- _,ids,err:=groupMembers(ctx,tx,owner,id);if err!=nil{return ProductGroup{},err};digest:=digestGroup(in.Name,p,b,in.DefaultPurchaseCostCNY,ids)
+ _,ids,err:=groupMembers(ctx,tx,owner,id);if err!=nil{return ProductGroup{},err};digest:=digestGroup(strings.TrimSpace(in.Name),p,b,in.DefaultPurchaseCostCNY,ids)
  _,err=tx.Exec(ctx,`UPDATE app.product_groups SET name=$3,purchase_info=$4::jsonb,default_purchase_cost_cny=$5,default_package=$6::jsonb,revision=revision+1,facts_version=facts_version+CASE WHEN input_digest<>$7 THEN 1 ELSE 0 END,input_digest=$7,updated_at=now() WHERE id=$1::uuid AND owner_user_id=$2::uuid AND revision=$8`,id,owner,strings.TrimSpace(in.Name),string(p),in.DefaultPurchaseCostCNY,string(b),digest,in.ExpectedRevision);if err!=nil{return ProductGroup{},err};if err=tx.Commit(ctx);err!=nil{return ProductGroup{},err};return s.GetProductGroup(ctx,owner,id)
 }
 func(s *Store)AddProductGroupMember(ctx context.Context,owner,id,source string,expected int64)(ProductGroup,error){
