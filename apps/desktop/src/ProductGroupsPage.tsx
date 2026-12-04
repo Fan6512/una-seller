@@ -6,6 +6,7 @@ import {
   type CollectionSummary, type ProductGroup, type ProductGroupInput,
 } from "./collections";
 import { useWorkbenchSplit, WorkbenchSplitter } from "./workbenchSplit";
+import { workbenchGridTemplateColumns } from "./workbenchSplitLayout";
 import type { WorkbenchLeaveRequest, WorkbenchSaveAction, WorkbenchSaveRegistration } from "./workbenchGuard";
 
 type GroupEditor = {
@@ -439,7 +440,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
 
   return (
     <div ref={workspaceRef} className="workspace product-groups-workspace"
-      style={{ gridTemplateColumns: `minmax(250px, ${split.ratio}fr) 12px minmax(320px, ${100 - split.ratio}fr)`, columnGap: 0, rowGap: 0 }}>
+      style={{ gridTemplateColumns: workbenchGridTemplateColumns(split.ratio, 250, 320), columnGap: 0, rowGap: 0 }}>
       <section className="list-pane" aria-label="同款组列表">
         <div className="list-toolbar product-groups-list-toolbar">
           <div><strong>同款整理组</strong><small>{listLoading ? "读取中…" : groups.length + " 个组"}</small></div>
