@@ -73,7 +73,7 @@ func validateAccountAIBaseURL(raw string) error {
 	if strings.HasSuffix(raw, "/") {
 		return errAccountAIURLTrailingSlash
 	}
-	if strings.Contains(raw, "\\\\") || strings.Contains(u.Path, "//") {
+	if strings.Contains(raw, "\\") || strings.Contains(u.Path, "//") {
 		return errAccountAIURLPath
 	}
 
