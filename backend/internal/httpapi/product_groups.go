@@ -136,6 +136,7 @@ func (a collectionAPI) productGroups(w http.ResponseWriter, r *http.Request) {
 		g, err := a.store.AddProductGroupMember(r.Context(), owner, id, in.SourceProductID, in.ExpectedRevision)
 		writeProductGroupError(w, err)
 		if err == nil {
+			w.Header().Set("Cache-Control", "no-store")
 			writeJSON(w, 200, map[string]any{"group": g})
 		}
 		return
@@ -153,6 +154,7 @@ func (a collectionAPI) productGroups(w http.ResponseWriter, r *http.Request) {
 		err = a.store.RemoveProductGroupMember(r.Context(), owner, id, parts[2], rev)
 		writeProductGroupError(w, err)
 		if err == nil {
+			w.Header().Set("Cache-Control", "no-store")
 			w.WriteHeader(http.StatusNoContent)
 		}
 		return
