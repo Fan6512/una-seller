@@ -135,6 +135,33 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 	if got := request(ownerHandler, http.MethodPost, "/api/v1/product-groups", string(foreignBody), "Bearer owner-session", "application/json"); got.Code != http.StatusNotFound {
 		t.Fatalf("foreign source create status=%d body=%s", got.Code, got.Body.String())
 	}
+
+	memberID := createdResponse.Group.Members[0].ID
+	if got := request(otherHandler, http.MethodDelete, groupPath+"/members/"+memberID+"?expected_revision=1", "", "Bearer other-session", ""); got.Code != http.StatusNotFound {
+		t.Fatalf("foreign member removal status=%d body=%s", got.Code, got.Body.String())
+	}
+	updateBody := `{"name":"HTTP group updated","procurement_raw_text":"updated supplier note","procurement_confirmed_facts":{"material":"steel"},"package_weight_g":"900","purchase_cost_cny":"18.20","expected_revision":1}`
+	updated := request(ownerHandler, http.MethodPut, groupPath, updateBody, "Bearer owner-session", "application/json")
+	if updated.Code != http.StatusOK || updated.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("owner update status=%d headers=%v body=%s", updated.Code, updated.Header(), updated.Body.String())
+	}
+	var updatedResponse struct {
+		Group collections.ProductGroup `json:"group"`
+	}
+	if err = json.Unmarshal(updated.Body.Bytes(), &updatedResponse); err != nil ||
+		updatedResponse.Group.Revision != 2 || updatedResponse.Group.Name != "HTTP group updated" {
+		t.Fatalf("invalid update response: %s err=%v", updated.Body.String(), err)
+	}
+	staleBody := `{"name":"stale","procurement_raw_text":"","procurement_confirmed_facts":{},"expected_revision":1}`
+	if got := request(ownerHandler, http.MethodPut, groupPath, staleBody, "Bearer owner-session", "application/json"); got.Code != http.StatusConflict {
+		t.Fatalf("stale owner update status=%d body=%s", got.Code, got.Body.String())
+	}
+	if got := request(ownerHandler, http.MethodDelete, groupPath+"?expected_revision=2", "", "Bearer owner-session", ""); got.Code != http.StatusNoContent {
+		t.Fatalf("owner group delete status=%d body=%s", got.Code, got.Body.String())
+	}
+	if source, getErr := store.Get(ctx, owner, ownedSources[0].ID); getErr != nil || source.ID != ownedSources[0].ID {
+		t.Fatalf("group deletion affected source product: source=%+v err=%v", source, getErr)
+	}
 }
 
 func saveHTTPProductGroupSource(t *testing.T, ctx context.Context, store *collections.Store, owner string, n int) collections.Product {
