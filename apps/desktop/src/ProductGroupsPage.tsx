@@ -104,6 +104,11 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
   const workspaceRef = useRef<HTMLDivElement>(null);
   const split = useWorkbenchSplit("una-seller:workbench-split:groups");
   const saveAction = useRef<WorkbenchSaveAction>(async () => false);
+  const currentGroupRef = useRef<ProductGroup | null>(null);
+  const setCurrentGroup = (value: ProductGroup | null) => {
+    currentGroupRef.current = value;
+    setGroup(value);
+  };
 
   const dirty = !!group && JSON.stringify(editor) !== JSON.stringify(editorFromGroup(group));
   useLayoutEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange]);
@@ -131,7 +136,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
 
   useEffect(() => {
     if (!selectedID) {
-      setGroup(null);
+      setCurrentGroup(null);
       setEditor(EMPTY_EDITOR);
       setDetailError("");
       setDetailLoading(false);
@@ -145,12 +150,12 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
     setUnknown(false);
     void getProductGroup(selectedID, controller.signal).then(result => {
       if (controller.signal.aborted) return;
-      setGroup(result.group);
+      setCurrentGroup(result.group);
       setEditor(editorFromGroup(result.group));
     }).catch(error => {
       if (controller.signal.aborted) return;
       setDetailError(error instanceof Error ? error.message : "同款组详情读取失败");
-      setGroup(null);
+      setCurrentGroup(null);
     }).finally(() => {
       if (!controller.signal.aborted) setDetailLoading(false);
     });
@@ -189,9 +194,6 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
     return () => controller.abort();
   }, [pickerMode, pickerQuery, pickerOffset, pickerReload]);
 
-  const registerSave = (save: WorkbenchSaveAction | null) => {
-    onRegisterSave(save);
-  };
   const save = async (): Promise<boolean> => {
     if (!group || saving || unknown || !dirty || !valid) return false;
     setSaving(true);
@@ -209,7 +211,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
         expected_revision: group.revision,
       };
       const result = await updateProductGroup(group.id, input, new AbortController().signal);
-      setGroup(result.group);
+      setCurrentGroup(result.group);
       setEditor(editorFromGroup(result.group));
       setGroups(previous => previous.map(item => item.id === result.group.id ? result.group : item));
       setStatus("采购信息已保存");
@@ -226,8 +228,8 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
   saveAction.current = save;
   useEffect(() => {
     const invoke = () => saveAction.current();
-    registerSave(invoke);
-    return () => registerSave(null);
+    onRegisterSave(invoke);
+    return () => onRegisterSave(null);
   }, [onRegisterSave]);
 
   const validation = !editor.name.trim() ? "请填写同款组名称"
@@ -241,7 +243,10 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
     : "";
   const valid = !validation;
 
-  const refresh = () => onRequestLeave(() => setReload(value => value + 1), dirty);
+  const refresh = () => onRequestLeave(() => {
+    setUnknown(false);
+    setReload(value => value + 1);
+  }, dirty);
   const selectGroup = (id: string) => {
     if (id === selectedID) return;
     onRequestLeave(() => setSelectedID(id), dirty);
@@ -271,7 +276,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
   };
 
   const submitPicker = async () => {
-    if (!pickerMode || pickerLoading) return;
+    if (!pickerMode || pickerLoading || unknown) return;
     if (pickerMode === "create" && (pickerSelected.size < 3 || pickerSelected.size > 5)) return;
     if (pickerMode === "add" && pickerSelected.size !== 1) return;
     setSaving(true);
@@ -287,42 +292,55 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
         };
         const result = await createProductGroup(input, new AbortController().signal);
         setPickerMode(null);
-        setGroup(result.group);
+        setCurrentGroup(result.group);
         setEditor(editorFromGroup(result.group));
         setSelectedID(result.group.id);
         setGroups(previous => [result.group, ...previous.filter(item => item.id !== result.group.id)]);
         setStatus("同款组已创建");
-      } else if (group) {
+      } else {
+        const latest = currentGroupRef.current;
+        if (!latest) return;
         const sourceID = Array.from(pickerSelected)[0];
-        const result = await addProductGroupMember(group.id, sourceID, group.revision, new AbortController().signal);
+        const result = await addProductGroupMember(latest.id, sourceID, latest.revision, new AbortController().signal);
         setPickerMode(null);
-        setGroup(result.group);
+        setCurrentGroup(result.group);
         setEditor(editorFromGroup(result.group));
         setGroups(previous => previous.map(item => item.id === result.group.id ? result.group : item));
         setStatus("来源已加入同款组");
       }
     } catch (error) {
-      setPickerError(error instanceof Error ? error.message : "同款组操作失败");
+      const code = errorStatus(error);
+      const uncertain = code === undefined || code >= 500;
+      setUnknown(uncertain);
+      setPickerError(uncertain
+        ? "操作结果未确认。请刷新同款组列表核实，勿重复提交。"
+        : error instanceof Error ? error.message : "同款组操作失败");
     } finally {
       setSaving(false);
     }
   };
 
   const removeMember = (memberID: string) => {
-    if (!group || saving) return;
+    if (!group || saving || unknown) return;
     const action = async () => {
-      if (!group) return;
+      const latest = currentGroupRef.current;
+      if (!latest) return;
       setSaving(true);
       setStatus("");
       try {
-        await removeProductGroupMember(group.id, memberID, group.revision, new AbortController().signal);
-        const result = await getProductGroup(group.id, new AbortController().signal);
-        setGroup(result.group);
+        await removeProductGroupMember(latest.id, memberID, latest.revision, new AbortController().signal);
+        const result = await getProductGroup(latest.id, new AbortController().signal);
+        setCurrentGroup(result.group);
         setEditor(editorFromGroup(result.group));
         setGroups(previous => previous.map(item => item.id === result.group.id ? result.group : item));
         setStatus("成员已从同款组移除；来源商品仍保留");
       } catch (error) {
-        setStatus(error instanceof Error ? error.message : "移除成员失败");
+        const code = errorStatus(error);
+        const uncertain = code === undefined || code >= 500;
+        setUnknown(uncertain);
+        setStatus(uncertain
+          ? "移除结果未确认，请刷新同款组核实，勿重复提交。"
+          : error instanceof Error ? error.message : "移除成员失败");
       } finally {
         setSaving(false);
       }
@@ -331,21 +349,27 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
   };
 
   const deleteGroup = () => {
-    if (!group || saving) return;
+    if (!group || saving || unknown) return;
     const action = async () => {
-      if (!group) return;
-      if (!window.confirm("确定删除同款组“" + group.name + "”吗？只会删除同款关系，不会删除采集商品、工作稿或已转入产品箱的独立商品。")) return;
+      const latest = currentGroupRef.current;
+      if (!latest) return;
+      if (!window.confirm("确定删除同款组“" + latest.name + "”吗？只会删除同款关系，不会删除采集商品、工作稿或已转入产品箱的独立商品。")) return;
       setSaving(true);
       setStatus("");
       try {
-        await deleteProductGroup(group.id, group.revision, new AbortController().signal);
-        setGroups(previous => previous.filter(item => item.id !== group.id));
+        await deleteProductGroup(latest.id, latest.revision, new AbortController().signal);
+        setGroups(previous => previous.filter(item => item.id !== latest.id));
         setSelectedID(null);
-        setGroup(null);
+        setCurrentGroup(null);
         setEditor(EMPTY_EDITOR);
         setReload(value => value + 1);
       } catch (error) {
-        setStatus(error instanceof Error ? error.message : "删除同款组失败");
+        const code = errorStatus(error);
+        const uncertain = code === undefined || code >= 500;
+        setUnknown(uncertain);
+        setStatus(uncertain
+          ? "删除结果未确认，请刷新同款组列表核实，勿重复提交。"
+          : error instanceof Error ? error.message : "删除同款组失败");
       } finally {
         setSaving(false);
       }
@@ -361,7 +385,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
       <section className="list-pane" aria-label="同款组列表">
         <div className="list-toolbar product-groups-list-toolbar">
           <div><strong>同款整理组</strong><small>{listLoading ? "读取中…" : groups.length + " 个组"}</small></div>
-          <button type="button" className="primary-button" onClick={() => openPicker("create")} disabled={saving}>新建同款组</button>
+          <button type="button" className="primary-button" onClick={() => openPicker("create")} disabled={saving || unknown}>新建同款组</button>
         </div>
         {listError ? <p role="alert" className="workspace-feedback">{listError} <button type="button" onClick={refresh}>重试</button></p>
           : listLoading && !groups.length ? <div className="loading-state">正在加载同款组…</div>
@@ -390,8 +414,8 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
               <span className="detail-eyebrow">同款组 · {activeMembers} / 5 个有效来源</span>
               <div className="detail-actions">
                 <button type="button" className="refresh-button" onClick={refresh} disabled={saving}>刷新</button>
-                <button type="button" className="refresh-button" onClick={() => openPicker("add")} disabled={saving || activeMembers >= 5}>添加来源</button>
-                <button type="button" className="delete-source-button" onClick={deleteGroup} disabled={saving}>删除组</button>
+                <button type="button" className="refresh-button" onClick={() => openPicker("add")} disabled={saving || unknown || activeMembers >= 5}>添加来源</button>
+                <button type="button" className="delete-source-button" onClick={deleteGroup} disabled={saving || unknown}>删除组</button>
               </div>
             </div>
             <label className="product-group-field">同款组名称
@@ -485,9 +509,15 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
               <button type="button" disabled={pickerOffset === 0 || pickerLoading} onClick={() => setPickerOffset(value => Math.max(0, value - PAGE_SIZE))}>上一页</button>
               <button type="button" disabled={!pickerHasMore || pickerLoading} onClick={() => setPickerOffset(value => value + PAGE_SIZE)}>下一页</button>
             </div>
-            <div><button type="button" onClick={() => setPickerMode(null)} disabled={saving}>取消</button>
+            <div>{unknown && <button type="button" onClick={() => {
+              setPickerMode(null);
+              setPickerError("");
+              setUnknown(false);
+              setReload(value => value + 1);
+            }} disabled={saving}>刷新核实</button>}
+              <button type="button" onClick={() => setPickerMode(null)} disabled={saving}>取消</button>
               <button type="button" className="primary-button" onClick={() => void submitPicker()}
-                disabled={saving || pickerLoading || (pickerMode === "create" ? pickerSelected.size < 3 || pickerSelected.size > 5 : pickerSelected.size !== 1)}>
+                disabled={saving || unknown || pickerLoading || (pickerMode === "create" ? pickerSelected.size < 3 || pickerSelected.size > 5 : pickerSelected.size !== 1)}>
                 {saving ? "处理中…" : pickerMode === "create" ? "创建同款组" : "添加到同款组"}
               </button></div>
           </div>
