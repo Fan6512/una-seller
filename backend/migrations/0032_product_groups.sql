@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS app.product_groups (
         CHECK (purchase_cost_cny IS NULL OR (purchase_cost_cny >= 0 AND purchase_cost_cny < 1000000000000)),
     facts_version bigint NOT NULL DEFAULT 1 CHECK (facts_version > 0),
     candidates jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(candidates) = 'object'),
+    input_digest text NOT NULL DEFAULT '',
     revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
@@ -26,6 +27,7 @@ CREATE TABLE IF NOT EXISTS app.product_groups (
 );
 CREATE INDEX IF NOT EXISTS product_groups_owner_updated_idx
     ON app.product_groups(owner_user_id, updated_at DESC, id);
+ALTER TABLE app.product_groups ADD COLUMN IF NOT EXISTS input_digest text NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS app.product_group_members (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -113,3 +115,33 @@ CREATE TRIGGER product_group_source_facts_trigger
 AFTER UPDATE OF source_product_id ON app.product_group_members
 FOR EACH ROW
 EXECUTE FUNCTION app.bump_product_group_source_facts();
+
+-- Source text is part of the group candidate input. Invalidate the stored
+-- digest and bump both versions whenever an effective member's source changes.
+CREATE OR REPLACE FUNCTION app.bump_product_group_source_content()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF (OLD.title, OLD.description, OLD.bullet_points)
+       IS DISTINCT FROM (NEW.title, NEW.description, NEW.bullet_points) THEN
+        UPDATE app.product_groups g
+        SET revision = revision + 1,
+            facts_version = facts_version + 1,
+            input_digest = '',
+            updated_at = now()
+        FROM app.product_group_members m
+        WHERE m.group_id = g.id
+          AND m.owner_user_id = g.owner_user_id
+          AND m.source_product_id = NEW.id
+          AND m.lifecycle IN ('active', 'transferred');
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS product_group_source_content_trigger ON app.source_products;
+CREATE TRIGGER product_group_source_content_trigger
+AFTER UPDATE OF title, description, bullet_points ON app.source_products
+FOR EACH ROW
+EXECUTE FUNCTION app.bump_product_group_source_content();
