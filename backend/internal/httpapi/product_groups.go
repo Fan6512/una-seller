@@ -63,7 +63,9 @@ func (a collectionAPI) productGroups(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if errors.Is(err, collections.ErrSourceAlreadyGrouped) {
-				writeProductGroupSourceAlreadyGrouped(w)
+				var groupedErr *collections.SourceAlreadyGroupedError
+				_ = errors.As(err, &groupedErr)
+				writeProductGroupSourceAlreadyGrouped(w, groupedErr.SourceProductID)
 				return
 			}
 			if errors.Is(err, collections.ErrProductGroupConflict) {
@@ -197,7 +199,9 @@ func writeProductGroupError(w http.ResponseWriter, err error) {
 	case errors.Is(err, collections.ErrNotFound):
 		writeError(w, 404, "product group or source product not found")
 	case errors.Is(err, collections.ErrSourceAlreadyGrouped):
-		writeProductGroupSourceAlreadyGrouped(w)
+		var groupedErr *collections.SourceAlreadyGroupedError
+		_ = errors.As(err, &groupedErr)
+		writeProductGroupSourceAlreadyGrouped(w, groupedErr.SourceProductID)
 	case errors.Is(err, collections.ErrProductGroupConflict):
 		writeProductGroupRevisionConflict(w)
 	case errors.Is(err, collections.ErrProductGroupInvalid):
@@ -207,10 +211,11 @@ func writeProductGroupError(w http.ResponseWriter, err error) {
 	}
 }
 
-func writeProductGroupSourceAlreadyGrouped(w http.ResponseWriter) {
+func writeProductGroupSourceAlreadyGrouped(w http.ResponseWriter, sourceProductID string) {
 	writeJSON(w, http.StatusConflict, map[string]string{
-		"error": "该来源已属于一个有效同款组，不能重复添加。请取消选择已标记的来源后重试。",
-		"code":  "SOURCE_ALREADY_GROUPED",
+		"error":              "该来源已属于一个有效同款组，不能重复添加。",
+		"code":               "SOURCE_ALREADY_GROUPED",
+		"source_product_id":  sourceProductID,
 	})
 }
 
