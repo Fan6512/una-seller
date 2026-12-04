@@ -92,12 +92,30 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 		t.Fatalf("source already in an effective group status=%d body=%s", got.Code, got.Body.String())
 	}
 
+	var groupedConflict struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	groupedCreate := request(ownerHandler, http.MethodPost, "/api/v1/product-groups", body,
+		"Bearer owner-session", "application/json")
+	if err = json.Unmarshal(groupedCreate.Body.Bytes(), &groupedConflict); err != nil ||
+		groupedConflict.Code != "SOURCE_ALREADY_GROUPED" {
+		t.Fatalf("create should identify an already-grouped source: %+v err=%v", groupedConflict, err)
+	}
+
 	if got := request(ownerHandler, http.MethodGet, groupPath, "", "Bearer owner-session", ""); got.Code != http.StatusOK {
 		t.Fatalf("owner read status=%d body=%s", got.Code, got.Body.String())
 	}
 	if got := request(ownerHandler, http.MethodGet, "/api/v1/product-groups", "", "Bearer owner-session", ""); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), groupID) {
 		t.Fatalf("owner list status=%d body=%s", got.Code, got.Body.String())
 	}
+	collectionList := request(ownerHandler, http.MethodGet, "/api/v1/collections?limit=100", "",
+		"Bearer owner-session", "")
+	if collectionList.Code != http.StatusOK ||
+		!strings.Contains(collectionList.Body.String(), `"group_id":"`+groupID+`"`) {
+		t.Fatalf("collection list should expose effective group id: status=%d body=%s", collectionList.Code, collectionList.Body.String())
+	}
+
 	if got := request(otherHandler, http.MethodGet, groupPath, "", "Bearer other-session", ""); got.Code != http.StatusNotFound {
 		t.Fatalf("foreign read status=%d body=%s", got.Code, got.Body.String())
 	}
@@ -112,9 +130,19 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 	}
 
 	duplicateBody := fmt.Sprintf("{\"source_product_id\":%q,\"expected_revision\":1}", ownedSources[0].ID)
-	if got := request(ownerHandler, http.MethodPost, groupPath+"/members", duplicateBody, "Bearer owner-session", "application/json"); got.Code != http.StatusConflict {
-		t.Fatalf("duplicate member status=%d body=%s", got.Code, got.Body.String())
+	duplicateMember := request(ownerHandler, http.MethodPost, groupPath+"/members", duplicateBody, "Bearer owner-session", "application/json")
+	if duplicateMember.Code != http.StatusConflict {
+		t.Fatalf("duplicate member status=%d body=%s", duplicateMember.Code, duplicateMember.Body.String())
 	}
+	groupedConflict = struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}{}
+	if err = json.Unmarshal(duplicateMember.Body.Bytes(), &groupedConflict); err != nil ||
+		groupedConflict.Code != "SOURCE_ALREADY_GROUPED" {
+		t.Fatalf("member add should identify an already-grouped source: %+v err=%v", groupedConflict, err)
+	}
+
 	fourthSource := saveHTTPProductGroupSource(t, ctx, store, owner, 4)
 	addBody := fmt.Sprintf("{\"source_product_id\":%q,\"expected_revision\":1}", fourthSource.ID)
 	added := request(ownerHandler, http.MethodPost, groupPath+"/members", addBody, "Bearer owner-session", "application/json")
