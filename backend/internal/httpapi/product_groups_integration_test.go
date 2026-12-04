@@ -121,6 +121,26 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 	if added.Code != http.StatusOK || added.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("owner member add status=%d headers=%v body=%s", added.Code, added.Header(), added.Body.String())
 	}
+	var addedResponse struct {
+		Group collections.ProductGroup `json:"group"`
+	}
+	if err = json.Unmarshal(added.Body.Bytes(), &addedResponse); err != nil {
+		t.Fatalf("decode member add response: %v", err)
+	}
+	var addedMemberID string
+	for _, member := range addedResponse.Group.Members {
+		if member.SourceProductID != nil && *member.SourceProductID == fourthSource.ID {
+			addedMemberID = member.ID
+		}
+	}
+	if addedMemberID == "" {
+		t.Fatal("added member id missing from response")
+	}
+	removed := request(ownerHandler, http.MethodDelete,
+		groupPath+"/members/"+addedMemberID+"?expected_revision=2", "", "Bearer owner-session", "")
+	if removed.Code != http.StatusNoContent || removed.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("owner member removal status=%d headers=%v body=%s", removed.Code, removed.Header(), removed.Body.String())
+	}
 	if got := request(ownerHandler, http.MethodPost, "/api/v1/product-groups", "{\"name\":\"bad\",\"purchase_info\":{},\"default_package\":{},\"source_product_ids\":[],\"unexpected\":true}", "Bearer owner-session", "application/json"); got.Code != http.StatusBadRequest {
 		t.Fatalf("unknown field status=%d body=%s", got.Code, got.Body.String())
 	}
@@ -146,7 +166,7 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 	if got := request(otherHandler, http.MethodDelete, groupPath+"/members/"+memberID+"?expected_revision=1", "", "Bearer other-session", ""); got.Code != http.StatusNotFound {
 		t.Fatalf("foreign member removal status=%d body=%s", got.Code, got.Body.String())
 	}
-	updateBody := `{"name":"HTTP group updated","procurement_raw_text":"updated supplier note","procurement_confirmed_facts":{"material":"steel"},"package_weight_g":"900","purchase_cost_cny":"18.20","expected_revision":2}`
+	updateBody := `{"name":"HTTP group updated","procurement_raw_text":"updated supplier note","procurement_confirmed_facts":{"material":"steel"},"package_weight_g":"900","purchase_cost_cny":"18.20","expected_revision":3}`
 	updated := request(ownerHandler, http.MethodPut, groupPath, updateBody, "Bearer owner-session", "application/json")
 	if updated.Code != http.StatusOK || updated.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("owner update status=%d headers=%v body=%s", updated.Code, updated.Header(), updated.Body.String())
@@ -155,14 +175,14 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 		Group collections.ProductGroup `json:"group"`
 	}
 	if err = json.Unmarshal(updated.Body.Bytes(), &updatedResponse); err != nil ||
-		updatedResponse.Group.Revision != 3 || updatedResponse.Group.Name != "HTTP group updated" {
+		updatedResponse.Group.Revision != 4 || updatedResponse.Group.Name != "HTTP group updated" {
 		t.Fatalf("invalid update response: %s err=%v", updated.Body.String(), err)
 	}
-	staleBody := `{"name":"stale","procurement_raw_text":"","procurement_confirmed_facts":{},"expected_revision":1}`
+	staleBody := `{"name":"stale","procurement_raw_text":"","procurement_confirmed_facts":{},"expected_revision":2}`
 	if got := request(ownerHandler, http.MethodPut, groupPath, staleBody, "Bearer owner-session", "application/json"); got.Code != http.StatusConflict {
 		t.Fatalf("stale owner update status=%d body=%s", got.Code, got.Body.String())
 	}
-	if got := request(ownerHandler, http.MethodDelete, groupPath+"?expected_revision=3", "", "Bearer owner-session", ""); got.Code != http.StatusNoContent {
+	if got := request(ownerHandler, http.MethodDelete, groupPath+"?expected_revision=4", "", "Bearer owner-session", ""); got.Code != http.StatusNoContent {
 		t.Fatalf("owner group delete status=%d body=%s", got.Code, got.Body.String())
 	}
 	if source, getErr := store.Get(ctx, owner, ownedSources[0].ID); getErr != nil || source.ID != ownedSources[0].ID {
