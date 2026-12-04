@@ -177,15 +177,15 @@ func productGroupInputDigest(ctx context.Context, queryer productGroupQuerier, o
 	}
 
 	payload, err := json.Marshal(struct {
-		Name        string
-		RawText     string
-		Facts       json.RawMessage
-		Weight      *string
-		Length      *string
-		Width       *string
-		Height      *string
-		Cost        *string
-		Members     []productGroupSourceInput
+		Name    string
+		RawText string
+		Facts   json.RawMessage
+		Weight  *string
+		Length  *string
+		Width   *string
+		Height  *string
+		Cost    *string
+		Members []productGroupSourceInput
 	}{name, rawText, facts, weight, length, width, height, cost, members})
 	if err != nil {
 		return "", err
