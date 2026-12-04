@@ -171,8 +171,8 @@ export default function OrderActualProfitPanel({ order, scope, disabled }: {
   return <section className="orders-detail-block orders-finance-panel" aria-label="已核实订单利润">
     <div className="orders-finance-heading">
       <div>
-        <h4>已核实订单利润</h4>
-        <span className="orders-finance-source">Seller Center 净收益</span>
+        <h4>已核实订单利润（人民币）</h4>
+        <span className="orders-finance-source" title={observedAt ? "核对时间 · "+observedAt : undefined}>Seller Center 净收益</span>
       </div>
       <strong className="orders-finance-result">{data?.profit?"¥"+data.profit.profit_cny:"—"}</strong>
     </div>
@@ -185,7 +185,6 @@ export default function OrderActualProfitPanel({ order, scope, disabled }: {
     </dl>
     <p className="orders-finance-note">按 Seller Center「收款详情 → 总计」核算，不代表平台实际结算或银行到账</p>
     {data && !ready && <p className="orders-finance-note">{reasons[data.reason]??"待核实"}</p>}
-    {observedAt && <p className="orders-finance-meta">核对时间 · {observedAt}</p>}
     {error && <p className="orders-alert" role="alert">{error}{needsRefresh?" · 请刷新后重新核对。":""}</p>}
     <div className="orders-finance-actions">
       <button type="button" className="orders-table-action" disabled={disabled || busy || loading || !path}

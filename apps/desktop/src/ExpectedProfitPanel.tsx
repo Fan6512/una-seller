@@ -91,8 +91,8 @@ export default function ExpectedProfitPanel({order, scope, disabled, billingChec
   return <section className="orders-detail-block orders-finance-panel" aria-label="预计利润">
     <div className="orders-finance-heading">
       <div>
-        <h4>预计利润</h4>
-        <span className="orders-finance-source">{isEstimate?"自动账单估算":"Seller Center 净回款"}</span>
+        <h4>预计利润（人民币）</h4>
+        <span className="orders-finance-source">{isEstimate?"自动账单估算":data?.net_usd!=null?"Seller Center 净回款":"等待净回款"}</span>
       </div>
       <strong className="orders-finance-result">{data?.profit?"¥"+data.profit.profit_cny:"—"}</strong>
     </div>

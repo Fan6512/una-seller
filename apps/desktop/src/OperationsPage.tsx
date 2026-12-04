@@ -119,7 +119,6 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
   const sites = [...new Set(selected.flatMap(s => s.sites ?? []))].sort();
   const currentRows = loadedScope === scopeKey ? summary : null;
   const sales = currentRows?.sales;
-  const isCurrentSales = sales?.day === day;
   const list = (rows: WorkRow[], todos: boolean) => {
     const sorted = [...rows].sort((a, b) => {
       if (todos) {
