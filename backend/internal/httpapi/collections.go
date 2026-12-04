@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Fan6512/una-seller/backend/internal/aicore"
 	"github.com/Fan6512/una-seller/backend/internal/cbtcategory"
 	"github.com/Fan6512/una-seller/backend/internal/collections"
 	"github.com/Fan6512/una-seller/backend/internal/meli"
@@ -19,6 +20,7 @@ type collectionAPI struct {
 	store    *collections.Store
 	verifier IdentityVerifier
 	accounts *AccountServices
+	aiCore   *aicore.Service
 }
 
 func HandlerWithCollections(store *collections.Store, verifier IdentityVerifier, stores ...*meli.Service) http.Handler {
@@ -42,13 +44,14 @@ func HandlerWithAccountServices(store *collections.Store, verifier IdentityVerif
 	mux.Handle("/healthz", Handler())
 	// Public, read-only signed updater manifest. No account or store tokens involved.
 	mux.HandleFunc("/api/v1/desktop/updates", desktopUpdaterHandler(nil, desktopReleasesURL))
-	api := collectionAPI{store: store, verifier: verifier, accounts: accounts}
+	aiCore := newAccountAICore(accounts, aiCopy, translator)
+	api := collectionAPI{store: store, verifier: verifier, accounts: accounts, aiCore: aiCore}
 	mux.HandleFunc("/api/v1/collections", api.collections)
 	mux.HandleFunc("/api/v1/collections/", api.detail)
 	mux.HandleFunc("/api/v1/products", api.ownProducts)
 	mux.HandleFunc("/api/v1/products/", api.ownProductDetail)
 	mux.HandleFunc("/api/v1/products/{id}/publication", api.productPublication(storeService))
-	mux.HandleFunc("/api/v1/products/ai-copy", api.aiCopyHandler(aiCopy))
+	mux.HandleFunc("/api/v1/products/ai-copy", api.aiCopyHandler())
 	mux.HandleFunc("/api/v1/account/service-configs", api.accountServiceConfigs(accounts))
 	mux.HandleFunc("/api/v1/account/service-configs/", api.accountServiceConfigAction(accounts))
 	mux.HandleFunc("/api/v1/account/product-pricing", api.productPricingSettings)

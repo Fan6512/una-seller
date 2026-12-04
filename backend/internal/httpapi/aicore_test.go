@@ -1,0 +1,95 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/Fan6512/una-seller/backend/internal/aicore"
+)
+
+type aicoreFixtureTranslationProvider struct{}
+
+func (aicoreFixtureTranslationProvider) translate(ctx context.Context, source string, texts []string) []string {
+	out := make([]string, len(texts))
+	for i, text := range texts {
+		if ctx.Err() != nil {
+			return nil
+		}
+		out[i] = "zh:" + source + ":" + text
+	}
+	return out
+}
+
+func TestAICoreAdaptersReuseExistingServices(t *testing.T) {
+	calls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/chat/completions" ||
+			r.Header.Get("Authorization") != "Bearer synthetic-key" {
+			t.Errorf("unexpected provider request: %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		var request struct {
+			Model          string              `json:"model"`
+			Messages       []map[string]string `json:"messages"`
+			ResponseFormat map[string]string   `json:"response_format"`
+		}
+		if json.NewDecoder(r.Body).Decode(&request) != nil || request.Model != "fixture" ||
+			len(request.Messages) != 2 || request.Messages[0]["content"] != "fixture system prompt" ||
+			!strings.Contains(request.Messages[1]["content"], "Glass cup") ||
+			request.ResponseFormat["type"] != "json_object" {
+			t.Errorf("unexpected completion payload: %#v", request)
+			http.Error(w, "invalid payload", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{
+				"finish_reason": "stop",
+				"message": map[string]string{"content": `{"ok":true}`},
+			}},
+		})
+	}))
+	defer upstream.Close()
+
+	generator, err := NewAICopyService(upstream.URL+"/v1", "synthetic-key", "fixture")
+	if err != nil || generator == nil {
+		t.Fatalf("create existing AI copy service: %v", err)
+	}
+	translator := newTranslationService("fixture", aicoreFixtureTranslationProvider{})
+	core := newAccountAICore(nil, generator, translator)
+
+	ctx := context.Background()
+	request := aicore.GenerationRequest{
+		SystemPrompt: "fixture system prompt",
+		Input:        map[string]string{"title": "Glass cup"},
+	}
+	content, err := core.Generate(ctx, "owner-a", request)
+	if err != nil || content != `{"ok":true}` || calls != 1 {
+		t.Fatalf("generation content=%q calls=%d err=%v", content, calls, err)
+	}
+	if _, err := core.Generate(ctx, "owner-a", request); !errors.Is(err, aicore.ErrRateLimited) {
+		t.Fatalf("existing per-owner cooldown was not preserved: %v", err)
+	}
+	if _, err := core.Generate(ctx, "owner-b", request); err != nil || calls != 2 {
+		t.Fatalf("another owner should have an independent cooldown: calls=%d err=%v", calls, err)
+	}
+
+	translated, err := core.Translate(ctx, "owner-a", aicore.TranslationRequest{
+		SourceLanguage: "en", TargetLanguage: aicore.TargetSimplifiedChinese, Texts: []string{"product"},
+	})
+	if err != nil || translated["product"] != "zh:en:product" {
+		t.Fatalf("existing machine translation adapter result=%v err=%v", translated, err)
+	}
+	if _, err := core.Translate(ctx, "owner-a", aicore.TranslationRequest{
+		SourceLanguage: "en", TargetLanguage: "es", Texts: []string{"product"},
+	}); !errors.Is(err, aicore.ErrUnsupportedTarget) {
+		t.Fatalf("unsupported translation target error=%v", err)
+	}
+}
