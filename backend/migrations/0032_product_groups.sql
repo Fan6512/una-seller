@@ -41,7 +41,7 @@ RETURNS trigger
 LANGUAGE plpgsql
 AS $$
 BEGIN
-    IF OLD.source_product_id IS NOT NULL AND NEW.source_product_id IS NULL THEN
+    IF OLD.source_product_id IS NOT NULL AND NEW.source_product_id IS NULL AND OLD.lifecycle <> 'removed' THEN
         NEW.lifecycle := 'source_unavailable';
         NEW.updated_at := now();
     END IF;
