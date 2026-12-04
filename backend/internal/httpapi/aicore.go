@@ -20,7 +20,14 @@ type accountAICoreResolver struct {
 	defaultTranslation *TranslationService
 }
 
-func newAccountAICore(accounts aiCoreAccountServices, ai *AICopyService, translator *TranslationService) *aicore.Service {
+func newAccountAICore(accounts *AccountServices, ai *AICopyService, translator *TranslationService) *aicore.Service {
+	if accounts == nil {
+		return newAccountAICoreWithResolver(nil, ai, translator)
+	}
+	return newAccountAICoreWithResolver(accounts, ai, translator)
+}
+
+func newAccountAICoreWithResolver(accounts aiCoreAccountServices, ai *AICopyService, translator *TranslationService) *aicore.Service {
 	return aicore.NewService(accountAICoreResolver{
 		accounts: accounts, defaultAI: ai, defaultTranslation: translator,
 	})
