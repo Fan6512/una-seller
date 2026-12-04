@@ -5,6 +5,7 @@ import { formatMoney } from "./collections";
 import { getOwnProduct, getOwnProductPage, updateOwnProduct, OWN_PRODUCT_PAGE_SIZE, ProductRequestError, type OwnProduct, type OwnProductSummary } from "./ownProducts";
 import { confirmPublication, getPublicationTargets, type ProductPublicationTarget } from "./ownProducts";
 import { getSiteTitleMode, type SiteTitleMode } from "./titleModePreference";
+import { formatOwnProductAddedDate, resolveOwnProductDateRange, type OwnProductDatePreset, type OwnProductSort } from "./productDateFilters";
 import { emptyProductPageFallback, productSaveNeedsReadback } from "./workbenchRules";
 import { useWorkbenchSplit, WorkbenchSplitter } from "./workbenchSplit";
 import type { WorkbenchLeaveRequest, WorkbenchSaveRegistration, WorkbenchSaveAction } from "./workbenchGuard";
@@ -19,6 +20,10 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   const [query,setQuery]=useState("");
   const [queryDraft,setQueryDraft]=useState("");
   const [composing,setComposing]=useState(false);
+  const [datePreset,setDatePreset]=useState<OwnProductDatePreset>("all");
+  const [customFrom,setCustomFrom]=useState("");
+  const [customTo,setCustomTo]=useState("");
+  const [sortOrder,setSortOrder]=useState<OwnProductSort>("created_at_desc");
   const [offset,setOffset]=useState(0);
   const [reload,setReload]=useState(0);
   const [items,setItems]=useState<OwnProductSummary[]>([]);
@@ -36,6 +41,8 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   const workspaceRef=useRef<HTMLDivElement>(null);
   const saveAction=useRef<WorkbenchSaveAction>(async()=>false);
   const split=useWorkbenchSplit("una-seller:workbench-split:products");
+  const dateRange=resolveOwnProductDateRange(datePreset,customFrom,customTo);
+  const invalidCustomRange=datePreset==="custom"&&!!customFrom&&!!customTo&&customFrom>customTo;
   const dirty=!!product&&(fields.title!==product.title||fields.description!==product.description||fields.notes!==product.notes||
     JSON.stringify(fields.listing_fields)!==JSON.stringify(initialListingFields(product.listing_fields,product,product.title)));
   useLayoutEffect(()=>onDirtyChange?.(dirty),[dirty,onDirtyChange]);
@@ -51,10 +58,16 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     return ()=>window.clearTimeout(timer);
   },[queryDraft,composing,query,dirty]);
   useEffect(()=>{
+    if(invalidCustomRange){
+      setLoading(false);setListError("结束日期不能早于开始日期");setItems([]);setHasMore(false);setSelected(null);
+      return;
+    }
     const c=new AbortController();
     setLoading(true);
     setListError("");
-    void getOwnProductPage(query,offset,c.signal).then(page=>{
+    void getOwnProductPage(query,offset,c.signal,{
+      createdFrom:dateRange.createdFrom,createdTo:dateRange.createdTo,sort:sortOrder,
+    }).then(page=>{
       if(c.signal.aborted)return;
       const previous=emptyProductPageFallback(offset,page.items.length,OWN_PRODUCT_PAGE_SIZE);
       if(previous!==null){setOffset(previous);return;}
@@ -63,7 +76,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     }).catch(e=>{if(!c.signal.aborted){setListError(e instanceof Error?e.message:"产品箱读取失败");setItems([]);setSelected(null);}})
       .finally(()=>{if(!c.signal.aborted)setLoading(false);});
     return ()=>c.abort();
-  },[query,offset,reload]);
+  },[query,offset,reload,dateRange.createdFrom,dateRange.createdTo,sortOrder,invalidCustomRange]);
 
   useEffect(()=>{
     if(!selected){setProduct(null);setFields(BLANK);setDetailError("");return;}
@@ -91,11 +104,11 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
       const {product:next}=await updateOwnProduct(product.id,{...fields,revision:product.revision},new AbortController().signal);
       setProduct(next);setFields({title:next.title,description:next.description,notes:next.notes,
         listing_fields:initialListingFields(next.listing_fields,next,next.title)});
+      // Product-library order is based on immutable created_at; editing must not move a card.
       setItems(old=>old.map(x=>x.id===next.id?{...x,title:next.title,updated_at:next.updated_at,
         main_image_url:next.listing_fields.images!==undefined
           ?next.listing_fields.images[0]?.url??null
-          :next.images[0]?.url??null}:x)
-        .sort((a,b)=>b.updated_at.localeCompare(a.updated_at)||b.id.localeCompare(a.id)));
+          :next.images[0]?.url??null}:x));
       setStatus("已保存到产品箱，重启后可恢复");
       return true;
     } catch(e) {
@@ -130,6 +143,27 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
             onCompositionEnd={e=>{setComposing(false);setQueryDraft(e.currentTarget.value);}}
             aria-label="搜索产品箱" />
         </label>
+        <div className="product-list-filters">
+          <label>加入产品库时间
+            <select value={datePreset} disabled={dirty} onChange={e=>{setDatePreset(e.target.value as OwnProductDatePreset);setOffset(0);}}>
+              <option value="all">全部时间</option>
+              <option value="today">今天</option>
+              <option value="7d">近7天</option>
+              <option value="30d">近30天</option>
+              <option value="custom">自定义日期</option>
+            </select>
+          </label>
+          <label>排序
+            <select value={sortOrder} disabled={dirty} onChange={e=>{setSortOrder(e.target.value as OwnProductSort);setOffset(0);}}>
+              <option value="created_at_desc">最新加入</option>
+              <option value="created_at_asc">最早加入</option>
+            </select>
+          </label>
+          {datePreset==="custom"&&<div className="product-date-range">
+            <label>开始日期<input type="date" value={customFrom} disabled={dirty} onChange={e=>{setCustomFrom(e.target.value);setOffset(0);}}/></label>
+            <label>结束日期<input type="date" value={customTo} disabled={dirty} onChange={e=>{setCustomTo(e.target.value);setOffset(0);}}/></label>
+          </div>}
+        </div>
         <div className="list-meta"><span>{loading?"读取中…":listError?"读取失败":"已整理产品"}</span><span>{items.length} 件（当前页）</span></div>
       </div>
       {listError?<p role="alert" className="workspace-feedback">{listError} <button type="button" onClick={refresh}>重试</button></p>
@@ -142,6 +176,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
                 :<span className="image-fallback">暂无图片</span>}
               <strong title={item.title}>{item.title}</strong>
               <small>来源参考价：{formatMoney(item.price,item.currency)}</small>
+              <small className="product-added-date">加入时间：{formatOwnProductAddedDate(item.created_at)}</small>
             </button>
           </article>)}
         </div>}
