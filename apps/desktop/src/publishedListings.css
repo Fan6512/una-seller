@@ -170,3 +170,32 @@
   font-size:11px; line-height:1.4; pointer-events:none; }
 
 .published-metrics-block { padding:10px 15px; }
+
+/* Compact, task-first progress display for durable server-side listing scans. */
+.published-sync-bar { align-items:flex-start; }
+.published-sync-main { display:grid; gap:9px; flex:1 1 320px; min-width:0; }
+.published-sync-main > p { color:var(--ui-muted); font-size:12px; }
+.published-sync-heading,.published-site-heading,.published-task-status-heading {
+  display:flex; align-items:center; justify-content:space-between; gap:10px; min-width:0;
+}
+.published-sync-heading h2 { margin:0; }
+.published-sync-state,.published-site-heading > span {
+  color:var(--ui-muted); font-size:12px; white-space:nowrap;
+}
+.published-sync-stats { display:flex; flex-wrap:wrap; gap:7px 15px; color:var(--ui-muted); font-size:12px; }
+.published-progress { height:7px; width:100%; overflow:hidden; border-radius:99px; background:var(--ui-elevated,#edf1f5); }
+.published-progress > span { display:block; height:100%; border-radius:inherit; background:var(--ui-accent,#2872e5); transition:width .2s ease; }
+.published-sync-actions { display:flex; align-items:center; justify-content:flex-end; flex:0 0 auto; }
+.published-sync-actions .primary-action { min-height:38px; padding:0 16px; }
+.published-sync-loading { color:var(--ui-muted); font-size:12px; }
+.published-site-heading { margin-bottom:5px; }
+.published-initialization-sites li > span { color:var(--ui-muted); font-size:12px; }
+.published-task-status { display:grid; gap:8px; padding:11px 13px; border-radius:10px; background:var(--ui-elevated,#f5f7fa); }
+.published-task-status-heading strong { color:var(--ui-text); font-size:13px; }
+.published-task-status-heading span,.published-task-status > span { color:var(--ui-muted); font-size:12px; }
+@media(max-width:700px) {
+  .published-sync-actions { flex:1 1 100%; justify-content:stretch; }
+  .published-sync-actions .primary-action { width:100%; }
+  .published-sync-stats { gap:6px 10px; }
+  .published-site-heading { align-items:flex-start; flex-direction:column; gap:3px; }
+}
