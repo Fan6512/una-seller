@@ -230,7 +230,7 @@ test("WB-04 same-product groups use explicit sources and safe readback",()=>{
   assert.match(groups,/item\.group_id/);
   assert.match(groups,/already-grouped/);
   assert.match(groups,/SOURCE_ALREADY_GROUPED/);
-  assert.match(api,/group_id: string \\| null/);
+  assert.match(api,/group_id: string \| null/);
   assert.match(api,/cache: "no-store"/);
   assert.match(api,/export function createProductGroup/);
   assert.match(api,/export function addProductGroupMember/);
