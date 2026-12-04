@@ -49,6 +49,13 @@ CREATE TABLE IF NOT EXISTS app.product_group_members (
 );
 CREATE INDEX IF NOT EXISTS product_group_members_owner_group_idx
     ON app.product_group_members(owner_user_id, group_id, created_at, id);
+-- Include historical rows too: both foreign keys must be cheap to SET NULL on
+-- source / working-draft deletion, not only for currently effective members.
+CREATE INDEX IF NOT EXISTS product_group_members_source_fk_idx
+    ON app.product_group_members(source_product_id) WHERE source_product_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS product_group_members_working_draft_fk_idx
+    ON app.product_group_members(working_draft_source_product_id)
+    WHERE working_draft_source_product_id IS NOT NULL;
 
 -- A source may be in only one effective group at a time. Removed members are
 -- historical and may be grouped again; transferred members retain their group.
