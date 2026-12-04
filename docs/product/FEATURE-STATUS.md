@@ -1,6 +1,6 @@
 # UNA Seller · 功能状态总台账
 
-> **当前唯一状态入口** · 更新日期：2026-12-04 11:27（北京时间）
+> **当前唯一状态入口** · 更新日期：2026-12-04 12:07（北京时间）
 >
 > 产品范围：Mercado Libre CBT 跨境运营 ERP。核心链路：商品采集 → 工作稿/产品箱 → AI 整理 → CBT 刊登 → 已刊登管理 → 订单、物流、售后与财务。Amazon 等平台主要作为采集来源。
 >
@@ -87,7 +87,7 @@
 - **阶段0：** SourceProduct / WorkingDraft / OwnProduct 生命周期、ListingFields、SKU 100 本地上限、同步 AI/翻译、UP 创建字段、多站点官方路径、当前刊登尝试防重和桌面 UI 均已完成静态审计。初始 global_net_proceeds USD 映射 PASS；当地货币最终售价和官方 Family 100 SKU 上限仍待 TEST seller 核实。
 - **阶段1：** 复用现有工作稿/产品箱。阶段1A 当前 HEAD `1b41c4a4` 已通过 PR CI run `47146028866`：Go Backend/PG17、Desktop Frontend PASS；`editorUx.test.mjs` 16/16，CBT 属性浏览器 fixture 1/1。账户级设置存储/API/UI、三 Tab、独立分栏吸附记忆、三选一 dirty guard、Tauri 关闭保护、包装字段唯一入口及 PACKAGE_* 官方规则/单位映射已接入；UI 对 CHILD_PK/CHILD_DEPENDENT 等不兼容包装规则显式警告，后端 fail-closed。Windows workflow run `47146028588` 复用既有验证并通过 scope 检查，实际编译按路径门禁跳过；Browser Extension 未涉及。真实 CBT 类目仍需有权限的测试卖家只读核实层级、单位和标签。阶段1B已按负责人评论7396441449实现 Go 精确计算、商品/SKU独立自动/手动及恢复自动、SKU采购成本继承、采集箱读取/保存自动刷新和转库事务快照，验证结果见PR最新HEAD检查，独立复审待进行；金额精度按现有工作稿 4 位小数合同执行，最终 USD 结果一次舍入。
 - **阶段2：** 新增最小同款组及成员模型，不合并商品、不做来源历史版本。
-- **阶段3：** 同步 AI 顺序调用，专用无五点 Prompt，候选逐步持久化，不新增 Worker。
+- **阶段3：** 依赖 AI-CORE 的最小统一调用接口；AI-CORE 先以独立 PR 建立统一文本生成/翻译调用边界，再由 AI-03 作为首个同款组完整业务使用者。AI-03 负责同步顺序调用、专用无五点 Prompt、候选逐步持久化和独立重试，不新增 Worker；不得直接绑定具体服务商、Endpoint 或 Key。
 - **阶段4：** 建立商品 × 店铺 × 站点刊登记录；新站点复用既有 Siteless UP ID，不重复创建商品。
 - **当前验证边界：** 阶段1B在独立工作区 `E:/程序项目/UNA-SELLES-pr160` 实施，PG17.12独立测试集群55660；前端TS/Vite及52项测试通过。Windows本地Go全量测试遇到未修改的cbtcategory目录sync限制，全量Linux/PG17结论以本轮PR CI为准。原工作区及10项未跟踪内容保留；不做生产迁移、部署、图片上传或真实刊登。
 
@@ -114,7 +114,7 @@
 3. **DESK-03A → DESK-03：** 先修已刊登图片模糊，再统一图片显示与本地缓存；#149 启动门禁已解除，不等待 COS，不全量重同步。
 4. **PUB-06B → PUB-06 → PUB-04/ACC-01：** PUB-06A 稳定后再做增量刷新、Listing 生命周期与二次编辑；商品变化只更新 Listing，产品库同步开关默认关闭。
 5. **WH-04 / WH-05 / OPS-02 → CS-01/02/03：** 等待真实消息/索赔样本与无已读副作用读取路径；官方回复和纠纷动作继续单独授权。
-6. **图片与 AI 能力：** 按轻量路线推进 AI-CORE、IMG-01A–E、IMG-02、IMG-004/005；本地/开源优先，不建设复杂动态插件市场或多层网络代理。
+6. **图片与 AI 能力：** 按轻量路线推进 AI-CORE、IMG-01A–E、IMG-02、IMG-004/005。AI-CORE 最小统一调用层先于 AI-03，AI-03 是同款组场景的首个完整业务使用者；复用现有 AICopyService、TranslationService 及账号凭据能力，不另起一套调用链。本地/开源优先，不建设复杂动态插件市场、微服务或多层网络代理。
 7. **TR-02F：** 等待官方 dump 发生变化后再做只读 plan；非空增量单独审核、dry-run、apply 和 rollback，timer 保持关闭。
 8. **CBT-02 / CBT-03 / IMG-01 / PUB-03：** 等负责人准备真实可销售商品并明确恢复后，再做单店单站点真实刊登；V0.9.0 发布继续暂缓。
 
@@ -148,7 +148,7 @@
 | WB-03 | 多语言编辑、图片墙、变体 SKU/成本/收益、副图复用 | 后端/UI 已限制每商品 100 SKU，已有稳定 variant_id、基础采购价、SKU 成本和目标净回款字段；阶段1A 已接入新版三 Tab、包装重量/尺寸唯一输入及 CBT PACKAGE_* 官方规则映射（不兼容层级/标签 fail-closed）。阶段1B已接入自动定价、SKU采购成本继承/独立档位、目标净回款模式和分别恢复自动；属性组合预览仍待开发；本地图片多选/拖动排序仍待开发。官方 Family 100 SKU 上限未验证，真实类目层级/单位仍需测试卖家只读核验。 | [PR #76](https://github.com/Fan6512/una-seller/pull/76) · [PR #160](https://github.com/Fan6512/una-seller/pull/160) · [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) |
 | WB-04 | 同款整理组基础模型、采购信息 A、成员生命周期与输入有效性 | PR #161（Draft，当前 HEAD `0ac098e7`）已提交迁移0032、product_groups / product_group_members、Go Store/HTTP API，以及 PG17 Store/API 集成测试；覆盖 owner 隔离、CAS、成员生命周期、转库幂等和来源删除快照。临时 backend verification Run 47258401458 已 PASS（gofmt、vet、全量 Go/PG17 tests、build），验证代码与当前 HEAD 相同，后续仅删除临时 workflow；标准 PR CI 尚未取得 PASS。当前 input_digest 仅包含组级事实和成员 ID，未包含来源标题/五点/详情，必须补齐后才能支撑阶段3候选有效性；需同步最新 main 后复验。桌面交互尚未接入。生产迁移0032未执行。 | [PR #161](https://github.com/Fan6512/una-seller/pull/161) · [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) |
 | WB-05 | 账户级商品定价、阶梯利润率、汇率与目标净回款 | PR #160（Draft）阶段1A+1B 已实现：账户级设置/无限档利润率/自动或手动汇率、工作台三 Tab 与磁吸分栏、自动目标净回款（(采购+单包裹费)×(1+利润率)÷汇率，big.Rat 中间不舍入、末次 4 位）、商品与 SKU 独立自动/手动及恢复自动、SKU 成本继承、Promote 事务内冻结定价依据。计费单位确认为 per_package：商品与每个 SKU 各自独立报价、各自计一次包裹费，`package_count` 固定为 1；本 PR 未实现"合计采购成本的组合报价"（直接测试 A=20+2=22、B=30+2=32，同单两个 SKU 仍分别 22/32）。当前 HEAD 与 CI 结果见最近变更记录；真实 CBT 类目规则只读核实待测试卖家权限，Windows GUI 人工验收未做。 | [阶段1A+1B 实施记录](../architecture/PRODUCT-PRICING-PHASE1-IMPLEMENTATION-20261203.md) · [PR #160](https://github.com/Fan6512/una-seller/pull/160) |
-| AI-03 | 同款组同步 AI 整理、无五点输出、逐步保存候选 | 阶段3待开发；复用同步 AICopyService，成员逐款三语言标题、组级英文详情一次、ES/PT 翻译一次；不生成 selling_points，不新增 Worker；每一步成功即持久化并支持独立重试。 | [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) |
+| AI-03 | 同款组同步 AI 整理、无五点输出、逐步保存候选 | 阶段3待开发，依赖 AI-CORE 最小统一调用接口；AI-CORE 合并后，AI-03 作为首个同款组完整业务使用者。复用现有 AICopyService / TranslationService 与用户凭据能力，通过统一能力接口调用，不直接依赖具体 Provider、Endpoint 或 Key。成员逐款生成 EN/ES-MX/PT-BR 标题，组级英文详情一次、ES/PT 翻译一次；不生成 selling_points；每一步成功即持久化并支持独立重试，不新增 Worker。候选采纳仍由用户显式操作，不覆盖来源快照或已保存商品内容。 | [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) |
 | PUB-08 | 商品 × 店铺 × 站点独立刊登记录、attempt history 与安全重试 | 阶段4待开发；复用 Siteless UP ID，按站点挂接独立 Item；活动唯一键必须包含 site_id；成功站点不重复创建，未知结果先核实，价格/币种只保存官方可验证读回。 | [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) |
 | CAT-01 | 官方 CBT 类目预测、必填属性、枚举与单位 | 待用真实商品核对至少两种官方类目、枚举/单位和切换类目后的历史字段保留；真实写入属于 CBT-02。 | [PR #68](https://github.com/Fan6512/una-seller/pull/68) |
 | ACC-01 | 账号设置、修改密码、必要再验证与账户级商品编辑偏好 | #78 已合并；真实 Supabase 改密、再认证和 Windows GUI 尚无 PASS。新增账户级选项「编辑刊登时同步修改产品库」（默认关闭）随 PUB-04 实施并持久化；开启后仅同步本次成功修改的对应站点/语言字段。 | [PR #78](https://github.com/Fan6512/una-seller/pull/78) |
@@ -212,7 +212,7 @@
 | IMG-01D | 采集箱/产品箱异步图片持久化 | 依赖 A/B/C；采集插件优先获取来源高清图片并直传，不依赖 Tauri 在线；失败保留 URL/待补传状态，可重试，单图失败不阻塞采集。产品库必要原图和确认编辑成品持久化；已刊登/订单默认用官方 CDN + 本地缓存，按需导入编辑素材；PUB-06A/B 同步只保存官方图片元数据，不全量下载或自动导入产品库。 |
 | IMG-01E | 无引用资产与异常上传清理 | 依赖 A–D；以实际引用关系为删除依据，建议无引用保留 30 天后清理，事务/并发保护及失败重试；区分临时未确认对象与正式资产，防误删被其他商品/SKU/版本引用的文件。首版不做复杂回收站 UI/配额系统，删除及生产清理启用须另行批准。 |
 | IMG-02 | 商品背景处理、抠图、白底/透明背景合成 | 本地开源模型优先，第三方 API 可选；先验证 Windows ONNX 模型的边缘质量、速度和内存 |
-| AI-CORE | 统一 AI 能力与模型/服务商插件基础设施 | 本地优先，云端可选；业务能力插件与模型/服务商插件分离；可能产生费用的调用或自动切换需明确授权 |
+| AI-CORE | 统一 AI 能力与模型/服务商插件基础设施 | **待开发；AI-03 的前置基础能力。** 先交付最小统一调用层（独立 PR）：统一文本生成与翻译能力接口、模型/Provider 适配边界、用户级凭据解析与隔离、超时/并发/限流/错误处理。复用现有 AICopyService、TranslationService、accounts.AI / accounts.Translation，不重写已验证业务逻辑；AI-03 在该接口合并后作为首个完整业务使用者，AI-01/02 后续按需渐进迁移。Provider 插件与业务能力分离；用户自有 Key 优先，任何付费调用或自动切换 Provider 必须有明确授权。保持 Go 模块化单体与内置适配器，不做动态插件市场、独立微服务、Agent/复杂工作流或通用计费平台。 |
 | MOD-01 | 模块 ID、数据归属、内部接口和内置插件边界 | 轻量、随主程序构建；不做第三方动态插件市场、微服务或大规模重构 |
 | IMG-004 | Mercado Libre 官方主图诊断 | 使用官方 POST /moderations/pictures/diagnostic；检测尺寸、文字/Logo、水印；不包含白底检测 |
 | IMG-005 | 工作台主图/副图右键图片编辑器 | 单画布编辑；取消/关闭不保存；保存新版本并保留原图；背景处理复用 IMG-02 |
@@ -247,7 +247,8 @@
 | 核心平台与身份 | BASE、AUTH、DESK-01/02/04 | 统一身份、店铺 OAuth、站点映射、客户端更新与缓存隔离 |
 | 商品采集 | COL、浏览器扩展 | 来源采集与来源快照；不负责官方刊登写入 |
 | 工作稿与产品 | WB、CAT | 商品事实、整理工作稿、工作台产品库与类目属性；产品库是用户主数据，包含已刊登/未刊登商品，不从平台自动同步、不因平台状态变化而自动覆盖或删除；来源快照不被 AI 覆盖 |
-| AI 文案与翻译 | AI-01/02、TR、AI-CORE | 生成候选、翻译与质量门禁；人工采纳后由商品模块保存 |
+| AI 能力基础层 | AI-CORE | 统一文本生成/翻译调用接口、模型与 Provider 适配、用户凭据隔离及调用治理；不拥有商品业务状态 |
+| AI 文案业务 | AI-01/02/03、TR | AI-01/02 为现有商品文案与翻译能力；AI-03 是 AI-CORE 的首个同款组完整业务使用者。业务模块负责事实输入、Prompt、结果校验、候选持久化与质量门禁；人工采纳后由商品模块保存 |
 | 图片与媒体 | IMG、DESK-03/03A | Go 资产/引用/权限、COS 私有存储适配、客户端直传和本地缓存、原图/不可变版本、预览、基础编辑、背景处理和官方图片诊断；图片持久化、官方上传与商品同步/刊登保持独立 |
 | 刊登与商品运营 | CBT、PUB | 官方发布、站点映射、发布防重、结果回读、平台 Listing 状态/生命周期、Webhook 增量刷新与二次编辑；一个 Product 可关联多个店铺/站点 Listing，平台事件默认只更新 Listing。编辑时是否将本次成功修改的对应字段同步回 Product，由 ACC-01 账户级开关控制 |
 | 订单与官方物流 | ORD-01/03/04、WH-03 | 交易、Pack、Shipment、SLA 和官方履约状态 |
@@ -261,7 +262,7 @@
 | 桌面公共交互 | DESK-05/06/07 | 共用交互与 Ding 反馈；Ding 不拥有业务状态 |
 | 内置模块与 AI 服务商 | MOD、AI-CORE | 构建时内置模块；本地优先、云端可选；不建设动态插件市场 |
 
-**插件化原则：** 先明确模块边界，不先建设复杂插件运行时。第一阶段使用随主程序构建的内置功能模块；AI 业务能力插件与模型/服务商插件分离。图片处理采用本地开源模型优先、第三方 API 可选的混合路线。暂不区分哪些模块免费/付费。
+**插件化原则：** 先明确模块边界，不先建设复杂插件运行时。第一阶段使用随主程序构建的内置功能模块；AI-CORE 只提供轻量统一调用接口与内置 Provider 适配，AI 业务能力（AI-01/02/03）与模型/服务商适配分离。AI-03 必须通过 AI-CORE 调用，不得在业务代码中散落 Provider endpoint、Key 或供应商特定协议；复用现有 AICopyService、TranslationService 和账号凭据实现，渐进收敛而非推倒重写。任何可能产生费用的调用、额度消耗或自动切换 Provider 均须明确授权。图片处理采用本地开源模型优先、第三方 API 可选的混合路线。
 
 **图片专项决策（2026-12-01，待实施）：** 参考 [CF-ImgHub](https://github.com/TG-Twilight/CF-ImgHub) 的客户端压缩、缩略图及对象存储分离思路；其 AGPL-3.0-or-later 代码不直接移植。采用 COS 国内优先、标准 S3 适配、原图保留、用户内 SHA-256 去重、客户端本地处理及按需缓存；不建设 Workers 网关、CFTransport、优选 IP/CNAME、智能 DNS 或海外中转桶，R2 等仅保留未来适配方向。现状静态证据：[采集箱 App.tsx](../../apps/desktop/src/App.tsx) 的 Amazon 同图高清优先逻辑、[已刊登 PublishedListingView.tsx](../../apps/desktop/src/PublishedListingView.tsx) 的 thumb() 优先 secure_thumbnail、[后端 listings.go](../../backend/internal/meli/listings.go) 的官方图片快照、[刊登 prepare.go](../../backend/internal/publication/prepare.go) 的 Picture ID 输入。当前数据库主要存 URL/元数据，客户端直接通过 WebView 加载，尚无独立磁盘 LRU；真实图片分辨率、COS 网络/签名兼容性及官方图片上传权限仍需验收，不能标记 PASS。
 
@@ -279,6 +280,7 @@
 
 | 日期（北京时间） | 变更 |
 |---|---|
+| 2026-12-04 12:07 | 正式确立 AI-CORE → AI-03 依赖：AI-CORE 先以独立 PR 交付最小统一文本生成/翻译调用接口、模型/Provider 适配边界、用户凭据隔离及调用治理；复用 AICopyService、TranslationService、accounts.AI / accounts.Translation，不重写已验证能力。AI-03 在该接口合并后作为首个同款组完整业务使用者，通过统一接口完成成员三语标题、组级详情及翻译、逐步候选持久化和独立重试；业务层不得绑定具体 Provider/Endpoint/Key，不新增 Worker。AI-01/02 后续渐进迁移；不建设动态插件市场、微服务、Agent/复杂工作流或通用计费平台。付费调用与自动切换 Provider 必须明确授权。未新增功能 ID，仍为 85 个。 |
 | 2026-12-04 11:27 | WB-04 PR #161 更新至 HEAD `0ac098e7`；临时 backend verification Run 47258401458 在父提交 `4a57a3d0` 上 SUCCESS（gofmt、go vet、全量 Go tests/PostgreSQL 17、build），随后 HEAD 仅删除临时 workflow，Go 代码未变。标准 PR CI 尚未取得 PASS。独立复核确认 input_digest 仍未覆盖有效来源的 title/bullet_points/description，必须补齐并增加来源变化 PG17 回归；PR 需同步最新 main。PR 保持 Draft；未生产迁移、部署或真实刊登。 |
 | 2026-12-04 11:20 | FIN-02A #162 账单证据一致性修复 Squash Merge：PR HEAD `171d2fa5416cac0b004b813b6d6999280ff773a9`，merge commit `57566fcdac6cfc13b62f77265913abdbaadd40d0`。修复仅在同一事务内、严格验证实际胜出的等价 Billing 快照后重绑原有效 V3 估算 evidence；不放宽资格门禁、不改变金额/计算摘要/观察时间/attempt 预算。PR HEAD CI 47252198166、Windows Desktop Build 47252198288、合并后 Main CI 47255211521 全部 SUCCESS。标记开发完成、已合并、待生产验收；未部署、未迁移、未改配置、未触发 Collector，生产验收仍需单独审批。 |
 | 2026-12-04 09:54 | #159 P0 竞争修复限定范围收口；四轮自然 pass 与数据库对账 PASS，busy retry NOT_EXERCISED，不重复部署或测试。按实际生产候选源码纠正预计利润门禁：合格的带风险 billing_estimate 可计算预计利润，人工确认优先，实际结算独立。生产只读复核 147 单/135 paid、53 estimates、完整估算输入 1 单，目标样本 evidence 一致，条件性利润复算 ¥33.34；Go 计算摘要未独立重算，正式用户会话 GET/GUI NOT_RUN，付款释放 pending，不写实际结算。V0.8.0 已有预计利润与风险提示代码，先核验现有客户端，不发布新版本。详见 [审计附录](../audit/UNA-BILLING-COLLECTOR-159-NATURAL-OBSERVATION-20261204.md)。 |
