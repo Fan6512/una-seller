@@ -246,18 +246,7 @@ func (s *Store) Promote(ctx context.Context, owner, sourceID string, expectedRev
 	if err != nil {
 		return OwnProduct{}, false, err
 	}
-	if _, err = tx.Exec(ctx, `
-		WITH transferred AS (
-			UPDATE app.product_group_members
-			SET lifecycle='transferred',updated_at=now()
-			WHERE owner_user_id=$1::uuid AND source_product_id=$2::uuid AND lifecycle='active'
-			RETURNING group_id
-		)
-		UPDATE app.product_groups g
-		SET revision=g.revision+1,updated_at=now()
-		FROM transferred t
-		WHERE g.id=t.group_id AND g.owner_user_id=$1::uuid
-	`, owner, sourceID); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE app.product_group_members SET lifecycle='transferred',updated_at=now() WHERE owner_user_id=$1::uuid AND source_product_id=$2::uuid AND lifecycle='active'`, owner, sourceID); err != nil {
 		return OwnProduct{}, false, err
 	}
 	if err = tx.Commit(ctx); err != nil {
