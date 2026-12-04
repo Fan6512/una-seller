@@ -9,13 +9,18 @@ import (
 
 // accountAICoreResolver adapts the existing account-scoped services to the
 // shared capability contracts. Credentials stay inside AccountServices.
+type aiCoreAccountServices interface {
+	AI(context.Context, string) (*AICopyService, error)
+	Translation(context.Context, string) (*TranslationService, error)
+}
+
 type accountAICoreResolver struct {
-	accounts           *AccountServices
+	accounts           aiCoreAccountServices
 	defaultAI          *AICopyService
 	defaultTranslation *TranslationService
 }
 
-func newAccountAICore(accounts *AccountServices, ai *AICopyService, translator *TranslationService) *aicore.Service {
+func newAccountAICore(accounts aiCoreAccountServices, ai *AICopyService, translator *TranslationService) *aicore.Service {
 	return aicore.NewService(accountAICoreResolver{
 		accounts: accounts, defaultAI: ai, defaultTranslation: translator,
 	})

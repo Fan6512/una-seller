@@ -94,3 +94,63 @@ func TestAICoreAdaptersReuseExistingServices(t *testing.T) {
 		t.Fatalf("unsupported translation target error=%v", err)
 	}
 }
+
+type aicoreAccountServicesStub struct {
+	ai                 *AICopyService
+	translation        *TranslationService
+	aiOwner            string
+	translationOwner   string
+	aiErr              error
+	translationErr     error
+}
+
+func (s *aicoreAccountServicesStub) AI(_ context.Context, owner string) (*AICopyService, error) {
+	s.aiOwner = owner
+	return s.ai, s.aiErr
+}
+
+func (s *aicoreAccountServicesStub) Translation(_ context.Context, owner string) (*TranslationService, error) {
+	s.translationOwner = owner
+	return s.translation, s.translationErr
+}
+
+func TestAICoreResolverScopesCredentialsAndCapabilitiesIndependently(t *testing.T) {
+	ctx := context.Background()
+	defaultAI := &AICopyService{}
+	defaultTranslation := &TranslationService{}
+	ownerAI := &AICopyService{}
+	ownerTranslation := &TranslationService{}
+	translationErr := errors.New("translation credential unavailable")
+	accounts := &aicoreAccountServicesStub{
+		ai: ownerAI, translation: ownerTranslation, translationErr: translationErr,
+	}
+	core := newAccountAICore(accounts, defaultAI, defaultTranslation)
+
+	generator, err := core.ResolveTextGenerator(ctx, "owner-a")
+	if err != nil || generator == nil || accounts.aiOwner != "owner-a" {
+		t.Fatalf("owner AI resolution generator=%T owner=%q err=%v", generator, accounts.aiOwner, err)
+	}
+	if _, err := core.ResolveTranslator(ctx, "owner-a"); !errors.Is(err, translationErr) {
+		t.Fatalf("translation credential error=%v", err)
+	}
+
+	// A broken AI credential must not block the independent translation capability.
+	aiErr := errors.New("AI credential unavailable")
+	accounts.aiErr = aiErr
+	accounts.translationErr = nil
+	translator, err := core.ResolveTranslator(ctx, "owner-b")
+	if err != nil || translator == nil || accounts.translationOwner != "owner-b" {
+		t.Fatalf("owner translation resolution translator=%T owner=%q err=%v", translator, accounts.translationOwner, err)
+	}
+	if _, err := core.ResolveTextGenerator(ctx, "owner-b"); !errors.Is(err, aiErr) {
+		t.Fatalf("AI credential error=%v", err)
+	}
+
+	// When account credentials are enabled, missing owner config never falls
+	// back to the process-wide default service.
+	accounts.ai = nil
+	accounts.aiErr = nil
+	if _, err := core.ResolveTextGenerator(ctx, "owner-c"); !errors.Is(err, aicore.ErrNotConfigured) {
+		t.Fatalf("missing owner AI config unexpectedly fell back: %v", err)
+	}
+}
