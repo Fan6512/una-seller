@@ -207,8 +207,9 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 		t.Fatalf("invalid update response: %s err=%v", updated.Body.String(), err)
 	}
 	staleBody := `{"name":"stale","procurement_raw_text":"","procurement_confirmed_facts":{},"expected_revision":2}`
-	if got := request(ownerHandler, http.MethodPut, groupPath, staleBody, "Bearer owner-session", "application/json"); got.Code != http.StatusConflict {
-		t.Fatalf("stale owner update status=%d body=%s", got.Code, got.Body.String())
+	staleUpdate := request(ownerHandler, http.MethodPut, groupPath, staleBody, "Bearer owner-session", "application/json")
+	if staleUpdate.Code != http.StatusConflict || !strings.Contains(staleUpdate.Body.String(), `"code":"PRODUCT_GROUP_REVISION_CONFLICT"`) {
+		t.Fatalf("stale owner update must identify revision conflict: status=%d body=%s", staleUpdate.Code, staleUpdate.Body.String())
 	}
 	if got := request(ownerHandler, http.MethodDelete, groupPath+"?expected_revision=4", "", "Bearer owner-session", ""); got.Code != http.StatusNoContent {
 		t.Fatalf("owner group delete status=%d body=%s", got.Code, got.Body.String())
