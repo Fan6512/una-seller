@@ -344,6 +344,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
     const action = async () => {
       const latest = currentGroupRef.current;
       if (!latest) return;
+      setEditor(editorFromGroup(latest));
       setSaving(true);
       setStatus("");
       try {
@@ -372,6 +373,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
     const action = async () => {
       const latest = currentGroupRef.current;
       if (!latest) return;
+      setEditor(editorFromGroup(latest));
       if (!window.confirm("确定删除同款组“" + latest.name + "”吗？只会删除同款关系，不会删除采集商品、工作稿或已转入产品箱的独立商品。")) return;
       setSaving(true);
       setStatus("");
