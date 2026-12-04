@@ -44,6 +44,10 @@ func TestPublicAIDialPinsValidatedIPAndRejectsMixedDNS(t *testing.T) {
 	if _, err := connect(ctx, "tcp", "provider.example.org:443"); !errors.Is(err, errUnsafeAIDestination) || dialed != "" {
 		t.Fatalf("mixed DNS reached dial: %s error=%v", dialed, err)
 	}
+	ips = nil
+	if _, err := connect(ctx, "tcp", "provider.example.org:443"); !errors.Is(err, errUnsafeAIDestination) || dialed != "" {
+		t.Fatalf("empty DNS result reached dial: %s error=%v", dialed, err)
+	}
 	if _, err := connect(ctx, "tcp", "169.254.169.254:443"); !errors.Is(err, errUnsafeAIDestination) || dialed != "" {
 		t.Fatalf("literal private destination reached dial: %s error=%v", dialed, err)
 	}

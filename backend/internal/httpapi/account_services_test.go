@@ -64,7 +64,15 @@ func TestAccountEndpointAndProviderValidation(t *testing.T) {
 	if err := s.validateAccountConfig("ai", custom); err != nil {
 		t.Fatalf("custom public HTTPS provider rejected: %v", err)
 	}
+	for _, raw := range []string{"https://[2606:4700:4700::1111]/v1", "https://api.vendor.example.org:443/v1"} {
+		c := good
+		c.BaseURL = raw
+		if err := s.validateAccountConfig("ai", c); err != nil {
+			t.Errorf("public HTTPS endpoint rejected: %s: %v", raw, err)
+		}
+	}
 	for _, bad := range []string{
+		"https://api.vendor.example.org:8443/v1", "https://api.vendor.example.org:80/v1",
 		"http://api.vendor.example.org/v1", "https://127.0.0.1/v1",
 		"https://169.254.169.254/v1", "https://localhost/v1",
 		"https://api.vendor.example.org@localhost/v1",

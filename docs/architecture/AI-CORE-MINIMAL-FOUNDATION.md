@@ -36,3 +36,10 @@ AI-03 通过 `TextGenerator.Generate` 执行成员标题、组级英文详情和
 ## OpenAI 兼容协议与自定义地址
 
 文本生成统一使用 OpenAI Chat Completions（Bearer、model、messages、JSON Object 模式）。用户自填 Base URL、Model、Key，无需服务器白名单审批。仅接受公开 HTTPS 地址（标准 HTTPS 端口）；连接时检查 DNS 返回的每个 IP，拒绝私有、回环、链路本地、特殊用途地址，直接连接已校验 IP，保持 TLS 主机名校验，禁止代理及重定向。账号自有凭据路径采用此限制，部署管理员维护的固定服务配置不受本次变更影响。无 DNS 查询或真实请求发生在保存配置时。
+
+### 合并前收尾与部署边界
+
+- 废弃 `AI_ALLOWED_BASE_URLS`：非空时启动 WARNING，不打印其内容；上线后按审批清理旧环境项。
+- 标准 HTTPS 端口可省略或显式写 `:443`，其他端口拒绝。DNS 空结果 fail closed。
+- 账号 transport 禁用环境代理，生产若依赖 egress proxy 必须先确认可直连；默认运维 AI 不受这一变更影响。应用层地址校验不能替代网络层出口隔离（包含本机公开地址回流风险）。
+- 每 owner/revision transport 复用既有128项缓存、30秒 idle 回收；当前不建设新的共享池，后续按实测资源压力优化。

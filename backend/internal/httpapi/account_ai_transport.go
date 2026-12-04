@@ -49,7 +49,7 @@ func publicAIIP(ip netip.Addr) bool {
 func safeAccountAIBaseURL(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
-		u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || u.Port() != "" ||
+		u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || (u.Port() != "" && u.Port() != "443") ||
 		u.Hostname() == "" || strings.HasSuffix(raw, "/") || strings.Contains(raw, "\\") ||
 		strings.Contains(u.Path, "//") {
 		return false

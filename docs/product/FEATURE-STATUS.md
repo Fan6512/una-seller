@@ -1,6 +1,6 @@
 # UNA Seller · 功能状态总台账
 
-> **当前唯一状态入口** · 更新日期：2026-12-04 13:32（北京时间）
+> **当前唯一状态入口** · 更新日期：2026-12-04 14:19（北京时间）
 >
 > 产品范围：Mercado Libre CBT 跨境运营 ERP。核心链路：商品采集 → 工作稿/产品箱 → AI 整理 → CBT 刊登 → 已刊登管理 → 订单、物流、售后与财务。Amazon 等平台主要作为采集来源。
 >
@@ -212,7 +212,7 @@
 | IMG-01D | 采集箱/产品箱异步图片持久化 | 依赖 A/B/C；采集插件优先获取来源高清图片并直传，不依赖 Tauri 在线；失败保留 URL/待补传状态，可重试，单图失败不阻塞采集。产品库必要原图和确认编辑成品持久化；已刊登/订单默认用官方 CDN + 本地缓存，按需导入编辑素材；PUB-06A/B 同步只保存官方图片元数据，不全量下载或自动导入产品库。 |
 | IMG-01E | 无引用资产与异常上传清理 | 依赖 A–D；以实际引用关系为删除依据，建议无引用保留 30 天后清理，事务/并发保护及失败重试；区分临时未确认对象与正式资产，防误删被其他商品/SKU/版本引用的文件。首版不做复杂回收站 UI/配额系统，删除及生产清理启用须另行批准。 |
 | IMG-02 | 商品背景处理、抠图、白底/透明背景合成 | 本地开源模型优先，第三方 API 可选；先验证 Windows ONNX 模型的边缘质量、速度和内存 |
-| AI-CORE | 统一 AI 能力与模型/服务商插件基础设施 | **PR #163（Draft，独立开发中；实现 HEAD `8adaa64e`）**：新增 provider-neutral TextGenerator / Translator 契约、按 owner 独立解析、现有 AICopyService / TranslationService 适配，并将商品 AI 文案和订单中文翻译入口接入 facade。新增账号凭据隔离、能力独立解析和不回退全局 Key 回归。标准 CI Run `47274237773` SUCCESS：gofmt、go vet、全量 Go tests（含 PostgreSQL 17 集成）和 go build 全部通过。无新增 endpoint、迁移、凭据表或生产操作。复用现有账号凭据和限流；AI-03 的 ES/PT 生成式翻译通过 TextGenerator，不使用 zh-Hans 机器翻译接口。 | [PR #163](https://github.com/Fan6512/una-seller/pull/163) · [AI-CORE 最小基础层设计](../architecture/AI-CORE-MINIMAL-FOUNDATION.md) |
+| AI-CORE | 统一 AI 能力与模型/服务商插件基础设施 | **PR #163（Draft，合并前收尾）**：统一 TextGenerator / Translator、按 owner 独立解析、复用现有服务及凭据，AI 文案和订单中文翻译已接入 facade。用户自有 AI 统一 OpenAI Chat Completions + JSON Object；取消 `AI_ALLOWED_BASE_URLS` 域名白名单，改用公网 HTTPS/连接期 DNS 与 IP 校验、禁止代理和重定向、TLS 主机名验证。已验证实现 `99c4a38b` CI `47279407773` SUCCESS（Go/PG17 集成、Desktop/MV3；PG 重启专项按范围跳过）；本轮收尾新增废弃环境变量启动告警、显式标准端口443支持及 DNS 空结果/公网 IPv6 等回归，收尾提交待标准 CI。部署前核实账号 AI 可直连公网、生产出口隔离及旧变量清理，默认运维配置仍沿用原 transport。无迁移、未部署、未真实调用 Provider。AI-03 通过 TextGenerator 生成 ES/PT，不使用 zh-Hans 机器翻译接口。 | [PR #163](https://github.com/Fan6512/una-seller/pull/163) · [AI-CORE 最小基础层设计](../architecture/AI-CORE-MINIMAL-FOUNDATION.md) |
 | MOD-01 | 模块 ID、数据归属、内部接口和内置插件边界 | 轻量、随主程序构建；不做第三方动态插件市场、微服务或大规模重构 |
 | IMG-004 | Mercado Libre 官方主图诊断 | 使用官方 POST /moderations/pictures/diagnostic；检测尺寸、文字/Logo、水印；不包含白底检测 |
 | IMG-005 | 工作台主图/副图右键图片编辑器 | 单画布编辑；取消/关闭不保存；保存新版本并保留原图；背景处理复用 IMG-02 |
@@ -280,6 +280,7 @@
 
 | 日期（北京时间） | 变更 |
 |---|---|
+| 2026-12-04 14:19 | AI-CORE #163 取消服务商白名单并完成高风险 SSRF 专项审查：实现 `99c4a38b` 的 CI `47279407773` SUCCESS，Go/PG17 集成、Desktop/MV3 通过，PG 停库重启专项按范围跳过；账号自有 AI 统一 OpenAI-compatible Chat Completions + JSON Object，公网 HTTPS 连接期校验所有 DNS 地址并固定拨号 IP、禁用代理和重定向、保留 TLS 校验。收尾补旧 `AI_ALLOWED_BASE_URLS` 非空时启动 WARNING（不记录原值）、允许显式443但拒绝其他端口、DNS 空结果及公网 IPv6 回归。部署检查必须核实生产直连能力、旧变量清理与网络出口隔离；每 owner transport 采用既有128缓存上限及30s idle 回收，暂不扩展连接池架构。收尾 CI 待验证，保持 Draft；未部署、未真实外呼。#164 独立客户端候选 revision 修复 `d23786db` CI `47279100938` PASS，待独立复审。 |
 | 2026-12-04 13:32 | AI-CORE 最小基础层独立 Draft PR #163：最新实现 HEAD `8adaa64e` 已通过标准 CI Run `47274237773`（Go Backend：gofmt、go vet、`go test -p 1 ./...`、`go build ./...` 全部 PASS；覆盖 PostgreSQL 17 测试容器）。新增 account-service resolver 注入测试，验证 owner 独立解析、AI/翻译凭据错误互不阻断，以及启用账号凭据管理时不回退全局默认 Key；修复 typed-nil AccountServices 传入 interface 导致的 nil dereference。Windows Desktop Build workflow `47274237763` 成功，按 scope 跳过客户端编译。现有商品 AI 文案和订单标题中文翻译入口已接入 facade；无新增 API endpoint、数据库迁移、凭据存储或 Worker；未调用真实 Provider、未产生外部费用、未部署。PR 保持 Draft；与 #161 同步后再最终复审。详见 [PR #163](https://github.com/Fan6512/una-seller/pull/163) 与 [AI-CORE 设计](../architecture/AI-CORE-MINIMAL-FOUNDATION.md)。 |
 | 2026-12-04 12:07 | 正式确立 AI-CORE → AI-03 依赖：AI-CORE 先以独立 PR 交付最小统一文本生成/翻译调用接口、模型/Provider 适配边界、用户凭据隔离及调用治理；复用 AICopyService、TranslationService、accounts.AI / accounts.Translation，不重写已验证能力。AI-03 在该接口合并后作为首个同款组完整业务使用者，通过统一接口完成成员三语标题、组级详情及翻译、逐步候选持久化和独立重试；业务层不得绑定具体 Provider/Endpoint/Key，不新增 Worker。AI-01/02 后续渐进迁移；不建设动态插件市场、微服务、Agent/复杂工作流或通用计费平台。付费调用与自动切换 Provider 必须明确授权。未新增功能 ID，仍为 85 个。 |
 | 2026-12-04 11:27 | WB-04 PR #161 更新至 HEAD `0ac098e7`；临时 backend verification Run 47258401458 在父提交 `4a57a3d0` 上 SUCCESS（gofmt、go vet、全量 Go tests/PostgreSQL 17、build），随后 HEAD 仅删除临时 workflow，Go 代码未变。标准 PR CI 尚未取得 PASS。独立复核确认 input_digest 仍未覆盖有效来源的 title/bullet_points/description，必须补齐并增加来源变化 PG17 回归；PR 需同步最新 main。PR 保持 Draft；未生产迁移、部署或真实刊登。 |

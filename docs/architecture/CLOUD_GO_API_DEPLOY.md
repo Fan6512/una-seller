@@ -64,7 +64,8 @@ sudo systemctl is-active una-seller-api
 `deploy/una-seller/api.env.example` 同步新增：
 - `UNA_SELLER_SERVICE_CREDENTIALS_KEY`：在服务器内独立生成的随机 32 字节 Base64 主密钥（可用 `openssl rand -base64 32`），绝不复用 Mercado Libre Token 加密密钥；保管备份，权限仅限服务进程；留空会禁用所有账号 Key 管理功能，启动时明确 WARNING，客户端查询返回 503。
 - `UNA_SELLER_SERVICE_CREDENTIALS_KEY_ID=v1`：每次正式换主密钥必须同时换 ID（例如 `v2`）。旧记录不会被自动删除或不安全降级；旧账号需重新绑定 Key，或者由负责人另行审批全量重加密流程。客户端看到“需重新绑定”的提示。严禁无计划更换或丢失主密钥。
-- 用户可自行配置公开 HTTPS OpenAI-compatible Base URL，无需服务端逐域名审批。`AI_ALLOWED_BASE_URLS` 已停止使用；账号 AI transport 禁用代理和重定向，建立连接时解析、校验全部 DNS 地址并直接拨号到已校验的公网 IP。部署仍应配置网络出口隔离，防止云元数据和私有服务访问。
+- 用户可自行配置公开 HTTPS OpenAI-compatible Base URL，无需服务端逐域名审批。`AI_ALLOWED_BASE_URLS` 已停止使用；账号 AI transport 禁用代理和重定向，建立连接时解析、校验全部 DNS 地址并直接拨号到已校验的公网 IP。部署仍应配置网络出口隔离，防止云元数据和私有服务访问。仅支持标准 HTTPS 端口（可省略或显式 `:443`）。旧变量非空时启动记录通用 WARNING，不记录变量内容。
+- **取消白名单部署检查（生产审批前）**：确认旧 `AI_ALLOWED_BASE_URLS` 已不再作为安全控制，计划清理残留配置；确认账号 AI 的 Go 服务可直接出网而非依赖 `HTTP_PROXY`/`HTTPS_PROXY`，并核实出口网络隔离（包括云元数据、私有网段及本机公开 IP 回流路径）；固定运维默认 AI 配置仍沿用旧 transport，不能用默认服务测试替代账号路径验证。真实 Provider 测试须另行授权。
 - `TRANSLATION_PROVIDER`、`AI_API_KEY` 等原部署级变量仍供兼容及维护用；**启用用户 Key 模式后，未绑定的用户不能自动消费共享 Key 配额**。离线 CBT 类目全量翻译仍由独立运维配置运行，不使用用户的付费 Key。
 
 按此前审批的 HTTPS/Go 服务流程重新加载配置后，先进行带 Bearer 的账号配置 GET（仅返回状态、不返回密钥），再由负责人手动测试一个已保存商品的云 AI；不得直接启动全词典批量翻译。操作日志仅记录 owner/kind/provider/绑定或删除事件，不能收集 Key 或用户输入。完成后仍需 Windows 集中 GUI 验收。
