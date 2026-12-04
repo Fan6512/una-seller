@@ -494,7 +494,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
           <div className="product-group-picker-header">
             <div><h2 id="product-group-picker-title">{pickerMode === "create" ? "新建同款组" : "添加同款来源"}</h2>
               <p>{pickerMode === "create" ? "选择 3–5 个 Amazon 采集商品建立关联，不会合并或删除原商品。" : "选择一个 Amazon 采集商品。已转入产品箱的来源仍可加入；已属于其他有效同款组的来源不能重复加入。"}</p></div>
-            <button type="button" onClick={() => setPickerMode(null)} disabled={saving}>关闭</button>
+            <button type="button" onClick={() => setPickerMode(null)} disabled={saving || unknown}>关闭</button>
           </div>
           {pickerMode === "create" && <label className="product-group-field">同款组名称
             <input value={newGroupName} maxLength={120} onChange={event => setNewGroupName(event.target.value)} placeholder="例如：不锈钢厨房置物架" />
@@ -532,7 +532,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
               setUnknown(false);
               setReload(value => value + 1);
             }} disabled={saving}>刷新核实</button>}
-              <button type="button" onClick={() => setPickerMode(null)} disabled={saving}>取消</button>
+              <button type="button" onClick={() => setPickerMode(null)} disabled={saving || unknown}>取消</button>
               <button type="button" className="primary-button" onClick={() => void submitPicker()}
                 disabled={saving || unknown || pickerLoading || (pickerMode === "create" ? pickerSelected.size < 3 || pickerSelected.size > 5 : pickerSelected.size !== 1)}>
                 {saving ? "处理中…" : pickerMode === "create" ? "创建同款组" : "添加到同款组"}
