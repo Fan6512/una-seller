@@ -61,6 +61,10 @@ func (a collectionAPI) productGroups(w http.ResponseWriter, r *http.Request) {
 				writeError(w, 404, "one or more source products not found")
 				return
 			}
+			if errors.Is(err, collections.ErrProductGroupConflict) {
+				writeError(w, 409, "one or more source products already belong to an effective group")
+				return
+			}
 			if err != nil {
 				writeError(w, 500, "product group not created")
 				return
