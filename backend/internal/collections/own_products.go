@@ -246,6 +246,9 @@ func (s *Store) Promote(ctx context.Context, owner, sourceID string, expectedRev
 	if err != nil {
 		return OwnProduct{}, false, err
 	}
+	if _, err = tx.Exec(ctx, `UPDATE app.product_group_members SET lifecycle='transferred',updated_at=now() WHERE owner_user_id=$1::uuid AND source_product_id=$2::uuid AND lifecycle='active'`, owner, sourceID); err != nil {
+		return OwnProduct{}, false, err
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return OwnProduct{}, false, err
 	}
