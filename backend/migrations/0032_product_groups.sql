@@ -154,17 +154,31 @@ RETURNS trigger
 LANGUAGE plpgsql
 AS $$
 DECLARE
-    old_effective boolean := false;
-    new_effective boolean := false;
+    old_effective boolean;
+    new_effective boolean;
 BEGIN
-    IF TG_OP <> 'INSERT' THEN
-        old_effective := OLD.source_product_id IS NOT NULL
-            AND OLD.lifecycle IN ('active', 'transferred');
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.source_product_id IS NOT NULL
+           AND NEW.lifecycle IN ('active', 'transferred') THEN
+            UPDATE app.product_groups
+            SET input_digest = '', updated_at = now()
+            WHERE id = NEW.group_id AND owner_user_id = NEW.owner_user_id;
+        END IF;
+        RETURN NEW;
+    ELSIF TG_OP = 'DELETE' THEN
+        IF OLD.source_product_id IS NOT NULL
+           AND OLD.lifecycle IN ('active', 'transferred') THEN
+            UPDATE app.product_groups
+            SET input_digest = '', updated_at = now()
+            WHERE id = OLD.group_id AND owner_user_id = OLD.owner_user_id;
+        END IF;
+        RETURN OLD;
     END IF;
-    IF TG_OP <> 'DELETE' THEN
-        new_effective := NEW.source_product_id IS NOT NULL
-            AND NEW.lifecycle IN ('active', 'transferred');
-    END IF;
+
+    old_effective := OLD.source_product_id IS NOT NULL
+        AND OLD.lifecycle IN ('active', 'transferred');
+    new_effective := NEW.source_product_id IS NOT NULL
+        AND NEW.lifecycle IN ('active', 'transferred');
 
     IF old_effective AND (
         NOT new_effective
@@ -185,9 +199,6 @@ BEGIN
         WHERE id = NEW.group_id AND owner_user_id = NEW.owner_user_id;
     END IF;
 
-    IF TG_OP = 'DELETE' THEN
-        RETURN OLD;
-    END IF;
     RETURN NEW;
 END;
 $$;
