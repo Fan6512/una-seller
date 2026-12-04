@@ -72,19 +72,39 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 		saveProductGroupSource(t, ctx, store, owner, 4),
 	}
 	foreignSource := saveProductGroupSource(t, ctx, store, otherOwner, 9)
+	draft, err := store.SaveWorkingDraft(ctx, owner, sources[1].ID, collections.WorkingDraftInput{
+		Title: "Draft title for source two",
+	})
+	if err != nil {
+		t.Fatalf("save working draft: %v", err)
+	}
 	input := collections.ProductGroupInput{
-		Name:                   "  Same product group  ",
-		PurchaseInfo:           json.RawMessage("{\"raw_text\":\"supplier original text\",\"material\":\"steel\"}"),
-		DefaultPurchaseCostCNY: productGroupStringPtr("16.80"),
-		DefaultPackage:         json.RawMessage("{\"weight_g\":\"850\",\"length_cm\":\"32\",\"width_cm\":\"22\",\"height_cm\":\"12\"}"),
-		SourceProductIDs:       []string{sources[0].ID, sources[1].ID, sources[2].ID},
+		Name: "  Same product group  ",
+		ProcurementRawText: "supplier original text",
+		ProcurementConfirmedFacts: json.RawMessage("{\"material\":\"steel\"}"),
+		PackageWeightG: productGroupStringPtr("850"),
+		PackageLengthCM: productGroupStringPtr("32"),
+		PackageWidthCM: productGroupStringPtr("22"),
+		PackageHeightCM: productGroupStringPtr("12"),
+		PurchaseCostCNY: productGroupStringPtr("16.80"),
+		SourceProductIDs: []string{sources[0].ID, sources[1].ID, sources[2].ID},
 	}
 	group, err := store.CreateProductGroup(ctx, owner, input)
 	if err != nil {
 		t.Fatalf("create group: %v", err)
 	}
-	if group.Name != "Same product group" || len(group.Members) != 3 || group.Revision != 1 || group.FactsVersion != 1 || len(group.InputDigest) != 64 {
+	if group.Name != "Same product group" || len(group.Members) != 3 || group.Revision != 1 || group.FactsVersion != 1 || string(group.Candidates) != "{}" {
 		t.Fatalf("unexpected created group: %+v", group)
+	}
+	workingDraftLinked := false
+	for _, member := range group.Members {
+		if member.SourceProductID != nil && *member.SourceProductID == sources[1].ID &&
+			member.WorkingDraftID != nil && *member.WorkingDraftID == draft.SourceProductID {
+			workingDraftLinked = true
+		}
+	}
+	if !workingDraftLinked {
+		t.Fatalf("working draft not linked to group member: %+v", group.Members)
 	}
 	if _, err = store.GetProductGroup(ctx, otherOwner, group.ID); err != collections.ErrNotFound {
 		t.Fatalf("foreign owner read: %v", err)
@@ -140,8 +160,8 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 	}
 
 	updates := []collections.ProductGroupInput{
-		{Name: "Concurrent writer A", PurchaseInfo: json.RawMessage("{\"raw_text\":\"A\"}"), DefaultPackage: json.RawMessage("{\"weight_g\":\"850\"}"), DefaultPurchaseCostCNY: productGroupStringPtr("16.80"), ExpectedRevision: group.Revision},
-		{Name: "Concurrent writer B", PurchaseInfo: json.RawMessage("{\"raw_text\":\"B\"}"), DefaultPackage: json.RawMessage("{\"weight_g\":\"850\"}"), DefaultPurchaseCostCNY: productGroupStringPtr("16.80"), ExpectedRevision: group.Revision},
+		{Name: "Concurrent writer A", ProcurementRawText: "A", ProcurementConfirmedFacts: json.RawMessage("{\"material\":\"steel\"}"), PackageWeightG: productGroupStringPtr("850"), PurchaseCostCNY: productGroupStringPtr("16.80"), ExpectedRevision: group.Revision},
+		{Name: "Concurrent writer B", ProcurementRawText: "B", ProcurementConfirmedFacts: json.RawMessage("{\"material\":\"steel\"}"), PackageWeightG: productGroupStringPtr("850"), PurchaseCostCNY: productGroupStringPtr("16.80"), ExpectedRevision: group.Revision},
 	}
 	type updateResult struct {
 		err error
@@ -178,7 +198,7 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 	}
 
 	beforeFactsVersion := group.FactsVersion
-	promoted, created, err := store.Promote(ctx, owner, sources[1].ID, 0)
+	promoted, created, err := store.Promote(ctx, owner, sources[1].ID, draft.Revision)
 	if err != nil || !created || !collections.ValidUserID(promoted.ID) {
 		t.Fatalf("independent promote: created=%t product=%+v err=%v", created, promoted, err)
 	}
@@ -200,7 +220,7 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 	if !transferredFound || activeOthers != 3 || group.FactsVersion != beforeFactsVersion {
 		t.Fatalf("transfer changed unrelated group state: %+v", group)
 	}
-	if again, createdAgain, promoteErr := store.Promote(ctx, owner, sources[1].ID, 0); promoteErr != nil || createdAgain || again.ID != promoted.ID {
+	if again, createdAgain, promoteErr := store.Promote(ctx, owner, sources[1].ID, draft.Revision); promoteErr != nil || createdAgain || again.ID != promoted.ID {
 		t.Fatalf("duplicate promote was not idempotent: created=%t product=%+v err=%v", createdAgain, again, promoteErr)
 	}
 
@@ -215,7 +235,7 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 	for _, member := range group.Members {
 		if member.SourceProductID == nil && member.SourceTitle == sources[1].Title &&
 			member.MainImageURL != nil && *member.MainImageURL == "https://example.com/group-2-main.jpg" &&
-			member.Lifecycle == "source_unavailable" {
+			member.Lifecycle == "source_unavailable" && member.WorkingDraftID == nil {
 			unavailableFound = true
 		}
 	}
