@@ -180,6 +180,16 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 		len(group.InputDigest) != 64 || group.InputDigest == initialDigest {
 		t.Fatalf("source content change did not invalidate group inputs: group=%+v err=%v", group, err)
 	}
+	liveSourceTitle := false
+	for _, member := range group.Members {
+		if member.SourceProductID != nil && *member.SourceProductID == sources[0].ID &&
+			member.SourceTitle == "Updated source title" {
+			liveSourceTitle = true
+		}
+	}
+	if !liveSourceTitle {
+		t.Fatalf("group member did not show live source title: %+v", group.Members)
+	}
 	changedDigest := group.InputDigest
 	if _, _, err = store.Save(ctx, owner, updatedSource); err != nil {
 		t.Fatalf("repeat unchanged source capture: %v", err)
