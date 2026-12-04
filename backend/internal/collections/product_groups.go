@@ -15,10 +15,10 @@ import (
 )
 
 var (
-	ErrProductGroupConflict  = errors.New("product group has been updated")
-	ErrSourceAlreadyGrouped = errors.New("source product already belongs to an active product group")
+	ErrProductGroupConflict   = errors.New("product group has been updated")
+	ErrSourceAlreadyGrouped  = errors.New("source product already belongs to an active product group")
 	ErrSourceAlreadyPromoted = errors.New("source product has already been promoted to the product box")
-	ErrProductGroupInvalid  = errors.New("invalid product group")
+	ErrProductGroupInvalid   = errors.New("invalid product group")
 	groupDimensionPattern   = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})(\.[0-9]{1,3})?$`)
 )
 

@@ -228,7 +228,10 @@ test("WB-04 same-product groups use explicit sources and safe readback",()=>{
   assert.match(app,/workspaceTab==="groups"/);
   assert.match(app,/<ProductGroupsPage onDirtyChange={updateGroupDirty} onRegisterSave={registerGroupSave}/);
   assert.match(groups,/source_platform === "amazon"/);
-  assert.doesNotMatch(groups,/!item\.own_product_id/);
+  assert.match(groups,/alreadyPromoted = !!item\.own_product_id/);
+  assert.match(groups,/member\.lifecycle !== "transferred"/);
+  assert.match(groups,/SOURCE_ALREADY_PROMOTED/);
+  assert.match(groups,/已转入产品箱，不能加入同款组/);
   assert.match(groups,/source_product_ids: Array\.from\(pickerSelected\)/);
   assert.match(groups,/expected_revision: group\.revision/);
   assert.match(groups,/重新读取核实/);

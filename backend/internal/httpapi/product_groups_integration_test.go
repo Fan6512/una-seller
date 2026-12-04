@@ -195,10 +195,10 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 	fifthSource := saveHTTPProductGroupSource(t, ctx, store, owner, 5)
 	sixthSource := saveHTTPProductGroupSource(t, ctx, store, owner, 6)
 	promotedCreateInput := map[string]any{
-		"name": "must reject promoted source",
-		"procurement_raw_text": "",
+		"name":                        "must reject promoted source",
+		"procurement_raw_text":        "",
 		"procurement_confirmed_facts": map[string]any{},
-		"source_product_ids": []string{fifthSource.ID, fourthSource.ID, sixthSource.ID},
+		"source_product_ids":          []string{fifthSource.ID, fourthSource.ID, sixthSource.ID},
 	}
 	promotedCreateBody, _ := json.Marshal(promotedCreateInput)
 	promotedCreate := request(ownerHandler, http.MethodPost, "/api/v1/product-groups", string(promotedCreateBody),
