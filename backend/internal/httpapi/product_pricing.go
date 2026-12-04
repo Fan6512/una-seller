@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/Fan6512/una-seller/backend/internal/collections"
 	"io"
 	"math/big"
 	"net/http"
@@ -20,11 +21,7 @@ var (
 	productPricingRatePattern  = regexp.MustCompile(`^(0|[1-9][0-9]{0,2})(\.[0-9]{1,4})?$`)
 )
 
-type productPricingTier struct {
-	MinPurchaseCNY    string  `json:"min_purchase_cny"`
-	MaxPurchaseCNY    *string `json:"max_purchase_cny,omitempty"`
-	ProfitRatePercent string  `json:"profit_rate_percent"`
-}
+type productPricingTier = collections.ProductPricingTier
 
 type productPricingSettingsInput struct {
 	Revision      *int64               `json:"revision"`
@@ -34,23 +31,7 @@ type productPricingSettingsInput struct {
 	Tiers         []productPricingTier `json:"tiers"`
 }
 
-type productPricingFX struct {
-	Mode           string `json:"mode"`
-	Available      bool   `json:"available"`
-	Rate           string `json:"rate,omitempty"`
-	Source         string `json:"source,omitempty"`
-	AccountingDay  string `json:"accounting_day,omitempty"`
-	ObservationDay string `json:"observation_day,omitempty"`
-}
-
-type productPricingSettingsResponse struct {
-	PackageFeeCNY string               `json:"package_fee_cny"`
-	FXMode        string               `json:"fx_mode"`
-	ManualFXRate  string               `json:"manual_fx_rate,omitempty"`
-	Tiers         []productPricingTier `json:"tiers"`
-	Revision      int64                `json:"revision"`
-	FX            productPricingFX     `json:"fx"`
-}
+type productPricingSettingsResponse = collections.ProductPricingSettings
 
 func (a collectionAPI) productPricingSettings(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -243,81 +224,5 @@ func parseProductPricingNumber(value string, pattern *regexp.Regexp) (*big.Rat, 
 }
 
 func (a collectionAPI) readProductPricingSettings(ctx context.Context, owner string) (productPricingSettingsResponse, error) {
-	result := productPricingSettingsResponse{
-		PackageFeeCNY: "0",
-		FXMode:        "auto",
-		Tiers:         []productPricingTier{},
-		FX:            productPricingFX{Mode: "auto"},
-	}
-	var tiersJSON []byte
-	err := a.store.DB.QueryRow(ctx, `
-SELECT trim_scale(package_fee_cny)::text,
-       fx_mode,
-       COALESCE(trim_scale(manual_fx_rate)::text, ''),
-       tiers,
-       revision
-FROM app.user_product_pricing_settings
-WHERE owner_user_id = $1::uuid`, owner).Scan(
-		&result.PackageFeeCNY, &result.FXMode, &result.ManualFXRate, &tiersJSON, &result.Revision,
-	)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return productPricingSettingsResponse{}, err
-	}
-	if err == nil {
-		if err := json.Unmarshal(tiersJSON, &result.Tiers); err != nil {
-			return productPricingSettingsResponse{}, err
-		}
-	}
-	if result.PackageFeeCNY == "" {
-		result.PackageFeeCNY = "0"
-	}
-	result.PackageFeeCNY = trimProductPricingNumber(result.PackageFeeCNY)
-	result.ManualFXRate = trimProductPricingNumber(result.ManualFXRate)
-	if result.Tiers == nil {
-		result.Tiers = []productPricingTier{}
-	}
-	result.FX.Mode = result.FXMode
-	if result.FXMode == "manual" {
-		if result.ManualFXRate != "" {
-			result.FX = productPricingFX{Mode: "manual", Available: true, Rate: result.ManualFXRate, Source: "manual"}
-		}
-		return result, nil
-	}
-
-	var accountingDay, observationDay, rate, source string
-	err = a.store.DB.QueryRow(ctx, `
-SELECT accounting_day::text,
-       observation_day::text,
-       trim_scale(locked_rate)::text,
-       source
-FROM app.daily_usd_cny_rates
-WHERE accounting_day = (now() AT TIME ZONE 'Asia/Shanghai')::date`).Scan(
-		&accountingDay, &observationDay, &rate, &source,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return result, nil
-	}
-	if err != nil {
-		return productPricingSettingsResponse{}, err
-	}
-	result.FX = productPricingFX{
-		Mode: "auto", Available: true, Rate: trimProductPricingNumber(rate),
-		Source: source, AccountingDay: accountingDay, ObservationDay: observationDay,
-	}
-	return result, nil
-}
-
-func trimProductPricingNumber(value string) string {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return ""
-	}
-	if strings.Contains(value, ".") {
-		value = strings.TrimRight(value, "0")
-		value = strings.TrimRight(value, ".")
-	}
-	if value == "" {
-		return "0"
-	}
-	return value
+	return collections.ReadProductPricingSettings(ctx, a.store.DB, owner)
 }

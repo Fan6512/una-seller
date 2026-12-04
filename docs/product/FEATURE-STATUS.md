@@ -1,6 +1,6 @@
 # UNA Seller · 功能状态总台账
 
-> **当前唯一状态入口** · 更新日期：2026-12-04 07:59（北京时间）
+> **当前唯一状态入口** · 更新日期：2026-12-04 08:32（北京时间）
 >
 > 产品范围：Mercado Libre CBT 跨境运营 ERP。核心链路：商品采集 → 工作稿/产品箱 → AI 整理 → CBT 刊登 → 已刊登管理 → 订单、物流、售后与财务。Amazon 等平台主要作为采集来源。
 >
@@ -84,11 +84,11 @@
 
 - **审计基线：** 阶段0报告已随 #158 合并；阶段1A 基于 main `0b3a60d1aff8a182944a48f5626795108bf152e2` 开发，PR #160（Draft）先交付账户级定价设置存储/API/UI。
 - **阶段0：** SourceProduct / WorkingDraft / OwnProduct 生命周期、ListingFields、SKU 100 本地上限、同步 AI/翻译、UP 创建字段、多站点官方路径、当前刊登尝试防重和桌面 UI 均已完成静态审计。初始 global_net_proceeds USD 映射 PASS；当地货币最终售价和官方 Family 100 SKU 上限仍待 TEST seller 核实。
-- **阶段1：** 复用现有工作稿/产品箱。阶段1A 当前 HEAD `1b41c4a4` 已通过 PR CI run `47146028866`：Go Backend/PG17、Desktop Frontend PASS；`editorUx.test.mjs` 16/16，CBT 属性浏览器 fixture 1/1。账户级设置存储/API/UI、三 Tab、独立分栏吸附记忆、三选一 dirty guard、Tauri 关闭保护、包装字段唯一入口及 PACKAGE_* 官方规则/单位映射已接入；UI 对 CHILD_PK/CHILD_DEPENDENT 等不兼容包装规则显式警告，后端 fail-closed。Windows workflow run `47146028588` 复用既有验证并通过 scope 检查，实际编译按路径门禁跳过；Browser Extension 未涉及。真实 CBT 类目仍需有权限的测试卖家只读核实层级、单位和标签。目标净回款自动计算、商品/SKU 手动/自动模式与恢复、SKU 成本继承及转库快照仍待打包费计费单位确认后接入；金额精度按现有工作稿 4 位小数合同执行，最终 USD 结果一次舍入。
+- **阶段1：** 复用现有工作稿/产品箱。阶段1A 当前 HEAD `1b41c4a4` 已通过 PR CI run `47146028866`：Go Backend/PG17、Desktop Frontend PASS；`editorUx.test.mjs` 16/16，CBT 属性浏览器 fixture 1/1。账户级设置存储/API/UI、三 Tab、独立分栏吸附记忆、三选一 dirty guard、Tauri 关闭保护、包装字段唯一入口及 PACKAGE_* 官方规则/单位映射已接入；UI 对 CHILD_PK/CHILD_DEPENDENT 等不兼容包装规则显式警告，后端 fail-closed。Windows workflow run `47146028588` 复用既有验证并通过 scope 检查，实际编译按路径门禁跳过；Browser Extension 未涉及。真实 CBT 类目仍需有权限的测试卖家只读核实层级、单位和标签。阶段1B已按负责人评论7396441449实现 Go 精确计算、商品/SKU独立自动/手动及恢复自动、SKU采购成本继承、采集箱读取/保存自动刷新和转库事务快照，待本轮CI及独立复审；金额精度按现有工作稿 4 位小数合同执行，最终 USD 结果一次舍入。
 - **阶段2：** 新增最小同款组及成员模型，不合并商品、不做来源历史版本。
 - **阶段3：** 同步 AI 顺序调用，专用无五点 Prompt，候选逐步持久化，不新增 Worker。
 - **阶段4：** 建立商品 × 店铺 × 站点刊登记录；新站点复用既有 Siteless UP ID，不重复创建商品。
-- **当前资源限制：** 当前没有 UNA Seller 本地/Codex 工作区，阶段1A 通过 GitHub 分支提交并由 PR CI 验证；本会话无法本地运行 Go/PG17/React。生产迁移、部署、图片上传和真实刊登均未授权。
+- **当前验证边界：** 阶段1B在独立工作区 `E:/程序项目/UNA-SELLES-pr160` 实施，PG17.12独立测试集群55660；前端TS/Vite及52项测试通过。Windows本地Go全量测试遇到未修改的cbtcategory目录sync限制，全量Linux/PG17结论以本轮PR CI为准。原工作区及10项未跟踪内容保留；不做生产迁移、部署、图片上传或真实刊登。
 
 ### WH-03 / WH-06 · Webhook 拒绝原因已定因（本轮只读诊断完成）
 
@@ -143,8 +143,8 @@
 | DESK-07 | 桌面主导航与运营中心入口 | 已随 V0.7.0 签名测试版交付；日常观察，有实际缺陷再定点修复。 | [PR #114](https://github.com/Fan6512/una-seller/pull/114) |
 | COL-02 | 高清图片、去重、视频过滤、部分成功原因与复杂变体完整性 | 单商品采集闭环已完成；复杂商品仍需真实样本核对高清图、重复图、变体归属和部分失败提示。 | [Issue #6](https://github.com/Fan6512/una-seller/issues/6) |
 | WB-01 | 采集箱整理工作稿编辑、保存、并发冲突与重启恢复 | WorkingDraft revision/CAS、保存与重启读回继续复用。阶段1A 已接入统一保存并继续/放弃/取消三选一、采集箱/产品箱独立磁吸分栏记忆及 Tauri 原生关闭拦截；保存仍走服务端 CAS，明确放弃后同步清理关闭保护状态。PR #160 CI 已覆盖工作台导航保护与状态回归；Windows GUI 人工验收仍待后续。 | [Issue #75](https://github.com/Fan6512/una-seller/issues/75) · [PR #76](https://github.com/Fan6512/una-seller/pull/76) · [PR #160](https://github.com/Fan6512/una-seller/pull/160) |
-| WB-02 | 独立工作台产品库、勾选转库、来源追溯与再次编辑 | 产品库主数据边界不变。Promote 已具备事务/幂等转库，来源删除后 OwnProduct 可保留；阶段1A 已修复产品箱加载后自动选中首件商品的问题（PR #160）。转库时的定价/自动手动模式/成本/汇率快照仍待阶段1定价计算接通后实现；多店多站点 Listing 关联由 PUB-08 承接。 | [Issue #75](https://github.com/Fan6512/una-seller/issues/75) · [PR #76](https://github.com/Fan6512/una-seller/pull/76) · [PR #160](https://github.com/Fan6512/una-seller/pull/160) |
-| WB-03 | 多语言编辑、图片墙、变体 SKU/成本/收益、副图复用 | 后端/UI 已限制每商品 100 SKU，已有稳定 variant_id、基础采购价、SKU 成本和目标净回款字段；阶段1A 已接入新版三 Tab、包装重量/尺寸唯一输入及 CBT PACKAGE_* 官方规则映射（不兼容层级/标签 fail-closed）。自动定价、SKU 成本继承/目标净回款模式和属性组合预览仍待开发；本地图片多选/拖动排序仍待开发。官方 Family 100 SKU 上限未验证，真实类目层级/单位仍需测试卖家只读核验。 | [PR #76](https://github.com/Fan6512/una-seller/pull/76) · [PR #160](https://github.com/Fan6512/una-seller/pull/160) · [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) |
+| WB-02 | 独立工作台产品库、勾选转库、来源追溯与再次编辑 | 产品库主数据边界不变。Promote 已具备事务/幂等转库，来源删除后 OwnProduct 可保留；阶段1A 已修复产品箱加载后自动选中首件商品的问题（PR #160）。阶段1B已在Promote事务内冻结定价模式、成本、利润档、单包裹费、汇率和算法依据；产品箱普通编辑保留快照，显式恢复自动才重算，复用revision/CAS，待独立复审；多店多站点 Listing 关联由 PUB-08 承接。 | [Issue #75](https://github.com/Fan6512/una-seller/issues/75) · [PR #76](https://github.com/Fan6512/una-seller/pull/76) · [PR #160](https://github.com/Fan6512/una-seller/pull/160) |
+| WB-03 | 多语言编辑、图片墙、变体 SKU/成本/收益、副图复用 | 后端/UI 已限制每商品 100 SKU，已有稳定 variant_id、基础采购价、SKU 成本和目标净回款字段；阶段1A 已接入新版三 Tab、包装重量/尺寸唯一输入及 CBT PACKAGE_* 官方规则映射（不兼容层级/标签 fail-closed）。阶段1B已接入自动定价、SKU采购成本继承/独立档位、目标净回款模式和分别恢复自动；属性组合预览仍待开发；本地图片多选/拖动排序仍待开发。官方 Family 100 SKU 上限未验证，真实类目层级/单位仍需测试卖家只读核验。 | [PR #76](https://github.com/Fan6512/una-seller/pull/76) · [PR #160](https://github.com/Fan6512/una-seller/pull/160) · [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) |
 | WB-04 | 同款整理组基础模型、采购信息 A、成员生命周期与输入有效性 | 阶段2待开发；只新增 product_groups / product_group_members 两张表，保留每个来源自己的工作稿/OwnProduct；不建来源历史版本，不自动分组。来源删除时成员关联 SET NULL 并保留最小展示快照。 | [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) |
 | WB-05 | 账户级商品定价、阶梯利润率、汇率与目标净回款 | 阶段1A 已提交 PR #160（Draft），当前 HEAD `1b41c4a4`，CI run `47146028866` PASS（Go/PG17、Desktop Frontend）；Windows 本轮未新构建。账户级设置、无限档利润率、自动/手动汇率、工作台三 Tab/分栏/dirty guard、包装 PACKAGE_* 唯一输入和 fail-closed 映射已接入。自动目标净回款、商品/SKU 手动覆盖与恢复自动、SKU 成本继承和转库快照仍待打包费计费单位确认；金额精度已按现有 4 位小数工作稿合同核实。真实 CBT 类目规则只读核实待测试卖家权限。 | [阶段1A 实施记录](../architecture/PRODUCT-PRICING-PHASE1-IMPLEMENTATION-20261203.md) · [PR #160](https://github.com/Fan6512/una-seller/pull/160) |
 | AI-03 | 同款组同步 AI 整理、无五点输出、逐步保存候选 | 阶段3待开发；复用同步 AICopyService，成员逐款三语言标题、组级英文详情一次、ES/PT 翻译一次；不生成 selling_points，不新增 Worker；每一步成功即持久化并支持独立重试。 | [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) |
@@ -278,6 +278,7 @@
 
 | 日期（北京时间） | 变更 |
 |---|---|
+| 2026-12-04 08:32 | PR #160阶段1B：基于eaed1554正常合入main 67ea27bf，仅解决台账冲突，保留FIN-159及阶段1A记录，0031不变。Go统一有理数计算、模式/继承/恢复自动、只刷新未转库自动值、事务快照和CAS已实现；新增包裹/精度/并发/回滚/FIN隔离回归，前端52项测试及TS/Vite通过；本轮Linux全量/PG17 CI待核实，保持Draft等待独立复审，无生产操作。 |
 | 2026-12-04 01:22 | #159 独立生产候选部署完成：revision `77566cbd`、Artifact 15735039356、二进制 SHA256 与批准值一致；PID 995488、NRestarts=0；api.env SHA256、unit/effective unit/运行环境指纹前后不变，Collector=1。T+0/5/15/30/60/120 全部 PASS，回滚未触发；未迁移、未改环境变量/unit、未手动触发采集或人工写财务。启动首轮 targets=10、done=9、review=1、deferred=0、retries=0。T+120 未覆盖下一次定时轮次（预计约 01:22:19），截至台账更新时该自然轮次尚未取得只读证据，需继续核查。部署报告：`C:/tmp/una-fin159-deploy-20261203/DEPLOYMENT-REPORT.md`。 |
 | 2026-12-04 00:06 | 商品工作台 V2.2 阶段1A 独立复审与回归修复：PR #160 HEAD `1b41c4a4`，CI run 47146028866 SUCCESS（Go fmt/vet/unit/build、PG17 restart、Desktop Frontend）；编辑器 16/16，CBT 属性浏览器 fixture 1/1。修复 SKU 依赖 PACKAGE_* 被误计为统一包装字段已覆盖的问题，增加 UI 显式警告；修复保存/放弃后 Tauri 关闭保护仍读到旧 dirty ref 的重复弹窗风险。Windows workflow 47146028588 复用既有验证并通过 scope 检查，实际编译跳过；无生产迁移/部署/真实刊登。PR 仍为 Draft。 |\n| 2026-12-03 23:05 | 负责人明确批准部署 #159 候选 `77566cbd`。已重新下载 Artifact `15735039356`，压缩包大小 9,530,542 bytes；内含二进制 SHA256 `22fc04fc86a51426dae3c8bce3b4d4729ab81833cc5bdbc1d8fb31c2ab3c0ea4`，ELF x86-64、Go 1.26.11、Linux/amd64、`vcs.revision=77566cbd`、`vcs.modified=false`，与固定候选一致。当前 ChatGPT 执行环境未提供生产 SSH 会话/密钥，故本轮未上传、未部署、未重启、未改配置或数据库；生产仍为 `e3f2c038`，Collector 保持开启。候选已获批准，等待通过用户本地受控 SSH 环境执行。 |
 | 2026-12-03 23:05 | 负责人明确批准部署 #159 候选 `77566cbd`。已重新下载 Artifact `15735039356`，压缩包大小 9,530,542 bytes；内含二进制 SHA256 `22fc04fc86a51426dae3c8bce3b4d4729ab81833cc5bdbc1d8fb31c2ab3c0ea4`，ELF x86-64、Go 1.26.11、Linux/amd64、`vcs.revision=77566cbd`、`vcs.modified=false`，与固定候选一致。当前 ChatGPT 执行环境未提供生产 SSH 会话/密钥，故本轮未上传、未部署、未重启、未改配置或数据库；生产仍为 `e3f2c038`，Collector 保持开启。候选已获批准，等待通过用户本地受控 SSH 环境执行。 |

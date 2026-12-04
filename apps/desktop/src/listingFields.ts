@@ -1,5 +1,16 @@
 import type { CollectionImage, CollectionVariant } from "./collections";
 
+export type ProductPricingState = {
+  mode: "auto" | "manual"; restore_auto?: boolean; reason?: string;
+  basis?: {
+    purchase_cny: string; cost_source: string;
+    tier?: { min_purchase_cny: string; max_purchase_cny?: string; profit_rate_percent: string };
+    packing_fee_per_package_cny: string; packing_fee_unit: string; package_count: number;
+    fx: { mode: string; rate?: string; source?: string; observation_day?: string; accounting_day?: string };
+    settings_revision: number; calculated_at: string; algorithm_version: number;
+  };
+};
+export const pricingReason = (reason?: string) => ({purchase_missing:"缺少人民币采购成本",settings_missing:"未保存定价设置",tier_missing:"缺少利润率档位",fx_missing:"缺少有效汇率",inputs_invalid:"计算输入无效或结果超出金额范围",ready:"已计算",manual:"手动值"}[reason ?? ""] ?? "保存后计算");
 export type ListingVariant = {
   variant_id?: string;
   available_quantity?: number | null;
@@ -10,6 +21,7 @@ export type ListingVariant = {
   image_urls: string[];
   purchase_cost_cny?: string;
   target_net_proceeds_usd?: string;
+  pricing?: ProductPricingState;
   category_attributes?: CategoryAttributeValue[];
 };
 export type LocalizedTitles = { en: string; es: string; pt: string };
@@ -50,6 +62,7 @@ export type ListingFields = {
   purchase_price: string;
   purchase_currency: string;
   target_net_proceeds_usd?: string;
+  pricing?: ProductPricingState;
   weight_g: string;
   length_cm: string;
   width_cm: string;
@@ -71,7 +84,7 @@ export function initialListingFields(saved?: Partial<ListingFields> | null, sour
     titles: titlesFromSource(capturedTitle),
     variant_identity_version:1,available_quantity:null,
     category_id:"",category_path:"",brand:"",model:"",
-    seller_sku:"",gtin:"",purchase_price:"",purchase_currency:"CNY",target_net_proceeds_usd:"",
+    pricing:{mode:"auto"},seller_sku:"",gtin:"",purchase_price:"",purchase_currency:"CNY",target_net_proceeds_usd:"",
     weight_g:"",length_cm:"",width_cm:"",height_cm:"",
     bullet_points:source?.bullet_points.slice()??[],
     attributes:[],
@@ -82,7 +95,7 @@ export function initialListingFields(saved?: Partial<ListingFields> | null, sour
       price:v.price??"",
       currency:v.currency??"",
       image_urls:v.image_urls.slice(),
-      purchase_cost_cny:"",
+      pricing:{mode:"auto"},purchase_cost_cny:"",
       target_net_proceeds_usd:"",
       category_attributes:[],
     }))??[],
@@ -90,6 +103,7 @@ export function initialListingFields(saved?: Partial<ListingFields> | null, sour
   if(!saved)return defaults;
   const result:ListingFields={...defaults,...saved,variant_identity_version:1,
     titles:saved.titles ? {...defaults.titles,...saved.titles} : defaults.titles};
+  result.pricing=saved.pricing??{mode:saved.target_net_proceeds_usd?"manual":"auto"};
   if (saved.descriptions) result.descriptions = { ...saved.descriptions };
   if (saved.description_translation) result.description_translation = { ...saved.description_translation };
   // Do not silently reinterpret a legacy, unlabelled purchase amount as CNY.
@@ -102,6 +116,7 @@ export function initialListingFields(saved?: Partial<ListingFields> | null, sour
     variant_id:v.variant_id??"",available_quantity:v.available_quantity??null,
     seller_sku:v.seller_sku??"",price:v.price??"",currency:v.currency??"",
     attributes:{...v.attributes},image_urls:v.image_urls?.slice()??[],
+    pricing:v.pricing??{mode:v.target_net_proceeds_usd?"manual":"auto"},
     purchase_cost_cny:v.purchase_cost_cny??"",target_net_proceeds_usd:v.target_net_proceeds_usd??"",
     category_attributes:v.category_attributes?.map(a=>({...a}))??[],
   }));

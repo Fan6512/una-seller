@@ -1,7 +1,7 @@
 import CategoryAttributesForm, { choicesFor, enumOnly, requiredAttribute, unitsFor, variantRuleEditable } from "./CategoryAttributesForm";
 import AICopyPanel from "./AICopyPanel";
 import type { ListingFields, ListingVariant } from "./listingFields";
-import { detectTitleLanguage, listingTextCount, localizedTitleLimit, preferredTitle } from "./listingFields";
+import { pricingReason, detectTitleLanguage, listingTextCount, localizedTitleLimit, preferredTitle } from "./listingFields";
 import { getCBTCategorySuggestions, type AICopyProduct, type CBTCategorySuggestion, type CBTCategoryRules, type CBTAttributeRule } from "./collections";
 import { useEffect, useId, useRef, useState } from "react";
 import { moveGalleryImage, removeDuplicateGalleryLinks, toggleVariantImage, renameVariantAttribute, planSecondaryImageReuse } from "./editorUx";
@@ -403,9 +403,18 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
           placeholder={legacyPurchase ? "核实后输入人民币金额" : "人民币金额"}
           onChange={event=>onChange({...value,purchase_price:event.target.value,purchase_currency:"CNY"})}/>
       </label>
-      {field("目标净回款（USD）","target_net_proceeds_usd","目标净回款",21)}
+      <label className="listing-field">目标净回款（USD）<input disabled={disabled} value={value.target_net_proceeds_usd??""} inputMode="decimal" maxLength={21}
+        onChange={e=>onChange({...value,target_net_proceeds_usd:e.target.value,pricing:{mode:"manual"}})} placeholder="自动值保存后计算"/></label>
+      <div><span>{(value.pricing?.mode ?? (value.target_net_proceeds_usd ? "manual" : "auto"))==="auto"?"自动":"手动"} · {pricingReason(value.pricing?.reason)}</span>
+        <button type="button" disabled={disabled} onClick={()=>onChange({...value,target_net_proceeds_usd:"",pricing:{mode:"auto",restore_auto:true}})}>恢复自动计算</button></div>
       </div>
-      <small className="listing-fields-note">用于填写刊登时的目标净回款。订单结算金额和利润另行计算。</small>
+      <small className="listing-fields-note">自动值由服务器在保存时计算；直接输入切为手动。单次报价仅计一次包裹费，不可把多个商品报价相加当作订单包裹成本。订单结算金额和利润另行计算。
+        {aiProduct?.own_product_id ? " 产品箱普通编辑保留快照；点击恢复自动并保存才按最新设置重算。" : " 采集箱自动值在重新读取和保存时使用最新设置；手动值保持。"}</small>
+      {value.pricing?.basis && <details><summary>查看定价依据</summary><p>
+        采购 ¥{value.pricing.basis.purchase_cny}；利润率 {value.pricing.basis.tier?.profit_rate_percent??"—"}%；
+        单包裹费 ¥{value.pricing.basis.packing_fee_per_package_cny}；汇率 {value.pricing.basis.fx.rate??"—"}（{value.pricing.basis.fx.source??"—"} / {value.pricing.basis.fx.observation_day??"手动"}）；
+        设置版本 {value.pricing.basis.settings_revision}；算法 {value.pricing.basis.algorithm_version}；计算时间 {value.pricing.basis.calculated_at}
+      </p></details>}
       {legacyPurchase && <small className="listing-currency-legacy" role="status">
         历史采购成本 {value.purchase_price}（{value.purchase_currency || "币种未确认"}）。核实实际人民币金额后再填写。
       </small>}
@@ -503,7 +512,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
         <strong>现有 {variants.length} 个变体</strong>
         <button type="button" disabled={disabled||variants.length>=100}
           onClick={()=>set("variants",[...variants,{seller_sku:"",variant_id:"",available_quantity:null,attributes:{},price:"",currency:"",image_urls:[],
-            purchase_cost_cny:"",target_net_proceeds_usd:"",category_attributes:[]}])}>
+            pricing:{mode:"auto"},purchase_cost_cny:"",target_net_proceeds_usd:"",category_attributes:[]}])}>
           + 添加变体
         </button>
       </div>
@@ -534,9 +543,12 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
             <label className="listing-field">可售库存<input type="number" min={0} step={1} max={2147483647} disabled={disabled} aria-label={"变体 "+(i+1)+" 可售库存"}
               value={v.available_quantity??""} onChange={event=>updateVariant(i,{available_quantity:event.target.value===""?null:Number(event.target.value)})} placeholder="待填写"/></label>
             <label className="listing-field">采购成本（¥）<input disabled={disabled} aria-label={"变体 "+(i+1)+" 采购成本（¥）"} value={v.purchase_cost_cny??""}
-              inputMode="decimal" maxLength={21} onChange={e=>updateVariant(i,{purchase_cost_cny:e.target.value})} placeholder="CNY"/></label>
+              inputMode="decimal" maxLength={21} onChange={e=>updateVariant(i,{purchase_cost_cny:e.target.value})} placeholder={"留空继承商品成本 ¥"+value.purchase_price}/></label>
             <label className="listing-field">目标净回款（USD）<input disabled={disabled} aria-label={"变体 "+(i+1)+" 目标净回款（USD）"} value={v.target_net_proceeds_usd??""}
-              inputMode="decimal" maxLength={21} onChange={e=>updateVariant(i,{target_net_proceeds_usd:e.target.value})} placeholder="USD"/></label>
+              inputMode="decimal" maxLength={21} onChange={e=>updateVariant(i,{target_net_proceeds_usd:e.target.value,pricing:{mode:"manual"}})} placeholder="自动值保存后计算"/></label>
+            <div><span>{(v.pricing?.mode ?? (v.target_net_proceeds_usd ? "manual" : "auto"))==="auto"?"自动":"手动"} · {pricingReason(v.pricing?.reason)}</span>
+              <button type="button" disabled={disabled} onClick={()=>updateVariant(i,{target_net_proceeds_usd:"",pricing:{mode:"auto",restore_auto:true}})}>恢复此 SKU 自动计算</button></div>
+            {v.pricing?.basis && <small>采购 ¥{v.pricing.basis.purchase_cny}（{v.pricing.basis.cost_source==="sku"?"SKU独立":"继承商品"}）；利润率 {v.pricing.basis.tier?.profit_rate_percent??"—"}%；单包裹费 ¥{v.pricing.basis.packing_fee_per_package_cny}；汇率 {v.pricing.basis.fx.rate??"—"}</small>}
           </div>
             <div className="listing-variant-image-action"><button type="button" className="listing-variant-images-button" aria-expanded={variantImageIndex===i} disabled={disabled}
                 onClick={()=>{setVariantImageIndex(variantImageIndex===i?null:i);setVariantImageUrlDraft("");setReuseMode(null);setReuseMessage("");}}>

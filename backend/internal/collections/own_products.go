@@ -185,6 +185,18 @@ func (s *Store) Promote(ctx context.Context, owner, sourceID string, expectedRev
 	if revision != expectedRevision {
 		return OwnProduct{}, false, ErrDraftConflict
 	}
+	var pricingFields ListingFields
+	if err = json.Unmarshal(listingPayload, &pricingFields); err != nil {
+		return OwnProduct{}, false, err
+	}
+	pricingFields, err = priceListingWithSettings(ctx, tx, owner, pricingFields, pricingFields, false)
+	if err != nil {
+		return OwnProduct{}, false, err
+	}
+	listingPayload, err = json.Marshal(pricingFields)
+	if err != nil {
+		return OwnProduct{}, false, err
+	}
 	sourceTitle := title
 	if revision > 0 {
 		title = draftTitle
@@ -267,7 +279,11 @@ func (s *Store) UpdateOwnProduct(ctx context.Context, owner, id string, in OwnPr
 		if text := next.Titles.Preferred(); text != "" {
 			in.Title = text
 		}
-		raw, err := json.Marshal(next)
+		priced, err := priceListingWithSettings(ctx, s.DB, owner, *next, current.ListingFields, true)
+		if err != nil {
+			return OwnProduct{}, err
+		}
+		raw, err := json.Marshal(priced)
 		if err != nil {
 			return OwnProduct{}, err
 		}

@@ -155,6 +155,12 @@ try {
   flushSync(() => root.render(React.createElement(OperationFeedbackContext.Provider, {
     value: feedback,
   }, React.createElement(Fixture))));
+  const targetLabel=await loaded("label","目标净回款（USD）");
+  input(targetLabel.querySelector("input"),"12.3456");
+  assert(editor.pricing.mode==="manual" && editor.target_net_proceeds_usd==="12.3456","product input did not switch to manual");
+  const restoreProduct=[...document.querySelectorAll("button")].find(n=>n.textContent==="恢复自动计算");
+  flushSync(()=>restoreProduct.click());
+  assert(editor.pricing.mode==="auto" && editor.pricing.restore_auto && editor.target_net_proceeds_usd==="","product restore did not clear manual override");
   const brand = await loaded("label", "Brand");
   const packageWeight = await loaded("label", "重量（g） · 必填");
   assert(packageWeight.querySelector("input").getAttribute("aria-required") === "true",
@@ -385,6 +391,11 @@ try {
   assert(![...document.querySelectorAll("p")].some(p=>p.textContent.includes("存在特殊官方要求")),"optional dependent field alone produced a warning");
   await click("button", "+ 添加变体");
   await click("button", "+ 添加变体");
+  input(document.querySelector('input[aria-label="变体 1 目标净回款（USD）"]'),"8.1234");
+  assert(editor.variants[0].pricing.mode==="manual" && editor.variants[1].pricing.mode==="auto","SKU mode was not independent");
+  const restoreSKU=[...document.querySelectorAll("button")].filter(n=>n.textContent==="恢复此 SKU 自动计算")[0];
+  flushSync(()=>restoreSKU.click());
+  assert(editor.variants[0].pricing.restore_auto && editor.variants[0].target_net_proceeds_usd==="" && editor.pricing.mode==="auto","SKU restore changed product mode or retained override");
   const color1=await loaded(".listing-variant-rule-search label","Color（颜色）");
   assert(color1.querySelector("input"),"bilingual search missing");
   input(color1.querySelector("input"),"黑色");
