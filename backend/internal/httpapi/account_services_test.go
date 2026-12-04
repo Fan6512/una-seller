@@ -160,7 +160,6 @@ func TestAccountAIValidationErrorsAreActionable(t *testing.T) {
 	}
 }
 
-
 func TestAccountAIBaseURLValidationClassifiesFormatAndPathErrors(t *testing.T) {
 	cases := []struct {
 		name string
