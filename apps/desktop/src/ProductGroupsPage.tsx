@@ -180,7 +180,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
     setPickerError("");
     void getCollectionPage(pickerQuery, pickerOffset, controller.signal, false).then(page => {
       if (controller.signal.aborted) return;
-      setPickerItems(page.items.filter(item => item.source_platform === "amazon" && !item.own_product_id));
+      setPickerItems(page.items.filter(item => item.source_platform === "amazon"));
       setPickerHasMore(page.hasMore);
     }).catch(error => {
       if (!controller.signal.aborted) {
