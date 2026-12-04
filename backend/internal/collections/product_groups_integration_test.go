@@ -278,6 +278,21 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 		t.Fatalf("duplicate promote was not idempotent: created=%t product=%+v err=%v", createdAgain, again, promoteErr)
 	}
 
+	// Changes to a transferred source no longer invalidate or recompute the
+	// collection-only group's AI inputs.
+	transferredDigest := group.InputDigest
+	_, _, saveErr := store.Save(ctx, owner, collections.Input{
+		Platform: "amazon", Site: "US", SourceURL: sources[1].SourceURL, Status: "partial",
+		Title: collections.Field[string]{Present: true, Value: "Changed after transfer"},
+	})
+	if saveErr != nil {
+		t.Fatalf("update transferred source: %v", saveErr)
+	}
+	group, err = store.GetProductGroup(ctx, owner, group.ID)
+	if err != nil || group.Revision != 7 || group.FactsVersion != beforeFactsVersion+1 || group.InputDigest != transferredDigest {
+		t.Fatalf("transferred source update changed active AI inputs: group=%+v err=%v", group, err)
+	}
+
 	// A promoted source cannot be included in a new group, even when the other
 	// selected sources are otherwise valid. The batch must fail atomically.
 	promotedCreate := input

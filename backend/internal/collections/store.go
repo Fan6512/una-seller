@@ -113,7 +113,7 @@ func (s *Store) Save(ctx context.Context, owner string, in Input) (Product, bool
 		COALESCE((SELECT array_agg(m.group_id::text ORDER BY m.group_id)
 			FROM app.product_group_members m
 			WHERE m.owner_user_id=p.owner_user_id AND m.source_product_id=p.id
-			  AND m.lifecycle IN ('active','transferred')),ARRAY[]::text[])
+			  AND m.lifecycle='active'),ARRAY[]::text[])
 		FROM app.source_products p
 		WHERE p.owner_user_id=$1 AND p.source_platform=$2 AND p.source_site=$3 AND p.normalized_url=$4
 		FOR UPDATE OF p`, owner, in.Platform, in.Site, norm).Scan(&id, &title, &existingStatus, &groupIDs)
@@ -133,7 +133,7 @@ func (s *Store) Save(ctx context.Context, owner string, in Input) (Product, bool
 				COALESCE((SELECT array_agg(m.group_id::text ORDER BY m.group_id)
 					FROM app.product_group_members m
 					WHERE m.owner_user_id=p.owner_user_id AND m.source_product_id=p.id
-					  AND m.lifecycle IN ('active','transferred')),ARRAY[]::text[])
+					  AND m.lifecycle='active'),ARRAY[]::text[])
 				FROM app.source_products p
 				WHERE p.owner_user_id=$1 AND p.source_platform=$2 AND p.source_site=$3 AND p.normalized_url=$4
 				FOR UPDATE OF p`, owner, in.Platform, in.Site, norm).Scan(&id, &title, &existingStatus, &groupIDs)
