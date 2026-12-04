@@ -159,37 +159,40 @@ func TestProductPricingLegacyIdentityUpgradeKeepsFrozenBasis(t *testing.T) {
 // to its own purchase cost. There is no combined-quote context in this path, so
 // two products sharing a parcel must not aggregate into one 52 CNY quote.
 func TestProductPricingEachProductAddsOnePackageFee(t *testing.T) {
-	s := ProductPricingSettings{PackageFeeCNY: "2", Revision: 1, FXMode: "manual",
-		FX: ProductPricingFX{Mode: "manual", Available: true, Rate: "1", Source: "manual"},
+	s := ProductPricingSettings{PackageFeeCNY: "2", Revision: 1, FXMode: "manual", FX: ProductPricingFX{Mode: "manual", Available: true, Rate: "1", Source: "manual"},
 		Tiers: []ProductPricingTier{{MinPurchaseCNY: "0", ProfitRatePercent: "0"}}}
 	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
-	for _, tc := range []struct{ name, cost, want string }{
+	for _, tc := range []struct {
+		name, cost, want string
+	}{
 		{"A 20+2", "20", "22.0000"},
 		{"B 30+2", "30", "32.0000"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := priceListing(s, ListingFields{PurchasePrice: tc.cost, PurchaseCurrency: "CNY"}, ListingFields{}, false, now)
-			if got.Pricing == nil || got.Pricing.Mode != "auto" || got.Pricing.Basis == nil ||
-				got.Pricing.Basis.PackageCount != 1 || got.Pricing.Basis.PackingFeePerPackageCNY != "2" ||
-				got.TargetNetProceedsUSD == nil || *got.TargetNetProceedsUSD != tc.want {
+			if got.Pricing == nil || got.Pricing.Mode != "auto" || got.Pricing.Basis == nil {
 				t.Fatalf("quote %s CNY: %+v", tc.cost, got.Pricing)
+			}
+			if got.Pricing.Basis.PackageCount != 1 || got.Pricing.Basis.PackingFeePerPackageCNY != "2" {
+				t.Fatalf("quote %s CNY basis: %+v", tc.cost, got.Pricing.Basis)
+			}
+			if got.TargetNetProceedsUSD == nil || *got.TargetNetProceedsUSD != tc.want {
+				t.Fatalf("quote %s CNY: %v want %s", tc.cost, got.TargetNetProceedsUSD, tc.want)
 			}
 		})
 	}
-	// Two SKUs priced together still keep their own package fee each.
-	both := priceListing(s, ListingFields{PurchaseCurrency: "CNY", Variants: &[]ListingVariant{
-		{VariantID: "a", PurchaseCostCNY: new("20")},
-		{VariantID: "b", PurchaseCostCNY: new("30")},
-	}}, ListingFields{}, false, now)
+	variants := []ListingVariant{{VariantID: "a", PurchaseCostCNY: new("20")}, {VariantID: "b", PurchaseCostCNY: new("30")}}
+	both := priceListing(s, ListingFields{PurchaseCurrency: "CNY", Variants: &variants}, ListingFields{}, false, now)
 	rows := *both.Variants
-	if rows[0].TargetNetProceedsUSD == nil || *rows[0].TargetNetProceedsUSD != "22.0000" ||
-		rows[1].TargetNetProceedsUSD == nil || *rows[1].TargetNetProceedsUSD != "32.0000" {
-		t.Fatalf("variant quotes were aggregated instead of priced per item: %+v", rows)
-	}
-	for _, row := range rows {
-		if row.Pricing == nil || row.Pricing.Basis == nil ||
-			row.Pricing.Basis.PackageCount != 1 || row.Pricing.Basis.PackingFeePerPackageCNY != "2" {
-			t.Fatalf("variant package basis changed: %+v", row.Pricing)
+	for i, want := range []string{"22.0000", "32.0000"} {
+		if rows[i].TargetNetProceedsUSD == nil || *rows[i].TargetNetProceedsUSD != want {
+			t.Fatalf("variant %d quote: %v want %s", i, rows[i].TargetNetProceedsUSD, want)
+		}
+		if rows[i].Pricing == nil || rows[i].Pricing.Basis == nil {
+			t.Fatalf("variant %d basis missing", i)
+		}
+		if rows[i].Pricing.Basis.PackageCount != 1 || rows[i].Pricing.Basis.PackingFeePerPackageCNY != "2" {
+			t.Fatalf("variant %d basis: %+v", i, rows[i].Pricing.Basis)
 		}
 	}
 }
