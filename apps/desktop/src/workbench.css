@@ -505,7 +505,7 @@
   .product-groups-workspace { grid-template-columns: minmax(0,1fr) !important; }
   .product-groups-workspace .list-pane { height: auto; min-height: 180px; max-height: 240px; }
   .product-groups-workspace .detail-pane { height: auto; min-height: 410px; }
-  .product-groups-workspace .workbench-splitter { display: none; }
+  .product-groups-workspace .workspace-splitter { display: none; }
   .product-group-picker { padding: 14px; }
   .product-group-picker-grid { grid-template-columns: minmax(0,1fr); }
   .product-group-fields-grid { grid-template-columns: minmax(0,1fr); }
