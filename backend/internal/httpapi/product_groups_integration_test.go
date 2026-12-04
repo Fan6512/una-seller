@@ -80,7 +80,7 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 		t.Fatalf("owner create status=%d headers=%v body=%s", created.Code, created.Header(), created.Body.String())
 	}
 	var createdResponse struct {
-		Group collections.ProductGroup \`json:"group"\`
+		Group collections.ProductGroup `json:"group"`
 	}
 	if err = json.Unmarshal(created.Body.Bytes(), &createdResponse); err != nil || !collections.ValidUserID(createdResponse.Group.ID) {
 		t.Fatalf("invalid create response: %s err=%v", created.Body.String(), err)
