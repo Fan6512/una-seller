@@ -73,7 +73,7 @@ func TestAICoreAdaptersReuseExistingServices(t *testing.T) {
 	}
 	content, err := core.Generate(ctx, "owner-a", request)
 	if err != nil || content != `{"ok":true}` || calls.Load() != 1 {
-		t.Fatalf("generation content=%q calls=%d err=%v", content, calls, err)
+		t.Fatalf("generation content=%q calls=%d err=%v", content, calls.Load(), err)
 	}
 	if _, err := core.Generate(ctx, "owner-a", request); !errors.Is(err, aicore.ErrRateLimited) {
 		t.Fatalf("existing per-owner cooldown was not preserved: %v", err)
