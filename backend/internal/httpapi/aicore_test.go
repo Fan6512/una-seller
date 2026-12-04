@@ -96,12 +96,12 @@ func TestAICoreAdaptersReuseExistingServices(t *testing.T) {
 }
 
 type aicoreAccountServicesStub struct {
-	ai                 *AICopyService
-	translation        *TranslationService
-	aiOwner            string
-	translationOwner   string
-	aiErr              error
-	translationErr     error
+	ai               *AICopyService
+	translation      *TranslationService
+	aiOwner          string
+	translationOwner string
+	aiErr            error
+	translationErr   error
 }
 
 func (s *aicoreAccountServicesStub) AI(_ context.Context, owner string) (*AICopyService, error) {
