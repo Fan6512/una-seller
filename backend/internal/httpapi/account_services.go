@@ -109,7 +109,7 @@ func (s *AccountServices) validateAccountConfig(kind string, c accountServiceCon
 	if len(c.APIKey) > 4096 {
 		return errors.New("API Key 长度不能超过 4096 个字符")
 	}
-	if strings.ContainsAny(c.APIKey, "\\r\\n") {
+	if strings.ContainsAny(c.APIKey, "\r\n") {
 		return errors.New("API Key 不能包含换行符")
 	}
 	switch kind {
