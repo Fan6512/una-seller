@@ -280,7 +280,7 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 
 	// Changes to a transferred source no longer invalidate or recompute the
 	// collection-only group's AI inputs.
-	transferredDigest := group.InputDigest
+	digestAfterTransferredSave := group.InputDigest
 	_, _, saveErr := store.Save(ctx, owner, collections.Input{
 		Platform: "amazon", Site: "US", SourceURL: sources[1].SourceURL, Status: "partial",
 		Title: collections.Field[string]{Present: true, Value: "Changed after transfer"},
@@ -289,7 +289,7 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 		t.Fatalf("update transferred source: %v", saveErr)
 	}
 	group, err = store.GetProductGroup(ctx, owner, group.ID)
-	if err != nil || group.Revision != 7 || group.FactsVersion != beforeFactsVersion+1 || group.InputDigest != transferredDigest {
+	if err != nil || group.Revision != 7 || group.FactsVersion != beforeFactsVersion+1 || group.InputDigest != digestAfterTransferredSave {
 		t.Fatalf("transferred source update changed active AI inputs: group=%+v err=%v", group, err)
 	}
 
