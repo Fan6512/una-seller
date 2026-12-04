@@ -5,7 +5,7 @@ import { formatMoney } from "./collections";
 import { getOwnProduct, getOwnProductPage, updateOwnProduct, OWN_PRODUCT_PAGE_SIZE, ProductRequestError, type OwnProduct, type OwnProductSummary } from "./ownProducts";
 import { confirmPublication, getPublicationTargets, type ProductPublicationTarget } from "./ownProducts";
 import { getSiteTitleMode, type SiteTitleMode } from "./titleModePreference";
-import { formatOwnProductAddedDate, resolveOwnProductDateRange, type OwnProductDatePreset, type OwnProductSort } from "./productDateFilters";
+import { formatOwnProductAddedAt, resolveOwnProductDateRange, type OwnProductDatePreset, type OwnProductSort } from "./productDateFilters";
 import { emptyProductPageFallback, productSaveNeedsReadback } from "./workbenchRules";
 import { useWorkbenchSplit, WorkbenchSplitter } from "./workbenchSplit";
 import type { WorkbenchLeaveRequest, WorkbenchSaveRegistration, WorkbenchSaveAction } from "./workbenchGuard";
@@ -176,7 +176,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
                 :<span className="image-fallback">暂无图片</span>}
               <strong title={item.title}>{item.title}</strong>
               <small>来源参考价：{formatMoney(item.price,item.currency)}</small>
-              <small className="product-added-date">加入时间：{formatOwnProductAddedDate(item.created_at)}</small>
+              <small className="product-added-date">加入：{formatOwnProductAddedAt(item.created_at)} 北京时间</small>
             </button>
           </article>)}
         </div>}
