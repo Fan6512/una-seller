@@ -81,8 +81,5 @@ func (t aicoreTranslator) Translate(ctx context.Context, request aicore.Translat
 	if request.TargetLanguage != aicore.TargetSimplifiedChinese {
 		return nil, aicore.ErrUnsupportedTarget
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	return t.service.translate(ctx, request.SourceLanguage, request.Texts), nil
 }
