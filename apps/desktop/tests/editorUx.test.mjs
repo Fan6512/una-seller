@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { getSiteTitleMode, setSiteTitleMode, subscribeSiteTitleMode } from "../src/titleModePreference.ts";
 import { moveGalleryImage, removeDuplicateGalleryLinks, renameVariantAttribute, toggleVariantImage, planSecondaryImageReuse } from "../src/editorUx.ts";
+import { workbenchGridTemplateColumns } from "../src/workbenchSplitLayout.ts";
 
 test("gallery reordering retains links and renormalizes the main image",()=>{
   const original=[
@@ -214,6 +215,12 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
   assert.doesNotMatch(app,/window\.confirm\("当前工作台存在未保存的修改/);
 });
 
+test("workbench splitter ratio changes the actual group workspace grid",()=>{
+  assert.equal(workbenchGridTemplateColumns(30,250,320),"minmax(250px, 30fr) 12px minmax(320px, 70fr)");
+  assert.equal(workbenchGridTemplateColumns(50,250,320),"minmax(250px, 50fr) 12px minmax(320px, 50fr)");
+  assert.equal(workbenchGridTemplateColumns(70,250,320),"minmax(250px, 70fr) 12px minmax(320px, 30fr)");
+});
+
 test("WB-04 same-product groups use explicit sources and safe readback",()=>{
   const app=readFileSync(new URL("../src/App.tsx",import.meta.url),"utf8");
   const groups=readFileSync(new URL("../src/ProductGroupsPage.tsx",import.meta.url),"utf8");
@@ -226,10 +233,12 @@ test("WB-04 same-product groups use explicit sources and safe readback",()=>{
   assert.match(groups,/expected_revision: group\.revision/);
   assert.match(groups,/重新读取核实/);
   assert.match(groups,/重新读取会覆盖本地未保存修改/);
-  assert.ok(groups.includes('gridTemplateColumns: `minmax(250px, ${split.ratio}fr) 12px minmax(320px, ${100 - split.ratio}fr)`'));
+  assert.match(groups,/workbenchGridTemplateColumns\(split\.ratio, 250, 320\)/);
   assert.match(groups,/item\.group_id/);
   assert.match(groups,/already-grouped/);
   assert.match(groups,/SOURCE_ALREADY_GROUPED/);
+  assert.match(groups,/next\.delete\(blockedSourceID\)/);
+  assert.match(groups,/errorSourceProductID\(error\)/);
   assert.match(api,/group_id: string \| null/);
   assert.match(api,/cache: "no-store"/);
   assert.match(api,/export function createProductGroup/);
