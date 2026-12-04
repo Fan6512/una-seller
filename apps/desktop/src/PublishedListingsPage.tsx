@@ -229,6 +229,8 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
           <span>{status.completed_scopes}/{status.total_scopes} 站点完成</span>
           <span>{progressLabel}</span>
           <span>保存 {status.saved}</span>
+          {!!status.skipped && <span>跳过 {status.skipped}</span>}
+          {!!status.partial && <span>部分响应 {status.partial}</span>}
           {status.active_scopes>0 && <span>后台运行 · 关闭客户端不影响</span>}
           {!!status.needs_review_scopes && <span>待核实 {status.needs_review_scopes}</span>}
           {!!status.failed_scopes && <span>失败 {status.failed_scopes}</span>}
@@ -261,7 +263,9 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
             aria-valuemin={0} aria-valuemax={100} aria-valuenow={itemProgress.percent}>
             <span style={{ width: itemProgress.percent + "%" }} />
           </div>}
-          <span>{itemProgressLabel} {current}{item.total != null && item.total > 0 ? "/" + item.total : " 件"} · 保存 {item.saved}</span>
+          <span>{itemProgressLabel} {current}{item.total != null && item.total > 0 ? "/" + item.total : " 件"} · 保存 {item.saved}
+            {item.skipped>0 ? " · 跳过 "+item.skipped : ""}
+            {item.partial>0 ? " · 部分响应 "+item.partial : ""}</span>
         </li>;
       })}
     </ul> : null}
@@ -445,7 +449,9 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
           task.state === "needs_review" ? "等待核实" : task.state === "retry_wait" ? "等待重试" :
             task.state === "queued" ? "排队中" : task.scan_complete ? "处理商品详情" : "扫描商品"}</strong>
         <span>{task.scan_complete ? "处理 " + task.processed : "发现 " + task.discovered}
-          {task.total != null && task.total > 0 ? "/" + task.total : " 件"} · 保存 {task.saved}</span>
+          {task.total != null && task.total > 0 ? "/" + task.total : " 件"} · 保存 {task.saved}
+          {task.skipped>0 ? " · 跳过 "+task.skipped : ""}
+          {task.partial>0 ? " · 部分响应 "+task.partial : ""}</span>
       </div>
       {listingSyncProgress(task.scan_complete ? task.processed : task.discovered, task.total) && <div className="published-progress"
         role="progressbar" aria-label="当前站点同步进度" aria-valuemin={0} aria-valuemax={100}
