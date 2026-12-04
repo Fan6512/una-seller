@@ -104,6 +104,9 @@ var userProductPricingSettingsSQL string
 //go:embed 0032_product_groups.sql
 var productGroupsSQL string
 
+//go:embed 0033_own_product_created_at_filter.sql
+var ownProductCreatedAtFilterSQL string
+
 // Apply is explicit (the API never migrates automatically). The SQL is idempotent.
 func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	conn, err := db.Acquire(ctx)
@@ -238,6 +241,10 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	_, err = conn.Conn().PgConn().Exec(ctx, productGroupsSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply product groups schema: %w", err)
+	}
+	_, err = conn.Conn().PgConn().Exec(ctx, ownProductCreatedAtFilterSQL).ReadAll()
+	if err != nil {
+		return fmt.Errorf("apply own product added-time index: %w", err)
 	}
 	return nil
 }
