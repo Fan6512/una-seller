@@ -106,6 +106,8 @@ func validateAccountAIBaseURL(raw string) error {
 	return nil
 }
 
+// safeAccountAIBaseURL preserves the legacy boolean contract. Production callers should use
+// validateAccountAIBaseURL to retain the actionable validation error.
 func safeAccountAIBaseURL(raw string) bool {
 	return validateAccountAIBaseURL(raw) == nil
 }

@@ -160,6 +160,25 @@ func TestAccountAIValidationErrorsAreActionable(t *testing.T) {
 	}
 }
 
+
+func TestAccountAIBaseURLValidationClassifiesFormatAndPathErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want error
+	}{
+		{"empty explicit port", "https://api.vendor.example.org:/v1", errAccountAIURLFormat},
+		{"backslash in path", `https://api.vendor.example.org/a\\b`, errAccountAIURLPath},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := validateAccountAIBaseURL(tc.raw); got != tc.want {
+				t.Fatalf("validateAccountAIBaseURL(%q) = %v, want exact classification %v", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAccountServicesRejectWeakEncryptionKey(t *testing.T) {
 	if _, err := NewAccountServices(&pgxpool.Pool{}, "not-base64", ""); err == nil {
 		t.Fatal("weak key accepted")
