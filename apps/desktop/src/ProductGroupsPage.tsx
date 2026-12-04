@@ -82,7 +82,7 @@ function lifecycleLabel(value: string) {
 
 function effectiveCount(group: ProductGroup) {
   return group.members.filter(member => member.source_product_id &&
-    (member.lifecycle === "active" || member.lifecycle === "transferred")).length;
+    member.lifecycle === "active").length;
 }
 
 export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onRequestLeave }: {
@@ -198,7 +198,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
       setPickerItems(items);
       setPickerSelected(previous => {
         const next = new Set(previous);
-        for (const item of items) if (item.group_id) next.delete(item.id);
+        for (const item of items) if (item.group_id || item.own_product_id) next.delete(item.id);
         return next;
       });
       setPickerHasMore(page.hasMore);
@@ -352,9 +352,11 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
     } catch (error) {
       const code = errorStatus(error);
       const sourceAlreadyGrouped = errorCode(error) === "SOURCE_ALREADY_GROUPED";
-      const uncertain = code === undefined || code >= 500 || (code === 409 && !sourceAlreadyGrouped);
+      const sourceAlreadyPromoted = errorCode(error) === "SOURCE_ALREADY_PROMOTED";
+      const knownSourceConflict = sourceAlreadyGrouped || sourceAlreadyPromoted;
+      const uncertain = code === undefined || code >= 500 || (code === 409 && !knownSourceConflict);
       setUnknown(uncertain);
-      if (sourceAlreadyGrouped) {
+      if (knownSourceConflict) {
         const blockedSourceID = errorSourceProductID(error);
         if (blockedSourceID) {
           setPickerSelected(previous => {
@@ -364,7 +366,9 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
           });
         }
         setPickerError("");
-        setPickerNotice("已自动取消已属于有效同款组的来源选择；其他已选来源已保留。列表正在刷新并标记该来源。");
+        setPickerNotice(sourceAlreadyPromoted
+          ? "该来源已转入产品箱，不能加入同款组；已自动取消该来源选择，其他已选来源已保留。列表正在刷新。"
+          : "已自动取消已属于有效同款组的来源选择；其他已选来源已保留。列表正在刷新并标记该来源。");
         setPickerReload(value => value + 1);
       } else {
         setPickerNotice("");
@@ -441,6 +445,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
   };
 
   const activeMembers = group ? effectiveCount(group) : 0;
+  const visibleMembers = group ? group.members.filter(member => member.lifecycle !== "transferred") : [];
 
   return (
     <div ref={workspaceRef} className="workspace product-groups-workspace"
@@ -456,7 +461,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
           : <div className="product-group-list">
             {groups.map(item => {
               const count = effectiveCount(item);
-              const image = item.members.find(member => member.main_image_url)?.main_image_url;
+              const image = item.members.find(member => member.lifecycle === "active" && member.main_image_url)?.main_image_url;
               return <button key={item.id} type="button"
                 className={"product-group-list-card " + (item.id === selectedID ? "selected" : "")}
                 onClick={() => selectGroup(item.id)}>
@@ -485,9 +490,9 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
               <input value={editor.name} maxLength={120} onChange={event => setEditor(value => ({ ...value, name: event.target.value }))} disabled={saving || unknown} />
             </label>
             <section className="product-group-members">
-              <div className="product-group-section-heading"><h3>组内来源</h3><span>{group.members.length} 条记录</span></div>
+              <div className="product-group-section-heading"><h3>组内来源</h3><span>{visibleMembers.length} 条记录</span></div>
               <div className="product-group-member-list">
-                {group.members.map(member => <article key={member.id} className={"product-group-member " + member.lifecycle}>
+                {visibleMembers.map(member => <article key={member.id} className={"product-group-member " + member.lifecycle}>
                   {member.main_image_url ? <img src={member.main_image_url} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <span className="product-group-member-image">暂无图片</span>}
                   <div className="product-group-member-copy"><strong>{member.source_title}</strong><small>{lifecycleLabel(member.lifecycle)}</small></div>
                   {member.lifecycle !== "removed" && <button type="button" onClick={() => removeMember(member.id)} disabled={saving || unknown}>移除</button>}
@@ -539,7 +544,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
           aria-labelledby="product-group-picker-title">
           <div className="product-group-picker-header">
             <div><h2 id="product-group-picker-title">{pickerMode === "create" ? "新建同款组" : "添加同款来源"}</h2>
-              <p>{pickerMode === "create" ? "选择 3–5 个 Amazon 采集商品建立关联，不会合并或删除原商品。" : "选择一个 Amazon 采集商品。已转入产品箱的来源仍可加入；已属于其他有效同款组的来源不能重复加入。"}</p></div>
+              <p>{pickerMode === "create" ? "选择 3–5 个 Amazon 采集商品建立关联，不会合并或删除原商品。" : "选择一个仍在采集箱的 Amazon 来源。已转入产品箱或已属于其他有效同款组的来源不能加入。"}</p></div>
             <button type="button" onClick={() => setPickerMode(null)} disabled={saving || unknown}>关闭</button>
           </div>
           {pickerMode === "create" && <label className="product-group-field">同款组名称
@@ -553,21 +558,25 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
           </label>
           {(pickerError || pickerNotice) && <p role="alert" className="workspace-feedback">{pickerError || pickerNotice}</p>}
           {pickerLoading && !pickerItems.length ? <div className="loading-state">正在读取采集商品…</div>
-            : !pickerItems.length ? <div className="empty-state"><h2>没有可选择的商品</h2><p>这里只显示 Amazon 采集商品；已转入产品箱的来源也可以加入同款组。</p></div>
+            : !pickerItems.length ? <div className="empty-state"><h2>没有可选择的商品</h2><p>这里只显示尚未转入产品箱、且未加入其他有效同款组的 Amazon 采集商品。</p></div>
             : <div className="product-group-picker-grid">
               {pickerItems.map(item => {
                 const checked = pickerSelected.has(item.id);
                 const alreadyGrouped = !!item.group_id;
+                const alreadyPromoted = !!item.own_product_id;
                 const inCurrentGroup = pickerMode === "add" && item.group_id === group?.id;
-                const disabled = alreadyGrouped || (pickerMode === "create" && !checked && pickerSelected.size >= 5);
+                const disabled = alreadyGrouped || alreadyPromoted || (pickerMode === "create" && !checked && pickerSelected.size >= 5);
                 return <label key={item.id} className={"product-group-picker-item " +
-                  (checked ? "selected " : "") + (alreadyGrouped ? "already-grouped" : "")}>
+                  (checked ? "selected " : "") + (alreadyGrouped ? "already-grouped " : "") +
+                  (alreadyPromoted ? "already-promoted" : "")}>
                   <input type="checkbox" checked={checked} disabled={disabled || saving}
                     onChange={() => togglePickerItem(item.id)} />
                   {item.main_image_url ? <img src={item.main_image_url} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <span className="product-group-picker-image">暂无图片</span>}
                   <span><strong>{item.title}</strong>
                     <small>{formatMoney(item.price, item.currency)} · {item.source_site}</small>
-                    {alreadyGrouped && <small>{inCurrentGroup ? "已在当前同款组" : "已属于其他有效同款组"}</small>}
+                    {alreadyPromoted
+                      ? <small>已转入产品箱，不能加入同款组</small>
+                      : alreadyGrouped && <small>{inCurrentGroup ? "已在当前同款组" : "已属于其他有效同款组"}</small>}
                   </span>
                 </label>;
               })}

@@ -171,6 +171,57 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 	if removed.Code != http.StatusNoContent || removed.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("owner member removal status=%d headers=%v body=%s", removed.Code, removed.Header(), removed.Body.String())
 	}
+
+	// A product-box source is rejected by both Add and batch Create, and the
+	// response identifies the exact source so the picker can recover locally.
+	promoted, createdPromoted, promoteErr := store.Promote(ctx, owner, fourthSource.ID, 0)
+	if promoteErr != nil || !createdPromoted || !collections.ValidUserID(promoted.ID) {
+		t.Fatalf("promote fourth source: created=%t product=%+v err=%v", createdPromoted, promoted, promoteErr)
+	}
+	promotedAdd := request(ownerHandler, http.MethodPost, groupPath+"/members",
+		fmt.Sprintf("{\\"source_product_id\\":%q,\\"expected_revision\\":3}", fourthSource.ID),
+		"Bearer owner-session", "application/json")
+	var promotedAddConflict struct {
+		Code            string `json:"code"`
+		SourceProductID string `json:"source_product_id"`
+	}
+	if promotedAdd.Code != http.StatusConflict ||
+		json.Unmarshal(promotedAdd.Body.Bytes(), &promotedAddConflict) != nil ||
+		promotedAddConflict.Code != "SOURCE_ALREADY_PROMOTED" || promotedAddConflict.SourceProductID != fourthSource.ID {
+		t.Fatalf("Add must identify already-promoted source: status=%d body=%s", promotedAdd.Code, promotedAdd.Body.String())
+	}
+
+	fifthSource := saveHTTPProductGroupSource(t, ctx, store, owner, 5)
+	sixthSource := saveHTTPProductGroupSource(t, ctx, store, owner, 6)
+	promotedCreateInput := map[string]any{
+		"name": "must reject promoted source",
+		"procurement_raw_text": "",
+		"procurement_confirmed_facts": map[string]any{},
+		"source_product_ids": []string{fifthSource.ID, fourthSource.ID, sixthSource.ID},
+	}
+	promotedCreateBody, _ := json.Marshal(promotedCreateInput)
+	promotedCreate := request(ownerHandler, http.MethodPost, "/api/v1/product-groups", string(promotedCreateBody),
+		"Bearer owner-session", "application/json")
+	var promotedCreateConflict struct {
+		Code            string `json:"code"`
+		SourceProductID string `json:"source_product_id"`
+	}
+	if promotedCreate.Code != http.StatusConflict ||
+		json.Unmarshal(promotedCreate.Body.Bytes(), &promotedCreateConflict) != nil ||
+		promotedCreateConflict.Code != "SOURCE_ALREADY_PROMOTED" || promotedCreateConflict.SourceProductID != fourthSource.ID {
+		t.Fatalf("Create batch must identify already-promoted source: status=%d body=%s", promotedCreate.Code, promotedCreate.Body.String())
+	}
+	var listedGroups struct {
+		Items []collections.ProductGroup `json:"items"`
+	}
+	listedResponse := request(ownerHandler, http.MethodGet, "/api/v1/product-groups", "", "Bearer owner-session", "")
+	if json.Unmarshal(listedResponse.Body.Bytes(), &listedGroups) != nil || len(listedGroups.Items) != 1 || listedGroups.Items[0].ID != groupID {
+		t.Fatalf("failed create batch partially created a group: %s", listedResponse.Body.String())
+	}
+	collectionList = request(ownerHandler, http.MethodGet, "/api/v1/collections?limit=100", "", "Bearer owner-session", "")
+	if !strings.Contains(collectionList.Body.String(), \`"own_product_id":"\`+promoted.ID+\`"\`) {
+		t.Fatalf("collection picker summary must expose promoted OwnProduct id: %s", collectionList.Body.String())
+	}
 	if got := request(ownerHandler, http.MethodPost, "/api/v1/product-groups", "{\"name\":\"bad\",\"purchase_info\":{},\"default_package\":{},\"source_product_ids\":[],\"unexpected\":true}", "Bearer owner-session", "application/json"); got.Code != http.StatusBadRequest {
 		t.Fatalf("unknown field status=%d body=%s", got.Code, got.Body.String())
 	}

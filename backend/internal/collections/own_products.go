@@ -128,6 +128,48 @@ func (s *Store) ListOwnProducts(ctx context.Context, owner, q string, limit, off
 	return result, rows.Err()
 }
 
+// transferProductGroupMembers removes a promoted source from the active AI input set.
+// It keeps the member row as history and rebuilds each affected group's digest in
+// the same transaction as the OwnProduct write.
+func transferProductGroupMembers(ctx context.Context, tx pgx.Tx, owner, sourceID string) error {
+	rows, err := tx.Query(ctx, `UPDATE app.product_group_members
+		SET lifecycle='transferred',updated_at=now()
+		WHERE owner_user_id=$1::uuid AND source_product_id=$2::uuid AND lifecycle='active'
+		RETURNING group_id::text`, owner, sourceID)
+	if err != nil {
+		return err
+	}
+	groupIDs := make([]string, 0, 1)
+	for rows.Next() {
+		var groupID string
+		if err = rows.Scan(&groupID); err != nil {
+			rows.Close()
+			return err
+		}
+		groupIDs = append(groupIDs, groupID)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	for _, groupID := range groupIDs {
+		digest, digestErr := productGroupInputDigest(ctx, tx, owner, groupID)
+		if digestErr != nil {
+			return digestErr
+		}
+		if _, err = tx.Exec(ctx, `UPDATE app.product_groups
+			SET revision=revision+1,
+				facts_version=facts_version+CASE WHEN input_digest IS DISTINCT FROM $3 THEN 1 ELSE 0 END,
+				input_digest=$3,updated_at=now()
+			WHERE id=$1::uuid AND owner_user_id=$2::uuid`, groupID, owner, digest); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Promote owns one source per own-product for this MVP. Transaction + source
 // row lock serializes recaptures and competing approvals. Existing product
 // reads are idempotent and never rewrite an already-approved edit.
@@ -162,6 +204,12 @@ func (s *Store) Promote(ctx context.Context, owner, sourceID string, expectedRev
 		return OwnProduct{}, false, err
 	}
 	if existingID != "" {
+		// Older rows may already have an OwnProduct while their group member is
+		// still active. An idempotent Promote repairs that lifecycle without
+		// changing the approved OwnProduct contents.
+		if err = transferProductGroupMembers(ctx, tx, owner, sourceID); err != nil {
+			return OwnProduct{}, false, err
+		}
 		if err = tx.Commit(ctx); err != nil {
 			return OwnProduct{}, false, err
 		}
@@ -246,18 +294,7 @@ func (s *Store) Promote(ctx context.Context, owner, sourceID string, expectedRev
 	if err != nil {
 		return OwnProduct{}, false, err
 	}
-	if _, err = tx.Exec(ctx, `
-		WITH transferred AS (
-			UPDATE app.product_group_members
-			SET lifecycle='transferred',updated_at=now()
-			WHERE owner_user_id=$1::uuid AND source_product_id=$2::uuid AND lifecycle='active'
-			RETURNING group_id
-		)
-		UPDATE app.product_groups g
-		SET revision=g.revision+1,updated_at=now()
-		FROM transferred t
-		WHERE g.id=t.group_id AND g.owner_user_id=$1::uuid
-	`, owner, sourceID); err != nil {
+	if err = transferProductGroupMembers(ctx, tx, owner, sourceID); err != nil {
 		return OwnProduct{}, false, err
 	}
 	if err = tx.Commit(ctx); err != nil {

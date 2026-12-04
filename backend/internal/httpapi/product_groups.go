@@ -62,6 +62,10 @@ func (a collectionAPI) productGroups(w http.ResponseWriter, r *http.Request) {
 				writeError(w, 404, "one or more source products not found")
 				return
 			}
+			if errors.Is(err, collections.ErrSourceAlreadyPromoted) {
+				writeProductGroupSourceAlreadyPromoted(w, productGroupPromotedSourceID(err))
+				return
+			}
 			if errors.Is(err, collections.ErrSourceAlreadyGrouped) {
 				writeProductGroupSourceAlreadyGrouped(w, productGroupConflictingSourceID(err))
 				return
@@ -196,6 +200,8 @@ func writeProductGroupError(w http.ResponseWriter, err error) {
 		return
 	case errors.Is(err, collections.ErrNotFound):
 		writeError(w, 404, "product group or source product not found")
+	case errors.Is(err, collections.ErrSourceAlreadyPromoted):
+		writeProductGroupSourceAlreadyPromoted(w, productGroupPromotedSourceID(err))
 	case errors.Is(err, collections.ErrSourceAlreadyGrouped):
 		writeProductGroupSourceAlreadyGrouped(w, productGroupConflictingSourceID(err))
 	case errors.Is(err, collections.ErrProductGroupConflict):
@@ -205,6 +211,22 @@ func writeProductGroupError(w http.ResponseWriter, err error) {
 	default:
 		writeError(w, 500, "product group operation failed")
 	}
+}
+
+func productGroupPromotedSourceID(err error) string {
+	var promotedErr *collections.SourceAlreadyPromotedError
+	if errors.As(err, &promotedErr) && promotedErr != nil {
+		return promotedErr.SourceProductID
+	}
+	return ""
+}
+
+func writeProductGroupSourceAlreadyPromoted(w http.ResponseWriter, sourceProductID string) {
+	writeJSON(w, http.StatusConflict, map[string]string{
+		"error":             "该来源已转入产品箱，不能加入同款组。",
+		"code":              "SOURCE_ALREADY_PROMOTED",
+		"source_product_id": sourceProductID,
+	})
 }
 
 func productGroupConflictingSourceID(err error) string {

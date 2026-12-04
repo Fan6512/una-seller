@@ -57,12 +57,14 @@ CREATE INDEX IF NOT EXISTS product_group_members_working_draft_fk_idx
     ON app.product_group_members(working_draft_source_product_id)
     WHERE working_draft_source_product_id IS NOT NULL;
 
--- A source may be in only one effective group at a time. Removed members are
--- historical and may be grouped again; transferred members retain their group.
+-- Only active collection sources occupy a live group. Transferred members are
+-- historical links and no longer reserve the source; OwnProduct prevents them
+-- from being added again while the product remains in the product box.
 DROP INDEX IF EXISTS app.product_group_members_source_unique;
-CREATE UNIQUE INDEX IF NOT EXISTS product_group_members_source_active_unique
+DROP INDEX IF EXISTS app.product_group_members_source_active_unique;
+CREATE UNIQUE INDEX product_group_members_source_active_unique
     ON app.product_group_members(source_product_id)
-    WHERE source_product_id IS NOT NULL AND lifecycle IN ('active', 'transferred');
+    WHERE source_product_id IS NOT NULL AND lifecycle='active';
 
 ALTER TABLE app.product_groups ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.product_group_members ENABLE ROW LEVEL SECURITY;
@@ -79,17 +81,19 @@ COMMENT ON TABLE app.product_group_members IS
 CREATE OR REPLACE FUNCTION app.mark_product_group_source_unavailable()
 RETURNS trigger
 LANGUAGE plpgsql
-AS $$
+AS $
 BEGIN
+    -- Only a source still in the collection workspace becomes unavailable.
+    -- A transferred member remains transferred history when its source row is deleted.
     IF OLD.source_product_id IS NOT NULL
        AND NEW.source_product_id IS NULL
-       AND OLD.lifecycle <> 'removed' THEN
+       AND OLD.lifecycle = 'active' THEN
         NEW.lifecycle := 'source_unavailable';
         NEW.updated_at := now();
     END IF;
     RETURN NEW;
 END;
-$$;
+$;
 
 DROP TRIGGER IF EXISTS product_group_source_unavailable_trigger ON app.product_group_members;
 CREATE TRIGGER product_group_source_unavailable_trigger
@@ -102,11 +106,11 @@ EXECUTE FUNCTION app.mark_product_group_source_unavailable();
 CREATE OR REPLACE FUNCTION app.bump_product_group_source_facts()
 RETURNS trigger
 LANGUAGE plpgsql
-AS $$
+AS $
 BEGIN
     IF OLD.source_product_id IS NOT NULL
        AND NEW.source_product_id IS NULL
-       AND OLD.lifecycle <> 'removed' THEN
+       AND OLD.lifecycle = 'active' THEN
         UPDATE app.product_groups
         SET revision = revision + 1,
             facts_version = facts_version + 1,
@@ -116,7 +120,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$$;
+$;
 
 DROP TRIGGER IF EXISTS product_group_source_facts_trigger ON app.product_group_members;
 CREATE TRIGGER product_group_source_facts_trigger
@@ -142,7 +146,7 @@ BEGIN
         WHERE m.group_id = g.id
           AND m.owner_user_id = g.owner_user_id
           AND m.source_product_id = NEW.id
-          AND m.lifecycle IN ('active', 'transferred');
+          AND m.lifecycle='active';
     END IF;
     RETURN NEW;
 END;
@@ -153,9 +157,9 @@ CREATE TRIGGER product_group_source_content_trigger
 AFTER UPDATE OF title, description, bullet_points ON app.source_products
 FOR EACH ROW
 EXECUTE FUNCTION app.bump_product_group_source_content();
--- Any effective member-set change outside the Store API must invalidate the
--- digest too. A promotion (active -> transferred) keeps the same effective
--- inputs and therefore deliberately does not invalidate it.
+-- Any active AI-input membership change outside the Store API must invalidate
+-- the digest too. Promotion (active -> transferred) removes the source from
+-- the input set and therefore deliberately invalidates it.
 CREATE OR REPLACE FUNCTION app.invalidate_product_group_member_inputs()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -166,7 +170,7 @@ DECLARE
 BEGIN
     IF TG_OP = 'INSERT' THEN
         IF NEW.source_product_id IS NOT NULL
-           AND NEW.lifecycle IN ('active', 'transferred') THEN
+           AND NEW.lifecycle = 'active' THEN
             UPDATE app.product_groups
             SET input_digest = '', updated_at = now()
             WHERE id = NEW.group_id AND owner_user_id = NEW.owner_user_id;
@@ -174,7 +178,7 @@ BEGIN
         RETURN NEW;
     ELSIF TG_OP = 'DELETE' THEN
         IF OLD.source_product_id IS NOT NULL
-           AND OLD.lifecycle IN ('active', 'transferred') THEN
+           AND OLD.lifecycle = 'active' THEN
             UPDATE app.product_groups
             SET input_digest = '', updated_at = now()
             WHERE id = OLD.group_id AND owner_user_id = OLD.owner_user_id;
@@ -183,9 +187,9 @@ BEGIN
     END IF;
 
     old_effective := OLD.source_product_id IS NOT NULL
-        AND OLD.lifecycle IN ('active', 'transferred');
+        AND OLD.lifecycle = 'active';
     new_effective := NEW.source_product_id IS NOT NULL
-        AND NEW.lifecycle IN ('active', 'transferred');
+        AND NEW.lifecycle = 'active';
 
     IF old_effective AND (
         NOT new_effective

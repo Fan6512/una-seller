@@ -15,9 +15,10 @@ import (
 )
 
 var (
-	ErrProductGroupConflict = errors.New("product group has been updated")
-	ErrSourceAlreadyGrouped = errors.New("source product already belongs to an effective product group")
-	ErrProductGroupInvalid  = errors.New("invalid product group")
+	ErrProductGroupConflict   = errors.New("product group has been updated")
+	ErrSourceAlreadyGrouped  = errors.New("source product already belongs to an active product group")
+	ErrSourceAlreadyPromoted = errors.New("source product has already been promoted to the product box")
+	ErrProductGroupInvalid   = errors.New("invalid product group")
 	groupDimensionPattern   = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})(\.[0-9]{1,3})?$`)
 )
 
@@ -31,6 +32,18 @@ func (e *SourceAlreadyGroupedError) Error() string {
 
 func (e *SourceAlreadyGroupedError) Unwrap() error {
 	return ErrSourceAlreadyGrouped
+}
+
+type SourceAlreadyPromotedError struct {
+	SourceProductID string
+}
+
+func (e *SourceAlreadyPromotedError) Error() string {
+	return ErrSourceAlreadyPromoted.Error()
+}
+
+func (e *SourceAlreadyPromotedError) Unwrap() error {
+	return ErrSourceAlreadyPromoted
 }
 
 type ProductGroup struct {
@@ -169,7 +182,7 @@ func productGroupInputDigest(ctx context.Context, queryer productGroupQuerier, o
 		FROM app.product_group_members m
 		JOIN app.source_products p ON p.id=m.source_product_id AND p.owner_user_id=m.owner_user_id
 		WHERE m.group_id=$1::uuid AND m.owner_user_id=$2::uuid
-			AND m.lifecycle IN ('active','transferred')
+			AND m.lifecycle='active'
 		ORDER BY p.id
 	`, groupID, owner)
 	if err != nil {
@@ -239,7 +252,7 @@ func groupMembers(ctx context.Context, queryer productGroupQuerier, owner, group
 			member.Lifecycle = "source_unavailable"
 		}
 		members = append(members, member)
-		if member.SourceProductID != nil && (member.Lifecycle == "active" || member.Lifecycle == "transferred") {
+		if member.SourceProductID != nil && member.Lifecycle == "active" {
 			inputIDs = append(inputIDs, *member.SourceProductID)
 		}
 	}
@@ -296,6 +309,20 @@ func (s *Store) CreateProductGroup(ctx context.Context, owner string, in Product
 	}
 	if len(members) != len(in.SourceProductIDs) {
 		return ProductGroup{}, ErrNotFound
+	}
+
+	// Promote locks the source row before inserting OwnProduct. The source rows
+	// above are already locked in this transaction, so this check serializes
+	// CreateProductGroup against Promote and rejects the whole batch atomically.
+	var promotedSourceID string
+	err = tx.QueryRow(ctx, `SELECT source_product_id::text FROM app.own_products
+		WHERE owner_user_id=$1::uuid AND source_product_id=ANY($2::uuid[])
+		ORDER BY source_product_id LIMIT 1`, owner, in.SourceProductIDs).Scan(&promotedSourceID)
+	if err == nil {
+		return ProductGroup{}, &SourceAlreadyPromotedError{SourceProductID: promotedSourceID}
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return ProductGroup{}, err
 	}
 
 	var groupID string
@@ -368,8 +395,11 @@ func (s *Store) ListProductGroups(ctx context.Context, owner string, limit, offs
 	if !ValidUserID(owner) || limit < 1 || limit > 100 || offset < 0 || offset > 100000 {
 		return nil, ErrProductGroupInvalid
 	}
-	rows, err := s.DB.Query(ctx, `SELECT id::text FROM app.product_groups
-		WHERE owner_user_id=$1::uuid ORDER BY updated_at DESC,id LIMIT $2 OFFSET $3`,
+	rows, err := s.DB.Query(ctx, `SELECT g.id::text FROM app.product_groups g
+		WHERE g.owner_user_id=$1::uuid
+		  AND EXISTS (SELECT 1 FROM app.product_group_members m
+			WHERE m.group_id=g.id AND m.owner_user_id=g.owner_user_id AND m.lifecycle='active')
+		ORDER BY g.updated_at DESC,g.id LIMIT $2 OFFSET $3`,
 		owner, limit, offset)
 	if err != nil {
 		return nil, err
@@ -469,6 +499,7 @@ func (s *Store) AddProductGroupMember(ctx context.Context, owner, groupID, sourc
 	defer tx.Rollback(ctx)
 
 	// Lock the source first. Source deletion and Promote use the same source-first order.
+	// This also serializes the OwnProduct check against the Promote transaction.
 	var title string
 	var workingDraftID, image *string
 	err = tx.QueryRow(ctx, `SELECT d.source_product_id::text,p.title,
@@ -487,6 +518,16 @@ func (s *Store) AddProductGroupMember(ctx context.Context, owner, groupID, sourc
 		return ProductGroup{}, err
 	}
 
+	var alreadyPromoted bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(
+		SELECT 1 FROM app.own_products WHERE owner_user_id=$1::uuid AND source_product_id=$2::uuid
+	)`, owner, sourceID).Scan(&alreadyPromoted); err != nil {
+		return ProductGroup{}, err
+	}
+	if alreadyPromoted {
+		return ProductGroup{}, &SourceAlreadyPromotedError{SourceProductID: sourceID}
+	}
+
 	var revision int64
 	err = tx.QueryRow(ctx, `SELECT revision FROM app.product_groups
 		WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`, groupID, owner).Scan(&revision)
@@ -502,7 +543,7 @@ func (s *Store) AddProductGroupMember(ctx context.Context, owner, groupID, sourc
 
 	var activeMembers int
 	err = tx.QueryRow(ctx, `SELECT count(*) FROM app.product_group_members
-		WHERE group_id=$1::uuid AND lifecycle IN ('active','transferred')`, groupID).Scan(&activeMembers)
+		WHERE group_id=$1::uuid AND lifecycle='active'`, groupID).Scan(&activeMembers)
 	if err != nil {
 		return ProductGroup{}, err
 	}
@@ -515,7 +556,7 @@ func (s *Store) AddProductGroupMember(ctx context.Context, owner, groupID, sourc
 		WHERE group_id=$1::uuid AND owner_user_id=$2::uuid AND source_product_id=$3::uuid FOR UPDATE`,
 		groupID, owner, sourceID).Scan(&existingID, &existingLifecycle)
 	switch {
-	case err == nil && existingLifecycle != "removed":
+	case err == nil && existingLifecycle == "active":
 		return ProductGroup{}, &SourceAlreadyGroupedError{SourceProductID: sourceID}
 	case err == nil:
 		_, err = tx.Exec(ctx, `UPDATE app.product_group_members SET lifecycle='active',

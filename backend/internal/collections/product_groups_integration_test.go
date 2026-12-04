@@ -71,6 +71,7 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 		saveProductGroupSource(t, ctx, store, owner, 2),
 		saveProductGroupSource(t, ctx, store, owner, 3),
 		saveProductGroupSource(t, ctx, store, owner, 4),
+		saveProductGroupSource(t, ctx, store, owner, 5),
 	}
 	foreignSource := saveProductGroupSource(t, ctx, store, otherOwner, 9)
 	draft, err := store.SaveWorkingDraft(ctx, owner, sources[1].ID, collections.WorkingDraftInput{
@@ -249,6 +250,7 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 	}
 
 	beforeFactsVersion := group.FactsVersion
+	beforeTransferDigest := group.InputDigest
 	promoted, created, err := store.Promote(ctx, owner, sources[1].ID, draft.Revision)
 	if err != nil || !created || !collections.ValidUserID(promoted.ID) {
 		t.Fatalf("independent promote: created=%t product=%+v err=%v", created, promoted, err)
@@ -268,11 +270,47 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 			activeOthers++
 		}
 	}
-	if !transferredFound || activeOthers != 3 || group.FactsVersion != beforeFactsVersion || group.Revision != 7 || len(group.InputDigest) != 64 {
-		t.Fatalf("transfer changed unrelated group state: %+v", group)
+	if !transferredFound || activeOthers != 3 || group.FactsVersion != beforeFactsVersion+1 ||
+		group.Revision != 7 || len(group.InputDigest) != 64 || group.InputDigest == beforeTransferDigest {
+		t.Fatalf("promotion did not remove the source from AI inputs and advance versions: %+v", group)
 	}
 	if again, createdAgain, promoteErr := store.Promote(ctx, owner, sources[1].ID, draft.Revision); promoteErr != nil || createdAgain || again.ID != promoted.ID {
 		t.Fatalf("duplicate promote was not idempotent: created=%t product=%+v err=%v", createdAgain, again, promoteErr)
+	}
+
+	// A promoted source cannot be included in a new group, even when the other
+	// selected sources are otherwise valid. The batch must fail atomically.
+	promotedCreate := input
+	promotedCreate.Name = "must reject already promoted source"
+	promotedCreate.SourceProductIDs = []string{sources[1].ID, sources[0].ID, sources[2].ID}
+	_, promoteErr := store.CreateProductGroup(ctx, owner, promotedCreate)
+	var promotedSourceErr *collections.SourceAlreadyPromotedError
+	if !errors.Is(promoteErr, collections.ErrSourceAlreadyPromoted) ||
+		!errors.As(promoteErr, &promotedSourceErr) || promotedSourceErr.SourceProductID != sources[1].ID {
+		t.Fatalf("CreateProductGroup must identify an already-promoted source, got %v", promoteErr)
+	}
+	listed, listErr := store.ListProductGroups(ctx, owner, 100, 0)
+	if listErr != nil || len(listed) != 1 || listed[0].ID != group.ID {
+		t.Fatalf("failed promoted-source batch partially created a group: groups=%+v err=%v", listed, listErr)
+	}
+	if _, promoteErr = store.AddProductGroupMember(ctx, owner, group.ID, sources[1].ID, group.Revision); !errors.Is(promoteErr, collections.ErrSourceAlreadyPromoted) {
+		t.Fatalf("AddProductGroupMember must reject an already-promoted member: %v", promoteErr)
+	}
+	promotedOutsideGroup, outsideCreated, outsideErr := store.Promote(ctx, owner, sources[4].ID, 0)
+	if outsideErr != nil || !outsideCreated || !collections.ValidUserID(promotedOutsideGroup.ID) {
+		t.Fatalf("promote source outside group: created=%t product=%+v err=%v", outsideCreated, promotedOutsideGroup, outsideErr)
+	}
+	if _, promoteErr = store.AddProductGroupMember(ctx, owner, group.ID, sources[4].ID, group.Revision); !errors.Is(promoteErr, collections.ErrSourceAlreadyPromoted) {
+		t.Fatalf("AddProductGroupMember must reject a promoted source outside this group: %v", promoteErr)
+	}
+	summaries, err = store.ListWithInboxFilter(ctx, owner, "", 100, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, summary := range summaries {
+		if summary.ID == sources[1].ID && (summary.GroupID != nil || summary.OwnProductID == nil || *summary.OwnProductID != promoted.ID) {
+			t.Fatalf("promoted source must leave active group summary and retain OwnProduct: %+v", summary)
+		}
 	}
 
 	if err = store.Delete(ctx, owner, sources[1].ID); err != nil {
@@ -282,40 +320,40 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unavailableFound := false
+	transferredSnapshotFound := false
 	for _, member := range group.Members {
 		if member.SourceProductID == nil && member.SourceTitle == sources[1].Title &&
 			member.MainImageURL != nil && *member.MainImageURL == "https://example.com/group-2-main.jpg" &&
-			member.Lifecycle == "source_unavailable" && member.WorkingDraftID == nil {
-			unavailableFound = true
+			member.Lifecycle == "transferred" && member.WorkingDraftID == nil {
+			transferredSnapshotFound = true
 		}
 	}
-	if !unavailableFound || group.Revision != 8 || group.FactsVersion != beforeFactsVersion+1 || len(group.InputDigest) != 64 {
-		t.Fatalf("source deletion did not preserve snapshot/version transition: group=%+v members=%+v", group, group.Members)
+	if !transferredSnapshotFound || group.Revision != 7 || group.FactsVersion != beforeFactsVersion+1 || len(group.InputDigest) != 64 {
+		t.Fatalf("source deletion must preserve transferred history without changing active AI facts: group=%+v members=%+v", group, group.Members)
 	}
 	if own, getErr := store.GetOwnProduct(ctx, owner, promoted.ID); getErr != nil || own.ID != promoted.ID {
 		t.Fatalf("source deletion affected independent OwnProduct: product=%+v err=%v", own, getErr)
 	}
 
-	// Removing an already unavailable historical member changes membership
-	// history, not the effective AI input set or its facts version.
-	var unavailableMemberID string
+	// Removing a transferred historical member changes history, not the active
+	// AI input set or its facts version.
+	var transferredMemberID string
 	for _, member := range group.Members {
-		if member.SourceProductID == nil && member.Lifecycle == "source_unavailable" {
-			unavailableMemberID = member.ID
+		if member.SourceProductID == nil && member.Lifecycle == "transferred" {
+			transferredMemberID = member.ID
 		}
 	}
-	if unavailableMemberID == "" {
-		t.Fatal("source-unavailable member id missing")
+	if transferredMemberID == "" {
+		t.Fatal("transferred historical member id missing")
 	}
-	unavailableDigest := group.InputDigest
-	if err = store.RemoveProductGroupMember(ctx, owner, group.ID, unavailableMemberID, group.Revision); err != nil {
-		t.Fatalf("remove unavailable member: %v", err)
+	transferredDigest := group.InputDigest
+	if err = store.RemoveProductGroupMember(ctx, owner, group.ID, transferredMemberID, group.Revision); err != nil {
+		t.Fatalf("remove transferred history: %v", err)
 	}
 	group, err = store.GetProductGroup(ctx, owner, group.ID)
-	if err != nil || group.Revision != 9 || group.FactsVersion != beforeFactsVersion+1 ||
-		group.InputDigest != unavailableDigest {
-		t.Fatalf("removing unavailable history changed effective facts: group=%+v err=%v", group, err)
+	if err != nil || group.Revision != 8 || group.FactsVersion != beforeFactsVersion+1 ||
+		group.InputDigest != transferredDigest {
+		t.Fatalf("removing transferred history changed active AI facts: group=%+v err=%v", group, err)
 	}
 
 	// A source removed by the user stays removed even if the source row is later deleted.
@@ -344,8 +382,29 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 			removedSourcePreserved = true
 		}
 	}
-	if !removedSourcePreserved || group.Revision != 10 || group.FactsVersion != beforeFactsVersion+2 || len(group.InputDigest) != 64 {
+	if !removedSourcePreserved || group.Revision != 9 || group.FactsVersion != beforeFactsVersion+2 || len(group.InputDigest) != 64 {
 		t.Fatalf("source deletion overwrote removed lifecycle or bumped facts: %+v", group)
+	}
+
+	// Once every remaining active source is promoted, the group disappears from
+	// the active workspace while its member history remains readable.
+	for _, sourceID := range []string{sources[0].ID, sources[2].ID} {
+		if _, created, promoteErr := store.Promote(ctx, owner, sourceID, 0); promoteErr != nil || !created {
+			t.Fatalf("promote remaining group source %s: created=%t err=%v", sourceID, created, promoteErr)
+		}
+	}
+	listed, err = store.ListProductGroups(ctx, owner, 100, 0)
+	if err != nil || len(listed) != 0 {
+		t.Fatalf("group with no active collection sources must be hidden: groups=%+v err=%v", listed, err)
+	}
+	history, err := store.GetProductGroup(ctx, owner, group.ID)
+	if err != nil || len(history.Members) != 4 {
+		t.Fatalf("hidden group history must remain available: group=%+v err=%v", history, err)
+	}
+	for _, member := range history.Members {
+		if member.Lifecycle == "active" {
+			t.Fatalf("hidden group still has an active member: %+v", history.Members)
+		}
 	}
 }
 
@@ -413,15 +472,15 @@ func TestPostgresProductGroupDigestFailsClosedOnDirectInputChanges(t *testing.T)
 		t.Fatalf("Store update did not rebuild invalidated digest: group=%+v err=%v", group, err)
 	}
 
-	// Promotion is an effective-input-preserving lifecycle transition.
-	digest := group.InputDigest
+	// A direct SQL promotion must fail closed until the Store path rebuilds the
+	// digest; active -> transferred removes an AI input and cannot preserve it.
 	if _, err = store.DB.Exec(ctx, `UPDATE app.product_group_members
 		SET lifecycle='transferred' WHERE group_id=$1::uuid AND source_product_id=$2::uuid`, group.ID, sources[0].ID); err != nil {
 		t.Fatal(err)
 	}
 	group, err = store.GetProductGroup(ctx, owner, group.ID)
-	if err != nil || group.InputDigest != digest {
-		t.Fatalf("effective lifecycle transition invalidated digest: group=%+v err=%v", group, err)
+	if err != nil || group.InputDigest != "" {
+		t.Fatalf("direct promotion must invalidate the digest: group=%+v err=%v", group, err)
 	}
 
 	// Removing an effective member outside the Store API must fail closed.

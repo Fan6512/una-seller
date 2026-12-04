@@ -349,7 +349,7 @@ func (s *Store) ListWithInboxFilter(ctx context.Context, owner, query string, li
     (SELECT o.id::text FROM app.own_products o WHERE o.source_product_id=p.id AND o.owner_user_id=p.owner_user_id),
     (SELECT m.group_id::text FROM app.product_group_members m
       WHERE m.owner_user_id=p.owner_user_id AND m.source_product_id=p.id
-        AND m.lifecycle IN ('active','transferred') LIMIT 1)
+        AND m.lifecycle='active' LIMIT 1)
     FROM app.source_products p WHERE p.owner_user_id=$1 AND ($2='' OR p.title ILIKE '%'||$2||'%')
  AND (NOT $5::boolean OR NOT EXISTS(
    SELECT 1 FROM app.own_products own WHERE own.source_product_id=p.id AND own.owner_user_id=$1
