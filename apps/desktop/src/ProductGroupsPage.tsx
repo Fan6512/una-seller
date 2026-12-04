@@ -518,7 +518,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
                   disabled={saving || unknown} placeholder="粘贴供应商提供的产品资料、规格、材质、包装说明等原始信息" />
                 <small>{count(editor.procurement_raw_text)} / 20000</small>
               </label>
-              <p className="product-group-note">已确认事实由后续整理步骤生成；当前先保留原始采购资料，不会自动推断缺失参数。</p>
+              <p className="product-group-note">仅保存供应商原始资料；缺失参数不自动推断。</p>
               <div className="product-group-fields-grid">
                 <label className="product-group-field">包装重量（g）
                   <input inputMode="decimal" value={editor.package_weight_g} onChange={event => setEditor(value => ({ ...value, package_weight_g: event.target.value }))} disabled={saving || unknown} placeholder="例如 850" />
@@ -539,14 +539,14 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
             </fieldset>
             {validation && <p className="working-draft-error" role="alert">{validation}</p>}
             <div className="own-editor-actions">
-              <span>{dirty ? "有未保存修改" : "内容已保存"} · 修订 {group.revision} · 事实版本 {group.facts_version}</span>
+              <span>{dirty ? "有未保存修改" : "已保存"}</span>
               <button type="button" className="primary-button" disabled={!dirty || !valid || saving || unknown} onClick={() => void save()}>
                 {saving ? "保存中…" : "保存采购信息"}
               </button>
             </div>
             {status && <p role="status" className="workspace-feedback">{status}</p>}
             {unknown && <p role="alert" className="workspace-feedback">当前操作需要重新读取服务器状态。请先点击“重新读取核实”，勿重复提交。</p>}
-            <p className="product-group-note">删除同款组只解除成员关系；删除来源商品时，同款组会保留来源标题和图片快照。</p>
+            <p className="product-group-note">删除组仅解除关联；来源商品删除后仍保留标题和图片快照。</p>
           </div>}
       </section>
 
@@ -555,7 +555,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
           aria-labelledby="product-group-picker-title">
           <div className="product-group-picker-header">
             <div><h2 id="product-group-picker-title">{pickerMode === "create" ? "新建同款组" : "添加同款来源"}</h2>
-              <p>{pickerMode === "create" ? "选择 3–5 个 Amazon 采集商品建立关联，不会合并或删除原商品。" : "选择一个仍在采集箱的 Amazon 来源。已转入产品箱或已属于其他有效同款组的来源不能加入。"}</p></div>
+              <p>{pickerMode === "create" ? "选择 3–5 个 Amazon 商品建立同款关系；原商品不会合并或删除。" : "选择仍在采集箱、未转库且未分组的 Amazon 商品。"}</p></div>
             <button type="button" onClick={() => setPickerMode(null)} disabled={saving || unknown}>关闭</button>
           </div>
           {pickerMode === "create" && <label className="product-group-field">同款组名称
@@ -569,7 +569,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
           </label>
           {(pickerError || pickerNotice) && <p role="alert" className="workspace-feedback">{pickerError || pickerNotice}</p>}
           {pickerLoading && !pickerItems.length ? <div className="loading-state">正在读取采集商品…</div>
-            : !pickerItems.length ? <div className="empty-state"><h2>没有可选择的商品</h2><p>已转入产品箱或已属于其他有效同款组的来源会显示为禁用项；只有仍在采集箱且未分组的 Amazon 来源可以选择。</p></div>
+            : !pickerItems.length ? <div className="empty-state"><h2>没有可选择的商品</h2><p>只可选择仍在采集箱、未转库且未分组的 Amazon 商品。</p></div>
             : <div className="product-group-picker-grid">
               {pickerItems.map(item => {
                 const checked = pickerSelected.has(item.id);
