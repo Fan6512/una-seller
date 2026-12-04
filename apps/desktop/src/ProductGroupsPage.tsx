@@ -476,7 +476,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
           aria-labelledby="product-group-picker-title">
           <div className="product-group-picker-header">
             <div><h2 id="product-group-picker-title">{pickerMode === "create" ? "新建同款组" : "添加同款来源"}</h2>
-              <p>{pickerMode === "create" ? "选择 3–5 个 Amazon 采集商品建立关联，不会合并或删除原商品。" : "选择一个尚未转入产品箱的 Amazon 采集商品。"}</p></div>
+              <p>{pickerMode === "create" ? "选择 3–5 个 Amazon 采集商品建立关联，不会合并或删除原商品。" : "选择一个 Amazon 采集商品。已转入产品箱的来源仍可加入；已属于其他有效同款组的来源不能重复加入。"}</p></div>
             <button type="button" onClick={() => setPickerMode(null)} disabled={saving}>关闭</button>
           </div>
           {pickerMode === "create" && <label className="product-group-field">同款组名称
@@ -490,7 +490,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
           </label>
           {pickerError && <p role="alert" className="workspace-feedback">{pickerError}</p>}
           {pickerLoading && !pickerItems.length ? <div className="loading-state">正在读取采集商品…</div>
-            : !pickerItems.length ? <div className="empty-state"><h2>没有可选择的商品</h2><p>这里只显示尚未转入产品箱的 Amazon 采集商品。</p></div>
+            : !pickerItems.length ? <div className="empty-state"><h2>没有可选择的商品</h2><p>这里只显示 Amazon 采集商品；已转入产品箱的来源也可以加入同款组。</p></div>
             : <div className="product-group-picker-grid">
               {pickerItems.map(item => {
                 const checked = pickerSelected.has(item.id);
