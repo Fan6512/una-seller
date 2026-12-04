@@ -66,7 +66,9 @@ async function accountRequest<T>(
     const details = await response.json().catch(() => null) as { error?: string } | null;
     const message = response.status === 503 ? "云端密钥功能尚未启用或暂不可用"
       : response.status === 412 ? "请先保存服务配置再测试连接"
-        : response.status === 422 ? "服务商、地址、模型或密钥配置不符合规则"
+        : response.status === 422 ? (details?.error && details.error.length < 150
+            ? details.error
+            : "服务商、地址、模型或密钥配置不符合规则")
           : response.status === 429 ? "请求过于频繁，请稍后再试"
             : details?.error && details.error.length < 150 ? details.error
               : "服务配置操作失败（HTTP " + response.status + "）";
