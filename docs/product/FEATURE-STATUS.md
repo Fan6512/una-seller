@@ -4,7 +4,7 @@
 >
 > 产品范围：Mercado Libre CBT 跨境运营 ERP。核心链路：商品采集 → 工作稿/产品箱 → AI 整理 → CBT 刊登 → 已刊登管理 → 订单、物流、售后与财务。Amazon 等平台主要作为采集来源。
 >
-> **状态统计：85 个固定功能 ID。** 当前状态与执行顺序只以本文件为准；重整前历史快照见 [2026-12-03 归档](FEATURE-STATUS-ARCHIVE-20261203.md) 和 [2026-11-30 归档](FEATURE-STATUS-ARCHIVE-20261130.md)。
+> **状态统计：86 个固定功能 ID。** 当前状态与执行顺序只以本文件为准；重整前历史快照见 [2026-12-03 归档](FEATURE-STATUS-ARCHIVE-20261203.md) 和 [2026-11-30 归档](FEATURE-STATUS-ARCHIVE-20261130.md)。
 
 ## 0. 项目当前快照
 
@@ -16,7 +16,7 @@
 | 版权权利人 | 范宾朋（FAN BINPENG） |
 | 组织迁移 / Blacksmith | 负责人已决定暂不迁移，暂不接入 Blacksmith；继续使用个人仓库与现有 GitHub Actions |
 | main | #155 FIN-02A V3、#157 Webhook 诊断补丁、#158 商品工作台 V2.2 阶段0、#159 FIN-02A Collector 竞争修复、#162 FIN-02A 账单证据一致性修复、#161 WB-04 同款组基础模型及 #163 AI-CORE 最小基础层均已合并；当前业务代码审计基线 `b5d15ecf5937b33fb126b51f77942e1a7bfd480a`。#161 生产迁移0032仍未执行；#162 待生产验收；#163 未调用真实 Provider、未部署。 |
-| 最近已核实 CI | #163 最终 PR HEAD `f80172c7` 的 [PR CI 47308620569](https://github.com/Fan6512/una-seller/actions/runs/47308620569) SUCCESS（Go Backend 全量测试/build、Desktop、Browser Extension PASS；PG17 集成测试包含于 Go 测试，停库/重启持久化专项按无迁移范围跳过）；Windows workflow 47308620566 SUCCESS（scope PASS，实际构建按门禁跳过）。合并后 Main CI [47309530902](https://github.com/Fan6512/una-seller/actions/runs/47309530902) 正在运行。#161 Main CI 47307135077 SUCCESS；#162 PR CI 47252198166、Main CI 47255211521 均 SUCCESS。 |
+| 最近已核实 CI | #163 最终 PR HEAD `f80172c7` 的 [PR CI 47308620569](https://github.com/Fan6512/una-seller/actions/runs/47308620569) SUCCESS（Go Backend 全量测试/build、Desktop、Browser Extension PASS；PG17 集成测试包含于 Go 测试，停库/重启持久化专项按无迁移范围跳过）；Windows workflow 47308620566 SUCCESS（scope PASS，实际构建按门禁跳过）。合并后 Main CI [47309530902](https://github.com/Fan6512/una-seller/actions/runs/47309530902) SUCCESS；台账更新前主线文档提交 `e46e1ec2` 的 Main CI [47309734571](https://github.com/Fan6512/una-seller/actions/runs/47309734571) SUCCESS。#161 Main CI 47307135077 SUCCESS；#162 PR CI 47252198166、Main CI 47255211521 均 SUCCESS。 |
 | WH-03/WH-06 Hotfix Linux CI | [Run 46806370917](https://github.com/Fan6512/una-seller/actions/runs/46806370917) SUCCESS；固定源码 fdc32671，Artifact 15568793531，二进制 SHA 与本次 FIN-02A 部署前运行文件一致；当前生产身份见下行 |
 | 生产后端 | 当前运行 #159 独立候选 `77566cbd1bfcc8bb377fb7067785ddab34f10d89`，Artifact 15735039356，二进制 SHA256 `22fc04fc86a51426dae3c8bce3b4d4729ab81833cc5bdbc1d8fb31c2ab3c0ea4`；PID 995488、NRestarts=0。本机/公网 healthz 200、匿名 stores/collections 401。2026-12-03 23:21:42 部署；T+0/5/15/30/60/120 全部 PASS。api.env SHA256 `02211663004d1ba3d5c479322756c40d863314a07935850b63d1b3e4c66345b7`、unit/effective unit/运行环境指纹均前后不变；Collector=1、FX=1、Webhook=1、compensation=1、missed-feeds replay=0。未执行迁移，未修改环境变量或 unit。 |
 | 桌面客户端 | V0.8.0 签名测试版已发布；V0.9.0 版本文件已合并，但签名构建、Tag、Release/OTA 按负责人决定暂缓 |
@@ -280,8 +280,8 @@
 ## 6. 最近变更记录
 
 | 日期（北京时间） | 变更 |
-| 2026-12-04 20:25 | 新增 WB-06「Mercado Libre 独立 seller_id 商品一次性导入账号级产品库」并完成只读代码/API 审查；同步更新 WB-02 的 OwnProduct 加入时间筛选要求。确认 `created_at` 已存在且应用编辑不修改；列表/API/UI 缺少时间字段与筛选。确认导入必须使用独立来源身份映射、补取官方商品描述、按 Legacy CBT parent / UP Family 聚合，并依赖 IMG-01A–D 保存独立图片资产；导入只创建账号级 OwnProduct，不触发目标店铺刊登。主线业务基线 `b5d15ecf` / 文档提交 `e46e1ec2` 的 Main CI Run 47309734571 SUCCESS。本轮只读审查与台账更新；无业务代码、迁移、生产 DB、真实 API、图片上传或刊登操作。 |
 |---|---|
+| 2026-12-04 20:25 | 新增 WB-06「Mercado Libre 独立 seller_id 商品一次性导入账号级产品库」并完成只读代码/API 审查；同步更新 WB-02 的 OwnProduct 加入时间筛选要求。确认 `created_at` 已存在且应用编辑不修改；列表/API/UI 缺少时间字段与筛选。确认导入必须使用独立来源身份映射、补取官方商品描述、按 Legacy CBT parent / UP Family 聚合，并依赖 IMG-01A–D 保存独立图片资产；导入只创建账号级 OwnProduct，不触发目标店铺刊登。主线业务基线 `b5d15ecf` / 台账更新前文档提交 `e46e1ec2` 的 Main CI Run 47309734571 SUCCESS；本次仅文档变更，提交后 CI 未核验。本轮无业务代码、迁移、生产 DB、真实 API、图片上传或刊登操作。 |
 | 2026-12-04 17:46 | AI-CORE #163 按负责人授权完成 Squash Merge，merge commit `b5d15ecf5937b33fb126b51f77942e1a7bfd480a`。PR 最终 HEAD `f80172c7` 已同步 #161 最新 main（ahead 19 / behind 0）；标准 CI 47308620569 SUCCESS（Go Backend gofmt/vet/全量测试/build、Desktop、Browser Extension PASS；PG17 集成覆盖，停库/重启持久化专项因无迁移变更按 scope 跳过），Windows workflow 47308620566 SUCCESS（scope PASS，实际构建按门禁跳过）。无新增 API endpoint、数据库迁移或凭据存储；未真实调用 Provider、未部署、未产生外部费用。合并后 Main CI 47309530902 正在运行。 |
 | 2026-12-04 17:31 | PR #163 已同步 #161 最新 main：以 main `93d688f9` 为第二父提交创建 merge commit `12818cf96added80289951c2f37399b3c55cea1f`，保留 AI-CORE 功能提交，并合并 #161 的 product-groups 路由、HTTP API 与 WB-04 台账；PR compare 为 ahead 18 / behind 0、GitHub mergeable=true。新 HEAD 标准 CI Run 47308428993、Windows workflow 47308429029 已启动；保持 Draft，待两项 CI 完成及最终独立复审。未部署、未真实调用 Provider、未产生外部费用。 |
 | 2026-12-04 17:29 | #161 WB-04 同款组基础模型按负责人授权 Squash Merge，merge commit `93d688f9a1a6e66c477c9f2bf8e6e1f9fc1a6e23`；PR HEAD `cefd4631` 的标准 CI 47304084056、Windows scope workflow 47304084083 均 SUCCESS，合并后 Main CI 47307135077 SUCCESS。规则 A、PG17 回归及桌面工作区代码已进入 main。生产迁移0032、生产部署、客户端签名构建及 OTA 均未批准、未执行。#162 已于此前合并（`57566fcd`）；现推进 #163 AI-CORE 同步 main 与最终复审。 |
