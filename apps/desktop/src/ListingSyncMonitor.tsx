@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { listingErrorMessage, storeRequest, type ListingSyncTask } from "./stores";
+import { listingSyncAggregateProgress } from "./listingSyncProgress";
 import { useOperationFeedback } from "./operationFeedbackContext";
 
 type FeedbackTaskHandle = {
@@ -166,16 +167,8 @@ export default function ListingSyncMonitor() {
 
           const activeTasks = group.filter(tracked);
           const executingTasks = activeTasks.filter(executing);
-          // A parent run must use one unit across every child scope. While any
-          // scope is still discovering IDs, aggregate discovery counts only.
-          const scanning = group.some(task => !task.scan_complete);
-          const knownTotals = group.every(task => {
-            const value = task.total ?? (task.scan_complete ? task.discovered : null);
-            return value !== null && Number.isFinite(value) && value >= 0;
-          });
-          const total = group.reduce((sum, task) => sum + (task.total ?? (task.scan_complete ? task.discovered : 0)), 0);
-          const count = group.reduce((sum, task) => sum + (scanning ? task.discovered : task.processed), 0);
-          const progress = knownTotals && total > 0 ? Math.min(0.99, Math.max(0, count) / total) : undefined;
+          const aggregate = listingSyncAggregateProgress(group);
+          const { scanning, current: count, total, percent: progress } = aggregate;
           const needsReview = activeTasks.some(task => task.state === "needs_review");
           const rateLimited = activeTasks.some(task => task.state === "retry_wait" && task.error_code === "listing_rate_limited");
           const retrying = activeTasks.some(task => task.state === "retry_wait");
@@ -204,7 +197,7 @@ export default function ListingSyncMonitor() {
             : [
               "全店全站点",
               "范围 " + completedScopes + "/" + group.length,
-              (detailProcessing ? "处理 " : "发现 ") + count + "/" + (knownTotals ? total : "未知"),
+              (detailProcessing ? "处理 " : "发现 ") + count + "/" + (total !== null ? total : "未知"),
               "保存 " + saved,
               ...(skipped > 0 ? ["跳过 " + skipped] : []),
               ...(partial > 0 ? ["部分响应 " + partial] : []),

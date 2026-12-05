@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { recordCacheHit } from "./DevelopmentDiagnostics";
 import { cachedListingPage, cachedStores, ensureStoreConnection, invalidateListingPages, listingAccessDenied, listingErrorMessage, listStores, loadListingPage, storeRequest, watchStoreList, readableStoreError, StoreRequestError, type ListingInitializationStatus, type ListingPage, type ListingSyncTask, type Review, type StoreConnection, type StoreMarketplace } from "./stores";
 import PublishedListingView, { type PublishedViewMode } from "./PublishedListingView";
-import { listingSyncProgress } from "./listingSyncProgress";
+import { listingSyncAggregateProgress, listingSyncProgress } from "./listingSyncProgress";
 import { usePublishedDraftGuard } from "./publishedDraftGuard";
 
 const eligibleStores = (items: StoreConnection[]) =>
@@ -206,9 +206,12 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
         : status?.state === "needs_review" ? "初始化暂停，等待人工核实"
           : status?.state === "retry_wait" ? "初始化等待自动重试"
             : status ? "正在初始化全店商品" : "尚未初始化";
-  const scanning = Boolean(status?.items.some(item => !item.scan_complete));
-  const progressValue = status ? (scanning ? status.discovered : status.processed) : 0;
-  const progress = status ? listingSyncProgress(progressValue, status.total, status.state === "completed") : null;
+  const aggregate = status ? listingSyncAggregateProgress(status.items) : null;
+  const scanning = aggregate?.scanning ?? false;
+  const progressValue = aggregate?.current ?? 0;
+  const progress = status
+    ? listingSyncProgress(progressValue, aggregate?.total ?? status.total, status.state === "completed")
+    : null;
   const progressLabel = status
     ? (scanning ? "发现 " : "处理 ") + progressValue +
       (status.total != null && status.total > 0 ? "/" + status.total : " 件")

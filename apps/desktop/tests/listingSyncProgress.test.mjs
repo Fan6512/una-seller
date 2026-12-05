@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { listingSyncProgress } from "../src/listingSyncProgress.ts";
+import { listingSyncAggregateProgress, listingSyncProgress } from "../src/listingSyncProgress.ts";
 
 test("listing sync progress is accurate and bounded", () => {
   assert.deepEqual(listingSyncProgress(25, 100), { current: 25, total: 100, percent: 25 });
@@ -20,4 +20,23 @@ test("an unfinished scan or processing task never reports completion", () => {
   assert.equal(listingSyncProgress(100, 100)?.percent, 99);
   assert.equal(listingSyncProgress(100, 100, false)?.percent, 99);
   assert.equal(listingSyncProgress(100, 100, true)?.percent, 100);
+});
+
+test("multi-site progress uses one phase across scanning and processing scopes", () => {
+  const progress = listingSyncAggregateProgress([
+    { scan_complete: true, discovered: 100, processed: 1, total: 100 },
+    { scan_complete: false, discovered: 80, processed: 0, total: 100 },
+  ]);
+  assert.deepEqual(progress, { scanning: true, current: 180, total: 200, percent: 0.9 });
+});
+
+test("aggregate progress waits for every unfinished scope to report a total", () => {
+  const progress = listingSyncAggregateProgress([
+    { scan_complete: true, discovered: 100, processed: 50, total: 100 },
+    { scan_complete: false, discovered: 20, processed: 0, total: null },
+  ]);
+  assert.equal(progress.scanning, true);
+  assert.equal(progress.current, 120);
+  assert.equal(progress.total, null);
+  assert.equal(progress.percent, undefined);
 });
