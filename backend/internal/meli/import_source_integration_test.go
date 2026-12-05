@@ -35,6 +35,9 @@ func TestImportSourceGETTransportEvidence(t *testing.T) {
 			<-r.Context().Done()
 			return
 		}
+		if status.Load() == http.StatusTooManyRequests {
+			w.Header().Set("Retry-After", "0")
+		}
 		w.WriteHeader(int(status.Load()))
 		fmt.Fprint(w, `{"id":"U1"}`)
 	}))
@@ -146,5 +149,67 @@ func TestReadImportSourceAuthorizationAndSnapshot(t *testing.T) {
 	changed.Store(true)
 	if got, err := s.ReadImportSource(ctx, owner, store, scope, "MLB1"); !errors.Is(err, ErrListingAuthorizationChanged) || got.Key.ID != "" {
 		t.Fatalf("changed authorization returned source: %+v, %v", got, err)
+	}
+}
+
+
+func TestImportSourceGETRequestBudget(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		fmt.Fprint(w, `{"id":"U1"}`)
+	}))
+	defer server.Close()
+	s := Service{apiURL: server.URL, client: server.Client()}
+	s.importSourceRequests.interval = time.Nanosecond
+	get := s.importSourceGetter(context.Background(), "synthetic")
+	var raw json.RawMessage
+	for i := 0; i < maxImportSourceCalls; i++ {
+		if err := get("/ok", &raw); err != nil {
+			t.Fatalf("request %d/%d: %v", i+1, maxImportSourceCalls, err)
+		}
+	}
+	if err := get("/must-not-run", &raw); !errors.Is(err, ErrImportSourceBudgetExceeded) {
+		t.Fatalf("request budget did not fail closed: %v", err)
+	}
+	if got := calls.Load(); got != maxImportSourceCalls {
+		t.Fatalf("upstream calls=%d, want exactly %d", got, maxImportSourceCalls)
+	}
+}
+
+func TestImportSourceRequestGatePacesAndHonorsRetryAfter(t *testing.T) {
+	gate := importSourceRequestGate{interval: 25 * time.Millisecond}
+	ctx := context.Background()
+	if err := gate.acquire(ctx); err != nil {
+		t.Fatal(err)
+	}
+	gate.release(http.StatusOK, "")
+	started := time.Now()
+	if err := gate.acquire(ctx); err != nil {
+		t.Fatal(err)
+	}
+	paced := time.Since(started)
+	gate.release(http.StatusOK, "")
+	if paced < 15*time.Millisecond {
+		t.Fatalf("request pacing too short: %s", paced)
+	}
+	if err := gate.acquire(ctx); err != nil {
+		t.Fatal(err)
+	}
+	gate.release(http.StatusTooManyRequests, "1")
+	started = time.Now()
+	if err := gate.acquire(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cooldown := time.Since(started)
+	gate.release(http.StatusOK, "")
+	if cooldown < 900*time.Millisecond {
+		t.Fatalf("Retry-After cooldown too short: %s", cooldown)
+	}
+	now := time.Now()
+	want := now.Add(10 * time.Second)
+	got := importSourceRetryDeadline(want.UTC().Format(http.TimeFormat), now)
+	if got.Sub(want) > time.Second || want.Sub(got) > time.Second {
+		t.Fatalf("HTTP-date Retry-After mismatch: got %s want %s", got, want)
 	}
 }

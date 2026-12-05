@@ -53,6 +53,7 @@ type Service struct {
 	orderNextRequest time.Time
 	orderNextSearch  time.Time
 	orderRetryUntil  time.Time
+	importSourceRequests importSourceRequestGate
 	probeMu          sync.Mutex
 	probeNext        map[string]time.Time
 

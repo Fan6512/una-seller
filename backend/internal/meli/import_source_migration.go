@@ -37,6 +37,9 @@ func readImportMigration(parent ImportSourceItem, get importGetter) (*ImportSour
 	if migration.LegacyParent != parent.ID || migration.Site != "CBT" {
 		return nil, ErrListingIdentity
 	}
+	// Official UPTIN docs specify HTTP 200 + null root timestamps + [] for a
+	// not-yet-started migration. Missing fields, HTTP 400 (migration pending),
+	// 404 and other errors are not proof of a Legacy item and fail closed.
 	if migration.Variants == nil || len(migration.Completed) == 0 || len(migration.Activated) == 0 {
 		return nil, ErrImportMigrationPending
 	}

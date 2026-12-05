@@ -143,12 +143,24 @@ func (s *Service) ReadImportSource(ctx context.Context, owner, store string, sco
 
 type importGetter func(path string, target any) error
 
+const maxImportSourceCalls = 200
+
 func (s *Service) importSourceGetter(ctx context.Context, token string) importGetter {
-	// Bound cumulative response size in addition to listingGET's per-response cap.
-	total := 0
+	// Bound request count and cumulative response size. The Service-level gate
+	// serializes source reads, paces requests and preserves Retry-After cooldown.
+	total, calls := 0, 0
 	return func(path string, target any) error {
+		if calls >= maxImportSourceCalls {
+			return ErrImportSourceBudgetExceeded
+		}
+		calls++
+		if err := s.importSourceRequests.acquire(ctx); err != nil {
+			return err
+		}
 		var raw json.RawMessage
-		status, err := s.listingGET(ctx, token, path, &raw, nil)
+		var timing listingGETTiming
+		status, err := s.listingGET(ctx, token, path, &raw, &timing)
+		s.importSourceRequests.release(status, timing.retryAfter)
 		if err != nil {
 			return err
 		}
@@ -173,6 +185,10 @@ func importParent(item ImportSourceItem) (string, error) {
 	}
 	return id, nil
 }
+
+// expectedCBTParentUPID follows Mercado Libre official CBT UP response examples:
+// parent_user_product_id is "CBT" + siteless_user_product_id (for example CBTU...).
+func expectedCBTParentUPID(siteless string) string { return "CBT" + siteless }
 
 func importUPHint(item ImportSourceItem) bool {
 	return item.UP != "" || item.Siteless != "" || item.Family != "" || item.SiteFamily != "" || item.FamilyName != "" || slices.Contains(item.Tags, "user_product_listing")
@@ -448,7 +464,7 @@ func readImportSourceMode(owner, merchant string, markets []Marketplace, scope L
 			if m.Owner.String() != merchant || m.Site != "CBT" || m.Siteless != id || !listingID.MatchString(m.Item) || !strings.HasPrefix(m.Item, "CBT") {
 				return ImportSource{}, ErrListingIdentity
 			}
-			if (m.UP != "" && m.UP != "CBT"+id) || (m.ParentUP != "" && m.ParentUP != "CBT"+id) {
+			if (m.UP != "" && m.UP != expectedCBTParentUPID(id)) || (m.ParentUP != "" && m.ParentUP != expectedCBTParentUPID(id)) {
 				return ImportSource{}, ErrListingIdentity
 			}
 			if _, exists := rootOwners[m.Item]; exists {
@@ -460,7 +476,7 @@ func readImportSourceMode(owner, merchant string, markets []Marketplace, scope L
 				return ImportSource{}, err
 			}
 			if root.Site != "CBT" || root.Seller.String() != merchant || (root.Siteless != "" && root.Siteless != id) ||
-				(root.UP != "" && root.UP != "CBT"+id) || (root.Family != "" && root.Family.String() != familyID) {
+				(root.UP != "" && root.UP != expectedCBTParentUPID(id)) || (root.Family != "" && root.Family.String() != familyID) {
 				return ImportSource{}, ErrListingIdentity
 			}
 			variant.Parents = append(variant.Parents, root)
@@ -503,6 +519,6 @@ func validImportLink(link importLink, item ImportSourceItem, root, merchant, up 
 		(link.UP == "" || (up != "" && link.UP == item.UP)) &&
 		(link.Parent == "" || link.Parent == root) &&
 		(link.ParentSeller == "" || link.ParentSeller.String() == merchant) &&
-		(link.ParentUP == "" || (up != "" && link.ParentUP == "CBT"+up)) &&
+		(link.ParentUP == "" || (up != "" && link.ParentUP == expectedCBTParentUPID(up))) &&
 		(link.Siteless == "" || link.Siteless == up)
 }

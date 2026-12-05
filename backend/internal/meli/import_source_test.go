@@ -136,9 +136,6 @@ func TestImportSourceUnresolvedUPDoesNotFallBackToLegacy(t *testing.T) {
 	if _, err := readImportSource("owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM11", get); !errors.Is(err, ErrImportSourceIncomplete) {
 		t.Fatalf("unresolved UP accepted: %v", err)
 	}
-	if (ImportSourceKey{"owner", "100", "up", "500"}) == (ImportSourceKey{"owner", "200", "up", "500"}) {
-		t.Fatal("independent merchants must remain independent")
-	}
 }
 
 func importTestMarkets() []Marketplace {
