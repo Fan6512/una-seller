@@ -959,7 +959,6 @@ func TestListingTaskShutdownCleanupIsLeaseFenced(t *testing.T) {
 	}
 }
 
-
 func TestListingWorkerCancellationReleasesLeaseInPostgres(t *testing.T) {
 	s, db, owner, store := setupRefreshTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
