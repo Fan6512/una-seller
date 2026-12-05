@@ -2,8 +2,8 @@ package collections
 
 import (
 	"context"
-	"encoding/json"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 
 	"github.com/jackc/pgx/v5"
@@ -11,11 +11,11 @@ import (
 
 // ProductGroupAIMember contains only the source facts approved for group copy generation.
 type ProductGroupAIMember struct {
-	ID             string   `json:"id"`
+	ID              string   `json:"id"`
 	SourceProductID string   `json:"source_product_id"`
-	SourceTitle    string   `json:"source_title"`
-	Description    string   `json:"description"`
-	BulletPoints   []string `json:"bullet_points"`
+	SourceTitle     string   `json:"source_title"`
+	Description     string   `json:"description"`
+	BulletPoints    []string `json:"bullet_points"`
 }
 
 type ProductGroupAIInput struct {
