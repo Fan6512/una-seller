@@ -33,7 +33,7 @@ export default function BackgroundTaskIsland() {
   return <div className="background-task-island">
     <button type="button" className={"background-task-trigger" + (attention ? " has-attention" : "")}
       aria-expanded={open} aria-controls="background-task-popover"
-      aria-label={tasks.length ? "后台任务：" + label : "后台任务"}>
+      aria-label={tasks.length ? "后台任务：" + label : "后台任务"} onClick={() => setOpen(value => !value)}>
       {tasks.length === 1 && single?.status === "running"
         ? <span className="background-task-spinner" aria-hidden="true" />
         : <span className="background-task-symbol" aria-hidden="true">{attention ? "!" : "↗"}</span>}
