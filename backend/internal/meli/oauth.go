@@ -55,6 +55,7 @@ type Service struct {
 	orderRetryUntil  time.Time
 	probeMu          sync.Mutex
 	probeNext        map[string]time.Time
+	listingWorkerRequests listingWorkerRequestGate
 
 	sharedOrderCoordination bool
 }

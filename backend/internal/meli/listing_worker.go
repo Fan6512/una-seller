@@ -6,33 +6,46 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
-// RunListingWorker is a single bounded loop per API instance. Task leases
-// prevent duplicate claims for the same child task, but do not impose a shared
-// API rate limit across instances. Keep one worker instance enabled until a
-// database-wide limiter is introduced.
+// RunListingWorker runs one bounded worker process with two scope slots.
+// Both goroutines share the same request gate and upstream cooldown; the
+// database claim excludes a scope that already has an active lease.
 func (s *Service) RunListingWorker(ctx context.Context, logger *log.Logger) {
 	if logger == nil {
 		logger = log.Default()
 	}
-	for {
-		if err := s.runListingTaskStep(ctx); err != nil && !errors.Is(err, context.Canceled) {
-			logger.Printf("listing sync worker step failed: %s", listingWorkerErrorCode(err))
-		}
-		// Delay after each completed step, not on a fixed ticker: if a network
-		// request takes longer than one second, the next step must still wait.
-		timer := time.NewTimer(time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
+	if ctx.Err() != nil {
+		return
 	}
+	var workers sync.WaitGroup
+	for i := 0; i < listingWorkerMaxInFlight; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for ctx.Err() == nil {
+				worked, err := s.runListingTaskStep(ctx, logger)
+				if err != nil && !errors.Is(err, context.Canceled) {
+					logger.Printf("listing sync worker step failed: %s", listingWorkerErrorCode(err))
+				}
+				if !worked || err != nil {
+					timer := time.NewTimer(time.Second)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						return
+					case <-timer.C:
+					}
+				}
+			}
+		}()
+	}
+	<-ctx.Done()
+	workers.Wait()
 }
 
 func listingWorkerErrorCode(err error) string {
@@ -50,77 +63,112 @@ func listingWorkerErrorCode(err error) string {
 	}
 }
 
-func (s *Service) runListingTaskStep(parent context.Context) error {
-	claim, err := s.claimListingTask(parent)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+func (s *Service) runListingTaskStep(parent context.Context, logger *log.Logger) (worked bool, err error) {
+	if logger == nil {
+		logger = log.Default()
 	}
-	if err != nil {
-		return err
+	started := time.Now()
+	phase := "claim"
+	var claimDuration, authorizeDuration, persistDuration time.Duration
+	var timing listingGETTiming
+	defer func() {
+		if !worked {
+			return
+		}
+		result := "ok"
+		if err != nil {
+			result = listingWorkerErrorCode(err)
+		}
+		logger.Printf("listing sync step result=%s phase=%s claim_ms=%d authorize_ms=%d gate_wait_ms=%d provider_headers_ms=%d provider_body_ms=%d provider_decode_ms=%d provider_status=%d persist_ms=%d total_ms=%d failed_phase=%s",
+			result, phase, claimDuration.Milliseconds(), authorizeDuration.Milliseconds(), timing.gateWait.Milliseconds(),
+			timing.request.Milliseconds(), timing.body.Milliseconds(), timing.decode.Milliseconds(), timing.httpStatus,
+			persistDuration.Milliseconds(), time.Since(started).Milliseconds(), timing.failedPhase)
+	}()
+
+	claimStarted := time.Now()
+	claim, claimErr := s.claimListingTask(parent)
+	claimDuration = time.Since(claimStarted)
+	if errors.Is(claimErr, pgx.ErrNoRows) {
+		return false, nil
 	}
+	if claimErr != nil {
+		return false, claimErr
+	}
+	worked = true
 	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
 	defer cancel()
+	ctx = withListingWorkerRequestGate(ctx)
 
-	row, auth, err := s.authorizeListingTask(ctx, claim)
-	if err != nil {
-		if permanentListingTaskAuthError(err) {
-			return s.failListingTask(ctx, claim, listingWorkerErrorCode(err))
+	phase = "authorize"
+	authorizeStarted := time.Now()
+	row, auth, authErr := s.authorizeListingTask(ctx, claim)
+	authorizeDuration = time.Since(authorizeStarted)
+	if authErr != nil {
+		if permanentListingTaskAuthError(authErr) {
+			phase = "authorization_failure"
+			persistStarted := time.Now()
+			err = s.failListingTask(ctx, claim, listingWorkerErrorCode(authErr))
+			persistDuration = time.Since(persistStarted)
+			return true, err
 		}
-		return s.retryListingTask(ctx, claim, listingRetryDelay(claim.Failures, ""), "listing_authorization_temporary")
+		phase = "authorization_retry"
+		persistStarted := time.Now()
+		err = s.retryListingTask(ctx, claim, listingRetryDelay(claim.Failures, ""), "listing_authorization_temporary")
+		persistDuration = time.Since(persistStarted)
+		return true, err
 	}
 
-	// A worker that lost its lease cannot know whether the previous scan
-	// response was committed. Re-start discovery and rely on unique IDs.
 	if claim.Reclaimed && !claim.ScanComplete {
-		if err := s.resetListingTaskScan(ctx, claim, row); err != nil {
-			return s.failListingTask(ctx, claim, "listing_scan_recovery_failed")
+		phase = "scan_recovery"
+		persistStarted := time.Now()
+		err = s.resetListingTaskScan(ctx, claim, row)
+		persistDuration = time.Since(persistStarted)
+		if err != nil {
+			return true, s.failListingTask(ctx, claim, "listing_scan_recovery_failed")
 		}
-		return nil
+		return true, nil
 	}
 
 	if !claim.ScanComplete {
-		var timing listingGETTiming
+		phase = "scan"
 		page, fetchErr := s.fetchListingScanPage(ctx, auth.AccessToken, claim.Seller, claim.ScrollID, &timing)
+		persistStarted := time.Now()
 		if fetchErr != nil {
-			return s.handleListingTaskFailure(ctx, claim, row, fetchErr, &timing)
+			err = s.handleListingTaskFailure(ctx, claim, row, fetchErr, &timing)
+		} else {
+			err = s.stageListingTaskPage(ctx, claim, row, page)
 		}
-		if err := s.stageListingTaskPage(ctx, claim, row, page); err != nil {
-			return err
-		}
-		return nil
+		persistDuration = time.Since(persistStarted)
+		return true, err
 	}
 
-	id, err := s.nextListingTaskItem(ctx, claim)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return s.completeListingTask(ctx, claim, row)
-	}
-	if err != nil {
-		return s.retryListingTask(ctx, claim, listingRetryDelay(claim.Failures, ""), "listing_queue_read_failed")
+	id := claim.NextItem
+	if id == "" {
+		phase = "complete"
+		persistStarted := time.Now()
+		err = s.completeListingTask(ctx, claim, row)
+		persistDuration = time.Since(persistStarted)
+		return true, err
 	}
 
-	// Keep the existing conservative request pacing. Detail requests are
-	// deliberately one-at-a-time and never held inside a database transaction.
-	timer := time.NewTimer(250 * time.Millisecond)
-	select {
-	case <-ctx.Done():
-		timer.Stop()
-		return ctx.Err()
-	case <-timer.C:
-	}
-	var timing listingGETTiming
+	phase = "detail"
 	item, reason, fetchErr := s.fetchListingDetail(ctx, auth.AccessToken, claim.Seller, claim.Scope, id, &timing)
+	persistStarted := time.Now()
 	if fetchErr != nil {
 		if fetchErr == ListingPlatformError(http.StatusNotFound) {
 			now := time.Now()
-			return s.saveListingTaskItem(ctx, claim, row, id, nil, &now)
-		}
-		if reason != "" {
+			err = s.saveListingTaskItem(ctx, claim, row, id, nil, &now)
+		} else if reason != "" {
 			review := &ListingReview{ListingID: id, Reason: reason, Skippable: reason == "detail_field_format"}
-			return s.reviewListingTask(ctx, claim, row, review, reason)
+			err = s.reviewListingTask(ctx, claim, row, review, reason)
+		} else {
+			err = s.handleListingTaskFailure(ctx, claim, row, fetchErr, &timing)
 		}
-		return s.handleListingTaskFailure(ctx, claim, row, fetchErr, &timing)
+	} else {
+		err = s.saveListingTaskItem(ctx, claim, row, id, &item, nil)
 	}
-	return s.saveListingTaskItem(ctx, claim, row, id, &item, nil)
+	persistDuration = time.Since(persistStarted)
+	return true, err
 }
 
 func (s *Service) authorizeListingTask(ctx context.Context, c listingTaskClaim) (tokenSnapshot, AuthorizedStore, error) {

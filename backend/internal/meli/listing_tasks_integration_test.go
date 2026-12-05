@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func insertListingTaskFixture(ctx context.Context, s *Service, owner, store string, scope ListingScope) (string, error) {
@@ -581,5 +583,38 @@ func TestListingRetryDelay(t *testing.T) {
 	}
 	if got := listingRetryDelay(0, "invalid"); got != time.Second {
 		t.Fatalf("invalid Retry-After fallback = %s, want 1s", got)
+	}
+}
+
+func TestListingWorkerClaimsAtMostTwoDifferentScopes(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET marketplaces=$2::jsonb
+		WHERE id=$1::uuid`, store, `[{"user_id":987654,"site_id":"MLB","logistic_type":"remote"},{"user_id":987655,"site_id":"MLM","logistic_type":"remote"}]`); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []ListingScope{{Site: "MLB", Logistic: "remote"}, {Site: "MLM", Logistic: "remote"}} {
+		id, err := insertListingTaskFixture(ctx, s, owner, store, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET next_due_at='-infinity' WHERE id=$1::uuid`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := s.claimListingTask(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.claimListingTask(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Scope == second.Scope || first.Store != second.Store {
+		t.Fatalf("parallel claims must be distinct scopes of the same store: first=%+v second=%+v", first.Scope, second.Scope)
+	}
+	if _, err := s.claimListingTask(ctx); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("claimed more than two in-flight scopes: %v", err)
 	}
 }
