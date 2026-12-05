@@ -15,6 +15,12 @@ const reviewReasons: Record<string, string> = {
   search_identity_mismatch: "搜索归属与授权范围不一致",
   listing_scan_incomplete: "平台报告的商品总数尚未全部发现，已暂停以防漏同步",
 };
+function listingRetryReason(errorCode: string) {
+  if (!errorCode) return "";
+  if (errorCode === "listing_scan_incomplete") return "商品总数未对齐，正在重新扫描";
+  return listingErrorMessage(errorCode);
+}
+
 const pageSize = 20;
 type BeginSync = () => (() => void) | undefined;
 
@@ -195,7 +201,10 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
     if (item.state === "completed") return "已完成";
     if (item.state === "failed") return "失败 · " + listingErrorMessage(item.error_code);
     if (item.state === "needs_review") return "待核实";
-    if (item.state === "retry_wait") return "等待重试";
+    if (item.state === "retry_wait") {
+      const reason = listingRetryReason(item.error_code);
+      return "等待重试" + (reason ? " · " + reason : "");
+    }
     if (item.state === "running") return item.scan_complete ? "处理中" : "扫描中";
     return "排队中";
   }
@@ -464,6 +473,7 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
       </div>}
       {task.state === "needs_review" && <span>{task.review?.reason ? reviewReasons[task.review.reason] ?? task.review.reason : listingErrorMessage(task.error_code)}</span>}
       {task.state === "failed" && <span>{listingErrorMessage(task.error_code)}</span>}
+      {task.state === "retry_wait" && !!task.error_code && <span>{listingRetryReason(task.error_code)}</span>}
       {taskActive && <span>后台运行 · 关闭客户端不影响同步</span>}
     </div>}
     {notice && <p role="status">{notice}</p>}
