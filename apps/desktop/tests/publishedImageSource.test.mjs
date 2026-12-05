@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { publishedCardImageUrl } from "../src/publishedImageSource.ts";
+import { publishedCardImageFallbackUrl, publishedCardImageUrl } from "../src/publishedImageSource.ts";
 
 test("published card prefers the official picture URL over the low-resolution thumbnail", () => {
   assert.equal(publishedCardImageUrl({
@@ -23,8 +23,7 @@ test("published card omits invalid or insecure image sources", () => {
   }), undefined);
 });
 
-test("published card keeps a distinct HTTPS thumbnail as runtime fallback", async () => {
-  const { publishedCardImageFallbackUrl } = await import("../src/publishedImageSource.ts");
+test("published card keeps a distinct HTTPS thumbnail as runtime fallback", () => {
   const item = {
     secure_thumbnail: "https://img.example/thumbnail.jpg",
     pictures: [{ id: "1", secure_url: "https://img.example/picture.jpg" }],
@@ -33,8 +32,7 @@ test("published card keeps a distinct HTTPS thumbnail as runtime fallback", asyn
   assert.equal(publishedCardImageFallbackUrl(item, item.secure_thumbnail), undefined);
 });
 
-test("published card does not retry an insecure or duplicate fallback", async () => {
-  const { publishedCardImageFallbackUrl } = await import("../src/publishedImageSource.ts");
+test("published card does not retry an insecure or duplicate fallback", () => {
   assert.equal(publishedCardImageFallbackUrl({
     secure_thumbnail: "http://img.example/thumbnail.jpg",
     pictures: [{ secure_url: "https://img.example/picture.jpg" }],
