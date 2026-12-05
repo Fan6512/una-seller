@@ -245,8 +245,14 @@ func readImportSourceMode(owner, merchant string, markets []Marketplace, scope L
 		if link.Item != selected {
 			continue
 		}
+		hint := siteless
+		if link.Siteless != "" {
+			hint = link.Siteless
+		} else if hint == "" {
+			hint = parent.Siteless
+		}
 		if link.Site != scope.Site || (link.Logistic != "" && link.Logistic != scope.Logistic) ||
-			!validImportLink(link, item, parentID, merchant, link.Siteless) {
+			!validImportLink(link, item, parentID, merchant, hint) {
 			return ImportSource{}, ErrListingIdentity
 		}
 		if link.Siteless != "" {

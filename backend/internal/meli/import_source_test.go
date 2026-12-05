@@ -31,7 +31,9 @@ func TestImportSourceLegacyCrossSiteIdentity(t *testing.T) {
 		len(a.Aliases) != 2 || a.Legacy == nil || len(a.Legacy.Variations) == 0 {
 		t.Fatalf("cross-site legacy mismatch: %+v / %+v", a, b)
 	}
-	if a.Aliases[0].Description != "Portuguese" || a.Aliases[1].Description != "Spanish" {
+	if a.Aliases[0].Description != "Portuguese" || a.Aliases[1].Description != "Spanish" ||
+		a.Aliases[0].DescriptionEvidence.Plain == nil || *a.Aliases[0].DescriptionEvidence.Plain != "" ||
+		a.Aliases[0].DescriptionEvidence.Translated == nil || *a.Aliases[0].DescriptionEvidence.Translated != "Portuguese" {
 		t.Fatal("lost site-specific descriptions")
 	}
 	fixtures["/marketplace/items/CBT1?include_attributes=all"] = `{"id":"CBT1","site_id":"CBT","seller_id":999}`
@@ -80,6 +82,33 @@ func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 		len(a.Variants[0].Parents) != 1 || a.Variants[0].Parents[0].ID != "CBT1" || !a.RequiresLegacyReconciliation {
 		t.Fatalf("UP family not stable across entry points: %+v", a)
 	}
+	// Old CBT entry, including a closed historical listing, must resolve to
+	// the same current Family and preserve the exact old-variation identities.
+	fixtures["/marketplace/items/MLM90?include_attributes=all"] = `{"id":"MLM90","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT90","status":"closed"}`
+	fixtures["/marketplace/items/CBT90?include_attributes=all"] = `{"id":"CBT90","site_id":"CBT","seller_id":100,"status":"closed","variations":[{"id":9007199254740993},{"id":9007199254740994}]}`
+	migrationPath := "/marketplace/items/CBT90/migration_live_listing"
+	complete := `{"item_id":"CBT90","site_id":"CBT","parent_id":999,"migration_completed":"2026-04-20T20:16:14Z","activation_completed":"2026-04-20T20:16:14Z","new_items":[{"variation_id":9007199254740993,"new_item_id":"CBT1","new_user_product_id":"U1","migration_status":"completed","migration_completed":"2026-04-20T20:16:14Z"},{"variation_id":9007199254740994,"new_item_id":"CBT2","new_user_product_id":"U2","migration_status":"completed","migration_completed":"2026-04-20T20:16:14Z"}]}`
+	fixtures[migrationPath] = complete
+	historical, err := read(ListingScope{"MLM", "remote"}, "201", "MLM90")
+	if err != nil || historical.Key != a.Key || historical.Migration == nil ||
+		historical.Migration.LegacyParent != "CBT90" || len(historical.Migration.Variants) != 2 ||
+		historical.Migration.Variants[0].Variation.String() != "9007199254740993" || !reflect.DeepEqual(historical.Variants, a.Variants) {
+		t.Fatalf("historical entry did not resolve to canonical UP: %+v, %v", historical, err)
+	}
+	for _, bad := range []string{
+		strings.Replace(complete, `"activation_completed":"2026-04-20T20:16:14Z"`, `"activation_completed":null`, 1),
+		strings.Replace(complete, `"migration_status":"completed"`, `"migration_status":"pending"`, 1),
+		strings.Replace(complete, `9007199254740994`, `9007199254740993`, 1),
+		strings.Replace(complete, `"new_user_product_id":"U2"`, `"new_user_product_id":"U999"`, 1),
+		strings.Replace(complete, `"new_item_id":"CBT2"`, `"new_item_id":"CBT999"`, 1),
+	} {
+		fixtures[migrationPath] = bad
+		if got, err := read(ListingScope{"MLM", "remote"}, "201", "MLM90"); !errors.Is(err, ErrImportMigrationPending) || got.Key.ID != "" {
+			t.Fatalf("uncertain migration generated a candidate: %+v, %v", got, err)
+		}
+	}
+	fixtures[migrationPath] = complete
+
 	// A contradictory local UP in the official parent mapping must not be accepted.
 	original := fixtures["/marketplace/items/CBT1?include_attributes=all"]
 	fixtures["/marketplace/items/CBT1?include_attributes=all"] = strings.Replace(original, `"user_product_id":"MLMU11"`, `"user_product_id":"MLMU999"`, 1)

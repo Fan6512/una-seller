@@ -65,7 +65,7 @@ func readImportMigration(parent ImportSourceItem, get importGetter) (*ImportSour
 	}
 	roots, ups := map[string]bool{}, map[string]bool{}
 	for _, v := range migration.Variants {
-		if v.Status != "completed" || !oldIDs[v.Variation.String()] || !listingID.MatchString(v.Parent) ||
+		if v.Status != "completed" || v.Completed == nil || v.Completed.IsZero() || !oldIDs[v.Variation.String()] || !listingID.MatchString(v.Parent) ||
 			!strings.HasPrefix(v.Parent, "CBT") || v.Parent == parent.ID || !importUPID.MatchString(v.UP) ||
 			roots[v.Parent] || ups[v.UP] {
 			return nil, ErrImportMigrationPending
