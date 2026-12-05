@@ -27,7 +27,7 @@ test("multi-site progress uses one phase across scanning and processing scopes",
     { scan_complete: true, discovered: 100, processed: 1, total: 100 },
     { scan_complete: false, discovered: 80, processed: 0, total: 100 },
   ]);
-  assert.deepEqual(progress, { scanning: true, current: 180, total: 200, percent: 0.9 });
+  assert.deepEqual(progress, { scanning: true, current: 180, total: 200, ratio: 0.9 });
 });
 
 test("aggregate progress waits for every unfinished scope to report a total", () => {
@@ -38,5 +38,5 @@ test("aggregate progress waits for every unfinished scope to report a total", ()
   assert.equal(progress.scanning, true);
   assert.equal(progress.current, 120);
   assert.equal(progress.total, null);
-  assert.equal(progress.percent, undefined);
+  assert.equal(progress.ratio, undefined);
 });

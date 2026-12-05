@@ -168,7 +168,7 @@ export default function ListingSyncMonitor() {
           const activeTasks = group.filter(tracked);
           const executingTasks = activeTasks.filter(executing);
           const aggregate = listingSyncAggregateProgress(group);
-          const { scanning, current: count, total, percent: progress } = aggregate;
+          const { scanning, current: count, total, ratio: progress } = aggregate;
           const needsReview = activeTasks.some(task => task.state === "needs_review");
           const rateLimited = activeTasks.some(task => task.state === "retry_wait" && task.error_code === "listing_rate_limited");
           const retrying = activeTasks.some(task => task.state === "retry_wait");

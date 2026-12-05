@@ -22,7 +22,7 @@ export type ListingSyncAggregateProgress = {
   scanning: boolean;
   current: number;
   total: number | null;
-  percent?: number;
+  ratio?: number;
 };
 
 export function listingSyncAggregateProgress(
@@ -38,8 +38,8 @@ export function listingSyncAggregateProgress(
   const current = items.reduce((sum, item) =>
     sum + (scanning ? item.discovered : item.processed), 0);
   const total = totalKnown ? totalValue : null;
-  const percent = total !== null && total > 0
+  const ratio = total !== null && total > 0
     ? Math.min(0.99, Math.max(0, current) / total)
     : undefined;
-  return { scanning, current, total, percent };
+  return { scanning, current, total, ratio };
 }
