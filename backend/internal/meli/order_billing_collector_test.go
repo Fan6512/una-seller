@@ -418,7 +418,7 @@ func TestBillingCollectionTargetsFairlyInterleaveScopes(t *testing.T) {
 	}
 	for i, target := range nextTargets {
 		want := "MLM"
-		if i >= 6 {
+		if i%2 == 1 {
 			want = "MLB"
 		}
 		if target.scope.Site != want {
