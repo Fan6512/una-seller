@@ -515,7 +515,7 @@ jobs:
           fi
 
   draft-release:
-    if: github.event_name == 'push'
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.build.result == 'success' }}
     needs: build
     name: Verify and stage GitHub Release draft
     runs-on: ubuntu-latest
