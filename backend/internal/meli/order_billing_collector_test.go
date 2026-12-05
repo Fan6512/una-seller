@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Fan6512/una-seller/backend/internal/collectors/billing"
 	"github.com/Fan6512/una-seller/backend/migrations"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
@@ -506,9 +508,21 @@ func TestBillingCollectorMultiScopeFailureIsolation(t *testing.T) {
 	}))
 	defer server.Close()
 	s.apiURL = server.URL
+	// Insufficient pass budget must not reserve even the first Billing batch.
+	short, stop := context.WithTimeout(ctx, 10*time.Second)
+	shortStats := billingPassStats{}
+	shortErr := s.refreshBillingEstimatesPass(short, now, &shortStats)
+	stop()
+	if shortErr != nil || shortStats.targets != 10 || len(batches) != 0 {
+		t.Fatalf("short pass made Billing requests: stats=%+v batches=%v err=%v", shortStats, batches, shortErr)
+	}
+	var reserved int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_orders WHERE store_id=$1::uuid AND expected_profit_billing_attempt IS NOT NULL`, store).Scan(&reserved); err != nil || reserved != 0 {
+		t.Fatalf("short pass consumed Billing attempts: %d %v", reserved, err)
+	}
 	stats := billingPassStats{}
 	err := s.refreshBillingEstimatesPass(ctx, now, &stats)
-	if err == nil || stats.targets != 10 || stats.done != 5 || stats.review != 0 || len(batches) != 2 ||
+	if err == nil || billingPassResult(stats, err) != "partial" || stats.targets != 10 || stats.done != 5 || stats.review != 0 || len(batches) != 2 ||
 		batches[0] != "987654:32000,32002,32004,32006,32008" ||
 		batches[1] != "987655:32001,32003,32005,32007,32009" {
 		t.Fatalf("scope isolation or budget failed: stats=%+v batches=%v err=%v", stats, batches, err)
@@ -562,7 +576,7 @@ func TestBillingCollectorMultiScopeFailureIsolation(t *testing.T) {
 		if err != nil || len(batch) != 1 {
 			t.Fatalf("reserve: %d %v", len(batch), err)
 		}
-		if err := s.finishBillingCollectionFailure(ctx, batch, false, sent, context.DeadlineExceeded, now); !errors.Is(err, context.DeadlineExceeded) {
+		if err := s.finishBillingCollectionFailure(ctx, batch, false, sent, context.DeadlineExceeded, now); err != nil {
 			t.Fatalf("timeout cleanup: %v", err)
 		}
 		var count int
@@ -580,5 +594,125 @@ func TestBillingCollectorMultiScopeFailureIsolation(t *testing.T) {
 		if count != want || retryUnix != wantRetry {
 			t.Fatalf("sent=%t count=%d want=%d retry=%d want=%d", sent, count, want, retryUnix, wantRetry)
 		}
+	}
+}
+
+func TestBillingCollectorStopsAfterFailurePersistenceError(t *testing.T) {
+	s, db, _, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	now := time.Date(2003, 2, 3, 12, 0, 0, 0, time.UTC)
+	created := now.Add(-3 * time.Hour)
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '1 hour',marketplaces=$2::jsonb WHERE id=$1::uuid`, store,
+		`[{"user_id":987654,"site_id":"MLB","logistic_type":"remote"},{"user_id":987655,"site_id":"MLM","logistic_type":"remote"}]`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_orders
+		(store_id,site_id,logistic_type,seller_id,order_id,pack_id,shipment_id,status,currency_id,total_amount,date_created,last_updated,order_items)
+		VALUES($1,'MLB','remote','987654','33000','43000','53000','paid','USD',11.28,$2,$2,'[{"quantity":1,"unit_price":"11.28","currency_id":"USD"}]'),
+		($1,'MLM','remote','987655','33001','43001','53001','paid','USD',11.28,$2,$2,'[{"quantity":1,"unit_price":"11.28","currency_id":"USD"}]')`, store, created); err != nil {
+		t.Fatal(err)
+	}
+	// Fail only the failure-accounting update for this fixture. Reservation
+	// remains possible and the first official mock request reaches transport.
+	const constraint = "test_billing_failure_persist_guard"
+	if _, err := db.Exec(ctx, `ALTER TABLE app.meli_orders ADD CONSTRAINT `+constraint+
+		` CHECK (store_id <> '`+store+`'::uuid OR expected_profit_billing_attempt->>'reason' IS DISTINCT FROM 'provider_read_failed')`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if _, err := db.Exec(cleanup, `ALTER TABLE app.meli_orders DROP CONSTRAINT `+constraint); err != nil {
+			t.Errorf("remove test constraint: %v", err)
+		}
+	})
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Query().Get("seller_id") != "987654" {
+			t.Error("next scope reached provider after persistence failure")
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	s.apiURL = server.URL
+	stats := billingPassStats{}
+	err := s.refreshBillingEstimatesPass(ctx, now, &stats)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23514" || calls.Load() != 1 || stats.targets != 2 || billingPassResult(stats, err) != "persistence_failed" {
+		t.Fatalf("pass did not stop on persistence failure: calls=%d stats=%+v err=%v", calls.Load(), stats, err)
+	}
+	var untouched bool
+	if err := db.QueryRow(ctx, `SELECT expected_profit_billing_attempt IS NULL FROM app.meli_orders WHERE store_id=$1::uuid AND order_id='33001'`, store).Scan(&untouched); err != nil || !untouched {
+		t.Fatalf("later scope reserved after persistence failure: %t %v", untouched, err)
+	}
+}
+
+func TestBillingCollectorStopsRelationsAfterProviderOutage(t *testing.T) {
+	s, db, _, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	now := time.Date(2004, 2, 3, 12, 0, 0, 0, time.UTC)
+	created := now.Add(-3 * time.Hour)
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '1 hour' WHERE id=$1::uuid`, store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_orders
+		(store_id,site_id,logistic_type,seller_id,order_id,pack_id,shipment_id,status,currency_id,total_amount,date_created,last_updated,order_items)
+		VALUES($1,'MLB','remote','987654','34000','44000','54000','paid','USD',11.28,$2,$2,'[{"quantity":1,"unit_price":"11.28","currency_id":"USD"}]'),
+		($1,'MLB','remote','987654','34001','44001','54001','paid','USD',11.28,$2,$2,'[{"quantity":1,"unit_price":"11.28","currency_id":"USD"}]')`, store, created); err != nil {
+		t.Fatal(err)
+	}
+	// Both previews were successfully persisted in a previous pass; only
+	// relation reads remain. A provider outage must not reserve the second.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_orders o SET
+		expected_profit_billing_attempt=jsonb_build_object('evidence',`+expectedProfitEvidence+`,
+		'algorithm',3,'state','billing_read','billing_attempts',1,'relation_attempts',0,'retry_unix',0,
+		'preview',jsonb_build_object('order_id',o.order_id,'available',true,'checked_at',$2::timestamptz))
+		FROM app.meli_store_connections c WHERE c.id=o.store_id AND o.store_id=$1::uuid AND o.order_id IN ('34000','34001')`, store, created); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path != "/marketplace/shipments/54000/costs" {
+			t.Errorf("unexpected provider request: %s", r.URL.Path)
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	s.apiURL = server.URL
+	// A short pass containing only saved previews must not reserve relations.
+	short, stop := context.WithTimeout(ctx, 10*time.Second)
+	shortStats := billingPassStats{}
+	shortErr := s.refreshBillingEstimatesPass(short, now, &shortStats)
+	stop()
+	if shortErr != nil || shortStats.targets != 2 || calls.Load() != 0 {
+		t.Fatalf("short pass made relation requests: stats=%+v calls=%d err=%v", shortStats, calls.Load(), shortErr)
+	}
+	var reserved int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_orders WHERE store_id=$1::uuid AND
+		expected_profit_billing_attempt->>'relation_attempts'<>'0'`, store).Scan(&reserved); err != nil || reserved != 0 {
+		t.Fatalf("short pass consumed relation attempts: %d %v", reserved, err)
+	}
+	stats := billingPassStats{}
+	err := s.refreshBillingEstimatesPass(ctx, now, &stats)
+	if !errors.Is(err, ListingPlatformError(http.StatusServiceUnavailable)) || calls.Load() != 1 ||
+		stats.targets != 2 || billingPassResult(stats, err) != "unavailable" {
+		t.Fatalf("relation outage did not stop pass: calls=%d stats=%+v err=%v", calls.Load(), stats, err)
+	}
+	var failed, untouched bool
+	if err := db.QueryRow(ctx, `SELECT
+		COALESCE(bool_or(order_id='34000' AND expected_profit_billing_attempt->>'relation_attempts'='1'
+			AND expected_profit_billing_attempt->>'reason'='provider_read_failed'
+			AND expected_profit_billing_attempt->>'state'='billing_read'
+			AND expected_profit_billing_attempt->'preview' IS NOT NULL),false),
+		COALESCE(bool_or(order_id='34001' AND expected_profit_billing_attempt->>'relation_attempts'='0'
+			AND expected_profit_billing_attempt->>'retry_unix'='0'
+			AND expected_profit_billing_attempt->>'state'='billing_read'
+			AND expected_profit_billing_attempt->'preview' IS NOT NULL),false)
+		FROM app.meli_orders WHERE store_id=$1::uuid AND order_id IN ('34000','34001')`, store).Scan(&failed, &untouched); err != nil || !failed || !untouched {
+		t.Fatalf("relation attempt or preview lost: failed=%t untouched=%t err=%v", failed, untouched, err)
 	}
 }
