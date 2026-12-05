@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { publishedCardImageFallbackUrl, publishedCardImageUrl } from "./publishedImageSource";
+import { publishedCardImageFallbackUrl, publishedCardImageUrl, securePictureUrl } from "./publishedImageSource";
 import { expandedRowEnd, galleryColumns } from "./publishedGalleryLayout";
 import PublishedListingEditor from "./PublishedListingEditor";
 import "./publishedListings.css";
@@ -58,10 +58,7 @@ function variantName(item: Listing, variation?: Variation): string | undefined {
 }
 
 function safePictures(item: Listing, ids?: string[]): Picture[] {
-  const all = (item.pictures || []).filter((pic) => {
-    const url = pic.secure_url || pic.url || "";
-    return url.startsWith("https://");
-  });
+  const all = (item.pictures || []).filter((pic) => Boolean(securePictureUrl(pic)));
   const matched = ids?.length ? all.filter((pic) => pic.id && ids.includes(pic.id)) : [];
   const pictures = matched.length ? matched : all;
   if (!pictures.length && item.secure_thumbnail?.startsWith("https://")) {
@@ -97,7 +94,7 @@ function thumb(item: Listing): string | undefined {
 }
 
 function pictureURL(picture: Picture): string | undefined {
-  return picture.secure_url || picture.url;
+  return securePictureUrl(picture);
 }
 
 function SkuGallery({ members }: { members: Listing[] }) {
