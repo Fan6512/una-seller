@@ -9,6 +9,8 @@ test("duplicate complete combinations are marked on every matching SKU", () => {
     { sku: "BLUE-M", combination: "Blue / M", key: "[\"COLOR\",\"id:2\"]", complete: true },
   ]);
   assert.deepEqual(rows.map(row => row.status), ["duplicate", "duplicate", "complete"]);
+  assert.equal(rows.filter(row => row.status === "complete").length, 1,
+    "duplicate combinations must not count as valid unique combinations");
 });
 
 test("incomplete variants are never treated as duplicates", () => {

@@ -267,7 +267,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     }).filter(Boolean).join(" / ");
     return {sku:variant.seller_sku.trim()||"SKU "+(index+1),combination:combination||"待补全",key,complete:Boolean(key)};
   }));
-  const combinationCompleteCount=combinationRows.filter(row=>row.complete).length;
+  const combinationValidCount=combinationRows.filter(row=>row.status==="complete").length;
   const combinationDuplicateCount=combinationRows.filter(row=>row.status==="duplicate").length;
   // These controls have separate identities across modes and languages so an
   // already focused Spanish/Portuguese textarea cannot become the English input.
@@ -536,7 +536,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
       {familyChildRules.length>0&&variants.length>0&&<details className="listing-variant-preview">
         <summary>
           <strong>规格组合预览</strong>
-          <span>完整 {combinationCompleteCount}/{variants.length} · 重复 {combinationDuplicateCount}</span>
+          <span>有效组合 {combinationValidCount}/{variants.length} · 重复 {combinationDuplicateCount}</span>
         </summary>
         <div className="listing-variant-preview-list">
           {combinationRows.map((row,index)=><div className="listing-variant-preview-row" key={variants[index].variant_id||"draft-"+index}>
