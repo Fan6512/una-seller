@@ -215,7 +215,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
              <label>内部整理备注<textarea rows={4} value={fields.notes} onChange={e=>setFields(v=>({...v,notes:e.target.value}))} disabled={saving||unknown}/><small>{count(fields.notes)} / 5000</small></label>
             {validation && <p className="working-draft-error" role="alert">{validation}</p>}
             <div className="own-editor-actions">
-              <span>{dirty?"有未保存修改":"内容已保存"} · 修订 {product.revision}</span>
+              <span>{dirty?"有未保存修改":"已保存"}</span>
               <button type="button" className="primary-button" disabled={!dirty||!valid||saving||unknown} onClick={()=>void save()}>{saving?"保存中…":"保存产品"}</button>
             </div>
             {status&&<p role="status" className="workspace-feedback">{status}</p>}
