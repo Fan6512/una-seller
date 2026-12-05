@@ -13,3 +13,24 @@ This independent Draft introduces migration 0034 and a private meli transaction 
 - Migration number 0034 follows current repository registry 0033. Production migration history and any parallel/fork numbering must be verified separately before any deployment. No schema applied to production.
 
 Performance: keep the current SQL path for typical 10–20-SKU Families; retain the 100-SKU ceiling. Batch SQL optimization is deferred until measured transaction time/lock waits justify it. No Redis or new distributed coordination.
+
+## Transaction lock order
+
+Any transaction that touches both a store connection and an OwnProduct must acquire
+row locks in this order: **`meli_store_connections` → `own_products`**.
+Only then may it lock dependent approval, publication-attempt, or identity rows.
+`commitImportIdentity` and `reservePublication` follow this contract;
+`lockListingTaskScope` also takes the store row before its task row. Do not
+introduce a product-first path. In particular, `FOR KEY SHARE` on an OwnProduct
+conflicts with the publication path's `FOR UPDATE`, so reversing the order
+can deadlock when an import and publication reservation overlap.
+
+Keep these transactions short and free of network calls. The store row is shared
+coordination state with listing workers and publication; do not perform official
+GET/POST requests, image processing, or other unbounded work while holding it.
+
+`own_products_id_owner_idx` is intentionally retained even though `id` is
+already the primary key: PostgreSQL requires a unique referenced key for the
+composite `(id, owner_user_id)` foreign key used by the import-identity table.
+This index enforces the database-level owner/product pairing; its additional
+write cost is accepted for that invariant.
