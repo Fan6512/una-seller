@@ -78,7 +78,7 @@ export type ProductGroup = {
   package_width_cm?: string | null;
   package_height_cm?: string | null;
   purchase_cost_cny?: string | null;
-  candidates: Record<string, unknown>;
+  candidates: ProductGroupAICandidates;
   input_digest: string;
   revision: number;
   facts_version: number;
@@ -86,6 +86,21 @@ export type ProductGroup = {
   created_at: string;
   updated_at: string;
 };
+export type ProductGroupAICandidates = {
+  input_digest?: string;
+  facts_version?: number;
+  member_titles?: Record<string, { titles: LocalizedTitles }>;
+  group_english?: { description: string };
+  group_translations?: { es: string; pt: string; review_terms: string[] };
+};
+export type ProductGroupAICopyOperation = "member_titles" | "group_english" | "group_translations";
+export type ProductGroupAICopyInput = {
+  operation: ProductGroupAICopyOperation;
+  member_id?: string;
+  expected_input_digest: string;
+  expected_facts_version: number;
+};
+
 export type ProductGroupInput = {
   name: string;
   procurement_raw_text: string;
@@ -177,6 +192,11 @@ export function listProductGroups(limit: number, offset: number, signal: AbortSi
 export function getProductGroup(id: string, signal: AbortSignal) {
   return requestJSON<{ group: ProductGroup }>(
     "/api/v1/product-groups/" + encodeURIComponent(id), signal);
+}
+
+export function generateProductGroupAICopy(id: string, input: ProductGroupAICopyInput, signal: AbortSignal) {
+  return requestJSON<{ group: ProductGroup; operation: ProductGroupAICopyOperation }>(
+    "/api/v1/product-groups/" + encodeURIComponent(id) + "/ai-copy", signal, true, "POST", JSON.stringify(input));
 }
 
 export function createProductGroup(input: ProductGroupInput, signal: AbortSignal) {
