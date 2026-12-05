@@ -113,7 +113,7 @@
 
 1. **V1.0 手动实机验收 + FIN-02A/FIN-02B/OPS-05：** 负责人手动安装已签名 `1.0.0-beta.1`，先核对登录/店铺隔离，再用有效用户会话读回指定订单 `2000019697477114` 的 USD 7.90 billing_estimate、风险提示及条件预计利润；核验 operations-summary 与首页按北京时间订单创建日统计。正式财务 API 当前 NOT_RUN；实际结算仍独立。
 2. **PUB-06A 首次真实初始化：** Worker 已启用且 T+60 运行检查 PASS；由负责人在 V1.0 客户端显式点击一次全店全站点初始化，验收站点子任务、完整终页、Ding 进度、断点续传与客户端关闭后后台继续。禁止自动扫描。
-3. **AI-03：** AI-CORE 已部署，启动同款组 AI 工作流独立实现；先做 Provider-neutral 业务流程、逐步持久化/重试与测试，暂不真实调用付费 Provider。
+3. **AI-03：** AI-CORE 已部署，[Draft PR #179](https://github.com/Fan6512/una-seller/pull/179) 已启动；先做 Provider-neutral 业务流程、逐步持久化/重试与测试，暂不真实调用付费 Provider。
 4. **商品工作台 V2.2 生产迁移与 GUI：** 从部署报告/migration ledger 逐项确认 0031/0032/0033 applied 状态，再验收 WB-02 加入时间、WB-04 同款组、WB-05 定价及 SKU 组合预览；不重复迁移。
 5. **DESK-03A / DESK-03：** 先确认 #172 的图片 URL 修复是否解决已刊登图片模糊；复现后再定点修复，随后统一高清预览、懒加载和账号隔离本地缓存。
 6. **PUB-06B → PUB-06 → PUB-04/ACC-01：** PUB-06A 稳定后推进 Webhook 商品增量刷新、Listing 生命周期与二次编辑；产品库同步开关默认关闭。
@@ -121,6 +121,12 @@
 8. **CI 维护：** 单独 PR 将 upload-artifact/download-artifact 更新至 Node.js 24 兼容版本并固定 SHA；不重建当前 Beta。TR-02F 继续等待官方 dump 变化；CBT-02/03/IMG-01/PUB-03 等真实刊登仍按原授权门禁。
 
 ## 3. 功能状态总表
+
+### 3.0 开发中（1）
+
+| ID | 功能范围 | 当前状态与下一步 | 关联 |
+|---|---|---|---|
+| AI-03 | 同款组同步 AI 整理、无五点输出、逐步保存候选 | **开发中：Draft PR #179，首批仅专用输出契约及回归测试；CI 未完成。** AI-CORE 已部署，复用 TextGenerator，成员独立 EN/ES-MX/PT-BR 标题，组级英文详情与 ES/PT 生成式翻译；后续实现既有 candidates JSONB 逐步持久化、owner/digest/revision CAS、独立重试、HTTP/PG17 测试及桌面接入。未调用真实 Provider，未部署或构建新客户端。 | [PR #179](https://github.com/Fan6512/una-seller/pull/179) · [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) |
 
 ### 3.1 已合并、已部署、待真实业务验收（1）
 
@@ -152,7 +158,6 @@
 | WB-04 | 同款整理组基础模型、采购信息 A、成员生命周期与输入有效性 | PR #161 已合并，Go Store/HTTP API、PG17 集成测试和桌面同款组工作区已进入 V1.0.0-beta.1；#173 已简化同款组编辑文案，#174 已隐藏内部 revision 计数。后端候选 `c5dc0ffd` 已部署；生产迁移 0032 applied 状态须从部署报告 migration ledger 核对；V1.0 GUI 创建/添加/转出/冲突/历史保留仍待实测。 | [PR #161](https://github.com/Fan6512/una-seller/pull/161) · [PR #173](https://github.com/Fan6512/una-seller/pull/173) · [PR #174](https://github.com/Fan6512/una-seller/pull/174) · [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) |
 | WB-05 | 账户级商品定价、阶梯利润率、汇率与目标净回款 | PR #160 阶段1A+1B 已合并并进入 V1.0.0-beta.1；#168 已对齐定价设置页与当前计算引擎。账户级无限档利润率、自动/手动汇率、商品与 SKU 独立目标净回款、每件各计一次包裹费及 Promote 定价快照已实现。后端候选 `c5dc0ffd` 已部署；生产迁移 0031 applied 状态待 migration ledger 确认。V1.0 GUI 计算、手动修改、恢复自动和全局设置仅影响采集箱等行为待实测。 | [阶段1A+1B 实施记录](../architecture/PRODUCT-PRICING-PHASE1-IMPLEMENTATION-20261203.md) · [PR #160](https://github.com/Fan6512/una-seller/pull/160) · [PR #168](https://github.com/Fan6512/una-seller/pull/168) |
 | WB-06 | Mercado Libre 独立 seller_id 商品一次性导入账号级产品库 | **只读代码/API 审查完成，已确认跨站点去重规则，待独立设计与 Draft PR。** 来源为同一 UNA Seller owner 下已绑定的 Mercado Libre CBT merchant。注意 `app.meli_store_connections.seller_id` 实际保存 CBT parent/global user_id（即 merchant_id），`marketplaces` 保存各站点不同的 child seller_id；不得把 site child seller_id 当成商品归属主键。读取来源资料后直接创建当前 owner 的 OwnProduct（不是目标店铺专属产品库），不调用目标店铺创建接口、不自动刊登、不建立持续同步。一个 OwnProduct 可复用于多个已绑定店铺；目标刊登仍走现有逐店铺/站点确认流程，本期不包含 PUB-05B 一键批量刊登。**跨站点去重：** Legacy CBT 以 `owner_user_id + merchant_id + CBT parent item ID` 为商品唯一身份；MLM/MLB 等站点子 Item ID 只是同一父商品的刊登别名，全部映射到同一个 OwnProduct。官方 Legacy 多市场流程明确要求用现有 CBT global item ID 添加目标站点，不应重新创建一件商品。UP 以 `owner_user_id + merchant_id + family_id` 为 OwnProduct 身份；一个 Family 对应一个 OwnProduct，每个 Siteless UP `U{id}` 对应一个变体/SKU；同一 Siteless UP 在 MLM/MLB 的站点本地 UP ID、Item ID 作为该 SKU 的站点别名，不重复生成商品或 SKU。UP Siteless seller_id 使用 merchant_id，而各站点 Item seller_id 不同。扫描多个站点时先按规范身份聚合再导入；分批/重复导入时用数据库唯一约束保证幂等，后续站点只补充来源别名，不再新建 OwnProduct。若不同 merchant_id 的独立账号恰好销售同一实物，平台没有共同的父商品身份保证；只用 GTIN/品牌型号/规格等强证据提示疑似重复，默认不自动合并，交由用户确认，禁止仅凭标题/图片相似度合并。逻辑身份：UP 需 item → user_product → family → family members/mapping 查询，官方没有列出卖家全部 Family 的端点。现有 `listingDetail` 缓存包含标题/类目/价格/图片/属性/变体/UP 身份，但不包含 description 或 permalink；`own_products.source_url` 又是 NOT NULL，因此导入读取必须补取/保留官方 permalink，并另调 `GET /marketplace/items/{item_id}/description?site_id=...&logistic_type=...`。描述是站点/物流范围数据，来源多站点语言字段需按 locale 明确映射，不能假设一次读取覆盖所有语言。重复识别应新增独立来源身份/别名映射，不复用 `own_products.source_product_id`（其 UNIQUE FK 仅对应内部 SourceProduct/Promote）；默认提示已导入，明确选择副本才创建新 OwnProduct。价格只作来源参考，库存不复制；目标店铺价格/库存独立设置，不复制订单、评价和问答。图片方面，当前 OwnProduct 仅存 URL JSON，IMG-01A–D 用户资产持久化尚未开发；完整导入需保存独立原图资产，后续向目标店铺刊登时用目标账号授权上传官方 Picture ID，不假定来源 Picture ID 可跨 seller 复用。当前本地 SKU 上限 100，官方 Family 上限仍未验证。**必须验收：** 同一 Legacy CBT parent 的 MLM→MLB 与 MLB→MLM 导入顺序都只产生 1 个 OwnProduct；同一 UP Family 的跨站点导入只产生 1 个 OwnProduct、每个 Siteless U 只产生 1 个 SKU；第二次导入只补站点别名；并发重复导入由唯一约束/事务防止重复；不同 merchant_id 的相似商品不得静默合并。**本轮未修改业务代码/数据库，未查询生产 DB，未调用真实 API，未上传图片或刊登。** | [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) · [CBT 发布边界](../architecture/CBT-PUBLISH-C0.md) · [官方 UP 模型](https://global-selling.mercadolibre.com/devsite/user-products-cbt) · [官方 Legacy 多站点发布](https://global-selling.mercadolibre.com/devsite/global-listing) · [官方描述读取](https://global-selling.mercadolibre.com/devsite/en_us/validations-cbt/item-description) |
-| AI-03 | 同款组同步 AI 整理、无五点输出、逐步保存候选 | **阶段3待开发；AI-CORE 前置基础层已于 2026-12-04 合并**（#163 merge commit `b5d15ecf`）。AI-03 作为 AI-CORE 首个同款组完整业务使用者，复用 AICopyService/TextGenerator；成员逐款生成 EN/ES-MX/PT-BR 标题，组级英文详情一次、ES/PT 详情使用专用生成式翻译 Prompt；不得把目标固定为 zh-Hans 的传统 TranslationService 用于 ES/PT 商品文案。不直接依赖具体 Provider、Endpoint 或 Key。不生成 selling_points；每一步成功即持久化并支持独立重试，不新增 Worker。候选采纳仍由用户显式操作，不覆盖来源快照或已保存商品内容。下一步独立设计/实现 AI-03 工作流，任何真实付费调用仍需单独授权。 | [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) |
 | PUB-08 | 商品 × 店铺 × 站点独立刊登记录、attempt history 与安全重试 | 阶段4待开发；复用 Siteless UP ID，按站点挂接独立 Item；活动唯一键必须包含 site_id；成功站点不重复创建，未知结果先核实，价格/币种只保存官方可验证读回。 | [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) |
 | CAT-01 | 官方 CBT 类目预测、必填属性、枚举与单位 | 待用真实商品核对至少两种官方类目、枚举/单位和切换类目后的历史字段保留；真实写入属于 CBT-02。 | [PR #68](https://github.com/Fan6512/una-seller/pull/68) |
 | ACC-01 | 账号设置、修改密码、必要再验证与账户级商品编辑偏好 | #78 已合并；真实 Supabase 改密、再认证和 Windows GUI 尚无 PASS。新增账户级选项「编辑刊登时同步修改产品库」（默认关闭）随 PUB-04 实施并持久化；开启后仅同步本次成功修改的对应站点/语言字段。 | [PR #78](https://github.com/Fan6512/una-seller/pull/78) |
@@ -195,7 +200,7 @@
 | TR-02C | 200 条语境/术语样本准确率 89.0%，低于 95% 门槛；未执行全量 | 质量校正转由 TR-02D / TR-02E 承接 |
 | TR-02D | 两轮受限试译完成；独立 200 条样本 190/200（95.0%），仍有 10 条叶子级语义错误；候选 400 条未直接发布 | 最终纠错、全量构建和正式发布由 TR-02E 承接 |
 
-### 3.5 待开发（21）
+### 3.5 待开发（20）
 
 | ID | 功能范围 | 前置与下一步 |
 |---|---|---|
@@ -283,6 +288,7 @@
 
 | 日期（北京时间） | 变更 |
 |---|---|
+| 2026-12-05 | AI-03 开发启动：Draft PR #179 HEAD `b7936156`，新增同款组专用英文详情契约、ES/PT 60 字符限制校验与回归用例；首批未接入 HTTP、持久化或桌面，CI 待核实。保持现有 Beta 制品不变，不调用真实 Provider。 |
 | 2026-12-05 | #178 合并后 Main CI 47477698277 SUCCESS；负责人确认 V1.0 实机验收与后续功能开发并行，AI-03 为下一开发项。继续使用既有正式签名 Beta 制品；财务 API/GUI、真实 OTA、T+120 最终报告及 0031/0032/0033 生产迁移回执保持待核验；不新增功能 ID、不重建客户端、不发布 Release。 |
 | 2026-12-05 14:10 | V1.0 联合交付台账更新：#167/#168/#169/#170/#172/#173/#174 全部合并；#177 V1.0.0-beta.1 发布准备已合并，正式签名 Windows x64 构建 Run 47474625154 SUCCESS，Tag `desktop-test-v1.0.0-beta.1` 指向 `591051b9`，负责人本地 minisign/版本绑定/公钥/资产哈希验收通过，Draft + Pre-release 已建立但未公开发布；#178 修复 draft-release 上游 skipped 门禁并 Squash Merge `3f680c53`，PR CI 47476861730、Windows signed_smoke 47476953893 均 SUCCESS。后端固定候选 `c5dc0ffd` 已生产部署，systemd 服务级出口隔离已实施，隔离实验 36 项检查、22 项定向测试 PASS，生产 T+60 订单/物流补偿、Webhook、PUB-06A Worker、容量检查 PASS；T0 延迟 106 秒记录，T+120 后台观察中。正式财务 API NOT_RUN、V1.0 GUI 待负责人验收、Beta OTA HOLD、GitHub 资产超时未 PASS；PUB-06A 首次全量仍未触发。0031/0032/0033 migration ledger 需逐项核对。保留固定 86 个功能 ID；下一开发项 AI-03。 |
 | 2026-12-05 00:05 | #164 AI 候选 revision 修复收尾并完成 Squash Merge。PR 同步最新 main `0a6973749d79` 后，最终 PR HEAD `bd238bd534e568344a496331b6967892064e8603`，ahead 3 / behind 0，差异严格保持 2 文件（`AICopyPanel.tsx` 与 `categoryAttributes.test.mjs`，+78/-5）；无重叠改动、无冲突。标准 PR CI [47371640805](https://github.com/Fan6512/una-seller/actions/runs/47371640805) SUCCESS：Changed Files、Desktop Frontend、CBT 类目 headless browser fixture、TypeScript/Vite 全部 PASS；Go Backend / Browser Extension 按范围跳过。Windows workflow [47371640910](https://github.com/Fan6512/una-seller/actions/runs/47371640910) SUCCESS，scope 与既有验证检查 PASS，实际 Windows 原生编译/签名打包按门禁跳过。PR 转 Ready 后于 2026-12-05 00:05（北京时间）Squash Merge，merge commit / main `9cbee979252a3a7e3bdec8fb1e11037cba869ff2`；合并后 Main CI [47371986865](https://github.com/Fan6512/una-seller/actions/runs/47371986865) SUCCESS。代码修复与回归验证完成；未生产部署、未构建/发布客户端。 |
