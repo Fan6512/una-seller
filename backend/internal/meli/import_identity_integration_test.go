@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -435,5 +436,125 @@ func TestWB06FamilyEvidenceAcrossHistoricalReads(t *testing.T) {
 	}
 	if mergeImportFamilyEvidence(known, first[:1]) {
 		t.Fatal("incomplete Siteless membership accepted")
+	}
+}
+
+func TestWB06HistoricalAliasOwnedByAnotherProductIsRejected(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	t.Cleanup(func() {
+		c, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if _, err := db.Exec(c, `DELETE FROM app.own_products WHERE owner_user_id=$1::uuid`, owner); err != nil {
+			t.Errorf("WB-06 fixture cleanup: %v", err)
+		}
+	})
+	var merchant string
+	if err := db.QueryRow(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '30 minutes'
+ WHERE id=$1::uuid RETURNING seller_id`, store).Scan(&merchant); err != nil {
+		t.Fatal(err)
+	}
+	create := func(ctx context.Context, tx pgx.Tx, id string) error {
+		_, err := tx.Exec(ctx, `INSERT INTO app.own_products
+ (id,owner_user_id,source_platform,source_site,source_url,source_title,title)
+ VALUES ($2::uuid,$1::uuid,'mercadolibre','MLM',$3,'source','legacy')`, owner, id, "https://example.invalid/"+id)
+		return err
+	}
+	first, err := s.commitImportIdentity(ctx, owner, store,
+		wb06LegacySource(owner, merchant, "CBT90", "MLM90"), nil, create)
+	if err != nil || !first.created {
+		t.Fatalf("first Legacy product: %+v %v", first, err)
+	}
+	second, err := s.commitImportIdentity(ctx, owner, store,
+		wb06LegacySource(owner, merchant, "CBT92", "MLM99"), nil, create)
+	if err != nil || !second.created || second.productID == first.productID {
+		t.Fatalf("second Legacy product: %+v %v", second, err)
+	}
+
+	current := wb06UPSource(owner, merchant, "500")
+	historical := wb06UPSource(owner, merchant, "500")
+	// MLM99 is absent from the current Family response but appears in the
+	// completed-migration historical read, mapped to U1.
+	historical.Variants[0].Aliases = append(historical.Variants[0].Aliases,
+		ImportSourceAlias{Item: ImportSourceItem{ID: "MLM99", Site: "MLM", UP: "MLMU99"}})
+	historical.Migration = wb06CompletedMigration("CBT90")
+	checks := map[string]importLegacyCheck{
+		"CBT90": {migrated: &historical},
+		"CBT92": {notStarted: true},
+	}
+	if result, err := s.commitImportIdentity(ctx, owner, store, current, checks, create); !errors.Is(err, ErrImportIdentityConflict) || result.productID != "" {
+		t.Fatalf("historical alias owned by another OwnProduct was not rejected: %+v %v", result, err)
+	}
+	var products, familyClaims int
+	if err := db.QueryRow(ctx, `SELECT
+ (SELECT count(*) FROM app.own_products WHERE owner_user_id=$1::uuid),
+ (SELECT count(*) FROM app.meli_import_identities WHERE owner_user_id=$1::uuid AND merchant_id=$2 AND identity_kind='family')`,
+		owner, merchant).Scan(&products, &familyClaims); err != nil || products != 2 || familyClaims != 0 {
+		t.Fatalf("conflicting historical alias caused partial write: products=%d familyClaims=%d err=%v", products, familyClaims, err)
+	}
+}
+
+func TestWB06HistoricalEvidenceTraversalOrderIsStable(t *testing.T) {
+	base := map[[2]string]string{
+		{"family", "500"}:       "",
+		{"siteless", "U1"}:      "U1",
+		{"siteless", "U2"}:      "U2",
+		{"cbt_parent", "CBT11"}: "U1",
+		{"cbt_parent", "CBT12"}: "U2",
+		{"site_item", "MLM11"}:  "U1",
+		{"site_up", "MLMU11"}:   "U1",
+		{"site_item", "MLB12"}:  "U2",
+		{"site_up", "MLBU12"}:   "U2",
+	}
+	readA := []importIdentityClaim{
+		{"family", "500", ""},
+		{"siteless", "U1", "U1"},
+		{"siteless", "U2", "U2"},
+		{"cbt_parent", "CBT11", "U1"},
+		{"cbt_parent", "CBT12", "U2"},
+		{"site_item", "MLM11", "U1"},
+		{"site_up", "MLMU11", "U1"},
+		{"site_item", "MLB12", "U2"},
+		{"site_up", "MLBU12", "U2"},
+		{"site_item", "MLM21", "U1"},
+		{"site_up", "MLMU21", "U1"},
+	}
+	readB := []importIdentityClaim{
+		{"family", "500", ""},
+		{"siteless", "U1", "U1"},
+		{"siteless", "U2", "U2"},
+		{"cbt_parent", "CBT11", "U1"},
+		{"cbt_parent", "CBT12", "U2"},
+		{"site_item", "MLM11", "U1"},
+		{"site_up", "MLMU11", "U1"},
+		{"site_item", "MLB12", "U2"},
+		{"site_up", "MLBU12", "U2"},
+		{"site_item", "MLB22", "U2"},
+		{"site_up", "MLBU22", "U2"},
+	}
+	build := func(first, second []importIdentityClaim) ([]importIdentityClaim, bool) {
+		known := make(map[[2]string]string, len(base))
+		for key, value := range base {
+			known[key] = value
+		}
+		ok := mergeImportFamilyEvidence(known, first) && mergeImportFamilyEvidence(known, second)
+		return importIdentityClaimsFromMap(known), ok
+	}
+	forward, forwardOK := build(readA, readB)
+	reverse, reverseOK := build(readB, readA)
+	if !forwardOK || !reverseOK {
+		t.Fatalf("nonconflicting historical evidence rejected: forward=%v reverse=%v", forwardOK, reverseOK)
+	}
+	if !reflect.DeepEqual(forward, reverse) {
+		t.Fatalf("historical traversal order changed final identities:\nforward=%+v\nreverse=%+v", forward, reverse)
+	}
+
+	conflictingA := append(append([]importIdentityClaim(nil), readA...), importIdentityClaim{"site_item", "MLM99", "U1"})
+	conflictingB := append(append([]importIdentityClaim(nil), readB...), importIdentityClaim{"site_item", "MLM99", "U2"})
+	_, conflictForward := build(conflictingA, conflictingB)
+	_, conflictReverse := build(conflictingB, conflictingA)
+	if conflictForward || conflictReverse {
+		t.Fatalf("conflicting alias ownership depended on traversal order: forward=%v reverse=%v", conflictForward, conflictReverse)
 	}
 }

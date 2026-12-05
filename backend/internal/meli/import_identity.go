@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -233,6 +234,24 @@ func mergeImportFamilyEvidence(known map[[2]string]string, incoming []importIden
 	return true
 }
 
+func importIdentityClaimsFromMap(identities map[[2]string]string) []importIdentityClaim {
+	keys := make([][2]string, 0, len(identities))
+	for key := range identities {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i][0] != keys[j][0] {
+			return keys[i][0] < keys[j][0]
+		}
+		return keys[i][1] < keys[j][1]
+	})
+	claims := make([]importIdentityClaim, 0, len(keys))
+	for _, key := range keys {
+		claims = append(claims, importIdentityClaim{kind: key[0], value: key[1], up: identities[key]})
+	}
+	return claims
+}
+
 // commitImportIdentity is an internal transaction boundary, not an import
 // endpoint. The caller in a later phase must perform authoritative readback,
 // asset verification and conversion, and provide a transaction-local insert.
@@ -310,11 +329,12 @@ func (s *Service) commitImportIdentity(ctx context.Context, owner, store string,
 			} else {
 				// Different current Family cannot overlap any source variant or
 				// CBT parent; if the remote snapshot changed, reject it.
+				// Compare against the accumulated Family evidence, not just
+				// the current source read. A prior historical read may have
+				// contributed an alias that this different Family also claims.
 				for _, previous := range oldClaims {
-					for _, claim := range claims {
-						if previous.kind == claim.kind && previous.value == claim.value {
-							return importIdentityResult{}, ErrImportHistoryRequired
-						}
+					if _, overlaps := known[[2]string{previous.kind, previous.value}]; overlaps {
+						return importIdentityResult{}, ErrImportHistoryRequired
 					}
 				}
 			}
@@ -344,8 +364,15 @@ func (s *Service) commitImportIdentity(ctx context.Context, owner, store string,
 			evidence[source.Migration.LegacyParent] = source.Migration
 		}
 		for root := range evidence {
-			claims = append(claims, importIdentityClaim{"legacy", root, ""})
+			key := [2]string{"legacy", root}
+			if previous, exists := known[key]; exists && previous != "" {
+				return importIdentityResult{}, ErrImportIdentityConflict
+			}
+			known[key] = ""
 		}
+		// All subsequent DB conflict checks and UPSERTs must use the complete
+		// identity set reconciled from the current and historical reads.
+		claims = importIdentityClaimsFromMap(known)
 	} else if len(checks) != 0 {
 		return importIdentityResult{}, ErrImportHistoryRequired
 	}
