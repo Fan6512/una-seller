@@ -588,50 +588,178 @@ func TestListingRetryDelay(t *testing.T) {
 
 func TestListingWorkerClaimsAtMostTwoDifferentScopes(t *testing.T) {
 	s, db, owner, store := setupRefreshTest(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET marketplaces=$2::jsonb
-		WHERE id=$1::uuid`, store, `[{"user_id":987654,"site_id":"MLB","logistic_type":"remote"},{"user_id":987655,"site_id":"MLM","logistic_type":"remote"}]`); err != nil {
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '30 minutes',marketplaces=$2::jsonb
+		WHERE id=$1::uuid`, store, `[{"user_id":987654,"site_id":"MLB","logistic_type":"remote"},{"user_id":987655,"site_id":"MLM","logistic_type":"remote"},{"user_id":987656,"site_id":"MLA","logistic_type":"remote"}]`); err != nil {
 		t.Fatal(err)
 	}
-	for _, scope := range []ListingScope{{Site: "MLB", Logistic: "remote"}, {Site: "MLM", Logistic: "remote"}} {
-		id, err := insertListingTaskFixture(ctx, s, owner, store, scope)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET next_due_at='-infinity' WHERE id=$1::uuid`, id); err != nil {
+	for _, scope := range []ListingScope{{Site: "MLB", Logistic: "remote"}, {Site: "MLM", Logistic: "remote"}, {Site: "MLA", Logistic: "remote"}} {
+		if _, err := insertListingTaskFixture(ctx, s, owner, store, scope); err != nil {
 			t.Fatal(err)
 		}
 	}
-	type claimResult struct {
-		claim listingTaskClaim
-		err   error
+	s.listingWorkerRequests.interval = 20 * time.Millisecond
+	entered := make(chan string, 3)
+	release := make(chan struct{})
+	var active, maxActive atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seller := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/marketplace/users/"), "/items/search")
+		n := active.Add(1)
+		defer active.Add(-1)
+		for old := maxActive.Load(); n > old && !maxActive.CompareAndSwap(old, n); old = maxActive.Load() {
+		}
+		entered <- seller
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"seller_id":%s,"results":[],"paging":{"limit":50,"total":0}}`, seller)
+	}))
+	defer server.Close()
+	s.apiURL = server.URL
+	s.client = server.Client()
+	done := make(chan struct{})
+	go func() {
+		s.RunListingWorker(ctx, nil)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	readEntered := func() string {
+		t.Helper()
+		select {
+		case seller := <-entered:
+			return seller
+		case <-ctx.Done():
+			t.Fatal("worker did not enter provider request")
+			return ""
+		}
 	}
-	start := make(chan struct{})
-	ready := make(chan struct{}, 2)
-	results := make(chan claimResult, 2)
-	for i := 0; i < 2; i++ {
-		go func() {
-			ready <- struct{}{}
-			<-start
-			claim, err := s.claimListingTask(ctx)
-			results <- claimResult{claim: claim, err: err}
-		}()
+	first, second := readEntered(), readEntered()
+	if first == second {
+		t.Fatal("same scope entered twice")
 	}
-	<-ready
-	<-ready
-	close(start)
-	first, second := <-results, <-results
-	if first.err != nil {
-		t.Fatal(first.err)
+	var running, queued int
+	if err := db.QueryRow(ctx, `SELECT count(*) FILTER(WHERE state='running'),count(*) FILTER(WHERE state='queued')
+		FROM app.meli_listing_tasks WHERE store_id=$1::uuid`, store).Scan(&running, &queued); err != nil {
+		t.Fatal(err)
 	}
-	if second.err != nil {
-		t.Fatal(second.err)
+	if running != 2 || queued != 1 {
+		t.Fatalf("expected 2 running and 1 queued, got %d/%d", running, queued)
 	}
-	if first.claim.Scope == second.claim.Scope || first.claim.Store != second.claim.Store {
-		t.Fatalf("parallel claims must be distinct scopes of the same store: first=%+v second=%+v", first.claim.Scope, second.claim.Scope)
+	close(release)
+	third := readEntered()
+	if third == first || third == second {
+		t.Fatal("third scope was not serviced")
 	}
-	if _, err := s.claimListingTask(ctx); !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("claimed more than two in-flight scopes: %v", err)
+	for {
+		var completed int
+		if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_listing_tasks WHERE store_id=$1::uuid AND state='completed'`, store).Scan(&completed); err != nil {
+			t.Fatal(err)
+		}
+		if completed == 3 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("three tasks did not complete")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if maxActive.Load() != 2 {
+		t.Fatalf("provider concurrency = %d, want 2", maxActive.Load())
+	}
+}
+
+func TestListingWorkerSharedCooldownPreservesOtherScope(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '30 minutes',marketplaces=$2::jsonb
+		WHERE id=$1::uuid`, store, `[{"user_id":987654,"site_id":"MLB","logistic_type":"remote"},{"user_id":987655,"site_id":"MLM","logistic_type":"remote"},{"user_id":987656,"site_id":"MLA","logistic_type":"remote"}]`); err != nil {
+		t.Fatal(err)
+	}
+	a, err := insertListingTaskFixture(ctx, s, owner, store, ListingScope{Site: "MLB", Logistic: "remote"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := insertListingTaskFixture(ctx, s, owner, store, ListingScope{Site: "MLM", Logistic: "remote"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, err := insertListingTaskFixture(ctx, s, owner, store, ListingScope{Site: "MLA", Logistic: "remote"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET next_due_at='-infinity' WHERE id=$1::uuid`, a); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{b, stale} {
+		if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='old-cursor',reported_total=2,
+			next_due_at=clock_timestamp()+interval '1 hour',updated_at=clock_timestamp(),consecutive_failures=2 WHERE id=$1::uuid`, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(ctx, `INSERT INTO app.meli_listing_task_items(task_id,listing_id) VALUES($1::uuid,'CBT101')`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "600")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	s.apiURL = server.URL
+	s.client = server.Client()
+	if err := s.runListingTaskStep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The second scope has already been claimed when the other request's
+	// cooldown becomes visible at the request gate.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET next_due_at='-infinity' WHERE id=$1::uuid`, b); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.runListingTaskStep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var state, scroll, code string
+	var failures, restarts, items int
+	var released, delayed bool
+	if err := db.QueryRow(ctx, `SELECT state,scroll_id,error_code,consecutive_failures,scan_restarts,
+		lease_token IS NULL AND lease_until IS NULL,next_due_at>clock_timestamp()+interval '9 minutes',
+		(SELECT count(*) FROM app.meli_listing_task_items WHERE task_id=$1::uuid)
+		FROM app.meli_listing_tasks WHERE id=$1::uuid`, b).Scan(&state, &scroll, &code, &failures, &restarts, &released, &delayed, &items); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 || state != "retry_wait" || scroll != "" || code != "listing_worker_deferred" ||
+		failures != 2 || restarts != 1 || !released || !delayed || items != 1 {
+		t.Fatalf("deferred scope lost its checkpoint: state=%s code=%s failures=%d restarts=%d released=%t delayed=%t items=%d calls=%d",
+			state, code, failures, restarts, released, delayed, items, calls.Load())
+	}
+	// Simulate elapsed cooldown without sleeping ten minutes. An unclaimed
+	// scope's old cursor must be reset before any provider request.
+	s.listingWorkerRequests.mu.Lock()
+	s.listingWorkerRequests.cooldownUntil = time.Now().Add(-time.Second)
+	s.listingWorkerRequests.mu.Unlock()
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET next_due_at='-infinity',
+		updated_at=clock_timestamp()-interval '10 minutes' WHERE id=$1::uuid`, stale); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.runListingTaskStep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(ctx, `SELECT state,scroll_id,scan_restarts,
+		(SELECT count(*) FROM app.meli_listing_task_items WHERE task_id=$1::uuid)
+		FROM app.meli_listing_tasks WHERE id=$1::uuid`, stale).Scan(&state, &scroll, &restarts, &items); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 || state != "queued" || scroll != "" || restarts != 1 || items != 1 {
+		t.Fatalf("stale cursor was reused: state=%s restarts=%d items=%d calls=%d", state, restarts, items, calls.Load())
 	}
 }
