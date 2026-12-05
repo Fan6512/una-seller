@@ -113,7 +113,7 @@ test("review and completed scopes do not keep scanning active", () => {
 
 test("empty task groups never invent an aggregate percentage", () => {
   const progress = listingSyncAggregateProgress([]);
-  assert.equal(progress.total, 0);
+  assert.equal(progress.total, null);
   assert.equal(progress.ratio, undefined);
   assert.equal(progress.scanning, false);
   assert.equal(progress.processing, false);
