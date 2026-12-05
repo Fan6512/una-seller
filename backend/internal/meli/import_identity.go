@@ -17,44 +17,8 @@ var (
 )
 
 var (
-	importIdentityNumber = regexp.MustCompile(`^[0-9]{1,30}package meli
-
-import (
-	"context"
-	"encoding/json"
-	"errors"
-	"regexp"
-	"strings"
-	"time"
-
-	"github.com/jackc/pgx/v5"
-)
-
-var (
-	ErrImportIdentityConflict = errors.New("import identities resolve to conflicting products or variants")
-	ErrImportHistoryRequired  = errors.New("complete current Legacy reconciliation required")
-)
-
-)
-	importSiteUPID       = regexp.MustCompile(`^[A-Z]{3}U[0-9]{1,30}package meli
-
-import (
-	"context"
-	"encoding/json"
-	"errors"
-	"regexp"
-	"strings"
-	"time"
-
-	"github.com/jackc/pgx/v5"
-)
-
-var (
-	ErrImportIdentityConflict = errors.New("import identities resolve to conflicting products or variants")
-	ErrImportHistoryRequired  = errors.New("complete current Legacy reconciliation required")
-)
-
-)
+	importIdentityNumber = regexp.MustCompile(`^[0-9]{1,30}$`)
+	importSiteUPID       = regexp.MustCompile(`^[A-Z]{3}U[0-9]{1,30}$`)
 )
 
 type importIdentityClaim struct {
