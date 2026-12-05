@@ -28,7 +28,7 @@ func (s *Service) RunListingWorker(ctx context.Context, logger *log.Logger) {
 		go func() {
 			defer workers.Done()
 			for ctx.Err() == nil {
-				worked, err := s.runListingTaskStep(ctx, logger)
+				worked, err := s.runListingTaskStepWithLogger(ctx, logger)
 				if err != nil && !errors.Is(err, context.Canceled) {
 					logger.Printf("listing sync worker step failed: %s", listingWorkerErrorCode(err))
 				}
@@ -63,7 +63,12 @@ func listingWorkerErrorCode(err error) string {
 	}
 }
 
-func (s *Service) runListingTaskStep(parent context.Context, logger *log.Logger) (worked bool, err error) {
+func (s *Service) runListingTaskStep(parent context.Context) error {
+	_, err := s.runListingTaskStepWithLogger(parent, log.Default())
+	return err
+}
+
+func (s *Service) runListingTaskStepWithLogger(parent context.Context, logger *log.Logger) (worked bool, err error) {
 	if logger == nil {
 		logger = log.Default()
 	}

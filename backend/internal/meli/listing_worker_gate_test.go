@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
+	"sort"
 	"testing"
 	"time"
 )
@@ -39,6 +40,7 @@ func TestListingWorkerRequestGateBoundsConcurrencyAndPacesStarts(t *testing.T) {
 	}
 	ordered := make([]time.Time, 0, count)
 	for started := range starts { ordered = append(ordered, started) }
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Before(ordered[j]) })
 	for i := 1; i < len(ordered); i++ {
 		if ordered[i].Sub(ordered[i-1]) < 20*time.Millisecond {
 			t.Fatalf("request starts were too close: %s", ordered[i].Sub(ordered[i-1]))
@@ -48,14 +50,14 @@ func TestListingWorkerRequestGateBoundsConcurrencyAndPacesStarts(t *testing.T) {
 
 func TestListingWorkerRequestGateSharedCooldownAndCancellation(t *testing.T) {
 	gate := newListingWorkerRequestGate(10*time.Millisecond, 2)
-	gate.cooldown("0.08")
+	gate.cooldownFor(80 * time.Millisecond)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	if _, _, err := gate.acquire(ctx); err == nil {
 		t.Fatal("request started during shared cooldown despite cancellation")
 	}
 	gate2 := newListingWorkerRequestGate(10*time.Millisecond, 2)
-	gate2.cooldown("0.05")
+	gate2.cooldownFor(50 * time.Millisecond)
 	started := time.Now()
 	release, waited, err := gate2.acquire(context.Background())
 	if err != nil { t.Fatal(err) }

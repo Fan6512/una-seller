@@ -119,6 +119,14 @@ func (g *listingWorkerRequestGate) cooldown(retryAfter string) {
 			}
 		}
 	}
+	g.cooldownFor(delay)
+}
+
+func (g *listingWorkerRequestGate) cooldownFor(delay time.Duration) {
+	g.initialize()
+	if delay <= 0 {
+		delay = time.Second
+	}
 	until := time.Now().Add(delay)
 	g.mu.Lock()
 	if until.After(g.cooldownUntil) {
