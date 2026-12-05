@@ -60,6 +60,30 @@ func safeGroupAICopyText(value string, limit int, multiline bool) string {
 	return value
 }
 
+func groupAICopyMemberData(member collections.ProductGroupAIMember) map[string]any {
+	return map[string]any{
+		"source_title": safeGroupAICopyText(member.SourceTitle, 500, false),
+		"description": safeGroupAICopyText(member.Description, 20000, true),
+		"bullet_points": safeGroupAICopyBullets(member.BulletPoints),
+	}
+}
+
+func hasGroupAICopyMemberFacts(data map[string]any) bool {
+	if title, _ := data["source_title"].(string); title != "" {
+		return true
+	}
+	if description, _ := data["description"].(string); description != "" {
+		return true
+	}
+	bullets, _ := data["bullet_points"].([]string)
+	return len(bullets) > 0
+}
+
+func hasGroupAICopySharedFacts(group collections.ProductGroup) bool {
+	return safeGroupAICopyText(group.ProcurementRawText, 20000, true) != "" ||
+		(len(group.ProcurementConfirmedFacts) > 2 && string(group.ProcurementConfirmedFacts) != "null")
+}
+
 func (a collectionAPI) productGroupAICopy(w http.ResponseWriter, r *http.Request, owner, groupID string) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
@@ -131,10 +155,10 @@ func (a collectionAPI) productGroupAICopy(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusNotFound, "active group member not found")
 			return
 		}
-		member := map[string]any{
-			"source_title": safeGroupAICopyText(selected.SourceTitle, 500, false),
-			"description": safeGroupAICopyText(selected.Description, 20000, true),
-			"bullet_points": safeGroupAICopyBullets(selected.BulletPoints),
+		member := groupAICopyMemberData(*selected)
+		if !hasGroupAICopyMemberFacts(member) && !hasGroupAICopySharedFacts(groupInput.Group) {
+			writeError(w, http.StatusUnprocessableEntity, "请先补充可用于生成的商品标题、详情或确认属性")
+			return
 		}
 		data = map[string]any{
 			"group_name": safeGroupAICopyText(groupInput.Group.Name, 120, false),
@@ -145,12 +169,15 @@ func (a collectionAPI) productGroupAICopy(w http.ResponseWriter, r *http.Request
 		prompt = productGroupAITitlesPrompt
 	case collections.ProductGroupAIStepGroupEnglish:
 		members := make([]map[string]any, 0, len(groupInput.Members))
+		hasMemberFacts := false
 		for _, member := range groupInput.Members {
-			members = append(members, map[string]any{
-				"source_title": safeGroupAICopyText(member.SourceTitle, 500, false),
-				"description": safeGroupAICopyText(member.Description, 20000, true),
-				"bullet_points": safeGroupAICopyBullets(member.BulletPoints),
-			})
+			facts := groupAICopyMemberData(member)
+			hasMemberFacts = hasMemberFacts || hasGroupAICopyMemberFacts(facts)
+			members = append(members, facts)
+		}
+		if !hasMemberFacts && !hasGroupAICopySharedFacts(groupInput.Group) {
+			writeError(w, http.StatusUnprocessableEntity, "请先补充可用于生成的商品标题、详情或确认属性")
+			return
 		}
 		data = map[string]any{
 			"group_name": safeGroupAICopyText(groupInput.Group.Name, 120, false),
