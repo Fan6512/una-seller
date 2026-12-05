@@ -28,6 +28,8 @@ type importIdentityClaim struct {
 // A check is internal evidence, not a user-supplied flag. Phase 2B must
 // produce it from a fresh official read for each unresolved historical root.
 // A nil migrated source is valid ONLY with explicit notStarted evidence.
+// Phase 2A checks membership of the local unresolved-root set, not the
+// observation time or authorization snapshot of the official evidence.
 type importLegacyCheck struct {
 	notStarted bool
 	migrated   *ImportSource
@@ -197,13 +199,49 @@ func importMigrationMatches(source ImportSource, migration *ImportSourceMigratio
 	return true
 }
 
+// mergeImportFamilyEvidence compares complete Siteless membership and shared
+// alias ownership across reads of the same Family. Nonoverlapping aliases may
+// represent different authorized sites. Remember them for subsequent comparisons
+// so two historical reads cannot disagree on an alias absent from the main read.
+func mergeImportFamilyEvidence(known map[[2]string]string, incoming []importIdentityClaim) bool {
+	members := 0
+	for key := range known {
+		if key[0] == "siteless" {
+			members++
+		}
+	}
+	count := 0
+	for _, claim := range incoming {
+		key := [2]string{claim.kind, claim.value}
+		previous, exists := known[key]
+		if exists && previous != claim.up {
+			return false
+		}
+		if claim.kind == "siteless" {
+			if !exists {
+				return false
+			}
+			count++
+		}
+	}
+	if count != members {
+		return false
+	}
+	for _, claim := range incoming {
+		known[[2]string{claim.kind, claim.value}] = claim.up
+	}
+	return true
+}
+
 // commitImportIdentity is an internal transaction boundary, not an import
 // endpoint. The caller in a later phase must perform authoritative readback,
 // asset verification and conversion, and provide a transaction-local insert.
-// The factory is never invoked for an already imported product. It must not
-// make remote calls or commit its own transaction.
+// The factory is never invoked for an already imported product. It must
+// insert the reserved product ID, not select an existing product. It is
+// trusted internal code: no remote calls, other product edits or transaction
+// control. Any failure rolls back the insertion and all identity claims.
 func (s *Service) commitImportIdentity(ctx context.Context, owner, store string, source ImportSource, checks map[string]importLegacyCheck,
-	create func(context.Context, pgx.Tx) (string, error),
+	create func(context.Context, pgx.Tx, string) error,
 ) (importIdentityResult, error) {
 	if source.Key.Owner != owner || !validUUID(store) {
 		return importIdentityResult{}, ErrStoreNotFound
@@ -233,6 +271,10 @@ func (s *Service) commitImportIdentity(ctx context.Context, owner, store string,
 
 	evidence := map[string]*ImportSourceMigration{}
 	if source.Key.Model == "up" {
+		known := make(map[[2]string]string, len(claims))
+		for _, claim := range claims {
+			known[[2]string{claim.kind, claim.value}] = claim.up
+		}
 		roots, err := unresolvedImportRoots(ctx, tx, owner, merchant)
 		if err != nil {
 			return importIdentityResult{}, err
@@ -261,7 +303,7 @@ func (s *Service) commitImportIdentity(ctx context.Context, owner, store string,
 				return importIdentityResult{}, err
 			}
 			if old.Key == source.Key {
-				if !importMigrationMatches(source, old.Migration) {
+				if !importMigrationMatches(source, old.Migration) || !mergeImportFamilyEvidence(known, oldClaims) {
 					return importIdentityResult{}, ErrImportHistoryRequired
 				}
 				evidence[root] = old.Migration
@@ -362,12 +404,20 @@ func (s *Service) commitImportIdentity(ctx context.Context, owner, store string,
 		if create == nil {
 			return importIdentityResult{}, ErrImportSourceIncomplete
 		}
-		productID, err = create(ctx, tx)
-		if err != nil {
+		// The transaction owns allocation of the ID. The factory cannot
+		// substitute an existing product, even one owned by this user.
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&productID); err != nil {
 			return importIdentityResult{}, err
 		}
-		if !validUUID(productID) {
-			return importIdentityResult{}, ErrImportSourceIncomplete
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.own_products WHERE id=$1::uuid)`, productID).Scan(&exists); err != nil {
+			return importIdentityResult{}, err
+		}
+		if exists {
+			return importIdentityResult{}, ErrImportIdentityConflict
+		}
+		if err := create(ctx, tx, productID); err != nil {
+			return importIdentityResult{}, err
 		}
 		created = true
 	}

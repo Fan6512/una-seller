@@ -74,13 +74,12 @@ func TestWB06ImportIdentityTransactionalHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	var creations atomic.Int32
-	create := func(ctx context.Context, tx pgx.Tx) (string, error) {
+	create := func(ctx context.Context, tx pgx.Tx, id string) error {
 		creations.Add(1)
-		var id string
-		err := tx.QueryRow(ctx, `INSERT INTO app.own_products
- (owner_user_id,source_platform,source_site,source_url,source_title,title)
- VALUES ($1::uuid,'mercadolibre','MLM','https://example.invalid/source','source','original') RETURNING id::text`, owner).Scan(&id)
-		return id, err
+		_, err := tx.Exec(ctx, `INSERT INTO app.own_products
+ (id,owner_user_id,source_platform,source_site,source_url,source_title,title)
+ VALUES ($2::uuid,$1::uuid,'mercadolibre','MLM','https://example.invalid/source','source','original')`, owner, id)
+		return err
 	}
 	legacy := wb06LegacySource(owner, merchant, "CBT90", "MLM90")
 	// Concurrent callers must share one product. A new Service instance
@@ -152,7 +151,7 @@ func TestWB06ImportIdentityTransactionalHistory(t *testing.T) {
 		t.Fatalf("new legacy: %+v %v", other, err)
 	}
 	if _, err := s.commitImportIdentity(ctx, owner, store, up, checks, create); !errors.Is(err, ErrImportHistoryRequired) {
-		t.Fatalf("stale history snapshot accepted: %v", err)
+		t.Fatalf("changed unresolved-root set accepted: %v", err)
 	}
 	checks["CBT91"] = importLegacyCheck{notStarted: true}
 	// Two old products claiming the same Family must not be auto-merged.
@@ -163,6 +162,58 @@ func TestWB06ImportIdentityTransactionalHistory(t *testing.T) {
 		t.Fatalf("multiple old products silently merged: %v", err)
 	}
 	checks["CBT91"] = importLegacyCheck{notStarted: true}
+	// Each historical read remains valid by itself, but conflicts with the
+	// current Family membership or the ownership of a shared alias.
+	for _, tc := range []struct {
+		name   string
+		change func(*ImportSource)
+	}{
+		{"extra Siteless member", func(source *ImportSource) {
+			source.Variants = append(source.Variants, ImportSourceVariant{
+				UP:      ImportSourceUP{ID: "U3", Seller: json.Number(merchant), Family: "500"},
+				Parents: []ImportSourceItem{{ID: "CBT13", Site: "CBT", Seller: json.Number(merchant)}},
+				Aliases: []ImportSourceAlias{{Item: ImportSourceItem{ID: "MLM13", Site: "MLM", UP: "MLMU13"}}},
+			})
+		}},
+		{"site Item ownership", func(source *ImportSource) {
+			source.Variants[0].Aliases[0].Item.ID, source.Variants[1].Aliases[0].Item.ID = "MLM12", "MLB11"
+			source.Variants[0].Aliases = append(source.Variants[0].Aliases,
+				ImportSourceAlias{Item: ImportSourceItem{ID: "MLB12", Site: "MLB", UP: "MLBU13"}})
+		}},
+		{"site UP ownership", func(source *ImportSource) {
+			source.Variants[0].Aliases = append(source.Variants[0].Aliases,
+				ImportSourceAlias{Item: ImportSourceItem{ID: "MLB13", Site: "MLB", UP: "MLBU12"}})
+			source.Variants[1].Aliases[0].Item.UP = "MLBU14"
+		}},
+		{"CBT parent ownership", func(source *ImportSource) {
+			source.Variants[0].Parents = append(source.Variants[0].Parents, ImportSourceItem{ID: "CBT13", Site: "CBT", Seller: json.Number(merchant)})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := wb06UPSource(owner, merchant, "500")
+			historical := wb06UPSource(owner, merchant, "500")
+			historical.Migration = wb06CompletedMigration("CBT90")
+			tc.change(&historical)
+			if tc.name == "CBT parent ownership" {
+				current.Variants[1].Parents = append(current.Variants[1].Parents, ImportSourceItem{ID: "CBT13", Site: "CBT", Seller: json.Number(merchant)})
+			}
+			if _, err := importSourceClaims(historical); err != nil || !importMigrationMatches(current, historical.Migration) {
+				t.Fatalf("invalid test fixture: %v", err)
+			}
+			checks["CBT90"] = importLegacyCheck{migrated: &historical}
+			if result, err := s.commitImportIdentity(ctx, owner, store, current, checks, create); !errors.Is(err, ErrImportHistoryRequired) || result.productID != "" {
+				t.Fatalf("inconsistent Family accepted: %+v %v", result, err)
+			}
+		})
+	}
+	checks["CBT90"] = importLegacyCheck{migrated: &migrated}
+	contradictory := wb06UPSource(owner, merchant, "500")
+	contradictory.Migration = wb06CompletedMigration("CBT90")
+	contradictory.Migration.Variants[0].Variation, contradictory.Migration.Variants[1].Variation =
+		contradictory.Migration.Variants[1].Variation, contradictory.Migration.Variants[0].Variation
+	if result, err := s.commitImportIdentity(ctx, owner, store, contradictory, checks, create); !errors.Is(err, ErrImportHistoryRequired) || result.productID != "" {
+		t.Fatalf("contradictory migration accepted: %+v %v", result, err)
+	}
 	got, err := s.commitImportIdentity(ctx, owner, store, up, checks, create)
 	if err != nil || got.productID != product || got.created || creations.Load() != 2 {
 		t.Fatalf("migration did not reuse original product: %+v %v factory=%d", got, err, creations.Load())
@@ -222,14 +273,14 @@ func TestWB06ImportIdentityRollbackAndOwnerIsolation(t *testing.T) {
 	}
 	legacy := wb06LegacySource(owner, merchant, "CBT90", "MLM90")
 	fail := errors.New("forced factory failure")
-	create := func(ctx context.Context, tx pgx.Tx) (string, error) {
+	create := func(ctx context.Context, tx pgx.Tx, id string) error {
 		_, err := tx.Exec(ctx, `INSERT INTO app.own_products
- (owner_user_id,source_platform,source_site,source_url,source_title,title)
- VALUES ($1::uuid,'mercadolibre','MLM','https://example.invalid/source','source','rollback')`, owner)
+ (id,owner_user_id,source_platform,source_site,source_url,source_title,title)
+ VALUES ($2::uuid,$1::uuid,'mercadolibre','MLM','https://example.invalid/source','source','rollback')`, owner, id)
 		if err != nil {
-			return "", err
+			return err
 		}
-		return "", fail
+		return fail
 	}
 	if _, err := s.commitImportIdentity(ctx, owner, store, legacy, nil, create); !errors.Is(err, fail) {
 		t.Fatalf("factory failure not propagated: %v", err)
@@ -250,12 +301,11 @@ func TestWB06ImportIdentityRollbackAndOwnerIsolation(t *testing.T) {
 		t.Fatalf("cross-owner store accepted: %v", err)
 	}
 
-	newProduct := func(ctx context.Context, tx pgx.Tx) (string, error) {
-		var id string
-		err := tx.QueryRow(ctx, `INSERT INTO app.own_products
- (owner_user_id,source_platform,source_site,source_url,source_title,title)
- VALUES ($1::uuid,'mercadolibre','MLM','https://example.invalid/source','source','new') RETURNING id::text`, owner).Scan(&id)
-		return id, err
+	newProduct := func(ctx context.Context, tx pgx.Tx, id string) error {
+		_, err := tx.Exec(ctx, `INSERT INTO app.own_products
+ (id,owner_user_id,source_platform,source_site,source_url,source_title,title)
+ VALUES ($2::uuid,$1::uuid,'mercadolibre','MLM','https://example.invalid/source','source','new')`, owner, id)
+		return err
 	}
 	first, err := s.commitImportIdentity(ctx, owner, store, legacy, nil, newProduct)
 	if err != nil || !first.created {
@@ -270,6 +320,39 @@ func TestWB06ImportIdentityRollbackAndOwnerIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	secondSource := wb06LegacySource(owner, otherMerchant, "CBT90", "MLM90")
+	// A factory ignoring the reserved ID and trying to reuse an existing
+	// product must fail and roll back even its attempted edits.
+	reuse := func(ctx context.Context, tx pgx.Tx, _ string) error {
+		_, err := tx.Exec(ctx, `UPDATE app.own_products SET title='must roll back' WHERE id=$1::uuid`, first.productID)
+		return err
+	}
+	if got, err := s.commitImportIdentity(ctx, owner, otherStore, secondSource, nil, reuse); !errors.Is(err, ErrImportIdentityConflict) || got.productID != "" {
+		t.Fatalf("factory reused old product: %+v %v", got, err)
+	}
+	var title string
+	if err := db.QueryRow(ctx, `SELECT title FROM app.own_products WHERE id=$1::uuid`, first.productID).Scan(&title); err != nil || title != "new" {
+		t.Fatalf("failed factory modified old product: %q %v", title, err)
+	}
+	// Inject a conflicting claim after the new product INSERT. This is a
+	// fault-injection factory, not the normal creation path.
+	conflictingFactory := func(ctx context.Context, tx pgx.Tx, id string) error {
+		if err := newProduct(ctx, tx, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO app.meli_import_identities
+ (owner_user_id,merchant_id,identity_kind,identity_value,own_product_id)
+ VALUES ($1::uuid,$2,'legacy','CBT90',$3::uuid)`, owner, otherMerchant, first.productID)
+		return err
+	}
+	if got, err := s.commitImportIdentity(ctx, owner, otherStore, secondSource, nil, conflictingFactory); !errors.Is(err, ErrImportIdentityConflict) || got.productID != "" {
+		t.Fatalf("conflicting claim did not abort: %+v %v", got, err)
+	}
+	var products, foreignClaims int
+	if err := db.QueryRow(ctx, `SELECT
+ (SELECT count(*) FROM app.own_products WHERE owner_user_id=$1::uuid),
+ (SELECT count(*) FROM app.meli_import_identities WHERE owner_user_id=$1::uuid AND merchant_id=$2)`, owner, otherMerchant).Scan(&products, &foreignClaims); err != nil || products != 1 || foreignClaims != 0 {
+		t.Fatalf("failed claim leaked product or identities: %d %d %v", products, foreignClaims, err)
+	}
 	second, err := s.commitImportIdentity(ctx, owner, otherStore, secondSource, nil, newProduct)
 	if err != nil || !second.created || second.productID == first.productID {
 		t.Fatalf("different merchant was merged: %+v %v", second, err)
@@ -278,5 +361,49 @@ func TestWB06ImportIdentityRollbackAndOwnerIsolation(t *testing.T) {
  (owner_user_id,merchant_id,identity_kind,identity_value,own_product_id)
  VALUES ($1::uuid,$2,'legacy','CBT99',$3::uuid)`, stranger, merchant, first.productID); err == nil {
 		t.Fatal("cross-owner product claim accepted by database")
+	}
+}
+
+func TestWB06ImportIdentityUPFirstThenHistoricalEntry(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	t.Cleanup(func() {
+		c, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if _, err := db.Exec(c, `DELETE FROM app.own_products WHERE owner_user_id=$1::uuid`, owner); err != nil {
+			t.Errorf("WB-06 fixture cleanup: %v", err)
+		}
+	})
+	var merchant string
+	if err := db.QueryRow(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '30 minutes'
+ WHERE id=$1::uuid RETURNING seller_id`, store).Scan(&merchant); err != nil {
+		t.Fatal(err)
+	}
+	create := func(ctx context.Context, tx pgx.Tx, id string) error {
+		_, err := tx.Exec(ctx, `INSERT INTO app.own_products
+ (id,owner_user_id,source_platform,source_site,source_url,source_title,title)
+ VALUES ($2::uuid,$1::uuid,'mercadolibre','MLM','https://example.invalid/source','source','original')`, owner, id)
+		return err
+	}
+	up := wb06UPSource(owner, merchant, "500")
+	first, err := s.commitImportIdentity(ctx, owner, store, up, nil, create)
+	if err != nil || !first.created {
+		t.Fatalf("UP first: %+v %v", first, err)
+	}
+	historical := wb06UPSource(owner, merchant, "500")
+	historical.Migration = wb06CompletedMigration("CBT90")
+	// A nil factory proves the second import can only reuse the first.
+	repeat, err := s.commitImportIdentity(ctx, owner, store, historical, nil, nil)
+	if err != nil || repeat.created || repeat.productID != first.productID {
+		t.Fatalf("historical entry after UP: %+v %v", repeat, err)
+	}
+	var products, proofs int
+	if err := db.QueryRow(ctx, `SELECT
+ (SELECT count(*) FROM app.own_products WHERE owner_user_id=$1::uuid),
+ (SELECT count(*) FROM app.meli_import_identities WHERE owner_user_id=$1::uuid AND merchant_id=$2
+ AND own_product_id=$3::uuid AND identity_kind='legacy' AND identity_value='CBT90' AND migration_evidence IS NOT NULL)`,
+		owner, merchant, first.productID).Scan(&products, &proofs); err != nil || products != 1 || proofs != 1 {
+		t.Fatalf("reverse import proof: products=%d proofs=%d err=%v", products, proofs, err)
 	}
 }
