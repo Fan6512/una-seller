@@ -10,7 +10,7 @@ test("same-group editor hides internal revision counters", () => {
 });
 
 test("same-group helper copy is concise and preserves the source lifecycle boundary", () => {
-  assert.match(page, /仅保存供应商原始资料；缺失参数不自动推断/);
-  assert.match(page, /仍在采集箱、未转库且未分组的 Amazon 商品/);
-  assert.match(page, /删除组仅解除关联/);
+  assert.match(page, /保存原始资料与包装\\/成本字段；缺失参数不自动推断/);
+  assert.match(page, /仍在采集箱、未转库且未加入其他同款组的 Amazon 商品/);
+  assert.match(page, /删除组会删除组内采购信息与快照，来源商品保留/);
 });
