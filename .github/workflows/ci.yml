@@ -100,7 +100,7 @@ jobs:
         if: needs.changes.outputs.persistence == 'true'
         env:
           TEST_RESTART_PHASE: before
-        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart)$' ./internal/collections ./internal/meli ./internal/notifications
+        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart|TestListingWorkerLeaseRestartPostgres)$' ./internal/collections ./internal/meli ./internal/notifications
 
       - name: Stop PostgreSQL 17, verify offline ACK, and restart
         if: needs.changes.outputs.persistence == 'true'
@@ -127,7 +127,7 @@ jobs:
         if: needs.changes.outputs.persistence == 'true'
         env:
           TEST_RESTART_PHASE: after
-        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart)$' ./internal/collections ./internal/meli ./internal/notifications
+        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart|TestListingWorkerLeaseRestartPostgres)$' ./internal/collections ./internal/meli ./internal/notifications
 
   desktop:
     name: Desktop Frontend
