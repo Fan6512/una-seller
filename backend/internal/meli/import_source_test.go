@@ -3,6 +3,7 @@ package meli
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -155,7 +156,6 @@ func importFixtureGetter(t *testing.T, fixtures map[string]string) importGetter 
 		return json.Unmarshal([]byte(raw), target)
 	}
 }
-
 
 func TestReadImportMigrationRequiresExplicitNotStartedEvidence(t *testing.T) {
 	parent := ImportSourceItem{ID: "CBT123", Site: "CBT"}

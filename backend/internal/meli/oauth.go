@@ -42,20 +42,20 @@ type Config struct {
 }
 
 type Service struct {
-	db                    *pgxpool.Pool
-	cipher                *TokenCipher
-	cfg                   Config
-	client                *http.Client
-	authorizeURL          string
-	apiURL                string
-	refreshGroup          singleflight.Group
-	orderRequests         orderRequestGate
-	orderNextRequest      time.Time
-	orderNextSearch       time.Time
-	orderRetryUntil       time.Time
-	importSourceRequests  importSourceRequestGate
-	probeMu               sync.Mutex
-	probeNext             map[string]time.Time
+	db                      *pgxpool.Pool
+	cipher                  *TokenCipher
+	cfg                     Config
+	client                  *http.Client
+	authorizeURL            string
+	apiURL                  string
+	refreshGroup            singleflight.Group
+	orderRequests           orderRequestGate
+	orderNextRequest        time.Time
+	orderNextSearch         time.Time
+	orderRetryUntil         time.Time
+	importSourceRequests    importSourceRequestGate
+	probeMu                 sync.Mutex
+	probeNext               map[string]time.Time
 	sharedOrderCoordination bool
 }
 
