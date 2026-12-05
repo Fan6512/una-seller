@@ -91,13 +91,14 @@ export default function ExpectedProfitPanel({order, scope, disabled, billingChec
   const packingCost=data?.packing_cost_cny??data?.extra_cny;
   const observedAt=data?.net_observed_at && Number.isFinite(Date.parse(data.net_observed_at))
     ? new Date(data.net_observed_at).toLocaleString("zh-CN",{
-      timeZone:"Asia/Shanghai",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"
+      timeZone:"Asia/Shanghai",year:"numeric",month:"2-digit",day:"2-digit",
+      hour:"2-digit",minute:"2-digit",hourCycle:"h23"
     }) : "";
   return <section className="orders-detail-block orders-finance-panel" aria-label="预计利润">
     <div className="orders-finance-heading">
       <div>
-        <h4>预计利润（人民币）</h4>
-        <span className="orders-finance-source">{isEstimate?"自动账单估算":data?.net_usd!=null?"Seller Center 净回款":"等待净回款"}{observedAt?" · 观察于 "+observedAt:""}</span>
+        <h4>预计利润（估算）</h4>
+        <span className="orders-finance-source">{isEstimate?"自动账单估算":data?.net_usd!=null?"Seller Center 净回款":"等待净回款"}{observedAt?" · 数据时间 "+observedAt:""}</span>
       </div>
       <strong className="orders-finance-result">{data?.profit?"¥"+data.profit.profit_cny:"—"}</strong>
     </div>
@@ -108,6 +109,7 @@ export default function ExpectedProfitPanel({order, scope, disabled, billingChec
       <div><dt>打包成本</dt><dd>{packingCost==null?"待确认":"¥"+packingCost}</dd></div>
       <div><dt>利润率</dt><dd>{data?.profit?.margin_percent==null?"—":data.profit.margin_percent+"%"}</dd></div>
     </dl>
+    <p className="orders-finance-note">预计利润为估算值，不代表平台实际结算或银行到账。</p>
     {data && !ready && <p className="orders-finance-note">
       {isEstimate && data.reason==="billing_review" && data.collection_reason
         ? collectionReasons[data.collection_reason]??"账单采集待核实"
