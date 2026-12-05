@@ -1,3 +1,137 @@
+func TestPublicationReservationLocksStoreBeforeProduct(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+
+	var parent string
+	var accessCipher, marketsJSON []byte
+	if err := db.QueryRow(ctx, `UPDATE app.meli_store_connections
+ SET access_token_expires_at=now()+interval '2 hours'
+ WHERE id=$1::uuid RETURNING seller_id,access_token_ciphertext,marketplaces`, store).
+		Scan(&parent, &accessCipher, &marketsJSON); err != nil {
+		t.Fatal(err)
+	}
+	const child = "987654"
+	pictures := []byte(`{"single":["photo"]}`)
+	var product string
+	var revision int64
+	if err := db.QueryRow(ctx, `INSERT INTO app.own_products
+ (owner_user_id,source_platform,source_site,source_url,source_title,title)
+ VALUES ($1::uuid,'mercadolibre','MLB','https://example.invalid/lock-order','source','saved')
+ RETURNING id::text,revision`, owner).Scan(&product, &revision); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		c, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		for _, query := range []string{
+			`DELETE FROM app.cbt_publication_identities i USING app.cbt_publication_attempts a
+ WHERE i.request_id=a.request_id AND a.own_product_id=$1::uuid`,
+			`DELETE FROM app.cbt_publication_attempts WHERE own_product_id=$1::uuid`,
+			`DELETE FROM app.cbt_publication_inputs WHERE own_product_id=$1::uuid`,
+			`DELETE FROM app.own_products WHERE id=$1::uuid`,
+		} {
+			if _, err := db.Exec(c, query, product); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	if _, err := db.Exec(ctx, `INSERT INTO app.cbt_publication_inputs
+ (owner_user_id,own_product_id,store_id,product_revision,site_id,parent_seller_id,site_seller_id,
+  listing_type_id,pictures_by_variant,approved_until)
+ VALUES ($1::uuid,$2::uuid,$3::uuid,$4,'MLB',$5,$6,'gold_pro',$7::jsonb,now()+interval '1 hour')`,
+		owner, product, store, revision, parent, child, string(pictures)); err != nil {
+		t.Fatal(err)
+	}
+
+	blocker, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback(ctx)
+	var lockedStore string
+	if err := blocker.QueryRow(ctx, `SELECT id::text FROM app.meli_store_connections
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`, store, owner).Scan(&lockedStore); err != nil {
+		t.Fatal(err)
+	}
+
+	auth := AuthorizedStore{SellerID: parent, accessCipher: accessCipher, marketsJSON: marketsJSON}
+	scope := publication.ReadbackScope{ParentSellerID: parent, SiteSellerID: child, Site: "MLB", Logistic: "remote"}
+	approval := publicationApproval{parent: parent, child: child, listingType: "gold_pro"}
+	prepared := publication.Prepared{
+		Body: []byte(`{}`),
+		Variants: []publication.ExpectedVariant{{Key: publication.SingleKey, SKU: "SKU"}},
+	}
+	input := PublicationConfirmation{StoreID: store, Site: "MLB", Revision: revision, TitleMode: publication.PlatformAuto}
+	type reservationResult struct {
+		attempt publicationAttempt
+		err     error
+	}
+	done := make(chan reservationResult, 1)
+	go func() {
+		attempt, err := s.reservePublication(ctx, owner, product, input, auth, scope, approval, pictures, prepared)
+		done <- reservationResult{attempt: attempt, err: err}
+	}()
+
+	// Wait until the reservation is blocked on the store row. With the old
+	// product -> store order, it already owns FOR UPDATE on own_products here.
+	var waitingQuery string
+	deadline := time.Now().Add(2 * time.Second)
+	for waitingQuery == "" && time.Now().Before(deadline) {
+		qctx, qcancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		err := db.QueryRow(qctx, `SELECT query FROM pg_stat_activity
+ WHERE wait_event_type='Lock' AND pid<>pg_backend_pid()
+ AND query ILIKE '%meli_store_connections%' AND query ILIKE '%FOR UPDATE%'
+ ORDER BY query_start DESC LIMIT 1`).Scan(&waitingQuery)
+		qcancel()
+		if err == nil {
+			break
+		}
+		select {
+		case result := <-done:
+			t.Fatalf("reservation returned before waiting on the merchant lock: %v", result.err)
+		default:
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if waitingQuery == "" {
+		_ = blocker.Rollback(ctx)
+		t.Fatal("reservation never waited on the locked merchant connection")
+	}
+
+	if _, err := blocker.Exec(ctx, `SET LOCAL lock_timeout='500ms'`); err != nil {
+		t.Fatal(err)
+	}
+	var lockedProduct string
+	err = blocker.QueryRow(ctx, `SELECT id::text FROM app.own_products
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR KEY SHARE`, product, owner).Scan(&lockedProduct)
+	if err != nil {
+		_ = blocker.Rollback(ctx)
+		var reservationErr error
+		select {
+		case result := <-done:
+			reservationErr = result.err
+		case <-time.After(2 * time.Second):
+		}
+		t.Fatalf("publication acquired the product before the store lock (reverse lock order): %v; reservation error: %v",
+			err, reservationErr)
+	}
+	if err := blocker.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-done:
+		if result.err != nil {
+			t.Fatalf("publication reservation failed after the store lock was released: %v", result.err)
+		}
+		if result.attempt.id == "" {
+			t.Fatal("publication reservation returned an empty request ID")
+		}
+	case <-ctx.Done():
+		t.Fatalf("publication reservation did not finish: %v", ctx.Err())
+	}
+}
+
 package meli
 
 import (
