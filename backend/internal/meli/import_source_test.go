@@ -1,0 +1,117 @@
+package meli
+
+import (
+	"encoding/json"
+	"errors"
+	"reflect"
+	"testing"
+)
+
+func TestImportSourceLegacyCrossSiteIdentity(t *testing.T) {
+	fixtures := map[string]string{
+		"/marketplace/items/MLM11?include_attributes=all": `{"id":"MLM11","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT1","title":"Mexico","permalink":"https://example.invalid/mx"}`,
+		"/marketplace/items/MLB12?include_attributes=all": `{"id":"MLB12","site_id":"MLB","seller_id":202,"user_logistic_type":"remote","cbt_item_id":"CBT1","title":"Brazil"}`,
+		"/marketplace/items/CBT1?include_attributes=all": `{"id":"CBT1","site_id":"CBT","seller_id":100,"title":"Product","variations":[{"id":10}]}`,
+		"/items/CBT1/marketplace_items": `{"item_id":"CBT1","marketplace_items":[{"item_id":"MLM11","site_id":"MLM"},{"item_id":"MLB12","site_id":"MLB"}]}`,
+		"/marketplace/items/CBT1/description?logistic_type=remote&site_id=MLM": `{"plain_text":"Spanish"}`,
+		"/marketplace/items/CBT1/description?logistic_type=remote&site_id=MLB": `{"plain_text":"Portuguese"}`,
+	}
+	get := importFixtureGetter(t, fixtures)
+	a, err := readImportSource("owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM11", get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := readImportSource("owner", "100", importTestMarkets(), ListingScope{"MLB", "remote"}, "202", "MLB12", get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(a, b) || a.Key != (ImportSourceKey{"owner", "100", "legacy", "CBT1"}) ||
+		len(a.Aliases) != 2 || a.Legacy == nil || len(a.Legacy.Variations) == 0 {
+		t.Fatalf("cross-site legacy mismatch: %+v / %+v", a, b)
+	}
+	if a.Aliases[0].Description != "Portuguese" || a.Aliases[1].Description != "Spanish" {
+		t.Fatal("lost site-specific descriptions")
+	}
+	fixtures["/marketplace/items/CBT1?include_attributes=all"] = `{"id":"CBT1","site_id":"CBT","seller_id":999}`
+	if _, err := readImportSource("owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM11", get); !errors.Is(err, ErrListingIdentity) {
+		t.Fatalf("foreign parent: %v", err)
+	}
+}
+
+func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
+	fixtures := map[string]string{
+		"/marketplace/items/MLM11?include_attributes=all": `{"id":"MLM11","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT1","user_product_id":"MLMU11"}`,
+		"/marketplace/items/MLB12?include_attributes=all": `{"id":"MLB12","site_id":"MLB","seller_id":202,"user_logistic_type":"remote","cbt_item_id":"CBT1","user_product_id":"MLBU12"}`,
+		"/marketplace/items/MLM21?include_attributes=all": `{"id":"MLM21","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT2","user_product_id":"MLMU21"}`,
+		"/marketplace/items/CBT1?include_attributes=all": `{"id":"CBT1","site_id":"CBT","seller_id":100,"marketplace_items":[{"item_id":"MLM11","site_id":"MLM","logistic_type":"remote","user_id":201,"siteless_user_product_id":"U1"},{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote","user_id":202,"siteless_user_product_id":"U1"}]}`,
+		"/marketplace/items/CBT2?include_attributes=all": `{"id":"CBT2","site_id":"CBT","seller_id":100,"siteless_user_product_id":"U2"}`,
+		"/user-products/U1": `{"id":"U1","user_id":100,"family_id":500,"family_name":"Product","attributes":[{"id":"SELLER_SKU","value_name":"RED"}]}`,
+		"/user-products/U2": `{"id":"U2","user_id":100,"family_id":500,"family_name":"Product","attributes":[{"id":"SELLER_SKU","value_name":"BLUE"}]}`,
+		"/sites/CBT/user-products-families/500": `{"family_id":500,"user_id":100,"user_products_ids":["U2","U1"]}`,
+		"/marketplace/user-products/U1/mapping": `[{"item_id":"CBT1","owner_id":100,"site_id":"CBT","siteless_user_product_id":"U1","site_items":[{"item_id":"MLM11","site_id":"MLM","logistic_type":"remote"},{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote"}]}]`,
+		"/marketplace/user-products/U2/mapping": `[{"item_id":"CBT2","owner_id":100,"site_id":"CBT","siteless_user_product_id":"U2","site_items":[{"item_id":"MLM21","site_id":"MLM","logistic_type":"remote"}]}]`,
+		"/marketplace/items/CBT1/description?logistic_type=remote&site_id=MLM": `{"plain_text":"Spanish"}`,
+		"/marketplace/items/CBT1/description?logistic_type=remote&site_id=MLB": `{"plain_text":"Portuguese"}`,
+		"/marketplace/items/CBT2/description?logistic_type=remote&site_id=MLM": `{"plain_text":"Blue"}`,
+	}
+	get := importFixtureGetter(t, fixtures)
+	read := func(scope ListingScope, child, id string) (ImportSource, error) {
+		return readImportSource("owner", "100", importTestMarkets(), scope, child, id, get)
+	}
+	a, err := read(ListingScope{"MLM", "remote"}, "201", "MLM11")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := read(ListingScope{"MLB", "remote"}, "202", "MLB12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := read(ListingScope{"MLM", "remote"}, "201", "MLM21")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(a, b) || !reflect.DeepEqual(a, c) || a.Key != (ImportSourceKey{"owner", "100", "up", "500"}) ||
+		len(a.Variants) != 2 || a.Variants[0].UP.ID != "U1" || len(a.Variants[0].Aliases) != 2 || a.Variants[1].UP.ID != "U2" {
+		t.Fatalf("UP family not stable across entry points: %+v", a)
+	}
+	fixtures["/sites/CBT/user-products-families/500"] = `{"family_id":500,"user_id":100,"user_products_ids":["U1","U1"]}`
+	if _, err := read(ListingScope{"MLM", "remote"}, "201", "MLM11"); !errors.Is(err, ErrImportSourceIncomplete) {
+		t.Fatalf("duplicate family member accepted: %v", err)
+	}
+	fixtures["/sites/CBT/user-products-families/500"] = `{"family_id":500,"user_id":100,"user_products_ids":["U1","U2"]}`
+	fixtures["/marketplace/user-products/U2/mapping"] = `[{"item_id":"CBT2","owner_id":999,"site_id":"CBT","siteless_user_product_id":"U2","site_items":[]}]`
+	if _, err := read(ListingScope{"MLM", "remote"}, "201", "MLM11"); !errors.Is(err, ErrListingIdentity) {
+		t.Fatalf("foreign mapping accepted: %v", err)
+	}
+}
+
+func TestImportSourceUnresolvedUPDoesNotFallBackToLegacy(t *testing.T) {
+	get := importFixtureGetter(t, map[string]string{
+		"/marketplace/items/MLM11?include_attributes=all": `{"id":"MLM11","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT1","family_name":"UP"}`,
+		"/marketplace/items/CBT1?include_attributes=all":  `{"id":"CBT1","site_id":"CBT","seller_id":100}`,
+	})
+	if _, err := readImportSource("owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM11", get); !errors.Is(err, ErrImportSourceIncomplete) {
+		t.Fatalf("unresolved UP accepted: %v", err)
+	}
+	if (ImportSourceKey{"owner", "100", "up", "500"}) == (ImportSourceKey{"owner", "200", "up", "500"}) {
+		t.Fatal("independent merchants must remain independent")
+	}
+}
+
+func importTestMarkets() []Marketplace {
+	return []Marketplace{
+		{UserID: "201", SiteID: "MLM", LogisticType: "remote"},
+		{UserID: "202", SiteID: "MLB", LogisticType: "remote"},
+	}
+}
+
+func importFixtureGetter(t *testing.T, fixtures map[string]string) importGetter {
+	t.Helper()
+	return func(path string, target any) error {
+		raw, ok := fixtures[path]
+		if !ok {
+			t.Fatalf("unexpected read %s", path)
+		}
+		return json.Unmarshal([]byte(raw), target)
+	}
+}
