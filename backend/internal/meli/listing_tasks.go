@@ -85,8 +85,8 @@ func (s *Service) claimListingTask(ctx context.Context) (listingTaskClaim, error
 	FROM candidate c WHERE t.id=c.id
 	RETURNING t.id::text,t.owner_user_id::text,t.store_id::text,t.parent_seller_id,t.seller_id,
 		t.site_id,t.logistic_type,t.scroll_id,t.lease_token::text,t.scan_complete,c.reclaimed,t.consecutive_failures,t.incomplete_scan_retries,
-		COALESCE((SELECT i.listing_id FROM app.meli_listing_task_items i
-			WHERE i.task_id=t.id AND i.state='pending' ORDER BY i.listing_id LIMIT 1),'')`).
+		CASE WHEN t.scan_complete THEN COALESCE((SELECT i.listing_id FROM app.meli_listing_task_items i
+			WHERE i.task_id=t.id AND i.state='pending' ORDER BY i.listing_id LIMIT 1),'') ELSE '' END`).
 		Scan(&c.ID, &c.Owner, &c.Store, &c.ParentSeller, &c.Seller,
 			&c.Scope.Site, &c.Scope.Logistic, &c.ScrollID, &c.LeaseToken, &c.ScanComplete, &c.Reclaimed, &c.Failures, &c.IncompleteScanRetries, &c.NextItem)
 	return c, err
