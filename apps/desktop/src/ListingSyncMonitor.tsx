@@ -10,6 +10,41 @@ type FeedbackTaskHandle = {
 
 type ActiveFeedback = { ids: string[]; handle: FeedbackTaskHandle };
 
+const SEEN_TERMINAL_STORAGE_KEY = "una-seller:listing-sync:seen-terminal";
+const PREVIOUS_ACTIVE_STORAGE_KEY = "una-seller:listing-sync:previous-active";
+
+function readStoredKeys(key: string): Set<string> {
+  try {
+    if (typeof window === "undefined") return new Set();
+    const value: unknown = JSON.parse(window.localStorage.getItem(key) ?? "[]");
+    return Array.isArray(value) ? new Set(value.filter((item): item is string => typeof item === "string")) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function writeStoredKeys(key: string, values: Set<string>) {
+  try {
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(key, JSON.stringify([...values].slice(-50)));
+    }
+  } catch {
+    // In-memory notification tracking remains available if storage is disabled.
+  }
+}
+
+function rememberTerminal(seen: Set<string>, active: Set<string>, key: string) {
+  seen.add(key);
+  if (seen.size > 50) {
+    const retained = [...seen].slice(-25);
+    seen.clear();
+    retained.forEach(value => seen.add(value));
+  }
+  active.delete(key);
+  writeStoredKeys(SEEN_TERMINAL_STORAGE_KEY, seen);
+  writeStoredKeys(PREVIOUS_ACTIVE_STORAGE_KEY, active);
+}
+
 const reviewReasons: Record<string, string> = {
   detail_field_format: "商品详情字段格式异常",
   detail_payload_unreadable: "商品详情无法解析，归属待核实",
@@ -42,7 +77,7 @@ function taskCounts(task: ListingSyncTask) {
   if (task.skipped > 0) parts.push("跳过 " + task.skipped);
   if (task.partial > 0) parts.push("部分响应 " + task.partial);
   const review = pendingReviewCount(task);
-  if (review > 0) parts.push("待核实 " + review);
+  if (review > 0 && task.state !== "needs_review") parts.push("待核实 " + review);
   return parts.join(" · ");
 }
 
@@ -115,7 +150,8 @@ function taskLabel(task: ListingSyncTask) {
 export default function ListingSyncMonitor() {
   const feedback = useOperationFeedback();
   const current = useRef(new Map<string, ActiveFeedback>());
-  const seenTerminal = useRef(new Set<string>());
+  const seenTerminal = useRef(readStoredKeys(SEEN_TERMINAL_STORAGE_KEY));
+  const previouslyActive = useRef(readStoredKeys(PREVIOUS_ACTIVE_STORAGE_KEY));
 
   useEffect(() => {
     let stopped = false;
@@ -215,7 +251,7 @@ export default function ListingSyncMonitor() {
           if (finished.length === entry.ids.length && finished.every(task => !tracked(task))) {
             const result = terminalResult(finished);
             entry.handle.finish(result.kind, result.title, result.description);
-            seenTerminal.current.add(key);
+            rememberTerminal(seenTerminal.current, previouslyActive.current, key);
           } else {
             entry.handle.finish("warning", "商品同步状态暂时不可用", "服务器仍保留任务数据；请重新进入已刊登商品查看最新状态");
           }
@@ -224,18 +260,26 @@ export default function ListingSyncMonitor() {
 
         for (const [key, group] of groups) {
           if (activeKeys.has(key) || current.current.has(key) || seenTerminal.current.has(key)) continue;
-          const recent = group.some(task => task.finished_at && Date.now() - Date.parse(task.finished_at) < 10 * 60_000);
-          if (recent && group.every(task => !tracked(task))) {
+          if (!group.every(task => !tracked(task))) continue;
+          // Only notify for runs known to be active before the previous app session.
+          // Old terminal history is marked seen silently, avoiding a burst on first launch.
+          if (previouslyActive.current.has(key)) {
             const result = terminalResult(group);
             const handle = feedback.task({ scope: "listing-sync", key }, "商品同步状态");
             handle.finish(result.kind, result.title, result.description);
-            seenTerminal.current.add(key);
           }
+          rememberTerminal(seenTerminal.current, previouslyActive.current, key);
         }
 
-        if (seenTerminal.current.size > 50) {
-          seenTerminal.current = new Set([...seenTerminal.current].slice(-25));
+        // Preserve active keys temporarily absent from the API response so a run
+        // completed while the client was closed can still produce one terminal Ding.
+        const nextActive = new Set(activeKeys);
+        for (const key of previouslyActive.current) {
+          if (!groups.has(key)) nextActive.add(key);
         }
+        previouslyActive.current = nextActive;
+        writeStoredKeys(PREVIOUS_ACTIVE_STORAGE_KEY, nextActive);
+        writeStoredKeys(SEEN_TERMINAL_STORAGE_KEY, seenTerminal.current);
         timer = setTimeout(poll, activeKeys.size > 0 ? 2_000 : 5_000);
       } catch {
         if (!stopped && !controller?.signal.aborted) timer = setTimeout(poll, 5_000);
