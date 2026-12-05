@@ -212,3 +212,82 @@ func TestImportSourceRequestGatePacesAndHonorsRetryAfter(t *testing.T) {
 		t.Fatalf("HTTP-date Retry-After mismatch: got %s want %s", got, want)
 	}
 }
+
+func TestImportSourceRequestGateCancelsQueuedWaiter(t *testing.T) {
+	var gate importSourceRequestGate
+	if err := gate.acquire(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer gate.release(http.StatusOK, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		err := gate.acquire(ctx)
+		if err == nil {
+			gate.release(http.StatusOK, "")
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("queued waiter error=%v", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("queued waiter ignored context deadline while slot remained held")
+	}
+}
+
+func TestImportSourceGETSharedCooldownAndConcurrentPacing(t *testing.T) {
+	var calls atomic.Int32
+	starts := make(chan time.Time, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		starts <- time.Now()
+		if calls.Add(1) == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+		}
+		fmt.Fprint(w, `{"id":"U1"}`)
+	}))
+	defer server.Close()
+	s := Service{apiURL: server.URL, client: server.Client()}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var raw json.RawMessage
+	var remote ListingPlatformError
+	if err := s.importSourceGetter(ctx, "synthetic")("/limited", &raw); !errors.As(err, &remote) || int(remote) != http.StatusTooManyRequests {
+		t.Fatalf("429 not propagated: %v", err)
+	}
+	limitedAt := <-starts
+	shortCtx, shortCancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer shortCancel()
+	if err := s.importSourceGetter(shortCtx, "synthetic")("/cancelled", &raw); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("cooldown cancellation: %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatal("cancelled request reached upstream during cooldown")
+	}
+	done := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			var body json.RawMessage
+			done <- s.importSourceGetter(ctx, "synthetic")("/ok", &body)
+		}()
+	}
+	for i := 0; i < 2; i++ {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, second := <-starts, <-starts
+	if first.Sub(limitedAt) < 900*time.Millisecond {
+		t.Fatalf("Retry-After was not shared: %s", first.Sub(limitedAt))
+	}
+	if second.Sub(first) < 75*time.Millisecond {
+		t.Fatalf("concurrent getters bypassed pacing: %s", second.Sub(first))
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("unexpected upstream calls: %d", calls.Load())
+	}
+}

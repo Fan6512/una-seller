@@ -37,6 +37,17 @@ func TestImportSourceLegacyCrossSiteIdentity(t *testing.T) {
 		a.Aliases[0].DescriptionEvidence.Translated == nil || *a.Aliases[0].DescriptionEvidence.Translated != "Portuguese" {
 		t.Fatal("lost site-specific descriptions")
 	}
+	// Both directions must agree when the parent explicitly lists aliases.
+	parentPath, mappingPath := "/marketplace/items/CBT1?include_attributes=all", "/items/CBT1/marketplace_items"
+	for _, path := range []string{parentPath, mappingPath} {
+		original := fixtures[path]
+		fixtures[path] = strings.Replace(original, `,{"item_id":"MLB12","site_id":"MLB"}`, "", 1)
+		got, err := readImportSource("owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM11", get)
+		if !errors.Is(err, ErrImportSourceIncomplete) || !reflect.DeepEqual(got, ImportSource{}) {
+			t.Fatalf("missing Legacy alias in %s yielded a candidate: %+v, %v", path, got, err)
+		}
+		fixtures[path] = original
+	}
 	fixtures["/marketplace/items/CBT1?include_attributes=all"] = `{"id":"CBT1","site_id":"CBT","seller_id":999}`
 	if _, err := readImportSource("owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM11", get); !errors.Is(err, ErrListingIdentity) {
 		t.Fatalf("foreign parent: %v", err)
@@ -83,6 +94,28 @@ func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 		len(a.Variants[0].Parents) != 1 || a.Variants[0].Parents[0].ID != "CBT1" || !a.RequiresLegacyReconciliation {
 		t.Fatalf("UP family not stable across entry points: %+v", a)
 	}
+	// Check both directions using the same selected Mexico entry. Brazil
+	// must not silently disappear even when the selected entry still exists.
+	parentPath, mappingPath := "/marketplace/items/CBT1?include_attributes=all", "/marketplace/user-products/U1/mapping"
+	for _, tc := range []struct {
+		path string
+		link string
+	}{
+		{parentPath, `,{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote","user_id":202,"user_product_id":"MLBU12","parent_id":"CBT1","parent_user_id":100,"parent_user_product_id":"CBTU1","siteless_user_product_id":"U1"}`},
+		{mappingPath, `,{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote"}`},
+	} {
+		original := fixtures[tc.path]
+		fixtures[tc.path] = strings.Replace(original, tc.link, "", 1)
+		if fixtures[tc.path] == original {
+			t.Fatalf("fixture link not found: %s", tc.path)
+		}
+		got, err := read(ListingScope{"MLM", "remote"}, "201", "MLM11")
+		if !errors.Is(err, ErrImportSourceIncomplete) || !reflect.DeepEqual(got, ImportSource{}) {
+			t.Fatalf("missing UP alias in %s yielded a candidate: %+v, %v", tc.path, got, err)
+		}
+		fixtures[tc.path] = original
+	}
+
 	// Old CBT entry, including a closed historical listing, must resolve to
 	// the same current Family and preserve the exact old-variation identities.
 	fixtures["/marketplace/items/MLM90?include_attributes=all"] = `{"id":"MLM90","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT90","status":"closed"}`
@@ -188,5 +221,31 @@ func TestReadImportMigrationDoesNotTreatHTTPErrorsAsNotStarted(t *testing.T) {
 func TestExpectedCBTParentUPIDUsesDocumentedFormat(t *testing.T) {
 	if got := expectedCBTParentUPID("U3687816070"); got != "CBTU3687816070" {
 		t.Fatalf("CBT parent UP ID=%q", got)
+	}
+}
+
+func TestImportAliasCoverageExplicitAndAbsentEvidence(t *testing.T) {
+	mx := importLink{Item: "MLM11", Site: "MLM", Logistic: "remote"}
+	br := importLink{Item: "MLB12", Site: "MLB", Logistic: "remote"}
+	other := importLink{Item: "MLA33", Site: "MLA", Logistic: "remote"}
+	for _, tc := range []struct {
+		name    string
+		parent  []importLink
+		mapping []importLink
+		want    error
+	}{
+		{"absent parent array", nil, []importLink{mx}, nil},
+		{"explicit empty parent array", []importLink{}, []importLink{mx}, ErrImportSourceIncomplete},
+		{"same aliases in different order", []importLink{br, mx}, []importLink{mx, br}, nil},
+		{"out of scope parent alias", []importLink{mx, other}, []importLink{mx}, nil},
+		{"omitted logistics still relevant", []importLink{mx, {Item: "MLB12", Site: "MLB"}}, []importLink{mx}, ErrImportSourceIncomplete},
+		{"duplicate parent alias", []importLink{mx, mx}, []importLink{mx}, ErrImportSourceIncomplete},
+		{"duplicate mapping alias", []importLink{mx}, []importLink{mx, mx}, ErrImportSourceIncomplete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := verifyImportAliasCoverage(tc.parent, tc.mapping, importTestMarkets()); !errors.Is(err, tc.want) {
+				t.Fatalf("alias coverage error=%v, want %v", err, tc.want)
+			}
+		})
 	}
 }

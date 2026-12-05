@@ -377,6 +377,9 @@ func readImportSourceMode(owner, merchant string, markets []Marketplace, scope L
 		if mapping.Item != parentID || len(mapping.Markets) == 0 {
 			return ImportSource{}, ErrImportSourceIncomplete
 		}
+		if err := verifyImportAliasCoverage(parent.Markets, mapping.Markets, markets); err != nil {
+			return ImportSource{}, err
+		}
 		result := ImportSource{Key: ImportSourceKey{owner, merchant, "legacy", parentID}, Legacy: &parent}
 		for _, link := range mapping.Markets {
 			alias, err := readAlias(link, parentID, "")
@@ -483,6 +486,9 @@ func readImportSourceMode(owner, merchant string, markets []Marketplace, scope L
 			if len(m.Links) == 0 {
 				return ImportSource{}, ErrImportSourceIncomplete
 			}
+			if err := verifyImportAliasCoverage(root.Markets, m.Links, markets); err != nil {
+				return ImportSource{}, err
+			}
 			for _, link := range m.Links {
 				if link.Logistic == "" {
 					return ImportSource{}, ErrImportSourceIncomplete
@@ -511,6 +517,47 @@ func readImportSourceMode(owner, merchant string, markets []Marketplace, scope L
 		return ImportSource{}, ErrImportSourceIncomplete
 	}
 	return result, nil
+}
+
+// If the parent explicitly provides a marketplace_items array, the mapping
+// must cover exactly its authorized aliases. Omission/null is not an explicit
+// empty array: in that case the separately verified mapping remains the source.
+// A missing logistics type in parent evidence means any authorized scope on
+// that site is relevant; readAlias still validates the actual child scope.
+func verifyImportAliasCoverage(parent, mapping []importLink, markets []Marketplace) error {
+	if parent == nil {
+		return nil
+	}
+	expected := make(map[string]importLink, len(parent))
+	for _, link := range parent {
+		if !listingID.MatchString(link.Item) || len(link.Site) != 3 ||
+			link.Site == "CBT" || !strings.HasPrefix(link.Item, link.Site) {
+			return ErrListingIdentity
+		}
+		if !slices.ContainsFunc(markets, func(m Marketplace) bool {
+			return m.SiteID == link.Site && (link.Logistic == "" || m.LogisticType == link.Logistic)
+		}) {
+			continue
+		}
+		if _, exists := expected[link.Item]; exists {
+			return ErrImportSourceIncomplete
+		}
+		expected[link.Item] = link
+	}
+	for _, link := range mapping {
+		evidence, exists := expected[link.Item]
+		if !exists {
+			return ErrImportSourceIncomplete
+		}
+		if evidence.Site != link.Site || (evidence.Logistic != "" && link.Logistic != "" && evidence.Logistic != link.Logistic) {
+			return ErrListingIdentity
+		}
+		delete(expected, link.Item)
+	}
+	if len(expected) != 0 {
+		return ErrImportSourceIncomplete
+	}
+	return nil
 }
 
 func validImportLink(link importLink, item ImportSourceItem, root, merchant, up string) bool {

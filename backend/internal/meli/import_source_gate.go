@@ -21,15 +21,22 @@ var ErrImportSourceBudgetExceeded = errors.New("marketplace import source reques
 // quotas. It serializes import reads, paces their GETs and remembers upstream
 // 429 Retry-After cooldowns for subsequent reads.
 type importSourceRequestGate struct {
-	mu         sync.Mutex
+	once       sync.Once
+	slot       chan struct{}
 	next       time.Time
 	retryUntil time.Time
 	interval   time.Duration // injectable only for fast deterministic tests
 }
 
-// acquire returns with mu held. The caller must always call release.
+// acquire owns the single request slot on success. The caller must release it.
+// Waiting for the slot, as well as waiting for pacing/cooldown, is cancellable.
 func (g *importSourceRequestGate) acquire(ctx context.Context) error {
-	g.mu.Lock()
+	g.once.Do(func() { g.slot = make(chan struct{}, 1) })
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case g.slot <- struct{}{}:
+	}
 	next := g.next
 	if g.retryUntil.After(next) {
 		next = g.retryUntil
@@ -39,13 +46,13 @@ func (g *importSourceRequestGate) acquire(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			g.mu.Unlock()
+			<-g.slot
 			return ctx.Err()
 		case <-timer.C:
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		g.mu.Unlock()
+		<-g.slot
 		return err
 	}
 	interval := g.interval
@@ -63,7 +70,7 @@ func (g *importSourceRequestGate) release(status int, retryAfter string) {
 			g.retryUntil = until
 		}
 	}
-	g.mu.Unlock()
+	<-g.slot
 }
 
 func importSourceRetryDeadline(value string, now time.Time) time.Time {
