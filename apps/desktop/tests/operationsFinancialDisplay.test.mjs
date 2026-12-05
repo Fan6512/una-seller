@@ -8,6 +8,9 @@ const sales = {
   included_orders: 8,
   paid_orders: 10,
   review_orders: 2,
+  refunded_orders: 1,
+  cancelled_orders: 1,
+  other_orders: 0,
   scope_available: true,
   truncated: false,
   expected_profit_cny: "52.30",
@@ -20,21 +23,23 @@ test("sales, confirmed profit and billing estimates remain separate", () => {
   const [revenue, confirmed, estimated] = operationsFinancialCards(sales, "2026-12-05");
   assert.deepEqual([revenue.value, confirmed.value, estimated.value],
     ["USD 128.50", "¥52.30", "¥76.80"]);
-  assert.equal(revenue.detail, "已纳入 8/10 笔已付款订单 · 销售额待核实 2");
+  assert.equal(revenue.detail,
+    "已纳入 8/10 笔已付款订单 · 金额待核实 2 · 退款排除 1 · 已取消 1");
   assert.match(confirmed.detail, /Seller Center · 3\/10 笔已付款订单/);
   assert.match(estimated.detail, /自动账单估算 · 4\/10 笔已付款订单/);
 });
 
-test("missing, stale, incomplete and truncated scopes never display fabricated zeroes", () => {
-  for (const [input, day] of [
-    [undefined, "2026-12-05"],
-    [sales, "2026-12-06"],
-    [{ ...sales, scope_available: false }, "2026-12-05"],
-    [{ ...sales, truncated: true }, "2026-12-05"],
-  ]) {
+test("missing, stale, truncated and unavailable scopes explain why values are hidden", () => {
+  const cases = [
+    [undefined, "2026-12-05", "尚未读取"],
+    [sales, "2026-12-06", "数据日期不匹配，等待更新"],
+    [{ ...sales, truncated: true }, "2026-12-05", "缓存超过汇总上限，暂不可用"],
+    [{ ...sales, scope_available: false }, "2026-12-05", "当前筛选范围不可用"],
+  ];
+  for (const [input, day, reason] of cases) {
     const cards = operationsFinancialCards(input, day);
     assert.equal(cards.length, 3);
-    assert.ok(cards.every(card => card.value === "—" && card.detail === "暂无可用数据"));
+    assert.ok(cards.every(card => card.value === "—" && card.detail === reason));
   }
 });
 
@@ -64,7 +69,9 @@ test("missing order counts remain unknown rather than becoming zero", () => {
   assert.equal(estimated.detail, "自动账单估算 · 待统计");
 });
 
-test("sales coverage omits the review suffix when no paid orders need review", () => {
-  const [revenue] = operationsFinancialCards({ ...sales, review_orders: 0 }, "2026-12-05");
+test("sales coverage omits zero-valued review, refund and cancellation suffixes", () => {
+  const [revenue] = operationsFinancialCards({
+    ...sales, review_orders: 0, refunded_orders: 0, cancelled_orders: 0,
+  }, "2026-12-05");
   assert.equal(revenue.detail, "已纳入 8/10 笔已付款订单");
 });
