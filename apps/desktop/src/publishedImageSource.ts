@@ -8,3 +8,11 @@ export function publishedCardImageUrl(item: ListingImageSource): string | undefi
   if (picture?.url?.startsWith("https://")) return picture.url;
   return item.secure_thumbnail?.startsWith("https://") ? item.secure_thumbnail : undefined;
 }
+
+export function publishedCardImageFallbackUrl(
+  item: ListingImageSource,
+  primary = publishedCardImageUrl(item),
+): string | undefined {
+  const fallback = item.secure_thumbnail;
+  return fallback?.startsWith("https://") && fallback !== primary ? fallback : undefined;
+}
