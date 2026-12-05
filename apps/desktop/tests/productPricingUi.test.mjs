@@ -21,6 +21,6 @@ test("pricing settings do not expose internal revision or redundant tier-limit c
 
 test("pricing basis does not expose internal settings or algorithm versions", () => {
   assert.match(workbench, /查看定价依据/);
-  assert.match(workbench, /计算时间 \\{value\\.pricing\\.basis\\.calculated_at\\}/);
+  assert.match(workbench, /计算时间 \{value\.pricing\.basis\.calculated_at\}/);
   assert.doesNotMatch(workbench, /设置版本|算法版本|settings_revision|algorithm_version/);
 });
