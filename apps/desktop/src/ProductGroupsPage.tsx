@@ -1,10 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   PAGE_SIZE, addProductGroupMember, createProductGroup, deleteProductGroup,
-  formatMoney, formatShortDate, getCollectionPage, getProductGroup, listProductGroups,
+  formatMoney, formatShortDate, generateProductGroupAICopy, getCollection, getCollectionPage,
+  getProductGroup, getWorkingDraft, listProductGroups, saveWorkingDraft,
   removeProductGroupMember, updateProductGroup,
   type CollectionSummary, type ProductGroup, type ProductGroupInput,
 } from "./collections";
+import { initialListingFields, listingTextCount, preferredTitle } from "./listingFields";
 import { useWorkbenchSplit, WorkbenchSplitter } from "./workbenchSplit";
 import { workbenchGridTemplateColumns } from "./workbenchSplitLayout";
 import type { WorkbenchLeaveRequest, WorkbenchSaveAction, WorkbenchSaveRegistration } from "./workbenchGuard";
@@ -102,6 +104,9 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
   const [saving, setSaving] = useState(false);
   const [unknown, setUnknown] = useState(false);
   const [status, setStatus] = useState("");
+  const [aiBusy, setAIBusy] = useState<string | null>(null);
+  const [aiError, setAIError] = useState("");
+  const [aiStatus, setAIStatus] = useState("");
   const [pickerMode, setPickerMode] = useState<PickerMode | null>(null);
   const [pickerQueryDraft, setPickerQueryDraft] = useState("");
   const [pickerQuery, setPickerQuery] = useState("");
@@ -455,8 +460,93 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
     onRequestLeave(() => { void action(); }, dirty);
   };
 
+  const generateGroupAI = async (operation: "member_titles" | "group_english" | "group_translations", memberID?: string) => {
+    const latest = currentGroupRef.current;
+    if (!latest || dirty || saving || unknown || aiBusy) return;
+    const key = operation + (memberID ? ":" + memberID : "");
+    setAIBusy(key);
+    setAIError("");
+    setAIStatus("");
+    try {
+      const result = await generateProductGroupAICopy(latest.id, {
+        operation,
+        ...(memberID ? { member_id: memberID } : {}),
+        expected_input_digest: latest.input_digest,
+        expected_facts_version: latest.facts_version,
+      }, new AbortController().signal);
+      setCurrentGroup(result.group);
+      setGroups(previous => previous.map(item => item.id === result.group.id ? result.group : item));
+      setAIStatus(operation === "member_titles" ? "该来源的三语标题候选已保存，可单独重试。"
+        : operation === "group_english" ? "组级英文详情候选已保存。"
+          : "组级西语/葡语详情候选已保存。");
+    } catch (error) {
+      const code = errorStatus(error);
+      if (code === 409) {
+        setUnknown(true);
+        setAIError("同款组资料版本已变化，候选未保存。请重新读取服务器状态后再生成。");
+      } else {
+        setAIError(error instanceof Error ? error.message : "AI 文案生成失败，请稍后重试。");
+      }
+    } finally {
+      setAIBusy(null);
+    }
+  };
+
+  const adoptGroupAICandidate = async (member: ProductGroup["members"][number]) => {
+    const latest = currentGroupRef.current;
+    const sourceID = member.source_product_id;
+    if (!latest || !sourceID || member.lifecycle !== "active" || dirty || saving || unknown || aiBusy) return;
+    const candidates = latest.candidates;
+    if (candidates.input_digest !== latest.input_digest || candidates.facts_version !== latest.facts_version) return;
+    const titles = candidates.member_titles?.[member.id]?.titles;
+    const english = candidates.group_english?.description;
+    const translations = candidates.group_translations;
+    if (!titles && !english && !translations) return;
+    setAIBusy("adopt:" + member.id);
+    setAIError("");
+    setAIStatus("");
+    try {
+      const signal = new AbortController().signal;
+      const detail = await getCollection(sourceID, signal);
+      const { draft } = await getWorkingDraft(sourceID, signal);
+      const source = { images: detail.images, variants: detail.variants, bullet_points: detail.bullet_points };
+      const fields = initialListingFields(draft?.listing_fields ?? null, source, draft?.title ?? detail.title);
+      if (titles) fields.titles = { ...fields.titles, ...titles };
+      if (english || translations) {
+        const previous = fields.descriptions ?? { en: "", es: "", pt: "" };
+        fields.descriptions = {
+          en: english ?? previous.en,
+          es: translations?.es ?? previous.es,
+          pt: translations?.pt ?? previous.pt,
+        };
+        // A newly adopted English source invalidates any previous translation provenance.
+        fields.description_translation = undefined;
+      }
+      await saveWorkingDraft(sourceID, {
+        title: preferredTitle(fields.titles) || draft?.title || detail.title,
+        description: draft?.description ?? detail.description ?? "",
+        notes: draft?.notes ?? "",
+        listing_fields: fields,
+        expected_revision: draft?.revision ?? 0,
+      }, signal);
+      setAIStatus("候选已明确采纳到该来源的工作稿；采集来源快照与产品箱商品未被修改。");
+    } catch (error) {
+      const code = errorStatus(error);
+      setAIError(code === 409
+        ? "工作稿或来源状态已变化，本次未覆盖。请重新读取并核对后再采纳。"
+        : error instanceof Error ? error.message : "采纳工作稿失败，请刷新后核实。");
+    } finally {
+      setAIBusy(null);
+    }
+  };
+
   const activeMembers = group ? effectiveCount(group) : 0;
   const visibleMembers = group ? group.members.filter(member => member.lifecycle !== "transferred") : [];
+  const currentAICandidates = group && group.candidates.input_digest === group.input_digest &&
+    group.candidates.facts_version === group.facts_version ? group.candidates : null;
+  const groupEnglishCandidate = currentAICandidates?.group_english?.description ?? "";
+  const groupTranslationCandidate = currentAICandidates?.group_translations;
+  const aiActionsDisabled = saving || unknown || dirty || !!aiBusy;
 
   return (
     <div ref={workspaceRef} className="workspace product-groups-workspace"
@@ -546,6 +636,65 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
             </div>
             {status && <p role="status" className="workspace-feedback">{status}</p>}
             {unknown && <p role="alert" className="workspace-feedback">当前操作需要重新读取服务器状态。请先点击“重新读取核实”，勿重复提交。</p>}
+            <section className="product-group-ai" aria-label="同款组 AI 文案候选">
+              <div className="product-group-ai-heading">
+                <div><h3>AI 整理候选</h3><small>标题逐来源生成；详情按同款组生成。每一步成功即保存，可独立重试，不生成五点卖点。</small></div>
+                <span>{currentAICandidates ? "候选与当前资料版本一致" : "尚无当前版本候选"}</span>
+              </div>
+              {dirty && <p className="product-group-note">请先保存采购信息，再生成 AI 候选。</p>}
+              <div className="product-group-ai-actions">
+                <button type="button" className="refresh-button" disabled={aiActionsDisabled}
+                  onClick={() => void generateGroupAI("group_english")}>
+                  {aiBusy === "group_english" ? "生成中…" : groupEnglishCandidate ? "重新生成英文详情" : "生成组级英文详情"}
+                </button>
+                <button type="button" className="refresh-button" disabled={aiActionsDisabled || !groupEnglishCandidate}
+                  onClick={() => void generateGroupAI("group_translations")}>
+                  {aiBusy === "group_translations" ? "翻译中…" : groupTranslationCandidate ? "重新生成西语/葡语详情" : "生成西语/葡语详情"}
+                </button>
+              </div>
+              {groupEnglishCandidate && <article className="product-group-ai-copy">
+                <strong>组级英文详情候选</strong>
+                <p>{groupEnglishCandidate}</p>
+              </article>}
+              {groupTranslationCandidate && <article className="product-group-ai-copy">
+                <strong>组级本地化详情候选</strong>
+                <p><b>ES-MX</b> · {groupTranslationCandidate.es}</p>
+                <p><b>PT-BR</b> · {groupTranslationCandidate.pt}</p>
+                {groupTranslationCandidate.review_terms.length > 0 &&
+                  <small>需要人工核对：{groupTranslationCandidate.review_terms.join("、")}</small>}
+              </article>}
+              <div className="product-group-ai-members">
+                {visibleMembers.map(member => {
+                  const titles = currentAICandidates?.member_titles?.[member.id]?.titles;
+                  const busyKey = "member_titles:" + member.id;
+                  const adoptKey = "adopt:" + member.id;
+                  const canAdopt = member.lifecycle === "active" && !!member.source_product_id &&
+                    (!!titles || !!groupEnglishCandidate || !!groupTranslationCandidate);
+                  return <article key={member.id} className="product-group-ai-member">
+                    <div className="product-group-ai-member-title">
+                      <strong>{member.source_title}</strong>
+                      <small>{lifecycleLabel(member.lifecycle)}</small>
+                    </div>
+                    {member.lifecycle === "active" && member.source_product_id &&
+                      <button type="button" className="refresh-button" disabled={aiActionsDisabled}
+                        onClick={() => void generateGroupAI("member_titles", member.id)}>
+                        {aiBusy === busyKey ? "生成中…" : titles ? "重新生成三语标题" : "生成三语标题"}
+                      </button>}
+                    {titles && <div className="product-group-ai-titles">
+                      <p><b>EN</b> ({listingTextCount(titles.en)}) · {titles.en}</p>
+                      <p><b>ES-MX</b> ({listingTextCount(titles.es)}) · {titles.es}</p>
+                      <p><b>PT-BR</b> ({listingTextCount(titles.pt)}) · {titles.pt}</p>
+                    </div>}
+                    {canAdopt && <button type="button" className="primary-button" disabled={aiActionsDisabled}
+                      onClick={() => void adoptGroupAICandidate(member)}>
+                      {aiBusy === adoptKey ? "采纳中…" : "采纳到该来源工作稿"}
+                    </button>}
+                  </article>;
+                })}
+              </div>
+              {aiError && <p className="workspace-feedback" role="alert">{aiError}</p>}
+              {aiStatus && <p className="workspace-feedback" role="status">{aiStatus}</p>}
+            </section>
             <p className="product-group-note">删除组会删除组内采购信息与快照，来源商品保留。</p>
           </div>}
       </section>
