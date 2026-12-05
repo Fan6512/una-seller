@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { recordCacheHit } from "./DevelopmentDiagnostics";
 import { cachedListingPage, cachedStores, ensureStoreConnection, invalidateListingPages, listingAccessDenied, listingErrorMessage, listStores, loadListingPage, storeRequest, watchStoreList, readableStoreError, StoreRequestError, type ListingInitializationStatus, type ListingPage, type ListingSyncTask, type Review, type StoreConnection, type StoreMarketplace } from "./stores";
 import PublishedListingView, { type PublishedViewMode } from "./PublishedListingView";
+import { listingSyncAggregateProgress, listingSyncProgress } from "./listingSyncProgress";
 import { usePublishedDraftGuard } from "./publishedDraftGuard";
 
 const eligibleStores = (items: StoreConnection[]) =>
@@ -14,6 +15,12 @@ const reviewReasons: Record<string, string> = {
   search_identity_mismatch: "搜索归属与授权范围不一致",
   listing_scan_incomplete: "平台报告的商品总数尚未全部发现，已暂停以防漏同步",
 };
+function listingRetryReason(errorCode: string) {
+  if (!errorCode) return "";
+  if (errorCode === "listing_scan_incomplete") return "商品总数未对齐，正在重新扫描";
+  return listingErrorMessage(errorCode);
+}
+
 const pageSize = 20;
 type BeginSync = () => (() => void) | undefined;
 
@@ -178,11 +185,11 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
     setNotice("");
     try {
       await storeRequest<{ run_id: string; state: string }>(path, "POST", undefined, true);
-      setNotice("全店全站点初始化任务已提交。服务器将分别执行各站点子任务，关闭客户端不影响进度。");
+      setNotice("已提交 · 后台运行，关闭客户端不影响同步。");
       setRefresh(value => value + 1);
     } catch (e) {
       setError(message(e));
-      setNotice("如果提交响应中断，请刷新初始化状态确认服务器是否已接收。");
+      setNotice("提交结果未确认，请刷新进度核实。");
       setRefresh(value => value + 1);
     } finally {
       finish();
@@ -192,54 +199,88 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
 
   function childState(item: ListingSyncTask) {
     if (item.state === "completed") return "已完成";
-    if (item.state === "failed") return "失败：" + listingErrorMessage(item.error_code);
-    if (item.state === "needs_review") return "等待人工核实";
-    if (item.state === "retry_wait") return item.error_code === "listing_scan_incomplete" ? "商品总数未对齐，等待重新扫描" : "限流/等待重试";
-    if (item.state === "running") return item.scan_complete
-      ? "处理详情 " + item.processed + "/" + (item.total ?? item.discovered)
-      : "扫描中，已发现 " + item.discovered + "/" + (item.total ?? "未知");
+    if (item.state === "failed") return "失败 · " + listingErrorMessage(item.error_code);
+    if (item.state === "needs_review") return "待核实";
+    if (item.state === "retry_wait") {
+      const reason = listingRetryReason(item.error_code);
+      return "等待重试" + (reason ? " · " + reason : "");
+    }
+    if (item.state === "running") return item.scan_complete ? "处理中" : "扫描中";
     return "排队中";
   }
 
-  const stateLabel = status?.scopes_changed ? "店铺站点映射已变化，以下为旧任务进度"
+  const stateLabel = status?.scopes_changed ? "站点范围已变化"
     : status?.state === "completed" ? "全部站点初始化完成"
       : status?.state === "failed" ? "初始化有站点失败"
         : status?.state === "needs_review" ? "初始化暂停，等待人工核实"
           : status?.state === "retry_wait" ? "初始化等待自动重试"
             : status ? "正在初始化全店商品" : "尚未初始化";
-  const progressText = status
-    ? "站点范围 " + status.total_scopes + " · 已完成 " + status.completed_scopes +
-      " · 执行中 " + status.active_scopes + " · 待核实 " + status.needs_review_scopes +
-      " · 失败 " + status.failed_scopes + " · 发现 " + status.discovered +
-      " · 保存 " + status.saved + " · 跳过 " + status.skipped + " · 部分响应 " + status.partial
-    : "一次创建全部已验证站点的独立子任务；不自动开始，只有点击后才执行。";
+  const aggregate = status ? listingSyncAggregateProgress(status.items) : null;
+  const scanning = aggregate?.scanning ?? false;
+  const progressValue = aggregate?.current ?? 0;
+  const progress = status
+    ? listingSyncProgress(progressValue, aggregate?.total ?? status.total, status.state === "completed")
+    : null;
+  const progressLabel = status
+    ? (scanning ? "发现 " : "处理 ") + progressValue +
+      (status.total != null && status.total > 0 ? "/" + status.total : " 件")
+    : "";
 
   return <section className="published-sync-bar" aria-label="全店全站点初始化同步">
-    <div>
-      <h2>全店全站点初始化同步</h2>
-      <p>{verified
-        ? "当前店铺已验证 " + markets.length + " 个站点/物流范围。一次点击，后台分别创建子任务并按平台限流调度。"
-        : "当前店铺尚未完成站点映射验证，暂不能执行全站点初始化同步。"}</p>
+    <div className="published-sync-main">
+      <div className="published-sync-heading">
+        <h2>全店全站点初始化</h2>
+        {status && <span className="published-sync-state">{stateLabel}</span>}
+      </div>
+      <p>{verified ? markets.length + " 个站点已验证" : "请先完成店铺站点映射验证"}</p>
+      {status && <>
+        {progress && <div className="published-progress" role="progressbar" aria-label="全店初始化进度"
+          aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.percent}>
+          <span style={{ width: progress.percent + "%" }} />
+        </div>}
+        <div className="published-sync-stats">
+          <span>{status.completed_scopes}/{status.total_scopes} 站点完成</span>
+          <span>{progressLabel}</span>
+          <span>保存 {status.saved}</span>
+          {!!status.skipped && <span>跳过 {status.skipped}</span>}
+          {!!status.partial && <span>部分响应 {status.partial}</span>}
+          {status.active_scopes>0 && <span>后台运行 · 关闭客户端不影响同步</span>}
+          {!!status.needs_review_scopes && <span>待核实 {status.needs_review_scopes}</span>}
+          {!!status.failed_scopes && <span>失败 {status.failed_scopes}</span>}
+        </div>
+      </>}
     </div>
-    <p className="page-actions">
+    <div className="published-sync-actions">
       <button className="primary-action" type="button" onClick={() => void start()}
         disabled={!verified || installingUpdate || busy || loading || !!active || !!needsReview}>
-        {busy ? "正在提交…" : active ? "全站点初始化进行中" : needsReview ? "部分站点待人工核实"
-          : status?.state === "completed" || status?.state === "failed" ? "重新初始化全部站点" : "全店全站点初始化同步"}
+        {busy ? "提交中…" : active ? "初始化中" : needsReview ? "等待核实" :
+          status?.state === "completed" || status?.state === "failed" ? "重新初始化" : "开始全店同步"}
       </button>
-      {!!status?.needs_review_scopes && <span role="status">有 {status.needs_review_scopes} 个站点/物流范围待人工核实；其他范围按各自状态继续执行，处理后可恢复。</span>}
-    </p>
-    {loading && <p role="status">正在读取服务器初始化状态…</p>}
-    {status && <p role="status">{stateLabel} · {progressText}</p>}
-    {status?.scopes_changed && <p role="alert">当前店铺的站点或卖家映射已变化。这里显示的是旧范围的进度，不代表新范围已同步；旧任务结束后，可按当前已验证映射重新初始化。</p>}
-    {!status && !loading && verified && <p>{progressText}</p>}
+    </div>
+    {loading && <p className="published-sync-loading" role="status">读取进度…</p>}
+    {status?.scopes_changed && <p className="published-alert" role="alert">店铺站点映射已变化，当前进度属于旧范围。旧任务结束后，请按新映射重新初始化。</p>}
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert">{error}</p>}
     {status?.items?.length ? <ul className="published-initialization-sites">
-      {status.items.map(item => <li key={item.id}>
-        <strong>{SITE_LABELS[item.site_id ?? ""] || item.site_id} · {item.logistic_type}</strong>
-        <span>{childState(item)} · 发现 {item.discovered} · 保存 {item.saved} · 跳过 {item.skipped} · 部分响应 {item.partial}</span>
-      </li>)}
+      {status.items.map(item => {
+        const current = item.scan_complete ? item.processed : item.discovered;
+        const itemProgress = listingSyncProgress(current, item.total, item.state === "completed");
+        const itemProgressLabel = item.scan_complete ? "处理 " + current : "发现 " + current;
+        return <li key={item.id}>
+          <div className="published-site-heading">
+            <strong>{SITE_LABELS[item.site_id ?? ""] || item.site_id} · {item.logistic_type}</strong>
+            <span>{childState(item)}</span>
+          </div>
+          {itemProgress && <div className="published-progress" role="progressbar"
+            aria-label={(SITE_LABELS[item.site_id ?? ""] || item.site_id) + " 同步进度"}
+            aria-valuemin={0} aria-valuemax={100} aria-valuenow={itemProgress.percent}>
+            <span style={{ width: itemProgress.percent + "%" }} />
+          </div>}
+          <span>{itemProgressLabel} {current}{item.total != null && item.total > 0 ? "/" + item.total : " 件"} · 保存 {item.saved}
+            {item.skipped>0 ? " · 跳过 "+item.skipped : ""}
+            {item.partial>0 ? " · 部分响应 "+item.partial : ""}</span>
+        </li>;
+      })}
     </ul> : null}
   </section>;
 }
@@ -370,12 +411,12 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
       } else {
         throw new Error("全量初始化请使用页面顶部的全店全站点入口");
       }
-      setNotice("同步任务已提交到服务器。关闭客户端不影响同步。");
+      setNotice("已提交 · 后台运行，关闭客户端不影响同步。");
       setTaskLoading(true);
       setTaskRefresh((value) => value + 1);
     } catch (e) {
       setError(message(e));
-      setNotice("如果提交响应中断，请刷新任务状态确认服务器是否已接收。");
+      setNotice("提交结果未确认，请刷新进度核实。");
       setTaskRefresh((value) => value + 1);
     } finally {
       finishSync();
@@ -415,25 +456,31 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
           }}>确认跳过并继续</button>}
     </p>
     {installingUpdate && <p role="status">正在启动更新安装，重启后可查看服务器同步任务。</p>}
-    {task && <p role="status">
-      {task.state === "queued" || task.state === "running" || task.state === "retry_wait"
-        ? task.state === "retry_wait" && task.error_code === "listing_scan_incomplete"
-          ? `平台报告总数尚未全部发现，正在重新扫描：已发现 ${task.discovered}/${task.total ?? "未知"} 件。`
-          : task.scan_complete
-            ? `正在处理商品详情：已处理 ${task.processed}/${task.total ?? task.discovered} 件，保存 ${task.saved}，跳过 ${task.skipped}，部分响应 ${task.partial}。`
-            : `正在扫描商品：已发现 ${task.discovered}/${task.total ?? "未知"} 件。`
-        : task.state === "completed"
-          ? `同步完成：共 ${task.discovered} 件，保存 ${task.saved}，跳过 ${task.skipped}，部分响应 ${task.partial}。`
-          : task.state === "needs_review"
-            ? "同步暂停，等待人工核实：" + (task.review?.reason ? (reviewReasons[task.review.reason] ?? task.review.reason) : listingErrorMessage(task.error_code))
-            : "同步失败：" + listingErrorMessage(task.error_code)}
-      {taskActive && " 服务器后台同步中，关闭客户端不影响同步。"}
-    </p>}
+    {task && <div className="published-task-status" role="status">
+      <div className="published-task-status-heading">
+        <strong>{task.state === "completed" ? "同步完成" : task.state === "failed" ? "同步失败" :
+          task.state === "needs_review" ? "等待核实" : task.state === "retry_wait" ? "等待重试" :
+            task.state === "queued" ? "排队中" : task.scan_complete ? "处理商品详情" : "扫描商品"}</strong>
+        <span>{task.scan_complete ? "处理 " + task.processed : "发现 " + task.discovered}
+          {task.total != null && task.total > 0 ? "/" + task.total : " 件"} · 保存 {task.saved}
+          {task.skipped>0 ? " · 跳过 "+task.skipped : ""}
+          {task.partial>0 ? " · 部分响应 "+task.partial : ""}</span>
+      </div>
+      {listingSyncProgress(task.scan_complete ? task.processed : task.discovered, task.total, task.state === "completed") && <div className="published-progress"
+        role="progressbar" aria-label="当前站点同步进度" aria-valuemin={0} aria-valuemax={100}
+        aria-valuenow={listingSyncProgress(task.scan_complete ? task.processed : task.discovered, task.total, task.state === "completed")!.percent}>
+        <span style={{ width: listingSyncProgress(task.scan_complete ? task.processed : task.discovered, task.total, task.state === "completed")!.percent + "%" }} />
+      </div>}
+      {task.state === "needs_review" && <span>{task.review?.reason ? reviewReasons[task.review.reason] ?? task.review.reason : listingErrorMessage(task.error_code)}</span>}
+      {task.state === "failed" && <span>{listingErrorMessage(task.error_code)}</span>}
+      {task.state === "retry_wait" && !!task.error_code && <span>{listingRetryReason(task.error_code)}</span>}
+      {taskActive && <span>后台运行 · 关闭客户端不影响同步</span>}
+    </div>}
     {notice && <p role="status">{notice}</p>}
     {taskLoading && <p role="status">正在读取服务器同步状态…</p>}
-    <p className="published-sync-time">最近成功 {page?.synced_at
+    <p className="published-sync-time">最近同步 · {page?.synced_at
       ? new Date(page.synced_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hourCycle: "h23" })
-      : "暂无"}（北京时间） · 服务器后台任务独立运行</p>
+      : "暂无"}</p>
     </div>
     {error && <p role="alert">{error}</p>}
     {readError && <p role="alert">{readError} <button type="button" disabled={busy || reading}
