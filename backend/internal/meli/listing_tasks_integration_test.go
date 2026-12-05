@@ -603,16 +603,33 @@ func TestListingWorkerClaimsAtMostTwoDifferentScopes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	first, err := s.claimListingTask(ctx)
-	if err != nil {
-		t.Fatal(err)
+	type claimResult struct {
+		claim listingTaskClaim
+		err   error
 	}
-	second, err := s.claimListingTask(ctx)
-	if err != nil {
-		t.Fatal(err)
+	start := make(chan struct{})
+	ready := make(chan struct{}, 2)
+	results := make(chan claimResult, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			ready <- struct{}{}
+			<-start
+			claim, err := s.claimListingTask(ctx)
+			results <- claimResult{claim: claim, err: err}
+		}()
 	}
-	if first.Scope == second.Scope || first.Store != second.Store {
-		t.Fatalf("parallel claims must be distinct scopes of the same store: first=%+v second=%+v", first.Scope, second.Scope)
+	<-ready
+	<-ready
+	close(start)
+	first, second := <-results, <-results
+	if first.err != nil {
+		t.Fatal(first.err)
+	}
+	if second.err != nil {
+		t.Fatal(second.err)
+	}
+	if first.claim.Scope == second.claim.Scope || first.claim.Store != second.claim.Store {
+		t.Fatalf("parallel claims must be distinct scopes of the same store: first=%+v second=%+v", first.claim.Scope, second.claim.Scope)
 	}
 	if _, err := s.claimListingTask(ctx); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("claimed more than two in-flight scopes: %v", err)
