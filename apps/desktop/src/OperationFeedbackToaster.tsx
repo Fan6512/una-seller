@@ -8,7 +8,7 @@ let lastModal: Element | null = null;
 let queued: FeedbackView | null = null;
 let frame = 0;
 let activeViewId: number | null = null;
-let dingToastId: string | number | null = null;
+let dingToastId: string | null = null;
 
 function present(view: FeedbackView) {
   if (!layer?.isConnected) return;
