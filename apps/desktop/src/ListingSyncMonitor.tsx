@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { listingErrorMessage, storeRequest, type ListingSyncTask } from "./stores";
-import { listingSyncAggregateProgress } from "./listingSyncProgress";
+import { listingSyncAggregateProgress, listingSyncCountLabel, listingSyncActivePhaseTitle } from "./listingSyncProgress";
 import { useOperationFeedback } from "./operationFeedbackContext";
 
 type FeedbackTaskHandle = {
@@ -204,13 +204,13 @@ export default function ListingSyncMonitor() {
           const activeTasks = group.filter(tracked);
           const executingTasks = activeTasks.filter(executing);
           const aggregate = listingSyncAggregateProgress(group);
-          const { scanning, current: count, total, ratio: progress } = aggregate;
+          const { ratio: progress } = aggregate;
           const needsReview = activeTasks.some(task => task.state === "needs_review");
           const rateLimited = activeTasks.some(task => task.state === "retry_wait" && task.error_code === "listing_rate_limited");
           const retrying = activeTasks.some(task => task.state === "retry_wait");
           const waitingToStart = executingTasks.length > 0 && executingTasks.every(task =>
             task.state === "queued" && !task.scan_complete && task.discovered === 0);
-          const detailProcessing = executingTasks.length > 0 && !scanning;
+          const hasFailed = group.some(task => task.state === "failed");
           const title = needsReview && executingTasks.length === 0
             ? "部分站点等待人工核实"
             : needsReview
@@ -219,9 +219,9 @@ export default function ListingSyncMonitor() {
                 ? "商品同步遇到限流，稍后自动继续"
                 : retrying
                   ? "商品同步暂时中断，稍后自动继续"
-                  : waitingToStart
+                  : waitingToStart && !hasFailed
                     ? "商品同步任务排队中"
-                    : detailProcessing ? "正在处理商品详情" : "正在扫描商品";
+                    : listingSyncActivePhaseTitle(aggregate, hasFailed);
           const saved = group.reduce((sum, task) => sum + task.saved, 0);
           const skipped = group.reduce((sum, task) => sum + task.skipped, 0);
           const partial = group.reduce((sum, task) => sum + task.partial, 0);
@@ -233,7 +233,7 @@ export default function ListingSyncMonitor() {
             : [
               "全店全站点",
               "范围 " + completedScopes + "/" + group.length,
-              (detailProcessing ? "处理 " : "发现 ") + count + "/" + (total !== null ? total : "未知"),
+              listingSyncCountLabel(aggregate),
               "保存 " + saved,
               ...(skipped > 0 ? ["跳过 " + skipped] : []),
               ...(partial > 0 ? ["部分响应 " + partial] : []),
