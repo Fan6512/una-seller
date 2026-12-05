@@ -179,7 +179,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
     setNotice("");
     try {
       await storeRequest<{ run_id: string; state: string }>(path, "POST", undefined, true);
-      setNotice("已提交 · 后台运行，关闭客户端不影响。");
+      setNotice("已提交 · 后台运行，关闭客户端不影响同步。");
       setRefresh(value => value + 1);
     } catch (e) {
       setError(message(e));
@@ -206,10 +206,11 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
         : status?.state === "needs_review" ? "初始化暂停，等待人工核实"
           : status?.state === "retry_wait" ? "初始化等待自动重试"
             : status ? "正在初始化全店商品" : "尚未初始化";
-  const progressValue = status && status.processed > 0 ? status.processed : status?.discovered ?? 0;
-  const progress = status ? listingSyncProgress(progressValue, status.total) : null;
+  const scanning = Boolean(status?.items.some(item => !item.scan_complete));
+  const progressValue = status ? (scanning ? status.discovered : status.processed) : 0;
+  const progress = status ? listingSyncProgress(progressValue, status.total, status.state === "completed") : null;
   const progressLabel = status
-    ? (status.processed > 0 ? "处理 " : "发现 ") + progressValue +
+    ? (scanning ? "发现 " : "处理 ") + progressValue +
       (status.total != null && status.total > 0 ? "/" + status.total : " 件")
     : "";
 
@@ -231,7 +232,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
           <span>保存 {status.saved}</span>
           {!!status.skipped && <span>跳过 {status.skipped}</span>}
           {!!status.partial && <span>部分响应 {status.partial}</span>}
-          {status.active_scopes>0 && <span>后台运行 · 关闭客户端不影响</span>}
+          {status.active_scopes>0 && <span>后台运行 · 关闭客户端不影响同步</span>}
           {!!status.needs_review_scopes && <span>待核实 {status.needs_review_scopes}</span>}
           {!!status.failed_scopes && <span>失败 {status.failed_scopes}</span>}
         </div>
@@ -251,7 +252,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
     {status?.items?.length ? <ul className="published-initialization-sites">
       {status.items.map(item => {
         const current = item.scan_complete ? item.processed : item.discovered;
-        const itemProgress = listingSyncProgress(current, item.total);
+        const itemProgress = listingSyncProgress(current, item.total, item.state === "completed");
         const itemProgressLabel = item.scan_complete ? "处理 " + current : "发现 " + current;
         return <li key={item.id}>
           <div className="published-site-heading">
@@ -398,7 +399,7 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
       } else {
         throw new Error("全量初始化请使用页面顶部的全店全站点入口");
       }
-      setNotice("已提交 · 后台运行，关闭客户端不影响。");
+      setNotice("已提交 · 后台运行，关闭客户端不影响同步。");
       setTaskLoading(true);
       setTaskRefresh((value) => value + 1);
     } catch (e) {
@@ -460,7 +461,7 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
       </div>}
       {task.state === "needs_review" && <span>{task.review?.reason ? reviewReasons[task.review.reason] ?? task.review.reason : listingErrorMessage(task.error_code)}</span>}
       {task.state === "failed" && <span>{listingErrorMessage(task.error_code)}</span>}
-      {taskActive && <span>后台运行 · 关闭客户端不影响</span>}
+      {taskActive && <span>后台运行 · 关闭客户端不影响同步</span>}
     </div>}
     {notice && <p role="status">{notice}</p>}
     {taskLoading && <p role="status">正在读取服务器同步状态…</p>}

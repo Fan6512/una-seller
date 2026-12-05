@@ -57,17 +57,17 @@ function taskDescription(task: ListingSyncTask) {
   }
   if (task.state === "retry_wait") {
     const reason = task.error_code ? listingErrorMessage(task.error_code) : "";
-    return label + " · 等待重试" + (reason ? " · " + reason : "") + " · " + counts + " · 后台运行 · 关闭客户端不影响";
+    return label + " · 等待重试" + (reason ? " · " + reason : "") + " · " + counts + " · 后台运行 · 关闭客户端不影响同步";
   }
   if (task.state === "queued" && !task.scan_complete && task.discovered === 0) {
-    return label + " · 排队中 · " + counts + " · 后台运行 · 关闭客户端不影响";
+    return label + " · 排队中 · " + counts + " · 后台运行 · 关闭客户端不影响同步";
   }
   if (!task.scan_complete) {
     return label + " · 发现 " + progress.count + "/" + (progress.total ?? "未知") +
-      " · " + counts + " · 后台运行 · 关闭客户端不影响";
+      " · " + counts + " · 后台运行 · 关闭客户端不影响同步";
   }
   return label + " · 处理 " + task.processed + "/" + (progress.total ?? task.discovered) +
-    " · " + counts + " · 后台运行 · 关闭客户端不影响";
+    " · " + counts + " · 后台运行 · 关闭客户端不影响同步";
 }
 
 function terminalResult(tasks: ListingSyncTask[]) {
@@ -166,19 +166,22 @@ export default function ListingSyncMonitor() {
 
           const activeTasks = group.filter(tracked);
           const executingTasks = activeTasks.filter(executing);
+          // A parent run must use one unit across every child scope. While any
+          // scope is still discovering IDs, aggregate discovery counts only.
+          const scanning = group.some(task => !task.scan_complete);
           const knownTotals = group.every(task => {
             const value = task.total ?? (task.scan_complete ? task.discovered : null);
-            return value !== null && value > 0;
+            return value !== null && Number.isFinite(value) && value >= 0;
           });
           const total = group.reduce((sum, task) => sum + (task.total ?? (task.scan_complete ? task.discovered : 0)), 0);
-          const count = group.reduce((sum, task) => sum + (task.scan_complete ? task.processed : task.discovered), 0);
-          const progress = knownTotals && total > 0 ? Math.min(0.99, count / total) : undefined;
+          const count = group.reduce((sum, task) => sum + (scanning ? task.discovered : task.processed), 0);
+          const progress = knownTotals && total > 0 ? Math.min(0.99, Math.max(0, count) / total) : undefined;
           const needsReview = activeTasks.some(task => task.state === "needs_review");
           const rateLimited = activeTasks.some(task => task.state === "retry_wait" && task.error_code === "listing_rate_limited");
           const retrying = activeTasks.some(task => task.state === "retry_wait");
           const waitingToStart = executingTasks.length > 0 && executingTasks.every(task =>
             task.state === "queued" && !task.scan_complete && task.discovered === 0);
-          const detailProcessing = executingTasks.length > 0 && executingTasks.every(task => task.scan_complete);
+          const detailProcessing = executingTasks.length > 0 && !scanning;
           const title = needsReview && executingTasks.length === 0
             ? "部分站点等待人工核实"
             : needsReview
@@ -207,7 +210,7 @@ export default function ListingSyncMonitor() {
               ...(partial > 0 ? ["部分响应 " + partial] : []),
               ...(reviewScopes > 0 ? ["待核实 " + reviewScopes] : []),
               ...(failedScopes > 0 ? ["失败 " + failedScopes] : []),
-              ...(executingTasks.length > 0 ? ["后台运行 · 关闭客户端不影响"] : reviewScopes > 0 ? ["等待核实"] : []),
+              ...(executingTasks.length > 0 ? ["后台运行 · 关闭客户端不影响同步"] : reviewScopes > 0 ? ["等待核实"] : []),
             ].join(" · ");
           entry.handle.update(title, progress, description);
         }
