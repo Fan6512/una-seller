@@ -6,33 +6,49 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
-// RunListingWorker is a single bounded loop per API instance. Task leases
-// prevent duplicate claims for the same child task, but do not impose a shared
-// API rate limit across instances. Keep one worker instance enabled until a
-// database-wide limiter is introduced.
+// RunListingWorker runs one bounded worker process with two scope slots.
+// Both goroutines share the same request gate and upstream cooldown; the
+// database claim excludes a scope that already has an active lease.
 func (s *Service) RunListingWorker(ctx context.Context, logger *log.Logger) {
 	if logger == nil {
 		logger = log.Default()
 	}
-	for {
-		if err := s.runListingTaskStep(ctx); err != nil && !errors.Is(err, context.Canceled) {
-			logger.Printf("listing sync worker step failed: %s", listingWorkerErrorCode(err))
-		}
-		// Delay after each completed step, not on a fixed ticker: if a network
-		// request takes longer than one second, the next step must still wait.
-		timer := time.NewTimer(time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
+	if ctx.Err() != nil {
+		return
 	}
+	var workers sync.WaitGroup
+	for i := 0; i < listingWorkerMaxInFlight; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for ctx.Err() == nil {
+				if err := s.listingWorkerRequests.waitCooldown(ctx); err != nil {
+					return
+				}
+				worked, err := s.runListingTaskStepWithLogger(ctx, logger)
+				if err != nil && !worked && !errors.Is(err, context.Canceled) {
+					logger.Printf("listing sync worker step failed: %s", listingWorkerErrorCode(err))
+				}
+				if !worked || err != nil {
+					timer := time.NewTimer(time.Second)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						return
+					case <-timer.C:
+					}
+				}
+			}
+		}()
+	}
+	<-ctx.Done()
+	workers.Wait()
 }
 
 func listingWorkerErrorCode(err error) string {
@@ -51,76 +67,139 @@ func listingWorkerErrorCode(err error) string {
 }
 
 func (s *Service) runListingTaskStep(parent context.Context) error {
-	claim, err := s.claimListingTask(parent)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+	_, err := s.runListingTaskStepWithLogger(parent, log.Default())
+	return err
+}
+
+func (s *Service) runListingTaskStepWithLogger(parent context.Context, logger *log.Logger) (worked bool, err error) {
+	if logger == nil {
+		logger = log.Default()
 	}
-	if err != nil {
-		return err
+	started := time.Now()
+	phase := "claim"
+	result := "checkpoint"
+	var claimDuration, authorizeDuration, persistDuration time.Duration
+	var timing listingGETTiming
+	defer func() {
+		if !worked {
+			return
+		}
+		if err != nil {
+			result = listingWorkerErrorCode(err)
+		}
+		logger.Printf("listing sync step result=%s phase=%s claim_ms=%d authorize_ms=%d gate_wait_ms=%d provider_headers_ms=%d provider_body_ms=%d provider_decode_ms=%d provider_status=%d persist_ms=%d total_ms=%d failed_phase=%s",
+			result, phase, claimDuration.Milliseconds(), authorizeDuration.Milliseconds(), timing.gateWait.Milliseconds(),
+			timing.request.Milliseconds(), timing.body.Milliseconds(), timing.decode.Milliseconds(), timing.httpStatus,
+			persistDuration.Milliseconds(), time.Since(started).Milliseconds(), timing.failedPhase)
+	}()
+
+	claimStarted := time.Now()
+	claim, claimErr := s.claimListingTask(parent)
+	claimDuration = time.Since(claimStarted)
+	if errors.Is(claimErr, pgx.ErrNoRows) {
+		return false, nil
 	}
+	if claimErr != nil {
+		return false, claimErr
+	}
+	worked = true
+	// A cancelled worker step must not strand its lease until the 60s expiry.
+	// The lease token fences this cleanup from a later worker reclaiming the task.
+	defer func() {
+		if parent.Err() == nil {
+			return
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(parent), listingWorkerPersistReserve)
+		defer cancel()
+		if cleanupErr := s.releaseListingTaskLeaseForShutdown(cleanup, claim); cleanupErr != nil {
+			logger.Printf("listing sync shutdown lease cleanup failed: %s", listingWorkerErrorCode(cleanupErr))
+		}
+	}()
 	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
 	defer cancel()
+	ctx = withListingWorkerRequestGate(ctx)
 
-	row, auth, err := s.authorizeListingTask(ctx, claim)
-	if err != nil {
-		if permanentListingTaskAuthError(err) {
-			return s.failListingTask(ctx, claim, listingWorkerErrorCode(err))
+	phase = "authorize"
+	authorizeStarted := time.Now()
+	row, auth, authErr := s.authorizeListingTask(ctx, claim)
+	authorizeDuration = time.Since(authorizeStarted)
+	if authErr != nil {
+		if permanentListingTaskAuthError(authErr) {
+			phase = "authorization_failure"
+			result = "failed"
+			persistStarted := time.Now()
+			err = s.failListingTask(ctx, claim, listingWorkerErrorCode(authErr))
+			persistDuration = time.Since(persistStarted)
+			return true, err
 		}
-		return s.retryListingTask(ctx, claim, listingRetryDelay(claim.Failures, ""), "listing_authorization_temporary")
+		phase = "authorization_retry"
+		result = "retry_wait"
+		persistStarted := time.Now()
+		err = s.retryListingTask(ctx, claim, listingRetryDelay(claim.Failures, ""), "listing_authorization_temporary")
+		persistDuration = time.Since(persistStarted)
+		return true, err
 	}
 
-	// A worker that lost its lease cannot know whether the previous scan
-	// response was committed. Re-start discovery and rely on unique IDs.
-	if claim.Reclaimed && !claim.ScanComplete {
-		if err := s.resetListingTaskScan(ctx, claim, row); err != nil {
-			return s.failListingTask(ctx, claim, "listing_scan_recovery_failed")
+	if !claim.ScanComplete && (claim.Reclaimed || claim.CursorStale) {
+		phase = "scan_recovery"
+		result = "scan_reset"
+		persistStarted := time.Now()
+		err = s.resetListingTaskScan(ctx, claim, row)
+		persistDuration = time.Since(persistStarted)
+		if err != nil {
+			result = "failed"
+			return true, s.failListingTask(ctx, claim, "listing_scan_recovery_failed")
 		}
-		return nil
+		return true, nil
 	}
 
 	if !claim.ScanComplete {
-		var timing listingGETTiming
+		phase = "scan"
 		page, fetchErr := s.fetchListingScanPage(ctx, auth.AccessToken, claim.Seller, claim.ScrollID, &timing)
+		persistStarted := time.Now()
 		if fetchErr != nil {
-			return s.handleListingTaskFailure(ctx, claim, row, fetchErr, &timing)
+			result, err = s.finishListingWorkerRequest(parent, ctx, claim, row, fetchErr, &timing)
+		} else {
+			result, err = s.stageListingTaskPageResult(ctx, claim, row, page)
 		}
-		if err := s.stageListingTaskPage(ctx, claim, row, page); err != nil {
-			return err
-		}
-		return nil
+		persistDuration = time.Since(persistStarted)
+		return true, err
 	}
 
-	id, err := s.nextListingTaskItem(ctx, claim)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return s.completeListingTask(ctx, claim, row)
-	}
-	if err != nil {
-		return s.retryListingTask(ctx, claim, listingRetryDelay(claim.Failures, ""), "listing_queue_read_failed")
+	id := claim.NextItem
+	if id == "" {
+		phase = "complete"
+		result = "completed"
+		persistStarted := time.Now()
+		err = s.completeListingTask(ctx, claim, row)
+		persistDuration = time.Since(persistStarted)
+		return true, err
 	}
 
-	// Keep the existing conservative request pacing. Detail requests are
-	// deliberately one-at-a-time and never held inside a database transaction.
-	timer := time.NewTimer(250 * time.Millisecond)
-	select {
-	case <-ctx.Done():
-		timer.Stop()
-		return ctx.Err()
-	case <-timer.C:
-	}
-	var timing listingGETTiming
+	phase = "detail"
 	item, reason, fetchErr := s.fetchListingDetail(ctx, auth.AccessToken, claim.Seller, claim.Scope, id, &timing)
+	persistStarted := time.Now()
 	if fetchErr != nil {
 		if fetchErr == ListingPlatformError(http.StatusNotFound) {
+			result = "skipped"
 			now := time.Now()
-			return s.saveListingTaskItem(ctx, claim, row, id, nil, &now)
-		}
-		if reason != "" {
+			err = s.saveListingTaskItem(ctx, claim, row, id, nil, &now)
+		} else if reason != "" {
+			result = "needs_review"
 			review := &ListingReview{ListingID: id, Reason: reason, Skippable: reason == "detail_field_format"}
-			return s.reviewListingTask(ctx, claim, row, review, reason)
+			err = s.reviewListingTask(ctx, claim, row, review, reason)
+		} else {
+			result, err = s.finishListingWorkerRequest(parent, ctx, claim, row, fetchErr, &timing)
 		}
-		return s.handleListingTaskFailure(ctx, claim, row, fetchErr, &timing)
+	} else {
+		result = "saved"
+		if item.Partial {
+			result = "partial"
+		}
+		err = s.saveListingTaskItem(ctx, claim, row, id, &item, nil)
 	}
-	return s.saveListingTaskItem(ctx, claim, row, id, &item, nil)
+	persistDuration = time.Since(persistStarted)
+	return true, err
 }
 
 func (s *Service) authorizeListingTask(ctx context.Context, c listingTaskClaim) (tokenSnapshot, AuthorizedStore, error) {
@@ -161,14 +240,56 @@ func permanentListingTaskAuthError(err error) bool {
 }
 
 func (s *Service) handleListingTaskFailure(ctx context.Context, c listingTaskClaim, row tokenSnapshot, cause error, timing *listingGETTiming) error {
+	_, err := s.handleListingTaskFailureResult(ctx, c, row, cause, timing)
+	return err
+}
+
+// releaseListingTaskLeaseForShutdown releases only the lease still owned by
+// this worker. The token predicate prevents an old executor from touching a
+// task that has already been reclaimed by another worker.
+func (s *Service) releaseListingTaskLeaseForShutdown(ctx context.Context, c listingTaskClaim) error {
+	tag, err := s.db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',
+		next_due_at=clock_timestamp(),error_code='listing_worker_shutdown',
+		lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
+		WHERE id=$1::uuid AND state='running' AND lease_token=$2::uuid`,
+		c.ID, c.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() > 1 {
+		return errListingTaskLease
+	}
+	return nil
+}
+
+// Admission failures are local, not provider failures. Use a short cleanup
+// context from the worker parent so an exhausted step cannot strand its lease.
+func (s *Service) finishListingWorkerRequest(parent, ctx context.Context, c listingTaskClaim, row tokenSnapshot, cause error, timing *listingGETTiming) (string, error) {
+	if timing != nil && timing.failedPhase == "worker_request_gate" {
+		if err := parent.Err(); err != nil {
+			return "", err
+		}
+		delay := time.Second
+		var deferred *listingWorkerDeferred
+		if errors.As(cause, &deferred) {
+			delay = deferred.delay
+		}
+		cleanup, cancel := context.WithTimeout(parent, listingWorkerPersistReserve)
+		defer cancel()
+		return "retry_wait", s.deferListingTask(cleanup, c, row, delay)
+	}
+	return s.handleListingTaskFailureResult(ctx, c, row, cause, timing)
+}
+
+func (s *Service) handleListingTaskFailureResult(ctx context.Context, c listingTaskClaim, row tokenSnapshot, cause error, timing *listingGETTiming) (string, error) {
 	if errors.Is(cause, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-		return context.Canceled
+		return "", context.Canceled
 	}
 	var platform ListingPlatformError
 	if errors.As(cause, &platform) && (platform == http.StatusBadRequest || platform == http.StatusNotFound || platform == http.StatusGone) && c.ScrollID != "" && !c.ScanComplete {
 		// The official contract does not document cursor-expiry status codes.
 		// Stop for review instead of guessing that an arbitrary 4xx is expiry.
-		return s.reviewListingTask(ctx, c, row, nil, "listing_scan_cursor_rejected")
+		return "needs_review", s.reviewListingTask(ctx, c, row, nil, "listing_scan_cursor_rejected")
 	}
 	interruption := listingInterruption(cause)
 	if interruption.Retryable {
@@ -185,11 +306,11 @@ func (s *Service) handleListingTaskFailure(ctx context.Context, c listingTaskCla
 			(timing.failedPhase == "response_headers" || timing.failedPhase == "response_body" ||
 				(timing.httpStatus >= 500 && timing.httpStatus < 600)))
 		if ambiguousScan {
-			return s.retryListingTaskScan(ctx, c, row, delay, interruption.Code)
+			return "retry_wait", s.retryListingTaskScan(ctx, c, row, delay, interruption.Code)
 		}
-		return s.retryListingTask(ctx, c, delay, interruption.Code)
+		return "retry_wait", s.retryListingTask(ctx, c, delay, interruption.Code)
 	}
-	return s.failListingTask(ctx, c, interruption.Code)
+	return "failed", s.failListingTask(ctx, c, interruption.Code)
 }
 
 func listingRetryDelay(failures int, retryAfter string) time.Duration {

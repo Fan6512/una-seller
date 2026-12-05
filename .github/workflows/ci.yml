@@ -93,11 +93,20 @@ jobs:
           go test -p 1 ./...
           go build ./...
 
+      - name: Race test Mercado Libre worker and integration package
+        run: go test -race -p 1 -count=1 ./internal/meli
+
+      - name: Verify worker cancellation and test database guards
+        run: >-
+          go test -v -p 1 -count=1
+          -run '^(TestListingWorkerCancellationReleasesLeaseInPostgres|TestPlanIsolatedDatabase|TestIsolatedDatabaseGuardKeepsSentinelData|TestIsolatedDatabasePrepWaitsForConcurrentOwner|TestNotificationsPoolUsesDerivedDatabase)$'
+          ./internal/meli ./internal/notifications
+
       - name: Seed PostgreSQL restart persistence fixture
         if: needs.changes.outputs.persistence == 'true'
         env:
           TEST_RESTART_PHASE: before
-        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart)$' ./internal/collections ./internal/meli ./internal/notifications
+        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart|TestListingWorkerLeaseRestartPostgres)$' ./internal/collections ./internal/meli ./internal/notifications
 
       - name: Stop PostgreSQL 17, verify offline ACK, and restart
         if: needs.changes.outputs.persistence == 'true'
@@ -124,7 +133,7 @@ jobs:
         if: needs.changes.outputs.persistence == 'true'
         env:
           TEST_RESTART_PHASE: after
-        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart)$' ./internal/collections ./internal/meli ./internal/notifications
+        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart|TestListingWorkerLeaseRestartPostgres)$' ./internal/collections ./internal/meli ./internal/notifications
 
   desktop:
     name: Desktop Frontend
