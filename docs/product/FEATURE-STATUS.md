@@ -1,6 +1,6 @@
 # UNA Seller · 功能状态总台账
 
-> **当前唯一状态入口** · 更新日期：2026-12-05 14:10（北京时间）
+> **当前唯一状态入口** · 更新日期：2026-12-05（北京时间）
 >
 > 产品范围：Mercado Libre CBT 跨境运营 ERP。核心链路：商品采集 → 工作稿/产品箱 → AI 整理 → CBT 刊登 → 已刊登管理 → 订单、物流、售后与财务。Amazon 等平台主要作为采集来源。
 >
@@ -16,7 +16,7 @@
 | 版权权利人 | 范宾朋（FAN BINPENG） |
 | 组织迁移 / Blacksmith | 负责人已决定暂不迁移，暂不接入 Blacksmith；继续使用个人仓库与现有 GitHub Actions |
 | main | #167/#168/#169/#170/#172/#173/#174 桌面业务 PR、#177 V1.0 Beta 发布准备、#178 Release Draft 门禁修复均已 Squash Merge；当前业务代码基线 `3f680c534dc8790bc71d52791f538f96be5439eb`，本次仅更新台账文档。#177 合并提交 `591051b9`；Tag `desktop-test-v1.0.0-beta.1` 指向该提交。#178 合并提交 `3f680c53`。#171 客户端完成度审计文档 PR、#156 旧版版本/Tag 自动化 PR 仍为 Draft，均未合并；#156 需与 V1.0 beta 规则重新核对。 |
-| 最近已核实 CI | #177 Windows Tauri x64 正式签名构建 [Run 47474625154](https://github.com/Fan6512/una-seller/actions/runs/47474625154) SUCCESS；Artifact 15914156148。签名包本地 minisign/版本绑定/公钥/上传哈希验收由负责人本地报告确认。#178 最终 HEAD `e44b7221` 的 [PR CI 47476861730](https://github.com/Fan6512/una-seller/actions/runs/47476861730) 与 [Windows signed_smoke 47476953893](https://github.com/Fan6512/una-seller/actions/runs/47476953893) 均 SUCCESS；Go Backend、Desktop、MV3、Changed Files、Windows signed_smoke 均 PASS。#178 于 `3f680c53` 合并；合并后 main push CI 尚未观察到对应运行记录。Node.js 20 deprecation warning 仍存在于 upload/download-artifact v4，后续单独 CI 维护，不重建当前 Beta。 |
+| 最近已核实 CI | #177 Windows Tauri x64 正式签名构建 [Run 47474625154](https://github.com/Fan6512/una-seller/actions/runs/47474625154) SUCCESS；Artifact 15914156148。签名包本地 minisign/版本绑定/公钥/上传哈希验收由负责人本地报告确认。#178 最终 HEAD `e44b7221` 的 [PR CI 47476861730](https://github.com/Fan6512/una-seller/actions/runs/47476861730) 与 [Windows signed_smoke 47476953893](https://github.com/Fan6512/una-seller/actions/runs/47476953893) 均 SUCCESS；Go Backend、Desktop、MV3、Changed Files、Windows signed_smoke 均 PASS。#178 于 `3f680c53` 合并；合并后 [Main CI 47477698277](https://github.com/Fan6512/una-seller/actions/runs/47477698277) SUCCESS。Node.js 20 deprecation warning 仍存在于 upload/download-artifact v4，后续单独 CI 维护，不重建当前 Beta。 |
 | WH-03/WH-06 Hotfix Linux CI | [Run 46806370917](https://github.com/Fan6512/una-seller/actions/runs/46806370917) SUCCESS；固定源码 fdc32671，Artifact 15568793531，二进制 SHA 与本次 FIN-02A 部署前运行文件一致；当前生产身份见下行 |
 | 生产后端 | 最新后端固定候选 `c5dc0ffdd2a3ad5562d235b1fe8ccdb380e0957f` 已完成 Linux 构建、22 项定向测试及生产部署。AI-CORE 服务级出口隔离已通过两轮共 36 项隔离验证后，按批准方案安装 `/etc/systemd/system/una-seller-api.service.d/30-egress.conf`，仅重启 `una-seller-api`；生产 T+60 订单/物流补偿、Webhook、商品同步 Worker、容量检查 PASS。T0 采样延迟约 106 秒已记录；T+120 后台观察中，未报告回滚异常。PUB-06A Worker 已启用且运行检查正常；首次全店全站点同步尚未由用户点击触发。正式财务 API 仍 NOT_RUN。GitHub 资产连接在隔离前后对照测试曾超时，尚无 PASS 证据，OTA 保持 HOLD。 |
 | 桌面客户端 | V1.0.0-beta.1 已正式签名构建：Tag `desktop-test-v1.0.0-beta.1` → `591051b9`；Run 47474625154 SUCCESS；安装包 `Una-Seller_1.0.0-beta.1_x64-setup.exe`，SHA256 `4f62c356f5dc09c68add112e4b80e7265982b323c9353d60b2f74bee556da78a`。负责人本地验收确认 minisign 签名、`version:1.0.0-beta.1` trusted comment、公钥与仓库 `TAURI_UPDATER_PUBLIC_KEY` 一致，latest.json 与 .sig/资产哈希匹配。GitHub Release 为 Draft + Pre-release、未公开发布；因原 draft-release job 被上游 skipped，负责人按相同逻辑手工补齐 Draft。#178 已修复后续 tag push 的 job 条件；现有 Tag/签名制品不重打、不覆盖。V1.0 客户端已提供手动安装包，Windows GUI 与财务 API 联合验收由负责人进行；Beta OTA 当前 HOLD。 |
@@ -50,6 +50,8 @@
 - **时间统一**：面向业务的时间使用北京时间。
 
 ## 2. 当前执行顺序
+
+**并行推进（负责人 2026-12-05 确认）：** V1.0.0-beta.1 固定签名制品供负责人手动安装及实机验收；新功能开发不等待 GUI/T+120 全部收口，优先 AI-03，再按依赖推进 WB-06、PUB-08 等。验收发现的问题集中登记，独立修复，不随每个问题重构建 Beta；阻断性缺陷优先处理。Beta 公开发布/OTA 仍 HOLD，须满足原财务 API、核心 GUI、安全及 OTA 连通性门槛；不移动现有 Tag、不覆盖签名制品。T+120 最终观察及 0031/0032/0033 生产迁移实际回执未取得，保持待核验，不因时间已过推断 PASS。Node.js 20 artifact Action 升级单独维护，当前不重构建、不重签名。
 
 ### P0 · V1.0 实机验收 + FIN-02A / FIN-02B / OPS-05 财务联合验收
 
@@ -281,6 +283,7 @@
 
 | 日期（北京时间） | 变更 |
 |---|---|
+| 2026-12-05 | #178 合并后 Main CI 47477698277 SUCCESS；负责人确认 V1.0 实机验收与后续功能开发并行，AI-03 为下一开发项。继续使用既有正式签名 Beta 制品；财务 API/GUI、真实 OTA、T+120 最终报告及 0031/0032/0033 生产迁移回执保持待核验；不新增功能 ID、不重建客户端、不发布 Release。 |
 | 2026-12-05 14:10 | V1.0 联合交付台账更新：#167/#168/#169/#170/#172/#173/#174 全部合并；#177 V1.0.0-beta.1 发布准备已合并，正式签名 Windows x64 构建 Run 47474625154 SUCCESS，Tag `desktop-test-v1.0.0-beta.1` 指向 `591051b9`，负责人本地 minisign/版本绑定/公钥/资产哈希验收通过，Draft + Pre-release 已建立但未公开发布；#178 修复 draft-release 上游 skipped 门禁并 Squash Merge `3f680c53`，PR CI 47476861730、Windows signed_smoke 47476953893 均 SUCCESS。后端固定候选 `c5dc0ffd` 已生产部署，systemd 服务级出口隔离已实施，隔离实验 36 项检查、22 项定向测试 PASS，生产 T+60 订单/物流补偿、Webhook、PUB-06A Worker、容量检查 PASS；T0 延迟 106 秒记录，T+120 后台观察中。正式财务 API NOT_RUN、V1.0 GUI 待负责人验收、Beta OTA HOLD、GitHub 资产超时未 PASS；PUB-06A 首次全量仍未触发。0031/0032/0033 migration ledger 需逐项核对。保留固定 86 个功能 ID；下一开发项 AI-03。 |
 | 2026-12-05 00:05 | #164 AI 候选 revision 修复收尾并完成 Squash Merge。PR 同步最新 main `0a6973749d79` 后，最终 PR HEAD `bd238bd534e568344a496331b6967892064e8603`，ahead 3 / behind 0，差异严格保持 2 文件（`AICopyPanel.tsx` 与 `categoryAttributes.test.mjs`，+78/-5）；无重叠改动、无冲突。标准 PR CI [47371640805](https://github.com/Fan6512/una-seller/actions/runs/47371640805) SUCCESS：Changed Files、Desktop Frontend、CBT 类目 headless browser fixture、TypeScript/Vite 全部 PASS；Go Backend / Browser Extension 按范围跳过。Windows workflow [47371640910](https://github.com/Fan6512/una-seller/actions/runs/47371640910) SUCCESS，scope 与既有验证检查 PASS，实际 Windows 原生编译/签名打包按门禁跳过。PR 转 Ready 后于 2026-12-05 00:05（北京时间）Squash Merge，merge commit / main `9cbee979252a3a7e3bdec8fb1e11037cba869ff2`；合并后 Main CI [47371986865](https://github.com/Fan6512/una-seller/actions/runs/47371986865) SUCCESS。代码修复与回归验证完成；未生产部署、未构建/发布客户端。 |
 | 2026-12-04 23:41 | WB-02 / PR #166 按负责人批准完成 Ready + Squash Merge。最终 PR HEAD `85d49750`，merge commit `e7c7f5ff2acfbb65d357220887d384346a653fbc`；PR CI `47364850167` SUCCESS（Changed Files、Desktop Frontend、Go Backend PASS；Go vet/全量测试/build、PG17 集成与重启持久化、Desktop editorUx/TypeScript/Vite PASS；Browser Extension 按范围跳过）；Windows workflow `47364850235` SUCCESS，scope PASS，实际 Windows 编译按门禁跳过。开发及合并完成；生产迁移 0033、部署和客户端发布均未执行。Squash merge commit 的 Main CI `47367431293` 在后续台账文档提交到 main 后被取消；最新 main 台账 commit `6483d2f2` 的 CI `47367559428` SUCCESS（Changed Files PASS，Go/Desktop/Extension jobs 因纯文档变更按范围跳过）。PR 精确 HEAD 的完整应用 CI `47364850167` 已 SUCCESS。 |
