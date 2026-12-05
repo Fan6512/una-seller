@@ -226,9 +226,9 @@ jobs:
         if: github.event_name == 'push'
         run: |
           $stableTag = $env:GITHUB_REF_NAME -cmatch '^desktop-v[1-9][0-9]*\.(0|[1-9][0-9]*)\.0$'
-          $testTag = $env:GITHUB_REF_NAME -cmatch '^desktop-test-v0\.(0|[1-9][0-9]*)\.0$'
+          $testTag = $env:GITHUB_REF_NAME -cmatch '^desktop-test-v(0\.(0|[1-9][0-9]*)\.0|[1-9][0-9]*\.(0|[1-9][0-9]*)\.0-beta\.[1-9][0-9]*)$'
           if ($env:RUNNER_ARCH -cne 'X64' -or !($stableTag -or $testTag)) {
-            throw 'Expected desktop-vMAJOR.MINOR.0 (stable >= 1) or desktop-test-v0.MINOR.0 (test) on x64.'
+            throw 'Expected desktop-vMAJOR.MINOR.0 (stable >= 1), desktop-test-v0.MINOR.0, or desktop-test-vMAJOR.MINOR.0-beta.N (major >= 1) on x64.'
           }
           git fetch origin +refs/heads/main:refs/remotes/origin/main
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -567,17 +567,29 @@ jobs:
           ]
           if signed_versions != [version]:
               sys.exit("Updater signature does not bind the release version")
-          current = tuple(map(int, version.split(".")))
-          test_release = os.environ["GITHUB_REF_NAME"].startswith("desktop-test-v")
+          def release_order(tag):
+              stable = re.fullmatch(r"desktop-v([1-9][0-9]*)\.(0|[1-9][0-9]*)\.0", tag)
+              if stable:
+                  return (int(stable[1]), int(stable[2]), 1, 0)
+              legacy = re.fullmatch(r"desktop-test-v0\.(0|[1-9][0-9]*)\.0", tag)
+              if legacy:
+                  return (0, int(legacy[1]), 1, 0)
+              beta = re.fullmatch(r"desktop-test-v([1-9][0-9]*)\.(0|[1-9][0-9]*)\.0-beta\.([1-9][0-9]*)", tag)
+              if beta:
+                  return (int(beta[1]), int(beta[2]), 0, int(beta[3]))
+              return None
+
+          current_tag = os.environ["GITHUB_REF_NAME"]
+          current = release_order(current_tag)
+          if current is None:
+              sys.exit("Invalid desktop release tag")
+          test_release = current_tag.startswith("desktop-test-v")
           for tag in previous_tags.splitlines():
-              if test_release:
-                  previous = re.fullmatch(r"desktop-test-v0\.(0|[1-9][0-9]*)\.0", tag)
-              else:
-                  previous = re.fullmatch(r"desktop-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.0", tag)
-              if previous:
-                  prior = (0, int(previous.group(1)), 0) if test_release else (int(previous.group(1)), int(previous.group(2)), 0)
-                  if current <= prior:
-                      sys.exit(f"Desktop version must exceed published {tag}")
+              if not test_release and tag.startswith("desktop-test-v"):
+                  continue
+              prior = release_order(tag)
+              if prior is not None and current <= prior:
+                  sys.exit(f"Desktop version must exceed published {tag}")
           repository = os.environ["GITHUB_REPOSITORY"]
           tag = os.environ["GITHUB_REF_NAME"]
           Path("latest.json").write_text(json.dumps({
