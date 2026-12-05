@@ -65,13 +65,14 @@ func lockListingTaskScope(ctx context.Context, tx pgx.Tx, owner, store string, r
 
 // One bounded lease covers one worker step. An expired running claim must
 // be treated as an unknown scan outcome: restart the scan if not complete,
-// retaining all unique discovered IDs.
+// retaining all unique discovered IDs. A queued cursor older than three minutes
+// leaves room for the previous checkpoint's persistence and this step's 45s budget.
 func (s *Service) claimListingTask(ctx context.Context) (listingTaskClaim, error) {
 	var c listingTaskClaim
 	err := s.db.QueryRow(ctx, `WITH candidate AS (
 		SELECT t.id,t.state='running' AS reclaimed,
 			(t.scroll_id<>'' AND NOT t.scan_complete AND
-			(t.state<>'queued' OR t.updated_at<=clock_timestamp()-interval '4 minutes')) AS cursor_stale
+			(t.state<>'queued' OR t.updated_at<=clock_timestamp()-interval '3 minutes')) AS cursor_stale
 		FROM app.meli_listing_tasks t
 		WHERE ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp())
 			OR (t.state='running' AND t.lease_until<=clock_timestamp()))
