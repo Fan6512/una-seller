@@ -216,7 +216,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
           : status?.state === "retry_wait" ? "初始化等待自动重试"
             : status ? "正在初始化全店商品" : "尚未初始化";
   const aggregate = status ? listingSyncAggregateProgress(status.items) : null;
-  const progress = listingSyncPercent(aggregate?.ratio);
+  const progress = listingSyncPercent(aggregate?.ratio === 1 && status?.state !== "completed" ? 0.99 : aggregate?.ratio);
   const progressLabel = aggregate ? listingSyncCountLabel(aggregate) : "";
 
   return <section className="published-sync-bar" aria-label="全店全站点初始化同步">
