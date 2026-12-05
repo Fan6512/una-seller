@@ -72,7 +72,7 @@ func (s *Service) claimListingTask(ctx context.Context) (listingTaskClaim, error
 	err := s.db.QueryRow(ctx, `WITH candidate AS (
 		SELECT t.id,t.state='running' AS reclaimed,
 			(t.scroll_id<>'' AND NOT t.scan_complete AND
-			(t.state<>'queued' OR t.updated_at<=clock_timestamp()-interval '3 minutes')) AS cursor_stale
+			t.updated_at<=clock_timestamp()-interval '3 minutes') AS cursor_stale
 		FROM app.meli_listing_tasks t
 		WHERE ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp())
 			OR (t.state='running' AND t.lease_until<=clock_timestamp()))

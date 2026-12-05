@@ -2,6 +2,7 @@ package meli
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 const listingWorkerMaxInFlight = 2
 const listingWorkerRequestInterval = time.Second
 const listingWorkerDefaultCooldown = 5 * time.Second
+const listingWorkerMaxSharedCooldown = 15 * time.Minute
 const listingWorkerPersistReserve = 5 * time.Second
 
 type listingWorkerDeferred struct {
@@ -169,6 +171,11 @@ func (g *listingWorkerRequestGate) cooldownFor(delay time.Duration) {
 	g.initialize()
 	if delay <= 0 {
 		delay = time.Second
+	}
+	if delay > listingWorkerMaxSharedCooldown {
+		log.Printf("listing sync worker shared cooldown capped requested_seconds=%d max_seconds=%d",
+			int64(delay/time.Second), int64(listingWorkerMaxSharedCooldown/time.Second))
+		delay = listingWorkerMaxSharedCooldown
 	}
 	until := time.Now().Add(delay)
 	g.mu.Lock()

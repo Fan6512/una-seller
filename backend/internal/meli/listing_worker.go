@@ -103,6 +103,18 @@ func (s *Service) runListingTaskStepWithLogger(parent context.Context, logger *l
 		return false, claimErr
 	}
 	worked = true
+	// A cancelled worker step must not strand its lease until the 60s expiry.
+	// The lease token fences this cleanup from a later worker reclaiming the task.
+	defer func() {
+		if parent.Err() == nil {
+			return
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(parent), listingWorkerPersistReserve)
+		defer cancel()
+		if cleanupErr := s.releaseListingTaskLeaseForShutdown(cleanup, claim); cleanupErr != nil {
+			logger.Printf("listing sync shutdown lease cleanup failed: %s", listingWorkerErrorCode(cleanupErr))
+		}
+	}()
 	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
 	defer cancel()
 	ctx = withListingWorkerRequestGate(ctx)
@@ -230,6 +242,24 @@ func permanentListingTaskAuthError(err error) bool {
 func (s *Service) handleListingTaskFailure(ctx context.Context, c listingTaskClaim, row tokenSnapshot, cause error, timing *listingGETTiming) error {
 	_, err := s.handleListingTaskFailureResult(ctx, c, row, cause, timing)
 	return err
+}
+
+// releaseListingTaskLeaseForShutdown releases only the lease still owned by
+// this worker. The token predicate prevents an old executor from touching a
+// task that has already been reclaimed by another worker.
+func (s *Service) releaseListingTaskLeaseForShutdown(ctx context.Context, c listingTaskClaim) error {
+	tag, err := s.db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',
+		next_due_at=clock_timestamp(),error_code='listing_worker_shutdown',
+		lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
+		WHERE id=$1::uuid AND state='running' AND lease_token=$2::uuid`,
+		c.ID, c.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() > 1 {
+		return errListingTaskLease
+	}
+	return nil
 }
 
 // Admission failures are local, not provider failures. Use a short cleanup

@@ -877,3 +877,84 @@ func TestListingWorkerConcurrent429BlocksNewScope(t *testing.T) {
 		t.Fatalf("cooldown did not preserve queued scope: calls=%d untouched=%t", calls.Load(), untouched)
 	}
 }
+
+func TestListingTaskRetryWaitCursorAgeControlsStaleness(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	scope := ListingScope{Site: "CBT"}
+	id, err := insertListingTaskFixture(ctx, s, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',
+		scroll_id='short-retry-cursor',next_due_at=clock_timestamp(),updated_at=clock_timestamp()
+		WHERE id=$1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := s.claimListingTask(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claim.CursorStale || claim.ScrollID != "short-retry-cursor" {
+		t.Fatalf("short retry cursor lost: stale=%v scroll=%q", claim.CursorStale, claim.ScrollID)
+	}
+
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',
+		scroll_id='aged-cursor',next_due_at=clock_timestamp(),
+		lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()-interval '4 minutes'
+		WHERE id=$1::uuid AND lease_token=$2::uuid`, id, claim.LeaseToken); err != nil {
+		t.Fatal(err)
+	}
+	aged, err := s.claimListingTask(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !aged.CursorStale {
+		t.Fatal("retry_wait cursor older than three minutes was not marked stale")
+	}
+}
+
+func TestListingTaskShutdownCleanupIsLeaseFenced(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	scope := ListingScope{Site: "CBT"}
+	id, err := insertListingTaskFixture(ctx, s, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldClaim, err := s.claimListingTask(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.releaseListingTaskLeaseForShutdown(ctx, oldClaim); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	var leaseToken *string
+	if err := db.QueryRow(ctx, `SELECT state,lease_token::text FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).Scan(&state, &leaseToken); err != nil {
+		t.Fatal(err)
+	}
+	if state != "retry_wait" || leaseToken != nil {
+		t.Fatalf("shutdown cleanup did not release lease: state=%s token=%v", state, leaseToken)
+	}
+
+	newClaim, err := s.claimListingTask(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newClaim.LeaseToken == oldClaim.LeaseToken {
+		t.Fatal("reclaimed task unexpectedly reused lease token")
+	}
+	if err := s.releaseListingTaskLeaseForShutdown(ctx, oldClaim); err != nil {
+		t.Fatal(err)
+	}
+	var currentToken *string
+	if err := db.QueryRow(ctx, `SELECT lease_token::text FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).Scan(&currentToken); err != nil {
+		t.Fatal(err)
+	}
+	if currentToken == nil || *currentToken != newClaim.LeaseToken {
+		t.Fatalf("stale shutdown cleanup touched new lease: got=%v want=%s", currentToken, newClaim.LeaseToken)
+	}
+}

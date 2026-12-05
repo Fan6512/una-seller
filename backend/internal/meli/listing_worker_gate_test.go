@@ -123,3 +123,16 @@ func TestListingWorkerGateDefersClaimedRequestDuringCooldown(t *testing.T) {
 		t.Fatal("deferred request leaked a gate slot")
 	}
 }
+
+func TestListingWorkerGateCapsSharedCooldown(t *testing.T) {
+	gate := newListingWorkerRequestGate(time.Second, 2)
+	gate.cooldownFor(24 * time.Hour)
+
+	gate.mu.Lock()
+	until := gate.cooldownUntil
+	gate.mu.Unlock()
+	remaining := time.Until(until)
+	if remaining > listingWorkerMaxSharedCooldown || remaining < listingWorkerMaxSharedCooldown-time.Second {
+		t.Fatalf("shared cooldown remaining=%s, want approximately %s", remaining, listingWorkerMaxSharedCooldown)
+	}
+}
