@@ -513,7 +513,7 @@ func TestBillingCollectorMultiScopeFailureIsolation(t *testing.T) {
 	shortStats := billingPassStats{}
 	shortErr := s.refreshBillingEstimatesPass(short, now, &shortStats)
 	stop()
-	if shortErr != nil || shortStats.targets != 10 || len(batches) != 0 {
+	if shortErr != nil || shortStats.targets != 10 || len(batches) != 0 || billingPassResult(shortStats, shortErr) != "deferred" {
 		t.Fatalf("short pass made Billing requests: stats=%+v batches=%v err=%v", shortStats, batches, shortErr)
 	}
 	var reserved int
@@ -570,29 +570,38 @@ func TestBillingCollectorMultiScopeFailureIsolation(t *testing.T) {
 	if err := db.QueryRow(ctx, `SELECT expected_profit_billing_attempt IS NULL FROM app.meli_orders WHERE store_id=$1::uuid AND order_id=$2`, store, first.target.order).Scan(&unchanged); err != nil || !unchanged {
 		t.Fatalf("failed batch preparation consumed attempt: %t %v", unchanged, err)
 	}
-	// An unsent timeout refunds the reserved attempt, but a sent timeout does not.
-	for _, sent := range []bool{false, true} {
+	// Local interruption refunds and shortens the retry; upstream cooldown
+	// refunds unsent attempts without shortening the two-hour backoff.
+	for _, tc := range []struct {
+		name   string
+		sent   bool
+		cause  error
+		count  int
+		delay  time.Duration
+		reason string
+	}{
+		{"unsent_timeout", false, context.DeadlineExceeded, 0, billing.Interval, "request_interrupted"},
+		{"sent_timeout", true, context.DeadlineExceeded, 1, billing.RetryInterval, "request_interrupted"},
+		{"unsent_429", false, &OrderRateLimitError{}, 0, billing.RetryInterval, "rate_limited"},
+		{"sent_429", true, &OrderRateLimitError{}, 1, billing.RetryInterval, "rate_limited"},
+	} {
 		batch, err := s.reserveBillingCollectionBatch(ctx, []billingCollectionWork{first}, now.Add(billing.RetryInterval).Unix())
 		if err != nil || len(batch) != 1 {
 			t.Fatalf("reserve: %d %v", len(batch), err)
 		}
-		if err := s.finishBillingCollectionFailure(ctx, batch, false, sent, context.DeadlineExceeded, now); err != nil {
+		if err := s.finishBillingCollectionFailure(ctx, batch, false, tc.sent, tc.cause, now); err != nil {
 			t.Fatalf("timeout cleanup: %v", err)
 		}
 		var count int
 		var retryUnix int64
+		var reason string
 		if err := db.QueryRow(ctx, `SELECT (expected_profit_billing_attempt->>'billing_attempts')::int,
-			(expected_profit_billing_attempt->>'retry_unix')::bigint FROM app.meli_orders WHERE store_id=$1::uuid AND order_id=$2`, store, first.target.order).Scan(&count, &retryUnix); err != nil {
+			(expected_profit_billing_attempt->>'retry_unix')::bigint, expected_profit_billing_attempt->>'reason'
+			FROM app.meli_orders WHERE store_id=$1::uuid AND order_id=$2`, store, first.target.order).Scan(&count, &retryUnix, &reason); err != nil {
 			t.Fatal(err)
 		}
-		want := 0
-		wantRetry := now.Add(billing.Interval).Unix()
-		if sent {
-			want = 1
-			wantRetry = now.Add(billing.RetryInterval).Unix()
-		}
-		if count != want || retryUnix != wantRetry {
-			t.Fatalf("sent=%t count=%d want=%d retry=%d want=%d", sent, count, want, retryUnix, wantRetry)
+		if count != tc.count || retryUnix != now.Add(tc.delay).Unix() || reason != tc.reason {
+			t.Fatalf("%s: count=%d want=%d retry=%d want=%d reason=%s want=%s", tc.name, count, tc.count, retryUnix, now.Add(tc.delay).Unix(), reason, tc.reason)
 		}
 	}
 }
@@ -688,7 +697,7 @@ func TestBillingCollectorStopsRelationsAfterProviderOutage(t *testing.T) {
 	shortStats := billingPassStats{}
 	shortErr := s.refreshBillingEstimatesPass(short, now, &shortStats)
 	stop()
-	if shortErr != nil || shortStats.targets != 2 || calls.Load() != 0 {
+	if shortErr != nil || shortStats.targets != 2 || calls.Load() != 0 || billingPassResult(shortStats, shortErr) != "deferred" {
 		t.Fatalf("short pass made relation requests: stats=%+v calls=%d err=%v", shortStats, calls.Load(), shortErr)
 	}
 	var reserved int

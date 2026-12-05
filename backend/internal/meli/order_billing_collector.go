@@ -550,6 +550,8 @@ func billingPassResult(stats billingPassStats, err error) string {
 		return "unavailable"
 	case stats.lockBusy:
 		return "lock_busy"
+	case stats.targets > 0 && stats.done+stats.review == 0:
+		return "deferred"
 	default:
 		return "ok"
 	}
