@@ -7,6 +7,8 @@ let layer: HTMLDivElement | null = null;
 let lastModal: Element | null = null;
 let queued: FeedbackView | null = null;
 let frame = 0;
+let activeViewId: number | null = null;
+let dingToastId: string | number | null = null;
 
 function present(view: FeedbackView) {
   if (!layer?.isConnected) return;
@@ -23,13 +25,30 @@ function present(view: FeedbackView) {
     }
     lastModal = modal;
   }
-  toast.show(view.kind, view.title, {
+  const options = {
     id: capsuleId,
     description: view.description,
     meta: view.count && view.count > 1 ? "×" + view.count : undefined,
     progress: view.progress,
     duration: view.kind === "loading" ? 0 : 5000,
-  });
+  };
+  if (view.kind === "loading") {
+    if (activeViewId !== view.id || dingToastId === null) {
+      dingToastId = toast.loading(view.title, options);
+    } else {
+      toast.update(dingToastId, { type: "loading", title: view.title, description: view.description, progress: view.progress });
+    }
+  } else if (activeViewId === view.id && dingToastId !== null) {
+    toast.update(dingToastId, { type: view.kind, title: view.title, description: view.description, progress: null, duration: 5000 });
+  } else {
+    switch (view.kind) {
+      case "success": dingToastId = toast.success(view.title, options); break;
+      case "error": dingToastId = toast.error(view.title, options); break;
+      case "warning": dingToastId = toast.warning(view.title, options); break;
+      case "info": dingToastId = toast.info(view.title, options); break;
+    }
+  }
+  activeViewId = view.id;
 }
 
 export function renderOperationFeedback(view: FeedbackView | null) {
@@ -38,12 +57,9 @@ export function renderOperationFeedback(view: FeedbackView | null) {
     frame = 0;
     queued = null;
     lastModal = null;
-    // Ding's singleton retains the last text in each live region after dismissal.
-    const { status, alert } = toast.getState();
-    toast.configure({ sound: false });
-    if (status.trim()) toast.info("", { id: capsuleId, duration: 0 });
-    if (alert.trim()) toast.error("", { id: capsuleId, duration: 0 });
-    toast.dismiss(undefined, { immediate: true });
+    if (dingToastId !== null) toast.dismiss(dingToastId, { immediate: true });
+    dingToastId = null;
+    activeViewId = null;
     return;
   }
   // Synchronous bursts (e.g. local variant reuse) need only their latest
@@ -76,7 +92,7 @@ export function OperationFeedbackToaster({ sound = false }: { sound?: boolean })
   return <div ref={(element) => { layer = element; }} className="una-feedback-layer" popover="manual"
     style={{ inset: 0, margin: 0, border: 0, padding: 0, background: "transparent",
       overflow: "visible", pointerEvents: "none" }}>
-    <Toaster position="top-center" theme="light"
+    <Toaster position="top-center" theme="system"
       labels={{ region: "操作反馈", dismiss: "关闭操作反馈" }} />
   </div>;
 }
