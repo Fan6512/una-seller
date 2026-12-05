@@ -6,6 +6,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -15,8 +16,46 @@ var (
 	ErrImportHistoryRequired  = errors.New("complete current Legacy reconciliation required")
 )
 
-var importIdentityNumber = regexp.MustCompile(`^[0-9]{1,30}$`)
-var importSiteUPID = regexp.MustCompile(`^[A-Z]{3}U[0-9]{1,30}$`)
+var (
+	importIdentityNumber = regexp.MustCompile(`^[0-9]{1,30}package meli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+var (
+	ErrImportIdentityConflict = errors.New("import identities resolve to conflicting products or variants")
+	ErrImportHistoryRequired  = errors.New("complete current Legacy reconciliation required")
+)
+
+)
+	importSiteUPID       = regexp.MustCompile(`^[A-Z]{3}U[0-9]{1,30}package meli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+var (
+	ErrImportIdentityConflict = errors.New("import identities resolve to conflicting products or variants")
+	ErrImportHistoryRequired  = errors.New("complete current Legacy reconciliation required")
+)
+
+)
+)
 
 type importIdentityClaim struct {
 	kind, value, up string
@@ -162,6 +201,12 @@ func importMigrationMatches(source ImportSource, migration *ImportSourceMigratio
 		len(migration.Variants) < 2 || len(migration.Variants) > 100 {
 		return false
 	}
+	for _, raw := range []json.RawMessage{migration.Completed, migration.Activated} {
+		var completed *time.Time
+		if json.Unmarshal(raw, &completed) != nil || completed == nil || completed.IsZero() {
+			return false
+		}
+	}
 	seenOld, seenUP, seenParent := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, v := range migration.Variants {
 		old := v.Variation.String()
@@ -286,7 +331,27 @@ func (s *Service) commitImportIdentity(ctx context.Context, owner, store string,
 	}
 
 	productID := ""
+	canonicalMatched := false
+	migrationMatched := false
 	for _, claim := range claims {
+		// A CBT root cannot silently change from Legacy to UP (or vice versa)
+		// without the official historical mapping. The two kinds share the
+		// platform CBT item namespace, even though their roles are distinct.
+		if claim.kind == "legacy" || claim.kind == "cbt_parent" {
+			otherKind := "legacy"
+			if claim.kind == "legacy" {
+				otherKind = "cbt_parent"
+			}
+			var other bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.meli_import_identities
+ WHERE owner_user_id=$1::uuid AND merchant_id=$2 AND identity_kind=$3 AND identity_value=$4)`,
+				owner, merchant, otherKind, claim.value).Scan(&other); err != nil {
+				return importIdentityResult{}, err
+			}
+			if other {
+				return importIdentityResult{}, ErrImportIdentityConflict
+			}
+		}
 		var existing, up string
 		err := tx.QueryRow(ctx, `SELECT own_product_id::text,siteless_up_id
  FROM app.meli_import_identities
@@ -302,6 +367,17 @@ func (s *Service) commitImportIdentity(ctx context.Context, owner, store string,
 			return importIdentityResult{}, ErrImportIdentityConflict
 		}
 		productID = existing
+		if claim.kind == "family" || (source.Key.Model == "legacy" && claim.kind == "legacy") {
+			canonicalMatched = true
+		}
+		if source.Key.Model == "up" && claim.kind == "legacy" && evidence[claim.value] != nil {
+			migrationMatched = true
+		}
+	}
+	// An alias alone is not permission to promote an unrelated canonical
+	// identity. Require a matching canonical key or verified migration.
+	if productID != "" && !canonicalMatched && !migrationMatched {
+		return importIdentityResult{}, ErrImportIdentityConflict
 	}
 	created := false
 	if productID == "" {
@@ -353,7 +429,9 @@ func (s *Service) commitImportIdentity(ctx context.Context, owner, store string,
  VALUES ($1::uuid,$2,$3,$4,$5::uuid,$6,$7::jsonb)
  ON CONFLICT (owner_user_id,merchant_id,identity_kind,identity_value) DO UPDATE
  SET migration_evidence=COALESCE(i.migration_evidence,EXCLUDED.migration_evidence)
- WHERE i.own_product_id=EXCLUDED.own_product_id AND i.siteless_up_id=EXCLUDED.siteless_up_id`,
+ WHERE i.own_product_id=EXCLUDED.own_product_id AND i.siteless_up_id=EXCLUDED.siteless_up_id
+ AND (i.migration_evidence IS NULL OR EXCLUDED.migration_evidence IS NULL
+      OR i.migration_evidence=EXCLUDED.migration_evidence)`,
 			owner, merchant, claim.kind, claim.value, productID, claim.up, proof)
 		if err != nil {
 			return importIdentityResult{}, err
