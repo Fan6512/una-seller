@@ -132,6 +132,8 @@ func importSourceClaims(source ImportSource) ([]importIdentityClaim, error) {
 				v.UP.Seller.String() != source.Key.Merchant || len(v.Parents) == 0 || len(v.Aliases) == 0 {
 				return nil, ErrImportSourceIncomplete
 			}
+			// Unlike add(), which safely deduplicates repeated evidence for one
+			// identity, two distinct variants must never share a Siteless UP ID.
 			if _, exists := seen[[2]string{"siteless", v.UP.ID}]; exists {
 				return nil, ErrImportIdentityConflict
 			}
@@ -290,7 +292,8 @@ func (s *Service) commitImportIdentity(ctx context.Context, owner, store string,
 		return importIdentityResult{}, err
 	}
 	defer tx.Rollback(ctx)
-	// Lock the authenticated merchant connection for all identity writers.
+	// Global lock order for shared store/product operations is store -> product.
+	// Keep the merchant row first before touching product or identity rows.
 	// The seller is globally unique; no network calls under this row lock.
 	var merchant string
 	err = tx.QueryRow(ctx, `SELECT seller_id FROM app.meli_store_connections
