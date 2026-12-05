@@ -212,3 +212,76 @@ func TestIsolatedDatabaseGuardKeepsSentinelData(t *testing.T) {
 		t.Fatalf("restart reuse lost fixtures: value=%q err=%v", value, err)
 	}
 }
+
+// A second test process must wait for the database lock, not drop the
+// database a running suite is still using.
+func TestIsolatedDatabasePrepWaitsForConcurrentOwner(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires an isolated TEST_DATABASE_URL")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminCfg := cfg.Copy()
+	adminCfg.Database = "postgres"
+	lockCfg := cfg.Copy()
+	lockCfg.Database = cfg.Database + "_guard_lock_test"
+	plan, err := planIsolatedDatabase(lockCfg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	quoted := pgx.Identifier{plan.name}.Sanitize()
+	admin, err := pgx.ConnectConfig(ctx, adminCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(context.Background())
+	if _, err = admin.Exec(ctx, "DROP DATABASE IF EXISTS "+quoted+" WITH (FORCE)"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 15*time.Second)
+		defer stop()
+		_, _ = admin.Exec(cleanup, "DROP DATABASE IF EXISTS "+quoted+" WITH (FORCE)")
+	}()
+
+	holder, err := pgx.ConnectConfig(ctx, adminCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = holder.Exec(ctx, "SELECT pg_advisory_lock(hashtext($1),hashtext($2))",
+		isolatedDatabaseLock, plan.name); err != nil {
+		t.Fatal(err)
+	}
+
+	blocked, err := pgx.ConnectConfig(ctx, adminCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocked.Close(context.Background())
+	wait, stop := context.WithTimeout(ctx, 500*time.Millisecond)
+	err = prepareIsolatedDatabase(wait, blocked, adminCfg, plan)
+	stop()
+	if err == nil {
+		t.Fatal("prepare did not wait for the concurrent test process")
+	}
+	holder.Close(context.Background())
+
+	check, err := pgx.ConnectConfig(ctx, adminCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer check.Close(context.Background())
+	var exists bool
+	if err = check.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname=$1)",
+		plan.name).Scan(&exists); err != nil {
+		t.Fatal(err)
+	}
+	if exists {
+		t.Fatalf("blocked prepare still created database %q", plan.name)
+	}
+}
