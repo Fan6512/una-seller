@@ -558,3 +558,57 @@ func TestWB06HistoricalEvidenceTraversalOrderIsStable(t *testing.T) {
 		t.Fatalf("conflicting alias ownership depended on traversal order: forward=%v reverse=%v", conflictForward, conflictReverse)
 	}
 }
+
+func TestWB06OtherFamilyHistoricalOverlapIsTraversalOrderIndependent(t *testing.T) {
+	base := map[[2]string]string{
+		{"family", "500"}:       "",
+		{"siteless", "U1"}:      "U1",
+		{"siteless", "U2"}:      "U2",
+		{"cbt_parent", "CBT11"}: "U1",
+		{"cbt_parent", "CBT12"}: "U2",
+		{"site_item", "MLM11"}:  "U1",
+		{"site_up", "MLMU11"}:   "U1",
+		{"site_item", "MLB12"}:  "U2",
+		{"site_up", "MLBU12"}:   "U2",
+	}
+	sameFamilyHistorical := []importIdentityClaim{
+		{"family", "500", ""},
+		{"siteless", "U1", "U1"},
+		{"siteless", "U2", "U2"},
+		{"cbt_parent", "CBT11", "U1"},
+		{"cbt_parent", "CBT12", "U2"},
+		{"site_item", "MLM99", "U1"},
+	}
+	otherFamily := map[string]map[[2]string]string{
+		"501": {
+			{"family", "501"}:       "",
+			{"siteless", "U3"}:      "U3",
+			{"siteless", "U4"}:      "U4",
+			{"cbt_parent", "CBT31"}: "U3",
+			{"cbt_parent", "CBT32"}: "U4",
+			{"site_item", "MLM99"}:  "U3",
+		},
+	}
+	build := func(sameFirst bool) bool {
+		known := make(map[[2]string]string, len(base))
+		for key, value := range base {
+			known[key] = value
+		}
+		foreign := make(map[string]map[[2]string]string)
+		if sameFirst {
+			if !mergeImportFamilyEvidence(known, sameFamilyHistorical) {
+				t.Fatal("same-Family historical evidence rejected")
+			}
+			foreign["501"] = otherFamily["501"]
+		} else {
+			foreign["501"] = otherFamily["501"]
+			if !mergeImportFamilyEvidence(known, sameFamilyHistorical) {
+				t.Fatal("same-Family historical evidence rejected")
+			}
+		}
+		return importOtherFamilyEvidenceConflicts(known, foreign)
+	}
+	if !build(true) || !build(false) {
+		t.Fatal("cross-Family alias conflict depended on historical read order")
+	}
+}

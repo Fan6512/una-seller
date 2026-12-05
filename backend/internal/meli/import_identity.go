@@ -252,6 +252,22 @@ func importIdentityClaimsFromMap(identities map[[2]string]string) []importIdenti
 	return claims
 }
 
+func importOtherFamilyEvidenceConflicts(current map[[2]string]string, historical map[string]map[[2]string]string) bool {
+	owners := make(map[[2]string]string)
+	for family, identities := range historical {
+		for key := range identities {
+			if _, overlaps := current[key]; overlaps {
+				return true
+			}
+			if previous, exists := owners[key]; exists && previous != family {
+				return true
+			}
+			owners[key] = family
+		}
+	}
+	return false
+}
+
 // commitImportIdentity is an internal transaction boundary, not an import
 // endpoint. The caller in a later phase must perform authoritative readback,
 // asset verification and conversion, and provide a transaction-local insert.
@@ -294,6 +310,7 @@ func (s *Service) commitImportIdentity(ctx context.Context, owner, store string,
 		for _, claim := range claims {
 			known[[2]string{claim.kind, claim.value}] = claim.up
 		}
+		otherFamilyEvidence := make(map[string]map[[2]string]string)
 		roots, err := unresolvedImportRoots(ctx, tx, owner, merchant)
 		if err != nil {
 			return importIdentityResult{}, err
@@ -327,17 +344,25 @@ func (s *Service) commitImportIdentity(ctx context.Context, owner, store string,
 				}
 				evidence[root] = old.Migration
 			} else {
-				// Different current Family cannot overlap any source variant or
-				// CBT parent; if the remote snapshot changed, reject it.
-				// Compare against the accumulated Family evidence, not just
-				// the current source read. A prior historical read may have
-				// contributed an alias that this different Family also claims.
-				for _, previous := range oldClaims {
-					if _, overlaps := known[[2]string{previous.kind, previous.value}]; overlaps {
-						return importIdentityResult{}, ErrImportHistoryRequired
+				// Keep different-Family evidence separate until every root has
+				// been read. Comparing during iteration is order-dependent: a
+				// later same-Family read may contribute an alias claimed here.
+				foreign, exists := otherFamilyEvidence[old.Key.ID]
+				if !exists {
+					foreign = make(map[[2]string]string, len(oldClaims))
+					otherFamilyEvidence[old.Key.ID] = foreign
+				} else if !mergeImportFamilyEvidence(foreign, oldClaims) {
+					return importIdentityResult{}, ErrImportHistoryRequired
+				}
+				if !exists {
+					for _, previous := range oldClaims {
+						foreign[[2]string{previous.kind, previous.value}] = previous.up
 					}
 				}
 			}
+		}
+		if importOtherFamilyEvidenceConflicts(known, otherFamilyEvidence) {
+			return importIdentityResult{}, ErrImportHistoryRequired
 		}
 		if source.Migration != nil {
 			if !importMigrationMatches(source, source.Migration) {
