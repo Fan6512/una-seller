@@ -256,6 +256,70 @@ func TestWB06ImportIdentityTransactionalHistory(t *testing.T) {
 	}
 }
 
+func TestWB06ImportSourceClaimsRejectsDuplicateSitelessUP(t *testing.T) {
+	source := wb06UPSource("7e880000-0000-4000-8000-000000000185", "123456", "500")
+	source.Variants[1].UP.ID = source.Variants[0].UP.ID
+	if _, err := importSourceClaims(source); !errors.Is(err, ErrImportIdentityConflict) {
+		t.Fatalf("two variants sharing one Siteless UP ID were accepted: %v", err)
+	}
+}
+
+func TestWB06AliasOnlyMatchDoesNotReuseProduct(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	t.Cleanup(func() {
+		c, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if _, err := db.Exec(c, `DELETE FROM app.own_products WHERE owner_user_id=$1::uuid`, owner); err != nil {
+			t.Errorf("WB-06 alias-only fixture cleanup: %v", err)
+		}
+	})
+
+	var merchant string
+	if err := db.QueryRow(ctx, `UPDATE app.meli_store_connections
+ SET access_token_expires_at=now()+interval '30 minutes'
+ WHERE id=$1::uuid RETURNING seller_id`, store).Scan(&merchant); err != nil {
+		t.Fatal(err)
+	}
+	var existing string
+	if err := db.QueryRow(ctx, `INSERT INTO app.own_products
+ (owner_user_id,source_platform,source_site,source_url,source_title,title)
+ VALUES ($1::uuid,'mercadolibre','MLM','https://example.invalid/alias-only','source','existing')
+ RETURNING id::text`, owner).Scan(&existing); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_import_identities
+ (owner_user_id,merchant_id,identity_kind,identity_value,own_product_id)
+ VALUES ($1::uuid,$2,'site_item','MLM90',$3::uuid)`, owner, merchant, existing); err != nil {
+		t.Fatal(err)
+	}
+
+	var factoryCalls atomic.Int32
+	create := func(ctx context.Context, tx pgx.Tx, id string) error {
+		factoryCalls.Add(1)
+		_, err := tx.Exec(ctx, `INSERT INTO app.own_products
+ (id,owner_user_id,source_platform,source_site,source_url,source_title,title)
+ VALUES ($2::uuid,$1::uuid,'mercadolibre','MLM','https://example.invalid/new','source','new')`, owner, id)
+		return err
+	}
+	source := wb06LegacySource(owner, merchant, "CBT90", "MLM90")
+	if result, err := s.commitImportIdentity(ctx, owner, store, source, nil, create); !errors.Is(err, ErrImportIdentityConflict) || result.productID != "" {
+		t.Fatalf("alias-only match reused a product without canonical or migration evidence: %+v %v", result, err)
+	}
+	var products, canonicalClaims int
+	if err := db.QueryRow(ctx, `SELECT
+ (SELECT count(*) FROM app.own_products WHERE owner_user_id=$1::uuid),
+ (SELECT count(*) FROM app.meli_import_identities WHERE owner_user_id=$1::uuid
+  AND merchant_id=$2 AND identity_kind='legacy' AND identity_value='CBT90')`, owner, merchant).Scan(&products, &canonicalClaims); err != nil {
+		t.Fatal(err)
+	}
+	if products != 1 || canonicalClaims != 0 || factoryCalls.Load() != 0 {
+		t.Fatalf("alias-only conflict partially wrote state: products=%d canonicalClaims=%d factoryCalls=%d",
+			products, canonicalClaims, factoryCalls.Load())
+	}
+}
+
 func TestWB06ImportIdentityRollbackAndOwnerIsolation(t *testing.T) {
 	s, db, owner, store := setupRefreshTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
