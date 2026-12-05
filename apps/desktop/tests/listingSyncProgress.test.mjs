@@ -40,3 +40,24 @@ test("aggregate progress waits for every unfinished scope to report a total", ()
   assert.equal(progress.total, null);
   assert.equal(progress.ratio, undefined);
 });
+
+test("aggregate switches to processed counts only after every site scan completes", () => {
+  const progress = listingSyncAggregateProgress([
+    { scan_complete: true, discovered: 100, processed: 35, total: 100 },
+    { scan_complete: true, discovered: 80, processed: 20, total: 80 },
+  ]);
+  assert.equal(progress.scanning, false);
+  assert.equal(progress.current, 55);
+  assert.equal(progress.total, 180);
+  assert.equal(progress.ratio, 55 / 180);
+});
+
+test("mixed-phase aggregate progress stays below 100 percent until the run completes", () => {
+  const progress = listingSyncAggregateProgress([
+    { scan_complete: true, discovered: 100, processed: 100, total: 100 },
+    { scan_complete: false, discovered: 100, processed: 0, total: 100 },
+  ]);
+  assert.equal(progress.scanning, true);
+  assert.equal(progress.current, 200);
+  assert.equal(progress.ratio, 0.99);
+});
