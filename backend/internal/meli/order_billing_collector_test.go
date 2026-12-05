@@ -480,8 +480,8 @@ func TestBillingCollectorMultiScopeFailureIsolation(t *testing.T) {
 					w.WriteHeader(400)
 					return
 				}
-				records = append(records, fmt.Sprintf(`{"order_id":%d,"payment_info":[{"payment_id":90001,"status":"approved","money_release_status":"released","tax_details":[]}],"sale_fee":null,"details":[{"charge_info":{"detail_id":%d,"detail_type":"CHARGE","detail_sub_type":"CCSI","detail_amount":11.10,"debited_from_operation":"YES"},"shipping_info":{"pack_id":%d,"shipping_id":%d},"sales_info":[{"order_id":%d,"operation_id":90001}],"currency_info":{"currency_id":"USD"}}]}`,
-					order, order+60000, order+10000, order+20000, order))
+				records = append(records, fmt.Sprintf(`{"order_id":%d,"payment_info":[{"payment_id":90001,"status":"approved","money_release_status":"released","tax_details":[]}],"sale_fee":null,"details":[{"charge_info":{"detail_id":%d,"detail_type":"CHARGE","detail_sub_type":"CV","detail_amount":1.09,"debited_from_operation":"YES"},"shipping_info":{"pack_id":%d},"sales_info":[{"order_id":%d,"operation_id":90001}],"currency_info":{"currency_id":"USD"}},{"charge_info":{"detail_id":%d,"detail_type":"CHARGE","detail_sub_type":"CCSI","detail_amount":11.10,"debited_from_operation":"YES"},"shipping_info":{"pack_id":%d,"shipping_id":%d},"sales_info":[{"order_id":%d,"operation_id":90001}],"currency_info":{"currency_id":"USD"}}]}`,
+					order, order+70000, order+10000, order, order+60000, order+10000, order+20000, order))
 			}
 			fmt.Fprintf(w, `{"results":[%s]}`, strings.Join(records, ","))
 			return
@@ -508,7 +508,7 @@ func TestBillingCollectorMultiScopeFailureIsolation(t *testing.T) {
 	s.apiURL = server.URL
 	stats := billingPassStats{}
 	err := s.refreshBillingEstimatesPass(ctx, now, &stats)
-	if err == nil || stats.targets != 10 || len(batches) != 2 ||
+	if err == nil || stats.targets != 10 || stats.done != 5 || stats.review != 0 || len(batches) != 2 ||
 		batches[0] != "987654:32000,32002,32004,32006,32008" ||
 		batches[1] != "987655:32001,32003,32005,32007,32009" {
 		t.Fatalf("scope isolation or budget failed: stats=%+v batches=%v err=%v", stats, batches, err)
@@ -516,7 +516,7 @@ func TestBillingCollectorMultiScopeFailureIsolation(t *testing.T) {
 	var failed, processed, untouched int
 	if err := db.QueryRow(ctx, `SELECT
 		count(*) FILTER (WHERE site_id='MLB' AND expected_profit_billing_attempt->>'state'='pending' AND expected_profit_billing_attempt->>'billing_attempts'='1'),
-		count(*) FILTER (WHERE site_id='MLM' AND expected_profit_billing_attempt->>'state' IN ('done','review') AND expected_profit_billing_attempt->>'relation_attempts'='1'),
+		count(*) FILTER (WHERE site_id='MLM' AND expected_profit_billing_attempt->>'state'='done' AND expected_profit_billing_attempt->>'relation_attempts'='1' AND expected_profit_billing_estimate->>'amount_usd'='6.81'),
 		count(*) FILTER (WHERE expected_profit_billing_attempt IS NULL AND order_id IN ('32010','32011'))
 		FROM app.meli_orders WHERE store_id=$1::uuid`, store).Scan(&failed, &processed, &untouched); err != nil {
 		t.Fatal(err)
