@@ -66,11 +66,7 @@ function pendingReviewCount(task: ListingSyncTask) {
   return task.needs_review ?? (task.state === "needs_review" ? 1 : 0);
 }
 
-function taskProgress(task: ListingSyncTask) {
-  const count = task.scan_complete ? task.processed : task.discovered;
-  const total = task.total ?? (task.scan_complete ? task.discovered : null);
-  return { count, total, ratio: total && total > 0 ? Math.min(0.99, count / total) : undefined };
-}
+
 
 function taskCounts(task: ListingSyncTask) {
   const parts = ["保存 " + task.saved];
@@ -218,7 +214,6 @@ export default function ListingSyncMonitor() {
                   : waitingToStart && !hasFailed
                     ? "商品同步任务排队中"
                     : listingSyncActivePhaseTitle(aggregate, hasFailed);
-          const saved = group.reduce((sum, task) => sum + task.saved, 0);
           const skipped = group.reduce((sum, task) => sum + task.skipped, 0);
           const partial = group.reduce((sum, task) => sum + task.partial, 0);
           const completedScopes = group.filter(task => task.state === "completed").length;
