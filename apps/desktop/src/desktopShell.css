@@ -86,3 +86,35 @@
 .una-feedback-layer .tst-svg,
 .una-feedback-layer .tst-action,
 .una-feedback-layer .tst-close { filter: none !important; }
+
+/* Compact adaptive task island: overlays no page content and expands on demand. */
+.background-task-island { position: relative; z-index: 35; display: flex; justify-content: flex-end; height: 0; padding: 10px 24px 0; pointer-events: none; }
+.background-task-trigger { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 32px; max-width: min(360px, calc(100vw - var(--desktop-sidebar-width) - 32px)); padding: 0 11px; border: 1px solid var(--ui-outline); border-radius: 999px; background: var(--ui-surface); color: var(--ui-text); box-shadow: 0 2px 8px rgba(0,0,0,.06); cursor: pointer; pointer-events: auto; font: inherit; font-size: 12px; }
+.background-task-trigger:hover { background: var(--ui-elevated); }
+.background-task-trigger:focus-visible, .background-task-popover button:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 2px; }
+.background-task-trigger-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.background-task-trigger-progress { font-variant-numeric: tabular-nums; color: var(--ui-muted); }
+.background-task-trigger-count { min-width: 18px; height: 18px; display: grid; place-items: center; border-radius: 999px; background: var(--ui-elevated); font-size: 11px; font-variant-numeric: tabular-nums; }
+.background-task-trigger-track { position: absolute; left: 12px; right: 12px; bottom: -1px; height: 2px; overflow: hidden; border-radius: 2px; background: var(--ui-outline); }
+.background-task-trigger-track span { display: block; height: 100%; background: var(--ui-text); transition: width .2s ease; }
+.background-task-symbol { width: 17px; height: 17px; display: grid; place-items: center; border-radius: 50%; background: var(--ui-elevated); font-size: 11px; }
+.background-task-spinner { width: 13px; height: 13px; border: 1.5px solid var(--ui-outline); border-top-color: var(--ui-text); border-radius: 50%; animation: background-task-spin .8s linear infinite; }
+.background-task-trigger.has-attention { border-color: #d97706; color: #b45309; }
+.background-task-chevron { color: var(--ui-muted); }
+.background-task-popover { position: absolute; top: 48px; right: 24px; width: min(360px, calc(100vw - var(--desktop-sidebar-width) - 32px)); max-height: min(440px, calc(100vh - 90px)); overflow: auto; padding: 14px; border: 1px solid var(--ui-outline); border-radius: 12px; background: var(--ui-surface); color: var(--ui-text); box-shadow: 0 12px 36px rgba(0,0,0,.13); pointer-events: auto; }
+.background-task-popover header, .background-task-popover footer, .background-task-row-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.background-task-popover header strong { font-size: 13px; }
+.background-task-popover header span, .background-task-popover footer span { color: var(--ui-muted); font-size: 11px; }
+.background-task-popover ul { display: grid; gap: 13px; margin: 13px 0; padding: 0; list-style: none; }
+.background-task-popover li { min-width: 0; }
+.background-task-row-title strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.background-task-status { flex: none; font-size: 10px; color: var(--ui-muted); }
+.background-task-status.status-attention { color: #b45309; }
+.background-task-popover li p, .background-task-empty { margin: 5px 0 7px; color: var(--ui-muted); font-size: 11px; line-height: 1.5; }
+.background-task-progress { height: 3px; overflow: hidden; border-radius: 4px; background: var(--ui-outline); }
+.background-task-progress span { display: block; height: 100%; background: var(--ui-text); transition: width .2s ease; }
+.background-task-popover footer { padding-top: 10px; border-top: 1px solid var(--ui-outline); }
+.background-task-popover footer button { border: 0; background: transparent; color: var(--ui-text); cursor: pointer; font: inherit; font-size: 11px; }
+@keyframes background-task-spin { to { transform: rotate(360deg); } }
+@media (max-width: 1000px) { .background-task-island { padding-right: 14px; } .background-task-popover { right: 14px; } }
+@media (prefers-reduced-motion: reduce) { .background-task-spinner { animation: none; } .background-task-trigger-track span, .background-task-progress span { transition: none; } }
