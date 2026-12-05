@@ -96,6 +96,12 @@ jobs:
       - name: Race test Mercado Libre worker and integration package
         run: go test -race -p 1 -count=1 ./internal/meli
 
+      - name: Verify worker cancellation and test database guards
+        run: >-
+          go test -v -p 1 -count=1
+          -run '^(TestListingWorkerCancellationReleasesLeaseInPostgres|TestPlanIsolatedDatabase|TestIsolatedDatabaseGuardKeepsSentinelData)$'
+          ./internal/meli ./internal/notifications
+
       - name: Seed PostgreSQL restart persistence fixture
         if: needs.changes.outputs.persistence == 'true'
         env:
