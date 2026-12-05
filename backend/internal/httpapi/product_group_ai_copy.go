@@ -43,6 +43,15 @@ Use only facts supported by the group facts and source members. Include only att
 Use ordinary paragraphs and plain text. Do not output titles, bullet points, selling_points, missing_facts, headings, or marketing promises.
 Return exactly {"description":""}.`
 
+func parseProductGroupAIEnglish(content string) (productGroupAIEnglish, bool) {
+	var output productGroupAIEnglish
+	if !strictAICopyJSON(content, &output) {
+		return output, false
+	}
+	output.Description = norm.NFC.String(output.Description)
+	return output, validAICopyText(output.Description, 20000, true)
+}
+
 func safeGroupAICopyText(value string, limit int, multiline bool) string {
 	value = norm.NFC.String(strings.TrimSpace(value))
 	if !validAICopyText(value, limit, multiline) {
@@ -197,13 +206,8 @@ func (a collectionAPI) productGroupAICopy(w http.ResponseWriter, r *http.Request
 		}
 		candidate, err = json.Marshal(output)
 	case collections.ProductGroupAIStepGroupEnglish:
-		var output productGroupAIEnglish
-		if !strictAICopyJSON(content, &output) {
-			writeError(w, http.StatusBadGateway, "AI 英文详情返回内容无效，请重试")
-			return
-		}
-		output.Description = norm.NFC.String(output.Description)
-		if !validAICopyText(output.Description, 20000, true) {
+		output, ok := parseProductGroupAIEnglish(content)
+		if !ok {
 			writeError(w, http.StatusBadGateway, "AI 英文详情未通过纯文本或内容安全校验，请重试")
 			return
 		}
