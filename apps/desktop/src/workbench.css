@@ -548,6 +548,15 @@
 .listing-variant-preview-list { display:grid; border-top:1px solid var(--ui-outline); }
 .listing-variant-preview-row { display:grid; grid-template-columns:minmax(90px,.8fr) minmax(0,2fr) auto; align-items:center; gap:12px; padding:9px 13px; border-bottom:1px solid var(--ui-outline); }
 .listing-variant-preview-row:last-child { border-bottom:0; }
+button.listing-variant-preview-row {
+  width:100%; font:inherit; text-align:left; background:transparent; cursor:pointer;
+}
+button.listing-variant-preview-row:focus-visible {
+  outline:2px solid var(--ui-accent); outline-offset:-2px;
+}
+.listing-variant-preview-row > small {
+  grid-column:1 / -1; color:var(--ui-muted); font-size:11px;
+}
 .listing-variant-preview-row > span { color:var(--ui-muted); font-size:12px; overflow-wrap:anywhere; }
 .listing-variant-preview-row > strong { color:var(--ui-text); font-size:12px; font-weight:600; overflow-wrap:anywhere; }
 .listing-variant-preview-state { font-size:12px; font-style:normal; white-space:nowrap; }
