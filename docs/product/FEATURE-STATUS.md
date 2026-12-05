@@ -1,6 +1,6 @@
 # UNA Seller · 功能状态总台账
 
-> **当前唯一状态入口** · 更新日期：2026-12-05（北京时间）
+> **当前唯一状态入口** · 更新日期：2026-12-06（北京时间）
 >
 > 产品范围：Mercado Libre CBT 跨境运营 ERP。核心链路：商品采集 → 工作稿/产品箱 → AI 整理 → CBT 刊登 → 已刊登管理 → 订单、物流、售后与财务。Amazon 等平台主要作为采集来源。
 >
@@ -15,16 +15,16 @@
 | 软件许可 | Proprietary Software，完全闭源专有许可；不授予一般开源使用权 |
 | 版权权利人 | 范宾朋（FAN BINPENG） |
 | 组织迁移 / Blacksmith | 负责人已决定暂不迁移，暂不接入 Blacksmith；继续使用个人仓库与现有 GitHub Actions |
-| main | 当前业务代码基线为 #188 Squash Merge `1260550de47ea9538f5cb9e1105051054edfac95`；#184 合并提交 `bbb1027a`、#188 合并提交 `1260550d`；后续 main 变更仅为台账文档同步，不改业务代码。近期已合并：#167–#170、#172–#175、#177/#178、#180、#182、#184、#188；其中 #182 Nginx 路由已完成生产 T0/T5/T15 验收，#184/#188 仅代码合并、尚未部署。开放 Draft：#179、#181、#183、#185、#186、#187、#156、#171；#179/#181/#183/#185/#186/#187 分支均基于较早 main，后续复审前需同步最新主线。#177 Tag `desktop-test-v1.0.0-beta.1` 仍指向 `591051b9`；不移动、不覆盖现有签名制品。 |
-| 最近已核实 CI | #188 PR CI [47507216649](https://github.com/Fan6512/una-seller/actions/runs/47507216649) 与 Windows workflow [47507216687](https://github.com/Fan6512/una-seller/actions/runs/47507216687) SUCCESS；合并后 main push CI [47507666483](https://github.com/Fan6512/una-seller/actions/runs/47507666483) SUCCESS；前一笔台账纯文档提交的 main CI [47508822847](https://github.com/Fan6512/una-seller/actions/runs/47508822847) SUCCESS；本轮最新台账文档提交已触发新的 main CI，正在运行。#184 PR CI [47505091887](https://github.com/Fan6512/una-seller/actions/runs/47505091887)、Windows workflow [47505915678](https://github.com/Fan6512/una-seller/actions/runs/47505915678) SUCCESS。#183 PR CI [47501295860](https://github.com/Fan6512/una-seller/actions/runs/47501295860)、Windows workflow [47501295823](https://github.com/Fan6512/una-seller/actions/runs/47501295823) SUCCESS，但 PR 仍 Draft 且分支基于较早 main。V1.0.0-beta.1 签名构建 [47474625154](https://github.com/Fan6512/una-seller/actions/runs/47474625154) SUCCESS；#178 PR CI 47476861730、Windows signed_smoke 47476953893、合并后 Main CI 47477698277 均 SUCCESS。Node.js 20 deprecation warning 仍存在于 upload/download-artifact v4，后续单独 CI 维护，不重建当前 Beta。 |
+| main | 当前业务代码基线包含 #183 Squash Merge `a2a98d693e7b8ef2c5622840bbf16eefe49b01b5`（PR HEAD `d7c21254f8eb34c5fa0ffc328dac326ae20352a7`）；#184 合并提交 `bbb1027a`、#188 合并提交 `1260550d`。近期已合并：#167–#170、#172–#175、#177/#178、#180、#182–#184、#188；其中 #182 Nginx 路由已完成生产 T0/T5/T15 验收，#183 仅完成代码合并、尚未部署生产。开放 Draft：#179、#181、#185、#186、#187、#156、#171；#179/#181/#185/#186/#187 分支均基于较早 main，后续复审前需同步最新主线。#177 Tag `desktop-test-v1.0.0-beta.1` 仍指向 `591051b9`；不移动、不覆盖现有签名制品。 |
+| 最近已核实 CI | #188 PR CI [47507216649](https://github.com/Fan6512/una-seller/actions/runs/47507216649) 与 Windows workflow [47507216687](https://github.com/Fan6512/una-seller/actions/runs/47507216687) SUCCESS；合并后 main push CI [47507666483](https://github.com/Fan6512/una-seller/actions/runs/47507666483) SUCCESS；前一笔台账纯文档提交的 main CI [47508822847](https://github.com/Fan6512/una-seller/actions/runs/47508822847) SUCCESS。#183 PR HEAD `d7c21254` 的 CI [47520216365](https://github.com/Fan6512/una-seller/actions/runs/47520216365)、Windows workflow [47555737087](https://github.com/Fan6512/una-seller/actions/runs/47555737087) 均 SUCCESS；Squash Merge `a2a98d69` 后 main push CI [47555828575](https://github.com/Fan6512/una-seller/actions/runs/47555828575) SUCCESS。#184 PR CI [47505091887](https://github.com/Fan6512/una-seller/actions/runs/47505091887)、Windows workflow [47505915678](https://github.com/Fan6512/una-seller/actions/runs/47505915678) SUCCESS。V1.0.0-beta.1 签名构建 [47474625154](https://github.com/Fan6512/una-seller/actions/runs/47474625154) SUCCESS；#178 PR CI 47476861730、Windows signed_smoke 47476953893、合并后 Main CI 47477698277 均 SUCCESS。Node.js 20 deprecation warning 仍存在于 upload/download-artifact v4，后续单独 CI 维护，不重建当前 Beta。 |
 | WH-03/WH-06 Hotfix Linux CI | [Run 46806370917](https://github.com/Fan6512/una-seller/actions/runs/46806370917) SUCCESS；固定源码 fdc32671，Artifact 15568793531，二进制 SHA 与本次 FIN-02A 部署前运行文件一致；当前生产身份见下行 |
-| 生产后端 | 生产仍运行固定候选 `c5dc0ffdd2a3ad5562d235b1fe8ccdb380e0957f`，Linux 构建、22 项定向测试及生产部署完成；AI-CORE systemd 服务级出口隔离、T+60 与 T+120 观察已通过（保留 T0 完整采样延迟105.6秒）。PUB-06A Worker 已启用，负责人显式触发的两店全店全站点同步已运行；#182 Nginx 路由 T0/T5/T15 验收通过，处理量观测 1944→2344，dead/expired=0。**#184/#188 的 FIN-02A 跨 scope 与5分钟调度代码已合并到 main，但不在生产 `c5dc0ffd` 中；生产 Collector 尚未切换到5分钟节奏，需随后端统一候选另行审批部署。** #183 商品 Worker 提速仍为 Draft，未部署。正式财务 API 仍 NOT_RUN，GitHub 资产连接未取得 PASS，OTA 保持 HOLD。 |
+| 生产后端 | 生产仍运行固定候选 `c5dc0ffdd2a3ad5562d235b1fe8ccdb380e0957f`，Linux 构建、22 项定向测试及生产部署完成；AI-CORE systemd 服务级出口隔离、T+60 与 T+120 观察已通过（保留 T0 完整采样延迟105.6秒）。PUB-06A Worker 已启用，负责人显式触发的两店全店全站点同步已完成扫描：2026-12-06 02:58 生产只读快照为 18,611 discovered、14,587 saved、4,024 partial（HTTP 206）、0 pending，10/10 子任务 completed/scan_complete，活跃租约、失败、扫描重启及不完整扫描重试均为0。#183 Worker 提速已 Squash Merge `a2a98d69`，但尚未部署，生产仍运行旧 Worker 代码。#182 Nginx 路由 T0/T5/T15 验收通过；#184/#188 的 FIN-02A 跨 scope 与5分钟调度代码已合并到 main，但不在生产 `c5dc0ffd` 中。正式财务 API 仍 NOT_RUN，GitHub 资产连接未取得 PASS，OTA 保持 HOLD。 |
 | 桌面客户端 | V1.0.0-beta.1 已正式签名构建：Tag `desktop-test-v1.0.0-beta.1` → `591051b9`；Run 47474625154 SUCCESS；安装包 `Una-Seller_1.0.0-beta.1_x64-setup.exe`，SHA256 `4f62c356f5dc09c68add112e4b80e7265982b323c9353d60b2f74bee556da78a`。负责人本地验收确认 minisign 签名、`version:1.0.0-beta.1` trusted comment、公钥与仓库 `TAURI_UPDATER_PUBLIC_KEY` 一致，latest.json 与 .sig/资产哈希匹配。GitHub Release 为 Draft + Pre-release、未公开发布；因原 draft-release job 被上游 skipped，负责人按相同逻辑手工补齐 Draft。#178 已修复后续 tag push 的 job 条件；现有 Tag/签名制品不重打、不覆盖。V1.0 客户端已提供手动安装包，Windows GUI 与财务 API 联合验收由负责人进行；Beta OTA 当前 HOLD。 |
 | 店铺与账号 | 2026-12-03 生产只读盘点：2 个 UNA Seller 内部 owner、4 条 connected/verified CBT 店铺连接，每条 5 个站点映射；其中 3 家纳入本轮官方授权 scopes 核验，另 1 家仅确认连接状态；不据此推断全部为 UP 店 |
-| 近期 PR | #180 WB-06 阶段1、#182 Nginx 分组路由、#184 FIN-02A 跨 scope 调度、#188 FIN-02A 五分钟调度均已 Squash Merge；#182 已生产部署并通过 T0/T5/T15。#183 商品同步吞吐优化仍 Draft（CI PASS、待同步 main 与最终复审）；#179 AI-03、#185 WB-06 阶段2A、#186 同步进度语义、#187 后台任务胶囊仍 Draft；#181 订单详情首批修复仍 Draft（当前 CI 未通过）。#156 版本/Tag 自动化与 #171 客户端完成度审计文档仍 Draft。 |
-| CI 门禁 | #144/#147/#175/#177/#178/#184/#188 已合并；#188 合并后 main CI 47507666483 SUCCESS。#178 增加 `!cancelled() && event_name == push && needs.build.result == success`，避免上游 skipped 阻断 Draft，同时失败/取消/非 push 不生成 Draft。后续单独升级 `actions/upload-artifact` / `download-artifact` 至 Node.js 24 兼容版本并固定经验证 SHA；本轮不重跑当前 Beta。Issue #145 上一正式版本 schema 演练、#146 Windows scope 成本优化、#148 候选 self-test/可信门禁隔离继续跟踪。 |
+| 近期 PR | #180 WB-06 阶段1、#182 Nginx 分组路由、#183 PUB-06A 吞吐优化、#184 FIN-02A 跨 scope 调度、#188 FIN-02A 五分钟调度均已 Squash Merge；#182 已生产部署并通过 T0/T5/T15；#183 开发完成、已合并、待生产验收，尚未部署。#179 AI-03、#185 WB-06 阶段2A、#186 同步进度语义、#187 后台任务胶囊仍 Draft；#181 订单详情首批修复仍 Draft（当前 CI 未通过）。#156 版本/Tag 自动化与 #171 客户端完成度审计文档仍 Draft。 |
+| CI 门禁 | #144/#147/#175/#177/#178/#183/#184/#188 已合并；#183 PR CI 47520216365、Windows workflow 47555737087、合并后 main push CI 47555828575 均 SUCCESS；#188 合并后 main CI 47507666483 SUCCESS。#178 增加 `!cancelled() && event_name == push && needs.build.result == success`，避免上游 skipped 阻断 Draft，同时失败/取消/非 push 不生成 Draft。后续单独升级 `actions/upload-artifact` / `download-artifact` 至 Node.js 24 兼容版本并固定经验证 SHA；本轮不重跑当前 Beta。Issue #145 上一正式版本 schema 演练、#146 Windows scope 成本优化、#148 候选 self-test/可信门禁隔离继续跟踪。 |
 
-**生产部署边界：** 当前后端仍为固定候选 `c5dc0ffd`，并已安装仅作用于 `una-seller-api` 的 systemd egress drop-in；不改全局 OUTPUT、不限制其他项目或合法公网 Provider。生产 T+60/T+120 运行观察 PASS_WITH_T0_DETAIL_DELAY；GitHub 资产连通仍未 PASS，不能开放 OTA。0028/0029 对应商品同步 Worker 已运行。#184/#188 已把 FIN-02A 正常调度代码更新为5分钟、全局每轮最多10单、2分钟 pass 预算、启动新批次/关系请求前保留15秒预算；真实请求失败及429仍保留2小时退避，明确未发送本地中断下一正常周期重试。**该5分钟策略目前仅合并在 main，生产仍运行 `c5dc0ffd` 的旧调度，尚未部署。** 0031/0032/0033 的生产 migration ledger 仍需逐项回读。FIN-02A 指定订单 USD 7.90 / 预计利润 ¥33.34 已通过负责人 GUI 截图及生产数据库只读核对，限定范围 PASS；正式 Bearer API、FIN-02B 人工核实净收益及 OPS-05 汇总仍待验收，不得冒充实际结算。首次全量商品同步必须由负责人显式点击。
+**生产部署边界：** 当前后端仍为固定候选 `c5dc0ffd`，并已安装仅作用于 `una-seller-api` 的 systemd egress drop-in；不改全局 OUTPUT、不限制其他项目或合法公网 Provider。生产 T+60/T+120 运行观察 PASS_WITH_T0_DETAIL_DELAY；GitHub 资产连通仍未 PASS，不能开放 OTA。0028/0029 对应商品同步 Worker 已运行；#183 吞吐优化已合并但未部署，生产仍运行合并前 Worker 代码。#184/#188 已把 FIN-02A 正常调度代码更新为5分钟、全局每轮最多10单、2分钟 pass 预算、启动新批次/关系请求前保留15秒预算；真实请求失败及429仍保留2小时退避，明确未发送本地中断下一正常周期重试。**该5分钟策略目前仅合并在 main，生产仍运行 `c5dc0ffd` 的旧调度，尚未部署。** 0031/0032/0033 的生产 migration ledger 仍需逐项回读。FIN-02A 指定订单 USD 7.90 / 预计利润 ¥33.34 已通过负责人 GUI 截图及生产数据库只读核对，限定范围 PASS；正式 Bearer API、FIN-02B 人工核实净收益及 OPS-05 汇总仍待验收，不得冒充实际结算。首次全量商品同步必须由负责人显式点击。
 
 ## 1. 状态定义与维护规则
 
@@ -59,6 +59,8 @@
 
 **V1.0 实机验收补充（12-05，北京时间，生产只读快照14:54–14:55）：** 负责人截图与DB指定订单 `2000019697477114` 的USD 7.90、shipment_membership_unknown、observed_at 2026-12-04 10:08一致，固定汇率6.6、采购16.8、打包2、预计利润33.34、利润率63.9% GUI限定范围PASS；不确认实际到账，正式API原始响应及OPS-05仍待验。219单/203 paid、101 estimates、119 attempts（101 done/18 review），paid未尝试84；人工预计及核实订单净收益均0。两个用户显式全店同步run已存在，10子任务、4个空站点完成；14:55:10历史样本为877 saved/88 partial/17646 pending，之后15:12快照为1409/18611（含134 partial），#182 T0/T5/T15期间处理量1944→2344；这些是分时快照，不代表当前剩余队列。近2h订单209/219更新；Webhook jobs/dead/expired=0，入队539订单/173物流，平均receipt→enqueue 1.23/0.75s（非端到端延迟）。0031 pricing表、0032 group/member表、0033索引已只读确认存在，但完整 migration ledger仍待核对。财务重复面板及订单详情布局由 #181 跟进；#181仍Draft，首批代码未完成最终验收。WB-04 Nginx分组路由已由 #182生产修复并通过T0/T5/T15；合法会话列表及GUI业务仍待验。WB-06 #180阶段1已合并，阶段2A由Draft #185推进。保持OTA HOLD，不重构建Beta，不写生产。
 
+**PUB-06A 生产最新只读复核（2026-12-06 02:58:07，北京时间）：** 直接查询生产 Supabase PostgreSQL 17.11，两个显式触发的全站点父 run 共10个子任务，10/10 `completed`、`scan_complete=true`，18,611条商品均已从扫描清单进入处理终态；14,587条 `saved`、4,024条 `partial`（HTTP 206）、0条 `pending`/`skipped`。所有任务失败计数、扫描重启、不完整扫描重试均为0，无活跃租约；最后一个子任务于02:24:09完成。4,024条partial全部保留详情JSON且`detail_unavailable_at`为0，但仍按partial计数；其中3,823条集中在 `CNLUOYANGJINYAOWANGLUOK`，尤其MLB 2,228条。当前缓存表18,868条，另含其他历史店铺257条。**扫描枚举完成，不等于所有详情完整保存；partial原因与补取仍是主要验收事项。**
+
 **并行推进（负责人 2026-12-05 确认）：** V1.0.0-beta.1 固定签名制品供负责人手动安装及实机验收；新功能开发不等待 GUI/T+120 全部收口，优先 AI-03，再按依赖推进 WB-06、PUB-08 等。验收发现的问题集中登记，独立修复，不随每个问题重构建 Beta；阻断性缺陷优先处理。Beta 公开发布/OTA 仍 HOLD，须满足原财务 API、核心 GUI、安全及 OTA 连通性门槛；不移动现有 Tag、不覆盖签名制品。T+120 最终观察报告已取得并确认限定运行 PASS；0031/0032/0033 表及索引存在，完整生产迁移回执仍待核验。Node.js 20 artifact Action 升级单独维护，当前不重构建、不重签名。
 
 ### P0 · V1.0 实机验收 + FIN-02A / FIN-02B / OPS-05 财务联合验收
@@ -82,15 +84,15 @@
 - #137 已部署；生产七态统计及两笔待发货订单 SLA 落库已有 PASS。
 - 继续验证真实 404/非法响应退避、异常隔离，以及带有效会话的筛选 API/HTTP/Windows GUI；不能以七态统计通过代替全部 SLA 场景验收。
 
-### P1 · PUB-06A 全店全站点商品初始化同步实机验收
+### P1 · PUB-06A 全店全站点商品初始化同步（开发完成、已合并；生产验收待收口）
 
 目标：新绑定店铺只需点击一次「全店全站点初始化同步」；服务端创建父任务，并为全部已验证站点/物流范围建立独立子任务；关闭客户端后服务器继续，重新打开后恢复父/子任务进度。
 
-- Issue：[ #140](https://github.com/Fan6512/una-seller/issues/140)；PR：[ #141](https://github.com/Fan6512/una-seller/pull/141)。
+- Issue：[ #140](https://github.com/Fan6512/una-seller/issues/140)；PR：[ #141](https://github.com/Fan6512/una-seller/pull/141)；吞吐优化 PR：[ #183](https://github.com/Fan6512/una-seller/pull/183)，已合并。
 - PR #141 于 2026-12-01 Squash Merge（2efbf986f197b2b3bfc3d2030a05420632749b57）；#149、#150、#152 均已合并，#152（f69f9c86）补齐父任务 → 多站点子任务 → Scan → 详情保存 → ListPublished 读回的 PG17 集成测试，包含空站点。
 - Linux/PG17 集成、1025 ID 场景和真实只读扫描已有证据；ZYC 5/5 范围、285 个唯一 ID、13 页、0 重复，两次结果一致。
-- **生产部署与 Worker：** 固定候选 `c5dc0ffd` 已部署；0028/0029对应任务表及Worker已启用，T+60检查确认Worker正常。负责人已显式启动两店全店全站点初始化任务，禁止后台自行创建全量任务。历史只读快照：15:12约1409/18611条已处理（含134 partial）；随后#182生产T0/T5/T15观察中处理量1944→2344、dead/expired为0。**扫描仍未取得全站点完整终页、全部partial补全及关闭客户端后恢复的完整验收证据。** #183吞吐优化PR最新HEAD `7df7982a`，PR CI 47501295860、Windows workflow 47501295823 SUCCESS，仍Draft且分支基于较早main；待同步main、最终独立复审及性能验收。未部署#183。
-- **验收重点：** 已触发的真实任务继续核对站点子任务、总量/终页完整性、Ding进度、断点续传、关闭客户端后后台继续、重开后进度恢复和重复点击幂等。#183的双scope并发、共享1秒请求节拍、429冷却、阶段耗时与DB往返优化尚未部署；不因PR CI通过宣称吞吐提升已在生产生效。T+120后台观察不替代首次真实扫描验收。
+- **生产部署与 Worker：** 固定候选 `c5dc0ffd` 已部署；0028/0029对应任务表及Worker已启用。负责人已显式启动两个店铺的全店全站点初始化，禁止后台自行创建全量任务。2026-12-06 02:58:07（北京时间）生产 PostgreSQL 17.11 只读快照：2 个父 run、10 个站点/物流子任务，10/10 `completed` 且 `scan_complete=true`；18,611 discovered，14,587 saved，4,024 partial，0 pending/ skipped；无活跃租约、失败、扫描重启或不完整扫描重试。两个店铺分别为 6,925（6,724 saved / 201 partial）和 11,686（7,863 saved / 3,823 partial）；MLC/MCO 两站点两店均为 0 商品。已刊登缓存表 18,868 条，其中另有 ZYC 207 条、CNYIWU 50 条历史缓存；全部有详情 JSON，`detail_unavailable_at` 为0。`partial` 是官方详情请求返回 HTTP 206 后写入的明确状态，不等于404/详情不可用；代码会在存在旧缓存时合并部分响应，但这些记录已计为 processed，不在本轮 pending 队列中，当前任务不会自行再次拉取。**全量扫描枚举与终页已完成，但不能把 4,024 条 partial 计为完整保存。** #183 吞吐优化已 Squash Merge：PR HEAD `d7c21254`、merge commit `a2a98d69`；PR CI [47520216365](https://github.com/Fan6512/una-seller/actions/runs/47520216365)、Windows workflow [47555737087](https://github.com/Fan6512/una-seller/actions/runs/47555737087)、合并后 main CI [47555828575](https://github.com/Fan6512/una-seller/actions/runs/47555828575) 均 SUCCESS。#183 限定为单 API 进程最多两个不同 scope worker、共享最多2个在途请求/每秒一个请求起始节拍/429 Retry-After 冷却、减少固定等待与重复 DB 往返、补脱敏阶段耗时；不新增 Worker 进程或迁移，也不改变206处理规则。**开发完成、已合并、待生产验收；#183 尚未部署，生产仍运行 `c5dc0ffd`。**
+- **验收重点：** 全部10个子任务的扫描终页、reported_total 与 discovered 对齐，扫描阶段已PASS；仍需针对 4,024 条 HTTP 206 partial 查明平台部分响应的触发原因、确认字段完整性并制定安全补取/重试方案；同时完成 Ding 实际进度展示、关闭客户端后后台继续、重开后恢复和重复点击幂等的真实 GUI 验收。#183 的吞吐提升只有在独立批准部署后才能进行生产性能对比；它不自动修复或重试已完成任务中的 partial 项。T+120后台观察不替代这些验收。
 
 ### P2 · 商品工作台 V2.2（阶段0审计完成；阶段1/2代码已合并，生产迁移需逐项核对；AI-CORE已部署；AI-03开发中；WB-06阶段1已合并、阶段2A开发中）
 
@@ -114,14 +116,14 @@
 
 ### 图片专项（#172 图片 URL 优先级修复已合并，待 V1.0 实机确认）
 
-- PR #149（PUB-06A 一次性只读 CBT 扫描探针）已于 2026-12-01 完成并合并，图片专项的等待门禁已解除。DESK-03A 可进入后续排期；这不替代 Windows GUI 验收、PUB-06A 生产启用、客户端发布及官方写入的独立门禁。
+- PR #149（PUB-06A 一次性只读 CBT 扫描探针）已于 2026-12-01 完成并合并，图片专项的等待门禁已解除。DESK-03A 可进入后续排期；这不替代 Windows GUI 验收、PUB-06A 后台同步端到端验收、客户端发布及官方写入的独立门禁。
 - **图片专项首项：DESK-03A → DESK-03 公共显示能力。** PR #172 已将已刊登图片 URL 选择调整为优先 `pictures[].secure_url`，缩略图仅作回退，已进入 V1.0.0-beta.1。先在 Windows 实机检查卡片/SKU/详情/大图的真实分辨率与 100%/125%/150%/200% DPI；只有仍复现模糊才启动 DESK-03A 定点修复，不全量重同步、不等待 COS。
 - **图片专项后续：DESK-03 磁盘缓存 → IMG-01A/B/C/D → IMG-01E → IMG-005/IMG-02/IMG-004。** 资产基础内部按 A→B→C→D 顺序推进；本地缓存与云持久化解耦。IMG-01 官方上传及 Picture ID 仍随 CBT-02 恢复，真实上传另行授权。
 
 ### 后续顺序
 
 1. **V1.0 手动实机验收 + FIN-02A/FIN-02B/OPS-05：** 负责人手动安装已签名 `1.0.0-beta.1`，先核对登录/店铺隔离，再用有效用户会话读回指定订单 `2000019697477114` 的 USD 7.90 billing_estimate、风险提示及条件预计利润；核验 operations-summary 与首页按北京时间订单创建日统计。正式财务 API 当前 NOT_RUN；实际结算仍独立。
-2. **PUB-06A 初始化与吞吐收口：** 两店全店全站点任务已由负责人显式触发，按最近证据继续验收终页完整性、partial补全、Ding、断点续传、客户端关闭后后台继续；先同步并最终复审Draft #183（CI已通过、分支基于较早main），不提前宣称提速已上线。
+2. **PUB-06A 初始化与吞吐收口：** PR #183 已 Squash Merge，开发完成、已合并、待生产验收；生产当前仍为 `c5dc0ffd`，未部署提速代码。最新只读快照显示两店10/10子任务扫描完成，18,611 discovered、14,587 saved、4,024 partial（HTTP 206）、0 pending。下一步先独立定位/处理206 partial，再按单独部署审批上线 #183 并对比吞吐、429及前台延迟；同时验收 Ding 进度、关闭客户端后继续和重开恢复，不将扫描完成等同于所有详情完整。
 3. **FIN-02A #184/#188 统一后端发布：** 代码已合并、PR与合并后main CI均通过；生产仍是 `c5dc0ffd` 旧2小时节律。待#183收口后统一固定候选、构建、回归并另行申请部署，验收5分钟调度、429退避、DB耗时、前台延迟及财务覆盖；本次合并不自动授权生产部署。AI-03仍为独立并行开发项：#179需先同步较早main，再继续候选持久化/CAS与桌面接入，不调用真实付费Provider。
 4. **商品工作台 V2.2 生产迁移与 GUI：** 从部署报告/migration ledger 逐项确认 0031/0032/0033 applied 状态，再验收 WB-02 加入时间、WB-04 同款组、WB-05 定价及 SKU 组合预览；不重复迁移。
 5. **DESK-03A / DESK-03：** 先确认 #172 的图片 URL 修复是否解决已刊登图片模糊；复现后再定点修复，随后统一高清预览、懒加载和账号隔离本地缓存。
@@ -141,7 +143,7 @@
 
 | ID | 功能范围 | 当前状态与下一步 | 关联 |
 |---|---|---|---|
-| PUB-06A | 一次点击启动全店全站点初始化；父子任务、断点续传与 Ding 进度 | #141/#149/#150/#152 已合并；Linux/PG17集成、1025 ID场景及ZYC真实只读扫描（5/5范围、285个唯一ID、13页、0重复）通过。固定候选 `c5dc0ffd` 已生产部署，0028/0029任务链路及Worker已启用，T+60运行检查PASS。负责人已显式触发两店全店全站点初始化；历史快照15:12为1409/18611已处理（含134 partial），#182生产T0/T5/T15期间处理量1944→2344，dead/expired为0，但尚无完整终页/partial补全/客户端关闭恢复验收。#183吞吐优化最新HEAD `7df7982a`，PR CI 47501295860、Windows workflow 47501295823 SUCCESS，仍Draft、分支基于较早main；待同步主线、独立复审及性能验收。未部署#183。 | [Issue #140](https://github.com/Fan6512/una-seller/issues/140) · [PR #152](https://github.com/Fan6512/una-seller/pull/152) · [PR #183](https://github.com/Fan6512/una-seller/pull/183) |
+| PUB-06A | 一次点击启动全店全站点初始化；父子任务、断点续传与 Ding 进度 | #141/#149/#150/#152 已合并；Linux/PG17集成、1025 ID场景及ZYC真实只读扫描（5/5范围、285个唯一ID、13页、0重复）通过。固定候选 `c5dc0ffd` 已生产部署，0028/0029任务链路及Worker已启用；负责人显式触发的两店初始化已完成扫描，10/10子任务 `completed` 且 `scan_complete=true`。2026-12-06 02:58生产快照：18,611 discovered、14,587 saved、4,024 partial（HTTP 206）、0 pending；无活跃租约、失败、扫描重启或不完整扫描重试。#183（PR HEAD `d7c21254`，merge `a2a98d69`）已 Squash Merge，PR CI/Windows/Main CI均SUCCESS；限于双scope并发、共享请求节拍/429冷却、减少等待与DB往返，不改变partial规则。**开发完成、已合并、待生产验收；#183尚未部署。** 剩余验收为206 partial原因与补取、Ding真实进度、关闭客户端后继续及重开恢复。 | [Issue #140](https://github.com/Fan6512/una-seller/issues/140) · [PR #152](https://github.com/Fan6512/una-seller/pull/152) · [PR #183](https://github.com/Fan6512/una-seller/pull/183) |
 
 ### 3.2 待实测 / 待联调 / 自然样本观察（40）
 
@@ -288,7 +290,7 @@
 - **生产 API：** 固定候选 `c5dc0ffdd2a3ad5562d235b1fe8ccdb380e0957f` 已部署；systemd drop-in `/etc/systemd/system/una-seller-api.service.d/30-egress.conf` 仅作用于 `una-seller-api`。隔离环境 36 项检查及 22 项定向测试 PASS；生产 T+60 订单/物流补偿、Webhook、Worker、容量检查 PASS。T0 完整采样延迟 105.6 秒如实记录，T+120 于 14:21:10 通过，未回滚。GitHub 资产连接超时仍 NOT_VERIFIED；财务正式 API NOT_RUN。
 - **数据库：** 0028/0029 对应 PUB-06A 任务链路已在生产运行，Worker T+60 PASS。生产 migration ledger 的 0031/0032/0033 applied 版本号需从部署报告逐项回读后更新；候选包含 SQL 不等于生产已应用。既有 0026/0027/0030 历史状态保留。
 - **桌面：** V1.0.0-beta.1 正式签名构建完成，Tag `desktop-test-v1.0.0-beta.1` → `591051b9`；Run 47474625154 SUCCESS，安装包 SHA256 `4f62c356f5dc09c68add112e4b80e7265982b323c9353d60b2f74bee556da78a`。Draft + Pre-release 已建立，未发布；Windows GUI/财务 API 验收待完成，OTA HOLD。#178 已修复后续 Draft 自动生成条件；不重打当前 Tag/制品。
-- **PUB-06A：** 0028/0029 任务链路与商品同步 Worker 已启用，T+60 运行检查 PASS；首次全店全站点初始化仍须负责人在 V1.0 客户端显式点击。验证子任务、完整终页、Ding、断点续传与客户端关闭后继续。
+- **PUB-06A：** 0028/0029 任务链路与商品同步 Worker 已启用；首次全店全站点初始化必须由负责人显式点击。本次两店显式启动的10个子任务已全部完成扫描，最新商品/partial分布及剩余验收见 P1 · PUB-06A；#183吞吐优化已合并但尚未部署。
 - **词典：** managed 标记保护正式 active；普通 updater 联网前拒绝；增量 timer 关闭。
 - **官方写入：** CBT 商品创建、图片上传、客服回复、纠纷动作和订阅修改均不因代码合并或本台账记录而获得执行授权。
 - **仓库许可：** Public + Proprietary；公开不等于开源。许可正文见 [LICENSE](../../LICENSE)，版权权利人为范宾朋（FAN BINPENG）。
@@ -296,6 +298,7 @@
 ## 6. 最近变更记录
 
 | 日期（北京时间） | 变更 |
+| 2026-12-06 02:58 | PUB-06A / #183 收口：PR #183（HEAD `d7c21254`）于2026-12-06 02:47:53（北京时间）Squash Merge，merge commit `a2a98d693e7b8ef2c5622840bbf16eefe49b01b5`；PR CI [47520216365](https://github.com/Fan6512/una-seller/actions/runs/47520216365)、Windows workflow [47555737087](https://github.com/Fan6512/una-seller/actions/runs/47555737087)、合并后 main push CI [47555828575](https://github.com/Fan6512/una-seller/actions/runs/47555828575) 均 SUCCESS。标记开发完成、已合并、待生产验收；不代表已部署。生产仍运行 `c5dc0ffd`。生产 PG17 只读快照：2个父run、10/10子任务completed且扫描终页完成；18,611 discovered、14,587 saved、4,024 partial（HTTP 206）、0 pending；无活跃租约/失败/扫描重启/不完整扫描重试。partial详情仍待原因核查与安全补取；Ding/关客户端恢复GUI验收仍待完成。 |
 | 2026-12-05 18:06 | FIN-02A / #188 最终增量复审通过并按负责人批准 Ready + Squash Merge：PR HEAD `e3ead237`，merge commit / main 业务基线 `1260550d`。PR CI [47507216649](https://github.com/Fan6512/una-seller/actions/runs/47507216649)、Windows workflow [47507216687](https://github.com/Fan6512/una-seller/actions/runs/47507216687) SUCCESS；合并后 main push CI [47507666483](https://github.com/Fan6512/una-seller/actions/runs/47507666483) SUCCESS。合并内容含5分钟正常调度、独立2小时失败退避、15秒预算保护、deferred聚合状态及两份架构文档同步。**开发完成、已合并、待生产验收；未部署，生产仍运行 `c5dc0ffd`。** |
 | 2026-12-05 17:45 | FIN-02A / #184 跨scope公平调度与失败隔离按负责人批准 Squash Merge，PR HEAD `505c7eaf`，merge commit `bbb1027a`。PR CI [47505091887](https://github.com/Fan6512/una-seller/actions/runs/47505091887)、Windows workflow [47505915678](https://github.com/Fan6512/una-seller/actions/runs/47505915678) SUCCESS。代码移除单scope饥饿并隔离scope级失败，后续由#188将正常周期改为5分钟。**仅代码合并，未部署生产。** |
 | 2026-12-05 17:31 | WB-06阶段2A / #185 状态核对：Draft HEAD `21ab4fb3`，PR CI 47504668805、Windows workflow 47504668799 SUCCESS；实现migration 0034、owner/merchant canonical与alias身份认领、历史迁移证明和事务防重基础及PG17测试。分支基于较早main，未合并、未部署、无真实店铺API或生产写入；阶段2B仍待实现。 |
