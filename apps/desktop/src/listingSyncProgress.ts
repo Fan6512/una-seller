@@ -36,7 +36,7 @@ const scopeTotal = (item: ListingSyncProgressItem) =>
 const safeCount = (count: number, total: number) =>
   Number.isFinite(count) ? Math.max(0, Math.min(count, total)) : 0;
 
-// Display weights, not an estimate of elapsed time. Keep both phases in the
+// Each discovered and processed item is one work unit, not elapsed time. Keep both phases in the
 // numerator regardless of the active phase; terminal scopes remain accounted for.
 export function listingSyncAggregateProgress(
   items: readonly ListingSyncProgressItem[],
@@ -53,7 +53,7 @@ export function listingSyncAggregateProgress(
   const work = items.reduce((sum, item) => {
     const limit = scopeTotal(item);
     if (limit === null || !Number.isFinite(limit) || limit < 0) return sum;
-    return sum + 0.2 * safeCount(item.discovered, limit) + 0.8 * safeCount(item.processed, limit);
+    return sum + (safeCount(item.discovered, limit) + safeCount(item.processed, limit)) / 2;
   }, 0);
   const completed = items.length > 0 && items.every(item => item.state === "completed");
   const ratio = total !== null && total > 0
