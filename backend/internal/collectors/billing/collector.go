@@ -9,12 +9,14 @@ import (
 )
 
 const ID = "collector.meli.billing"
-const Interval = 2 * time.Hour
+// Interval is the normal due-work check, independent of provider failure backoff.
+const Interval = 5 * time.Minute
+const RetryInterval = 2 * time.Hour
 const MaxBatch = 10
 const MaxAttempts = 3
 
 // Offset the first scheduled pass once; later passes retain the shifted phase
-// at two-hour intervals (120 compensation ticks). Startup still runs immediately.
+// at five-minute intervals. Startup still runs immediately.
 const startupPhaseOffset = 37 * time.Second
 
 // Run performs one bounded reconciliation pass per interval, never on the
@@ -35,7 +37,7 @@ func Run(ctx context.Context, logger *log.Logger, refresh func(context.Context, 
 		cancel()
 		if err != nil && ctx.Err() == nil {
 			// Never log provider bodies, tokens or order identifiers.
-			logger.Printf("%s pass unavailable; retry at next interval", ID)
+			logger.Printf("%s pass unavailable; check due work at next interval", ID)
 		}
 		select {
 		case <-ctx.Done():

@@ -157,7 +157,7 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 	// uses wall time, so expire its synthetic five-second cooldown as well.
 	s.orderRetryUntil = time.Time{}
 	secondPass := billingPassStats{}
-	if err := s.refreshBillingEstimatesPass(ctx, now.Add(billing.Interval), &secondPass); err != nil || billingCalls != 1 || secondPass.targets != 2 || secondPass.done != 2 || secondPass.review != 0 {
+	if err := s.refreshBillingEstimatesPass(ctx, now.Add(billing.RetryInterval), &secondPass); err != nil || billingCalls != 1 || secondPass.targets != 2 || secondPass.done != 2 || secondPass.review != 0 {
 		t.Fatalf("resume refetched Billing: %v, calls=%d", err, billingCalls)
 	}
 	// Re-running the idempotent migration must not clear current algorithm-3
@@ -173,7 +173,7 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 		t.Fatalf("current Billing estimates were cleared by migration: current=%d err=%v", current, err)
 	}
 	after := relationCalls
-	if err := s.refreshBillingEstimates(ctx, now.Add(2*billing.Interval)); err != nil || billingCalls != 1 || relationCalls != after {
+	if err := s.refreshBillingEstimates(ctx, now.Add(2*billing.RetryInterval)); err != nil || billingCalls != 1 || relationCalls != after {
 		t.Fatalf("processed batch repeated: %v", err)
 	}
 	scope := OrderScope{Site: "MLB", Logistic: "remote"}
@@ -250,7 +250,7 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 		t.Fatalf("rebind altered calculation, budget or confirmation: %v %v", unchanged, err)
 	}
 	after = relationCalls
-	if err := s.refreshBillingEstimates(ctx, now.Add(2*billing.Interval)); err != nil ||
+	if err := s.refreshBillingEstimates(ctx, now.Add(2*billing.RetryInterval)); err != nil ||
 		billingCalls != 1 || manualBillingCalls != 2 || relationCalls != after {
 		t.Fatalf("identical manual preview reopened completed work: %v", err)
 	}
@@ -286,7 +286,7 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 	if err != nil || out.Profit != nil || out.Reason != "estimate_stale" {
 		t.Fatalf("late snapshot resurrected stale estimate: %+v %v", out, err)
 	}
-	targets, err := s.billingCollectionTargets(ctx, now.Add(2*billing.Interval))
+	targets, err := s.billingCollectionTargets(ctx, now.Add(2*billing.RetryInterval))
 	if err != nil || len(targets) != 1 || targets[0].order != "10001" {
 		t.Fatalf("changed bill did not reopen natural work: %+v %v", targets, err)
 	}
@@ -322,7 +322,7 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 		t.Fatal(err)
 	}
 	exhaustedPass := billingPassStats{}
-	if err := s.refreshBillingEstimatesPass(ctx, now.Add(3*billing.Interval), &exhaustedPass); err != nil || billingCalls != 1 || relationCalls != after || exhaustedPass.targets != 2 || exhaustedPass.done != 0 || exhaustedPass.review != 2 {
+	if err := s.refreshBillingEstimatesPass(ctx, now.Add(3*billing.RetryInterval), &exhaustedPass); err != nil || billingCalls != 1 || relationCalls != after || exhaustedPass.targets != 2 || exhaustedPass.done != 0 || exhaustedPass.review != 2 {
 		t.Fatalf("exhausted attempts made a request: %v", err)
 	}
 	for _, id := range []string{"10001", "10002"} {
@@ -338,7 +338,7 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 	}
 	s.orderRequests.Lock()
 	busyPass := billingPassStats{}
-	busyErr := s.refreshBillingEstimatesPass(ctx, now.Add(4*billing.Interval), &busyPass)
+	busyErr := s.refreshBillingEstimatesPass(ctx, now.Add(4*billing.RetryInterval), &busyPass)
 	s.orderRequests.Unlock()
 	if busyErr == nil || busyPass.retries != 3 || billingCalls != 1 || relationCalls != after {
 		t.Fatalf("local busy request: %v", busyErr)
@@ -530,6 +530,17 @@ func TestBillingCollectorMultiScopeFailureIsolation(t *testing.T) {
 		AND expected_profit_billing_attempt IS NULL FROM app.meli_orders WHERE store_id=$1::uuid AND order_id='32999'`, store).Scan(&preserved); err != nil || !preserved {
 		t.Fatalf("manual data changed: %t %v", preserved, err)
 	}
+	// At the next five-minute pass, genuine provider failures remain backed
+	// off; only the two untouched orders are due. No new provider read here.
+	early, err := s.billingCollectionTargets(ctx, now.Add(billing.Interval))
+	if err != nil || len(early) != 2 {
+		t.Fatalf("five-minute schedule reopened provider failures: %d %v", len(early), err)
+	}
+	for _, target := range early {
+		if target.order != "32010" && target.order != "32011" {
+			t.Fatalf("early retry selected %s", target.order)
+		}
+	}
 	// A failed second reservation must roll back the first row as well.
 	targets, err := s.billingCollectionTargets(ctx, now)
 	if err != nil || len(targets) != 2 {
@@ -538,7 +549,7 @@ func TestBillingCollectorMultiScopeFailureIsolation(t *testing.T) {
 	first := billingCollectionWork{target: targets[0], attempt: billingCollectionAttempt{Evidence: targets[0].evidence, Algorithm: billingEstimateAlgorithmVersion}}
 	bad := first
 	bad.target.store = "invalid-uuid"
-	if _, err := s.reserveBillingCollectionBatch(ctx, []billingCollectionWork{first, bad}, now.Add(billing.Interval).Unix()); err == nil {
+	if _, err := s.reserveBillingCollectionBatch(ctx, []billingCollectionWork{first, bad}, now.Add(billing.RetryInterval).Unix()); err == nil {
 		t.Fatal("invalid reservation unexpectedly succeeded")
 	}
 	var unchanged bool
@@ -547,23 +558,27 @@ func TestBillingCollectorMultiScopeFailureIsolation(t *testing.T) {
 	}
 	// An unsent timeout refunds the reserved attempt, but a sent timeout does not.
 	for _, sent := range []bool{false, true} {
-		batch, err := s.reserveBillingCollectionBatch(ctx, []billingCollectionWork{first}, now.Add(billing.Interval).Unix())
+		batch, err := s.reserveBillingCollectionBatch(ctx, []billingCollectionWork{first}, now.Add(billing.RetryInterval).Unix())
 		if err != nil || len(batch) != 1 {
 			t.Fatalf("reserve: %d %v", len(batch), err)
 		}
-		if err := s.finishBillingCollectionFailure(ctx, batch, false, sent, context.DeadlineExceeded); !errors.Is(err, context.DeadlineExceeded) {
+		if err := s.finishBillingCollectionFailure(ctx, batch, false, sent, context.DeadlineExceeded, now); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("timeout cleanup: %v", err)
 		}
 		var count int
-		if err := db.QueryRow(ctx, `SELECT (expected_profit_billing_attempt->>'billing_attempts')::int FROM app.meli_orders WHERE store_id=$1::uuid AND order_id=$2`, store, first.target.order).Scan(&count); err != nil {
+		var retryUnix int64
+		if err := db.QueryRow(ctx, `SELECT (expected_profit_billing_attempt->>'billing_attempts')::int,
+			(expected_profit_billing_attempt->>'retry_unix')::bigint FROM app.meli_orders WHERE store_id=$1::uuid AND order_id=$2`, store, first.target.order).Scan(&count, &retryUnix); err != nil {
 			t.Fatal(err)
 		}
 		want := 0
+		wantRetry := now.Add(billing.Interval).Unix()
 		if sent {
 			want = 1
+			wantRetry = now.Add(billing.RetryInterval).Unix()
 		}
-		if count != want {
-			t.Fatalf("sent=%t count=%d want=%d", sent, count, want)
+		if count != want || retryUnix != wantRetry {
+			t.Fatalf("sent=%t count=%d want=%d retry=%d want=%d", sent, count, want, retryUnix, wantRetry)
 		}
 	}
 }
