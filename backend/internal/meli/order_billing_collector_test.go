@@ -426,3 +426,144 @@ func TestBillingCollectionTargetsFairlyInterleaveScopes(t *testing.T) {
 		}
 	}
 }
+
+func TestBillingCollectorMultiScopeFailureIsolation(t *testing.T) {
+	s, db, _, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	now := time.Date(2002, 2, 3, 12, 0, 0, 0, time.UTC)
+	created := now.Add(-3 * time.Hour)
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '1 hour',marketplaces=$2::jsonb WHERE id=$1::uuid`, store,
+		`[{"user_id":987654,"site_id":"MLB","logistic_type":"remote"},{"user_id":987655,"site_id":"MLM","logistic_type":"remote"}]`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 6; i++ {
+		for j, site := range []string{"MLB", "MLM"} {
+			id := fmt.Sprint(32000 + i*2 + j)
+			if _, err := db.Exec(ctx, `INSERT INTO app.meli_orders
+				(store_id,site_id,logistic_type,seller_id,order_id,pack_id,shipment_id,status,currency_id,total_amount,date_created,last_updated,order_items)
+				VALUES($1,$2,'remote',$3,$4,$5,$6,'paid','USD',11.28,$7,$7,
+				'[{"quantity":1,"unit_price":"11.28","currency_id":"USD"}]')`,
+				store, site, fmt.Sprint(987654+j), id, fmt.Sprint(42000+i*2+j), fmt.Sprint(52000+i*2+j), created); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// A separate manually confirmed eligible order must never be selected.
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_orders
+		(store_id,site_id,logistic_type,seller_id,order_id,pack_id,shipment_id,status,currency_id,total_amount,date_created,last_updated,order_items,expected_profit_confirmation,order_profit_confirmation,packing_cost_cny)
+		VALUES($1,'MLB','remote','987654','32999','42999','52999','paid','USD',11.28,$2,$2,
+		'[{"quantity":1,"unit_price":"11.28","currency_id":"USD"}]','{"net_usd":"7.90"}','{"net_usd":"7.90"}',2.00)`, store, created); err != nil {
+		t.Fatal(err)
+	}
+	var batches []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		if path == "/billing/integration/group/ML/order/details" {
+			ids := r.URL.Query().Get("order_ids")
+			seller := r.URL.Query().Get("seller_id")
+			batches = append(batches, seller+":"+ids)
+			if seller == "987654" {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			if seller != "987655" {
+				t.Errorf("unexpected seller %s", seller)
+				w.WriteHeader(400)
+				return
+			}
+			var records []string
+			for _, id := range strings.Split(ids, ",") {
+				var order int
+				if _, err := fmt.Sscan(id, &order); err != nil {
+					t.Error(err)
+					w.WriteHeader(400)
+					return
+				}
+				records = append(records, fmt.Sprintf(`{"order_id":%d,"payment_info":[{"payment_id":90001,"status":"approved","money_release_status":"released","tax_details":[]}],"sale_fee":null,"details":[{"charge_info":{"detail_id":%d,"detail_type":"CHARGE","detail_sub_type":"CCSI","detail_amount":11.10,"debited_from_operation":"YES"},"shipping_info":{"pack_id":%d,"shipping_id":%d},"sales_info":[{"order_id":%d,"operation_id":90001}],"currency_info":{"currency_id":"USD"}}]}`,
+					order, order+60000, order+10000, order+20000, order))
+			}
+			fmt.Fprintf(w, `{"results":[%s]}`, strings.Join(records, ","))
+			return
+		}
+		switch {
+		case strings.HasPrefix(path, "/marketplace/shipments/") && strings.HasSuffix(path, "/costs"):
+			fmt.Fprint(w, `{"currency_id":"USD","senders":[{"user_id":987655,"cost":3.38}],"receiver":{"cost":7.72}}`)
+		case strings.HasPrefix(path, "/marketplace/orders/pack/"):
+			var pack int
+			if _, err := fmt.Sscan(strings.TrimPrefix(path, "/marketplace/orders/pack/"), &pack); err != nil {
+				t.Error(err)
+				w.WriteHeader(400)
+				return
+			}
+			fmt.Fprintf(w, `{"id":%d,"shipment":{"id":%d},"orders":[{"id":%d}]}`, pack, pack+10000, pack-10000)
+		case strings.HasPrefix(path, "/shipments/") && strings.HasSuffix(path, "/orders"):
+			w.WriteHeader(401)
+		default:
+			t.Errorf("unexpected endpoint %s", path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	s.apiURL = server.URL
+	stats := billingPassStats{}
+	err := s.refreshBillingEstimatesPass(ctx, now, &stats)
+	if err == nil || stats.targets != 10 || len(batches) != 2 ||
+		batches[0] != "987654:32000,32002,32004,32006,32008" ||
+		batches[1] != "987655:32001,32003,32005,32007,32009" {
+		t.Fatalf("scope isolation or budget failed: stats=%+v batches=%v err=%v", stats, batches, err)
+	}
+	var failed, processed, untouched int
+	if err := db.QueryRow(ctx, `SELECT
+		count(*) FILTER (WHERE site_id='MLB' AND expected_profit_billing_attempt->>'state'='pending' AND expected_profit_billing_attempt->>'billing_attempts'='1'),
+		count(*) FILTER (WHERE site_id='MLM' AND expected_profit_billing_attempt->>'state' IN ('done','review') AND expected_profit_billing_attempt->>'relation_attempts'='1'),
+		count(*) FILTER (WHERE expected_profit_billing_attempt IS NULL AND order_id IN ('32010','32011'))
+		FROM app.meli_orders WHERE store_id=$1::uuid`, store).Scan(&failed, &processed, &untouched); err != nil {
+		t.Fatal(err)
+	}
+	if failed != 5 || processed != 5 || untouched != 2 {
+		t.Fatalf("unexpected persisted states: failed=%d processed=%d untouched=%d", failed, processed, untouched)
+	}
+	var preserved bool
+	if err := db.QueryRow(ctx, `SELECT expected_profit_confirmation='{"net_usd":"7.90"}'::jsonb
+		AND order_profit_confirmation='{"net_usd":"7.90"}'::jsonb AND packing_cost_cny=2
+		AND expected_profit_billing_attempt IS NULL FROM app.meli_orders WHERE store_id=$1::uuid AND order_id='32999'`, store).Scan(&preserved); err != nil || !preserved {
+		t.Fatalf("manual data changed: %t %v", preserved, err)
+	}
+	// A failed second reservation must roll back the first row as well.
+	targets, err := s.billingCollectionTargets(ctx, now)
+	if err != nil || len(targets) != 2 {
+		t.Fatalf("remaining orders: %d %v", len(targets), err)
+	}
+	first := billingCollectionWork{target: targets[0], attempt: billingCollectionAttempt{Evidence: targets[0].evidence, Algorithm: billingEstimateAlgorithmVersion}}
+	bad := first
+	bad.target.store = "invalid-uuid"
+	if _, err := s.reserveBillingCollectionBatch(ctx, []billingCollectionWork{first, bad}, now.Add(billing.Interval).Unix()); err == nil {
+		t.Fatal("invalid reservation unexpectedly succeeded")
+	}
+	var unchanged bool
+	if err := db.QueryRow(ctx, `SELECT expected_profit_billing_attempt IS NULL FROM app.meli_orders WHERE store_id=$1::uuid AND order_id=$2`, store, first.target.order).Scan(&unchanged); err != nil || !unchanged {
+		t.Fatalf("failed batch preparation consumed attempt: %t %v", unchanged, err)
+	}
+	// An unsent timeout refunds the reserved attempt, but a sent timeout does not.
+	for _, sent := range []bool{false, true} {
+		batch, err := s.reserveBillingCollectionBatch(ctx, []billingCollectionWork{first}, now.Add(billing.Interval).Unix())
+		if err != nil || len(batch) != 1 {
+			t.Fatalf("reserve: %d %v", len(batch), err)
+		}
+		if err := s.finishBillingCollectionFailure(ctx, batch, false, sent, context.DeadlineExceeded); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("timeout cleanup: %v", err)
+		}
+		var count int
+		if err := db.QueryRow(ctx, `SELECT (expected_profit_billing_attempt->>'billing_attempts')::int FROM app.meli_orders WHERE store_id=$1::uuid AND order_id=$2`, store, first.target.order).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		want := 0
+		if sent {
+			want = 1
+		}
+		if count != want {
+			t.Fatalf("sent=%t count=%d want=%d", sent, count, want)
+		}
+	}
+}

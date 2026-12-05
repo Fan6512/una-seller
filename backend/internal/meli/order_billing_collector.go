@@ -46,7 +46,7 @@ type billingPassStats struct {
 
 // Select one bounded global batch fairly across every eligible scope. Each
 // scope is ranked independently, with recent scheduling used to break ties.
-// slots before other connected sites/stores are serviced. Provider calls are
+// Provider calls are
 // still grouped by scope below; no full-account export or per-order polling.
 func (s *Service) billingCollectionTargets(ctx context.Context, now time.Time) ([]billingCollectionTarget, error) {
 	rows, err := s.db.Query(ctx, `WITH candidates AS (
@@ -125,6 +125,14 @@ func groupBillingCollectionWorks(works []billingCollectionWork) [][]billingColle
 // CAS binds the captured full order and authorization to the durable attempt.
 // A new cost or manual confirmation may win the race; we never overwrite it.
 func (s *Service) saveBillingCollectionState(ctx context.Context, w billingCollectionWork, finish bool, net *BillingEstimatedUSDNet) error {
+	return saveBillingCollectionState(ctx, s.db, w, finish, net)
+}
+
+type billingCollectionQueryer interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func saveBillingCollectionState(ctx context.Context, q billingCollectionQueryer, w billingCollectionWork, finish bool, net *BillingEstimatedUSDNet) error {
 	t := w.target
 	raw, err := json.Marshal(w.attempt)
 	if err != nil {
@@ -143,7 +151,7 @@ func (s *Service) saveBillingCollectionState(ctx context.Context, w billingColle
 		estimate = string(b)
 	}
 	var id string
-	err = s.db.QueryRow(ctx, `WITH authorized AS (
+	err = q.QueryRow(ctx, `WITH authorized AS (
 		SELECT c.* FROM app.meli_store_connections c
 		WHERE c.id=$1::uuid AND c.owner_user_id=$2::uuid FOR SHARE
 	)
@@ -165,6 +173,33 @@ func (s *Service) saveBillingCollectionState(ctx context.Context, w billingColle
 		}
 	}
 	return err
+}
+
+// Reserve only this scope's next batch, atomically. A preparation error
+// cannot leave earlier rows charged for a request that was never started.
+// No provider call is made while the transaction is held.
+func (s *Service) reserveBillingCollectionBatch(ctx context.Context, group []billingCollectionWork, retry int64) ([]billingCollectionWork, error) {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	batch := make([]billingCollectionWork, 0, len(group))
+	for _, w := range group {
+		w.attempt.State, w.attempt.Preview = "pending", nil
+		w.attempt.BillingAttempts++
+		w.attempt.RetryUnix = retry
+		if err := saveBillingCollectionState(ctx, tx, w, false, nil); errors.Is(err, ErrOrderAuthorizationChanged) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		batch = append(batch, w)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return batch, nil
 }
 
 func reusableBillingPreview(t billingCollectionTarget) *BillingOrderPreview {
@@ -268,17 +303,9 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 		if ctx.Err() != nil {
 			return errors.Join(passErr, ctx.Err())
 		}
-		batch := make([]billingCollectionWork, 0, len(group))
-		for _, w := range group {
-			w.attempt.State, w.attempt.Preview = "pending", nil
-			w.attempt.BillingAttempts++
-			w.attempt.RetryUnix = retry
-			if err := s.saveBillingCollectionState(ctx, w, false, nil); errors.Is(err, ErrOrderAuthorizationChanged) {
-				continue
-			} else if err != nil {
-				return errors.Join(passErr, err)
-			}
-			batch = append(batch, w)
+		batch, reserveErr := s.reserveBillingCollectionBatch(ctx, group, retry)
+		if reserveErr != nil {
+			return errors.Join(passErr, reserveErr)
 		}
 		if len(batch) == 0 {
 			continue
@@ -430,7 +457,7 @@ func billingCollectionFailureReason(cause error) (reason string, refundable bool
 	limited := errors.As(cause, &rateLimit)
 	switch {
 	case errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, context.Canceled):
-		return "request_interrupted", busy || limited
+		return "request_interrupted", true
 	case busy:
 		return "request_busy", true
 	case limited:

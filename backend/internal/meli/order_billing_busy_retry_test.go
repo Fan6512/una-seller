@@ -134,3 +134,12 @@ func TestBillingBusyRetryPassDeadline(t *testing.T) {
 		}
 	})
 }
+
+func TestBillingCollectionUnsentDeadlineRefundable(t *testing.T) {
+	for _, cause := range []error{context.DeadlineExceeded, context.Canceled} {
+		reason, refundable := billingCollectionFailureReason(cause)
+		if reason != "request_interrupted" || !refundable {
+			t.Fatalf("unsent interruption not refundable: %s/%t", reason, refundable)
+		}
+	}
+}
