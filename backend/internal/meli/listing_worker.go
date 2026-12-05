@@ -77,13 +77,13 @@ func (s *Service) runListingTaskStepWithLogger(parent context.Context, logger *l
 	}
 	started := time.Now()
 	phase := "claim"
+	result := "checkpoint"
 	var claimDuration, authorizeDuration, persistDuration time.Duration
 	var timing listingGETTiming
 	defer func() {
 		if !worked {
 			return
 		}
-		result := "ok"
 		if err != nil {
 			result = listingWorkerErrorCode(err)
 		}
@@ -114,24 +114,28 @@ func (s *Service) runListingTaskStepWithLogger(parent context.Context, logger *l
 	if authErr != nil {
 		if permanentListingTaskAuthError(authErr) {
 			phase = "authorization_failure"
+			result = "failed"
 			persistStarted := time.Now()
 			err = s.failListingTask(ctx, claim, listingWorkerErrorCode(authErr))
 			persistDuration = time.Since(persistStarted)
 			return true, err
 		}
 		phase = "authorization_retry"
+		result = "retry_wait"
 		persistStarted := time.Now()
 		err = s.retryListingTask(ctx, claim, listingRetryDelay(claim.Failures, ""), "listing_authorization_temporary")
 		persistDuration = time.Since(persistStarted)
 		return true, err
 	}
 
-	if claim.Reclaimed && !claim.ScanComplete {
+	if !claim.ScanComplete && (claim.Reclaimed || claim.CursorStale) {
 		phase = "scan_recovery"
+		result = "scan_reset"
 		persistStarted := time.Now()
 		err = s.resetListingTaskScan(ctx, claim, row)
 		persistDuration = time.Since(persistStarted)
 		if err != nil {
+			result = "failed"
 			return true, s.failListingTask(ctx, claim, "listing_scan_recovery_failed")
 		}
 		return true, nil
@@ -142,9 +146,9 @@ func (s *Service) runListingTaskStepWithLogger(parent context.Context, logger *l
 		page, fetchErr := s.fetchListingScanPage(ctx, auth.AccessToken, claim.Seller, claim.ScrollID, &timing)
 		persistStarted := time.Now()
 		if fetchErr != nil {
-			err = s.handleListingTaskFailure(ctx, claim, row, fetchErr, &timing)
+			result, err = s.finishListingWorkerRequest(parent, ctx, claim, row, fetchErr, &timing)
 		} else {
-			err = s.stageListingTaskPage(ctx, claim, row, page)
+			result, err = s.stageListingTaskPageResult(ctx, claim, row, page)
 		}
 		persistDuration = time.Since(persistStarted)
 		return true, err
@@ -153,6 +157,7 @@ func (s *Service) runListingTaskStepWithLogger(parent context.Context, logger *l
 	id := claim.NextItem
 	if id == "" {
 		phase = "complete"
+		result = "completed"
 		persistStarted := time.Now()
 		err = s.completeListingTask(ctx, claim, row)
 		persistDuration = time.Since(persistStarted)
@@ -164,15 +169,21 @@ func (s *Service) runListingTaskStepWithLogger(parent context.Context, logger *l
 	persistStarted := time.Now()
 	if fetchErr != nil {
 		if fetchErr == ListingPlatformError(http.StatusNotFound) {
+			result = "skipped"
 			now := time.Now()
 			err = s.saveListingTaskItem(ctx, claim, row, id, nil, &now)
 		} else if reason != "" {
+			result = "needs_review"
 			review := &ListingReview{ListingID: id, Reason: reason, Skippable: reason == "detail_field_format"}
 			err = s.reviewListingTask(ctx, claim, row, review, reason)
 		} else {
-			err = s.handleListingTaskFailure(ctx, claim, row, fetchErr, &timing)
+			result, err = s.finishListingWorkerRequest(parent, ctx, claim, row, fetchErr, &timing)
 		}
 	} else {
+		result = "saved"
+		if item.Partial {
+			result = "partial"
+		}
 		err = s.saveListingTaskItem(ctx, claim, row, id, &item, nil)
 	}
 	persistDuration = time.Since(persistStarted)
@@ -217,14 +228,38 @@ func permanentListingTaskAuthError(err error) bool {
 }
 
 func (s *Service) handleListingTaskFailure(ctx context.Context, c listingTaskClaim, row tokenSnapshot, cause error, timing *listingGETTiming) error {
+	_, err := s.handleListingTaskFailureResult(ctx, c, row, cause, timing)
+	return err
+}
+
+// Admission failures are local, not provider failures. Use a short cleanup
+// context from the worker parent so an exhausted step cannot strand its lease.
+func (s *Service) finishListingWorkerRequest(parent, ctx context.Context, c listingTaskClaim, row tokenSnapshot, cause error, timing *listingGETTiming) (string, error) {
+	if timing != nil && timing.failedPhase == "worker_request_gate" {
+		if err := parent.Err(); err != nil {
+			return "", err
+		}
+		delay := time.Second
+		var deferred *listingWorkerDeferred
+		if errors.As(cause, &deferred) {
+			delay = deferred.delay
+		}
+		cleanup, cancel := context.WithTimeout(parent, listingWorkerPersistReserve)
+		defer cancel()
+		return "retry_wait", s.deferListingTask(cleanup, c, row, delay)
+	}
+	return s.handleListingTaskFailureResult(ctx, c, row, cause, timing)
+}
+
+func (s *Service) handleListingTaskFailureResult(ctx context.Context, c listingTaskClaim, row tokenSnapshot, cause error, timing *listingGETTiming) (string, error) {
 	if errors.Is(cause, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-		return context.Canceled
+		return "", context.Canceled
 	}
 	var platform ListingPlatformError
 	if errors.As(cause, &platform) && (platform == http.StatusBadRequest || platform == http.StatusNotFound || platform == http.StatusGone) && c.ScrollID != "" && !c.ScanComplete {
 		// The official contract does not document cursor-expiry status codes.
 		// Stop for review instead of guessing that an arbitrary 4xx is expiry.
-		return s.reviewListingTask(ctx, c, row, nil, "listing_scan_cursor_rejected")
+		return "needs_review", s.reviewListingTask(ctx, c, row, nil, "listing_scan_cursor_rejected")
 	}
 	interruption := listingInterruption(cause)
 	if interruption.Retryable {
@@ -241,11 +276,11 @@ func (s *Service) handleListingTaskFailure(ctx context.Context, c listingTaskCla
 			(timing.failedPhase == "response_headers" || timing.failedPhase == "response_body" ||
 				(timing.httpStatus >= 500 && timing.httpStatus < 600)))
 		if ambiguousScan {
-			return s.retryListingTaskScan(ctx, c, row, delay, interruption.Code)
+			return "retry_wait", s.retryListingTaskScan(ctx, c, row, delay, interruption.Code)
 		}
-		return s.retryListingTask(ctx, c, delay, interruption.Code)
+		return "retry_wait", s.retryListingTask(ctx, c, delay, interruption.Code)
 	}
-	return s.failListingTask(ctx, c, interruption.Code)
+	return "failed", s.failListingTask(ctx, c, interruption.Code)
 }
 
 func listingRetryDelay(failures int, retryAfter string) time.Duration {

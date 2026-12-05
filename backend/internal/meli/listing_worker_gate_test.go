@@ -2,6 +2,7 @@ package meli
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -101,5 +102,24 @@ func TestListingWorkerGateWaitCooldownCancelsBeforeClaim(t *testing.T) {
 	defer cancel()
 	if err := gate.waitCooldown(ctx); err == nil {
 		t.Fatal("cooldown wait ignored cancellation")
+	}
+}
+
+func TestListingWorkerGateDefersClaimedRequestDuringCooldown(t *testing.T) {
+	gate := newListingWorkerRequestGate(time.Second, 2)
+	gate.cooldownFor(10 * time.Minute)
+	ctx, cancel := context.WithTimeout(withListingWorkerRequestGate(context.Background()), 45*time.Second)
+	defer cancel()
+	release, _, err := gate.acquire(ctx)
+	if release != nil {
+		release()
+		t.Fatal("request was admitted during cooldown")
+	}
+	var deferred *listingWorkerDeferred
+	if !errors.As(err, &deferred) || deferred.delay < 9*time.Minute {
+		t.Fatalf("expected immediate deferred outcome, got %v", err)
+	}
+	if len(gate.slots) != 0 {
+		t.Fatal("deferred request leaked a gate slot")
 	}
 }

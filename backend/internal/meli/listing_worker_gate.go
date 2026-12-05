@@ -12,6 +12,13 @@ import (
 const listingWorkerMaxInFlight = 2
 const listingWorkerRequestInterval = time.Second
 const listingWorkerDefaultCooldown = 5 * time.Second
+const listingWorkerPersistReserve = 5 * time.Second
+
+type listingWorkerDeferred struct {
+	delay time.Duration
+}
+
+func (e *listingWorkerDeferred) Error() string { return "listing worker request deferred before send" }
 
 type listingWorkerRequestContextKey struct{}
 
@@ -109,6 +116,15 @@ func (g *listingWorkerRequestGate) acquire(ctx context.Context) (func(), time.Du
 			startAt = g.cooldownUntil
 		}
 		wait := startAt.Sub(now)
+		if isListingWorkerRequest(ctx) {
+			deadline, bounded := ctx.Deadline()
+			if g.cooldownUntil.After(now) ||
+				(bounded && !startAt.Add(listingWorkerPersistReserve).Before(deadline)) {
+				g.mu.Unlock()
+				release()
+				return nil, time.Since(queuedAt), &listingWorkerDeferred{delay: max(wait, time.Second)}
+			}
+		}
 		if wait <= 0 {
 			// Admit only now, never reserve future starts: delayed waiters
 			// cannot bunch together or leave phantom reservations on cancel.
