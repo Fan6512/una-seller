@@ -73,7 +73,9 @@ func readImportMigration(parent ImportSourceItem, get importGetter) (*ImportSour
 		delete(oldIDs, v.Variation.String())
 		roots[v.Parent], ups[v.UP] = true, true
 	}
-	slices.SortFunc(migration.Variants, func(a, b ImportMigratedVariant) int { return strings.Compare(a.Variation.String(), b.Variation.String()) })
+	slices.SortFunc(migration.Variants, func(a, b ImportMigratedVariant) int {
+		return strings.Compare(a.Variation.String(), b.Variation.String())
+	})
 	return &migration, nil
 }
 

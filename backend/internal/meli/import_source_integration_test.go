@@ -26,10 +26,10 @@ func TestImportSourceGETTransportEvidence(t *testing.T) {
 				t.Error("missing UP version header")
 			}
 		case "/oversize":
-			fmt.Fprint(w, "\"" + strings.Repeat("x", 2<<20) + "\"")
+			fmt.Fprint(w, "\""+strings.Repeat("x", 2<<20)+"\"")
 			return
 		case "/large":
-			fmt.Fprint(w, "\"" + strings.Repeat("x", (2<<20)-64) + "\"")
+			fmt.Fprint(w, "\""+strings.Repeat("x", (2<<20)-64)+"\"")
 			return
 		case "/timeout":
 			<-r.Context().Done()
