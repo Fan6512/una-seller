@@ -269,6 +269,12 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
   }));
   const combinationValidCount=combinationRows.filter(row=>row.status==="complete").length;
   const combinationDuplicateCount=combinationRows.filter(row=>row.status==="duplicate").length;
+  const combinationIncompleteCount=combinationRows.filter(row=>row.status==="incomplete").length;
+  const focusVariant=(index:number)=>{
+    const card=document.getElementById("listing-variant-"+index);
+    card?.scrollIntoView({behavior:"smooth",block:"center"});
+    card?.querySelector<HTMLInputElement>("input")?.focus({preventScroll:true});
+  };
   // These controls have separate identities across modes and languages so an
   // already focused Spanish/Portuguese textarea cannot become the English input.
   const renderTitle=(lang:"en"|"es"|"pt",label:string)=>{
@@ -536,17 +542,21 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
       {familyChildRules.length>0&&variants.length>0&&<details className="listing-variant-preview">
         <summary>
           <strong>规格组合预览</strong>
-          <span>有效组合 {combinationValidCount}/{variants.length} · 重复 {combinationDuplicateCount}</span>
+          <span>有效 {combinationValidCount} · 重复 {combinationDuplicateCount} · 待补全 {combinationIncompleteCount}</span>
         </summary>
         <div className="listing-variant-preview-list">
-          {combinationRows.map((row,index)=><div className="listing-variant-preview-row" key={variants[index].variant_id||"draft-"+index}>
+          {combinationRows.map((row,index)=><button type="button" className="listing-variant-preview-row"
+            key={variants[index].variant_id||"draft-"+index} onClick={()=>focusVariant(index)}
+            aria-label={"定位到 "+row.sku+" 变体"}>
             <span>{row.sku}</span>
             <strong>{row.combination}</strong>
             <em className={"listing-variant-preview-state "+row.status}>
               {row.status==="duplicate"?"重复":row.status==="complete"?"完整":"待补全"}
             </em>
-          </div>)}
+            {row.status==="duplicate"&&row.duplicateOf&&<small>与 SKU {row.duplicateOf} 相同</small>}
+          </button>)}
         </div>
+        <p className="listing-fields-note">中文仅辅助阅读；提交以官方英文值或属性 ID 为准。</p>
       </details>}
       {childRules.some(hasChoices)&&<div className="listing-variant-rule-search">
         {childRules.filter(hasChoices).map(rule=><label className="listing-field" key={rule.id}>
@@ -556,7 +566,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
         </label>)}
       </div>}
       <div className="listing-variant-list">
-        {variants.map((v,i)=><article className="listing-variant-card" key={v.variant_id||"draft-"+i} aria-label={"变体 "+(i+1)}>
+        {variants.map((v,i)=><article id={"listing-variant-"+i} className="listing-variant-card" key={v.variant_id||"draft-"+i} aria-label={"变体 "+(i+1)}>
           <div className="listing-variant-card-heading">
             <strong>{variantLabel(v,i)}</strong>
             <small>来源价格：{v.price? v.price+" "+(v.currency||"币种未确认"):"—"}</small>
