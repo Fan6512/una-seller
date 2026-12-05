@@ -7,6 +7,7 @@ const sales = {
   amount_usd: "128.50",
   included_orders: 8,
   paid_orders: 10,
+  review_orders: 2,
   scope_available: true,
   truncated: false,
   expected_profit_cny: "52.30",
@@ -19,6 +20,7 @@ test("sales, confirmed profit and billing estimates remain separate", () => {
   const [revenue, confirmed, estimated] = operationsFinancialCards(sales, "2026-12-05");
   assert.deepEqual([revenue.value, confirmed.value, estimated.value],
     ["USD 128.50", "¥52.30", "¥76.80"]);
+  assert.equal(revenue.detail, "已纳入 8/10 笔已付款订单 · 待核实 2");
   assert.match(confirmed.detail, /Seller Center · 3 笔/);
   assert.match(estimated.detail, /自动账单估算 · 4 笔/);
 });
@@ -60,4 +62,9 @@ test("missing order counts remain unknown rather than becoming zero", () => {
   }, "2026-12-05").slice(1);
   assert.equal(confirmed.detail, "Seller Center · 待统计");
   assert.equal(estimated.detail, "自动账单估算 · 待统计");
+});
+
+test("sales coverage omits the review suffix when no paid orders need review", () => {
+  const [revenue] = operationsFinancialCards({ ...sales, review_orders: 0 }, "2026-12-05");
+  assert.equal(revenue.detail, "已纳入 8/10 笔已付款订单");
 });
