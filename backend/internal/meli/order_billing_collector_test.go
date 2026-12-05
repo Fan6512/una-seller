@@ -406,7 +406,7 @@ func TestBillingCollectionTargetsFairlyInterleaveScopes(t *testing.T) {
 	// whose due orders have not yet consumed this collector's budget.
 	if _, err := db.Exec(ctx, `UPDATE app.meli_orders o SET expected_profit_billing_attempt=jsonb_build_object(
 		'evidence',`+expectedProfitEvidence+`, 'state','pending','retry_unix',$3::bigint)
-		WHERE o.store_id=$1::uuid AND o.order_id=$2`, store, "31000", now.Unix()+int64(2*time.Hour/time.Second)); err != nil {
+		FROM app.meli_store_connections c WHERE c.id=o.store_id AND o.store_id=$1::uuid AND o.order_id=$2`, store, "31000", now.Unix()+int64(2*time.Hour/time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	nextTargets, err := s.billingCollectionTargets(ctx, now)
