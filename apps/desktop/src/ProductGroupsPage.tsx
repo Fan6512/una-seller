@@ -6,7 +6,7 @@ import {
   removeProductGroupMember, updateProductGroup,
   type CollectionSummary, type ProductGroup, type ProductGroupInput,
 } from "./collections";
-import { initialListingFields, listingTextCount, preferredTitle } from "./listingFields";
+import { initialListingFields, listingTextCount, localizedTitleLimit, preferredTitle } from "./listingFields";
 import { useWorkbenchSplit, WorkbenchSplitter } from "./workbenchSplit";
 import { workbenchGridTemplateColumns } from "./workbenchSplitLayout";
 import type { WorkbenchLeaveRequest, WorkbenchSaveAction, WorkbenchSaveRegistration } from "./workbenchGuard";
@@ -668,7 +668,9 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
                   const titles = currentAICandidates?.member_titles?.[member.id]?.titles;
                   const busyKey = "member_titles:" + member.id;
                   const adoptKey = "adopt:" + member.id;
-                  const canAdopt = member.lifecycle === "active" && !!member.source_product_id &&
+                  const regionalTitleTooLong = !!titles &&
+                    (listingTextCount(titles.es) > localizedTitleLimit || listingTextCount(titles.pt) > localizedTitleLimit);
+                  const canAdopt = member.lifecycle === "active" && !!member.source_product_id && !regionalTitleTooLong &&
                     (!!titles || !!groupEnglishCandidate || !!groupTranslationCandidate);
                   return <article key={member.id} className="product-group-ai-member">
                     <div className="product-group-ai-member-title">
@@ -684,6 +686,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
                       <p><b>EN</b> ({listingTextCount(titles.en)}) · {titles.en}</p>
                       <p><b>ES-MX</b> ({listingTextCount(titles.es)}) · {titles.es}</p>
                       <p><b>PT-BR</b> ({listingTextCount(titles.pt)}) · {titles.pt}</p>
+                      {regionalTitleTooLong && <small>西语或葡语标题超过 60 字符，需重新生成或在工作稿中修正后再采纳。</small>}
                     </div>}
                     {canAdopt && <button type="button" className="primary-button" disabled={aiActionsDisabled}
                       onClick={() => void adoptGroupAICandidate(member)}>
