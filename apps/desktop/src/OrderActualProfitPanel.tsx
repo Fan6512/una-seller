@@ -166,13 +166,17 @@ export default function OrderActualProfitPanel({ order, scope, disabled }: {
   }
 
   const ready=data?.reason==="ready";
-  const observedAt=data?.net_observed_at
-    ? new Date(data.net_observed_at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai"}) : "";
+  const observedAt=data?.net_observed_at && Number.isFinite(Date.parse(data.net_observed_at))
+    ? new Date(data.net_observed_at).toLocaleString("zh-CN",{
+      timeZone:"Asia/Shanghai",year:"numeric",month:"2-digit",day:"2-digit",
+      hour:"2-digit",minute:"2-digit",hourCycle:"h23",
+    }) : "";
   return <section className="orders-detail-block orders-finance-panel" aria-label="已核实订单利润">
     <div className="orders-finance-heading">
       <div>
         <h4>已核实订单利润（人民币）</h4>
-        <span className="orders-finance-source" title={observedAt ? "核对时间 · "+observedAt : undefined}>Seller Center 净收益</span>
+        <span className="orders-finance-source">Seller Center 净收益</span>
+        {observedAt && <span className="orders-finance-source">核对时间 · {observedAt}</span>}
       </div>
       <strong className="orders-finance-result">{data?.profit?"¥"+data.profit.profit_cny:"—"}</strong>
     </div>
