@@ -958,3 +958,64 @@ func TestListingTaskShutdownCleanupIsLeaseFenced(t *testing.T) {
 		t.Fatalf("stale shutdown cleanup touched new lease: got=%v want=%s", currentToken, newClaim.LeaseToken)
 	}
 }
+
+
+func TestListingWorkerCancellationReleasesLeaseInPostgres(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	scope := ListingScope{Site: "CBT"}
+	id, err := insertListingTaskFixture(ctx, s, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks
+		SET next_due_at='-infinity' WHERE id=$1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+
+	requestEntered := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestEntered <- struct{}{}
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	s.apiURL = server.URL
+	s.client = server.Client()
+
+	workerCtx, cancelWorker := context.WithCancel(ctx)
+	workerDone := make(chan struct{})
+	go func() {
+		s.RunListingWorker(workerCtx, nil)
+		close(workerDone)
+	}()
+
+	select {
+	case <-requestEntered:
+	case <-ctx.Done():
+		t.Fatal("worker did not reach the in-flight provider request")
+	}
+
+	// Cancel while the HTTP request is genuinely in flight. The worker must
+	// finish its step, run the detached cleanup context, and release its lease.
+	cancelWorker()
+	select {
+	case <-workerDone:
+	case <-time.After(7 * time.Second):
+		t.Fatal("worker did not stop after cancellation and lease cleanup")
+	}
+
+	var state, errorCode string
+	var leaseToken, leaseUntil *string
+	if err := db.QueryRow(ctx, `SELECT state,error_code,lease_token::text,lease_until::text
+		FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).
+		Scan(&state, &errorCode, &leaseToken, &leaseUntil); err != nil {
+		t.Fatal(err)
+	}
+	if state != "retry_wait" || errorCode != "listing_worker_shutdown" ||
+		leaseToken != nil || leaseUntil != nil {
+		t.Fatalf("worker cancellation did not release its lease: state=%s code=%s token=%v until=%v",
+			state, errorCode, leaseToken, leaseUntil)
+	}
+}
