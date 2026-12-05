@@ -155,3 +155,38 @@ func importFixtureGetter(t *testing.T, fixtures map[string]string) importGetter 
 		return json.Unmarshal([]byte(raw), target)
 	}
 }
+
+
+func TestReadImportMigrationRequiresExplicitNotStartedEvidence(t *testing.T) {
+	parent := ImportSourceItem{ID: "CBT123", Site: "CBT"}
+	get := func(raw string) importGetter {
+		return func(_ string, target any) error {
+			return json.Unmarshal([]byte(raw), target)
+		}
+	}
+	notStarted := `{"item_id":"CBT123","site_id":"CBT","migration_completed":null,"activation_completed":null,"new_items":[]}`
+	migration, err := readImportMigration(parent, get(notStarted))
+	if err != nil || migration != nil {
+		t.Fatalf("documented not-started state: migration=%+v err=%v", migration, err)
+	}
+	missingItems := `{"item_id":"CBT123","site_id":"CBT","migration_completed":null,"activation_completed":null}`
+	if _, err := readImportMigration(parent, get(missingItems)); !errors.Is(err, ErrImportMigrationPending) {
+		t.Fatalf("missing new_items must fail closed: %v", err)
+	}
+}
+
+func TestReadImportMigrationDoesNotTreatHTTPErrorsAsNotStarted(t *testing.T) {
+	parent := ImportSourceItem{ID: "CBT123", Site: "CBT"}
+	for _, status := range []int{http.StatusBadRequest, http.StatusNotFound} {
+		get := func(_ string, _ any) error { return ListingPlatformError(status) }
+		if migration, err := readImportMigration(parent, get); err == nil || migration != nil {
+			t.Fatalf("HTTP %d must not become a Legacy/no-migration result: migration=%+v err=%v", status, migration, err)
+		}
+	}
+}
+
+func TestExpectedCBTParentUPIDUsesDocumentedFormat(t *testing.T) {
+	if got := expectedCBTParentUPID("U3687816070"); got != "CBTU3687816070" {
+		t.Fatalf("CBT parent UP ID=%q", got)
+	}
+}
