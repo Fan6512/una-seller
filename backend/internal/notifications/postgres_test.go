@@ -32,6 +32,12 @@ const (
 	testChildB   = "99012"
 )
 
+var (
+	isolatedDBOnce sync.Once
+	isolatedDBDSN  string
+	isolatedDBErr  error
+)
+
 func testDatabase(t *testing.T) (context.Context, PostgresInbox) {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
@@ -40,12 +46,52 @@ func testDatabase(t *testing.T) (context.Context, PostgresInbox) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	t.Cleanup(cancel)
-	db, err := pgxpool.New(ctx, dsn)
+	isolated, err := isolatedTestDSN(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := pgxpool.New(ctx, isolated)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
 	return ctx, PostgresInbox{DB: db}
+}
+
+// The discovery scheduler scans every store in the database it opens, so this
+// package must not share the CI database with other packages. Build a private
+// database from TEST_DATABASE_URL once per test process and recreate it on a
+// normal run. Restart phases reuse the fixtures seeded before the outage.
+func isolatedTestDSN(ctx context.Context, dsn string) (string, error) {
+	isolatedDBOnce.Do(func() {
+		cfg, err := pgx.ParseConfig(dsn)
+		if err != nil {
+			isolatedDBErr = err
+			return
+		}
+		name := pgx.Identifier{cfg.Database + "_notifications"}.Sanitize()
+		if phase := os.Getenv("TEST_RESTART_PHASE"); phase != "down" && phase != "after" {
+			admin := cfg.Copy()
+			admin.Database = "postgres"
+			conn, err := pgx.ConnectConfig(ctx, admin)
+			if err != nil {
+				isolatedDBErr = err
+				return
+			}
+			defer conn.Close(ctx)
+			if _, err = conn.Exec(ctx, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)"); err != nil {
+				isolatedDBErr = err
+				return
+			}
+			if _, err = conn.Exec(ctx, "CREATE DATABASE "+name); err != nil {
+				isolatedDBErr = err
+				return
+			}
+		}
+		cfg.Database += "_notifications"
+		isolatedDBDSN = cfg.ConnString()
+	})
+	return isolatedDBDSN, isolatedDBErr
 }
 
 func seedStores(t *testing.T, ctx context.Context, p PostgresInbox) {
