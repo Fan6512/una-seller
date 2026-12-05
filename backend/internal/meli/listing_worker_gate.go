@@ -25,7 +25,7 @@ func isListingWorkerRequest(ctx context.Context) bool {
 }
 
 // listingWorkerRequestGate is shared by both worker goroutines in one API
-// process. It caps in-flight provider requests and reserves starts at a single
+// process. It caps in-flight provider requests and admits starts at a single
 // one-second cadence. A 429 cooldown blocks both scopes, not just the task that
 // observed it. It is deliberately not used by interactive desktop reads.
 type listingWorkerRequestGate struct {
@@ -54,46 +54,73 @@ func (g *listingWorkerRequestGate) initialize() {
 	})
 }
 
+// Wait outside the task lease during known provider cooldowns. Recheck after
+// every wakeup because another in-flight request can extend the cooldown.
+func (g *listingWorkerRequestGate) waitCooldown(ctx context.Context) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		g.mu.Lock()
+		wait := time.Until(g.cooldownUntil)
+		g.mu.Unlock()
+		if wait <= 0 {
+			return nil
+		}
+		if err := waitListingWorkerGate(ctx, wait); err != nil {
+			return err
+		}
+	}
+}
+
+func waitListingWorkerGate(ctx context.Context, wait time.Duration) error {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return ctx.Err()
+	}
+}
+
 func (g *listingWorkerRequestGate) acquire(ctx context.Context) (func(), time.Duration, error) {
 	g.initialize()
+	queuedAt := time.Now()
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
 	select {
 	case g.slots <- struct{}{}:
 	case <-ctx.Done():
-		return nil, 0, ctx.Err()
+		return nil, time.Since(queuedAt), ctx.Err()
 	}
 	release := func() { <-g.slots }
-	queuedAt := time.Now()
 	for {
 		g.mu.Lock()
-		startAt := time.Now()
-		if g.nextRequest.After(startAt) {
-			startAt = g.nextRequest
+		if err := ctx.Err(); err != nil {
+			g.mu.Unlock()
+			release()
+			return nil, time.Since(queuedAt), err
 		}
+		now := time.Now()
+		startAt := g.nextRequest
 		if g.cooldownUntil.After(startAt) {
 			startAt = g.cooldownUntil
 		}
-		g.nextRequest = startAt.Add(g.interval)
-		g.mu.Unlock()
-
-		if wait := time.Until(startAt); wait > 0 {
-			timer := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				release()
-				return nil, time.Since(queuedAt), ctx.Err()
-			case <-timer.C:
-			}
+		wait := startAt.Sub(now)
+		if wait <= 0 {
+			// Admit only now, never reserve future starts: delayed waiters
+			// cannot bunch together or leave phantom reservations on cancel.
+			g.nextRequest = now.Add(g.interval)
+			g.mu.Unlock()
+			return release, time.Since(queuedAt), nil
 		}
-		// A sibling may have observed a 429 while this request was waiting for
-		// its reserved slot. Re-check the shared cooldown before starting.
-		g.mu.Lock()
-		cooling := g.cooldownUntil.After(time.Now())
 		g.mu.Unlock()
-		if cooling {
-			continue
+		if err := waitListingWorkerGate(ctx, wait); err != nil {
+			release()
+			return nil, time.Since(queuedAt), err
 		}
-		return release, time.Since(queuedAt), nil
 	}
 }
 

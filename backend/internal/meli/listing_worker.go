@@ -28,6 +28,9 @@ func (s *Service) RunListingWorker(ctx context.Context, logger *log.Logger) {
 		go func() {
 			defer workers.Done()
 			for ctx.Err() == nil {
+				if err := s.listingWorkerRequests.waitCooldown(ctx); err != nil {
+					return
+				}
 				worked, err := s.runListingTaskStepWithLogger(ctx, logger)
 				if err != nil && !worked && !errors.Is(err, context.Canceled) {
 					logger.Printf("listing sync worker step failed: %s", listingWorkerErrorCode(err))

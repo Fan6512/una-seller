@@ -70,3 +70,36 @@ func TestListingWorkerRequestGateSharedCooldownAndCancellation(t *testing.T) {
 		t.Fatalf("shared cooldown not applied: waited=%s", waited)
 	}
 }
+
+func TestListingWorkerGateCancelledWaiterDoesNotReserveFutureSlot(t *testing.T) {
+	gate := newListingWorkerRequestGate(50*time.Millisecond, 2)
+	release, _, err := gate.acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	gate.mu.Lock()
+	next := gate.nextRequest
+	gate.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if release, _, err := gate.acquire(ctx); err == nil {
+		release()
+		t.Fatal("cancelled request was admitted")
+	}
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	if !gate.nextRequest.Equal(next) {
+		t.Fatal("cancelled waiter consumed a pacing slot")
+	}
+}
+
+func TestListingWorkerGateWaitCooldownCancelsBeforeClaim(t *testing.T) {
+	gate := newListingWorkerRequestGate(time.Second, 2)
+	gate.cooldownFor(time.Hour)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	if err := gate.waitCooldown(ctx); err == nil {
+		t.Fatal("cooldown wait ignored cancellation")
+	}
+}
