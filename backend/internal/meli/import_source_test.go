@@ -11,7 +11,7 @@ func TestImportSourceLegacyCrossSiteIdentity(t *testing.T) {
 	fixtures := map[string]string{
 		"/marketplace/items/MLM11?include_attributes=all": `{"id":"MLM11","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT1","title":"Mexico","permalink":"https://example.invalid/mx"}`,
 		"/marketplace/items/MLB12?include_attributes=all": `{"id":"MLB12","site_id":"MLB","seller_id":202,"user_logistic_type":"remote","cbt_item_id":"CBT1","title":"Brazil"}`,
-		"/marketplace/items/CBT1?include_attributes=all": `{"id":"CBT1","site_id":"CBT","seller_id":100,"title":"Product","variations":[{"id":10}]}`,
+		"/marketplace/items/CBT1?include_attributes=all": `{"id":"CBT1","site_id":"CBT","seller_id":100,"title":"Product","variations":[{"id":10}],"marketplace_items":[{"item_id":"MLM11","site_id":"MLM"},{"item_id":"MLB12","site_id":"MLB"}]}`,
 		"/items/CBT1/marketplace_items": `{"item_id":"CBT1","marketplace_items":[{"item_id":"MLM11","site_id":"MLM"},{"item_id":"MLB12","site_id":"MLB"}]}`,
 		"/marketplace/items/CBT1/description?logistic_type=remote&site_id=MLM": `{"plain_text":"Spanish"}`,
 		"/marketplace/items/CBT1/description?logistic_type=remote&site_id=MLB": `{"plain_text":"Portuguese"}`,

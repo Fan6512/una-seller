@@ -218,7 +218,7 @@ func readImportSource(owner, merchant string, markets []Marketplace, scope Listi
 		if link.Item != selected {
 			continue
 		}
-		if link.Site != scope.Site || link.Logistic != scope.Logistic || (link.Seller != "" && link.Seller.String() != child) {
+		if link.Site != scope.Site || (link.Logistic != "" && link.Logistic != scope.Logistic) || (link.Seller != "" && link.Seller.String() != child) {
 			return ImportSource{}, ErrListingIdentity
 		}
 		if link.Siteless != "" {
@@ -257,6 +257,11 @@ func readImportSource(owner, merchant string, markets []Marketplace, scope Listi
 		actualRoot, err := importParent(local)
 		if err != nil || actualRoot != root {
 			return ImportSourceAlias{}, ErrListingIdentity
+		}
+		for _, evidence := range items[root].Markets {
+			if evidence.Item == link.Item && evidence.Siteless != "" && evidence.Siteless != up {
+				return ImportSourceAlias{}, ErrListingIdentity
+			}
 		}
 		if up != "" && (!strings.HasPrefix(local.UP, local.Site+"U") || !sellerID.MatchString(strings.TrimPrefix(local.UP, local.Site+"U"))) {
 			return ImportSourceAlias{}, ErrImportSourceIncomplete
