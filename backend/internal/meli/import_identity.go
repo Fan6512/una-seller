@@ -1,0 +1,369 @@
+package meli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+)
+
+var (
+	ErrImportIdentityConflict = errors.New("import identities resolve to conflicting products or variants")
+	ErrImportHistoryRequired  = errors.New("complete current Legacy reconciliation required")
+)
+
+var importIdentityNumber = regexp.MustCompile(`^[0-9]{1,30}$`)
+var importSiteUPID = regexp.MustCompile(`^[A-Z]{3}U[0-9]{1,30}$`)
+
+type importIdentityClaim struct {
+	kind, value, up string
+}
+
+// A check is internal evidence, not a user-supplied flag. Phase 2B must
+// produce it from a fresh official read for each unresolved historical root.
+// A nil migrated source is valid ONLY with explicit notStarted evidence.
+type importLegacyCheck struct {
+	notStarted bool
+	migrated   *ImportSource
+}
+
+type importIdentityResult struct {
+	productID string
+	created   bool
+}
+
+// The read phase snapshots the unresolved Legacy roots before doing official
+// GETs, outside a transaction. The write phase must compare the exact set
+// under the merchant lock. Resolved roots already have a verified Family key.
+func unresolvedImportRoots(ctx context.Context, q interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, owner, merchant string) ([]string, error) {
+	rows, err := q.Query(ctx, `SELECT l.identity_value FROM app.meli_import_identities l
+ WHERE l.owner_user_id=$1::uuid AND l.merchant_id=$2 AND l.identity_kind='legacy'
+ AND NOT EXISTS (SELECT 1 FROM app.meli_import_identities f
+ WHERE f.owner_user_id=l.owner_user_id AND f.merchant_id=l.merchant_id
+ AND f.own_product_id=l.own_product_id AND f.identity_kind='family')
+ ORDER BY l.identity_value`, owner, merchant)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var roots []string
+	for rows.Next() {
+		var root string
+		if err := rows.Scan(&root); err != nil {
+			return nil, err
+		}
+		roots = append(roots, root)
+	}
+	return roots, rows.Err()
+}
+
+func importSourceClaims(source ImportSource) ([]importIdentityClaim, error) {
+	var claims []importIdentityClaim
+	seen := map[[2]string]string{}
+	add := func(kind, value, up string) error {
+		key := [2]string{kind, value}
+		if previous, exists := seen[key]; exists {
+			if previous != up {
+				return ErrImportIdentityConflict
+			}
+			return nil
+		}
+		seen[key] = up
+		claims = append(claims, importIdentityClaim{kind, value, up})
+		return nil
+	}
+	addAlias := func(a ImportSourceAlias, up string) error {
+		id := a.Item.ID
+		if !listingID.MatchString(id) || len(a.Item.Site) != 3 ||
+			a.Item.Site == "CBT" || !strings.HasPrefix(id, a.Item.Site) {
+			return ErrImportSourceIncomplete
+		}
+		if err := add("site_item", id, up); err != nil {
+			return err
+		}
+		if up != "" {
+			if !importSiteUPID.MatchString(a.Item.UP) || !strings.HasPrefix(a.Item.UP, a.Item.Site+"U") {
+				return ErrImportSourceIncomplete
+			}
+			return add("site_up", a.Item.UP, up)
+		}
+		return nil
+	}
+	if !validUUID(source.Key.Owner) || !importIdentityNumber.MatchString(source.Key.Merchant) {
+		return nil, ErrImportSourceIncomplete
+	}
+	switch source.Key.Model {
+	case "legacy":
+		if source.Legacy == nil || source.Legacy.ID != source.Key.ID ||
+			!strings.HasPrefix(source.Key.ID, "CBT") || !listingID.MatchString(source.Key.ID) ||
+			source.Legacy.Seller.String() != source.Key.Merchant || len(source.Aliases) == 0 ||
+			source.Migration != nil || len(source.Variants) != 0 {
+			return nil, ErrImportSourceIncomplete
+		}
+		if err := add("legacy", source.Key.ID, ""); err != nil {
+			return nil, err
+		}
+		for _, alias := range source.Aliases {
+			if err := addAlias(alias, ""); err != nil {
+				return nil, err
+			}
+		}
+	case "up":
+		if !source.RequiresLegacyReconciliation || !importIdentityNumber.MatchString(source.Key.ID) ||
+			len(source.Variants) == 0 || len(source.Variants) > 100 || source.Legacy != nil || len(source.Aliases) != 0 {
+			return nil, ErrImportSourceIncomplete
+		}
+		if err := add("family", source.Key.ID, ""); err != nil {
+			return nil, err
+		}
+		for _, v := range source.Variants {
+			if !importUPID.MatchString(v.UP.ID) || v.UP.Family.String() != source.Key.ID ||
+				v.UP.Seller.String() != source.Key.Merchant || len(v.Parents) == 0 || len(v.Aliases) == 0 {
+				return nil, ErrImportSourceIncomplete
+			}
+			if _, exists := seen[[2]string{"siteless", v.UP.ID}]; exists {
+				return nil, ErrImportIdentityConflict
+			}
+			if err := add("siteless", v.UP.ID, v.UP.ID); err != nil {
+				return nil, err
+			}
+			for _, parent := range v.Parents {
+				if !listingID.MatchString(parent.ID) || !strings.HasPrefix(parent.ID, "CBT") ||
+					parent.Seller.String() != source.Key.Merchant {
+					return nil, ErrImportSourceIncomplete
+				}
+				if err := add("cbt_parent", parent.ID, v.UP.ID); err != nil {
+					return nil, err
+				}
+			}
+			for _, alias := range v.Aliases {
+				if err := addAlias(alias, v.UP.ID); err != nil {
+					return nil, err
+				}
+			}
+		}
+	default:
+		return nil, ErrImportSourceIncomplete
+	}
+	return claims, nil
+}
+
+// Only accept phase-1 completed-migration evidence, not a matching title or
+// a caller-provided Family string. Every old mapping must still be represented
+// in the candidate's current verified variants and parent identities.
+func importMigrationMatches(source ImportSource, migration *ImportSourceMigration) bool {
+	if migration == nil || source.Key.Model != "up" || migration.Site != "CBT" ||
+		!listingID.MatchString(migration.LegacyParent) || !strings.HasPrefix(migration.LegacyParent, "CBT") ||
+		len(migration.Variants) < 2 || len(migration.Variants) > 100 {
+		return false
+	}
+	seenOld, seenUP, seenParent := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, v := range migration.Variants {
+		old := v.Variation.String()
+		if !importIdentityNumber.MatchString(old) || seenOld[old] || seenUP[v.UP] || seenParent[v.Parent] ||
+			v.Status != "completed" || v.Completed == nil || v.Completed.IsZero() || v.Parent == migration.LegacyParent {
+			return false
+		}
+		found := false
+		for _, current := range source.Variants {
+			if current.UP.ID != v.UP {
+				continue
+			}
+			for _, parent := range current.Parents {
+				if parent.ID == v.Parent {
+					found = true
+				}
+			}
+		}
+		if !found {
+			return false
+		}
+		seenOld[old], seenUP[v.UP], seenParent[v.Parent] = true, true, true
+	}
+	return true
+}
+
+// commitImportIdentity is an internal transaction boundary, not an import
+// endpoint. The caller in a later phase must perform authoritative readback,
+// asset verification and conversion, and provide a transaction-local insert.
+// The factory is never invoked for an already imported product. It must not
+// make remote calls or commit its own transaction.
+func (s *Service) commitImportIdentity(ctx context.Context, owner, store string, source ImportSource, checks map[string]importLegacyCheck,
+	create func(context.Context, pgx.Tx) (string, error),
+) (importIdentityResult, error) {
+	if source.Key.Owner != owner || !validUUID(store) {
+		return importIdentityResult{}, ErrStoreNotFound
+	}
+	claims, err := importSourceClaims(source)
+	if err != nil {
+		return importIdentityResult{}, err
+	}
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return importIdentityResult{}, err
+	}
+	defer tx.Rollback(ctx)
+	// Lock the authenticated merchant connection for all identity writers.
+	// The seller is globally unique; no network calls under this row lock.
+	var merchant string
+	err = tx.QueryRow(ctx, `SELECT seller_id FROM app.meli_store_connections
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND status='connected'
+ AND marketplaces_status='verified' AND access_token_expires_at > now()
+ FOR UPDATE`, store, owner).Scan(&merchant)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && merchant != source.Key.Merchant) {
+		return importIdentityResult{}, ErrStoreNotFound
+	}
+	if err != nil {
+		return importIdentityResult{}, err
+	}
+
+	evidence := map[string]*ImportSourceMigration{}
+	if source.Key.Model == "up" {
+		roots, err := unresolvedImportRoots(ctx, tx, owner, merchant)
+		if err != nil {
+			return importIdentityResult{}, err
+		}
+		if len(roots) != len(checks) {
+			return importIdentityResult{}, ErrImportHistoryRequired
+		}
+		for _, root := range roots {
+			check, ok := checks[root]
+			if !ok || check.notStarted == (check.migrated != nil) {
+				return importIdentityResult{}, ErrImportHistoryRequired
+			}
+			if check.notStarted {
+				if source.Migration != nil && source.Migration.LegacyParent == root {
+					return importIdentityResult{}, ErrImportHistoryRequired
+				}
+				continue
+			}
+			old := *check.migrated
+			if old.Key.Owner != owner || old.Key.Merchant != merchant || old.Migration == nil ||
+				old.Migration.LegacyParent != root || !importMigrationMatches(old, old.Migration) {
+				return importIdentityResult{}, ErrImportHistoryRequired
+			}
+			if _, err := importSourceClaims(old); err != nil {
+				return importIdentityResult{}, err
+			}
+			if old.Key == source.Key {
+				if !importMigrationMatches(source, old.Migration) {
+					return importIdentityResult{}, ErrImportHistoryRequired
+				}
+				evidence[root] = old.Migration
+			} else {
+				// Different current Family cannot overlap any source variant or
+				// CBT parent; if the remote snapshot changed, reject it.
+				for _, v := range old.Migration.Variants {
+					for _, claim := range claims {
+						if (claim.kind == "siteless" && claim.value == v.UP) ||
+							(claim.kind == "cbt_parent" && claim.value == v.Parent) {
+							return importIdentityResult{}, ErrImportHistoryRequired
+						}
+					}
+				}
+			}
+		}
+		if source.Migration != nil {
+			if !importMigrationMatches(source, source.Migration) {
+				return importIdentityResult{}, ErrImportHistoryRequired
+			}
+			if check, exists := checks[source.Migration.LegacyParent]; exists &&
+				(check.notStarted || check.migrated == nil || check.migrated.Key != source.Key) {
+				return importIdentityResult{}, ErrImportHistoryRequired
+			}
+			evidence[source.Migration.LegacyParent] = source.Migration
+		}
+		for root := range evidence {
+			claims = append(claims, importIdentityClaim{"legacy", root, ""})
+		}
+	} else if len(checks) != 0 {
+		return importIdentityResult{}, ErrImportHistoryRequired
+	}
+
+	productID := ""
+	for _, claim := range claims {
+		var existing, up string
+		err := tx.QueryRow(ctx, `SELECT own_product_id::text,siteless_up_id
+ FROM app.meli_import_identities
+ WHERE owner_user_id=$1::uuid AND merchant_id=$2 AND identity_kind=$3 AND identity_value=$4`,
+			owner, merchant, claim.kind, claim.value).Scan(&existing, &up)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return importIdentityResult{}, err
+		}
+		if up != claim.up || (productID != "" && productID != existing) {
+			return importIdentityResult{}, ErrImportIdentityConflict
+		}
+		productID = existing
+	}
+	created := false
+	if productID == "" {
+		if create == nil {
+			return importIdentityResult{}, ErrImportSourceIncomplete
+		}
+		productID, err = create(ctx, tx)
+		if err != nil {
+			return importIdentityResult{}, err
+		}
+		if !validUUID(productID) {
+			return importIdentityResult{}, ErrImportSourceIncomplete
+		}
+		created = true
+	}
+	// Lock the owned product against deletion, and do not alter its fields,
+	// timestamps, revision or source_product_id on a repeat import.
+	var locked string
+	err = tx.QueryRow(ctx, `SELECT id::text FROM app.own_products
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR KEY SHARE`, productID, owner).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return importIdentityResult{}, ErrImportIdentityConflict
+	}
+	if err != nil {
+		return importIdentityResult{}, err
+	}
+	if source.Key.Model == "up" {
+		var other bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.meli_import_identities
+ WHERE owner_user_id=$1::uuid AND merchant_id=$2 AND own_product_id=$3::uuid
+ AND identity_kind='family' AND identity_value<>$4)`, owner, merchant, productID, source.Key.ID).Scan(&other); err != nil {
+			return importIdentityResult{}, err
+		}
+		if other {
+			return importIdentityResult{}, ErrImportIdentityConflict
+		}
+	}
+	for _, claim := range claims {
+		var proof any
+		if e := evidence[claim.value]; claim.kind == "legacy" && e != nil {
+			raw, err := json.Marshal(e)
+			if err != nil {
+				return importIdentityResult{}, err
+			}
+			proof = string(raw)
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO app.meli_import_identities AS i
+ (owner_user_id,merchant_id,identity_kind,identity_value,own_product_id,siteless_up_id,migration_evidence)
+ VALUES ($1::uuid,$2,$3,$4,$5::uuid,$6,$7::jsonb)
+ ON CONFLICT (owner_user_id,merchant_id,identity_kind,identity_value) DO UPDATE
+ SET migration_evidence=COALESCE(i.migration_evidence,EXCLUDED.migration_evidence)
+ WHERE i.own_product_id=EXCLUDED.own_product_id AND i.siteless_up_id=EXCLUDED.siteless_up_id`,
+			owner, merchant, claim.kind, claim.value, productID, claim.up, proof)
+		if err != nil {
+			return importIdentityResult{}, err
+		}
+		if tag.RowsAffected() != 1 {
+			return importIdentityResult{}, ErrImportIdentityConflict
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return importIdentityResult{}, err
+	}
+	return importIdentityResult{productID, created}, nil
+}
