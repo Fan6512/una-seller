@@ -402,4 +402,27 @@ func TestBillingCollectionTargetsFairlyInterleaveScopes(t *testing.T) {
 	if counts["MLB"] != 5 || counts["MLM"] != 5 {
 		t.Fatalf("global ten-order budget was not fairly shared: %+v", counts)
 	}
+	// A scope that was just scheduled should yield the next pass to a scope
+	// whose due orders have not yet consumed this collector's budget.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_orders o SET expected_profit_billing_attempt=jsonb_build_object(
+		'evidence',`+expectedProfitEvidence+`, 'state','pending','retry_unix',$3::bigint)
+		WHERE o.store_id=$1::uuid AND o.order_id=$2`, store, "31000", now.Unix()+int64(2*time.Hour/time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	nextTargets, err := s.billingCollectionTargets(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nextTargets) != billing.MaxBatch {
+		t.Fatalf("next pass batch size=%d, want %d", len(nextTargets), billing.MaxBatch)
+	}
+	for i, target := range nextTargets {
+		want := "MLM"
+		if i >= 6 {
+			want = "MLB"
+		}
+		if target.scope.Site != want {
+			t.Fatalf("least-recently scheduled scope order[%d]=%s, want %s", i, target.scope.Site, want)
+		}
+	}
 }
