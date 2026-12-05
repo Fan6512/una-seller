@@ -224,6 +224,17 @@ func reusableBillingPreview(t billingCollectionTarget) *BillingOrderPreview {
 	return &snap.Preview
 }
 
+// Stop before reserving a new batch or relation attempt when the remaining
+// pass budget cannot cover a normal provider read. Existing work and due
+// timestamps are left intact for the next five-minute pass.
+func billingPassCanStart(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	deadline, ok := ctx.Deadline()
+	return !ok || time.Until(deadline) >= 15*time.Second
+}
+
 func (s *Service) refreshBillingEstimates(ctx context.Context, now time.Time) error {
 	return s.refreshBillingEstimatesPass(ctx, now, &billingPassStats{})
 }
@@ -268,7 +279,8 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 		return err
 	}
 	var ready, fresh []billingCollectionWork
-	retry := now.Add(billing.Interval).Unix()
+	// Reserve the original two-hour failure/crash backoff before provider I/O.
+	retry := now.Add(billing.RetryInterval).Unix()
 	for _, t := range targets {
 		a := billingCollectionAttempt{}
 		if json.Unmarshal(t.attempt, &a) != nil || a.Evidence != t.evidence {
@@ -314,6 +326,9 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 		if ctx.Err() != nil {
 			return errors.Join(passErr, ctx.Err())
 		}
+		if !billingPassCanStart(ctx) {
+			return passErr
+		}
 		batch, reserveErr := s.reserveBillingCollectionBatch(ctx, group, retry)
 		if reserveErr != nil {
 			stats.persistenceFailed = true
@@ -342,7 +357,7 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 			}
 		}
 		if readErr != nil {
-			cleanupErr := s.finishBillingCollectionFailure(ctx, batch, false, sent, readErr)
+			cleanupErr := s.finishBillingCollectionFailure(ctx, batch, false, sent, readErr, now)
 			passErr = errors.Join(passErr, readErr, cleanupErr)
 			if cleanupErr != nil || ctx.Err() != nil {
 				return passErr
@@ -379,6 +394,9 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 		if ctx.Err() != nil {
 			return errors.Join(passErr, ctx.Err())
 		}
+		if !billingPassCanStart(ctx) {
+			return passErr
+		}
 		t := w.target
 		w.attempt.RelationAttempts++
 		w.attempt.RetryUnix = retry
@@ -391,7 +409,7 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 			return s.probeBillingByPack(read, t.owner, t.store, t.scope, t.pack, w.attempt.Preview)
 		})
 		if err != nil {
-			cleanupErr := s.finishBillingCollectionFailure(ctx, []billingCollectionWork{w}, true, sent, err)
+			cleanupErr := s.finishBillingCollectionFailure(ctx, []billingCollectionWork{w}, true, sent, err, now)
 			passErr = errors.Join(passErr, err, cleanupErr)
 			if cleanupErr != nil || ctx.Err() != nil || billingRelationShouldStop(err) {
 				return passErr
@@ -491,7 +509,7 @@ func billingCollectionFailureReason(cause error) (reason string, refundable bool
 
 // Return only persistence errors. The caller retains the provider error and
 // must stop the pass if durable failure accounting could not be recorded.
-func (s *Service) finishBillingCollectionFailure(ctx context.Context, works []billingCollectionWork, relation, sent bool, cause error) error {
+func (s *Service) finishBillingCollectionFailure(ctx context.Context, works []billingCollectionWork, relation, sent bool, cause error, now time.Time) error {
 	reason, refundable := billingCollectionFailureReason(cause)
 	// A separate bounded cleanup context also records timeouts/cancellation.
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -503,6 +521,12 @@ func (s *Service) finishBillingCollectionFailure(ctx context.Context, works []bi
 		}
 		if !sent && refundable && *count > 0 {
 			*count--
+			// A local admission interruption did not reach the provider.
+			// Retry on the next normal pass, but keep rate-limit backoff.
+			var limited *OrderRateLimitError
+			if !errors.As(cause, &limited) {
+				w.attempt.RetryUnix = now.Add(billing.Interval).Unix()
+			}
 		}
 		w.attempt.Reason = reason
 		finish := *count >= billing.MaxAttempts
@@ -526,6 +550,8 @@ func billingPassResult(stats billingPassStats, err error) string {
 		return "unavailable"
 	case stats.lockBusy:
 		return "lock_busy"
+	case stats.targets > 0 && stats.done+stats.review == 0:
+		return "deferred"
 	default:
 		return "ok"
 	}

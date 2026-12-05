@@ -178,8 +178,13 @@ func TestBillingPassResult(t *testing.T) {
 		err   error
 		want  string
 	}{
-		{"ok", billingPassStats{done: 2}, nil, "ok"},
+		{"ok", billingPassStats{targets: 2, done: 2}, nil, "ok"},
+		{"empty", billingPassStats{}, nil, "ok"},
+		{"some_deferred_with_progress", billingPassStats{targets: 2, done: 1}, nil, "ok"},
+		{"all_deferred", billingPassStats{targets: 10}, nil, "deferred"},
 		{"busy", billingPassStats{lockBusy: true}, nil, "lock_busy"},
+		{"busy_precedes_deferred", billingPassStats{targets: 10, lockBusy: true}, nil, "lock_busy"},
+		{"persistence_precedes_deferred", billingPassStats{targets: 10, persistenceFailed: true}, providerErr, "persistence_failed"},
 		{"unavailable", billingPassStats{targets: 2}, providerErr, "unavailable"},
 		{"partial_done", billingPassStats{targets: 2, done: 1}, providerErr, "partial"},
 		{"partial_review", billingPassStats{targets: 2, review: 1}, providerErr, "partial"},
@@ -191,4 +196,29 @@ func TestBillingPassResult(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBillingPassRemainingBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		if !billingPassCanStart(ctx) {
+			t.Fatal("20 seconds should allow new work")
+		}
+		time.Sleep(5 * time.Second)
+		if !billingPassCanStart(ctx) {
+			t.Fatal("exactly 15 seconds should allow new work")
+		}
+		time.Sleep(time.Millisecond)
+		if billingPassCanStart(ctx) {
+			t.Fatal("less than 15 seconds must defer new work")
+		}
+		cancel()
+		if billingPassCanStart(ctx) {
+			t.Fatal("cancelled pass must not start new work")
+		}
+		if !billingPassCanStart(context.Background()) {
+			t.Fatal("context without a deadline should retain existing behavior")
+		}
+	})
 }

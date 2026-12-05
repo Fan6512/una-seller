@@ -136,7 +136,7 @@ Go 服务可执行文件更新前备份上一版；需要回滚时恢复对应�
 仅在批准合并及生产升级后执行；不复制覆盖现有私有 env。顺序固定：备份与角色/锁检查 → 使用批准版本的 `api migrate` 应用 0023/0024/0025 → 两个采集开关均关闭启动 API 并核验健康及授权读写 → 单独启用 FX → 核验锁定汇率和缺失日回填 → 再启用 Billing。实际部署用同一服务的配置及运行角色，核对 0023 私有表读写权限；不得为解决权限错误开放匿名/客户端访问。使用 Session Pooler/Direct 连接，不使用 Transaction Pooler 运行持有会话 advisory lock 的 Billing collector。
 
 - `UNA_SELLER_DAILY_FX_ENABLED=1`：30分钟采集，订单北京日固定参考汇率，先写不覆盖；默认关闭。核对真实提供方连通和已锁定行。
-- `UNA_SELLER_BILLING_COLLECTOR_ENABLED=1`：默认关闭；必须有已配置 OAuth，当前每2小时一轮、单 scope 最多10单。观察 `collector.meli.billing pass result=... targets=... done=... review=... deferred=...` 脱敏日志、429退避、401风险及订单/首页一致性。
+- `UNA_SELLER_BILLING_COLLECTOR_ENABLED=1`：默认关闭；必须有已配置 OAuth。#184 / #188 候选现行规范为启动即执行、首次定时轮次 5 分钟 + 37 秒，随后每 5 分钟检查到期任务；跨 scope 公平选取，每轮全局最多 10 单、2 分钟预算，同一 scope 独立合批；新 Billing 批次或 relation 订单启动前剩余不足 15 秒则延后。真实失败、429（含未发送共享冷却）和不确定崩溃预留保留 2 小时退避，明确未发送的本地 busy/中断退款并于下一正常周期重试。共享门禁仍遵守 Retry-After，不重置历史 retry_unix。观察 `collector.meli.billing pass result=... targets=... done=... review=... deferred=... retries=...` 脱敏日志（ok / partial / deferred / unavailable / persistence_failed / lock_busy）、429 退避、401 风险、目标查询耗时、前台延迟及订单/首页一致性。此处为候选规范，不代表已完成生产升级。
 - 任一阶段失败暂停下一步；可单独关闭采集模块，保留已保存记录。未人工完成 Windows GUI 验收前不标记正式发布通过。上述开关的生产启用需明确批准。
 
 **0023 权限说明：** 汇率是公共参考数据，但该表是后端私有且首次锁定后不可被客户端改写的财务输入。迁移刻意撤销 PUBLIC、anon、authenticated 及 service_role 的显式表权限并启用 RLS；不是遗漏授权。后端数据库运行角色应为适当的表所有者/获准私有角色，部署前用实际 DSN 验证读写能力；不要为了客户端读取而开放该表。正常 API 汇总仍由后端授权读取。此次仅说明既有权限设计，不变更迁移 SQL。
