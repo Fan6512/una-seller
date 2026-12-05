@@ -174,7 +174,7 @@ export default function OrderActualProfitPanel({ order, scope, disabled }: {
   return <section className="orders-detail-block orders-finance-panel" aria-label={ready ? "已核实订单利润" : "订单利润待补齐"}>
     <div className="orders-finance-heading">
       <div>
-        <h4>{ready ? "已核实订单利润（人民币）" : "订单利润（待补齐）"}</h4>
+        <h4>{ready ? "已核实订单利润（人民币）" : "订单利润（人民币）"}</h4>
         <span className="orders-finance-source">Seller Center 净收益</span>
         {observedAt && <span className="orders-finance-source">核对时间 · {observedAt}</span>}
       </div>
