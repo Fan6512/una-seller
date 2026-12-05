@@ -41,13 +41,13 @@ type billingCollectionWork struct {
 
 type billingPassStats struct {
 	targets, done, review, retries int
-	lockBusy                       bool
+	lockBusy, persistenceFailed    bool
 }
 
 // Select one bounded global batch fairly across every eligible scope. Each
 // scope is ranked independently, with recent scheduling used to break ties.
-// Provider calls are
-// still grouped by scope below; no full-account export or per-order polling.
+// Provider calls are still grouped by scope below; no full-account export
+// or per-order polling.
 func (s *Service) billingCollectionTargets(ctx context.Context, now time.Time) ([]billingCollectionTarget, error) {
 	rows, err := s.db.Query(ctx, `WITH candidates AS (
 	SELECT c.owner_user_id::text AS owner_id,o.store_id::text AS store_id,o.site_id,o.logistic_type,
@@ -105,6 +105,8 @@ type billingCollectionScopeKey struct {
 
 // Keep the global ten-order budget, but preserve one official Billing batch
 // per authorized store/site/logistics scope and retain first-seen fairness.
+// The existing authorization lookup resolves one child seller per scope;
+// ambiguous mappings must fail the full batch's authorization check.
 func groupBillingCollectionWorks(works []billingCollectionWork) [][]billingCollectionWork {
 	indexes := make(map[billingCollectionScopeKey]int)
 	groups := make([][]billingCollectionWork, 0)
@@ -132,7 +134,12 @@ type billingCollectionQueryer interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-func saveBillingCollectionState(ctx context.Context, q billingCollectionQueryer, w billingCollectionWork, finish bool, net *BillingEstimatedUSDNet) error {
+func saveBillingCollectionState(ctx context.Context, q billingCollectionQueryer, w billingCollectionWork, finish bool, net *BillingEstimatedUSDNet) (resultErr error) {
+	defer func() {
+		if resultErr != nil && !errors.Is(resultErr, ErrOrderAuthorizationChanged) && w.stats != nil {
+			w.stats.persistenceFailed = true
+		}
+	}()
 	t := w.target
 	raw, err := json.Marshal(w.attempt)
 	if err != nil {
@@ -309,6 +316,7 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 		}
 		batch, reserveErr := s.reserveBillingCollectionBatch(ctx, group, retry)
 		if reserveErr != nil {
+			stats.persistenceFailed = true
 			return errors.Join(passErr, reserveErr)
 		}
 		if len(batch) == 0 {
@@ -385,7 +393,7 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 		if err != nil {
 			cleanupErr := s.finishBillingCollectionFailure(ctx, []billingCollectionWork{w}, true, sent, err)
 			passErr = errors.Join(passErr, err, cleanupErr)
-			if cleanupErr != nil || ctx.Err() != nil {
+			if cleanupErr != nil || ctx.Err() != nil || billingRelationShouldStop(err) {
 				return passErr
 			}
 			continue
@@ -453,6 +461,16 @@ func retryBillingBusy[T any](ctx context.Context, stats *billingPassStats, read 
 	return result, sent, err
 }
 
+// Relationship reads are per-order. A systemic outage must not spend the
+// remaining orders' relation budgets; scope-local failures and shared
+// busy/rate-limit deferrals retain the existing continuation policy.
+func billingRelationShouldStop(err error) bool {
+	var platform ListingPlatformError
+	return errors.Is(err, ErrListingTransport) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &platform) && platform >= 500 && platform <= 599)
+}
+
 // A cancelled busy retry keeps its refund eligibility but reports interruption
 // rather than attributing a shutdown to continued lock contention.
 func billingCollectionFailureReason(cause error) (reason string, refundable bool) {
@@ -498,16 +516,26 @@ func (s *Service) finishBillingCollectionFailure(ctx context.Context, works []bi
 	return nil
 }
 
+func billingPassResult(stats billingPassStats, err error) string {
+	switch {
+	case stats.persistenceFailed:
+		return "persistence_failed"
+	case err != nil && stats.done+stats.review > 0:
+		return "partial"
+	case err != nil:
+		return "unavailable"
+	case stats.lockBusy:
+		return "lock_busy"
+	default:
+		return "ok"
+	}
+}
+
 func (s *Service) RunBillingCollector(ctx context.Context, logger *log.Logger) {
 	billing.Run(ctx, logger, func(pass context.Context, now time.Time) error {
 		stats := billingPassStats{}
 		err := s.refreshBillingEstimatesPass(pass, now, &stats)
-		result := "ok"
-		if err != nil {
-			result = "unavailable"
-		} else if stats.lockBusy {
-			result = "lock_busy"
-		}
+		result := billingPassResult(stats, err)
 		// Only aggregate counts and a fixed status; no identifiers or raw errors.
 		logger.Printf("%s pass result=%s targets=%d done=%d review=%d deferred=%d retries=%d",
 			billing.ID, result, stats.targets, stats.done, stats.review, stats.targets-stats.done-stats.review, stats.retries)
