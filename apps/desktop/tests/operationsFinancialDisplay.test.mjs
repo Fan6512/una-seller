@@ -20,9 +20,9 @@ test("sales, confirmed profit and billing estimates remain separate", () => {
   const [revenue, confirmed, estimated] = operationsFinancialCards(sales, "2026-12-05");
   assert.deepEqual([revenue.value, confirmed.value, estimated.value],
     ["USD 128.50", "¥52.30", "¥76.80"]);
-  assert.equal(revenue.detail, "已纳入 8/10 笔已付款订单 · 待核实 2");
-  assert.match(confirmed.detail, /Seller Center · 3 笔/);
-  assert.match(estimated.detail, /自动账单估算 · 4 笔/);
+  assert.equal(revenue.detail, "已纳入 8/10 笔已付款订单 · 销售额待核实 2");
+  assert.match(confirmed.detail, /Seller Center · 3\/10 笔已付款订单/);
+  assert.match(estimated.detail, /自动账单估算 · 4\/10 笔已付款订单/);
 });
 
 test("missing, stale, incomplete and truncated scopes never display fabricated zeroes", () => {
@@ -49,9 +49,9 @@ test("a genuine zero is preserved while absent profit sources stay unavailable",
   }, "2026-12-05");
   assert.equal(revenue.value, "USD 0.00");
   assert.equal(confirmed.value, "—");
-  assert.equal(confirmed.detail, "Seller Center · 0 笔");
+  assert.equal(confirmed.detail, "Seller Center · 0/10 笔已付款订单");
   assert.equal(estimated.value, "—");
-  assert.equal(estimated.detail, "自动账单估算 · 0 笔");
+  assert.equal(estimated.detail, "自动账单估算 · 0/10 笔已付款订单");
 });
 
 test("missing order counts remain unknown rather than becoming zero", () => {

@@ -31,21 +31,21 @@ export function operationsFinancialCards(
       value: available && sales?.amount_usd != null ? "USD " + sales.amount_usd : "—",
       detail: available
         ? "已纳入 " + sales!.included_orders + "/" + sales!.paid_orders + " 笔已付款订单" +
-          (sales!.review_orders > 0 ? " · 待核实 " + sales!.review_orders : "")
+          (sales!.review_orders > 0 ? " · 销售额待核实 " + sales!.review_orders : "")
         : "暂无可用数据",
     },
     {
       id: "confirmed-profit",
       label: "已核实预计利润",
       value: available && sales?.expected_profit_cny != null ? "¥" + sales.expected_profit_cny : "—",
-      detail: available ? "Seller Center · " + (sales!.profit_orders == null ? "待统计" : sales!.profit_orders + " 笔") : "暂无可用数据",
+      detail: available ? "Seller Center · " + (sales!.profit_orders == null ? "待统计" : sales!.profit_orders + "/" + sales!.paid_orders + " 笔已付款订单") : "暂无可用数据",
     },
     {
       id: "billing-estimate",
       label: "账单估算利润",
       value: available && sales?.billing_estimated_profit_cny != null
         ? "¥" + sales.billing_estimated_profit_cny : "—",
-      detail: available ? "自动账单估算 · " + (sales!.billing_estimated_orders == null ? "待统计" : sales!.billing_estimated_orders + " 笔") : "暂无可用数据",
+      detail: available ? "自动账单估算 · " + (sales!.billing_estimated_orders == null ? "待统计" : sales!.billing_estimated_orders + "/" + sales!.paid_orders + " 笔已付款订单") : "暂无可用数据",
     },
   ];
 }
