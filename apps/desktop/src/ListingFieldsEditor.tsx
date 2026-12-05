@@ -413,7 +413,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
       {value.pricing?.basis && <details><summary>查看定价依据</summary><p>
         采购 ¥{value.pricing.basis.purchase_cny}；利润率 {value.pricing.basis.tier?.profit_rate_percent??"—"}%；
         单包裹费 ¥{value.pricing.basis.packing_fee_per_package_cny}；汇率 {value.pricing.basis.fx.rate??"—"}（{value.pricing.basis.fx.source??"—"} / {value.pricing.basis.fx.observation_day??"手动"}）；
-        设置版本 {value.pricing.basis.settings_revision}；算法 {value.pricing.basis.algorithm_version}；计算时间 {value.pricing.basis.calculated_at}
+        计算时间 {value.pricing.basis.calculated_at}
       </p></details>}
       {legacyPurchase && <small className="listing-currency-legacy" role="status">
         历史采购成本 {value.purchase_price}（{value.purchase_currency || "币种未确认"}）。核实实际人民币金额后再填写。

@@ -128,7 +128,7 @@ export default function ProductPricingSettingsPage() {
       });
       setSettings(result);
       setDraft(fromSettings(result));
-      setNotice("账户级商品定价设置已保存。自动目标净回款计算将在打包费计费单位确认后接入。");
+      setNotice("已保存。仅影响采集箱中的自动模式商品。");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "商品定价设置保存失败");
     } finally {
@@ -140,24 +140,22 @@ export default function ProductPricingSettingsPage() {
     <div className="page-heading">
       <div>
         <h1>商品定价</h1>
-        <p>账户级打包费、阶梯利润率与汇率设置。自动计算接通后，只影响采集箱内的自动模式商品。</p>
+        <p>设置默认单包裹费、阶梯利润率和汇率；仅影响采集箱中的自动模式商品。</p>
       </div>
     </div>
     {error && <p className="account-message error" role="alert">{error}</p>}
     {notice && <p className="account-message" role="status">{notice}</p>}
     <section className="account-card" aria-label="账户级定价规则">
       <div className="product-pricing-card-heading">
-        <div><h2>账户级定价规则</h2><p>不同用户独立保存；设置不会自动改写已转入产品箱或已刊登商品。</p></div>
-        <span className="product-pricing-revision">版本 {settings?.revision ?? "—"}</span>
+        <div><h2>账户级定价规则</h2><p>已转入产品箱的商品保留原有价格快照。</p></div>
       </div>
       {loading ? <p className="account-help">正在读取商品定价设置…</p> : <>
         <div className="product-pricing-settings-grid">
           <label className="account-field">
-            全局打包费（CNY）
+            默认单包裹费（CNY）
             <input inputMode="decimal" value={draft.package_fee_cny}
               onChange={event => setDraft(current => ({ ...current, package_fee_cny: event.target.value }))}
               placeholder="没有打包费请填 0" disabled={saving} />
-            <small>当前计费单位尚待确认；确认前只保存设置，不参与自动目标净回款计算。</small>
           </label>
           <label className="account-field">
             汇率方式
@@ -186,7 +184,7 @@ export default function ProductPricingSettingsPage() {
           </div>
         </div>
         <div className="product-pricing-tier-heading">
-          <div><h3>阶梯利润率</h3><p>按纯采购价格匹配；下限包含、上限不包含。最后一档上限留空表示无上限。</p></div>
+          <div><h3>阶梯利润率</h3><p>按采购价匹配；下限包含、上限不包含，最后一档可不设上限。</p></div>
           <button type="button" onClick={addTier} disabled={saving}>＋ 添加档位</button>
         </div>
         {!draft.tiers.length ? <div className="product-pricing-empty">尚未设置利润率档位。添加第一档并从 ¥0 开始。</div>
@@ -214,9 +212,8 @@ export default function ProductPricingSettingsPage() {
             </div>)}
           </div>}
         <div className="product-pricing-actions">
-          <span>档位数量不设固定上限；保存时校验连续、不重叠及利润率小于 100%。</span>
           <button type="button" className="product-pricing-save" onClick={() => void save()} disabled={saving || !settings}>
-            {saving ? "正在保存…" : "保存商品定价设置"}
+            {saving ? "保存中…" : "保存设置"}
           </button>
         </div>
       </>}
