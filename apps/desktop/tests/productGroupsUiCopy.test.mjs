@@ -27,7 +27,7 @@ test("AI-03 generates and persists independent group copy steps without selling 
   assert.match(backend, /ProductGroupAIStepMemberTitles/);
   assert.match(backend, /ProductGroupAIStepGroupEnglish/);
   assert.match(backend, /ProductGroupAIStepGroupTranslations/);
-  assert.match(backend, /Return exactly \{\\"description\\":\\"\\"\}/);
+  assert.match(backend, /Return exactly \{"description":""\}/);
   assert.doesNotMatch(backend, /selling_points/);
   assert.match(store, /SaveProductGroupAICandidate/);
   assert.match(store, /expectedInputDigest/);
