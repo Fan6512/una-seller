@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -33,10 +34,17 @@ const (
 )
 
 var (
-	isolatedDBOnce sync.Once
-	isolatedDBDSN  string
-	isolatedDBErr  error
+	isolatedDBOnce  sync.Once
+	isolatedDBDSN   string
+	isolatedDBErr   error
+	isolatedDBAdmin *pgx.Conn
 )
+
+type isolatedDatabasePlan struct {
+	base     string
+	name     string
+	recreate bool
+}
 
 func testDatabase(t *testing.T) (context.Context, PostgresInbox) {
 	t.Helper()
@@ -58,6 +66,20 @@ func testDatabase(t *testing.T) (context.Context, PostgresInbox) {
 	return ctx, PostgresInbox{DB: db}
 }
 
+const (
+	isolatedDatabaseSuffix = "_notifications"
+	isolatedDatabaseMaxLen = 63
+	isolatedDatabaseLock   = "una_seller_notifications_test_guard"
+	isolatedDatabaseOwner  = "public.una_seller_test_database"
+)
+
+var (
+	isolatedDatabaseNamePattern  = regexp.MustCompile(`^[a-z][a-z0-9_]*_test$`)
+	isolatedMaintenanceDatabases = map[string]bool{
+		"postgres": true, "template0": true, "template1": true,
+	}
+)
+
 // The discovery scheduler scans every store in the database it opens, so this
 // package must not share the CI database with other packages. Build a private
 // database from TEST_DATABASE_URL once per test process and recreate it on a
@@ -66,32 +88,174 @@ func isolatedTestDSN(ctx context.Context, dsn string) (string, error) {
 	isolatedDBOnce.Do(func() {
 		cfg, err := pgx.ParseConfig(dsn)
 		if err != nil {
+			isolatedDBErr = errors.New("TEST_DATABASE_URL cannot be parsed")
+			return
+		}
+		plan, err := planIsolatedDatabase(cfg, os.Getenv("TEST_RESTART_PHASE"))
+		if err != nil {
 			isolatedDBErr = err
 			return
 		}
-		name := pgx.Identifier{cfg.Database + "_notifications"}.Sanitize()
-		if phase := os.Getenv("TEST_RESTART_PHASE"); phase != "down" && phase != "after" {
-			admin := cfg.Copy()
-			admin.Database = "postgres"
-			conn, err := pgx.ConnectConfig(ctx, admin)
-			if err != nil {
-				isolatedDBErr = err
-				return
-			}
-			defer conn.Close(ctx)
-			if _, err = conn.Exec(ctx, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)"); err != nil {
-				isolatedDBErr = err
-				return
-			}
-			if _, err = conn.Exec(ctx, "CREATE DATABASE "+name); err != nil {
-				isolatedDBErr = err
-				return
-			}
-		}
-		cfg.Database += "_notifications"
+		adminCfg := cfg.Copy()
+		adminCfg.Database = "postgres"
+		cfg.Database = plan.name
 		isolatedDBDSN = cfg.ConnString()
+		if !plan.recreate {
+			return
+		}
+		admin, err := pgx.ConnectConfig(ctx, adminCfg)
+		if err != nil {
+			isolatedDBErr = fmt.Errorf("connect isolated test administrator: %v", err)
+			return
+		}
+		// The lock stays held for the process lifetime so a second test process
+		// cannot drop this database underneath a running suite.
+		isolatedDBAdmin = admin
+		if err = prepareIsolatedDatabase(ctx, admin, adminCfg, plan); err != nil {
+			isolatedDBErr = err
+		}
 	})
 	return isolatedDBDSN, isolatedDBErr
+}
+
+// planIsolatedDatabase validates the target before any destructive statement.
+// Only a loopback PostgreSQL instance and a dedicated "<name>_test" database
+// may own the derived database.
+func planIsolatedDatabase(cfg *pgx.ConnConfig, phase string) (isolatedDatabasePlan, error) {
+	if cfg == nil {
+		return isolatedDatabasePlan{}, errors.New("TEST_DATABASE_URL is required")
+	}
+	if !localDatabaseHost(cfg.Host) {
+		return isolatedDatabasePlan{}, fmt.Errorf("TEST_DATABASE_URL must target a local PostgreSQL instance, got host %q", cfg.Host)
+	}
+	for _, fallback := range cfg.Fallbacks {
+		if !localDatabaseHost(fallback.Host) {
+			return isolatedDatabasePlan{}, fmt.Errorf("TEST_DATABASE_URL fallback must target a local PostgreSQL instance, got host %q", fallback.Host)
+		}
+	}
+	if phase != "" && phase != "before" && phase != "down" && phase != "after" {
+		return isolatedDatabasePlan{}, fmt.Errorf("invalid TEST_RESTART_PHASE %q", phase)
+	}
+	name, err := isolatedDatabaseName(cfg.Database)
+	if err != nil {
+		return isolatedDatabasePlan{}, err
+	}
+	return isolatedDatabasePlan{base: cfg.Database, name: name,
+		recreate: phase != "down" && phase != "after"}, nil
+}
+
+func localDatabaseHost(host string) bool {
+	switch host {
+	case "", "127.0.0.1", "::1", "localhost":
+		return true
+	}
+	// PostgreSQL treats a leading slash as a local Unix socket directory.
+	return strings.HasPrefix(host, "/")
+}
+
+func isolatedDatabaseName(base string) (string, error) {
+	if base == "" {
+		return "", errors.New("TEST_DATABASE_URL must name a dedicated test database")
+	}
+	if isolatedMaintenanceDatabases[base] {
+		return "", fmt.Errorf("refusing to use PostgreSQL maintenance database %q for tests", base)
+	}
+	if strings.HasSuffix(base, isolatedDatabaseSuffix) {
+		return "", fmt.Errorf("database %q already carries the notifications suffix", base)
+	}
+	if strings.Contains(base, "prod") {
+		return "", fmt.Errorf("refusing to use production-looking database %q for tests", base)
+	}
+	if !isolatedDatabaseNamePattern.MatchString(base) {
+		return "", fmt.Errorf("database %q must match [a-z][a-z0-9]*_test", base)
+	}
+	name := base + isolatedDatabaseSuffix
+	if name == base {
+		return "", fmt.Errorf("derived database name duplicates %q", base)
+	}
+	if len(name) > isolatedDatabaseMaxLen {
+		return "", fmt.Errorf("derived database name for %q exceeds %d bytes", base, isolatedDatabaseMaxLen)
+	}
+	return name, nil
+}
+
+// prepareIsolatedDatabase owns the destructive lifecycle. Every guard runs
+// before DROP or CREATE, and a failure leaves the target untouched.
+func prepareIsolatedDatabase(ctx context.Context, admin *pgx.Conn, adminCfg *pgx.ConnConfig, plan isolatedDatabasePlan) error {
+	expected, err := isolatedDatabaseName(plan.base)
+	if err != nil {
+		return err
+	}
+	if plan.name != expected {
+		return fmt.Errorf("refusing database %q: not derived from %q", plan.name, plan.base)
+	}
+	quoted := pgx.Identifier{plan.name}.Sanitize()
+	if _, err = admin.Exec(ctx, "SELECT pg_advisory_lock(hashtext($1),hashtext($2))",
+		isolatedDatabaseLock, plan.name); err != nil {
+		return fmt.Errorf("lock isolated test database: %v", err)
+	}
+	var exists bool
+	if err = admin.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname=$1)",
+		plan.name).Scan(&exists); err != nil {
+		return fmt.Errorf("inspect isolated test database: %v", err)
+	}
+	if !plan.recreate {
+		if !exists {
+			return fmt.Errorf("restart phase requires existing database %q", plan.name)
+		}
+		return nil
+	}
+	if exists {
+		owned, err := isolatedDatabaseOwned(ctx, adminCfg, plan)
+		if err != nil {
+			return err
+		}
+		if !owned {
+			return fmt.Errorf("refusing to drop database %q: not owned by this test harness", plan.name)
+		}
+		if _, err = admin.Exec(ctx, "DROP DATABASE "+quoted+" WITH (FORCE)"); err != nil {
+			return fmt.Errorf("drop isolated test database: %v", err)
+		}
+	}
+	if _, err = admin.Exec(ctx, "CREATE DATABASE "+quoted); err != nil {
+		return fmt.Errorf("create isolated test database: %v", err)
+	}
+	return markIsolatedDatabase(ctx, adminCfg, plan)
+}
+
+func isolatedDatabaseOwned(ctx context.Context, adminCfg *pgx.ConnConfig, plan isolatedDatabasePlan) (bool, error) {
+	cfg := adminCfg.Copy()
+	cfg.Database = plan.name
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return false, fmt.Errorf("inspect isolated database ownership: %v", err)
+	}
+	defer conn.Close(ctx)
+	var owned bool
+	err = conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM "+isolatedDatabaseOwner+" WHERE owner=$1)",
+		plan.base).Scan(&owned)
+	if err != nil {
+		// A missing marker table means the database predates this harness.
+		return false, nil
+	}
+	return owned, nil
+}
+
+func markIsolatedDatabase(ctx context.Context, adminCfg *pgx.ConnConfig, plan isolatedDatabasePlan) error {
+	cfg := adminCfg.Copy()
+	cfg.Database = plan.name
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return fmt.Errorf("mark isolated test database: %v", err)
+	}
+	defer conn.Close(ctx)
+	if _, err = conn.Exec(ctx, "CREATE TABLE IF NOT EXISTS "+isolatedDatabaseOwner+" (owner text PRIMARY KEY)"); err != nil {
+		return fmt.Errorf("mark isolated test database: %v", err)
+	}
+	if _, err = conn.Exec(ctx, "INSERT INTO "+isolatedDatabaseOwner+" (owner) VALUES($1) ON CONFLICT DO NOTHING", plan.base); err != nil {
+		return fmt.Errorf("mark isolated test database: %v", err)
+	}
+	return nil
 }
 
 func seedStores(t *testing.T, ctx context.Context, p PostgresInbox) {
