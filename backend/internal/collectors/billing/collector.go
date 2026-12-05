@@ -9,6 +9,7 @@ import (
 )
 
 const ID = "collector.meli.billing"
+
 // Interval is the normal due-work check, independent of provider failure backoff.
 const Interval = 5 * time.Minute
 const RetryInterval = 2 * time.Hour
