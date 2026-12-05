@@ -29,7 +29,7 @@ test("multi-site progress accumulates scan and detail work", () => {
   ]);
   assert.equal(progress.scanning, true);
   assert.equal(progress.processing, true);
-  assert.ok(Math.abs(progress.ratio - 0.184) < 1e-10);
+  assert.ok(Math.abs(progress.ratio - 0.4525) < 1e-10);
   assert.equal(listingSyncCountLabel(progress), "发现 180/200 · 处理 1/200");
 });
 
@@ -52,7 +52,7 @@ test("aggregate retains discovery contribution after all scans complete", () => 
   assert.equal(progress.scanning, false);
   assert.equal(progress.current, 55);
   assert.equal(progress.total, 180);
-  assert.ok(Math.abs(progress.ratio - 80 / 180) < 1e-10);
+  assert.ok(Math.abs(progress.ratio - 117.5 / 180) < 1e-10);
 });
 
 test("mixed-phase aggregate progress stays below 100 percent until the run completes", () => {
@@ -62,7 +62,7 @@ test("mixed-phase aggregate progress stays below 100 percent until the run compl
   ]);
   assert.equal(progress.scanning, true);
   assert.equal(progress.current, 200);
-  assert.equal(progress.ratio, 0.6);
+  assert.equal(progress.ratio, 0.75);
 });
 
 test("regression: aggregate progress must not fall when the last scan finishes", () => {
@@ -82,8 +82,8 @@ test("regression: a failed incomplete scan is not an executing scan", () => {
 
 test("single scope transition preserves progress and only completion reaches 100", () => {
   const item = { state: "running", scan_complete: false, discovered: 100, processed: 0, total: 100 };
-  assert.equal(listingSyncTaskPercent(item), 20);
-  assert.equal(listingSyncTaskPercent({ ...item, scan_complete: true }), 20);
+  assert.equal(listingSyncTaskPercent(item), 50);
+  assert.equal(listingSyncTaskPercent({ ...item, scan_complete: true }), 50);
   assert.equal(listingSyncTaskPercent({ ...item, scan_complete: true, processed: 100 }), 99);
   assert.equal(listingSyncTaskPercent({ ...item, state: "completed", scan_complete: true, processed: 100 }), 100);
   assert.equal(listingSyncTaskPercent({ ...item, total: null }), null);
@@ -97,7 +97,7 @@ test("failed scope remains in denominator and does not set active phase", () => 
   assert.equal(progress.total, 200);
   assert.equal(progress.processing, true);
   assert.equal(progress.scanning, false);
-  assert.ok(Math.abs(progress.ratio - 0.36) < 1e-10);
+  assert.ok(Math.abs(progress.ratio - 0.525) < 1e-10);
   assert.equal(listingSyncActivePhaseTitle(progress, true), "部分站点失败，其他站点继续同步");
 });
 
