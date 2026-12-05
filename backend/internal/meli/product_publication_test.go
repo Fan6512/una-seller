@@ -80,7 +80,7 @@ func TestPublicationReservationLocksStoreBeforeProduct(t *testing.T) {
 	scope := publication.ReadbackScope{ParentSellerID: parent, SiteSellerID: child, Site: "MLB", Logistic: "remote"}
 	approval := publicationApproval{parent: parent, child: child, listingType: "gold_pro"}
 	prepared := publication.Prepared{
-		Body: []byte(`{}`),
+		Body:     []byte(`{}`),
 		Variants: []publication.ExpectedVariant{{Key: publication.SingleKey, SKU: "SKU"}},
 	}
 	input := PublicationConfirmation{StoreID: store, Site: "MLB", Revision: revision, TitleMode: publication.PlatformAuto}
