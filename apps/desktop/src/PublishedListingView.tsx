@@ -1,4 +1,5 @@
-import { Fragment, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { publishedCardImageFallbackUrl, publishedCardImageUrl, securePictureUrl } from "./publishedImageSource";
 import { expandedRowEnd, galleryColumns } from "./publishedGalleryLayout";
 import PublishedListingEditor from "./PublishedListingEditor";
 import "./publishedListings.css";
@@ -57,10 +58,7 @@ function variantName(item: Listing, variation?: Variation): string | undefined {
 }
 
 function safePictures(item: Listing, ids?: string[]): Picture[] {
-  const all = (item.pictures || []).filter((pic) => {
-    const url = pic.secure_url || pic.url || "";
-    return url.startsWith("https://");
-  });
+  const all = (item.pictures || []).filter((pic) => Boolean(securePictureUrl(pic)));
   const matched = ids?.length ? all.filter((pic) => pic.id && ids.includes(pic.id)) : [];
   const pictures = matched.length ? matched : all;
   if (!pictures.length && item.secure_thumbnail?.startsWith("https://")) {
@@ -92,13 +90,11 @@ function statusName(status?: string): string {
 }
 
 function thumb(item: Listing): string | undefined {
-  if (item.secure_thumbnail?.startsWith("https://")) return item.secure_thumbnail;
-  const pic = safePictures(item)[0];
-  return pic?.secure_url || pic?.url;
+  return publishedCardImageUrl(item);
 }
 
 function pictureURL(picture: Picture): string | undefined {
-  return picture.secure_url || picture.url;
+  return securePictureUrl(picture);
 }
 
 function SkuGallery({ members }: { members: Listing[] }) {
@@ -141,11 +137,14 @@ function Detail({ group, selected, site, logistic, store, familyMode, onDirtyCha
   </article>;
 }
 
-function CardImage({ url, className = "" }: { url?: string; className?: string }) {
-  const [failed, setFailed] = useState(false);
+function CardImage({ url, fallbackUrl, className = "" }: { url?: string; fallbackUrl?: string; className?: string }) {
+  const [failedSource, setFailedSource] = useState("");
+  useEffect(() => setFailedSource(""), [url, fallbackUrl]);
+  const source = url && url !== failedSource ? url
+    : fallbackUrl && fallbackUrl !== failedSource ? fallbackUrl : undefined;
   return <span className={"published-card-image " + className}>
-    {url && !failed ? <img src={url} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}/> : <span>暂无图片</span>}
+    {source ? <img src={source} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"
+      onError={() => setFailedSource(source)}/> : <span>暂无图片</span>}
   </span>;
 }
 
@@ -248,14 +247,16 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
             return <Fragment key={group.key}>
               <article className={"published-gallery-card" + (group === active ? " selected" : "") + (isExpanded ? " expanded" : "")}>
                 <button type="button" className="published-cover-button" disabled={selectionDisabled} aria-pressed={group === active} onClick={() => select(item)}>
-                  <CardImage key={thumb(item)} url={thumb(item)}/>
+                  <CardImage key={thumb(item)} url={thumb(item)} fallbackUrl={publishedCardImageFallbackUrl(item, thumb(item))}/>
                   <strong className="published-card-title" title={title}>{title}</strong>
                 </button>
                 {mode === "family" && <>
                   <div className="published-variant-preview">
                     {rows.slice(0, 4).map((row) => <button type="button" key={row.key}
                       title={row.name} disabled={selectionDisabled} aria-label={"查看 " + row.name} onClick={() => select(row.fromItem, row.key)}>
-                      <CardImage key={row.pictures[0] && pictureURL(row.pictures[0])} url={row.pictures[0] && pictureURL(row.pictures[0])}/>
+                      <CardImage key={row.pictures[0] && pictureURL(row.pictures[0])}
+                        url={row.pictures[0] && pictureURL(row.pictures[0])}
+                        fallbackUrl={publishedCardImageFallbackUrl(row.fromItem, row.pictures[0] && pictureURL(row.pictures[0]))}/>
                     </button>)}
                     {rows.length > 4 && <span>+{rows.length - 4}</span>}
                   </div>

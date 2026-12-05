@@ -165,49 +165,60 @@ export default function OrderActualProfitPanel({ order, scope, disabled }: {
     }
   }
 
-  return <section className="orders-detail-block" aria-label="订单实际利润">
-    <h4>订单利润（人民币）</h4>
-    <dl className="orders-detail-fields">
-      <dt>订单净收益（USD）</dt>
-      <dd>{data?.net_usd == null ? "待核实" : "USD " + data.net_usd + "（Seller Center 人工核对）"}</dd>
-      <dt>订单创建日固定汇率</dt>
-      <dd>{data?.fx ? data.fx.rate + " · " + data.day + "（参考价 " + data.fx.as_of + "）" : "待获取"}</dd>
-      <dt>1688 采购成本</dt>
-      <dd>{data?.purchase_cny == null ? "待补录" : "¥" + data.purchase_cny}</dd>
-      <dt>打包成本</dt>
-      <dd>{data?.packing_cost_cny == null ? "待补录" : "¥" + data.packing_cost_cny}</dd>
-      <dt>订单利润</dt>
-      <dd><strong>{data?.profit ? "¥" + data.profit.profit_cny : "—"}</strong></dd>
-      <dt>利润率</dt>
-      <dd>{data?.profit?.margin_percent == null ? "—" : data.profit.margin_percent + "%"}</dd>
+  const ready=data?.reason==="ready";
+  const observedAt=data?.net_observed_at && Number.isFinite(Date.parse(data.net_observed_at))
+    ? new Date(data.net_observed_at).toLocaleString("zh-CN",{
+      timeZone:"Asia/Shanghai",year:"numeric",month:"2-digit",day:"2-digit",
+      hour:"2-digit",minute:"2-digit",hourCycle:"h23",
+    }) : "";
+  return <section className="orders-detail-block orders-finance-panel" aria-label={ready ? "已核实订单利润" : "订单利润待补齐"}>
+    <div className="orders-finance-heading">
+      <div>
+        <h4>{ready ? "已核实订单利润（人民币）" : "订单利润（待补齐）"}</h4>
+        <span className="orders-finance-source">Seller Center 净收益</span>
+        {observedAt && <span className="orders-finance-source">核对时间 · {observedAt}</span>}
+      </div>
+      <strong className="orders-finance-result">{data?.profit?"¥"+data.profit.profit_cny:"—"}</strong>
+    </div>
+    <dl className="orders-finance-grid">
+      <div><dt>订单净收益</dt><dd>{data?.net_usd==null?"待核实":"USD "+data.net_usd}</dd></div>
+      <div><dt>订单日汇率</dt><dd>{data?.fx?data.fx.rate+" · "+data.day:"待获取"}</dd></div>
+      <div><dt>采购成本</dt><dd>{data?.purchase_cny==null?"待补录":"¥"+data.purchase_cny}</dd></div>
+      <div><dt>打包成本</dt><dd>{data?.packing_cost_cny==null?"待补录":"¥"+data.packing_cost_cny}</dd></div>
+      <div><dt>利润率</dt><dd>{data?.profit?.margin_percent==null?"—":data.profit.margin_percent+"%"}</dd></div>
     </dl>
-    <p className="orders-muted">{data ? reasons[data.reason] ?? "待核实" : "订单利润尚未读取"}；净收益来源为 Seller Center 当前订单详情的「收款详情 → 总计」，不是商品售价或货件费用小计。</p>
-    {data?.net_observed_at && <p className="orders-muted">净收益核对时间：{new Date(data.net_observed_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}（北京时间）。</p>}
-    {error && <p className="orders-alert" role="alert">{error}{needsRefresh ? "；请刷新后重新核对。" : ""}</p>}
-    <button type="button" className="orders-table-action" disabled={disabled || busy || !path}
-      onClick={() => setRefresh(n => n + 1)}>刷新订单利润</button>
-    {data?.can_edit && !editing && <>
-      <button type="button" className="orders-table-action" disabled={disabled || busy || loading || needsRefresh}
-        onClick={() => openEditor(false)}>{data.net_usd == null ? "录入订单净收益" : "修改订单净收益"}</button>
-      <button type="button" className="orders-table-action" disabled={disabled || busy || loading || needsRefresh}
-        onClick={() => openEditor(true)}>只修改打包成本</button>
-      {data.has_confirmation && <button type="button" className="orders-table-action" disabled={disabled || busy || loading || needsRefresh}
-        onClick={() => void clearNet()}>清除净收益确认</button>}
-    </>}
-    {editing && data?.can_edit && <div>
-      <p className="orders-muted">{costOnly ? "仅修改打包成本，保留已确认的订单净收益。" : "填写 Seller Center 当前订单「收款详情 → 总计」；成本字段可以同时修改。"}</p>
+    <p className="orders-finance-note">按 Seller Center「收款详情 → 总计」核算，不代表平台实际结算或银行到账</p>
+    {data && !ready && <p className="orders-finance-note">{reasons[data.reason]??"待核实"}</p>}
+    {error && <p className="orders-alert" role="alert">{error}{needsRefresh?" · 请刷新后重新核对。":""}</p>}
+    <div className="orders-finance-actions">
+      <button type="button" className="orders-table-action" disabled={disabled || busy || loading || !path}
+        onClick={() => setRefresh(n => n + 1)}>刷新</button>
+      {data?.can_edit && !editing && <>
+        <button type="button" className="orders-table-action" disabled={disabled || busy || loading || needsRefresh}
+          onClick={() => openEditor(false)}>{data.net_usd==null?"录入净收益":"修改净收益"}</button>
+        <button type="button" className="orders-table-action" disabled={disabled || busy || loading || needsRefresh}
+          onClick={() => openEditor(true)}>修改打包成本</button>
+        {data.has_confirmation && <details className="orders-finance-more">
+          <summary>更多</summary>
+          <button type="button" className="orders-table-action" disabled={disabled || busy || loading || needsRefresh}
+            onClick={() => void clearNet()}>清除净收益确认</button>
+        </details>}
+      </>}
+    </div>
+    {editing && data?.can_edit && <div className="orders-finance-editor">
       {!costOnly && <label>Seller Center 总计（USD）
         <input value={net} inputMode="decimal" disabled={busy || disabled}
           onChange={event => setNet(event.target.value)} placeholder="例如 7.90"/>
       </label>}
       <label>打包成本（CNY）
-        <input value={packing} inputMode="decimal" disabled={busy || disabled}
-          onChange={event => setPacking(event.target.value)} placeholder="实际为零填写 0"/>
+        <input value={packing} inputMode="decimal" disabled={busy || disabled} onChange={event => setPacking(event.target.value)} placeholder="0"/>
       </label>
-      <button type="button" className="orders-table-action" disabled={busy || disabled || loading || needsRefresh}
-        onClick={() => void save()}>保存订单利润数据</button>
-      <button type="button" className="orders-table-action" disabled={busy}
-        onClick={() => setEditing(false)}>取消</button>
+      <div className="orders-finance-actions">
+        <button type="button" className="orders-table-action" disabled={busy || disabled || loading || needsRefresh}
+          onClick={() => void save()}>保存</button>
+        <button type="button" className="orders-table-action" disabled={busy}
+          onClick={() => setEditing(false)}>取消</button>
+      </div>
     </div>}
   </section>;
 }

@@ -4,6 +4,7 @@ import type { ListingFields, ListingVariant } from "./listingFields";
 import { pricingReason, detectTitleLanguage, listingTextCount, localizedTitleLimit, preferredTitle } from "./listingFields";
 import { getCBTCategorySuggestions, type AICopyProduct, type CBTCategorySuggestion, type CBTCategoryRules, type CBTAttributeRule } from "./collections";
 import { useEffect, useId, useRef, useState } from "react";
+import { buildVariantCombinationPreview } from "./variantCombinationPreview";
 import { moveGalleryImage, removeDuplicateGalleryLinks, toggleVariantImage, renameVariantAttribute, planSecondaryImageReuse } from "./editorUx";
 import { useOperationFeedback } from "./operationFeedbackContext";
 import { useSiteTitleMode } from "./titleModePreference";
@@ -255,6 +256,25 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     const id=r.value_type==="number_unit"?"":f.value_id||(matches.length===1?String(matches[0].id):"");
     return [r.id,id?"id:"+id:"value:"+canonical,f.unit_id??""];
   })):"");
+  const combinationRows=buildVariantCombinationPreview(variants.map((variant,index)=>{
+    const key=typeof completeKeys[index]==="string"?completeKeys[index]:"";
+    const combination=familyChildRules.map(rule=>{
+      const field=currentSpec(variant,rule);
+      if(!field?.value.trim())return "";
+      const unit=rule.value_type==="number_unit"&&field.unit_id
+        ?unitsFor(rule).find(option=>option.id===field.unit_id)?.name:undefined;
+      return bilingual(field.value.trim())+(unit?" "+bilingual(unit):"");
+    }).filter(Boolean).join(" / ");
+    return {sku:variant.seller_sku.trim()||"SKU "+(index+1),combination:combination||"待补全",key,complete:Boolean(key)};
+  }));
+  const combinationValidCount=combinationRows.filter(row=>row.status==="complete").length;
+  const combinationDuplicateCount=combinationRows.filter(row=>row.status==="duplicate").length;
+  const combinationIncompleteCount=combinationRows.filter(row=>row.status==="incomplete").length;
+  const focusVariant=(index:number)=>{
+    const card=document.getElementById("listing-variant-"+index);
+    card?.scrollIntoView({behavior:"smooth",block:"center"});
+    card?.querySelector<HTMLInputElement>("input")?.focus({preventScroll:true});
+  };
   // These controls have separate identities across modes and languages so an
   // already focused Spanish/Portuguese textarea cannot become the English input.
   const renderTitle=(lang:"en"|"es"|"pt",label:string)=>{
@@ -413,7 +433,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
       {value.pricing?.basis && <details><summary>查看定价依据</summary><p>
         采购 ¥{value.pricing.basis.purchase_cny}；利润率 {value.pricing.basis.tier?.profit_rate_percent??"—"}%；
         单包裹费 ¥{value.pricing.basis.packing_fee_per_package_cny}；汇率 {value.pricing.basis.fx.rate??"—"}（{value.pricing.basis.fx.source??"—"} / {value.pricing.basis.fx.observation_day??"手动"}）；
-        设置版本 {value.pricing.basis.settings_revision}；算法 {value.pricing.basis.algorithm_version}；计算时间 {value.pricing.basis.calculated_at}
+计算时间 {value.pricing.basis.calculated_at}
       </p></details>}
       {legacyPurchase && <small className="listing-currency-legacy" role="status">
         历史采购成本 {value.purchase_price}（{value.purchase_currency || "币种未确认"}）。核实实际人民币金额后再填写。
@@ -516,9 +536,28 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
           + 添加变体
         </button>
       </div>
-      {activeRules&&variants.length>0&&<p className="listing-fields-note">家族共用属性请在 CBT 官方属性中填写。刊登前核对家族名称、类目和商品状态一致。</p>}
-      <p className="listing-fields-note">{!activeRules?"选择 CBT 类目并加载官方规则后可填写 UP 规格。":childRules.length===0?"当前规则未返回 CHILD_PK，保留原始规格，需在刊登前核实。":"官方规格使用英文及官方 ID，中文仅辅助阅读。原始规格不自动提交。"}</p>
-      {variants.length>0&&<p className="listing-fields-note">规格警告不阻止保存工作稿；有未核实项或重复组合时，不代表已通过正式刊登校验，刊登前必须修正。</p>}
+      {!activeRules&&variants.length>0&&<p className="listing-fields-note">先在基础信息中选择类目并读取官方规则。</p>}
+      {activeRules&&childRules.length===0&&variants.length>0&&
+        <p className="listing-fields-note">当前规则未返回可编辑的变体规格。</p>}
+      {familyChildRules.length>0&&variants.length>0&&<details className="listing-variant-preview">
+        <summary>
+          <strong>规格组合预览</strong>
+          <span>有效 {combinationValidCount} · 重复 {combinationDuplicateCount} · 待补全 {combinationIncompleteCount}</span>
+        </summary>
+        <div className="listing-variant-preview-list">
+          {combinationRows.map((row,index)=><button type="button" className="listing-variant-preview-row"
+            key={variants[index].variant_id||"draft-"+index} onClick={()=>focusVariant(index)}
+            aria-label={"定位到 "+row.sku+" 变体"}>
+            <span>{row.sku}</span>
+            <strong>{row.combination}</strong>
+            <em className={"listing-variant-preview-state "+row.status}>
+              {row.status==="duplicate"?"重复":row.status==="complete"?"完整":"待补全"}
+            </em>
+            {row.status==="duplicate"&&row.duplicateOf&&<small>与 SKU {row.duplicateOf} 相同</small>}
+          </button>)}
+        </div>
+        <p className="listing-fields-note">中文仅辅助阅读；提交以官方英文值或属性 ID 为准。</p>
+      </details>}
       {childRules.some(hasChoices)&&<div className="listing-variant-rule-search">
         {childRules.filter(hasChoices).map(rule=><label className="listing-field" key={rule.id}>
           {bilingual(rule.name||rule.id)}{mandatory(rule)&&" · 必填"}
@@ -527,7 +566,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
         </label>)}
       </div>}
       <div className="listing-variant-list">
-        {variants.map((v,i)=><article className="listing-variant-card" key={v.variant_id||"draft-"+i} aria-label={"变体 "+(i+1)}>
+        {variants.map((v,i)=><article id={"listing-variant-"+i} className="listing-variant-card" key={v.variant_id||"draft-"+i} aria-label={"变体 "+(i+1)}>
           <div className="listing-variant-card-heading">
             <strong>{variantLabel(v,i)}</strong>
             <small>来源价格：{v.price? v.price+" "+(v.currency||"币种未确认"):"—"}</small>

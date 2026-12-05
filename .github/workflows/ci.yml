@@ -182,6 +182,34 @@ jobs:
       - name: Verify shared desktop motion invariants
         run: node --test tests/motion.test.mjs
 
+      - name: Verify operations financial display
+        if: hashFiles('apps/desktop/tests/operationsFinancialDisplay.test.mjs') != ''
+        run: node --experimental-strip-types --test tests/operationsFinancialDisplay.test.mjs
+
+      - name: Verify pricing settings copy
+        if: hashFiles('apps/desktop/tests/productPricingUi.test.mjs') != ''
+        run: node --test tests/productPricingUi.test.mjs
+
+      - name: Verify listing sync progress
+        if: hashFiles('apps/desktop/tests/listingSyncProgress.test.mjs') != ''
+        run: node --experimental-strip-types --test tests/listingSyncProgress.test.mjs
+
+      - name: Verify SKU combination preview
+        if: hashFiles('apps/desktop/tests/variantCombinationPreview.test.mjs') != ''
+        run: node --experimental-strip-types --test tests/variantCombinationPreview.test.mjs
+
+      - name: Verify published image source selection
+        if: hashFiles('apps/desktop/tests/publishedImageSource.test.mjs') != ''
+        run: node --experimental-strip-types --test tests/publishedImageSource.test.mjs
+
+      - name: Verify same-group editor copy
+        if: hashFiles('apps/desktop/tests/productGroupsUiCopy.test.mjs') != ''
+        run: node --test tests/productGroupsUiCopy.test.mjs
+
+      - name: Verify product-box save copy
+        if: hashFiles('apps/desktop/tests/ownProductsUiCopy.test.mjs') != ''
+        run: node --test tests/ownProductsUiCopy.test.mjs
+
       - name: TypeScript check and Vite build
         run: npm run build
 
