@@ -27,35 +27,42 @@ type ImportSourceKey struct {
 }
 
 type ImportSourceItem struct {
-	ID           string          `json:"id"`
-	Site         string          `json:"site_id"`
-	Seller       json.Number     `json:"seller_id"`
-	Logistic     string          `json:"user_logistic_type"`
-	Global       string          `json:"cbt_item_id"`
-	Parent       string          `json:"parent_item_id"`
-	UP           string          `json:"user_product_id"`
-	Siteless     string          `json:"siteless_user_product_id"`
-	Family       json.Number     `json:"siteless_family_id"`
-	FamilyName   string          `json:"family_name"`
-	Tags         []string        `json:"tags"`
-	Title        string          `json:"title"`
-	Category     string          `json:"category_id"`
-	Permalink    string          `json:"permalink"`
-	Pictures     json.RawMessage `json:"pictures"`
-	Attributes   json.RawMessage `json:"attributes"`
-	Variations   json.RawMessage `json:"variations"`
-	Price        json.RawMessage `json:"price"`
-	Currency     json.RawMessage `json:"currency_id"`
-	SKU          json.RawMessage `json:"seller_custom_field"`
-	Markets      []importLink    `json:"marketplace_items"`
+	ID         string          `json:"id"`
+	Site       string          `json:"site_id"`
+	Seller     json.Number     `json:"seller_id"`
+	Logistic   string          `json:"user_logistic_type"`
+	Global     string          `json:"cbt_item_id"`
+	Parent     string          `json:"parent_item_id"`
+	UP         string          `json:"user_product_id"`
+	Siteless   string          `json:"siteless_user_product_id"`
+	Family     json.Number     `json:"siteless_family_id"`
+	FamilyName string          `json:"family_name"`
+	SiteFamily json.Number     `json:"family_id"`
+	Status     string          `json:"status"`
+	Tags       []string        `json:"tags"`
+	Title      string          `json:"title"`
+	Category   string          `json:"category_id"`
+	Permalink  string          `json:"permalink"`
+	Pictures   json.RawMessage `json:"pictures"`
+	Attributes json.RawMessage `json:"attributes"`
+	Variations json.RawMessage `json:"variations"`
+	Price      json.RawMessage `json:"price"`
+	Currency   json.RawMessage `json:"currency_id"`
+	SKU        json.RawMessage `json:"seller_custom_field"`
+	Markets    []importLink    `json:"marketplace_items"`
 }
 
 type importLink struct {
-	Item     string      `json:"item_id"`
-	Site     string      `json:"site_id"`
-	Logistic string      `json:"logistic_type"`
-	Seller   json.Number `json:"user_id"`
-	Siteless string      `json:"siteless_user_product_id"`
+	Item         string      `json:"item_id"`
+	Site         string      `json:"site_id"`
+	Logistic     string      `json:"logistic_type"`
+	Seller       json.Number `json:"user_id"`
+	Siteless     string      `json:"siteless_user_product_id"`
+	UP           string      `json:"user_product_id"`
+	Parent       string      `json:"parent_id"`
+	ParentSeller json.Number `json:"parent_user_id"`
+	ParentUP     string      `json:"parent_user_product_id"`
+	SellerID     json.Number `json:"seller_id"`
 }
 
 type ImportSourceUP struct {
@@ -69,21 +76,33 @@ type ImportSourceUP struct {
 	Locale     string          `json:"locale"`
 }
 
+type ImportSourceDescription struct {
+	Plain      *string `json:"plain_text"`
+	Translated *string `json:"translated_plain_text"`
+	Text       *string `json:"text"`
+}
+
 type ImportSourceAlias struct {
-	Item        ImportSourceItem
-	Description string
+	Item                ImportSourceItem
+	Description         string
+	DescriptionEvidence ImportSourceDescription
 }
 
 type ImportSourceVariant struct {
 	UP      ImportSourceUP
+	Parents []ImportSourceItem
 	Aliases []ImportSourceAlias
 }
 
 type ImportSource struct {
-	Key      ImportSourceKey
-	Legacy   *ImportSourceItem
-	Aliases  []ImportSourceAlias
-	Variants []ImportSourceVariant
+	Key       ImportSourceKey
+	Legacy    *ImportSourceItem
+	Aliases   []ImportSourceAlias
+	Variants  []ImportSourceVariant
+	Migration *ImportSourceMigration
+	// The public migration API is forward-only. Before any write, reconcile
+	// existing Legacy identities and the selected batch for this merchant.
+	RequiresLegacyReconciliation bool
 }
 
 // ReadImportSource is a GET-only, internal readback primitive. It creates no
@@ -106,23 +125,7 @@ func (s *Service) ReadImportSource(ctx context.Context, owner, store string, sco
 	if err != nil {
 		return ImportSource{}, err
 	}
-	// Bound cumulative response size in addition to listingGET's per-response cap.
-	total := 0
-	get := func(path string, target any) error {
-		var raw json.RawMessage
-		status, err := s.listingGET(ctx, auth.AccessToken, path, &raw, nil)
-		if err != nil {
-			return err
-		}
-		total += len(raw)
-		if status != http.StatusOK || total > 16<<20 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			return ErrImportSourceIncomplete
-		}
-		if err := json.Unmarshal(raw, target); err != nil {
-			return ErrListingResponse
-		}
-		return nil
-	}
+	get := s.importSourceGetter(ctx, auth.AccessToken)
 	result, err := readImportSource(owner, row.sellerID, auth.Markets, scope, child, itemID, get)
 	if err != nil {
 		return ImportSource{}, err
@@ -140,6 +143,26 @@ func (s *Service) ReadImportSource(ctx context.Context, owner, store string, sco
 
 type importGetter func(path string, target any) error
 
+func (s *Service) importSourceGetter(ctx context.Context, token string) importGetter {
+	// Bound cumulative response size in addition to listingGET's per-response cap.
+	total := 0
+	return func(path string, target any) error {
+		var raw json.RawMessage
+		status, err := s.listingGET(ctx, token, path, &raw, nil)
+		if err != nil {
+			return err
+		}
+		total += len(raw)
+		if status != http.StatusOK || total > 16<<20 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return ErrImportSourceIncomplete
+		}
+		if err := json.Unmarshal(raw, target); err != nil {
+			return ErrListingResponse
+		}
+		return nil
+	}
+}
+
 func importParent(item ImportSourceItem) (string, error) {
 	id := item.Global
 	if id == "" {
@@ -152,10 +175,14 @@ func importParent(item ImportSourceItem) (string, error) {
 }
 
 func importUPHint(item ImportSourceItem) bool {
-	return item.Siteless != "" || item.Family != "" || item.FamilyName != "" || slices.Contains(item.Tags, "user_product_listing")
+	return item.UP != "" || item.Siteless != "" || item.Family != "" || item.SiteFamily != "" || item.FamilyName != "" || slices.Contains(item.Tags, "user_product_listing")
 }
 
 func readImportSource(owner, merchant string, markets []Marketplace, scope ListingScope, child, selected string, get importGetter) (ImportSource, error) {
+	return readImportSourceMode(owner, merchant, markets, scope, child, selected, get, true)
+}
+
+func readImportSourceMode(owner, merchant string, markets []Marketplace, scope ListingScope, child, selected string, get importGetter, allowLegacy bool) (ImportSource, error) {
 	if !sellerID.MatchString(merchant) || !sellerID.MatchString(child) || !listingID.MatchString(selected) ||
 		scope.Site == "CBT" || !strings.HasPrefix(selected, scope.Site) || scope.Logistic == "" {
 		return ImportSource{}, ErrListingIdentity
@@ -218,7 +245,8 @@ func readImportSource(owner, merchant string, markets []Marketplace, scope Listi
 		if link.Item != selected {
 			continue
 		}
-		if link.Site != scope.Site || (link.Logistic != "" && link.Logistic != scope.Logistic) || (link.Seller != "" && link.Seller.String() != child) {
+		if link.Site != scope.Site || (link.Logistic != "" && link.Logistic != scope.Logistic) ||
+			!validImportLink(link, item, parentID, merchant, link.Siteless) {
 			return ImportSource{}, ErrListingIdentity
 		}
 		if link.Siteless != "" {
@@ -235,11 +263,13 @@ func readImportSource(owner, merchant string, markets []Marketplace, scope Listi
 		siteless = parent.Siteless
 	}
 	// Do not treat an unresolved UP or mixed migration as a legacy product.
-	if siteless == "" && (importUPHint(item) || importUPHint(parent) || slices.ContainsFunc(parent.Markets, func(link importLink) bool { return link.Siteless != "" })) {
+	if siteless == "" && (importUPHint(item) || importUPHint(parent) || slices.ContainsFunc(parent.Markets, func(link importLink) bool { return link.Siteless != "" || link.UP != "" || link.ParentUP != "" })) {
 		return ImportSource{}, ErrImportSourceIncomplete
 	}
 
 	seenItems := map[string]bool{}
+	localUPOwners := map[string]string{}
+	rootOwners := map[string]string{}
 	readAlias := func(link importLink, root, up string) (ImportSourceAlias, error) {
 		if seenItems[link.Item] || len(seenItems) >= 500 {
 			return ImportSourceAlias{}, ErrImportSourceIncomplete
@@ -250,7 +280,7 @@ func readImportSource(owner, merchant string, markets []Marketplace, scope Listi
 		}
 		seller := marketSeller(local.Site, local.Logistic)
 		if seller == "" || seller != local.Seller.String() || local.Site == "CBT" || local.Site != link.Site ||
-			(link.Logistic != "" && local.Logistic != link.Logistic) || (link.Seller != "" && seller != link.Seller.String()) ||
+			(link.Logistic != "" && local.Logistic != link.Logistic) || !validImportLink(link, local, root, merchant, up) ||
 			(local.Siteless != "" && local.Siteless != up) || (up == "" && importUPHint(local)) {
 			return ImportSourceAlias{}, ErrListingIdentity
 		}
@@ -259,39 +289,62 @@ func readImportSource(owner, merchant string, markets []Marketplace, scope Listi
 			return ImportSourceAlias{}, ErrListingIdentity
 		}
 		for _, evidence := range items[root].Markets {
-			if evidence.Item == link.Item && evidence.Siteless != "" && evidence.Siteless != up {
+			if evidence.Item == link.Item && (evidence.Site != local.Site ||
+				(evidence.Logistic != "" && evidence.Logistic != local.Logistic) ||
+				!validImportLink(evidence, local, root, merchant, up)) {
 				return ImportSourceAlias{}, ErrListingIdentity
 			}
 		}
 		if up != "" && (!strings.HasPrefix(local.UP, local.Site+"U") || !sellerID.MatchString(strings.TrimPrefix(local.UP, local.Site+"U"))) {
 			return ImportSourceAlias{}, ErrImportSourceIncomplete
 		}
-		var desc struct {
-			Plain      *string `json:"plain_text"`
-			Translated *string `json:"translated_plain_text"`
-			Text       *string `json:"text"`
+		if up != "" {
+			if previous, ok := localUPOwners[local.UP]; ok && previous != up {
+				return ImportSourceAlias{}, ErrListingIdentity
+			}
+			localUPOwners[local.UP] = up
+			var siteUP publicationUP
+			if err := get("/user-products/"+local.UP, &siteUP); err != nil {
+				return ImportSourceAlias{}, err
+			}
+			if siteUP.ID != local.UP || siteUP.Seller.String() != seller || !sellerID.MatchString(siteUP.Family.String()) ||
+				(local.SiteFamily != "" && local.SiteFamily.String() != siteUP.Family.String()) {
+				return ImportSourceAlias{}, ErrListingIdentity
+			}
 		}
+		var desc ImportSourceDescription
 		q := url.Values{"site_id": {local.Site}, "logistic_type": {local.Logistic}}
 		if err := get("/marketplace/items/"+root+"/description?"+q.Encode(), &desc); err != nil {
 			return ImportSourceAlias{}, err
 		}
-		value := desc.Plain
-		if value == nil {
-			value = desc.Translated
+		value := ""
+		// Keep all fields; only use non-blank content for the convenience view.
+		for _, candidate := range []*string{desc.Plain, desc.Translated, desc.Text} {
+			if candidate != nil && strings.TrimSpace(*candidate) != "" {
+				value = *candidate
+				break
+			}
 		}
-		if value == nil {
-			value = desc.Text
-		}
-		if value == nil {
+		if desc.Plain == nil && desc.Translated == nil && desc.Text == nil {
 			return ImportSourceAlias{}, ErrImportSourceIncomplete
 		}
 		seenItems[link.Item] = true
-		return ImportSourceAlias{Item: local, Description: *value}, nil
+		return ImportSourceAlias{Item: local, Description: value, DescriptionEvidence: desc}, nil
 	}
 	sortAliases := func(aliases []ImportSourceAlias) {
 		slices.SortFunc(aliases, func(a, b ImportSourceAlias) int { return strings.Compare(a.Item.ID, b.Item.ID) })
 	}
 	if siteless == "" {
+		if !allowLegacy {
+			return ImportSource{}, ErrImportSourceIncomplete
+		}
+		migration, err := readImportMigration(parent, get)
+		if err != nil {
+			return ImportSource{}, err
+		}
+		if migration != nil {
+			return resolveMigratedImport(owner, merchant, markets, scope, *migration, get)
+		}
 		var mapping struct {
 			Item    string       `json:"item_id"`
 			Markets []importLink `json:"marketplace_items"`
@@ -353,7 +406,7 @@ func readImportSource(owner, merchant string, markets []Marketplace, scope Listi
 		return ImportSource{}, ErrImportSourceIncomplete
 	}
 	slices.Sort(family.Members)
-	result := ImportSource{Key: ImportSourceKey{owner, merchant, "up", familyID}}
+	result := ImportSource{Key: ImportSourceKey{owner, merchant, "up", familyID}, RequiresLegacyReconciliation: true}
 	selectedVerified := false
 	for i, id := range family.Members {
 		if i > 0 && family.Members[i-1] == id {
@@ -371,6 +424,8 @@ func readImportSource(owner, merchant string, markets []Marketplace, scope Listi
 		}
 		var mapping []struct {
 			Item     string       `json:"item_id"`
+			UP       string       `json:"user_product_id"`
+			ParentUP string       `json:"parent_user_product_id"`
 			Owner    json.Number  `json:"owner_id"`
 			Site     string       `json:"site_id"`
 			Siteless string       `json:"siteless_user_product_id"`
@@ -387,12 +442,24 @@ func readImportSource(owner, merchant string, markets []Marketplace, scope Listi
 			if m.Owner.String() != merchant || m.Site != "CBT" || m.Siteless != id || !listingID.MatchString(m.Item) || !strings.HasPrefix(m.Item, "CBT") {
 				return ImportSource{}, ErrListingIdentity
 			}
+			if (m.UP != "" && m.UP != "CBT"+id) || (m.ParentUP != "" && m.ParentUP != "CBT"+id) {
+				return ImportSource{}, ErrListingIdentity
+			}
+			if _, exists := rootOwners[m.Item]; exists {
+				return ImportSource{}, ErrListingIdentity
+			}
+			rootOwners[m.Item] = id
 			root, err := loadItem(m.Item)
 			if err != nil {
 				return ImportSource{}, err
 			}
-			if root.Site != "CBT" || root.Seller.String() != merchant || (root.Siteless != "" && root.Siteless != id) {
+			if root.Site != "CBT" || root.Seller.String() != merchant || (root.Siteless != "" && root.Siteless != id) ||
+				(root.UP != "" && root.UP != "CBT"+id) || (root.Family != "" && root.Family.String() != familyID) {
 				return ImportSource{}, ErrListingIdentity
+			}
+			variant.Parents = append(variant.Parents, root)
+			if len(m.Links) == 0 {
+				return ImportSource{}, ErrImportSourceIncomplete
 			}
 			for _, link := range m.Links {
 				if link.Logistic == "" {
@@ -414,6 +481,7 @@ func readImportSource(owner, merchant string, markets []Marketplace, scope Listi
 				variant.Aliases = append(variant.Aliases, alias)
 			}
 		}
+		slices.SortFunc(variant.Parents, func(a, b ImportSourceItem) int { return strings.Compare(a.ID, b.ID) })
 		sortAliases(variant.Aliases)
 		result.Variants = append(result.Variants, variant)
 	}
@@ -421,4 +489,14 @@ func readImportSource(owner, merchant string, markets []Marketplace, scope Listi
 		return ImportSource{}, ErrImportSourceIncomplete
 	}
 	return result, nil
+}
+
+func validImportLink(link importLink, item ImportSourceItem, root, merchant, up string) bool {
+	return (link.Seller == "" || link.Seller == item.Seller) &&
+		(link.SellerID == "" || link.SellerID == item.Seller) &&
+		(link.UP == "" || (up != "" && link.UP == item.UP)) &&
+		(link.Parent == "" || link.Parent == root) &&
+		(link.ParentSeller == "" || link.ParentSeller.String() == merchant) &&
+		(link.ParentUP == "" || (up != "" && link.ParentUP == "CBT"+up)) &&
+		(link.Siteless == "" || link.Siteless == up)
 }

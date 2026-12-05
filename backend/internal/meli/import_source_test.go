@@ -4,17 +4,19 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
 func TestImportSourceLegacyCrossSiteIdentity(t *testing.T) {
 	fixtures := map[string]string{
-		"/marketplace/items/MLM11?include_attributes=all": `{"id":"MLM11","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT1","title":"Mexico","permalink":"https://example.invalid/mx"}`,
-		"/marketplace/items/MLB12?include_attributes=all": `{"id":"MLB12","site_id":"MLB","seller_id":202,"user_logistic_type":"remote","cbt_item_id":"CBT1","title":"Brazil"}`,
-		"/marketplace/items/CBT1?include_attributes=all": `{"id":"CBT1","site_id":"CBT","seller_id":100,"title":"Product","variations":[{"id":10}],"marketplace_items":[{"item_id":"MLM11","site_id":"MLM"},{"item_id":"MLB12","site_id":"MLB"}]}`,
-		"/items/CBT1/marketplace_items": `{"item_id":"CBT1","marketplace_items":[{"item_id":"MLM11","site_id":"MLM"},{"item_id":"MLB12","site_id":"MLB"}]}`,
+		"/marketplace/items/MLM11?include_attributes=all":                      `{"id":"MLM11","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT1","title":"Mexico","permalink":"https://example.invalid/mx"}`,
+		"/marketplace/items/MLB12?include_attributes=all":                      `{"id":"MLB12","site_id":"MLB","seller_id":202,"user_logistic_type":"remote","cbt_item_id":"CBT1","title":"Brazil"}`,
+		"/marketplace/items/CBT1?include_attributes=all":                       `{"id":"CBT1","site_id":"CBT","seller_id":100,"title":"Product","variations":[{"id":10}],"marketplace_items":[{"item_id":"MLM11","site_id":"MLM"},{"item_id":"MLB12","site_id":"MLB"}]}`,
+		"/marketplace/items/CBT1/migration_live_listing":                       `{"item_id":"CBT1","site_id":"CBT","migration_completed":null,"activation_completed":null,"new_items":[]}`,
+		"/items/CBT1/marketplace_items":                                        `{"item_id":"CBT1","marketplace_items":[{"item_id":"MLM11","site_id":"MLM"},{"item_id":"MLB12","site_id":"MLB"}]}`,
 		"/marketplace/items/CBT1/description?logistic_type=remote&site_id=MLM": `{"plain_text":"Spanish"}`,
-		"/marketplace/items/CBT1/description?logistic_type=remote&site_id=MLB": `{"plain_text":"Portuguese"}`,
+		"/marketplace/items/CBT1/description?logistic_type=remote&site_id=MLB": `{"plain_text":"","translated_plain_text":"Portuguese"}`,
 	}
 	get := importFixtureGetter(t, fixtures)
 	a, err := readImportSource("owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM11", get)
@@ -40,16 +42,19 @@ func TestImportSourceLegacyCrossSiteIdentity(t *testing.T) {
 
 func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 	fixtures := map[string]string{
-		"/marketplace/items/MLM11?include_attributes=all": `{"id":"MLM11","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT1","user_product_id":"MLMU11"}`,
-		"/marketplace/items/MLB12?include_attributes=all": `{"id":"MLB12","site_id":"MLB","seller_id":202,"user_logistic_type":"remote","cbt_item_id":"CBT1","user_product_id":"MLBU12"}`,
-		"/marketplace/items/MLM21?include_attributes=all": `{"id":"MLM21","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT2","user_product_id":"MLMU21"}`,
-		"/marketplace/items/CBT1?include_attributes=all": `{"id":"CBT1","site_id":"CBT","seller_id":100,"marketplace_items":[{"item_id":"MLM11","site_id":"MLM","logistic_type":"remote","user_id":201,"siteless_user_product_id":"U1"},{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote","user_id":202,"siteless_user_product_id":"U1"}]}`,
-		"/marketplace/items/CBT2?include_attributes=all": `{"id":"CBT2","site_id":"CBT","seller_id":100,"siteless_user_product_id":"U2"}`,
-		"/user-products/U1": `{"id":"U1","user_id":100,"family_id":500,"family_name":"Product","attributes":[{"id":"SELLER_SKU","value_name":"RED"}]}`,
-		"/user-products/U2": `{"id":"U2","user_id":100,"family_id":500,"family_name":"Product","attributes":[{"id":"SELLER_SKU","value_name":"BLUE"}]}`,
-		"/sites/CBT/user-products-families/500": `{"family_id":500,"user_id":100,"user_products_ids":["U2","U1"]}`,
-		"/marketplace/user-products/U1/mapping": `[{"item_id":"CBT1","owner_id":100,"site_id":"CBT","siteless_user_product_id":"U1","site_items":[{"item_id":"MLM11","site_id":"MLM","logistic_type":"remote"},{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote"}]}]`,
-		"/marketplace/user-products/U2/mapping": `[{"item_id":"CBT2","owner_id":100,"site_id":"CBT","siteless_user_product_id":"U2","site_items":[{"item_id":"MLM21","site_id":"MLM","logistic_type":"remote"}]}]`,
+		"/marketplace/items/MLM11?include_attributes=all":                      `{"id":"MLM11","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT1","user_product_id":"MLMU11"}`,
+		"/marketplace/items/MLB12?include_attributes=all":                      `{"id":"MLB12","site_id":"MLB","seller_id":202,"user_logistic_type":"remote","cbt_item_id":"CBT1","user_product_id":"MLBU12"}`,
+		"/marketplace/items/MLM21?include_attributes=all":                      `{"id":"MLM21","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT2","user_product_id":"MLMU21"}`,
+		"/marketplace/items/CBT1?include_attributes=all":                       `{"id":"CBT1","site_id":"CBT","seller_id":100,"marketplace_items":[{"item_id":"MLM11","site_id":"MLM","logistic_type":"remote","user_id":201,"user_product_id":"MLMU11","parent_id":"CBT1","parent_user_id":100,"parent_user_product_id":"CBTU1","siteless_user_product_id":"U1"},{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote","user_id":202,"user_product_id":"MLBU12","parent_id":"CBT1","parent_user_id":100,"parent_user_product_id":"CBTU1","siteless_user_product_id":"U1"}]}`,
+		"/marketplace/items/CBT2?include_attributes=all":                       `{"id":"CBT2","site_id":"CBT","seller_id":100,"siteless_user_product_id":"U2"}`,
+		"/user-products/MLMU11":                                                `{"id":"MLMU11","user_id":201,"family_id":601}`,
+		"/user-products/MLBU12":                                                `{"id":"MLBU12","user_id":202,"family_id":602}`,
+		"/user-products/MLMU21":                                                `{"id":"MLMU21","user_id":201,"family_id":601}`,
+		"/user-products/U1":                                                    `{"id":"U1","user_id":100,"family_id":500,"family_name":"Product","attributes":[{"id":"SELLER_SKU","value_name":"RED"}]}`,
+		"/user-products/U2":                                                    `{"id":"U2","user_id":100,"family_id":500,"family_name":"Product","attributes":[{"id":"SELLER_SKU","value_name":"BLUE"}]}`,
+		"/sites/CBT/user-products-families/500":                                `{"family_id":500,"user_id":100,"user_products_ids":["U2","U1"]}`,
+		"/marketplace/user-products/U1/mapping":                                `[{"item_id":"CBT1","owner_id":100,"site_id":"CBT","siteless_user_product_id":"U1","site_items":[{"item_id":"MLM11","site_id":"MLM","logistic_type":"remote"},{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote"}]}]`,
+		"/marketplace/user-products/U2/mapping":                                `[{"item_id":"CBT2","owner_id":100,"site_id":"CBT","siteless_user_product_id":"U2","site_items":[{"item_id":"MLM21","site_id":"MLM","logistic_type":"remote"}]}]`,
 		"/marketplace/items/CBT1/description?logistic_type=remote&site_id=MLM": `{"plain_text":"Spanish"}`,
 		"/marketplace/items/CBT1/description?logistic_type=remote&site_id=MLB": `{"plain_text":"Portuguese"}`,
 		"/marketplace/items/CBT2/description?logistic_type=remote&site_id=MLM": `{"plain_text":"Blue"}`,
@@ -71,9 +76,18 @@ func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(a, b) || !reflect.DeepEqual(a, c) || a.Key != (ImportSourceKey{"owner", "100", "up", "500"}) ||
-		len(a.Variants) != 2 || a.Variants[0].UP.ID != "U1" || len(a.Variants[0].Aliases) != 2 || a.Variants[1].UP.ID != "U2" {
+		len(a.Variants) != 2 || a.Variants[0].UP.ID != "U1" || len(a.Variants[0].Aliases) != 2 || a.Variants[1].UP.ID != "U2" ||
+		len(a.Variants[0].Parents) != 1 || a.Variants[0].Parents[0].ID != "CBT1" || !a.RequiresLegacyReconciliation {
 		t.Fatalf("UP family not stable across entry points: %+v", a)
 	}
+	// A contradictory local UP in the official parent mapping must not be accepted.
+	original := fixtures["/marketplace/items/CBT1?include_attributes=all"]
+	fixtures["/marketplace/items/CBT1?include_attributes=all"] = strings.Replace(original, `"user_product_id":"MLMU11"`, `"user_product_id":"MLMU999"`, 1)
+	if _, err := read(ListingScope{"MLM", "remote"}, "201", "MLM11"); !errors.Is(err, ErrListingIdentity) {
+		t.Fatalf("contradictory parent UP mapping accepted: %v", err)
+	}
+	fixtures["/marketplace/items/CBT1?include_attributes=all"] = original
+
 	fixtures["/sites/CBT/user-products-families/500"] = `{"family_id":500,"user_id":100,"user_products_ids":["U1","U1"]}`
 	if _, err := read(ListingScope{"MLM", "remote"}, "201", "MLM11"); !errors.Is(err, ErrImportSourceIncomplete) {
 		t.Fatalf("duplicate family member accepted: %v", err)
@@ -87,7 +101,7 @@ func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 
 func TestImportSourceUnresolvedUPDoesNotFallBackToLegacy(t *testing.T) {
 	get := importFixtureGetter(t, map[string]string{
-		"/marketplace/items/MLM11?include_attributes=all": `{"id":"MLM11","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT1","family_name":"UP"}`,
+		"/marketplace/items/MLM11?include_attributes=all": `{"id":"MLM11","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT1","user_product_id":"MLMU11"}`,
 		"/marketplace/items/CBT1?include_attributes=all":  `{"id":"CBT1","site_id":"CBT","seller_id":100}`,
 	})
 	if _, err := readImportSource("owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM11", get); !errors.Is(err, ErrImportSourceIncomplete) {
