@@ -560,6 +560,8 @@ try {
   assert(!document.querySelector(".orders-money-net") &&
     ![...document.querySelectorAll("button")].some((item) => item.textContent === "订单设置"),
     "nonexistent finance settings should not be visible");
+  assert(![...document.querySelectorAll(".orders-detail-block h3")].some(item => item.textContent === "订单履约流程"),
+    "placeholder fulfillment explanation must not be shown in order detail");
   const profit = () => document.querySelector('section[aria-label="订单账单与利润"]');
   assert(billingFetches === 0 && profit()?.textContent.includes("订单利润（人民币）") &&
     !profit()?.textContent.includes("实际结算回款"), "opening order must not auto-fetch billing or show payout as order profit");
