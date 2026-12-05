@@ -407,3 +407,33 @@ func TestWB06ImportIdentityUPFirstThenHistoricalEntry(t *testing.T) {
 		t.Fatalf("reverse import proof: products=%d proofs=%d err=%v", products, proofs, err)
 	}
 }
+
+func TestWB06FamilyEvidenceAcrossHistoricalReads(t *testing.T) {
+	known := map[[2]string]string{
+		{"siteless", "U1"}:    "U1",
+		{"siteless", "U2"}:    "U2",
+		{"site_item", "MLM11"}: "U1",
+	}
+	first := []importIdentityClaim{
+		{"siteless", "U2", "U2"},
+		{"siteless", "U1", "U1"},
+		{"site_item", "MLB12", "U1"},
+	}
+	if !mergeImportFamilyEvidence(known, first) {
+		t.Fatal("matching membership with a new authorized alias rejected")
+	}
+	second := []importIdentityClaim{
+		{"siteless", "U1", "U1"},
+		{"siteless", "U2", "U2"},
+		{"site_item", "MLB12", "U2"},
+	}
+	if mergeImportFamilyEvidence(known, second) {
+		t.Fatal("contradiction between historical reads accepted")
+	}
+	if known[[2]string{"site_item", "MLB12"}] != "U1" {
+		t.Fatal("rejected evidence modified accepted alias ownership")
+	}
+	if mergeImportFamilyEvidence(known, first[:1]) {
+		t.Fatal("incomplete Siteless membership accepted")
+	}
+}
