@@ -410,8 +410,8 @@ func TestWB06ImportIdentityUPFirstThenHistoricalEntry(t *testing.T) {
 
 func TestWB06FamilyEvidenceAcrossHistoricalReads(t *testing.T) {
 	known := map[[2]string]string{
-		{"siteless", "U1"}:    "U1",
-		{"siteless", "U2"}:    "U2",
+		{"siteless", "U1"}:     "U1",
+		{"siteless", "U2"}:     "U2",
 		{"site_item", "MLM11"}: "U1",
 	}
 	first := []importIdentityClaim{
