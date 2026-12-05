@@ -44,8 +44,10 @@ type billingPassStats struct {
 	lockBusy                       bool
 }
 
-// One scope, bounded batch, explicit USD source. No full account billing
-// export, no realtime per-order polling, no repeat of a processed observation.
+// Select one bounded global batch fairly across every eligible scope. Each
+// scope is ranked independently so the oldest scope cannot consume all ten
+// slots before other connected sites/stores are serviced. Provider calls are
+// still grouped by scope below; no full-account export or per-order polling.
 func (s *Service) billingCollectionTargets(ctx context.Context, now time.Time) ([]billingCollectionTarget, error) {
 	rows, err := s.db.Query(ctx, `WITH candidates AS (
 	SELECT c.owner_user_id::text AS owner_id,o.store_id::text AS store_id,o.site_id,o.logistic_type,
@@ -64,14 +66,18 @@ func (s *Service) billingCollectionTargets(ctx context.Context, now time.Time) (
 	OR (attempt->>'state' IN ('pending','billing_read')
 	  AND CASE WHEN attempt->>'retry_unix' ~ '^[0-9]{1,12}$'
 	    THEN (attempt->>'retry_unix')::bigint ELSE 0 END <= $2)
-	), first_scope AS (
-	SELECT owner_id,store_id,site_id,logistic_type FROM due
-	ORDER BY date_created,store_id,site_id,order_id LIMIT 1
+	), ranked AS (
+	SELECT due.*,
+		row_number() OVER (PARTITION BY owner_id,store_id,site_id,logistic_type
+			ORDER BY date_created,order_id) AS scope_rank,
+		min(date_created) OVER (PARTITION BY owner_id,store_id,site_id,logistic_type) AS scope_first_due
+	FROM due
 	)
-	SELECT d.owner_id,d.store_id,d.site_id,d.logistic_type,d.order_id,d.pack_id,d.shipment_id,
-		d.last_updated,d.evidence,d.revision,d.billing_snapshot,d.attempt
-	FROM due d JOIN first_scope f USING (owner_id,store_id,site_id,logistic_type)
-	ORDER BY d.date_created,d.order_id LIMIT $3`, now, now.Unix(), billing.MaxBatch)
+	SELECT owner_id,store_id,site_id,logistic_type,order_id,pack_id,shipment_id,
+		last_updated,evidence,revision,billing_snapshot,attempt
+	FROM ranked
+	ORDER BY scope_rank,scope_first_due,store_id,site_id,logistic_type,date_created,order_id
+	LIMIT $3`, now, now.Unix(), billing.MaxBatch)
 	if err != nil {
 		return nil, err
 	}
@@ -88,6 +94,28 @@ func (s *Service) billingCollectionTargets(ctx context.Context, now time.Time) (
 	return targets, rows.Err()
 }
 
+type billingCollectionScopeKey struct {
+	owner, store, site, logistic string
+}
+
+// Keep the global ten-order budget, but preserve one official Billing batch
+// per authorized store/site/logistics scope and retain first-seen fairness.
+func groupBillingCollectionWorks(works []billingCollectionWork) [][]billingCollectionWork {
+	indexes := make(map[billingCollectionScopeKey]int)
+	groups := make([][]billingCollectionWork, 0)
+	for _, work := range works {
+		t := work.target
+		key := billingCollectionScopeKey{owner: t.owner, store: t.store, site: t.scope.Site, logistic: t.scope.Logistic}
+		index, ok := indexes[key]
+		if !ok {
+			index = len(groups)
+			indexes[key] = index
+			groups = append(groups, nil)
+		}
+		groups[index] = append(groups[index], work)
+	}
+	return groups
+}
 // CAS binds the captured full order and authorization to the durable attempt.
 // A new cost or manual confirmation may win the race; we never overwrite it.
 func (s *Service) saveBillingCollectionState(ctx context.Context, w billingCollectionWork, finish bool, net *BillingEstimatedUSDNet) error {
@@ -237,31 +265,40 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 			fresh = append(fresh, w)
 		}
 	}
-	if len(fresh) > 0 {
-		first := fresh[0].target
-		ids := make([]string, len(fresh))
-		for i, w := range fresh {
+	var passErr error
+	for _, batch := range groupBillingCollectionWorks(fresh) {
+		if ctx.Err() != nil {
+			return errors.Join(passErr, ctx.Err())
+		}
+		first := batch[0].target
+		ids := make([]string, len(batch))
+		for i, w := range batch {
 			ids[i] = w.target.order
 		}
-		page, sent, err := retryBillingBusy(ctx, stats, func(read context.Context) (BillingPreviewPage, error) {
+		page, sent, readErr := retryBillingBusy(ctx, stats, func(read context.Context) (BillingPreviewPage, error) {
 			return s.readOrderBillingMode(read, first.owner, first.store, first.scope, ids, false, false)
 		})
-		if err == nil && len(page.Items) != len(fresh) {
-			err = ErrOrderInvalidResponse
+		if readErr == nil && len(page.Items) != len(batch) {
+			readErr = ErrOrderInvalidResponse
 		}
-		if err == nil {
-			for i, w := range fresh {
+		if readErr == nil {
+			for i, w := range batch {
 				if page.Items[i].OrderID != w.target.order {
-					err = ErrOrderInvalidResponse
+					readErr = ErrOrderInvalidResponse
 					break
 				}
 			}
 		}
-		if err != nil {
-			return s.finishBillingCollectionFailure(ctx, fresh, false, sent, err)
+		if readErr != nil {
+			cleanupErr := s.finishBillingCollectionFailure(ctx, batch, false, sent, readErr)
+			passErr = errors.Join(passErr, cleanupErr)
+			if ctx.Err() != nil {
+				return passErr
+			}
+			continue
 		}
 		observed := time.Now().UTC()
-		for i, w := range fresh {
+		for i, w := range batch {
 			item := page.Items[i]
 			if !item.Available {
 				w.attempt.Reason = "billing_unavailable"
@@ -269,7 +306,7 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 					w.attempt.State = "review"
 				}
 				if err := s.saveBillingCollectionState(ctx, w, true, nil); err != nil && !errors.Is(err, ErrOrderAuthorizationChanged) {
-					return err
+					return errors.Join(passErr, err)
 				}
 				continue
 			}
@@ -279,7 +316,7 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 			if err := s.saveBillingCollectionState(ctx, w, false, nil); errors.Is(err, ErrOrderAuthorizationChanged) {
 				continue
 			} else if err != nil {
-				return err
+				return errors.Join(passErr, err)
 			}
 			ready = append(ready, w)
 		}
@@ -287,6 +324,9 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 	// A successful Billing response is persisted before any relationship reads.
 	// If these fail, the next pass resumes the saved preview, not Billing.
 	for _, w := range ready {
+		if ctx.Err() != nil {
+			return errors.Join(passErr, ctx.Err())
+		}
 		t := w.target
 		w.attempt.RelationAttempts++
 		w.attempt.RetryUnix = retry
@@ -299,7 +339,12 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 			return s.probeBillingByPack(read, t.owner, t.store, t.scope, t.pack, w.attempt.Preview)
 		})
 		if err != nil {
-			return s.finishBillingCollectionFailure(ctx, []billingCollectionWork{w}, true, sent, err)
+			cleanupErr := s.finishBillingCollectionFailure(ctx, []billingCollectionWork{w}, true, sent, err)
+			passErr = errors.Join(passErr, cleanupErr)
+			if ctx.Err() != nil {
+				return passErr
+			}
+			continue
 		}
 		w.attempt.Preview = nil
 		w.attempt.State, w.attempt.Reason = "review", "estimate_gate_rejected"
@@ -310,7 +355,7 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 			return err
 		}
 	}
-	return nil
+	return passErr
 }
 
 // The marker is set at the existing GET transport boundary. Local contention

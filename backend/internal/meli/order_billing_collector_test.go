@@ -351,3 +351,45 @@ func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
 		t.Fatalf("busy consumed budget: %d/%s %v", attempts, reason, err)
 	}
 }
+
+func TestBillingCollectionTargetsFairlyInterleaveScopes(t *testing.T) {
+	s, db, _, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET marketplaces=$2::jsonb WHERE id=$1::uuid`, store,
+		`[{"user_id":987654,"site_id":"MLB","logistic_type":"remote"},{"user_id":987655,"site_id":"MLM","logistic_type":"remote"}]`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	created := now.Add(-24 * time.Hour)
+	for i := 0; i < 6; i++ {
+		for _, scope := range []struct{ site, seller string }{{"MLB", "987654"}, {"MLM", "987655"}} {
+			orderID := fmt.Sprintf("%d", 31000+i*2)
+			packID := fmt.Sprintf("%d", 41000+i*2)
+			shipmentID := fmt.Sprintf("%d", 51000+i*2)
+			if scope.site == "MLM" {
+				orderID = fmt.Sprintf("%d", 31001+i*2)
+				packID = fmt.Sprintf("%d", 41001+i*2)
+				shipmentID = fmt.Sprintf("%d", 51001+i*2)
+			}
+			if _, err := db.Exec(ctx, `INSERT INTO app.meli_orders
+				(store_id,site_id,logistic_type,seller_id,order_id,pack_id,shipment_id,status,currency_id,total_amount,date_created,last_updated,order_items)
+				VALUES($1,$2,'remote',$3,$4,$5,$6,'paid','USD',10,$7,$7,
+				'[{"quantity":1,"unit_price":"10.00","currency_id":"USD"}]')`,
+				store, scope.site, scope.seller, orderID, packID, shipmentID, created); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	targets, err := s.billingCollectionTargets(ctx, now)
+	if err != nil { t.Fatal(err) }
+	if len(targets) != billing.MaxBatch { t.Fatalf("global batch size=%d, want %d", len(targets), billing.MaxBatch) }
+	counts := map[string]int{}
+	for i, target := range targets {
+		counts[target.scope.Site]++
+		want := "MLB"
+		if i%2 == 1 { want = "MLM" }
+		if target.scope.Site != want { t.Fatalf("scope fairness order[%d]=%s, want %s", i, target.scope.Site, want) }
+	}
+	if counts["MLB"] != 5 || counts["MLM"] != 5 { t.Fatalf("global ten-order budget was not fairly shared: %+v", counts) }
+}
