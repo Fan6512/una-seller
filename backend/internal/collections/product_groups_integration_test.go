@@ -122,6 +122,35 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 	if group.Name != "Same product group" || len(group.Members) != 3 || group.Revision != 1 || group.FactsVersion != 1 || string(group.Candidates) != "{}" || len(group.InputDigest) != 64 {
 		t.Fatalf("unexpected created group: %+v", group)
 	}
+
+	aiInput, err := store.GetProductGroupAIInput(ctx, owner, group.ID)
+	if err != nil || len(aiInput.Members) != 3 || aiInput.Group.InputDigest != group.InputDigest {
+		t.Fatalf("read group AI input: members=%d group=%+v err=%v", len(aiInput.Members), aiInput.Group, err)
+	}
+	memberID := aiInput.Members[0].ID
+	memberTitles := json.RawMessage(`{"titles":{"en":"Kitchen Storage Rack","es":"Estante Organizador","pt":"Prateleira Organizadora"}}`)
+	group, err = store.SaveProductGroupAICandidate(ctx, owner, group.ID, group.InputDigest, group.FactsVersion,
+		collections.ProductGroupAIStepMemberTitles, memberID, memberTitles)
+	if err != nil || group.Revision != 1 || group.FactsVersion != 1 {
+		t.Fatalf("save member title candidate must not change business revision: group=%+v err=%v", group, err)
+	}
+	var candidateState map[string]json.RawMessage
+	if err = json.Unmarshal(group.Candidates, &candidateState); err != nil {
+		t.Fatalf("decode group candidates: %v", err)
+	}
+	var savedTitles map[string]json.RawMessage
+	if err = json.Unmarshal(candidateState["member_titles"], &savedTitles); err != nil || len(savedTitles) != 1 || len(savedTitles[memberID]) == 0 {
+		t.Fatalf("member title candidate not persisted: %s err=%v", candidateState["member_titles"], err)
+	}
+	oldDigest, oldFactsVersion := group.InputDigest, group.FactsVersion
+	if _, err = store.SaveProductGroupAICandidate(ctx, owner, group.ID, oldDigest, oldFactsVersion,
+		collections.ProductGroupAIStepGroupEnglish, "", json.RawMessage(`{"description":"Group English description."}`)); err != nil {
+		t.Fatalf("save group English candidate: %v", err)
+	}
+	if _, err = store.SaveProductGroupAICandidate(ctx, owner, group.ID, oldDigest, oldFactsVersion,
+		collections.ProductGroupAIStepGroupTranslations, "", json.RawMessage(`{"es":"Descripción del producto.","pt":"Descrição do produto.","review_terms":[]}`)); err != nil {
+		t.Fatalf("save group translations candidate: %v", err)
+	}
 	workingDraftLinked := false
 	for _, member := range group.Members {
 		if member.SourceProductID != nil && *member.SourceProductID == sources[1].ID &&
