@@ -1,3 +1,24 @@
+package meli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Fan6512/una-seller/backend/internal/collections"
+	"github.com/Fan6512/una-seller/backend/internal/publication"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
 func TestPublicationReservationLocksStoreBeforeProduct(t *testing.T) {
 	s, db, owner, store := setupRefreshTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
@@ -131,27 +152,6 @@ func TestPublicationReservationLocksStoreBeforeProduct(t *testing.T) {
 		t.Fatalf("publication reservation did not finish: %v", ctx.Err())
 	}
 }
-
-package meli
-
-import (
-	"bytes"
-	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"strings"
-	"sync/atomic"
-	"testing"
-	"time"
-
-	"github.com/Fan6512/una-seller/backend/internal/collections"
-	"github.com/Fan6512/una-seller/backend/internal/publication"
-	"github.com/jackc/pgx/v5/pgconn"
-)
 
 func TestProductPublicationPostgresHTTP(t *testing.T) {
 	for _, scenario := range []struct {
