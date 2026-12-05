@@ -65,8 +65,8 @@
   transition:border-color .15s ease, background .15s ease;
 }
 .product-pricing-tier:focus-within {
-  border-color:#b7c9e7;
-  background:#fbfcff;
+  border-color:var(--ui-accent, #2872e5);
+  background:var(--ui-elevated, #f7f8fa);
 }
 .product-pricing-actions { justify-content:flex-end; }
 .product-pricing-save { min-width:112px; min-height:38px; }

@@ -140,7 +140,7 @@ export default function ProductPricingSettingsPage() {
     <div className="page-heading">
       <div>
         <h1>商品定价</h1>
-        <p>设置默认单包裹费、阶梯利润率和汇率；仅更新采集箱中的自动模式商品。</p>
+        <p>设置默认单包裹费、阶梯利润率和汇率；仅影响采集箱中的自动模式商品。</p>
       </div>
     </div>
     {error && <p className="account-message error" role="alert">{error}</p>}
