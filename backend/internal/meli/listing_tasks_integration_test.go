@@ -974,12 +974,36 @@ func TestListingWorkerCancellationReleasesLeaseInPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The fixture token is already expired, so authorization first performs a
+	// real POST /oauth/token. That request carries a body; a handler that waits
+	// for r.Context().Done() without consuming the body never sees the client
+	// disconnect, because net/http starts its disconnect watcher only after the
+	// request body reaches EOF. Serve the token exchange, then hold the real
+	// listing GET open until the worker cancels it.
 	requestEntered := make(chan struct{}, 1)
+	requestAborted := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth/token" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"synthetic_new_access","refresh_token":"synthetic_new_refresh","expires_in":10800}`))
+			return
+		}
 		requestEntered <- struct{}{}
 		<-r.Context().Done()
+		requestAborted <- struct{}{}
 	}))
-	defer server.Close()
+	defer func() {
+		closed := make(chan struct{})
+		go func() {
+			server.Close()
+			close(closed)
+		}()
+		select {
+		case <-closed:
+		case <-time.After(5 * time.Second):
+			t.Error("provider server still holds an active connection after worker cancellation")
+		}
+	}()
 	s.apiURL = server.URL
 	s.client = server.Client()
 
@@ -999,6 +1023,11 @@ func TestListingWorkerCancellationReleasesLeaseInPostgres(t *testing.T) {
 	// Cancel while the HTTP request is genuinely in flight. The worker must
 	// finish its step, run the detached cleanup context, and release its lease.
 	cancelWorker()
+	select {
+	case <-requestAborted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("provider request context was not canceled after worker shutdown")
+	}
 	select {
 	case <-workerDone:
 	case <-time.After(7 * time.Second):
