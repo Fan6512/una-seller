@@ -328,9 +328,9 @@ type listingDetail struct {
 
 type listingGETTiming struct {
 	request, body, decode, gateWait time.Duration
-	failedPhase           string
-	retryAfter            string
-	httpStatus            int
+	failedPhase                    string
+	retryAfter                     string
+	httpStatus                     int
 }
 
 func (timing listingGETTiming) attrs(ctx context.Context) []any {

@@ -2,9 +2,9 @@ package meli
 
 import (
 	"context"
+	"sort"
 	"sync"
 	"sync/atomic"
-	"sort"
 	"testing"
 	"time"
 )
@@ -39,7 +39,9 @@ func TestListingWorkerRequestGateBoundsConcurrencyAndPacesStarts(t *testing.T) {
 		t.Fatalf("max concurrent requests = %d, want <=2", got)
 	}
 	ordered := make([]time.Time, 0, count)
-	for started := range starts { ordered = append(ordered, started) }
+	for started := range starts {
+		ordered = append(ordered, started)
+	}
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Before(ordered[j]) })
 	for i := 1; i < len(ordered); i++ {
 		if ordered[i].Sub(ordered[i-1]) < 20*time.Millisecond {
@@ -60,7 +62,9 @@ func TestListingWorkerRequestGateSharedCooldownAndCancellation(t *testing.T) {
 	gate2.cooldownFor(50 * time.Millisecond)
 	started := time.Now()
 	release, waited, err := gate2.acquire(context.Background())
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	release()
 	if waited < 40*time.Millisecond || time.Since(started) < 40*time.Millisecond {
 		t.Fatalf("shared cooldown not applied: waited=%s", waited)
