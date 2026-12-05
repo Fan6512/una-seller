@@ -248,7 +248,7 @@ export default function ListingSyncMonitor() {
             id: key,
             title: group.length === 1 ? taskLabel(group[0]!) + " 商品同步" : "全店商品同步",
             description: group.length === 1 ? taskDescription(group[0]!) :
-              "站点 " + completedScopes + "/" + group.length + " · " + listingSyncCountLabel(aggregate),
+              "站点 " + completedScopes + "/" + group.length + " · " + "发现 " + aggregate.current + "/" + (aggregate.total ?? "未知"),
             progress: progress ?? null,
             status: needsReview || hasFailed ? "attention" : retrying || waitingToStart ? "waiting" : "running",
           });
