@@ -35,7 +35,7 @@ const (
 
 var (
 	isolatedDBOnce  sync.Once
-	isolatedDBDSN   string
+	isolatedDBName  string
 	isolatedDBErr   error
 	isolatedDBAdmin *pgx.Conn
 )
@@ -44,6 +44,7 @@ type isolatedDatabasePlan struct {
 	base     string
 	name     string
 	recreate bool
+	connect  bool
 }
 
 func testDatabase(t *testing.T) (context.Context, PostgresInbox) {
@@ -54,11 +55,19 @@ func testDatabase(t *testing.T) (context.Context, PostgresInbox) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	t.Cleanup(cancel)
-	isolated, err := isolatedTestDSN(ctx, dsn)
+	isolated, err := isolatedTestDatabase(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := pgxpool.New(ctx, isolated)
+	// ConnConfig.ConnString() replays the string parsed by ParseConfig, so a
+	// changed Database field never reaches the pool through it. Copy the parsed
+	// configuration instead and build the pool from the modified config.
+	poolCfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poolCfg.ConnConfig.Database = isolated
+	db, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +93,7 @@ var (
 // package must not share the CI database with other packages. Build a private
 // database from TEST_DATABASE_URL once per test process and recreate it on a
 // normal run. Restart phases reuse the fixtures seeded before the outage.
-func isolatedTestDSN(ctx context.Context, dsn string) (string, error) {
+func isolatedTestDatabase(ctx context.Context, dsn string) (string, error) {
 	isolatedDBOnce.Do(func() {
 		cfg, err := pgx.ParseConfig(dsn)
 		if err != nil {
@@ -96,26 +105,29 @@ func isolatedTestDSN(ctx context.Context, dsn string) (string, error) {
 			isolatedDBErr = err
 			return
 		}
-		adminCfg := cfg.Copy()
-		adminCfg.Database = "postgres"
-		cfg.Database = plan.name
-		isolatedDBDSN = cfg.ConnString()
-		if !plan.recreate {
+		isolatedDBName = plan.name
+		// The down phase runs while PostgreSQL is stopped: never connect here.
+		if !plan.connect {
 			return
 		}
+		adminCfg := cfg.Copy()
+		adminCfg.Database = "postgres"
 		admin, err := pgx.ConnectConfig(ctx, adminCfg)
 		if err != nil {
 			isolatedDBErr = fmt.Errorf("connect isolated test administrator: %v", err)
 			return
 		}
-		// The lock stays held for the process lifetime so a second test process
-		// cannot drop this database underneath a running suite.
-		isolatedDBAdmin = admin
 		if err = prepareIsolatedDatabase(ctx, admin, adminCfg, plan); err != nil {
+			admin.Close(context.Background())
 			isolatedDBErr = err
+			return
 		}
+		// The lock stays held for the process lifetime so a second test process
+		// cannot drop this database underneath a running suite, and the after
+		// phase keeps the same protection while it only reuses fixtures.
+		isolatedDBAdmin = admin
 	})
-	return isolatedDBDSN, isolatedDBErr
+	return isolatedDBName, isolatedDBErr
 }
 
 // planIsolatedDatabase validates the target before any destructive statement.
@@ -141,7 +153,7 @@ func planIsolatedDatabase(cfg *pgx.ConnConfig, phase string) (isolatedDatabasePl
 		return isolatedDatabasePlan{}, err
 	}
 	return isolatedDatabasePlan{base: cfg.Database, name: name,
-		recreate: phase != "down" && phase != "after"}, nil
+		recreate: phase != "down" && phase != "after", connect: phase != "down"}, nil
 }
 
 func localDatabaseHost(host string) bool {
@@ -202,6 +214,13 @@ func prepareIsolatedDatabase(ctx context.Context, admin *pgx.Conn, adminCfg *pgx
 	if !plan.recreate {
 		if !exists {
 			return fmt.Errorf("restart phase requires existing database %q", plan.name)
+		}
+		owned, err := isolatedDatabaseOwned(ctx, adminCfg, plan)
+		if err != nil {
+			return err
+		}
+		if !owned {
+			return fmt.Errorf("refusing to reuse database %q: not owned by this test harness", plan.name)
 		}
 		return nil
 	}
