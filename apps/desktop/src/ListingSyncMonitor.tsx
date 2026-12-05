@@ -82,28 +82,24 @@ function taskCounts(task: ListingSyncTask) {
 }
 
 function taskDescription(task: ListingSyncTask) {
-  const progress = taskProgress(task);
   const label = [task.store_nickname || "店铺", task.site_id, task.logistic_type].filter(Boolean).join(" · ");
-  const counts = taskCounts(task);
+  const total = task.total ?? (task.scan_complete ? task.discovered : null);
   if (task.state === "needs_review") {
     const reason = task.review?.reason
       ? (reviewReasons[task.review.reason] ?? task.review.reason)
       : listingErrorMessage(task.error_code);
-    return label + " · 待核实 · " + reason + " · " + counts;
+    return label + " · 待核实 · " + reason;
   }
   if (task.state === "retry_wait") {
     const reason = task.error_code ? listingErrorMessage(task.error_code) : "";
-    return label + " · 等待重试" + (reason ? " · " + reason : "") + " · " + counts + " · 后台运行 · 关闭客户端不影响同步";
+    return label + " · 等待自动重试" + (reason ? " · " + reason : "");
   }
   if (task.state === "queued" && !task.scan_complete && task.discovered === 0) {
-    return label + " · 排队中 · " + counts + " · 后台运行 · 关闭客户端不影响同步";
+    return label + " · 排队中";
   }
-  if (!task.scan_complete) {
-    return label + " · 发现 " + progress.count + "/" + (progress.total ?? "未知") +
-      " · " + counts + " · 后台运行 · 关闭客户端不影响同步";
-  }
-  return label + " · 处理 " + task.processed + "/" + (progress.total ?? task.discovered) +
-    " · " + counts + " · 后台运行 · 关闭客户端不影响同步";
+  return label + (task.scan_complete
+    ? " · 已处理 " + task.processed + "/" + (total ?? "未知")
+    : " · 已发现 " + task.discovered + "/" + (total ?? "未知"));
 }
 
 function terminalResult(tasks: ListingSyncTask[]) {
@@ -231,15 +227,14 @@ export default function ListingSyncMonitor() {
           const description = group.length === 1
             ? taskDescription(group[0]!)
             : [
-              "全店全站点",
-              "范围 " + completedScopes + "/" + group.length,
+              "全店同步",
+              "站点 " + completedScopes + "/" + group.length,
               listingSyncCountLabel(aggregate),
-              "保存 " + saved,
               ...(skipped > 0 ? ["跳过 " + skipped] : []),
               ...(partial > 0 ? ["部分响应 " + partial] : []),
               ...(reviewScopes > 0 ? ["待核实 " + reviewScopes] : []),
               ...(failedScopes > 0 ? ["失败 " + failedScopes] : []),
-              ...(executingTasks.length > 0 ? ["后台运行 · 关闭客户端不影响同步"] : reviewScopes > 0 ? ["等待核实"] : []),
+              ...(executingTasks.length === 0 && reviewScopes > 0 ? ["等待核实"] : []),
             ].join(" · ");
           entry.handle.update(title, progress, description);
         }
