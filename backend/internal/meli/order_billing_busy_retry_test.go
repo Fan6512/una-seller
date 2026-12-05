@@ -134,3 +134,61 @@ func TestBillingBusyRetryPassDeadline(t *testing.T) {
 		}
 	})
 }
+
+func TestBillingCollectionUnsentDeadlineRefundable(t *testing.T) {
+	for _, cause := range []error{context.DeadlineExceeded, context.Canceled} {
+		reason, refundable := billingCollectionFailureReason(cause)
+		if reason != "request_interrupted" || !refundable {
+			t.Fatalf("unsent interruption not refundable: %s/%t", reason, refundable)
+		}
+	}
+}
+
+func TestBillingRelationStopPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		stop bool
+	}{
+		{"provider_500", ListingPlatformError(500), true},
+		{"provider_503", ListingPlatformError(503), true},
+		{"transport", ErrListingTransport, true},
+		{"wrapped_transport", errors.Join(ErrListingTransport, errors.New("detail")), true},
+		{"deadline", context.DeadlineExceeded, true},
+		{"canceled", context.Canceled, true},
+		{"busy", ErrOrderBusy, false},
+		{"rate_limit", &OrderRateLimitError{}, false},
+		{"scope_changed", ErrOrderAuthorizationChanged, false},
+		{"order_missing", ErrOrderNotFound, false},
+		{"invalid_response", ErrOrderInvalidResponse, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := billingRelationShouldStop(tc.err); got != tc.stop {
+				t.Fatalf("stop=%t want=%t", got, tc.stop)
+			}
+		})
+	}
+}
+
+func TestBillingPassResult(t *testing.T) {
+	providerErr := ListingPlatformError(503)
+	for _, tc := range []struct {
+		name  string
+		stats billingPassStats
+		err   error
+		want  string
+	}{
+		{"ok", billingPassStats{done: 2}, nil, "ok"},
+		{"busy", billingPassStats{lockBusy: true}, nil, "lock_busy"},
+		{"unavailable", billingPassStats{targets: 2}, providerErr, "unavailable"},
+		{"partial_done", billingPassStats{targets: 2, done: 1}, providerErr, "partial"},
+		{"partial_review", billingPassStats{targets: 2, review: 1}, providerErr, "partial"},
+		{"persistence_failure_after_progress", billingPassStats{targets: 2, done: 1, persistenceFailed: true}, providerErr, "persistence_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := billingPassResult(tc.stats, tc.err); got != tc.want {
+				t.Fatalf("result=%s want=%s", got, tc.want)
+			}
+		})
+	}
+}
