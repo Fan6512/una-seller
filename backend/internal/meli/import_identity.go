@@ -292,7 +292,8 @@ func (s *Service) commitImportIdentity(ctx context.Context, owner, store string,
 				old.Migration.LegacyParent != root || !importMigrationMatches(old, old.Migration) {
 				return importIdentityResult{}, ErrImportHistoryRequired
 			}
-			if _, err := importSourceClaims(old); err != nil {
+			oldClaims, err := importSourceClaims(old)
+			if err != nil {
 				return importIdentityResult{}, err
 			}
 			if old.Key == source.Key {
@@ -303,10 +304,9 @@ func (s *Service) commitImportIdentity(ctx context.Context, owner, store string,
 			} else {
 				// Different current Family cannot overlap any source variant or
 				// CBT parent; if the remote snapshot changed, reject it.
-				for _, v := range old.Migration.Variants {
+				for _, previous := range oldClaims {
 					for _, claim := range claims {
-						if (claim.kind == "siteless" && claim.value == v.UP) ||
-							(claim.kind == "cbt_parent" && claim.value == v.Parent) {
+						if previous.kind == claim.kind && previous.value == claim.value {
 							return importIdentityResult{}, ErrImportHistoryRequired
 						}
 					}
@@ -320,6 +320,20 @@ func (s *Service) commitImportIdentity(ctx context.Context, owner, store string,
 			if check, exists := checks[source.Migration.LegacyParent]; exists &&
 				(check.notStarted || check.migrated == nil || check.migrated.Key != source.Key) {
 				return importIdentityResult{}, ErrImportHistoryRequired
+			}
+			if previous := evidence[source.Migration.LegacyParent]; previous != nil {
+				// Both reads must agree on the old-variation to new-UP mapping.
+				for _, v := range source.Migration.Variants {
+					found := false
+					for _, p := range previous.Variants {
+						if p.Variation == v.Variation && p.Parent == v.Parent && p.UP == v.UP {
+							found = true
+						}
+					}
+					if !found || len(previous.Variants) != len(source.Migration.Variants) {
+						return importIdentityResult{}, ErrImportHistoryRequired
+					}
+				}
 			}
 			evidence[source.Migration.LegacyParent] = source.Migration
 		}

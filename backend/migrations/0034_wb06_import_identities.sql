@@ -37,6 +37,10 @@ CREATE TABLE IF NOT EXISTS app.meli_import_identities (
 CREATE UNIQUE INDEX IF NOT EXISTS meli_import_one_family_idx
     ON app.meli_import_identities(owner_user_id, merchant_id, own_product_id)
     WHERE identity_kind = 'family';
+-- Legacy and new CBT parents share the same global Item ID namespace.
+CREATE UNIQUE INDEX IF NOT EXISTS meli_import_cbt_root_idx
+    ON app.meli_import_identities(owner_user_id, merchant_id, identity_value)
+    WHERE identity_kind IN ('legacy','cbt_parent');
 CREATE INDEX IF NOT EXISTS meli_import_product_fk_idx
     ON app.meli_import_identities(own_product_id, owner_user_id);
 ALTER TABLE app.meli_import_identities ENABLE ROW LEVEL SECURITY;

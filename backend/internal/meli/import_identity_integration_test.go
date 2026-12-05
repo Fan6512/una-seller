@@ -244,8 +244,39 @@ func TestWB06ImportIdentityRollbackAndOwnerIsolation(t *testing.T) {
 	if err := db.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&stranger); err != nil {
 		t.Fatal(err)
 	}
-	legacy.Key.Owner = stranger
-	if _, err := s.commitImportIdentity(ctx, stranger, store, legacy, nil, create); !errors.Is(err, ErrStoreNotFound) {
+	foreign := legacy
+	foreign.Key.Owner = stranger
+	if _, err := s.commitImportIdentity(ctx, stranger, store, foreign, nil, create); !errors.Is(err, ErrStoreNotFound) {
 		t.Fatalf("cross-owner store accepted: %v", err)
+	}
+
+	newProduct := func(ctx context.Context, tx pgx.Tx) (string, error) {
+		var id string
+		err := tx.QueryRow(ctx, `INSERT INTO app.own_products
+ (owner_user_id,source_platform,source_site,source_url,source_title,title)
+ VALUES ($1::uuid,'mercadolibre','MLM','https://example.invalid/source','source','new') RETURNING id::text`, owner).Scan(&id)
+		return id, err
+	}
+	first, err := s.commitImportIdentity(ctx, owner, store, legacy, nil, newProduct)
+	if err != nil || !first.created {
+		t.Fatalf("first merchant import: %+v %v", first, err)
+	}
+	var otherStore string
+	otherMerchant := merchant + "1"
+	if err := db.QueryRow(ctx, `INSERT INTO app.meli_store_connections
+ (owner_user_id,seller_id,access_token_ciphertext,refresh_token_ciphertext,access_token_expires_at,marketplaces,marketplaces_status)
+ SELECT owner_user_id,$2,access_token_ciphertext,refresh_token_ciphertext,access_token_expires_at,marketplaces,marketplaces_status
+ FROM app.meli_store_connections WHERE id=$1::uuid RETURNING id::text`, store, otherMerchant).Scan(&otherStore); err != nil {
+		t.Fatal(err)
+	}
+	secondSource := wb06LegacySource(owner, otherMerchant, "CBT90", "MLM90")
+	second, err := s.commitImportIdentity(ctx, owner, otherStore, secondSource, nil, newProduct)
+	if err != nil || !second.created || second.productID == first.productID {
+		t.Fatalf("different merchant was merged: %+v %v", second, err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_import_identities
+ (owner_user_id,merchant_id,identity_kind,identity_value,own_product_id)
+ VALUES ($1::uuid,$2,'legacy','CBT99',$3::uuid)`, stranger, merchant, first.productID); err == nil {
+		t.Fatal("cross-owner product claim accepted by database")
 	}
 }
