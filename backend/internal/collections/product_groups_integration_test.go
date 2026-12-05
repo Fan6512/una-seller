@@ -245,6 +245,27 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 		len(group.InputDigest) != 64 || group.InputDigest == initialDigest {
 		t.Fatalf("source content change did not invalidate group inputs: group=%+v err=%v", group, err)
 	}
+
+	if _, err = store.SaveProductGroupAICandidate(ctx, owner, group.ID, oldDigest, oldFactsVersion,
+		collections.ProductGroupAIStepGroupEnglish, "", json.RawMessage(`{"description":"Late stale candidate."}`)); !errors.Is(err, collections.ErrProductGroupConflict) {
+		t.Fatalf("late candidate for changed source facts must conflict, got %v", err)
+	}
+	freshAIInput, err := store.GetProductGroupAIInput(ctx, owner, group.ID)
+	if err != nil {
+		t.Fatalf("read refreshed AI input: %v", err)
+	}
+	group, err = store.SaveProductGroupAICandidate(ctx, owner, group.ID, freshAIInput.Group.InputDigest,
+		freshAIInput.Group.FactsVersion, collections.ProductGroupAIStepGroupEnglish, "",
+		json.RawMessage(`{"description":"Fresh group English description."}`))
+	if err != nil {
+		t.Fatalf("save candidate for refreshed input: %v", err)
+	}
+	if err = json.Unmarshal(group.Candidates, &candidateState); err != nil {
+		t.Fatalf("decode refreshed candidate state: %v", err)
+	}
+	if len(candidateState["member_titles"]) > 0 {
+		t.Fatalf("stale member titles must be cleared after source facts change: %s", candidateState["member_titles"])
+	}
 	liveSourceTitle := false
 	for _, member := range group.Members {
 		if member.SourceProductID != nil && *member.SourceProductID == sources[0].ID &&
