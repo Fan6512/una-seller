@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Fan6512/una-seller/backend/internal/collectors/billing"
 	"github.com/Fan6512/una-seller/backend/migrations"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestBillingCollectorBatchResumeAndProfit(t *testing.T) {
@@ -551,7 +553,7 @@ func TestBillingCollectorMultiScopeFailureIsolation(t *testing.T) {
 		if err != nil || len(batch) != 1 {
 			t.Fatalf("reserve: %d %v", len(batch), err)
 		}
-		if err := s.finishBillingCollectionFailure(ctx, batch, false, sent, context.DeadlineExceeded); !errors.Is(err, context.DeadlineExceeded) {
+		if err := s.finishBillingCollectionFailure(ctx, batch, false, sent, context.DeadlineExceeded); err != nil {
 			t.Fatalf("timeout cleanup: %v", err)
 		}
 		var count int
@@ -565,5 +567,57 @@ func TestBillingCollectorMultiScopeFailureIsolation(t *testing.T) {
 		if count != want {
 			t.Fatalf("sent=%t count=%d want=%d", sent, count, want)
 		}
+	}
+}
+
+func TestBillingCollectorStopsAfterFailurePersistenceError(t *testing.T) {
+	s, db, _, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	now := time.Date(2003, 2, 3, 12, 0, 0, 0, time.UTC)
+	created := now.Add(-3 * time.Hour)
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '1 hour',marketplaces=$2::jsonb WHERE id=$1::uuid`, store,
+		`[{"user_id":987654,"site_id":"MLB","logistic_type":"remote"},{"user_id":987655,"site_id":"MLM","logistic_type":"remote"}]`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_orders
+		(store_id,site_id,logistic_type,seller_id,order_id,pack_id,shipment_id,status,currency_id,total_amount,date_created,last_updated,order_items)
+		VALUES($1,'MLB','remote','987654','33000','43000','53000','paid','USD',11.28,$2,$2,'[{"quantity":1,"unit_price":"11.28","currency_id":"USD"}]'),
+		($1,'MLM','remote','987655','33001','43001','53001','paid','USD',11.28,$2,$2,'[{"quantity":1,"unit_price":"11.28","currency_id":"USD"}]')`, store, created); err != nil {
+		t.Fatal(err)
+	}
+	// Fail only the failure-accounting update for this fixture. Reservation
+	// remains possible and the first official mock request reaches transport.
+	const constraint = "test_billing_failure_persist_guard"
+	if _, err := db.Exec(ctx, `ALTER TABLE app.meli_orders ADD CONSTRAINT `+constraint+
+		` CHECK (store_id <> '`+store+`'::uuid OR expected_profit_billing_attempt->>'reason' IS DISTINCT FROM 'provider_read_failed')`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if _, err := db.Exec(cleanup, `ALTER TABLE app.meli_orders DROP CONSTRAINT `+constraint); err != nil {
+			t.Errorf("remove test constraint: %v", err)
+		}
+	})
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Query().Get("seller_id") != "987654" {
+			t.Error("next scope reached provider after persistence failure")
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	s.apiURL = server.URL
+	stats := billingPassStats{}
+	err := s.refreshBillingEstimatesPass(ctx, now, &stats)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23514" || calls.Load() != 1 || stats.targets != 2 {
+		t.Fatalf("pass did not stop on persistence failure: calls=%d stats=%+v err=%v", calls.Load(), stats, err)
+	}
+	var untouched bool
+	if err := db.QueryRow(ctx, `SELECT expected_profit_billing_attempt IS NULL FROM app.meli_orders WHERE store_id=$1::uuid AND order_id='33001'`, store).Scan(&untouched); err != nil || !untouched {
+		t.Fatalf("later scope reserved after persistence failure: %t %v", untouched, err)
 	}
 }

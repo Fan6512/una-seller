@@ -183,7 +183,11 @@ func (s *Service) reserveBillingCollectionBatch(ctx context.Context, group []bil
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = tx.Rollback(cleanup)
+	}()
 	batch := make([]billingCollectionWork, 0, len(group))
 	for _, w := range group {
 		w.attempt.State, w.attempt.Preview = "pending", nil
@@ -331,8 +335,8 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 		}
 		if readErr != nil {
 			cleanupErr := s.finishBillingCollectionFailure(ctx, batch, false, sent, readErr)
-			passErr = errors.Join(passErr, cleanupErr)
-			if ctx.Err() != nil {
+			passErr = errors.Join(passErr, readErr, cleanupErr)
+			if cleanupErr != nil || ctx.Err() != nil {
 				return passErr
 			}
 			continue
@@ -380,8 +384,8 @@ func (s *Service) refreshBillingEstimatesPass(ctx context.Context, now time.Time
 		})
 		if err != nil {
 			cleanupErr := s.finishBillingCollectionFailure(ctx, []billingCollectionWork{w}, true, sent, err)
-			passErr = errors.Join(passErr, cleanupErr)
-			if ctx.Err() != nil {
+			passErr = errors.Join(passErr, err, cleanupErr)
+			if cleanupErr != nil || ctx.Err() != nil {
 				return passErr
 			}
 			continue
@@ -467,6 +471,8 @@ func billingCollectionFailureReason(cause error) (reason string, refundable bool
 	}
 }
 
+// Return only persistence errors. The caller retains the provider error and
+// must stop the pass if durable failure accounting could not be recorded.
 func (s *Service) finishBillingCollectionFailure(ctx context.Context, works []billingCollectionWork, relation, sent bool, cause error) error {
 	reason, refundable := billingCollectionFailureReason(cause)
 	// A separate bounded cleanup context also records timeouts/cancellation.
@@ -486,10 +492,10 @@ func (s *Service) finishBillingCollectionFailure(ctx context.Context, works []bi
 			w.attempt.State, w.attempt.Preview = "review", nil
 		}
 		if err := s.saveBillingCollectionState(cleanup, w, finish, nil); err != nil && !errors.Is(err, ErrOrderAuthorizationChanged) {
-			return errors.Join(cause, err)
+			return err
 		}
 	}
-	return cause
+	return nil
 }
 
 func (s *Service) RunBillingCollector(ctx context.Context, logger *log.Logger) {
