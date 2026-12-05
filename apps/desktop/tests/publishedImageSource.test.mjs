@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { publishedCardImageFallbackUrl, publishedCardImageUrl } from "../src/publishedImageSource.ts";
+import { publishedCardImageFallbackUrl, publishedCardImageUrl, securePictureUrl } from "../src/publishedImageSource.ts";
 
 test("published card prefers the official picture URL over the low-resolution thumbnail", () => {
   assert.equal(publishedCardImageUrl({
@@ -37,4 +37,21 @@ test("published card does not retry an insecure or duplicate fallback", () => {
     secure_thumbnail: "http://img.example/thumbnail.jpg",
     pictures: [{ secure_url: "https://img.example/picture.jpg" }],
   }), undefined);
+});
+
+test("a later gallery image never replaces an invalid first cover image", () => {
+  assert.equal(publishedCardImageUrl({
+    secure_thumbnail: "https://img.example/thumbnail.jpg",
+    pictures: [
+      { id: "cover", secure_url: "http://img.example/cover.jpg" },
+      { id: "gallery", secure_url: "https://img.example/gallery.jpg" },
+    ],
+  }), "https://img.example/thumbnail.jpg");
+});
+
+test("picture URL selection prefers an HTTPS source even when secure_url is invalid", () => {
+  assert.equal(securePictureUrl({
+    secure_url: "http://img.example/picture.jpg",
+    url: "https://img.example/picture-secure.jpg",
+  }), "https://img.example/picture-secure.jpg");
 });
