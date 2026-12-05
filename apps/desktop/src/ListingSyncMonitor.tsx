@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { listingErrorMessage, storeRequest, type ListingSyncTask } from "./stores";
 import { listingSyncAggregateProgress, listingSyncCountLabel, listingSyncActivePhaseTitle } from "./listingSyncProgress";
 import { useOperationFeedback } from "./operationFeedbackContext";
+import { publishBackgroundTasks, type BackgroundTaskSnapshot } from "./backgroundTaskStore";
 
 type FeedbackTaskHandle = {
   update(title: string, progress?: number, description?: string): void;
@@ -176,6 +177,7 @@ export default function ListingSyncMonitor() {
           if (group.some(tracked)) activeKeys.add(key);
         }
 
+        const islandTasks: BackgroundTaskSnapshot[] = [];
         for (const key of activeKeys) {
           const group = groups.get(key)!;
           const ids = group.map(task => task.id).sort();
@@ -237,7 +239,16 @@ export default function ListingSyncMonitor() {
               ...(executingTasks.length === 0 && reviewScopes > 0 ? ["等待核实"] : []),
             ].join(" · ");
           entry.handle.update(title, progress, description);
+          islandTasks.push({
+            id: key,
+            title: group.length === 1 ? taskLabel(group[0]!) + " 商品同步" : "全店商品同步",
+            description: group.length === 1 ? taskDescription(group[0]!) :
+              "站点 " + completedScopes + "/" + group.length + " · " + "发现 " + aggregate.current + "/" + (aggregate.total ?? "未知"),
+            progress: progress ?? null,
+            status: needsReview || hasFailed ? "attention" : retrying || waitingToStart ? "waiting" : "running",
+          });
         }
+        publishBackgroundTasks(islandTasks);
 
         for (const [key, entry] of current.current) {
           if (activeKeys.has(key)) continue;
