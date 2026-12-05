@@ -116,6 +116,7 @@ func groupBillingCollectionWorks(works []billingCollectionWork) [][]billingColle
 	}
 	return groups
 }
+
 // CAS binds the captured full order and authorization to the durable attempt.
 // A new cost or manual confirmation may win the race; we never overwrite it.
 func (s *Service) saveBillingCollectionState(ctx context.Context, w billingCollectionWork, finish bool, net *BillingEstimatedUSDNet) error {

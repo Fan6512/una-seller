@@ -382,14 +382,24 @@ func TestBillingCollectionTargetsFairlyInterleaveScopes(t *testing.T) {
 		}
 	}
 	targets, err := s.billingCollectionTargets(ctx, now)
-	if err != nil { t.Fatal(err) }
-	if len(targets) != billing.MaxBatch { t.Fatalf("global batch size=%d, want %d", len(targets), billing.MaxBatch) }
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != billing.MaxBatch {
+		t.Fatalf("global batch size=%d, want %d", len(targets), billing.MaxBatch)
+	}
 	counts := map[string]int{}
 	for i, target := range targets {
 		counts[target.scope.Site]++
 		want := "MLB"
-		if i%2 == 1 { want = "MLM" }
-		if target.scope.Site != want { t.Fatalf("scope fairness order[%d]=%s, want %s", i, target.scope.Site, want) }
+		if i%2 == 1 {
+			want = "MLM"
+		}
+		if target.scope.Site != want {
+			t.Fatalf("scope fairness order[%d]=%s, want %s", i, target.scope.Site, want)
+		}
 	}
-	if counts["MLB"] != 5 || counts["MLM"] != 5 { t.Fatalf("global ten-order budget was not fairly shared: %+v", counts) }
+	if counts["MLB"] != 5 || counts["MLM"] != 5 {
+		t.Fatalf("global ten-order budget was not fairly shared: %+v", counts)
+	}
 }
