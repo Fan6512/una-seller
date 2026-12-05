@@ -454,10 +454,10 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
           {task.skipped>0 ? " · 跳过 "+task.skipped : ""}
           {task.partial>0 ? " · 部分响应 "+task.partial : ""}</span>
       </div>
-      {listingSyncProgress(task.scan_complete ? task.processed : task.discovered, task.total) && <div className="published-progress"
+      {listingSyncProgress(task.scan_complete ? task.processed : task.discovered, task.total, task.state === "completed") && <div className="published-progress"
         role="progressbar" aria-label="当前站点同步进度" aria-valuemin={0} aria-valuemax={100}
-        aria-valuenow={listingSyncProgress(task.scan_complete ? task.processed : task.discovered, task.total)!.percent}>
-        <span style={{ width: listingSyncProgress(task.scan_complete ? task.processed : task.discovered, task.total)!.percent + "%" }} />
+        aria-valuenow={listingSyncProgress(task.scan_complete ? task.processed : task.discovered, task.total, task.state === "completed")!.percent}>
+        <span style={{ width: listingSyncProgress(task.scan_complete ? task.processed : task.discovered, task.total, task.state === "completed")!.percent + "%" }} />
       </div>}
       {task.state === "needs_review" && <span>{task.review?.reason ? reviewReasons[task.review.reason] ?? task.review.reason : listingErrorMessage(task.error_code)}</span>}
       {task.state === "failed" && <span>{listingErrorMessage(task.error_code)}</span>}
