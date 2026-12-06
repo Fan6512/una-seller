@@ -22,7 +22,7 @@ CI 证据：
 - merge push CI [47654808405](https://github.com/Fan6512/una-seller/actions/runs/47654808405) 的 Go Backend 首次被并发取消；单独重跑后仍在 Race 阶段被更高优先级 main CI 取消。不得记为 merge-push Go PASS。PR CI 已在与 squash merge 完全相同的 Git tree 上完整通过。
 - merge 后的一次 docs-only push CI [47654897824](https://github.com/Fan6512/una-seller/actions/runs/47654897824) SUCCESS，但 Go Backend 因仅文档变更而 SKIPPED，不能将其记为新的 Go Backend PASS。
 
-**制品要求：** 旧候选 `b7d9e3aa` 的 Artifact SHA256 `0af11dd2c320e62a4a0871f58b3b729506ed5c45234d74a0dd6fa45b9b415c1d` 不包含 #191，禁止用于本次发布。必须从当前 main `d0f0a6ddfa2cdbbce2ef55c7740ef2fc4fdf442b` 重新构建并记录唯一 Artifact SHA256、`go version -m`、VCS revision、构建环境及干净源码证明。
+**制品要求：** 旧候选 `b7d9e3aa` 的 Artifact SHA256 `0af11dd2c320e62a4a0871f58b3b729506ed5c45234d74a0dd6fa45b9b415c1d` 不包含 #191，禁止用于本次发布。必须从本轮实际固定的最新 main SHA 重新构建并记录唯一 Artifact SHA256、`go version -m`、VCS revision、构建环境及干净源码证明。
 
 相对生产 revision `c5dc0ffd`，当前固定业务范围共 **32 个 backend 文件，+6579 / -268**（包含测试）；迁移新增 0034、0035、0036，`migrations.go` 增加顺序注册。该 diff 是代码审查范围，不等于全部文件都在运行路径。
 
@@ -55,26 +55,26 @@ CI 证据：
 
 | 阶段 | 状态 | 放行条件 |
 |---|---|---|
-| DEPLOY-01 生产基线与性能观测 | **PARTIAL / BLOCKED** | 重新核实当前运行身份、unit/env 指纹、DB/锁/任务/队列/迁移结构；补足连续 60 分钟合法会话只读 API 耗时样本及数据库统计窗口 |
-| DEPLOY-02 固定 Linux Artifact | **REBUILD_REQUIRED** | 从 main `d0f0a6dd` 用 Go 1.26.11、linux/amd64、CGO_ENABLED=0、GOAMD64=v1、trimpath、buildvcs=true 构建；记录并独立复核 SHA/buildinfo |
+| DEPLOY-01 生产只读预检 | **PENDING** | 核实当前运行身份、unit/env 指纹、DB/锁/任务/队列/迁移结构、健康和容量；3–5 分钟轻量性能抽样尽力记录，缺少样本不阻断 |
+| DEPLOY-02 固定 Linux Artifact | **REBUILD_REQUIRED** | 从本轮固定 main 用 Go 1.26.11、linux/amd64、CGO_ENABLED=0、GOAMD64=v1、trimpath、buildvcs=true 构建；记录并独立复核 SHA/buildinfo |
 | DEPLOY-03 备份、恢复、完整迁移演练 | **PARTIAL / BLOCKED** | 新鲜加密 app-schema 备份；隔离 PG17 真实恢复；从恢复库完整执行 0001–0036 两次；核对旧表数据指纹、0034/0035 结构、0036 四字段证据变化及重复 Apply 不重写 |
-| DEPLOY-04 生产切换授权 | **BLOCKED** | DEPLOY-01/02/03 全 PASS，失败原因及当前现场复核完成，负责人另行明确批准 |
-| DEPLOY-05 生产切换 | **NOT_RUN** | 仅在 DEPLOY-04 批准后执行 |
+| DEPLOY-04 最终安全复审 | **BLOCKED** | DEPLOY-01/02/03 强制安全项均 PASS；核对制品、数据、迁移及回滚证据，标记 PRODUCTION_DEPLOY_READY 后停止等待负责人批准 |
+| DEPLOY-05 生产切换 | **NOT_RUN** | 仅在 DEPLOY-04 完成且负责人单独明确批准后执行 |
 | DEPLOY-06 业务联合验收 | **NOT_RUN** | PUB-06A、WB-06 Phase 2A、FIN-02A/02B、OPS-05 按限定范围验证 |
 | DEPLOY-07 T0/T+5/T+15/T+30/T+60/T+120 | **NOT_RUN** | 运行身份、健康、业务读回、队列、错误、容量与回滚门禁连续观察 |
 
-### DEPLOY-01：需要补齐的证据
+### DEPLOY-01：生产只读预检（2026-12-06 负责人批准简化）
 
-上次 18:48:25 回执的首个阻断项是过去 60 分钟前台 API/数据库耗时基线不完整：普通 Nginx access.log 未记录请求耗时，商品列表专用耗时日志无样本，数据库 `log_duration` / `log_min_duration_statement` / `track_io_timing` 未开启。不得用 healthz 单点耗时代替合法会话业务请求，也不得声称从累计 pg_stat_statements 还原出了过去窗口的 p95。
+上次回执缺少过去60分钟 API/DB 耗时基线，仅作为历史事实保留。**取消固定60分钟性能基线的强制阻断门禁**；缺少合法会话性能样本、数据库P95或统计窗口不得单独阻断发布。真实健康异常、容量风险、权限错误、锁等待/长事务或无法核实生产身份仍是阻断项。
 
-下一轮只读采样：
-1. 通过现有合法会话，对订单列表/详情、商品列表、运营汇总等 GET 做有时间戳的 RTT 采样，记录状态码、p50/p95 与错误率；Token 不写日志、不进入报告。
-2. 对 `pg_stat_statements` 做窗口开始/结束快照并计算 calls、total_exec_time、rows、shared block hit/read、temp block 等增量；只报告它实际支持的 mean/max/总量，不伪称数据库 p95。
-3. 不修改生产 Nginx、PostgreSQL、systemd、环境变量或日志级别。若负责人要求数据库真实 p95，需另行批准可审计的临时观测方案。
+- 核实运行PID、磁盘与运行制品SHA、VCS revision、unit/env/egress/Nginx指纹、回环/公网健康及匿名鉴权边界。
+- 只读检查PG17、连接容量、存储空间、锁/长事务、实际schema、任务/队列/租约及Collector自然运行状态。
+- 有合法会话时做3–5分钟低频GET耗时抽样；若无会话或日志无样本，明确NOT_AVAILABLE，不伪造P95，不阻断。pg_stat_statements仅在可取得有效区间快照时记录支持的统计。
+- 不修改生产Nginx/PostgreSQL/systemd/日志配置，不增加监控组件，不触发新任务或Provider调用。性能效果在部署后自然流量和T+120观察中继续验收。
 
 ### DEPLOY-02：制品
 
-旧 `b7d9e3aa` Artifact 不得复用。新 Artifact 必须绑定当前 main SHA `d0f0a6ddfa2cdbbce2ef55c7740ef2fc4fdf442b`，在可信 Linux amd64 构建机干净检出后构建；核验 `vcs.modified=false`、revision 完全匹配、产物 SHA256 与独立副本一致。生产主机仅允许在另行批准后暂存；本阶段不覆盖 `/opt/una-seller/una-seller-api`。
+旧 `b7d9e3aa` Artifact 不得复用。新 Artifact 必须绑定本轮固定的最新 main SHA，在可信 Linux amd64 构建机干净检出后构建；核验 `vcs.modified=false`、revision 完全匹配、产物 SHA256 与独立副本一致。生产主机仅允许在另行批准后暂存；本阶段不覆盖 `/opt/una-seller/una-seller-api`。
 
 ### DEPLOY-03：备份与 PG17 隔离演练
 
@@ -89,17 +89,21 @@ CI 证据：
 
 此前已有 PG17.6 隔离恢复与 0001–0035 两次重放、38 张原表保留的证据；#191 另有 PG17.6 独立专项测试。但**完整生产备份 + 最新 main + 0001–0036 两次重放**仍未完成，不能将分段证据拼接为整链 PASS。
 
+### DEPLOY-04：最终安全复审
+
+复用相同业务代码已取得的完整CI与独立复审证据，不重复已通过测试；重新校验实际固定SHA、Linux制品及备份恢复、完整迁移耗时、数据保护和恢复边界。仅在强制安全项全部PASS后标记 `PRODUCTION_DEPLOY_READY`，停止等待负责人单独批准生产部署。性能样本不足记录为非阻塞，缺失的实际安全证据不得标为PASS。
+
 ## 5. 获批后的生产切换顺序（本阶段不执行）
 
 1. 维护窗口前最后一次只读核实生产进程、二进制、配置指纹、DB/锁、任务、队列及备份新鲜度；与审批基线任何不符立即停止。
 2. 确认新的加密备份与独立恢复验证完成，保留旧二进制/配置/证书/egress/Nginx 的私有哈希快照。
-3. 停止且只停止 `una-seller-api`，确认进程完全退出、没有 API/Collector/Worker 残留写入者；不动其他服务/容器，不改 Nginx。
+3. 停止且只停止 `una-seller-api`，确认进程完全退出、没有 API/Collector/Worker 或其他残留写入者；在停写后建立并校验最终迁移前恢复点，确保包含之前准备备份后产生的全部业务数据。不能证明无写入或恢复点完整则停止。不动其他服务/容器，不改 Nginx。
 4. 用最新固定 Artifact 和与现役服务相同的受保护环境配置执行显式 `api migrate`；不要把 DSN 放入命令行/日志，不要直接 `source` 未核实的 env 文件。
 5. 迁移后只读验证 0034/0035/0036 结构与数据证据，确认 0036 完成后再安装并启动新二进制。失败时保持服务停止，不启动 V1 旧二进制。
 6. 新服务启动后核验运行进程的 revision/buildinfo/SHA 与 Artifact 完全一致；环境文件、systemd unit、egress drop-in、Nginx 配置与审批基线一致。
 7. 现有生产开关按最后批准的现场值原样保持：Webhook、compensation、listing worker、daily FX、billing Collector 不擅自改动；missed-feed replay 保持关闭。API 启动会自然启动已启用 Worker/Collector；Billing Collector 有启动即执行的自然轮次。**候选进程一旦启动，就必须假定 Worker/Collector 可能已发起 Provider 请求或写入数据库；T0 健康检查期间不再承诺可直接恢复旧二进制。** 不手动运行 billing probe、missed-feed replay，不创建新全量同步任务，不重复触发店铺初始化。
 8. HTTP 冒烟只读：healthz 200、匿名 stores/collections 401、合法会话 GET stores/orders/order detail/products/operations-summary 成功；不执行订单/商品/刊登/采购/退款等写入。
-9. 联合验收：订单图片刷新不改变预计净回款/人工确认；真实金额变化仍 fail-closed；记录迁移造成的一次 order revision 变化与 UI 409 刷新提示；观察 Collector 自然启动轮次与5分钟调度，不手动触发；确认 listing tasks/run 状态不回退、不重复、不新建全量任务；验证 WB-06 身份表权限边界。
+9. 联合验收：通过自然补图或独立已批准的样本核对图片刷新不改变预计净回款/人工确认；真实金额变化 fail-closed 由隔离测试证明，不人为修改生产金额；记录迁移造成的一次 order revision 变化与 UI 409 刷新提示；观察 Collector 自然启动轮次与5分钟调度，不手动触发；确认 listing tasks/run 状态不回退、不重复、不新建全量任务；验证 WB-06 身份表权限边界。
 10. 依次记录 T0、T+5、T+15、T+30、T+60、T+120。任一健康、5xx、鉴权、财务证据、任务/租约、数据完整性或容量门禁失败，立即停止后续验收并进入故障冻结流程。
 
 ## 6. 回滚边界（替代旧版“仅恢复旧二进制”方案）
@@ -113,4 +117,4 @@ CI 证据：
 
 ## 7. 明确停止边界
 
-本文件仅为发布准备与安全验收计划。当前没有生产切换授权；不得把本文件视为生产操作批准。未完成 DEPLOY-01/02/03，不申请 DEPLOY-04。生产迁移、二进制替换、服务重启、Worker/Collector 开关变化、Nginx/数据库配置调整及真实平台写入均需另行明确批准。
+本文件仅为发布准备与安全验收计划。当前没有生产切换授权；不得把本文件视为生产操作批准。DEPLOY-01/02/03 可在准备权限内一次性完成，无需逐项审批；DEPLOY-04 复审全部强制安全证据后才可登记 PRODUCTION_DEPLOY_READY 并申请生产切换授权。生产迁移、二进制替换、服务重启、Worker/Collector 开关变化、Nginx/数据库配置调整及真实平台写入均需另行明确批准。
