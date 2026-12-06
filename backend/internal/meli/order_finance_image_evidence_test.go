@@ -189,3 +189,76 @@ func TestFinanceEvidenceMigrationDoesNotBlessUnprovenLegacyConfirmation(t *testi
 		t.Fatal("unproven legacy confirmation changed")
 	}
 }
+
+func TestFinanceEvidenceMigrationPreservesMixedImageHistory(t *testing.T) {
+	_, db, _, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	insertBillingTestOrder(t, ctx, db, store, "987654", "80001")
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The old confirmation can include some already-cached images. A later
+	// image-only change cannot safely be reconstructed from the current row
+	// unless its exact V1 preimage is available.
+	exec(`UPDATE app.meli_orders SET
+		order_items='[{"item_id":"MLB123456","quantity":1,"unit_price":"10","currency_id":"USD","image_url":"https://http2.mlstatic.com/D_123-I.jpg"},{"item_id":"MLB654321","quantity":1,"unit_price":"10","currency_id":"USD"}]',
+		packing_cost_cny=2.5
+		WHERE store_id=$1::uuid AND order_id='10001'`, store)
+	exec(`UPDATE app.meli_orders o SET
+		order_profit_confirmation=jsonb_build_object('net_usd','7.90','source',$2::text,
+			'observed_at','2026-12-01T00:00:00Z','evidence',`+legacyImageFinanceEvidence+`)
+		FROM app.meli_store_connections c WHERE c.id=o.store_id AND o.store_id=$1::uuid AND o.order_id='10001'`,
+		store, OrderProfitNetSellerCenter)
+	exec(`UPDATE app.meli_orders SET order_items=jsonb_set(order_items,'{1,image_url}','"https://http2.mlstatic.com/D_456-I.jpg"')
+		WHERE store_id=$1::uuid AND order_id='10001'`, store)
+	// A second V1 record was written after both images were cached and still
+	// exactly matches the current full V1 payload.
+	exec(`UPDATE app.meli_orders o SET
+		expected_profit_confirmation=jsonb_build_object('net_usd','4.50','source',$2::text,
+			'observed_at','2026-12-02T00:00:00Z','packing_cost_cny','2.5','evidence',`+legacyImageFinanceEvidence+`)
+		FROM app.meli_store_connections c WHERE c.id=o.store_id AND o.store_id=$1::uuid AND o.order_id='10001'`,
+		store, ExpectedNetSellerCenter)
+	const snapshot = `SELECT order_profit_confirmation::text,
+		(expected_profit_confirmation-'evidence')::text,
+		expected_profit_confirmation::text, packing_cost_cny::text
+		FROM app.meli_orders WHERE store_id=$1::uuid AND order_id='10001'`
+	var staleBefore, manualBefore, v1Confirmation, packingBefore string
+	if err := db.QueryRow(ctx, snapshot, store).Scan(&staleBefore, &manualBefore, &v1Confirmation, &packingBefore); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrations.Apply(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	var staleAfter, manualAfter, v2Confirmation, packingAfter string
+	if err := db.QueryRow(ctx, snapshot, store).Scan(&staleAfter, &manualAfter, &v2Confirmation, &packingAfter); err != nil {
+		t.Fatal(err)
+	}
+	if staleAfter != staleBefore || manualAfter != manualBefore || packingAfter != packingBefore || v2Confirmation == v1Confirmation {
+		t.Fatal("migration failed to preserve independent confirmation payloads and costs")
+	}
+	var v1Matches, v2Matches bool
+	const scopeQuery = ` FROM app.meli_orders o JOIN app.meli_store_connections c ON c.id=o.store_id
+		WHERE o.store_id=$1::uuid AND o.order_id='10001'`
+	if err := db.QueryRow(ctx, `SELECT expected_profit_confirmation->>'evidence'=`+legacyImageFinanceEvidence+`,
+		expected_profit_confirmation->>'evidence'=`+expectedProfitEvidence+scopeQuery, store).Scan(&v1Matches, &v2Matches); err != nil {
+		t.Fatal(err)
+	}
+	if v1Matches || !v2Matches {
+		t.Fatal("V2 proof must not be treated as V1 evidence")
+	}
+	// Model the narrow pre-resume rollback: restore the exact saved V1
+	// confirmation with all other order data frozen. This is not a live
+	// production rollback rehearsal and must not be used after new writes.
+	exec(`UPDATE app.meli_orders SET expected_profit_confirmation=$2::jsonb
+		WHERE store_id=$1::uuid AND order_id='10001'`, store, v1Confirmation)
+	if err := db.QueryRow(ctx, `SELECT expected_profit_confirmation->>'evidence'=`+legacyImageFinanceEvidence+scopeQuery, store).Scan(&v1Matches); err != nil {
+		t.Fatal(err)
+	}
+	if !v1Matches {
+		t.Fatal("exact frozen V1 restoration did not restore legacy proof")
+	}
+}
