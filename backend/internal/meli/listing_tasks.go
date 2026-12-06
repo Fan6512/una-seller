@@ -412,7 +412,8 @@ func (s *Service) retryListingTaskScan(ctx context.Context, c listingTaskClaim, 
 }
 
 // Defer a request that never reached the provider, without spending a failure
-// attempt. Reset any uncertain scan cursor while retaining all discovered IDs.
+// attempt. Keep its cursor and original age: the next claim checks staleness
+// after the cooldown and charges the same expiry restart budget if necessary.
 func (s *Service) deferListingTask(ctx context.Context, c listingTaskClaim, row tokenSnapshot, delay time.Duration) error {
 	if delay < time.Second {
 		delay = time.Second
@@ -428,17 +429,12 @@ func (s *Service) deferListingTask(ctx context.Context, c listingTaskClaim, row 
 	if err := lockListingTaskLease(ctx, tx, c); err != nil {
 		return err
 	}
-	reset := !c.ScanComplete && c.ScrollID != ""
 	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',
-		scroll_id=CASE WHEN $4 THEN '' ELSE scroll_id END,
-		scroll_id_updated_at=CASE WHEN $4 THEN NULL ELSE scroll_id_updated_at END,
-		reported_total=CASE WHEN $4 THEN NULL ELSE reported_total END,
-		scan_restarts=scan_restarts+CASE WHEN $4 THEN 1 ELSE 0 END,
 		error_code='listing_worker_deferred',
 		next_due_at=clock_timestamp()+($3::double precision * interval '1 millisecond'),
 		lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
 		WHERE id=$1::uuid AND state='running' AND lease_token=$2::uuid`,
-		c.ID, c.LeaseToken, delay.Milliseconds(), reset)
+		c.ID, c.LeaseToken, delay.Milliseconds())
 	if err != nil {
 		return err
 	}

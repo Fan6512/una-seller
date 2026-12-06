@@ -922,9 +922,25 @@ func TestListingWorkerSharedCooldownPreservesOtherScope(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var calls atomic.Int32
+	var calls, siblingCalls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		if r.URL.Path == "/marketplace/users/987655/items/search" {
+			siblingCalls.Add(1)
+			if r.URL.Query().Has("scroll_id") {
+				t.Error("expired sibling cursor was sent to the provider")
+				http.Error(w, "unexpected cursor", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"seller_id":987655,"scroll_id":"new-cursor","results":["CBT101"],"paging":{"total":2}}`)
+			return
+		}
+		if r.URL.Path != "/marketplace/users/987654/items/search" {
+			t.Error("unexpected scope request")
+			http.Error(w, "unexpected scope", http.StatusBadRequest)
+			return
+		}
 		w.Header().Set("Retry-After", "600")
 		w.WriteHeader(http.StatusTooManyRequests)
 	}))
@@ -932,6 +948,10 @@ func TestListingWorkerSharedCooldownPreservesOtherScope(t *testing.T) {
 	s.apiURL = server.URL
 	s.client = server.Client()
 	if err := s.runListingTaskStep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var originalCheckpoint time.Time
+	if err := db.QueryRow(ctx, `SELECT scroll_id_updated_at FROM app.meli_listing_tasks WHERE id=$1::uuid`, b).Scan(&originalCheckpoint); err != nil {
 		t.Fatal(err)
 	}
 	// The second scope has already been claimed when the other request's
@@ -943,18 +963,24 @@ func TestListingWorkerSharedCooldownPreservesOtherScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	var state, scroll, code string
-	var failures, restarts, items int
+	var failures, restarts, expiryRestarts, items, total int
 	var released, delayed bool
-	if err := db.QueryRow(ctx, `SELECT state,scroll_id,error_code,consecutive_failures,scan_restarts,
-		lease_token IS NULL AND lease_until IS NULL,next_due_at>clock_timestamp()+interval '9 minutes',
+	var checkpoint time.Time
+	if err := db.QueryRow(ctx, `SELECT state,scroll_id,error_code,consecutive_failures,scan_restarts,cursor_expiry_restarts,
+		scroll_id_updated_at,reported_total,lease_token IS NULL AND lease_until IS NULL,next_due_at>clock_timestamp()+interval '9 minutes',
 		(SELECT count(*) FROM app.meli_listing_task_items WHERE task_id=$1::uuid)
-		FROM app.meli_listing_tasks WHERE id=$1::uuid`, b).Scan(&state, &scroll, &code, &failures, &restarts, &released, &delayed, &items); err != nil {
+		FROM app.meli_listing_tasks WHERE id=$1::uuid`, b).Scan(&state, &scroll, &code, &failures, &restarts, &expiryRestarts,
+		&checkpoint, &total, &released, &delayed, &items); err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 1 || state != "retry_wait" || scroll != "" || code != "listing_worker_deferred" ||
-		failures != 2 || restarts != 1 || !released || !delayed || items != 1 {
-		t.Fatalf("deferred scope lost its checkpoint: state=%s code=%s failures=%d restarts=%d released=%t delayed=%t items=%d calls=%d",
-			state, code, failures, restarts, released, delayed, items, calls.Load())
+	if calls.Load() != 1 || state != "retry_wait" || scroll != "old-cursor" || code != "listing_worker_deferred" ||
+		failures != 2 || restarts != 0 || expiryRestarts != 0 || !checkpoint.Equal(originalCheckpoint) || total != 2 ||
+		!released || !delayed || items != 1 {
+		t.Fatalf("unsent deferred scope lost its checkpoint: state=%s code=%s failures=%d restarts=%d expiry=%d total=%d released=%t delayed=%t items=%d calls=%d",
+			state, code, failures, restarts, expiryRestarts, total, released, delayed, items, calls.Load())
+	}
+	if worked, err := s.runListingTaskStepWithLogger(ctx, nil); err != nil || worked {
+		t.Fatalf("claimed a task before its cooldown elapsed: worked=%t err=%v", worked, err)
 	}
 	// Simulate elapsed cooldown without sleeping ten minutes. An unclaimed
 	// scope's old cursor must be reset before any provider request.
@@ -976,6 +1002,64 @@ func TestListingWorkerSharedCooldownPreservesOtherScope(t *testing.T) {
 	}
 	if calls.Load() != 1 || state != "queued" || scroll != "" || restarts != 1 || items != 1 {
 		t.Fatalf("stale cursor was reused: state=%s restarts=%d items=%d calls=%d", state, restarts, items, calls.Load())
+	}
+
+	// Keep the third scope out of the remaining scenario.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET next_due_at=clock_timestamp()+interval '1 hour' WHERE id=$1::uuid`, stale); err != nil {
+		t.Fatal(err)
+	}
+	for round := 1; round <= 3; round++ {
+		if round > 1 {
+			// B obtains a new cursor; A then triggers another real 429 before
+			// B's continuation can be sent.
+			if err := s.runListingTaskStep(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET next_due_at='-infinity' WHERE id=$1::uuid`, a); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.runListingTaskStep(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.runListingTaskStep(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.QueryRow(ctx, `SELECT state,scroll_id,cursor_expiry_restarts FROM app.meli_listing_tasks WHERE id=$1::uuid`, b).
+				Scan(&state, &scroll, &expiryRestarts); err != nil {
+				t.Fatal(err)
+			}
+			if state != "retry_wait" || scroll != "new-cursor" || expiryRestarts != round-1 {
+				t.Fatalf("round %d defer: state=%s expiry=%d", round, state, expiryRestarts)
+			}
+		}
+		// Advance persisted age and due time together; never sleep 600s in CI.
+		s.listingWorkerRequests.mu.Lock()
+		s.listingWorkerRequests.cooldownUntil = time.Now().Add(-time.Second)
+		s.listingWorkerRequests.mu.Unlock()
+		if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET next_due_at='-infinity',
+			scroll_id_updated_at=clock_timestamp()-interval '10 minutes' WHERE id=$1::uuid`, b); err != nil {
+			t.Fatal(err)
+		}
+		before := calls.Load()
+		if err := s.runListingTaskStep(ctx); err != nil {
+			t.Fatal(err)
+		}
+		status, err := s.getListingTaskStatus(ctx, owner, store, ListingScope{Site: "MLM", Logistic: "remote"})
+		want := "queued"
+		if round == 3 {
+			want = "needs_review"
+		}
+		if err != nil || status.State != want || status.CursorExpiryRestarts != round || status.ScanRestarts != round ||
+			status.Discovered != 1 || status.ScanComplete || status.Total != nil || calls.Load() != before {
+			t.Fatalf("round %d stale recovery: status=%+v calls=%d before=%d err=%v", round, status, calls.Load(), before, err)
+		}
+		if round == 3 && (status.ErrorCode != "listing_scan_restart_limit" || status.Review == nil ||
+			status.Review.Reason != "listing_scan_restart_limit" || status.Review.Skippable) {
+			t.Fatalf("missing terminal expiry review: %+v", status)
+		}
+	}
+	if worked, err := s.runListingTaskStepWithLogger(ctx, nil); err != nil || worked || calls.Load() != 5 || siblingCalls.Load() != 2 {
+		t.Fatalf("terminal scope was reclaimed: worked=%t calls=%d sibling=%d err=%v", worked, calls.Load(), siblingCalls.Load(), err)
 	}
 }
 
@@ -1591,5 +1675,73 @@ func TestListingTaskCursorExpiryLimitPreservesRetryAfter(t *testing.T) {
 	}
 	if !after.Equal(due) || time.Until(after) < 200*time.Second || restarts != 0 {
 		t.Fatalf("manual restart shortened Retry-After or retained budget: due=%s after=%s restarts=%d", due, after, restarts)
+	}
+}
+
+func TestListingWorkerShortDeferKeepsFreshCursor(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	scope := ListingScope{Site: "CBT"}
+	id, err := insertListingTaskFixture(ctx, s, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '30 minutes' WHERE id=$1::uuid`, store); err != nil {
+		t.Fatal(err)
+	}
+	_, seller, err := s.listingScope(ctx, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='fresh-cursor',
+		scroll_id_updated_at=clock_timestamp(),reported_total=1,next_due_at='-infinity' WHERE id=$1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_listing_task_items(task_id,listing_id) VALUES($1::uuid,'CBT101')`, id); err != nil {
+		t.Fatal(err)
+	}
+	var checkpoint time.Time
+	if err := db.QueryRow(ctx, `SELECT scroll_id_updated_at FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).Scan(&checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Query().Get("scroll_id") != "fresh-cursor" {
+			t.Error("short deferral lost the valid continuation")
+			http.Error(w, "unexpected cursor", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"seller_id":%s,"results":[],"paging":{"total":1}}`, seller)
+	}))
+	defer server.Close()
+	s.apiURL = server.URL
+	s.client = server.Client()
+	s.listingWorkerRequests.cooldownFor(5 * time.Second)
+	if err := s.runListingTaskStep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var preserved bool
+	if err := db.QueryRow(ctx, `SELECT state='retry_wait' AND scroll_id='fresh-cursor'
+		AND scroll_id_updated_at=$2 AND reported_total=1 AND scan_restarts=0 AND cursor_expiry_restarts=0
+		AND consecutive_failures=0 AND lease_token IS NULL AND lease_until IS NULL AND next_due_at>clock_timestamp()
+		FROM app.meli_listing_tasks WHERE id=$1::uuid`, id, checkpoint).Scan(&preserved); err != nil || !preserved || calls.Load() != 0 {
+		t.Fatalf("short defer: preserved=%t calls=%d err=%v", preserved, calls.Load(), err)
+	}
+	s.listingWorkerRequests.mu.Lock()
+	s.listingWorkerRequests.cooldownUntil = time.Now().Add(-time.Second)
+	s.listingWorkerRequests.mu.Unlock()
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET next_due_at='-infinity' WHERE id=$1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.runListingTaskStep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	status, err := s.getListingTaskStatus(ctx, owner, store, scope)
+	if err != nil || !status.ScanComplete || status.ScanRestarts != 0 || status.CursorExpiryRestarts != 0 ||
+		status.Discovered != 1 || calls.Load() != 1 {
+		t.Fatalf("fresh continuation: status=%+v calls=%d err=%v", status, calls.Load(), err)
 	}
 }
