@@ -20,7 +20,7 @@ CI 证据：
 - #191 PR CI [47653500977](https://github.com/Fan6512/una-seller/actions/runs/47653500977)：Changed Files、Desktop Frontend、Go Backend、Browser Extension 均 SUCCESS。Go Backend 实际执行 gofmt、vet/test/build、P1 财务证据专项 PG17、Race、worker cancellation/DB guard、PG17 stop/restart/persistence。
 - #191 Windows workflow [47653500992](https://github.com/Fan6512/una-seller/actions/runs/47653500992)：scope 与 previous-validation SUCCESS；生产环境审批、原生 Windows build 按 scope 跳过。
 - merge push CI [47654808405](https://github.com/Fan6512/una-seller/actions/runs/47654808405) 的 Go Backend 首次被并发取消；单独重跑后仍在 Race 阶段被更高优先级 main CI 取消。不得记为 merge-push Go PASS。PR CI 已在与 squash merge 完全相同的 Git tree 上完整通过。
-- main docs-only push CI [47654897824](https://github.com/Fan6512/una-seller/actions/runs/47654897824) SUCCESS，但 Go Backend 因仅文档变更而 SKIPPED，不能将其记为新的 Go Backend PASS。
+- merge 后的一次 docs-only push CI [47654897824](https://github.com/Fan6512/una-seller/actions/runs/47654897824) SUCCESS，但 Go Backend 因仅文档变更而 SKIPPED，不能将其记为新的 Go Backend PASS。
 
 **制品要求：** 旧候选 `b7d9e3aa` 的 Artifact SHA256 `0af11dd2c320e62a4a0871f58b3b729506ed5c45234d74a0dd6fa45b9b415c1d` 不包含 #191，禁止用于本次发布。必须从当前 main `d0f0a6ddfa2cdbbce2ef55c7740ef2fc4fdf442b` 重新构建并记录唯一 Artifact SHA256、`go version -m`、VCS revision、构建环境及干净源码证明。
 
