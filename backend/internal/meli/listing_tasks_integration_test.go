@@ -162,7 +162,7 @@ func TestListingTaskDurableScanCheckpoint(t *testing.T) {
 	if err := s.stageListingTaskPage(ctx, second, row, page); !errors.Is(err, errListingTaskLease) {
 		t.Fatalf("stale worker accepted: %v", err)
 	}
-	if err := s.resetListingTaskScan(ctx, recovered, row); err != nil {
+	if _, err := s.resetListingTaskScan(ctx, recovered, row); err != nil {
 		t.Fatal(err)
 	}
 	restarted := claim()
@@ -1435,5 +1435,116 @@ func TestListingWorkerCancellationReleasesLeaseInPostgres(t *testing.T) {
 	}
 	if itemState != "saved" || savedSeller != seller {
 		t.Fatalf("shutdown lost completed listing data: state=%s seller=%q want=%q", itemState, savedSeller, seller)
+	}
+}
+
+// An unchanged cursor can hit the age limit on every pass even though each
+// individual HTTP page succeeds. The third expiry must stop automatic work.
+func TestListingTaskCursorExpiryRestartLimit(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	scope := ListingScope{Site: "CBT"}
+	row, seller, err := s.listingScope(ctx, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := insertListingTaskFixture(ctx, s, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim := func() listingTaskClaim {
+		t.Helper()
+		if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET next_due_at='-infinity' WHERE id=$1::uuid`, id); err != nil {
+			t.Fatal(err)
+		}
+		c, err := s.claimListingTask(ctx)
+		if err != nil || c.ID != id {
+			t.Fatalf("claim task: id=%s err=%v", c.ID, err)
+		}
+		return c
+	}
+	page := listingScanPage{Seller: json.Number(seller), ScrollID: "cursor", IDs: []string{"CBT901"}}
+	page.Paging.Total = new(int)
+	*page.Paging.Total = 2
+	for i := 1; i <= 3; i++ {
+		c := claim()
+		if err := s.stageListingTaskPage(ctx, c, row, page); err != nil {
+			t.Fatal(err)
+		}
+		status, err := s.getListingTaskStatus(ctx, owner, store, scope)
+		if err != nil || status.CursorExpiryRestarts != i-1 {
+			t.Fatalf("successful page cleared expiry budget: %+v err=%v", status, err)
+		}
+		var state string
+		if i == 2 {
+			// Long provider cooldown consumes the same budget as local expiry.
+			c = claim()
+			state, err = s.handleListingTaskFailureResult(ctx, c, row, ListingPlatformError(http.StatusTooManyRequests),
+				&listingGETTiming{httpStatus: http.StatusTooManyRequests, retryAfter: "210", failedPhase: "http_status"})
+		} else {
+			if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id_updated_at=clock_timestamp()-interval '4 minutes' WHERE id=$1::uuid`, id); err != nil {
+				t.Fatal(err)
+			}
+			c = claim()
+			if !c.CursorStale {
+				t.Fatal("expected expired cursor")
+			}
+			state, err = s.resetListingTaskScan(ctx, c, row)
+		}
+		wantState := "queued"
+		if i == 2 {
+			wantState = "retry_wait"
+		} else if i == 3 {
+			wantState = "needs_review"
+		}
+		if err != nil || state != wantState {
+			t.Fatalf("expiry %d: state=%s err=%v", i, state, err)
+		}
+		status, err = s.getListingTaskStatus(ctx, owner, store, scope)
+		if err != nil || status.State != wantState || status.CursorExpiryRestarts != i ||
+			status.ScanRestarts != i || status.Discovered != 1 || status.ScanComplete || status.Total != nil {
+			t.Fatalf("expiry %d status: %+v err=%v", i, status, err)
+		}
+	}
+	status, err := s.getListingTaskStatus(ctx, owner, store, scope)
+	if err != nil || status.ErrorCode != "listing_scan_restart_limit" || status.Review == nil ||
+		status.Review.Reason != "listing_scan_restart_limit" || status.Review.Skippable {
+		t.Fatalf("terminal expiry status: %+v err=%v", status, err)
+	}
+	items, err := s.ListListingTaskStatuses(ctx, owner)
+	if err != nil || len(items) != 1 || items[0].ID != id || items[0].CursorExpiryRestarts != 3 || items[0].ScanRestarts != 3 {
+		t.Fatalf("list status: %+v err=%v", items, err)
+	}
+	var cleared bool
+	var incomplete int
+	if err := db.QueryRow(ctx, `SELECT scroll_id='' AND scroll_id_updated_at IS NULL AND lease_token IS NULL AND lease_until IS NULL,
+		incomplete_scan_retries FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).Scan(&cleared, &incomplete); err != nil || !cleared || incomplete != 0 {
+		t.Fatalf("terminal reset: cleared=%t incomplete=%d err=%v", cleared, incomplete, err)
+	}
+	restarted, err := s.restartListingTask(ctx, owner, store, scope)
+	if err != nil || restarted != id {
+		t.Fatalf("manual restart: id=%s err=%v", restarted, err)
+	}
+	status, err = s.getListingTaskStatus(ctx, owner, store, scope)
+	if err != nil || status.CursorExpiryRestarts != 0 || status.Discovered != 1 || status.State != "queued" {
+		t.Fatalf("manual restart status: %+v err=%v", status, err)
+	}
+	// A proven terminal page, not a successful continuation, resets the budget.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET cursor_expiry_restarts=2 WHERE id=$1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	c := claim()
+	page.IDs = []string{"CBT902"}
+	if err := s.stageListingTaskPage(ctx, c, row, page); err != nil {
+		t.Fatal(err)
+	}
+	c = claim()
+	if err := s.stageListingTaskPage(ctx, c, row, listingScanPage{Seller: json.Number(seller)}); err != nil {
+		t.Fatal(err)
+	}
+	status, err = s.getListingTaskStatus(ctx, owner, store, scope)
+	if err != nil || !status.ScanComplete || status.CursorExpiryRestarts != 0 || status.Discovered != 2 || status.ErrorCode != "" {
+		t.Fatalf("complete scan status: %+v err=%v", status, err)
 	}
 }

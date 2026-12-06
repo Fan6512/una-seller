@@ -12,3 +12,7 @@ UPDATE app.meli_listing_tasks
 SET scroll_id_updated_at = NULL
 WHERE scroll_id = ''
   AND scroll_id_updated_at IS NOT NULL;
+
+-- Separate the expiry restart budget from manual, incomplete and shutdown resets.
+ALTER TABLE app.meli_listing_tasks
+    ADD COLUMN IF NOT EXISTS cursor_expiry_restarts integer NOT NULL DEFAULT 0 CHECK (cursor_expiry_restarts >= 0);

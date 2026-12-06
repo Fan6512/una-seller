@@ -144,7 +144,7 @@ func (s *Service) runListingTaskStepWithLogger(parent context.Context, logger *l
 		phase = "scan_recovery"
 		result = "scan_reset"
 		persistStarted := time.Now()
-		err = s.resetListingTaskScan(ctx, claim, row)
+		result, err = s.resetListingTaskScan(ctx, claim, row)
 		persistDuration = time.Since(persistStarted)
 		if err != nil {
 			result = "failed"
@@ -315,7 +315,7 @@ func (s *Service) handleListingTaskFailureResult(ctx context.Context, c listingT
 			(timing.failedPhase == "response_headers" || timing.failedPhase == "response_body" ||
 				(timing.httpStatus >= 500 && timing.httpStatus < 600)))
 		if ambiguousScan {
-			return "retry_wait", s.retryListingTaskScan(ctx, c, row, delay, interruption.Code)
+			return s.retryListingTaskScan(ctx, c, row, delay, interruption.Code, cursorMayExpire)
 		}
 		return "retry_wait", s.retryListingTask(ctx, c, delay, interruption.Code)
 	}
