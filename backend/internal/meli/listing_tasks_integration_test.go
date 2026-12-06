@@ -888,6 +888,10 @@ func TestListingTaskRetryWaitCursorAgeControlsStaleness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	row, _, err := s.listingScope(ctx, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',
 		scroll_id='short-retry-cursor',
 		scroll_id_updated_at=clock_timestamp()-interval '2 minutes 59 seconds',
@@ -907,8 +911,9 @@ func TestListingTaskRetryWaitCursorAgeControlsStaleness(t *testing.T) {
 		t.Fatalf("fresh cursor was lost because task activity was old: stale=%t scroll=%q", claim.CursorStale, claim.ScrollID)
 	}
 
-	// A normal retry updates task activity, not the upstream cursor's age.
-	if err := s.retryListingTask(ctx, claim, time.Second, "listing_test_retry"); err != nil {
+	// A short provider 429 retry updates task activity, not the upstream cursor's age.
+	timing := &listingGETTiming{httpStatus: http.StatusTooManyRequests, retryAfter: "60", failedPhase: "http_status"}
+	if err := s.handleListingTaskFailure(ctx, claim, row, ListingPlatformError(http.StatusTooManyRequests), timing); err != nil {
 		t.Fatal(err)
 	}
 	var afterRetry time.Time
@@ -1062,7 +1067,7 @@ func TestListingWorkerCancellationReleasesLeaseInPostgres(t *testing.T) {
 	}
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_published_listings
 		(store_id,site_id,logistic_type,listing_id,details)
-		VALUES($1::uuid,'CBT','','CBT100',jsonb_build_object('id','CBT100','seller_id',$2))`, store, seller); err != nil {
+		VALUES($1::uuid,'CBT','','CBT100',jsonb_build_object('id','CBT100','seller_id',$2::text))`, store, seller); err != nil {
 		t.Fatal(err)
 	}
 
