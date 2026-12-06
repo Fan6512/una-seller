@@ -65,14 +65,16 @@ func lockListingTaskScope(ctx context.Context, tx pgx.Tx, owner, store string, r
 
 // One bounded lease covers one worker step. An expired running claim must
 // be treated as an unknown scan outcome: restart the scan if not complete,
-// retaining all unique discovered IDs. A queued cursor older than three minutes
-// leaves room for the previous checkpoint's persistence and this step's 45s budget.
+// retaining all unique discovered IDs. A persisted cursor whose own checkpoint
+// is older than three minutes is unsafe to reuse. updated_at tracks task activity
+// and is deliberately independent from the upstream cursor's lifetime.
 func (s *Service) claimListingTask(ctx context.Context) (listingTaskClaim, error) {
 	var c listingTaskClaim
 	err := s.db.QueryRow(ctx, `WITH candidate AS (
 		SELECT t.id,t.state='running' AS reclaimed,
 			(t.scroll_id<>'' AND NOT t.scan_complete AND
-			t.updated_at<=clock_timestamp()-interval '3 minutes') AS cursor_stale
+			(t.scroll_id_updated_at IS NULL OR
+			 t.scroll_id_updated_at<=clock_timestamp()-interval '3 minutes')) AS cursor_stale
 		FROM app.meli_listing_tasks t
 		WHERE ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp())
 			OR (t.state='running' AND t.lease_until<=clock_timestamp()))
@@ -173,7 +175,7 @@ func (s *Service) stageListingTaskPageResult(ctx context.Context, c listingTaskC
 			if marshalErr != nil {
 				return "", marshalErr
 			}
-			tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='',
+			tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='',scroll_id_updated_at=NULL,
 				reported_total=COALESCE($3,reported_total),state='needs_review',
 				review=$4::jsonb,error_code='listing_scan_incomplete',
 				lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
@@ -189,7 +191,7 @@ func (s *Service) stageListingTaskPageResult(ctx context.Context, c listingTaskC
 			return "needs_review", tx.Commit(ctx)
 		}
 
-		tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='',
+		tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='',scroll_id_updated_at=NULL,
 			reported_total=COALESCE($3,reported_total),
 			incomplete_scan_retries=incomplete_scan_retries+1,scan_restarts=scan_restarts+1,
 			state='retry_wait',lease_token=NULL,lease_until=NULL,
@@ -212,8 +214,9 @@ func (s *Service) stageListingTaskPageResult(ctx context.Context, c listingTaskC
 	if done {
 		scroll = ""
 	}
-	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id=$3,scan_complete=$4,
-		reported_total=COALESCE($5,reported_total),
+	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id=$3,
+		scroll_id_updated_at=CASE WHEN $3='' THEN NULL ELSE clock_timestamp() END,
+		scan_complete=$4,reported_total=COALESCE($5,reported_total),
 		incomplete_scan_retries=CASE WHEN $4 THEN 0 ELSE incomplete_scan_retries END,
 		state='queued',lease_token=NULL,lease_until=NULL,
 		next_due_at=clock_timestamp(),updated_at=clock_timestamp(),consecutive_failures=0,error_code=''
@@ -246,7 +249,8 @@ func (s *Service) resetListingTaskScan(ctx context.Context, c listingTaskClaim, 
 	if err := lockListingTaskLease(ctx, tx, c); err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='',reported_total=NULL,scan_restarts=scan_restarts+1,
+	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='',scroll_id_updated_at=NULL,
+		reported_total=NULL,scan_restarts=scan_restarts+1,
 		state='queued',lease_token=NULL,lease_until=NULL,next_due_at=clock_timestamp(),updated_at=clock_timestamp()
 		WHERE id=$1::uuid AND NOT scan_complete`, c.ID)
 	if err != nil {
@@ -319,7 +323,7 @@ func (s *Service) retryListingTaskScan(ctx context.Context, c listingTaskClaim, 
 	if err := lockListingTaskLease(ctx, tx, c); err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',scroll_id='',
+	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',scroll_id='',scroll_id_updated_at=NULL,
 		reported_total=NULL,scan_restarts=scan_restarts+1,
 		consecutive_failures=consecutive_failures+1,error_code=$3,
 		next_due_at=clock_timestamp()+($4::double precision * interval '1 millisecond'),
@@ -355,6 +359,7 @@ func (s *Service) deferListingTask(ctx context.Context, c listingTaskClaim, row 
 	reset := !c.ScanComplete && c.ScrollID != ""
 	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',
 		scroll_id=CASE WHEN $4 THEN '' ELSE scroll_id END,
+		scroll_id_updated_at=CASE WHEN $4 THEN NULL ELSE scroll_id_updated_at END,
 		reported_total=CASE WHEN $4 THEN NULL ELSE reported_total END,
 		scan_restarts=scan_restarts+CASE WHEN $4 THEN 1 ELSE 0 END,
 		error_code='listing_worker_deferred',
@@ -731,7 +736,7 @@ func (s *Service) restartListingTask(ctx context.Context, owner, store string, s
 		(state == "needs_review" && reviewReason != "" && reviewReason != "listing_scan_incomplete") {
 		return "", ErrListingReviewChanged
 	}
-	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='queued',scroll_id='',
+	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='queued',scroll_id='',scroll_id_updated_at=NULL,
 		scan_complete=false,reported_total=NULL,scan_restarts=scan_restarts+1,
 		incomplete_scan_retries=0,review=NULL,error_code='',
 		finished_at=NULL,lease_token=NULL,lease_until=NULL,next_due_at=clock_timestamp(),

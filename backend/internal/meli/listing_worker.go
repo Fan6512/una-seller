@@ -248,7 +248,16 @@ func (s *Service) handleListingTaskFailure(ctx context.Context, c listingTaskCla
 // this worker. The token predicate prevents an old executor from touching a
 // task that has already been reclaimed by another worker.
 func (s *Service) releaseListingTaskLeaseForShutdown(ctx context.Context, c listingTaskClaim) error {
+	// A canceled scan request has an ambiguous upstream outcome. Never resume
+	// with its old cursor: restart discovery while keeping unique IDs and any
+	// already-saved listing details. A completed scan is in the detail phase
+	// and must retain its scan result.
 	tag, err := s.db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',
+		scroll_id=CASE WHEN NOT scan_complete AND scroll_id<>'' THEN '' ELSE scroll_id END,
+		scroll_id_updated_at=CASE WHEN NOT scan_complete AND scroll_id<>'' THEN NULL
+			WHEN scroll_id='' THEN NULL ELSE scroll_id_updated_at END,
+		reported_total=CASE WHEN NOT scan_complete AND scroll_id<>'' THEN NULL ELSE reported_total END,
+		scan_restarts=scan_restarts+CASE WHEN NOT scan_complete AND scroll_id<>'' THEN 1 ELSE 0 END,
 		next_due_at=clock_timestamp(),error_code='listing_worker_shutdown',
 		lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
 		WHERE id=$1::uuid AND state='running' AND lease_token=$2::uuid`,

@@ -107,6 +107,9 @@ var productGroupsSQL string
 //go:embed 0033_own_product_created_at_filter.sql
 var ownProductCreatedAtFilterSQL string
 
+//go:embed 0035_meli_listing_cursor_lifecycle.sql
+var listingCursorLifecycleSQL string
+
 // Apply is explicit (the API never migrates automatically). The SQL is idempotent.
 func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	conn, err := db.Acquire(ctx)
@@ -245,6 +248,10 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	_, err = conn.Conn().PgConn().Exec(ctx, ownProductCreatedAtFilterSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply own product added-time index: %w", err)
+	}
+	_, err = conn.Conn().PgConn().Exec(ctx, listingCursorLifecycleSQL).ReadAll()
+	if err != nil {
+		return fmt.Errorf("apply listing cursor lifecycle schema: %w", err)
 	}
 	return nil
 }
