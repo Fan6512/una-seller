@@ -1540,7 +1540,7 @@ func TestListingTaskCursorExpiryRestartLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	c = claim()
-	if err := s.stageListingTaskPage(ctx, c, row, listingScanPage{Seller: json.Number(seller)}); err != nil {
+	if err := s.stageListingTaskPage(ctx, c, row, listingScanPage{Seller: json.Number(seller), IDs: []string{}}); err != nil {
 		t.Fatal(err)
 	}
 	status, err = s.getListingTaskStatus(ctx, owner, store, scope)
