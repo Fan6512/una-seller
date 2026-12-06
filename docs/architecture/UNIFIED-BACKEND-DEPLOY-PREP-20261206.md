@@ -6,7 +6,7 @@
 
 ## 1. 固定代码基线
 
-当前 main：`d0f0a6ddfa2cdbbce2ef55c7740ef2fc4fdf442b`。
+业务代码基线为 #191 merge `53189b6d`；当前 main 在该合并后仅有文档跟进提交，未改变后端源码。最终制品构建前必须重新读取并固定当时最新 main SHA，不得沿用本文件早期文档提交 SHA。
 
 | PR | 范围 | Squash Merge |
 |---|---|---|
@@ -19,10 +19,12 @@
 CI 证据：
 - #191 PR CI [47653500977](https://github.com/Fan6512/una-seller/actions/runs/47653500977)：Changed Files、Desktop Frontend、Go Backend、Browser Extension 均 SUCCESS。Go Backend 实际执行 gofmt、vet/test/build、P1 财务证据专项 PG17、Race、worker cancellation/DB guard、PG17 stop/restart/persistence。
 - #191 Windows workflow [47653500992](https://github.com/Fan6512/una-seller/actions/runs/47653500992)：scope 与 previous-validation SUCCESS；生产环境审批、原生 Windows build 按 scope 跳过。
-- merge push CI [47654808405](https://github.com/Fan6512/una-seller/actions/runs/47654808405) 的 Go Backend 曾被并发取消，已单独重跑该 Go job；重跑结果须以最终 Actions 状态为准。
-- main 最新 docs-only push CI [47654897824](https://github.com/Fan6512/una-seller/actions/runs/47654897824) SUCCESS，但 Go Backend 因仅文档变更而 SKIPPED，不能将其记为新的 Go Backend PASS。
+- merge push CI [47654808405](https://github.com/Fan6512/una-seller/actions/runs/47654808405) 的 Go Backend 首次被并发取消；单独重跑后仍在 Race 阶段被更高优先级 main CI 取消。不得记为 merge-push Go PASS。PR CI 已在与 squash merge 完全相同的 Git tree 上完整通过。
+- main docs-only push CI [47654897824](https://github.com/Fan6512/una-seller/actions/runs/47654897824) SUCCESS，但 Go Backend 因仅文档变更而 SKIPPED，不能将其记为新的 Go Backend PASS。
 
 **制品要求：** 旧候选 `b7d9e3aa` 的 Artifact SHA256 `0af11dd2c320e62a4a0871f58b3b729506ed5c45234d74a0dd6fa45b9b415c1d` 不包含 #191，禁止用于本次发布。必须从当前 main `d0f0a6ddfa2cdbbce2ef55c7740ef2fc4fdf442b` 重新构建并记录唯一 Artifact SHA256、`go version -m`、VCS revision、构建环境及干净源码证明。
+
+相对生产 revision `c5dc0ffd`，当前固定业务范围共 **32 个 backend 文件，+6579 / -268**（包含测试）；迁移新增 0034、0035、0036，`migrations.go` 增加顺序注册。该 diff 是代码审查范围，不等于全部文件都在运行路径。
 
 ## 2. 上次准备回执与生产状态边界
 
@@ -102,8 +104,8 @@ CI 证据：
 
 ## 6. 回滚边界（替代旧版“仅恢复旧二进制”方案）
 
-- **0036 未执行：** 保持原服务与数据库不变，停止发布。
-- **迁移中失败：** 保持 API 停止；确认哪些前序迁移已提交。不得假设 0001–0036 整链事务回滚；先比对结构与数据，再选择经隔离验证的继续重跑或恢复。
+- **0036 未执行：** 先确认 0034/0035 是否已提交。它们是追加式结构变更，不能仅凭 0036 未完成就假设数据库完全未变；核实无 V2 evidence 写入且旧版兼容后，才决定继续重跑或恢复旧服务。
+- **迁移中失败：** 保持 API 停止；确认哪些前序迁移已提交、0036 是否提交。不得假设 0001–0036 整链事务回滚；先比对结构与 V1/V2 evidence 分布，再选择经隔离验证的继续重跑或恢复。若确认 0036 未提交且仅有 0034/0035 追加结构，旧二进制是否可启动仍须以隔离兼容验证及现场读回为准。
 - **0036 已成功、生产新版本尚未恢复任何写入：** 只有在能证明无新写入且负责人批准时，才可恢复已验证的迁移前 app 备份及配套角色/权限快照，核对 V1 evidence 与旧二进制后再启动旧版。
 - **0036 成功且新版本已恢复写入：** 禁止恢复迁移前快照覆盖新订单/人工确认；禁止直接启动 V1 旧二进制；冻结写入，采用前向修复或单独审批的数据协调方案。
 - 不执行 DROP 0034/0035、反向改签 V2 evidence、整库覆盖或无审批恢复。
