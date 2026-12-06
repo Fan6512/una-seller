@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Fan6512/una-seller/backend/migrations"
 )
 
 func insertListingTaskFixture(ctx context.Context, s *Service, owner, store string, scope ListingScope) (string, error) {
@@ -25,6 +27,88 @@ func insertListingTaskFixture(ctx context.Context, s *Service, owner, store stri
 		VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6) RETURNING id::text`,
 		store, owner, row.sellerID, scope.Site, scope.Logistic, seller).Scan(&id)
 	return id, err
+}
+
+func TestListingTaskSchemaPreflightRequiresNullableCursorTimestamp(t *testing.T) {
+	s, db, _, _ := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	if err := s.CheckListingTaskSchema(ctx); err != nil {
+		t.Fatalf("migrated schema should pass startup preflight: %v", err)
+	}
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `ALTER TABLE app.meli_listing_tasks DROP COLUMN scroll_id_updated_at`); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkListingTaskSchema(ctx, tx); err == nil {
+		t.Fatal("startup preflight accepted a missing scroll_id_updated_at column")
+	}
+	if _, err := tx.Exec(ctx, `ALTER TABLE app.meli_listing_tasks ADD COLUMN scroll_id_updated_at text`); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkListingTaskSchema(ctx, tx); err == nil {
+		t.Fatal("startup preflight accepted a text cursor timestamp")
+	}
+	if _, err := tx.Exec(ctx, `ALTER TABLE app.meli_listing_tasks
+		ALTER COLUMN scroll_id_updated_at TYPE timestamptz USING NULL::timestamptz`); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkListingTaskSchema(ctx, tx); err != nil {
+		t.Fatalf("startup preflight rejected nullable timestamptz: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id_updated_at=clock_timestamp()
+		WHERE scroll_id_updated_at IS NULL`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `ALTER TABLE app.meli_listing_tasks
+		ALTER COLUMN scroll_id_updated_at SET NOT NULL`); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkListingTaskSchema(ctx, tx); err == nil {
+		t.Fatal("startup preflight accepted a non-nullable cursor timestamp")
+	}
+}
+
+func TestListingCursorMigrationIsNoopAfterNormalization(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	id, err := insertListingTaskFixture(ctx, s, owner, store, ListingScope{Site: "CBT"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks
+		SET scroll_id='',scroll_id_updated_at=clock_timestamp() WHERE id=$1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrations.Apply(ctx, db); err != nil {
+		t.Fatalf("first migration re-apply: %v", err)
+	}
+	var firstXmin string
+	var cursorTimestampNull bool
+	if err := db.QueryRow(ctx, `SELECT xmin::text,scroll_id_updated_at IS NULL
+		FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).Scan(&firstXmin, &cursorTimestampNull); err != nil {
+		t.Fatal(err)
+	}
+	if !cursorTimestampNull {
+		t.Fatal("migration did not normalize the empty cursor timestamp")
+	}
+	if err := migrations.Apply(ctx, db); err != nil {
+		t.Fatalf("second migration re-apply: %v", err)
+	}
+	var secondXmin string
+	if err := db.QueryRow(ctx, `SELECT xmin::text FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).Scan(&secondXmin); err != nil {
+		t.Fatal(err)
+	}
+	if secondXmin != firstXmin {
+		t.Fatalf("re-applying cursor migration rewrote an already normalized row: first xmin=%s second xmin=%s", firstXmin, secondXmin)
+	}
 }
 
 func TestListingTaskDurableScanCheckpoint(t *testing.T) {
@@ -103,6 +187,138 @@ func TestListingTaskDurableScanCheckpoint(t *testing.T) {
 	var count int
 	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_listing_task_items WHERE task_id=$1::uuid`, id).Scan(&count); err != nil || count != 3 {
 		t.Fatalf("deduplication: count=%d err=%v", count, err)
+	}
+}
+
+func TestListingTaskScanReusesSameScrollIDAcrossPages(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	scope := ListingScope{Site: "CBT"}
+	row, seller, err := s.listingScope(ctx, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := insertListingTaskFixture(ctx, s, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET next_due_at='-infinity' WHERE id=$1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls atomic.Int32
+	requestScrollIDs := make(chan string, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/marketplace/users/"+seller+"/items/search" ||
+			r.URL.Query().Get("search_type") != "scan" || r.URL.Query().Has("offset") || r.URL.Query().Has("limit") {
+			http.Error(w, "unexpected scan request", http.StatusBadRequest)
+			return
+		}
+		scrollID := r.URL.Query().Get("scroll_id")
+		requestScrollIDs <- scrollID
+		call := calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch call {
+		case 1:
+			if r.URL.Query().Has("scroll_id") {
+				http.Error(w, "initial scan must not include a scroll_id", http.StatusBadRequest)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"seller_id":%s,"scroll_id":"stable-cursor","results":["CBT201"],"paging":{"total":2}}`, seller)
+		case 2, 3:
+			if scrollID != "stable-cursor" {
+				http.Error(w, "continuation must reuse the original scroll_id", http.StatusBadRequest)
+				return
+			}
+			if call == 2 {
+				_, _ = fmt.Fprintf(w, `{"seller_id":%s,"scroll_id":"stable-cursor","results":["CBT202"],"paging":{"total":2}}`, seller)
+			} else {
+				_, _ = fmt.Fprintf(w, `{"seller_id":%s,"scroll_id":null,"results":[],"paging":{"total":2}}`, seller)
+			}
+		default:
+			http.Error(w, "unexpected extra scan request", http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+	s.apiURL = server.URL
+
+	firstClaim, err := s.claimListingTask(ctx)
+	if err != nil || firstClaim.ID != id {
+		t.Fatalf("claim initial scan task: id=%s want=%s err=%v", firstClaim.ID, id, err)
+	}
+	firstPage, err := s.fetchListingScanPage(ctx, "synthetic_access", seller, firstClaim.ScrollID, &listingGETTiming{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.stageListingTaskPage(ctx, firstClaim, row, firstPage); err != nil {
+		t.Fatal(err)
+	}
+
+	// Model elapsed time from the original cursor issuance. A subsequent page
+	// using the same opaque cursor must not renew its five-minute upstream TTL.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks
+		SET scroll_id_updated_at=clock_timestamp()-interval '2 minutes'
+		WHERE id=$1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	var originalCheckpoint time.Time
+	if err := db.QueryRow(ctx, `SELECT scroll_id_updated_at FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).Scan(&originalCheckpoint); err != nil {
+		t.Fatal(err)
+	}
+
+	secondClaim, err := s.claimListingTask(ctx)
+	if err != nil || secondClaim.ID != id || secondClaim.CursorStale || secondClaim.ScrollID != "stable-cursor" {
+		t.Fatalf("claim second scan page: %+v err=%v", secondClaim, err)
+	}
+	secondPage, err := s.fetchListingScanPage(ctx, "synthetic_access", seller, secondClaim.ScrollID, &listingGETTiming{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.stageListingTaskPage(ctx, secondClaim, row, secondPage); err != nil {
+		t.Fatal(err)
+	}
+	var afterSecondCheckpoint time.Time
+	if err := db.QueryRow(ctx, `SELECT scroll_id_updated_at FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).Scan(&afterSecondCheckpoint); err != nil {
+		t.Fatal(err)
+	}
+	if !afterSecondCheckpoint.Equal(originalCheckpoint) {
+		t.Fatalf("same scroll_id refreshed its original expiry timestamp: before=%s after=%s", originalCheckpoint, afterSecondCheckpoint)
+	}
+
+	thirdClaim, err := s.claimListingTask(ctx)
+	if err != nil || thirdClaim.ID != id || thirdClaim.CursorStale || thirdClaim.ScrollID != "stable-cursor" {
+		t.Fatalf("claim terminal scan page: %+v err=%v", thirdClaim, err)
+	}
+	terminalPage, err := s.fetchListingScanPage(ctx, "synthetic_access", seller, thirdClaim.ScrollID, &listingGETTiming{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.stageListingTaskPage(ctx, thirdClaim, row, terminalPage); err != nil {
+		t.Fatal(err)
+	}
+
+	wantScrollIDs := []string{"", "stable-cursor", "stable-cursor"}
+	for i, want := range wantScrollIDs {
+		if got := <-requestScrollIDs; got != want {
+			t.Fatalf("scan request %d used scroll_id %q; want %q", i+1, got, want)
+		}
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("scan made %d HTTP requests; want 3", calls.Load())
+	}
+	var scanComplete, cursorTimestampNull bool
+	var scroll string
+	var discovered int
+	if err := db.QueryRow(ctx, `SELECT scan_complete,scroll_id,scroll_id_updated_at IS NULL,
+		(SELECT count(*) FROM app.meli_listing_task_items WHERE task_id=$1::uuid)
+		FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).
+		Scan(&scanComplete, &scroll, &cursorTimestampNull, &discovered); err != nil {
+		t.Fatal(err)
+	}
+	if !scanComplete || scroll != "" || !cursorTimestampNull || discovered != 2 {
+		t.Fatalf("same-cursor scan did not finish cleanly: complete=%t scroll=%q cursor_null=%t discovered=%d",
+			scanComplete, scroll, cursorTimestampNull, discovered)
 	}
 }
 
@@ -952,6 +1168,59 @@ func TestListingTaskRetryWaitCursorAgeControlsStaleness(t *testing.T) {
 	}
 	if !legacy.CursorStale || legacy.ScrollID != "legacy-cursor" {
 		t.Fatalf("legacy cursor without timestamp was not rejected: stale=%t scroll=%q", legacy.CursorStale, legacy.ScrollID)
+	}
+}
+
+func TestListingTaskRetryDelayAtCursorSafetyWindowRestartsCursor(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	scope := ListingScope{Site: "CBT"}
+	row, seller, err := s.listingScope(ctx, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := insertListingTaskFixture(ctx, s, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET next_due_at='-infinity' WHERE id=$1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := s.claimListingTask(ctx)
+	if err != nil || claim.ID != id {
+		t.Fatalf("claim scan task: id=%s want=%s err=%v", claim.ID, id, err)
+	}
+	page := listingScanPage{Seller: json.Number(seller), ScrollID: "cursor-before-long-429", IDs: []string{"CBT901"}}
+	page.Paging.Total = new(int)
+	*page.Paging.Total = 1
+	if err := s.stageListingTaskPage(ctx, claim, row, page); err != nil {
+		t.Fatal(err)
+	}
+	retryClaim, err := s.claimListingTask(ctx)
+	if err != nil || retryClaim.ID != id || retryClaim.ScrollID != page.ScrollID {
+		t.Fatalf("claim cursor before 429: %+v err=%v", retryClaim, err)
+	}
+	timing := &listingGETTiming{
+		httpStatus: http.StatusTooManyRequests, retryAfter: "210", failedPhase: "http_status",
+	}
+	if err := s.handleListingTaskFailure(ctx, retryClaim, row, ListingPlatformError(http.StatusTooManyRequests), timing); err != nil {
+		t.Fatal(err)
+	}
+	var state, scroll string
+	var cursorTimestampNull, totalNull bool
+	var restarts, discovered, delaySeconds int
+	if err := db.QueryRow(ctx, `SELECT state,scroll_id,scroll_id_updated_at IS NULL,reported_total IS NULL,
+		scan_restarts,EXTRACT(EPOCH FROM (next_due_at-clock_timestamp()))::int,
+		(SELECT count(*) FROM app.meli_listing_task_items WHERE task_id=$1::uuid)
+		FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).
+		Scan(&state, &scroll, &cursorTimestampNull, &totalNull, &restarts, &delaySeconds, &discovered); err != nil {
+		t.Fatal(err)
+	}
+	if state != "retry_wait" || scroll != "" || !cursorTimestampNull || !totalNull ||
+		restarts != 1 || delaySeconds < 200 || discovered != 1 {
+		t.Fatalf("3m30s Retry-After did not safely reset the cursor: state=%s scroll=%q cursor_null=%t total_null=%t restarts=%d delay=%d discovered=%d",
+			state, scroll, cursorTimestampNull, totalNull, restarts, delaySeconds, discovered)
 	}
 }
 

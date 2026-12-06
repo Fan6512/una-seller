@@ -307,10 +307,10 @@ func (s *Service) handleListingTaskFailureResult(ctx context.Context, c listingT
 			retryAfter = timing.retryAfter
 		}
 		delay := listingRetryDelay(c.Failures, retryAfter)
-		// Scroll IDs expire after five minutes. If a rate-limit cooldown or
-		// backoff approaches that TTL, restart discovery after the persisted
-		// delay rather than waking with an expired cursor. Staged IDs remain.
-		cursorMayExpire := !c.ScanComplete && c.ScrollID != "" && delay >= 4*time.Minute
+		// Use the same three-minute safety window as claimListingTask. The
+		// platform cursor expires after five minutes, so restart before a long
+		// Retry-After can wake with a cursor the worker already considers stale.
+		cursorMayExpire := !c.ScanComplete && c.ScrollID != "" && delay >= 3*time.Minute
 		ambiguousScan := cursorMayExpire || (!c.ScanComplete && timing != nil &&
 			(timing.failedPhase == "response_headers" || timing.failedPhase == "response_body" ||
 				(timing.httpStatus >= 500 && timing.httpStatus < 600)))

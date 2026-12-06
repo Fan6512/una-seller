@@ -10,4 +10,5 @@ ALTER TABLE app.meli_listing_tasks
 -- An empty cursor has no lifetime. Keep its timestamp empty on re-application.
 UPDATE app.meli_listing_tasks
 SET scroll_id_updated_at = NULL
-WHERE scroll_id = '';
+WHERE scroll_id = ''
+  AND scroll_id_updated_at IS NOT NULL;

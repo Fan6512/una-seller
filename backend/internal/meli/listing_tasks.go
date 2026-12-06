@@ -12,6 +12,49 @@ import (
 var errListingTaskLease = errors.New("listing task lease changed")
 var ErrListingTaskNotFound = errors.New("listing sync task not found")
 
+type listingTaskSchemaQuerier interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+const listingTaskSchemaPreflightSQL = `SELECT to_regclass('app.meli_listing_tasks') IS NOT NULL
+	AND to_regclass('app.meli_listing_task_items') IS NOT NULL
+	AND to_regclass('app.meli_listing_sync_runs') IS NOT NULL
+	AND to_regclass('app.meli_listing_sync_run_tasks') IS NOT NULL
+	AND EXISTS (
+		SELECT 1 FROM information_schema.columns
+		WHERE table_schema='app' AND table_name='meli_listing_tasks'
+		AND column_name='incomplete_scan_retries' AND data_type='integer'
+	)
+	AND EXISTS (
+		SELECT 1 FROM information_schema.columns
+		WHERE table_schema='app' AND table_name='meli_listing_tasks'
+		AND column_name='scroll_id_updated_at'
+		AND data_type='timestamp with time zone' AND is_nullable='YES'
+	)
+	AND NOT EXISTS (
+		SELECT 1 FROM pg_constraint
+		WHERE conrelid=to_regclass('app.meli_listing_tasks') AND contype='c'
+		AND pg_get_constraintdef(oid) ILIKE '%scan_restarts%'
+		AND (pg_get_constraintdef(oid) ILIKE '%<= 3%' OR pg_get_constraintdef(oid) ILIKE '%BETWEEN 0 AND 3%')
+	)`
+
+func checkListingTaskSchema(ctx context.Context, db listingTaskSchemaQuerier) error {
+	var ready bool
+	if err := db.QueryRow(ctx, listingTaskSchemaPreflightSQL).Scan(&ready); err != nil {
+		return err
+	}
+	if !ready {
+		return errors.New("required listing task schema is not ready")
+	}
+	return nil
+}
+
+// CheckListingTaskSchema fails closed unless all tables and columns required by
+// the background listing worker are present with their expected PostgreSQL types.
+func (s *Service) CheckListingTaskSchema(ctx context.Context) error {
+	return checkListingTaskSchema(ctx, s.db)
+}
+
 // listingTaskClaim is server-only: never serialize the opaque scan cursor
 // or lease token in a desktop response.
 type listingTaskClaim struct {
@@ -215,7 +258,11 @@ func (s *Service) stageListingTaskPageResult(ctx context.Context, c listingTaskC
 		scroll = ""
 	}
 	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id=$3,
-		scroll_id_updated_at=CASE WHEN $3='' THEN NULL ELSE clock_timestamp() END,
+		scroll_id_updated_at=CASE
+			WHEN $3='' THEN NULL
+			WHEN $3=scroll_id AND scroll_id_updated_at IS NOT NULL THEN scroll_id_updated_at
+			ELSE clock_timestamp()
+		END,
 		scan_complete=$4,reported_total=COALESCE($5,reported_total),
 		incomplete_scan_retries=CASE WHEN $4 THEN 0 ELSE incomplete_scan_retries END,
 		state='queued',lease_token=NULL,lease_until=NULL,
