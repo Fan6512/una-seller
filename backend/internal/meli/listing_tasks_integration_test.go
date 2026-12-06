@@ -1046,8 +1046,23 @@ func TestListingWorkerCancellationReleasesLeaseInPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks
-		SET next_due_at='-infinity' WHERE id=$1::uuid`, id); err != nil {
+	_, seller, err := s.listingScope(ctx, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='cancel-scroll',
+		scroll_id_updated_at=clock_timestamp(),reported_total=2,next_due_at='-infinity'
+		WHERE id=$1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	// A previously completed detail must survive a canceled scan and its restart.
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_listing_task_items(task_id,listing_id,state)
+		VALUES($1::uuid,'CBT100','saved')`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_published_listings
+		(store_id,site_id,logistic_type,listing_id,details)
+		VALUES($1::uuid,'CBT','','CBT100',jsonb_build_object('id','CBT100','seller_id',$2))`, store, seller); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1064,6 +1079,14 @@ func TestListingWorkerCancellationReleasesLeaseInPostgres(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"access_token":"synthetic_new_access","refresh_token":"synthetic_new_refresh","expires_in":10800}`))
 			return
+		}
+		if r.URL.Path != "/marketplace/users/"+seller+"/items/search" {
+			t.Errorf("unexpected provider request during cancellation test: %s", r.URL.Path)
+			http.Error(w, "unexpected path", http.StatusBadRequest)
+			return
+		}
+		if got := r.URL.Query().Get("scroll_id"); got != "cancel-scroll" {
+			t.Errorf("worker did not use the persisted continuation cursor: %q", got)
 		}
 		requestEntered <- struct{}{}
 		<-r.Context().Done()
@@ -1097,8 +1120,9 @@ func TestListingWorkerCancellationReleasesLeaseInPostgres(t *testing.T) {
 		t.Fatal("worker did not reach the in-flight provider request")
 	}
 
-	// Cancel while the HTTP request is genuinely in flight. The worker must
-	// finish its step, run the detached cleanup context, and release its lease.
+	// Cancel while the continuation request is genuinely in flight. The
+	// worker must discard the uncertain cursor, release its lease, and retain
+	// both the staged ID and the already-saved listing detail.
 	cancelWorker()
 	select {
 	case <-requestAborted:
@@ -1111,16 +1135,31 @@ func TestListingWorkerCancellationReleasesLeaseInPostgres(t *testing.T) {
 		t.Fatal("worker did not stop after cancellation and lease cleanup")
 	}
 
-	var state, errorCode string
-	var leaseToken, leaseUntil *string
-	if err := db.QueryRow(ctx, `SELECT state,error_code,lease_token::text,lease_until::text
+	var state, errorCode, scroll string
+	var cursorTimeNull, totalNull, released bool
+	var restarts int
+	if err := db.QueryRow(ctx, `SELECT state,error_code,scroll_id,scroll_id_updated_at IS NULL,
+		reported_total IS NULL,scan_restarts,lease_token IS NULL AND lease_until IS NULL
 		FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).
-		Scan(&state, &errorCode, &leaseToken, &leaseUntil); err != nil {
+		Scan(&state, &errorCode, &scroll, &cursorTimeNull, &totalNull, &restarts, &released); err != nil {
 		t.Fatal(err)
 	}
-	if state != "retry_wait" || errorCode != "listing_worker_shutdown" ||
-		leaseToken != nil || leaseUntil != nil {
-		t.Fatalf("worker cancellation did not release its lease: state=%s code=%s token=%v until=%v",
-			state, errorCode, leaseToken, leaseUntil)
+	if state != "retry_wait" || errorCode != "listing_worker_shutdown" || scroll != "" ||
+		!cursorTimeNull || !totalNull || restarts != 1 || !released {
+		t.Fatalf("canceled scan was not safely restarted: state=%s code=%s scroll=%q cursor_null=%t total_null=%t restarts=%d released=%t",
+			state, errorCode, scroll, cursorTimeNull, totalNull, restarts, released)
+	}
+
+	var itemState, savedSeller string
+	if err := db.QueryRow(ctx, `SELECT i.state,COALESCE(p.details->>'seller_id','')
+		FROM app.meli_listing_task_items i
+		LEFT JOIN app.meli_published_listings p
+			ON p.store_id=$2::uuid AND p.site_id='CBT' AND p.logistic_type='' AND p.listing_id=i.listing_id
+		WHERE i.task_id=$1::uuid AND i.listing_id='CBT100'`, id, store).
+		Scan(&itemState, &savedSeller); err != nil {
+		t.Fatal(err)
+	}
+	if itemState != "saved" || savedSeller != seller {
+		t.Fatalf("shutdown lost completed listing data: state=%s seller=%q want=%q", itemState, savedSeller, seller)
 	}
 }
