@@ -56,7 +56,7 @@
 | 任务与数据 | 简单日志、失败重试、基础数据一致性 | 完整事件溯源/微服务/数据仓库 |
 
 技术组件实行**最小集**：
-- 桌面：React、Vite、Tauri；UI 从 Tailwind + 少量 shadcn/ui/Base UI 组件开始。
+- 桌面：React、Vite、Tauri；优先复用现有 React/CSS 与轻量 UNA UI 公共组件，遵循 [UNA Design System V1.0](../product/UNA-DESIGN-SYSTEM-V1.0.md)。原 Tailwind + shadcn/ui/Base UI 为早期候选，不作为强制迁移或依赖安装要求；新增依赖仍须通过本章准入测试。
 - 需要复杂商品表格时加入 TanStack Table；数据量实测影响性能时再加 Virtual；Query、Router、Zustand、图表、表单库均按实际功能引入，而不是在第一天全部安装。
 - 后端：只选一个 HTTP 框架（或标准库）、一个数据库访问方法和迁移工具；不叠加 ORM、Repository、CQRS、DDD、Event Sourcing 多层模式。
 - API：前后端有明确 HTTP 契约；接口稳定且重复 DTO 增多时使用 OpenAPI 生成 TS Client，而非 M0 必须搭复杂生成流水线。
@@ -92,6 +92,8 @@
 研究资料固定放在 `research/zying/`；不得编译或引用第三方反编译产物。
 
 ## 7. 变更纪律
+
+人工与 AI 辅助开发统一遵循 [AGENTS.md](../../AGENTS.md)；桌面 UI 按 UNA Design System 逐阶段实施，保持业务合同和既有发布/验收门禁。
 
 优先删减、复用而非新增。对技术栈更换、拆服务、引入队列/缓存和商业化等**高成本决策**写 ADR；普通组件与日常实现不强制写 ADR。开发中发现已选技术不合适，可根据实测结果调整，不为了“遵守最初设计”坚持错误方向。
 
