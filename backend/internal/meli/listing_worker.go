@@ -145,6 +145,9 @@ func (s *Service) runListingTaskStepWithLogger(parent context.Context, logger *l
 		result = "scan_reset"
 		persistStarted := time.Now()
 		result, err = s.resetListingTaskScan(ctx, claim, row)
+		if result == "queued" {
+			result = "scan_reset"
+		}
 		persistDuration = time.Since(persistStarted)
 		if err != nil {
 			result = "failed"

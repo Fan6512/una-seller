@@ -1548,3 +1548,48 @@ func TestListingTaskCursorExpiryRestartLimit(t *testing.T) {
 		t.Fatalf("complete scan status: %+v err=%v", status, err)
 	}
 }
+
+func TestListingTaskCursorExpiryLimitPreservesRetryAfter(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	scope := ListingScope{Site: "CBT"}
+	row, _, err := s.listingScope(ctx, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := insertListingTaskFixture(ctx, s, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET cursor_expiry_restarts=2,
+		scroll_id='last-cursor',scroll_id_updated_at=clock_timestamp(),next_due_at='-infinity'
+		WHERE id=$1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := s.claimListingTask(ctx)
+	if err != nil || claim.ID != id {
+		t.Fatalf("claim: id=%s err=%v", claim.ID, err)
+	}
+	state, err := s.handleListingTaskFailureResult(ctx, claim, row, ListingPlatformError(http.StatusTooManyRequests),
+		&listingGETTiming{httpStatus: http.StatusTooManyRequests, retryAfter: "210", failedPhase: "http_status"})
+	if err != nil || state != "needs_review" {
+		t.Fatalf("third expiry after 429: state=%s err=%v", state, err)
+	}
+	var due time.Time
+	if err := db.QueryRow(ctx, `SELECT next_due_at FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).Scan(&due); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := s.restartListingTask(ctx, owner, store, scope)
+	if err != nil || restarted != id {
+		t.Fatalf("restart: id=%s err=%v", restarted, err)
+	}
+	var after time.Time
+	var restarts int
+	if err := db.QueryRow(ctx, `SELECT next_due_at,cursor_expiry_restarts FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).Scan(&after, &restarts); err != nil {
+		t.Fatal(err)
+	}
+	if !after.Equal(due) || time.Until(after) < 200*time.Second || restarts != 0 {
+		t.Fatalf("manual restart shortened Retry-After or retained budget: due=%s after=%s restarts=%d", due, after, restarts)
+	}
+}

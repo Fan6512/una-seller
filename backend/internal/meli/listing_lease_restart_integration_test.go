@@ -94,7 +94,7 @@ func TestListingWorkerLeaseRestartPostgres(t *testing.T) {
 		}
 		// Keep the lease live across the outage and persist cursor progress.
 		if _, err = db.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='restart-scroll',scroll_id_updated_at=clock_timestamp(),
- reported_total=1,incomplete_scan_retries=1,consecutive_failures=2,
+ reported_total=1,incomplete_scan_retries=1,consecutive_failures=2,cursor_expiry_restarts=2,
  lease_until=now()+interval '10 minutes' WHERE id=$1::uuid`,
 			claim.ID); err != nil {
 			t.Fatal(err)
@@ -126,18 +126,18 @@ func TestListingWorkerLeaseRestartPostgres(t *testing.T) {
 	var errorCode, clearedCursor string
 	var released *string
 	var cursorTimeNull, totalNull bool
-	var restarts, items int
+	var restarts, expiryRestarts, items int
 	if err := db.QueryRow(ctx, `SELECT state,error_code,scroll_id,scroll_id_updated_at IS NULL,
-		reported_total IS NULL,scan_restarts,lease_token::text,
+		reported_total IS NULL,scan_restarts,cursor_expiry_restarts,lease_token::text,
 		(SELECT count(*) FROM app.meli_listing_task_items WHERE task_id=$1::uuid)
 		FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).
-		Scan(&state, &errorCode, &clearedCursor, &cursorTimeNull, &totalNull, &restarts, &released, &items); err != nil {
+		Scan(&state, &errorCode, &clearedCursor, &cursorTimeNull, &totalNull, &restarts, &expiryRestarts, &released, &items); err != nil {
 		t.Fatal(err)
 	}
 	if state != "retry_wait" || errorCode != "listing_worker_shutdown" || released != nil ||
-		clearedCursor != "" || !cursorTimeNull || !totalNull || restarts != 1 || items != 1 {
-		t.Fatalf("restart cleanup did not safely reset cursor and release lease: state=%s code=%s cursor=%q cursor_null=%t total_null=%t restarts=%d token=%v items=%d",
-			state, errorCode, clearedCursor, cursorTimeNull, totalNull, restarts, released, items)
+		clearedCursor != "" || !cursorTimeNull || !totalNull || restarts != 1 || expiryRestarts != 2 || items != 1 {
+		t.Fatalf("restart cleanup did not safely reset cursor and release lease: state=%s code=%s cursor=%q cursor_null=%t total_null=%t restarts=%d expiry_restarts=%d token=%v items=%d",
+			state, errorCode, clearedCursor, cursorTimeNull, totalNull, restarts, expiryRestarts, released, items)
 	}
 
 	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET next_due_at='-infinity' WHERE id=$1::uuid`, id); err != nil {
