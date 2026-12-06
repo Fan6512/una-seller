@@ -113,6 +113,9 @@ var wb06ImportIdentitiesSQL string
 //go:embed 0035_meli_listing_cursor_lifecycle.sql
 var listingCursorLifecycleSQL string
 
+//go:embed 0036_finance_image_evidence.sql
+var financeImageEvidenceSQL string
+
 // Apply is explicit (the API never migrates automatically). The SQL is idempotent.
 func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	conn, err := db.Acquire(ctx)
@@ -259,6 +262,10 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	_, err = conn.Conn().PgConn().Exec(ctx, listingCursorLifecycleSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply listing cursor lifecycle schema: %w", err)
+	}
+	_, err = conn.Conn().PgConn().Exec(ctx, financeImageEvidenceSQL).ReadAll()
+	if err != nil {
+		return fmt.Errorf("migrate finance image-independent evidence: %w", err)
 	}
 	return nil
 }
