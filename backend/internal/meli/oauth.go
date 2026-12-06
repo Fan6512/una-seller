@@ -56,6 +56,7 @@ type Service struct {
 	importSourceRequests    importSourceRequestGate
 	probeMu                 sync.Mutex
 	probeNext               map[string]time.Time
+	listingWorkerRequests   listingWorkerRequestGate
 	sharedOrderCoordination bool
 }
 
