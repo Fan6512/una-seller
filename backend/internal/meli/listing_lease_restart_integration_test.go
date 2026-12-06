@@ -13,9 +13,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// A held listing lease, its scan cursor and its fencing token must survive a
-// real PostgreSQL restart. After reconnection the same token must still fence
-// cleanup, and an expired lease must be reclaimed exactly once.
+// A held listing lease and its cursor checkpoint survive a real PostgreSQL
+// restart. Shutdown cleanup must then discard the uncertain cursor while
+// retaining discovered IDs; stale lease tokens must remain fenced.
 func TestListingWorkerLeaseRestartPostgres(t *testing.T) {
 	phase := os.Getenv("TEST_RESTART_PHASE")
 	if phase == "" {
@@ -93,9 +93,14 @@ func TestListingWorkerLeaseRestartPostgres(t *testing.T) {
 			t.Fatalf("claimed foreign task %s instead of the restart fixture", claim.ID)
 		}
 		// Keep the lease live across the outage and persist cursor progress.
-		if _, err = db.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='restart-scroll',
- incomplete_scan_retries=1,consecutive_failures=2,lease_until=now()+interval '10 minutes' WHERE id=$1::uuid`,
+		if _, err = db.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='restart-scroll',scroll_id_updated_at=clock_timestamp(),
+ reported_total=1,incomplete_scan_retries=1,consecutive_failures=2,
+ lease_until=now()+interval '10 minutes' WHERE id=$1::uuid`,
 			claim.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec(ctx, `INSERT INTO app.meli_listing_task_items(task_id,listing_id)
+			VALUES($1::uuid,'CBT101')`, claim.ID); err != nil {
 			t.Fatal(err)
 		}
 		return
@@ -104,28 +109,35 @@ func TestListingWorkerLeaseRestartPostgres(t *testing.T) {
 	defer clean()
 	var id, state, scrollID string
 	var token *string
-	var scanComplete bool
-	if err := db.QueryRow(ctx, `SELECT id::text,state,scroll_id,lease_token::text,scan_complete
+	var scanComplete, cursorTimestampNull bool
+	if err := db.QueryRow(ctx, `SELECT id::text,state,scroll_id,scroll_id_updated_at IS NULL,lease_token::text,scan_complete
  FROM app.meli_listing_tasks WHERE store_id=$1::uuid`, store).
-		Scan(&id, &state, &scrollID, &token, &scanComplete); err != nil {
+		Scan(&id, &state, &scrollID, &cursorTimestampNull, &token, &scanComplete); err != nil {
 		t.Fatal(err)
 	}
-	if state != "running" || token == nil || scrollID != "restart-scroll" || scanComplete {
-		t.Fatalf("lease did not survive the restart: state=%s token=%v scroll=%q complete=%v",
-			state, token, scrollID, scanComplete)
+	if state != "running" || token == nil || scrollID != "restart-scroll" || cursorTimestampNull || scanComplete {
+		t.Fatalf("lease/cursor checkpoint did not survive the restart: state=%s token=%v scroll=%q cursor_time_null=%t complete=%v",
+			state, token, scrollID, cursorTimestampNull, scanComplete)
 	}
 	held := listingTaskClaim{ID: id, LeaseToken: *token}
 	if err := service.releaseListingTaskLeaseForShutdown(ctx, held); err != nil {
 		t.Fatal(err)
 	}
-	var errorCode string
+	var errorCode, clearedCursor string
 	var released *string
-	if err := db.QueryRow(ctx, `SELECT state,error_code,lease_token::text FROM app.meli_listing_tasks
- WHERE id=$1::uuid`, id).Scan(&state, &errorCode, &released); err != nil {
+	var cursorTimeNull, totalNull bool
+	var restarts, items int
+	if err := db.QueryRow(ctx, `SELECT state,error_code,scroll_id,scroll_id_updated_at IS NULL,
+		reported_total IS NULL,scan_restarts,lease_token::text,
+		(SELECT count(*) FROM app.meli_listing_task_items WHERE task_id=$1::uuid)
+		FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).
+		Scan(&state, &errorCode, &clearedCursor, &cursorTimeNull, &totalNull, &restarts, &released, &items); err != nil {
 		t.Fatal(err)
 	}
-	if state != "retry_wait" || errorCode != "listing_worker_shutdown" || released != nil {
-		t.Fatalf("restart cleanup did not release the lease: state=%s code=%s token=%v", state, errorCode, released)
+	if state != "retry_wait" || errorCode != "listing_worker_shutdown" || released != nil ||
+		clearedCursor != "" || !cursorTimeNull || !totalNull || restarts != 1 || items != 1 {
+		t.Fatalf("restart cleanup did not safely reset cursor and release lease: state=%s code=%s cursor=%q cursor_null=%t total_null=%t restarts=%d token=%v items=%d",
+			state, errorCode, clearedCursor, cursorTimeNull, totalNull, restarts, released, items)
 	}
 
 	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET next_due_at='-infinity' WHERE id=$1::uuid`, id); err != nil {
@@ -135,8 +147,8 @@ func TestListingWorkerLeaseRestartPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if claimed.ID != id || claimed.LeaseToken == *token || claimed.ScrollID != "restart-scroll" {
-		t.Fatalf("reclaim after restart lost the task: id=%s token=%s scroll=%q",
+	if claimed.ID != id || claimed.LeaseToken == *token || claimed.ScrollID != "" {
+		t.Fatalf("reclaim after restart did not start a fresh scan: id=%s token=%s scroll=%q",
 			claimed.ID, claimed.LeaseToken, claimed.ScrollID)
 	}
 	if _, err := service.claimListingTask(ctx); !errors.Is(err, pgx.ErrNoRows) {
