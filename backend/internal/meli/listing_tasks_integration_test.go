@@ -698,7 +698,7 @@ func TestListingWorkerSharedCooldownPreservesOtherScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{b, stale} {
-		if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='old-cursor',reported_total=2,
+		if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='old-cursor',scroll_id_updated_at=clock_timestamp(),reported_total=2,
 			next_due_at=clock_timestamp()+interval '1 hour',updated_at=clock_timestamp(),consecutive_failures=2 WHERE id=$1::uuid`, id); err != nil {
 			t.Fatal(err)
 		}
@@ -746,7 +746,8 @@ func TestListingWorkerSharedCooldownPreservesOtherScope(t *testing.T) {
 	s.listingWorkerRequests.cooldownUntil = time.Now().Add(-time.Second)
 	s.listingWorkerRequests.mu.Unlock()
 	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET next_due_at='-infinity',
-		updated_at=clock_timestamp()-interval '3 minutes 30 seconds' WHERE id=$1::uuid`, stale); err != nil {
+		scroll_id_updated_at=clock_timestamp()-interval '3 minutes 30 seconds',
+		updated_at=clock_timestamp() WHERE id=$1::uuid`, stale); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.runListingTaskStep(ctx); err != nil {
@@ -888,8 +889,14 @@ func TestListingTaskRetryWaitCursorAgeControlsStaleness(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',
-		scroll_id='short-retry-cursor',next_due_at=clock_timestamp(),updated_at=clock_timestamp()
+		scroll_id='short-retry-cursor',
+		scroll_id_updated_at=clock_timestamp()-interval '2 minutes 59 seconds',
+		next_due_at=clock_timestamp(),updated_at=clock_timestamp()-interval '10 minutes'
 		WHERE id=$1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	var checkpoint time.Time
+	if err := db.QueryRow(ctx, `SELECT scroll_id_updated_at FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).Scan(&checkpoint); err != nil {
 		t.Fatal(err)
 	}
 	claim, err := s.claimListingTask(ctx)
@@ -897,13 +904,26 @@ func TestListingTaskRetryWaitCursorAgeControlsStaleness(t *testing.T) {
 		t.Fatal(err)
 	}
 	if claim.CursorStale || claim.ScrollID != "short-retry-cursor" {
-		t.Fatalf("short retry cursor lost: stale=%v scroll=%q", claim.CursorStale, claim.ScrollID)
+		t.Fatalf("fresh cursor was lost because task activity was old: stale=%t scroll=%q", claim.CursorStale, claim.ScrollID)
 	}
 
+	// A normal retry updates task activity, not the upstream cursor's age.
+	if err := s.retryListingTask(ctx, claim, time.Second, "listing_test_retry"); err != nil {
+		t.Fatal(err)
+	}
+	var afterRetry time.Time
+	if err := db.QueryRow(ctx, `SELECT scroll_id_updated_at FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).Scan(&afterRetry); err != nil {
+		t.Fatal(err)
+	}
+	if !afterRetry.Equal(checkpoint) {
+		t.Fatalf("retry changed cursor checkpoint time: before=%s after=%s", checkpoint, afterRetry)
+	}
+
+	// A 3m01s cursor is stale even when updated_at is fresh.
 	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',
-		scroll_id='aged-cursor',next_due_at=clock_timestamp(),
-		lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()-interval '4 minutes'
-		WHERE id=$1::uuid AND lease_token=$2::uuid`, id, claim.LeaseToken); err != nil {
+		scroll_id='aged-cursor',scroll_id_updated_at=clock_timestamp()-interval '3 minutes 1 second',
+		next_due_at='-infinity',lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
+		WHERE id=$1::uuid`, id); err != nil {
 		t.Fatal(err)
 	}
 	aged, err := s.claimListingTask(ctx)
@@ -911,7 +931,22 @@ func TestListingTaskRetryWaitCursorAgeControlsStaleness(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !aged.CursorStale {
-		t.Fatal("retry_wait cursor older than three minutes was not marked stale")
+		t.Fatal("cursor older than three minutes was not marked stale")
+	}
+
+	// Legacy cursors have no trustworthy checkpoint timestamp and must restart.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',
+		scroll_id='legacy-cursor',scroll_id_updated_at=NULL,next_due_at='-infinity',
+		lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
+		WHERE id=$1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := s.claimListingTask(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !legacy.CursorStale || legacy.ScrollID != "legacy-cursor" {
+		t.Fatalf("legacy cursor without timestamp was not rejected: stale=%t scroll=%q", legacy.CursorStale, legacy.ScrollID)
 	}
 }
 
@@ -924,29 +959,51 @@ func TestListingTaskShutdownCleanupIsLeaseFenced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='shutdown-cursor',
+		scroll_id_updated_at=clock_timestamp(),reported_total=1,next_due_at='-infinity'
+		WHERE id=$1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_listing_task_items(task_id,listing_id)
+		VALUES($1::uuid,'CBT101')`, id); err != nil {
+		t.Fatal(err)
+	}
 	oldClaim, err := s.claimListingTask(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if oldClaim.ScrollID != "shutdown-cursor" {
+		t.Fatalf("fixture cursor not claimed: %q", oldClaim.ScrollID)
+	}
 	if err := s.releaseListingTaskLeaseForShutdown(ctx, oldClaim); err != nil {
 		t.Fatal(err)
 	}
-	var state string
+	var state, scroll string
 	var leaseToken *string
-	if err := db.QueryRow(ctx, `SELECT state,lease_token::text FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).Scan(&state, &leaseToken); err != nil {
+	var cursorTimeNull, totalNull bool
+	var restarts, items int
+	if err := db.QueryRow(ctx, `SELECT state,scroll_id,scroll_id_updated_at IS NULL,reported_total IS NULL,
+		scan_restarts,lease_token::text,
+		(SELECT count(*) FROM app.meli_listing_task_items WHERE task_id=$1::uuid)
+		FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).
+		Scan(&state, &scroll, &cursorTimeNull, &totalNull, &restarts, &leaseToken, &items); err != nil {
 		t.Fatal(err)
 	}
-	if state != "retry_wait" || leaseToken != nil {
-		t.Fatalf("shutdown cleanup did not release lease: state=%s token=%v", state, leaseToken)
+	if state != "retry_wait" || scroll != "" || !cursorTimeNull || !totalNull ||
+		restarts != 1 || leaseToken != nil || items != 1 {
+		t.Fatalf("shutdown did not safely restart discovery: state=%s scroll=%q cursor_null=%t total_null=%t restarts=%d token=%v items=%d",
+			state, scroll, cursorTimeNull, totalNull, restarts, leaseToken, items)
 	}
 
 	newClaim, err := s.claimListingTask(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if newClaim.LeaseToken == oldClaim.LeaseToken {
-		t.Fatal("reclaimed task unexpectedly reused lease token")
+	if newClaim.LeaseToken == oldClaim.LeaseToken || newClaim.ScrollID != "" {
+		t.Fatalf("reclaimed task reused old lease/cursor: old=%s new=%s scroll=%q",
+			oldClaim.LeaseToken, newClaim.LeaseToken, newClaim.ScrollID)
 	}
+	// The old executor cannot release or alter the new worker's lease.
 	if err := s.releaseListingTaskLeaseForShutdown(ctx, oldClaim); err != nil {
 		t.Fatal(err)
 	}
@@ -956,6 +1013,26 @@ func TestListingTaskShutdownCleanupIsLeaseFenced(t *testing.T) {
 	}
 	if currentToken == nil || *currentToken != newClaim.LeaseToken {
 		t.Fatalf("stale shutdown cleanup touched new lease: got=%v want=%s", currentToken, newClaim.LeaseToken)
+	}
+
+	// A completed scan is already in the detail phase. Shutdown must release
+	// its lease without discarding scan totals or incrementing scan_restarts.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET scan_complete=true,reported_total=1
+		WHERE id=$1::uuid AND lease_token=$2::uuid`, id, newClaim.LeaseToken); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.releaseListingTaskLeaseForShutdown(ctx, newClaim); err != nil {
+		t.Fatal(err)
+	}
+	var scanComplete bool
+	var total int
+	if err := db.QueryRow(ctx, `SELECT state,scan_complete,reported_total,scan_restarts
+		FROM app.meli_listing_tasks WHERE id=$1::uuid`, id).Scan(&state, &scanComplete, &total, &restarts); err != nil {
+		t.Fatal(err)
+	}
+	if state != "retry_wait" || !scanComplete || total != 1 || restarts != 1 {
+		t.Fatalf("detail-phase shutdown reset completed scan: state=%s complete=%t total=%d restarts=%d",
+			state, scanComplete, total, restarts)
 	}
 }
 
