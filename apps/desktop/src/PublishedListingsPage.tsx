@@ -14,6 +14,7 @@ const reviewReasons: Record<string, string> = {
   search_response_invalid: "搜索响应格式异常",
   search_identity_mismatch: "搜索归属与授权范围不一致",
   listing_scan_incomplete: "平台报告的商品总数尚未全部发现，已暂停以防漏同步",
+  listing_scan_restart_limit: "扫描游标多次过期，已暂停自动同步，可重新扫描",
 };
 function listingRetryReason(errorCode: string) {
   if (!errorCode) return "";
@@ -428,7 +429,7 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
   const taskActive = task?.state === "queued" || task?.state === "running" || task?.state === "retry_wait";
   const taskNeedsReview = task?.state === "needs_review";
   const canRestart = task?.state === "failed" || (taskNeedsReview &&
-    (!task?.review || task.review.reason === "listing_scan_incomplete"));
+    (!task?.review || task.review.reason === "listing_scan_incomplete" || task.review.reason === "listing_scan_restart_limit"));
 
   return <>
     <div className="published-sync-bar">
