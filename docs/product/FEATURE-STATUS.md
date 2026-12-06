@@ -1,6 +1,6 @@
 # UNA Seller · 功能状态总台账
 
-> **当前唯一状态入口** · 更新日期：2026-12-06（北京时间）
+> **当前唯一状态入口** · 更新日期：2026-12-07（北京时间）
 >
 > 产品范围：Mercado Libre CBT 跨境运营 ERP。核心链路：商品采集 → 工作稿/产品箱 → AI 整理 → CBT 刊登 → 已刊登管理 → 订单、物流、售后与财务。Amazon 等平台主要作为采集来源。
 >
@@ -51,7 +51,7 @@
 
 ## 2. 当前执行顺序
 
-**UNA Design System V1.0 / DS-01（2026-12-06 负责人确认）：** 设计讨论完成，正式规范 [UNA-DESIGN-SYSTEM-V1.0](UNA-DESIGN-SYSTEM-V1.0.md) 与 [AI 开发约束](../../AGENTS.md) 随本次 docs-only Draft PR 待评审，未改变任何业务代码、生产状态或签名制品。DS-02客户端只读审计 → DS-03 Token → DS-04公共组件/UI Lab → DS-05 App Shell → DS-06业务页面 → DS-07经营可视化 → DS-08图片编辑器 → DS-09联合验收，均需逐阶段批准；现有业务ID继续跟踪，DS-02–09为专项实施包而非重复功能ID。当前仅批准DS-01；不抢占既定生产部署/财务验收和开放业务PR，不移动Beta Tag、不重签、不解除OTA HOLD。
+**UNA Design System V1.0 / DS-01（2026-12-06 负责人确认）：** 设计讨论完成，正式规范 [UNA-DESIGN-SYSTEM-V1.0](UNA-DESIGN-SYSTEM-V1.0.md) 与 [AI 开发约束](../../AGENTS.md) 已由 [#192](https://github.com/Fan6512/una-seller/pull/192) 完成独立复审、4项P2收尾及 Squash Merge（`a3895937`）；DS-01 文档治理限定范围完成。未改变任何业务代码、生产状态或签名制品。DS-02客户端只读审计 → DS-03 Token → DS-04公共组件/UI Lab → DS-05 App Shell → DS-06业务页面 → DS-07经营可视化 → DS-08图片编辑器 → DS-09联合验收，均需逐阶段批准；现有业务ID继续跟踪，DS-02–09为专项实施包而非重复功能ID。负责人2026-12-07批准DS-01合并及DS-02只读审计；DS-03–09仍待各阶段批准；不抢占既定生产部署/财务验收和开放业务PR，不移动Beta Tag、不重签、不解除OTA HOLD。
 
 **#182 生产 Nginx 路由修复（12-05）：** 固定 HEAD `5f8b386b` 已于15:32:52 Squash Merge为 `96788203`，15:33:39仅向实际 mkd HTTPS server 增补已审核 product-groups 路由；备份、SHA256、nginx -t及reload通过。T0/T5/T15各38项公网检查通过：集合/子路由匿名401、合法Tauri预检204/CORS正确、非法Origin403无授权CORS、相似路径404，原products/stores/collections/healthz正常。Go API PID/启动/重启次数、BPF有效挂载和其他Nginx配置保持；两店10个原任务ID未变，处理量1944→2344，dead/expired为0；未重启API、写DB、调Worker、触发Collector、改出口隔离或构建/发布客户端。**路由部署与安全验收PASS，合法会话同款组列表及GUI创建/添加/转出等真实业务仍待客户端验收**，不提前关闭WB-04/OTA HOLD。见[部署回执](../architecture/NGINX-PR182-DEPLOY-20261205.md)。
 
@@ -165,11 +165,10 @@
 
 ## 3. 功能状态总表
 
-### 3.0 开发中（2）
+### 3.0 开发中（1）
 
 | ID | 功能范围 | 当前状态与下一步 | 关联 |
 |---|---|---|---|
-| DS-01 | UNA Design System V1.0 正式规范、台账及 AI 开发约束 | 负责人已确认设计方向；本次文档 Draft PR 待复审/合并。DS-02–09 未开始实施；不代表任何 UI/GUI/生产验收 PASS。 | [设计规范](UNA-DESIGN-SYSTEM-V1.0.md) · [AGENTS](../../AGENTS.md) |
 | AI-03 | 同款组同步 AI 整理、无五点输出、逐步保存候选 | **开发中：Draft PR #179，当前 HEAD `b7936156`；PR CI 47490873321、Windows workflow 47490873329 SUCCESS，但分支基于较早 main，最终复审前需同步主线。** 已完成首批专用英文详情契约及 ES/PT 买家标题60字符校验；仍需实现 owner/active-source snapshot、既有 candidates JSONB 逐步持久化、owner/digest/revision CAS/readback、Provider-neutral 生成、HTTP/PG17 测试和桌面接入。未调用真实 Provider、未部署或构建新客户端。 | [PR #179](https://github.com/Fan6512/una-seller/pull/179) · [V2.2 阶段0审计](../architecture/PRODUCT-WORKBENCH-V2.2-PHASE0-AUDIT-20261203.md) |
 
 ### 3.1 已合并、待生产/真实业务验收（1；含已部署项）
@@ -224,10 +223,11 @@
 | WH-05 | 投诉纠纷及商品状态通知只读后端 | #139/#151 责任与期限映射已合并；mandatory 必须为明确 JSON boolean，缺失/null/非法值保持证据 incomplete。生产 0027 schema 已应用；真实索赔样本及生产 claims 主题启用仍待单独核验/授权；不执行官方纠纷动作。 | [PR #139](https://github.com/Fan6512/una-seller/pull/139) · [PR #151](https://github.com/Fan6512/una-seller/pull/151) · [完整审计](../architecture/WH-05-CLAIM-FIELD-AUDIT-20261130.md) |
 | DESK-02 | macOS arm64/x64 原生登录、业务 UI 与 OTA 验收 | 待真实 macOS 设备和获批构建；Windows 结果不能代替 macOS PASS。 | [跨平台规范](../architecture/CROSS_PLATFORM.md) |
 
-### 3.3 已完成（限定范围，9）
+### 3.3 已完成（限定范围，10）
 
 | ID | 已完成范围 | 保留边界 |
 |---|---|---|
+| DS-01 | [#192](https://github.com/Fan6512/una-seller/pull/192) 已 Squash Merge（`a3895937`）；[设计规范](UNA-DESIGN-SYSTEM-V1.0.md)、[AI开发约束](../../AGENTS.md)、现行文档及台账完成；最终HEAD `b870337c` 的CI 47665229530、Windows 47665229613及Ready后47667496062均SUCCESS，业务构建按docs-only scope跳过。 | 仅文档治理验收完成；DS-02已获准只读审计，DS-03–09未获实施批准；不代表任何UI/GUI/性能/生产验收PASS；固定Beta和OTA HOLD不变。 |
 | BASE-01 | Go + PostgreSQL 基础采集 API、去重、入库读回及按范围 CI | 不代表所有业务模块完成 |
 | AUTH-01 | Windows 登录/退出、重开恢复、双账号切换及核心数据隔离 | API 主动越权、长期 Token 续签、公开注册策略专项验证仍待安全核对 |
 | AUTH-02 | 生产只读盘点：4 条 connected/verified CBT 店铺连接，分属 2 个内部 owner，每条 5 个站点映射；本轮三店卖家授权 scopes 核验通过 | 第四条连接未纳入本轮官方授权核验；新店铺重授权、Token 自动续签未专项验收 |
@@ -333,6 +333,7 @@
 ## 6. 最近变更记录
 
 | 日期（北京时间） | 变更 |
+| 2026-12-07 | 负责人批准#192 Squash Merge，合并 `a3895937`；DS-01设计规范/AI开发约束/台账限定范围正式收口，87个固定ID不变；启动DS-02客户端只读审计，禁止业务代码修改、生产写入、签名及OTA变更。 |
 | 2026-12-06 | DS-01：负责人确认完整设计讨论（Apple桌面、碳黑/蓝、浅色优先、App Shell、工作台、公共组件、图表、Image Studio及P0局部填色/吸管）。新增正式规范与AI开发约束，登记专项路线；文档评审中，未实施DS-02–09，既有业务/部署/OTA状态不变。 |
 | 2026-12-06 | 新门禁下 DEPLOY-01/02/03/04 首轮执行回执：生产 Supabase `BEGIN READ ONLY` 实测 PG17.11、连接12/60、锁等待/超过1分钟事务0、38张app表全部RLS、anon/authenticated无app USAGE；254单、18868已刊登、2父run/10子任务全部completed、14587 saved/4024 partial、无过期租约、通知jobs=0。0034表及0035两列不存在；0030待清理0；0036只读预测：146份estimate中137精确V1/6可证补图/3未证，176份attempt中165精确V1/7可证补图/4未证，两个人工确认字段均0，四字段当前V2匹配0；未执行UPDATE/migrate。DEPLOY-01数据库子项PASS，生产主机PID/运行制品/配置/磁盘/健康尚待SSH复核。DEPLOY-02固定源码 `cad1fab23cba574fb45c320d3698e7bb54b94ba2`，相对#191 merge仅文档变化，复用同树完整PR CI；新Artifact未构建（当前执行环境Go1.23.2、GitHub DNS不可达、无PG工具）。DEPLOY-03新鲜加密备份与独立PG17完整恢复/迁移未执行；DEPLOY-04已核对现有证据但保持PREDEPLOY_BLOCKED，尚未达到PRODUCTION_DEPLOY_READY；性能样本不足不再构成阻断。生产未修改、未重启，P2/P3与OTA仍暂停。 |
 | 2026-12-06 | 负责人批准简化统一后端发布门禁：取消60分钟API/DB性能基线强制要求，3–5分钟轻量只读抽样尽力记录，缺样NOT_AVAILABLE不阻断；真实身份、健康、权限、容量、锁、任务异常仍阻断。DEPLOY-01/02/03准备工作可一次执行，DEPLOY-04最终复审全强制安全证据后才标记PRODUCTION_DEPLOY_READY并等待单独生产审批。0036前向迁移、停写最终备份、隔离PG17真实恢复/0001–0036两次重放、15秒期限、证据/历史数据保护和回滚边界不变；复用同树CI，不重复已验证测试。P2/P3与OTA保持暂停。 |
