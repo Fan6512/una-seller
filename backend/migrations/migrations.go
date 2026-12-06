@@ -107,7 +107,7 @@ var productGroupsSQL string
 //go:embed 0033_own_product_created_at_filter.sql
 var ownProductCreatedAtFilterSQL string
 
-//go:embed 0034_meli_listing_cursor_lifecycle.sql
+//go:embed 0035_meli_listing_cursor_lifecycle.sql
 var listingCursorLifecycleSQL string
 
 // Apply is explicit (the API never migrates automatically). The SQL is idempotent.
