@@ -257,6 +257,8 @@ func (s *Service) stageListingTaskPageResult(ctx context.Context, c listingTaskC
 	if done {
 		scroll = ""
 	}
+	// Mercado Libre's scan flow reuses one scroll_id across all pages. Keep
+	// the first-seen timestamp while that opaque cursor remains unchanged.
 	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id=$3,
 		scroll_id_updated_at=CASE
 			WHEN $3='' THEN NULL
