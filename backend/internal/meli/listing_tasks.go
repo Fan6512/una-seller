@@ -65,8 +65,8 @@ func lockListingTaskScope(ctx context.Context, tx pgx.Tx, owner, store string, r
 
 // One bounded lease covers one worker step. An expired running claim must
 // be treated as an unknown scan outcome: restart the scan if not complete,
-// retaining all unique discovered IDs. A queued cursor whose own checkpoint is
-// older than three minutes is unsafe to reuse. updated_at tracks task activity
+// retaining all unique discovered IDs. A persisted cursor whose own checkpoint
+// is older than three minutes is unsafe to reuse. updated_at tracks task activity
 // and is deliberately independent from the upstream cursor's lifetime.
 func (s *Service) claimListingTask(ctx context.Context) (listingTaskClaim, error) {
 	var c listingTaskClaim
