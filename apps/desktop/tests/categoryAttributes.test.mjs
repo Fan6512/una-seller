@@ -1051,6 +1051,19 @@ test("DS-06B real-frame gallery auto-scroll, trusted pointer and image decoding"
     await until(()=>evaluate("document.querySelector('.listing-gallery-hover img')?.naturalWidth===640"),4000,"original-link hover image did not decode");
     await mouse("mouseMoved",{x:900,y:650});
     await until(()=>evaluate("!document.querySelector('.listing-gallery-hover')"),2000,"hover failed to disappear");
+    // Browser touch input pans the same scroll container; it does not start
+    // mouse-only reorder or change the draft. This is not native Tauri QA.
+    await call("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
+    const touchStart=await point(1);
+    const touch=(type,y)=>call("Input.dispatchTouchEvent",{type,touchPoints:type==="touchEnd"?[]:[{x:touchStart.x,y,id:1}]});
+    const beforeTouch=await scroll();
+    await touch("touchStart",touchStart.y);
+    for(let i=1;i<=5;i++){await sleep(35);await touch("touchMove",touchStart.y-i*18);}
+    await touch("touchEnd",touchStart.y-90);
+    await until(async()=>await scroll()>beforeTouch+25,2000,"touch pan was swallowed by image wall");
+    assert.equal((await state()).writes,1);
+    assert.equal(await evaluate("!!document.querySelector('[data-drag-source]')"),false);
+    await call("Emulation.setTouchEmulationEnabled",{enabled:false});
   }finally{
     socket?.close();
     if(browser&&browser.exitCode===null){
