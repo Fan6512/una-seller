@@ -97,7 +97,7 @@ dialog.orders-modal[open]::backdrop {
 
 /* Only genuine in-flight indicators loop. Native progress, checkboxes and
    resizing remain direct and precise. Numeric labels never interpolate data. */
-.spinner { animation: una-spin 800ms linear infinite; }
+.spinner, .una-button-spinner { animation: una-spin 800ms linear infinite; }
 @keyframes una-spin { to { transform: rotate(360deg); } }
 .motion-value, .gallery-count, .published-char-counter, .localized-title-count,
 .list-meta, .orders-money, .orders-tabs-meta, .published-browser-count {
