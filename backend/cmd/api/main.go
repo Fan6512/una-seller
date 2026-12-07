@@ -224,7 +224,11 @@ func main() {
 	if accounts == nil && os.Getenv("UNA_SELLER_CLOUD") == "1" {
 		log.Print("WARNING: account AI/translation key management is disabled: UNA_SELLER_SERVICE_CREDENTIALS_KEY is not configured")
 	}
-	handler := httpapi.HandlerWithAccountServices(store, verifier, meliService, translator, dictionary, aiCopy, accounts)
+	mediaAssets, err := configuredMediaAssets(db)
+	if err != nil {
+		log.Fatal("invalid media storage configuration or missing media schema")
+	}
+	handler := httpapi.HandlerWithMediaAssets(store, verifier, meliService, translator, dictionary, aiCopy, accounts, mediaAssets)
 	if os.Getenv("MELI_COMPENSATION_ENABLED") == "1" && os.Getenv("MELI_WEBHOOK_ENABLED") != "1" {
 		log.Fatal("compensation requires the enabled notification worker")
 	}

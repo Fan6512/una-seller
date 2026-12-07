@@ -1,0 +1,117 @@
+package media
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+var ErrAssetNotFound = errors.New("media asset not found")
+
+type AssetDB interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+type privateAssetObjects interface {
+	PrivateOriginalObjects
+	SignRead(context.Context, string, time.Duration) (string, error)
+}
+
+// S3StorageProfile identifies the storage namespace, not its credentials.
+// Changes to endpoint/bucket/region/addressing cannot silently repoint old rows.
+func S3StorageProfile(cfg S3OriginalConfig) string {
+	identity, _ := json.Marshal([]any{"s3-v1", strings.TrimSuffix(cfg.Endpoint, "/"), cfg.Region, cfg.Bucket, cfg.ForcePathStyle})
+	digest := sha256.Sum256(identity)
+	return hex.EncodeToString(digest[:])
+}
+
+type AssetService struct {
+	db      AssetDB
+	profile string
+	objects privateAssetObjects
+}
+
+func NewAssetService(db AssetDB, cfg S3OriginalConfig, objects *S3OriginalObjects) (*AssetService, error) {
+	if db == nil || objects == nil {
+		return nil, ErrInvalidStorageConfig
+	}
+	return newAssetService(db, S3StorageProfile(cfg), objects), nil
+}
+
+func newAssetService(db AssetDB, profile string, objects privateAssetObjects) *AssetService {
+	return &AssetService{db: db, profile: profile, objects: objects}
+}
+
+// SaveOriginal is an internal entry point for the future asset worker, not a
+// public upload endpoint. The owner must come from a trusted server context.
+// Failed or ambiguous object writes never create an asset row.
+func (s *AssetService) SaveOriginal(ctx context.Context, owner string, source io.Reader) (string, error) {
+	verified, err := StoreVerifiedOriginal(ctx, s.objects, owner, source)
+	if err != nil {
+		return "", err
+	}
+	var id string
+	err = s.db.QueryRow(ctx, `INSERT INTO app.media_assets
+		(owner_user_id,sha256,storage_profile,object_key,byte_size,content_type,width,height)
+		VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8)
+		ON CONFLICT (owner_user_id,sha256,storage_profile) DO NOTHING
+		RETURNING id::text`, owner, verified.SHA256, s.profile, verified.ObjectKey,
+		verified.ByteSize, verified.ContentType, verified.Width, verified.Height).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrOriginalStorage
+	}
+	// Independent statement observes the committed winning insert under
+	// READ COMMITTED. Never overwrite immutable metadata on a conflict.
+	err = s.db.QueryRow(ctx, `SELECT id::text FROM app.media_assets
+		WHERE owner_user_id=$1::uuid AND sha256=$2 AND storage_profile=$3 AND object_key=$4
+		AND byte_size=$5 AND content_type=$6 AND width=$7 AND height=$8`,
+		owner, verified.SHA256, s.profile, verified.ObjectKey, verified.ByteSize,
+		verified.ContentType, verified.Width, verified.Height).Scan(&id)
+	if err != nil {
+		return "", ErrOriginalStorage
+	}
+	return id, nil
+}
+
+type SignedAssetRead struct {
+	URL              string `json:"url"`
+	ExpiresInSeconds int    `json:"expires_in_seconds"`
+}
+
+const AssetReadTTL = time.Minute
+
+// SignedRead resolves only the authenticated owner's asset ID. No object key,
+// provider, profile, or expiry is accepted from the request.
+func (s *AssetService) SignedRead(ctx context.Context, owner, assetID string) (SignedAssetRead, error) {
+	if !ownerIDPattern.MatchString(owner) || !ownerIDPattern.MatchString(assetID) {
+		return SignedAssetRead{}, ErrAssetNotFound
+	}
+	var profile, key, digest string
+	err := s.db.QueryRow(ctx, `SELECT storage_profile,object_key,sha256 FROM app.media_assets
+		WHERE owner_user_id=$1::uuid AND id=$2::uuid`, owner, assetID).Scan(&profile, &key, &digest)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SignedAssetRead{}, ErrAssetNotFound
+	}
+	if err != nil || profile != s.profile {
+		return SignedAssetRead{}, ErrOriginalStorage
+	}
+	expected, err := OriginalObjectKey(owner, digest)
+	if err != nil || expected != key {
+		return SignedAssetRead{}, ErrOriginalStorage
+	}
+	signed, err := s.objects.SignRead(ctx, key, AssetReadTTL)
+	if err != nil || signed == "" {
+		return SignedAssetRead{}, ErrOriginalStorage
+	}
+	return SignedAssetRead{URL: signed, ExpiresInSeconds: int(AssetReadTTL / time.Second)}, nil
+}

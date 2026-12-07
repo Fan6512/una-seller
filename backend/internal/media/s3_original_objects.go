@@ -164,3 +164,37 @@ func (s *S3OriginalObjects) Get(ctx context.Context, key string) (io.ReadCloser,
 	}
 	return out.Body, nil
 }
+
+const MaxSignedReadTTL = 5 * time.Minute
+
+// SignRead is a transport primitive. Only the owner-authorized asset service
+// may expose its result. A URL is a short-lived bearer capability.
+func (s *S3OriginalObjects) SignRead(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if !validOriginalStorageKey(key) || ttl < time.Second || ttl > MaxSignedReadTTL || ttl%time.Second != 0 {
+		return "", ErrInvalidOriginal
+	}
+	out, err := s3.NewPresignClient(s.client).PresignGetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(key),
+	}, s3.WithPresignExpires(ttl))
+	if err != nil || out == nil || out.Method != http.MethodGet || out.URL == "" {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", ErrOriginalStorage
+	}
+	// The client receives a URL only, not additional required request headers.
+	for header := range out.SignedHeader {
+		if !strings.EqualFold(header, "host") {
+			return "", ErrOriginalStorage
+		}
+	}
+	u, err := url.Parse(out.URL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		return "", ErrOriginalStorage
+	}
+	return out.URL, nil
+}
