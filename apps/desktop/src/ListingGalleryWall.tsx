@@ -49,6 +49,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
     setDrag(null);
   }
   useLayoutEffect(()=>{
+    if(gesture.current)suppressClick.current=true;
     clearGesture();stopHover();
     if(!active)setOpen(false);
   },[images,disabled,active]);
@@ -71,16 +72,21 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
     if(!active)return;
     const cancel=()=>{if(gesture.current)suppressClick.current=true;clearGesture();stopHover();};
     const key=(e:KeyboardEvent)=>{if(e.key==="Escape"&&gesture.current){e.preventDefault();cancel();}};
+    const scroll=()=>stopHover();
     window.addEventListener("blur",cancel);window.addEventListener("keydown",key);
-    return ()=>{window.removeEventListener("blur",cancel);window.removeEventListener("keydown",key);};
+    window.addEventListener("scroll",scroll,true);window.addEventListener("resize",cancel);
+    return ()=>{window.removeEventListener("blur",cancel);window.removeEventListener("keydown",key);
+      window.removeEventListener("scroll",scroll,true);window.removeEventListener("resize",cancel);};
   },[active]);
 
   function scheduleHover(event:PointerEvent<HTMLButtonElement>,url:string){
     if(event.pointerType!=="mouse"||gesture.current||open||!active||!/^https:\/\//i.test(url))return;
     stopHover();const anchor=event.currentTarget;
+    const px=event.clientX,py=event.clientY;
     hoverTimer.current=window.setTimeout(()=>{
       hoverTimer.current=null;
-      if(!anchor.isConnected||!anchor.getClientRects().length||gesture.current)return;
+      if(!anchor.isConnected||!anchor.getClientRects().length||gesture.current||
+        !anchor.contains(document.elementFromPoint(px,py)))return;
       const rect=anchor.getBoundingClientRect();
       const size=Math.min(360,window.innerWidth-24,window.innerHeight-24);
       if(size<100)return;
@@ -120,7 +126,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
       // Resolve actual release coordinates, not a stale hover target.
       const tile=document.elementFromPoint(event.clientX,event.clientY)?.closest<HTMLElement>("[data-gallery-index]");
       const target=tile&&wall.current?.contains(tile)?Number(tile.dataset.galleryIndex):null;
-      if(!disabled&&active&&g.snapshot===images&&target!==null&&Number.isInteger(target)&&target!==g.from){
+      if(!disabled&&active&&g.snapshot===images&&g.anchor.getClientRects().length>0&&target!==null&&Number.isInteger(target)&&target!==g.from){
         const next=moveGalleryImage(images,g.from,target);
         if(next!==images)onChange(next);
       }
@@ -172,7 +178,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
       </article>)}
     </div>
     {images.length===0&&<p className="listing-fields-note">暂无图片</p>}
-    {message&&<p role="alert" className="listing-fields-note">{message}</p>}
+    {message&&!open&&<p role="alert" className="listing-fields-note">{message}</p>}
     {hover&&active&&!drag&&!open&&createPortal(<div className="listing-gallery-hover" aria-hidden="true"
       style={{left:hover.x,top:hover.y,width:hover.size,height:hover.size}}>
       <GalleryPicture key={hover.url} url={hover.url} label="" large/>
@@ -181,6 +187,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
       onRequestClose={()=>setOpen(false)} initialFocusRef={modal?.kind==="add"?inputRef:undefined}
       onUnavailable={()=>{setOpen(false);setMessage("当前无法打开图片弹窗");}}
       onCloseFailure={()=>{setOpen(true);setMessage("弹窗未关闭，请重试");}}>
+      {message&&open&&<p role="alert" className="listing-fields-note">{message}</p>}
       {modal&&modal.kind==="preview"&&modal.index!==null&&<div className="listing-gallery-dialog">
         <div className="listing-gallery-dialog-image"><GalleryPicture key={modal.snapshot[modal.index]?.url}
           url={modal.snapshot[modal.index]?.url??""} label="商品图片大图" large/></div>

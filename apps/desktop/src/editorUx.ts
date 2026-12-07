@@ -8,7 +8,7 @@ function withFirstAsMain(images: GalleryImage[]): GalleryImage[] {
 }
 
 export function moveGalleryImage(images: GalleryImage[], from: number, to: number): GalleryImage[] {
-  if (from < 0 || to < 0 || from >= images.length || to >= images.length || from === to) return images;
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < 0 || from >= images.length || to >= images.length || from === to) return images;
   const next = images.slice();
   const [chosen] = next.splice(from, 1);
   next.splice(to, 0, chosen);

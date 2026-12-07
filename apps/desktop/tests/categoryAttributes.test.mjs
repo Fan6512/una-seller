@@ -21,6 +21,7 @@ import { initialListingFields, validateListingFields } from "/src/listingFields.
 import { setSiteTitleMode } from "/src/titleModePreference.ts";
 import OwnProductsPage from "/src/OwnProductsPage.tsx";
 import SourceProductMaterials from "/src/SourceProductMaterials.tsx";
+import ListingGalleryWall from "/src/ListingGalleryWall.tsx";
 import "/src/styles.css";
 import "/src/workbench.css";
 
@@ -818,6 +819,54 @@ try {
   assert(!document.querySelector(".source-product-materials"),"empty source disclosure remained");
   showSource(null,["Only point"]);
   assert(document.querySelector(".source-product-materials")&&!document.querySelector(".source-material-text"),"points-only source omitted");
+  // Real wall DOM and pointer lifecycle. Synthetic pointer capture is
+  // explicitly shimmed here; actual geometry and React handlers are used.
+  let wallImages,wallWrites=0,wallDisabled=false,setWallDisabled,setWallImages;
+  const wallInitial=["a","b","c"].map((x,i)=>({url:"https://cdn.example/drag-"+x+".jpg",type:i?"additional":"main"}));
+  function WallFixture(){
+    const [images,setImages]=useState(wallInitial);
+    const [disabled,setDisabled]=useState(false);
+    setWallDisabled=setDisabled;setWallImages=setImages;wallImages=images;wallDisabled=disabled;
+    return React.createElement("div",{style:{width:"440px",maxWidth:"100%"}},
+      React.createElement(ListingGalleryWall,{images,disabled,active:true,onChange:next=>{wallWrites++;setImages(next);}}));
+  }
+  flushSync(()=>root.render(React.createElement(WallFixture)));
+  const tile=i=>document.querySelector('[data-gallery-index="'+i+'"] .listing-gallery-thumb');
+  const center=node=>{const rect=node.getBoundingClientRect();return {clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2};};
+  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  const pointer=(node,type,coords,extra={})=>flushSync(()=>node.dispatchEvent(new PointerEvent(type,
+    {bubbles:true,cancelable:true,pointerId:9,pointerType:"mouse",isPrimary:true,button:0,...coords,...extra})));
+  const source=tile(2);
+  source.scrollIntoView({block:"center"});
+  let captured=false;
+  source.setPointerCapture=()=>{captured=true;};source.hasPointerCapture=()=>captured;source.releasePointerCapture=()=>{captured=false;};
+  pointer(source,"pointerdown",center(source),{buttons:1});
+  await wait(320);
+  assert(document.querySelector('[data-gallery-index="2"]').hasAttribute("data-drag-source"),"long press did not create placeholder");
+  pointer(source,"pointermove",center(tile(0)),{buttons:1});
+  assert(document.querySelector('[data-gallery-index="0"]').hasAttribute("data-drop-target")&&wallWrites===0,"drag mutated before release or no target placeholder");
+  pointer(source,"pointerup",center(tile(0)));
+  assert(wallWrites===1&&wallImages[0].url===wallInitial[2].url&&wallImages[0].type==="main"&&
+    !document.querySelector("[data-drag-source]")&&!captured,"drop did not reorder exactly once");
+  flushSync(()=>source.dispatchEvent(new MouseEvent("click",{bubbles:true,detail:1})));
+  assert(!document.querySelector("dialog[open]"),"drag leaked preview click");
+  pointer(source,"pointerdown",center(source),{buttons:1});await wait(320);
+  pointer(source,"pointercancel",center(source));
+  assert(wallWrites===1&&!document.querySelector("[data-drag-source]"),"cancelled drag changed order");
+  // Hover and leave with actual coordinates, no modal activation.
+  const hoverTile=tile(0);hoverTile.scrollIntoView({block:"center"});
+  pointer(hoverTile,"pointerover",center(hoverTile));await wait(1050);
+  assert(document.querySelector(".listing-gallery-hover"),"1-second hover preview missing");
+  pointer(hoverTile,"pointerout",center(hoverTile),{relatedTarget:document.body});
+  assert(!document.querySelector(".listing-gallery-hover"),"hover preview remained after leave");
+  // Stale modal cannot edit a different image after external draft replacement.
+  flushSync(()=>tile(0).click());
+  flushSync(()=>setWallImages([...wallImages].reverse()));
+  assert(![...document.querySelectorAll("dialog[open] button")].some(n=>n.textContent==="应用顺序"),"stale preview retained mutating controls");
+  await click("dialog[open] button","关闭");
+  flushSync(()=>setWallDisabled(true));
+  assert(document.querySelector(".listing-gallery-delete").disabled&&
+    (await loaded(".listing-gallery-toolbar button","链接上传")).disabled,"disabled gallery allowed mutation");
   document.body.dataset.result = "pass";
 } catch (error) { document.body.dataset.result = "fail"; document.body.append(error.message); }
 `;
@@ -855,7 +904,7 @@ test("listing editor keeps official CBT data with partial translations and expli
       ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "google-chrome");
     const { stdout } = await promisify(execFile)(chrome, [
       "--headless", "--no-sandbox", "--disable-background-networking", `--user-data-dir=${profile}`,
-      "--dump-dom", "--virtual-time-budget=15000", `http://127.0.0.1:${port}/cbt-fixture`,
+      "--dump-dom", "--virtual-time-budget=20000", `http://127.0.0.1:${port}/cbt-fixture`,
     ], { timeout: 30_000 });
     assert.ok(stdout.includes('data-result="pass"'), stdout.slice(-1800));
   } finally {

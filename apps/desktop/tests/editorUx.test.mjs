@@ -67,6 +67,8 @@ test("gallery can move an image directly to any position without mutating the so
   assert.deepEqual(moved.map(x=>x.url),[original[0].url,original[2].url,original[3].url,original[1].url]);
   assert.deepEqual(moved.map(x=>x.type),["main","additional","additional","additional"]);
   assert.deepEqual(moveGalleryImage(original,2,2),original);
+  assert.equal(moveGalleryImage(original,NaN,0),original);
+  assert.equal(moveGalleryImage(original,0,1.5),original);
   assert.deepEqual(original.map(x=>x.url),[
     "https://cdn.example/1.jpg","https://cdn.example/2.jpg",
     "https://cdn.example/3.jpg","https://cdn.example/4.jpg",
