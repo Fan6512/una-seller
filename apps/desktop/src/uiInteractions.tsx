@@ -4,30 +4,37 @@ import { createPortal } from "react-dom";
 import Icon, { type IconName, type IconSize } from "./Icon";
 import { Button, type ButtonVariant, type ControlSize } from "./ui";
 
-type TooltipBinding = { ref: RefObject<HTMLButtonElement | null>; "aria-describedby": string };
-
+type TooltipBinding<T extends HTMLElement> = { ref: RefObject<T | null>; "aria-describedby": string };
 type Rect = { left: number; top: number; right: number; bottom: number; width: number; height: number };
+
 export function tooltipPosition(a: Rect, b: Pick<Rect, "width" | "height">, view: Rect) {
-  if (a.bottom < view.top || a.top > view.bottom || a.right < view.left || a.left > view.right) return null;
+  if (a.bottom <= view.top || a.top >= view.bottom || a.right <= view.left || a.left >= view.right) return null;
+  if (b.width <= 0 || b.height <= 0 || b.width > view.width - 16 || b.height > view.height - 16) return null;
   const left = Math.max(view.left + 8, Math.min(a.left + (a.width - b.width) / 2, view.right - b.width - 8));
-  const below = a.bottom + 6;
-  const above = a.top - b.height - 6;
-  const top = below + b.height <= view.bottom - 8 ? below :
-    Math.max(view.top + 8, Math.min(above, view.bottom - b.height - 8));
-  return { left, top, ready: true };
+  const below = Math.max(view.top + 8, a.bottom + 6);
+  const above = Math.min(view.bottom - b.height - 8, a.top - b.height - 6);
+  const top = below + b.height <= view.bottom - 8 ? below : above >= view.top + 8 ? above : null;
+  return top === null ? null : { left, top, ready: true };
 }
 
+type TooltipOwner = { dismiss: () => void };
+let activeTooltip: TooltipOwner | null = null;
 
-// Non-interactive short description. The mounted description is always available
-// to assistive technology; the visual bubble is a separate, inert portal.
-export function Tooltip({ text, children }: { text: string; children: (binding: TooltipBinding) => ReactNode }) {
+// Only one active short description. Use the binding on a native HTML anchor
+// (for table cells, wrap the cell contents, not the td itself).
+export function Tooltip<T extends HTMLElement = HTMLElement>({ text, describedBy, children }: {
+  text: string; describedBy?: string; children: (binding: TooltipBinding<T>) => ReactNode;
+}) {
   const id = useId();
-  const anchor = useRef<HTMLButtonElement>(null);
+  const anchor = useRef<T>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hovered = useRef(false);
   const overBubble = useRef(false);
   const focused = useRef(false);
   const dismissed = useRef(false);
+  const active = useRef(false);
+  const shown = useRef(false);
+  const owner = useRef<TooltipOwner | null>(null);
   const [visible, setVisible] = useState(false);
   const [engaged, setEngaged] = useState(false);
   const bubble = useRef<HTMLSpanElement>(null);
@@ -39,88 +46,120 @@ export function Tooltip({ text, children }: { text: string; children: (binding: 
   }
   function hide() {
     cancelTimer();
+    active.current = shown.current = false;
+    if (activeTooltip === owner.current) activeTooltip = null;
     overBubble.current = false;
     setVisible(false);
     setEngaged(false);
     setPosition(p => p.ready ? { ...p, ready: false } : p);
   }
+  if (!owner.current) owner.current = { dismiss: () => { dismissed.current = true; hide(); } };
   function schedule() {
     cancelTimer();
     if (dismissed.current) return;
+    if (activeTooltip !== owner.current) activeTooltip?.dismiss();
+    activeTooltip = owner.current;
+    active.current = true;
     setEngaged(true);
+    if (shown.current) return;
     timer.current = setTimeout(() => {
       timer.current = null;
-      if ((hovered.current || focused.current) && !dismissed.current) setVisible(true);
+      if (active.current && (hovered.current || focused.current) && !dismissed.current) {
+        shown.current = true;
+        setVisible(true);
+      }
     }, 400);
   }
   function leave() {
     if (!hovered.current && !focused.current && !overBubble.current) {
       dismissed.current = false;
       cancelTimer();
-      // Bridge the small physical gap from trigger to portal bubble.
+      // No gap is needed for a tooltip which has not appeared.
+      if (!shown.current) { hide(); return; }
       timer.current = setTimeout(hide, 150);
     }
   }
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!engaged) return;
     function escape(event: globalThis.KeyboardEvent) {
-      if (event.key === "Escape" && !event.isComposing && (hovered.current || focused.current || overBubble.current)) {
+      if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented && active.current) {
         event.preventDefault();
+        event.stopPropagation();
         dismissed.current = true;
         hide();
       }
     }
-    document.addEventListener("keydown", escape);
-    return () => document.removeEventListener("keydown", escape);
+    document.addEventListener("keydown", escape, true);
+    return () => document.removeEventListener("keydown", escape, true);
   }, [engaged]);
-  useEffect(() => () => cancelTimer(), []);
+  useEffect(() => () => {
+    cancelTimer();
+    active.current = shown.current = false;
+    if (activeTooltip === owner.current) activeTooltip = null;
+  }, []);
 
+  // Resize/scroll events and observer cover changes in size. An active-only
+  // animation frame also catches pure position shifts (e.g. a sibling expands).
   useLayoutEffect(() => {
     if (!visible) return;
     const trigger = anchor.current, tip = bubble.current;
     if (!trigger || !tip) return;
+    const viewport = window.visualViewport;
+    const dialog = trigger.closest("dialog");
+    let stopped = false, frame = 0;
+    let last: ReturnType<typeof tooltipPosition> = null;
     function place() {
-      if (!trigger!.isConnected) { hide(); return; }
-      if (!trigger!.getClientRects().length) { hide(); return; }
+      if (stopped || !active.current) return;
+      if (!trigger!.isConnected || !trigger!.getClientRects().length || (dialog && !dialog.open)) { hide(); return; }
+      const left = viewport?.offsetLeft ?? 0, top = viewport?.offsetTop ?? 0;
+      const width = viewport?.width ?? document.documentElement.clientWidth;
+      const height = viewport?.height ?? document.documentElement.clientHeight;
+      if (width <= 40 || height <= 32) { hide(); return; }
+      const maxWidth = Math.min(280, width - 16) + "px";
+      if (tip!.style.maxWidth !== maxWidth) tip!.style.maxWidth = maxWidth;
       const a = trigger!.getBoundingClientRect(), b = tip!.getBoundingClientRect();
-      const view = window.visualViewport;
-      const left = view?.offsetLeft ?? 0, top = view?.offsetTop ?? 0;
-      const width = view?.width ?? document.documentElement.clientWidth;
-      const height = view?.height ?? document.documentElement.clientHeight;
       const next = tooltipPosition(a, b, { left, top, width, height, right: left + width, bottom: top + height });
-      if (next) setPosition(next); else hide();
+      if (!next) { hide(); return; }
+      if (!last || last.left !== next.left || last.top !== next.top) {
+        last = next;
+        setPosition(next);
+      }
+    }
+    function tick() {
+      if (stopped || !active.current) return;
+      place();
+      if (active.current) frame = window.requestAnimationFrame(tick);
     }
     place();
+    if (!active.current) return;
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
-    window.visualViewport?.addEventListener("resize", place);
-    window.visualViewport?.addEventListener("scroll", place);
+    viewport?.addEventListener("resize", place);
+    viewport?.addEventListener("scroll", place);
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(place) : null;
     observer?.observe(trigger);
     observer?.observe(tip);
+    frame = window.requestAnimationFrame(tick);
     return () => {
+      stopped = true;
+      window.cancelAnimationFrame(frame);
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
-      window.visualViewport?.removeEventListener("resize", place);
-      window.visualViewport?.removeEventListener("scroll", place);
+      viewport?.removeEventListener("resize", place);
+      viewport?.removeEventListener("scroll", place);
       observer?.disconnect();
     };
   }, [visible, text]);
 
-  // Native dialog top-layer content must portal into that dialog, not behind it.
   const host = anchor.current?.closest("dialog[open]") ?? (typeof document === "undefined" ? null : document.body);
+  const descriptionIds = [...new Set([...(describedBy ?? "").split(/\s+/).filter(Boolean), id])].join(" ");
   return <><span className="una-tooltip-anchor"
     onPointerEnter={event => { if (event.pointerType === "touch") return; hovered.current = true; schedule(); }}
     onPointerLeave={() => { hovered.current = false; leave(); }}
     onFocus={() => { focused.current = true; schedule(); }}
     onBlur={() => { focused.current = false; leave(); }}
-    onPointerDown={() => { dismissed.current = true; hide(); }}
-    onKeyDown={event => {
-      if (engaged && event.key === "Escape" && !event.nativeEvent.isComposing) {
-        event.preventDefault(); dismissed.current = true; hide();
-      }
-    }}>
-    {children({ ref: anchor, "aria-describedby": id })}
+    onPointerDown={() => { dismissed.current = true; hide(); }}>
+    {children({ ref: anchor, "aria-describedby": descriptionIds })}
     <span id={id} role="tooltip" className="una-visually-hidden">{text}</span>
   </span>
     {visible && host && createPortal(<span ref={bubble} aria-hidden="true" className="una-tooltip-bubble"
@@ -130,13 +169,13 @@ export function Tooltip({ text, children }: { text: string; children: (binding: 
   </>;
 }
 
-type IconButtonProps = Omit<ComponentPropsWithoutRef<"button">, "children" | "aria-label" | "aria-describedby"> & {
+type IconButtonProps = Omit<ComponentPropsWithoutRef<"button">, "children" | "aria-label"> & {
   icon: IconName; label: string; tooltip?: string; size?: ControlSize; iconSize?: IconSize;
   variant?: ButtonVariant; loading?: boolean;
 };
 export function IconButton({ icon, label, tooltip, size = "standard", iconSize = 16,
-  variant = "ghost", loading = false, disabled, type = "button", className, ...props }: IconButtonProps) {
-  return <Tooltip text={tooltip ?? label}>{binding =>
+  variant = "ghost", loading = false, disabled, type = "button", className, "aria-describedby": describedBy, ...props }: IconButtonProps) {
+  return <Tooltip<HTMLButtonElement> text={tooltip ?? label} describedBy={describedBy}>{binding =>
     <button {...props} {...binding} type={type} aria-label={label} aria-busy={loading || undefined}
       disabled={disabled || loading}
       className={["una-button", "una-icon-button", "una-button-" + variant, "una-size-" + size, className].filter(Boolean).join(" ")}>
@@ -171,7 +210,7 @@ function choiceKey(event: KeyboardEvent<HTMLButtonElement>, items: readonly Choi
 // Manual tab activation: arrow keys move focus; Enter/Space use native button
 // activation. Keep panels mounted so switching views never erases draft state.
 export function Tabs({ label, items, value, onChange, vertical = false }: Omit<ChoiceProps, "items"> & {
-  items: readonly (Choice & { panel: ReactNode })[]; vertical?: boolean;
+  items: readonly (Choice & { panel: ReactNode; panelTabStop?: boolean })[]; vertical?: boolean;
 }) {
   const id = useId();
   const buttons = useRef(new Map<string, HTMLButtonElement>());
@@ -191,7 +230,11 @@ export function Tabs({ label, items, value, onChange, vertical = false }: Omit<C
         {item.label}</button>)}
     </div>
     {items.map((item, index) => <div key={item.id} role="tabpanel" id={id + "-panel-" + index}
-      aria-labelledby={id + "-tab-" + index} hidden={item.id !== selected} tabIndex={0} className="una-tab-panel">{item.panel}</div>)}
+      aria-labelledby={id + "-tab-" + index} hidden={item.id !== selected} tabIndex={item.id === selected && item.panelTabStop !== false ? 0 : undefined} className="una-tab-panel">{item.panel}</div>)}
+    {selected === undefined && <div className="una-tab-unavailable" role="status">
+      <strong>{enabled.length ? "当前分区不可用" : "没有可用分区"}</strong>
+      {enabled.length > 0 && <span>请选择其他可用分区。</span>}
+    </div>}
   </div>;
 }
 
@@ -211,47 +254,66 @@ export function SegmentedControl({ label, items, value, onChange }: ChoiceProps)
 type DialogProps = {
   open: boolean; title: string; description?: string; children: ReactNode;
   onRequestClose: () => void; closeDisabled?: boolean; initialFocusRef?: RefObject<HTMLElement | null>;
-  onUnavailable: () => void; returnFocusRef?: RefObject<HTMLElement | null>;
+  onUnavailable: () => void; onCloseFailure: (error: unknown) => void; returnFocusRef?: RefObject<HTMLElement | null>;
 };
 
 // Fail closed if native modal semantics are unavailable. Do not fall back to
 // an untrapped pseudo-modal that could allow underlying business operations.
 export function Dialog({ open, title, description, children, onRequestClose, closeDisabled = false,
-  initialFocusRef, returnFocusRef, onUnavailable }: DialogProps) {
+  initialFocusRef, returnFocusRef, onUnavailable, onCloseFailure }: DialogProps) {
   const id = useId();
   const ref = useRef<HTMLDialogElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const restore = useRef<HTMLElement | null>(null);
-  const unavailable = useRef(onUnavailable);
+  const callbacks = useRef({ onUnavailable, onCloseFailure });
   const focusRefs = useRef({ initialFocusRef, returnFocusRef });
-  useLayoutEffect(() => { unavailable.current = onUnavailable; focusRefs.current = { initialFocusRef, returnFocusRef }; });
+  useLayoutEffect(() => { callbacks.current = { onUnavailable, onCloseFailure }; focusRefs.current = { initialFocusRef, returnFocusRef }; });
   useLayoutEffect(() => {
     if (!open) return;
     const node = ref.current;
     if (!node) return;
-    restore.current = focusRefs.current.returnFocusRef?.current ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    // Preserve the original trigger if a previous native close failed.
+    if (!node.open) restore.current = focusRefs.current.returnFocusRef?.current ??
+      (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     const restoreFocus = () => {
       const target = restore.current;
       restore.current = null;
-      if (target?.isConnected && !target.matches(":disabled, [hidden], [inert]") && !target.closest("[hidden], [inert]")) {
-        target.focus({ preventScroll: true });
+      try {
+        if (target?.isConnected && !target.matches(":disabled, [hidden], [inert]") && !target.closest("[hidden], [inert]")) {
+          target.focus({ preventScroll: true });
+        }
+      } catch {
+        // Focus restoration is best effort, never a prerequisite for reporting.
       }
+    };
+    const closeNative = () => {
+      try {
+        if (node.open) node.close();
+        if (node.open) throw new Error("native dialog remains open");
+      } catch (error) {
+        callbacks.current.onCloseFailure(error);
+        return false;
+      }
+      restoreFocus();
+      return true;
     };
     try {
       if (typeof node.showModal !== "function" || typeof node.close !== "function") throw new Error("native modal unavailable");
-      node.showModal();
+      if (!node.open) node.showModal();
+      if (!node.open) throw new Error("native dialog did not open");
       const target = focusRefs.current.initialFocusRef?.current;
-      if (target && node.contains(target) && !target.matches(":disabled, [hidden], [inert]") && !target.closest("[hidden], [inert]")) target.focus();
+      try {
+        if (target && node.contains(target) && !target.matches(":disabled, [hidden], [inert]") && !target.closest("[hidden], [inert]")) target.focus();
+      } catch { /* Try the safe heading below. */ }
       if (!target || document.activeElement !== target) titleRef.current?.focus();
     } catch {
-      try { if (node.open) node.close?.(); }
-      finally { restoreFocus(); unavailable.current(); }
+      if (closeNative()) callbacks.current.onUnavailable();
+      // An opening failure with an unclosable native modal must still retain
+      // a cleanup attempt on unmount; never claim it was closed.
+      else return () => { closeNative(); };
       return;
     }
-    return () => {
-      try { if (node.open) node.close(); }
-      finally { restoreFocus(); }
-    };
+    return () => { closeNative(); };
   }, [open]);
 
   return <dialog ref={ref} className="una-dialog" aria-labelledby={id + "-title"}
