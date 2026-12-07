@@ -100,9 +100,12 @@ jobs:
           go build ./...
 
       - name: Verify migration serialization and lock release
-        if: hashFiles('backend/migrations/concurrent_apply_test.go') != ''
-        run: go test -v -count=1 -run '^TestMigrationApplySerializesAndReleasesLock
-        if: hashFiles('backend/internal/media/s3_disposable_integration_test.go') != ''
+        run: go test -v -count=1 -run '^TestMigrationApplySerializesAndReleasesLock$' ./migrations
+
+      - name: Verify original asset immutability in PostgreSQL
+        run: go test -v -count=1 -run '^TestIndependentMediaOwnerAndImmutability$' ./internal/collections
+
+      - name: Verify actual disposable S3 and PG17 asset lifecycle
         run: bash ../scripts/ci/s3-acceptance.sh
 
       - name: Verify finance image evidence and migration in PostgreSQL
