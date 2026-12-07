@@ -7,7 +7,7 @@ import { Dialog, IconButton } from "./uiInteractions";
 
 const HOLD_MS=280, PREVIEW_MS=1000;
 type Gesture={pointer:number;from:number;target:number|null;x:number;y:number;held:boolean;
-  snapshot:CollectionImage[];anchor:HTMLButtonElement;timer:number|null;frame:number|null;lastFrame:number|null;clientX:number;clientY:number};
+  snapshot:CollectionImage[];anchor:HTMLButtonElement;timer:number|null;frame:number|null;lastFrame:number|null;clientX:number;clientY:number;remainder:number;direction:number};
 type Modal={kind:"add"|"preview"|"edit";index:number|null;snapshot:CollectionImage[]};
 type Hover={url:string;anchor:HTMLButtonElement;x:number;y:number;size:number};
 
@@ -93,12 +93,12 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
     }
     const area=scrollArea(wall.current);
     const dt=g.lastFrame===null?0:Math.max(0,Math.min(50,now-g.lastFrame));g.lastFrame=now;
-    if(area&&g.clientX>=area.left&&g.clientX<=area.right){
-      const speed=galleryEdgeSpeed(g.clientY,area.top,area.bottom);
-      if(speed&&dt){
-        const amount=speed*dt/1000;
-        area.scroller.scrollTop+=Math.sign(amount)*Math.max(1,Math.abs(amount));
-      }
+    const speed=area&&g.clientX>=area.left&&g.clientX<=area.right?galleryEdgeSpeed(g.clientY,area.top,area.bottom):0;
+    if(Math.sign(speed)!==g.direction){g.direction=Math.sign(speed);g.remainder=0;}
+    if(area&&speed&&dt){
+      g.remainder+=speed*dt/1000;
+      const step=Math.trunc(g.remainder);g.remainder-=step;
+      if(step)area.scroller.scrollTop+=step;
     }
     // Geometry may have changed with the scroll even without a pointermove.
     updateTarget(g);
@@ -167,7 +167,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
     if(event.pointerType==="touch"||disabled||!active||images.length<2||gesture.current)return;
     setAnnouncement("");
     const anchor=event.currentTarget;
-    const g:Gesture={pointer:event.pointerId,from:index,target:index,x:event.clientX,y:event.clientY,held:false,snapshot:images,anchor,timer:null,frame:null,lastFrame:null,clientX:event.clientX,clientY:event.clientY};
+    const g:Gesture={pointer:event.pointerId,from:index,target:index,x:event.clientX,y:event.clientY,held:false,snapshot:images,anchor,timer:null,frame:null,lastFrame:null,clientX:event.clientX,clientY:event.clientY,remainder:0,direction:0};
     try{anchor.setPointerCapture(event.pointerId);}catch{return;}
     gesture.current=g;
     g.timer=window.setTimeout(()=>{
@@ -175,7 +175,6 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
       g.timer=null;
       if(!anchor.getClientRects().length){clearGesture();return;}
       g.held=true;suppressClick.current=true;setDrag({from:index,target:index});
-      g.frame=window.requestAnimationFrame(time=>scrollFrame(g,time));
     },HOLD_MS);
   }
   function move(event:PointerEvent<HTMLButtonElement>){
@@ -186,6 +185,9 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
     }
     event.preventDefault();
     g.clientX=event.clientX;g.clientY=event.clientY;updateTarget(g);
+    // A stationary long press does not scroll; begin only after movement.
+    if(g.frame===null&&Math.hypot(g.clientX-g.x,g.clientY-g.y)>2)
+      g.frame=window.requestAnimationFrame(time=>scrollFrame(g,time));
   }
   function up(event:PointerEvent<HTMLButtonElement>){
     const g=gesture.current;if(!g||g.pointer!==event.pointerId)return;
