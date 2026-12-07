@@ -170,15 +170,18 @@ func (s *Service) completeCopyTask(ctx context.Context, c copyTask, row tokenSna
 			if importPictureURL(importPicture{SecureURL: slot.URL}) != slot.URL {
 				return "", ErrImportConversionReview
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO app.media_refs(owner_user_id,own_product_id,variant_key,position,source_url,state)
- VALUES($1::uuid,$2::uuid,$3,$4,$5,'pending')`, c.Owner, product.ID, key, slot.Position, slot.URL); err != nil {
-				return "", err
-			}
 		}
 		plan = append(plan, copyPendingImage{key, slot.Position, slot.URL})
 	}
 	images, err := json.Marshal(plan)
 	if err != nil {
+		return "", err
+	}
+	// One bounded INSERT, rather than up to 3,060 database round trips.
+	if _, err := tx.Exec(ctx, `INSERT INTO app.media_refs(owner_user_id,own_product_id,variant_key,position,source_url,state)
+ SELECT $1::uuid,$2::uuid,r."VariantID",r."Position",r."URL",'pending'
+ FROM jsonb_to_recordset($3::jsonb) AS r("VariantID" text,"Position" integer,"URL" text)
+ WHERE r."URL" <> ''`, c.Owner, product.ID, string(images)); err != nil {
 		return "", err
 	}
 	review := candidate.Review
@@ -266,10 +269,9 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 	return tx.Commit(ctx)
 }
 
-// One cancellable step for the existing service worker pattern. Do not
-// register or expose until image/review lifecycle and acceptance are ready.
-func (s *Service) runCopyTaskStep(ctx context.Context) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, 100*time.Second)
+// One cancellable step; the opt-in scheduler owns the parent context.
+func (s *Service) runCopyTaskStep(parent context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeout(parent, 100*time.Second)
 	defer cancel()
 	c, err := s.claimCopyTask(ctx)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -278,6 +280,18 @@ func (s *Service) runCopyTaskStep(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	// On graceful shutdown release only this claim, preserving any prior
+	// checkpoint. Crash recovery still uses the durable lease deadline.
+	defer func() {
+		if parent.Err() == nil {
+			return
+		}
+		cleanup, stop := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+		defer stop()
+		_, _ = s.db.Exec(cleanup, `UPDATE app.meli_copy_tasks SET state='retry_wait',
+ lease_token=NULL,lease_until=NULL,next_due_at=clock_timestamp(),updated_at=clock_timestamp()
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND state='running' AND lease_token=$3::uuid`, c.ID, c.Owner, c.Lease)
+	}()
 	row, child, err := s.listingScope(ctx, c.Owner, c.Store, c.Scope)
 	if err == nil && (row.sellerID != c.Merchant || child != c.Child || row.marketsStatus != "verified") {
 		err = ErrListingAuthorizationChanged
@@ -288,7 +302,7 @@ func (s *Service) runCopyTaskStep(ctx context.Context) (bool, error) {
 		candidate, next, err = s.readImportProductSegment(ctx, c.Owner, c.Store, c.Scope, c.Item, c.Checkpoint)
 		if err == nil {
 			_, err = s.completeCopyTask(ctx, c, row, candidate)
-			if errors.Is(err, ErrListingAuthorizationChanged) {
+			if errors.Is(err, ErrListingAuthorizationChanged) || errors.Is(err, ErrImportConversionReview) || errors.Is(err, ErrListingIdentity) {
 				if finishErr := s.finishCopyStep(ctx, c, row, nil, err); finishErr != nil {
 					return true, errors.Join(err, finishErr)
 				}

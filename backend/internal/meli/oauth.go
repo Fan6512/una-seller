@@ -37,6 +37,7 @@ type Config struct {
 	PKCE                bool
 	TokenEncryptionKey  string
 	ListingTasksEnabled bool
+	CopyTasksEnabled    bool
 	// HTTPClient is optional. A nil value uses the standard restricted client.
 	HTTPClient *http.Client
 }

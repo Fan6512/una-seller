@@ -7,8 +7,10 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Fan6512/una-seller/backend/internal/cbtcategory"
@@ -92,6 +94,7 @@ func main() {
 			RedirectURI:         redirect,
 			TokenEncryptionKey:  key,
 			ListingTasksEnabled: os.Getenv("MELI_LISTING_SYNC_WORKER_ENABLED") == "1",
+			CopyTasksEnabled:    os.Getenv("UNA_SELLER_COPY_TASKS_ENABLED") == "1",
 			PKCE:                os.Getenv("MELI_PKCE_ENABLED") == "1",
 		})
 		if err != nil {
@@ -301,5 +304,37 @@ func main() {
 		}
 	}
 	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
-	log.Fatal(server.ListenAndServe())
+	// Copy stays opt-in until image processing and product readiness are
+	// delivered. A normal startup never creates a copy task.
+	if os.Getenv("UNA_SELLER_COPY_TASKS_ENABLED") != "1" {
+		log.Fatal(server.ListenAndServe())
+	}
+	if meliService == nil {
+		log.Fatal("copy tasks require configured Mercado Libre OAuth")
+	}
+	check, stopCheck := context.WithTimeout(context.Background(), 5*time.Second)
+	err = meliService.CheckCopyTaskSchema(check)
+	stopCheck()
+	if err != nil {
+		log.Fatal("copy tasks require migrations 0038/0039")
+	}
+	workerCtx, stopWorker := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopWorker()
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		meliService.RunCopyWorker(workerCtx, log.Default())
+	}()
+	go func() {
+		<-workerCtx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdown)
+	}()
+	serveErr := server.ListenAndServe()
+	stopWorker()
+	<-workerDone
+	if !errors.Is(serveErr, http.ErrServerClosed) {
+		log.Fatal(serveErr)
+	}
 }
