@@ -57,16 +57,3 @@
 .una-badge-warning { background: var(--ui-warning-bg); color: var(--ui-warning); }
 .una-badge-danger { background: var(--ui-danger-bg); color: var(--ui-danger); }
 .una-badge-ai { background: var(--ui-ai-bg); color: var(--ui-ai); }
-/* UI Lab layout only; separate dev entry, no production navigation. */
-.una-lab { max-width: 1120px; margin: auto; padding: var(--ui-space-24); font-size: 13px; }
-.una-lab h1 { font-size: 24px; margin: 0; }
-.una-lab h2 { font-size: 16px; margin: 0 0 var(--ui-space-12); }
-.una-lab p { color: var(--ui-muted); line-height: 1.5; }
-.una-lab section { background: var(--ui-surface); border: 1px solid var(--ui-outline); border-radius: var(--ui-radius-card); padding: var(--ui-space-16); margin: var(--ui-space-16) 0; min-width: 0; }
-.una-lab-row { display: flex; gap: var(--ui-space-8); flex-wrap: wrap; align-items: center; }
-.una-lab-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: var(--ui-space-12); }
-.una-lab-preview { max-width: 100%; margin: var(--ui-space-12) auto; }
-.una-lab-icon { display: grid; gap: var(--ui-space-4); justify-items: center; padding: var(--ui-space-8); }
-.una-lab-icon-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: var(--ui-space-4); }
-.una-lab-swatch { min-width: 100px; border: 1px solid var(--ui-outline); border-radius: var(--ui-radius-control); padding: var(--ui-space-8); }
-.una-lab-swatch > span { display: block; height: 36px; border: 1px solid var(--ui-outline); border-radius: var(--ui-radius-control); margin-bottom: var(--ui-space-4); }
