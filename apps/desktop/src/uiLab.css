@@ -11,3 +11,9 @@
 .una-lab-icon-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: var(--ui-space-4); }
 .una-lab-swatch { min-width: 100px; border: 1px solid var(--ui-outline); border-radius: var(--ui-radius-control); padding: var(--ui-space-8); }
 .una-lab-swatch > span { display: block; height: 36px; border: 1px solid var(--ui-outline); border-radius: var(--ui-radius-control); margin-bottom: var(--ui-space-4); }
+
+/* The shell fixture owns its scroll viewport; production shell is unchanged. */
+.una-lab-shell-scroll { height: 440px; overflow: auto; border: 1px solid var(--ui-outline); border-radius: var(--ui-radius-card); }
+.una-lab-shell-preview { min-height: 438px; }
+.una-lab-shell-preview .desktop-sidebar { height: calc(438px - 2 * var(--desktop-shell-gap)); }
+.una-lab-shell-long { display: grid; gap: var(--ui-space-12); }
