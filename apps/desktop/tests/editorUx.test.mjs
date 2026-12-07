@@ -173,7 +173,7 @@ test("workbench keeps one editable selling-points area at the bottom of the basi
   assert.match(own,/description:p\.description/);
   assert.match(own,/updateOwnProduct\(product\.id,\{\.\.\.fields,revision:product\.revision\}/);
   const app=readFileSync(new URL("../src/App.tsx",import.meta.url),"utf8");
-  assert.match(app,/product\.own_product_id && product\.bullet_points\.length > 0/);
+  assert.match(app,/<SourceProductMaterials key=\{product\.id\} description=\{product\.description\} points=\{product\.bullet_points\}/);
 });
 
 test("package fields are the single editor source for official PACKAGE_* attributes",()=>{
@@ -211,7 +211,7 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
     "Tauri close guard refs must clear before the pending close/navigation action");
   assert.match(draft,/onRegisterSave\(invokeSave\)/);
   assert.match(draft,/onRequestLeave\(\(\) => setReload/);
-  assert.match(own,/onRequestLeave\(\(\)=>setSelected/);
+  assert.match(own,/onRequestLeave\(\(\)=>\{setSelected\(id\);split\.revealDetail\(\);\},dirty\)/);
   assert.match(own,/onRegisterSave\(invokeSave\)/);
   assert.doesNotMatch(app,/window\.confirm\("当前工作台存在未保存的修改/);
 });
@@ -334,4 +334,43 @@ test("product library date presets and added timestamps use Beijing calendar tim
   assert.equal(shiftCalendarDate("2026-01-01",-1),"2025-12-31");
   assert.equal(formatOwnProductAddedAt("2026-12-03T16:00:00.000Z"),"2026-12-04 00:00");
   assert.equal(formatOwnProductAddedAt("not-a-date"),"时间未知");
+});
+
+import { packagePresentation, modelUsesOfficialEntry, parseWorkbenchView, effectiveWorkbenchView, commonRuleEditable, variantRuleEditable } from "../src/workbenchPresentation.ts";
+test("DS-06A package presentation never guesses missing or invalid measurements",()=>{
+  const fields={weight_g:"200",length_cm:"20",width_cm:"15",height_cm:"20"};
+  assert.deepEqual(packagePresentation(fields),{volumetric:"1.00kg",summary:"200g · 20×15×20cm · 抛重 1.00kg"});
+  for(const raw of ["","0","-2","NaN","Infinity","2e3","10001"])assert.equal(packagePresentation({...fields,width_cm:raw}).volumetric,null);
+  assert.equal(packagePresentation({...fields,weight_g:""}).volumetric,"1.00kg");
+  assert.equal(fields.weight_g,"200");
+  assert.equal(modelUsesOfficialEntry(null),false);
+  assert.equal(modelUsesOfficialEntry({attributes:[],technical_requirements:["MODEL"]}),false);
+  assert.equal(modelUsesOfficialEntry({attributes:[{id:"BRAND",name:"Brand",value_type:"string"}]}),false);
+});
+
+test("DS-06A MODEL hides legacy input only for the actual editable common or SKU path",()=>{
+  const model={id:"MODEL",name:"Model",value_type:"string"};
+  const rules=rule=>({attributes:[rule]});
+  assert.equal(modelUsesOfficialEntry(rules(model)),true);
+  for(const tag of ["read_only","fixed","hidden","conditional_required","variation_attribute","allow_variations","multivalued","size_grid_required"]){
+    const rule={...model,tags:{[tag]:true}};
+    assert.equal(commonRuleEditable(rule),false,tag);
+    assert.equal(modelUsesOfficialEntry(rules(rule)),false,tag);
+  }
+  for(const rule of [{...model,hierarchy:"CHILD_DEPENDENT"},{...model,value_type:"unknown"},
+      {...model,value_type:"list",values:[]},{...model,value_type:"number_unit",allowed_units:[]}]){
+    assert.equal(modelUsesOfficialEntry(rules(rule)),false);
+  }
+  const child={...model,hierarchy:"CHILD_PK",tags:{variation_attribute:true}};
+  assert.equal(modelUsesOfficialEntry(rules(child),false),commonRuleEditable(child));
+  assert.equal(modelUsesOfficialEntry(rules(child),true),variantRuleEditable(child));
+  assert.equal(modelUsesOfficialEntry(rules({...child,tags:{read_only:true}}),true),false);
+});
+test("DS-06A view preference is validated separately from temporary selection fallback",()=>{
+  for(const mode of ["split","list","editor"]){
+    assert.equal(parseWorkbenchView(mode),mode);
+    assert.equal(effectiveWorkbenchView(mode,false),"list");
+    assert.equal(effectiveWorkbenchView(mode,true),mode);
+  }
+  for(const invalid of [null,undefined,"",{},42,"EDITOR"])assert.equal(parseWorkbenchView(invalid),"split");
 });
