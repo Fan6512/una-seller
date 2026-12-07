@@ -17,7 +17,7 @@
   color: var(--ui-muted); font-size: 12px;
 }
 .workbench-approval label { display: inline-flex; align-items: center; gap: 6px; }
-.workbench-approval .primary-button { height: 36px; }
+.workbench-approval .primary-button { height: var(--ui-control-important); }
 .approval-select-current {
   height: 36px; border: 1px solid var(--ui-outline); border-radius: 8px;
   padding: 0 10px; background: var(--ui-surface); color: var(--ui-text); cursor: pointer;
