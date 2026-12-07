@@ -4,12 +4,13 @@
   color-scheme: light;
   --ui-canvas: #f5f5f7;
   --ui-surface: #ffffff;
-  --ui-chrome: rgba(255, 255, 255, .72);
+  --ui-chrome: rgba(255, 255, 255, .72); /* reserved for future shell material */
   --ui-elevated: #fafafb;
   --ui-navigation: #ebebef;
   --ui-hover: #e8e8ed;
   --ui-text: #1d1d1f;
-  --ui-muted: #6e6e73;
+  /* Recheck text contrast on canvas, selection and hover whenever this changes. */
+  --ui-muted: #67676c;
   --ui-outline: rgba(0, 0, 0, .08);
   --ui-selection: #e8f2ff;
   --ui-accent: #0071e3;
@@ -32,6 +33,7 @@
   --ui-danger-bg: #fdebec;
   --ui-neutral: #636366;
   --ui-neutral-bg: #f0f0f2;
+  /* AI, spacing, dialog and control-size roles include reserved values for later components. */
   --ui-ai: #7651b5;
   --ui-ai-bg: #f1ebfc;
   --ui-space-4: 4px;
@@ -157,7 +159,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   color: #9ba5b4;
   background: #f9fafb;
 }
-.search-box:focus-within { border-color: #8ca9e1; background: #fff; box-shadow: 0 0 0 3px rgba(64, 108, 206, .08); }
 .search-box input {
   border: 0;
   outline: 0;
@@ -619,16 +620,16 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   color: var(--ui-text);
 }
 .login-form > input::placeholder, .password-field input::placeholder { color: var(--ui-muted); }
-.login-submit, .primary-button, .page-actions button.primary-action {
+.login-submit, .primary-button, .page-actions button.primary-action, .published-sync-actions button.primary-action {
   background: var(--ui-primary); border-color: var(--ui-primary); color: var(--ui-on-primary);
 }
-.login-submit:hover:not(:disabled), .primary-button:hover:not(:disabled), .page-actions button.primary-action:hover:not(:disabled) {
+.login-submit:hover:not(:disabled), .primary-button:hover:not(:disabled), .page-actions button.primary-action:hover:not(:disabled), .published-sync-actions button.primary-action:hover:not(:disabled) {
   background: var(--ui-primary-hover); border-color: var(--ui-primary-hover); color: var(--ui-on-primary);
 }
-.login-submit:active:not(:disabled), .primary-button:active:not(:disabled), .page-actions button.primary-action:active:not(:disabled) {
+.login-submit:active:not(:disabled), .primary-button:active:not(:disabled), .page-actions button.primary-action:active:not(:disabled), .published-sync-actions button.primary-action:active:not(:disabled) {
   background: var(--ui-primary-pressed); border-color: var(--ui-primary-pressed);
 }
-.login-submit:disabled, .primary-button:disabled, .page-actions button.primary-action:disabled {
+.login-submit:disabled, .primary-button:disabled, .page-actions button.primary-action:disabled, .published-sync-actions button.primary-action:disabled {
   background: var(--ui-disabled-bg); border-color: var(--ui-disabled-bg); color: var(--ui-disabled-text); opacity: 1;
 }
 
