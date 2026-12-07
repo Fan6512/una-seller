@@ -59,7 +59,7 @@ function remember(set:Set<string>,id:string) {
 // The parent count is authoritative even when the feed hits LIMIT 500.
 export function createRunNoticeTracker(initial: Partial<RunNoticeState> = {}, now = Date.now) {
   const active = new Set(initial.active), terminal = new Set((initial.terminal??[]).slice(-historyLimit));
-  const attention = new Set((initial.attention??[]).slice(-historyLimit));
+  const attention = new Set((initial.attention??[]).filter(id=>active.has(id)));
   const members = new Map((initial.members??[]).filter(([id])=>active.has(id)));
   const missing = new Map((initial.missingSince??[]).filter(([id])=>active.has(id)));
   const warned = new Set(missing.keys());
@@ -88,7 +88,7 @@ export function createRunNoticeTracker(initial: Partial<RunNoticeState> = {}, no
         }
         active.add(id);
         if(run.attention&&!attention.has(id)) {
-          remember(attention,id);
+          attention.add(id);
           notices.push({id,kind:"warning",title:"商品同步需要关注",description:run.attentionDescription||run.label});
         }
         if(complete) {members.set(id,ids);missing.delete(id);warned.delete(id);}

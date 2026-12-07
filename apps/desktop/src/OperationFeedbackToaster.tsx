@@ -104,7 +104,7 @@ export function renderOperationFeedback(view: FeedbackView | null) {
   });
 }
 
-export function OperationFeedbackToaster({ sound = false }: { sound?: boolean }) {
+export function OperationFeedbackToaster({ sound = false, position = "top-center" }: { sound?: boolean; position?: "top-center"|"bottom-center" }) {
   useLayoutEffect(() => {
     toast.configure({
       held: "replace", sound,
@@ -116,7 +116,7 @@ export function OperationFeedbackToaster({ sound = false }: { sound?: boolean })
   return <div ref={(element) => { layer = element; }} className="una-feedback-layer" popover="manual"
     style={{ inset: 0, margin: 0, border: 0, padding: 0, background: "transparent",
       overflow: "visible", pointerEvents: "none" }}>
-    <Toaster position="top-center" theme="light"
+    <Toaster position={position} theme="light"
       labels={{ region: "操作反馈", dismiss: "关闭操作反馈" }} />
   </div>;
 }

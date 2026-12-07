@@ -88,7 +88,7 @@
 /* Ding is a top-layer popover but inherits the shell's responsive width.
    Center in the business pane, never the full application window. */
 .una-feedback-layer .tst-viewport {
-  inset: 0 var(--desktop-shell-gap, 0px) 0 var(--desktop-pane-start, 0px) !important;
+  inset: var(--desktop-toolbar-safe-top, 56px) var(--desktop-shell-gap, 0px) 0 var(--desktop-pane-start, 0px) !important;
   overflow: hidden;
 }
 .una-feedback-layer .tst-body {
@@ -208,7 +208,9 @@ html.una-desktop-toolbar-document { scroll-padding-top: var(--desktop-toolbar-sa
 .background-task-popover {
   position: absolute; top: calc(100% + var(--ui-space-4)); right: var(--ui-space-8);
   width: min(360px, calc(100% - 2 * var(--ui-space-8)));
-  max-height: min(440px, calc(100vh - var(--desktop-toolbar-safe-top) - 16px));
+  /* Explicitly opened details reserve bottom space for Ding, which moves to
+     bottom-center while this panel is open. Keep the toolbar/trigger free. */
+  max-height: min(440px, calc(100vh - var(--desktop-toolbar-safe-top) - 160px));
   overflow: auto; overscroll-behavior: contain; padding: var(--ui-space-12);
   border: 1px solid var(--ui-outline); border-radius: var(--ui-radius-card);
   background: var(--ui-surface); color: var(--ui-text); box-shadow: var(--ui-shadow-popover);

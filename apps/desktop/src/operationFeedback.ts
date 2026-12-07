@@ -70,7 +70,7 @@ export function createFeedback(render: (view: FeedbackView | null) => void, now 
   // One bounded deferred summary, serviced by the existing monitor poll.
   // Never invalidate foreground task handles or async notification tickets.
   function flushNotices() {
-    if (!deferred || (active?.view.id === foregroundId && active.view.kind === "loading") ||
+    if (!deferred || (active && active.view.id === foregroundId && active.view.kind === "loading") ||
         now() - foregroundAt < 5_000) return;
     const next = deferred; deferred = null;
     const id = ++sequence;

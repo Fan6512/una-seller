@@ -247,6 +247,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
 }) {
   const sidebar = useDesktopSidebar();
   const [backgroundTasks] = useState(createBackgroundTaskStore);
+  const [taskPanelOpen,setTaskPanelOpen] = useState(false);
   useLayoutEffect(() => {
     const root = document.documentElement;
     root.classList.add("una-desktop-toolbar-document");
@@ -607,10 +608,10 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
         onAccount={() => requestLeave(() => { setSettings(true); setSettingsSection("account"); })}
         onSettings={() => requestLeave(() => { setSettings(true); setSettingsSection("updates"); })} />
       <div className="desktop-content">
-      <OperationFeedbackToaster sound={feedbackSound} />
+      <OperationFeedbackToaster sound={feedbackSound} position={taskPanelOpen?"bottom-center":"top-center"} />
       <ListingSyncMonitor accountId={accountId} taskStore={backgroundTasks} />
       <DesktopToolbar pageLabel={settings ? (settingsSection === "account" ? "个人中心" : "设置") : desktopSections.find(item => item.id === section)?.label ?? "UNA Seller"}
-        task={<BackgroundTaskIsland store={backgroundTasks} onOpenListings={() => requestLeave(() => { setSettings(false); setSection("published"); })} />}
+        task={<BackgroundTaskIsland store={backgroundTasks} onOpenChange={setTaskPanelOpen} onOpenListings={() => requestLeave(() => { setSettings(false); setSection("published"); })} />}
         onManageStores={settings && settingsSection === "stores" ? undefined : () => requestLeave(() => { setSettings(true); setSettingsSection("stores"); })}>
       <main className="main-content" onFocusCapture={revealToolbarFocus}>
         {settings && <>
