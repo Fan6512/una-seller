@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -45,9 +47,9 @@ func TestDisposableS3PrivateRoundTrip(t *testing.T) {
 		t.Fatal("missing disposable credentials")
 	}
 	cfg := S3OriginalConfig{Endpoint: endpoint, Bucket: bucket, Region: os.Getenv("TEST_MEDIA_S3_REGION"), ForcePathStyle: true}
-	adapter, err := NewS3OriginalObjects(cfg, aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+	adapter, err := newS3OriginalObjects(cfg, aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
 		return aws.Credentials{AccessKeyID: id, SecretAccessKey: secret}, nil
-	}))
+	}), &disposableS3Trace{base: http.DefaultTransport, t: t})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,29 +64,52 @@ func TestDisposableS3PrivateRoundTrip(t *testing.T) {
 	}
 	owner := fmt.Sprintf("%x-%x-%x-%x-%x", nonce[:4], nonce[4:6], nonce[6:8], nonce[8:10], nonce[10:])
 	data := testStorePNG(t)
-	var wg sync.WaitGroup
-	errs := make(chan error, 4)
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for attempt := 0; attempt < 3; attempt++ {
-				_, err := StoreVerifiedOriginal(ctx, adapter, owner, bytes.NewReader(data))
-				if !errors.Is(err, ErrOriginalConflict) {
-					errs <- err
-					return
-				}
+	// Reproduce the original four-writer race repeatedly on fresh keys.
+	// Keep the exact retry contract; any unexpected result fails the gate.
+	const rounds = 16
+	for round := 1; round <= rounds; round++ {
+		raceOwner := owner
+		if round > 1 {
+			var fresh [16]byte
+			if _, err := rand.Read(fresh[:]); err != nil {
+				t.Fatal(err)
 			}
-			errs <- ErrOriginalConflict
-		}()
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			t.Fatalf("concurrent conditional write failed: %v", err)
+			raceOwner = fmt.Sprintf("%x-%x-%x-%x-%x", fresh[:4], fresh[4:6], fresh[6:8], fresh[8:10], fresh[10:])
+		}
+		t.Logf("S3_RACE round=%d writers=4", round)
+		var wg sync.WaitGroup
+		errs := make(chan error, 4)
+		start := make(chan struct{})
+		for i := 0; i < 4; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				for attempt := 0; attempt < 3; attempt++ {
+					_, err := StoreVerifiedOriginal(ctx, adapter, raceOwner, bytes.NewReader(data))
+					if !errors.Is(err, ErrOriginalConflict) {
+						errs <- err
+						return
+					}
+				}
+				errs <- ErrOriginalConflict
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(errs)
+		failures := 0
+		for err := range errs {
+			if err != nil {
+				failures++
+				t.Errorf("concurrent conditional write failed: round=%d error=%v", round, err)
+			}
+		}
+		if failures != 0 {
+			t.Fatalf("S3_RACE failed: round=%d failures=%d", round, failures)
 		}
 	}
+	t.Logf("PASS: S3_RACE %d fresh keys, four writers each", rounds)
 	verified, err := StoreVerifiedOriginal(ctx, adapter, owner, bytes.NewReader(data))
 	if err != nil {
 		t.Fatal(err)
@@ -275,3 +300,56 @@ func (t *loseSuccessfulPutTransport) RoundTrip(req *http.Request) (*http.Respons
 	}
 	return resp, err
 }
+
+// Test-only transport tracing: record operation, HTTP status and bounded
+// S3 XML error code, never URLs, headers, credentials or raw bodies.
+// Replaying the prefix preserves the response for the existing SDK parser.
+// Do not change production error mapping or conditional-write semantics.
+type disposableS3Trace struct {
+	base http.RoundTripper
+	t    *testing.T
+}
+
+type tracedS3ResponseBody struct {
+	io.Reader
+	io.Closer
+}
+
+var disposableS3CodePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
+
+func (d *disposableS3Trace) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := d.base.RoundTrip(req)
+	if err != nil {
+		d.t.Logf("S3_TRACE method=%s transport_error_type=%T", req.Method, err)
+		return resp, err
+	}
+	code := "-"
+	if resp.StatusCode >= 400 && resp.Body != nil {
+		const limit = 64 << 10
+		prefix, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		original := resp.Body
+		if readErr != nil {
+			// Preserve the partial bytes and the original read error.
+			resp.Body = &tracedS3ResponseBody{Reader: io.MultiReader(bytes.NewReader(prefix), s3TraceReadError{err: readErr}), Closer: original}
+			code = "body_read_error"
+		} else {
+			resp.Body = &tracedS3ResponseBody{Reader: io.MultiReader(bytes.NewReader(prefix), original), Closer: original}
+			var payload struct {
+				Code string `xml:"Code"`
+			}
+			if len(prefix) <= limit && xml.Unmarshal(prefix, &payload) == nil && disposableS3CodePattern.MatchString(payload.Code) {
+				code = payload.Code
+			} else {
+				code = "unparsed"
+			}
+		}
+	}
+	d.t.Logf("S3_TRACE method=%s status=%d code=%s", req.Method, resp.StatusCode, code)
+	return resp, nil
+}
+
+type s3TraceReadError struct {
+	err error
+}
+
+func (r s3TraceReadError) Read([]byte) (int, error) { return 0, r.err }
