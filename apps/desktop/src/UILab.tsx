@@ -13,8 +13,10 @@ function UILab() {
   const [cost, setCost] = useState("16.80");
   const [site, setSite] = useState("MX");
   const [sku, setSku] = useState("");
-  const [selected, setSelected] = useState(false);
-  const [mixed, setMixed] = useState(true);
+  const [selected, setSelected] = useState([true, false, false]);
+  const selectedCount = selected.filter(Boolean).length;
+  const allSelected = selectedCount === selected.length;
+  const mixed = selectedCount > 0 && !allSelected;
   const [enabled, setEnabled] = useState(true);
   const [count, setCount] = useState(12);
   const [notice, setNotice] = useState("");
@@ -40,7 +42,8 @@ function UILab() {
           <Button onClick={() => setNotice("仅更新本地示例状态")}>保存示例</Button>
           <Button variant="secondary" onClick={() => setNotice("次要操作示例")}>次要操作</Button><Button variant="outline" onClick={() => setNotice("描边操作示例")}>描边</Button>
           <Button variant="ghost" onClick={() => setNotice("轻量操作示例")}>轻量</Button><Button variant="destructive" onClick={() => setNotice("危险操作样式示例，未删除数据")}>删除示例</Button>
-          <Button disabled>禁用</Button><Button loading>处理中</Button>
+          <Button disabled>保存示例</Button><Button loading>保存示例</Button>
+          <Button variant="outline" loading>描边示例</Button>
         </div>
         <div className="una-lab-row">
           <Button size="compact" onClick={() => setNotice("紧凑尺寸示例")}><Icon name="refresh" size={14}/>紧凑</Button>
@@ -53,7 +56,7 @@ function UILab() {
             <Field label="商品标题" required hint="虚构商品，可直接编辑">
               {binding => <Input {...binding} value={title} onChange={e => setTitle(e.target.value)}/>}
             </Field>
-            <Field label="采购成本" unit="CNY" hint="保留输入值，不自动计算价格">
+            <Field label="采购成本" unit="CNY" hint="透传浏览器提供的数值字符串，不自动计算价格">
               {binding => <NumberInput {...binding} value={cost} min={0} onChange={e => setCost(e.target.value)}/>}
             </Field>
             <Field label="站点">
@@ -68,8 +71,12 @@ function UILab() {
             <Field label="禁用数据">{binding => <Input {...binding} value="不可编辑" disabled readOnly/>}</Field>
           </div>
           <div className="una-lab-row">
-            <Checkbox label="选择示例" checked={selected} onChange={e => setSelected(e.target.checked)}/>
-            <Checkbox label="部分选中" checked={false} indeterminate={mixed} onChange={() => setMixed(v => !v)}/>
+            <Checkbox label={"全选商品（" + selectedCount + "/" + selected.length + "）"}
+              checked={allSelected} indeterminate={mixed}
+              onChange={e => { const checked = e.currentTarget.checked; setSelected(old => old.map(() => checked)); }}/>
+            {["工具收纳袋", "家用收纳盒", "便携工具包"].map((name, index) =>
+              <Checkbox key={name} label={name} checked={selected[index]}
+                onChange={e => { const checked = e.currentTarget.checked; setSelected(old => old.map((value, i) => i === index ? checked : value)); }}/>)}
             <Checkbox label="不可选" disabled checked readOnly/>
             <Switch label="示例开关" checked={enabled} onChange={e => setEnabled(e.target.checked)}/>
             <Switch label="禁用开关" disabled checked readOnly/>
