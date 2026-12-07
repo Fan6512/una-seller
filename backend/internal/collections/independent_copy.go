@@ -31,7 +31,8 @@ func InsertIndependentCopy(ctx context.Context, tx pgx.Tx, owner string, p OwnPr
 	for i, v := range *f.Variants {
 		if v.VariantID != "" || v.Price != "" || v.Currency != "" || v.Pricing != nil ||
 			v.PurchaseCostCNY != nil || v.TargetNetProceedsUSD != nil || v.AvailableQuantity != nil ||
-			len(v.ImageURLs) != 0 || len(p.Variants[i].ImageURLs) != 0 {
+			len(v.ImageURLs) != 0 || len(p.Variants[i].ImageURLs) != 0 ||
+			p.Variants[i].Price != nil || p.Variants[i].Currency != nil {
 			return OwnProduct{}, errors.New("invalid independent copy variant")
 		}
 	}
@@ -56,6 +57,10 @@ func InsertIndependentCopy(ctx context.Context, tx pgx.Tx, owner string, p OwnPr
 	if err := f.Validate(); err != nil {
 		return OwnProduct{}, err
 	}
+	if len(*f.Variants) == 0 {
+		rows := []ListingVariant{}
+		f.Variants = &rows
+	}
 	p.ListingFields = f
 	bullets, err := json.Marshal(p.BulletPoints)
 	if err != nil {
@@ -72,10 +77,10 @@ func InsertIndependentCopy(ctx context.Context, tx pgx.Tx, owner string, p OwnPr
 	err = tx.QueryRow(ctx, `INSERT INTO app.own_products
  (owner_user_id,source_platform,source_site,source_url,source_title,title,description,category,bullet_points,variants,listing_fields)
  VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb)
- RETURNING id::text,revision,created_at,updated_at`, owner,p.SourcePlatform,p.SourceSite,p.SourceURL,p.SourceTitle,p.Title,p.Description,p.Category,
-		string(bullets),string(variants),string(fields)).Scan(&p.ID,&p.Revision,&p.CreatedAt,&p.UpdatedAt)
+ RETURNING id::text,revision,created_at,updated_at`, owner, p.SourcePlatform, p.SourceSite, p.SourceURL, p.SourceTitle, p.Title, p.Description, p.Category,
+		string(bullets), string(variants), string(fields)).Scan(&p.ID, &p.Revision, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return OwnProduct{}, err
 	}
-	return p,nil
+	return p, nil
 }
