@@ -1,0 +1,244 @@
+package meli
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Preserve the existing platform-error classification while carrying a
+// Retry-After deadline to the durable root scheduler.
+type importRootRateLimit struct {
+	cause error
+	until time.Time
+}
+
+func (e importRootRateLimit) Error() string { return e.cause.Error() }
+func (e importRootRateLimit) Unwrap() error { return e.cause }
+
+type importRootObservation struct {
+	lease                   importRootLease
+	started, expires        time.Time
+	accessHash, marketsHash [32]byte
+	source                  *ImportSource
+	negative                *ImportSourceItem
+	digest                  [32]byte
+}
+
+func (o *importRootObservation) evidenceDigest() ([32]byte, error) {
+	raw, err := json.Marshal(struct {
+		Source   *ImportSource
+		Negative *ImportSourceItem
+	}{o.source, o.negative})
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return sha256.Sum256(raw), nil
+}
+
+func (o *importRootObservation) verify(row tokenSnapshot, now time.Time) error {
+	if o == nil || o.started.IsZero() || now.Before(o.started) ||
+		now.Sub(o.started) >= importObservationLifetime || !o.expires.After(now) {
+		return ErrImportEvidenceExpired
+	}
+	if row.status != "connected" || row.marketsStatus != "verified" || row.sellerID != o.lease.merchant ||
+		row.expires == nil || !row.expires.Equal(o.expires) ||
+		sha256.Sum256(row.accessCipher) != o.accessHash || sha256.Sum256(row.marketsJSON) != o.marketsHash {
+		return ErrListingAuthorizationChanged
+	}
+	digest, err := o.evidenceDigest()
+	if err != nil || digest != o.digest || (o.source == nil) == (o.negative == nil) {
+		return ErrImportHistoryRequired
+	}
+	if o.negative != nil {
+		p := o.negative
+		if p.ID != o.lease.root || p.Site != "CBT" || p.Seller.String() != o.lease.merchant || importUPHint(*p) {
+			return ErrImportHistoryRequired
+		}
+		return nil
+	}
+	var markets []Marketplace
+	if err := json.Unmarshal(row.marketsJSON, &markets); err != nil {
+		return ErrListingAuthorizationChanged
+	}
+	if !importSourceAuthorized(*o.source, o.lease.owner, o.lease.merchant, markets) {
+		return ErrSiteNotAuthorized
+	}
+	if o.source.Migration == nil || o.source.Migration.LegacyParent != o.lease.root ||
+		!importMigrationMatches(*o.source, o.source.Migration) {
+		return ErrImportHistoryRequired
+	}
+	return nil
+}
+
+func (s *Service) readImportRootObservation(ctx context.Context, lease importRootLease, scope ListingScope) (*importRootObservation, error) {
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	row, _, err := s.listingScope(ctx, lease.owner, lease.store, scope)
+	if err != nil {
+		return nil, err
+	}
+	if row.sellerID != lease.merchant || row.marketsStatus != "verified" || scope.Site == "CBT" || scope.Logistic == "" {
+		return nil, ErrSiteNotAuthorized
+	}
+	if row.expires == nil || !row.expires.After(started.Add(importObservationLifetime)) {
+		return nil, ErrListingTokenExpired
+	}
+	auth, err := s.accessFromSnapshot(lease.owner, row)
+	if err != nil {
+		return nil, err
+	}
+	get := s.importSourceGetter(ctx, auth.AccessToken)
+	var parent ImportSourceItem
+	if err := get("/marketplace/items/"+lease.root+"?include_attributes=all", &parent); err != nil {
+		return nil, err
+	}
+	if parent.ID != lease.root || parent.Site != "CBT" || parent.Seller.String() != lease.merchant {
+		return nil, ErrListingIdentity
+	}
+	migration, err := readImportMigration(parent, get)
+	if err != nil {
+		return nil, err
+	}
+	o := &importRootObservation{
+		lease: lease, started: started, expires: *row.expires,
+		accessHash: sha256.Sum256(row.accessCipher), marketsHash: sha256.Sum256(row.marketsJSON),
+	}
+	if migration == nil {
+		if importUPHint(parent) {
+			return nil, ErrImportMigrationPending
+		}
+		// Only readImportMigration's verified HTTP 200/null/null/[] result
+		// reaches this branch. Persist it as a scheduling observation only.
+		o.negative = &parent
+	} else {
+		source, err := resolveMigratedImport(lease.owner, lease.merchant, auth.Markets, scope, *migration, get)
+		if err != nil {
+			return nil, err
+		}
+		o.source = &source
+	}
+	o.digest, err = o.evidenceDigest()
+	if err != nil {
+		return nil, err
+	}
+	if err := o.verify(row, time.Now()); err != nil {
+		return nil, err
+	}
+	return o, nil
+}
+
+// Shared by positive identity commit and non-identity observations. Expired,
+// deleted/recreated or superseded leases cannot publish their results.
+func finishImportRootCheck(ctx context.Context, tx pgx.Tx, lease importRootLease, state, family, evidence, reason string) error {
+	tag, err := tx.Exec(ctx, `UPDATE app.meli_import_root_checks SET state=$5,
+ family_id=NULLIF($6,''),evidence=$7::jsonb,observed_at=clock_timestamp(),lease_until=NULL,
+ next_check_at=CASE WHEN $5='not_started' THEN clock_timestamp()+interval '1 hour' ELSE clock_timestamp() END,
+ last_error=$8
+ WHERE owner_user_id=$1::uuid AND merchant_id=$2 AND root_item_id=$3 AND lease_generation=$4
+ AND state='checking' AND lease_until>clock_timestamp() AND queue_id=$9::uuid`,
+		lease.owner, lease.merchant, lease.root, lease.generation, state, family, evidence, reason, lease.queueID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errImportRootLeaseLost
+	}
+	return nil
+}
+
+func (s *Service) recordImportRootObservation(ctx context.Context, o *importRootObservation, conflict bool) error {
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var row tokenSnapshot
+	err = tx.QueryRow(ctx, `SELECT seller_id,status,access_token_ciphertext,access_token_expires_at,marketplaces,marketplaces_status
+ FROM app.meli_store_connections WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`,
+		o.lease.store, o.lease.owner).Scan(&row.sellerID, &row.status, &row.accessCipher, &row.expires, &row.marketsJSON, &row.marketsStatus)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrStoreNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if err := o.verify(row, time.Now()); err != nil {
+		return err
+	}
+	state, family, reason := "not_started", "", ""
+	var evidence []byte
+	if conflict && o.source != nil {
+		state, family, reason = "conflict", o.source.Key.ID, "identity_conflict"
+		evidence, err = json.Marshal(o.source.Migration)
+	} else if !conflict && o.negative != nil {
+		evidence, err = json.Marshal(map[string]any{
+			"item_id": o.lease.root, "site_id": "CBT",
+			"migration_completed": nil, "activation_completed": nil, "new_items": []any{},
+		})
+	} else {
+		return ErrImportHistoryRequired
+	}
+	if err != nil {
+		return err
+	}
+	if err := finishImportRootCheck(ctx, tx, o.lease, state, family, string(evidence), reason); err != nil {
+		return err
+	}
+	if err := o.verify(row, time.Now()); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Service) reconcileImportRootOnce(ctx context.Context, owner, store string, scope ListingScope) (bool, error) {
+	if err := s.seedImportRootChecks(ctx, owner, store); err != nil {
+		return false, err
+	}
+	lease, err := s.claimImportRootCheck(ctx, owner, store)
+	if err != nil || lease == nil {
+		return false, err
+	}
+	o, err := s.readImportRootObservation(ctx, *lease, scope)
+	if err == nil {
+		if o.source == nil {
+			err = s.recordImportRootObservation(ctx, o, false)
+		} else {
+			_, err = s.commitImportIdentityWithRoot(ctx, owner, store, *o.source, nil, nil,
+				func(row tokenSnapshot) error { return o.verify(row, time.Now()) }, false, lease)
+			if errors.Is(err, ErrImportIdentityConflict) {
+				// Identity transaction has rolled back; record only the
+				// conflict, not any partial claims or product modifications.
+				err = s.recordImportRootObservation(ctx, o, true)
+			}
+		}
+	}
+	if err == nil || errors.Is(err, errImportRootLeaseLost) || ctx.Err() != nil {
+		return true, err
+	}
+	delay, reason := time.Minute, "transient"
+	var rate importRootRateLimit
+	var remote ListingPlatformError
+	switch {
+	case errors.As(err, &rate):
+		delay, reason = max(importSourceDefaultCooldown, time.Until(rate.until)), "rate_limited"
+	case errors.As(err, &remote) && int(remote) == http.StatusTooManyRequests:
+		delay, reason = importSourceDefaultCooldown, "rate_limited"
+	case errors.Is(err, ErrImportSourceBudgetExceeded):
+		delay, reason = time.Hour, "budget_exhausted"
+	case errors.Is(err, ErrListingAuthorizationChanged), errors.Is(err, ErrSiteNotAuthorized), errors.Is(err, ErrListingTokenExpired), errors.Is(err, ErrStoreNotFound):
+		delay, reason = time.Minute, "authorization_changed"
+	case errors.Is(err, ErrImportMigrationPending), errors.Is(err, ErrImportSourceIncomplete), errors.Is(err, ErrListingIdentity), errors.Is(err, ErrImportHistoryRequired):
+		delay, reason = time.Hour, "evidence_incomplete"
+	}
+	if deferErr := s.deferImportRootCheck(ctx, *lease, delay, reason); deferErr != nil {
+		return true, errors.Join(err, deferErr)
+	}
+	return true, err
+}

@@ -509,7 +509,20 @@ func (s *Service) commitImportIdentityChecked(ctx context.Context, owner, store 
 func (s *Service) commitImportIdentityMode(ctx context.Context, owner, store string, source ImportSource, checks map[string]importLegacyCheck,
 	create func(context.Context, pgx.Tx, string) error, verify func(tokenSnapshot) error, batch bool,
 ) (importIdentityResult, error) {
+	return s.commitImportIdentityWithRoot(ctx, owner, store, source, checks, create, verify, batch, nil)
+}
+
+// A root worker may only attach positive verified evidence to its existing
+// Legacy product. It cannot create a product or use a negative observation.
+func (s *Service) commitImportIdentityWithRoot(ctx context.Context, owner, store string, source ImportSource, checks map[string]importLegacyCheck,
+	create func(context.Context, pgx.Tx, string) error, verify func(tokenSnapshot) error, batch bool, lease *importRootLease,
+) (importIdentityResult, error) {
 	if verify == nil {
+		return importIdentityResult{}, ErrImportHistoryRequired
+	}
+	if lease != nil && (create != nil || batch || len(checks) != 0 || lease.owner != owner || lease.store != store ||
+		lease.merchant != source.Key.Merchant || source.Key.Model != "up" || source.Migration == nil ||
+		source.Migration.LegacyParent != lease.root || !importMigrationMatches(source, source.Migration)) {
 		return importIdentityResult{}, ErrImportHistoryRequired
 	}
 	if source.Key.Owner != owner || !validUUID(store) {
@@ -547,7 +560,10 @@ func (s *Service) commitImportIdentityMode(ctx context.Context, owner, store str
 	merchant := row.sellerID
 
 	var roots []string
-	if source.Key.Model == "up" {
+	if lease != nil {
+		roots = []string{lease.root}
+		checks = map[string]importLegacyCheck{lease.root: {migrated: &source}}
+	} else if source.Key.Model == "up" {
 		if batch {
 			roots, err = unresolvedImportRootsBatch(ctx, tx, owner, merchant)
 		} else {
@@ -610,6 +626,21 @@ func (s *Service) commitImportIdentityMode(ctx context.Context, owner, store str
 	// identity. Require a matching canonical key or verified migration.
 	if productID != "" && !canonicalMatched && !migrationMatched {
 		return importIdentityResult{}, ErrImportIdentityConflict
+	}
+	if lease != nil {
+		var legacyProduct string
+		err := tx.QueryRow(ctx, `SELECT own_product_id::text FROM app.meli_import_identities
+ WHERE owner_user_id=$1::uuid AND merchant_id=$2 AND identity_kind='legacy' AND identity_value=$3`,
+			owner, merchant, lease.root).Scan(&legacyProduct)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return importIdentityResult{}, errImportRootLeaseLost
+		}
+		if err != nil {
+			return importIdentityResult{}, err
+		}
+		if !migrationMatched || productID != legacyProduct {
+			return importIdentityResult{}, ErrImportIdentityConflict
+		}
 	}
 	created := false
 	if productID == "" {
@@ -678,6 +709,15 @@ func (s *Service) commitImportIdentityMode(ctx context.Context, owner, store str
 		}
 		if tag.RowsAffected() != 1 {
 			return importIdentityResult{}, ErrImportIdentityConflict
+		}
+	}
+	if lease != nil {
+		raw, err := json.Marshal(source.Migration)
+		if err != nil {
+			return importIdentityResult{}, err
+		}
+		if err := finishImportRootCheck(ctx, tx, *lease, "migrated", source.Key.ID, string(raw), ""); err != nil {
+			return importIdentityResult{}, err
 		}
 	}
 	// Recheck observation age immediately before commit; the store row remains

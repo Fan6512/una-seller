@@ -174,6 +174,9 @@ func (s *Service) importSourceGetterBudget(ctx context.Context, token string, ma
 		status, err := s.listingGET(ctx, token, path, &raw, &timing)
 		s.importSourceRequests.release(status, timing.retryAfter)
 		if err != nil {
+			if status == http.StatusTooManyRequests {
+				return importRootRateLimit{cause: err, until: importSourceRetryDeadline(timing.retryAfter, time.Now())}
+			}
 			return err
 		}
 		total += len(raw)

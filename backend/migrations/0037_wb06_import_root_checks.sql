@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS app.meli_import_root_checks (
     merchant_id text NOT NULL,
     identity_kind text NOT NULL DEFAULT 'legacy' CHECK (identity_kind='legacy'),
     root_item_id text NOT NULL,
+    queue_id uuid NOT NULL DEFAULT gen_random_uuid() UNIQUE,
     state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','checking','not_started','migrated','conflict')),
     family_id text CHECK (family_id ~ '^[0-9]{1,30}$'),
     evidence jsonb CHECK (evidence IS NULL OR jsonb_typeof(evidence)='object'),

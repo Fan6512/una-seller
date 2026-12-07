@@ -43,6 +43,11 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 		{name: "migration 401", selected: "MLB11", wantReads: 1, remoteStatus: 401},
 		{name: "migration 404", selected: "MLB11", wantReads: 1, remoteStatus: 404},
 		{name: "migration 429", selected: "MLB11", wantReads: 1, remoteStatus: 429},
+		{name: "worker independently reconciles large history", mode: "workerGrow", selected: "MLB11"},
+		{name: "worker records negative observation only", mode: "workerNegative", selected: "MLB11"},
+		{name: "worker preserves 429 cooldown", mode: "worker429", selected: "MLB11"},
+		{name: "worker records identity conflict", mode: "workerConflict", selected: "MLB11"},
+		{name: "worker rejects changed authorization", mode: "workerAuth", selected: "MLB11"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, db, owner, store := setupRefreshTest(t)
@@ -81,6 +86,25 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 					}
 				}
 			}
+			if tc.mode == "workerGrow" {
+				for i := 0; i < 100; i++ {
+					root, alias := fmt.Sprintf("CBT90%03d", i), fmt.Sprintf("MLB90%03d", i)
+					if _, err := s.commitImportIdentity(ctx, owner, store, wb06LegacySource(owner, merchant, root, alias), nil, create); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if tc.mode == "workerConflict" {
+				other, err := s.commitImportIdentity(ctx, owner, store, wb06LegacySource(owner, merchant, "CBT99", "MLB99"), nil, create)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Exec(ctx, `INSERT INTO app.meli_import_identities
+ (owner_user_id,merchant_id,identity_kind,identity_value,own_product_id) VALUES ($1::uuid,$2,'family','500',$3::uuid)`,
+					owner, merchant, other.productID); err != nil {
+					t.Fatal(err)
+				}
+			}
 			var reads, calls, migrationCalls atomic.Int32
 			removed := func(n string) bool {
 				return (tc.mode == "shrinkFirst" && n == "1") ||
@@ -101,6 +125,12 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 					fmt.Fprintf(w, `{"id":"CBT90","site_id":"CBT","seller_id":%s,"status":"closed","variations":[{"id":9007199254740993},{"id":9007199254740994}]}`, merchant)
 				case "/marketplace/items/CBT90/migration_live_listing":
 					migrationCalls.Add(1)
+					if tc.mode == "worker429" {
+						w.Header().Set("Retry-After", "600")
+						w.WriteHeader(http.StatusTooManyRequests)
+						fmt.Fprint(w, `{}`)
+						return
+					}
 					if tc.remoteStatus != 0 {
 						if tc.remoteStatus == 429 {
 							w.Header().Set("Retry-After", "0")
@@ -109,14 +139,14 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 						fmt.Fprint(w, `{}`)
 						return
 					}
-					if tc.mode == "auth" {
+					if tc.mode == "auth" || tc.mode == "workerAuth" {
 						if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET marketplaces=marketplaces || '[{"user_id":987655,"site_id":"MLM","logistic_type":"remote"}]'::jsonb WHERE id=$1::uuid`, store); err != nil {
 							t.Error(err)
 							w.WriteHeader(http.StatusInternalServerError)
 							return
 						}
 					}
-					if tc.mode == "notStarted" || tc.mode == "batchNotStarted" {
+					if tc.mode == "notStarted" || tc.mode == "batchNotStarted" || tc.mode == "workerNegative" {
 						fmt.Fprint(w, `{"item_id":"CBT90","site_id":"CBT","migration_completed":null,"activation_completed":null,"new_items":[]}`)
 						return
 					}
@@ -125,7 +155,7 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 					n := reads.Add(1)
 					members := `["U1","U2"]`
 					switch {
-					case tc.mode == "grow", tc.mode == "retry" && n > 1, tc.mode == "unstable" && n%2 == 0:
+					case tc.mode == "grow", tc.mode == "workerGrow", tc.mode == "retry" && n > 1, tc.mode == "unstable" && n%2 == 0:
 						members = `["U1","U2","U3"]`
 					case removed("1"):
 						members = `["U2"]`
@@ -196,6 +226,55 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 			scope := ListingScope{Site: "MLB", Logistic: "remote"}
 			if p, err := s.prepareImportIdentity(ctx, owner, store, ListingScope{Site: "MLB", Logistic: "fulfillment"}, tc.selected); !errors.Is(err, ErrSiteNotAuthorized) || p != nil || calls.Load() != 0 {
 				t.Fatalf("unauthorized scope reached HTTP: %v calls=%d", err, calls.Load())
+			}
+			if strings.HasPrefix(tc.mode, "worker") {
+				worked, err := s.reconcileImportRootOnce(ctx, owner, store, scope)
+				if !worked {
+					t.Fatalf("worker did not claim root: %v", err)
+				}
+				var state, reason string
+				var deferred bool
+				if e := db.QueryRow(ctx, `SELECT state,last_error,next_check_at>clock_timestamp()+interval '500 seconds'
+ FROM app.meli_import_root_checks WHERE owner_user_id=$1::uuid AND merchant_id=$2 AND root_item_id='CBT90'`, owner, merchant).Scan(&state, &reason, &deferred); e != nil {
+					t.Fatal(e)
+				}
+				var familyCount int
+				if e := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_import_identities WHERE own_product_id=$1::uuid AND identity_kind='family'`, first.productID).Scan(&familyCount); e != nil {
+					t.Fatal(e)
+				}
+				switch tc.mode {
+				case "workerGrow":
+					if err != nil || state != "migrated" || familyCount != 1 || calls.Load() >= maxImportSourceCalls || migrationCalls.Load() != 1 {
+						t.Fatalf("independent reconciliation: %s family=%d calls=%d err=%v", state, familyCount, calls.Load(), err)
+					}
+					var unresolved int
+					if e := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_import_root_checks WHERE owner_user_id=$1::uuid AND state='pending'`, owner).Scan(&unresolved); e != nil || unresolved != 100 {
+						t.Fatalf("unrelated roots altered: %d %v", unresolved, e)
+					}
+				case "workerNegative":
+					if err != nil || state != "not_started" || familyCount != 0 || calls.Load() != 2 {
+						t.Fatalf("negative observation: %s family=%d calls=%d err=%v", state, familyCount, calls.Load(), err)
+					}
+				case "worker429":
+					var remote ListingPlatformError
+					if !errors.As(err, &remote) || int(remote) != 429 || state != "pending" || reason != "rate_limited" || !deferred || familyCount != 0 {
+						t.Fatalf("rate limit not persisted: %s %s %v", state, reason, err)
+					}
+				case "workerConflict":
+					if err != nil || state != "conflict" || reason != "identity_conflict" || familyCount != 0 {
+						t.Fatalf("conflict not isolated: %s %s %v", state, reason, err)
+					}
+				case "workerAuth":
+					if !errors.Is(err, ErrListingAuthorizationChanged) || state != "pending" || familyCount != 0 {
+						t.Fatalf("changed auth accepted: %s %v", state, err)
+					}
+				}
+				var title string
+				var revision int
+				if e := db.QueryRow(ctx, `SELECT title,revision FROM app.own_products WHERE id=$1::uuid`, first.productID).Scan(&title, &revision); e != nil || title != "edited" || revision != 7 {
+					t.Fatalf("worker modified product: %q %d %v", title, revision, e)
+				}
+				return
 			}
 			prepare := s.prepareImportIdentity
 			maxCalls := int32(maxImportSourceCalls)

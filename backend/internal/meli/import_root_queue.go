@@ -13,8 +13,8 @@ const importRootLeaseDuration = 2 * time.Minute
 var errImportRootLeaseLost = errors.New("import root reconciliation lease lost")
 
 type importRootLease struct {
-	owner, merchant, store, root string
-	generation                   int64
+	owner, merchant, store, root, queueID string
+	generation                           int64
 }
 
 // Seed only existing canonical Legacy identities; no network and no product
@@ -47,6 +47,11 @@ func (s *Service) claimImportRootCheck(ctx context.Context, owner, store string)
  AND ((c.state IN ('pending','not_started') AND c.next_check_at<=clock_timestamp())
  OR (c.state='checking' AND c.lease_until<=clock_timestamp()))
  AND NOT EXISTS (
+ SELECT 1 FROM app.meli_import_root_checks cooldown
+ WHERE cooldown.owner_user_id=c.owner_user_id AND cooldown.merchant_id=c.merchant_id
+ AND cooldown.state='pending' AND cooldown.last_error='rate_limited'
+ AND cooldown.next_check_at>clock_timestamp())
+ AND NOT EXISTS (
  SELECT 1 FROM app.meli_import_identities l JOIN app.meli_import_identities f
  ON f.owner_user_id=l.owner_user_id AND f.merchant_id=l.merchant_id AND f.own_product_id=l.own_product_id
  WHERE l.owner_user_id=c.owner_user_id AND l.merchant_id=c.merchant_id AND l.identity_kind='legacy'
@@ -56,7 +61,7 @@ func (s *Service) claimImportRootCheck(ctx context.Context, owner, store string)
  lease_until=clock_timestamp()+make_interval(secs=>$3::double precision),
  lease_generation=c.lease_generation+1,attempts=c.attempts+1
  FROM candidate x WHERE c.owner_user_id=x.owner_user_id AND c.merchant_id=x.merchant_id AND c.root_item_id=x.root_item_id
- RETURNING c.merchant_id,c.root_item_id,c.lease_generation`, owner, store, importRootLeaseDuration.Seconds()).Scan(&lease.merchant, &lease.root, &lease.generation)
+ RETURNING c.merchant_id,c.root_item_id,c.queue_id::text,c.lease_generation`, owner, store, importRootLeaseDuration.Seconds()).Scan(&lease.merchant, &lease.root, &lease.queueID, &lease.generation)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -71,7 +76,7 @@ func (s *Service) claimImportRootCheck(ctx context.Context, owner, store string)
 // A previous worker cannot release the new worker's lease.
 func (s *Service) deferImportRootCheck(ctx context.Context, lease importRootLease, delay time.Duration, reason string) error {
 	switch reason {
-	case "rate_limited", "transient", "interrupted", "budget_exhausted":
+	case "rate_limited", "transient", "interrupted", "budget_exhausted", "authorization_changed", "evidence_incomplete":
 	default:
 		return errors.New("invalid import root defer reason")
 	}
@@ -81,8 +86,8 @@ func (s *Service) deferImportRootCheck(ctx context.Context, lease importRootLeas
 	tag, err := s.db.Exec(ctx, `UPDATE app.meli_import_root_checks SET state='pending',lease_until=NULL,
  next_check_at=clock_timestamp()+make_interval(secs=>$5::double precision),last_error=$6
  WHERE owner_user_id=$1::uuid AND merchant_id=$2 AND root_item_id=$3
- AND lease_generation=$4 AND state='checking' AND lease_until>clock_timestamp()`,
-		lease.owner, lease.merchant, lease.root, lease.generation, delay.Seconds(), reason)
+ AND lease_generation=$4 AND state='checking' AND lease_until>clock_timestamp() AND queue_id=$7::uuid`,
+		lease.owner, lease.merchant, lease.root, lease.generation, delay.Seconds(), reason, lease.queueID)
 	if err != nil {
 		return err
 	}
