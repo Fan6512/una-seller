@@ -4,6 +4,7 @@ import {
   deleteAccountService, listAccountServices, saveAccountService, testAccountService,
   type AccountServiceStatus, type AccountServiceKind,
 } from "./accountServices";
+import { Button } from "./ui";
 import "./accountSettings.css";
 
 type TranslationProvider = "azure" | "baidu" | "volcengine";
@@ -164,9 +165,9 @@ export default function AccountSettingsPage({ email }: { email: string }) {
           <input type="text" inputMode="numeric" autoComplete="one-time-code" value={nonce}
             onChange={e => setNonce(e.target.value)} disabled={busy} maxLength={16} placeholder="选填" /></label>
         <div className="account-actions">
-          <button type="button" className="refresh-button" disabled={busy} onClick={() =>
-            void run(sendPasswordVerificationNonce, "已请求发送邮箱验证码，请检查邮箱。")}>发送二次验证码</button>
-          <button type="submit" className="primary-button" disabled={busy}>修改密码</button>
+          <Button type="button" variant="outline" disabled={busy} onClick={() =>
+            void run(sendPasswordVerificationNonce, "已请求发送邮箱验证码，请检查邮箱。")}>发送二次验证码</Button>
+          <Button type="submit" disabled={busy}>修改密码</Button>
         </div>
       </form>
     </article>
@@ -186,11 +187,11 @@ export default function AccountSettingsPage({ email }: { email: string }) {
           placeholder={aiStatus ? "已绑定的 Key 不会显示，填写新 Key 才会替换" : "输入 API Key"}
           autoComplete="new-password" required /></label>
         <div className="account-actions">
-          <button type="submit" className="primary-button" disabled={busy || loading}>保存 AI 服务</button>
-          <button type="button" className="refresh-button" disabled={busy || !aiStatus}
-            onClick={() => test("ai")}>测试连接</button>
-          <button type="button" className="refresh-button" disabled={busy || !aiStatus}
-            onClick={() => remove("ai")}>删除绑定</button>
+          <Button type="submit" disabled={busy || loading}>保存 AI 服务</Button>
+          <Button type="button" variant="outline" disabled={busy || !aiStatus}
+            onClick={() => test("ai")}>测试连接</Button>
+          <Button type="button" variant="outline" disabled={busy || !aiStatus}
+            onClick={() => remove("ai")}>删除绑定</Button>
         </div>
       </form>
     </article>
@@ -215,11 +216,11 @@ export default function AccountSettingsPage({ email }: { email: string }) {
             onChange={e => setTranslationKey(e.target.value)} autoComplete="new-password"
             placeholder={translationStatus ? "已绑定 Key 不会回传，填入新 Key 才替换" : "请输入服务商密钥"} required /></label>
         <div className="account-actions">
-          <button type="submit" className="primary-button" disabled={busy || loading}>保存翻译服务</button>
-          <button type="button" className="refresh-button" disabled={busy || !translationStatus}
-            onClick={() => test("translation")}>测试翻译</button>
-          <button type="button" className="refresh-button" disabled={busy || !translationStatus}
-            onClick={() => remove("translation")}>删除绑定</button>
+          <Button type="submit" disabled={busy || loading}>保存翻译服务</Button>
+          <Button type="button" variant="outline" disabled={busy || !translationStatus}
+            onClick={() => test("translation")}>测试翻译</Button>
+          <Button type="button" variant="outline" disabled={busy || !translationStatus}
+            onClick={() => remove("translation")}>删除绑定</Button>
         </div>
       </form>
     </article>
