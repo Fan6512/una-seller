@@ -354,7 +354,7 @@ function lifecycle() {
     useRef(initial) { const i = index++; return slots[i] ?? (slots[i] = { current: initial }); },
     useState(initial) {
       const i = index++;
-      if (!(i in slots)) slots[i] = initial;
+      if (!(i in slots)) slots[i] = typeof initial === "function" ? initial() : initial;
       return [slots[i], next => { slots[i] = typeof next === "function" ? next(slots[i]) : next; }];
     },
     useEffect: effect, useLayoutEffect: effect,
@@ -951,4 +951,164 @@ test("DS-04B Tooltip single owner survives superseded instance cleanup", () => {
     assert.equal(f.listeners.size, 0);
     assert.equal(f.timers.size, 0);
   }
+});
+
+
+const sidebarCode = ts.transpileModule(read("src/DesktopSidebar.tsx"), {
+  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+function loadSidebar(react, win) {
+  const exports = {};
+  compileFunction(sidebarCode, ["require", "exports", "window"])(name =>
+    name === "react" ? react :
+    name === "./Icon" ? { default: () => null } :
+    name === "./uiInteractions" ? interactions : require(name), exports, win);
+  return exports;
+}
+
+test("DS-05A sidebar remembers manual preference and temporarily compacts on narrow windows", () => {
+  for (const mode of ["modern", "legacy", "resize"]) {
+    const life = lifecycle(), writes = [], listeners = new Set();
+    const stored = new Map();
+    const media = { matches: false };
+    const add = fn => listeners.add(fn), remove = fn => listeners.delete(fn);
+    if (mode === "modern") {
+      media.addEventListener = (type, fn) => { assert.equal(type, "change"); add(fn); };
+      media.removeEventListener = (type, fn) => { assert.equal(type, "change"); remove(fn); };
+    } else if (mode === "legacy") {
+      media.addListener = add; media.removeListener = remove;
+    }
+    const win = {
+      innerWidth: 1100,
+      localStorage: { getItem: key => stored.get(key) ?? null, setItem(key, value) { stored.set(key, value); writes.push(value); } },
+      matchMedia(query) {
+        assert.equal(query, "(max-width: 1000px)");
+        if (mode === "resize") throw Error("unavailable");
+        return media;
+      },
+      addEventListener(type, fn) { assert.equal(type, "resize"); add(fn); },
+      removeEventListener(type, fn) { assert.equal(type, "resize"); remove(fn); },
+    };
+    const api = loadSidebar(life.react, win);
+    const render = () => life.render(() => api.useDesktopSidebar());
+    const resize = width => {
+      win.innerWidth = width; media.matches = width <= 1000;
+      for (const fn of [...listeners]) fn();
+      return render();
+    };
+    let state = render();
+    assert.equal(state.collapsed, false);
+    assert.equal(state.narrow, false);
+    assert.equal(listeners.size, 1);
+    state.toggle(); state = render();
+    assert.equal(state.collapsed, true);
+    assert.deepEqual(writes, ["collapsed"]);
+    state = resize(780);
+    assert.equal(state.collapsed, true); assert.equal(state.narrow, true);
+    state.toggle(); state = render();
+    assert.deepEqual(writes, ["collapsed"]);
+    state = resize(1001);
+    assert.equal(state.collapsed, true); assert.equal(state.narrow, false);
+    state.toggle(); state = render();
+    assert.equal(state.collapsed, false);
+    assert.deepEqual(writes, ["collapsed", "expanded"]);
+    // The actual current viewport prevents a stale wide toggle on resize.
+    win.innerWidth = 1000; media.matches = true;
+    state.toggle();
+    assert.deepEqual(writes, ["collapsed", "expanded"]);
+    state = resize(1000);
+    assert.equal(state.collapsed, true);
+    state = resize(1001);
+    assert.equal(state.collapsed, false);
+    assert.deepEqual(writes, ["collapsed", "expanded"]);
+    const stale = [...listeners][0];
+    life.unmount();
+    assert.equal(listeners.size, 0);
+    stale();
+    // Reopening reads the persisted manual preference, not a temporary width.
+    const reopened = lifecycle(), second = loadSidebar(reopened.react, win);
+    assert.equal(reopened.render(() => second.useDesktopSidebar()).collapsed, false);
+    reopened.unmount();
+    stored.set("una-seller:shell:sidebar", "collapsed");
+    const persisted = lifecycle(), third = loadSidebar(persisted.react, win);
+    assert.equal(persisted.render(() => third.useDesktopSidebar()).collapsed, true);
+    persisted.unmount();
+  }
+});
+
+test("DS-05A sidebar storage failures keep in-memory choice and malformed values default expanded", () => {
+  for (const invalid of ["throw", "unexpected"]) {
+    const life = lifecycle(), win = {
+      innerWidth: 1200,
+      matchMedia: () => ({ matches: false }),
+      localStorage: {
+        getItem() { if (invalid === "throw") throw Error("storage"); return "unexpected"; },
+        setItem() { throw Error("storage"); },
+      },
+      addEventListener() {}, removeEventListener() {},
+    };
+    const api = loadSidebar(life.react, win);
+    let state = life.render(() => api.useDesktopSidebar());
+    assert.equal(state.collapsed, false);
+    state.toggle(); state = life.render(() => api.useDesktopSidebar());
+    assert.equal(state.collapsed, true);
+    life.unmount();
+  }
+});
+
+test("DS-05A actual sidebar keeps navigation callbacks, accessible labels and footer update state", () => {
+  const api = loadSidebar({}, undefined), actions = [];
+  const props = { email: "fixture@example.invalid", section: "orders", accountSelected: false,
+    settingsSelected: false, updateAvailable: true, collapsed: false, narrow: false,
+    onNavigate: id => actions.push(id), onAccount: () => actions.push("account"),
+    onSettings: () => actions.push("settings"), onToggle: () => actions.push("toggle") };
+  const render = overrides => api.default({ ...props, ...overrides });
+  let tree = render({});
+  const nav = descendants(tree, n => n.props.className === "desktop-nav-item");
+  assert.deepEqual(nav.map(n => n.props["aria-label"]), ["运营中心", "工作台", "已刊登商品", "订单管理", "售后管理"]);
+  assert.equal(nav.filter(n => n.props["aria-current"] === "page").length, 1);
+  assert.equal(nav[3].props["aria-current"], "page");
+  for (const n of nav) n.props.onClick();
+  descendants(tree, n => n.props.className === "desktop-profile")[0].props.onClick();
+  const settings = descendants(tree, n => n.props.className === "desktop-settings-icon")[0];
+  assert.equal(settings.props["aria-label"], "设置，有可用更新");
+  settings.props.onClick();
+  assert.equal(descendants(tree, n => n.props.className === "desktop-update-dot").length, 1);
+  let toggle = descendants(tree, n => n.type === interactions.IconButton)[0];
+  assert.equal(toggle.props["aria-expanded"], true);
+  assert.equal(toggle.props.label, "折叠导航");
+  toggle.props.onClick();
+  assert.deepEqual(actions, ["operations", "collections", "published", "orders", "afterSales", "account", "settings", "toggle"]);
+  tree = render({ collapsed: true, narrow: true, section: null, accountSelected: true });
+  toggle = descendants(tree, n => n.type === interactions.IconButton)[0];
+  assert.equal(toggle.props["aria-expanded"], false);
+  assert.equal(toggle.props["aria-disabled"], true);
+  toggle.props.onClick();
+  assert.equal(actions.length, 8);
+  assert.equal(descendants(tree, n => n.props.className === "desktop-profile")[0].props["aria-current"], "page");
+  assert.equal(descendants(tree, n => n.props.className === "desktop-nav-item" && n.props["aria-current"] === "page").length, 0);
+  tree = render({ collapsed: true });
+  toggle = descendants(tree, n => n.type === interactions.IconButton)[0];
+  assert.equal(toggle.props.label, "展开导航");
+  assert.equal(toggle.props["aria-expanded"], false);
+  toggle.props.onClick();
+  assert.equal(actions.at(-1), "toggle");
+});
+
+test("DS-05A shell layout preserves original business mounting and Ding anchoring", () => {
+  const css = read("src/desktopShell.css"), app = read("src/App.tsx");
+  assert.match(css, /\.desktop-shell\s*\{[^}]*--desktop-sidebar-width:\s*188px/);
+  assert.match(css, /\.desktop-shell\[data-sidebar-collapsed="true"\]\s*\{\s*--desktop-sidebar-width:\s*56px/);
+  assert.match(css, /\.desktop-sidebar\s*\{[^}]*position:\s*sticky[^}]*border-radius:\s*var\(--ui-radius-card\)/);
+  assert.match(css, /\.desktop-content\s*\{[^}]*background:\s*var\(--ui-surface\)/);
+  assert.match(css, /\.desktop-shell\[data-sidebar-collapsed="true"\] \.desktop-sidebar-footer\s*\{[^}]*flex-direction:\s*column/);
+  assert.match(css, /--desktop-pane-start:\s*calc\(var\(--desktop-sidebar-width\) \+ 2 \* var\(--desktop-shell-gap\)\)/);
+  assert.match(app, /data-sidebar-collapsed=\{sidebar\.collapsed\}/);
+  assert.match(app, /onNavigate=\{target => requestLeave\(\(\) => \{ setSettings\(false\); setSection\(target\); \}\)\}/);
+  assert.match(app, /<div className="desktop-content">\s*<OperationFeedbackToaster sound=\{feedbackSound\} \/>\s*<ListingSyncMonitor \/>/);
+  assert.doesNotMatch(app, /key=\{sidebar\.collapsed\}|key=\{sidebar\.narrow\}/);
+  const native = JSON.parse(read("src-tauri/tauri.conf.json"));
+  assert.equal(native.app.windows[0].minWidth, 780);
+  assert.equal(native.app.windows[0].minHeight, 540);
+  assert.notEqual(native.app.windows[0].decorations, false);
 });
