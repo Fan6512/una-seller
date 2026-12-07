@@ -262,3 +262,280 @@ test("DS-04A UI Lab derives genuine none, mixed and all selection states", () =>
   controls[2].onChange({ currentTarget: { checked: false } });
   expectSelection([false, false, false]);
 });
+
+
+// DS-04B tests execute the actual transpiled component functions and handlers.
+// The lifecycle harness models commits and native APIs; it is not a browser
+// focus-trap, screen-reader or real WebView integration test.
+const interactionCode = ts.transpileModule(read("src/uiInteractions.tsx"), {
+  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+function loadInteractions(overrides = {}) {
+  const exports = {};
+  const globals = { document: undefined, window: undefined, HTMLElement: undefined,
+    HTMLFormElement: undefined, getComputedStyle: () => ({ direction: "ltr" }),
+    setTimeout, clearTimeout, ResizeObserver: undefined, ...overrides.globals };
+  compileFunction(interactionCode, ["require", "exports", ...Object.keys(globals)])(name => {
+    if (name === "react" && overrides.react) return overrides.react;
+    if (name === "./ui") return ui;
+    if (name === "./Icon") return { default: ({ name }) => h("span", { "aria-hidden": true }, name) };
+    if (name === "react-dom" && overrides.portal) return { createPortal: overrides.portal };
+    return require(name);
+  }, exports, ...Object.values(globals));
+  return exports;
+}
+const interactions = loadInteractions();
+function descendants(node, predicate, found = []) {
+  if (Array.isArray(node)) node.forEach(child => descendants(child, predicate, found));
+  else if (node && typeof node === "object" && node.props) {
+    if (predicate(node)) found.push(node);
+    descendants(node.props.children, predicate, found);
+  }
+  return found;
+}
+
+test("DS-04B IconButton accessible label, native click/disabled/loading and fixed size", () => {
+  const html = markup(interactions.IconButton, { icon: "refresh", label: "刷新", tooltip: "刷新虚构数据" });
+  assert.match(html, /type="button"/);
+  assert.match(html, /aria-label="刷新"/);
+  assert.match(html, /aria-describedby="([^"]+)"/);
+  const id = html.match(/aria-describedby="([^"]+)"/)[1];
+  assert.ok(html.includes('id="' + id + '" role="tooltip"'));
+  assert.ok(html.includes("刷新虚构数据"));
+  const click = () => {};
+  const wrapped = interactions.IconButton({ icon: "close", label: "关闭", loading: true, onClick: click });
+  const button = wrapped.props.children({ ref: { current: null }, "aria-describedby": "hint" });
+  assert.equal(button.props.disabled, true);
+  assert.equal(button.props["aria-busy"], true);
+  assert.equal(button.props.onClick, click);
+  assert.equal(button.props["aria-label"], "关闭");
+  assert.equal(button.props.children.props.className, "una-button-spinner");
+  assert.match(read("src/ui.css"), /\.una-icon-button\s*\{[^}]*width:\s*var\(--una-control-height\)[^}]*padding:\s*0/);
+});
+
+test("DS-04B Tooltip geometry clamps and flips; offscreen anchor hides", () => {
+  const view = { left: 0, top: 0, right: 320, bottom: 200, width: 320, height: 200 };
+  const box = { width: 100, height: 30 };
+  const rect = (left, top) => ({ left, top, right: left + 32, bottom: top + 32, width: 32, height: 32 });
+  assert.deepEqual(interactions.tooltipPosition(rect(0, 20), box, view), { left: 8, top: 58, ready: true });
+  assert.deepEqual(interactions.tooltipPosition(rect(288, 168), box, view), { left: 212, top: 132, ready: true });
+  assert.equal(interactions.tooltipPosition(rect(400, 20), box, view), null);
+  const offset = { left: 40, top: 50, right: 240, bottom: 250, width: 200, height: 200 };
+  assert.deepEqual(interactions.tooltipPosition(rect(40, 60), box, offset), { left: 48, top: 98, ready: true });
+});
+
+// Tiny hook harness: model state/ref persistence and effect dependency/cleanup.
+function lifecycle() {
+  const slots = [], effects = [], pending = [];
+  let index = 0;
+  function effect(fn, deps) {
+    const i = index++;
+    const old = effects[i];
+    if (!old || !deps || !old.deps || deps.some((d, j) => !Object.is(d, old.deps[j]))) {
+      pending.push(() => {
+        old?.cleanup?.();
+        effects[i] = { deps, cleanup: fn() };
+      });
+    }
+  }
+  const react = {
+    useId: () => "fixture",
+    useRef(initial) { const i = index++; return slots[i] ?? (slots[i] = { current: initial }); },
+    useState(initial) {
+      const i = index++;
+      if (!(i in slots)) slots[i] = initial;
+      return [slots[i], next => { slots[i] = typeof next === "function" ? next(slots[i]) : next; }];
+    },
+    useEffect: effect, useLayoutEffect: effect,
+  };
+  return {
+    react,
+    render(fn, attach = () => {}) {
+      index = 0;
+      const tree = fn();
+      attach(tree);
+      for (const run of pending.splice(0)) run();
+      return tree;
+    },
+    unmount() { for (const entry of effects) entry?.cleanup?.(); },
+  };
+}
+
+test("DS-04B Tooltip delay, escape, hover bridge and cleanup execute real handlers", () => {
+  const life = lifecycle(), timers = new Map(), listeners = new Map();
+  let seq = 0;
+  const doc = { body: {}, addEventListener: (type, cb) => listeners.set(type, cb),
+    removeEventListener: type => listeners.delete(type) };
+  const api = loadInteractions({ react: life.react, portal: node => node,
+    globals: { document: doc, setTimeout(fn, delay) { timers.set(++seq, { fn, delay }); return seq; },
+      clearTimeout: id => timers.delete(id) } });
+  const render = () => life.render(() => api.Tooltip({ text: "短提示", children: binding => h("button", binding, "操作") }));
+  const anchor = tree => descendants(tree, n => n.props.className === "una-tooltip-anchor")[0];
+  const bubble = tree => descendants(tree, n => n.props.className === "una-tooltip-bubble")[0];
+  const runTimer = delay => {
+    const item = [...timers.entries()].find(([, v]) => v.delay === delay);
+    assert.ok(item, "timer " + delay);
+    timers.delete(item[0]); item[1].fn();
+  };
+  let tree = render();
+  assert.equal(listeners.size, 0);
+  anchor(tree).props.onPointerEnter({ pointerType: "touch" });
+  assert.equal(timers.size, 0);
+  anchor(tree).props.onPointerEnter({ pointerType: "mouse" });
+  tree = render();
+  assert.equal(listeners.size, 1);
+  assert.equal(bubble(tree), undefined);
+  runTimer(400);
+  tree = render();
+  assert.ok(bubble(tree));
+  anchor(tree).props.onPointerLeave();
+  bubble(tree).props.onPointerEnter();
+  assert.equal(timers.size, 0, "hover gap does not dismiss tooltip");
+  bubble(tree).props.onPointerLeave();
+  runTimer(150);
+  tree = render();
+  assert.equal(bubble(tree), undefined);
+  assert.equal(listeners.size, 0);
+  anchor(tree).props.onFocus();
+  tree = render();
+  let prevented = false;
+  listeners.get("keydown")({ key: "Escape", isComposing: false, preventDefault() { prevented = true; } });
+  tree = render();
+  assert.equal(prevented, true);
+  assert.equal(timers.size, 0, "escape cancels pending reveal");
+  assert.equal(bubble(tree), undefined);
+  anchor(tree).props.onBlur();
+  runTimer(150);
+  tree = render();
+  anchor(tree).props.onFocus();
+  render();
+  life.unmount();
+  assert.equal(timers.size, 0);
+  assert.equal(listeners.size, 0);
+});
+
+test("DS-04B Tabs manual activation, wrap, skip disabled, RTL and retained panels", () => {
+  const items = [{ id: "a", label: "基本", panel: "草稿" }, { id: "b", label: "禁用", disabled: true, panel: "禁用" },
+    { id: "c", label: "图片", panel: "图片草稿" }];
+  assert.equal(interactions.nextChoice(items, "a", "ArrowRight"), "c");
+  assert.equal(interactions.nextChoice(items, "c", "ArrowRight"), "a");
+  assert.equal(interactions.nextChoice(items, "a", "ArrowLeft"), "c");
+  assert.equal(interactions.nextChoice(items, "c", "Home"), "a");
+  assert.equal(interactions.nextChoice(items, "a", "End"), "c");
+  assert.equal(interactions.nextChoice(items, "a", "ArrowDown", true), "c");
+  assert.equal(interactions.nextChoice(items, "a", "ArrowLeft", false, true), "c");
+  assert.equal(interactions.nextChoice(items, "a", "ArrowDown"), undefined);
+  assert.equal(interactions.nextChoice([{ id: "b", label: "禁用", disabled: true }], "b", "Home"), undefined);
+  const life = lifecycle(), changed = [], focus = [];
+  const api = loadInteractions({ react: life.react });
+  const render = value => life.render(() => api.Tabs({ items, value, label: "编辑", onChange: id => changed.push(id) }), tree => {
+    descendants(tree, n => n.props.role === "tab").forEach((n, i) => n.props.ref({ focus() { focus.push(items[i].id); n.props.onFocus(); } }));
+  });
+  let tree = render("a");
+  let tabs = descendants(tree, n => n.props.role === "tab");
+  assert.deepEqual(tabs.map(n => n.props.tabIndex), [0, -1, -1]);
+  assert.deepEqual(tabs.map(n => n.props["aria-selected"]), [true, false, false]);
+  let prevented = false;
+  const key = { key: "ArrowRight", nativeEvent: { isComposing: false }, currentTarget: {},
+    preventDefault() { prevented = true; } };
+  tabs[0].props.onKeyDown({ ...key, nativeEvent: { isComposing: true } });
+  assert.deepEqual(focus, []);
+  tabs[0].props.onKeyDown(key);
+  assert.equal(prevented, true);
+  assert.deepEqual(focus, ["c"]);
+  assert.deepEqual(changed, []);
+  tree = render("a");
+  tabs = descendants(tree, n => n.props.role === "tab");
+  assert.deepEqual(tabs.map(n => n.props.tabIndex), [-1, -1, 0]);
+  tabs[2].props.onClick();
+  assert.deepEqual(changed, ["c"]);
+  tree = render("c");
+  const panels = descendants(tree, n => n.props.role === "tabpanel");
+  assert.deepEqual(panels.map(n => n.props.hidden), [true, true, false]);
+  assert.equal(panels[0].props.children, "草稿");
+  assert.equal(panels[0].props["aria-labelledby"], tabs[0].props.id);
+  assert.equal(panels[0].props.id, tabs[0].props["aria-controls"]);
+});
+
+test("DS-04B SegmentedControl uses native radio groups and caller-owned choice", () => {
+  const items = [{ id: "list", label: "列表" }, { id: "grid", label: "图片墙" }, { id: "off", label: "禁用", disabled: true }];
+  const html = markup(interactions.SegmentedControl, { items, value: "list", label: "视图", onChange() {} });
+  assert.match(html, /role="radiogroup" aria-label="视图"/);
+  const life = lifecycle(), changed = [];
+  const api = loadInteractions({ react: life.react });
+  const tree = life.render(() => api.SegmentedControl({ items, value: "missing", label: "视图", onChange: id => changed.push(id) }));
+  const radios = descendants(tree, n => n.props.type === "radio");
+  assert.equal(new Set(radios.map(n => n.props.name)).size, 1);
+  assert.deepEqual(radios.map(n => n.props.checked), [false, false, false]);
+  assert.equal(radios[2].props.disabled, true);
+  radios[1].props.onChange({ currentTarget: { checked: false } });
+  radios[1].props.onChange({ currentTarget: { checked: true } });
+  assert.deepEqual(changed, ["grid"]);
+});
+
+test("DS-04B Dialog native modal lifecycle, safe focus, close guard and unsupported fallback", () => {
+  class Element {
+    constructor(doc) { this.doc = doc; this.isConnected = true; this.disabled = false; this.focused = 0; }
+    matches() { return this.disabled; }
+    closest() { return null; }
+    focus() { this.focused++; this.doc.activeElement = this; }
+  }
+  class Form { constructor(method) { this.method = method; } }
+  const life = lifecycle(), doc = {}, counts = { show: 0, close: 0, request: 0, unavailable: 0 };
+  const trigger = new Element(doc), cancel = new Element(doc), heading = new Element(doc);
+  const node = { open: false, contains: target => target === cancel,
+    showModal() { counts.show++; this.open = true; },
+    close() { counts.close++; this.open = false; } };
+  doc.activeElement = trigger;
+  const api = loadInteractions({ react: life.react, globals: { document: doc, HTMLElement: Element, HTMLFormElement: Form } });
+  const props = { title: "确认", description: "仅示例", children: "内容",
+    onRequestClose: () => counts.request++, onUnavailable: () => counts.unavailable++,
+    initialFocusRef: { current: cancel }, returnFocusRef: { current: trigger } };
+  const render = (open, closeDisabled = false) => life.render(() => api.Dialog({ ...props, open, closeDisabled }), tree => {
+    tree.props.ref.current = node;
+    descendants(tree, n => n.type === "h2")[0].props.ref.current = heading;
+  });
+  let tree = render(true);
+  assert.equal(node.open, true);
+  assert.equal(counts.show, 1);
+  assert.equal(doc.activeElement, cancel);
+  assert.equal(tree.props["aria-labelledby"], "fixture-title");
+  let prevented = 0;
+  const cancelEvent = { preventDefault() { prevented++; } };
+  tree = render(true, true);
+  assert.equal(counts.show, 1, "rerender does not reopen modal");
+  tree.props.onCancel(cancelEvent);
+  assert.equal(counts.request, 0);
+  assert.equal(prevented, 1);
+  tree.props.onSubmit({ ...cancelEvent, target: new Form("post"), nativeEvent: { submitter: { getAttribute: () => "dialog" } } });
+  assert.equal(counts.request, 0);
+  assert.equal(prevented, 2);
+  tree = render(true);
+  tree.props.onCancel(cancelEvent);
+  assert.equal(counts.request, 1);
+  assert.equal(node.open, true, "only caller state closes");
+  render(false);
+  assert.equal(counts.close, 1);
+  assert.equal(doc.activeElement, trigger);
+  cancel.disabled = true;
+  render(true);
+  assert.equal(doc.activeElement, heading);
+  life.unmount();
+  assert.equal(node.open, false);
+  assert.equal(doc.activeElement, trigger);
+  const fail = lifecycle();
+  const failed = loadInteractions({ react: fail.react, globals: { document: doc, HTMLElement: Element, HTMLFormElement: Form } });
+  fail.render(() => failed.Dialog({ ...props, open: true }), tree => { tree.props.ref.current = { open: false }; });
+  assert.equal(counts.unavailable, 1);
+  assert.equal(doc.activeElement, trigger);
+});
+
+test("DS-04B styles consume defined tokens and preserve modal/motion boundaries", () => {
+  const css = read("src/ui.css"), tokens = read("src/styles.css"), motion = read("src/motion.css");
+  for (const [, name] of css.matchAll(/var\((--ui-[\w-]+)\)/g)) assert.ok(tokens.includes(name + ":"), name);
+  assert.match(css, /\.una-tab-panel\[hidden\]\s*\{\s*display:\s*none/);
+  assert.match(css, /\.una-segment input:focus-visible \+ span/);
+  assert.match(motion, /dialog\.una-dialog\[open\]\s*\{[^}]*animation:\s*una-dialog-in/);
+  assert.match(css, /\.una-dialog::backdrop\s*\{[^}]*opacity:\s*\.35/);
+  assert.doesNotMatch(css, /\b(?:transition|animation)\s*:/);
+});
