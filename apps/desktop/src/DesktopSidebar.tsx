@@ -3,7 +3,14 @@ import { useEffect, useState } from "react";
 import { IconButton } from "./uiInteractions";
 
 const SIDEBAR_PREFERENCE = "una-seller:shell:sidebar";
-const NARROW_WINDOW = "(max-width: 1000px)";
+const NARROW_WIDTH = 1000;
+const NARROW_WINDOW = "(max-width: " + NARROW_WIDTH + "px)";
+
+function narrowWindow() {
+  if (typeof window === "undefined") return false;
+  try { return window.matchMedia(NARROW_WINDOW).matches; }
+  catch { return window.innerWidth <= NARROW_WIDTH; }
+}
 
 // A window-level visual preference, not account or business state. Narrow
 // windows temporarily force compact mode without overwriting the saved choice.
@@ -12,29 +19,29 @@ export function useDesktopSidebar() {
     try { return window.localStorage.getItem(SIDEBAR_PREFERENCE) === "collapsed"; }
     catch { return false; }
   });
-  const [narrow, setNarrow] = useState(() => {
-    try { return window.matchMedia(NARROW_WINDOW).matches; }
-    catch { return false; }
-  });
+  const [narrow, setNarrow] = useState(narrowWindow);
   useEffect(() => {
-    let media: MediaQueryList;
-    try { media = window.matchMedia(NARROW_WINDOW); }
-    catch { return; }
     let active = true;
-    const update = () => { if (active) setNarrow(media.matches); };
+    let media: MediaQueryList | undefined;
+    try { media = window.matchMedia(NARROW_WINDOW); }
+    catch { /* Older WebViews can use resize instead. */ }
+    const update = () => { if (active) setNarrow(narrowWindow()); };
     update();
-    if (typeof media.addEventListener === "function" && typeof media.removeEventListener === "function") {
+    if (media && typeof media.addEventListener === "function" && typeof media.removeEventListener === "function") {
       media.addEventListener("change", update);
       return () => { active = false; media.removeEventListener("change", update); };
     }
-    if (typeof media.addListener === "function" && typeof media.removeListener === "function") {
+    if (media && typeof media.addListener === "function" && typeof media.removeListener === "function") {
       media.addListener(update);
       return () => { active = false; media.removeListener(update); };
     }
+    window.addEventListener("resize", update);
+    return () => { active = false; window.removeEventListener("resize", update); };
   }, []);
   const collapsed = narrow || preferredCollapsed;
   function toggle() {
-    if (narrow) return;
+    // Read the current viewport too, in case a resize precedes the React commit.
+    if (narrow || narrowWindow()) return;
     const next = !preferredCollapsed;
     setPreferredCollapsed(next);
     try { window.localStorage.setItem(SIDEBAR_PREFERENCE, next ? "collapsed" : "expanded"); }
@@ -42,7 +49,6 @@ export function useDesktopSidebar() {
   }
   return { collapsed, narrow, toggle };
 }
-
 
 // Shell-only navigation. Business modules own their pages, data and permissions.
 export type DesktopSection = "operations" | "collections" | "published" | "orders" | "afterSales";
@@ -76,7 +82,7 @@ export default function DesktopSidebar({ email, collapsed, narrow, onToggle, sec
       <IconButton icon={collapsed ? "right" : "left"} size="compact" className="desktop-sidebar-toggle"
         label={narrow ? "窄窗口自动折叠导航" : collapsed ? "展开导航" : "折叠导航"}
         aria-expanded={!collapsed} aria-controls="desktop-primary-navigation" aria-disabled={narrow || undefined}
-        onClick={onToggle}/>
+        onClick={() => { if (!narrow) onToggle(); }}/>
     </div>
     <nav id="desktop-primary-navigation" className="desktop-sidebar-nav" aria-label="主导航">
       {desktopSections.map(item => <button key={item.id} type="button" className="desktop-nav-item"
