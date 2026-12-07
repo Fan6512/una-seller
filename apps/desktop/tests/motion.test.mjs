@@ -9,11 +9,33 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 const read = file => readFileSync(new URL("../src/" + file, import.meta.url), "utf8");
+
+// This stylesheet uses plain balanced CSS blocks. Strip comments first so a
+// brace inside a comment cannot extend the reduced-motion query.
+function reducedMotionBlock(css) {
+  css = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const query = /@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)\s*\{/g;
+  const matches = [...css.matchAll(query)];
+  assert.equal(matches.length, 1, "expected one reduced-motion media query");
+  const start = matches[0].index + matches[0][0].length;
+  let depth = 1;
+  for (let i = start; i < css.length; i++) {
+    if (css[i] === "{") depth++;
+    if (css[i] === "}" && --depth === 0) return css.slice(start, i);
+  }
+  assert.fail("unterminated reduced-motion media query");
+}
+function assertReducedMotion(css) {
+  const block = reducedMotionBlock(css);
+  assert.match(block, /\*,\s*\*::before,\s*\*::after\s*\{[^}]*animation:\s*none\s*!important[^}]*transition:\s*none\s*!important/);
+  assert.match(block, /dialog::backdrop\s*\{[^}]*animation:\s*none\s*!important[^}]*transition:\s*none\s*!important/);
+  assert.doesNotMatch(block, /\*::after,\s*dialog::backdrop/);
+}
 test("motion tokens and reduced motion are shared and loaded after workbench styles", () => {
   const css = read("motion.css");
   assert.match(css, /--motion-standard:\s*160ms/);
   assert.match(css, /--motion-ease:\s*cubic-bezier/);
-  assert.match(css, /prefers-reduced-motion:\s*reduce[\s\S]*animation:\s*none\s*!important[\s\S]*transition:\s*none\s*!important/);
+  assertReducedMotion(css);
   assert.ok(read("main.tsx").indexOf('import "./motion.css"') > read("main.tsx").indexOf('import "./workbench.css"'));
   for (const file of ["styles.css", "workbench.css", "orders.css", "publishedListings.css", "accountSettings.css", "titleModeSettings.css"]) {
     assert.doesNotMatch(read(file), /\b(?:animation|transition)\s*:/, file);
@@ -31,7 +53,7 @@ test("no layout transitions, blanket compositor hints, or animated table rows", 
 test("numeric cues keep exact text and cancel on reduced motion or unmount", () => {
   const source = read("motion.tsx");
   assert.match(source, /\{value\}<\/span>/);
-  assert.match(source, /running\.current\?\.cancel\(\)/);
+  assert.match(source, /animation\?\.cancel\(\)/);
   assert.match(source, /prefers-reduced-motion: reduce/);
   assert.doesNotMatch(source, /requestAnimationFrame|setInterval|setTimeout/);
 });
@@ -181,9 +203,11 @@ test("DS-03B shared SVG icons render decorative currentColor line artwork at app
   }).outputText;
   const exports = {};
   compileFunction(output, ["require", "exports"])(createRequire(import.meta.url), exports);
-  const names = ["search", "refresh", "box", "image", "external", "left", "right",
-    "arrowLeft", "arrowRight", "close", "warning", "operations", "collections",
-    "orders", "afterSales", "account", "settings"];
+  const names = exports.iconNames;
+  assert.ok(names.length > 0);
+  assert.equal(new Set(names).size, names.length);
+  // Names are derived from the actual glyph registry, never a frozen count.
+  console.log("DS03B_ICON_RENDER_COMBINATIONS=" + names.length * 5);
   for (const name of names) {
     for (const size of [14, 16, 18, 20, 24]) {
       const markup = renderToStaticMarkup(createElement(exports.default, { name, size }));
@@ -213,16 +237,164 @@ test("DS-03B existing shell and editor icons share one renderer and keep accessi
   assert.match(read("ListingFieldsEditor.tsx"), /aria-label=\{"图片 "\+\(i\+1\)\+" 后移"\}><Icon name="arrowRight"/);
   assert.match(read("styles.css"), /\.una-icon\s*\{[^}]*flex:\s*none;[^}]*vertical-align:\s*middle/);
 });
-test("DS-03B reduced motion covers modal backdrop and optional WebView animation APIs", () => {
+test("DS-03B reduced motion is scoped and detects displaced backdrop rule", () => {
   const css = read("motion.css");
   assert.match(css, /--motion-hover:\s*120ms/);
   assert.match(css, /:hover:not\(:active\):not\(:disabled\)\s*\{[^}]*transition-duration:\s*var\(--motion-hover\)/);
-  assert.match(css, /prefers-reduced-motion:\s*reduce[\s\S]*dialog::backdrop\s*\{[^}]*animation:\s*none\s*!important/);
-  assert.doesNotMatch(css, /\*::after,\s*dialog::backdrop/);
-  const source = read("motion.tsx");
-  assert.match(source, /typeof window\.matchMedia !== "function"/);
-  assert.match(source, /!preference \|\| preference\.matches/);
-  assert.match(source, /media\.addListener\(stop\)/);
-  assert.match(source, /media\.removeListener\(stop\)/);
-  assert.match(source, /try\s*\{[\s\S]*node\.animate\([\s\S]*\}\s*catch\s*\{/);
+  assertReducedMotion(css);
+  const backdrop = reducedMotionBlock(css).match(/dialog::backdrop\s*\{[^}]*\}/)[0];
+  const outside = css.replace(backdrop, "") + "\n" + backdrop;
+  assert.throws(() => assertReducedMotion(outside), { name: "AssertionError" });
+  assert.throws(() => assertReducedMotion(css.replace(backdrop, "")), { name: "AssertionError" });
+});
+
+// Execute the actual transpiled MotionValue effects with a small synchronous
+// hook harness; no DOM or new test dependency. This is API/cleanup behavior
+// testing, not native WebView or React scheduler integration testing.
+function motionHarness(options = {}) {
+  const refs = [], effects = [], animations = [], removed = [];
+  let refIndex = 0, effectIndex = 0, pending = [], listener;
+  let matches = !!options.reduced;
+  let registrations = 0;
+  const add = callback => {
+    registrations++;
+    listener = callback;
+    if (options.addThrows) throw new Error("register");
+  };
+  const remove = callback => {
+    removed.push(callback);
+    if (options.removeThrows) throw new Error("remove");
+    if (listener === callback) listener = undefined;
+  };
+  const media = {
+    get matches() {
+      if (options.matchesThrows) throw new Error("matches");
+      return matches;
+    },
+    ...(options.listener === "none" ? {} : options.listener === "legacy"
+      ? { addListener: add, removeListener: remove }
+      : { addEventListener: (_, cb) => add(cb), removeEventListener: (_, cb) => remove(cb) }),
+  };
+  const window = options.noWindow ? undefined : options.noMatchMedia ? {} : {
+    matchMedia: () => {
+      if (options.queryThrows) throw new Error("query");
+      return media;
+    },
+  };
+  const node = options.noAnimate ? {} : {
+    animate: (frames, timing) => {
+      if (options.animateThrows) throw new Error("animate");
+      const a = { frames, timing, playState: "running", cancels: 0, cancel() {
+        this.cancels++;
+        if (options.cancelThrows) throw new Error("cancel");
+        this.playState = "idle";
+      }};
+      animations.push(a);
+      return a;
+    },
+  };
+  const react = {
+    useRef(initial) {
+      const i = refIndex++;
+      if (!refs[i]) refs[i] = { current: initial };
+      return refs[i];
+    },
+    useLayoutEffect(setup, deps) {
+      const i = effectIndex++;
+      const old = effects[i];
+      if (!old || deps.some((v, j) => !Object.is(v, old.deps[j]))) {
+        pending.push(() => {
+          old?.cleanup?.();
+          effects[i] = { deps, cleanup: setup() };
+        });
+      }
+    },
+  };
+  const require = createRequire(import.meta.url);
+  const output = ts.transpileModule(read("motion.tsx"), {
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const exports = {};
+  compileFunction(output, ["require", "exports", "window", "getComputedStyle"])(
+    name => name === "react" ? react : require(name), exports, window,
+    () => {
+      if (options.styleThrows) throw new Error("computed style");
+      return { opacity: ".8", getPropertyValue: key => key === "--motion-standard" ? "160ms" : "ease-out" };
+    });
+  return {
+    animations, removed,
+    registrations: () => registrations,
+    listener: () => listener,
+    render(value) {
+      refIndex = effectIndex = 0;
+      pending = [];
+      const element = exports.MotionValue({ value });
+      assert.equal(element.props.children, value, "exact value before effects");
+      refs[0].current = node;
+      for (const run of pending) run();
+      return element.props.children;
+    },
+    reduce(value) { matches = value; listener?.(); },
+    unmount() { for (const effect of effects) effect.cleanup?.(); },
+  };
+}
+
+test("DS-03B MotionValue executes modern and legacy subscriptions and cancels on preference change or unmount", () => {
+  for (const listener of ["modern", "legacy"]) {
+    const h = motionHarness({ listener });
+    assert.equal(h.render(10), 10);
+    assert.equal(h.animations.length, 0);
+    assert.equal(h.registrations(), 1);
+    assert.equal(h.render(11), 11);
+    assert.equal(h.animations.length, 1);
+    assert.equal(h.animations[0].timing.duration, 160);
+    h.render(12);
+    assert.equal(h.animations[0].cancels, 1);
+    assert.equal(h.animations[1].frames[0].opacity, .8);
+    h.reduce(true);
+    assert.equal(h.animations[1].cancels, 1);
+    h.render(13);
+    assert.equal(h.animations.length, 2);
+    h.reduce(false);
+    h.render(14);
+    assert.equal(h.animations.length, 3);
+    h.unmount();
+    assert.equal(h.animations[2].cancels, 1);
+    assert.equal(h.removed.length, 1);
+    assert.equal(h.listener(), undefined);
+  }
+});
+
+test("DS-03B MotionValue remains static with unavailable or throwing motion APIs", () => {
+  for (const options of [
+    { noWindow: true }, { noMatchMedia: true }, { listener: "none" }, { reduced: true },
+    { queryThrows: true }, { matchesThrows: true }, { addThrows: true },
+    { listener: "legacy", addThrows: true }, { noAnimate: true },
+    { animateThrows: true }, { styleThrows: true },
+    { addThrows: true, removeThrows: true },
+  ]) {
+    const h = motionHarness(options);
+    assert.equal(h.render("before"), "before");
+    assert.equal(h.render("after"), "after");
+    assert.equal(h.animations.length, 0, JSON.stringify(options));
+    h.unmount();
+    if (options.addThrows) assert.equal(h.removed.length, 1, "attempt partial registration cleanup");
+  }
+});
+
+test("DS-03B MotionValue cleanup attempts cancellation despite failing removal or cancellation", () => {
+  for (const options of [
+    { removeThrows: true }, { listener: "legacy", removeThrows: true },
+    { cancelThrows: true }, { removeThrows: true, cancelThrows: true },
+  ]) {
+    const h = motionHarness(options);
+    h.render(1);
+    h.render(2);
+    const stale = h.listener();
+    h.unmount();
+    assert.equal(h.removed.length, 1);
+    assert.equal(h.animations[0].cancels, 1);
+    stale?.();
+    assert.equal(h.animations[0].cancels, 1, "late callback is inert");
+  }
 });
