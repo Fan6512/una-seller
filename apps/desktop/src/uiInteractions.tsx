@@ -6,6 +6,18 @@ import { Button, type ButtonVariant, type ControlSize } from "./ui";
 
 type TooltipBinding = { ref: RefObject<HTMLButtonElement | null>; "aria-describedby": string };
 
+type Rect = { left: number; top: number; right: number; bottom: number; width: number; height: number };
+export function tooltipPosition(a: Rect, b: Pick<Rect, "width" | "height">, view: Rect) {
+  if (a.bottom < view.top || a.top > view.bottom || a.right < view.left || a.left > view.right) return null;
+  const left = Math.max(view.left + 8, Math.min(a.left + (a.width - b.width) / 2, view.right - b.width - 8));
+  const below = a.bottom + 6;
+  const above = a.top - b.height - 6;
+  const top = below + b.height <= view.bottom - 8 ? below :
+    Math.max(view.top + 8, Math.min(above, view.bottom - b.height - 8));
+  return { left, top, ready: true };
+}
+
+
 // Non-interactive short description. The mounted description is always available
 // to assistive technology; the visual bubble is a separate, inert portal.
 export function Tooltip({ text, children }: { text: string; children: (binding: TooltipBinding) => ReactNode }) {
@@ -69,18 +81,14 @@ export function Tooltip({ text, children }: { text: string; children: (binding: 
     if (!trigger || !tip) return;
     function place() {
       if (!trigger!.isConnected) { hide(); return; }
+      if (!trigger!.getClientRects().length) { hide(); return; }
       const a = trigger!.getBoundingClientRect(), b = tip!.getBoundingClientRect();
       const view = window.visualViewport;
-      const leftEdge = view?.offsetLeft ?? 0, topEdge = view?.offsetTop ?? 0;
-      const rightEdge = leftEdge + (view?.width ?? document.documentElement.clientWidth);
-      const bottomEdge = topEdge + (view?.height ?? document.documentElement.clientHeight);
-      if (a.bottom < topEdge || a.top > bottomEdge || a.right < leftEdge || a.left > rightEdge) { hide(); return; }
-      const left = Math.max(leftEdge + 8, Math.min(a.left + (a.width - b.width) / 2, rightEdge - b.width - 8));
-      const below = a.bottom + 6;
-      const above = a.top - b.height - 6;
-      const top = below + b.height <= bottomEdge - 8 ? below :
-        Math.max(topEdge + 8, Math.min(above, bottomEdge - b.height - 8));
-      setPosition({ left, top, ready: true });
+      const left = view?.offsetLeft ?? 0, top = view?.offsetTop ?? 0;
+      const width = view?.width ?? document.documentElement.clientWidth;
+      const height = view?.height ?? document.documentElement.clientHeight;
+      const next = tooltipPosition(a, b, { left, top, width, height, right: left + width, bottom: top + height });
+      if (next) setPosition(next); else hide();
     }
     place();
     window.addEventListener("resize", place);
