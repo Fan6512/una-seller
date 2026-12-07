@@ -17,3 +17,6 @@
 .una-lab-shell-preview { min-height: 438px; }
 .una-lab-shell-preview .desktop-sidebar { height: calc(438px - 2 * var(--desktop-shell-gap)); }
 .una-lab-shell-long { display: grid; gap: var(--ui-space-12); }
+
+.una-lab-shell-scroll { scroll-padding-top: var(--desktop-toolbar-safe-top); }
+.una-lab-task-fixture { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 1px dashed var(--ui-control-border); padding: 4px 8px; border-radius: 999px; }

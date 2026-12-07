@@ -5,7 +5,7 @@ import { Badge, Button, Checkbox, Field, Input, NumberInput, Select, Switch } fr
 import { MotionValue } from "./motion";
 import { Dialog, IconButton, SegmentedControl, Tabs, Tooltip } from "./uiInteractions";
 import DesktopSidebar, { desktopSections, isNarrowDesktopWidth, type DesktopSection } from "./DesktopSidebar";
-import DesktopToolbar, { DesktopToolbarScope } from "./DesktopToolbar";
+import DesktopToolbar, { DesktopToolbarScope, revealToolbarFocus } from "./DesktopToolbar";
 import "./desktopShell.css";
 import "./styles.css";
 import "./uiLab.css";
@@ -176,6 +176,7 @@ export function ShellExamples() {
   const [longContent, setLongContent] = useState(false);
   const [fixtureStore, setFixtureStore] = useState("one");
   const [fixtureSite, setFixtureSite] = useState("MX");
+  const [fixtureTask, setFixtureTask] = useState(false);
   const narrow = isNarrowDesktopWidth(width);
   const collapsed = narrow || preferredCollapsed;
   const label = page === "account" ? "个人中心" : page === "settings" ? "设置" :
@@ -188,6 +189,7 @@ export function ShellExamples() {
       <Button variant="outline" size="compact" onClick={() => setWidth(1000)}>1000px</Button>
       <Button variant="outline" size="compact" onClick={() => setWidth(1001)}>1001px</Button>
       <Checkbox label="长内容 / 吸顶" checked={longContent} onChange={e => setLongContent(e.currentTarget.checked)}/>
+      <Checkbox label="模拟任务插槽" checked={fixtureTask} onChange={e => setFixtureTask(e.currentTarget.checked)}/>
     </div>
     <p role="status">{collapsed ? "56px" : "188px"} · {narrow ? "自动折叠" : "宽窗口"} · 手动偏好：{preferredCollapsed ? "折叠" : "展开"}</p>
     <div className="una-lab-shell-scroll">
@@ -200,21 +202,22 @@ export function ShellExamples() {
           onNavigate={id => { setSection(id); setPage("business"); }}
           onAccount={() => setPage("account")} onSettings={() => setPage("settings")}/>
         <div className="desktop-content">
-          <DesktopToolbar pageLabel={label ?? "UNA Seller"} onManageStores={() => setPage("settings")}>
+          <DesktopToolbar pageLabel={label ?? "UNA Seller"} onManageStores={() => setPage("settings")}
+            task={fixtureTask ? <span className="una-lab-task-fixture" title="虚构长任务名称，仅布局测试">虚构长任务名称 · 仅布局测试</span> : undefined}>
             {page === "business" && section !== "collections" && section !== "afterSales" && <DesktopToolbarScope>
               <label><span>店铺</span><select aria-label="模拟店铺" value={fixtureStore} onChange={e => { setFixtureStore(e.target.value); setFixtureSite("MX"); }}>
-                <option value="one">UP · 虚构长名称店铺</option><option value="two">全托 · 模拟店铺</option>
+                <option value="one">UP · 虚构跨境商品旗舰店长名称测试样例</option><option value="two">全托 · 模拟店铺</option>
               </select></label>
               <label><span>站点</span><select aria-label="模拟站点" value={fixtureSite} onChange={e => setFixtureSite(e.target.value)}>
                 <option value="MX">墨西哥 MX</option><option value="BR">巴西 BR</option>
               </select></label>
             </DesktopToolbarScope>}
-          <div className="main-content">
+          <div className="main-content" onFocusCapture={revealToolbarFocus}>
             <h2>{label}</h2>
             <Field label="本地草稿">{binding => <Input {...binding} value={draft} onChange={e => setDraft(e.currentTarget.value)}/>}</Field>
             <p>真实外壳和工具栏组件；选择项仅为本地虚构数据。</p>
             {longContent && <div className="una-lab-shell-long">{Array.from({length: 20}, (_, i) =>
-              <p key={i}>虚构商品 {i + 1}</p>)}</div>}
+              <p key={i}><Button variant="ghost" size="compact">虚构商品 {i + 1}</Button></p>)}</div>}
           </div>
           </DesktopToolbar>
         </div>
