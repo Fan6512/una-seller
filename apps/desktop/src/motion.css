@@ -21,14 +21,14 @@
   transition-duration: var(--motion-standard);
   transition-timing-function: var(--motion-ease);
 }
-:where(.app-shell, .login-page) :is(.primary-button, .primary-action, .login-submit,
+:where(.app-shell, .login-page) :is(.una-button, .primary-button, .primary-action, .login-submit,
 .refresh-button, .logout-action, .store-health-button, .page-actions button,
 .gallery-arrows button, .gallery-thumb, .orders-main-button,
 .orders-table-action, .orders-detail-head button, .listing-variant-images-button,
 .listing-gallery-actions button, .localized-title-actions button) {
   transition-property: background-color, border-color, color, opacity, transform;
 }
-:where(.app-shell, .login-page) :is(.primary-button, .primary-action, .login-submit,
+:where(.app-shell, .login-page) :is(.una-button, .primary-button, .primary-action, .login-submit,
 .refresh-button, .logout-action, .store-health-button, .page-actions button,
 .gallery-arrows button, .gallery-thumb, .orders-main-button,
 .orders-table-action, .orders-detail-head button, .listing-variant-images-button,
@@ -97,7 +97,7 @@ dialog.orders-modal[open]::backdrop {
 
 /* Only genuine in-flight indicators loop. Native progress, checkboxes and
    resizing remain direct and precise. Numeric labels never interpolate data. */
-.spinner { animation: una-spin 800ms linear infinite; }
+.spinner, .una-button-spinner { animation: una-spin 800ms linear infinite; }
 @keyframes una-spin { to { transform: rotate(360deg); } }
 .motion-value, .gallery-count, .published-char-counter, .localized-title-count,
 .list-meta, .orders-money, .orders-tabs-meta, .published-browser-count {
