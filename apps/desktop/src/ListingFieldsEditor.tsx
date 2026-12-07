@@ -10,6 +10,7 @@ import { moveGalleryImage, removeDuplicateGalleryLinks, toggleVariantImage, rena
 import { useOperationFeedback } from "./operationFeedbackContext";
 import { useSiteTitleMode } from "./titleModePreference";
 import "./listingEditorTabs.css";
+import { packagePresentation, modelUsesOfficialEntry } from "./workbenchPresentation";
 
 const PACKAGE_ATTRIBUTE_IDS = ["PACKAGE_WEIGHT","PACKAGE_LENGTH","PACKAGE_WIDTH","PACKAGE_HEIGHT"] as const;
 const isPackageAttribute = (id: string) => (PACKAGE_ATTRIBUTE_IDS as readonly string[]).includes(id);
@@ -100,6 +101,8 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
   const variants=value.variants??[];
   const activeRules=categoryRules?.category_id===value.category_id?categoryRules:null;
   const modelRule=activeRules?.attributes.find(rule=>rule.id==="MODEL");
+  const officialModel=modelUsesOfficialEntry(activeRules);
+  const packaging=packagePresentation(value);
   const packageRequired=(id:string)=>{
     const rule=activeRules?.attributes.find(item=>item.id===id);
     return Boolean(rule&&requiredAttribute(rule,activeRules?.technical_requirements));
@@ -402,10 +405,13 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
             }}/>
         </label>
         {field("品牌","brand","无品牌请留空")}
-        <label className="listing-field">型号（基础参考）
+        {officialModel?<div className="listing-field listing-model-reference">
+          <small>{modelHint}</small>
+          {value.model&&<small>已保存基础型号（只读参考）：{value.model}</small>}
+        </div>:<label className="listing-field">型号（基础参考）
           <input disabled={disabled} value={value.model} maxLength={120} onChange={e=>set("model",e.target.value)} placeholder="如有实际型号可填写"/>
           <small>{modelHint}</small>
-        </label>
+        </label>}
         {field("主商品 SKU（内部编码）","seller_sku","例如：FLOOR-001")}
         {variants.length===0&&<label className="listing-field">可售库存<input type="number" min={0} step={1} max={2147483647} disabled={disabled}
           value={value.available_quantity??""} onChange={event=>set("available_quantity",event.target.value===""?null:Number(event.target.value))} placeholder="待填写"/></label>}
@@ -415,7 +421,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
 
     <CategoryAttributesForm category={value.category_id} values={(value.category_attributes ?? []).filter(field=>!isPackageAttribute(field.id))}
       onChange={fields => set("category_attributes",fields.filter(field=>!isPackageAttribute(field.id)))} disabled={disabled}
-      onRules={setCategoryRules} hasVariants={variants.length>0} managedAttributeIDs={PACKAGE_ATTRIBUTE_IDS}/>
+      onRules={setCategoryRules} hasVariants={variants.length>0} managedAttributeIDs={PACKAGE_ATTRIBUTE_IDS} packageSummary={packaging.summary}/>
 
     <fieldset className="listing-editor-plain" aria-label="采购成本与目标净回款">
       <div className="listing-field-grid">
@@ -444,7 +450,13 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     <fieldset className="listing-editor-plain"><legend>重量与包装尺寸</legend>
       <small className="listing-fields-note">这里是包装数据的唯一输入入口。刊登准备时按当前 CBT 类目官方规则自动映射到 PACKAGE_WEIGHT / PACKAGE_LENGTH / PACKAGE_WIDTH / PACKAGE_HEIGHT；不需要在上方官方属性区重复填写。</small>
       <div className="listing-dimension-row">
-        {field("重量（g）"+(packageRequired("PACKAGE_WEIGHT")?" · 必填":""),"weight_g","克",15)}
+        <label className="listing-field">{"重量（g）"+(packageRequired("PACKAGE_WEIGHT")?" · 必填":"")}
+          <span className="listing-weight-input">
+            <input aria-required={packageRequired("PACKAGE_WEIGHT")} value={value.weight_g} onChange={event=>set("weight_g",event.target.value)}
+              placeholder="克" maxLength={15} disabled={disabled}/>
+            <span className="listing-weight-hint" aria-label="体积重量">抛重 {packaging.volumetric??"—"}</span>
+          </span>
+        </label>
         {field("长（cm）"+(packageRequired("PACKAGE_LENGTH")?" · 必填":""),"length_cm","厘米",15)}
         {field("宽（cm）"+(packageRequired("PACKAGE_WIDTH")?" · 必填":""),"width_cm","厘米",15)}
         {field("高（cm）"+(packageRequired("PACKAGE_HEIGHT")?" · 必填":""),"height_cm","厘米",15)}

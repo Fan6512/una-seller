@@ -17,7 +17,8 @@ import StoresPage from "./StoresPage";
 import AccountSettingsPage from "./AccountSettingsPage";
 import TitleModeSettingsPage from "./TitleModeSettingsPage";
 import ProductPricingSettingsPage from "./ProductPricingSettingsPage";
-import { useWorkbenchSplit, WorkbenchSplitter } from "./workbenchSplit";
+import { useWorkbenchSplit, WorkbenchSplitter, WorkbenchViewControls } from "./workbenchSplit";
+import { workbenchGridTemplateColumns } from "./workbenchSplitLayout";
 import { cachedStores, checkStoreConnection, listStores, watchStoreList } from "./stores";
 import { checkStoresOnLogin, resolveManualStoreCheck, storeHealthFromList, type StoreHealth } from "./storeLoginCheck";
 import PublishedListingsPage from "./PublishedListingsPage";
@@ -129,18 +130,6 @@ function ProductGallery({ images, title }: { images: CollectionDetail["images"];
   );
 }
 
-function Description({ value }: { value: string }) {
-  const [expanded, setExpanded] = useState(false);
-  const long = value.length > 500;
-  return (
-    <section className="detail-section">
-      <h3>商品描述</h3>
-      <p className="description-text">{long && !expanded ? value.slice(0, 500) + "…" : value}</p>
-      {long && <button type="button" className="text-action" onClick={() => setExpanded((state) => !state)}>{expanded ? "收起" : "展开全部"}</button>}
-    </section>
-  );
-}
-
 function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyChange, onRegisterDraftSave, onRequestLeave, approving }: {
   product: CollectionDetail; onDelete: () => void; deleting: boolean; deleteError: string | null;
   onDraftDirtyChange: (dirty:boolean)=>void; onRegisterDraftSave: (save: WorkbenchSaveAction | null)=>void;
@@ -212,7 +201,6 @@ function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyC
           <ol className="bullet-list">{product.bullet_points.map((text, index) => <li key={index}>{text}</li>)}</ol>
         </section>
       )}
-      {product.description && <Description value={product.description} />}
       <p className="detail-footer">首次采集 {formatDate(product.first_collected_at)}</p>
     </article>
   );
@@ -438,8 +426,8 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     }
   };
   const chooseSource = (id:string) => {
-    if (id === selectedId) return;
-    requestLeave(() => setSelectedId(id), draftDirtyRef.current);
+    if (id === selectedId) { inboxSplit.revealDetail(); return; }
+    requestLeave(() => { setSelectedId(id); inboxSplit.revealDetail(); }, draftDirtyRef.current);
   };
   const approveSelected=async()=>{
     if (approving || listLoading || deletingId) return;
@@ -693,8 +681,9 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
           <button type="button" className="primary-button" disabled={approving || listLoading || deletingId !== null} onClick={()=>void approveSelected()}>{approving?"转入中…":"通过并移入产品箱"}</button>
         </div>
         {approveNotice&&<p className="workspace-feedback" role="status">{approveNotice}</p>}
-        <div ref={inboxWorkspaceRef} className={"workspace " + (!showDetail ? "workspace-single" : "")}
-          style={{ gridTemplateColumns: showDetail ? `minmax(275px, ${inboxSplit.ratio}fr) 12px minmax(300px, ${100-inboxSplit.ratio}fr)` : "minmax(0,1fr)", columnGap: 0, rowGap: 0 }}>
+        <WorkbenchViewControls view={inboxSplit.view} onChange={inboxSplit.setView} detailAvailable={showDetail} />
+        <div ref={inboxWorkspaceRef} className={"workspace " + (!showDetail ? "workspace-single" : "")} data-workbench-view={showDetail?inboxSplit.view:"list"}
+          style={{ gridTemplateColumns: showDetail ? workbenchGridTemplateColumns(inboxSplit.ratio,275,300) : "minmax(0,1fr)", columnGap: 0, rowGap: 0 }}>
           <section className="list-pane" aria-label="采集商品列表">
             <div className="list-toolbar">
               <label className="search-box">

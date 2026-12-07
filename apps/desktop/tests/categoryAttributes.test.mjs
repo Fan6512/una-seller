@@ -19,6 +19,9 @@ import PublishedListingView from "/src/PublishedListingView.tsx";
 import { usePublishedDraftGuard } from "/src/publishedDraftGuard.ts";
 import { initialListingFields, validateListingFields } from "/src/listingFields.ts";
 import { setSiteTitleMode } from "/src/titleModePreference.ts";
+import OwnProductsPage from "/src/OwnProductsPage.tsx";
+import "/src/styles.css";
+import "/src/workbench.css";
 
 const fields = [
   { id: "BRAND", name: "Brand", value_type: "string", tags: { required: true } },
@@ -122,7 +125,7 @@ let editor, working, aiRequest, aiCancelled, aiMode, lateAI, saveAccepted, reloa
 function Fixture() {
   const [value, setValue] = useState(() => initialListingFields({
     category_id: "CBT1", category_path: "Home / Jugs",
-    weight_g: "",
+    weight_g: "", model:"Legacy Model", length_cm:"20",width_cm:"15",height_cm:"20",
     titles: { en: "Sample Jug", es: "", pt: "" },
   }));
   const [saved, setSaved] = useState(undefined);
@@ -192,6 +195,15 @@ try {
   assert(brand.querySelector("input").getAttribute("aria-required") === "true", "required text missing");
   assert((await loaded("label","Model · 必填")).querySelector("input").getAttribute("aria-required")==="true","official MODEL required flag lost");
   await loaded("small","官方 MODEL 必填，请在官方属性或变体规格填写");
+  assert(![...document.querySelectorAll("label")].some(n=>n.textContent.includes("型号（基础参考）")),"duplicate editable MODEL");
+  await loaded("small","已保存基础型号（只读参考）：Legacy Model");
+  assert(editor.model==="Legacy Model","legacy model modified by rule load");
+  assert(document.querySelector(".listing-weight-hint").textContent.includes("1.00kg"),"volumetric hint missing");
+  assert(document.querySelector(".listing-package-summary").textContent==="250g · 20×15×20cm · 抛重 1.00kg","package summary wrong");
+  const optional=[...document.querySelectorAll("details.listing-attribute-group")].find(n=>n.querySelector("summary").textContent.includes("其他属性"));
+  assert(optional&&!optional.open,"optional attributes should start collapsed");
+  flushSync(()=>optional.querySelector("summary").click());
+  assert(optional.open,"optional attribute disclosure cannot open");
   assert((await loaded("label", "Count")).querySelector("input").getAttribute("aria-required") === "true", "new_required number missing");
   input(brand.querySelector("input"), "Sample Brand");
   input((await loaded("label", "Count")).querySelector("input"), "3");
@@ -232,6 +244,7 @@ try {
     deferredTechnical.textContent.includes("Special grid（暂无可编辑控件"),"required technical fields without editable controls were omitted");
   await loaded("option", "塑料 · Plastic");
   await loaded("small","当前已读取规则未标记 MODEL 必填");
+  assert((await loaded("label","型号（基础参考）")).querySelector("input").value==="Legacy Model","legacy model fallback lost");
   assert(![...document.querySelectorAll("label")].some(node=>node.textContent.includes("Model · 必填")),"MODEL required status leaked across categories");
   assert(newBrand.value === "" && working.length === 4 && working.every(field => field.category_id === "CBT1"),
     "changing category accepted or lost historical values");
@@ -629,6 +642,71 @@ try {
     document.querySelector(".published-family-expansion"), "saved draft close prompted or lost expansion");
   await click(".published-cover-button", "Guard A");
   assert(titleField().value === "saved A", "saved draft failed to reload");
+  // Actual product-box page, not a synthetic layout. Existing API is mocked
+  // at the transport boundary; count requests and assert exact save revision.
+  let reads=0,writes=0,publishCalls=0,dirtyState=false,savedBody;
+  let record={id:"own-fixture",source_product_id:null,source_platform:"meli",source_site:"MLB",
+    source_url:"https://example.com/p",source_title:"Original",title:"Fixture Product",description:"historical source text",
+    notes:"",price:"12",currency:"USD",main_image_url:null,created_at:"2026-12-07T01:00:00Z",
+    updated_at:"2026-12-07T01:00:00Z",category:null,bullet_points:[],images:[],variants:[],revision:7,
+    listing_fields:initialListingFields({titles:{en:"Fixture Product",es:"",pt:""},category_id:"CBT1",
+      model:"Legacy Model",weight_g:"200",length_cm:"20",width_cm:"15",height_cm:"20"})};
+  const priorFetch=window.fetch;
+  window.fetch=(path,options)=>{
+    const url=new URL(path,location.href);
+    if(url.pathname==="/api/v1/products"){reads++;return Promise.resolve(Response.json({items:[record]}));}
+    if(url.pathname==="/api/v1/products/own-fixture"){
+      if(options.method==="PUT"){writes++;savedBody=JSON.parse(options.body);
+        record={...record,...savedBody,revision:record.revision+1};
+        return Promise.resolve(Response.json({product:record}));}
+      reads++;return Promise.resolve(Response.json(record));
+    }
+    if(url.pathname.endsWith("/publication")){publishCalls++;throw Error("unexpected publication request");}
+    return priorFetch(path,options);
+  };
+  setSiteTitleMode("platform_auto");
+  const onDirtyChange=v=>{dirtyState=v;};
+  const onRegisterSave=()=>{};
+  const onRequestLeave=(action,dirty)=>{assert(!dirty,"layout switching must not prompt to leave");action();};
+  flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+    React.createElement(OwnProductsPage,{onDirtyChange,onRegisterSave,onRequestLeave}))));
+  await click(".product-card-tile button","Fixture Product");
+  await loaded("small","已保存基础型号（只读参考）：Legacy Model");
+  const grid=document.querySelector(".workspace[data-workbench-view]");
+  const pane=grid.querySelector(".detail-pane"),list=grid.querySelector(".list-pane");
+  const chooseView=view=>flushSync(()=>document.querySelector('[aria-label="工作台视图"] input[value="'+view+'"]').click());
+  const title=pane.querySelector(".listing-active-title textarea");
+  input(title,"Edited fixture product");
+  assert(dirtyState,"editor dirty tracking lost");
+  const readsBefore=reads;
+  const stateBefore=title.value;
+  chooseView("list");
+  assert(getComputedStyle(pane).display==="none"&&getComputedStyle(list).display!=="none","full list did not hide detail");
+  chooseView("editor");
+  assert(getComputedStyle(pane).display!=="none"&&getComputedStyle(list).display==="none","full editor did not hide list");
+  assert(pane.querySelector(".listing-active-title textarea")===title&&title.value===stateBefore&&dirtyState&&reads===readsBefore,
+    "view switch remounted or refetched the unsaved editor");
+  chooseView("split");
+  grid.style.width="1000px";
+  const splitter=grid.querySelector(".workspace-splitter");
+  flushSync(()=>splitter.dispatchEvent(new KeyboardEvent("keydown",{key:"End",bubbles:true})));
+  const fieldGrid=pane.querySelector(".listing-field-grid");
+  assert(getComputedStyle(fieldGrid).gridTemplateColumns.trim().split(/\s+/).length===1,"narrow editor did not collapse attribute grid");
+  chooseView("editor");
+  assert(getComputedStyle(fieldGrid).gridTemplateColumns.trim().split(/\s+/).length===2,"wide editor did not restore two columns");
+  grid.style.width="";
+  const saveBar=pane.querySelector(".workbench-save-bar");
+  assert(getComputedStyle(saveBar).position==="sticky","save bar not sticky");
+  title.focus();
+  title.dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true,isComposing:true}));
+  assert(writes===0,"IME save shortcut submitted");
+  flushSync(()=>title.dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true})));
+  await loaded(".workspace-feedback","已保存到产品箱");
+  assert(writes===1&&savedBody.expected_revision===7&&savedBody.title==="Edited fixture product"&&
+    savedBody.description==="historical source text"&&savedBody.listing_fields.model==="Legacy Model"&&publishCalls===0,
+    "shortcut did not preserve CAS, historical fields or save-only semantics");
+  flushSync(()=>title.dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true,repeat:true})));
+  assert(writes===1,"repeat shortcut submitted twice");
   document.body.dataset.result = "pass";
 } catch (error) { document.body.dataset.result = "fail"; document.body.append(error.message); }
 `;
@@ -666,7 +744,7 @@ test("listing editor keeps official CBT data with partial translations and expli
       ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "google-chrome");
     const { stdout } = await promisify(execFile)(chrome, [
       "--headless", "--no-sandbox", "--disable-background-networking", `--user-data-dir=${profile}`,
-      "--dump-dom", "--virtual-time-budget=6000", `http://127.0.0.1:${port}/cbt-fixture`,
+      "--dump-dom", "--virtual-time-budget=9000", `http://127.0.0.1:${port}/cbt-fixture`,
     ], { timeout: 30_000 });
     assert.ok(stdout.includes('data-result="pass"'), stdout.slice(-1800));
   } finally {

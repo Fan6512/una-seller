@@ -33,7 +33,7 @@ function validation(rule: CBTAttributeRule, field: CategoryAttributeValue | unde
   return "";
 }
 
-export default function CategoryAttributesForm({ category, values, onChange, disabled, onRules, hasVariants = false, managedAttributeIDs = [] }: {
+export default function CategoryAttributesForm({ category, values, onChange, disabled, onRules, hasVariants = false, managedAttributeIDs = [], packageSummary }: {
   category: string;
   values: CategoryAttributeValue[];
   onChange: (values: CategoryAttributeValue[]) => void;
@@ -41,6 +41,7 @@ export default function CategoryAttributesForm({ category, values, onChange, dis
   onRules?: (rules: CBTCategoryRules | null) => void;
   hasVariants?: boolean;
   managedAttributeIDs?: readonly string[];
+  packageSummary?: string;
 }) {
   const [result, setResult] = useState<CBTCategoryRules | null>(null);
   const [requestError, setRequestError] = useState("");
@@ -117,6 +118,7 @@ export default function CategoryAttributesForm({ category, values, onChange, dis
 
   return <fieldset>
     <legend>CBT 官方属性</legend>
+    {packageSummary&&<div className="listing-package-summary" aria-label="包装属性只读映射">{packageSummary}</div>}
     {!validCategory && <p className="listing-fields-note">选择 CBT 类目后加载对应属性。</p>}
     {validCategory && !current && !requestError && <p role="status">正在读取类目规则…</p>}
     {requestError && <>
@@ -142,8 +144,12 @@ export default function CategoryAttributesForm({ category, values, onChange, dis
         return display(name) + (platformManaged(rule) ? "（平台依赖／只读，需核实平台填充）" : "（暂无可编辑控件，需人工核实）");
       }).join("、")}。可保存工作稿，刊登前核实。</p>}
       {rules.length === 0 && <p className="listing-fields-note">官方未返回可用属性。仍需在刊登前校验。</p>}
-      {editable.length > 0 && <div className="listing-field-grid">
-        {editable.map(rule => {
+      {([["必填属性",editable.filter(rule=>requiredAttribute(rule,current.technical_requirements))],
+        ["推荐属性",editable.filter(rule=>!requiredAttribute(rule,current.technical_requirements)&&rule.tags?.recommended===true)],
+        ["其他属性",editable.filter(rule=>!requiredAttribute(rule,current.technical_requirements)&&rule.tags?.recommended!==true)]] as const).map(([heading,group])=>group.length>0&&
+        <details key={category+":"+heading} className="listing-attribute-group" open={heading==="必填属性"||heading==="推荐属性"}>
+          <summary>{heading}（{group.length}）</summary><div className="listing-field-grid">
+        {group.map(rule => {
           const field = active.get(rule.id);
           const label = display(rule.name || rule.id);
           const mandatory = requiredAttribute(rule, current.technical_requirements);
@@ -198,7 +204,7 @@ export default function CategoryAttributesForm({ category, values, onChange, dis
             </div>}
           </div>;
         })}
-      </div>}
+      </div></details>)}
     </>}
     {retained.length > 0 && <details>
       <summary>{current ? "当前未采用的已填属性" : "已保存属性"}（{retained.length}）</summary>

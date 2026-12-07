@@ -211,7 +211,7 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
     "Tauri close guard refs must clear before the pending close/navigation action");
   assert.match(draft,/onRegisterSave\(invokeSave\)/);
   assert.match(draft,/onRequestLeave\(\(\) => setReload/);
-  assert.match(own,/onRequestLeave\(\(\)=>setSelected/);
+  assert.match(own,/onRequestLeave\(\(\)=>\{setSelected\(id\);split\.revealDetail\(\);\},dirty\)/);
   assert.match(own,/onRegisterSave\(invokeSave\)/);
   assert.doesNotMatch(app,/window\.confirm\("当前工作台存在未保存的修改/);
 });
@@ -334,4 +334,17 @@ test("product library date presets and added timestamps use Beijing calendar tim
   assert.equal(shiftCalendarDate("2026-01-01",-1),"2025-12-31");
   assert.equal(formatOwnProductAddedAt("2026-12-03T16:00:00.000Z"),"2026-12-04 00:00");
   assert.equal(formatOwnProductAddedAt("not-a-date"),"时间未知");
+});
+
+import { packagePresentation, modelUsesOfficialEntry } from "../src/workbenchPresentation.ts";
+test("DS-06A package presentation never guesses missing or invalid measurements",()=>{
+  const fields={weight_g:"200",length_cm:"20",width_cm:"15",height_cm:"20"};
+  assert.deepEqual(packagePresentation(fields),{volumetric:"1.00kg",summary:"200g · 20×15×20cm · 抛重 1.00kg"});
+  for(const raw of ["","0","-2","NaN","Infinity","2e3","10001"])assert.equal(packagePresentation({...fields,width_cm:raw}).volumetric,null);
+  assert.equal(packagePresentation({...fields,weight_g:""}).volumetric,"1.00kg");
+  assert.equal(fields.weight_g,"200");
+  assert.equal(modelUsesOfficialEntry(null),false);
+  assert.equal(modelUsesOfficialEntry({attributes:[{id:"MODEL"}]}),true);
+  assert.equal(modelUsesOfficialEntry({attributes:[],technical_requirements:["MODEL"]}),true);
+  assert.equal(modelUsesOfficialEntry({attributes:[{id:"BRAND"}]}),false);
 });
