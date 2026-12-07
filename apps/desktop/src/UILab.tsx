@@ -12,6 +12,7 @@ function UILab() {
   const [title, setTitle] = useState("虚构商品 · 工具收纳袋");
   const [cost, setCost] = useState("16.80");
   const [site, setSite] = useState("MX");
+  const [sku, setSku] = useState("");
   const [selected, setSelected] = useState(false);
   const [mixed, setMixed] = useState(true);
   const [enabled, setEnabled] = useState(true);
@@ -37,14 +38,14 @@ function UILab() {
       <div className="una-lab-preview" style={{width}}>
         <div className="una-lab-row">
           <Button onClick={() => setNotice("仅更新本地示例状态")}>保存示例</Button>
-          <Button variant="secondary">次要操作</Button><Button variant="outline">描边</Button>
-          <Button variant="ghost">轻量</Button><Button variant="destructive">删除示例</Button>
+          <Button variant="secondary" onClick={() => setNotice("次要操作示例")}>次要操作</Button><Button variant="outline" onClick={() => setNotice("描边操作示例")}>描边</Button>
+          <Button variant="ghost" onClick={() => setNotice("轻量操作示例")}>轻量</Button><Button variant="destructive" onClick={() => setNotice("危险操作样式示例，未删除数据")}>删除示例</Button>
           <Button disabled>禁用</Button><Button loading>处理中</Button>
         </div>
         <div className="una-lab-row">
-          <Button size="compact"><Icon name="refresh" size={14}/>紧凑</Button>
-          <Button size="standard" variant="outline">标准</Button>
-          <Button size="important">重要</Button>
+          <Button size="compact" onClick={() => setNotice("紧凑尺寸示例")}><Icon name="refresh" size={14}/>紧凑</Button>
+          <Button size="standard" variant="outline" onClick={() => setNotice("标准尺寸示例")}>标准</Button>
+          <Button size="important" onClick={() => setNotice("重要尺寸示例")}>重要</Button>
         </div>
         <p role="status">{notice || "使用 Tab、Shift+Tab 检查键盘焦点。"}</p>
         <form onSubmit={e => {e.preventDefault(); setNotice("仅在 UI Lab 内确认示例");}}>
@@ -60,8 +61,8 @@ function UILab() {
                 <option value="MX">墨西哥</option><option value="BR">巴西</option>
               </Select>}
             </Field>
-            <Field label="商品编码" error="请输入有效编码" required>
-              {binding => <Input {...binding} placeholder="示例错误状态"/>}
+            <Field label="商品编码" error={sku.trim() ? undefined : "请输入有效编码"} required>
+              {binding => <Input {...binding} placeholder="示例错误状态" value={sku} onChange={e => setSku(e.target.value)}/>}
             </Field>
             <Field label="只读数据">{binding => <Input {...binding} value="DEMO-001" readOnly/>}</Field>
             <Field label="禁用数据">{binding => <Input {...binding} value="不可编辑" disabled readOnly/>}</Field>
