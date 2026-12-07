@@ -1,15 +1,54 @@
 :root {
-  font-family: "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --ui-font-body: "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: var(--ui-font-body);
   color-scheme: light;
   --ui-canvas: #f5f5f7;
   --ui-surface: #ffffff;
-  --ui-chrome: rgba(255, 255, 255, .72);
-  --ui-elevated: #f7f8fa;
+  --ui-chrome: rgba(255, 255, 255, .72); /* reserved for future shell material */
+  --ui-elevated: #fafafb;
+  --ui-navigation: #ebebef;
+  --ui-hover: #e8e8ed;
   --ui-text: #1d1d1f;
-  --ui-muted: #657080;
+  /* Recheck text contrast on canvas, selection and hover whenever this changes. */
+  --ui-muted: #67676c;
   --ui-outline: rgba(0, 0, 0, .08);
-  --ui-selection: #eef4ff;
-  --ui-accent: #275db4;
+  --ui-selection: #e8f2ff;
+  --ui-accent: #0071e3;
+  --ui-accent-text: #0066cc;
+  --ui-focus: var(--ui-accent);
+  --ui-control-border: #8e8e93;
+  --ui-primary: #1d1d1f;
+  --ui-primary-hover: #424245;
+  --ui-primary-pressed: #000000;
+  --ui-on-primary: #ffffff;
+  --ui-disabled-bg: #e8e8ed;
+  --ui-disabled-text: #636366;
+  --ui-success: #237a42;
+  --ui-success-bg: #e8f5ec;
+  --ui-progress: #005ebb;
+  --ui-progress-bg: #e8f2ff;
+  --ui-warning: #986000;
+  --ui-warning-bg: #fff3df;
+  --ui-danger: #b4232b;
+  --ui-danger-bg: #fdebec;
+  --ui-neutral: #636366;
+  --ui-neutral-bg: #f0f0f2;
+  /* AI, spacing, dialog and control-size roles include reserved values for later components. */
+  --ui-ai: #7651b5;
+  --ui-ai-bg: #f1ebfc;
+  --ui-space-4: 4px;
+  --ui-space-8: 8px;
+  --ui-space-12: 12px;
+  --ui-space-16: 16px;
+  --ui-space-24: 24px;
+  --ui-radius-control: 8px;
+  --ui-radius-card: 12px;
+  --ui-radius-dialog: 16px;
+  --ui-control-compact: 28px;
+  --ui-control-standard: 32px;
+  --ui-control-important: 36px;
+  --ui-shadow-popover: 0 6px 24px rgba(0,0,0,.09);
+  /* Light-first. Semantic roles are the future theme boundary; no dark theme yet. */
   color: var(--ui-text);
   background: var(--ui-canvas);
   font-synthesis: none;
@@ -23,8 +62,8 @@ button, input { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; }
 a { color: inherit; }
-button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visible {
-  outline: 2px solid #416dd6;
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--ui-focus);
   outline-offset: 3px;
 }
 ::selection { background: #d7e4ff; }
@@ -120,7 +159,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visibl
   color: #9ba5b4;
   background: #f9fafb;
 }
-.search-box:focus-within { border-color: #8ca9e1; background: #fff; box-shadow: 0 0 0 3px rgba(64, 108, 206, .08); }
 .search-box input {
   border: 0;
   outline: 0;
@@ -275,16 +313,16 @@ button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visibl
 .empty-state p, .load-error p { font-size: 12px; color: #939eac; margin: 0; line-height: 1.65; }
 .error-illustration { color: #bd8750; background: #fff8ec; }
 .primary-button {
-  background: #2d5fbb;
-  border: 1px solid #2d5fbb;
-  color: #fff;
-  border-radius: 8px;
+  background: var(--ui-primary);
+  border: 1px solid var(--ui-primary);
+  color: var(--ui-on-primary);
+  border-radius: var(--ui-radius-control);
   padding: 9px 18px;
   margin-top: 22px;
   font-size: 12px;
   font-weight: 600;
 }
-.primary-button:hover { background: #244f9e; }
+.primary-button:hover:not(:disabled) { background: var(--ui-primary-hover); }
 .error-details { margin-top: 23px; max-width: 100%; color: #909bab; text-align: left; font-size: 11px; }
 .error-details summary { cursor: pointer; text-align: center; }
 .error-details code { display: block; margin-top: 9px; padding: 9px; border-radius: 6px; color: #788698; background: #f7f8fa; overflow-wrap: anywhere; }
@@ -463,14 +501,14 @@ button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visibl
   background: #fff;
   font-size: 13px;
 }
-.login-form > input:focus, .password-field:focus-within { border-color: #82a2df; box-shadow: 0 0 0 3px rgba(64,108,206,.08); outline: none; }
+.login-form > input:focus, .password-field:focus-within { border-color: var(--ui-focus); outline: 2px solid var(--ui-focus); outline-offset: 1px; }
 .password-field { display: flex; align-items: center; border: 1px solid #dfe5ed; border-radius: 8px; overflow: hidden; }
 .password-field input { border: none; border-radius: 0; outline: none; box-shadow: none; }
 .password-field input:focus-visible { outline: none; }
 .password-field button { background: #fff; border: none; height: 40px; padding: 0 12px; color: #65758a; font-size: 12px; }
 .password-field button:hover:not(:disabled) { color: #315eb4; }
-.login-submit { height: 43px; margin-top: 13px; border: 1px solid #2d5fbb; border-radius: 8px; background: #2d5fbb; color: #fff; font-weight: 600; font-size: 13px; }
-.login-submit:hover:not(:disabled) { background: #254f9a; }
+.login-submit { height: 43px; margin-top: 13px; border: 1px solid var(--ui-primary); border-radius: var(--ui-radius-control); background: var(--ui-primary); color: var(--ui-on-primary); font-weight: 600; font-size: 13px; }
+.login-submit:hover:not(:disabled) { background: var(--ui-primary-hover); }
 .login-submit:disabled { opacity: .58; }
 .login-error { color: #a94742; background: #fff6f4; border: 1px solid #f1d8d2; border-radius: 7px; padding: 10px; font-size: 12px; line-height: 1.6; margin: 3px 0 0; }
 .login-footer { text-align: center; margin: 24px 0 0; color: #a1aab7; font-size: 11px; }
@@ -537,7 +575,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visibl
 }
 .search-box input { color: var(--ui-text); }
 .search-box input::placeholder { color: var(--ui-muted); }
-.search-box:focus-within { border-color: #87a9e0; background: var(--ui-surface); }
+.search-box:focus-within { border-color: var(--ui-focus); background: var(--ui-surface); outline: 2px solid var(--ui-focus); outline-offset: 1px; }
 .product-row {
   background: var(--ui-surface);
   color: var(--ui-text);
@@ -565,10 +603,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visibl
 .page-actions button, .refresh-button, .logout-action, .primary-button, .login-submit,
 .gallery-arrows button, .gallery-thumb, .login-form > input, .password-field,
 .password-field button {
-  border-radius: 11px;
+  border-radius: var(--ui-radius-control);
 }
-button:focus-visible, input:focus-visible, a:focus-visible, summary:focus-visible {
-  outline: 2px solid #4f86db;
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--ui-focus);
   outline-offset: 3px;
 }
 .product-price, .row-price, .variant-price, .gallery-count { font-variant-numeric: tabular-nums; }
@@ -578,12 +616,22 @@ button:focus-visible, input:focus-visible, a:focus-visible, summary:focus-visibl
 .login-form label { color: var(--ui-text); }
 .login-form > input, .password-field, .password-field input {
   background: var(--ui-surface);
-  border-color: var(--ui-outline);
+  border-color: var(--ui-control-border);
   color: var(--ui-text);
 }
 .login-form > input::placeholder, .password-field input::placeholder { color: var(--ui-muted); }
-.login-submit, .primary-button { background: var(--ui-accent); border-color: var(--ui-accent); }
-.login-submit:hover:not(:disabled), .primary-button:hover:not(:disabled) { filter: brightness(.94); }
+.login-submit, .primary-button, .page-actions button.primary-action, .published-sync-actions button.primary-action {
+  background: var(--ui-primary); border-color: var(--ui-primary); color: var(--ui-on-primary);
+}
+.login-submit:hover:not(:disabled), .primary-button:hover:not(:disabled), .page-actions button.primary-action:hover:not(:disabled), .published-sync-actions button.primary-action:hover:not(:disabled) {
+  background: var(--ui-primary-hover); border-color: var(--ui-primary-hover); color: var(--ui-on-primary);
+}
+.login-submit:active:not(:disabled), .primary-button:active:not(:disabled), .page-actions button.primary-action:active:not(:disabled), .published-sync-actions button.primary-action:active:not(:disabled) {
+  background: var(--ui-primary-pressed); border-color: var(--ui-primary-pressed);
+}
+.login-submit:disabled, .primary-button:disabled, .page-actions button.primary-action:disabled, .published-sync-actions button.primary-action:disabled {
+  background: var(--ui-disabled-bg); border-color: var(--ui-disabled-bg); color: var(--ui-disabled-text); opacity: 1;
+}
 
 @media (max-width: 990px) {
   .workspace { gap: 14px; }
@@ -598,7 +646,7 @@ button:focus-visible, input:focus-visible, a:focus-visible, summary:focus-visibl
 /* Issue #21: lightweight store management view. */
 .stores-page { max-width: 1020px; margin: 0 auto; }
 .store-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-.store-actions a { color: var(--ui-accent); overflow-wrap: anywhere; font-size: 13px; }
+.store-actions a { color: var(--ui-accent-text); overflow-wrap: anywhere; font-size: 13px; }
 .store-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); }
 .store-card, .store-empty, .store-link-panel {
   border: 1px solid var(--ui-outline); border-radius: 16px; padding: 22px;
@@ -668,7 +716,7 @@ button:focus-visible, input:focus-visible, a:focus-visible, summary:focus-visibl
   padding: 10px 15px; font-size: 13px;
 }
 .settings-navigation button[aria-pressed="true"] {
-  background: var(--ui-selection); border-color: #bac9e1; color: var(--ui-accent);
+  background: var(--ui-selection); border-color: #bac9e1; color: var(--ui-accent-text);
   font-weight: 600;
 }
 
@@ -700,3 +748,6 @@ button:focus-visible, input:focus-visible, a:focus-visible, summary:focus-visibl
   .workspace { grid-template-columns: minmax(0,1fr) !important; column-gap: 0 !important; row-gap: 14px !important; }
   .workspace-splitter { display: none; }
 }
+
+/* Decorative SVGs inherit the control color and keep their nominal size. */
+.una-icon { flex: none; vertical-align: middle; }

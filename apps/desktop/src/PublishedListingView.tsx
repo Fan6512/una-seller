@@ -1,3 +1,4 @@
+import Icon from "./Icon";
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { publishedCardImageFallbackUrl, publishedCardImageUrl, securePictureUrl } from "./publishedImageSource";
 import { expandedRowEnd, galleryColumns } from "./publishedGalleryLayout";
@@ -269,7 +270,7 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
               {index === rowEnd && expanded && <section className="published-family-expansion" id={expansionId} ref={expansionRef} tabIndex={-1} aria-label="当前家族规格">
                 <header><div><strong>{expanded.members[0].family_name || expanded.members[0].title || expanded.members[0].id}</strong>
                   <p>{expanded.familyId ? "Family " + expanded.familyId + " · " : ""}当前页 {(rowsByGroup.get(expanded.key) ?? []).length} 个规格</p></div>
-                  <button type="button" onClick={collapseFamily}>收起 ×</button></header>
+                  <button type="button" onClick={collapseFamily}>收起 <Icon name="close" size={14}/></button></header>
                 <div className="published-variant-grid">
                   {(rowsByGroup.get(expanded.key) ?? []).map((row) => <button type="button" key={row.key}
                     className={"published-variant-card" + (selectedId === row.fromItem.id && (variantKey === row.key || variantKey === row.fromItem.id && !row.fromItem.variations?.length) ? " selected" : "")}
@@ -287,7 +288,7 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
       </section>
       {active && selected && <aside className="published-detail-wrap" ref={detailRef} aria-label="商品详情">
         <div className="published-detail-toolbar"><strong>商品详情</strong>
-          <button type="button" aria-label="关闭商品详情" onClick={closeDetail}>关闭 ×</button></div>
+          <button type="button" aria-label="关闭商品详情" onClick={closeDetail}>关闭 <Icon name="close" size={14}/></button></div>
         <Detail key={selected.id + ":" + site} group={active} selected={selected} site={site} logistic={logistic} store={store}
           familyMode={mode === "family"} onDirtyChange={onDirtyChange}/>
       </aside>}

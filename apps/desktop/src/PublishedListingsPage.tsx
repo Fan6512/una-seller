@@ -4,6 +4,7 @@ import { cachedListingPage, cachedStores, ensureStoreConnection, invalidateListi
 import PublishedListingView, { type PublishedViewMode } from "./PublishedListingView";
 import { listingSyncAggregateProgress, listingSyncPercent, listingSyncTaskPercent, listingSyncCountLabel } from "./listingSyncProgress";
 import { usePublishedDraftGuard } from "./publishedDraftGuard";
+import { DesktopToolbarScope, toolbarStoreLabel } from "./DesktopToolbar";
 
 const eligibleStores = (items: StoreConnection[]) =>
   items.filter((store) => store.status === "connected" || store.status === "token_expired");
@@ -14,6 +15,7 @@ const reviewReasons: Record<string, string> = {
   search_response_invalid: "搜索响应格式异常",
   search_identity_mismatch: "搜索归属与授权范围不一致",
   listing_scan_incomplete: "平台报告的商品总数尚未全部发现，已暂停以防漏同步",
+  listing_scan_restart_limit: "扫描游标多次过期，已暂停自动同步，可重新扫描",
 };
 function listingRetryReason(errorCode: string) {
   if (!errorCode) return "";
@@ -36,8 +38,8 @@ function message(error: unknown) {
   return readableStoreError(error, "无法读取已刊登商品");
 }
 
-export default function PublishedListingsPage({ beginSync, installingUpdate }: {
-  beginSync: BeginSync; installingUpdate: boolean;
+export default function PublishedListingsPage({ beginSync, installingUpdate, visible = true }: {
+  beginSync: BeginSync; installingUpdate: boolean; visible?: boolean;
 }) {
   const [stores, setStores] = useState(() => {
     const cached = cachedStores();
@@ -83,19 +85,21 @@ export default function PublishedListingsPage({ beginSync, installingUpdate }: {
     {stores?.length === 0 && <p className="published-empty">暂无已连接店铺。请先在店铺管理检查授权状态。</p>}
     {store && <>
       <div className="published-top-filters">
-        <label>店铺
-          <select value={store.id} onChange={(event) => { if (allowDiscard()) { setStoreId(event.target.value); setScope(""); } }}>
-            {stores?.map((item) => <option key={item.id} value={item.id}>{item.nickname || item.seller_id}</option>)}
+        <DesktopToolbarScope visible={visible}>
+        <label><span>店铺</span>
+          <select aria-label="刊登店铺" value={store.id} onChange={(event) => { if (allowDiscard()) { setStoreId(event.target.value); setScope(""); } }}>
+            {stores?.map((item) => <option key={item.id} value={item.id}>{toolbarStoreLabel(item)}</option>)}
           </select>
         </label>
-        <label>站点
-          <select value={scopeValue} onChange={(event) => { if (allowDiscard()) setScope(event.target.value); }} disabled={markets.length === 0}>
+        <label><span>站点</span>
+          <select aria-label="刊登站点和物流模式" value={scopeValue} onChange={(event) => { if (allowDiscard()) setScope(event.target.value); }} disabled={markets.length === 0}>
             {markets.map((market) => {
               const value = market.site_id + ":" + market.logistic_type;
               return <option key={value} value={value}>{SITE_LABELS[market.site_id] || market.site_id} · {market.logistic_type}</option>;
             })}
           </select>
         </label>
+        </DesktopToolbarScope>
         <span className="published-filter-hint">每个站点的数据独立显示</span>
       </div>
       <ListingInitialization key={store.id} store={store} markets={markets}
@@ -422,7 +426,7 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
   const taskActive = task?.state === "queued" || task?.state === "running" || task?.state === "retry_wait";
   const taskNeedsReview = task?.state === "needs_review";
   const canRestart = task?.state === "failed" || (taskNeedsReview &&
-    (!task?.review || task.review.reason === "listing_scan_incomplete"));
+    (!task?.review || task.review.reason === "listing_scan_incomplete" || task.review.reason === "listing_scan_restart_limit"));
 
   return <>
     <div className="published-sync-bar">

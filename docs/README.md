@@ -9,6 +9,9 @@
 - [重整前台账归档](product/FEATURE-STATUS-ARCHIVE-20261130.md)：保留重整前完整台账、历史变更记录和 Mermaid 流程图；仅用于追溯，不作为当前状态来源。
 - [产品工作流与商品编辑器](product/PRODUCT-WORKFLOW-AND-EDITOR.md)：采集箱 → 产品库 → 产品列表、整理工作稿、AI 文案、图片编辑和刊登边界。
 
+- [UNA Design System V1.0](product/UNA-DESIGN-SYSTEM-V1.0.md)：桌面统一视觉、组件、业务布局、运营图表、图片编辑及分阶段验收规范。
+- [AI 开发约束](../AGENTS.md)：人工与 AI 辅助变更的统一入口。
+
 ## 现行架构规范
 
 1. [Foundation：产品与技术原则](architecture/FOUNDATION.md)

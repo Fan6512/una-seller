@@ -1,3 +1,4 @@
+import Icon from "./Icon";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -6,7 +7,8 @@ import { MotionValue } from "./motion";
 import { OperationFeedbackToaster, renderOperationFeedback } from "./OperationFeedbackToaster";
 import { OperationFeedbackContext } from "./operationFeedbackContext";
 import { createFeedback } from "./operationFeedback";
-import DesktopSidebar, { ConnectionAlert, type DesktopSection } from "./DesktopSidebar";
+import DesktopSidebar, { ConnectionAlert, desktopSections, useDesktopSidebar, type DesktopSection } from "./DesktopSidebar";
+import DesktopToolbar, { revealToolbarFocus } from "./DesktopToolbar";
 import "./desktopShell.css";
 import { restoreSession, signOut, type AuthSession } from "./auth";
 import Login from "./Login";
@@ -34,23 +36,6 @@ import {
 } from "./collections";
 
 type ServiceStatus = "checking" | "online" | "offline";
-type IconName = "search" | "refresh" | "box" | "image" | "external" | "left" | "right" | "warning" | "bell";
-
-function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {name === "search" && <><circle cx="11" cy="11" r="7" /><path d="m16 16 4 4" /></>}
-      {name === "refresh" && <><path d="M20 11a8 8 0 0 0-14-5L4 8" /><path d="M4 4v4h4" /><path d="M4 13a8 8 0 0 0 14 5l2-2" /><path d="M20 20v-4h-4" /></>}
-      {name === "box" && <><path d="m12 3 9 5-9 5-9-5 9-5Z" /><path d="M3 8v9l9 5 9-5V8M12 13v9" /></>}
-      {name === "image" && <><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="8.5" cy="9" r="1.5" /><path d="m3 17 5-5 4 4 3-3 6 5" /></>}
-      {name === "external" && <><path d="M13 5h6v6M19 5l-9 9" /><path d="M19 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h4" /></>}
-      {name === "left" && <path d="m15 18-6-6 6-6" />}
-      {name === "right" && <path d="m9 18 6-6-6-6" />}
-      {name === "bell" && <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></>}
-      {name === "warning" && <><path d="m12 3 10 18H2L12 3Z" /><path d="M12 9v5M12 17h.01" /></>}
-    </svg>
-  );
-}
 
 function siteName(platform: string, site: string) {
   const region: Record<string, string> = { US: "美国站", MLM: "墨西哥站", MLB: "巴西站", MLA: "阿根廷站" };
@@ -123,8 +108,8 @@ function ProductGallery({ images, title }: { images: CollectionDetail["images"];
           <>
             <span className="gallery-count"><MotionValue value={`${active + 1} / ${images.length}`} /></span>
             <div className="gallery-arrows">
-              <button type="button" aria-label="上一张图片" disabled={active === 0} onClick={() => setActive((n) => Math.max(0, n - 1))}><Icon name="left" size={17} /></button>
-              <button type="button" aria-label="下一张图片" disabled={active === images.length - 1} onClick={() => setActive((n) => Math.min(images.length - 1, n + 1))}><Icon name="right" size={17} /></button>
+              <button type="button" aria-label="上一张图片" disabled={active === 0} onClick={() => setActive((n) => Math.max(0, n - 1))}><Icon name="left" size={16} /></button>
+              <button type="button" aria-label="下一张图片" disabled={active === images.length - 1} onClick={() => setActive((n) => Math.min(images.length - 1, n + 1))}><Icon name="right" size={16} /></button>
             </div>
           </>
         )}
@@ -165,7 +150,7 @@ function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyC
         <span className="detail-eyebrow">商品详情</span>
         <div className="detail-actions">
           <button type="button" className="delete-source-button" onClick={onDelete} disabled={deleting || approving}>{deleting ? "删除中…" : "删除商品"}</button>
-          <a href={product.source_url} target="_blank" rel="noopener noreferrer" className="source-link">查看原商品 <Icon name="external" size={15} /></a>
+          <a href={product.source_url} target="_blank" rel="noopener noreferrer" className="source-link">查看原商品 <Icon name="external" size={14} /></a>
         </div>
       </div>
       {deleteError && <p className="delete-source-error" role="alert">{deleteError}</p>}
@@ -189,7 +174,7 @@ function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyC
 
       {product.collection_warnings.length > 0 && (
         <details className="capture-notice">
-          <summary><Icon name="warning" size={17} /><span>有 {product.collection_warnings.length} 项信息需要留意</span><span className="notice-hint">查看</span></summary>
+          <summary><Icon name="warning" size={16} /><span>有 {product.collection_warnings.length} 项信息需要留意</span><span className="notice-hint">查看</span></summary>
           <ul>{product.collection_warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
         </details>
       )}
@@ -234,7 +219,7 @@ function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyC
 function EmptyState({ searching }: { searching: boolean }) {
   return (
     <div className="empty-state">
-      <div className="empty-illustration"><Icon name={searching ? "search" : "box"} size={28} /></div>
+      <div className="empty-illustration"><Icon name={searching ? "search" : "box"} size={24} /></div>
       <h2>{searching ? "没有找到匹配的商品" : "这里还没有商品"}</h2>
       <p>{searching ? "试试其他关键词，或清空搜索条件。" : "采集的商品会显示在这里。"}</p>
     </div>
@@ -244,7 +229,7 @@ function EmptyState({ searching }: { searching: boolean }) {
 function LoadError({ detail, onRetry, isDetail = false }: { detail: string; onRetry: () => void; isDetail?: boolean }) {
   return (
     <div className="load-error" role="alert">
-      <div className="error-illustration"><Icon name="warning" size={22} /></div>
+      <div className="error-illustration"><Icon name="warning" size={24} /></div>
       <h2>{isDetail ? "商品详情暂时无法打开" : "商品暂时无法加载"}</h2>
       <p>请确认本地服务正常运行，然后重试。</p>
       <button type="button" className="primary-button" onClick={onRetry}>重新加载</button>
@@ -258,6 +243,12 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
   beginSync: () => (() => void) | undefined; syncCount: number;
   feedbackSound: boolean; setFeedbackSound: (enabled: boolean) => void;
 }) {
+  const sidebar = useDesktopSidebar();
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.classList.add("una-desktop-toolbar-document");
+    return () => root.classList.remove("una-desktop-toolbar-document");
+  }, []);
   const [section, setSection] = useState<DesktopSection>("operations");
   const [workspaceTab,setWorkspaceTab] = useState<"inbox"|"products"|"groups">("inbox");
   const inboxWorkspaceRef = useRef<HTMLDivElement>(null);
@@ -604,8 +595,8 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
   const pageNumber = Math.floor(offset / PAGE_SIZE) + 1;
 
   return (
-    <div className="app-shell desktop-shell">
-      <DesktopSidebar email={email} section={settings ? null : section}
+    <div className="app-shell desktop-shell" data-sidebar-collapsed={sidebar.collapsed} data-window-narrow={sidebar.narrow}>
+      <DesktopSidebar email={email} collapsed={sidebar.collapsed} narrow={sidebar.narrow} onToggle={sidebar.toggle} section={settings ? null : section}
         accountSelected={settings && settingsSection === "account"}
         settingsSelected={settings && settingsSection !== "account"}
         updateAvailable={Boolean(updates.update)}
@@ -615,7 +606,9 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
       <div className="desktop-content">
       <OperationFeedbackToaster sound={feedbackSound} />
       <ListingSyncMonitor />
-      <main className="main-content">
+      <DesktopToolbar pageLabel={settings ? (settingsSection === "account" ? "个人中心" : "设置") : desktopSections.find(item => item.id === section)?.label ?? "UNA Seller"}
+        onManageStores={settings && settingsSection === "stores" ? undefined : () => requestLeave(() => { setSettings(true); setSettingsSection("stores"); })}>
+      <main className="main-content" onFocusCapture={revealToolbarFocus}>
         {settings && <>
           <nav className="settings-navigation" aria-label="设置分类">
             <button type="button" aria-pressed={settingsSection === "updates"}
@@ -654,7 +647,7 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
             }
           }} />}
         </>}
-        {section === "published" ? <div hidden={settings} data-motion-view="true"><PublishedListingsPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} /></div>
+        {section === "published" ? <div hidden={settings} data-motion-view="true"><PublishedListingsPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings} /></div>
           : section === "orders" ? <div hidden={settings} data-motion-view="true"><OrdersPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings} /></div>
           : section === "operations" ? (!settings && <OperationsPage onNavigate={target => requestLeave(() => setSection(target))} />)
           : section === "afterSales" ? (!settings && <section className="desktop-module-preview">
@@ -668,7 +661,7 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
           : !settings && <>
         <div className="page-heading">
           <div><h1>工作台</h1></div>
-          {workspaceTab==="inbox" && <button type="button" className="refresh-button" onClick={reload} disabled={listLoading || draftDirty || approving} aria-label="刷新采集箱"><Icon name="refresh" size={17} /> 刷新</button>}
+          {workspaceTab==="inbox" && <button type="button" className="refresh-button" onClick={reload} disabled={listLoading || draftDirty || approving} aria-label="刷新采集箱"><Icon name="refresh" size={16} /> 刷新</button>}
         </div>
         <div className="workbench-tabs" role="tablist" aria-label="工作台分区">
           <button type="button" role="tab" aria-selected={workspaceTab==="inbox"} onClick={()=>requestLeave(()=>{setChecked(new Set());setWorkspaceTab("inbox");})}>采集箱</button>
@@ -741,8 +734,8 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
               <div className="list-footer">
                 <span>第 <MotionValue value={pageNumber} /> 页</span>
                 <div className="page-actions">
-                  <button type="button" disabled={offset === 0 || listLoading || draftDirty || approving} aria-label="上一页" onClick={() => {setChecked(new Set());setOffset((n) => Math.max(0, n - PAGE_SIZE));}}><Icon name="left" size={17} />上一页</button>
-                  <button type="button" disabled={!hasMore || listLoading || draftDirty || approving} aria-label="下一页" onClick={() => {setChecked(new Set());setOffset((n) => n + PAGE_SIZE);}}>下一页<Icon name="right" size={17} /></button>
+                  <button type="button" disabled={offset === 0 || listLoading || draftDirty || approving} aria-label="上一页" onClick={() => {setChecked(new Set());setOffset((n) => Math.max(0, n - PAGE_SIZE));}}><Icon name="left" size={16} />上一页</button>
+                  <button type="button" disabled={!hasMore || listLoading || draftDirty || approving} aria-label="下一页" onClick={() => {setChecked(new Set());setOffset((n) => n + PAGE_SIZE);}}>下一页<Icon name="right" size={16} /></button>
                 </div>
               </div>
             )}
@@ -764,6 +757,7 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
         </>}
         </>}
       </main>
+      </DesktopToolbar>
       </div>
       {leaveDialogOpen && <div className="workbench-guard-backdrop">
         <section className="workbench-guard-dialog" role="dialog" aria-modal="true" aria-labelledby="workbench-guard-title">
