@@ -1124,16 +1124,15 @@ test("DS-06B real-frame gallery auto-scroll, trusted pointer and image decoding"
       const capture=await evaluate("(()=>{const b=document.querySelector('[data-drag-source] .listing-gallery-thumb');return {captured:b.hasPointerCapture(1),connected:b.isConnected}})()");
       assert.equal(capture.connected,true,"upward pass "+(attempt+1)+" source detached");
       const lostBefore=await evaluate("window.ds06bUpwardTrace().events.filter(e=>e.type==='lostpointercapture'&&e.buttons===1).length");
+      await mouse("mouseMoved",{x:edge.x,y:edge.top},1);
       if(capture.captured){
-        await evaluate("document.querySelector('[data-drag-source] .listing-gallery-thumb').releasePointerCapture(1)");
-        await until(()=>evaluate("window.ds06bUpwardTrace().events.filter(e=>e.type==='lostpointercapture'&&e.buttons===1).length>"+lostBefore),1000,"upward pass "+(attempt+1)+" did not observe active capture loss");
+        await until(()=>evaluate("window.ds06bUpwardTrace().events.filter(e=>e.type==='lostpointercapture'&&e.buttons===1).length>"+lostBefore),1000,"upward pass "+(attempt+1)+" did not observe natural active capture loss");
       }else{
         assert.ok(lostBefore>verifiedCaptureLosses,"upward pass "+(attempt+1)+" lost capture without an active-pointer event");
       }
       const loss=await evaluate("window.ds06bUpwardTrace().events.filter(e=>e.type==='lostpointercapture'&&e.buttons===1).at(-1)");
       assert.ok(loss&&loss.buttons===1,"upward pass "+(attempt+1)+" capture loss was not while pointer remained down");
       verifiedCaptureLosses++;
-      await mouse("mouseMoved",{x:edge.x,y:edge.top},1);
       try{
         await until(async()=>await scroll()<baseline-100,4000,"upward edge scroll failed on Chromium pass "+(attempt+1));
       }catch(error){
