@@ -26,7 +26,7 @@ docker pull "$image"
 docker image inspect --format '{{json .RepoDigests}}' "$image"
 container="$(docker run -d --rm -p 127.0.0.1::9000 \
   --mount "type=bind,src=$work/certs,dst=/certs,readonly" \
-  --tmpfs /data:rw,size=256m \
+  --tmpfs /data:rw,size=2g \
   -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD \
   "$image" server /data --certs-dir /certs --address ':9000')"
 port="$(docker port "$container" 9000/tcp)"
