@@ -13,7 +13,7 @@
 
 ## UNA UI Lab（仅开发预览）
 
-在 `apps/desktop` 执行 `npm ci`、`npm run dev`，打开 http://127.0.0.1:1420/ui-lab.html 。无需启动Go API、登录或连接真实店铺；只操作虚构示例状态。可检查基础Token、按钮、表单、状态、图标、窄容器与键盘焦点/减少动效。此页面独立于正式入口，`npm run build` 不产出UI Lab；构建后可运行 `node --test tests/uiComponents.test.mjs` 验证组件和产物隔离。当前DS-04A不包含后续Tooltip/Tabs/Dialog等交互组件，不替代原生实机验收。
+在 `apps/desktop` 执行 `npm ci`、`npm run dev`，打开 http://127.0.0.1:1420/ui-lab.html 。无需启动Go API、登录或连接真实店铺；只操作虚构示例状态。可检查基础Token、按钮、表单、状态、图标、窄容器与键盘焦点/减少动效。此页面独立于正式入口，`npm run build` 不产出UI Lab；构建后可运行 `node --test tests/uiComponents.test.mjs` 验证组件和产物隔离。DS-04B新增 IconButton、Tooltip、Tabs、SegmentedControl、Dialog 与焦点管理示例：可测试悬停/聚焦、Esc、方向键及Enter/Space、草稿保留、阻止关闭与安全默认焦点。自动测试采用真实组件函数与模拟生命周期/原生API，不能替代真实WebView键盘、焦点约束、读屏、IME和DPI验收。
 
 ## Issue #14 登录说明
 
