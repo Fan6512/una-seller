@@ -26,6 +26,8 @@ Evidence method: pinned-SHA GitHub file reads and targeted source/test inspectio
 
 ## File coverage reconciliation (101/101 tracked paths classified)
 
+The 101-path manifest is a point-in-time snapshot for fixed audit baseline `7449e975`, not a permanent file-count gate. New components and other tracked files are expected to change the denominator. CI emits the current manifest and checks stylesheet coverage; a later audit must regenerate and reconcile its own pinned inventory rather than claim ongoing 101/101 coverage or require a fixed count.
+
 | Group | Count | Coverage |
 |---|---:|---|
 | Front-end source | 69 | Source read; entrypoint, pages, helper/API contracts, all 11 CSS files reviewed for design impact |
