@@ -272,6 +272,36 @@ func TestDisposableS3PrivateRoundTrip(t *testing.T) {
 	}
 	t.Log("PASS: actual successful PUT with lost response, no premature metadata, safe retry")
 
+	// Repeat the actual successful PUT with a *classified* transport loss.
+	// No metadata exists for the new owner until the retried conditional
+	// creation receives 412 and independent GET verifies exact bytes.
+	if _, err := rand.Read(nonce[:]); err != nil {
+		t.Fatal(err)
+	}
+	retryOwner := fmt.Sprintf("%x-%x-%x-%x-%x", nonce[:4], nonce[4:6], nonce[6:8], nonce[8:10], nonce[10:])
+	if _, err := tx.Exec(ctx, "INSERT INTO app.users(id) VALUES ($1::uuid)", retryOwner); err != nil {
+		t.Fatal(err)
+	}
+	retryLoss := &loseSuccessfulPutTransport{base: http.DefaultTransport, failure: io.ErrUnexpectedEOF}
+	retryAdapter, err := newS3OriginalObjects(cfg, aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+		return aws.Credentials{AccessKeyID: id, SecretAccessKey: secret}, nil
+	}), retryLoss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retryService, err := NewAssetService(tx, retryAdapter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retryAsset, err := retryService.SaveOriginal(ctx, retryOwner, bytes.NewReader(data))
+	if err != nil || !retryLoss.lost || retryAsset == "" || retryLoss.puts != 2 || retryLoss.gets != 1 {
+		t.Fatalf("classified real PUT loss recovery failed: %v", err)
+	}
+	if err := tx.QueryRow(ctx, "SELECT count(*) FROM app.media_assets WHERE owner_user_id=$1::uuid", retryOwner).Scan(&count); err != nil || count != 1 {
+		t.Fatal("classified retry did not create exactly one verified asset")
+	}
+	t.Log("PASS: classified actual successful PUT response loss retried conditionally and verified before metadata")
+
 	// Reuse the same real private S3 adapter with the actual copy worker.
 	// Source bytes are a local fixture, not a live CDN request.
 	product := seedCopyImageProduct(t, ctx, tx, owner)
@@ -339,15 +369,27 @@ func runDisposableS3Race(t *testing.T, ctx context.Context, adapter *S3OriginalO
 }
 
 type loseSuccessfulPutTransport struct {
-	base http.RoundTripper
-	lost bool
+	base    http.RoundTripper
+	lost    bool
+	failure error
+	puts    int
+	gets    int
 }
 
 func (t *loseSuccessfulPutTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	switch req.Method {
+	case http.MethodPut:
+		t.puts++
+	case http.MethodGet:
+		t.gets++
+	}
 	resp, err := t.base.RoundTrip(req)
 	if err == nil && req.Method == http.MethodPut && resp.StatusCode == http.StatusOK && !t.lost {
 		t.lost = true
 		_ = resp.Body.Close()
+		if t.failure != nil {
+			return nil, t.failure
+		}
 		return nil, errors.New("synthetic lost successful response")
 	}
 	return resp, err
