@@ -4,6 +4,8 @@
 > 依据：用户明确需求及四张智赢商品编辑窗口截图（交互/字段分类参考）；不复制第三方代码或界面。  
 > 关联：[架构基线](../architecture/FOUNDATION.md) · [领域契约](../architecture/DOMAIN_AND_EXECUTION.md) · [开发路线](../architecture/DELIVERY.md)。
 
+**2026-12-06 视觉与交互补充：** [UNA Design System V1.0](UNA-DESIGN-SYSTEM-V1.0.md) 为当前桌面视觉与交互目标规范；本文业务/数据边界继续有效，早期 UI 分区示意以新规范为准。工作台三 Tab、SKU 独立编码及末列图片、第一张主图无标记、单画布图片编辑（含 P0 局部填色/吸管）按专项实施，未实施部分不得标记完成。
+
 ## 1. 产品定位与三个区域
 
 核心业务：**采集 → AI 整理 → Mercado Libre 刊登 → 日常运营**。Amazon.com 美国站为优先商品采集来源；Mercado Libre MLM（墨西哥）、MLB（巴西）、MLA（阿根廷）是当前优先经营站点。

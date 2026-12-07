@@ -16,7 +16,7 @@
 }
 .account-field input,.account-field select {
   box-sizing:border-box; width:100%; min-width:0; height:40px; padding:0 11px;
-  border:1px solid var(--ui-outline); border-radius:8px; background:#fff;
+  border:1px solid var(--ui-control-border); border-radius:var(--ui-radius-control); background:var(--ui-surface);
   color:var(--ui-text); font-size:13px; font-weight:400;
 }
 .account-field small { color:var(--ui-muted); font-size:11px; font-weight:400; line-height:1.55; }
@@ -49,10 +49,11 @@
 .product-pricing-actions { align-items:center; margin-top:22px; }
 .product-pricing-actions>span { color:var(--ui-muted); font-size:11px; line-height:1.6; }
 .product-pricing-save {
-  border:1px solid var(--ui-accent,#2872e5); border-radius:8px; padding:9px 14px;
-  background:var(--ui-accent,#2872e5); color:#fff; font-size:12px; font-weight:650;
+  border:1px solid var(--ui-primary); border-radius:var(--ui-radius-control); padding:9px 14px;
+  background:var(--ui-primary); color:var(--ui-on-primary); font-size:12px; font-weight:650;
 }
-.product-pricing-save:disabled { opacity:.55; cursor:default; }
+.product-pricing-save:hover:not(:disabled) { background:var(--ui-primary-hover); border-color:var(--ui-primary-hover); }
+.product-pricing-save:disabled { background:var(--ui-disabled-bg); border-color:var(--ui-disabled-bg); color:var(--ui-disabled-text); cursor:default; }
 @media(max-width:760px) {
   .product-pricing-settings-grid { grid-template-columns:1fr; }
   .product-pricing-tier { grid-template-columns:1fr 1fr; }
@@ -62,11 +63,11 @@
 
 .product-pricing-tier {
   background:var(--ui-surface);
-  transition:border-color .15s ease, background .15s ease;
+  /* Interaction motion remains in motion.css; avoid a second transition system. */
 }
 .product-pricing-tier:focus-within {
-  border-color:var(--ui-accent, #2872e5);
-  background:var(--ui-elevated, #f7f8fa);
+  border-color:var(--ui-focus);
+  background:var(--ui-elevated);
 }
 .product-pricing-actions { justify-content:flex-end; }
 .product-pricing-save { min-width:112px; min-height:38px; }

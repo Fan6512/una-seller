@@ -1,3 +1,4 @@
+import Icon from "./Icon";
 import CategoryAttributesForm, { choicesFor, enumOnly, requiredAttribute, unitsFor, variantRuleEditable } from "./CategoryAttributesForm";
 import AICopyPanel from "./AICopyPanel";
 import type { ListingFields, ListingVariant } from "./listingFields";
@@ -502,8 +503,8 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
               </select>
             </label>
             <button type="button" disabled={disabled||i===0} onClick={()=>moveMain(i)}>设为主图</button>
-            <button type="button" disabled={disabled||i===0} onClick={()=>moveImage(i,i-1)} aria-label={"图片 "+(i+1)+" 前移"}>←</button>
-            <button type="button" disabled={disabled||i===images.length-1} onClick={()=>moveImage(i,i+1)} aria-label={"图片 "+(i+1)+" 后移"}>→</button>
+            <button type="button" disabled={disabled||i===0} onClick={()=>moveImage(i,i-1)} aria-label={"图片 "+(i+1)+" 前移"}><Icon name="arrowLeft" size={16}/></button>
+            <button type="button" disabled={disabled||i===images.length-1} onClick={()=>moveImage(i,i+1)} aria-label={"图片 "+(i+1)+" 后移"}><Icon name="arrowRight" size={16}/></button>
             <button type="button" disabled={disabled} onClick={()=>setEditingImage(editingImage===i?null:i)}>链接</button>
             <button type="button" disabled={disabled} onClick={()=>removeImage(i)}>删除</button>
           </div>
@@ -689,7 +690,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
                   onChange={e=>updateVariant(i,{attributes:{...v.attributes,[key]:e.target.value}})}/>
                 <button type="button" disabled={disabled} onClick={()=>{
                   const next={...v.attributes};delete next[key];updateVariant(i,{attributes:next});
-                }} aria-label={"删除变体 "+(i+1)+" 属性 "+(j+1)}>×</button>
+                }} aria-label={"删除变体 "+(i+1)+" 属性 "+(j+1)}><Icon name="close" size={14}/></button>
               </div>)}
               <button type="button" disabled={disabled||Object.keys(v.attributes).length>=12}
                 onClick={()=>{

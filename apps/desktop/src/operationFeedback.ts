@@ -62,6 +62,10 @@ export function createFeedback(render: (view: FeedbackView | null) => void, now 
     }
     start(identity, { kind, title }, true);
   }
+  // Background transitions are finite notices, never loading owners.
+  function notice(identity: Identity, kind: Exclude<FeedbackKind, "loading">, title: string, description?: string) {
+    start(identity, { kind, title, description });
+  }
   function task(identity: Identity, title: string) {
     const id = start(identity, { kind: "loading", title });
     let finished = false;
@@ -107,5 +111,5 @@ export function createFeedback(render: (view: FeedbackView | null) => void, now 
     pendingNotice = null;
     present(null);
   }
-  return { notify, task, batch, clear };
+  return { notify, notice, task, batch, clear };
 }

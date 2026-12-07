@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { recordCacheHit } from "./DevelopmentDiagnostics";
 import { cachedListingPage, cachedStores, ensureStoreConnection, invalidateListingPages, listingAccessDenied, listingErrorMessage, listStores, loadListingPage, storeRequest, watchStoreList, readableStoreError, StoreRequestError, type ListingInitializationStatus, type ListingPage, type ListingSyncTask, type Review, type StoreConnection, type StoreMarketplace } from "./stores";
 import PublishedListingView, { type PublishedViewMode } from "./PublishedListingView";
-import { listingSyncAggregateProgress, listingSyncProgress } from "./listingSyncProgress";
+import { listingSyncAggregateProgress, listingSyncPercent, listingSyncTaskPercent, listingSyncCountLabel, listingSyncScopeCounts } from "./listingSyncProgress";
 import { usePublishedDraftGuard } from "./publishedDraftGuard";
+import { DesktopToolbarScope, toolbarStoreLabel } from "./DesktopToolbar";
 
 const eligibleStores = (items: StoreConnection[]) =>
   items.filter((store) => store.status === "connected" || store.status === "token_expired");
@@ -14,6 +15,7 @@ const reviewReasons: Record<string, string> = {
   search_response_invalid: "搜索响应格式异常",
   search_identity_mismatch: "搜索归属与授权范围不一致",
   listing_scan_incomplete: "平台报告的商品总数尚未全部发现，已暂停以防漏同步",
+  listing_scan_restart_limit: "扫描游标多次过期，已暂停自动同步，可重新扫描",
 };
 function listingRetryReason(errorCode: string) {
   if (!errorCode) return "";
@@ -36,8 +38,8 @@ function message(error: unknown) {
   return readableStoreError(error, "无法读取已刊登商品");
 }
 
-export default function PublishedListingsPage({ beginSync, installingUpdate }: {
-  beginSync: BeginSync; installingUpdate: boolean;
+export default function PublishedListingsPage({ beginSync, installingUpdate, visible = true }: {
+  beginSync: BeginSync; installingUpdate: boolean; visible?: boolean;
 }) {
   const [stores, setStores] = useState(() => {
     const cached = cachedStores();
@@ -83,19 +85,21 @@ export default function PublishedListingsPage({ beginSync, installingUpdate }: {
     {stores?.length === 0 && <p className="published-empty">暂无已连接店铺。请先在店铺管理检查授权状态。</p>}
     {store && <>
       <div className="published-top-filters">
-        <label>店铺
-          <select value={store.id} onChange={(event) => { if (allowDiscard()) { setStoreId(event.target.value); setScope(""); } }}>
-            {stores?.map((item) => <option key={item.id} value={item.id}>{item.nickname || item.seller_id}</option>)}
+        <DesktopToolbarScope visible={visible}>
+        <label><span>店铺</span>
+          <select aria-label="刊登店铺" value={store.id} onChange={(event) => { if (allowDiscard()) { setStoreId(event.target.value); setScope(""); } }}>
+            {stores?.map((item) => <option key={item.id} value={item.id}>{toolbarStoreLabel(item)}</option>)}
           </select>
         </label>
-        <label>站点
-          <select value={scopeValue} onChange={(event) => { if (allowDiscard()) setScope(event.target.value); }} disabled={markets.length === 0}>
+        <label><span>站点</span>
+          <select aria-label="刊登站点和物流模式" value={scopeValue} onChange={(event) => { if (allowDiscard()) setScope(event.target.value); }} disabled={markets.length === 0}>
             {markets.map((market) => {
               const value = market.site_id + ":" + market.logistic_type;
               return <option key={value} value={value}>{SITE_LABELS[market.site_id] || market.site_id} · {market.logistic_type}</option>;
             })}
           </select>
         </label>
+        </DesktopToolbarScope>
         <span className="published-filter-hint">每个站点的数据独立显示</span>
       </div>
       <ListingInitialization key={store.id} store={store} markets={markets}
@@ -216,15 +220,8 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
           : status?.state === "retry_wait" ? "初始化等待自动重试"
             : status ? "正在初始化全店商品" : "尚未初始化";
   const aggregate = status ? listingSyncAggregateProgress(status.items) : null;
-  const scanning = aggregate?.scanning ?? false;
-  const progressValue = aggregate?.current ?? 0;
-  const progress = status
-    ? listingSyncProgress(progressValue, aggregate?.total ?? status.total, status.state === "completed")
-    : null;
-  const progressLabel = status
-    ? (scanning ? "发现 " : "处理 ") + progressValue +
-      (status.total != null && status.total > 0 ? "/" + status.total : " 件")
-    : "";
+  const progress = listingSyncPercent(aggregate?.ratio === 1 && status?.state !== "completed" ? 0.99 : aggregate?.ratio);
+  const progressLabel = aggregate ? listingSyncCountLabel(aggregate) : "";
 
   return <section className="published-sync-bar" aria-label="全店全站点初始化同步">
     <div className="published-sync-main">
@@ -234,9 +231,9 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
       </div>
       <p>{verified ? markets.length + " 个站点已验证" : "请先完成店铺站点映射验证"}</p>
       {status && <>
-        {progress && <div className="published-progress" role="progressbar" aria-label="全店初始化进度"
-          aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.percent}>
-          <span style={{ width: progress.percent + "%" }} />
+        {progress !== null && <div className="published-progress" role="progressbar" aria-label="全店初始化进度"
+          aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}>
+          <span style={{ width: progress + "%" }} />
         </div>}
         <div className="published-sync-stats">
           <span>{status.completed_scopes}/{status.total_scopes} 站点完成</span>
@@ -263,20 +260,21 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
     {error && <p role="alert">{error}</p>}
     {status?.items?.length ? <ul className="published-initialization-sites">
       {status.items.map(item => {
-        const current = item.scan_complete ? item.processed : item.discovered;
-        const itemProgress = listingSyncProgress(current, item.total, item.state === "completed");
-        const itemProgressLabel = item.scan_complete ? "处理 " + current : "发现 " + current;
+        const counts = listingSyncScopeCounts(item);
+        const current = item.scan_complete ? counts.processed : counts.discovered;
+        const itemProgress = listingSyncTaskPercent(item);
+        const itemProgressLabel = item.scan_complete ? "处理" : "发现";
         return <li key={item.id}>
           <div className="published-site-heading">
             <strong>{SITE_LABELS[item.site_id ?? ""] || item.site_id} · {item.logistic_type}</strong>
             <span>{childState(item)}</span>
           </div>
-          {itemProgress && <div className="published-progress" role="progressbar"
+          {itemProgress !== null && <div className="published-progress" role="progressbar"
             aria-label={(SITE_LABELS[item.site_id ?? ""] || item.site_id) + " 同步进度"}
-            aria-valuemin={0} aria-valuemax={100} aria-valuenow={itemProgress.percent}>
-            <span style={{ width: itemProgress.percent + "%" }} />
+            aria-valuemin={0} aria-valuemax={100} aria-valuenow={itemProgress}>
+            <span style={{ width: itemProgress + "%" }} />
           </div>}
-          <span>{itemProgressLabel} {current}{item.total != null && item.total > 0 ? "/" + item.total : " 件"} · 保存 {item.saved}
+          <span>{itemProgressLabel} {current}{counts.total !== null ? "/" + counts.total : " 件"} · 保存 {item.saved}
             {item.skipped>0 ? " · 跳过 "+item.skipped : ""}
             {item.partial>0 ? " · 部分响应 "+item.partial : ""}</span>
         </li>;
@@ -425,10 +423,12 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
     }
   }
 
+  const taskPercent = task ? listingSyncTaskPercent(task) : null;
+  const taskCounts = task ? listingSyncScopeCounts(task) : null;
   const taskActive = task?.state === "queued" || task?.state === "running" || task?.state === "retry_wait";
   const taskNeedsReview = task?.state === "needs_review";
   const canRestart = task?.state === "failed" || (taskNeedsReview &&
-    (!task?.review || task.review.reason === "listing_scan_incomplete"));
+    (!task?.review || task.review.reason === "listing_scan_incomplete" || task.review.reason === "listing_scan_restart_limit"));
 
   return <>
     <div className="published-sync-bar">
@@ -461,15 +461,15 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
         <strong>{task.state === "completed" ? "同步完成" : task.state === "failed" ? "同步失败" :
           task.state === "needs_review" ? "等待核实" : task.state === "retry_wait" ? "等待重试" :
             task.state === "queued" ? "排队中" : task.scan_complete ? "处理商品详情" : "扫描商品"}</strong>
-        <span>{task.scan_complete ? "处理 " + task.processed : "发现 " + task.discovered}
-          {task.total != null && task.total > 0 ? "/" + task.total : " 件"} · 保存 {task.saved}
+        <span>{task.scan_complete ? "处理 " + taskCounts!.processed : "发现 " + taskCounts!.discovered}
+          {taskCounts!.total !== null ? "/" + taskCounts!.total : " 件"} · 保存 {task.saved}
           {task.skipped>0 ? " · 跳过 "+task.skipped : ""}
           {task.partial>0 ? " · 部分响应 "+task.partial : ""}</span>
       </div>
-      {listingSyncProgress(task.scan_complete ? task.processed : task.discovered, task.total, task.state === "completed") && <div className="published-progress"
+      {taskPercent !== null && <div className="published-progress"
         role="progressbar" aria-label="当前站点同步进度" aria-valuemin={0} aria-valuemax={100}
-        aria-valuenow={listingSyncProgress(task.scan_complete ? task.processed : task.discovered, task.total, task.state === "completed")!.percent}>
-        <span style={{ width: listingSyncProgress(task.scan_complete ? task.processed : task.discovered, task.total, task.state === "completed")!.percent + "%" }} />
+        aria-valuenow={taskPercent}>
+        <span style={{ width: taskPercent + "%" }} />
       </div>}
       {task.state === "needs_review" && <span>{task.review?.reason ? reviewReasons[task.review.reason] ?? task.review.reason : listingErrorMessage(task.error_code)}</span>}
       {task.state === "failed" && <span>{listingErrorMessage(task.error_code)}</span>}

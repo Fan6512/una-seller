@@ -1,33 +1,39 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { listingSyncAggregateProgress, listingSyncProgress } from "../src/listingSyncProgress.ts";
+import { listingSyncAggregateProgress, listingSyncTaskPercent, listingSyncActivePhaseTitle, listingSyncCountLabel, listingSyncScopeCounts, listingSyncGroupTitle } from "../src/listingSyncProgress.ts";
 
-test("listing sync progress is accurate and bounded", () => {
-  assert.deepEqual(listingSyncProgress(25, 100), { current: 25, total: 100, percent: 25 });
-  assert.deepEqual(listingSyncProgress(120, 100), { current: 100, total: 100, percent: 99 });
-  assert.deepEqual(listingSyncProgress(100, 100, true), { current: 100, total: 100, percent: 100 });
-  assert.deepEqual(listingSyncProgress(-5, 100), { current: 0, total: 100, percent: 0 });
+test("scope counts clamp independently without mutating server data", () => {
+  const a = {state:"running", scan_complete:true, discovered:120, processed:130, total:100};
+  const b = {state:"queued", scan_complete:false, discovered:20, processed:0, total:100};
+  assert.deepEqual(listingSyncScopeCounts(a), {total:100, discovered:100, processed:100});
+  const result = listingSyncAggregateProgress([a,b]);
+  assert.equal(listingSyncCountLabel(result), "发现 120/200 · 处理 100/200");
+  assert.equal(result.ratio, .55);
+  assert.equal(a.discovered, 120);
+  assert.deepEqual(listingSyncScopeCounts({...a, total:null, scan_complete:false}), {total:null, discovered:120, processed:130});
+  assert.deepEqual(listingSyncScopeCounts({...a, total:-1}), {total:null, discovered:120, processed:130});
+  assert.deepEqual(listingSyncScopeCounts({...a, discovered:-5, processed:NaN}), {total:100, discovered:0, processed:0});
 });
-
-test("unknown or invalid totals do not invent a percentage", () => {
-  assert.equal(listingSyncProgress(12, null), null);
-  assert.equal(listingSyncProgress(12, 0), null);
-  assert.equal(listingSyncProgress(12, undefined), null);
-  assert.equal(listingSyncProgress(Number.NaN, 50), null);
+test("actual group scheduling state distinguishes queued, running, retry and review", () => {
+  const row = (state, extra={}) => ({state, scan_complete:false, discovered:0, processed:0, total:100,...extra});
+  assert.equal(listingSyncGroupTitle([row("queued")]), "商品同步任务排队中");
+  assert.equal(listingSyncGroupTitle([row("failed"),row("queued")]), "部分站点失败，其余等待执行");
+  assert.equal(listingSyncGroupTitle([row("failed"),row("running")]), "部分站点失败，其他站点继续同步");
+  assert.equal(listingSyncGroupTitle([row("failed")]), "商品后台同步失败");
+  assert.equal(listingSyncGroupTitle([row("retry_wait",{error_code:"listing_rate_limited"})]), "商品同步遇到限流，稍后自动继续");
+  assert.equal(listingSyncGroupTitle([row("needs_review")]), "部分站点等待人工核实");
+  assert.equal(listingSyncGroupTitle([row("needs_review"),row("queued")]), "部分站点待核实，其余等待执行");
+  assert.equal(listingSyncGroupTitle([row("queued"),row("running",{scan_complete:true})]), "正在处理商品详情");
 });
-
-test("an unfinished scan or processing task never reports completion", () => {
-  assert.equal(listingSyncProgress(100, 100)?.percent, 99);
-  assert.equal(listingSyncProgress(100, 100, false)?.percent, 99);
-  assert.equal(listingSyncProgress(100, 100, true)?.percent, 100);
-});
-
-test("multi-site progress uses one phase across scanning and processing scopes", () => {
+test("multi-site progress accumulates scan and detail work", () => {
   const progress = listingSyncAggregateProgress([
     { scan_complete: true, discovered: 100, processed: 1, total: 100 },
     { scan_complete: false, discovered: 80, processed: 0, total: 100 },
   ]);
-  assert.deepEqual(progress, { scanning: true, current: 180, total: 200, ratio: 0.9 });
+  assert.equal(progress.scanning, true);
+  assert.equal(progress.processing, true);
+  assert.ok(Math.abs(progress.ratio - 0.4525) < 1e-10);
+  assert.equal(listingSyncCountLabel(progress), "发现 180/200 · 处理 1/200");
 });
 
 test("aggregate progress waits for every unfinished scope to report a total", () => {
@@ -41,7 +47,7 @@ test("aggregate progress waits for every unfinished scope to report a total", ()
   assert.equal(progress.ratio, undefined);
 });
 
-test("aggregate switches to processed counts only after every site scan completes", () => {
+test("aggregate retains discovery contribution after all scans complete", () => {
   const progress = listingSyncAggregateProgress([
     { scan_complete: true, discovered: 100, processed: 35, total: 100 },
     { scan_complete: true, discovered: 80, processed: 20, total: 80 },
@@ -49,7 +55,7 @@ test("aggregate switches to processed counts only after every site scan complete
   assert.equal(progress.scanning, false);
   assert.equal(progress.current, 55);
   assert.equal(progress.total, 180);
-  assert.equal(progress.ratio, 55 / 180);
+  assert.ok(Math.abs(progress.ratio - 117.5 / 180) < 1e-10);
 });
 
 test("mixed-phase aggregate progress stays below 100 percent until the run completes", () => {
@@ -59,5 +65,59 @@ test("mixed-phase aggregate progress stays below 100 percent until the run compl
   ]);
   assert.equal(progress.scanning, true);
   assert.equal(progress.current, 200);
-  assert.equal(progress.ratio, 0.99);
+  assert.equal(progress.ratio, 0.75);
+});
+
+test("regression: aggregate progress must not fall when the last scan finishes", () => {
+  const a = { state: "running", scan_complete: true, discovered: 100, processed: 1, total: 100 };
+  const before = listingSyncAggregateProgress([a, { state: "running", scan_complete: false, discovered: 80, processed: 0, total: 100 }]);
+  const after = listingSyncAggregateProgress([a, { state: "running", scan_complete: true, discovered: 100, processed: 0, total: 100 }]);
+  assert.ok(after.ratio >= before.ratio, "phase transition must not reset overall progress");
+});
+
+test("regression: a failed incomplete scan is not an executing scan", () => {
+  const progress = listingSyncAggregateProgress([
+    { state: "running", scan_complete: true, discovered: 100, processed: 50, total: 100 },
+    { state: "failed", scan_complete: false, discovered: 60, processed: 0, total: 100 },
+  ]);
+  assert.equal(progress.scanning, false);
+});
+
+test("single scope transition preserves progress and only completion reaches 100", () => {
+  const item = { state: "running", scan_complete: false, discovered: 100, processed: 0, total: 100 };
+  assert.equal(listingSyncTaskPercent(item), 50);
+  assert.equal(listingSyncTaskPercent({ ...item, scan_complete: true }), 50);
+  assert.equal(listingSyncTaskPercent({ ...item, scan_complete: true, processed: 100 }), 99);
+  assert.equal(listingSyncTaskPercent({ ...item, state: "completed", scan_complete: true, processed: 100 }), 100);
+  assert.equal(listingSyncTaskPercent({ ...item, total: null }), null);
+});
+
+test("failed scope remains in denominator and does not set active phase", () => {
+  const progress = listingSyncAggregateProgress([
+    { state: "running", scan_complete: true, discovered: 100, processed: 50, total: 100 },
+    { state: "failed", scan_complete: false, discovered: 60, processed: 0, total: 100 },
+  ]);
+  assert.equal(progress.total, 200);
+  assert.equal(progress.processing, true);
+  assert.equal(progress.scanning, false);
+  assert.ok(Math.abs(progress.ratio - 0.525) < 1e-10);
+  assert.equal(listingSyncActivePhaseTitle(progress, true), "部分站点失败，其他站点继续同步");
+});
+
+test("review and completed scopes do not keep scanning active", () => {
+  const progress = listingSyncAggregateProgress([
+    { state: "needs_review", scan_complete: false, discovered: 60, processed: 0, total: 100 },
+    { state: "completed", scan_complete: true, discovered: 100, processed: 100, total: 100 },
+  ]);
+  assert.equal(progress.scanning, false);
+  assert.equal(progress.processing, false);
+  assert.ok(progress.ratio < 1);
+});
+
+test("empty task groups never invent an aggregate percentage", () => {
+  const progress = listingSyncAggregateProgress([]);
+  assert.equal(progress.total, null);
+  assert.equal(progress.ratio, undefined);
+  assert.equal(progress.scanning, false);
+  assert.equal(progress.processing, false);
 });
