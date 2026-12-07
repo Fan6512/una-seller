@@ -85,7 +85,7 @@ test("DS-03A uses one light-first semantic token source and separates actions fr
 test("DS-03A candidate text and control colors meet static contrast targets", () => {
   const tokens = rootTokens();
   const pairs = [
-    ["text", "surface"], ["muted", "surface"], ["muted", "elevated"], ["muted", "canvas"],
+    ["text", "surface"], ["muted", "surface"], ["muted", "elevated"], ["muted", "canvas"], ["muted", "selection"], ["muted", "hover"],
     ["neutral", "navigation"], ["neutral", "hover"], ["accent-text", "surface"],
     ["accent-text", "selection"], ["on-primary", "primary"], ["on-primary", "primary-hover"], ["on-primary", "primary-pressed"],
     ["disabled-text", "disabled-bg"], ["on-primary", "warning"],
@@ -103,7 +103,7 @@ test("DS-03A candidate text and control colors meet static contrast targets", ()
   }
 });
 test("DS-03A existing primary actions, order filters and focus use their semantic roles", () => {
-  assert.match(read("styles.css"), /\.login-submit,\s*\.primary-button,\s*\.page-actions button\.primary-action\s*\{[^}]*background:\s*var\(--ui-primary\)/);
+  assert.match(read("styles.css"), /\.login-submit,\s*\.primary-button,\s*\.page-actions button\.primary-action,\s*\.published-sync-actions button\.primary-action\s*\{[^}]*background:\s*var\(--ui-primary\)/);
   assert.match(read("styles.css"), /\.login-submit:disabled,\s*\.primary-button:disabled,[^{]*\{[^}]*background:\s*var\(--ui-disabled-bg\)/);
   assert.match(read("workbench.css"), /\.workbench-guard-actions \.workbench-guard-save\s*\{[^}]*background:\s*var\(--ui-primary\)/);
   assert.match(read("publishedListings.css"), /\.published-save-button\s*\{[^}]*background:\s*var\(--ui-primary\)/);
@@ -125,8 +125,44 @@ test("DS-02 tracked desktop inventory evidence in repository CI", { skip: proces
   assert.equal(new Set(paths).size, paths.length);
   assert.deepEqual(paths.filter(path => path.startsWith("apps/desktop/src/") && path.endsWith(".css")),
     visualStyles.map(file => "apps/desktop/src/" + file).sort(), "tracked CSS must be covered by the visual contract test");
-  // No file contents or environment values; the tracked path manifest is
-  // evidence for the audit denominator, not proof of individual review.
+  // Current tracked-path snapshot, not a fixed file-count gate or proof of review.
+  // New source files are expected; subsequent audits reconcile their own baseline.
   console.log("DS02_TRACKED_DESKTOP_COUNT=" + paths.length);
   console.log("DS02_TRACKED_DESKTOP_PATHS=" + JSON.stringify(paths));
+});
+
+test("DS-03A full-store sync action has shared default, hover, pressed and disabled styles", () => {
+  const source = read("PublishedListingsPage.tsx");
+  assert.match(source, /<div className="published-sync-actions">\s*<button className="primary-action"[^>]*onClick=\{\(\) => void start\(\)\}/);
+  // Check selector and declarations in the same rule, not just token presence.
+  const css = read("styles.css");
+  for (const [suffix, bg, fg] of [
+    ["", "primary", "on-primary"],
+    [":hover:not(:disabled)", "primary-hover", "on-primary"],
+    [":active:not(:disabled)", "primary-pressed", null],
+    [":disabled", "disabled-bg", "disabled-text"],
+  ]) {
+    const selector = ".published-sync-actions button.primary-action" + suffix;
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, selectors]) =>
+      selectors.split(",").some(value => value.trim() === selector));
+    assert.equal(rules.length, 1, selector);
+    const declarations = rules[0][2];
+    assert.ok(declarations.includes("background: var(--ui-" + bg + ")"), selector);
+    assert.ok(declarations.includes("border-color: var(--ui-" + bg + ")"), selector);
+    if (fg) assert.ok(declarations.includes("color: var(--ui-" + fg + ")"), selector);
+  }
+});
+test("DS-03A exception colors stay distinct from neutral cancellation", () => {
+  const css = read("orders.css");
+  assert.match(css, /\.orders-status\s*\{[^}]*background:\s*var\(--ui-neutral-bg\)[^}]*color:\s*var\(--ui-neutral\)/);
+  assert.match(css, /\.orders-status\.refunded,\s*\.orders-status\.logistics_exception\s*\{[^}]*background:\s*var\(--ui-danger-bg\)[^}]*color:\s*var\(--ui-danger\)/);
+  assert.doesNotMatch(css, /\.orders-status\.cancelled\s*\{/);
+});
+test("DS-03A pricing tier uses shared motion and search focus has one outline", () => {
+  assert.match(read("motion.css"), /\.product-pricing-tier,[^{]*\{[^}]*transition-property:\s*background-color,\s*border-color,[^}]*transition-duration:\s*var\(--motion-standard\)/);
+  assert.doesNotMatch(read("productPricing.css"), /\btransition\s*:/);
+  const focus = [...read("styles.css").matchAll(/\.search-box:focus-within\s*\{([^}]*)\}/g)];
+  assert.equal(focus.length, 1);
+  assert.match(focus[0][1], /outline:\s*2px solid var\(--ui-focus\)/);
+  assert.doesNotMatch(focus[0][1], /box-shadow/);
 });
