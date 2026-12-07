@@ -4,6 +4,7 @@ import Icon, { iconNames } from "./Icon";
 import { Badge, Button, Checkbox, Field, Input, NumberInput, Select, Switch } from "./ui";
 import { MotionValue } from "./motion";
 import "./styles.css";
+import "./uiLab.css";
 import "./motion.css";
 
 function UILab() {
