@@ -36,6 +36,7 @@ func (s *Service) CheckImportRootWorkerSchema(ctx context.Context) error {
  AND to_regclass('app.meli_import_root_checks_queue_id_key') IS NOT NULL
  AND to_regclass('app.meli_import_root_checks_global_due_idx') IS NOT NULL
  AND to_regclass('app.meli_import_root_checks_global_lease_idx') IS NOT NULL
+ AND to_regclass('app.meli_import_root_checks_checkpoint_at_idx') IS NOT NULL
  FROM pg_class c WHERE c.oid=to_regclass('app.meli_import_root_checks')`).Scan(&ready)
 	if err != nil {
 		return err
@@ -63,6 +64,19 @@ func (s *Service) seedDueImportRootChecks(ctx context.Context) error {
  SELECT 1 FROM app.meli_import_identities f WHERE f.owner_user_id=l.owner_user_id
  AND f.merchant_id=l.merchant_id AND f.own_product_id=l.own_product_id AND f.identity_kind='family')
  ORDER BY l.owner_user_id,l.merchant_id,l.identity_value LIMIT $1 ON CONFLICT DO NOTHING`, importRootSeedLimit)
+	return err
+}
+
+// Clear abandoned transcripts in bounded batches. Never remove a live
+// reader's checkpoint; no identity or scheduling state is changed.
+func (s *Service) pruneImportRootCheckpoints(ctx context.Context) error {
+	_, err := s.db.Exec(ctx, `WITH stale AS (
+ SELECT queue_id FROM app.meli_import_root_checks
+ WHERE checkpoint_at<=clock_timestamp()-interval '24 hours'
+ AND (state<>'checking' OR lease_until<=clock_timestamp())
+ ORDER BY checkpoint_at LIMIT $1 FOR UPDATE SKIP LOCKED
+ ) UPDATE app.meli_import_root_checks c SET read_checkpoint=NULL,checkpoint_at=NULL
+ FROM stale WHERE c.queue_id=stale.queue_id`, importRootSeedLimit)
 	return err
 }
 
@@ -115,7 +129,7 @@ func (s *Service) RunImportRootWorker(ctx context.Context, logger *log.Logger) {
 	for ctx.Err() == nil {
 		if !time.Now().Before(nextSeed) {
 			seedCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			err := s.seedDueImportRootChecks(seedCtx)
+			err := errors.Join(s.pruneImportRootCheckpoints(seedCtx), s.seedDueImportRootChecks(seedCtx))
 			cancel()
 			nextSeed = time.Now().Add(importRootSeedInterval)
 			if err != nil && ctx.Err() == nil {

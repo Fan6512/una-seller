@@ -84,6 +84,20 @@ func (s *Service) lookupSealedImportProduct(ctx context.Context, p *importPrefli
 	if err != nil {
 		return "", err
 	}
+	// An already recorded competing Legacy claim for this Family is
+	// material even though this path is read-only. Do not hide known conflicts.
+	if kind == "family" {
+		var conflict bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.meli_import_root_checks
+ WHERE owner_user_id=$1::uuid AND merchant_id=$2 AND family_id=$3 AND state='conflict')`,
+			p.owner, row.sellerID, p.source.Key.ID).Scan(&conflict)
+		if err != nil {
+			return "", err
+		}
+		if conflict {
+			return "", ErrImportIdentityConflict
+		}
+	}
 	claims, err := importSourceClaims(p.source)
 	if err != nil {
 		return "", err

@@ -28,6 +28,8 @@ ALTER TABLE app.meli_import_root_checks ADD COLUMN IF NOT EXISTS queue_id uuid N
 -- A checkpoint is a private bounded read transcript, never a commit token.
 ALTER TABLE app.meli_import_root_checks ADD COLUMN IF NOT EXISTS read_checkpoint jsonb;
 ALTER TABLE app.meli_import_root_checks ADD COLUMN IF NOT EXISTS checkpoint_at timestamptz;
+CREATE INDEX IF NOT EXISTS meli_import_root_checks_checkpoint_at_idx
+    ON app.meli_import_root_checks(checkpoint_at) WHERE checkpoint_at IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS meli_import_root_checks_queue_id_key
     ON app.meli_import_root_checks(queue_id);
 CREATE INDEX IF NOT EXISTS meli_import_root_checks_global_due_idx
