@@ -24,7 +24,9 @@ var ErrImportConversionReview = errors.New("import product data requires review"
 type importProductCandidate struct {
 	Product    collections.OwnProduct
 	Source     ImportSource
-	VariantIDs []string // source identities aligned with current draft variants
+	VariantIDs []string // transient read coordinates aligned with draft variants
+	Images     []importImageSlot
+	Review     []importConversionIssue
 }
 
 // Read only the selected authorized source. No historical identity claims or writes.
@@ -69,8 +71,7 @@ func projectImportProduct(source ImportSource) (importProductCandidate, error) {
 	default:
 		return importProductCandidate{}, ErrImportConversionReview
 	}
-	// Clone the observation so subsequent edits to the candidate cannot
-	// mutate the sealed preflight or its evidence.
+	// Clone the observation so candidate edits cannot mutate source evidence.
 	raw, err := json.Marshal(source)
 	if err != nil {
 		return importProductCandidate{}, err
@@ -210,9 +211,9 @@ func projectImportProduct(source ImportSource) (importProductCandidate, error) {
 		return importProductCandidate{}, err
 	}
 	f.SellerSKU = parentSKU
-	// The site is not proof of the language of plain_text or title. Retain
-	// the original copy in the ordinary product fields; leave language slots
-	// unset until explicit locale evidence or user editing supplies them.
+	review := []importConversionIssue{}
+	applyImportLocalizedCopy(&f, source, aliases, &review)
+	// Keep the original representative text even if its locale is unknown.
 	p := collections.OwnProduct{
 		SourcePlatform: "mercadolibre", SourceSite: chosen.Item.Site,
 		SourceURL: chosen.Item.Permalink, SourceTitle: chosen.Item.Title,
@@ -250,6 +251,10 @@ func projectImportProduct(source ImportSource) (importProductCandidate, error) {
 	slices.SortFunc(parentAttributes, func(a, b importProductAttribute) int { return strings.Compare(a.ID, b.ID) })
 	categoryAttrs := []collections.ListingCategoryAttribute{}
 	for _, attr := range parentAttributes {
+		if attr.Multi != "" || attr.Value == "" {
+			review = append(review, importConversionIssue{Code: "attribute_requires_review", Field: attr.ID, Variant: -1, Values: attr.Multi})
+			continue
+		}
 		if attr.ID == "SELLER_SKU" {
 			if f.SellerSKU != "" && f.SellerSKU != attr.Value {
 				return importProductCandidate{}, ErrImportConversionReview
@@ -261,8 +266,22 @@ func projectImportProduct(source ImportSource) (importProductCandidate, error) {
 			// Already mapped to the one dedicated package input.
 			continue
 		}
+		// Populate the existing workbench basics without losing the official
+		// value ID. Category rule validation remains a publication concern.
+		switch attr.ID {
+		case "BRAND":
+			f.Brand = attr.Value
+		case "MODEL":
+			f.Model = attr.Value
+		case "GTIN":
+			if validImportGTIN(attr.Value) {
+				f.GTIN = attr.Value
+			}
+		}
 		if category != "" {
 			categoryAttrs = append(categoryAttrs, attr.categoryField(category))
+		} else {
+			review = append(review, importConversionIssue{Code: "category_missing", Field: attr.ID, Variant: -1})
 		}
 	}
 	f.CategoryAttributes = &categoryAttrs
@@ -274,6 +293,9 @@ func projectImportProduct(source ImportSource) (importProductCandidate, error) {
 		}
 		sku := row.sku
 		if attr, ok := row.attrs["SELLER_SKU"]; ok {
+			if attr.Multi != "" || attr.Value == "" {
+				return importProductCandidate{}, ErrImportConversionReview
+			}
 			if sku != "" && sku != attr.Value {
 				return importProductCandidate{}, ErrImportConversionReview
 			}
@@ -284,12 +306,18 @@ func projectImportProduct(source ImportSource) (importProductCandidate, error) {
 		keys := slices.Sorted(maps.Keys(row.attrs))
 		for _, id := range keys {
 			attr := row.attrs[id]
+			if attr.Multi != "" || attr.Value == "" {
+				review = append(review, importConversionIssue{Code: "attribute_requires_review", Field: attr.ID, Variant: len(ids), Values: attr.Multi})
+				continue
+			}
 			if id == "SELLER_SKU" || isPackagePublicationAttribute(id) {
 				continue
 			}
 			attrs[id] = attr.Value
 			if category != "" {
 				official = append(official, attr.categoryField(category))
+			} else {
+				review = append(review, importConversionIssue{Code: "category_missing", Field: attr.ID, Variant: len(ids)})
 			}
 		}
 		variants = append(variants, collections.ListingVariant{
@@ -304,7 +332,12 @@ func projectImportProduct(source ImportSource) (importProductCandidate, error) {
 		!collections.IsPlainListingText(p.Description) || f.Validate() != nil {
 		return importProductCandidate{}, ErrImportConversionReview
 	}
-	return importProductCandidate{Product: p, Source: source, VariantIDs: ids}, nil
+	images, imageReview, err := planImportImages(source, *chosen, ids)
+	if err != nil {
+		return importProductCandidate{}, err
+	}
+	review = append(review, imageReview...)
+	return importProductCandidate{Product: p, Source: source, VariantIDs: ids, Images: images, Review: review}, nil
 }
 
 // Convert only explicitly supplied metric units using the inverse of the
@@ -322,7 +355,7 @@ func importPackageMetric(a importProductAttribute) (string, error) {
 		}
 		raw, unit = parts[0], parts[1]
 	}
-	if a.ValueID != "" || !publicationDecimal.MatchString(raw) || len(raw) > 20 {
+	if a.Multi != "" || a.ValueID != "" || !publicationDecimal.MatchString(raw) || len(raw) > 20 {
 		return "", ErrImportConversionReview
 	}
 	amount, ok := new(big.Rat).SetString(raw)
@@ -393,6 +426,9 @@ func applyImportPackageFields(f *collections.ListingFields, parent []importProdu
 
 type importProductAttribute struct {
 	ID, Value, ValueID, UnitID string
+	// Canonical JSON of explicit multi-value facts. The current workbench
+	// field is scalar; never turn multiple official values into a fake ID.
+	Multi string
 }
 
 func (a importProductAttribute) categoryField(category string) collections.ListingCategoryAttribute {
@@ -404,6 +440,15 @@ func (a importProductAttribute) categoryField(category string) collections.Listi
 type importConversionVariant struct {
 	id, sku string
 	attrs   map[string]importProductAttribute
+}
+
+type importAttributeValue struct {
+	ID     *string `json:"id"`
+	Name   *string `json:"name"`
+	Struct *struct {
+		Number json.Number `json:"number"`
+		Unit   string      `json:"unit"`
+	} `json:"struct"`
 }
 
 func importProductAttributes(raw json.RawMessage) ([]importProductAttribute, error) {
@@ -418,6 +463,7 @@ func importProductAttributes(raw json.RawMessage) ([]importProductAttribute, err
 			Number json.Number `json:"number"`
 			Unit   string      `json:"unit"`
 		} `json:"value_struct"`
+		Values []importAttributeValue `json:"values"`
 	}
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, ErrImportConversionReview
@@ -442,9 +488,55 @@ func importProductAttributes(raw json.RawMessage) ([]importProductAttribute, err
 			}
 			a.Value, a.UnitID = field.Struct.Number.String(), field.Struct.Unit
 		}
-		if strings.TrimSpace(a.Value) == "" {
-			// Missing/unrepresentable values remain in raw evidence; do not
-			// invent a value ID/name or split a multivalued attribute.
+		if len(field.Values) > 1 {
+			// Preserve each value separately in review evidence. Sorting the
+			// serialized records makes equivalent unordered sets comparable.
+			values := make([]string, 0, len(field.Values))
+			for _, value := range field.Values {
+				raw, err := json.Marshal(value)
+				if err != nil {
+					return nil, err
+				}
+				values = append(values, string(raw))
+			}
+			slices.Sort(values)
+			if len(slices.Compact(slices.Clone(values))) != len(values) {
+				return nil, ErrImportConversionReview
+			}
+			a.Multi = "[" + strings.Join(values, ",") + "]"
+			a.Value, a.ValueID, a.UnitID = "", "", ""
+		} else if len(field.Values) == 1 {
+			v := field.Values[0]
+			nested := importProductAttribute{ID: a.ID}
+			if v.ID != nil {
+				nested.ValueID = *v.ID
+			}
+			if v.Name != nil {
+				nested.Value = *v.Name
+			}
+			if v.Struct != nil {
+				if nested.ValueID != "" || v.Struct.Number == "" || v.Struct.Unit == "" {
+					return nil, ErrImportConversionReview
+				}
+				nested.Value, nested.UnitID = v.Struct.Number.String(), v.Struct.Unit
+			}
+			if (a.ValueID != "" && nested.ValueID != "" && a.ValueID != nested.ValueID) ||
+				(a.UnitID != "" && nested.UnitID != "" && a.UnitID != nested.UnitID) ||
+				(a.Value != "" && nested.Value != "" && a.Value != nested.Value &&
+					!(a.UnitID == "" && nested.UnitID != "" && a.Value == nested.Value+" "+nested.UnitID)) {
+				return nil, ErrImportConversionReview
+			}
+			if nested.ValueID != "" {
+				a.ValueID = nested.ValueID
+			}
+			if nested.Value != "" {
+				a.Value = nested.Value
+			}
+			if nested.UnitID != "" {
+				a.UnitID = nested.UnitID
+			}
+		}
+		if strings.TrimSpace(a.Value) == "" && a.ValueID == "" && a.Multi == "" {
 			continue
 		}
 		result = append(result, a)
