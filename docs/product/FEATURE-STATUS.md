@@ -51,7 +51,7 @@
 
 ## 2. 当前执行顺序
 
-**UNA Design System V1.0 / DS-01（2026-12-06 负责人确认）：** 设计讨论完成，正式规范 [UNA-DESIGN-SYSTEM-V1.0](UNA-DESIGN-SYSTEM-V1.0.md) 与 [AI 开发约束](../../AGENTS.md) 已由 [#192](https://github.com/Fan6512/una-seller/pull/192) 完成独立复审、4项P2收尾及 Squash Merge（`a3895937`）；DS-01 文档治理限定范围完成。未改变任何业务代码、生产状态或签名制品。DS-02客户端只读审计 → DS-03 Token → DS-04公共组件/UI Lab → DS-05 App Shell → DS-06业务页面 → DS-07经营可视化 → DS-08图片编辑器 → DS-09联合验收，均需逐阶段批准；现有业务ID继续跟踪，DS-02–09为专项实施包而非重复功能ID。负责人2026-12-07批准DS-01合并、DS-02只读审计及DS-03A Token基础建设；DS-02 [#193](https://github.com/Fan6512/una-seller/pull/193) Draft审计报告已补齐101/101跟踪路径（69源码、17测试、7原生、8其他；2锁文件仅元数据），设计范围静态覆盖完成，实机/性能NOT_RUN；DS-03A [#195](https://github.com/Fan6512/una-seller/pull/195) Draft（HEAD `1f2a88f8`）已提交10份CSS与现有视觉测试，统一45个语义Token，11份CSS纳入检测，CI 47721427087真实Desktop Frontend 87/87及TypeScript/Vite构建PASS，Windows 47721427084 workflow SUCCESS但原生构建跳过；两PR均待独立复审及合并审批。DS-03B–09仍待各阶段批准；不抢占既定生产部署/财务验收和开放业务PR，不移动Beta Tag、不重签、不解除OTA HOLD。
+**UNA Design System V1.0 / DS-01（2026-12-06 负责人确认）：** 设计讨论完成，正式规范 [UNA-DESIGN-SYSTEM-V1.0](UNA-DESIGN-SYSTEM-V1.0.md) 与 [AI 开发约束](../../AGENTS.md) 已由 [#192](https://github.com/Fan6512/una-seller/pull/192) 完成独立复审、4项P2收尾及 Squash Merge（`a3895937`）；DS-01 文档治理限定范围完成。未改变任何业务代码、生产状态或签名制品。DS-02客户端只读审计 → DS-03 Token → DS-04公共组件/UI Lab → DS-05 App Shell → DS-06业务页面 → DS-07经营可视化 → DS-08图片编辑器 → DS-09联合验收，均需逐阶段批准；现有业务ID继续跟踪，DS-02–09为专项实施包而非重复功能ID。负责人2026-12-07批准#193、#195按顺序Squash Merge及DS-03B实施；DS-02 [#193](https://github.com/Fan6512/una-seller/pull/193) 合并 `82193b3a`，[审计报告](../architecture/DS-02-DESKTOP-DESIGN-AUDIT-20261207.md) 固定基线101/101路径（2锁文件仅元数据）静态设计范围收口，非持续覆盖/GUI验收；DS-03A [#195](https://github.com/Fan6512/una-seller/pull/195) 合并 `bfa93d99`，最终HEAD `867421a7`，45语义Token、11份CSS检测、订单状态仅展示层调整，CI 47730025707/job 146338501151真实90/90前端测试与TypeScript/Vite构建PASS；两PR的Ready后Windows 47731694918/47731699872均SUCCESS，原生构建跳过。DS-03A开发完成、已合并，GUI/DPI/性能待验收；DS-03B图标/动效已批准开发，DS-04–09待逐阶段批准；不抢占既定生产部署/财务验收和开放业务PR，不移动Beta Tag、不重签、不解除OTA HOLD。
 
 **#182 生产 Nginx 路由修复（12-05）：** 固定 HEAD `5f8b386b` 已于15:32:52 Squash Merge为 `96788203`，15:33:39仅向实际 mkd HTTPS server 增补已审核 product-groups 路由；备份、SHA256、nginx -t及reload通过。T0/T5/T15各38项公网检查通过：集合/子路由匿名401、合法Tauri预检204/CORS正确、非法Origin403无授权CORS、相似路径404，原products/stores/collections/healthz正常。Go API PID/启动/重启次数、BPF有效挂载和其他Nginx配置保持；两店10个原任务ID未变，处理量1944→2344，dead/expired为0；未重启API、写DB、调Worker、触发Collector、改出口隔离或构建/发布客户端。**路由部署与安全验收PASS，合法会话同款组列表及GUI创建/添加/转出等真实业务仍待客户端验收**，不提前关闭WB-04/OTA HOLD。见[部署回执](../architecture/NGINX-PR182-DEPLOY-20261205.md)。
 
@@ -227,7 +227,7 @@
 
 | ID | 已完成范围 | 保留边界 |
 |---|---|---|
-| DS-01 | [#192](https://github.com/Fan6512/una-seller/pull/192) 已 Squash Merge（`a3895937`）；[设计规范](UNA-DESIGN-SYSTEM-V1.0.md)、[AI开发约束](../../AGENTS.md)、现行文档及台账完成；最终HEAD `b870337c` 的CI 47665229530、Windows 47665229613及Ready后47667496062均SUCCESS，业务构建按docs-only scope跳过。 | 仅文档治理验收完成；DS-02设计范围静态覆盖完成、报告#193待复审合并；DS-03A已批准实施，#195待复审合并；DS-03B–09未获实施批准；不代表任何UI/GUI/性能/生产验收PASS；固定Beta和OTA HOLD不变。 |
+| DS-01 | [#192](https://github.com/Fan6512/una-seller/pull/192) 已 Squash Merge（`a3895937`）；[设计规范](UNA-DESIGN-SYSTEM-V1.0.md)、[AI开发约束](../../AGENTS.md)、现行文档及台账完成；最终HEAD `b870337c` 的CI 47665229530、Windows 47665229613及Ready后47667496062均SUCCESS，业务构建按docs-only scope跳过。 | 仅文档治理验收完成；DS-02报告#193已合并、设计范围静态审计收口；DS-03A #195已合并、90/90前端测试通过，GUI未验收；DS-03B已批准实施，DS-04–09仍待批准；不代表任何UI/GUI/性能/生产验收PASS；固定Beta和OTA HOLD不变。 |
 | BASE-01 | Go + PostgreSQL 基础采集 API、去重、入库读回及按范围 CI | 不代表所有业务模块完成 |
 | AUTH-01 | Windows 登录/退出、重开恢复、双账号切换及核心数据隔离 | API 主动越权、长期 Token 续签、公开注册策略专项验证仍待安全核对 |
 | AUTH-02 | 生产只读盘点：4 条 connected/verified CBT 店铺连接，分属 2 个内部 owner，每条 5 个站点映射；本轮三店卖家授权 scopes 核验通过 | 第四条连接未纳入本轮官方授权核验；新店铺重授权、Token 自动续签未专项验收 |
@@ -333,6 +333,7 @@
 ## 6. 最近变更记录
 
 | 日期（北京时间） | 变更 |
+| 2026-12-07 | 负责人批准#193→#195 Squash Merge；合并 `82193b3a` / `bfa93d99`，两轮8项审查意见闭环，Ready后Windows检查成功；DS-02固定范围静态收口、DS-03A视觉基础已合并（90/90前端测试/构建PASS），DS-03B获准实施。原生构建按范围跳过，GUI/性能NOT_RUN，生产/签名/OTA不变。 |
 | 2026-12-07 | DS-02报告 [#193](https://github.com/Fan6512/una-seller/pull/193) 固定基线 `7449e975`，已通过#195实际CI清单补齐101/101跟踪路径（2锁文件仅元数据）；DS-03A [#195](https://github.com/Fan6512/una-seller/pull/195) HEAD `1f2a88f8`，45语义Token、10 CSS及现有测试，11份CSS检测、87/87前端测试及构建PASS；均Draft待独立复审，GUI、原生构建与性能未验收，不改业务、生产、签名及OTA。 |
 | 2026-12-07 | 负责人批准#192 Squash Merge，合并 `a3895937`；DS-01设计规范/AI开发约束/台账限定范围正式收口，87个固定ID不变；启动DS-02客户端只读审计，禁止业务代码修改、生产写入、签名及OTA变更。 |
 | 2026-12-07 | 统一后端生产部署完成：固定候选 `f0b67f4f60c0a197073cebc5d689bd9dc29d5736`，Artifact `8bf26aa6…`；2026-12-06 23:33:22启动，正式切换停机2分48秒（另有早前中止窗口）；0001–0036 Apply 2.93s、38原表36不变+2预期变化，256订单非evidence字段一致，180/181 attempt与149/149 estimate安全改绑。T+120 2026-12-07 01:33:23 PASS，未触发故障恢复。DEPLOYED_WITH_ACCEPTANCE_WARNINGS：认证态API、自然业务样本及独立凭据维护待完成；OTA HOLD，P2/P3暂缓。原始运维回执保留在受保护位置。 |
