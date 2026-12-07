@@ -1,0 +1,81 @@
+package collections
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// InsertIndependentCopy writes only an independent draft inside the caller's
+// transaction. It never promotes a SourceProduct or claims a remote identity.
+// The caller must atomically commit the task result and asset handoff.
+func InsertIndependentCopy(ctx context.Context, tx pgx.Tx, owner string, p OwnProduct) (OwnProduct, error) {
+	if !ValidUserID(owner) || p.ID != "" || p.SourceProductID != nil || p.Revision != 0 ||
+		!p.CreatedAt.IsZero() || !p.UpdatedAt.IsZero() || p.Price != nil || p.Currency != nil ||
+		p.SourcePlatform != "mercadolibre" || strings.TrimSpace(p.SourceURL) == "" ||
+		strings.TrimSpace(p.Title) == "" || utf8.RuneCountInString(p.Title) > 500 ||
+		utf8.RuneCountInString(p.Description) > 20000 || !IsPlainListingText(p.Description) ||
+		p.Notes != "" || len(p.Images) != 0 || p.ListingFields.Images != nil {
+		return OwnProduct{}, errors.New("invalid independent product copy")
+	}
+	f := p.ListingFields
+	if f.Variants == nil || len(*f.Variants) != len(p.Variants) || f.VariantIdentityVersion != 0 ||
+		f.Pricing != nil || f.PurchasePrice != "" || f.PurchaseCurrency != "" || f.TargetNetProceedsUSD != nil ||
+		f.AvailableQuantity != nil || f.DescriptionTranslation != nil {
+		return OwnProduct{}, errors.New("invalid independent copy fields")
+	}
+	for i, v := range *f.Variants {
+		if v.VariantID != "" || v.Price != "" || v.Currency != "" || v.Pricing != nil ||
+			v.PurchaseCostCNY != nil || v.TargetNetProceedsUSD != nil || v.AvailableQuantity != nil ||
+			len(v.ImageURLs) != 0 || len(p.Variants[i].ImageURLs) != 0 {
+			return OwnProduct{}, errors.New("invalid independent copy variant")
+		}
+	}
+	if err := f.Validate(); err != nil {
+		return OwnProduct{}, err
+	}
+	f.VariantIdentityVersion = 1
+	// Inventory is a local default, not the source listing quantity.
+	quantity := 99
+	f.AvailableQuantity = &quantity
+	for i := range *f.Variants {
+		(*f.Variants)[i].AvailableQuantity = &quantity
+	}
+	prepared, err := f.prepareForSave(ListingFields{})
+	if err != nil {
+		return OwnProduct{}, err
+	}
+	f, err = priceListingWithSettings(ctx, tx, owner, *prepared, ListingFields{}, false)
+	if err != nil {
+		return OwnProduct{}, err
+	}
+	if err := f.Validate(); err != nil {
+		return OwnProduct{}, err
+	}
+	p.ListingFields = f
+	bullets, err := json.Marshal(p.BulletPoints)
+	if err != nil {
+		return OwnProduct{}, err
+	}
+	variants, err := json.Marshal(p.Variants)
+	if err != nil {
+		return OwnProduct{}, err
+	}
+	fields, err := json.Marshal(f)
+	if err != nil {
+		return OwnProduct{}, err
+	}
+	err = tx.QueryRow(ctx, `INSERT INTO app.own_products
+ (owner_user_id,source_platform,source_site,source_url,source_title,title,description,category,bullet_points,variants,listing_fields)
+ VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb)
+ RETURNING id::text,revision,created_at,updated_at`, owner,p.SourcePlatform,p.SourceSite,p.SourceURL,p.SourceTitle,p.Title,p.Description,p.Category,
+		string(bullets),string(variants),string(fields)).Scan(&p.ID,&p.Revision,&p.CreatedAt,&p.UpdatedAt)
+	if err != nil {
+		return OwnProduct{}, err
+	}
+	return p,nil
+}
