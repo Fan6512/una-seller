@@ -173,13 +173,16 @@ func projectImportProduct(source ImportSource) (importProductCandidate, error) {
 					return importProductCandidate{}, err
 				}
 				for _, attr := range attrs {
-					if !isPackagePublicationAttribute(attr.ID) {
-						continue
-					}
 					if previous, ok := byID[attr.ID]; ok {
-						a, errA := importPackageMetric(previous)
-						b, errB := importPackageMetric(attr)
-						if errA != nil || errB != nil || a != b {
+						if isPackagePublicationAttribute(attr.ID) {
+							a, errA := importPackageMetric(previous)
+							b, errB := importPackageMetric(attr)
+							if errA != nil || errB != nil || a != b {
+								return importProductCandidate{}, ErrImportConversionReview
+							}
+						} else if previous != attr {
+							// Both are verified global product facts. Do not
+							// choose an arbitrary conflicting value.
 							return importProductCandidate{}, ErrImportConversionReview
 						}
 					} else {
@@ -187,7 +190,23 @@ func projectImportProduct(source ImportSource) (importProductCandidate, error) {
 					}
 				}
 			}
-			rows = append(rows, importConversionVariant{variant.UP.ID, "", byID})
+			sku := ""
+			for _, parent := range variant.Parents {
+				if len(parent.SKU) == 0 {
+					continue
+				}
+				var observed *string
+				if err := json.Unmarshal(parent.SKU, &observed); err != nil {
+					return importProductCandidate{}, ErrImportConversionReview
+				}
+				if observed != nil && *observed != "" {
+					if sku != "" && sku != *observed {
+						return importProductCandidate{}, ErrImportConversionReview
+					}
+					sku = *observed
+				}
+			}
+			rows = append(rows, importConversionVariant{variant.UP.ID, sku, byID})
 		}
 	}
 	// Deterministic representative: use an actual site permalink and its
