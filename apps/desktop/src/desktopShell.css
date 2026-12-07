@@ -16,7 +16,7 @@
   display: flex;
   flex-direction: column;
   padding: 20px 10px 13px;
-  background: #eff0f3;
+  background: var(--ui-navigation);
   border-right: 1px solid var(--ui-outline);
   color: var(--ui-text);
 }
@@ -25,16 +25,16 @@
 .desktop-sidebar-brand strong { font-size: 14px; font-weight: 600; letter-spacing: -.25px; }
 .desktop-sidebar-nav { display: flex; flex-direction: column; gap: 3px; flex: 1; min-height: 0; overflow-y: auto; }
 .desktop-nav-item, .desktop-profile, .desktop-settings-icon {
-  border: 0; background: transparent; color: #555e6b;
+  border: 0; background: transparent; color: var(--ui-muted);
   display: flex; align-items: center; text-align: left; cursor: pointer;
 }
 .desktop-nav-item { width: 100%; min-height: 38px; flex-shrink: 0; gap: 11px; padding: 8px 11px; border-radius: 7px; font-size: 13px; font-weight: 500; line-height: 1.35; white-space: nowrap; }
 .desktop-nav-item svg, .desktop-settings-icon svg { flex: none; }
-.desktop-nav-item:hover, .desktop-profile:hover, .desktop-settings-icon:hover { background: #e4e6eb; color: var(--ui-text); }
-.desktop-nav-item[aria-current="page"], .desktop-profile[aria-current="page"], .desktop-settings-icon[aria-current="page"] { background: #dde6f3; color: #285da7; }
+.desktop-nav-item:hover, .desktop-profile:hover, .desktop-settings-icon:hover { background: var(--ui-hover); color: var(--ui-text); }
+.desktop-nav-item[aria-current="page"], .desktop-profile[aria-current="page"], .desktop-settings-icon[aria-current="page"] { background: var(--ui-selection); color: var(--ui-accent-text); }
 .desktop-sidebar-footer { margin-top: auto; padding-top: 11px; border-top: 1px solid var(--ui-outline); display: flex; align-items: center; gap: 4px; min-width: 0; }
 .desktop-profile { border-radius: 9px; padding: 5px; gap: 7px; flex: 1; min-width: 0; }
-.desktop-avatar { display: grid; place-items: center; flex: 0 0 29px; width: 29px; height: 29px; border-radius: 50%; background: #e1e4eb; color: #566276; }
+.desktop-avatar { display: grid; place-items: center; flex: 0 0 29px; width: 29px; height: 29px; border-radius: 50%; background: var(--ui-hover); color: var(--ui-muted); }
 .desktop-profile-text { min-width: 0; display: grid; gap: 3px; }
 .desktop-profile-text strong { font-size: 12px; font-weight: 600; color: inherit; white-space: nowrap; }
 .desktop-profile-text small { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ui-muted); }
@@ -62,13 +62,14 @@
 .desktop-sidebar button:focus-visible { outline-offset: -2px; }
 /* Only actual connectivity failures open a compact, non-modal popup.
    No persistent indicator, no blur, no layout shift, no repeating animation. */
-.desktop-connection-alert { position: fixed; right: 20px; bottom: 20px; z-index: 40; width: min(340px, calc(100vw - var(--desktop-sidebar-width) - 32px)); padding: 16px; border: 1px solid var(--ui-outline); border-radius: 12px; background: var(--ui-surface); box-shadow: 0 6px 24px rgba(0,0,0,.09); }
+.desktop-connection-alert { position: fixed; right: 20px; bottom: 20px; z-index: 40; width: min(340px, calc(100vw - var(--desktop-sidebar-width) - 32px)); padding: 16px; border: 1px solid var(--ui-outline); border-radius: 12px; background: var(--ui-surface); box-shadow: var(--ui-shadow-popover); }
 .desktop-connection-copy strong { font-size: 14px; color: var(--ui-text); }
 .desktop-connection-copy p { margin: 8px 0 14px; font-size: 12px; color: var(--ui-muted); line-height: 1.6; overflow-wrap: anywhere; }
 .desktop-connection-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .desktop-alert-dismiss, .desktop-alert-action { border: 0; border-radius: 7px; padding: 7px 11px; font-size: 12px; }
 .desktop-alert-dismiss { background: var(--ui-elevated); color: var(--ui-text); }
-.desktop-alert-action { background: var(--ui-accent); color: white; }
+.desktop-alert-action { background: var(--ui-primary); color: var(--ui-on-primary); }
+.desktop-alert-action:hover:not(:disabled) { background: var(--ui-primary-hover); }
 
 /* Ding is a top-layer popover but inherits the shell's responsive width.
    Center in the business pane, never the full application window. */
