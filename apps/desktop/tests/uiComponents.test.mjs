@@ -302,6 +302,14 @@ test("DS-04B IconButton accessible label, native click/disabled/loading and fixe
   const id = html.match(/aria-describedby="([^"]+)"/)[1];
   assert.ok(html.includes('id="' + id + '" role="tooltip"'));
   assert.ok(html.includes("刷新虚构数据"));
+  const described = markup(interactions.IconButton, { icon: "refresh", label: "刷新", "aria-describedby": "existing other existing" });
+  const ids = described.match(/aria-describedby="([^"]+)"/)[1].split(" ");
+  assert.deepEqual(ids.slice(0, 2), ["existing", "other"]);
+  assert.equal(ids.length, 3);
+  const generic = renderToStaticMarkup(h(interactions.Tooltip, { text: "通用提示", describedBy: "cell-hint" },
+    binding => h("span", { ...binding, tabIndex: 0 }, "表格内容")));
+  assert.match(generic, /aria-describedby="cell-hint [^"]+"/);
+  assert.match(generic, /表格内容/);
   const click = () => {};
   const wrapped = interactions.IconButton({ icon: "close", label: "关闭", loading: true, onClick: click });
   const button = wrapped.props.children({ ref: { current: null }, "aria-describedby": "hint" });
@@ -320,6 +328,9 @@ test("DS-04B Tooltip geometry clamps and flips; offscreen anchor hides", () => {
   assert.deepEqual(interactions.tooltipPosition(rect(0, 20), box, view), { left: 8, top: 58, ready: true });
   assert.deepEqual(interactions.tooltipPosition(rect(288, 168), box, view), { left: 212, top: 132, ready: true });
   assert.equal(interactions.tooltipPosition(rect(400, 20), box, view), null);
+  assert.equal(interactions.tooltipPosition(rect(40, 20), { width: 400, height: 30 }, view), null);
+  assert.equal(interactions.tooltipPosition(rect(40, 20), { width: 100, height: 300 }, view), null);
+  assert.equal(interactions.tooltipPosition(rect(40, 80), { width: 100, height: 90 }, view), null, "do not cover anchor when neither side fits");
   const offset = { left: 40, top: 50, right: 240, bottom: 250, width: 200, height: 200 };
   assert.deepEqual(interactions.tooltipPosition(rect(40, 60), box, offset), { left: 48, top: 98, ready: true });
 });
@@ -399,13 +410,13 @@ test("DS-04B Tooltip delay, escape, hover bridge and cleanup execute real handle
   anchor(tree).props.onFocus();
   tree = render();
   let prevented = false;
-  listeners.get("keydown")({ key: "Escape", isComposing: false, preventDefault() { prevented = true; } });
+  listeners.get("keydown")({ key: "Escape", isComposing: false, preventDefault() { prevented = true; }, stopPropagation() {} });
   tree = render();
   assert.equal(prevented, true);
   assert.equal(timers.size, 0, "escape cancels pending reveal");
   assert.equal(bubble(tree), undefined);
   anchor(tree).props.onBlur();
-  runTimer(150);
+  assert.equal(timers.size, 0);
   tree = render();
   anchor(tree).props.onFocus();
   render();
@@ -489,7 +500,7 @@ test("DS-04B Dialog native modal lifecycle, safe focus, close guard and unsuppor
   doc.activeElement = trigger;
   const api = loadInteractions({ react: life.react, globals: { document: doc, HTMLElement: Element, HTMLFormElement: Form } });
   const props = { title: "确认", description: "仅示例", children: "内容",
-    onRequestClose: () => counts.request++, onUnavailable: () => counts.unavailable++,
+    onRequestClose: () => counts.request++, onUnavailable: () => counts.unavailable++, onCloseFailure: error => assert.fail(String(error)),
     initialFocusRef: { current: cancel }, returnFocusRef: { current: trigger } };
   const render = (open, closeDisabled = false) => life.render(() => api.Dialog({ ...props, open, closeDisabled }), tree => {
     tree.props.ref.current = node;
@@ -535,7 +546,243 @@ test("DS-04B styles consume defined tokens and preserve modal/motion boundaries"
   for (const [, name] of css.matchAll(/var\((--ui-[\w-]+)\)/g)) assert.ok(tokens.includes(name + ":"), name);
   assert.match(css, /\.una-tab-panel\[hidden\]\s*\{\s*display:\s*none/);
   assert.match(css, /\.una-segment input:focus-visible \+ span/);
-  assert.match(motion, /dialog\.una-dialog\[open\]\s*\{[^}]*animation:\s*una-dialog-in/);
+  assert.match(motion, /dialog\.una-dialog\[open\]\s*\{[^}]*animation:\s*una-feedback-in/);
+  assert.match(motion, /dialog\.una-dialog\[open\]::backdrop\s*\{[^}]*animation:\s*una-backdrop-in/);
+  assert.match(motion, /@keyframes una-backdrop-in\s*\{\s*from\s*\{\s*opacity:\s*0;\s*\}\s*to\s*\{\s*opacity:\s*\.35;\s*\}/);
   assert.match(css, /\.una-dialog::backdrop\s*\{[^}]*opacity:\s*\.35/);
   assert.doesNotMatch(css, /\b(?:transition|animation)\s*:/);
+});
+
+
+test("DS-04B Tooltip active DOM lifecycle tracks movement, viewport, portal, cleanup and escape gap", () => {
+  const life = lifecycle(), timers = new Map(), frames = new Map(), portals = [];
+  let seq = 0, observer, hidden = false, connected = true, inDialog = false;
+  const rect = (left, top, width = 32, height = 32) => ({ left, top, right: left + width, bottom: top + height, width, height });
+  let triggerRect = rect(30, 30), bubbleRect = rect(0, 0, 100, 30);
+  const events = () => {
+    const handlers = new Map();
+    return {
+      handlers,
+      addEventListener(type, fn, capture = false) { handlers.set(type + ":" + capture, fn); },
+      removeEventListener(type, fn, capture = false) { assert.equal(handlers.get(type + ":" + capture), fn); handlers.delete(type + ":" + capture); },
+      fire(type, event, capture = false) { handlers.get(type + ":" + capture)?.(event); },
+    };
+  };
+  const dialog = { open: true };
+  const doc = { ...events(), body: {}, documentElement: { clientWidth: 320, clientHeight: 200 } };
+  const viewport = { ...events(), offsetLeft: 0, offsetTop: 0, width: 320, height: 200 };
+  const win = { ...events(), visualViewport: viewport,
+    requestAnimationFrame(fn) { frames.set(++seq, fn); return seq; },
+    cancelAnimationFrame(id) { frames.delete(id); } };
+  const trigger = {
+    get isConnected() { return connected; },
+    getClientRects: () => hidden ? [] : [triggerRect],
+    getBoundingClientRect: () => triggerRect,
+    closest: selector => inDialog && (selector === "dialog" || dialog.open) ? dialog : null,
+  };
+  const tip = { style: {}, getBoundingClientRect: () => bubbleRect };
+  class Observer {
+    constructor(fn) { this.fn = fn; this.targets = []; this.disconnected = false; observer = this; }
+    observe(target) { this.targets.push(target); }
+    disconnect() { this.disconnected = true; }
+  }
+  const api = loadInteractions({ react: life.react, portal: (node, host) => { portals.push(host); return node; },
+    globals: { document: doc, window: win, ResizeObserver: Observer,
+      setTimeout(fn, delay) { timers.set(++seq, { fn, delay }); return seq; },
+      clearTimeout(id) { timers.delete(id); } } });
+  const anchor = tree => descendants(tree, n => n.props.className === "una-tooltip-anchor")[0];
+  const bubble = tree => descendants(tree, n => n.props.className === "una-tooltip-bubble")[0];
+  const render = () => life.render(() => api.Tooltip({ text: "短提示", children: binding => h("span", { ...binding, tabIndex: 0 }, "操作") }), tree => {
+    descendants(tree, n => n.type === "span" && n.props["aria-describedby"])[0].props.ref.current = trigger;
+    if (bubble(tree)) bubble(tree).props.ref.current = tip;
+  });
+  const runTimer = delay => {
+    const [id, item] = [...timers.entries()].find(([, item]) => item.delay === delay);
+    timers.delete(id); item.fn();
+  };
+  const runFrame = () => {
+    const [id, fn] = [...frames.entries()][0];
+    frames.delete(id); fn();
+  };
+  function show() {
+    let tree = render();
+    anchor(tree).props.onPointerEnter({ pointerType: "mouse" });
+    render(); runTimer(400); render();
+    tree = render();
+    assert.ok(bubble(tree));
+    assert.equal(bubble(tree).props.style.visibility, "visible");
+    assert.equal(doc.handlers.size, 1);
+    assert.equal(win.handlers.size, 2);
+    assert.equal(viewport.handlers.size, 2);
+    assert.deepEqual(observer.targets, [trigger, tip]);
+    assert.equal(frames.size, 1);
+    return tree;
+  }
+  function clean() {
+    assert.equal(timers.size, 0);
+    assert.equal(frames.size, 0);
+    assert.equal(doc.handlers.size, 0);
+    assert.equal(win.handlers.size, 0);
+    assert.equal(viewport.handlers.size, 0);
+    assert.equal(observer.disconnected, true);
+  }
+  let tree = show();
+  assert.equal(portals.at(-1), doc.body);
+  assert.equal(bubble(tree).props.style.top, 68);
+  assert.equal(tip.style.maxWidth, "280px");
+  triggerRect = rect(120, 60);
+  runFrame();
+  tree = render();
+  assert.equal(bubble(tree).props.style.top, 98, "pure layout shift");
+  triggerRect = rect(120, 80);
+  win.fire("scroll", undefined, true);
+  tree = render();
+  assert.equal(bubble(tree).props.style.top, 118);
+  bubbleRect = rect(0, 0, 130, 60);
+  observer.fn();
+  tree = render();
+  assert.equal(bubble(tree).props.style.left, 71);
+  viewport.width = 200;
+  viewport.fire("resize");
+  tree = render();
+  assert.equal(tip.style.maxWidth, "184px");
+  viewport.offsetLeft = 20;
+  viewport.fire("scroll");
+  tree = render();
+  assert.ok(bubble(tree).props.style.left >= 28);
+  anchor(tree).props.onPointerLeave();
+  let prevented = 0, stopped = 0;
+  const esc = { key: "Escape", isComposing: false, preventDefault() { prevented++; }, stopPropagation() { stopped++; } };
+  const oldEscape = doc.handlers.get("keydown:true");
+  doc.fire("keydown", { ...esc, isComposing: true }, true);
+  assert.equal(prevented, 0);
+  doc.fire("keydown", esc, true);
+  tree = render();
+  assert.equal(prevented, 1);
+  assert.equal(stopped, 1);
+  assert.equal(bubble(tree), undefined);
+  oldEscape(esc);
+  assert.equal(prevented, 1, "stale listener cannot consume second Escape");
+  clean();
+
+  // Release the previous activation and verify a dialog host and close.
+  anchor(tree).props.onPointerLeave();
+  render();
+  inDialog = true;
+  tree = show();
+  assert.equal(portals.at(-1), dialog);
+  dialog.open = false;
+  runFrame();
+  tree = render();
+  assert.equal(bubble(tree), undefined);
+  clean();
+  anchor(tree).props.onPointerLeave(); render();
+  inDialog = false; dialog.open = true;
+  tree = show();
+  hidden = true;
+  runFrame();
+  tree = render();
+  assert.equal(bubble(tree), undefined);
+  clean();
+  anchor(tree).props.onPointerLeave(); render();
+  hidden = false;
+  tree = show();
+  connected = false;
+  runFrame();
+  tree = render();
+  assert.equal(bubble(tree), undefined);
+  clean();
+  anchor(tree).props.onPointerLeave(); render();
+  connected = true;
+  tree = show();
+  bubbleRect = rect(0, 0, 100, 400);
+  observer.fn();
+  tree = render();
+  assert.equal(bubble(tree), undefined);
+  clean();
+  anchor(tree).props.onPointerLeave(); render();
+  bubbleRect = rect(0, 0, 100, 30);
+  show();
+  life.unmount();
+  clean();
+});
+
+test("DS-04B Tabs invalid and disabled selections expose recovery without changing owner value", () => {
+  const life = lifecycle(), changed = [], api = loadInteractions({ react: life.react });
+  const items = [{ id: "a", label: "基本", panel: "草稿", panelTabStop: false }, { id: "b", label: "禁用", disabled: true, panel: "敏感面板" },
+    { id: "c", label: "图片", panel: "图片" }];
+  const render = (value, choices = items) => life.render(() => api.Tabs({ label: "编辑", value, items: choices, onChange: v => changed.push(v) }));
+  const panels = tree => descendants(tree, n => n.props.role === "tabpanel");
+  const status = tree => descendants(tree, n => n.props.role === "status")[0];
+  let tree = render("a");
+  assert.equal(panels(tree)[0].props.tabIndex, undefined);
+  assert.equal(status(tree), undefined);
+  tree = render("c");
+  assert.equal(panels(tree)[2].props.tabIndex, 0);
+  for (const value of ["b", "missing"]) {
+    tree = render(value);
+    assert.ok(panels(tree).every(n => n.props.hidden));
+    assert.ok(status(tree));
+    assert.equal(descendants(tree, n => n.props.role === "tab" && n.props.tabIndex === 0).length, 1);
+    assert.equal(changed.length, 0);
+  }
+  tree = render("c", items.map(item => ({ ...item, disabled: true })));
+  assert.ok(panels(tree).every(n => n.props.hidden));
+  assert.equal(descendants(tree, n => n.props.role === "tab" && n.props.tabIndex === 0).length, 0);
+  assert.equal(status(tree).props.children[0].props.children, "没有可用分区");
+  assert.deepEqual(changed, []);
+});
+
+test("DS-04B Dialog distinguishes failed open, failed focus and failed native close", () => {
+  for (const mode of ["show", "restore", "safe-focus", "close-throws", "close-noop", "retry"]) {
+    const life = lifecycle(), doc = {}, failures = [], calls = [];
+    class Element {
+      isConnected = true;
+      matches() { return false; }
+      closest() { return null; }
+      focus() { doc.activeElement = this; }
+    }
+    const trigger = new Element(), heading = new Element();
+    if (mode === "restore") trigger.focus = () => { throw Error("restore failure"); };
+    if (mode === "safe-focus" || mode === "retry") heading.focus = () => { throw Error("heading failure"); };
+    let failClose = mode === "close-throws" || mode === "close-noop" || mode === "retry";
+    doc.activeElement = trigger;
+    const node = { open: false, contains: () => false,
+      showModal() { if (mode === "show" || mode === "restore") throw Error("open failure"); this.open = true; },
+      close() { if (failClose) { if (mode !== "close-noop") throw Error("close failure"); return; } this.open = false; } };
+    const api = loadInteractions({ react: life.react, globals: { document: doc, HTMLElement: Element } });
+    const props = { title: "确认", children: "内容", returnFocusRef: { current: trigger }, onRequestClose() {},
+      onUnavailable: () => calls.push("unavailable"), onCloseFailure: error => failures.push(error) };
+    const render = open => life.render(() => api.Dialog({ ...props, open }), tree => {
+      tree.props.ref.current = node;
+      descendants(tree, n => n.type === "h2")[0].props.ref.current = heading;
+    });
+    render(true);
+    if (["show", "restore", "safe-focus"].includes(mode)) {
+      assert.equal(node.open, false, mode);
+      assert.deepEqual(calls, ["unavailable"], mode);
+      assert.equal(failures.length, 0, mode);
+    } else if (mode === "retry") {
+      assert.equal(node.open, true);
+      assert.deepEqual(calls, []);
+      assert.equal(failures.length, 1);
+      failClose = false;
+      life.unmount();
+      assert.equal(node.open, false);
+      assert.equal(doc.activeElement, trigger);
+    } else {
+      assert.equal(node.open, true);
+      render(false);
+      assert.equal(node.open, true);
+      assert.equal(failures.length, 1);
+      assert.deepEqual(calls, []);
+      assert.equal(doc.activeElement, heading, "do not claim focus restored while still open");
+      failClose = false;
+      render(true);
+      render(false);
+      assert.equal(node.open, false);
+      assert.equal(doc.activeElement, trigger);
+      assert.equal(failures.length, 1);
+    }
+  }
 });
