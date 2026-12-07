@@ -123,7 +123,8 @@
 .orders-status { display: inline-flex; align-items: center; white-space: nowrap; border-radius: 5px;
   padding: 3px 8px; font-size: 11px; background: var(--ui-neutral-bg); color: var(--ui-neutral); font-weight: 650; }
 .orders-status.paid { background: var(--ui-success-bg); color: var(--ui-success); }
-.orders-status.cancelled { background: var(--ui-neutral-bg); color: var(--ui-neutral); }
+/* Cancelled/purchased/unknown inherit the neutral base; labels remain distinct. */
+.orders-status.refunded, .orders-status.logistics_exception { background: var(--ui-danger-bg); color: var(--ui-danger); }
 .orders-tracking { display: block; max-width: 118px; overflow-wrap: anywhere; font-size: 11px; color: #485971; }
 .orders-tracking small { display: block; color: #929fac; font-size: 10px; }
 .orders-muted { color: var(--order-muted); font-size: 11px; }
