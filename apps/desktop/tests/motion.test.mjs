@@ -3,6 +3,11 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { compileFunction } from "node:vm";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
 const read = file => readFileSync(new URL("../src/" + file, import.meta.url), "utf8");
 test("motion tokens and reduced motion are shared and loaded after workbench styles", () => {
   const css = read("motion.css");
@@ -165,4 +170,59 @@ test("DS-03A pricing tier uses shared motion and search focus has one outline", 
   assert.equal(focus.length, 1);
   assert.match(focus[0][1], /outline:\s*2px solid var\(--ui-focus\)/);
   assert.doesNotMatch(focus[0][1], /box-shadow/);
+});
+
+
+// DS-03B: render the actual typed icon module with the existing React/TS
+// toolchain; this checks output semantics without claiming native GUI coverage.
+test("DS-03B shared SVG icons render decorative currentColor line artwork at approved sizes", () => {
+  const output = ts.transpileModule(read("Icon.tsx"), {
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const exports = {};
+  compileFunction(output, ["require", "exports"])(createRequire(import.meta.url), exports);
+  const names = ["search", "refresh", "box", "image", "external", "left", "right",
+    "arrowLeft", "arrowRight", "close", "warning", "operations", "collections",
+    "orders", "afterSales", "account", "settings"];
+  for (const name of names) {
+    for (const size of [14, 16, 18, 20, 24]) {
+      const markup = renderToStaticMarkup(createElement(exports.default, { name, size }));
+      assert.ok(markup.startsWith("<svg "), name);
+      for (const expected of ['width="' + size + '"', 'height="' + size + '"',
+        'viewBox="0 0 24 24"', 'fill="none"', 'stroke="currentColor"',
+        'stroke-width="1.8"', 'stroke-linecap="round"', 'stroke-linejoin="round"',
+        'aria-hidden="true"', 'focusable="false"']) assert.ok(markup.includes(expected), name + ": " + expected);
+      assert.match(markup, /<(?:path|circle|rect)\b/, name);
+      assert.doesNotMatch(markup, /<title|<script|<image|href=|tabindex=/i);
+    }
+  }
+});
+test("DS-03B existing shell and editor icons share one renderer and keep accessible controls", () => {
+  for (const file of ["App.tsx", "DesktopSidebar.tsx", "ListingFieldsEditor.tsx", "PublishedListingView.tsx", "OrdersPage.tsx"]) {
+    const source = read(file);
+    assert.match(source, /import Icon from "\.\/Icon"/, file);
+    assert.doesNotMatch(source, /<svg\b|function (?:NavIcon|Icon)\(/, file);
+    for (const [, size] of source.matchAll(/<Icon\b[^>]*size=\{(\d+)\}/g)) {
+      assert.ok([14, 16, 18, 20, 24].includes(Number(size)), file + ": " + size);
+    }
+  }
+  assert.match(read("DesktopSidebar.tsx"), /aria-label=\{item\.label\}[\s\S]*?<Icon name=\{item\.id === "published" \? "box" : item\.id\}/);
+  assert.match(read("OrdersPage.tsx"), /aria-label="关闭订单详情" onClick=\{closeOrder\}><Icon name="close"/);
+  assert.match(read("OrdersPage.tsx"), /aria-label="关闭采购关联"[^>]*onClick=\{closePurchase\}><Icon name="close"/);
+  assert.match(read("ListingFieldsEditor.tsx"), /aria-label=\{"图片 "\+\(i\+1\)\+" 前移"\}><Icon name="arrowLeft"/);
+  assert.match(read("ListingFieldsEditor.tsx"), /aria-label=\{"图片 "\+\(i\+1\)\+" 后移"\}><Icon name="arrowRight"/);
+  assert.match(read("styles.css"), /\.una-icon\s*\{[^}]*flex:\s*none;[^}]*vertical-align:\s*middle/);
+});
+test("DS-03B reduced motion covers modal backdrop and optional WebView animation APIs", () => {
+  const css = read("motion.css");
+  assert.match(css, /--motion-hover:\s*120ms/);
+  assert.match(css, /:hover:not\(:active\):not\(:disabled\)\s*\{[^}]*transition-duration:\s*var\(--motion-hover\)/);
+  assert.match(css, /prefers-reduced-motion:\s*reduce[\s\S]*dialog::backdrop\s*\{[^}]*animation:\s*none\s*!important/);
+  assert.doesNotMatch(css, /\*::after,\s*dialog::backdrop/);
+  const source = read("motion.tsx");
+  assert.match(source, /typeof window\.matchMedia !== "function"/);
+  assert.match(source, /!preference \|\| preference\.matches/);
+  assert.match(source, /media\.addListener\(stop\)/);
+  assert.match(source, /media\.removeListener\(stop\)/);
+  assert.match(source, /try\s*\{[\s\S]*node\.animate\([\s\S]*\}\s*catch\s*\{/);
 });
