@@ -46,6 +46,9 @@ expect 'deploy/una-seller/desktop.env.example' $'backend=true\ndesktop=false\nex
 expect $'apps/desktop/src-tauri/src/lib.rs\napps/desktop/src-tauri/tauri.conf.json' $'backend=false\ndesktop=true\nextension=false\npersistence=false\nwindows=true\nwindows_mode=test_nsis'
 expect $'apps/desktop/src-tauri/src/lib.rs\n.github/workflows/windows-desktop.yml' $'backend=true\ndesktop=true\nextension=true\npersistence=false\nwindows=true\nwindows_mode=signed_smoke'
 
+expect 'backend/internal/media/copy_worker.go' $'backend=true\ndesktop=false\nextension=false\npersistence=true\nwindows=false\nwindows_mode=none'
+expect 'backend/internal/media/copy_worker_committed_test.go' $'backend=true\ndesktop=false\nextension=false\npersistence=true\nwindows=false\nwindows_mode=none'
+
 expect 'backend/cmd/api/main.go' $'backend=true\ndesktop=false\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
 
 printf '%d scope checks PASS (both invocation forms)\n' "$checks"
