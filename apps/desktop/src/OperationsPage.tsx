@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { storeRequest } from "./stores";
 import "./operations.css";
+import { DesktopToolbarScope } from "./DesktopToolbar";
 import { messageCardDisplay, type MessageMetric } from "./operationsMessageDisplay";
 import { operationsFinancialCards } from "./operationsFinancialDisplay";
 
@@ -146,8 +147,10 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
     </div>
     <div className="operations-filter-row">
       <div className="operations-filters">
-        <label>店铺 <select value={scope} onChange={e => { setScope(e.target.value); setSite(""); }}><option value="">全部店铺</option>{stores.map(s => <option key={s.store_id} value={s.store_id}>{s.nickname || "店铺"}</option>)}</select></label>
-        <label>站点 <select value={site} onChange={e => setSite(e.target.value)}><option value="">全部站点</option>{sites.map(s => <option key={s} value={s}>{SITE_NAMES[s] ?? s}</option>)}</select></label>
+        <DesktopToolbarScope>
+        <label><span>店铺</span> <select aria-label="运营店铺" value={scope} onChange={e => { setScope(e.target.value); setSite(""); }}><option value="">全部店铺</option>{stores.map(s => <option key={s.store_id} value={s.store_id}>{s.nickname || "店铺"}</option>)}</select></label>
+        <label><span>站点</span> <select aria-label="运营站点" value={site} onChange={e => setSite(e.target.value)}><option value="">全部站点</option>{sites.map(s => <option key={s} value={s}>{SITE_NAMES[s] ?? s}</option>)}</select></label>
+        </DesktopToolbarScope>
       </div>
     </div>
     {error && <p role="alert" className="operations-error">{error}{currentRows ? " 保留上次读取的摘要。" : ""}</p>}

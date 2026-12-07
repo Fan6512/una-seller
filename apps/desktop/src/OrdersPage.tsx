@@ -12,6 +12,7 @@ import { loadPurchase, savePurchase, type OrderPurchase } from "./orderPurchases
 import OrderProfitCard from "./OrderProfitCard";
 import TranslatedOrderTitle, { useOrderTitleTranslations } from "./TranslatedOrderTitle";
 import { useOperationFeedback } from "./operationFeedbackContext";
+import { DesktopToolbarScope, toolbarStoreLabel } from "./DesktopToolbar";
 import "./orders.css";
 
 const PAGE_SIZE = 20;
@@ -190,23 +191,43 @@ export default function OrdersPage({ beginSync, installingUpdate, visible = true
     ? { storeId: store.id, site: selectedMarket.site_id, logistic: selectedMarket.logistic_type } : null,
     [store?.id, selectedMarket?.site_id, selectedMarket?.logistic_type]);
 
-  return <ScopedOrders key={JSON.stringify([scope, selectedMarket?.user_id, scopeKey, allStores])}
+  // Keep native scope controls outside the keyed data subtree. Switching a
+  // scope must abort the old business work without destroying keyboard focus.
+  const storeFilter = allStores ? "all" : store?.id ?? "";
+  return <>
+    <DesktopToolbarScope visible={visible} inlineClassName="orders-filters orders-scope-inline">
+      <label><span>店铺</span>
+        <select aria-label="订单店铺" value={storeFilter} onChange={(event) => { const id = event.target.value; setStoreChoice(id); setScopeChoice(id === "all" ? "all" : ""); }}>
+          {availableStores.length > 1 && <option value="all">所有店铺</option>}
+          {availableStores.map((item) => <option key={item.id} value={item.id}>{toolbarStoreLabel(item)}</option>)}
+        </select>
+      </label>
+      <label><span>站点 / 物流模式</span>
+        <select aria-label="站点和物流模式" value={scopeKey} onChange={(event) => setScopeChoice(event.target.value)}>
+          {marketplaces.length > 0 && <option value="all">所有站点</option>}
+          {marketplaces.map((market) => <option key={market.site_id + market.logistic_type} value={market.site_id + "|" + market.logistic_type}>
+            {(SITE_NAMES[market.site_id] ?? market.site_id) + " · " + logisticLabel(market.logistic_type)}
+          </option>)}
+        </select>
+      </label>
+    </DesktopToolbarScope>
+    <ScopedOrders key={JSON.stringify([scope, selectedMarket?.user_id, scopeKey, allStores])}
     scope={scope} scopeKey={scopeKey} store={store} stores={availableStores} storeError={storeError}
     statusFilter={statusFilter} setStatusFilter={setStatusFilter}
     searchText={searchText} setSearchText={setSearchText} activeQuery={activeQuery} setActiveQuery={setActiveQuery}
-    storeFilter={allStores ? "all" : store?.id ?? ""}
+    storeFilter={storeFilter}
     siteFilter={scopeKey === "all" ? "*" : selectedMarket?.site_id ?? "*"}
     logisticFilter={scopeKey === "all" ? "*" : selectedMarket?.logistic_type ?? "*"}
     marketplaces={marketplaces}
-    selectStore={(id) => { setStoreChoice(id); setScopeChoice(id === "all" ? "all" : ""); }}
     selectScope={setScopeChoice}
     beginSync={beginSync} installingUpdate={installingUpdate} visible={visible}
-    reloadStores={reloadStores} />;
+    reloadStores={reloadStores} />
+  </>;
 }
 
 function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter, setStatusFilter,
   searchText, setSearchText, activeQuery, setActiveQuery, storeFilter, siteFilter, logisticFilter, marketplaces,
-  selectStore, selectScope, beginSync, installingUpdate, visible, reloadStores }: {
+  selectScope, beginSync, installingUpdate, visible, reloadStores }: {
   scope: OrderScope | null;
   scopeKey: string;
   store: StoreConnection | undefined;
@@ -222,7 +243,6 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   siteFilter: string;
   logisticFilter: string;
   marketplaces: StoreConnection["marketplaces"];
-  selectStore: (id: string) => void;
   selectScope: (key: string) => void;
   beginSync: BeginSync;
   installingUpdate: boolean;
@@ -1013,21 +1033,6 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
       </p>}
       {scope && !canSync && !installingUpdate && <p className="orders-filter-note" role="status">{disabledReason}</p>}
       <div className="orders-filters">
-        <label>店铺
-          <select aria-label="订单店铺" value={storeFilter} onChange={(event) => selectStore(event.target.value)}>
-            {stores.length > 1 && <option value="all">所有店铺</option>}
-            {stores.map((item) => <option key={item.id} value={item.id}>{item.nickname || item.seller_id}</option>)}
-          </select>
-        </label>
-        <label>站点 / 物流模式
-          <select aria-label="站点和物流模式" value={scopeKey} onChange={(event) => selectScope(event.target.value)}>
-            {marketplaces.length > 0 && <option value="all">所有站点</option>}
-            {marketplaces.map((market) => <option key={market.site_id + market.logistic_type} value={market.site_id + "|" + market.logistic_type}>
-              {(SITE_NAMES[market.site_id] ?? market.site_id) + " · " +
-                logisticLabel(market.logistic_type)}
-            </option>)}
-          </select>
-        </label>
         <label className="orders-filter-search">搜索订单或商品标题
           <span className="orders-search-inner">
             <input type="search" value={searchText} placeholder="完整销售订单号 / 商品标题（全部订单）"
