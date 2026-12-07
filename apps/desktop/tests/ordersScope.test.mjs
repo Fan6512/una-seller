@@ -859,6 +859,10 @@ try {
   assert(missingPrice && !missingPrice.hasAttribute("title") &&
     !document.querySelector(".orders-detail-summary strong").hasAttribute("title"),
     "missing monetary values must not show an empty exact-money tooltip");
+  // Finish the existing order detail scenario before exercising normal
+  // document focus. An open native modal makes the rest of the page inert.
+  flushSync(() => document.querySelector('button[aria-label="关闭订单详情"]').click());
+  await waitFor(() => !document.querySelector("dialog[open]"), "order detail modal still open");
   const previousStore = document.querySelector('select[aria-label="订单店铺"]').value;
   const previousScope = document.querySelector('select[aria-label="站点和物流模式"]').value;
   renderShell("orders", false);
@@ -874,7 +878,7 @@ try {
   assert(focusTarget.getBoundingClientRect().top < header.getBoundingClientRect().bottom, "focus fixture not occluded");
   focusTarget.focus({preventScroll: true});
   assert(document.activeElement === focusTarget && focusTarget.getBoundingClientRect().top >= header.getBoundingClientRect().bottom,
-    "focused business control hidden under toolbar");
+    "focused business control hidden under toolbar: active=" + document.activeElement?.id + ", target=" + focusTarget.getBoundingClientRect().top + ", header=" + header.getBoundingClientRect().bottom);
   window.scrollTo(0, 0);
   const shell = document.querySelector(".desktop-shell");
   const capsule = () => document.querySelector(".desktop-toolbar-scope").getBoundingClientRect();
