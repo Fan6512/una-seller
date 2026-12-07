@@ -12,6 +12,10 @@ import React from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import OrdersPage, { dispatchDeadlineLabel, safeOrderStatus } from "/src/OrdersPage.tsx";
+import PublishedListingsPage from "/src/PublishedListingsPage.tsx";
+import DesktopToolbar, { revealToolbarFocus } from "/src/DesktopToolbar.tsx";
+import "/src/styles.css";
+import "/src/desktopShell.css";
 import { createFeedback } from "/src/operationFeedback.ts";
 import { listStores } from "/src/stores.ts";
 import { OperationFeedbackContext } from "/src/operationFeedbackContext.ts";
@@ -80,6 +84,11 @@ for (const [status, substatus, label] of [
 window.fetch = (path, options) => {
   const { pathname, searchParams } = new URL(path, location.href);
   if (pathname === "/api/v1/stores") return Promise.resolve(Response.json({ items: stores }));
+  if (pathname.endsWith("/published-listings/sync")) return Promise.resolve(Response.json({}, {status: 404}));
+  if (pathname.endsWith("/published-listings")) return Promise.resolve(Response.json({
+    items: [{id: "MLB123", title: "Fixture listing", description: "Fixture description", price: 12, currency_id: "USD", available_quantity: 10}],
+    has_more: false, synced_at: null,
+  }));
   if (decodeURIComponent(pathname).endsWith("/image-refresh")) {
     if (exerciseImages) return new Promise(resolve => imageRequests.push({ resolve, path, signal: options.signal }));
     return Promise.resolve(Response.json({ error: "order_image_unavailable" }, { status: 404 }));
@@ -219,8 +228,14 @@ window.fetch = (path, options) => {
 };
 const select = (name, value) => {
   const field = document.querySelector('select[aria-label="' + name + '"]');
+  // The legacy delayed-response cases deliberately dispatch outside an open
+  // native modal; the browser correctly keeps real focus inside that modal.
+  const modalOpen = Boolean(document.querySelector("dialog[open]"));
+  if (!modalOpen) field.focus();
   field.value = value;
   flushSync(() => field.dispatchEvent(new Event("change", { bubbles: true })));
+  assert(document.querySelector('select[aria-label="' + name + '"]') === field, "scope control remounted: " + name);
+  if (!modalOpen) assert(document.activeElement === field, "scope focus lost: " + name);
 };
 const button = () => [...document.querySelectorAll("button")].find((item) => item.textContent === "同步订单");
 const refreshStoreStatus = () => [...document.querySelectorAll("button")]
@@ -255,11 +270,28 @@ let active = 0;
 try {
   let feedbackView;
   const feedback = createFeedback(view => { feedbackView = view; });
-  createRoot(document.querySelector("main")).render(React.createElement(OperationFeedbackContext.Provider, {
-    value: feedback,
-  }, React.createElement(OrdersPage, {
-    installingUpdate: false, beginSync() { active++; return () => active--; },
-  })));
+  const root = createRoot(document.querySelector("main"));
+  function Shell({ page = "orders", visible = true, task = false }) {
+    return React.createElement("div", {className: "app-shell desktop-shell", "data-sidebar-collapsed": true, "data-window-narrow": true},
+      React.createElement("aside", {className: "desktop-sidebar"}),
+      React.createElement("div", {className: "desktop-content"},
+        React.createElement(DesktopToolbar, {pageLabel: visible ? page : "设置", onManageStores() {},
+          task: task ? React.createElement("span", {style: {display: "block", overflow: "hidden", whiteSpace: "nowrap"}}, "Long mock task title ".repeat(10)) : undefined},
+          React.createElement("div", {className: "main-content", onFocusCapture: revealToolbarFocus},
+            React.createElement("div", {hidden: !visible}, page === "orders"
+              ? React.createElement(OrdersPage, {visible, installingUpdate: false, beginSync() { active++; return () => active--; }})
+              : React.createElement(PublishedListingsPage, {visible, installingUpdate: false, beginSync() { return () => {}; }})),
+            React.createElement("div", {id: "toolbar-scroll-fixture", style: {paddingTop: 200}},
+              React.createElement("button", {id: "toolbar-focus-target"}, "Focus target"),
+              React.createElement("div", {style: {height: 900}}))))));
+  }
+  const renderShell = (page, visible, task = false) => flushSync(() => root.render(
+    React.createElement(OperationFeedbackContext.Provider, {value: feedback}, React.createElement(Shell, {page, visible, task}))));
+  document.documentElement.classList.add("una-desktop-toolbar-document");
+  renderShell("orders", true);
+  await waitFor(() => document.querySelector(".desktop-toolbar-scope select[aria-label='订单店铺']"), "real portal missing");
+  assert(document.querySelectorAll("select[aria-label='订单店铺']").length === 1 &&
+    !document.querySelector(".orders-filters select"), "duplicate order filters");
   const filter = (label) => [...document.querySelectorAll(".orders-procurement-toolbar button")]
     .find((item) => item.textContent === label);
   await waitFor(() => filter("待关联"), "purchase filter unavailable");
@@ -827,6 +859,89 @@ try {
   assert(missingPrice && !missingPrice.hasAttribute("title") &&
     !document.querySelector(".orders-detail-summary strong").hasAttribute("title"),
     "missing monetary values must not show an empty exact-money tooltip");
+  // Finish the existing order detail scenario before exercising normal
+  // document focus. An open native modal makes the rest of the page inert.
+  flushSync(() => document.querySelector('button[aria-label="关闭订单详情"]').click());
+  await waitFor(() => !document.querySelector("dialog[open]"), "order detail modal still open");
+  const previousStore = document.querySelector('select[aria-label="订单店铺"]').value;
+  const previousScope = document.querySelector('select[aria-label="站点和物流模式"]').value;
+  renderShell("orders", false);
+  assert(!document.querySelector(".desktop-toolbar-scope select"), "hidden order leaked scope");
+  renderShell("orders", true);
+  await waitFor(() => document.querySelector('.desktop-toolbar-scope select[aria-label="订单店铺"]'), "order scope did not recover");
+  assert(document.querySelector('select[aria-label="订单店铺"]').value === previousStore &&
+    document.querySelector('select[aria-label="站点和物流模式"]').value === previousScope, "order choice changed after settings");
+  // Actual sticky header and focus correction, not a mocked portal or CSS regex.
+  const focusTarget = document.querySelector("#toolbar-focus-target");
+  window.scrollTo(0, focusTarget.getBoundingClientRect().top + window.scrollY - 24);
+  const header = document.querySelector(".desktop-toolbar");
+  const assertToolbarHeight = () => {
+    const bounds = header.getBoundingClientRect();
+    const safeTop = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
+    assert(getComputedStyle(header).boxSizing === "border-box" &&
+      Math.abs(bounds.height - 48) < 0.5 && Math.abs(safeTop - 56) < 0.5 &&
+      Math.abs(bounds.top - 8) < 0.5 && Math.abs(bounds.bottom - safeTop) < 0.5,
+      "toolbar height/safe area mismatch: " + JSON.stringify({top: bounds.top, height: bounds.height, bottom: bounds.bottom, safeTop}));
+  };
+  assertToolbarHeight();
+  assert(focusTarget.getBoundingClientRect().top < header.getBoundingClientRect().bottom, "focus fixture not occluded");
+  focusTarget.focus({preventScroll: true});
+  assert(document.activeElement === focusTarget && focusTarget.getBoundingClientRect().top >= header.getBoundingClientRect().bottom,
+    "focused business control hidden under toolbar: active=" + document.activeElement?.id + ", target=" + focusTarget.getBoundingClientRect().top + ", header=" + header.getBoundingClientRect().bottom);
+  window.scrollTo(0, 0);
+  const shell = document.querySelector(".desktop-shell");
+  const capsule = () => document.querySelector(".desktop-toolbar-scope").getBoundingClientRect();
+  for (const width of [780, 1000, 1001, 1440]) {
+    shell.style.width = width + "px";
+    shell.dataset.sidebarCollapsed = String(width <= 1000);
+    shell.dataset.windowNarrow = String(width <= 1000);
+    renderShell("orders", true, false);
+    const emptyWidth = capsule().width;
+    assertToolbarHeight();
+    renderShell("orders", true, true);
+    assertToolbarHeight();
+    const task = document.querySelector(".desktop-toolbar-task").getBoundingClientRect();
+    const actions = document.querySelector(".desktop-toolbar-actions").getBoundingClientRect();
+    assert(capsule().right <= task.left + 1 && task.right <= actions.left + 1 &&
+      actions.right <= header.getBoundingClientRect().right + 1, "toolbar collision at " + width);
+    assert(emptyWidth >= capsule().width && capsule().width > 180, "scope squeezed at " + width);
+  }
+  renderShell("orders", true, false);
+  shell.style.width = "";
+  // Real listing editor and real draft guard: cancel must restore the
+  // controlled store and site selectors without dropping dirty data.
+  for (const item of stores) { item.status = "connected"; item.token_expires_at = new Date(Date.now() + 86400000).toISOString(); }
+  await listStores(true);
+  renderShell("published", true);
+  await waitFor(() => document.querySelector(".published-cover-button:not(:disabled)"), "published fixture not loaded");
+  assert(document.querySelectorAll('select[aria-label="刊登店铺"]').length === 1 &&
+    !document.querySelector(".published-top-filters select"), "duplicate published scope");
+  flushSync(() => document.querySelector(".published-cover-button").click());
+  await waitFor(() => document.querySelector("textarea.published-edit-textarea"), "listing editor not mounted");
+  const editor = document.querySelector("textarea.published-edit-textarea");
+  flushSync(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(editor, "Unsaved listing title");
+    editor.dispatchEvent(new Event("input", {bubbles: true}));
+  });
+  let prompts = 0;
+  const oldConfirm = window.confirm;
+  window.confirm = () => { prompts++; return false; };
+  const listingStore = document.querySelector('select[aria-label="刊登店铺"]');
+  const listingSite = document.querySelector('select[aria-label="刊登站点和物流模式"]');
+  const initialStore = listingStore.value, initialSite = listingSite.value;
+  select("刊登店铺", initialStore === "one" ? "two" : "one");
+  select("刊登站点和物流模式", "MLB:fulfillment");
+  assert(prompts === 2 && listingStore.value === initialStore && listingSite.value === initialSite &&
+    editor.value === "Unsaved listing title", "cancelled listing change lost scope or draft");
+  renderShell("published", false);
+  assert(!document.querySelector(".desktop-toolbar-scope select"), "hidden listing leaked scope");
+  renderShell("published", true);
+  await waitFor(() => document.querySelector('select[aria-label="刊登店铺"]'), "listing scope did not recover");
+  assert(document.querySelector('select[aria-label="刊登店铺"]').value === initialStore &&
+    document.querySelector("textarea.published-edit-textarea") === editor && editor.value === "Unsaved listing title",
+    "listing scope or draft lost after settings");
+  window.confirm = oldConfirm;
+  root.unmount();
   document.body.dataset.result = "pass";
 } catch (error) {
   document.body.dataset.result = "fail";
@@ -873,7 +988,7 @@ test("scope changes discard delayed order results and a purchase conflict requir
       ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "google-chrome");
     const { stdout } = await promisify(execFile)(chrome, [
       "--headless", "--no-sandbox", "--disable-background-networking", `--user-data-dir=${profile}`,
-      "--dump-dom", "--virtual-time-budget=5000", `http://127.0.0.1:${port}/orders-scope-fixture`,
+      "--dump-dom", "--virtual-time-budget=10000", `http://127.0.0.1:${port}/orders-scope-fixture`,
     ], { timeout: 30_000 });
     assert.ok(stdout.includes('data-result="pass"'), stdout.slice(-1000));
   } finally {
