@@ -17,6 +17,7 @@ export function Tooltip({ text, children }: { text: string; children: (binding: 
   const focused = useRef(false);
   const dismissed = useRef(false);
   const [visible, setVisible] = useState(false);
+  const [engaged, setEngaged] = useState(false);
   const bubble = useRef<HTMLSpanElement>(null);
   const [position, setPosition] = useState({ left: 0, top: 0, ready: false });
 
@@ -28,11 +29,13 @@ export function Tooltip({ text, children }: { text: string; children: (binding: 
     cancelTimer();
     overBubble.current = false;
     setVisible(false);
+    setEngaged(false);
     setPosition(p => p.ready ? { ...p, ready: false } : p);
   }
   function schedule() {
     cancelTimer();
     if (dismissed.current) return;
+    setEngaged(true);
     timer.current = setTimeout(() => {
       timer.current = null;
       if ((hovered.current || focused.current) && !dismissed.current) setVisible(true);
@@ -47,6 +50,7 @@ export function Tooltip({ text, children }: { text: string; children: (binding: 
     }
   }
   useEffect(() => {
+    if (!engaged) return;
     function escape(event: globalThis.KeyboardEvent) {
       if (event.key === "Escape" && !event.isComposing && (hovered.current || focused.current || overBubble.current)) {
         dismissed.current = true;
@@ -55,7 +59,7 @@ export function Tooltip({ text, children }: { text: string; children: (binding: 
     }
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
-  }, []);
+  }, [engaged]);
   useEffect(() => () => cancelTimer(), []);
 
   useLayoutEffect(() => {
@@ -96,7 +100,7 @@ export function Tooltip({ text, children }: { text: string; children: (binding: 
 
   // Native dialog top-layer content must portal into that dialog, not behind it.
   const host = anchor.current?.closest("dialog[open]") ?? (typeof document === "undefined" ? null : document.body);
-  return <span className="una-tooltip-anchor"
+  return <><span className="una-tooltip-anchor"
     onPointerEnter={event => { if (event.pointerType === "touch") return; hovered.current = true; schedule(); }}
     onPointerLeave={() => { hovered.current = false; leave(); }}
     onFocus={() => { focused.current = true; schedule(); }}
@@ -105,11 +109,12 @@ export function Tooltip({ text, children }: { text: string; children: (binding: 
     onKeyDown={event => { if (event.key === "Escape" && !event.nativeEvent.isComposing) { dismissed.current = true; hide(); } }}>
     {children({ ref: anchor, "aria-describedby": id })}
     <span id={id} role="tooltip" className="una-visually-hidden">{text}</span>
+  </span>
     {visible && host && createPortal(<span ref={bubble} aria-hidden="true" className="una-tooltip-bubble"
       style={{ left: position.left, top: position.top, visibility: position.ready ? "visible" : "hidden" }}
       onPointerEnter={() => { overBubble.current = true; cancelTimer(); }}
       onPointerLeave={() => { overBubble.current = false; leave(); }}>{text}</span>, host)}
-  </span>;
+  </>;
 }
 
 type IconButtonProps = Omit<ComponentPropsWithoutRef<"button">, "children" | "aria-label" | "aria-describedby"> & {
@@ -205,12 +210,13 @@ export function Dialog({ open, title, description, children, onRequestClose, clo
   const titleRef = useRef<HTMLHeadingElement>(null);
   const restore = useRef<HTMLElement | null>(null);
   const unavailable = useRef(onUnavailable);
-  useLayoutEffect(() => { unavailable.current = onUnavailable; });
+  const focusRefs = useRef({ initialFocusRef, returnFocusRef });
+  useLayoutEffect(() => { unavailable.current = onUnavailable; focusRefs.current = { initialFocusRef, returnFocusRef }; });
   useLayoutEffect(() => {
     if (!open) return;
     const node = ref.current;
     if (!node) return;
-    restore.current = returnFocusRef?.current ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    restore.current = focusRefs.current.returnFocusRef?.current ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     const restoreFocus = () => {
       const target = restore.current;
       restore.current = null;
@@ -221,7 +227,7 @@ export function Dialog({ open, title, description, children, onRequestClose, clo
     try {
       if (typeof node.showModal !== "function" || typeof node.close !== "function") throw new Error("native modal unavailable");
       node.showModal();
-      const target = initialFocusRef?.current;
+      const target = focusRefs.current.initialFocusRef?.current;
       if (target && node.contains(target) && !target.matches(":disabled, [hidden], [inert]")) target.focus();
       else titleRef.current?.focus();
     } catch {
@@ -233,11 +239,18 @@ export function Dialog({ open, title, description, children, onRequestClose, clo
       try { if (node.open) node.close(); }
       finally { restoreFocus(); }
     };
-  }, [open, initialFocusRef, returnFocusRef]);
+  }, [open]);
 
   return <dialog ref={ref} className="una-dialog" aria-labelledby={id + "-title"}
     aria-describedby={description ? id + "-description" : undefined}
-    onCancel={event => { event.preventDefault(); if (!closeDisabled) onRequestClose(); }}>
+    onCancel={event => { event.preventDefault(); if (!closeDisabled) onRequestClose(); }}
+    onSubmit={event => {
+      const form = event.target;
+      if (form instanceof HTMLFormElement && form.method === "dialog") {
+        event.preventDefault();
+        if (!closeDisabled) onRequestClose();
+      }
+    }}>
     <header className="una-dialog-header">
       <h2 ref={titleRef} tabIndex={-1} id={id + "-title"}>{title}</h2>
       <Button variant="ghost" size="compact" disabled={closeDisabled} onClick={onRequestClose}>关闭</Button>
