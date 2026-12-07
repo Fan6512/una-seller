@@ -84,12 +84,16 @@
 
 /* Native modal semantics stay in control. Exit is immediate because closing
    existing dialogs also clears sensitive detail state and returns focus. */
-dialog.orders-modal[open], dialog.una-dialog[open] {
+dialog.orders-modal[open] {
   animation: una-dialog-in var(--motion-modal) var(--motion-ease);
 }
 dialog.orders-modal[open]::backdrop {
   animation: una-feedback-in var(--motion-standard) var(--motion-ease);
 }
+/* Keep the shared modal free of transform containing blocks for its fixed tooltips. */
+dialog.una-dialog[open] { animation: una-feedback-in var(--motion-modal) var(--motion-ease); }
+dialog.una-dialog[open]::backdrop { animation: una-backdrop-in var(--motion-modal) var(--motion-ease); }
+@keyframes una-backdrop-in { from { opacity: 0; } to { opacity: .35; } }
 @keyframes una-dialog-in {
   from { opacity: .72; transform: translateY(6px) scale(.985); }
   to { opacity: 1; transform: translateY(0) scale(1); }
