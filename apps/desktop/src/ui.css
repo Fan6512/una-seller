@@ -5,7 +5,8 @@
 .una-button {
   position: relative; display: inline-flex; align-items: center; justify-content: center;
   min-height: var(--una-control-height); min-width: 0; max-width: 100%;
-  padding: 4px var(--ui-space-12); border: 1px solid transparent;
+  /* Symmetric space reserves the indicator without changing width on loading. */
+  padding: 4px calc(var(--ui-space-12) + var(--ui-space-8)); border: 1px solid transparent;
   border-radius: var(--ui-radius-control); font: inherit; font-size: 13px;
   line-height: 1.3; font-weight: 600; cursor: pointer;
 }
@@ -19,14 +20,21 @@
 .una-button-outline:hover:not(:disabled), .una-button-ghost:hover:not(:disabled), .una-button-secondary:hover:not(:disabled) { background: var(--ui-selection); }
 .una-button-destructive { color: var(--ui-danger); background: var(--ui-danger-bg); }
 .una-button-destructive:hover:not(:disabled) { border-color: var(--ui-danger); }
-.una-button:disabled { background: var(--ui-disabled-bg); color: var(--ui-disabled-text); border-color: transparent; cursor: not-allowed; }
-.una-button-label-loading { opacity: 0; }
-.una-button-loading { position: absolute; inset: 0; display: grid; place-items: center; }
+.una-button:disabled { cursor: not-allowed; }
+.una-button:disabled:not([aria-busy="true"]) { background: var(--ui-disabled-bg); color: var(--ui-disabled-text); border-color: transparent; }
+.una-button[aria-busy="true"]:disabled { cursor: wait; }
+.una-button-spinner {
+  position: absolute; inset-inline-start: var(--ui-space-4); top: calc(50% - 6px);
+  width: 12px; height: 12px; border: 2px solid currentColor;
+  border-inline-end-color: transparent; border-radius: 50%; pointer-events: none;
+}
 .una-field { display: grid; gap: var(--ui-space-4); min-width: 0; }
 .una-field-label { font-size: 12px; font-weight: 600; }
 .una-field-unit, .una-field-hint { color: var(--ui-muted); font-weight: 400; }
 .una-field-hint, .una-field-error { font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 .una-field-error, .una-field-required { color: var(--ui-danger); }
+/* Empty live region stays in the accessibility tree, without an extra grid gap. */
+.una-field-error:empty { margin-block-start: calc(-1 * var(--ui-space-4)); }
 .una-input {
   width: 100%; min-width: 0; min-height: var(--una-control-height); padding: 4px var(--ui-space-8);
   border: 1px solid var(--ui-control-border); border-radius: var(--ui-radius-control);
