@@ -10,6 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// ErrIndependentCopyInvalid identifies deterministic draft validation errors.
+var ErrIndependentCopyInvalid = errors.New("invalid independent product copy")
+
 // InsertIndependentCopy writes only an independent draft inside the caller's
 // transaction. It never promotes a SourceProduct or claims a remote identity.
 // The caller must atomically commit the task result and asset handoff.
@@ -20,24 +23,24 @@ func InsertIndependentCopy(ctx context.Context, tx pgx.Tx, owner string, p OwnPr
 		strings.TrimSpace(p.Title) == "" || utf8.RuneCountInString(p.Title) > 500 ||
 		utf8.RuneCountInString(p.Description) > 20000 || !IsPlainListingText(p.Description) ||
 		p.Notes != "" || len(p.Images) != 0 || p.ListingFields.Images != nil {
-		return OwnProduct{}, errors.New("invalid independent product copy")
+		return OwnProduct{}, ErrIndependentCopyInvalid
 	}
 	f := p.ListingFields
 	if f.Variants == nil || len(*f.Variants) != len(p.Variants) || f.VariantIdentityVersion != 0 ||
 		f.Pricing != nil || f.PurchasePrice != "" || f.PurchaseCurrency != "" || f.TargetNetProceedsUSD != nil ||
 		f.AvailableQuantity != nil || f.DescriptionTranslation != nil {
-		return OwnProduct{}, errors.New("invalid independent copy fields")
+		return OwnProduct{}, ErrIndependentCopyInvalid
 	}
 	for i, v := range *f.Variants {
 		if v.VariantID != "" || v.Price != "" || v.Currency != "" || v.Pricing != nil ||
 			v.PurchaseCostCNY != nil || v.TargetNetProceedsUSD != nil || v.AvailableQuantity != nil ||
 			len(v.ImageURLs) != 0 || len(p.Variants[i].ImageURLs) != 0 ||
 			p.Variants[i].Price != nil || p.Variants[i].Currency != nil {
-			return OwnProduct{}, errors.New("invalid independent copy variant")
+			return OwnProduct{}, ErrIndependentCopyInvalid
 		}
 	}
 	if err := f.Validate(); err != nil {
-		return OwnProduct{}, err
+		return OwnProduct{}, errors.Join(ErrIndependentCopyInvalid, err)
 	}
 	f.VariantIdentityVersion = 1
 	// Inventory is a local default, not the source listing quantity.
@@ -57,7 +60,7 @@ func InsertIndependentCopy(ctx context.Context, tx pgx.Tx, owner string, p OwnPr
 		return OwnProduct{}, err
 	}
 	if err := f.Validate(); err != nil {
-		return OwnProduct{}, err
+		return OwnProduct{}, errors.Join(ErrIndependentCopyInvalid, err)
 	}
 	if len(*f.Variants) == 0 {
 		rows := []ListingVariant{}

@@ -10,11 +10,14 @@ import (
 
 	"github.com/Fan6512/una-seller/backend/internal/collections"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var (
 	ErrCopyRequestConflict = errors.New("copy request id already used with different selection")
 	errCopyLeaseLost       = errors.New("copy task lease lost")
+	errCopyPersistRetry    = errors.New("copy persistence retry")
+	errCopyPersistReview   = errors.New("copy persistence requires review")
 )
 
 type copyTask struct {
@@ -29,6 +32,28 @@ type copyTaskResult struct {
 	ProductID *string
 }
 
+type copyTaskReader interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+// A replay belongs to the account and original explicit selection, not to
+// the current authorization or seller mapping of the source store.
+func readCopyRequest(ctx context.Context, q copyTaskReader, owner, store, request string, scope ListingScope, item string) (copyTaskResult, error) {
+	var result copyTaskResult
+	var matches bool
+	err := q.QueryRow(ctx, `SELECT id::text,state,product_id::text,
+ (store_id=$3::uuid AND site_id=$4 AND logistic_type=$5 AND item_id=$6)
+ FROM app.meli_copy_tasks WHERE owner_user_id=$1::uuid AND request_id=$2::uuid`,
+		owner, request, store, scope.Site, scope.Logistic, item).Scan(&result.ID, &result.State, &result.ProductID, &matches)
+	if err != nil {
+		return copyTaskResult{}, err
+	}
+	if !matches {
+		return copyTaskResult{}, ErrCopyRequestConflict
+	}
+	return result, nil
+}
+
 // Only an authenticated, explicit request creates a task. The UUID is an
 // idempotency key for this request, not a source-product uniqueness key.
 func (s *Service) enqueueCopyTask(ctx context.Context, owner, store, request string, scope ListingScope, item string) (copyTaskResult, error) {
@@ -36,19 +61,26 @@ func (s *Service) enqueueCopyTask(ctx context.Context, owner, store, request str
 		!strings.HasPrefix(item, scope.Site) || scope.Site == "CBT" || scope.Logistic == "" {
 		return copyTaskResult{}, ErrListingIdentity
 	}
+	result, err := readCopyRequest(ctx, s.db, owner, store, request, scope, item)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return result, err
+	}
 	row, child, err := s.listingScope(ctx, owner, store, scope)
 	if err != nil {
 		return copyTaskResult{}, err
 	}
-	if row.marketsStatus != "verified" || row.expires == nil || !row.expires.After(time.Now()) {
+	if row.marketsStatus != "verified" {
 		return copyTaskResult{}, ErrListingAuthorizationChanged
+	}
+	if row.expires == nil || !row.expires.After(time.Now().Add(importSegmentMinTokenLifetime)) {
+		return copyTaskResult{}, ErrListingTokenExpired
 	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return copyTaskResult{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockCopyStore(ctx, tx, owner, store, row); err != nil {
+	if err := lockCopyStore(ctx, tx, owner, store, row, importSegmentMinTokenLifetime); err != nil {
 		return copyTaskResult{}, err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO app.meli_copy_tasks(owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id)
@@ -56,15 +88,9 @@ func (s *Service) enqueueCopyTask(ctx context.Context, owner, store, request str
 	if err != nil {
 		return copyTaskResult{}, err
 	}
-	var result copyTaskResult
-	var existingStore, merchant, existingChild, site, logistic, selected string
-	err = tx.QueryRow(ctx, `SELECT id::text,state,product_id::text,store_id::text,merchant_id,child_seller_id,site_id,logistic_type,item_id
- FROM app.meli_copy_tasks WHERE owner_user_id=$1::uuid AND request_id=$2::uuid`, owner, request).Scan(&result.ID, &result.State, &result.ProductID, &existingStore, &merchant, &existingChild, &site, &logistic, &selected)
+	result, err = readCopyRequest(ctx, tx, owner, store, request, scope, item)
 	if err != nil {
 		return copyTaskResult{}, err
-	}
-	if existingStore != store || merchant != row.sellerID || existingChild != child || site != scope.Site || logistic != scope.Logistic || selected != item {
-		return copyTaskResult{}, ErrCopyRequestConflict
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return copyTaskResult{}, err
@@ -72,30 +98,50 @@ func (s *Service) enqueueCopyTask(ctx context.Context, owner, store, request str
 	return result, nil
 }
 
-func lockCopyStore(ctx context.Context, tx pgx.Tx, owner, store string, row tokenSnapshot) error {
+func lockCopyStore(ctx context.Context, tx pgx.Tx, owner, store string, row tokenSnapshot, minValidity time.Duration) error {
 	var id string
 	err := tx.QueryRow(ctx, `SELECT id::text FROM app.meli_store_connections
  WHERE id=$1::uuid AND owner_user_id=$2::uuid AND seller_id=$3 AND status='connected' AND marketplaces_status='verified'
  AND access_token_ciphertext=$4 AND marketplaces=$5::jsonb AND access_token_expires_at=$6
- AND access_token_expires_at>clock_timestamp() FOR UPDATE`, store, owner, row.sellerID, row.accessCipher, string(row.marketsJSON), row.expires).Scan(&id)
+ AND access_token_expires_at>clock_timestamp()+$7*interval '1 second' FOR UPDATE`, store, owner, row.sellerID, row.accessCipher, string(row.marketsJSON), row.expires, minValidity.Seconds()).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrListingAuthorizationChanged
 	}
 	return err
 }
 
+const maxCopyFailures = 5
+
 func (s *Service) claimCopyTask(ctx context.Context) (copyTask, error) {
 	var c copyTask
+	var state string
+	// A crashed or DB-unreachable worker cannot record its failure. Charge
+	// the expired lease once on reclaim; the fifth failure closes the task
+	// without making another provider request. Normal 429/segment releases
+	// are retry_wait, not expired leases, and do not consume this budget.
 	err := s.db.QueryRow(ctx, `WITH candidate AS (
- SELECT id FROM app.meli_copy_tasks WHERE
+ SELECT id,state='running' AS expired,
+ (state='running' AND failures+1 >= $1) AS exhausted
+ FROM app.meli_copy_tasks WHERE
  ((state IN ('queued','retry_wait') AND next_due_at<=clock_timestamp()) OR
  (state='running' AND lease_until<=clock_timestamp()))
  ORDER BY next_due_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
- UPDATE app.meli_copy_tasks t SET state='running',lease_token=gen_random_uuid(),
- lease_until=clock_timestamp()+interval '120 seconds',attempts=attempts+1,updated_at=clock_timestamp()
+ UPDATE app.meli_copy_tasks t SET
+ state=CASE WHEN c.exhausted THEN 'needs_review' ELSE 'running' END,
+ lease_token=CASE WHEN c.exhausted THEN NULL ELSE gen_random_uuid() END,
+ lease_until=CASE WHEN c.exhausted THEN NULL ELSE clock_timestamp()+interval '120 seconds' END,
+ attempts=attempts+CASE WHEN c.exhausted THEN 0 ELSE 1 END,
+ failures=failures+CASE WHEN c.expired THEN 1 ELSE 0 END,
+ checkpoint=CASE WHEN c.exhausted THEN NULL ELSE t.checkpoint END,
+ error_code=CASE WHEN c.exhausted THEN 'retry_exhausted' ELSE t.error_code END,
+ finished_at=CASE WHEN c.exhausted THEN clock_timestamp() ELSE NULL END,
+ updated_at=clock_timestamp()
  FROM candidate c WHERE t.id=c.id
  RETURNING t.id::text,t.owner_user_id::text,t.store_id::text,t.merchant_id,t.child_seller_id,t.item_id,
- t.lease_token::text,t.site_id,t.logistic_type,t.checkpoint,t.failures`).Scan(&c.ID, &c.Owner, &c.Store, &c.Merchant, &c.Child, &c.Item, &c.Lease, &c.Scope.Site, &c.Scope.Logistic, &c.Checkpoint, &c.Failures)
+ COALESCE(t.lease_token::text,''),t.site_id,t.logistic_type,t.checkpoint,t.failures,t.state`, maxCopyFailures).Scan(&c.ID, &c.Owner, &c.Store, &c.Merchant, &c.Child, &c.Item, &c.Lease, &c.Scope.Site, &c.Scope.Logistic, &c.Checkpoint, &c.Failures, &state)
+	if err == nil && state == "needs_review" {
+		return copyTask{}, pgx.ErrNoRows
+	}
 	return c, err
 }
 
@@ -132,7 +178,7 @@ func (s *Service) completeCopyTask(ctx context.Context, c copyTask, row tokenSna
 	if candidate.Source.Key.Owner != c.Owner || candidate.Source.Key.Merchant != c.Merchant || row.sellerID != c.Merchant {
 		return "", ErrListingIdentity
 	}
-	if err := lockCopyStore(ctx, tx, c.Owner, c.Store, row); err != nil {
+	if err := lockCopyStore(ctx, tx, c.Owner, c.Store, row, 0); err != nil {
 		return "", err
 	}
 	if err := lockCopyLease(ctx, tx, c); err != nil {
@@ -215,6 +261,10 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 	state, code, delay, failures := "needs_review", "source_review", time.Duration(0), c.Failures+1
 	var remote ListingPlatformError
 	switch {
+	case errors.Is(cause, errCopyPersistReview):
+		state, code = "needs_review", "persistence_review"
+	case errors.Is(cause, errCopyPersistRetry):
+		state, code, delay = "retry_wait", "persistence_retry", time.Minute
 	case errors.Is(cause, ErrImportSourceBudgetExceeded):
 		state, code, delay, failures = "retry_wait", "segment_pending", time.Second, c.Failures
 	case errors.Is(cause, context.Canceled):
@@ -233,7 +283,7 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 	case importSegmentRetryable(cause):
 		state, code, delay = "retry_wait", "transient", time.Minute
 	}
-	if failures >= 5 && state == "retry_wait" {
+	if failures >= maxCopyFailures && state == "retry_wait" {
 		state, code = "needs_review", "retry_exhausted"
 	}
 	if state == "needs_review" {
@@ -245,7 +295,7 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 	}
 	defer tx.Rollback(ctx)
 	if len(next) > 0 {
-		if err := lockCopyStore(ctx, tx, c.Owner, c.Store, row); err != nil {
+		if err := lockCopyStore(ctx, tx, c.Owner, c.Store, row, 0); err != nil {
 			if !errors.Is(err, ErrListingAuthorizationChanged) {
 				return err
 			}
@@ -267,6 +317,42 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 		return errCopyLeaseLost
 	}
 	return tx.Commit(ctx)
+}
+
+// Resolve a persistence error only after the failed transaction has ended.
+// A lost COMMIT response is not evidence of failure. The fenced state write
+// is safe even if the outcome changes between this read and the update.
+func (s *Service) resolveCopyCompletion(ctx context.Context, c copyTask, row tokenSnapshot, cause error) error {
+	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	var state string
+	var lease *string
+	if err := s.db.QueryRow(check, `SELECT state,lease_token::text FROM app.meli_copy_tasks
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid`, c.ID, c.Owner).Scan(&state, &lease); err != nil {
+		// No authoritative readback. Leave the lease for bounded reclaim.
+		return errors.Join(cause, err)
+	}
+	if state == "completed" {
+		return nil
+	}
+	if state != "running" || lease == nil || *lease != c.Lease {
+		return errCopyLeaseLost
+	}
+	classified := cause
+	var pgErr *pgconn.PgError
+	switch {
+	case errors.Is(cause, ErrListingAuthorizationChanged), errors.Is(cause, ErrImportConversionReview), errors.Is(cause, ErrListingIdentity), errors.Is(cause, ErrListingTokenExpired):
+		// Existing source and authorization review codes.
+	case errors.Is(cause, collections.ErrIndependentCopyInvalid),
+		errors.As(cause, &pgErr) && (strings.HasPrefix(pgErr.Code, "22") || strings.HasPrefix(pgErr.Code, "23")):
+		classified = errCopyPersistReview
+	default:
+		classified = errCopyPersistRetry
+	}
+	if err := s.finishCopyStep(ctx, c, row, nil, classified); err != nil {
+		return errors.Join(cause, err)
+	}
+	return cause
 }
 
 // One cancellable step; the opt-in scheduler owns the parent context.
@@ -302,13 +388,9 @@ func (s *Service) runCopyTaskStep(parent context.Context) (bool, error) {
 		candidate, next, err = s.readImportProductSegment(ctx, c.Owner, c.Store, c.Scope, c.Item, c.Checkpoint)
 		if err == nil {
 			_, err = s.completeCopyTask(ctx, c, row, candidate)
-			if errors.Is(err, ErrListingAuthorizationChanged) || errors.Is(err, ErrImportConversionReview) || errors.Is(err, ErrListingIdentity) {
-				if finishErr := s.finishCopyStep(ctx, c, row, nil, err); finishErr != nil {
-					return true, errors.Join(err, finishErr)
-				}
+			if err != nil && parent.Err() == nil {
+				err = s.resolveCopyCompletion(ctx, c, row, err)
 			}
-			// On ambiguous DB commit/error, leave the durable lease for
-			// recovery; never try a second insert in this invocation.
 			return true, err
 		}
 	}

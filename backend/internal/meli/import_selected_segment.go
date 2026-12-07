@@ -20,6 +20,7 @@ const (
 	// Reserve GETs for rechecking the selected item, parent, UP, Family
 	// and selected Legacy migration, before and after replay.
 	importSegmentReserve = 12
+	importSegmentMinTokenLifetime = 90 * time.Second
 )
 
 var (
@@ -302,7 +303,7 @@ func (s *Service) readSelectedImportSegment(ctx context.Context, owner, store st
 		return ImportSource{}, nil, ErrSiteNotAuthorized
 	}
 	now := time.Now()
-	if row.expires == nil || !row.expires.After(now.Add(90*time.Second)) {
+	if row.expires == nil || !row.expires.After(now.Add(importSegmentMinTokenLifetime)) {
 		return ImportSource{}, nil, ErrListingTokenExpired
 	}
 	p := importSelectedCheckpoint{Version: importSegmentVersion, Owner: owner, Store: store, Merchant: row.sellerID,
