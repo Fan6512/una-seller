@@ -1037,7 +1037,15 @@ try {
     await waitFor(()=>document.querySelector(".una-feedback-layer .tst[data-phase=open]"),"mounted Ding did not open");
     const monitorHeader=document.querySelector(".desktop-toolbar");
     const dingRect=()=>document.querySelector(".una-feedback-layer .tst[data-phase=open]")?.getBoundingClientRect();
-    assert(dingRect().top>=monitorHeader.getBoundingClientRect().bottom-1,"Ding covers toolbar");
+    const dingViewport=document.querySelector(".una-feedback-layer .tst-viewport");
+    const viewportRect=dingViewport.getBoundingClientRect(), headerRect=monitorHeader.getBoundingClientRect();
+    assert(viewportRect.top>=headerRect.bottom-1&&getComputedStyle(dingViewport).overflowY==="hidden",
+      "Ding clipping boundary covers toolbar: viewport="+viewportRect.top+" header="+headerRect.bottom);
+    const triggerRect=document.querySelector(".background-task-trigger").getBoundingClientRect();
+    const hit=document.elementFromPoint(triggerRect.left+triggerRect.width/2,triggerRect.top+triggerRect.height/2);
+    assert(hit?.closest(".background-task-trigger"),"Ding intercepts toolbar hit target");
+    await waitFor(()=>dingRect()&&dingRect().top>=headerRect.bottom-1,
+      "Ding did not settle below toolbar: toast="+dingRect()?.top+" header="+headerRect.bottom);
     assert(document.querySelector(".background-task-island").dataset.compact==="true","real Ding did not collapse capsule");
     flushSync(()=>document.querySelector(".background-task-trigger").click());
     await waitFor(()=>document.querySelector(".tst-viewport[data-position=bottom-center]"),"Ding did not yield panel space");
