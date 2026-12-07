@@ -67,10 +67,10 @@ test("Ding is anchored to the responsive desktop content pane rather than the re
   assert.equal((app.match(/<OperationFeedbackToaster\b/g) ?? []).length, 1);
   assert.doesNotMatch(app, /className="topbar\b/);
   assert.doesNotMatch(adapter, /\.topbar|--una-feedback-top|ResizeObserver/);
-  assert.match(shell, /\.una-feedback-layer \.tst-viewport\s*\{[^}]*inset:\s*0 0 0 var\(--desktop-sidebar-width, 0px\)/);
+  assert.match(shell, /\.una-feedback-layer \.tst-viewport\s*\{[^}]*inset:\s*0 var\(--desktop-shell-gap, 0px\) 0 var\(--desktop-pane-start, 0px\)/);
   assert.match(shell, /\.una-feedback-layer \.tst-viewport\s*\{[^}]*overflow:\s*hidden/);
-  assert.match(shell, /--desktop-sidebar-width:\s*184px/);
-  assert.match(shell, /--desktop-sidebar-width:\s*84px/);
+  assert.match(shell, /--desktop-sidebar-width:\s*188px/);
+  assert.match(shell, /--desktop-sidebar-width:\s*56px/);
 });
 
 
@@ -78,7 +78,7 @@ test("Ding is anchored to the responsive desktop content pane rather than the re
 // claiming browser rendering or accessibility acceptance.
 const visualStyles = ["styles.css", "desktopShell.css", "workbench.css", "orders.css",
   "publishedListings.css", "operations.css", "accountSettings.css",
-  "titleModeSettings.css", "productPricing.css", "listingEditorTabs.css", "motion.css"];
+  "titleModeSettings.css", "productPricing.css", "listingEditorTabs.css", "ui.css", "uiLab.css", "motion.css"];
 const rootTokens = () => new Map([...read("styles.css").matchAll(/(--ui-[\w-]+):\s*([^;]+);/g)]
   .map(([, name, value]) => [name, value.trim()]));
 function luminance(hex) {

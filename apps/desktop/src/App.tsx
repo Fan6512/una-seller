@@ -7,7 +7,7 @@ import { MotionValue } from "./motion";
 import { OperationFeedbackToaster, renderOperationFeedback } from "./OperationFeedbackToaster";
 import { OperationFeedbackContext } from "./operationFeedbackContext";
 import { createFeedback } from "./operationFeedback";
-import DesktopSidebar, { ConnectionAlert, type DesktopSection } from "./DesktopSidebar";
+import DesktopSidebar, { ConnectionAlert, useDesktopSidebar, type DesktopSection } from "./DesktopSidebar";
 import "./desktopShell.css";
 import { restoreSession, signOut, type AuthSession } from "./auth";
 import Login from "./Login";
@@ -242,6 +242,7 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
   beginSync: () => (() => void) | undefined; syncCount: number;
   feedbackSound: boolean; setFeedbackSound: (enabled: boolean) => void;
 }) {
+  const sidebar = useDesktopSidebar();
   const [section, setSection] = useState<DesktopSection>("operations");
   const [workspaceTab,setWorkspaceTab] = useState<"inbox"|"products"|"groups">("inbox");
   const inboxWorkspaceRef = useRef<HTMLDivElement>(null);
@@ -588,8 +589,8 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
   const pageNumber = Math.floor(offset / PAGE_SIZE) + 1;
 
   return (
-    <div className="app-shell desktop-shell">
-      <DesktopSidebar email={email} section={settings ? null : section}
+    <div className="app-shell desktop-shell" data-sidebar-collapsed={sidebar.collapsed} data-window-narrow={sidebar.narrow}>
+      <DesktopSidebar email={email} collapsed={sidebar.collapsed} narrow={sidebar.narrow} onToggle={sidebar.toggle} section={settings ? null : section}
         accountSelected={settings && settingsSection === "account"}
         settingsSelected={settings && settingsSection !== "account"}
         updateAvailable={Boolean(updates.update)}
