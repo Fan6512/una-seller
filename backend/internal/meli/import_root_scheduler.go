@@ -152,6 +152,8 @@ func importRootWorkerErrorCode(err error) string {
 		return "lease_changed"
 	case errors.Is(err, ErrListingAuthorizationChanged), errors.Is(err, ErrSiteNotAuthorized), errors.Is(err, ErrListingTokenExpired):
 		return "authorization_changed"
+	case errors.Is(err, ErrImportFreshEvidenceRequired), errors.Is(err, errImportCheckpointLimit):
+		return "fresh_evidence_required"
 	case errors.Is(err, ErrImportSourceBudgetExceeded):
 		return "budget_exhausted"
 	case errors.Is(err, ErrImportMigrationPending), errors.Is(err, ErrImportHistoryRequired), errors.Is(err, ErrImportSourceIncomplete):

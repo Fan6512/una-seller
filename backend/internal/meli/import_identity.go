@@ -14,9 +14,9 @@ import (
 )
 
 var (
-	ErrImportIdentityConflict     = errors.New("import identities resolve to conflicting products or variants")
-	ErrImportHistoryRequired      = errors.New("complete current Legacy reconciliation required")
-	ErrImportHistoryBatchRequired = errors.New("Legacy history exceeds synchronous import budget; batch reconciliation required")
+	ErrImportIdentityConflict      = errors.New("import identities resolve to conflicting products or variants")
+	ErrImportHistoryRequired       = errors.New("complete current Legacy reconciliation required")
+	ErrImportHistoryBatchRequired  = errors.New("Legacy history exceeds synchronous import budget; batch reconciliation required")
 	ErrImportFreshEvidenceRequired = errors.New("collected import evidence cannot satisfy the current freshness contract; review required")
 )
 
