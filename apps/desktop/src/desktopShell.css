@@ -1,28 +1,35 @@
-/* Full-height desktop sidebar. Keep the content pane fluid and avoid glass/blur. */
+/* Native window stays intact. Only the application interior is laid out here. */
 .desktop-shell {
-  --desktop-sidebar-width: 184px;
+  --desktop-sidebar-width: 188px;
+  --desktop-shell-gap: var(--ui-space-8);
+  --desktop-pane-start: calc(var(--desktop-sidebar-width) + 2 * var(--desktop-shell-gap));
   display: grid;
   grid-template-columns: var(--desktop-sidebar-width) minmax(0, 1fr);
+  gap: var(--desktop-shell-gap);
+  padding: var(--desktop-shell-gap);
   min-height: 100vh;
   background: var(--ui-canvas);
 }
+.desktop-shell[data-sidebar-collapsed="true"] { --desktop-sidebar-width: 56px; }
 .desktop-sidebar {
   position: sticky;
-  top: 0;
+  top: var(--desktop-shell-gap);
   align-self: start;
-  height: 100vh;
-  height: 100dvh;
+  height: calc(100vh - 2 * var(--desktop-shell-gap));
+  height: calc(100dvh - 2 * var(--desktop-shell-gap));
   min-width: 0;
   display: flex;
   flex-direction: column;
-  padding: 20px 10px 13px;
+  padding: 12px 8px;
   background: var(--ui-navigation);
-  border-right: 1px solid var(--ui-outline);
+  border: 1px solid var(--ui-outline);
+  border-radius: var(--ui-radius-card);
   color: var(--ui-text);
 }
-.desktop-sidebar-brand { display: flex; align-items: center; gap: 9px; padding: 0 9px; min-height: 36px; margin-bottom: 24px; white-space: nowrap; }
+.desktop-sidebar-brand { display: flex; align-items: center; gap: 6px; min-height: 36px; margin-bottom: 20px; white-space: nowrap; }
 .desktop-sidebar-brand .brand-mark { flex: 0 0 28px; width: 28px; height: 28px; font-size: 17px; border-radius: 8px; }
-.desktop-sidebar-brand strong { font-size: 14px; font-weight: 600; letter-spacing: -.25px; }
+.desktop-sidebar-brand strong { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; letter-spacing: -.25px; overflow: hidden; text-overflow: ellipsis; }
+.desktop-sidebar-toggle[aria-disabled="true"] { color: var(--ui-disabled-text); cursor: default; }
 .desktop-sidebar-nav { display: flex; flex-direction: column; gap: 3px; flex: 1; min-height: 0; overflow-y: auto; }
 .desktop-nav-item, .desktop-profile, .desktop-settings-icon {
   border: 0; background: transparent; color: var(--ui-neutral);
@@ -40,21 +47,23 @@
 .desktop-profile-text small { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ui-neutral); }
 .desktop-settings-icon { position: relative; flex: 0 0 34px; height: 34px; justify-content: center; border-radius: 8px; padding: 0; }
 .desktop-update-dot { position: absolute; right: 3px; top: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--ui-accent); }
-.desktop-content { min-width: 0; }
+.desktop-content { min-width: 0; background: var(--ui-surface); border-radius: var(--ui-radius-card); }
 .desktop-content > .main-content { padding: 24px 24px 28px; }
 .desktop-account-actions { margin-top: 16px; }
 .desktop-module-panel { background: var(--ui-surface); border: 1px solid var(--ui-outline); border-radius: 12px; padding: 24px; }
 .desktop-module-panel h2 { font-size: 15px; margin: 0 0 8px; }
 .desktop-module-panel p { color: var(--ui-muted); font-size: 13px; line-height: 1.6; }
+.desktop-shell[data-sidebar-collapsed="true"] .desktop-sidebar { padding-inline: 5px; }
+.desktop-shell[data-sidebar-collapsed="true"] .desktop-sidebar-brand { justify-content: center; margin-bottom: 18px; }
+.desktop-shell[data-sidebar-collapsed="true"] .desktop-sidebar-brand .brand-mark,
+.desktop-shell[data-sidebar-collapsed="true"] .desktop-sidebar-brand strong,
+.desktop-shell[data-sidebar-collapsed="true"] .desktop-nav-item span,
+.desktop-shell[data-sidebar-collapsed="true"] .desktop-profile-text { display: none; }
+.desktop-shell[data-sidebar-collapsed="true"] .desktop-nav-item { padding: 8px; justify-content: center; }
+.desktop-shell[data-sidebar-collapsed="true"] .desktop-sidebar-footer { flex-direction: column; gap: 4px; }
+.desktop-shell[data-sidebar-collapsed="true"] .desktop-profile { flex: none; width: 34px; height: 34px; padding: 1px; justify-content: center; }
+.desktop-shell[data-sidebar-collapsed="true"] .desktop-settings-icon { flex: none; width: 34px; }
 @media (max-width: 1000px) {
-  .desktop-shell { --desktop-sidebar-width: 84px; }
-  .desktop-sidebar { padding: 14px 7px 10px; }
-  .desktop-sidebar-brand { justify-content: center; padding: 0; margin-bottom: 18px; }
-  .desktop-sidebar-brand strong, .desktop-nav-item span, .desktop-profile-text { display: none; }
-  .desktop-nav-item { padding: 8px; justify-content: center; }
-  .desktop-sidebar-footer { gap: 2px; }
-  .desktop-profile { flex: 0 0 32px; padding: 1px; justify-content: center; }
-  .desktop-settings-icon { flex-basis: 32px; }
   .desktop-content > .main-content { padding: 18px 14px 24px; }
 }
 
@@ -62,7 +71,7 @@
 .desktop-sidebar button:focus-visible { outline-offset: -2px; }
 /* Only actual connectivity failures open a compact, non-modal popup.
    No persistent indicator, no blur, no layout shift, no repeating animation. */
-.desktop-connection-alert { position: fixed; right: 20px; bottom: 20px; z-index: 40; width: min(340px, calc(100vw - var(--desktop-sidebar-width) - 32px)); padding: 16px; border: 1px solid var(--ui-outline); border-radius: 12px; background: var(--ui-surface); box-shadow: var(--ui-shadow-popover); }
+.desktop-connection-alert { position: fixed; right: 20px; bottom: 20px; z-index: 40; width: min(340px, calc(100vw - var(--desktop-pane-start) - 32px)); padding: 16px; border: 1px solid var(--ui-outline); border-radius: 12px; background: var(--ui-surface); box-shadow: var(--ui-shadow-popover); }
 .desktop-connection-copy strong { font-size: 14px; color: var(--ui-text); }
 .desktop-connection-copy p { margin: 8px 0 14px; font-size: 12px; color: var(--ui-muted); line-height: 1.6; overflow-wrap: anywhere; }
 .desktop-connection-actions { display: flex; justify-content: flex-end; gap: 8px; }
@@ -74,11 +83,11 @@
 /* Ding is a top-layer popover but inherits the shell's responsive width.
    Center in the business pane, never the full application window. */
 .una-feedback-layer .tst-viewport {
-  inset: 0 0 0 var(--desktop-sidebar-width, 0px) !important;
+  inset: 0 var(--desktop-shell-gap, 0px) 0 var(--desktop-pane-start, 0px) !important;
   overflow: hidden;
 }
 .una-feedback-layer .tst-body {
-  max-width: calc(100vw - var(--desktop-sidebar-width, 0px) - 2 * var(--tst-pad, 16px) - var(--tst-size, 44px) + 1px) !important;
+  max-width: calc(100vw - var(--desktop-pane-start, 0px) - var(--desktop-shell-gap, 0px) - 2 * var(--tst-pad, 16px) - var(--tst-size, 44px) + 1px) !important;
 }
 /* Preserve the lightweight Ding rendering overrides from DESK-06. */
 .una-feedback-layer .tst,
