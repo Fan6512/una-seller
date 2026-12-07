@@ -84,8 +84,8 @@ func TestListingInitializationCreatesOneChildPerVerifiedSiteScope(t *testing.T) 
 	}
 	completed, active := 0, 0
 	for _, item := range monitorItems {
-		if item.RunID != runID {
-			t.Fatalf("global monitor lost parent run identity: got %q want %q", item.RunID, runID)
+		if item.RunID != runID || item.RunTotalScopes != 3 {
+			t.Fatalf("global monitor lost parent run evidence: got run=%q scopes=%d want run=%q scopes=3", item.RunID, item.RunTotalScopes, runID)
 		}
 		if item.State == "completed" {
 			completed++
@@ -96,6 +96,24 @@ func TestListingInitializationCreatesOneChildPerVerifiedSiteScope(t *testing.T) 
 	}
 	if completed != 1 || active != 2 {
 		t.Fatalf("unexpected parent child states in Ding feed: completed=%d queued=%d", completed, active)
+	}
+
+	// A capped or otherwise partial response must still carry the original
+	// immutable parent scope count, never the number of returned children.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_sync_runs SET total_scopes=4 WHERE id=$1::uuid`, runID); err != nil {
+		t.Fatal(err)
+	}
+	incomplete, err := s.ListListingTaskStatuses(ctx, owner)
+	if err != nil || len(incomplete) != 3 {
+		t.Fatalf("partial monitor evidence: %+v err=%v", incomplete, err)
+	}
+	for _, item := range incomplete {
+		if item.RunTotalScopes != 4 {
+			t.Fatalf("parent count was inferred from returned rows: %+v", item)
+		}
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_sync_runs SET total_scopes=3 WHERE id=$1::uuid`, runID); err != nil {
+		t.Fatal(err)
 	}
 
 	// A reverified mapping change must not silently reuse an old parent run

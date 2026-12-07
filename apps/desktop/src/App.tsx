@@ -22,6 +22,8 @@ import { cachedStores, checkStoreConnection, listStores, watchStoreList } from "
 import { checkStoresOnLogin, resolveManualStoreCheck, storeHealthFromList, type StoreHealth } from "./storeLoginCheck";
 import PublishedListingsPage from "./PublishedListingsPage";
 import ListingSyncMonitor from "./ListingSyncMonitor";
+import BackgroundTaskIsland from "./BackgroundTaskIsland";
+import { createBackgroundTaskStore } from "./backgroundTaskStore";
 import OrdersPage from "./OrdersPage";
 import OperationsPage from "./OperationsPage";
 import WorkingDraftEditor from "./WorkingDraftEditor";
@@ -238,12 +240,14 @@ function LoadError({ detail, onRetry, isDetail = false }: { detail: string; onRe
   );
 }
 
-function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, feedbackSound, setFeedbackSound }: {
-  email: string; onLogout: () => void; updates: ReturnType<typeof useDesktopUpdates>;
+function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, syncCount, feedbackSound, setFeedbackSound }: {
+  accountId: string; email: string; onLogout: () => void; updates: ReturnType<typeof useDesktopUpdates>;
   beginSync: () => (() => void) | undefined; syncCount: number;
   feedbackSound: boolean; setFeedbackSound: (enabled: boolean) => void;
 }) {
   const sidebar = useDesktopSidebar();
+  const [backgroundTasks] = useState(createBackgroundTaskStore);
+  const [taskPanelOpen,setTaskPanelOpen] = useState(false);
   useLayoutEffect(() => {
     const root = document.documentElement;
     root.classList.add("una-desktop-toolbar-document");
@@ -604,9 +608,10 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
         onAccount={() => requestLeave(() => { setSettings(true); setSettingsSection("account"); })}
         onSettings={() => requestLeave(() => { setSettings(true); setSettingsSection("updates"); })} />
       <div className="desktop-content">
-      <OperationFeedbackToaster sound={feedbackSound} />
-      <ListingSyncMonitor />
+      <OperationFeedbackToaster sound={feedbackSound} position={taskPanelOpen?"bottom-center":"top-center"} />
+      <ListingSyncMonitor accountId={accountId} taskStore={backgroundTasks} />
       <DesktopToolbar pageLabel={settings ? (settingsSection === "account" ? "个人中心" : "设置") : desktopSections.find(item => item.id === section)?.label ?? "UNA Seller"}
+        task={<BackgroundTaskIsland store={backgroundTasks} onOpenChange={setTaskPanelOpen} onOpenListings={() => requestLeave(() => { setSettings(false); setSection("published"); })} />}
         onManageStores={settings && settingsSection === "stores" ? undefined : () => requestLeave(() => { setSettings(true); setSettingsSection("stores"); })}>
       <main className="main-content" onFocusCapture={revealToolbarFocus}>
         {settings && <>
@@ -827,7 +832,7 @@ export default function App() {
     return <div className="login-page"><div className="loading-state" role="status"><span className="spinner" />正在恢复登录…</div></div>;
   }
   if (!session) return <Login onSignedIn={setSession} />;
-  return <AuthenticatedWorkspace key={session.user.id} email={session.user.email}
+  return <AuthenticatedWorkspace key={session.user.id} accountId={session.user.id} email={session.user.email}
     updates={updates} beginSync={beginSync} syncCount={syncCount} onLogout={() => {
     setSession(null);
     void signOut();

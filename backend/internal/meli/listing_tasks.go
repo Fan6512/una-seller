@@ -75,6 +75,7 @@ type listingTaskClaim struct {
 type ListingTaskStatus struct {
 	ID                   string         `json:"id"`
 	RunID                string         `json:"run_id,omitempty"`
+	RunTotalScopes       int            `json:"run_total_scopes,omitempty"`
 	StoreID              string         `json:"store_id,omitempty"`
 	StoreNickname        string         `json:"store_nickname,omitempty"`
 	Site                 string         `json:"site_id,omitempty"`
@@ -827,13 +828,14 @@ func (s *Service) RestartListingTask(ctx context.Context, owner, store string, s
 }
 
 func (s *Service) ListListingTaskStatuses(ctx context.Context, owner string) ([]ListingTaskStatus, error) {
-	rows, err := s.db.Query(ctx, `SELECT COALESCE(rt.run_id::text,''),t.id::text,t.state,
+	rows, err := s.db.Query(ctx, `SELECT COALESCE(rt.run_id::text,''),COALESCE(r.total_scopes,0),t.id::text,t.state,
 		CASE WHEN t.scan_complete THEN counts.discovered ELSE t.reported_total END,
 		counts.discovered,t.scan_complete,counts.processed,counts.saved,counts.partial,counts.skipped,
 		CASE WHEN t.state='needs_review' THEN 1 ELSE 0 END,
 		t.scan_restarts,t.cursor_expiry_restarts,t.error_code,t.updated_at,t.finished_at,t.review,t.store_id::text,COALESCE(c.nickname,''),t.site_id,t.logistic_type
 		FROM app.meli_listing_tasks t
 		LEFT JOIN app.meli_listing_sync_run_tasks rt ON rt.task_id=t.id
+		LEFT JOIN app.meli_listing_sync_runs r ON r.id=rt.run_id AND r.owner_user_id=t.owner_user_id
 		JOIN app.meli_store_connections c ON c.id=t.store_id AND c.owner_user_id=t.owner_user_id
 		CROSS JOIN LATERAL (
 			SELECT count(*) AS discovered,count(*) FILTER (WHERE state<>'pending') AS processed,
@@ -862,7 +864,7 @@ func (s *Service) ListListingTaskStatuses(ctx context.Context, owner string) ([]
 	items := make([]ListingTaskStatus, 0)
 	for rows.Next() {
 		var item ListingTaskStatus
-		if err := rows.Scan(&item.RunID, &item.ID, &item.State, &item.Total, &item.Discovered, &item.ScanComplete,
+		if err := rows.Scan(&item.RunID, &item.RunTotalScopes, &item.ID, &item.State, &item.Total, &item.Discovered, &item.ScanComplete,
 			&item.Processed, &item.Saved, &item.Partial, &item.Skipped, &item.NeedsReview, &item.ScanRestarts, &item.CursorExpiryRestarts, &item.ErrorCode,
 			&item.UpdatedAt, &item.FinishedAt, &item.Review, &item.StoreID, &item.StoreNickname,
 			&item.Site, &item.Logistic); err != nil {
