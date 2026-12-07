@@ -995,7 +995,7 @@ test("scope changes discard delayed order results and a purchase conflict requir
   const profile = await mkdtemp(join(tmpdir(), "una-order-scope-"));
   const server = await createServer({
     server: { port: 0 },
-    optimizeDeps: { include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime"] },
+    optimizeDeps: { include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "@yusufceng1z/ding-react"] },
     plugins: [{
       name: "orders-scope-fixture",
       enforce: "pre",
@@ -1028,11 +1028,11 @@ test("scope changes discard delayed order results and a purchase conflict requir
     const { port } = server.httpServer.address();
     const chrome = process.env.CHROME_BIN ?? (process.platform === "win32"
       ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "google-chrome");
-    const { stdout } = await promisify(execFile)(chrome, [
+    const { stdout, stderr } = await promisify(execFile)(chrome, [
       "--headless", "--no-sandbox", "--disable-background-networking", `--user-data-dir=${profile}`,
-      "--dump-dom", "--virtual-time-budget=10000", `http://127.0.0.1:${port}/orders-scope-fixture`,
+      "--enable-logging=stderr", "--dump-dom", "--virtual-time-budget=10000", `http://127.0.0.1:${port}/orders-scope-fixture`,
     ], { timeout: 30_000 });
-    assert.ok(stdout.includes('data-result="pass"'), stdout.slice(-1000));
+    assert.ok(stdout.includes('data-result="pass"'), stdout.slice(-1600) + "\nChrome diagnostics:\n" + stderr.slice(-3000));
   } finally {
     await server.close();
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
