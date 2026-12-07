@@ -38,7 +38,25 @@ func (s *Service) seedImportRootChecks(ctx context.Context, owner, store string)
 // stale completion token. No remote request is made under a DB lock.
 func (s *Service) claimImportRootCheck(ctx context.Context, owner, store string) (*importRootLease, error) {
 	lease := importRootLease{owner: owner, store: store}
-	err := s.db.QueryRow(ctx, `WITH candidate AS (
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	// Serialize root admissions per merchant using the existing store lock.
+	// The second statement sees the preceding admission at READ COMMITTED.
+	var merchant string
+	err = tx.QueryRow(ctx, `SELECT seller_id FROM app.meli_store_connections
+ WHERE id=$2::uuid AND owner_user_id=$1::uuid AND status='connected'
+ AND marketplaces_status='verified' AND access_token_expires_at>clock_timestamp()+interval '2 minutes'
+ FOR UPDATE SKIP LOCKED`, owner, store).Scan(&merchant)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	err = tx.QueryRow(ctx, `WITH candidate AS (
  SELECT c.owner_user_id,c.merchant_id,c.root_item_id
  FROM app.meli_import_root_checks c
  JOIN app.meli_store_connections st ON st.owner_user_id=c.owner_user_id AND st.seller_id=c.merchant_id
@@ -46,6 +64,10 @@ func (s *Service) claimImportRootCheck(ctx context.Context, owner, store string)
  AND st.marketplaces_status='verified' AND st.access_token_expires_at>clock_timestamp()
  AND ((c.state IN ('pending','not_started') AND c.next_check_at<=clock_timestamp())
  OR (c.state='checking' AND c.lease_until<=clock_timestamp()))
+ AND NOT EXISTS (
+ SELECT 1 FROM app.meli_import_root_checks active
+ WHERE active.owner_user_id=c.owner_user_id AND active.merchant_id=c.merchant_id
+ AND active.state='checking' AND active.lease_until>clock_timestamp())
  AND NOT EXISTS (
  SELECT 1 FROM app.meli_import_root_checks cooldown
  WHERE cooldown.owner_user_id=c.owner_user_id AND cooldown.merchant_id=c.merchant_id
@@ -66,6 +88,12 @@ func (s *Service) claimImportRootCheck(ctx context.Context, owner, store string)
 		return nil, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	if lease.merchant != merchant {
+		return nil, ErrListingAuthorizationChanged
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	return &lease, nil

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -80,6 +82,18 @@ func (s *Service) readImportRootObservation(ctx context.Context, lease importRoo
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
+	// Scheduled reconciliation has no user-selected site. Choose a stable,
+	// explicitly authorized scope from the current verified store snapshot.
+	if scope == (ListingScope{}) {
+		snapshot, err := s.snapshot(ctx, lease.owner, lease.store)
+		if err != nil {
+			return nil, err
+		}
+		scope, err = importRootPreferredScope(snapshot)
+		if err != nil {
+			return nil, err
+		}
+	}
 	row, _, err := s.listingScope(ctx, lease.owner, lease.store, scope)
 	if err != nil {
 		return nil, err
@@ -242,7 +256,7 @@ func (s *Service) reconcileClaimedImportRoot(ctx context.Context, owner, store s
 			}
 		}
 	}
-	if err == nil || errors.Is(err, errImportRootLeaseLost) || ctx.Err() != nil {
+	if err == nil || errors.Is(err, errImportRootLeaseLost) {
 		return true, err
 	}
 	delay, reason := time.Minute, "transient"
@@ -253,6 +267,8 @@ func (s *Service) reconcileClaimedImportRoot(ctx context.Context, owner, store s
 		delay, reason = max(importSourceDefaultCooldown, time.Until(rate.until)), "rate_limited"
 	case errors.As(err, &remote) && int(remote) == http.StatusTooManyRequests:
 		delay, reason = importSourceDefaultCooldown, "rate_limited"
+	case ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+		delay, reason = time.Second, "interrupted"
 	case errors.Is(err, ErrImportSourceBudgetExceeded):
 		delay, reason = time.Hour, "budget_exhausted"
 	case errors.Is(err, ErrListingAuthorizationChanged), errors.Is(err, ErrSiteNotAuthorized), errors.Is(err, ErrListingTokenExpired), errors.Is(err, ErrStoreNotFound):
@@ -260,8 +276,43 @@ func (s *Service) reconcileClaimedImportRoot(ctx context.Context, owner, store s
 	case errors.Is(err, ErrImportMigrationPending), errors.Is(err, ErrImportSourceIncomplete), errors.Is(err, ErrListingIdentity), errors.Is(err, ErrImportHistoryRequired):
 		delay, reason = time.Hour, "evidence_incomplete"
 	}
-	if deferErr := s.deferImportRootCheck(ctx, *lease, delay, reason); deferErr != nil {
+	// Match listing worker shutdown semantics: a bounded detached cleanup
+	// releases only this live lease, including when the pass context expired.
+	// Never turn a received 429 into an immediate retry on shutdown.
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if deferErr := s.deferImportRootCheck(cleanup, *lease, delay, reason); deferErr != nil {
 		return true, errors.Join(err, deferErr)
 	}
 	return true, err
+}
+
+func importRootPreferredScope(row tokenSnapshot) (ListingScope, error) {
+	if row.status != "connected" || row.marketsStatus != "verified" {
+		return ListingScope{}, ErrListingAuthorizationChanged
+	}
+	var markets []Marketplace
+	if err := json.Unmarshal(row.marketsJSON, &markets); err != nil {
+		return ListingScope{}, ErrSiteNotAuthorized
+	}
+	slices.SortFunc(markets, func(a, b Marketplace) int {
+		if c := strings.Compare(a.SiteID, b.SiteID); c != 0 {
+			return c
+		}
+		return strings.Compare(a.LogisticType, b.LogisticType)
+	})
+	for i, market := range markets {
+		if market.SiteID == "CBT" || !listingID.MatchString(market.SiteID+"1") ||
+			market.LogisticType == "" || !sellerID.MatchString(market.UserID.String()) {
+			continue
+		}
+		same := func(other Marketplace) bool {
+			return other.SiteID == market.SiteID && other.LogisticType == market.LogisticType
+		}
+		if (i > 0 && same(markets[i-1])) || (i+1 < len(markets) && same(markets[i+1])) {
+			continue
+		}
+		return ListingScope{Site: market.SiteID, Logistic: market.LogisticType}, nil
+	}
+	return ListingScope{}, ErrSiteNotAuthorized
 }

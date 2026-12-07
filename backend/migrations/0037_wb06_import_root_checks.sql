@@ -23,6 +23,16 @@ CREATE TABLE IF NOT EXISTS app.meli_import_root_checks (
     CHECK (state NOT IN ('not_started','migrated','conflict') OR (observed_at IS NOT NULL AND evidence IS NOT NULL)),
     CHECK (state<>'migrated' OR family_id IS NOT NULL)
 );
+-- Support re-Apply on isolated databases created by the first Draft slice.
+ALTER TABLE app.meli_import_root_checks ADD COLUMN IF NOT EXISTS queue_id uuid NOT NULL DEFAULT gen_random_uuid();
+CREATE UNIQUE INDEX IF NOT EXISTS meli_import_root_checks_queue_id_key
+    ON app.meli_import_root_checks(queue_id);
+CREATE INDEX IF NOT EXISTS meli_import_root_checks_global_due_idx
+    ON app.meli_import_root_checks(next_check_at, owner_user_id, merchant_id, root_item_id)
+    WHERE state IN ('pending','not_started');
+CREATE INDEX IF NOT EXISTS meli_import_root_checks_global_lease_idx
+    ON app.meli_import_root_checks(lease_until, owner_user_id, merchant_id, root_item_id)
+    WHERE state='checking';
 CREATE INDEX IF NOT EXISTS meli_import_root_checks_due_idx
     ON app.meli_import_root_checks(owner_user_id, merchant_id, next_check_at, root_item_id)
     WHERE state IN ('pending','not_started');
