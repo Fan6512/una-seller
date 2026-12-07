@@ -4,17 +4,20 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,7 +52,7 @@ func TestDisposableS3PrivateRoundTrip(t *testing.T) {
 	cfg := S3OriginalConfig{Endpoint: endpoint, Bucket: bucket, Region: os.Getenv("TEST_MEDIA_S3_REGION"), ForcePathStyle: true}
 	adapter, err := newS3OriginalObjects(cfg, aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
 		return aws.Credentials{AccessKeyID: id, SecretAccessKey: secret}, nil
-	}), &disposableS3Trace{base: http.DefaultTransport, t: t})
+	}), &disposableS3Trace{base: http.DefaultTransport, t: t, mode: "default"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,52 +67,51 @@ func TestDisposableS3PrivateRoundTrip(t *testing.T) {
 	}
 	owner := fmt.Sprintf("%x-%x-%x-%x-%x", nonce[:4], nonce[4:6], nonce[6:8], nonce[8:10], nonce[10:])
 	data := testStorePNG(t)
-	// Reproduce the original four-writer race repeatedly on fresh keys.
-	// Keep the exact retry contract; any unexpected result fails the gate.
-	const rounds = 16
-	for round := 1; round <= rounds; round++ {
-		raceOwner := owner
-		if round > 1 {
+	runDisposableS3Race(t, ctx, adapter, data, owner, "default")
+	// HTTP/1.1 reuse and fresh connections; HTTP/2 preferred with an
+	// explicit negotiated-protocol check (MinIO may not offer h2).
+	for _, mode := range []string{"http1_reuse", "http1_fresh", "http2_preferred"} {
+		t.Run(mode, func(t *testing.T) {
+			transport := http.DefaultTransport.(*http.Transport).Clone()
+			transport.Proxy = nil
+			protocols := new(http.Protocols)
+			protocols.SetHTTP1(true)
+			protocols.SetHTTP2(mode == "http2_preferred")
+			transport.Protocols = protocols
+			transport.DisableKeepAlives = mode == "http1_fresh"
+			defer transport.CloseIdleConnections()
+			trace := &disposableS3Trace{base: transport, t: t, mode: mode}
 			var fresh [16]byte
 			if _, err := rand.Read(fresh[:]); err != nil {
 				t.Fatal(err)
 			}
-			raceOwner = fmt.Sprintf("%x-%x-%x-%x-%x", fresh[:4], fresh[4:6], fresh[6:8], fresh[8:10], fresh[10:])
-		}
-		t.Logf("S3_RACE round=%d writers=4", round)
-		var wg sync.WaitGroup
-		errs := make(chan error, 4)
-		start := make(chan struct{})
-		for i := 0; i < 4; i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				<-start
-				for attempt := 0; attempt < 3; attempt++ {
-					_, err := StoreVerifiedOriginal(ctx, adapter, raceOwner, bytes.NewReader(data))
-					if !errors.Is(err, ErrOriginalConflict) {
-						errs <- err
-						return
-					}
-				}
-				errs <- ErrOriginalConflict
-			}()
-		}
-		close(start)
-		wg.Wait()
-		close(errs)
-		failures := 0
-		for err := range errs {
+			first := fmt.Sprintf("%x-%x-%x-%x-%x", fresh[:4], fresh[4:6], fresh[6:8], fresh[8:10], fresh[10:])
+			candidate, err := newS3OriginalObjects(cfg, aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+				return aws.Credentials{AccessKeyID: id, SecretAccessKey: secret}, nil
+			}), trace)
 			if err != nil {
-				failures++
-				t.Errorf("concurrent conditional write failed: round=%d error=%v", round, err)
+				t.Fatal(err)
 			}
-		}
-		if failures != 0 {
-			t.Fatalf("S3_RACE failed: round=%d failures=%d", round, failures)
-		}
+			runDisposableS3Race(t, ctx, candidate, data, first, mode)
+			h1, h2, reused := trace.h1.Load(), trace.h2.Load(), trace.reused.Load()
+			t.Logf("S3_MATRIX mode=%s http1=%d http2=%d reused=%d", mode, h1, h2, reused)
+			if mode != "http2_preferred" && (h1 == 0 || h2 != 0) {
+				t.Fatal("HTTP/1.1 protocol not verified")
+			}
+			if mode == "http1_fresh" && reused != 0 {
+				t.Fatal("fresh connection mode reused a connection")
+			}
+			if mode == "http1_reuse" && reused == 0 {
+				t.Fatal("connection reuse not observed")
+			}
+			if mode == "http2_preferred" && h2 == 0 {
+				t.Log("S3_MATRIX HTTP2_NOT_NEGOTIATED: provider offered HTTP/1.1; not HTTP/2 evidence")
+			}
+		})
 	}
-	t.Logf("PASS: S3_RACE %d fresh keys, four writers each", rounds)
+	if t.Failed() {
+		t.Fatal("S3 transport matrix failed")
+	}
 	verified, err := StoreVerifiedOriginal(ctx, adapter, owner, bytes.NewReader(data))
 	if err != nil {
 		t.Fatal(err)
@@ -286,6 +288,56 @@ func TestDisposableS3PrivateRoundTrip(t *testing.T) {
 	t.Log("PASS: copy worker attached verified real S3 original in PG17")
 }
 
+func runDisposableS3Race(t *testing.T, ctx context.Context, adapter *S3OriginalObjects, data []byte, firstOwner, mode string) {
+	t.Helper()
+	// Reproduce the original four-writer race repeatedly on fresh keys.
+	// Keep the exact retry contract; any unexpected result fails the gate.
+	const rounds = 16
+	for round := 1; round <= rounds; round++ {
+		raceOwner := firstOwner
+		if round > 1 {
+			var fresh [16]byte
+			if _, err := rand.Read(fresh[:]); err != nil {
+				t.Fatal(err)
+			}
+			raceOwner = fmt.Sprintf("%x-%x-%x-%x-%x", fresh[:4], fresh[4:6], fresh[6:8], fresh[8:10], fresh[10:])
+		}
+		t.Logf("S3_RACE mode=%s round=%d writers=4", mode, round)
+		var wg sync.WaitGroup
+		errs := make(chan error, 4)
+		start := make(chan struct{})
+		for i := 0; i < 4; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				for attempt := 0; attempt < 3; attempt++ {
+					_, err := StoreVerifiedOriginal(ctx, adapter, raceOwner, bytes.NewReader(data))
+					if !errors.Is(err, ErrOriginalConflict) {
+						errs <- err
+						return
+					}
+				}
+				errs <- ErrOriginalConflict
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(errs)
+		failures := 0
+		for err := range errs {
+			if err != nil {
+				failures++
+				t.Errorf("concurrent conditional write failed: round=%d error=%v", round, err)
+			}
+		}
+		if failures != 0 {
+			t.Fatalf("S3_RACE failed: round=%d failures=%d", round, failures)
+		}
+	}
+	t.Logf("PASS: S3_RACE mode=%s %d fresh keys, four writers each", mode, rounds)
+}
+
 type loseSuccessfulPutTransport struct {
 	base http.RoundTripper
 	lost bool
@@ -304,10 +356,14 @@ func (t *loseSuccessfulPutTransport) RoundTrip(req *http.Request) (*http.Respons
 // Test-only transport tracing: record operation, HTTP status and bounded
 // S3 XML error code, never URLs, headers, credentials or raw bodies.
 // Replaying the prefix preserves the response for the existing SDK parser.
-// Do not change production error mapping or conditional-write semantics.
+// Do not log raw errors or alter the response's conditional-write semantics.
 type disposableS3Trace struct {
-	base http.RoundTripper
-	t    *testing.T
+	base   http.RoundTripper
+	t      *testing.T
+	mode   string
+	h1     atomic.Int64
+	h2     atomic.Int64
+	reused atomic.Int64
 }
 
 type tracedS3ResponseBody struct {
@@ -318,10 +374,29 @@ type tracedS3ResponseBody struct {
 var disposableS3CodePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
 
 func (d *disposableS3Trace) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := d.base.RoundTrip(req)
+	var reused atomic.Bool
+	var protocol atomic.Int32
+	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+		reused.Store(info.Reused)
+		if info.Reused {
+			d.reused.Add(1)
+		}
+		if conn, ok := info.Conn.(*tls.Conn); ok && conn.ConnectionState().NegotiatedProtocol == "h2" {
+			protocol.Store(2)
+		} else {
+			protocol.Store(1)
+		}
+	}}
+	resp, err := d.base.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
 	if err != nil {
-		d.t.Logf("S3_TRACE method=%s transport_error_type=%T", req.Method, err)
+		class, retry := s3TransportErrorClass(err)
+		d.t.Logf("S3_TRACE mode=%s method=%s protocol=%d reused=%t transport_class=%s retryable=%t type=%T", d.mode, req.Method, protocol.Load(), reused.Load(), class, retry, err)
 		return resp, err
+	}
+	if resp.ProtoMajor == 2 {
+		d.h2.Add(1)
+	} else if resp.ProtoMajor == 1 {
+		d.h1.Add(1)
 	}
 	code := "-"
 	if resp.StatusCode >= 400 && resp.Body != nil {
@@ -344,7 +419,7 @@ func (d *disposableS3Trace) RoundTrip(req *http.Request) (*http.Response, error)
 			}
 		}
 	}
-	d.t.Logf("S3_TRACE method=%s status=%d code=%s", req.Method, resp.StatusCode, code)
+	d.t.Logf("S3_TRACE mode=%s method=%s protocol=%d reused=%t status=%d code=%s", d.mode, req.Method, resp.ProtoMajor, reused.Load(), resp.StatusCode, code)
 	return resp, nil
 }
 
