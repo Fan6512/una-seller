@@ -72,7 +72,7 @@
 .una-icon-button { width: var(--una-control-height); height: var(--una-control-height); padding: 0; flex: none; }
 .una-icon-button .una-button-spinner { inset-inline-start: calc(50% - 6px); }
 .una-tooltip-bubble {
-  position: fixed; z-index: 1100; max-width: min(280px, calc(100vw - 16px));
+  position: fixed; z-index: 1100; width: max-content; max-width: min(280px, calc(100vw - 16px));
   padding: var(--ui-space-8) var(--ui-space-12); border-radius: var(--ui-radius-control);
   background: var(--ui-primary); color: var(--ui-on-primary); font-size: 12px; line-height: 1.4;
   overflow-wrap: anywhere; box-shadow: var(--ui-shadow-popover);
@@ -90,6 +90,7 @@
 .una-tab-list button:disabled { color: var(--ui-disabled-text); cursor: not-allowed; }
 .una-tab-panel { padding-block: var(--ui-space-12); min-width: 0; }
 .una-tab-panel[hidden] { display: none; }
+.una-tab-unavailable { display: grid; gap: var(--ui-space-4); padding: var(--ui-space-16) var(--ui-space-12); color: var(--ui-muted); font-size: 13px; }
 .una-segmented { display: inline-flex; flex-wrap: wrap; max-width: 100%; gap: 2px; padding: 2px; background: var(--ui-hover); border-radius: var(--ui-radius-control); }
 .una-segment { position: relative; display: inline-flex; min-width: 0; }
 .una-segment input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
