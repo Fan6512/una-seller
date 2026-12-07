@@ -1097,7 +1097,10 @@ test("DS-05A actual sidebar keeps navigation callbacks, accessible labels and fo
   assert.equal(toggle.props.tooltip, "窄窗口自动折叠导航");
   assert.ok(tooltips(tree).every(n => n.props.enabled !== false));
   toggle.props.onClick();
-  assert.equal(actions.length, 8);
+  // The owner must re-read the viewport even when the rendered narrow state
+  // is stale. The hook, not this presentational component, guards preference writes.
+  assert.equal(actions.length, 9);
+  assert.equal(actions.at(-1), "toggle");
   assert.equal(buttons(tree).find(n => n.props.className === "desktop-profile").props["aria-current"], "page");
   assert.equal(buttons(tree).filter(n => n.props.className === "desktop-nav-item" && n.props["aria-current"] === "page").length, 0);
   tree = render({ collapsed: true });
@@ -1281,4 +1284,77 @@ test("DS-05A UI Lab exercises real sidebar with isolated simulated width and dra
   const check = descendants(tree, n => n.type === ui.Checkbox && n.props.label === "长内容 / 吸顶")[0];
   check.props.onChange({ currentTarget: { checked: true } }); tree = render();
   assert.equal(descendants(tree, n => n.props.className === "una-lab-shell-long").length, 1);
+});
+
+
+test("DS-05A actual toggle recovers in both directions when every viewport subscription fails", () => {
+  for (const preference of ["expanded", "collapsed"]) {
+    for (const initialWidth of [1100, 780]) {
+      const life = lifecycle(), writes = [];
+      const fail = () => { throw Error("native listener unavailable"); };
+      const media = {
+        matches: initialWidth <= 1000,
+        addEventListener: fail, removeEventListener: fail,
+        addListener: fail, removeListener: fail,
+      };
+      const win = {
+        innerWidth: initialWidth, matchMedia: () => media,
+        localStorage: { getItem: () => preference, setItem: (key, value) => writes.push([key, value]) },
+        addEventListener: fail, removeEventListener: fail,
+      };
+      const api = loadSidebar(life.react, win);
+      const render = () => life.render(() => api.useDesktopSidebar());
+      function click(state) {
+        const tree = api.default({ email: "", ...state, onToggle: state.toggle, section: "collections",
+          accountSelected: false, settingsSelected: false, updateAvailable: false,
+          onNavigate() {}, onAccount() {}, onSettings() {} });
+        const control = descendants(tree, node => node.type === interactions.IconButton)[0];
+        assert.equal(control.props["aria-disabled"], state.narrow || undefined);
+        assert.equal(control.props["aria-pressed"], state.collapsed);
+        // Exercise the real IconButton binding too, rather than bypassing the
+        // sidebar and calling useDesktopSidebar().toggle directly.
+        const wrapper = interactions.IconButton(control.props);
+        const button = wrapper.props.children({ ref: { current: null }, "aria-describedby": "hint" });
+        assert.notEqual(button.props.disabled, true);
+        button.props.onClick();
+        return render();
+      }
+      function resizeWithoutNotification(width) {
+        win.innerWidth = width;
+        media.matches = width <= 1000;
+      }
+      const savedCollapsed = preference === "collapsed";
+      let state = render();
+      assert.equal(state.narrow, initialWidth <= 1000);
+      assert.equal(state.collapsed, initialWidth <= 1000 || savedCollapsed);
+      if (initialWidth === 780) {
+        state = click(state);
+        assert.equal(state.narrow, true);
+        assert.deepEqual(writes, []);
+        resizeWithoutNotification(1100);
+        state = click(state);
+        assert.equal(state.narrow, false, "initially narrow window can recover");
+        assert.equal(state.collapsed, savedCollapsed);
+        assert.deepEqual(writes, []);
+      }
+      // No resize callback is delivered in either direction.
+      resizeWithoutNotification(780);
+      state = click(state);
+      assert.equal(state.narrow, true);
+      assert.equal(state.collapsed, true);
+      assert.deepEqual(writes, []);
+      state = click(state);
+      assert.equal(state.narrow, true, "genuine narrow click is not a manual toggle");
+      assert.deepEqual(writes, []);
+      resizeWithoutNotification(1100);
+      state = click(state);
+      assert.equal(state.narrow, false, "stale narrow button must reach the owner");
+      assert.equal(state.collapsed, savedCollapsed);
+      assert.deepEqual(writes, [], "recovery must not change the saved preference");
+      state = click(state);
+      assert.equal(state.collapsed, !savedCollapsed);
+      assert.deepEqual(writes, [["una-seller:shell:sidebar", savedCollapsed ? "expanded" : "collapsed"]]);
+      life.unmount();
+    }
+  }
 });
