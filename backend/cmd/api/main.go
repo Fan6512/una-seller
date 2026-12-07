@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Fan6512/una-seller/backend/internal/cbtcategory"
@@ -297,5 +300,61 @@ func main() {
 		}
 	}
 	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	// Explicit opt-in; never start the root worker or migrate its schema just
+	// because the binary contains WB-06. Other worker lifecycles are unchanged.
+	if os.Getenv("MELI_IMPORT_ROOT_WORKER_ENABLED") == "1" {
+		if meliService == nil {
+			log.Fatal("import root reconciliation requires configured Mercado Libre OAuth")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := meliService.CheckImportRootWorkerSchema(ctx)
+		cancel()
+		if err != nil {
+			log.Fatal("import root reconciliation enabled but migration 0037 final schema is not ready")
+		}
+		if err := serveWithImportRootWorker(server, meliService); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	log.Fatal(server.ListenAndServe())
+}
+
+func serveWithImportRootWorker(server *http.Server, service *meli.Service) error {
+	// Bind first so a failed HTTP startup cannot begin provider work.
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		service.RunImportRootWorker(ctx, log.Default())
+	}()
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- server.Serve(listener) }()
+	select {
+	case <-ctx.Done():
+	case err = <-serveErr:
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
+		}
+	}
+	// Cancel network reads before waiting for the bounded lease cleanup.
+	stop()
+	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if closeErr := server.Shutdown(shutdown); closeErr != nil {
+		_ = server.Close()
+		err = errors.Join(err, closeErr)
+	}
+	select {
+	case <-done:
+	case <-shutdown.Done():
+		err = errors.Join(err, errors.New("import root worker shutdown deadline exceeded"))
+	}
+	return err
 }

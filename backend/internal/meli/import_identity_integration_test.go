@@ -14,6 +14,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// The phase 2A tests use synthetic identity evidence. The production-facing
+// internal entry point must use commitPreparedImportIdentity instead.
+func (s *Service) commitImportIdentity(ctx context.Context, owner, store string, source ImportSource, checks map[string]importLegacyCheck,
+	create func(context.Context, pgx.Tx, string) error,
+) (importIdentityResult, error) {
+	return s.commitImportIdentityChecked(ctx, owner, store, source, checks, create, func(tokenSnapshot) error { return nil })
+}
+
 func wb06LegacySource(owner, merchant, root, siteItem string) ImportSource {
 	return ImportSource{
 		Key:    ImportSourceKey{owner, merchant, "legacy", root},

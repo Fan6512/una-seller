@@ -116,6 +116,9 @@ var listingCursorLifecycleSQL string
 //go:embed 0036_finance_image_evidence.sql
 var financeImageEvidenceSQL string
 
+//go:embed 0037_wb06_import_root_checks.sql
+var wb06ImportRootChecksSQL string
+
 // Apply is explicit (the API never migrates automatically). The SQL is idempotent.
 func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	conn, err := db.Acquire(ctx)
@@ -266,6 +269,10 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	_, err = conn.Conn().PgConn().Exec(ctx, financeImageEvidenceSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("migrate finance image-independent evidence: %w", err)
+	}
+	_, err = conn.Conn().PgConn().Exec(ctx, wb06ImportRootChecksSQL).ReadAll()
+	if err != nil {
+		return fmt.Errorf("apply WB-06 durable root checks: %w", err)
 	}
 	return nil
 }

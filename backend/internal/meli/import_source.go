@@ -94,12 +94,20 @@ type ImportSourceVariant struct {
 	Aliases []ImportSourceAlias
 }
 
+type ImportHistoricalMember struct {
+	UP     ImportSourceUP
+	Parent ImportSourceItem
+}
+
 type ImportSource struct {
 	Key       ImportSourceKey
 	Legacy    *ImportSourceItem
 	Aliases   []ImportSourceAlias
 	Variants  []ImportSourceVariant
 	Migration *ImportSourceMigration
+	// Historical members are verified closed migration targets, not current
+	// SKU candidates. Keep them separate from Variants and from site aliases.
+	HistoricalMembers []ImportHistoricalMember
 	// The public migration API is forward-only. Before any write, reconcile
 	// existing Legacy identities and the selected batch for this merchant.
 	RequiresLegacyReconciliation bool
@@ -146,11 +154,15 @@ type importGetter func(path string, target any) error
 const maxImportSourceCalls = 200
 
 func (s *Service) importSourceGetter(ctx context.Context, token string) importGetter {
+	return s.importSourceGetterBudget(ctx, token, maxImportSourceCalls)
+}
+
+func (s *Service) importSourceGetterBudget(ctx context.Context, token string, maxCalls int) importGetter {
 	// Bound request count and cumulative response size. The Service-level gate
 	// serializes source reads, paces requests and preserves Retry-After cooldown.
 	total, calls := 0, 0
 	return func(path string, target any) error {
-		if calls >= maxImportSourceCalls {
+		if calls >= maxCalls {
 			return ErrImportSourceBudgetExceeded
 		}
 		calls++
@@ -162,6 +174,9 @@ func (s *Service) importSourceGetter(ctx context.Context, token string) importGe
 		status, err := s.listingGET(ctx, token, path, &raw, &timing)
 		s.importSourceRequests.release(status, timing.retryAfter)
 		if err != nil {
+			if status == http.StatusTooManyRequests {
+				return importRootRateLimit{cause: err, until: importSourceRetryDeadline(timing.retryAfter, time.Now())}
+			}
 			return err
 		}
 		total += len(raw)
