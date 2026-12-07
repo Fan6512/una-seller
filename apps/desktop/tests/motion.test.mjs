@@ -67,7 +67,7 @@ test("Ding is anchored to the responsive desktop content pane rather than the re
   assert.equal((app.match(/<OperationFeedbackToaster\b/g) ?? []).length, 1);
   assert.doesNotMatch(app, /className="topbar\b/);
   assert.doesNotMatch(adapter, /\.topbar|--una-feedback-top|ResizeObserver/);
-  assert.match(shell, /\.una-feedback-layer \.tst-viewport\s*\{[^}]*inset:\s*0 var\(--desktop-shell-gap, 0px\) 0 var\(--desktop-pane-start, 0px\)/);
+  assert.match(shell, /\.una-feedback-layer \.tst-viewport\s*\{[^}]*inset:\s*var\(--desktop-toolbar-safe-top, 56px\) var\(--desktop-shell-gap, 0px\) 0 var\(--desktop-pane-start, 0px\)\s*!important/);
   assert.match(shell, /\.una-feedback-layer \.tst-viewport\s*\{[^}]*overflow:\s*hidden/);
   assert.match(shell, /--desktop-sidebar-width:\s*188px/);
   assert.match(shell, /--desktop-sidebar-width:\s*56px/);

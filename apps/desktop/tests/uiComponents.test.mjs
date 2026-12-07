@@ -1129,7 +1129,7 @@ test("DS-05A shell layout preserves original business mounting and Ding anchorin
   assert.match(css, /\.desktop-sidebar-nav > \.una-tooltip-anchor\s*\{[^}]*width:\s*100%/);
   assert.match(css, /\.desktop-shell\[data-sidebar-collapsed="true"\] \.desktop-sidebar-footer > \.una-tooltip-anchor\s*\{[^}]*width:\s*34px/);
   assert.match(app, /onNavigate=\{target => requestLeave\(\(\) => \{ setSettings\(false\); setSection\(target\); \}\)\}/);
-  assert.match(app, /<div className="desktop-content">\s*<OperationFeedbackToaster sound=\{feedbackSound\} \/>\s*<ListingSyncMonitor \/>/);
+  assert.match(app, /<div className="desktop-content">\s*<OperationFeedbackToaster sound=\{feedbackSound\} position=\{taskPanelOpen\?"bottom-center":"top-center"\} \/>\s*<ListingSyncMonitor accountId=\{accountId\} taskStore=\{backgroundTasks\} \/>/);
   assert.doesNotMatch(app, /key=\{sidebar\.collapsed\}|key=\{sidebar\.narrow\}/);
   const native = JSON.parse(read("src-tauri/tauri.conf.json"));
   assert.equal(native.app.windows[0].minWidth, 780);
@@ -1430,5 +1430,8 @@ test("DS-05B preserves real page scope handlers, hidden page boundary, non-overl
   assert.match(css, /scroll-padding-top:\s*var\(--desktop-toolbar-safe-top\)/);
   assert.doesNotMatch(css, /\.desktop-toolbar[^}]*height:\s*0\b/);
   assert.doesNotMatch(read("src/DesktopToolbar.tsx"), /setInterval|setTimeout|\bfetch\(|localStorage/);
-  assert.doesNotMatch(app, /BackgroundTaskIsland/);
+  // DS-05C now owns the reserved task outlet; exactly one instance, not a floating sibling.
+  assert.equal((app.match(/<BackgroundTaskIsland\b/g) ?? []).length, 1);
+  assert.match(app, /task=\{<BackgroundTaskIsland store=\{backgroundTasks\}/);
+  assert.doesNotMatch(app, /<ListingSyncMonitor[^>]*\/>\s*<BackgroundTaskIsland/);
 });

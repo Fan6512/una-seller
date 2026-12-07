@@ -1,48 +1,61 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { listingErrorMessage, storeRequest, type ListingSyncTask } from "./stores";
-import { listingSyncAggregateProgress, listingSyncCountLabel, listingSyncGroupTitle, listingSyncScopeCounts } from "./listingSyncProgress";
+import { listingSyncAggregateProgress, listingSyncCountLabel, listingSyncGroupTitle } from "./listingSyncProgress";
 import { useOperationFeedback } from "./operationFeedbackContext";
+import { createRunNoticeTracker, type BackgroundTaskStore, type BackgroundTaskSnapshot, type RunObservation, type RunNoticeState } from "./backgroundTaskStore";
 
-type FeedbackTaskHandle = {
-  update(title: string, progress?: number, description?: string): void;
-  finish(kind: "success" | "error" | "warning" | "info", title: string, description?: string): void;
-};
-
-type ActiveFeedback = { ids: string[]; handle: FeedbackTaskHandle };
-
-const SEEN_TERMINAL_STORAGE_KEY = "una-seller:listing-sync:seen-terminal";
-const PREVIOUS_ACTIVE_STORAGE_KEY = "una-seller:listing-sync:previous-active";
-
-function readStoredKeys(key: string): Set<string> {
+const STORAGE_PREFIX = "una-seller:listing-sync:";
+function storageKey(accountId:string) { return STORAGE_PREFIX+"evidence-v2:"+encodeURIComponent(accountId); }
+function readState(accountId:string):Partial<RunNoticeState> {
+  const strings=(value:unknown):string[]=>Array.isArray(value)?[...new Set(value.filter((x):x is string=>typeof x==="string"&&x.length>0))]:[];
   try {
-    if (typeof window === "undefined") return new Set();
-    const value: unknown = JSON.parse(window.localStorage.getItem(key) ?? "[]");
-    return Array.isArray(value) ? new Set(value.filter((item): item is string => typeof item === "string")) : new Set();
-  } catch {
-    return new Set();
-  }
-}
-
-function writeStoredKeys(key: string, values: Set<string>) {
-  try {
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem(key, JSON.stringify([...values].slice(-50)));
+    const raw=window.localStorage.getItem(storageKey(accountId));
+    if(raw===null) {
+      // Previous release saved only IDs, not membership. Never infer success
+      // from them without the current authoritative run scope count.
+      const suffix=":"+encodeURIComponent(accountId);
+      const read=(name:string)=>strings(JSON.parse(window.localStorage.getItem(STORAGE_PREFIX+name+suffix)??"[]"));
+      return {active:read("previous-active"),terminal:read("seen-terminal"),attention:read("seen-attention")};
     }
-  } catch {
-    // In-memory notification tracking remains available if storage is disabled.
-  }
+    const value=JSON.parse(raw) as Partial<RunNoticeState>;
+    const active=strings(value.active),activeSet=new Set(active);
+    const members:[string,string[]][]=[];
+    if(Array.isArray(value.members)) for(const pair of value.members) {
+      if(!Array.isArray(pair)||!activeSet.has(pair[0]))continue;
+      const ids=strings(pair[1]);
+      if(ids.length>=1&&ids.length<=32)members.push([pair[0],ids]);
+    }
+    const missingSince:[string,number][]=[];
+    if(Array.isArray(value.missingSince)) for(const pair of value.missingSince) {
+      if(Array.isArray(pair)&&activeSet.has(pair[0])&&Number.isFinite(pair[1])&&pair[1]>=0)
+        missingSince.push([pair[0],Math.min(pair[1],Date.now())]);
+    }
+    return {active,terminal:strings(value.terminal),attention:strings(value.attention),members,missingSince};
+  }catch{return {};}
 }
-
-function rememberTerminal(seen: Set<string>, active: Set<string>, key: string) {
-  seen.add(key);
-  if (seen.size > 50) {
-    const retained = [...seen].slice(-25);
-    seen.clear();
-    retained.forEach(value => seen.add(value));
-  }
-  active.delete(key);
-  writeStoredKeys(SEEN_TERMINAL_STORAGE_KEY, seen);
-  writeStoredKeys(PREVIOUS_ACTIVE_STORAGE_KEY, active);
+function writeState(accountId:string,state:RunNoticeState) {
+  try {
+    window.localStorage.setItem(storageKey(accountId),JSON.stringify(state));
+    const suffix=":"+encodeURIComponent(accountId);
+    for(const key of ["previous-active","seen-terminal","seen-attention"])
+      window.localStorage.removeItem(STORAGE_PREFIX+key+suffix);
+  }catch{/* In-memory evidence remains available. */}
+}
+function validTask(value:unknown):value is ListingSyncTask {
+  if(!value||typeof value!=="object")return false;
+  const task=value as ListingSyncTask;
+  return typeof task.id==="string"&&task.id.length>0&&
+    (task.run_id===undefined||typeof task.run_id==="string")&&
+    ["queued","running","retry_wait","needs_review","completed","failed"].includes(task.state)&&
+    typeof task.scan_complete==="boolean"&&
+    (task.total===null||Number.isSafeInteger(task.total)&&task.total>=0)&&
+    [task.discovered,task.processed,task.saved,task.partial,task.skipped].every(n=>Number.isSafeInteger(n)&&n>=0);
+}
+function expectedMembers(group:ListingSyncTask[]):number|null {
+  if(!group[0]?.run_id)return group.length===1?1:null;
+  const count=group[0].run_total_scopes;
+  return typeof count==="number"&&Number.isSafeInteger(count)&&count>=1&&count<=32&&
+    group.every(task=>task.run_total_scopes===count)?count:null;
 }
 
 const reviewReasons: Record<string, string> = {
@@ -59,10 +72,6 @@ function tracked(task: ListingSyncTask) {
     task.state === "retry_wait" || task.state === "needs_review";
 }
 
-function executing(task: ListingSyncTask) {
-  return task.state === "queued" || task.state === "running" || task.state === "retry_wait";
-}
-
 function pendingReviewCount(task: ListingSyncTask) {
   return task.needs_review ?? (task.state === "needs_review" ? 1 : 0);
 }
@@ -74,29 +83,19 @@ function taskCounts(task: ListingSyncTask) {
   if (task.skipped > 0) parts.push("跳过 " + task.skipped);
   if (task.partial > 0) parts.push("部分响应 " + task.partial);
   const review = pendingReviewCount(task);
-  if (review > 0 && task.state !== "needs_review") parts.push("待核实 " + review);
+  if (review > 0) parts.push("待核实 " + review);
   return parts.join(" · ");
 }
 
-function taskDescription(task: ListingSyncTask) {
-  const label = [task.store_nickname || "店铺", task.site_id, task.logistic_type].filter(Boolean).join(" · ");
-  const { total, discovered, processed } = listingSyncScopeCounts(task);
-  if (task.state === "needs_review") {
-    const reason = task.review?.reason
-      ? (reviewReasons[task.review.reason] ?? task.review.reason)
-      : listingErrorMessage(task.error_code);
-    return label + " · 待核实 · " + reason;
+function taskDescription(task:ListingSyncTask) {
+  const parts=[listingSyncCountLabel(listingSyncAggregateProgress([task])),taskCounts(task)];
+  if(task.state==="needs_review") {
+    const reason=task.review?.reason;
+    parts.push(reason?(reviewReasons[reason]??reason):listingErrorMessage(task.error_code));
+  } else if(task.state==="failed"||task.state==="retry_wait") {
+    if(task.error_code)parts.push(listingErrorMessage(task.error_code));
   }
-  if (task.state === "retry_wait") {
-    const reason = task.error_code ? listingErrorMessage(task.error_code) : "";
-    return label + " · 等待自动重试" + (reason ? " · " + reason : "");
-  }
-  if (task.state === "queued" && !task.scan_complete && task.discovered === 0) {
-    return label + " · 排队中";
-  }
-  return label + (task.scan_complete
-    ? " · 已处理 " + processed + "/" + (total ?? "未知")
-    : " · 已发现 " + discovered + "/" + (total ?? "未知"));
+  return parts.filter(Boolean).join(" · ");
 }
 
 function terminalResult(tasks: ListingSyncTask[]) {
@@ -137,20 +136,23 @@ function taskLabel(task: ListingSyncTask) {
   return store + (scope ? " · " + scope : "");
 }
 
-// Mounted for the authenticated desktop session, independent of the visible page.
-// One Ding is maintained per durable parent run; completed child scopes remain
-// in its aggregate until every child reaches a terminal state.
-export default function ListingSyncMonitor() {
-  const feedback = useOperationFeedback();
-  const current = useRef(new Map<string, ActiveFeedback>());
-  const seenTerminal = useRef(readStoredKeys(SEEN_TERMINAL_STORAGE_KEY));
-  const previouslyActive = useRef(readStoredKeys(PREVIOUS_ACTIVE_STORAGE_KEY));
+function scopeStatus(task: ListingSyncTask) {
+  return {queued:"排队中",running:"运行中",retry_wait:"等待重试",needs_review:"待核实",completed:"已完成",failed:"失败"}[task.state];
+}
+function describeScope(task: ListingSyncTask) {
+  return taskDescription(task);
+}
 
+// Existing single poll is the only producer. Ding receives finite notices;
+// the toolbar owns the long-running progress snapshot.
+export default function ListingSyncMonitor({accountId, taskStore}: {accountId:string;taskStore:BackgroundTaskStore}) {
+  const feedback = useOperationFeedback();
   useEffect(() => {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | undefined;
-
+    const tracker = createRunNoticeTracker(readState(accountId));
+    taskStore.clear();
     const poll = async () => {
       controller = new AbortController();
       try {
@@ -159,119 +161,68 @@ export default function ListingSyncMonitor() {
           AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]),
         );
         if (stopped) return;
-        const tasks = response.items ?? [];
+        if(!Array.isArray(response.items)||!response.items.every(validTask)||
+           new Set(response.items.map(task=>task.id)).size!==response.items.length)
+          throw new Error("invalid listing task snapshot");
         const groups = new Map<string, ListingSyncTask[]>();
-        for (const task of tasks) {
+        for (const task of response.items) {
           const key = task.run_id || "task:" + task.id;
           const group = groups.get(key) ?? [];
-          group.push(task);
-          groups.set(key, group);
+          group.push(task); groups.set(key, group);
         }
-
-        const activeKeys = new Set<string>();
-        for (const [key, group] of groups) {
-          if (group.some(tracked)) activeKeys.add(key);
-        }
-
-        for (const key of activeKeys) {
-          const group = groups.get(key)!;
-          const ids = group.map(task => task.id).sort();
-          let entry = current.current.get(key);
-          if (!entry) {
-            entry = {
-              ids,
-              handle: feedback.task({ scope: "listing-sync", key }, "正在后台同步商品"),
-            };
-            current.current.set(key, entry);
-          } else if (ids.join(",") !== entry.ids.join(",")) {
-            // The parent run is immutable after creation. A changed child set
-            // means the server replaced/repaired a run while this client was away.
-            entry.handle.finish("warning", "商品同步任务范围已更新", "服务器已调整子任务集合，正在按最新状态重新汇总");
-            entry = {
-              ids,
-              handle: feedback.task({ scope: "listing-sync", key: key + ":" + ids.join(",") }, "正在后台同步商品"),
-            };
-            current.current.set(key, entry);
-          }
-
-          const activeTasks = group.filter(tracked);
-          const executingTasks = activeTasks.filter(executing);
+        const observations: RunObservation[] = [];
+        const islandTasks: BackgroundTaskSnapshot[] = [];
+        for (const [id, group] of groups) {
+          const active = group.some(tracked);
+          const attention = group.some(task => task.state === "failed" || task.state === "needs_review");
+          const running = group.some(task => task.state === "running");
+          const label = group.length === 1 ? taskLabel(group[0]!) : (group[0]?.store_nickname || "店铺") + " · 全站点";
+          const reason = group.filter(task => task.state === "failed" || task.state === "needs_review")
+            .map(task => taskLabel(task)+" · "+describeScope(task)).join("；");
+          observations.push({id,members:group.map(task=>task.id),expectedMembers:expectedMembers(group),active,attention,label,
+            attentionDescription:reason,terminal:terminalResult(group)});
+          if (!active) continue;
           const aggregate = listingSyncAggregateProgress(group);
-          const { ratio: progress } = aggregate;
-          const title = listingSyncGroupTitle(group);
-          const skipped = group.reduce((sum, task) => sum + task.skipped, 0);
-          const partial = group.reduce((sum, task) => sum + task.partial, 0);
-          const completedScopes = group.filter(task => task.state === "completed").length;
-          const failedScopes = group.filter(task => task.state === "failed").length;
-          const reviewScopes = group.filter(task => task.state === "needs_review").length;
-          const description = group.length === 1
-            ? taskDescription(group[0]!)
-            : [
-              "全店同步",
-              "站点 " + completedScopes + "/" + group.length,
-              listingSyncCountLabel(aggregate),
-              ...(skipped > 0 ? ["跳过 " + skipped] : []),
-              ...(partial > 0 ? ["部分响应 " + partial] : []),
-              ...(reviewScopes > 0 ? ["待核实 " + reviewScopes] : []),
-              ...(failedScopes > 0 ? ["失败 " + failedScopes] : []),
-              ...(executingTasks.length === 0 && reviewScopes > 0 ? ["等待核实"] : []),
-            ].join(" · ");
-          entry.handle.update(title, progress, description);
+          const completed = group.filter(task => task.state === "completed").length;
+          const failed = group.filter(task => task.state === "failed").length;
+          const review = group.reduce((sum,task)=>sum+pendingReviewCount(task),0);
+          const skipped = group.reduce((sum,task)=>sum+task.skipped,0);
+          const partial = group.reduce((sum,task)=>sum+task.partial,0);
+          const saved = group.reduce((sum,task)=>sum+task.saved,0);
+          islandTasks.push({
+            id, title: label + " · 商品同步",
+            description: [listingSyncGroupTitle(group),"站点 "+completed+"/"+(expectedMembers(group)??"未知"),
+              listingSyncCountLabel(aggregate),"保存 "+saved,
+              ...(skipped?["跳过 "+skipped]:[]),...(partial?["部分响应 "+partial]:[]),
+              ...(review?["待核实 "+review]:[]),...(failed?["失败站点 "+failed]:[])].join(" · "),
+            progress: aggregate.ratio ?? null, status: attention ? "attention" : running ? "running" :
+              group.some(task=>task.state==="retry_wait")?"retry_wait":"queued",
+            scopes: group.map(task => ({id:task.id,label:taskLabel(task),status:scopeStatus(task),
+              description:describeScope(task),progress:listingSyncAggregateProgress([task]).ratio ?? null})).sort((a,b)=>a.id.localeCompare(b.id)),
+          });
         }
-
-        for (const [key, entry] of current.current) {
-          if (activeKeys.has(key)) continue;
-          const group = groups.get(key) ?? [];
-          const finished = group.filter(task => entry.ids.includes(task.id));
-          if (finished.length === entry.ids.length && finished.every(task => !tracked(task))) {
-            const result = terminalResult(finished);
-            entry.handle.finish(result.kind, result.title, result.description);
-            rememberTerminal(seenTerminal.current, previouslyActive.current, key);
-          } else {
-            entry.handle.finish("warning", "商品同步状态暂时不可用", "服务器仍保留任务数据；请重新进入已刊登商品查看最新状态");
-          }
-          current.current.delete(key);
+        const notices = tracker.reconcile(observations);
+        taskStore.publish(islandTasks, tracker.incompleteIds());
+        writeState(accountId,tracker.keys());
+        if (notices.length === 1) {
+          const notice = notices[0]!;
+          feedback.notice({scope:"listing-sync",key:notice.id},notice.kind,notice.title,notice.description);
+        } else if (notices.length > 1) {
+          const kind = notices.some(n=>n.kind==="error") ? "error" : notices.some(n=>n.kind==="warning") ? "warning" :
+            notices.some(n=>n.kind==="success") ? "success" : "info";
+          feedback.notice({scope:"listing-sync",key:"transitions"},kind,notices.length+" 项商品同步状态更新",
+            notices.slice(0,3).map(n=>n.title).join(" · ") + (notices.length>3?" · 另 "+(notices.length-3)+" 项":""));
         }
-
-        for (const [key, group] of groups) {
-          if (activeKeys.has(key) || current.current.has(key) || seenTerminal.current.has(key)) continue;
-          if (!group.every(task => !tracked(task))) continue;
-          // Only notify for runs known to be active before the previous app session.
-          // Old terminal history is marked seen silently, avoiding a burst on first launch.
-          if (previouslyActive.current.has(key)) {
-            const result = terminalResult(group);
-            const handle = feedback.task({ scope: "listing-sync", key }, "商品同步状态");
-            handle.finish(result.kind, result.title, result.description);
-          }
-          rememberTerminal(seenTerminal.current, previouslyActive.current, key);
-        }
-
-        // Preserve active keys temporarily absent from the API response so a run
-        // completed while the client was closed can still produce one terminal Ding.
-        const nextActive = new Set(activeKeys);
-        for (const key of previouslyActive.current) {
-          if (!groups.has(key)) nextActive.add(key);
-        }
-        previouslyActive.current = nextActive;
-        writeStoredKeys(PREVIOUS_ACTIVE_STORAGE_KEY, nextActive);
-        writeStoredKeys(SEEN_TERMINAL_STORAGE_KEY, seenTerminal.current);
-        timer = setTimeout(poll, activeKeys.size > 0 ? 2_000 : 5_000);
+        feedback.flushNotices();
+        timer = setTimeout(poll, islandTasks.length > 0 ? 2_000 : 5_000);
       } catch {
-        if (!stopped && !controller?.signal.aborted) timer = setTimeout(poll, 5_000);
+        if (!stopped && !controller?.signal.aborted) {
+          taskStore.markStale(); feedback.flushNotices(); timer = setTimeout(poll, 5_000);
+        }
       }
     };
-
     void poll();
-    return () => {
-      stopped = true;
-      if (timer) clearTimeout(timer);
-      controller?.abort();
-      for (const entry of current.current.values()) {
-        entry.handle.finish("warning", "商品同步监控已暂停", "服务器后台任务会继续运行，重新打开客户端后可恢复进度");
-      }
-      current.current.clear();
-    };
-  }, [feedback]);
-
+    return () => { stopped = true; if (timer) clearTimeout(timer); controller?.abort(); taskStore.clear(); };
+  }, [feedback,accountId,taskStore]);
   return null;
 }

@@ -44,6 +44,7 @@ export type ListingPage = { items: Listing[]; has_more: boolean; synced_at: stri
 export type ListingSyncTask = {
   id: string;
   run_id?: string;
+  run_total_scopes?: number;
   store_id?: string;
   store_nickname?: string;
   site_id?: string;
