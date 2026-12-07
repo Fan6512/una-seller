@@ -1029,11 +1029,102 @@ test("DS-06B real-frame gallery auto-scroll, trusted pointer and image decoding"
     const afterDrop=await scroll();await sleep(200);assert.equal(await scroll(),afterDrop,"auto-scroll continued after release");
 
     // Scroll upward during a second drag, then cancel by Escape.
+    // Failure-only diagnostic trace: observe trusted events and browser scroll
+    // geometry without changing capture, scroll writes, frame timing or assertions.
+    await evaluate("(" + function installUpwardTrace() {
+      const scroller = document.querySelector("#gallery-scroll");
+      const wall = scroller.querySelector(".listing-gallery-wall");
+      const events = [], frames = [];
+      let pointer = null, anchor = null, last = null, frameId = null;
+      const eventTypes = ["pointerdown", "pointermove", "pointerup", "pointercancel",
+        "gotpointercapture", "lostpointercapture"];
+      const index = node => node?.closest?.("[data-gallery-index]")?.dataset.galleryIndex ?? null;
+      const hit = (x, y) => index(document.elementFromPoint(x, y));
+      const observe = event => {
+        if (event.type === "pointerdown") anchor = event.target.closest?.(".listing-gallery-thumb") ?? null;
+        pointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
+        events.push({ t: performance.now(), type: event.type, trusted: event.isTrusted,
+          buttons: event.buttons, pointerId: event.pointerId, x: event.clientX, y: event.clientY,
+          target: index(event.target), hit: hit(event.clientX, event.clientY),
+          captured: anchor?.hasPointerCapture(event.pointerId) ?? false, scrollTop: scroller.scrollTop });
+        if (events.length > 80) events.shift();
+      };
+      for (const type of eventTypes) document.addEventListener(type, observe, true);
+      const geometry = () => {
+        const root = document.scrollingElement;
+        let selected = root;
+        const ancestors = [];
+        for (let node = wall.parentElement; node && node !== root; node = node.parentElement) {
+          const style = getComputedStyle(node);
+          const rect = node.getBoundingClientRect();
+          ancestors.push({ tag: node.tagName, id: node.id, overflowX: style.overflowX,
+            overflowY: style.overflowY, scrollBehavior: style.scrollBehavior, scrollTop: node.scrollTop,
+            scrollHeight: node.scrollHeight, clientHeight: node.clientHeight, rect: rect.toJSON() });
+          if (selected === root && /^(auto|scroll|overlay)$/.test(style.overflowY) &&
+              node.scrollHeight > node.clientHeight + 1) selected = node;
+        }
+        const rect = selected.getBoundingClientRect();
+        let top = selected === root ? 0 : Math.max(0, rect.top + selected.clientTop);
+        let bottom = selected === root ? innerHeight : Math.min(innerHeight, rect.top + selected.clientTop + selected.clientHeight);
+        let left = selected === root ? 0 : Math.max(0, rect.left + selected.clientLeft);
+        let right = selected === root ? innerWidth : Math.min(innerWidth, rect.left + selected.clientLeft + selected.clientWidth);
+        for (let node = selected.parentElement; node && node !== root; node = node.parentElement) {
+          const style = getComputedStyle(node), box = node.getBoundingClientRect();
+          if (style.overflowY !== "visible") {
+            top = Math.max(top, box.top + node.clientTop);
+            bottom = Math.min(bottom, box.top + node.clientTop + node.clientHeight);
+          }
+          if (style.overflowX !== "visible") {
+            left = Math.max(left, box.left + node.clientLeft);
+            right = Math.min(right, box.left + node.clientLeft + node.clientWidth);
+          }
+        }
+        const edge = Math.min(48, (bottom - top) / 2);
+        const expectedEdgeSpeed = !pointer || bottom <= top || pointer.x < left || pointer.x > right ||
+          pointer.y < top || pointer.y > bottom ? 0 :
+          720 * (pointer.y < top + edge ? -(top + edge - pointer.y) / edge :
+            pointer.y > bottom - edge ? (pointer.y - bottom + edge) / edge : 0);
+        return { selected: selected.id || selected.tagName, top, bottom, left, right,
+          expectedEdgeSpeed, ancestors, viewport: { width: innerWidth, height: innerHeight } };
+      };
+      const sample = now => {
+        if (!last || now - last.t >= 100) {
+          const scrollTop = scroller.scrollTop;
+          const g = geometry();
+          frames.push({ t: now, scrollTop, delta: last ? scrollTop - last.scrollTop : 0,
+            measuredSpeed: last ? 1000 * (scrollTop - last.scrollTop) / (now - last.t) : 0,
+            pointer, captured: pointer ? anchor?.hasPointerCapture(pointer.id) ?? false : false,
+            anchorConnected: anchor?.isConnected ?? false,
+            source: index(document.querySelector("[data-drag-source]")),
+            target: index(document.querySelector("[data-drop-target]")),
+            active: index(document.activeElement), selected: g.selected,
+            bounds: [g.left, g.top, g.right, g.bottom], expectedEdgeSpeed: g.expectedEdgeSpeed });
+          if (frames.length > 80) frames.shift();
+          last = { t: now, scrollTop };
+        }
+        frameId = requestAnimationFrame(sample);
+      };
+      frameId = requestAnimationFrame(sample);
+      window.ds06bUpwardTrace = () => ({ events, frames, geometry: geometry(),
+        writes: window.galleryState().writes, scrollTop: scroller.scrollTop });
+      window.ds06bStopUpwardTrace = () => {
+        cancelAnimationFrame(frameId);
+        for (const type of eventTypes) document.removeEventListener(type, observe, true);
+      };
+    }.toString() + ")()");
     const second=await visible();assert.ok(second);
     await mouse("mouseMoved",{x:second.x,y:second.y});await mouse("mousePressed",{x:second.x,y:second.y},1);
     await until(()=>evaluate("!!document.querySelector('[data-drag-source]')"),3000,"second hold missing");
     await mouse("mouseMoved",{x:edge.x,y:edge.top},1);
-    await until(async()=>await scroll()<afterDrop-100,4000,"upward edge scroll missing");
+    try {
+      await until(async()=>await scroll()<afterDrop-100,4000,"upward edge scroll missing");
+    } catch (error) {
+      const trace = await evaluate("window.ds06bUpwardTrace()").catch(e => ({ diagnosticError: String(e) }));
+      throw new Error(String(error.message) + "\nDS06B_UPWARD_TRACE " +
+        JSON.stringify({ afterDrop, second, edge, trace }), { cause: error });
+    } finally {
+      await evaluate("window.ds06bStopUpwardTrace()");
+    }
     await call("Input.dispatchKeyEvent",{type:"keyDown",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
     await call("Input.dispatchKeyEvent",{type:"keyUp",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
     await until(()=>evaluate("!document.querySelector('[data-drag-source]')"),2000,"escape failed to cancel");
