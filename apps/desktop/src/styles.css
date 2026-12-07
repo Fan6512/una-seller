@@ -748,3 +748,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .workspace { grid-template-columns: minmax(0,1fr) !important; column-gap: 0 !important; row-gap: 14px !important; }
   .workspace-splitter { display: none; }
 }
+
+/* Decorative SVGs inherit the control color and keep their nominal size. */
+.una-icon { flex: none; vertical-align: middle; }

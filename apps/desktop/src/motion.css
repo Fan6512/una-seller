@@ -1,7 +1,9 @@
 /* One motion language for state changes. No layout-property transitions,
    no blanket will-change, no per-row entrance animation. */
 :root {
+  /* Control priority: press 100ms > hovered 120ms > ordinary state 160ms; content 200ms; modal 220ms. */
   --motion-fast: 100ms;
+  --motion-hover: 120ms;
   --motion-standard: 160ms;
   --motion-enter: 200ms;
   --motion-modal: 220ms;
@@ -34,6 +36,11 @@
   transform: scale(.98);
   transition-duration: var(--motion-fast);
   transition-timing-function: var(--motion-press-ease);
+}
+
+/* Hovered controls use the short duration, including state changes while hovered. Press takes priority. */
+:where(.app-shell, .login-page) :is(button, a):hover:not(:active):not(:disabled) {
+  transition-duration: var(--motion-hover);
 }
 
 /* Stable type metrics when switching a selected tab or validation state. */
@@ -103,6 +110,8 @@ dialog.orders-modal[open]::backdrop {
     transition: none !important;
     scroll-behavior: auto !important;
   }
+  /* Separate selector: an older WebView without backdrop support must not invalidate the universal rule. */
+  dialog::backdrop { animation: none !important; transition: none !important; }
   :where(.app-shell, .login-page) :is(button, a):active {
     transform: none !important;
   }

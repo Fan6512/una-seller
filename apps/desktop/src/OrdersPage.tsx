@@ -1,3 +1,4 @@
+import Icon from "./Icon";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cachedStores, listStores, watchStoreList, StoreRequestError, type StoreConnection } from "./stores";
@@ -1187,7 +1188,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                     onClick={() => void refreshSelectedOrder()}>
                     {refreshingOrder ? "读取中…" : "更新订单状态"}
                   </button>
-                  <button type="button" aria-label="关闭订单详情" onClick={closeOrder}>×</button>
+                  <button type="button" aria-label="关闭订单详情" onClick={closeOrder}><Icon name="close" size={16}/></button>
                 </div>
               </header>
               <div className="orders-modal-scroll">
@@ -1326,7 +1327,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
             <div><small>手动采购信息 · 不自动推送货代仓</small>
               <h2>关联 1688 采购</h2></div>
             <button type="button" aria-label="关闭采购关联" disabled={purchaseBusy}
-              onClick={closePurchase}>×</button>
+              onClick={closePurchase}><Icon name="close" size={16}/></button>
           </header>
           <div className="orders-purchase-compact">
             <p className="orders-muted">美客多订单：{purchaseSelectedId}</p>
