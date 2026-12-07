@@ -99,11 +99,13 @@ dialog.orders-modal[open]::backdrop {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after, dialog::backdrop {
+  *, *::before, *::after {
     animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;
   }
+  /* Separate selector: an older WebView without backdrop support must not invalidate the universal rule. */
+  dialog::backdrop { animation: none !important; transition: none !important; }
   :where(.app-shell, .login-page) :is(button, a):active {
     transform: none !important;
   }
