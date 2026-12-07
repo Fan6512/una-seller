@@ -1,5 +1,48 @@
 import Icon from "./Icon";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { IconButton } from "./uiInteractions";
+
+const SIDEBAR_PREFERENCE = "una-seller:shell:sidebar";
+const NARROW_WINDOW = "(max-width: 1000px)";
+
+// A window-level visual preference, not account or business state. Narrow
+// windows temporarily force compact mode without overwriting the saved choice.
+export function useDesktopSidebar() {
+  const [preferredCollapsed, setPreferredCollapsed] = useState(() => {
+    try { return window.localStorage.getItem(SIDEBAR_PREFERENCE) === "collapsed"; }
+    catch { return false; }
+  });
+  const [narrow, setNarrow] = useState(() => {
+    try { return window.matchMedia(NARROW_WINDOW).matches; }
+    catch { return false; }
+  });
+  useEffect(() => {
+    let media: MediaQueryList;
+    try { media = window.matchMedia(NARROW_WINDOW); }
+    catch { return; }
+    let active = true;
+    const update = () => { if (active) setNarrow(media.matches); };
+    update();
+    if (typeof media.addEventListener === "function" && typeof media.removeEventListener === "function") {
+      media.addEventListener("change", update);
+      return () => { active = false; media.removeEventListener("change", update); };
+    }
+    if (typeof media.addListener === "function" && typeof media.removeListener === "function") {
+      media.addListener(update);
+      return () => { active = false; media.removeListener(update); };
+    }
+  }, []);
+  const collapsed = narrow || preferredCollapsed;
+  function toggle() {
+    if (narrow) return;
+    const next = !preferredCollapsed;
+    setPreferredCollapsed(next);
+    try { window.localStorage.setItem(SIDEBAR_PREFERENCE, next ? "collapsed" : "expanded"); }
+    catch { /* Keep the current window preference even when storage is unavailable. */ }
+  }
+  return { collapsed, narrow, toggle };
+}
+
 
 // Shell-only navigation. Business modules own their pages, data and permissions.
 export type DesktopSection = "operations" | "collections" | "published" | "orders" | "afterSales";
@@ -14,6 +57,9 @@ export const desktopSections = [
 
 type Props = {
   email: string;
+  collapsed: boolean;
+  narrow: boolean;
+  onToggle: () => void;
   section: DesktopSection | null;
   accountSelected: boolean;
   settingsSelected: boolean;
@@ -22,11 +68,17 @@ type Props = {
   onAccount: () => void;
   onSettings: () => void;
 };
-export default function DesktopSidebar({ email, section, accountSelected, settingsSelected, updateAvailable,
+export default function DesktopSidebar({ email, collapsed, narrow, onToggle, section, accountSelected, settingsSelected, updateAvailable,
   onNavigate, onAccount, onSettings }: Props) {
   return <aside className="desktop-sidebar" aria-label="应用侧边栏">
-    <div className="desktop-sidebar-brand"><span className="brand-mark" aria-hidden="true">U</span><strong>UNA Seller</strong></div>
-    <nav className="desktop-sidebar-nav" aria-label="主导航">
+    <div className="desktop-sidebar-brand">
+      <span className="brand-mark" aria-hidden="true">U</span><strong>UNA Seller</strong>
+      <IconButton icon={collapsed ? "right" : "left"} size="compact" className="desktop-sidebar-toggle"
+        label={narrow ? "窄窗口自动折叠导航" : collapsed ? "展开导航" : "折叠导航"}
+        aria-expanded={!collapsed} aria-controls="desktop-primary-navigation" aria-disabled={narrow || undefined}
+        onClick={onToggle}/>
+    </div>
+    <nav id="desktop-primary-navigation" className="desktop-sidebar-nav" aria-label="主导航">
       {desktopSections.map(item => <button key={item.id} type="button" className="desktop-nav-item"
         aria-current={section === item.id ? "page" : undefined} aria-label={item.label} title={item.label}
         onClick={() => onNavigate(item.id)}>
