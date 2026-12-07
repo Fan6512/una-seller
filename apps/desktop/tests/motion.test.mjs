@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 const read = file => readFileSync(new URL("../src/" + file, import.meta.url), "utf8");
 test("motion tokens and reduced motion are shared and loaded after workbench styles", () => {
   const css = read("motion.css");
@@ -42,4 +44,85 @@ test("Ding is anchored to the responsive desktop content pane rather than the re
   assert.match(shell, /\.una-feedback-layer \.tst-viewport\s*\{[^}]*overflow:\s*hidden/);
   assert.match(shell, /--desktop-sidebar-width:\s*184px/);
   assert.match(shell, /--desktop-sidebar-width:\s*84px/);
+});
+
+
+// DS-03A: keep one visual contract; verify static colors and selectors without
+// claiming browser rendering or accessibility acceptance.
+const visualStyles = ["styles.css", "desktopShell.css", "workbench.css", "orders.css",
+  "publishedListings.css", "operations.css", "accountSettings.css",
+  "titleModeSettings.css", "productPricing.css", "motion.css"];
+const rootTokens = () => new Map([...read("styles.css").matchAll(/(--ui-[\w-]+):\s*([^;]+);/g)]
+  .map(([, name, value]) => [name, value.trim()]));
+function luminance(hex) {
+  assert.match(hex, /^#[\da-f]{6}$/i);
+  const channels = hex.slice(1).match(/../g).map(value => parseInt(value, 16) / 255)
+    .map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
+  return channels[0] * .2126 + channels[1] * .7152 + channels[2] * .0722;
+}
+function contrast(a, b) {
+  const [lo, hi] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+  return (hi + .05) / (lo + .05);
+}
+test("DS-03A uses one light-first semantic token source and separates actions from selection", () => {
+  const tokens = rootTokens();
+  assert.equal(tokens.get("--ui-primary"), "#1d1d1f");
+  assert.equal(tokens.get("--ui-accent"), "#0071e3");
+  assert.equal(tokens.get("--ui-accent-text"), "#0066cc");
+  assert.equal(tokens.get("--ui-focus"), "var(--ui-accent)");
+  assert.match(read("styles.css"), /color-scheme:\s*light/);
+  for (const file of visualStyles.slice(1)) {
+    assert.doesNotMatch(read(file), /--ui-[\w-]+\s*:/, file);
+  }
+  const defined = [...read("styles.css").matchAll(/(--ui-[\w-]+):\s*([^;]+);/g)];
+  assert.equal(defined.length, tokens.size, "duplicate root token");
+  for (const file of visualStyles) {
+    for (const [, name] of read(file).matchAll(/var\((--ui-[\w-]+)\s*\)/g)) {
+      assert.ok(tokens.has(name), file + ": " + name);
+    }
+  }
+});
+test("DS-03A candidate text and control colors meet static contrast targets", () => {
+  const tokens = rootTokens();
+  const pairs = [
+    ["text", "surface"], ["muted", "surface"], ["muted", "elevated"],
+    ["accent-text", "selection"], ["on-primary", "primary"], ["on-primary", "primary-hover"],
+    ["disabled-text", "disabled-bg"], ["on-primary", "warning"],
+    ...["success", "progress", "warning", "danger", "neutral", "ai"].map(role => [role, role + "-bg"]),
+  ];
+  for (const [fg, bg] of pairs) {
+    const ratio = contrast(tokens.get("--ui-" + fg), tokens.get("--ui-" + bg));
+    assert.ok(ratio >= 4.5, fg + "/" + bg + ": " + ratio.toFixed(3));
+  }
+  for (const fg of ["accent", "control-border"]) {
+    for (const bg of ["surface", "elevated"]) {
+      const ratio = contrast(tokens.get("--ui-" + fg), tokens.get("--ui-" + bg));
+      assert.ok(ratio >= 3, fg + "/" + bg + ": " + ratio.toFixed(3));
+    }
+  }
+});
+test("DS-03A existing primary actions, order filters and focus use their semantic roles", () => {
+  assert.match(read("styles.css"), /\.login-submit,\s*\.primary-button,\s*\.page-actions button\.primary-action\s*\{[^}]*background:\s*var\(--ui-primary\)/);
+  assert.match(read("styles.css"), /\.login-submit:disabled,\s*\.primary-button:disabled,[^{]*\{[^}]*background:\s*var\(--ui-disabled-bg\)/);
+  assert.match(read("workbench.css"), /\.workbench-guard-actions \.workbench-guard-save\s*\{[^}]*background:\s*var\(--ui-primary\)/);
+  assert.match(read("publishedListings.css"), /\.published-save-button\s*\{[^}]*background:\s*var\(--ui-primary\)/);
+  assert.match(read("productPricing.css"), /\.product-pricing-save\s*\{[^}]*background:\s*var\(--ui-primary\)/);
+  assert.match(read("orders.css"), /--order-primary:\s*var\(--ui-primary\)/);
+  assert.match(read("orders.css"), /\.orders-tabs button\[aria-pressed="true"\]\s*\{[^}]*color:\s*var\(--ui-accent-text\)/);
+  assert.match(read("desktopShell.css"), /\.desktop-alert-action\s*\{[^}]*background:\s*var\(--ui-primary\)/);
+  assert.match(read("accountSettings.css"), /outline:\s*2px solid var\(--ui-focus\)/);
+  assert.match(read("styles.css"), /select:focus-visible,\s*textarea:focus-visible/);
+});
+
+test("DS-02 tracked desktop inventory evidence in repository CI", { skip: process.env.GITHUB_ACTIONS !== "true" }, () => {
+  const cwd = fileURLToPath(new URL("../../../", import.meta.url));
+  const raw = execFileSync("git", ["ls-files", "-z", "--", "apps/desktop"], { cwd, encoding: "utf8" });
+  const paths = raw.split("\0").filter(Boolean).sort();
+  assert.ok(paths.includes("apps/desktop/src/main.tsx"));
+  assert.ok(paths.includes("apps/desktop/src-tauri/tauri.conf.json"));
+  assert.equal(new Set(paths).size, paths.length);
+  // No file contents or environment values; the tracked path manifest is
+  // evidence for the audit denominator, not proof of individual review.
+  console.log("DS02_TRACKED_DESKTOP_COUNT=" + paths.length);
+  console.log("DS02_TRACKED_DESKTOP_PATHS=" + JSON.stringify(paths));
 });
