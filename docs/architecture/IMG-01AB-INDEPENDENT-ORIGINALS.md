@@ -1,5 +1,20 @@
 # IMG-01A/B: independent originals (first slice)
 
+## Current authoritative status (2026-12-07)
+
+**IMG-01A/B implementation and isolated acceptance: PASS at reviewed code HEAD `9519394d` (full SHA `9519394de9fcbd56daf84e70ea90aa67fcabd9a2`).** Main synchronized to `6211e360`; 0038 registered once, 0037 remains reserved and frozen. The remaining sections record historical implementation steps and are not current pending-status indicators.
+
+- Generic S3-compatible private adapter, explicit disabled-by-default server configuration, verified asset metadata registration, owner-scoped signed GET (60s): implemented. No public upload, source worker or production activation.
+- Hosted CI [47760382915](https://github.com/Fan6512/una-seller/actions/runs/47760382915), Go Backend job [146433298298](https://github.com/Fan6512/una-seller/actions/runs/47760382915/job/146433298298): complete success, including dependency tidy/verify, format, vet/test/build, PG17 finance, race, cancellation and restart persistence. Desktop/MV3 passed; Windows workflow succeeded with actual build skipped by scope policy.
+- G1: `TestMigrationApplySerializesAndReleasesLock` PASS (0.40s); all migrations protected by a session lock on a dedicated physical connection, with cancellation and repeat Apply checks. Mixed old/new migration runners remain unsupported; production must use a single runner.
+- G2: `TestIndependentMediaOwnerAndImmutability` PASS (0.05s); owner isolation and ordinary UPDATE/DELETE/TRUNCATE protection. No GC; privileged DDL is outside this boundary.
+- S3-ACCEPTANCE: `TestDisposableS3PrivateRoundTrip` PASS (3.13s). Official MinIO source commit `0d7408fc9969caf07de6a8c3a84f9fbb10a6739e` compiled as a temporary test binary (not a container or production dependency); loopback TLS, generated credentials and private bucket. Actual conditional PUT, exact 412 rejection, byte readback, anonymous/expired access denial, PG17 dedup and owner-only signing, lost successful response and safe retry passed. Binary hash/build metadata recorded in CI. Earlier Quay image attempt is historical and superseded.
+- Final incremental review: no blocking code findings; documentation closeout only. This evidence is anchored to the reviewed code SHA; the subsequent documentation-only commit requires its own applicable CI confirmation before Ready/merge approval.
+- **Still pending:** source download and attachment worker (SSRF protection, bounded decode budget, retry and revision/lease fencing), integration with product publishability, multi-profile reads before namespace migration, asset lifecycle/GC, selected commercial provider acceptance, production deployment and activation. No provider has been chosen, and no production access or migration is authorized by this review.
+
+---
+
+## Historical implementation notes
 Parallel to WB-06 #199 (replacement for frozen #194). Product-copy ends in the account-level library, not publication. Original images must survive source URL disappearance. Products with pending/failed required refs remain unpublishable.
 
 0038 adds private original metadata and product/SKU-slot refs with composite owner FKs and immutable original metadata. Go validates JPEG/PNG bytes (16 MiB, 8192 pixels/edge, 16 million total), exact SHA-256 and owner-scoped object keys. Other formats explicitly unsupported in this slice. No public asset writer or URL fetcher is exposed; database metadata alone is not proof an object exists.
