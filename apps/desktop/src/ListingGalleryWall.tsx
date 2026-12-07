@@ -7,7 +7,7 @@ import { Dialog, IconButton } from "./uiInteractions";
 
 const HOLD_MS=280, PREVIEW_MS=1000;
 type Gesture={pointer:number;from:number;target:number|null;x:number;y:number;held:boolean;
-  snapshot:CollectionImage[];anchor:HTMLButtonElement;timer:number|null;frame:number|null;lastFrame:number|null;clientX:number;clientY:number;remainder:number;direction:number};
+  snapshot:CollectionImage[];anchor:HTMLButtonElement;timer:number|null;frame:number|null;lastFrame:number|null;clientX:number;clientY:number;remainder:number;direction:number;stopTracking:(()=>void)|null};
 type Modal={kind:"add"|"preview"|"edit";index:number|null;snapshot:CollectionImage[]};
 type Hover={url:string;anchor:HTMLButtonElement;x:number;y:number;size:number};
 
@@ -68,6 +68,8 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
   }
   function disposeGesture(){
     const current=gesture.current;gesture.current=null;
+    current?.stopTracking?.();
+    if(current)current.stopTracking=null;
     if(current?.timer!=null)window.clearTimeout(current.timer);
     if(current?.frame!=null)window.cancelAnimationFrame(current.frame);
     if(current){
@@ -167,9 +169,23 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
     if(event.pointerType==="touch"||disabled||!active||images.length<2||gesture.current)return;
     setAnnouncement("");
     const anchor=event.currentTarget;
-    const g:Gesture={pointer:event.pointerId,from:index,target:index,x:event.clientX,y:event.clientY,held:false,snapshot:images,anchor,timer:null,frame:null,lastFrame:null,clientX:event.clientX,clientY:event.clientY,remainder:0,direction:0};
+    const g:Gesture={pointer:event.pointerId,from:index,target:index,x:event.clientX,y:event.clientY,held:false,snapshot:images,anchor,timer:null,frame:null,lastFrame:null,clientX:event.clientX,clientY:event.clientY,remainder:0,direction:0,stopTracking:null};
     try{anchor.setPointerCapture(event.pointerId);}catch{return;}
     gesture.current=g;
+    // Pointer capture is best-effort: Chromium may release it while a held
+    // mouse/pen pointer remains active. Track the active pointer at window
+    // capture phase so scrolling/reordering can continue outside the source tile.
+    const onMove=(nativeEvent:globalThis.PointerEvent)=>move(nativeEvent);
+    const onUp=(nativeEvent:globalThis.PointerEvent)=>up(nativeEvent);
+    const onCancel=(nativeEvent:globalThis.PointerEvent)=>cancelPointer(nativeEvent);
+    window.addEventListener("pointermove",onMove,true);
+    window.addEventListener("pointerup",onUp,true);
+    window.addEventListener("pointercancel",onCancel,true);
+    g.stopTracking=()=>{
+      window.removeEventListener("pointermove",onMove,true);
+      window.removeEventListener("pointerup",onUp,true);
+      window.removeEventListener("pointercancel",onCancel,true);
+    };
     g.timer=window.setTimeout(()=>{
       if(gesture.current!==g)return;
       g.timer=null;
@@ -177,7 +193,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
       g.held=true;suppressClick.current=true;setDrag({from:index,target:index});
     },HOLD_MS);
   }
-  function move(event:PointerEvent<HTMLButtonElement>){
+  function move(event:globalThis.PointerEvent){
     const g=gesture.current;if(!g||g.pointer!==event.pointerId)return;
     if(!g.held){
       if(Math.hypot(event.clientX-g.x,event.clientY-g.y)>8){suppressClick.current=true;clearGesture();}
@@ -189,7 +205,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
     if(g.frame===null&&Math.hypot(g.clientX-g.x,g.clientY-g.y)>2)
       g.frame=window.requestAnimationFrame(time=>scrollFrame(g,time));
   }
-  function up(event:PointerEvent<HTMLButtonElement>){
+  function up(event:globalThis.PointerEvent){
     const g=gesture.current;if(!g||g.pointer!==event.pointerId)return;
     if(g.held){
       suppressClick.current=true;
@@ -201,8 +217,17 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
     }
     clearGesture();
   }
-  function cancelPointer(event:PointerEvent<HTMLButtonElement>){
+  function cancelPointer(event:globalThis.PointerEvent){
     if(gesture.current?.pointer===event.pointerId){suppressClick.current=true;clearGesture();}
+  }
+  function lostPointerCapture(event:PointerEvent<HTMLButtonElement>){
+    const current=gesture.current;
+    // Losing capture is not the same as pointer cancellation. If the physical
+    // pointer is still down and the source remains mounted, window-level
+    // tracking safely continues the gesture until pointerup/cancel/blur.
+    if(current?.pointer===event.pointerId&&(!current.anchor.isConnected||event.buttons===0)){
+      suppressClick.current=true;clearGesture();
+    }
   }
   function show(kind:Modal["kind"],index:number|null){
     stopHover();clearGesture();setMessage("");setAnnouncement("");setPosition(index??0);setLink(index===null?"":images[index]?.url??"");
@@ -235,8 +260,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
         <button type="button" className="listing-gallery-thumb"
           aria-label={"预览第 "+(i+1)+" 张商品图片"+(i===0?"（主图）":"")}
           onPointerEnter={e=>scheduleHover(e,im.url)} onPointerLeave={stopHover}
-          onPointerDown={e=>down(e,i)} onPointerMove={move} onPointerUp={up}
-          onPointerCancel={cancelPointer} onLostPointerCapture={cancelPointer}
+          onPointerDown={e=>down(e,i)} onLostPointerCapture={lostPointerCapture}
           onClick={e=>{if(e.detail!==0&&suppressClick.current){suppressClick.current=false;return;}show("preview",i);}}>
           <GalleryPicture key={im.url} url={im.url} label={"商品图片 "+(i+1)}/>
         </button>
