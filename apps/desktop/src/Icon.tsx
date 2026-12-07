@@ -23,6 +23,8 @@ const glyphs = {
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof glyphs;
+// Derived from the registry so UI Lab and tests cannot omit newly added glyphs.
+export const iconNames: readonly IconName[] = Object.freeze(Object.keys(glyphs) as IconName[]);
 export type IconSize = 14 | 16 | 18 | 20 | 24;
 
 export default function Icon({ name, size = 18 }: { name: IconName; size?: IconSize }) {
