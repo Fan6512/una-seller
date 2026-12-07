@@ -1,8 +1,9 @@
 /* One motion language for state changes. No layout-property transitions,
    no blanket will-change, no per-row entrance animation. */
 :root {
-  /* Press feedback 100ms; controls/tabs/feedback 160ms; content 200ms; modal 220ms. */
+  /* Press 100ms; hover 120ms; selection/tabs/feedback 160ms; content 200ms; modal 220ms. */
   --motion-fast: 100ms;
+  --motion-hover: 120ms;
   --motion-standard: 160ms;
   --motion-enter: 200ms;
   --motion-modal: 220ms;
@@ -35,6 +36,11 @@
   transform: scale(.98);
   transition-duration: var(--motion-fast);
   transition-timing-function: var(--motion-press-ease);
+}
+
+/* Hover is a short color cue; never compete with the pressed state or delay selection. */
+:where(.app-shell, .login-page) :is(button, a):hover:not(:active):not(:disabled) {
+  transition-duration: var(--motion-hover);
 }
 
 /* Stable type metrics when switching a selected tab or validation state. */
