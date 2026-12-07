@@ -875,6 +875,15 @@ try {
   const focusTarget = document.querySelector("#toolbar-focus-target");
   window.scrollTo(0, focusTarget.getBoundingClientRect().top + window.scrollY - 24);
   const header = document.querySelector(".desktop-toolbar");
+  const assertToolbarHeight = () => {
+    const bounds = header.getBoundingClientRect();
+    const safeTop = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
+    assert(getComputedStyle(header).boxSizing === "border-box" &&
+      Math.abs(bounds.height - 48) < 0.5 && Math.abs(safeTop - 56) < 0.5 &&
+      Math.abs(bounds.top - 8) < 0.5 && Math.abs(bounds.bottom - safeTop) < 0.5,
+      "toolbar height/safe area mismatch: " + JSON.stringify({top: bounds.top, height: bounds.height, bottom: bounds.bottom, safeTop}));
+  };
+  assertToolbarHeight();
   assert(focusTarget.getBoundingClientRect().top < header.getBoundingClientRect().bottom, "focus fixture not occluded");
   focusTarget.focus({preventScroll: true});
   assert(document.activeElement === focusTarget && focusTarget.getBoundingClientRect().top >= header.getBoundingClientRect().bottom,
@@ -888,7 +897,9 @@ try {
     shell.dataset.windowNarrow = String(width <= 1000);
     renderShell("orders", true, false);
     const emptyWidth = capsule().width;
+    assertToolbarHeight();
     renderShell("orders", true, true);
+    assertToolbarHeight();
     const task = document.querySelector(".desktop-toolbar-task").getBoundingClientRect();
     const actions = document.querySelector(".desktop-toolbar-actions").getBoundingClientRect();
     assert(capsule().right <= task.left + 1 && task.right <= actions.left + 1 &&

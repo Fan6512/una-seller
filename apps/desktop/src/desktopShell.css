@@ -106,6 +106,7 @@
 :root { --desktop-toolbar-height: 48px; --desktop-toolbar-safe-top: calc(var(--desktop-toolbar-height) + var(--ui-space-8)); }
 html.una-desktop-toolbar-document { scroll-padding-top: var(--desktop-toolbar-safe-top); }
 .desktop-toolbar {
+  box-sizing: border-box;
   position: sticky;
   top: var(--desktop-shell-gap);
   z-index: 12;
