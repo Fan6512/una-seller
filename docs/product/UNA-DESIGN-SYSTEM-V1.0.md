@@ -100,7 +100,7 @@ P0 公共基础：Button、IconButton、Input、NumberInput、Field、Select、C
 
 UNA UI Lab：开发环境 React/Vite 轻量预览，展示 Token、各控件尺寸/状态、焦点、错误、禁用、窄容器和动效；仅用虚构数据，不连接生产、不进入正式导航、不默认安装完整 Storybook。公共组件只负责展示与交互，由业务层提供状态/回调；不调用平台API、不计算利润。
 
-DS-04A：先落地 `src/ui.tsx` 的 Button、Field、Input、NumberInput、Select、Checkbox、Switch、Badge；共享 `ui.css` 只消费现有语义Token和动效，不新增主题、依赖或业务状态。Button默认type=button，loading原生禁用并保留文本宽度/可访问名称；Field显式绑定label/id/required/error/hint，数值输入保留原生字符串与约束，不做舍入/推断；Checkbox混合态设置真实indeterminate属性，Switch保留原生复选语义。账号设置按钮作为首个真实调用迁移，事件/禁用/提交合同不变。`npm run dev` 后访问本地 `/ui-lab.html`，独立开发入口与预览样式不进入正式构建，CI检查产物排除；只使用本地虚构状态。DS-04B 继续 IconButton/Tooltip、Tabs、Dialog 的键盘/焦点交互；P1 按实际业务页面逐项抽取，本轮不宣称DS-04全量完成。真实键盘/IME/DPI/WebView验收仍待DS-09。
+DS-04A：先落地 `src/ui.tsx` 的 Button、Field、Input、NumberInput、Select、Checkbox、Switch、Badge；共享 `ui.css` 只消费现有语义Token和动效，不新增主题、依赖或业务状态。Button默认type=button，loading仍为原生禁用以防重复提交，保留原有variant颜色、操作文字与可访问名称，以aria-busy区分普通禁用；两侧固定预留指示器空间，加载时宽度不变，Spinner继承文字色并遵循共享减少动效规则。Field显式绑定label/id/required/error/hint，稳定挂载aria-live=polite、aria-atomic=true错误区域，业务表单负责提交失败后的焦点定位。NumberInput只透传浏览器实际提供的字符串及min/max/step/required等原生约束，不做解析/舍入/推断；浏览器可能规范化或拒绝不完整输入，不承诺保留所有编辑中的字面格式；价格/SKU迁移须另验真实WebView编辑与精度合同。Checkbox只依赖原生indeterminate混合态语义，每次提交渲染和原生change后按最近已提交的prop同步，不修改checked、不吞掉业务回调或错误，避免异步更新和同步提交/卸载时状态漂移；Switch保留原生复选语义。账号设置按钮作为首个真实调用迁移，事件/禁用/提交合同不变。`npm run dev` 后访问本地 `/ui-lab.html`，独立开发入口与预览样式不进入正式构建，CI检查产物排除；只使用本地虚构状态，三项商品示例由真实选择集合派生未选/混合/全选。普通禁用使用灰色，描边保留满足控件对比度的--ui-control-border；正式产物隔离测试依赖先构建后测试，不增加框架。DS-04B 继续 IconButton/Tooltip、Tabs、Dialog 的键盘/焦点交互；P1 按实际业务页面逐项抽取，本轮不宣称DS-04全量完成。真实键盘/IME/DPI/WebView验收仍待DS-09。
 
 ## 5. 商品工作台及其他业务页面
 
