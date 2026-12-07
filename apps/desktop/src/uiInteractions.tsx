@@ -53,6 +53,7 @@ export function Tooltip({ text, children }: { text: string; children: (binding: 
     if (!engaged) return;
     function escape(event: globalThis.KeyboardEvent) {
       if (event.key === "Escape" && !event.isComposing && (hovered.current || focused.current || overBubble.current)) {
+        event.preventDefault();
         dismissed.current = true;
         hide();
       }
@@ -106,7 +107,11 @@ export function Tooltip({ text, children }: { text: string; children: (binding: 
     onFocus={() => { focused.current = true; schedule(); }}
     onBlur={() => { focused.current = false; leave(); }}
     onPointerDown={() => { dismissed.current = true; hide(); }}
-    onKeyDown={event => { if (event.key === "Escape" && !event.nativeEvent.isComposing) { dismissed.current = true; hide(); } }}>
+    onKeyDown={event => {
+      if (engaged && event.key === "Escape" && !event.nativeEvent.isComposing) {
+        event.preventDefault(); dismissed.current = true; hide();
+      }
+    }}>
     {children({ ref: anchor, "aria-describedby": id })}
     <span id={id} role="tooltip" className="una-visually-hidden">{text}</span>
   </span>
@@ -228,8 +233,8 @@ export function Dialog({ open, title, description, children, onRequestClose, clo
       if (typeof node.showModal !== "function" || typeof node.close !== "function") throw new Error("native modal unavailable");
       node.showModal();
       const target = focusRefs.current.initialFocusRef?.current;
-      if (target && node.contains(target) && !target.matches(":disabled, [hidden], [inert]")) target.focus();
-      else titleRef.current?.focus();
+      if (target && node.contains(target) && !target.matches(":disabled, [hidden], [inert]") && !target.closest("[hidden], [inert]")) target.focus();
+      if (!target || document.activeElement !== target) titleRef.current?.focus();
     } catch {
       try { if (node.open) node.close?.(); }
       finally { restoreFocus(); unavailable.current(); }
@@ -246,7 +251,9 @@ export function Dialog({ open, title, description, children, onRequestClose, clo
     onCancel={event => { event.preventDefault(); if (!closeDisabled) onRequestClose(); }}
     onSubmit={event => {
       const form = event.target;
-      if (form instanceof HTMLFormElement && form.method === "dialog") {
+      const submitter = (event.nativeEvent as SubmitEvent).submitter;
+      const method = submitter?.getAttribute("formmethod") ?? (form instanceof HTMLFormElement ? form.method : "");
+      if (!event.defaultPrevented && method.toLowerCase() === "dialog") {
         event.preventDefault();
         if (!closeDisabled) onRequestClose();
       }
