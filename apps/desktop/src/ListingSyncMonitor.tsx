@@ -176,7 +176,7 @@ export default function ListingSyncMonitor({accountId, taskStore}: {accountId:st
           });
         }
         const notices = tracker.reconcile(observations);
-        taskStore.publish(islandTasks);
+        taskStore.publish(islandTasks, tracker.incompleteIds());
         const state = tracker.keys();
         writeStoredKeys(keys.active,state.active); writeStoredKeys(keys.terminal,state.terminal); writeStoredKeys(keys.attention,state.attention);
         if (notices.length === 1) {

@@ -158,3 +158,25 @@ test("missing child membership is not a terminal result, and missing runs warn o
   assert.equal(tracker.reconcile([])[0].kind,"warning");assert.deepEqual(tracker.reconcile([]),[]);
   assert.deepEqual(tracker.reconcile([another]),[]);
 });
+
+test("partial active membership never creates repeated warnings or a higher live percentage",()=>{
+  const tracker=createRunNoticeTracker(), store=createBackgroundTaskStore();
+  const run={id:"r",members:["a","b"],active:true,attention:false,label:"店铺",terminal:{kind:"success",title:"完成"}};
+  const task={id:"r",title:"同步",description:"真实完整范围",progress:.25,status:"running",scopes:[]};
+  tracker.reconcile([run]);store.publish([task]);
+  const subset={...run,members:["a"]};
+  assert.equal(tracker.reconcile([subset])[0].kind,"warning");
+  assert.deepEqual(tracker.reconcile([subset]),[]);
+  assert.deepEqual(tracker.incompleteIds(),["r"]);
+  store.publish([{...task,progress:.9}],tracker.incompleteIds());
+  assert.equal(store.getSnapshot().freshness,"stale");
+  assert.equal(store.getSnapshot().tasks[0].progress,.25);
+  assert.deepEqual(tracker.reconcile([{...subset,active:false}]),[]);
+  assert.deepEqual(tracker.reconcile([run]),[]);
+  store.publish([{...task,progress:.3}],tracker.incompleteIds());
+  assert.equal(store.getSnapshot().freshness,"fresh");
+  assert.equal(store.getSnapshot().tasks[0].progress,.3);
+  assert.equal(tracker.reconcile([{...run,active:false}])[0].kind,"success");
+  store.publish([],tracker.incompleteIds());
+  assert.equal(store.getSnapshot().tasks.length,0);
+});

@@ -20,9 +20,18 @@ export function createBackgroundTaskStore() {
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    publish(tasks: readonly BackgroundTaskSnapshot[]) {
-      const copy = tasks.map(task => ({ ...task, scopes: task.scopes.map(scope => ({ ...scope })) }));
-      replace({ freshness: "fresh", tasks: copy.sort((a,b) => a.id.localeCompare(b.id)) });
+    publish(tasks: readonly BackgroundTaskSnapshot[], incompleteIds: readonly string[] = []) {
+      const incomplete = new Set(incompleteIds);
+      const previous = new Map(snapshot.tasks.map(task => [task.id, task]));
+      // Keep last confirmed data for incomplete runs, not a percentage
+      // computed from a temporarily incomplete denominator.
+      const next = tasks.filter(task => !incomplete.has(task.id));
+      for (const id of incomplete) {
+        const last = previous.get(id) ?? tasks.find(task => task.id === id);
+        if (last) next.push(last);
+      }
+      const copy = next.map(task => ({ ...task, scopes: task.scopes.map(scope => ({ ...scope })) }));
+      replace({ freshness: incomplete.size ? "stale" : "fresh", tasks: copy.sort((a,b) => a.id.localeCompare(b.id)) });
     },
     markStale() { replace({ freshness: "stale", tasks: snapshot.tasks }); },
     clear() { replace({ freshness: "loading", tasks: [] }); },
@@ -55,9 +64,15 @@ export function createRunNoticeTracker(initial: { active?: readonly string[]; te
           attention.add(id);
           notices.push({id,kind:"warning",title:"商品同步需要关注",description:run.attentionDescription || run.label});
         }
-        if (prior && (prior.length !== run.members.length || !completeMembership))
-          notices.push({id,kind:"warning",title:"商品同步任务范围已更新",description:run.label});
-        active.add(id); members.set(id,[...new Set([...(prior??[]),...run.members])]); missing.delete(id);
+        if (!completeMembership) {
+          if (!missing.has(id)) notices.push({id,kind:"warning",title:"商品同步状态暂时不可用",description:run.label});
+          missing.add(id);
+        } else {
+          if (prior && prior.length !== run.members.length)
+            notices.push({id,kind:"warning",title:"商品同步任务范围已更新",description:run.label});
+          missing.delete(id);
+        }
+        active.add(id); members.set(id,[...new Set([...(prior??[]),...run.members])]);
       } else if (completeMembership) {
         if (active.has(id) && !terminal.has(id)) notices.push({id,...run.terminal});
         terminal.add(id); active.delete(id); attention.delete(id); members.delete(id); missing.delete(id);
@@ -70,5 +85,6 @@ export function createRunNoticeTracker(initial: { active?: readonly string[]; te
     }
     return notices;
   }
-  return { reconcile, keys: () => ({active:[...active],terminal:[...terminal].slice(-50),attention:[...attention].slice(-50)}) };
+  return { reconcile, incompleteIds: () => [...missing],
+    keys: () => ({active:[...active],terminal:[...terminal].slice(-50),attention:[...attention].slice(-50)}) };
 }
