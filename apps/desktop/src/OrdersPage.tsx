@@ -44,10 +44,15 @@ function displayError(error: unknown) {
 function orderCount(order: OrderRecord) {
   return order.order_items_review_required ? "件数待核实" : order.order_items.reduce((sum, item) => sum + item.quantity, 0) + " 件";
 }
-function safeOrderStatus(order: OrderRecord) {
+export function safeOrderStatus(order: OrderRecord) {
+  // Presentation only: keep business status, labels, filters and finance unchanged.
   const status = orderBusinessStatus(order);
-  return status === "delivered" ? "paid" : ["cancelled", "refunded", "logistics_exception"].includes(status) ? "cancelled" :
-    status === "shipped" ? "shipped" : status === "unpurchased" ? "unpurchased" : "other";
+  switch (status) {
+    case "delivered": return "paid";
+    case "cancelled": case "refunded": case "logistics_exception":
+    case "shipped": case "unpurchased": case "purchased": return status;
+    default: return "other";
+  }
 }
 function trustedOrderImage(src?: string) {
   if (!src) return false;
