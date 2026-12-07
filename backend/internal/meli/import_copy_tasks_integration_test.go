@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestWB06CopyTaskAtomicInsert(t *testing.T) {
@@ -103,6 +104,10 @@ func TestWB06CopyTaskAtomicInsert(t *testing.T) {
 	}
 	if _, err := s.completeCopyTask(ctx, c, row, candidate); !errors.Is(err, errCopyLeaseLost) {
 		t.Fatalf("stale lease could repeat insert: %v", err)
+	}
+	// Simulate a lost COMMIT response after the real transaction committed.
+	if err := s.resolveCopyCompletion(ctx, c, row, errors.New("synthetic lost commit response")); err != nil {
+		t.Fatalf("committed result was not recognized: %v", err)
 	}
 	var state string
 	var blocked bool
@@ -195,6 +200,32 @@ func TestWB06CopyTaskAtomicInsert(t *testing.T) {
 	}
 	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.media_refs WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid`, owner, product3).Scan(&count); err != nil || count != len(missing.Images)-1 {
 		t.Fatalf("unresolved slot fabricated as ref: %d %v", count, err)
+	}
+	// A replay must survive near-expiry and removal of the source store.
+	if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET access_token_expires_at=clock_timestamp()+interval '60 seconds' WHERE id=$1::uuid", store); err != nil {
+		t.Fatal(err)
+	}
+	const newRequest = "aa000000-0000-4000-8000-000000000007"
+	if _, err := s.enqueueCopyTask(ctx, owner, store, newRequest, scope, "MLB12"); !errors.Is(err, ErrListingTokenExpired) {
+		t.Fatalf("new request accepted insufficient token lifetime: %v", err)
+	}
+	if replay, err := s.enqueueCopyTask(ctx, owner, store, request, scope, "MLB12"); err != nil || replay.ID != first.ID || replay.ProductID == nil || *replay.ProductID != product {
+		t.Fatalf("near-expiry replay: %+v %v", replay, err)
+	}
+	if _, err := db.Exec(ctx, "DELETE FROM app.meli_store_connections WHERE id=$1::uuid AND owner_user_id=$2::uuid", store, owner); err != nil {
+		t.Fatal(err)
+	}
+	if replay, err := s.enqueueCopyTask(ctx, owner, store, request, scope, "MLB12"); err != nil || replay.ID != first.ID || replay.ProductID == nil || *replay.ProductID != product {
+		t.Fatalf("removed-store replay: %+v %v", replay, err)
+	}
+	if _, err := s.enqueueCopyTask(ctx, owner, store, request, scope, "MLB13"); !errors.Is(err, ErrCopyRequestConflict) {
+		t.Fatalf("changed replay accepted without authorization: %v", err)
+	}
+	if _, err := s.enqueueCopyTask(ctx, owner, store, newRequest, scope, "MLB12"); !errors.Is(err, ErrStoreNotFound) {
+		t.Fatalf("new request accepted removed store: %v", err)
+	}
+	if err := db.QueryRow(ctx, "SELECT count(*) FROM app.meli_copy_tasks WHERE owner_user_id=$1::uuid", owner).Scan(&count); err != nil || count != 3 {
+		t.Fatalf("replay or rejected request created task: %d %v", count, err)
 	}
 }
 
@@ -515,4 +546,120 @@ func TestWB06CopyTaskAPIAndWorker(t *testing.T) {
 			t.Fatalf("cancel replay: %+v %v", cancelled, err)
 		}
 	}
+
+	// Real PostgreSQL fault injection scoped to this synthetic owner. Fail
+	// the media INSERT after the product INSERT; every attempt must roll
+	// back and count toward a finite retry budget.
+	faultFunction := pgx.Identifier{"app", "wb06_fault_" + owner[:8]}.Sanitize()
+	faultTrigger := pgx.Identifier{"wb06_fault_" + owner[:8]}.Sanitize()
+	setFault := func(code string) {
+		t.Helper()
+		if _, err := db.Exec(ctx, fmt.Sprintf(`CREATE OR REPLACE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $fault$
+ BEGIN RAISE EXCEPTION USING ERRCODE='%s', MESSAGE='synthetic copy persistence fault'; END; $fault$`, faultFunction, code)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setFault("40001")
+	t.Cleanup(func() {
+		c, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if _, err := db.Exec(c, "DROP TRIGGER IF EXISTS "+faultTrigger+" ON app.media_refs"); err != nil {
+			t.Error(err)
+		}
+		if _, err := db.Exec(c, "DROP FUNCTION IF EXISTS "+faultFunction+"()"); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := db.Exec(ctx, fmt.Sprintf(`CREATE TRIGGER %s BEFORE INSERT ON app.media_refs FOR EACH ROW
+ WHEN (NEW.owner_user_id='%s'::uuid) EXECUTE FUNCTION %s()`, faultTrigger, owner, faultFunction)); err != nil {
+		t.Fatal(err)
+	}
+	assertNoPartial := func() {
+		t.Helper()
+		var products, refs int
+		if err := db.QueryRow(ctx, `SELECT
+ (SELECT count(*) FROM app.own_products WHERE owner_user_id=$1::uuid),
+ (SELECT count(*) FROM app.media_refs WHERE owner_user_id=$1::uuid)`, owner).Scan(&products, &refs); err != nil || products != 1 || refs != 1 {
+			t.Fatalf("partial writes leaked: products=%d refs=%d %v", products, refs, err)
+		}
+	}
+	in.RequestID = "aa000000-0000-4000-8000-000000000008"
+	retrying, err := next.StartCopyTask(ctx, owner, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= maxCopyFailures; i++ {
+		var pgErr *pgconn.PgError
+		if worked, err := next.runCopyTaskStep(ctx); !worked || !errors.As(err, &pgErr) || pgErr.Code != "40001" {
+			t.Fatalf("persistence fault %d: %t %v", i, worked, err)
+		}
+		var state, code string
+		var failures int
+		var released bool
+		if err := db.QueryRow(ctx, `SELECT state,error_code,failures,lease_token IS NULL AND lease_until IS NULL
+ FROM app.meli_copy_tasks WHERE id=$1::uuid`, retrying.ID).Scan(&state, &code, &failures, &released); err != nil || failures != i || !released {
+			t.Fatalf("failure not counted/released: %d %s %s %t %v", failures, state, code, released, err)
+		}
+		assertNoPartial()
+		if i == maxCopyFailures {
+			if state != "needs_review" || code != "retry_exhausted" {
+				t.Fatalf("retry budget not exhausted: %s %s", state, code)
+			}
+		} else {
+			if state != "retry_wait" || code != "persistence_retry" {
+				t.Fatalf("bad retry state: %s %s", state, code)
+			}
+			if _, err := db.Exec(ctx, "UPDATE app.meli_copy_tasks SET next_due_at=clock_timestamp()-interval '1 second' WHERE id=$1::uuid", retrying.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	before := calls.Load()
+	if worked, err := next.runCopyTaskStep(ctx); worked || err != nil || calls.Load() != before {
+		t.Fatalf("terminal task contacted provider again: %t %v", worked, err)
+	}
+	setFault("23514")
+	in.RequestID = "aa000000-0000-4000-8000-000000000009"
+	invalid, err := next.StartCopyTask(ctx, owner, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pgErr *pgconn.PgError
+	if worked, err := next.runCopyTaskStep(ctx); !worked || !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+		t.Fatalf("constraint fault: %t %v", worked, err)
+	}
+	status, err := next.GetCopyTask(ctx, owner, invalid.ID)
+	if err != nil || status.State != "needs_review" || status.ErrorCode != "persistence_review" {
+		t.Fatalf("deterministic fault not closed: %+v %v", status, err)
+	}
+	assertNoPartial()
+	t.Log("PASS: real transient and deterministic PostgreSQL write errors are bounded and leave no partial products/refs")
+
+	// Simulate repeated crashes/readback failures by expiring only the
+	// fixture lease, without touching the database clock. The fifth
+	// expired lease closes before a provider call.
+	in.RequestID = "aa000000-0000-4000-8000-00000000000a"
+	crashed, err := next.StartCopyTask(ctx, owner, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < maxCopyFailures; i++ {
+		claim, err := next.claimCopyTask(ctx)
+		if err != nil || claim.ID != crashed.ID || claim.Failures != i {
+			t.Fatalf("crash claim %d: %+v %v", i, claim, err)
+		}
+		if _, err := db.Exec(ctx, "UPDATE app.meli_copy_tasks SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1::uuid", crashed.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before = calls.Load()
+	if worked, err := next.runCopyTaskStep(ctx); worked || err != nil || calls.Load() != before {
+		t.Fatalf("exhausted crash lease contacted provider: %t %v", worked, err)
+	}
+	status, err = next.GetCopyTask(ctx, owner, crashed.ID)
+	if err != nil || status.State != "needs_review" || status.ErrorCode != "retry_exhausted" {
+		t.Fatalf("crash budget not closed: %+v %v", status, err)
+	}
+	assertNoPartial()
+	t.Log("PASS: repeated expired leases close without an extra provider read")
 }

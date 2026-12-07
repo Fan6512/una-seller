@@ -19,7 +19,7 @@ const (
 	importSegmentLifetime = 24 * time.Hour
 	// Reserve GETs for rechecking the selected item, parent, UP, Family
 	// and selected Legacy migration, before and after replay.
-	importSegmentReserve = 12
+	importSegmentReserve          = 12
 	importSegmentMinTokenLifetime = 90 * time.Second
 )
 
