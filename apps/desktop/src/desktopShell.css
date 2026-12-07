@@ -30,7 +30,9 @@
 .desktop-sidebar-brand .brand-mark { flex: 0 0 28px; width: 28px; height: 28px; font-size: 17px; border-radius: 8px; }
 .desktop-sidebar-brand strong { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; letter-spacing: -.25px; overflow: hidden; text-overflow: ellipsis; }
 .desktop-sidebar-toggle[aria-disabled="true"] { color: var(--ui-disabled-text); cursor: default; }
+.desktop-sidebar-toggle[aria-disabled="true"]:hover:not(:disabled) { background: transparent; color: var(--ui-disabled-text); }
 .desktop-sidebar-nav { display: flex; flex-direction: column; gap: 3px; flex: 1; min-height: 0; overflow-y: auto; }
+.desktop-sidebar-nav > .una-tooltip-anchor { width: 100%; flex: none; }
 .desktop-nav-item, .desktop-profile, .desktop-settings-icon {
   border: 0; background: transparent; color: var(--ui-neutral);
   display: flex; align-items: center; text-align: left; cursor: pointer;
@@ -40,15 +42,19 @@
 .desktop-nav-item:hover, .desktop-profile:hover, .desktop-settings-icon:hover { background: var(--ui-hover); color: var(--ui-text); }
 .desktop-nav-item[aria-current="page"], .desktop-profile[aria-current="page"], .desktop-settings-icon[aria-current="page"] { background: var(--ui-selection); color: var(--ui-accent-text); }
 .desktop-sidebar-footer { margin-top: auto; padding-top: 11px; border-top: 1px solid var(--ui-outline); display: flex; align-items: center; gap: 4px; min-width: 0; }
-.desktop-profile { border-radius: 9px; padding: 5px; gap: 7px; flex: 1; min-width: 0; }
+.desktop-sidebar-footer > .una-tooltip-anchor:first-child { flex: 1; min-width: 0; }
+.desktop-sidebar-footer > .una-tooltip-anchor:last-child { flex: 0 0 34px; }
+.desktop-profile { width: 100%; border-radius: 9px; padding: 5px; gap: 7px; flex: 1; min-width: 0; }
 .desktop-avatar { display: grid; place-items: center; flex: 0 0 29px; width: 29px; height: 29px; border-radius: 50%; background: var(--ui-hover); color: var(--ui-neutral); }
 .desktop-profile-text { min-width: 0; display: grid; gap: 3px; }
 .desktop-profile-text strong { font-size: 12px; font-weight: 600; color: inherit; white-space: nowrap; }
 .desktop-profile-text small { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ui-neutral); }
-.desktop-settings-icon { position: relative; flex: 0 0 34px; height: 34px; justify-content: center; border-radius: 8px; padding: 0; }
+.desktop-settings-icon { position: relative; flex: 0 0 34px; width: 34px; height: 34px; justify-content: center; border-radius: 8px; padding: 0; }
 .desktop-update-dot { position: absolute; right: 3px; top: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--ui-accent); }
 .desktop-content { min-width: 0; background: var(--ui-surface); border-radius: var(--ui-radius-card); }
-.desktop-content > .main-content { padding: 24px 24px 28px; }
+/* Round the direct painted content boundary without clipping descendants,
+   creating a scroll container, or changing the containing block of overlays. */
+.desktop-content > .main-content { padding: 24px 24px 28px; border-radius: inherit; background-clip: padding-box; }
 .desktop-account-actions { margin-top: 16px; }
 .desktop-module-panel { background: var(--ui-surface); border: 1px solid var(--ui-outline); border-radius: 12px; padding: 24px; }
 .desktop-module-panel h2 { font-size: 15px; margin: 0 0 8px; }
@@ -63,15 +69,14 @@
 .desktop-shell[data-sidebar-collapsed="true"] .desktop-sidebar-footer { flex-direction: column; gap: 4px; }
 .desktop-shell[data-sidebar-collapsed="true"] .desktop-profile { flex: none; width: 34px; height: 34px; padding: 1px; justify-content: center; }
 .desktop-shell[data-sidebar-collapsed="true"] .desktop-settings-icon { flex: none; width: 34px; }
-@media (max-width: 1000px) {
-  .desktop-content > .main-content { padding: 18px 14px 24px; }
-}
+.desktop-shell[data-sidebar-collapsed="true"] .desktop-sidebar-footer > .una-tooltip-anchor { flex: none; width: 34px; }
+.desktop-shell[data-window-narrow="true"] .desktop-content > .main-content { padding: 18px 14px 24px; }
 
 .desktop-nav-item[aria-current="page"] { font-weight: 600; }
 .desktop-sidebar button:focus-visible { outline-offset: -2px; }
 /* Only actual connectivity failures open a compact, non-modal popup.
    No persistent indicator, no blur, no layout shift, no repeating animation. */
-.desktop-connection-alert { position: fixed; right: 20px; bottom: 20px; z-index: 40; width: min(340px, calc(100vw - var(--desktop-pane-start) - 32px)); padding: 16px; border: 1px solid var(--ui-outline); border-radius: 12px; background: var(--ui-surface); box-shadow: var(--ui-shadow-popover); }
+.desktop-connection-alert { position: fixed; right: 20px; bottom: 20px; z-index: 40; width: min(340px, calc(100vw - var(--desktop-pane-start, 0px) - 32px)); padding: 16px; border: 1px solid var(--ui-outline); border-radius: 12px; background: var(--ui-surface); box-shadow: var(--ui-shadow-popover); }
 .desktop-connection-copy strong { font-size: 14px; color: var(--ui-text); }
 .desktop-connection-copy p { margin: 8px 0 14px; font-size: 12px; color: var(--ui-muted); line-height: 1.6; overflow-wrap: anywhere; }
 .desktop-connection-actions { display: flex; justify-content: flex-end; gap: 8px; }
