@@ -1,0 +1,206 @@
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import type { CollectionImage } from "./collections";
+import { applyGalleryLink, galleryLinkError, moveGalleryImage, removeDuplicateGalleryLinks, removeGalleryImage } from "./editorUx";
+import { Button, Field, Input } from "./ui";
+import { Dialog, IconButton } from "./uiInteractions";
+
+const HOLD_MS=280, PREVIEW_MS=1000;
+type Gesture={pointer:number;from:number;target:number|null;x:number;y:number;held:boolean;
+  snapshot:CollectionImage[];anchor:HTMLButtonElement;timer:number|null};
+type Modal={kind:"add"|"preview"|"edit";index:number|null;snapshot:CollectionImage[]};
+type Hover={url:string;anchor:HTMLButtonElement;x:number;y:number;size:number};
+
+function GalleryPicture({url,label,large=false}:{url:string;label:string;large?:boolean}) {
+  const [failed,setFailed]=useState(false);
+  return !failed&&/^https:\/\//i.test(url)?<img src={url} alt={label} draggable={false}
+    loading={large?"eager":"lazy"} referrerPolicy="no-referrer" onError={()=>setFailed(true)}/>:
+    <span className="image-fallback">{failed?"图片加载失败":"待填图片"}</span>;
+}
+
+export default function ListingGalleryWall({images,onChange,disabled,active,extraAction,extraPanel}:{
+  images:CollectionImage[];onChange:(next:CollectionImage[])=>void;disabled:boolean;active:boolean;
+  extraAction?:ReactNode;extraPanel?:ReactNode;
+}) {
+  const wall=useRef<HTMLDivElement>(null);
+  const gesture=useRef<Gesture|null>(null);
+  const suppressClick=useRef(false);
+  const hoverTimer=useRef<number|null>(null);
+  const [drag,setDrag]=useState<{from:number;target:number|null}|null>(null);
+  const [hover,setHover]=useState<Hover|null>(null);
+  const [modal,setModal]=useState<Modal|null>(null);
+  const [open,setOpen]=useState(false);
+  const [link,setLink]=useState("");
+  const [message,setMessage]=useState("");
+  const [position,setPosition]=useState(0);
+  const inputRef=useRef<HTMLInputElement>(null);
+  const duplicates=images.length-removeDuplicateGalleryLinks(images).length;
+
+  function stopHover(){
+    if(hoverTimer.current!==null)window.clearTimeout(hoverTimer.current);
+    hoverTimer.current=null;setHover(null);
+  }
+  function clearGesture(){
+    const current=gesture.current;gesture.current=null;
+    if(current?.timer!=null)window.clearTimeout(current.timer);
+    if(current){
+      try{if(current.anchor.hasPointerCapture(current.pointer))current.anchor.releasePointerCapture(current.pointer);}catch{/* already released */}
+    }
+    setDrag(null);
+  }
+  useLayoutEffect(()=>{
+    clearGesture();stopHover();
+    if(!active)setOpen(false);
+  },[images,disabled,active]);
+  useEffect(()=>()=>{const current=gesture.current;if(current?.timer!=null)window.clearTimeout(current.timer);
+    if(hoverTimer.current!==null)window.clearTimeout(hoverTimer.current);},[]);
+  useEffect(()=>{
+    if(!hover)return;
+    const stop=()=>stopHover();
+    const key=(e:KeyboardEvent)=>{if(e.key==="Escape")stop();};
+    window.addEventListener("scroll",stop,true);window.addEventListener("resize",stop);
+    window.addEventListener("keydown",key);window.addEventListener("blur",stop);
+    const observer=typeof ResizeObserver==="function"?new ResizeObserver(()=>{
+      if(!hover.anchor.isConnected||!hover.anchor.getClientRects().length)stop();
+    }):null;
+    observer?.observe(hover.anchor);
+    return ()=>{observer?.disconnect();window.removeEventListener("scroll",stop,true);window.removeEventListener("resize",stop);
+      window.removeEventListener("keydown",key);window.removeEventListener("blur",stop);};
+  },[hover]);
+  useEffect(()=>{
+    if(!active)return;
+    const cancel=()=>{if(gesture.current)suppressClick.current=true;clearGesture();stopHover();};
+    const key=(e:KeyboardEvent)=>{if(e.key==="Escape"&&gesture.current){e.preventDefault();cancel();}};
+    window.addEventListener("blur",cancel);window.addEventListener("keydown",key);
+    return ()=>{window.removeEventListener("blur",cancel);window.removeEventListener("keydown",key);};
+  },[active]);
+
+  function scheduleHover(event:PointerEvent<HTMLButtonElement>,url:string){
+    if(event.pointerType!=="mouse"||gesture.current||open||!active||!/^https:\/\//i.test(url))return;
+    stopHover();const anchor=event.currentTarget;
+    hoverTimer.current=window.setTimeout(()=>{
+      hoverTimer.current=null;
+      if(!anchor.isConnected||!anchor.getClientRects().length||gesture.current)return;
+      const rect=anchor.getBoundingClientRect();
+      const size=Math.min(360,window.innerWidth-24,window.innerHeight-24);
+      if(size<100)return;
+      const x=Math.max(12,Math.min(window.innerWidth-size-12,rect.right+8+size<=window.innerWidth?rect.right+8:rect.left-size-8));
+      const y=Math.max(12,Math.min(window.innerHeight-size-12,rect.top));
+      setHover({url,anchor,x,y,size});
+    },PREVIEW_MS);
+  }
+  function down(event:PointerEvent<HTMLButtonElement>,index:number){
+    if(!event.isPrimary||event.button!==0)return;
+    suppressClick.current=false;stopHover();
+    if(disabled||!active||images.length<2||gesture.current)return;
+    const anchor=event.currentTarget;
+    const g:Gesture={pointer:event.pointerId,from:index,target:index,x:event.clientX,y:event.clientY,held:false,snapshot:images,anchor,timer:null};
+    try{anchor.setPointerCapture(event.pointerId);}catch{return;}
+    gesture.current=g;
+    g.timer=window.setTimeout(()=>{
+      if(gesture.current!==g||!anchor.getClientRects().length)return;
+      g.timer=null;g.held=true;suppressClick.current=true;setDrag({from:index,target:index});
+    },HOLD_MS);
+  }
+  function move(event:PointerEvent<HTMLButtonElement>){
+    const g=gesture.current;if(!g||g.pointer!==event.pointerId)return;
+    if(!g.held){
+      if(Math.hypot(event.clientX-g.x,event.clientY-g.y)>8){suppressClick.current=true;clearGesture();}
+      return;
+    }
+    event.preventDefault();
+    const tile=document.elementFromPoint(event.clientX,event.clientY)?.closest<HTMLElement>("[data-gallery-index]");
+    const next=tile&&wall.current?.contains(tile)?Number(tile.dataset.galleryIndex):null;
+    g.target=next;setDrag({from:g.from,target:next});
+  }
+  function up(event:PointerEvent<HTMLButtonElement>){
+    const g=gesture.current;if(!g||g.pointer!==event.pointerId)return;
+    if(g.held){
+      suppressClick.current=true;
+      // Resolve actual release coordinates, not a stale hover target.
+      const tile=document.elementFromPoint(event.clientX,event.clientY)?.closest<HTMLElement>("[data-gallery-index]");
+      const target=tile&&wall.current?.contains(tile)?Number(tile.dataset.galleryIndex):null;
+      if(!disabled&&active&&g.snapshot===images&&target!==null&&Number.isInteger(target)&&target!==g.from){
+        const next=moveGalleryImage(images,g.from,target);
+        if(next!==images)onChange(next);
+      }
+    }
+    clearGesture();
+  }
+  function cancelPointer(event:PointerEvent<HTMLButtonElement>){
+    if(gesture.current?.pointer===event.pointerId){suppressClick.current=true;clearGesture();}
+  }
+  function show(kind:Modal["kind"],index:number|null){
+    stopHover();clearGesture();setMessage("");setPosition(index??0);setLink(index===null?"":images[index]?.url??"");
+    setModal({kind,index,snapshot:images});setOpen(true);
+  }
+  const validModal=modal?.snapshot===images;
+  const error=modal&&modal.kind!=="preview"?(!validModal?"图片已变化，请关闭后重试":galleryLinkError(images,link,modal.index)):"";
+  function commitLink(){
+    if(!modal||disabled||!active||!validModal||error||modal.kind==="preview")return;
+    const next=applyGalleryLink(images,link,modal.index);
+    if(next!==images)onChange(next);
+    setOpen(false);
+  }
+  function commitPosition(){
+    if(!modal||modal.index===null||disabled||!active||!validModal)return;
+    const next=moveGalleryImage(images,modal.index,position);
+    if(next!==images)onChange(next);
+    setOpen(false);
+  }
+  return <>
+    <div className="listing-gallery-toolbar">
+      <strong>{images.length} 张图片</strong>
+      {extraAction}
+      {duplicates>0&&<Button variant="secondary" size="compact" disabled={disabled} onClick={()=>onChange(removeDuplicateGalleryLinks(images))}>清理重复链接（{duplicates}）</Button>}
+      <Button size="compact" disabled={disabled||images.length>=60} onClick={()=>show("add",null)}>+ 链接上传</Button>
+    </div>
+    {extraPanel}
+    <div ref={wall} className="listing-gallery-wall">
+      {images.map((im,i)=><article className="listing-gallery-tile" key={i} data-gallery-index={i}
+        data-drag-source={drag?.from===i||undefined} data-drop-target={drag?.target===i&&drag.from!==i||undefined}>
+        <button type="button" className="listing-gallery-thumb"
+          aria-label={"预览第 "+(i+1)+" 张商品图片"+(i===0?"（主图）":"")}
+          onPointerEnter={e=>scheduleHover(e,im.url)} onPointerLeave={stopHover}
+          onPointerDown={e=>down(e,i)} onPointerMove={move} onPointerUp={up}
+          onPointerCancel={cancelPointer} onLostPointerCapture={cancelPointer}
+          onClick={e=>{if(e.detail!==0&&suppressClick.current){suppressClick.current=false;return;}show("preview",i);}}>
+          <GalleryPicture key={im.url} url={im.url} label={"商品图片 "+(i+1)}/>
+        </button>
+        <IconButton className="listing-gallery-delete" icon="close" label={"删除第 "+(i+1)+" 张图片"}
+          size="compact" disabled={disabled} onClick={()=>{stopHover();onChange(removeGalleryImage(images,i));}}/>
+      </article>)}
+    </div>
+    {images.length===0&&<p className="listing-fields-note">暂无图片</p>}
+    {message&&<p role="alert" className="listing-fields-note">{message}</p>}
+    {hover&&active&&!drag&&!open&&createPortal(<div className="listing-gallery-hover" aria-hidden="true"
+      style={{left:hover.x,top:hover.y,width:hover.size,height:hover.size}}>
+      <GalleryPicture key={hover.url} url={hover.url} label="" large/>
+    </div>,document.body)}
+    <Dialog open={open} title={modal?.kind==="add"?"链接上传":modal?.kind==="edit"?"修改图片链接":"图片预览"}
+      onRequestClose={()=>setOpen(false)} initialFocusRef={modal?.kind==="add"?inputRef:undefined}
+      onUnavailable={()=>{setOpen(false);setMessage("当前无法打开图片弹窗");}}
+      onCloseFailure={()=>{setOpen(true);setMessage("弹窗未关闭，请重试");}}>
+      {modal&&modal.kind==="preview"&&modal.index!==null&&<div className="listing-gallery-dialog">
+        <div className="listing-gallery-dialog-image"><GalleryPicture key={modal.snapshot[modal.index]?.url}
+          url={modal.snapshot[modal.index]?.url??""} label="商品图片大图" large/></div>
+        {!disabled&&validModal&&<div className="listing-gallery-dialog-actions">
+          <Field label="展示位置">{binding=><select {...binding} value={position} onChange={e=>setPosition(Number(e.target.value))}>
+            {images.map((_,i)=><option key={i} value={i}>{i+1}{i===0?"（主图）":""}</option>)}
+          </select>}</Field>
+          <Button size="compact" disabled={position===modal.index} onClick={commitPosition}>应用顺序</Button>
+          <Button variant="secondary" size="compact" onClick={()=>setModal({...modal,kind:"edit"})}>修改链接</Button>
+        </div>}
+        {!validModal&&<p role="status">图片已变化，请关闭后重新选择。</p>}
+      </div>}
+      {modal&&modal.kind!=="preview"&&<div className="listing-gallery-link-form">
+        <Field label="图片 HTTPS URL" error={link?error:undefined}>{binding=><Input {...binding} ref={inputRef}
+          value={link} disabled={disabled||!validModal} maxLength={2000} placeholder="https://..." onChange={e=>setLink(e.target.value)}/>}</Field>
+        <div className="listing-gallery-dialog-actions">
+          <Button variant="secondary" onClick={()=>setOpen(false)}>取消</Button>
+          <Button disabled={disabled||!active||!!error} onClick={commitLink}>{modal.kind==="add"?"添加链接":"确认修改"}</Button>
+        </div>
+      </div>}
+    </Dialog>
+  </>;
+}

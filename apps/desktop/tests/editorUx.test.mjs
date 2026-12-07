@@ -374,3 +374,22 @@ test("DS-06A view preference is validated separately from temporary selection fa
   }
   for(const invalid of [null,undefined,"",{},42,"EDITOR"])assert.equal(parseWorkbenchView(invalid),"split");
 });
+
+import {applyGalleryLink,galleryLinkError,removeGalleryImage} from "../src/editorUx.ts";
+test("DS-06B link modal commits only valid unique HTTPS URLs; cancel has no draft mutation",()=>{
+  const first={url:"https://cdn.example/a.jpg",type:"main"};
+  const original=[first];
+  for(const invalid of ["","http://cdn.example/b","file:///tmp/a","blob:https://cdn.example/id","https://","https://user:pass@cdn.example/b","https://cdn.example/a.jpg"]){
+    assert.notEqual(galleryLinkError(original,invalid,null),"");
+    assert.equal(applyGalleryLink(original,invalid,null),original);
+  }
+  const next=applyGalleryLink(original," https://cdn.example/b.jpg ",null);
+  assert.deepEqual(next,[first,{url:"https://cdn.example/b.jpg",type:"additional"}]);
+  assert.equal(original.length,1);
+  assert.equal(applyGalleryLink(next,first.url,1),next);
+  assert.deepEqual(applyGalleryLink(next,"https://cdn.example/c.jpg",1).map(x=>x.url),[first.url,"https://cdn.example/c.jpg"]);
+  assert.deepEqual(removeGalleryImage(next,0),[{url:"https://cdn.example/b.jpg",type:"main"}]);
+  assert.equal(removeGalleryImage(next,-1),next);
+  const cap=Array.from({length:60},(_,i)=>({url:"https://cdn.example/"+i,type:i?"additional":"main"}));
+  assert.equal(applyGalleryLink(cap,"https://cdn.example/new",null),cap);
+});
