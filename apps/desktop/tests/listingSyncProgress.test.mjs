@@ -121,3 +121,40 @@ test("empty task groups never invent an aggregate percentage", () => {
   assert.equal(progress.scanning, false);
   assert.equal(progress.processing, false);
 });
+
+import { createBackgroundTaskStore, createRunNoticeTracker } from "../src/backgroundTaskStore.ts";
+test("task store is session-local, stable and stale-aware",()=>{
+  const a=createBackgroundTaskStore(), b=createBackgroundTaskStore();
+  let n=0;const stop=a.subscribe(()=>n++);
+  const tasks=[{id:"r",title:"同步",description:"发现 1/10",progress:.05,status:"running",scopes:[]}];
+  a.publish(tasks);const first=a.getSnapshot();a.publish(tasks);
+  assert.equal(a.getSnapshot(),first);assert.equal(n,1);assert.equal(b.getSnapshot().tasks.length,0);
+  tasks[0].title="changed";assert.equal(a.getSnapshot().tasks[0].title,"同步");
+  a.markStale();a.markStale();assert.equal(n,2);assert.equal(a.getSnapshot().freshness,"stale");
+  a.clear();assert.equal(a.getSnapshot().tasks.length,0);stop();a.publish([]);assert.equal(n,3);
+});
+test("run notices are finite transitions including restart, attention and terminal",()=>{
+  const tracker=createRunNoticeTracker();
+  const run={id:"r",members:["a","b"],active:true,attention:false,label:"店铺",terminal:{kind:"success",title:"完成"}};
+  assert.equal(tracker.reconcile([run])[0].kind,"info");
+  assert.deepEqual(tracker.reconcile([run]),[]);
+  assert.equal(tracker.reconcile([{...run,attention:true}])[0].kind,"warning");
+  assert.deepEqual(tracker.reconcile([{...run,attention:true}]),[]);
+  const resumed=createRunNoticeTracker(tracker.keys());
+  assert.deepEqual(resumed.reconcile([{...run,attention:true}]),[]);
+  assert.equal(resumed.reconcile([{...run,active:false}])[0].kind,"success");
+  assert.deepEqual(resumed.reconcile([{...run,active:false}]),[]);
+  assert.deepEqual(createRunNoticeTracker().reconcile([{...run,active:false}]),[]);
+});
+test("missing child membership is not a terminal result, and missing runs warn only once",()=>{
+  const tracker=createRunNoticeTracker();
+  const run={id:"r",members:["a","b"],active:true,attention:false,label:"店铺",terminal:{kind:"error",title:"失败"}};
+  tracker.reconcile([run]);
+  const incomplete={...run,active:false,members:["a"]};
+  assert.equal(tracker.reconcile([incomplete])[0].title,"商品同步状态暂时不可用");
+  assert.deepEqual(tracker.reconcile([incomplete]),[]);
+  assert.equal(tracker.reconcile([{...run,active:false}])[0].kind,"error");
+  const another={...run,id:"s"};tracker.reconcile([another]);
+  assert.equal(tracker.reconcile([])[0].kind,"warning");assert.deepEqual(tracker.reconcile([]),[]);
+  assert.deepEqual(tracker.reconcile([another]),[]);
+});

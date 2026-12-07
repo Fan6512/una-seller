@@ -203,3 +203,14 @@ test("Ding 0.0.9 renderer clears stale fields, counts, ticks and session state",
     assert.doesNotMatch(toast.getState().status,/旧账号/);
   } finally { exports.renderOperationFeedback(null); }
 });
+
+test("background transitions are finite non-loading notices and do not own a task handle",()=>{
+  let view;const feedback=createFeedback(v=>view=v);
+  feedback.notice({scope:"listing-sync",key:"r"},"info","后台同步已开始","店铺");
+  assert.equal(view.kind,"info");assert.equal(view.description,"店铺");assert.equal(view.progress,undefined);
+  const prior=view.id;
+  feedback.notify({scope:"copy",key:"x"},"success","已复制");
+  assert.notEqual(view.id,prior);
+  feedback.notice({scope:"listing-sync",key:"r"},"success","后台同步完成");
+  assert.equal(view.kind,"success");
+});

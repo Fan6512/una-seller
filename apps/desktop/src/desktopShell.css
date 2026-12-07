@@ -171,3 +171,59 @@ html.una-desktop-toolbar-document { scroll-padding-top: var(--desktop-toolbar-sa
 .desktop-shell[data-window-narrow="true"] .desktop-toolbar { padding-inline: var(--ui-space-8); }
 
 .orders-scope-inline { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: var(--ui-space-8); }
+
+/* DS-05C: one durable capsule in the real toolbar row. Ding-inspired glyph,
+   pill and progress; no layout-property animation or invented ticks. */
+.desktop-toolbar[data-has-task="true"]:has(.background-task-island[data-compact="true"]) {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.desktop-toolbar-task:has(.background-task-island[data-compact="true"]) { width: auto; }
+.background-task-island { min-width: 0; width: 100%; }
+.background-task-island[data-compact="true"] { width: var(--ui-control-standard); }
+.background-task-island > .una-tooltip-anchor { display: flex; min-width: 0; width: 100%; }
+.background-task-trigger {
+  position: relative; display: flex; align-items: center; justify-content: center; gap: var(--ui-space-4);
+  min-width: 0; width: 100%; height: var(--ui-control-standard); padding: 0 var(--ui-space-8);
+  border: 1px solid var(--ui-outline); border-radius: 999px; background: var(--ui-elevated); color: var(--ui-text);
+  font: inherit; font-size: 12px; cursor: pointer; overflow: hidden;
+}
+.background-task-island[data-compact="true"] .background-task-trigger { padding: 0; border-color: transparent; background: transparent; }
+.background-task-trigger:hover:not(:disabled), .background-task-island[data-compact="true"] .background-task-trigger:hover { background: var(--ui-hover); }
+.background-task-trigger:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
+.background-task-trigger[data-attention="true"] { color: var(--ui-warning); background: var(--ui-warning-bg); }
+.background-task-glyph { flex: none; display: grid; place-items: center; }
+.background-task-glyph.is-running { animation: una-spin 800ms linear infinite; }
+.background-task-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.background-task-number { flex: none; font-variant-numeric: tabular-nums; font-weight: 600; }
+.background-task-track, .background-task-progress {
+  display: block; height: 3px; overflow: hidden; border-radius: 999px; background: var(--ui-progress-bg);
+}
+.background-task-track { position: absolute; inset: auto var(--ui-space-8) 2px; height: 2px; }
+.background-task-track > span, .background-task-progress > span {
+  display: block; height: 100%; background: var(--ui-progress); transform-origin: left;
+  transition: transform var(--motion-standard) var(--motion-ease);
+}
+/* Only the explicitly opened panel is absolute; anchored to the sticky
+   toolbar, not a zero-height overlay. Clamp to pane and viewport. */
+.background-task-popover {
+  position: absolute; top: calc(100% + var(--ui-space-4)); right: var(--ui-space-8);
+  width: min(360px, calc(100% - 2 * var(--ui-space-8)));
+  max-height: min(440px, calc(100vh - var(--desktop-toolbar-safe-top) - 16px));
+  overflow: auto; overscroll-behavior: contain; padding: var(--ui-space-12);
+  border: 1px solid var(--ui-outline); border-radius: var(--ui-radius-card);
+  background: var(--ui-surface); color: var(--ui-text); box-shadow: var(--ui-shadow-popover);
+  animation: una-content-in var(--motion-enter) var(--motion-ease);
+}
+.background-task-popover header, .background-task-popover footer, .background-task-row {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--ui-space-8);
+}
+.background-task-popover header strong { font-size: 14px; }
+.background-task-popover ul { display: grid; gap: var(--ui-space-12); list-style: none; padding: 0; margin: var(--ui-space-12) 0; }
+.background-task-popover li { min-width: 0; }
+.background-task-row strong { min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
+.background-task-row > span { flex: none; font-size: 12px; color: var(--ui-muted); }
+.background-task-row > span[data-status="attention"], .background-task-stale { color: var(--ui-warning); }
+.background-task-popover p { margin: var(--ui-space-4) 0 var(--ui-space-8); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; color: var(--ui-muted); }
+.background-task-popover p.background-task-stale { color: var(--ui-warning); }
+.background-task-popover ul.background-task-scopes { padding-inline-start: var(--ui-space-8); margin-block: var(--ui-space-8); border-inline-start: 1px solid var(--ui-outline); }
+.background-task-popover footer { border-top: 1px solid var(--ui-outline); padding-top: var(--ui-space-8); color: var(--ui-muted); font-size: 12px; }
