@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var (
@@ -270,16 +271,19 @@ func importOtherFamilyEvidenceConflicts(current map[[2]string]string, historical
 	return false
 }
 
-// commitImportIdentity is an internal transaction boundary, not an import
+// commitImportIdentityChecked is an internal transaction boundary, not an import
 // endpoint. The caller in a later phase must perform authoritative readback,
 // asset verification and conversion, and provide a transaction-local insert.
 // The factory is never invoked for an already imported product. It must
 // insert the reserved product ID, not select an existing product. It is
 // trusted internal code: no remote calls, other product edits or transaction
 // control. Any failure rolls back the insertion and all identity claims.
-func (s *Service) commitImportIdentity(ctx context.Context, owner, store string, source ImportSource, checks map[string]importLegacyCheck,
-	create func(context.Context, pgx.Tx, string) error,
+func (s *Service) commitImportIdentityChecked(ctx context.Context, owner, store string, source ImportSource, checks map[string]importLegacyCheck,
+	create func(context.Context, pgx.Tx, string) error, verify func(tokenSnapshot) error,
 ) (importIdentityResult, error) {
+	if verify == nil {
+		return importIdentityResult{}, ErrImportHistoryRequired
+	}
 	if source.Key.Owner != owner || !validUUID(store) {
 		return importIdentityResult{}, ErrStoreNotFound
 	}
@@ -295,17 +299,22 @@ func (s *Service) commitImportIdentity(ctx context.Context, owner, store string,
 	// Global lock order for shared store/product operations is store -> product.
 	// Keep the merchant row first before touching product or identity rows.
 	// The seller is globally unique; no network calls under this row lock.
-	var merchant string
-	err = tx.QueryRow(ctx, `SELECT seller_id FROM app.meli_store_connections
+	var row tokenSnapshot
+	err = tx.QueryRow(ctx, `SELECT seller_id,status,access_token_ciphertext,access_token_expires_at,marketplaces,marketplaces_status
+ FROM app.meli_store_connections
  WHERE id=$1::uuid AND owner_user_id=$2::uuid AND status='connected'
- AND marketplaces_status='verified' AND access_token_expires_at > now()
- FOR UPDATE`, store, owner).Scan(&merchant)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && merchant != source.Key.Merchant) {
+ AND marketplaces_status='verified' AND access_token_expires_at > clock_timestamp()
+ FOR UPDATE`, store, owner).Scan(&row.sellerID, &row.status, &row.accessCipher, &row.expires, &row.marketsJSON, &row.marketsStatus)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && row.sellerID != source.Key.Merchant) {
 		return importIdentityResult{}, ErrStoreNotFound
 	}
 	if err != nil {
 		return importIdentityResult{}, err
 	}
+	if err := verify(row); err != nil {
+		return importIdentityResult{}, err
+	}
+	merchant := row.sellerID
 
 	evidence := map[string]*ImportSourceMigration{}
 	if source.Key.Model == "up" {
@@ -517,14 +526,28 @@ func (s *Service) commitImportIdentity(ctx context.Context, owner, store string,
       OR i.migration_evidence=EXCLUDED.migration_evidence)`,
 			owner, merchant, claim.kind, claim.value, productID, claim.up, proof)
 		if err != nil {
-			return importIdentityResult{}, err
+			return importIdentityResult{}, normalizeImportClaimError(err)
 		}
 		if tag.RowsAffected() != 1 {
 			return importIdentityResult{}, ErrImportIdentityConflict
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
+	// Recheck observation age immediately before commit; the store row remains
+	// locked, so the authorization snapshot cannot change during these writes.
+	if err := verify(row); err != nil {
 		return importIdentityResult{}, err
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return importIdentityResult{}, normalizeImportClaimError(err)
+	}
 	return importIdentityResult{productID, created}, nil
+}
+
+func normalizeImportClaimError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "meli_import_cbt_root_idx" &&
+		pgErr.SchemaName == "app" && pgErr.TableName == "meli_import_identities" {
+		return ErrImportIdentityConflict
+	}
+	return err
 }
