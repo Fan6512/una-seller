@@ -97,7 +97,7 @@ export default function DesktopSidebar({ email, collapsed, narrow, onToggle, sec
       <IconButton icon={collapsed ? "right" : "left"} size="compact" className="desktop-sidebar-toggle"
         label="紧凑导航" tooltip={narrow ? "窄窗口自动折叠导航" : collapsed ? "展开导航" : "折叠导航"}
         aria-pressed={collapsed} aria-disabled={narrow || undefined}
-        onClick={() => { if (!narrow) onToggle(); }}/>
+        onClick={onToggle}/>
     </div>
     <nav className="desktop-sidebar-nav" aria-label="主导航">
       {desktopSections.map(item => <Tooltip<HTMLButtonElement> key={item.id} text={item.label} enabled={collapsed}>{binding =>
