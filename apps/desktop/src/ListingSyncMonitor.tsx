@@ -161,7 +161,7 @@ export default function ListingSyncMonitor({accountId, taskStore}: {accountId:st
           const running = group.some(task => task.state === "running");
           const label = group.length === 1 ? taskLabel(group[0]!) : (group[0]?.store_nickname || "店铺") + " · 全站点";
           const reason = group.filter(task => task.state === "failed" || task.state === "needs_review")
-            .map(task => taskLabel(task) + " · " + describeScope(task)).join("；");
+            .map(task => describeScope(task)).join("；");
           observations.push({id,members:group.map(task=>task.id),active,attention,label,
             attentionDescription:reason,terminal:terminalResult(group)});
           if (!active) continue;

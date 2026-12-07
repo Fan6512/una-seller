@@ -16,6 +16,10 @@ import PublishedListingsPage from "/src/PublishedListingsPage.tsx";
 import DesktopToolbar, { revealToolbarFocus } from "/src/DesktopToolbar.tsx";
 import "/src/styles.css";
 import "/src/desktopShell.css";
+import "/src/motion.css";
+import BackgroundTaskIsland from "/src/BackgroundTaskIsland.tsx";
+import {createBackgroundTaskStore} from "/src/backgroundTaskStore.ts";
+import {toast} from "@yusufceng1z/ding-react";
 import { createFeedback } from "/src/operationFeedback.ts";
 import { listStores } from "/src/stores.ts";
 import { OperationFeedbackContext } from "/src/operationFeedbackContext.ts";
@@ -271,12 +275,16 @@ try {
   let feedbackView;
   const feedback = createFeedback(view => { feedbackView = view; });
   const root = createRoot(document.querySelector("main"));
-  function Shell({ page = "orders", visible = true, task = false }) {
+  const taskStore=createBackgroundTaskStore();
+  const sample={id:"r",title:"Long shop name ".repeat(10),description:"发现 100/100 · 处理 24/100",progress:.62,status:"running",
+    scopes:[{id:"s",label:"MLB",description:"处理 24/100",status:"运行中",progress:.62}]};
+  let listingNav=0;
+  function Shell({ page = "orders", visible = true }) {
     return React.createElement("div", {className: "app-shell desktop-shell", "data-sidebar-collapsed": true, "data-window-narrow": true},
       React.createElement("aside", {className: "desktop-sidebar"}),
       React.createElement("div", {className: "desktop-content"},
         React.createElement(DesktopToolbar, {pageLabel: visible ? page : "设置", onManageStores() {},
-          task: task ? React.createElement("span", {style: {display: "block", overflow: "hidden", whiteSpace: "nowrap"}}, "Long mock task title ".repeat(10)) : undefined},
+          task: React.createElement(BackgroundTaskIsland,{store:taskStore,onOpenListings(){listingNav++;}})},
           React.createElement("div", {className: "main-content", onFocusCapture: revealToolbarFocus},
             React.createElement("div", {hidden: !visible}, page === "orders"
               ? React.createElement(OrdersPage, {visible, installingUpdate: false, beginSync() { active++; return () => active--; }})
@@ -285,8 +293,10 @@ try {
               React.createElement("button", {id: "toolbar-focus-target"}, "Focus target"),
               React.createElement("div", {style: {height: 900}}))))));
   }
-  const renderShell = (page, visible, task = false) => flushSync(() => root.render(
-    React.createElement(OperationFeedbackContext.Provider, {value: feedback}, React.createElement(Shell, {page, visible, task}))));
+  const renderShell = (page, visible, task = false) => flushSync(() => {
+    taskStore.publish(task?[sample]:[]);
+    root.render(React.createElement(OperationFeedbackContext.Provider, {value: feedback}, React.createElement(Shell, {page, visible})));
+  });
   document.documentElement.classList.add("una-desktop-toolbar-document");
   renderShell("orders", true);
   await waitFor(() => document.querySelector(".desktop-toolbar-scope select[aria-label='订单店铺']"), "real portal missing");
@@ -897,6 +907,7 @@ try {
     shell.dataset.windowNarrow = String(width <= 1000);
     renderShell("orders", true, false);
     const emptyWidth = capsule().width;
+    assert(document.querySelector(".background-task-trigger").getBoundingClientRect().width <= 33,"idle must be icon only");
     assertToolbarHeight();
     renderShell("orders", true, true);
     assertToolbarHeight();
@@ -905,9 +916,40 @@ try {
     assert(capsule().right <= task.left + 1 && task.right <= actions.left + 1 &&
       actions.right <= header.getBoundingClientRect().right + 1, "toolbar collision at " + width);
     assert(emptyWidth >= capsule().width && capsule().width > 180, "scope squeezed at " + width);
+    const trigger=document.querySelector(".background-task-trigger");
+    assert(trigger.textContent.includes("62%"),"real progress missing");
+    flushSync(()=>trigger.click());
+    const panel=document.querySelector(".background-task-popover");
+    const rect=panel.getBoundingClientRect(), bounds=header.getBoundingClientRect();
+    assert(rect.left>=bounds.left-1&&rect.right<=bounds.right+1&&rect.top>=bounds.bottom-1&&rect.bottom<=innerHeight+1,"popover escaped toolbar/viewport "+width);
+    assert(document.activeElement===panel.querySelector(".background-task-close"),"open focus missing");
+    assert(panel.querySelector('[role="progressbar"][aria-valuenow="62"]'),"popover real progress missing");
+    flushSync(()=>document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})));
+    assert(!document.querySelector(".background-task-popover")&&document.activeElement===trigger,"escape focus restore");
+
   }
-  renderShell("orders", true, false);
+  renderShell("orders", true, true);
   shell.style.width = "";
+  const trigger=()=>document.querySelector(".background-task-trigger");
+  flushSync(()=>taskStore.publish([{...sample,progress:null}]));
+  assert(!trigger().textContent.includes("%"),"unknown progress invented");
+  flushSync(()=>taskStore.publish([sample,{...sample,id:"other",status:"waiting",progress:.9}]));
+  assert(trigger().textContent.includes("2 项")&&!trigger().textContent.includes("%"),"multi-task fabricated aggregate");
+  flushSync(()=>taskStore.markStale());
+  assert(!trigger().textContent.includes("%")&&trigger().getAttribute("aria-label").includes("待刷新"),"stale snapshot mislabeled");
+  flushSync(()=>trigger().click());
+  assert(document.querySelector(".background-task-stale")&&!document.querySelector(".background-task-popover [role=progressbar]"),"stale panel pretends live");
+  flushSync(()=>document.querySelector("#toolbar-focus-target").dispatchEvent(new PointerEvent("pointerdown",{bubbles:true})));
+  assert(!document.querySelector(".background-task-popover"),"outside click did not close");
+  flushSync(()=>{taskStore.publish([sample]);toast.info("即时反馈",{id:"fixture",duration:5000});});
+  assert(document.querySelector(".background-task-island").dataset.compact==="true","Ding transient competes with long capsule");
+  flushSync(()=>toast.dismiss("fixture",{immediate:true}));
+  assert(trigger().textContent.includes("62%"),"durable progress did not restore");
+  flushSync(()=>trigger().click());
+  const nav=[...document.querySelectorAll(".background-task-popover button")].find(b=>b.textContent==="已刊登商品");
+  flushSync(()=>nav.click());
+  assert(listingNav===1&&!document.querySelector(".background-task-popover"),"listing navigation contract");
+  renderShell("orders", true, false);
   // Real listing editor and real draft guard: cancel must restore the
   // controlled store and site selectors without dropping dirty data.
   for (const item of stores) { item.status = "connected"; item.token_expires_at = new Date(Date.now() + 86400000).toISOString(); }

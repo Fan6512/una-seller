@@ -57,7 +57,7 @@ export function createRunNoticeTracker(initial: { active?: readonly string[]; te
         }
         if (prior && (prior.length !== run.members.length || !completeMembership))
           notices.push({id,kind:"warning",title:"商品同步任务范围已更新",description:run.label});
-        active.add(id); members.set(id,[...run.members]); missing.delete(id);
+        active.add(id); members.set(id,[...new Set([...(prior??[]),...run.members])]); missing.delete(id);
       } else if (completeMembership) {
         if (active.has(id) && !terminal.has(id)) notices.push({id,...run.terminal});
         terminal.add(id); active.delete(id); attention.delete(id); members.delete(id); missing.delete(id);
