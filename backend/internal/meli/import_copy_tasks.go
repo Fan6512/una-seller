@@ -187,7 +187,7 @@ func (s *Service) completeCopyTask(ctx context.Context, c copyTask, row tokenSna
 func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnapshot, next []byte, cause error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	state, code, delay, failures := "needs_review", "source_review", time.Duration(0), c.Failures + 1
+	state, code, delay, failures := "needs_review", "source_review", time.Duration(0), c.Failures+1
 	var remote ListingPlatformError
 	switch {
 	case errors.Is(cause, ErrImportSourceBudgetExceeded):
