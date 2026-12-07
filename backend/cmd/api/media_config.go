@@ -56,7 +56,10 @@ func configuredMediaAssets(db *pgxpool.Pool) (*media.AssetService, error) {
 	defer cancel()
 	var ready bool
 	if err := db.QueryRow(ctx, `SELECT to_regclass('app.media_assets') IS NOT NULL
-		AND to_regclass('app.media_refs') IS NOT NULL`).Scan(&ready); err != nil || !ready {
+		AND to_regclass('app.media_refs') IS NOT NULL`).Scan(&ready); err != nil {
+		return nil, errors.New("media schema preflight unavailable")
+	}
+	if !ready {
 		return nil, errors.New("media storage requires migration 0038")
 	}
 	return media.NewAssetService(db, objects)

@@ -14,13 +14,17 @@ CREATE TABLE IF NOT EXISTS app.media_assets (
     UNIQUE (id, owner_user_id),
     UNIQUE (owner_user_id, sha256, storage_profile),
     UNIQUE (storage_profile, object_key),
-    CHECK (width::bigint*height <= 16000000),
-    CHECK (object_key='originals/'||owner_user_id::text||'/'||sha256)
+    CONSTRAINT media_assets_pixel_budget_check CHECK (width::bigint*height <= 16000000),
+    CONSTRAINT media_assets_object_key_check CHECK (object_key='originals/'||owner_user_id::text||'/'||sha256)
 );
 ALTER TABLE app.media_assets ENABLE ROW LEVEL SECURITY;
 CREATE OR REPLACE FUNCTION app.media_original_immutable() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 BEGIN
+    IF TG_OP = 'DELETE' OR TG_OP = 'TRUNCATE' THEN
+        RAISE EXCEPTION USING ERRCODE='23514', CONSTRAINT='media_original_immutable',
+            MESSAGE='media original deletion is not supported';
+    END IF;
     IF NEW IS DISTINCT FROM OLD THEN
         RAISE EXCEPTION USING ERRCODE='23514', CONSTRAINT='media_original_immutable',
             MESSAGE='media original is immutable';
@@ -29,8 +33,11 @@ BEGIN
 END;
 $$;
 DROP TRIGGER IF EXISTS media_original_immutable ON app.media_assets;
-CREATE TRIGGER media_original_immutable BEFORE UPDATE ON app.media_assets
+CREATE TRIGGER media_original_immutable BEFORE UPDATE OR DELETE ON app.media_assets
 FOR EACH ROW EXECUTE FUNCTION app.media_original_immutable();
+DROP TRIGGER IF EXISTS media_original_no_truncate ON app.media_assets;
+CREATE TRIGGER media_original_no_truncate BEFORE TRUNCATE ON app.media_assets
+FOR EACH STATEMENT EXECUTE FUNCTION app.media_original_immutable();
 
 -- A pending source URL is provenance, not permission to fetch arbitrary URLs.
 -- Position 0 is the main image within each product or SKU group.
@@ -46,9 +53,9 @@ CREATE TABLE IF NOT EXISTS app.media_refs (
     PRIMARY KEY (owner_user_id, own_product_id, variant_key, position),
     FOREIGN KEY (own_product_id, owner_user_id) REFERENCES app.own_products(id, owner_user_id) ON DELETE CASCADE,
     FOREIGN KEY (asset_id, owner_user_id) REFERENCES app.media_assets(id, owner_user_id),
-    CHECK ((state='ready') = (asset_id IS NOT NULL)),
-    CHECK (state='ready' OR source_url IS NOT NULL),
-    CHECK (variant_key='' OR position<30)
+    CONSTRAINT media_refs_ready_asset_check CHECK ((state='ready') = (asset_id IS NOT NULL)),
+    CONSTRAINT media_refs_pending_source_check CHECK (state='ready' OR source_url IS NOT NULL),
+    CONSTRAINT media_refs_variant_position_check CHECK (variant_key='' OR position<30)
 );
 CREATE INDEX IF NOT EXISTS media_refs_asset_idx ON app.media_refs(asset_id, owner_user_id) WHERE asset_id IS NOT NULL;
 ALTER TABLE app.media_refs ENABLE ROW LEVEL SECURITY;

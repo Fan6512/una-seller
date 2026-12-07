@@ -226,7 +226,7 @@ func main() {
 	}
 	mediaAssets, err := configuredMediaAssets(db)
 	if err != nil {
-		log.Fatal("invalid media storage configuration or missing media schema")
+		log.Fatalf("media storage startup rejected: %v", err)
 	}
 	handler := httpapi.HandlerWithMediaAssets(store, verifier, meliService, translator, dictionary, aiCopy, accounts, mediaAssets)
 	if os.Getenv("MELI_COMPENSATION_ENABLED") == "1" && os.Getenv("MELI_WEBHOOK_ENABLED") != "1" {

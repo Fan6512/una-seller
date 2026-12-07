@@ -3,10 +3,11 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 work="$(mktemp -d)"
-container=""
+server_pid=""
 cleanup() {
-  if [[ -n "$container" ]]; then
-    docker rm -f "$container" >/dev/null
+  if [[ -n "$server_pid" ]]; then
+    kill "$server_pid" 2>/dev/null || true
+    wait "$server_pid" 2>/dev/null || true
   fi
   rm -rf "$work"
 }
@@ -21,17 +22,22 @@ export TEST_MEDIA_S3_ACCESS_KEY="una-test-$(openssl rand -hex 8)"
 export TEST_MEDIA_S3_SECRET_KEY="$(openssl rand -hex 32)"
 export MINIO_ROOT_USER="$TEST_MEDIA_S3_ACCESS_KEY"
 export MINIO_ROOT_PASSWORD="$TEST_MEDIA_S3_SECRET_KEY"
-image='quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z'
-docker pull "$image"
-docker image inspect --format '{{json .RepoDigests}}' "$image"
-container="$(docker run -d --rm -p 127.0.0.1::9000 \
-  --mount "type=bind,src=$work/certs,dst=/certs,readonly" \
-  --tmpfs /data:rw,size=2g \
-  -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD \
-  "$image" server /data --certs-dir /certs --address ':9000')"
-port="$(docker port "$container" 9000/tcp)"
-[[ "$port" =~ ^127\.0\.0\.1:[0-9]+$ ]]
+# Official upstream source commit, not an unauthenticated third-party image.
+# Build in a separate module context; never modify UNA Seller's module files.
+revision='0d7408fc9969caf07de6a8c3a84f9fbb10a6739e'
+mkdir -p "$work/bin" "$work/data"
+GOBIN="$work/bin" go install "github.com/minio/minio@$revision"
+go version -m "$work/bin/minio" | grep -F 'github.com/minio/minio'
+sha256sum "$work/bin/minio"
+# A fresh runner uses a dedicated loopback port; refuse a collision.
+port=127.0.0.1:19000
+if curl --silent --max-time 1 "http://$port/" >/dev/null; then
+  echo 'Disposable S3 port already occupied'
+  exit 1
+fi
 export TEST_MEDIA_S3_ENDPOINT="https://$port"
+"$work/bin/minio" server "$work/data" --certs-dir "$work/certs" --address "$port" --console-address '127.0.0.1:19001' >"$work/server.log" 2>&1 &
+server_pid=$!
 export TEST_MEDIA_S3_BUCKET="una-seller-test-$(openssl rand -hex 8)"
 export TEST_MEDIA_S3_REGION=us-east-1
 export TEST_MEDIA_S3_DISPOSABLE=1
@@ -43,6 +49,7 @@ for attempt in $(seq 1 30); do
     ready=1
     break
   fi
+  kill -0 "$server_pid" 2>/dev/null || { echo 'Disposable S3 process exited'; exit 1; }
   sleep 1
 done
 [[ "$ready" == 1 ]] || { echo 'Disposable S3 server not ready'; exit 1; }

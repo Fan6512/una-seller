@@ -2,6 +2,7 @@ package collections_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/Fan6512/una-seller/backend/internal/collections"
 	"github.com/Fan6512/una-seller/backend/migrations"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestIndependentMediaOwnerAndImmutability(t *testing.T) {
@@ -64,6 +66,26 @@ func TestIndependentMediaOwnerAndImmutability(t *testing.T) {
 	}
 	if _, err := tx.Exec(ctx, "ROLLBACK TO SAVEPOINT rejected_ref"); err != nil {
 		t.Fatal(err)
+	}
+	// The asset is deliberately unreferenced here: only the immutable
+	// trigger, not the foreign key, can prevent deletion.
+	for _, statement := range []string{
+		"DELETE FROM app.media_assets WHERE id=$1::uuid",
+		"TRUNCATE app.media_assets CASCADE",
+	} {
+		var err error
+		if strings.HasPrefix(statement, "DELETE") {
+			_, err = tx.Exec(ctx, statement, asset)
+		} else {
+			_, err = tx.Exec(ctx, statement)
+		}
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != "media_original_immutable" {
+			t.Fatalf("immutable deletion guard failed: %v", err)
+		}
+		if _, err := tx.Exec(ctx, "ROLLBACK TO SAVEPOINT rejected_ref"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO app.media_refs(owner_user_id,own_product_id,position,source_url)
  VALUES ($1::uuid,$2::uuid,0,'https://example.invalid/image.png')`, owner, product); err != nil {
