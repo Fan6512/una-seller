@@ -94,12 +94,20 @@ type ImportSourceVariant struct {
 	Aliases []ImportSourceAlias
 }
 
+type ImportHistoricalMember struct {
+	UP     ImportSourceUP
+	Parent ImportSourceItem
+}
+
 type ImportSource struct {
 	Key       ImportSourceKey
 	Legacy    *ImportSourceItem
 	Aliases   []ImportSourceAlias
 	Variants  []ImportSourceVariant
 	Migration *ImportSourceMigration
+	// Historical members are verified closed migration targets, not current
+	// SKU candidates. Keep them separate from Variants and from site aliases.
+	HistoricalMembers []ImportHistoricalMember
 	// The public migration API is forward-only. Before any write, reconcile
 	// existing Legacy identities and the selected batch for this merchant.
 	RequiresLegacyReconciliation bool

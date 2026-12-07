@@ -129,6 +129,8 @@ func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 		historical.Migration.Variants[0].Variation.String() != "9007199254740993" || !reflect.DeepEqual(historical.Variants, a.Variants) {
 		t.Fatalf("historical entry did not resolve to canonical UP: %+v, %v", historical, err)
 	}
+	fixtures["/user-products/U999"] = `{"id":"U999","user_id":100,"family_id":999}`
+	fixtures["/marketplace/items/CBT999?include_attributes=all"] = `{"id":"CBT999","site_id":"CBT","seller_id":999}`
 	for _, bad := range []string{
 		strings.Replace(complete, `"activation_completed":"2026-04-20T20:16:14Z"`, `"activation_completed":null`, 1),
 		strings.Replace(complete, `"migration_status":"completed"`, `"migration_status":"pending"`, 1),

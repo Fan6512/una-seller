@@ -82,53 +82,85 @@ func readImportMigration(parent ImportSourceItem, get importGetter) (*ImportSour
 	return &migration, nil
 }
 
-// Resolve the old entry to the same current Family key as a direct UP read.
-// A split family or missing migrated member never yields a legacy candidate.
+// Resolve the old entry through a surviving authorized current member. A
+// closed migrated target may no longer be in the current Family. Absence
+// alone proves nothing: confirm its UP and closed parent independently.
 func resolveMigratedImport(owner, merchant string, markets []Marketplace, preferred ListingScope, migration ImportSourceMigration, get importGetter) (ImportSource, error) {
-	// The official new parent contains marketplace_items. Try the first
-	// migrated parent, with deterministic preference for the selected site.
-	var root ImportSourceItem
-	first := migration.Variants[0]
-	if err := get("/marketplace/items/"+first.Parent+"?include_attributes=all", &root); err != nil {
-		return ImportSource{}, err
-	}
-	if root.ID != first.Parent || root.Site != "CBT" || root.Seller.String() != merchant {
-		return ImportSource{}, ErrListingIdentity
-	}
-	links := slices.Clone(root.Markets)
-	slices.SortFunc(links, func(a, b importLink) int {
-		ap := a.Site == preferred.Site && a.Logistic == preferred.Logistic
-		bp := b.Site == preferred.Site && b.Logistic == preferred.Logistic
-		if ap != bp {
-			if ap {
-				return -1
-			}
-			return 1
+	for _, migrated := range migration.Variants {
+		var root ImportSourceItem
+		if err := get("/marketplace/items/"+migrated.Parent+"?include_attributes=all", &root); err != nil {
+			return ImportSource{}, err
 		}
-		return strings.Compare(a.Item, b.Item)
-	})
-	for _, link := range links {
-		for _, market := range markets {
-			if market.SiteID != link.Site || market.LogisticType != link.Logistic {
-				continue
+		if root.ID != migrated.Parent || root.Site != "CBT" || root.Seller.String() != merchant {
+			return ImportSource{}, ErrImportMigrationPending
+		}
+		// A closed parent is not a reliable current entry. It may still
+		// supply historical proof once a surviving member identifies Family.
+		if root.Status == "closed" {
+			continue
+		}
+		links := slices.Clone(root.Markets)
+		slices.SortFunc(links, func(a, b importLink) int {
+			ap := a.Site == preferred.Site && a.Logistic == preferred.Logistic
+			bp := b.Site == preferred.Site && b.Logistic == preferred.Logistic
+			if ap != bp {
+				if ap {
+					return -1
+				}
+				return 1
 			}
-			result, err := readImportSourceMode(owner, merchant, markets, ListingScope{Site: link.Site, Logistic: link.Logistic}, market.UserID.String(), link.Item, get, false)
-			if err != nil {
-				return ImportSource{}, err
-			}
-			if result.Key.Model != "up" {
-				return ImportSource{}, ErrImportMigrationPending
-			}
-			for _, old := range migration.Variants {
-				if !slices.ContainsFunc(result.Variants, func(v ImportSourceVariant) bool {
-					return v.UP.ID == old.UP && slices.ContainsFunc(v.Parents, func(p ImportSourceItem) bool { return p.ID == old.Parent })
+			return strings.Compare(a.Item, b.Item)
+		})
+		for _, link := range links {
+			for _, market := range markets {
+				if market.SiteID != link.Site || market.LogisticType != link.Logistic {
+					continue
+				}
+				result, err := readImportSourceMode(owner, merchant, markets, ListingScope{Site: link.Site, Logistic: link.Logistic}, market.UserID.String(), link.Item, get, false)
+				if err != nil {
+					return ImportSource{}, err
+				}
+				if result.Key.Model != "up" || !slices.ContainsFunc(result.Variants, func(v ImportSourceVariant) bool {
+					return v.UP.ID == migrated.UP && slices.ContainsFunc(v.Parents, func(p ImportSourceItem) bool { return p.ID == migrated.Parent })
 				}) {
 					return ImportSource{}, ErrImportMigrationPending
 				}
+				result.Migration = &migration
+				for _, old := range migration.Variants {
+					if slices.ContainsFunc(result.Variants, func(v ImportSourceVariant) bool { return v.UP.ID == old.UP }) {
+						continue
+					}
+					var up ImportSourceUP
+					var parent ImportSourceItem
+					if err := get("/user-products/"+old.UP, &up); err != nil {
+						return ImportSource{}, err
+					}
+					if err := get("/marketplace/items/"+old.Parent+"?include_attributes=all", &parent); err != nil {
+						return ImportSource{}, err
+					}
+					proof := ImportHistoricalMember{UP: up, Parent: parent}
+					if !validImportHistoricalMember(result.Key, old, proof) {
+						return ImportSource{}, ErrImportMigrationPending
+					}
+					result.HistoricalMembers = append(result.HistoricalMembers, proof)
+				}
+				if !importMigrationMatches(result, &migration) {
+					return ImportSource{}, ErrImportMigrationPending
+				}
+				return result, nil
 			}
-			result.Migration = &migration
-			return result, nil
 		}
 	}
 	return ImportSource{}, ErrImportMigrationPending
+}
+
+func validImportHistoricalMember(key ImportSourceKey, old ImportMigratedVariant, proof ImportHistoricalMember) bool {
+	up, parent := proof.UP, proof.Parent
+	return importUPID.MatchString(old.UP) && listingID.MatchString(old.Parent) && strings.HasPrefix(old.Parent, "CBT") &&
+		up.ID == old.UP && up.Seller.String() == key.Merchant && up.Family.String() == key.ID &&
+		parent.ID == old.Parent && parent.Site == "CBT" && parent.Seller.String() == key.Merchant && parent.Status == "closed" &&
+		(parent.Siteless == old.UP || parent.UP == expectedCBTParentUPID(old.UP)) &&
+		(parent.Siteless == "" || parent.Siteless == old.UP) &&
+		(parent.UP == "" || parent.UP == expectedCBTParentUPID(old.UP)) &&
+		(parent.Family == "" || parent.Family.String() == key.ID)
 }

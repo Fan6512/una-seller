@@ -139,41 +139,18 @@ func (s *Service) prepareImportIdentity(ctx context.Context, owner, store string
 		return nil, err
 	}
 	get := s.importSourceGetter(ctx, auth.AccessToken)
-	source, err := readImportSource(owner, row.sellerID, auth.Markets, scope, child, itemID, get)
+	var source ImportSource
+	var checks map[string]importLegacyCheck
+	for attempt := 0; attempt < 2; attempt++ {
+		source, checks, err = s.readImportPreflightRound(ctx, owner, row.sellerID, auth.Markets, scope, child, itemID, get)
+		if !errors.Is(err, ErrImportHistoryRequired) {
+			break
+		}
+		// The complete current reads disagreed. Retry the entire read once
+		// using the same deadline, rate gate and total GET/byte budget.
+	}
 	if err != nil {
 		return nil, err
-	}
-	checks := make(map[string]importLegacyCheck)
-	if source.Key.Model == "up" {
-		roots, err := unresolvedImportRoots(ctx, s.db, owner, row.sellerID)
-		if err != nil {
-			return nil, err
-		}
-		for _, root := range roots {
-			var parent ImportSourceItem
-			if err := get("/marketplace/items/"+root+"?include_attributes=all", &parent); err != nil {
-				return nil, err
-			}
-			if parent.ID != root || parent.Site != "CBT" || parent.Seller.String() != row.sellerID {
-				return nil, ErrListingIdentity
-			}
-			migration, err := readImportMigration(parent, get)
-			if err != nil {
-				return nil, err
-			}
-			if migration == nil {
-				if importUPHint(parent) {
-					return nil, ErrImportMigrationPending
-				}
-				checks[root] = importLegacyCheck{notStarted: true}
-				continue
-			}
-			migrated, err := resolveMigratedImport(owner, row.sellerID, auth.Markets, scope, *migration, get)
-			if err != nil {
-				return nil, err
-			}
-			checks[root] = importLegacyCheck{migrated: &migrated}
-		}
 	}
 	digest, err := importEvidenceHash(source, checks)
 	if err != nil {
@@ -195,6 +172,54 @@ func (s *Service) prepareImportIdentity(ctx context.Context, owner, store string
 		return nil, err
 	}
 	return p, nil
+}
+
+func (s *Service) readImportPreflightRound(ctx context.Context, owner, merchant string, markets []Marketplace, scope ListingScope, child, itemID string, get importGetter) (ImportSource, map[string]importLegacyCheck, error) {
+	source, err := readImportSource(owner, merchant, markets, scope, child, itemID, get)
+	if err != nil {
+		return ImportSource{}, nil, err
+	}
+	checks := make(map[string]importLegacyCheck)
+	var roots []string
+	if source.Key.Model == "up" {
+		roots, err = unresolvedImportRoots(ctx, s.db, owner, merchant)
+		if err != nil {
+			return ImportSource{}, nil, err
+		}
+		for _, root := range roots {
+			var parent ImportSourceItem
+			if err := get("/marketplace/items/"+root+"?include_attributes=all", &parent); err != nil {
+				return ImportSource{}, nil, err
+			}
+			if parent.ID != root || parent.Site != "CBT" || parent.Seller.String() != merchant {
+				return ImportSource{}, nil, ErrListingIdentity
+			}
+			migration, err := readImportMigration(parent, get)
+			if err != nil {
+				return ImportSource{}, nil, err
+			}
+			if migration == nil {
+				if importUPHint(parent) {
+					return ImportSource{}, nil, ErrImportMigrationPending
+				}
+				checks[root] = importLegacyCheck{notStarted: true}
+				continue
+			}
+			migrated, err := resolveMigratedImport(owner, merchant, markets, scope, *migration, get)
+			if err != nil {
+				return ImportSource{}, nil, err
+			}
+			checks[root] = importLegacyCheck{migrated: &migrated}
+		}
+	}
+	claims, err := importSourceClaims(source)
+	if err != nil {
+		return ImportSource{}, nil, err
+	}
+	if _, _, err := reconcileImportClaims(source, checks, roots, claims); err != nil {
+		return ImportSource{}, nil, err
+	}
+	return source, checks, nil
 }
 
 // No public route or actual product factory is connected here. Call only

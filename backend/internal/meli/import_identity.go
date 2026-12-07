@@ -109,7 +109,7 @@ func importSourceClaims(source ImportSource) ([]importIdentityClaim, error) {
 		if source.Legacy == nil || source.Legacy.ID != source.Key.ID ||
 			!strings.HasPrefix(source.Key.ID, "CBT") || !listingID.MatchString(source.Key.ID) ||
 			source.Legacy.Seller.String() != source.Key.Merchant || len(source.Aliases) == 0 ||
-			source.Migration != nil || len(source.Variants) != 0 {
+			source.Migration != nil || len(source.Variants) != 0 || len(source.HistoricalMembers) != 0 {
 			return nil, ErrImportSourceIncomplete
 		}
 		if err := add("legacy", source.Key.ID, ""); err != nil {
@@ -122,7 +122,8 @@ func importSourceClaims(source ImportSource) ([]importIdentityClaim, error) {
 		}
 	case "up":
 		if !source.RequiresLegacyReconciliation || !importIdentityNumber.MatchString(source.Key.ID) ||
-			len(source.Variants) == 0 || len(source.Variants) > 100 || source.Legacy != nil || len(source.Aliases) != 0 {
+			len(source.Variants) == 0 || len(source.Variants) > 100 || source.Legacy != nil || len(source.Aliases) != 0 ||
+			(len(source.HistoricalMembers) != 0 && !importMigrationMatches(source, source.Migration)) {
 			return nil, ErrImportSourceIncomplete
 		}
 		if err := add("family", source.Key.ID, ""); err != nil {
@@ -163,8 +164,8 @@ func importSourceClaims(source ImportSource) ([]importIdentityClaim, error) {
 }
 
 // Only accept phase-1 completed-migration evidence, not a matching title or
-// a caller-provided Family string. Every old mapping must still be represented
-// in the candidate's current verified variants and parent identities.
+// a caller-provided Family string. Current variants and separately verified
+// closed historical targets are distinct; never make the latter into SKUs.
 func importMigrationMatches(source ImportSource, migration *ImportSourceMigration) bool {
 	if migration == nil || source.Key.Model != "up" || migration.Site != "CBT" ||
 		!listingID.MatchString(migration.LegacyParent) || !strings.HasPrefix(migration.LegacyParent, "CBT") ||
@@ -178,29 +179,48 @@ func importMigrationMatches(source ImportSource, migration *ImportSourceMigratio
 		}
 	}
 	seenOld, seenUP, seenParent := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	usedHistorical := make(map[string]bool)
+	survivors := 0
 	for _, v := range migration.Variants {
 		old := v.Variation.String()
 		if !importIdentityNumber.MatchString(old) || seenOld[old] || seenUP[v.UP] || seenParent[v.Parent] ||
 			v.Status != "completed" || v.Completed == nil || v.Completed.IsZero() || v.Parent == migration.LegacyParent {
 			return false
 		}
-		found := false
+		found, currentMember := false, false
 		for _, current := range source.Variants {
 			if current.UP.ID != v.UP {
 				continue
 			}
+			currentMember = true
 			for _, parent := range current.Parents {
 				if parent.ID == v.Parent {
 					found = true
 				}
 			}
 		}
-		if !found {
-			return false
+		if currentMember {
+			if !found {
+				return false
+			}
+			survivors++
+		} else {
+			for _, proof := range source.HistoricalMembers {
+				if validImportHistoricalMember(source.Key, v, proof) {
+					if found {
+						return false
+					}
+					found = true
+					usedHistorical[v.UP] = true
+				}
+			}
+			if !found {
+				return false
+			}
 		}
 		seenOld[old], seenUP[v.UP], seenParent[v.Parent] = true, true, true
 	}
-	return true
+	return survivors > 0 && len(usedHistorical) == len(source.HistoricalMembers)
 }
 
 // mergeImportFamilyEvidence compares complete Siteless membership and shared
@@ -255,6 +275,20 @@ func importIdentityClaimsFromMap(identities map[[2]string]string) []importIdenti
 	return claims
 }
 
+// Add historical identity claims only AFTER comparing complete current
+// membership snapshots. They reserve provenance, not current SKU slots.
+func addImportHistoricalClaims(known map[[2]string]string, source ImportSource) bool {
+	for _, member := range source.HistoricalMembers {
+		for _, key := range [][2]string{{"siteless", member.UP.ID}, {"cbt_parent", member.Parent.ID}} {
+			if previous, exists := known[key]; exists && previous != member.UP.ID {
+				return false
+			}
+			known[key] = member.UP.ID
+		}
+	}
+	return true
+}
+
 func importOtherFamilyEvidenceConflicts(current map[[2]string]string, historical map[string]map[[2]string]string) bool {
 	owners := make(map[[2]string]string)
 	for family, identities := range historical {
@@ -269,6 +303,132 @@ func importOtherFamilyEvidenceConflicts(current map[[2]string]string, historical
 		}
 	}
 	return false
+}
+
+// Match the mapping against the selected current read while using only the
+// independently verified historical targets from the historical read.
+func importMigrationMatchesWithHistory(current, historical ImportSource) bool {
+	current.HistoricalMembers = historical.HistoricalMembers
+	return importMigrationMatches(current, historical.Migration)
+}
+
+// Reconcile complete current snapshots before adding historical-only claims.
+// The same deterministic check is used by the read phase and transaction.
+func reconcileImportClaims(source ImportSource, checks map[string]importLegacyCheck, roots []string, claims []importIdentityClaim) ([]importIdentityClaim, map[string]*ImportSourceMigration, error) {
+	owner, merchant := source.Key.Owner, source.Key.Merchant
+	evidence := map[string]*ImportSourceMigration{}
+	if source.Key.Model == "up" {
+		known := make(map[[2]string]string, len(claims))
+		for _, claim := range claims {
+			known[[2]string{claim.kind, claim.value}] = claim.up
+		}
+		otherFamilyEvidence := make(map[string]map[[2]string]string)
+		historical := make(map[string][]ImportSource)
+		if len(roots) != len(checks) {
+			return nil, nil, ErrImportHistoryRequired
+		}
+		for _, root := range roots {
+			check, ok := checks[root]
+			if !ok || check.notStarted == (check.migrated != nil) {
+				return nil, nil, ErrImportHistoryRequired
+			}
+			if check.notStarted {
+				if source.Migration != nil && source.Migration.LegacyParent == root {
+					return nil, nil, ErrImportHistoryRequired
+				}
+				continue
+			}
+			old := *check.migrated
+			if old.Key.Owner != owner || old.Key.Merchant != merchant || old.Migration == nil ||
+				old.Migration.LegacyParent != root || !importMigrationMatches(old, old.Migration) {
+				return nil, nil, ErrImportHistoryRequired
+			}
+			oldClaims, err := importSourceClaims(old)
+			if err != nil {
+				return nil, nil, err
+			}
+			historical[old.Key.ID] = append(historical[old.Key.ID], old)
+			if old.Key == source.Key {
+				if !importMigrationMatchesWithHistory(source, old) || !mergeImportFamilyEvidence(known, oldClaims) {
+					return nil, nil, ErrImportHistoryRequired
+				}
+				evidence[root] = old.Migration
+			} else {
+				// Keep different-Family evidence separate until every root has
+				// been read. Comparing during iteration is order-dependent: a
+				// later same-Family read may contribute an alias claimed here.
+				foreign, exists := otherFamilyEvidence[old.Key.ID]
+				if !exists {
+					foreign = make(map[[2]string]string, len(oldClaims))
+					otherFamilyEvidence[old.Key.ID] = foreign
+				} else if !mergeImportFamilyEvidence(foreign, oldClaims) {
+					return nil, nil, ErrImportHistoryRequired
+				}
+				if !exists {
+					for _, previous := range oldClaims {
+						foreign[[2]string{previous.kind, previous.value}] = previous.up
+					}
+				}
+			}
+		}
+		if source.Migration != nil {
+			if !importMigrationMatches(source, source.Migration) {
+				return nil, nil, ErrImportHistoryRequired
+			}
+			if check, exists := checks[source.Migration.LegacyParent]; exists &&
+				(check.notStarted || check.migrated == nil || check.migrated.Key != source.Key) {
+				return nil, nil, ErrImportHistoryRequired
+			}
+			if previous := evidence[source.Migration.LegacyParent]; previous != nil {
+				// Both reads must agree on the old-variation to new-UP mapping.
+				for _, v := range source.Migration.Variants {
+					found := false
+					for _, p := range previous.Variants {
+						if p.Variation == v.Variation && p.Parent == v.Parent && p.UP == v.UP {
+							found = true
+						}
+					}
+					if !found || len(previous.Variants) != len(source.Migration.Variants) {
+						return nil, nil, ErrImportHistoryRequired
+					}
+				}
+			}
+			evidence[source.Migration.LegacyParent] = source.Migration
+		}
+		if !addImportHistoricalClaims(known, source) {
+			return nil, nil, ErrImportHistoryRequired
+		}
+		for family, reads := range historical {
+			target := known
+			if family != source.Key.ID {
+				target = otherFamilyEvidence[family]
+			}
+			for _, read := range reads {
+				// A historical target cannot simultaneously be a current
+				// member in another full read of this Family.
+				if !addImportHistoricalClaims(target, read) {
+					return nil, nil, ErrImportHistoryRequired
+				}
+			}
+		}
+		if importOtherFamilyEvidenceConflicts(known, otherFamilyEvidence) {
+			return nil, nil, ErrImportHistoryRequired
+		}
+		for root := range evidence {
+			key := [2]string{"legacy", root}
+			if previous, exists := known[key]; exists && previous != "" {
+				return nil, nil, ErrImportIdentityConflict
+			}
+			known[key] = ""
+		}
+		// All subsequent DB conflict checks and UPSERTs must use the complete
+		// identity set reconciled from the current and historical reads.
+		claims = importIdentityClaimsFromMap(known)
+	} else if len(checks) != 0 {
+		return nil, nil, ErrImportHistoryRequired
+	}
+
+	return claims, evidence, nil
 }
 
 // commitImportIdentityChecked is an internal transaction boundary, not an import
@@ -316,102 +476,16 @@ func (s *Service) commitImportIdentityChecked(ctx context.Context, owner, store 
 	}
 	merchant := row.sellerID
 
-	evidence := map[string]*ImportSourceMigration{}
+	var roots []string
 	if source.Key.Model == "up" {
-		known := make(map[[2]string]string, len(claims))
-		for _, claim := range claims {
-			known[[2]string{claim.kind, claim.value}] = claim.up
-		}
-		otherFamilyEvidence := make(map[string]map[[2]string]string)
-		roots, err := unresolvedImportRoots(ctx, tx, owner, merchant)
+		roots, err = unresolvedImportRoots(ctx, tx, owner, merchant)
 		if err != nil {
 			return importIdentityResult{}, err
 		}
-		if len(roots) != len(checks) {
-			return importIdentityResult{}, ErrImportHistoryRequired
-		}
-		for _, root := range roots {
-			check, ok := checks[root]
-			if !ok || check.notStarted == (check.migrated != nil) {
-				return importIdentityResult{}, ErrImportHistoryRequired
-			}
-			if check.notStarted {
-				if source.Migration != nil && source.Migration.LegacyParent == root {
-					return importIdentityResult{}, ErrImportHistoryRequired
-				}
-				continue
-			}
-			old := *check.migrated
-			if old.Key.Owner != owner || old.Key.Merchant != merchant || old.Migration == nil ||
-				old.Migration.LegacyParent != root || !importMigrationMatches(old, old.Migration) {
-				return importIdentityResult{}, ErrImportHistoryRequired
-			}
-			oldClaims, err := importSourceClaims(old)
-			if err != nil {
-				return importIdentityResult{}, err
-			}
-			if old.Key == source.Key {
-				if !importMigrationMatches(source, old.Migration) || !mergeImportFamilyEvidence(known, oldClaims) {
-					return importIdentityResult{}, ErrImportHistoryRequired
-				}
-				evidence[root] = old.Migration
-			} else {
-				// Keep different-Family evidence separate until every root has
-				// been read. Comparing during iteration is order-dependent: a
-				// later same-Family read may contribute an alias claimed here.
-				foreign, exists := otherFamilyEvidence[old.Key.ID]
-				if !exists {
-					foreign = make(map[[2]string]string, len(oldClaims))
-					otherFamilyEvidence[old.Key.ID] = foreign
-				} else if !mergeImportFamilyEvidence(foreign, oldClaims) {
-					return importIdentityResult{}, ErrImportHistoryRequired
-				}
-				if !exists {
-					for _, previous := range oldClaims {
-						foreign[[2]string{previous.kind, previous.value}] = previous.up
-					}
-				}
-			}
-		}
-		if importOtherFamilyEvidenceConflicts(known, otherFamilyEvidence) {
-			return importIdentityResult{}, ErrImportHistoryRequired
-		}
-		if source.Migration != nil {
-			if !importMigrationMatches(source, source.Migration) {
-				return importIdentityResult{}, ErrImportHistoryRequired
-			}
-			if check, exists := checks[source.Migration.LegacyParent]; exists &&
-				(check.notStarted || check.migrated == nil || check.migrated.Key != source.Key) {
-				return importIdentityResult{}, ErrImportHistoryRequired
-			}
-			if previous := evidence[source.Migration.LegacyParent]; previous != nil {
-				// Both reads must agree on the old-variation to new-UP mapping.
-				for _, v := range source.Migration.Variants {
-					found := false
-					for _, p := range previous.Variants {
-						if p.Variation == v.Variation && p.Parent == v.Parent && p.UP == v.UP {
-							found = true
-						}
-					}
-					if !found || len(previous.Variants) != len(source.Migration.Variants) {
-						return importIdentityResult{}, ErrImportHistoryRequired
-					}
-				}
-			}
-			evidence[source.Migration.LegacyParent] = source.Migration
-		}
-		for root := range evidence {
-			key := [2]string{"legacy", root}
-			if previous, exists := known[key]; exists && previous != "" {
-				return importIdentityResult{}, ErrImportIdentityConflict
-			}
-			known[key] = ""
-		}
-		// All subsequent DB conflict checks and UPSERTs must use the complete
-		// identity set reconciled from the current and historical reads.
-		claims = importIdentityClaimsFromMap(known)
-	} else if len(checks) != 0 {
-		return importIdentityResult{}, ErrImportHistoryRequired
+	}
+	claims, evidence, err := reconcileImportClaims(source, checks, roots, claims)
+	if err != nil {
+		return importIdentityResult{}, err
 	}
 
 	productID := ""
