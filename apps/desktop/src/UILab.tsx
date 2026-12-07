@@ -7,7 +7,7 @@ import "./styles.css";
 import "./uiLab.css";
 import "./motion.css";
 
-function UILab() {
+export function UILab() {
   const [width, setWidth] = useState(960);
   const [title, setTitle] = useState("虚构商品 · 工具收纳袋");
   const [cost, setCost] = useState("16.80");
