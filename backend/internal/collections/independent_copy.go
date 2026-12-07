@@ -43,9 +43,11 @@ func InsertIndependentCopy(ctx context.Context, tx pgx.Tx, owner string, p OwnPr
 	// Inventory is a local default, not the source listing quantity.
 	quantity := 99
 	f.AvailableQuantity = &quantity
-	for i := range *f.Variants {
-		(*f.Variants)[i].AvailableQuantity = &quantity
+	rows := append([]ListingVariant{}, (*f.Variants)...)
+	for i := range rows {
+		rows[i].AvailableQuantity = &quantity
 	}
+	f.Variants = &rows
 	prepared, err := f.prepareForSave(ListingFields{})
 	if err != nil {
 		return OwnProduct{}, err

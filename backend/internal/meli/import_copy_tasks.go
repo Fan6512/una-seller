@@ -19,9 +19,9 @@ var (
 
 type copyTask struct {
 	ID, Owner, Store, Merchant, Child, Item, Lease string
-	Scope                                         ListingScope
-	Checkpoint                                    []byte
-	Failures                                      int
+	Scope                                          ListingScope
+	Checkpoint                                     []byte
+	Failures                                       int
 }
 
 type copyTaskResult struct {
@@ -32,7 +32,7 @@ type copyTaskResult struct {
 // Only an authenticated, explicit request creates a task. The UUID is an
 // idempotency key for this request, not a source-product uniqueness key.
 func (s *Service) enqueueCopyTask(ctx context.Context, owner, store, request string, scope ListingScope, item string) (copyTaskResult, error) {
-	if !validUUID(owner) || !validUUID(store) || !validUUID(request) || !listingID.MatchString(item) || 
+	if !validUUID(owner) || !validUUID(store) || !validUUID(request) || !listingID.MatchString(item) ||
 		!strings.HasPrefix(item, scope.Site) || scope.Site == "CBT" || scope.Logistic == "" {
 		return copyTaskResult{}, ErrListingIdentity
 	}
@@ -84,7 +84,7 @@ func lockCopyStore(ctx context.Context, tx pgx.Tx, owner, store string, row toke
 	return err
 }
 
-func (s *Service) claimCopyTask(ctx context.Context) (copyTask, error){
+func (s *Service) claimCopyTask(ctx context.Context) (copyTask, error) {
 	var c copyTask
 	err := s.db.QueryRow(ctx, `WITH candidate AS (
  SELECT id FROM app.meli_copy_tasks WHERE
@@ -99,11 +99,13 @@ func (s *Service) claimCopyTask(ctx context.Context) (copyTask, error){
 	return c, err
 }
 
-func lockCopyLease(ctx context.Context, tx pgx.Tx, c copyTask) error{
+func lockCopyLease(ctx context.Context, tx pgx.Tx, c copyTask) error {
 	var id string
 	err := tx.QueryRow(ctx, `SELECT id::text FROM app.meli_copy_tasks
  WHERE id=$1::uuid AND owner_user_id=$2::uuid AND lease_token=$3::uuid AND state='running'
- AND lease_until>clock_timestamp() FOR UPDATE`, c.ID, c.Owner, c.Lease).Scan(&id)
+ AND lease_until>clock_timestamp() AND store_id=$4::uuid AND merchant_id=$5 AND child_seller_id=$6
+ AND site_id=$7 AND logistic_type=$8 AND item_id=$9 FOR UPDATE`, c.ID, c.Owner, c.Lease,
+		c.Store, c.Merchant, c.Child, c.Scope.Site, c.Scope.Logistic, c.Item).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errCopyLeaseLost
 	}
@@ -118,7 +120,7 @@ type copyPendingImage struct {
 	URL       string
 }
 
-func (s *Service) completeCopyTask(ctx context.Context, c copyTask, row tokenSnapshot, candidate importProductCandidate) (string, error){
+func (s *Service) completeCopyTask(ctx context.Context, c copyTask, row tokenSnapshot, candidate importProductCandidate) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	tx, err := s.db.Begin(ctx)
@@ -142,7 +144,7 @@ func (s *Service) completeCopyTask(ctx context.Context, c copyTask, row tokenSna
 	plan := []copyPendingImage{}
 	for _, slot := range candidate.Images {
 		key := ""
-		if slot.Variant <  -1 || slot.Position < 0 || (slot.Variant < 0 && slot.Position >= 60) || (slot.Variant >= 0 && slot.Position >= 30) {
+		if slot.Variant < -1 || slot.Position < 0 || (slot.Variant < 0 && slot.Position >= 60) || (slot.Variant >= 0 && slot.Position >= 30) {
 			return "", ErrImportConversionReview
 		}
 		if slot.Variant >= 0 {
@@ -182,7 +184,7 @@ func (s *Service) completeCopyTask(ctx context.Context, c copyTask, row tokenSna
 	return product.ID, nil
 }
 
-func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnapshot, next []byte, cause error) error{
+func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnapshot, next []byte, cause error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	state, code, delay, failures := "needs_review", "source_review", time.Duration(0), c.Failures + 1
@@ -201,6 +203,8 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 	case errors.Is(cause, ErrImportSelectionChanged), errors.Is(cause, ErrImportCheckpointExpired):
 		state, code, delay = "retry_wait", "restart_source", time.Second
 		next = nil
+	case errors.Is(cause, ErrListingAuthorizationChanged), errors.Is(cause, ErrStoreNotFound), errors.Is(cause, ErrSiteNotAuthorized), errors.Is(cause, ErrListingTokenExpired):
+		state, code = "needs_review", "authorization_changed"
 	case importSegmentRetryable(cause):
 		state, code, delay = "retry_wait", "transient", time.Minute
 	}
@@ -215,7 +219,7 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if len(next)>0 {
+	if len(next) > 0 {
 		if err := lockCopyStore(ctx, tx, c.Owner, c.Store, row); err != nil {
 			if !errors.Is(err, ErrListingAuthorizationChanged) {
 				return err
@@ -242,7 +246,7 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 
 // One cancellable step for the existing service worker pattern. Do not
 // register or expose until image/review lifecycle and acceptance are ready.
-func (s *Service) runCopyTaskStep(ctx context.Context) (bool, error){
+func (s *Service) runCopyTaskStep(ctx context.Context) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 100*time.Second)
 	defer cancel()
 	c, err := s.claimCopyTask(ctx)
@@ -262,6 +266,11 @@ func (s *Service) runCopyTaskStep(ctx context.Context) (bool, error){
 		candidate, next, err = s.readImportProductSegment(ctx, c.Owner, c.Store, c.Scope, c.Item, c.Checkpoint)
 		if err == nil {
 			_, err = s.completeCopyTask(ctx, c, row, candidate)
+			if errors.Is(err, ErrListingAuthorizationChanged) {
+				if finishErr := s.finishCopyStep(ctx, c, row, nil, err); finishErr != nil {
+					return true, errors.Join(err, finishErr)
+				}
+			}
 			// On ambiguous DB commit/error, leave the durable lease for
 			// recovery; never try a second insert in this invocation.
 			return true, err
@@ -273,7 +282,7 @@ func (s *Service) runCopyTaskStep(ctx context.Context) (bool, error){
 	return true, err
 }
 
-func (s *Service) cancelCopyTask(ctx context.Context, owner, id string) (bool, error){
+func (s *Service) cancelCopyTask(ctx context.Context, owner, id string) (bool, error) {
 	if !validUUID(owner) || !validUUID(id) {
 		return false, ErrStoreNotFound
 	}
