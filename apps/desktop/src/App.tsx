@@ -19,6 +19,8 @@ import TitleModeSettingsPage from "./TitleModeSettingsPage";
 import ProductPricingSettingsPage from "./ProductPricingSettingsPage";
 import { useWorkbenchSplit, WorkbenchSplitter, WorkbenchViewControls } from "./workbenchSplit";
 import { workbenchGridTemplateColumns } from "./workbenchSplitLayout";
+import { effectiveWorkbenchView } from "./workbenchPresentation";
+import SourceProductMaterials from "./SourceProductMaterials";
 import { cachedStores, checkStoreConnection, listStores, watchStoreList } from "./stores";
 import { checkStoresOnLogin, resolveManualStoreCheck, storeHealthFromList, type StoreHealth } from "./storeLoginCheck";
 import PublishedListingsPage from "./PublishedListingsPage";
@@ -157,6 +159,8 @@ function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyC
         </div>
       </div>
 
+      <SourceProductMaterials key={product.id} description={product.description} points={product.bullet_points}/>
+
       {product.own_product_id
         ? <p className="converted-draft-hint" role="status">此商品已移入产品箱，原工作稿停止编辑。请切换到「产品箱」继续修改商品。</p>
         : <WorkingDraftEditor key={product.id} collectionId={product.id}
@@ -195,12 +199,6 @@ function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyC
         </section>
       )}
 
-      {product.own_product_id && product.bullet_points.length > 0 && (
-        <section className="detail-section">
-          <h3>商品卖点 <span className="section-count">{product.bullet_points.length}</span></h3>
-          <ol className="bullet-list">{product.bullet_points.map((text, index) => <li key={index}>{text}</li>)}</ol>
-        </section>
-      )}
       <p className="detail-footer">首次采集 {formatDate(product.first_collected_at)}</p>
     </article>
   );
@@ -584,6 +582,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
   }, [selectedId, refresh]);
 
   const showDetail = items.length > 0 && !listError;
+  const detailAvailable = showDetail && selectedId!==null;
   const pageNumber = Math.floor(offset / PAGE_SIZE) + 1;
 
   return (
@@ -681,8 +680,8 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
           <button type="button" className="primary-button" disabled={approving || listLoading || deletingId !== null} onClick={()=>void approveSelected()}>{approving?"转入中…":"通过并移入产品箱"}</button>
         </div>
         {approveNotice&&<p className="workspace-feedback" role="status">{approveNotice}</p>}
-        <WorkbenchViewControls view={inboxSplit.view} onChange={inboxSplit.setView} detailAvailable={showDetail} />
-        <div ref={inboxWorkspaceRef} className={"workspace " + (!showDetail ? "workspace-single" : "")} data-workbench-view={showDetail?inboxSplit.view:"list"}
+        <WorkbenchViewControls view={inboxSplit.view} onChange={inboxSplit.setView} detailAvailable={detailAvailable} />
+        <div ref={inboxWorkspaceRef} className={"workspace " + (!showDetail ? "workspace-single" : "")} data-workbench-view={effectiveWorkbenchView(inboxSplit.view,detailAvailable)}
           style={{ gridTemplateColumns: showDetail ? workbenchGridTemplateColumns(inboxSplit.ratio,275,300) : "minmax(0,1fr)", columnGap: 0, rowGap: 0 }}>
           <section className="list-pane" aria-label="采集商品列表">
             <div className="list-toolbar">

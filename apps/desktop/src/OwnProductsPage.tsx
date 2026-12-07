@@ -9,6 +9,7 @@ import { formatOwnProductAddedAt, resolveOwnProductDateRange, type OwnProductDat
 import { emptyProductPageFallback, productSaveNeedsReadback } from "./workbenchRules";
 import { useWorkbenchSplit, WorkbenchSplitter, WorkbenchViewControls } from "./workbenchSplit";
 import { workbenchGridTemplateColumns } from "./workbenchSplitLayout";
+import { effectiveWorkbenchView } from "./workbenchPresentation";
 import { WorkbenchSaveBar, handleWorkbenchSaveKey } from "./WorkbenchSaveBar";
 import type { WorkbenchLeaveRequest, WorkbenchSaveRegistration, WorkbenchSaveAction } from "./workbenchGuard";
 
@@ -135,8 +136,8 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     : validateListingFields(fields.listing_fields, product?.listing_fields.titles);
   const valid = !validation && fields.title.trim().length > 0;
   return <>
-    <WorkbenchViewControls view={split.view} onChange={split.setView} />
-    <div ref={workspaceRef} className="workspace" data-workbench-view={split.view}
+    <WorkbenchViewControls view={split.view} onChange={split.setView} detailAvailable={selected!==null&&!listError} />
+    <div ref={workspaceRef} className="workspace" data-workbench-view={effectiveWorkbenchView(split.view,selected!==null&&!listError)}
     style={{gridTemplateColumns:workbenchGridTemplateColumns(split.ratio,275,300),columnGap:0,rowGap:0}}>
     <section className="list-pane" aria-label="产品箱商品卡片">
       <div className="list-toolbar">

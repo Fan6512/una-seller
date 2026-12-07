@@ -3,21 +3,8 @@ import { getCBTCategoryRules, type CBTCategoryRules, type CBTAttributeRule } fro
 import type { CategoryAttributeValue } from "./listingFields";
 
 const decimal = /^-?\d+(?:\.\d+)?$/u;
-const supportedTypes = new Set(["string", "number", "number_unit", "list", "boolean"]);
-const deferredTags = ["conditional_required", "variation_attribute", "allow_variations", "size_grid_required",
-  "multivalued", "read_only", "fixed", "hidden"];
-
-export const choicesFor = (rule: CBTAttributeRule) => Array.isArray(rule.values) ? rule.values.filter(v => v?.id != null && v.name) : [];
-export const unitsFor = (rule: CBTAttributeRule) => Array.isArray(rule.allowed_units) ? rule.allowed_units.filter(u => u?.id && u.name) : [];
-export const enumOnly = (rule: CBTAttributeRule) => rule.value_type === "list" || rule.value_type === "boolean";
-export const requiredAttribute = (rule: CBTAttributeRule, technical?: readonly string[]) =>
-  Boolean(rule.tags?.required || rule.tags?.new_required || technical?.includes(rule.id));
-
-export const variantRuleEditable = (rule: CBTAttributeRule) =>
-  !["read_only","hidden","fixed","multivalued","conditional_required","size_grid_required"].some(t=>rule.tags?.[t]) &&
-  (enumOnly(rule) ? choicesFor(rule).length > 0 :
-    rule.value_type === "number_unit" ? unitsFor(rule).length > 0 :
-      rule.value_type === "string" || rule.value_type === "number");
+import { choicesFor, unitsFor, enumOnly, requiredAttribute, variantRuleEditable, commonRuleEditable } from "./workbenchPresentation";
+export { choicesFor, unitsFor, enumOnly, requiredAttribute, variantRuleEditable } from "./workbenchPresentation";
 
 function validation(rule: CBTAttributeRule, field: CategoryAttributeValue | undefined, mandatory: boolean) {
   if (!field?.value.trim()) return mandatory ? "待填写必填值" : "";
@@ -74,11 +61,7 @@ export default function CategoryAttributesForm({ category, values, onChange, dis
   const rules = (current?.attributes ?? []).filter(rule => rule && /^[A-Z][A-Z0-9_]{0,79}$/.test(rule.id));
   const managed = new Set(managedAttributeIDs);
   const commonRules = rules.filter(rule => !hasVariants || rule.hierarchy !== "CHILD_PK");
-  const editable = commonRules.filter(rule => !managed.has(rule.id) && rule.hierarchy !== "CHILD_DEPENDENT" && supportedTypes.has(rule.value_type ?? "") &&
-    !deferredTags.some(tag => rule.tags?.[tag] &&
-      !(rule.hierarchy === "CHILD_PK" && (tag === "allow_variations" || tag === "variation_attribute"))) &&
-    (!enumOnly(rule) || choicesFor(rule).length > 0) &&
-    (rule.value_type !== "number_unit" || unitsFor(rule).length > 0));
+  const editable = commonRules.filter(rule => !managed.has(rule.id) && commonRuleEditable(rule));
   const newestFirst = values.slice().reverse();
   const active = new Map(values.filter(value => value.category_id === category)
     .map(value => [value.id, value]));
@@ -146,8 +129,9 @@ export default function CategoryAttributesForm({ category, values, onChange, dis
       {rules.length === 0 && <p className="listing-fields-note">官方未返回可用属性。仍需在刊登前校验。</p>}
       {([["必填属性",editable.filter(rule=>requiredAttribute(rule,current.technical_requirements))],
         ["推荐属性",editable.filter(rule=>!requiredAttribute(rule,current.technical_requirements)&&rule.tags?.recommended===true)],
-        ["其他属性",editable.filter(rule=>!requiredAttribute(rule,current.technical_requirements)&&rule.tags?.recommended!==true)]] as const).map(([heading,group])=>group.length>0&&
-        <details key={category+":"+heading} className="listing-attribute-group" open={heading==="必填属性"||heading==="推荐属性"}>
+        ["基础属性",editable.filter(rule=>rule.id==="MODEL"&&!requiredAttribute(rule,current.technical_requirements)&&rule.tags?.recommended!==true)],
+        ["其他属性",editable.filter(rule=>rule.id!=="MODEL"&&!requiredAttribute(rule,current.technical_requirements)&&rule.tags?.recommended!==true)]] as const).map(([heading,group])=>group.length>0&&
+        <details key={category+":"+heading} className="listing-attribute-group" open={heading!=="其他属性"}>
           <summary>{heading}（{group.length}）</summary><div className="listing-field-grid">
         {group.map(rule => {
           const field = active.get(rule.id);

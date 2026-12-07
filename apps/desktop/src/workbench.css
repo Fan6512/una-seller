@@ -602,3 +602,13 @@ button.listing-variant-preview-row:focus-visible {
 @container (max-width: 330px) {
   .listing-fields .listing-dimension-row { grid-template-columns:minmax(0,1fr); }
 }
+
+/* DS-06A source snapshot: read only, collapsed unless the merchant asks. */
+.source-product-materials { margin:12px 0; border:1px solid var(--ui-outline); border-radius:var(--ui-radius-control); }
+.source-product-materials > summary { cursor:pointer; padding:10px 12px; color:var(--ui-text); font-size:13px; font-weight:600; }
+.source-material-section { display:grid; gap:8px; padding:10px 12px 14px; border-top:1px solid var(--ui-outline); min-width:0; }
+.source-material-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.source-material-heading h3 { margin:0; font-size:13px; color:var(--ui-text); }
+.source-material-text, .source-material-points li { white-space:pre-wrap; overflow-wrap:anywhere; color:var(--ui-text); font-size:13px; line-height:1.65; user-select:text; }
+.source-material-text { margin:0; }
+.source-material-points { margin:0; padding-inline-start:20px; display:grid; gap:6px; }

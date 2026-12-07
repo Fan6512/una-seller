@@ -8,6 +8,7 @@ import {
 import { useWorkbenchSplit, WorkbenchSplitter, WorkbenchViewControls } from "./workbenchSplit";
 import { WorkbenchSaveBar, handleWorkbenchSaveKey } from "./WorkbenchSaveBar";
 import { workbenchGridTemplateColumns } from "./workbenchSplitLayout";
+import { effectiveWorkbenchView } from "./workbenchPresentation";
 import type { WorkbenchLeaveRequest, WorkbenchSaveAction, WorkbenchSaveRegistration } from "./workbenchGuard";
 
 type GroupEditor = {
@@ -461,8 +462,8 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
 
   return (
     <>
-    <WorkbenchViewControls view={split.view} onChange={split.setView} />
-    <div ref={workspaceRef} className="workspace product-groups-workspace" data-workbench-view={split.view}
+    <WorkbenchViewControls view={split.view} onChange={split.setView} detailAvailable={selectedID!==null&&!listError} />
+    <div ref={workspaceRef} className="workspace product-groups-workspace" data-workbench-view={effectiveWorkbenchView(split.view,selectedID!==null&&!listError)}
       style={{ gridTemplateColumns: workbenchGridTemplateColumns(split.ratio, 250, 320), columnGap: 0, rowGap: 0 }}>
       <section className="list-pane" aria-label="同款组列表">
         <div className="list-toolbar product-groups-list-toolbar">

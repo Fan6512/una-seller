@@ -100,8 +100,8 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
   const images=value.images??[];
   const variants=value.variants??[];
   const activeRules=categoryRules?.category_id===value.category_id?categoryRules:null;
-  const modelRule=activeRules?.attributes.find(rule=>rule.id==="MODEL");
-  const officialModel=modelUsesOfficialEntry(activeRules);
+  const modelRule=activeRules?.attributes.find(rule=>rule?.id==="MODEL");
+  const officialModel=modelUsesOfficialEntry(activeRules,variants.length>0);
   const packaging=packagePresentation(value);
   const packageRequired=(id:string)=>{
     const rule=activeRules?.attributes.find(item=>item.id===id);
@@ -110,8 +110,9 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
   const modelRequired=Boolean(activeRules&&(activeRules.technical_requirements?.includes("MODEL")||
     (modelRule&&requiredAttribute(modelRule,activeRules.technical_requirements))));
   const modelHint=!activeRules?"选择类目后核实":
-    modelRequired?"官方 MODEL 必填，请在官方属性或变体规格填写":
-    !activeRules.technical_specs_verified||modelRule?.tags?.conditional_required?"官方要求待核实":
+    officialModel&&modelRequired?"官方 MODEL 必填，请在官方属性或变体规格填写":
+    !officialModel&&(modelRule||modelRequired)?"官方 MODEL 暂无可编辑入口；基础型号仅供参考，刊登前核实":
+    !activeRules.technical_specs_verified?"官方要求待核实":
     "当前已读取规则未标记 MODEL 必填";
   const childRules=(activeRules?.attributes??[]).filter(r=>r?.hierarchy==="CHILD_PK"&&!isPackageAttribute(r.id)&&/^[A-Z][A-Z0-9_]{0,79}$/.test(r.id));
   // These are display-only hints; never change the platform option's value or ID.

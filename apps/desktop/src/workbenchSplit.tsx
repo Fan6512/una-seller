@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type PointerEvent, type RefObject, type KeyboardEvent } from "react";
 import { SegmentedControl } from "./uiInteractions";
-import type { WorkbenchView } from "./workbenchPresentation";
+import { parseWorkbenchView, effectiveWorkbenchView, type WorkbenchView } from "./workbenchPresentation";
 
 const PRESETS = [30, 50, 70] as const;
 const MIN_RATIO = 25;
@@ -17,7 +17,16 @@ function snapRatio(value: number): number {
 
 export function useWorkbenchSplit(storageKey: string, defaultRatio = 30) {
   const [ratio, setRatio] = useState(defaultRatio);
-  const [view, setView] = useState<WorkbenchView>("split");
+  // Persist only explicit preference, not the temporary list-only fallback.
+  const viewKey=storageKey+":view";
+  const [view, setView] = useState<WorkbenchView>(() => {
+    try { return parseWorkbenchView(window.localStorage.getItem(viewKey)); }
+    catch { return "split"; }
+  });
+  useEffect(()=>{
+    try { window.localStorage.setItem(viewKey,view); }
+    catch { /* restricted profile: keep session preference */ }
+  },[viewKey,view]);
 
   useEffect(() => {
     try {
@@ -112,7 +121,7 @@ export function WorkbenchViewControls({view,onChange,detailAvailable=true}: {
   view:WorkbenchView;onChange:(view:WorkbenchView)=>void;detailAvailable?:boolean;
 }) {
   return <div className="workbench-view-controls">
-    <SegmentedControl label="工作台视图" value={detailAvailable?view:"list"}
+    <SegmentedControl label="工作台视图" value={effectiveWorkbenchView(view,detailAvailable)}
       items={[{id:"split",label:"分栏",disabled:!detailAvailable},{id:"list",label:"完整列表"},
         {id:"editor",label:"完整编辑",disabled:!detailAvailable}]}
       onChange={value=>{if(value==="split"||value==="list"||value==="editor")onChange(value);}}/>
