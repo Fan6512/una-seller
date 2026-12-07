@@ -1,27 +1,30 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { listingSyncAggregateProgress, listingSyncProgress, listingSyncTaskPercent, listingSyncActivePhaseTitle, listingSyncCountLabel } from "../src/listingSyncProgress.ts";
+import { listingSyncAggregateProgress, listingSyncTaskPercent, listingSyncActivePhaseTitle, listingSyncCountLabel, listingSyncScopeCounts, listingSyncGroupTitle } from "../src/listingSyncProgress.ts";
 
-test("listing sync progress is accurate and bounded", () => {
-  assert.deepEqual(listingSyncProgress(25, 100), { current: 25, total: 100, percent: 25 });
-  assert.deepEqual(listingSyncProgress(120, 100), { current: 100, total: 100, percent: 99 });
-  assert.deepEqual(listingSyncProgress(100, 100, true), { current: 100, total: 100, percent: 100 });
-  assert.deepEqual(listingSyncProgress(-5, 100), { current: 0, total: 100, percent: 0 });
+test("scope counts clamp independently without mutating server data", () => {
+  const a = {state:"running", scan_complete:true, discovered:120, processed:130, total:100};
+  const b = {state:"queued", scan_complete:false, discovered:20, processed:0, total:100};
+  assert.deepEqual(listingSyncScopeCounts(a), {total:100, discovered:100, processed:100});
+  const result = listingSyncAggregateProgress([a,b]);
+  assert.equal(listingSyncCountLabel(result), "发现 120/200 · 处理 100/200");
+  assert.equal(result.ratio, .55);
+  assert.equal(a.discovered, 120);
+  assert.deepEqual(listingSyncScopeCounts({...a, total:null, scan_complete:false}), {total:null, discovered:120, processed:130});
+  assert.deepEqual(listingSyncScopeCounts({...a, total:-1}), {total:null, discovered:120, processed:130});
+  assert.deepEqual(listingSyncScopeCounts({...a, discovered:-5, processed:NaN}), {total:100, discovered:0, processed:0});
 });
-
-test("unknown or invalid totals do not invent a percentage", () => {
-  assert.equal(listingSyncProgress(12, null), null);
-  assert.equal(listingSyncProgress(12, 0), null);
-  assert.equal(listingSyncProgress(12, undefined), null);
-  assert.equal(listingSyncProgress(Number.NaN, 50), null);
+test("actual group scheduling state distinguishes queued, running, retry and review", () => {
+  const row = (state, extra={}) => ({state, scan_complete:false, discovered:0, processed:0, total:100,...extra});
+  assert.equal(listingSyncGroupTitle([row("queued")]), "商品同步任务排队中");
+  assert.equal(listingSyncGroupTitle([row("failed"),row("queued")]), "部分站点失败，其余等待执行");
+  assert.equal(listingSyncGroupTitle([row("failed"),row("running")]), "部分站点失败，其他站点继续同步");
+  assert.equal(listingSyncGroupTitle([row("failed")]), "商品后台同步失败");
+  assert.equal(listingSyncGroupTitle([row("retry_wait",{error_code:"listing_rate_limited"})]), "商品同步遇到限流，稍后自动继续");
+  assert.equal(listingSyncGroupTitle([row("needs_review")]), "部分站点等待人工核实");
+  assert.equal(listingSyncGroupTitle([row("needs_review"),row("queued")]), "部分站点待核实，其余等待执行");
+  assert.equal(listingSyncGroupTitle([row("queued"),row("running",{scan_complete:true})]), "正在处理商品详情");
 });
-
-test("an unfinished scan or processing task never reports completion", () => {
-  assert.equal(listingSyncProgress(100, 100)?.percent, 99);
-  assert.equal(listingSyncProgress(100, 100, false)?.percent, 99);
-  assert.equal(listingSyncProgress(100, 100, true)?.percent, 100);
-});
-
 test("multi-site progress accumulates scan and detail work", () => {
   const progress = listingSyncAggregateProgress([
     { scan_complete: true, discovered: 100, processed: 1, total: 100 },

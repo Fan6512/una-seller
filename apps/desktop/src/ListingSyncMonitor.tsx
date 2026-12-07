@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { listingErrorMessage, storeRequest, type ListingSyncTask } from "./stores";
-import { listingSyncAggregateProgress, listingSyncCountLabel, listingSyncActivePhaseTitle } from "./listingSyncProgress";
+import { listingSyncAggregateProgress, listingSyncCountLabel, listingSyncGroupTitle, listingSyncScopeCounts } from "./listingSyncProgress";
 import { useOperationFeedback } from "./operationFeedbackContext";
 
 type FeedbackTaskHandle = {
@@ -80,7 +80,7 @@ function taskCounts(task: ListingSyncTask) {
 
 function taskDescription(task: ListingSyncTask) {
   const label = [task.store_nickname || "店铺", task.site_id, task.logistic_type].filter(Boolean).join(" · ");
-  const total = task.total ?? (task.scan_complete ? task.discovered : null);
+  const { total, discovered, processed } = listingSyncScopeCounts(task);
   if (task.state === "needs_review") {
     const reason = task.review?.reason
       ? (reviewReasons[task.review.reason] ?? task.review.reason)
@@ -95,8 +95,8 @@ function taskDescription(task: ListingSyncTask) {
     return label + " · 排队中";
   }
   return label + (task.scan_complete
-    ? " · 已处理 " + task.processed + "/" + (total ?? "未知")
-    : " · 已发现 " + task.discovered + "/" + (total ?? "未知"));
+    ? " · 已处理 " + processed + "/" + (total ?? "未知")
+    : " · 已发现 " + discovered + "/" + (total ?? "未知"));
 }
 
 function terminalResult(tasks: ListingSyncTask[]) {
@@ -198,23 +198,7 @@ export default function ListingSyncMonitor() {
           const executingTasks = activeTasks.filter(executing);
           const aggregate = listingSyncAggregateProgress(group);
           const { ratio: progress } = aggregate;
-          const needsReview = activeTasks.some(task => task.state === "needs_review");
-          const rateLimited = activeTasks.some(task => task.state === "retry_wait" && task.error_code === "listing_rate_limited");
-          const retrying = activeTasks.some(task => task.state === "retry_wait");
-          const waitingToStart = executingTasks.length > 0 && executingTasks.every(task =>
-            task.state === "queued" && !task.scan_complete && task.discovered === 0);
-          const hasFailed = group.some(task => task.state === "failed");
-          const title = needsReview && executingTasks.length === 0
-            ? "部分站点等待人工核实"
-            : needsReview
-              ? "部分站点待核实，其他站点继续同步"
-              : rateLimited
-                ? "商品同步遇到限流，稍后自动继续"
-                : retrying
-                  ? "商品同步暂时中断，稍后自动继续"
-                  : waitingToStart && !hasFailed
-                    ? "商品同步任务排队中"
-                    : listingSyncActivePhaseTitle(aggregate, hasFailed);
+          const title = listingSyncGroupTitle(group);
           const skipped = group.reduce((sum, task) => sum + task.skipped, 0);
           const partial = group.reduce((sum, task) => sum + task.partial, 0);
           const completedScopes = group.filter(task => task.state === "completed").length;

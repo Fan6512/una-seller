@@ -7,7 +7,7 @@ let layer: HTMLDivElement | null = null;
 let lastModal: Element | null = null;
 let queued: FeedbackView | null = null;
 let frame = 0;
-let activeViewId: number | null = null;
+let activeView: FeedbackView | null = null;
 let dingToastId: string | null = null;
 
 function present(view: FeedbackView) {
@@ -25,30 +25,47 @@ function present(view: FeedbackView) {
     }
     lastModal = modal;
   }
-  const options = {
-    id: capsuleId,
-    description: view.description,
-    meta: view.count && view.count > 1 ? "×" + view.count : undefined,
-    progress: view.progress,
-    duration: view.kind === "loading" ? 0 : 5000,
-  };
-  if (view.kind === "loading") {
-    if (activeViewId !== view.id || dingToastId === null) {
-      dingToastId = toast.loading(view.title, options);
-    } else {
-      toast.update(dingToastId, { type: "loading", title: view.title, description: view.description, progress: view.progress });
-    }
-  } else if (activeViewId === view.id && dingToastId !== null) {
-    toast.update(dingToastId, { type: view.kind, title: view.title, description: view.description, progress: null, duration: 5000 });
-  } else {
-    switch (view.kind) {
-      case "success": dingToastId = toast.success(view.title, options); break;
-      case "error": dingToastId = toast.error(view.title, options); break;
-      case "warning": dingToastId = toast.warning(view.title, options); break;
-      case "info": dingToastId = toast.info(view.title, options); break;
-    }
+  const previous = activeView?.id === view.id ? activeView : null;
+  const same = previous && previous.kind === view.kind && previous.title === view.title &&
+    previous.description === view.description && previous.progress === view.progress && previous.count === view.count;
+  if (same) return;
+  const meta = view.count && view.count > 1 ? "×" + view.count : undefined;
+  const live = dingToastId !== null && toast.getState().toasts.some(item =>
+    item.id === dingToastId && (item.phase === "enter" || item.phase === "open"));
+  // Dismissal hides subsequent ticks for this task; its terminal result is a new
+  // meaningful notification. A new operation or actual repeat can still appear.
+  if (previous && !live && view.kind === "loading" && previous.kind === "loading") {
+    activeView = { ...view };
+    return;
   }
-  activeViewId = view.id;
+  if (previous && live && dingToastId !== null) {
+    const kindChanged = previous.kind !== view.kind;
+    const phaseChanged = view.kind === "loading" && previous.title !== view.title;
+    if (view.kind === "loading") {
+      // Ding 0.0.9 treats undefined as "keep", null as "remove progress".
+      // Ordinary count ticks omit type to use Ding's silent progress path.
+      toast.update(dingToastId, {
+        ...(kindChanged || phaseChanged ? { type: "loading" as const, duration: 0 } : {}),
+        title: view.title, description: view.description ?? "", progress: view.progress ?? null,
+        meta: meta ?? null,
+      });
+    } else if (kindChanged) {
+      toast.update(dingToastId, { type: view.kind, title: view.title,
+        description: view.description ?? "", progress: null, meta: meta ?? null, duration: 5000 });
+    } else {
+      // Same short-lived notice: refresh its count/timer without re-announcing text.
+      toast.update(dingToastId, {
+        ...(previous.title !== view.title ? { title: view.title } : {}),
+        ...(previous.description !== view.description ? { description: view.description ?? "" } : {}),
+        progress: null, meta: meta ?? null, duration: 5000,
+      });
+    }
+  } else {
+    const options = { id: capsuleId, description: view.description ?? "", meta,
+      progress: view.progress, duration: view.kind === "loading" ? 0 : 5000 };
+    dingToastId = toast.show(view.kind, view.title, options);
+  }
+  activeView = { ...view };
 }
 
 export function renderOperationFeedback(view: FeedbackView | null) {
@@ -57,9 +74,16 @@ export function renderOperationFeedback(view: FeedbackView | null) {
     frame = 0;
     queued = null;
     lastModal = null;
-    if (dingToastId !== null) toast.dismiss(dingToastId, { immediate: true });
+    // Ding's global singleton keeps both live-region strings even after dismiss.
+    // This module is the sole toast owner. Replace private content silently before
+    // closing all its slots (including a slot already animating out).
+    const { status, alert } = toast.getState();
+    toast.configure({ sound: false });
+    if (status.trim()) toast.info("", { id: capsuleId, description: "", duration: 0 });
+    if (alert.trim()) toast.error("", { id: capsuleId, description: "", duration: 0 });
+    toast.dismiss(undefined, { immediate: true });
     dingToastId = null;
-    activeViewId = null;
+    activeView = null;
     return;
   }
   // Synchronous bursts (e.g. local variant reuse) need only their latest
@@ -92,7 +116,7 @@ export function OperationFeedbackToaster({ sound = false }: { sound?: boolean })
   return <div ref={(element) => { layer = element; }} className="una-feedback-layer" popover="manual"
     style={{ inset: 0, margin: 0, border: 0, padding: 0, background: "transparent",
       overflow: "visible", pointerEvents: "none" }}>
-    <Toaster position="top-center" theme="system"
+    <Toaster position="top-center" theme="light"
       labels={{ region: "操作反馈", dismiss: "关闭操作反馈" }} />
   </div>;
 }
