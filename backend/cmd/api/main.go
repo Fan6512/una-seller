@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -320,6 +321,12 @@ func main() {
 }
 
 func serveWithImportRootWorker(server *http.Server, service *meli.Service) error {
+	// Bind first so a failed HTTP startup cannot begin provider work.
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	done := make(chan struct{})
@@ -328,11 +335,13 @@ func serveWithImportRootWorker(server *http.Server, service *meli.Service) error
 		service.RunImportRootWorker(ctx, log.Default())
 	}()
 	serveErr := make(chan error, 1)
-	go func() { serveErr <- server.ListenAndServe() }()
-	var err error
+	go func() { serveErr <- server.Serve(listener) }()
 	select {
 	case <-ctx.Done():
 	case err = <-serveErr:
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
+		}
 	}
 	// Cancel network reads before waiting for the bounded lease cleanup.
 	stop()
@@ -346,9 +355,6 @@ func serveWithImportRootWorker(server *http.Server, service *meli.Service) error
 	case <-done:
 	case <-shutdown.Done():
 		err = errors.Join(err, errors.New("import root worker shutdown deadline exceeded"))
-	}
-	if errors.Is(err, http.ErrServerClosed) && err == http.ErrServerClosed {
-		return nil
 	}
 	return err
 }
