@@ -73,18 +73,18 @@ func (p *importSelectedCheckpoint) body(path string) json.RawMessage {
 	return nil
 }
 
-func (p *importSelectedCheckpoint) getter(fresh importGetter) importGetter {
-	cursor, calls, size := 0, 0, 0
+func (p *importSelectedCheckpoint) getter(fresh importGetter, cursor *int) importGetter {
+	calls, size := 0, 0
 	for _, read := range p.Reads {
 		size += len(read.Path) + len(read.Body)
 	}
 	return func(path string, target any) error {
-		if cursor < len(p.Reads) {
-			read := p.Reads[cursor]
+		if *cursor < len(p.Reads) {
+			read := p.Reads[*cursor]
 			if read.Path != path {
 				return ErrImportSelectionChanged
 			}
-			cursor++
+			*cursor++
 			return json.Unmarshal(read.Body, target)
 		}
 		if len(p.Reads) >= importSegmentReads || size >= importSegmentBytes {
@@ -106,7 +106,7 @@ func (p *importSelectedCheckpoint) getter(fresh importGetter) importGetter {
 		}
 		p.Reads = append(p.Reads, importSegmentRead{Path: path, Body: raw})
 		size += len(path) + len(raw)
-		cursor++
+		*cursor++
 		return nil
 	}
 }
@@ -163,6 +163,12 @@ func (p *importSelectedCheckpoint) verifyAnchors(fresh importGetter) error {
 			parent.Site != "CBT" || parent.Seller.String() != p.Merchant {
 			return ErrImportSelectionChanged
 		}
+		// Legacy variation membership is also a selected-product anchor.
+		// Compare IDs (not mutable price or stock); distinguish absent/null
+		// from an explicit empty list.
+		if !importUPHint(previous) && !sameImportSegmentVariations(previous.Variations, parent.Variations) {
+			return ErrImportSelectionChanged
+		}
 		// Parent links are identity evidence, not a title/price comparison.
 		a, b := slices.Clone(previous.Markets), slices.Clone(parent.Markets)
 		sortLinks := func(v []importLink) {
@@ -196,6 +202,36 @@ func (p *importSelectedCheckpoint) verifyAnchors(fresh importGetter) error {
 			return ErrImportSelectionChanged
 		}
 	}
+	// Recheck the selected siteless UP even if the site item omits the
+	// Family hint. A member moving to a different Family invalidates replay.
+	siteless := current.Siteless
+	if siteless == "" {
+		siteless = parent.Siteless
+	}
+	if siteless == "" {
+		for _, link := range parent.Markets {
+			if link.Item == p.Item {
+				siteless = link.Siteless
+				break
+			}
+		}
+	}
+	if siteless != "" {
+		path := "/user-products/" + siteless
+		if raw := p.body(path); len(raw) != 0 {
+			var previous, freshUP ImportSourceUP
+			if json.Unmarshal(raw, &previous) != nil {
+				return ErrImportCheckpointExpired
+			}
+			if err := fresh(path, &freshUP); err != nil {
+				return err
+			}
+			if previous.ID != freshUP.ID || previous.Seller != freshUP.Seller ||
+				previous.Family != freshUP.Family || freshUP.ID != siteless || freshUP.Seller.String() != p.Merchant {
+				return ErrImportSelectionChanged
+			}
+		}
+	}
 	// The existing reader can reach one current Family via the direct UP
 	// entry or the selected Legacy root's migration. Never scan other roots.
 	familyCount := 0
@@ -222,6 +258,28 @@ func (p *importSelectedCheckpoint) verifyAnchors(fresh importGetter) error {
 		}
 	}
 	return nil
+}
+
+func sameImportSegmentVariations(a, b json.RawMessage) bool {
+	type variation struct {
+		ID json.Number `json:"id"`
+	}
+	var old, current []variation
+	if len(a) == 0 || len(b) == 0 {
+		return len(a) == len(b)
+	}
+	if json.Unmarshal(a, &old) != nil || json.Unmarshal(b, &current) != nil {
+		return false
+	}
+	if (old == nil) != (current == nil) {
+		return false
+	}
+	sortIDs := func(rows []variation) {
+		slices.SortFunc(rows, func(a, b variation) int { return strings.Compare(a.ID.String(), b.ID.String()) })
+	}
+	sortIDs(old)
+	sortIDs(current)
+	return slices.Equal(old, current)
 }
 
 func importSegmentRetryable(err error) bool {
@@ -280,9 +338,13 @@ func (s *Service) readSelectedImportSegment(ctx context.Context, owner, store st
 			return retry(err)
 		}
 	}
-	source, err := readImportSource(owner, row.sellerID, auth.Markets, scope, child, item, p.getter(fresh))
+	cursor := 0
+	source, err := readImportSource(owner, row.sellerID, auth.Markets, scope, child, item, p.getter(fresh, &cursor))
 	if err != nil {
 		return retry(err)
+	}
+	if cursor != len(p.Reads) {
+		return ImportSource{}, nil, ErrImportSelectionChanged
 	}
 	if err := p.verifyAnchors(fresh); err != nil {
 		return retry(err)
