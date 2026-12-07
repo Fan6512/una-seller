@@ -10,7 +10,7 @@
 .published-sync-bar p { margin:0; font-size:12px; line-height:1.65; }
 .published-sync-bar .page-actions { flex-wrap:wrap; gap:8px; }
 .published-sync-bar .page-actions button { min-height:34px; padding:0 12px; }
-/* Primary sync action inherits the shared .page-actions button.primary-action rules. */
+/* Primary sync action uses the shared primary rules in styles.css. */
 .published-sync-bar > div { flex:1 1 320px; min-width:0; }
 .published-sync-bar h2 { margin:0 0 4px; font-size:14px; line-height:1.4; }
 .published-initialization-sites { flex:1 1 100%; display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));
@@ -188,7 +188,7 @@
 .published-progress { height:7px; width:100%; overflow:hidden; border-radius:99px; background:var(--ui-elevated,#edf1f5); }
 .published-progress > span { display:block; height:100%; border-radius:inherit; background:var(--ui-accent,#2872e5); }
 .published-sync-actions { display:flex; align-items:center; justify-content:flex-end; flex:0 0 auto; }
-.published-sync-actions .primary-action { min-height:38px; padding:0 16px; }
+.published-sync-actions .primary-action { min-height:38px; padding:0 16px; border:1px solid var(--ui-primary); border-radius:var(--ui-radius-control); font-size:13px; font-weight:650; }
 .published-sync-loading { color:var(--ui-muted); font-size:12px; }
 .published-site-heading { margin-bottom:5px; }
 .published-initialization-sites li > span { color:var(--ui-muted); font-size:12px; }
