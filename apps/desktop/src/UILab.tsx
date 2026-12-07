@@ -1,0 +1,90 @@
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+import Icon, { iconNames } from "./Icon";
+import { Badge, Button, Checkbox, Field, Input, NumberInput, Select, Switch } from "./ui";
+import { MotionValue } from "./motion";
+import "./styles.css";
+import "./motion.css";
+
+function UILab() {
+  const [width, setWidth] = useState(960);
+  const [title, setTitle] = useState("虚构商品 · 工具收纳袋");
+  const [cost, setCost] = useState("16.80");
+  const [site, setSite] = useState("MX");
+  const [selected, setSelected] = useState(false);
+  const [mixed, setMixed] = useState(true);
+  const [enabled, setEnabled] = useState(true);
+  const [count, setCount] = useState(12);
+  const [notice, setNotice] = useState("");
+  return <main className="una-lab app-shell">
+    <header><h1>UNA UI Lab</h1><p>开发专用 · 全部为虚构示例，不读取账号、商品或平台 API。</p></header>
+    <section>
+      <h2>语义 Token</h2>
+      <div className="una-lab-row">
+        {["canvas", "surface", "text", "muted", "primary", "accent", "selection", "hover"].map(name =>
+          <div key={name} className="una-lab-swatch"><span style={{background: "var(--ui-" + name + ")"}} />{name}</div>)}
+      </div>
+      <div className="una-lab-row">
+        <Badge>中性</Badge><Badge tone="success">成功</Badge><Badge tone="progress">处理中</Badge>
+        <Badge tone="warning">待办</Badge><Badge tone="danger">异常</Badge><Badge tone="ai">AI</Badge>
+      </div>
+    </section>
+    <section>
+      <h2>控件与容器</h2>
+      <label>预览宽度 {width}px <input type="range" min="280" max="960" step="10" value={width}
+        onChange={e => setWidth(Number(e.target.value))}/></label>
+      <div className="una-lab-preview" style={{width}}>
+        <div className="una-lab-row">
+          <Button onClick={() => setNotice("仅更新本地示例状态")}>保存示例</Button>
+          <Button variant="secondary">次要操作</Button><Button variant="outline">描边</Button>
+          <Button variant="ghost">轻量</Button><Button variant="destructive">删除示例</Button>
+          <Button disabled>禁用</Button><Button loading>处理中</Button>
+        </div>
+        <div className="una-lab-row">
+          <Button size="compact"><Icon name="refresh" size={14}/>紧凑</Button>
+          <Button size="standard" variant="outline">标准</Button>
+          <Button size="important">重要</Button>
+        </div>
+        <p role="status">{notice || "使用 Tab、Shift+Tab 检查键盘焦点。"}</p>
+        <form onSubmit={e => {e.preventDefault(); setNotice("仅在 UI Lab 内确认示例");}}>
+          <div className="una-lab-grid">
+            <Field label="商品标题" required hint="虚构商品，可直接编辑">
+              {binding => <Input {...binding} value={title} onChange={e => setTitle(e.target.value)}/>}
+            </Field>
+            <Field label="采购成本" unit="CNY" hint="保留输入值，不自动计算价格">
+              {binding => <NumberInput {...binding} value={cost} min={0} onChange={e => setCost(e.target.value)}/>}
+            </Field>
+            <Field label="站点">
+              {binding => <Select {...binding} value={site} onChange={e => setSite(e.target.value)}>
+                <option value="MX">墨西哥</option><option value="BR">巴西</option>
+              </Select>}
+            </Field>
+            <Field label="商品编码" error="请输入有效编码" required>
+              {binding => <Input {...binding} placeholder="示例错误状态"/>}
+            </Field>
+            <Field label="只读数据">{binding => <Input {...binding} value="DEMO-001" readOnly/>}</Field>
+            <Field label="禁用数据">{binding => <Input {...binding} value="不可编辑" disabled readOnly/>}</Field>
+          </div>
+          <div className="una-lab-row">
+            <Checkbox label="选择示例" checked={selected} onChange={e => setSelected(e.target.checked)}/>
+            <Checkbox label="部分选中" checked={false} indeterminate={mixed} onChange={() => setMixed(v => !v)}/>
+            <Checkbox label="不可选" disabled checked readOnly/>
+            <Switch label="示例开关" checked={enabled} onChange={e => setEnabled(e.target.checked)}/>
+            <Switch label="禁用开关" disabled checked readOnly/>
+          </div>
+          <Button type="submit">确认示例</Button>
+        </form>
+      </div>
+    </section>
+    <section><h2>线性图标</h2><div className="una-lab-icon-list">
+      {iconNames.map(name => <div className="una-lab-icon" key={name}><Icon name={name} size={24}/><small>{name}</small></div>)}
+    </div></section>
+    <section><h2>动效与真实数值</h2><div className="una-lab-row">
+      <MotionValue value={count}/><Button variant="outline" onClick={() => setCount(v => v + 1)}>更新示例数值</Button>
+      <span>系统减少动效设置仍有效。</span>
+    </div></section>
+  </main>;
+}
+
+// Standalone dev-server entry, never imported by main.tsx or configured as a build input.
+if (import.meta.env.DEV) createRoot(document.getElementById("root")!).render(<UILab/>);
