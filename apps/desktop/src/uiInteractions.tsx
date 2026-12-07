@@ -13,6 +13,7 @@ export function Tooltip({ text, children }: { text: string; children: (binding: 
   const anchor = useRef<HTMLButtonElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hovered = useRef(false);
+  const overBubble = useRef(false);
   const focused = useRef(false);
   const dismissed = useRef(false);
   const [visible, setVisible] = useState(false);
@@ -25,7 +26,9 @@ export function Tooltip({ text, children }: { text: string; children: (binding: 
   }
   function hide() {
     cancelTimer();
+    overBubble.current = false;
     setVisible(false);
+    setPosition(p => p.ready ? { ...p, ready: false } : p);
   }
   function schedule() {
     cancelTimer();
@@ -36,22 +39,23 @@ export function Tooltip({ text, children }: { text: string; children: (binding: 
     }, 400);
   }
   function leave() {
-    if (!hovered.current && !focused.current) {
+    if (!hovered.current && !focused.current && !overBubble.current) {
       dismissed.current = false;
-      hide();
+      cancelTimer();
+      // Bridge the small physical gap from trigger to portal bubble.
+      timer.current = setTimeout(hide, 150);
     }
   }
   useEffect(() => {
-    if (!visible) return;
     function escape(event: globalThis.KeyboardEvent) {
-      if (event.key === "Escape" && !event.isComposing) {
+      if (event.key === "Escape" && !event.isComposing && (hovered.current || focused.current || overBubble.current)) {
         dismissed.current = true;
         hide();
       }
     }
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
-  }, [visible]);
+  }, []);
   useEffect(() => () => cancelTimer(), []);
 
   useLayoutEffect(() => {
@@ -103,8 +107,8 @@ export function Tooltip({ text, children }: { text: string; children: (binding: 
     <span id={id} role="tooltip" className="una-visually-hidden">{text}</span>
     {visible && host && createPortal(<span ref={bubble} aria-hidden="true" className="una-tooltip-bubble"
       style={{ left: position.left, top: position.top, visibility: position.ready ? "visible" : "hidden" }}
-      onPointerEnter={() => { hovered.current = true; cancelTimer(); }}
-      onPointerLeave={() => { hovered.current = false; leave(); }}>{text}</span>, host)}
+      onPointerEnter={() => { overBubble.current = true; cancelTimer(); }}
+      onPointerLeave={() => { overBubble.current = false; leave(); }}>{text}</span>, host)}
   </span>;
 }
 
@@ -158,7 +162,7 @@ export function Tabs({ label, items, value, onChange, vertical = false }: Omit<C
   const selected = enabled.find(item => item.id === value)?.id;
   const entry = enabled.find(item => item.id === focused)?.id ?? selected ?? enabled[0]?.id;
   return <div className="una-tabs">
-    <div role="tablist" aria-label={label} aria-orientation={vertical ? "vertical" : "horizontal"} className="una-tab-list"
+    <div role="tablist" aria-label={label} aria-orientation={vertical ? "vertical" : "horizontal"} className={vertical ? "una-tab-list una-tab-list-vertical" : "una-tab-list"}
       onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(null); }}>
       {items.map((item, index) => <button key={item.id} type="button" role="tab"
         ref={node => { if (node) buttons.current.set(item.id, node); else buttons.current.delete(item.id); }}
@@ -221,9 +225,8 @@ export function Dialog({ open, title, description, children, onRequestClose, clo
       if (target && node.contains(target) && !target.matches(":disabled, [hidden], [inert]")) target.focus();
       else titleRef.current?.focus();
     } catch {
-      if (node.open) node.close?.();
-      restoreFocus();
-      unavailable.current();
+      try { if (node.open) node.close?.(); }
+      finally { restoreFocus(); unavailable.current(); }
       return;
     }
     return () => {
