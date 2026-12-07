@@ -25,7 +25,7 @@
 .desktop-sidebar-brand strong { font-size: 14px; font-weight: 600; letter-spacing: -.25px; }
 .desktop-sidebar-nav { display: flex; flex-direction: column; gap: 3px; flex: 1; min-height: 0; overflow-y: auto; }
 .desktop-nav-item, .desktop-profile, .desktop-settings-icon {
-  border: 0; background: transparent; color: var(--ui-muted);
+  border: 0; background: transparent; color: var(--ui-neutral);
   display: flex; align-items: center; text-align: left; cursor: pointer;
 }
 .desktop-nav-item { width: 100%; min-height: 38px; flex-shrink: 0; gap: 11px; padding: 8px 11px; border-radius: 7px; font-size: 13px; font-weight: 500; line-height: 1.35; white-space: nowrap; }
@@ -34,10 +34,10 @@
 .desktop-nav-item[aria-current="page"], .desktop-profile[aria-current="page"], .desktop-settings-icon[aria-current="page"] { background: var(--ui-selection); color: var(--ui-accent-text); }
 .desktop-sidebar-footer { margin-top: auto; padding-top: 11px; border-top: 1px solid var(--ui-outline); display: flex; align-items: center; gap: 4px; min-width: 0; }
 .desktop-profile { border-radius: 9px; padding: 5px; gap: 7px; flex: 1; min-width: 0; }
-.desktop-avatar { display: grid; place-items: center; flex: 0 0 29px; width: 29px; height: 29px; border-radius: 50%; background: var(--ui-hover); color: var(--ui-muted); }
+.desktop-avatar { display: grid; place-items: center; flex: 0 0 29px; width: 29px; height: 29px; border-radius: 50%; background: var(--ui-hover); color: var(--ui-neutral); }
 .desktop-profile-text { min-width: 0; display: grid; gap: 3px; }
 .desktop-profile-text strong { font-size: 12px; font-weight: 600; color: inherit; white-space: nowrap; }
-.desktop-profile-text small { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ui-muted); }
+.desktop-profile-text small { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ui-neutral); }
 .desktop-settings-icon { position: relative; flex: 0 0 34px; height: 34px; justify-content: center; border-radius: 8px; padding: 0; }
 .desktop-update-dot { position: absolute; right: 3px; top: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--ui-accent); }
 .desktop-content { min-width: 0; }
