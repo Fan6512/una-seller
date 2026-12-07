@@ -40,8 +40,9 @@ type S3OriginalConfig struct {
 // S3OriginalObjects implements one private, independently accepted storage
 // profile. A successful constructor is not proof of provider capabilities.
 type S3OriginalObjects struct {
-	client *s3.Client
-	bucket string
+	client  *s3.Client
+	bucket  string
+	profile string
 }
 
 var _ PrivateOriginalObjects = (*S3OriginalObjects)(nil)
@@ -93,7 +94,7 @@ func newS3OriginalObjects(cfg S3OriginalConfig, credentials aws.CredentialsProvi
 		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
 	})
-	return &S3OriginalObjects{client: client, bucket: cfg.Bucket}, nil
+	return &S3OriginalObjects{client: client, bucket: cfg.Bucket, profile: S3StorageProfile(cfg)}, nil
 }
 
 func validOriginalStorageKey(key string) bool {

@@ -38,11 +38,11 @@ type AssetService struct {
 	objects privateAssetObjects
 }
 
-func NewAssetService(db AssetDB, cfg S3OriginalConfig, objects *S3OriginalObjects) (*AssetService, error) {
-	if db == nil || objects == nil {
+func NewAssetService(db AssetDB, objects *S3OriginalObjects) (*AssetService, error) {
+	if db == nil || objects == nil || objects.profile == "" {
 		return nil, ErrInvalidStorageConfig
 	}
-	return newAssetService(db, S3StorageProfile(cfg), objects), nil
+	return newAssetService(db, objects.profile, objects), nil
 }
 
 func newAssetService(db AssetDB, profile string, objects privateAssetObjects) *AssetService {

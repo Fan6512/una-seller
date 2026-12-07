@@ -39,11 +39,15 @@ func configuredMediaAssets(db *pgxpool.Pool) (*media.AssetService, error) {
 	}
 	id := os.Getenv("UNA_SELLER_MEDIA_ACCESS_KEY_ID")
 	secret := os.Getenv("UNA_SELLER_MEDIA_SECRET_ACCESS_KEY")
-	if strings.TrimSpace(id) == "" || strings.TrimSpace(secret) == "" {
+	if strings.TrimSpace(id) == "" || strings.TrimSpace(secret) == "" || strings.ContainsAny(id+secret, "\r\n") {
+		return nil, media.ErrInvalidStorageConfig
+	}
+	session := os.Getenv("UNA_SELLER_MEDIA_SESSION_TOKEN")
+	if strings.ContainsAny(session, "\r\n") {
 		return nil, media.ErrInvalidStorageConfig
 	}
 	objects, err := media.NewS3OriginalObjects(cfg, aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
-		return aws.Credentials{AccessKeyID: id, SecretAccessKey: secret, Source: "una-seller-media-env"}, nil
+		return aws.Credentials{AccessKeyID: id, SecretAccessKey: secret, SessionToken: session, Source: "una-seller-media-env"}, nil
 	}))
 	if err != nil {
 		return nil, media.ErrInvalidStorageConfig
@@ -55,5 +59,5 @@ func configuredMediaAssets(db *pgxpool.Pool) (*media.AssetService, error) {
 		AND to_regclass('app.media_refs') IS NOT NULL`).Scan(&ready); err != nil || !ready {
 		return nil, errors.New("media storage requires migration 0038")
 	}
-	return media.NewAssetService(db, cfg, objects)
+	return media.NewAssetService(db, objects)
 }
