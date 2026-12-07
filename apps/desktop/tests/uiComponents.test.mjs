@@ -926,21 +926,28 @@ test("DS-04B Tooltip single owner survives superseded instance cleanup", () => {
       f.tick(400); a.render();
       assert.ok(a.bubble());
       b.unmount();
-      assert.equal(f.listeners.size, 1);
-      assert.deepEqual(f.escape(), { prevented: 1, stopped: 1 });
-      a.render();
-      assert.equal(a.bubble(), undefined);
-      a.unmount();
     } else {
       // A's delayed cleanup must not release B's owner or cancel B's Escape.
       a.unmount();
-      assert.equal(f.listeners.size, 1);
-      assert.ok(b.bubble());
-      assert.deepEqual(f.escape(), { prevented: 1, stopped: 1 });
-      b.render();
-      assert.equal(b.bubble(), undefined);
-      b.unmount();
     }
+    const survivor = phase === "gap" || phase === "bubble" ? a : b;
+    assert.equal(f.listeners.size, 1);
+    assert.ok(survivor.bubble());
+    // A third activation proves cleanup preserved the shared owner itself,
+    // not merely the current listener: it must dismiss the survivor.
+    const c = f.instance("C");
+    c.anchor().onFocus();
+    c.render(); survivor.render();
+    assert.equal(survivor.bubble(), undefined);
+    assert.equal(f.listeners.size, 1);
+    f.tick(400); c.render();
+    assert.ok(c.bubble());
+    survivor.unmount();
+    assert.equal(f.listeners.size, 1);
+    assert.deepEqual(f.escape(), { prevented: 1, stopped: 1 });
+    c.render();
+    assert.equal(c.bubble(), undefined);
+    c.unmount();
     assert.equal(f.listeners.size, 0);
     assert.equal(f.timers.size, 0);
   }
