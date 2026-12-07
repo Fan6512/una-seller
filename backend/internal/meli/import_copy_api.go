@@ -47,7 +47,9 @@ func (s *Service) CopyTasksEnabled() bool { return s != nil && s.cfg.CopyTasksEn
 func (s *Service) CheckCopyTaskSchema(ctx context.Context) error {
 	var ready bool
 	err := s.db.QueryRow(ctx, `SELECT to_regclass('app.meli_copy_tasks') IS NOT NULL
- AND to_regclass('app.media_refs') IS NOT NULL AND to_regclass('app.media_assets') IS NOT NULL`).Scan(&ready)
+ AND to_regclass('app.media_refs') IS NOT NULL AND to_regclass('app.media_assets') IS NOT NULL
+ AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='app' AND table_name='meli_copy_tasks'
+ AND column_name IN ('copy_slots_initialized','copy_reviewed_revision'))=2`).Scan(&ready)
 	if err != nil || !ready {
 		return errors.New("copy task schema unavailable")
 	}
