@@ -187,7 +187,7 @@ test("DS-04A badges carry text and all visual roles use existing semantic tokens
 test("DS-04A UI Lab is isolated from business modules and absent from production artifacts", () => {
   const lab = read("src/UILab.tsx");
   const imports = [...lab.matchAll(/from\s+"([^"]+)"|import\s+"([^"]+)"/g)].map(m => m[1] ?? m[2]);
-  assert.deepEqual(imports.sort(), ["./DesktopSidebar", "./desktopShell.css", "./Icon", "./motion", "./motion.css", "./styles.css", "./ui", "./uiInteractions", "./uiLab.css", "react", "react-dom/client"].sort());
+  assert.deepEqual(imports.sort(), ["./DesktopSidebar", "./DesktopToolbar", "./desktopShell.css", "./Icon", "./motion", "./motion.css", "./styles.css", "./ui", "./uiInteractions", "./uiLab.css", "react", "react-dom/client"].sort());
   assert.match(lab, /if \(import\.meta\.env\.DEV\) createRoot/);
   assert.doesNotMatch(lab, /\bfetch\s*\(|localStorage|sessionStorage|invoke\s*\(/);
   assert.doesNotMatch(read("src/main.tsx") + read("src/App.tsx"), /UILab|ui-lab/);
@@ -228,7 +228,7 @@ test("DS-04A UI Lab derives genuine none, mixed and all selection states", () =>
     if (name === "./Icon") return { default: () => null, iconNames: [] };
     if (name === "./motion") return { MotionValue: () => null };
     if (name === "./uiInteractions") return {};
-    if (name === "./DesktopSidebar") return {};
+    if (name === "./DesktopSidebar" || name === "./DesktopToolbar") return {};
     if (name.endsWith(".css")) return {};
     return require(name);
   }, exports);
@@ -1246,6 +1246,7 @@ test("DS-05A UI Lab exercises real sidebar with isolated simulated width and dra
     if (name === "react") return life.react;
     if (name === "./ui") return ui;
     if (name === "./DesktopSidebar") return api;
+    if (name === "./DesktopToolbar") return { default: () => null, DesktopToolbarScope: () => null };
     if (name === "./Icon") return { default: () => null, iconNames: [] };
     if (name === "./motion") return { MotionValue: () => null };
     if (name === "./uiInteractions") return interactions;
@@ -1357,4 +1358,74 @@ test("DS-05A actual toggle recovers in both directions when every viewport subsc
       life.unmount();
     }
   }
+});
+
+test("DS-05B actual scope outlet forwards controlled native filters, hides inactive pages and supports standalone pages", () => {
+  const output = ts.transpileModule(read("src/DesktopToolbar.tsx"), {
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  let outlet = null;
+  let target = null;
+  const portals = [];
+  const Context = { Provider: "mock-provider" };
+  const exports = {};
+  compileFunction(output, ["require", "exports"])(name => {
+    if (name === "react") return {
+      createContext: () => Context,
+      useContext: () => outlet,
+      useState: () => [target, value => { target = value; }],
+    };
+    if (name === "react-dom") return { createPortal: (children, destination) => { portals.push({ children, destination }); return children; } };
+    if (name === "./ui") return ui;
+    return require(name);
+  }, exports);
+  let selected = "MX:remote";
+  const filters = h("select", { value: selected, onChange: e => { selected = e.target.value; } });
+  const initial = exports.DesktopToolbarScope({ children: filters });
+  assert.equal(initial.props.children, filters);
+  outlet = { target: null };
+  assert.equal(exports.DesktopToolbarScope({ children: filters }), null);
+  let managed = 0;
+  const frame = exports.default({ pageLabel: "订单管理", onManageStores: () => managed++, children: h("main") });
+  const slot = descendants(frame, n => n.props.className === "desktop-toolbar-scope")[0];
+  const destination = {};
+  slot.props.ref(destination);
+  assert.equal(target, destination);
+  outlet = { target };
+  assert.equal(exports.DesktopToolbarScope({ children: filters }), filters);
+  assert.deepEqual(portals, [{ children: filters, destination }]);
+  portals[0].children.props.onChange({ target: { value: "BR:fulfillment" } });
+  assert.equal(selected, "BR:fulfillment");
+  assert.equal(exports.DesktopToolbarScope({ children: filters, visible: false }), null);
+  assert.equal(portals.length, 1);
+  descendants(frame, n => n.type === ui.Button)[0].props.onClick();
+  assert.equal(managed, 1);
+  assert.equal(descendants(frame, n => n.props.className === "desktop-toolbar-task").length, 1);
+  const store = { nickname: "测试店", seller_id: "123", publication_mode: "standard_up" };
+  assert.equal(exports.toolbarStoreLabel(store), "测试店");
+  assert.equal(exports.toolbarStoreLabel({ ...store, publication_mode_checked_at: "2026-12-07" }), "UP · 测试店");
+  assert.equal(exports.toolbarStoreLabel({ ...store, publication_mode: "legacy_candidate", publication_mode_checked_at: "2026-12-07" }), "传统待确认 · 测试店");
+  assert.equal(exports.toolbarStoreLabel({ ...store, nickname: "", publication_mode: "undetermined", publication_mode_checked_at: "2026-12-07" }), "123");
+});
+
+test("DS-05B preserves real page scope handlers, hidden page boundary, non-overlay toolbar and single task slot", () => {
+  const app = read("src/App.tsx"), published = read("src/PublishedListingsPage.tsx");
+  const orders = read("src/OrdersPage.tsx"), operations = read("src/OperationsPage.tsx");
+  const css = read("src/desktopShell.css");
+  assert.match(app, /<DesktopToolbar pageLabel=/);
+  assert.match(app, /<PublishedListingsPage[^>]+visible=\{!settings\}/);
+  assert.match(app, /<OrdersPage[^>]+visible=\{!settings\}/);
+  assert.match(app, /onManageStores=\{settings && settingsSection === "stores" \? undefined : \(\) => requestLeave/);
+  assert.match(published, /<DesktopToolbarScope visible=\{visible\}>/);
+  assert.match(published, /if \(allowDiscard\(\)\) \{ setStoreId\(event.target.value\); setScope\(""\); \}/);
+  assert.match(published, /if \(allowDiscard\(\)\) setScope\(event.target.value\)/);
+  assert.match(orders, /<DesktopToolbarScope visible=\{visible\}>/);
+  assert.match(orders, /selectStore\(event.target.value\)/);
+  assert.match(orders, /selectScope\(event.target.value\)/);
+  assert.match(operations, /setScope\(e.target.value\); setSite\(""\)/);
+  assert.match(operations, /setSite\(e.target.value\)/);
+  assert.match(css, /\.desktop-toolbar\s*\{[^}]*position:\s*sticky[^}]*height:\s*48px/);
+  assert.doesNotMatch(css, /\.desktop-toolbar[^}]*height:\s*0\b/);
+  assert.doesNotMatch(read("src/DesktopToolbar.tsx"), /setInterval|setTimeout|\bfetch\(|localStorage/);
+  assert.doesNotMatch(app, /BackgroundTaskIsland/);
 });

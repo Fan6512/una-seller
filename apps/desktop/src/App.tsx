@@ -7,7 +7,8 @@ import { MotionValue } from "./motion";
 import { OperationFeedbackToaster, renderOperationFeedback } from "./OperationFeedbackToaster";
 import { OperationFeedbackContext } from "./operationFeedbackContext";
 import { createFeedback } from "./operationFeedback";
-import DesktopSidebar, { ConnectionAlert, useDesktopSidebar, type DesktopSection } from "./DesktopSidebar";
+import DesktopSidebar, { ConnectionAlert, desktopSections, useDesktopSidebar, type DesktopSection } from "./DesktopSidebar";
+import DesktopToolbar from "./DesktopToolbar";
 import "./desktopShell.css";
 import { restoreSession, signOut, type AuthSession } from "./auth";
 import Login from "./Login";
@@ -600,6 +601,8 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
       <div className="desktop-content">
       <OperationFeedbackToaster sound={feedbackSound} />
       <ListingSyncMonitor />
+      <DesktopToolbar pageLabel={settings ? (settingsSection === "account" ? "个人中心" : "设置") : desktopSections.find(item => item.id === section)?.label ?? "UNA Seller"}
+        onManageStores={settings && settingsSection === "stores" ? undefined : () => requestLeave(() => { setSettings(true); setSettingsSection("stores"); })}>
       <main className="main-content">
         {settings && <>
           <nav className="settings-navigation" aria-label="设置分类">
@@ -639,7 +642,7 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
             }
           }} />}
         </>}
-        {section === "published" ? <div hidden={settings} data-motion-view="true"><PublishedListingsPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} /></div>
+        {section === "published" ? <div hidden={settings} data-motion-view="true"><PublishedListingsPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings} /></div>
           : section === "orders" ? <div hidden={settings} data-motion-view="true"><OrdersPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings} /></div>
           : section === "operations" ? (!settings && <OperationsPage onNavigate={target => requestLeave(() => setSection(target))} />)
           : section === "afterSales" ? (!settings && <section className="desktop-module-preview">
@@ -749,6 +752,7 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
         </>}
         </>}
       </main>
+      </DesktopToolbar>
       </div>
       {leaveDialogOpen && <div className="workbench-guard-backdrop">
         <section className="workbench-guard-dialog" role="dialog" aria-modal="true" aria-labelledby="workbench-guard-title">

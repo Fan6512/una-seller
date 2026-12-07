@@ -12,6 +12,7 @@ import { loadPurchase, savePurchase, type OrderPurchase } from "./orderPurchases
 import OrderProfitCard from "./OrderProfitCard";
 import TranslatedOrderTitle, { useOrderTitleTranslations } from "./TranslatedOrderTitle";
 import { useOperationFeedback } from "./operationFeedbackContext";
+import { DesktopToolbarScope, toolbarStoreLabel } from "./DesktopToolbar";
 import "./orders.css";
 
 const PAGE_SIZE = 20;
@@ -1013,13 +1014,14 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
       </p>}
       {scope && !canSync && !installingUpdate && <p className="orders-filter-note" role="status">{disabledReason}</p>}
       <div className="orders-filters">
-        <label>店铺
+        <DesktopToolbarScope visible={visible}>
+        <label><span>店铺</span>
           <select aria-label="订单店铺" value={storeFilter} onChange={(event) => selectStore(event.target.value)}>
             {stores.length > 1 && <option value="all">所有店铺</option>}
-            {stores.map((item) => <option key={item.id} value={item.id}>{item.nickname || item.seller_id}</option>)}
+            {stores.map((item) => <option key={item.id} value={item.id}>{toolbarStoreLabel(item)}</option>)}
           </select>
         </label>
-        <label>站点 / 物流模式
+        <label><span>站点 / 物流模式</span>
           <select aria-label="站点和物流模式" value={scopeKey} onChange={(event) => selectScope(event.target.value)}>
             {marketplaces.length > 0 && <option value="all">所有站点</option>}
             {marketplaces.map((market) => <option key={market.site_id + market.logistic_type} value={market.site_id + "|" + market.logistic_type}>
@@ -1028,6 +1030,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
             </option>)}
           </select>
         </label>
+        </DesktopToolbarScope>
         <label className="orders-filter-search">搜索订单或商品标题
           <span className="orders-search-inner">
             <input type="search" value={searchText} placeholder="完整销售订单号 / 商品标题（全部订单）"
