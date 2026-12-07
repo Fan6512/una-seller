@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import Icon, { iconNames } from "./Icon";
 import { Badge, Button, Checkbox, Field, Input, NumberInput, Select, Switch } from "./ui";
 import { MotionValue } from "./motion";
+import { Dialog, IconButton, SegmentedControl, Tabs } from "./uiInteractions";
 import "./styles.css";
 import "./uiLab.css";
 import "./motion.css";
@@ -85,6 +86,7 @@ export function UILab() {
         </form>
       </div>
     </section>
+    <InteractionExamples />
     <section><h2>线性图标</h2><div className="una-lab-icon-list">
       {iconNames.map(name => <div className="una-lab-icon" key={name}><Icon name={name} size={24}/><small>{name}</small></div>)}
     </div></section>
@@ -97,3 +99,50 @@ export function UILab() {
 
 // Standalone dev-server entry, never imported by main.tsx or configured as a build input.
 if (import.meta.env.DEV) createRoot(document.getElementById("root")!).render(<UILab/>);
+
+function InteractionExamples() {
+  const [tab, setTab] = useState("basic");
+  const [view, setView] = useState("list");
+  const [draft, setDraft] = useState("未保存的示例标题");
+  const [open, setOpen] = useState(false);
+  const [blocked, setBlocked] = useState(false);
+  const [notice, setNotice] = useState("");
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  return <section>
+    <h2>交互组件与键盘</h2>
+    <div className="una-lab-row">
+      <IconButton icon="refresh" label="刷新示例" tooltip="仅刷新本地示例" onClick={() => setNotice("示例已刷新")} />
+      <IconButton icon="image" label="查看图片" variant="outline" onClick={() => setNotice("查看图片示例")} />
+      <IconButton icon="close" label="删除示例" variant="destructive" onClick={() => setNotice("仅危险操作样式示例")} />
+      <IconButton icon="refresh" label="加载示例" loading />
+      <IconButton icon="settings" label="不可用设置" disabled tooltip="当前示例不可用" />
+    </div>
+    <p>悬停或键盘聚焦显示短提示，Esc 关闭；方向键移动 Tab 焦点，Enter/Space 激活。</p>
+    <Tabs label="商品编辑示例" value={tab} onChange={setTab} items={[
+      { id: "basic", label: "基础信息", panel: <Field label="草稿标题">{binding => <Input {...binding} value={draft} onChange={e => setDraft(e.target.value)}/>}</Field> },
+      { id: "images", label: "商品图片", panel: <p>虚构图片面板；切回基础信息保留草稿。</p> },
+      { id: "sku", label: "SKU", panel: <p>虚构 SKU 面板。</p> },
+      { id: "disabled", label: "不可用", disabled: true, panel: null },
+    ]} />
+    <SegmentedControl label="预览模式" value={view} onChange={setView} items={[
+      { id: "list", label: "列表" }, { id: "grid", label: "图片墙" }, { id: "unavailable", label: "不可用", disabled: true },
+    ]} />
+    <p>当前视图：{view === "list" ? "列表" : "图片墙"}</p>
+    <div className="una-lab-row">
+      <Button ref={triggerRef} onClick={() => setOpen(true)}>打开确认弹窗</Button>
+      <Checkbox label="阻止关闭示例" checked={blocked} onChange={e => setBlocked(e.currentTarget.checked)}/>
+    </div>
+    <Dialog open={open} title="确认删除示例？" description="仅虚构数据，默认焦点落在安全的取消按钮。"
+      closeDisabled={blocked} initialFocusRef={cancelRef} returnFocusRef={triggerRef}
+      onRequestClose={() => setOpen(false)} onUnavailable={() => { setOpen(false); setNotice("此 WebView 不支持原生模态，未打开"); }}>
+      <p>使用 Tab / Shift+Tab 检查原生焦点约束，关闭后返回触发按钮。</p>
+      <Checkbox label="阻止关闭示例" checked={blocked} onChange={e => setBlocked(e.currentTarget.checked)}/>
+      <div className="una-lab-row">
+        <Button ref={cancelRef} variant="outline" disabled={blocked} onClick={() => setOpen(false)}>取消</Button>
+        <Button variant="destructive" disabled={blocked} onClick={() => { setNotice("已确认虚构操作"); setOpen(false); }}>确认删除</Button>
+      </div>
+    </Dialog>
+    <p role="status">{notice}</p>
+  </section>;
+}
