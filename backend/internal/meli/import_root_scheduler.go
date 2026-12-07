@@ -22,7 +22,7 @@ var errImportRootSchema = errors.New("import root reconciliation schema not read
 // This is a read-only gate; it never applies or repairs schema.
 func (s *Service) CheckImportRootWorkerSchema(ctx context.Context) error {
 	rows, err := s.db.Query(ctx, `SELECT owner_user_id,merchant_id,identity_kind,root_item_id,queue_id,state,
- family_id,evidence,observed_at,next_check_at,lease_until,lease_generation,attempts,last_error
+ family_id,evidence,observed_at,next_check_at,lease_until,lease_generation,attempts,last_error,read_checkpoint,checkpoint_at
  FROM app.meli_import_root_checks LIMIT 0`)
 	if err != nil {
 		return err

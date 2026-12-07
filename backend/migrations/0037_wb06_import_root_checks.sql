@@ -25,6 +25,9 @@ CREATE TABLE IF NOT EXISTS app.meli_import_root_checks (
 );
 -- Support re-Apply on isolated databases created by the first Draft slice.
 ALTER TABLE app.meli_import_root_checks ADD COLUMN IF NOT EXISTS queue_id uuid NOT NULL DEFAULT gen_random_uuid();
+-- A checkpoint is a private bounded read transcript, never a commit token.
+ALTER TABLE app.meli_import_root_checks ADD COLUMN IF NOT EXISTS read_checkpoint jsonb;
+ALTER TABLE app.meli_import_root_checks ADD COLUMN IF NOT EXISTS checkpoint_at timestamptz;
 CREATE UNIQUE INDEX IF NOT EXISTS meli_import_root_checks_queue_id_key
     ON app.meli_import_root_checks(queue_id);
 CREATE INDEX IF NOT EXISTS meli_import_root_checks_global_due_idx

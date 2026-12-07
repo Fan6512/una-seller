@@ -104,7 +104,7 @@ func (s *Service) claimImportRootCheck(ctx context.Context, owner, store string)
 // A previous worker cannot release the new worker's lease.
 func (s *Service) deferImportRootCheck(ctx context.Context, lease importRootLease, delay time.Duration, reason string) error {
 	switch reason {
-	case "rate_limited", "transient", "interrupted", "budget_exhausted", "authorization_changed", "evidence_incomplete":
+	case "rate_limited", "transient", "interrupted", "budget_exhausted", "authorization_changed", "evidence_incomplete", "fresh_evidence_required":
 	default:
 		return errors.New("invalid import root defer reason")
 	}

@@ -108,20 +108,49 @@ func (s *Service) readImportRootObservation(ctx context.Context, lease importRoo
 	if err != nil {
 		return nil, err
 	}
-	get := s.importSourceGetter(ctx, auth.AccessToken)
+	// Reserve a fresh request budget for this pass. Replay only validated,
+	// ordered successful GET responses from the same scope/auth snapshot.
+	fresh := s.importSourceGetter(ctx, auth.AccessToken)
+	checkpoint, err := s.loadImportRootCheckpoint(ctx, lease, row, scope)
+	if err != nil {
+		return nil, err
+	}
+	if checkpoint == nil {
+		checkpoint = newImportRootCheckpoint(row, scope, started)
+	}
+	get := checkpoint.getter(fresh)
+	// Persist only completed reads on interruption; no stale checkpoint can
+	// be committed as identity evidence. A lost lease fences this write.
+	saveOnStop := func(cause error) error {
+		if errors.Is(cause, ErrImportSourceBudgetExceeded) || errors.Is(cause, context.DeadlineExceeded) ||
+			errors.Is(cause, context.Canceled) || isImportRootRateLimited(cause) {
+			cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer stop()
+			if err := s.saveImportRootCheckpoint(cleanup, lease, checkpoint); err != nil {
+				return errors.Join(cause, err)
+			}
+		} else if errors.Is(cause, errImportCheckpointChanged) || errors.Is(cause, errImportCheckpointLimit) {
+			cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer stop()
+			if err := s.clearImportRootCheckpoint(cleanup, lease); err != nil {
+				return errors.Join(cause, err)
+			}
+		}
+		return cause
+	}
 	var parent ImportSourceItem
 	if err := get("/marketplace/items/"+lease.root+"?include_attributes=all", &parent); err != nil {
-		return nil, err
+		return nil, saveOnStop(err)
 	}
 	if parent.ID != lease.root || parent.Site != "CBT" || parent.Seller.String() != lease.merchant {
 		return nil, ErrListingIdentity
 	}
 	migration, err := readImportMigration(parent, get)
 	if err != nil {
-		return nil, err
+		return nil, saveOnStop(err)
 	}
 	o := &importRootObservation{
-		lease: lease, started: started, expires: *row.expires,
+		lease: lease, started: checkpoint.Started, expires: *row.expires,
 		accessHash: sha256.Sum256(row.accessCipher), marketsHash: sha256.Sum256(row.marketsJSON),
 	}
 	if migration == nil {
@@ -134,9 +163,29 @@ func (s *Service) readImportRootObservation(ctx context.Context, lease importRoo
 	} else {
 		source, err := resolveMigratedImport(lease.owner, lease.merchant, auth.Markets, scope, *migration, get)
 		if err != nil {
-			return nil, err
+			return nil, saveOnStop(err)
+		}
+		if checkpoint.replayed {
+			// Re-read the complete membership manifest and old migration.
+			// This detects membership/mapping changes, not arbitrary field
+			// changes or a remote atomic snapshot.
+			if err := checkpoint.verifyCompletion(source, parent, fresh); err != nil {
+				return nil, saveOnStop(err)
+			}
 		}
 		o.source = &source
+	}
+	if checkpoint.replayed && o.source == nil {
+		// A previously cached negative must never become a new observation.
+		return nil, saveOnStop(errImportCheckpointChanged)
+	}
+	if time.Since(checkpoint.Started) >= importObservationLifetime {
+		// Collection may span multiple windows. Do not convert that into
+		// a fresh commit token by resetting the observation clock.
+		if err := s.clearImportRootCheckpoint(ctx, lease); err != nil {
+			return nil, err
+		}
+		return nil, ErrImportFreshEvidenceRequired
 	}
 	o.digest, err = o.evidenceDigest()
 	if err != nil {
@@ -153,6 +202,7 @@ func (s *Service) readImportRootObservation(ctx context.Context, lease importRoo
 func finishImportRootCheck(ctx context.Context, tx pgx.Tx, lease importRootLease, state, family, evidence, reason string) error {
 	tag, err := tx.Exec(ctx, `UPDATE app.meli_import_root_checks SET state=$5,
  family_id=NULLIF($6,''),evidence=$7::jsonb,observed_at=clock_timestamp(),lease_until=NULL,
+ read_checkpoint=NULL,checkpoint_at=NULL,
  next_check_at=CASE WHEN $5='not_started' THEN clock_timestamp()+interval '1 hour' ELSE clock_timestamp() END,
  last_error=$8
  WHERE owner_user_id=$1::uuid AND merchant_id=$2 AND root_item_id=$3 AND lease_generation=$4
@@ -269,8 +319,11 @@ func (s *Service) reconcileClaimedImportRoot(ctx context.Context, owner, store s
 		delay, reason = importSourceDefaultCooldown, "rate_limited"
 	case ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
 		delay, reason = time.Second, "interrupted"
+	case errors.Is(err, ErrImportFreshEvidenceRequired), errors.Is(err, errImportCheckpointLimit):
+		delay, reason = 24*time.Hour, "fresh_evidence_required"
 	case errors.Is(err, ErrImportSourceBudgetExceeded):
-		delay, reason = time.Hour, "budget_exhausted"
+		// The next bounded pass resumes the durable transcript.
+		delay, reason = time.Second, "budget_exhausted"
 	case errors.Is(err, ErrListingAuthorizationChanged), errors.Is(err, ErrSiteNotAuthorized), errors.Is(err, ErrListingTokenExpired), errors.Is(err, ErrStoreNotFound):
 		delay, reason = time.Minute, "authorization_changed"
 	case errors.Is(err, ErrImportMigrationPending), errors.Is(err, ErrImportSourceIncomplete), errors.Is(err, ErrListingIdentity), errors.Is(err, ErrImportHistoryRequired):
