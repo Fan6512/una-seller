@@ -124,14 +124,18 @@ jobs:
         if: needs.changes.outputs.persistence == 'true'
         env:
           TEST_RESTART_PHASE: before
-        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart|TestListingWorkerLeaseRestartPostgres)$' ./internal/collections ./internal/meli ./internal/notifications
+          TEST_WB06_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-restart.json
+        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart|TestListingWorkerLeaseRestartPostgres|TestWB06CopyPostgresRestart)$' ./internal/collections ./internal/meli ./internal/notifications
 
       - name: Stop PostgreSQL 17, verify offline ACK, and restart
         if: needs.changes.outputs.persistence == 'true'
+        env:
+          TEST_WB06_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-restart.json
         run: |
           container="${{ job.services.postgres.id }}"
           docker stop "$container"
           TEST_RESTART_PHASE=down go test -v -count=1 -run '^TestNotificationPostgresRestart$' ./internal/notifications
+          TEST_RESTART_PHASE=down go test -v -count=1 -run '^TestWB06CopyPostgresRestart$' ./internal/meli
           docker start "$container"
           ready=0
           for attempt in $(seq 1 30); do
@@ -151,7 +155,8 @@ jobs:
         if: needs.changes.outputs.persistence == 'true'
         env:
           TEST_RESTART_PHASE: after
-        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart|TestListingWorkerLeaseRestartPostgres)$' ./internal/collections ./internal/meli ./internal/notifications
+          TEST_WB06_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-restart.json
+        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart|TestListingWorkerLeaseRestartPostgres|TestWB06CopyPostgresRestart)$' ./internal/collections ./internal/meli ./internal/notifications
 
   desktop:
     name: Desktop Frontend

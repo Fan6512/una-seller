@@ -120,6 +120,9 @@ var financeImageEvidenceSQL string
 //go:embed 0038_media_assets.sql
 var mediaAssetsSQL string
 
+//go:embed 0039_wb06_copy_tasks.sql
+var wb06CopyTasksSQL string
+
 // One database-wide session lock serializes all cooperating migration runners.
 const migrationLockKey int64 = 0x554e415f4d494752
 
@@ -288,6 +291,10 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	_, err = conn.PgConn().Exec(ctx, mediaAssetsSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply independent media assets: %w", err)
+	}
+	_, err = conn.PgConn().Exec(ctx, wb06CopyTasksSQL).ReadAll()
+	if err != nil {
+		return fmt.Errorf("apply WB-06 copy task schema: %w", err)
 	}
 	return nil
 }

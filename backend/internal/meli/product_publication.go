@@ -273,6 +273,18 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 		return publicationAttempt{}, err
 	}
 
+	// Imported drafts are intentionally blocked until the asset/review
+	// handoff has been verified. This guard cannot be bypassed by edits or
+	// manually supplying a target Picture ID.
+	var blocked bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.meli_copy_tasks
+ WHERE owner_user_id=$1::uuid AND product_id=$2::uuid AND publication_blocked)`, owner, product).Scan(&blocked); err != nil {
+		return publicationAttempt{}, err
+	}
+	if blocked {
+		return publicationAttempt{}, ErrPublicationNotReady
+	}
+
 	digest := p.PayloadSHA256()
 	a := publicationAttempt{state: "submitting", scope: scope, prepared: p}
 	err = tx.QueryRow(ctx, `WITH approved AS (

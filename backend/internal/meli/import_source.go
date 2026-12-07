@@ -146,6 +146,10 @@ type importGetter func(path string, target any) error
 const maxImportSourceCalls = 200
 
 func (s *Service) importSourceGetter(ctx context.Context, token string) importGetter {
+	return s.importSourceGetterWithRetry(ctx, token, nil)
+}
+
+func (s *Service) importSourceGetterWithRetry(ctx context.Context, token string, retryUntil *time.Time) importGetter {
 	// Bound request count and cumulative response size. The Service-level gate
 	// serializes source reads, paces requests and preserves Retry-After cooldown.
 	total, calls := 0, 0
@@ -162,6 +166,9 @@ func (s *Service) importSourceGetter(ctx context.Context, token string) importGe
 		status, err := s.listingGET(ctx, token, path, &raw, &timing)
 		s.importSourceRequests.release(status, timing.retryAfter)
 		if err != nil {
+			if status == http.StatusTooManyRequests && retryUntil != nil {
+				*retryUntil = importSourceRetryDeadline(timing.retryAfter, time.Now())
+			}
 			return err
 		}
 		total += len(raw)
