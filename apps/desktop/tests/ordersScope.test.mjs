@@ -20,6 +20,8 @@ import "/src/motion.css";
 import BackgroundTaskIsland from "/src/BackgroundTaskIsland.tsx";
 import {createBackgroundTaskStore} from "/src/backgroundTaskStore.ts";
 import {toast} from "@yusufceng1z/ding-react";
+import ListingSyncMonitor from "/src/ListingSyncMonitor.tsx";
+import {OperationFeedbackToaster,renderOperationFeedback} from "/src/OperationFeedbackToaster.tsx";
 import { createFeedback } from "/src/operationFeedback.ts";
 import { listStores } from "/src/stores.ts";
 import { OperationFeedbackContext } from "/src/operationFeedbackContext.ts";
@@ -944,7 +946,7 @@ try {
   flushSync(()=>{taskStore.publish([backgroundSample]);toast.info("即时反馈",{id:"fixture",duration:5000});});
   assert(document.querySelector(".background-task-island").dataset.compact==="true","Ding transient competes with long capsule");
   flushSync(()=>toast.dismiss("fixture",{immediate:true}));
-  assert(trigger().textContent.includes("62%"),"durable progress did not restore");
+  await waitFor(()=>trigger().textContent.includes("62%"),"durable progress did not restore after exit");
   flushSync(()=>trigger().click());
   const nav=[...document.querySelectorAll(".background-task-popover button")].find(b=>b.textContent==="已刊登商品");
   flushSync(()=>nav.click());
@@ -984,6 +986,93 @@ try {
     "listing scope or draft lost after settings");
   window.confirm = oldConfirm;
   root.unmount();
+  // Actual Monitor + existing renderer + toolbar in a separate authenticated
+  // workspace. Only network replies and poll scheduling are controlled.
+  const monitorRoot=createRoot(document.querySelector("main"));
+  const monitorRequests=[], pollTimers=new Map();
+  const oldFetch=window.fetch,oldSetTimeout=window.setTimeout,oldClearTimeout=window.clearTimeout;
+  let timerId=1000000;
+  window.setTimeout=(fn,delay,...args)=>{
+    if(fn?.name==="poll"&&(delay===2000||delay===5000)){const id=++timerId;pollTimers.set(id,fn);return id;}
+    return oldSetTimeout(fn,delay,...args);
+  };
+  window.clearTimeout=id=>pollTimers.delete(id)||oldClearTimeout(id);
+  window.fetch=(path,options)=>{
+    if(new URL(path,location.href).pathname!=="/api/v1/stores/listing-sync-tasks")return oldFetch(path,options);
+    return new Promise((resolve,reject)=>monitorRequests.push({resolve,reject,signal:options.signal}));
+  };
+  const makeTask=(id,over={})=>({id,run_id:"parent",run_total_scopes:2,store_id:"store",store_nickname:"监控测试店铺",site_id:id,
+    logistic_type:"remote",state:"running",total:100,discovered:100,scan_complete:true,processed:24,saved:20,partial:2,skipped:2,error_code:"",updated_at:"2026-12-07T00:00:00Z",...over});
+  const monitorStores=new Map();
+  function MonitorWorkspace({account}) {
+    const [store]=React.useState(createBackgroundTaskStore);
+    const [fb]=React.useState(()=>createFeedback(renderOperationFeedback));
+    const [opened,setOpened]=React.useState(false);
+    monitorStores.set(account,store);
+    React.useLayoutEffect(()=>()=>fb.clear(),[fb]);
+    return React.createElement(OperationFeedbackContext.Provider,{value:fb},
+      React.createElement("div",{className:"app-shell desktop-shell","data-sidebar-collapsed":true,"data-window-narrow":true},
+        React.createElement("aside",{className:"desktop-sidebar"}),
+        React.createElement("div",{className:"desktop-content"},
+          React.createElement(OperationFeedbackToaster,{position:opened?"bottom-center":"top-center"}),
+          React.createElement(ListingSyncMonitor,{accountId:account,taskStore:store}),
+          React.createElement(DesktopToolbar,{pageLabel:"测试",task:React.createElement(BackgroundTaskIsland,{store,onOpenListings(){},onOpenChange:setOpened})},
+            React.createElement("main",{className:"main-content"},React.createElement("button",{id:"monitor-outside"},"其他操作"))))));
+  }
+  const mountMonitor=account=>flushSync(()=>monitorRoot.render(React.createElement(MonitorWorkspace,{key:account,account})));
+  const nextPoll=async()=>{
+    await waitFor(()=>pollTimers.size===1,"single monitor timer missing");
+    const [id,fn]=pollTimers.entries().next().value;pollTimers.delete(id);fn();
+    await waitFor(()=>monitorRequests.length>0,"monitor request missing");
+    return monitorRequests.shift();
+  };
+  const answer=(request,items)=>request.resolve(Response.json({items}));
+  const dingActive=()=>toast.getState().toasts.find(t=>t.phase==="open"||t.phase==="enter");
+  try {
+    mountMonitor("account-a");
+    await waitFor(()=>monitorRequests.length===1,"monitor did not poll");
+    answer(monitorRequests.shift(),[makeTask("MLB"),makeTask("MLM",{state:"retry_wait"})]);
+    const storeA=monitorStores.get("account-a");
+    await waitFor(()=>storeA.getSnapshot().tasks.length===1&&dingActive()?.title==="商品后台同步已开始","real monitor start/Ding missing");
+    await waitFor(()=>document.querySelector(".una-feedback-layer .tst[data-phase=open]"),"mounted Ding did not open");
+    const monitorHeader=document.querySelector(".desktop-toolbar");
+    const dingRect=()=>document.querySelector(".una-feedback-layer .tst[data-phase=open]")?.getBoundingClientRect();
+    assert(dingRect().top>=monitorHeader.getBoundingClientRect().bottom-1,"Ding covers toolbar");
+    assert(document.querySelector(".background-task-island").dataset.compact==="true","real Ding did not collapse capsule");
+    flushSync(()=>document.querySelector(".background-task-trigger").click());
+    await waitFor(()=>document.querySelector(".tst-viewport[data-position=bottom-center]"),"Ding did not yield panel space");
+    const panel=document.querySelector(".background-task-popover");
+    assert(panel.textContent.includes("部分响应 4")&&panel.textContent.includes("跳过 4")&&panel.textContent.includes("等待重试"),"actual detail counts/retry lost");
+    await waitFor(()=>dingRect()&&dingRect().top>=panel.getBoundingClientRect().bottom-1,"Ding overlaps opened panel");
+    flushSync(()=>document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})));
+    assert(!document.querySelector(".background-task-popover"),"monitor Escape");
+    const startId=dingActive()?.id;
+    answer(await nextPoll(),[makeTask("MLB",{processed:30}),makeTask("MLM",{state:"retry_wait"})]);
+    await waitFor(()=>storeA.getSnapshot().tasks[0]?.progress===.635,"real poll progress not updated");
+    assert(dingActive()?.id===startId||!dingActive(),"ordinary poll replaced Ding");
+    answer(await nextPoll(),[makeTask("MLB",{state:"completed",processed:100}),makeTask("NEW",{run_id:undefined,run_total_scopes:undefined})]);
+    await waitFor(()=>storeA.getSnapshot().tasks.length===2,"partial membership not retained");
+    assert(storeA.getSnapshot().tasks.find(t=>t.id==="parent").stale===true&&storeA.getSnapshot().tasks.find(t=>t.id==="task:NEW").progress===.62,"healthy run masked by incomplete group");
+    const stored=JSON.parse(localStorage.getItem("una-seller:listing-sync:evidence-v2:account-a"));
+    assert(stored.members.some(([id,ids])=>id==="parent"&&ids.length===2),"membership not persisted");
+    const malformed=await nextPoll();malformed.resolve(Response.json({items:[{id:"broken"}]}));
+    await waitFor(()=>storeA.getSnapshot().freshness==="stale","malformed response treated as idle");
+    const rejected=await nextPoll();rejected.reject(new DOMException("timeout","TimeoutError"));
+    await waitFor(()=>pollTimers.size===1&&storeA.getSnapshot().freshness==="stale","request timeout not rescheduled");
+    const pending=await nextPoll();
+    mountMonitor("account-b");
+    await waitFor(()=>monitorRequests.length===1,"new account did not poll");
+    assert(pending.signal.aborted,"old monitor request not aborted");
+    pending.resolve(Response.json({items:[makeTask("MLB"),makeTask("MLM")]}));
+    answer(monitorRequests.shift(),[]);
+    const storeB=monitorStores.get("account-b");
+    await waitFor(()=>storeB.getSnapshot().freshness==="fresh","new account snapshot absent");
+    assert(storeB.getSnapshot().tasks.length===0&&storeA.getSnapshot().tasks.length===0,"old account leaked");
+    assert(!toast.getState().status.includes("监控测试店铺")&&!toast.getState().alert.includes("监控测试店铺"),"old live-region content leaked");
+    assert(pollTimers.size===1,"duplicate poll after account switch");
+  } finally {
+    monitorRoot.unmount();window.fetch=oldFetch;window.setTimeout=oldSetTimeout;window.clearTimeout=oldClearTimeout;
+  }
   document.body.dataset.result = "pass";
 } catch (error) {
   document.body.dataset.result = "fail";
@@ -1030,7 +1119,7 @@ test("scope changes discard delayed order results and a purchase conflict requir
       ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "google-chrome");
     const { stdout, stderr } = await promisify(execFile)(chrome, [
       "--headless", "--no-sandbox", "--disable-background-networking", `--user-data-dir=${profile}`,
-      "--enable-logging=stderr", "--dump-dom", "--virtual-time-budget=10000", `http://127.0.0.1:${port}/orders-scope-fixture`,
+      "--enable-logging=stderr", "--dump-dom", "--virtual-time-budget=20000", `http://127.0.0.1:${port}/orders-scope-fixture`,
     ], { timeout: 30_000 });
     assert.ok(stdout.includes('data-result="pass"'), stdout.slice(-1600) + "\nChrome diagnostics:\n" + stderr.slice(-3000));
   } finally {

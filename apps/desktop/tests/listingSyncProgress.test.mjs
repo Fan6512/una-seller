@@ -135,7 +135,7 @@ test("task store is session-local, stable and stale-aware",()=>{
 });
 test("run notices are finite transitions including restart, attention and terminal",()=>{
   const tracker=createRunNoticeTracker();
-  const run={id:"r",members:["a","b"],active:true,attention:false,label:"店铺",terminal:{kind:"success",title:"完成"}};
+  const run={id:"r",members:["a","b"],expectedMembers:2,active:true,attention:false,label:"店铺",terminal:{kind:"success",title:"完成"}};
   assert.equal(tracker.reconcile([run])[0].kind,"info");
   assert.deepEqual(tracker.reconcile([run]),[]);
   assert.equal(tracker.reconcile([{...run,attention:true}])[0].kind,"warning");
@@ -148,7 +148,7 @@ test("run notices are finite transitions including restart, attention and termin
 });
 test("missing child membership is not a terminal result, and missing runs warn only once",()=>{
   const tracker=createRunNoticeTracker();
-  const run={id:"r",members:["a","b"],active:true,attention:false,label:"店铺",terminal:{kind:"error",title:"失败"}};
+  const run={id:"r",members:["a","b"],expectedMembers:2,active:true,attention:false,label:"店铺",terminal:{kind:"error",title:"失败"}};
   tracker.reconcile([run]);
   const incomplete={...run,active:false,members:["a"]};
   assert.equal(tracker.reconcile([incomplete])[0].title,"商品同步状态暂时不可用");
@@ -161,7 +161,7 @@ test("missing child membership is not a terminal result, and missing runs warn o
 
 test("partial active membership never creates repeated warnings or a higher live percentage",()=>{
   const tracker=createRunNoticeTracker(), store=createBackgroundTaskStore();
-  const run={id:"r",members:["a","b"],active:true,attention:false,label:"店铺",terminal:{kind:"success",title:"完成"}};
+  const run={id:"r",members:["a","b"],expectedMembers:2,active:true,attention:false,label:"店铺",terminal:{kind:"success",title:"完成"}};
   const task={id:"r",title:"同步",description:"真实完整范围",progress:.25,status:"running",scopes:[]};
   tracker.reconcile([run]);store.publish([task]);
   const subset={...run,members:["a"]};
@@ -169,7 +169,8 @@ test("partial active membership never creates repeated warnings or a higher live
   assert.deepEqual(tracker.reconcile([subset]),[]);
   assert.deepEqual(tracker.incompleteIds(),["r"]);
   store.publish([{...task,progress:.9}],tracker.incompleteIds());
-  assert.equal(store.getSnapshot().freshness,"stale");
+  assert.equal(store.getSnapshot().freshness,"fresh");
+  assert.equal(store.getSnapshot().tasks[0].stale,true);
   assert.equal(store.getSnapshot().tasks[0].progress,.25);
   assert.deepEqual(tracker.reconcile([{...subset,active:false}]),[]);
   assert.deepEqual(tracker.reconcile([run]),[]);
@@ -179,4 +180,61 @@ test("partial active membership never creates repeated warnings or a higher live
   assert.equal(tracker.reconcile([{...run,active:false}])[0].kind,"success");
   store.publish([],tracker.incompleteIds());
   assert.equal(store.getSnapshot().tasks.length,0);
+});
+
+test("restarted tracker verifies authoritative scope count and persisted identities",()=>{
+  const run={id:"r",members:["a","b"],expectedMembers:2,active:true,attention:false,label:"店铺",terminal:{kind:"success",title:"完成"}};
+  const first=createRunNoticeTracker();first.reconcile([run]);
+  const restored=createRunNoticeTracker(JSON.parse(JSON.stringify(first.keys())));
+  const partial={...run,active:false,members:["a"]};
+  assert.equal(restored.reconcile([partial])[0].kind,"warning");
+  assert.deepEqual(restored.reconcile([partial]),[]);
+  assert.equal(restored.reconcile([{...run,active:false,members:["a","c"]}]).length,0);
+  assert.deepEqual(restored.incompleteIds(),["r"]);
+  assert.equal(restored.reconcile([{...run,active:false}])[0].kind,"success");
+  const legacy=createRunNoticeTracker({active:["r"]});
+  assert.equal(legacy.reconcile([{...partial,expectedMembers:null}])[0].kind,"warning");
+  assert.equal(legacy.reconcile([{...run,active:false}])[0].kind,"success");
+});
+test("first incomplete group is never promoted to confirmed data; independent healthy task remains live",()=>{
+  const tracker=createRunNoticeTracker(),store=createBackgroundTaskStore();
+  const run={id:"r",members:["a"],expectedMembers:2,active:true,attention:false,label:"店铺",terminal:{kind:"success",title:"完成"}};
+  const healthy={...run,id:"healthy",members:["c"],expectedMembers:1};
+  assert.equal(tracker.reconcile([run,healthy]).filter(n=>n.kind==="warning").length,1);
+  const task={id:"r",title:"部分站点",description:"伪造 90%",progress:.9,status:"running",scopes:[{id:"a",label:"A",description:"不完整",status:"运行中",progress:.9}]};
+  store.publish([task,{...task,id:"healthy",title:"正常任务",progress:.25}],tracker.incompleteIds());
+  const result=store.getSnapshot();
+  assert.equal(result.freshness,"fresh");
+  assert.equal(result.tasks.find(t=>t.id==="r").progress,null);
+  assert.deepEqual(result.tasks.find(t=>t.id==="r").scopes,[]);
+  assert.equal(result.tasks.find(t=>t.id==="healthy").progress,.25);
+  assert.equal(result.tasks.find(t=>t.id==="healthy").stale,undefined);
+});
+test("absent history expires after ten minutes without success, even across restart",()=>{
+  let now=1000;
+  const run={id:"r",members:["a"],expectedMembers:1,active:true,attention:false,label:"店铺",terminal:{kind:"success",title:"完成"}};
+  const first=createRunNoticeTracker({},()=>now);first.reconcile([run]);
+  assert.equal(first.reconcile([])[0].kind,"warning");
+  const resumed=createRunNoticeTracker(first.keys(),()=>now);
+  const other={...run,id:"s",members:["b"]};
+  assert.equal(resumed.reconcile([other])[0].kind,"info");
+  now+=600_001;
+  assert.deepEqual(resumed.reconcile([other]),[]);
+  assert.deepEqual(resumed.incompleteIds(),[]);
+  assert.deepEqual(resumed.keys().active,["s"]);
+  assert.ok(resumed.keys().terminal.includes("r"));
+  assert.equal(resumed.reconcile([{...other,active:false}])[0].kind,"success");
+  assert.deepEqual(resumed.reconcile([{...run,active:false}]),[]);
+});
+test("terminal history bounded in memory, missing active remains tracked and recoverable",()=>{
+  let now=1;
+  const tracker=createRunNoticeTracker({},()=>now);
+  const row={id:"r",members:["a"],expectedMembers:1,active:false,attention:false,label:"店铺",terminal:{kind:"success",title:"完成"}};
+  tracker.reconcile(Array.from({length:100},(_,i)=>({...row,id:"old"+i})));
+  assert.equal(tracker.keys().terminal.length,50);
+  const incomplete={...row,active:true,expectedMembers:2};
+  tracker.reconcile([incomplete]);now+=700_000;
+  tracker.reconcile([incomplete]);assert.deepEqual(tracker.incompleteIds(),["r"]);
+  assert.deepEqual(tracker.reconcile([{...incomplete,members:["a","b"]}]),[]);
+  assert.deepEqual(tracker.incompleteIds(),[]);
 });
