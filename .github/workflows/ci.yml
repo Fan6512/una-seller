@@ -79,6 +79,12 @@ jobs:
           go-version-file: backend/go.mod
           cache: false
 
+      - name: Verify Go module dependencies
+        run: |
+          go mod tidy -diff
+          go mod verify
+          git diff --exit-code -- go.mod go.sum
+
       - name: Check Go formatting
         run: |
           unformatted="$(gofmt -l .)"
