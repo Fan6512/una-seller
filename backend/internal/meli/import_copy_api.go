@@ -75,11 +75,11 @@ func (s *Service) GetCopyTask(ctx context.Context, owner, id string) (CopyTaskSt
 	}
 	var out CopyTaskStatus
 	err := s.db.QueryRow(ctx, `SELECT t.id::text,t.state,t.product_id::text,t.error_code,t.publication_blocked,
- jsonb_array_length(t.image_plan),
+ (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id),
  (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.state='pending'),
  (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.state='ready'),
- (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.state='failed'),
- (SELECT count(*) FROM jsonb_array_elements(t.image_plan) x WHERE x->>'URL'=''),
+ (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.state='failed' AND r.copy_error_code<>'source_missing'),
+ (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.copy_error_code='source_missing'),
  jsonb_array_length(t.review),t.updated_at,t.finished_at
  FROM app.meli_copy_tasks t WHERE t.id=$1::uuid AND t.owner_user_id=$2::uuid`, id, owner).Scan(
 		&out.ID, &out.State, &out.ProductID, &out.ErrorCode, &out.PublicationBlocked,

@@ -53,16 +53,14 @@ func (w *CopyImageWorker) CheckSchema(ctx context.Context) error {
 	return nil
 }
 
-// Only refs produced by a completed copy task are eligible. The draft is
-// revision 1 when imported. Until editor integration, fail closed on edits;
-// never overwrite a user's current product/SKU image fields.
+// Only current refs of completed copy tasks are eligible. Slot edits clear
+// the lease or remove the row; unrelated product revisions are irrelevant.
 func (w *CopyImageWorker) claim(ctx context.Context) (copyImageClaim, error) {
 	var c copyImageClaim
 	var state string
 	err := w.db.QueryRow(ctx, `WITH candidate AS (
  SELECT r.owner_user_id,r.own_product_id,r.variant_key,r.position,
- CASE WHEN p.revision<>1 THEN 'product_changed'
-      WHEN r.copy_attempts >= $1 THEN 'retry_exhausted' ELSE '' END AS terminal
+ CASE WHEN r.copy_attempts >= $1 THEN 'retry_exhausted' ELSE '' END AS terminal
  FROM app.media_refs r
  JOIN app.meli_copy_tasks t ON t.owner_user_id=r.owner_user_id AND t.product_id=r.own_product_id AND t.state='completed'
  JOIN app.own_products p ON p.owner_user_id=r.owner_user_id AND p.id=r.own_product_id
@@ -90,13 +88,12 @@ func (w *CopyImageWorker) claim(ctx context.Context) (copyImageClaim, error) {
 // immutable asset can remain unreferenced after a lost race; never delete it.
 func (w *CopyImageWorker) finish(ctx context.Context, c copyImageClaim, asset *string, code string, retry bool) error {
 	tag, err := w.db.Exec(ctx, `WITH product AS (
- SELECT id,revision FROM app.own_products WHERE id=$2::uuid AND owner_user_id=$1::uuid FOR UPDATE)
+ SELECT id FROM app.own_products WHERE id=$2::uuid AND owner_user_id=$1::uuid FOR UPDATE)
  UPDATE app.media_refs r SET
- state=CASE WHEN p.revision<>1 THEN 'failed' WHEN $6::uuid IS NOT NULL THEN 'ready'
+ state=CASE WHEN $6::uuid IS NOT NULL THEN 'ready'
             WHEN $8::boolean AND r.copy_attempts<$9 THEN 'pending' ELSE 'failed' END,
- asset_id=CASE WHEN p.revision=1 THEN $6::uuid ELSE NULL END,
- copy_error_code=CASE WHEN p.revision<>1 THEN 'product_changed'
-                      WHEN $6::uuid IS NOT NULL THEN ''
+ asset_id=$6::uuid,
+ copy_error_code=CASE WHEN $6::uuid IS NOT NULL THEN ''
                       WHEN $8::boolean AND r.copy_attempts>=$9 THEN 'retry_exhausted' ELSE $7 END,
  copy_next_due_at=clock_timestamp()+interval '60 seconds',
  copy_lease_token=NULL,copy_lease_until=NULL
