@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import Icon, { type IconName, type IconSize } from "./Icon";
 import { Button, type ButtonVariant, type ControlSize } from "./ui";
 
-type TooltipBinding<T extends HTMLElement> = { ref: RefObject<T | null>; "aria-describedby": string };
+type TooltipBinding<T extends HTMLElement> = { ref: RefObject<T | null>; "aria-describedby"?: string };
 type Rect = { left: number; top: number; right: number; bottom: number; width: number; height: number };
 
 export function tooltipPosition(a: Rect, b: Pick<Rect, "width" | "height">, view: Rect) {
@@ -22,8 +22,8 @@ let activeTooltip: TooltipOwner | null = null;
 
 // Only one active short description. Use the binding on a native HTML anchor
 // (for table cells, wrap the cell contents, not the td itself).
-export function Tooltip<T extends HTMLElement = HTMLElement>({ text, describedBy, children }: {
-  text: string; describedBy?: string; children: (binding: TooltipBinding<T>) => ReactNode;
+export function Tooltip<T extends HTMLElement = HTMLElement>({ text, describedBy, enabled = true, children }: {
+  text: string; describedBy?: string; enabled?: boolean; children: (binding: TooltipBinding<T>) => ReactNode;
 }) {
   const id = useId();
   const anchor = useRef<T>(null);
@@ -61,9 +61,14 @@ export function Tooltip<T extends HTMLElement = HTMLElement>({ text, describedBy
     hide();
   }
   if (!owner.current) owner.current = { dismiss };
+  // Keep anchor identity/focus across display modes. A disabled hint never
+  // schedules a reveal or retains active Escape ownership.
+  useLayoutEffect(() => {
+    if (!enabled) { dismissed.current = false; hide(); }
+  }, [enabled]);
   function schedule() {
     cancelTimer();
-    if (dismissed.current) return;
+    if (!enabled || dismissed.current) return;
     if (activeTooltip !== owner.current) activeTooltip?.dismiss();
     activeTooltip = owner.current;
     active.current = true;
@@ -158,17 +163,17 @@ export function Tooltip<T extends HTMLElement = HTMLElement>({ text, describedBy
   }, [visible, text]);
 
   const host = anchor.current?.closest("dialog[open]") ?? (typeof document === "undefined" ? null : document.body);
-  const descriptionIds = [...new Set([...(describedBy ?? "").split(/\s+/).filter(Boolean), id])].join(" ");
+  const descriptionIds = [...new Set([...(describedBy ?? "").split(/\s+/).filter(Boolean), ...(enabled ? [id] : [])])].join(" ");
   return <><span className="una-tooltip-anchor"
     onPointerEnter={event => { if (event.pointerType === "touch") return; hovered.current = true; schedule(); }}
     onPointerLeave={() => { hovered.current = false; leave(); }}
     onFocus={() => { focused.current = true; schedule(); }}
     onBlur={() => { focused.current = false; leave(); }}
-    onPointerDown={() => { dismissed.current = true; hide(); }}>
-    {children({ ref: anchor, "aria-describedby": descriptionIds })}
-    <span id={id} role="tooltip" className="una-visually-hidden">{text}</span>
+    onPointerDown={() => { if (enabled) { dismissed.current = true; hide(); } }}>
+    {children({ ref: anchor, "aria-describedby": descriptionIds || undefined })}
+    {enabled && <span id={id} role="tooltip" className="una-visually-hidden">{text}</span>}
   </span>
-    {visible && host && createPortal(<span ref={bubble} aria-hidden="true" className="una-tooltip-bubble"
+    {enabled && visible && host && createPortal(<span ref={bubble} aria-hidden="true" className="una-tooltip-bubble"
       style={{ left: position.left, top: position.top, visibility: position.ready ? "visible" : "hidden" }}
       onPointerEnter={() => { overBubble.current = true; cancelTimer(); }}
       onPointerLeave={() => { overBubble.current = false; leave(); }}>{text}</span>, host)}
