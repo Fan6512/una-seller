@@ -38,6 +38,7 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 		{name: "authorization changes during history", mode: "auth", selected: "MLB11", wantReads: 2, wantErr: ErrListingAuthorizationChanged},
 		{name: "migration not started", mode: "notStarted", selected: "MLB11", wantMembers: 2, wantReads: 1},
 		{name: "history exceeds synchronous lower bound", mode: "historyOverflow", selected: "MLB11", wantReads: 1, wantErr: ErrImportHistoryBatchRequired},
+		{name: "batch completes over 200 GETs", mode: "batchNotStarted", selected: "MLB11", wantMembers: 2, wantReads: 1},
 		{name: "migration 400", selected: "MLB11", wantReads: 1, remoteStatus: 400},
 		{name: "migration 401", selected: "MLB11", wantReads: 1, remoteStatus: 401},
 		{name: "migration 404", selected: "MLB11", wantReads: 1, remoteStatus: 404},
@@ -70,7 +71,7 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 			if err != nil || !first.created {
 				t.Fatalf("seed history: %+v %v", first, err)
 			}
-			if tc.mode == "historyOverflow" {
+			if tc.mode == "historyOverflow" || tc.mode == "batchNotStarted" {
 				for i := 0; i < maxImportSourceCalls/2-1; i++ {
 					root := fmt.Sprintf("CBT%d", 1000+i)
 					alias := fmt.Sprintf("MLB%d", 1000+i)
@@ -115,7 +116,7 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 							return
 						}
 					}
-					if tc.mode == "notStarted" {
+					if tc.mode == "notStarted" || tc.mode == "batchNotStarted" {
 						fmt.Fprint(w, `{"item_id":"CBT90","site_id":"CBT","migration_completed":null,"activation_completed":null,"new_items":[]}`)
 						return
 					}
@@ -133,6 +134,23 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 					}
 					fmt.Fprintf(w, `{"family_id":500,"user_id":%s,"user_products_ids":%s}`, merchant, members)
 				default:
+					if tc.mode == "batchNotStarted" {
+						for i := 0; i < maxImportSourceCalls/2; i++ {
+							root := fmt.Sprintf("CBT%d", 1000+i)
+							if i == maxImportSourceCalls/2-1 {
+								root = "CBT9999"
+							}
+							switch path {
+							case "/marketplace/items/" + root:
+								fmt.Fprintf(w, `{"id":%q,"site_id":"CBT","seller_id":%s,"status":"active"}`, root, merchant)
+								return
+							case "/marketplace/items/" + root + "/migration_live_listing":
+								migrationCalls.Add(1)
+								fmt.Fprintf(w, `{"item_id":%q,"site_id":"CBT","migration_completed":null,"activation_completed":null,"new_items":[]}`, root)
+								return
+							}
+						}
+					}
 					for _, n := range []string{"1", "2", "3"} {
 						switch path {
 						case "/marketplace/items/MLB1" + n:
@@ -179,8 +197,14 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 			if p, err := s.prepareImportIdentity(ctx, owner, store, ListingScope{Site: "MLB", Logistic: "fulfillment"}, tc.selected); !errors.Is(err, ErrSiteNotAuthorized) || p != nil || calls.Load() != 0 {
 				t.Fatalf("unauthorized scope reached HTTP: %v calls=%d", err, calls.Load())
 			}
-			p, err := s.prepareImportIdentity(ctx, owner, store, scope, tc.selected)
-			if reads.Load() != tc.wantReads || calls.Load() > maxImportSourceCalls {
+			prepare := s.prepareImportIdentity
+			maxCalls := int32(maxImportSourceCalls)
+			if tc.mode == "batchNotStarted" {
+				prepare = s.prepareImportIdentityBatch
+				maxCalls = maxImportBatchCalls
+			}
+			p, err := prepare(ctx, owner, store, scope, tc.selected)
+			if reads.Load() != tc.wantReads || calls.Load() > maxCalls {
 				t.Fatalf("family reads=%d want=%d total GET=%d", reads.Load(), tc.wantReads, calls.Load())
 			}
 			if tc.remoteStatus != 0 {
@@ -201,6 +225,33 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 			}
 			if err != nil || p == nil || len(p.source.Variants) != tc.wantMembers {
 				t.Fatalf("valid preflight failed: %v candidate=%v", err, p != nil)
+			}
+			if tc.mode == "batchNotStarted" {
+				if calls.Load() <= maxImportSourceCalls || migrationCalls.Load() != maxImportSourceCalls/2 || len(p.checks) != maxImportSourceCalls/2 {
+					t.Fatalf("incomplete paged evidence: GET=%d migrations=%d checks=%d", calls.Load(), migrationCalls.Load(), len(p.checks))
+				}
+				// A new root between observation and commit invalidates even
+				// a complete prior scan. It cannot be ignored as a later page.
+				extra, err := s.commitImportIdentity(ctx, owner, store, wb06LegacySource(owner, merchant, "CBT9999", "MLB9999"), nil, create)
+				if err != nil || !extra.created {
+					t.Fatalf("seed concurrent history: %+v %v", extra, err)
+				}
+				if _, err := s.commitPreparedImportIdentity(ctx, p, create); !errors.Is(err, ErrImportHistoryRequired) {
+					t.Fatalf("changed root set accepted: %v", err)
+				}
+				p, err = prepare(ctx, owner, store, scope, tc.selected)
+				if err != nil || p == nil || len(p.checks) != maxImportSourceCalls/2+1 {
+					t.Fatalf("fresh batch failed: %v", err)
+				}
+				result, err := s.commitPreparedImportIdentity(ctx, p, create)
+				if err != nil || !result.created || result.productID == first.productID {
+					t.Fatalf("batch did not create selected identity: %+v %v", result, err)
+				}
+				roots, err := unresolvedImportRootsBatch(ctx, db, owner, merchant)
+				if err != nil || len(roots) != maxImportSourceCalls/2+1 {
+					t.Fatalf("not-started roots incorrectly resolved: %d %v", len(roots), err)
+				}
+				return
 			}
 			check := p.checks["CBT90"]
 			if tc.mode == "notStarted" {

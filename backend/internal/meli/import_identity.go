@@ -78,6 +78,55 @@ func unresolvedImportRoots(ctx context.Context, q interface {
 	return roots, nil
 }
 
+// Batch mode is a bounded in-memory evidence pass, not a durable checkpoint.
+// Page all local roots without treating a partial page as proof of absence.
+const (
+	importHistoryPageSize = 32
+	maxImportHistoryRoots = 512
+	maxImportBatchCalls   = 700
+)
+
+func unresolvedImportRootsBatch(ctx context.Context, q interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, owner, merchant string) ([]string, error) {
+	var roots []string
+	after := ""
+	for {
+		rows, err := q.Query(ctx, `SELECT l.identity_value FROM app.meli_import_identities l
+ WHERE l.owner_user_id=$1::uuid AND l.merchant_id=$2 AND l.identity_kind='legacy'
+ AND l.identity_value>$3
+ AND NOT EXISTS (SELECT 1 FROM app.meli_import_identities f
+ WHERE f.owner_user_id=l.owner_user_id AND f.merchant_id=l.merchant_id
+ AND f.own_product_id=l.own_product_id AND f.identity_kind='family')
+ ORDER BY l.identity_value LIMIT $4`, owner, merchant, after, importHistoryPageSize)
+		if err != nil {
+			return nil, err
+		}
+		count := 0
+		for rows.Next() {
+			var root string
+			if err := rows.Scan(&root); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			roots = append(roots, root)
+			after = root
+			count++
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+		if len(roots) > maxImportHistoryRoots {
+			return nil, ErrImportHistoryBatchRequired
+		}
+		if count < importHistoryPageSize {
+			return roots, nil
+		}
+	}
+}
+
 func importSourceClaims(source ImportSource) ([]importIdentityClaim, error) {
 	var claims []importIdentityClaim
 	seen := map[[2]string]string{}
@@ -450,6 +499,12 @@ func reconcileImportClaims(source ImportSource, checks map[string]importLegacyCh
 func (s *Service) commitImportIdentityChecked(ctx context.Context, owner, store string, source ImportSource, checks map[string]importLegacyCheck,
 	create func(context.Context, pgx.Tx, string) error, verify func(tokenSnapshot) error,
 ) (importIdentityResult, error) {
+	return s.commitImportIdentityMode(ctx, owner, store, source, checks, create, verify, false)
+}
+
+func (s *Service) commitImportIdentityMode(ctx context.Context, owner, store string, source ImportSource, checks map[string]importLegacyCheck,
+	create func(context.Context, pgx.Tx, string) error, verify func(tokenSnapshot) error, batch bool,
+) (importIdentityResult, error) {
 	if verify == nil {
 		return importIdentityResult{}, ErrImportHistoryRequired
 	}
@@ -489,7 +544,11 @@ func (s *Service) commitImportIdentityChecked(ctx context.Context, owner, store 
 
 	var roots []string
 	if source.Key.Model == "up" {
-		roots, err = unresolvedImportRoots(ctx, tx, owner, merchant)
+		if batch {
+			roots, err = unresolvedImportRootsBatch(ctx, tx, owner, merchant)
+		} else {
+			roots, err = unresolvedImportRoots(ctx, tx, owner, merchant)
+		}
 		if err != nil {
 			return importIdentityResult{}, err
 		}

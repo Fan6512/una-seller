@@ -154,11 +154,15 @@ type importGetter func(path string, target any) error
 const maxImportSourceCalls = 200
 
 func (s *Service) importSourceGetter(ctx context.Context, token string) importGetter {
+	return s.importSourceGetterBudget(ctx, token, maxImportSourceCalls)
+}
+
+func (s *Service) importSourceGetterBudget(ctx context.Context, token string, maxCalls int) importGetter {
 	// Bound request count and cumulative response size. The Service-level gate
 	// serializes source reads, paces requests and preserves Retry-After cooldown.
 	total, calls := 0, 0
 	return func(path string, target any) error {
-		if calls >= maxImportSourceCalls {
+		if calls >= maxCalls {
 			return ErrImportSourceBudgetExceeded
 		}
 		calls++

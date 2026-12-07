@@ -24,6 +24,7 @@ type importPreflight struct {
 	source                  ImportSource
 	checks                  map[string]importLegacyCheck
 	evidenceHash            [32]byte
+	batch                   bool
 }
 
 func importEvidenceHash(source ImportSource, checks map[string]importLegacyCheck) ([32]byte, error) {
@@ -121,6 +122,16 @@ func (p *importPreflight) verify(row tokenSnapshot, now time.Time) error {
 // Never hold a database transaction across remote calls. A missing root,
 // incomplete migration, or budget exhaustion returns no writable candidate.
 func (s *Service) prepareImportIdentity(ctx context.Context, owner, store string, scope ListingScope, itemID string) (*importPreflight, error) {
+	return s.prepareImportIdentityMode(ctx, owner, store, scope, itemID, false)
+}
+
+// Internal batch-only entry: the original two-minute observation lifetime,
+// 90-second deadline, 16-MiB aggregate response limit and request gate remain.
+func (s *Service) prepareImportIdentityBatch(ctx context.Context, owner, store string, scope ListingScope, itemID string) (*importPreflight, error) {
+	return s.prepareImportIdentityMode(ctx, owner, store, scope, itemID, true)
+}
+
+func (s *Service) prepareImportIdentityMode(ctx context.Context, owner, store string, scope ListingScope, itemID string, batch bool) (*importPreflight, error) {
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
@@ -138,11 +149,15 @@ func (s *Service) prepareImportIdentity(ctx context.Context, owner, store string
 	if err != nil {
 		return nil, err
 	}
-	get := s.importSourceGetter(ctx, auth.AccessToken)
+	maxCalls := maxImportSourceCalls
+	if batch {
+		maxCalls = maxImportBatchCalls
+	}
+	get := s.importSourceGetterBudget(ctx, auth.AccessToken, maxCalls)
 	var source ImportSource
 	var checks map[string]importLegacyCheck
 	for attempt := 0; attempt < 2; attempt++ {
-		source, checks, err = s.readImportPreflightRound(ctx, owner, row.sellerID, auth.Markets, scope, child, itemID, get)
+		source, checks, err = s.readImportPreflightRoundMode(ctx, owner, row.sellerID, auth.Markets, scope, child, itemID, get, batch)
 		if !errors.Is(err, ErrImportHistoryRequired) {
 			break
 		}
@@ -159,7 +174,7 @@ func (s *Service) prepareImportIdentity(ctx context.Context, owner, store string
 	p := &importPreflight{
 		owner: owner, store: store, started: started, expires: *row.expires,
 		accessHash: sha256.Sum256(row.accessCipher), marketsHash: sha256.Sum256(row.marketsJSON),
-		source: source, checks: checks, evidenceHash: digest,
+		source: source, checks: checks, evidenceHash: digest, batch: batch,
 	}
 	current, currentChild, err := s.listingScope(ctx, owner, store, scope)
 	if err != nil {
@@ -175,14 +190,35 @@ func (s *Service) prepareImportIdentity(ctx context.Context, owner, store string
 }
 
 func (s *Service) readImportPreflightRound(ctx context.Context, owner, merchant string, markets []Marketplace, scope ListingScope, child, itemID string, get importGetter) (ImportSource, map[string]importLegacyCheck, error) {
-	source, err := readImportSource(owner, merchant, markets, scope, child, itemID, get)
+	return s.readImportPreflightRoundMode(ctx, owner, merchant, markets, scope, child, itemID, get, false)
+}
+
+// Bound individual selected/legacy reads as well as the aggregate batch.
+// All calls still use the same transport, pacing, bytes and deadline.
+func limitImportGetter(get importGetter, maxCalls int) importGetter {
+	calls := 0
+	return func(path string, target any) error {
+		if calls >= maxCalls {
+			return ErrImportSourceBudgetExceeded
+		}
+		calls++
+		return get(path, target)
+	}
+}
+
+func (s *Service) readImportPreflightRoundMode(ctx context.Context, owner, merchant string, markets []Marketplace, scope ListingScope, child, itemID string, get importGetter, batch bool) (ImportSource, map[string]importLegacyCheck, error) {
+	source, err := readImportSource(owner, merchant, markets, scope, child, itemID, limitImportGetter(get, maxImportSourceCalls))
 	if err != nil {
 		return ImportSource{}, nil, err
 	}
 	checks := make(map[string]importLegacyCheck)
 	var roots []string
 	if source.Key.Model == "up" {
-		roots, err = unresolvedImportRoots(ctx, s.db, owner, merchant)
+		if batch {
+			roots, err = unresolvedImportRootsBatch(ctx, s.db, owner, merchant)
+		} else {
+			roots, err = unresolvedImportRoots(ctx, s.db, owner, merchant)
+		}
 		if err != nil {
 			return ImportSource{}, nil, err
 		}
@@ -196,14 +232,15 @@ func (s *Service) readImportPreflightRound(ctx context.Context, owner, merchant 
 			return err
 		}
 		for _, root := range roots {
+			rootGet := limitImportGetter(historyGet, maxImportSourceCalls)
 			var parent ImportSourceItem
-			if err := historyGet("/marketplace/items/"+root+"?include_attributes=all", &parent); err != nil {
+			if err := rootGet("/marketplace/items/"+root+"?include_attributes=all", &parent); err != nil {
 				return ImportSource{}, nil, err
 			}
 			if parent.ID != root || parent.Site != "CBT" || parent.Seller.String() != merchant {
 				return ImportSource{}, nil, ErrListingIdentity
 			}
-			migration, err := readImportMigration(parent, historyGet)
+			migration, err := readImportMigration(parent, rootGet)
 			if err != nil {
 				return ImportSource{}, nil, err
 			}
@@ -214,7 +251,7 @@ func (s *Service) readImportPreflightRound(ctx context.Context, owner, merchant 
 				checks[root] = importLegacyCheck{notStarted: true}
 				continue
 			}
-			migrated, err := resolveMigratedImport(owner, merchant, markets, scope, *migration, historyGet)
+			migrated, err := resolveMigratedImport(owner, merchant, markets, scope, *migration, rootGet)
 			if err != nil {
 				return ImportSource{}, nil, err
 			}
@@ -239,7 +276,7 @@ func (s *Service) commitPreparedImportIdentity(ctx context.Context, p *importPre
 	if p == nil {
 		return importIdentityResult{}, ErrImportHistoryRequired
 	}
-	return s.commitImportIdentityChecked(ctx, p.owner, p.store, p.source, p.checks, create, func(row tokenSnapshot) error {
+	return s.commitImportIdentityMode(ctx, p.owner, p.store, p.source, p.checks, create, func(row tokenSnapshot) error {
 		return p.verify(row, time.Now())
-	})
+	}, p.batch)
 }
