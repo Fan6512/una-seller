@@ -23,18 +23,18 @@
   background: var(--ui-surface, #fff);
 }
 .title-mode-option.is-selected {
-  border-color: var(--ui-accent, #275db4);
+  border-color: var(--ui-accent);
   background: var(--ui-elevated, #f2f5f9);
 }
 .title-mode-option input[type="radio"] {
   width: 16px;
   height: 16px;
   flex: 0 0 16px;
-  accent-color: var(--ui-accent, #275db4);
+  accent-color: var(--ui-accent);
 }
 .title-mode-option-note {
   margin: 0 0 6px 38px;
-  color: var(--ui-muted, #687586);
+  color: var(--ui-muted);
   font-size: 12px;
   line-height: 1.6;
 }
