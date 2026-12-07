@@ -395,3 +395,21 @@ test("DS-06B link modal commits only valid unique HTTPS URLs; cancel has no draf
   const cap=Array.from({length:60},(_,i)=>({url:"https://cdn.example/"+i,type:i?"additional":"main"}));
   assert.equal(applyGalleryLink(cap,"https://cdn.example/new",null),cap);
 });
+
+import {galleryTileKeys,galleryEdgeSpeed} from "../src/editorUx.ts";
+test("DS-06B gallery keys preserve URL identity and duplicate occurrences",()=>{
+  const original=["a","b","a",""].map((url,i)=>({url,type:i?"additional":"main"}));
+  const keys=galleryTileKeys(original);
+  assert.equal(new Set(keys).size,4);
+  assert.equal(galleryTileKeys(moveGalleryImage(original,1,0))[0],keys[1]);
+  assert.equal(galleryTileKeys(moveGalleryImage(original,1,0))[1],keys[0]);
+});
+test("DS-06B edge scroll speed uses bounded visible vertical region",()=>{
+  assert.equal(galleryEdgeSpeed(0,0,300),-720);
+  assert.equal(galleryEdgeSpeed(300,0,300),720);
+  assert.equal(galleryEdgeSpeed(24,0,300),-360);
+  assert.equal(galleryEdgeSpeed(276,0,300),360);
+  for(const y of [-1,48,150,252,301,NaN])assert.equal(galleryEdgeSpeed(y,0,300),0);
+  assert.equal(galleryEdgeSpeed(10,0,20),0);
+  assert.equal(galleryEdgeSpeed(10,20,10),0);
+});

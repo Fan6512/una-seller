@@ -13,6 +13,7 @@ import { useSiteTitleMode } from "./titleModePreference";
 import "./listingEditorTabs.css";
 import { packagePresentation, modelUsesOfficialEntry } from "./workbenchPresentation";
 
+const EMPTY_GALLERY:NonNullable<ListingFields["images"]> = [];
 const PACKAGE_ATTRIBUTE_IDS = ["PACKAGE_WEIGHT","PACKAGE_LENGTH","PACKAGE_WIDTH","PACKAGE_HEIGHT"] as const;
 const isPackageAttribute = (id: string) => (PACKAGE_ATTRIBUTE_IDS as readonly string[]).includes(id);
 
@@ -96,7 +97,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
       }
     }
   };
-  const images=value.images??[];
+  const images=value.images??EMPTY_GALLERY;
   const variants=value.variants??[];
   const activeRules=categoryRules?.category_id===value.category_id?categoryRules:null;
   const modelRule=activeRules?.attributes.find(rule=>rule?.id==="MODEL");

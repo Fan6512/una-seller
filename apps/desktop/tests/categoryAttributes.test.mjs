@@ -843,13 +843,18 @@ try {
   pointer(source,"pointerdown",center(source),{buttons:1});
   await wait(320);
   assert(document.querySelector('[data-gallery-index="2"]').hasAttribute("data-drag-source"),"long press did not create placeholder");
-  pointer(source,"pointermove",center(tile(0)),{buttons:1});
-  assert(document.querySelector('[data-gallery-index="0"]').hasAttribute("data-drop-target")&&wallWrites===0,"drag mutated before release or no target placeholder");
+  const targetPoint=center(tile(0));
+  assert(document.elementFromPoint(targetPoint.clientX,targetPoint.clientY)?.closest("[data-gallery-index]")?.dataset.galleryIndex==="0","fixture target not hittable");
+  pointer(source,"pointermove",targetPoint,{buttons:1});
+  await wait(0); // React continuous event commit
+  assert(wallWrites===0,"drag mutated before release");
+  assert(document.querySelector('[data-gallery-index="0"]').hasAttribute("data-drop-target"),"no target placeholder");
   pointer(source,"pointerup",center(tile(0)));
   assert(wallWrites===1&&wallImages[0].url===wallInitial[2].url&&wallImages[0].type==="main"&&
     !document.querySelector("[data-drag-source]")&&!captured,"drop did not reorder exactly once");
   flushSync(()=>source.dispatchEvent(new MouseEvent("click",{bubbles:true,detail:1})));
   assert(!document.querySelector("dialog[open]"),"drag leaked preview click");
+  assert(tile(0)===source&&document.querySelector('[aria-live="polite"]').textContent.includes("第 1 张"),"reorder lost source identity or announcement");
   pointer(source,"pointerdown",center(source),{buttons:1});await wait(320);
   pointer(source,"pointercancel",center(source));
   assert(wallWrites===1&&!document.querySelector("[data-drag-source]"),"cancelled drag changed order");
@@ -858,9 +863,11 @@ try {
   pointer(hoverTile,"pointerover",center(hoverTile));await wait(1050);
   assert(document.querySelector(".listing-gallery-hover"),"1-second hover preview missing");
   pointer(hoverTile,"pointerout",center(hoverTile),{relatedTarget:document.body});
+  await wait(0); // React continuous event commit
   assert(!document.querySelector(".listing-gallery-hover"),"hover preview remained after leave");
   // Stale modal cannot edit a different image after external draft replacement.
   flushSync(()=>tile(0).click());
+  assert(document.activeElement===document.querySelector("dialog[open] select"),"preview position control not focused");
   flushSync(()=>setWallImages([...wallImages].reverse()));
   assert(![...document.querySelectorAll("dialog[open] button")].some(n=>n.textContent==="应用顺序"),"stale preview retained mutating controls");
   await click("dialog[open] button","关闭");

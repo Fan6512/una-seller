@@ -82,3 +82,19 @@ export function applyGalleryLink(images:GalleryImage[],raw:string,index:number|n
   if(images[index].url===url)return images;
   return withFirstAsMain(images.map((image,i)=>i===index?{...image,url}:image));
 }
+
+/** URL plus occurrence preserves identity through reorder without colliding
+ * with legacy duplicate/empty links. No stored ID or schema change. */
+export function galleryTileKeys(images:readonly GalleryImage[]):string[] {
+  const counts=new Map<string,number>();
+  return images.map(({url})=>{
+    const n=counts.get(url)??0;counts.set(url,n+1);
+    return JSON.stringify([url,n]);
+  });
+}
+export function galleryEdgeSpeed(y:number,top:number,bottom:number):number {
+  if(![y,top,bottom].every(Number.isFinite)||bottom<=top||y<top||y>bottom)return 0;
+  const edge=Math.min(48,(bottom-top)/2);
+  const t=y<top+edge?-(top+edge-y)/edge:y>bottom-edge?(y-bottom+edge)/edge:0;
+  return t*720; // CSS pixels/second; time-based, not refresh-rate based
+}

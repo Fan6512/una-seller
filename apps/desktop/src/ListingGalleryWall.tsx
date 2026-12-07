@@ -1,15 +1,38 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { CollectionImage } from "./collections";
-import { applyGalleryLink, galleryLinkError, moveGalleryImage, removeDuplicateGalleryLinks, removeGalleryImage } from "./editorUx";
+import { applyGalleryLink, galleryLinkError, moveGalleryImage, removeDuplicateGalleryLinks, removeGalleryImage, galleryTileKeys, galleryEdgeSpeed } from "./editorUx";
 import { Button, Field, Input } from "./ui";
 import { Dialog, IconButton } from "./uiInteractions";
 
 const HOLD_MS=280, PREVIEW_MS=1000;
 type Gesture={pointer:number;from:number;target:number|null;x:number;y:number;held:boolean;
-  snapshot:CollectionImage[];anchor:HTMLButtonElement;timer:number|null};
+  snapshot:CollectionImage[];anchor:HTMLButtonElement;timer:number|null;frame:number|null;lastFrame:number|null;clientX:number;clientY:number};
 type Modal={kind:"add"|"preview"|"edit";index:number|null;snapshot:CollectionImage[]};
 type Hover={url:string;anchor:HTMLButtonElement;x:number;y:number;size:number};
+
+// Scroll only the nearest real vertical scrolling ancestor (or document).
+// Intersect its usable client area with clipping ancestors and the viewport.
+function scrollArea(wall:HTMLElement){
+  const root=document.scrollingElement;
+  if(!(root instanceof HTMLElement))return null;
+  let node=wall.parentElement,scroller:HTMLElement=root;
+  for(;node&&node!==root;node=node.parentElement){
+    const style=getComputedStyle(node);
+    if(/^(auto|scroll|overlay)$/.test(style.overflowY)&&node.scrollHeight>node.clientHeight+1){scroller=node;break;}
+  }
+  const rect=scroller.getBoundingClientRect();
+  let top=scroller===root?0:Math.max(0,rect.top+scroller.clientTop);
+  let bottom=scroller===root?window.innerHeight:Math.min(window.innerHeight,rect.top+scroller.clientTop+scroller.clientHeight);
+  let left=scroller===root?0:Math.max(0,rect.left+scroller.clientLeft);
+  let right=scroller===root?window.innerWidth:Math.min(window.innerWidth,rect.left+scroller.clientLeft+scroller.clientWidth);
+  for(node=scroller.parentElement;node&&node!==root;node=node.parentElement){
+    const style=getComputedStyle(node),box=node.getBoundingClientRect();
+    if(style.overflowY!=="visible"){top=Math.max(top,box.top+node.clientTop);bottom=Math.min(bottom,box.top+node.clientTop+node.clientHeight);}
+    if(style.overflowX!=="visible"){left=Math.max(left,box.left+node.clientLeft);right=Math.min(right,box.left+node.clientLeft+node.clientWidth);}
+  }
+  return {scroller,top,bottom,left,right};
+}
 
 function GalleryPicture({url,label,large=false}:{url:string;label:string;large?:boolean}) {
   const [failed,setFailed]=useState(false);
@@ -34,27 +57,69 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
   const [message,setMessage]=useState("");
   const [position,setPosition]=useState(0);
   const inputRef=useRef<HTMLInputElement>(null);
+  const positionRef=useRef<HTMLSelectElement>(null);
+  const [announcement,setAnnouncement]=useState("");
+  const keys=galleryTileKeys(images);
   const duplicates=images.length-removeDuplicateGalleryLinks(images).length;
 
   function stopHover(){
     if(hoverTimer.current!==null)window.clearTimeout(hoverTimer.current);
     hoverTimer.current=null;setHover(null);
   }
-  function clearGesture(){
+  function disposeGesture(){
     const current=gesture.current;gesture.current=null;
     if(current?.timer!=null)window.clearTimeout(current.timer);
+    if(current?.frame!=null)window.cancelAnimationFrame(current.frame);
     if(current){
       try{if(current.anchor.hasPointerCapture(current.pointer))current.anchor.releasePointerCapture(current.pointer);}catch{/* already released */}
     }
-    setDrag(null);
+  }
+  function clearGesture(){disposeGesture();setDrag(null);}
+  function targetAt(x:number,y:number):number|null{
+    const tile=document.elementFromPoint(x,y)?.closest<HTMLElement>("[data-gallery-index]");
+    if(!tile||!wall.current?.contains(tile))return null;
+    const n=Number(tile.dataset.galleryIndex);
+    return Number.isInteger(n)&&n>=0&&n<images.length?n:null;
+  }
+  function updateTarget(g:Gesture){
+    const target=targetAt(g.clientX,g.clientY);
+    if(target!==g.target){g.target=target;setDrag({from:g.from,target});}
+  }
+  function scrollFrame(g:Gesture,now:number){
+    g.frame=null;
+    if(gesture.current!==g||!g.held)return;
+    if(!wall.current?.getClientRects().length||!g.anchor.isConnected||!g.anchor.getClientRects().length){
+      suppressClick.current=true;clearGesture();return;
+    }
+    const area=scrollArea(wall.current);
+    const dt=g.lastFrame===null?0:Math.max(0,Math.min(50,now-g.lastFrame));g.lastFrame=now;
+    if(area&&g.clientX>=area.left&&g.clientX<=area.right){
+      const speed=galleryEdgeSpeed(g.clientY,area.top,area.bottom);
+      if(speed&&dt){
+        const amount=speed*dt/1000;
+        area.scroller.scrollTop+=Math.sign(amount)*Math.max(1,Math.abs(amount));
+      }
+    }
+    // Geometry may have changed with the scroll even without a pointermove.
+    updateTarget(g);
+    if(gesture.current===g)g.frame=window.requestAnimationFrame(time=>scrollFrame(g,time));
+  }
+  function reorder(from:number,to:number){
+    const next=moveGalleryImage(images,from,to);
+    if(next===images)return;
+    onChange(next);
+    setAnnouncement("图片已移至第 "+(to+1)+" 张"+(to===0?"，主图":""));
   }
   useLayoutEffect(()=>{
     if(gesture.current)suppressClick.current=true;
     clearGesture();stopHover();
     if(!active)setOpen(false);
   },[images,disabled,active]);
-  useEffect(()=>()=>{const current=gesture.current;if(current?.timer!=null)window.clearTimeout(current.timer);
+  useEffect(()=>()=>{disposeGesture();
     if(hoverTimer.current!==null)window.clearTimeout(hoverTimer.current);},[]);
+  useLayoutEffect(()=>{
+    if(open&&modal?.kind==="edit")inputRef.current?.focus();
+  },[open,modal?.kind]);
   useEffect(()=>{
     if(!hover)return;
     const stop=()=>stopHover();
@@ -98,14 +163,19 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
   function down(event:PointerEvent<HTMLButtonElement>,index:number){
     if(!event.isPrimary||event.button!==0)return;
     suppressClick.current=false;stopHover();
-    if(disabled||!active||images.length<2||gesture.current)return;
+    // Touch keeps native vertical pan/pinch; use the position dialog to reorder.
+    if(event.pointerType==="touch"||disabled||!active||images.length<2||gesture.current)return;
+    setAnnouncement("");
     const anchor=event.currentTarget;
-    const g:Gesture={pointer:event.pointerId,from:index,target:index,x:event.clientX,y:event.clientY,held:false,snapshot:images,anchor,timer:null};
+    const g:Gesture={pointer:event.pointerId,from:index,target:index,x:event.clientX,y:event.clientY,held:false,snapshot:images,anchor,timer:null,frame:null,lastFrame:null,clientX:event.clientX,clientY:event.clientY};
     try{anchor.setPointerCapture(event.pointerId);}catch{return;}
     gesture.current=g;
     g.timer=window.setTimeout(()=>{
-      if(gesture.current!==g||!anchor.getClientRects().length)return;
-      g.timer=null;g.held=true;suppressClick.current=true;setDrag({from:index,target:index});
+      if(gesture.current!==g)return;
+      g.timer=null;
+      if(!anchor.getClientRects().length){clearGesture();return;}
+      g.held=true;suppressClick.current=true;setDrag({from:index,target:index});
+      g.frame=window.requestAnimationFrame(time=>scrollFrame(g,time));
     },HOLD_MS);
   }
   function move(event:PointerEvent<HTMLButtonElement>){
@@ -115,20 +185,16 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
       return;
     }
     event.preventDefault();
-    const tile=document.elementFromPoint(event.clientX,event.clientY)?.closest<HTMLElement>("[data-gallery-index]");
-    const next=tile&&wall.current?.contains(tile)?Number(tile.dataset.galleryIndex):null;
-    g.target=next;setDrag({from:g.from,target:next});
+    g.clientX=event.clientX;g.clientY=event.clientY;updateTarget(g);
   }
   function up(event:PointerEvent<HTMLButtonElement>){
     const g=gesture.current;if(!g||g.pointer!==event.pointerId)return;
     if(g.held){
       suppressClick.current=true;
       // Resolve actual release coordinates, not a stale hover target.
-      const tile=document.elementFromPoint(event.clientX,event.clientY)?.closest<HTMLElement>("[data-gallery-index]");
-      const target=tile&&wall.current?.contains(tile)?Number(tile.dataset.galleryIndex):null;
+      const target=targetAt(event.clientX,event.clientY);
       if(!disabled&&active&&g.snapshot===images&&g.anchor.getClientRects().length>0&&target!==null&&Number.isInteger(target)&&target!==g.from){
-        const next=moveGalleryImage(images,g.from,target);
-        if(next!==images)onChange(next);
+        reorder(g.from,target);
       }
     }
     clearGesture();
@@ -137,7 +203,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
     if(gesture.current?.pointer===event.pointerId){suppressClick.current=true;clearGesture();}
   }
   function show(kind:Modal["kind"],index:number|null){
-    stopHover();clearGesture();setMessage("");setPosition(index??0);setLink(index===null?"":images[index]?.url??"");
+    stopHover();clearGesture();setMessage("");setAnnouncement("");setPosition(index??0);setLink(index===null?"":images[index]?.url??"");
     setModal({kind,index,snapshot:images});setOpen(true);
   }
   const validModal=modal?.snapshot===images;
@@ -150,8 +216,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
   }
   function commitPosition(){
     if(!modal||modal.index===null||disabled||!active||!validModal)return;
-    const next=moveGalleryImage(images,modal.index,position);
-    if(next!==images)onChange(next);
+    reorder(modal.index,position);
     setOpen(false);
   }
   return <>
@@ -163,7 +228,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
     </div>
     {extraPanel}
     <div ref={wall} className="listing-gallery-wall">
-      {images.map((im,i)=><article className="listing-gallery-tile" key={i} data-gallery-index={i}
+      {images.map((im,i)=><article className="listing-gallery-tile" key={keys[i]} data-gallery-index={i}
         data-drag-source={drag?.from===i||undefined} data-drop-target={drag?.target===i&&drag.from!==i||undefined}>
         <button type="button" className="listing-gallery-thumb"
           aria-label={"预览第 "+(i+1)+" 张商品图片"+(i===0?"（主图）":"")}
@@ -177,6 +242,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
           size="compact" disabled={disabled} onClick={()=>{stopHover();onChange(removeGalleryImage(images,i));}}/>
       </article>)}
     </div>
+    <span className="una-visually-hidden" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
     {images.length===0&&<p className="listing-fields-note">暂无图片</p>}
     {message&&!open&&<p role="alert" className="listing-fields-note">{message}</p>}
     {hover&&active&&!drag&&!open&&createPortal(<div className="listing-gallery-hover" aria-hidden="true"
@@ -184,7 +250,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
       <GalleryPicture key={hover.url} url={hover.url} label="" large/>
     </div>,document.body)}
     <Dialog open={open} title={modal?.kind==="add"?"链接上传":modal?.kind==="edit"?"修改图片链接":"图片预览"}
-      onRequestClose={()=>setOpen(false)} initialFocusRef={modal?.kind==="add"?inputRef:undefined}
+      onRequestClose={()=>setOpen(false)} initialFocusRef={modal?.kind==="add"?inputRef:modal?.kind==="preview"&&!disabled&&validModal?positionRef:undefined}
       onUnavailable={()=>{setOpen(false);setMessage("当前无法打开图片弹窗");}}
       onCloseFailure={()=>{setOpen(true);setMessage("弹窗未关闭，请重试");}}>
       {message&&open&&<p role="alert" className="listing-fields-note">{message}</p>}
@@ -192,7 +258,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
         <div className="listing-gallery-dialog-image"><GalleryPicture key={modal.snapshot[modal.index]?.url}
           url={modal.snapshot[modal.index]?.url??""} label="商品图片大图" large/></div>
         {!disabled&&validModal&&<div className="listing-gallery-dialog-actions">
-          <Field label="展示位置">{binding=><select {...binding} value={position} onChange={e=>setPosition(Number(e.target.value))}>
+          <Field label="展示位置">{binding=><select {...binding} ref={positionRef} value={position} onChange={e=>setPosition(Number(e.target.value))}>
             {images.map((_,i)=><option key={i} value={i}>{i+1}{i===0?"（主图）":""}</option>)}
           </select>}</Field>
           <Button size="compact" disabled={position===modal.index} onClick={commitPosition}>应用顺序</Button>

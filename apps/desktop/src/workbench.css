@@ -236,7 +236,7 @@
 }
 .listing-gallery-thumb {
   display:block; width:100%; aspect-ratio:1; border:0; background:var(--ui-elevated);
-  border-radius:var(--ui-radius-control); padding:0; overflow:hidden; cursor:zoom-in; touch-action:none;
+  border-radius:var(--ui-radius-control); padding:0; overflow:hidden; cursor:zoom-in; touch-action:pan-y pinch-zoom;
 }
 .listing-gallery-thumb img, .listing-gallery-thumb .image-fallback,
 .listing-gallery-hover img, .listing-gallery-hover .image-fallback,
@@ -256,6 +256,8 @@
 .listing-gallery-tile[data-drag-source] .listing-gallery-thumb { opacity:.24; cursor:grabbing; }
 .listing-gallery-tile[data-drop-target] { outline:2px dashed var(--ui-focus); outline-offset:-2px; }
 .listing-gallery-hover {
+  /* Passive preview above canvas, below workbench overlays (120/130)
+     and native dialog top layer. Never intercepts pointer hit testing. */
   position:fixed; z-index:80; pointer-events:none; box-sizing:border-box; overflow:hidden;
   border:1px solid var(--ui-outline); border-radius:var(--ui-radius-control); background:var(--ui-surface);
 }
