@@ -1028,9 +1028,9 @@ test("DS-06B real-frame gallery auto-scroll, trusted pointer and image decoding"
     assert.equal(await evaluate("!!document.querySelector('dialog[open]')"),false);
     const afterDrop=await scroll();await sleep(200);assert.equal(await scroll(),afterDrop,"auto-scroll continued after release");
 
-    // Scroll upward during a second drag, then cancel by Escape.
-    // Failure-only diagnostic trace: observe trusted events and browser scroll
-    // geometry without changing capture, scroll writes, frame timing or assertions.
+    // Five consecutive real-Chromium upward-drag passes. Each pass forces
+    // or observes capture loss while the physical mouse button remains down,
+    // then verifies global pointer tracking still scrolls and Escape cancels.
     await evaluate("(" + function installUpwardTrace() {
       const scroller = document.querySelector("#gallery-scroll");
       const wall = scroller.querySelector(".listing-gallery-wall");
@@ -1112,27 +1112,45 @@ test("DS-06B real-frame gallery auto-scroll, trusted pointer and image decoding"
         for (const type of eventTypes) document.removeEventListener(type, observe, true);
       };
     }.toString() + ")()");
-    const second=await visible();assert.ok(second);
-    await mouse("mouseMoved",{x:second.x,y:second.y});await mouse("mousePressed",{x:second.x,y:second.y},1);
-    await until(()=>evaluate("!!document.querySelector('[data-drag-source]')"),3000,"second hold missing");
-    await mouse("mouseMoved",{x:edge.x,y:edge.top},1);
-    try {
-      await until(async()=>await scroll()<afterDrop-100,4000,"upward edge scroll missing");
-    } catch (error) {
-      const trace = await evaluate("window.ds06bUpwardTrace()").catch(e => ({ diagnosticError: String(e) }));
-      throw new Error(String(error.message) + "\nDS06B_UPWARD_TRACE " +
-        JSON.stringify({ afterDrop, second, edge, trace }), { cause: error });
-    } finally {
-      await evaluate("window.ds06bStopUpwardTrace()");
+    let verifiedCaptureLosses=0;
+    for(let attempt=0;attempt<5;attempt++){
+      await evaluate("(()=>{const n=document.querySelector('#gallery-scroll');n.scrollTop=n.scrollHeight;return n.scrollTop})()");
+      await sleep(80);
+      const second=await visible();assert.ok(second,"upward pass "+(attempt+1)+" has no visible source");
+      const baseline=await scroll();
+      await mouse("mouseMoved",{x:second.x,y:second.y});
+      await mouse("mousePressed",{x:second.x,y:second.y},1);
+      await until(()=>evaluate("!!document.querySelector('[data-drag-source]')"),3000,"upward pass "+(attempt+1)+" long press missing");
+      const capture=await evaluate("(()=>{const b=document.querySelector('[data-drag-source] .listing-gallery-thumb');return {captured:b.hasPointerCapture(1),connected:b.isConnected}})()");
+      assert.equal(capture.connected,true,"upward pass "+(attempt+1)+" source detached");
+      const lostBefore=await evaluate("window.ds06bUpwardTrace().events.filter(e=>e.type==='lostpointercapture'&&e.buttons===1).length");
+      if(capture.captured){
+        await evaluate("document.querySelector('[data-drag-source] .listing-gallery-thumb').releasePointerCapture(1)");
+        await until(()=>evaluate("window.ds06bUpwardTrace().events.filter(e=>e.type==='lostpointercapture'&&e.buttons===1).length>"+lostBefore),1000,"upward pass "+(attempt+1)+" did not observe active capture loss");
+      }else{
+        assert.ok(lostBefore>verifiedCaptureLosses,"upward pass "+(attempt+1)+" lost capture without an active-pointer event");
+      }
+      const loss=await evaluate("window.ds06bUpwardTrace().events.filter(e=>e.type==='lostpointercapture'&&e.buttons===1).at(-1)");
+      assert.ok(loss&&loss.buttons===1,"upward pass "+(attempt+1)+" capture loss was not while pointer remained down");
+      verifiedCaptureLosses++;
+      await mouse("mouseMoved",{x:edge.x,y:edge.top},1);
+      try{
+        await until(async()=>await scroll()<baseline-100,4000,"upward edge scroll failed on Chromium pass "+(attempt+1));
+      }catch(error){
+        const traceResult=await evaluate("window.ds06bUpwardTrace()").catch(e=>({diagnosticError:String(e)}));
+        throw new Error(String(error.message)+"\\nDS06B_UPWARD_TRACE "+JSON.stringify({attempt:attempt+1,baseline,second,edge,trace:traceResult}),{cause:error});
+      }
+      assert.equal((await state()).writes,1,"upward pass "+(attempt+1)+" mutated draft");
+      await call("Input.dispatchKeyEvent",{type:"keyDown",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+      await call("Input.dispatchKeyEvent",{type:"keyUp",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+      await until(()=>evaluate("!document.querySelector('[data-drag-source]')"),2000,"upward pass "+(attempt+1)+" Escape failed to cancel");
+      await mouse("mouseReleased",{x:edge.x,y:edge.top});
+      const cancelledScroll=await scroll();await sleep(200);
+      assert.equal(await scroll(),cancelledScroll,"upward pass "+(attempt+1)+" scroll continued after cancellation");
+      assert.equal((await state()).writes,1,"upward pass "+(attempt+1)+" cancellation committed a write");
     }
-    await call("Input.dispatchKeyEvent",{type:"keyDown",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
-    await call("Input.dispatchKeyEvent",{type:"keyUp",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
-    await until(()=>evaluate("!document.querySelector('[data-drag-source]')"),2000,"escape failed to cancel");
-    await mouse("mouseReleased",{x:edge.x,y:edge.top});
-    const cancelledScroll=await scroll();await sleep(200);
-    assert.equal(await scroll(),cancelledScroll,"cancelled scroll loop still active");
-    assert.equal((await state()).writes,1,"cancel committed a second write");
-
+    assert.equal(verifiedCaptureLosses,5,"did not complete five real-Chromium capture-loss passes");
+    await evaluate("window.ds06bStopUpwardTrace()");
     // The original resource really decodes in the enlarged hover view.
     await evaluate("document.querySelector('#gallery-scroll').scrollTop=0");
     await sleep(100);
