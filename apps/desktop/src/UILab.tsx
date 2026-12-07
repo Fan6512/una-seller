@@ -4,6 +4,8 @@ import Icon, { iconNames } from "./Icon";
 import { Badge, Button, Checkbox, Field, Input, NumberInput, Select, Switch } from "./ui";
 import { MotionValue } from "./motion";
 import { Dialog, IconButton, SegmentedControl, Tabs, Tooltip } from "./uiInteractions";
+import DesktopSidebar, { desktopSections, isNarrowDesktopWidth, type DesktopSection } from "./DesktopSidebar";
+import "./desktopShell.css";
 import "./styles.css";
 import "./uiLab.css";
 import "./motion.css";
@@ -87,6 +89,7 @@ export function UILab() {
       </div>
     </section>
     <InteractionExamples />
+    <ShellExamples />
     <section><h2>线性图标</h2><div className="una-lab-icon-list">
       {iconNames.map(name => <div className="una-lab-icon" key={name}><Icon name={name} size={24}/><small>{name}</small></div>)}
     </div></section>
@@ -157,5 +160,53 @@ function InteractionExamples() {
       </div>
     </Dialog>
     <p role="status">{notice}</p>
+  </section>;
+}
+
+
+// The simulated width is local to this dev-only fixture. Reuse the real
+// sidebar and shell CSS, but never persist preview choices or load business data.
+export function ShellExamples() {
+  const [width, setWidth] = useState(1082);
+  const [preferredCollapsed, setPreferredCollapsed] = useState(false);
+  const [section, setSection] = useState<DesktopSection>("collections");
+  const [page, setPage] = useState<"business" | "account" | "settings">("business");
+  const [draft, setDraft] = useState("虚构商品标题");
+  const [longContent, setLongContent] = useState(false);
+  const narrow = isNarrowDesktopWidth(width);
+  const collapsed = narrow || preferredCollapsed;
+  const label = page === "account" ? "个人中心" : page === "settings" ? "设置" :
+    desktopSections.find(item => item.id === section)?.label;
+  return <section>
+    <h2>DS-05A 桌面外壳</h2>
+    <div className="una-lab-row">
+      <label>模拟视口 {width}px <input type="range" min="780" max="1440" step="1" value={width}
+        onChange={e => setWidth(Number(e.currentTarget.value))}/></label>
+      <Button variant="outline" size="compact" onClick={() => setWidth(1000)}>1000px</Button>
+      <Button variant="outline" size="compact" onClick={() => setWidth(1001)}>1001px</Button>
+      <Checkbox label="长内容 / 吸顶" checked={longContent} onChange={e => setLongContent(e.currentTarget.checked)}/>
+    </div>
+    <p role="status">{collapsed ? "56px" : "188px"} · {narrow ? "自动折叠" : "宽窗口"} · 手动偏好：{preferredCollapsed ? "折叠" : "展开"}</p>
+    <div className="una-lab-shell-scroll">
+      <div className="desktop-shell una-lab-shell-preview" style={{width}}
+        data-sidebar-collapsed={collapsed} data-window-narrow={narrow}>
+        <DesktopSidebar email="fixture@example.invalid" collapsed={collapsed} narrow={narrow}
+          onToggle={() => { if (!narrow) setPreferredCollapsed(old => !old); }}
+          section={page === "business" ? section : null} accountSelected={page === "account"}
+          settingsSelected={page === "settings"} updateAvailable
+          onNavigate={id => { setSection(id); setPage("business"); }}
+          onAccount={() => setPage("account")} onSettings={() => setPage("settings")}/>
+        <div className="desktop-content">
+          <main className="main-content">
+            <h2>{label}</h2>
+            <Field label="本地草稿">{binding => <Input {...binding} value={draft} onChange={e => setDraft(e.currentTarget.value)}/>}</Field>
+            <p>仅验证真实侧栏、选中态、边距、折叠提示与草稿保留。</p>
+            {longContent && <div className="una-lab-shell-long">{Array.from({length: 20}, (_, i) =>
+              <p key={i}>虚构商品 {i + 1}</p>)}</div>}
+          </main>
+        </div>
+      </div>
+    </div>
+    <p>模拟宽度可横向滚动查看，预览高度独立于窗口；完整窗口滚动及 DPI 仍需原生验收。</p>
   </section>;
 }
