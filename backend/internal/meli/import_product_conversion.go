@@ -38,6 +38,17 @@ func (s *Service) readImportProductCandidate(ctx context.Context, owner, store s
 	return projectImportProduct(source)
 }
 
+// Internal segmented candidate entry. A non-nil checkpoint is not a
+// product and cannot be committed; the caller persists it in the copy task.
+func (s *Service) readImportProductSegment(ctx context.Context, owner, store string, scope ListingScope, itemID string, checkpoint []byte) (importProductCandidate, []byte, error) {
+	source, next, err := s.readSelectedImportSegment(ctx, owner, store, scope, itemID, checkpoint)
+	if err != nil {
+		return importProductCandidate{}, next, err
+	}
+	candidate, err := projectImportProduct(source)
+	return candidate, nil, err
+}
+
 // Pure projection of an already verified source read, not a public input validator.
 func projectImportProduct(source ImportSource) (importProductCandidate, error) {
 	if !collections.ValidUserID(source.Key.Owner) || !sellerID.MatchString(source.Key.Merchant) {
