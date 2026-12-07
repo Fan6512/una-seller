@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -141,5 +145,134 @@ func TestWB06CopyTaskAtomicInsert(t *testing.T) {
 	}
 	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.own_products WHERE owner_user_id=$1::uuid`, owner).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("unexpected products: %d %v", count, err)
+	}
+}
+
+func TestWB06CopyTaskPersistedRetryAndRecovery(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	t.Cleanup(func() {
+		c, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		for _, sql := range []string{
+			"DELETE FROM app.meli_copy_tasks WHERE owner_user_id=$1::uuid",
+			"DELETE FROM app.own_products WHERE owner_user_id=$1::uuid",
+		} {
+			if _, err := db.Exec(c, sql, owner); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	var merchant string
+	if err := db.QueryRow(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '30 minutes'
+ WHERE id=$1::uuid RETURNING seller_id`, store).Scan(&merchant); err != nil {
+		t.Fatal(err)
+	}
+	var calls, descriptions atomic.Int32
+	var limited atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer synthetic_old_access" {
+			t.Error("unexpected copy request")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		switch r.URL.Path {
+		case "/marketplace/items/MLB1":
+			fmt.Fprint(w, `{"id":"MLB1","site_id":"MLB","seller_id":987654,"user_logistic_type":"remote","cbt_item_id":"CBT1","title":"Source product","permalink":"https://produto.mercadolivre.com.br/MLB1"}`)
+		case "/marketplace/items/CBT1":
+			fmt.Fprintf(w, `{"id":"CBT1","site_id":"CBT","seller_id":%s,"category_id":"CBT123","variations":[]}`, merchant)
+		case "/marketplace/items/CBT1/migration_live_listing":
+			fmt.Fprint(w, `{"item_id":"CBT1","site_id":"CBT","migration_completed":null,"activation_completed":null,"new_items":[]}`)
+		case "/items/CBT1/marketplace_items":
+			if limited.CompareAndSwap(false, true) {
+				w.Header().Set("Retry-After", "600")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			fmt.Fprint(w, `{"item_id":"CBT1","marketplace_items":[{"item_id":"MLB1","site_id":"MLB"}]}`)
+		case "/marketplace/items/CBT1/description":
+			descriptions.Add(1)
+			fmt.Fprint(w, `{"plain_text":"Source description"}`)
+		default:
+			t.Errorf("unexpected copy path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	s.apiURL, s.client = server.URL, server.Client()
+	s.importSourceRequests.interval = time.Nanosecond
+	scope := ListingScope{Site: "MLB", Logistic: "remote"}
+	result, err := s.enqueueCopyTask(ctx, owner, store, "aa000000-0000-4000-8000-000000000003", scope, "MLB1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var remote ListingPlatformError
+	if worked, err := s.runCopyTaskStep(ctx); !worked || !errors.As(err, &remote) || int(remote) != 429 {
+		t.Fatalf("first step: %t %v", worked, err)
+	}
+	var state, code string
+	var checkpoint []byte
+	var deferred bool
+	if err := db.QueryRow(ctx, `SELECT state,error_code,checkpoint,next_due_at>clock_timestamp()+interval '500 seconds'
+ FROM app.meli_copy_tasks WHERE id=$1::uuid`, result.ID).Scan(&state, &code, &checkpoint, &deferred); err != nil ||
+		state != "retry_wait" || code != "rate_limited" || !deferred || len(checkpoint) == 0 {
+		t.Fatalf("retry state not persisted: %s %s %t %v", state, code, deferred, err)
+	}
+	next, err := NewService(db, s.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.apiURL, next.client = server.URL, server.Client()
+	next.importSourceRequests.interval = time.Nanosecond
+	before := calls.Load()
+	if worked, err := next.runCopyTaskStep(ctx); worked || err != nil || calls.Load() != before {
+		t.Fatalf("restarted service ignored cooldown: %t %v", worked, err)
+	}
+	// Simulate passage of the cooldown in a deterministic test, not a
+	// claim that ten real minutes elapsed.
+	var p importSelectedCheckpoint
+	if err := json.Unmarshal(checkpoint, &p); err != nil || len(p.Reads) != 3 {
+		t.Fatalf("invalid retained checkpoint: %v", err)
+	}
+	p.RetryUntil = time.Now().Add(-time.Second)
+	checkpoint, err = p.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_copy_tasks SET checkpoint=$2,next_due_at=clock_timestamp()-interval '1 second'
+ WHERE id=$1::uuid`, result.ID, checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	// Claim once, simulate the process exiting, and reclaim the expired
+	// lease from a new Service without dropping the checkpoint.
+	stale, err := next.claimCopyTask(ctx)
+	if err != nil || stale.ID != result.ID {
+		t.Fatalf("reclaim fixture: %+v %v", stale, err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_copy_tasks SET lease_until=clock_timestamp()-interval '1 second'
+ WHERE id=$1::uuid`, result.ID); err != nil {
+		t.Fatal(err)
+	}
+	row, _, err := next.listingScope(ctx, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := next.finishCopyStep(ctx, stale, row, checkpoint, context.Canceled); !errors.Is(err, errCopyLeaseLost) {
+		t.Fatalf("expired worker altered task: %v", err)
+	}
+	if worked, err := next.runCopyTaskStep(ctx); !worked || err != nil {
+		t.Fatalf("resumed step: %t %v", worked, err)
+	}
+	var products, identities int
+	var cleared, blocked bool
+	if err := db.QueryRow(ctx, `SELECT state,checkpoint IS NULL,publication_blocked,
+ (SELECT count(*) FROM app.own_products WHERE owner_user_id=$2::uuid),
+ (SELECT count(*) FROM app.meli_import_identities WHERE owner_user_id=$2::uuid)
+ FROM app.meli_copy_tasks WHERE id=$1::uuid`, result.ID, owner).Scan(&state, &cleared, &blocked, &products, &identities); err != nil ||
+		state != "completed" || !cleared || !blocked || products != 1 || identities != 0 || descriptions.Load() != 1 {
+		t.Fatalf("bad resumed result: %s cleared=%t blocked=%t products=%d identities=%d descriptions=%d %v",
+			state, cleared, blocked, products, identities, descriptions.Load(), err)
 	}
 }
