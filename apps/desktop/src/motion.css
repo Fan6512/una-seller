@@ -1,7 +1,7 @@
 /* One motion language for state changes. No layout-property transitions,
    no blanket will-change, no per-row entrance animation. */
 :root {
-  /* Press 100ms; hover 120ms; selection/tabs/feedback 160ms; content 200ms; modal 220ms. */
+  /* Control priority: press 100ms > hovered 120ms > ordinary state 160ms; content 200ms; modal 220ms. */
   --motion-fast: 100ms;
   --motion-hover: 120ms;
   --motion-standard: 160ms;
@@ -38,7 +38,7 @@
   transition-timing-function: var(--motion-press-ease);
 }
 
-/* Hover is a short color cue; never compete with the pressed state or delay selection. */
+/* Hovered controls use the short duration, including state changes while hovered. Press takes priority. */
 :where(.app-shell, .login-page) :is(button, a):hover:not(:active):not(:disabled) {
   transition-duration: var(--motion-hover);
 }
