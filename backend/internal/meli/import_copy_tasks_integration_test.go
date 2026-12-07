@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -323,5 +324,196 @@ func TestWB06CopyTaskPersistedRetryAndRecovery(t *testing.T) {
 		state != "completed" || !cleared || !blocked || products != 1 || identities != 0 || descriptions.Load() != 1 {
 		t.Fatalf("bad resumed result: %s cleared=%t blocked=%t products=%d identities=%d descriptions=%d %v",
 			state, cleared, blocked, products, identities, descriptions.Load(), err)
+	}
+}
+
+
+func TestWB06CopyTaskAPIAndWorker(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	t.Cleanup(func() {
+		c, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		for _, sql := range []string{
+			"DELETE FROM app.meli_copy_tasks WHERE owner_user_id=$1::uuid",
+			"DELETE FROM app.own_products WHERE owner_user_id=$1::uuid",
+		} {
+			if _, err := db.Exec(c, sql, owner); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	in := CopyTaskInput{RequestID: "aa000000-0000-4000-8000-000000000005", StoreID: store, Site: "MLB", Logistic: "remote", ItemID: "MLB1"}
+	if _, err := s.StartCopyTask(ctx, owner, in); !errors.Is(err, ErrCopyTasksDisabled) {
+		t.Fatalf("default-off gate: %v", err)
+	}
+	if err := s.CheckCopyTaskSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.cfg.CopyTasksEnabled = true
+	var merchant string
+	if err := db.QueryRow(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '30 minutes'
+ WHERE id=$1::uuid RETURNING seller_id`, store).Scan(&merchant); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	entered := make(chan struct{}, 1)
+	var pause atomic.Bool
+	pause.Store(true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer synthetic_old_access" {
+			t.Error("unexpected copy request")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		switch r.URL.Path {
+		case "/marketplace/items/MLB1":
+			if pause.Load() {
+				select {
+				case entered <- struct{}{}:
+				default:
+				}
+				<-r.Context().Done()
+				return
+			}
+			fmt.Fprint(w, `{"id":"MLB1","site_id":"MLB","seller_id":987654,"user_logistic_type":"remote","cbt_item_id":"CBT1","title":"Source product","permalink":"https://produto.mercadolivre.com.br/MLB1"}`)
+		case "/marketplace/items/CBT1":
+			fmt.Fprintf(w, `{"id":"CBT1","site_id":"CBT","seller_id":%s,"category_id":"CBT123","variations":[],"pictures":[{"id":"one","secure_url":"https://http2.mlstatic.com/image.jpg"}]}`, merchant)
+		case "/marketplace/items/CBT1/migration_live_listing":
+			fmt.Fprint(w, `{"item_id":"CBT1","site_id":"CBT","migration_completed":null,"activation_completed":null,"new_items":[]}`)
+		case "/items/CBT1/marketplace_items":
+			fmt.Fprint(w, `{"item_id":"CBT1","marketplace_items":[{"item_id":"MLB1","site_id":"MLB"}]}`)
+		case "/marketplace/items/CBT1/description":
+			fmt.Fprint(w, `{"plain_text":"Source description"}`)
+		default:
+			t.Errorf("unexpected copy path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	s.apiURL, s.client = server.URL, server.Client()
+	s.importSourceRequests.interval = time.Nanosecond
+
+	// Two concurrent explicit retries of one request create one task.
+	var wg sync.WaitGroup
+	results := make(chan CopyTaskStatus, 2)
+	errs := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out, err := s.StartCopyTask(ctx, owner, in)
+			results <- out
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(results)
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var id string
+	for result := range results {
+		if result.State != "queued" || result.ID == "" || (id != "" && result.ID != id) {
+			t.Fatalf("not idempotent: %+v", result)
+		}
+		id = result.ID
+	}
+	if calls.Load() != 0 {
+		t.Fatal("enqueue contacted provider")
+	}
+	const stranger = "bb000000-0000-4000-8000-000000000001"
+	if _, err := s.GetCopyTask(ctx, stranger, id); !errors.Is(err, ErrCopyTaskNotFound) {
+		t.Fatalf("cross-owner status: %v", err)
+	}
+	if _, err := s.CancelCopyTask(ctx, stranger, id); !errors.Is(err, ErrCopyTaskNotFound) {
+		t.Fatalf("cross-owner cancellation: %v", err)
+	}
+	workerCtx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.RunCopyWorker(workerCtx, nil)
+	}()
+	defer stop()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("worker never contacted fixture")
+	}
+	// A second process cannot claim the active task.
+	if _, err := s.claimCopyTask(ctx); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("active lease reclaimed: %v", err)
+	}
+	stop()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("worker did not shut down")
+	}
+	var released bool
+	if err := db.QueryRow(ctx, `SELECT state='retry_wait' AND lease_token IS NULL AND lease_until IS NULL
+ FROM app.meli_copy_tasks WHERE id=$1::uuid`, id).Scan(&released); err != nil || !released {
+		t.Fatalf("shutdown did not release lease: %t %v", released, err)
+	}
+	pause.Store(false)
+	next, err := NewService(db, s.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.apiURL, next.client = server.URL, server.Client()
+	next.importSourceRequests.interval = time.Nanosecond
+	nextCtx, stopNext := context.WithCancel(ctx)
+	nextDone := make(chan struct{})
+	go func() {
+		defer close(nextDone)
+		next.RunCopyWorker(nextCtx, nil)
+	}()
+	defer func() {
+		stopNext()
+		<-nextDone
+	}()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		out, err := next.GetCopyTask(ctx, owner, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.State == "completed" {
+			if out.ProductID == nil || !out.PublicationBlocked || out.ImageCount != 1 || out.PendingImages != 1 {
+				t.Fatalf("invalid completed data-only status: %+v", out)
+			}
+			break
+		}
+		if out.State == "needs_review" || out.State == "cancelled" {
+			t.Fatalf("unexpected terminal state: %+v", out)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("restarted worker did not finish")
+		case <-ticker.C:
+		}
+	}
+	if _, err := next.CancelCopyTask(ctx, owner, id); !errors.Is(err, ErrCopyTaskTerminal) {
+		t.Fatalf("completed cancellation accepted: %v", err)
+	}
+	stopNext()
+	<-nextDone
+	in.RequestID = "aa000000-0000-4000-8000-000000000006"
+	out, err := next.StartCopyTask(ctx, owner, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		cancelled, err := next.CancelCopyTask(ctx, owner, out.ID)
+		if err != nil || cancelled.State != "cancelled" {
+			t.Fatalf("cancel replay: %+v %v", cancelled, err)
+		}
 	}
 }
