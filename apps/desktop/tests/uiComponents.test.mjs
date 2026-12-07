@@ -187,7 +187,7 @@ test("DS-04A badges carry text and all visual roles use existing semantic tokens
 test("DS-04A UI Lab is isolated from business modules and absent from production artifacts", () => {
   const lab = read("src/UILab.tsx");
   const imports = [...lab.matchAll(/from\s+"([^"]+)"|import\s+"([^"]+)"/g)].map(m => m[1] ?? m[2]);
-  assert.deepEqual(imports.sort(), ["./Icon", "./motion", "./motion.css", "./styles.css", "./ui", "./uiInteractions", "./uiLab.css", "react", "react-dom/client"].sort());
+  assert.deepEqual(imports.sort(), ["./DesktopSidebar", "./desktopShell.css", "./Icon", "./motion", "./motion.css", "./styles.css", "./ui", "./uiInteractions", "./uiLab.css", "react", "react-dom/client"].sort());
   assert.match(lab, /if \(import\.meta\.env\.DEV\) createRoot/);
   assert.doesNotMatch(lab, /\bfetch\s*\(|localStorage|sessionStorage|invoke\s*\(/);
   assert.doesNotMatch(read("src/main.tsx") + read("src/App.tsx"), /UILab|ui-lab/);
@@ -228,6 +228,7 @@ test("DS-04A UI Lab derives genuine none, mixed and all selection states", () =>
     if (name === "./Icon") return { default: () => null, iconNames: [] };
     if (name === "./motion") return { MotionValue: () => null };
     if (name === "./uiInteractions") return {};
+    if (name === "./DesktopSidebar") return {};
     if (name.endsWith(".css")) return {};
     return require(name);
   }, exports);
@@ -1016,6 +1017,9 @@ test("DS-05A sidebar remembers manual preference and temporarily compacts on nar
     win.innerWidth = 1000; media.matches = true;
     state.toggle();
     assert.deepEqual(writes, ["collapsed", "expanded"]);
+    state = render();
+    assert.equal(state.narrow, true, "stale wide toggle refreshes observed narrow state");
+    assert.equal(state.collapsed, true);
     state = resize(1000);
     assert.equal(state.collapsed, true);
     state = resize(1001);
@@ -1063,34 +1067,44 @@ test("DS-05A actual sidebar keeps navigation callbacks, accessible labels and fo
     onNavigate: id => actions.push(id), onAccount: () => actions.push("account"),
     onSettings: () => actions.push("settings"), onToggle: () => actions.push("toggle") };
   const render = overrides => api.default({ ...props, ...overrides });
+  const tooltips = tree => descendants(tree, n => n.type === interactions.Tooltip);
+  const buttons = tree => tooltips(tree).map(n => n.props.children({ ref: { current: null }, "aria-describedby": n.props.enabled === false ? undefined : "hint" }));
   let tree = render({});
-  const nav = descendants(tree, n => n.props.className === "desktop-nav-item");
+  assert.equal(tooltips(tree).length, 7);
+  assert.ok(tooltips(tree).slice(0, 5).every(n => n.props.enabled === false));
+  const nav = buttons(tree).filter(n => n.props.className === "desktop-nav-item");
+  assert.ok(buttons(tree).every(n => n.props.title === undefined));
   assert.deepEqual(nav.map(n => n.props["aria-label"]), ["运营中心", "工作台", "已刊登商品", "订单管理", "售后管理"]);
   assert.equal(nav.filter(n => n.props["aria-current"] === "page").length, 1);
   assert.equal(nav[3].props["aria-current"], "page");
   for (const n of nav) n.props.onClick();
-  descendants(tree, n => n.props.className === "desktop-profile")[0].props.onClick();
-  const settings = descendants(tree, n => n.props.className === "desktop-settings-icon")[0];
+  buttons(tree).find(n => n.props.className === "desktop-profile").props.onClick();
+  const settings = buttons(tree).find(n => n.props.className === "desktop-settings-icon");
   assert.equal(settings.props["aria-label"], "设置，有可用更新");
   settings.props.onClick();
-  assert.equal(descendants(tree, n => n.props.className === "desktop-update-dot").length, 1);
+  assert.equal(descendants(settings, n => n.props.className === "desktop-update-dot").length, 1);
   let toggle = descendants(tree, n => n.type === interactions.IconButton)[0];
-  assert.equal(toggle.props["aria-expanded"], true);
-  assert.equal(toggle.props.label, "折叠导航");
+  assert.equal(toggle.props["aria-pressed"], false);
+  assert.equal(toggle.props["aria-expanded"], undefined);
+  assert.equal(toggle.props.label, "紧凑导航");
+  assert.equal(toggle.props.tooltip, "折叠导航");
   toggle.props.onClick();
   assert.deepEqual(actions, ["operations", "collections", "published", "orders", "afterSales", "account", "settings", "toggle"]);
   tree = render({ collapsed: true, narrow: true, section: null, accountSelected: true });
   toggle = descendants(tree, n => n.type === interactions.IconButton)[0];
-  assert.equal(toggle.props["aria-expanded"], false);
+  assert.equal(toggle.props["aria-pressed"], true);
   assert.equal(toggle.props["aria-disabled"], true);
+  assert.equal(toggle.props.tooltip, "窄窗口自动折叠导航");
+  assert.ok(tooltips(tree).every(n => n.props.enabled !== false));
   toggle.props.onClick();
   assert.equal(actions.length, 8);
-  assert.equal(descendants(tree, n => n.props.className === "desktop-profile")[0].props["aria-current"], "page");
-  assert.equal(descendants(tree, n => n.props.className === "desktop-nav-item" && n.props["aria-current"] === "page").length, 0);
+  assert.equal(buttons(tree).find(n => n.props.className === "desktop-profile").props["aria-current"], "page");
+  assert.equal(buttons(tree).filter(n => n.props.className === "desktop-nav-item" && n.props["aria-current"] === "page").length, 0);
   tree = render({ collapsed: true });
   toggle = descendants(tree, n => n.type === interactions.IconButton)[0];
-  assert.equal(toggle.props.label, "展开导航");
-  assert.equal(toggle.props["aria-expanded"], false);
+  assert.equal(toggle.props.label, "紧凑导航");
+  assert.equal(toggle.props.tooltip, "展开导航");
+  assert.equal(toggle.props["aria-pressed"], true);
   toggle.props.onClick();
   assert.equal(actions.at(-1), "toggle");
 });
@@ -1103,7 +1117,14 @@ test("DS-05A shell layout preserves original business mounting and Ding anchorin
   assert.match(css, /\.desktop-content\s*\{[^}]*background:\s*var\(--ui-surface\)/);
   assert.match(css, /\.desktop-shell\[data-sidebar-collapsed="true"\] \.desktop-sidebar-footer\s*\{[^}]*flex-direction:\s*column/);
   assert.match(css, /--desktop-pane-start:\s*calc\(var\(--desktop-sidebar-width\) \+ 2 \* var\(--desktop-shell-gap\)\)/);
-  assert.match(app, /data-sidebar-collapsed=\{sidebar\.collapsed\}/);
+  assert.match(app, /data-sidebar-collapsed=\{sidebar\.collapsed\} data-window-narrow=\{sidebar\.narrow\}/);
+  assert.match(css, /\.desktop-shell\[data-window-narrow="true"\] \.desktop-content > \.main-content\s*\{[^}]*padding:\s*18px 14px 24px/);
+  assert.doesNotMatch(css, /@media\s*\(\s*max-width:\s*1000px/);
+  assert.match(css, /\.desktop-connection-alert\s*\{[^}]*var\(--desktop-pane-start, 0px\)/);
+  assert.match(css, /\.desktop-content > \.main-content\s*\{[^}]*border-radius:\s*inherit[^}]*background-clip:\s*padding-box/);
+  assert.doesNotMatch(css, /\.desktop-content\s*\{[^}]*\boverflow\s*:/);
+  assert.match(css, /\.desktop-sidebar-nav > \.una-tooltip-anchor\s*\{[^}]*width:\s*100%/);
+  assert.match(css, /\.desktop-shell\[data-sidebar-collapsed="true"\] \.desktop-sidebar-footer > \.una-tooltip-anchor\s*\{[^}]*width:\s*34px/);
   assert.match(app, /onNavigate=\{target => requestLeave\(\(\) => \{ setSettings\(false\); setSection\(target\); \}\)\}/);
   assert.match(app, /<div className="desktop-content">\s*<OperationFeedbackToaster sound=\{feedbackSound\} \/>\s*<ListingSyncMonitor \/>/);
   assert.doesNotMatch(app, /key=\{sidebar\.collapsed\}|key=\{sidebar\.narrow\}/);
@@ -1111,4 +1132,153 @@ test("DS-05A shell layout preserves original business mounting and Ding anchorin
   assert.equal(native.app.windows[0].minWidth, 780);
   assert.equal(native.app.windows[0].minHeight, 540);
   assert.notEqual(native.app.windows[0].decorations, false);
+});
+
+
+test("DS-05A media registration and cleanup failures degrade safely; partial listeners become inert", () => {
+  for (const mode of ["modern-add", "modern-partial", "legacy-add", "modern-remove", "legacy-remove", "resize-remove", "all-add"]) {
+    const life = lifecycle(), media = { matches: false };
+    const listeners = new Map(), writes = [];
+    const win = { innerWidth: 1200, matchMedia: () => media,
+      localStorage: { getItem: () => null, setItem: (key, value) => writes.push(value) } };
+    const register = kind => fn => {
+      listeners.set(fn, kind);
+      if (mode === "all-add" || mode === kind + "-add" || (kind === "modern" && mode === "modern-partial")) throw Error("register");
+    };
+    const remove = kind => fn => {
+      if (mode === kind + "-remove" || (kind === "modern" && mode === "modern-partial") || mode === "all-add") throw Error("remove");
+      listeners.delete(fn);
+    };
+    if (["modern-add","modern-partial","modern-remove","all-add"].includes(mode)) {
+      media.addEventListener = (_, fn) => register("modern")(fn);
+      media.removeEventListener = (_, fn) => remove("modern")(fn);
+    }
+    if (["modern-add","modern-partial","legacy-add","legacy-remove","all-add"].includes(mode)) {
+      media.addListener = register("legacy");
+      media.removeListener = remove("legacy");
+    }
+    win.addEventListener = (_, fn) => register("resize")(fn);
+    win.removeEventListener = (_, fn) => remove("resize")(fn);
+    const api = loadSidebar(life.react, win);
+    const render = () => life.render(() => api.useDesktopSidebar());
+    let state = render();
+    assert.equal(state.collapsed, false);
+    const observed = [...listeners];
+    win.innerWidth = 780; media.matches = true;
+    if (mode === "modern-partial") {
+      observed.find(([, kind]) => kind === "modern")[0]();
+      assert.equal(render().narrow, false, "partially registered modern callback is inert");
+    }
+    for (const [fn] of listeners) fn();
+    state = render();
+    assert.equal(state.narrow, mode !== "all-add", mode);
+    assert.deepEqual(writes, []);
+    // Even without any subscription, an attempted toggle rechecks width.
+    if (mode === "all-add") { state.toggle(); state = render(); assert.equal(state.narrow, true); }
+    assert.doesNotThrow(() => life.unmount());
+    win.innerWidth = 1200; media.matches = false;
+    for (const [fn] of observed) fn();
+    for (const [fn] of listeners) fn();
+    assert.equal(writes.length, 0);
+    // The harness permits reading state after unmount to prove stale callbacks
+    // did not write it; no new effects are scheduled with the same deps.
+    assert.equal(render().narrow, true, mode + " cleanup");
+  }
+});
+
+test("DS-05A optional shared Tooltip keeps anchor stable and releases disabled hint ownership", () => {
+  const life = lifecycle(), timers = new Map(), listeners = new Set();
+  let seq = 0;
+  const doc = { body: {}, addEventListener: (_, fn) => listeners.add(fn), removeEventListener: (_, fn) => listeners.delete(fn) };
+  const api = loadInteractions({ react: life.react, portal: node => node, globals: {
+    document: doc, setTimeout(fn, delay) { timers.set(++seq, { fn, delay }); return seq; }, clearTimeout(id) { timers.delete(id); },
+  } });
+  const render = enabled => life.render(() => api.Tooltip({ text: "导航", enabled, describedBy: "existing",
+    children: binding => h("button", { ...binding, "aria-label": "导航" }) }));
+  const anchor = tree => descendants(tree, n => n.props.className === "una-tooltip-anchor")[0];
+  const button = tree => descendants(tree, n => n.type === "button")[0];
+  const bubble = tree => descendants(tree, n => n.props.className === "una-tooltip-bubble")[0];
+  let tree = render(false);
+  const ref = button(tree).props.ref;
+  assert.equal(button(tree).props["aria-describedby"], "existing");
+  assert.equal(descendants(tree, n => n.props.role === "tooltip").length, 0);
+  anchor(tree).props.onFocus();
+  assert.equal(timers.size, 0);
+  tree = render(true);
+  assert.equal(button(tree).props.ref, ref);
+  assert.match(button(tree).props["aria-describedby"], /^existing /);
+  anchor(tree).props.onPointerEnter({ pointerType: "mouse" });
+  tree = render(true);
+  assert.equal(timers.size, 1);
+  assert.equal(listeners.size, 1);
+  // Disable during pending reveal.
+  tree = render(false); tree = render(false);
+  assert.equal(button(tree).props.ref, ref);
+  assert.equal(timers.size, 0);
+  assert.equal(listeners.size, 0);
+  assert.equal(button(tree).props["aria-describedby"], "existing");
+  tree = render(true);
+  anchor(tree).props.onPointerEnter({ pointerType: "mouse" });
+  render(true);
+  const [id, timer] = [...timers][0]; timers.delete(id); timer.fn();
+  tree = render(true);
+  assert.ok(bubble(tree));
+  const oldEscape = [...listeners][0];
+  tree = render(false); tree = render(false);
+  assert.equal(bubble(tree), undefined);
+  let prevented = false;
+  oldEscape({ key: "Escape", preventDefault() { prevented = true; }, stopPropagation() {} });
+  assert.equal(prevented, false);
+  assert.equal(listeners.size, 0);
+  life.unmount();
+});
+
+test("DS-05A UI Lab exercises real sidebar with isolated simulated width and draft state", () => {
+  const life = lifecycle(), api = loadSidebar({}, undefined);
+  const output = ts.transpileModule(read("src/UILab.tsx"), {
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText.replace("import.meta.env.DEV", "false");
+  const exports = {};
+  compileFunction(output, ["require", "exports"])(name => {
+    if (name === "react") return life.react;
+    if (name === "./ui") return ui;
+    if (name === "./DesktopSidebar") return api;
+    if (name === "./Icon") return { default: () => null, iconNames: [] };
+    if (name === "./motion") return { MotionValue: () => null };
+    if (name === "./uiInteractions") return interactions;
+    if (name.endsWith(".css")) return {};
+    return require(name);
+  }, exports);
+  const render = () => life.render(() => exports.ShellExamples());
+  const sidebar = tree => descendants(tree, n => n.type === api.default)[0].props;
+  const shell = tree => descendants(tree, n => n.props.className === "desktop-shell una-lab-shell-preview")[0].props;
+  const range = tree => descendants(tree, n => n.props.type === "range")[0].props;
+  const draft = tree => descendants(tree, n => n.type === ui.Field && n.props.label === "本地草稿")[0].props.children({ id: "draft" }).props;
+  let tree = render();
+  assert.equal(shell(tree).style.width, 1082);
+  assert.equal(sidebar(tree).collapsed, false);
+  draft(tree).onChange({ currentTarget: { value: "未保存标题" } });
+  sidebar(tree).onToggle(); tree = render();
+  assert.equal(sidebar(tree).collapsed, true);
+  range(tree).onChange({ currentTarget: { value: "1000" } }); tree = render();
+  assert.equal(shell(tree)["data-window-narrow"], true);
+  sidebar(tree).onToggle(); tree = render();
+  range(tree).onChange({ currentTarget: { value: "1001" } }); tree = render();
+  assert.equal(sidebar(tree).collapsed, true);
+  sidebar(tree).onToggle(); tree = render();
+  assert.equal(sidebar(tree).collapsed, false);
+  range(tree).onChange({ currentTarget: { value: "780" } }); tree = render();
+  assert.equal(sidebar(tree).collapsed, true);
+  range(tree).onChange({ currentTarget: { value: "1082" } }); tree = render();
+  assert.equal(sidebar(tree).collapsed, false);
+  sidebar(tree).onNavigate("orders"); tree = render();
+  assert.equal(sidebar(tree).section, "orders");
+  sidebar(tree).onAccount(); tree = render();
+  assert.equal(sidebar(tree).accountSelected, true);
+  sidebar(tree).onSettings(); tree = render();
+  assert.equal(sidebar(tree).settingsSelected, true);
+  assert.equal(draft(tree).value, "未保存标题");
+  const check = descendants(tree, n => n.type === ui.Checkbox && n.props.label === "长内容 / 吸顶")[0];
+  check.props.onChange({ currentTarget: { checked: true } }); tree = render();
+  assert.equal(descendants(tree, n => n.props.className === "una-lab-shell-long").length, 1);
 });
