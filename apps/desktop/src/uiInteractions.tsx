@@ -305,7 +305,10 @@ export function Dialog({ open, title, description, children, onRequestClose, clo
       try {
         if (target && node.contains(target) && !target.matches(":disabled, [hidden], [inert]") && !target.closest("[hidden], [inert]")) target.focus();
       } catch { /* Try the safe heading below. */ }
-      if (!target || document.activeElement !== target) titleRef.current?.focus();
+      if (!target || document.activeElement !== target) {
+        titleRef.current?.focus();
+        if (document.activeElement !== titleRef.current) throw new Error("safe modal focus unavailable");
+      }
     } catch {
       if (closeNative()) callbacks.current.onUnavailable();
       // An opening failure with an unclosable native modal must still retain
