@@ -84,10 +84,10 @@
 
 /* Native modal semantics stay in control. Exit is immediate because closing
    existing dialogs also clears sensitive detail state and returns focus. */
-dialog.orders-modal[open] {
+dialog.orders-modal[open], dialog.una-dialog[open] {
   animation: una-dialog-in var(--motion-modal) var(--motion-ease);
 }
-dialog.orders-modal[open]::backdrop {
+dialog.orders-modal[open]::backdrop, dialog.una-dialog[open]::backdrop {
   animation: una-feedback-in var(--motion-standard) var(--motion-ease);
 }
 @keyframes una-dialog-in {
