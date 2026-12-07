@@ -197,13 +197,13 @@ export function ShellExamples() {
           onNavigate={id => { setSection(id); setPage("business"); }}
           onAccount={() => setPage("account")} onSettings={() => setPage("settings")}/>
         <div className="desktop-content">
-          <main className="main-content">
+          <div className="main-content">
             <h2>{label}</h2>
             <Field label="本地草稿">{binding => <Input {...binding} value={draft} onChange={e => setDraft(e.currentTarget.value)}/>}</Field>
             <p>仅验证真实侧栏、选中态、边距、折叠提示与草稿保留。</p>
             {longContent && <div className="una-lab-shell-long">{Array.from({length: 20}, (_, i) =>
               <p key={i}>虚构商品 {i + 1}</p>)}</div>}
-          </main>
+          </div>
         </div>
       </div>
     </div>
