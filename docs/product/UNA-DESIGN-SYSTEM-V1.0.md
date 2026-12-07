@@ -100,6 +100,8 @@ P0 公共基础：Button、IconButton、Input、NumberInput、Field、Select、C
 
 UNA UI Lab：开发环境 React/Vite 轻量预览，展示 Token、各控件尺寸/状态、焦点、错误、禁用、窄容器和动效；仅用虚构数据，不连接生产、不进入正式导航、不默认安装完整 Storybook。公共组件只负责展示与交互，由业务层提供状态/回调；不调用平台API、不计算利润。
 
+DS-04A：先落地 `src/ui.tsx` 的 Button、Field、Input、NumberInput、Select、Checkbox、Switch、Badge；共享 `ui.css` 只消费现有语义Token和动效，不新增主题、依赖或业务状态。Button默认type=button，loading原生禁用并保留文本宽度/可访问名称；Field显式绑定label/id/required/error/hint，数值输入保留原生字符串与约束，不做舍入/推断；Checkbox混合态设置真实indeterminate属性，Switch保留原生复选语义。账号设置按钮作为首个真实调用迁移，事件/禁用/提交合同不变。`npm run dev` 后访问本地 `/ui-lab.html`，独立开发入口与预览样式不进入正式构建，CI检查产物排除；只使用本地虚构状态。DS-04B 继续 IconButton/Tooltip、Tabs、Dialog 的键盘/焦点交互；P1 按实际业务页面逐项抽取，本轮不宣称DS-04全量完成。真实键盘/IME/DPI/WebView验收仍待DS-09。
+
 ## 5. 商品工作台及其他业务页面
 
 采集箱/产品箱/同款组业务边界保持，基础信息、商品图片、SKU 三 Tab；AI 就近出现在字段，不增加永久主 Tab。采集箱去冗余描述展示不删除来源事实；支持多选移入产品箱/删除，图片墙随分栏变化。产品箱筛选全部/可刊登/缺必填/已刊登，批量刊登、库存、导出沿原业务授权。跨店导入仍为一次性独立 OwnProduct，来源不可覆盖、重复导入保护、统一加入时间不随编辑变化。
