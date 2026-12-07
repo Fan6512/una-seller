@@ -327,7 +327,6 @@ func TestWB06CopyTaskPersistedRetryAndRecovery(t *testing.T) {
 	}
 }
 
-
 func TestWB06CopyTaskAPIAndWorker(t *testing.T) {
 	s, db, owner, store := setupRefreshTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
