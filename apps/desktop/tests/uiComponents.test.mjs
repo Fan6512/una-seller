@@ -665,9 +665,7 @@ test("DS-04B Tooltip active DOM lifecycle tracks movement, viewport, portal, cle
   assert.equal(prevented, 1, "stale listener cannot consume second Escape");
   clean();
 
-  // Release the previous activation and verify a dialog host and close.
-  anchor(tree).props.onPointerLeave();
-  render();
+  // The gap has no later pointerleave event. Re-enter directly.
   inDialog = true;
   tree = show();
   assert.equal(portals.at(-1), dialog);
@@ -784,5 +782,166 @@ test("DS-04B Dialog distinguishes failed open, failed focus and failed native cl
       assert.equal(doc.activeElement, trigger);
       assert.equal(failures.length, 1);
     }
+  }
+});
+
+
+// Use one module instance for both Tooltip owners, like the actual desktop
+// bundle. The hand-written hook lifecycle remains a model, not a React DOM test.
+function tooltipActivationFixture() {
+  const timers = new Map(), listeners = new Set();
+  let seq = 0, current;
+  const doc = { body: {},
+    addEventListener(type, fn, capture) { assert.equal(type, "keydown"); assert.equal(capture, true); listeners.add(fn); },
+    removeEventListener(type, fn, capture) { assert.equal(type, "keydown"); assert.equal(capture, true); listeners.delete(fn); } };
+  const react = Object.fromEntries(["useId", "useRef", "useState", "useLayoutEffect", "useEffect"]
+    .map(name => [name, (...args) => current.react[name](...args)]));
+  const api = loadInteractions({ react, portal: node => node,
+    globals: { document: doc,
+      setTimeout(fn, delay) { timers.set(++seq, { fn, delay }); return seq; },
+      clearTimeout(id) { timers.delete(id); } } });
+  function instance(text) {
+    const life = lifecycle();
+    let tree;
+    const render = () => {
+      current = life;
+      tree = life.render(() => api.Tooltip({ text, children: binding => h("button", binding, text) }));
+      return tree;
+    };
+    render();
+    return {
+      render,
+      unmount() { life.unmount(); },
+      anchor: () => descendants(tree, n => n.props.className === "una-tooltip-anchor")[0].props,
+      bubble: () => descendants(tree, n => n.props.className === "una-tooltip-bubble")[0],
+    };
+  }
+  function tick(delay) {
+    const due = [...timers.entries()].filter(([, item]) => item.delay === delay);
+    assert.equal(due.length, 1, "expected exactly one " + delay + "ms timer");
+    const [id, item] = due[0];
+    timers.delete(id); item.fn();
+  }
+  function escape() {
+    let prevented = 0, stopped = 0;
+    const event = { key: "Escape", isComposing: false, defaultPrevented: false,
+      preventDefault() { prevented++; this.defaultPrevented = true; },
+      stopPropagation() { stopped++; } };
+    for (const listener of [...listeners]) listener(event);
+    return { prevented, stopped };
+  }
+  return { instance, tick, escape, timers, listeners };
+}
+
+test("DS-04B Tooltip Escape in bridge or portal allows first fresh hover and focus", () => {
+  for (const mode of ["gap", "bubble"]) {
+    for (const nextActivation of ["hover", "focus"]) {
+      const f = tooltipActivationFixture(), tip = f.instance(mode);
+      tip.anchor().onPointerEnter({ pointerType: "mouse" });
+      tip.render(); f.tick(400); tip.render();
+      assert.ok(tip.bubble());
+      tip.anchor().onPointerLeave();
+      if (mode === "bubble") tip.bubble().props.onPointerEnter();
+      assert.deepEqual(f.escape(), { prevented: 1, stopped: 1 });
+      tip.render();
+      assert.equal(tip.bubble(), undefined);
+      assert.equal(f.timers.size, 0);
+      assert.deepEqual(f.escape(), { prevented: 0, stopped: 0 });
+      // No artificial leave after the removed portal/gap. The first real
+      // new activation must show, not the second one.
+      if (nextActivation === "hover") tip.anchor().onPointerEnter({ pointerType: "mouse" });
+      else tip.anchor().onFocus();
+      tip.render();
+      f.tick(400); tip.render();
+      assert.ok(tip.bubble(), mode + "/" + nextActivation);
+      tip.unmount();
+      assert.equal(f.listeners.size, 0);
+      assert.equal(f.timers.size, 0);
+    }
+  }
+});
+
+test("DS-04B Tooltip Escape suppresses a continuous anchor hover or focus until it ends", () => {
+  for (const mode of ["hover", "focus", "both"]) {
+    const f = tooltipActivationFixture(), tip = f.instance(mode);
+    if (mode !== "focus") tip.anchor().onPointerEnter({ pointerType: "mouse" });
+    if (mode !== "hover") tip.anchor().onFocus();
+    tip.render(); f.tick(400); tip.render();
+    assert.ok(tip.bubble());
+    assert.deepEqual(f.escape(), { prevented: 1, stopped: 1 });
+    tip.render();
+    assert.equal(tip.bubble(), undefined);
+    assert.equal(f.timers.size, 0);
+    // Repeated focus/hover notifications without ending the same activation
+    // must not restart a tooltip after Escape.
+    if (mode !== "focus") tip.anchor().onPointerEnter({ pointerType: "mouse" });
+    if (mode !== "hover") tip.anchor().onFocus();
+    tip.render();
+    assert.equal(f.timers.size, 0);
+    assert.equal(tip.bubble(), undefined);
+    assert.deepEqual(f.escape(), { prevented: 0, stopped: 0 });
+    if (mode === "both") {
+      tip.anchor().onPointerLeave();
+      tip.anchor().onPointerEnter({ pointerType: "mouse" });
+      tip.render();
+      assert.equal(f.timers.size, 0, "focus remains within dismissed activation");
+    }
+    if (mode !== "focus") tip.anchor().onPointerLeave();
+    if (mode !== "hover") tip.anchor().onBlur();
+    tip.render();
+    if (mode === "focus") tip.anchor().onFocus();
+    else tip.anchor().onPointerEnter({ pointerType: "mouse" });
+    tip.render(); f.tick(400); tip.render();
+    assert.ok(tip.bubble());
+    tip.unmount();
+    assert.equal(f.listeners.size, 0);
+    assert.equal(f.timers.size, 0);
+  }
+});
+
+test("DS-04B Tooltip single owner survives superseded instance cleanup", () => {
+  for (const phase of ["pending", "visible", "gap", "bubble"]) {
+    const f = tooltipActivationFixture(), a = f.instance("A"), b = f.instance("B");
+    a.anchor().onPointerEnter({ pointerType: "mouse" });
+    a.render();
+    if (phase !== "pending") {
+      f.tick(400); a.render();
+      assert.ok(a.bubble());
+    }
+    if (phase === "gap" || phase === "bubble") a.anchor().onPointerLeave();
+    if (phase === "bubble") a.bubble().props.onPointerEnter();
+    b.anchor().onFocus();
+    b.render(); a.render();
+    assert.equal(a.bubble(), undefined);
+    assert.equal(f.timers.size, 1, "only B reveal remains");
+    assert.equal(f.listeners.size, 1, "only B consumes Escape");
+    f.tick(400); b.render();
+    assert.ok(b.bubble());
+    if (phase === "gap" || phase === "bubble") {
+      // Superseding a portal-only activation must not leave a stale dismiss
+      // flag on A. The first new hover transfers ownership back to A.
+      a.anchor().onPointerEnter({ pointerType: "mouse" });
+      a.render(); b.render();
+      assert.equal(b.bubble(), undefined);
+      f.tick(400); a.render();
+      assert.ok(a.bubble());
+      b.unmount();
+      assert.equal(f.listeners.size, 1);
+      assert.deepEqual(f.escape(), { prevented: 1, stopped: 1 });
+      a.render();
+      assert.equal(a.bubble(), undefined);
+      a.unmount();
+    } else {
+      // A's delayed cleanup must not release B's owner or cancel B's Escape.
+      a.unmount();
+      assert.equal(f.listeners.size, 1);
+      assert.ok(b.bubble());
+      assert.deepEqual(f.escape(), { prevented: 1, stopped: 1 });
+      b.render();
+      assert.equal(b.bubble(), undefined);
+      b.unmount();
+    }
+    assert.equal(f.listeners.size, 0);
+    assert.equal(f.timers.size, 0);
   }
 });
