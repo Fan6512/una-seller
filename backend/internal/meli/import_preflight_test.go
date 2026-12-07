@@ -111,6 +111,15 @@ func TestWB06PreparedCommitRechecksAuthorization(t *testing.T) {
 	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET marketplaces=$2::jsonb WHERE id=$1::uuid`, store, string(row.marketsJSON)); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET status='reauth_required' WHERE id=$1::uuid`, store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.commitPreparedImportIdentity(ctx, p, create); !errors.Is(err, ErrListingAuthorizationChanged) || calls != 0 {
+		t.Fatalf("reauth-required store wrote product: %v calls=%d", err, calls)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET status='connected' WHERE id=$1::uuid`, store); err != nil {
+		t.Fatal(err)
+	}
 	result, err := s.commitPreparedImportIdentity(ctx, p, create)
 	if err != nil || !result.created || calls != 1 {
 		t.Fatalf("verified candidate failed: %+v %v calls=%d", result, err, calls)

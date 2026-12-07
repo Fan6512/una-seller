@@ -37,6 +37,7 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 		{name: "foreign historical family", mode: "foreign", selected: "MLB11", wantReads: 2, wantErr: ErrImportMigrationPending},
 		{name: "authorization changes during history", mode: "auth", selected: "MLB11", wantReads: 2, wantErr: ErrListingAuthorizationChanged},
 		{name: "migration not started", mode: "notStarted", selected: "MLB11", wantMembers: 2, wantReads: 1},
+		{name: "history exceeds synchronous lower bound", mode: "historyOverflow", selected: "MLB11", wantReads: 1, wantErr: ErrImportHistoryBatchRequired},
 		{name: "migration 400", selected: "MLB11", wantReads: 1, remoteStatus: 400},
 		{name: "migration 401", selected: "MLB11", wantReads: 1, remoteStatus: 401},
 		{name: "migration 404", selected: "MLB11", wantReads: 1, remoteStatus: 404},
@@ -63,11 +64,21 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 			create := func(ctx context.Context, tx pgx.Tx, id string) error {
 				return tx.QueryRow(ctx, `INSERT INTO app.own_products
  (id,owner_user_id,source_platform,source_site,source_url,source_title,title,revision)
- VALUES ($2::uuid,$1::uuid,'mercadolibre','MLB','https://example.invalid/history','source','edited',7) RETURNING created_at`, owner, id).Scan(&added)
+ VALUES ($2::uuid,$1::uuid,'mercadolibre','MLB','https://example.invalid/history/'||$2::uuid::text,'source','edited',7) RETURNING created_at`, owner, id).Scan(&added)
 			}
 			first, err := s.commitImportIdentity(ctx, owner, store, legacy, nil, create)
 			if err != nil || !first.created {
 				t.Fatalf("seed history: %+v %v", first, err)
+			}
+			if tc.mode == "historyOverflow" {
+				for i := 0; i < maxImportSourceCalls/2-1; i++ {
+					root := fmt.Sprintf("CBT%d", 1000+i)
+					alias := fmt.Sprintf("MLB%d", 1000+i)
+					seed, err := s.commitImportIdentity(ctx, owner, store, wb06LegacySource(owner, merchant, root, alias), nil, create)
+					if err != nil || !seed.created {
+						t.Fatalf("seed additional root %s: %+v %v", root, seed, err)
+					}
+				}
 			}
 			var reads, calls, migrationCalls atomic.Int32
 			removed := func(n string) bool {
@@ -180,6 +191,9 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 				return
 			}
 			if tc.wantErr != nil {
+				if tc.mode == "historyOverflow" && migrationCalls.Load() != 0 {
+					t.Fatalf("oversized root set reached historical GETs: %d", migrationCalls.Load())
+				}
 				if p != nil || !errors.Is(err, tc.wantErr) {
 					t.Fatalf("expected %v, got %v candidate=%v", tc.wantErr, err, p != nil)
 				}

@@ -186,15 +186,24 @@ func (s *Service) readImportPreflightRound(ctx context.Context, owner, merchant 
 		if err != nil {
 			return ImportSource{}, nil, err
 		}
+		// Distinguish exhaustion during historical reconciliation from a
+		// selected source that itself cannot fit the synchronous budget.
+		historyGet := func(path string, target any) error {
+			err := get(path, target)
+			if errors.Is(err, ErrImportSourceBudgetExceeded) {
+				return ErrImportHistoryBatchRequired
+			}
+			return err
+		}
 		for _, root := range roots {
 			var parent ImportSourceItem
-			if err := get("/marketplace/items/"+root+"?include_attributes=all", &parent); err != nil {
+			if err := historyGet("/marketplace/items/"+root+"?include_attributes=all", &parent); err != nil {
 				return ImportSource{}, nil, err
 			}
 			if parent.ID != root || parent.Site != "CBT" || parent.Seller.String() != merchant {
 				return ImportSource{}, nil, ErrListingIdentity
 			}
-			migration, err := readImportMigration(parent, get)
+			migration, err := readImportMigration(parent, historyGet)
 			if err != nil {
 				return ImportSource{}, nil, err
 			}
@@ -205,7 +214,7 @@ func (s *Service) readImportPreflightRound(ctx context.Context, owner, merchant 
 				checks[root] = importLegacyCheck{notStarted: true}
 				continue
 			}
-			migrated, err := resolveMigratedImport(owner, merchant, markets, scope, *migration, get)
+			migrated, err := resolveMigratedImport(owner, merchant, markets, scope, *migration, historyGet)
 			if err != nil {
 				return ImportSource{}, nil, err
 			}

@@ -14,8 +14,9 @@ import (
 )
 
 var (
-	ErrImportIdentityConflict = errors.New("import identities resolve to conflicting products or variants")
-	ErrImportHistoryRequired  = errors.New("complete current Legacy reconciliation required")
+	ErrImportIdentityConflict     = errors.New("import identities resolve to conflicting products or variants")
+	ErrImportHistoryRequired      = errors.New("complete current Legacy reconciliation required")
+	ErrImportHistoryBatchRequired = errors.New("Legacy history exceeds synchronous import budget; batch reconciliation required")
 )
 
 var (
@@ -53,7 +54,7 @@ func unresolvedImportRoots(ctx context.Context, q interface {
  AND NOT EXISTS (SELECT 1 FROM app.meli_import_identities f
  WHERE f.owner_user_id=l.owner_user_id AND f.merchant_id=l.merchant_id
  AND f.own_product_id=l.own_product_id AND f.identity_kind='family')
- ORDER BY l.identity_value`, owner, merchant)
+ ORDER BY l.identity_value LIMIT $3`, owner, merchant, maxImportSourceCalls/2)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +67,15 @@ func unresolvedImportRoots(ctx context.Context, q interface {
 		}
 		roots = append(roots, root)
 	}
-	return roots, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Each unresolved root requires at least two GETs, in addition to the
+	// selected source. Never treat a truncated result as complete evidence.
+	if len(roots) >= maxImportSourceCalls/2 {
+		return nil, ErrImportHistoryBatchRequired
+	}
+	return roots, nil
 }
 
 func importSourceClaims(source ImportSource) ([]importIdentityClaim, error) {
@@ -462,14 +471,16 @@ func (s *Service) commitImportIdentityChecked(ctx context.Context, owner, store 
 	var row tokenSnapshot
 	err = tx.QueryRow(ctx, `SELECT seller_id,status,access_token_ciphertext,access_token_expires_at,marketplaces,marketplaces_status
  FROM app.meli_store_connections
- WHERE id=$1::uuid AND owner_user_id=$2::uuid AND status='connected'
- AND marketplaces_status='verified' AND access_token_expires_at > clock_timestamp()
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid
  FOR UPDATE`, store, owner).Scan(&row.sellerID, &row.status, &row.accessCipher, &row.expires, &row.marketsJSON, &row.marketsStatus)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && row.sellerID != source.Key.Merchant) {
 		return importIdentityResult{}, ErrStoreNotFound
 	}
 	if err != nil {
 		return importIdentityResult{}, err
+	}
+	if row.status != "connected" || row.marketsStatus != "verified" || row.expires == nil || !row.expires.After(time.Now()) {
+		return importIdentityResult{}, ErrListingAuthorizationChanged
 	}
 	if err := verify(row); err != nil {
 		return importIdentityResult{}, err
