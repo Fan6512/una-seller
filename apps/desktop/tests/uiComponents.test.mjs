@@ -187,7 +187,7 @@ test("DS-04A badges carry text and all visual roles use existing semantic tokens
 test("DS-04A UI Lab is isolated from business modules and absent from production artifacts", () => {
   const lab = read("src/UILab.tsx");
   const imports = [...lab.matchAll(/from\s+"([^"]+)"|import\s+"([^"]+)"/g)].map(m => m[1] ?? m[2]);
-  assert.deepEqual(imports.sort(), ["./Icon", "./motion", "./motion.css", "./styles.css", "./ui", "./uiLab.css", "react", "react-dom/client"].sort());
+  assert.deepEqual(imports.sort(), ["./Icon", "./motion", "./motion.css", "./styles.css", "./ui", "./uiInteractions", "./uiLab.css", "react", "react-dom/client"].sort());
   assert.match(lab, /if \(import\.meta\.env\.DEV\) createRoot/);
   assert.doesNotMatch(lab, /\bfetch\s*\(|localStorage|sessionStorage|invoke\s*\(/);
   assert.doesNotMatch(read("src/main.tsx") + read("src/App.tsx"), /UILab|ui-lab/);
@@ -227,6 +227,7 @@ test("DS-04A UI Lab derives genuine none, mixed and all selection states", () =>
     if (name === "./ui") return ui;
     if (name === "./Icon") return { default: () => null, iconNames: [] };
     if (name === "./motion") return { MotionValue: () => null };
+    if (name === "./uiInteractions") return {};
     if (name.endsWith(".css")) return {};
     return require(name);
   }, exports);
