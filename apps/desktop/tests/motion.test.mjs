@@ -51,7 +51,7 @@ test("Ding is anchored to the responsive desktop content pane rather than the re
 // claiming browser rendering or accessibility acceptance.
 const visualStyles = ["styles.css", "desktopShell.css", "workbench.css", "orders.css",
   "publishedListings.css", "operations.css", "accountSettings.css",
-  "titleModeSettings.css", "productPricing.css", "motion.css"];
+  "titleModeSettings.css", "productPricing.css", "listingEditorTabs.css", "motion.css"];
 const rootTokens = () => new Map([...read("styles.css").matchAll(/(--ui-[\w-]+):\s*([^;]+);/g)]
   .map(([, name, value]) => [name, value.trim()]));
 function luminance(hex) {
@@ -85,8 +85,9 @@ test("DS-03A uses one light-first semantic token source and separates actions fr
 test("DS-03A candidate text and control colors meet static contrast targets", () => {
   const tokens = rootTokens();
   const pairs = [
-    ["text", "surface"], ["muted", "surface"], ["muted", "elevated"],
-    ["accent-text", "selection"], ["on-primary", "primary"], ["on-primary", "primary-hover"],
+    ["text", "surface"], ["muted", "surface"], ["muted", "elevated"], ["muted", "canvas"],
+    ["neutral", "navigation"], ["neutral", "hover"], ["accent-text", "surface"],
+    ["accent-text", "selection"], ["on-primary", "primary"], ["on-primary", "primary-hover"], ["on-primary", "primary-pressed"],
     ["disabled-text", "disabled-bg"], ["on-primary", "warning"],
     ...["success", "progress", "warning", "danger", "neutral", "ai"].map(role => [role, role + "-bg"]),
   ];
@@ -110,6 +111,7 @@ test("DS-03A existing primary actions, order filters and focus use their semanti
   assert.match(read("orders.css"), /--order-primary:\s*var\(--ui-primary\)/);
   assert.match(read("orders.css"), /\.orders-tabs button\[aria-pressed="true"\]\s*\{[^}]*color:\s*var\(--ui-accent-text\)/);
   assert.match(read("desktopShell.css"), /\.desktop-alert-action\s*\{[^}]*background:\s*var\(--ui-primary\)/);
+  assert.match(read("listingEditorTabs.css"), /\.listing-editor-tabs button\[aria-selected="true"\]\s*\{[^}]*color:\s*var\(--ui-accent-text\)/);
   assert.match(read("accountSettings.css"), /outline:\s*2px solid var\(--ui-focus\)/);
   assert.match(read("styles.css"), /select:focus-visible,\s*textarea:focus-visible/);
 });
@@ -121,6 +123,8 @@ test("DS-02 tracked desktop inventory evidence in repository CI", { skip: proces
   assert.ok(paths.includes("apps/desktop/src/main.tsx"));
   assert.ok(paths.includes("apps/desktop/src-tauri/tauri.conf.json"));
   assert.equal(new Set(paths).size, paths.length);
+  assert.deepEqual(paths.filter(path => path.startsWith("apps/desktop/src/") && path.endsWith(".css")),
+    visualStyles.map(file => "apps/desktop/src/" + file).sort(), "tracked CSS must be covered by the visual contract test");
   // No file contents or environment values; the tracked path manifest is
   // evidence for the audit denominator, not proof of individual review.
   console.log("DS02_TRACKED_DESKTOP_COUNT=" + paths.length);
