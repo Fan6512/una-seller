@@ -81,6 +81,15 @@ func TestWB06CopyTaskAtomicInsert(t *testing.T) {
 	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.own_products WHERE owner_user_id=$1::uuid`, owner).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("partial product leaked: %d %v", count, err)
 	}
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.media_refs WHERE owner_user_id=$1::uuid`, owner).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("partial image refs leaked: %d %v", count, err)
+	}
+	duplicate := candidate
+	duplicate.Images = append([]importImageSlot{}, candidate.Images...)
+	duplicate.Images = append(duplicate.Images, duplicate.Images[0])
+	if _, err := s.completeCopyTask(ctx, c, row, duplicate); !errors.Is(err, ErrImportConversionReview) {
+		t.Fatalf("duplicate slot accepted: %v", err)
+	}
 	// Projection is used by value but its variant slice is mutable; rebuild
 	// it after the failed attempt, as a fresh worker would.
 	candidate, err = projectImportProduct(source)
@@ -121,6 +130,18 @@ func TestWB06CopyTaskAtomicInsert(t *testing.T) {
 		slots[1].VariantID != f.Variants[0].ID || slots[2].VariantID != f.Variants[1].ID {
 		t.Fatalf("invalid atomic result: %s %t %+v %+v", state, blocked, slots, f)
 	}
+	for _, slot := range slots {
+		var state, url string
+		var unassigned bool
+		if err := db.QueryRow(ctx, `SELECT state,source_url,asset_id IS NULL FROM app.media_refs
+ WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid AND variant_key=$3 AND position=$4`,
+			owner, product, slot.VariantID, slot.Position).Scan(&state, &url, &unassigned); err != nil || state != "pending" || url != slot.URL || !unassigned {
+			t.Fatalf("image handoff not pending: %+v %s %t %v", slot, state, unassigned, err)
+		}
+	}
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.media_refs WHERE owner_user_id=$1::uuid`, owner).Scan(&count); err != nil || count != len(slots) {
+		t.Fatalf("unexpected refs: %d %v", count, err)
+	}
 	again, err = s.enqueueCopyTask(ctx, owner, store, request, scope, "MLB12")
 	if err != nil || again.ProductID == nil || *again.ProductID != product || again.State != "completed" {
 		t.Fatalf("completed replay: %+v %v", again, err)
@@ -145,6 +166,34 @@ func TestWB06CopyTaskAtomicInsert(t *testing.T) {
 	}
 	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.own_products WHERE owner_user_id=$1::uuid`, owner).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("unexpected products: %d %v", count, err)
+	}
+	third, err := s.enqueueCopyTask(ctx, owner, store, "aa000000-0000-4000-8000-000000000004", scope, "MLB12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c3, err := s.claimCopyTask(ctx)
+	if err != nil || c3.ID != third.ID {
+		t.Fatalf("third claim: %+v %v", c3, err)
+	}
+	missing, err := projectImportProduct(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing.Images[0].URL = ""
+	missing.Review = append(missing.Review, importConversionIssue{Code: "image_url_missing", Field: "pictures", Variant: -1})
+	product3, err := s.completeCopyTask(ctx, c3, row, missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var missingPlan, missingReview bool
+	if err := db.QueryRow(ctx, `SELECT publication_blocked,
+ EXISTS (SELECT 1 FROM jsonb_array_elements(image_plan) AS x WHERE x->>'URL'=''),
+ EXISTS (SELECT 1 FROM jsonb_array_elements(review) AS x WHERE x->>'Code'='image_url_missing')
+ FROM app.meli_copy_tasks WHERE id=$1::uuid`, third.ID).Scan(&blocked, &missingPlan, &missingReview); err != nil || !blocked || !missingPlan || !missingReview {
+		t.Fatalf("unresolved slot lost: %t %t %t %v", blocked, missingPlan, missingReview, err)
+	}
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.media_refs WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid`, owner, product3).Scan(&count); err != nil || count != len(missing.Images)-1 {
+		t.Fatalf("unresolved slot fabricated as ref: %d %v", count, err)
 	}
 }
 

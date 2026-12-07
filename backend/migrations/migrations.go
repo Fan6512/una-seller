@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -116,161 +117,182 @@ var listingCursorLifecycleSQL string
 //go:embed 0036_finance_image_evidence.sql
 var financeImageEvidenceSQL string
 
+//go:embed 0038_media_assets.sql
+var mediaAssetsSQL string
+
 //go:embed 0039_wb06_copy_tasks.sql
 var wb06CopyTasksSQL string
 
+// One database-wide session lock serializes all cooperating migration runners.
+const migrationLockKey int64 = 0x554e415f4d494752
+
 // Apply is explicit (the API never migrates automatically). The SQL is idempotent.
 func Apply(ctx context.Context, db *pgxpool.Pool) error {
-	conn, err := db.Acquire(ctx)
+	pooled, err := db.Acquire(ctx)
 	if err != nil {
 		return err
 	}
-	defer conn.Release()
-	_, err = conn.Conn().PgConn().Exec(ctx, initialSQL).ReadAll()
+	// Do not return a session carrying an advisory lock (or uncertain lock
+	// acquisition after cancellation) to the pool. Closing this dedicated
+	// physical connection releases the lock on success and every failure path.
+	conn := pooled.Hijack()
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = conn.Close(closeCtx)
+	}()
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1::bigint)", migrationLockKey); err != nil {
+		return fmt.Errorf("acquire migration lock: %w", err)
+	}
+	_, err = conn.PgConn().Exec(ctx, initialSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply source-collection schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, meliOauthSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, meliOauthSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply Mercado Libre OAuth schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, publishedListingsSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, publishedListingsSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply published listings schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, ordersSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, ordersSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply orders schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, orderPurchasesSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, orderPurchasesSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply order purchases schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, orderDispatchSLASQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, orderDispatchSLASQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply order dispatch SLA schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, collectionWorkingDraftSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, collectionWorkingDraftSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply collection working draft schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, ownProductsSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, ownProductsSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply own product-box schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, listingEditorFieldsSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, listingEditorFieldsSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply listing editor fields schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, orderShipmentSnapshotSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, orderShipmentSnapshotSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply order shipment snapshot schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, userServiceCredentialsSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, userServiceCredentialsSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply user service credentials schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, cbtC0EvidenceSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, cbtC0EvidenceSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply CBT C0 evidence schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, orderBillingSnapshotSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, orderBillingSnapshotSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply order billing snapshot schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, notificationInboxSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, notificationInboxSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply notification inbox schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, orderReadCoordinationSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, orderReadCoordinationSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply order read coordination schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, customerNotificationSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, customerNotificationSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply customer notification schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, statusNotificationSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, statusNotificationSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply status notification schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, compensationSourceSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, compensationSourceSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply compensation source schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, orderDiscoverySQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, orderDiscoverySQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply order discovery schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, missedFeedReplaySQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, missedFeedReplaySQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply missed feed replay schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, cbtPublicationSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, cbtPublicationSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply CBT publication schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, cbtPublicationRecoverySQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, cbtPublicationRecoverySQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply CBT publication recovery schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, dailyUSDCNYRatesSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, dailyUSDCNYRatesSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply daily USD/CNY reference rates schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, orderExpectedProfitSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, orderExpectedProfitSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply order expected profit schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, orderBillingEstimatesSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, orderBillingEstimatesSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply order billing estimate schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, orderProfitSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, orderProfitSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply order profit schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, claimResponsibilitySQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, claimResponsibilitySQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply claim responsibility schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, listingTasksSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, listingTasksSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply durable listing task schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, listingSyncRunsSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, listingSyncRunsSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply all-site listing initialization schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, billingEstimateResetSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, billingEstimateResetSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("reset legacy FIN-02A Billing estimates: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, userProductPricingSettingsSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, userProductPricingSettingsSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply user product pricing settings schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, productGroupsSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, productGroupsSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply product groups schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, ownProductCreatedAtFilterSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, ownProductCreatedAtFilterSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply own product added-time index: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, wb06ImportIdentitiesSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, wb06ImportIdentitiesSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply WB-06 import identities: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, listingCursorLifecycleSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, listingCursorLifecycleSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply listing cursor lifecycle schema: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, financeImageEvidenceSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, financeImageEvidenceSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("migrate finance image-independent evidence: %w", err)
 	}
-	_, err = conn.Conn().PgConn().Exec(ctx, wb06CopyTasksSQL).ReadAll()
+	_, err = conn.PgConn().Exec(ctx, mediaAssetsSQL).ReadAll()
+	if err != nil {
+		return fmt.Errorf("apply independent media assets: %w", err)
+	}
+	_, err = conn.PgConn().Exec(ctx, wb06CopyTasksSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply WB-06 copy task schema: %w", err)
 	}

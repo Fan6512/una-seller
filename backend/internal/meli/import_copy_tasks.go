@@ -113,7 +113,8 @@ func lockCopyLease(ctx context.Context, tx pgx.Tx, c copyTask) error {
 }
 
 // The result and ordered image handoff are committed with the new product.
-// Until #197 integration, the task-owned plan is NOT a ready media reference.
+// Nonempty, syntactically valid source URLs also get pending media_refs.
+// Unresolved slots remain in the plan/review; no source URL proves readiness.
 type copyPendingImage struct {
 	VariantID string
 	Position  int
@@ -142,6 +143,10 @@ func (s *Service) completeCopyTask(ctx context.Context, c copyTask, row tokenSna
 		return "", err
 	}
 	plan := []copyPendingImage{}
+	seen := make(map[struct {
+		VariantID string
+		Position  int
+	}]bool, len(candidate.Images))
 	for _, slot := range candidate.Images {
 		key := ""
 		if slot.Variant < -1 || slot.Position < 0 || (slot.Variant < 0 && slot.Position >= 60) || (slot.Variant >= 0 && slot.Position >= 30) {
@@ -152,6 +157,23 @@ func (s *Service) completeCopyTask(ctx context.Context, c copyTask, row tokenSna
 				return "", ErrImportConversionReview
 			}
 			key = (*product.ListingFields.Variants)[slot.Variant].VariantID
+		}
+		coord := struct {
+			VariantID string
+			Position  int
+		}{key, slot.Position}
+		if seen[coord] {
+			return "", ErrImportConversionReview
+		}
+		seen[coord] = true
+		if slot.URL != "" {
+			if importPictureURL(importPicture{SecureURL: slot.URL}) != slot.URL {
+				return "", ErrImportConversionReview
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO app.media_refs(owner_user_id,own_product_id,variant_key,position,source_url,state)
+ VALUES($1::uuid,$2::uuid,$3,$4,$5,'pending')`, c.Owner, product.ID, key, slot.Position, slot.URL); err != nil {
+				return "", err
+			}
 		}
 		plan = append(plan, copyPendingImage{key, slot.Position, slot.URL})
 	}

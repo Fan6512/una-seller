@@ -187,7 +187,7 @@ test("DS-04A badges carry text and all visual roles use existing semantic tokens
 test("DS-04A UI Lab is isolated from business modules and absent from production artifacts", () => {
   const lab = read("src/UILab.tsx");
   const imports = [...lab.matchAll(/from\s+"([^"]+)"|import\s+"([^"]+)"/g)].map(m => m[1] ?? m[2]);
-  assert.deepEqual(imports.sort(), ["./Icon", "./motion", "./motion.css", "./styles.css", "./ui", "./uiLab.css", "react", "react-dom/client"].sort());
+  assert.deepEqual(imports.sort(), ["./DesktopSidebar", "./desktopShell.css", "./Icon", "./motion", "./motion.css", "./styles.css", "./ui", "./uiInteractions", "./uiLab.css", "react", "react-dom/client"].sort());
   assert.match(lab, /if \(import\.meta\.env\.DEV\) createRoot/);
   assert.doesNotMatch(lab, /\bfetch\s*\(|localStorage|sessionStorage|invoke\s*\(/);
   assert.doesNotMatch(read("src/main.tsx") + read("src/App.tsx"), /UILab|ui-lab/);
@@ -227,6 +227,8 @@ test("DS-04A UI Lab derives genuine none, mixed and all selection states", () =>
     if (name === "./ui") return ui;
     if (name === "./Icon") return { default: () => null, iconNames: [] };
     if (name === "./motion") return { MotionValue: () => null };
+    if (name === "./uiInteractions") return {};
+    if (name === "./DesktopSidebar") return {};
     if (name.endsWith(".css")) return {};
     return require(name);
   }, exports);
@@ -260,4 +262,1099 @@ test("DS-04A UI Lab derives genuine none, mixed and all selection states", () =>
   controls = expectSelection([false, true, false]);
   controls[2].onChange({ currentTarget: { checked: false } });
   expectSelection([false, false, false]);
+});
+
+
+// DS-04B tests execute the actual transpiled component functions and handlers.
+// The lifecycle harness models commits and native APIs; it is not a browser
+// focus-trap, screen-reader or real WebView integration test.
+const interactionCode = ts.transpileModule(read("src/uiInteractions.tsx"), {
+  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+function loadInteractions(overrides = {}) {
+  const exports = {};
+  const globals = { document: undefined, window: undefined, HTMLElement: undefined,
+    HTMLFormElement: undefined, getComputedStyle: () => ({ direction: "ltr" }),
+    setTimeout, clearTimeout, ResizeObserver: undefined, ...overrides.globals };
+  compileFunction(interactionCode, ["require", "exports", ...Object.keys(globals)])(name => {
+    if (name === "react" && overrides.react) return overrides.react;
+    if (name === "./ui") return ui;
+    if (name === "./Icon") return { default: ({ name }) => h("span", { "aria-hidden": true }, name) };
+    if (name === "react-dom" && overrides.portal) return { createPortal: overrides.portal };
+    return require(name);
+  }, exports, ...Object.values(globals));
+  return exports;
+}
+const interactions = loadInteractions();
+function descendants(node, predicate, found = []) {
+  if (Array.isArray(node)) node.forEach(child => descendants(child, predicate, found));
+  else if (node && typeof node === "object" && node.props) {
+    if (predicate(node)) found.push(node);
+    descendants(node.props.children, predicate, found);
+  }
+  return found;
+}
+
+test("DS-04B IconButton accessible label, native click/disabled/loading and fixed size", () => {
+  const html = markup(interactions.IconButton, { icon: "refresh", label: "刷新", tooltip: "刷新虚构数据" });
+  assert.match(html, /type="button"/);
+  assert.match(html, /aria-label="刷新"/);
+  assert.match(html, /aria-describedby="([^"]+)"/);
+  const id = html.match(/aria-describedby="([^"]+)"/)[1];
+  assert.ok(html.includes('id="' + id + '" role="tooltip"'));
+  assert.ok(html.includes("刷新虚构数据"));
+  const described = markup(interactions.IconButton, { icon: "refresh", label: "刷新", "aria-describedby": "existing other existing" });
+  const ids = described.match(/aria-describedby="([^"]+)"/)[1].split(" ");
+  assert.deepEqual(ids.slice(0, 2), ["existing", "other"]);
+  assert.equal(ids.length, 3);
+  const generic = renderToStaticMarkup(h(interactions.Tooltip, { text: "通用提示", describedBy: "cell-hint" },
+    binding => h("span", { ...binding, tabIndex: 0 }, "表格内容")));
+  assert.match(generic, /aria-describedby="cell-hint [^"]+"/);
+  assert.match(generic, /表格内容/);
+  const click = () => {};
+  const wrapped = interactions.IconButton({ icon: "close", label: "关闭", loading: true, onClick: click });
+  const button = wrapped.props.children({ ref: { current: null }, "aria-describedby": "hint" });
+  assert.equal(button.props.disabled, true);
+  assert.equal(button.props["aria-busy"], true);
+  assert.equal(button.props.onClick, click);
+  assert.equal(button.props["aria-label"], "关闭");
+  assert.equal(button.props.children.props.className, "una-button-spinner");
+  assert.match(read("src/ui.css"), /\.una-icon-button\s*\{[^}]*width:\s*var\(--una-control-height\)[^}]*padding:\s*0/);
+});
+
+test("DS-04B Tooltip geometry clamps and flips; offscreen anchor hides", () => {
+  const view = { left: 0, top: 0, right: 320, bottom: 200, width: 320, height: 200 };
+  const box = { width: 100, height: 30 };
+  const rect = (left, top) => ({ left, top, right: left + 32, bottom: top + 32, width: 32, height: 32 });
+  assert.deepEqual(interactions.tooltipPosition(rect(0, 20), box, view), { left: 8, top: 58, ready: true });
+  assert.deepEqual(interactions.tooltipPosition(rect(288, 168), box, view), { left: 212, top: 132, ready: true });
+  assert.equal(interactions.tooltipPosition(rect(400, 20), box, view), null);
+  assert.equal(interactions.tooltipPosition(rect(40, 20), { width: 400, height: 30 }, view), null);
+  assert.equal(interactions.tooltipPosition(rect(40, 20), { width: 100, height: 300 }, view), null);
+  assert.equal(interactions.tooltipPosition(rect(40, 80), { width: 100, height: 90 }, view), null, "do not cover anchor when neither side fits");
+  const offset = { left: 40, top: 50, right: 240, bottom: 250, width: 200, height: 200 };
+  assert.deepEqual(interactions.tooltipPosition(rect(40, 60), box, offset), { left: 48, top: 98, ready: true });
+});
+
+// Tiny hook harness: model state/ref persistence and effect dependency/cleanup.
+function lifecycle() {
+  const slots = [], effects = [], pending = [];
+  let index = 0;
+  function effect(fn, deps) {
+    const i = index++;
+    const old = effects[i];
+    if (!old || !deps || !old.deps || deps.some((d, j) => !Object.is(d, old.deps[j]))) {
+      pending.push(() => {
+        old?.cleanup?.();
+        effects[i] = { deps, cleanup: fn() };
+      });
+    }
+  }
+  const react = {
+    useId: () => "fixture",
+    useRef(initial) { const i = index++; return slots[i] ?? (slots[i] = { current: initial }); },
+    useState(initial) {
+      const i = index++;
+      if (!(i in slots)) slots[i] = typeof initial === "function" ? initial() : initial;
+      return [slots[i], next => { slots[i] = typeof next === "function" ? next(slots[i]) : next; }];
+    },
+    useEffect: effect, useLayoutEffect: effect,
+  };
+  return {
+    react,
+    render(fn, attach = () => {}) {
+      index = 0;
+      const tree = fn();
+      attach(tree);
+      for (const run of pending.splice(0)) run();
+      return tree;
+    },
+    unmount() { for (const entry of effects) entry?.cleanup?.(); },
+  };
+}
+
+test("DS-04B Tooltip delay, escape, hover bridge and cleanup execute real handlers", () => {
+  const life = lifecycle(), timers = new Map(), listeners = new Map();
+  let seq = 0;
+  const doc = { body: {}, addEventListener: (type, cb) => listeners.set(type, cb),
+    removeEventListener: type => listeners.delete(type) };
+  const api = loadInteractions({ react: life.react, portal: node => node,
+    globals: { document: doc, setTimeout(fn, delay) { timers.set(++seq, { fn, delay }); return seq; },
+      clearTimeout: id => timers.delete(id) } });
+  const render = () => life.render(() => api.Tooltip({ text: "短提示", children: binding => h("button", binding, "操作") }));
+  const anchor = tree => descendants(tree, n => n.props.className === "una-tooltip-anchor")[0];
+  const bubble = tree => descendants(tree, n => n.props.className === "una-tooltip-bubble")[0];
+  const runTimer = delay => {
+    const item = [...timers.entries()].find(([, v]) => v.delay === delay);
+    assert.ok(item, "timer " + delay);
+    timers.delete(item[0]); item[1].fn();
+  };
+  let tree = render();
+  assert.equal(listeners.size, 0);
+  anchor(tree).props.onPointerEnter({ pointerType: "touch" });
+  assert.equal(timers.size, 0);
+  anchor(tree).props.onPointerEnter({ pointerType: "mouse" });
+  tree = render();
+  assert.equal(listeners.size, 1);
+  assert.equal(bubble(tree), undefined);
+  runTimer(400);
+  tree = render();
+  assert.ok(bubble(tree));
+  anchor(tree).props.onPointerLeave();
+  bubble(tree).props.onPointerEnter();
+  assert.equal(timers.size, 0, "hover gap does not dismiss tooltip");
+  bubble(tree).props.onPointerLeave();
+  runTimer(150);
+  tree = render();
+  assert.equal(bubble(tree), undefined);
+  assert.equal(listeners.size, 0);
+  anchor(tree).props.onFocus();
+  tree = render();
+  let prevented = false;
+  listeners.get("keydown")({ key: "Escape", isComposing: false, preventDefault() { prevented = true; }, stopPropagation() {} });
+  tree = render();
+  assert.equal(prevented, true);
+  assert.equal(timers.size, 0, "escape cancels pending reveal");
+  assert.equal(bubble(tree), undefined);
+  anchor(tree).props.onBlur();
+  assert.equal(timers.size, 0);
+  tree = render();
+  anchor(tree).props.onFocus();
+  render();
+  life.unmount();
+  assert.equal(timers.size, 0);
+  assert.equal(listeners.size, 0);
+});
+
+test("DS-04B Tabs manual activation, wrap, skip disabled, RTL and retained panels", () => {
+  const items = [{ id: "a", label: "基本", panel: "草稿" }, { id: "b", label: "禁用", disabled: true, panel: "禁用" },
+    { id: "c", label: "图片", panel: "图片草稿" }];
+  assert.equal(interactions.nextChoice(items, "a", "ArrowRight"), "c");
+  assert.equal(interactions.nextChoice(items, "c", "ArrowRight"), "a");
+  assert.equal(interactions.nextChoice(items, "a", "ArrowLeft"), "c");
+  assert.equal(interactions.nextChoice(items, "c", "Home"), "a");
+  assert.equal(interactions.nextChoice(items, "a", "End"), "c");
+  assert.equal(interactions.nextChoice(items, "a", "ArrowDown", true), "c");
+  assert.equal(interactions.nextChoice(items, "a", "ArrowLeft", false, true), "c");
+  assert.equal(interactions.nextChoice(items, "a", "ArrowDown"), undefined);
+  assert.equal(interactions.nextChoice([{ id: "b", label: "禁用", disabled: true }], "b", "Home"), undefined);
+  const life = lifecycle(), changed = [], focus = [];
+  const api = loadInteractions({ react: life.react });
+  const render = value => life.render(() => api.Tabs({ items, value, label: "编辑", onChange: id => changed.push(id) }), tree => {
+    descendants(tree, n => n.props.role === "tab").forEach((n, i) => n.props.ref({ focus() { focus.push(items[i].id); n.props.onFocus(); } }));
+  });
+  let tree = render("a");
+  let tabs = descendants(tree, n => n.props.role === "tab");
+  assert.deepEqual(tabs.map(n => n.props.tabIndex), [0, -1, -1]);
+  assert.deepEqual(tabs.map(n => n.props["aria-selected"]), [true, false, false]);
+  let prevented = false;
+  const key = { key: "ArrowRight", nativeEvent: { isComposing: false }, currentTarget: {},
+    preventDefault() { prevented = true; } };
+  tabs[0].props.onKeyDown({ ...key, nativeEvent: { isComposing: true } });
+  assert.deepEqual(focus, []);
+  tabs[0].props.onKeyDown(key);
+  assert.equal(prevented, true);
+  assert.deepEqual(focus, ["c"]);
+  assert.deepEqual(changed, []);
+  tree = render("a");
+  tabs = descendants(tree, n => n.props.role === "tab");
+  assert.deepEqual(tabs.map(n => n.props.tabIndex), [-1, -1, 0]);
+  tabs[2].props.onClick();
+  assert.deepEqual(changed, ["c"]);
+  tree = render("c");
+  const panels = descendants(tree, n => n.props.role === "tabpanel");
+  assert.deepEqual(panels.map(n => n.props.hidden), [true, true, false]);
+  assert.equal(panels[0].props.children, "草稿");
+  assert.equal(panels[0].props["aria-labelledby"], tabs[0].props.id);
+  assert.equal(panels[0].props.id, tabs[0].props["aria-controls"]);
+});
+
+test("DS-04B SegmentedControl uses native radio groups and caller-owned choice", () => {
+  const items = [{ id: "list", label: "列表" }, { id: "grid", label: "图片墙" }, { id: "off", label: "禁用", disabled: true }];
+  const html = markup(interactions.SegmentedControl, { items, value: "list", label: "视图", onChange() {} });
+  assert.match(html, /role="radiogroup" aria-label="视图"/);
+  const life = lifecycle(), changed = [];
+  const api = loadInteractions({ react: life.react });
+  const tree = life.render(() => api.SegmentedControl({ items, value: "missing", label: "视图", onChange: id => changed.push(id) }));
+  const radios = descendants(tree, n => n.props.type === "radio");
+  assert.equal(new Set(radios.map(n => n.props.name)).size, 1);
+  assert.deepEqual(radios.map(n => n.props.checked), [false, false, false]);
+  assert.equal(radios[2].props.disabled, true);
+  radios[1].props.onChange({ currentTarget: { checked: false } });
+  radios[1].props.onChange({ currentTarget: { checked: true } });
+  assert.deepEqual(changed, ["grid"]);
+});
+
+test("DS-04B Dialog native modal lifecycle, safe focus, close guard and unsupported fallback", () => {
+  class Element {
+    constructor(doc) { this.doc = doc; this.isConnected = true; this.disabled = false; this.focused = 0; }
+    matches() { return this.disabled; }
+    closest() { return null; }
+    focus() { this.focused++; this.doc.activeElement = this; }
+  }
+  class Form { constructor(method) { this.method = method; } }
+  const life = lifecycle(), doc = {}, counts = { show: 0, close: 0, request: 0, unavailable: 0 };
+  const trigger = new Element(doc), cancel = new Element(doc), heading = new Element(doc);
+  const node = { open: false, contains: target => target === cancel,
+    showModal() { counts.show++; this.open = true; },
+    close() { counts.close++; this.open = false; } };
+  doc.activeElement = trigger;
+  const api = loadInteractions({ react: life.react, globals: { document: doc, HTMLElement: Element, HTMLFormElement: Form } });
+  const props = { title: "确认", description: "仅示例", children: "内容",
+    onRequestClose: () => counts.request++, onUnavailable: () => counts.unavailable++, onCloseFailure: error => assert.fail(String(error)),
+    initialFocusRef: { current: cancel }, returnFocusRef: { current: trigger } };
+  const render = (open, closeDisabled = false) => life.render(() => api.Dialog({ ...props, open, closeDisabled }), tree => {
+    tree.props.ref.current = node;
+    descendants(tree, n => n.type === "h2")[0].props.ref.current = heading;
+  });
+  let tree = render(true);
+  assert.equal(node.open, true);
+  assert.equal(counts.show, 1);
+  assert.equal(doc.activeElement, cancel);
+  assert.equal(tree.props["aria-labelledby"], "fixture-title");
+  let prevented = 0;
+  const cancelEvent = { preventDefault() { prevented++; } };
+  tree = render(true, true);
+  assert.equal(counts.show, 1, "rerender does not reopen modal");
+  tree.props.onCancel(cancelEvent);
+  assert.equal(counts.request, 0);
+  assert.equal(prevented, 1);
+  tree.props.onSubmit({ ...cancelEvent, target: new Form("post"), nativeEvent: { submitter: { getAttribute: () => "dialog" } } });
+  assert.equal(counts.request, 0);
+  assert.equal(prevented, 2);
+  tree = render(true);
+  tree.props.onCancel(cancelEvent);
+  assert.equal(counts.request, 1);
+  assert.equal(node.open, true, "only caller state closes");
+  render(false);
+  assert.equal(counts.close, 1);
+  assert.equal(doc.activeElement, trigger);
+  cancel.disabled = true;
+  render(true);
+  assert.equal(doc.activeElement, heading);
+  life.unmount();
+  assert.equal(node.open, false);
+  assert.equal(doc.activeElement, trigger);
+  const fail = lifecycle();
+  const failed = loadInteractions({ react: fail.react, globals: { document: doc, HTMLElement: Element, HTMLFormElement: Form } });
+  fail.render(() => failed.Dialog({ ...props, open: true }), tree => { tree.props.ref.current = { open: false }; });
+  assert.equal(counts.unavailable, 1);
+  assert.equal(doc.activeElement, trigger);
+});
+
+test("DS-04B styles consume defined tokens and preserve modal/motion boundaries", () => {
+  const css = read("src/ui.css"), tokens = read("src/styles.css"), motion = read("src/motion.css");
+  for (const [, name] of css.matchAll(/var\((--ui-[\w-]+)\)/g)) assert.ok(tokens.includes(name + ":"), name);
+  assert.match(css, /\.una-tab-panel\[hidden\]\s*\{\s*display:\s*none/);
+  assert.match(css, /\.una-segment input:focus-visible \+ span/);
+  assert.match(motion, /dialog\.una-dialog\[open\]\s*\{[^}]*animation:\s*una-feedback-in/);
+  assert.match(motion, /dialog\.una-dialog\[open\]::backdrop\s*\{[^}]*animation:\s*una-backdrop-in/);
+  assert.match(motion, /@keyframes una-backdrop-in\s*\{\s*from\s*\{\s*opacity:\s*0;\s*\}\s*to\s*\{\s*opacity:\s*\.35;\s*\}/);
+  assert.match(css, /\.una-dialog::backdrop\s*\{[^}]*opacity:\s*\.35/);
+  assert.doesNotMatch(css, /\b(?:transition|animation)\s*:/);
+});
+
+
+test("DS-04B Tooltip active DOM lifecycle tracks movement, viewport, portal, cleanup and escape gap", () => {
+  const life = lifecycle(), timers = new Map(), frames = new Map(), portals = [];
+  let seq = 0, observer, hidden = false, connected = true, inDialog = false;
+  const rect = (left, top, width = 32, height = 32) => ({ left, top, right: left + width, bottom: top + height, width, height });
+  let triggerRect = rect(30, 30), bubbleRect = rect(0, 0, 100, 30);
+  const events = () => {
+    const handlers = new Map();
+    return {
+      handlers,
+      addEventListener(type, fn, capture = false) { handlers.set(type + ":" + capture, fn); },
+      removeEventListener(type, fn, capture = false) { assert.equal(handlers.get(type + ":" + capture), fn); handlers.delete(type + ":" + capture); },
+      fire(type, event, capture = false) { handlers.get(type + ":" + capture)?.(event); },
+    };
+  };
+  const dialog = { open: true };
+  const doc = { ...events(), body: {}, documentElement: { clientWidth: 320, clientHeight: 200 } };
+  const viewport = { ...events(), offsetLeft: 0, offsetTop: 0, width: 320, height: 200 };
+  const win = { ...events(), visualViewport: viewport,
+    requestAnimationFrame(fn) { frames.set(++seq, fn); return seq; },
+    cancelAnimationFrame(id) { frames.delete(id); } };
+  const trigger = {
+    get isConnected() { return connected; },
+    getClientRects: () => hidden ? [] : [triggerRect],
+    getBoundingClientRect: () => triggerRect,
+    closest: selector => inDialog && (selector === "dialog" || dialog.open) ? dialog : null,
+  };
+  const tip = { style: {}, getBoundingClientRect: () => bubbleRect };
+  class Observer {
+    constructor(fn) { this.fn = fn; this.targets = []; this.disconnected = false; observer = this; }
+    observe(target) { this.targets.push(target); }
+    disconnect() { this.disconnected = true; }
+  }
+  const api = loadInteractions({ react: life.react, portal: (node, host) => { portals.push(host); return node; },
+    globals: { document: doc, window: win, ResizeObserver: Observer,
+      setTimeout(fn, delay) { timers.set(++seq, { fn, delay }); return seq; },
+      clearTimeout(id) { timers.delete(id); } } });
+  const anchor = tree => descendants(tree, n => n.props.className === "una-tooltip-anchor")[0];
+  const bubble = tree => descendants(tree, n => n.props.className === "una-tooltip-bubble")[0];
+  const render = () => life.render(() => api.Tooltip({ text: "短提示", children: binding => h("span", { ...binding, tabIndex: 0 }, "操作") }), tree => {
+    descendants(tree, n => n.type === "span" && n.props["aria-describedby"])[0].props.ref.current = trigger;
+    if (bubble(tree)) bubble(tree).props.ref.current = tip;
+  });
+  const runTimer = delay => {
+    const [id, item] = [...timers.entries()].find(([, item]) => item.delay === delay);
+    timers.delete(id); item.fn();
+  };
+  const runFrame = () => {
+    const [id, fn] = [...frames.entries()][0];
+    frames.delete(id); fn();
+  };
+  function show() {
+    let tree = render();
+    anchor(tree).props.onPointerEnter({ pointerType: "mouse" });
+    render(); runTimer(400); render();
+    tree = render();
+    assert.ok(bubble(tree));
+    assert.equal(bubble(tree).props.style.visibility, "visible");
+    assert.equal(doc.handlers.size, 1);
+    assert.equal(win.handlers.size, 2);
+    assert.equal(viewport.handlers.size, 2);
+    assert.deepEqual(observer.targets, [trigger, tip]);
+    assert.equal(frames.size, 1);
+    return tree;
+  }
+  function clean() {
+    assert.equal(timers.size, 0);
+    assert.equal(frames.size, 0);
+    assert.equal(doc.handlers.size, 0);
+    assert.equal(win.handlers.size, 0);
+    assert.equal(viewport.handlers.size, 0);
+    assert.equal(observer.disconnected, true);
+  }
+  let tree = show();
+  assert.equal(portals.at(-1), doc.body);
+  assert.equal(bubble(tree).props.style.top, 68);
+  assert.equal(tip.style.maxWidth, "280px");
+  triggerRect = rect(120, 60);
+  runFrame();
+  tree = render();
+  assert.equal(bubble(tree).props.style.top, 98, "pure layout shift");
+  triggerRect = rect(120, 80);
+  win.fire("scroll", undefined, true);
+  tree = render();
+  assert.equal(bubble(tree).props.style.top, 118);
+  bubbleRect = rect(0, 0, 130, 60);
+  observer.fn();
+  tree = render();
+  assert.equal(bubble(tree).props.style.left, 71);
+  viewport.width = 200;
+  viewport.fire("resize");
+  tree = render();
+  assert.equal(tip.style.maxWidth, "184px");
+  viewport.offsetLeft = 20;
+  viewport.fire("scroll");
+  tree = render();
+  assert.ok(bubble(tree).props.style.left >= 28);
+  anchor(tree).props.onPointerLeave();
+  let prevented = 0, stopped = 0;
+  const esc = { key: "Escape", isComposing: false, preventDefault() { prevented++; }, stopPropagation() { stopped++; } };
+  const oldEscape = doc.handlers.get("keydown:true");
+  doc.fire("keydown", { ...esc, isComposing: true }, true);
+  assert.equal(prevented, 0);
+  doc.fire("keydown", esc, true);
+  tree = render();
+  assert.equal(prevented, 1);
+  assert.equal(stopped, 1);
+  assert.equal(bubble(tree), undefined);
+  oldEscape(esc);
+  assert.equal(prevented, 1, "stale listener cannot consume second Escape");
+  clean();
+
+  // The gap has no later pointerleave event. Re-enter directly.
+  inDialog = true;
+  tree = show();
+  assert.equal(portals.at(-1), dialog);
+  dialog.open = false;
+  runFrame();
+  tree = render();
+  assert.equal(bubble(tree), undefined);
+  clean();
+  anchor(tree).props.onPointerLeave(); render();
+  inDialog = false; dialog.open = true;
+  tree = show();
+  hidden = true;
+  runFrame();
+  tree = render();
+  assert.equal(bubble(tree), undefined);
+  clean();
+  anchor(tree).props.onPointerLeave(); render();
+  hidden = false;
+  tree = show();
+  connected = false;
+  runFrame();
+  tree = render();
+  assert.equal(bubble(tree), undefined);
+  clean();
+  anchor(tree).props.onPointerLeave(); render();
+  connected = true;
+  tree = show();
+  bubbleRect = rect(0, 0, 100, 400);
+  observer.fn();
+  tree = render();
+  assert.equal(bubble(tree), undefined);
+  clean();
+  anchor(tree).props.onPointerLeave(); render();
+  bubbleRect = rect(0, 0, 100, 30);
+  show();
+  life.unmount();
+  clean();
+});
+
+test("DS-04B Tabs invalid and disabled selections expose recovery without changing owner value", () => {
+  const life = lifecycle(), changed = [], api = loadInteractions({ react: life.react });
+  const items = [{ id: "a", label: "基本", panel: "草稿", panelTabStop: false }, { id: "b", label: "禁用", disabled: true, panel: "敏感面板" },
+    { id: "c", label: "图片", panel: "图片" }];
+  const render = (value, choices = items) => life.render(() => api.Tabs({ label: "编辑", value, items: choices, onChange: v => changed.push(v) }));
+  const panels = tree => descendants(tree, n => n.props.role === "tabpanel");
+  const status = tree => descendants(tree, n => n.props.role === "status")[0];
+  let tree = render("a");
+  assert.equal(panels(tree)[0].props.tabIndex, undefined);
+  assert.equal(status(tree), undefined);
+  tree = render("c");
+  assert.equal(panels(tree)[2].props.tabIndex, 0);
+  for (const value of ["b", "missing"]) {
+    tree = render(value);
+    assert.ok(panels(tree).every(n => n.props.hidden));
+    assert.ok(status(tree));
+    assert.equal(descendants(tree, n => n.props.role === "tab" && n.props.tabIndex === 0).length, 1);
+    assert.equal(changed.length, 0);
+  }
+  tree = render("c", items.map(item => ({ ...item, disabled: true })));
+  assert.ok(panels(tree).every(n => n.props.hidden));
+  assert.equal(descendants(tree, n => n.props.role === "tab" && n.props.tabIndex === 0).length, 0);
+  assert.equal(status(tree).props.children[0].props.children, "没有可用分区");
+  assert.deepEqual(changed, []);
+});
+
+test("DS-04B Dialog distinguishes failed open, failed focus and failed native close", () => {
+  for (const mode of ["show", "restore", "safe-focus", "close-throws", "close-noop", "retry"]) {
+    const life = lifecycle(), doc = {}, failures = [], calls = [];
+    class Element {
+      isConnected = true;
+      matches() { return false; }
+      closest() { return null; }
+      focus() { doc.activeElement = this; }
+    }
+    const trigger = new Element(), heading = new Element();
+    if (mode === "restore") trigger.focus = () => { throw Error("restore failure"); };
+    if (mode === "safe-focus" || mode === "retry") heading.focus = () => { throw Error("heading failure"); };
+    let failClose = mode === "close-throws" || mode === "close-noop" || mode === "retry";
+    doc.activeElement = trigger;
+    const node = { open: false, contains: () => false,
+      showModal() { if (mode === "show" || mode === "restore") throw Error("open failure"); this.open = true; },
+      close() { if (failClose) { if (mode !== "close-noop") throw Error("close failure"); return; } this.open = false; } };
+    const api = loadInteractions({ react: life.react, globals: { document: doc, HTMLElement: Element } });
+    const props = { title: "确认", children: "内容", returnFocusRef: { current: trigger }, onRequestClose() {},
+      onUnavailable: () => calls.push("unavailable"), onCloseFailure: error => failures.push(error) };
+    const render = open => life.render(() => api.Dialog({ ...props, open }), tree => {
+      tree.props.ref.current = node;
+      descendants(tree, n => n.type === "h2")[0].props.ref.current = heading;
+    });
+    render(true);
+    if (["show", "restore", "safe-focus"].includes(mode)) {
+      assert.equal(node.open, false, mode);
+      assert.deepEqual(calls, ["unavailable"], mode);
+      assert.equal(failures.length, 0, mode);
+    } else if (mode === "retry") {
+      assert.equal(node.open, true);
+      assert.deepEqual(calls, []);
+      assert.equal(failures.length, 1);
+      failClose = false;
+      life.unmount();
+      assert.equal(node.open, false);
+      assert.equal(doc.activeElement, trigger);
+    } else {
+      assert.equal(node.open, true);
+      render(false);
+      assert.equal(node.open, true);
+      assert.equal(failures.length, 1);
+      assert.deepEqual(calls, []);
+      assert.equal(doc.activeElement, heading, "do not claim focus restored while still open");
+      failClose = false;
+      render(true);
+      render(false);
+      assert.equal(node.open, false);
+      assert.equal(doc.activeElement, trigger);
+      assert.equal(failures.length, 1);
+    }
+  }
+});
+
+
+// Use one module instance for both Tooltip owners, like the actual desktop
+// bundle. The hand-written hook lifecycle remains a model, not a React DOM test.
+function tooltipActivationFixture() {
+  const timers = new Map(), listeners = new Set();
+  let seq = 0, current;
+  const doc = { body: {},
+    addEventListener(type, fn, capture) { assert.equal(type, "keydown"); assert.equal(capture, true); listeners.add(fn); },
+    removeEventListener(type, fn, capture) { assert.equal(type, "keydown"); assert.equal(capture, true); listeners.delete(fn); } };
+  const react = Object.fromEntries(["useId", "useRef", "useState", "useLayoutEffect", "useEffect"]
+    .map(name => [name, (...args) => current.react[name](...args)]));
+  const api = loadInteractions({ react, portal: node => node,
+    globals: { document: doc,
+      setTimeout(fn, delay) { timers.set(++seq, { fn, delay }); return seq; },
+      clearTimeout(id) { timers.delete(id); } } });
+  function instance(text) {
+    const life = lifecycle();
+    let tree;
+    const render = () => {
+      current = life;
+      tree = life.render(() => api.Tooltip({ text, children: binding => h("button", binding, text) }));
+      return tree;
+    };
+    render();
+    return {
+      render,
+      unmount() { life.unmount(); },
+      anchor: () => descendants(tree, n => n.props.className === "una-tooltip-anchor")[0].props,
+      bubble: () => descendants(tree, n => n.props.className === "una-tooltip-bubble")[0],
+    };
+  }
+  function tick(delay) {
+    const due = [...timers.entries()].filter(([, item]) => item.delay === delay);
+    assert.equal(due.length, 1, "expected exactly one " + delay + "ms timer");
+    const [id, item] = due[0];
+    timers.delete(id); item.fn();
+  }
+  function escape() {
+    let prevented = 0, stopped = 0;
+    const event = { key: "Escape", isComposing: false, defaultPrevented: false,
+      preventDefault() { prevented++; this.defaultPrevented = true; },
+      stopPropagation() { stopped++; } };
+    for (const listener of [...listeners]) listener(event);
+    return { prevented, stopped };
+  }
+  return { instance, tick, escape, timers, listeners };
+}
+
+test("DS-04B Tooltip Escape in bridge or portal allows first fresh hover and focus", () => {
+  for (const mode of ["gap", "bubble"]) {
+    for (const nextActivation of ["hover", "focus"]) {
+      const f = tooltipActivationFixture(), tip = f.instance(mode);
+      tip.anchor().onPointerEnter({ pointerType: "mouse" });
+      tip.render(); f.tick(400); tip.render();
+      assert.ok(tip.bubble());
+      tip.anchor().onPointerLeave();
+      if (mode === "bubble") tip.bubble().props.onPointerEnter();
+      assert.deepEqual(f.escape(), { prevented: 1, stopped: 1 });
+      tip.render();
+      assert.equal(tip.bubble(), undefined);
+      assert.equal(f.timers.size, 0);
+      assert.deepEqual(f.escape(), { prevented: 0, stopped: 0 });
+      // No artificial leave after the removed portal/gap. The first real
+      // new activation must show, not the second one.
+      if (nextActivation === "hover") tip.anchor().onPointerEnter({ pointerType: "mouse" });
+      else tip.anchor().onFocus();
+      tip.render();
+      f.tick(400); tip.render();
+      assert.ok(tip.bubble(), mode + "/" + nextActivation);
+      tip.unmount();
+      assert.equal(f.listeners.size, 0);
+      assert.equal(f.timers.size, 0);
+    }
+  }
+});
+
+test("DS-04B Tooltip Escape suppresses a continuous anchor hover or focus until it ends", () => {
+  for (const mode of ["hover", "focus", "both"]) {
+    const f = tooltipActivationFixture(), tip = f.instance(mode);
+    if (mode !== "focus") tip.anchor().onPointerEnter({ pointerType: "mouse" });
+    if (mode !== "hover") tip.anchor().onFocus();
+    tip.render(); f.tick(400); tip.render();
+    assert.ok(tip.bubble());
+    assert.deepEqual(f.escape(), { prevented: 1, stopped: 1 });
+    tip.render();
+    assert.equal(tip.bubble(), undefined);
+    assert.equal(f.timers.size, 0);
+    // Repeated focus/hover notifications without ending the same activation
+    // must not restart a tooltip after Escape.
+    if (mode !== "focus") tip.anchor().onPointerEnter({ pointerType: "mouse" });
+    if (mode !== "hover") tip.anchor().onFocus();
+    tip.render();
+    assert.equal(f.timers.size, 0);
+    assert.equal(tip.bubble(), undefined);
+    assert.deepEqual(f.escape(), { prevented: 0, stopped: 0 });
+    if (mode === "both") {
+      tip.anchor().onPointerLeave();
+      tip.anchor().onPointerEnter({ pointerType: "mouse" });
+      tip.render();
+      assert.equal(f.timers.size, 0, "focus remains within dismissed activation");
+    }
+    if (mode !== "focus") tip.anchor().onPointerLeave();
+    if (mode !== "hover") tip.anchor().onBlur();
+    tip.render();
+    if (mode === "focus") tip.anchor().onFocus();
+    else tip.anchor().onPointerEnter({ pointerType: "mouse" });
+    tip.render(); f.tick(400); tip.render();
+    assert.ok(tip.bubble());
+    tip.unmount();
+    assert.equal(f.listeners.size, 0);
+    assert.equal(f.timers.size, 0);
+  }
+});
+
+test("DS-04B Tooltip single owner survives superseded instance cleanup", () => {
+  for (const phase of ["pending", "visible", "gap", "bubble"]) {
+    const f = tooltipActivationFixture(), a = f.instance("A"), b = f.instance("B");
+    a.anchor().onPointerEnter({ pointerType: "mouse" });
+    a.render();
+    if (phase !== "pending") {
+      f.tick(400); a.render();
+      assert.ok(a.bubble());
+    }
+    if (phase === "gap" || phase === "bubble") a.anchor().onPointerLeave();
+    if (phase === "bubble") a.bubble().props.onPointerEnter();
+    b.anchor().onFocus();
+    b.render(); a.render();
+    assert.equal(a.bubble(), undefined);
+    assert.equal(f.timers.size, 1, "only B reveal remains");
+    assert.equal(f.listeners.size, 1, "only B consumes Escape");
+    f.tick(400); b.render();
+    assert.ok(b.bubble());
+    if (phase === "gap" || phase === "bubble") {
+      // Superseding a portal-only activation must not leave a stale dismiss
+      // flag on A. The first new hover transfers ownership back to A.
+      a.anchor().onPointerEnter({ pointerType: "mouse" });
+      a.render(); b.render();
+      assert.equal(b.bubble(), undefined);
+      f.tick(400); a.render();
+      assert.ok(a.bubble());
+      b.unmount();
+    } else {
+      // A's delayed cleanup must not release B's owner or cancel B's Escape.
+      a.unmount();
+    }
+    const survivor = phase === "gap" || phase === "bubble" ? a : b;
+    assert.equal(f.listeners.size, 1);
+    assert.ok(survivor.bubble());
+    // A third activation proves cleanup preserved the shared owner itself,
+    // not merely the current listener: it must dismiss the survivor.
+    const c = f.instance("C");
+    c.anchor().onFocus();
+    c.render(); survivor.render();
+    assert.equal(survivor.bubble(), undefined);
+    assert.equal(f.listeners.size, 1);
+    f.tick(400); c.render();
+    assert.ok(c.bubble());
+    survivor.unmount();
+    assert.equal(f.listeners.size, 1);
+    assert.deepEqual(f.escape(), { prevented: 1, stopped: 1 });
+    c.render();
+    assert.equal(c.bubble(), undefined);
+    c.unmount();
+    assert.equal(f.listeners.size, 0);
+    assert.equal(f.timers.size, 0);
+  }
+});
+
+
+const sidebarCode = ts.transpileModule(read("src/DesktopSidebar.tsx"), {
+  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+function loadSidebar(react, win) {
+  const exports = {};
+  compileFunction(sidebarCode, ["require", "exports", "window"])(name =>
+    name === "react" ? react :
+    name === "./Icon" ? { default: () => null } :
+    name === "./uiInteractions" ? interactions : require(name), exports, win);
+  return exports;
+}
+
+test("DS-05A sidebar remembers manual preference and temporarily compacts on narrow windows", () => {
+  for (const mode of ["modern", "legacy", "resize"]) {
+    const life = lifecycle(), writes = [], listeners = new Set();
+    const stored = new Map();
+    const media = { matches: false };
+    const add = fn => listeners.add(fn), remove = fn => listeners.delete(fn);
+    if (mode === "modern") {
+      media.addEventListener = (type, fn) => { assert.equal(type, "change"); add(fn); };
+      media.removeEventListener = (type, fn) => { assert.equal(type, "change"); remove(fn); };
+    } else if (mode === "legacy") {
+      media.addListener = add; media.removeListener = remove;
+    }
+    const win = {
+      innerWidth: 1100,
+      localStorage: { getItem: key => stored.get(key) ?? null, setItem(key, value) { stored.set(key, value); writes.push(value); } },
+      matchMedia(query) {
+        assert.equal(query, "(max-width: 1000px)");
+        if (mode === "resize") throw Error("unavailable");
+        return media;
+      },
+      addEventListener(type, fn) { assert.equal(type, "resize"); add(fn); },
+      removeEventListener(type, fn) { assert.equal(type, "resize"); remove(fn); },
+    };
+    const api = loadSidebar(life.react, win);
+    const render = () => life.render(() => api.useDesktopSidebar());
+    const resize = width => {
+      win.innerWidth = width; media.matches = width <= 1000;
+      for (const fn of [...listeners]) fn();
+      return render();
+    };
+    let state = render();
+    assert.equal(state.collapsed, false);
+    assert.equal(state.narrow, false);
+    assert.equal(listeners.size, 1);
+    state.toggle(); state = render();
+    assert.equal(state.collapsed, true);
+    assert.deepEqual(writes, ["collapsed"]);
+    state = resize(780);
+    assert.equal(state.collapsed, true); assert.equal(state.narrow, true);
+    state.toggle(); state = render();
+    assert.deepEqual(writes, ["collapsed"]);
+    state = resize(1001);
+    assert.equal(state.collapsed, true); assert.equal(state.narrow, false);
+    state.toggle(); state = render();
+    assert.equal(state.collapsed, false);
+    assert.deepEqual(writes, ["collapsed", "expanded"]);
+    // The actual current viewport prevents a stale wide toggle on resize.
+    win.innerWidth = 1000; media.matches = true;
+    state.toggle();
+    assert.deepEqual(writes, ["collapsed", "expanded"]);
+    state = render();
+    assert.equal(state.narrow, true, "stale wide toggle refreshes observed narrow state");
+    assert.equal(state.collapsed, true);
+    state = resize(1000);
+    assert.equal(state.collapsed, true);
+    state = resize(1001);
+    assert.equal(state.collapsed, false);
+    assert.deepEqual(writes, ["collapsed", "expanded"]);
+    const stale = [...listeners][0];
+    life.unmount();
+    assert.equal(listeners.size, 0);
+    stale();
+    // Reopening reads the persisted manual preference, not a temporary width.
+    const reopened = lifecycle(), second = loadSidebar(reopened.react, win);
+    assert.equal(reopened.render(() => second.useDesktopSidebar()).collapsed, false);
+    reopened.unmount();
+    stored.set("una-seller:shell:sidebar", "collapsed");
+    const persisted = lifecycle(), third = loadSidebar(persisted.react, win);
+    assert.equal(persisted.render(() => third.useDesktopSidebar()).collapsed, true);
+    persisted.unmount();
+  }
+});
+
+test("DS-05A sidebar storage failures keep in-memory choice and malformed values default expanded", () => {
+  for (const invalid of ["throw", "unexpected"]) {
+    const life = lifecycle(), win = {
+      innerWidth: 1200,
+      matchMedia: () => ({ matches: false }),
+      localStorage: {
+        getItem() { if (invalid === "throw") throw Error("storage"); return "unexpected"; },
+        setItem() { throw Error("storage"); },
+      },
+      addEventListener() {}, removeEventListener() {},
+    };
+    const api = loadSidebar(life.react, win);
+    let state = life.render(() => api.useDesktopSidebar());
+    assert.equal(state.collapsed, false);
+    state.toggle(); state = life.render(() => api.useDesktopSidebar());
+    assert.equal(state.collapsed, true);
+    life.unmount();
+  }
+});
+
+test("DS-05A actual sidebar keeps navigation callbacks, accessible labels and footer update state", () => {
+  const api = loadSidebar({}, undefined), actions = [];
+  const props = { email: "fixture@example.invalid", section: "orders", accountSelected: false,
+    settingsSelected: false, updateAvailable: true, collapsed: false, narrow: false,
+    onNavigate: id => actions.push(id), onAccount: () => actions.push("account"),
+    onSettings: () => actions.push("settings"), onToggle: () => actions.push("toggle") };
+  const render = overrides => api.default({ ...props, ...overrides });
+  const tooltips = tree => descendants(tree, n => n.type === interactions.Tooltip);
+  const buttons = tree => tooltips(tree).map(n => n.props.children({ ref: { current: null }, "aria-describedby": n.props.enabled === false ? undefined : "hint" }));
+  let tree = render({});
+  assert.equal(tooltips(tree).length, 7);
+  assert.ok(tooltips(tree).slice(0, 5).every(n => n.props.enabled === false));
+  const nav = buttons(tree).filter(n => n.props.className === "desktop-nav-item");
+  assert.ok(buttons(tree).every(n => n.props.title === undefined));
+  assert.deepEqual(nav.map(n => n.props["aria-label"]), ["运营中心", "工作台", "已刊登商品", "订单管理", "售后管理"]);
+  assert.equal(nav.filter(n => n.props["aria-current"] === "page").length, 1);
+  assert.equal(nav[3].props["aria-current"], "page");
+  for (const n of nav) n.props.onClick();
+  buttons(tree).find(n => n.props.className === "desktop-profile").props.onClick();
+  const settings = buttons(tree).find(n => n.props.className === "desktop-settings-icon");
+  assert.equal(settings.props["aria-label"], "设置，有可用更新");
+  settings.props.onClick();
+  assert.equal(descendants(settings, n => n.props.className === "desktop-update-dot").length, 1);
+  let toggle = descendants(tree, n => n.type === interactions.IconButton)[0];
+  assert.equal(toggle.props["aria-pressed"], false);
+  assert.equal(toggle.props["aria-expanded"], undefined);
+  assert.equal(toggle.props.label, "紧凑导航");
+  assert.equal(toggle.props.tooltip, "折叠导航");
+  toggle.props.onClick();
+  assert.deepEqual(actions, ["operations", "collections", "published", "orders", "afterSales", "account", "settings", "toggle"]);
+  tree = render({ collapsed: true, narrow: true, section: null, accountSelected: true });
+  toggle = descendants(tree, n => n.type === interactions.IconButton)[0];
+  assert.equal(toggle.props["aria-pressed"], true);
+  assert.equal(toggle.props["aria-disabled"], true);
+  assert.equal(toggle.props.tooltip, "窄窗口自动折叠导航");
+  assert.ok(tooltips(tree).every(n => n.props.enabled !== false));
+  toggle.props.onClick();
+  // The owner must re-read the viewport even when the rendered narrow state
+  // is stale. The hook, not this presentational component, guards preference writes.
+  assert.equal(actions.length, 9);
+  assert.equal(actions.at(-1), "toggle");
+  assert.equal(buttons(tree).find(n => n.props.className === "desktop-profile").props["aria-current"], "page");
+  assert.equal(buttons(tree).filter(n => n.props.className === "desktop-nav-item" && n.props["aria-current"] === "page").length, 0);
+  tree = render({ collapsed: true });
+  toggle = descendants(tree, n => n.type === interactions.IconButton)[0];
+  assert.equal(toggle.props.label, "紧凑导航");
+  assert.equal(toggle.props.tooltip, "展开导航");
+  assert.equal(toggle.props["aria-pressed"], true);
+  toggle.props.onClick();
+  assert.equal(actions.at(-1), "toggle");
+});
+
+test("DS-05A shell layout preserves original business mounting and Ding anchoring", () => {
+  const css = read("src/desktopShell.css"), app = read("src/App.tsx");
+  assert.match(css, /\.desktop-shell\s*\{[^}]*--desktop-sidebar-width:\s*188px/);
+  assert.match(css, /\.desktop-shell\[data-sidebar-collapsed="true"\]\s*\{\s*--desktop-sidebar-width:\s*56px/);
+  assert.match(css, /\.desktop-sidebar\s*\{[^}]*position:\s*sticky[^}]*border-radius:\s*var\(--ui-radius-card\)/);
+  assert.match(css, /\.desktop-content\s*\{[^}]*background:\s*var\(--ui-surface\)/);
+  assert.match(css, /\.desktop-shell\[data-sidebar-collapsed="true"\] \.desktop-sidebar-footer\s*\{[^}]*flex-direction:\s*column/);
+  assert.match(css, /--desktop-pane-start:\s*calc\(var\(--desktop-sidebar-width\) \+ 2 \* var\(--desktop-shell-gap\)\)/);
+  assert.match(app, /data-sidebar-collapsed=\{sidebar\.collapsed\} data-window-narrow=\{sidebar\.narrow\}/);
+  assert.match(css, /\.desktop-shell\[data-window-narrow="true"\] \.desktop-content > \.main-content\s*\{[^}]*padding:\s*18px 14px 24px/);
+  assert.doesNotMatch(css, /@media\s*\(\s*max-width:\s*1000px/);
+  assert.match(css, /\.desktop-connection-alert\s*\{[^}]*var\(--desktop-pane-start, 0px\)/);
+  assert.match(css, /\.desktop-content > \.main-content\s*\{[^}]*border-radius:\s*inherit[^}]*background-clip:\s*padding-box/);
+  assert.doesNotMatch(css, /\.desktop-content\s*\{[^}]*\boverflow\s*:/);
+  assert.match(css, /\.desktop-sidebar-nav > \.una-tooltip-anchor\s*\{[^}]*width:\s*100%/);
+  assert.match(css, /\.desktop-shell\[data-sidebar-collapsed="true"\] \.desktop-sidebar-footer > \.una-tooltip-anchor\s*\{[^}]*width:\s*34px/);
+  assert.match(app, /onNavigate=\{target => requestLeave\(\(\) => \{ setSettings\(false\); setSection\(target\); \}\)\}/);
+  assert.match(app, /<div className="desktop-content">\s*<OperationFeedbackToaster sound=\{feedbackSound\} \/>\s*<ListingSyncMonitor \/>/);
+  assert.doesNotMatch(app, /key=\{sidebar\.collapsed\}|key=\{sidebar\.narrow\}/);
+  const native = JSON.parse(read("src-tauri/tauri.conf.json"));
+  assert.equal(native.app.windows[0].minWidth, 780);
+  assert.equal(native.app.windows[0].minHeight, 540);
+  assert.notEqual(native.app.windows[0].decorations, false);
+});
+
+
+test("DS-05A media registration and cleanup failures degrade safely; partial listeners become inert", () => {
+  for (const mode of ["modern-add", "modern-partial", "legacy-add", "modern-remove", "legacy-remove", "resize-remove", "all-add"]) {
+    const life = lifecycle(), media = { matches: false };
+    const listeners = new Map(), writes = [];
+    const win = { innerWidth: 1200, matchMedia: () => media,
+      localStorage: { getItem: () => null, setItem: (key, value) => writes.push(value) } };
+    const register = kind => fn => {
+      listeners.set(fn, kind);
+      if (mode === "all-add" || mode === kind + "-add" || (kind === "modern" && mode === "modern-partial")) throw Error("register");
+    };
+    const remove = kind => fn => {
+      if (mode === kind + "-remove" || (kind === "modern" && mode === "modern-partial") || mode === "all-add") throw Error("remove");
+      listeners.delete(fn);
+    };
+    if (["modern-add","modern-partial","modern-remove","all-add"].includes(mode)) {
+      media.addEventListener = (_, fn) => register("modern")(fn);
+      media.removeEventListener = (_, fn) => remove("modern")(fn);
+    }
+    if (["modern-add","modern-partial","legacy-add","legacy-remove","all-add"].includes(mode)) {
+      media.addListener = register("legacy");
+      media.removeListener = remove("legacy");
+    }
+    win.addEventListener = (_, fn) => register("resize")(fn);
+    win.removeEventListener = (_, fn) => remove("resize")(fn);
+    const api = loadSidebar(life.react, win);
+    const render = () => life.render(() => api.useDesktopSidebar());
+    let state = render();
+    assert.equal(state.collapsed, false);
+    const observed = [...listeners];
+    win.innerWidth = 780; media.matches = true;
+    if (mode === "modern-partial") {
+      observed.find(([, kind]) => kind === "modern")[0]();
+      assert.equal(render().narrow, false, "partially registered modern callback is inert");
+    }
+    for (const [fn] of listeners) fn();
+    state = render();
+    assert.equal(state.narrow, mode !== "all-add", mode);
+    assert.deepEqual(writes, []);
+    // Even without any subscription, an attempted toggle rechecks width.
+    if (mode === "all-add") { state.toggle(); state = render(); assert.equal(state.narrow, true); }
+    assert.doesNotThrow(() => life.unmount());
+    win.innerWidth = 1200; media.matches = false;
+    for (const [fn] of observed) fn();
+    for (const [fn] of listeners) fn();
+    assert.equal(writes.length, 0);
+    // The harness permits reading state after unmount to prove stale callbacks
+    // did not write it; no new effects are scheduled with the same deps.
+    assert.equal(render().narrow, true, mode + " cleanup");
+  }
+});
+
+test("DS-05A optional shared Tooltip keeps anchor stable and releases disabled hint ownership", () => {
+  const life = lifecycle(), timers = new Map(), listeners = new Set();
+  let seq = 0;
+  const doc = { body: {}, addEventListener: (_, fn) => listeners.add(fn), removeEventListener: (_, fn) => listeners.delete(fn) };
+  const api = loadInteractions({ react: life.react, portal: node => node, globals: {
+    document: doc, setTimeout(fn, delay) { timers.set(++seq, { fn, delay }); return seq; }, clearTimeout(id) { timers.delete(id); },
+  } });
+  const render = enabled => life.render(() => api.Tooltip({ text: "导航", enabled, describedBy: "existing",
+    children: binding => h("button", { ...binding, "aria-label": "导航" }) }));
+  const anchor = tree => descendants(tree, n => n.props.className === "una-tooltip-anchor")[0];
+  const button = tree => descendants(tree, n => n.type === "button")[0];
+  const bubble = tree => descendants(tree, n => n.props.className === "una-tooltip-bubble")[0];
+  let tree = render(false);
+  const ref = button(tree).props.ref;
+  assert.equal(button(tree).props["aria-describedby"], "existing");
+  assert.equal(descendants(tree, n => n.props.role === "tooltip").length, 0);
+  anchor(tree).props.onFocus();
+  assert.equal(timers.size, 0);
+  tree = render(true);
+  assert.equal(button(tree).props.ref, ref);
+  assert.match(button(tree).props["aria-describedby"], /^existing /);
+  anchor(tree).props.onPointerEnter({ pointerType: "mouse" });
+  tree = render(true);
+  assert.equal(timers.size, 1);
+  assert.equal(listeners.size, 1);
+  // Disable during pending reveal.
+  tree = render(false); tree = render(false);
+  assert.equal(button(tree).props.ref, ref);
+  assert.equal(timers.size, 0);
+  assert.equal(listeners.size, 0);
+  assert.equal(button(tree).props["aria-describedby"], "existing");
+  tree = render(true);
+  anchor(tree).props.onPointerEnter({ pointerType: "mouse" });
+  render(true);
+  const [id, timer] = [...timers][0]; timers.delete(id); timer.fn();
+  tree = render(true);
+  assert.ok(bubble(tree));
+  const oldEscape = [...listeners][0];
+  tree = render(false); tree = render(false);
+  assert.equal(bubble(tree), undefined);
+  let prevented = false;
+  oldEscape({ key: "Escape", preventDefault() { prevented = true; }, stopPropagation() {} });
+  assert.equal(prevented, false);
+  assert.equal(listeners.size, 0);
+  life.unmount();
+});
+
+test("DS-05A UI Lab exercises real sidebar with isolated simulated width and draft state", () => {
+  const life = lifecycle(), api = loadSidebar({}, undefined);
+  const output = ts.transpileModule(read("src/UILab.tsx"), {
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText.replace("import.meta.env.DEV", "false");
+  const exports = {};
+  compileFunction(output, ["require", "exports"])(name => {
+    if (name === "react") return life.react;
+    if (name === "./ui") return ui;
+    if (name === "./DesktopSidebar") return api;
+    if (name === "./Icon") return { default: () => null, iconNames: [] };
+    if (name === "./motion") return { MotionValue: () => null };
+    if (name === "./uiInteractions") return interactions;
+    if (name.endsWith(".css")) return {};
+    return require(name);
+  }, exports);
+  const render = () => life.render(() => exports.ShellExamples());
+  const sidebar = tree => descendants(tree, n => n.type === api.default)[0].props;
+  const shell = tree => descendants(tree, n => n.props.className === "desktop-shell una-lab-shell-preview")[0].props;
+  const range = tree => descendants(tree, n => n.props.type === "range")[0].props;
+  const draft = tree => descendants(tree, n => n.type === ui.Field && n.props.label === "本地草稿")[0].props.children({ id: "draft" }).props;
+  let tree = render();
+  assert.equal(shell(tree).style.width, 1082);
+  assert.equal(sidebar(tree).collapsed, false);
+  draft(tree).onChange({ currentTarget: { value: "未保存标题" } });
+  sidebar(tree).onToggle(); tree = render();
+  assert.equal(sidebar(tree).collapsed, true);
+  range(tree).onChange({ currentTarget: { value: "1000" } }); tree = render();
+  assert.equal(shell(tree)["data-window-narrow"], true);
+  sidebar(tree).onToggle(); tree = render();
+  range(tree).onChange({ currentTarget: { value: "1001" } }); tree = render();
+  assert.equal(sidebar(tree).collapsed, true);
+  sidebar(tree).onToggle(); tree = render();
+  assert.equal(sidebar(tree).collapsed, false);
+  range(tree).onChange({ currentTarget: { value: "780" } }); tree = render();
+  assert.equal(sidebar(tree).collapsed, true);
+  range(tree).onChange({ currentTarget: { value: "1082" } }); tree = render();
+  assert.equal(sidebar(tree).collapsed, false);
+  sidebar(tree).onNavigate("orders"); tree = render();
+  assert.equal(sidebar(tree).section, "orders");
+  sidebar(tree).onAccount(); tree = render();
+  assert.equal(sidebar(tree).accountSelected, true);
+  sidebar(tree).onSettings(); tree = render();
+  assert.equal(sidebar(tree).settingsSelected, true);
+  assert.equal(draft(tree).value, "未保存标题");
+  const check = descendants(tree, n => n.type === ui.Checkbox && n.props.label === "长内容 / 吸顶")[0];
+  check.props.onChange({ currentTarget: { checked: true } }); tree = render();
+  assert.equal(descendants(tree, n => n.props.className === "una-lab-shell-long").length, 1);
+});
+
+
+test("DS-05A actual toggle recovers in both directions when every viewport subscription fails", () => {
+  for (const preference of ["expanded", "collapsed"]) {
+    for (const initialWidth of [1100, 780]) {
+      const life = lifecycle(), writes = [];
+      const fail = () => { throw Error("native listener unavailable"); };
+      const media = {
+        matches: initialWidth <= 1000,
+        addEventListener: fail, removeEventListener: fail,
+        addListener: fail, removeListener: fail,
+      };
+      const win = {
+        innerWidth: initialWidth, matchMedia: () => media,
+        localStorage: { getItem: () => preference, setItem: (key, value) => writes.push([key, value]) },
+        addEventListener: fail, removeEventListener: fail,
+      };
+      const api = loadSidebar(life.react, win);
+      const render = () => life.render(() => api.useDesktopSidebar());
+      function click(state) {
+        const tree = api.default({ email: "", ...state, onToggle: state.toggle, section: "collections",
+          accountSelected: false, settingsSelected: false, updateAvailable: false,
+          onNavigate() {}, onAccount() {}, onSettings() {} });
+        const control = descendants(tree, node => node.type === interactions.IconButton)[0];
+        assert.equal(control.props["aria-disabled"], state.narrow || undefined);
+        assert.equal(control.props["aria-pressed"], state.collapsed);
+        // Exercise the real IconButton binding too, rather than bypassing the
+        // sidebar and calling useDesktopSidebar().toggle directly.
+        const wrapper = interactions.IconButton(control.props);
+        const button = wrapper.props.children({ ref: { current: null }, "aria-describedby": "hint" });
+        assert.notEqual(button.props.disabled, true);
+        button.props.onClick();
+        return render();
+      }
+      function resizeWithoutNotification(width) {
+        win.innerWidth = width;
+        media.matches = width <= 1000;
+      }
+      const savedCollapsed = preference === "collapsed";
+      let state = render();
+      assert.equal(state.narrow, initialWidth <= 1000);
+      assert.equal(state.collapsed, initialWidth <= 1000 || savedCollapsed);
+      if (initialWidth === 780) {
+        state = click(state);
+        assert.equal(state.narrow, true);
+        assert.deepEqual(writes, []);
+        resizeWithoutNotification(1100);
+        state = click(state);
+        assert.equal(state.narrow, false, "initially narrow window can recover");
+        assert.equal(state.collapsed, savedCollapsed);
+        assert.deepEqual(writes, []);
+      }
+      // No resize callback is delivered in either direction.
+      resizeWithoutNotification(780);
+      state = click(state);
+      assert.equal(state.narrow, true);
+      assert.equal(state.collapsed, true);
+      assert.deepEqual(writes, []);
+      state = click(state);
+      assert.equal(state.narrow, true, "genuine narrow click is not a manual toggle");
+      assert.deepEqual(writes, []);
+      resizeWithoutNotification(1100);
+      state = click(state);
+      assert.equal(state.narrow, false, "stale narrow button must reach the owner");
+      assert.equal(state.collapsed, savedCollapsed);
+      assert.deepEqual(writes, [], "recovery must not change the saved preference");
+      state = click(state);
+      assert.equal(state.collapsed, !savedCollapsed);
+      assert.deepEqual(writes, [["una-seller:shell:sidebar", savedCollapsed ? "expanded" : "collapsed"]]);
+      life.unmount();
+    }
+  }
 });
