@@ -21,8 +21,8 @@ type copyImageDB interface {
 
 type copyImageClaim struct {
 	owner, product, variant, source, lease string
-	position, attempts                      int
-	closed                                  bool
+	position, attempts                     int
+	closed                                 bool
 }
 
 type CopyImageWorker struct {

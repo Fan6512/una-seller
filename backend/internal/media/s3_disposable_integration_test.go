@@ -244,6 +244,21 @@ func TestDisposableS3PrivateRoundTrip(t *testing.T) {
 		t.Fatal("retry did not create exactly one asset")
 	}
 	t.Log("PASS: actual successful PUT with lost response, no premature metadata, safe retry")
+
+	// Reuse the same real private S3 adapter with the actual copy worker.
+	// Source bytes are a local fixture, not a live CDN request.
+	product := seedCopyImageProduct(t, ctx, tx, owner)
+	seedCopyImageRef(t, ctx, tx, owner, product, 0)
+	w := &CopyImageWorker{db: tx, assets: service, download: func(context.Context, string) ([]byte, error) { return data, nil }}
+	if worked, err := w.step(ctx); !worked || err != nil {
+		t.Fatalf("copy image worker real S3 step: %t %v", worked, err)
+	}
+	var attached string
+	if err := tx.QueryRow(ctx, `SELECT asset_id::text FROM app.media_refs
+ WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid AND position=0 AND state='ready'`, owner, product).Scan(&attached); err != nil || attached != asset {
+		t.Fatalf("copy worker did not attach verified owner asset: %v", err)
+	}
+	t.Log("PASS: copy worker attached verified real S3 original in PG17")
 }
 
 type loseSuccessfulPutTransport struct {
