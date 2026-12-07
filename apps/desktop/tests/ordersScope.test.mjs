@@ -276,7 +276,7 @@ try {
   const feedback = createFeedback(view => { feedbackView = view; });
   const root = createRoot(document.querySelector("main"));
   const taskStore=createBackgroundTaskStore();
-  const sample={id:"r",title:"Long shop name ".repeat(10),description:"发现 100/100 · 处理 24/100",progress:.62,status:"running",
+  const backgroundSample={id:"r",title:"Long shop name ".repeat(10),description:"发现 100/100 · 处理 24/100",progress:.62,status:"running",
     scopes:[{id:"s",label:"MLB",description:"处理 24/100",status:"运行中",progress:.62}]};
   let listingNav=0;
   function Shell({ page = "orders", visible = true }) {
@@ -294,7 +294,7 @@ try {
               React.createElement("div", {style: {height: 900}}))))));
   }
   const renderShell = (page, visible, task = false) => flushSync(() => {
-    taskStore.publish(task?[sample]:[]);
+    taskStore.publish(task?[backgroundSample]:[]);
     root.render(React.createElement(OperationFeedbackContext.Provider, {value: feedback}, React.createElement(Shell, {page, visible})));
   });
   document.documentElement.classList.add("una-desktop-toolbar-document");
@@ -931,9 +931,9 @@ try {
   renderShell("orders", true, true);
   shell.style.width = "";
   const trigger=()=>document.querySelector(".background-task-trigger");
-  flushSync(()=>taskStore.publish([{...sample,progress:null}]));
+  flushSync(()=>taskStore.publish([{...backgroundSample,progress:null}]));
   assert(!trigger().textContent.includes("%"),"unknown progress invented");
-  flushSync(()=>taskStore.publish([sample,{...sample,id:"other",status:"waiting",progress:.9}]));
+  flushSync(()=>taskStore.publish([backgroundSample,{...backgroundSample,id:"other",status:"waiting",progress:.9}]));
   assert(trigger().textContent.includes("2 项")&&!trigger().textContent.includes("%"),"multi-task fabricated aggregate");
   flushSync(()=>taskStore.markStale());
   assert(!trigger().textContent.includes("%")&&trigger().getAttribute("aria-label").includes("待刷新"),"stale snapshot mislabeled");
@@ -941,7 +941,7 @@ try {
   assert(document.querySelector(".background-task-stale")&&!document.querySelector(".background-task-popover [role=progressbar]"),"stale panel pretends live");
   flushSync(()=>document.querySelector("#toolbar-focus-target").dispatchEvent(new PointerEvent("pointerdown",{bubbles:true})));
   assert(!document.querySelector(".background-task-popover"),"outside click did not close");
-  flushSync(()=>{taskStore.publish([sample]);toast.info("即时反馈",{id:"fixture",duration:5000});});
+  flushSync(()=>{taskStore.publish([backgroundSample]);toast.info("即时反馈",{id:"fixture",duration:5000});});
   assert(document.querySelector(".background-task-island").dataset.compact==="true","Ding transient competes with long capsule");
   flushSync(()=>toast.dismiss("fixture",{immediate:true}));
   assert(trigger().textContent.includes("62%"),"durable progress did not restore");

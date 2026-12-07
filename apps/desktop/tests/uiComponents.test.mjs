@@ -1430,5 +1430,8 @@ test("DS-05B preserves real page scope handlers, hidden page boundary, non-overl
   assert.match(css, /scroll-padding-top:\s*var\(--desktop-toolbar-safe-top\)/);
   assert.doesNotMatch(css, /\.desktop-toolbar[^}]*height:\s*0\b/);
   assert.doesNotMatch(read("src/DesktopToolbar.tsx"), /setInterval|setTimeout|\bfetch\(|localStorage/);
-  assert.doesNotMatch(app, /BackgroundTaskIsland/);
+  // DS-05C now owns the reserved task outlet; exactly one instance, not a floating sibling.
+  assert.equal((app.match(/<BackgroundTaskIsland\b/g) ?? []).length, 1);
+  assert.match(app, /task=\{<BackgroundTaskIsland store=\{backgroundTasks\}/);
+  assert.doesNotMatch(app, /<ListingSyncMonitor[^>]*\/>\s*<BackgroundTaskIsland/);
 });
