@@ -589,7 +589,7 @@ function CollectionWorkspace({ email, onLogout, updates, beginSync, syncCount, f
   const pageNumber = Math.floor(offset / PAGE_SIZE) + 1;
 
   return (
-    <div className="app-shell desktop-shell" data-sidebar-collapsed={sidebar.collapsed}>
+    <div className="app-shell desktop-shell" data-sidebar-collapsed={sidebar.collapsed} data-window-narrow={sidebar.narrow}>
       <DesktopSidebar email={email} collapsed={sidebar.collapsed} narrow={sidebar.narrow} onToggle={sidebar.toggle} section={settings ? null : section}
         accountSelected={settings && settingsSection === "account"}
         settingsSelected={settings && settingsSection !== "account"}
