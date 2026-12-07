@@ -75,7 +75,7 @@
   position: fixed; z-index: 1100; max-width: min(280px, calc(100vw - 16px));
   padding: var(--ui-space-8) var(--ui-space-12); border-radius: var(--ui-radius-control);
   background: var(--ui-primary); color: var(--ui-on-primary); font-size: 12px; line-height: 1.4;
-  overflow-wrap: anywhere; box-shadow: var(--ui-shadow-overlay);
+  overflow-wrap: anywhere; box-shadow: var(--ui-shadow-popover);
 }
 .una-tabs { min-width: 0; }
 .una-tab-list { display: flex; flex-wrap: wrap; gap: var(--ui-space-4); border-bottom: 1px solid var(--ui-outline); }
@@ -98,8 +98,8 @@
 .una-segment input:focus-visible + span { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
 .una-segment input:disabled { cursor: not-allowed; }
 .una-segment input:disabled + span { color: var(--ui-disabled-text); background: var(--ui-disabled-bg); }
-.una-dialog { box-sizing: border-box; width: min(460px, calc(100vw - 32px)); max-height: calc(100vh - 32px); margin: auto; padding: var(--ui-space-24); overflow: auto; border: 1px solid var(--ui-outline); border-radius: var(--ui-radius-dialog); background: var(--ui-surface); color: var(--ui-text); box-shadow: var(--ui-shadow-overlay); }
-.una-dialog::backdrop { background: var(--ui-overlay); }
+.una-dialog { box-sizing: border-box; width: min(460px, calc(100vw - 32px)); max-height: calc(100vh - 32px); margin: auto; padding: var(--ui-space-24); overflow: auto; border: 1px solid var(--ui-outline); border-radius: var(--ui-radius-dialog); background: var(--ui-surface); color: var(--ui-text); box-shadow: var(--ui-shadow-popover); }
+.una-dialog::backdrop { background: var(--ui-text); opacity: .35; }
 .una-dialog-header { display: flex; justify-content: space-between; align-items: center; gap: var(--ui-space-12); }
 .una-dialog-header h2 { font-size: 17px; margin: 0; }
 .una-dialog-header h2:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 3px; }
