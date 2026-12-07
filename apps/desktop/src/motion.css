@@ -11,7 +11,7 @@
 
 /* Interaction feedback: do not animate font metrics or layout. */
 :where(.app-shell, .login-page) :is(button, a, input, select, textarea, summary),
-.search-box, .password-field, .product-card-tile, .published-item,
+.search-box, .password-field, .product-card-tile, .published-item, .product-pricing-tier,
 .listing-variant-image-options label, .capture-pill, .store-status,
 .store-type-label, .connection-indicator, .connection-dot, .published-state,
 .orders-purchase-badge, .localized-title-count, .published-char-counter {

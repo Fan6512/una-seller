@@ -11,7 +11,7 @@ const fixture = String.raw`
 import React from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import OrdersPage, { dispatchDeadlineLabel } from "/src/OrdersPage.tsx";
+import OrdersPage, { dispatchDeadlineLabel, safeOrderStatus } from "/src/OrdersPage.tsx";
 import { createFeedback } from "/src/operationFeedback.ts";
 import { listStores } from "/src/stores.ts";
 import { OperationFeedbackContext } from "/src/operationFeedbackContext.ts";
@@ -372,6 +372,25 @@ try {
   assert(sheet?.open, "purchase dialog closed unexpectedly");
   flushSync(() => document.querySelector('button[aria-label="关闭采购关联"]').click());
   await waitFor(() => !sheet.open, "purchase dialog did not close");
+
+  // Presentation must not collapse exceptions into neutral cancellation.
+  for (const [record, expectedClass, expectedLabel] of [
+    [{ ...order, status: "paid", shipment: undefined, purchase_order_id: undefined }, "unpurchased", "未采购"],
+    [{ ...order, status: "paid", shipment: undefined, purchase_order_id: "12345678" }, "purchased", "已采购"],
+    [{ ...order, status: "paid", shipment: { ...shipmentDetails, status: "shipped", substatus: "in_transit" } }, "shipped", "已发货"],
+    [{ ...order, status: "paid", shipment: shipmentDetails }, "paid", "已签收"],
+    [{ ...order, status: "cancelled", shipment: { ...shipmentDetails, status: "not_delivered" } }, "cancelled", "已取消"],
+    [{ ...order, status: "refunded", shipment: shipmentDetails }, "refunded", "已退款"],
+    [{ ...order, status: "partially_refunded", shipment: { ...shipmentDetails, status: "not_delivered" } }, "refunded", "已退款"],
+    [{ ...order, status: "paid", shipment: { ...shipmentDetails, status: "cancelled" } }, "logistics_exception", "物流异常"],
+    [{ ...order, status: "paid", shipment: { ...shipmentDetails, status: "not_delivered" } }, "logistics_exception", "物流异常"],
+    [{ ...order, status: "paid", shipment: { ...shipmentDetails, status: "shipped", substatus: "bad_address" } }, "logistics_exception", "物流异常"],
+    [{ ...order, status: "payment_required" }, "other", "待付款"],
+    [{ ...order, status: "unknown_new" }, "other", "unknown_new"],
+  ]) {
+    assert(safeOrderStatus(record) === expectedClass, "incorrect presentation class: " + expectedClass);
+    assert(displayOrderStatus(record) === expectedLabel, "business label changed: " + expectedLabel);
+  }
 
   // Preserve both existing purchase filters and the new SLA/refund behavior.
   assert(orderStatusLabel("partially_refunded") === "部分退款", "partial refund label missing");
