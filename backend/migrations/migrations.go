@@ -116,6 +116,9 @@ var listingCursorLifecycleSQL string
 //go:embed 0036_finance_image_evidence.sql
 var financeImageEvidenceSQL string
 
+//go:embed 0038_media_assets.sql
+var mediaAssetsSQL string
+
 // Apply is explicit (the API never migrates automatically). The SQL is idempotent.
 func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	conn, err := db.Acquire(ctx)
@@ -266,6 +269,10 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	_, err = conn.Conn().PgConn().Exec(ctx, financeImageEvidenceSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("migrate finance image-independent evidence: %w", err)
+	}
+	_, err = conn.Conn().PgConn().Exec(ctx, mediaAssetsSQL).ReadAll()
+	if err != nil {
+		return fmt.Errorf("apply independent media assets: %w", err)
 	}
 	return nil
 }
