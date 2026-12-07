@@ -158,7 +158,7 @@ func (s *Service) prepareImportIdentityMode(ctx context.Context, owner, store st
 	var checks map[string]importLegacyCheck
 	for attempt := 0; attempt < 2; attempt++ {
 		source, checks, err = s.readImportPreflightRoundMode(ctx, owner, row.sellerID, auth.Markets, scope, child, itemID, get, batch)
-		if !errors.Is(err, ErrImportHistoryRequired) {
+		if !errors.Is(err, errImportSnapshotMismatch) {
 			break
 		}
 		// The complete current reads disagreed. Retry the entire read once

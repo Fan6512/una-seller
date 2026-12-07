@@ -19,6 +19,10 @@ var (
 	ErrImportHistoryBatchRequired = errors.New("Legacy history exceeds synchronous import budget; batch reconciliation required")
 )
 
+// Only a contradiction between independent official reads is eligible for
+// one reread. Invalid/incomplete evidence and policy conflicts are terminal.
+var errImportSnapshotMismatch = errors.Join(ErrImportHistoryRequired, errors.New("official import snapshots disagree"))
+
 var (
 	importIdentityNumber = regexp.MustCompile(`^[0-9]{1,30}$`)
 	importSiteUPID       = regexp.MustCompile(`^[A-Z]{3}U[0-9]{1,30}$`)
@@ -392,7 +396,7 @@ func reconcileImportClaims(source ImportSource, checks map[string]importLegacyCh
 			}
 			if check.notStarted {
 				if source.Migration != nil && source.Migration.LegacyParent == root {
-					return nil, nil, ErrImportHistoryRequired
+					return nil, nil, errImportSnapshotMismatch
 				}
 				continue
 			}
@@ -408,7 +412,7 @@ func reconcileImportClaims(source ImportSource, checks map[string]importLegacyCh
 			historical[old.Key.ID] = append(historical[old.Key.ID], old)
 			if old.Key == source.Key {
 				if !importMigrationMatchesWithHistory(source, old) || !mergeImportFamilyEvidence(known, oldClaims) {
-					return nil, nil, ErrImportHistoryRequired
+					return nil, nil, errImportSnapshotMismatch
 				}
 				evidence[root] = old.Migration
 			} else {
@@ -420,7 +424,7 @@ func reconcileImportClaims(source ImportSource, checks map[string]importLegacyCh
 					foreign = make(map[[2]string]string, len(oldClaims))
 					otherFamilyEvidence[old.Key.ID] = foreign
 				} else if !mergeImportFamilyEvidence(foreign, oldClaims) {
-					return nil, nil, ErrImportHistoryRequired
+					return nil, nil, errImportSnapshotMismatch
 				}
 				if !exists {
 					for _, previous := range oldClaims {
@@ -435,7 +439,7 @@ func reconcileImportClaims(source ImportSource, checks map[string]importLegacyCh
 			}
 			if check, exists := checks[source.Migration.LegacyParent]; exists &&
 				(check.notStarted || check.migrated == nil || check.migrated.Key != source.Key) {
-				return nil, nil, ErrImportHistoryRequired
+				return nil, nil, errImportSnapshotMismatch
 			}
 			if previous := evidence[source.Migration.LegacyParent]; previous != nil {
 				// Both reads must agree on the old-variation to new-UP mapping.
@@ -447,7 +451,7 @@ func reconcileImportClaims(source ImportSource, checks map[string]importLegacyCh
 						}
 					}
 					if !found || len(previous.Variants) != len(source.Migration.Variants) {
-						return nil, nil, ErrImportHistoryRequired
+						return nil, nil, errImportSnapshotMismatch
 					}
 				}
 			}
@@ -465,7 +469,7 @@ func reconcileImportClaims(source ImportSource, checks map[string]importLegacyCh
 				// A historical target cannot simultaneously be a current
 				// member in another full read of this Family.
 				if !addImportHistoricalClaims(target, read) {
-					return nil, nil, ErrImportHistoryRequired
+					return nil, nil, errImportSnapshotMismatch
 				}
 			}
 		}

@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"math/big"
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Fan6512/una-seller/backend/internal/collections"
@@ -25,7 +27,21 @@ type importProductCandidate struct {
 
 // Build the editable product projection without a DB write, network call,
 // target pricing, stock, image ownership, or allocated local variant IDs.
-func convertImportProduct(source ImportSource) (importProductCandidate, error) {
+func convertImportProduct(p *importPreflight) (importProductCandidate, error) {
+	now := time.Now()
+	if p == nil || p.started.IsZero() || now.Before(p.started) ||
+		now.Sub(p.started) >= importObservationLifetime || !p.expires.After(now) {
+		return importProductCandidate{}, ErrImportEvidenceExpired
+	}
+	digest, err := importEvidenceHash(p.source, p.checks)
+	if err != nil || digest != p.evidenceHash {
+		return importProductCandidate{}, ErrImportHistoryRequired
+	}
+	return projectImportProduct(p.source)
+}
+
+// Pure projection helper; the import entry must use the sealed preflight.
+func projectImportProduct(source ImportSource) (importProductCandidate, error) {
 	if _, err := importSourceClaims(source); err != nil {
 		return importProductCandidate{}, err
 	}
@@ -54,6 +70,7 @@ func convertImportProduct(source ImportSource) (importProductCandidate, error) {
 		return true
 	}
 	var parentAttributes []importProductAttribute
+	var parentSKU string
 	var rows []importConversionVariant
 	if source.Key.Model == "legacy" {
 		aliases = source.Aliases
@@ -70,9 +87,18 @@ func convertImportProduct(source ImportSource) (importProductCandidate, error) {
 			Attributes json.RawMessage `json:"attributes"`
 			Options    json.RawMessage `json:"attribute_combinations"`
 		}
-		if len(source.Legacy.Variations) > 0 {
-			if err := json.Unmarshal(source.Legacy.Variations, &variants); err != nil {
+		// An explicit empty array is a verified single-spec product. Missing
+		// or null variation evidence must not silently erase its SKU rows.
+		if err := json.Unmarshal(source.Legacy.Variations, &variants); err != nil || variants == nil {
+			return importProductCandidate{}, ErrImportConversionReview
+		}
+		if len(source.Legacy.SKU) > 0 {
+			var sku *string
+			if err := json.Unmarshal(source.Legacy.SKU, &sku); err != nil {
 				return importProductCandidate{}, ErrImportConversionReview
+			}
+			if sku != nil {
+				parentSKU = *sku
 			}
 		}
 		for _, variant := range variants {
@@ -116,6 +142,26 @@ func convertImportProduct(source ImportSource) (importProductCandidate, error) {
 			if err != nil {
 				return importProductCandidate{}, err
 			}
+			for _, parent := range variant.Parents {
+				attrs, err := importProductAttributes(parent.Attributes)
+				if err != nil {
+					return importProductCandidate{}, err
+				}
+				for _, attr := range attrs {
+					if !isPackagePublicationAttribute(attr.ID) {
+						continue
+					}
+					if previous, ok := byID[attr.ID]; ok {
+						a, errA := importPackageMetric(previous)
+						b, errB := importPackageMetric(attr)
+						if errA != nil || errB != nil || a != b {
+							return importProductCandidate{}, ErrImportConversionReview
+						}
+					} else {
+						byID[attr.ID] = attr
+					}
+				}
+			}
 			rows = append(rows, importConversionVariant{variant.UP.ID, "", byID})
 		}
 	}
@@ -136,6 +182,10 @@ func convertImportProduct(source ImportSource) (importProductCandidate, error) {
 	f := collections.ListingFields{
 		CategoryID: category, BulletPoints: []string{}, Attributes: []collections.ListingAttribute{},
 	}
+	if err := applyImportPackageFields(&f, parentAttributes, rows); err != nil {
+		return importProductCandidate{}, err
+	}
+	f.SellerSKU = parentSKU
 	// The site is not proof of the language of plain_text or title. Retain
 	// the original copy in the ordinary product fields; leave language slots
 	// unset until explicit locale evidence or user editing supplies them.
@@ -177,12 +227,14 @@ func convertImportProduct(source ImportSource) (importProductCandidate, error) {
 	categoryAttrs := []collections.ListingCategoryAttribute{}
 	for _, attr := range parentAttributes {
 		if attr.ID == "SELLER_SKU" {
+			if f.SellerSKU != "" && f.SellerSKU != attr.Value {
+				return importProductCandidate{}, ErrImportConversionReview
+			}
 			f.SellerSKU = attr.Value
 			continue
 		}
 		if isPackagePublicationAttribute(attr.ID) {
-			// Single packaging input is filled in the next conversion slice
-			// after checking units and agreement across variants.
+			// Already mapped to the one dedicated package input.
 			continue
 		}
 		if category != "" {
@@ -229,6 +281,90 @@ func convertImportProduct(source ImportSource) (importProductCandidate, error) {
 		return importProductCandidate{}, ErrImportConversionReview
 	}
 	return importProductCandidate{Product: p, Source: source, VariantIDs: ids}, nil
+}
+
+// Convert only explicitly supplied metric units using the inverse of the
+// existing publication mapping; never infer a missing unit or round a weight.
+func importPackageMetric(a importProductAttribute) (string, error) {
+	base := "cm"
+	if a.ID == "PACKAGE_WEIGHT" {
+		base = "g"
+	}
+	raw, unit := a.Value, a.UnitID
+	if unit == "" {
+		parts := strings.Fields(raw)
+		if len(parts) != 2 {
+			return "", ErrImportConversionReview
+		}
+		raw, unit = parts[0], parts[1]
+	}
+	if a.ValueID != "" || !publicationDecimal.MatchString(raw) || len(raw) > 20 {
+		return "", ErrImportConversionReview
+	}
+	amount, ok := new(big.Rat).SetString(raw)
+	factor, valid := packageMetricUnitFactor(base, unit)
+	if !ok || !valid || amount.Sign() <= 0 {
+		return "", ErrImportConversionReview
+	}
+	amount.Quo(amount, factor)
+	if base == "g" && !amount.IsInt() {
+		return "", ErrImportConversionReview
+	}
+	normalized := formatPackageRational(amount)
+	exact, ok := new(big.Rat).SetString(normalized)
+	if !ok || exact.Cmp(amount) != 0 {
+		return "", ErrImportConversionReview
+	}
+	return normalized, nil
+}
+
+// The workbench has one set of packaging inputs. A product-level observation
+// may supply the default for variants; without it all variants must agree and
+// have evidence for a metric before we can populate that metric.
+func applyImportPackageFields(f *collections.ListingFields, parent []importProductAttribute, rows []importConversionVariant) error {
+	parentValues := make(map[string]string)
+	for _, a := range parent {
+		if !isPackagePublicationAttribute(a.ID) {
+			continue
+		}
+		v, err := importPackageMetric(a)
+		if err != nil {
+			return err
+		}
+		parentValues[a.ID] = v
+	}
+	for _, spec := range []struct {
+		id  string
+		out *string
+	}{
+		{"PACKAGE_WEIGHT", &f.WeightG},
+		{"PACKAGE_LENGTH", &f.LengthCM},
+		{"PACKAGE_WIDTH", &f.WidthCM},
+		{"PACKAGE_HEIGHT", &f.HeightCM},
+	} {
+		value := parentValues[spec.id]
+		observed := 0
+		for _, row := range rows {
+			a, exists := row.attrs[spec.id]
+			if !exists {
+				continue
+			}
+			v, err := importPackageMetric(a)
+			if err != nil {
+				return err
+			}
+			if value != "" && value != v {
+				return ErrImportConversionReview
+			}
+			value = v
+			observed++
+		}
+		if parentValues[spec.id] == "" && observed != 0 && observed != len(rows) {
+			return ErrImportConversionReview
+		}
+		*spec.out = value
+	}
+	return nil
 }
 
 type importProductAttribute struct {
