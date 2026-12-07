@@ -99,6 +99,10 @@ jobs:
           go test -p 1 ./...
           go build ./...
 
+      - name: Verify actual disposable S3 and PG17 asset lifecycle
+        if: hashFiles('backend/internal/media/s3_disposable_integration_test.go') != ''
+        run: bash ../scripts/ci/s3-acceptance.sh
+
       - name: Verify finance image evidence and migration in PostgreSQL
         run: go test -v -p 1 -count=1 -run '^TestFinanceEvidence' ./internal/meli
 

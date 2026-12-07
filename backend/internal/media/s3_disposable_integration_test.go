@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,12 +16,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Fan6512/una-seller/backend/internal/collections"
+	"github.com/Fan6512/una-seller/backend/migrations"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 )
 
 // Opt-in only, local TLS server and disposable bucket. Never point at a
-// production provider. The test does not delete objects or create buckets.
+// production provider. The test creates a fresh private bucket; the runner
+// destroys the entire disposable storage instance after the test.
 func TestDisposableS3PrivateRoundTrip(t *testing.T) {
 	if os.Getenv("TEST_MEDIA_S3_DISPOSABLE") != "1" {
 		t.Skip("requires explicitly enabled disposable loopback S3 server")
@@ -28,7 +33,7 @@ func TestDisposableS3PrivateRoundTrip(t *testing.T) {
 	endpoint := os.Getenv("TEST_MEDIA_S3_ENDPOINT")
 	bucket := os.Getenv("TEST_MEDIA_S3_BUCKET")
 	u, err := url.Parse(endpoint)
-	if err != nil || u.Scheme != "https" || !strings.HasPrefix(bucket, "una-seller-test-") {
+	if err != nil || u == nil || u.Scheme != "https" || !strings.HasPrefix(bucket, "una-seller-test-") {
 		t.Fatal("requires disposable HTTPS loopback bucket")
 	}
 	ip := net.ParseIP(u.Hostname())
@@ -46,8 +51,11 @@ func TestDisposableS3PrivateRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
+	if _, err := adapter.client.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(bucket)}); err != nil {
+		t.Fatal("disposable bucket creation failed")
+	}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		t.Fatal(err)
@@ -62,7 +70,7 @@ func TestDisposableS3PrivateRoundTrip(t *testing.T) {
 			defer wg.Done()
 			for attempt := 0; attempt < 3; attempt++ {
 				_, err := StoreVerifiedOriginal(ctx, adapter, owner, bytes.NewReader(data))
-				if err != ErrOriginalConflict {
+				if !errors.Is(err, ErrOriginalConflict) {
 					errs <- err
 					return
 				}
@@ -74,7 +82,7 @@ func TestDisposableS3PrivateRoundTrip(t *testing.T) {
 	close(errs)
 	for err := range errs {
 		if err != nil {
-			t.Fatal("concurrent conditional write failed")
+			t.Fatalf("concurrent conditional write failed: %v", err)
 		}
 	}
 	verified, err := StoreVerifiedOriginal(ctx, adapter, owner, bytes.NewReader(data))
@@ -87,9 +95,13 @@ func TestDisposableS3PrivateRoundTrip(t *testing.T) {
 		Bucket: aws.String(bucket), Key: aws.String(verified.ObjectKey),
 		Body: bytes.NewReader([]byte("different")), IfNoneMatch: aws.String("*"),
 	})
-	if err == nil {
-		t.Fatal("provider accepted overwrite")
+	var apiErr smithy.APIError
+	var status interface{ HTTPStatusCode() int }
+	if !errors.As(err, &apiErr) || !errors.As(err, &status) ||
+		apiErr.ErrorCode() != "PreconditionFailed" || status.HTTPStatusCode() != http.StatusPreconditionFailed {
+		t.Fatal("provider did not explicitly reject conflicting bytes with 412 PreconditionFailed")
 	}
+	t.Log("PASS: concurrent conditional creation and conflicting bytes rejected")
 	signed, err := adapter.SignRead(ctx, verified.ObjectKey, AssetReadTTL)
 	if err != nil {
 		t.Fatal(err)
@@ -125,4 +137,126 @@ func TestDisposableS3PrivateRoundTrip(t *testing.T) {
 	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("unsigned read not explicitly denied: %d", resp.StatusCode)
 	}
+	t.Log("PASS: signed GET returned verified bytes; anonymous GET denied")
+
+	expiring, err := adapter.SignRead(ctx, verified.ObjectKey, time.Second)
+	if err != nil {
+		t.Fatal("short expiration signing failed")
+	}
+	time.Sleep(3 * time.Second)
+	req, err = http.NewRequestWithContext(ctx, http.MethodGet, expiring, nil)
+	if err != nil {
+		t.Fatal("invalid expiring URL")
+	}
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal("expired read transport failed")
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expired signature not denied: %d", resp.StatusCode)
+	}
+	t.Log("PASS: expired signed GET denied")
+
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Fatal("disposable S3 acceptance requires isolated PG17")
+	}
+	store, err := collections.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal("open disposable database failed")
+	}
+	defer store.DB.Close()
+	if err := migrations.Apply(ctx, store.DB); err != nil {
+		t.Fatal("apply disposable migrations failed")
+	}
+	tx, err := store.DB.Begin(ctx)
+	if err != nil {
+		t.Fatal("begin disposable transaction failed")
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := rand.Read(nonce[:]); err != nil {
+		t.Fatal(err)
+	}
+	other := fmt.Sprintf("%x-%x-%x-%x-%x", nonce[:4], nonce[4:6], nonce[6:8], nonce[8:10], nonce[10:])
+	if _, err := tx.Exec(ctx, `INSERT INTO app.users(id) VALUES ($1::uuid),($2::uuid)`, owner, other); err != nil {
+		t.Fatal("create disposable owners failed")
+	}
+	service, err := NewAssetService(tx, adapter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asset, err := service.SaveOriginal(ctx, owner, bytes.NewReader(data))
+	if err != nil || asset == "" {
+		t.Fatalf("real S3 to PG17 save failed: %v", err)
+	}
+	again, err := service.SaveOriginal(ctx, owner, bytes.NewReader(data))
+	if err != nil || again != asset {
+		t.Fatal("real S3 to PG17 dedup failed")
+	}
+	if _, err := service.SignedRead(ctx, other, asset); !errors.Is(err, ErrAssetNotFound) {
+		t.Fatal("cross-owner asset access was not denied")
+	}
+	read, err := service.SignedRead(ctx, owner, asset)
+	if err != nil || read.ExpiresInSeconds != 60 {
+		t.Fatal("owner asset signature failed")
+	}
+	req, err = http.NewRequestWithContext(ctx, http.MethodGet, read.URL, nil)
+	if err != nil {
+		t.Fatal("invalid asset URL")
+	}
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal("asset signed read transport failed")
+	}
+	got, readErr = io.ReadAll(io.LimitReader(resp.Body, int64(len(data))+1))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || readErr != nil || !bytes.Equal(got, data) {
+		t.Fatal("owner asset signature did not return original bytes")
+	}
+	t.Log("PASS: actual S3 and PG17 save/dedup/owner-only signing")
+
+	// Simulate a lost successful PUT response from the real server. The
+	// service must not register metadata before independently verified bytes.
+	lost := &loseSuccessfulPutTransport{base: http.DefaultTransport}
+	faultAdapter, err := newS3OriginalObjects(cfg, aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+		return aws.Credentials{AccessKeyID: id, SecretAccessKey: secret}, nil
+	}), lost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	faultService, err := NewAssetService(tx, faultAdapter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := faultService.SaveOriginal(ctx, other, bytes.NewReader(data)); !errors.Is(err, ErrOriginalStorage) || !lost.lost {
+		t.Fatal("lost response was not observed as an ambiguous storage error")
+	}
+	var count int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM app.media_assets WHERE owner_user_id=$1::uuid`, other).Scan(&count); err != nil || count != 0 {
+		t.Fatal("ambiguous write produced metadata")
+	}
+	recovered, err := service.SaveOriginal(ctx, other, bytes.NewReader(data))
+	if err != nil || recovered == "" || recovered == asset {
+		t.Fatal("retry did not recover independent owner asset")
+	}
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM app.media_assets WHERE owner_user_id=$1::uuid`, other).Scan(&count); err != nil || count != 1 {
+		t.Fatal("retry did not create exactly one asset")
+	}
+	t.Log("PASS: actual successful PUT with lost response, no premature metadata, safe retry")
+}
+
+type loseSuccessfulPutTransport struct {
+	base http.RoundTripper
+	lost bool
+}
+
+func (t *loseSuccessfulPutTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err == nil && req.Method == http.MethodPut && resp.StatusCode == http.StatusOK && !t.lost {
+		t.lost = true
+		_ = resp.Body.Close()
+		return nil, errors.New("synthetic lost successful response")
+	}
+	return resp, err
 }
