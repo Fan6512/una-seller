@@ -1,6 +1,7 @@
 import { useOperationFeedback } from "./operationFeedbackContext";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import ListingFieldsEditor from "./ListingFieldsEditor";
+import { WorkbenchSaveBar, handleWorkbenchSaveKey } from "./WorkbenchSaveBar";
 import { initialListingFields, listingTextCount, preferredTitle, validateListingFields, type ListingFields, type ListingSource } from "./listingFields";
 import { getWorkingDraft, isDraftConflict, isDraftConverted, isDraftRejected, isVariantUpgradeRequired, saveWorkingDraft, type WorkingDraftInput } from "./collections";
 import type { WorkbenchLeaveRequest, WorkbenchSaveRegistration, WorkbenchSaveAction } from "./workbenchGuard";
@@ -136,7 +137,7 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
     return () => onRegisterSave(null);
   }, [onRegisterSave]);
 
-  return <section className="detail-section working-draft">
+  return <section className="detail-section working-draft" onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),!valid||!editable||!dirty)}>
     <div className="working-draft-heading">
       <h3>整理工作稿</h3>
       <span>{loadState === "loading" ? "读取中…" : loadState === "error" ? "状态未知 · 保存禁用"
@@ -165,7 +166,7 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
     {error && <p className="working-draft-error" role="alert">{error}</p>}
     {loadState === "error" && <button type="button" className="refresh-button"
       disabled={locked} onClick={refreshDraft}>重新加载工作稿</button>}
-    <button type="button" className="primary-button" onClick={() => void save()}
-      disabled={!valid || !editable || !dirty}>{saving ? "保存中…" : "保存整理工作稿"}</button>
+    <WorkbenchSaveBar status={loadState==="error"?"保存状态待核实":loadState==="loading"?"读取中…":dirty?"有未保存修改":"已保存"}
+      label="保存整理工作稿" saving={saving} disabled={!valid||!editable||!dirty} onSave={()=>void save()}/>
   </section>;
 }

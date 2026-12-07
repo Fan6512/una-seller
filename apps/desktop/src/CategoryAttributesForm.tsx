@@ -3,21 +3,8 @@ import { getCBTCategoryRules, type CBTCategoryRules, type CBTAttributeRule } fro
 import type { CategoryAttributeValue } from "./listingFields";
 
 const decimal = /^-?\d+(?:\.\d+)?$/u;
-const supportedTypes = new Set(["string", "number", "number_unit", "list", "boolean"]);
-const deferredTags = ["conditional_required", "variation_attribute", "allow_variations", "size_grid_required",
-  "multivalued", "read_only", "fixed", "hidden"];
-
-export const choicesFor = (rule: CBTAttributeRule) => Array.isArray(rule.values) ? rule.values.filter(v => v?.id != null && v.name) : [];
-export const unitsFor = (rule: CBTAttributeRule) => Array.isArray(rule.allowed_units) ? rule.allowed_units.filter(u => u?.id && u.name) : [];
-export const enumOnly = (rule: CBTAttributeRule) => rule.value_type === "list" || rule.value_type === "boolean";
-export const requiredAttribute = (rule: CBTAttributeRule, technical?: readonly string[]) =>
-  Boolean(rule.tags?.required || rule.tags?.new_required || technical?.includes(rule.id));
-
-export const variantRuleEditable = (rule: CBTAttributeRule) =>
-  !["read_only","hidden","fixed","multivalued","conditional_required","size_grid_required"].some(t=>rule.tags?.[t]) &&
-  (enumOnly(rule) ? choicesFor(rule).length > 0 :
-    rule.value_type === "number_unit" ? unitsFor(rule).length > 0 :
-      rule.value_type === "string" || rule.value_type === "number");
+import { choicesFor, unitsFor, enumOnly, requiredAttribute, variantRuleEditable, commonRuleEditable } from "./workbenchPresentation";
+export { choicesFor, unitsFor, enumOnly, requiredAttribute, variantRuleEditable } from "./workbenchPresentation";
 
 function validation(rule: CBTAttributeRule, field: CategoryAttributeValue | undefined, mandatory: boolean) {
   if (!field?.value.trim()) return mandatory ? "待填写必填值" : "";
@@ -33,7 +20,7 @@ function validation(rule: CBTAttributeRule, field: CategoryAttributeValue | unde
   return "";
 }
 
-export default function CategoryAttributesForm({ category, values, onChange, disabled, onRules, hasVariants = false, managedAttributeIDs = [] }: {
+export default function CategoryAttributesForm({ category, values, onChange, disabled, onRules, hasVariants = false, managedAttributeIDs = [], packageSummary }: {
   category: string;
   values: CategoryAttributeValue[];
   onChange: (values: CategoryAttributeValue[]) => void;
@@ -41,6 +28,7 @@ export default function CategoryAttributesForm({ category, values, onChange, dis
   onRules?: (rules: CBTCategoryRules | null) => void;
   hasVariants?: boolean;
   managedAttributeIDs?: readonly string[];
+  packageSummary?: string;
 }) {
   const [result, setResult] = useState<CBTCategoryRules | null>(null);
   const [requestError, setRequestError] = useState("");
@@ -73,11 +61,7 @@ export default function CategoryAttributesForm({ category, values, onChange, dis
   const rules = (current?.attributes ?? []).filter(rule => rule && /^[A-Z][A-Z0-9_]{0,79}$/.test(rule.id));
   const managed = new Set(managedAttributeIDs);
   const commonRules = rules.filter(rule => !hasVariants || rule.hierarchy !== "CHILD_PK");
-  const editable = commonRules.filter(rule => !managed.has(rule.id) && rule.hierarchy !== "CHILD_DEPENDENT" && supportedTypes.has(rule.value_type ?? "") &&
-    !deferredTags.some(tag => rule.tags?.[tag] &&
-      !(rule.hierarchy === "CHILD_PK" && (tag === "allow_variations" || tag === "variation_attribute"))) &&
-    (!enumOnly(rule) || choicesFor(rule).length > 0) &&
-    (rule.value_type !== "number_unit" || unitsFor(rule).length > 0));
+  const editable = commonRules.filter(rule => !managed.has(rule.id) && commonRuleEditable(rule));
   const newestFirst = values.slice().reverse();
   const active = new Map(values.filter(value => value.category_id === category)
     .map(value => [value.id, value]));
@@ -117,6 +101,7 @@ export default function CategoryAttributesForm({ category, values, onChange, dis
 
   return <fieldset>
     <legend>CBT 官方属性</legend>
+    {packageSummary&&<div className="listing-package-summary" aria-label="包装属性只读映射">{packageSummary}</div>}
     {!validCategory && <p className="listing-fields-note">选择 CBT 类目后加载对应属性。</p>}
     {validCategory && !current && !requestError && <p role="status">正在读取类目规则…</p>}
     {requestError && <>
@@ -142,8 +127,13 @@ export default function CategoryAttributesForm({ category, values, onChange, dis
         return display(name) + (platformManaged(rule) ? "（平台依赖／只读，需核实平台填充）" : "（暂无可编辑控件，需人工核实）");
       }).join("、")}。可保存工作稿，刊登前核实。</p>}
       {rules.length === 0 && <p className="listing-fields-note">官方未返回可用属性。仍需在刊登前校验。</p>}
-      {editable.length > 0 && <div className="listing-field-grid">
-        {editable.map(rule => {
+      {([["必填属性",editable.filter(rule=>requiredAttribute(rule,current.technical_requirements))],
+        ["推荐属性",editable.filter(rule=>!requiredAttribute(rule,current.technical_requirements)&&rule.tags?.recommended===true)],
+        ["基础属性",editable.filter(rule=>rule.id==="MODEL"&&!requiredAttribute(rule,current.technical_requirements)&&rule.tags?.recommended!==true)],
+        ["其他属性",editable.filter(rule=>rule.id!=="MODEL"&&!requiredAttribute(rule,current.technical_requirements)&&rule.tags?.recommended!==true)]] as const).map(([heading,group])=>group.length>0&&
+        <details key={category+":"+heading} className="listing-attribute-group" open={heading!=="其他属性"}>
+          <summary>{heading}（{group.length}）</summary><div className="listing-field-grid">
+        {group.map(rule => {
           const field = active.get(rule.id);
           const label = display(rule.name || rule.id);
           const mandatory = requiredAttribute(rule, current.technical_requirements);
@@ -198,7 +188,7 @@ export default function CategoryAttributesForm({ category, values, onChange, dis
             </div>}
           </div>;
         })}
-      </div>}
+      </div></details>)}
     </>}
     {retained.length > 0 && <details>
       <summary>{current ? "当前未采用的已填属性" : "已保存属性"}（{retained.length}）</summary>

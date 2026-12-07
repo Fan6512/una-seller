@@ -19,6 +19,10 @@ import PublishedListingView from "/src/PublishedListingView.tsx";
 import { usePublishedDraftGuard } from "/src/publishedDraftGuard.ts";
 import { initialListingFields, validateListingFields } from "/src/listingFields.ts";
 import { setSiteTitleMode } from "/src/titleModePreference.ts";
+import OwnProductsPage from "/src/OwnProductsPage.tsx";
+import SourceProductMaterials from "/src/SourceProductMaterials.tsx";
+import "/src/styles.css";
+import "/src/workbench.css";
 
 const fields = [
   { id: "BRAND", name: "Brand", value_type: "string", tags: { required: true } },
@@ -93,7 +97,7 @@ window.fetch = (path, options) => {
     category_id: id, technical_specs_verified: true,
     translations_zh: id === "CBT2" ? { Brand: "品牌", Plastic: "塑料", Style: "款式" } : undefined,
     path_zh: id === "CBT2" ? ["家居", "Other"] : undefined,
-    technical_requirements: id === "CBT2" ? ["STYLE","READONLY_CODE","SPECIAL_GRID"] : id === "CBT1055" ? ["INTERNAL_MEMORY"] : undefined,
+    technical_requirements: id === "CBT2" ? ["STYLE","READONLY_CODE","SPECIAL_GRID"] : id === "CBT1055" ? ["INTERNAL_MEMORY"] : id === "CBT2002" ? ["MODEL"] : undefined,
     technical_requirement_names: id === "CBT2" ? { STYLE: "Style" } : undefined,
     path: [{ id: "CBT1", name: "Home" }, { id, name: id === "CBT1" ? "Jugs" : "Other" }],
     attributes: id === "CBT1" ? fields : id === "CBT2" ? [
@@ -115,14 +119,17 @@ window.fetch = (path, options) => {
         allowed_units:[{id:"g",name:"g"}]},
       {id:"PACKAGE_LENGTH",name:"Package length",hierarchy:"PARENT_PK",value_type:"number_unit",
         allowed_units:[{id:"in",name:"in"}]},
-    ] : [],
+    ] : id==="CBT2001" ? [{id:"MODEL",name:"Model",value_type:"string",tags:{read_only:true}}]
+      : id==="CBT2003" ? [{id:"MODEL",name:"Model",value_type:"string"}]
+      : id==="CBT2004" ? [{id:"MODEL",name:"Model",hierarchy:"CHILD_PK",value_type:"string",tags:{variation_attribute:true}}]
+      : [],
   }));
 };
 let editor, working, aiRequest, aiCancelled, aiMode, lateAI, saveAccepted, reloadSaved, setEditorDisabled, setEditorValue;
 function Fixture() {
   const [value, setValue] = useState(() => initialListingFields({
     category_id: "CBT1", category_path: "Home / Jugs",
-    weight_g: "",
+    weight_g: "", model:"Legacy Model", length_cm:"20",width_cm:"15",height_cm:"20",
     titles: { en: "Sample Jug", es: "", pt: "" },
   }));
   const [saved, setSaved] = useState(undefined);
@@ -192,6 +199,15 @@ try {
   assert(brand.querySelector("input").getAttribute("aria-required") === "true", "required text missing");
   assert((await loaded("label","Model · 必填")).querySelector("input").getAttribute("aria-required")==="true","official MODEL required flag lost");
   await loaded("small","官方 MODEL 必填，请在官方属性或变体规格填写");
+  assert(![...document.querySelectorAll("label")].some(n=>n.textContent.includes("型号（基础参考）")),"duplicate editable MODEL");
+  await loaded("small","已保存基础型号（只读参考）：Legacy Model");
+  assert(editor.model==="Legacy Model","legacy model modified by rule load");
+  assert(document.querySelector(".listing-weight-hint").textContent.includes("1.00kg"),"volumetric hint missing");
+  assert(document.querySelector(".listing-package-summary").textContent==="250g · 20×15×20cm · 抛重 1.00kg","package summary wrong");
+  const optional=[...document.querySelectorAll("details.listing-attribute-group")].find(n=>n.querySelector("summary").textContent.includes("其他属性"));
+  assert(optional&&!optional.open,"optional attributes should start collapsed");
+  flushSync(()=>optional.querySelector("summary").click());
+  assert(optional.open,"optional attribute disclosure cannot open");
   assert((await loaded("label", "Count")).querySelector("input").getAttribute("aria-required") === "true", "new_required number missing");
   input(brand.querySelector("input"), "Sample Brand");
   input((await loaded("label", "Count")).querySelector("input"), "3");
@@ -232,6 +248,7 @@ try {
     deferredTechnical.textContent.includes("Special grid（暂无可编辑控件"),"required technical fields without editable controls were omitted");
   await loaded("option", "塑料 · Plastic");
   await loaded("small","当前已读取规则未标记 MODEL 必填");
+  assert((await loaded("label","型号（基础参考）")).querySelector("input").value==="Legacy Model","legacy model fallback lost");
   assert(![...document.querySelectorAll("label")].some(node=>node.textContent.includes("Model · 必填")),"MODEL required status leaked across categories");
   assert(newBrand.value === "" && working.length === 4 && working.every(field => field.category_id === "CBT1"),
     "changing category accepted or lost historical values");
@@ -427,6 +444,36 @@ try {
   await click("button", "AI 优化标题");
   await loaded('[role="alert"]', "AI fixture unavailable");
   assert(editor.titles.en === "Refined Glass Pitcher", "error changed adopted title");
+  // Check missing/readonly and optional official MODEL without disturbing earlier history assertions.
+  for(const id of ["CBT2001","CBT2002"]){
+    switchCategory(id);
+    await loaded("small","官方 MODEL 暂无可编辑入口");
+    const baseModel=(await loaded("label","型号（基础参考）")).querySelector("input");
+    input(baseModel,"Corrected reference");
+    assert(editor.model==="Corrected reference","uneditable official MODEL blocked editing the reference");
+    input(baseModel,"Legacy Model");
+  }
+  switchCategory("CBT2003");
+  const optionalModel=(await loaded("label","Model")).querySelector("input");
+  await loaded("small","已保存基础型号（只读参考）：Legacy Model");
+  assert(optionalModel.closest("details").open&&!document.querySelector('input[placeholder="如有实际型号可填写"]'),
+    "optional editable MODEL was hidden or duplicated");
+  // Actual SKU path: use an existing variant draft shape, not a fabricated official value.
+  switchCategory("CBT2004");
+  await loaded("small","已保存基础型号（只读参考）：Legacy Model");
+  const beforeVariants=editor.variants;
+  flushSync(()=>setEditorValue({...editor,variants:initialListingFields(null,{images:[],bullet_points:[],variants:[{
+    attributes:{Color:"Blue"},price:"",currency:"",image_urls:[]
+  }]},"Fixture").variants}));
+  await click('[role="tab"]',"SKU 变体");
+  await loaded(".listing-variant-official strong","Model");
+  const skuModel=document.querySelector('input[aria-label="变体 1 Model"]');
+  assert(skuModel&&!document.querySelector('input[placeholder="如有实际型号可填写"]'),"SKU MODEL duplicated or missing");
+  input(skuModel,"SKU model");
+  assert(editor.variants[0].category_attributes.some(f=>f.id==="MODEL"&&f.value==="SKU model")&&editor.model==="Legacy Model",
+    "SKU model edit corrupted legacy reference");
+  flushSync(()=>setEditorValue({...editor,variants:beforeVariants}));
+  await click('[role="tab"]',"基础与类目属性");
   switchCategory("CBT1066");
   const unsupportedPackage = await loaded("p", "当前类目的包装属性不能由统一包装字段安全映射");
   assert(unsupportedPackage.textContent.includes("Package weight") &&
@@ -629,6 +676,114 @@ try {
     document.querySelector(".published-family-expansion"), "saved draft close prompted or lost expansion");
   await click(".published-cover-button", "Guard A");
   assert(titleField().value === "saved A", "saved draft failed to reload");
+  // Actual product-box page, not a synthetic layout. Existing API is mocked
+  // at the transport boundary; count requests and assert exact save revision.
+  let reads=0,writes=0,publishCalls=0,dirtyState=false,savedBody;
+  let record={id:"own-fixture",source_product_id:null,source_platform:"meli",source_site:"MLB",
+    source_url:"https://example.com/p",source_title:"Original",title:"Fixture Product",description:"historical source text",
+    notes:"",price:"12",currency:"USD",main_image_url:null,created_at:"2026-12-07T01:00:00Z",
+    updated_at:"2026-12-07T01:00:00Z",category:null,bullet_points:[],images:[],variants:[],revision:7,
+    listing_fields:initialListingFields({titles:{en:"Fixture Product",es:"",pt:""},category_id:"CBT1",
+      model:"Legacy Model",weight_g:"200",length_cm:"20",width_cm:"15",height_cm:"20"})};
+  const priorFetch=window.fetch;
+  window.fetch=(path,options)=>{
+    const url=new URL(path,location.href);
+    if(url.pathname==="/api/v1/products"){reads++;return Promise.resolve(Response.json({items:[record]}));}
+    if(url.pathname==="/api/v1/products/own-fixture"){
+      if(options.method==="PUT"){writes++;savedBody=JSON.parse(options.body);
+        record={...record,...savedBody,revision:record.revision+1};
+        return Promise.resolve(Response.json({product:record}));}
+      reads++;return Promise.resolve(Response.json(record));
+    }
+    if(url.pathname.endsWith("/publication")){publishCalls++;throw Error("unexpected publication request");}
+    return priorFetch(path,options);
+  };
+  setSiteTitleMode("platform_auto");
+  const onDirtyChange=v=>{dirtyState=v;};
+  const onRegisterSave=()=>{};
+  const onRequestLeave=(action,dirty)=>{assert(!dirty,"layout switching must not prompt to leave");action();};
+  flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+    React.createElement(OwnProductsPage,{onDirtyChange,onRegisterSave,onRequestLeave}))));
+  await loaded(".product-card-tile button","Fixture Product");
+  assert(document.querySelector(".workspace").dataset.workbenchView==="list"&&document.querySelector('[aria-label="工作台视图"] input[value="editor"]').disabled,"empty product selection exposed editor-only view");
+  await click(".product-card-tile button","Fixture Product");
+  await loaded("small","已保存基础型号（只读参考）：Legacy Model");
+  const grid=document.querySelector(".workspace[data-workbench-view]");
+  const pane=grid.querySelector(".detail-pane"),list=grid.querySelector(".list-pane");
+  const chooseView=view=>flushSync(()=>document.querySelector('[aria-label="工作台视图"] input[value="'+view+'"]').click());
+  const title=pane.querySelector(".listing-active-title textarea");
+  input(title,"Edited fixture product");
+  assert(dirtyState,"editor dirty tracking lost");
+  const readsBefore=reads;
+  const stateBefore=title.value;
+  chooseView("list");
+  assert(getComputedStyle(pane).display==="none"&&getComputedStyle(list).display!=="none","full list did not hide detail");
+  chooseView("editor");
+  assert(getComputedStyle(pane).display!=="none"&&getComputedStyle(list).display==="none","full editor did not hide list");
+  assert(pane.querySelector(".listing-active-title textarea")===title&&title.value===stateBefore&&dirtyState&&reads===readsBefore,
+    "view switch remounted or refetched the unsaved editor");
+  chooseView("split");
+  grid.style.width="1000px";
+  const splitter=grid.querySelector(".workspace-splitter");
+  flushSync(()=>splitter.dispatchEvent(new KeyboardEvent("keydown",{key:"End",bubbles:true})));
+  const fieldGrid=pane.querySelector(".listing-field-grid");
+  assert(getComputedStyle(fieldGrid).gridTemplateColumns.trim().split(/\s+/).length===1,"narrow editor did not collapse attribute grid");
+  chooseView("editor");
+  assert(getComputedStyle(fieldGrid).gridTemplateColumns.trim().split(/\s+/).length===2,"wide editor did not restore two columns");
+  grid.style.width="";
+  const saveBar=pane.querySelector(".workbench-save-bar");
+  assert(getComputedStyle(saveBar).position==="sticky","save bar not sticky");
+  title.focus();
+  title.dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true,isComposing:true}));
+  assert(writes===0,"IME save shortcut submitted");
+  const nested=document.createElement("div");nested.setAttribute("role","dialog");
+  const nestedInput=document.createElement("input");nested.append(nestedInput);title.parentElement.append(nested);
+  const modalKey=new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true});
+  flushSync(()=>nestedInput.dispatchEvent(modalKey));nested.remove();
+  assert(modalKey.defaultPrevented&&writes===0,"nested dialog shortcut invoked browser save or draft save");
+  flushSync(()=>title.dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true})));
+  await loaded(".workspace-feedback","已保存到产品箱");
+  assert(writes===1&&savedBody.expected_revision===7&&savedBody.title==="Edited fixture product"&&
+    savedBody.description==="historical source text"&&savedBody.listing_fields.model==="Legacy Model"&&publishCalls===0,
+    "shortcut did not preserve CAS, historical fields or save-only semantics");
+  flushSync(()=>title.dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true,repeat:true})));
+  assert(writes===1,"repeat shortcut submitted twice");
+  assert(localStorage.getItem("una-seller:workbench-split:products:view")==="editor","view mode not persisted");
+  flushSync(()=>root.render(null));
+  flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+    React.createElement(OwnProductsPage,{onDirtyChange,onRegisterSave,onRequestLeave}))));
+  await loaded(".product-card-tile button","Edited fixture product");
+  const restoredGrid=document.querySelector(".workspace");
+  assert(restoredGrid.dataset.workbenchView==="list"&&localStorage.getItem("una-seller:workbench-split:products:view")==="editor",
+    "empty selection overwrote persisted preference");
+  await click(".product-card-tile button","Edited fixture product");
+  await loaded(".workbench-save-bar","保存产品");
+  assert(restoredGrid.dataset.workbenchView==="editor"&&getComputedStyle(restoredGrid.querySelector(".list-pane")).display==="none",
+    "selection failed to restore editor preference");
+
+  // Production read-only source component: no truncation, no five-point cap,
+  // independent copies, missing content hides the entire disclosure.
+  const raw="Original description\n"+"Long source text ".repeat(1600);
+  const points=["One","Two","Three","Four","Five","Six"];
+  const showSource=(description,points)=>flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+    React.createElement(SourceProductMaterials,{description,points}))));
+  showSource(raw,points);
+  const materials=document.querySelector(".source-product-materials");
+  assert(materials&&!materials.open&&materials.querySelector(".source-material-text").textContent===raw&&
+    materials.querySelectorAll("li").length===6,"source material truncated or not collapsed");
+  flushSync(()=>materials.querySelector("summary").click());
+  assert(materials.open,"source material disclosure cannot open");
+  const copiedBefore=copied.length;
+  flushSync(()=>materials.querySelector('[aria-label="复制来源商品描述"]').click());
+  await Promise.resolve();
+  flushSync(()=>materials.querySelector('[aria-label="复制来源商品卖点"]').click());
+  await Promise.resolve();
+  assert(copied.length===copiedBefore+2&&copied[copiedBefore]===raw&&copied[copiedBefore+1]===points.join("\n"),
+    "source copying changed original content");
+  showSource(null,[""]);
+  assert(!document.querySelector(".source-product-materials"),"empty source disclosure remained");
+  showSource(null,["Only point"]);
+  assert(document.querySelector(".source-product-materials")&&!document.querySelector(".source-material-text"),"points-only source omitted");
   document.body.dataset.result = "pass";
 } catch (error) { document.body.dataset.result = "fail"; document.body.append(error.message); }
 `;
@@ -666,7 +821,7 @@ test("listing editor keeps official CBT data with partial translations and expli
       ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "google-chrome");
     const { stdout } = await promisify(execFile)(chrome, [
       "--headless", "--no-sandbox", "--disable-background-networking", `--user-data-dir=${profile}`,
-      "--dump-dom", "--virtual-time-budget=6000", `http://127.0.0.1:${port}/cbt-fixture`,
+      "--dump-dom", "--virtual-time-budget=15000", `http://127.0.0.1:${port}/cbt-fixture`,
     ], { timeout: 30_000 });
     assert.ok(stdout.includes('data-result="pass"'), stdout.slice(-1800));
   } finally {

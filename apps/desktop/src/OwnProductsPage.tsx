@@ -7,7 +7,10 @@ import { confirmPublication, getPublicationTargets, type ProductPublicationTarge
 import { getSiteTitleMode, type SiteTitleMode } from "./titleModePreference";
 import { formatOwnProductAddedAt, resolveOwnProductDateRange, type OwnProductDatePreset, type OwnProductSort } from "./productDateFilters";
 import { emptyProductPageFallback, productSaveNeedsReadback } from "./workbenchRules";
-import { useWorkbenchSplit, WorkbenchSplitter } from "./workbenchSplit";
+import { useWorkbenchSplit, WorkbenchSplitter, WorkbenchViewControls } from "./workbenchSplit";
+import { workbenchGridTemplateColumns } from "./workbenchSplitLayout";
+import { effectiveWorkbenchView } from "./workbenchPresentation";
+import { WorkbenchSaveBar, handleWorkbenchSaveKey } from "./WorkbenchSaveBar";
 import type { WorkbenchLeaveRequest, WorkbenchSaveRegistration, WorkbenchSaveAction } from "./workbenchGuard";
 
 type Editor = Pick<OwnProduct, "title" | "description" | "notes"> & { listing_fields: ListingFields };
@@ -91,8 +94,8 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   },[selected,reload]);
 
   const changeSelection=(id:string)=>{
-    if(id===selected)return;
-    onRequestLeave(()=>setSelected(id),dirty);
+    if(id===selected){split.revealDetail();return;}
+    onRequestLeave(()=>{setSelected(id);split.revealDetail();},dirty);
   };
   const refresh=()=>{
     onRequestLeave(()=>setReload(n=>n+1),dirty);
@@ -132,8 +135,10 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     : listingTextCount(fields.title) > 500 ? "商品标题不能超过 500 字符"
     : validateListingFields(fields.listing_fields, product?.listing_fields.titles);
   const valid = !validation && fields.title.trim().length > 0;
-  return <div ref={workspaceRef} className="workspace"
-    style={{gridTemplateColumns:`minmax(275px, ${split.ratio}fr) 12px minmax(300px, ${100-split.ratio}fr)`,columnGap:0,rowGap:0}}>
+  return <>
+    <WorkbenchViewControls view={split.view} onChange={split.setView} detailAvailable={selected!==null&&!listError} />
+    <div ref={workspaceRef} className="workspace" data-workbench-view={effectiveWorkbenchView(split.view,selected!==null&&!listError)}
+    style={{gridTemplateColumns:workbenchGridTemplateColumns(split.ratio,275,300),columnGap:0,rowGap:0}}>
     <section className="list-pane" aria-label="产品箱商品卡片">
       <div className="list-toolbar">
         <label className="search-box">
@@ -200,7 +205,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
               <small>来源参考价：{formatMoney(product.price,product.currency)}</small>
               <a href={product.source_url} target="_blank" rel="noopener noreferrer">查看原商品</a></div>
           </div>
-          <div className="working-draft">
+          <div className="working-draft" onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),!dirty||!valid||saving||unknown)}>
             <ListingFieldsEditor key={product.id} value={fields.listing_fields} disabled={saving||unknown}
               aiProduct={{own_product_id:product.id,expected_revision:product.revision}} aiSaved={product.listing_fields}
               onChange={listing_fields=>setFields(v=>({...v,title:preferredTitle(listing_fields.titles),listing_fields}))}/>
@@ -214,18 +219,16 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
              </details>}
              <label>内部整理备注<textarea rows={4} value={fields.notes} onChange={e=>setFields(v=>({...v,notes:e.target.value}))} disabled={saving||unknown}/><small>{count(fields.notes)} / 5000</small></label>
             {validation && <p className="working-draft-error" role="alert">{validation}</p>}
-            <div className="own-editor-actions">
-              <span>{dirty?"有未保存修改":"已保存"}</span>
-              <button type="button" className="primary-button" disabled={!dirty||!valid||saving||unknown} onClick={()=>void save()}>{saving?"保存中…":"保存产品"}</button>
-            </div>
             {status&&<p role="status" className="workspace-feedback">{status}</p>}
-            {unknown&&<p>保存结果未知，请使用“重新加载”核实，勿重复提交。</p>}
+            {unknown&&<p role="alert">保存结果未知，请使用“重新加载”核实，勿重复提交。</p>}
+            <WorkbenchSaveBar status={unknown?"保存状态待核实":dirty?"有未保存修改":"已保存"}
+              label="保存产品" saving={saving} disabled={!dirty||!valid||unknown} onSave={()=>void save()}/>
           </div>
           <ProductPublication key={product.id+":"+product.revision} product={product} disabled={dirty||saving||unknown} />
           <p className="listing-fields-note">来源图片、原价格及原始规格始终保留在源快照中；上方编辑区修改的是你自己的产品数据。</p>
         </div>}
     </section>
-  </div>;
+  </div></>;
 }
 
 function ProductPublication({product,disabled}: {product:OwnProduct;disabled:boolean}) {
