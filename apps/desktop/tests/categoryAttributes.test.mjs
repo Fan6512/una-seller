@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -917,5 +917,148 @@ test("listing editor keeps official CBT data with partial translations and expli
   } finally {
     await server.close();
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+
+// Real compositor clock and trusted CDP mouse input; the legacy fixture above
+// retains its deterministic virtual clock and synthetic pointer-capture shim.
+const galleryFrameFixture = String.raw`
+import React,{useState} from "react";
+import {createRoot} from "react-dom/client";
+import ListingGalleryWall from "/src/ListingGalleryWall.tsx";
+import "/src/styles.css";
+import "/src/workbench.css";
+const initial=Array.from({length:60},(_,i)=>({url:"https://ds06b-fixture.invalid/"+(i===1?"bad":i)+".svg",type:i?"additional":"main"}));
+let writes=0;
+function Fixture(){
+  const [images,setImages]=useState(initial);
+  window.galleryState=()=>({writes,urls:images.map(x=>x.url),types:images.map(x=>x.type)});
+  return React.createElement("div",{id:"gallery-scroll",style:{position:"fixed",top:80,left:40,width:460,height:330,overflowY:"auto",padding:8,background:"white"}},
+    React.createElement(ListingGalleryWall,{images,active:true,disabled:false,onChange:next=>{writes++;setImages(next);}}));
+}
+createRoot(document.querySelector("main")).render(React.createElement(Fixture));
+`;
+
+test("DS-06B real-frame gallery auto-scroll, trusted pointer and image decoding",{timeout:60_000},async()=>{
+  const profile=await mkdtemp(join(tmpdir(),"una-gallery-frames-"));
+  const server=await createServer({
+    server:{port:0},optimizeDeps:{include:["react","react-dom","react-dom/client","react/jsx-runtime"]},
+    plugins:[{name:"ds06b-frames",enforce:"pre",
+      resolveId(id){if(id==="/gallery-frame.js")return "\0gallery-frame.js";},
+      load(id){if(id==="\0gallery-frame.js")return galleryFrameFixture;},
+      configureServer(server){server.middlewares.use(async(req,res,next)=>{
+        if(req.url!=="/gallery-frames")return next();
+        res.setHeader("Content-Type","text/html; charset=utf-8");
+        res.end(await server.transformIndexHtml(req.url,'<!doctype html><html><head></head><body><main></main><script type="module" src="/gallery-frame.js"></script></body></html>'));
+      });}}]
+  });
+  const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  let browser,socket,diagnostics="",launchError;
+  try{
+    await server.listen();
+    const port=server.httpServer.address().port;
+    const chrome=process.env.CHROME_BIN??(process.platform==="win32"?"C:/Program Files/Google/Chrome/Application/chrome.exe":"google-chrome");
+    browser=spawn(chrome,["--headless","--no-sandbox","--disable-background-networking",
+      "--disable-background-timer-throttling","--disable-renderer-backgrounding","--window-size=1000,760",
+      "--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:["ignore","ignore","pipe"]});
+    browser.stderr.on("data",chunk=>{diagnostics=(diagnostics+chunk).slice(-5000);});
+    browser.on("error",error=>{launchError=error;});
+    const until=async(fn,ms,message)=>{
+      const end=Date.now()+ms;
+      while(Date.now()<end){
+        if(launchError)throw launchError;
+        if(browser.exitCode!==null)throw new Error("Chrome exited: "+diagnostics);
+        const value=await fn();if(value)return value;await sleep(25);
+      }
+      throw new Error(message+"\n"+diagnostics);
+    };
+    const debugPort=await until(async()=>{try{return (await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0];}catch{return null;}},10000,"CDP endpoint missing");
+    const page=await until(async()=>{try{return (await (await fetch("http://127.0.0.1:"+debugPort+"/json/list")).json()).find(x=>x.type==="page");}catch{return null;}},5000,"CDP page missing");
+    socket=new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise((resolve,reject)=>{socket.addEventListener("open",resolve,{once:true});socket.addEventListener("error",reject,{once:true});});
+    let seq=0;const pending=new Map();
+    const call=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));});
+    const svg=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="navy"/></svg>').toString("base64");
+    socket.addEventListener("message",event=>{
+      const msg=JSON.parse(String(event.data));
+      if(msg.id&&pending.has(msg.id)){
+        const {resolve,reject}=pending.get(msg.id);pending.delete(msg.id);
+        if(msg.error)reject(new Error(JSON.stringify(msg.error)));else resolve(msg.result);
+      }else if(msg.method==="Fetch.requestPaused"){
+        const bad=msg.params.request.url.endsWith("/bad.svg");
+        void call("Fetch.fulfillRequest",{requestId:msg.params.requestId,responseCode:bad?404:200,
+          responseHeaders:[{name:"Content-Type",value:"image/svg+xml"},{name:"Cache-Control",value:"no-store"}],body:bad?"":svg})
+          .catch(error=>{diagnostics+="\n"+error.message;});
+      }else if(msg.method==="Runtime.exceptionThrown")diagnostics=(diagnostics+"\n"+JSON.stringify(msg.params.exceptionDetails)).slice(-5000);
+    });
+    const evaluate=async expression=>{
+      const res=await call("Runtime.evaluate",{expression,returnByValue:true});
+      if(res.exceptionDetails)throw new Error(JSON.stringify(res.exceptionDetails));
+      return res.result?.value;
+    };
+    const state=()=>evaluate("window.galleryState()");
+    const point=i=>evaluate("(()=>{const r=document.querySelector('[data-gallery-index=\""+i+"\"] .listing-gallery-thumb').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()");
+    const edges=()=>evaluate("(()=>{const n=document.querySelector('#gallery-scroll'),r=n.getBoundingClientRect();return {x:r.left+n.clientLeft+n.clientWidth/2,top:r.top+n.clientTop+8,bottom:r.top+n.clientTop+n.clientHeight-8}})()");
+    const scroll=()=>evaluate("document.querySelector('#gallery-scroll').scrollTop");
+    const mouse=(type,p,buttons=0)=>call("Input.dispatchMouseEvent",{type,...p,button:type==="mouseMoved"?"none":"left",buttons,clickCount:type==="mouseMoved"?0:1});
+    const visible=()=>evaluate("(()=>{const n=document.querySelector('#gallery-scroll'),r=n.getBoundingClientRect();return [...n.querySelectorAll('.listing-gallery-thumb')].map(el=>{const q=el.getBoundingClientRect(),x=q.left+q.width/2,y=q.top+q.height/2;return {x,y,i:Number(el.closest('[data-gallery-index]').dataset.galleryIndex),hit:el.contains(document.elementFromPoint(x,y))}}).find(p=>p.hit&&p.y>r.top+60&&p.y<r.bottom-60)})()");
+    await call("Runtime.enable");await call("Page.enable");
+    await call("Fetch.enable",{patterns:[{urlPattern:"https://ds06b-fixture.invalid/*",requestStage:"Request"}]});
+    await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/gallery-frames"});
+    await until(()=>evaluate("document.querySelector('[data-gallery-index=\"0\"] img')?.naturalWidth===640&&document.querySelector('[data-gallery-index=\"1\"] .image-fallback')?.textContent==='图片加载失败'"),8000,"real image success/failure branch missing");
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.listing-gallery-thumb')).touchAction"),"pan-y pinch-zoom");
+    const original=await state(),start=await point(0);
+    assert.equal(await evaluate("document.elementFromPoint("+start.x+","+start.y+").closest('[data-gallery-index]')?.dataset.galleryIndex"),"0");
+    await mouse("mouseMoved",start);await mouse("mousePressed",start,1);
+    await until(()=>evaluate("!!document.querySelector('[data-gallery-index=\"0\"][data-drag-source]')"),3000,"trusted long press missing");
+    const edge=await edges();
+    await mouse("mouseMoved",{x:edge.x,y:edge.bottom},1);
+    await until(async()=>await scroll()>380,5000,"downward edge scroll did not advance");
+    assert.equal((await state()).writes,0,"scroll mutated draft before release");
+    const dest=await visible();assert.ok(dest&&dest.i>0,"scrolled target not visible/hittable");
+    await mouse("mouseMoved",{x:dest.x,y:dest.y},1);
+    await until(()=>evaluate("!!document.querySelector('[data-gallery-index=\""+dest.i+"\"][data-drop-target]')"),2000,"scroll target not recomputed");
+    await mouse("mouseReleased",{x:dest.x,y:dest.y});
+    await until(async()=>(await state()).writes===1,2000,"release failed to commit exactly once");
+    const moved=await state();
+    assert.equal(moved.urls[dest.i],original.urls[0]);assert.equal(moved.types[0],"main");
+    assert.equal(moved.types.filter(x=>x==="main").length,1);
+    assert.equal(await evaluate("document.querySelector('[aria-live=\"polite\"]').textContent"),"图片已移至第 "+(dest.i+1)+" 张");
+    assert.equal(await evaluate("!!document.querySelector('dialog[open]')"),false);
+    const afterDrop=await scroll();await sleep(200);assert.equal(await scroll(),afterDrop,"auto-scroll continued after release");
+
+    // Scroll upward during a second drag, then cancel by Escape.
+    const second=await visible();assert.ok(second);
+    await mouse("mouseMoved",{x:second.x,y:second.y});await mouse("mousePressed",{x:second.x,y:second.y},1);
+    await until(()=>evaluate("!!document.querySelector('[data-drag-source]')"),3000,"second hold missing");
+    await mouse("mouseMoved",{x:edge.x,y:edge.top},1);
+    await until(async()=>await scroll()<afterDrop-100,4000,"upward edge scroll missing");
+    await call("Input.dispatchKeyEvent",{type:"keyDown",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+    await call("Input.dispatchKeyEvent",{type:"keyUp",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+    await until(()=>evaluate("!document.querySelector('[data-drag-source]')"),2000,"escape failed to cancel");
+    await mouse("mouseReleased",{x:edge.x,y:edge.top});
+    const cancelledScroll=await scroll();await sleep(200);
+    assert.equal(await scroll(),cancelledScroll,"cancelled scroll loop still active");
+    assert.equal((await state()).writes,1,"cancel committed a second write");
+
+    // The original resource really decodes in the enlarged hover view.
+    await evaluate("document.querySelector('#gallery-scroll').scrollTop=0");
+    await sleep(100);
+    const hover=await point(1); // original index 2 after moving index 0; successful SVG
+    await mouse("mouseMoved",{x:900,y:650});
+    await mouse("mouseMoved",hover);
+    await until(()=>evaluate("document.querySelector('.listing-gallery-hover img')?.naturalWidth===640"),4000,"original-link hover image did not decode");
+    await mouse("mouseMoved",{x:900,y:650});
+    await until(()=>evaluate("!document.querySelector('.listing-gallery-hover')"),2000,"hover failed to disappear");
+  }finally{
+    socket?.close();
+    if(browser&&browser.exitCode===null){
+      const exited=new Promise(resolve=>browser.once("exit",resolve));
+      browser.kill();await Promise.race([exited,sleep(3000)]);
+      if(browser.exitCode===null)browser.kill("SIGKILL");
+    }
+    await server.close();
+    await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:200});
   }
 });
