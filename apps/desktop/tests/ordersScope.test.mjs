@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -274,6 +275,7 @@ const start = async () => {
 };
 let active = 0;
 try {
+  if(location.pathname==="/orders-scope-fixture"){
   let feedbackView;
   const feedback = createFeedback(view => { feedbackView = view; });
   const root = createRoot(document.querySelector("main"));
@@ -986,6 +988,8 @@ try {
     "listing scope or draft lost after settings");
   window.confirm = oldConfirm;
   root.unmount();
+  } else {
+  document.documentElement.classList.add("una-desktop-toolbar-document");
   window.scrollTo(0,0);
   // Actual Monitor + existing renderer + toolbar in a separate authenticated
   // workspace. Only network replies and poll scheduling are controlled.
@@ -1082,6 +1086,7 @@ try {
   } finally {
     monitorRoot.unmount();window.fetch=oldFetch;window.setTimeout=oldSetTimeout;window.clearTimeout=oldClearTimeout;
   }
+  }
   document.body.dataset.result = "pass";
 } catch (error) {
   document.body.dataset.result = "fail";
@@ -1089,7 +1094,7 @@ try {
 }
 `;
 
-test("scope changes discard delayed order results and a purchase conflict requires rereading", { timeout: 90_000 }, async () => {
+test("scope changes discard delayed order results and a purchase conflict requires rereading", { timeout: 120_000 }, async () => {
   const profile = await mkdtemp(join(tmpdir(), "una-order-scope-"));
   const server = await createServer({
     server: { port: 0 },
@@ -1112,7 +1117,7 @@ test("scope changes discard delayed order results and a purchase conflict requir
       },
       configureServer(server) {
         server.middlewares.use(async (req, res, next) => {
-          if (req.url === "/orders-scope-fixture") {
+          if (req.url === "/orders-scope-fixture" || req.url === "/monitor-scope-fixture") {
             res.setHeader("Content-Type", "text/html; charset=utf-8");
             res.end(await server.transformIndexHtml(req.url,
               '<!doctype html><html><head></head><body><main></main><script type="module" src="/orders-scope-fixture.js"></script></body></html>'));
@@ -1126,6 +1131,16 @@ test("scope changes discard delayed order results and a purchase conflict requir
     const { port } = server.httpServer.address();
     const chrome = process.env.CHROME_BIN ?? (process.platform === "win32"
       ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "google-chrome");
+    // Preserve the original order and listing fixture clock and viewport.
+    // Run actual monitor + Ding in a separate browser with real compositor frames.
+    const orderProfile=await mkdtemp(join(tmpdir(),"una-order-legacy-"));
+    try{
+      const {stdout,stderr}=await promisify(execFile)(chrome,[
+        "--headless","--no-sandbox","--disable-background-networking",`--user-data-dir=${orderProfile}`,
+        "--enable-logging=stderr","--dump-dom","--virtual-time-budget=10000",`http://127.0.0.1:${port}/orders-scope-fixture`,
+      ],{timeout:30_000});
+      assert.ok(stdout.includes('data-result="pass"'),stdout.slice(-1600)+"\nChrome diagnostics:\n"+stderr.slice(-3000));
+    }finally{await rm(orderProfile,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
     // Ding's real spring uses requestAnimationFrame. The dump-dom virtual
     // clock advances timers without compositor frames, so use CDP on normal time.
     const browser=spawn(chrome,["--headless","--no-sandbox","--disable-background-networking",
@@ -1172,7 +1187,7 @@ test("scope changes discard delayed order results and a purchase conflict requir
         const id=++seq;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));
       });
       await call("Runtime.enable");await call("Page.enable");
-      await call("Page.navigate",{url:`http://127.0.0.1:${port}/orders-scope-fixture`});
+      await call("Page.navigate",{url:`http://127.0.0.1:${port}/monitor-scope-fixture`});
       const result=await until(async()=>{
         const response=await call("Runtime.evaluate",{expression:"document.body?.dataset.result ? ({status:document.body.dataset.result,text:document.body.innerText.slice(-1600)}) : null",returnByValue:true});
         return response.result?.value;
