@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { promisify } from "node:util";
+import { setTimeout as sleep } from "node:timers/promises";
 import { createServer } from "vite";
 
 const fixture = String.raw`
@@ -986,6 +986,7 @@ try {
     "listing scope or draft lost after settings");
   window.confirm = oldConfirm;
   root.unmount();
+  window.scrollTo(0,0);
   // Actual Monitor + existing renderer + toolbar in a separate authenticated
   // workspace. Only network replies and poll scheduling are controlled.
   const monitorRoot=createRoot(document.querySelector("main"));
@@ -1088,7 +1089,7 @@ try {
 }
 `;
 
-test("scope changes discard delayed order results and a purchase conflict requires rereading", { timeout: 45_000 }, async () => {
+test("scope changes discard delayed order results and a purchase conflict requires rereading", { timeout: 90_000 }, async () => {
   const profile = await mkdtemp(join(tmpdir(), "una-order-scope-"));
   const server = await createServer({
     server: { port: 0 },
@@ -1125,11 +1126,67 @@ test("scope changes discard delayed order results and a purchase conflict requir
     const { port } = server.httpServer.address();
     const chrome = process.env.CHROME_BIN ?? (process.platform === "win32"
       ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "google-chrome");
-    const { stdout, stderr } = await promisify(execFile)(chrome, [
-      "--headless", "--no-sandbox", "--disable-background-networking", `--user-data-dir=${profile}`,
-      "--enable-logging=stderr", "--dump-dom", "--virtual-time-budget=20000", `http://127.0.0.1:${port}/orders-scope-fixture`,
-    ], { timeout: 30_000 });
-    assert.ok(stdout.includes('data-result="pass"'), stdout.slice(-1600) + "\nChrome diagnostics:\n" + stderr.slice(-3000));
+    // Ding's real spring uses requestAnimationFrame. The dump-dom virtual
+    // clock advances timers without compositor frames, so use CDP on normal time.
+    const browser=spawn(chrome,["--headless","--no-sandbox","--disable-background-networking",
+      "--disable-background-timer-throttling","--disable-renderer-backgrounding",
+      "--window-size=1440,900","--remote-debugging-port=0",`--user-data-dir=${profile}`,"about:blank"],{stdio:["ignore","ignore","pipe"]});
+    let diagnostics="", launchError, socket;
+    browser.stderr.on("data",chunk=>{diagnostics=(diagnostics+chunk).slice(-6000);});
+    browser.on("error",error=>{launchError=error;});
+    const until=async(fn,limit,message)=>{
+      const end=Date.now()+limit;
+      while(Date.now()<end){
+        if(launchError)throw launchError;
+        if(browser.exitCode!==null)throw new Error("Chrome exited: "+diagnostics);
+        const value=await fn();if(value)return value;
+        await sleep(50);
+      }
+      throw new Error(message+"\n"+diagnostics);
+    };
+    try{
+      const debugPort=await until(async()=>{
+        try{return (await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0];}
+        catch{return null;}
+      },10_000,"Chrome CDP endpoint missing");
+      const target=await until(async()=>{
+        try{return (await (await fetch("http://127.0.0.1:"+debugPort+"/json/list")).json()).find(item=>item.type==="page");}
+        catch{return null;}
+      },5000,"Chrome page target missing");
+      socket=new WebSocket(target.webSocketDebuggerUrl);
+      await new Promise((resolve,reject)=>{
+        socket.addEventListener("open",resolve,{once:true});
+        socket.addEventListener("error",()=>reject(new Error("Chrome CDP socket failed")),{once:true});
+      });
+      let seq=0;const pending=new Map();
+      socket.addEventListener("message",event=>{
+        const msg=JSON.parse(String(event.data));
+        if(msg.id&&pending.has(msg.id)){
+          const {resolve,reject}=pending.get(msg.id);pending.delete(msg.id);
+          if(msg.error)reject(new Error(JSON.stringify(msg.error)));else resolve(msg.result);
+        }else if(msg.method==="Runtime.exceptionThrown"){
+          diagnostics=(diagnostics+"\n"+JSON.stringify(msg.params.exceptionDetails)).slice(-6000);
+        }
+      });
+      const call=(method,params={})=>new Promise((resolve,reject)=>{
+        const id=++seq;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));
+      });
+      await call("Runtime.enable");await call("Page.enable");
+      await call("Page.navigate",{url:`http://127.0.0.1:${port}/orders-scope-fixture`});
+      const result=await until(async()=>{
+        const response=await call("Runtime.evaluate",{expression:"document.body?.dataset.result ? ({status:document.body.dataset.result,text:document.body.innerText.slice(-1600)}) : null",returnByValue:true});
+        return response.result?.value;
+      },65_000,"Chrome fixture did not complete");
+      assert.equal(result.status,"pass",result.text+"\nChrome diagnostics:\n"+diagnostics);
+    }finally{
+      socket?.close();
+      if(browser.exitCode===null){
+        const exited=new Promise(resolve=>browser.once("exit",resolve));
+        browser.kill();
+        await Promise.race([exited,sleep(3000)]);
+        if(browser.exitCode===null)browser.kill("SIGKILL");
+      }
+    }
   } finally {
     await server.close();
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
