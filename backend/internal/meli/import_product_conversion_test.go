@@ -42,6 +42,11 @@ func TestWB06ConvertCurrentFamilyOnly(t *testing.T) {
 	if string(got.Source.Variants[0].Aliases[0].Item.Price) != "39.90" || len(got.Source.Variants[0].UP.Pictures) == 0 {
 		t.Fatal("source reference evidence lost")
 	}
+	// Editing the projected evidence must not mutate the original sealed read.
+	got.Source.Variants[0].Aliases[0].Item.Title = "Edited reference"
+	if source.Variants[0].Aliases[0].Item.Title != "Official title" {
+		t.Fatal("converted evidence aliases the original read")
+	}
 	// Same canonical projection regardless of source read order.
 	source.Variants[0], source.Variants[1] = source.Variants[1], source.Variants[0]
 	reordered, err := convertImportProduct(source)
@@ -52,7 +57,7 @@ func TestWB06ConvertCurrentFamilyOnly(t *testing.T) {
 	source.Variants = source.Variants[1:]
 	source.Migration = wb06CompletedMigration("CBT90")
 	source.HistoricalMembers = []ImportHistoricalMember{{
-		UP: ImportSourceUP{ID: "U2", Seller: "123456", Family: "500"},
+		UP:     ImportSourceUP{ID: "U2", Seller: "123456", Family: "500"},
 		Parent: ImportSourceItem{ID: "CBT12", Site: "CBT", Seller: "123456", Status: "closed", Siteless: "U2"},
 	}}
 	shrunk, err := convertImportProduct(source)

@@ -35,9 +35,11 @@ func convertImportProduct(source ImportSource) (importProductCandidate, error) {
 	if err != nil {
 		return importProductCandidate{}, err
 	}
-	if err := json.Unmarshal(raw, &source); err != nil {
+	var cloned ImportSource
+	if err := json.Unmarshal(raw, &cloned); err != nil {
 		return importProductCandidate{}, err
 	}
+	source = cloned
 
 	var aliases []ImportSourceAlias
 	category := ""
