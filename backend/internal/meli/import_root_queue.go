@@ -14,7 +14,7 @@ var errImportRootLeaseLost = errors.New("import root reconciliation lease lost")
 
 type importRootLease struct {
 	owner, merchant, store, root, queueID string
-	generation                           int64
+	generation                            int64
 }
 
 // Seed only existing canonical Legacy identities; no network and no product

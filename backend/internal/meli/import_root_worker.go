@@ -197,10 +197,33 @@ func (s *Service) recordImportRootObservation(ctx context.Context, o *importRoot
 	return tx.Commit(ctx)
 }
 
+// A caller can schedule a bounded pass. Seeding happens once per pass, not
+// once for every root; each committed root is durable even if the pass stops.
+const maxImportRootPass = 8
+
+func (s *Service) reconcileImportRootBatch(ctx context.Context, owner, store string, scope ListingScope) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	if err := s.seedImportRootChecks(ctx, owner, store); err != nil {
+		return 0, err
+	}
+	for n := 0; n < maxImportRootPass; n++ {
+		worked, err := s.reconcileClaimedImportRoot(ctx, owner, store, scope)
+		if err != nil || !worked {
+			return n, err
+		}
+	}
+	return maxImportRootPass, nil
+}
+
 func (s *Service) reconcileImportRootOnce(ctx context.Context, owner, store string, scope ListingScope) (bool, error) {
 	if err := s.seedImportRootChecks(ctx, owner, store); err != nil {
 		return false, err
 	}
+	return s.reconcileClaimedImportRoot(ctx, owner, store, scope)
+}
+
+func (s *Service) reconcileClaimedImportRoot(ctx context.Context, owner, store string, scope ListingScope) (bool, error) {
 	lease, err := s.claimImportRootCheck(ctx, owner, store)
 	if err != nil || lease == nil {
 		return false, err

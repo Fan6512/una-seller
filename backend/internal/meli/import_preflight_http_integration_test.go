@@ -48,6 +48,8 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 		{name: "worker preserves 429 cooldown", mode: "worker429", selected: "MLB11"},
 		{name: "worker records identity conflict", mode: "workerConflict", selected: "MLB11"},
 		{name: "worker rejects changed authorization", mode: "workerAuth", selected: "MLB11"},
+		{name: "worker rolls back when lease expires", mode: "workerLeaseLost", selected: "MLB11"},
+		{name: "worker progresses over cumulative 200 GETs", mode: "workerManyNegative", selected: "MLB11"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, db, owner, store := setupRefreshTest(t)
@@ -86,12 +88,17 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 					}
 				}
 			}
-			if tc.mode == "workerGrow" {
+			if tc.mode == "workerGrow" || tc.mode == "workerManyNegative" {
 				for i := 0; i < 100; i++ {
 					root, alias := fmt.Sprintf("CBT90%03d", i), fmt.Sprintf("MLB90%03d", i)
 					if _, err := s.commitImportIdentity(ctx, owner, store, wb06LegacySource(owner, merchant, root, alias), nil, create); err != nil {
 						t.Fatal(err)
 					}
+				}
+			}
+			if tc.mode == "worker429" {
+				if _, err := s.commitImportIdentity(ctx, owner, store, wb06LegacySource(owner, merchant, "CBT99", "MLB99"), nil, create); err != nil {
+					t.Fatal(err)
 				}
 			}
 			if tc.mode == "workerConflict" {
@@ -102,6 +109,15 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 				if _, err := db.Exec(ctx, `INSERT INTO app.meli_import_identities
  (owner_user_id,merchant_id,identity_kind,identity_value,own_product_id) VALUES ($1::uuid,$2,'family','500',$3::uuid)`,
 					owner, merchant, other.productID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if strings.HasPrefix(tc.mode, "worker") {
+				if err := s.seedImportRootChecks(ctx, owner, store); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Exec(ctx, `UPDATE app.meli_import_root_checks SET next_check_at=clock_timestamp()-interval '1 minute'
+ WHERE owner_user_id=$1::uuid AND merchant_id=$2 AND root_item_id='CBT90'`, owner, merchant); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -139,6 +155,12 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 						fmt.Fprint(w, `{}`)
 						return
 					}
+					if tc.mode == "workerLeaseLost" {
+						if _, err := db.Exec(ctx, `UPDATE app.meli_import_root_checks SET lease_until=clock_timestamp()-interval '1 second'
+ WHERE owner_user_id=$1::uuid AND merchant_id=$2 AND root_item_id='CBT90'`, owner, merchant); err != nil {
+							t.Error(err)
+						}
+					}
 					if tc.mode == "auth" || tc.mode == "workerAuth" {
 						if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET marketplaces=marketplaces || '[{"user_id":987655,"site_id":"MLM","logistic_type":"remote"}]'::jsonb WHERE id=$1::uuid`, store); err != nil {
 							t.Error(err)
@@ -146,7 +168,7 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 							return
 						}
 					}
-					if tc.mode == "notStarted" || tc.mode == "batchNotStarted" || tc.mode == "workerNegative" {
+					if tc.mode == "notStarted" || tc.mode == "batchNotStarted" || tc.mode == "workerNegative" || tc.mode == "workerManyNegative" {
 						fmt.Fprint(w, `{"item_id":"CBT90","site_id":"CBT","migration_completed":null,"activation_completed":null,"new_items":[]}`)
 						return
 					}
@@ -164,6 +186,20 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 					}
 					fmt.Fprintf(w, `{"family_id":500,"user_id":%s,"user_products_ids":%s}`, merchant, members)
 				default:
+					if tc.mode == "workerManyNegative" {
+						for i := 0; i < 100; i++ {
+							root := fmt.Sprintf("CBT90%03d", i)
+							switch path {
+							case "/marketplace/items/" + root:
+								fmt.Fprintf(w, `{"id":%q,"site_id":"CBT","seller_id":%s,"status":"active"}`, root, merchant)
+								return
+							case "/marketplace/items/" + root + "/migration_live_listing":
+								migrationCalls.Add(1)
+								fmt.Fprintf(w, `{"item_id":%q,"site_id":"CBT","migration_completed":null,"activation_completed":null,"new_items":[]}`, root)
+								return
+							}
+						}
+					}
 					if tc.mode == "batchNotStarted" {
 						for i := 0; i < maxImportSourceCalls/2; i++ {
 							root := fmt.Sprintf("CBT%d", 1000+i)
@@ -227,6 +263,36 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 			if p, err := s.prepareImportIdentity(ctx, owner, store, ListingScope{Site: "MLB", Logistic: "fulfillment"}, tc.selected); !errors.Is(err, ErrSiteNotAuthorized) || p != nil || calls.Load() != 0 {
 				t.Fatalf("unauthorized scope reached HTTP: %v calls=%d", err, calls.Load())
 			}
+			if tc.mode == "workerManyNegative" {
+				processed := 0
+				for pass := 0; pass < 15; pass++ {
+					// New Service instance for each pass, same persistent DB.
+					next, err := NewService(db, s.cfg)
+					if err != nil {
+						t.Fatal(err)
+					}
+					next.apiURL, next.client = server.URL, server.Client()
+					next.importSourceRequests.interval = time.Nanosecond
+					n, err := next.reconcileImportRootBatch(ctx, owner, store, scope)
+					if err != nil || n > maxImportRootPass {
+						t.Fatalf("pass %d: %d %v", pass, n, err)
+					}
+					processed += n
+					if n == 0 {
+						break
+					}
+				}
+				var count int
+				if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_import_root_checks
+ WHERE owner_user_id=$1::uuid AND state='not_started'`, owner).Scan(&count); err != nil || count != 101 || processed != 101 || calls.Load() != 202 {
+					t.Fatalf("multi-window progress: observations=%d processed=%d GET=%d err=%v", count, processed, calls.Load(), err)
+				}
+				// Negative scheduling observations never authorize importing.
+				if _, err := s.commitImportIdentity(ctx, owner, store, wb06UPSource(owner, merchant, "500"), nil, create); !errors.Is(err, ErrImportHistoryBatchRequired) {
+					t.Fatalf("negative observations bypassed proof: %v", err)
+				}
+				return
+			}
 			if strings.HasPrefix(tc.mode, "worker") {
 				worked, err := s.reconcileImportRootOnce(ctx, owner, store, scope)
 				if !worked {
@@ -259,6 +325,17 @@ func TestWB06PreflightHTTPFamilyEvolution(t *testing.T) {
 					var remote ListingPlatformError
 					if !errors.As(err, &remote) || int(remote) != 429 || state != "pending" || reason != "rate_limited" || !deferred || familyCount != 0 {
 						t.Fatalf("rate limit not persisted: %s %s %v", state, reason, err)
+					}
+					next, e := NewService(db, s.cfg)
+					if e != nil {
+						t.Fatal(e)
+					}
+					if other, e := next.claimImportRootCheck(ctx, owner, store); e != nil || other != nil {
+						t.Fatalf("merchant cooldown lost across Service instances: %+v %v", other, e)
+					}
+				case "workerLeaseLost":
+					if !errors.Is(err, errImportRootLeaseLost) || state != "checking" || familyCount != 0 {
+						t.Fatalf("expired lease committed: %s family=%d err=%v", state, familyCount, err)
 					}
 				case "workerConflict":
 					if err != nil || state != "conflict" || reason != "identity_conflict" || familyCount != 0 {

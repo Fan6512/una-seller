@@ -79,6 +79,22 @@ func TestWB06RootQueueResumeAndFencing(t *testing.T) {
 	if err != nil || third == nil || third.generation != second.generation+1 {
 		t.Fatalf("retry after cooldown: %+v %v", third, err)
 	}
+	// Delete/recreate the root task: generation alone could repeat, so the
+	// original queue UUID must also be fenced.
+	if _, err := db.Exec(ctx, `DELETE FROM app.meli_import_root_checks
+ WHERE owner_user_id=$1::uuid AND merchant_id=$2 AND root_item_id='CBT90'`, owner, merchant); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.seedImportRootChecks(ctx, owner, store); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := s2.claimImportRootCheck(ctx, owner, store)
+	if err != nil || fresh == nil || fresh.generation != first.generation || fresh.queueID == first.queueID {
+		t.Fatalf("recreated queue: %+v %v", fresh, err)
+	}
+	if err := s.deferImportRootCheck(ctx, *first, time.Minute, "transient"); !errors.Is(err, errImportRootLeaseLost) {
+		t.Fatalf("ABA stale worker updated new queue: %v", err)
+	}
 	// Queue existence never replaces official evidence.
 	if _, err := s.commitImportIdentity(ctx, owner, store, wb06UPSource(owner, merchant, "500"), nil, create); !errors.Is(err, ErrImportHistoryRequired) {
 		t.Fatalf("queue state accepted as evidence: %v", err)
