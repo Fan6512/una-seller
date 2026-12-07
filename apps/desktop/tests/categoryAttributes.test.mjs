@@ -1143,6 +1143,7 @@ test("DS-06B real-frame gallery auto-scroll, trusted pointer and image decoding"
       completedUpwardPasses++;
     }
     assert.equal(completedUpwardPasses,5,"fewer than five consecutive real-Chromium upward-drag passes completed");
+    await evaluate("window.ds06bStopUpwardTrace()");
 
     // The original resource really decodes in the enlarged hover view.
     await evaluate("document.querySelector('#gallery-scroll').scrollTop=0");
