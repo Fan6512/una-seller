@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import Icon, { iconNames } from "./Icon";
 import { Badge, Button, Checkbox, Field, Input, NumberInput, Select, Switch } from "./ui";
 import { MotionValue } from "./motion";
-import { Dialog, IconButton, SegmentedControl, Tabs } from "./uiInteractions";
+import { Dialog, IconButton, SegmentedControl, Tabs, Tooltip } from "./uiInteractions";
 import "./styles.css";
 import "./uiLab.css";
 import "./motion.css";
@@ -102,10 +102,13 @@ if (import.meta.env.DEV) createRoot(document.getElementById("root")!).render(<UI
 
 function InteractionExamples() {
   const [tab, setTab] = useState("basic");
+  const [skuAllowed, setSkuAllowed] = useState(true);
+  const [allUnavailable, setAllUnavailable] = useState(false);
   const [view, setView] = useState("list");
   const [draft, setDraft] = useState("未保存的示例标题");
   const [open, setOpen] = useState(false);
   const [blocked, setBlocked] = useState(false);
+  const [closeError, setCloseError] = useState("");
   const [notice, setNotice] = useState("");
   const cancelRef = useRef<HTMLButtonElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -119,10 +122,17 @@ function InteractionExamples() {
       <IconButton icon="settings" label="不可用设置" disabled tooltip="当前示例不可用" />
     </div>
     <p>悬停或键盘聚焦显示短提示，Esc 关闭；方向键移动 Tab 焦点，Enter/Space 激活。</p>
+    <div className="una-lab-row">
+      <Checkbox label="允许访问 SKU" checked={skuAllowed} onChange={e => setSkuAllowed(e.currentTarget.checked)}/>
+      <Checkbox label="所有分区不可用" checked={allUnavailable} onChange={e => setAllUnavailable(e.currentTarget.checked)}/>
+      <Button variant="outline" onClick={() => setTab("missing")}>模拟过期分区</Button>
+      <span id="lab-existing-description">虚构说明</span>
+      <Tooltip<HTMLSpanElement> text="通用锚点提示" describedBy="lab-existing-description">{binding => <span {...binding} tabIndex={0}>聚焦查看提示</span>}</Tooltip>
+    </div>
     <Tabs label="商品编辑示例" value={tab} onChange={setTab} items={[
-      { id: "basic", label: "基础信息", panel: <Field label="草稿标题">{binding => <Input {...binding} value={draft} onChange={e => setDraft(e.target.value)}/>}</Field> },
-      { id: "images", label: "商品图片", panel: <p>虚构图片面板；切回基础信息保留草稿。</p> },
-      { id: "sku", label: "SKU", panel: <p>虚构 SKU 面板。</p> },
+      { id: "basic", label: "基础信息", disabled: allUnavailable, panelTabStop: false, panel: <Field label="草稿标题">{binding => <Input {...binding} value={draft} onChange={e => setDraft(e.target.value)}/>}</Field> },
+      { id: "images", label: "商品图片", disabled: allUnavailable, panel: <p>虚构图片面板；切回基础信息保留草稿。</p> },
+      { id: "sku", label: "SKU", disabled: allUnavailable || !skuAllowed, panel: <p>虚构 SKU 面板。</p> },
       { id: "disabled", label: "不可用", disabled: true, panel: null },
     ]} />
     <SegmentedControl label="预览模式" value={view} onChange={setView} items={[
@@ -130,13 +140,16 @@ function InteractionExamples() {
     ]} />
     <p>当前视图：{view === "list" ? "列表" : "图片墙"}</p>
     <div className="una-lab-row">
-      <Button ref={triggerRef} onClick={() => setOpen(true)}>打开确认弹窗</Button>
+      <Button ref={triggerRef} onClick={() => { setCloseError(""); setOpen(true); }}>打开确认弹窗</Button>
       <Checkbox label="阻止关闭示例" checked={blocked} onChange={e => setBlocked(e.currentTarget.checked)}/>
     </div>
     <Dialog open={open} title="确认删除示例？" description="仅虚构数据，默认焦点落在安全的取消按钮。"
       closeDisabled={blocked} initialFocusRef={cancelRef} returnFocusRef={triggerRef}
-      onRequestClose={() => setOpen(false)} onUnavailable={() => { setOpen(false); setNotice("此 WebView 不支持原生模态，未打开"); }}>
+      onRequestClose={() => setOpen(false)} onUnavailable={() => { setOpen(false); setNotice("原生模态不可用，未打开"); }}
+      onCloseFailure={() => { setOpen(true); setCloseError("原生模态关闭失败，请重试关闭。"); }}>
       <p>使用 Tab / Shift+Tab 检查原生焦点约束，关闭后返回触发按钮。</p>
+      <IconButton icon="image" label="弹窗内提示" tooltip="第一次 Esc 关闭提示，再次 Esc 请求关闭弹窗" />
+      {closeError && <p role="alert">{closeError}</p>}
       <Checkbox label="阻止关闭示例" checked={blocked} onChange={e => setBlocked(e.currentTarget.checked)}/>
       <div className="una-lab-row">
         <Button ref={cancelRef} variant="outline" disabled={blocked} onClick={() => setOpen(false)}>取消</Button>
