@@ -36,6 +36,8 @@ func TestS3TransportErrorClassification(t *testing.T) {
 		{errors.New("http2: client connection lost"), "http2_connection_lost", true},
 		{errors.New("http2: Transport: cannot retry err [http2: Transport received Server's graceful shutdown GOAWAY] after Request.Body was written; define Request.GetBody to avoid this error"), "http2_replay_required", true},
 		{errors.New("http2: Transport: cannot retry err [stream error: stream ID 3; REFUSED_STREAM; received from peer] after Request.Body was written; define Request.GetBody to avoid this error"), "http2_refused_stream", true},
+		{errors.New("http2: request body larger than specified content length"), "http2_request_body_length", false},
+		{errors.New("net/http: HTTP/1.x transport connection broken: http: ContentLength=100 with Body length 10"), "http1_request_body_length", false},
 		{context.Canceled, "cancelled", false},
 		{context.DeadlineExceeded, "deadline", false},
 		{errors.New("x509: certificate signed by unknown authority"), "unclassified", false},

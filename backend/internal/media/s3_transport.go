@@ -40,6 +40,10 @@ func s3TransportErrorClass(err error) (string, bool) {
 	for cause := err; cause != nil; cause = errors.Unwrap(cause) {
 		msg := cause.Error()
 		switch msg {
+		case "http2: request body larger than specified content length":
+			return "http2_request_body_length", false
+		case "http2: response body closed":
+			return "http2_response_body_closed", false
 		case "http: server closed idle connection":
 			return "idle_connection_closed", true
 		case "http2: client connection lost", "http2: client conn is closed", "http2: client conn not usable", "http2: client conn could not be established", "http2: Transport received Server's graceful shutdown GOAWAY":
@@ -53,12 +57,16 @@ func s3TransportErrorClass(err error) (string, bool) {
 		if strings.HasPrefix(msg, prefix) && strings.HasSuffix(msg, suffix) {
 			inner := strings.TrimSuffix(strings.TrimPrefix(msg, prefix), suffix)
 			switch inner {
-			case "http2: client conn not usable", "http2: Transport received Server's graceful shutdown GOAWAY":
+			case "http2: client conn not usable", "http2: client conn is closed", "http2: client connection lost", "http2: Transport received Server's graceful shutdown GOAWAY":
 				return "http2_replay_required", true
 			}
 			if strings.HasPrefix(inner, "stream error: stream ID ") && strings.HasSuffix(inner, "; REFUSED_STREAM; received from peer") {
 				return "http2_refused_stream", true
 			}
+			return "http2_replay_unclassified", false
+		}
+		if strings.HasPrefix(msg, "http: ContentLength=") || strings.Contains(msg, "http: ContentLength=") && strings.HasPrefix(msg, "net/http: HTTP/1.x transport connection broken: ") {
+			return "http1_request_body_length", false
 		}
 	}
 	return "unclassified", false

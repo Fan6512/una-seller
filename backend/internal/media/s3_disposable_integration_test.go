@@ -67,7 +67,9 @@ func TestDisposableS3PrivateRoundTrip(t *testing.T) {
 	}
 	owner := fmt.Sprintf("%x-%x-%x-%x-%x", nonce[:4], nonce[4:6], nonce[6:8], nonce[8:10], nonce[10:])
 	data := testStorePNG(t)
-	runDisposableS3Race(t, ctx, adapter, data, owner, "default")
+	t.Run("default", func(t *testing.T) {
+		runDisposableS3Race(t, ctx, adapter, data, owner, "default")
+	})
 	// HTTP/1.1 reuse and fresh connections; HTTP/2 preferred with an
 	// explicit negotiated-protocol check (MinIO may not offer h2).
 	for _, mode := range []string{"http1_reuse", "http1_fresh", "http2_preferred"} {
@@ -92,9 +94,11 @@ func TestDisposableS3PrivateRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			t.Cleanup(func() {
+				t.Logf("S3_MATRIX mode=%s http1=%d http2=%d reused=%d", mode, trace.h1.Load(), trace.h2.Load(), trace.reused.Load())
+			})
 			runDisposableS3Race(t, ctx, candidate, data, first, mode)
 			h1, h2, reused := trace.h1.Load(), trace.h2.Load(), trace.reused.Load()
-			t.Logf("S3_MATRIX mode=%s http1=%d http2=%d reused=%d", mode, h1, h2, reused)
 			if mode != "http2_preferred" && (h1 == 0 || h2 != 0) {
 				t.Fatal("HTTP/1.1 protocol not verified")
 			}
@@ -362,10 +366,12 @@ func runDisposableS3Race(t *testing.T, ctx context.Context, adapter *S3OriginalO
 			}
 		}
 		if failures != 0 {
-			t.Fatalf("S3_RACE failed: round=%d failures=%d", round, failures)
+			t.Errorf("S3_RACE failed: mode=%s round=%d failures=%d", mode, round, failures)
 		}
 	}
-	t.Logf("PASS: S3_RACE mode=%s %d fresh keys, four writers each", mode, rounds)
+	if !t.Failed() {
+		t.Logf("PASS: S3_RACE mode=%s %d fresh keys, four writers each", mode, rounds)
+	}
 }
 
 type loseSuccessfulPutTransport struct {
