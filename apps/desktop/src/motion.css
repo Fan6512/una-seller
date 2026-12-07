@@ -1,6 +1,7 @@
 /* One motion language for state changes. No layout-property transitions,
    no blanket will-change, no per-row entrance animation. */
 :root {
+  /* Press feedback 100ms; controls/tabs/feedback 160ms; content 200ms; modal 220ms. */
   --motion-fast: 100ms;
   --motion-standard: 160ms;
   --motion-enter: 200ms;
@@ -98,7 +99,7 @@ dialog.orders-modal[open]::backdrop {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  *, *::before, *::after, dialog::backdrop {
     animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;
