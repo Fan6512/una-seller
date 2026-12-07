@@ -1,0 +1,317 @@
+package meli
+
+import (
+	"encoding/json"
+	"errors"
+	"maps"
+	"net/url"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/Fan6512/una-seller/backend/internal/collections"
+)
+
+var ErrImportConversionReview = errors.New("import product data requires review")
+
+// Internal conversion candidate only. Source retains the verified raw site
+// price, descriptions, pictures and attributes for subsequent review and
+// asset import. None of these remote URLs are saved as independent assets.
+type importProductCandidate struct {
+	Product    collections.OwnProduct
+	Source     ImportSource
+	VariantIDs []string // source identities aligned with current draft variants
+}
+
+// Build the editable product projection without a DB write, network call,
+// target pricing, stock, image ownership, or allocated local variant IDs.
+func convertImportProduct(source ImportSource) (importProductCandidate, error) {
+	if _, err := importSourceClaims(source); err != nil {
+		return importProductCandidate{}, err
+	}
+	// Clone the observation so subsequent edits to the candidate cannot
+	// mutate the sealed preflight or its evidence.
+	raw, err := json.Marshal(source)
+	if err != nil {
+		return importProductCandidate{}, err
+	}
+	if err := json.Unmarshal(raw, &source); err != nil {
+		return importProductCandidate{}, err
+	}
+
+	var aliases []ImportSourceAlias
+	category := ""
+	setCategory := func(value string) bool {
+		if value == "" {
+			return true
+		}
+		if !cbtCategoryID.MatchString(value) || (category != "" && category != value) {
+			return false
+		}
+		category = value
+		return true
+	}
+	var parentAttributes []importProductAttribute
+	var rows []importConversionVariant
+	if source.Key.Model == "legacy" {
+		aliases = source.Aliases
+		if !setCategory(source.Legacy.Category) {
+			return importProductCandidate{}, ErrImportConversionReview
+		}
+		parentAttributes, err = importProductAttributes(source.Legacy.Attributes)
+		if err != nil {
+			return importProductCandidate{}, err
+		}
+		var variants []struct {
+			ID         json.Number     `json:"id"`
+			SKU        *string         `json:"seller_custom_field"`
+			Attributes json.RawMessage `json:"attributes"`
+			Options    json.RawMessage `json:"attribute_combinations"`
+		}
+		if len(source.Legacy.Variations) > 0 {
+			if err := json.Unmarshal(source.Legacy.Variations, &variants); err != nil {
+				return importProductCandidate{}, ErrImportConversionReview
+			}
+		}
+		for _, variant := range variants {
+			if !importIdentityNumber.MatchString(variant.ID.String()) {
+				return importProductCandidate{}, ErrImportConversionReview
+			}
+			options, err := importProductAttributes(variant.Options)
+			if err != nil {
+				return importProductCandidate{}, err
+			}
+			attributes, err := importProductAttributes(variant.Attributes)
+			if err != nil {
+				return importProductCandidate{}, err
+			}
+			attrs, err := mergeImportProductAttributes(options, attributes)
+			if err != nil {
+				return importProductCandidate{}, err
+			}
+			sku := ""
+			if variant.SKU != nil {
+				sku = *variant.SKU
+			}
+			rows = append(rows, importConversionVariant{variant.ID.String(), sku, attrs})
+		}
+	} else {
+		for _, variant := range source.Variants {
+			aliases = append(aliases, variant.Aliases...)
+			if !setCategory(variant.UP.Category) {
+				return importProductCandidate{}, ErrImportConversionReview
+			}
+			for _, parent := range variant.Parents {
+				if !setCategory(parent.Category) {
+					return importProductCandidate{}, ErrImportConversionReview
+				}
+			}
+			attrs, err := importProductAttributes(variant.UP.Attributes)
+			if err != nil {
+				return importProductCandidate{}, err
+			}
+			byID, err := mergeImportProductAttributes(attrs)
+			if err != nil {
+				return importProductCandidate{}, err
+			}
+			rows = append(rows, importConversionVariant{variant.UP.ID, "", byID})
+		}
+	}
+	// Deterministic representative: use an actual site permalink and its
+	// title/description together. Never manufacture a URL or assume a locale.
+	slices.SortFunc(aliases, func(a, b ImportSourceAlias) int { return strings.Compare(a.Item.ID, b.Item.ID) })
+	var chosen *ImportSourceAlias
+	for i := range aliases {
+		a := &aliases[i]
+		if validImportPermalink(a.Item.Site, a.Item.Permalink) && strings.TrimSpace(a.Item.Title) != "" {
+			chosen = a
+			break
+		}
+	}
+	if chosen == nil {
+		return importProductCandidate{}, ErrImportConversionReview
+	}
+	f := collections.ListingFields{
+		CategoryID: category, BulletPoints: []string{}, Attributes: []collections.ListingAttribute{},
+	}
+	// The site is not proof of the language of plain_text or title. Retain
+	// the original copy in the ordinary product fields; leave language slots
+	// unset until explicit locale evidence or user editing supplies them.
+	p := collections.OwnProduct{
+		SourcePlatform: "mercadolibre", SourceSite: chosen.Item.Site,
+		SourceURL: chosen.Item.Permalink, SourceTitle: chosen.Item.Title,
+		Title: chosen.Item.Title, Description: chosen.Description,
+		BulletPoints: []string{}, Images: []collections.Image{}, Variants: []collections.Variant{},
+	}
+	if category != "" {
+		p.Category = &category
+	}
+	// Keep identical UP attributes at product level; the remaining values
+	// are editable variant facts. Their official publication hierarchy must
+	// be checked against category rules before marking the draft publishable.
+	slices.SortFunc(rows, func(a, b importConversionVariant) int { return strings.Compare(a.id, b.id) })
+	if len(rows) > 100 {
+		return importProductCandidate{}, ErrImportConversionReview
+	}
+	if source.Key.Model == "up" && len(rows) != 0 {
+		common := maps.Clone(rows[0].attrs)
+		for _, row := range rows[1:] {
+			for id, attr := range common {
+				if other, ok := row.attrs[id]; !ok || other != attr {
+					delete(common, id)
+				}
+			}
+		}
+		for id, attr := range common {
+			if id != "SELLER_SKU" {
+				parentAttributes = append(parentAttributes, attr)
+				for i := range rows {
+					delete(rows[i].attrs, id)
+				}
+			}
+		}
+	}
+	slices.SortFunc(parentAttributes, func(a, b importProductAttribute) int { return strings.Compare(a.ID, b.ID) })
+	categoryAttrs := []collections.ListingCategoryAttribute{}
+	for _, attr := range parentAttributes {
+		if attr.ID == "SELLER_SKU" {
+			f.SellerSKU = attr.Value
+			continue
+		}
+		if isPackagePublicationAttribute(attr.ID) {
+			// Single packaging input is filled in the next conversion slice
+			// after checking units and agreement across variants.
+			continue
+		}
+		if category != "" {
+			categoryAttrs = append(categoryAttrs, attr.categoryField(category))
+		}
+	}
+	f.CategoryAttributes = &categoryAttrs
+	variants := []collections.ListingVariant{}
+	ids := []string{}
+	for _, row := range rows {
+		if slices.Contains(ids, row.id) {
+			return importProductCandidate{}, ErrImportConversionReview
+		}
+		sku := row.sku
+		if attr, ok := row.attrs["SELLER_SKU"]; ok {
+			if sku != "" && sku != attr.Value {
+				return importProductCandidate{}, ErrImportConversionReview
+			}
+			sku = attr.Value
+		}
+		attrs := map[string]string{}
+		official := []collections.ListingCategoryAttribute{}
+		keys := slices.Sorted(maps.Keys(row.attrs))
+		for _, id := range keys {
+			attr := row.attrs[id]
+			if id == "SELLER_SKU" || isPackagePublicationAttribute(id) {
+				continue
+			}
+			attrs[id] = attr.Value
+			if category != "" {
+				official = append(official, attr.categoryField(category))
+			}
+		}
+		variants = append(variants, collections.ListingVariant{
+			SellerSKU: sku, Attributes: attrs, ImageURLs: []string{}, CategoryAttributes: &official,
+		})
+		p.Variants = append(p.Variants, collections.Variant{Attributes: maps.Clone(attrs), ImageURLs: []string{}})
+		ids = append(ids, row.id)
+	}
+	f.Variants = &variants
+	p.ListingFields = f
+	if utf8.RuneCountInString(p.Title) > 500 || utf8.RuneCountInString(p.Description) > 20000 ||
+		!collections.IsPlainListingText(p.Description) || f.Validate() != nil {
+		return importProductCandidate{}, ErrImportConversionReview
+	}
+	return importProductCandidate{Product: p, Source: source, VariantIDs: ids}, nil
+}
+
+type importProductAttribute struct {
+	ID, Value, ValueID, UnitID string
+}
+
+func (a importProductAttribute) categoryField(category string) collections.ListingCategoryAttribute {
+	return collections.ListingCategoryAttribute{
+		CategoryID: category, ID: a.ID, Value: a.Value, ValueID: a.ValueID, UnitID: a.UnitID,
+	}
+}
+
+type importConversionVariant struct {
+	id, sku string
+	attrs   map[string]importProductAttribute
+}
+
+func importProductAttributes(raw json.RawMessage) ([]importProductAttribute, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var fields []struct {
+		ID      string  `json:"id"`
+		Value   *string `json:"value_name"`
+		ValueID *string `json:"value_id"`
+		Struct  *struct {
+			Number json.Number `json:"number"`
+			Unit   string      `json:"unit"`
+		} `json:"value_struct"`
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, ErrImportConversionReview
+	}
+	result := []importProductAttribute{}
+	seen := map[string]bool{}
+	for _, field := range fields {
+		if field.ID == "" || seen[field.ID] {
+			return nil, ErrImportConversionReview
+		}
+		seen[field.ID] = true
+		a := importProductAttribute{ID: field.ID}
+		if field.Value != nil {
+			a.Value = *field.Value
+		}
+		if field.ValueID != nil {
+			a.ValueID = *field.ValueID
+		}
+		if field.Struct != nil {
+			if a.ValueID != "" || field.Struct.Number == "" || field.Struct.Unit == "" {
+				return nil, ErrImportConversionReview
+			}
+			a.Value, a.UnitID = field.Struct.Number.String(), field.Struct.Unit
+		}
+		if strings.TrimSpace(a.Value) == "" {
+			// Missing/unrepresentable values remain in raw evidence; do not
+			// invent a value ID/name or split a multivalued attribute.
+			continue
+		}
+		result = append(result, a)
+	}
+	return result, nil
+}
+
+func mergeImportProductAttributes(groups ...[]importProductAttribute) (map[string]importProductAttribute, error) {
+	out := map[string]importProductAttribute{}
+	for _, group := range groups {
+		for _, a := range group {
+			if previous, exists := out[a.ID]; exists && previous != a {
+				return nil, ErrImportConversionReview
+			}
+			out[a.ID] = a
+		}
+	}
+	return out, nil
+}
+
+func validImportPermalink(site, raw string) bool {
+	host := map[string]string{
+		"MLM": "mercadolibre.com.mx", "MLB": "mercadolivre.com.br",
+		"MLA": "mercadolibre.com.ar", "MLC": "mercadolibre.cl", "MCO": "mercadolibre.com.co",
+	}[site]
+	u, err := url.Parse(raw)
+	if err != nil || host == "" || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.Path == "" || u.Path == "/" {
+		return false
+	}
+	actual := strings.ToLower(u.Hostname())
+	return actual == host || strings.HasSuffix(actual, "."+host)
+}
