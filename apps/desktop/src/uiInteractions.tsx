@@ -53,7 +53,14 @@ export function Tooltip<T extends HTMLElement = HTMLElement>({ text, describedBy
     setEngaged(false);
     setPosition(p => p.ready ? { ...p, ready: false } : p);
   }
-  if (!owner.current) owner.current = { dismiss: () => { dismissed.current = true; hide(); } };
+  function dismiss() {
+    // Suppress only an ongoing anchor activation. The portal is removed by
+    // hide(), so neither its hover nor the 150ms bridge can require a later
+    // pointerleave to unlock a fresh anchor hover/focus.
+    dismissed.current = hovered.current || focused.current;
+    hide();
+  }
+  if (!owner.current) owner.current = { dismiss };
   function schedule() {
     cancelTimer();
     if (dismissed.current) return;
@@ -85,8 +92,7 @@ export function Tooltip<T extends HTMLElement = HTMLElement>({ text, describedBy
       if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented && active.current) {
         event.preventDefault();
         event.stopPropagation();
-        dismissed.current = true;
-        hide();
+        dismiss();
       }
     }
     document.addEventListener("keydown", escape, true);
