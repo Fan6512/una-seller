@@ -34,6 +34,9 @@ type CopyTaskStatus struct {
 	PublicationBlocked bool       `json:"publication_blocked"`
 	ImageCount         int        `json:"image_count"`
 	PendingImages      int        `json:"pending_images"`
+	ReadyImages        int        `json:"ready_images"`
+	FailedImages       int        `json:"failed_images"`
+	UnresolvedImages   int        `json:"unresolved_images"`
 	ReviewCount        int        `json:"review_count"`
 	UpdatedAt          time.Time  `json:"updated_at"`
 	FinishedAt         *time.Time `json:"finished_at,omitempty"`
@@ -74,10 +77,13 @@ func (s *Service) GetCopyTask(ctx context.Context, owner, id string) (CopyTaskSt
 	err := s.db.QueryRow(ctx, `SELECT t.id::text,t.state,t.product_id::text,t.error_code,t.publication_blocked,
  jsonb_array_length(t.image_plan),
  (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.state='pending'),
+ (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.state='ready'),
+ (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.state='failed'),
+ (SELECT count(*) FROM jsonb_array_elements(t.image_plan) x WHERE x->>'URL'=''),
  jsonb_array_length(t.review),t.updated_at,t.finished_at
  FROM app.meli_copy_tasks t WHERE t.id=$1::uuid AND t.owner_user_id=$2::uuid`, id, owner).Scan(
 		&out.ID, &out.State, &out.ProductID, &out.ErrorCode, &out.PublicationBlocked,
-		&out.ImageCount, &out.PendingImages, &out.ReviewCount, &out.UpdatedAt, &out.FinishedAt)
+		&out.ImageCount, &out.PendingImages, &out.ReadyImages, &out.FailedImages, &out.UnresolvedImages, &out.ReviewCount, &out.UpdatedAt, &out.FinishedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CopyTaskStatus{}, ErrCopyTaskNotFound
 	}
