@@ -228,11 +228,14 @@ window.fetch = (path, options) => {
 };
 const select = (name, value) => {
   const field = document.querySelector('select[aria-label="' + name + '"]');
-  field.focus();
+  // The legacy delayed-response cases deliberately dispatch outside an open
+  // native modal; the browser correctly keeps real focus inside that modal.
+  const modalOpen = Boolean(document.querySelector("dialog[open]"));
+  if (!modalOpen) field.focus();
   field.value = value;
   flushSync(() => field.dispatchEvent(new Event("change", { bubbles: true })));
   assert(document.querySelector('select[aria-label="' + name + '"]') === field, "scope control remounted: " + name);
-  assert(document.activeElement === field, "scope focus lost: " + name);
+  if (!modalOpen) assert(document.activeElement === field, "scope focus lost: " + name);
 };
 const button = () => [...document.querySelectorAll("button")].find((item) => item.textContent === "同步订单");
 const refreshStoreStatus = () => [...document.querySelectorAll("button")]
