@@ -102,26 +102,27 @@ const SkuPricingHint=memo(function SkuPricingHint({text,index,mode}:{text:string
 });
 type VariantMainFieldsProps={
   variant:ListingVariant;index:number;disabled:boolean;purchasePlaceholder:string;
-  imageExpanded:boolean;updateVariant:(index:number,patch:Partial<ListingVariant>)=>void;onToggleImages:(index:number)=>void;
+  imageExpanded:boolean;updateVariant:(index:number,patch:Partial<ListingVariant>,deferParentRender?:boolean)=>void;
+  onCommit:()=>void;onToggleImages:(index:number)=>void;
 };
-const MemoVariantMainFields=memo(function MemoVariantMainFields({variant,index,disabled,purchasePlaceholder,imageExpanded,updateVariant,onToggleImages}:VariantMainFieldsProps){
+const MemoVariantMainFields=memo(function MemoVariantMainFields({variant,index,disabled,purchasePlaceholder,imageExpanded,updateVariant,onCommit,onToggleImages}:VariantMainFieldsProps){
   const v=variant;
   return <div className="listing-variant-card-fields listing-sku-values">
     <label className="listing-field">SKU 编码<input disabled={disabled} aria-label={"变体 "+(index+1)+" SKU"} value={v.seller_sku}
-      maxLength={120} onChange={e=>updateVariant(index,{seller_sku:e.target.value})} placeholder="未填写"/></label>
+      maxLength={120} onChange={e=>updateVariant(index,{seller_sku:e.target.value},true)} onBlur={onCommit} placeholder="未填写"/></label>
     <div className="listing-field listing-sku-source-price"><span>来源价格</span><span>{v.price?v.price+" "+(v.currency||"币种未确认"):"—"}</span></div>
     <label className="listing-field">采购成本（¥）<input disabled={disabled} aria-label={"变体 "+(index+1)+" 采购成本（¥）"} value={v.purchase_cost_cny??""}
-      inputMode="decimal" maxLength={21} onChange={e=>updateVariant(index,{purchase_cost_cny:e.target.value})} placeholder={purchasePlaceholder}/></label>
+      inputMode="decimal" maxLength={21} onChange={e=>updateVariant(index,{purchase_cost_cny:e.target.value},true)} onBlur={onCommit} placeholder={purchasePlaceholder}/></label>
     <div className="listing-field listing-sku-net">
       <label className="listing-field">目标净回款（USD）<input disabled={disabled} aria-label={"变体 "+(index+1)+" 目标净回款（USD）"} value={v.target_net_proceeds_usd??""}
-        inputMode="decimal" maxLength={21} onChange={e=>updateVariant(index,{target_net_proceeds_usd:e.target.value,pricing:{mode:"manual"}})} placeholder="保存后计算"/></label>
+        inputMode="decimal" maxLength={21} onChange={e=>updateVariant(index,{target_net_proceeds_usd:e.target.value,pricing:{mode:"manual"}},true)} onBlur={onCommit} placeholder="保存后计算"/></label>
       <div className="listing-sku-pricing-actions"><SkuPricingHint index={index} mode={v.pricing?.mode ?? (v.target_net_proceeds_usd ? "manual" : "auto")} text={v.pricing?.basis?
         "服务器定价依据：（采购 ¥"+v.pricing.basis.purchase_cny+" + 包裹费 ¥"+v.pricing.basis.packing_fee_per_package_cny+"）×（1 + "+(v.pricing.basis.tier?.profit_rate_percent??"—")+"%）÷ 汇率 "+(v.pricing.basis.fx.rate??"—")+"；"+(v.pricing.basis.cost_source==="sku"?"SKU 独立成本":"继承商品成本")+"；最终美元保留4位。":
         "服务器保存时计算；（采购成本 + 单包裹费）×（1 + 利润率）÷ 汇率。"+pricingReason(v.pricing?.reason)}/><button type="button" disabled={disabled} onClick={()=>updateVariant(index,{target_net_proceeds_usd:"",pricing:{mode:"auto",restore_auto:true}})}>恢复此 SKU 自动计算</button></div>
       {v.pricing?.reason&&v.pricing.reason!=="ready"&&v.pricing.reason!=="manual"&&<small role="status">{pricingReason(v.pricing.reason)}</small>}
     </div>
     <label className="listing-field">可售库存<input type="number" min={0} step={1} max={2147483647} disabled={disabled} aria-label={"变体 "+(index+1)+" 可售库存"}
-      value={v.available_quantity??""} onChange={event=>updateVariant(index,{available_quantity:event.target.value===""?null:Number(event.target.value)})} placeholder="待填写"/></label>
+      value={v.available_quantity??""} onChange={event=>updateVariant(index,{available_quantity:event.target.value===""?null:Number(event.target.value)},true)} onBlur={onCommit} placeholder="待填写"/></label>
     <div className="listing-field listing-sku-images"><span>图片</span>
       <button type="button" className="listing-variant-images-button" aria-expanded={imageExpanded} aria-label={"变体 "+(index+1)+" 选择图片（"+v.image_urls.length+" 张）"} disabled={disabled}
         onClick={()=>onToggleImages(index)}>
@@ -136,17 +137,23 @@ const MemoVariantMainFields=memo(function MemoVariantMainFields({variant,index,d
   const a=previous.variant,b=next.variant;
   return previous.index===next.index&&previous.disabled===next.disabled&&
     previous.purchasePlaceholder===next.purchasePlaceholder&&previous.imageExpanded===next.imageExpanded&&
-    previous.updateVariant===next.updateVariant&&previous.onToggleImages===next.onToggleImages&&
+    previous.updateVariant===next.updateVariant&&previous.onCommit===next.onCommit&&previous.onToggleImages===next.onToggleImages&&
     a.seller_sku===b.seller_sku&&a.price===b.price&&a.currency===b.currency&&
     a.purchase_cost_cny===b.purchase_cost_cny&&a.target_net_proceeds_usd===b.target_net_proceeds_usd&&
     a.pricing===b.pricing&&a.available_quantity===b.available_quantity&&a.image_urls===b.image_urls;
 });
-type Props={value:ListingFields;onChange:(next:ListingFields)=>void;disabled?:boolean;aiProduct?:AICopyProduct;aiSaved?:Partial<ListingFields>};
+type ChangeMeta={deferParentRender?:boolean};
+type Props={value:ListingFields;onChange:(next:ListingFields,meta?:ChangeMeta)=>void;disabled?:boolean;aiProduct?:AICopyProduct;aiSaved?:Partial<ListingFields>};
 function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:Props) {
   const feedback = useOperationFeedback();
   const imageFeedbackScope = useId();
   const [activeTab, setActiveTab] = useState<"basic" | "images" | "variants">("basic");
-  const set=(key:keyof ListingFields,val:ListingFields[typeof key])=>onChange({...value,[key]:val});
+  const set=(key:keyof ListingFields,val:ListingFields[typeof key])=>{
+    const current=latestDraft.current.value;
+    const next={...current,[key]:val};
+    latestDraft.current={...latestDraft.current,value:next};
+    onChange(next);
+  };
   // Stable row callbacks read only the latest committed draft, never a captured old array.
   const latestDraft=useRef({value,onChange});
   useLayoutEffect(()=>{latestDraft.current={value,onChange};},[value,onChange]);
@@ -268,10 +275,17 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
       <input aria-required={label.includes("· 必填")} value={String(value[key]??"")} onChange={e=>set(key,e.target.value)}
         placeholder={placeholder} maxLength={maxLength} disabled={disabled} />
     </label>;
-  const updateVariant=useCallback((index:number,patch:Partial<ListingVariant>)=>{
-    const {value:current,onChange:change}=latestDraft.current;
+  const updateVariant=useCallback((index:number,patch:Partial<ListingVariant>,deferParentRender=false)=>{
+    const latest=latestDraft.current;
+    const current=latest.value;
     if(!current.variants?.[index])return;
-    change({...current,variants:current.variants.map((v,i)=>i===index?{...v,...patch}:v)});
+    const next={...current,variants:current.variants.map((v,i)=>i===index?{...v,...patch}:v)};
+    latestDraft.current={...latest,value:next};
+    latest.onChange(next,deferParentRender?{deferParentRender:true}:undefined);
+  },[]);
+  const commitVariantDraft=useCallback(()=>{
+    const latest=latestDraft.current;
+    latest.onChange(latest.value);
   },[]);
   const toggleVariantImages=useCallback((index:number)=>{
     setVariantImageIndex(current=>current===index?null:index);
@@ -515,7 +529,7 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
           </div>
           <MemoVariantMainFields variant={v} index={i} disabled={disabled}
             purchasePlaceholder={legacyPurchase?"核实商品人民币成本":value.purchase_price?"继承 ¥"+value.purchase_price:"继承商品成本"}
-            imageExpanded={variantImageIndex===i} updateVariant={updateVariant} onToggleImages={toggleVariantImages}/>
+            imageExpanded={variantImageIndex===i} updateVariant={updateVariant} onCommit={commitVariantDraft} onToggleImages={toggleVariantImages}/>
           {variantImageIndex===i&&<section className="listing-variant-image-picker" aria-label={"变体 "+(i+1)+" 图片选择"}>
         <div className="listing-variant-image-picker-head">
           <strong>{variantLabels[i]} · 选择图片</strong>
