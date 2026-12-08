@@ -79,6 +79,9 @@ func TestCopyTaskRouteGuards(t *testing.T) {
 				t.Fatal("owner did not come from verified bearer")
 			}
 		}
+		if errors.Is(tc.err, meli.ErrCopyTaskTerminal) && !strings.Contains(w.Body.String(), "copy task already terminal") {
+			t.Fatal("terminal conflict is not distinguishable")
+		}
 		if strings.Contains(w.Body.String(), "private internal detail") {
 			t.Fatal("internal error leaked")
 		}

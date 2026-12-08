@@ -2,9 +2,10 @@ import Icon from "./Icon";
 import CategoryAttributesForm, { choicesFor, enumOnly, requiredAttribute, unitsFor, variantRuleEditable } from "./CategoryAttributesForm";
 import AICopyPanel from "./AICopyPanel";
 import type { ListingFields, ListingVariant } from "./listingFields";
+import type { ProductDraftStore, SkuUid } from "./productDraftStore";
 import { pricingReason, detectTitleLanguage, listingTextCount, localizedTitleLimit, preferredTitle } from "./listingFields";
 import { getCBTCategorySuggestions, type AICopyProduct, type CBTCategorySuggestion, type CBTCategoryRules, type CBTAttributeRule } from "./collections";
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { buildVariantCombinationPreview } from "./variantCombinationPreview";
 import { toggleVariantImage, renameVariantAttribute, planSecondaryImageReuse, planVariantBatch, type VariantBatchKind, type VariantSkuMode } from "./editorUx";
 import { Tooltip } from "./uiInteractions";
@@ -101,56 +102,31 @@ const SkuPricingHint=memo(function SkuPricingHint({text,index,mode}:{text:string
   </Tooltip>;
 });
 type VariantMainFieldsProps={
-  variant:ListingVariant;index:number;disabled:boolean;purchasePlaceholder:string;
-  imageExpanded:boolean;updateVariant:(index:number,patch:Partial<ListingVariant>,deferParentRender?:boolean)=>void;
-  onCommit:()=>void;onToggleImages:(index:number)=>void;
+  store:ProductDraftStore;uid:SkuUid;index:number;disabled:boolean;purchasePlaceholder:string;
+  imageExpanded:boolean;onToggleImages:(index:number)=>void;
 };
-const MemoVariantMainFields=memo(function MemoVariantMainFields({variant,index,disabled,purchasePlaceholder,imageExpanded,updateVariant,onCommit,onToggleImages}:VariantMainFieldsProps){
-  const v=variant;
-  const skuInputRef=useRef<HTMLInputElement>(null);
-  const purchaseInputRef=useRef<HTMLInputElement>(null);
-  const proceedsInputRef=useRef<HTMLInputElement>(null);
-  const quantityInputRef=useRef<HTMLInputElement>(null);
-  const previousValues=useRef({
-    identity:v.variant_id??"",sellerSku:v.seller_sku,purchaseCost:v.purchase_cost_cny??"",
-    proceeds:v.target_net_proceeds_usd??"",quantity:v.available_quantity??null,
-  });
-  // These high-frequency fields are intentionally uncontrolled: each SKU owns
-  // its input DOM value while the parent draft is updated through a row callback.
-  // Sync only when an authoritative prop changes (batch, reload, save or identity).
-  useLayoutEffect(()=>{
-    const previous=previousValues.current;
-    const identity=v.variant_id??"";
-    const next={
-      sellerSku:v.seller_sku,purchaseCost:v.purchase_cost_cny??"",
-      proceeds:v.target_net_proceeds_usd??"",quantity:v.available_quantity??null,
-    };
-    if(previous.identity!==identity||previous.sellerSku!==next.sellerSku)
-      if(skuInputRef.current)skuInputRef.current.value=next.sellerSku;
-    if(previous.identity!==identity||previous.purchaseCost!==next.purchaseCost)
-      if(purchaseInputRef.current)purchaseInputRef.current.value=next.purchaseCost;
-    if(previous.identity!==identity||previous.proceeds!==next.proceeds)
-      if(proceedsInputRef.current)proceedsInputRef.current.value=next.proceeds;
-    if(previous.identity!==identity||previous.quantity!==next.quantity)
-      if(quantityInputRef.current)quantityInputRef.current.value=next.quantity==null?"":String(next.quantity);
-    previousValues.current={identity,...next};
-  },[v.variant_id,v.seller_sku,v.purchase_cost_cny,v.target_net_proceeds_usd,v.available_quantity]);
+const MemoVariantMainFields=memo(function MemoVariantMainFields({store,uid,index,disabled,purchasePlaceholder,imageExpanded,onToggleImages}:VariantMainFieldsProps){
+  const subscribe=useCallback((listener:()=>void)=>store.subscribeSku(uid,listener),[store,uid]);
+  const getSnapshot=useCallback(()=>store.getSku(uid),[store,uid]);
+  const v=useSyncExternalStore(subscribe,getSnapshot);
+  if(!v)return null;
+  const updateVariant=(_index:number,patch:Partial<ListingVariant>)=>store.updateSku(uid,row=>({...row,...patch}));
   return <div className="listing-variant-card-fields listing-sku-values">
-    <label className="listing-field">SKU 编码<input ref={skuInputRef} disabled={disabled} aria-label={"变体 "+(index+1)+" SKU"} defaultValue={v.seller_sku}
-      maxLength={120} onChange={e=>updateVariant(index,{seller_sku:e.target.value},true)} onBlur={onCommit} placeholder="未填写"/></label>
+    <label className="listing-field">SKU 编码<input disabled={disabled} aria-label={"变体 "+(index+1)+" SKU"} value={v.seller_sku}
+      maxLength={120} onChange={e=>updateVariant(index,{seller_sku:e.target.value})} onCompositionEnd={e=>updateVariant(index,{seller_sku:e.currentTarget.value})} placeholder="未填写"/></label>
     <div className="listing-field listing-sku-source-price"><span>来源价格</span><span>{v.price?v.price+" "+(v.currency||"币种未确认"):"—"}</span></div>
-    <label className="listing-field">采购成本（¥）<input ref={purchaseInputRef} disabled={disabled} aria-label={"变体 "+(index+1)+" 采购成本（¥）"} defaultValue={v.purchase_cost_cny??""}
-      inputMode="decimal" maxLength={21} onChange={e=>updateVariant(index,{purchase_cost_cny:e.target.value===""?null:e.target.value},true)} onBlur={onCommit} placeholder={purchasePlaceholder}/></label>
+    <label className="listing-field">采购成本（¥）<input disabled={disabled} aria-label={"变体 "+(index+1)+" 采购成本（¥）"} value={v.purchase_cost_cny??""}
+      inputMode="decimal" maxLength={21} onChange={e=>updateVariant(index,{purchase_cost_cny:e.target.value})} placeholder={purchasePlaceholder}/></label>
     <div className="listing-field listing-sku-net">
-      <label className="listing-field">目标净回款（USD）<input ref={proceedsInputRef} disabled={disabled} aria-label={"变体 "+(index+1)+" 目标净回款（USD）"} defaultValue={v.target_net_proceeds_usd??""}
-        inputMode="decimal" maxLength={21} onChange={e=>updateVariant(index,{target_net_proceeds_usd:e.target.value,pricing:{mode:"manual"}},true)} onBlur={onCommit} placeholder="保存后计算"/></label>
+      <label className="listing-field">目标净回款（USD）<input disabled={disabled} aria-label={"变体 "+(index+1)+" 目标净回款（USD）"} value={v.target_net_proceeds_usd??""}
+        inputMode="decimal" maxLength={21} onChange={e=>updateVariant(index,{target_net_proceeds_usd:e.target.value,pricing:{mode:"manual"}})} placeholder="保存后计算"/></label>
       <div className="listing-sku-pricing-actions"><SkuPricingHint index={index} mode={v.pricing?.mode ?? (v.target_net_proceeds_usd ? "manual" : "auto")} text={v.pricing?.basis?
         "服务器定价依据：（采购 ¥"+v.pricing.basis.purchase_cny+" + 包裹费 ¥"+v.pricing.basis.packing_fee_per_package_cny+"）×（1 + "+(v.pricing.basis.tier?.profit_rate_percent??"—")+"%）÷ 汇率 "+(v.pricing.basis.fx.rate??"—")+"；"+(v.pricing.basis.cost_source==="sku"?"SKU 独立成本":"继承商品成本")+"；最终美元保留4位。":
         "服务器保存时计算；（采购成本 + 单包裹费）×（1 + 利润率）÷ 汇率。"+pricingReason(v.pricing?.reason)}/><button type="button" disabled={disabled} onClick={()=>updateVariant(index,{target_net_proceeds_usd:"",pricing:{mode:"auto",restore_auto:true}})}>恢复此 SKU 自动计算</button></div>
       {v.pricing?.reason&&v.pricing.reason!=="ready"&&v.pricing.reason!=="manual"&&<small role="status">{pricingReason(v.pricing.reason)}</small>}
     </div>
-    <label className="listing-field">可售库存<input ref={quantityInputRef} type="number" min={0} step={1} max={2147483647} disabled={disabled} aria-label={"变体 "+(index+1)+" 可售库存"}
-      defaultValue={v.available_quantity??""} onChange={event=>updateVariant(index,{available_quantity:event.target.value===""?null:Number(event.target.value)},true)} onBlur={onCommit} placeholder="待填写"/></label>
+    <label className="listing-field">可售库存<input type="number" min={0} step={1} max={2147483647} disabled={disabled} aria-label={"变体 "+(index+1)+" 可售库存"}
+      value={v.available_quantity??""} onChange={event=>updateVariant(index,{available_quantity:event.target.value===""?null:Number(event.target.value)})} placeholder="待填写"/></label>
     <div className="listing-field listing-sku-images"><span>图片</span>
       <button type="button" className="listing-variant-images-button" aria-expanded={imageExpanded} aria-label={"变体 "+(index+1)+" 选择图片（"+v.image_urls.length+" 张）"} disabled={disabled}
         onClick={()=>onToggleImages(index)}>
@@ -161,39 +137,19 @@ const MemoVariantMainFields=memo(function MemoVariantMainFields({variant,index,d
       </button>
     </div>
   </div>;
-},(previous,next)=>{
-  const a=previous.variant,b=next.variant;
-  return previous.index===next.index&&a.variant_id===b.variant_id&&previous.disabled===next.disabled&&
-    previous.purchasePlaceholder===next.purchasePlaceholder&&previous.imageExpanded===next.imageExpanded&&
-    previous.updateVariant===next.updateVariant&&previous.onCommit===next.onCommit&&previous.onToggleImages===next.onToggleImages&&
-    a.seller_sku===b.seller_sku&&a.price===b.price&&a.currency===b.currency&&
-    a.purchase_cost_cny===b.purchase_cost_cny&&a.target_net_proceeds_usd===b.target_net_proceeds_usd&&
-    a.pricing===b.pricing&&a.available_quantity===b.available_quantity&&a.image_urls===b.image_urls;
 });
-type ChangeMeta={deferParentRender?:boolean;variantIndex?:number};
-type Props={value:ListingFields;onChange:(next:ListingFields,meta?:ChangeMeta)=>void;disabled?:boolean;aiProduct?:AICopyProduct;aiSaved?:Partial<ListingFields>};
-function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:Props) {
-  const feedback = useOperationFeedback();
-  const imageFeedbackScope = useId();
-  const [activeTab, setActiveTab] = useState<"basic" | "images" | "variants">("basic");
-  // Stable row callbacks read only the latest draft, never a captured old array.
-  const latestDraft=useRef({value,onChange});
-  const lastPropValue=useRef(value);
-  useLayoutEffect(()=>{
-    // A dirty-state render may happen while a SKU keystroke is still deferred.
-    // Only a new authoritative value prop may replace the row-local draft.
-    if(lastPropValue.current!==value){
-      lastPropValue.current=value;
-      latestDraft.current.value=value;
-    }
-    latestDraft.current.onChange=onChange;
-  },[value,onChange]);
-  const set=(key:keyof ListingFields,val:ListingFields[typeof key])=>{
-    const current=latestDraft.current.value;
-    const next={...current,[key]:val};
-    latestDraft.current={...latestDraft.current,value:next};
-    onChange(next);
-  };
+type Props={store:ProductDraftStore;disabled?:boolean;aiProduct?:AICopyProduct;aiSaved?:Partial<ListingFields>};
+function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved}:Props) {
+  const feedback=useOperationFeedback();
+  const imageFeedbackScope=useId();
+  const [activeTab,setActiveTab]=useState<"basic"|"images"|"variants">("basic");
+  const value=useSyncExternalStore(store.subscribe,store.getSnapshot).listing_fields;
+  const skuIds=useSyncExternalStore(store.subscribeSkuIds,store.getSkuIds);
+  const changeBase=(patch:Partial<Omit<ListingFields,"variants">>)=>store.updateBase(current=>{
+    const listing_fields={...current.listing_fields,...patch};
+    return {...current,title:preferredTitle(listing_fields.titles),listing_fields};
+  });
+  const set=<K extends Exclude<keyof ListingFields,"variants">>(key:K,val:ListingFields[K])=>changeBase({[key]:val});
   const [categoryRules,setCategoryRules]=useState<CBTCategoryRules|null>(null);
   const [suggestions,setSuggestions]=useState<CBTCategorySuggestion[]>([]);
   const [predicting,setPredicting]=useState(false);
@@ -216,10 +172,11 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
     predictionRequest.current?.abort();
     setPredicting(false);
     setSuggestions([]);
-    const titles={...value.titles,[lang]:title};
+    const current=store.getSnapshot().listing_fields;
+    const titles={...current.titles,[lang]:title};
     // Invalidate the category selected for the old English title, keeping its attribute history.
-    if(lang==="en" && title.normalize("NFC")!==value.titles.en.normalize("NFC") && value.category_id) {
-      onChange({...value,titles,category_id:"",category_path:""});
+    if(lang==="en" && title.normalize("NFC")!==current.titles.en.normalize("NFC") && current.category_id) {
+      changeBase({titles,category_id:"",category_path:""});
       setPredictMessage("英文标题已修改，请重新选择或手动填写 CBT 类目。");
     } else {
       set("titles",titles);
@@ -227,10 +184,11 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
     }
   };
   const setLocalizedDescription=(lang:"en"|"es"|"pt", text:string, sourceDigest?:string)=>{
-    const descriptions={en:"",es:"",pt:"",...value.descriptions,[lang]:text};
+    const current=store.getSnapshot().listing_fields;
+    const descriptions={en:"",es:"",pt:"",...current.descriptions,[lang]:text};
     if(lang!=="en") {
-      onChange({...value,descriptions,description_translation:{
-        ...value.description_translation,[`${lang}_source_digest`]:sourceDigest??"",
+      changeBase({descriptions,description_translation:{
+        ...current.description_translation,[`${lang}_source_digest`]:sourceDigest??"",
       }});
     } else {
       set("descriptions",descriptions);
@@ -271,10 +229,10 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
   const images=value.images??EMPTY_GALLERY;
   const variants=value.variants??[];
   const [batch,setBatch]=useState<{kind:VariantBatchKind;snapshot:ListingVariant[];targets:number[];raw:string;mode:VariantSkuMode}|null>(null);
-  const batchCurrent=Boolean(batch&&batch.snapshot===(latestDraft.current.value.variants??[]));
+  const batchCurrent=Boolean(batch&&batch.snapshot===(store.getSnapshot().listing_fields.variants??[]));
   const batchPlan=batch&&batchCurrent?planVariantBatch(batch.snapshot,batch.targets,batch.kind,batch.raw,batch.mode):null;
   const openBatch=(kind:VariantBatchKind)=>{
-    const current=latestDraft.current.value.variants??[];
+    const current=store.getSnapshot().listing_fields.variants??[];
     if(!disabled&&current.length)setBatch({kind,snapshot:current,targets:[],raw:kind==="stock"?"99":"",mode:"prefix"});
   };
   const closeBatch=useCallback(()=>setBatch(null),[]);
@@ -315,19 +273,10 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
       <input aria-required={label.includes("· 必填")} value={String(value[key]??"")} onChange={e=>set(key,e.target.value)}
         placeholder={placeholder} maxLength={maxLength} disabled={disabled} />
     </label>;
-  const updateVariant=useCallback((index:number,patch:Partial<ListingVariant>,deferParentRender=false)=>{
-    const latest=latestDraft.current;
-    const current=latest.value;
-    if(!current.variants?.[index])return;
-    const next={...current,variants:current.variants.map((v,i)=>i===index?{...v,...patch}:v)};
-    latestDraft.current={...latest,value:next};
-    latest.onChange(next,{variantIndex:index,deferParentRender});
-  },[]);
-  const commitVariantDraft=useCallback(()=>{
-    const latest=latestDraft.current;
-    if(latest.value===lastPropValue.current)return;
-    latest.onChange(latest.value);
-  },[]);
+  const updateVariant=useCallback((index:number,patch:Partial<ListingVariant>)=>{
+    const uid=skuIds[index];
+    if(uid)store.updateSku(uid,row=>({...row,...patch}));
+  },[store,skuIds]);
   const toggleVariantImages=useCallback((index:number)=>{
     setVariantImageIndex(current=>current===index?null:index);
     setVariantImageUrlDraft("");
@@ -336,13 +285,10 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
     closeBatch();
   },[closeBatch]);
   const removeVariant=useCallback((index:number)=>{
-    const {value:current,onChange:change}=latestDraft.current;
-    if(!current.variants?.[index])return;
-    change({...current,variants:current.variants.filter((_,i)=>i!==index)});
-    setVariantImageIndex(null);
-    setReuseMode(null);
-    setReuseMessage("");
-  },[]);
+    const uid=skuIds[index];
+    if(!uid||!store.removeSku(uid))return;
+    setVariantImageIndex(null);setReuseMode(null);setReuseMessage("");closeBatch();
+  },[store,skuIds,closeBatch]);
   const categoryId=value.category_id;
   const childRuleIds=useMemo(()=>new Set(childRules.map(rule=>rule.id)),[childRules]);
   const firstChildRuleById=useMemo(()=>{
@@ -373,22 +319,22 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
     return "变体 "+(i+1)+" · "+([spec,(v.seller_sku??"").trim()].filter(Boolean).join(" · ")||"未命名");
   }),[variants,categoryId,activeRules,childRules,childRuleIds,firstChildRuleById,bilingual]);
   const beginReuse=useCallback((mode:"bulk"|"single",target?:number)=>{
-    const current=latestDraft.current.value.variants??[];
+    const current=store.getSnapshot().listing_fields.variants??[];
     const index=current.findIndex((v,i)=>i!==target&&v.image_urls.length>1);
     setReuseMode(mode);setReuseSource(index<0?"":String(index));
     setReuseTargets(mode==="single"&&target!==undefined?[target]:current.map((_,i)=>i).filter(i=>i!==index));
     setReuseMessage("");
-  },[]);
+  },[store]);
   const applyReuse=()=>{
     if(disabled||reuseSource==="")return;
     const sourceIndex=Number(reuseSource);
-    const currentVariants=latestDraft.current.value.variants??[];
+    const currentVariants=store.getSnapshot().listing_fields.variants??[];
     const source=currentVariants[sourceIndex];
     if(!source)return;
     const plans=new Map(reuseTargets.filter(i=>i!==sourceIndex&&currentVariants[i]).map(i=>[i,planSecondaryImageReuse(source.image_urls,currentVariants[i].image_urls)] as const));
     const changed=[...plans].filter(([,p])=>p.changed);
     if(changed.some(([i])=>currentVariants[i].image_urls.length>1)&&!window.confirm("将覆盖 "+changed.filter(([i])=>currentVariants[i].image_urls.length>1).length+" 个变体已有副图，保留主图。是否继续？"))return;
-    if(changed.length)set("variants",currentVariants.map((v,i)=>plans.get(i)?.changed?{...v,image_urls:plans.get(i)!.urls}:v));
+    if(changed.length&&!store.applySkuPlan(currentVariants,currentVariants.map((v,i)=>plans.get(i)?.changed?{...v,image_urls:plans.get(i)!.urls}:v))){setReuseMessage("SKU 已变化，请重新选择。");return;}
     if (reuseMode === "bulk" && plans.size) {
       const batch = feedback.batch({ scope: imageFeedbackScope, key: "reuse-secondary-images" }, "批量复用副图", plans.size);
       for (const [index, plan] of plans) {
@@ -428,13 +374,14 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
     {reuseMessage&&<p role="status">{reuseMessage}</p>}
   </div>;
   const setOfficialSpec=useCallback((index:number,rule:CBTAttributeRule,entered:string,valueId?:string,unitId?:string)=>{
-    const current=latestDraft.current.value;
-    const variant=current.variants?.[index];
+    const current=store.getSnapshot().listing_fields;
+    const uid=skuIds[index];
+    const variant=uid?store.getSku(uid):undefined;
     if(!variant)return;
     const history=(variant.category_attributes??[]).filter(a=>a.category_id!==current.category_id||a.id!==rule.id);
     if(entered||unitId)history.push({category_id:current.category_id,id:rule.id,value:entered,value_id:valueId,unit_id:unitId});
     updateVariant(index,{category_attributes:history});
-  },[updateVariant]);
+  },[store,skuIds,updateVariant]);
   const normalize=useCallback((s:string)=>s.trim().normalize("NFC").toLowerCase(),[]);
   const exactMatch=useCallback((rule:CBTAttributeRule,variant:VariantSpecData)=>{
     const names=[rule.id,rule.name,translations[rule.name]].filter(Boolean).map(normalize);
@@ -563,15 +510,15 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
   // Batch preview/selection does not touch the draft or row controls.
   const variantCards=useMemo(()=>(
     <div className="listing-variant-list">
-        {variants.map((v,i)=><article id={"listing-variant-"+i} className="listing-variant-card" key={v.variant_id||"draft-"+i} aria-label={"变体 "+(i+1)}>
+        {variants.map((v,i)=><article id={"listing-variant-"+i} className="listing-variant-card" key={skuIds[i]} aria-label={"变体 "+(i+1)}>
           <div className="listing-variant-card-heading">
             <strong>{variantLabels[i]}</strong>
             <button type="button" disabled={disabled} onClick={()=>removeVariant(i)}>删除</button>
 
           </div>
-          <MemoVariantMainFields variant={v} index={i} disabled={disabled}
+          <MemoVariantMainFields store={store} uid={skuIds[i]} index={i} disabled={disabled}
             purchasePlaceholder={legacyPurchase?"核实商品人民币成本":value.purchase_price?"继承 ¥"+value.purchase_price:"继承商品成本"}
-            imageExpanded={variantImageIndex===i} updateVariant={updateVariant} onCommit={commitVariantDraft} onToggleImages={toggleVariantImages}/>
+            imageExpanded={variantImageIndex===i} onToggleImages={toggleVariantImages}/>
           {variantImageIndex===i&&<section className="listing-variant-image-picker" aria-label={"变体 "+(i+1)+" 图片选择"}>
         <div className="listing-variant-image-picker-head">
           <strong>{variantLabels[i]} · 选择图片</strong>
@@ -619,7 +566,7 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
             duplicate={typeof completeKeys[i]==="string"&&(completeCounts.get(completeKeys[i] as string)??0)>1} render={renderVariantSpecs}/>
         </article>)}
       </div>
-  ),[variants,images,legacyPurchase,value.purchase_price,disabled,variantImageIndex,variantImageUrlDraft,reuseMode,reusePanel,renderVariantSpecs,variantLabels,completeKeys,completeCounts,updateVariant,toggleVariantImages,removeVariant,beginReuse]);
+  ),[store,skuIds,variants,images,legacyPurchase,value.purchase_price,disabled,variantImageIndex,variantImageUrlDraft,reuseMode,reusePanel,renderVariantSpecs,variantLabels,completeKeys,completeCounts,updateVariant,toggleVariantImages,removeVariant,beginReuse]);
   return <section className="listing-fields">
     <div className="listing-editor-tabs" role="tablist" aria-label="商品编辑分区">
       <button type="button" role="tab" aria-selected={activeTab === "basic"} aria-controls="listing-basic-panel"
@@ -681,7 +628,7 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
           const translated = item.path_zh?.length === names.length ? item.path_zh.join(" / ") : official;
           return <button key={item.category_id} type="button" disabled={disabled}
             onClick={() => {
-              onChange({...value, category_id: item.category_id,
+              changeBase({ category_id: item.category_id,
                 category_path: official.length <= 400 ? official : item.category_name});
               setSuggestions([]);
               setPredictMessage("");
@@ -700,7 +647,7 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
               setPredicting(false);
               setSuggestions([]);
               setPredictMessage("");
-              onChange({...value,category_id:event.target.value.trim().toUpperCase(),category_path:""});
+              changeBase({category_id:event.target.value.trim().toUpperCase(),category_path:""});
             }}/>
         </label>
         {field("品牌","brand","无品牌请留空")}
@@ -727,12 +674,12 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
       <label className="listing-field">采购成本（¥）
         <input value={legacyPurchase ? "" : value.purchase_price} disabled={disabled}
           placeholder={legacyPurchase ? "核实后输入人民币金额" : "人民币金额"}
-          onChange={event=>onChange({...value,purchase_price:event.target.value,purchase_currency:"CNY"})}/>
+          onChange={event=>changeBase({purchase_price:event.target.value,purchase_currency:"CNY"})}/>
       </label>
       <label className="listing-field">目标净回款（USD）<input disabled={disabled} value={value.target_net_proceeds_usd??""} inputMode="decimal" maxLength={21}
-        onChange={e=>onChange({...value,target_net_proceeds_usd:e.target.value,pricing:{mode:"manual"}})} placeholder="自动值保存后计算"/></label>
+        onChange={e=>changeBase({target_net_proceeds_usd:e.target.value,pricing:{mode:"manual"}})} placeholder="自动值保存后计算"/></label>
       <div><span>{(value.pricing?.mode ?? (value.target_net_proceeds_usd ? "manual" : "auto"))==="auto"?"自动":"手动"} · {pricingReason(value.pricing?.reason)}</span>
-        <button type="button" disabled={disabled} onClick={()=>onChange({...value,target_net_proceeds_usd:"",pricing:{mode:"auto",restore_auto:true}})}>恢复自动计算</button></div>
+        <button type="button" disabled={disabled} onClick={()=>changeBase({target_net_proceeds_usd:"",pricing:{mode:"auto",restore_auto:true}})}>恢复自动计算</button></div>
       </div>
       <small className="listing-fields-note">自动值由服务器在保存时计算；直接输入切为手动。单次报价仅计一次包裹费，不可把多个商品报价相加当作订单包裹成本。订单结算金额和利润另行计算。
         {aiProduct?.own_product_id ? " 产品箱普通编辑保留快照；点击恢复自动并保存才按最新设置重算。" : " 采集箱自动值在重新读取和保存时使用最新设置；手动值保持。"}</small>
@@ -795,8 +742,8 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
       <div className="listing-variant-toolbar">
         <strong>现有 {variants.length} 个变体</strong>
         <button type="button" disabled={disabled||variants.length>=100}
-          onClick={()=>set("variants",[...variants,{seller_sku:"",variant_id:"",available_quantity:99,attributes:{},price:"",currency:"",image_urls:[],
-            pricing:{mode:"auto"},purchase_cost_cny:"",target_net_proceeds_usd:"",category_attributes:[]}])}>
+          onClick={()=>{store.addSku({seller_sku:"",variant_id:"",available_quantity:99,attributes:{},price:"",currency:"",image_urls:[],
+            pricing:{mode:"auto"},purchase_cost_cny:"",target_net_proceeds_usd:"",category_attributes:[]});setReuseMode(null);}}>
           + 添加变体
         </button>
       </div>
@@ -810,7 +757,7 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
         </summary>
         <div className="listing-variant-preview-list">
           {combinationRows.map((row,index)=><button type="button" className="listing-variant-preview-row"
-            key={variants[index].variant_id||"draft-"+index} onClick={()=>focusVariant(index)}
+            key={skuIds[index]} onClick={()=>focusVariant(index)}
             aria-label={"定位到 "+row.sku+" 变体"}>
             <span>{row.sku}</span>
             <strong>{row.combination}</strong>
@@ -846,7 +793,7 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
           <div className="listing-sku-batch-targets">{variants.map((_,i)=><label key={i}><input type="checkbox" aria-label={"批量选择变体 "+(i+1)} disabled={disabled} checked={batch.targets.includes(i)} onChange={e=>setBatch({...batch,targets:e.target.checked?[...batch.targets,i]:batch.targets.filter(x=>x!==i)})}/><span>{variantLabels[i]}</span></label>)}</div>
           {batchPlan?.error?<p role="status">{batchPlan.error}</p>:<div className="listing-sku-batch-targets" aria-label="批量修改预览">{batchPlan?.changes.length?batchPlan.changes.map(c=><div key={c.index}><span>{variantLabels[c.index]}</span><span>{c.before} → {c.after}</span></div>):<span>没有需要修改的值</span>}</div>}
         </>}
-        <div className="listing-sku-batch-actions"><button type="button" onClick={closeBatch}>取消批量修改</button><button type="button" disabled={disabled||!batchCurrent||!batchPlan||!!batchPlan.error||!batchPlan.changes.length} onClick={()=>{if(disabled||!batchCurrent||!batchPlan||batchPlan.error||!batchPlan.changes.length)return;set("variants",batchPlan.next);closeBatch();}}>应用批量修改</button></div>
+        <div className="listing-sku-batch-actions"><button type="button" onClick={closeBatch}>取消批量修改</button><button type="button" disabled={disabled||!batchCurrent||!batchPlan||!!batchPlan.error||!batchPlan.changes.length} onClick={()=>{if(disabled||!batchCurrent||!batchPlan||batchPlan.error||!batchPlan.changes.length)return;if(store.applySkuPlan(batch.snapshot,batchPlan.next))closeBatch();}}>应用批量修改</button></div>
       </section>}
       {reuseMode==="bulk"&&reusePanel}
       {variantCards}

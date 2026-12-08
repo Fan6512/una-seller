@@ -265,36 +265,46 @@ export function SegmentedControl({ label, items, value, onChange }: ChoiceProps)
 type DialogProps = {
   open: boolean; title: string; description?: string; children: ReactNode;
   onRequestClose: () => void; closeDisabled?: boolean; initialFocusRef?: RefObject<HTMLElement | null>;
-  onUnavailable: () => void; onCloseFailure: (error: unknown) => void; returnFocusRef?: RefObject<HTMLElement | null>;
+  onUnavailable: () => void; onCloseFailure: (error: unknown) => void;
+  returnFocusRef?: RefObject<HTMLElement | null>; returnFocusFallbackRef?: RefObject<HTMLElement | null>;
 };
 
 // Fail closed if native modal semantics are unavailable. Do not fall back to
 // an untrapped pseudo-modal that could allow underlying business operations.
 export function Dialog({ open, title, description, children, onRequestClose, closeDisabled = false,
-  initialFocusRef, returnFocusRef, onUnavailable, onCloseFailure }: DialogProps) {
+  initialFocusRef, returnFocusRef, returnFocusFallbackRef, onUnavailable, onCloseFailure }: DialogProps) {
   const id = useId();
   const ref = useRef<HTMLDialogElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const restore = useRef<HTMLElement | null>(null);
   const callbacks = useRef({ onUnavailable, onCloseFailure });
-  const focusRefs = useRef({ initialFocusRef, returnFocusRef });
-  useLayoutEffect(() => { callbacks.current = { onUnavailable, onCloseFailure }; focusRefs.current = { initialFocusRef, returnFocusRef }; });
+  const focusRefs = useRef({ initialFocusRef, returnFocusRef, returnFocusFallbackRef });
+  useLayoutEffect(() => {
+    callbacks.current = { onUnavailable, onCloseFailure };
+    focusRefs.current = { initialFocusRef, returnFocusRef, returnFocusFallbackRef };
+  });
   useLayoutEffect(() => {
     if (!open) return;
     const node = ref.current;
     if (!node) return;
-    // Preserve the original trigger if a previous native close failed.
+    // Preserve the explicit return target (or the active trigger); use the
+    // fallback only if that original target was removed by the closing action.
     if (!node.open) restore.current = focusRefs.current.returnFocusRef?.current ??
       (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     const restoreFocus = () => {
       const target = restore.current;
+      const fallback = focusRefs.current.returnFocusFallbackRef?.current ?? null;
       restore.current = null;
-      try {
-        if (target?.isConnected && !target.matches(":disabled, [hidden], [inert]") && !target.closest("[hidden], [inert]")) {
-          target.focus({ preventScroll: true });
+      for (const candidate of [target, fallback]) {
+        if (!candidate) continue;
+        try {
+          if (!candidate.isConnected || candidate.matches(":disabled, [hidden], [inert]") ||
+            candidate.closest("[hidden], [inert]")) continue;
+          candidate.focus({ preventScroll: true });
+          if (document.activeElement === candidate) return;
+        } catch {
+          // Try the stable fallback if the original trigger cannot be focused.
         }
-      } catch {
-        // Focus restoration is best effort, never a prerequisite for reporting.
       }
     };
     const closeNative = () => {

@@ -540,6 +540,43 @@ test("DS-04B Dialog native modal lifecycle, safe focus, close guard and unsuppor
   fail.render(() => failed.Dialog({ ...props, open: true }), tree => { tree.props.ref.current = { open: false }; });
   assert.equal(counts.unavailable, 1);
   assert.equal(doc.activeElement, trigger);
+
+  // A successful action can remove its original trigger before the dialog
+  // cleanup runs. In that case the stable owner-provided fallback receives focus.
+  const removed = lifecycle(), removedDoc = {};
+  const removedTrigger = new Element(removedDoc), fallback = new Element(removedDoc);
+  const removedHeading = new Element(removedDoc), removedCancel = new Element(removedDoc);
+  const removedNode = { open: false, contains: target => target === removedCancel,
+    showModal() { this.open = true; }, close() { this.open = false; } };
+  removedDoc.activeElement = removedTrigger;
+  const removedApi = loadInteractions({ react: removed.react, globals: {
+    document: removedDoc, HTMLElement: Element, HTMLFormElement: Form,
+  } });
+  const removedProps = { ...props, returnFocusRef: undefined, initialFocusRef: { current: removedCancel },
+    returnFocusFallbackRef: { current: fallback } };
+  const renderRemoved = open => removed.render(() => removedApi.Dialog({ ...removedProps, open }), tree => {
+    tree.props.ref.current = removedNode;
+    descendants(tree, n => n.type === "h2")[0].props.ref.current = removedHeading;
+  });
+  renderRemoved(true);
+  assert.equal(removedDoc.activeElement, removedCancel);
+  renderRemoved(false);
+  assert.equal(removedDoc.activeElement, removedTrigger, "prefer the original trigger while it remains mounted");
+  renderRemoved(true);
+  assert.equal(removedDoc.activeElement, removedCancel);
+  removedTrigger.isConnected = false;
+  removed.unmount();
+  assert.equal(removedNode.open, false);
+  assert.equal(removedDoc.activeElement, fallback);
+});
+
+test("WB-06D copy action retains a stable focus target after its trigger is conditionally removed", () => {
+  const source = read("src/CopyToOwnProductAction.tsx");
+  assert.match(source, /const focusFallbackRef\s*=\s*useRef<HTMLDivElement>\(null\)/);
+  assert.match(source, /return <div className="copy-product-action" ref=\{focusFallbackRef\} tabIndex=\{-1\} role="group" aria-label="商品复制操作">/);
+  assert.match(source, /<Dialog open=\{confirming\}[^>]*returnFocusFallbackRef=\{focusFallbackRef\}/);
+  const css = read("src/publishedListings.css");
+  assert.match(css, /\.copy-product-action:focus\s*\{[^}]*outline:2px solid var\(--ui-focus\)/);
 });
 
 test("DS-04B styles consume defined tokens and preserve modal/motion boundaries", () => {
@@ -1129,7 +1166,7 @@ test("DS-05A shell layout preserves original business mounting and Ding anchorin
   assert.match(css, /\.desktop-sidebar-nav > \.una-tooltip-anchor\s*\{[^}]*width:\s*100%/);
   assert.match(css, /\.desktop-shell\[data-sidebar-collapsed="true"\] \.desktop-sidebar-footer > \.una-tooltip-anchor\s*\{[^}]*width:\s*34px/);
   assert.match(app, /onNavigate=\{target => requestLeave\(\(\) => \{ setSettings\(false\); setSection\(target\); \}\)\}/);
-  assert.match(app, /<div className="desktop-content">\s*<OperationFeedbackToaster sound=\{feedbackSound\} position=\{taskPanelOpen\?"bottom-center":"top-center"\} \/>\s*<ListingSyncMonitor accountId=\{accountId\} taskStore=\{backgroundTasks\} \/>/);
+  assert.match(app, /<div className="desktop-content">\s*<OperationFeedbackToaster sound=\{feedbackSound\} position=\{taskPanelOpen\?"bottom-center":"top-center"\} \/>\s*<ListingSyncMonitor accountId=\{accountId\} taskStore=\{backgroundTasks\} copyTaskStore=\{copyTasks\} \/>/);
   assert.doesNotMatch(app, /key=\{sidebar\.collapsed\}|key=\{sidebar\.narrow\}/);
   const native = JSON.parse(read("src-tauri/tauri.conf.json"));
   assert.equal(native.app.windows[0].minWidth, 780);
@@ -1434,4 +1471,38 @@ test("DS-05B preserves real page scope handlers, hidden page boundary, non-overl
   assert.equal((app.match(/<BackgroundTaskIsland\b/g) ?? []).length, 1);
   assert.match(app, /task=\{<BackgroundTaskIsland store=\{backgroundTasks\}/);
   assert.doesNotMatch(app, /<ListingSyncMonitor[^>]*\/>\s*<BackgroundTaskIsland/);
+});
+
+test("WB-06D single listing copy binds the selected source, durable task and product-library jump",()=>{
+  const view=read("src/PublishedListingView.tsx");
+  const action=read("src/CopyToOwnProductAction.tsx");
+  const app=read("src/App.tsx");
+  const products=read("src/OwnProductsPage.tsx");
+  const listingCss=read("src/publishedListings.css");
+  assert.match(view,/item_id:selected\.id/);
+  assert.match(view,/taskStore=\{copyTaskStore\}/);
+  assert.match(view,/onOpenProduct=\{id=>onOpenOwnProduct\(id,allowDiscard\)\}/);
+  assert.match(action,/taskStore\.begin\(selection,sourceTitle\)/);
+  assert.match(action,/startCopyTask\(copyTaskPayload\(current!\),AbortSignal\.any\(\[lifetime,AbortSignal\.timeout\(12_000\)\]\)\)/);
+  assert.match(action,/taskStore\.requestStatus\(current\.request_id/);
+  assert.match(action,/onOpenProduct\(productId\)/);
+  assert.match(app,/if\(!guard\(\)\)return;\s*setSettings\(false\);setSection\("collections"\);setWorkspaceTab\("products"\);setInitialOwnProductId\(id\)/);
+  assert.match(products,/initialSelectedId/);
+  assert.match(products,/getOwnProduct\(selected,c\.signal\)/);
+  assert.doesNotMatch(action,/confirmPublication|confirmPublicationTarget/);
+  assert.match(listingCss,/\.published-detail-toolbar \.copy-product-button/);
+  assert.match(listingCss,/\.published-detail-toolbar \.copy-product-confirm-primary/);
+});
+
+test("WB-06D copy-task polling survives an unavailable legacy listing-sync feed",()=>{
+  const monitor=read("src/ListingSyncMonitor.tsx");
+  const copyPoll=monitor.indexOf("const copyPoll=Promise.all(copyBatch.map");
+  const listingPoll=monitor.indexOf('"/api/v1/stores/listing-sync-tasks"');
+  assert.ok(copyPoll>=0&&listingPoll>copyPoll,"copy status polling must start independently before listing-feed readback");
+  assert.match(monitor,/let listingFailed=false;\s*try\s*\{/);
+  assert.match(monitor,/lastListingItems=response\.items/);
+  assert.match(monitor,/listingIncomplete=listingFailed\?/);
+  assert.match(monitor,/listingFailed\|\|copyIncomplete\.length>0\s*\? 5_000/);
+  assert.match(monitor,/missingProductIdentity=copy\.state==="completed"&&!copy\.product_id/);
+  assert.match(monitor,/title:"商品入库结果待核实"/);
 });

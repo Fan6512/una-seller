@@ -1,3 +1,5 @@
+import { copyTaskPayload, copyTaskPath, copyTaskObservation, copyTaskActive, copyImageNeedsAttention, copyAttentionKey } from "../src/copyTaskModel.ts";
+import { createCopyTaskStore, copyTimestamp, validCopyTaskStatus } from "../src/copyTaskStore.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -173,7 +175,7 @@ test("workbench keeps one editable selling-points area at the bottom of the basi
   assert.match(own,/清空超长历史描述/);
   assert.match(own,/window\.confirm\("确认清空超长历史描述/);
   assert.match(own,/description:p\.description/);
-  assert.match(own,/updateOwnProduct\(product\.id,\{\.\.\.fields,revision:product\.revision\}/);
+  assert.match(own,/updateOwnProduct\(product\.id,\{\.\.\.current,revision:product\.revision\}/);
   const app=readFileSync(new URL("../src/App.tsx",import.meta.url),"utf8");
   assert.match(app,/<SourceProductMaterials key=\{product\.id\} description=\{product\.description\} points=\{product\.bullet_points\}/);
 });
@@ -213,7 +215,7 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
     "Tauri close guard refs must clear before the pending close/navigation action");
   assert.match(draft,/onRegisterSave\(invokeSave\)/);
   assert.match(draft,/onRequestLeave\(\(\) => setReload/);
-  assert.match(own,/onRequestLeave\(\(\)=>\{setSelected\(id\);split\.revealDetail\(\);\},dirty\)/);
+  assert.match(own,/onRequestLeave\(\(\)=>\{pendingInitialSelection\.current=null;setSelected\(id\);split\.revealDetail\(\);\},dirty\)/);
   assert.match(own,/onRegisterSave\(invokeSave\)/);
   assert.doesNotMatch(app,/window\.confirm\("当前工作台存在未保存的修改/);
 });
@@ -414,6 +416,215 @@ test("DS-06B edge scroll speed uses bounded visible vertical region",()=>{
   assert.equal(galleryEdgeSpeed(10,20,10),0);
 });
 
+test("copy task retains the original request UUID and only sends selected source coordinates",()=>{
+  const source={request_id:"same-request",store_id:"source-store",site_id:"MLM",
+    logistic_type:"remote",item_id:"MLM123",target_store_id:"not allowed",owner:"not allowed"};
+  const expected={request_id:"same-request",store_id:"source-store",site_id:"MLM",logistic_type:"remote",item_id:"MLM123"};
+  assert.deepEqual(copyTaskPayload(source),expected);
+  assert.deepEqual(copyTaskPayload(source),copyTaskPayload(expected));
+  assert.notEqual(copyTaskPayload(source),source);
+  assert.equal(copyTaskPath(),"/api/v1/stores/copy-tasks");
+  assert.equal(copyTaskPath("task/id"),"/api/v1/stores/copy-tasks/task%2Fid");
+  assert.equal(copyTaskPath("task-id",true),"/api/v1/stores/copy-tasks/task-id/cancel");
+  assert.throws(()=>copyTaskPath("",true));
+  assert.throws(()=>copyTaskPath(undefined,true));
+});
+
+test("copy status distinguishes durable product creation from current image evidence",()=>{
+  const task={id:"task",state:"completed",product_id:"product",publication_blocked:true,
+    image_count:5,pending_images:1,ready_images:2,failed_images:1,unresolved_images:1,
+    review_count:3,updated_at:"2026-12-08T04:00:00Z"};
+  assert.deepEqual(copyTaskObservation(task),{active:false,productId:"product",
+    imageCounts:{total:5,pending:1,ready:2,failed:1,unresolved:1}});
+  assert.deepEqual(copyTaskObservation({...task,state:"running"}),{active:true,productId:null,imageCounts:null});
+  assert.equal(copyTaskObservation({...task,product_id:null}).productId,null);
+  assert.equal(copyTaskObservation({...task,image_count:4}).imageCounts,null);
+  assert.equal(copyTaskObservation({...task,unresolved_images:-1,image_count:3}).imageCounts,null);
+  assert.equal(copyTaskObservation({...task,image_count:0,pending_images:0,ready_images:0,failed_images:0,unresolved_images:0}).imageCounts.total,0);
+  assert.equal(copyTaskObservation({...task,ready_images:5,pending_images:0,failed_images:0,unresolved_images:0}).productId,"product");
+  assert.equal(copyTaskActive("queued"),true);
+  assert.equal(copyTaskActive("retry_wait"),true);
+  assert.equal(copyTaskActive("needs_review"),false);
+  assert.equal(copyTaskActive("cancelled"),false);
+});
+
+test("copy task recovery is account-scoped, idempotent and survives app restart",()=>{
+  const previous=globalThis.window;
+  const values=new Map();
+  Object.defineProperty(globalThis,"window",{configurable:true,value:{localStorage:{
+    getItem:key=>values.get(key)??null,
+    setItem:(key,value)=>values.set(key,value),
+  }}});
+  try {
+    const selection={store_id:"store-a",site_id:"MLM",logistic_type:"remote",item_id:"MLM123"};
+    const first=createCopyTaskStore("account-a");
+    const begun=first.begin(selection,"Example product");
+    assert.equal(begun.created,true);
+    assert.equal(begun.persisted,true);
+    assert.match(begun.entry.request_id,/^[0-9a-f-]{36}$/i);
+    const duplicate=first.begin(selection,"Example product");
+    assert.equal(duplicate.created,false);
+    assert.equal(duplicate.entry.request_id,begun.entry.request_id);
+    const otherSite=first.begin({...selection,site_id:"MLB"},"Example product");
+    assert.equal(otherSite.created,true);
+    const isolated=createCopyTaskStore("account-b");
+    assert.equal(isolated.getEntries().length,0);
+
+    const restarted=createCopyTaskStore("account-a");
+    assert.equal(restarted.getEntries().length,2);
+    const status={id:"task-a",state:"running",product_id:null,publication_blocked:true,
+      image_count:3,pending_images:2,ready_images:1,failed_images:0,unresolved_images:0,
+      review_count:2,updated_at:"2026-12-08T04:00:00Z"};
+    assert.equal(restarted.observe(status,begun.entry.request_id),true);
+    assert.equal(restarted.getEntries()[0].task_id,"task-a");
+    assert.equal(restarted.activeEntries().length,1);
+    const afterRestart=createCopyTaskStore("account-a");
+    assert.equal(afterRestart.getEntries()[0].state,"running");
+    assert.equal(afterRestart.getEntries()[0].last_status.ready_images,1);
+    const complete={...status,state:"completed",product_id:"own-product-1",
+      image_count:3,pending_images:1,ready_images:2,missing_image_groups:0,updated_at:"2026-12-08T04:01:00Z"};
+    assert.equal(afterRestart.observe(complete,begun.entry.request_id),true);
+    assert.equal(afterRestart.activeEntries().length,1);
+    assert.equal(afterRestart.getEntries().find(entry=>entry.request_id===begun.entry.request_id).product_id,"own-product-1");
+    assert.equal(afterRestart.observe({...complete,product_id:null,updated_at:"2026-12-08T04:01:10Z"},begun.entry.request_id),true);
+    assert.equal(afterRestart.getEntries().find(entry=>entry.request_id===begun.entry.request_id).product_id,null);
+    assert.equal(afterRestart.activeEntries().length,0,"missing identity is terminal, explicit GET can verify it");
+    const imagesDone={...complete,pending_images:0,ready_images:3,updated_at:"2026-12-08T04:01:30Z"};
+    assert.equal(afterRestart.observe(imagesDone,begun.entry.request_id),true);
+    assert.equal(afterRestart.activeEntries().length,0);
+    const finalRestart=createCopyTaskStore("account-a");
+    assert.equal(finalRestart.getEntries().find(entry=>entry.request_id===begun.entry.request_id).last_status.product_id,"own-product-1");
+    assert.equal(finalRestart.begin(selection,"Example product").created,false);
+    const newest={...imagesDone,updated_at:"2026-12-08T04:01:30.900000Z"};
+    assert.equal(finalRestart.observe(newest,begun.entry.request_id),true);
+    assert.equal(finalRestart.observe({...status,updated_at:"2026-12-08T04:01:30.100000Z"},begun.entry.request_id),false);
+    assert.equal(finalRestart.getEntries().find(entry=>entry.request_id===begun.entry.request_id).state,"completed");
+    assert.equal(finalRestart.observe({...status,updated_at:"2026-12-08T04:00:30Z"},begun.entry.request_id),false);
+    const secondSelection={...selection,site_id:"MLB"};
+    const cancelled={...status,id:"task-b",state:"cancelled",product_id:null,updated_at:"2026-12-08T04:02:00Z"};
+    assert.equal(finalRestart.observe(cancelled,otherSite.entry.request_id),true);
+    const retry=finalRestart.begin(secondSelection,"Example product");
+    assert.equal(retry.created,true);
+    assert.notEqual(retry.entry.request_id,otherSite.entry.request_id);
+  } finally {
+    if(previous===undefined)delete globalThis.window;
+    else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
+  }
+});
+
+test("copy task is not submitted when durable local request recovery cannot be stored",()=>{
+  const previous=globalThis.window;
+  Object.defineProperty(globalThis,"window",{configurable:true,value:{localStorage:{
+    getItem:()=>null,setItem:()=>{throw new Error("storage denied");},
+  }}});
+  try {
+    const store=createCopyTaskStore("account-a");
+    const result=store.begin({store_id:"store-a",site_id:"MLM",logistic_type:"remote",item_id:"MLM123"},"Example");
+    assert.equal(result.persisted,false);
+    assert.equal(result.entry,null);
+    assert.equal(store.getEntries().length,0);
+  } finally {
+    if(previous===undefined)delete globalThis.window;
+    else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
+  }
+});
+
+test("copy task retries a failed status persistence write on the next identical poll",()=>{
+  const previous=globalThis.window;
+  const values=new Map();
+  let failWrites=0;
+  Object.defineProperty(globalThis,"window",{configurable:true,value:{localStorage:{
+    getItem:key=>values.get(key)??null,
+    setItem:(key,value)=>{if(failWrites>0){failWrites--;throw new Error("storage temporarily unavailable");}values.set(key,value);},
+  }}});
+  try {
+    const selection={store_id:"store-a",site_id:"MLM",logistic_type:"remote",item_id:"MLM123"};
+    const store=createCopyTaskStore("account-a");
+    const begun=store.begin(selection,"Example");
+    assert.equal(begun.persisted,true);
+    const key=[...values.keys()][0];
+    const status={id:"task-persist",state:"running",product_id:null,publication_blocked:true,
+      image_count:2,pending_images:2,ready_images:0,failed_images:0,unresolved_images:0,
+      review_count:0,updated_at:"2026-12-08T04:00:00Z"};
+    failWrites=1;
+    assert.equal(store.observe(status,begun.entry.request_id),false);
+    assert.equal(JSON.parse(values.get(key))[0].task_id,undefined);
+    assert.equal(store.getEntries()[0].task_id,"task-persist");
+    assert.equal(store.observe(status,begun.entry.request_id),true);
+    assert.equal(JSON.parse(values.get(key))[0].task_id,"task-persist");
+    const restarted=createCopyTaskStore("account-a");
+    assert.equal(restarted.getEntries()[0].task_id,"task-persist");
+    assert.equal(restarted.getEntries()[0].state,"running");
+  } finally {
+    if(previous===undefined)delete globalThis.window;
+    else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
+  }
+});
+
+test("RFC3339Nano task ordering respects trimmed zeroes and offsets",()=>{
+  const t="2026-12-08T04:01:30";
+  assert.ok(copyTimestamp(t+".000123Z")>copyTimestamp(t+".00012Z"));
+  assert.ok(copyTimestamp(t+".00012Z")<copyTimestamp(t+".000123Z"));
+  assert.equal(copyTimestamp(t+".12Z"),copyTimestamp(t+".120000000Z"));
+  assert.equal(copyTimestamp(t+".000123Z"),copyTimestamp("2026-12-08T12:01:30.000123+08:00"));
+  assert.equal(copyTimestamp(t+".1234567890Z"),null);
+});
+
+test("copy status requests serialize same-timestamp image readback; terminal attention can be dismissed without deleting recovery",async()=>{
+  const previous=globalThis.window;
+  const values=new Map();
+  Object.defineProperty(globalThis,"window",{configurable:true,value:{localStorage:{
+    getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value),
+  }}});
+  try {
+    const selection={store_id:"s",site_id:"MLM",logistic_type:"remote",item_id:"MLM1"};
+    const store=createCopyTaskStore("a");
+    const begun=store.begin(selection,"Product").entry;
+    const timestamp="2026-12-08T04:01:30.000123Z";
+    const pending={id:"task-a",state:"completed",product_id:"product",publication_blocked:true,
+      image_count:2,pending_images:1,ready_images:1,failed_images:0,unresolved_images:0,
+      review_count:0,missing_image_groups:0,updated_at:timestamp};
+    const failed={...pending,pending_images:0,failed_images:1};
+    const missing={...failed,image_count:1,ready_images:1,failed_images:0,missing_image_groups:1};
+    assert.equal(validCopyTaskStatus({...pending,product_id:null}),true);
+    assert.equal(copyImageNeedsAttention({...pending,pending_images:0,ready_images:2,missing_image_groups:0}),false);
+    assert.equal(copyImageNeedsAttention({...pending,pending_images:0,ready_images:2,missing_image_groups:undefined}),true);
+    assert.equal(copyImageNeedsAttention({...pending,image_count:0,pending_images:0,ready_images:0,missing_image_groups:1}),true);
+    assert.equal(copyImageNeedsAttention(missing),true);
+    assert.equal(copyImageNeedsAttention(failed),true);
+    assert.equal(store.observe(pending,begun.request_id),true);
+    assert.equal(store.observe({...pending,updated_at:"2026-12-08T04:01:30.00012Z"},begun.request_id),false);
+    let release;
+    let secondStarted=false;
+    const first=store.requestStatus(begun.request_id,()=>new Promise(resolve=>{release=resolve;}));
+    const second=store.requestStatus(begun.request_id,async()=>{secondStarted=true;return failed;});
+    await new Promise(resolve=>setTimeout(resolve,0));
+    assert.equal(secondStarted,false);
+    release(pending);
+    await Promise.all([first,second]);
+    assert.equal(store.getEntries()[0].last_status.failed_images,1);
+    assert.equal(store.dismissAttention("copy-images:task-a"),true);
+    const restarted=createCopyTaskStore("a");
+    assert.equal(restarted.getEntries()[0].dismissed_attention,copyAttentionKey(failed));
+    assert.equal(restarted.begin(selection,"Product").entry.request_id,begun.request_id);
+    assert.equal(restarted.activeEntries().length,0);
+    assert.equal(restarted.observe(missing,begun.request_id),true);
+    assert.equal(restarted.getEntries()[0].dismissed_attention,undefined);
+    assert.equal(restarted.activeEntries().length,1);
+    const reviewSelection={...selection,item_id:"MLM2"};
+    const reviewRequest=restarted.begin(reviewSelection,"Review").entry;
+    const review={...pending,id:"review-task",state:"needs_review",product_id:null,
+      image_count:0,pending_images:0,ready_images:0,missing_image_groups:null,error_code:"source_review"};
+    assert.equal(restarted.observe(review,reviewRequest.request_id),true);
+    assert.equal(restarted.dismissAttention("copy:review-task"),true);
+    assert.equal(restarted.begin(reviewSelection,"Review").entry.request_id,reviewRequest.request_id);
+    assert.equal(createCopyTaskStore("a").getEntries().find(e=>e.request_id===reviewRequest.request_id).dismissed_attention,copyAttentionKey(review));
+  } finally {
+    if(previous===undefined)delete globalThis.window;
+    else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
+  }
+});
+
 import {planVariantBatch} from "../src/editorUx.ts";
 test("DS-06C batch plans preserve identity, pricing and images, and require explicit valid targets",()=>{
   const rows=[{seller_sku:"A",available_quantity:null,variant_id:"one",pricing:{mode:"manual"},image_urls:["a"]},{seller_sku:"B",available_quantity:0,variant_id:"two",pricing:{mode:"auto"},image_urls:["b"]},{seller_sku:"",available_quantity:7,variant_id:"three"}];
@@ -514,4 +725,9 @@ test("draft store: exact reversion clears dirty; obsolete batch cannot overwrite
   assert.equal(store.getDirty(),true);
   store.reset(store.getSnapshot());
   assert.equal(store.getDirty(),false);
+});
+
+test("production draft entry points read the store at save time, without deferred state copies",()=>{
+  for(const path of ["OwnProductsPage.tsx","WorkingDraftEditor.tsx"]){const source=readFileSync(new URL("../src/"+path,import.meta.url),"utf8");assert.match(source,/const current=store\.getSnapshot\(\)/);assert.match(source,/useSyncExternalStore\(store\.subscribeBase/);assert.doesNotMatch(source,/fieldsRef|dirtyVariantIndexesRef|deferParentRender/);}
+  const source=readFileSync(new URL("../src/ListingFieldsEditor.tsx",import.meta.url),"utf8");assert.match(source,/store\.subscribeSku\(uid,listener\)/);assert.match(source,/store\.applySkuPlan\(batch\.snapshot,batchPlan\.next\)/);assert.doesNotMatch(source,/latestDraft|commitVariantDraft|lastPropValue/);
 });

@@ -5,6 +5,7 @@ import PublishedListingView, { type PublishedViewMode } from "./PublishedListing
 import { listingSyncAggregateProgress, listingSyncPercent, listingSyncTaskPercent, listingSyncCountLabel, listingSyncScopeCounts } from "./listingSyncProgress";
 import { usePublishedDraftGuard } from "./publishedDraftGuard";
 import { DesktopToolbarScope, toolbarStoreLabel } from "./DesktopToolbar";
+import type { CopyTaskStore } from "./copyTaskStore";
 
 const eligibleStores = (items: StoreConnection[]) =>
   items.filter((store) => store.status === "connected" || store.status === "token_expired");
@@ -38,8 +39,9 @@ function message(error: unknown) {
   return readableStoreError(error, "无法读取已刊登商品");
 }
 
-export default function PublishedListingsPage({ beginSync, installingUpdate, visible = true }: {
-  beginSync: BeginSync; installingUpdate: boolean; visible?: boolean;
+export default function PublishedListingsPage({ beginSync, installingUpdate, visible = true, copyTaskStore, onOpenOwnProduct }: {
+  beginSync: BeginSync; installingUpdate: boolean; visible?: boolean; copyTaskStore: CopyTaskStore;
+  onOpenOwnProduct: (id:string, guard:()=>boolean)=>void;
 }) {
   const [stores, setStores] = useState(() => {
     const cached = cachedStores();
@@ -106,9 +108,9 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
         beginSync={beginSync} installingUpdate={installingUpdate}
         allowDiscard={allowDiscard} hasUnsaved={hasUnsaved} />
       {scopeValue
-        ? <ListingScope key={store.id + ":" + scopeValue} store={store.id} scope={scopeValue}
+        ? <ListingScope key={store.id + ":" + scopeValue} store={store.id} storeLabel={toolbarStoreLabel(store)} scope={scopeValue}
             beginSync={beginSync} installingUpdate={installingUpdate} allowDiscard={allowDiscard}
-            onDirtyChange={onDirtyChange} hasUnsaved={hasUnsaved} />
+            onDirtyChange={onDirtyChange} hasUnsaved={hasUnsaved} copyTaskStore={copyTaskStore} onOpenOwnProduct={onOpenOwnProduct} />
         : <p className="published-empty">该店铺尚无已验证的站点，请到店铺管理检查站点关联。</p>}
     </>}
   </div>;
@@ -283,9 +285,10 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
   </section>;
 }
 
-function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard, onDirtyChange, hasUnsaved }: {
-  store: string; scope: string; beginSync: BeginSync; installingUpdate: boolean;
+function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, allowDiscard, onDirtyChange, hasUnsaved, copyTaskStore, onOpenOwnProduct }: {
+  store: string; storeLabel: string; scope: string; beginSync: BeginSync; installingUpdate: boolean;
   allowDiscard: () => boolean; onDirtyChange: (dirty: boolean) => void; hasUnsaved: () => boolean;
+  copyTaskStore: CopyTaskStore; onOpenOwnProduct: (id:string, guard:()=>boolean)=>void;
 }) {
   const [offset, setOffset] = useState(0);
   const [revision, setRevision] = useState(0);
@@ -488,7 +491,8 @@ function ListingScope({ store, scope, beginSync, installingUpdate, allowDiscard,
     {reading && <p role="status">{page ? "正在更新已保存商品…" : "正在读取已保存商品…"}</p>}
     {!reading && page?.items.length === 0 && <p>此范围暂无已保存商品。</p>}
     {!!page?.items.length && <PublishedListingView
-      key={pagePath} items={page.items} selectedId={selectedId} onSelect={setSelectedId} mode={mode} onModeChange={setMode} site={site} logistic={logistic} store={store}
+      key={pagePath} items={page.items} selectedId={selectedId} onSelect={setSelectedId} mode={mode} onModeChange={setMode} site={site} logistic={logistic} store={store} storeLabel={storeLabel}
+      copyTaskStore={copyTaskStore} onOpenOwnProduct={onOpenOwnProduct} copyDisabled={installingUpdate || busy || reading || hasUnsaved()}
       allowDiscard={allowDiscard} onDirtyChange={onDirtyChange} selectionDisabled={busy || reading}
     />}
     {(offset > 0 || page?.has_more) && <p className="page-actions">

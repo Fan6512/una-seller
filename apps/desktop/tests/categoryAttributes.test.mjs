@@ -10,10 +10,11 @@ import { createServer as createHttpServer } from "node:http";
 
 import { createHash } from "node:crypto";
 
-const DS06C_BASELINE_BLOBS = {editor:"2ce00c5870c853531699c2d728371b6bc0293d0f",ux:"5122b6d273516dac450dfba66d7330b1c643876b"};
+const DS06C_BASELINE_BLOBS = {editor:"2ce00c5870c853531699c2d728371b6bc0293d0f",ux:"5122b6d273516dac450dfba66d7330b1c643876b",parent:"92dc5dd5363aedc1641c0b4dccc1e5373451a43c"};
 
 const fixture = String.raw`
-import React, { useState } from "react";
+import React, { useState, useSyncExternalStore } from "react";
+import { createProductDraftStore } from "/src/productDraftStore.ts";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import ListingFieldsEditor from "/src/ListingFieldsEditor.tsx";
@@ -22,6 +23,7 @@ import { OperationFeedbackContext } from "/src/operationFeedbackContext.ts";
 import PublishedListingEditor from "/src/PublishedListingEditor.tsx";
 import PublishedListingView from "/src/PublishedListingView.tsx";
 import { usePublishedDraftGuard } from "/src/publishedDraftGuard.ts";
+import { createCopyTaskStore } from "/src/copyTaskStore.ts";
 import { initialListingFields, validateListingFields } from "/src/listingFields.ts";
 import { setSiteTitleMode } from "/src/titleModePreference.ts";
 import OwnProductsPage from "/src/OwnProductsPage.tsx";
@@ -133,11 +135,13 @@ window.fetch = (path, options) => {
 };
 let editor, working, aiRequest, aiCancelled, aiMode, lateAI, saveAccepted, reloadSaved, setEditorDisabled, setEditorValue;
 function Fixture() {
-  const [value, setValue] = useState(() => initialListingFields({
+  const [store] = useState(() => createProductDraftStore({title:"Sample Jug",description:"",notes:"",listing_fields:initialListingFields({
     category_id: "CBT1", category_path: "Home / Jugs",
     weight_g: "", model:"Legacy Model", length_cm:"20",width_cm:"15",height_cm:"20",
     titles: { en: "Sample Jug", es: "", pt: "" },
-  }));
+  })}));
+  const value=useSyncExternalStore(store.subscribe,store.getSnapshot).listing_fields;
+  const setValue=next=>{const current=store.getSnapshot();store.reset({...current,listing_fields:typeof next==="function"?next(current.listing_fields):next});};
   const [saved, setSaved] = useState(undefined);
   const [revision, setRevision] = useState(1);
   const [editorKey, setEditorKey] = useState(1);
@@ -159,7 +163,7 @@ function Fixture() {
     setEditorKey(n => n + 1);
   };
   return React.createElement(ListingFieldsEditor, {
-    key: editorKey, value, onChange: setValue, aiSaved: saved, disabled,
+    key: editorKey, store, aiSaved: saved, disabled,
     aiProduct: { source_product_id: "fixture-product", expected_revision: revision },
   });
 }
@@ -687,7 +691,12 @@ try {
   assert(![...document.querySelectorAll(".published-category-path,.published-hint")].some(node => node.textContent.includes("家居") || node.textContent.includes("Home / Other")),
     "site-only listing reused another listing's CBT breadcrumb");
   // Exercise the production view + editor + navigation guard, not a mocked guard.
-  let replaceItems, rerenderGallery;
+  let replaceItems, rerenderGallery, openedProduct=null;
+  const copyStore=createCopyTaskStore("fixture-copy-guard");
+  const copyRequest=copyStore.begin({store_id:"guard-fixture",site_id:"MLB",logistic_type:"remote",item_id:"MLBguardA"},"Guard A").entry;
+  copyStore.observe({id:"copy-guard-task",state:"completed",product_id:"own-copy-target",publication_blocked:true,
+    image_count:1,ready_images:1,pending_images:0,failed_images:0,unresolved_images:0,
+    review_count:0,missing_image_groups:0,updated_at:"2026-12-08T04:00:00Z"},copyRequest.request_id);
   function GalleryFixture() {
     const [items, setItems] = useState([
       { ...published, id: "MLBguardA", title: "Guard A", family_id: 1 },
@@ -702,6 +711,7 @@ try {
     return React.createElement(PublishedListingView, {
       items, selectedId, onSelect, mode, onModeChange, site: "MLB", logistic: "remote",
       store: "guard-fixture", allowDiscard: guard.allowDiscard, onDirtyChange: guard.onDirtyChange,
+      copyTaskStore:copyStore,onOpenOwnProduct:(id,canLeave)=>{if(canLeave())openedProduct=id;},
     });
   }
   flushSync(() => root.render(React.createElement(GalleryFixture)));
@@ -738,6 +748,13 @@ try {
     document.querySelector(".published-family-expansion"), "saved draft close prompted or lost expansion");
   await click(".published-cover-button", "Guard A");
   assert(titleField().value === "saved A", "saved draft failed to reload");
+  input(titleField(),"copy jump unsaved");
+  window.confirm=()=>false;
+  await click(".copy-product-open","查看产品库");
+  assert(openedProduct===null&&titleField().value==="copy jump unsaved","copy jump bypassed dirty guard");
+  window.confirm=()=>true;
+  await click(".copy-product-open","查看产品库");
+  assert(openedProduct==="own-copy-target","confirmed copy jump failed exact identity");
   // Actual product-box page, not a synthetic layout. Existing API is mocked
   // at the transport boundary; count requests and assert exact save revision.
   let reads=0,writes=0,publishCalls=0,dirtyState=false,savedBody;
@@ -822,6 +839,31 @@ try {
   await loaded(".workbench-save-bar","保存产品");
   assert(restoredGrid.dataset.workbenchView==="editor"&&getComputedStyle(restoredGrid.querySelector(".list-pane")).display==="none",
     "selection failed to restore editor preference");
+
+  // A copy result can be outside the first page. It must open by identity,
+  // and the one-shot location must not hijack subsequent filters or sorting.
+  const copiedProduct={...record,id:"own-copy-target",title:"Copied outside first page",
+    listing_fields:initialListingFields({...record.listing_fields,titles:{en:"Copied outside first page",es:"",pt:""}})};
+  const previousProductFetch=window.fetch;
+  window.fetch=(path,options)=>{
+    const url=new URL(path,location.href);
+    if(url.pathname==="/api/v1/products/own-copy-target")return Promise.resolve(Response.json(copiedProduct));
+    return previousProductFetch(path,options);
+  };
+  flushSync(()=>root.render(null));
+  flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+    React.createElement(OwnProductsPage,{onDirtyChange,onRegisterSave,onRequestLeave,
+      initialSelectedId:"own-copy-target",onInitialSelectionHandled:()=>{}}))));
+  await loaded(".workbench-save-bar","保存产品");
+  const copiedTitle=()=>document.querySelector(".detail-pane .listing-active-title textarea");
+  assert(copiedTitle()?.value==="Copied outside first page","off-page product identity not opened");
+  await loaded(".product-card-tile button","Edited fixture product");
+  flushSync(()=>document.querySelector('[aria-label="工作台视图"] input[value="split"]').click());
+  const sorting=[...document.querySelectorAll(".product-list-filters label")].find(n=>n.textContent.includes("排序")).querySelector("select");
+  input(sorting,"created_at_asc");
+  for(let i=0;i<100&&copiedTitle();i++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert(!copiedTitle(),"one-shot copied-product selection hijacked sorting");
+  window.fetch=previousProductFetch;
 
   // Production read-only source component: no truncation, no five-point cap,
   // independent copies, missing content hides the entire disclosure.
@@ -1270,7 +1312,7 @@ const input=(selector,value)=>{const el=q(selector);check(el&&!el.disabled,"miss
 });};
 const typeText=async(selector,value,commitOnBlur=true)=>{
   const el=q(selector);check(el&&!el.disabled,"missing input "+selector);el.focus();
-  commits=[];
+  commits=[];globalThis.__ds06cRowCommits=[];
   const started=performance.now(),keyMs=[];
   const send=async(next,inputType,data)=>{
     const start=performance.now();
@@ -1288,7 +1330,7 @@ const typeText=async(selector,value,commitOnBlur=true)=>{
   await frame();
   const renders=commits.slice();
   const result={commitMs:keyMs.reduce((sum,n)=>sum+n,0),frameMs:performance.now()-started,
-    reactCommits:renders.length,reactMs:import.meta.env.PROD?null:renders.reduce((sum,r)=>sum+r.actualDuration,0),keyMs};
+    reactCommits:renders.length,reactMs:import.meta.env.PROD?null:renders.reduce((sum,r)=>sum+r.actualDuration,0),keyMs,rowCommits:globalThis.__ds06cRowCommits.slice()};
   if(commitOnBlur){el.blur();await frame();
     check(el.value===value,"SKU text changed on blur before commit");}
   return result;
@@ -1379,7 +1421,7 @@ window.skuFixture={
     typingSelector=selector;typingStarted=performance.now();typingInputEvents=[];
     typingListener=event=>typingInputEvents.push({inputType:event.inputType??"",data:event.data??null});
     el.addEventListener("input",typingListener);
-    commits=[];el.focus();el.select();
+    commits=[];globalThis.__ds06cRowCommits=[];el.focus();el.select();
     return true;
   },
   finishTyping:async(value,keyMs)=>{
@@ -1388,7 +1430,7 @@ window.skuFixture={
     const renders=commits.slice();
     const result={commitMs:keyMs.reduce((sum,n)=>sum+n,0),frameMs:performance.now()-typingStarted,
       reactCommits:renders.length,reactMs:import.meta.env.PROD?null:renders.reduce((sum,r)=>sum+r.actualDuration,0),
-      keyMs,inputEvents:typingInputEvents.slice()};
+      keyMs,inputEvents:typingInputEvents.slice(),rowCommits:globalThis.__ds06cRowCommits.slice()};
     check(result.inputEvents.length===value.length+1,"unexpected native input event count "+result.inputEvents.length);
     check(result.inputEvents[0].inputType==="deleteContentBackward","clear action was not a real Backspace input event");
     el.removeEventListener("input",typingListener);typingListener=null;
@@ -1507,11 +1549,19 @@ for(const production of [false,true])test(production?
   };
   const baselineSource=await readBaseline("editor",DS06C_BASELINE_BLOBS.editor);
   const baselineUx=await readBaseline("ux",DS06C_BASELINE_BLOBS.ux);
+  const baselineParent=await readBaseline("parent",DS06C_BASELINE_BLOBS.parent);
   const plugin={name:"ds06c-frames",enforce:"pre",
       resolveId(id){if(id==="./auth")return "\0sku-auth";if(id==="/sku-frame.js")return "\0sku-frame.js";if(id==="/sku-frame-baseline.js")return "\0sku-frame-baseline.js";},
       load(id){if(id==="\0sku-auth")return 'const lifetime=new AbortController().signal; export const authLifetime=()=>lifetime; export const getAccessToken=async()=>"fixture"; export const rejectSession=()=>{}';if(id==="\0sku-frame.js")return skuFrameFixture;if(id==="\0sku-frame-baseline.js")return skuFrameFixture.replace('import OwnProductsPage from "/src/OwnProductsPage.tsx";','import OwnProductsPage from "/src/OwnProductsPage.tsx?ds06c-baseline";');},
       transform(code,id){
-        if(id.endsWith("/OwnProductsPage.tsx?ds06c-baseline"))return code.replace('from "./ListingFieldsEditor"','from "./ListingFieldsEditor.tsx?ds06c-baseline"');
+        if(!production&&id.endsWith("/ListingFieldsEditor.tsx")){
+          // Measure the actual subscribed row subtree, not total product-box commits.
+          const start='return <div className="listing-variant-card-fields listing-sku-values">';
+          const end='  </div>;\n});\ntype Props={store:ProductDraftStore';
+          assert.ok(code.includes(start)&&code.includes(end),"row profiler insertion points missing");
+          return 'import { Profiler as RowProfiler } from "react";\n'+code.replace(start,'return <RowProfiler id={"sku-"+uid} onRender={()=>globalThis.__ds06cRowCommits?.push(index+1)}><div className="listing-variant-card-fields listing-sku-values">').replace(end,'  </div></RowProfiler>;\n});\ntype Props={store:ProductDraftStore');
+        }
+        if(id.endsWith("/OwnProductsPage.tsx?ds06c-baseline"))return baselineParent.replace('from "./ListingFieldsEditor"','from "./ListingFieldsEditor.tsx?ds06c-baseline"')+'\nObject.assign(globalThis,{__ds06cParentBaseline:"'+DS06C_BASELINE_BLOBS.parent+'"});';
         if(id.endsWith("/ListingFieldsEditor.tsx?ds06c-baseline")){
           assert.ok(baselineSource.includes('from "./editorUx"'));
           return baselineSource.replace('from "./editorUx"','from "./editorUx.ts?ds06c-baseline"')+
@@ -1673,8 +1723,8 @@ for(const production of [false,true])test(production?
       for(const [impl,count] of sessions){
         await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/sku-frames?size="+size+"&impl="+impl});
         await until(()=>evaluate("new URL(location.href).searchParams.get('impl')==='"+impl+"'&&!!document.querySelector('[aria-label=\"打开产品箱商品 SKU fixture\"]')"),10000,"paired product missing "+size+" "+impl);
-        const identity=await evaluate("({editor:globalThis.__ds06cEditorBaseline??null,ux:globalThis.__ds06cUxBaseline??null})");
-        assert.deepEqual(identity,impl==="baseline"?DS06C_BASELINE_BLOBS:{editor:null,ux:null},"paired implementation identity mismatch");
+        const identity=await evaluate("({editor:globalThis.__ds06cEditorBaseline??null,ux:globalThis.__ds06cUxBaseline??null,parent:globalThis.__ds06cParentBaseline??null})");
+        assert.deepEqual(identity,impl==="baseline"?DS06C_BASELINE_BLOBS:{editor:null,ux:null,parent:null},"paired implementation identity mismatch");
         assert.equal(await evaluate("window.skuFixture.state().production"),production,"incorrect paired runtime mode");
         await evaluate("window.skuFixture.openProduct()");
         await until(()=>evaluate("window.skuFixture.count()==="+size+"&&!!document.querySelector('select[aria-label=\"变体 "+size+" Color\"]')"),12000,"paired SKU rules missing "+size+" "+impl);
@@ -1729,12 +1779,12 @@ for(const production of [false,true])test(production?
         if(!production){
           assert.ok(measurements.baseline.every(sample=>sample.singleRowEdit.reactCommits>0),
             "fixed baseline must commit React for a single-row edit");
-          assert.ok(measurements.optimized.every(sample=>sample.singleRowEdit.reactCommits===0),
-            "optimized single-row edit must not synchronously rerender the product editor");
+          assert.ok(measurements.optimized.every(sample=>sample.singleRowEdit.rowCommits.length>0&&sample.singleRowEdit.rowCommits.every(row=>row===Math.max(1,Math.ceil(size/2)))),
+            "single-row edit must commit only the selected subscribed SKU main-fields subtree");
           assert.ok(measurements.baseline.every(sample=>sample.singleRowTyping.reactCommits>=5),
             "fixed baseline must commit React for individual typed characters");
-          assert.ok(measurements.optimized.every(sample=>sample.singleRowTyping.reactCommits<=1),
-            "optimized multi-key typing must commit at most once before blur");
+          assert.ok(measurements.optimized.every(sample=>sample.singleRowTyping.rowCommits.length>=5&&sample.singleRowTyping.rowCommits.every(row=>row===Math.max(1,Math.ceil(size/2)))),
+            "multi-key typing must update the selected SKU without committing other main-fields subtrees");
         }
         const state=await evaluate("window.skuFixture.state()");
         assert.equal(state.writes,0);assert.equal(state.reads,2);assert.equal(state.publishCalls,0);

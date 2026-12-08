@@ -68,7 +68,9 @@ func (a collectionAPI) copyTaskRoute(service copyTaskService, action string) htt
 			writeError(w, http.StatusNotFound, "copy task or store not found")
 		case errors.Is(err, meli.ErrListingIdentity):
 			writeError(w, http.StatusBadRequest, "invalid copy selection")
-		case errors.Is(err, meli.ErrCopyRequestConflict), errors.Is(err, meli.ErrCopyTaskTerminal),
+		case errors.Is(err, meli.ErrCopyTaskTerminal):
+			writeError(w, http.StatusConflict, "copy task already terminal")
+		case errors.Is(err, meli.ErrCopyRequestConflict),
 			errors.Is(err, meli.ErrListingAuthorizationChanged), errors.Is(err, meli.ErrSiteNotAuthorized),
 			errors.Is(err, meli.ErrListingTokenExpired):
 			writeError(w, http.StatusConflict, "copy request or source authorization conflict")

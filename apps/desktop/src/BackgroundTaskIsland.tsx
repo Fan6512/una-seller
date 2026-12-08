@@ -15,7 +15,7 @@ function Progress({task,stale}: {task:Pick<BackgroundTaskSnapshot,"title"|"progr
   </div>;
 }
 
-export default function BackgroundTaskIsland({store,onOpenListings,onOpenChange}: {store:BackgroundTaskStore;onOpenListings:()=>void;onOpenChange?:(open:boolean)=>void}) {
+export default function BackgroundTaskIsland({store,onOpenListings,onOpenChange,onDismissAttention}: {store:BackgroundTaskStore;onOpenListings:()=>void;onOpenChange?:(open:boolean)=>void;onDismissAttention?:(id:string)=>boolean}) {
   const {tasks,freshness} = useSyncExternalStore(store.subscribe,store.getSnapshot,store.getSnapshot);
   // Collapse throughout Ding's enter/open/exit lifecycle, including foreground
   // loading. The toolbar entry remains reachable; the panel is independent.
@@ -74,7 +74,7 @@ export default function BackgroundTaskIsland({store,onOpenListings,onOpenChange}
         <ul>{tasks.map(task=><li key={task.id}>
           <div className="background-task-row"><strong>{task.title}</strong><span data-status={task.stale?"attention":task.status}>{task.stale?"证据不足":task.status==="attention"?"待处理":task.status==="retry_wait"?"等待重试":task.status==="queued"?"排队中":task.status==="waiting"?"等待中":"运行中"}</span></div>
           {task.stale&&<p className="background-task-stale">范围未确认，以下为上次已确认信息（如有）。</p>}
-          <p>{task.description}</p><Progress task={task} stale={stale||!!task.stale}/>
+          <p>{task.description}</p>{task.dismissible&&onDismissAttention&&<Button variant="ghost" size="compact" onClick={()=>{if(onDismissAttention(task.id)){store.dismiss(task.id);island.current?.querySelector<HTMLButtonElement>(".background-task-close")?.focus();}}}>清除提醒</Button>}<Progress task={task} stale={stale||!!task.stale}/>
           <ul className="background-task-scopes">{task.scopes.map(scope=><li key={scope.id}>
             <div className="background-task-row"><strong>{scope.label}</strong><span>{scope.status}</span></div>
             <p>{scope.description}</p><Progress task={{title:scope.label,progress:scope.progress}} stale={stale||!!task.stale}/>

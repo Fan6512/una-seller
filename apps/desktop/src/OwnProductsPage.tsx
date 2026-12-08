@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createProductDraftStore } from "./productDraftStore";
 import ListingFieldsEditor from "./ListingFieldsEditor";
-import { initialListingFields,listingTextCount,preferredTitle,validateListingFields,type ListingFields } from "./listingFields";
+import { initialListingFields,listingTextCount,validateListingFields,type ListingFields } from "./listingFields";
 import { formatMoney } from "./collections";
 import { getOwnProduct, getOwnProductPage, updateOwnProduct, OWN_PRODUCT_PAGE_SIZE, ProductRequestError, type OwnProduct, type OwnProductSummary } from "./ownProducts";
 import { confirmPublication, getPublicationTargets, type ProductPublicationTarget } from "./ownProducts";
@@ -17,43 +18,9 @@ type Editor = Pick<OwnProduct, "title" | "description" | "notes"> & { listing_fi
 const BLANK:Editor={title:"",description:"",notes:"",listing_fields:initialListingFields()};
 const count=(value:string)=>Array.from(value).length;
 
-// Drafts use structural sharing, so unchanged SKU rows are reference-equal.
-// This avoids serializing and cloning the entire 100-SKU payload on every keypress.
-function sameDraftValue(a:unknown,b:unknown):boolean {
-  // Match JSON's primitive treatment (-0 equals 0; non-finite numbers serialize as null).
-  if(typeof a==="number"&&!Number.isFinite(a))a=null;
-  if(typeof b==="number"&&!Number.isFinite(b))b=null;
-  if(a===b)return true;
-  if(typeof a!=="object"||a===null||typeof b!=="object"||b===null)return false;
-  if(Array.isArray(a)||Array.isArray(b)){
-    if(!Array.isArray(a)||!Array.isArray(b)||a.length!==b.length)return false;
-    for(let i=0;i<a.length;i++)if(!sameDraftValue(a[i]??null,b[i]??null))return false;
-    return true;
-  }
-  const left=a as Record<string,unknown>,right=b as Record<string,unknown>;
-  const leftKeys=Object.keys(left).filter(key=>left[key]!==undefined);
-  const rightKeys=Object.keys(right).filter(key=>right[key]!==undefined);
-  if(leftKeys.length!==rightKeys.length)return false;
-  for(const key of leftKeys)
-    if(!Object.prototype.hasOwnProperty.call(right,key)||!sameDraftValue(left[key],right[key]))return false;
-  return true;
-}
-
-function sameListingFieldsExceptVariants(a:ListingFields,b:ListingFields):boolean {
-  const left={...a},right={...b};
-  delete left.variants;
-  delete right.variants;
-  return sameDraftValue(left,right);
-}
-function collectDirtyVariantIndexes(current:ListingFields["variants"],saved:ListingFields["variants"]):Set<number> {
-  const rows=current??[],baseline=saved??[],changed=new Set<number>();
-  for(let index=0;index<Math.max(rows.length,baseline.length);index++)
-    if(!sameDraftValue(rows[index]??null,baseline[index]??null))changed.add(index);
-  return changed;
-}
-
-export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onRequestLeave }: {
+export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onRequestLeave, initialSelectedId, onInitialSelectionHandled }: {
   onDirtyChange?: (dirty:boolean)=>void; onRegisterSave: WorkbenchSaveRegistration; onRequestLeave: WorkbenchLeaveRequest;
+  initialSelectedId?: string | null; onInitialSelectionHandled?: () => void;
 }) {
   const [query,setQuery]=useState("");
   const [queryDraft,setQueryDraft]=useState("");
@@ -69,64 +36,30 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   const [loading,setLoading]=useState(true);
   const [listError,setListError]=useState("");
   const [selected,setSelected]=useState<string|null>(null);
+  const pendingInitialSelection=useRef<string|null>(initialSelectedId??null);
   const [product,setProduct]=useState<OwnProduct|null>(null);
   const [detailError,setDetailError]=useState("");
   const [detailLoading,setDetailLoading]=useState(false);
-  const [fields,setFields]=useState<Editor>(BLANK);
-  const [dirty,setDirtyState]=useState(false);
-  const fieldsRef=useRef<Editor>(BLANK);
-  const dirtyRef=useRef(false);
-  const dirtyVariantIndexesRef=useRef<Set<number>>(new Set());
+  const [store]=useState(()=>createProductDraftStore(BLANK));
+  const fields=useSyncExternalStore(store.subscribeBase,store.getBaseSnapshot);
+  const dirty=useSyncExternalStore(store.subscribeDirty,store.getDirty);
+  const saveInFlight=useRef(false);
   const [saving,setSaving]=useState(false);
   const [status,setStatus]=useState("");
   const [unknown,setUnknown]=useState(false);
   const workspaceRef=useRef<HTMLDivElement>(null);
   const saveAction=useRef<WorkbenchSaveAction>(async()=>false);
-  const savedListingFields=useRef<ListingFields|null>(null);
   const split=useWorkbenchSplit("una-seller:workbench-split:products");
+  useEffect(()=>{
+    if(!initialSelectedId)return;
+    setQuery("");setQueryDraft("");setDatePreset("all");setCustomFrom("");setCustomTo("");
+    pendingInitialSelection.current=initialSelectedId;
+    setSortOrder("created_at_desc");setOffset(0);setSelected(initialSelectedId);
+    split.revealDetail();
+    onInitialSelectionHandled?.();
+  },[initialSelectedId]);
   const dateRange=resolveOwnProductDateRange(datePreset,customFrom,customTo);
   const invalidCustomRange=datePreset==="custom"&&!!customFrom&&!!customTo&&customFrom>customTo;
-  const setDirty=useCallback((next:boolean)=>{
-    if(dirtyRef.current===next)return;
-    dirtyRef.current=next;setDirtyState(next);
-  },[]);
-  const isDraftDirty=useCallback((next:Editor)=>Boolean(product)&&(next.title!==product.title||next.description!==product.description||next.notes!==product.notes||
-    !savedListingFields.current||!sameDraftValue(next.listing_fields,savedListingFields.current)),[product]);
-  const isDraftDirtyWithoutVariants=useCallback((next:Editor)=>{
-    const saved=savedListingFields.current;
-    if(!product)return false;
-    if(!saved)return true;
-    return next.title!==product.title||next.description!==product.description||next.notes!==product.notes||
-      !sameListingFieldsExceptVariants(next.listing_fields,saved);
-  },[product]);
-  const refreshDirtyVariantIndexes=useCallback((next:Editor)=>{
-    const saved=savedListingFields.current;
-    dirtyVariantIndexesRef.current=saved
-      ?collectDirtyVariantIndexes(next.listing_fields.variants,saved.variants)
-      :new Set<number>();
-  },[]);
-  const isDraftDirtyForVariant=useCallback((next:Editor,index:number)=>{
-    if(!product)return false;
-    const saved=savedListingFields.current;
-    if(!saved)return true;
-    const rows=next.listing_fields.variants??[];
-    const baseline=saved.variants??[];
-    if(rows.length!==baseline.length||index<0||index>=rows.length||index>=baseline.length)
-      refreshDirtyVariantIndexes(next);
-    else if(sameDraftValue(rows[index]??null,baseline[index]??null))
-      dirtyVariantIndexesRef.current.delete(index);
-    else dirtyVariantIndexesRef.current.add(index);
-    return isDraftDirtyWithoutVariants(next)||dirtyVariantIndexesRef.current.size>0;
-  },[product,isDraftDirtyWithoutVariants,refreshDirtyVariantIndexes]);
-  const isDraftDirtyIncremental=useCallback((next:Editor)=>
-    isDraftDirtyWithoutVariants(next)||dirtyVariantIndexesRef.current.size>0,
-    [isDraftDirtyWithoutVariants]);
-  const updateDraftFields=useCallback((update:(current:Editor)=>Editor)=>{
-    const next=update(fieldsRef.current);
-    fieldsRef.current=next;
-    setFields(next);
-    setDirty(isDraftDirtyIncremental(next));
-  },[isDraftDirtyIncremental,setDirty]);
   useLayoutEffect(()=>onDirtyChange?.(dirty),[dirty,onDirtyChange]);
   useLayoutEffect(()=>()=>onDirtyChange?.(false),[onDirtyChange]);
   useEffect(()=>{
@@ -134,6 +67,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     const normalized=queryDraft.trim();
     if(normalized===query)return;
     const timer=window.setTimeout(()=>{
+       pendingInitialSelection.current=null;
        setQuery(normalized);
       setOffset(0);
     },280);
@@ -154,52 +88,49 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
       const previous=emptyProductPageFallback(offset,page.items.length,OWN_PRODUCT_PAGE_SIZE);
       if(previous!==null){setOffset(previous);return;}
       setItems(page.items);setHasMore(page.hasMore);
-      setSelected(prev=>page.items.some(p=>p.id===prev)?prev:null);
-    }).catch(e=>{if(!c.signal.aborted){setListError(e instanceof Error?e.message:"产品箱读取失败");setItems([]);setSelected(null);}})
+      const requested=pendingInitialSelection.current;
+      pendingInitialSelection.current=null;
+      if(requested)setSelected(requested);
+      else setSelected(prev=>page.items.some(p=>p.id===prev)?prev:null);
+    }).catch(e=>{if(!c.signal.aborted){setListError(e instanceof Error?e.message:"产品箱读取失败");setItems([]);
+      const requested=pendingInitialSelection.current;pendingInitialSelection.current=null;
+      setSelected(prev=>prev===requested?prev:null);}})
       .finally(()=>{if(!c.signal.aborted)setLoading(false);});
     return ()=>c.abort();
   },[query,offset,reload,dateRange.createdFrom,dateRange.createdTo,sortOrder,invalidCustomRange]);
 
   useEffect(()=>{
-    if(!selected){savedListingFields.current=null;dirtyVariantIndexesRef.current.clear();setProduct(null);fieldsRef.current=BLANK;setFields(BLANK);setDirty(false);setDetailError("");return;}
+    if(!selected){setProduct(null);store.reset(BLANK);setDetailError("");return;}
     const c=new AbortController();setDetailLoading(true);setDetailError("");setStatus("");setUnknown(false);
     void getOwnProduct(selected,c.signal).then(p=>{
       if(c.signal.aborted)return;
-      const listingFields=initialListingFields(p.listing_fields,p,p.title);
-      savedListingFields.current=listingFields;dirtyVariantIndexesRef.current.clear();
-      const nextFields={title:p.title,description:p.description,notes:p.notes,listing_fields:listingFields};
-      fieldsRef.current=nextFields;setFields(nextFields);setProduct(p);setDirty(false);
+      setProduct(p);store.reset({title:p.title,description:p.description,notes:p.notes,
+        listing_fields:initialListingFields(p.listing_fields,p,p.title)});
     }).catch(e=>{if(!c.signal.aborted){setDetailError(e instanceof Error?e.message:"详情读取失败");setProduct(null);}})
       .finally(()=>{if(!c.signal.aborted)setDetailLoading(false);});
     return ()=>c.abort();
-  },[selected,reload]);
+  },[selected,reload,store]);
 
   const changeSelection=(id:string)=>{
     if(id===selected){split.revealDetail();return;}
-    onRequestLeave(()=>{setSelected(id);split.revealDetail();},dirty);
+    onRequestLeave(()=>{pendingInitialSelection.current=null;setSelected(id);split.revealDetail();},dirty);
   };
   const refresh=()=>{
     onRequestLeave(()=>setReload(n=>n+1),dirty);
   };
   const save=async():Promise<boolean>=>{
-    const current=fieldsRef.current;
-    const currentDirty=isDraftDirty(current);
-    if(!product||saving||unknown||!currentDirty){if(!currentDirty)setDirty(false);return false;}
+    const current=store.getSnapshot();
+    if(!product||saveInFlight.current||saving||unknown||!store.getDirty())return false;
     const currentValidation=count(current.description)>20000?"历史描述超过 20000 字符，请先在下方处理历史数据":
       count(current.notes)>5000?"整理备注不能超过 5000 字符":
       listingTextCount(current.title)>500?"商品标题不能超过 500 字符":
       validateListingFields(current.listing_fields,product.listing_fields.titles);
-    if(currentValidation||!current.title.trim()){
-      setFields(current);setStatus("");setDirty(true);return false;
-    }
-    setFields(current);
-    setSaving(true);setStatus("");
+    if(currentValidation||!current.title.trim())return false;
+    saveInFlight.current=true;setSaving(true);setStatus("");
     try {
       const {product:next}=await updateOwnProduct(product.id,{...current,revision:product.revision},new AbortController().signal);
-      const listingFields=initialListingFields(next.listing_fields,next,next.title);
-      savedListingFields.current=listingFields;dirtyVariantIndexesRef.current.clear();
-      const nextFields={title:next.title,description:next.description,notes:next.notes,listing_fields:listingFields};
-      fieldsRef.current=nextFields;setFields(nextFields);setProduct(next);setDirty(false);
+      setProduct(next);store.reset({title:next.title,description:next.description,notes:next.notes,
+        listing_fields:initialListingFields(next.listing_fields,next,next.title)});
       // Product-library order is based on immutable created_at; editing must not move a card.
       setItems(old=>old.map(x=>x.id===next.id?{...x,title:next.title,updated_at:next.updated_at,
         main_image_url:next.listing_fields.images!==undefined
@@ -214,7 +145,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
       const code=e instanceof ProductRequestError?e.status:undefined;
       if(productSaveNeedsReadback(code))setUnknown(true);
       return false;
-    } finally {setSaving(false);}
+    } finally {saveInFlight.current=false;setSaving(false);}
   };
   saveAction.current=save;
   useEffect(()=>{
@@ -222,25 +153,14 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     onRegisterSave(invokeSave);
     return ()=>onRegisterSave(null);
   },[onRegisterSave]);
+  const listingValidation=useSyncExternalStore(store.subscribe,()=>validateListingFields(store.getSnapshot().listing_fields,product?.listing_fields.titles));
   const legacyDescriptionOversize = count(fields.description) > 20000;
   const validation = legacyDescriptionOversize ? "历史描述超过 20000 字符，请先在下方处理历史数据"
     : count(fields.notes) > 5000 ? "整理备注不能超过 5000 字符"
     : listingTextCount(fields.title) > 500 ? "商品标题不能超过 500 字符"
-    : validateListingFields(fields.listing_fields, product?.listing_fields.titles);
-  const handleListingFieldsChange=useCallback((listing_fields:ListingFields,meta?:{deferParentRender?:boolean;variantIndex?:number})=>{
-    const next={...fieldsRef.current,title:preferredTitle(listing_fields.titles),listing_fields};
-    fieldsRef.current=next;
-    const nextDirty=meta?.variantIndex!==undefined
-      ?isDraftDirtyForVariant(next,meta.variantIndex)
-      :(refreshDirtyVariantIndexes(next),isDraftDirty(next));
-    if(meta?.deferParentRender){
-      setDirty(nextDirty);
-      return;
-    }
-    setFields(next);
-    setDirty(nextDirty);
-  },[isDraftDirty,setDirty,isDraftDirtyForVariant,refreshDirtyVariantIndexes]);
+    : listingValidation;
   const aiProduct=useMemo(()=>product?{own_product_id:product.id,expected_revision:product.revision}:undefined,[product]);
+  const valid = !validation && fields.title.trim().length > 0;
   return <>
     <WorkbenchViewControls view={split.view} onChange={split.setView} detailAvailable={selected!==null&&!listError} />
     <div ref={workspaceRef} className="workspace" data-workbench-view={effectiveWorkbenchView(split.view,selected!==null&&!listError)}
@@ -256,7 +176,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
         </label>
         <div className="product-list-filters">
           <label>加入产品库时间
-            <select value={datePreset} disabled={dirty} onChange={e=>{setDatePreset(e.target.value as OwnProductDatePreset);setOffset(0);}}>
+            <select value={datePreset} disabled={dirty} onChange={e=>{pendingInitialSelection.current=null;setDatePreset(e.target.value as OwnProductDatePreset);setOffset(0);}}>
               <option value="all">全部时间</option>
               <option value="today">今天</option>
               <option value="7d">近7天</option>
@@ -265,14 +185,14 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
             </select>
           </label>
           <label>排序
-            <select value={sortOrder} disabled={dirty} onChange={e=>{setSortOrder(e.target.value as OwnProductSort);setOffset(0);}}>
+            <select value={sortOrder} disabled={dirty} onChange={e=>{pendingInitialSelection.current=null;setSortOrder(e.target.value as OwnProductSort);setOffset(0);}}>
               <option value="created_at_desc">最新加入</option>
               <option value="created_at_asc">最早加入</option>
             </select>
           </label>
           {datePreset==="custom"&&<div className="product-date-range">
-            <label>开始日期<input type="date" value={customFrom} disabled={dirty} onChange={e=>{setCustomFrom(e.target.value);setOffset(0);}}/></label>
-            <label>结束日期<input type="date" value={customTo} disabled={dirty} onChange={e=>{setCustomTo(e.target.value);setOffset(0);}}/></label>
+            <label>开始日期<input type="date" value={customFrom} disabled={dirty} onChange={e=>{pendingInitialSelection.current=null;setCustomFrom(e.target.value);setOffset(0);}}/></label>
+            <label>结束日期<input type="date" value={customTo} disabled={dirty} onChange={e=>{pendingInitialSelection.current=null;setCustomTo(e.target.value);setOffset(0);}}/></label>
           </div>}
         </div>
         <div className="list-meta"><span>{loading?"读取中…":listError?"读取失败":"已整理产品"}</span><span>{items.length} 件（当前页）</span></div>
@@ -292,8 +212,8 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
           </article>)}
         </div>}
       {(items.length>0||offset>0)&&<div className="list-footer"><span>第 {Math.floor(offset/OWN_PRODUCT_PAGE_SIZE)+1} 页</span>
-        <div className="page-actions"><button disabled={loading||offset===0||dirty} onClick={()=>setOffset(Math.max(0,offset-OWN_PRODUCT_PAGE_SIZE))}>上一页</button>
-          <button disabled={loading||!hasMore||dirty} onClick={()=>setOffset(offset+OWN_PRODUCT_PAGE_SIZE)}>下一页</button></div></div>}
+        <div className="page-actions"><button disabled={loading||offset===0||dirty} onClick={()=>{pendingInitialSelection.current=null;setOffset(Math.max(0,offset-OWN_PRODUCT_PAGE_SIZE));}}>上一页</button>
+          <button disabled={loading||!hasMore||dirty} onClick={()=>{pendingInitialSelection.current=null;setOffset(offset+OWN_PRODUCT_PAGE_SIZE);}}>下一页</button></div></div>}
     </section>
     <WorkbenchSplitter containerRef={workspaceRef} ratio={split.ratio} onRatioChange={split.update} onCommit={split.commit} />
     <section className="detail-pane" aria-label="产品箱编辑详情">
@@ -311,23 +231,23 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
               <small>来源参考价：{formatMoney(product.price,product.currency)}</small>
               <a href={product.source_url} target="_blank" rel="noopener noreferrer">查看原商品</a></div>
           </div>
-          <div className="working-draft" onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),!dirty||saving||unknown)}>
-            <ListingFieldsEditor key={product.id} value={fields.listing_fields} disabled={saving||unknown}
-              aiProduct={aiProduct} aiSaved={product.listing_fields} onChange={handleListingFieldsChange}/>
+          <div className="working-draft" onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),saving||unknown)}>
+            <ListingFieldsEditor key={product.id} store={store} disabled={saving||unknown}
+              aiProduct={aiProduct} aiSaved={product.listing_fields}/>
             {legacyDescriptionOversize&&<details className="listing-fields-note">
                <summary>历史描述过长 · 查看及处理（非刊登描述）</summary>
                <textarea readOnly rows={4} value={fields.description} aria-label="超长历史描述，只读"/>
                <p>请先复制需要保留的历史文本。清空仅修改本地工作稿，保存后才写入；正常历史描述不会显示或被删除。</p>
                <button type="button" disabled={saving||unknown} onClick={()=>{
-                 if(window.confirm("确认清空超长历史描述？正式多语言商品描述不受影响。"))updateDraftFields(v=>({...v,description:""}));
+                 if(window.confirm("确认清空超长历史描述？正式多语言商品描述不受影响。"))store.updateBase(v=>({...v,description:""}));
                }}>清空超长历史描述</button>
              </details>}
-             <label>内部整理备注<textarea rows={4} value={fields.notes} onChange={e=>updateDraftFields(v=>({...v,notes:e.target.value}))} disabled={saving||unknown}/><small>{count(fields.notes)} / 5000</small></label>
+             <label>内部整理备注<textarea rows={4} value={fields.notes} onChange={e=>store.updateBase(v=>({...v,notes:e.target.value}))} disabled={saving||unknown}/><small>{count(fields.notes)} / 5000</small></label>
             {validation && <p className="working-draft-error" role="alert">{validation}</p>}
             {status&&<p role="status" className="workspace-feedback">{status}</p>}
             {unknown&&<p role="alert">保存结果未知，请使用“重新加载”核实，勿重复提交。</p>}
             <WorkbenchSaveBar status={unknown?"保存状态待核实":dirty?"有未保存修改":"已保存"}
-              label="保存产品" saving={saving} disabled={!dirty||unknown} onSave={()=>void save()}/>
+              label="保存产品" saving={saving} disabled={!dirty||!valid||unknown} onSave={()=>void save()}/>
           </div>
           <ProductPublication key={product.id+":"+product.revision} product={product} disabled={dirty||saving||unknown} />
           <p className="listing-fields-note">来源图片、原价格及原始规格始终保留在源快照中；上方编辑区修改的是你自己的产品数据。</p>

@@ -1,5 +1,7 @@
 import { useEffect } from "react";
-import { listingErrorMessage, storeRequest, type ListingSyncTask } from "./stores";
+import { getCopyTask, listingErrorMessage, storeRequest, type ListingSyncTask } from "./stores";
+import { copyAttentionKey, copyImageNeedsAttention, copyTaskActive, copyTaskObservation, type CopyTaskStatus } from "./copyTaskModel";
+import type { CopyTaskStore } from "./copyTaskStore";
 import { listingSyncAggregateProgress, listingSyncCountLabel, listingSyncGroupTitle } from "./listingSyncProgress";
 import { useOperationFeedback } from "./operationFeedbackContext";
 import { createRunNoticeTracker, type BackgroundTaskStore, type BackgroundTaskSnapshot, type RunObservation, type RunNoticeState } from "./backgroundTaskStore";
@@ -40,6 +42,14 @@ function writeState(accountId:string,state:RunNoticeState) {
     for(const key of ["previous-active","seen-terminal","seen-attention"])
       window.localStorage.removeItem(STORAGE_PREFIX+key+suffix);
   }catch{/* In-memory evidence remains available. */}
+}
+function copyStateLabel(task:CopyTaskStatus) {
+  return ({queued:"排队中",running:"读取商品资料",retry_wait:"等待自动重试",needs_review:"等待核实",completed:"已入库",cancelled:"已取消",failed:"失败"})[task.state];
+}
+function copyErrorLabel(code:string) {
+  const labels:Record<string,string>={source_review:"来源商品资料无法可靠读取",persistence_review:"商品入库结果需要核实",
+    authorization_changed:"来源店铺授权已变化",retry_exhausted:"自动重试已达到上限"};
+  return labels[code]??"复制任务需要关注";
 }
 function validTask(value:unknown):value is ListingSyncTask {
   if(!value||typeof value!=="object")return false;
@@ -145,27 +155,57 @@ function describeScope(task: ListingSyncTask) {
 
 // Existing single poll is the only producer. Ding receives finite notices;
 // the toolbar owns the long-running progress snapshot.
-export default function ListingSyncMonitor({accountId, taskStore}: {accountId:string;taskStore:BackgroundTaskStore}) {
+export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}: {accountId:string;taskStore:BackgroundTaskStore;copyTaskStore?:CopyTaskStore}) {
   const feedback = useOperationFeedback();
   useEffect(() => {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | undefined;
     const tracker = createRunNoticeTracker(readState(accountId));
+    let copyPollAfter="";
+    let lastListingItems: ListingSyncTask[] = [];
     taskStore.clear();
     const poll = async () => {
       controller = new AbortController();
       try {
-        const response = await storeRequest<{ items: ListingSyncTask[] }>(
-          "/api/v1/stores/listing-sync-tasks", "GET",
-          AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]),
-        );
+        // Copy recovery is independent of the legacy listing-sync feed. A
+        // temporary failure in one endpoint must not starve the other.
+        const copyEntries=(copyTaskStore?.activeEntries()??[]).sort((a,b)=>a.request_id.localeCompare(b.request_id));
+        const nextIndex=copyEntries.findIndex(entry=>entry.request_id.localeCompare(copyPollAfter)>0);
+        const start=nextIndex<0?0:nextIndex;
+        const copyBatch=Array.from({length:Math.min(4,copyEntries.length)},(_,i)=>copyEntries[(start+i)%copyEntries.length]!);
+        if(copyBatch.length)copyPollAfter=copyBatch[copyBatch.length-1]!.request_id;
+        const copyIncomplete:string[]=[];
+        const copyPoll=Promise.all(copyBatch.map(async entry=>{
+          try {
+            await copyTaskStore?.requestStatus(entry.request_id,()=>getCopyTask(entry.task_id!,
+              AbortSignal.any([controller!.signal,AbortSignal.timeout(8_000)])));
+          } catch {
+            if(!stopped&&!controller?.signal.aborted) {
+              copyTaskStore?.markStale(entry.task_id!);
+              copyIncomplete.push((entry.state==="completed"?"copy-images:":"copy:")+entry.task_id);
+            }
+          }
+        }));
+        if(stopped)return;
+        let listingFailed=false;
+        try {
+          const response = await storeRequest<{ items: ListingSyncTask[] }>(
+            "/api/v1/stores/listing-sync-tasks", "GET",
+            AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]),
+          );
+          if(!Array.isArray(response.items)||!response.items.every(validTask)||
+             new Set(response.items.map(task=>task.id)).size!==response.items.length)
+            throw new Error("invalid listing task snapshot");
+          lastListingItems=response.items;
+        } catch {
+          if(stopped||controller?.signal.aborted)return;
+          listingFailed=true;
+        }
+        await copyPoll;
         if (stopped) return;
-        if(!Array.isArray(response.items)||!response.items.every(validTask)||
-           new Set(response.items.map(task=>task.id)).size!==response.items.length)
-          throw new Error("invalid listing task snapshot");
         const groups = new Map<string, ListingSyncTask[]>();
-        for (const task of response.items) {
+        for (const task of lastListingItems) {
           const key = task.run_id || "task:" + task.id;
           const group = groups.get(key) ?? [];
           group.push(task); groups.set(key, group);
@@ -201,8 +241,68 @@ export default function ListingSyncMonitor({accountId, taskStore}: {accountId:st
               description:describeScope(task),progress:listingSyncAggregateProgress([task]).ratio ?? null})).sort((a,b)=>a.id.localeCompare(b.id)),
           });
         }
+        for(const entry of copyTaskStore?.getEntries()??[]) {
+          const copy=entry.last_status;
+          if(!entry.task_id||!copy)continue;
+          const label=entry.source_title||("刊登 "+entry.item_id);
+          const missingProductIdentity=copy.state==="completed"&&!copy.product_id;
+          const copyActive=copyTaskActive(copy.state);
+          const attention=copy.state==="needs_review"||copy.state==="failed"||missingProductIdentity;
+          const attentionKey=copyAttentionKey(copy);
+          const dismissed=!!attentionKey&&entry.dismissed_attention===attentionKey;
+          const counts=copyTaskObservation(copy).imageCounts;
+          const imageSummary=counts
+            ? "图片就绪 "+counts.ready+"/"+counts.total+" · 待处理 "+counts.pending+" · 失败 "+counts.failed+" · 来源缺失 "+counts.unresolved
+            : copy.product_id?"图片状态待核实":"商品资料尚未入库，图片统计暂不可用";
+          const detail=missingProductIdentity?"原入库商品已不存在或待核实":
+            copy.state==="needs_review"||copy.state==="failed"
+              ? copyErrorLabel(copy.error_code??"")
+              : imageSummary;
+          observations.push({
+            id:"copy:"+copy.id,members:[copy.id],expectedMembers:1,active:copyActive,attention,label:"商品复制 · "+label,
+            attentionDescription:detail,notifyInitialTerminal:attention&&!dismissed,
+            terminal:copy.state==="completed"&&copy.product_id
+              ? {kind:"success",title:"商品已复制到产品库",description:label+" · 独立副本已入库，尚未刊登"}
+              : copy.state==="completed"
+                ? {kind:"warning",title:"商品入库结果待核实",description:label+" · "+detail}
+                : copy.state==="needs_review"
+                  ? {kind:"warning",title:"商品复制需要核实",description:label+" · "+detail}
+                  : copy.state==="failed"
+                    ? {kind:"error",title:"商品复制失败",description:label+" · "+detail}
+                  : {kind:"info",title:"商品复制已取消",description:label},
+          });
+          if(copyActive||attention&&!dismissed) islandTasks.push({
+            id:"copy:"+copy.id,title:"商品复制 · "+label,
+            description:attention?detail:copyStateLabel(copy)+" · "+imageSummary,
+            dismissible:attention&&!copyActive,
+            progress:null,status:attention?"attention":copy.state==="running"?"running":copy.state==="retry_wait"?"retry_wait":"queued",
+            scopes:[{id:copy.id,label:"商品资料",status:missingProductIdentity?"待核实":copyStateLabel(copy),description:attention?detail:"独立副本入库完成后仍需核对图片与刊登资料",progress:null},
+              {id:copy.id+":images",label:"图片资产",status:counts?counts.ready+"/"+counts.total+" 已就绪":copy.product_id?"待核实":"待生成",
+                description:imageSummary,progress:null}],
+          });
+          if(copy.state==="completed"&&copy.product_id) {
+            const imagePending=copy.pending_images>0;
+            const imageAttention=copyImageNeedsAttention(copy);
+            const imageDetail=(counts?imageSummary:"图片状态待核实")+
+              (copy.missing_image_groups==null?" · 主图完整性待核实":copy.missing_image_groups>0?" · "+copy.missing_image_groups+" 组缺少主图":"");
+            observations.push({
+              id:"copy-images:"+copy.id,members:[copy.id+":images"],expectedMembers:1,active:imagePending,
+              attention:false,label:"图片处理 · "+label,attentionDescription:imageDetail,notifyInitialTerminal:imageAttention&&!dismissed,
+              terminal:imageAttention
+                ? {kind:"warning",title:"商品图片处理结束，需要检查",description:label+" · "+imageDetail}
+                : {kind:"success",title:"当前图片槽位处理完成",description:label+" · "+imageDetail},
+            });
+            if(imagePending||imageAttention&&!dismissed) islandTasks.push({
+              id:"copy-images:"+copy.id,title:"图片处理 · "+label,description:imageDetail,
+              progress:null,status:imagePending?"running":"attention",dismissible:!imagePending,
+              scopes:[{id:copy.id+":images",label:"图片资产",status:counts?counts.ready+"/"+counts.total+" 已就绪":"待核实",
+                description:imageDetail,progress:null}],
+            });
+          }
+        }
         const notices = tracker.reconcile(observations);
-        taskStore.publish(islandTasks, tracker.incompleteIds());
+        const listingIncomplete=listingFailed?[...groups].filter(([,group])=>group.some(tracked)).map(([id])=>id):[];
+        taskStore.publish(islandTasks, [...tracker.incompleteIds(),...listingIncomplete,...copyIncomplete], listingFailed?"stale":"fresh");
         writeState(accountId,tracker.keys());
         if (notices.length === 1) {
           const notice = notices[0]!;
@@ -214,15 +314,21 @@ export default function ListingSyncMonitor({accountId, taskStore}: {accountId:st
             notices.slice(0,3).map(n=>n.title).join(" · ") + (notices.length>3?" · 另 "+(notices.length-3)+" 项":""));
         }
         feedback.flushNotices();
-        timer = setTimeout(poll, islandTasks.length > 0 ? 2_000 : 5_000);
+        const activeListing=islandTasks.some(task=>!task.id.startsWith("copy"));
+        const activeCopy=copyEntries.some(entry=>entry.task_id&&(entry.state===undefined||copyTaskActive(entry.state)))&&copyIncomplete.length===0;
+        const pendingImages=copyEntries.some(entry=>entry.state==="completed"&&(entry.last_status?.pending_images??0)>0)&&copyIncomplete.length===0;
+        timer = setTimeout(poll, listingFailed||copyIncomplete.length>0 ? 5_000 :
+          activeListing||activeCopy ? 2_000 : pendingImages ? 10_000 : 5_000);
       } catch {
         if (!stopped && !controller?.signal.aborted) {
+          for(const entry of copyTaskStore?.activeEntries()??[])
+            if(entry.task_id)copyTaskStore?.markStale(entry.task_id);
           taskStore.markStale(); feedback.flushNotices(); timer = setTimeout(poll, 5_000);
         }
       }
     };
     void poll();
     return () => { stopped = true; if (timer) clearTimeout(timer); controller?.abort(); taskStore.clear(); };
-  }, [feedback,accountId,taskStore]);
+  }, [feedback,accountId,taskStore,copyTaskStore]);
   return null;
 }
