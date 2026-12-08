@@ -25,14 +25,14 @@
 .refresh-button, .logout-action, .store-health-button, .page-actions button,
 .gallery-arrows button, .gallery-thumb, .orders-main-button,
 .orders-table-action, .orders-detail-head button, .listing-variant-images-button,
-.listing-gallery-actions button, .localized-title-actions button) {
+.localized-title-actions button) {
   transition-property: background-color, border-color, color, opacity, transform;
 }
 :where(.app-shell, .login-page) :is(.una-button, .primary-button, .primary-action, .login-submit,
 .refresh-button, .logout-action, .store-health-button, .page-actions button,
 .gallery-arrows button, .gallery-thumb, .orders-main-button,
 .orders-table-action, .orders-detail-head button, .listing-variant-images-button,
-.listing-gallery-actions button, .localized-title-actions button):active:not(:disabled) {
+.localized-title-actions button):active:not(:disabled) {
   transform: scale(.98);
   transition-duration: var(--motion-fast);
   transition-timing-function: var(--motion-press-ease);
@@ -55,7 +55,7 @@
 
 /* Reveal only bounded regions or newly mounted detail content, never rows. */
 .login-card, .product-detail > .detail-toolbar, .published-detail-card > .published-detail-header,
-.listing-gallery-preview > div, .listing-variant-image-picker-head,
+.listing-variant-image-picker-head,
 [data-motion-entry="content"] {
   animation: una-content-in var(--motion-enter) var(--motion-ease);
 }
