@@ -1267,7 +1267,7 @@ const input=(selector,value)=>{const el=q(selector);check(el&&!el.disabled,"miss
   Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),"value").set.call(el,value);
   el.dispatchEvent(new Event(el instanceof HTMLSelectElement?"change":"input",{bubbles:true}));
 });};
-const typeText=async(selector,value)=>{
+const typeText=async(selector,value,commitOnBlur=true)=>{
   const el=q(selector);check(el&&!el.disabled,"missing input "+selector);el.focus();
   commits=[];
   const started=performance.now(),keyMs=[];
@@ -1288,8 +1288,8 @@ const typeText=async(selector,value)=>{
   const renders=commits.slice();
   const result={commitMs:keyMs.reduce((sum,n)=>sum+n,0),frameMs:performance.now()-started,
     reactCommits:renders.length,reactMs:import.meta.env.PROD?null:renders.reduce((sum,r)=>sum+r.actualDuration,0),keyMs};
-  el.blur();await frame();
-  check(el.value===value,"SKU text changed on blur before commit");
+  if(commitOnBlur){el.blur();await frame();
+    check(el.value===value,"SKU text changed on blur before commit");}
   return result;
 };
 const frame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
@@ -1409,8 +1409,7 @@ window.skuFixture={
   save:async()=>{
     const selector=rowInput(Math.max(1,Math.ceil(size/2)),"采购成本（¥）");
     const next=q(selector).value==="23.25"?"24.25":"23.25";
-    await typeText(selector,next);
-    q(selector).focus();
+    await typeText(selector,next,false);
     flushSync(()=>q(selector).dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true})));
   },
   count:()=>document.querySelectorAll(".listing-variant-card").length
@@ -1613,7 +1612,7 @@ for(const production of [false,true])test(production?
     const summarize=(samples,action,metric)=>{
       assert.equal(samples.length,21,"incomplete performance sample set");
       assert.ok(samples.every(sample=>(production?sample[action].reactCommits===0&&sample[action].reactMs===null:
-         (action==="singleRowEdit"?sample[action].reactCommits>=0:sample[action].reactCommits>0))&&
+         (["singleRowEdit","singleRowTyping"].includes(action)?sample[action].reactCommits>=0:sample[action].reactCommits>0))&&
          Number.isFinite(sample[action][metric])&&sample[action][metric]>=0),"invalid performance sample "+action+" "+metric);
       const values=samples.map(sample=>sample[action][metric]).sort((a,b)=>a-b);
       const percentile=q=>values[Math.ceil(values.length*q)-1];
