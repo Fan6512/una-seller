@@ -100,6 +100,39 @@ const SkuPricingHint=memo(function SkuPricingHint({text,index,mode}:{text:string
     {binding=><button {...binding} type="button" aria-label={"变体 "+(index+1)+" 定价依据"}>{mode==="auto"?"自动":"手动"}</button>}
   </Tooltip>;
 });
+type VariantMainFieldsProps={
+  variant:ListingVariant;index:number;disabled:boolean;legacyPurchase:boolean;purchasePlaceholder:string;
+  imageExpanded:boolean;updateVariant:(index:number,patch:Partial<ListingVariant>)=>void;onToggleImages:(index:number)=>void;
+};
+const MemoVariantMainFields=memo(function MemoVariantMainFields({variant,index,disabled,legacyPurchase,purchasePlaceholder,imageExpanded,updateVariant,onToggleImages}:VariantMainFieldsProps){
+  const v=variant;
+  return <div className="listing-variant-card-fields listing-sku-values">
+    <label className="listing-field">SKU 编码<input disabled={disabled} aria-label={"变体 "+(index+1)+" SKU"} value={v.seller_sku}
+      maxLength={120} onChange={e=>updateVariant(index,{seller_sku:e.target.value})} placeholder="未填写"/></label>
+    <div className="listing-field listing-sku-source-price"><span>来源价格</span><span>{v.price?v.price+" "+(v.currency||"币种未确认"):"—"}</span></div>
+    <label className="listing-field">采购成本（¥）<input disabled={disabled} aria-label={"变体 "+(index+1)+" 采购成本（¥）"} value={v.purchase_cost_cny??""}
+      inputMode="decimal" maxLength={21} onChange={e=>updateVariant(index,{purchase_cost_cny:e.target.value})} placeholder={purchasePlaceholder}/></label>
+    <div className="listing-field listing-sku-net">
+      <label className="listing-field">目标净回款（USD）<input disabled={disabled} aria-label={"变体 "+(index+1)+" 目标净回款（USD）"} value={v.target_net_proceeds_usd??""}
+        inputMode="decimal" maxLength={21} onChange={e=>updateVariant(index,{target_net_proceeds_usd:e.target.value,pricing:{mode:"manual"}})} placeholder="保存后计算"/></label>
+      <div className="listing-sku-pricing-actions"><SkuPricingHint index={index} mode={v.pricing?.mode ?? (v.target_net_proceeds_usd ? "manual" : "auto")} text={v.pricing?.basis?
+        "服务器定价依据：（采购 ¥"+v.pricing.basis.purchase_cny+" + 包裹费 ¥"+v.pricing.basis.packing_fee_per_package_cny+"）×（1 + "+(v.pricing.basis.tier?.profit_rate_percent??"—")+"%）÷ 汇率 "+(v.pricing.basis.fx.rate??"—")+"；"+(v.pricing.basis.cost_source==="sku"?"SKU 独立成本":"继承商品成本")+"；最终美元保留4位。":
+        "服务器保存时计算；（采购成本 + 单包裹费）×（1 + 利润率）÷ 汇率。"+pricingReason(v.pricing?.reason)}/><button type="button" disabled={disabled} onClick={()=>updateVariant(index,{target_net_proceeds_usd:"",pricing:{mode:"auto",restore_auto:true}})}>恢复此 SKU 自动计算</button></div>
+      {v.pricing?.reason&&v.pricing.reason!=="ready"&&v.pricing.reason!=="manual"&&<small role="status">{pricingReason(v.pricing.reason)}</small>}
+    </div>
+    <label className="listing-field">可售库存<input type="number" min={0} step={1} max={2147483647} disabled={disabled} aria-label={"变体 "+(index+1)+" 可售库存"}
+      value={v.available_quantity??""} onChange={event=>updateVariant(index,{available_quantity:event.target.value===""?null:Number(event.target.value)})} placeholder="待填写"/></label>
+    <div className="listing-field listing-sku-images"><span>图片</span>
+      <button type="button" className="listing-variant-images-button" aria-expanded={imageExpanded} aria-label={"变体 "+(index+1)+" 选择图片（"+v.image_urls.length+" 张）"} disabled={disabled}
+        onClick={()=>onToggleImages(index)}>
+        <span className="listing-sku-image-strip">
+          <span className="listing-sku-main-slot">{v.image_urls[0]?<img src={v.image_urls[0]} alt="主图" loading="lazy" referrerPolicy="no-referrer"/>:"主图"}</span>
+          <span className="listing-sku-secondary-slots">{v.image_urls.slice(1,4).map((url,j)=><img key={j} src={url} alt={"副图 "+(j+1)} loading="lazy" referrerPolicy="no-referrer"/>)}{v.image_urls.length>4&&<span>+{v.image_urls.length-4}</span>}</span>
+        </span><span>{imageExpanded?"收起图片":"选择图片"} ({v.image_urls.length})</span>
+      </button>
+    </div>
+  </div>;
+});
 type Props={value:ListingFields;onChange:(next:ListingFields)=>void;disabled?:boolean;aiProduct?:AICopyProduct;aiSaved?:Partial<ListingFields>};
 export default function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:Props) {
   const feedback = useOperationFeedback();
@@ -189,7 +222,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
   const batchCurrent=Boolean(batch&&batch.snapshot===variants);
   const batchPlan=batch&&batchCurrent?planVariantBatch(variants,batch.targets,batch.kind,batch.raw,batch.mode):null;
   const openBatch=(kind:VariantBatchKind)=>{if(!disabled&&variants.length)setBatch({kind,snapshot:variants,targets:[],raw:kind==="stock"?"99":"",mode:"prefix"});};
-  const closeBatch=()=>setBatch(null);
+  const closeBatch=useCallback(()=>setBatch(null),[]);
   useEffect(()=>{if(activeTab!=="variants"||disabled)setBatch(null);},[activeTab,disabled]);
   const activeRules=categoryRules?.category_id===value.category_id?categoryRules:null;
   const modelRule=activeRules?.attributes.find(rule=>rule?.id==="MODEL");
@@ -232,6 +265,21 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     if(!current.variants?.[index])return;
     change({...current,variants:current.variants.map((v,i)=>i===index?{...v,...patch}:v)});
   },[]);
+  const toggleVariantImages=useCallback((index:number)=>{
+    setVariantImageIndex(current=>current===index?null:index);
+    setVariantImageUrlDraft("");
+    setReuseMode(null);
+    setReuseMessage("");
+    closeBatch();
+  },[closeBatch]);
+  const removeVariant=useCallback((index:number)=>{
+    const {value:current,onChange:change}=latestDraft.current;
+    if(!current.variants?.[index])return;
+    change({...current,variants:current.variants.filter((_,i)=>i!==index)});
+    setVariantImageIndex(null);
+    setReuseMode(null);
+    setReuseMessage("");
+  },[]);
   const categoryId=value.category_id;
   const childRuleIds=useMemo(()=>new Set(childRules.map(rule=>rule.id)),[childRules]);
   const firstChildRuleById=useMemo(()=>{
@@ -261,12 +309,13 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     const spec=official||raw;
     return "变体 "+(i+1)+" · "+([spec,(v.seller_sku??"").trim()].filter(Boolean).join(" · ")||"未命名");
   }),[variants,categoryId,activeRules,childRules,childRuleIds,firstChildRuleById,bilingual]);
-  const beginReuse=(mode:"bulk"|"single",target?:number)=>{
-    const index=variants.findIndex((v,i)=>i!==target&&v.image_urls.length>1);
+  const beginReuse=useCallback((mode:"bulk"|"single",target?:number)=>{
+    const current=latestDraft.current.value.variants??[];
+    const index=current.findIndex((v,i)=>i!==target&&v.image_urls.length>1);
     setReuseMode(mode);setReuseSource(index<0?"":String(index));
-    setReuseTargets(mode==="single"&&target!==undefined?[target]:variants.map((_,i)=>i).filter(i=>i!==index));
+    setReuseTargets(mode==="single"&&target!==undefined?[target]:current.map((_,i)=>i).filter(i=>i!==index));
     setReuseMessage("");
-  };
+  },[]);
   const applyReuse=()=>{
     if(disabled||reuseSource==="")return;
     const sourceIndex=Number(reuseSource);
@@ -453,38 +502,12 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
         {variants.map((v,i)=><article id={"listing-variant-"+i} className="listing-variant-card" key={v.variant_id||"draft-"+i} aria-label={"变体 "+(i+1)}>
           <div className="listing-variant-card-heading">
             <strong>{variantLabels[i]}</strong>
-            <button type="button" disabled={disabled} onClick={()=>{
-              set("variants",variants.filter((_,j)=>j!==i));
-              setVariantImageIndex(null);setReuseMode(null);setReuseMessage("");
-            }}>删除</button>
+            <button type="button" disabled={disabled} onClick={()=>removeVariant(i)}>删除</button>
 
           </div>
-          <div className="listing-variant-card-fields listing-sku-values">
-            <label className="listing-field">SKU 编码<input disabled={disabled} aria-label={"变体 "+(i+1)+" SKU"} value={v.seller_sku}
-              maxLength={120} onChange={e=>updateVariant(i,{seller_sku:e.target.value})} placeholder="未填写"/></label>
-            <div className="listing-field listing-sku-source-price"><span>来源价格</span><span>{v.price?v.price+" "+(v.currency||"币种未确认"):"—"}</span></div>
-            <label className="listing-field">采购成本（¥）<input disabled={disabled} aria-label={"变体 "+(i+1)+" 采购成本（¥）"} value={v.purchase_cost_cny??""}
-              inputMode="decimal" maxLength={21} onChange={e=>updateVariant(i,{purchase_cost_cny:e.target.value})} placeholder={legacyPurchase?"核实商品人民币成本":value.purchase_price?"继承 ¥"+value.purchase_price:"继承商品成本"}/></label>
-            <div className="listing-field listing-sku-net">
-              <label className="listing-field">目标净回款（USD）<input disabled={disabled} aria-label={"变体 "+(i+1)+" 目标净回款（USD）"} value={v.target_net_proceeds_usd??""}
-                inputMode="decimal" maxLength={21} onChange={e=>updateVariant(i,{target_net_proceeds_usd:e.target.value,pricing:{mode:"manual"}})} placeholder="保存后计算"/></label>
-              <div className="listing-sku-pricing-actions"><SkuPricingHint index={i} mode={v.pricing?.mode ?? (v.target_net_proceeds_usd ? "manual" : "auto")} text={v.pricing?.basis?
-                "服务器定价依据：（采购 ¥"+v.pricing.basis.purchase_cny+" + 包裹费 ¥"+v.pricing.basis.packing_fee_per_package_cny+"）×（1 + "+(v.pricing.basis.tier?.profit_rate_percent??"—")+"%）÷ 汇率 "+(v.pricing.basis.fx.rate??"—")+"；"+(v.pricing.basis.cost_source==="sku"?"SKU 独立成本":"继承商品成本")+"；最终美元保留4位。":
-                "服务器保存时计算；（采购成本 + 单包裹费）×（1 + 利润率）÷ 汇率。"+pricingReason(v.pricing?.reason)}/><button type="button" disabled={disabled} onClick={()=>updateVariant(i,{target_net_proceeds_usd:"",pricing:{mode:"auto",restore_auto:true}})}>恢复此 SKU 自动计算</button></div>
-              {v.pricing?.reason&&v.pricing.reason!=="ready"&&v.pricing.reason!=="manual"&&<small role="status">{pricingReason(v.pricing.reason)}</small>}
-            </div>
-            <label className="listing-field">可售库存<input type="number" min={0} step={1} max={2147483647} disabled={disabled} aria-label={"变体 "+(i+1)+" 可售库存"}
-              value={v.available_quantity??""} onChange={event=>updateVariant(i,{available_quantity:event.target.value===""?null:Number(event.target.value)})} placeholder="待填写"/></label>
-            <div className="listing-field listing-sku-images"><span>图片</span>
-              <button type="button" className="listing-variant-images-button" aria-expanded={variantImageIndex===i} aria-label={"变体 "+(i+1)+" 选择图片（"+v.image_urls.length+" 张）"} disabled={disabled}
-                onClick={()=>{setVariantImageIndex(variantImageIndex===i?null:i);setVariantImageUrlDraft("");setReuseMode(null);setReuseMessage("");closeBatch();}}>
-                <span className="listing-sku-image-strip">
-                  <span className="listing-sku-main-slot">{v.image_urls[0]?<img src={v.image_urls[0]} alt="主图" loading="lazy" referrerPolicy="no-referrer"/>:"主图"}</span>
-                  <span className="listing-sku-secondary-slots">{v.image_urls.slice(1,4).map((url,j)=><img key={j} src={url} alt={"副图 "+(j+1)} loading="lazy" referrerPolicy="no-referrer"/>)}{v.image_urls.length>4&&<span>+{v.image_urls.length-4}</span>}</span>
-                </span><span>{variantImageIndex===i?"收起图片":"选择图片"} ({v.image_urls.length})</span>
-              </button>
-            </div>
-          </div>
+          <MemoVariantMainFields variant={v} index={i} disabled={disabled} legacyPurchase={legacyPurchase}
+            purchasePlaceholder={legacyPurchase?"核实商品人民币成本":value.purchase_price?"继承 ¥"+value.purchase_price:"继承商品成本"}
+            imageExpanded={variantImageIndex===i} updateVariant={updateVariant} onToggleImages={toggleVariantImages}/>
           {variantImageIndex===i&&<section className="listing-variant-image-picker" aria-label={"变体 "+(i+1)+" 图片选择"}>
         <div className="listing-variant-image-picker-head">
           <strong>{variantLabels[i]} · 选择图片</strong>
@@ -532,7 +555,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
             duplicate={typeof completeKeys[i]==="string"&&(completeCounts.get(completeKeys[i] as string)??0)>1} render={renderVariantSpecs}/>
         </article>)}
       </div>
-  ),[value,onChange,disabled,categoryRules,specSearch,variantImageIndex,variantImageUrlDraft,reuseMode,reuseSource,reuseTargets,reuseMessage,feedback,imageFeedbackScope,renderVariantSpecs,variantLabels]);
+  ),[variants,images,legacyPurchase,value.purchase_price,disabled,variantImageIndex,variantImageUrlDraft,reuseMode,reusePanel,renderVariantSpecs,variantLabels,updateVariant,toggleVariantImages,removeVariant,beginReuse]);
   return <section className="listing-fields">
     <div className="listing-editor-tabs" role="tablist" aria-label="商品编辑分区">
       <button type="button" role="tab" aria-selected={activeTab === "basic"} aria-controls="listing-basic-panel"
