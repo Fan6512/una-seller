@@ -1267,6 +1267,31 @@ const input=(selector,value)=>{const el=q(selector);check(el&&!el.disabled,"miss
   Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),"value").set.call(el,value);
   el.dispatchEvent(new Event(el instanceof HTMLSelectElement?"change":"input",{bubbles:true}));
 });};
+const typeText=async(selector,value)=>{
+  const el=q(selector);check(el&&!el.disabled,"missing input "+selector);el.focus();
+  commits=[];
+  const started=performance.now(),keyMs=[];
+  const send=async(next,inputType,data)=>{
+    const start=performance.now();
+    flushSync(()=>{
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),"value").set.call(el,next);
+      el.dispatchEvent(new InputEvent("input",{bubbles:true,inputType,data}));
+    });
+    keyMs.push(performance.now()-start);
+    check(el.value===next,"controlled SKU input lost typed value after "+inputType);
+    await new Promise(resolve=>setTimeout(resolve,8));
+  };
+  await send("","deleteContentBackward",null);
+  let current="";
+  for(const char of value){current+=char;await send(current,"insertText",char);}
+  await frame();
+  const renders=commits.slice();
+  const result={commitMs:keyMs.reduce((sum,n)=>sum+n,0),frameMs:performance.now()-started,
+    reactCommits:renders.length,reactMs:import.meta.env.PROD?null:renders.reduce((sum,r)=>sum+r.actualDuration,0),keyMs};
+  el.blur();await frame();
+  check(el.value===value,"SKU text changed on blur before commit");
+  return result;
+};
 const frame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
 const measure=async(fn)=>{commits=[];const start=performance.now();fn();const commitMs=performance.now()-start;await frame();const renders=commits.slice();return {commitMs,frameMs:performance.now()-start,reactCommits:renders.length,reactMs:import.meta.env.PROD?null:renders.reduce((sum,r)=>sum+r.actualDuration,0)};};
 const rowInput=(i,name)=>'input[aria-label="变体 '+i+' '+name+'"]';
@@ -1341,6 +1366,14 @@ window.skuFixture={
     return {open,select,preview,apply};
   },
   benchmarkTrial:async(amount)=>window.skuFixture.benchmarkStock(amount),
+  benchmarkSingleRowTyping:async()=>{
+    const index=Math.max(1,Math.ceil(size/2));
+    const selector=rowInput(index,"采购成本（¥）");
+    const next=q(selector).value==="22.25"?"23.25":"22.25";
+    const result=await typeText(selector,next);
+    check(q(selector).value===next,"multi-key SKU typing did not survive blur");
+    return result;
+  },
   benchmarkSingleRowEdit:async()=>{
     const index=Math.max(1,Math.ceil(size/2));
     const selector=rowInput(index,"采购成本（¥）");
@@ -1373,11 +1406,11 @@ window.skuFixture={
     await frame();
     return result;
   },
-  save:()=>{
+  save:async()=>{
     const selector=rowInput(Math.max(1,Math.ceil(size/2)),"采购成本（¥）");
-    q(selector).focus();
     const next=q(selector).value==="23.25"?"24.25":"23.25";
-    input(selector,next);
+    await typeText(selector,next);
+    q(selector).focus();
     flushSync(()=>q(selector).dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true})));
   },
   count:()=>document.querySelectorAll(".listing-variant-card").length
@@ -1606,15 +1639,17 @@ for(const production of [false,true])test(production?
         const geometry=await evaluate("window.skuFixture.layout(1000,70)");
         assert.equal(geometry.overflowCount,0);
         // Warm every measured path once; warm-up is excluded from all statistics.
+        await evaluate("window.skuFixture.benchmarkSingleRowTyping()");
         await evaluate("window.skuFixture.benchmarkTrial(36)");
         await evaluate("window.skuFixture.benchmarkSequencePreview('WARM-')");
         await evaluate("window.skuFixture.benchmarkSingleRowEdit()");
         await evaluate("window.skuFixture.benchmarkSpecSearch()");
         for(let i=0;i<count;i++){
+          const singleRowTyping=await evaluate("window.skuFixture.benchmarkSingleRowTyping()");
           const trial=await evaluate("window.skuFixture.benchmarkTrial("+(i%2===0?37:38)+")");
           const sequencePreview=await evaluate("window.skuFixture.benchmarkSequencePreview('SEQ-')");
           const singleRowEdit=await evaluate("window.skuFixture.benchmarkSingleRowEdit()");
-          measurements[impl].push({...trial,sequencePreview,singleRowEdit});
+          measurements[impl].push({...trial,sequencePreview,singleRowEdit,singleRowTyping});
         }
         // Separate 21-sample search run after batch timings; each query starts
         // and ends empty and verifies first + last SKU plus selected official value.
@@ -1647,7 +1682,11 @@ for(const production of [false,true])test(production?
           assert.ok(measurements.baseline.every(sample=>sample.singleRowEdit.reactCommits>0),
             "fixed baseline must commit React for a single-row edit");
           assert.ok(measurements.optimized.every(sample=>sample.singleRowEdit.reactCommits===0),
-            "optimized single-row typing must not synchronously rerender the product editor");
+            "optimized single-row edit must not synchronously rerender the product editor");
+          assert.ok(measurements.baseline.every(sample=>sample.singleRowTyping.reactCommits>=5),
+            "fixed baseline must commit React for individual typed characters");
+          assert.ok(measurements.optimized.every(sample=>sample.singleRowTyping.reactCommits<=1),
+            "optimized multi-key typing must commit at most once before blur");
         }
         const state=await evaluate("window.skuFixture.state()");
         assert.equal(state.writes,0);assert.equal(state.reads,2);assert.equal(state.publishCalls,0);
@@ -1656,8 +1695,8 @@ for(const production of [false,true])test(production?
         action,Object.fromEntries((production?["commitMs","frameMs"]:["commitMs","reactMs","frameMs"]).map(metric=>[metric,summarize(samples,action,metric)]))
       ]));
       paired[size]={
-        baseline:report(measurements.baseline,["open","select","preview","apply","sequencePreview","singleRowEdit"]),
-        optimized:report(measurements.optimized,["open","select","preview","apply","sequencePreview","singleRowEdit"]),
+        baseline:report(measurements.baseline,["open","select","preview","apply","sequencePreview","singleRowEdit","singleRowTyping"]),
+        optimized:report(measurements.optimized,["open","select","preview","apply","sequencePreview","singleRowEdit","singleRowTyping"]),
         specSearch:{baseline:report(searchMeasurements.baseline,["specSearch"]).specSearch,
           optimized:report(searchMeasurements.optimized,["specSearch"]).specSearch}
       };
@@ -1675,7 +1714,7 @@ for(const production of [false,true])test(production?
       // Gate the minified production runtime used by the desktop app. Development
       // React instrumentation remains diagnostic and must not block shipping code.
       const observations=[];
-      for(const size of [10,20,50,100])for(const action of ["open","select","preview","apply","sequencePreview","singleRowEdit","specSearch"]){
+      for(const size of [10,20,50,100])for(const action of ["open","select","preview","apply","sequencePreview","singleRowEdit","singleRowTyping","specSearch"]){
         const b=action==="specSearch"?paired[size].specSearch.baseline:paired[size].baseline[action];
         const o=action==="specSearch"?paired[size].specSearch.optimized:paired[size].optimized[action];
         const baseline=b.commitMs.median,optimized=o.commitMs.median;
@@ -1689,7 +1728,7 @@ for(const production of [false,true])test(production?
       return;
     }
     const devObservations=[];
-    for(const size of [10,20,50,100])for(const action of ["open","select","preview","apply","sequencePreview","singleRowEdit","specSearch"]){
+    for(const size of [10,20,50,100])for(const action of ["open","select","preview","apply","sequencePreview","singleRowEdit","singleRowTyping","specSearch"]){
       const b=action==="specSearch"?paired[size].specSearch.baseline:paired[size].baseline[action];
       const o=action==="specSearch"?paired[size].specSearch.optimized:paired[size].optimized[action];
       for(const metric of ["commitMs","reactMs"]){
