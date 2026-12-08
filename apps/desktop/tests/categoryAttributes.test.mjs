@@ -1200,3 +1200,235 @@ test("DS-06B real-frame gallery auto-scroll, trusted pointer and image decoding"
     await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:200});
   }
 });
+
+
+const skuFrameFixture = String.raw`
+import React from "react";
+import {createRoot} from "react-dom/client";
+import {flushSync} from "react-dom";
+import OwnProductsPage from "/src/OwnProductsPage.tsx";
+import {initialListingFields} from "/src/listingFields.ts";
+import {createFeedback} from "/src/operationFeedback.ts";
+import {OperationFeedbackContext} from "/src/operationFeedbackContext.ts";
+import {setSiteTitleMode} from "/src/titleModePreference.ts";
+import "/src/styles.css";
+import "/src/workbench.css";
+const img=n=>"https://ds06c-fixture.invalid/"+n+".svg";
+const variants=Array.from({length:100},(_,i)=>({
+  variant_id:"fixture-"+(i+1),seller_sku:"SKU-"+(i+1),available_quantity:i===0?null:i===1?0:99,
+  attributes:{Color:"Black",Size:String(i+1)},price:"12.34",currency:"BRL",
+  purchase_cost_cny:"20.25",target_net_proceeds_usd:"8.50",pricing:{mode:i%2?"manual":"auto"},
+  category_attributes:[{category_id:"CBT1055",id:"COLOR",value:"Black",value_id:"52049"},
+    {category_id:"CBT1055",id:"INTERNAL_MEMORY",value:String(i+1),unit_id:"GB"}],
+  image_urls:[img("main-"+i),...Array.from({length:5},(_,n)=>img("secondary-"+n))]
+}));
+let record={id:"own-sku-fixture",source_product_id:null,source_platform:"meli",source_site:"MLB",
+  source_url:"https://example.com/product",source_title:"SKU fixture",title:"SKU fixture",description:"",notes:"",
+  price:"12",currency:"USD",main_image_url:null,created_at:"2026-12-07T01:00:00Z",
+  updated_at:"2026-12-07T01:00:00Z",category:null,bullet_points:[],images:[],variants:[],revision:7,
+  listing_fields:initialListingFields({titles:{en:"SKU fixture",es:"",pt:""},category_id:"CBT1055",variants})};
+let reads=0,writes=0,savedBody=null,publishCalls=0;
+window.fetch=(path,options={})=>{
+  const url=new URL(path,location.href);
+  if(url.pathname==="/api/v1/products"){reads++;return Promise.resolve(Response.json({items:[record]}));}
+  if(url.pathname==="/api/v1/products/own-sku-fixture"){
+    if(options.method==="PUT"){writes++;savedBody=JSON.parse(options.body);
+      record={...record,...savedBody,revision:record.revision+1};
+      return Promise.resolve(Response.json({product:record}));}
+    reads++;return Promise.resolve(Response.json(record));
+  }
+  if(url.pathname.endsWith("/publication")){publishCalls++;throw Error("unexpected publication");}
+  if(url.searchParams.get("category_id")==="CBT1055")return Promise.resolve(Response.json({category_id:"CBT1055",technical_specs_verified:true,
+    path:[{id:"CBT1055",name:"Fixture"}],technical_requirements:["INTERNAL_MEMORY"],
+    attributes:[{id:"COLOR",name:"Color",hierarchy:"CHILD_PK",value_type:"string",tags:{required:true,allow_variations:true},values:[{id:"52049",name:"Black"}]},
+    {id:"INTERNAL_MEMORY",name:"Internal memory",hierarchy:"CHILD_PK",value_type:"number_unit",allowed_units:[{id:"GB",name:"GB"}]}]}));
+  throw Error("unexpected fixture fetch "+url.pathname);
+};
+setSiteTitleMode("platform_auto");
+localStorage.removeItem("una-seller:workbench-split:products");
+localStorage.removeItem("una-seller:workbench-split:products:view");
+let dirty=false;
+const feedback=createFeedback(()=>{});
+const root=createRoot(document.querySelector("main"));
+flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+  React.createElement(OwnProductsPage,{onDirtyChange:v=>{dirty=v;},onRegisterSave:()=>{},onRequestLeave:(action,isDirty)=>{if(isDirty)throw Error("unexpected dirty navigation");action();}}))));
+const q=s=>document.querySelector(s);
+const find=(selector,text)=>[...document.querySelectorAll(selector)].find(n=>n.textContent.trim()===text);
+const check=(ok,message)=>{if(!ok)throw Error(message);};
+const click=(selector,text)=>{const el=find(selector,text);check(el&&!el.disabled,"missing or disabled: "+text);flushSync(()=>el.click());};
+const input=(selector,value)=>{const el=q(selector);check(el&&!el.disabled,"missing input "+selector);flushSync(()=>{
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),"value").set.call(el,value);
+  el.dispatchEvent(new Event(el instanceof HTMLSelectElement?"change":"input",{bubbles:true}));
+});};
+const frame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+const measure=async(fn)=>{const start=performance.now();fn();const commit=performance.now()-start;await frame();return {commitMs:Math.round(commit*10)/10,frameMs:Math.round((performance.now()-start)*10)/10};};
+const rowInput=(i,name)=>'input[aria-label="变体 '+i+' '+name+'"]';
+window.skuFixture={
+  open:()=>click(".product-card-tile button","SKU fixture"), // actual card includes metadata; called via its aria-label instead below
+  openProduct:()=>flushSync(()=>q('[aria-label="打开产品箱商品 SKU fixture"]').click()),
+  openTab:()=>measure(()=>click('[role="tab"]',"SKU 变体")),
+  state:()=>({reads,writes,publishCalls,dirty,savedBody,original:variants}),
+  layout:async(width,ratio)=>{
+    const grid=q(".workspace"),pane=q(".detail-pane"),list=q(".list-pane"),splitter=q(".workspace-splitter");
+    grid.style.width=width+"px";
+    flushSync(()=>splitter.dispatchEvent(new KeyboardEvent("keydown",{key:"Home",bubbles:true})));
+    if(ratio===50)flushSync(()=>splitter.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true})));
+    if(ratio===70)flushSync(()=>splitter.dispatchEvent(new KeyboardEvent("keydown",{key:"End",bubbles:true})));
+    await frame();
+    const bounds=pane.getBoundingClientRect(),row=q(".listing-sku-values"),r=row.getBoundingClientRect();
+    const cards=[...pane.querySelectorAll(".listing-variant-card")];
+    const overflow=[];
+    for(const card of cards){
+      const cr=card.getBoundingClientRect();
+      for(const control of card.querySelectorAll(".listing-sku-values input,.listing-sku-values button,.listing-variant-official input,.listing-variant-official select")){
+        const b=control.getBoundingClientRect();
+        if(b.width<=0||b.left<cr.left-2||b.right>cr.right+2||b.left<bounds.left-2||b.right>bounds.right+2)overflow.push({label:control.getAttribute("aria-label")||control.textContent, left:b.left,right:b.right,cardLeft:cr.left,cardRight:cr.right});
+      }
+    }
+    const cells=[...row.children].map(x=>x.getBoundingClientRect());
+    const overlap=cells.some((a,i)=>cells.slice(i+1).some(b=>Math.min(a.right,b.right)-Math.max(a.left,b.left)>1&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1));
+    return {width,ratio,actualRatio:Number(splitter.getAttribute("aria-valuenow")),leftPx:Math.round(list.getBoundingClientRect().width),rightPx:Math.round(bounds.width),
+      gridWidth:Math.round(grid.getBoundingClientRect().width),paneClient:pane.clientWidth,paneScroll:pane.scrollWidth,rowWidth:Math.round(r.width),
+      columns:getComputedStyle(row).gridTemplateColumns.split(/\s+/).length,cards:cards.length,overflowCount:overflow.length,overflow:overflow.slice(0,6),overlap,
+      addDisabled:find("button","+ 添加变体").disabled,mainSlots:pane.querySelectorAll(".listing-sku-main-slot").length,
+      secondaryCount:row.querySelectorAll(".listing-sku-secondary-slots img").length,more:row.querySelector(".listing-sku-secondary-slots>span")?.textContent};
+  },
+  edit:async(i,amount)=>measure(()=>input(rowInput(i,"采购成本（¥）"),amount)),
+  stock:async()=>{
+    const open=await measure(()=>click("button","批量改库存"));
+    const select=await measure(()=>click("button","全选 SKU"));
+    flushSync(()=>q('input[aria-label="批量选择变体 1"]').click());
+    const preview=await measure(()=>input('input[aria-label="批量修改值"]',"37"));
+    const count=q('[aria-label="批量修改预览"]').children.length;
+    check(q(rowInput(2,"可售库存")).value==="0","stock preview changed draft");
+    const apply=await measure(()=>click("button","应用批量修改"));
+    check(q(rowInput(1,"可售库存")).value===""&&q(rowInput(2,"可售库存")).value==="37"&&q(rowInput(100,"可售库存")).value==="37","stock batch target mismatch");
+    return {open,select,preview,apply,count};
+  },
+  sku:async()=>{
+    const open=await measure(()=>click("button","批量改编码"));
+    input(".listing-sku-batch select","sequence");
+    input('input[aria-label="批量修改值"]',"NEW-");
+    const select=await measure(()=>click("button","全选 SKU"));
+    const count=q('[aria-label="批量修改预览"]').children.length;
+    check(q(rowInput(100,"SKU")).value==="SKU-100","code preview changed draft");
+    const apply=await measure(()=>click("button","应用批量修改"));
+    check(q(rowInput(1,"SKU")).value==="NEW-1"&&q(rowInput(100,"SKU")).value==="NEW-100","SKU sequence failed");
+    return {open,select,apply,count};
+  },
+  save:()=>click("button","保存产品"),
+  count:()=>document.querySelectorAll(".listing-variant-card").length
+};
+`;
+
+test("DS-06C real-clock product-box split layout and 100 SKU edits",{timeout:60_000},async()=>{
+  const profile=await mkdtemp(join(tmpdir(),"una-sku-frames-"));
+  const server=await createServer({
+    server:{port:0},optimizeDeps:{include:["react","react-dom","react-dom/client","react/jsx-runtime"]},
+    plugins:[{name:"ds06c-frames",enforce:"pre",
+      resolveId(id){if(id==="./auth")return "\0sku-auth";if(id==="/sku-frame.js")return "\0sku-frame.js";},
+      load(id){if(id==="\0sku-auth")return 'const lifetime=new AbortController().signal; export const authLifetime=()=>lifetime; export const getAccessToken=async()=>"fixture"; export const rejectSession=()=>{};';if(id==="\0sku-frame.js")return skuFrameFixture;},
+      configureServer(server){server.middlewares.use(async(req,res,next)=>{
+        if(req.url!=="/sku-frames")return next();
+        res.setHeader("Content-Type","text/html; charset=utf-8");
+        res.end(await server.transformIndexHtml(req.url,'<!doctype html><html><head></head><body><main></main><script type="module" src="/sku-frame.js"></script></body></html>'));
+      });}}]
+  });
+  const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  let browser,socket,diagnostics="",launchError;
+  try{
+    await server.listen();
+    const port=server.httpServer.address().port;
+    const chrome=process.env.CHROME_BIN??(process.platform==="win32"?"C:/Program Files/Google/Chrome/Application/chrome.exe":"google-chrome");
+    browser=spawn(chrome,["--headless","--no-sandbox","--disable-background-networking",
+      "--disable-background-timer-throttling","--disable-renderer-backgrounding","--window-size=1440,1000",
+      "--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:["ignore","ignore","pipe"]});
+    browser.stderr.on("data",chunk=>{diagnostics=(diagnostics+chunk).slice(-5000);});
+    browser.on("error",error=>{launchError=error;});
+    const until=async(fn,ms,message)=>{
+      const end=Date.now()+ms;
+      while(Date.now()<end){
+        if(launchError)throw launchError;
+        if(browser.exitCode!==null)throw new Error("Chrome exited: "+diagnostics);
+        const value=await fn();if(value)return value;await sleep(25);
+      }
+      throw new Error(message+"\n"+diagnostics);
+    };
+    const debugPort=await until(async()=>{try{return (await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0];}catch{return null;}},10000,"CDP endpoint missing");
+    const page=await until(async()=>{try{return (await (await fetch("http://127.0.0.1:"+debugPort+"/json/list")).json()).find(x=>x.type==="page");}catch{return null;}},5000,"CDP page missing");
+    socket=new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise((resolve,reject)=>{socket.addEventListener("open",resolve,{once:true});socket.addEventListener("error",reject,{once:true});});
+    let seq=0;const pending=new Map();
+    const call=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));});
+    const svg=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="navy"/></svg>').toString("base64");
+    socket.addEventListener("message",event=>{
+      const msg=JSON.parse(String(event.data));
+      if(msg.id&&pending.has(msg.id)){
+        const {resolve,reject}=pending.get(msg.id);pending.delete(msg.id);
+        if(msg.error)reject(new Error(JSON.stringify(msg.error)));else resolve(msg.result);
+      }else if(msg.method==="Fetch.requestPaused"){
+        const bad=msg.params.request.url.endsWith("/bad.svg");
+        void call("Fetch.fulfillRequest",{requestId:msg.params.requestId,responseCode:bad?404:200,
+          responseHeaders:[{name:"Content-Type",value:"image/svg+xml"},{name:"Cache-Control",value:"no-store"}],body:bad?"":svg})
+          .catch(error=>{diagnostics+="\n"+error.message;});
+      }else if(msg.method==="Runtime.exceptionThrown")diagnostics=(diagnostics+"\n"+JSON.stringify(msg.params.exceptionDetails)).slice(-5000);
+    });
+    const evaluate=async expression=>{
+      const res=await call("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});
+      if(res.exceptionDetails)throw new Error(JSON.stringify(res.exceptionDetails));
+      return res.result?.value;
+    };
+
+    await call("Runtime.enable");await call("Page.enable");
+    await call("Fetch.enable",{patterns:[{urlPattern:"https://ds06c-fixture.invalid/*",requestStage:"Request"}]});
+    await call("Emulation.setDeviceMetricsOverride",{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+    await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/sku-frames"});
+    await until(()=>evaluate("!!document.querySelector('[aria-label=\"打开产品箱商品 SKU fixture\"]')"),8000,"product fixture missing");
+    await evaluate("window.skuFixture.openProduct()");
+    await until(()=>evaluate("window.skuFixture.count()===100&&!!document.querySelector('select[aria-label=\"变体 100 Color\"]')"),10000,"100 SKU or official rules missing");
+    const opened=await evaluate("window.skuFixture.openTab()");
+    const layouts=[];
+    for(const width of [1320,1000]){
+      for(const ratio of [30,50,70]){
+        const m=await evaluate("window.skuFixture.layout("+width+","+ratio+")");
+        layouts.push(m);
+        console.log("DS06C_LAYOUT "+JSON.stringify(m));
+        assert.equal(m.actualRatio,ratio);
+        assert.equal(m.cards,100);assert.equal(m.mainSlots,100);assert.equal(m.secondaryCount,3);assert.equal(m.more,"+2");
+        assert.equal(m.addDisabled,true,"101st SKU enabled");
+        assert.ok(m.rightPx>=298&&m.leftPx>=273,"minimum pane width violated");
+        assert.equal(m.overflowCount,0,"SKU controls escaped card/pane: "+JSON.stringify(m));
+        assert.equal(m.overlap,false,"SKU cells overlap: "+JSON.stringify(m));
+        assert.ok(m.paneScroll<=m.paneClient+2,"unexpected horizontal pane overflow: "+JSON.stringify(m));
+      }
+    }
+    const before=await evaluate("window.skuFixture.state()");
+    const edit=[];
+    for(const i of [1,50,100])edit.push({index:i,...await evaluate("window.skuFixture.edit("+i+",'21.25')")});
+    const stock=await evaluate("window.skuFixture.stock()");
+    const sku=await evaluate("window.skuFixture.sku()");
+    const middle=await evaluate("window.skuFixture.state()");
+    assert.equal(middle.writes,0);assert.equal(middle.reads,before.reads);assert.equal(middle.publishCalls,0);assert.equal(middle.dirty,true);
+    assert.equal(stock.count,99);assert.equal(sku.count,100);
+    await evaluate("window.skuFixture.save()");
+    await until(()=>evaluate("window.skuFixture.state().writes===1&&document.body.textContent.includes('已保存到产品箱')"),8000,"fixture CAS save missing");
+    const final=await evaluate("window.skuFixture.state()");
+    assert.equal(final.savedBody.expected_revision,7);assert.equal(final.publishCalls,0);
+    const rows=final.savedBody.listing_fields.variants;
+    assert.equal(rows.length,100);
+    for(let i=0;i<100;i++){
+      const original=final.original[i],actual=rows[i];
+      assert.deepEqual(actual,{...original,seller_sku:"NEW-"+(i+1),available_quantity:i===0?null:37,purchase_cost_cny:[0,49,99].includes(i)?"21.25":original.purchase_cost_cny},"unexpected row mutation at "+i);
+    }
+    console.log("DS06C_PERF "+JSON.stringify({clock:"real Chromium performance.now / double RAF",opened,edit,stock,sku,rows:rows.length,reads:final.reads,writes:final.writes}));
+  }finally{
+    socket?.close();
+    if(browser&&browser.exitCode===null){
+      const exited=new Promise(resolve=>browser.once("exit",resolve));
+      browser.kill();await Promise.race([exited,sleep(3000)]);
+      if(browser.exitCode===null)browser.kill("SIGKILL");
+    }
+    await server.close();
+    await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+  }
+});
