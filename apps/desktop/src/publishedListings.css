@@ -18,7 +18,7 @@
 .published-initialization-sites li { display:flex; flex-direction:column; gap:3px; min-width:0;
   padding:8px 10px; background:var(--ui-elevated, #f5f7fa); border-radius:9px; }
 .published-initialization-sites strong { font-size:12px; font-weight:600; }
-.published-initialization-sites span { color:var(--ui-muted, #657181); font-size:11px; line-height:1.5; }
+.published-initialization-sites span { color:var(--ui-muted, #657181); font-size:12px; line-height:1.5; }
 .published-sync-time { color:var(--ui-muted, #657181); }
 .published-alert { color:#a13f3f; background:#fff4f1; padding:10px 14px; border-radius:10px; }
 .published-empty { color:var(--ui-muted, #657181); font-size:13px; padding:22px; line-height:1.7; }
@@ -208,7 +208,7 @@
 .published-detail-toolbar .copy-product-confirm-primary,
 .published-detail-toolbar .copy-product-open {
   min-height:31px; padding:6px 11px; border:1px solid var(--ui-primary); border-radius:8px;
-  background:var(--ui-primary); color:var(--ui-on-primary); font-size:11px; font-weight:650; white-space:nowrap;
+  background:var(--ui-primary); color:var(--ui-on-primary); font-size:12px; font-weight:650; white-space:nowrap;
 }
 .copy-product-button:disabled,.copy-product-confirm-primary:disabled { opacity:.55; cursor:not-allowed; }
 .copy-product-confirm {
@@ -223,8 +223,8 @@
   background:var(--ui-surface,#fff); color:var(--ui-text); font-size:11px;
 }
 .published-detail-toolbar .copy-product-open { background:transparent; color:var(--ui-accent-text); border-color:var(--ui-outline); }
-.copy-product-status { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; min-width:0; font-size:11px; color:var(--ui-muted); }
-.copy-product-status strong { color:var(--ui-text); font-size:11px; font-weight:650; }
+.copy-product-status { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; min-width:0; font-size:12px; color:var(--ui-muted); }
+.copy-product-status strong { color:var(--ui-text); font-size:12px; font-weight:650; }
 .copy-product-status > span { line-height:1.55; }
 .copy-product-status.is-attention strong { color:var(--ui-warning); }
 .copy-product-status.is-stale strong { color:var(--ui-warning); }
@@ -237,4 +237,4 @@
   .copy-product-confirm { right:-4px; }
 }
 
-.copy-product-source-id { display:block; margin-top:5px; color:var(--ui-muted); font-size:10px; font-variant-numeric:tabular-nums; }
+.copy-product-source-id { display:block; margin-top:5px; color:var(--ui-muted); font-size:11px; font-variant-numeric:tabular-nums; }
