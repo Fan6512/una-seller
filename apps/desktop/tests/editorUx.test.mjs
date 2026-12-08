@@ -433,3 +433,85 @@ test("DS-06C batch plans preserve identity, pricing and images, and require expl
   assert.equal(planVariantBatch([{seller_sku:"A"},{seller_sku:"B"},{seller_sku:"C"}],[0,2],"sku","NEW-","sequence").error,"");
   assert.equal(planVariantBatch(rows,[0],"sku","-X","suffix").next[0].seller_sku,"A-X");
 });
+
+
+import { createProductDraftStore } from "../src/productDraftStore.ts";
+
+const draftSku = i => ({
+  variant_id:"", seller_sku:"SKU-"+i, available_quantity:99, attributes:{Color:"Blue", Size:String(i)},
+  price:"5",currency:"USD",image_urls:["https://cdn.example/"+i+".jpg"],purchase_cost_cny:"20.25",
+  target_net_proceeds_usd:"8",pricing:{mode:"manual"},category_attributes:[]
+});
+const draftFixture = n => ({title:"Product",description:"",notes:"",listing_fields:{titles:{en:"Product",es:"",pt:""},variants:Array.from({length:n},(_,i)=>draftSku(i))}});
+
+test("draft store: 100 rows, local edit and atomic bulk preserve complete payload",()=>{
+  const original=draftFixture(100), store=createProductDraftStore(original);
+  const ids=store.getSkuIds(), base=store.getBaseSnapshot(), untouched=store.getSku(ids[99]);
+  const notifications=Array(100).fill(0);
+  const unsubs=ids.map((id,i)=>store.subscribeSku(id,()=>notifications[i]++));
+  let listChanges=0,baseChanges=0,dirtyChanges=0;
+  store.subscribeSkuIds(()=>listChanges++);
+  store.subscribeBase(()=>baseChanges++);
+  store.subscribeDirty(()=>dirtyChanges++);
+  assert.equal(store.updateSku(ids[0],row=>({...row,purchase_cost_cny:"21.25"})),true);
+  assert.equal(store.getDirty(),true);
+  assert.deepEqual(notifications,[1,...Array(99).fill(0)]);
+  assert.equal(store.getSkuIds(),ids);
+  assert.equal(store.getBaseSnapshot(),base);
+  assert.equal(store.getSku(ids[99]),untouched);
+  const stock=store.getSnapshot().listing_fields.variants;
+  assert.equal(store.applySkuPlan(stock,stock.map(row=>({...row,available_quantity:37}))),true);
+  const codes=store.getSnapshot().listing_fields.variants;
+  assert.equal(store.applySkuPlan(codes,codes.map((row,i)=>({...row,seller_sku:"NEW-"+i}))),true);
+  store.updateBase(current=>({...current,notes:"中文备注"}));
+  const saved=store.getSnapshot();
+  assert.deepEqual(saved,{...original,notes:"中文备注",listing_fields:{...original.listing_fields,
+    variants:original.listing_fields.variants.map((row,i)=>({...row,seller_sku:"NEW-"+i,available_quantity:37,
+      purchase_cost_cny:i===0?"21.25":"20.25"}))}});
+  assert.equal(original.listing_fields.variants[0].purchase_cost_cny,"20.25");
+  assert.equal(listChanges,0);assert.equal(baseChanges,1);assert.equal(dirtyChanges,1);
+  assert.ok(!JSON.stringify(saved).includes("draft-sku-"));
+  unsubs.forEach(fn=>fn());
+});
+
+test("draft store: stable UID across removal/reorder, stale preview rejected",()=>{
+  const store=createProductDraftStore(draftFixture(4));
+  const [a,b,c,d]=store.getSkuIds(), oldRows=store.getSnapshot().listing_fields.variants;
+  let cChanges=0;
+  const unsubscribe=store.subscribeSku(c,()=>cChanges++);
+  assert.equal(store.removeSku(b),true);
+  assert.deepEqual(store.getSkuIds(),[a,c,d]);
+  assert.equal(store.moveSku(c,0),true);
+  assert.deepEqual(store.getSkuIds(),[c,a,d]);
+  assert.equal(cChanges,0);
+  assert.equal(store.applySkuPlan(oldRows,oldRows.map(row=>({...row,available_quantity:0}))),false);
+  assert.equal(store.updateSku(b,row=>({...row,seller_sku:"wrong"})),false);
+  assert.equal(store.updateSku(c,row=>({...row,seller_sku:"correct"})),true);
+  assert.equal(store.getSnapshot().listing_fields.variants[0].seller_sku,"correct");
+  assert.equal(cChanges,1);
+  const added=store.addSku(draftSku(5));
+  assert.ok(added&&!([a,b,c,d].includes(added)));
+  unsubscribe();
+  store.updateSku(c,row=>({...row,seller_sku:"after unsubscribe"}));
+  assert.equal(cChanges,1);
+});
+
+test("draft store: exact reversion clears dirty; obsolete batch cannot overwrite latest edit",()=>{
+  const initial=draftFixture(2),store=createProductDraftStore(initial);
+  const [a,b]=store.getSkuIds(), expected=store.getSnapshot().listing_fields.variants;
+  store.updateSku(a,row=>({...row,purchase_cost_cny:"21.25"}));
+  store.updateSku(b,row=>({...row,seller_sku:"另一个"}));
+  assert.equal(store.applySkuPlan(expected,expected.map(row=>({...row,available_quantity:12}))),false);
+  store.updateSku(a,row=>({...row,purchase_cost_cny:"20.25"}));
+  assert.equal(store.getDirty(),true);
+  store.updateSku(b,row=>({...row,seller_sku:"SKU-1"}));
+  assert.equal(store.getDirty(),false);
+  store.reset(initial,null);
+  const [newA]=store.getSkuIds();
+  assert.notEqual(newA,a);
+  assert.equal(store.getDirty(),false);
+  store.updateSku(newA,row=>({...row,seller_sku:"first save"}));
+  assert.equal(store.getDirty(),true);
+  store.reset(store.getSnapshot());
+  assert.equal(store.getDirty(),false);
+});
