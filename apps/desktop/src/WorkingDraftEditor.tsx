@@ -79,7 +79,6 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
     : notesCount > 5000 ? "整理备注不能超过 5000 字符"
     : titleCount > 500 ? "商品标题不能超过 500 字符"
     : validateListingFields(fields.listing_fields, saved?.listing_fields.titles);
-  const valid = !validation && fields.title.trim().length > 0;
 
   const change = (key: keyof DraftFields, value: string) => {
     const next={...fieldsRef.current,[key]:value};
@@ -108,7 +107,7 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
       listingTextCount(current.title)>500?"商品标题不能超过 500 字符":
       validateListingFields(current.listing_fields,saved?.listing_fields.titles);
     if(currentValidation||!current.title.trim()){
-      setFields(current);setError(currentValidation||"请至少填写一个语言的商品标题");setDirty(true);return false;
+      setFields(current);setError("");setDirty(true);return false;
     }
     setFields(current);
     const controller = new AbortController();
