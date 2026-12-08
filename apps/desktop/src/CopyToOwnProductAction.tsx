@@ -122,7 +122,7 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
         <button type="button" className="copy-product-cancel" disabled={busy} onClick={()=>setConfirming(false)}>取消</button></div>
     </div>}
     {showStatus&&<div className={"copy-product-status"+(attention?" is-attention":"")+(stale?" is-stale":"")} role="status">
-      <strong>{stale?"任务状态待刷新":stateLabel(state)}</strong>
+      <strong>{stale?(state==="completed"?"图片处理状态待刷新":"任务状态待刷新"):stateLabel(state)}</strong>
       {counts&&<span>图片 {counts.ready}/{counts.total} 已就绪 · 待处理 {counts.pending} · 失败 {counts.failed} · 来源缺失 {counts.unresolved}</span>}
       {!counts&&active&&!productId&&<span>商品资料尚未入库，图片槽位统计将在入库后显示。</span>}
       {!counts&&state==="completed"&&<span>图片槽位统计暂不可用，等待重新读取。</span>}
