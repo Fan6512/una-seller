@@ -139,7 +139,7 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
       onClick={()=>{setError("");setNotice("");setConfirming(true);}}>
       {state==="cancelled"||state==="failed"?"重新复制":"复制到产品库"}
     </button>}
-    {confirming&&<Dialog open={confirming} title="确认复制商品" closeDisabled={busy} returnFocusRef={focusFallbackRef} onRequestClose={()=>setConfirming(false)}
+    {confirming&&<Dialog open={confirming} title="确认复制商品" closeDisabled={busy} returnFocusFallbackRef={focusFallbackRef} onRequestClose={()=>setConfirming(false)}
       onUnavailable={()=>{setConfirming(false);setError("无法打开确认窗口，未提交复制请求");}}
       onCloseFailure={()=>setError("确认窗口无法关闭，请重试")}>
       <div className="copy-product-confirm">
