@@ -1,3 +1,4 @@
+import { copyTaskPath, copyTaskPayload, type CopyTaskSelection, type CopyTaskStatus } from "./copyTaskModel";
 import { authLifetime, getAccessToken, rejectSession } from "./auth";
 import { apiBase } from "./collections";
 import { beginRequestDiagnostic } from "./DevelopmentDiagnostics";
@@ -461,4 +462,29 @@ export function invalidateListingPages(id: string, lifetime = authLifetime()) {
 
 export function listingAccessDenied(error: unknown) {
   return error instanceof StoreRequestError && (error.status === 403 || error.status === 404);
+}
+
+// 202 is a successful enqueue/readback; do not use the product-save helper
+// that interprets 202 as unknown. The caller owns request_id across retries.
+function copyTaskError(code: string, status: number): string {
+  if (code === "product copy disabled") return "商品复制暂未启用";
+  if (status === 409) return "复制请求或来源授权发生冲突，请核对原请求和店铺授权";
+  if (status === 404) return "复制任务或来源店铺不存在，或无权访问";
+  if (status === 400) return "复制商品选择无效";
+  return "复制任务状态未确认，请使用原请求编号核实，不要重复创建";
+}
+
+export function startCopyTask(selection: CopyTaskSelection, signal?: AbortSignal) {
+  return storeRequest<CopyTaskStatus>(copyTaskPath(), "POST", signal, false,
+    JSON.stringify(copyTaskPayload(selection)), copyTaskError);
+}
+
+export function getCopyTask(id: string, signal?: AbortSignal) {
+  return storeRequest<CopyTaskStatus>(copyTaskPath(id), "GET", signal, false,
+    undefined, copyTaskError);
+}
+
+export function cancelCopyTask(id: string, signal?: AbortSignal) {
+  return storeRequest<CopyTaskStatus>(copyTaskPath(id, true), "POST", signal, false,
+    undefined, copyTaskError);
 }
