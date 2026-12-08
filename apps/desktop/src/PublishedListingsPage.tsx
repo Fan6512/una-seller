@@ -41,7 +41,7 @@ function message(error: unknown) {
 
 export default function PublishedListingsPage({ beginSync, installingUpdate, visible = true, copyTaskStore, onOpenOwnProduct }: {
   beginSync: BeginSync; installingUpdate: boolean; visible?: boolean; copyTaskStore: CopyTaskStore;
-  onOpenOwnProduct: (id:string)=>void;
+  onOpenOwnProduct: (id:string, guard:()=>boolean)=>void;
 }) {
   const [stores, setStores] = useState(() => {
     const cached = cachedStores();
@@ -288,7 +288,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
 function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, allowDiscard, onDirtyChange, hasUnsaved, copyTaskStore, onOpenOwnProduct }: {
   store: string; storeLabel: string; scope: string; beginSync: BeginSync; installingUpdate: boolean;
   allowDiscard: () => boolean; onDirtyChange: (dirty: boolean) => void; hasUnsaved: () => boolean;
-  copyTaskStore: CopyTaskStore; onOpenOwnProduct: (id:string)=>void;
+  copyTaskStore: CopyTaskStore; onOpenOwnProduct: (id:string, guard:()=>boolean)=>void;
 }) {
   const [offset, setOffset] = useState(0);
   const [revision, setRevision] = useState(0);
