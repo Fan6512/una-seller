@@ -555,7 +555,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
             duplicate={typeof completeKeys[i]==="string"&&(completeCounts.get(completeKeys[i] as string)??0)>1} render={renderVariantSpecs}/>
         </article>)}
       </div>
-  ),[variants,images,legacyPurchase,value.purchase_price,disabled,variantImageIndex,variantImageUrlDraft,reuseMode,reusePanel,renderVariantSpecs,variantLabels,updateVariant,toggleVariantImages,removeVariant,beginReuse]);
+  ),[variants,images,legacyPurchase,value.purchase_price,disabled,variantImageIndex,variantImageUrlDraft,reuseMode,reusePanel,renderVariantSpecs,variantLabels,completeKeys,completeCounts,updateVariant,toggleVariantImages,removeVariant,beginReuse]);
   return <section className="listing-fields">
     <div className="listing-editor-tabs" role="tablist" aria-label="商品编辑分区">
       <button type="button" role="tab" aria-selected={activeTab === "basic"} aria-controls="listing-basic-panel"
