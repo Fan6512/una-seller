@@ -272,7 +272,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           });
           if(copy.state==="completed"&&copy.product_id) {
             const imagePending=copy.pending_images>0;
-            const imageAttention=!imagePending&&(copy.failed_images>0||copy.unresolved_images>0);
+            const imageAttention=!imagePending&&(!counts||copy.failed_images>0||copy.unresolved_images>0);
             const imageDetail=counts?imageSummary:"图片状态待核实";
             observations.push({
               id:"copy-images:"+copy.id,members:[copy.id+":images"],expectedMembers:1,active:imagePending,
