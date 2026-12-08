@@ -17,6 +17,7 @@ import { OperationFeedbackContext } from "/src/operationFeedbackContext.ts";
 import PublishedListingEditor from "/src/PublishedListingEditor.tsx";
 import PublishedListingView from "/src/PublishedListingView.tsx";
 import { usePublishedDraftGuard } from "/src/publishedDraftGuard.ts";
+import { createCopyTaskStore } from "/src/copyTaskStore.ts";
 import { initialListingFields, validateListingFields } from "/src/listingFields.ts";
 import { setSiteTitleMode } from "/src/titleModePreference.ts";
 import OwnProductsPage from "/src/OwnProductsPage.tsx";
@@ -660,7 +661,12 @@ try {
   assert(![...document.querySelectorAll(".published-category-path,.published-hint")].some(node => node.textContent.includes("家居") || node.textContent.includes("Home / Other")),
     "site-only listing reused another listing's CBT breadcrumb");
   // Exercise the production view + editor + navigation guard, not a mocked guard.
-  let replaceItems, rerenderGallery;
+  let replaceItems, rerenderGallery, openedProduct=null;
+  const copyStore=createCopyTaskStore("fixture-copy-guard");
+  const copyRequest=copyStore.begin({store_id:"guard-fixture",site_id:"MLB",logistic_type:"remote",item_id:"MLBguardA"},"Guard A").entry;
+  copyStore.observe({id:"copy-guard-task",state:"completed",product_id:"own-copy-target",publication_blocked:true,
+    image_count:1,ready_images:1,pending_images:0,failed_images:0,unresolved_images:0,
+    review_count:0,missing_image_groups:0,updated_at:"2026-12-08T04:00:00Z"},copyRequest.request_id);
   function GalleryFixture() {
     const [items, setItems] = useState([
       { ...published, id: "MLBguardA", title: "Guard A", family_id: 1 },
@@ -675,6 +681,7 @@ try {
     return React.createElement(PublishedListingView, {
       items, selectedId, onSelect, mode, onModeChange, site: "MLB", logistic: "remote",
       store: "guard-fixture", allowDiscard: guard.allowDiscard, onDirtyChange: guard.onDirtyChange,
+      copyTaskStore:copyStore,onOpenOwnProduct:(id,canLeave)=>{if(canLeave())openedProduct=id;},
     });
   }
   flushSync(() => root.render(React.createElement(GalleryFixture)));
@@ -711,6 +718,13 @@ try {
     document.querySelector(".published-family-expansion"), "saved draft close prompted or lost expansion");
   await click(".published-cover-button", "Guard A");
   assert(titleField().value === "saved A", "saved draft failed to reload");
+  input(titleField(),"copy jump unsaved");
+  window.confirm=()=>false;
+  await click(".copy-product-open","查看产品库");
+  assert(openedProduct===null&&titleField().value==="copy jump unsaved","copy jump bypassed dirty guard");
+  window.confirm=()=>true;
+  await click(".copy-product-open","查看产品库");
+  assert(openedProduct==="own-copy-target","confirmed copy jump failed exact identity");
   // Actual product-box page, not a synthetic layout. Existing API is mocked
   // at the transport boundary; count requests and assert exact save revision.
   let reads=0,writes=0,publishCalls=0,dirtyState=false,savedBody;
@@ -795,6 +809,31 @@ try {
   await loaded(".workbench-save-bar","保存产品");
   assert(restoredGrid.dataset.workbenchView==="editor"&&getComputedStyle(restoredGrid.querySelector(".list-pane")).display==="none",
     "selection failed to restore editor preference");
+
+  // A copy result can be outside the first page. It must open by identity,
+  // and the one-shot location must not hijack subsequent filters or sorting.
+  const copiedProduct={...record,id:"own-copy-target",title:"Copied outside first page",
+    listing_fields:initialListingFields({...record.listing_fields,titles:{en:"Copied outside first page",es:"",pt:""}})};
+  const previousProductFetch=window.fetch;
+  window.fetch=(path,options)=>{
+    const url=new URL(path,location.href);
+    if(url.pathname==="/api/v1/products/own-copy-target")return Promise.resolve(Response.json(copiedProduct));
+    return previousProductFetch(path,options);
+  };
+  flushSync(()=>root.render(null));
+  flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+    React.createElement(OwnProductsPage,{onDirtyChange,onRegisterSave,onRequestLeave,
+      initialSelectedId:"own-copy-target",onInitialSelectionHandled:()=>{}}))));
+  await loaded(".workbench-save-bar","保存产品");
+  const copiedTitle=()=>document.querySelector(".detail-pane .listing-active-title textarea");
+  assert(copiedTitle()?.value==="Copied outside first page","off-page product identity not opened");
+  await loaded(".product-card-tile button","Edited fixture product");
+  flushSync(()=>document.querySelector('[aria-label="工作台视图"] input[value="split"]').click());
+  const sorting=[...document.querySelectorAll(".product-list-filters label")].find(n=>n.textContent.includes("排序")).querySelector("select");
+  input(sorting,"created_at_asc");
+  for(let i=0;i<100&&copiedTitle();i++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert(!copiedTitle(),"one-shot copied-product selection hijacked sorting");
+  window.fetch=previousProductFetch;
 
   // Production read-only source component: no truncation, no five-point cap,
   // independent copies, missing content hides the entire disclosure.

@@ -29,6 +29,8 @@ type CopyTaskInput struct {
 // Counts describe current slots, not the immutable source image plan:
 // image_count = pending + ready + failed (excluding source_missing) + unresolved.
 // ReviewCount remains the historical conversion review count.
+// MissingImageGroups counts current gallery/SKU groups without a main slot;
+// nil means no current product. Completed may lose ProductID if deleted.
 type CopyTaskStatus struct {
 	ID                 string     `json:"id"`
 	State              string     `json:"state"`
@@ -41,6 +43,7 @@ type CopyTaskStatus struct {
 	FailedImages       int        `json:"failed_images"`
 	UnresolvedImages   int        `json:"unresolved_images"`
 	ReviewCount        int        `json:"review_count"`
+	MissingImageGroups *int       `json:"missing_image_groups"`
 	UpdatedAt          time.Time  `json:"updated_at"`
 	FinishedAt         *time.Time `json:"finished_at,omitempty"`
 }
@@ -85,10 +88,18 @@ func (s *Service) GetCopyTask(ctx context.Context, owner, id string) (CopyTaskSt
  (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.state='ready'),
  (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.state='failed' AND r.copy_error_code<>'source_missing'),
  (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.copy_error_code='source_missing'),
- jsonb_array_length(t.review),t.updated_at,t.finished_at
+ jsonb_array_length(t.review),
+ (SELECT (SELECT count(*) FROM (
+  SELECT ''::text AS variant_key
+  UNION ALL SELECT v->>'variant_id' FROM jsonb_array_elements(
+   CASE WHEN jsonb_typeof(p.listing_fields->'variants')='array' THEN p.listing_fields->'variants' ELSE '[]'::jsonb END) v
+ ) g WHERE NOT EXISTS (SELECT 1 FROM app.media_refs r
+  WHERE r.owner_user_id=p.owner_user_id AND r.own_product_id=p.id AND r.variant_key=g.variant_key AND r.position=0))
+ FROM app.own_products p WHERE p.owner_user_id=t.owner_user_id AND p.id=t.product_id),
+ t.updated_at,t.finished_at
  FROM app.meli_copy_tasks t WHERE t.id=$1::uuid AND t.owner_user_id=$2::uuid`, id, owner).Scan(
 		&out.ID, &out.State, &out.ProductID, &out.ErrorCode, &out.PublicationBlocked,
-		&out.ImageCount, &out.PendingImages, &out.ReadyImages, &out.FailedImages, &out.UnresolvedImages, &out.ReviewCount, &out.UpdatedAt, &out.FinishedAt)
+		&out.ImageCount, &out.PendingImages, &out.ReadyImages, &out.FailedImages, &out.UnresolvedImages, &out.ReviewCount, &out.MissingImageGroups, &out.UpdatedAt, &out.FinishedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CopyTaskStatus{}, ErrCopyTaskNotFound
 	}

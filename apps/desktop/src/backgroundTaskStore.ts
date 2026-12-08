@@ -3,7 +3,7 @@ export type BackgroundTaskStatus = "running" | "queued" | "retry_wait" | "attent
 export type BackgroundTaskScope = { id: string; label: string; description: string; status: string; progress: number | null };
 export type BackgroundTaskSnapshot = {
   id: string; title: string; description: string; status: BackgroundTaskStatus;
-  progress: number | null; scopes: readonly BackgroundTaskScope[]; stale?: boolean;
+  progress: number | null; scopes: readonly BackgroundTaskScope[]; stale?: boolean; dismissible?: boolean;
 };
 export type BackgroundTaskView = { freshness: "loading" | "fresh" | "stale"; tasks: readonly BackgroundTaskSnapshot[] };
 export function createBackgroundTaskStore() {
@@ -17,7 +17,7 @@ export function createBackgroundTaskStore() {
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    publish(tasks: readonly BackgroundTaskSnapshot[], incompleteIds: readonly string[] = []) {
+    publish(tasks: readonly BackgroundTaskSnapshot[], incompleteIds: readonly string[] = [], freshness: "fresh" | "stale" = "fresh") {
       const incomplete = new Set(incompleteIds);
       const previous = new Map(snapshot.tasks.map(task => [task.id, task]));
       const next = tasks.filter(task => !incomplete.has(task.id));
@@ -32,8 +32,9 @@ export function createBackgroundTaskStore() {
         });
       }
       const copy = next.map(task => ({...task,scopes:task.scopes.map(scope=>({...scope}))}));
-      replace({freshness:"fresh",tasks:copy.sort((a,b)=>a.id.localeCompare(b.id))});
+      replace({freshness,tasks:copy.sort((a,b)=>a.id.localeCompare(b.id))});
     },
+    dismiss(id:string) { replace({...snapshot,tasks:snapshot.tasks.filter(task=>task.id!==id||!task.dismissible)}); },
     markStale() { replace({freshness:"stale",tasks:snapshot.tasks}); },
     clear() { replace({freshness:"loading",tasks:[]}); },
   };
@@ -42,7 +43,7 @@ export type BackgroundTaskStore = ReturnType<typeof createBackgroundTaskStore>;
 export type RunNotice = { id:string; kind:"success"|"error"|"warning"|"info"; title:string; description?:string };
 export type RunObservation = {
   id:string; members:readonly string[]; expectedMembers:number|null; active:boolean; attention:boolean;
-  label:string; attentionDescription?:string; terminal:Omit<RunNotice,"id">;
+  label:string; attentionDescription?:string; notifyInitialTerminal?:boolean; terminal:Omit<RunNotice,"id">;
 };
 export type RunNoticeState = {
   active: string[]; terminal: string[]; attention: string[];
@@ -96,7 +97,7 @@ export function createRunNoticeTracker(initial: Partial<RunNoticeState> = {}, no
       } else if(complete) {
         // First terminal history is silent. A persisted active ID is sufficient
         // only with current authoritative full membership, even after restart.
-        if(active.has(id)&&!terminal.has(id)) notices.push({id,...run.terminal});
+        if((active.has(id)||run.notifyInitialTerminal)&&!terminal.has(id)) notices.push({id,...run.terminal});
         remember(terminal,id);retire(id);
       } else if(active.has(id)) noteMissing(id,notices,run.label);
     }

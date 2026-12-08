@@ -17,8 +17,9 @@ type Editor = Pick<OwnProduct, "title" | "description" | "notes"> & { listing_fi
 const BLANK:Editor={title:"",description:"",notes:"",listing_fields:initialListingFields()};
 const count=(value:string)=>Array.from(value).length;
 
-export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onRequestLeave }: {
+export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onRequestLeave, initialSelectedId, onInitialSelectionHandled }: {
   onDirtyChange?: (dirty:boolean)=>void; onRegisterSave: WorkbenchSaveRegistration; onRequestLeave: WorkbenchLeaveRequest;
+  initialSelectedId?: string | null; onInitialSelectionHandled?: () => void;
 }) {
   const [query,setQuery]=useState("");
   const [queryDraft,setQueryDraft]=useState("");
@@ -34,6 +35,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   const [loading,setLoading]=useState(true);
   const [listError,setListError]=useState("");
   const [selected,setSelected]=useState<string|null>(null);
+  const pendingInitialSelection=useRef<string|null>(initialSelectedId??null);
   const [product,setProduct]=useState<OwnProduct|null>(null);
   const [detailError,setDetailError]=useState("");
   const [detailLoading,setDetailLoading]=useState(false);
@@ -44,6 +46,14 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   const workspaceRef=useRef<HTMLDivElement>(null);
   const saveAction=useRef<WorkbenchSaveAction>(async()=>false);
   const split=useWorkbenchSplit("una-seller:workbench-split:products");
+  useEffect(()=>{
+    if(!initialSelectedId)return;
+    setQuery("");setQueryDraft("");setDatePreset("all");setCustomFrom("");setCustomTo("");
+    pendingInitialSelection.current=initialSelectedId;
+    setSortOrder("created_at_desc");setOffset(0);setSelected(initialSelectedId);
+    split.revealDetail();
+    onInitialSelectionHandled?.();
+  },[initialSelectedId]);
   const dateRange=resolveOwnProductDateRange(datePreset,customFrom,customTo);
   const invalidCustomRange=datePreset==="custom"&&!!customFrom&&!!customTo&&customFrom>customTo;
   const dirty=!!product&&(fields.title!==product.title||fields.description!==product.description||fields.notes!==product.notes||
@@ -55,6 +65,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     const normalized=queryDraft.trim();
     if(normalized===query)return;
     const timer=window.setTimeout(()=>{
+       pendingInitialSelection.current=null;
        setQuery(normalized);
       setOffset(0);
     },280);
@@ -75,8 +86,13 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
       const previous=emptyProductPageFallback(offset,page.items.length,OWN_PRODUCT_PAGE_SIZE);
       if(previous!==null){setOffset(previous);return;}
       setItems(page.items);setHasMore(page.hasMore);
-      setSelected(prev=>page.items.some(p=>p.id===prev)?prev:null);
-    }).catch(e=>{if(!c.signal.aborted){setListError(e instanceof Error?e.message:"产品箱读取失败");setItems([]);setSelected(null);}})
+      const requested=pendingInitialSelection.current;
+      pendingInitialSelection.current=null;
+      if(requested)setSelected(requested);
+      else setSelected(prev=>page.items.some(p=>p.id===prev)?prev:null);
+    }).catch(e=>{if(!c.signal.aborted){setListError(e instanceof Error?e.message:"产品箱读取失败");setItems([]);
+      const requested=pendingInitialSelection.current;pendingInitialSelection.current=null;
+      setSelected(prev=>prev===requested?prev:null);}})
       .finally(()=>{if(!c.signal.aborted)setLoading(false);});
     return ()=>c.abort();
   },[query,offset,reload,dateRange.createdFrom,dateRange.createdTo,sortOrder,invalidCustomRange]);
@@ -95,7 +111,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
 
   const changeSelection=(id:string)=>{
     if(id===selected){split.revealDetail();return;}
-    onRequestLeave(()=>{setSelected(id);split.revealDetail();},dirty);
+    onRequestLeave(()=>{pendingInitialSelection.current=null;setSelected(id);split.revealDetail();},dirty);
   };
   const refresh=()=>{
     onRequestLeave(()=>setReload(n=>n+1),dirty);
@@ -150,7 +166,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
         </label>
         <div className="product-list-filters">
           <label>加入产品库时间
-            <select value={datePreset} disabled={dirty} onChange={e=>{setDatePreset(e.target.value as OwnProductDatePreset);setOffset(0);}}>
+            <select value={datePreset} disabled={dirty} onChange={e=>{pendingInitialSelection.current=null;setDatePreset(e.target.value as OwnProductDatePreset);setOffset(0);}}>
               <option value="all">全部时间</option>
               <option value="today">今天</option>
               <option value="7d">近7天</option>
@@ -159,14 +175,14 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
             </select>
           </label>
           <label>排序
-            <select value={sortOrder} disabled={dirty} onChange={e=>{setSortOrder(e.target.value as OwnProductSort);setOffset(0);}}>
+            <select value={sortOrder} disabled={dirty} onChange={e=>{pendingInitialSelection.current=null;setSortOrder(e.target.value as OwnProductSort);setOffset(0);}}>
               <option value="created_at_desc">最新加入</option>
               <option value="created_at_asc">最早加入</option>
             </select>
           </label>
           {datePreset==="custom"&&<div className="product-date-range">
-            <label>开始日期<input type="date" value={customFrom} disabled={dirty} onChange={e=>{setCustomFrom(e.target.value);setOffset(0);}}/></label>
-            <label>结束日期<input type="date" value={customTo} disabled={dirty} onChange={e=>{setCustomTo(e.target.value);setOffset(0);}}/></label>
+            <label>开始日期<input type="date" value={customFrom} disabled={dirty} onChange={e=>{pendingInitialSelection.current=null;setCustomFrom(e.target.value);setOffset(0);}}/></label>
+            <label>结束日期<input type="date" value={customTo} disabled={dirty} onChange={e=>{pendingInitialSelection.current=null;setCustomTo(e.target.value);setOffset(0);}}/></label>
           </div>}
         </div>
         <div className="list-meta"><span>{loading?"读取中…":listError?"读取失败":"已整理产品"}</span><span>{items.length} 件（当前页）</span></div>
@@ -186,8 +202,8 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
           </article>)}
         </div>}
       {(items.length>0||offset>0)&&<div className="list-footer"><span>第 {Math.floor(offset/OWN_PRODUCT_PAGE_SIZE)+1} 页</span>
-        <div className="page-actions"><button disabled={loading||offset===0||dirty} onClick={()=>setOffset(Math.max(0,offset-OWN_PRODUCT_PAGE_SIZE))}>上一页</button>
-          <button disabled={loading||!hasMore||dirty} onClick={()=>setOffset(offset+OWN_PRODUCT_PAGE_SIZE)}>下一页</button></div></div>}
+        <div className="page-actions"><button disabled={loading||offset===0||dirty} onClick={()=>{pendingInitialSelection.current=null;setOffset(Math.max(0,offset-OWN_PRODUCT_PAGE_SIZE));}}>上一页</button>
+          <button disabled={loading||!hasMore||dirty} onClick={()=>{pendingInitialSelection.current=null;setOffset(offset+OWN_PRODUCT_PAGE_SIZE);}}>下一页</button></div></div>}
     </section>
     <WorkbenchSplitter containerRef={workspaceRef} ratio={split.ratio} onRatioChange={split.update} onCommit={split.commit} />
     <section className="detail-pane" aria-label="产品箱编辑详情">

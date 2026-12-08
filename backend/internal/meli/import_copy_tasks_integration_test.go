@@ -207,8 +207,31 @@ func TestWB06CopyTaskAtomicInsert(t *testing.T) {
 	s.cfg.CopyTasksEnabled = true
 	status, err := s.GetCopyTask(ctx, owner, third.ID)
 	if err != nil || status.ImageCount != len(missing.Images) ||
-		status.UnresolvedImages != 1 || status.FailedImages != 0 || status.PendingImages != len(missing.Images)-1 {
+		status.UnresolvedImages != 1 || status.FailedImages != 0 || status.PendingImages != len(missing.Images)-1 ||
+		status.MissingImageGroups == nil || *status.MissingImageGroups != 0 {
 		t.Fatalf("current slot count contract: %+v %v", status, err)
+	}
+	// Current group evidence must distinguish absent slots from failed slots.
+	if _, err := db.Exec(ctx, `DELETE FROM app.media_refs WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid AND variant_key <> ''`, owner, product3); err != nil {
+		t.Fatal(err)
+	}
+	status, err = s.GetCopyTask(ctx, owner, third.ID)
+	if err != nil || status.MissingImageGroups == nil || *status.MissingImageGroups != 2 || status.ImageCount != 1 || status.UnresolvedImages != 1 {
+		t.Fatalf("absent SKU image groups not reported: %+v %v", status, err)
+	}
+	if _, err := db.Exec(ctx, `DELETE FROM app.media_refs WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid`, owner, product3); err != nil {
+		t.Fatal(err)
+	}
+	status, err = s.GetCopyTask(ctx, owner, third.ID)
+	if err != nil || status.MissingImageGroups == nil || *status.MissingImageGroups != 3 || status.ImageCount != 0 {
+		t.Fatalf("empty image groups not reported: %+v %v", status, err)
+	}
+	if _, err := s.CancelCopyTask(ctx, owner, first.ID); !errors.Is(err, ErrCopyTaskTerminal) {
+		t.Fatalf("cancel after committed insertion: %v", err)
+	}
+	status, err = s.GetCopyTask(ctx, owner, first.ID)
+	if err != nil || status.State != "completed" || status.ProductID == nil || *status.ProductID != product {
+		t.Fatalf("terminal cancel corrupted completed product: %+v %v", status, err)
 	}
 	// A replay must survive near-expiry and removal of the source store.
 	if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET access_token_expires_at=clock_timestamp()+interval '60 seconds' WHERE id=$1::uuid", store); err != nil {

@@ -3,6 +3,8 @@ import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState 
 import { publishedCardImageFallbackUrl, publishedCardImageUrl, securePictureUrl } from "./publishedImageSource";
 import { expandedRowEnd, galleryColumns } from "./publishedGalleryLayout";
 import PublishedListingEditor from "./PublishedListingEditor";
+import CopyToOwnProductAction from "./CopyToOwnProductAction";
+import type { CopyTaskStore } from "./copyTaskStore";
 import "./publishedListings.css";
 
 export type Attribute = { id: string; name?: string; value_name?: string | null };
@@ -29,7 +31,7 @@ export type Listing = {
 };
 type Group = { key: string; familyId?: string; members: Listing[] };
 export type PublishedViewMode = "family" | "listing";
-type Props = { mode: PublishedViewMode; onModeChange: (mode: PublishedViewMode) => void; selectionDisabled?: boolean; items: Listing[]; selectedId: string; onSelect: (id: string) => void; site: string; logistic: string; store: string; allowDiscard: () => boolean; onDirtyChange: (dirty: boolean) => void };
+type Props = { mode: PublishedViewMode; onModeChange: (mode: PublishedViewMode) => void; selectionDisabled?: boolean; copyDisabled?: boolean; items: Listing[]; selectedId: string; onSelect: (id: string) => void; site: string; logistic: string; store: string; storeLabel?: string; copyTaskStore?: CopyTaskStore; onOpenOwnProduct?: (id:string, guard:()=>boolean)=>void; allowDiscard: () => boolean; onDirtyChange: (dirty: boolean) => void };
 type SkuRow = { key: string; sku?: string; name: string; pictures: Picture[]; stock?: number | null; fromItem: Listing };
 
 function getFamily(item: Listing): { key: string; id?: string } {
@@ -149,7 +151,7 @@ function CardImage({ url, fallbackUrl, className = "" }: { url?: string; fallbac
   </span>;
 }
 
-export default function PublishedListingView({ items, selectedId, onSelect, mode, onModeChange, selectionDisabled, site, logistic, store, allowDiscard, onDirtyChange }: Props) {
+export default function PublishedListingView({ items, selectedId, onSelect, mode, onModeChange, selectionDisabled, copyDisabled, site, logistic, store, storeLabel, copyTaskStore, onOpenOwnProduct, allowDiscard, onDirtyChange }: Props) {
   const [search, setSearch] = useState("");
   const [expandedKey, setExpandedKey] = useState("");
   const [variantKey, setVariantKey] = useState("");
@@ -288,7 +290,11 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
       </section>
       {active && selected && <aside className="published-detail-wrap" ref={detailRef} aria-label="商品详情">
         <div className="published-detail-toolbar"><strong>商品详情</strong>
-          <button type="button" aria-label="关闭商品详情" onClick={closeDetail}>关闭 <Icon name="close" size={14}/></button></div>
+          <div className="published-detail-actions">{copyTaskStore&&onOpenOwnProduct&&<CopyToOwnProductAction key={store+":"+site+":"+logistic+":"+selected.id} taskStore={copyTaskStore}
+            selection={{store_id:store,site_id:site,logistic_type:logistic,item_id:selected.id}}
+            sourceTitle={selected.title||selected.family_name||selected.id} storeLabel={storeLabel??store}
+            disabled={!!copyDisabled} onOpenProduct={id=>onOpenOwnProduct(id,allowDiscard)}/>}
+          <button type="button" aria-label="关闭商品详情" onClick={closeDetail}>关闭 <Icon name="close" size={14}/></button></div></div>
         <Detail key={selected.id + ":" + site} group={active} selected={selected} site={site} logistic={logistic} store={store}
           familyMode={mode === "family"} onDirtyChange={onDirtyChange}/>
       </aside>}
