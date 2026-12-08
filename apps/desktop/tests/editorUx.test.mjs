@@ -486,6 +486,8 @@ test("copy task recovery is account-scoped, idempotent and survives app restart"
     assert.equal(afterRestart.observe(complete,begun.entry.request_id),true);
     assert.equal(afterRestart.activeEntries().length,1);
     assert.equal(afterRestart.getEntries().find(entry=>entry.request_id===begun.entry.request_id).product_id,"own-product-1");
+    assert.equal(afterRestart.observe({...complete,product_id:null,updated_at:"2026-12-08T04:01:10Z"},begun.entry.request_id),false);
+    assert.equal(afterRestart.getEntries().find(entry=>entry.request_id===begun.entry.request_id).product_id,"own-product-1");
     const imagesDone={...complete,pending_images:0,ready_images:3,updated_at:"2026-12-08T04:01:30Z"};
     assert.equal(afterRestart.observe(imagesDone,begun.entry.request_id),true);
     assert.equal(afterRestart.activeEntries().length,0);
