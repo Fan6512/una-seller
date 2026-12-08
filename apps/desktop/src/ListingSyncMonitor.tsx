@@ -257,23 +257,27 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           const copy=entry.last_status;
           if(!entry.task_id||!copy)continue;
           const label=entry.source_title||("刊登 "+entry.item_id);
-          const copyActive=copyTaskActive(copy.state)||copy.state==="needs_review";
-          const attention=copy.state==="needs_review"||copy.state==="failed";
+          const missingProductIdentity=copy.state==="completed"&&!copy.product_id;
+          const copyActive=copyTaskActive(copy.state)||copy.state==="needs_review"||missingProductIdentity;
+          const attention=copy.state==="needs_review"||copy.state==="failed"||missingProductIdentity;
           const counts=copyTaskObservation(copy).imageCounts;
           const imageSummary=counts
             ? "图片就绪 "+counts.ready+"/"+counts.total+" · 待处理 "+counts.pending+" · 失败 "+counts.failed+" · 来源缺失 "+counts.unresolved
             : copy.product_id?"图片状态待核实":"商品资料尚未入库，图片统计暂不可用";
-          const detail=copy.state==="needs_review"||copy.state==="failed"
-            ? copyErrorLabel(copy.error_code??"")
-            : imageSummary;
+          const detail=missingProductIdentity?"入库结果缺少产品编号，请用原请求编号恢复并核实":
+            copy.state==="needs_review"||copy.state==="failed"
+              ? copyErrorLabel(copy.error_code??"")
+              : imageSummary;
           observations.push({
             id:"copy:"+copy.id,members:[copy.id],expectedMembers:1,active:copyActive,attention,label:"商品复制 · "+label,
             attentionDescription:detail,
-            terminal:copy.state==="completed"
+            terminal:copy.state==="completed"&&copy.product_id
               ? {kind:"success",title:"商品已复制到产品库",description:label+" · 独立副本已入库，尚未刊登"}
-              : copy.state==="failed"
-                ? {kind:"error",title:"商品复制失败",description:label+" · "+detail}
-                : {kind:"info",title:"商品复制已取消",description:label},
+              : copy.state==="completed"
+                ? {kind:"warning",title:"商品入库结果待核实",description:label+" · "+detail}
+                : copy.state==="failed"
+                  ? {kind:"error",title:"商品复制失败",description:label+" · "+detail}
+                  : {kind:"info",title:"商品复制已取消",description:label},
           });
           if(copyActive) islandTasks.push({
             id:"copy:"+copy.id,title:"商品复制 · "+label,
