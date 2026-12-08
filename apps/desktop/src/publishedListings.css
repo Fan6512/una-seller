@@ -235,3 +235,5 @@
   .published-detail-actions { flex-wrap:wrap; }
   .copy-product-confirm { right:-4px; }
 }
+
+.copy-product-source-id { display:block; margin-top:5px; color:var(--ui-muted); font-size:10px; font-variant-numeric:tabular-nums; }
