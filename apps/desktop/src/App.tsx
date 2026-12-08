@@ -389,7 +389,8 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     }
     action();
   };
-  const openOwnProduct = (id:string) => requestLeave(() => {
+  const openOwnProduct = (id:string, guard:()=>boolean) => requestLeave(() => {
+    if(!guard())return;
     setSettings(false);setSection("collections");setWorkspaceTab("products");setInitialOwnProductId(id);
   });
   const finishPendingLeave = () => {
