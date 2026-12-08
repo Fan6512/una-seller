@@ -79,6 +79,7 @@ export function createCopyTaskStore(accountId: string) {
   let entries = readEntries(accountId);
   let statuses: Record<string,CopyTaskStatus> = {};
   let stale = new Set<string>();
+  let persistenceDirty = false;
   let snapshot: CopyTaskSnapshot = {entries,statuses,staleTaskIds:[]};
   const listeners = new Set<() => void>();
   function publish() {
@@ -87,8 +88,14 @@ export function createCopyTaskStore(accountId: string) {
     listeners.forEach(listener=>listener());
   }
   function persist(next: CopyTaskEntry[]) {
-    try { window.localStorage.setItem(storageKey(accountId),JSON.stringify(compactEntries(next))); return true; }
-    catch { return false; }
+    try {
+      window.localStorage.setItem(storageKey(accountId),JSON.stringify(compactEntries(next)));
+      persistenceDirty = false;
+      return true;
+    } catch {
+      persistenceDirty = true;
+      return false;
+    }
   }
   function replace(next: CopyTaskEntry[], requirePersistence = false) {
     const saved = persist(next);
@@ -122,7 +129,7 @@ export function createCopyTaskStore(accountId: string) {
       const changed=current.task_id!==status.id||current.state!==status.state||
         current.product_id!==status.product_id||JSON.stringify(current.last_status)!==JSON.stringify(status);
       const wasStale=stale.delete(status.id);
-      if(!changed&&!wasStale)return true;
+      if(!changed&&!wasStale&&!persistenceDirty)return true;
       const next = entries.map((entry,i)=>i===index?{
         ...entry,task_id:status.id,state:status.state,product_id:status.product_id,
         last_status:status,updated_at:status.updated_at,
