@@ -73,7 +73,17 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
   const slots=useMemo(()=>current?imageGroup(current,groupKey):[],[current,groupKey]);
   // Only shape/length is used by the shared wall in managed mode; no URL enters a product field.
   const placeholders=useMemo<CollectionImage[]>(()=>slots.map((_,i)=>({url:"",type:i===0?"main":"additional"})),[slots]);
-  const assets=useMemo(()=>Array.from(new Set(current?.slots.flatMap(s=>s.state==="ready"&&s.asset_id?[s.asset_id]:[])??[])),[current]);
+  const assets=useMemo(()=>{
+    const found=new Map<string,CopyImageSlot>();
+    for(const slot of current?.slots??[])if(slot.state==="ready"&&slot.asset_id&&!found.has(slot.asset_id))found.set(slot.asset_id,slot);
+    return found;
+  },[current]);
+  const chosenAsset=assets.get(asset);
+  const assetLabel=(slot:CopyImageSlot)=>{
+    const index=groups.findIndex(v=>v.variant_id===slot.variant_key);
+    return (slot.variant_key?(groups[index]?.seller_sku||"SKU "+(index+1)):"商品图")+" · 第 "+(slot.position+1)+" 张";
+  };
+  const reviewItems=Array.isArray(current?.source_review)?current.source_review:[];
   const blocked=disabled||loading||!current;
   const alive=useRef(true);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
@@ -105,19 +115,35 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
           renderPicture:(index,label,large)=>slots[index]?<AssetPicture key={slots[index].asset_id??slots[index].position} slot={slots[index]} label={label} large={large} epoch={epoch}/>:null,
           onReorder:(from,to)=>{const order=slots.map(s=>s.position);const [chosen]=order.splice(from,1);if(chosen===undefined)return;order.splice(to,0,chosen);setGroupPositions(order);},
           onRemove:index=>setGroupPositions(slots.filter((_,i)=>i!==index).map(s=>s.position)),
-          renderActions:index=>slots[index]?.can_retry&&<button type="button" disabled={blocked}
-            onClick={()=>void edit({expected_revision:current.revision,action:"retry",variant_key:groupKey,position:slots[index].position})}>重试此图</button>,
+          renderActions:index=><>
+            {slots[index]?.can_retry&&<button type="button" disabled={blocked}
+              onClick={()=>void edit({expected_revision:current.revision,action:"retry",variant_key:groupKey,position:slots[index].position})}>重试此图</button>}
+            {chosenAsset&&slots[index]?.asset_id!==asset&&<button type="button" disabled={blocked}
+              aria-label={"替换第 "+(index+1)+" 张图片"} onClick={()=>{
+                if(!window.confirm("确认使用所选资产替换此图？原资产不会删除。"))return;
+                void edit(imageGroupEdit(current,groupKey,slots.map((s,i)=>i===index?{asset_id:asset}:{position:s.position})));
+              }}>替换此图</button>}
+          </>,
         }}
-        extraAction={assets.length>0&&<><select aria-label="选择已有图片资产" value={asset} onChange={e=>setAsset(e.target.value)} disabled={blocked}>
+        extraAction={assets.size>0&&<><select aria-label="选择已有图片资产" value={chosenAsset?asset:""} onChange={e=>setAsset(e.target.value)} disabled={blocked}>
           <option value="">选择已有图片</option>
-          {assets.map((id,i)=><option key={id} value={id}>已就绪图片 {i+1}</option>)}
-        </select><button type="button" disabled={blocked||!assets.includes(asset)||slots.length>=(groupKey?30:60)}
-          onClick={()=>{if(!current||!assets.includes(asset))return;void edit(imageGroupEdit(current,groupKey,[...slots.map(s=>({position:s.position})),{asset_id:asset}]));}}>添加已有图片</button></>}
+          {Array.from(assets).map(([id,slot])=><option key={id} value={id}>{assetLabel(slot)}</option>)}
+        </select><button type="button" disabled={blocked||!chosenAsset||slots.length>=(groupKey?30:60)}
+          onClick={()=>{if(!current||!chosenAsset)return;void edit(imageGroupEdit(current,groupKey,[...slots.map(s=>({position:s.position})),{asset_id:asset}]));}}>添加已有图片</button></>}
+        extraPanel={chosenAsset&&<div className="listing-gallery-toolbar"><div className="listing-gallery-thumb" style={{width:64}}>
+          <AssetPicture key={asset} slot={chosenAsset} label="所选图片资产" large={false} epoch={epoch}/>
+        </div><span>{assetLabel(chosenAsset)}</span></div>}
       />
       {dirtyHint(disabled,busy)}
       {pending&&<p role="status">图片正在后台处理</p>}
       <p role="status">{current.local_ready?"本地资料已就绪":"本地资料待补全"}{current.publication_blocked?" · 官方刊登仍受保护":""}</p>
       {!current.local_ready&&current.reasons.length>0&&<p>{current.reasons.map(imageReasonLabel).join(" · ")}</p>}
+      {!current.review_confirmed&&reviewItems.length>0&&<details className="listing-fields-note"><summary>查看来源资料核实项</summary>
+        <ul>{reviewItems.map((item,index)=><li key={index}>{JSON.stringify(item)}</li>)}</ul>
+        <button type="button" disabled={blocked} onClick={()=>{
+          if(window.confirm("确认已核实上述来源资料？此操作不会解除必填字段、图片或官方刊登限制。"))
+            void edit({expected_revision:current.revision,action:"confirm_review",variant_key:""});
+        }}>确认已核实</button></details>}
     </>}
   </>;
 }

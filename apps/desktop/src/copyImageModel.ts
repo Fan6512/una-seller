@@ -10,7 +10,8 @@ export type CopyImageState={
 export type CopyImageSelection={position:number}|{asset_id:string};
 export type CopyImageEdit=
   |{expected_revision:number;action:"set_group";variant_key:string;slots:CopyImageSelection[]}
-  |{expected_revision:number;action:"retry";variant_key:string;position:number};
+  |{expected_revision:number;action:"retry";variant_key:string;position:number}
+  |{expected_revision:number;action:"confirm_review";variant_key:""};
 export function validateCopyImageState(input:unknown):CopyImageState{
   const value=input as CopyImageState;
   if(!value||!Number.isSafeInteger(value.revision)||value.revision<1||

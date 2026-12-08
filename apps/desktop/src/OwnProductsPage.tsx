@@ -4,6 +4,7 @@ import CopyImageWall from "./CopyImageWall";
 import { authLifetime } from "./auth";
 import { editCopyImages } from "./ownProducts";
 import type { CopyImageEdit, CopyImageState } from "./copyImageModel";
+import type { CopyTaskStore } from "./copyTaskStore";
 import { initialListingFields,listingTextCount,preferredTitle,validateListingFields,type ListingFields } from "./listingFields";
 import { formatMoney } from "./collections";
 import { getOwnProduct, getOwnProductPage, updateOwnProduct, OWN_PRODUCT_PAGE_SIZE, ProductRequestError, type OwnProduct, type OwnProductSummary } from "./ownProducts";
@@ -21,9 +22,9 @@ type Editor = Pick<OwnProduct, "title" | "description" | "notes"> & { listing_fi
 const BLANK:Editor={title:"",description:"",notes:"",listing_fields:initialListingFields()};
 const count=(value:string)=>Array.from(value).length;
 
-export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onRequestLeave, initialSelectedId, onInitialSelectionHandled }: {
+export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onRequestLeave, initialSelectedId, onInitialSelectionHandled, copyTaskStore }: {
   onDirtyChange?: (dirty:boolean)=>void; onRegisterSave: WorkbenchSaveRegistration; onRequestLeave: WorkbenchLeaveRequest;
-  initialSelectedId?: string | null; onInitialSelectionHandled?: () => void;
+  initialSelectedId?: string | null; onInitialSelectionHandled?: () => void; copyTaskStore?:CopyTaskStore;
 }) {
   const [query,setQuery]=useState("");
   const [queryDraft,setQueryDraft]=useState("");
@@ -170,7 +171,11 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
         setUnknown(true);setStatus("图片编辑结果待核实，请重新加载商品后继续。");
       }
       throw e;
-    }finally{mutation.current=false;setImageBusy(false);}
+    }finally{
+      if(!lifetime.aborted)for(const entry of copyTaskStore?.getEntries()??[])
+        if(entry.product_id===id&&entry.task_id)copyTaskStore?.markStale(entry.task_id);
+      mutation.current=false;setImageBusy(false);
+    }
   };
   saveAction.current=save;
   useEffect(()=>{
@@ -275,7 +280,8 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
             <WorkbenchSaveBar status={unknown?"保存状态待核实":dirty?"有未保存修改":"已保存"}
               label="保存产品" saving={saving} disabled={!dirty||!valid||unknown||imageBusy} onSave={()=>void save()}/>
           </div>
-          <ProductPublication key={product.id+":"+product.revision} product={product} disabled={dirty||saving||unknown||imageBusy} />
+          {product.managed_copy_images?<p className="listing-fields-note">官方刊登暂未开放</p>:
+            <ProductPublication key={product.id+":"+product.revision} product={product} disabled={dirty||saving||unknown||imageBusy} />}
           <p className="listing-fields-note">来源图片、原价格及原始规格始终保留在源快照中；上方编辑区修改的是你自己的产品数据。</p>
         </div>}
     </section>

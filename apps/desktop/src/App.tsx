@@ -669,7 +669,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
           <button type="button" role="tab" aria-selected={workspaceTab==="products"} onClick={()=>requestLeave(()=>{setChecked(new Set());setWorkspaceTab("products");})}>产品箱</button>
         </div>
         {workspaceTab==="products"
-          ? <OwnProductsPage onDirtyChange={updateOwnDirty} onRegisterSave={registerOwnSave} onRequestLeave={requestLeave}
+          ? <OwnProductsPage onDirtyChange={updateOwnDirty} onRegisterSave={registerOwnSave} onRequestLeave={requestLeave} copyTaskStore={copyTasks}
               initialSelectedId={initialOwnProductId} onInitialSelectionHandled={()=>setInitialOwnProductId(null)} />
           : workspaceTab==="groups"
             ? <ProductGroupsPage onDirtyChange={updateGroupDirty} onRegisterSave={registerGroupSave} onRequestLeave={requestLeave} />

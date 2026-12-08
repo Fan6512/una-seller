@@ -149,6 +149,9 @@ func TestCopyImageEditorCommitted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !p.ManagedCopyImages {
+		t.Fatal("completed copy must expose managed image authority")
+	}
 	if _, err := store.UpdateOwnProduct(ctx, owner, product, collections.OwnProductEdit{
 		Title: p.Title, Description: p.Description, Notes: "unrelated edit", ExpectedRevision: p.Revision,
 	}); err != nil {

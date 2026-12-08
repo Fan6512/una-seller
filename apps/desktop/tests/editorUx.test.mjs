@@ -653,6 +653,10 @@ test("explicit repeat copy keeps previous products and recovers the same new UUI
     assert.equal(final.getEntry("store-a","MLM","remote","MLM123").product_id,"product-b");
     assert.equal(final.getEntries().find(e=>e.request_id===original.request_id).product_id,"product-a");
     assert.equal(final.begin(selection,"Stale confirmation",original.request_id).created,false);
+    final.markStale("task-b");
+    assert.ok(final.activeEntries().some(e=>e.task_id==="task-b"));
+    assert.equal(final.observe({...complete,id:"task-b",product_id:"product-b",pending_images:0,ready_images:1},next.entry.request_id),true);
+    assert.equal(final.activeEntries().some(e=>e.task_id==="task-b"),false);
     assert.equal(final.begin(selection,"Third copy",next.entry.request_id).created,true);
   }finally{
     if(previous===undefined)delete globalThis.window;
