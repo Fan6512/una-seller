@@ -29,7 +29,7 @@ function validStatus(value: unknown): value is CopyTaskStatus {
     typeof v.publication_blocked === "boolean" &&
     [v.image_count,v.pending_images,v.ready_images,v.failed_images,v.unresolved_images,v.review_count]
       .every(n => Number.isSafeInteger(n) && n >= 0) &&
-    typeof v.updated_at === "string";
+    typeof v.updated_at === "string" && Number.isFinite(Date.parse(v.updated_at));
 }
 function validEntry(value: unknown): value is CopyTaskEntry {
   if (!value || typeof value !== "object") return false;
@@ -108,6 +108,8 @@ export function createCopyTaskStore(accountId: string) {
       const index = entries.findIndex(entry => requestId ? entry.request_id===requestId : entry.task_id===status.id);
       if (index<0) return false;
       const current=entries[index]!;
+      if(current.task_id&&current.task_id!==status.id)return false;
+      if(current.last_status&&Date.parse(status.updated_at)<Date.parse(current.last_status.updated_at))return false;
       const changed=current.task_id!==status.id||current.state!==status.state||
         current.product_id!==status.product_id||JSON.stringify(current.last_status)!==JSON.stringify(status);
       const wasStale=stale.delete(status.id);
