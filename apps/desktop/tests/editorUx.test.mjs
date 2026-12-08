@@ -436,8 +436,7 @@ test("copy status distinguishes durable product creation from current image evid
     review_count:3,updated_at:"2026-12-08T04:00:00Z"};
   assert.deepEqual(copyTaskObservation(task),{active:false,productId:"product",
     imageCounts:{total:5,pending:1,ready:2,failed:1,unresolved:1}});
-  assert.deepEqual(copyTaskObservation({...task,state:"running"}),{active:true,productId:null,
-    imageCounts:{total:5,pending:1,ready:2,failed:1,unresolved:1}});
+  assert.deepEqual(copyTaskObservation({...task,state:"running"}),{active:true,productId:null,imageCounts:null});
   assert.equal(copyTaskObservation({...task,product_id:null}).productId,null);
   assert.equal(copyTaskObservation({...task,image_count:4}).imageCounts,null);
   assert.equal(copyTaskObservation({...task,unresolved_images:-1,image_count:3}).imageCounts,null);
