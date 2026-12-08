@@ -468,6 +468,7 @@ export function listingAccessDenied(error: unknown) {
 // that interprets 202 as unknown. The caller owns request_id across retries.
 function copyTaskError(code: string, status: number): string {
   if (code === "product copy disabled") return "商品复制暂未启用";
+  if (code === "copy task already terminal") return "复制任务已结束，正在核实最终状态";
   if (status === 409) return "复制请求或来源授权发生冲突，请核对原请求和店铺授权";
   if (status === 404) return "复制任务或来源店铺不存在，或无权访问";
   if (status === 400) return "复制商品选择无效";
