@@ -9,6 +9,24 @@ import type { WorkbenchLeaveRequest, WorkbenchSaveRegistration, WorkbenchSaveAct
 type DraftFields = Pick<WorkingDraftInput, "title" | "description" | "notes"> & {listing_fields: ListingFields};
 type LoadState = "loading" | "ready" | "error";
 const charCount = (value: string) => Array.from(value).length;
+function sameDraftValue(a:unknown,b:unknown):boolean {
+  if(typeof a==="number"&&!Number.isFinite(a))a=null;
+  if(typeof b==="number"&&!Number.isFinite(b))b=null;
+  if(a===b)return true;
+  if(typeof a!=="object"||a===null||typeof b!=="object"||b===null)return false;
+  if(Array.isArray(a)||Array.isArray(b)){
+    if(!Array.isArray(a)||!Array.isArray(b)||a.length!==b.length)return false;
+    for(let i=0;i<a.length;i++)if(!sameDraftValue(a[i]??null,b[i]??null))return false;
+    return true;
+  }
+  const left=a as Record<string,unknown>,right=b as Record<string,unknown>;
+  const leftKeys=Object.keys(left).filter(key=>left[key]!==undefined);
+  const rightKeys=Object.keys(right).filter(key=>right[key]!==undefined);
+  if(leftKeys.length!==rightKeys.length)return false;
+  for(const key of leftKeys)
+    if(!Object.prototype.hasOwnProperty.call(right,key)||!sameDraftValue(left[key],right[key]))return false;
+  return true;
+}
 
 export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDescription, sourceProduct, onDirtyChange, onRegisterSave, onRequestLeave, locked }: {
   collectionId: string; sourceTitle: string; sourceDescription: string | null;
@@ -62,9 +80,12 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
   // The GET effect owns its request; this cleanup also cancels any active PUT.
   useEffect(() => () => active.current?.abort(), []);
 
-  const setDirty=(next:boolean)=>{dirtyRef.current=next;setDirtyState(next);};
-  const isDraftDirty=(next:DraftFields)=>!saved||next.title!==saved.title||next.description!==saved.description||
-    next.notes!==saved.notes||JSON.stringify(next.listing_fields)!==JSON.stringify(saved.listing_fields);
+  const setDirty=useCallback((next:boolean)=>{
+    if(dirtyRef.current===next)return;
+    dirtyRef.current=next;setDirtyState(next);
+  },[]);
+  const isDraftDirty=useCallback((next:DraftFields)=>!saved||next.title!==saved.title||next.description!==saved.description||
+    next.notes!==saved.notes||!sameDraftValue(next.listing_fields,saved.listing_fields),[saved]);
   const dirty=dirtyRef.current||dirtyState;
   // Only edited text is unsaved: an untouched source copy is not an obstacle.
   useLayoutEffect(() => {
@@ -88,11 +109,11 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
     const next={...fieldsRef.current,title:preferredTitle(listing_fields.titles),listing_fields};
     fieldsRef.current=next;setTouched(true);
     if(meta?.deferParentRender){
-      if(!dirtyRef.current){dirtyRef.current=true;setDirtyState(true);}
+      setDirty(isDraftDirty(next));
       return;
     }
     setFields(next);setDirty(isDraftDirty(next));
-  },[saved]);
+  },[isDraftDirty,setDirty]);
 
   const refreshDraft = () => {
     onRequestLeave(() => setReload(n => n + 1), touched && dirty);
