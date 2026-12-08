@@ -31,7 +31,7 @@ export type Listing = {
 };
 type Group = { key: string; familyId?: string; members: Listing[] };
 export type PublishedViewMode = "family" | "listing";
-type Props = { mode: PublishedViewMode; onModeChange: (mode: PublishedViewMode) => void; selectionDisabled?: boolean; copyDisabled?: boolean; items: Listing[]; selectedId: string; onSelect: (id: string) => void; site: string; logistic: string; store: string; storeLabel?: string; copyTaskStore?: CopyTaskStore; onOpenOwnProduct?: (id:string)=>void; allowDiscard: () => boolean; onDirtyChange: (dirty: boolean) => void };
+type Props = { mode: PublishedViewMode; onModeChange: (mode: PublishedViewMode) => void; selectionDisabled?: boolean; copyDisabled?: boolean; items: Listing[]; selectedId: string; onSelect: (id: string) => void; site: string; logistic: string; store: string; storeLabel?: string; copyTaskStore?: CopyTaskStore; onOpenOwnProduct?: (id:string, guard:()=>boolean)=>void; allowDiscard: () => boolean; onDirtyChange: (dirty: boolean) => void };
 type SkuRow = { key: string; sku?: string; name: string; pictures: Picture[]; stock?: number | null; fromItem: Listing };
 
 function getFamily(item: Listing): { key: string; id?: string } {
@@ -293,7 +293,7 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
           <div className="published-detail-actions">{copyTaskStore&&onOpenOwnProduct&&<CopyToOwnProductAction key={store+":"+site+":"+logistic+":"+selected.id} taskStore={copyTaskStore}
             selection={{store_id:store,site_id:site,logistic_type:logistic,item_id:selected.id}}
             sourceTitle={selected.title||selected.family_name||selected.id} storeLabel={storeLabel??store}
-            disabled={!!copyDisabled} onOpenProduct={onOpenOwnProduct}/>}
+            disabled={!!copyDisabled} onOpenProduct={id=>onOpenOwnProduct(id,allowDiscard)}/>}
           <button type="button" aria-label="关闭商品详情" onClick={closeDetail}>关闭 <Icon name="close" size={14}/></button></div></div>
         <Detail key={selected.id + ":" + site} group={active} selected={selected} site={site} logistic={logistic} store={store}
           familyMode={mode === "family"} onDirtyChange={onDirtyChange}/>
