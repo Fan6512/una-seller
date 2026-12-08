@@ -132,6 +132,14 @@ const MemoVariantMainFields=memo(function MemoVariantMainFields({variant,index,d
       </button>
     </div>
   </div>;
+},(previous,next)=>{
+  const a=previous.variant,b=next.variant;
+  return previous.index===next.index&&previous.disabled===next.disabled&&
+    previous.purchasePlaceholder===next.purchasePlaceholder&&previous.imageExpanded===next.imageExpanded&&
+    previous.updateVariant===next.updateVariant&&previous.onToggleImages===next.onToggleImages&&
+    a.seller_sku===b.seller_sku&&a.price===b.price&&a.currency===b.currency&&
+    a.purchase_cost_cny===b.purchase_cost_cny&&a.target_net_proceeds_usd===b.target_net_proceeds_usd&&
+    a.pricing===b.pricing&&a.available_quantity===b.available_quantity&&a.image_urls===b.image_urls;
 });
 type Props={value:ListingFields;onChange:(next:ListingFields)=>void;disabled?:boolean;aiProduct?:AICopyProduct;aiSaved?:Partial<ListingFields>};
 export default function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:Props) {
