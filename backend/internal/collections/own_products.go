@@ -32,6 +32,8 @@ type OwnProduct struct {
 	Revision        int64         `json:"revision"`
 	CreatedAt       time.Time     `json:"created_at"`
 	UpdatedAt       time.Time     `json:"updated_at"`
+
+	ManagedCopyImages bool `json:"managed_copy_images"`
 }
 
 type OwnProductSummary struct {
@@ -80,11 +82,12 @@ func (s *Store) GetOwnProduct(ctx context.Context, owner, id string) (OwnProduct
 	var p OwnProduct
 	var bullets, images, variants, listingJSON []byte
 	err := s.DB.QueryRow(ctx, `SELECT id::text,source_product_id::text,source_platform,source_site,source_url,source_title,
-    title,description,notes,price::text,currency,category,bullet_points,images,variants,revision,created_at,updated_at,listing_fields
+    title,description,notes,price::text,currency,category,bullet_points,images,variants,revision,created_at,updated_at,listing_fields,
+    EXISTS(SELECT 1 FROM app.meli_copy_tasks t WHERE t.owner_user_id=$2::uuid AND t.product_id=$1::uuid AND t.state='completed')
     FROM app.own_products WHERE id=$1::uuid AND owner_user_id=$2::uuid`, id, owner).
 		Scan(&p.ID, &p.SourceProductID, &p.SourcePlatform, &p.SourceSite, &p.SourceURL, &p.SourceTitle,
 			&p.Title, &p.Description, &p.Notes, &p.Price, &p.Currency, &p.Category, &bullets, &images, &variants,
-			&p.Revision, &p.CreatedAt, &p.UpdatedAt, &listingJSON)
+			&p.Revision, &p.CreatedAt, &p.UpdatedAt, &listingJSON, &p.ManagedCopyImages)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OwnProduct{}, ErrNotFound
 	}

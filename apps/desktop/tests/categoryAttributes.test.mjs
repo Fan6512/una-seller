@@ -21,6 +21,7 @@ import { createCopyTaskStore } from "/src/copyTaskStore.ts";
 import { initialListingFields, validateListingFields } from "/src/listingFields.ts";
 import { setSiteTitleMode } from "/src/titleModePreference.ts";
 import OwnProductsPage from "/src/OwnProductsPage.tsx";
+import { getAssetSignedRead } from "/src/ownProducts.ts";
 import SourceProductMaterials from "/src/SourceProductMaterials.tsx";
 import ListingGalleryWall from "/src/ListingGalleryWall.tsx";
 import "/src/styles.css";
@@ -835,6 +836,121 @@ try {
   assert(!copiedTitle(),"one-shot copied-product selection hijacked sorting");
   window.fetch=previousProductFetch;
 
+  // Exercise the production OwnProductsPage + CopyImageWall with transport-only
+  // fixtures. Check real button state, PUT body, readback, and recovery.
+  const assetA="6cbe41df-69cb-4594-9bad-a5473aa1a5fb",assetB="6cbe41df-69cb-4594-9bad-a5473aa1a5fc";
+  const managedId="own-managed";
+  let managedRecord={...record,id:managedId,title:"Managed copy",managed_copy_images:true,revision:7,
+    listing_fields:initialListingFields({...record.listing_fields,titles:{en:"Managed copy",es:"",pt:""}})};
+  const ready=(position,id)=>({variant_key:"",position,state:"ready",asset_id:id,error_code:"",attempts:1,can_retry:false});
+  const failed={variant_key:"",position:1,state:"failed",asset_id:null,error_code:"download_retry",attempts:2,can_retry:true};
+  let imageSlots=[ready(0,assetA),failed,{...ready(0,assetB),variant_key:"sku-fixture"}];
+  let imageMode="bad-request",imageWrites=[],imageReads=0,detailReads=0,signTokens=[],staleMarks=[],resolveImageWrite;
+  const imageResponse=()=>({revision:managedRecord.revision,slots:imageSlots,source_review:[],review_confirmed:true,
+    local_ready:false,publication_blocked:true,reasons:["images_not_ready"]});
+  const beforeManagedFetch=window.fetch;
+  window.fetch=(path,options)=>{
+    const url=new URL(path,location.href);
+    if(url.pathname==="/api/v1/products")return Promise.resolve(Response.json({items:[managedRecord]}));
+    if(url.pathname==="/api/v1/products/"+managedId){detailReads++;return Promise.resolve(Response.json(managedRecord));}
+    if(url.pathname.endsWith("/signed-read")){
+      signTokens.push(options.headers.Authorization);
+      return Promise.resolve(options.headers.Authorization==="Bearer fixture-renewed"
+        ?Response.json({url:"https://asset-preview.invalid/original.png",expires_in_seconds:60})
+        :Response.json({error:"expired"},{status:401}));
+    }
+    if(url.pathname==="/api/v1/products/"+managedId+"/copy-images"){
+      if(options.method==="GET"){imageReads++;return Promise.resolve(Response.json(imageResponse()));}
+      const body=JSON.parse(options.body);imageWrites.push(body);
+      if(imageMode==="bad-request")return Promise.resolve(Response.json({error:"该图片已重试"},{status:400}));
+      if(imageMode==="conflict"){
+        managedRecord={...managedRecord,revision:managedRecord.revision+1};
+        return Promise.resolve(Response.json({error:"商品版本已变化"},{status:409}));
+      }
+      if(imageMode==="success"){
+        return new Promise(resolve=>{resolveImageWrite=()=>{
+          managedRecord={...managedRecord,revision:managedRecord.revision+1};
+          imageSlots=imageSlots.map(s=>s===failed?{...s,state:"pending",error_code:"",attempts:0,can_retry:false}:s);
+          resolve(Response.json(imageResponse()));
+        };});
+      }
+      if(imageMode==="mismatch"){
+        managedRecord={...managedRecord,revision:managedRecord.revision+1};
+        const result=imageResponse();
+        managedRecord={...managedRecord,revision:managedRecord.revision+1};
+        return Promise.resolve(Response.json(result));
+      }
+      throw Error("unexpected managed image write");
+    }
+    return beforeManagedFetch(path,options);
+  };
+  const signed=await getAssetSignedRead(assetA,new AbortController().signal);
+  assert(signed==="https://asset-preview.invalid/original.png"&&signTokens.join(",")==="Bearer fixture,Bearer fixture-renewed","signed-read did not refresh expired auth once");
+  const imageTaskStore={getEntries:()=>[{product_id:managedId,task_id:"managed-task"},{product_id:"other",task_id:"other-task"}],
+    markStale:id=>staleMarks.push(id)};
+  flushSync(()=>root.render(null));
+  flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+    React.createElement(OwnProductsPage,{onDirtyChange,onRegisterSave,onRequestLeave,copyTaskStore:imageTaskStore}))));
+  await click(".product-card-tile button","Managed copy");
+  await click('[role="tab"]',"图片管理");
+  const retryButton=()=>[...document.querySelectorAll("button")].find(n=>n.textContent==="重试此图");
+  await loaded("button","重试此图");
+  const waitFor=async(predicate,label)=>{
+    for(let i=0;i<120;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,12));}
+    throw Error("Managed image fixture timeout: "+label);
+  };
+  await waitFor(()=>retryButton()&&!retryButton().disabled,"initial actionable retry");
+  const assetSelect=document.querySelector('[aria-label="选择已有图片资产"]');
+  assert(assetSelect&&[...assetSelect.options].some(o=>o.value===assetB)&&![...assetSelect.options].some(o=>o.value===assetA),
+    "asset picker exposed already occupied same-group asset");
+  const managedNotes=()=>[...document.querySelectorAll("label")].find(n=>n.textContent.includes("内部整理备注"))?.querySelector("textarea");
+  input(managedNotes(),"unsaved notes");
+  assert(retryButton().disabled,"dirty ordinary draft did not block image write");
+  flushSync(()=>retryButton().click());
+  assert(imageWrites.length===0,"disabled image action wrote");
+  input(managedNotes(),managedRecord.notes);
+  await waitFor(()=>retryButton()&&!retryButton().disabled,"clean draft");
+  const beforeReject=detailReads;
+  await click("button","重试此图");
+  await loaded('[role="alert"]',"该图片已重试");
+  await waitFor(()=>retryButton()&&!retryButton().disabled,"400 unlocked editor");
+  assert(imageWrites.length===1&&detailReads===beforeReject&&!managedNotes()?.disabled&&!document.body.textContent.includes("图片编辑结果待核实"),
+    "400 incorrectly entered unknown or performed readback");
+  imageMode="conflict";
+  await click("button","重试此图");
+  await loaded('[role="alert"]',"商品版本已变化");
+  await waitFor(()=>!retryButton(),"conflict stale slots blocked");
+  assert(!managedNotes()?.disabled&&!document.body.textContent.includes("图片编辑结果待核实"),"409 locked ordinary draft as unknown");
+  const beforeConflictReload=detailReads;
+  await click(".detail-toolbar button","重新加载");
+  await waitFor(()=>detailReads>beforeConflictReload&&
+    [...document.querySelectorAll('[role="tab"]')].some(n=>n.textContent.includes("基础与类目属性")&&n.getAttribute("aria-selected")==="true"),
+    "conflict detail remounted");
+  await click('[role="tab"]',"图片管理");
+  await waitFor(()=>retryButton()&&!retryButton().disabled,"reload after conflict");
+  imageMode="success";
+  const beforeSuccess=detailReads;
+  await click("button","重试此图");
+  await waitFor(()=>typeof resolveImageWrite==="function","PUT pending");
+  assert(imageWrites.at(-1).expected_revision===8&&imageWrites.at(-1).action==="retry"&&imageWrites.at(-1).position===1,
+    "retry used stale CAS or wrong coordinate");
+  assert(retryButton().disabled&&managedNotes()?.disabled,"in-flight image write did not block both editors");
+  flushSync(()=>retryButton().click());
+  assert(imageWrites.length===3,"in-flight action submitted twice");
+  resolveImageWrite();
+  await waitFor(()=>managedNotes()&&!managedNotes().disabled&&!retryButton()&&detailReads>beforeSuccess,"verified successful readback");
+  assert(staleMarks.length===3&&staleMarks.every(id=>id==="managed-task"),"image write did not refresh exact task");
+  imageMode="mismatch";
+  const remove=()=>document.querySelector('[aria-label="删除第 1 张图片"]');
+  await waitFor(()=>remove()&&!remove().disabled,"post-save gallery available");
+  flushSync(()=>remove().click());
+  await loaded('[role="alert"]',"图片编辑结果待核实");
+  assert(imageWrites.at(-1).expected_revision===9&&managedNotes()?.disabled,"readback revision mismatch did not lock editor");
+  await click(".detail-toolbar button","重新加载");
+  await waitFor(()=>managedNotes()&&!managedNotes().disabled,"explicit reload clears unknown");
+  assert(imageReads>=4&&imageWrites.length===4,"managed write/read sequence was not exercised");
+  window.fetch=beforeManagedFetch;
+
   // Production read-only source component: no truncation, no five-point cap,
   // independent copies, missing content hides the entire disclosure.
   const raw="Original description\n"+"Long source text ".repeat(1600);
@@ -931,7 +1047,7 @@ test("listing editor keeps official CBT data with partial translations and expli
       },
       load(id) {
         if (id === "\0cbt-fixture.js") return fixture;
-        if (id === "\0cbt-auth") return 'const lifetime = new AbortController().signal; export const authLifetime = () => lifetime; export const getAccessToken = async () => "fixture"; export const rejectSession = () => {};';
+        if (id === "\0cbt-auth") return 'const lifetime = new AbortController().signal; export const authLifetime = () => lifetime; export const getAccessToken = async (force = false) => force ? "fixture-renewed" : "fixture"; export const rejectSession = () => {};';
       },
       configureServer(server) {
         server.middlewares.use(async (req, res, next) => {

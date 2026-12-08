@@ -1482,7 +1482,9 @@ test("WB-06D single listing copy binds the selected source, durable task and pro
   assert.match(view,/item_id:selected\.id/);
   assert.match(view,/taskStore=\{copyTaskStore\}/);
   assert.match(view,/onOpenProduct=\{id=>onOpenOwnProduct\(id,allowDiscard\)\}/);
-  assert.match(action,/taskStore\.begin\(selection,sourceTitle\)/);
+  assert.match(action,/taskStore\.begin\(selection,sourceTitle,againFrom\)/);
+  assert.match(action,/setConfirmAgain\(entry\.request_id\)/);
+  assert.match(action,/确认创建新副本/);
   assert.match(action,/startCopyTask\(copyTaskPayload\(current!\),AbortSignal\.any\(\[lifetime,AbortSignal\.timeout\(12_000\)\]\)\)/);
   assert.match(action,/taskStore\.requestStatus\(current\.request_id/);
   assert.match(action,/onOpenProduct\(productId\)/);
@@ -1505,4 +1507,25 @@ test("WB-06D copy-task polling survives an unavailable legacy listing-sync feed"
   assert.match(monitor,/listingFailed\|\|copyIncomplete\.length>0\s*\? 5_000/);
   assert.match(monitor,/missingProductIdentity=copy\.state==="completed"&&!copy\.product_id/);
   assert.match(monitor,/title:"商品入库结果待核实"/);
+});
+
+test("WB-06D managed image wall uses saved revision, owner-scoped asset reads and existing gallery gestures",()=>{
+  const products=read("src/OwnProductsPage.tsx");
+  const editor=read("src/ListingFieldsEditor.tsx");
+  const wall=read("src/CopyImageWall.tsx");
+  const gallery=read("src/ListingGalleryWall.tsx");
+  const api=read("src/ownProducts.ts");
+  assert.match(products,/product\.managed_copy_images\?active=><CopyImageWall/);
+  assert.match(products,/edit\.expected_revision!==product\.revision/);
+  assert.match(products,/next\.revision!==result\.revision/);
+  assert.match(products,/copyTaskStore\?\.markStale\(entry\.task_id\)/);
+  assert.match(products,/官方刊登暂未开放/);
+  assert.match(editor,/renderManagedImages\?renderManagedImages\(activeTab==="images"\)/);
+  assert.match(wall,/action:"retry",variant_key:groupKey,position:slots\[index\]\.position/);
+  assert.match(wall,/imageGroupEdit\(current,groupKey/);
+  assert.match(wall,/getAssetSignedRead\(slot\.asset_id!/);
+  assert.match(gallery,/if\(managed\)\{managed\.onReorder\(from,to\);return;\}/);
+  assert.match(api,/\/copy-images/);
+  assert.match(api,/\/signed-read/);
+  assert.doesNotMatch(wall,/startCopyTask|confirmPublication|image_urls:/);
 });

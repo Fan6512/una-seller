@@ -149,7 +149,15 @@ func copyImageReadiness(f ListingFields, slots []CopyImageSlot, reviewConfirmed 
 		reasons = append(reasons, "sku_price_or_stock_missing")
 	}
 	imagesReady := true
+	seenAssets := map[[2]string]bool{}
 	for _, slot := range slots {
+		if slot.AssetID != nil {
+			key := [2]string{slot.VariantKey, strings.ToLower(*slot.AssetID)}
+			if seenAssets[key] {
+				imagesReady = false
+			}
+			seenAssets[key] = true
+		}
 		next, ok := groups[slot.VariantKey]
 		if !ok || slot.Position != next || slot.State != "ready" || slot.AssetID == nil || !ValidUserID(*slot.AssetID) {
 			imagesReady = false
@@ -311,17 +319,23 @@ func setCopyImageGroup(ctx context.Context, tx pgx.Tx, owner, product, variant s
 		return err
 	}
 	seen, unchanged := map[int]bool{}, map[int]bool{}
+	seenAssets := map[string]bool{}
 	for i, choice := range desired {
+		asset := strings.ToLower(choice.AssetID)
 		if (choice.Position == nil) == (choice.AssetID == "") {
 			return ErrCopyImageEditInvalid
 		}
 		if choice.Position != nil {
 			pos := *choice.Position
-			if _, ok := old[pos]; !ok || seen[pos] {
+			slot, ok := old[pos]
+			if !ok || seen[pos] {
 				return ErrCopyImageEditInvalid
 			}
 			seen[pos] = true
 			unchanged[i] = pos == i
+			if slot.asset != nil {
+				asset = strings.ToLower(*slot.asset)
+			}
 		} else {
 			if !ValidUserID(choice.AssetID) {
 				return ErrCopyImageEditInvalid
@@ -333,6 +347,14 @@ func setCopyImageGroup(ctx context.Context, tx pgx.Tx, owner, product, variant s
 			if !owns {
 				return ErrCopyImageEditInvalid
 			}
+		}
+		// Only the requested group must be unique. Other SKU groups may
+		// independently reference the same immutable asset.
+		if asset != "" {
+			if seenAssets[asset] {
+				return ErrCopyImageEditInvalid
+			}
+			seenAssets[asset] = true
 		}
 	}
 	// Delete only affected coordinates, then insert moved/new slots. A moved

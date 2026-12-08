@@ -624,3 +624,74 @@ test("copy status requests serialize same-timestamp image readback; terminal att
     else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
   }
 });
+
+test("explicit repeat copy keeps previous products and recovers the same new UUID",()=>{
+  const previous=globalThis.window;
+  const values=new Map();
+  Object.defineProperty(globalThis,"window",{configurable:true,value:{localStorage:{
+    getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value),
+  }}});
+  try {
+    const selection={store_id:"store-a",site_id:"MLM",logistic_type:"remote",item_id:"MLM123"};
+    const first=createCopyTaskStore("account-a");
+    const original=first.begin(selection,"Original").entry;
+    const complete={id:"task-a",state:"completed",product_id:"product-a",publication_blocked:true,
+      image_count:1,pending_images:1,ready_images:0,failed_images:0,unresolved_images:0,
+      missing_image_groups:0,review_count:0,updated_at:"2026-12-08T04:00:00Z"};
+    assert.equal(first.observe(complete,original.request_id),true);
+    assert.equal(first.begin(selection,"Original").created,false);
+    const next=first.begin(selection,"Copy",original.request_id);
+    assert.equal(next.created,true);
+    assert.notEqual(next.entry.request_id,original.request_id);
+    assert.equal(first.begin(selection,"Copy",original.request_id).entry.request_id,next.entry.request_id);
+    const restarted=createCopyTaskStore("account-a");
+    assert.equal(restarted.getEntry("store-a","MLM","remote","MLM123").request_id,next.entry.request_id);
+    assert.equal(restarted.begin(selection,"Copy",original.request_id).created,false);
+    assert.equal(restarted.observe({...complete,id:"task-b",product_id:"product-b",pending_images:0,ready_images:1},next.entry.request_id),true);
+    assert.equal(restarted.observe({...complete,pending_images:0,ready_images:1,updated_at:"2026-12-08T04:02:00Z"},original.request_id),true);
+    const final=createCopyTaskStore("account-a");
+    assert.equal(final.getEntry("store-a","MLM","remote","MLM123").product_id,"product-b");
+    assert.equal(final.getEntries().find(e=>e.request_id===original.request_id).product_id,"product-a");
+    assert.equal(final.begin(selection,"Stale confirmation",original.request_id).created,false);
+    final.markStale("task-b");
+    assert.ok(final.activeEntries().some(e=>e.task_id==="task-b"));
+    assert.equal(final.observe({...complete,id:"task-b",product_id:"product-b",pending_images:0,ready_images:1},next.entry.request_id),true);
+    assert.equal(final.activeEntries().some(e=>e.task_id==="task-b"),false);
+    assert.equal(final.begin(selection,"Third copy",next.entry.request_id).created,true);
+  }finally{
+    if(previous===undefined)delete globalThis.window;
+    else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
+  }
+});
+
+test("managed copy image edits use current slot coordinates and verified asset ids only",async()=>{
+  const {validateCopyImageState,imageGroup,imageGroupEdit,imageReasonLabel}=await import("../src/copyImageModel.ts");
+  const state=validateCopyImageState({revision:7,source_review:[],review_confirmed:false,local_ready:false,publication_blocked:true,
+    reasons:["copy_missing","invalid_fields"],slots:[
+      {variant_key:"",position:0,state:"pending",asset_id:null,error_code:"",attempts:0,can_retry:false},
+      {variant_key:"",position:1,state:"failed",asset_id:null,error_code:"source_missing",attempts:0,can_retry:false},
+      {variant_key:"sku1",position:0,state:"ready",asset_id:"asset-1",error_code:"",attempts:0,can_retry:false}
+    ]});
+  assert.equal(imageGroup(state,"").length,2);
+  assert.deepEqual(imageGroupEdit(state,"",[{position:1},{position:0},{asset_id:"asset-1"}]),
+    {expected_revision:7,action:"set_group",variant_key:"",slots:[{position:1},{position:0},{asset_id:"asset-1"}]});
+  assert.throws(()=>imageGroupEdit(state,"",[{position:0},{position:0}]));
+  assert.throws(()=>imageGroupEdit(state,"",[{asset_id:"https://example.invalid/signed"}]));
+  assert.throws(()=>validateCopyImageState({...state,slots:[...state.slots,state.slots[0]]}));
+  assert.notEqual(imageReasonLabel("copy_missing"),imageReasonLabel("invalid_fields"));
+});
+
+test("managed groups reject retained and newly selected duplicate assets but permit cross-group reuse and repair",async()=>{
+  const {imageGroupEdit,uniqueImagePositions}=await import("../src/copyImageModel.ts");
+  const make=(variant_key,position,asset_id)=>({variant_key,position,asset_id,state:asset_id?"ready":"failed",error_code:"",attempts:0,can_retry:false});
+  const state={revision:4,slots:[make("",0,"asset-a"),make("",1,null),make("sku",0,"asset-a"),make("sku",1,"asset-b")]};
+  assert.throws(()=>imageGroupEdit(state,"",[{position:0},{asset_id:"asset-a"}]),/不能重复/);
+  assert.throws(()=>imageGroupEdit(state,"",[{asset_id:"asset-b"},{asset_id:"asset-b"}]),/不能重复/);
+  assert.deepEqual(imageGroupEdit(state,"",[{position:0},{asset_id:"asset-b"}]).slots,[{position:0},{asset_id:"asset-b"}]);
+  assert.deepEqual(imageGroupEdit(state,"sku",[{position:0},{position:1}]).slots,[{position:0},{position:1}]);
+  const duplicate={...state,slots:[...state.slots,make("",2,"asset-a"),make("",3,"asset-a")]};
+  assert.throws(()=>imageGroupEdit(duplicate,"",[{position:0},{position:2}]),/不能重复/);
+  const positions=uniqueImagePositions(duplicate.slots.filter(s=>s.variant_key===""));
+  assert.deepEqual(positions,[0,1]);
+  assert.deepEqual(imageGroupEdit(duplicate,"",positions.map(position=>({position}))).slots,[{position:0},{position:1}]);
+});

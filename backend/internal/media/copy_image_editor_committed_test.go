@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"slices"
 	"testing"
@@ -41,6 +44,18 @@ func TestCopyImageEditorCommitted(t *testing.T) {
 	asset, err := assets.SaveOriginal(ctx, owner, bytes.NewReader(data))
 	if err != nil {
 		t.Fatal(err)
+	}
+	// A distinct valid original lets the test distinguish slot order from
+	// byte-level deduplication without changing the worker fixture.
+	var distinct bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.Set(0, 0, color.RGBA{R: 123, A: 255})
+	if err := png.Encode(&distinct, img); err != nil {
+		t.Fatal(err)
+	}
+	secondAsset, err := assets.SaveOriginal(ctx, owner, &distinct)
+	if err != nil || secondAsset == asset {
+		t.Fatal("distinct asset fixture:", err)
 	}
 	otherAsset, err := assets.SaveOriginal(ctx, other, bytes.NewReader(data))
 	if err != nil || asset == otherAsset {
@@ -149,6 +164,9 @@ func TestCopyImageEditorCommitted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !p.ManagedCopyImages {
+		t.Fatal("completed copy must expose managed image authority")
+	}
 	if _, err := store.UpdateOwnProduct(ctx, owner, product, collections.OwnProductEdit{
 		Title: p.Title, Description: p.Description, Notes: "unrelated edit", ExpectedRevision: p.Revision,
 	}); err != nil {
@@ -182,17 +200,34 @@ func TestCopyImageEditorCommitted(t *testing.T) {
 	if err := w.finish(ctx, third, &asset, "", false); err != nil {
 		t.Fatal(err)
 	}
-	// Reorder and delete the unresolved slot; original source review stays
-	// immutable and repeat Apply cannot resurrect a removed coordinate.
+	// Different source URLs may resolve to identical bytes. Do not silently
+	// delete worker results; refuse duplicate desired groups and allow repair.
 	current = read()
-	out = edit(group(current.Revision, "", keep(2), keep(0), keep(1)))
-	if len(out.Slots) != 3 || slot(out, "", 0).AssetID == nil || out.LocalReady {
-		t.Fatal("reorder/delete or missing variant readiness invalid")
+	for _, choices := range [][]collections.CopyImageSelection{
+		{keep(2), keep(0)},
+		{keep(0), replace(asset)},
+		{replace(asset), replace(asset)},
+	} {
+		if _, err := store.EditCopyImages(ctx, owner, product, group(current.Revision, "", choices...)); !errors.Is(err, collections.ErrCopyImageEditInvalid) {
+			t.Fatal("duplicate desired asset accepted:", err)
+		}
+		if got := read(); got.Revision != current.Revision || len(got.Slots) != len(current.Slots) {
+			t.Fatal("duplicate rejection changed product or slots")
+		}
+	}
+	if !slices.Contains(current.Reasons, "images_not_ready") {
+		t.Fatal("duplicate worker results must not be locally ready")
+	}
+	// Keep one of the identical originals, add a distinct asset, reorder
+	// and remove the unresolved slot. Repeat Apply must not resurrect it.
+	out = edit(group(current.Revision, "", replace(secondAsset), keep(2)))
+	if len(out.Slots) != 2 || *slot(out, "", 0).AssetID != secondAsset || *slot(out, "", 1).AssetID != asset || out.LocalReady {
+		t.Fatal("deduplicate/reorder/delete or missing variant readiness invalid")
 	}
 	if err := migrations.Apply(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	if len(read().Slots) != 3 {
+	if len(read().Slots) != 2 {
 		t.Fatal("repeat migration resurrected deleted unresolved slot")
 	}
 	out = edit(group(read().Revision, variant, replace(asset)))
@@ -234,7 +269,7 @@ func TestCopyImageEditorCommitted(t *testing.T) {
 		t.Fatal("removed SKU accepted stale image")
 	}
 	current = read()
-	if current.LocalReady || current.ReviewConfirmed || len(current.Slots) != 3 || !slices.Contains(current.Reasons, "images_not_ready") {
+	if current.LocalReady || current.ReviewConfirmed || len(current.Slots) != 2 || !slices.Contains(current.Reasons, "images_not_ready") {
 		t.Fatalf("SKU membership/readiness not recomputed: %+v", current)
 	}
 	out = edit(group(current.Revision, nextVariant, replace(asset)))
@@ -242,7 +277,7 @@ func TestCopyImageEditorCommitted(t *testing.T) {
 	if !out.LocalReady || !out.PublicationBlocked {
 		t.Fatalf("replacement SKU readiness: %+v", out)
 	}
-	out = edit(group(out.Revision, "", keep(1), keep(2)))
+	out = edit(group(out.Revision, "", keep(1)))
 	if !out.LocalReady {
 		t.Fatal("removing optional image invalidated valid gallery")
 	}
@@ -251,7 +286,7 @@ func TestCopyImageEditorCommitted(t *testing.T) {
 		t.Fatal("empty gallery considered ready")
 	}
 	var count int
-	if err := db.QueryRow(ctx, "SELECT count(*) FROM app.media_assets WHERE owner_user_id=$1::uuid", owner).Scan(&count); err != nil || count != 1 {
+	if err := db.QueryRow(ctx, "SELECT count(*) FROM app.media_assets WHERE owner_user_id=$1::uuid", owner).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("editing deleted or duplicated immutable asset: %d %v", count, err)
 	}
 	if _, err := w.claim(ctx); !errors.Is(err, pgx.ErrNoRows) {
