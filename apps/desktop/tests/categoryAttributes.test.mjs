@@ -1345,6 +1345,32 @@ window.skuFixture={
   openProduct:()=>flushSync(()=>q('[aria-label="打开产品箱商品 SKU fixture"]').click()),
   openTab:()=>measure(()=>click('[role="tab"]',"SKU 变体")),
   state:()=>({reads,writes,publishCalls,dirty,savedBody,original:variants,production:import.meta.env.PROD}),
+  scrollGeometry:async()=>{
+    const pane=q(".detail-pane"),cards=[...pane.querySelectorAll(".listing-variant-card")];
+    check(cards.length===size&&pane.clientHeight>0,"SKU scroll fixture missing");
+    const measureHeight=()=>({height:pane.scrollHeight,client:pane.clientHeight,top:pane.scrollTop});
+    const read=async()=>{
+      pane.scrollTop=0;await frame();const top=measureHeight();
+      pane.scrollTop=Math.round((top.height-top.client)/2);await frame();const middle=measureHeight();
+      pane.scrollTop=pane.scrollHeight;await frame();const bottom=measureHeight();
+      const bounds=pane.getBoundingClientRect(),last=cards.at(-1).getBoundingClientRect();
+      const lastReachable=last.bottom<=bounds.bottom+2&&last.bottom>=bounds.top;
+      pane.scrollTop=0;await frame();const restored=measureHeight();
+      return {top,middle,bottom,restored,lastReachable};
+    };
+    const visibility=cards.map(card=>getComputedStyle(card).contentVisibility);
+    const natural=await read();
+    const styles=cards.map(card=>[card.style.contentVisibility,card.style.containIntrinsicSize]);
+    try{
+      cards.forEach(card=>{card.style.contentVisibility="visible";card.style.containIntrinsicSize="none";});
+      await frame();
+      const visible=await read();
+      return {size,visibility:[...new Set(visibility)],natural,visible};
+    }finally{
+      cards.forEach((card,i)=>{card.style.contentVisibility=styles[i][0];card.style.containIntrinsicSize=styles[i][1];});
+      pane.scrollTop=0;await frame();
+    }
+  },
   layout:async(width,ratio)=>{
     const grid=q(".workspace"),pane=q(".detail-pane"),list=q(".list-pane"),splitter=q(".workspace-splitter");
     grid.style.width=width+"px";
@@ -1732,14 +1758,32 @@ for(const production of [false,true])test(production?
         assert.equal(await evaluate("window.skuFixture.state().production"),production,"incorrect paired runtime mode");
         await evaluate("window.skuFixture.openProduct()");
         await until(()=>evaluate("window.skuFixture.count()==="+size+"&&!!document.querySelector('select[aria-label=\"变体 "+size+" Color\"]')"),12000,"paired SKU rules missing "+size+" "+impl);
-        // Compare first SKU-tab reveal with and without offscreen content skipping.
-        // The old-style baseline explicitly restores the pre-optimization CSS.
-        if(production&&size===100&&impl==="baseline")
-          await evaluate("document.querySelectorAll('.listing-variant-card').forEach(card=>{card.style.contentVisibility='visible';card.style.containIntrinsicSize='0px';})");
+        // Both implementations now share exact natural card heights.
         const tabOpen=await evaluate("window.skuFixture.openTab()");
         if(production&&size===100)tabOpenSamples[impl].push(tabOpen);
         const geometry=await evaluate("window.skuFixture.layout(1000,70)");
         assert.equal(geometry.overflowCount,0);
+        // Independent functional regression, excluded from the timing samples.
+        // Measure default vs explicitly visible on the same card layout, not
+        // against the old editor's different geometry.
+        if(impl==="optimized"){
+          for(const [width,ratio] of [[1320,30],[1000,70]]){
+            await evaluate("window.skuFixture.layout("+width+","+ratio+")");
+            const g=await evaluate("window.skuFixture.scrollGeometry()");
+            console.log("DS06C_SCROLL_GEOMETRY "+JSON.stringify({production,width,ratio,...g}));
+            assert.deepEqual(g.visibility,["visible"],"SKU cards must not use estimated offscreen height");
+            const expected=g.visible.top.height;
+            assert.ok(expected>g.visible.top.client,"SKU fixture is not scrollable");
+            for(const run of [g.natural,g.visible]){
+              for(const phase of ["top","middle","bottom","restored"])
+                assert.ok(Math.abs(run[phase].height-expected)<=1,"SKU scroll height changed at "+phase+": "+JSON.stringify(g));
+              assert.ok(Math.abs(run.middle.top-Math.round((expected-run.middle.client)/2))<=1,"SKU middle anchor shifted");
+              assert.ok(Math.abs(run.bottom.top-(expected-run.bottom.client))<=1,"SKU bottom was not reachable");
+              assert.ok(run.lastReachable,"last SKU is not reachable at bottom");
+              assert.equal(run.restored.top,0,"SKU scroll could not return to top");
+            }
+          }
+        }
         // Warm every measured path once; warm-up is excluded from all statistics.
         await benchmarkSingleRowTyping();
         await evaluate("window.skuFixture.benchmarkTrial(36)");
@@ -1802,11 +1846,12 @@ for(const production of [false,true])test(production?
         specSearch:{baseline:report(searchMeasurements.baseline,["specSearch"]).specSearch,
           optimized:report(searchMeasurements.optimized,["specSearch"]).specSearch}
       };
-      console.log((production?"DS06C_PROD_PAIRED_21 ":"DS06C_PAIRED_21 ")+JSON.stringify({size,baseline:paired[size].baseline,optimized:paired[size].optimized,specSearch:paired[size].specSearch}));
+      console.log((production?"DS06C_PROD_PAIRED_21 ":"DS06C_DEV_INSTRUMENTED_RAW_21 ")+JSON.stringify({size,comparativeTimingValid:production,baseline:paired[size].baseline,optimized:paired[size].optimized,specSearch:paired[size].specSearch}));
     }
     if(production){
       const tabMedian=values=>{const sorted=values.slice().sort((a,b)=>a-b),middle=Math.floor(sorted.length/2);return sorted.length%2?sorted[middle]:(sorted[middle-1]+sorted[middle])/2;};
-      console.log("DS06C_TAB_OPEN_100_ABBA "+JSON.stringify({
+      console.log("DS06C_TAB_OPEN_100_EXPLORATORY "+JSON.stringify({
+        comparableForAcceptance:false,reason:"two samples per implementation only",
         baseline:tabOpenSamples.baseline,optimized:tabOpenSamples.optimized,
         baselineFrameMedian:tabMedian(tabOpenSamples.baseline.map(x=>x.frameMs)),
         optimizedFrameMedian:tabMedian(tabOpenSamples.optimized.map(x=>x.frameMs)),
@@ -1829,17 +1874,13 @@ for(const production of [false,true])test(production?
         assert.ok(item.pass,"DS-06C production performance regression: "+JSON.stringify(item));
       return;
     }
-    const devObservations=[];
-    for(const size of [10,20,50,100])for(const action of ["open","select","preview","apply","sequencePreview","singleRowEdit","singleRowTyping","specSearch"]){
-      const b=action==="specSearch"?paired[size].specSearch.baseline:paired[size].baseline[action];
-      const o=action==="specSearch"?paired[size].specSearch.optimized:paired[size].optimized[action];
-      for(const metric of ["commitMs","reactMs"]){
-        const baseline=b[metric].median,optimized=o[metric].median;
-        const limit=ds06cMedianLimit(baseline);
-        devObservations.push({size,action,metric,baseline,optimized,limit,withinAllowance:optimized<=limit});
-      }
-    }
-    console.log("DS06C_DEV_MEDIAN_DIAGNOSTIC "+JSON.stringify(devObservations));
+    // Only the optimized development entry has per-row Profiler boundaries.
+    // Raw timing output is useful for debugging, but not a valid A/B comparison.
+    // Do not report regression ratios, tolerance verdicts, or acceptance from it.
+    console.log("DS06C_DEV_PROBE_SCOPE "+JSON.stringify({
+      comparativeTimingValid:false,reason:"optimized-only row profiler boundaries",
+      acceptedEvidence:"target-row commit identity and functional assertions only"
+    }));
   }finally{
     socket?.close();
     if(browser&&browser.exitCode===null){

@@ -336,12 +336,10 @@
 
 /* Keep each variant's controls visible inside a narrow detail pane. */
 .listing-variant-list { display: grid; gap: 12px; min-width: 0; }
-/* Preserve the full editable DOM, but skip layout/paint for offscreen SKU cards. */
+/* Keep intrinsic SKU heights exact across scrolling and split-pane resizing. */
 .listing-variant-card {
   display: grid; gap: 10px; min-width: 0; padding: 12px;
   border: 1px solid var(--ui-outline); border-radius: 10px; background: var(--ui-surface);
-  content-visibility: auto;
-  contain-intrinsic-size: auto 360px;
 }
 .listing-variant-card-heading, .listing-variant-image-action { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .listing-variant-card-heading strong { flex: 1 1 150px; overflow-wrap: anywhere; }
