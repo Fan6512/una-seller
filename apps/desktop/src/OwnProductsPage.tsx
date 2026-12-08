@@ -184,7 +184,6 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     : count(fields.notes) > 5000 ? "整理备注不能超过 5000 字符"
     : listingTextCount(fields.title) > 500 ? "商品标题不能超过 500 字符"
     : validateListingFields(fields.listing_fields, product?.listing_fields.titles);
-  const valid = !validation && fields.title.trim().length > 0;
   const handleListingFieldsChange=useCallback((listing_fields:ListingFields,meta?:{deferParentRender?:boolean})=>{
     const next={...fieldsRef.current,title:preferredTitle(listing_fields.titles),listing_fields};
     fieldsRef.current=next;
@@ -266,7 +265,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
               <small>来源参考价：{formatMoney(product.price,product.currency)}</small>
               <a href={product.source_url} target="_blank" rel="noopener noreferrer">查看原商品</a></div>
           </div>
-          <div className="working-draft" onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),!dirty||!valid||saving||unknown)}>
+          <div className="working-draft" onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),!dirty||saving||unknown)}>
             <ListingFieldsEditor key={product.id} value={fields.listing_fields} disabled={saving||unknown}
               aiProduct={aiProduct} aiSaved={product.listing_fields} onChange={handleListingFieldsChange}/>
             {legacyDescriptionOversize&&<details className="listing-fields-note">
@@ -282,7 +281,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
             {status&&<p role="status" className="workspace-feedback">{status}</p>}
             {unknown&&<p role="alert">保存结果未知，请使用“重新加载”核实，勿重复提交。</p>}
             <WorkbenchSaveBar status={unknown?"保存状态待核实":dirty?"有未保存修改":"已保存"}
-              label="保存产品" saving={saving} disabled={!dirty||!valid||unknown} onSave={()=>void save()}/>
+              label="保存产品" saving={saving} disabled={!dirty||unknown} onSave={()=>void save()}/>
           </div>
           <ProductPublication key={product.id+":"+product.revision} product={product} disabled={dirty||saving||unknown} />
           <p className="listing-fields-note">来源图片、原价格及原始规格始终保留在源快照中；上方编辑区修改的是你自己的产品数据。</p>
