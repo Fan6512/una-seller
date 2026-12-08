@@ -258,3 +258,93 @@ func TestCopyImageEditorCommitted(t *testing.T) {
 	}
 	t.Log("PASS: committed copy image editing, exact slot fencing, owner/CAS, retry, unresolved migration, SKU pruning, dynamic local readiness and preserved final publication gate")
 }
+
+func TestCopyImageInitializationMigration(t *testing.T) {
+	if os.Getenv("TEST_MEDIA_WORKER_COMMITTED") != "1" {
+		t.Skip("requires explicit committed-image CI fixture")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	cfg := imageTestConfig(t)
+	db := openImageTestDatabase(t, ctx, cfg, newImageTestDatabase(t, ctx, cfg))
+	defer db.Close()
+	product := seedCommittedImageProduct(t, ctx, db, 1)
+	owner := committedImageOwner
+	store := &collections.Store{DB: db}
+	worker := &CopyImageWorker{db: db}
+	var task string
+	// Simulate a pre-0041 in-flight task with an uninitialized slot flag.
+	// Its legacy completion will omit the trailing missing source.
+	if err := db.QueryRow(ctx, `UPDATE app.meli_copy_tasks SET state='running',product_id=NULL,finished_at=NULL,
+ copy_slots_initialized=false,lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '10 minutes'
+ WHERE product_id=$1::uuid RETURNING id::text`, product).Scan(&task); err != nil {
+		t.Fatal(err)
+	}
+	// A newly queued task must also default to false.
+	var queued bool
+	if err := db.QueryRow(ctx, `INSERT INTO app.meli_copy_tasks
+ (owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id)
+ VALUES($1::uuid,gen_random_uuid(),gen_random_uuid(),'123','456','MLB','remote','MLB456')
+ RETURNING copy_slots_initialized`, owner).Scan(&queued); err != nil || queued {
+		t.Fatalf("queued task initialized: %t %v", queued, err)
+	}
+	const constraint = "media_refs_source_state_v2_check"
+	const oidSQL = `SELECT oid::text,convalidated FROM pg_constraint
+ WHERE conrelid='app.media_refs'::regclass AND conname=$1`
+	var before, after string
+	var valid bool
+	if err := db.QueryRow(ctx, oidSQL, constraint).Scan(&before, &valid); err != nil || !valid {
+		t.Fatal("initial source constraint:", err)
+	}
+	apply := func() {
+		t.Helper()
+		if err := migrations.Apply(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.QueryRow(ctx, oidSQL, constraint).Scan(&after, &valid); err != nil || !valid || before != after {
+			t.Fatalf("source CHECK rebuilt: %s -> %s valid=%t %v", before, after, valid, err)
+		}
+	}
+	apply()
+	var premature int
+	if err := db.QueryRow(ctx, "SELECT count(*) FROM app.meli_copy_tasks WHERE copy_slots_initialized").Scan(&premature); err != nil || premature != 0 {
+		t.Fatalf("migration initialized noncompleted tasks: %d %v", premature, err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_copy_tasks SET state='completed',product_id=$2::uuid,
+ finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL,
+ image_plan='[{"VariantID":"","Position":0,"URL":"https://http2.mlstatic.com/image-0.jpg"},{"VariantID":"","Position":1,"URL":""}]'
+ WHERE id=$1::uuid`, task, product); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GetCopyImageState(ctx, owner, product); !errors.Is(err, collections.ErrNotFound) {
+		t.Fatal("old completion appeared initialized:", err)
+	}
+	if _, err := worker.claim(ctx); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal("old completion was claimable before backfill:", err)
+	}
+	apply()
+	state, err := store.GetCopyImageState(ctx, owner, product)
+	if err != nil || len(state.Slots) != 2 || state.Slots[1].ErrorCode != "source_missing" || state.LocalReady {
+		t.Fatalf("legacy trailing slot not recovered: %+v %v", state, err)
+	}
+	claim, err := worker.claim(ctx)
+	if err != nil || claim.position != 0 {
+		t.Fatalf("initialized source not claimable: %+v %v", claim, err)
+	}
+	keep := 0
+	desired := []collections.CopyImageSelection{{Position: &keep}}
+	if _, err := store.EditCopyImages(ctx, owner, product, collections.CopyImageEdit{
+		ExpectedRevision: state.Revision, Action: "set_group", Slots: &desired,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	apply()
+	state, err = store.GetCopyImageState(ctx, owner, product)
+	if err != nil || len(state.Slots) != 1 {
+		t.Fatalf("deleted source slot revived: %+v %v", state, err)
+	}
+	if err := db.QueryRow(ctx, "SELECT count(*) FROM app.meli_copy_tasks WHERE state='queued' AND copy_slots_initialized").Scan(&premature); err != nil || premature != 0 {
+		t.Fatalf("queued task changed: %d %v", premature, err)
+	}
+	t.Log("PASS: stable CHECK OID, default false, legacy completion fenced, trailing missing slot backfilled once")
+}
