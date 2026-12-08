@@ -490,6 +490,8 @@ test("copy task recovery is account-scoped, idempotent and survives app restart"
     const finalRestart=createCopyTaskStore("account-a");
     assert.equal(finalRestart.getEntries()[0].last_status.product_id,"own-product-1");
     assert.equal(finalRestart.begin(selection,"Example product").created,false);
+    assert.equal(finalRestart.observe({...status,updated_at:"2026-12-08T04:00:30Z"},begun.entry.request_id),false);
+    assert.equal(finalRestart.getEntries()[0].state,"completed");
     const cancelled={...complete,state:"cancelled",product_id:null,updated_at:"2026-12-08T04:02:00Z"};
     assert.equal(finalRestart.observe(cancelled,begun.entry.request_id),true);
     const retry=finalRestart.begin(selection,"Example product");
