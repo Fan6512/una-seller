@@ -198,7 +198,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           } catch {
             if(!stopped&&!controller?.signal.aborted) {
               copyTaskStore?.markStale(entry.task_id!);
-              copyIncomplete.push("copy:"+entry.task_id);
+              copyIncomplete.push((entry.state==="completed"?"copy-images:":"copy:")+entry.task_id);
             }
           }
         }));
@@ -309,7 +309,8 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
       } catch {
         if (!stopped && !controller?.signal.aborted) {
           for(const entry of copyTaskStore?.getEntries()??[])
-            if(entry.task_id&&(entry.state===undefined||copyTaskActive(entry.state)))copyTaskStore?.markStale(entry.task_id);
+            if(entry.task_id&&(entry.state===undefined||copyTaskActive(entry.state)||
+              entry.state==="completed"&&(entry.last_status?.pending_images??0)>0))copyTaskStore?.markStale(entry.task_id);
           taskStore.markStale(); feedback.flushNotices(); timer = setTimeout(poll, 5_000);
         }
       }
