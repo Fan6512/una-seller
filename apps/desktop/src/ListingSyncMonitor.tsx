@@ -185,7 +185,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         const copyBatch=copyEntries.length<=4?copyEntries:Array.from({length:4},(_,i)=>copyEntries[(copyPollOffset+i)%copyEntries.length]!);
         if(copyEntries.length>4)copyPollOffset=(copyPollOffset+copyBatch.length)%copyEntries.length;
         const copyIncomplete:string[]=[];
-        await Promise.all(copyBatch.map(async entry=>{
+        const copyPoll=Promise.all(copyBatch.map(async entry=>{
           try {
             const result=await getCopyTask(entry.task_id!,AbortSignal.any([controller!.signal,AbortSignal.timeout(8_000)]));
             if(!validCopyTask(result)||result.id!==entry.task_id)throw new Error("invalid copy task snapshot");
@@ -212,6 +212,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           if(stopped||controller?.signal.aborted)return;
           listingFailed=true;
         }
+        await copyPoll;
         if (stopped) return;
         const groups = new Map<string, ListingSyncTask[]>();
         for (const task of lastListingItems) {
