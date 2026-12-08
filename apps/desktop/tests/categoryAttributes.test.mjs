@@ -1573,7 +1573,9 @@ for(const production of [false,true])test(production?
     const sessions=[["baseline",10],["optimized",10],["optimized",11],["baseline",11]];
     const summarize=(samples,action,metric)=>{
       assert.equal(samples.length,21,"incomplete performance sample set");
-      assert.ok(samples.every(sample=>(production?sample[action].reactCommits===0&&sample[action].reactMs===null:sample[action].reactCommits>0)&&Number.isFinite(sample[action][metric])&&sample[action][metric]>=0),"invalid performance sample "+action+" "+metric);
+      assert.ok(samples.every(sample=>(production?sample[action].reactCommits===0&&sample[action].reactMs===null:
+         (action==="singleRowEdit"?sample[action].reactCommits>=0:sample[action].reactCommits>0))&&
+         Number.isFinite(sample[action][metric])&&sample[action][metric]>=0),"invalid performance sample "+action+" "+metric);
       const values=samples.map(sample=>sample[action][metric]).sort((a,b)=>a-b);
       const percentile=q=>values[Math.ceil(values.length*q)-1];
       return {n:values.length,median:values[Math.floor(values.length/2)],p90:percentile(.9),max:values.at(-1),samples:samples.map(sample=>sample[action][metric])};
@@ -1634,6 +1636,12 @@ for(const production of [false,true])test(production?
           console.log("DS06C_DIAGNOSTIC "+JSON.stringify({production,size,impl,trials:diagnosticTrials,deltas,
             durationUnit:"seconds for CDP Duration counters, microseconds for CPU self time, bytes for heap",
             top:[...self].sort((a,b)=>b[1]-a[1]).slice(0,25)}));
+        }
+        if(!production){
+          assert.ok(measurements.baseline.every(sample=>sample.singleRowEdit.reactCommits>0),
+            "fixed baseline must commit React for a single-row edit");
+          assert.ok(measurements.optimized.every(sample=>sample.singleRowEdit.reactCommits===0),
+            "optimized single-row typing must not synchronously rerender the product editor");
         }
         const state=await evaluate("window.skuFixture.state()");
         assert.equal(state.writes,0);assert.equal(state.reads,2);assert.equal(state.publishCalls,0);
