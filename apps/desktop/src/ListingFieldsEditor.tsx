@@ -101,7 +101,7 @@ const SkuPricingHint=memo(function SkuPricingHint({text,index,mode}:{text:string
   </Tooltip>;
 });
 type VariantMainFieldsProps={
-  variant:ListingVariant;index:number;disabled:boolean;legacyPurchase:boolean;purchasePlaceholder:string;
+  variant:ListingVariant;index:number;disabled:boolean;purchasePlaceholder:string;
   imageExpanded:boolean;updateVariant:(index:number,patch:Partial<ListingVariant>)=>void;onToggleImages:(index:number)=>void;
 };
 const MemoVariantMainFields=memo(function MemoVariantMainFields({variant,index,disabled,legacyPurchase,purchasePlaceholder,imageExpanded,updateVariant,onToggleImages}:VariantMainFieldsProps){
@@ -505,7 +505,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
             <button type="button" disabled={disabled} onClick={()=>removeVariant(i)}>删除</button>
 
           </div>
-          <MemoVariantMainFields variant={v} index={i} disabled={disabled} legacyPurchase={legacyPurchase}
+          <MemoVariantMainFields variant={v} index={i} disabled={disabled}
             purchasePlaceholder={legacyPurchase?"核实商品人民币成本":value.purchase_price?"继承 ¥"+value.purchase_price:"继承商品成本"}
             imageExpanded={variantImageIndex===i} updateVariant={updateVariant} onToggleImages={toggleVariantImages}/>
           {variantImageIndex===i&&<section className="listing-variant-image-picker" aria-label={"变体 "+(i+1)+" 图片选择"}>
