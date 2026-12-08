@@ -86,7 +86,8 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
       if(previous!==null){setOffset(previous);return;}
       setItems(page.items);setHasMore(page.hasMore);
       const requested=pendingInitialSelection.current;
-      setSelected(prev=>page.items.some(p=>p.id===prev)?prev:prev===requested?prev:null);
+      setSelected(prev=>page.items.some(p=>p.id===prev)?prev:null);
+      if(requested&&!page.items.some(p=>p.id===requested))setSelected(prev=>prev??requested);
       if(requested&&page.items.some(p=>p.id===requested))pendingInitialSelection.current=null;
     }).catch(e=>{if(!c.signal.aborted){setListError(e instanceof Error?e.message:"产品箱读取失败");setItems([]);
       setSelected(prev=>prev===pendingInitialSelection.current?prev:null);}})
