@@ -56,7 +56,9 @@ function copyStateLabel(task:CopyTaskStatus) {
   return ({queued:"排队中",running:"读取商品资料",retry_wait:"等待自动重试",needs_review:"等待核实",completed:"已入库",cancelled:"已取消",failed:"失败"})[task.state];
 }
 function copyErrorLabel(code:string) {
-  return ({source_review:"来源商品资料无法可靠读取",persistence_review:"商品入库结果需要核实",authorization_changed:"来源店铺授权已变化",retry_exhausted:"自动重试已达到上限"})[code]??"复制任务需要关注";
+  const labels:Record<string,string>={source_review:"来源商品资料无法可靠读取",persistence_review:"商品入库结果需要核实",
+    authorization_changed:"来源店铺授权已变化",retry_exhausted:"自动重试已达到上限"};
+  return labels[code]??"复制任务需要关注";
 }
 function validTask(value:unknown):value is ListingSyncTask {
   if(!value||typeof value!=="object")return false;
