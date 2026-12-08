@@ -1375,6 +1375,7 @@ window.skuFixture={
   },
   save:()=>{
     const selector=rowInput(Math.max(1,Math.ceil(size/2)),"采购成本（¥）");
+    q(selector).focus();
     const next=q(selector).value==="23.25"?"24.25":"23.25";
     input(selector,next);
     flushSync(()=>q(selector).dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true})));
