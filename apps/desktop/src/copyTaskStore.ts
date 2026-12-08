@@ -1,0 +1,130 @@
+import { copyTaskActive, type CopyTaskSelection, type CopyTaskStatus } from "./copyTaskModel";
+
+export type CopyTaskEntry = CopyTaskSelection & {
+  source_title: string;
+  task_id?: string;
+  state?: CopyTaskStatus["state"];
+  product_id?: string | null;
+  last_status?: CopyTaskStatus;
+  updated_at: string;
+};
+export type CopyTaskSnapshot = {
+  entries: readonly CopyTaskEntry[];
+  statuses: Readonly<Record<string, CopyTaskStatus>>;
+  staleTaskIds: readonly string[];
+};
+const LIMIT = 30;
+const PREFIX = "una-seller:copy-tasks:v1:";
+const states = ["queued","running","retry_wait","needs_review","completed","cancelled","failed"];
+
+function storageKey(accountId: string) {
+  return PREFIX + encodeURIComponent(accountId);
+}
+function validStatus(value: unknown): value is CopyTaskStatus {
+  if (!value || typeof value !== "object") return false;
+  const v = value as CopyTaskStatus;
+  return typeof v.id === "string" && !!v.id &&
+    states.includes(v.state) &&
+    (v.product_id === null || typeof v.product_id === "string") &&
+    typeof v.publication_blocked === "boolean" &&
+    [v.image_count,v.pending_images,v.ready_images,v.failed_images,v.unresolved_images,v.review_count]
+      .every(n => Number.isSafeInteger(n) && n >= 0) &&
+    typeof v.updated_at === "string";
+}
+function validEntry(value: unknown): value is CopyTaskEntry {
+  if (!value || typeof value !== "object") return false;
+  const v = value as CopyTaskEntry;
+  return typeof v.request_id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v.request_id) &&
+    [v.store_id,v.site_id,v.logistic_type,v.item_id].every(x => typeof x === "string" && x.length > 0) &&
+    typeof v.source_title === "string" &&
+    (v.task_id === undefined || typeof v.task_id === "string" && !!v.task_id) &&
+    (v.state === undefined || states.includes(v.state)) &&
+    (v.product_id === undefined || v.product_id === null || typeof v.product_id === "string") &&
+    (v.last_status === undefined || validStatus(v.last_status)) &&
+    typeof v.updated_at === "string";
+}
+function readEntries(accountId: string): CopyTaskEntry[] {
+  try {
+    const raw = window.localStorage.getItem(storageKey(accountId));
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(validEntry).slice(-LIMIT);
+  } catch { return []; }
+}
+function newRequestId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  if (typeof crypto === "undefined" || typeof crypto.getRandomValues !== "function")
+    throw new Error("当前环境无法安全生成复制请求编号");
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2,"0")).join("");
+  return hex.slice(0,8)+"-"+hex.slice(8,12)+"-"+hex.slice(12,16)+"-"+hex.slice(16,20)+"-"+hex.slice(20);
+}
+function sameSource(a: CopyTaskEntry, b: Omit<CopyTaskSelection,"request_id">) {
+  return a.store_id===b.store_id && a.site_id===b.site_id &&
+    a.logistic_type===b.logistic_type && a.item_id===b.item_id;
+}
+
+export function createCopyTaskStore(accountId: string) {
+  let entries = readEntries(accountId);
+  let statuses: Record<string,CopyTaskStatus> = {};
+  let stale = new Set<string>();
+  let snapshot: CopyTaskSnapshot = {entries,statuses,staleTaskIds:[]};
+  const listeners = new Set<() => void>();
+  function publish() {
+    statuses = Object.fromEntries(entries.flatMap(entry => entry.last_status ? [[entry.last_status.id,entry.last_status] as const] : []));
+    snapshot = {entries:entries.map(entry=>({...entry})),statuses:{...statuses},staleTaskIds:[...stale]};
+    listeners.forEach(listener=>listener());
+  }
+  function persist(next: CopyTaskEntry[]) {
+    try { window.localStorage.setItem(storageKey(accountId),JSON.stringify(next.slice(-LIMIT))); return true; }
+    catch { return false; }
+  }
+  function replace(next: CopyTaskEntry[], requirePersistence = false) {
+    const saved = persist(next);
+    if (requirePersistence && !saved) return false;
+    entries = next.slice(-LIMIT);
+    publish();
+    return saved;
+  }
+  return {
+    subscribe(listener: () => void) {listeners.add(listener);return()=>listeners.delete(listener);},
+    getSnapshot: () => snapshot,
+    getEntries: () => snapshot.entries,
+    getStatus: (id: string) => snapshot.statuses[id],
+    getEntry: (store: string,site: string,logistic: string,item: string) =>
+      snapshot.entries.find(entry=>sameSource(entry,{store_id:store,site_id:site,logistic_type:logistic,item_id:item})),
+    begin(selection: Omit<CopyTaskSelection,"request_id">, title: string) {
+      const existing = entries.find(entry=>sameSource(entry,selection)&&entry.state!=="cancelled"&&entry.state!=="failed");
+      if (existing) return {entry:existing,created:false,persisted:true};
+      const entry: CopyTaskEntry = {...selection,request_id:newRequestId(),source_title:title,updated_at:new Date().toISOString()};
+      const next = [...entries,entry];
+      if (!replace(next,true)) return {entry:null,created:false,persisted:false};
+      return {entry,created:true,persisted:true};
+    },
+    observe(status: CopyTaskStatus, requestId?: string) {
+      if (!validStatus(status)) return false;
+      const index = entries.findIndex(entry => requestId ? entry.request_id===requestId : entry.task_id===status.id);
+      if (index<0) return false;
+      const next = entries.map((entry,i)=>i===index?{
+        ...entry,task_id:status.id,state:status.state,product_id:status.product_id,
+        last_status:status,updated_at:status.updated_at,
+      }:entry);
+      const saved=replace(next);
+      stale.delete(status.id);
+      publish();
+      return saved;
+    },
+    removeRequest(requestId: string) {
+      return replace(entries.filter(entry=>entry.request_id!==requestId));
+    },
+    markStale(taskId: string) {stale.add(taskId);publish();},
+    clearStale(taskId: string) {if(stale.delete(taskId))publish();},
+    activeEntries: () => snapshot.entries.filter(entry=>entry.task_id&&
+      (entry.state===undefined||copyTaskActive(entry.state))),
+    visibleEntries: () => snapshot.entries.filter(entry=>entry.task_id&&
+      (copyTaskActive(entry.state)||entry.state==="needs_review")),
+  };
+}
+export type CopyTaskStore = ReturnType<typeof createCopyTaskStore>;
