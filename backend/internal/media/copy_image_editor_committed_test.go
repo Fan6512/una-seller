@@ -257,7 +257,7 @@ func TestCopyImageEditorCommitted(t *testing.T) {
 	if _, err := w.claim(ctx); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatal("removed/replaced slots reclaimed:", err)
 	}
-	t.Log("PASS: committed copy image editing, exact slot fencing, owner/CAS, retry, unresolved migration, SKU pruning, dynamic local readiness and preserved final publication gate")
+	t.Log("PASS: committed copy image editing, exact slot fencing, owner/CAS, retry, unresolved source slot, SKU pruning, dynamic local readiness and preserved final publication gate")
 }
 
 func TestCopyImageMigrationIdempotence(t *testing.T) {
