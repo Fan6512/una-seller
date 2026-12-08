@@ -49,6 +49,7 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
   const [confirmCancel,setConfirmCancel]=useState(false);
   const [busy,setBusy]=useState(false);
   const busyRef=useRef(false);
+  const focusFallbackRef=useRef<HTMLElement>(null);
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
   const pending=!!entry&&(!entry.task_id||!state);
@@ -133,12 +134,12 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
   }
 
   const showStatus=!!entry&&(!!state||pending||!!entry.task_id);
-  return <div className="copy-product-action">
+  return <div className="copy-product-action" ref={focusFallbackRef} tabIndex={-1} role="group" aria-label="商品复制操作">
     {canStart&&<button type="button" className="copy-product-button" disabled={disabled||busy}
       onClick={()=>{setError("");setNotice("");setConfirming(true);}}>
       {state==="cancelled"||state==="failed"?"重新复制":"复制到产品库"}
     </button>}
-    {confirming&&<Dialog open={confirming} title="确认复制商品" closeDisabled={busy} onRequestClose={()=>setConfirming(false)}
+    {confirming&&<Dialog open={confirming} title="确认复制商品" closeDisabled={busy} returnFocusRef={focusFallbackRef} onRequestClose={()=>setConfirming(false)}
       onUnavailable={()=>{setConfirming(false);setError("无法打开确认窗口，未提交复制请求");}}
       onCloseFailure={()=>setError("确认窗口无法关闭，请重试")}>
       <div className="copy-product-confirm">
