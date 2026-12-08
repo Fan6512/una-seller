@@ -23,6 +23,72 @@ const VARIANT_GLOSSARY:Record<string,string>={Color:"颜色",Colour:"颜色",Siz
     Pink:"粉色",Purple:"紫色",Gray:"灰色",Grey:"灰色",Brown:"棕色",Orange:"橙色",
     Beige:"米色","Navy Blue":"藏青色",Silver:"银色",Gold:"金色",Khaki:"卡其色",Burgundy:"酒红色"};
 type VariantSpecData=Pick<ListingVariant,"attributes"|"category_attributes">;
+type VariantSpecChoice=ReturnType<typeof choicesFor>[number];
+type VariantSpecFieldProps={
+  rule:CBTAttributeRule;field:NonNullable<ListingVariant["category_attributes"]>[number]|undefined;issue:string;
+  choices:ReturnType<typeof choicesFor>;units:ReturnType<typeof unitsFor>;candidate:VariantSpecChoice|undefined;
+  label:string;index:number;disabled:boolean;required:boolean;supported:boolean;hasChoices:boolean;enumOnly:boolean;search:string;
+  bilingual:(name:string)=>string;normalize:(value:string)=>string;
+  onSetOfficialSpec:(index:number,rule:CBTAttributeRule,entered:string,valueId?:string,unitId?:string)=>void;
+};
+const MemoVariantSpecField=memo(function MemoVariantSpecField({rule,field,issue,choices,units,candidate,label,index,disabled,required,supported,hasChoices,enumOnly,search,bilingual,normalize,onSetOfficialSpec}:VariantSpecFieldProps){
+  return <div className="listing-variant-official">
+    <strong>{bilingual(rule.name||rule.id)}{required&&" · 必填"}</strong>
+    {supported?<>
+      {hasChoices&&<select disabled={disabled} aria-label={label} value={field?.value_id??""}
+        aria-required={required} aria-invalid={Boolean(issue)}
+        onChange={e=>{const option=choices.find(option=>String(option.id)===e.target.value);onSetOfficialSpec(index,rule,option?.name??"",option?String(option.id):undefined);}}>
+        <option value="">请选择官方值</option>
+        {field?.value_id&&!choices.some(option=>String(option.id)===field.value_id)&&<option value={field.value_id} disabled>{field.value}（待核实）</option>}
+        {choices.filter(option=>String(option.id)===field?.value_id||normalize(bilingual(option.name)).includes(normalize(search)))
+          .map(option=><option key={String(option.id)} value={String(option.id)}>{bilingual(option.name)}</option>)}
+      </select>}
+      {!enumOnly&&<input disabled={disabled} aria-label={hasChoices?label+" 自定义值":label}
+        aria-required={required} aria-invalid={Boolean(issue)}
+        value={field?.value??""} placeholder={rule.value_type==="string"?"English":"数字"}
+        inputMode={rule.value_type==="string"?"text":"decimal"}
+        maxLength={Math.min(rule.value_max_length||500,500)} onChange={e=>onSetOfficialSpec(index,rule,e.target.value,undefined,field?.unit_id)}/>}
+      {rule.value_type==="number_unit"&&<select disabled={disabled} aria-label={label+" unit"} value={field?.unit_id??""}
+        onChange={e=>onSetOfficialSpec(index,rule,field?.value??"",undefined,e.target.value||undefined)}>
+        <option value="">单位</option>
+        {field?.unit_id&&!units.some(unit=>unit.id===field.unit_id)&&<option value={field.unit_id} disabled>{field.unit_id}（待核实）</option>}
+        {units.map(unit=><option key={unit.id} value={unit.id}>{unit.name}</option>)}
+      </select>}
+    </>:<small>特殊属性，保留历史值：{field?.value??"—"}</small>}
+    {candidate&&<button type="button" disabled={disabled}
+      onClick={()=>onSetOfficialSpec(index,rule,candidate.name,String(candidate.id))}>匹配 {bilingual(candidate.name)}</button>}
+    {issue&&<small className="listing-validation">{issue} · 可保存工作稿，刊登前修正</small>}
+  </div>;
+});
+type VariantRawSpecsProps={
+  attributes:ListingVariant["attributes"];categoryAttributes:ListingVariant["category_attributes"];
+  index:number;duplicate:boolean;categoryId:string;childRuleIds:ReadonlySet<string>;disabled:boolean;
+  updateVariant:(index:number,patch:Partial<ListingVariant>)=>void;
+};
+const MemoVariantRawSpecs=memo(function MemoVariantRawSpecs({attributes,categoryAttributes,index,duplicate,categoryId,childRuleIds,disabled,updateVariant}:VariantRawSpecsProps){
+  return <div className="listing-variant-spec">
+    <strong>原始规格（参考）</strong>
+    {duplicate&&<small className="listing-validation">重复官方规格组合 · 可保存工作稿，刊登前修正</small>}
+    {(categoryAttributes??[]).filter(attribute=>attribute.category_id!==categoryId||!childRuleIds.has(attribute.id)).map(attribute=><div key={attribute.category_id+":"+attribute.id}>
+      <small>历史规格：{attribute.category_id} · {attribute.id} · {attribute.value}</small>
+      <button type="button" disabled={disabled} onClick={()=>updateVariant(index,{category_attributes:(categoryAttributes??[]).filter(item=>item.category_id!==attribute.category_id||item.id!==attribute.id)})}>删除历史规格</button>
+    </div>)}
+    {Object.entries(attributes).map(([key,val],j)=><div className="listing-variant-attribute" key={j}>
+      <input disabled={disabled} aria-label={"变体 "+(index+1)+" 属性 "+(j+1)+" 名称"} value={key} placeholder="Color / Size"
+        onChange={e=>updateVariant(index,{attributes:renameVariantAttribute(attributes,key,e.target.value)})}/>
+      <input disabled={disabled} aria-label={"变体 "+(index+1)+" 属性 "+(j+1)+" 值"} value={val} placeholder="Black / M"
+        onChange={e=>updateVariant(index,{attributes:{...attributes,[key]:e.target.value}})}/>
+      <button type="button" disabled={disabled} onClick={()=>{
+        const next={...attributes};delete next[key];updateVariant(index,{attributes:next});
+      }} aria-label={"删除变体 "+(index+1)+" 属性 "+(j+1)}><Icon name="close" size={14}/></button>
+    </div>)}
+    <button type="button" disabled={disabled||Object.keys(attributes).length>=12}
+      onClick={()=>{
+        let j=1;while(Object.prototype.hasOwnProperty.call(attributes,"属性"+j))j++;
+        updateVariant(index,{attributes:{...attributes,["属性"+j]:""}});
+      }}>+ 属性</button>
+  </div>;
+});
 const MemoVariantSpecs=memo(function MemoVariantSpecs({attributes,categoryAttributes,index,duplicate,render}:{
   attributes:ListingVariant["attributes"];categoryAttributes:ListingVariant["category_attributes"];index:number;duplicate:boolean;
   render:(v:VariantSpecData,i:number,duplicate:boolean)=>ReactNode;
@@ -141,13 +207,15 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     !activeRules.technical_specs_verified?"官方要求待核实":
     "当前已读取规则未标记 MODEL 必填";
   const childRules=useMemo(()=>(activeRules?.attributes??[]).filter(r=>r?.hierarchy==="CHILD_PK"&&!isPackageAttribute(r.id)&&/^[A-Z][A-Z0-9_]{0,79}$/.test(r.id)),[activeRules]);
+  const childRuleChoices=useMemo(()=>new Map(childRules.map(rule=>[rule.id,choicesFor(rule)])),[childRules]);
+  const childRuleUnits=useMemo(()=>new Map(childRules.map(rule=>[rule.id,unitsFor(rule)])),[childRules]);
   // These are display-only hints; never change the platform option's value or ID.
   const translations=useMemo(()=>({...VARIANT_GLOSSARY,...activeRules?.translations_zh}),[activeRules]);
   const [specSearch,setSpecSearch]=useState<Record<string,string>>({});
   useEffect(()=>setSpecSearch({}),[value.category_id]);
   const bilingual=useCallback((name:string)=>Object.hasOwn(translations,name)&&translations[name]!==name?name+"（"+translations[name]+"）":name,[translations]);
   const supported=variantRuleEditable;
-  const hasChoices=useCallback((rule:CBTAttributeRule)=>supported(rule)&&rule.value_type!=="number_unit"&&choicesFor(rule).length>0,[supported]);
+  const hasChoices=useCallback((rule:CBTAttributeRule)=>supported(rule)&&rule.value_type!=="number_unit"&&(childRuleChoices.get(rule.id)?.length??0)>0,[supported,childRuleChoices]);
   const languages=[
     {key:"en" as const,label:"英语 EN",full:"英文标题（源标题 / CBT 分类推荐）",target:"建议 45–55 字符"},
     {key:"es" as const,label:"西语 MX",full:"墨西哥西语标题",target:"不超过 60 字符"},
@@ -236,7 +304,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     {reuseMode==="bulk"&&<>
       <button type="button" disabled={disabled} onClick={()=>setReuseTargets(variants.map((_,i)=>i).filter(i=>String(i)!==reuseSource))}>全选其他变体</button>
       <button type="button" disabled={disabled} onClick={()=>setReuseTargets([])}>清空选择</button>
-      {variants.map((_,i)=>String(i)!==reuseSource&&<label key={i}>
+      {variants.map((v,i)=>String(i)!==reuseSource&&<label key={i}>
         <input type="checkbox" disabled={disabled} checked={reuseTargets.includes(i)} onChange={e=>setReuseTargets(old=>e.target.checked?[...old,i]:old.filter(x=>x!==i))}/>
         {variantLabels[i]}{v.image_urls.length?"":"（尚无主图，将跳过）"}
       </label>)}
@@ -259,9 +327,9 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     const names=[rule.id,rule.name,translations[rule.name]].filter(Boolean).map(normalize);
     const raw=Object.entries(variant.attributes).filter(([name])=>names.includes(normalize(name)));
     if(raw.length!==1)return undefined;
-    const matches=choicesFor(rule).filter(v=>[v.name,translations[v.name]].filter(Boolean).map(normalize).includes(normalize(raw[0][1])));
+    const matches=(childRuleChoices.get(rule.id)??[]).filter(v=>[v.name,translations[v.name]].filter(Boolean).map(normalize).includes(normalize(raw[0][1])));
     return matches.length===1?matches[0]:undefined;
-  },[translations,normalize]);
+  },[translations,normalize,childRuleChoices]);
   const currentSpec=useCallback((variant:VariantSpecData,rule:CBTAttributeRule)=>
     variant.category_attributes?.find(a=>a.category_id===categoryId&&a.id===rule.id),[categoryId]);
   const mandatory=useCallback((rule:CBTAttributeRule)=>requiredAttribute(rule,activeRules?.technical_requirements),[activeRules]);
@@ -274,13 +342,13 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     if(!field?.value.trim())return mandatory(rule)||field?.unit_id?"待填写规格值":
       familyChildRules.includes(rule)?"请核对家族规格项是否一致":"";
     if(Array.from(field.value).length>Math.min(rule.value_max_length||500,500))return "超过官方长度上限";
-    if((enumOnly(rule)||field.value_id)&&!choicesFor(rule).some(o=>String(o.id)===field.value_id&&o.name===field.value))return "待核实官方选项";
+    if((enumOnly(rule)||field.value_id)&&!(childRuleChoices.get(rule.id)??[]).some(o=>String(o.id)===field.value_id&&o.name===field.value))return "待核实官方选项";
     if(!field.value_id&&/\p{Script=Han}/u.test(field.value))return "请填写英文规格";
     if((rule.value_type==="number"||rule.value_type==="number_unit")&&!/^-?\d+(?:\.\d+)?$/.test(field.value))return "请输入数字";
     if(rule.value_type==="number_unit"&&!unitsFor(rule).some(u=>u.id===field.unit_id))return "请选择官方单位";
     if(rule.value_type!=="number_unit"&&field.unit_id)return "当前字段不接受单位";
     return "";
-  },[supported,mandatory,familyChildRules]);
+  },[supported,mandatory,familyChildRules,childRuleChoices]);
   const completeKeys=useMemo(()=>variants.map(v=>familyChildRules.length&&familyChildRules.every(r=>!specIssue(currentSpec(v,r),r))?JSON.stringify(familyChildRules.map(r=>{
     const f=currentSpec(v,r)!;
     let canonical=normalize(f.value);
@@ -288,10 +356,10 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
       canonical=canonical.replace(/^(-?)0+(?=\d)/,"$1").replace(/(\.\d*?)0+$/,"$1").replace(/\.$/,"");
       if(canonical==="-0")canonical="0";
     }
-    const matches=choicesFor(r).filter(o=>normalize(o.name)===canonical);
+    const matches=(childRuleChoices.get(r.id)??[]).filter(o=>normalize(o.name)===canonical);
     const id=r.value_type==="number_unit"?"":f.value_id||(matches.length===1?String(matches[0].id):"");
     return [r.id,id?"id:"+id:"value:"+canonical,f.unit_id??""];
-  })):""),[variants,familyChildRules,specIssue,currentSpec,normalize]);
+  })):""),[variants,familyChildRules,specIssue,currentSpec,normalize,childRuleChoices]);
   const completeCounts=useMemo(()=>{
     const counts=new Map<string,number>();
     for(const key of completeKeys)if(typeof key==="string"&&key)counts.set(key,(counts.get(key)??0)+1);
@@ -310,64 +378,21 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
   })),[variants,completeKeys,familyChildRules,currentSpec,bilingual]);
   const renderVariantSpecs=useCallback((v:VariantSpecData,i:number,duplicate:boolean):ReactNode=>(
     <div className="listing-variant-card-specs">
-            {childRules.map(rule=>{
-              const f=currentSpec(v,rule);
-              const issue=specIssue(f,rule);
-              const choices=choicesFor(rule);
-              const candidate=hasChoices(rule)&&!f?.value&&exactMatch(rule,v);
-              const label="变体 "+(i+1)+" "+(rule.name||rule.id);
-              return <div className="listing-variant-official" key={rule.id}>
-                <strong>{bilingual(rule.name||rule.id)}{mandatory(rule)&&" · 必填"}</strong>
-                {supported(rule)?<>
-                  {hasChoices(rule)&&<select disabled={disabled} aria-label={label} value={f?.value_id??""}
-                    aria-required={mandatory(rule)} aria-invalid={Boolean(issue)}
-                    onChange={e=>{const o=choices.find(o=>String(o.id)===e.target.value);setOfficialSpec(i,rule,o?.name??"",o?String(o.id):undefined);}}>
-                    <option value="">请选择官方值</option>
-                    {f?.value_id&&!choices.some(o=>String(o.id)===f.value_id)&&<option value={f.value_id} disabled>{f.value}（待核实）</option>}
-                    {choices.filter(o=>String(o.id)===f?.value_id||normalize(bilingual(o.name)).includes(normalize(specSearch[rule.id]??"")))
-                      .map(o=><option key={String(o.id)} value={String(o.id)}>{bilingual(o.name)}</option>)}
-                  </select>}
-                  {!enumOnly(rule)&&<input disabled={disabled} aria-label={hasChoices(rule)?label+" 自定义值":label}
-                    aria-required={mandatory(rule)} aria-invalid={Boolean(issue)}
-                    value={f?.value??""} placeholder={rule.value_type==="string"?"English":"数字"}
-                    inputMode={rule.value_type==="string"?"text":"decimal"}
-                    maxLength={Math.min(rule.value_max_length||500,500)} onChange={e=>setOfficialSpec(i,rule,e.target.value,undefined,f?.unit_id)}/>}
-                  {rule.value_type==="number_unit"&&<select disabled={disabled} aria-label={label+" unit"} value={f?.unit_id??""}
-                    onChange={e=>setOfficialSpec(i,rule,f?.value??"",undefined,e.target.value||undefined)}>
-                    <option value="">单位</option>
-                    {f?.unit_id&&!unitsFor(rule).some(u=>u.id===f.unit_id)&&<option value={f.unit_id} disabled>{f.unit_id}（待核实）</option>}
-                    {unitsFor(rule).map(u=><option key={u.id} value={u.id}>{u.name}</option>)}
-                  </select>}
-                </>:<small>特殊属性，保留历史值：{f?.value??"—"}</small>}
-                {candidate&&<button type="button" disabled={disabled}
-                  onClick={()=>setOfficialSpec(i,rule,candidate.name,String(candidate.id))}>匹配 {bilingual(candidate.name)}</button>}
-                {issue&&<small className="listing-validation">{issue} · 可保存工作稿，刊登前修正</small>}
-              </div>;
-            })}
-            <div className="listing-variant-spec">
-              <strong>原始规格（参考）</strong>
-              {duplicate&&<small className="listing-validation">重复官方规格组合 · 可保存工作稿，刊登前修正</small>}
-              {(v.category_attributes??[]).filter(a=>a.category_id!==categoryId||!childRules.some(r=>r.id===a.id)).map(a=><div key={a.category_id+":"+a.id}>
-                <small>历史规格：{a.category_id} · {a.id} · {a.value}</small>
-                <button type="button" disabled={disabled} onClick={()=>updateVariant(i,{category_attributes:(v.category_attributes??[]).filter(x=>x.category_id!==a.category_id||x.id!==a.id)})}>删除历史规格</button>
-              </div>)}
-              {Object.entries(v.attributes).map(([key,val],j)=><div className="listing-variant-attribute" key={j}>
-                <input disabled={disabled} aria-label={"变体 "+(i+1)+" 属性 "+(j+1)+" 名称"} value={key} placeholder="Color / Size"
-                  onChange={e=>updateVariant(i,{attributes:renameVariantAttribute(v.attributes,key,e.target.value)})}/>
-                <input disabled={disabled} aria-label={"变体 "+(i+1)+" 属性 "+(j+1)+" 值"} value={val} placeholder="Black / M"
-                  onChange={e=>updateVariant(i,{attributes:{...v.attributes,[key]:e.target.value}})}/>
-                <button type="button" disabled={disabled} onClick={()=>{
-                  const next={...v.attributes};delete next[key];updateVariant(i,{attributes:next});
-                }} aria-label={"删除变体 "+(i+1)+" 属性 "+(j+1)}><Icon name="close" size={14}/></button>
-              </div>)}
-              <button type="button" disabled={disabled||Object.keys(v.attributes).length>=12}
-                onClick={()=>{
-                  let j=1;while(Object.prototype.hasOwnProperty.call(v.attributes,"属性"+j))j++;
-                  updateVariant(i,{attributes:{...v.attributes,["属性"+j]:""}});
-                }}>+ 属性</button>
-            </div>
-          </div>
-  ),[childRules,currentSpec,specIssue,hasChoices,exactMatch,bilingual,mandatory,supported,normalize,specSearch,setOfficialSpec,categoryId,disabled,updateVariant]);
+      {childRules.map(rule=>{
+        const field=currentSpec(v,rule);
+        const issue=specIssue(field,rule);
+        const choices=childRuleChoices.get(rule.id)??[];
+        const candidate=hasChoices(rule)&&!field?.value&&exactMatch(rule,v);
+        const label="变体 "+(i+1)+" "+(rule.name||rule.id);
+        return <MemoVariantSpecField key={rule.id} rule={rule} field={field} issue={issue} choices={choices}
+          units={childRuleUnits.get(rule.id)??[]} candidate={candidate} label={label} index={i} disabled={disabled}
+          required={mandatory(rule)} supported={supported(rule)} hasChoices={hasChoices(rule)} enumOnly={enumOnly(rule)}
+          search={specSearch[rule.id]??""} bilingual={bilingual} normalize={normalize} onSetOfficialSpec={setOfficialSpec}/>;
+      })}
+      <MemoVariantRawSpecs attributes={v.attributes} categoryAttributes={v.category_attributes} index={i}
+        duplicate={duplicate} categoryId={categoryId} childRuleIds={childRuleIds} disabled={disabled} updateVariant={updateVariant}/>
+    </div>
+  ),[childRules,childRuleChoices,childRuleUnits,currentSpec,specIssue,hasChoices,exactMatch,bilingual,mandatory,supported,normalize,specSearch,setOfficialSpec,categoryId,childRuleIds,disabled,updateVariant]);
   const combinationCounts=useMemo(()=>combinationRows.reduce((counts,row)=>{
     counts[row.status]++;
     return counts;
