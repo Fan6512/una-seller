@@ -1642,7 +1642,7 @@ for(const production of [false,true])test(production?
       console.log((production?"DS06C_PROD_PAIRED_21 ":"DS06C_PAIRED_21 ")+JSON.stringify({size,baseline:paired[size].baseline,optimized:paired[size].optimized,specSearch:paired[size].specSearch}));
     }
     if(production){
-      const tabMedian=values=>{const sorted=values.slice().sort((a,b)=>a-b);return sorted[Math.floor(sorted.length/2)];};
+      const tabMedian=values=>{const sorted=values.slice().sort((a,b)=>a-b),middle=Math.floor(sorted.length/2);return sorted.length%2?sorted[middle]:(sorted[middle-1]+sorted[middle])/2;};
       console.log("DS06C_TAB_OPEN_100_ABBA "+JSON.stringify({
         baseline:tabOpenSamples.baseline,optimized:tabOpenSamples.optimized,
         baselineFrameMedian:tabMedian(tabOpenSamples.baseline.map(x=>x.frameMs)),
