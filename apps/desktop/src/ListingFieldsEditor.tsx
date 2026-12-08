@@ -142,7 +142,7 @@ const MemoVariantMainFields=memo(function MemoVariantMainFields({variant,index,d
     a.pricing===b.pricing&&a.available_quantity===b.available_quantity&&a.image_urls===b.image_urls;
 });
 type Props={value:ListingFields;onChange:(next:ListingFields)=>void;disabled?:boolean;aiProduct?:AICopyProduct;aiSaved?:Partial<ListingFields>};
-export default function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:Props) {
+function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:Props) {
   const feedback = useOperationFeedback();
   const imageFeedbackScope = useId();
   const [activeTab, setActiveTab] = useState<"basic" | "images" | "variants">("basic");
@@ -799,3 +799,5 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     </div>
   </section>;
 }
+
+export default memo(ListingFieldsEditor);
