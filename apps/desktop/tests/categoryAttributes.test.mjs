@@ -831,7 +831,7 @@ try {
   flushSync(()=>document.querySelector('[aria-label="工作台视图"] input[value="split"]').click());
   const sorting=[...document.querySelectorAll(".product-list-filters label")].find(n=>n.textContent.includes("排序")).querySelector("select");
   input(sorting,"created_at_asc");
-  for(let i=0;i<100&&copiedTitle();i++)await wait(10);
+  for(let i=0;i<100&&copiedTitle();i++)await new Promise(resolve=>setTimeout(resolve,10));
   assert(!copiedTitle(),"one-shot copied-product selection hijacked sorting");
   window.fetch=previousProductFetch;
 
