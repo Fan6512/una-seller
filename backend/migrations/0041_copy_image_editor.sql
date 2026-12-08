@@ -21,7 +21,7 @@ $$;
 
 -- There are no pre-existing copy tasks in the initial deployment. Do not
 -- synthesize or backfill historical image slots; new copy completion writes
--- every ref and copy_slots_initialized=true in one transaction.
+-- every ref and the completed task state in one transaction.
 
 -- Copied products use current media_refs exclusively. The generic product
 -- editor may change fields and SKU membership, but cannot smuggle raw image
