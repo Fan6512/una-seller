@@ -128,7 +128,7 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
       <strong role="status" aria-live="polite">{stale?(state==="completed"?"图片处理状态待刷新":"任务状态待刷新"):state==="completed"&&!productId?"入库结果待核实":stateLabel(state)}</strong>
       {counts&&<span>图片 {counts.ready}/{counts.total} 已就绪 · 待处理 {counts.pending} · 失败 {counts.failed} · 来源缺失 {counts.unresolved}</span>}
       {!counts&&active&&!productId&&<span>商品资料尚未入库，图片槽位统计将在入库后显示。</span>}
-      {!counts&&state==="completed"&&<span>图片槽位统计暂不可用，等待重新读取。</span>}
+      {!counts&&state==="completed"&&productId&&<span>图片槽位统计暂不可用，等待重新读取。</span>}
       {attention&&<span>{task?.error_code==="authorization_changed"?"来源店铺授权已变化，请检查店铺连接。":
         task?.error_code==="retry_exhausted"?"自动重试已达到上限，任务已暂停。":
         task?.error_code==="source_review"?"来源商品资料不足，任务已暂停等待核实。":
