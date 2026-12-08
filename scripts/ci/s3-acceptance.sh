@@ -57,3 +57,7 @@ cd "$root/backend"
 go test -v -count=1 -timeout=120s -run '^TestDisposableS3PrivateRoundTrip$' ./internal/media | tee "$work/acceptance.log"
 # A skipped or missing test cannot satisfy this gate.
 grep -q '^--- PASS: TestDisposableS3PrivateRoundTrip ' "$work/acceptance.log"
+
+# Reuse the same verified disposable bucket and PG17 service for the HTTP path.
+go test -v -count=1 -timeout=90s -run '^TestDisposableCopyImageHTTPUpload$' ./internal/httpapi | tee "$work/http-acceptance.log"
+grep -q '^--- PASS: TestDisposableCopyImageHTTPUpload ' "$work/http-acceptance.log"
