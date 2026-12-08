@@ -1352,9 +1352,11 @@ window.skuFixture={
     const selector='input[aria-label="搜索规格 COLOR"]';
     input(selector,"");
     const result=await measure(()=>input(selector,"Fixture Color 9"));
-    const options=[...q('select[aria-label="变体 1 Color"]').options].map(option=>option.textContent);
-    check(options.some(value=>value==="Fixture Color 9"),"spec search did not update options");
-    check(!options.some(value=>value==="Fixture Color 3"),"spec search did not filter options");
+    for(const row of [1,size]){
+      const options=[...q('select[aria-label="变体 '+row+' Color"]').options].map(option=>option.textContent);
+      check(options.some(value=>value==="Fixture Color 9"),"spec search did not update row "+row);
+      check(!options.some(value=>value==="Fixture Color 3"),"spec search did not filter row "+row);
+    }
     input(selector,"");
     await frame();
     return result;
