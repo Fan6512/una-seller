@@ -109,7 +109,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
 
   const changeSelection=(id:string)=>{
     if(id===selected){split.revealDetail();return;}
-    onRequestLeave(()=>{setSelected(id);split.revealDetail();},dirty);
+    onRequestLeave(()=>{pendingInitialSelection.current=null;setSelected(id);split.revealDetail();},dirty);
   };
   const refresh=()=>{
     onRequestLeave(()=>setReload(n=>n+1),dirty);
