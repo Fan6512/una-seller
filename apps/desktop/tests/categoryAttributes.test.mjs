@@ -1335,24 +1335,17 @@ window.skuFixture={
 };
 `;
 
-test("DS-06C real-clock product-box split layout and 100 SKU edits",{timeout:180_000},async()=>{
-  const baselineSource=await readFile(new URL("./fixtures/ds06c-baseline.tsx.txt",import.meta.url),"utf8");
+test("DS-06C real-clock product-box split layout and 100 SKU edits",{timeout:120_000},async()=>{
   const profile=await mkdtemp(join(tmpdir(),"una-sku-frames-"));
   const server=await createServer({
     server:{port:0},optimizeDeps:{include:["react","react-dom","react-dom/client","react/jsx-runtime"]},
     plugins:[{name:"ds06c-frames",enforce:"pre",
-      resolveId(id){if(id==="./auth")return "\0sku-auth";if(id==="/sku-frame.js")return "\0sku-frame.js";if(id==="/sku-frame-baseline.js")return "\0sku-frame-baseline.js";},
-      load(id){if(id==="\0sku-auth")return 'const lifetime=new AbortController().signal; export const authLifetime=()=>lifetime; export const getAccessToken=async()=>"fixture"; export const rejectSession=()=>{};';if(id==="\0sku-frame.js")return skuFrameFixture;
-        if(id==="\0sku-frame-baseline.js")return skuFrameFixture.replace('from "/src/OwnProductsPage.tsx"','from "/src/OwnProductsPage.tsx?ds06c-baseline"');},
-      transform(code,id){
-        if(id.endsWith("/OwnProductsPage.tsx?ds06c-baseline"))return code.replace('from "./ListingFieldsEditor"','from "./ListingFieldsEditor.tsx?ds06c-baseline"');
-        if(id.endsWith("/ListingFieldsEditor.tsx?ds06c-baseline"))return baselineSource;
-      },
+      resolveId(id){if(id==="./auth")return "\0sku-auth";if(id==="/sku-frame.js")return "\0sku-frame.js";},
+      load(id){if(id==="\0sku-auth")return 'const lifetime=new AbortController().signal; export const authLifetime=()=>lifetime; export const getAccessToken=async()=>"fixture"; export const rejectSession=()=>{};';if(id==="\0sku-frame.js")return skuFrameFixture;},
       configureServer(server){server.middlewares.use(async(req,res,next)=>{
         if(req.url.split("?")[0]!=="/sku-frames")return next();
         res.setHeader("Content-Type","text/html; charset=utf-8");
-        const script=new URL(req.url,"http://localhost").searchParams.get("impl")==="baseline"?"/sku-frame-baseline.js":"/sku-frame.js";
-        res.end(await server.transformIndexHtml(req.url,'<!doctype html><html><head></head><body><main></main><script type="module" src="'+script+'"></script></body></html>'));
+        res.end(await server.transformIndexHtml(req.url,'<!doctype html><html><head></head><body><main></main><script type="module" src="/sku-frame.js"></script></body></html>'));
       });}}]
   });
   const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -1442,30 +1435,48 @@ test("DS-06C real-clock product-box split layout and 100 SKU edits",{timeout:180
       assert.deepEqual(actual,{...original,seller_sku:"NEW-"+(i+1),available_quantity:i===0?null:37,purchase_cost_cny:[0,49,99].includes(i)?"21.25":original.purchase_cost_cny},"unexpected row mutation at "+i);
     }
     console.log("DS06C_PERF "+JSON.stringify({clock:"real Chromium performance.now / double RAF",opened,edit,stock,sku,rows:rows.length,reads:final.reads,writes:final.writes}));
-    // Same runner/browser, exact baseline source and optimized code.
-    // Two independent sessions per implementation per size; alternate order
-    // AB/BA, warm up each session, then record five full stock batches.
+    // Repeat on a fresh actual product-box page at every size. Same narrow
+    // split, one warm-up, five timed trials; keep all samples (not best-of).
     for(const size of [10,20,50,100]){
-      const byImpl={baseline:[],optimized:[]};
-      for(const impl of ["baseline","optimized","optimized","baseline"]){
-        await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/sku-frames?size="+size+"&impl="+impl});
-        await until(()=>evaluate("!!window.skuFixture&&new URL(location.href).searchParams.get('impl')==='"+impl+"'&&!!document.querySelector('[aria-label=\"打开产品箱商品 SKU fixture\"]')"),8000,"paired fixture missing "+size+" "+impl);
-        await evaluate("window.skuFixture.openProduct()");
-        await until(()=>evaluate("window.skuFixture.count()==="+size+"&&!!document.querySelector('select[aria-label=\"变体 "+size+" Color\"]')"),10000,"paired rules missing "+size+" "+impl);
-        await evaluate("window.skuFixture.openTab()");
-        const geometry=await evaluate("window.skuFixture.layout(1000,70)");
-        assert.equal(geometry.overflowCount,0);
-        await evaluate("window.skuFixture.benchmarkStock(37)");
-        for(let i=0;i<5;i++)byImpl[impl].push(await evaluate("window.skuFixture.benchmarkStock("+(i%2===0?38:37)+")"));
-        const state=await evaluate("window.skuFixture.state()");
-        assert.equal(state.writes,0);assert.equal(state.reads,2);assert.equal(state.publishCalls,0);
+      await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/sku-frames?size="+size});
+      await until(()=>evaluate("!!window.skuFixture&&!!document.querySelector('[aria-label=\"打开产品箱商品 SKU fixture\"]')"),8000,"benchmark product missing "+size);
+      await evaluate("window.skuFixture.openProduct()");
+      await until(()=>evaluate("window.skuFixture.count()==="+size+"&&!!document.querySelector('select[aria-label=\"变体 "+size+" Color\"]')"),10000,"benchmark SKU rules missing "+size);
+      await evaluate("window.skuFixture.openTab()");
+      const geometry=await evaluate("window.skuFixture.layout(1000,70)");
+      assert.equal(geometry.overflowCount,0);
+      await evaluate("window.skuFixture.benchmarkStock(37)");
+      const trials=[];
+      for(let i=0;i<5;i++){
+        const amount=i%2===0?38:37;
+        trials.push(await evaluate("window.skuFixture.benchmarkStock("+amount+")"));
       }
-      const stats=(trials,action,key)=>{
-        const values=trials.map(t=>t[action][key]).sort((a,b)=>a-b),n=values.length;
-        return {min:values[0],median:Math.round((values[n/2-1]+values[n/2])*5)/10,max:values[n-1],samples:trials.map(t=>t[action][key])};
+      const state=await evaluate("window.skuFixture.state()");
+      assert.equal(state.writes,0);assert.equal(state.reads,2);assert.equal(state.publishCalls,0);
+      const stats=key=>{
+        const values=trials.map(t=>t.apply[key]).sort((a,b)=>a-b);
+        return {min:values[0],median:values[2],max:values[4],samples:trials.map(t=>t.apply[key])};
       };
-      const report=trials=>Object.fromEntries(["open","select","preview","apply"].map(action=>[action,Object.fromEntries(["commitMs","frameMs","reactMs"].map(key=>[key,stats(trials,action,key)]))]));
-      console.log("DS06C_PAIRED "+JSON.stringify({size,baseline:report(byImpl.baseline),optimized:report(byImpl.optimized)}));
+      console.log("DS06C_BENCH "+JSON.stringify({size,geometry:{rightPx:geometry.rightPx,columns:geometry.columns},commit:stats("commitMs"),frame:stats("frameMs"),react:stats("reactMs"),trials}));
+      if(size===100){
+        // Sampling is separate from the five latency trials. It attributes
+        // CPU self time (not inclusive wall-clock cost) to named JS frames.
+        await call("Profiler.enable");
+        await call("Profiler.setSamplingInterval",{interval:100});
+        await call("Profiler.start");
+        await evaluate("window.skuFixture.benchmarkStock(37)");
+        const {profile}=await call("Profiler.stop");
+        await call("Profiler.disable");
+        const nodes=new Map(profile.nodes.map(n=>[n.id,n.callFrame]));
+        const totals=new Map();
+        for(let i=0;i<profile.samples.length;i++){
+          const f=nodes.get(profile.samples[i]);if(!f)continue;
+          const key=f.functionName+" @ "+f.url.split("/").slice(-2).join("/");
+          totals.set(key,(totals.get(key)||0)+(profile.timeDeltas?.[i]||0));
+        }
+        const samples=[...totals].sort((a,b)=>b[1]-a[1]);
+        console.log("DS06C_CPU "+JSON.stringify({top:samples.slice(0,30),relevant:samples.filter(([k])=>/Tooltip|ListingFieldsEditor|specIssue|completeKeys|variantLabel|buildVariantCombinationPreview|planVariantBatch|choicesFor|unitsFor/.test(k)).slice(0,60)}));
+      }
     }
   }finally{
     socket?.close();
