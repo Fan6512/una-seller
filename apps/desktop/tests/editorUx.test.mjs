@@ -624,3 +624,38 @@ test("copy status requests serialize same-timestamp image readback; terminal att
     else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
   }
 });
+
+test("explicit repeat copy keeps previous products and recovers the same new UUID",()=>{
+  const previous=globalThis.window;
+  const values=new Map();
+  Object.defineProperty(globalThis,"window",{configurable:true,value:{localStorage:{
+    getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value),
+  }}});
+  try {
+    const selection={store_id:"store-a",site_id:"MLM",logistic_type:"remote",item_id:"MLM123"};
+    const first=createCopyTaskStore("account-a");
+    const original=first.begin(selection,"Original").entry;
+    const complete={id:"task-a",state:"completed",product_id:"product-a",publication_blocked:true,
+      image_count:1,pending_images:1,ready_images:0,failed_images:0,unresolved_images:0,
+      missing_image_groups:0,review_count:0,updated_at:"2026-12-08T04:00:00Z"};
+    assert.equal(first.observe(complete,original.request_id),true);
+    assert.equal(first.begin(selection,"Original").created,false);
+    const next=first.begin(selection,"Copy",original.request_id);
+    assert.equal(next.created,true);
+    assert.notEqual(next.entry.request_id,original.request_id);
+    assert.equal(first.begin(selection,"Copy",original.request_id).entry.request_id,next.entry.request_id);
+    const restarted=createCopyTaskStore("account-a");
+    assert.equal(restarted.getEntry("store-a","MLM","remote","MLM123").request_id,next.entry.request_id);
+    assert.equal(restarted.begin(selection,"Copy",original.request_id).created,false);
+    assert.equal(restarted.observe({...complete,id:"task-b",product_id:"product-b",pending_images:0,ready_images:1},next.entry.request_id),true);
+    assert.equal(restarted.observe({...complete,pending_images:0,ready_images:1,updated_at:"2026-12-08T04:02:00Z"},original.request_id),true);
+    const final=createCopyTaskStore("account-a");
+    assert.equal(final.getEntry("store-a","MLM","remote","MLM123").product_id,"product-b");
+    assert.equal(final.getEntries().find(e=>e.request_id===original.request_id).product_id,"product-a");
+    assert.equal(final.begin(selection,"Stale confirmation",original.request_id).created,false);
+    assert.equal(final.begin(selection,"Third copy",next.entry.request_id).created,true);
+  }finally{
+    if(previous===undefined)delete globalThis.window;
+    else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
+  }
+});
