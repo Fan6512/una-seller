@@ -59,12 +59,17 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
     if(busyRef.current)return;
     let current=reuse;
     if(!current) {
-      const created=taskStore.begin(selection,sourceTitle);
-      if(!created.persisted||!created.entry) {
-        setError("无法在本机保存复制请求编号，已阻止提交以避免网络中断后重复导入。");
+      try {
+        const created=taskStore.begin(selection,sourceTitle);
+        if(!created.persisted||!created.entry) {
+          setError("无法在本机保存复制请求编号，已阻止提交以避免网络中断后重复导入。");
+          return;
+        }
+        current=created.entry;
+      } catch(e) {
+        setError(errorMessage(e));
         return;
       }
-      current=created.entry;
     }
     busyRef.current=true;setBusy(true);setError("");setNotice("");
     try {
