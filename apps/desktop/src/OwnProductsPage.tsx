@@ -20,7 +20,10 @@ const count=(value:string)=>Array.from(value).length;
 // Drafts use structural sharing, so unchanged SKU rows are reference-equal.
 // This avoids serializing and cloning the entire 100-SKU payload on every keypress.
 function sameDraftValue(a:unknown,b:unknown):boolean {
-  if(Object.is(a,b))return true;
+  // Match JSON's primitive treatment (-0 equals 0; non-finite numbers serialize as null).
+  if(typeof a==="number"&&!Number.isFinite(a))a=null;
+  if(typeof b==="number"&&!Number.isFinite(b))b=null;
+  if(a===b)return true;
   if(typeof a!=="object"||a===null||typeof b!=="object"||b===null)return false;
   if(Array.isArray(a)||Array.isArray(b)){
     if(!Array.isArray(a)||!Array.isArray(b)||a.length!==b.length)return false;
