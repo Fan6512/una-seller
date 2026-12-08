@@ -204,6 +204,7 @@
 
 .published-detail-actions { display:flex; align-items:center; justify-content:flex-end; gap:8px; min-width:0; }
 .copy-product-action { position:relative; display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; }
+.copy-product-action:focus { outline:2px solid var(--ui-focus); outline-offset:3px; border-radius:8px; }
 .published-detail-toolbar .copy-product-button,
 .published-detail-toolbar .copy-product-confirm-primary,
 .published-detail-toolbar .copy-product-open {
