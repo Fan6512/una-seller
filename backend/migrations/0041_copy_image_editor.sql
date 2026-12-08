@@ -1,6 +1,6 @@
 -- WB-06C: current image slots, not the immutable import plan, own readiness.
--- Existing unresolved coordinates are materialized exactly once, never revived
--- by repeated Apply after a user deletes/replaces a slot.
+-- New tasks start uninitialized and become initialized atomically with their
+-- first complete set of media_refs. No legacy task backfill is performed.
 ALTER TABLE app.meli_copy_tasks
     ADD COLUMN IF NOT EXISTS copy_slots_initialized boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS copy_reviewed_revision bigint NOT NULL DEFAULT 0 CHECK (copy_reviewed_revision>=0);

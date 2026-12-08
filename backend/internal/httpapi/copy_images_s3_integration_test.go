@@ -70,7 +70,14 @@ func TestDisposableCopyImageHTTPUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() {
+		db.Close()
+		dropCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if _, err := admin.Exec(dropCtx, "DROP DATABASE IF EXISTS "+pgx.Identifier{cfg.ConnConfig.Database}.Sanitize()); err != nil {
+			t.Errorf("drop disposable HTTP media database: %v", err)
+		}
+	}()
 	if err := migrations.Apply(ctx, db); err != nil {
 		t.Fatal(err)
 	}
