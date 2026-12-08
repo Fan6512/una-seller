@@ -436,7 +436,8 @@ test("copy status distinguishes durable product creation from current image evid
     review_count:3,updated_at:"2026-12-08T04:00:00Z"};
   assert.deepEqual(copyTaskObservation(task),{active:false,productId:"product",
     imageCounts:{total:5,pending:1,ready:2,failed:1,unresolved:1}});
-  assert.deepEqual(copyTaskObservation({...task,state:"running"}),{active:true,productId:null,imageCounts:null});
+  assert.deepEqual(copyTaskObservation({...task,state:"running"}),{active:true,productId:null,
+    imageCounts:{total:5,pending:1,ready:2,failed:1,unresolved:1}});
   assert.equal(copyTaskObservation({...task,product_id:null}).productId,null);
   assert.equal(copyTaskObservation({...task,image_count:4}).imageCounts,null);
   assert.equal(copyTaskObservation({...task,unresolved_images:-1,image_count:3}).imageCounts,null);
@@ -489,6 +490,11 @@ test("copy task recovery is account-scoped, idempotent and survives app restart"
     const finalRestart=createCopyTaskStore("account-a");
     assert.equal(finalRestart.getEntries()[0].last_status.product_id,"own-product-1");
     assert.equal(finalRestart.begin(selection,"Example product").created,false);
+    const cancelled={...complete,state:"cancelled",product_id:null,updated_at:"2026-12-08T04:02:00Z"};
+    assert.equal(finalRestart.observe(cancelled,begun.entry.request_id),true);
+    const retry=finalRestart.begin(selection,"Example product");
+    assert.equal(retry.created,true);
+    assert.notEqual(retry.entry.request_id,begun.entry.request_id);
   } finally {
     if(previous===undefined)delete globalThis.window;
     else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
