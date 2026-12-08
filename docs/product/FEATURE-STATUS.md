@@ -11,12 +11,12 @@
 | 项目 | 当前已核实事实 |
 |---|---|
 | 仓库 | [Fan6512/una-seller](https://github.com/Fan6512/una-seller)，Public 仓库、Proprietary Software 专有许可；公开仓库不代表开源 |
-| 当前 main | \`37650fabdde1f5a63203e378fc62b07fe83362a4\`；本次重构以该提交为父提交，不改业务代码 |
-| 主线 CI | [Run 48091955809](https://github.com/Fan6512/una-seller/actions/runs/48091955809) · push · HEAD \`37650fabdde1f5a63203e378fc62b07fe83362a4\` · SUCCESS |
-| DS-06C | PR [#207](https://github.com/Fan6512/una-seller/pull/207) 已 Squash Merge，merge \`1705e9763d63584e43234b35ce85bf2774486652\`；代码 HEAD \`c314b1bf\`，文档 HEAD \`8b9ec96d\`。PR CI [48079780101](https://github.com/Fan6512/una-seller/actions/runs/48079780101) SUCCESS；174 项前端测试、editorUx 42/42、托管图片墙 35/35、TS/Vite、生产性能门禁与滚动几何门禁通过。Windows workflow [48079780236](https://github.com/Fan6512/una-seller/actions/runs/48079780236) SUCCESS，但原生 Tauri/签名按 scope 跳过；不等于真实 WebView2 验收 |
-| 生产后端 | 固定 revision \`f0b67f4f60c0a197073cebc5d689bd9dc29d5736\`；部署及 T+120 运行观察通过，生产迁移 0034–0036 已应用。认证态业务 API 仍有 NOT_RUN 项；不因健康检查通过而声称业务全验收 |
+| 重构基线 main | `37650fabdde1f5a63203e378fc62b07fe83362a4`；这是本次文档重构的父提交，不是重构后的 HEAD |
+| 重构前主线 CI | [Run 48091955809](https://github.com/Fan6512/una-seller/actions/runs/48091955809) · push · HEAD `37650fabdde1f5a63203e378fc62b07fe83362a4` · SUCCESS |
+| DS-06C | PR [#207](https://github.com/Fan6512/una-seller/pull/207) 已 Squash Merge，merge `1705e9763d63584e43234b35ce85bf2774486652`；代码 HEAD `c314b1bf`，文档 HEAD `8b9ec96d`。PR CI [48079780101](https://github.com/Fan6512/una-seller/actions/runs/48079780101) SUCCESS；174 项前端测试、editorUx 42/42、托管图片墙 35/35、TS/Vite、生产性能门禁与滚动几何门禁通过。Windows workflow [48079780236](https://github.com/Fan6512/una-seller/actions/runs/48079780236) SUCCESS，但原生 Tauri/签名按 scope 跳过；不等于真实 WebView2 验收 |
+| 生产后端 | 固定 revision `f0b67f4f60c0a197073cebc5d689bd9dc29d5736`；部署及 T+120 运行观察通过，生产迁移 0034–0036 已应用。认证态业务 API 仍有 NOT_RUN 项；不因健康检查通过而声称业务全验收 |
 | 生产 Schema / 图片 | 0038–0041 已进入代码主线，但本台账没有其生产 applied 证据；不得执行或推断已部署 |
-| 桌面客户端 | V1.0.0-beta.1 已完成可信签名构建，Tag \`desktop-test-v1.0.0-beta.1\` → \`591051b9\`；Release 仍 Draft + Pre-release，未公开发布。手动实机验收未闭环，OTA HOLD；不移动、不覆盖现有 Tag/制品 |
+| 桌面客户端 | V1.0.0-beta.1 已完成可信签名构建，Tag `desktop-test-v1.0.0-beta.1` → `591051b9`；Release 仍 Draft + Pre-release，未公开发布。手动实机验收未闭环，OTA HOLD；不移动、不覆盖现有 Tag/制品 |
 | 商品复制 | WB-06A–D 主要代码切片已合并；#209 完成资产槽位编辑客户端及明确再次复制入口。WB-06E 真实联合验收、多选同批去重仍未完成；复制任务与图片 Worker 默认关闭 |
 | 对象存储 | 通用 S3 适配器和隔离 MinIO 证据已具备；正式厂商/区域选择、追加区域测试及生产接入按负责人决定暂缓 |
 | 开放 PR | #179 AI-03、#181 订单详情、#156 发布自动化、#171 客户端验收文档仍为 Draft；#194 是冻结的旧路线，禁止合并。开放状态不代表当前执行优先级 |
@@ -197,10 +197,10 @@
 
 | 范围 | 当前边界 | 放行条件 |
 |---|---|---|
-| 后端生产 | revision \`f0b67f4f\` 已部署；0034–0036 applied；T+120 通过；认证态业务仍未全验收 | 新部署须有独立候选、回滚策略、迁移清单和真实验收；禁止直接回滚旧二进制覆盖新数据 |
+| 后端生产 | revision `f0b67f4f` 已部署；0034–0036 applied；T+120 通过；认证态业务仍未全验收 | 新部署须有独立候选、回滚策略、迁移清单和真实验收；禁止直接回滚旧二进制覆盖新数据 |
 | 图片 Schema | 0038–0041 仅确认进入 main，当前无生产 applied 证据 | 单独核对生产 migration ledger、旧 writer/任务、备份和停写窗口，获批准后执行 |
-| 商品复制 | \`UNA_SELLER_COPY_TASKS_ENABLED\` 默认关闭 | WB-06E、容量/并发/限流保护、真实业务证据及单独生产授权全部通过 |
-| 图片 Worker | \`UNA_SELLER_COPY_IMAGE_WORKER_ENABLED\` 默认关闭 | 必要图片 ready 闭环、存储 profile 一致性、限流/容量保护和单独授权 |
+| 商品复制 | `UNA_SELLER_COPY_TASKS_ENABLED` 默认关闭 | WB-06E、容量/并发/限流保护、真实业务证据及单独生产授权全部通过 |
+| 图片 Worker | `UNA_SELLER_COPY_IMAGE_WORKER_ENABLED` 默认关闭 | 必要图片 ready 闭环、存储 profile 一致性、限流/容量保护和单独授权 |
 | 对象存储 | 通用 S3 适配器及 MinIO 隔离验证已完成；正式厂商/区域与生产接入暂缓 | 恢复时重新核对成本、网络、性能、数据位置、私有桶和回滚；不默认选 COS/R2/七牛 |
 | Webhook | orders/shipments/claims 为当前启用主题；items/questions/messages 未启用 | 新主题必须逐项验证官方订阅、处理器、权限、幂等、回放和回滚 |
 | 官方写入 | 图片上传、商品创建/更新、客服回复、纠纷动作、订阅修改均未获本文件授权 | 每项操作单独获得负责人明确授权并完成读回/防重/未知结果处理 |
