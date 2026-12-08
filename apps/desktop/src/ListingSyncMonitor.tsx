@@ -50,7 +50,7 @@ function validCopyTask(value:unknown):value is CopyTaskStatus {
     ["queued","running","retry_wait","needs_review","completed","cancelled","failed"].includes(task.state)&&
     (task.product_id===null||typeof task.product_id==="string")&&typeof task.publication_blocked==="boolean"&&
     [task.image_count,task.pending_images,task.ready_images,task.failed_images,task.unresolved_images,task.review_count]
-      .every(n=>Number.isSafeInteger(n)&&n>=0)&&typeof task.updated_at==="string";
+      .every(n=>Number.isSafeInteger(n)&&n>=0)&&typeof task.updated_at==="string"&&Number.isFinite(Date.parse(task.updated_at));
 }
 function copyStateLabel(task:CopyTaskStatus) {
   return ({queued:"排队中",running:"读取商品资料",retry_wait:"等待自动重试",needs_review:"等待核实",completed:"已入库",cancelled:"已取消",failed:"失败"})[task.state];
