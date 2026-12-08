@@ -43,8 +43,12 @@ function validEntry(value: unknown): value is CopyTaskEntry {
     (v.last_status === undefined || validStatus(v.last_status)) &&
     typeof v.updated_at === "string";
 }
+function pendingImageWork(entry: CopyTaskEntry) {
+  return entry.state==="completed"&&(entry.last_status?.pending_images??0)>0;
+}
 function compactEntries(next: CopyTaskEntry[]) {
-  const active=next.filter(entry=>!entry.task_id||entry.state===undefined||copyTaskActive(entry.state)||entry.state==="needs_review");
+  const active=next.filter(entry=>!entry.task_id||entry.state===undefined||copyTaskActive(entry.state)||
+    entry.state==="needs_review"||pendingImageWork(entry));
   const terminal=next.filter(entry=>!active.includes(entry)).slice(-LIMIT);
   return [...active,...terminal];
 }
@@ -134,9 +138,9 @@ export function createCopyTaskStore(accountId: string) {
     markStale(taskId: string) {if(!stale.has(taskId)){stale.add(taskId);publish();}},
     clearStale(taskId: string) {if(stale.delete(taskId))publish();},
     activeEntries: () => snapshot.entries.filter(entry=>entry.task_id&&
-      (entry.state===undefined||copyTaskActive(entry.state))),
+      (entry.state===undefined||copyTaskActive(entry.state)||pendingImageWork(entry))),
     visibleEntries: () => snapshot.entries.filter(entry=>entry.task_id&&entry.state!==undefined&&
-      (copyTaskActive(entry.state)||entry.state==="needs_review")),
+      (copyTaskActive(entry.state)||entry.state==="needs_review"||pendingImageWork(entry))),
   };
 }
 export type CopyTaskStore = ReturnType<typeof createCopyTaskStore>;
