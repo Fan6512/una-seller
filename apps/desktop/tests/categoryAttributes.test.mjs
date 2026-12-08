@@ -1326,7 +1326,7 @@ window.skuFixture={
       addDisabled:find("button","+ 添加变体").disabled,mainSlots:pane.querySelectorAll(".listing-sku-main-slot").length,
       secondaryCount:row.querySelectorAll(".listing-sku-secondary-slots img").length,more:row.querySelector(".listing-sku-secondary-slots>span")?.textContent};
   },
-  edit:async(i,amount)=>measure(()=>input(rowInput(i,"采购成本（¥）"),amount)),
+  edit:async(i,amount)=>typeText(rowInput(i,"采购成本（¥）"),String(amount)),
   restorePurchase:async(i)=>{
     const selector=rowInput(i,"采购成本（¥）");
     const target=String(variants[i-1].purchase_cost_cny??"");
@@ -1400,7 +1400,7 @@ window.skuFixture={
     const index=Math.max(1,Math.ceil(size/2));
     const selector=rowInput(index,"采购成本（¥）");
     const next=q(selector).value==="21.25"?"22.25":"21.25";
-    const result=await measure(()=>input(selector,next));
+    const result=await typeText(selector,next);
     check(q(selector).value===next,"single-row edit did not update the selected SKU");
     return result;
   },
@@ -1433,6 +1433,150 @@ window.skuFixture={
     const next=q(selector).value==="23.25"?"24.25":"23.25";
     await typeText(selector,next,false);
     flushSync(()=>q(selector).dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true})));
+  },
+  virtualListExperiment:async()=>{
+    const source=q(".listing-variant-list");
+    check(Boolean(source),"missing actual SKU list for virtual-list experiment");
+    const cards=[...source.querySelectorAll(":scope > .listing-variant-card")];
+    check(cards.length===size,"virtual-list SKU count mismatch");
+    const listWidth=Math.max(260,Math.floor(source.getBoundingClientRect().width));
+    const viewportHeight=Math.min(620,Math.max(360,window.innerHeight-80));
+    const originalStyles=cards.map(card=>({
+      contentVisibility:card.style.contentVisibility,
+      containIntrinsicSize:card.style.containIntrinsicSize
+    }));
+    const host=document.createElement("div");
+    host.setAttribute("aria-hidden","true");
+    host.style.cssText="position:fixed;left:0;top:0;z-index:2147483647;opacity:0.001;pointer-events:none;overflow:hidden;width:"+(listWidth+20)+"px;height:"+viewportHeight+"px;background:#fff;";
+    document.body.append(host);
+    try{
+      cards.forEach(card=>{card.style.contentVisibility="visible";card.style.containIntrinsicSize="0px";});
+      await frame();
+      const heights=cards.map(card=>Math.max(1,card.getBoundingClientRect().height));
+      const gap=Math.max(0,parseFloat(getComputedStyle(source).rowGap)||12);
+      const prefix=[0];
+      for(const height of heights)prefix.push(prefix[prefix.length-1]+height+gap);
+      const totalHeight=heights.reduce((sum,height)=>sum+height,0)+gap*Math.max(0,cards.length-1);
+      cards.forEach((card,index)=>{
+        card.style.contentVisibility=originalStyles[index].contentVisibility;
+        card.style.containIntrinsicSize=originalStyles[index].containIntrinsicSize;
+      });
+      const makeScroller=()=>{
+        const scroller=document.createElement("div");
+        scroller.style.cssText="width:"+(listWidth+20)+"px;height:"+viewportHeight+"px;overflow:auto;box-sizing:border-box;";
+        return scroller;
+      };
+      const cloneCard=(index,virtual)=>{
+        const clone=cards[index].cloneNode(true);
+        clone.removeAttribute("id");
+        clone.querySelectorAll("[id]").forEach(node=>node.removeAttribute("id"));
+        clone.style.contentVisibility=virtual?"visible":"auto";
+        clone.style.containIntrinsicSize=heights[index]+"px";
+        return clone;
+      };
+      const fullStart=performance.now();
+      const fullScroll=makeScroller();
+      const fullList=source.cloneNode(false);
+      fullList.style.width=listWidth+"px";
+      for(let index=0;index<cards.length;index++)fullList.append(cloneCard(index,false));
+      fullScroll.append(fullList);
+      host.replaceChildren(fullScroll);
+      const fullMountMs=performance.now()-fullStart;
+      await frame();
+      const fullLayoutStart=performance.now();
+      const fullScrollHeight=fullScroll.scrollHeight;
+      const fullNodeCount=fullList.querySelectorAll("*").length;
+      void fullList.getBoundingClientRect().height;
+      if(fullList.lastElementChild)void fullList.lastElementChild.getBoundingClientRect().height;
+      const fullLayoutMs=performance.now()-fullLayoutStart;
+      const positions=[0,.25,.5,.75,1].map(f=>Math.round(Math.max(0,fullScroll.scrollHeight-viewportHeight)*f));
+      const fullScrollSamples=[];
+      for(const position of positions){
+        const started=performance.now();
+        fullScroll.scrollTop=position;
+        await frame();
+        if(fullList.lastElementChild)void fullList.lastElementChild.getBoundingClientRect().top;
+        fullScrollSamples.push(performance.now()-started);
+      }
+      const fullScrollMs=fullScrollSamples.reduce((sum,value)=>sum+value,0);
+      const full={mountMs:fullMountMs,layoutMs:fullLayoutMs,scrollMs:fullScrollMs,
+        scrollSamples:fullScrollSamples,nodeCount:fullNodeCount,cards:cards.length,scrollHeight:fullScrollHeight};
+
+      const virtualStart=performance.now();
+      const virtualScroll=makeScroller();
+      const virtualList=source.cloneNode(false);
+      virtualList.style.width=listWidth+"px";
+      virtualScroll.append(virtualList);
+      host.replaceChildren(virtualScroll);
+      const overscan=4;
+      let maxCards=0,maxNodes=0,lastRange={start:0,end:0};
+      const rangeFor=(top)=>{
+        let first=0;
+        while(first<cards.length&&prefix[first]+heights[first]<=top)first++;
+        let last=first;
+        while(last<cards.length&&prefix[last]<top+viewportHeight)last++;
+        return {start:Math.max(0,first-overscan),end:Math.min(cards.length,last+overscan)};
+      };
+      const renderWindow=(top)=>{
+        const {start,end}=rangeFor(top);
+        virtualList.replaceChildren();
+        if(start>0){
+          const spacer=document.createElement("div");
+          spacer.setAttribute("aria-hidden","true");
+          spacer.style.cssText="grid-column:1 / -1;height:"+Math.max(0,prefix[start]-gap)+"px;min-height:0;padding:0;border:0;";
+          virtualList.append(spacer);
+        }
+        for(let index=start;index<end;index++)virtualList.append(cloneCard(index,true));
+        if(end<cards.length){
+          const spacer=document.createElement("div");
+          spacer.setAttribute("aria-hidden","true");
+          spacer.style.cssText="grid-column:1 / -1;height:"+Math.max(0,totalHeight-prefix[end])+"px;min-height:0;padding:0;border:0;";
+          virtualList.append(spacer);
+        }
+        lastRange={start,end};
+        maxCards=Math.max(maxCards,virtualList.querySelectorAll(".listing-variant-card").length);
+        maxNodes=Math.max(maxNodes,virtualList.querySelectorAll("*").length);
+      };
+      renderWindow(0);
+      const virtualMountMs=performance.now()-virtualStart;
+      await frame();
+      const virtualLayoutStart=performance.now();
+      const initialVirtualScrollHeight=virtualScroll.scrollHeight;
+      const initialVirtualNodeCount=virtualList.querySelectorAll("*").length;
+      void virtualList.getBoundingClientRect().height;
+      const virtualLayoutMs=performance.now()-virtualLayoutStart;
+      const virtualScrollSamples=[];
+      for(const position of positions){
+        const started=performance.now();
+        virtualScroll.scrollTop=position;
+        renderWindow(position);
+        await frame();
+        const lastCard=virtualList.querySelector(".listing-variant-card:last-of-type");
+        if(lastCard)void lastCard.getBoundingClientRect().top;
+        virtualScrollSamples.push(performance.now()-started);
+      }
+      const virtualScrollMs=virtualScrollSamples.reduce((sum,value)=>sum+value,0);
+      const virtualScrollHeight=virtualScroll.scrollHeight;
+      const virtualNodeCount=virtualList.querySelectorAll("*").length;
+      const lastRowRendered=Boolean(virtualList.querySelector('input[aria-label="变体 '+cards.length+' SKU"]'));
+      const virtual={mountMs:virtualMountMs,layoutMs:virtualLayoutMs,scrollMs:virtualScrollMs,
+        scrollSamples:virtualScrollSamples,nodeCount:virtualNodeCount,initialNodeCount:initialVirtualNodeCount,
+        maxNodes,maxCards,cards:virtualList.querySelectorAll(".listing-variant-card").length,
+        overscan,scrollHeight:virtualScrollHeight,initialScrollHeight:initialVirtualScrollHeight,lastRange,lastRowRendered};
+      const result={count:cards.length,viewportHeight,cardHeight:{min:Math.min(...heights),max:Math.max(...heights)},
+        full,virtual,scrollHeightDelta:Math.abs(fullScrollHeight-virtualScrollHeight),
+        nodeReductionPercent:fullNodeCount?Math.round((1-maxNodes/fullNodeCount)*1000)/10:0};
+      check(result.scrollHeightDelta<=4,"virtual list scroll extent differs from full list: "+JSON.stringify(result));
+      check(lastRowRendered,"virtual list did not render final SKU after scrolling to end");
+      if(cards.length>=50)check(maxCards<cards.length,"virtual list did not reduce mounted SKU cards");
+      return result;
+    }finally{
+      cards.forEach((card,index)=>{
+        card.style.contentVisibility=originalStyles[index].contentVisibility;
+        card.style.containIntrinsicSize=originalStyles[index].containIntrinsicSize;
+      });
+      host.remove();
+    }
   },
   count:()=>document.querySelectorAll(".listing-variant-card").length
 };
@@ -1670,6 +1814,7 @@ for(const production of [false,true])test(production?
     for(const size of [10,20,50,100]){
       const measurements={baseline:[],optimized:[]};
       const searchMeasurements={baseline:[],optimized:[]};
+      let virtualList=null;
       for(const [impl,count] of sessions){
         await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/sku-frames?size="+size+"&impl="+impl});
         await until(()=>evaluate("new URL(location.href).searchParams.get('impl')==='"+impl+"'&&!!document.querySelector('[aria-label=\"打开产品箱商品 SKU fixture\"]')"),10000,"paired product missing "+size+" "+impl);
@@ -1686,6 +1831,10 @@ for(const production of [false,true])test(production?
         if(production&&size===100)tabOpenSamples[impl].push(tabOpen);
         const geometry=await evaluate("window.skuFixture.layout(1000,70)");
         assert.equal(geometry.overflowCount,0);
+        if(production&&impl==="optimized"&&virtualList===null){
+          virtualList=await evaluate("window.skuFixture.virtualListExperiment()");
+          console.log("DS06C_VIRTUAL_LIST_AB "+JSON.stringify({size,...virtualList}));
+        }
         // Warm every measured path once; warm-up is excluded from all statistics.
         await benchmarkSingleRowTyping();
         await evaluate("window.skuFixture.benchmarkTrial(36)");
@@ -1746,7 +1895,8 @@ for(const production of [false,true])test(production?
         baseline:report(measurements.baseline,["open","select","preview","apply","sequencePreview","singleRowEdit","singleRowTyping"]),
         optimized:report(measurements.optimized,["open","select","preview","apply","sequencePreview","singleRowEdit","singleRowTyping"]),
         specSearch:{baseline:report(searchMeasurements.baseline,["specSearch"]).specSearch,
-          optimized:report(searchMeasurements.optimized,["specSearch"]).specSearch}
+          optimized:report(searchMeasurements.optimized,["specSearch"]).specSearch},
+        virtualList
       };
       console.log((production?"DS06C_PROD_PAIRED_21 ":"DS06C_PAIRED_21 ")+JSON.stringify({size,baseline:paired[size].baseline,optimized:paired[size].optimized,specSearch:paired[size].specSearch}));
     }
