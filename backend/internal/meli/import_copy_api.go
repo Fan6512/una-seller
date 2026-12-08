@@ -25,7 +25,10 @@ type CopyTaskInput struct {
 	ItemID    string `json:"item_id"`
 }
 
-// Completed means product data and pending refs committed, not images ready.
+// Completed means product data and current refs committed, not images ready.
+// Counts describe current slots, not the immutable source image plan:
+// image_count = pending + ready + failed (excluding source_missing) + unresolved.
+// ReviewCount remains the historical conversion review count.
 type CopyTaskStatus struct {
 	ID                 string     `json:"id"`
 	State              string     `json:"state"`
@@ -47,7 +50,9 @@ func (s *Service) CopyTasksEnabled() bool { return s != nil && s.cfg.CopyTasksEn
 func (s *Service) CheckCopyTaskSchema(ctx context.Context) error {
 	var ready bool
 	err := s.db.QueryRow(ctx, `SELECT to_regclass('app.meli_copy_tasks') IS NOT NULL
- AND to_regclass('app.media_refs') IS NOT NULL AND to_regclass('app.media_assets') IS NOT NULL`).Scan(&ready)
+ AND to_regclass('app.media_refs') IS NOT NULL AND to_regclass('app.media_assets') IS NOT NULL
+ AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='app' AND table_name='meli_copy_tasks'
+ AND column_name='copy_reviewed_revision')=1`).Scan(&ready)
 	if err != nil || !ready {
 		return errors.New("copy task schema unavailable")
 	}
@@ -75,11 +80,11 @@ func (s *Service) GetCopyTask(ctx context.Context, owner, id string) (CopyTaskSt
 	}
 	var out CopyTaskStatus
 	err := s.db.QueryRow(ctx, `SELECT t.id::text,t.state,t.product_id::text,t.error_code,t.publication_blocked,
- jsonb_array_length(t.image_plan),
+ (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id),
  (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.state='pending'),
  (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.state='ready'),
- (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.state='failed'),
- (SELECT count(*) FROM jsonb_array_elements(t.image_plan) x WHERE x->>'URL'=''),
+ (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.state='failed' AND r.copy_error_code<>'source_missing'),
+ (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.copy_error_code='source_missing'),
  jsonb_array_length(t.review),t.updated_at,t.finished_at
  FROM app.meli_copy_tasks t WHERE t.id=$1::uuid AND t.owner_user_id=$2::uuid`, id, owner).Scan(
 		&out.ID, &out.State, &out.ProductID, &out.ErrorCode, &out.PublicationBlocked,

@@ -224,10 +224,11 @@ func (s *Service) completeCopyTask(ctx context.Context, c copyTask, row tokenSna
 		return "", err
 	}
 	// One bounded INSERT, rather than up to 3,060 database round trips.
-	if _, err := tx.Exec(ctx, `INSERT INTO app.media_refs(owner_user_id,own_product_id,variant_key,position,source_url,state)
- SELECT $1::uuid,$2::uuid,r."VariantID",r."Position",r."URL",'pending'
- FROM jsonb_to_recordset($3::jsonb) AS r("VariantID" text,"Position" integer,"URL" text)
- WHERE r."URL" <> ''`, c.Owner, product.ID, string(images)); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO app.media_refs(owner_user_id,own_product_id,variant_key,position,source_url,state,copy_error_code)
+ SELECT $1::uuid,$2::uuid,r."VariantID",r."Position",NULLIF(r."URL",''),
+ CASE WHEN r."URL"='' THEN 'failed' ELSE 'pending' END,
+ CASE WHEN r."URL"='' THEN 'source_missing' ELSE '' END
+ FROM jsonb_to_recordset($3::jsonb) AS r("VariantID" text,"Position" integer,"URL" text)`, c.Owner, product.ID, string(images)); err != nil {
 		return "", err
 	}
 	review := candidate.Review

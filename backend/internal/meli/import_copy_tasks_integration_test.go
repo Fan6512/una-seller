@@ -198,8 +198,17 @@ func TestWB06CopyTaskAtomicInsert(t *testing.T) {
  FROM app.meli_copy_tasks WHERE id=$1::uuid`, third.ID).Scan(&blocked, &missingPlan, &missingReview); err != nil || !blocked || !missingPlan || !missingReview {
 		t.Fatalf("unresolved slot lost: %t %t %t %v", blocked, missingPlan, missingReview, err)
 	}
-	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.media_refs WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid`, owner, product3).Scan(&count); err != nil || count != len(missing.Images)-1 {
-		t.Fatalf("unresolved slot fabricated as ref: %d %v", count, err)
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.media_refs WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid`, owner, product3).Scan(&count); err != nil || count != len(missing.Images) {
+		t.Fatalf("unresolved current slot missing: %d %v", count, err)
+	}
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.media_refs WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid AND state='failed' AND source_url IS NULL AND asset_id IS NULL AND copy_error_code='source_missing'`, owner, product3).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("missing source must remain an unresolved slot: %d %v", count, err)
+	}
+	s.cfg.CopyTasksEnabled = true
+	status, err := s.GetCopyTask(ctx, owner, third.ID)
+	if err != nil || status.ImageCount != len(missing.Images) ||
+		status.UnresolvedImages != 1 || status.FailedImages != 0 || status.PendingImages != len(missing.Images)-1 {
+		t.Fatalf("current slot count contract: %+v %v", status, err)
 	}
 	// A replay must survive near-expiry and removal of the source store.
 	if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET access_token_expires_at=clock_timestamp()+interval '60 seconds' WHERE id=$1::uuid", store); err != nil {
