@@ -1441,6 +1441,7 @@ test("WB-06D single listing copy binds the selected source, durable task and pro
   const action=read("src/CopyToOwnProductAction.tsx");
   const app=read("src/App.tsx");
   const products=read("src/OwnProductsPage.tsx");
+  const listingCss=read("src/publishedListings.css");
   assert.match(view,/item_id:selected\.id/);
   assert.match(view,/taskStore=\{copyTaskStore\}/);
   assert.match(view,/onOpenProduct=\{onOpenOwnProduct\}/);
@@ -1452,6 +1453,8 @@ test("WB-06D single listing copy binds the selected source, durable task and pro
   assert.match(products,/initialSelectedId/);
   assert.match(products,/getOwnProduct\(selected,c\.signal\)/);
   assert.doesNotMatch(action,/confirmPublication|confirmPublicationTarget/);
+  assert.match(listingCss,/\.published-detail-toolbar \.copy-product-button/);
+  assert.match(listingCss,/\.published-detail-toolbar \.copy-product-confirm-primary/);
 });
 
 test("WB-06D copy-task polling survives an unavailable legacy listing-sync feed",()=>{
