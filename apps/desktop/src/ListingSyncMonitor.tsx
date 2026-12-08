@@ -302,7 +302,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         }
         const notices = tracker.reconcile(observations);
         const listingIncomplete=listingFailed?[...groups].filter(([,group])=>group.some(tracked)).map(([id])=>id):[];
-        taskStore.publish(islandTasks, [...tracker.incompleteIds(),...listingIncomplete,...copyIncomplete]);
+        taskStore.publish(islandTasks, [...tracker.incompleteIds(),...listingIncomplete,...copyIncomplete], listingFailed?"stale":"fresh");
         writeState(accountId,tracker.keys());
         if (notices.length === 1) {
           const notice = notices[0]!;
