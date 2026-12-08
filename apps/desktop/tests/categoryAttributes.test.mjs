@@ -1364,6 +1364,30 @@ window.skuFixture={
 };
 `;
 
+// The gate covers the four batch-panel paths that retain the SKU draft array.
+// Calibration: baseline ABBA block medians in run 47981237970 varied by at
+// most 1.0 ms / 14.5% at 20/50 SKU. Round up to a
+// 1 ms absolute or 20% relative allowance (whichever is greater).
+// Do not use frameMs or hide a failing action in an aggregate average.
+function ds06cMedianLimit(baseline){
+  assert.ok(Number.isFinite(baseline)&&baseline>0,"invalid baseline median");
+  return baseline+Math.max(1,baseline*0.2);
+}
+function assertDs06cMedianGate(size,action,metric,baseline,optimized){
+  const limit=ds06cMedianLimit(baseline);
+  assert.ok(Number.isFinite(optimized)&&optimized>=0&&optimized<=limit,
+    "DS-06C performance regression: "+size+" SKU "+action+" "+metric+
+    " baseline="+baseline+" optimized="+optimized+" limit="+limit);
+}
+test("DS-06C median gate rejects observed regressed samples and invalid measurements",()=>{
+  // Real logged observations: isolated run 47980054359 (20 SKU select)
+  // and 47981237970 (20 SKU apply, diagnostic rather than gated).
+  assert.throws(()=>assertDs06cMedianGate(20,"select","reactMs",5.4,11.2),/performance regression/);
+  assert.throws(()=>assertDs06cMedianGate(20,"apply","commitMs",6.6,25),/performance regression/);
+  assert.doesNotThrow(()=>assertDs06cMedianGate(20,"preview","commitMs",6,1.6));
+  assert.throws(()=>assertDs06cMedianGate(20,"preview","commitMs",0,1),/invalid baseline/);
+  assert.throws(()=>assertDs06cMedianGate(20,"preview","commitMs",6,NaN),/performance regression/);
+});
 test("DS-06C real-clock product-box split layout and paired SKU performance",{timeout:300_000},async()=>{
   const readBaseline=async(name,expected)=>{
     const bytes=await readFile(new URL("./fixtures/ds06c-"+name+".txt",import.meta.url));
@@ -1537,6 +1561,20 @@ test("DS-06C real-clock product-box split layout and paired SKU performance",{ti
       };
       console.log("DS06C_PAIRED_21 "+JSON.stringify({size,baseline:paired[size].baseline,optimized:paired[size].optimized,specSearch:paired[size].specSearch}));
     }
+    const gateResults=[];
+    for(const size of [20,50]){
+      for(const action of ["open","select","preview","sequencePreview"]){
+        for(const metric of ["commitMs","reactMs"]){
+          const baseline=paired[size].baseline[action][metric].median;
+          const optimized=paired[size].optimized[action][metric].median;
+          const limit=ds06cMedianLimit(baseline);
+          gateResults.push({size,action,metric,baseline,optimized,limit,pass:optimized<=limit});
+        }
+      }
+    }
+    console.log("DS06C_MEDIAN_GATE "+JSON.stringify(gateResults));
+    for(const {size,action,metric,baseline,optimized} of gateResults)
+      assertDs06cMedianGate(size,action,metric,baseline,optimized);
   }finally{
     socket?.close();
     if(browser&&browser.exitCode===null){
