@@ -240,7 +240,7 @@ func (s *Service) completeCopyTask(ctx context.Context, c copyTask, row tokenSna
 		return "", err
 	}
 	tag, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks SET state='completed',product_id=$4::uuid,
- image_plan=$5::jsonb,review=$6::jsonb,publication_blocked=true,checkpoint=NULL,
+ image_plan=$5::jsonb,review=$6::jsonb,publication_blocked=true,copy_slots_initialized=true,checkpoint=NULL,
  lease_token=NULL,lease_until=NULL,error_code='',finished_at=clock_timestamp(),updated_at=clock_timestamp()
  WHERE id=$1::uuid AND owner_user_id=$2::uuid AND lease_token=$3::uuid AND lease_until>clock_timestamp()`,
 		c.ID, c.Owner, c.Lease, product.ID, string(images), string(issues))

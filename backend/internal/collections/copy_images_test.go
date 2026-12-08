@@ -30,6 +30,20 @@ func TestCopyImageLocalReadiness(t *testing.T) {
 		{"review", func(*ListingFields) {}, ready, false, "source_review_required"},
 		{"missing net", func(f *ListingFields) { f.TargetNetProceedsUSD = nil }, ready, true, "sku_price_or_stock_missing"},
 		{"missing copy", func(f *ListingFields) { f.Descriptions = nil }, ready, true, "copy_missing"},
+		{"Spanish only", func(f *ListingFields) {
+			f.Titles = LocalizedTitles{Spanish: "Producto"}
+			f.Descriptions = &LocalizedDescriptions{Spanish: "Descripcion"}
+		}, ready, true, "copy_missing"},
+		{"Portuguese only", func(f *ListingFields) {
+			f.Titles = LocalizedTitles{Portuguese: "Produto"}
+			f.Descriptions = &LocalizedDescriptions{Portuguese: "Descricao"}
+		}, ready, true, "copy_missing"},
+		{"missing English description", func(f *ListingFields) {
+			f.Descriptions = &LocalizedDescriptions{Spanish: "Descripcion"}
+		}, ready, true, "copy_missing"},
+		{"missing English title", func(f *ListingFields) {
+			f.Titles = LocalizedTitles{Portuguese: "Produto"}
+		}, ready, true, "copy_missing"},
 		{"missing category", func(f *ListingFields) { f.CategoryID = "" }, ready, true, "category_missing"},
 		{"missing dimensions", func(f *ListingFields) { f.LengthCM = "" }, ready, true, "package_missing"},
 	} {

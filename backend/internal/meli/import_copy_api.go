@@ -25,7 +25,10 @@ type CopyTaskInput struct {
 	ItemID    string `json:"item_id"`
 }
 
-// Completed means product data and pending refs committed, not images ready.
+// Completed means product data and current refs committed, not images ready.
+// Counts describe current slots, not the immutable source image plan:
+// image_count = pending + ready + failed (excluding source_missing) + unresolved.
+// ReviewCount remains the historical conversion review count.
 type CopyTaskStatus struct {
 	ID                 string     `json:"id"`
 	State              string     `json:"state"`

@@ -64,8 +64,8 @@ func (w *CopyImageWorker) claim(ctx context.Context) (copyImageClaim, error) {
  SELECT r.owner_user_id,r.own_product_id,r.variant_key,r.position,
  CASE WHEN r.copy_attempts >= $1 THEN 'retry_exhausted' ELSE '' END AS terminal
  FROM app.media_refs r
- JOIN app.meli_copy_tasks t ON t.owner_user_id=r.owner_user_id AND t.product_id=r.own_product_id AND t.state='completed'
- JOIN app.own_products p ON p.owner_user_id=r.owner_user_id AND p.id=r.own_product_id
+ JOIN app.meli_copy_tasks t ON t.owner_user_id=r.owner_user_id AND t.product_id=r.own_product_id
+ AND t.state='completed' AND t.copy_slots_initialized
  WHERE r.state='pending' AND r.copy_next_due_at<=clock_timestamp()
  AND (r.copy_lease_until IS NULL OR r.copy_lease_until<=clock_timestamp())
  ORDER BY r.copy_next_due_at,r.created_at,r.own_product_id,r.variant_key,r.position

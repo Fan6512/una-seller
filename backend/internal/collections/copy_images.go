@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Fan6512/una-seller/backend/internal/publication"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -109,17 +110,9 @@ func copyImageReadiness(f ListingFields, slots []CopyImageSlot, reviewConfirmed 
 	if f.Validate() != nil || f.Titles.exceedsRegionalLimits() {
 		reasons = append(reasons, "invalid_fields")
 	}
-	// Target-independent minimum: at least one complete language pair.
-	// The actual target title mode and required attributes are checked later.
-	hasCopy := false
-	if f.Descriptions != nil {
-		for _, pair := range [][2]string{{f.Titles.English, f.Descriptions.English}, {f.Titles.Spanish, f.Descriptions.Spanish}, {f.Titles.Portuguese, f.Descriptions.Portuguese}} {
-			if strings.TrimSpace(pair[0]) != "" && strings.TrimSpace(pair[1]) != "" && IsPlainListingText(pair[1]) {
-				hasCopy = true
-			}
-		}
-	}
-	if !hasCopy {
+	// Every current publication mode requires English base copy.
+	// Regional overrides and official required attributes are target gates.
+	if f.Descriptions == nil || publication.ValidateEnglishCopy(f.Titles.English, f.Descriptions.English) != nil {
 		reasons = append(reasons, "copy_missing")
 	}
 	if f.CategoryID == "" {

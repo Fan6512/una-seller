@@ -5,9 +5,20 @@ ALTER TABLE app.meli_copy_tasks
     ADD COLUMN IF NOT EXISTS copy_slots_initialized boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS copy_reviewed_revision bigint NOT NULL DEFAULT 0 CHECK (copy_reviewed_revision>=0);
 
-ALTER TABLE app.media_refs DROP CONSTRAINT IF EXISTS media_refs_pending_source_check;
-ALTER TABLE app.media_refs ADD CONSTRAINT media_refs_pending_source_check CHECK (
-    state='ready' OR source_url IS NOT NULL OR (state='failed' AND copy_error_code='source_missing'));
+-- Distinct constraint identity is the durable one-time DDL marker.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+        WHERE conrelid='app.media_refs'::regclass AND conname='media_refs_source_state_v2_check') THEN
+        ALTER TABLE app.media_refs DROP CONSTRAINT IF EXISTS media_refs_pending_source_check;
+        ALTER TABLE app.media_refs ADD CONSTRAINT media_refs_source_state_v2_check CHECK (
+            state='ready' OR source_url IS NOT NULL OR (state='failed' AND copy_error_code='source_missing'));
+    ELSIF EXISTS (SELECT 1 FROM pg_constraint
+        WHERE conrelid='app.media_refs'::regclass AND conname='media_refs_source_state_v2_check' AND NOT convalidated) THEN
+        ALTER TABLE app.media_refs VALIDATE CONSTRAINT media_refs_source_state_v2_check;
+    END IF;
+END;
+$$;
 
 INSERT INTO app.media_refs(owner_user_id,own_product_id,variant_key,position,state,copy_error_code)
 SELECT t.owner_user_id,t.product_id,x."VariantID",x."Position",'failed','source_missing'
@@ -19,8 +30,12 @@ AND (x."VariantID"='' OR EXISTS (SELECT 1 FROM jsonb_array_elements(
     CASE WHEN jsonb_typeof(p.listing_fields->'variants')='array' THEN p.listing_fields->'variants' ELSE '[]'::jsonb END
 ) v WHERE v->>'variant_id'=x."VariantID"))
 ON CONFLICT DO NOTHING;
-UPDATE app.meli_copy_tasks SET copy_slots_initialized=true WHERE NOT copy_slots_initialized;
-ALTER TABLE app.meli_copy_tasks ALTER COLUMN copy_slots_initialized SET DEFAULT true;
+-- Only completed tasks with a product have a historical image plan.
+-- Keep queued/running/retry tasks uninitialized. New completion marks the
+-- flag atomically with all refs; an old writer cannot claim initialization.
+UPDATE app.meli_copy_tasks SET copy_slots_initialized=true
+WHERE state='completed' AND product_id IS NOT NULL AND NOT copy_slots_initialized;
+ALTER TABLE app.meli_copy_tasks ALTER COLUMN copy_slots_initialized SET DEFAULT false;
 
 -- Copied products use current media_refs exclusively. The generic product
 -- editor may change fields and SKU membership, but cannot smuggle raw image
