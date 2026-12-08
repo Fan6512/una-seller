@@ -48,7 +48,9 @@ function validCopyTask(value:unknown):value is CopyTaskStatus {
   const task=value as CopyTaskStatus;
   return typeof task.id==="string"&&task.id.length>0&&
     ["queued","running","retry_wait","needs_review","completed","cancelled","failed"].includes(task.state)&&
-    (task.product_id===null||typeof task.product_id==="string")&&typeof task.publication_blocked==="boolean"&&
+    (task.product_id===null||typeof task.product_id==="string")&&
+    (task.state!=="completed"||typeof task.product_id==="string"&&task.product_id.trim().length>0)&&
+    typeof task.publication_blocked==="boolean"&&
     [task.image_count,task.pending_images,task.ready_images,task.failed_images,task.unresolved_images,task.review_count]
       .every(n=>Number.isSafeInteger(n)&&n>=0)&&typeof task.updated_at==="string"&&Number.isFinite(Date.parse(task.updated_at));
 }
