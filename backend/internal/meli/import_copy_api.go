@@ -35,7 +35,6 @@ type CopyTaskStatus struct {
 	ProductID          *string    `json:"product_id"`
 	ErrorCode          string     `json:"error_code,omitempty"`
 	PublicationBlocked bool       `json:"publication_blocked"`
-	SlotsInitialized   bool       `json:"slots_initialized"`
 	ImageCount         int        `json:"image_count"`
 	PendingImages      int        `json:"pending_images"`
 	ReadyImages        int        `json:"ready_images"`
@@ -53,7 +52,7 @@ func (s *Service) CheckCopyTaskSchema(ctx context.Context) error {
 	err := s.db.QueryRow(ctx, `SELECT to_regclass('app.meli_copy_tasks') IS NOT NULL
  AND to_regclass('app.media_refs') IS NOT NULL AND to_regclass('app.media_assets') IS NOT NULL
  AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='app' AND table_name='meli_copy_tasks'
- AND column_name IN ('copy_slots_initialized','copy_reviewed_revision'))=2`).Scan(&ready)
+ AND column_name='copy_reviewed_revision')=1`).Scan(&ready)
 	if err != nil || !ready {
 		return errors.New("copy task schema unavailable")
 	}
@@ -80,7 +79,7 @@ func (s *Service) GetCopyTask(ctx context.Context, owner, id string) (CopyTaskSt
 		return CopyTaskStatus{}, ErrCopyTaskNotFound
 	}
 	var out CopyTaskStatus
-	err := s.db.QueryRow(ctx, `SELECT t.id::text,t.state,t.product_id::text,t.error_code,t.publication_blocked,t.copy_slots_initialized,
+	err := s.db.QueryRow(ctx, `SELECT t.id::text,t.state,t.product_id::text,t.error_code,t.publication_blocked,
  (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id),
  (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.state='pending'),
  (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.state='ready'),
@@ -88,7 +87,7 @@ func (s *Service) GetCopyTask(ctx context.Context, owner, id string) (CopyTaskSt
  (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.copy_error_code='source_missing'),
  jsonb_array_length(t.review),t.updated_at,t.finished_at
  FROM app.meli_copy_tasks t WHERE t.id=$1::uuid AND t.owner_user_id=$2::uuid`, id, owner).Scan(
-		&out.ID, &out.State, &out.ProductID, &out.ErrorCode, &out.PublicationBlocked, &out.SlotsInitialized,
+		&out.ID, &out.State, &out.ProductID, &out.ErrorCode, &out.PublicationBlocked,
 		&out.ImageCount, &out.PendingImages, &out.ReadyImages, &out.FailedImages, &out.UnresolvedImages, &out.ReviewCount, &out.UpdatedAt, &out.FinishedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CopyTaskStatus{}, ErrCopyTaskNotFound

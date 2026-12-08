@@ -71,7 +71,7 @@ func readCopyImageState(ctx context.Context, db copyImageQuery, owner, product s
  'can_retry',r.state='failed' AND r.source_url IS NOT NULL) ORDER BY r.variant_key,r.position)
  FROM app.media_refs r WHERE r.owner_user_id=p.owner_user_id AND r.own_product_id=p.id),'[]'::jsonb)
  FROM app.own_products p JOIN app.meli_copy_tasks t ON t.owner_user_id=p.owner_user_id AND t.product_id=p.id
- WHERE p.owner_user_id=$1::uuid AND p.id=$2::uuid AND t.state='completed' AND t.copy_slots_initialized`, owner, product).
+ WHERE p.owner_user_id=$1::uuid AND p.id=$2::uuid AND t.state='completed'`, owner, product).
 		Scan(&out.Revision, &rawFields, &out.Review, &reviewed, &out.PublicationBlocked, &rawSlots)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CopyImageState{}, ErrNotFound
@@ -201,7 +201,7 @@ func (s *Store) EditCopyImages(ctx context.Context, owner, product string, in Co
 	var raw []byte
 	err = tx.QueryRow(ctx, `SELECT p.revision,p.listing_fields FROM app.own_products p
  JOIN app.meli_copy_tasks t ON t.owner_user_id=p.owner_user_id AND t.product_id=p.id
- WHERE p.owner_user_id=$1::uuid AND p.id=$2::uuid AND t.state='completed' AND t.copy_slots_initialized
+ WHERE p.owner_user_id=$1::uuid AND p.id=$2::uuid AND t.state='completed'
  FOR UPDATE OF p`, owner, product).Scan(&revision, &raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CopyImageState{}, ErrNotFound

@@ -110,11 +110,11 @@ func TestWB06CopyTaskAtomicInsert(t *testing.T) {
 		t.Fatalf("committed result was not recognized: %v", err)
 	}
 	var state string
-	var blocked, initialized bool
+	var blocked bool
 	var plan, listing []byte
-	if err := db.QueryRow(ctx, `SELECT t.state,t.publication_blocked,t.copy_slots_initialized,t.image_plan,p.listing_fields
+	if err := db.QueryRow(ctx, `SELECT t.state,t.publication_blocked,t.image_plan,p.listing_fields
  FROM app.meli_copy_tasks t JOIN app.own_products p ON p.id=t.product_id AND p.owner_user_id=t.owner_user_id
- WHERE t.id=$1::uuid`, c.ID).Scan(&state, &blocked, &initialized, &plan, &listing); err != nil {
+ WHERE t.id=$1::uuid`, c.ID).Scan(&state, &blocked, &plan, &listing); err != nil {
 		t.Fatal(err)
 	}
 	var slots []copyPendingImage
@@ -130,7 +130,7 @@ func TestWB06CopyTaskAtomicInsert(t *testing.T) {
 	if err := json.Unmarshal(listing, &f); err != nil {
 		t.Fatal(err)
 	}
-	if state != "completed" || !blocked || !initialized || len(f.Variants) != 2 || len(slots) != 3 ||
+	if state != "completed" || !blocked || len(f.Variants) != 2 || len(slots) != 3 ||
 		len(f.Variants[0].ID) != 32 || f.Variants[0].ID == f.Variants[1].ID ||
 		f.Variants[0].Quantity == nil || *f.Variants[0].Quantity != 99 ||
 		slots[1].VariantID != f.Variants[0].ID || slots[2].VariantID != f.Variants[1].ID {
@@ -206,7 +206,7 @@ func TestWB06CopyTaskAtomicInsert(t *testing.T) {
 	}
 	s.cfg.CopyTasksEnabled = true
 	status, err := s.GetCopyTask(ctx, owner, third.ID)
-	if err != nil || !status.SlotsInitialized || status.ImageCount != len(missing.Images) ||
+	if err != nil || status.ImageCount != len(missing.Images) ||
 		status.UnresolvedImages != 1 || status.FailedImages != 0 || status.PendingImages != len(missing.Images)-1 {
 		t.Fatalf("current slot count contract: %+v %v", status, err)
 	}

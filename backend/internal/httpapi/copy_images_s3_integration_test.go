@@ -90,8 +90,8 @@ func TestDisposableCopyImageHTTPUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_copy_tasks
- (owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id,state,product_id,finished_at,copy_slots_initialized)
- VALUES($1::uuid,gen_random_uuid(),gen_random_uuid(),'123','456','MLB','remote','MLB123','completed',$2::uuid,clock_timestamp(),true)`, owner, product); err != nil {
+ (owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id,state,product_id,finished_at)
+ VALUES($1::uuid,gen_random_uuid(),gen_random_uuid(),'123','456','MLB','remote','MLB123','completed',$2::uuid,clock_timestamp())`, owner, product); err != nil {
 		t.Fatal(err)
 	}
 	objects, err := media.NewS3OriginalObjects(media.S3OriginalConfig{

@@ -46,9 +46,7 @@ func (w *CopyImageWorker) CheckSchema(ctx context.Context) error {
 	err := w.db.QueryRow(ctx, `SELECT to_regclass('app.meli_copy_tasks') IS NOT NULL
  AND to_regclass('app.media_assets') IS NOT NULL
  AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='app' AND table_name='media_refs'
- AND column_name IN ('copy_attempts','copy_next_due_at','copy_lease_token','copy_lease_until','copy_error_code'))=5
- AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='app' AND table_name='meli_copy_tasks'
- AND column_name IN ('copy_slots_initialized','copy_reviewed_revision'))=2`).Scan(&ready)
+ AND column_name IN ('copy_attempts','copy_next_due_at','copy_lease_token','copy_lease_until','copy_error_code'))=5`).Scan(&ready)
 	if err != nil || !ready {
 		return errors.New("copy image worker requires migrations 0040/0041")
 	}
@@ -65,7 +63,7 @@ func (w *CopyImageWorker) claim(ctx context.Context) (copyImageClaim, error) {
  CASE WHEN r.copy_attempts >= $1 THEN 'retry_exhausted' ELSE '' END AS terminal
  FROM app.media_refs r
  JOIN app.meli_copy_tasks t ON t.owner_user_id=r.owner_user_id AND t.product_id=r.own_product_id
- AND t.state='completed' AND t.copy_slots_initialized
+ AND t.state='completed'
  WHERE r.state='pending' AND r.copy_next_due_at<=clock_timestamp()
  AND (r.copy_lease_until IS NULL OR r.copy_lease_until<=clock_timestamp())
  ORDER BY r.copy_next_due_at,r.created_at,r.own_product_id,r.variant_key,r.position

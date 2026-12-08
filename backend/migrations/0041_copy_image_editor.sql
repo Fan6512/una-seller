@@ -1,8 +1,7 @@
 -- WB-06C: current image slots, not the immutable import plan, own readiness.
--- New tasks start uninitialized and become initialized atomically with their
--- first complete set of media_refs. No legacy task backfill is performed.
+-- A completed copy task is the atomic commit boundary for its product and all
+-- media_refs. No legacy task backfill or secondary initialization flag exists.
 ALTER TABLE app.meli_copy_tasks
-    ADD COLUMN IF NOT EXISTS copy_slots_initialized boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS copy_reviewed_revision bigint NOT NULL DEFAULT 0 CHECK (copy_reviewed_revision>=0);
 
 -- Distinct constraint identity is the durable one-time DDL marker.

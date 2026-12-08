@@ -280,17 +280,6 @@ func TestCopyImageMigrationIdempotence(t *testing.T) {
 	if err := db.QueryRow(ctx, oidSQL, constraint).Scan(&before, &valid); err != nil || !valid {
 		t.Fatal("initial source constraint:", err)
 	}
-	owner := committedImageOwner
-	if _, err := db.Exec(ctx, "INSERT INTO app.users(id) VALUES($1::uuid)", owner); err != nil {
-		t.Fatal(err)
-	}
-	var initialized bool
-	if err := db.QueryRow(ctx, `INSERT INTO app.meli_copy_tasks
- (owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id)
- VALUES($1::uuid,gen_random_uuid(),gen_random_uuid(),'123','456','MLB','remote','MLB456')
- RETURNING copy_slots_initialized`, owner).Scan(&initialized); err != nil || initialized {
-		t.Fatalf("new task must start uninitialized: %t %v", initialized, err)
-	}
 	for i := 0; i < 2; i++ {
 		if err := migrations.Apply(ctx, db); err != nil {
 			t.Fatal(err)
@@ -299,8 +288,5 @@ func TestCopyImageMigrationIdempotence(t *testing.T) {
 			t.Fatalf("source CHECK rebuilt on Apply %d: %s -> %s valid=%t %v", i+1, before, after, valid, err)
 		}
 	}
-	if err := db.QueryRow(ctx, "SELECT copy_slots_initialized FROM app.meli_copy_tasks WHERE owner_user_id=$1::uuid AND item_id='MLB456'", owner).Scan(&initialized); err != nil || initialized {
-		t.Fatalf("migration changed new queued task: %t %v", initialized, err)
-	}
-	t.Log("PASS: one-time CHECK identity, repeat Apply stable OID, new copy task defaults uninitialized; no historical slot backfill")
+	t.Log("PASS: guarded source CHECK remains validated and retains its OID across repeated Apply")
 }
