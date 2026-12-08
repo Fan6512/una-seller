@@ -540,6 +540,35 @@ test("DS-04B Dialog native modal lifecycle, safe focus, close guard and unsuppor
   fail.render(() => failed.Dialog({ ...props, open: true }), tree => { tree.props.ref.current = { open: false }; });
   assert.equal(counts.unavailable, 1);
   assert.equal(doc.activeElement, trigger);
+
+  // A successful action can remove its original trigger before the dialog
+  // cleanup runs. In that case the stable owner-provided fallback receives focus.
+  const removed = lifecycle(), removedDoc = {};
+  const removedTrigger = new Element(removedDoc), fallback = new Element(removedDoc);
+  const removedHeading = new Element(removedDoc), removedCancel = new Element(removedDoc);
+  const removedNode = { open: false, contains: target => target === removedCancel,
+    showModal() { this.open = true; }, close() { this.open = false; } };
+  removedDoc.activeElement = removedTrigger;
+  const removedApi = loadInteractions({ react: removed.react, globals: {
+    document: removedDoc, HTMLElement: Element, HTMLFormElement: Form,
+  } });
+  removed.render(() => removedApi.Dialog({ ...props, initialFocusRef: { current: removedCancel },
+    returnFocusRef: { current: fallback }, open: true }), tree => {
+    tree.props.ref.current = removedNode;
+    descendants(tree, n => n.type === "h2")[0].props.ref.current = removedHeading;
+  });
+  assert.equal(removedDoc.activeElement, removedCancel);
+  removedTrigger.isConnected = false;
+  removed.unmount();
+  assert.equal(removedNode.open, false);
+  assert.equal(removedDoc.activeElement, fallback);
+});
+
+test("WB-06D copy action retains a stable focus target after its trigger is conditionally removed", () => {
+  const source = read("src/CopyToOwnProductAction.tsx");
+  assert.match(source, /const focusFallbackRef\s*=\s*useRef<HTMLElement>\(null\)/);
+  assert.match(source, /return <div className="copy-product-action" ref=\{focusFallbackRef\} tabIndex=\{-1\} role="group" aria-label="商品复制操作">/);
+  assert.match(source, /<Dialog open=\{confirming\}[^>]*returnFocusRef=\{focusFallbackRef\}/);
 });
 
 test("DS-04B styles consume defined tokens and preserve modal/motion boundaries", () => {
