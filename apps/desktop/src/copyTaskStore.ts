@@ -44,7 +44,7 @@ function validEntry(value: unknown): value is CopyTaskEntry {
     typeof v.updated_at === "string";
 }
 function pendingImageWork(entry: CopyTaskEntry) {
-  return entry.state==="completed"&&(entry.last_status?.pending_images??0)>0;
+  return entry.state==="completed"&&(!entry.product_id||(entry.last_status?.pending_images??0)>0);
 }
 function compactEntries(next: CopyTaskEntry[]) {
   const active=next.filter(entry=>!entry.task_id||entry.state===undefined||copyTaskActive(entry.state)||
