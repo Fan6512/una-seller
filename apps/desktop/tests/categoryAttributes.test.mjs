@@ -1336,6 +1336,14 @@ window.skuFixture={
     return {open,select,preview,apply};
   },
   benchmarkTrial:async(amount)=>window.skuFixture.benchmarkStock(amount),
+  benchmarkSingleRowEdit:async()=>{
+    const index=Math.max(1,Math.ceil(size/2));
+    const selector=rowInput(index,"采购成本（¥）");
+    const next=q(selector).value==="21.25"?"22.25":"21.25";
+    const result=await measure(()=>input(selector,next));
+    check(q(selector).value===next,"single-row edit did not update the selected SKU");
+    return result;
+  },
   benchmarkSequencePreview:async(prefix)=>{
     click("button","批量改编码");
     click("button","全选 SKU");
@@ -1578,11 +1586,13 @@ for(const production of [false,true])test(production?
         // Warm every measured path once; warm-up is excluded from all statistics.
         await evaluate("window.skuFixture.benchmarkTrial(36)");
         await evaluate("window.skuFixture.benchmarkSequencePreview('WARM-')");
+        await evaluate("window.skuFixture.benchmarkSingleRowEdit()");
         await evaluate("window.skuFixture.benchmarkSpecSearch()");
         for(let i=0;i<count;i++){
           const trial=await evaluate("window.skuFixture.benchmarkTrial("+(i%2===0?37:38)+")");
           const sequencePreview=await evaluate("window.skuFixture.benchmarkSequencePreview('SEQ-')");
-          measurements[impl].push({...trial,sequencePreview});
+          const singleRowEdit=await evaluate("window.skuFixture.benchmarkSingleRowEdit()");
+          measurements[impl].push({...trial,sequencePreview,singleRowEdit});
         }
         // Separate 21-sample search run after batch timings; each query starts
         // and ends empty and verifies first + last SKU plus selected official value.
@@ -1618,8 +1628,8 @@ for(const production of [false,true])test(production?
         action,Object.fromEntries((production?["commitMs","frameMs"]:["commitMs","reactMs","frameMs"]).map(metric=>[metric,summarize(samples,action,metric)]))
       ]));
       paired[size]={
-        baseline:report(measurements.baseline,["open","select","preview","apply","sequencePreview"]),
-        optimized:report(measurements.optimized,["open","select","preview","apply","sequencePreview"]),
+        baseline:report(measurements.baseline,["open","select","preview","apply","sequencePreview","singleRowEdit"]),
+        optimized:report(measurements.optimized,["open","select","preview","apply","sequencePreview","singleRowEdit"]),
         specSearch:{baseline:report(searchMeasurements.baseline,["specSearch"]).specSearch,
           optimized:report(searchMeasurements.optimized,["specSearch"]).specSearch}
       };
@@ -1629,7 +1639,7 @@ for(const production of [false,true])test(production?
       // Gate the minified production runtime used by the desktop app. Development
       // React instrumentation remains diagnostic and must not block shipping code.
       const observations=[];
-      for(const size of [10,20,50,100])for(const action of ["open","select","preview","apply","sequencePreview","specSearch"]){
+      for(const size of [10,20,50,100])for(const action of ["open","select","preview","apply","sequencePreview","singleRowEdit","specSearch"]){
         const b=action==="specSearch"?paired[size].specSearch.baseline:paired[size].baseline[action];
         const o=action==="specSearch"?paired[size].specSearch.optimized:paired[size].optimized[action];
         const baseline=b.commitMs.median,optimized=o.commitMs.median;
