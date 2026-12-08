@@ -605,7 +605,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
       <OperationFeedbackToaster sound={feedbackSound} position={taskPanelOpen?"bottom-center":"top-center"} />
       <ListingSyncMonitor accountId={accountId} taskStore={backgroundTasks} copyTaskStore={copyTasks} />
       <DesktopToolbar pageLabel={settings ? (settingsSection === "account" ? "个人中心" : "设置") : desktopSections.find(item => item.id === section)?.label ?? "UNA Seller"}
-        task={<BackgroundTaskIsland store={backgroundTasks} onOpenChange={setTaskPanelOpen} onOpenListings={() => requestLeave(() => { setSettings(false); setSection("published"); })} />}
+        task={<BackgroundTaskIsland store={backgroundTasks} onDismissAttention={id=>copyTasks.dismissAttention(id)} onOpenChange={setTaskPanelOpen} onOpenListings={() => requestLeave(() => { setSettings(false); setSection("published"); })} />}
         onManageStores={settings && settingsSection === "stores" ? undefined : () => requestLeave(() => { setSettings(true); setSettingsSection("stores"); })}>
       <main className="main-content" onFocusCapture={revealToolbarFocus}>
         {settings && <>
