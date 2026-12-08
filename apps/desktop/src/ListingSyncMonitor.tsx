@@ -162,7 +162,7 @@ function describeScope(task: ListingSyncTask) {
 
 // Existing single poll is the only producer. Ding receives finite notices;
 // the toolbar owns the long-running progress snapshot.
-export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}: {accountId:string;taskStore:BackgroundTaskStore;copyTaskStore:CopyTaskStore}) {
+export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}: {accountId:string;taskStore:BackgroundTaskStore;copyTaskStore?:CopyTaskStore}) {
   const feedback = useOperationFeedback();
   useEffect(() => {
     let stopped = false;
@@ -182,7 +182,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         if(!Array.isArray(response.items)||!response.items.every(validTask)||
            new Set(response.items.map(task=>task.id)).size!==response.items.length)
           throw new Error("invalid listing task snapshot");
-        const copyEntries=copyTaskStore.getEntries().filter(entry=>entry.task_id&&
+        const copyEntries=(copyTaskStore?.getEntries()??[]).filter(entry=>entry.task_id&&
           (entry.state===undefined||copyTaskActive(entry.state)));
         const copyBatch=copyEntries.length<=4?copyEntries:Array.from({length:4},(_,i)=>copyEntries[(copyPollOffset+i)%copyEntries.length]!);
         if(copyEntries.length>4)copyPollOffset=(copyPollOffset+copyBatch.length)%copyEntries.length;
@@ -191,10 +191,10 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           try {
             const result=await getCopyTask(entry.task_id!,AbortSignal.any([controller!.signal,AbortSignal.timeout(8_000)]));
             if(!validCopyTask(result)||result.id!==entry.task_id)throw new Error("invalid copy task snapshot");
-            copyTaskStore.observe(result,entry.request_id);
+            copyTaskStore?.observe(result,entry.request_id);
           } catch {
             if(!stopped&&!controller?.signal.aborted) {
-              copyTaskStore.markStale(entry.task_id!);
+              copyTaskStore?.markStale(entry.task_id!);
               copyIncomplete.push("copy:"+entry.task_id);
             }
           }
@@ -237,7 +237,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
               description:describeScope(task),progress:listingSyncAggregateProgress([task]).ratio ?? null})).sort((a,b)=>a.id.localeCompare(b.id)),
           });
         }
-        for(const entry of copyTaskStore.getEntries()) {
+        for(const entry of copyTaskStore?.getEntries()??[]) {
           const copy=entry.last_status;
           if(!entry.task_id||!copy)continue;
           const label=entry.source_title||("刊登 "+entry.item_id);
@@ -286,8 +286,8 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         timer = setTimeout(poll, activeListing||activeCopy ? 2_000 : 5_000);
       } catch {
         if (!stopped && !controller?.signal.aborted) {
-          for(const entry of copyTaskStore.getEntries())
-            if(entry.task_id&&(entry.state===undefined||copyTaskActive(entry.state)))copyTaskStore.markStale(entry.task_id);
+          for(const entry of copyTaskStore?.getEntries()??[])
+            if(entry.task_id&&(entry.state===undefined||copyTaskActive(entry.state)))copyTaskStore?.markStale(entry.task_id);
           taskStore.markStale(); feedback.flushNotices(); timer = setTimeout(poll, 5_000);
         }
       }
