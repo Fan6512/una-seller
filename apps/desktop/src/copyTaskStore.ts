@@ -125,7 +125,10 @@ export function createCopyTaskStore(accountId: string) {
       if (index<0) return false;
       const current=entries[index]!;
       if(current.task_id&&current.task_id!==status.id)return false;
-      if(current.last_status&&Date.parse(status.updated_at)<Date.parse(current.last_status.updated_at))return false;
+      if(current.last_status) {
+        const nextTime=Date.parse(status.updated_at),currentTime=Date.parse(current.last_status.updated_at);
+        if(nextTime<currentTime||(nextTime===currentTime&&status.updated_at<current.last_status.updated_at))return false;
+      }
       const changed=current.task_id!==status.id||current.state!==status.state||
         current.product_id!==status.product_id||JSON.stringify(current.last_status)!==JSON.stringify(status);
       const wasStale=stale.delete(status.id);
