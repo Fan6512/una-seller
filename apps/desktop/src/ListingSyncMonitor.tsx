@@ -281,9 +281,13 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
             notices.slice(0,3).map(n=>n.title).join(" · ") + (notices.length>3?" · 另 "+(notices.length-3)+" 项":""));
         }
         feedback.flushNotices();
-        timer = setTimeout(poll, islandTasks.some(task=>task.id.startsWith("copy:")||task.status==="running"||task.status==="queued"||task.status==="retry_wait") ? 2_000 : 5_000);
+        const activeListing=islandTasks.some(task=>!task.id.startsWith("copy:"));
+        const activeCopy=copyEntries.some(entry=>entry.task_id&&(entry.state===undefined||copyTaskActive(entry.state)))&&copyIncomplete.length===0;
+        timer = setTimeout(poll, activeListing||activeCopy ? 2_000 : 5_000);
       } catch {
         if (!stopped && !controller?.signal.aborted) {
+          for(const entry of copyTaskStore.getEntries())
+            if(entry.task_id&&(entry.state===undefined||copyTaskActive(entry.state)))copyTaskStore.markStale(entry.task_id);
           taskStore.markStale(); feedback.flushNotices(); timer = setTimeout(poll, 5_000);
         }
       }
