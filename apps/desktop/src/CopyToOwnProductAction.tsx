@@ -49,7 +49,7 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
   const [confirmCancel,setConfirmCancel]=useState(false);
   const [busy,setBusy]=useState(false);
   const busyRef=useRef(false);
-  const focusFallbackRef=useRef<HTMLElement>(null);
+  const focusFallbackRef=useRef<HTMLDivElement>(null);
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
   const pending=!!entry&&(!entry.task_id||!state);
