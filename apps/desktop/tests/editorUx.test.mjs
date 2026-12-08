@@ -864,7 +864,7 @@ const headingStatus=()=>document.querySelector(".working-draft-heading span")?.t
 const barStatus=()=>document.querySelector(".workbench-save-bar [role=status]")?.textContent;
 const titleInput=()=>document.querySelector(".listing-active-title textarea");
 const clickLanguage=label=>{
-  const el=[...document.querySelectorAll("button")].find(node=>node.textContent.trim()===label);
+  const el=[...document.querySelectorAll("button")].find(node=>node.textContent.trim().startsWith(label));
   check(el,"missing language tab "+label);flushSync(()=>el.click());
 };
 const setTitle=value=>{
