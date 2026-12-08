@@ -61,7 +61,9 @@ function compactEntries(next: CopyTaskEntry[]) {
   const active=next.filter(entry=>!entry.task_id||entry.state===undefined||copyTaskActive(entry.state)||
     entry.state==="needs_review"||pendingFollowupWork(entry)||entry.state==="completed"&&!entry.product_id);
   const terminal=next.filter(entry=>!active.includes(entry)).slice(-LIMIT);
-  return [...active,...terminal];
+  // Keep creation order even when a newer request moves from active to terminal.
+  const retained=new Set([...active,...terminal]);
+  return next.filter(entry=>retained.has(entry));
 }
 function readEntries(accountId: string): CopyTaskEntry[] {
   try {
@@ -84,6 +86,14 @@ function newRequestId(): string {
 function sameSource(a: CopyTaskEntry, b: Omit<CopyTaskSelection,"request_id">) {
   return a.store_id===b.store_id && a.site_id===b.site_id &&
     a.logistic_type===b.logistic_type && a.item_id===b.item_id;
+}
+
+function currentSourceEntry(entries: readonly CopyTaskEntry[], selection: Omit<CopyTaskSelection,"request_id">) {
+  const matches=entries.filter(entry=>sameSource(entry,selection));
+  // A request with an uncertain outcome always wins over a completed copy.
+  const unresolved=matches.filter(entry=>!entry.task_id||!entry.state||copyTaskActive(entry.state)||
+    entry.state==="needs_review"||entry.state==="completed"&&!entry.product_id);
+  return unresolved[unresolved.length-1]??matches[matches.length-1];
 }
 
 export function createCopyTaskStore(accountId: string) {
@@ -147,10 +157,19 @@ export function createCopyTaskStore(accountId: string) {
     getEntries: () => snapshot.entries,
     getStatus: (id: string) => snapshot.statuses[id],
     getEntry: (store: string,site: string,logistic: string,item: string) =>
-      snapshot.entries.find(entry=>sameSource(entry,{store_id:store,site_id:site,logistic_type:logistic,item_id:item})),
-    begin(selection: Omit<CopyTaskSelection,"request_id">, title: string) {
-      const existing = entries.find(entry=>sameSource(entry,selection)&&entry.state!=="cancelled"&&entry.state!=="failed");
-      if (existing) return {entry:existing,created:false,persisted:true};
+      currentSourceEntry(snapshot.entries,{store_id:store,site_id:site,logistic_type:logistic,item_id:item}),
+    begin(selection: Omit<CopyTaskSelection,"request_id">, title: string, againFrom?: string) {
+      const existing = currentSourceEntry(entries,selection);
+      const explicitAgain=!!againFrom&&existing?.request_id===againFrom&&existing.state==="completed"&&!!existing.product_id;
+      if(againFrom&&!explicitAgain) {
+        // The confirmation may be stale, or the new request may already have
+        // been persisted before a lost response. Never allocate another UUID.
+        if(existing&&existing.state!=="cancelled"&&existing.state!=="failed")
+          return {entry:existing,created:false,persisted:true};
+        throw new Error("复制状态已变化，请重新确认");
+      }
+      if(existing&&!explicitAgain&&existing.state!=="cancelled"&&existing.state!=="failed")
+        return {entry:existing,created:false,persisted:true};
       const entry: CopyTaskEntry = {...selection,request_id:newRequestId(),source_title:title,updated_at:new Date().toISOString()};
       const next = [...entries,entry];
       if (!replace(next,true)) return {entry:null,created:false,persisted:false};
