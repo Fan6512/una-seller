@@ -515,11 +515,13 @@ try {
   await click("button","批量改库存");
   await click("button","全选 SKU");
   const oldBatchRows=editor.variants;
-  flushSync(()=>setEditorValue({...editor,variants:oldBatchRows.map(v=>({...v}))}));
+  input(document.querySelector('input[aria-label="变体 1 采购成本（¥）"]'),"21.25");
+  assert(editor.variants[0].purchase_cost_cny==="21.25","local SKU edit was not recorded");
   assert((await loaded("button","应用批量修改")).disabled,"stale batch remained actionable");
   await loaded('[role="status"]',"SKU 已变化");
   await click("button","取消批量修改");
-  assert(editor.variants[0].available_quantity===0&&editor.variants[1].available_quantity===99,"stale batch changed data");
+  assert(editor.variants[0].available_quantity===0&&editor.variants[1].available_quantity===99&&editor.variants[0].purchase_cost_cny==="21.25","stale batch changed data");
+  input(document.querySelector('input[aria-label="变体 1 采购成本（¥）"]'),oldBatchRows[0].purchase_cost_cny??"");
   assert(document.querySelectorAll(".listing-sku-main-slot").length===2,"missing per-SKU main slots");
   input(document.querySelector('input[aria-label="变体 1 目标净回款（USD）"]'),"8.1234");
   assert(editor.variants[0].pricing.mode==="manual" && editor.variants[1].pricing.mode==="auto","SKU mode was not independent");
@@ -1552,15 +1554,17 @@ for(const production of [false,true])test(production?
   const baselineParent=await readBaseline("parent",DS06C_BASELINE_BLOBS.parent);
   const plugin={name:"ds06c-frames",enforce:"pre",
       resolveId(id){if(id==="./auth")return "\0sku-auth";if(id==="/sku-frame.js")return "\0sku-frame.js";if(id==="/sku-frame-baseline.js")return "\0sku-frame-baseline.js";},
-      load(id){if(id==="\0sku-auth")return 'const lifetime=new AbortController().signal; export const authLifetime=()=>lifetime; export const getAccessToken=async()=>"fixture"; export const rejectSession=()=>{}';if(id==="\0sku-frame.js")return skuFrameFixture;if(id==="\0sku-frame-baseline.js")return skuFrameFixture.replace('import OwnProductsPage from "/src/OwnProductsPage.tsx";','import OwnProductsPage from "/src/OwnProductsPage.tsx?ds06c-baseline";');},
-      transform(code,id){
+      async load(id){
         if(!production&&id.endsWith("/ListingFieldsEditor.tsx")){
-          // Measure the actual subscribed row subtree, not total product-box commits.
+          // Load raw TSX before Vite/React transform plugins rewrite it.
+          const code=await readFile(new URL("../src/ListingFieldsEditor.tsx",import.meta.url),"utf8");
           const start='return <div className="listing-variant-card-fields listing-sku-values">';
           const end='  </div>;\n});\ntype Props={store:ProductDraftStore';
-          assert.ok(code.includes(start)&&code.includes(end),"row profiler insertion points missing");
+          assert.ok(code.includes(start)&&code.includes(end),"row profiler raw-source insertion points missing");
           return 'import { Profiler as RowProfiler } from "react";\n'+code.replace(start,'return <RowProfiler id={"sku-"+uid} onRender={()=>globalThis.__ds06cRowCommits?.push(index+1)}><div className="listing-variant-card-fields listing-sku-values">').replace(end,'  </div></RowProfiler>;\n});\ntype Props={store:ProductDraftStore');
         }
+        if(id==="\0sku-auth")return 'const lifetime=new AbortController().signal; export const authLifetime=()=>lifetime; export const getAccessToken=async()=>"fixture"; export const rejectSession=()=>{}';if(id==="\0sku-frame.js")return skuFrameFixture;if(id==="\0sku-frame-baseline.js")return skuFrameFixture.replace('import OwnProductsPage from "/src/OwnProductsPage.tsx";','import OwnProductsPage from "/src/OwnProductsPage.tsx?ds06c-baseline";');},
+      transform(code,id){
         if(id.endsWith("/OwnProductsPage.tsx?ds06c-baseline"))return baselineParent.replace('from "./ListingFieldsEditor"','from "./ListingFieldsEditor.tsx?ds06c-baseline"')+'\nObject.assign(globalThis,{__ds06cParentBaseline:"'+DS06C_BASELINE_BLOBS.parent+'"});';
         if(id.endsWith("/ListingFieldsEditor.tsx?ds06c-baseline")){
           assert.ok(baselineSource.includes('from "./editorUx"'));

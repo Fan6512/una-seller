@@ -731,3 +731,14 @@ test("production draft entry points read the store at save time, without deferre
   for(const path of ["OwnProductsPage.tsx","WorkingDraftEditor.tsx"]){const source=readFileSync(new URL("../src/"+path,import.meta.url),"utf8");assert.match(source,/const current=store\.getSnapshot\(\)/);assert.match(source,/useSyncExternalStore\(store\.subscribeBase/);assert.doesNotMatch(source,/fieldsRef|dirtyVariantIndexesRef|deferParentRender/);}
   const source=readFileSync(new URL("../src/ListingFieldsEditor.tsx",import.meta.url),"utf8");assert.match(source,/store\.subscribeSku\(uid,listener\)/);assert.match(source,/store\.applySkuPlan\(batch\.snapshot,batchPlan\.next\)/);assert.doesNotMatch(source,/latestDraft|commitVariantDraft|lastPropValue/);
 });
+
+test("SKU overview is stable for price, pricing and inventory edits, but not display fields",()=>{
+  const store=createProductDraftStore(draftFixture(100)),ids=store.getSkuIds(),overview=store.getSkuOverview();
+  store.updateSku(ids[49],row=>({...row,purchase_cost_cny:"21.25",target_net_proceeds_usd:"9",available_quantity:0,pricing:{mode:"manual"}}));
+  assert.equal(store.getSkuOverview(),overview);
+  assert.equal(store.getSku(ids[49]).purchase_cost_cny,"21.25");
+  store.updateSku(ids[49],row=>({...row,seller_sku:"中文SKU"}));
+  const changed=store.getSkuOverview();assert.notEqual(changed,overview);assert.equal(changed[49].seller_sku,"中文SKU");
+  assert.equal(changed[48],overview[48]);assert.equal(changed[50],overview[50]);
+  store.removeSku(ids[0]);assert.equal(store.getSkuOverview()[48],changed[49]);
+});

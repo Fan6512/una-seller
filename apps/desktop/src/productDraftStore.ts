@@ -7,6 +7,15 @@ export type ProductDraftBase = Omit<ProductDraft, "listing_fields"> & {
   listing_fields: Omit<ListingFields, "variants">;
 };
 type Listener = () => void;
+// The list/combination/image picker only needs these display fields.
+// Price/stock edits must not recreate this snapshot or the list subtree.
+export type SkuOverview = Pick<ListingVariant,"seller_sku"|"attributes"|"category_attributes"|"image_urls">;
+const overviewOf=(row:ListingVariant):SkuOverview=>({
+  seller_sku:row.seller_sku,attributes:row.attributes,
+  category_attributes:row.category_attributes,image_urls:row.image_urls,
+});
+const sameOverview=(a:SkuOverview,b:SkuOverview)=>a.seller_sku===b.seller_sku&&
+  a.attributes===b.attributes&&a.category_attributes===b.category_attributes&&a.image_urls===b.image_urls;
 
 export function sameDraftValue(a: unknown, b: unknown): boolean {
   if (typeof a === "number" && !Number.isFinite(a)) a = null;
@@ -46,6 +55,7 @@ export function createProductDraftStore(initial: ProductDraft, initialBaseline: 
   let ids: readonly SkuUid[] = rowsOf(initial).map(allocate);
   let rowById = new Map(ids.map((id, i) => [id, rowsOf(initial)[i]]));
   let base = baseOf(initial);
+  let overview=rowsOf(initial).map(overviewOf);
   let dirty = false;
   const allListeners = new Set<Listener>(), baseListeners = new Set<Listener>();
   const idListeners = new Set<Listener>(), dirtyListeners = new Set<Listener>();
@@ -56,6 +66,14 @@ export function createProductDraftStore(initial: ProductDraft, initialBaseline: 
     const baseChanged = !sameDraftValue(base, nextBase);
     const idsChanged = ids !== nextIds;
     const dirtyChanged = dirty !== nextDirty;
+    if(rowsOf(previous)!==rowsOf(next)||idsChanged){
+      const oldById=new Map(ids.map((id,i)=>[id,overview[i]]));
+      const projected=rowsOf(next).map((row,i)=>{
+        const prior=oldById.get(nextIds[i]),candidate=overviewOf(row);
+        return prior&&sameOverview(prior,candidate)?prior:candidate;
+      });
+      if(idsChanged||projected.length!==overview.length||projected.some((row,i)=>row!==overview[i]))overview=projected;
+    }
     snapshot = next;
     ids = nextIds;
     rowById = new Map(ids.map((id, i) => [id, rowsOf(next)[i]]));
@@ -82,6 +100,7 @@ export function createProductDraftStore(initial: ProductDraft, initialBaseline: 
     getSnapshot: () => snapshot,
     getBaseSnapshot: () => base,
     getSkuIds: () => ids,
+    getSkuOverview: () => overview,
     getSku: (id: SkuUid) => rowById.get(id),
     getDirty: () => dirty,
     subscribe: (listener: Listener) => subscribeTo(allListeners, listener),

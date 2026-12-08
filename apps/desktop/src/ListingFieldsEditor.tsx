@@ -143,7 +143,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved}:Props) {
   const feedback=useOperationFeedback();
   const imageFeedbackScope=useId();
   const [activeTab,setActiveTab]=useState<"basic"|"images"|"variants">("basic");
-  const value=useSyncExternalStore(store.subscribe,store.getSnapshot).listing_fields;
+  const value:ListingFields=useSyncExternalStore(store.subscribeBase,store.getBaseSnapshot).listing_fields;
   const skuIds=useSyncExternalStore(store.subscribeSkuIds,store.getSkuIds);
   const changeBase=(patch:Partial<Omit<ListingFields,"variants">>)=>store.updateBase(current=>{
     const listing_fields={...current.listing_fields,...patch};
@@ -159,10 +159,13 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved}:Props) {
   const [activeLanguage,setActiveLanguage]=useState<"en"|"es"|"pt">("en");
   const siteTitleMode=useSiteTitleMode();
   const platformAuto=siteTitleMode==="platform_auto";
-  const [variantImageIndex,setVariantImageIndex]=useState<number|null>(null);
+  const [imageUid,setImageUid]=useState<SkuUid|null>(null);
+  const variantImageIndex=imageUid===null?null:skuIds.indexOf(imageUid);
+  const setVariantImageIndex=(index:number|null)=>setImageUid(index===null?null:skuIds[index]??null);
   const [variantImageUrlDraft,setVariantImageUrlDraft]=useState("");
   const [reuseMode,setReuseMode]=useState<"bulk"|"single"|null>(null);
   const [reuseSource,setReuseSource]=useState("");
+  const [reuseIds,setReuseIds]=useState<readonly SkuUid[]|null>(null);
   const [reuseTargets,setReuseTargets]=useState<number[]>([]);
   const [reuseMessage,setReuseMessage]=useState("");
   useEffect(()=>()=>predictionRequest.current?.abort(),[]);
@@ -227,9 +230,9 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved}:Props) {
     }
   };
   const images=value.images??EMPTY_GALLERY;
-  const variants=value.variants??[];
+  const variants=useSyncExternalStore(store.subscribe,store.getSkuOverview);
   const [batch,setBatch]=useState<{kind:VariantBatchKind;snapshot:ListingVariant[];targets:number[];raw:string;mode:VariantSkuMode}|null>(null);
-  const batchCurrent=Boolean(batch&&batch.snapshot===(store.getSnapshot().listing_fields.variants??[]));
+  const batchCurrent=useSyncExternalStore(store.subscribe,()=>Boolean(batch&&batch.snapshot===store.getSnapshot().listing_fields.variants));
   const batchPlan=batch&&batchCurrent?planVariantBatch(batch.snapshot,batch.targets,batch.kind,batch.raw,batch.mode):null;
   const openBatch=(kind:VariantBatchKind)=>{
     const current=store.getSnapshot().listing_fields.variants??[];
@@ -268,7 +271,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved}:Props) {
     {key:"pt" as const,label:"葡语 BR",full:"巴西葡语标题",target:"不超过 60 字符"},
   ];
   const selectedLanguage=languages.find(item=>item.key===activeLanguage)!;
-  const field=(label:string,key:keyof ListingFields,placeholder="",maxLength=120)=>
+  const field=(label:string,key:Exclude<keyof ListingFields,"variants">,placeholder="",maxLength=120)=>
     <label className="listing-field">{label}
       <input aria-required={label.includes("· 必填")} value={String(value[key]??"")} onChange={e=>set(key,e.target.value)}
         placeholder={placeholder} maxLength={maxLength} disabled={disabled} />
@@ -278,16 +281,17 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved}:Props) {
     if(uid)store.updateSku(uid,row=>({...row,...patch}));
   },[store,skuIds]);
   const toggleVariantImages=useCallback((index:number)=>{
-    setVariantImageIndex(current=>current===index?null:index);
+    const uid=skuIds[index];
+    setImageUid(current=>current===uid?null:uid??null);
     setVariantImageUrlDraft("");
     setReuseMode(null);
     setReuseMessage("");
     closeBatch();
-  },[closeBatch]);
+  },[closeBatch,skuIds]);
   const removeVariant=useCallback((index:number)=>{
     const uid=skuIds[index];
     if(!uid||!store.removeSku(uid))return;
-    setVariantImageIndex(null);setReuseMode(null);setReuseMessage("");closeBatch();
+    setImageUid(null);setReuseMode(null);setReuseMessage("");closeBatch();
   },[store,skuIds,closeBatch]);
   const categoryId=value.category_id;
   const childRuleIds=useMemo(()=>new Set(childRules.map(rule=>rule.id)),[childRules]);
@@ -321,12 +325,13 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved}:Props) {
   const beginReuse=useCallback((mode:"bulk"|"single",target?:number)=>{
     const current=store.getSnapshot().listing_fields.variants??[];
     const index=current.findIndex((v,i)=>i!==target&&v.image_urls.length>1);
-    setReuseMode(mode);setReuseSource(index<0?"":String(index));
+    setReuseIds(store.getSkuIds());setReuseMode(mode);setReuseSource(index<0?"":String(index));
     setReuseTargets(mode==="single"&&target!==undefined?[target]:current.map((_,i)=>i).filter(i=>i!==index));
     setReuseMessage("");
   },[store]);
   const applyReuse=()=>{
     if(disabled||reuseSource==="")return;
+    if(reuseIds!==store.getSkuIds()){setReuseMessage("SKU 已变化，请重新选择。");return;}
     const sourceIndex=Number(reuseSource);
     const currentVariants=store.getSnapshot().listing_fields.variants??[];
     const source=currentVariants[sourceIndex];
@@ -369,7 +374,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved}:Props) {
       </label>)}
     </>}
     <small>仅复用来源第 2 张起的副图，目标主图不变。</small>
-    <button type="button" disabled={disabled||reuseSource===""||!reuseTargets.some(i=>String(i)!==reuseSource)} onClick={applyReuse}>应用复用副图</button>
+    <button type="button" disabled={disabled||reuseIds!==skuIds||reuseSource===""||!reuseTargets.some(i=>String(i)!==reuseSource)} onClick={applyReuse}>应用复用副图</button>
     <button type="button" onClick={()=>{setReuseMode(null);setReuseMessage("");}}>关闭</button>
     {reuseMessage&&<p role="status">{reuseMessage}</p>}
   </div>;
