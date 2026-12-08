@@ -135,7 +135,7 @@ export function createCopyTaskStore(accountId: string) {
     clearStale(taskId: string) {if(stale.delete(taskId))publish();},
     activeEntries: () => snapshot.entries.filter(entry=>entry.task_id&&
       (entry.state===undefined||copyTaskActive(entry.state))),
-    visibleEntries: () => snapshot.entries.filter(entry=>entry.task_id&&
+    visibleEntries: () => snapshot.entries.filter(entry=>entry.task_id&&entry.state!==undefined&&
       (copyTaskActive(entry.state)||entry.state==="needs_review")),
   };
 }
