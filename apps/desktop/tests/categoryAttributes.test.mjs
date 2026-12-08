@@ -1561,6 +1561,7 @@ for(const production of [false,true])test(production?
     // Spec-search measurements run after the batch suite so their state churn
     // cannot contaminate open/select/preview/apply/sequence timings.
     const paired={};
+    const tabOpenSamples={baseline:[],optimized:[]};
     const sessions=[["baseline",10],["optimized",10],["optimized",11],["baseline",11]];
     const summarize=(samples,action,metric)=>{
       assert.equal(samples.length,21,"incomplete performance sample set");
@@ -1580,7 +1581,12 @@ for(const production of [false,true])test(production?
         assert.equal(await evaluate("window.skuFixture.state().production"),production,"incorrect paired runtime mode");
         await evaluate("window.skuFixture.openProduct()");
         await until(()=>evaluate("window.skuFixture.count()==="+size+"&&!!document.querySelector('select[aria-label=\"变体 "+size+" Color\"]')"),12000,"paired SKU rules missing "+size+" "+impl);
-        await evaluate("window.skuFixture.openTab()");
+        // Compare first SKU-tab reveal with and without offscreen content skipping.
+        // The old-style baseline explicitly restores the pre-optimization CSS.
+        if(production&&size===100&&impl==="baseline")
+          await evaluate("document.querySelectorAll('.listing-variant-card').forEach(card=>{card.style.contentVisibility='visible';card.style.containIntrinsicSize='0px';})");
+        const tabOpen=await evaluate("window.skuFixture.openTab()");
+        if(production&&size===100)tabOpenSamples[impl].push(tabOpen);
         const geometry=await evaluate("window.skuFixture.layout(1000,70)");
         assert.equal(geometry.overflowCount,0);
         // Warm every measured path once; warm-up is excluded from all statistics.
@@ -1636,6 +1642,14 @@ for(const production of [false,true])test(production?
       console.log((production?"DS06C_PROD_PAIRED_21 ":"DS06C_PAIRED_21 ")+JSON.stringify({size,baseline:paired[size].baseline,optimized:paired[size].optimized,specSearch:paired[size].specSearch}));
     }
     if(production){
+      const tabMedian=values=>{const sorted=values.slice().sort((a,b)=>a-b);return sorted[Math.floor(sorted.length/2)];};
+      console.log("DS06C_TAB_OPEN_100_ABBA "+JSON.stringify({
+        baseline:tabOpenSamples.baseline,optimized:tabOpenSamples.optimized,
+        baselineFrameMedian:tabMedian(tabOpenSamples.baseline.map(x=>x.frameMs)),
+        optimizedFrameMedian:tabMedian(tabOpenSamples.optimized.map(x=>x.frameMs)),
+        baselineCommitMedian:tabMedian(tabOpenSamples.baseline.map(x=>x.commitMs)),
+        optimizedCommitMedian:tabMedian(tabOpenSamples.optimized.map(x=>x.commitMs))
+      }));
       // Gate the minified production runtime used by the desktop app. Development
       // React instrumentation remains diagnostic and must not block shipping code.
       const observations=[];
