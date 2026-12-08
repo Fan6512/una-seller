@@ -1,5 +1,5 @@
-import { copyTaskPayload, copyTaskPath, copyTaskObservation, copyTaskActive } from "../src/copyTaskModel.ts";
-import { createCopyTaskStore } from "../src/copyTaskStore.ts";
+import { copyTaskPayload, copyTaskPath, copyTaskObservation, copyTaskActive, copyImageNeedsAttention, copyAttentionKey } from "../src/copyTaskModel.ts";
+import { createCopyTaskStore, copyTimestamp, validCopyTaskStatus } from "../src/copyTaskStore.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -482,13 +482,13 @@ test("copy task recovery is account-scoped, idempotent and survives app restart"
     assert.equal(afterRestart.getEntries()[0].state,"running");
     assert.equal(afterRestart.getEntries()[0].last_status.ready_images,1);
     const complete={...status,state:"completed",product_id:"own-product-1",
-      image_count:3,pending_images:1,ready_images:2,updated_at:"2026-12-08T04:01:00Z"};
+      image_count:3,pending_images:1,ready_images:2,missing_image_groups:0,updated_at:"2026-12-08T04:01:00Z"};
     assert.equal(afterRestart.observe(complete,begun.entry.request_id),true);
     assert.equal(afterRestart.activeEntries().length,1);
     assert.equal(afterRestart.getEntries().find(entry=>entry.request_id===begun.entry.request_id).product_id,"own-product-1");
     assert.equal(afterRestart.observe({...complete,product_id:null,updated_at:"2026-12-08T04:01:10Z"},begun.entry.request_id),true);
     assert.equal(afterRestart.getEntries().find(entry=>entry.request_id===begun.entry.request_id).product_id,null);
-    assert.equal(afterRestart.activeEntries().length,1,"completed task without product identity remains recoverable");
+    assert.equal(afterRestart.activeEntries().length,0,"missing identity is terminal, explicit GET can verify it");
     const imagesDone={...complete,pending_images:0,ready_images:3,updated_at:"2026-12-08T04:01:30Z"};
     assert.equal(afterRestart.observe(imagesDone,begun.entry.request_id),true);
     assert.equal(afterRestart.activeEntries().length,0);
@@ -500,11 +500,12 @@ test("copy task recovery is account-scoped, idempotent and survives app restart"
     assert.equal(finalRestart.observe({...status,updated_at:"2026-12-08T04:01:30.100000Z"},begun.entry.request_id),false);
     assert.equal(finalRestart.getEntries().find(entry=>entry.request_id===begun.entry.request_id).state,"completed");
     assert.equal(finalRestart.observe({...status,updated_at:"2026-12-08T04:00:30Z"},begun.entry.request_id),false);
-    const cancelled={...imagesDone,state:"cancelled",product_id:null,updated_at:"2026-12-08T04:02:00Z"};
-    assert.equal(finalRestart.observe(cancelled,begun.entry.request_id),true);
-    const retry=finalRestart.begin(selection,"Example product");
+    const secondSelection={...selection,site_id:"MLB"};
+    const cancelled={...status,id:"task-b",state:"cancelled",product_id:null,updated_at:"2026-12-08T04:02:00Z"};
+    assert.equal(finalRestart.observe(cancelled,otherSite.entry.request_id),true);
+    const retry=finalRestart.begin(secondSelection,"Example product");
     assert.equal(retry.created,true);
-    assert.notEqual(retry.entry.request_id,begun.entry.request_id);
+    assert.notEqual(retry.entry.request_id,otherSite.entry.request_id);
   } finally {
     if(previous===undefined)delete globalThis.window;
     else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
@@ -554,6 +555,70 @@ test("copy task retries a failed status persistence write on the next identical 
     const restarted=createCopyTaskStore("account-a");
     assert.equal(restarted.getEntries()[0].task_id,"task-persist");
     assert.equal(restarted.getEntries()[0].state,"running");
+  } finally {
+    if(previous===undefined)delete globalThis.window;
+    else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
+  }
+});
+
+test("RFC3339Nano task ordering respects trimmed zeroes and offsets",()=>{
+  const t="2026-12-08T04:01:30";
+  assert.ok(copyTimestamp(t+".000123Z")>copyTimestamp(t+".00012Z"));
+  assert.ok(copyTimestamp(t+".00012Z")<copyTimestamp(t+".000123Z"));
+  assert.equal(copyTimestamp(t+".12Z"),copyTimestamp(t+".120000000Z"));
+  assert.equal(copyTimestamp(t+".000123Z"),copyTimestamp("2026-12-08T12:01:30.000123+08:00"));
+  assert.equal(copyTimestamp(t+".1234567890Z"),null);
+});
+
+test("copy status requests serialize same-timestamp image readback; terminal attention can be dismissed without deleting recovery",async()=>{
+  const previous=globalThis.window;
+  const values=new Map();
+  Object.defineProperty(globalThis,"window",{configurable:true,value:{localStorage:{
+    getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value),
+  }}});
+  try {
+    const selection={store_id:"s",site_id:"MLM",logistic_type:"remote",item_id:"MLM1"};
+    const store=createCopyTaskStore("a");
+    const begun=store.begin(selection,"Product").entry;
+    const timestamp="2026-12-08T04:01:30.000123Z";
+    const pending={id:"task-a",state:"completed",product_id:"product",publication_blocked:true,
+      image_count:2,pending_images:1,ready_images:1,failed_images:0,unresolved_images:0,
+      review_count:0,missing_image_groups:0,updated_at:timestamp};
+    const failed={...pending,pending_images:0,failed_images:1};
+    const missing={...failed,image_count:1,ready_images:1,failed_images:0,missing_image_groups:1};
+    assert.equal(validCopyTaskStatus({...pending,product_id:null}),true);
+    assert.equal(copyImageNeedsAttention({...pending,pending_images:0,ready_images:2,missing_image_groups:0}),false);
+    assert.equal(copyImageNeedsAttention({...pending,pending_images:0,ready_images:2,missing_image_groups:undefined}),true);
+    assert.equal(copyImageNeedsAttention({...pending,image_count:0,pending_images:0,ready_images:0,missing_image_groups:1}),true);
+    assert.equal(copyImageNeedsAttention(missing),true);
+    assert.equal(copyImageNeedsAttention(failed),true);
+    assert.equal(store.observe(pending,begun.request_id),true);
+    assert.equal(store.observe({...pending,updated_at:"2026-12-08T04:01:30.00012Z"},begun.request_id),false);
+    let release;
+    let secondStarted=false;
+    const first=store.requestStatus(begun.request_id,()=>new Promise(resolve=>{release=resolve;}));
+    const second=store.requestStatus(begun.request_id,async()=>{secondStarted=true;return failed;});
+    await new Promise(resolve=>setTimeout(resolve,0));
+    assert.equal(secondStarted,false);
+    release(pending);
+    await Promise.all([first,second]);
+    assert.equal(store.getEntries()[0].last_status.failed_images,1);
+    assert.equal(store.dismissAttention("copy-images:task-a"),true);
+    const restarted=createCopyTaskStore("a");
+    assert.equal(restarted.getEntries()[0].dismissed_attention,copyAttentionKey(failed));
+    assert.equal(restarted.begin(selection,"Product").entry.request_id,begun.request_id);
+    assert.equal(restarted.activeEntries().length,0);
+    assert.equal(restarted.observe(missing,begun.request_id),true);
+    assert.equal(restarted.getEntries()[0].dismissed_attention,undefined);
+    assert.equal(restarted.activeEntries().length,1);
+    const reviewSelection={...selection,item_id:"MLM2"};
+    const reviewRequest=restarted.begin(reviewSelection,"Review").entry;
+    const review={...pending,id:"review-task",state:"needs_review",product_id:null,
+      image_count:0,pending_images:0,ready_images:0,missing_image_groups:null,error_code:"source_review"};
+    assert.equal(restarted.observe(review,reviewRequest.request_id),true);
+    assert.equal(restarted.dismissAttention("copy:review-task"),true);
+    assert.equal(restarted.begin(reviewSelection,"Review").entry.request_id,reviewRequest.request_id);
+    assert.equal(createCopyTaskStore("a").getEntries().find(e=>e.request_id===reviewRequest.request_id).dismissed_attention,copyAttentionKey(review));
   } finally {
     if(previous===undefined)delete globalThis.window;
     else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
