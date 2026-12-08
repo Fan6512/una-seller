@@ -34,7 +34,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   const [hasMore,setHasMore]=useState(false);
   const [loading,setLoading]=useState(true);
   const [listError,setListError]=useState("");
-  const [selected,setSelected]=useState<string|null>(initialSelectedId??null);
+  const [selected,setSelected]=useState<string|null>(null);
   const pendingInitialSelection=useRef<string|null>(initialSelectedId??null);
   const [product,setProduct]=useState<OwnProduct|null>(null);
   const [detailError,setDetailError]=useState("");
@@ -108,7 +108,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
 
   const changeSelection=(id:string)=>{
     if(id===selected){split.revealDetail();return;}
-    onRequestLeave(()=>{pendingInitialSelection.current=null;setSelected(id);split.revealDetail();},dirty);
+    onRequestLeave(()=>{setSelected(id);split.revealDetail();},dirty);
   };
   const refresh=()=>{
     onRequestLeave(()=>setReload(n=>n+1),dirty);
