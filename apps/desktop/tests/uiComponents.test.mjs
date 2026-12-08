@@ -552,7 +552,7 @@ test("DS-04B Dialog native modal lifecycle, safe focus, close guard and unsuppor
   const removedApi = loadInteractions({ react: removed.react, globals: {
     document: removedDoc, HTMLElement: Element, HTMLFormElement: Form,
   } });
-  const removedProps = { ...props, initialFocusRef: { current: removedCancel }, returnFocusRef: { current: fallback } };
+  const removedProps = { ...props, initialFocusRef: { current: removedCancel }, returnFocusFallbackRef: { current: fallback } };
   const renderRemoved = open => removed.render(() => removedApi.Dialog({ ...removedProps, open }), tree => {
     tree.props.ref.current = removedNode;
     descendants(tree, n => n.type === "h2")[0].props.ref.current = removedHeading;
@@ -573,7 +573,7 @@ test("WB-06D copy action retains a stable focus target after its trigger is cond
   const source = read("src/CopyToOwnProductAction.tsx");
   assert.match(source, /const focusFallbackRef\s*=\s*useRef<HTMLDivElement>\(null\)/);
   assert.match(source, /return <div className="copy-product-action" ref=\{focusFallbackRef\} tabIndex=\{-1\} role="group" aria-label="商品复制操作">/);
-  assert.match(source, /<Dialog open=\{confirming\}[^>]*returnFocusRef=\{focusFallbackRef\}/);
+  assert.match(source, /<Dialog open=\{confirming\}[^>]*returnFocusFallbackRef=\{focusFallbackRef\}/);
   const css = read("src/publishedListings.css");
   assert.match(css, /\.copy-product-action:focus\s*\{[^}]*outline:2px solid var\(--ui-focus\)/);
 });
