@@ -413,3 +413,18 @@ test("DS-06B edge scroll speed uses bounded visible vertical region",()=>{
   assert.equal(galleryEdgeSpeed(10,0,20),0);
   assert.equal(galleryEdgeSpeed(10,20,10),0);
 });
+
+import {planVariantBatch} from "../src/editorUx.ts";
+test("DS-06C batch plans preserve identity, pricing and images, and require explicit valid targets",()=>{
+  const rows=[{seller_sku:"A",available_quantity:null,variant_id:"one",pricing:{mode:"manual"},image_urls:["a"]},{seller_sku:"B",available_quantity:0,variant_id:"two",pricing:{mode:"auto"},image_urls:["b"]},{seller_sku:"",available_quantity:7,variant_id:"three"}];
+  assert.ok(planVariantBatch(rows,[],"stock","99").error);
+  for(const raw of ["","-1","1.5","1e2","2147483648"])assert.ok(planVariantBatch(rows,[0],"stock",raw).error);
+  assert.ok(planVariantBatch(rows,[3],"stock","99").error);
+  const stock=planVariantBatch(rows,[1,0,0],"stock","0");
+  assert.deepEqual(stock.changes,[{index:0,before:"未填写",after:"0"}]);assert.equal(stock.next[0].available_quantity,0);assert.equal(stock.next[1],rows[1]);assert.equal(stock.next[2],rows[2]);assert.equal(rows[0].available_quantity,null);
+  assert.equal(stock.next[0].pricing,rows[0].pricing);assert.equal(stock.next[0].image_urls,rows[0].image_urls);assert.equal(stock.next[0].variant_id,"one");
+  const sku=planVariantBatch(rows,[2,0],"sku","X-","sequence");assert.equal(sku.error,"");assert.deepEqual(sku.next.map(r=>r.seller_sku),["X-1","B","X-2"]);assert.equal(sku.next[1],rows[1]);
+  assert.ok(planVariantBatch(rows,[2],"sku","X","prefix").error);assert.ok(planVariantBatch(rows,[0],"sku","a".repeat(120),"suffix").error);
+  assert.ok(planVariantBatch([{seller_sku:"A"},{seller_sku:"XA"}],[0],"sku","X").error);
+  assert.equal(planVariantBatch(rows,[0],"sku","-X","suffix").next[0].seller_sku,"A-X");
+});

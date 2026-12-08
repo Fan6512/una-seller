@@ -610,3 +610,25 @@ button.listing-variant-preview-row:focus-visible {
 .source-material-text, .source-material-points li { white-space:pre-wrap; overflow-wrap:anywhere; color:var(--ui-text); font-size:13px; line-height:1.65; user-select:text; }
 .source-material-text { margin:0; }
 .source-material-points { margin:0; padding-inline-start:20px; display:grid; gap:6px; }
+
+/* DS-06C: compact SKU fields, responsive to the actual workbench pane. */
+.listing-sku-column-actions,.listing-sku-batch-actions {display:flex;align-items:center;flex-wrap:wrap;gap:8px;}
+.listing-sku-column-actions {margin:8px 0;}
+.listing-sku-batch {display:grid;gap:8px;margin:8px 0;padding:12px;border:1px solid var(--ui-outline);border-radius:10px;min-width:0;}
+.listing-sku-batch label {display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0;}
+.listing-sku-batch input:not([type=checkbox]),.listing-sku-batch select {min-width:0;max-width:100%;padding:6px;border:1px solid var(--ui-control-border);border-radius:var(--ui-radius-control);background:var(--ui-surface);color:var(--ui-text);}
+.listing-sku-batch-targets {display:grid;gap:6px;max-height:180px;overflow:auto;overflow-wrap:anywhere;}
+.listing-sku-batch-targets>div {display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;}
+.listing-variant-card-fields.listing-sku-values {grid-template-columns:repeat(auto-fit,minmax(min(100%,120px),1fr));align-items:start;gap:8px;}
+.listing-sku-values .listing-field {min-width:0;}
+.listing-sku-source-price>span:last-child {font-variant-numeric:tabular-nums;overflow-wrap:anywhere;padding:7px 0;}
+.listing-sku-values input {font-variant-numeric:tabular-nums;}
+.listing-sku-pricing-actions {display:flex;gap:4px;flex-wrap:wrap;align-items:center;}
+.listing-sku-pricing-actions button {font-size:11px;padding:3px 6px;}
+.listing-sku-images .listing-variant-images-button {display:grid;gap:4px;text-align:left;min-width:0;width:100%;font-size:11px;}
+.listing-sku-image-strip {display:flex;gap:4px;align-items:center;flex-wrap:wrap;min-width:0;}
+.listing-sku-main-slot,.listing-sku-secondary-slots img {box-sizing:border-box;border:1px solid var(--ui-outline);border-radius:4px;background:var(--ui-surface);}
+.listing-sku-main-slot {display:grid;place-items:center;flex:none;width:40px;height:40px;overflow:hidden;color:var(--ui-muted);}
+.listing-sku-main-slot img {width:100%;height:100%;object-fit:contain;}
+.listing-sku-secondary-slots {display:flex;flex-wrap:wrap;gap:3px;align-items:center;min-width:0;}
+.listing-sku-secondary-slots img {width:24px;height:24px;object-fit:contain;}

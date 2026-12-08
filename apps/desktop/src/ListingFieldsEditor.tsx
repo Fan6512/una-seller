@@ -6,7 +6,8 @@ import { pricingReason, detectTitleLanguage, listingTextCount, localizedTitleLim
 import { getCBTCategorySuggestions, type AICopyProduct, type CBTCategorySuggestion, type CBTCategoryRules, type CBTAttributeRule } from "./collections";
 import { useEffect, useId, useRef, useState } from "react";
 import { buildVariantCombinationPreview } from "./variantCombinationPreview";
-import { toggleVariantImage, renameVariantAttribute, planSecondaryImageReuse } from "./editorUx";
+import { toggleVariantImage, renameVariantAttribute, planSecondaryImageReuse, planVariantBatch, type VariantBatchKind, type VariantSkuMode } from "./editorUx";
+import { Tooltip } from "./uiInteractions";
 import ListingGalleryWall from "./ListingGalleryWall";
 import { useOperationFeedback } from "./operationFeedbackContext";
 import { useSiteTitleMode } from "./titleModePreference";
@@ -99,6 +100,12 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
   };
   const images=value.images??EMPTY_GALLERY;
   const variants=value.variants??[];
+  const [batch,setBatch]=useState<{kind:VariantBatchKind;snapshot:ListingVariant[];targets:number[];raw:string;mode:VariantSkuMode}|null>(null);
+  const batchCurrent=Boolean(batch&&batch.snapshot===variants);
+  const batchPlan=batch&&batchCurrent?planVariantBatch(variants,batch.targets,batch.kind,batch.raw,batch.mode):null;
+  const openBatch=(kind:VariantBatchKind)=>{if(!disabled&&variants.length)setBatch({kind,snapshot:variants,targets:[],raw:kind==="stock"?"99":"",mode:"prefix"});};
+  const closeBatch=()=>setBatch(null);
+  useEffect(()=>{if(activeTab!=="variants"||disabled)setBatch(null);},[activeTab,disabled]);
   const activeRules=categoryRules?.category_id===value.category_id?categoryRules:null;
   const modelRule=activeRules?.attributes.find(rule=>rule?.id==="MODEL");
   const officialModel=modelUsesOfficialEntry(activeRules,variants.length>0);
@@ -476,10 +483,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     <fieldset className="listing-editor-panel">
       <legend>图片管理</legend>
       <ListingGalleryWall images={images} onChange={next=>set("images",next)} disabled={disabled}
-        active={activeTab==="images"}
-        extraAction={<button type="button" disabled={disabled||variants.length<2||!variants.some(v=>v.image_urls.length>1)}
-          onClick={()=>beginReuse("bulk")}>批量复用副图</button>}
-        extraPanel={reuseMode==="bulk"?reusePanel:null}/>
+        active={activeTab==="images"}/>
     </fieldset>
     </div>
     <div id="listing-variants-panel" className="listing-editor-tab-panel" role="tabpanel" hidden={activeTab !== "variants"}>
@@ -488,7 +492,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
       <div className="listing-variant-toolbar">
         <strong>现有 {variants.length} 个变体</strong>
         <button type="button" disabled={disabled||variants.length>=100}
-          onClick={()=>set("variants",[...variants,{seller_sku:"",variant_id:"",available_quantity:null,attributes:{},price:"",currency:"",image_urls:[],
+          onClick={()=>set("variants",[...variants,{seller_sku:"",variant_id:"",available_quantity:99,attributes:{},price:"",currency:"",image_urls:[],
             pricing:{mode:"auto"},purchase_cost_cny:"",target_net_proceeds_usd:"",category_attributes:[]}])}>
           + 添加变体
         </button>
@@ -522,38 +526,61 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
             value={specSearch[rule.id]??""} onChange={e=>setSpecSearch(old=>({...old,[rule.id]:e.target.value}))}/>
         </label>)}
       </div>}
+      {variants.length>0&&<div className="listing-sku-column-actions" aria-label="SKU 列操作">
+        <button type="button" disabled={disabled} onClick={()=>openBatch("sku")}>批量改编码</button>
+        <button type="button" disabled={disabled} onClick={()=>openBatch("stock")}>批量改库存</button>
+        <button type="button" disabled={disabled||variants.length<2||!variants.some(v=>v.image_urls.length>1)} onClick={()=>{closeBatch();beginReuse("bulk");}}>批量复用副图</button>
+      </div>}
+      {batch&&<section className="listing-sku-batch" aria-label={batch.kind==="sku"?"批量改编码":"批量改库存"}>
+        <strong>{batch.kind==="sku"?"批量改编码":"批量改库存"}</strong>
+        {!batchCurrent?<p role="status">SKU 已变化，请关闭后重新选择。</p>:<>
+          {batch.kind==="sku"&&<label>方式<select disabled={disabled} value={batch.mode} onChange={e=>setBatch({...batch,mode:e.target.value as VariantSkuMode})}><option value="prefix">添加前缀</option><option value="suffix">添加后缀</option><option value="sequence">前缀 + 顺序编号（从1开始）</option></select></label>}
+          <label>{batch.kind==="sku"?"编码内容":"库存"}<input aria-label="批量修改值" value={batch.raw} inputMode={batch.kind==="stock"?"numeric":"text"} maxLength={batch.kind==="stock"?10:120} disabled={disabled} onChange={e=>setBatch({...batch,raw:e.target.value})}/></label>
+          <div className="listing-sku-batch-actions"><button type="button" disabled={disabled} onClick={()=>setBatch({...batch,targets:variants.map((_,i)=>i)})}>全选 SKU</button><button type="button" disabled={disabled} onClick={()=>setBatch({...batch,targets:[]})}>清空 SKU 选择</button><span>{batch.targets.length} / {variants.length}</span></div>
+          <div className="listing-sku-batch-targets">{variants.map((v,i)=><label key={i}><input type="checkbox" aria-label={"批量选择变体 "+(i+1)} disabled={disabled} checked={batch.targets.includes(i)} onChange={e=>setBatch({...batch,targets:e.target.checked?[...batch.targets,i]:batch.targets.filter(x=>x!==i)})}/><span>{variantLabel(v,i)}</span></label>)}</div>
+          {batchPlan?.error?<p role="status">{batchPlan.error}</p>:<div className="listing-sku-batch-targets" aria-label="批量修改预览">{batchPlan?.changes.length?batchPlan.changes.map(c=><div key={c.index}><span>{variantLabel(variants[c.index],c.index)}</span><span>{c.before} → {c.after}</span></div>):<span>没有需要修改的值</span>}</div>}
+        </>}
+        <div className="listing-sku-batch-actions"><button type="button" onClick={closeBatch}>取消批量修改</button><button type="button" disabled={disabled||!batchCurrent||!batchPlan||!!batchPlan.error||!batchPlan.changes.length} onClick={()=>{if(disabled||!batchCurrent||!batchPlan||batchPlan.error||!batchPlan.changes.length)return;set("variants",batchPlan.next);closeBatch();}}>应用批量修改</button></div>
+      </section>}
+      {reuseMode==="bulk"&&reusePanel}
       <div className="listing-variant-list">
         {variants.map((v,i)=><article id={"listing-variant-"+i} className="listing-variant-card" key={v.variant_id||"draft-"+i} aria-label={"变体 "+(i+1)}>
           <div className="listing-variant-card-heading">
             <strong>{variantLabel(v,i)}</strong>
-            <small>来源价格：{v.price? v.price+" "+(v.currency||"币种未确认"):"—"}</small>
             <button type="button" disabled={disabled} onClick={()=>{
               set("variants",variants.filter((_,j)=>j!==i));
               setVariantImageIndex(null);setReuseMode(null);setReuseMessage("");
             }}>删除</button>
 
           </div>
-          <div className="listing-variant-card-fields">
-            <label className="listing-field">自定义 SKU<input disabled={disabled} aria-label={"变体 "+(i+1)+" SKU"} value={v.seller_sku}
-              maxLength={120} onChange={e=>updateVariant(i,{seller_sku:e.target.value})} placeholder="自定义 SKU"/></label>
+          <div className="listing-variant-card-fields listing-sku-values">
+            <label className="listing-field">SKU 编码<input disabled={disabled} aria-label={"变体 "+(i+1)+" SKU"} value={v.seller_sku}
+              maxLength={120} onChange={e=>updateVariant(i,{seller_sku:e.target.value})} placeholder="未填写"/></label>
+            <div className="listing-field listing-sku-source-price"><span>来源价格</span><span>{v.price?v.price+" "+(v.currency||"币种未确认"):"—"}</span></div>
+            <label className="listing-field">采购成本（¥）<input disabled={disabled} aria-label={"变体 "+(i+1)+" 采购成本（¥）"} value={v.purchase_cost_cny??""}
+              inputMode="decimal" maxLength={21} onChange={e=>updateVariant(i,{purchase_cost_cny:e.target.value})} placeholder={legacyPurchase?"核实商品人民币成本":value.purchase_price?"继承 ¥"+value.purchase_price:"继承商品成本"}/></label>
+            <div className="listing-field listing-sku-net">
+              <label className="listing-field">目标净回款（USD）<input disabled={disabled} aria-label={"变体 "+(i+1)+" 目标净回款（USD）"} value={v.target_net_proceeds_usd??""}
+                inputMode="decimal" maxLength={21} onChange={e=>updateVariant(i,{target_net_proceeds_usd:e.target.value,pricing:{mode:"manual"}})} placeholder="保存后计算"/></label>
+              <div className="listing-sku-pricing-actions"><Tooltip<HTMLButtonElement> text={v.pricing?.basis?
+                "服务器定价依据：（采购 ¥"+v.pricing.basis.purchase_cny+" + 包裹费 ¥"+v.pricing.basis.packing_fee_per_package_cny+"）×（1 + "+(v.pricing.basis.tier?.profit_rate_percent??"—")+"%）÷ 汇率 "+(v.pricing.basis.fx.rate??"—")+"；"+(v.pricing.basis.cost_source==="sku"?"SKU 独立成本":"继承商品成本")+"；最终美元保留4位。":
+                "服务器保存时计算；（采购成本 + 单包裹费）×（1 + 利润率）÷ 汇率。"+pricingReason(v.pricing?.reason)}>
+                {binding=><button {...binding} type="button" aria-label={"变体 "+(i+1)+" 定价依据"}>{(v.pricing?.mode ?? (v.target_net_proceeds_usd ? "manual" : "auto"))==="auto"?"自动":"手动"}</button>}
+              </Tooltip><button type="button" disabled={disabled} onClick={()=>updateVariant(i,{target_net_proceeds_usd:"",pricing:{mode:"auto",restore_auto:true}})}>恢复此 SKU 自动计算</button></div>
+              {v.pricing?.reason&&v.pricing.reason!=="ready"&&v.pricing.reason!=="manual"&&<small role="status">{pricingReason(v.pricing.reason)}</small>}
+            </div>
             <label className="listing-field">可售库存<input type="number" min={0} step={1} max={2147483647} disabled={disabled} aria-label={"变体 "+(i+1)+" 可售库存"}
               value={v.available_quantity??""} onChange={event=>updateVariant(i,{available_quantity:event.target.value===""?null:Number(event.target.value)})} placeholder="待填写"/></label>
-            <label className="listing-field">采购成本（¥）<input disabled={disabled} aria-label={"变体 "+(i+1)+" 采购成本（¥）"} value={v.purchase_cost_cny??""}
-              inputMode="decimal" maxLength={21} onChange={e=>updateVariant(i,{purchase_cost_cny:e.target.value})} placeholder={"留空继承商品成本 ¥"+value.purchase_price}/></label>
-            <label className="listing-field">目标净回款（USD）<input disabled={disabled} aria-label={"变体 "+(i+1)+" 目标净回款（USD）"} value={v.target_net_proceeds_usd??""}
-              inputMode="decimal" maxLength={21} onChange={e=>updateVariant(i,{target_net_proceeds_usd:e.target.value,pricing:{mode:"manual"}})} placeholder="自动值保存后计算"/></label>
-            <div><span>{(v.pricing?.mode ?? (v.target_net_proceeds_usd ? "manual" : "auto"))==="auto"?"自动":"手动"} · {pricingReason(v.pricing?.reason)}</span>
-              <button type="button" disabled={disabled} onClick={()=>updateVariant(i,{target_net_proceeds_usd:"",pricing:{mode:"auto",restore_auto:true}})}>恢复此 SKU 自动计算</button></div>
-            {v.pricing?.basis && <small>采购 ¥{v.pricing.basis.purchase_cny}（{v.pricing.basis.cost_source==="sku"?"SKU独立":"继承商品"}）；利润率 {v.pricing.basis.tier?.profit_rate_percent??"—"}%；单包裹费 ¥{v.pricing.basis.packing_fee_per_package_cny}；汇率 {v.pricing.basis.fx.rate??"—"}</small>}
-          </div>
-            <div className="listing-variant-image-action"><button type="button" className="listing-variant-images-button" aria-expanded={variantImageIndex===i} disabled={disabled}
-                onClick={()=>{setVariantImageIndex(variantImageIndex===i?null:i);setVariantImageUrlDraft("");setReuseMode(null);setReuseMessage("");}}>
-                {variantImageIndex===i?"收起图片":"选择图片"} ({v.image_urls.length})
+            <div className="listing-field listing-sku-images"><span>图片</span>
+              <button type="button" className="listing-variant-images-button" aria-expanded={variantImageIndex===i} aria-label={"变体 "+(i+1)+" 选择图片（"+v.image_urls.length+" 张）"} disabled={disabled}
+                onClick={()=>{setVariantImageIndex(variantImageIndex===i?null:i);setVariantImageUrlDraft("");setReuseMode(null);setReuseMessage("");closeBatch();}}>
+                <span className="listing-sku-image-strip">
+                  <span className="listing-sku-main-slot">{v.image_urls[0]?<img src={v.image_urls[0]} alt="主图" loading="lazy" referrerPolicy="no-referrer"/>:"主图"}</span>
+                  <span className="listing-sku-secondary-slots">{v.image_urls.slice(1,4).map((url,j)=><img key={j} src={url} alt={"副图 "+(j+1)} loading="lazy" referrerPolicy="no-referrer"/>)}{v.image_urls.length>4&&<span>+{v.image_urls.length-4}</span>}</span>
+                </span><span>{variantImageIndex===i?"收起图片":"选择图片"} ({v.image_urls.length})</span>
               </button>
-              <div className="listing-variant-mini-images">
-                {v.image_urls.slice(0,3).map((url,j)=><img key={j} src={url} alt={"变体 "+(i+1)+" 图片 "+(j+1)} loading="lazy" referrerPolicy="no-referrer"/>)}
-              </div>
             </div>
+          </div>
           {variantImageIndex===i&&<section className="listing-variant-image-picker" aria-label={"变体 "+(i+1)+" 图片选择"}>
         <div className="listing-variant-image-picker-head">
           <strong>{variantLabel(v,i)} · 选择图片</strong>

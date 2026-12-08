@@ -489,6 +489,20 @@ try {
   assert(![...document.querySelectorAll("p")].some(p=>p.textContent.includes("存在特殊官方要求")),"optional dependent field alone produced a warning");
   await click("button", "+ 添加变体");
   await click("button", "+ 添加变体");
+  assert(editor.variants.every(v=>v.available_quantity===99),"new SKU stock not 99");
+  await click("button","批量改库存");
+  assert((await loaded("button","应用批量修改")).disabled,"batch without selection was actionable");
+  flushSync(()=>document.querySelector('input[aria-label="批量选择变体 1"]').click());
+  input(document.querySelector('input[aria-label="批量修改值"]'),"0");
+  assert(editor.variants[0].available_quantity===99,"batch preview mutated draft");
+  await click("button","应用批量修改");
+  assert(editor.variants[0].available_quantity===0&&editor.variants[1].available_quantity===99,"stock batch modified wrong rows");
+  await click("button","批量改编码");
+  input(document.querySelector('.listing-sku-batch select'),"sequence");
+  input(document.querySelector('input[aria-label="批量修改值"]'),"SKU-");
+  await click("button","全选 SKU");
+  await click("button","应用批量修改");
+  assert(editor.variants[0].seller_sku==="SKU-1"&&editor.variants[1].seller_sku==="SKU-2","batch sequence failed");
   input(document.querySelector('input[aria-label="变体 1 目标净回款（USD）"]'),"8.1234");
   assert(editor.variants[0].pricing.mode==="manual" && editor.variants[1].pricing.mode==="auto","SKU mode was not independent");
   const restoreSKU=[...document.querySelectorAll("button")].filter(n=>n.textContent==="恢复此 SKU 自动计算")[0];
@@ -572,8 +586,7 @@ try {
   await click(".listing-variant-image-picker-head button","完成");
   await click("button","+ 添加变体");
   input(document.querySelector('select[aria-label="变体 3 Color"]'),"52028");
-  await click('[role="tab"]', "图片管理");
-  await click(".listing-gallery-toolbar button","批量复用副图");
+  await click(".listing-sku-column-actions button","批量复用副图");
   await loaded('[aria-label="复用副图"] label',"White（白色） / 64 GB");
   await loaded('[aria-label="复用副图"] label',"Blue（蓝色）");
   await click('[aria-label="复用副图"] button',"清空选择");
@@ -585,11 +598,11 @@ try {
   await click('[aria-label="复用副图"] button',"关闭");
   await click('[role="tab"]', "SKU 变体");
   await openPicker(2);await appendImage(img("blue"));await click(".listing-variant-image-picker-head button","完成");
-  await click('[role="tab"]', "图片管理");
-  await click(".listing-gallery-toolbar button","批量复用副图");
+  await click(".listing-sku-column-actions button","批量复用副图");
   await click("button","应用复用副图");
   assert(JSON.stringify(editor.variants[2].image_urls)===JSON.stringify([img("blue"),img("shared"),img("shared2")]),"bulk reuse changed main or lost order");
   await click('[aria-label="复用副图"] button',"关闭");
+  await click('[role="tab"]', "图片管理");
   // Actual gallery UI: no blank image on cancel, validated URL commit, main
   // order, exact SKU reference preservation, delete and stale modal protection.
   const galleryBefore=JSON.stringify(editor.images??[]);
