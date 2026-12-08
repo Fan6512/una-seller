@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -21,6 +21,7 @@ import { initialListingFields, validateListingFields } from "/src/listingFields.
 import { setSiteTitleMode } from "/src/titleModePreference.ts";
 import OwnProductsPage from "/src/OwnProductsPage.tsx";
 import SourceProductMaterials from "/src/SourceProductMaterials.tsx";
+import ListingGalleryWall from "/src/ListingGalleryWall.tsx";
 import "/src/styles.css";
 import "/src/workbench.css";
 
@@ -589,6 +590,40 @@ try {
   await click("button","应用复用副图");
   assert(JSON.stringify(editor.variants[2].image_urls)===JSON.stringify([img("blue"),img("shared"),img("shared2")]),"bulk reuse changed main or lost order");
   await click('[aria-label="复用副图"] button',"关闭");
+  // Actual gallery UI: no blank image on cancel, validated URL commit, main
+  // order, exact SKU reference preservation, delete and stale modal protection.
+  const galleryBefore=JSON.stringify(editor.images??[]);
+  const skuBefore=JSON.stringify(editor.variants.map(v=>v.image_urls));
+  await click(".listing-gallery-toolbar button","链接上传");
+  await loaded("dialog[open] h2","链接上传");
+  input(document.querySelector("dialog[open] input"),"http://invalid.example/a");
+  assert((await loaded("dialog[open] button","添加链接")).disabled,"invalid HTTP accepted");
+  await click("dialog[open] button","取消");
+  assert(JSON.stringify(editor.images??[])===galleryBefore,"cancel created a blank image");
+  await click(".listing-gallery-toolbar button","链接上传");
+  input(document.querySelector("dialog[open] input"),"https://cdn.example/ds06b-a.jpg");
+  await click("dialog[open] button","添加链接");
+  await click(".listing-gallery-toolbar button","链接上传");
+  input(document.querySelector("dialog[open] input"),"https://cdn.example/ds06b-b.jpg");
+  await click("dialog[open] button","添加链接");
+  const last=editor.images.length-1;
+  assert(!document.querySelector(".listing-gallery-number,.listing-gallery-actions"),"old tile controls retained");
+  const thumb=document.querySelector('[data-gallery-index="'+last+'"] .listing-gallery-thumb');
+  flushSync(()=>thumb.click());
+  await loaded("dialog[open] h2","图片预览");
+  input(document.querySelector("dialog[open] select"),"0");
+  await click("dialog[open] button","应用顺序");
+  assert(editor.images[0].url==="https://cdn.example/ds06b-b.jpg"&&editor.images[0].type==="main","keyboard-accessible main reorder failed");
+  flushSync(()=>document.querySelector('[data-gallery-index="0"] .listing-gallery-thumb').click());
+  await click("dialog[open] button","修改链接");
+  input(document.querySelector("dialog[open] input"),"https://cdn.example/ds06b-c.jpg");
+  await click("dialog[open] button","确认修改");
+  assert(editor.images[0].url==="https://cdn.example/ds06b-c.jpg","edit link failed");
+  flushSync(()=>document.querySelector('[aria-label="删除第 1 张图片"]').click());
+  assert(editor.images[0].type==="main"&&JSON.stringify(editor.variants.map(v=>v.image_urls))===skuBefore,"gallery deletion modified SKU references or main role");
+  const extraIndex=editor.images.findIndex(x=>x.url==="https://cdn.example/ds06b-a.jpg");
+  flushSync(()=>document.querySelector('[data-gallery-index="'+extraIndex+'"] .listing-gallery-delete').click());
+  assert(JSON.stringify(editor.images??[])===galleryBefore,"gallery did not restore original data");
   assert(validateListingFields(editor)==="","new workbench fields not valid");
   flushSync(()=>saveAccepted());flushSync(()=>reloadSaved());
   assert(editor.variants[0].purchase_cost_cny==="20.25"&&editor.variants[0].target_net_proceeds_usd==="8.50"&&editor.variants[0].seller_sku==="BLACK-01"&&editor.variants[1].seller_sku==="WHITE-02"&&editor.variants[1].target_net_proceeds_usd==="12.00"&&editor.variants[2].image_urls[0]===img("blue"),"variant reload lost new fields or images");
@@ -784,6 +819,61 @@ try {
   assert(!document.querySelector(".source-product-materials"),"empty source disclosure remained");
   showSource(null,["Only point"]);
   assert(document.querySelector(".source-product-materials")&&!document.querySelector(".source-material-text"),"points-only source omitted");
+  // Real wall DOM and pointer lifecycle. Synthetic pointer capture is
+  // explicitly shimmed here; actual geometry and React handlers are used.
+  let wallImages,wallWrites=0,wallDisabled=false,setWallDisabled,setWallImages;
+  const wallInitial=["a","b","c"].map((x,i)=>({url:"https://cdn.example/drag-"+x+".jpg",type:i?"additional":"main"}));
+  function WallFixture(){
+    const [images,setImages]=useState(wallInitial);
+    const [disabled,setDisabled]=useState(false);
+    setWallDisabled=setDisabled;setWallImages=setImages;wallImages=images;wallDisabled=disabled;
+    return React.createElement("div",{style:{width:"440px",maxWidth:"100%"}},
+      React.createElement(ListingGalleryWall,{images,disabled,active:true,onChange:next=>{wallWrites++;setImages(next);}}));
+  }
+  flushSync(()=>root.render(React.createElement(WallFixture)));
+  const tile=i=>document.querySelector('[data-gallery-index="'+i+'"] .listing-gallery-thumb');
+  const center=node=>{const rect=node.getBoundingClientRect();return {clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2};};
+  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  const pointer=(node,type,coords,extra={})=>flushSync(()=>node.dispatchEvent(new PointerEvent(type,
+    {bubbles:true,cancelable:true,pointerId:9,pointerType:"mouse",isPrimary:true,button:0,...coords,...extra})));
+  const source=tile(2);
+  source.scrollIntoView({block:"center"});
+  let captured=false;
+  source.setPointerCapture=()=>{captured=true;};source.hasPointerCapture=()=>captured;source.releasePointerCapture=()=>{captured=false;};
+  pointer(source,"pointerdown",center(source),{buttons:1});
+  await wait(320);
+  assert(document.querySelector('[data-gallery-index="2"]').hasAttribute("data-drag-source"),"long press did not create placeholder");
+  const targetPoint=center(tile(0));
+  assert(document.elementFromPoint(targetPoint.clientX,targetPoint.clientY)?.closest("[data-gallery-index]")?.dataset.galleryIndex==="0","fixture target not hittable");
+  pointer(source,"pointermove",targetPoint,{buttons:1});
+  await wait(0); // React continuous event commit
+  assert(wallWrites===0,"drag mutated before release");
+  assert(document.querySelector('[data-gallery-index="0"]').hasAttribute("data-drop-target"),"no target placeholder");
+  pointer(source,"pointerup",center(tile(0)));
+  assert(wallWrites===1&&wallImages[0].url===wallInitial[2].url&&wallImages[0].type==="main"&&
+    !document.querySelector("[data-drag-source]")&&!captured,"drop did not reorder exactly once");
+  flushSync(()=>source.dispatchEvent(new MouseEvent("click",{bubbles:true,detail:1})));
+  assert(!document.querySelector("dialog[open]"),"drag leaked preview click");
+  assert(tile(0)===source&&document.querySelector('[aria-live="polite"]').textContent.includes("第 1 张"),"reorder lost source identity or announcement");
+  pointer(source,"pointerdown",center(source),{buttons:1});await wait(320);
+  pointer(source,"pointercancel",center(source));
+  assert(wallWrites===1&&!document.querySelector("[data-drag-source]"),"cancelled drag changed order");
+  // Hover and leave with actual coordinates, no modal activation.
+  const hoverTile=tile(0);hoverTile.scrollIntoView({block:"center"});
+  pointer(hoverTile,"pointerover",center(hoverTile));await wait(1050);
+  assert(document.querySelector(".listing-gallery-hover"),"1-second hover preview missing");
+  pointer(hoverTile,"pointerout",center(hoverTile),{relatedTarget:document.body});
+  await wait(0); // React continuous event commit
+  assert(!document.querySelector(".listing-gallery-hover"),"hover preview remained after leave");
+  // Stale modal cannot edit a different image after external draft replacement.
+  flushSync(()=>tile(0).click());
+  assert(document.activeElement===document.querySelector("dialog[open] select"),"preview position control not focused");
+  flushSync(()=>setWallImages([...wallImages].reverse()));
+  assert(![...document.querySelectorAll("dialog[open] button")].some(n=>n.textContent==="应用顺序"),"stale preview retained mutating controls");
+  await click("dialog[open] button","关闭");
+  flushSync(()=>setWallDisabled(true));
+  assert(document.querySelector(".listing-gallery-delete").disabled&&
+    (await loaded(".listing-gallery-toolbar button","链接上传")).disabled,"disabled gallery allowed mutation");
   document.body.dataset.result = "pass";
 } catch (error) { document.body.dataset.result = "fail"; document.body.append(error.message); }
 `;
@@ -821,11 +911,270 @@ test("listing editor keeps official CBT data with partial translations and expli
       ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "google-chrome");
     const { stdout } = await promisify(execFile)(chrome, [
       "--headless", "--no-sandbox", "--disable-background-networking", `--user-data-dir=${profile}`,
-      "--dump-dom", "--virtual-time-budget=15000", `http://127.0.0.1:${port}/cbt-fixture`,
+      "--dump-dom", "--virtual-time-budget=20000", `http://127.0.0.1:${port}/cbt-fixture`,
     ], { timeout: 30_000 });
     assert.ok(stdout.includes('data-result="pass"'), stdout.slice(-1800));
   } finally {
     await server.close();
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+
+// Real compositor clock and trusted CDP mouse input; the legacy fixture above
+// retains its deterministic virtual clock and synthetic pointer-capture shim.
+const galleryFrameFixture = String.raw`
+import React,{useState} from "react";
+import {createRoot} from "react-dom/client";
+import ListingGalleryWall from "/src/ListingGalleryWall.tsx";
+import "/src/styles.css";
+import "/src/workbench.css";
+const initial=Array.from({length:60},(_,i)=>({url:"https://ds06b-fixture.invalid/"+(i===1?"bad":i)+".svg",type:i?"additional":"main"}));
+let writes=0;
+function Fixture(){
+  const [images,setImages]=useState(initial);
+  window.galleryState=()=>({writes,urls:images.map(x=>x.url),types:images.map(x=>x.type)});
+  return React.createElement("div",{id:"gallery-scroll",style:{position:"fixed",top:80,left:40,width:460,height:330,overflowY:"auto",padding:8,background:"white"}},
+    React.createElement(ListingGalleryWall,{images,active:true,disabled:false,onChange:next=>{writes++;setImages(next);}}));
+}
+createRoot(document.querySelector("main")).render(React.createElement(Fixture));
+`;
+
+test("DS-06B real-frame gallery auto-scroll, trusted pointer and image decoding",{timeout:60_000},async()=>{
+  const profile=await mkdtemp(join(tmpdir(),"una-gallery-frames-"));
+  const server=await createServer({
+    server:{port:0},optimizeDeps:{include:["react","react-dom","react-dom/client","react/jsx-runtime"]},
+    plugins:[{name:"ds06b-frames",enforce:"pre",
+      resolveId(id){if(id==="/gallery-frame.js")return "\0gallery-frame.js";},
+      load(id){if(id==="\0gallery-frame.js")return galleryFrameFixture;},
+      configureServer(server){server.middlewares.use(async(req,res,next)=>{
+        if(req.url!=="/gallery-frames")return next();
+        res.setHeader("Content-Type","text/html; charset=utf-8");
+        res.end(await server.transformIndexHtml(req.url,'<!doctype html><html><head></head><body><main></main><script type="module" src="/gallery-frame.js"></script></body></html>'));
+      });}}]
+  });
+  const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  let browser,socket,diagnostics="",launchError;
+  try{
+    await server.listen();
+    const port=server.httpServer.address().port;
+    const chrome=process.env.CHROME_BIN??(process.platform==="win32"?"C:/Program Files/Google/Chrome/Application/chrome.exe":"google-chrome");
+    browser=spawn(chrome,["--headless","--no-sandbox","--disable-background-networking",
+      "--disable-background-timer-throttling","--disable-renderer-backgrounding","--window-size=1000,760",
+      "--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:["ignore","ignore","pipe"]});
+    browser.stderr.on("data",chunk=>{diagnostics=(diagnostics+chunk).slice(-5000);});
+    browser.on("error",error=>{launchError=error;});
+    const until=async(fn,ms,message)=>{
+      const end=Date.now()+ms;
+      while(Date.now()<end){
+        if(launchError)throw launchError;
+        if(browser.exitCode!==null)throw new Error("Chrome exited: "+diagnostics);
+        const value=await fn();if(value)return value;await sleep(25);
+      }
+      throw new Error(message+"\n"+diagnostics);
+    };
+    const debugPort=await until(async()=>{try{return (await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0];}catch{return null;}},10000,"CDP endpoint missing");
+    const page=await until(async()=>{try{return (await (await fetch("http://127.0.0.1:"+debugPort+"/json/list")).json()).find(x=>x.type==="page");}catch{return null;}},5000,"CDP page missing");
+    socket=new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise((resolve,reject)=>{socket.addEventListener("open",resolve,{once:true});socket.addEventListener("error",reject,{once:true});});
+    let seq=0;const pending=new Map();
+    const call=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));});
+    const svg=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="navy"/></svg>').toString("base64");
+    socket.addEventListener("message",event=>{
+      const msg=JSON.parse(String(event.data));
+      if(msg.id&&pending.has(msg.id)){
+        const {resolve,reject}=pending.get(msg.id);pending.delete(msg.id);
+        if(msg.error)reject(new Error(JSON.stringify(msg.error)));else resolve(msg.result);
+      }else if(msg.method==="Fetch.requestPaused"){
+        const bad=msg.params.request.url.endsWith("/bad.svg");
+        void call("Fetch.fulfillRequest",{requestId:msg.params.requestId,responseCode:bad?404:200,
+          responseHeaders:[{name:"Content-Type",value:"image/svg+xml"},{name:"Cache-Control",value:"no-store"}],body:bad?"":svg})
+          .catch(error=>{diagnostics+="\n"+error.message;});
+      }else if(msg.method==="Runtime.exceptionThrown")diagnostics=(diagnostics+"\n"+JSON.stringify(msg.params.exceptionDetails)).slice(-5000);
+    });
+    const evaluate=async expression=>{
+      const res=await call("Runtime.evaluate",{expression,returnByValue:true});
+      if(res.exceptionDetails)throw new Error(JSON.stringify(res.exceptionDetails));
+      return res.result?.value;
+    };
+    const state=()=>evaluate("window.galleryState()");
+    const point=i=>evaluate("(()=>{const r=document.querySelector('[data-gallery-index=\""+i+"\"] .listing-gallery-thumb').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()");
+    const edges=()=>evaluate("(()=>{const n=document.querySelector('#gallery-scroll'),r=n.getBoundingClientRect();return {x:r.left+n.clientLeft+n.clientWidth/2,top:r.top+n.clientTop+8,bottom:r.top+n.clientTop+n.clientHeight-8}})()");
+    const scroll=()=>evaluate("document.querySelector('#gallery-scroll').scrollTop");
+    const mouse=(type,p,buttons=0)=>call("Input.dispatchMouseEvent",{type,...p,button:type==="mouseMoved"?"none":"left",buttons,clickCount:type==="mouseMoved"?0:1});
+    const visible=()=>evaluate("(()=>{const n=document.querySelector('#gallery-scroll'),r=n.getBoundingClientRect();return [...n.querySelectorAll('.listing-gallery-thumb')].map(el=>{const q=el.getBoundingClientRect(),x=q.left+q.width/2,y=q.top+q.height/2;return {x,y,i:Number(el.closest('[data-gallery-index]').dataset.galleryIndex),hit:el.contains(document.elementFromPoint(x,y))}}).find(p=>p.hit&&p.y>r.top+60&&p.y<r.bottom-60)})()");
+    await call("Runtime.enable");await call("Page.enable");
+    await call("Fetch.enable",{patterns:[{urlPattern:"https://ds06b-fixture.invalid/*",requestStage:"Request"}]});
+    await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/gallery-frames"});
+    await until(()=>evaluate("document.querySelector('[data-gallery-index=\"0\"] img')?.naturalWidth===640&&document.querySelector('[data-gallery-index=\"1\"] .image-fallback')?.textContent==='图片加载失败'"),8000,"real image success/failure branch missing");
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.listing-gallery-thumb')).touchAction"),"pan-y pinch-zoom");
+    const original=await state(),start=await point(0);
+    assert.equal(await evaluate("document.elementFromPoint("+start.x+","+start.y+").closest('[data-gallery-index]')?.dataset.galleryIndex"),"0");
+    await mouse("mouseMoved",start);await mouse("mousePressed",start,1);
+    await until(()=>evaluate("!!document.querySelector('[data-gallery-index=\"0\"][data-drag-source]')"),3000,"trusted long press missing");
+    const edge=await edges();
+    await mouse("mouseMoved",{x:edge.x,y:edge.bottom},1);
+    await until(async()=>await scroll()>380,5000,"downward edge scroll did not advance");
+    assert.equal((await state()).writes,0,"scroll mutated draft before release");
+    const dest=await visible();assert.ok(dest&&dest.i>0,"scrolled target not visible/hittable");
+    await mouse("mouseMoved",{x:dest.x,y:dest.y},1);
+    await until(()=>evaluate("!!document.querySelector('[data-gallery-index=\""+dest.i+"\"][data-drop-target]')"),2000,"scroll target not recomputed");
+    await mouse("mouseReleased",{x:dest.x,y:dest.y});
+    await until(async()=>(await state()).writes===1,2000,"release failed to commit exactly once");
+    const moved=await state();
+    assert.equal(moved.urls[dest.i],original.urls[0]);assert.equal(moved.types[0],"main");
+    assert.equal(moved.types.filter(x=>x==="main").length,1);
+    assert.equal(await evaluate("document.querySelector('[aria-live=\"polite\"]').textContent"),"图片已移至第 "+(dest.i+1)+" 张");
+    assert.equal(await evaluate("!!document.querySelector('dialog[open]')"),false);
+    const afterDrop=await scroll();await sleep(200);assert.equal(await scroll(),afterDrop,"auto-scroll continued after release");
+
+    // Five consecutive real-Chromium upward-drag passes. The original
+    // failure showed capture loss before the move reached React. The fix now
+    // tolerates that event; assert the user-visible scroll/cancel contract,
+    // not that Chromium must continue reproducing the old internal failure.
+    await evaluate("(" + function installUpwardTrace() {
+      const scroller = document.querySelector("#gallery-scroll");
+      const wall = scroller.querySelector(".listing-gallery-wall");
+      const events = [], frames = [];
+      let pointer = null, anchor = null, last = null, frameId = null;
+      const eventTypes = ["pointerdown", "pointermove", "pointerup", "pointercancel",
+        "gotpointercapture", "lostpointercapture"];
+      const index = node => node?.closest?.("[data-gallery-index]")?.dataset.galleryIndex ?? null;
+      const hit = (x, y) => index(document.elementFromPoint(x, y));
+      const observe = event => {
+        if (event.type === "pointerdown") anchor = event.target.closest?.(".listing-gallery-thumb") ?? null;
+        pointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
+        events.push({ t: performance.now(), type: event.type, trusted: event.isTrusted,
+          buttons: event.buttons, pointerId: event.pointerId, x: event.clientX, y: event.clientY,
+          target: index(event.target), hit: hit(event.clientX, event.clientY),
+          captured: anchor?.hasPointerCapture(event.pointerId) ?? false, scrollTop: scroller.scrollTop });
+        if (events.length > 80) events.shift();
+      };
+      for (const type of eventTypes) document.addEventListener(type, observe, true);
+      const geometry = () => {
+        const root = document.scrollingElement;
+        let selected = root;
+        const ancestors = [];
+        for (let node = wall.parentElement; node && node !== root; node = node.parentElement) {
+          const style = getComputedStyle(node);
+          const rect = node.getBoundingClientRect();
+          ancestors.push({ tag: node.tagName, id: node.id, overflowX: style.overflowX,
+            overflowY: style.overflowY, scrollBehavior: style.scrollBehavior, scrollTop: node.scrollTop,
+            scrollHeight: node.scrollHeight, clientHeight: node.clientHeight, rect: rect.toJSON() });
+          if (selected === root && /^(auto|scroll|overlay)$/.test(style.overflowY) &&
+              node.scrollHeight > node.clientHeight + 1) selected = node;
+        }
+        const rect = selected.getBoundingClientRect();
+        let top = selected === root ? 0 : Math.max(0, rect.top + selected.clientTop);
+        let bottom = selected === root ? innerHeight : Math.min(innerHeight, rect.top + selected.clientTop + selected.clientHeight);
+        let left = selected === root ? 0 : Math.max(0, rect.left + selected.clientLeft);
+        let right = selected === root ? innerWidth : Math.min(innerWidth, rect.left + selected.clientLeft + selected.clientWidth);
+        for (let node = selected.parentElement; node && node !== root; node = node.parentElement) {
+          const style = getComputedStyle(node), box = node.getBoundingClientRect();
+          if (style.overflowY !== "visible") {
+            top = Math.max(top, box.top + node.clientTop);
+            bottom = Math.min(bottom, box.top + node.clientTop + node.clientHeight);
+          }
+          if (style.overflowX !== "visible") {
+            left = Math.max(left, box.left + node.clientLeft);
+            right = Math.min(right, box.left + node.clientLeft + node.clientWidth);
+          }
+        }
+        const edge = Math.min(48, (bottom - top) / 2);
+        const expectedEdgeSpeed = !pointer || bottom <= top || pointer.x < left || pointer.x > right ||
+          pointer.y < top || pointer.y > bottom ? 0 :
+          720 * (pointer.y < top + edge ? -(top + edge - pointer.y) / edge :
+            pointer.y > bottom - edge ? (pointer.y - bottom + edge) / edge : 0);
+        return { selected: selected.id || selected.tagName, top, bottom, left, right,
+          expectedEdgeSpeed, ancestors, viewport: { width: innerWidth, height: innerHeight } };
+      };
+      const sample = now => {
+        if (!last || now - last.t >= 100) {
+          const scrollTop = scroller.scrollTop;
+          const g = geometry();
+          frames.push({ t: now, scrollTop, delta: last ? scrollTop - last.scrollTop : 0,
+            measuredSpeed: last ? 1000 * (scrollTop - last.scrollTop) / (now - last.t) : 0,
+            pointer, captured: pointer ? anchor?.hasPointerCapture(pointer.id) ?? false : false,
+            anchorConnected: anchor?.isConnected ?? false,
+            source: index(document.querySelector("[data-drag-source]")),
+            target: index(document.querySelector("[data-drop-target]")),
+            active: index(document.activeElement), selected: g.selected,
+            bounds: [g.left, g.top, g.right, g.bottom], expectedEdgeSpeed: g.expectedEdgeSpeed });
+          if (frames.length > 80) frames.shift();
+          last = { t: now, scrollTop };
+        }
+        frameId = requestAnimationFrame(sample);
+      };
+      frameId = requestAnimationFrame(sample);
+      window.ds06bUpwardTrace = () => ({ events, frames, geometry: geometry(),
+        writes: window.galleryState().writes, scrollTop: scroller.scrollTop });
+      window.ds06bStopUpwardTrace = () => {
+        cancelAnimationFrame(frameId);
+        for (const type of eventTypes) document.removeEventListener(type, observe, true);
+      };
+    }.toString() + ")()");
+    let completedUpwardPasses=0;
+    for(let attempt=0;attempt<5;attempt++){
+      await evaluate("(()=>{const n=document.querySelector('#gallery-scroll');n.scrollTop=n.scrollHeight;return n.scrollTop})()");
+      await sleep(80);
+      const second=await visible();assert.ok(second,"upward pass "+(attempt+1)+" has no visible source");
+      const baseline=await scroll();
+      assert.ok(baseline>100,"upward pass "+(attempt+1)+" has insufficient scroll range");
+      await mouse("mouseMoved",{x:second.x,y:second.y});
+      await mouse("mousePressed",{x:second.x,y:second.y},1);
+      await until(()=>evaluate("!!document.querySelector('[data-drag-source]')"),3000,"upward pass "+(attempt+1)+" long press missing");
+      const connected=await evaluate("document.querySelector('[data-drag-source] .listing-gallery-thumb').isConnected");
+      assert.equal(connected,true,"upward pass "+(attempt+1)+" source detached");
+      await mouse("mouseMoved",{x:edge.x,y:edge.top},1);
+      try{
+        await until(async()=>await scroll()<baseline-100,4000,"upward edge scroll failed on Chromium pass "+(attempt+1));
+      }catch(error){
+        const traceResult=await evaluate("window.ds06bUpwardTrace()").catch(e=>({diagnosticError:String(e)}));
+        throw new Error(String(error.message)+"\\nDS06B_UPWARD_TRACE "+JSON.stringify({attempt:attempt+1,baseline,second,edge,trace:traceResult}),{cause:error});
+      }
+      assert.equal((await state()).writes,1,"upward pass "+(attempt+1)+" mutated draft");
+      await call("Input.dispatchKeyEvent",{type:"keyDown",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+      await call("Input.dispatchKeyEvent",{type:"keyUp",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+      await until(()=>evaluate("!document.querySelector('[data-drag-source]')"),2000,"upward pass "+(attempt+1)+" Escape failed to cancel");
+      await mouse("mouseReleased",{x:edge.x,y:edge.top});
+      const cancelledScroll=await scroll();await sleep(200);
+      assert.equal(await scroll(),cancelledScroll,"upward pass "+(attempt+1)+" scroll continued after cancellation");
+      assert.equal((await state()).writes,1,"upward pass "+(attempt+1)+" cancellation committed a write");
+      completedUpwardPasses++;
+    }
+    assert.equal(completedUpwardPasses,5,"fewer than five consecutive real-Chromium upward-drag passes completed");
+    await evaluate("window.ds06bStopUpwardTrace()");
+
+    // The original resource really decodes in the enlarged hover view.
+    await evaluate("document.querySelector('#gallery-scroll').scrollTop=0");
+    await sleep(100);
+    const hover=await point(1); // original index 2 after moving index 0; successful SVG
+    await mouse("mouseMoved",{x:900,y:650});
+    await mouse("mouseMoved",hover);
+    await until(()=>evaluate("document.querySelector('.listing-gallery-hover img')?.naturalWidth===640"),4000,"original-link hover image did not decode");
+    await mouse("mouseMoved",{x:900,y:650});
+    await until(()=>evaluate("!document.querySelector('.listing-gallery-hover')"),2000,"hover failed to disappear");
+    // Browser touch input pans the same scroll container; it does not start
+    // mouse-only reorder or change the draft. This is not native Tauri QA.
+    await call("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
+    const touchStart=await point(1);
+    const touch=(type,y)=>call("Input.dispatchTouchEvent",{type,touchPoints:type==="touchEnd"?[]:[{x:touchStart.x,y,id:1}]});
+    const beforeTouch=await scroll();
+    await touch("touchStart",touchStart.y);
+    for(let i=1;i<=5;i++){await sleep(35);await touch("touchMove",touchStart.y-i*18);}
+    await touch("touchEnd",touchStart.y-90);
+    await until(async()=>await scroll()>beforeTouch+25,2000,"touch pan was swallowed by image wall");
+    assert.equal((await state()).writes,1);
+    assert.equal(await evaluate("!!document.querySelector('[data-drag-source]')"),false);
+    await call("Emulation.setTouchEmulationEnabled",{enabled:false});
+  }finally{
+    socket?.close();
+    if(browser&&browser.exitCode===null){
+      const exited=new Promise(resolve=>browser.once("exit",resolve));
+      browser.kill();await Promise.race([exited,sleep(3000)]);
+      if(browser.exitCode===null)browser.kill("SIGKILL");
+    }
+    await server.close();
+    await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:200});
   }
 });

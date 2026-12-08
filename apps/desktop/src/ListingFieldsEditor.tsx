@@ -6,12 +6,14 @@ import { pricingReason, detectTitleLanguage, listingTextCount, localizedTitleLim
 import { getCBTCategorySuggestions, type AICopyProduct, type CBTCategorySuggestion, type CBTCategoryRules, type CBTAttributeRule } from "./collections";
 import { useEffect, useId, useRef, useState } from "react";
 import { buildVariantCombinationPreview } from "./variantCombinationPreview";
-import { moveGalleryImage, removeDuplicateGalleryLinks, toggleVariantImage, renameVariantAttribute, planSecondaryImageReuse } from "./editorUx";
+import { toggleVariantImage, renameVariantAttribute, planSecondaryImageReuse } from "./editorUx";
+import ListingGalleryWall from "./ListingGalleryWall";
 import { useOperationFeedback } from "./operationFeedbackContext";
 import { useSiteTitleMode } from "./titleModePreference";
 import "./listingEditorTabs.css";
 import { packagePresentation, modelUsesOfficialEntry } from "./workbenchPresentation";
 
+const EMPTY_GALLERY:NonNullable<ListingFields["images"]> = [];
 const PACKAGE_ATTRIBUTE_IDS = ["PACKAGE_WEIGHT","PACKAGE_LENGTH","PACKAGE_WIDTH","PACKAGE_HEIGHT"] as const;
 const isPackageAttribute = (id: string) => (PACKAGE_ATTRIBUTE_IDS as readonly string[]).includes(id);
 
@@ -30,8 +32,6 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
   const [activeLanguage,setActiveLanguage]=useState<"en"|"es"|"pt">("en");
   const siteTitleMode=useSiteTitleMode();
   const platformAuto=siteTitleMode==="platform_auto";
-  const [imagePreview,setImagePreview]=useState<number|null>(null);
-  const [editingImage,setEditingImage]=useState<number|null>(null);
   const [variantImageIndex,setVariantImageIndex]=useState<number|null>(null);
   const [variantImageUrlDraft,setVariantImageUrlDraft]=useState("");
   const [reuseMode,setReuseMode]=useState<"bulk"|"single"|null>(null);
@@ -97,7 +97,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
       }
     }
   };
-  const images=value.images??[];
+  const images=value.images??EMPTY_GALLERY;
   const variants=value.variants??[];
   const activeRules=categoryRules?.category_id===value.category_id?categoryRules:null;
   const modelRule=activeRules?.attributes.find(rule=>rule?.id==="MODEL");
@@ -126,7 +126,6 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
   const bilingual=(name:string)=>Object.hasOwn(translations,name)&&translations[name]!==name?name+"（"+translations[name]+"）":name;
   const supported=variantRuleEditable;
   const hasChoices=(rule:CBTAttributeRule)=>supported(rule)&&rule.value_type!=="number_unit"&&choicesFor(rule).length>0;
-  const duplicateCount=images.length-removeDuplicateGalleryLinks(images).length;
   const languages=[
     {key:"en" as const,label:"英语 EN",full:"英文标题（源标题 / CBT 分类推荐）",target:"建议 45–55 字符"},
     {key:"es" as const,label:"西语 MX",full:"墨西哥西语标题",target:"不超过 60 字符"},
@@ -138,17 +137,6 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
       <input aria-required={label.includes("· 必填")} value={String(value[key]??"")} onChange={e=>set(key,e.target.value)}
         placeholder={placeholder} maxLength={maxLength} disabled={disabled} />
     </label>;
-  const updateImage=(index:number,url:string)=>{
-    set("images",images.map((im,i)=>i===index?{...im,url}:im));
-  };
-  const resetImageFocus=()=>{setImagePreview(null);setEditingImage(null);};
-  const moveMain=(index:number)=>{set("images",moveGalleryImage(images,index,0));resetImageFocus();};
-  const moveImage=(from:number,to:number)=>{set("images",moveGalleryImage(images,from,to));resetImageFocus();};
-  const removeImage=(index:number)=>{
-    set("images",images.filter((_,i)=>i!==index).map((im,i)=>({...im,type:(i===0?"main":"additional") as "main"|"additional"})));
-    setImagePreview(null);
-    setEditingImage(null);
-  };
   const updateVariant=(index:number,patch:Partial<ListingVariant>)=>{
     set("variants",variants.map((v,i)=>i===index?{...v,...patch}:v));
   };
@@ -487,56 +475,11 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     <div id="listing-images-panel" className="listing-editor-tab-panel" role="tabpanel" hidden={activeTab !== "images"}>
     <fieldset className="listing-editor-panel">
       <legend>图片管理</legend>
-      <div className="listing-gallery-toolbar">
-        <strong>{images.length} 张图片</strong>
-        <button type="button" disabled={disabled||variants.length<2||!variants.some(v=>v.image_urls.length>1)} onClick={()=>beginReuse("bulk")}>批量复用副图</button>
-        <button type="button" disabled={disabled||duplicateCount===0}
-          onClick={()=>{set("images",removeDuplicateGalleryLinks(images));setImagePreview(null);setEditingImage(null);}}>
-          清理重复链接 {duplicateCount>0?"("+duplicateCount+")":""}
-        </button>
-        <button type="button" disabled={disabled||images.length>=60}
-          onClick={()=>{set("images",[...images,{url:"",type:images.length?"additional":"main"}]);setEditingImage(images.length);}}>
-          + 添加图片链接
-        </button>
-      </div>
-      {reuseMode==="bulk"&&reusePanel}
-      <div className="listing-gallery-wall">
-        {images.map((im,i)=><article className="listing-gallery-tile" key={i}>
-          <button type="button" className="listing-gallery-thumb" onClick={()=>setImagePreview(i)}
-            aria-label={"预览第 "+(i+1)+" 张商品图片"}>
-            {/^https:\/\//i.test(im.url)?<img src={im.url} alt={"第 "+(i+1)+" 张商品图片"} loading="lazy" referrerPolicy="no-referrer"/>:
-              <span className="image-fallback">待填图片</span>}
-            <span className="listing-gallery-number">{i===0?"主图":String(i+1)}</span>
-          </button>
-          <div className="listing-gallery-actions">
-            <label className="listing-gallery-position">展示顺序
-              <select disabled={disabled||images.length<2} aria-label={"第 "+(i+1)+" 张图片的展示位置"} value={i}
-                onChange={e=>moveImage(i,Number(e.target.value))}>
-                {images.map((_,position)=><option key={position} value={position}>第 {position+1} 张</option>)}
-              </select>
-            </label>
-            <button type="button" disabled={disabled||i===0} onClick={()=>moveMain(i)}>设为主图</button>
-            <button type="button" disabled={disabled||i===0} onClick={()=>moveImage(i,i-1)} aria-label={"图片 "+(i+1)+" 前移"}><Icon name="arrowLeft" size={16}/></button>
-            <button type="button" disabled={disabled||i===images.length-1} onClick={()=>moveImage(i,i+1)} aria-label={"图片 "+(i+1)+" 后移"}><Icon name="arrowRight" size={16}/></button>
-            <button type="button" disabled={disabled} onClick={()=>setEditingImage(editingImage===i?null:i)}>链接</button>
-            <button type="button" disabled={disabled} onClick={()=>removeImage(i)}>删除</button>
-          </div>
-          {editingImage===i&&<label className="listing-gallery-url">图片 HTTPS URL
-            <input disabled={disabled} value={im.url} aria-label={"第 "+(i+1)+" 张图片 URL"}
-              onChange={e=>updateImage(i,e.target.value)} placeholder="https://..." />
-          </label>}
-        </article>)}
-      </div>
-      {images.length===0&&<p className="listing-fields-note">暂无图片，可以手动添加 HTTPS 图片链接。</p>}
-      {imagePreview!==null&&images[imagePreview]&&<div className="listing-gallery-preview" role="region" aria-label="大图预览">
-        <div><strong>预览图片 {imagePreview+1}</strong>
-          <button type="button" onClick={()=>setImagePreview(null)}>关闭预览</button>
-        </div>
-        {/^https:\/\//i.test(images[imagePreview].url)?
-          <img key={images[imagePreview].url} src={images[imagePreview].url} alt={"图片 "+(imagePreview+1)+" 大图"} referrerPolicy="no-referrer"
-            onLoad={event=>{event.currentTarget.dataset.motionImage="ready";}}/>:
-          <span>该图片还没有有效的 HTTPS 链接。</span>}
-      </div>}
+      <ListingGalleryWall images={images} onChange={next=>set("images",next)} disabled={disabled}
+        active={activeTab==="images"}
+        extraAction={<button type="button" disabled={disabled||variants.length<2||!variants.some(v=>v.image_urls.length>1)}
+          onClick={()=>beginReuse("bulk")}>批量复用副图</button>}
+        extraPanel={reuseMode==="bulk"?reusePanel:null}/>
     </fieldset>
     </div>
     <div id="listing-variants-panel" className="listing-editor-tab-panel" role="tabpanel" hidden={activeTab !== "variants"}>

@@ -220,58 +220,56 @@
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   font-size: 12px; color: var(--ui-text);
 }
-.listing-gallery-toolbar button, .listing-variant-toolbar button,
-.listing-gallery-actions button, .listing-gallery-preview button,
+.listing-gallery-toolbar button:not(.una-button), .listing-variant-toolbar button,
 .listing-variant-table button, .listing-variant-image-picker button {
   border: 1px solid var(--ui-outline); border-radius: 7px;
   background: var(--ui-surface); color: var(--ui-muted);
   padding: 6px 8px; font-size: 11px; cursor: pointer;
 }
 .listing-gallery-wall {
-  display: grid; grid-template-columns: repeat(auto-fill,minmax(132px,1fr));
-  gap: 10px; align-items: start;
+  display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,132px),1fr));
+  gap:10px; align-items:start;
 }
 .listing-gallery-tile {
-  display: flex; flex-direction: column; min-width: 0; gap: 7px;
-  border: 1px solid var(--ui-outline); border-radius: 11px;
-  background: var(--ui-surface); padding: 7px;
+  position:relative; min-width:0; border:1px solid var(--ui-outline);
+  border-radius:var(--ui-radius-control); background:var(--ui-surface); padding:4px;
 }
 .listing-gallery-thumb {
-  position: relative; width: 100%; aspect-ratio: 1;
-  border: 0; background: var(--ui-elevated); border-radius: 8px;
-  padding: 0; overflow: hidden; cursor: zoom-in;
+  display:block; width:100%; aspect-ratio:1; border:0; background:var(--ui-elevated);
+  border-radius:var(--ui-radius-control); padding:0; overflow:hidden; cursor:zoom-in; touch-action:pan-y pinch-zoom;
 }
-.listing-gallery-thumb img, .listing-gallery-thumb .image-fallback {
-  display: block; width: 100%; height: 100%;
-  object-fit: contain; background: #f6f8fb;
+.listing-gallery-thumb img, .listing-gallery-thumb .image-fallback,
+.listing-gallery-hover img, .listing-gallery-hover .image-fallback,
+.listing-gallery-dialog-image img, .listing-gallery-dialog-image .image-fallback {
+  display:block; width:100%; height:100%; object-fit:contain; background:var(--ui-elevated);
 }
-.listing-gallery-thumb .image-fallback { display: grid; place-items: center; font-size: 11px; }
-.listing-gallery-number {
-  position: absolute; top: 5px; left: 5px; border-radius: 5px;
-  background: rgba(255,255,255,.95); color: #335887; font-size: 11px; padding: 3px 6px;
+.listing-gallery-thumb .image-fallback, .listing-gallery-hover .image-fallback, .listing-gallery-dialog-image .image-fallback {
+  display:grid; place-items:center; color:var(--ui-muted); font-size:12px;
 }
-.listing-gallery-actions { display: flex; flex-wrap: wrap; gap: 4px; }
-.listing-gallery-actions button { padding: 4px 6px; }
-.listing-gallery-position { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--ui-muted); }
-.listing-gallery-position select {
-  border: 1px solid var(--ui-outline); border-radius: 7px;
-  color: var(--ui-text); background: var(--ui-surface); font-size: 11px; padding: 4px;
+.listing-gallery-delete {
+  position:absolute; top:6px; right:6px; background:var(--ui-surface);
+  opacity:0; pointer-events:none;
 }
-.listing-gallery-url { display: grid; gap: 5px; font-size: 11px; min-width: 0; }
-.listing-gallery-url input, .listing-variant-url-row input, .listing-variant-table input {
-  box-sizing: border-box; min-width: 0; width: 100%; padding: 8px;
-  border: 1px solid var(--ui-control-border); background: var(--ui-surface); color: var(--ui-text);
-  border-radius: 7px; font-size: 12px;
+.listing-gallery-tile:hover .listing-gallery-delete,.listing-gallery-tile:focus-within .listing-gallery-delete,
+.listing-gallery-delete:focus-visible { opacity:1; pointer-events:auto; }
+@media (hover:none) { .listing-gallery-delete { opacity:1; pointer-events:auto; } }
+.listing-gallery-tile[data-drag-source] .listing-gallery-thumb { opacity:.24; cursor:grabbing; }
+.listing-gallery-tile[data-drop-target] { outline:2px dashed var(--ui-focus); outline-offset:-2px; }
+.listing-gallery-hover {
+  /* Passive preview above canvas, below workbench overlays (120/130)
+     and native dialog top layer. Never intercepts pointer hit testing. */
+  position:fixed; z-index:80; pointer-events:none; box-sizing:border-box; overflow:hidden;
+  border:1px solid var(--ui-outline); border-radius:var(--ui-radius-control); background:var(--ui-surface);
 }
-.listing-gallery-preview {
-  display: flex; flex-direction: column; gap: 8px; background: var(--ui-elevated);
-  border: 1px solid var(--ui-outline); padding: 12px; border-radius: 10px;
-}
-.listing-gallery-preview>div {
-  display: flex; justify-content: space-between; align-items: center; gap: 8px;
-}
-.listing-gallery-preview img {
-  width: 100%; height: auto; max-height: 370px; object-fit: contain; background: #fff;
+.listing-gallery-dialog { display:grid; gap:12px; }
+.listing-gallery-dialog-image { height:min(46vh,420px); min-width:0; overflow:hidden; }
+.listing-gallery-dialog-actions { display:flex; gap:8px; align-items:end; flex-wrap:wrap; justify-content:flex-end; }
+.listing-gallery-dialog-actions select { max-width:100%; padding:6px; border:1px solid var(--ui-control-border); border-radius:var(--ui-radius-control); background:var(--ui-surface); color:var(--ui-text); }
+.listing-gallery-link-form { display:grid; gap:10px; }
+.listing-variant-url-row input, .listing-variant-table input {
+  box-sizing:border-box; min-width:0; width:100%; padding:8px;
+  border:1px solid var(--ui-control-border); background:var(--ui-surface); color:var(--ui-text);
+  border-radius:7px; font-size:12px;
 }
 .listing-variant-table-scroll {
   min-width: 0; max-width: 100%; overflow-x: auto; border: 1px solid var(--ui-outline);
@@ -296,7 +294,7 @@
   border: 1px solid var(--ui-outline); border-radius: 7px;
   background: var(--ui-surface); color: var(--ui-text);
 }
-.listing-variant-table input:focus, .listing-gallery-url input:focus,
+.listing-variant-table input:focus,
 .listing-variant-url-row input:focus {
   outline: 2px solid var(--ui-focus); border-color: var(--ui-focus);
 }
@@ -332,7 +330,7 @@
 .listing-variant-url-row { display: flex; flex-wrap: wrap; gap: 7px; }
 .listing-variant-url-row input { flex: 1 1 180px; }
 @media (max-width: 650px) {
-  .listing-gallery-wall { grid-template-columns: repeat(auto-fill,minmax(100px,1fr)); }
+  .listing-gallery-wall { grid-template-columns: repeat(auto-fill,minmax(min(100%,100px),1fr)); }
   .listing-language-tabs button { flex: 1 1 28%; }
 }
 

@@ -67,6 +67,8 @@ test("gallery can move an image directly to any position without mutating the so
   assert.deepEqual(moved.map(x=>x.url),[original[0].url,original[2].url,original[3].url,original[1].url]);
   assert.deepEqual(moved.map(x=>x.type),["main","additional","additional","additional"]);
   assert.deepEqual(moveGalleryImage(original,2,2),original);
+  assert.equal(moveGalleryImage(original,NaN,0),original);
+  assert.equal(moveGalleryImage(original,0,1.5),original);
   assert.deepEqual(original.map(x=>x.url),[
     "https://cdn.example/1.jpg","https://cdn.example/2.jpg",
     "https://cdn.example/3.jpg","https://cdn.example/4.jpg",
@@ -373,4 +375,41 @@ test("DS-06A view preference is validated separately from temporary selection fa
     assert.equal(effectiveWorkbenchView(mode,true),mode);
   }
   for(const invalid of [null,undefined,"",{},42,"EDITOR"])assert.equal(parseWorkbenchView(invalid),"split");
+});
+
+import {applyGalleryLink,galleryLinkError,removeGalleryImage} from "../src/editorUx.ts";
+test("DS-06B link modal commits only valid unique HTTPS URLs; cancel has no draft mutation",()=>{
+  const first={url:"https://cdn.example/a.jpg",type:"main"};
+  const original=[first];
+  for(const invalid of ["","http://cdn.example/b","file:///tmp/a","blob:https://cdn.example/id","https://","https://user:pass@cdn.example/b","https://cdn.example/a.jpg"]){
+    assert.notEqual(galleryLinkError(original,invalid,null),"");
+    assert.equal(applyGalleryLink(original,invalid,null),original);
+  }
+  const next=applyGalleryLink(original," https://cdn.example/b.jpg ",null);
+  assert.deepEqual(next,[first,{url:"https://cdn.example/b.jpg",type:"additional"}]);
+  assert.equal(original.length,1);
+  assert.equal(applyGalleryLink(next,first.url,1),next);
+  assert.deepEqual(applyGalleryLink(next,"https://cdn.example/c.jpg",1).map(x=>x.url),[first.url,"https://cdn.example/c.jpg"]);
+  assert.deepEqual(removeGalleryImage(next,0),[{url:"https://cdn.example/b.jpg",type:"main"}]);
+  assert.equal(removeGalleryImage(next,-1),next);
+  const cap=Array.from({length:60},(_,i)=>({url:"https://cdn.example/"+i,type:i?"additional":"main"}));
+  assert.equal(applyGalleryLink(cap,"https://cdn.example/new",null),cap);
+});
+
+import {galleryTileKeys,galleryEdgeSpeed} from "../src/editorUx.ts";
+test("DS-06B gallery keys preserve URL identity and duplicate occurrences",()=>{
+  const original=["a","b","a",""].map((url,i)=>({url,type:i?"additional":"main"}));
+  const keys=galleryTileKeys(original);
+  assert.equal(new Set(keys).size,4);
+  assert.equal(galleryTileKeys(moveGalleryImage(original,1,0))[0],keys[1]);
+  assert.equal(galleryTileKeys(moveGalleryImage(original,1,0))[1],keys[0]);
+});
+test("DS-06B edge scroll speed uses bounded visible vertical region",()=>{
+  assert.equal(galleryEdgeSpeed(0,0,300),-720);
+  assert.equal(galleryEdgeSpeed(300,0,300),720);
+  assert.equal(galleryEdgeSpeed(24,0,300),-360);
+  assert.equal(galleryEdgeSpeed(276,0,300),360);
+  for(const y of [-1,48,150,252,301,NaN])assert.equal(galleryEdgeSpeed(y,0,300),0);
+  assert.equal(galleryEdgeSpeed(10,0,20),0);
+  assert.equal(galleryEdgeSpeed(10,20,10),0);
 });

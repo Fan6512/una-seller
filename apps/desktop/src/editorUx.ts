@@ -8,7 +8,7 @@ function withFirstAsMain(images: GalleryImage[]): GalleryImage[] {
 }
 
 export function moveGalleryImage(images: GalleryImage[], from: number, to: number): GalleryImage[] {
-  if (from < 0 || to < 0 || from >= images.length || to >= images.length || from === to) return images;
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < 0 || from >= images.length || to >= images.length || from === to) return images;
   const next = images.slice();
   const [chosen] = next.splice(from, 1);
   next.splice(to, 0, chosen);
@@ -57,4 +57,44 @@ export function planSecondaryImageReuse(source: readonly string[], target: reado
   if (urls.length === 1) return unchanged("没有可复用的不同副图");
   if (urls.length > 30) return unchanged("超过变体 30 张图片上限");
   return { urls, changed: urls.length !== target.length || urls.some((url, i) => url !== target[i]) };
+}
+
+// Draft-only gallery mutations. Do not touch SKU URLs or source snapshots.
+export function removeGalleryImage(images:GalleryImage[],index:number):GalleryImage[] {
+  return Number.isInteger(index)&&index>=0&&index<images.length?withFirstAsMain(images.filter((_,i)=>i!==index)):images;
+}
+export function galleryLinkError(images:GalleryImage[],raw:string,index:number|null):string {
+  const url=raw.trim();
+  if(!/^https:\/\/[^\s]+$/i.test(url)||url.length>2000)return "请输入有效 HTTPS 图片链接";
+  try {
+    const parsed=new URL(url);
+    if(parsed.protocol!=="https:"||!parsed.hostname||parsed.username||parsed.password)return "请输入有效 HTTPS 图片链接";
+  }catch{return "请输入有效 HTTPS 图片链接";}
+  if(index===null&&images.length>=60)return "图片不能超过 60 张";
+  if(index!==null&&(!Number.isInteger(index)||index<0||index>=images.length))return "图片已变化，请重新选择";
+  if(images.some((image,i)=>i!==index&&image.url.trim()===url))return "该图片链接已存在";
+  return "";
+}
+export function applyGalleryLink(images:GalleryImage[],raw:string,index:number|null):GalleryImage[] {
+  if(galleryLinkError(images,raw,index))return images;
+  const url=raw.trim();
+  if(index===null)return withFirstAsMain([...images,{url,type:"additional"}]);
+  if(images[index].url===url)return images;
+  return withFirstAsMain(images.map((image,i)=>i===index?{...image,url}:image));
+}
+
+/** URL plus occurrence preserves identity through reorder without colliding
+ * with legacy duplicate/empty links. No stored ID or schema change. */
+export function galleryTileKeys(images:readonly GalleryImage[]):string[] {
+  const counts=new Map<string,number>();
+  return images.map(({url})=>{
+    const n=counts.get(url)??0;counts.set(url,n+1);
+    return JSON.stringify([url,n]);
+  });
+}
+export function galleryEdgeSpeed(y:number,top:number,bottom:number):number {
+  if(![y,top,bottom].every(Number.isFinite)||bottom<=top||y<top||y>bottom)return 0;
+  const edge=Math.min(48,(bottom-top)/2);
+  const t=y<top+edge?-(top+edge-y)/edge:y>bottom-edge?(y-bottom+edge)/edge:0;
+  return t*720; // CSS pixels/second; time-based, not refresh-rate based
 }

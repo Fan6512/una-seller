@@ -233,8 +233,13 @@ test("DS-03B existing shell and editor icons share one renderer and keep accessi
   assert.match(read("DesktopSidebar.tsx"), /aria-label=\{item\.label\}[\s\S]*?<Icon name=\{item\.id === "published" \? "box" : item\.id\}/);
   assert.match(read("OrdersPage.tsx"), /aria-label="关闭订单详情" onClick=\{closeOrder\}><Icon name="close"/);
   assert.match(read("OrdersPage.tsx"), /aria-label="关闭采购关联"[^>]*onClick=\{closePurchase\}><Icon name="close"/);
-  assert.match(read("ListingFieldsEditor.tsx"), /aria-label=\{"图片 "\+\(i\+1\)\+" 前移"\}><Icon name="arrowLeft"/);
-  assert.match(read("ListingFieldsEditor.tsx"), /aria-label=\{"图片 "\+\(i\+1\)\+" 后移"\}><Icon name="arrowRight"/);
+  const gallery=read("ListingGalleryWall.tsx");
+  assert.match(gallery,/import \{ Dialog, IconButton \} from "\.\/uiInteractions"/);
+  assert.match(gallery,/<IconButton[^>]*icon="close"[^>]*label=\{"删除第 "\+\(i\+1\)\+" 张图片"\}/);
+  assert.match(gallery,/aria-label=\{"预览第 "\+\(i\+1\)\+" 张商品图片"/);
+  assert.match(gallery,/<Field label="展示位置">/);
+  assert.doesNotMatch(gallery,/<svg\b|listing-gallery-actions|listing-gallery-number/);
+  assert.doesNotMatch(read("motion.css"),/listing-gallery-actions|listing-gallery-preview/);
   assert.match(read("styles.css"), /\.una-icon\s*\{[^}]*flex:\s*none;[^}]*vertical-align:\s*middle/);
 });
 test("DS-03B reduced motion is scoped and detects displaced backdrop rule", () => {
