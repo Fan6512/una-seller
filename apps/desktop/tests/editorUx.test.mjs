@@ -486,12 +486,12 @@ test("copy task recovery is account-scoped, idempotent and survives app restart"
       image_count:3,pending_images:1,ready_images:2,updated_at:"2026-12-08T04:01:00Z"};
     assert.equal(afterRestart.observe(complete,begun.entry.request_id),true);
     assert.equal(afterRestart.activeEntries().length,0);
-    assert.equal(afterRestart.getEntries()[0].product_id,"own-product-1");
+    assert.equal(afterRestart.getEntries().find(entry=>entry.request_id===begun.entry.request_id).product_id,"own-product-1");
     const finalRestart=createCopyTaskStore("account-a");
-    assert.equal(finalRestart.getEntries()[0].last_status.product_id,"own-product-1");
+    assert.equal(finalRestart.getEntries().find(entry=>entry.request_id===begun.entry.request_id).last_status.product_id,"own-product-1");
     assert.equal(finalRestart.begin(selection,"Example product").created,false);
     assert.equal(finalRestart.observe({...status,updated_at:"2026-12-08T04:00:30Z"},begun.entry.request_id),false);
-    assert.equal(finalRestart.getEntries()[0].state,"completed");
+    assert.equal(finalRestart.getEntries().find(entry=>entry.request_id===begun.entry.request_id).state,"completed");
     const cancelled={...complete,state:"cancelled",product_id:null,updated_at:"2026-12-08T04:02:00Z"};
     assert.equal(finalRestart.observe(cancelled,begun.entry.request_id),true);
     const retry=finalRestart.begin(selection,"Example product");
