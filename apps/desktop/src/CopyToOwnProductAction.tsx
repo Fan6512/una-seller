@@ -138,7 +138,7 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
       onClick={()=>{setError("");setNotice("");setConfirming(true);}}>
       {state==="cancelled"||state==="failed"?"重新复制":"复制到产品库"}
     </button>}
-    <Dialog open={confirming} title="确认复制商品" closeDisabled={busy} onRequestClose={()=>setConfirming(false)}
+    {confirming&&<Dialog open={confirming} title="确认复制商品" closeDisabled={busy} onRequestClose={()=>setConfirming(false)}
       onUnavailable={()=>{setConfirming(false);setError("无法打开确认窗口，未提交复制请求");}}
       onCloseFailure={()=>setError("确认窗口无法关闭，请重试")}>
       <div className="copy-product-confirm">
@@ -147,7 +147,7 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
         onClick={()=>void submit(entry&&entry.state!=="cancelled"&&entry.state!=="failed"?entry:undefined)}>{busy?"正在提交…":"确认复制"}</button>
         <button type="button" className="copy-product-cancel" disabled={busy} onClick={()=>setConfirming(false)}>取消</button></div>
       {error&&<p role="alert">{error}</p>}
-    </div></Dialog>
+    </div></Dialog>}
     {showStatus&&<div className={"copy-product-status"+(attention?" is-attention":"")+(stale?" is-stale":"")} role="group" aria-label="复制任务状态">
       <strong role="status" aria-live="polite">{stale?(state==="completed"?(productId?"图片处理状态待刷新":"入库结果待核实"):"任务状态待刷新"):state==="completed"&&!productId?"入库结果待核实":stateLabel(state)}</strong>
       {counts&&<span>图片 {counts.ready}/{counts.total} 已就绪 · 待处理 {counts.pending} · 失败 {counts.failed} · 来源缺失 {counts.unresolved}{task?.missing_image_groups==null?" · 主图完整性待核实":task.missing_image_groups>0?" · "+task.missing_image_groups+" 组缺少主图":""}</span>}
