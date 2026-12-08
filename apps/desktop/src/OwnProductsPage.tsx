@@ -65,6 +65,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     const normalized=queryDraft.trim();
     if(normalized===query)return;
     const timer=window.setTimeout(()=>{
+       pendingInitialSelection.current=null;
        setQuery(normalized);
       setOffset(0);
     },280);
@@ -86,9 +87,8 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
       if(previous!==null){setOffset(previous);return;}
       setItems(page.items);setHasMore(page.hasMore);
       const requested=pendingInitialSelection.current;
-      setSelected(prev=>page.items.some(p=>p.id===prev)?prev:null);
-      if(requested&&!page.items.some(p=>p.id===requested))setSelected(prev=>prev??requested);
-      if(requested&&page.items.some(p=>p.id===requested))pendingInitialSelection.current=null;
+      pendingInitialSelection.current=null;
+      setSelected(prev=>requested??(page.items.some(p=>p.id===prev)?prev:null));
     }).catch(e=>{if(!c.signal.aborted){setListError(e instanceof Error?e.message:"产品箱读取失败");setItems([]);
       setSelected(prev=>prev===pendingInitialSelection.current?prev:null);}})
       .finally(()=>{if(!c.signal.aborted)setLoading(false);});
@@ -164,7 +164,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
         </label>
         <div className="product-list-filters">
           <label>加入产品库时间
-            <select value={datePreset} disabled={dirty} onChange={e=>{setDatePreset(e.target.value as OwnProductDatePreset);setOffset(0);}}>
+            <select value={datePreset} disabled={dirty} onChange={e=>{pendingInitialSelection.current=null;setDatePreset(e.target.value as OwnProductDatePreset);setOffset(0);}}>
               <option value="all">全部时间</option>
               <option value="today">今天</option>
               <option value="7d">近7天</option>
@@ -173,14 +173,14 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
             </select>
           </label>
           <label>排序
-            <select value={sortOrder} disabled={dirty} onChange={e=>{setSortOrder(e.target.value as OwnProductSort);setOffset(0);}}>
+            <select value={sortOrder} disabled={dirty} onChange={e=>{pendingInitialSelection.current=null;setSortOrder(e.target.value as OwnProductSort);setOffset(0);}}>
               <option value="created_at_desc">最新加入</option>
               <option value="created_at_asc">最早加入</option>
             </select>
           </label>
           {datePreset==="custom"&&<div className="product-date-range">
-            <label>开始日期<input type="date" value={customFrom} disabled={dirty} onChange={e=>{setCustomFrom(e.target.value);setOffset(0);}}/></label>
-            <label>结束日期<input type="date" value={customTo} disabled={dirty} onChange={e=>{setCustomTo(e.target.value);setOffset(0);}}/></label>
+            <label>开始日期<input type="date" value={customFrom} disabled={dirty} onChange={e=>{pendingInitialSelection.current=null;setCustomFrom(e.target.value);setOffset(0);}}/></label>
+            <label>结束日期<input type="date" value={customTo} disabled={dirty} onChange={e=>{pendingInitialSelection.current=null;setCustomTo(e.target.value);setOffset(0);}}/></label>
           </div>}
         </div>
         <div className="list-meta"><span>{loading?"读取中…":listError?"读取失败":"已整理产品"}</span><span>{items.length} 件（当前页）</span></div>
