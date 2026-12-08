@@ -302,7 +302,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
             notices.slice(0,3).map(n=>n.title).join(" · ") + (notices.length>3?" · 另 "+(notices.length-3)+" 项":""));
         }
         feedback.flushNotices();
-        const activeListing=islandTasks.some(task=>!task.id.startsWith("copy:"));
+        const activeListing=islandTasks.some(task=>!task.id.startsWith("copy"));
         const activeCopy=copyEntries.some(entry=>entry.task_id&&(entry.state===undefined||copyTaskActive(entry.state)))&&copyIncomplete.length===0;
         const pendingImages=copyEntries.some(entry=>entry.state==="completed"&&(entry.last_status?.pending_images??0)>0)&&copyIncomplete.length===0;
         timer = setTimeout(poll, activeListing||activeCopy ? 2_000 : pendingImages ? 10_000 : 5_000);
