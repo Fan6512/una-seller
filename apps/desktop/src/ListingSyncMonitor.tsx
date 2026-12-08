@@ -248,7 +248,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           const counts=copyTaskObservation(copy).imageCounts;
           const imageSummary=counts
             ? "图片就绪 "+counts.ready+"/"+counts.total+" · 待处理 "+counts.pending+" · 失败 "+counts.failed+" · 来源缺失 "+counts.unresolved
-            : "图片状态待核实";
+            : copy.product_id?"图片状态待核实":"商品资料尚未入库，图片统计暂不可用";
           const detail=copy.state==="needs_review"||copy.state==="failed"
             ? copyErrorLabel(copy.error_code??"")
             : imageSummary;
