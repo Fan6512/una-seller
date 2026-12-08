@@ -10,6 +10,14 @@ import type { WorkbenchLeaveRequest, WorkbenchSaveRegistration, WorkbenchSaveAct
 type DraftFields = Pick<WorkingDraftInput, "title" | "description" | "notes"> & {listing_fields: ListingFields};
 type LoadState = "loading" | "ready" | "error";
 const charCount = (value: string) => Array.from(value).length;
+
+function validateWorkingDraft(current: DraftFields, previousTitles?: ListingFields["titles"]): string {
+  if (charCount(current.description) > 20000) return "历史描述超过 20000 字符，请先处理历史数据";
+  if (charCount(current.notes) > 5000) return "整理备注不能超过 5000 字符";
+  if (listingTextCount(current.title) > 500) return "商品标题不能超过 500 字符";
+  if (!current.title.trim()) return "请填写商品标题";
+  return validateListingFields(current.listing_fields, previousTitles);
+}
 export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDescription, sourceProduct, onDirtyChange, onRegisterSave, onRequestLeave, locked }: {
   collectionId: string; sourceTitle: string; sourceDescription: string | null;
   sourceProduct: ListingSource; locked: boolean; onDirtyChange?: (dirty: boolean) => void;
@@ -63,14 +71,10 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
   useLayoutEffect(()=>{onDirtyChange?.(dirty);},[dirty,onDirtyChange]);
   useLayoutEffect(()=>()=>onDirtyChange?.(false),[onDirtyChange]);
   const editable = !locked && loadState === "ready" && !saving;
-  const titleCount = listingTextCount(fields.title);
   const legacyDescriptionOversize = charCount(fields.description) > 20000;
   const notesCount = charCount(fields.notes);
-  const listingValidation=useSyncExternalStore(store.subscribe,()=>validateListingFields(store.getSnapshot().listing_fields,saved?.listing_fields.titles));
-  const validation = legacyDescriptionOversize ? "历史描述超过 20000 字符，请先处理历史数据"
-    : notesCount > 5000 ? "整理备注不能超过 5000 字符"
-    : titleCount > 500 ? "商品标题不能超过 500 字符"
-    : listingValidation;
+  const validation = useSyncExternalStore(store.subscribe,
+    () => validateWorkingDraft(store.getSnapshot(), saved?.listing_fields.titles));
 
   const change=(key:"description"|"notes",value:string)=>store.updateBase(current=>({...current,[key]:value}));
 
@@ -80,14 +84,11 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
 
   const save = async (): Promise<boolean> => {
     const current=store.getSnapshot();
-    if(!editable||saveInFlight.current||!store.getDirty())return false;
-    const currentValidation=charCount(current.description)>20000?"历史描述超过 20000 字符，请先处理历史数据":
-      charCount(current.notes)>5000?"整理备注不能超过 5000 字符":
-      listingTextCount(current.title)>500?"商品标题不能超过 500 字符":
-      validateListingFields(current.listing_fields,saved?.listing_fields.titles);
-    if(currentValidation||!current.title.trim()){
-      setError("");return false;
-    }
+    if(!editable||saveInFlight.current||(!store.getDirty()&&saved!==null))return false;
+    // Revalidate the authoritative snapshot at the write boundary. Invalid
+    // content stays visible through the derived alert and never clears an
+    // unrelated prior save error or issues a PUT.
+    if(validateWorkingDraft(current,saved?.listing_fields.titles))return false;
     saveInFlight.current=true;
     const controller = new AbortController();
     active.current?.abort();
@@ -133,13 +134,18 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
   };
   saveAction.current = save;
   const aiProduct=useMemo(()=>({source_product_id:collectionId,expected_revision:revision}),[collectionId,revision]);
+  const saveDisabled = !editable || !!validation || (saved!==null && !dirty);
+  const saveStatus = loadState==="error" ? "保存状态待核实"
+    : loadState==="loading" ? "读取中…"
+    : !saved ? "尚未保存"
+    : dirty ? "有未保存修改" : "已保存";
   useEffect(() => {
     const invokeSave = () => saveAction.current();
     onRegisterSave(invokeSave);
     return () => onRegisterSave(null);
   }, [onRegisterSave]);
 
-  return <section className="detail-section working-draft" onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),!editable)}>
+  return <section className="detail-section working-draft" onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),saveDisabled)}>
     <div className="working-draft-heading">
       <h3>整理工作稿</h3>
       <span>{loadState === "loading" ? "读取中…" : loadState === "error" ? "状态未知 · 保存禁用"
@@ -164,7 +170,7 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
     {error && <p className="working-draft-error" role="alert">{error}</p>}
     {loadState === "error" && <button type="button" className="refresh-button"
       disabled={locked} onClick={refreshDraft}>重新加载工作稿</button>}
-    <WorkbenchSaveBar status={loadState==="error"?"保存状态待核实":loadState==="loading"?"读取中…":dirty?"有未保存修改":"已保存"}
-      label="保存整理工作稿" saving={saving} disabled={!editable||!dirty} onSave={()=>void save()}/>
+    <WorkbenchSaveBar status={saveStatus}
+      label="保存整理工作稿" saving={saving} disabled={saveDisabled} onSave={()=>void save()}/>
   </section>;
 }
