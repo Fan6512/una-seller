@@ -148,15 +148,20 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
   const feedback = useOperationFeedback();
   const imageFeedbackScope = useId();
   const [activeTab, setActiveTab] = useState<"basic" | "images" | "variants">("basic");
+  // Stable row callbacks read only the latest draft, never a captured old array.
+  const latestDraft=useRef({value,onChange});
+  const pendingVariantDraft=useRef(false);
+  useLayoutEffect(()=>{
+    latestDraft.current={value,onChange};
+    pendingVariantDraft.current=false;
+  },[value,onChange]);
   const set=(key:keyof ListingFields,val:ListingFields[typeof key])=>{
     const current=latestDraft.current.value;
     const next={...current,[key]:val};
     latestDraft.current={...latestDraft.current,value:next};
+    pendingVariantDraft.current=false;
     onChange(next);
   };
-  // Stable row callbacks read only the latest committed draft, never a captured old array.
-  const latestDraft=useRef({value,onChange});
-  useLayoutEffect(()=>{latestDraft.current={value,onChange};},[value,onChange]);
   const [categoryRules,setCategoryRules]=useState<CBTCategoryRules|null>(null);
   const [suggestions,setSuggestions]=useState<CBTCategorySuggestion[]>([]);
   const [predicting,setPredicting]=useState(false);
@@ -281,9 +286,12 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
     if(!current.variants?.[index])return;
     const next={...current,variants:current.variants.map((v,i)=>i===index?{...v,...patch}:v)};
     latestDraft.current={...latest,value:next};
+    pendingVariantDraft.current=deferParentRender;
     latest.onChange(next,deferParentRender?{deferParentRender:true}:undefined);
   },[]);
   const commitVariantDraft=useCallback(()=>{
+    if(!pendingVariantDraft.current)return;
+    pendingVariantDraft.current=false;
     const latest=latestDraft.current;
     latest.onChange(latest.value);
   },[]);
