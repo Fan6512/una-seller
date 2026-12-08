@@ -17,6 +17,7 @@ import { OperationFeedbackContext } from "/src/operationFeedbackContext.ts";
 import PublishedListingEditor from "/src/PublishedListingEditor.tsx";
 import PublishedListingView from "/src/PublishedListingView.tsx";
 import { usePublishedDraftGuard } from "/src/publishedDraftGuard.ts";
+import { createCopyTaskStore } from "/src/copyTaskStore.ts";
 import { initialListingFields, validateListingFields } from "/src/listingFields.ts";
 import { setSiteTitleMode } from "/src/titleModePreference.ts";
 import OwnProductsPage from "/src/OwnProductsPage.tsx";
@@ -660,7 +661,12 @@ try {
   assert(![...document.querySelectorAll(".published-category-path,.published-hint")].some(node => node.textContent.includes("家居") || node.textContent.includes("Home / Other")),
     "site-only listing reused another listing's CBT breadcrumb");
   // Exercise the production view + editor + navigation guard, not a mocked guard.
-  let replaceItems, rerenderGallery;
+  let replaceItems, rerenderGallery, openedProduct=null;
+  const copyStore=createCopyTaskStore("fixture-copy-guard");
+  const copyRequest=copyStore.begin({store_id:"guard-fixture",site_id:"MLB",logistic_type:"remote",item_id:"MLBguardA"},"Guard A").entry;
+  copyStore.observe({id:"copy-guard-task",state:"completed",product_id:"own-copy-target",publication_blocked:true,
+    image_count:1,ready_images:1,pending_images:0,failed_images:0,unresolved_images:0,
+    review_count:0,missing_image_groups:0,updated_at:"2026-12-08T04:00:00Z"},copyRequest.request_id);
   function GalleryFixture() {
     const [items, setItems] = useState([
       { ...published, id: "MLBguardA", title: "Guard A", family_id: 1 },
@@ -675,6 +681,7 @@ try {
     return React.createElement(PublishedListingView, {
       items, selectedId, onSelect, mode, onModeChange, site: "MLB", logistic: "remote",
       store: "guard-fixture", allowDiscard: guard.allowDiscard, onDirtyChange: guard.onDirtyChange,
+      copyTaskStore:copyStore,onOpenOwnProduct:(id,canLeave)=>{if(canLeave())openedProduct=id;},
     });
   }
   flushSync(() => root.render(React.createElement(GalleryFixture)));
@@ -711,6 +718,13 @@ try {
     document.querySelector(".published-family-expansion"), "saved draft close prompted or lost expansion");
   await click(".published-cover-button", "Guard A");
   assert(titleField().value === "saved A", "saved draft failed to reload");
+  input(titleField(),"copy jump unsaved");
+  window.confirm=()=>false;
+  await click(".copy-product-open","查看产品库");
+  assert(openedProduct===null&&titleField().value==="copy jump unsaved","copy jump bypassed dirty guard");
+  window.confirm=()=>true;
+  await click(".copy-product-open","查看产品库");
+  assert(openedProduct==="own-copy-target","confirmed copy jump failed exact identity");
   // Actual product-box page, not a synthetic layout. Existing API is mocked
   // at the transport boundary; count requests and assert exact save revision.
   let reads=0,writes=0,publishCalls=0,dirtyState=false,savedBody;
