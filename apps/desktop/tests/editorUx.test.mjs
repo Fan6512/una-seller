@@ -1,4 +1,5 @@
 import { copyTaskPayload, copyTaskPath, copyTaskObservation, copyTaskActive } from "../src/copyTaskModel.ts";
+import { createCopyTaskStore } from "../src/copyTaskStore.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -445,4 +446,68 @@ test("copy status distinguishes durable product creation from current image evid
   assert.equal(copyTaskActive("retry_wait"),true);
   assert.equal(copyTaskActive("needs_review"),false);
   assert.equal(copyTaskActive("cancelled"),false);
+});
+
+test("copy task recovery is account-scoped, idempotent and survives app restart",()=>{
+  const previous=globalThis.window;
+  const values=new Map();
+  Object.defineProperty(globalThis,"window",{configurable:true,value:{localStorage:{
+    getItem:key=>values.get(key)??null,
+    setItem:(key,value)=>values.set(key,value),
+  }}});
+  try {
+    const selection={store_id:"store-a",site_id:"MLM",logistic_type:"remote",item_id:"MLM123"};
+    const first=createCopyTaskStore("account-a");
+    const begun=first.begin(selection,"Example product");
+    assert.equal(begun.created,true);
+    assert.equal(begun.persisted,true);
+    assert.match(begun.entry.request_id,/^[0-9a-f-]{36}$/i);
+    const duplicate=first.begin(selection,"Example product");
+    assert.equal(duplicate.created,false);
+    assert.equal(duplicate.entry.request_id,begun.entry.request_id);
+    const otherSite=first.begin({...selection,site_id:"MLB"},"Example product");
+    assert.equal(otherSite.created,true);
+    const isolated=createCopyTaskStore("account-b");
+    assert.equal(isolated.getEntries().length,0);
+
+    const restarted=createCopyTaskStore("account-a");
+    assert.equal(restarted.getEntries().length,2);
+    const status={id:"task-a",state:"running",product_id:null,publication_blocked:true,
+      image_count:3,pending_images:2,ready_images:1,failed_images:0,unresolved_images:0,
+      review_count:2,updated_at:"2026-12-08T04:00:00Z"};
+    assert.equal(restarted.observe(status,begun.entry.request_id),true);
+    assert.equal(restarted.getEntries()[0].task_id,"task-a");
+    assert.equal(restarted.activeEntries().length,1);
+    const afterRestart=createCopyTaskStore("account-a");
+    assert.equal(afterRestart.getEntries()[0].state,"running");
+    assert.equal(afterRestart.getEntries()[0].last_status.ready_images,1);
+    const complete={...status,state:"completed",product_id:"own-product-1",
+      image_count:3,pending_images:1,ready_images:2,updated_at:"2026-12-08T04:01:00Z"};
+    assert.equal(afterRestart.observe(complete,begun.entry.request_id),true);
+    assert.equal(afterRestart.activeEntries().length,0);
+    assert.equal(afterRestart.getEntries()[0].product_id,"own-product-1");
+    const finalRestart=createCopyTaskStore("account-a");
+    assert.equal(finalRestart.getEntries()[0].last_status.product_id,"own-product-1");
+    assert.equal(finalRestart.begin(selection,"Example product").created,false);
+  } finally {
+    if(previous===undefined)delete globalThis.window;
+    else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
+  }
+});
+
+test("copy task is not submitted when durable local request recovery cannot be stored",()=>{
+  const previous=globalThis.window;
+  Object.defineProperty(globalThis,"window",{configurable:true,value:{localStorage:{
+    getItem:()=>null,setItem:()=>{throw new Error("storage denied");},
+  }}});
+  try {
+    const store=createCopyTaskStore("account-a");
+    const result=store.begin({store_id:"store-a",site_id:"MLM",logistic_type:"remote",item_id:"MLM123"},"Example");
+    assert.equal(result.persisted,false);
+    assert.equal(result.entry,null);
+    assert.equal(store.getEntries().length,0);
+  } finally {
+    if(previous===undefined)delete globalThis.window;
+    else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
+  }
 });
