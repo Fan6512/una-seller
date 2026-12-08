@@ -16,6 +16,7 @@ import (
 	"github.com/Fan6512/una-seller/backend/internal/cbtcategory"
 	"github.com/Fan6512/una-seller/backend/internal/collections"
 	"github.com/Fan6512/una-seller/backend/internal/httpapi"
+	"github.com/Fan6512/una-seller/backend/internal/media"
 	"github.com/Fan6512/una-seller/backend/internal/meli"
 	"github.com/Fan6512/una-seller/backend/internal/notifications"
 	"github.com/Fan6512/una-seller/backend/migrations"
@@ -303,6 +304,22 @@ func main() {
 			log.Print("billing collector disabled: Mercado Libre OAuth unavailable")
 		}
 	}
+	var imageWorker *media.CopyImageWorker
+	if os.Getenv("UNA_SELLER_COPY_IMAGE_WORKER_ENABLED") == "1" {
+		if os.Getenv("UNA_SELLER_COPY_TASKS_ENABLED") != "1" || mediaAssets == nil {
+			log.Fatal("copy image worker requires enabled copy tasks and media storage")
+		}
+		imageWorker, err = media.NewCopyImageWorker(db, mediaAssets)
+		if err != nil {
+			log.Fatal("copy image worker configuration rejected")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err = imageWorker.CheckSchema(ctx)
+		cancel()
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
 	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	// Copy stays opt-in until image processing and product readiness are
 	// delivered. A normal startup never creates a copy task.
@@ -325,6 +342,15 @@ func main() {
 		defer close(workerDone)
 		meliService.RunCopyWorker(workerCtx, log.Default())
 	}()
+	imageDone := make(chan struct{})
+	if imageWorker != nil {
+		go func() {
+			defer close(imageDone)
+			imageWorker.Run(workerCtx, log.Default())
+		}()
+	} else {
+		close(imageDone)
+	}
 	go func() {
 		<-workerCtx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -334,6 +360,7 @@ func main() {
 	serveErr := server.ListenAndServe()
 	stopWorker()
 	<-workerDone
+	<-imageDone
 	if !errors.Is(serveErr, http.ErrServerClosed) {
 		log.Fatal(serveErr)
 	}

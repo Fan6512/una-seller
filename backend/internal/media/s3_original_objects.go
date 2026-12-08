@@ -67,7 +67,7 @@ func newS3OriginalObjects(cfg S3OriginalConfig, credentials aws.CredentialsProvi
 		transport = http.DefaultTransport
 	}
 	httpClient := &http.Client{
-		Transport: transport,
+		Transport: s3ConditionalTransport{base: transport},
 		Timeout:   s3RequestTimeout,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
@@ -115,19 +115,41 @@ func (s *S3OriginalObjects) Create(ctx context.Context, key, contentType string,
 	if !strings.HasSuffix(key, "/"+hex.EncodeToString(digest[:])) {
 		return ErrInvalidOriginal
 	}
-	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{
-		Bucket:        aws.String(s.bucket),
-		Key:           aws.String(key),
-		Body:          bytes.NewReader(body),
-		ContentType:   aws.String(contentType),
-		ContentLength: aws.Int64(int64(len(body))),
-		IfNoneMatch:   aws.String("*"),
-	})
-	if err == nil {
-		return nil
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
+	// At most three explicit conditional PUTs within one shared budget.
+	// Every attempt gets a fresh reader and the same immutable digest key.
+	// A lost response never authorizes overwrite or a successful DB row.
+	putCtx, cancel := context.WithTimeout(ctx, s3RequestTimeout)
+	defer cancel()
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		_, err = s.client.PutObject(putCtx, &s3.PutObjectInput{
+			Bucket:        aws.String(s.bucket),
+			Key:           aws.String(key),
+			Body:          bytes.NewReader(body),
+			ContentType:   aws.String(contentType),
+			ContentLength: aws.Int64(int64(len(body))),
+			IfNoneMatch:   aws.String("*"),
+		})
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var retry *s3RetryableTransportError
+		if !errors.As(err, &retry) || attempt == 2 || putCtx.Err() != nil {
+			break
+		}
+		timer := time.NewTimer(time.Duration(attempt+1) * 100 * time.Millisecond)
+		select {
+		case <-putCtx.Done():
+			timer.Stop()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return ErrOriginalStorage
+		case <-timer.C:
+		}
 	}
 	var apiErr smithy.APIError
 	var status interface{ HTTPStatusCode() int }

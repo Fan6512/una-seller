@@ -114,6 +114,11 @@ jobs:
       - name: Race test Mercado Libre worker and integration package
         run: go test -race -p 1 -count=1 ./internal/meli
 
+      - name: Race test media and independent committed image workers
+        env:
+          TEST_MEDIA_WORKER_COMMITTED: '1'
+        run: go test -race -v -p 1 -count=1 ./internal/media
+
       - name: Verify worker cancellation and test database guards
         run: >-
           go test -v -p 1 -count=1
@@ -125,17 +130,20 @@ jobs:
         env:
           TEST_RESTART_PHASE: before
           TEST_WB06_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-restart.json
-        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart|TestListingWorkerLeaseRestartPostgres|TestWB06CopyPostgresRestart)$' ./internal/collections ./internal/meli ./internal/notifications
+          TEST_MEDIA_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-media-restart.json
+        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart|TestListingWorkerLeaseRestartPostgres|TestWB06CopyPostgresRestart|TestCopyImageWorkerPostgresRestart)$' ./internal/collections ./internal/meli ./internal/notifications ./internal/media
 
       - name: Stop PostgreSQL 17, verify offline ACK, and restart
         if: needs.changes.outputs.persistence == 'true'
         env:
           TEST_WB06_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-restart.json
+          TEST_MEDIA_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-media-restart.json
         run: |
           container="${{ job.services.postgres.id }}"
           docker stop "$container"
           TEST_RESTART_PHASE=down go test -v -count=1 -run '^TestNotificationPostgresRestart$' ./internal/notifications
           TEST_RESTART_PHASE=down go test -v -count=1 -run '^TestWB06CopyPostgresRestart$' ./internal/meli
+          TEST_RESTART_PHASE=down go test -v -count=1 -run '^TestCopyImageWorkerPostgresRestart$' ./internal/media
           docker start "$container"
           ready=0
           for attempt in $(seq 1 30); do
@@ -156,7 +164,8 @@ jobs:
         env:
           TEST_RESTART_PHASE: after
           TEST_WB06_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-restart.json
-        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart|TestListingWorkerLeaseRestartPostgres|TestWB06CopyPostgresRestart)$' ./internal/collections ./internal/meli ./internal/notifications
+          TEST_MEDIA_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-media-restart.json
+        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart|TestListingWorkerLeaseRestartPostgres|TestWB06CopyPostgresRestart|TestCopyImageWorkerPostgresRestart)$' ./internal/collections ./internal/meli ./internal/notifications ./internal/media
 
   desktop:
     name: Desktop Frontend
