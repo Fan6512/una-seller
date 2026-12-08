@@ -17,8 +17,9 @@ type Editor = Pick<OwnProduct, "title" | "description" | "notes"> & { listing_fi
 const BLANK:Editor={title:"",description:"",notes:"",listing_fields:initialListingFields()};
 const count=(value:string)=>Array.from(value).length;
 
-export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onRequestLeave }: {
+export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onRequestLeave, initialSelectedId, onInitialSelectionHandled }: {
   onDirtyChange?: (dirty:boolean)=>void; onRegisterSave: WorkbenchSaveRegistration; onRequestLeave: WorkbenchLeaveRequest;
+  initialSelectedId?: string | null; onInitialSelectionHandled?: () => void;
 }) {
   const [query,setQuery]=useState("");
   const [queryDraft,setQueryDraft]=useState("");
@@ -33,7 +34,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   const [hasMore,setHasMore]=useState(false);
   const [loading,setLoading]=useState(true);
   const [listError,setListError]=useState("");
-  const [selected,setSelected]=useState<string|null>(null);
+  const [selected,setSelected]=useState<string|null>(initialSelectedId??null);
   const [product,setProduct]=useState<OwnProduct|null>(null);
   const [detailError,setDetailError]=useState("");
   const [detailLoading,setDetailLoading]=useState(false);
@@ -44,6 +45,13 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   const workspaceRef=useRef<HTMLDivElement>(null);
   const saveAction=useRef<WorkbenchSaveAction>(async()=>false);
   const split=useWorkbenchSplit("una-seller:workbench-split:products");
+  useEffect(()=>{
+    if(!initialSelectedId)return;
+    setQuery("");setQueryDraft("");setDatePreset("all");setCustomFrom("");setCustomTo("");
+    setSortOrder("created_at_desc");setOffset(0);setSelected(initialSelectedId);
+    split.revealDetail();
+    onInitialSelectionHandled?.();
+  },[initialSelectedId]);
   const dateRange=resolveOwnProductDateRange(datePreset,customFrom,customTo);
   const invalidCustomRange=datePreset==="custom"&&!!customFrom&&!!customTo&&customFrom>customTo;
   const dirty=!!product&&(fields.title!==product.title||fields.description!==product.description||fields.notes!==product.notes||
