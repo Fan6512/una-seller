@@ -116,7 +116,7 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
       {state==="cancelled"||state==="failed"?"重新复制":"复制到产品库"}
     </button>}
     {confirming&&<div className="copy-product-confirm" role="group" aria-label="确认复制商品">
-      <p>将从 <strong>{storeLabel}</strong> · {selection.site_id} / {selection.logistic_type} 读取 <strong>{sourceTitle||selection.item_id}</strong>，导入为独立商品。来源后续变化不会同步到副本，也不会自动刊登。</p>
+      <p>将从 <strong>{storeLabel}</strong> · {selection.site_id} / {selection.logistic_type} 读取 <strong>{sourceTitle||selection.item_id}</strong>，导入为独立商品。来源后续变化不会同步到副本，也不会自动刊登。<small className="copy-product-source-id">来源刊登 ID：{selection.item_id}</small></p>
       <div><button type="button" className="copy-product-confirm-primary" disabled={disabled||busy}
         onClick={()=>void submit(entry&&entry.state!=="cancelled"&&entry.state!=="failed"?entry:undefined)}>{busy?"正在提交…":"确认复制"}</button>
         <button type="button" className="copy-product-cancel" disabled={busy} onClick={()=>setConfirming(false)}>取消</button></div>
