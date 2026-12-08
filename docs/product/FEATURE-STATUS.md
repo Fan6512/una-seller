@@ -128,7 +128,7 @@
 | WB-06 | 跨 seller_id 一次性复制到独立账号级 OwnProduct | 开发中 | A–D 代码切片已合并；下一步 E 单商品真实联合验收，再做多选同批去重。生产复制/图片 Worker 仍关闭 | [#199](https://github.com/Fan6512/una-seller/pull/199) · [#204](https://github.com/Fan6512/una-seller/pull/204) · [#206](https://github.com/Fan6512/una-seller/pull/206) · [#208](https://github.com/Fan6512/una-seller/pull/208) · [#209](https://github.com/Fan6512/una-seller/pull/209) |
 | IMG-01 | Mercado Libre 官方图片上传与 Picture ID 管理 | 暂缓 / 依赖阻塞 | 等 CBT-02 可销售商品、合法素材、正式存储决策及单独官方写入授权 | — |
 | IMG-01A | 图片资产模型、不可变版本、用户隔离与引用管理 | 已合并待验收 | #197 最小模型与隔离 PG17 验收通过；0038 未有生产 applied 证据 | [#197](https://github.com/Fan6512/una-seller/pull/197) |
-| IMG-01B | 通用 S3 私有存储适配器与短期签名读取 | 暂缓 / 依赖阻塞 | 适配器/MinIO 隔离验证通过；正式厂商/区域选择和生产接入按负责人决定暂缓 | [#197](https://github.com/Fan6512/una-seller/pull/197) |
+| IMG-01B | 通用 S3 私有存储适配器与短期签名读取 | 已合并待验收 | 适配器/MinIO 隔离验证通过；正式厂商/区域选择和生产接入按负责人决定暂缓 | [#197](https://github.com/Fan6512/una-seller/pull/197) |
 | IMG-01C | 用户内 SHA-256 秒传、上传确认与缩略图 | 待开发 | 依赖 A/B；先实现实际字节校验、并发防重和未确认对象隔离 | — |
 | IMG-01D | 采集箱/产品箱异步图片持久化 | 待开发 | 依赖 A/B/C；WB-06 必要原图任务不等于完整采集箱上传体系 | — |
 | IMG-01E | 无引用资产与异常上传清理 | 待开发 | 依赖 A–D；按真实引用关系、保留期和并发保护设计，生产清理另行批准 | — |
