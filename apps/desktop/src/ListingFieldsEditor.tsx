@@ -178,10 +178,17 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
   const [activeTab, setActiveTab] = useState<"basic" | "images" | "variants">("basic");
   // Stable row callbacks read only the latest draft, never a captured old array.
   const latestDraft=useRef({value,onChange});
+  const lastPropValue=useRef(value);
   const pendingVariantDraft=useRef(false);
   useLayoutEffect(()=>{
-    latestDraft.current={value,onChange};
-    pendingVariantDraft.current=false;
+    // A dirty-state render may happen while a SKU keystroke is still deferred.
+    // Only a new authoritative value prop may replace that pending draft.
+    if(lastPropValue.current!==value){
+      lastPropValue.current=value;
+      latestDraft.current.value=value;
+      pendingVariantDraft.current=false;
+    }
+    latestDraft.current.onChange=onChange;
   },[value,onChange]);
   const set=(key:keyof ListingFields,val:ListingFields[typeof key])=>{
     const current=latestDraft.current.value;
