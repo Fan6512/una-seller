@@ -1,6 +1,7 @@
 import { useRef, useState, useSyncExternalStore } from "react";
-import { cancelCopyTask, startCopyTask, StoreRequestError } from "./stores";
+import { cancelCopyTask, getCopyTask, startCopyTask, StoreRequestError } from "./stores";
 import { copyTaskPayload, copyTaskObservation, type CopyTaskSelection, type CopyTaskStatus } from "./copyTaskModel";
+import { Dialog } from "./uiInteractions";
 import type { CopyTaskStore } from "./copyTaskStore";
 
 type Props = {
@@ -49,7 +50,8 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
   const busyRef=useRef(false);
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
-  const pending=!!entry&&(!entry.task_id||!state||(state==="completed"&&!productId));
+  const pending=!!entry&&(!entry.task_id||!state);
+  const missingProduct=state==="completed"&&!productId;
   const active=state==="queued"||state==="running"||state==="retry_wait";
   const attention=state==="needs_review";
   const canStart=!entry||state==="cancelled"||state==="failed";
@@ -73,8 +75,9 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
     }
     busyRef.current=true;setBusy(true);setError("");setNotice("");
     try {
-      const result=await startCopyTask(copyTaskPayload(current),AbortSignal.timeout(12_000));
-      const persisted=taskStore.observe(result,current.request_id);
+      const {result,persisted}=await taskStore.requestStatus(current.request_id,()=>current!.task_id
+        ? getCopyTask(current!.task_id,AbortSignal.timeout(8_000))
+        : startCopyTask(copyTaskPayload(current!),AbortSignal.timeout(12_000)));
       const latest=taskStore.getEntries().find(item=>item.request_id===current!.request_id);
       if(!persisted&&latest?.last_status?.updated_at===result.updated_at)
         setNotice("服务器已返回任务，但本机恢复记录未能写入。请勿关闭后依赖自动恢复。");
@@ -88,19 +91,27 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
       else setNotice("已提交后台复制任务，关闭客户端不会中断服务器任务。");
       setConfirming(false);
     } catch(e) {
-      if(e instanceof StoreRequestError && (e.code==="product copy disabled"||e.code==="invalid copy selection"||
-        e.status===400||e.status===403||e.status===404))
+      // Only a first, definitively rejected POST may discard its recovery key.
+      // Never erase an ambiguous earlier request or a known task on readback failure.
+      if(!reuse&&!current.task_id&&e instanceof StoreRequestError &&
+        (e.code==="product copy disabled"||e.code==="invalid copy selection"))
         taskStore.removeRequest(current.request_id);
       setError(errorMessage(e));
     } finally {busyRef.current=false;setBusy(false);}
   }
 
   async function cancel() {
-    if(!entry?.task_id||busyRef.current)return;
+    if(!entry?.task_id||!active||busyRef.current)return;
     busyRef.current=true;setBusy(true);setError("");setNotice("");
     try {
-      const result=await cancelCopyTask(entry.task_id,AbortSignal.timeout(8_000));
-      const persisted=taskStore.observe(result,entry.request_id);
+      const {result,persisted}=await taskStore.requestStatus(entry.request_id,async()=>{
+        try {return await cancelCopyTask(entry.task_id!,AbortSignal.timeout(8_000));}
+        catch(e) {
+          if(e instanceof StoreRequestError&&e.status===409)
+            return getCopyTask(entry.task_id!,AbortSignal.timeout(8_000));
+          throw e;
+        }
+      });
       const latest=taskStore.getEntries().find(item=>item.request_id===entry.request_id);
       if(!persisted&&latest?.last_status?.updated_at===result.updated_at)
         setNotice("取消结果已返回，但本机恢复记录未能写入。");
@@ -114,19 +125,23 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
 
   const showStatus=!!entry&&(!!state||pending||!!entry.task_id);
   return <div className="copy-product-action">
-    {canStart&&!confirming&&<button type="button" className="copy-product-button" disabled={disabled||busy}
+    {canStart&&<button type="button" className="copy-product-button" disabled={disabled||busy}
       onClick={()=>{setError("");setNotice("");setConfirming(true);}}>
       {state==="cancelled"||state==="failed"?"重新复制":"复制到产品库"}
     </button>}
-    {confirming&&<div className="copy-product-confirm" role="group" aria-label="确认复制商品">
+    <Dialog open={confirming} title="确认复制商品" closeDisabled={busy} onRequestClose={()=>setConfirming(false)}
+      onUnavailable={()=>{setConfirming(false);setError("无法打开确认窗口，未提交复制请求");}}
+      onCloseFailure={()=>setError("确认窗口无法关闭，请重试")}>
+      <div className="copy-product-confirm">
       <p>将从 <strong>{storeLabel}</strong> · {selection.site_id} / {selection.logistic_type} 读取 <strong>{sourceTitle||selection.item_id}</strong>，导入为独立商品。来源后续变化不会同步到副本，也不会自动刊登。<small className="copy-product-source-id">来源刊登 ID：{selection.item_id}</small></p>
       <div><button type="button" className="copy-product-confirm-primary" disabled={disabled||busy}
         onClick={()=>void submit(entry&&entry.state!=="cancelled"&&entry.state!=="failed"?entry:undefined)}>{busy?"正在提交…":"确认复制"}</button>
         <button type="button" className="copy-product-cancel" disabled={busy} onClick={()=>setConfirming(false)}>取消</button></div>
-    </div>}
+      {error&&<p role="alert">{error}</p>}
+    </div></Dialog>
     {showStatus&&<div className={"copy-product-status"+(attention?" is-attention":"")+(stale?" is-stale":"")} role="group" aria-label="复制任务状态">
       <strong role="status" aria-live="polite">{stale?(state==="completed"?(productId?"图片处理状态待刷新":"入库结果待核实"):"任务状态待刷新"):state==="completed"&&!productId?"入库结果待核实":stateLabel(state)}</strong>
-      {counts&&<span>图片 {counts.ready}/{counts.total} 已就绪 · 待处理 {counts.pending} · 失败 {counts.failed} · 来源缺失 {counts.unresolved}</span>}
+      {counts&&<span>图片 {counts.ready}/{counts.total} 已就绪 · 待处理 {counts.pending} · 失败 {counts.failed} · 来源缺失 {counts.unresolved}{task?.missing_image_groups==null?" · 主图完整性待核实":task.missing_image_groups>0?" · "+task.missing_image_groups+" 组缺少主图":""}</span>}
       {!counts&&active&&!productId&&<span>商品资料尚未入库，图片槽位统计将在入库后显示。</span>}
       {!counts&&state==="completed"&&productId&&<span>图片槽位统计暂不可用，等待重新读取。</span>}
       {attention&&<span>{task?.error_code==="authorization_changed"?"来源店铺授权已变化，请检查店铺连接。":
@@ -135,17 +150,17 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
         "任务已暂停，当前没有可安全继续的操作。"} </span>}
       {state==="failed"&&<span>{task?.error_code==="retry_exhausted"?"自动重试已达到上限。":
         "复制任务未完成。请先核对产品库，确认没有入库结果后再重新复制。"}</span>}
-      {pending&&<span>{state==="completed"?"服务器报告已入库，但缺少产品编号。可用原请求编号恢复结果，不会创建新副本。":"请求结果未确认。点击恢复会使用原请求编号，不会新建另一份复制任务。"}</span>}
+      {pending&&<span>请求结果未确认。点击恢复会使用原请求编号，不会新建另一份复制任务。</span>}
       {stale&&<span>显示上次确认状态，等待后台重新读取。</span>}
-      {state==="completed"&&!productId&&<span>入库状态已完成，但产品编号缺失；请刷新产品库核实。</span>}
+      {missingProduct&&<span>原入库商品已不存在或待核实；可重新读取任务，不会创建新副本。</span>}
       {active&&entry?.task_id&&!confirmCancel&&<button type="button" className="copy-product-cancel" disabled={busy}
         onClick={()=>setConfirmCancel(true)}>取消任务</button>}
-      {confirmCancel&&<div className="copy-product-confirm-inline"><span>确认取消？已完成的入库不会回滚。</span>
+      {confirmCancel&&active&&<div className="copy-product-confirm-inline"><span>确认取消？已完成的入库不会回滚。</span>
         <button type="button" className="copy-product-confirm-primary" disabled={busy} onClick={()=>void cancel()}>{busy?"处理中…":"确认取消"}</button>
         <button type="button" className="copy-product-cancel" disabled={busy} onClick={()=>setConfirmCancel(false)}>保留任务</button></div>}
       {productId&&<button type="button" className="copy-product-open" onClick={()=>onOpenProduct(productId)}>查看产品库 <span aria-hidden="true">→</span></button>}
-      {pending&&<button type="button" className="copy-product-open" disabled={disabled||busy}
-        onClick={()=>void submit(entry)}>{busy?"正在确认…":state==="completed"?"恢复产品编号":"恢复并确认任务"}</button>}
+      {(pending||missingProduct)&&<button type="button" className="copy-product-open" disabled={disabled||busy}
+        onClick={()=>void submit(entry)}>{busy?"正在确认…":missingProduct?"刷新任务":"恢复并确认任务"}</button>}
       {notice&&<span>{notice}</span>}
     </div>}
     {error&&<p className="copy-product-error" role="alert">{error}</p>}
