@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
-import { createServer } from "vite";
+import { createServer, build } from "vite";
+import { createServer as createHttpServer } from "node:http";
 
 import { createHash } from "node:crypto";
 
@@ -1267,13 +1268,13 @@ const input=(selector,value)=>{const el=q(selector);check(el&&!el.disabled,"miss
   el.dispatchEvent(new Event(el instanceof HTMLSelectElement?"change":"input",{bubbles:true}));
 });};
 const frame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-const measure=async(fn)=>{commits=[];const start=performance.now();fn();const commitMs=performance.now()-start;await frame();const renders=commits.slice();return {commitMs,frameMs:performance.now()-start,reactCommits:renders.length,reactMs:renders.reduce((sum,r)=>sum+r.actualDuration,0)};};
+const measure=async(fn)=>{commits=[];const start=performance.now();fn();const commitMs=performance.now()-start;await frame();const renders=commits.slice();return {commitMs,frameMs:performance.now()-start,reactCommits:renders.length,reactMs:import.meta.env.PROD?null:renders.reduce((sum,r)=>sum+r.actualDuration,0)};};
 const rowInput=(i,name)=>'input[aria-label="变体 '+i+' '+name+'"]';
 window.skuFixture={
   open:()=>click(".product-card-tile button","SKU fixture"), // actual card includes metadata; called via its aria-label instead below
   openProduct:()=>flushSync(()=>q('[aria-label="打开产品箱商品 SKU fixture"]').click()),
   openTab:()=>measure(()=>click('[role="tab"]',"SKU 变体")),
-  state:()=>({reads,writes,publishCalls,dirty,savedBody,original:variants}),
+  state:()=>({reads,writes,publishCalls,dirty,savedBody,original:variants,production:import.meta.env.PROD}),
   layout:async(width,ratio)=>{
     const grid=q(".workspace"),pane=q(".detail-pane"),list=q(".list-pane"),splitter=q(".workspace-splitter");
     grid.style.width=width+"px";
@@ -1388,7 +1389,44 @@ test("DS-06C median gate rejects observed regressed samples and invalid measurem
   assert.throws(()=>assertDs06cMedianGate(20,"preview","commitMs",0,1),/invalid baseline/);
   assert.throws(()=>assertDs06cMedianGate(20,"preview","commitMs",6,NaN),/performance regression/);
 });
-test("DS-06C real-clock product-box split layout and paired SKU performance",{timeout:300_000},async()=>{
+// Actual Vite config, ordinary production React and default minification.
+// Fixture-only multi-entry build in memory: never overwrite release dist.
+async function ds06cProductionServer(plugin){
+  const previous=process.env.NODE_ENV;
+  let result;
+  try{
+    process.env.NODE_ENV="production";
+    result=await build({mode:"production",publicDir:false,plugins:[plugin],
+      build:{write:false,rollupOptions:{input:{optimized:"/sku-frame.js",baseline:"/sku-frame-baseline.js"}}}});
+  }finally{
+    if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;
+  }
+  const outputs=(Array.isArray(result)?result:[result]).flatMap(r=>r.output??[]);
+  const files=new Map(outputs.map(o=>["/"+o.fileName,o.type==="chunk"?o.code:o.source]));
+  const entry=Object.fromEntries(outputs.filter(o=>o.type==="chunk"&&o.isEntry).map(o=>[o.name,"/"+o.fileName]));
+  const css=outputs.filter(o=>o.type==="asset"&&o.fileName.endsWith(".css")).map(o=>"/"+o.fileName);
+  assert.ok(entry.baseline&&entry.optimized&&entry.baseline!==entry.optimized,"production entries not isolated");
+  assert.ok(css.length>0,"production CSS was not emitted");
+  console.log("DS06C_PRODUCTION_BUILD "+JSON.stringify({entry,css,assets:files.size,mode:"production",minify:"Vite default"}));
+  const httpServer=createHttpServer((req,res)=>{
+    const url=new URL(req.url,"http://127.0.0.1");
+    if(url.pathname==="/sku-frames"){
+      const script=entry[url.searchParams.get("impl")==="baseline"?"baseline":"optimized"];
+      res.setHeader("Content-Type","text/html; charset=utf-8");
+      res.end('<!doctype html><html><head>'+css.map(href=>'<link rel="stylesheet" href="'+href+'">').join("")+'</head><body><main></main><script type="module" src="'+script+'"></script></body></html>');
+      return;
+    }
+    if(!files.has(url.pathname)){res.statusCode=404;res.end();return;}
+    res.setHeader("Content-Type",url.pathname.endsWith(".css")?"text/css; charset=utf-8":url.pathname.endsWith(".js")?"text/javascript; charset=utf-8":"application/octet-stream");
+    res.end(files.get(url.pathname));
+  });
+  return {httpServer,listen:()=>new Promise((resolve,reject)=>{
+    httpServer.once("error",reject);httpServer.listen(0,"127.0.0.1",resolve);
+  }),close:()=>new Promise((resolve,reject)=>httpServer.close(error=>error?reject(error):resolve()))};
+}
+for(const production of [false,true])test(production?
+  "DS-06C Vite production-build paired SKU performance":
+  "DS-06C real-clock product-box split layout and paired SKU performance",{timeout:300_000},async()=>{
   const readBaseline=async(name,expected)=>{
     const bytes=await readFile(new URL("./fixtures/ds06c-"+name+".txt",import.meta.url));
     const actual=createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex");
@@ -1397,10 +1435,7 @@ test("DS-06C real-clock product-box split layout and paired SKU performance",{ti
   };
   const baselineSource=await readBaseline("editor",DS06C_BASELINE_BLOBS.editor);
   const baselineUx=await readBaseline("ux",DS06C_BASELINE_BLOBS.ux);
-  const profile=await mkdtemp(join(tmpdir(),"una-sku-frames-"));
-  const server=await createServer({
-    server:{port:0},optimizeDeps:{include:["react","react-dom","react-dom/client","react/jsx-runtime"]},
-    plugins:[{name:"ds06c-frames",enforce:"pre",
+  const plugin={name:"ds06c-frames",enforce:"pre",
       resolveId(id){if(id==="./auth")return "\0sku-auth";if(id==="/sku-frame.js")return "\0sku-frame.js";if(id==="/sku-frame-baseline.js")return "\0sku-frame-baseline.js";},
       load(id){if(id==="\0sku-auth")return 'const lifetime=new AbortController().signal; export const authLifetime=()=>lifetime; export const getAccessToken=async()=>"fixture"; export const rejectSession=()=>{}';if(id==="\0sku-frame.js")return skuFrameFixture;if(id==="\0sku-frame-baseline.js")return skuFrameFixture.replace('import OwnProductsPage from "/src/OwnProductsPage.tsx";','import OwnProductsPage from "/src/OwnProductsPage.tsx?ds06c-baseline";');},
       transform(code,id){
@@ -1418,8 +1453,12 @@ test("DS-06C real-clock product-box split layout and paired SKU performance",{ti
         res.setHeader("Content-Type","text/html; charset=utf-8");
         const script=new URL(req.url,"http://localhost").searchParams.get("impl")==="baseline"?"/sku-frame-baseline.js":"/sku-frame.js";
         res.end(await server.transformIndexHtml(req.url,'<!doctype html><html><head></head><body><main></main><script type="module" src="'+script+'"></script></body></html>'));
-      });}}]
+      });}};
+  const server=production?await ds06cProductionServer(plugin):await createServer({
+    server:{port:0},optimizeDeps:{include:["react","react-dom","react-dom/client","react/jsx-runtime"]},
+    plugins:[plugin]
   });
+  const profile=await mkdtemp(join(tmpdir(),"una-sku-frames-"));
   const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   let browser,socket,diagnostics="",launchError;
   try{
@@ -1465,13 +1504,14 @@ test("DS-06C real-clock product-box split layout and paired SKU performance",{ti
       return res.result?.value;
     };
 
-    await call("Runtime.enable");await call("Page.enable");
+    await call("Runtime.enable");await call("Page.enable");await call("Performance.enable");
     await call("Fetch.enable",{patterns:[{urlPattern:"https://ds06c-fixture.invalid/*",requestStage:"Request"}]});
     await call("Emulation.setDeviceMetricsOverride",{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
     await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/sku-frames"});
     await until(()=>evaluate("!!document.querySelector('[aria-label=\"打开产品箱商品 SKU fixture\"]')"),8000,"product fixture missing");
     await evaluate("window.skuFixture.openProduct()");
     await until(()=>evaluate("window.skuFixture.count()===100&&!!document.querySelector('select[aria-label=\"变体 100 Color\"]')"),10000,"100 SKU or official rules missing");
+    assert.equal(await evaluate("window.skuFixture.state().production"),production,"incorrect runtime mode");
     const opened=await evaluate("window.skuFixture.openTab()");
     const layouts=[];
     for(const width of [1320,1000]){
@@ -1506,7 +1546,7 @@ test("DS-06C real-clock product-box split layout and paired SKU performance",{ti
       const original=final.original[i],actual=rows[i];
       assert.deepEqual(actual,{...original,seller_sku:"NEW-"+(i+1),available_quantity:i===0?null:37,purchase_cost_cny:[0,49,99].includes(i)?"21.25":original.purchase_cost_cny},"unexpected row mutation at "+i);
     }
-    console.log("DS06C_PERF "+JSON.stringify({clock:"real Chromium performance.now / double RAF",opened,edit,stock,sku,rows:rows.length,reads:final.reads,writes:final.writes}));
+    console.log((production?"DS06C_PROD_PERF ":"DS06C_PERF ")+JSON.stringify({clock:"real Chromium performance.now / double RAF",production,opened,edit,stock,sku,rows:rows.length,reads:final.reads,writes:final.writes}));
     // Paired performance run: same browser, runner, fixture and viewport.
     // Each implementation gets 21 measured samples per size in ABBA order:
     // A=baseline, B=optimized, B=optimized, A=baseline (10/10/11/11).
@@ -1517,7 +1557,7 @@ test("DS-06C real-clock product-box split layout and paired SKU performance",{ti
     const sessions=[["baseline",10],["optimized",10],["optimized",11],["baseline",11]];
     const summarize=(samples,action,metric)=>{
       assert.equal(samples.length,21,"incomplete performance sample set");
-      assert.ok(samples.every(sample=>sample[action].reactCommits>0&&Number.isFinite(sample[action][metric])&&sample[action][metric]>=0),"invalid performance sample "+action+" "+metric);
+      assert.ok(samples.every(sample=>(production?sample[action].reactCommits===0&&sample[action].reactMs===null:sample[action].reactCommits>0)&&Number.isFinite(sample[action][metric])&&sample[action][metric]>=0),"invalid performance sample "+action+" "+metric);
       const values=samples.map(sample=>sample[action][metric]).sort((a,b)=>a-b);
       const percentile=q=>values[Math.ceil(values.length*q)-1];
       return {n:values.length,median:values[Math.floor(values.length/2)],p90:percentile(.9),max:values.at(-1),samples:samples.map(sample=>sample[action][metric])};
@@ -1530,6 +1570,7 @@ test("DS-06C real-clock product-box split layout and paired SKU performance",{ti
         await until(()=>evaluate("new URL(location.href).searchParams.get('impl')==='"+impl+"'&&!!document.querySelector('[aria-label=\"打开产品箱商品 SKU fixture\"]')"),10000,"paired product missing "+size+" "+impl);
         const identity=await evaluate("({editor:globalThis.__ds06cEditorBaseline??null,ux:globalThis.__ds06cUxBaseline??null})");
         assert.deepEqual(identity,impl==="baseline"?DS06C_BASELINE_BLOBS:{editor:null,ux:null},"paired implementation identity mismatch");
+        assert.equal(await evaluate("window.skuFixture.state().production"),production,"incorrect paired runtime mode");
         await evaluate("window.skuFixture.openProduct()");
         await until(()=>evaluate("window.skuFixture.count()==="+size+"&&!!document.querySelector('select[aria-label=\"变体 "+size+" Color\"]')"),12000,"paired SKU rules missing "+size+" "+impl);
         await evaluate("window.skuFixture.openTab()");
@@ -1547,11 +1588,35 @@ test("DS-06C real-clock product-box split layout and paired SKU performance",{ti
         // Separate 21-sample search run after batch timings; each query starts
         // and ends empty and verifies first + last SKU plus selected official value.
         for(let i=0;i<count;i++)searchMeasurements[impl].push({specSearch:await evaluate("window.skuFixture.benchmarkSpecSearch()")});
+        // Separate diagnostics: not included in the 21 samples or median gate.
+        if((size===10||size===20)&&count===10){
+          const counters=async()=>Object.fromEntries((await call("Performance.getMetrics")).metrics.map(x=>[x.name,x.value]));
+          await call("Profiler.enable");await call("Profiler.setSamplingInterval",{interval:1000});
+          const beforeMetrics=await counters();
+          await call("Profiler.start");
+          const diagnosticTrials=[];
+          for(const amount of [41,42,43])diagnosticTrials.push(await evaluate("window.skuFixture.benchmarkTrial("+amount+")"));
+          const {profile:cpu}=await call("Profiler.stop");
+          await call("Profiler.disable");
+          const afterMetrics=await counters();
+          const names=["ScriptDuration","LayoutDuration","RecalcStyleDuration","TaskDuration","LayoutCount","RecalcStyleCount","JSHeapUsedSize"];
+          const deltas=Object.fromEntries(names.filter(n=>Number.isFinite(beforeMetrics[n])&&Number.isFinite(afterMetrics[n])).map(n=>[n,afterMetrics[n]-beforeMetrics[n]]));
+          const nodes=new Map(cpu.nodes.map(node=>[node.id,node.callFrame]));
+          const self=new Map();
+          for(let i=0;i<(cpu.samples??[]).length;i++){
+            const f=nodes.get(cpu.samples[i]);if(!f)continue;
+            const name=f.functionName+" @ "+f.url.split("/").slice(-2).join("/");
+            self.set(name,(self.get(name)??0)+(cpu.timeDeltas?.[i]??0));
+          }
+          console.log("DS06C_DIAGNOSTIC "+JSON.stringify({production,size,impl,trials:diagnosticTrials,deltas,
+            durationUnit:"seconds for CDP Duration counters, microseconds for CPU self time, bytes for heap",
+            top:[...self].sort((a,b)=>b[1]-a[1]).slice(0,25)}));
+        }
         const state=await evaluate("window.skuFixture.state()");
         assert.equal(state.writes,0);assert.equal(state.reads,2);assert.equal(state.publishCalls,0);
       }
       const report=(samples,actions)=>Object.fromEntries(actions.map(action=>[
-        action,Object.fromEntries(["commitMs","reactMs","frameMs"].map(metric=>[metric,summarize(samples,action,metric)]))
+        action,Object.fromEntries((production?["commitMs","frameMs"]:["commitMs","reactMs","frameMs"]).map(metric=>[metric,summarize(samples,action,metric)]))
       ]));
       paired[size]={
         baseline:report(measurements.baseline,["open","select","preview","apply","sequencePreview"]),
@@ -1559,7 +1624,20 @@ test("DS-06C real-clock product-box split layout and paired SKU performance",{ti
         specSearch:{baseline:report(searchMeasurements.baseline,["specSearch"]).specSearch,
           optimized:report(searchMeasurements.optimized,["specSearch"]).specSearch}
       };
-      console.log("DS06C_PAIRED_21 "+JSON.stringify({size,baseline:paired[size].baseline,optimized:paired[size].optimized,specSearch:paired[size].specSearch}));
+      console.log((production?"DS06C_PROD_PAIRED_21 ":"DS06C_PAIRED_21 ")+JSON.stringify({size,baseline:paired[size].baseline,optimized:paired[size].optimized,specSearch:paired[size].specSearch}));
+    }
+    if(production){
+      // A diagnostic comparison, not a newly calibrated production threshold.
+      const observations=[];
+      for(const size of [10,20,50])for(const action of ["open","select","preview","apply","sequencePreview","specSearch"]){
+        const b=action==="specSearch"?paired[size].specSearch.baseline:paired[size].baseline[action];
+        const o=action==="specSearch"?paired[size].specSearch.optimized:paired[size].optimized[action];
+        const baseline=b.commitMs.median,optimized=o.commitMs.median;
+        const limit=ds06cMedianLimit(baseline);
+        observations.push({size,action,baseline,optimized,limit,withinDevAllowance:optimized<=limit,baselineP90:b.commitMs.p90,optimizedP90:o.commitMs.p90});
+      }
+      console.log("DS06C_PROD_COMPARISON "+JSON.stringify(observations));
+      return;
     }
     const gateResults=[];
     for(const size of [20,50]){
