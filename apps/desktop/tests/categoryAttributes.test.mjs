@@ -921,8 +921,11 @@ try {
   await loaded('[role="alert"]',"商品版本已变化");
   await waitFor(()=>!retryButton(),"conflict stale slots blocked");
   assert(!managedNotes()?.disabled&&!document.body.textContent.includes("图片编辑结果待核实"),"409 locked ordinary draft as unknown");
+  const beforeConflictReload=detailReads;
   await click(".detail-toolbar button","重新加载");
-  await loaded(".workbench-save-bar","保存产品");
+  await waitFor(()=>detailReads>beforeConflictReload&&
+    [...document.querySelectorAll('[role="tab"]')].some(n=>n.textContent.includes("基础与类目属性")&&n.getAttribute("aria-selected")==="true"),
+    "conflict detail remounted");
   await click('[role="tab"]',"图片管理");
   await waitFor(()=>retryButton()&&!retryButton().disabled,"reload after conflict");
   imageMode="success";
