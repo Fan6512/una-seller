@@ -172,18 +172,13 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
     let controller: AbortController | undefined;
     const tracker = createRunNoticeTracker(readState(accountId));
     let copyPollOffset=0;
+    let lastListingItems: ListingSyncTask[] = [];
     taskStore.clear();
     const poll = async () => {
       controller = new AbortController();
       try {
-        const response = await storeRequest<{ items: ListingSyncTask[] }>(
-          "/api/v1/stores/listing-sync-tasks", "GET",
-          AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]),
-        );
-        if (stopped) return;
-        if(!Array.isArray(response.items)||!response.items.every(validTask)||
-           new Set(response.items.map(task=>task.id)).size!==response.items.length)
-          throw new Error("invalid listing task snapshot");
+        // Copy recovery is independent of the legacy listing-sync feed. A
+        // temporary failure in one endpoint must not starve the other.
         const copyEntries=(copyTaskStore?.getEntries()??[]).filter(entry=>entry.task_id&&
           (entry.state===undefined||copyTaskActive(entry.state)||
             entry.state==="completed"&&(entry.last_status?.pending_images??0)>0));
@@ -203,8 +198,23 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           }
         }));
         if(stopped)return;
+        let listingFailed=false;
+        try {
+          const response = await storeRequest<{ items: ListingSyncTask[] }>(
+            "/api/v1/stores/listing-sync-tasks", "GET",
+            AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]),
+          );
+          if(!Array.isArray(response.items)||!response.items.every(validTask)||
+             new Set(response.items.map(task=>task.id)).size!==response.items.length)
+            throw new Error("invalid listing task snapshot");
+          lastListingItems=response.items;
+        } catch {
+          if(stopped||controller?.signal.aborted)return;
+          listingFailed=true;
+        }
+        if (stopped) return;
         const groups = new Map<string, ListingSyncTask[]>();
-        for (const task of response.items) {
+        for (const task of lastListingItems) {
           const key = task.run_id || "task:" + task.id;
           const group = groups.get(key) ?? [];
           group.push(task); groups.set(key, group);
@@ -290,7 +300,8 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           }
         }
         const notices = tracker.reconcile(observations);
-        taskStore.publish(islandTasks, [...tracker.incompleteIds(),...copyIncomplete]);
+        const listingIncomplete=listingFailed?[...groups].filter(([,group])=>group.some(tracked)).map(([id])=>id):[];
+        taskStore.publish(islandTasks, [...tracker.incompleteIds(),...listingIncomplete,...copyIncomplete]);
         writeState(accountId,tracker.keys());
         if (notices.length === 1) {
           const notice = notices[0]!;
@@ -305,7 +316,8 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         const activeListing=islandTasks.some(task=>!task.id.startsWith("copy"));
         const activeCopy=copyEntries.some(entry=>entry.task_id&&(entry.state===undefined||copyTaskActive(entry.state)))&&copyIncomplete.length===0;
         const pendingImages=copyEntries.some(entry=>entry.state==="completed"&&(entry.last_status?.pending_images??0)>0)&&copyIncomplete.length===0;
-        timer = setTimeout(poll, activeListing||activeCopy ? 2_000 : pendingImages ? 10_000 : 5_000);
+        timer = setTimeout(poll, listingFailed||copyIncomplete.length>0 ? 5_000 :
+          activeListing||activeCopy ? 2_000 : pendingImages ? 10_000 : 5_000);
       } catch {
         if (!stopped && !controller?.signal.aborted) {
           for(const entry of copyTaskStore?.getEntries()??[])
