@@ -98,3 +98,50 @@ export function galleryEdgeSpeed(y:number,top:number,bottom:number):number {
   const t=y<top+edge?-(top+edge-y)/edge:y>bottom-edge?(y-bottom+edge)/edge:0;
   return t*720; // CSS pixels/second; time-based, not refresh-rate based
 }
+
+/** Batch changes are pure draft edits. No identity, pricing, or image mutation. */
+export type VariantBatchKind = "sku" | "stock";
+export type VariantSkuMode = "prefix" | "suffix" | "sequence";
+export function planVariantBatch<T extends {seller_sku:string;available_quantity?:number|null}>(
+  rows:readonly T[], targets:readonly number[], kind:VariantBatchKind, raw:string, mode:VariantSkuMode="prefix"
+):{error:string;changes:{index:number;before:string;after:string}[];next:T[]} {
+  const fail=(error:string)=>({error,changes:[],next:rows.slice()});
+  if(!targets.length)return fail("请选择需要修改的 SKU");
+  const indices=[...new Set(targets)].sort((a,b)=>a-b);
+  if(indices.some(i=>!Number.isInteger(i)||i<0||i>=rows.length))return fail("SKU 列表已变化，请重新选择");
+  if(kind==="stock"&&(!/^\d+$/.test(raw)||!Number.isSafeInteger(Number(raw))||Number(raw)>2147483647))return fail("库存请输入非负整数");
+  if(kind==="sku"&&(!raw.trim()||/[\u0000-\u001f\u007f]/u.test(raw)))return fail("请输入有效的编码内容");
+  const next=rows.slice(),changes:{index:number;before:string;after:string}[]=[];
+  for(const [position,index] of indices.entries()){
+    const row=rows[index];
+    if(kind==="stock"){
+      const n=Number(raw);
+      if(row.available_quantity!==n){next[index]={...row,available_quantity:n};changes.push({index,before:String(row.available_quantity??"未填写"),after:String(n)});}
+    }else{
+      const old=row.seller_sku??"";
+      if(mode!=="sequence"&&!old.trim())return fail("空编码请使用顺序生成或单独填写");
+      const sku=mode==="prefix"?raw+old:mode==="suffix"?old+raw:raw+String(position+1);
+      if(!sku.trim()||Array.from(sku).length>120)return fail("SKU 编码最多 120 字符");
+      if(sku!==old){next[index]={...row,seller_sku:sku};changes.push({index,before:old||"未填写",after:sku});}
+    }
+  }
+  if(kind==="sku"&&changes.length){
+    const changedIndices=new Set(changes.map(change=>change.index));
+    const unchangedSkus=new Set<string>();
+    for(let i=0;i<next.length;i++){
+      if(changedIndices.has(i))continue;
+      const sku=next[i].seller_sku.trim();
+      if(sku)unchangedSkus.add(sku);
+    }
+    const generatedSkus=mode==="sequence"?null:new Set<string>();
+    for(const change of changes){
+      const sku=change.after.trim();
+      if(unchangedSkus.has(sku))return fail("生成的 SKU 编码重复，请调整后重试");
+      if(generatedSkus){
+        if(generatedSkus.has(sku))return fail("生成的 SKU 编码重复，请调整后重试");
+        generatedSkus.add(sku);
+      }
+    }
+  }
+  return {error:"",changes,next};
+}

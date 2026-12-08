@@ -3,6 +3,12 @@ import { createCopyTaskStore, copyTimestamp, validCopyTaskStatus } from "../src/
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { createServer } from "vite";
 import { getSiteTitleMode, setSiteTitleMode, subscribeSiteTitleMode } from "../src/titleModePreference.ts";
 import { moveGalleryImage, removeDuplicateGalleryLinks, renameVariantAttribute, toggleVariantImage, planSecondaryImageReuse } from "../src/editorUx.ts";
 import { workbenchGridTemplateColumns } from "../src/workbenchSplitLayout.ts";
@@ -175,7 +181,7 @@ test("workbench keeps one editable selling-points area at the bottom of the basi
   assert.match(own,/清空超长历史描述/);
   assert.match(own,/window\.confirm\("确认清空超长历史描述/);
   assert.match(own,/description:p\.description/);
-  assert.match(own,/updateOwnProduct\(product\.id,\{\.\.\.fields,revision:product\.revision\}/);
+  assert.match(own,/updateOwnProduct\(product\.id,\{\.\.\.current,revision:product\.revision\}/);
   const app=readFileSync(new URL("../src/App.tsx",import.meta.url),"utf8");
   assert.match(app,/<SourceProductMaterials key=\{product\.id\} description=\{product\.description\} points=\{product\.bullet_points\}/);
 });
@@ -694,4 +700,262 @@ test("managed groups reject retained and newly selected duplicate assets but per
   const positions=uniqueImagePositions(duplicate.slots.filter(s=>s.variant_key===""));
   assert.deepEqual(positions,[0,1]);
   assert.deepEqual(imageGroupEdit(duplicate,"",positions.map(position=>({position}))).slots,[{position:0},{position:1}]);
+});
+
+import {planVariantBatch} from "../src/editorUx.ts";
+test("DS-06C batch plans preserve identity, pricing and images, and require explicit valid targets",()=>{
+  const rows=[{seller_sku:"A",available_quantity:null,variant_id:"one",pricing:{mode:"manual"},image_urls:["a"]},{seller_sku:"B",available_quantity:0,variant_id:"two",pricing:{mode:"auto"},image_urls:["b"]},{seller_sku:"",available_quantity:7,variant_id:"three"}];
+  assert.ok(planVariantBatch(rows,[],"stock","99").error);
+  for(const raw of ["","-1","1.5","1e2","2147483648"])assert.ok(planVariantBatch(rows,[0],"stock",raw).error);
+  assert.ok(planVariantBatch(rows,[3],"stock","99").error);
+  const stock=planVariantBatch(rows,[1,0,0],"stock","0");
+  assert.deepEqual(stock.changes,[{index:0,before:"未填写",after:"0"}]);assert.equal(stock.next[0].available_quantity,0);assert.equal(stock.next[1],rows[1]);assert.equal(stock.next[2],rows[2]);assert.equal(rows[0].available_quantity,null);
+  assert.equal(stock.next[0].pricing,rows[0].pricing);assert.equal(stock.next[0].image_urls,rows[0].image_urls);assert.equal(stock.next[0].variant_id,"one");
+  const sku=planVariantBatch(rows,[2,0],"sku","X-","sequence");assert.equal(sku.error,"");assert.deepEqual(sku.next.map(r=>r.seller_sku),["X-1","B","X-2"]);assert.equal(sku.next[1],rows[1]);
+  assert.ok(planVariantBatch(rows,[2],"sku","X","prefix").error);assert.ok(planVariantBatch(rows,[0],"sku","a".repeat(120),"suffix").error);
+  assert.ok(planVariantBatch([{seller_sku:"A"},{seller_sku:"XA"}],[0],"sku","X").error);
+  // Generated rows may not collide with one another, including whitespace-normalized codes.
+  assert.ok(planVariantBatch([{seller_sku:"A "},{seller_sku:"A"}],[0,1],"sku","X","prefix").error);
+  // Sequence values are unique by construction, but still must not collide with untouched rows.
+  assert.ok(planVariantBatch([{seller_sku:"A"},{seller_sku:"NEW-2"},{seller_sku:"C"}],[0,2],"sku","NEW-","sequence").error);
+  assert.equal(planVariantBatch([{seller_sku:"A"},{seller_sku:"B"},{seller_sku:"C"}],[0,2],"sku","NEW-","sequence").error,"");
+  assert.equal(planVariantBatch(rows,[0],"sku","-X","suffix").next[0].seller_sku,"A-X");
+});
+
+
+import { createProductDraftStore } from "../src/productDraftStore.ts";
+
+const draftSku = i => ({
+  variant_id:"", seller_sku:"SKU-"+i, available_quantity:99, attributes:{Color:"Blue", Size:String(i)},
+  price:"5",currency:"USD",image_urls:["https://cdn.example/"+i+".jpg"],purchase_cost_cny:"20.25",
+  target_net_proceeds_usd:"8",pricing:{mode:"manual"},category_attributes:[]
+});
+const draftFixture = n => ({title:"Product",description:"",notes:"",listing_fields:{titles:{en:"Product",es:"",pt:""},variants:Array.from({length:n},(_,i)=>draftSku(i))}});
+
+test("draft store: 100 rows, local edit and atomic bulk preserve complete payload",()=>{
+  const original=draftFixture(100), store=createProductDraftStore(original);
+  const ids=store.getSkuIds(), base=store.getBaseSnapshot(), untouched=store.getSku(ids[99]);
+  const notifications=Array(100).fill(0);
+  const unsubs=ids.map((id,i)=>store.subscribeSku(id,()=>notifications[i]++));
+  let listChanges=0,baseChanges=0,dirtyChanges=0;
+  store.subscribeSkuIds(()=>listChanges++);
+  store.subscribeBase(()=>baseChanges++);
+  store.subscribeDirty(()=>dirtyChanges++);
+  assert.equal(store.updateSku(ids[0],row=>({...row,purchase_cost_cny:"21.25"})),true);
+  assert.equal(store.getDirty(),true);
+  assert.deepEqual(notifications,[1,...Array(99).fill(0)]);
+  assert.equal(store.getSkuIds(),ids);
+  assert.equal(store.getBaseSnapshot(),base);
+  assert.equal(store.getSku(ids[99]),untouched);
+  const stock=store.getSnapshot().listing_fields.variants;
+  assert.equal(store.applySkuPlan(stock,stock.map(row=>({...row,available_quantity:37}))),true);
+  const codes=store.getSnapshot().listing_fields.variants;
+  assert.equal(store.applySkuPlan(codes,codes.map((row,i)=>({...row,seller_sku:"NEW-"+i}))),true);
+  store.updateBase(current=>({...current,notes:"中文备注"}));
+  const saved=store.getSnapshot();
+  assert.deepEqual(saved,{...original,notes:"中文备注",listing_fields:{...original.listing_fields,
+    variants:original.listing_fields.variants.map((row,i)=>({...row,seller_sku:"NEW-"+i,available_quantity:37,
+      purchase_cost_cny:i===0?"21.25":"20.25"}))}});
+  assert.equal(original.listing_fields.variants[0].purchase_cost_cny,"20.25");
+  assert.equal(listChanges,0);assert.equal(baseChanges,1);assert.equal(dirtyChanges,1);
+  assert.ok(!JSON.stringify(saved).includes("draft-sku-"));
+  unsubs.forEach(fn=>fn());
+});
+
+test("draft store: stable UID across removal/reorder, stale preview rejected",()=>{
+  const store=createProductDraftStore(draftFixture(4));
+  const [a,b,c,d]=store.getSkuIds(), oldRows=store.getSnapshot().listing_fields.variants;
+  let cChanges=0;
+  const unsubscribe=store.subscribeSku(c,()=>cChanges++);
+  assert.equal(store.removeSku(b),true);
+  assert.deepEqual(store.getSkuIds(),[a,c,d]);
+  assert.equal(store.moveSku(c,0),true);
+  assert.deepEqual(store.getSkuIds(),[c,a,d]);
+  assert.equal(cChanges,0);
+  assert.equal(store.applySkuPlan(oldRows,oldRows.map(row=>({...row,available_quantity:0}))),false);
+  assert.equal(store.updateSku(b,row=>({...row,seller_sku:"wrong"})),false);
+  assert.equal(store.updateSku(c,row=>({...row,seller_sku:"correct"})),true);
+  assert.equal(store.getSnapshot().listing_fields.variants[0].seller_sku,"correct");
+  assert.equal(cChanges,1);
+  const added=store.addSku(draftSku(5));
+  assert.ok(added&&!([a,b,c,d].includes(added)));
+  unsubscribe();
+  store.updateSku(c,row=>({...row,seller_sku:"after unsubscribe"}));
+  assert.equal(cChanges,1);
+});
+
+test("draft store: exact reversion clears dirty; obsolete batch cannot overwrite latest edit",()=>{
+  const initial=draftFixture(2),store=createProductDraftStore(initial);
+  const [a,b]=store.getSkuIds(), expected=store.getSnapshot().listing_fields.variants;
+  store.updateSku(a,row=>({...row,purchase_cost_cny:"21.25"}));
+  store.updateSku(b,row=>({...row,seller_sku:"另一个"}));
+  assert.equal(store.applySkuPlan(expected,expected.map(row=>({...row,available_quantity:12}))),false);
+  store.updateSku(a,row=>({...row,purchase_cost_cny:"20.25"}));
+  assert.equal(store.getDirty(),true);
+  store.updateSku(b,row=>({...row,seller_sku:"SKU-1"}));
+  assert.equal(store.getDirty(),false);
+  store.reset(initial,null);
+  const [newA]=store.getSkuIds();
+  assert.notEqual(newA,a);
+  assert.equal(store.getDirty(),false);
+  store.updateSku(newA,row=>({...row,seller_sku:"first save"}));
+  assert.equal(store.getDirty(),true);
+  store.reset(store.getSnapshot());
+  assert.equal(store.getDirty(),false);
+});
+
+test("production draft entry points read the store at save time, without deferred state copies",()=>{
+  for(const path of ["OwnProductsPage.tsx","WorkingDraftEditor.tsx"]){const source=readFileSync(new URL("../src/"+path,import.meta.url),"utf8");assert.match(source,/const current=store\.getSnapshot\(\)/);assert.match(source,/useSyncExternalStore\(store\.subscribeBase/);assert.doesNotMatch(source,/fieldsRef|dirtyVariantIndexesRef|deferParentRender/);}
+  const source=readFileSync(new URL("../src/ListingFieldsEditor.tsx",import.meta.url),"utf8");assert.match(source,/store\.subscribeSku\(uid,listener\)/);assert.match(source,/store\.applySkuPlan\(batch\.snapshot,batchPlan\.next\)/);assert.doesNotMatch(source,/latestDraft|commitVariantDraft|lastPropValue/);
+});
+
+test("SKU overview is stable for price, pricing and inventory edits, but not display fields",()=>{
+  const store=createProductDraftStore(draftFixture(100)),ids=store.getSkuIds(),overview=store.getSkuOverview();
+  store.updateSku(ids[49],row=>({...row,purchase_cost_cny:"21.25",target_net_proceeds_usd:"9",available_quantity:0,pricing:{mode:"manual"}}));
+  assert.equal(store.getSkuOverview(),overview);
+  assert.equal(store.getSku(ids[49]).purchase_cost_cny,"21.25");
+  store.updateSku(ids[49],row=>({...row,seller_sku:"中文SKU"}));
+  const changed=store.getSkuOverview();assert.notEqual(changed,overview);assert.equal(changed[49].seller_sku,"中文SKU");
+  assert.equal(changed[48],overview[48]);assert.equal(changed[50],overview[50]);
+  store.removeSku(ids[0]);assert.equal(store.getSkuOverview()[48],changed[49]);
+});
+
+const workingDraftSaveFixture = String.raw`
+import React from "react";
+import {createRoot} from "react-dom/client";
+import {flushSync} from "react-dom";
+import WorkingDraftEditor from "/src/WorkingDraftEditor.tsx";
+import {createFeedback} from "/src/operationFeedback.ts";
+import {OperationFeedbackContext} from "/src/operationFeedbackContext.ts";
+import {setSiteTitleMode} from "/src/titleModePreference.ts";
+import "/src/styles.css";
+import "/src/workbench.css";
+let reads=0,writes=0,lastBody=null,registeredSave=null,dirty=false;
+window.fetch=(input,options={})=>{
+  const url=new URL(input,location.href);
+  if(url.pathname!=="/api/v1/collections/fixture-collection/working-draft")
+    throw Error("unexpected fixture request "+url.pathname);
+  if(options.method==="PUT"){
+    writes++;lastBody=JSON.parse(options.body);
+    const {expected_revision,...draft}=lastBody;
+    return Promise.resolve(Response.json({draft:{source_product_id:"fixture-source",
+      revision:expected_revision+1,...draft,updated_at:"2026-12-08T00:00:00Z"}}));
+  }
+  reads++;return Promise.resolve(Response.json({draft:null}));
+};
+setSiteTitleMode("localized");
+const feedback=createFeedback(()=>{});
+const root=createRoot(document.querySelector("main"));
+const register=action=>{registeredSave=action;};
+const mountSeed=sourceTitle=>flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+  React.createElement(WorkingDraftEditor,{
+    collectionId:"fixture-collection",sourceTitle,sourceDescription:"Source description",
+    sourceProduct:{images:[],variants:[],bullet_points:[]},locked:false,
+    onDirtyChange:value=>{dirty=value;},onRegisterSave:register,
+    onRequestLeave:(action,isDirty)=>{if(isDirty)throw Error("unexpected dirty navigation");action();}
+  }))));
+mountSeed("Seed Product");
+const check=(ok,message)=>{if(!ok)throw Error(message);};
+const waitFor=async(fn,message)=>{
+  for(let i=0;i<160;i++){if(fn())return;await new Promise(resolve=>setTimeout(resolve,10));}
+  throw Error("Timed out: "+message);
+};
+const button=()=>document.querySelector(".workbench-save-bar button");
+const headingStatus=()=>document.querySelector(".working-draft-heading span")?.textContent;
+const barStatus=()=>document.querySelector(".workbench-save-bar [role=status]")?.textContent;
+const titleInput=()=>document.querySelector(".listing-active-title textarea");
+const clickLanguage=label=>{
+  const el=[...document.querySelectorAll("button")].find(node=>node.textContent.trim().startsWith(label));
+  check(el,"missing language tab "+label);flushSync(()=>el.click());
+};
+const setTitle=value=>{
+  const el=titleInput();check(el,"missing active title input");
+  const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set;
+  flushSync(()=>{setter.call(el,value);el.dispatchEvent(new Event("input",{bubbles:true}));});
+};
+const saveShortcut=()=>{
+  const el=titleInput();check(el,"missing title input for shortcut");el.focus();
+  return !el.dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true}));
+};
+const run=async()=>{
+  await waitFor(()=>reads===1&&headingStatus()==="尚未保存","initial working draft load");
+  check(barStatus()==="尚未保存","heading and save bar disagree before first save");
+  check(button()&&!button().disabled,"valid initialized source must allow first save");
+  check(dirty===false,"initial source must not be marked dirty just to enable first save");
+  flushSync(()=>button().click());
+  await waitFor(()=>writes===1&&barStatus()==="已保存","first save of initialized source");
+  check(button().disabled,"saved clean draft must disable save");
+  check(lastBody.expected_revision===0&&lastBody.title==="Seed Product","first save payload/revision mismatch");
+
+  clickLanguage("西语 MX");
+  setTitle("S".repeat(61));
+  await waitFor(()=>document.querySelector(".working-draft-error")?.textContent.includes("墨西哥西语与巴西葡语标题不能超过 60 字符"),"Spanish 61-char validation");
+  check(button().disabled,"invalid Spanish title left save button enabled");
+  check(saveShortcut(),"Ctrl+S was not intercepted for invalid Spanish title");
+  await new Promise(resolve=>setTimeout(resolve,0));
+  check(writes===1,"invalid Spanish title issued a PUT");
+
+  setTitle("S".repeat(60));
+  await waitFor(()=>!document.querySelector(".working-draft-error")&&!button().disabled,"valid 60-char Spanish title did not recover");
+  clickLanguage("英语 EN");
+  setTitle("E".repeat(501));
+  await waitFor(()=>document.querySelector(".working-draft-error")?.textContent.includes("商品标题不能超过 500 字符"),"base title 501-char validation");
+  check(button().disabled,"overlong base title left save button enabled");
+  check(saveShortcut(),"Ctrl+S was not intercepted for overlong base title");
+  await new Promise(resolve=>setTimeout(resolve,0));
+  check(writes===1,"invalid base title issued a PUT");
+
+  setTitle("Valid title");
+  await waitFor(()=>!document.querySelector(".working-draft-error")&&!button().disabled,"valid title did not restore save action");
+  check(saveShortcut(),"Ctrl+S did not reach valid save action");
+  await waitFor(()=>writes===2&&barStatus()==="已保存","valid edited draft did not save");
+  check(lastBody.expected_revision===1&&lastBody.title==="Valid title","second save did not use current snapshot/revision");
+  flushSync(()=>root.render(null));
+  mountSeed("");
+  await waitFor(()=>reads===2&&headingStatus()==="尚未保存"&&document.querySelector(".working-draft-error")?.textContent.includes("请填写商品标题"),"invalid initial source");
+  check(button().disabled,"invalid initialized source enabled first save");
+  check(saveShortcut(),"invalid first-save Ctrl+S was not intercepted");
+  check(typeof registeredSave==="function"&&await registeredSave()===false,"registered first-save action bypassed validation");
+  check(writes===2,"invalid initial source issued a PUT");
+  document.body.dataset.result="pass";
+};
+void run().catch(error=>{document.body.dataset.result="fail";const node=document.createElement("pre");node.textContent=error.stack||String(error);document.body.append(node);});
+`;
+test("DS-06C working draft first-save state and validation gate agree across button and Ctrl+S",{timeout:45_000},async()=>{
+  const profile=await mkdtemp(join(tmpdir(),"una-working-draft-save-"));
+  const server=await createServer({
+    server:{port:0},
+    optimizeDeps:{include:["react","react-dom","react-dom/client","react/jsx-runtime"]},
+    plugins:[{
+      name:"working-draft-save-fixture",enforce:"pre",
+      resolveId(id){
+        if(id==="./auth")return "\0working-draft-save-auth";
+        if(id==="/working-draft-save-fixture.js")return "\0working-draft-save-fixture.js";
+      },
+      load(id){
+        if(id==="\0working-draft-save-auth")
+          return 'export const getAccessToken=async()=>"fixture-token";export const rejectSession=()=>{};';
+        if(id==="\0working-draft-save-fixture.js")return workingDraftSaveFixture;
+      },
+      configureServer(server){server.middlewares.use(async(req,res,next)=>{
+        if(req.url!=="/working-draft-save")return next();
+        res.setHeader("Content-Type","text/html; charset=utf-8");
+        res.end(await server.transformIndexHtml(req.url,
+          '<!doctype html><html><head></head><body><main></main><script type="module" src="/working-draft-save-fixture.js"></script></body></html>'));
+      });}
+    }]
+  });
+  try{
+    await server.listen();
+    const port=server.httpServer.address().port;
+    const chrome=process.env.CHROME_BIN??(process.platform==="win32"?"C:/Program Files/Google/Chrome/Application/chrome.exe":"google-chrome");
+    const {stdout}=await promisify(execFile)(chrome,[
+      "--headless","--no-sandbox","--disable-background-networking","--user-data-dir="+profile,
+      "--dump-dom","--virtual-time-budget=20000","http://127.0.0.1:"+port+"/working-draft-save"
+    ],{timeout:35_000});
+    assert.ok(stdout.includes('data-result="pass"'),stdout.slice(-3000));
+  }finally{
+    await server.close();
+    await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+  }
 });

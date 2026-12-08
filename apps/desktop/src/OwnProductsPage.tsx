@@ -1,11 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import ListingFieldsEditor from "./ListingFieldsEditor";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createProductDraftStore } from "./productDraftStore";
 import CopyImageWall from "./CopyImageWall";
 import { authLifetime } from "./auth";
 import { editCopyImages } from "./ownProducts";
 import type { CopyImageEdit, CopyImageState } from "./copyImageModel";
 import type { CopyTaskStore } from "./copyTaskStore";
-import { initialListingFields,listingTextCount,preferredTitle,validateListingFields,type ListingFields } from "./listingFields";
+import ListingFieldsEditor from "./ListingFieldsEditor";
+import { initialListingFields,listingTextCount,validateListingFields,type ListingFields } from "./listingFields";
 import { formatMoney } from "./collections";
 import { getOwnProduct, getOwnProductPage, updateOwnProduct, OWN_PRODUCT_PAGE_SIZE, ProductRequestError, type OwnProduct, type OwnProductSummary } from "./ownProducts";
 import { confirmPublication, getPublicationTargets, type ProductPublicationTarget } from "./ownProducts";
@@ -44,7 +45,10 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   const [product,setProduct]=useState<OwnProduct|null>(null);
   const [detailError,setDetailError]=useState("");
   const [detailLoading,setDetailLoading]=useState(false);
-  const [fields,setFields]=useState<Editor>(BLANK);
+  const [store]=useState(()=>createProductDraftStore(BLANK));
+  const fields=useSyncExternalStore(store.subscribeBase,store.getBaseSnapshot);
+  const dirty=useSyncExternalStore(store.subscribeDirty,store.getDirty);
+  const saveInFlight=useRef(false);
   const [saving,setSaving]=useState(false);
   const [imageBusy,setImageBusy]=useState(false);
   const mutation=useRef(false);
@@ -65,8 +69,6 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   },[initialSelectedId]);
   const dateRange=resolveOwnProductDateRange(datePreset,customFrom,customTo);
   const invalidCustomRange=datePreset==="custom"&&!!customFrom&&!!customTo&&customFrom>customTo;
-  const dirty=!!product&&(fields.title!==product.title||fields.description!==product.description||fields.notes!==product.notes||
-    JSON.stringify(fields.listing_fields)!==JSON.stringify(initialListingFields(product.listing_fields,product,product.title)));
   useLayoutEffect(()=>onDirtyChange?.(dirty),[dirty,onDirtyChange]);
   useLayoutEffect(()=>()=>onDirtyChange?.(false),[onDirtyChange]);
   useEffect(()=>{
@@ -107,16 +109,16 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   },[query,offset,reload,dateRange.createdFrom,dateRange.createdTo,sortOrder,invalidCustomRange]);
 
   useEffect(()=>{
-    if(!selected){setProduct(null);setFields(BLANK);setDetailError("");return;}
+    if(!selected){setProduct(null);store.reset(BLANK);setDetailError("");return;}
     const c=new AbortController();setDetailLoading(true);setDetailError("");setStatus("");setUnknown(false);
     void getOwnProduct(selected,c.signal).then(p=>{
       if(c.signal.aborted)return;
-      setProduct(p);setFields({title:p.title,description:p.description,notes:p.notes,
+      setProduct(p);store.reset({title:p.title,description:p.description,notes:p.notes,
         listing_fields:initialListingFields(p.listing_fields,p,p.title)});
     }).catch(e=>{if(!c.signal.aborted){setDetailError(e instanceof Error?e.message:"详情读取失败");setProduct(null);}})
       .finally(()=>{if(!c.signal.aborted)setDetailLoading(false);});
     return ()=>c.abort();
-  },[selected,reload]);
+  },[selected,reload,store]);
 
   const changeSelection=(id:string)=>{
     if(mutation.current)return;
@@ -128,11 +130,17 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     onRequestLeave(()=>setReload(n=>n+1),dirty);
   };
   const save=async():Promise<boolean>=>{
-    if(!product||mutation.current||saving||unknown||!dirty||!valid)return false;
-    mutation.current=true;setSaving(true);setStatus("");
+    const current=store.getSnapshot();
+    if(!product||mutation.current||saveInFlight.current||saving||unknown||!store.getDirty())return false;
+    const currentValidation=count(current.description)>20000?"历史描述超过 20000 字符，请先在下方处理历史数据":
+      count(current.notes)>5000?"整理备注不能超过 5000 字符":
+      listingTextCount(current.title)>500?"商品标题不能超过 500 字符":
+      validateListingFields(current.listing_fields,product.listing_fields.titles);
+    if(currentValidation||!current.title.trim())return false;
+    mutation.current=true;saveInFlight.current=true;setSaving(true);setStatus("");
     try {
-      const {product:next}=await updateOwnProduct(product.id,{...fields,revision:product.revision},new AbortController().signal);
-      setProduct(next);setFields({title:next.title,description:next.description,notes:next.notes,
+      const {product:next}=await updateOwnProduct(product.id,{...current,revision:product.revision},new AbortController().signal);
+      setProduct(next);store.reset({title:next.title,description:next.description,notes:next.notes,
         listing_fields:initialListingFields(next.listing_fields,next,next.title)});
       // Product-library order is based on immutable created_at; editing must not move a card.
       setItems(old=>old.map(x=>x.id===next.id?{...x,title:next.title,updated_at:next.updated_at,
@@ -148,10 +156,10 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
       const code=e instanceof ProductRequestError?e.status:undefined;
       if(productSaveNeedsReadback(code))setUnknown(true);
       return false;
-    } finally {mutation.current=false;setSaving(false);}
+    } finally {mutation.current=false;saveInFlight.current=false;setSaving(false);}
   };
   const changeImages=async(edit:CopyImageEdit):Promise<CopyImageState>=>{
-    if(!product?.managed_copy_images||selectedRef.current!==product.id||mutation.current||saving||unknown||dirty||
+    if(!product?.managed_copy_images||selectedRef.current!==product.id||mutation.current||saving||unknown||store.getDirty()||
       edit.expected_revision!==product.revision)throw new Error("请先保存或重新读取商品资料");
     const id=product.id,lifetime=authLifetime();
     mutation.current=true;setImageBusy(true);setStatus("");
@@ -165,21 +173,15 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
       if(next.id!==id||!next.managed_copy_images||next.revision!==result.revision)
         throw new Error("图片编辑后的商品版本待核实");
       if(selectedRef.current!==id||lifetime.aborted)throw new Error("当前商品已变化，请重新读取");
-      setProduct(next);setFields({title:next.title,description:next.description,notes:next.notes,
+      store.reset({title:next.title,description:next.description,notes:next.notes,
         listing_fields:initialListingFields(next.listing_fields,next,next.title)});
+      setProduct(next);
       setItems(old=>old.map(item=>item.id===id?{...item,updated_at:next.updated_at}:item));
       return result;
     }catch(e){
-      // Only a definitive rejection of the PUT can prove no write occurred.
-      // Readback failure after acceptance is unknown even when GET returns 4xx.
       const rejected=!writeAccepted&&e instanceof ProductRequestError&&e.status>=400&&e.status<500&&e.status!==401&&e.status!==408;
-      const message=rejected
-        ? e.message+(e.status===409?"；请重新加载商品后继续。":"")
-        : "图片编辑结果待核实，请重新加载商品后继续。";
-      if(selectedRef.current===id&&!lifetime.aborted){
-        if(!rejected)setUnknown(true);
-        setStatus(message);
-      }
+      const message=rejected?e.message+(e.status===409?"；请重新加载商品后继续。":""):"图片编辑结果待核实，请重新加载商品后继续。";
+      if(selectedRef.current===id&&!lifetime.aborted){if(!rejected)setUnknown(true);setStatus(message);}
       throw new Error(message,{cause:e});
     }finally{
       if(!lifetime.aborted)for(const entry of copyTaskStore?.getEntries()??[])
@@ -193,11 +195,13 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     onRegisterSave(invokeSave);
     return ()=>onRegisterSave(null);
   },[onRegisterSave]);
+  const listingValidation=useSyncExternalStore(store.subscribe,()=>validateListingFields(store.getSnapshot().listing_fields,product?.listing_fields.titles));
   const legacyDescriptionOversize = count(fields.description) > 20000;
   const validation = legacyDescriptionOversize ? "历史描述超过 20000 字符，请先在下方处理历史数据"
     : count(fields.notes) > 5000 ? "整理备注不能超过 5000 字符"
     : listingTextCount(fields.title) > 500 ? "商品标题不能超过 500 字符"
-    : validateListingFields(fields.listing_fields, product?.listing_fields.titles);
+    : listingValidation;
+  const aiProduct=useMemo(()=>product?{own_product_id:product.id,expected_revision:product.revision}:undefined,[product]);
   const valid = !validation && fields.title.trim().length > 0;
   return <>
     <WorkbenchViewControls view={split.view} onChange={split.setView} detailAvailable={selected!==null&&!listError} />
@@ -270,20 +274,19 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
               <a href={product.source_url} target="_blank" rel="noopener noreferrer">查看原商品</a></div>
           </div>
           <div className="working-draft" onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),!dirty||!valid||saving||unknown||imageBusy)}>
-            <ListingFieldsEditor key={product.id} value={fields.listing_fields} disabled={saving||unknown||imageBusy}
-              aiProduct={{own_product_id:product.id,expected_revision:product.revision}} aiSaved={product.listing_fields}
+            <ListingFieldsEditor key={product.id} store={store} disabled={saving||unknown||imageBusy}
+              aiProduct={aiProduct} aiSaved={product.listing_fields}
               renderManagedImages={product.managed_copy_images?active=><CopyImageWall key={product.id} product={product} active={active}
-                disabled={dirty||saving||unknown||imageBusy} busy={imageBusy} onEdit={changeImages}/>:undefined}
-              onChange={listing_fields=>setFields(v=>({...v,title:preferredTitle(listing_fields.titles),listing_fields}))}/>
+                disabled={dirty||saving||unknown||imageBusy} busy={imageBusy} onEdit={changeImages}/>:undefined}/>
             {legacyDescriptionOversize&&<details className="listing-fields-note">
                <summary>历史描述过长 · 查看及处理（非刊登描述）</summary>
                <textarea readOnly rows={4} value={fields.description} aria-label="超长历史描述，只读"/>
                <p>请先复制需要保留的历史文本。清空仅修改本地工作稿，保存后才写入；正常历史描述不会显示或被删除。</p>
                <button type="button" disabled={saving||unknown||imageBusy} onClick={()=>{
-                 if(window.confirm("确认清空超长历史描述？正式多语言商品描述不受影响。"))setFields(v=>({...v,description:""}));
+                 if(window.confirm("确认清空超长历史描述？正式多语言商品描述不受影响。"))store.updateBase(v=>({...v,description:""}));
                }}>清空超长历史描述</button>
              </details>}
-             <label>内部整理备注<textarea rows={4} value={fields.notes} onChange={e=>setFields(v=>({...v,notes:e.target.value}))} disabled={saving||unknown||imageBusy}/><small>{count(fields.notes)} / 5000</small></label>
+             <label>内部整理备注<textarea rows={4} value={fields.notes} onChange={e=>store.updateBase(v=>({...v,notes:e.target.value}))} disabled={saving||unknown||imageBusy}/><small>{count(fields.notes)} / 5000</small></label>
             {validation && <p className="working-draft-error" role="alert">{validation}</p>}
             {status&&<p role="status" className="workspace-feedback">{status}</p>}
             {unknown&&<p role="alert">保存结果未知，请使用“重新加载”核实，勿重复提交。</p>}
