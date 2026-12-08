@@ -290,7 +290,7 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
       </section>
       {active && selected && <aside className="published-detail-wrap" ref={detailRef} aria-label="商品详情">
         <div className="published-detail-toolbar"><strong>商品详情</strong>
-          <div className="published-detail-actions"><CopyToOwnProductAction taskStore={copyTaskStore}
+          <div className="published-detail-actions"><CopyToOwnProductAction key={store+":"+site+":"+logistic+":"+selected.id} taskStore={copyTaskStore}
             selection={{store_id:store,site_id:site,logistic_type:logistic,item_id:selected.id}}
             sourceTitle={selected.title||selected.family_name||selected.id} storeLabel={storeLabel}
             disabled={!!copyDisabled} onOpenProduct={onOpenOwnProduct}/>
