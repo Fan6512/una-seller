@@ -82,6 +82,9 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
         setNotice("服务器已返回任务；已保留较新的任务状态，请以后台最新状态为准。");
       else if(result.state==="completed"&&result.product_id) setNotice("商品已独立保存到产品库，可以查看。");
       else if(result.state==="needs_review") setNotice("任务已暂停，等待核实；没有触发刊登。");
+      else if(result.state==="failed") setNotice("复制任务失败。请先核对产品库，再决定是否重新复制。");
+      else if(result.state==="cancelled") setNotice("复制任务已取消。");
+      else if(result.state==="completed") setNotice("任务已完成，但产品编号缺失；请刷新产品库核实。");
       else setNotice("已提交后台复制任务，关闭客户端不会中断服务器任务。");
       setConfirming(false);
     } catch(e) {
@@ -130,6 +133,8 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
         task?.error_code==="retry_exhausted"?"自动重试已达到上限，任务已暂停。":
         task?.error_code==="source_review"?"来源商品资料不足，任务已暂停等待核实。":
         "任务已暂停，当前没有可安全继续的操作。"} </span>}
+      {state==="failed"&&<span>{task?.error_code==="retry_exhausted"?"自动重试已达到上限。":
+        "复制任务未完成。请先核对产品库，确认没有入库结果后再重新复制。"}</span>}
       {pending&&<span>请求结果未确认。点击恢复会使用原请求编号，不会新建另一份复制任务。</span>}
       {stale&&<span>显示上次确认状态，等待后台重新读取。</span>}
       {state==="completed"&&!productId&&<span>入库状态已完成，但产品编号缺失；请刷新产品库核实。</span>}
