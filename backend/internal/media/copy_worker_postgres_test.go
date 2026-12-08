@@ -172,16 +172,20 @@ func TestCopyImageWorkerPostgres(t *testing.T) {
 	if err := w.finish(ctx, claim, first, "", false); err != nil {
 		t.Fatal(err)
 	}
-	check(6, "failed", "product_changed", 1)
+	check(6, "ready", "", 1)
 	seedCopyImageRef(t, ctx, tx, owner, product, 7)
+	w.download = func(context.Context, string) ([]byte, error) {
+		calls++
+		return data, nil
+	}
 	step()
-	check(7, "failed", "product_changed", 0)
-	if calls != 2 {
+	check(7, "ready", "", 1)
+	if calls != 3 {
 		t.Fatalf("unexpected source downloads: %d", calls)
 	}
 	var blocked bool
 	if err := tx.QueryRow(ctx, "SELECT publication_blocked FROM app.meli_copy_tasks WHERE product_id=$1::uuid", product).Scan(&blocked); err != nil || !blocked {
 		t.Fatalf("publication guard lost: %t %v", blocked, err)
 	}
-	t.Log("PASS: original dedup, finite retry, stale lease, crash recovery and product edit guard")
+	t.Log("PASS: original dedup, finite retry, stale lease, crash recovery and unrelated product revision tolerance")
 }

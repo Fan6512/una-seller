@@ -50,9 +50,17 @@ func titleOK(s string, max int) bool {
 	return textOK(s, max) && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
-func (c Copy) validate() error {
-	if !titleOK(c.FamilyName, 500) || !textOK(c.Description, 20000) {
+// ValidateEnglishCopy is the target-independent publication copy requirement.
+func ValidateEnglishCopy(title, description string) error {
+	if !titleOK(title, 500) || !textOK(description, 20000) {
 		return fmt.Errorf("English family name and description are required")
+	}
+	return nil
+}
+
+func (c Copy) validate() error {
+	if err := ValidateEnglishCopy(c.FamilyName, c.Description); err != nil {
+		return err
 	}
 	switch c.Mode {
 	case PlatformAuto:

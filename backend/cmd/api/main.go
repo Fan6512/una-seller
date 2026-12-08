@@ -333,7 +333,7 @@ func main() {
 	err = meliService.CheckCopyTaskSchema(check)
 	stopCheck()
 	if err != nil {
-		log.Fatal("copy tasks require migrations 0038/0039")
+		log.Fatal("copy tasks require migrations 0038/0039/0041")
 	}
 	workerCtx, stopWorker := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopWorker()
