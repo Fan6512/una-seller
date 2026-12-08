@@ -1301,6 +1301,11 @@ window.skuFixture={
       secondaryCount:row.querySelectorAll(".listing-sku-secondary-slots img").length,more:row.querySelector(".listing-sku-secondary-slots>span")?.textContent};
   },
   edit:async(i,amount)=>measure(()=>input(rowInput(i,"采购成本（¥）"),amount)),
+  restorePurchase:async(i)=>{
+    input(rowInput(i,"采购成本（¥）"),variants[i-1].purchase_cost_cny);
+    await frame();
+    return dirty;
+  },
   stock:async()=>{
     const open=await measure(()=>click("button","批量改库存"));
     const select=await measure(()=>click("button","全选 SKU"));
@@ -1536,6 +1541,9 @@ for(const production of [false,true])test(production?
       }
     }
     const before=await evaluate("window.skuFixture.state()");
+    await evaluate("window.skuFixture.edit(50,'21.25')");
+    assert.equal((await evaluate("window.skuFixture.state()")).dirty,true,"single SKU edit did not mark draft dirty");
+    assert.equal(await evaluate("window.skuFixture.restorePurchase(50)"),false,"restoring a SKU to its saved value must clear dirty state");
     const edit=[];
     for(const i of [1,50,100])edit.push({index:i,...await evaluate("window.skuFixture.edit("+i+",'21.25')")});
     const stock=await evaluate("window.skuFixture.stock()");
