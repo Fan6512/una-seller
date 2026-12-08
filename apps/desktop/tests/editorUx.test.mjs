@@ -521,3 +521,35 @@ test("copy task is not submitted when durable local request recovery cannot be s
     else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
   }
 });
+
+test("copy task retries a failed status persistence write on the next identical poll",()=>{
+  const previous=globalThis.window;
+  const values=new Map();
+  let failWrites=0;
+  Object.defineProperty(globalThis,"window",{configurable:true,value:{localStorage:{
+    getItem:key=>values.get(key)??null,
+    setItem:(key,value)=>{if(failWrites>0){failWrites--;throw new Error("storage temporarily unavailable");}values.set(key,value);},
+  }}});
+  try {
+    const selection={store_id:"store-a",site_id:"MLM",logistic_type:"remote",item_id:"MLM123"};
+    const store=createCopyTaskStore("account-a");
+    const begun=store.begin(selection,"Example");
+    assert.equal(begun.persisted,true);
+    const key=[...values.keys()][0];
+    const status={id:"task-persist",state:"running",product_id:null,publication_blocked:true,
+      image_count:2,pending_images:2,ready_images:0,failed_images:0,unresolved_images:0,
+      review_count:0,updated_at:"2026-12-08T04:00:00Z"};
+    failWrites=1;
+    assert.equal(store.observe(status,begun.entry.request_id),false);
+    assert.equal(JSON.parse(values.get(key))[0].task_id,undefined);
+    assert.equal(store.getEntries()[0].task_id,"task-persist");
+    assert.equal(store.observe(status,begun.entry.request_id),true);
+    assert.equal(JSON.parse(values.get(key))[0].task_id,"task-persist");
+    const restarted=createCopyTaskStore("account-a");
+    assert.equal(restarted.getEntries()[0].task_id,"task-persist");
+    assert.equal(restarted.getEntries()[0].state,"running");
+  } finally {
+    if(previous===undefined)delete globalThis.window;
+    else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
+  }
+});
