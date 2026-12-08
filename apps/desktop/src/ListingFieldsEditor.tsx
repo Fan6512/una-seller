@@ -527,9 +527,12 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
         </label>)}
       </div>}
       {variants.length>0&&<div className="listing-sku-column-actions" aria-label="SKU 列操作">
-        <button type="button" disabled={disabled} onClick={()=>openBatch("sku")}>批量改编码</button>
-        <button type="button" disabled={disabled} onClick={()=>openBatch("stock")}>批量改库存</button>
-        <button type="button" disabled={disabled||variants.length<2||!variants.some(v=>v.image_urls.length>1)} onClick={()=>{closeBatch();beginReuse("bulk");}}>批量复用副图</button>
+        <div><span>SKU 编码</span><button type="button" disabled={disabled} onClick={()=>{setReuseMode(null);openBatch("sku");}}>批量改编码</button></div>
+        <div><span>来源价格</span></div>
+        <div><span>采购成本（¥）</span></div>
+        <div><span>目标净回款（USD）</span></div>
+        <div><span>可售库存</span><button type="button" disabled={disabled} onClick={()=>{setReuseMode(null);openBatch("stock");}}>批量改库存</button></div>
+        <div><span>图片</span><button type="button" disabled={disabled||variants.length<2||!variants.some(v=>v.image_urls.length>1)} onClick={()=>{closeBatch();setVariantImageIndex(null);beginReuse("bulk");}}>批量复用副图</button></div>
       </div>}
       {batch&&<section className="listing-sku-batch" aria-label={batch.kind==="sku"?"批量改编码":"批量改库存"}>
         <strong>{batch.kind==="sku"?"批量改编码":"批量改库存"}</strong>

@@ -503,6 +503,15 @@ try {
   await click("button","全选 SKU");
   await click("button","应用批量修改");
   assert(editor.variants[0].seller_sku==="SKU-1"&&editor.variants[1].seller_sku==="SKU-2","batch sequence failed");
+  await click("button","批量改库存");
+  await click("button","全选 SKU");
+  const oldBatchRows=editor.variants;
+  flushSync(()=>setEditorValue({...editor,variants:oldBatchRows.map(v=>({...v}))}));
+  assert((await loaded("button","应用批量修改")).disabled,"stale batch remained actionable");
+  await loaded('[role="status"]',"SKU 已变化");
+  await click("button","取消批量修改");
+  assert(editor.variants[0].available_quantity===0&&editor.variants[1].available_quantity===99,"stale batch changed data");
+  assert(document.querySelectorAll(".listing-sku-main-slot").length===2,"missing per-SKU main slots");
   input(document.querySelector('input[aria-label="变体 1 目标净回款（USD）"]'),"8.1234");
   assert(editor.variants[0].pricing.mode==="manual" && editor.variants[1].pricing.mode==="auto","SKU mode was not independent");
   const restoreSKU=[...document.querySelectorAll("button")].filter(n=>n.textContent==="恢复此 SKU 自动计算")[0];

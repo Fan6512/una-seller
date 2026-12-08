@@ -612,8 +612,10 @@ button.listing-variant-preview-row:focus-visible {
 .source-material-points { margin:0; padding-inline-start:20px; display:grid; gap:6px; }
 
 /* DS-06C: compact SKU fields, responsive to the actual workbench pane. */
-.listing-sku-column-actions,.listing-sku-batch-actions {display:flex;align-items:center;flex-wrap:wrap;gap:8px;}
-.listing-sku-column-actions {margin:8px 0;}
+.listing-sku-batch-actions {display:flex;align-items:center;flex-wrap:wrap;gap:8px;}
+.listing-sku-column-actions {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,120px),1fr));gap:8px;margin:8px 0;padding:8px 12px;border-bottom:1px solid var(--ui-outline);font-size:12px;color:var(--ui-muted);}
+.listing-sku-column-actions>div {display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0;}
+.listing-sku-column-actions button {font-size:11px;}
 .listing-sku-batch {display:grid;gap:8px;margin:8px 0;padding:12px;border:1px solid var(--ui-outline);border-radius:10px;min-width:0;}
 .listing-sku-batch label {display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0;}
 .listing-sku-batch input:not([type=checkbox]),.listing-sku-batch select {min-width:0;max-width:100%;padding:6px;border:1px solid var(--ui-control-border);border-radius:var(--ui-radius-control);background:var(--ui-surface);color:var(--ui-text);}
