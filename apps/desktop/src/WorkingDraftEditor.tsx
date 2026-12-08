@@ -28,6 +28,19 @@ function sameDraftValue(a:unknown,b:unknown):boolean {
   return true;
 }
 
+function sameListingFieldsExceptVariants(a:ListingFields,b:ListingFields):boolean {
+  const left={...a},right={...b};
+  delete left.variants;
+  delete right.variants;
+  return sameDraftValue(left,right);
+}
+function collectDirtyVariantIndexes(current:ListingFields["variants"],saved:ListingFields["variants"]):Set<number> {
+  const rows=current??[],baseline=saved??[],changed=new Set<number>();
+  for(let index=0;index<Math.max(rows.length,baseline.length);index++)
+    if(!sameDraftValue(rows[index]??null,baseline[index]??null))changed.add(index);
+  return changed;
+}
+
 export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDescription, sourceProduct, onDirtyChange, onRegisterSave, onRequestLeave, locked }: {
   collectionId: string; sourceTitle: string; sourceDescription: string | null;
   sourceProduct: ListingSource; locked: boolean; onDirtyChange?: (dirty: boolean) => void;
@@ -40,8 +53,9 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
   const fieldsRef=useRef(fields);
   const [saved, setSaved] = useState<DraftFields | null>(null);
   const [touched, setTouched] = useState(false);
-  const [dirty,setDirtyState]=useState(false);
+  const [dirtyState,setDirtyState]=useState(false);
   const dirtyRef=useRef(false);
+  const dirtyVariantIndexesRef=useRef<Set<number>>(new Set());
   const [revision, setRevision] = useState(0);
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const [reload, setReload] = useState(0);
@@ -65,7 +79,7 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
             listing_fields: initialListingFields(null,sourceProduct,sourceTitle) };
       fieldsRef.current=next;setFields(next);
       setSaved(draft ? next : null);
-      setTouched(false);dirtyRef.current=false;setDirtyState(false);
+      setTouched(false);dirtyVariantIndexesRef.current.clear();dirtyRef.current=false;setDirtyState(false);
       setRevision(draft?.revision ?? 0);
       setLoadState("ready");
     }).catch((e: unknown) => {
@@ -86,6 +100,30 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
   },[]);
   const isDraftDirty=useCallback((next:DraftFields)=>!saved||next.title!==saved.title||next.description!==saved.description||
     next.notes!==saved.notes||!sameDraftValue(next.listing_fields,saved.listing_fields),[saved]);
+  const isDraftDirtyWithoutVariants=useCallback((next:DraftFields)=>{
+    if(!saved)return true;
+    return next.title!==saved.title||next.description!==saved.description||next.notes!==saved.notes||
+      !sameListingFieldsExceptVariants(next.listing_fields,saved.listing_fields);
+  },[saved]);
+  const refreshDirtyVariantIndexes=useCallback((next:DraftFields)=>{
+    dirtyVariantIndexesRef.current=saved
+      ?collectDirtyVariantIndexes(next.listing_fields.variants,saved.listing_fields.variants)
+      :new Set<number>();
+  },[saved]);
+  const isDraftDirtyForVariant=useCallback((next:DraftFields,index:number)=>{
+    if(!saved)return true;
+    const rows=next.listing_fields.variants??[];
+    const baseline=saved.listing_fields.variants??[];
+    if(rows.length!==baseline.length||index<0||index>=rows.length||index>=baseline.length)
+      refreshDirtyVariantIndexes(next);
+    else if(sameDraftValue(rows[index]??null,baseline[index]??null))
+      dirtyVariantIndexesRef.current.delete(index);
+    else dirtyVariantIndexesRef.current.add(index);
+    return isDraftDirtyWithoutVariants(next)||dirtyVariantIndexesRef.current.size>0;
+  },[saved,refreshDirtyVariantIndexes,isDraftDirtyWithoutVariants]);
+  const isDraftDirtyIncremental=useCallback((next:DraftFields)=>
+    isDraftDirtyWithoutVariants(next)||dirtyVariantIndexesRef.current.size>0,
+    [isDraftDirtyWithoutVariants]);
   const dirty=dirtyRef.current||dirtyState;
   // Only edited text is unsaved: an untouched source copy is not an obstacle.
   useLayoutEffect(() => {
@@ -103,17 +141,20 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
 
   const change = (key: keyof DraftFields, value: string) => {
     const next={...fieldsRef.current,[key]:value};
-    fieldsRef.current=next;setFields(next);setTouched(true);setDirty(isDraftDirty(next));
+    fieldsRef.current=next;setFields(next);setTouched(true);setDirty(isDraftDirtyIncremental(next));
   };
-  const handleListingFieldsChange=useCallback((listing_fields:ListingFields,meta?:{deferParentRender?:boolean})=>{
+  const handleListingFieldsChange=useCallback((listing_fields:ListingFields,meta?:{deferParentRender?:boolean;variantIndex?:number})=>{
     const next={...fieldsRef.current,title:preferredTitle(listing_fields.titles),listing_fields};
     fieldsRef.current=next;setTouched(true);
+    const nextDirty=meta?.variantIndex!==undefined
+      ?isDraftDirtyForVariant(next,meta.variantIndex)
+      :(refreshDirtyVariantIndexes(next),isDraftDirty(next));
     if(meta?.deferParentRender){
-      setDirty(isDraftDirty(next));
+      setDirty(nextDirty);
       return;
     }
-    setFields(next);setDirty(isDraftDirty(next));
-  },[isDraftDirty,setDirty]);
+    setFields(next);setDirty(nextDirty);
+  },[isDraftDirty,setDirty,isDraftDirtyForVariant,refreshDirtyVariantIndexes]);
 
   const refreshDraft = () => {
     onRequestLeave(() => setReload(n => n + 1), touched && dirty);
@@ -148,6 +189,7 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
         listing_fields: initialListingFields(draft.listing_fields,sourceProduct,draft.title) };
       fieldsRef.current=next;setFields(next);
       setSaved(next);
+      dirtyVariantIndexesRef.current.clear();
       setTouched(false);setDirty(false);
       setRevision(draft.revision);
       task.finish("success", "工作稿已保存", "关闭窗口后可恢复");

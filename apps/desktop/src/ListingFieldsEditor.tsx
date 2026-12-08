@@ -142,7 +142,7 @@ const MemoVariantMainFields=memo(function MemoVariantMainFields({variant,index,d
     a.purchase_cost_cny===b.purchase_cost_cny&&a.target_net_proceeds_usd===b.target_net_proceeds_usd&&
     a.pricing===b.pricing&&a.available_quantity===b.available_quantity&&a.image_urls===b.image_urls;
 });
-type ChangeMeta={deferParentRender?:boolean};
+type ChangeMeta={deferParentRender?:boolean;variantIndex?:number};
 type Props={value:ListingFields;onChange:(next:ListingFields,meta?:ChangeMeta)=>void;disabled?:boolean;aiProduct?:AICopyProduct;aiSaved?:Partial<ListingFields>};
 function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:Props) {
   const feedback = useOperationFeedback();
@@ -287,7 +287,7 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
     const next={...current,variants:current.variants.map((v,i)=>i===index?{...v,...patch}:v)};
     latestDraft.current={...latest,value:next};
     pendingVariantDraft.current=deferParentRender;
-    latest.onChange(next,deferParentRender?{deferParentRender:true}:undefined);
+    latest.onChange(next,{variantIndex:index,deferParentRender});
   },[]);
   const commitVariantDraft=useCallback(()=>{
     if(!pendingVariantDraft.current)return;

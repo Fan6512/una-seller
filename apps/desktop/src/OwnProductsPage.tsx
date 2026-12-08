@@ -39,6 +39,19 @@ function sameDraftValue(a:unknown,b:unknown):boolean {
   return true;
 }
 
+function sameListingFieldsExceptVariants(a:ListingFields,b:ListingFields):boolean {
+  const left={...a},right={...b};
+  delete left.variants;
+  delete right.variants;
+  return sameDraftValue(left,right);
+}
+function collectDirtyVariantIndexes(current:ListingFields["variants"],saved:ListingFields["variants"]):Set<number> {
+  const rows=current??[],baseline=saved??[],changed=new Set<number>();
+  for(let index=0;index<Math.max(rows.length,baseline.length);index++)
+    if(!sameDraftValue(rows[index]??null,baseline[index]??null))changed.add(index);
+  return changed;
+}
+
 export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onRequestLeave }: {
   onDirtyChange?: (dirty:boolean)=>void; onRegisterSave: WorkbenchSaveRegistration; onRequestLeave: WorkbenchLeaveRequest;
 }) {
@@ -63,6 +76,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   const [dirty,setDirtyState]=useState(false);
   const fieldsRef=useRef<Editor>(BLANK);
   const dirtyRef=useRef(false);
+  const dirtyVariantIndexesRef=useRef<Set<number>>(new Set());
   const [saving,setSaving]=useState(false);
   const [status,setStatus]=useState("");
   const [unknown,setUnknown]=useState(false);
@@ -78,12 +92,41 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   },[]);
   const isDraftDirty=useCallback((next:Editor)=>Boolean(product)&&(next.title!==product.title||next.description!==product.description||next.notes!==product.notes||
     !savedListingFields.current||!sameDraftValue(next.listing_fields,savedListingFields.current)),[product]);
+  const isDraftDirtyWithoutVariants=useCallback((next:Editor)=>{
+    const saved=savedListingFields.current;
+    if(!product)return false;
+    if(!saved)return true;
+    return next.title!==product.title||next.description!==product.description||next.notes!==product.notes||
+      !sameListingFieldsExceptVariants(next.listing_fields,saved);
+  },[product]);
+  const refreshDirtyVariantIndexes=useCallback((next:Editor)=>{
+    const saved=savedListingFields.current;
+    dirtyVariantIndexesRef.current=saved
+      ?collectDirtyVariantIndexes(next.listing_fields.variants,saved.variants)
+      :new Set<number>();
+  },[]);
+  const isDraftDirtyForVariant=useCallback((next:Editor,index:number)=>{
+    if(!product)return false;
+    const saved=savedListingFields.current;
+    if(!saved)return true;
+    const rows=next.listing_fields.variants??[];
+    const baseline=saved.variants??[];
+    if(rows.length!==baseline.length||index<0||index>=rows.length||index>=baseline.length)
+      refreshDirtyVariantIndexes(next);
+    else if(sameDraftValue(rows[index]??null,baseline[index]??null))
+      dirtyVariantIndexesRef.current.delete(index);
+    else dirtyVariantIndexesRef.current.add(index);
+    return isDraftDirtyWithoutVariants(next)||dirtyVariantIndexesRef.current.size>0;
+  },[product,isDraftDirtyWithoutVariants,refreshDirtyVariantIndexes]);
+  const isDraftDirtyIncremental=useCallback((next:Editor)=>
+    isDraftDirtyWithoutVariants(next)||dirtyVariantIndexesRef.current.size>0,
+    [isDraftDirtyWithoutVariants]);
   const updateDraftFields=useCallback((update:(current:Editor)=>Editor)=>{
     const next=update(fieldsRef.current);
     fieldsRef.current=next;
     setFields(next);
-    setDirty(isDraftDirty(next));
-  },[isDraftDirty,setDirty]);
+    setDirty(isDraftDirtyIncremental(next));
+  },[isDraftDirtyIncremental,setDirty]);
   useLayoutEffect(()=>onDirtyChange?.(dirty),[dirty,onDirtyChange]);
   useLayoutEffect(()=>()=>onDirtyChange?.(false),[onDirtyChange]);
   useEffect(()=>{
@@ -118,12 +161,12 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   },[query,offset,reload,dateRange.createdFrom,dateRange.createdTo,sortOrder,invalidCustomRange]);
 
   useEffect(()=>{
-    if(!selected){savedListingFields.current=null;setProduct(null);fieldsRef.current=BLANK;setFields(BLANK);setDirty(false);setDetailError("");return;}
+    if(!selected){savedListingFields.current=null;dirtyVariantIndexesRef.current.clear();setProduct(null);fieldsRef.current=BLANK;setFields(BLANK);setDirty(false);setDetailError("");return;}
     const c=new AbortController();setDetailLoading(true);setDetailError("");setStatus("");setUnknown(false);
     void getOwnProduct(selected,c.signal).then(p=>{
       if(c.signal.aborted)return;
       const listingFields=initialListingFields(p.listing_fields,p,p.title);
-      savedListingFields.current=listingFields;
+      savedListingFields.current=listingFields;dirtyVariantIndexesRef.current.clear();
       const nextFields={title:p.title,description:p.description,notes:p.notes,listing_fields:listingFields};
       fieldsRef.current=nextFields;setFields(nextFields);setProduct(p);setDirty(false);
     }).catch(e=>{if(!c.signal.aborted){setDetailError(e instanceof Error?e.message:"详情读取失败");setProduct(null);}})
@@ -154,7 +197,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     try {
       const {product:next}=await updateOwnProduct(product.id,{...current,revision:product.revision},new AbortController().signal);
       const listingFields=initialListingFields(next.listing_fields,next,next.title);
-      savedListingFields.current=listingFields;
+      savedListingFields.current=listingFields;dirtyVariantIndexesRef.current.clear();
       const nextFields={title:next.title,description:next.description,notes:next.notes,listing_fields:listingFields};
       fieldsRef.current=nextFields;setFields(nextFields);setProduct(next);setDirty(false);
       // Product-library order is based on immutable created_at; editing must not move a card.
@@ -184,16 +227,19 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     : count(fields.notes) > 5000 ? "整理备注不能超过 5000 字符"
     : listingTextCount(fields.title) > 500 ? "商品标题不能超过 500 字符"
     : validateListingFields(fields.listing_fields, product?.listing_fields.titles);
-  const handleListingFieldsChange=useCallback((listing_fields:ListingFields,meta?:{deferParentRender?:boolean})=>{
+  const handleListingFieldsChange=useCallback((listing_fields:ListingFields,meta?:{deferParentRender?:boolean;variantIndex?:number})=>{
     const next={...fieldsRef.current,title:preferredTitle(listing_fields.titles),listing_fields};
     fieldsRef.current=next;
+    const nextDirty=meta?.variantIndex!==undefined
+      ?isDraftDirtyForVariant(next,meta.variantIndex)
+      :(refreshDirtyVariantIndexes(next),isDraftDirty(next));
     if(meta?.deferParentRender){
-      setDirty(isDraftDirty(next));
+      setDirty(nextDirty);
       return;
     }
     setFields(next);
-    setDirty(isDraftDirty(next));
-  },[isDraftDirty,setDirty]);
+    setDirty(nextDirty);
+  },[isDraftDirty,setDirty,isDraftDirtyForVariant,refreshDirtyVariantIndexes]);
   const aiProduct=useMemo(()=>product?{own_product_id:product.id,expected_revision:product.revision}:undefined,[product]);
   return <>
     <WorkbenchViewControls view={split.view} onChange={split.setView} detailAvailable={selected!==null&&!listError} />

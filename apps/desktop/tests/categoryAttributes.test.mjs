@@ -1257,6 +1257,7 @@ let dirty=false;
 const feedback=createFeedback(()=>{});
 const root=createRoot(document.querySelector("main"));
 let commits=[];
+let typingStarted=0,typingSelector="",typingInputEvents=[],typingListener=null;
 flushSync(()=>root.render(React.createElement(React.Profiler,{id:"product-box",onRender:(id,phase,actualDuration,baseDuration)=>commits.push({phase,actualDuration,baseDuration})},React.createElement(OperationFeedbackContext.Provider,{value:feedback},
   React.createElement(OwnProductsPage,{onDirtyChange:v=>{dirty=v;},onRegisterSave:()=>{},onRequestLeave:(action,isDirty)=>{if(isDirty)throw Error("unexpected dirty navigation");action();}})))));
 const q=s=>document.querySelector(s);
@@ -1327,8 +1328,10 @@ window.skuFixture={
   },
   edit:async(i,amount)=>measure(()=>input(rowInput(i,"采购成本（¥）"),amount)),
   restorePurchase:async(i)=>{
-    input(rowInput(i,"采购成本（¥）"),variants[i-1].purchase_cost_cny);
-    await frame();
+    const selector=rowInput(i,"采购成本（¥）");
+    const target=String(variants[i-1].purchase_cost_cny??"");
+    await typeText(selector,target);
+    check(q(selector).value===target,"restored purchase cost input value mismatch");
     return dirty;
   },
   stock:async()=>{
@@ -1366,12 +1369,31 @@ window.skuFixture={
     return {open,select,preview,apply};
   },
   benchmarkTrial:async(amount)=>window.skuFixture.benchmarkStock(amount),
-  benchmarkSingleRowTyping:async()=>{
-    const index=Math.max(1,Math.ceil(size/2));
-    const selector=rowInput(index,"采购成本（¥）");
-    const next=q(selector).value==="22.25"?"23.25":"22.25";
-    const result=await typeText(selector,next);
-    check(q(selector).value===next,"multi-key SKU typing did not survive blur");
+  typingTarget:()=>{
+    const selector=rowInput(Math.max(1,Math.ceil(size/2)),"采购成本（¥）");
+    return {selector,next:q(selector).value==="22.25"?"23.25":"22.25"};
+  },
+  prepareTyping:selector=>{
+    const el=q(selector);check(el&&!el.disabled,"missing CDP typing target "+selector);
+    if(typingListener)el.removeEventListener("input",typingListener);
+    typingSelector=selector;typingStarted=performance.now();typingInputEvents=[];
+    typingListener=event=>typingInputEvents.push({inputType:event.inputType??"",data:event.data??null});
+    el.addEventListener("input",typingListener);
+    commits=[];el.focus();el.select();
+    return true;
+  },
+  finishTyping:async(value,keyMs)=>{
+    const el=q(typingSelector);check(el&&el.value===value,"CDP multi-key SKU typing did not survive");
+    await frame();
+    const renders=commits.slice();
+    const result={commitMs:keyMs.reduce((sum,n)=>sum+n,0),frameMs:performance.now()-typingStarted,
+      reactCommits:renders.length,reactMs:import.meta.env.PROD?null:renders.reduce((sum,r)=>sum+r.actualDuration,0),
+      keyMs,inputEvents:typingInputEvents.slice()};
+    check(result.inputEvents.length===value.length+1,"unexpected native input event count "+result.inputEvents.length);
+    check(result.inputEvents[0].inputType==="deleteContentBackward","clear action was not a real Backspace input event");
+    el.removeEventListener("input",typingListener);typingListener=null;
+    el.blur();await frame();
+    check(el.value===value,"SKU text changed on blur before commit");
     return result;
   },
   benchmarkSingleRowEdit:async()=>{
@@ -1553,6 +1575,30 @@ for(const production of [false,true])test(production?
       if(res.exceptionDetails)throw new Error(JSON.stringify(res.exceptionDetails));
       return res.result?.value;
     };
+    const benchmarkSingleRowTyping=async()=>{
+      const target=await evaluate("window.skuFixture.typingTarget()");
+      await evaluate("window.skuFixture.prepareTyping("+JSON.stringify(target.selector)+")");
+      const keyMs=[];
+      const send=async(action)=>{
+        const before=await evaluate("performance.now()");
+        if(action==="backspace"){
+          await call("Input.dispatchKeyEvent",{type:"keyDown",key:"Backspace",code:"Backspace",windowsVirtualKeyCode:8});
+          await call("Input.dispatchKeyEvent",{type:"keyUp",key:"Backspace",code:"Backspace",windowsVirtualKeyCode:8});
+        }else{
+          await call("Input.insertText",{text:action});
+        }
+        const after=await evaluate("performance.now()");
+        keyMs.push(after-before);
+        return await evaluate("document.querySelector("+JSON.stringify(target.selector)+").value");
+      };
+      assert.equal(await send("backspace"),"","CDP Backspace did not clear selected SKU input");
+      let expected="";
+      for(const char of target.next){
+        expected+=char;
+        assert.equal(await send(char),expected,"CDP insertText did not preserve typed SKU input");
+      }
+      return evaluate("window.skuFixture.finishTyping("+JSON.stringify(target.next)+","+JSON.stringify(keyMs)+")");
+    };
 
     await call("Runtime.enable");await call("Page.enable");await call("Performance.enable");
     await call("Fetch.enable",{patterns:[{urlPattern:"https://ds06c-fixture.invalid/*",requestStage:"Request"}]});
@@ -1579,9 +1625,12 @@ for(const production of [false,true])test(production?
       }
     }
     const before=await evaluate("window.skuFixture.state()");
+    assert.equal(before.dirty,false,"product fixture must start clean");
     await evaluate("window.skuFixture.edit(50,'21.25')");
     assert.equal((await evaluate("window.skuFixture.state()")).dirty,true,"single SKU edit did not mark draft dirty");
-    assert.equal(await evaluate("window.skuFixture.restorePurchase(50)"),false,"restoring a SKU to its saved value must clear dirty state");
+    await evaluate("window.skuFixture.edit(49,'21.25')");
+    assert.equal(await evaluate("window.skuFixture.restorePurchase(50)"),true,"restoring one SKU must retain another dirty SKU");
+    assert.equal(await evaluate("window.skuFixture.restorePurchase(49)"),false,"restoring the final dirty SKU must clear dirty state");
     const edit=[];
     for(const i of [1,50,100])edit.push({index:i,...await evaluate("window.skuFixture.edit("+i+",'21.25')")});
     const stock=await evaluate("window.skuFixture.stock()");
@@ -1638,13 +1687,13 @@ for(const production of [false,true])test(production?
         const geometry=await evaluate("window.skuFixture.layout(1000,70)");
         assert.equal(geometry.overflowCount,0);
         // Warm every measured path once; warm-up is excluded from all statistics.
-        await evaluate("window.skuFixture.benchmarkSingleRowTyping()");
+        await benchmarkSingleRowTyping();
         await evaluate("window.skuFixture.benchmarkTrial(36)");
         await evaluate("window.skuFixture.benchmarkSequencePreview('WARM-')");
         await evaluate("window.skuFixture.benchmarkSingleRowEdit()");
         await evaluate("window.skuFixture.benchmarkSpecSearch()");
         for(let i=0;i<count;i++){
-          const singleRowTyping=await evaluate("window.skuFixture.benchmarkSingleRowTyping()");
+          const singleRowTyping=await benchmarkSingleRowTyping();
           const trial=await evaluate("window.skuFixture.benchmarkTrial("+(i%2===0?37:38)+")");
           const sequencePreview=await evaluate("window.skuFixture.benchmarkSequencePreview('SEQ-')");
           const singleRowEdit=await evaluate("window.skuFixture.benchmarkSingleRowEdit()");
