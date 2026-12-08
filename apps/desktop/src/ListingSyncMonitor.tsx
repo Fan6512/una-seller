@@ -185,7 +185,8 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
            new Set(response.items.map(task=>task.id)).size!==response.items.length)
           throw new Error("invalid listing task snapshot");
         const copyEntries=(copyTaskStore?.getEntries()??[]).filter(entry=>entry.task_id&&
-          (entry.state===undefined||copyTaskActive(entry.state)));
+          (entry.state===undefined||copyTaskActive(entry.state)||
+            entry.state==="completed"&&(entry.last_status?.pending_images??0)>0));
         const copyBatch=copyEntries.length<=4?copyEntries:Array.from({length:4},(_,i)=>copyEntries[(copyPollOffset+i)%copyEntries.length]!);
         if(copyEntries.length>4)copyPollOffset=(copyPollOffset+copyBatch.length)%copyEntries.length;
         const copyIncomplete:string[]=[];
@@ -243,7 +244,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           const copy=entry.last_status;
           if(!entry.task_id||!copy)continue;
           const label=entry.source_title||("刊登 "+entry.item_id);
-          const active=copyTaskActive(copy.state)||copy.state==="needs_review";
+          const copyActive=copyTaskActive(copy.state)||copy.state==="needs_review";
           const attention=copy.state==="needs_review"||copy.state==="failed";
           const counts=copyTaskObservation(copy).imageCounts;
           const imageSummary=counts
@@ -253,7 +254,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
             ? copyErrorLabel(copy.error_code??"")
             : imageSummary;
           observations.push({
-            id:"copy:"+copy.id,members:[copy.id],expectedMembers:1,active,attention,label:"商品复制 · "+label,
+            id:"copy:"+copy.id,members:[copy.id],expectedMembers:1,active:copyActive,attention,label:"商品复制 · "+label,
             attentionDescription:detail,
             terminal:copy.state==="completed"
               ? {kind:"success",title:"商品已复制到产品库",description:label+" · 独立副本已入库，尚未刊登"}
@@ -261,7 +262,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
                 ? {kind:"error",title:"商品复制失败",description:label+" · "+detail}
                 : {kind:"info",title:"商品复制已取消",description:label},
           });
-          if(active) islandTasks.push({
+          if(copyActive) islandTasks.push({
             id:"copy:"+copy.id,title:"商品复制 · "+label,
             description:copyStateLabel(copy)+" · "+imageSummary,
             progress:null,status:attention?"attention":copy.state==="running"?"running":copy.state==="retry_wait"?"retry_wait":"queued",
@@ -269,6 +270,24 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
               {id:copy.id+":images",label:"图片资产",status:counts?counts.ready+"/"+counts.total+" 已就绪":copy.product_id?"待核实":"待生成",
                 description:imageSummary,progress:null}],
           });
+          if(copy.state==="completed"&&copy.product_id) {
+            const imagePending=copy.pending_images>0;
+            const imageAttention=!imagePending&&(copy.failed_images>0||copy.unresolved_images>0);
+            const imageDetail=counts?imageSummary:"图片状态待核实";
+            observations.push({
+              id:"copy-images:"+copy.id,members:[copy.id+":images"],expectedMembers:1,active:imagePending,
+              attention:false,label:"图片处理 · "+label,attentionDescription:imageDetail,
+              terminal:imageAttention
+                ? {kind:"warning",title:"商品图片处理结束，需要检查",description:label+" · "+imageDetail}
+                : {kind:"success",title:"商品图片处理完成",description:label+" · "+imageDetail},
+            });
+            if(imagePending) islandTasks.push({
+              id:"copy-images:"+copy.id,title:"图片处理 · "+label,description:imageSummary,
+              progress:null,status:"running",
+              scopes:[{id:copy.id+":images",label:"图片资产",status:counts?counts.ready+"/"+counts.total+" 已就绪":"待核实",
+                description:imageSummary,progress:null}],
+            });
+          }
         }
         const notices = tracker.reconcile(observations);
         taskStore.publish(islandTasks, [...tracker.incompleteIds(),...copyIncomplete]);
@@ -285,7 +304,8 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         feedback.flushNotices();
         const activeListing=islandTasks.some(task=>!task.id.startsWith("copy:"));
         const activeCopy=copyEntries.some(entry=>entry.task_id&&(entry.state===undefined||copyTaskActive(entry.state)))&&copyIncomplete.length===0;
-        timer = setTimeout(poll, activeListing||activeCopy ? 2_000 : 5_000);
+        const pendingImages=copyEntries.some(entry=>entry.state==="completed"&&(entry.last_status?.pending_images??0)>0)&&copyIncomplete.length===0;
+        timer = setTimeout(poll, activeListing||activeCopy ? 2_000 : pendingImages ? 10_000 : 5_000);
       } catch {
         if (!stopped && !controller?.signal.aborted) {
           for(const entry of copyTaskStore?.getEntries()??[])
