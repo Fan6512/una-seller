@@ -149,6 +149,26 @@ const isDecimal=(v:string,max:number,integer:boolean)=>v===""||
   (new RegExp(integer?"^[0-9]+$":"^[0-9]+(?:\\.[0-9]+)?$").test(v)&&
     Number(v)>0&&Number(v)<=max);
 const validQuantity=(n:number|null|undefined)=>n==null||(Number.isInteger(n)&&n>=0&&n<=2147483647);
+// Variant objects are immutable draft snapshots. Reuse validation for unchanged rows
+// so editing one SKU does not re-run every regex and nested attribute check.
+const variantValidityCache=new WeakMap<ListingVariant,boolean>();
+function isValidVariant(x:ListingVariant):boolean {
+  const cached=variantValidityCache.get(x);
+  if(cached!==undefined)return cached;
+  const categoryAttributes=x.category_attributes??[];
+  const attributeKeys=Object.keys(x.attributes);
+  const valid=isMoney(x.price)&&isMoney(x.purchase_cost_cny??"")&&isMoney(x.target_net_proceeds_usd??"")&&
+    Array.from(x.seller_sku).length<=120&&(x.currency===""||/^[A-Z]{3}$/.test(x.currency))&&
+    (attributeKeys.length>0||categoryAttributes.some(a=>a.value.trim()))&&attributeKeys.length<=12&&
+    Object.entries(x.attributes).every(([k,val])=>Boolean(k)&&Boolean(val)&&Array.from(k).length<=80&&Array.from(val).length<=200)&&
+    categoryAttributes.length<=12&&categoryAttributes.every(a=>/^CBT[0-9]{1,15}$/.test(a.category_id)&&
+      /^[A-Z][A-Z0-9_]{0,79}$/.test(a.id)&&Array.from(a.value).length<=500&&(a.value_id?.length??0)<=80&&
+      (a.unit_id?.length??0)<=80&&(!Boolean(a.value_id)||Boolean(a.value.trim())))&&
+    new Set(categoryAttributes.map(a=>a.category_id+":"+a.id)).size===categoryAttributes.length&&
+    x.image_urls.length<=30&&x.image_urls.every(url=>/^https:\/\/[^\s]+$/i.test(url)&&url.length<=2000);
+  variantValidityCache.set(x,valid);
+  return valid;
+}
 export function validateListingFields(v:ListingFields, previousTitles?: LocalizedTitles):string {
   if(!validQuantity(v.available_quantity)||v.variants?.some(x=>!validQuantity(x.available_quantity)))return "库存请输入非负整数，未填写与零库存不同";
   if(Object.values(v.titles).some(t=>listingTextCount(t)>500))return "单个语言标题不能超过 500 字符";
@@ -175,17 +195,7 @@ export function validateListingFields(v:ListingFields, previousTitles?: Localize
   if(v.images&&v.images.some(i=>!/^https:\/\/[^\s]+$/i.test(i.url)||i.url.length>2000))return "图片 URL 必须为有效 HTTPS 地址";
   if(v.images&&v.images.length>60)return "图片不能超过 60 张";
   if(v.variants&&v.variants.length>100)return "规格不能超过 100 项";
-  if(v.variants?.some(x=>!isMoney(x.price)||!isMoney(x.purchase_cost_cny??"")||!isMoney(x.target_net_proceeds_usd??"")||Array.from(x.seller_sku).length>120||
-    (x.currency!==""&&!/^[A-Z]{3}$/.test(x.currency))||
-    (Object.keys(x.attributes).length===0&&!(x.category_attributes??[]).some(a=>a.value.trim()))||
-    Object.keys(x.attributes).length>12||
-    Object.entries(x.attributes).some(([k,val])=>!k||!val||Array.from(k).length>80||Array.from(val).length>200)||
-    (x.category_attributes?.length??0)>12||
-    (x.category_attributes??[]).some(a=>!/^CBT[0-9]{1,15}$/.test(a.category_id)||!/^[A-Z][A-Z0-9_]{0,79}$/.test(a.id)||
-      Array.from(a.value).length>500||(a.value_id?.length??0)>80||(a.unit_id?.length??0)>80||
-      (Boolean(a.value_id)&&!a.value.trim()))||
-    new Set((x.category_attributes??[]).map(a=>a.category_id+":"+a.id)).size!==(x.category_attributes?.length??0)||
-    x.image_urls.length>30||x.image_urls.some(url=>!/^https:\/\/[^\s]+$/i.test(url)||url.length>2000))) {
+  if(v.variants?.some(x=>!isValidVariant(x))) {
     return "变体价格、币种（3 位大写字母）、SKU、属性或图片 URL 不符合要求";
   }
   if(v.bullet_points.length>20||v.bullet_points.some(x=>listingTextCount(x)>500||!isPlainListingText(x)))return "商品卖点最多 20 条，每条 500 字符，必须是纯文本";
