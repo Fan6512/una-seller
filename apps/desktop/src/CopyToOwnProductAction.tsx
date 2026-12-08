@@ -2,6 +2,7 @@ import { useRef, useState, useSyncExternalStore } from "react";
 import { cancelCopyTask, getCopyTask, startCopyTask, StoreRequestError } from "./stores";
 import { copyTaskPayload, copyTaskObservation, type CopyTaskSelection, type CopyTaskStatus } from "./copyTaskModel";
 import { Dialog } from "./uiInteractions";
+import { authLifetime } from "./auth";
 import type { CopyTaskStore } from "./copyTaskStore";
 
 type Props = {
@@ -60,6 +61,8 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
   async function submit(reuse?:typeof entry) {
     if(busyRef.current)return;
     let current=reuse;
+    let createdNow=false;
+    const lifetime=authLifetime();
     if(!current) {
       try {
         const created=taskStore.begin(selection,sourceTitle);
@@ -68,6 +71,7 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
           return;
         }
         current=created.entry;
+        createdNow=created.created;
       } catch(e) {
         setError(errorMessage(e));
         return;
@@ -75,11 +79,14 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
     }
     busyRef.current=true;setBusy(true);setError("");setNotice("");
     try {
-      const {result,persisted}=await taskStore.requestStatus(current.request_id,()=>current!.task_id
-        ? getCopyTask(current!.task_id,AbortSignal.timeout(8_000))
-        : startCopyTask(copyTaskPayload(current!),AbortSignal.timeout(12_000)));
+      const {result,persisted}=await taskStore.requestStatus(current.request_id,()=>{
+        lifetime.throwIfAborted();
+        return current!.task_id
+          ? getCopyTask(current!.task_id,AbortSignal.any([lifetime,AbortSignal.timeout(8_000)]))
+          : startCopyTask(copyTaskPayload(current!),AbortSignal.any([lifetime,AbortSignal.timeout(12_000)]));
+      });
       const latest=taskStore.getEntries().find(item=>item.request_id===current!.request_id);
-      if(!persisted&&latest?.last_status?.updated_at===result.updated_at)
+      if(!persisted&&JSON.stringify(latest?.last_status)===JSON.stringify(result))
         setNotice("服务器已返回任务，但本机恢复记录未能写入。请勿关闭后依赖自动恢复。");
       else if(!persisted)
         setNotice("服务器已返回任务；已保留较新的任务状态，请以后台最新状态为准。");
@@ -93,7 +100,7 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
     } catch(e) {
       // Only a first, definitively rejected POST may discard its recovery key.
       // Never erase an ambiguous earlier request or a known task on readback failure.
-      if(!reuse&&!current.task_id&&e instanceof StoreRequestError &&
+      if(createdNow&&!current.task_id&&e instanceof StoreRequestError &&
         (e.code==="product copy disabled"||e.code==="invalid copy selection"))
         taskStore.removeRequest(current.request_id);
       setError(errorMessage(e));
@@ -102,13 +109,15 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
 
   async function cancel() {
     if(!entry?.task_id||!active||busyRef.current)return;
+    const lifetime=authLifetime();
     busyRef.current=true;setBusy(true);setError("");setNotice("");
     try {
       const {result,persisted}=await taskStore.requestStatus(entry.request_id,async()=>{
-        try {return await cancelCopyTask(entry.task_id!,AbortSignal.timeout(8_000));}
+        lifetime.throwIfAborted();
+        try {return await cancelCopyTask(entry.task_id!,AbortSignal.any([lifetime,AbortSignal.timeout(8_000)]));}
         catch(e) {
           if(e instanceof StoreRequestError&&e.status===409)
-            return getCopyTask(entry.task_id!,AbortSignal.timeout(8_000));
+            return getCopyTask(entry.task_id!,AbortSignal.any([lifetime,AbortSignal.timeout(8_000)]));
           throw e;
         }
       });
