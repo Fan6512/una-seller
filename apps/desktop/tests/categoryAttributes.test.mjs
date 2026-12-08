@@ -903,46 +903,48 @@ try {
   const assetSelect=document.querySelector('[aria-label="选择已有图片资产"]');
   assert(assetSelect&&[...assetSelect.options].some(o=>o.value===assetB)&&![...assetSelect.options].some(o=>o.value===assetA),
     "asset picker exposed already occupied same-group asset");
-  const managedNotes=[...document.querySelectorAll("label")].find(n=>n.textContent.includes("内部整理备注")).querySelector("textarea");
-  input(managedNotes,"unsaved notes");
+  const managedNotes=()=>[...document.querySelectorAll("label")].find(n=>n.textContent.includes("内部整理备注"))?.querySelector("textarea");
+  input(managedNotes(),"unsaved notes");
   assert(retryButton().disabled,"dirty ordinary draft did not block image write");
   flushSync(()=>retryButton().click());
   assert(imageWrites.length===0,"disabled image action wrote");
-  input(managedNotes,managedRecord.notes);
+  input(managedNotes(),managedRecord.notes);
   await waitFor(()=>retryButton()&&!retryButton().disabled,"clean draft");
   const beforeReject=detailReads;
   await click("button","重试此图");
   await loaded('[role="alert"]',"该图片已重试");
   await waitFor(()=>retryButton()&&!retryButton().disabled,"400 unlocked editor");
-  assert(imageWrites.length===1&&detailReads===beforeReject&&!managedNotes.disabled&&!document.body.textContent.includes("图片编辑结果待核实"),
+  assert(imageWrites.length===1&&detailReads===beforeReject&&!managedNotes()?.disabled&&!document.body.textContent.includes("图片编辑结果待核实"),
     "400 incorrectly entered unknown or performed readback");
   imageMode="conflict";
   await click("button","重试此图");
   await loaded('[role="alert"]',"商品版本已变化");
   await waitFor(()=>!retryButton(),"conflict stale slots blocked");
-  assert(!managedNotes.disabled&&!document.body.textContent.includes("图片编辑结果待核实"),"409 locked ordinary draft as unknown");
+  assert(!managedNotes()?.disabled&&!document.body.textContent.includes("图片编辑结果待核实"),"409 locked ordinary draft as unknown");
   await click(".detail-toolbar button","重新加载");
+  await loaded(".workbench-save-bar","保存产品");
+  await click('[role="tab"]',"图片管理");
   await waitFor(()=>retryButton()&&!retryButton().disabled,"reload after conflict");
   imageMode="success";
   const beforeSuccess=detailReads;
   await click("button","重试此图");
+  await waitFor(()=>typeof resolveImageWrite==="function","PUT pending");
   assert(imageWrites.at(-1).expected_revision===8&&imageWrites.at(-1).action==="retry"&&imageWrites.at(-1).position===1,
     "retry used stale CAS or wrong coordinate");
-  await waitFor(()=>typeof resolveImageWrite==="function","PUT pending");
-  assert(retryButton().disabled&&managedNotes.disabled,"in-flight image write did not block both editors");
+  assert(retryButton().disabled&&managedNotes()?.disabled,"in-flight image write did not block both editors");
   flushSync(()=>retryButton().click());
   assert(imageWrites.length===3,"in-flight action submitted twice");
   resolveImageWrite();
-  await waitFor(()=>!managedNotes.disabled&&!retryButton()&&detailReads>beforeSuccess,"verified successful readback");
+  await waitFor(()=>managedNotes()&&!managedNotes().disabled&&!retryButton()&&detailReads>beforeSuccess,"verified successful readback");
   assert(staleMarks.length===3&&staleMarks.every(id=>id==="managed-task"),"image write did not refresh exact task");
   imageMode="mismatch";
-  const remove=document.querySelector('[aria-label="删除第 1 张图片"]');
-  await waitFor(()=>remove&&!remove.disabled,"post-save gallery available");
-  flushSync(()=>remove.click());
+  const remove=()=>document.querySelector('[aria-label="删除第 1 张图片"]');
+  await waitFor(()=>remove()&&!remove().disabled,"post-save gallery available");
+  flushSync(()=>remove().click());
   await loaded('[role="alert"]',"图片编辑结果待核实");
-  assert(imageWrites.at(-1).expected_revision===9&&managedNotes.disabled,"readback revision mismatch did not lock editor");
+  assert(imageWrites.at(-1).expected_revision===9&&managedNotes()?.disabled,"readback revision mismatch did not lock editor");
   await click(".detail-toolbar button","重新加载");
-  await waitFor(()=>!managedNotes.disabled,"explicit reload clears unknown");
+  await waitFor(()=>managedNotes()&&!managedNotes().disabled,"explicit reload clears unknown");
   assert(imageReads>=4&&imageWrites.length===4,"managed write/read sequence was not exercised");
   window.fetch=beforeManagedFetch;
 
