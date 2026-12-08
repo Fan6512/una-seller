@@ -1444,10 +1444,10 @@ test("WB-06D single listing copy binds the selected source, durable task and pro
   const listingCss=read("src/publishedListings.css");
   assert.match(view,/item_id:selected\.id/);
   assert.match(view,/taskStore=\{copyTaskStore\}/);
-  assert.match(view,/onOpenProduct=\{onOpenOwnProduct\}/);
+  assert.match(view,/onOpenProduct=\{id=>onOpenOwnProduct\(id,allowDiscard\)\}/);
   assert.match(action,/taskStore\.begin\(selection,sourceTitle\)/);
-  assert.match(action,/startCopyTask\(copyTaskPayload\(current\),AbortSignal\.timeout\(12_000\)\)/);
-  assert.match(action,/taskStore\.observe\(result,current\.request_id\)/);
+  assert.match(action,/startCopyTask\(copyTaskPayload\(current!\),AbortSignal\.timeout\(12_000\)\)/);
+  assert.match(action,/taskStore\.requestStatus\(current\.request_id/);
   assert.match(action,/onOpenProduct\(productId\)/);
   assert.match(app,/setSection\("collections"\);setWorkspaceTab\("products"\);setInitialOwnProductId\(id\)/);
   assert.match(products,/initialSelectedId/);
