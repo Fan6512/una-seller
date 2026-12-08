@@ -1653,7 +1653,7 @@ for(const production of [false,true])test(production?
       return;
     }
     const devObservations=[];
-    for(const size of [10,20,50,100])for(const action of ["open","select","preview","apply","sequencePreview","specSearch"]){
+    for(const size of [10,20,50,100])for(const action of ["open","select","preview","apply","sequencePreview","singleRowEdit","specSearch"]){
       const b=action==="specSearch"?paired[size].specSearch.baseline:paired[size].baseline[action];
       const o=action==="specSearch"?paired[size].specSearch.optimized:paired[size].optimized[action];
       for(const metric of ["commitMs","reactMs"]){
