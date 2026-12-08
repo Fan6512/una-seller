@@ -26,7 +26,6 @@ function validStatus(value: unknown): value is CopyTaskStatus {
   return typeof v.id === "string" && !!v.id &&
     states.includes(v.state) &&
     (v.product_id === null || typeof v.product_id === "string") &&
-    (v.state !== "completed" || typeof v.product_id === "string" && v.product_id.trim().length > 0) &&
     typeof v.publication_blocked === "boolean" &&
     [v.image_count,v.pending_images,v.ready_images,v.failed_images,v.unresolved_images,v.review_count]
       .every(n => Number.isSafeInteger(n) && n >= 0) &&
