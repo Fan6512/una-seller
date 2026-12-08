@@ -1,5 +1,5 @@
 import { useOperationFeedback } from "./operationFeedbackContext";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import ListingFieldsEditor from "./ListingFieldsEditor";
 import { WorkbenchSaveBar, handleWorkbenchSaveKey } from "./WorkbenchSaveBar";
 import { initialListingFields, listingTextCount, preferredTitle, validateListingFields, type ListingFields, type ListingSource } from "./listingFields";
@@ -19,8 +19,11 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
     title: sourceTitle, description: sourceDescription ?? "", notes: "",
     listing_fields: initialListingFields(null,sourceProduct,sourceTitle),
   });
+  const fieldsRef=useRef(fields);
   const [saved, setSaved] = useState<DraftFields | null>(null);
   const [touched, setTouched] = useState(false);
+  const [dirty,setDirtyState]=useState(false);
+  const dirtyRef=useRef(false);
   const [revision, setRevision] = useState(0);
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const [reload, setReload] = useState(0);
@@ -42,9 +45,9 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
             listing_fields: initialListingFields(draft.listing_fields,sourceProduct,draft.title) }
         : { title: sourceTitle, description: sourceDescription ?? "", notes: "",
             listing_fields: initialListingFields(null,sourceProduct,sourceTitle) };
-      setFields(next);
+      fieldsRef.current=next;setFields(next);
       setSaved(draft ? next : null);
-      setTouched(false);
+      setTouched(false);dirtyRef.current=false;setDirtyState(false);
       setRevision(draft?.revision ?? 0);
       setLoadState("ready");
     }).catch((e: unknown) => {
@@ -59,9 +62,10 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
   // The GET effect owns its request; this cleanup also cancels any active PUT.
   useEffect(() => () => active.current?.abort(), []);
 
-  const dirty = !saved || fields.title !== saved.title ||
-    fields.description !== saved.description || fields.notes !== saved.notes ||
-    JSON.stringify(fields.listing_fields) !== JSON.stringify(saved.listing_fields);
+  const setDirty=(next:boolean)=>{dirtyRef.current=next;setDirtyState(next);};
+  const isDraftDirty=(next:DraftFields)=>!saved||next.title!==saved.title||next.description!==saved.description||
+    next.notes!==saved.notes||JSON.stringify(next.listing_fields)!==JSON.stringify(saved.listing_fields);
+  const dirty=dirtyRef.current||dirtyState;
   // Only edited text is unsaved: an untouched source copy is not an obstacle.
   useLayoutEffect(() => {
     onDirtyChange?.(touched && dirty);
@@ -78,16 +82,35 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
   const valid = !validation && fields.title.trim().length > 0;
 
   const change = (key: keyof DraftFields, value: string) => {
-    setFields((current) => ({ ...current, [key]: value }));
-    setTouched(true);
+    const next={...fieldsRef.current,[key]:value};
+    fieldsRef.current=next;setFields(next);setTouched(true);setDirty(isDraftDirty(next));
   };
+  const handleListingFieldsChange=useCallback((listing_fields:ListingFields,meta?:{deferParentRender?:boolean})=>{
+    const next={...fieldsRef.current,title:preferredTitle(listing_fields.titles),listing_fields};
+    fieldsRef.current=next;setTouched(true);
+    if(meta?.deferParentRender){
+      if(!dirtyRef.current){dirtyRef.current=true;setDirtyState(true);}
+      return;
+    }
+    setFields(next);setDirty(isDraftDirty(next));
+  },[saved]);
 
   const refreshDraft = () => {
     onRequestLeave(() => setReload(n => n + 1), touched && dirty);
   };
 
   const save = async (): Promise<boolean> => {
-    if (!valid || !editable || !dirty) return false;
+    const current=fieldsRef.current;
+    const currentDirty=isDraftDirty(current);
+    if (!editable || !currentDirty) {if(!currentDirty)setDirty(false);return false;}
+    const currentValidation=charCount(current.description)>20000?"历史描述超过 20000 字符，请先处理历史数据":
+      charCount(current.notes)>5000?"整理备注不能超过 5000 字符":
+      listingTextCount(current.title)>500?"商品标题不能超过 500 字符":
+      validateListingFields(current.listing_fields,saved?.listing_fields.titles);
+    if(currentValidation||!current.title.trim()){
+      setFields(current);setError(currentValidation||"请至少填写一个语言的商品标题");setDirty(true);return false;
+    }
+    setFields(current);
     const controller = new AbortController();
     active.current?.abort();
     active.current = controller;
@@ -98,14 +121,14 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
     setError("");
     try {
       const { draft } = await saveWorkingDraft(collectionId, {
-        ...fields, expected_revision: revision,
+        ...current, expected_revision: revision,
       }, controller.signal);
       if (controller.signal.aborted) return false;
       const next = { title: draft.title, description: draft.description, notes: draft.notes,
         listing_fields: initialListingFields(draft.listing_fields,sourceProduct,draft.title) };
-      setFields(next);
+      fieldsRef.current=next;setFields(next);
       setSaved(next);
-      setTouched(false);
+      setTouched(false);setDirty(false);
       setRevision(draft.revision);
       task.finish("success", "工作稿已保存", "关闭窗口后可恢复");
       return true;
@@ -131,24 +154,21 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
     }
   };
   saveAction.current = save;
+  const aiProduct=useMemo(()=>({source_product_id:collectionId,expected_revision:revision}),[collectionId,revision]);
   useEffect(() => {
     const invokeSave = () => saveAction.current();
     onRegisterSave(invokeSave);
     return () => onRegisterSave(null);
   }, [onRegisterSave]);
 
-  return <section className="detail-section working-draft" onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),!valid||!editable||!dirty)}>
+  return <section className="detail-section working-draft" onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),!editable||!dirty)}>
     <div className="working-draft-heading">
       <h3>整理工作稿</h3>
       <span>{loadState === "loading" ? "读取中…" : loadState === "error" ? "状态未知 · 保存禁用"
         : saved ? (dirty ? "有未保存修改" : "已保存") : "尚未保存"}</span>
     </div>
     <ListingFieldsEditor value={fields.listing_fields} disabled={!editable}
-      aiProduct={{source_product_id:collectionId,expected_revision:revision}} aiSaved={saved?.listing_fields}
-      onChange={listing_fields=>{
-        setFields(v=>({...v,title:preferredTitle(listing_fields.titles),listing_fields}));
-        setTouched(true);
-      }} />
+      aiProduct={aiProduct} aiSaved={saved?.listing_fields} onChange={handleListingFieldsChange}/>
     {legacyDescriptionOversize&&<details className="listing-fields-note">
       <summary>历史描述过长 · 查看及处理（非刊登描述）</summary>
       <textarea rows={4} readOnly value={fields.description} aria-label="超长历史描述，只读"/>
@@ -167,6 +187,6 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
     {loadState === "error" && <button type="button" className="refresh-button"
       disabled={locked} onClick={refreshDraft}>重新加载工作稿</button>}
     <WorkbenchSaveBar status={loadState==="error"?"保存状态待核实":loadState==="loading"?"读取中…":dirty?"有未保存修改":"已保存"}
-      label="保存整理工作稿" saving={saving} disabled={!valid||!editable||!dirty} onSave={()=>void save()}/>
+      label="保存整理工作稿" saving={saving} disabled={!editable||!dirty} onSave={()=>void save()}/>
   </section>;
 }
