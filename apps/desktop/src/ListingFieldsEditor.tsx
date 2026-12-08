@@ -251,9 +251,9 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
   const currentSpec=useCallback((variant:VariantSpecData,rule:CBTAttributeRule)=>
     variant.category_attributes?.find(a=>a.category_id===categoryId&&a.id===rule.id),[categoryId]);
   const mandatory=useCallback((rule:CBTAttributeRule)=>requiredAttribute(rule,activeRules?.technical_requirements),[activeRules]);
-  const familyRuleIds=childRules.filter(rule=>supported(rule)&&
-    (mandatory(rule)||variants.some(v=>currentSpec(v,rule)?.value.trim()))).map(rule=>rule.id).join(",");
-  const familyChildRules=useMemo(()=>{const ids=new Set(familyRuleIds.split(","));return childRules.filter(rule=>ids.has(rule.id));},[childRules,familyRuleIds]);
+  const familyRuleMask=childRules.map(rule=>supported(rule)&&
+    (mandatory(rule)||variants.some(v=>currentSpec(v,rule)?.value.trim()))?"1":"0").join("");
+  const familyChildRules=useMemo(()=>childRules.filter((_,i)=>familyRuleMask[i]==="1"),[childRules,familyRuleMask]);
   const specIssue=useCallback((field:ReturnType<typeof currentSpec>,rule:CBTAttributeRule)=>{
     if(!supported(rule))return "特殊规格，刊登前人工核实";
     if(!field?.value.trim())return mandatory(rule)||field?.unit_id?"待填写规格值":
