@@ -107,19 +107,24 @@ export function createCopyTaskStore(accountId: string) {
       if (!validStatus(status)) return false;
       const index = entries.findIndex(entry => requestId ? entry.request_id===requestId : entry.task_id===status.id);
       if (index<0) return false;
+      const current=entries[index]!;
+      const changed=current.task_id!==status.id||current.state!==status.state||
+        current.product_id!==status.product_id||JSON.stringify(current.last_status)!==JSON.stringify(status);
+      const wasStale=stale.delete(status.id);
+      if(!changed&&!wasStale)return true;
       const next = entries.map((entry,i)=>i===index?{
         ...entry,task_id:status.id,state:status.state,product_id:status.product_id,
         last_status:status,updated_at:status.updated_at,
       }:entry);
-      const saved=replace(next);
-      stale.delete(status.id);
+      const saved=persist(next);
+      entries=next.slice(-LIMIT);
       publish();
       return saved;
     },
     removeRequest(requestId: string) {
       return replace(entries.filter(entry=>entry.request_id!==requestId));
     },
-    markStale(taskId: string) {stale.add(taskId);publish();},
+    markStale(taskId: string) {if(!stale.has(taskId)){stale.add(taskId);publish();}},
     clearStale(taskId: string) {if(stale.delete(taskId))publish();},
     activeEntries: () => snapshot.entries.filter(entry=>entry.task_id&&
       (entry.state===undefined||copyTaskActive(entry.state))),
