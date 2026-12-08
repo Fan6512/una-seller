@@ -215,7 +215,7 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
     "Tauri close guard refs must clear before the pending close/navigation action");
   assert.match(draft,/onRegisterSave\(invokeSave\)/);
   assert.match(draft,/onRequestLeave\(\(\) => setReload/);
-  assert.match(own,/onRequestLeave\(\(\)=>\{setSelected\(id\);split\.revealDetail\(\);\},dirty\)/);
+  assert.match(own,/onRequestLeave\(\(\)=>\{pendingInitialSelection\.current=null;setSelected\(id\);split\.revealDetail\(\);\},dirty\)/);
   assert.match(own,/onRegisterSave\(invokeSave\)/);
   assert.doesNotMatch(app,/window\.confirm\("当前工作台存在未保存的修改/);
 });
