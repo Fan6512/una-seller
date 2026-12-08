@@ -283,18 +283,24 @@ export function Dialog({ open, title, description, children, onRequestClose, clo
     if (!open) return;
     const node = ref.current;
     if (!node) return;
-    // Preserve the original trigger if a previous native close failed.
-    if (!node.open) restore.current = focusRefs.current.returnFocusRef?.current ??
-      (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    // Prefer the original trigger; use the stable fallback only if that
+    // trigger was removed by the action that closed the dialog.
+    if (!node.open) restore.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const restoreFocus = () => {
       const target = restore.current;
+      const fallback = focusRefs.current.returnFocusRef?.current ?? null;
       restore.current = null;
-      try {
-        if (target?.isConnected && !target.matches(":disabled, [hidden], [inert]") && !target.closest("[hidden], [inert]")) {
-          target.focus({ preventScroll: true });
+      for (const candidate of [target, fallback]) {
+        if (!candidate) continue;
+        try {
+          if (!candidate.isConnected || candidate.matches(":disabled, [hidden], [inert]") ||
+            candidate.closest("[hidden], [inert]")) continue;
+          candidate.focus({ preventScroll: true });
+          if (document.activeElement === candidate) return;
+        } catch {
+          // Try the stable fallback if the original trigger cannot be focused.
         }
-      } catch {
-        // Focus restoration is best effort, never a prerequisite for reporting.
       }
     };
     const closeNative = () => {
