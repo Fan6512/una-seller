@@ -1435,3 +1435,21 @@ test("DS-05B preserves real page scope handlers, hidden page boundary, non-overl
   assert.match(app, /task=\{<BackgroundTaskIsland store=\{backgroundTasks\}/);
   assert.doesNotMatch(app, /<ListingSyncMonitor[^>]*\/>\s*<BackgroundTaskIsland/);
 });
+
+test("WB-06D single listing copy binds the selected source, durable task and product-library jump",()=>{
+  const view=read("src/PublishedListingView.tsx");
+  const action=read("src/CopyToOwnProductAction.tsx");
+  const app=read("src/App.tsx");
+  const products=read("src/OwnProductsPage.tsx");
+  assert.match(view,/item_id:selected\.id/);
+  assert.match(view,/taskStore=\{copyTaskStore\}/);
+  assert.match(view,/onOpenProduct=\{onOpenOwnProduct\}/);
+  assert.match(action,/taskStore\.begin\(selection,sourceTitle\)/);
+  assert.match(action,/startCopyTask\(copyTaskPayload\(current\),AbortSignal\.timeout\(12_000\)\)/);
+  assert.match(action,/taskStore\.observe\(result,current\.request_id\)/);
+  assert.match(action,/onOpenProduct\(productId\)/);
+  assert.match(app,/setSection\("collections"\);setWorkspaceTab\("products"\);setInitialOwnProductId\(id\)/);
+  assert.match(products,/initialSelectedId/);
+  assert.match(products,/getOwnProduct\(selected,c\.signal\)/);
+  assert.doesNotMatch(action,/confirmPublication|confirmPublicationTarget/);
+});
