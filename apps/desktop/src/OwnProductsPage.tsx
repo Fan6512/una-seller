@@ -160,7 +160,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   const handleListingFieldsChange=useCallback((listing_fields:ListingFields)=>{
     setFields(current=>({...current,title:preferredTitle(listing_fields.titles),listing_fields}));
   },[]);
-  const aiProduct=useMemo(()=>product?{own_product_id:product.id,expected_revision:product.revision}:undefined,[product?.id,product?.revision]);
+  const aiProduct=useMemo(()=>product?{own_product_id:product.id,expected_revision:product.revision}:undefined,[product]);
   return <>
     <WorkbenchViewControls view={split.view} onChange={split.setView} detailAvailable={selected!==null&&!listError} />
     <div ref={workspaceRef} className="workspace" data-workbench-view={effectiveWorkbenchView(split.view,selected!==null&&!listError)}
