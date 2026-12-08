@@ -79,7 +79,9 @@ func TestCopyImageEditorCommitted(t *testing.T) {
 		}
 		return collections.CopyImageEdit{ExpectedRevision: rev, VariantKey: key, Action: "set_group", Slots: &selections}
 	}
-	keep := func(pos int) collections.CopyImageSelection { return collections.CopyImageSelection{Position: intp(pos)} }
+	keep := func(pos int) collections.CopyImageSelection {
+		return collections.CopyImageSelection{Position: intp(pos)}
+	}
 	replace := func(id string) collections.CopyImageSelection { return collections.CopyImageSelection{AssetID: id} }
 	updateFields := func(f collections.ListingFields) {
 		t.Helper()
@@ -98,7 +100,7 @@ func TestCopyImageEditorCommitted(t *testing.T) {
 		CategoryID: "CBT123", WeightG: "100", LengthCM: "10", WidthCM: "10", HeightCM: "10",
 		SellerSKU: "base", TargetNetProceedsUSD: &net, AvailableQuantity: &qty,
 		VariantIdentityVersion: 1,
-		Variants: &[]collections.ListingVariant{{VariantID: variant, SellerSKU: "sku1", TargetNetProceedsUSD: &net, AvailableQuantity: &qty}},
+		Variants:               &[]collections.ListingVariant{{VariantID: variant, SellerSKU: "sku1", TargetNetProceedsUSD: &net, AvailableQuantity: &qty}},
 	}
 	updateFields(fields)
 	if _, err := db.Exec(ctx, `UPDATE app.meli_copy_tasks SET review='[{"Code":"attribute_requires_review","Field":"COLOR","Variant":0}]',
