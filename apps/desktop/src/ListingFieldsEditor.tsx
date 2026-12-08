@@ -104,7 +104,7 @@ type VariantMainFieldsProps={
   variant:ListingVariant;index:number;disabled:boolean;purchasePlaceholder:string;
   imageExpanded:boolean;updateVariant:(index:number,patch:Partial<ListingVariant>)=>void;onToggleImages:(index:number)=>void;
 };
-const MemoVariantMainFields=memo(function MemoVariantMainFields({variant,index,disabled,legacyPurchase,purchasePlaceholder,imageExpanded,updateVariant,onToggleImages}:VariantMainFieldsProps){
+const MemoVariantMainFields=memo(function MemoVariantMainFields({variant,index,disabled,purchasePlaceholder,imageExpanded,updateVariant,onToggleImages}:VariantMainFieldsProps){
   const v=variant;
   return <div className="listing-variant-card-fields listing-sku-values">
     <label className="listing-field">SKU 编码<input disabled={disabled} aria-label={"变体 "+(index+1)+" SKU"} value={v.seller_sku}
