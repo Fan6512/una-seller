@@ -271,9 +271,12 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
   const images=value.images??EMPTY_GALLERY;
   const variants=value.variants??[];
   const [batch,setBatch]=useState<{kind:VariantBatchKind;snapshot:ListingVariant[];targets:number[];raw:string;mode:VariantSkuMode}|null>(null);
-  const batchCurrent=Boolean(batch&&batch.snapshot===variants);
-  const batchPlan=batch&&batchCurrent?planVariantBatch(variants,batch.targets,batch.kind,batch.raw,batch.mode):null;
-  const openBatch=(kind:VariantBatchKind)=>{if(!disabled&&variants.length)setBatch({kind,snapshot:variants,targets:[],raw:kind==="stock"?"99":"",mode:"prefix"});};
+  const batchCurrent=Boolean(batch&&batch.snapshot===(latestDraft.current.value.variants??[]));
+  const batchPlan=batch&&batchCurrent?planVariantBatch(batch.snapshot,batch.targets,batch.kind,batch.raw,batch.mode):null;
+  const openBatch=(kind:VariantBatchKind)=>{
+    const current=latestDraft.current.value.variants??[];
+    if(!disabled&&current.length)setBatch({kind,snapshot:current,targets:[],raw:kind==="stock"?"99":"",mode:"prefix"});
+  };
   const closeBatch=useCallback(()=>setBatch(null),[]);
   useEffect(()=>{if(activeTab!=="variants"||disabled)setBatch(null);},[activeTab,disabled]);
   const activeRules=categoryRules?.category_id===value.category_id?categoryRules:null;
@@ -379,12 +382,13 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
   const applyReuse=()=>{
     if(disabled||reuseSource==="")return;
     const sourceIndex=Number(reuseSource);
-    const source=variants[sourceIndex];
+    const currentVariants=latestDraft.current.value.variants??[];
+    const source=currentVariants[sourceIndex];
     if(!source)return;
-    const plans=new Map(reuseTargets.filter(i=>i!==sourceIndex&&variants[i]).map(i=>[i,planSecondaryImageReuse(source.image_urls,variants[i].image_urls)] as const));
+    const plans=new Map(reuseTargets.filter(i=>i!==sourceIndex&&currentVariants[i]).map(i=>[i,planSecondaryImageReuse(source.image_urls,currentVariants[i].image_urls)] as const));
     const changed=[...plans].filter(([,p])=>p.changed);
-    if(changed.some(([i])=>variants[i].image_urls.length>1)&&!window.confirm("将覆盖 "+changed.filter(([i])=>variants[i].image_urls.length>1).length+" 个变体已有副图，保留主图。是否继续？"))return;
-    if(changed.length)set("variants",variants.map((v,i)=>plans.get(i)?.changed?{...v,image_urls:plans.get(i)!.urls}:v));
+    if(changed.some(([i])=>currentVariants[i].image_urls.length>1)&&!window.confirm("将覆盖 "+changed.filter(([i])=>currentVariants[i].image_urls.length>1).length+" 个变体已有副图，保留主图。是否继续？"))return;
+    if(changed.length)set("variants",currentVariants.map((v,i)=>plans.get(i)?.changed?{...v,image_urls:plans.get(i)!.urls}:v));
     if (reuseMode === "bulk" && plans.size) {
       const batch = feedback.batch({ scope: imageFeedbackScope, key: "reuse-secondary-images" }, "批量复用副图", plans.size);
       for (const [index, plan] of plans) {
