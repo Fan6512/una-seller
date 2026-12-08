@@ -847,13 +847,14 @@ setSiteTitleMode("localized");
 const feedback=createFeedback(()=>{});
 const root=createRoot(document.querySelector("main"));
 const register=action=>{registeredSave=action;};
-flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+const mountSeed=sourceTitle=>flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
   React.createElement(WorkingDraftEditor,{
-    collectionId:"fixture-collection",sourceTitle:"Seed Product",sourceDescription:"Source description",
+    collectionId:"fixture-collection",sourceTitle,sourceDescription:"Source description",
     sourceProduct:{images:[],variants:[],bullet_points:[]},locked:false,
     onDirtyChange:value=>{dirty=value;},onRegisterSave:register,
     onRequestLeave:(action,isDirty)=>{if(isDirty)throw Error("unexpected dirty navigation");action();}
   }))));
+mountSeed("Seed Product");
 const check=(ok,message)=>{if(!ok)throw Error(message);};
 const waitFor=async(fn,message)=>{
   for(let i=0;i<160;i++){if(fn())return;await new Promise(resolve=>setTimeout(resolve,10));}
@@ -909,6 +910,13 @@ const run=async()=>{
   check(saveShortcut(),"Ctrl+S did not reach valid save action");
   await waitFor(()=>writes===2&&barStatus()==="已保存","valid edited draft did not save");
   check(lastBody.expected_revision===1&&lastBody.title==="Valid title","second save did not use current snapshot/revision");
+  flushSync(()=>root.render(null));
+  mountSeed("");
+  await waitFor(()=>reads===2&&headingStatus()==="尚未保存"&&document.querySelector(".working-draft-error")?.textContent.includes("请填写商品标题"),"invalid initial source");
+  check(button().disabled,"invalid initialized source enabled first save");
+  check(saveShortcut(),"invalid first-save Ctrl+S was not intercepted");
+  check(typeof registeredSave==="function"&&await registeredSave()===false,"registered first-save action bypassed validation");
+  check(writes===2,"invalid initial source issued a PUT");
   document.body.dataset.result="pass";
 };
 void run().catch(error=>{document.body.dataset.result="fail";const node=document.createElement("pre");node.textContent=error.stack||String(error);document.body.append(node);});

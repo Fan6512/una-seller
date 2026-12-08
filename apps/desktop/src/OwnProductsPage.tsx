@@ -159,7 +159,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     } finally {mutation.current=false;saveInFlight.current=false;setSaving(false);}
   };
   const changeImages=async(edit:CopyImageEdit):Promise<CopyImageState>=>{
-    if(!product?.managed_copy_images||selectedRef.current!==product.id||mutation.current||saving||unknown||dirty||
+    if(!product?.managed_copy_images||selectedRef.current!==product.id||mutation.current||saving||unknown||store.getDirty()||
       edit.expected_revision!==product.revision)throw new Error("请先保存或重新读取商品资料");
     const id=product.id,lifetime=authLifetime();
     mutation.current=true;setImageBusy(true);setStatus("");

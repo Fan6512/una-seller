@@ -131,16 +131,17 @@ const MemoVariantMainFields=memo(function MemoVariantMainFields({store,uid,index
       <button type="button" className="listing-variant-images-button" aria-expanded={managedImages?false:imageExpanded}
         aria-label={managedImages?"管理资产图片":"变体 "+(index+1)+" 选择图片（"+v.image_urls.length+" 张）"} disabled={disabled}
         onClick={()=>onToggleImages(index)}>
-        <span className="listing-sku-image-strip">
+        {!managedImages&&<span className="listing-sku-image-strip">
           <span className="listing-sku-main-slot">{v.image_urls[0]?<img src={v.image_urls[0]} alt="主图" loading="lazy" referrerPolicy="no-referrer"/>:"主图"}</span>
           <span className="listing-sku-secondary-slots">{v.image_urls.slice(1,4).map((url,j)=><img key={j} src={url} alt={"副图 "+(j+1)} loading="lazy" referrerPolicy="no-referrer"/>)}{v.image_urls.length>4&&<span>+{v.image_urls.length-4}</span>}</span>
-        </span><span>{managedImages?"管理资产图片":imageExpanded?"收起图片":"选择图片"}{managedImages?"":" ("+v.image_urls.length+")"}</span>
+        </span>}<span>{managedImages?"管理资产图片":imageExpanded?"收起图片":"选择图片"}{managedImages?"":" ("+v.image_urls.length+")"}</span>
       </button>
     </div>
   </div>;
 });
 type Props={store:ProductDraftStore;disabled?:boolean;aiProduct?:AICopyProduct;aiSaved?:Partial<ListingFields>;renderManagedImages?:(active:boolean)=>ReactNode};
 function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManagedImages}:Props) {
+  const managedImages=Boolean(renderManagedImages);
   const feedback=useOperationFeedback();
   const imageFeedbackScope=useId();
   const [activeTab,setActiveTab]=useState<"basic"|"images"|"variants">("basic");
@@ -282,13 +283,14 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     if(uid)store.updateSku(uid,row=>({...row,...patch}));
   },[store,skuIds]);
   const toggleVariantImages=useCallback((index:number)=>{
+    if(managedImages){setActiveTab("images");return;}
     const uid=skuIds[index];
     setImageUid(current=>current===uid?null:uid??null);
     setVariantImageUrlDraft("");
     setReuseMode(null);
     setReuseMessage("");
     closeBatch();
-  },[closeBatch,skuIds]);
+  },[closeBatch,skuIds,managedImages]);
   const removeVariant=useCallback((index:number)=>{
     const uid=skuIds[index];
     if(!uid||!store.removeSku(uid))return;
@@ -324,14 +326,15 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     return "变体 "+(i+1)+" · "+([spec,(v.seller_sku??"").trim()].filter(Boolean).join(" · ")||"未命名");
   }),[variants,categoryId,activeRules,childRules,childRuleIds,firstChildRuleById,bilingual]);
   const beginReuse=useCallback((mode:"bulk"|"single",target?:number)=>{
+    if(managedImages)return;
     const current=store.getSnapshot().listing_fields.variants??[];
     const index=current.findIndex((v,i)=>i!==target&&v.image_urls.length>1);
     setReuseIds(store.getSkuIds());setReuseMode(mode);setReuseSource(index<0?"":String(index));
     setReuseTargets(mode==="single"&&target!==undefined?[target]:current.map((_,i)=>i).filter(i=>i!==index));
     setReuseMessage("");
-  },[store]);
+  },[store,managedImages]);
   const applyReuse=()=>{
-    if(disabled||reuseSource==="")return;
+    if(managedImages||disabled||reuseSource==="")return;
     if(reuseIds!==store.getSkuIds()){setReuseMessage("SKU 已变化，请重新选择。");return;}
     const sourceIndex=Number(reuseSource);
     const currentVariants=store.getSnapshot().listing_fields.variants??[];
@@ -354,7 +357,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     setReuseMessage(reuseMode==="bulk" ? skipped.join("；") :
       "已更新 "+changed.length+" 个变体；未变更 "+(plans.size-changed.length)+" 个。"+(skipped.length?" "+skipped.join("；"):""));
   };
-  const reusePanel=reuseMode&&<div className="listing-variant-image-picker" aria-label="复用副图">
+  const reusePanel=!managedImages&&reuseMode&&<div className="listing-variant-image-picker" aria-label="复用副图">
     <strong>{reuseMode==="bulk"?"批量复用副图":"复用副图"}</strong>
     <label>来源变体
       <select disabled={disabled} value={reuseSource} onChange={e=>{
@@ -524,9 +527,9 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
           </div>
           <MemoVariantMainFields store={store} uid={skuIds[i]} index={i} disabled={disabled}
             purchasePlaceholder={legacyPurchase?"核实商品人民币成本":value.purchase_price?"继承 ¥"+value.purchase_price:"继承商品成本"}
-            imageExpanded={!renderManagedImages&&variantImageIndex===i} managedImages={Boolean(renderManagedImages)}
-            onToggleImages={renderManagedImages?()=>setActiveTab("images"):toggleVariantImages}/>
-          {!renderManagedImages&&variantImageIndex===i&&<section className="listing-variant-image-picker" aria-label={"变体 "+(i+1)+" 图片选择"}>
+            imageExpanded={!managedImages&&variantImageIndex===i} managedImages={managedImages}
+            onToggleImages={toggleVariantImages}/>
+          {!managedImages&&variantImageIndex===i&&<section className="listing-variant-image-picker" aria-label={"变体 "+(i+1)+" 图片选择"}>
         <div className="listing-variant-image-picker-head">
           <strong>{variantLabels[i]} · 选择图片</strong>
           <button type="button" disabled={disabled||!v.image_urls.length||!variants.some((other,j)=>j!==i&&other.image_urls.length>1)}
@@ -573,7 +576,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
             duplicate={typeof completeKeys[i]==="string"&&(completeCounts.get(completeKeys[i] as string)??0)>1} render={renderVariantSpecs}/>
         </article>)}
       </div>
-  ),[store,skuIds,variants,images,legacyPurchase,value.purchase_price,disabled,variantImageIndex,variantImageUrlDraft,reuseMode,reusePanel,renderVariantSpecs,variantLabels,completeKeys,completeCounts,updateVariant,toggleVariantImages,removeVariant,beginReuse]);
+  ),[store,skuIds,variants,images,legacyPurchase,value.purchase_price,disabled,managedImages,variantImageIndex,variantImageUrlDraft,reuseMode,reusePanel,renderVariantSpecs,variantLabels,completeKeys,completeCounts,updateVariant,toggleVariantImages,removeVariant,beginReuse]);
   return <section className="listing-fields">
     <div className="listing-editor-tabs" role="tablist" aria-label="商品编辑分区">
       <button type="button" role="tab" aria-selected={activeTab === "basic"} aria-controls="listing-basic-panel"
@@ -790,7 +793,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
         <div><span>采购成本（¥）</span></div>
         <div><span>目标净回款（USD）</span></div>
         <div><span>可售库存</span><button type="button" disabled={disabled} onClick={()=>{setReuseMode(null);openBatch("stock");}}>批量改库存</button></div>
-        <div><span>图片</span><button type="button" disabled={disabled||variants.length<2||!variants.some(v=>v.image_urls.length>1)} onClick={()=>{closeBatch();setVariantImageIndex(null);beginReuse("bulk");}}>批量复用副图</button></div>
+        <div><span>图片</span>{!managedImages&&<button type="button" disabled={disabled||variants.length<2||!variants.some(v=>v.image_urls.length>1)} onClick={()=>{closeBatch();setVariantImageIndex(null);beginReuse("bulk");}}>批量复用副图</button>}</div>
       </div>}
       {batch&&<section className="listing-sku-batch" aria-label={batch.kind==="sku"?"批量改编码":"批量改库存"}>
         <strong>{batch.kind==="sku"?"批量改编码":"批量改库存"}</strong>
@@ -803,7 +806,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
         </>}
         <div className="listing-sku-batch-actions"><button type="button" onClick={closeBatch}>取消批量修改</button><button type="button" disabled={disabled||!batchCurrent||!batchPlan||!!batchPlan.error||!batchPlan.changes.length} onClick={()=>{if(disabled||!batchCurrent||!batchPlan||batchPlan.error||!batchPlan.changes.length)return;if(store.applySkuPlan(batch.snapshot,batchPlan.next))closeBatch();}}>应用批量修改</button></div>
       </section>}
-      {reuseMode==="bulk"&&reusePanel}
+      {!managedImages&&reuseMode==="bulk"&&reusePanel}
       {variantCards}
       {variants.length===0&&<p className="listing-fields-note">未采集到变体，可点击“添加变体”手动填写真实规格。</p>}
     </fieldset>

@@ -873,7 +873,9 @@ try {
   const assetA="6cbe41df-69cb-4594-9bad-a5473aa1a5fb",assetB="6cbe41df-69cb-4594-9bad-a5473aa1a5fc";
   const managedId="own-managed";
   let managedRecord={...record,id:managedId,title:"Managed copy",managed_copy_images:true,revision:7,
-    listing_fields:initialListingFields({...record.listing_fields,titles:{en:"Managed copy",es:"",pt:""}})};
+    listing_fields:initialListingFields({...record.listing_fields,titles:{en:"Managed copy",es:"",pt:""},
+      variants:["sku-fixture","sku-other"].map((id,i)=>({variant_id:id,seller_sku:id,available_quantity:99,attributes:{Size:String(i)},
+        price:"12",currency:"USD",image_urls:["https://asset-preview.invalid/main.png","https://asset-preview.invalid/secondary.png"]}))})};
   const ready=(position,id)=>({variant_key:"",position,state:"ready",asset_id:id,error_code:"",attempts:1,can_retry:false});
   const failed={variant_key:"",position:1,state:"failed",asset_id:null,error_code:"download_retry",attempts:2,can_retry:true};
   let imageSlots=[ready(0,assetA),failed,{...ready(0,assetB),variant_key:"sku-fixture"}];
@@ -924,7 +926,14 @@ try {
   flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
     React.createElement(OwnProductsPage,{onDirtyChange,onRegisterSave,onRequestLeave,copyTaskStore:imageTaskStore}))));
   await click(".product-card-tile button","Managed copy");
-  await click('[role="tab"]',"图片管理");
+  await click('[role="tab"]',"SKU 变体");
+  assert(document.querySelectorAll(".listing-variant-card").length===2,"managed SKU fixture missing rows");
+  assert(![...document.querySelectorAll("button")].some(n=>n.textContent.trim()==="批量复用副图"),"managed SKU exposed legacy bulk image reuse");
+  assert(!document.querySelector(".listing-sku-image-strip"),"managed SKU exposed unverified legacy URL thumbnails");
+  await click(".listing-variant-images-button","管理资产图片");
+  assert(document.querySelector('[aria-controls="listing-images-panel"]').getAttribute("aria-selected")==="true",
+    "managed SKU did not route to asset image management");
+  assert(!document.querySelector('[aria-label="变体 1 图片选择"]'),"managed SKU opened legacy URL picker");
   const retryButton=()=>[...document.querySelectorAll("button")].find(n=>n.textContent==="重试此图");
   await loaded("button","重试此图");
   const waitFor=async(predicate,label)=>{
