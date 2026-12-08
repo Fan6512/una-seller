@@ -810,6 +810,31 @@ try {
   assert(restoredGrid.dataset.workbenchView==="editor"&&getComputedStyle(restoredGrid.querySelector(".list-pane")).display==="none",
     "selection failed to restore editor preference");
 
+  // A copy result can be outside the first page. It must open by identity,
+  // and the one-shot location must not hijack subsequent filters or sorting.
+  const copiedProduct={...record,id:"own-copy-target",title:"Copied outside first page",
+    listing_fields:initialListingFields({...record.listing_fields,titles:{en:"Copied outside first page",es:"",pt:""}})};
+  const previousProductFetch=window.fetch;
+  window.fetch=(path,options)=>{
+    const url=new URL(path,location.href);
+    if(url.pathname==="/api/v1/products/own-copy-target")return Promise.resolve(Response.json(copiedProduct));
+    return previousProductFetch(path,options);
+  };
+  flushSync(()=>root.render(null));
+  flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+    React.createElement(OwnProductsPage,{onDirtyChange,onRegisterSave,onRequestLeave,
+      initialSelectedId:"own-copy-target",onInitialSelectionHandled:()=>{}}))));
+  await loaded(".workbench-save-bar","保存产品");
+  const copiedTitle=()=>document.querySelector(".detail-pane .listing-active-title textarea");
+  assert(copiedTitle()?.value==="Copied outside first page","off-page product identity not opened");
+  await loaded(".product-card-tile button","Edited fixture product");
+  flushSync(()=>document.querySelector('[aria-label="工作台视图"] input[value="split"]').click());
+  const sorting=[...document.querySelectorAll(".product-list-filters label")].find(n=>n.textContent.includes("排序")).querySelector("select");
+  input(sorting,"created_at_asc");
+  for(let i=0;i<100&&copiedTitle();i++)await wait(10);
+  assert(!copiedTitle(),"one-shot copied-product selection hijacked sorting");
+  window.fetch=previousProductFetch;
+
   // Production read-only source component: no truncation, no five-point cap,
   // independent copies, missing content hides the entire disclosure.
   const raw="Original description\n"+"Long source text ".repeat(1600);
