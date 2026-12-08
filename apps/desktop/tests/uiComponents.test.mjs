@@ -569,6 +569,8 @@ test("WB-06D copy action retains a stable focus target after its trigger is cond
   assert.match(source, /const focusFallbackRef\s*=\s*useRef<HTMLElement>\(null\)/);
   assert.match(source, /return <div className="copy-product-action" ref=\{focusFallbackRef\} tabIndex=\{-1\} role="group" aria-label="商品复制操作">/);
   assert.match(source, /<Dialog open=\{confirming\}[^>]*returnFocusRef=\{focusFallbackRef\}/);
+  const css = read("src/publishedListings.css");
+  assert.match(css, /\.copy-product-action:focus\s*\{[^}]*outline:2px solid var\(--ui-focus\)/);
 });
 
 test("DS-04B styles consume defined tokens and preserve modal/motion boundaries", () => {
