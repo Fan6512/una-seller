@@ -144,7 +144,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
       listingTextCount(current.title)>500?"商品标题不能超过 500 字符":
       validateListingFields(current.listing_fields,product.listing_fields.titles);
     if(currentValidation||!current.title.trim()){
-      setFields(current);setStatus(currentValidation||"请至少填写一个语言的商品标题");setDirty(true);return false;
+      setFields(current);setStatus("");setDirty(true);return false;
     }
     setFields(current);
     setSaving(true);setStatus("");
