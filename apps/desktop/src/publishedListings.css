@@ -220,7 +220,7 @@
 .copy-product-confirm > div { display:flex; justify-content:flex-end; gap:7px; }
 .published-detail-toolbar .copy-product-cancel {
   min-height:30px; padding:5px 9px; border:1px solid var(--ui-outline); border-radius:8px;
-  background:var(--ui-surface,#fff); color:var(--ui-text); font-size:11px;
+  background:var(--ui-surface,#fff); color:var(--ui-text); font-size:12px;
 }
 .published-detail-toolbar .copy-product-open { background:transparent; color:var(--ui-accent-text); border-color:var(--ui-outline); }
 .copy-product-status { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; min-width:0; font-size:12px; color:var(--ui-muted); }
