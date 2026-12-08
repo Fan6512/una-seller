@@ -266,7 +266,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
             description:copyStateLabel(copy)+" · "+imageSummary,
             progress:null,status:attention?"attention":copy.state==="running"?"running":copy.state==="retry_wait"?"retry_wait":"queued",
             scopes:[{id:copy.id,label:"商品资料",status:copyStateLabel(copy),description:copy.state==="needs_review"?detail:"独立副本入库完成后仍需核对图片与刊登资料",progress:null},
-              {id:copy.id+":images",label:"图片资产",status:counts?counts.ready+"/"+counts.total+" 已就绪":"待核实",
+              {id:copy.id+":images",label:"图片资产",status:counts?counts.ready+"/"+counts.total+" 已就绪":copy.product_id?"待核实":"待生成",
                 description:imageSummary,progress:null}],
           });
         }
