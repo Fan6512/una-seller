@@ -49,7 +49,7 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
   const busyRef=useRef(false);
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
-  const pending=!!entry&&(!entry.task_id||!state);
+  const pending=!!entry&&(!entry.task_id||!state||(state==="completed"&&!productId));
   const active=state==="queued"||state==="running"||state==="retry_wait";
   const attention=state==="needs_review";
   const canStart=!entry||state==="cancelled"||state==="failed";
@@ -135,7 +135,7 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
         "任务已暂停，当前没有可安全继续的操作。"} </span>}
       {state==="failed"&&<span>{task?.error_code==="retry_exhausted"?"自动重试已达到上限。":
         "复制任务未完成。请先核对产品库，确认没有入库结果后再重新复制。"}</span>}
-      {pending&&<span>请求结果未确认。点击恢复会使用原请求编号，不会新建另一份复制任务。</span>}
+      {pending&&<span>{state==="completed"?"服务器报告已入库，但缺少产品编号。可用原请求编号恢复结果，不会创建新副本。":"请求结果未确认。点击恢复会使用原请求编号，不会新建另一份复制任务。"}</span>}
       {stale&&<span>显示上次确认状态，等待后台重新读取。</span>}
       {state==="completed"&&!productId&&<span>入库状态已完成，但产品编号缺失；请刷新产品库核实。</span>}
       {active&&entry?.task_id&&!confirmCancel&&<button type="button" className="copy-product-cancel" disabled={busy}
@@ -145,7 +145,7 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
         <button type="button" className="copy-product-cancel" disabled={busy} onClick={()=>setConfirmCancel(false)}>保留任务</button></div>}
       {productId&&<button type="button" className="copy-product-open" onClick={()=>onOpenProduct(productId)}>查看产品库 <span aria-hidden="true">→</span></button>}
       {pending&&<button type="button" className="copy-product-open" disabled={disabled||busy}
-        onClick={()=>void submit(entry)}>{busy?"正在确认…":"恢复并确认任务"}</button>}
+        onClick={()=>void submit(entry)}>{busy?"正在确认…":state==="completed"?"恢复产品编号":"恢复并确认任务"}</button>}
       {notice&&<span>{notice}</span>}
     </div>}
     {error&&<p className="copy-product-error" role="alert">{error}</p>}
