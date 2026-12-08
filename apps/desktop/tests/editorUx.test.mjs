@@ -181,7 +181,7 @@ test("workbench keeps one editable selling-points area at the bottom of the basi
   assert.match(own,/清空超长历史描述/);
   assert.match(own,/window\.confirm\("确认清空超长历史描述/);
   assert.match(own,/description:p\.description/);
-  assert.match(own,/updateOwnProduct\(product\.id,\{\.\.\.fields,revision:product\.revision\}/);
+  assert.match(own,/updateOwnProduct\(product\.id,\{\.\.\.current,revision:product\.revision\}/);
   const app=readFileSync(new URL("../src/App.tsx",import.meta.url),"utf8");
   assert.match(app,/<SourceProductMaterials key=\{product\.id\} description=\{product\.description\} points=\{product\.bullet_points\}/);
 });
