@@ -9,7 +9,7 @@ export type CopyTaskSelection = {
 
 export type CopyTaskStatus = {
   id: string;
-  state: "queued" | "running" | "retry_wait" | "needs_review" | "completed" | "cancelled";
+  state: "queued" | "running" | "retry_wait" | "needs_review" | "completed" | "cancelled" | "failed";
   product_id: string | null;
   error_code?: string;
   publication_blocked: boolean;
