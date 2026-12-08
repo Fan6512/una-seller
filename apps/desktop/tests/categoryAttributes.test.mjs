@@ -1347,7 +1347,7 @@ window.skuFixture={
   },
   benchmarkSpecSearch:async()=>{
     const selector='input[aria-label="搜索规格 COLOR"]';
-    input(selector,"");
+    if(q(selector).value!=="")input(selector,"");
     const result=await measure(()=>input(selector,"Fixture Color 9"));
     for(const row of [1,size]){
       const options=[...q('select[aria-label="变体 '+row+' Color"]').options].map(option=>option.textContent);
@@ -1487,6 +1487,8 @@ test("DS-06C real-clock product-box split layout and paired SKU performance",{ti
     // Each implementation gets 21 measured samples per size in ABBA order:
     // A=baseline, B=optimized, B=optimized, A=baseline (10/10/11/11).
     // commitMs/reactMs are primary unquantized metrics; frameMs is context only.
+    // Spec-search measurements run after the batch suite so their state churn
+    // cannot contaminate open/select/preview/apply/sequence timings.
     const paired={};
     const sessions=[["baseline",10],["optimized",10],["optimized",11],["baseline",11]];
     const summarize=(samples,action,metric)=>{
@@ -1498,6 +1500,7 @@ test("DS-06C real-clock product-box split layout and paired SKU performance",{ti
     };
     for(const size of [10,20,50,100]){
       const measurements={baseline:[],optimized:[]};
+      const searchMeasurements={baseline:[],optimized:[]};
       for(const [impl,count] of sessions){
         await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/sku-frames?size="+size+"&impl="+impl});
         await until(()=>evaluate("new URL(location.href).searchParams.get('impl')==='"+impl+"'&&!!document.querySelector('[aria-label=\"打开产品箱商品 SKU fixture\"]')"),10000,"paired product missing "+size+" "+impl);
@@ -1515,17 +1518,24 @@ test("DS-06C real-clock product-box split layout and paired SKU performance",{ti
         for(let i=0;i<count;i++){
           const trial=await evaluate("window.skuFixture.benchmarkTrial("+(i%2===0?37:38)+")");
           const sequencePreview=await evaluate("window.skuFixture.benchmarkSequencePreview('SEQ-')");
-          const specSearch=await evaluate("window.skuFixture.benchmarkSpecSearch()");
-          measurements[impl].push({...trial,sequencePreview,specSearch});
+          measurements[impl].push({...trial,sequencePreview});
         }
+        // Separate 21-sample search run after batch timings; each query starts
+        // and ends empty and verifies first + last SKU plus selected official value.
+        for(let i=0;i<count;i++)searchMeasurements[impl].push({specSearch:await evaluate("window.skuFixture.benchmarkSpecSearch()")});
         const state=await evaluate("window.skuFixture.state()");
         assert.equal(state.writes,0);assert.equal(state.reads,2);assert.equal(state.publishCalls,0);
       }
-      const report=impl=>Object.fromEntries(["open","select","preview","apply","sequencePreview","specSearch"].map(action=>[
-        action,Object.fromEntries(["commitMs","reactMs","frameMs"].map(metric=>[metric,summarize(measurements[impl],action,metric)]))
+      const report=(samples,actions)=>Object.fromEntries(actions.map(action=>[
+        action,Object.fromEntries(["commitMs","reactMs","frameMs"].map(metric=>[metric,summarize(samples,action,metric)]))
       ]));
-      paired[size]={baseline:report("baseline"),optimized:report("optimized")};
-      console.log("DS06C_PAIRED_21 "+JSON.stringify({size,baseline:paired[size].baseline,optimized:paired[size].optimized}));
+      paired[size]={
+        baseline:report(measurements.baseline,["open","select","preview","apply","sequencePreview"]),
+        optimized:report(measurements.optimized,["open","select","preview","apply","sequencePreview"]),
+        specSearch:{baseline:report(searchMeasurements.baseline,["specSearch"]).specSearch,
+          optimized:report(searchMeasurements.optimized,["specSearch"]).specSearch}
+      };
+      console.log("DS06C_PAIRED_21 "+JSON.stringify({size,baseline:paired[size].baseline,optimized:paired[size].optimized,specSearch:paired[size].specSearch}));
     }
   }finally{
     socket?.close();
