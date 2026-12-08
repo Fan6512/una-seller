@@ -43,12 +43,17 @@ function validEntry(value: unknown): value is CopyTaskEntry {
     (v.last_status === undefined || validStatus(v.last_status)) &&
     typeof v.updated_at === "string";
 }
+function compactEntries(next: CopyTaskEntry[]) {
+  const active=next.filter(entry=>!entry.task_id||entry.state===undefined||copyTaskActive(entry.state)||entry.state==="needs_review");
+  const terminal=next.filter(entry=>!active.includes(entry)).slice(-LIMIT);
+  return [...active,...terminal];
+}
 function readEntries(accountId: string): CopyTaskEntry[] {
   try {
     const raw = window.localStorage.getItem(storageKey(accountId));
     const parsed: unknown = raw ? JSON.parse(raw) : [];
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(validEntry).slice(-LIMIT);
+    return compactEntries(parsed.filter(validEntry));
   } catch { return []; }
 }
 function newRequestId(): string {
@@ -78,13 +83,13 @@ export function createCopyTaskStore(accountId: string) {
     listeners.forEach(listener=>listener());
   }
   function persist(next: CopyTaskEntry[]) {
-    try { window.localStorage.setItem(storageKey(accountId),JSON.stringify(next.slice(-LIMIT))); return true; }
+    try { window.localStorage.setItem(storageKey(accountId),JSON.stringify(compactEntries(next))); return true; }
     catch { return false; }
   }
   function replace(next: CopyTaskEntry[], requirePersistence = false) {
     const saved = persist(next);
     if (requirePersistence && !saved) return false;
-    entries = next.slice(-LIMIT);
+    entries = compactEntries(next);
     publish();
     return saved;
   }
@@ -119,7 +124,7 @@ export function createCopyTaskStore(accountId: string) {
         last_status:status,updated_at:status.updated_at,
       }:entry);
       const saved=persist(next);
-      entries=next.slice(-LIMIT);
+      entries=compactEntries(next);
       publish();
       return saved;
     },
