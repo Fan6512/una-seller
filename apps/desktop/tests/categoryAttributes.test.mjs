@@ -1373,7 +1373,12 @@ window.skuFixture={
     await frame();
     return result;
   },
-  save:()=>click("button","保存产品"),
+  save:()=>{
+    const selector=rowInput(Math.max(1,Math.ceil(size/2)),"采购成本（¥）");
+    const next=q(selector).value==="23.25"?"24.25":"23.25";
+    input(selector,next);
+    flushSync(()=>q(selector).dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true})));
+  },
   count:()=>document.querySelectorAll(".listing-variant-card").length
 };
 `;
@@ -1559,7 +1564,7 @@ for(const production of [false,true])test(production?
     assert.equal(rows.length,100);
     for(let i=0;i<100;i++){
       const original=final.original[i],actual=rows[i];
-      assert.deepEqual(actual,{...original,seller_sku:"NEW-"+(i+1),available_quantity:i===0?null:37,purchase_cost_cny:[0,49,99].includes(i)?"21.25":original.purchase_cost_cny},"unexpected row mutation at "+i);
+      assert.deepEqual(actual,{...original,seller_sku:"NEW-"+(i+1),available_quantity:i===0?null:37,purchase_cost_cny:i===49?"23.25":[0,99].includes(i)?"21.25":original.purchase_cost_cny},"unexpected row mutation at "+i);
     }
     console.log((production?"DS06C_PROD_PERF ":"DS06C_PERF ")+JSON.stringify({clock:"real Chromium performance.now / double RAF",production,opened,edit,stock,sku,rows:rows.length,reads:final.reads,writes:final.writes}));
     // Paired performance run: same browser, runner, fixture and viewport.
