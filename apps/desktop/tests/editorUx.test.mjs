@@ -1,3 +1,4 @@
+import { copyTaskPayload, copyTaskPath, copyTaskObservation, copyTaskActive } from "../src/copyTaskModel.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -412,4 +413,36 @@ test("DS-06B edge scroll speed uses bounded visible vertical region",()=>{
   for(const y of [-1,48,150,252,301,NaN])assert.equal(galleryEdgeSpeed(y,0,300),0);
   assert.equal(galleryEdgeSpeed(10,0,20),0);
   assert.equal(galleryEdgeSpeed(10,20,10),0);
+});
+
+test("copy task retains the original request UUID and only sends selected source coordinates",()=>{
+  const source={request_id:"same-request",store_id:"source-store",site_id:"MLM",
+    logistic_type:"remote",item_id:"MLM123",target_store_id:"not allowed",owner:"not allowed"};
+  const expected={request_id:"same-request",store_id:"source-store",site_id:"MLM",logistic_type:"remote",item_id:"MLM123"};
+  assert.deepEqual(copyTaskPayload(source),expected);
+  assert.deepEqual(copyTaskPayload(source),copyTaskPayload(expected));
+  assert.notEqual(copyTaskPayload(source),source);
+  assert.equal(copyTaskPath(),"/api/v1/stores/copy-tasks");
+  assert.equal(copyTaskPath("task/id"),"/api/v1/stores/copy-tasks/task%2Fid");
+  assert.equal(copyTaskPath("task-id",true),"/api/v1/stores/copy-tasks/task-id/cancel");
+  assert.throws(()=>copyTaskPath("",true));
+  assert.throws(()=>copyTaskPath(undefined,true));
+});
+
+test("copy status distinguishes durable product creation from current image evidence",()=>{
+  const task={id:"task",state:"completed",product_id:"product",publication_blocked:true,
+    image_count:5,pending_images:1,ready_images:2,failed_images:1,unresolved_images:1,
+    review_count:3,updated_at:"2026-12-08T04:00:00Z"};
+  assert.deepEqual(copyTaskObservation(task),{active:false,productId:"product",
+    imageCounts:{total:5,pending:1,ready:2,failed:1,unresolved:1}});
+  assert.deepEqual(copyTaskObservation({...task,state:"running"}),{active:true,productId:null,imageCounts:null});
+  assert.equal(copyTaskObservation({...task,product_id:null}).productId,null);
+  assert.equal(copyTaskObservation({...task,image_count:4}).imageCounts,null);
+  assert.equal(copyTaskObservation({...task,unresolved_images:-1,image_count:3}).imageCounts,null);
+  assert.equal(copyTaskObservation({...task,image_count:0,pending_images:0,ready_images:0,failed_images:0,unresolved_images:0}).imageCounts.total,0);
+  assert.equal(copyTaskObservation({...task,ready_images:5,pending_images:0,failed_images:0,unresolved_images:0}).productId,"product");
+  assert.equal(copyTaskActive("queued"),true);
+  assert.equal(copyTaskActive("retry_wait"),true);
+  assert.equal(copyTaskActive("needs_review"),false);
+  assert.equal(copyTaskActive("cancelled"),false);
 });
