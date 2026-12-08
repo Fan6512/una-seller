@@ -180,9 +180,6 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
-      - name: Fetch fixed DS-06C performance baseline
-        run: git fetch --no-tags origin fb645a66a9853200d6fc0e13cbb92aeba78629e5
-
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:

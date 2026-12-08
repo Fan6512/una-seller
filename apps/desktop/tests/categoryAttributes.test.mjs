@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +7,9 @@ import test from "node:test";
 import { promisify } from "node:util";
 import { createServer } from "vite";
 
-const DS06C_BASELINE_COMMIT = "fb645a66a9853200d6fc0e13cbb92aeba78629e5";
+import { createHash } from "node:crypto";
+
+const DS06C_BASELINE_BLOBS = {editor:"2ce00c5870c853531699c2d728371b6bc0293d0f",ux:"5122b6d273516dac450dfba66d7330b1c643876b"};
 
 const fixture = String.raw`
 import React, { useState } from "react";
@@ -1332,19 +1334,14 @@ window.skuFixture={
     check(q(rowInput(1,"可售库存")).value===before[0]&&Array.from({length:size-1},(_,i)=>q(rowInput(i+2,"可售库存")).value).every(v=>v===String(amount)),"benchmark applied incorrect rows");
     return {open,select,preview,apply};
   },
-  benchmarkTrial:async(amount)=>{
-    const open=await measure(()=>click("button","批量改库存"));
-    const select=await measure(()=>click("button","全选 SKU"));
-    const preview=await measure(()=>input('input[aria-label="批量修改值"]',String(amount)));
-    const apply=await measure(()=>click("button","应用批量修改"));
-    return {open,select,preview,apply};
-  },
+  benchmarkTrial:async(amount)=>window.skuFixture.benchmarkStock(amount),
   benchmarkSequencePreview:async(prefix)=>{
     click("button","批量改编码");
     click("button","全选 SKU");
     input(".listing-sku-batch select","sequence");
     const result=await measure(()=>input('input[aria-label="批量修改值"]',prefix));
     check(q('[aria-label="批量修改预览"]').children.length===size,"sequence preview count");
+    check(Array.from({length:size},(_,i)=>q(rowInput(i+1,"SKU")).value).every((sku,i)=>sku==="SKU-"+(i+1)),"sequence preview changed draft");
     click("button","取消批量修改");
     return result;
   },
@@ -1356,6 +1353,7 @@ window.skuFixture={
       const options=[...q('select[aria-label="变体 '+row+' Color"]').options].map(option=>option.textContent);
       check(options.some(value=>value==="Fixture Color 9"),"spec search did not update row "+row);
       check(!options.some(value=>value==="Fixture Color 3"),"spec search did not filter row "+row);
+      check(q('select[aria-label="变体 '+row+' Color"]').value==="52049","spec search lost selected official value at row "+row);
     }
     input(selector,"");
     await frame();
@@ -1367,7 +1365,14 @@ window.skuFixture={
 `;
 
 test("DS-06C real-clock product-box split layout and paired SKU performance",{timeout:300_000},async()=>{
-  const baselineSource=execFileSync("git",["show",DS06C_BASELINE_COMMIT+":apps/desktop/src/ListingFieldsEditor.tsx"],{encoding:"utf8",maxBuffer:8*1024*1024});
+  const readBaseline=async(name,expected)=>{
+    const bytes=await readFile(new URL("./fixtures/ds06c-"+name+".txt",import.meta.url));
+    const actual=createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex");
+    assert.equal(actual,expected,"fixed DS-06C baseline source changed");
+    return bytes.toString("utf8");
+  };
+  const baselineSource=await readBaseline("editor",DS06C_BASELINE_BLOBS.editor);
+  const baselineUx=await readBaseline("ux",DS06C_BASELINE_BLOBS.ux);
   const profile=await mkdtemp(join(tmpdir(),"una-sku-frames-"));
   const server=await createServer({
     server:{port:0},optimizeDeps:{include:["react","react-dom","react-dom/client","react/jsx-runtime"]},
@@ -1376,7 +1381,13 @@ test("DS-06C real-clock product-box split layout and paired SKU performance",{ti
       load(id){if(id==="\0sku-auth")return 'const lifetime=new AbortController().signal; export const authLifetime=()=>lifetime; export const getAccessToken=async()=>"fixture"; export const rejectSession=()=>{}';if(id==="\0sku-frame.js")return skuFrameFixture;if(id==="\0sku-frame-baseline.js")return skuFrameFixture.replace('import OwnProductsPage from "/src/OwnProductsPage.tsx";','import OwnProductsPage from "/src/OwnProductsPage.tsx?ds06c-baseline";');},
       transform(code,id){
         if(id.endsWith("/OwnProductsPage.tsx?ds06c-baseline"))return code.replace('from "./ListingFieldsEditor"','from "./ListingFieldsEditor.tsx?ds06c-baseline"');
-        if(id.endsWith("/ListingFieldsEditor.tsx?ds06c-baseline"))return baselineSource;
+        if(id.endsWith("/ListingFieldsEditor.tsx?ds06c-baseline")){
+          assert.ok(baselineSource.includes('from "./editorUx"'));
+          return baselineSource.replace('from "./editorUx"','from "./editorUx.ts?ds06c-baseline"')+
+            '\nObject.assign(globalThis,{__ds06cEditorBaseline:"'+DS06C_BASELINE_BLOBS.editor+'"});';
+        }
+        if(id.endsWith("/editorUx.ts?ds06c-baseline"))return baselineUx+
+          '\nObject.assign(globalThis,{__ds06cUxBaseline:"'+DS06C_BASELINE_BLOBS.ux+'"});';
       },
       configureServer(server){server.middlewares.use(async(req,res,next)=>{
         if(req.url.split("?")[0]!=="/sku-frames")return next();
@@ -1479,6 +1490,8 @@ test("DS-06C real-clock product-box split layout and paired SKU performance",{ti
     const paired={};
     const sessions=[["baseline",10],["optimized",10],["optimized",11],["baseline",11]];
     const summarize=(samples,action,metric)=>{
+      assert.equal(samples.length,21,"incomplete performance sample set");
+      assert.ok(samples.every(sample=>sample[action].reactCommits>0&&Number.isFinite(sample[action][metric])&&sample[action][metric]>=0),"invalid performance sample "+action+" "+metric);
       const values=samples.map(sample=>sample[action][metric]).sort((a,b)=>a-b);
       const percentile=q=>values[Math.ceil(values.length*q)-1];
       return {n:values.length,median:values[Math.floor(values.length/2)],p90:percentile(.9),max:values.at(-1),samples:samples.map(sample=>sample[action][metric])};
@@ -1488,6 +1501,8 @@ test("DS-06C real-clock product-box split layout and paired SKU performance",{ti
       for(const [impl,count] of sessions){
         await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/sku-frames?size="+size+"&impl="+impl});
         await until(()=>evaluate("new URL(location.href).searchParams.get('impl')==='"+impl+"'&&!!document.querySelector('[aria-label=\"打开产品箱商品 SKU fixture\"]')"),10000,"paired product missing "+size+" "+impl);
+        const identity=await evaluate("({editor:globalThis.__ds06cEditorBaseline??null,ux:globalThis.__ds06cUxBaseline??null})");
+        assert.deepEqual(identity,impl==="baseline"?DS06C_BASELINE_BLOBS:{editor:null,ux:null},"paired implementation identity mismatch");
         await evaluate("window.skuFixture.openProduct()");
         await until(()=>evaluate("window.skuFixture.count()==="+size+"&&!!document.querySelector('select[aria-label=\"变体 "+size+" Color\"]')"),12000,"paired SKU rules missing "+size+" "+impl);
         await evaluate("window.skuFixture.openTab()");

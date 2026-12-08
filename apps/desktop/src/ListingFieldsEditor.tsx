@@ -207,15 +207,15 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     !activeRules.technical_specs_verified?"官方要求待核实":
     "当前已读取规则未标记 MODEL 必填";
   const childRules=useMemo(()=>(activeRules?.attributes??[]).filter(r=>r?.hierarchy==="CHILD_PK"&&!isPackageAttribute(r.id)&&/^[A-Z][A-Z0-9_]{0,79}$/.test(r.id)),[activeRules]);
-  const childRuleChoices=useMemo(()=>new Map(childRules.map(rule=>[rule.id,choicesFor(rule)])),[childRules]);
-  const childRuleUnits=useMemo(()=>new Map(childRules.map(rule=>[rule.id,unitsFor(rule)])),[childRules]);
+  const childRuleChoices=useMemo(()=>new Map(childRules.map(rule=>[rule,choicesFor(rule)])),[childRules]);
+  const childRuleUnits=useMemo(()=>new Map(childRules.map(rule=>[rule,unitsFor(rule)])),[childRules]);
   // These are display-only hints; never change the platform option's value or ID.
   const translations=useMemo(()=>({...VARIANT_GLOSSARY,...activeRules?.translations_zh}),[activeRules]);
   const [specSearch,setSpecSearch]=useState<Record<string,string>>({});
   useEffect(()=>setSpecSearch({}),[value.category_id]);
   const bilingual=useCallback((name:string)=>Object.hasOwn(translations,name)&&translations[name]!==name?name+"（"+translations[name]+"）":name,[translations]);
   const supported=variantRuleEditable;
-  const hasChoices=useCallback((rule:CBTAttributeRule)=>supported(rule)&&rule.value_type!=="number_unit"&&(childRuleChoices.get(rule.id)?.length??0)>0,[supported,childRuleChoices]);
+  const hasChoices=useCallback((rule:CBTAttributeRule)=>supported(rule)&&rule.value_type!=="number_unit"&&(childRuleChoices.get(rule)?.length??0)>0,[supported,childRuleChoices]);
   const languages=[
     {key:"en" as const,label:"英语 EN",full:"英文标题（源标题 / CBT 分类推荐）",target:"建议 45–55 字符"},
     {key:"es" as const,label:"西语 MX",full:"墨西哥西语标题",target:"不超过 60 字符"},
@@ -327,7 +327,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     const names=[rule.id,rule.name,translations[rule.name]].filter(Boolean).map(normalize);
     const raw=Object.entries(variant.attributes).filter(([name])=>names.includes(normalize(name)));
     if(raw.length!==1)return undefined;
-    const matches=(childRuleChoices.get(rule.id)??[]).filter(v=>[v.name,translations[v.name]].filter(Boolean).map(normalize).includes(normalize(raw[0][1])));
+    const matches=(childRuleChoices.get(rule)??[]).filter(v=>[v.name,translations[v.name]].filter(Boolean).map(normalize).includes(normalize(raw[0][1])));
     return matches.length===1?matches[0]:undefined;
   },[translations,normalize,childRuleChoices]);
   const currentSpec=useCallback((variant:VariantSpecData,rule:CBTAttributeRule)=>
@@ -342,7 +342,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     if(!field?.value.trim())return mandatory(rule)||field?.unit_id?"待填写规格值":
       familyChildRules.includes(rule)?"请核对家族规格项是否一致":"";
     if(Array.from(field.value).length>Math.min(rule.value_max_length||500,500))return "超过官方长度上限";
-    if((enumOnly(rule)||field.value_id)&&!(childRuleChoices.get(rule.id)??[]).some(o=>String(o.id)===field.value_id&&o.name===field.value))return "待核实官方选项";
+    if((enumOnly(rule)||field.value_id)&&!(childRuleChoices.get(rule)??[]).some(o=>String(o.id)===field.value_id&&o.name===field.value))return "待核实官方选项";
     if(!field.value_id&&/\p{Script=Han}/u.test(field.value))return "请填写英文规格";
     if((rule.value_type==="number"||rule.value_type==="number_unit")&&!/^-?\d+(?:\.\d+)?$/.test(field.value))return "请输入数字";
     if(rule.value_type==="number_unit"&&!unitsFor(rule).some(u=>u.id===field.unit_id))return "请选择官方单位";
@@ -356,7 +356,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
       canonical=canonical.replace(/^(-?)0+(?=\d)/,"$1").replace(/(\.\d*?)0+$/,"$1").replace(/\.$/,"");
       if(canonical==="-0")canonical="0";
     }
-    const matches=(childRuleChoices.get(r.id)??[]).filter(o=>normalize(o.name)===canonical);
+    const matches=(childRuleChoices.get(r)??[]).filter(o=>normalize(o.name)===canonical);
     const id=r.value_type==="number_unit"?"":f.value_id||(matches.length===1?String(matches[0].id):"");
     return [r.id,id?"id:"+id:"value:"+canonical,f.unit_id??""];
   })):""),[variants,familyChildRules,specIssue,currentSpec,normalize,childRuleChoices]);
@@ -381,11 +381,11 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
       {childRules.map(rule=>{
         const field=currentSpec(v,rule);
         const issue=specIssue(field,rule);
-        const choices=childRuleChoices.get(rule.id)??[];
-        const candidate=hasChoices(rule)&&!field?.value&&exactMatch(rule,v);
+        const choices=childRuleChoices.get(rule)??[];
+        const candidate=hasChoices(rule)&&!field?.value?exactMatch(rule,v):undefined;
         const label="变体 "+(i+1)+" "+(rule.name||rule.id);
         return <MemoVariantSpecField key={rule.id} rule={rule} field={field} issue={issue} choices={choices}
-          units={childRuleUnits.get(rule.id)??[]} candidate={candidate} label={label} index={i} disabled={disabled}
+          units={childRuleUnits.get(rule)??[]} candidate={candidate} label={label} index={i} disabled={disabled}
           required={mandatory(rule)} supported={supported(rule)} hasChoices={hasChoices(rule)} enumOnly={enumOnly(rule)}
           search={specSearch[rule.id]??""} bilingual={bilingual} normalize={normalize} onSetOfficialSpec={setOfficialSpec}/>;
       })}
