@@ -106,6 +106,19 @@ test("a variant needs at least one complete attribute before saving",()=>{
   assert.equal(validateListingFields(f),"");
 });
 
+test("variant validation cache follows immutable row identity",()=>{
+  const f=initialListingFields(null,undefined,"Waterproof Winter Plant Cleaning Spray");
+  const valid={seller_sku:"SKU-1",attributes:{颜色:"黑色"},price:"19.90",currency:"USD",image_urls:[]};
+  f.variants=[valid];
+  assert.equal(validateListingFields(f),"");
+  const invalid={...valid,price:"19,90"};
+  f.variants=[invalid];
+  assert.match(validateListingFields(f),/变体/);
+  const repaired={...invalid,price:"19.90"};
+  f.variants=[repaired];
+  assert.equal(validateListingFields(f),"");
+});
+
 test("purchase drafts default to CNY without relabeling historical non-CNY costs",()=>{
   const fresh=initialListingFields(null,undefined,"Example product title");
   assert.equal(fresh.purchase_currency,"CNY");
