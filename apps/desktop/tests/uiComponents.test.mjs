@@ -571,7 +571,7 @@ test("DS-04B Dialog native modal lifecycle, safe focus, close guard and unsuppor
 
 test("WB-06D copy action retains a stable focus target after its trigger is conditionally removed", () => {
   const source = read("src/CopyToOwnProductAction.tsx");
-  assert.match(source, /const focusFallbackRef\s*=\s*useRef<HTMLElement>\(null\)/);
+  assert.match(source, /const focusFallbackRef\s*=\s*useRef<HTMLDivElement>\(null\)/);
   assert.match(source, /return <div className="copy-product-action" ref=\{focusFallbackRef\} tabIndex=\{-1\} role="group" aria-label="商品复制操作">/);
   assert.match(source, /<Dialog open=\{confirming\}[^>]*returnFocusRef=\{focusFallbackRef\}/);
   const css = read("src/publishedListings.css");
