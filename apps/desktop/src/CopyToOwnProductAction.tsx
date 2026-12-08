@@ -70,8 +70,12 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
     try {
       const result=await startCopyTask(copyTaskPayload(current),AbortSignal.timeout(12_000));
       const persisted=taskStore.observe(result,current.request_id);
-      if(!persisted) setNotice("服务器已返回任务，但本机恢复记录未能写入。请勿重复提交。");
-      if(result.state==="completed"&&result.product_id) setNotice("商品已独立保存到产品库，可以查看。");
+      const latest=taskStore.getEntries().find(item=>item.request_id===current!.request_id);
+      if(!persisted&&latest?.last_status?.updated_at===result.updated_at)
+        setNotice("服务器已返回任务，但本机恢复记录未能写入。请勿关闭后依赖自动恢复。");
+      else if(!persisted)
+        setNotice("服务器已返回任务；已保留较新的任务状态，请以后台最新状态为准。");
+      else if(result.state==="completed"&&result.product_id) setNotice("商品已独立保存到产品库，可以查看。");
       else if(result.state==="needs_review") setNotice("任务已暂停，等待核实；没有触发刊登。");
       else setNotice("已提交后台复制任务，关闭客户端不会中断服务器任务。");
       setConfirming(false);
@@ -89,7 +93,10 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
     try {
       const result=await cancelCopyTask(entry.task_id,AbortSignal.timeout(8_000));
       const persisted=taskStore.observe(result,entry.request_id);
-      if(!persisted)setNotice("取消结果已返回，但本机恢复记录未能写入。");
+      const latest=taskStore.getEntries().find(item=>item.request_id===entry.request_id);
+      if(!persisted&&latest?.last_status?.updated_at===result.updated_at)
+        setNotice("取消结果已返回，但本机恢复记录未能写入。");
+      else if(!persisted)setNotice("已保留较新的任务状态，请以后台最新状态为准。");
       else setNotice(result.state==="cancelled"?"复制任务已取消。":"任务状态已变化，已重新读取服务器结果。");
       setConfirmCancel(false);
     } catch(e) {
