@@ -125,6 +125,23 @@ export function planVariantBatch<T extends {seller_sku:string;available_quantity
       if(sku!==old){next[index]={...row,seller_sku:sku};changes.push({index,before:old||"未填写",after:sku});}
     }
   }
-  if(kind==="sku"&&changes.some(({index,after})=>next.some((r,i)=>i!==index&&r.seller_sku.trim()===after.trim())))return fail("生成的 SKU 编码重复，请调整后重试");
+  if(kind==="sku"&&changes.length){
+    const changedIndices=new Set(changes.map(change=>change.index));
+    const unchangedSkus=new Set<string>();
+    for(let i=0;i<next.length;i++){
+      if(changedIndices.has(i))continue;
+      const sku=next[i].seller_sku.trim();
+      if(sku)unchangedSkus.add(sku);
+    }
+    const generatedSkus=mode==="sequence"?null:new Set<string>();
+    for(const change of changes){
+      const sku=change.after.trim();
+      if(unchangedSkus.has(sku))return fail("生成的 SKU 编码重复，请调整后重试");
+      if(generatedSkus){
+        if(generatedSkus.has(sku))return fail("生成的 SKU 编码重复，请调整后重试");
+        generatedSkus.add(sku);
+      }
+    }
+  }
   return {error:"",changes,next};
 }

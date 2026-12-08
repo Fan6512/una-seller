@@ -426,5 +426,10 @@ test("DS-06C batch plans preserve identity, pricing and images, and require expl
   const sku=planVariantBatch(rows,[2,0],"sku","X-","sequence");assert.equal(sku.error,"");assert.deepEqual(sku.next.map(r=>r.seller_sku),["X-1","B","X-2"]);assert.equal(sku.next[1],rows[1]);
   assert.ok(planVariantBatch(rows,[2],"sku","X","prefix").error);assert.ok(planVariantBatch(rows,[0],"sku","a".repeat(120),"suffix").error);
   assert.ok(planVariantBatch([{seller_sku:"A"},{seller_sku:"XA"}],[0],"sku","X").error);
+  // Generated rows may not collide with one another, including whitespace-normalized codes.
+  assert.ok(planVariantBatch([{seller_sku:"A "},{seller_sku:"A"}],[0,1],"sku","X","prefix").error);
+  // Sequence values are unique by construction, but still must not collide with untouched rows.
+  assert.ok(planVariantBatch([{seller_sku:"A"},{seller_sku:"NEW-2"},{seller_sku:"C"}],[0,2],"sku","NEW-","sequence").error);
+  assert.equal(planVariantBatch([{seller_sku:"A"},{seller_sku:"B"},{seller_sku:"C"}],[0,2],"sku","NEW-","sequence").error,"");
   assert.equal(planVariantBatch(rows,[0],"sku","-X","suffix").next[0].seller_sku,"A-X");
 });

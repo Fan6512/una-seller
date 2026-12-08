@@ -164,20 +164,35 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     if(!current.variants?.[index])return;
     change({...current,variants:current.variants.map((v,i)=>i===index?{...v,...patch}:v)});
   },[]);
-  const variantLabel=(v:ListingVariant,i:number)=>{
+  const categoryId=value.category_id;
+  const childRuleIds=useMemo(()=>new Set(childRules.map(rule=>rule.id)),[childRules]);
+  const firstChildRuleById=useMemo(()=>{
+    const map=new Map<string,CBTAttributeRule>();
+    for(const rule of childRules)if(!map.has(rule.id))map.set(rule.id,rule);
+    return map;
+  },[childRules]);
+  const variantLabels=useMemo(()=>variants.map((v,i)=>{
     // Prefer confirmed specs from the current category, never another category's history.
-    const specs=(v.category_attributes??[]).filter(a=>a.category_id===value.category_id&&a.value.trim()&&
-      (!activeRules||childRules.some(rule=>rule.id===a.id)));
-    const ordered=activeRules?childRules.flatMap(rule=>specs.filter(a=>a.id===rule.id)):specs;
+    const specs=(v.category_attributes??[]).filter(a=>a.category_id===categoryId&&a.value.trim()&&
+      (!activeRules||childRuleIds.has(a.id)));
+    let ordered=specs;
+    if(activeRules){
+      const byId=new Map<string,typeof specs>();
+      for(const spec of specs){
+        const bucket=byId.get(spec.id)??[];
+        bucket.push(spec);byId.set(spec.id,bucket);
+      }
+      ordered=childRules.flatMap(rule=>byId.get(rule.id)??[]);
+    }
     const official=ordered.map(a=>{
-      const rule=childRules.find(r=>r.id===a.id);
+      const rule=firstChildRuleById.get(a.id);
       const unit=rule&&a.unit_id?unitsFor(rule).find(u=>u.id===a.unit_id)?.name:undefined;
       return bilingual(a.value.trim())+(a.unit_id?" "+bilingual(unit||a.unit_id):"");
     }).join(" / ");
     const raw=Object.values(v.attributes??{}).filter(s=>typeof s==="string").map(s=>s.trim()).filter(Boolean).map(bilingual).join(" / ");
     const spec=official||raw;
     return "变体 "+(i+1)+" · "+([spec,(v.seller_sku??"").trim()].filter(Boolean).join(" · ")||"未命名");
-  };
+  }),[variants,categoryId,activeRules,childRules,childRuleIds,firstChildRuleById,bilingual]);
   const beginReuse=(mode:"bulk"|"single",target?:number)=>{
     const index=variants.findIndex((v,i)=>i!==target&&v.image_urls.length>1);
     setReuseMode(mode);setReuseSource(index<0?"":String(index));
@@ -200,7 +215,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
       }
       batch.finish("副图复用结果");
     }
-    const skipped=[...plans].filter(([,p])=>p.error).map(([i,p])=>variantLabel(variants[i],i)+"："+p.error);
+    const skipped=[...plans].filter(([,p])=>p.error).map(([i,p])=>variantLabels[i]+"："+p.error);
     // Bulk counts are shown once in Ding. Keep specific corrective details
     // inline, and retain the single-variant flow's existing result.
     setReuseMessage(reuseMode==="bulk" ? skipped.join("；") :
@@ -215,7 +230,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
         setReuseMessage("");
       }}>
         <option value="">请选择</option>
-        {variants.map((v,i)=>(reuseMode!=="single"||!reuseTargets.includes(i))&&<option key={i} value={i} disabled={v.image_urls.length<2}>{variantLabel(v,i)}（{Math.max(0,v.image_urls.length-1)} 张副图）</option>)}
+        {variants.map((v,i)=>(reuseMode!=="single"||!reuseTargets.includes(i))&&<option key={i} value={i} disabled={v.image_urls.length<2}>{variantLabels[i]}（{Math.max(0,v.image_urls.length-1)} 张副图）</option>)}
       </select>
     </label>
     {reuseMode==="bulk"&&<>
@@ -223,7 +238,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
       <button type="button" disabled={disabled} onClick={()=>setReuseTargets([])}>清空选择</button>
       {variants.map((v,i)=>String(i)!==reuseSource&&<label key={i}>
         <input type="checkbox" disabled={disabled} checked={reuseTargets.includes(i)} onChange={e=>setReuseTargets(old=>e.target.checked?[...old,i]:old.filter(x=>x!==i))}/>
-        {variantLabel(v,i)}{v.image_urls.length?"":"（尚无主图，将跳过）"}
+        {variantLabels[i]}{v.image_urls.length?"":"（尚无主图，将跳过）"}
       </label>)}
     </>}
     <small>仅复用来源第 2 张起的副图，目标主图不变。</small>
@@ -247,12 +262,12 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     const matches=choicesFor(rule).filter(v=>[v.name,translations[v.name]].filter(Boolean).map(normalize).includes(normalize(raw[0][1])));
     return matches.length===1?matches[0]:undefined;
   },[translations,normalize]);
-  const categoryId=value.category_id;
   const currentSpec=useCallback((variant:VariantSpecData,rule:CBTAttributeRule)=>
     variant.category_attributes?.find(a=>a.category_id===categoryId&&a.id===rule.id),[categoryId]);
   const mandatory=useCallback((rule:CBTAttributeRule)=>requiredAttribute(rule,activeRules?.technical_requirements),[activeRules]);
-  const familyRuleMask=childRules.map(rule=>supported(rule)&&
-    (mandatory(rule)||variants.some(v=>currentSpec(v,rule)?.value.trim()))?"1":"0").join("");
+  const familyRuleMask=useMemo(()=>childRules.map(rule=>supported(rule)&&
+    (mandatory(rule)||variants.some(v=>currentSpec(v,rule)?.value.trim()))?"1":"0").join(""),
+    [childRules,variants,mandatory,currentSpec]);
   const familyChildRules=useMemo(()=>childRules.filter((_,i)=>familyRuleMask[i]==="1"),[childRules,familyRuleMask]);
   const specIssue=useCallback((field:ReturnType<typeof currentSpec>,rule:CBTAttributeRule)=>{
     if(!supported(rule))return "特殊规格，刊登前人工核实";
@@ -266,7 +281,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     if(rule.value_type!=="number_unit"&&field.unit_id)return "当前字段不接受单位";
     return "";
   },[supported,mandatory,familyChildRules]);
-  const completeKeys=variants.map(v=>familyChildRules.length&&familyChildRules.every(r=>!specIssue(currentSpec(v,r),r))?JSON.stringify(familyChildRules.map(r=>{
+  const completeKeys=useMemo(()=>variants.map(v=>familyChildRules.length&&familyChildRules.every(r=>!specIssue(currentSpec(v,r),r))?JSON.stringify(familyChildRules.map(r=>{
     const f=currentSpec(v,r)!;
     let canonical=normalize(f.value);
     if(r.value_type==="number"||r.value_type==="number_unit") {
@@ -276,10 +291,13 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     const matches=choicesFor(r).filter(o=>normalize(o.name)===canonical);
     const id=r.value_type==="number_unit"?"":f.value_id||(matches.length===1?String(matches[0].id):"");
     return [r.id,id?"id:"+id:"value:"+canonical,f.unit_id??""];
-  })):"");
-  const completeCounts=new Map<string,number>();
-  for(const key of completeKeys)if(typeof key==="string"&&key)completeCounts.set(key,(completeCounts.get(key)??0)+1);
-  const combinationRows=buildVariantCombinationPreview(variants.map((variant,index)=>{
+  })):""),[variants,familyChildRules,specIssue,currentSpec,normalize]);
+  const completeCounts=useMemo(()=>{
+    const counts=new Map<string,number>();
+    for(const key of completeKeys)if(typeof key==="string"&&key)counts.set(key,(counts.get(key)??0)+1);
+    return counts;
+  },[completeKeys]);
+  const combinationRows=useMemo(()=>buildVariantCombinationPreview(variants.map((variant,index)=>{
     const key=typeof completeKeys[index]==="string"?completeKeys[index]:"";
     const combination=familyChildRules.map(rule=>{
       const field=currentSpec(variant,rule);
@@ -289,7 +307,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
       return bilingual(field.value.trim())+(unit?" "+bilingual(unit):"");
     }).filter(Boolean).join(" / ");
     return {sku:variant.seller_sku.trim()||"SKU "+(index+1),combination:combination||"待补全",key,complete:Boolean(key)};
-  }));
+  })),[variants,completeKeys,familyChildRules,currentSpec,bilingual]);
   const renderVariantSpecs=useCallback((v:VariantSpecData,i:number,duplicate:boolean):ReactNode=>(
     <div className="listing-variant-card-specs">
             {childRules.map(rule=>{
@@ -350,9 +368,13 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
             </div>
           </div>
   ),[childRules,currentSpec,specIssue,hasChoices,exactMatch,bilingual,mandatory,supported,normalize,specSearch,setOfficialSpec,categoryId,disabled,updateVariant]);
-  const combinationValidCount=combinationRows.filter(row=>row.status==="complete").length;
-  const combinationDuplicateCount=combinationRows.filter(row=>row.status==="duplicate").length;
-  const combinationIncompleteCount=combinationRows.filter(row=>row.status==="incomplete").length;
+  const combinationCounts=useMemo(()=>combinationRows.reduce((counts,row)=>{
+    counts[row.status]++;
+    return counts;
+  },{complete:0,duplicate:0,incomplete:0}),[combinationRows]);
+  const combinationValidCount=combinationCounts.complete;
+  const combinationDuplicateCount=combinationCounts.duplicate;
+  const combinationIncompleteCount=combinationCounts.incomplete;
   const focusVariant=(index:number)=>{
     const card=document.getElementById("listing-variant-"+index);
     card?.scrollIntoView({behavior:"smooth",block:"center"});
@@ -405,7 +427,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     <div className="listing-variant-list">
         {variants.map((v,i)=><article id={"listing-variant-"+i} className="listing-variant-card" key={v.variant_id||"draft-"+i} aria-label={"变体 "+(i+1)}>
           <div className="listing-variant-card-heading">
-            <strong>{variantLabel(v,i)}</strong>
+            <strong>{variantLabels[i]}</strong>
             <button type="button" disabled={disabled} onClick={()=>{
               set("variants",variants.filter((_,j)=>j!==i));
               setVariantImageIndex(null);setReuseMode(null);setReuseMessage("");
@@ -440,7 +462,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
           </div>
           {variantImageIndex===i&&<section className="listing-variant-image-picker" aria-label={"变体 "+(i+1)+" 图片选择"}>
         <div className="listing-variant-image-picker-head">
-          <strong>{variantLabel(v,i)} · 选择图片</strong>
+          <strong>{variantLabels[i]} · 选择图片</strong>
           <button type="button" disabled={disabled||!v.image_urls.length||!variants.some((other,j)=>j!==i&&other.image_urls.length>1)}
             onClick={()=>beginReuse("single",i)}>复用副图</button>
           <button type="button" onClick={()=>{setVariantImageIndex(null);setReuseMode(null);setReuseMessage("");}}>完成</button>
@@ -485,7 +507,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
             duplicate={typeof completeKeys[i]==="string"&&(completeCounts.get(completeKeys[i] as string)??0)>1} render={renderVariantSpecs}/>
         </article>)}
       </div>
-  ),[value,onChange,disabled,categoryRules,specSearch,variantImageIndex,variantImageUrlDraft,reuseMode,reuseSource,reuseTargets,reuseMessage,feedback,imageFeedbackScope,renderVariantSpecs]);
+  ),[value,onChange,disabled,categoryRules,specSearch,variantImageIndex,variantImageUrlDraft,reuseMode,reuseSource,reuseTargets,reuseMessage,feedback,imageFeedbackScope,renderVariantSpecs,variantLabels]);
   return <section className="listing-fields">
     <div className="listing-editor-tabs" role="tablist" aria-label="商品编辑分区">
       <button type="button" role="tab" aria-selected={activeTab === "basic"} aria-controls="listing-basic-panel"
@@ -709,8 +731,8 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
           {batch.kind==="sku"&&<label>方式<select disabled={disabled} value={batch.mode} onChange={e=>setBatch({...batch,mode:e.target.value as VariantSkuMode})}><option value="prefix">添加前缀</option><option value="suffix">添加后缀</option><option value="sequence">前缀 + 顺序编号（从1开始）</option></select></label>}
           <label>{batch.kind==="sku"?"编码内容":"库存"}<input aria-label="批量修改值" value={batch.raw} inputMode={batch.kind==="stock"?"numeric":"text"} maxLength={batch.kind==="stock"?10:120} disabled={disabled} onChange={e=>setBatch({...batch,raw:e.target.value})}/></label>
           <div className="listing-sku-batch-actions"><button type="button" disabled={disabled} onClick={()=>setBatch({...batch,targets:variants.map((_,i)=>i)})}>全选 SKU</button><button type="button" disabled={disabled} onClick={()=>setBatch({...batch,targets:[]})}>清空 SKU 选择</button><span>{batch.targets.length} / {variants.length}</span></div>
-          <div className="listing-sku-batch-targets">{variants.map((v,i)=><label key={i}><input type="checkbox" aria-label={"批量选择变体 "+(i+1)} disabled={disabled} checked={batch.targets.includes(i)} onChange={e=>setBatch({...batch,targets:e.target.checked?[...batch.targets,i]:batch.targets.filter(x=>x!==i)})}/><span>{variantLabel(v,i)}</span></label>)}</div>
-          {batchPlan?.error?<p role="status">{batchPlan.error}</p>:<div className="listing-sku-batch-targets" aria-label="批量修改预览">{batchPlan?.changes.length?batchPlan.changes.map(c=><div key={c.index}><span>{variantLabel(variants[c.index],c.index)}</span><span>{c.before} → {c.after}</span></div>):<span>没有需要修改的值</span>}</div>}
+          <div className="listing-sku-batch-targets">{variants.map((v,i)=><label key={i}><input type="checkbox" aria-label={"批量选择变体 "+(i+1)} disabled={disabled} checked={batch.targets.includes(i)} onChange={e=>setBatch({...batch,targets:e.target.checked?[...batch.targets,i]:batch.targets.filter(x=>x!==i)})}/><span>{variantLabels[i]}</span></label>)}</div>
+          {batchPlan?.error?<p role="status">{batchPlan.error}</p>:<div className="listing-sku-batch-targets" aria-label="批量修改预览">{batchPlan?.changes.length?batchPlan.changes.map(c=><div key={c.index}><span>{variantLabels[c.index]}</span><span>{c.before} → {c.after}</span></div>):<span>没有需要修改的值</span>}</div>}
         </>}
         <div className="listing-sku-batch-actions"><button type="button" onClick={closeBatch}>取消批量修改</button><button type="button" disabled={disabled||!batchCurrent||!batchPlan||!!batchPlan.error||!batchPlan.changes.length} onClick={()=>{if(disabled||!batchCurrent||!batchPlan||batchPlan.error||!batchPlan.changes.length)return;set("variants",batchPlan.next);closeBatch();}}>应用批量修改</button></div>
       </section>}

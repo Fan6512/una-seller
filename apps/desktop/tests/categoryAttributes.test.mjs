@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { createServer } from "vite";
+
+const DS06C_BASELINE_COMMIT = "fb645a66a9853200d6fc0e13cbb92aeba78629e5";
 
 const fixture = String.raw`
 import React, { useState } from "react";
@@ -1241,7 +1243,7 @@ window.fetch=(path,options={})=>{
   if(url.pathname.endsWith("/publication")){publishCalls++;throw Error("unexpected publication");}
   if(url.searchParams.get("category_id")==="CBT1055")return Promise.resolve(Response.json({category_id:"CBT1055",technical_specs_verified:true,
     path:[{id:"CBT1055",name:"Fixture"}],technical_requirements:["INTERNAL_MEMORY"],
-    attributes:[{id:"COLOR",name:"Color",hierarchy:"CHILD_PK",value_type:"string",tags:{required:true,allow_variations:true},values:[{id:"52049",name:"Black"}]},
+    attributes:[{id:"COLOR",name:"Color",hierarchy:"CHILD_PK",value_type:"string",tags:{required:true,allow_variations:true},values:[{id:"52049",name:"Black"},...Array.from({length:10},(_,i)=>({id:"fixture-color-"+i,name:"Fixture Color "+i}))]},
     {id:"INTERNAL_MEMORY",name:"Internal memory",hierarchy:"CHILD_PK",value_type:"number_unit",allowed_units:[{id:"GB",name:"GB"}]}]}));
   throw Error("unexpected fixture fetch "+url.pathname);
 };
@@ -1263,7 +1265,7 @@ const input=(selector,value)=>{const el=q(selector);check(el&&!el.disabled,"miss
   el.dispatchEvent(new Event(el instanceof HTMLSelectElement?"change":"input",{bubbles:true}));
 });};
 const frame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-const measure=async(fn)=>{commits=[];const start=performance.now();fn();const commit=performance.now()-start;await frame();const renders=commits.slice();return {commitMs:Math.round(commit*10)/10,frameMs:Math.round((performance.now()-start)*10)/10,reactCommits:renders.length,reactMs:Math.round(renders.reduce((sum,r)=>sum+r.actualDuration,0)*10)/10};};
+const measure=async(fn)=>{commits=[];const start=performance.now();fn();const commitMs=performance.now()-start;await frame();const renders=commits.slice();return {commitMs,frameMs:performance.now()-start,reactCommits:renders.length,reactMs:renders.reduce((sum,r)=>sum+r.actualDuration,0)};};
 const rowInput=(i,name)=>'input[aria-label="变体 '+i+' '+name+'"]';
 window.skuFixture={
   open:()=>click(".product-card-tile button","SKU fixture"), // actual card includes metadata; called via its aria-label instead below
@@ -1330,22 +1332,55 @@ window.skuFixture={
     check(q(rowInput(1,"可售库存")).value===before[0]&&Array.from({length:size-1},(_,i)=>q(rowInput(i+2,"可售库存")).value).every(v=>v===String(amount)),"benchmark applied incorrect rows");
     return {open,select,preview,apply};
   },
+  benchmarkTrial:async(amount)=>{
+    const open=await measure(()=>click("button","批量改库存"));
+    const select=await measure(()=>click("button","全选 SKU"));
+    const preview=await measure(()=>input('input[aria-label="批量修改值"]',String(amount)));
+    const apply=await measure(()=>click("button","应用批量修改"));
+    return {open,select,preview,apply};
+  },
+  benchmarkSequencePreview:async(prefix)=>{
+    click("button","批量改编码");
+    click("button","全选 SKU");
+    input(".listing-sku-batch select","sequence");
+    const result=await measure(()=>input('input[aria-label="批量修改值"]',prefix));
+    check(q('[aria-label="批量修改预览"]').children.length===size,"sequence preview count");
+    click("button","取消批量修改");
+    return result;
+  },
+  benchmarkSpecSearch:async()=>{
+    const selector='input[aria-label="搜索规格 COLOR"]';
+    input(selector,"");
+    const result=await measure(()=>input(selector,"Fixture Color 9"));
+    const options=[...q('select[aria-label="变体 1 Color"]').options].map(option=>option.textContent);
+    check(options.some(value=>value==="Fixture Color 9"),"spec search did not update options");
+    check(!options.some(value=>value==="Fixture Color 3"),"spec search did not filter options");
+    input(selector,"");
+    await frame();
+    return result;
+  },
   save:()=>click("button","保存产品"),
   count:()=>document.querySelectorAll(".listing-variant-card").length
 };
 `;
 
-test("DS-06C real-clock product-box split layout and 100 SKU edits",{timeout:120_000},async()=>{
+test("DS-06C real-clock product-box split layout and paired SKU performance",{timeout:300_000},async()=>{
+  const baselineSource=execFileSync("git",["show",DS06C_BASELINE_COMMIT+":apps/desktop/src/ListingFieldsEditor.tsx"],{encoding:"utf8",maxBuffer:8*1024*1024});
   const profile=await mkdtemp(join(tmpdir(),"una-sku-frames-"));
   const server=await createServer({
     server:{port:0},optimizeDeps:{include:["react","react-dom","react-dom/client","react/jsx-runtime"]},
     plugins:[{name:"ds06c-frames",enforce:"pre",
-      resolveId(id){if(id==="./auth")return "\0sku-auth";if(id==="/sku-frame.js")return "\0sku-frame.js";},
-      load(id){if(id==="\0sku-auth")return 'const lifetime=new AbortController().signal; export const authLifetime=()=>lifetime; export const getAccessToken=async()=>"fixture"; export const rejectSession=()=>{};';if(id==="\0sku-frame.js")return skuFrameFixture;},
+      resolveId(id){if(id==="./auth")return "\0sku-auth";if(id==="/sku-frame.js")return "\0sku-frame.js";if(id==="/sku-frame-baseline.js")return "\0sku-frame-baseline.js";},
+      load(id){if(id==="\0sku-auth")return 'const lifetime=new AbortController().signal; export const authLifetime=()=>lifetime; export const getAccessToken=async()=>"fixture"; export const rejectSession=()=>{}';if(id==="\0sku-frame.js")return skuFrameFixture;if(id==="\0sku-frame-baseline.js")return skuFrameFixture.replace('import OwnProductsPage from "/src/OwnProductsPage.tsx";','import OwnProductsPage from "/src/OwnProductsPage.tsx?ds06c-baseline";');},
+      transform(code,id){
+        if(id.endsWith("/OwnProductsPage.tsx?ds06c-baseline"))return code.replace('from "./ListingFieldsEditor"','from "./ListingFieldsEditor.tsx?ds06c-baseline"');
+        if(id.endsWith("/ListingFieldsEditor.tsx?ds06c-baseline"))return baselineSource;
+      },
       configureServer(server){server.middlewares.use(async(req,res,next)=>{
         if(req.url.split("?")[0]!=="/sku-frames")return next();
         res.setHeader("Content-Type","text/html; charset=utf-8");
-        res.end(await server.transformIndexHtml(req.url,'<!doctype html><html><head></head><body><main></main><script type="module" src="/sku-frame.js"></script></body></html>'));
+        const script=new URL(req.url,"http://localhost").searchParams.get("impl")==="baseline"?"/sku-frame-baseline.js":"/sku-frame.js";
+        res.end(await server.transformIndexHtml(req.url,'<!doctype html><html><head></head><body><main></main><script type="module" src="'+script+'"></script></body></html>'));
       });}}]
   });
   const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -1435,48 +1470,45 @@ test("DS-06C real-clock product-box split layout and 100 SKU edits",{timeout:120
       assert.deepEqual(actual,{...original,seller_sku:"NEW-"+(i+1),available_quantity:i===0?null:37,purchase_cost_cny:[0,49,99].includes(i)?"21.25":original.purchase_cost_cny},"unexpected row mutation at "+i);
     }
     console.log("DS06C_PERF "+JSON.stringify({clock:"real Chromium performance.now / double RAF",opened,edit,stock,sku,rows:rows.length,reads:final.reads,writes:final.writes}));
-    // Repeat on a fresh actual product-box page at every size. Same narrow
-    // split, one warm-up, five timed trials; keep all samples (not best-of).
+    // Paired performance run: same browser, runner, fixture and viewport.
+    // Each implementation gets 21 measured samples per size in ABBA order:
+    // A=baseline, B=optimized, B=optimized, A=baseline (10/10/11/11).
+    // commitMs/reactMs are primary unquantized metrics; frameMs is context only.
+    const paired={};
+    const sessions=[["baseline",10],["optimized",10],["optimized",11],["baseline",11]];
+    const summarize=(samples,action,metric)=>{
+      const values=samples.map(sample=>sample[action][metric]).sort((a,b)=>a-b);
+      const percentile=q=>values[Math.ceil(values.length*q)-1];
+      return {n:values.length,median:values[Math.floor(values.length/2)],p90:percentile(.9),max:values.at(-1),samples:samples.map(sample=>sample[action][metric])};
+    };
     for(const size of [10,20,50,100]){
-      await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/sku-frames?size="+size});
-      await until(()=>evaluate("!!window.skuFixture&&!!document.querySelector('[aria-label=\"打开产品箱商品 SKU fixture\"]')"),8000,"benchmark product missing "+size);
-      await evaluate("window.skuFixture.openProduct()");
-      await until(()=>evaluate("window.skuFixture.count()==="+size+"&&!!document.querySelector('select[aria-label=\"变体 "+size+" Color\"]')"),10000,"benchmark SKU rules missing "+size);
-      await evaluate("window.skuFixture.openTab()");
-      const geometry=await evaluate("window.skuFixture.layout(1000,70)");
-      assert.equal(geometry.overflowCount,0);
-      await evaluate("window.skuFixture.benchmarkStock(37)");
-      const trials=[];
-      for(let i=0;i<5;i++){
-        const amount=i%2===0?38:37;
-        trials.push(await evaluate("window.skuFixture.benchmarkStock("+amount+")"));
-      }
-      const state=await evaluate("window.skuFixture.state()");
-      assert.equal(state.writes,0);assert.equal(state.reads,2);assert.equal(state.publishCalls,0);
-      const stats=key=>{
-        const values=trials.map(t=>t.apply[key]).sort((a,b)=>a-b);
-        return {min:values[0],median:values[2],max:values[4],samples:trials.map(t=>t.apply[key])};
-      };
-      console.log("DS06C_BENCH "+JSON.stringify({size,geometry:{rightPx:geometry.rightPx,columns:geometry.columns},commit:stats("commitMs"),frame:stats("frameMs"),react:stats("reactMs"),trials}));
-      if(size===100){
-        // Sampling is separate from the five latency trials. It attributes
-        // CPU self time (not inclusive wall-clock cost) to named JS frames.
-        await call("Profiler.enable");
-        await call("Profiler.setSamplingInterval",{interval:100});
-        await call("Profiler.start");
-        await evaluate("window.skuFixture.benchmarkStock(37)");
-        const {profile}=await call("Profiler.stop");
-        await call("Profiler.disable");
-        const nodes=new Map(profile.nodes.map(n=>[n.id,n.callFrame]));
-        const totals=new Map();
-        for(let i=0;i<profile.samples.length;i++){
-          const f=nodes.get(profile.samples[i]);if(!f)continue;
-          const key=f.functionName+" @ "+f.url.split("/").slice(-2).join("/");
-          totals.set(key,(totals.get(key)||0)+(profile.timeDeltas?.[i]||0));
+      const measurements={baseline:[],optimized:[]};
+      for(const [impl,count] of sessions){
+        await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/sku-frames?size="+size+"&impl="+impl});
+        await until(()=>evaluate("new URL(location.href).searchParams.get('impl')==='"+impl+"'&&!!document.querySelector('[aria-label=\"打开产品箱商品 SKU fixture\"]')"),10000,"paired product missing "+size+" "+impl);
+        await evaluate("window.skuFixture.openProduct()");
+        await until(()=>evaluate("window.skuFixture.count()==="+size+"&&!!document.querySelector('select[aria-label=\"变体 "+size+" Color\"]')"),12000,"paired SKU rules missing "+size+" "+impl);
+        await evaluate("window.skuFixture.openTab()");
+        const geometry=await evaluate("window.skuFixture.layout(1000,70)");
+        assert.equal(geometry.overflowCount,0);
+        // Warm every measured path once; warm-up is excluded from all statistics.
+        await evaluate("window.skuFixture.benchmarkTrial(36)");
+        await evaluate("window.skuFixture.benchmarkSequencePreview('WARM-')");
+        await evaluate("window.skuFixture.benchmarkSpecSearch()");
+        for(let i=0;i<count;i++){
+          const trial=await evaluate("window.skuFixture.benchmarkTrial("+(i%2===0?37:38)+")");
+          const sequencePreview=await evaluate("window.skuFixture.benchmarkSequencePreview('SEQ-')");
+          const specSearch=await evaluate("window.skuFixture.benchmarkSpecSearch()");
+          measurements[impl].push({...trial,sequencePreview,specSearch});
         }
-        const samples=[...totals].sort((a,b)=>b[1]-a[1]);
-        console.log("DS06C_CPU "+JSON.stringify({top:samples.slice(0,30),relevant:samples.filter(([k])=>/Tooltip|ListingFieldsEditor|specIssue|completeKeys|variantLabel|buildVariantCombinationPreview|planVariantBatch|choicesFor|unitsFor/.test(k)).slice(0,60)}));
+        const state=await evaluate("window.skuFixture.state()");
+        assert.equal(state.writes,0);assert.equal(state.reads,2);assert.equal(state.publishCalls,0);
       }
+      const report=impl=>Object.fromEntries(["open","select","preview","apply","sequencePreview","specSearch"].map(action=>[
+        action,Object.fromEntries(["commitMs","reactMs","frameMs"].map(metric=>[metric,summarize(measurements[impl],action,metric)]))
+      ]));
+      paired[size]={baseline:report("baseline"),optimized:report("optimized")};
+      console.log("DS06C_PAIRED_21 "+JSON.stringify({size,baseline:paired[size].baseline,optimized:paired[size].optimized}));
     }
   }finally{
     socket?.close();
