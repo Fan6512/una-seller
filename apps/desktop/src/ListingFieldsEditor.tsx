@@ -112,7 +112,7 @@ const MemoVariantMainFields=memo(function MemoVariantMainFields({variant,index,d
       maxLength={120} onChange={e=>updateVariant(index,{seller_sku:e.target.value},true)} onBlur={onCommit} placeholder="未填写"/></label>
     <div className="listing-field listing-sku-source-price"><span>来源价格</span><span>{v.price?v.price+" "+(v.currency||"币种未确认"):"—"}</span></div>
     <label className="listing-field">采购成本（¥）<input disabled={disabled} aria-label={"变体 "+(index+1)+" 采购成本（¥）"} value={v.purchase_cost_cny??""}
-      inputMode="decimal" maxLength={21} onChange={e=>updateVariant(index,{purchase_cost_cny:e.target.value},true)} onBlur={onCommit} placeholder={purchasePlaceholder}/></label>
+      inputMode="decimal" maxLength={21} onChange={e=>updateVariant(index,{purchase_cost_cny:e.target.value===""?null:e.target.value},true)} onBlur={onCommit} placeholder={purchasePlaceholder}/></label>
     <div className="listing-field listing-sku-net">
       <label className="listing-field">目标净回款（USD）<input disabled={disabled} aria-label={"变体 "+(index+1)+" 目标净回款（USD）"} value={v.target_net_proceeds_usd??""}
         inputMode="decimal" maxLength={21} onChange={e=>updateVariant(index,{target_net_proceeds_usd:e.target.value,pricing:{mode:"manual"}},true)} onBlur={onCommit} placeholder="保存后计算"/></label>
