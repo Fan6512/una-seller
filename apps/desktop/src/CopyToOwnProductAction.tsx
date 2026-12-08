@@ -49,7 +49,7 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
   const busyRef=useRef(false);
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
-  const pending=!!entry&&!entry.task_id;
+  const pending=!!entry&&(!entry.task_id||!state);
   const active=state==="queued"||state==="running"||state==="retry_wait";
   const attention=state==="needs_review";
   const canStart=!entry||state==="cancelled"||state==="failed";
