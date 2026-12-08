@@ -103,6 +103,10 @@ func TestCopyImageEditorCommitted(t *testing.T) {
 		Variants:               &[]collections.ListingVariant{{VariantID: variant, SellerSKU: "sku1", TargetNetProceedsUSD: &net, AvailableQuantity: &qty}},
 	}
 	updateFields(fields)
+	if _, err := db.Exec(ctx, `UPDATE app.meli_copy_tasks SET review='[{"Code":"attribute_requires_review","Field":"COLOR","Variant":0}]'
+ WHERE product_id=$1::uuid`, product); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(ctx, `INSERT INTO app.media_refs(owner_user_id,own_product_id,position,state,copy_error_code)
  VALUES($1::uuid,$2::uuid,3,'failed','source_missing')`, owner, product); err != nil {
 		t.Fatal(err)
