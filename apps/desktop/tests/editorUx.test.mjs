@@ -680,3 +680,18 @@ test("managed copy image edits use current slot coordinates and verified asset i
   assert.throws(()=>validateCopyImageState({...state,slots:[...state.slots,state.slots[0]]}));
   assert.notEqual(imageReasonLabel("copy_missing"),imageReasonLabel("invalid_fields"));
 });
+
+test("managed groups reject retained and newly selected duplicate assets but permit cross-group reuse and repair",async()=>{
+  const {imageGroupEdit,uniqueImagePositions}=await import("../src/copyImageModel.ts");
+  const make=(variant_key,position,asset_id)=>({variant_key,position,asset_id,state:asset_id?"ready":"failed",error_code:"",attempts:0,can_retry:false});
+  const state={revision:4,slots:[make("",0,"asset-a"),make("",1,null),make("sku",0,"asset-a"),make("sku",1,"asset-b")]};
+  assert.throws(()=>imageGroupEdit(state,"",[{position:0},{asset_id:"asset-a"}]),/不能重复/);
+  assert.throws(()=>imageGroupEdit(state,"",[{asset_id:"asset-b"},{asset_id:"asset-b"}]),/不能重复/);
+  assert.deepEqual(imageGroupEdit(state,"",[{position:0},{asset_id:"asset-b"}]).slots,[{position:0},{asset_id:"asset-b"}]);
+  assert.deepEqual(imageGroupEdit(state,"sku",[{position:0},{position:1}]).slots,[{position:0},{position:1}]);
+  const duplicate={...state,slots:[...state.slots,make("",2,"asset-a"),make("",3,"asset-a")]};
+  assert.throws(()=>imageGroupEdit(duplicate,"",[{position:0},{position:2}]),/不能重复/);
+  const positions=uniqueImagePositions(duplicate.slots.filter(s=>s.variant_key===""));
+  assert.deepEqual(positions,[0,1]);
+  assert.deepEqual(imageGroupEdit(duplicate,"",positions.map(position=>({position}))).slots,[{position:0},{position:1}]);
+});

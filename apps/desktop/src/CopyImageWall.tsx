@@ -4,7 +4,7 @@ import {getAssetSignedRead,getCopyImageState} from "./ownProducts";
 import {authLifetime} from "./auth";
 import type {CollectionImage} from "./collections";
 import ListingGalleryWall from "./ListingGalleryWall";
-import {imageGroup,imageGroupEdit,imageReasonLabel,type CopyImageState,type CopyImageEdit,type CopyImageSlot} from "./copyImageModel";
+import {imageGroup,imageGroupEdit,imageReasonLabel,uniqueImagePositions,type CopyImageState,type CopyImageEdit,type CopyImageSlot} from "./copyImageModel";
 
 function AssetPicture({slot,label,large,epoch}:{slot:CopyImageSlot;label:string;large:boolean;epoch:number}){
   const ref=useRef<HTMLSpanElement>(null);
@@ -38,6 +38,7 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
 }){
   const [state,setState]=useState<CopyImageState|null>(null);
   const [error,setError]=useState("");
+  const [actionError,setActionError]=useState("");
   const [group,setGroup]=useState("");
   const [asset,setAsset]=useState("");
   const [epoch,setEpoch]=useState(0);
@@ -75,38 +76,46 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
   const placeholders=useMemo<CollectionImage[]>(()=>slots.map((_,i)=>({url:"",type:i===0?"main":"additional"})),[slots]);
   const assets=useMemo(()=>{
     const found=new Map<string,CopyImageSlot>();
-    for(const slot of current?.slots??[])if(slot.state==="ready"&&slot.asset_id&&!found.has(slot.asset_id))found.set(slot.asset_id,slot);
+    const occupied=new Set(slots.flatMap(s=>s.asset_id?[s.asset_id.toLowerCase()]:[]));
+    for(const slot of current?.slots??[])if(slot.state==="ready"&&slot.asset_id&&
+      !occupied.has(slot.asset_id.toLowerCase())&&!found.has(slot.asset_id))found.set(slot.asset_id,slot);
     return found;
-  },[current]);
+  },[current,slots]);
+  const uniquePositions=uniqueImagePositions(slots);
   const chosenAsset=assets.get(asset);
   const assetLabel=(slot:CopyImageSlot)=>{
     const index=groups.findIndex(v=>v.variant_id===slot.variant_key);
     return (slot.variant_key?(groups[index]?.seller_sku||"SKU "+(index+1)):"商品图")+" · 第 "+(slot.position+1)+" 张";
   };
   const reviewItems=Array.isArray(current?.source_review)?current.source_review:[];
-  const blocked=disabled||loading||!current;
+  const blocked=disabled||busy||loading||!current;
   const alive=useRef(true);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   async function edit(input:CopyImageEdit){
     if(blocked)return;
-    setError("");
+    setActionError("");
     try{const next=await onEdit(input);if(alive.current)setState(next);}
-    catch{if(alive.current)setError("图片操作未确认，请重新加载商品后继续");}
+    catch(e){if(alive.current)setActionError(e instanceof Error?e.message:"图片操作失败，请重新读取");}
+  }
+  function saveGroup(choices:Parameters<typeof imageGroupEdit>[2]){
+    if(!current||blocked)return;
+    try{void edit(imageGroupEdit(current,groupKey,choices));}
+    catch(e){setActionError(e instanceof Error?e.message:"图片组无法核实");}
   }
   function setGroupPositions(positions:number[]){
-    if(!current||blocked)return;
-    void edit(imageGroupEdit(current,groupKey,positions.map(position=>({position}))));
+    saveGroup(positions.map(position=>({position})));
   }
   if(!active)return null;
   return <>
     <div className="listing-gallery-toolbar">
-      <label>图片组 <select value={groupKey} onChange={e=>{setGroup(e.target.value);setAsset("");}} disabled={busy}>
+      <label>图片组 <select value={groupKey} onChange={e=>{setGroup(e.target.value);setAsset("");setActionError("");}} disabled={busy}>
         <option value="">商品图片</option>
         {groups.filter(v=>!!v.variant_id).map((v,i)=><option key={v.variant_id} value={v.variant_id}>{v.seller_sku||"SKU "+(i+1)}</option>)}
       </select></label>
-      <button type="button" disabled={busy||loading} onClick={()=>setEpoch(n=>n+1)}>刷新图片</button>
+      <button type="button" disabled={busy||loading} onClick={()=>{setActionError("");setEpoch(n=>n+1);}}>刷新图片</button>
     </div>
     {error&&<p role="alert">{error}</p>}
+    {actionError&&<p role="alert">{actionError}</p>}
     {loading&&!current&&<p role="status">读取图片槽位…</p>}
     {current&&<>
       <ListingGalleryWall key={groupKey} images={placeholders} onChange={()=>{}} active={active} disabled={blocked}
@@ -121,15 +130,16 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
             {chosenAsset&&slots[index]?.asset_id!==asset&&<button type="button" disabled={blocked}
               aria-label={"替换第 "+(index+1)+" 张图片"} onClick={()=>{
                 if(!window.confirm("确认使用所选资产替换此图？原资产不会删除。"))return;
-                void edit(imageGroupEdit(current,groupKey,slots.map((s,i)=>i===index?{asset_id:asset}:{position:s.position})));
+                saveGroup(slots.map((s,i)=>i===index?{asset_id:asset}:{position:s.position}));
               }}>替换此图</button>}
           </>,
         }}
-        extraAction={assets.size>0&&<><select aria-label="选择已有图片资产" value={chosenAsset?asset:""} onChange={e=>setAsset(e.target.value)} disabled={blocked}>
+        extraAction={<>{uniquePositions.length<slots.length&&<button type="button" disabled={blocked}
+          onClick={()=>{if(window.confirm("保留每组首次出现的图片，移除重复位置？原资产不会删除。"))setGroupPositions(uniquePositions);}}>清理重复图片（{slots.length-uniquePositions.length}）</button>}{assets.size>0&&<><select aria-label="选择已有图片资产" value={chosenAsset?asset:""} onChange={e=>setAsset(e.target.value)} disabled={blocked}>
           <option value="">选择已有图片</option>
           {Array.from(assets).map(([id,slot])=><option key={id} value={id}>{assetLabel(slot)}</option>)}
         </select><button type="button" disabled={blocked||!chosenAsset||slots.length>=(groupKey?30:60)}
-          onClick={()=>{if(!current||!chosenAsset)return;void edit(imageGroupEdit(current,groupKey,[...slots.map(s=>({position:s.position})),{asset_id:asset}]));}}>添加已有图片</button></>}
+          onClick={()=>{if(!current||!chosenAsset)return;saveGroup([...slots.map(s=>({position:s.position})),{asset_id:asset}]);}}>添加已有图片</button></>}</>}
         extraPanel={chosenAsset&&<div className="listing-gallery-toolbar"><div className="listing-gallery-thumb" style={{width:64}}>
           <AssetPicture key={asset} slot={chosenAsset} label="所选图片资产" large={false} epoch={epoch}/>
         </div><span>{assetLabel(chosenAsset)}</span></div>}

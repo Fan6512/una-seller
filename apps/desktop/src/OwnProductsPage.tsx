@@ -155,8 +155,12 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
       edit.expected_revision!==product.revision)throw new Error("请先保存或重新读取商品资料");
     const id=product.id,lifetime=authLifetime();
     mutation.current=true;setImageBusy(true);setStatus("");
+    let writeAccepted=false;
     try{
       const result=await editCopyImages(id,edit,AbortSignal.any([lifetime,AbortSignal.timeout(12_000)]));
+      writeAccepted=true;
+      const expected=edit.expected_revision+(edit.action==="confirm_review"?0:1);
+      if(result.revision!==expected)throw new Error("图片编辑返回版本待核实");
       const next=await getOwnProduct(id,AbortSignal.any([lifetime,AbortSignal.timeout(8_000)]));
       if(next.id!==id||!next.managed_copy_images||next.revision!==result.revision)
         throw new Error("图片编辑后的商品版本待核实");
@@ -166,11 +170,17 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
       setItems(old=>old.map(item=>item.id===id?{...item,updated_at:next.updated_at}:item));
       return result;
     }catch(e){
-      // A timed-out or lost PUT can have committed. Never replay it with an old revision.
+      // Only a definitive rejection of the PUT can prove no write occurred.
+      // Readback failure after acceptance is unknown even when GET returns 4xx.
+      const rejected=!writeAccepted&&e instanceof ProductRequestError&&e.status>=400&&e.status<500&&e.status!==401&&e.status!==408;
+      const message=rejected
+        ? e.message+(e.status===409?"；请重新加载商品后继续。":"")
+        : "图片编辑结果待核实，请重新加载商品后继续。";
       if(selectedRef.current===id&&!lifetime.aborted){
-        setUnknown(true);setStatus("图片编辑结果待核实，请重新加载商品后继续。");
+        if(!rejected)setUnknown(true);
+        setStatus(message);
       }
-      throw e;
+      throw new Error(message,{cause:e});
     }finally{
       if(!lifetime.aborted)for(const entry of copyTaskStore?.getEntries()??[])
         if(entry.product_id===id&&entry.task_id)copyTaskStore?.markStale(entry.task_id);

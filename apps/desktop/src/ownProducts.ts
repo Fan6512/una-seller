@@ -34,9 +34,10 @@ export class ProductRequestError extends Error {
     super(message);
   }
 }
-async function request<T>(path:string,signal:AbortSignal,method:"GET"|"POST"|"PUT"="GET",body?:unknown):Promise<T>{
+async function request<T>(path:string,signal:AbortSignal,method:"GET"|"POST"|"PUT"="GET",body?:unknown,readOnly=method==="GET"):Promise<T>{
   const fetchToken=async(force=false)=>{
     const token=await getAccessToken(force);
+    signal.throwIfAborted();
     return fetch(apiBase+path,{
       method,signal,cache:"no-store",
       headers:{Authorization:"Bearer "+token,...(body===undefined?{}:{"Content-Type":"application/json"})},
@@ -46,11 +47,11 @@ async function request<T>(path:string,signal:AbortSignal,method:"GET"|"POST"|"PU
   let res:Response;
   try {
     res=await fetchToken();
-    if(res.status===401&&method==="GET") {
+    if(res.status===401&&readOnly) {
       res=await fetchToken(true);
       if(res.status===401) {rejectSession();throw new Error("登录已失效，请重新登录");}
     }
-    if(res.status===401&&method!=="GET") {
+    if(res.status===401&&!readOnly) {
       // A lost POST/PUT must be read back before the user retries.
       throw new ProductRequestError(401,"登录状态已刷新或写入结果未知，请重新读取后确认");
     }
@@ -127,7 +128,7 @@ export async function editCopyImages(id:string,edit:CopyImageEdit,signal:AbortSi
   return validateCopyImageState(await request<unknown>(copyImagePath(id),signal,"PUT",edit));
 }
 export async function getAssetSignedRead(assetId:string,signal:AbortSignal){
-  const result=await request<{url:string;expires_in_seconds:number}>("/api/v1/products/media-assets/"+encodeURIComponent(assetId)+"/signed-read",signal,"POST");
+  const result=await request<{url:string;expires_in_seconds:number}>("/api/v1/products/media-assets/"+encodeURIComponent(assetId)+"/signed-read",signal,"POST",undefined,true);
   const url=new URL(result.url);
   if(url.protocol!=="https:"||url.username||url.password||!Number.isFinite(result.expires_in_seconds)||result.expires_in_seconds<=0)
     throw new Error("图片预览地址无法核实");

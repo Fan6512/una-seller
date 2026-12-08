@@ -35,17 +35,40 @@ export function imageGroup(state:CopyImageState,key:string){
   return state.slots.filter(s=>s.variant_key===key).sort((a,b)=>a.position-b.position);
 }
 export function imageGroupEdit(state:CopyImageState,key:string,choices:CopyImageSelection[]):CopyImageEdit{
-  const positions=new Set(imageGroup(state,key).map(s=>s.position));
+  const positions=new Map(imageGroup(state,key).map(s=>[s.position,s]));
   const assets=new Set(state.slots.filter(s=>s.state==="ready"&&s.asset_id).map(s=>s.asset_id));
   const used=new Set<number>();
+  const usedAssets=new Set<string>();
   if(choices.length>(key?30:60))throw new Error("图片数量超过限制");
   for(const choice of choices){
+    let assetId:string|null;
     if("position" in choice){
-      if(!positions.has(choice.position)||used.has(choice.position))throw new Error("图片位置已变化");
+      const slot=positions.get(choice.position);
+      if(!slot||used.has(choice.position))throw new Error("图片位置已变化");
       used.add(choice.position);
-    }else if(!assets.has(choice.asset_id))throw new Error("图片资产尚未就绪");
+      assetId=slot.asset_id;
+    }else{
+      if(!assets.has(choice.asset_id))throw new Error("图片资产尚未就绪");
+      assetId=choice.asset_id;
+    }
+    if(assetId){
+      const identity=assetId.toLowerCase();
+      if(usedAssets.has(identity))throw new Error("同一图片组不能重复使用同一资产");
+      usedAssets.add(identity);
+    }
   }
   return {expected_revision:state.revision,action:"set_group",variant_key:key,slots:choices};
+}
+// Keep the first occurrence, preserve pending/failed slots and order.
+export function uniqueImagePositions(slots:readonly CopyImageSlot[]){
+  const used=new Set<string>();
+  return slots.filter(slot=>{
+    if(!slot.asset_id)return true;
+    const id=slot.asset_id.toLowerCase();
+    if(used.has(id))return false;
+    used.add(id);
+    return true;
+  }).map(slot=>slot.position);
 }
 export function imageReasonLabel(reason:string){
   const labels:Record<string,string>={invalid_fields:"商品字段不符合要求",copy_missing:"缺少有效英文标题或详情",
