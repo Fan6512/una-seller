@@ -19,6 +19,7 @@ export type CopyTaskStatus = {
   failed_images: number;
   unresolved_images: number;
   review_count: number;
+  missing_image_groups?: number | null; // current gallery/SKU groups with no main slot
   updated_at: string;
   finished_at?: string | null;
 };
@@ -68,4 +69,20 @@ export function copyTaskObservation(task: CopyTaskStatus) {
       failed: task.failed_images, unresolved: task.unresolved_images,
     } : null,
   };
+}
+
+// A full slot partition is not proof of image completeness without the
+// current expected gallery/SKU groups. Older servers may omit this field.
+export function copyImageNeedsAttention(task:CopyTaskStatus):boolean {
+  if(task.state!=="completed"||!task.product_id||task.pending_images>0)return false;
+  const counts=copyTaskObservation(task).imageCounts;
+  return !counts||counts.total===0||counts.failed>0||counts.unresolved>0||
+    task.missing_image_groups!==0;
+}
+export function copyAttentionKey(task:CopyTaskStatus):string|null {
+  if(task.state==="needs_review"||task.state==="failed"||task.state==="completed"&&!task.product_id)
+    return JSON.stringify(["copy",task.state,task.error_code??"",task.product_id]);
+  if(copyImageNeedsAttention(task))return JSON.stringify(["images",task.image_count,task.ready_images,
+    task.failed_images,task.unresolved_images,task.missing_image_groups??null]);
+  return null;
 }
