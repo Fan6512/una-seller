@@ -63,7 +63,7 @@ export function copyTaskObservation(task: CopyTaskStatus) {
   return {
     active: copyTaskActive(task.state),
     productId,
-    imageCounts: productId && countsKnown ? {
+    imageCounts: countsKnown ? {
       total: task.image_count, pending: task.pending_images, ready: task.ready_images,
       failed: task.failed_images, unresolved: task.unresolved_images,
     } : null,
