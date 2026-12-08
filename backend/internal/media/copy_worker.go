@@ -48,7 +48,7 @@ func (w *CopyImageWorker) CheckSchema(ctx context.Context) error {
  AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='app' AND table_name='media_refs'
  AND column_name IN ('copy_attempts','copy_next_due_at','copy_lease_token','copy_lease_until','copy_error_code'))=5`).Scan(&ready)
 	if err != nil || !ready {
-		return errors.New("copy image worker requires migrations 0040/0041")
+		return errors.New("copy image worker requires migration 0040")
 	}
 	return nil
 }
