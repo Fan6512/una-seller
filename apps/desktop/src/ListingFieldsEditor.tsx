@@ -236,7 +236,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     {reuseMode==="bulk"&&<>
       <button type="button" disabled={disabled} onClick={()=>setReuseTargets(variants.map((_,i)=>i).filter(i=>String(i)!==reuseSource))}>全选其他变体</button>
       <button type="button" disabled={disabled} onClick={()=>setReuseTargets([])}>清空选择</button>
-      {variants.map((v,i)=>String(i)!==reuseSource&&<label key={i}>
+      {variants.map((_,i)=>String(i)!==reuseSource&&<label key={i}>
         <input type="checkbox" disabled={disabled} checked={reuseTargets.includes(i)} onChange={e=>setReuseTargets(old=>e.target.checked?[...old,i]:old.filter(x=>x!==i))}/>
         {variantLabels[i]}{v.image_urls.length?"":"（尚无主图，将跳过）"}
       </label>)}
@@ -731,7 +731,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
           {batch.kind==="sku"&&<label>方式<select disabled={disabled} value={batch.mode} onChange={e=>setBatch({...batch,mode:e.target.value as VariantSkuMode})}><option value="prefix">添加前缀</option><option value="suffix">添加后缀</option><option value="sequence">前缀 + 顺序编号（从1开始）</option></select></label>}
           <label>{batch.kind==="sku"?"编码内容":"库存"}<input aria-label="批量修改值" value={batch.raw} inputMode={batch.kind==="stock"?"numeric":"text"} maxLength={batch.kind==="stock"?10:120} disabled={disabled} onChange={e=>setBatch({...batch,raw:e.target.value})}/></label>
           <div className="listing-sku-batch-actions"><button type="button" disabled={disabled} onClick={()=>setBatch({...batch,targets:variants.map((_,i)=>i)})}>全选 SKU</button><button type="button" disabled={disabled} onClick={()=>setBatch({...batch,targets:[]})}>清空 SKU 选择</button><span>{batch.targets.length} / {variants.length}</span></div>
-          <div className="listing-sku-batch-targets">{variants.map((v,i)=><label key={i}><input type="checkbox" aria-label={"批量选择变体 "+(i+1)} disabled={disabled} checked={batch.targets.includes(i)} onChange={e=>setBatch({...batch,targets:e.target.checked?[...batch.targets,i]:batch.targets.filter(x=>x!==i)})}/><span>{variantLabels[i]}</span></label>)}</div>
+          <div className="listing-sku-batch-targets">{variants.map((_,i)=><label key={i}><input type="checkbox" aria-label={"批量选择变体 "+(i+1)} disabled={disabled} checked={batch.targets.includes(i)} onChange={e=>setBatch({...batch,targets:e.target.checked?[...batch.targets,i]:batch.targets.filter(x=>x!==i)})}/><span>{variantLabels[i]}</span></label>)}</div>
           {batchPlan?.error?<p role="status">{batchPlan.error}</p>:<div className="listing-sku-batch-targets" aria-label="批量修改预览">{batchPlan?.changes.length?batchPlan.changes.map(c=><div key={c.index}><span>{variantLabels[c.index]}</span><span>{c.before} → {c.after}</span></div>):<span>没有需要修改的值</span>}</div>}
         </>}
         <div className="listing-sku-batch-actions"><button type="button" onClick={closeBatch}>取消批量修改</button><button type="button" disabled={disabled||!batchCurrent||!batchPlan||!!batchPlan.error||!batchPlan.changes.length} onClick={()=>{if(disabled||!batchCurrent||!batchPlan||batchPlan.error||!batchPlan.changes.length)return;set("variants",batchPlan.next);closeBatch();}}>应用批量修改</button></div>
