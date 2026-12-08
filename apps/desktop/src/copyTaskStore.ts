@@ -1,4 +1,4 @@
-import { copyTaskActive, type CopyTaskSelection, type CopyTaskStatus } from "./copyTaskModel";
+import { copyTaskActive, type CopyTaskSelection, type CopyTaskStatus } from "./copyTaskModel.ts";
 
 export type CopyTaskEntry = CopyTaskSelection & {
   source_title: string;
