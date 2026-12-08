@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import ListingFieldsEditor from "./ListingFieldsEditor";
 import { initialListingFields,listingTextCount,preferredTitle,validateListingFields,type ListingFields } from "./listingFields";
 import { formatMoney } from "./collections";
@@ -16,6 +16,25 @@ import type { WorkbenchLeaveRequest, WorkbenchSaveRegistration, WorkbenchSaveAct
 type Editor = Pick<OwnProduct, "title" | "description" | "notes"> & { listing_fields: ListingFields };
 const BLANK:Editor={title:"",description:"",notes:"",listing_fields:initialListingFields()};
 const count=(value:string)=>Array.from(value).length;
+
+// Drafts use structural sharing, so unchanged SKU rows are reference-equal.
+// This avoids serializing and cloning the entire 100-SKU payload on every keypress.
+function sameDraftValue(a:unknown,b:unknown):boolean {
+  if(Object.is(a,b))return true;
+  if(typeof a!=="object"||a===null||typeof b!=="object"||b===null)return false;
+  if(Array.isArray(a)||Array.isArray(b)){
+    if(!Array.isArray(a)||!Array.isArray(b)||a.length!==b.length)return false;
+    for(let i=0;i<a.length;i++)if(!sameDraftValue(a[i]??null,b[i]??null))return false;
+    return true;
+  }
+  const left=a as Record<string,unknown>,right=b as Record<string,unknown>;
+  const leftKeys=Object.keys(left).filter(key=>left[key]!==undefined);
+  const rightKeys=Object.keys(right).filter(key=>right[key]!==undefined);
+  if(leftKeys.length!==rightKeys.length)return false;
+  for(const key of leftKeys)
+    if(!Object.prototype.hasOwnProperty.call(right,key)||!sameDraftValue(left[key],right[key]))return false;
+  return true;
+}
 
 export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onRequestLeave }: {
   onDirtyChange?: (dirty:boolean)=>void; onRegisterSave: WorkbenchSaveRegistration; onRequestLeave: WorkbenchLeaveRequest;
@@ -43,11 +62,12 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   const [unknown,setUnknown]=useState(false);
   const workspaceRef=useRef<HTMLDivElement>(null);
   const saveAction=useRef<WorkbenchSaveAction>(async()=>false);
+  const savedListingFields=useRef<ListingFields|null>(null);
   const split=useWorkbenchSplit("una-seller:workbench-split:products");
   const dateRange=resolveOwnProductDateRange(datePreset,customFrom,customTo);
   const invalidCustomRange=datePreset==="custom"&&!!customFrom&&!!customTo&&customFrom>customTo;
   const dirty=!!product&&(fields.title!==product.title||fields.description!==product.description||fields.notes!==product.notes||
-    JSON.stringify(fields.listing_fields)!==JSON.stringify(initialListingFields(product.listing_fields,product,product.title)));
+    !savedListingFields.current||!sameDraftValue(fields.listing_fields,savedListingFields.current));
   useLayoutEffect(()=>onDirtyChange?.(dirty),[dirty,onDirtyChange]);
   useLayoutEffect(()=>()=>onDirtyChange?.(false),[onDirtyChange]);
   useEffect(()=>{
@@ -82,12 +102,13 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   },[query,offset,reload,dateRange.createdFrom,dateRange.createdTo,sortOrder,invalidCustomRange]);
 
   useEffect(()=>{
-    if(!selected){setProduct(null);setFields(BLANK);setDetailError("");return;}
+    if(!selected){savedListingFields.current=null;setProduct(null);setFields(BLANK);setDetailError("");return;}
     const c=new AbortController();setDetailLoading(true);setDetailError("");setStatus("");setUnknown(false);
     void getOwnProduct(selected,c.signal).then(p=>{
       if(c.signal.aborted)return;
-      setProduct(p);setFields({title:p.title,description:p.description,notes:p.notes,
-        listing_fields:initialListingFields(p.listing_fields,p,p.title)});
+      const listingFields=initialListingFields(p.listing_fields,p,p.title);
+      savedListingFields.current=listingFields;
+      setProduct(p);setFields({title:p.title,description:p.description,notes:p.notes,listing_fields:listingFields});
     }).catch(e=>{if(!c.signal.aborted){setDetailError(e instanceof Error?e.message:"详情读取失败");setProduct(null);}})
       .finally(()=>{if(!c.signal.aborted)setDetailLoading(false);});
     return ()=>c.abort();
@@ -105,8 +126,9 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     setSaving(true);setStatus("");
     try {
       const {product:next}=await updateOwnProduct(product.id,{...fields,revision:product.revision},new AbortController().signal);
-      setProduct(next);setFields({title:next.title,description:next.description,notes:next.notes,
-        listing_fields:initialListingFields(next.listing_fields,next,next.title)});
+      const listingFields=initialListingFields(next.listing_fields,next,next.title);
+      savedListingFields.current=listingFields;
+      setProduct(next);setFields({title:next.title,description:next.description,notes:next.notes,listing_fields:listingFields});
       // Product-library order is based on immutable created_at; editing must not move a card.
       setItems(old=>old.map(x=>x.id===next.id?{...x,title:next.title,updated_at:next.updated_at,
         main_image_url:next.listing_fields.images!==undefined
@@ -135,6 +157,10 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     : listingTextCount(fields.title) > 500 ? "商品标题不能超过 500 字符"
     : validateListingFields(fields.listing_fields, product?.listing_fields.titles);
   const valid = !validation && fields.title.trim().length > 0;
+  const handleListingFieldsChange=useCallback((listing_fields:ListingFields)=>{
+    setFields(current=>({...current,title:preferredTitle(listing_fields.titles),listing_fields}));
+  },[]);
+  const aiProduct=useMemo(()=>product?{own_product_id:product.id,expected_revision:product.revision}:undefined,[product?.id,product?.revision]);
   return <>
     <WorkbenchViewControls view={split.view} onChange={split.setView} detailAvailable={selected!==null&&!listError} />
     <div ref={workspaceRef} className="workspace" data-workbench-view={effectiveWorkbenchView(split.view,selected!==null&&!listError)}
@@ -207,8 +233,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
           </div>
           <div className="working-draft" onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),!dirty||!valid||saving||unknown)}>
             <ListingFieldsEditor key={product.id} value={fields.listing_fields} disabled={saving||unknown}
-              aiProduct={{own_product_id:product.id,expected_revision:product.revision}} aiSaved={product.listing_fields}
-              onChange={listing_fields=>setFields(v=>({...v,title:preferredTitle(listing_fields.titles),listing_fields}))}/>
+              aiProduct={aiProduct} aiSaved={product.listing_fields} onChange={handleListingFieldsChange}/>
             {legacyDescriptionOversize&&<details className="listing-fields-note">
                <summary>历史描述过长 · 查看及处理（非刊登描述）</summary>
                <textarea readOnly rows={4} value={fields.description} aria-label="超长历史描述，只读"/>
