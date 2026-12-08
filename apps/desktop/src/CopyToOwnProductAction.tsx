@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { cancelCopyTask, startCopyTask, StoreRequestError } from "./stores";
 import { copyTaskPayload, copyTaskObservation, type CopyTaskSelection, type CopyTaskStatus } from "./copyTaskModel";
 import type { CopyTaskStore } from "./copyTaskStore";
@@ -46,6 +46,7 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
   const [confirming,setConfirming]=useState(false);
   const [confirmCancel,setConfirmCancel]=useState(false);
   const [busy,setBusy]=useState(false);
+  const busyRef=useRef(false);
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
   const pending=!!entry&&!entry.task_id;
@@ -55,7 +56,7 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
   const counts=task?copyTaskObservation(task).imageCounts:null;
 
   async function submit(reuse?:typeof entry) {
-    if(busy)return;
+    if(busyRef.current)return;
     let current=reuse;
     if(!current) {
       const created=taskStore.begin(selection,sourceTitle);
@@ -65,7 +66,7 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
       }
       current=created.entry;
     }
-    setBusy(true);setError("");setNotice("");
+    busyRef.current=true;setBusy(true);setError("");setNotice("");
     try {
       const result=await startCopyTask(copyTaskPayload(current),AbortSignal.timeout(12_000));
       const persisted=taskStore.observe(result,current.request_id);
@@ -75,15 +76,16 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
       else setNotice("已提交后台复制任务，关闭客户端不会中断服务器任务。");
       setConfirming(false);
     } catch(e) {
-      if(e instanceof StoreRequestError && (e.code==="product copy disabled"||e.code==="invalid copy selection"))
+      if(e instanceof StoreRequestError && (e.code==="product copy disabled"||e.code==="invalid copy selection"||
+        e.status===400||e.status===403||e.status===404))
         taskStore.removeRequest(current.request_id);
       setError(errorMessage(e));
-    } finally {setBusy(false);}
+    } finally {busyRef.current=false;setBusy(false);}
   }
 
   async function cancel() {
-    if(!entry?.task_id||busy)return;
-    setBusy(true);setError("");setNotice("");
+    if(!entry?.task_id||busyRef.current)return;
+    busyRef.current=true;setBusy(true);setError("");setNotice("");
     try {
       const result=await cancelCopyTask(entry.task_id,AbortSignal.timeout(8_000));
       const persisted=taskStore.observe(result,entry.request_id);
@@ -92,10 +94,10 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
       setConfirmCancel(false);
     } catch(e) {
       setError(errorMessage(e));
-    } finally {setBusy(false);}
+    } finally {busyRef.current=false;setBusy(false);}
   }
 
-  const showStatus=!!entry&&(!!state||pending);
+  const showStatus=!!entry&&(!!state||pending||!!entry.task_id);
   return <div className="copy-product-action">
     {canStart&&!confirming&&<button type="button" className="copy-product-button" disabled={disabled||busy}
       onClick={()=>{setError("");setNotice("");setConfirming(true);}}>
