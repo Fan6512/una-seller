@@ -1,5 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import ListingFieldsEditor from "./ListingFieldsEditor";
+import CopyImageWall from "./CopyImageWall";
+import { authLifetime } from "./auth";
+import { editCopyImages } from "./ownProducts";
+import type { CopyImageEdit, CopyImageState } from "./copyImageModel";
 import { initialListingFields,listingTextCount,preferredTitle,validateListingFields,type ListingFields } from "./listingFields";
 import { formatMoney } from "./collections";
 import { getOwnProduct, getOwnProductPage, updateOwnProduct, OWN_PRODUCT_PAGE_SIZE, ProductRequestError, type OwnProduct, type OwnProductSummary } from "./ownProducts";
@@ -41,6 +45,10 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   const [detailLoading,setDetailLoading]=useState(false);
   const [fields,setFields]=useState<Editor>(BLANK);
   const [saving,setSaving]=useState(false);
+  const [imageBusy,setImageBusy]=useState(false);
+  const mutation=useRef(false);
+  const selectedRef=useRef<string|null>(null);
+  useLayoutEffect(()=>{selectedRef.current=selected;return()=>{selectedRef.current=null;};},[selected]);
   const [status,setStatus]=useState("");
   const [unknown,setUnknown]=useState(false);
   const workspaceRef=useRef<HTMLDivElement>(null);
@@ -61,7 +69,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   useLayoutEffect(()=>onDirtyChange?.(dirty),[dirty,onDirtyChange]);
   useLayoutEffect(()=>()=>onDirtyChange?.(false),[onDirtyChange]);
   useEffect(()=>{
-    if(composing||dirty)return;
+    if(composing||dirty||imageBusy||saving)return;
     const normalized=queryDraft.trim();
     if(normalized===query)return;
     const timer=window.setTimeout(()=>{
@@ -70,7 +78,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
       setOffset(0);
     },280);
     return ()=>window.clearTimeout(timer);
-  },[queryDraft,composing,query,dirty]);
+  },[queryDraft,composing,query,dirty,imageBusy,saving]);
   useEffect(()=>{
     if(invalidCustomRange){
       setLoading(false);setListError("结束日期不能早于开始日期");setItems([]);setHasMore(false);setSelected(null);
@@ -110,15 +118,17 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   },[selected,reload]);
 
   const changeSelection=(id:string)=>{
+    if(mutation.current)return;
     if(id===selected){split.revealDetail();return;}
     onRequestLeave(()=>{pendingInitialSelection.current=null;setSelected(id);split.revealDetail();},dirty);
   };
   const refresh=()=>{
+    if(mutation.current)return;
     onRequestLeave(()=>setReload(n=>n+1),dirty);
   };
   const save=async():Promise<boolean>=>{
-    if(!product||saving||unknown||!dirty||!valid)return false;
-    setSaving(true);setStatus("");
+    if(!product||mutation.current||saving||unknown||!dirty||!valid)return false;
+    mutation.current=true;setSaving(true);setStatus("");
     try {
       const {product:next}=await updateOwnProduct(product.id,{...fields,revision:product.revision},new AbortController().signal);
       setProduct(next);setFields({title:next.title,description:next.description,notes:next.notes,
@@ -137,7 +147,30 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
       const code=e instanceof ProductRequestError?e.status:undefined;
       if(productSaveNeedsReadback(code))setUnknown(true);
       return false;
-    } finally {setSaving(false);}
+    } finally {mutation.current=false;setSaving(false);}
+  };
+  const changeImages=async(edit:CopyImageEdit):Promise<CopyImageState>=>{
+    if(!product?.managed_copy_images||selectedRef.current!==product.id||mutation.current||saving||unknown||dirty||
+      edit.expected_revision!==product.revision)throw new Error("请先保存或重新读取商品资料");
+    const id=product.id,lifetime=authLifetime();
+    mutation.current=true;setImageBusy(true);setStatus("");
+    try{
+      const result=await editCopyImages(id,edit,AbortSignal.any([lifetime,AbortSignal.timeout(12_000)]));
+      const next=await getOwnProduct(id,AbortSignal.any([lifetime,AbortSignal.timeout(8_000)]));
+      if(next.id!==id||!next.managed_copy_images||next.revision!==result.revision)
+        throw new Error("图片编辑后的商品版本待核实");
+      if(selectedRef.current!==id||lifetime.aborted)throw new Error("当前商品已变化，请重新读取");
+      setProduct(next);setFields({title:next.title,description:next.description,notes:next.notes,
+        listing_fields:initialListingFields(next.listing_fields,next,next.title)});
+      setItems(old=>old.map(item=>item.id===id?{...item,updated_at:next.updated_at}:item));
+      return result;
+    }catch(e){
+      // A timed-out or lost PUT can have committed. Never replay it with an old revision.
+      if(selectedRef.current===id&&!lifetime.aborted){
+        setUnknown(true);setStatus("图片编辑结果待核实，请重新加载商品后继续。");
+      }
+      throw e;
+    }finally{mutation.current=false;setImageBusy(false);}
   };
   saveAction.current=save;
   useEffect(()=>{
@@ -158,7 +191,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     <section className="list-pane" aria-label="产品箱商品卡片">
       <div className="list-toolbar">
         <label className="search-box">
-          <input type="search" placeholder={dirty?"请先保存商品再搜索":"搜索产品箱"} value={queryDraft} maxLength={200} readOnly={dirty}
+          <input type="search" placeholder={dirty?"请先保存商品再搜索":"搜索产品箱"} value={queryDraft} maxLength={200} readOnly={dirty||imageBusy||saving}
             onChange={e=>setQueryDraft(e.target.value)}
             onCompositionStart={()=>setComposing(true)}
             onCompositionEnd={e=>{setComposing(false);setQueryDraft(e.currentTarget.value);}}
@@ -166,7 +199,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
         </label>
         <div className="product-list-filters">
           <label>加入产品库时间
-            <select value={datePreset} disabled={dirty} onChange={e=>{pendingInitialSelection.current=null;setDatePreset(e.target.value as OwnProductDatePreset);setOffset(0);}}>
+            <select value={datePreset} disabled={dirty||imageBusy||saving} onChange={e=>{pendingInitialSelection.current=null;setDatePreset(e.target.value as OwnProductDatePreset);setOffset(0);}}>
               <option value="all">全部时间</option>
               <option value="today">今天</option>
               <option value="7d">近7天</option>
@@ -175,14 +208,14 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
             </select>
           </label>
           <label>排序
-            <select value={sortOrder} disabled={dirty} onChange={e=>{pendingInitialSelection.current=null;setSortOrder(e.target.value as OwnProductSort);setOffset(0);}}>
+            <select value={sortOrder} disabled={dirty||imageBusy||saving} onChange={e=>{pendingInitialSelection.current=null;setSortOrder(e.target.value as OwnProductSort);setOffset(0);}}>
               <option value="created_at_desc">最新加入</option>
               <option value="created_at_asc">最早加入</option>
             </select>
           </label>
           {datePreset==="custom"&&<div className="product-date-range">
-            <label>开始日期<input type="date" value={customFrom} disabled={dirty} onChange={e=>{pendingInitialSelection.current=null;setCustomFrom(e.target.value);setOffset(0);}}/></label>
-            <label>结束日期<input type="date" value={customTo} disabled={dirty} onChange={e=>{pendingInitialSelection.current=null;setCustomTo(e.target.value);setOffset(0);}}/></label>
+            <label>开始日期<input type="date" value={customFrom} disabled={dirty||imageBusy||saving} onChange={e=>{pendingInitialSelection.current=null;setCustomFrom(e.target.value);setOffset(0);}}/></label>
+            <label>结束日期<input type="date" value={customTo} disabled={dirty||imageBusy||saving} onChange={e=>{pendingInitialSelection.current=null;setCustomTo(e.target.value);setOffset(0);}}/></label>
           </div>}
         </div>
         <div className="list-meta"><span>{loading?"读取中…":listError?"读取失败":"已整理产品"}</span><span>{items.length} 件（当前页）</span></div>
@@ -202,8 +235,8 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
           </article>)}
         </div>}
       {(items.length>0||offset>0)&&<div className="list-footer"><span>第 {Math.floor(offset/OWN_PRODUCT_PAGE_SIZE)+1} 页</span>
-        <div className="page-actions"><button disabled={loading||offset===0||dirty} onClick={()=>{pendingInitialSelection.current=null;setOffset(Math.max(0,offset-OWN_PRODUCT_PAGE_SIZE));}}>上一页</button>
-          <button disabled={loading||!hasMore||dirty} onClick={()=>{pendingInitialSelection.current=null;setOffset(offset+OWN_PRODUCT_PAGE_SIZE);}}>下一页</button></div></div>}
+        <div className="page-actions"><button disabled={loading||offset===0||dirty||imageBusy||saving} onClick={()=>{pendingInitialSelection.current=null;setOffset(Math.max(0,offset-OWN_PRODUCT_PAGE_SIZE));}}>上一页</button>
+          <button disabled={loading||!hasMore||dirty||imageBusy||saving} onClick={()=>{pendingInitialSelection.current=null;setOffset(offset+OWN_PRODUCT_PAGE_SIZE);}}>下一页</button></div></div>}
     </section>
     <WorkbenchSplitter containerRef={workspaceRef} ratio={split.ratio} onRatioChange={split.update} onCommit={split.commit} />
     <section className="detail-pane" aria-label="产品箱编辑详情">
@@ -221,26 +254,28 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
               <small>来源参考价：{formatMoney(product.price,product.currency)}</small>
               <a href={product.source_url} target="_blank" rel="noopener noreferrer">查看原商品</a></div>
           </div>
-          <div className="working-draft" onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),!dirty||!valid||saving||unknown)}>
-            <ListingFieldsEditor key={product.id} value={fields.listing_fields} disabled={saving||unknown}
+          <div className="working-draft" onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),!dirty||!valid||saving||unknown||imageBusy)}>
+            <ListingFieldsEditor key={product.id} value={fields.listing_fields} disabled={saving||unknown||imageBusy}
               aiProduct={{own_product_id:product.id,expected_revision:product.revision}} aiSaved={product.listing_fields}
+              renderManagedImages={product.managed_copy_images?active=><CopyImageWall key={product.id} product={product} active={active}
+                disabled={dirty||saving||unknown||imageBusy} busy={imageBusy} onEdit={changeImages}/>:undefined}
               onChange={listing_fields=>setFields(v=>({...v,title:preferredTitle(listing_fields.titles),listing_fields}))}/>
             {legacyDescriptionOversize&&<details className="listing-fields-note">
                <summary>历史描述过长 · 查看及处理（非刊登描述）</summary>
                <textarea readOnly rows={4} value={fields.description} aria-label="超长历史描述，只读"/>
                <p>请先复制需要保留的历史文本。清空仅修改本地工作稿，保存后才写入；正常历史描述不会显示或被删除。</p>
-               <button type="button" disabled={saving||unknown} onClick={()=>{
+               <button type="button" disabled={saving||unknown||imageBusy} onClick={()=>{
                  if(window.confirm("确认清空超长历史描述？正式多语言商品描述不受影响。"))setFields(v=>({...v,description:""}));
                }}>清空超长历史描述</button>
              </details>}
-             <label>内部整理备注<textarea rows={4} value={fields.notes} onChange={e=>setFields(v=>({...v,notes:e.target.value}))} disabled={saving||unknown}/><small>{count(fields.notes)} / 5000</small></label>
+             <label>内部整理备注<textarea rows={4} value={fields.notes} onChange={e=>setFields(v=>({...v,notes:e.target.value}))} disabled={saving||unknown||imageBusy}/><small>{count(fields.notes)} / 5000</small></label>
             {validation && <p className="working-draft-error" role="alert">{validation}</p>}
             {status&&<p role="status" className="workspace-feedback">{status}</p>}
             {unknown&&<p role="alert">保存结果未知，请使用“重新加载”核实，勿重复提交。</p>}
             <WorkbenchSaveBar status={unknown?"保存状态待核实":dirty?"有未保存修改":"已保存"}
-              label="保存产品" saving={saving} disabled={!dirty||!valid||unknown} onSave={()=>void save()}/>
+              label="保存产品" saving={saving} disabled={!dirty||!valid||unknown||imageBusy} onSave={()=>void save()}/>
           </div>
-          <ProductPublication key={product.id+":"+product.revision} product={product} disabled={dirty||saving||unknown} />
+          <ProductPublication key={product.id+":"+product.revision} product={product} disabled={dirty||saving||unknown||imageBusy} />
           <p className="listing-fields-note">来源图片、原价格及原始规格始终保留在源快照中；上方编辑区修改的是你自己的产品数据。</p>
         </div>}
     </section>

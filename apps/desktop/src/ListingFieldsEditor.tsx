@@ -4,7 +4,7 @@ import AICopyPanel from "./AICopyPanel";
 import type { ListingFields, ListingVariant } from "./listingFields";
 import { pricingReason, detectTitleLanguage, listingTextCount, localizedTitleLimit, preferredTitle } from "./listingFields";
 import { getCBTCategorySuggestions, type AICopyProduct, type CBTCategorySuggestion, type CBTCategoryRules, type CBTAttributeRule } from "./collections";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { buildVariantCombinationPreview } from "./variantCombinationPreview";
 import { toggleVariantImage, renameVariantAttribute, planSecondaryImageReuse } from "./editorUx";
 import ListingGalleryWall from "./ListingGalleryWall";
@@ -17,8 +17,8 @@ const EMPTY_GALLERY:NonNullable<ListingFields["images"]> = [];
 const PACKAGE_ATTRIBUTE_IDS = ["PACKAGE_WEIGHT","PACKAGE_LENGTH","PACKAGE_WIDTH","PACKAGE_HEIGHT"] as const;
 const isPackageAttribute = (id: string) => (PACKAGE_ATTRIBUTE_IDS as readonly string[]).includes(id);
 
-type Props={value:ListingFields;onChange:(next:ListingFields)=>void;disabled?:boolean;aiProduct?:AICopyProduct;aiSaved?:Partial<ListingFields>};
-export default function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:Props) {
+type Props={value:ListingFields;onChange:(next:ListingFields)=>void;disabled?:boolean;aiProduct?:AICopyProduct;aiSaved?:Partial<ListingFields>;renderManagedImages?:(active:boolean)=>ReactNode};
+export default function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved,renderManagedImages}:Props) {
   const feedback = useOperationFeedback();
   const imageFeedbackScope = useId();
   const [activeTab, setActiveTab] = useState<"basic" | "images" | "variants">("basic");
@@ -475,11 +475,11 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
     <div id="listing-images-panel" className="listing-editor-tab-panel" role="tabpanel" hidden={activeTab !== "images"}>
     <fieldset className="listing-editor-panel">
       <legend>图片管理</legend>
-      <ListingGalleryWall images={images} onChange={next=>set("images",next)} disabled={disabled}
+      {renderManagedImages?renderManagedImages(activeTab==="images"):<ListingGalleryWall images={images} onChange={next=>set("images",next)} disabled={disabled}
         active={activeTab==="images"}
         extraAction={<button type="button" disabled={disabled||variants.length<2||!variants.some(v=>v.image_urls.length>1)}
           onClick={()=>beginReuse("bulk")}>批量复用副图</button>}
-        extraPanel={reuseMode==="bulk"?reusePanel:null}/>
+        extraPanel={reuseMode==="bulk"?reusePanel:null}/> }
     </fieldset>
     </div>
     <div id="listing-variants-panel" className="listing-editor-tab-panel" role="tabpanel" hidden={activeTab !== "variants"}>
@@ -546,7 +546,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
               <button type="button" disabled={disabled} onClick={()=>updateVariant(i,{target_net_proceeds_usd:"",pricing:{mode:"auto",restore_auto:true}})}>恢复此 SKU 自动计算</button></div>
             {v.pricing?.basis && <small>采购 ¥{v.pricing.basis.purchase_cny}（{v.pricing.basis.cost_source==="sku"?"SKU独立":"继承商品"}）；利润率 {v.pricing.basis.tier?.profit_rate_percent??"—"}%；单包裹费 ¥{v.pricing.basis.packing_fee_per_package_cny}；汇率 {v.pricing.basis.fx.rate??"—"}</small>}
           </div>
-            <div className="listing-variant-image-action"><button type="button" className="listing-variant-images-button" aria-expanded={variantImageIndex===i} disabled={disabled}
+            {renderManagedImages?<button type="button" onClick={()=>setActiveTab("images")}>管理资产图片</button>:<><div className="listing-variant-image-action"><button type="button" className="listing-variant-images-button" aria-expanded={variantImageIndex===i} disabled={disabled}
                 onClick={()=>{setVariantImageIndex(variantImageIndex===i?null:i);setVariantImageUrlDraft("");setReuseMode(null);setReuseMessage("");}}>
                 {variantImageIndex===i?"收起图片":"选择图片"} ({v.image_urls.length})
               </button>
@@ -596,7 +596,7 @@ export default function ListingFieldsEditor({value,onChange,disabled=false,aiPro
               setVariantImageUrlDraft("");
             }}>添加链接</button>
         </div>
-      </section>}
+      </section>}</>}
           <div className="listing-variant-card-specs">
             {childRules.map(rule=>{
               const f=currentSpec(v,rule);

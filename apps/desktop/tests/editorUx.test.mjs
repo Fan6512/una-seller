@@ -659,3 +659,20 @@ test("explicit repeat copy keeps previous products and recovers the same new UUI
     else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
   }
 });
+
+test("managed copy image edits use current slot coordinates and verified asset ids only",async()=>{
+  const {validateCopyImageState,imageGroup,imageGroupEdit,imageReasonLabel}=await import("../src/copyImageModel.ts");
+  const state=validateCopyImageState({revision:7,source_review:[],review_confirmed:false,local_ready:false,publication_blocked:true,
+    reasons:["copy_missing","invalid_fields"],slots:[
+      {variant_key:"",position:0,state:"pending",asset_id:null,error_code:"",attempts:0,can_retry:false},
+      {variant_key:"",position:1,state:"failed",asset_id:null,error_code:"source_missing",attempts:0,can_retry:false},
+      {variant_key:"sku1",position:0,state:"ready",asset_id:"asset-1",error_code:"",attempts:0,can_retry:false}
+    ]});
+  assert.equal(imageGroup(state,"").length,2);
+  assert.deepEqual(imageGroupEdit(state,"",[{position:1},{position:0},{asset_id:"asset-1"}]),
+    {expected_revision:7,action:"set_group",variant_key:"",slots:[{position:1},{position:0},{asset_id:"asset-1"}]});
+  assert.throws(()=>imageGroupEdit(state,"",[{position:0},{position:0}]));
+  assert.throws(()=>imageGroupEdit(state,"",[{asset_id:"https://example.invalid/signed"}]));
+  assert.throws(()=>validateCopyImageState({...state,slots:[...state.slots,state.slots[0]]}));
+  assert.notEqual(imageReasonLabel("copy_missing"),imageReasonLabel("invalid_fields"));
+});

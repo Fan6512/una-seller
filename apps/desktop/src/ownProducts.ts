@@ -2,6 +2,7 @@ import { getAccessToken, rejectSession } from "./auth";
 import { readAPIError } from "./apiErrors";
 import { apiBase, type CollectionImage, type CollectionVariant } from "./collections";
 import type { ListingFields } from "./listingFields";
+import { validateCopyImageState, type CopyImageEdit, type CopyImageState } from "./copyImageModel";
 
 export type OwnProductSummary = {
   id: string;
@@ -26,6 +27,7 @@ export type OwnProduct = OwnProductSummary & {
   variants: CollectionVariant[];
   listing_fields: Partial<ListingFields>;
   revision: number;
+  managed_copy_images?: boolean;
 };
 export class ProductRequestError extends Error {
   constructor(public readonly status: number, message: string) {
@@ -115,4 +117,19 @@ export function confirmPublication(id: string, target: ProductPublicationTarget,
   return request<ProductPublicationResult>(publicationPath(id), signal, "POST", {
     store_id: target.store_id, site_id: target.site_id, ...(confirmation ?? { verify: true }),
   });
+}
+
+const copyImagePath=(id:string)=>"/api/v1/products/"+encodeURIComponent(id)+"/copy-images";
+export async function getCopyImageState(id:string,signal:AbortSignal):Promise<CopyImageState>{
+  return validateCopyImageState(await request<unknown>(copyImagePath(id),signal));
+}
+export async function editCopyImages(id:string,edit:CopyImageEdit,signal:AbortSignal):Promise<CopyImageState>{
+  return validateCopyImageState(await request<unknown>(copyImagePath(id),signal,"PUT",edit));
+}
+export async function getAssetSignedRead(assetId:string,signal:AbortSignal){
+  const result=await request<{url:string;expires_in_seconds:number}>("/api/v1/products/media-assets/"+encodeURIComponent(assetId)+"/signed-read",signal,"POST");
+  const url=new URL(result.url);
+  if(url.protocol!=="https:"||url.username||url.password||!Number.isFinite(result.expires_in_seconds)||result.expires_in_seconds<=0)
+    throw new Error("图片预览地址无法核实");
+  return result.url;
 }
