@@ -27,6 +27,7 @@ import PublishedListingsPage from "./PublishedListingsPage";
 import ListingSyncMonitor from "./ListingSyncMonitor";
 import BackgroundTaskIsland from "./BackgroundTaskIsland";
 import { createBackgroundTaskStore } from "./backgroundTaskStore";
+import { createCopyTaskStore } from "./copyTaskStore";
 import OrdersPage from "./OrdersPage";
 import OperationsPage from "./OperationsPage";
 import WorkingDraftEditor from "./WorkingDraftEditor";
@@ -233,6 +234,8 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
 }) {
   const sidebar = useDesktopSidebar();
   const [backgroundTasks] = useState(createBackgroundTaskStore);
+  const [copyTasks] = useState(() => createCopyTaskStore(accountId));
+  const [initialOwnProductId,setInitialOwnProductId] = useState<string|null>(null);
   const [taskPanelOpen,setTaskPanelOpen] = useState(false);
   useLayoutEffect(() => {
     const root = document.documentElement;
@@ -386,6 +389,9 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     }
     action();
   };
+  const openOwnProduct = (id:string) => requestLeave(() => {
+    setSettings(false);setSection("collections");setWorkspaceTab("products");setInitialOwnProductId(id);
+  });
   const finishPendingLeave = () => {
     const action = pendingLeaveAction.current;
     pendingLeaveAction.current = null;
@@ -596,7 +602,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
         onSettings={() => requestLeave(() => { setSettings(true); setSettingsSection("updates"); })} />
       <div className="desktop-content">
       <OperationFeedbackToaster sound={feedbackSound} position={taskPanelOpen?"bottom-center":"top-center"} />
-      <ListingSyncMonitor accountId={accountId} taskStore={backgroundTasks} />
+      <ListingSyncMonitor accountId={accountId} taskStore={backgroundTasks} copyTaskStore={copyTasks} />
       <DesktopToolbar pageLabel={settings ? (settingsSection === "account" ? "个人中心" : "设置") : desktopSections.find(item => item.id === section)?.label ?? "UNA Seller"}
         task={<BackgroundTaskIsland store={backgroundTasks} onOpenChange={setTaskPanelOpen} onOpenListings={() => requestLeave(() => { setSettings(false); setSection("published"); })} />}
         onManageStores={settings && settingsSection === "stores" ? undefined : () => requestLeave(() => { setSettings(true); setSettingsSection("stores"); })}>
@@ -639,7 +645,8 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
             }
           }} />}
         </>}
-        {section === "published" ? <div hidden={settings} data-motion-view="true"><PublishedListingsPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings} /></div>
+        {section === "published" ? <div hidden={settings} data-motion-view="true"><PublishedListingsPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings}
+            copyTaskStore={copyTasks} onOpenOwnProduct={openOwnProduct} /></div>
           : section === "orders" ? <div hidden={settings} data-motion-view="true"><OrdersPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings} /></div>
           : section === "operations" ? (!settings && <OperationsPage onNavigate={target => requestLeave(() => setSection(target))} />)
           : section === "afterSales" ? (!settings && <section className="desktop-module-preview">
@@ -661,7 +668,8 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
           <button type="button" role="tab" aria-selected={workspaceTab==="products"} onClick={()=>requestLeave(()=>{setChecked(new Set());setWorkspaceTab("products");})}>产品箱</button>
         </div>
         {workspaceTab==="products"
-          ? <OwnProductsPage onDirtyChange={updateOwnDirty} onRegisterSave={registerOwnSave} onRequestLeave={requestLeave} />
+          ? <OwnProductsPage onDirtyChange={updateOwnDirty} onRegisterSave={registerOwnSave} onRequestLeave={requestLeave}
+              initialSelectedId={initialOwnProductId} onInitialSelectionHandled={()=>setInitialOwnProductId(null)} />
           : workspaceTab==="groups"
             ? <ProductGroupsPage onDirtyChange={updateGroupDirty} onRegisterSave={registerGroupSave} onRequestLeave={requestLeave} />
             : <>
