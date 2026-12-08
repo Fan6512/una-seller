@@ -552,7 +552,8 @@ test("DS-04B Dialog native modal lifecycle, safe focus, close guard and unsuppor
   const removedApi = loadInteractions({ react: removed.react, globals: {
     document: removedDoc, HTMLElement: Element, HTMLFormElement: Form,
   } });
-  const removedProps = { ...props, initialFocusRef: { current: removedCancel }, returnFocusFallbackRef: { current: fallback } };
+  const removedProps = { ...props, returnFocusRef: undefined, initialFocusRef: { current: removedCancel },
+    returnFocusFallbackRef: { current: fallback } };
   const renderRemoved = open => removed.render(() => removedApi.Dialog({ ...removedProps, open }), tree => {
     tree.props.ref.current = removedNode;
     descendants(tree, n => n.type === "h2")[0].props.ref.current = removedHeading;
