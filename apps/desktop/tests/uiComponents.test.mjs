@@ -1453,3 +1453,14 @@ test("WB-06D single listing copy binds the selected source, durable task and pro
   assert.match(products,/getOwnProduct\(selected,c\.signal\)/);
   assert.doesNotMatch(action,/confirmPublication|confirmPublicationTarget/);
 });
+
+test("WB-06D copy-task polling survives an unavailable legacy listing-sync feed",()=>{
+  const monitor=read("src/ListingSyncMonitor.tsx");
+  const copyPoll=monitor.indexOf("const copyPoll=Promise.all(copyBatch.map");
+  const listingPoll=monitor.indexOf('"/api/v1/stores/listing-sync-tasks"');
+  assert.ok(copyPoll>=0&&listingPoll>copyPoll,"copy status polling must start independently before listing-feed readback");
+  assert.match(monitor,/let listingFailed=false;\s*try\s*\{/);
+  assert.match(monitor,/lastListingItems=response\.items/);
+  assert.match(monitor,/listingIncomplete=listingFailed\?/);
+  assert.match(monitor,/listingFailed\|\|copyIncomplete\.length>0\s*\? 5_000/);
+});
