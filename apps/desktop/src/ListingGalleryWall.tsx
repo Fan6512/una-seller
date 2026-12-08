@@ -9,7 +9,8 @@ const HOLD_MS=280, PREVIEW_MS=1000;
 type Gesture={pointer:number;from:number;target:number|null;x:number;y:number;held:boolean;
   snapshot:CollectionImage[];anchor:HTMLButtonElement;timer:number|null;frame:number|null;lastFrame:number|null;clientX:number;clientY:number;remainder:number;direction:number;stopTracking:(()=>void)|null};
 type Modal={kind:"add"|"preview"|"edit";index:number|null;snapshot:CollectionImage[]};
-type Hover={url:string;anchor:HTMLButtonElement;x:number;y:number;size:number};
+type Hover={url:string;index:number;anchor:HTMLButtonElement;x:number;y:number;size:number};
+type ManagedGallery={keys:string[];renderPicture:(index:number,label:string,large:boolean)=>ReactNode;onReorder:(from:number,to:number)=>void;onRemove:(index:number)=>void;renderActions?:(index:number)=>ReactNode};
 
 // Scroll only the nearest real vertical scrolling ancestor (or document).
 // Intersect its usable client area with clipping ancestors and the viewport.
@@ -41,9 +42,9 @@ function GalleryPicture({url,label,large=false}:{url:string;label:string;large?:
     <span className="image-fallback">{failed?"图片加载失败":"待填图片"}</span>;
 }
 
-export default function ListingGalleryWall({images,onChange,disabled,active,extraAction,extraPanel}:{
+export default function ListingGalleryWall({images,onChange,disabled,active,extraAction,extraPanel,managed}:{
   images:CollectionImage[];onChange:(next:CollectionImage[])=>void;disabled:boolean;active:boolean;
-  extraAction?:ReactNode;extraPanel?:ReactNode;
+  extraAction?:ReactNode;extraPanel?:ReactNode;managed?:ManagedGallery;
 }) {
   const wall=useRef<HTMLDivElement>(null);
   const gesture=useRef<Gesture|null>(null);
@@ -59,8 +60,8 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
   const inputRef=useRef<HTMLInputElement>(null);
   const positionRef=useRef<HTMLSelectElement>(null);
   const [announcement,setAnnouncement]=useState("");
-  const keys=galleryTileKeys(images);
-  const duplicates=images.length-removeDuplicateGalleryLinks(images).length;
+  const keys=managed?.keys??galleryTileKeys(images);
+  const duplicates=managed?0:images.length-removeDuplicateGalleryLinks(images).length;
 
   function stopHover(){
     if(hoverTimer.current!==null)window.clearTimeout(hoverTimer.current);
@@ -109,6 +110,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
   function reorder(from:number,to:number){
     const next=moveGalleryImage(images,from,to);
     if(next===images)return;
+    if(managed){managed.onReorder(from,to);return;}
     onChange(next);
     setAnnouncement("图片已移至第 "+(to+1)+" 张"+(to===0?"，主图":""));
   }
@@ -146,8 +148,8 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
       window.removeEventListener("scroll",scroll,true);window.removeEventListener("resize",cancel);};
   },[active]);
 
-  function scheduleHover(event:PointerEvent<HTMLButtonElement>,url:string){
-    if(event.pointerType!=="mouse"||gesture.current||open||!active||!/^https:\/\//i.test(url))return;
+  function scheduleHover(event:PointerEvent<HTMLButtonElement>,url:string,index:number){
+    if(event.pointerType!=="mouse"||gesture.current||open||!active||(!managed&&!/^https:\/\//i.test(url)))return;
     stopHover();const anchor=event.currentTarget;
     const px=event.clientX,py=event.clientY;
     hoverTimer.current=window.setTimeout(()=>{
@@ -159,7 +161,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
       if(size<100)return;
       const x=Math.max(12,Math.min(window.innerWidth-size-12,rect.right+8+size<=window.innerWidth?rect.right+8:rect.left-size-8));
       const y=Math.max(12,Math.min(window.innerHeight-size-12,rect.top));
-      setHover({url,anchor,x,y,size});
+      setHover({url,index,anchor,x,y,size});
     },PREVIEW_MS);
   }
   function down(event:PointerEvent<HTMLButtonElement>,index:number){
@@ -236,7 +238,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
   const validModal=modal?.snapshot===images;
   const error=modal&&modal.kind!=="preview"?(!validModal?"图片已变化，请关闭后重试":galleryLinkError(images,link,modal.index)):"";
   function commitLink(){
-    if(!modal||disabled||!active||!validModal||error||modal.kind==="preview")return;
+    if(managed||!modal||disabled||!active||!validModal||error||modal.kind==="preview")return;
     const next=applyGalleryLink(images,link,modal.index);
     if(next!==images)onChange(next);
     setOpen(false);
@@ -251,7 +253,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
       <strong>{images.length} 张图片</strong>
       {extraAction}
       {duplicates>0&&<Button variant="secondary" size="compact" disabled={disabled} onClick={()=>onChange(removeDuplicateGalleryLinks(images))}>清理重复链接（{duplicates}）</Button>}
-      <Button size="compact" disabled={disabled||images.length>=60} onClick={()=>show("add",null)}>+ 链接上传</Button>
+      {!managed&&<Button size="compact" disabled={disabled||images.length>=60} onClick={()=>show("add",null)}>+ 链接上传</Button>}
     </div>
     {extraPanel}
     <div ref={wall} className="listing-gallery-wall">
@@ -259,13 +261,14 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
         data-drag-source={drag?.from===i||undefined} data-drop-target={drag?.target===i&&drag.from!==i||undefined}>
         <button type="button" className="listing-gallery-thumb"
           aria-label={"预览第 "+(i+1)+" 张商品图片"+(i===0?"（主图）":"")}
-          onPointerEnter={e=>scheduleHover(e,im.url)} onPointerLeave={stopHover}
+          onPointerEnter={e=>scheduleHover(e,im.url,i)} onPointerLeave={stopHover}
           onPointerDown={e=>down(e,i)} onLostPointerCapture={lostPointerCapture}
           onClick={e=>{if(e.detail!==0&&suppressClick.current){suppressClick.current=false;return;}show("preview",i);}}>
-          <GalleryPicture key={im.url} url={im.url} label={"商品图片 "+(i+1)}/>
+          {managed?managed.renderPicture(i,"商品图片 "+(i+1),false):<GalleryPicture key={im.url} url={im.url} label={"商品图片 "+(i+1)}/>}
         </button>
         <IconButton className="listing-gallery-delete" icon="close" label={"删除第 "+(i+1)+" 张图片"}
-          size="compact" disabled={disabled} onClick={()=>{stopHover();onChange(removeGalleryImage(images,i));}}/>
+          size="compact" disabled={disabled} onClick={()=>{stopHover();if(managed)managed.onRemove(i);else onChange(removeGalleryImage(images,i));}}/>
+        {managed?.renderActions?.(i)}
       </article>)}
     </div>
     <span className="una-visually-hidden" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
@@ -273,7 +276,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
     {message&&!open&&<p role="alert" className="listing-fields-note">{message}</p>}
     {hover&&active&&!drag&&!open&&createPortal(<div className="listing-gallery-hover" aria-hidden="true"
       style={{left:hover.x,top:hover.y,width:hover.size,height:hover.size}}>
-      <GalleryPicture key={hover.url} url={hover.url} label="" large/>
+      {managed?managed.renderPicture(hover.index,"",true):<GalleryPicture key={hover.url} url={hover.url} label="" large/>}
     </div>,document.body)}
     <Dialog open={open} title={modal?.kind==="add"?"链接上传":modal?.kind==="edit"?"修改图片链接":"图片预览"}
       onRequestClose={()=>setOpen(false)} initialFocusRef={modal?.kind==="add"?inputRef:modal?.kind==="preview"&&!disabled&&validModal?positionRef:undefined}
@@ -281,18 +284,18 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
       onCloseFailure={()=>{setOpen(true);setMessage("弹窗未关闭，请重试");}}>
       {message&&open&&<p role="alert" className="listing-fields-note">{message}</p>}
       {modal&&modal.kind==="preview"&&modal.index!==null&&<div className="listing-gallery-dialog">
-        <div className="listing-gallery-dialog-image"><GalleryPicture key={modal.snapshot[modal.index]?.url}
-          url={modal.snapshot[modal.index]?.url??""} label="商品图片大图" large/></div>
+        <div className="listing-gallery-dialog-image">{managed?validModal&&managed.renderPicture(modal.index,"商品图片大图",true):<GalleryPicture key={modal.snapshot[modal.index]?.url}
+          url={modal.snapshot[modal.index]?.url??""} label="商品图片大图" large/>}</div>
         {!disabled&&validModal&&<div className="listing-gallery-dialog-actions">
           <Field label="展示位置">{binding=><select {...binding} ref={positionRef} value={position} onChange={e=>setPosition(Number(e.target.value))}>
             {images.map((_,i)=><option key={i} value={i}>{i+1}{i===0?"（主图）":""}</option>)}
           </select>}</Field>
           <Button size="compact" disabled={position===modal.index} onClick={commitPosition}>应用顺序</Button>
-          <Button variant="secondary" size="compact" onClick={()=>setModal({...modal,kind:"edit"})}>修改链接</Button>
+          {!managed&&<Button variant="secondary" size="compact" onClick={()=>setModal({...modal,kind:"edit"})}>修改链接</Button>}
         </div>}
         {!validModal&&<p role="status">图片已变化，请关闭后重新选择。</p>}
       </div>}
-      {modal&&modal.kind!=="preview"&&<div className="listing-gallery-link-form">
+      {!managed&&modal&&modal.kind!=="preview"&&<div className="listing-gallery-link-form">
         <Field label="图片 HTTPS URL" error={link?error:undefined}>{binding=><Input {...binding} ref={inputRef}
           value={link} disabled={disabled||!validModal} maxLength={2000} placeholder="https://..." onChange={e=>setLink(e.target.value)}/>}</Field>
         <div className="listing-gallery-dialog-actions">

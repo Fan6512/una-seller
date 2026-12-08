@@ -103,9 +103,9 @@ const SkuPricingHint=memo(function SkuPricingHint({text,index,mode}:{text:string
 });
 type VariantMainFieldsProps={
   store:ProductDraftStore;uid:SkuUid;index:number;disabled:boolean;purchasePlaceholder:string;
-  imageExpanded:boolean;onToggleImages:(index:number)=>void;
+  imageExpanded:boolean;managedImages:boolean;onToggleImages:(index:number)=>void;
 };
-const MemoVariantMainFields=memo(function MemoVariantMainFields({store,uid,index,disabled,purchasePlaceholder,imageExpanded,onToggleImages}:VariantMainFieldsProps){
+const MemoVariantMainFields=memo(function MemoVariantMainFields({store,uid,index,disabled,purchasePlaceholder,imageExpanded,managedImages,onToggleImages}:VariantMainFieldsProps){
   const subscribe=useCallback((listener:()=>void)=>store.subscribeSku(uid,listener),[store,uid]);
   const getSnapshot=useCallback(()=>store.getSku(uid),[store,uid]);
   const v=useSyncExternalStore(subscribe,getSnapshot);
@@ -128,18 +128,19 @@ const MemoVariantMainFields=memo(function MemoVariantMainFields({store,uid,index
     <label className="listing-field">可售库存<input type="number" min={0} step={1} max={2147483647} disabled={disabled} aria-label={"变体 "+(index+1)+" 可售库存"}
       value={v.available_quantity??""} onChange={event=>updateVariant(index,{available_quantity:event.target.value===""?null:Number(event.target.value)})} placeholder="待填写"/></label>
     <div className="listing-field listing-sku-images"><span>图片</span>
-      <button type="button" className="listing-variant-images-button" aria-expanded={imageExpanded} aria-label={"变体 "+(index+1)+" 选择图片（"+v.image_urls.length+" 张）"} disabled={disabled}
+      <button type="button" className="listing-variant-images-button" aria-expanded={managedImages?false:imageExpanded}
+        aria-label={managedImages?"管理资产图片":"变体 "+(index+1)+" 选择图片（"+v.image_urls.length+" 张）"} disabled={disabled}
         onClick={()=>onToggleImages(index)}>
         <span className="listing-sku-image-strip">
           <span className="listing-sku-main-slot">{v.image_urls[0]?<img src={v.image_urls[0]} alt="主图" loading="lazy" referrerPolicy="no-referrer"/>:"主图"}</span>
           <span className="listing-sku-secondary-slots">{v.image_urls.slice(1,4).map((url,j)=><img key={j} src={url} alt={"副图 "+(j+1)} loading="lazy" referrerPolicy="no-referrer"/>)}{v.image_urls.length>4&&<span>+{v.image_urls.length-4}</span>}</span>
-        </span><span>{imageExpanded?"收起图片":"选择图片"} ({v.image_urls.length})</span>
+        </span><span>{managedImages?"管理资产图片":imageExpanded?"收起图片":"选择图片"}{managedImages?"":" ("+v.image_urls.length+")"}</span>
       </button>
     </div>
   </div>;
 });
-type Props={store:ProductDraftStore;disabled?:boolean;aiProduct?:AICopyProduct;aiSaved?:Partial<ListingFields>};
-function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved}:Props) {
+type Props={store:ProductDraftStore;disabled?:boolean;aiProduct?:AICopyProduct;aiSaved?:Partial<ListingFields>;renderManagedImages?:(active:boolean)=>ReactNode};
+function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManagedImages}:Props) {
   const feedback=useOperationFeedback();
   const imageFeedbackScope=useId();
   const [activeTab,setActiveTab]=useState<"basic"|"images"|"variants">("basic");
@@ -523,8 +524,9 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved}:Props) {
           </div>
           <MemoVariantMainFields store={store} uid={skuIds[i]} index={i} disabled={disabled}
             purchasePlaceholder={legacyPurchase?"核实商品人民币成本":value.purchase_price?"继承 ¥"+value.purchase_price:"继承商品成本"}
-            imageExpanded={variantImageIndex===i} onToggleImages={toggleVariantImages}/>
-          {variantImageIndex===i&&<section className="listing-variant-image-picker" aria-label={"变体 "+(i+1)+" 图片选择"}>
+            imageExpanded={!renderManagedImages&&variantImageIndex===i} managedImages={Boolean(renderManagedImages)}
+            onToggleImages={renderManagedImages?()=>setActiveTab("images"):toggleVariantImages}/>
+          {!renderManagedImages&&variantImageIndex===i&&<section className="listing-variant-image-picker" aria-label={"变体 "+(i+1)+" 图片选择"}>
         <div className="listing-variant-image-picker-head">
           <strong>{variantLabels[i]} · 选择图片</strong>
           <button type="button" disabled={disabled||!v.image_urls.length||!variants.some((other,j)=>j!==i&&other.image_urls.length>1)}
@@ -737,8 +739,9 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved}:Props) {
     <div id="listing-images-panel" className="listing-editor-tab-panel" role="tabpanel" hidden={activeTab !== "images"}>
     <fieldset className="listing-editor-panel">
       <legend>图片管理</legend>
-      <ListingGalleryWall images={images} onChange={next=>set("images",next)} disabled={disabled}
-        active={activeTab==="images"}/>
+      {renderManagedImages?renderManagedImages(activeTab==="images"):
+        <ListingGalleryWall images={images} onChange={next=>set("images",next)} disabled={disabled}
+          active={activeTab==="images"}/>}
     </fieldset>
     </div>
     <div id="listing-variants-panel" className="listing-editor-tab-panel" role="tabpanel" hidden={activeTab !== "variants"}>

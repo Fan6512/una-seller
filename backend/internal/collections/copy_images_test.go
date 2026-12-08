@@ -27,6 +27,7 @@ func TestCopyImageLocalReadiness(t *testing.T) {
 		{"missing main", func(*ListingFields) {}, nil, true, "images_not_ready"},
 		{"pending", func(*ListingFields) {}, []CopyImageSlot{{Position: 0, State: "pending"}}, true, "images_not_ready"},
 		{"gap", func(*ListingFields) {}, []CopyImageSlot{{Position: 1, State: "ready", AssetID: &id}}, true, "images_not_ready"},
+		{"duplicate asset", func(*ListingFields) {}, []CopyImageSlot{{Position: 0, State: "ready", AssetID: &id}, {Position: 1, State: "ready", AssetID: &id}}, true, "images_not_ready"},
 		{"review", func(*ListingFields) {}, ready, false, "source_review_required"},
 		{"missing net", func(f *ListingFields) { f.TargetNetProceedsUSD = nil }, ready, true, "sku_price_or_stock_missing"},
 		{"missing copy", func(f *ListingFields) { f.Descriptions = nil }, ready, true, "copy_missing"},

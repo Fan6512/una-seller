@@ -35,17 +35,14 @@ function errorMessage(error: unknown) {
 
 export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,storeLabel,disabled,onOpenProduct}:Props) {
   const snapshot=useSyncExternalStore(taskStore.subscribe,taskStore.getSnapshot,taskStore.getSnapshot);
-  const entry=snapshot.entries.find(item=>item.store_id===selection.store_id&&item.site_id===selection.site_id&&
-    item.logistic_type===selection.logistic_type&&item.item_id===selection.item_id&&
-    item.state!=="cancelled"&&item.state!=="failed")
-    ?? snapshot.entries.find(item=>item.store_id===selection.store_id&&item.site_id===selection.site_id&&
-      item.logistic_type===selection.logistic_type&&item.item_id===selection.item_id);
+  const entry=taskStore.getEntry(selection.store_id,selection.site_id,selection.logistic_type,selection.item_id);
   const task=entry?.last_status ?? (entry?.task_id?snapshot.statuses[entry.task_id]:undefined);
   const state=task?.state ?? entry?.state;
   const productId=task?.state==="completed"&&task.product_id?task.product_id:
     entry?.state==="completed"&&entry.product_id?entry.product_id:null;
   const stale=!!entry?.task_id&&snapshot.staleTaskIds.includes(entry.task_id);
   const [confirming,setConfirming]=useState(false);
+  const [confirmAgain,setConfirmAgain]=useState<string|undefined>();
   const [confirmCancel,setConfirmCancel]=useState(false);
   const [busy,setBusy]=useState(false);
   const busyRef=useRef(false);
@@ -59,14 +56,16 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
   const canStart=!entry||state==="cancelled"||state==="failed";
   const counts=task?copyTaskObservation(task).imageCounts:null;
 
-  async function submit(reuse?:typeof entry) {
+  const canCopyAgain=state==="completed"&&!!productId&&!stale;
+
+  async function submit(reuse?:typeof entry, againFrom?:string) {
     if(busyRef.current)return;
     let current=reuse;
     let createdNow=false;
     const lifetime=authLifetime();
     if(!current) {
       try {
-        const created=taskStore.begin(selection,sourceTitle);
+        const created=taskStore.begin(selection,sourceTitle,againFrom);
         if(!created.persisted||!created.entry) {
           setError("无法在本机保存复制请求编号，已阻止提交以避免网络中断后重复导入。");
           return;
@@ -136,16 +135,19 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
   const showStatus=!!entry&&(!!state||pending||!!entry.task_id);
   return <div className="copy-product-action" ref={focusFallbackRef} tabIndex={-1} role="group" aria-label="商品复制操作">
     {canStart&&<button type="button" className="copy-product-button" disabled={disabled||busy}
-      onClick={()=>{setError("");setNotice("");setConfirming(true);}}>
+      onClick={()=>{setError("");setNotice("");setConfirmAgain(undefined);setConfirming(true);}}>
       {state==="cancelled"||state==="failed"?"重新复制":"复制到产品库"}
     </button>}
-    {confirming&&<Dialog open={confirming} title="确认复制商品" closeDisabled={busy} returnFocusFallbackRef={focusFallbackRef} onRequestClose={()=>setConfirming(false)}
+    {canCopyAgain&&entry&&<button type="button" className="copy-product-button" disabled={disabled||busy}
+      onClick={()=>{setError("");setNotice("");setConfirmAgain(entry.request_id);setConfirming(true);}}>再次复制</button>}
+    {confirming&&<Dialog open={confirming} title={confirmAgain?"确认创建新副本":"确认复制商品"} closeDisabled={busy} returnFocusFallbackRef={focusFallbackRef} onRequestClose={()=>setConfirming(false)}
       onUnavailable={()=>{setConfirming(false);setError("无法打开确认窗口，未提交复制请求");}}
       onCloseFailure={()=>setError("确认窗口无法关闭，请重试")}>
       <div className="copy-product-confirm">
       <p>将从 <strong>{storeLabel}</strong> · {selection.site_id} / {selection.logistic_type} 读取 <strong>{sourceTitle||selection.item_id}</strong>，导入为独立商品。来源后续变化不会同步到副本，也不会自动刊登。<small className="copy-product-source-id">来源刊登 ID：{selection.item_id}</small></p>
+      {confirmAgain&&<p>将新建独立商品，不会覆盖已入库的副本，也不会重新刊登。</p>}
       <div><button type="button" className="copy-product-confirm-primary" disabled={disabled||busy}
-        onClick={()=>void submit(entry&&entry.state!=="cancelled"&&entry.state!=="failed"?entry:undefined)}>{busy?"正在提交…":"确认复制"}</button>
+        onClick={()=>void submit(confirmAgain?undefined:entry&&entry.state!=="cancelled"&&entry.state!=="failed"?entry:undefined,confirmAgain)}>{busy?"正在提交…":confirmAgain?"创建新副本":"确认复制"}</button>
         <button type="button" className="copy-product-cancel" disabled={busy} onClick={()=>setConfirming(false)}>取消</button></div>
       {error&&<p role="alert">{error}</p>}
     </div></Dialog>}
