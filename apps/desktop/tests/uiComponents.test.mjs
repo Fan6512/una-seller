@@ -1466,4 +1466,6 @@ test("WB-06D copy-task polling survives an unavailable legacy listing-sync feed"
   assert.match(monitor,/lastListingItems=response\.items/);
   assert.match(monitor,/listingIncomplete=listingFailed\?/);
   assert.match(monitor,/listingFailed\|\|copyIncomplete\.length>0\s*\? 5_000/);
+  assert.match(monitor,/missingProductIdentity=copy\.state==="completed"&&!copy\.product_id/);
+  assert.match(monitor,/title:"商品入库结果待核实"/);
 });
