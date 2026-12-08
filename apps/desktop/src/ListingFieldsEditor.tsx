@@ -179,14 +179,12 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
   // Stable row callbacks read only the latest draft, never a captured old array.
   const latestDraft=useRef({value,onChange});
   const lastPropValue=useRef(value);
-  const pendingVariantDraft=useRef(false);
   useLayoutEffect(()=>{
     // A dirty-state render may happen while a SKU keystroke is still deferred.
-    // Only a new authoritative value prop may replace that pending draft.
+    // Only a new authoritative value prop may replace the row-local draft.
     if(lastPropValue.current!==value){
       lastPropValue.current=value;
       latestDraft.current.value=value;
-      pendingVariantDraft.current=false;
     }
     latestDraft.current.onChange=onChange;
   },[value,onChange]);
@@ -194,7 +192,6 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
     const current=latestDraft.current.value;
     const next={...current,[key]:val};
     latestDraft.current={...latestDraft.current,value:next};
-    pendingVariantDraft.current=false;
     onChange(next);
   };
   const [categoryRules,setCategoryRules]=useState<CBTCategoryRules|null>(null);
@@ -321,13 +318,11 @@ function ListingFieldsEditor({value,onChange,disabled=false,aiProduct,aiSaved}:P
     if(!current.variants?.[index])return;
     const next={...current,variants:current.variants.map((v,i)=>i===index?{...v,...patch}:v)};
     latestDraft.current={...latest,value:next};
-    pendingVariantDraft.current=deferParentRender;
     latest.onChange(next,{variantIndex:index,deferParentRender});
   },[]);
   const commitVariantDraft=useCallback(()=>{
-    if(!pendingVariantDraft.current)return;
-    pendingVariantDraft.current=false;
     const latest=latestDraft.current;
+    if(latest.value===lastPropValue.current)return;
     latest.onChange(latest.value);
   },[]);
   const toggleVariantImages=useCallback((index:number)=>{
