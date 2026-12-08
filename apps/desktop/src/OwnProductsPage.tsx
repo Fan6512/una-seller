@@ -72,15 +72,18 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   const split=useWorkbenchSplit("una-seller:workbench-split:products");
   const dateRange=resolveOwnProductDateRange(datePreset,customFrom,customTo);
   const invalidCustomRange=datePreset==="custom"&&!!customFrom&&!!customTo&&customFrom>customTo;
-  const setDirty=(next:boolean)=>{dirtyRef.current=next;setDirtyState(next);};
-  const isDraftDirty=(next:Editor)=>Boolean(product)&&(next.title!==product.title||next.description!==product.description||next.notes!==product.notes||
-    !savedListingFields.current||!sameDraftValue(next.listing_fields,savedListingFields.current));
-  const updateDraftFields=(update:(current:Editor)=>Editor)=>{
+  const setDirty=useCallback((next:boolean)=>{
+    if(dirtyRef.current===next)return;
+    dirtyRef.current=next;setDirtyState(next);
+  },[]);
+  const isDraftDirty=useCallback((next:Editor)=>Boolean(product)&&(next.title!==product.title||next.description!==product.description||next.notes!==product.notes||
+    !savedListingFields.current||!sameDraftValue(next.listing_fields,savedListingFields.current)),[product]);
+  const updateDraftFields=useCallback((update:(current:Editor)=>Editor)=>{
     const next=update(fieldsRef.current);
     fieldsRef.current=next;
     setFields(next);
     setDirty(isDraftDirty(next));
-  };
+  },[isDraftDirty,setDirty]);
   useLayoutEffect(()=>onDirtyChange?.(dirty),[dirty,onDirtyChange]);
   useLayoutEffect(()=>()=>onDirtyChange?.(false),[onDirtyChange]);
   useEffect(()=>{
@@ -186,12 +189,12 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     const next={...fieldsRef.current,title:preferredTitle(listing_fields.titles),listing_fields};
     fieldsRef.current=next;
     if(meta?.deferParentRender){
-      if(!dirtyRef.current){dirtyRef.current=true;setDirtyState(true);}
+      setDirty(isDraftDirty(next));
       return;
     }
     setFields(next);
     setDirty(isDraftDirty(next));
-  },[product]);
+  },[isDraftDirty,setDirty]);
   const aiProduct=useMemo(()=>product?{own_product_id:product.id,expected_revision:product.revision}:undefined,[product]);
   return <>
     <WorkbenchViewControls view={split.view} onChange={split.setView} detailAvailable={selected!==null&&!listError} />
