@@ -35,6 +35,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   const [loading,setLoading]=useState(true);
   const [listError,setListError]=useState("");
   const [selected,setSelected]=useState<string|null>(initialSelectedId??null);
+  const pendingInitialSelection=useRef<string|null>(initialSelectedId??null);
   const [product,setProduct]=useState<OwnProduct|null>(null);
   const [detailError,setDetailError]=useState("");
   const [detailLoading,setDetailLoading]=useState(false);
@@ -48,6 +49,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   useEffect(()=>{
     if(!initialSelectedId)return;
     setQuery("");setQueryDraft("");setDatePreset("all");setCustomFrom("");setCustomTo("");
+    pendingInitialSelection.current=initialSelectedId;
     setSortOrder("created_at_desc");setOffset(0);setSelected(initialSelectedId);
     split.revealDetail();
     onInitialSelectionHandled?.();
@@ -83,8 +85,11 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
       const previous=emptyProductPageFallback(offset,page.items.length,OWN_PRODUCT_PAGE_SIZE);
       if(previous!==null){setOffset(previous);return;}
       setItems(page.items);setHasMore(page.hasMore);
-      setSelected(prev=>page.items.some(p=>p.id===prev)?prev:null);
-    }).catch(e=>{if(!c.signal.aborted){setListError(e instanceof Error?e.message:"产品箱读取失败");setItems([]);setSelected(null);}})
+      const requested=pendingInitialSelection.current;
+      setSelected(prev=>page.items.some(p=>p.id===prev)?prev:prev===requested?prev:null);
+      if(requested&&page.items.some(p=>p.id===requested))pendingInitialSelection.current=null;
+    }).catch(e=>{if(!c.signal.aborted){setListError(e instanceof Error?e.message:"产品箱读取失败");setItems([]);
+      setSelected(prev=>prev===pendingInitialSelection.current?prev:null);}})
       .finally(()=>{if(!c.signal.aborted)setLoading(false);});
     return ()=>c.abort();
   },[query,offset,reload,dateRange.createdFrom,dateRange.createdTo,sortOrder,invalidCustomRange]);
@@ -103,7 +108,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
 
   const changeSelection=(id:string)=>{
     if(id===selected){split.revealDetail();return;}
-    onRequestLeave(()=>{setSelected(id);split.revealDetail();},dirty);
+    onRequestLeave(()=>{pendingInitialSelection.current=null;setSelected(id);split.revealDetail();},dirty);
   };
   const refresh=()=>{
     onRequestLeave(()=>setReload(n=>n+1),dirty);
