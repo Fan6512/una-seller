@@ -17,7 +17,7 @@ export function createBackgroundTaskStore() {
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    publish(tasks: readonly BackgroundTaskSnapshot[], incompleteIds: readonly string[] = []) {
+    publish(tasks: readonly BackgroundTaskSnapshot[], incompleteIds: readonly string[] = [], freshness: "fresh" | "stale" = "fresh") {
       const incomplete = new Set(incompleteIds);
       const previous = new Map(snapshot.tasks.map(task => [task.id, task]));
       const next = tasks.filter(task => !incomplete.has(task.id));
@@ -32,7 +32,7 @@ export function createBackgroundTaskStore() {
         });
       }
       const copy = next.map(task => ({...task,scopes:task.scopes.map(scope=>({...scope}))}));
-      replace({freshness:"fresh",tasks:copy.sort((a,b)=>a.id.localeCompare(b.id))});
+      replace({freshness,tasks:copy.sort((a,b)=>a.id.localeCompare(b.id))});
     },
     markStale() { replace({freshness:"stale",tasks:snapshot.tasks}); },
     clear() { replace({freshness:"loading",tasks:[]}); },
