@@ -1129,7 +1129,7 @@ test("DS-05A shell layout preserves original business mounting and Ding anchorin
   assert.match(css, /\.desktop-sidebar-nav > \.una-tooltip-anchor\s*\{[^}]*width:\s*100%/);
   assert.match(css, /\.desktop-shell\[data-sidebar-collapsed="true"\] \.desktop-sidebar-footer > \.una-tooltip-anchor\s*\{[^}]*width:\s*34px/);
   assert.match(app, /onNavigate=\{target => requestLeave\(\(\) => \{ setSettings\(false\); setSection\(target\); \}\)\}/);
-  assert.match(app, /<div className="desktop-content">\s*<OperationFeedbackToaster sound=\{feedbackSound\} position=\{taskPanelOpen\?"bottom-center":"top-center"\} \/>\s*<ListingSyncMonitor accountId=\{accountId\} taskStore=\{backgroundTasks\} \/>/);
+  assert.match(app, /<div className="desktop-content">\s*<OperationFeedbackToaster sound=\{feedbackSound\} position=\{taskPanelOpen\?"bottom-center":"top-center"\} \/>\s*<ListingSyncMonitor accountId=\{accountId\} taskStore=\{backgroundTasks\} copyTaskStore=\{copyTasks\} \/>/);
   assert.doesNotMatch(app, /key=\{sidebar\.collapsed\}|key=\{sidebar\.narrow\}/);
   const native = JSON.parse(read("src-tauri/tauri.conf.json"));
   assert.equal(native.app.windows[0].minWidth, 780);
