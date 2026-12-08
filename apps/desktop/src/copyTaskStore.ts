@@ -1,4 +1,4 @@
-import { copyTaskActive, type CopyTaskSelection, type CopyTaskStatus } from "./copyTaskModel.ts";
+import { copyAttentionKey, copyTaskActive, type CopyTaskSelection, type CopyTaskStatus } from "./copyTaskModel.ts";
 
 export type CopyTaskEntry = CopyTaskSelection & {
   source_title: string;
@@ -6,6 +6,7 @@ export type CopyTaskEntry = CopyTaskSelection & {
   state?: CopyTaskStatus["state"];
   product_id?: string | null;
   last_status?: CopyTaskStatus;
+  dismissed_attention?: string;
   updated_at: string;
 };
 export type CopyTaskSnapshot = {
@@ -37,6 +38,7 @@ export function validCopyTaskStatus(value: unknown): value is CopyTaskStatus {
     typeof v.publication_blocked === "boolean" &&
     [v.image_count,v.pending_images,v.ready_images,v.failed_images,v.unresolved_images,v.review_count]
       .every(n => Number.isSafeInteger(n) && n >= 0) &&
+    (v.missing_image_groups===undefined||v.missing_image_groups===null||Number.isSafeInteger(v.missing_image_groups)&&v.missing_image_groups>=0) &&
     typeof v.updated_at === "string" && copyTimestamp(v.updated_at)!==null;
 }
 function validEntry(value: unknown): value is CopyTaskEntry {
@@ -52,11 +54,12 @@ function validEntry(value: unknown): value is CopyTaskEntry {
     typeof v.updated_at === "string";
 }
 function pendingFollowupWork(entry: CopyTaskEntry) {
-  return entry.state==="completed"&&(!entry.product_id||(entry.last_status?.pending_images??0)>0);
+  return entry.state==="completed"&&!!entry.product_id&&((entry.last_status?.pending_images??0)>0 ||
+    !!entry.last_status&&!!copyAttentionKey(entry.last_status)&&entry.dismissed_attention!==copyAttentionKey(entry.last_status));
 }
 function compactEntries(next: CopyTaskEntry[]) {
   const active=next.filter(entry=>!entry.task_id||entry.state===undefined||copyTaskActive(entry.state)||
-    entry.state==="needs_review"||pendingFollowupWork(entry));
+    entry.state==="needs_review"||pendingFollowupWork(entry)||entry.state==="completed"&&!entry.product_id);
   const terminal=next.filter(entry=>!active.includes(entry)).slice(-LIMIT);
   return [...active,...terminal];
 }
@@ -123,8 +126,22 @@ export function createCopyTaskStore(accountId: string) {
     void next.then(clear,clear);
     return next;
   }
-  return {
-    serial,
+  const store = {
+    async requestStatus(requestId:string,load:()=>Promise<CopyTaskStatus>) {
+      return serial(requestId,async()=>{
+        const result=await load();
+        if(!validCopyTaskStatus(result))throw new Error("复制任务响应无法核实");
+        const current=entries.find(entry=>entry.request_id===requestId);
+        if(!current||current.task_id&&current.task_id!==result.id)throw new Error("复制任务编号不一致");
+        return {result,persisted:store.observe(result,requestId)};
+      });
+    },
+    dismissAttention(id:string) {
+      const entry=entries.find(e=>e.task_id&&("copy:"+e.task_id===id||"copy-images:"+e.task_id===id));
+      const key=entry?.last_status&&copyAttentionKey(entry.last_status);
+      if(!entry||!key||id.startsWith("copy-images:")!==key.startsWith('["images"'))return false;
+      return replace(entries.map(e=>e.request_id===entry.request_id?{...e,dismissed_attention:key}:e),true);
+    },
     subscribe(listener: () => void) {listeners.add(listener);return()=>listeners.delete(listener);},
     getSnapshot: () => snapshot,
     getEntries: () => snapshot.entries,
@@ -154,7 +171,8 @@ export function createCopyTaskStore(accountId: string) {
       const wasStale=stale.delete(status.id);
       if(!changed&&!wasStale&&!persistenceDirty)return true;
       const next = entries.map((entry,i)=>i===index?{
-        ...entry,task_id:status.id,state:status.state,product_id:status.product_id,
+        ...entry,dismissed_attention:entry.dismissed_attention===copyAttentionKey(status)?entry.dismissed_attention:undefined,
+        task_id:status.id,state:status.state,product_id:status.product_id,
         last_status:status,updated_at:status.updated_at,
       }:entry);
       const saved=persist(next);
@@ -169,8 +187,7 @@ export function createCopyTaskStore(accountId: string) {
     clearStale(taskId: string) {if(stale.delete(taskId))publish();},
     activeEntries: () => snapshot.entries.filter(entry=>entry.task_id&&
       (entry.state===undefined||copyTaskActive(entry.state)||pendingFollowupWork(entry))),
-    visibleEntries: () => snapshot.entries.filter(entry=>entry.task_id&&entry.state!==undefined&&
-      (copyTaskActive(entry.state)||entry.state==="needs_review"||pendingFollowupWork(entry))),
   };
+  return store;
 }
 export type CopyTaskStore = ReturnType<typeof createCopyTaskStore>;
