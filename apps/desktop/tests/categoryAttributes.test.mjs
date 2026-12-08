@@ -1214,7 +1214,8 @@ import {setSiteTitleMode} from "/src/titleModePreference.ts";
 import "/src/styles.css";
 import "/src/workbench.css";
 const img=n=>"https://ds06c-fixture.invalid/"+n+".svg";
-const variants=Array.from({length:100},(_,i)=>({
+const size=Number(new URL(location.href).searchParams.get("size")||100);
+const variants=Array.from({length:size},(_,i)=>({
   variant_id:"fixture-"+(i+1),seller_sku:"SKU-"+(i+1),available_quantity:i===0?null:i===1?0:99,
   attributes:{Color:"Black",Size:String(i+1)},price:"12.34",currency:"BRL",
   purchase_cost_cny:"20.25",target_net_proceeds_usd:"8.50",pricing:{mode:i%2?"manual":"auto"},
@@ -1250,8 +1251,9 @@ localStorage.removeItem("una-seller:workbench-split:products:view");
 let dirty=false;
 const feedback=createFeedback(()=>{});
 const root=createRoot(document.querySelector("main"));
-flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
-  React.createElement(OwnProductsPage,{onDirtyChange:v=>{dirty=v;},onRegisterSave:()=>{},onRequestLeave:(action,isDirty)=>{if(isDirty)throw Error("unexpected dirty navigation");action();}}))));
+let commits=[];
+flushSync(()=>root.render(React.createElement(React.Profiler,{id:"product-box",onRender:(id,phase,actualDuration,baseDuration)=>commits.push({phase,actualDuration,baseDuration})},React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+  React.createElement(OwnProductsPage,{onDirtyChange:v=>{dirty=v;},onRegisterSave:()=>{},onRequestLeave:(action,isDirty)=>{if(isDirty)throw Error("unexpected dirty navigation");action();}})))));
 const q=s=>document.querySelector(s);
 const find=(selector,text)=>[...document.querySelectorAll(selector)].find(n=>n.textContent.trim()===text);
 const check=(ok,message)=>{if(!ok)throw Error(message);};
@@ -1261,7 +1263,7 @@ const input=(selector,value)=>{const el=q(selector);check(el&&!el.disabled,"miss
   el.dispatchEvent(new Event(el instanceof HTMLSelectElement?"change":"input",{bubbles:true}));
 });};
 const frame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-const measure=async(fn)=>{const start=performance.now();fn();const commit=performance.now()-start;await frame();return {commitMs:Math.round(commit*10)/10,frameMs:Math.round((performance.now()-start)*10)/10};};
+const measure=async(fn)=>{commits=[];const start=performance.now();fn();const commit=performance.now()-start;await frame();const renders=commits.slice();return {commitMs:Math.round(commit*10)/10,frameMs:Math.round((performance.now()-start)*10)/10,reactCommits:renders.length,reactMs:Math.round(renders.reduce((sum,r)=>sum+r.actualDuration,0)*10)/10};};
 const rowInput=(i,name)=>'input[aria-label="变体 '+i+' '+name+'"]';
 window.skuFixture={
   open:()=>click(".product-card-tile button","SKU fixture"), // actual card includes metadata; called via its aria-label instead below
@@ -1316,12 +1318,24 @@ window.skuFixture={
     check(q(rowInput(1,"SKU")).value==="NEW-1"&&q(rowInput(100,"SKU")).value==="NEW-100","SKU sequence failed");
     return {open,select,apply,count};
   },
+  benchmarkStock:async(amount)=>{
+    const before=Array.from({length:size},(_,i)=>q(rowInput(i+1,"可售库存")).value);
+    const open=await measure(()=>click("button","批量改库存"));
+    const select=await measure(()=>click("button","全选 SKU"));
+    flushSync(()=>q('input[aria-label="批量选择变体 1"]').click());
+    const preview=await measure(()=>input('input[aria-label="批量修改值"]',String(amount)));
+    check(q('[aria-label="批量修改预览"]').children.length===size-1,"benchmark preview count");
+    check(before.every((v,i)=>q(rowInput(i+1,"可售库存")).value===v),"benchmark preview mutation");
+    const apply=await measure(()=>click("button","应用批量修改"));
+    check(q(rowInput(1,"可售库存")).value===before[0]&&Array.from({length:size-1},(_,i)=>q(rowInput(i+2,"可售库存")).value).every(v=>v===String(amount)),"benchmark applied incorrect rows");
+    return {open,select,preview,apply};
+  },
   save:()=>click("button","保存产品"),
   count:()=>document.querySelectorAll(".listing-variant-card").length
 };
 `;
 
-test("DS-06C real-clock product-box split layout and 100 SKU edits",{timeout:60_000},async()=>{
+test("DS-06C real-clock product-box split layout and 100 SKU edits",{timeout:120_000},async()=>{
   const profile=await mkdtemp(join(tmpdir(),"una-sku-frames-"));
   const server=await createServer({
     server:{port:0},optimizeDeps:{include:["react","react-dom","react-dom/client","react/jsx-runtime"]},
@@ -1329,7 +1343,7 @@ test("DS-06C real-clock product-box split layout and 100 SKU edits",{timeout:60_
       resolveId(id){if(id==="./auth")return "\0sku-auth";if(id==="/sku-frame.js")return "\0sku-frame.js";},
       load(id){if(id==="\0sku-auth")return 'const lifetime=new AbortController().signal; export const authLifetime=()=>lifetime; export const getAccessToken=async()=>"fixture"; export const rejectSession=()=>{};';if(id==="\0sku-frame.js")return skuFrameFixture;},
       configureServer(server){server.middlewares.use(async(req,res,next)=>{
-        if(req.url!=="/sku-frames")return next();
+        if(req.url.split("?")[0]!=="/sku-frames")return next();
         res.setHeader("Content-Type","text/html; charset=utf-8");
         res.end(await server.transformIndexHtml(req.url,'<!doctype html><html><head></head><body><main></main><script type="module" src="/sku-frame.js"></script></body></html>'));
       });}}]
@@ -1421,6 +1435,49 @@ test("DS-06C real-clock product-box split layout and 100 SKU edits",{timeout:60_
       assert.deepEqual(actual,{...original,seller_sku:"NEW-"+(i+1),available_quantity:i===0?null:37,purchase_cost_cny:[0,49,99].includes(i)?"21.25":original.purchase_cost_cny},"unexpected row mutation at "+i);
     }
     console.log("DS06C_PERF "+JSON.stringify({clock:"real Chromium performance.now / double RAF",opened,edit,stock,sku,rows:rows.length,reads:final.reads,writes:final.writes}));
+    // Repeat on a fresh actual product-box page at every size. Same narrow
+    // split, one warm-up, five timed trials; keep all samples (not best-of).
+    for(const size of [10,20,50,100]){
+      await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/sku-frames?size="+size});
+      await until(()=>evaluate("!!window.skuFixture&&!!document.querySelector('[aria-label=\"打开产品箱商品 SKU fixture\"]')"),8000,"benchmark product missing "+size);
+      await evaluate("window.skuFixture.openProduct()");
+      await until(()=>evaluate("window.skuFixture.count()==="+size+"&&!!document.querySelector('select[aria-label=\"变体 "+size+" Color\"]')"),10000,"benchmark SKU rules missing "+size);
+      await evaluate("window.skuFixture.openTab()");
+      const geometry=await evaluate("window.skuFixture.layout(1000,70)");
+      assert.equal(geometry.overflowCount,0);
+      await evaluate("window.skuFixture.benchmarkStock(37)");
+      const trials=[];
+      for(let i=0;i<5;i++){
+        const amount=i%2===0?38:37;
+        trials.push(await evaluate("window.skuFixture.benchmarkStock("+amount+")"));
+      }
+      const state=await evaluate("window.skuFixture.state()");
+      assert.equal(state.writes,0);assert.equal(state.reads,2);assert.equal(state.publishCalls,0);
+      const stats=key=>{
+        const values=trials.map(t=>t.apply[key]).sort((a,b)=>a-b);
+        return {min:values[0],median:values[2],max:values[4],samples:trials.map(t=>t.apply[key])};
+      };
+      console.log("DS06C_BENCH "+JSON.stringify({size,geometry:{rightPx:geometry.rightPx,columns:geometry.columns},commit:stats("commitMs"),frame:stats("frameMs"),react:stats("reactMs"),trials}));
+      if(size===100){
+        // Sampling is separate from the five latency trials. It attributes
+        // CPU self time (not inclusive wall-clock cost) to named JS frames.
+        await call("Profiler.enable");
+        await call("Profiler.setSamplingInterval",{interval:100});
+        await call("Profiler.start");
+        await evaluate("window.skuFixture.benchmarkStock(37)");
+        const {profile}=await call("Profiler.stop");
+        await call("Profiler.disable");
+        const nodes=new Map(profile.nodes.map(n=>[n.id,n.callFrame]));
+        const totals=new Map();
+        for(let i=0;i<profile.samples.length;i++){
+          const f=nodes.get(profile.samples[i]);if(!f)continue;
+          const key=f.functionName+" @ "+f.url.split("/").slice(-2).join("/");
+          totals.set(key,(totals.get(key)||0)+(profile.timeDeltas?.[i]||0));
+        }
+        const samples=[...totals].sort((a,b)=>b[1]-a[1]);
+        console.log("DS06C_CPU "+JSON.stringify({top:samples.slice(0,30),relevant:samples.filter(([k])=>/Tooltip|ListingFieldsEditor|specIssue|completeKeys|variantLabel|buildVariantCombinationPreview|planVariantBatch|choicesFor|unitsFor/.test(k)).slice(0,60)}));
+      }
+    }
   }finally{
     socket?.close();
     if(browser&&browser.exitCode===null){
