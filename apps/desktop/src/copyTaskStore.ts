@@ -127,7 +127,7 @@ export function createCopyTaskStore(accountId: string) {
     return next;
   }
   const store = {
-    async requestStatus(requestId:string,load:()=>Promise<CopyTaskStatus>) {
+    async requestStatus(requestId:string,load:()=>Promise<CopyTaskStatus>):Promise<{result:CopyTaskStatus;persisted:boolean}> {
       return serial(requestId,async()=>{
         const result=await load();
         if(!validCopyTaskStatus(result))throw new Error("复制任务响应无法核实");
