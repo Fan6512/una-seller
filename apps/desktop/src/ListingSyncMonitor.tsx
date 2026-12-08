@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { getCopyTask, listingErrorMessage, storeRequest, type ListingSyncTask } from "./stores";
-import { copyTaskActive, copyTaskObservation, type CopyTaskStatus } from "./copyTaskModel";
+import { copyAttentionKey, copyImageNeedsAttention, copyTaskActive, copyTaskObservation, type CopyTaskStatus } from "./copyTaskModel";
 import type { CopyTaskStore } from "./copyTaskStore";
 import { listingSyncAggregateProgress, listingSyncCountLabel, listingSyncGroupTitle } from "./listingSyncProgress";
 import { useOperationFeedback } from "./operationFeedbackContext";
@@ -42,17 +42,6 @@ function writeState(accountId:string,state:RunNoticeState) {
     for(const key of ["previous-active","seen-terminal","seen-attention"])
       window.localStorage.removeItem(STORAGE_PREFIX+key+suffix);
   }catch{/* In-memory evidence remains available. */}
-}
-function validCopyTask(value:unknown):value is CopyTaskStatus {
-  if(!value||typeof value!=="object")return false;
-  const task=value as CopyTaskStatus;
-  return typeof task.id==="string"&&task.id.length>0&&
-    ["queued","running","retry_wait","needs_review","completed","cancelled","failed"].includes(task.state)&&
-    (task.product_id===null||typeof task.product_id==="string")&&
-    (task.state!=="completed"||typeof task.product_id==="string"&&task.product_id.trim().length>0)&&
-    typeof task.publication_blocked==="boolean"&&
-    [task.image_count,task.pending_images,task.ready_images,task.failed_images,task.unresolved_images,task.review_count]
-      .every(n=>Number.isSafeInteger(n)&&n>=0)&&typeof task.updated_at==="string"&&Number.isFinite(Date.parse(task.updated_at));
 }
 function copyStateLabel(task:CopyTaskStatus) {
   return ({queued:"排队中",running:"读取商品资料",retry_wait:"等待自动重试",needs_review:"等待核实",completed:"已入库",cancelled:"已取消",failed:"失败"})[task.state];
@@ -173,7 +162,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
     let timer: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | undefined;
     const tracker = createRunNoticeTracker(readState(accountId));
-    let copyPollOffset=0;
+    let copyPollAfter="";
     let lastListingItems: ListingSyncTask[] = [];
     taskStore.clear();
     const poll = async () => {
@@ -181,17 +170,16 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
       try {
         // Copy recovery is independent of the legacy listing-sync feed. A
         // temporary failure in one endpoint must not starve the other.
-        const copyEntries=(copyTaskStore?.getEntries()??[]).filter(entry=>entry.task_id&&
-          (entry.state===undefined||copyTaskActive(entry.state)||
-            entry.state==="completed"&&(entry.last_status?.pending_images??0)>0));
-        const copyBatch=copyEntries.length<=4?copyEntries:Array.from({length:4},(_,i)=>copyEntries[(copyPollOffset+i)%copyEntries.length]!);
-        if(copyEntries.length>4)copyPollOffset=(copyPollOffset+copyBatch.length)%copyEntries.length;
+        const copyEntries=(copyTaskStore?.activeEntries()??[]).sort((a,b)=>a.request_id.localeCompare(b.request_id));
+        const nextIndex=copyEntries.findIndex(entry=>entry.request_id.localeCompare(copyPollAfter)>0);
+        const start=nextIndex<0?0:nextIndex;
+        const copyBatch=Array.from({length:Math.min(4,copyEntries.length)},(_,i)=>copyEntries[(start+i)%copyEntries.length]!);
+        if(copyBatch.length)copyPollAfter=copyBatch[copyBatch.length-1]!.request_id;
         const copyIncomplete:string[]=[];
         const copyPoll=Promise.all(copyBatch.map(async entry=>{
           try {
-            const result=await getCopyTask(entry.task_id!,AbortSignal.any([controller!.signal,AbortSignal.timeout(8_000)]));
-            if(!validCopyTask(result)||result.id!==entry.task_id)throw new Error("invalid copy task snapshot");
-            copyTaskStore?.observe(result,entry.request_id);
+            await copyTaskStore?.requestStatus(entry.request_id,()=>getCopyTask(entry.task_id!,
+              AbortSignal.any([controller!.signal,AbortSignal.timeout(8_000)])));
           } catch {
             if(!stopped&&!controller?.signal.aborted) {
               copyTaskStore?.markStale(entry.task_id!);
@@ -258,51 +246,57 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           if(!entry.task_id||!copy)continue;
           const label=entry.source_title||("刊登 "+entry.item_id);
           const missingProductIdentity=copy.state==="completed"&&!copy.product_id;
-          const copyActive=copyTaskActive(copy.state)||copy.state==="needs_review"||missingProductIdentity;
+          const copyActive=copyTaskActive(copy.state);
           const attention=copy.state==="needs_review"||copy.state==="failed"||missingProductIdentity;
+          const attentionKey=copyAttentionKey(copy);
+          const dismissed=!!attentionKey&&entry.dismissed_attention===attentionKey;
           const counts=copyTaskObservation(copy).imageCounts;
           const imageSummary=counts
             ? "图片就绪 "+counts.ready+"/"+counts.total+" · 待处理 "+counts.pending+" · 失败 "+counts.failed+" · 来源缺失 "+counts.unresolved
             : copy.product_id?"图片状态待核实":"商品资料尚未入库，图片统计暂不可用";
-          const detail=missingProductIdentity?"入库结果缺少产品编号，请用原请求编号恢复并核实":
+          const detail=missingProductIdentity?"原入库商品已不存在或待核实":
             copy.state==="needs_review"||copy.state==="failed"
               ? copyErrorLabel(copy.error_code??"")
               : imageSummary;
           observations.push({
             id:"copy:"+copy.id,members:[copy.id],expectedMembers:1,active:copyActive,attention,label:"商品复制 · "+label,
-            attentionDescription:detail,
+            attentionDescription:detail,notifyInitialTerminal:attention&&!dismissed,
             terminal:copy.state==="completed"&&copy.product_id
               ? {kind:"success",title:"商品已复制到产品库",description:label+" · 独立副本已入库，尚未刊登"}
               : copy.state==="completed"
                 ? {kind:"warning",title:"商品入库结果待核实",description:label+" · "+detail}
-                : copy.state==="failed"
-                  ? {kind:"error",title:"商品复制失败",description:label+" · "+detail}
+                : copy.state==="needs_review"
+                  ? {kind:"warning",title:"商品复制需要核实",description:label+" · "+detail}
+                  : copy.state==="failed"
+                    ? {kind:"error",title:"商品复制失败",description:label+" · "+detail}
                   : {kind:"info",title:"商品复制已取消",description:label},
           });
-          if(copyActive) islandTasks.push({
+          if(copyActive||attention&&!dismissed) islandTasks.push({
             id:"copy:"+copy.id,title:"商品复制 · "+label,
-            description:copyStateLabel(copy)+" · "+imageSummary,
+            description:attention?detail:copyStateLabel(copy)+" · "+imageSummary,
+            dismissible:attention&&!copyActive,
             progress:null,status:attention?"attention":copy.state==="running"?"running":copy.state==="retry_wait"?"retry_wait":"queued",
-            scopes:[{id:copy.id,label:"商品资料",status:copyStateLabel(copy),description:copy.state==="needs_review"?detail:"独立副本入库完成后仍需核对图片与刊登资料",progress:null},
+            scopes:[{id:copy.id,label:"商品资料",status:missingProductIdentity?"待核实":copyStateLabel(copy),description:attention?detail:"独立副本入库完成后仍需核对图片与刊登资料",progress:null},
               {id:copy.id+":images",label:"图片资产",status:counts?counts.ready+"/"+counts.total+" 已就绪":copy.product_id?"待核实":"待生成",
                 description:imageSummary,progress:null}],
           });
           if(copy.state==="completed"&&copy.product_id) {
             const imagePending=copy.pending_images>0;
-            const imageAttention=!imagePending&&(!counts||copy.failed_images>0||copy.unresolved_images>0);
-            const imageDetail=counts?imageSummary:"图片状态待核实";
+            const imageAttention=copyImageNeedsAttention(copy);
+            const imageDetail=(counts?imageSummary:"图片状态待核实")+
+              (copy.missing_image_groups==null?" · 主图完整性待核实":copy.missing_image_groups>0?" · "+copy.missing_image_groups+" 组缺少主图":"");
             observations.push({
               id:"copy-images:"+copy.id,members:[copy.id+":images"],expectedMembers:1,active:imagePending,
-              attention:false,label:"图片处理 · "+label,attentionDescription:imageDetail,
+              attention:false,label:"图片处理 · "+label,attentionDescription:imageDetail,notifyInitialTerminal:imageAttention&&!dismissed,
               terminal:imageAttention
                 ? {kind:"warning",title:"商品图片处理结束，需要检查",description:label+" · "+imageDetail}
-                : {kind:"success",title:"商品图片处理完成",description:label+" · "+imageDetail},
+                : {kind:"success",title:"当前图片槽位处理完成",description:label+" · "+imageDetail},
             });
-            if(imagePending) islandTasks.push({
-              id:"copy-images:"+copy.id,title:"图片处理 · "+label,description:imageSummary,
-              progress:null,status:"running",
+            if(imagePending||imageAttention&&!dismissed) islandTasks.push({
+              id:"copy-images:"+copy.id,title:"图片处理 · "+label,description:imageDetail,
+              progress:null,status:imagePending?"running":"attention",dismissible:!imagePending,
               scopes:[{id:copy.id+":images",label:"图片资产",status:counts?counts.ready+"/"+counts.total+" 已就绪":"待核实",
-                description:imageSummary,progress:null}],
+                description:imageDetail,progress:null}],
             });
           }
         }
@@ -327,9 +321,8 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           activeListing||activeCopy ? 2_000 : pendingImages ? 10_000 : 5_000);
       } catch {
         if (!stopped && !controller?.signal.aborted) {
-          for(const entry of copyTaskStore?.getEntries()??[])
-            if(entry.task_id&&(entry.state===undefined||copyTaskActive(entry.state)||
-              entry.state==="completed"&&(entry.last_status?.pending_images??0)>0))copyTaskStore?.markStale(entry.task_id);
+          for(const entry of copyTaskStore?.activeEntries()??[])
+            if(entry.task_id)copyTaskStore?.markStale(entry.task_id);
           taskStore.markStale(); feedback.flushNotices(); timer = setTimeout(poll, 5_000);
         }
       }
