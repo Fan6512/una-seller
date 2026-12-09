@@ -755,77 +755,188 @@ func BenchmarkWB06D33ReadCost(b *testing.B) {
 	}
 }
 
+func TestWB06D33ReadCostMatrix(t *testing.T) {
+	const repeats = 3
+	for _, skus := range []int{1, 10, 20, 50, 100} {
+		for _, sites := range []int{1, 3, 5} {
+			sample := wb06D33BuildSample(t, skus, sites, 100, 500, 0)
+			t.Run(fmt.Sprintf("sku=%d/sites=%d", skus, sites), func(t *testing.T) {
+				runStrategy := func(name string, run func(*wb06D33Metrics) (int, int)) int64 {
+					var totalGETs int64
+					var totalBytes int64
+					var totalHits int64
+					var totalMisses int64
+					totalPathGETs := make(map[string]int64, len(wb06D33PathCategories))
+					var before, after runtime.MemStats
+					runtime.ReadMemStats(&before)
+					started := time.Now()
+					for i := 0; i < repeats; i++ {
+						var metrics wb06D33Metrics
+						hits, misses := run(&metrics)
+						totalGETs += int64(metrics.Calls)
+						totalBytes += metrics.Bytes
+						totalHits += int64(hits)
+						totalMisses += int64(misses)
+						wb06D33AddPathCounts(totalPathGETs, &metrics)
+					}
+					elapsed := time.Since(started)
+					runtime.ReadMemStats(&after)
+					pathParts := make([]string, 0, len(wb06D33PathCategories))
+					for _, category := range wb06D33PathCategories {
+						pathParts = append(pathParts, fmt.Sprintf("%s=%.1f", category, float64(totalPathGETs[category])/repeats))
+					}
+					t.Logf("%s: GET/op=%.1f response-B/op=%.1f alloc-B/op=%.1f allocs/op=%.1f ns/op=%.0f cache-hit/op=%.1f cache-miss/op=%.1f path_GET/op={%s}",
+						name, float64(totalGETs)/repeats, float64(totalBytes)/repeats,
+						float64(after.TotalAlloc-before.TotalAlloc)/repeats,
+						float64(after.Mallocs-before.Mallocs)/repeats,
+						float64(elapsed.Nanoseconds())/repeats,
+						float64(totalHits)/repeats, float64(totalMisses)/repeats, strings.Join(pathParts, ","))
+					return totalGETs / repeats
+				}
+
+				fullGETsPerFamily := int64(1 + 3*skus + 3*skus*sites)
+				wantFull := int64(len(sample.Rows)) * fullGETsPerFamily
+				wantStaged := int64(len(sample.Rows)*6) + fullGETsPerFamily
+				baseline := runStrategy("full-per-selection", func(metrics *wb06D33Metrics) (int, int) {
+					wb06D33ReadAll(t, sample, metrics)
+					return 0, 0
+				})
+				staged := runStrategy("identity-plus-one-full", func(metrics *wb06D33Metrics) (int, int) {
+					wb06D33IdentityThenFull(t, sample, metrics)
+					return 0, 0
+				})
+				cached := runStrategy("cache-prototype", func(metrics *wb06D33Metrics) (int, int) {
+					var cache wb06D33ReadCache
+					accessHash := sha256.Sum256([]byte("synthetic-access-snapshot"))
+					marketsHash := sha256.Sum256([]byte("synthetic-market-snapshot"))
+					scope := wb06D33CacheScope(sample.Owner, sample.Merchant, accessHash, marketsHash, "v2")
+					for _, row := range sample.Rows {
+						get := cache.getter(scope, wb06D33Getter(sample.Fixtures, metrics), wb06D33FreshAnchor(row))
+						if _, err := readImportSource(sample.Owner, sample.Merchant, sample.Markets, row.Scope, row.Child, row.Item, get); err != nil {
+							t.Fatalf("cached full read %s: %v", row.Item, err)
+						}
+					}
+					return cache.Hits, cache.Misses
+				})
+				if baseline != wantFull || staged != wantStaged {
+					t.Fatalf("GET matrix mismatch: baseline=%d staged=%d; want baseline=%d staged=%d", baseline, staged, wantFull, wantStaged)
+				}
+				if cached <= 0 {
+					t.Fatalf("cache prototype made no successful GETs: %d", cached)
+				}
+			})
+		}
+	}
+}
+
+func wb06D33MeasureGateContention(tb testing.TB, interval time.Duration, largeRequests, samples int) ([]int64, []int64) {
+	tb.Helper()
+	waitNanos := make([]int64, 0, samples)
+	largeNanos := make([]int64, 0, samples)
+	for i := 0; i < samples; i++ {
+		gate := importSourceRequestGate{interval: interval}
+		start := make(chan struct{})
+		longAcquired := make(chan struct{})
+		smallAttempting := make(chan struct{})
+		done := make(chan struct{}, 2)
+		var smallWait int64
+		var largeElapsed int64
+		go func() {
+			<-start
+			longStarted := time.Now()
+			if gate.acquire(context.Background()) != nil {
+				tb.Error("large task initial gate acquire failed")
+				close(longAcquired)
+				done <- struct{}{}
+				return
+			}
+			close(longAcquired)
+			// The short goroutine signals immediately before acquire. Keep the
+			// first request slot held briefly so it can queue before the long
+			// task attempts its next request.
+			<-smallAttempting
+			time.Sleep(5 * time.Millisecond)
+			gate.release(http.StatusOK, "")
+			for n := 1; n < largeRequests; n++ {
+				if gate.acquire(context.Background()) != nil {
+					tb.Error("large task gate acquire failed")
+					break
+				}
+				gate.release(http.StatusOK, "")
+			}
+			largeElapsed = time.Since(longStarted).Nanoseconds()
+			done <- struct{}{}
+		}()
+		go func() {
+			<-longAcquired
+			close(smallAttempting)
+			at := time.Now()
+			if gate.acquire(context.Background()) != nil {
+				tb.Error("small task gate acquire failed")
+			} else {
+				smallWait = time.Since(at).Nanoseconds()
+				gate.release(http.StatusOK, "")
+			}
+			done <- struct{}{}
+		}()
+		close(start)
+		<-done
+		<-done
+		waitNanos = append(waitNanos, smallWait)
+		largeNanos = append(largeNanos, largeElapsed)
+	}
+	slices.Sort(waitNanos)
+	slices.Sort(largeNanos)
+	return waitNanos, largeNanos
+}
+
+func wb06D33P95Index(n int) int {
+	if n <= 0 {
+		return 0
+	}
+	index := (n*95+99)/100 - 1
+	if index >= n {
+		return n - 1
+	}
+	if index < 0 {
+		return 0
+	}
+	return index
+}
+
+func TestWB06D33GateContentionMatrix(t *testing.T) {
+	for _, interval := range []time.Duration{25 * time.Millisecond, importSourceRequestInterval} {
+		for _, largeRequests := range []int{10, 50} {
+			t.Run(fmt.Sprintf("interval=%s/large-task-requests=%d", interval, largeRequests), func(t *testing.T) {
+				waitNanos, largeNanos := wb06D33MeasureGateContention(t, interval, largeRequests, 5)
+				if len(waitNanos) != 5 || len(largeNanos) != 5 {
+					t.Fatalf("gate samples short=%d large=%d; want 5", len(waitNanos), len(largeNanos))
+				}
+				index := wb06D33P95Index(len(waitNanos))
+				t.Logf("long-task-first gate contention: interval=%s large_requests=%d samples=%d small_p50_ms=%.2f small_p95_ms=%.2f large_p50_ms=%.2f large_p95_ms=%.2f (five samples; p95 is the sample maximum, diagnostic only)",
+					interval, largeRequests, len(waitNanos),
+					float64(waitNanos[(len(waitNanos)-1)/2])/float64(time.Millisecond),
+					float64(waitNanos[index])/float64(time.Millisecond),
+					float64(largeNanos[(len(largeNanos)-1)/2])/float64(time.Millisecond),
+					float64(largeNanos[index])/float64(time.Millisecond))
+			})
+		}
+	}
+}
+
 func BenchmarkWB06D33GateContention(b *testing.B) {
 	for _, interval := range []time.Duration{25 * time.Millisecond, importSourceRequestInterval} {
 		for _, largeRequests := range []int{10, 50} {
 			b.Run(fmt.Sprintf("interval=%s/large-task-requests=%d", interval, largeRequests), func(b *testing.B) {
-				waitNanos := make([]int64, 0, b.N)
-				largeNanos := make([]int64, 0, b.N)
-				for i := 0; i < b.N; i++ {
-					gate := importSourceRequestGate{interval: interval}
-					start := make(chan struct{})
-					longAcquired := make(chan struct{})
-					smallAttempting := make(chan struct{})
-					done := make(chan struct{}, 2)
-					var smallWait int64
-					var largeElapsed int64
-					go func() {
-						<-start
-						longStarted := time.Now()
-						if gate.acquire(context.Background()) != nil {
-							b.Error("large task initial gate acquire failed")
-							done <- struct{}{}
-							return
-						}
-						close(longAcquired)
-						// The short goroutine signals immediately before acquire.
-						// Keep the first request slot held briefly so it can queue.
-						<-smallAttempting
-						time.Sleep(5 * time.Millisecond)
-						gate.release(http.StatusOK, "")
-						for n := 1; n < largeRequests; n++ {
-							if gate.acquire(context.Background()) != nil {
-								b.Error("large task gate acquire failed")
-								break
-							}
-							gate.release(http.StatusOK, "")
-						}
-						largeElapsed = time.Since(longStarted).Nanoseconds()
-						done <- struct{}{}
-					}()
-					go func() {
-						<-longAcquired
-						close(smallAttempting)
-						at := time.Now()
-						if gate.acquire(context.Background()) != nil {
-							b.Error("small task gate acquire failed")
-						} else {
-							smallWait = time.Since(at).Nanoseconds()
-							gate.release(http.StatusOK, "")
-						}
-						done <- struct{}{}
-					}()
-					close(start)
-					<-done
-					<-done
-					waitNanos = append(waitNanos, smallWait)
-					largeNanos = append(largeNanos, largeElapsed)
+				waitNanos, largeNanos := wb06D33MeasureGateContention(b, interval, largeRequests, b.N)
+				if len(waitNanos) == 0 {
+					return
 				}
-				slices.Sort(waitNanos)
-				slices.Sort(largeNanos)
-				if len(waitNanos) != 0 {
-					p50 := waitNanos[(len(waitNanos)-1)/2]
-					p95Index := (len(waitNanos)*95+99)/100 - 1
-					if p95Index >= len(waitNanos) {
-						p95Index = len(waitNanos) - 1
-					}
-					largeP50 := largeNanos[(len(largeNanos)-1)/2]
-					largeP95 := largeNanos[p95Index]
-					b.ReportMetric(float64(p50)/float64(time.Millisecond), "small-p50-ms/op")
-					b.ReportMetric(float64(waitNanos[p95Index])/float64(time.Millisecond), "small-p95-ms/op")
-					b.ReportMetric(float64(largeP50)/float64(time.Millisecond), "large-p50-ms/op")
-					b.ReportMetric(float64(largeP95)/float64(time.Millisecond), "large-p95-ms/op")
-				}
+				index := wb06D33P95Index(len(waitNanos))
+				b.ReportMetric(float64(waitNanos[(len(waitNanos)-1)/2])/float64(time.Millisecond), "small-p50-ms/op")
+				b.ReportMetric(float64(waitNanos[index])/float64(time.Millisecond), "small-p95-ms/op")
+				b.ReportMetric(float64(largeNanos[(len(largeNanos)-1)/2])/float64(time.Millisecond), "large-p50-ms/op")
+				b.ReportMetric(float64(largeNanos[index])/float64(time.Millisecond), "large-p95-ms/op")
 			})
 		}
 	}
