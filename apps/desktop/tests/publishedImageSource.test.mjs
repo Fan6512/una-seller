@@ -61,8 +61,8 @@ test("picture URL selection prefers an HTTPS source even when secure_url is inva
 const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
 
 test("workbench uses the shared ProductImage rather than a duplicate local component", () => {
-  assert.match(app, /import \\{ ProductImage \\} from "\\.\\/ProductImage"/);
-  assert.doesNotMatch(app, /function ProductImage\\s*\\(/);
+  assert.ok(app.includes('import { ProductImage } from "./ProductImage";'));
+  assert.ok(!app.includes("function ProductImage("));
   assert.match(app, /className="gallery-main" eager reveal retryable/);
 });
 
