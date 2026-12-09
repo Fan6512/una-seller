@@ -134,7 +134,8 @@ test("DS-03A existing primary actions, order filters and focus use their semanti
   assert.match(read("styles.css"), /\.login-submit:disabled,\s*\.primary-button:disabled,[^{]*\{[^}]*background:\s*var\(--ui-disabled-bg\)/);
   assert.match(read("workbench.css"), /\.workbench-guard-actions \.workbench-guard-save\s*\{[^}]*background:\s*var\(--ui-primary\)/);
   assert.match(read("publishedListings.css"), /\.published-save-button\s*\{[^}]*background:\s*var\(--ui-primary\)/);
-  assert.match(read("productPricing.css"), /\.product-pricing-save\s*\{[^}]*background:\s*var\(--ui-primary\)/);
+  assert.match(read("ProductPricingSettingsPage.tsx"), /<Button variant="primary" className="product-pricing-save"/);
+  assert.match(read("ui.css"), /\.una-button-primary\s*\{[^}]*background:\s*var\(--ui-primary\)/);
   assert.match(read("orders.css"), /--order-primary:\s*var\(--ui-primary\)/);
   assert.match(read("orders.css"), /\.orders-tabs button\[aria-pressed="true"\]\s*\{[^}]*color:\s*var\(--ui-accent-text\)/);
   assert.match(read("desktopShell.css"), /\.desktop-alert-action\s*\{[^}]*background:\s*var\(--ui-primary\)/);
