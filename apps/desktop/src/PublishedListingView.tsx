@@ -101,6 +101,12 @@ function pictureURL(picture: Picture): string | undefined {
   return securePictureUrl(picture);
 }
 
+function pictureDisplayURL(picture: Picture): string | undefined {
+  // Preserve the fact that the platform supplied a URL even when it is unsafe;
+  // ProductImage rejects it locally and reports a failed source, not "no image".
+  return pictureURL(picture) ?? picture.secure_url ?? picture.url;
+}
+
 function SkuGallery({ members }: { members: Listing[] }) {
   const rows = skuRows(members);
   return <section className="published-block">
@@ -114,7 +120,7 @@ function SkuGallery({ members }: { members: Listing[] }) {
           <small>库存 {row.stock ?? "未获取"}</small></div>
         <div className="published-photo-scroll">
           {row.pictures.length ? row.pictures.map((pic, index) => <div className="published-photo-item" key={row.key + ":" + index}>
-            <ProductImage src={pictureURL(pic)} alt={row.name + " 图片 " + (index + 1)} />
+            <ProductImage src={pictureDisplayURL(pic)} alt={row.name + " 图片 " + (index + 1)} retryable />
             <span>{index === 0 ? "主图" : "图片 " + (index + 1)}</span>
           </div>) : <div className="published-no-photo">平台未返回图片</div>}
         </div>
