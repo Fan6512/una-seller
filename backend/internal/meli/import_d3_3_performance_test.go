@@ -115,7 +115,7 @@ func wb06D33BuildSample(tb testing.TB, skuCount, siteCount, maxRows, familyNumbe
 			link := importLink{
 				Item: itemID, Site: site, Logistic: "remote", Seller: json.Number(child),
 				Siteless: upID, UP: siteUPID, Parent: parentID,
-				ParentSeller: json.Number(wb06D33Merchant), ParentUP: expectedCBTParentUPID(upID),
+				ParentSeller: json.Number(wb06D33Merchant), ParentUP: expectedCBTParentUPID(upID), SellerID: json.Number(child),
 			}
 			links = append(links, link)
 			local := ImportSourceItem{
