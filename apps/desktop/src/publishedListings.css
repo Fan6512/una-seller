@@ -2,7 +2,7 @@
 .published-page { min-width: 0; }
 .published-top-filters { display:flex; align-items:end; flex-wrap:wrap; gap:14px; margin-bottom:18px; }
 .published-top-filters label { display:grid; gap:6px; color:var(--ui-muted, #657181); font-size:12px; }
-.published-top-filters .una-input { height:40px; min-height:40px; min-width:175px; max-width:300px; padding:0 12px;
+.published-scope-select.una-input { height:40px; min-height:40px; min-width:175px; max-width:300px; padding:0 12px;
   background:var(--ui-surface, #fff); border-color:var(--ui-outline, #dce3ec); border-radius:10px; color:var(--ui-text, #192638); }
 .published-filter-hint { color:var(--ui-muted, #657181); font-size:12px; margin:0 0 10px; }
 .published-sync-bar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 18px; padding:13px 16px;
