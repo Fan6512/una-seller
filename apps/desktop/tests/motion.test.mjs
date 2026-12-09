@@ -78,7 +78,7 @@ test("Ding is anchored to the responsive desktop content pane rather than the re
 // claiming browser rendering or accessibility acceptance.
 const visualStyles = ["styles.css", "desktopShell.css", "workbench.css", "orders.css",
   "publishedListings.css", "operations.css", "accountSettings.css",
-  "titleModeSettings.css", "productPricing.css", "listingEditorTabs.css", "ui.css", "uiLab.css", "motion.css"];
+  "titleModeSettings.css", "productPricing.css", "productImage.css", "listingEditorTabs.css", "ui.css", "uiLab.css", "motion.css"];
 const rootTokens = () => new Map([...read("styles.css").matchAll(/(--ui-[\w-]+):\s*([^;]+);/g)]
   .map(([, name, value]) => [name, value.trim()]));
 function luminance(hex) {
