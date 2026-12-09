@@ -386,7 +386,7 @@ func TestWB06D33DistinctFamilyOverheadIsMeasured(t *testing.T) {
 			t.Fatal(err)
 		}
 		if candidate.Key != source.Key {
-			t.Fatalf("family %d identity/full key mismatch", i)
+			t.Fatalf("selection %s identity/full key mismatch: identity=%+v full=%+v", row.Item, candidate.Key, source.Key)
 		}
 	}
 	if baseline.Calls != families*7 || staged.Calls != families*13 {
