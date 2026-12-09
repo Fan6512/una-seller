@@ -16,10 +16,10 @@
 | DS-06C | PR [#207](https://github.com/Fan6512/una-seller/pull/207) 已 Squash Merge，merge `1705e9763d63584e43234b35ce85bf2774486652`；代码 HEAD `c314b1bf`，文档 HEAD `8b9ec96d`。PR CI [48079780101](https://github.com/Fan6512/una-seller/actions/runs/48079780101) SUCCESS；174 项前端测试、editorUx 42/42、托管图片墙 35/35、TS/Vite、生产性能门禁与滚动几何门禁通过。Windows workflow [48079780236](https://github.com/Fan6512/una-seller/actions/runs/48079780236) SUCCESS，但原生 Tauri/签名按 scope 跳过；不等于真实 WebView2 验收 |
 | 生产后端 | 固定 revision `f0b67f4f60c0a197073cebc5d689bd9dc29d5736`；部署及 T+120 运行观察通过，生产迁移 0034–0036 已应用。认证态业务 API 仍有 NOT_RUN 项；不因健康检查通过而声称业务全验收 |
 | 生产 Schema / 图片 | 0038–0041 已进入代码主线，但本台账没有其生产 applied 证据；不得执行或推断已部署 |
-| 桌面客户端 | V1.0.0-beta.1 已完成可信签名构建，Tag `desktop-test-v1.0.0-beta.1` → `591051b9`；Release 仍 Draft + Pre-release，未公开发布。DS-06 定价设置 #212 已完成代码与独立行为复审，正在同步最新 main 后重跑完整 CI；#214 已刊登商品页仍需基于最新 main 重建分支。按“先完成客户端 UI、再做 V1.0 实机验收”的顺序推进；手动实机验收未闭环，OTA HOLD，不移动、不覆盖现有 Tag/制品 |
+| 桌面客户端 | V1.0.0-beta.1 已完成可信签名构建，Tag `desktop-test-v1.0.0-beta.1` → `591051b9`；Release 仍 Draft + Pre-release，未公开发布。DS-06 定价设置 #212 已于 2026-12-09 Squash Merge 至 main（`7b4bb96efc28a2e37d89eb01d3bd809336e21b0f`）；精确 PR CI [48333642802](https://github.com/Fan6512/una-seller/actions/runs/48333642802) PASS，Windows scope [48333642833](https://github.com/Fan6512/una-seller/actions/runs/48333642833) PASS，原生 Tauri compile/test 按 `check_only` SKIPPED。#214 已刊登商品页仍需基于最新 main 重建分支；剩余客户端 UI 收尾后再做 V1.0 Windows 实机验收。手动实机验收未闭环，OTA HOLD，不移动、不覆盖现有 Tag/制品 |
 | 商品复制 | WB-06A–D 主要代码切片已合并；#209 完成资产槽位编辑客户端及明确再次复制入口。#210 D3.2 已 Squash Merge 至 main `09b572eb`；UPTIN 不消耗失败预算、本地退避 1/2/4/8/15/30 分钟、不超过创建后 24h、Alias 严格有序；批量 helper 待 D3.5 接入。#213 D3.3 已于 2026-12-09 Squash Merge 至 main `0b0c3fd7`（PR HEAD `03432eb2`）；精确 PR CI `48321539758` 与合并后 main Push CI `48323734306` 均完整 PASS。D3.3 10/10 专项顶层测试 PASS、0 SKIP；15 组读取矩阵、20 例 Family 分布、4 组 Gate、5 组 raw selection、3 组 UPTIN 虚拟时钟、2 组 checkpoint 容量及 PG17.12 WAL/TOAST 均有实测证据。N1–N6 证据可见性与强制 PG 门禁已落实。该合并仅完成隔离实验与证据，不代表真实 API、跨实例共享限流或订单同步验收；D3.4 数据结构/事务设计为下一步。WB-06E 真实联合验收按批准路线后置；复制任务与图片 Worker 仍默认关闭 |
 | 对象存储 | 通用 S3 适配器和隔离 MinIO 证据已具备；正式厂商/区域选择、追加区域测试及生产接入按负责人决定暂缓 |
-| 开放 PR | #212 DS-06 定价设置（Ready，正在同步最新 main 并重跑完整 CI/最终复审）；#214 DS-06D 已刊登商品页（Draft，需从最新 main 重建分支，不能直接改 base）；#179 AI-03、#181 订单详情、#156 发布自动化、#171 客户端验收文档仍为 Draft；#194 已被替代，禁止合并。#213 WB-06D-3.3 已合并，不再列入开放 PR。开放状态不代表当前执行优先级 |
+| 开放 PR | #214 DS-06D 已刊登商品页（Draft，需从最新 main 重建分支，不能直接改 base）；#179 AI-03、#181 订单详情、#156 发布自动化、#171 客户端验收文档仍为 Draft；#194 已被替代，禁止合并。#212 DS-06 定价设置与 #213 WB-06D-3.3 均已合并，不再列入开放 PR。开放状态不代表当前执行优先级 |
 
 ## 2. 当前执行路线
 
@@ -29,7 +29,7 @@
 
 1. **WB-06E 真实联合验收（负责人 2026-12-09 批准后置至 D3.7/D3.8 隔离闭环及复审之后）。** 在单独授权后，用真实授权来源做 GET-only 读取，在隔离 PG17/MinIO/Chromium 环境验收完整 Family 分段、成员变化重读、图片失败/缺失、断网/重启/取消、资产槽位编辑/重试、加入产品库时间及独立副本。保持 100 SKU 本地目标；20 SKU/2 站点只是首批验收样本，不是上限。正式存储厂商和生产桶不在本轮默认范围。
 2. **WB-06 多选同批去重。** D3.2 #210 已合并至 main（`09b572eb`）。D3.3 #213 已 Squash Merge 至 main `0b0c3fd7`；精确 PR CI `48321539758` 与 main Push CI `48323734306` 均 PASS，10 个专项顶层测试全部 PASS、0 SKIP，PG17.12 WAL/TOAST 实测通过。N1–N6 证据分流、路径触发和强制 PG 门禁已落实。下一步进入 D3.4 数据结构/事务设计，再按 D3.5 Worker/API、D3.6 桌面端、D3.7 隔离联合验收、D3.8 独立复审推进。真实 API、跨实例共享冷却、订单同步影响仍 NOT_RUN；不先冻结 DDL。WB-06E 真实联合验收仍后置到 D3.7/D3.8 之后；真实启用仍须通过 E 及独立发布审批。不得复活永久 canonical/alias 或旧 #194 路线。
-3. **完成剩余客户端 UI 页面后再进入 V1.0 验收。** #212 DS-06 定价设置先完成最新 main 同步、完整 CI 和独立复审；#214 DS-06D 已刊登商品页须从最新 main 重建分支并完成开发/审查。两者及剩余业务页面收尾后，再冻结客户端 UI 范围。
+3. **完成剩余客户端 UI 页面后再进入 V1.0 验收。** #212 DS-06 定价设置已合并 main（`7b4bb96e`）；下一步 #214 DS-06D 已刊登商品页须从最新 main 重建分支并完成开发/审查。其余业务页面一并收尾后，再冻结客户端 UI 范围。
 4. **V1.0 Windows 实机验收。** 手动安装现有签名 Beta，验证登录/店铺隔离、商品工作台、图片墙、SKU 保存、价格手动/自动切换、Ding、重启恢复、WebView2、IME、键盘及 100/125/150/200% DPI。原生 Tauri job 未执行时不得写成 PASS；不启动 OTA。
 5. **FIN-02A / FIN-02B / OPS-05 认证态联合验收。** 用正式用户会话读取真实订单、预计净回款和运营汇总；未知利润继续显示待核实/—，实际结算不由预计值推断。
 
