@@ -34,13 +34,13 @@ function ImageAttempt({ candidates, sourceProvided, alt, className = "", eager =
   if (!source) {
     if (!sourceProvided) return <>{placeholder ?? <span className={"image-fallback " + className}
       role="img" aria-label={alt ? alt + "：暂无图片" : "暂无图片"}><Icon name="image" size={24} /></span>}</>;
-    return <div className={"image-fallback product-image-placeholder product-image-failure " + className}
+    return <span className={"image-fallback product-image-placeholder product-image-failure " + className}
       role="group" aria-label={alt ? alt + "：图片加载失败" : "图片加载失败"}>
       <Icon name="image" size={20} />
       <span>图片加载失败</span>
       {retryable && candidates.length > 0 && <button type="button" className="product-image-retry"
         onClick={() => { setLoadedSource(null); setAttempt(0); }}>重试</button>}
-    </div>;
+    </span>;
   }
   return <img key={attempt} className={className} src={source} alt={alt}
     loading={eager ? "eager" : "lazy"} decoding="async" referrerPolicy="no-referrer"
