@@ -22,9 +22,10 @@ var (
 
 type copyTask struct {
 	ID, Owner, Store, Merchant, Child, Item, Lease string
+	ErrorCode                                      string
 	Scope                                          ListingScope
 	Checkpoint                                     []byte
-	Failures                                       int
+	Failures, Attempts                             int
 }
 
 type copyTaskResult struct {
@@ -117,28 +118,29 @@ func (s *Service) claimCopyTask(ctx context.Context) (copyTask, error) {
 	var state string
 	// A crashed or DB-unreachable worker cannot record its failure. Charge
 	// the expired lease once on reclaim; the fifth failure closes the task
-	// without making another provider request. Normal 429/segment releases
+	// without making another provider request. Normal UPTIN/429/segment releases
 	// are retry_wait, not expired leases, and do not consume this budget.
 	err := s.db.QueryRow(ctx, `WITH candidate AS (
  SELECT id,state='running' AS expired,
- (state='running' AND failures+1 >= $1) AS exhausted
+ (state='running' AND failures+1 >= $1) AS exhausted,
+ (error_code='uptin_migrating' AND created_at+interval '24 hours'<=clock_timestamp()) AS migration_expired
  FROM app.meli_copy_tasks WHERE
  ((state IN ('queued','retry_wait') AND next_due_at<=clock_timestamp()) OR
  (state='running' AND lease_until<=clock_timestamp()))
  ORDER BY next_due_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
  UPDATE app.meli_copy_tasks t SET
- state=CASE WHEN c.exhausted THEN 'needs_review' ELSE 'running' END,
- lease_token=CASE WHEN c.exhausted THEN NULL ELSE gen_random_uuid() END,
- lease_until=CASE WHEN c.exhausted THEN NULL ELSE clock_timestamp()+interval '120 seconds' END,
- attempts=attempts+CASE WHEN c.exhausted THEN 0 ELSE 1 END,
+ state=CASE WHEN c.exhausted OR c.migration_expired THEN 'needs_review' ELSE 'running' END,
+ lease_token=CASE WHEN c.exhausted OR c.migration_expired THEN NULL ELSE gen_random_uuid() END,
+ lease_until=CASE WHEN c.exhausted OR c.migration_expired THEN NULL ELSE clock_timestamp()+interval '120 seconds' END,
+ attempts=attempts+CASE WHEN c.exhausted OR c.migration_expired THEN 0 ELSE 1 END,
  failures=failures+CASE WHEN c.expired THEN 1 ELSE 0 END,
- checkpoint=CASE WHEN c.exhausted THEN NULL ELSE t.checkpoint END,
- error_code=CASE WHEN c.exhausted THEN 'retry_exhausted' ELSE t.error_code END,
- finished_at=CASE WHEN c.exhausted THEN clock_timestamp() ELSE NULL END,
+ checkpoint=CASE WHEN c.exhausted OR c.migration_expired THEN NULL ELSE t.checkpoint END,
+ error_code=CASE WHEN c.migration_expired THEN 'uptin_migration_deadline' WHEN c.exhausted THEN 'retry_exhausted' ELSE t.error_code END,
+ finished_at=CASE WHEN c.exhausted OR c.migration_expired THEN clock_timestamp() ELSE NULL END,
  updated_at=clock_timestamp()
  FROM candidate c WHERE t.id=c.id
  RETURNING t.id::text,t.owner_user_id::text,t.store_id::text,t.merchant_id,t.child_seller_id,t.item_id,
- COALESCE(t.lease_token::text,''),t.site_id,t.logistic_type,t.checkpoint,t.failures,t.state`, maxCopyFailures).Scan(&c.ID, &c.Owner, &c.Store, &c.Merchant, &c.Child, &c.Item, &c.Lease, &c.Scope.Site, &c.Scope.Logistic, &c.Checkpoint, &c.Failures, &state)
+ COALESCE(t.lease_token::text,''),t.site_id,t.logistic_type,t.checkpoint,t.failures,t.attempts,t.error_code,t.state`, maxCopyFailures).Scan(&c.ID, &c.Owner, &c.Store, &c.Merchant, &c.Child, &c.Item, &c.Lease, &c.Scope.Site, &c.Scope.Logistic, &c.Checkpoint, &c.Failures, &c.Attempts, &c.ErrorCode, &state)
 	if err == nil && state == "needs_review" {
 		return copyTask{}, pgx.ErrNoRows
 	}
@@ -261,7 +263,15 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 	defer cancel()
 	state, code, delay, failures := "needs_review", "source_review", time.Duration(0), c.Failures+1
 	var remote ListingPlatformError
+	migrationDelay, migrationWaiting := importMigrationWaitDelay(cause, time.Now())
 	switch {
+	case migrationWaiting:
+		// Discard the old source evidence: migration can change selected
+		// membership. The durable task due time owns the bounded wait.
+		state, code, delay, next, failures = "retry_wait", "uptin_migrating", max(migrationDelay, importMigrationPollBackoff(c.Attempts)), nil, c.Failures
+		if delay > importMigrationLifetime {
+			state, code, delay = "needs_review", "uptin_migration_deadline", 0
+		}
 	case errors.Is(cause, errCopyPersistReview):
 		state, code = "needs_review", "persistence_review"
 	case errors.Is(cause, errCopyPersistRetry):
@@ -305,6 +315,26 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 	}
 	if err := lockCopyLease(ctx, tx, c); err != nil {
 		return err
+	}
+	// Once a task enters UPTIN wait, keep its 24h wall-clock budget active
+	// across later retryable failures (429, transient reads, cancellation,
+	// checkpoint-budget yields). Otherwise overwriting error_code would
+	// accidentally reset the migration deadline.
+	migrationBudgetActive := migrationWaiting || c.ErrorCode == "uptin_migrating"
+	if migrationBudgetActive && state == "retry_wait" {
+		code = "uptin_migrating"
+	}
+	// Use the persisted creation time, not a process-local timer. If the
+	// provider delay cannot fit, stop automatic work instead of shortening it.
+	if migrationBudgetActive && state == "retry_wait" {
+		var fits bool
+		if err := tx.QueryRow(ctx, `SELECT clock_timestamp()+$2*interval '1 second'<created_at+interval '24 hours'
+ FROM app.meli_copy_tasks WHERE id=$1::uuid`, c.ID, delay.Seconds()).Scan(&fits); err != nil {
+			return err
+		}
+		if !fits {
+			state, code, delay, next = "needs_review", "uptin_migration_deadline", 0, nil
+		}
 	}
 	tag, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks SET state=$4,error_code=$5,checkpoint=$6,failures=$7,
  next_due_at=clock_timestamp()+$8*interval '1 second',lease_token=NULL,lease_until=NULL,
