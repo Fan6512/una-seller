@@ -42,7 +42,7 @@ func TestExpectedAndConfirmedOrderProfitShareExactArithmetic(t *testing.T) {
 		amount, purchase, packing, profitUSD, profitCNY string
 	}{
 		{"7.90", "16.80", "2.00", "5.05", "33.34"},
-		{"8.99", "56.00", "7.00", "-0.01", "-0.07"},
+		{"8.99", "56.00", "7.00", "-0.56", "-3.67"},
 		{"7.90", "16.80", "0", "5.35", "35.34"},
 	}
 	for _, tc := range cases {
