@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { publishedCardImageFallbackUrl, publishedCardImageUrl, securePictureUrl } from "../src/publishedImageSource.ts";
 
 test("published card prefers the official picture URL over the low-resolution thumbnail", () => {
@@ -56,6 +57,15 @@ test("picture URL selection prefers an HTTPS source even when secure_url is inva
   }), "https://img.example/picture-secure.jpg");
 });
 
+
+const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+
+test("workbench uses the shared ProductImage rather than a duplicate local component", () => {
+  assert.match(app, /import \\{ ProductImage \\} from "\\.\\/ProductImage"/);
+  assert.doesNotMatch(app, /function ProductImage\\s*\\(/);
+  assert.match(app, /className="gallery-main" eager reveal retryable/);
+});
+
 import { imageCandidates, nextImageAttempt } from "../src/productImageSource.ts";
 
 test("shared product image retains exact signed HTTPS URLs, order and distinct fallback", () => {
@@ -102,34 +112,42 @@ const fallback = "https://image-fixture.invalid/fallback.png";
 const check = (ok, message) => { if (!ok) throw Error(message); };
 const render = (src, fallbackSrc, eager = false) => flushSync(() => root.render(
   React.createElement("div", {className:"published-photo-item"},
-    React.createElement(ProductImage, {src, fallbackSrc, eager, alt:"测试图片"}))));
+    React.createElement(ProductImage, {src, fallbackSrc, eager, retryable:true, reveal:true, className:"fixture-image", alt:"测试图片"}))));
 const img = () => document.querySelector("img");
 const fail = node => flushSync(() => node.dispatchEvent(new Event("error")));
+const click = node => flushSync(() => node.click());
+const buttonRetry = () => [...document.querySelectorAll("button")].find(node => node.textContent.trim() === "重试");
 try {
   render(primary, fallback);
   const first = img(), before = first.getBoundingClientRect();
   check(first.getAttribute("src") === primary && first.loading === "lazy" && first.decoding === "async" && first.referrerPolicy === "no-referrer", "primary contract");
+  check(first.classList.contains("fixture-image"), "shared className was not forwarded");
+  flushSync(() => first.dispatchEvent(new Event("load")));
+  check(first.dataset.motionImage === "ready", "reveal animation hook was not preserved");
   fail(first);
   const second = img();
   check(second !== first && second.getAttribute("src") === fallback, "fallback not reached");
   fail(first);
   check(img() === second, "stale error advanced fallback");
   fail(second);
-  const placeholder = document.querySelector(".product-image-placeholder");
-  check(!img() && placeholder && placeholder.getAttribute("aria-label") === "测试图片：暂无图片", "terminal accessible placeholder missing");
+  const placeholder = document.querySelector(".product-image-failure");
+  check(!img() && placeholder && placeholder.getAttribute("aria-label") === "测试图片：图片加载失败"
+    && placeholder.textContent.includes("图片加载失败"), "failed source was confused with missing image");
   const after = placeholder.getBoundingClientRect();
   check(before.width === after.width && before.height === after.height, "failure changed image geometry");
-  render(primary, fallback);
-  check(!img(), "same source restarted exhausted attempts");
-  render(fallback, undefined, true);
-  check(img()?.getAttribute("src") === fallback && img().loading === "eager", "source reset or priority failed");
+  check(buttonRetry() !== null, "manual retry control missing");
+  click(buttonRetry());
+  check(img()?.getAttribute("src") === primary, "manual retry did not restart at the first candidate");
+  render(undefined, undefined);
+  check(!img() && document.querySelector(".image-fallback")?.getAttribute("aria-label") === "测试图片：暂无图片"
+    && !document.querySelector(".product-image-failure"), "missing image was confused with a failed source");
   render("http://image-fixture.invalid/insecure.png");
-  check(!img(), "insecure source requested");
+  check(!img() && document.querySelector(".product-image-failure") && !buttonRetry(), "unsafe source was requested or offered an impossible retry");
   document.body.dataset.result = "pass";
 } catch (error) { document.body.dataset.result = "fail"; document.body.append(error.message); }
 `;
 
-test("shared ProductImage browser behavior: finite fallback, source reset, loading and stable failure geometry", {timeout:45_000}, async () => {
+test("shared ProductImage browser behavior: finite fallback, manual retry, missing-vs-failed state and stable geometry", {timeout:45_000}, async () => {
   const profile = await mkdtemp(join(tmpdir(), "una-product-image-"));
   const server = await createServer({
     server:{port:0}, optimizeDeps:{include:["react","react-dom","react-dom/client","react/jsx-runtime"]},
