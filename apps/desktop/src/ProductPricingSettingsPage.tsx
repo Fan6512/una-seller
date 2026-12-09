@@ -164,7 +164,7 @@ export default function ProductPricingSettingsPage() {
     </div>
     {error && <div className={"account-message error" + (conflict ? " product-pricing-conflict" : "")} role="alert">
       <span>{error}</span>
-      {conflict && <Button variant="outline" onClick={reloadSettings} disabled={saving || conflict}>重新读取并覆盖未保存修改</Button>}
+      {conflict && <Button variant="outline" onClick={reloadSettings} disabled={saving}>重新读取并覆盖未保存修改</Button>}
     </div>}
     {notice && <p className="account-message" role="status">{notice}</p>}
     <section className="account-card" aria-label="账户级定价规则">
@@ -178,11 +178,11 @@ export default function ProductPricingSettingsPage() {
             默认单包裹费（CNY）
             <Input inputMode="decimal" value={draft.package_fee_cny}
               onChange={event => setDraft(current => ({ ...current, package_fee_cny: event.target.value }))}
-              placeholder="没有打包费请填 0" disabled={saving} />
+              placeholder="没有打包费请填 0" disabled={saving || conflict} />
           </label>
           <label className="account-field">
             汇率方式
-            <Select value={draft.fx_mode} disabled={saving}
+            <Select value={draft.fx_mode} disabled={saving || conflict}
               onChange={event => setDraft(current => ({ ...current, fx_mode: event.target.value as Draft["fx_mode"] }))}>
               <option value="auto">自动获取当天汇率</option>
               <option value="manual">手动填写汇率</option>
@@ -193,7 +193,7 @@ export default function ProductPricingSettingsPage() {
             手动汇率（1 USD = ? CNY）
             <Input inputMode="decimal" value={draft.manual_fx_rate}
               onChange={event => setDraft(current => ({ ...current, manual_fx_rate: event.target.value }))}
-              placeholder="例如 6.85" disabled={saving} />
+              placeholder="例如 6.85" disabled={saving || conflict} />
           </label>}
           <div className="product-pricing-current-fx">
             <span>当前生效汇率</span>
@@ -208,7 +208,7 @@ export default function ProductPricingSettingsPage() {
         </div>
         <div className="product-pricing-tier-heading">
           <div><h3>阶梯利润率</h3><p>按采购价匹配；下限包含、上限不包含，最后一档可不设上限。</p></div>
-          <Button variant="outline" onClick={addTier} disabled={saving}>＋ 添加档位</Button>
+          <Button variant="outline" onClick={addTier} disabled={saving || conflict}>＋ 添加档位</Button>
         </div>
         {!draft.tiers.length ? <div className="product-pricing-empty">尚未设置利润率档位。添加第一档并从 ¥0 开始。</div>
           : <div className="product-pricing-tier-list">
@@ -216,22 +216,22 @@ export default function ProductPricingSettingsPage() {
               <label className="account-field">
                 <span>第 {index + 1} 档 · 下限（CNY）</span>
                 <Input inputMode="decimal" value={tier.min_purchase_cny}
-                  onChange={event => updateTier(index, { min_purchase_cny: event.target.value })} disabled={saving} />
+                  onChange={event => updateTier(index, { min_purchase_cny: event.target.value })} disabled={saving || conflict} />
               </label>
               <label className="account-field">
                 <span>上限（CNY）</span>
                 <Input inputMode="decimal" value={tier.max_purchase_cny}
-                  onChange={event => updateTier(index, { max_purchase_cny: event.target.value })} disabled={saving}
+                  onChange={event => updateTier(index, { max_purchase_cny: event.target.value })} disabled={saving || conflict}
                   placeholder={index === draft.tiers.length - 1 ? "留空 = 无上限" : "必填"} />
               </label>
               <label className="account-field">
                 <span>利润率（%）</span>
                 <Input inputMode="decimal" value={tier.profit_rate_percent}
-                  onChange={event => updateTier(index, { profit_rate_percent: event.target.value })} disabled={saving}
+                  onChange={event => updateTier(index, { profit_rate_percent: event.target.value })} disabled={saving || conflict}
                   placeholder="例如 25" />
               </label>
               <Button variant="destructive" className="product-pricing-remove-tier" aria-label={`删除第 ${index + 1} 档`}
-                onClick={() => removeTier(index)} disabled={saving}>删除</Button>
+                onClick={() => removeTier(index)} disabled={saving || conflict}>删除</Button>
             </div>)}
           </div>}
         <div className="product-pricing-actions">
