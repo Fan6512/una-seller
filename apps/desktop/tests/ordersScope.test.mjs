@@ -577,12 +577,12 @@ try {
   flushSync(() => shipmentButton().click());
   await waitFor(() => shipmentDetailsCount === 1 &&
     document.querySelector(".orders-detail-fields time")?.dateTime === shipmentDetails.shipped_at &&
-    document.querySelector(".orders-detail-fields")?.textContent.includes("Fixture official carrier"),
+    document.querySelector(".orders-detail-right .orders-detail-fields")?.textContent.includes("Fixture official carrier"),
     "single-order shipment refresh did not show carrier and dispatch time");
   await waitFor(() => statusReads.length > transportReads && statusReads.at(-1) === "business_shipped" &&
     document.querySelectorAll(".orders-id").length === 0 && document.querySelector("dialog.orders-modal:not(.orders-purchase-modal)")?.open,
     "single-order delivery must requery the filtered list without closing details");
-  const detailsFields = document.querySelector(".orders-detail-fields");
+  const detailsFields = document.querySelector(".orders-detail-right .orders-detail-fields");
   assert(detailsFields.textContent.includes("OFFICIAL-TRACK-102") &&
     detailsFields.textContent.includes("物流最近核验") &&
     detailsFields.textContent.includes("首程承运商Fixture first mile") &&
@@ -626,13 +626,13 @@ try {
   await waitFor(() => statusReads.at(-1) === "" && document.querySelector(".orders-id")?.textContent === "102",
     "all orders were not restored after leaving the transport filter");
   flushSync(() => document.querySelector(".orders-id").click());
-  await waitFor(() => document.querySelector(".orders-detail-fields")?.textContent.includes("Fixture official carrier") &&
+  await waitFor(() => document.querySelector(".orders-detail-right .orders-detail-fields")?.textContent.includes("Fixture official carrier") &&
     [...document.querySelectorAll(".orders-detail-block h3")].some(item => item.textContent === "官方物流时间轴"),
     "reopening detail did not display cached carrier and history");
   assert(shipmentFetchCount === beforeReopen && shipmentDetailsCount === 1,
     "reopening cached detail must not request official shipment");
   flushSync(() => [...document.querySelectorAll(".orders-detail-refresh")][0].click());
-  await waitFor(() => document.querySelector(".orders-detail-summary")?.textContent.includes("已退款") && document.querySelector(".orders-detail-fields")?.textContent.includes("部分退款"),
+  await waitFor(() => document.querySelector(".orders-detail-summary")?.textContent.includes("已退款") && document.querySelector(".orders-detail-right .orders-detail-fields")?.textContent.includes("部分退款"),
     "manual order refresh did not display refunded state");
   assert(!document.querySelector(".orders-money-net") &&
     ![...document.querySelectorAll("button")].some((item) => item.textContent === "订单设置"),
@@ -784,13 +784,13 @@ try {
   // Chromium can deliver the previous dialog's close event after reopening.
   flushSync(() => document.querySelector('dialog[aria-labelledby="orders-detail-title"]').dispatchEvent(new Event("close")));
   newShipment.resolve(Response.json({ ...order, order_id: "200002", shipment: shipmentDetails }));
-  await waitFor(() => document.querySelector(".orders-detail-fields")?.textContent.includes("Fixture official carrier"),
+  await waitFor(() => document.querySelector(".orders-detail-right .orders-detail-fields")?.textContent.includes("Fixture official carrier"),
     "new scoped shipment did not render");
   oldShipment.resolve(Response.json({ ...order, order_id: "200002", shipment: {
     ...shipmentDetails, details: { ...shipmentDetails.details, carrier_name: "Stale carrier" },
   } }));
   await new Promise(resolve => setTimeout(resolve, 20));
-  assert(!document.querySelector(".orders-detail-fields")?.textContent.includes("Stale carrier"),
+  assert(!document.querySelector(".orders-detail-right .orders-detail-fields")?.textContent.includes("Stale carrier"),
     "delayed result escaped the store selection guard");
   flushSync(() => document.querySelector('button[aria-label="关闭订单详情"]').click());
   exerciseImages = true;
@@ -875,7 +875,7 @@ try {
   flushSync(() => packRows[0].querySelector(".orders-id").click());
   await waitFor(() => document.querySelector("#orders-detail-title")?.textContent === "920" &&
     document.querySelector(".orders-detail-summary strong")?.textContent === "USD 22.59" &&
-    [...document.querySelectorAll(".orders-detail-fields button")].some(btn => btn.textContent.includes("102") && btn.textContent.includes("复制")),
+    [...document.querySelectorAll(".orders-detail-right .orders-detail-fields button")].some(btn => btn.textContent.includes("102") && btn.textContent.includes("复制")),
     "detail must expose Pack and internal Order ID copy");
   assert(document.querySelector(".orders-detail-summary strong").title.includes("22.59000003"), "detail exact sale missing");
   flushSync(() => document.querySelector('button[aria-label="关闭订单详情"]').click());
