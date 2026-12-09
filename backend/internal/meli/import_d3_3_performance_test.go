@@ -72,6 +72,31 @@ func (m *wb06D33Metrics) record(path string, raw []byte) {
 	}
 }
 
+var wb06D33PathCategories = []string{
+	"description", "mapping", "family", "user_product",
+	"legacy_mapping", "migration", "marketplace_item", "other",
+}
+
+func (m *wb06D33Metrics) pathSummary() string {
+	parts := make([]string, 0, len(wb06D33PathCategories))
+	for _, category := range wb06D33PathCategories {
+		parts = append(parts, fmt.Sprintf("%s=%d", category, m.ByPath[category]))
+	}
+	return strings.Join(parts, ",")
+}
+
+func wb06D33AddPathCounts(total map[string]int64, metrics *wb06D33Metrics) {
+	for _, category := range wb06D33PathCategories {
+		total[category] += int64(metrics.ByPath[category])
+	}
+}
+
+func wb06D33ReportPathMetrics(b *testing.B, total map[string]int64) {
+	for _, category := range wb06D33PathCategories {
+		b.ReportMetric(float64(total[category])/float64(b.N), category+"-GET/op")
+	}
+}
+
 func wb06D33BuildSample(tb testing.TB, skuCount, siteCount, maxRows, familyNumber, skuBase int) wb06D33Sample {
 	tb.Helper()
 	sites := []string{"MLM", "MLB", "MCO", "MLC", "MLU"}
@@ -352,9 +377,9 @@ func TestWB06D33ReadCostSameFamily(t *testing.T) {
 	if staged.Calls >= baseline.Calls {
 		t.Fatalf("same-Family pre-grouping did not reduce GETs: staged=%d baseline=%d", staged.Calls, baseline.Calls)
 	}
-	t.Logf("synthetic same-Family sample: rows=%d SKUs=%d sites=%d baseline_GET=%d staged_GET=%d reduction=%.2f%% baseline_bytes=%d staged_bytes=%d",
+	t.Logf("synthetic same-Family sample: rows=%d SKUs=%d sites=%d baseline_GET=%d staged_GET=%d reduction=%.2f%% baseline_bytes=%d staged_bytes=%d baseline_path_GET={%s} staged_path_GET={%s}",
 		len(sample.Rows), sample.SKUs, sample.Sites, baseline.Calls, staged.Calls,
-		100*(1-float64(staged.Calls)/float64(baseline.Calls)), baseline.Bytes, staged.Bytes)
+		100*(1-float64(staged.Calls)/float64(baseline.Calls)), baseline.Bytes, staged.Bytes, baseline.pathSummary(), staged.pathSummary())
 }
 
 func TestWB06D33DistinctFamilyOverheadIsMeasured(t *testing.T) {
@@ -392,8 +417,8 @@ func TestWB06D33DistinctFamilyOverheadIsMeasured(t *testing.T) {
 	if baseline.Calls != families*7 || staged.Calls != families*13 {
 		t.Fatalf("distinct-family GETs baseline=%d staged=%d; want %d and %d", baseline.Calls, staged.Calls, families*7, families*13)
 	}
-	t.Logf("synthetic distinct-Family sample: families=%d baseline_GET=%d identity_plus_full_GET=%d overhead=%.2f%%",
-		families, baseline.Calls, staged.Calls, 100*(float64(staged.Calls)/float64(baseline.Calls)-1))
+	t.Logf("synthetic distinct-Family sample: families=%d baseline_GET=%d identity_plus_full_GET=%d overhead=%.2f%% baseline_path_GET={%s} staged_path_GET={%s}",
+		families, baseline.Calls, staged.Calls, 100*(float64(staged.Calls)/float64(baseline.Calls)-1), baseline.pathSummary(), staged.pathSummary())
 }
 
 func TestWB06D33LegacyAndMigratedReadCosts(t *testing.T) {
@@ -441,8 +466,11 @@ func TestWB06D33LegacyAndMigratedReadCosts(t *testing.T) {
 			len(source.Variants) != 2 {
 			t.Fatalf("migrated source/candidate mismatch: source=%+v candidate=%+v", source.Key, candidate.Key)
 		}
-		t.Logf("synthetic migrated Legacy: full_GET=%d identity_GET=%d variants=%d",
-			fullMetrics.Calls, identityMetrics.Calls, len(source.Variants))
+		if fullMetrics.Calls != 17 || identityMetrics.Calls != fullMetrics.Calls {
+			t.Fatalf("migrated Legacy read costs changed: full_GET=%d identity_GET=%d; expected both 17", fullMetrics.Calls, identityMetrics.Calls)
+		}
+		t.Logf("synthetic migrated Legacy: full_GET=%d identity_only_GET=%d identity_then_full_GET=%d variants=%d full_path_GET={%s} identity_path_GET={%s}",
+			fullMetrics.Calls, identityMetrics.Calls, identityMetrics.Calls+fullMetrics.Calls, len(source.Variants), fullMetrics.pathSummary(), identityMetrics.pathSummary())
 	})
 }
 
@@ -475,8 +503,8 @@ func TestWB06D33CheckpointSegmentCapacity(t *testing.T) {
 			if metrics.Calls != wantSourceGETs+wantAnchorGETs {
 				t.Fatalf("actual GETs including fresh anchors=%d want=%d", metrics.Calls, wantSourceGETs+wantAnchorGETs)
 			}
-			t.Logf("synthetic 100-SKU x %d-site Family: segments=%d source_GET=%d anchor_GET=%d total_GET=%d checkpoint_records=%d final_checkpoint_bytes=%d intermediate_checkpoint_write_bytes=%d response_bytes=%d",
-				sites, segments, wantSourceGETs, wantAnchorGETs, metrics.Calls, len(checkpoint.Reads), len(final), writeBytes, metrics.Bytes)
+			t.Logf("synthetic 100-SKU x %d-site Family: segments=%d source_GET=%d anchor_GET=%d total_GET=%d checkpoint_records=%d final_checkpoint_bytes=%d intermediate_checkpoint_write_bytes=%d response_bytes=%d path_GET={%s}",
+				sites, segments, wantSourceGETs, wantAnchorGETs, metrics.Calls, len(checkpoint.Reads), len(final), writeBytes, metrics.Bytes, metrics.pathSummary())
 		})
 	}
 }
@@ -579,6 +607,8 @@ func TestWB06D33MigrationErrorClassificationMatrix(t *testing.T) {
 	}
 }
 
+// Separate gate values in one process do not share Retry-After state. This
+// does not model shared coordination across processes or replicas.
 func TestWB06D33CooldownIsProcessLocal(t *testing.T) {
 	var first, second importSourceRequestGate
 	first.interval, second.interval = time.Nanosecond, time.Nanosecond
@@ -597,46 +627,53 @@ func TestWB06D33CooldownIsProcessLocal(t *testing.T) {
 	if !first.retryUntil.After(time.Now()) || !second.retryUntil.IsZero() {
 		t.Fatal("independent gate unexpectedly shared cooldown state")
 	}
-	t.Logf("two independent Service gates: second gate proceeded after %s while first retained 30s Retry-After; cross-instance coordination remains unproven", elapsed)
+	t.Logf("two independent in-process gate values: second proceeded after %s while first retained 30s Retry-After; cross-process/shared-quota coordination remains unproven", elapsed)
 }
 
+// GET/op, response-B/op and per-path GET/op are deterministic fixture counters.
+// ns/op is host- and scheduler-sensitive; treat it as diagnostic, not a decision metric.
 func BenchmarkWB06D33ReadCost(b *testing.B) {
 	for _, skus := range []int{1, 10, 20, 50, 100} {
 		for _, sites := range []int{1, 3, 5} {
 			sample := wb06D33BuildSample(b, skus, sites, 100, 500, 0)
 			b.Run(fmt.Sprintf("sku=%d/sites=%d/full-per-selection", skus, sites), func(b *testing.B) {
-				b.ReportAllocs()
 				var totalGETs int64
 				var totalBytes int64
+				totalPathGETs := make(map[string]int64, len(wb06D33PathCategories))
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
 					var metrics wb06D33Metrics
 					wb06D33ReadAll(b, sample, &metrics)
 					totalGETs += int64(metrics.Calls)
 					totalBytes += metrics.Bytes
+					wb06D33AddPathCounts(totalPathGETs, &metrics)
 				}
 				b.ReportMetric(float64(totalGETs)/float64(b.N), "GET/op")
 				b.ReportMetric(float64(totalBytes)/float64(b.N), "response-B/op")
+				wb06D33ReportPathMetrics(b, totalPathGETs)
 			})
 			b.Run(fmt.Sprintf("sku=%d/sites=%d/identity-plus-one-full", skus, sites), func(b *testing.B) {
-				b.ReportAllocs()
 				var totalGETs int64
 				var totalBytes int64
+				totalPathGETs := make(map[string]int64, len(wb06D33PathCategories))
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
 					var metrics wb06D33Metrics
 					wb06D33IdentityThenFull(b, sample, &metrics)
 					totalGETs += int64(metrics.Calls)
 					totalBytes += metrics.Bytes
+					wb06D33AddPathCounts(totalPathGETs, &metrics)
 				}
 				b.ReportMetric(float64(totalGETs)/float64(b.N), "GET/op")
 				b.ReportMetric(float64(totalBytes)/float64(b.N), "response-B/op")
+				wb06D33ReportPathMetrics(b, totalPathGETs)
 			})
 			b.Run(fmt.Sprintf("sku=%d/sites=%d/cache-prototype", skus, sites), func(b *testing.B) {
-				b.ReportAllocs()
 				var totalGETs int64
 				var totalBytes int64
 				var totalHits int64
+				var totalMisses int64
+				totalPathGETs := make(map[string]int64, len(wb06D33PathCategories))
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
 					var metrics wb06D33Metrics
@@ -645,72 +682,131 @@ func BenchmarkWB06D33ReadCost(b *testing.B) {
 					marketsHash := sha256.Sum256([]byte("synthetic-market-snapshot"))
 					scope := wb06D33CacheScope(sample.Owner, sample.Merchant, accessHash, marketsHash, "v2")
 					for _, row := range sample.Rows {
-						get := cache.getter(scope, wb06D33Getter(sample.Fixtures, &metrics), wb06D33FreshAnchor(row))
-						_, err := readImportSource(sample.Owner, sample.Merchant, sample.Markets, row.Scope, row.Child, row.Item, get)
-						if err != nil {
-							b.Fatalf("cached full read %s: %v", row.Item, err)
+						get := cache.getter(scope, wb06D33Getter(sample.Fixtures, &metrics), wb06D33FreshAnchor(rofunc BenchmarkWB06D33GateContention(b *testing.B) {
+	for _, interval := range []time.Duration{25 * time.Millisecond, importSourceRequestInterval} {
+		for _, largeRequests := range []int{10, 50} {
+			b.Run(fmt.Sprintf("interval=%s/large-task-requests=%d", interval, largeRequests), func(b *testing.B) {
+				waitNanos := make([]int64, 0, b.N)
+				for i := 0; i < b.N; i++ {
+					gate := importSourceRequestGate{interval: interval}
+					start := make(chan struct{})
+					done := make(chan struct{}, 2)
+					var smallWait int64
+					go func() {
+						<-start
+						for n := 0; n < largeRequests; n++ {
+							if gate.acquire(context.Background()) != nil {
+								b.Error("large task gate acquire failed")
+								break
+							}
+							gate.release(http.StatusOK, "")
 						}
-					}
-					totalGETs += int64(metrics.Calls)
-					totalBytes += metrics.Bytes
-					totalHits += int64(cache.Hits)
+						done <- struct{}{}
+					}()
+					go func() {
+						<-start
+						at := time.Now()
+						if gate.acquire(context.Background()) != nil {
+							b.Error("small task gate acquire failed")
+						} else {
+							smallWait = time.Since(at).Nanoseconds()
+							gate.release(http.StatusOK, "")
+						}
+						done <- struct{}{}
+					}()
+					close(start)
+					<-done
+					<-done
+					waitNanos = append(waitNanos, smallWait)
 				}
-				b.ReportMetric(float64(totalGETs)/float64(b.N), "GET/op")
-				b.ReportMetric(float64(totalBytes)/float64(b.N), "response-B/op")
-				b.ReportMetric(float64(totalHits)/float64(b.N), "cache-hit/op")
+				slices.Sort(waitNanos)
+				if len(waitNanos) != 0 {
+					p50 := waitNanos[(len(waitNanos)-1)/2]
+					p95Index := (len(waitNanos)*95+99)/100 - 1
+					if p95Index >= len(waitNanos) {
+						p95Index = len(waitNanos) - 1
+					}
+					b.ReportMetric(float64(p50)/float64(time.Millisecond), "small-p50-ms/op")
+					b.ReportMetric(float64(waitNanos[p95Index])/float64(time.Millisecond), "small-p95-ms/op")
+				}
 			})
 		}
 	}
 }
 
-func BenchmarkWB06D33GateContention(b *testing.B) {
-	for _, largeRequests := range []int{10, 50} {
-		b.Run(fmt.Sprintf("large-task-requests=%d", largeRequests), func(b *testing.B) {
-			waitNanos := make([]int64, 0, b.N)
-			for i := 0; i < b.N; i++ {
-				gate := importSourceRequestGate{interval: time.Microsecond}
-				start := make(chan struct{})
-				done := make(chan struct{}, 2)
-				var smallWait int64
-				go func() {
-					<-start
-					for n := 0; n < largeRequests; n++ {
-						if gate.acquire(context.Background()) != nil {
-							b.Error("large task gate acquire failed")
-							break
-						}
-						gate.release(http.StatusOK, "")
-					}
-					done <- struct{}{}
-				}()
-				go func() {
-					<-start
-					at := time.Now()
-					if gate.acquire(context.Background()) != nil {
-						b.Error("small task gate acquire failed")
-					} else {
-						smallWait = time.Since(at).Nanoseconds()
-						gate.release(http.StatusOK, "")
-					}
-					done <- struct{}{}
-				}()
-				close(start)
-				<-done
-				<-done
-				waitNanos = append(waitNanos, smallWait)
-			}
-			slices.Sort(waitNanos)
-			if len(waitNanos) != 0 {
-				p50 := waitNanos[(len(waitNanos)-1)*50/100]
-				p95 := waitNanos[(len(waitNanos)-1)*95/100]
-				b.ReportMetric(float64(p50), "small-p50-ns/op")
-				b.ReportMetric(float64(p95), "small-p95-ns/op")
-			}
-		})
+func wb06D33SQLState(err error) string {
+	var state interface{ SQLState() string }
+	if errors.As(err, &state) {
+		return state.SQLState()
 	}
+	return ""
 }
 
-func TestWB06D33PostgresCheckpointStorageCost(t *testing.T) {
+func TestWB06D33PostgresCheckpointToastStorage(t *testing.T) {
+	_, db, _, _ := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	var version int
+	if err := db.QueryRow(ctx, "SELECT current_setting('server_version_num')::int").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version < 170000 || version >= 180000 {
+		t.Skipf("D3.3 TOAST sample requires PostgreSQL 17; got server_version_num=%d", version)
+	}
+	sample := wb06D33BuildSample(t, 100, 5, 100, 500, 0)
+	_, _, _, snapshots, _, _ := wb06D33RunSegmentedRead(t, sample)
+	if len(snapshots) == 0 {
+		t.Fatal("100 SKU sample did not produce checkpoint evidence")
+	}
+	conn, err := db.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	table := fmt.Sprintf("wb06d33_checkpoint_toast_%d", time.Now().UnixNano())
+	qualified := "pg_temp." + table
+	if _, err := conn.Exec(ctx, "CREATE TEMP TABLE "+table+" (id text PRIMARY KEY, body bytea NOT NULL)"); err != nil {
+		if wb06D33SQLState(err) == "42501" {
+			t.Skipf("TOAST probe requires TEMP privilege on the test database: %v", err)
+		}
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := conn.Exec(context.Background(), "DROP TABLE IF EXISTS "+qualified); err != nil {
+			t.Errorf("drop temporary D3.3 TOAST probe: %v", err)
+		}
+	})
+	// A temporary table is sufficient for TOAST/compression and relation-size
+	// measurements; it avoids requiring CREATE on the shared app schema.
+	for i, snapshot := range snapshots {
+		var err error
+		if i == 0 {
+			_, err = conn.Exec(ctx, "INSERT INTO "+qualified+" (id,body) VALUES ('checkpoint',$1)", snapshot)
+		} else {
+			_, err = conn.Exec(ctx, "UPDATE "+qualified+" SET body=$1 WHERE id='checkpoint'", snapshot)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var plainBytes, storedBytes, relationBytes, totalRelationBytes, toastBytes int64
+	if err := conn.QueryRow(ctx, fmt.Sprintf(
+		"SELECT octet_length(body)::bigint, pg_column_size(body)::bigint FROM %s WHERE id='checkpoint'", qualified,
+	)).Scan(&plainBytes, &storedBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRow(ctx, "SELECT pg_relation_size(c.oid), pg_total_relation_size(c.oid), CASE WHEN c.reltoastrelid = 0::oid THEN 0 ELSE pg_relation_size(c.reltoastrelid) END FROM pg_class c WHERE c.oid=$1::regclass", qualified).Scan(
+		&relationBytes, &totalRelationBytes, &toastBytes,
+	); err != nil {
+		t.Fatal(err)
+	}
+	var allocated runtime.MemStats
+	runtime.ReadMemStats(&allocated)
+	t.Logf("PG17 checkpoint TOAST sample: snapshots=%d last_persisted_encoded_bytes=%d stored_column_bytes=%d table_bytes=%d total_relation_bytes=%d toast_bytes=%d process_heap_alloc_after_bytes=%d (process-wide snapshot; not attributable to this probe)",
+		len(snapshots), plainBytes, storedBytes, relationBytes, totalRelationBytes, toastBytes, allocated.HeapAlloc)
+}
+
+func TestWB06D33PostgresCheckpointWALCost(t *testing.T) {
 	_, db, _, _ := setupRefreshTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
@@ -722,61 +818,49 @@ func TestWB06D33PostgresCheckpointStorageCost(t *testing.T) {
 		t.Skipf("D3.3 WAL sample requires PostgreSQL 17; got server_version_num=%d", version)
 	}
 	sample := wb06D33BuildSample(t, 100, 5, 100, 500, 0)
-	_, _, _, snapshots, final, _ := wb06D33RunSegmentedRead(t, sample)
-	if len(snapshots) == 0 || len(final) == 0 {
+	_, _, _, snapshots, _, _ := wb06D33RunSegmentedRead(t, sample)
+	if len(snapshots) == 0 {
 		t.Fatal("100 SKU sample did not produce checkpoint evidence")
 	}
-	table := fmt.Sprintf("wb06d33_checkpoint_%d", time.Now().UnixNano())
+	table := fmt.Sprintf("wb06d33_checkpoint_wal_%d", time.Now().UnixNano())
 	qualified := "app." + table
 	if _, err := db.Exec(ctx, "CREATE TABLE "+qualified+" (id text PRIMARY KEY, body bytea NOT NULL)"); err != nil {
-		t.Fatalf("isolated PG17 role cannot create probe table: %v", err)
+		if wb06D33SQLState(err) == "42501" {
+			t.Skipf("WAL probe skipped: test role lacks CREATE on app schema; TOAST probe is independent: %v", err)
+		}
+		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		if _, err := db.Exec(context.Background(), "DROP TABLE IF EXISTS "+qualified); err != nil {
-			t.Errorf("drop D3.3 probe table: %v", err)
+			t.Errorf("drop D3.3 WAL probe: %v", err)
 		}
 	})
-	// Each checkpoint update is committed separately, like task persistence.
-	// LSN differences are server-wide, not an isolated per-row WAL counter.
-	var before, after string
-	if err := db.QueryRow(ctx, "SELECT pg_current_wal_insert_lsn()::text").Scan(&before); err != nil {
-		t.Fatal(err)
-	}
-	for i, snapshot := range snapshots {
-		var err error
-		if i == 0 {
-			_, err = db.Exec(ctx, "INSERT INTO "+qualified+" (id,body) VALUES ('checkpoint',$1)", snapshot)
-		} else {
-			_, err = db.Exec(ctx, "UPDATE "+qualified+" SET body=$1 WHERE id='checkpoint'", snapshot)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := db.QueryRow(ctx, "SELECT pg_current_wal_insert_lsn()::text").Scan(&after); err != nil {
-		t.Fatal(err)
-	}
 	var totalWAL int64
-	if err := db.QueryRow(ctx, "SELECT pg_wal_lsn_diff($1::pg_lsn,$2::pg_lsn)::bigint", after, before).Scan(&totalWAL); err != nil {
-		t.Fatal(err)
+	for i, snapshot := range snapshots {
+		statement := fmt.Sprintf("EXPLAIN (ANALYZE, WAL, FORMAT JSON) INSERT INTO %s (id,body) VALUES ('checkpoint',$1)", qualified)
+		if i > 0 {
+			statement = fmt.Sprintf("EXPLAIN (ANALYZE, WAL, FORMAT JSON) UPDATE %s SET body=$1 WHERE id='checkpoint'", qualified)
+		}
+		var explainJSON []byte
+		if err := db.QueryRow(ctx, statement, snapshot).Scan(&explainJSON); err != nil {
+			t.Fatalf("checkpoint write %d EXPLAIN WAL: %v", i+1, err)
+		}
+		var explain []map[string]any
+		if err := json.Unmarshal(explainJSON, &explain); err != nil || len(explain) == 0 {
+			t.Fatalf("checkpoint write %d invalid EXPLAIN JSON %q: %v", i+1, explainJSON, err)
+		}
+		plan, ok := explain[0]["Plan"].(map[string]any)
+		if !ok {
+			t.Fatalf("checkpoint write %d EXPLAIN plan missing: %s", i+1, explainJSON)
+		}
+		walBytes, ok := plan["WAL Bytes"].(float64)
+		if !ok {
+			t.Fatalf("checkpoint write %d EXPLAIN WAL Bytes missing: %s", i+1, explainJSON)
+		}
+		totalWAL += int64(walBytes)
 	}
-	var plainBytes, storedBytes, relationBytes, totalRelationBytes, toastBytes int64
-	err := db.QueryRow(ctx, fmt.Sprintf(
-		"SELECT octet_length(body)::bigint, pg_column_size(body)::bigint FROM %s WHERE id='checkpoint'", qualified,
-	)).Scan(&plainBytes, &storedBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = db.QueryRow(ctx, "SELECT pg_relation_size(c.oid), pg_total_relation_size(c.oid), CASE WHEN c.reltoastrelid = 0::oid THEN 0 ELSE pg_relation_size(c.reltoastrelid) END FROM pg_class c WHERE c.oid=$1::regclass", qualified).Scan(
-		&relationBytes, &totalRelationBytes, &toastBytes,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var allocated runtime.MemStats
-	runtime.ReadMemStats(&allocated)
-	t.Logf("PG17 checkpoint WAL sample: snapshots=%d last_persisted_encoded_bytes=%d stored_column_bytes=%d table_bytes=%d total_relation_bytes=%d toast_bytes=%d update_WAL_bytes=%d heap_alloc_after=%d",
-		len(snapshots), plainBytes, storedBytes, relationBytes, totalRelationBytes, toastBytes, totalWAL, allocated.HeapAlloc)
+	t.Logf("PG17 checkpoint WAL sample: snapshots=%d wal_bytes_sum_from_per_statement_explain=%d (excludes table DDL and transaction commit records; no server-wide LSN delta)",
+		len(snapshots), totalWAL)
 }
 
 func TestWB06D33CachedSourceEquivalence(t *testing.T) {
@@ -798,7 +882,7 @@ func TestWB06D33CachedSourceEquivalence(t *testing.T) {
 	if cachedMetrics.Calls >= baselineMetrics.Calls || cache.Hits == 0 {
 		t.Fatal("cache prototype did not reduce fixed-fixture GETs")
 	}
-	t.Logf("synthetic cached full-source equivalence: rows=%d full_GET=%d cached_GET=%d hits=%d", len(sample.Rows), baselineMetrics.Calls, cachedMetrics.Calls, cache.Hits)
+	t.Logf("synthetic cached full-source equivalence: rows=%d full_GET=%d cached_GET=%d hits=%d misses=%d full_path_GET={%s} cached_path_GET={%s}", len(sample.Rows), baselineMetrics.Calls, cachedMetrics.Calls, cache.Hits, cache.Misses, baselineMetrics.pathSummary(), cachedMetrics.pathSummary())
 }
 
 func TestWB06D33RawSelectionMatrix(t *testing.T) {
@@ -811,7 +895,66 @@ func TestWB06D33RawSelectionMatrix(t *testing.T) {
 			if len(sample.Rows) != count {
 				t.Fatal("incorrect selection count")
 			}
-			t.Logf("fixed 20-SKU/5-site Family: selections=%d full_GET=%d staged_GET=%d full_bytes=%d staged_bytes=%d", count, baseline.Calls, staged.Calls, baseline.Bytes, staged.Bytes)
+			t.Logf("fixed 20-SKU/5-site Family: selections=%d full_GET=%d staged_GET=%d delta=%.2f%% full_bytes=%d staged_bytes=%d full_path_GET={%s} staged_path_GET={%s}", count, baseline.Calls, staged.Calls, 100*(float64(staged.Calls)/float64(baseline.Calls)-1), baseline.Bytes, staged.Bytes, baseline.pathSummary(), staged.pathSummary())
+		})
+	}
+}
+
+func TestWB06D33FamilyDistributionCrossover(t *testing.T) {
+	cases := []struct {
+		rows     int
+		families int
+	}{
+		{1, 1},
+		{3, 1},
+		{3, 3},
+		{10, 1},
+		{10, 2},
+		{10, 5},
+		{10, 10},
+	}
+	const familySKUs, sites = 20, 5
+	fullGETsPerFamily := 1 + 3*familySKUs + 3*familySKUs*sites
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("rows=%d/families=%d", tc.rows, tc.families), func(t *testing.T) {
+			if tc.rows%tc.families != 0 {
+				t.Fatalf("rows=%d not divisible by family groups=%d", tc.rows, tc.families)
+			}
+			rowsPerFamily := tc.rows / tc.families
+			merged := wb06D33Sample{
+				Owner: wb06D33Owner, Merchant: wb06D33Merchant,
+				Fixtures: make(map[string]json.RawMessage), SKUs: familySKUs, Sites: sites,
+			}
+			groups := make([]wb06D33Sample, 0, tc.families)
+			for i := 0; i < tc.families; i++ {
+				group := wb06D33BuildSample(t, familySKUs, sites, rowsPerFamily, 500+i, i*100)
+				if i == 0 {
+					merged.Markets = group.Markets
+				}
+				for path, raw := range group.Fixtures {
+					if _, exists := merged.Fixtures[path]; exists {
+						t.Fatalf("fixture collision across Family groups: %s", path)
+					}
+					merged.Fixtures[path] = raw
+				}
+				merged.Rows = append(merged.Rows, group.Rows...)
+				groups = append(groups, group)
+			}
+			var baseline, staged wb06D33Metrics
+			wb06D33ReadAll(t, merged, &baseline)
+			for _, group := range groups {
+				wb06D33IdentityThenFull(t, group, &staged)
+			}
+			wantBaseline := tc.rows * fullGETsPerFamily
+			wantStaged := tc.rows*6 + tc.families*fullGETsPerFamily
+			if baseline.Calls != wantBaseline || staged.Calls != wantStaged {
+				t.Fatalf("rows=%d families=%d GET baseline=%d staged=%d; want %d and %d",
+					tc.rows, tc.families, baseline.Calls, staged.Calls, wantBaseline, wantStaged)
+			}
+			delta := 100 * (float64(staged.Calls)/float64(baseline.Calls) - 1)
+			t.Logf("synthetic Family-distribution crossover: rows=%d families=%d rows_per_family=%d family_SKUs=%d sites=%d full_GET_per_family=%d baseline_GET=%d identity_plus_group_full_GET=%d delta=%.2f%% baseline_path_GET={%s} staged_path_GET={%s}",
+				tc.rows, tc.families, rowsPerFamily, familySKUs, sites, fullGETsPerFamily,
+				baseline.Calls, staged.Calls, delta, baseline.pathSummary(), staged.pathSummary())
 		})
 	}
 }
@@ -864,7 +1007,7 @@ func TestWB06D33MigrationPollCost(t *testing.T) {
 			if metrics.Calls != polls*3 || polls < 1 || polls > 1440 {
 				t.Fatalf("polls=%d GETs=%d", polls, metrics.Calls)
 			}
-			t.Logf("synthetic migration schedule: prior_claims=%d retry_after=%q polls=%d GET=%d GET_per_poll=3 last_poll_age=%s (100 parallel tasks projected_GET=%d; excludes network/429/auth overhead)", tc.priorClaims, tc.retryAfter, polls, metrics.Calls, now.Sub(start), metrics.Calls*100)
+			t.Logf("synthetic migration schedule: prior_claims=%d retry_after=%q polls=%d GET=%d GET_per_poll=3 last_poll_age=%s path_GET={%s} (100 parallel tasks projected_GET=%d; excludes network/429/auth overhead)", tc.priorClaims, tc.retryAfter, polls, metrics.Calls, now.Sub(start), metrics.pathSummary(), metrics.Calls*100)
 		})
 	}
 }
