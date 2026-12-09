@@ -15,7 +15,11 @@
   color:var(--ui-text); font-size:12px; font-weight:600;
 }
 .product-pricing-settings .account-field .una-input {
-  box-sizing:border-box; font-weight:400; font-variant-numeric:tabular-nums;
+  box-sizing:border-box; height:40px; min-height:40px; padding:0 11px;
+  font-weight:400; font-variant-numeric:tabular-nums;
+}
+.product-pricing-settings .account-field .una-input:focus-visible {
+  outline:2px solid var(--ui-focus); border-color:var(--ui-focus);
 }
 .account-field small { color:var(--ui-muted); font-size:11px; font-weight:400; line-height:1.55; }
 .product-pricing-current-fx {
@@ -29,6 +33,7 @@
 .product-pricing-fx-missing { font-size:13px!important; color:var(--ui-muted)!important; }
 .product-pricing-tier-heading { align-items:center; flex-wrap:wrap; margin-top:28px; }
 .product-pricing-tier-heading > div { min-width:0; flex:1 1 220px; }
+.product-pricing-tier-heading > .una-button { flex:none; white-space:nowrap; }
 .product-pricing-tier-list { display:grid; gap:10px; margin-top:14px; }
 .product-pricing-tier {
   display:grid; grid-template-columns:1fr 1fr 1fr auto; align-items:end; gap:12px;
@@ -58,4 +63,9 @@
   background:var(--ui-elevated);
 }
 .product-pricing-actions { justify-content:flex-end; }
+.product-pricing-settings .product-pricing-conflict {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;
+}
+.product-pricing-settings .product-pricing-conflict > span { flex:1 1 280px; min-width:0; }
+.product-pricing-settings .product-pricing-conflict .una-button { flex:none; white-space:nowrap; }
 .product-pricing-save { min-width:112px; }
