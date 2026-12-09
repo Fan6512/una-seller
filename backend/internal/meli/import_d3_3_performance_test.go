@@ -395,31 +395,89 @@ func TestWB06D33DistinctFamilyOverheadIsMeasured(t *testing.T) {
 		families, baseline.Calls, staged.Calls, 100*(float64(staged.Calls)/float64(baseline.Calls)-1))
 }
 
+func TestWB06D33LegacyAndMigratedReadCosts(t *testing.T) {
+	markets := []Marketplace{{UserID: json.Number("987654"), SiteID: "MLB", LogisticType: "remote"}}
+	legacyFixture := wb06D32Fixture(wb06D33Merchant)
+	convert := func(in map[string]string) map[string]json.RawMessage {
+		out := make(map[string]json.RawMessage, len(in))
+		for path, body := range in {
+			out[path] = json.RawMessage(body)
+		}
+		return out
+	}
+	t.Run("legacy", func(t *testing.T) {
+		fixtures := convert(legacyFixture)
+		var metrics wb06D33Metrics
+		source, err := readImportSource(wb06D33Owner, wb06D33Merchant, markets,
+			ListingScope{Site: "MLB", Logistic: "remote"}, "987654", "MLB90",
+			wb06D33Getter(fixtures, &metrics))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if source.Key.Model != "legacy" || source.Key.ID != "CBT90" || len(source.Aliases) != 1 || metrics.Calls != 5 {
+			t.Fatalf("Legacy result/cost: key=%+v aliases=%d GETs=%d", source.Key, len(source.Aliases), metrics.Calls)
+		}
+		t.Logf("synthetic Legacy read: GET=%d response_bytes=%d", metrics.Calls, metrics.Bytes)
+	})
+	t.Run("migrated Legacy resolves to current UP Family", func(t *testing.T) {
+		fixtures := convert(legacyFixture)
+		fixtures["/marketplace/items/CBT90/migration_live_listing"] = json.RawMessage(
+			"{\"item_id\":\"CBT90\",\"site_id\":\"CBT\",\"migration_completed\":\"2026-04-20T20:16:14Z\",\"activation_completed\":\"2026-04-20T20:16:14Z\",\"new_items\":[{\"variation_id\":10,\"new_item_id\":\"CBT1\",\"new_user_product_id\":\"U1\",\"migration_status\":\"completed\",\"migration_completed\":\"2026-04-20T20:16:14Z\"},{\"variation_id\":20,\"new_item_id\":\"CBT2\",\"new_user_product_id\":\"U2\",\"migration_status\":\"completed\",\"migration_completed\":\"2026-04-20T20:16:14Z\"}]}")
+		var fullMetrics, identityMetrics wb06D33Metrics
+		scope := ListingScope{Site: "MLB", Logistic: "remote"}
+		source, err := readImportSource(wb06D33Owner, wb06D33Merchant, markets, scope, "987654", "MLB90",
+			wb06D33Getter(fixtures, &fullMetrics))
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidate, err := readImportIdentityCandidate(wb06D33Owner, wb06D33Merchant, markets, scope, "987654", "MLB90",
+			wb06D33Getter(fixtures, &identityMetrics))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if source.Key.Model != "up" || source.Key.ID != "500" || source.Migration == nil ||
+			candidate.Key != source.Key || !validCopyBatchIdentity(wb06D33Owner, wb06D33Merchant, candidate) ||
+			len(source.Variants) != 2 {
+			t.Fatalf("migrated source/candidate mismatch: source=%+v candidate=%+v", source.Key, candidate.Key)
+		}
+		t.Logf("synthetic migrated Legacy: full_GET=%d identity_GET=%d variants=%d",
+			fullMetrics.Calls, identityMetrics.Calls, len(source.Variants))
+	})
+}
+
 func TestWB06D33CheckpointSegmentCapacity(t *testing.T) {
-	sample := wb06D33BuildSample(t, 100, 5, 100, 500, 0)
-	source, metrics, segments, snapshots, final, writeBytes := wb06D33RunSegmentedRead(t, sample)
-	reads := 0
-	for _, variant := range source.Variants {
-		reads += len(variant.Aliases)
+	for _, sites := range []int{3, 5} {
+		t.Run(fmt.Sprintf("sites=%d", sites), func(t *testing.T) {
+			sample := wb06D33BuildSample(t, 100, sites, 100, 500, 0)
+			source, metrics, segments, snapshots, final, writeBytes := wb06D33RunSegmentedRead(t, sample)
+			aliases := 0
+			for _, variant := range source.Variants {
+				aliases += len(variant.Aliases)
+			}
+			if len(source.Variants) != 100 || aliases != 100*sites {
+				t.Fatalf("incomplete Family: variants=%d aliases=%d", len(source.Variants), aliases)
+			}
+			wantSourceGETs := 1 + 3*100 + 3*100*sites
+			wantSegments := (wantSourceGETs + (maxImportSourceCalls-importSegmentReserve) - 1) /
+				(maxImportSourceCalls - importSegmentReserve)
+			if segments != wantSegments || len(snapshots) != wantSegments-1 {
+				t.Fatalf("segments=%d checkpoints=%d; want %d and %d", segments, len(snapshots), wantSegments, wantSegments-1)
+			}
+			var checkpoint importSelectedCheckpoint
+			if err := json.Unmarshal(final, &checkpoint); err != nil {
+				t.Fatal(err)
+			}
+			if len(checkpoint.Reads) != wantSourceGETs || len(checkpoint.Reads) > importSegmentReads || len(final) > importSegmentBytes {
+				t.Fatalf("checkpoint records=%d want=%d bytes=%d", len(checkpoint.Reads), wantSourceGETs, len(final))
+			}
+			wantAnchorGETs := segments * 4
+			if metrics.Calls != wantSourceGETs+wantAnchorGETs {
+				t.Fatalf("actual GETs including fresh anchors=%d want=%d", metrics.Calls, wantSourceGETs+wantAnchorGETs)
+			}
+			t.Logf("synthetic 100-SKU x %d-site Family: segments=%d source_GET=%d anchor_GET=%d total_GET=%d checkpoint_records=%d final_checkpoint_bytes=%d intermediate_checkpoint_write_bytes=%d response_bytes=%d",
+				sites, segments, wantSourceGETs, wantAnchorGETs, metrics.Calls, len(checkpoint.Reads), len(final), writeBytes, metrics.Bytes)
+		})
 	}
-	if len(source.Variants) != 100 || reads != 500 {
-		t.Fatalf("incomplete Family: variants=%d aliases=%d", len(source.Variants), reads)
-	}
-	if segments != 10 || len(snapshots) != 9 {
-		t.Fatalf("segments=%d checkpoints=%d; want 10 and 9", segments, len(snapshots))
-	}
-	var checkpoint importSelectedCheckpoint
-	if err := json.Unmarshal(final, &checkpoint); err != nil {
-		t.Fatal(err)
-	}
-	if len(checkpoint.Reads) != 1801 || len(checkpoint.Reads) > importSegmentReads || len(final) > importSegmentBytes {
-		t.Fatalf("checkpoint records=%d bytes=%d", len(checkpoint.Reads), len(final))
-	}
-	if metrics.Calls != 1841 {
-		t.Fatalf("actual GETs including fresh anchors=%d want=1841", metrics.Calls)
-	}
-	t.Logf("synthetic 100-SKU x 5-site Family: segments=%d source_GET=1801 anchor_GET=40 total_GET=%d checkpoint_records=%d final_checkpoint_bytes=%d intermediate_checkpoint_write_bytes=%d response_bytes=%d",
-		segments, metrics.Calls-40, metrics.Calls, len(checkpoint.Reads), len(final), writeBytes, metrics.Bytes)
 }
 
 func TestWB06D33CheckpointLimitsFailClosed(t *testing.T) {
