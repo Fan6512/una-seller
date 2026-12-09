@@ -576,7 +576,7 @@ try {
   transportReads=statusReads.length;
   flushSync(() => shipmentButton().click());
   await waitFor(() => shipmentDetailsCount === 1 &&
-    document.querySelector(".orders-detail-fields time")?.dateTime === shipmentDetails.shipped_at &&
+    document.querySelector(".orders-detail-right .orders-detail-fields time")?.dateTime === shipmentDetails.shipped_at &&
     document.querySelector(".orders-detail-right .orders-detail-fields")?.textContent.includes("Fixture official carrier"),
     "single-order shipment refresh did not show carrier and dispatch time");
   await waitFor(() => statusReads.length > transportReads && statusReads.at(-1) === "business_shipped" &&
