@@ -19,7 +19,7 @@ export function ProductImage({ src, fallbackSrc, ...props }: Props) {
 function ImageAttempt({ candidates, alt, eager = false, placeholder }: Omit<Props, "src" | "fallbackSrc"> & { candidates: string[] }) {
   const [attempt, setAttempt] = useState(0);
   const source = candidates[attempt];
-  if (!source) return <>{placeholder ?? <span>暂无图片</span>}</>;
+  if (!source) return <>{placeholder ?? <span className="product-image-placeholder" role={alt ? "img" : undefined} aria-label={alt ? alt + "：暂无图片" : undefined}>暂无图片</span>}</>;
   return <img key={attempt} src={source} alt={alt}
     loading={eager ? "eager" : "lazy"} decoding="async" referrerPolicy="no-referrer"
     onError={() => setAttempt(current => nextImageAttempt(current, attempt, candidates.length))} />;
