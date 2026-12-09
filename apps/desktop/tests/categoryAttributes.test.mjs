@@ -719,6 +719,24 @@ try {
   }
   flushSync(() => root.render(React.createElement(GalleryFixture)));
   assert(!document.querySelector(".published-detail-wrap"), "gallery opened initial detail automatically");
+  const viewGroup = document.querySelector('[role="radiogroup"][aria-label="商品查看方式"]');
+  const listingMode = viewGroup?.querySelector('input[value="listing"]');
+  const familyMode = viewGroup?.querySelector('input[value="family"]');
+  assert(viewGroup && listingMode && familyMode?.checked, "published view switch must use the shared native radio control");
+  flushSync(() => listingMode.click());
+  assert(listingMode.checked && !document.querySelector(".published-expand-family"),
+    "listing mode must disable Family expansion without changing the selected item");
+  flushSync(() => familyMode.click());
+  assert(familyMode.checked && document.querySelector(".published-expand-family"),
+    "Family mode must restore its expansion control");
+  const pageSearch = document.querySelector('input[aria-label="搜索当前页"]');
+  input(pageSearch, "Guard B");
+  assert(document.querySelectorAll(".published-gallery-card").length === 1 &&
+    document.querySelector(".published-gallery-card")?.textContent.includes("Guard B"),
+    "shared search input did not filter the current page");
+  input(pageSearch, "");
+  assert(document.querySelectorAll(".published-gallery-card").length === 2,
+    "clearing current-page search did not restore the Family cards");
   await click(".published-expand-family", "1 个规格");
   const expansion = document.querySelector(".published-family-expansion");
   assert(expansion && document.querySelector('[aria-expanded="true"]').getAttribute("aria-controls") === expansion.id &&
