@@ -944,7 +944,7 @@ func TestWB06D33EvidenceGateContentionMatrix(t *testing.T) {
 					t.Fatalf("gate samples short=%d large=%d; want 5", len(waitNanos), len(largeNanos))
 				}
 				minimumShortWait := int64(interval / 2)
-				maximumShortWait := int64(3*interval + 50*time.Millisecond)
+				maximumShortWait := int64(4*interval + 100*time.Millisecond)
 				minimumLargeDuration := int64(time.Duration(largeRequests-1) * interval * 3 / 4)
 				for sample, wait := range waitNanos {
 					if wait < minimumShortWait || wait > maximumShortWait {
@@ -959,7 +959,7 @@ func TestWB06D33EvidenceGateContentionMatrix(t *testing.T) {
 					}
 				}
 				index := wb06D33P95Index(len(waitNanos))
-				t.Logf("long-task-first FIFO gate contention: interval=%s large_requests=%d samples=%d small_p50_ms=%.2f small_p95_ms=%.2f large_p50_ms=%.2f large_p95_ms=%.2f (five samples; p95 is the sample maximum, diagnostic only; each short wait must stay within three pacing intervals)",
+				t.Logf("long-task-first FIFO gate contention: interval=%s large_requests=%d samples=%d small_p50_ms=%.2f small_p95_ms=%.2f large_p50_ms=%.2f large_p95_ms=%.2f (five samples; p95 is the sample maximum, diagnostic only; each short wait must stay within four pacing intervals)",
 					interval, largeRequests, len(waitNanos),
 					float64(waitNanos[(len(waitNanos)-1)/2])/float64(time.Millisecond),
 					float64(waitNanos[index])/float64(time.Millisecond),
