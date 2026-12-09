@@ -2,6 +2,7 @@ package meli
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -9,35 +10,36 @@ func TestCopyBatchPlanVerifiedGroupingAndBarriers(t *testing.T) {
 	const owner = "11111111-1111-4111-8111-111111111111"
 	const batch = "22222222-2222-4222-8222-222222222222"
 	const store = "33333333-3333-4333-8333-333333333333"
+	const otherStore = "44444444-4444-4444-8444-444444444444"
 	mx := copyBatchSelection{store, "MLM", "remote", "MLM11"}
 	br := copyBatchSelection{store, "MLB", "remote", "MLB12"}
 	old := copyBatchSelection{store, "MLM", "remote", "MLM90"}
 	distinct := copyBatchSelection{store, "MLM", "remote", "MLM91"}
-	other := copyBatchSelection{store, "MLM", "remote", "MLM92"}
+	other := copyBatchSelection{otherStore, "MLM", "remote", "MLM92"}
 	unknown := copyBatchSelection{store, "MLM", "remote", "MLM93"}
 	up := func(merchant, family, root, member string, members ...string) *importIdentityCandidate {
-		return &importIdentityCandidate{Key: ImportSourceKey{owner, merchant, "up", family}, Parent: root, Siteless: member, Members: members}
+		return &importIdentityCandidate{Key: ImportSourceKey{owner, merchant, "up", family}, Parent: root, Siteless: member, Members: members,
+			Mappings: []importIdentityMapping{{UP: member, Roots: []string{root}, Complete: true}}}
+	}
+	resolved := func(selection copyBatchSelection, identity *importIdentityCandidate) copyBatchResolution {
+		return copyBatchResolution{State: copyBatchResolved, Selection: selection, Merchant: identity.Key.Merchant, Identity: identity}
 	}
 	a := up("100", "500", "CBT1", "U1", "U1", "U2")
 	b := up("100", "500", "CBT2", "U2", "U1", "U2")
 	migrated := &importIdentityCandidate{
 		Key: a.Key, Parent: "CBT90", MigratedFrom: "CBT90", Members: []string{"U1", "U2"},
 		Migration: []importMigrationAnchor{{"10", "CBT1", "U1"}, {"20", "CBT2", "U2"}},
+		Mappings: []importIdentityMapping{a.Mappings[0], b.Mappings[0]},
 	}
 	c := up("100", "600", "CBT3", "U3", "U3")
 	d := up("101", "500", "CBT1", "U1", "U1")
 	rows := []copyBatchSelection{mx, br, old, distinct, other, unknown}
-	base := []copyBatchResolution{
-		{Selection: mx, Merchant: "100", Identity: a},
-		{Selection: br, Merchant: "100", Identity: b},
-		{Selection: old, Merchant: "100", Identity: migrated},
-		{Selection: distinct, Merchant: "100", Identity: c},
-		{Selection: other, Merchant: "101", Identity: d},
-	}
-	check := func(t *testing.T, extra copyBatchResolution, want [3]bool) []copyBatchPlannedGroup {
+	base := []copyBatchResolution{resolved(mx, a), resolved(br, b), resolved(old, migrated), resolved(distinct, c), resolved(other, d)}
+	check := func(t *testing.T, extra copyBatchResolution, want [3]bool) copyBatchPlan {
 		t.Helper()
-		resolved := append(append([]copyBatchResolution(nil), base...), extra)
-		groups, err := planCopyBatch(owner, batch, rows, resolved)
+		resolutions := append(slices.Clone(base), extra)
+		plan, err := planCopyBatch(owner, batch, rows, resolutions)
+		groups := plan.Groups
 		if err != nil || len(groups) != 3 {
 			t.Fatalf("groups=%+v err=%v", groups, err)
 		}
@@ -45,43 +47,64 @@ func TestCopyBatchPlanVerifiedGroupingAndBarriers(t *testing.T) {
 			groups[0].Key.Batch != batch || groups[1].Key.Source != c.Key || groups[2].Key.Source != d.Key {
 			t.Fatalf("unstable plan: %+v", groups)
 		}
+		total := len(plan.Unresolved) + len(plan.Rejected)
 		for i, group := range groups {
+			total += len(group.Selections)
 			if group.Blocked != want[i] || group.Blocked != (len(group.BlockReasons) > 0) {
 				t.Fatalf("group %d: %+v want blocked=%v", i, group, want[i])
 			}
 		}
-		return groups
+		if total != len(rows) {
+			t.Fatal("selection disappeared from plan")
+		}
+		return plan
 	}
 	t.Run("merchant wildcard", func(t *testing.T) {
-		check(t, copyBatchResolution{Selection: unknown, Merchant: "100"}, [3]bool{true, true, false})
+		check(t, copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100"}, [3]bool{true, true, false})
 	})
 	t.Run("unknown partition", func(t *testing.T) {
-		check(t, copyBatchResolution{Selection: unknown}, [3]bool{true, true, true})
+		check(t, copyBatchResolution{State: copyBatchUnpartitioned, Selection: unknown}, [3]bool{true, true, true})
 	})
-	t.Run("complete finite overlap", func(t *testing.T) {
-		check(t, copyBatchResolution{Selection: unknown, Merchant: "100", Overlap: &copyBatchFiniteOverlap{keys: []ImportSourceKey{a.Key}}}, [3]bool{true, false, false})
-	})
-	t.Run("malformed proof is wildcard", func(t *testing.T) {
-		check(t, copyBatchResolution{Selection: unknown, Merchant: "100", Overlap: &copyBatchFiniteOverlap{keys: []ImportSourceKey{d.Key}}}, [3]bool{true, true, false})
-	})
-	t.Run("canonical representative and replay order", func(t *testing.T) {
-		first := check(t, copyBatchResolution{Selection: unknown, Merchant: "999"}, [3]bool{})
+	t.Run("explicit rejection and reorder", func(t *testing.T) {
+		rejected := copyBatchResolution{State: copyBatchRejected, Selection: unknown, Cause: ErrSiteNotAuthorized}
+		first := check(t, rejected, [3]bool{})
 		reordered := []copyBatchSelection{unknown, other, old, distinct, br, mx, mx}
-		resolutions := []copyBatchResolution{{Selection: unknown, Merchant: "999"}, base[4], base[3], base[2], base[1], base[0]}
+		resolutions := []copyBatchResolution{rejected, base[4], base[3], base[2], base[1], base[0]}
 		second, err := planCopyBatch(owner, batch, reordered, resolutions)
-		if err != nil || !reflect.DeepEqual(first, second) {
+		if err != nil || !reflect.DeepEqual(first, second) || len(first.Rejected) != 1 || len(first.Unresolved) != 0 {
 			t.Fatalf("reordered plan: %+v err=%v", second, err)
 		}
 	})
 	t.Run("missing resolution blocks all", func(t *testing.T) {
-		groups, err := planCopyBatch(owner, batch, rows, base)
-		if err != nil || len(groups) != 3 || !groups[0].Blocked || !groups[1].Blocked || !groups[2].Blocked {
-			t.Fatalf("missing source treated as disjoint: %+v %v", groups, err)
+		plan, err := planCopyBatch(owner, batch, rows, base)
+		if err != nil || len(plan.Groups) != 3 || len(plan.Unresolved) != 1 || plan.Unresolved[0].Selection != unknown {
+			t.Fatalf("missing source lost: %+v %v", plan, err)
+		}
+		for _, group := range plan.Groups {
+			if !group.Blocked {
+				t.Fatal("missing source treated as disjoint")
+			}
+		}
+	})
+	t.Run("same store merchant changed", func(t *testing.T) {
+		check(t, copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "999"}, [3]bool{true, true, true})
+	})
+	t.Run("same store markets changed", func(t *testing.T) {
+		check(t, copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100", MarketsHash: [32]byte{1}}, [3]bool{true, true, true})
+	})
+	t.Run("token rotation alone", func(t *testing.T) {
+		rs := slices.Clone(base[:2])
+		rs[0].AccessHash = [32]byte{1}
+		rs[1].AccessHash = [32]byte{2}
+		plan, err := planCopyBatch(owner, batch, []copyBatchSelection{mx, br}, rs)
+		if err != nil || len(plan.Groups) != 1 || plan.Groups[0].Blocked {
+			t.Fatalf("normal token rotation blocked: %+v %v", plan, err)
 		}
 	})
 	t.Run("member and cross-model conflicts", func(t *testing.T) {
 		changed := up("100", "500", "CBT2", "U2", "U2")
-		legacy := &importIdentityCandidate{Key: ImportSourceKey{owner, "100", "legacy", "CBT90"}, Parent: "CBT90", Variations: []string{"10"}}
+		legacy := &importIdentityCandidate{Key: ImportSourceKey{owner, "100", "legacy", "CBT90"}, Parent: "CBT90", Variations: []string{"10"},
+			Mappings: []importIdentityMapping{{Roots: []string{"CBT90"}, Complete: true}}}
 		for _, tc := range []struct {
 			name     string
 			identity *importIdentityCandidate
@@ -90,16 +113,14 @@ func TestCopyBatchPlanVerifiedGroupingAndBarriers(t *testing.T) {
 			{"different membership", changed, 1},
 			{"overlapping family", up("100", "501", "CBT2", "U2", "U2"), 2},
 			{"mixed legacy/up", legacy, 2},
+			{"changed UP mapping", up("100", "500", "CBT9", "U1", "U1", "U2"), 1},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				groups, err := planCopyBatch(owner, batch, []copyBatchSelection{mx, br}, []copyBatchResolution{
-					{Selection: mx, Merchant: "100", Identity: a},
-					{Selection: br, Merchant: "100", Identity: tc.identity},
-				})
-				if err != nil || len(groups) != tc.want {
-					t.Fatalf("groups=%+v err=%v", groups, err)
+				plan, err := planCopyBatch(owner, batch, []copyBatchSelection{mx, br}, []copyBatchResolution{resolved(mx, a), resolved(br, tc.identity)})
+				if err != nil || len(plan.Groups) != tc.want {
+					t.Fatalf("groups=%+v err=%v", plan.Groups, err)
 				}
-				for _, group := range groups {
+				for _, group := range plan.Groups {
 					if !group.Blocked {
 						t.Fatalf("conflicting group released: %+v", group)
 					}
@@ -107,25 +128,45 @@ func TestCopyBatchPlanVerifiedGroupingAndBarriers(t *testing.T) {
 			})
 		}
 	})
-	t.Run("legacy parent cross site", func(t *testing.T) {
-		legacy := &importIdentityCandidate{Key: ImportSourceKey{owner, "100", "legacy", "CBT10"}, Parent: "CBT10", Variations: []string{}}
-		groups, err := planCopyBatch(owner, batch, []copyBatchSelection{mx, br}, []copyBatchResolution{
-			{Selection: mx, Merchant: "100", Identity: legacy}, {Selection: br, Merchant: "100", Identity: legacy},
-		})
-		if err != nil || len(groups) != 1 || groups[0].Blocked || groups[0].Representative != br {
-			t.Fatalf("legacy grouping: %+v %v", groups, err)
+	t.Run("legacy parent cross site and alias change", func(t *testing.T) {
+		legacy := &importIdentityCandidate{Key: ImportSourceKey{owner, "100", "legacy", "CBT10"}, Parent: "CBT10", Variations: []string{},
+			Mappings: []importIdentityMapping{{Roots: []string{"CBT10"}, Complete: true, Aliases: []importIdentityAlias{{"CBT10", "MLM11", "MLM", "remote"}}}}}
+		plan, err := planCopyBatch(owner, batch, []copyBatchSelection{mx, br}, []copyBatchResolution{resolved(mx, legacy), resolved(br, legacy)})
+		if err != nil || len(plan.Groups) != 1 || plan.Groups[0].Blocked || plan.Groups[0].Representative != br {
+			t.Fatalf("legacy grouping: %+v %v", plan, err)
+		}
+		changed := *legacy
+		changed.Mappings = slices.Clone(legacy.Mappings)
+		changed.Mappings[0].Aliases = []importIdentityAlias{{"CBT10", "MLB12", "MLB", "remote"}}
+		plan, err = planCopyBatch(owner, batch, []copyBatchSelection{mx, br}, []copyBatchResolution{resolved(mx, legacy), resolved(br, &changed)})
+		if err != nil || len(plan.Groups) != 1 || !plan.Groups[0].Blocked {
+			t.Fatalf("legacy alias conflict released: %+v %v", plan, err)
 		}
 	})
 	t.Run("foreign owner and merchant rejected", func(t *testing.T) {
 		foreign := *a
 		foreign.Key.Owner = batch
 		for _, resolution := range []copyBatchResolution{
-			{Selection: mx, Merchant: "100", Identity: &foreign},
-			{Selection: mx, Merchant: "101", Identity: a},
+			resolved(mx, &foreign),
+			{State: copyBatchResolved, Selection: mx, Merchant: "101", Identity: a},
 		} {
 			if _, err := planCopyBatch(owner, batch, []copyBatchSelection{mx}, []copyBatchResolution{resolution}); err == nil {
 				t.Fatal("foreign identity accepted")
 			}
 		}
 	})
+}
+
+func TestCopyBatchMappingCanonicalOrder(t *testing.T) {
+	x := importIdentityMapping{UP: "U1", Roots: []string{"CBT2", "CBT1"}, Aliases: []importIdentityAlias{{"CBT2", "MLM2", "MLM", "remote"}, {"CBT1", "MLB1", "MLB", "remote"}}, Complete: true}
+	y := importIdentityMapping{UP: "U1", Roots: []string{"CBT1", "CBT2"}, Aliases: []importIdentityAlias{{"CBT1", "MLB1", "MLB", "remote"}, {"CBT2", "MLM2", "MLM", "remote"}}, Complete: true}
+	sortIdentityMapping(&x)
+	sortIdentityMapping(&y)
+	if !reflect.DeepEqual(x, y) || copyBatchMappingConflict(importIdentityCandidate{Mappings: []importIdentityMapping{x}}, importIdentityCandidate{Mappings: []importIdentityMapping{y}}) {
+		t.Fatal("equivalent mapping order produced conflict")
+	}
+	y.Aliases[0].Root = "CBT2"
+	if !copyBatchMappingConflict(importIdentityCandidate{Mappings: []importIdentityMapping{x}}, importIdentityCandidate{Mappings: []importIdentityMapping{y}}) {
+		t.Fatal("changed alias root ignored")
+	}
 }

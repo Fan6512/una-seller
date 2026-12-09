@@ -97,7 +97,7 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 	groups := make([]copyBatchPlannedGroup, 0)
 	identities := make([][]importIdentityCandidate, 0)
 	index := make(map[ImportSourceKey]int)
-		for _, selection := range normalized {
+	for _, selection := range normalized {
 		resolution, exists := bySelection[selection]
 		if !exists {
 			resolution = copyBatchResolution{Selection: selection, State: copyBatchUnpartitioned}
