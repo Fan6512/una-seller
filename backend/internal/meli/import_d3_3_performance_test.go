@@ -124,7 +124,7 @@ func wb06D33BuildSample(tb testing.TB, skuCount, siteCount, maxRows, familyNumbe
 				Family: json.Number(familyID), SiteFamily: json.Number(siteFamilyID),
 				Status: "active", Title: "Synthetic product " + suffix, Category: "CBT123",
 				Permalink: "https://example.invalid/" + itemID,
-				Pictures: json.RawMessage("[]"), Attributes: json.RawMessage("[]"),
+				Pictures:  json.RawMessage("[]"), Attributes: json.RawMessage("[]"),
 				Variations: json.RawMessage("[]"), Price: json.RawMessage("1000"),
 				Currency: json.RawMessage("\"USD\""), SKU: json.RawMessage("\"SKU-" + suffix + "\""),
 			}
@@ -278,7 +278,7 @@ func wb06D33RunSegmentedRead(tb testing.TB, sample wb06D33Sample) (ImportSource,
 		Version: importSegmentVersion, Owner: sample.Owner, Store: "33333333-3333-4333-8333-333333333333",
 		Merchant: sample.Merchant, Child: row.Child, Item: row.Item, Scope: row.Scope,
 		Started: time.Now().Add(-time.Minute), Expires: time.Now().Add(time.Hour),
-		AccessHash: sha256.Sum256([]byte("synthetic-access-snapshot")),
+		AccessHash:  sha256.Sum256([]byte("synthetic-access-snapshot")),
 		MarketsHash: sha256.Sum256([]byte("synthetic-market-snapshot")),
 	}
 	var metrics wb06D33Metrics
@@ -459,7 +459,7 @@ func TestWB06D33CheckpointSegmentCapacity(t *testing.T) {
 				t.Fatalf("incomplete Family: variants=%d aliases=%d", len(source.Variants), aliases)
 			}
 			wantSourceGETs := 1 + 3*100 + 3*100*sites
-			wantSegments := (wantSourceGETs + (maxImportSourceCalls-importSegmentReserve) - 1) /
+			wantSegments := (wantSourceGETs + (maxImportSourceCalls - importSegmentReserve) - 1) /
 				(maxImportSourceCalls - importSegmentReserve)
 			if segments != wantSegments || len(snapshots) != wantSegments-1 {
 				t.Fatalf("segments=%d checkpoints=%d; want %d and %d", segments, len(snapshots), wantSegments, wantSegments-1)
