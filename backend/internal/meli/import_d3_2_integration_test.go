@@ -365,3 +365,128 @@ func TestWB06D32V1CheckpointReplay(t *testing.T) {
 		})
 	}
 }
+
+func TestWB06D32AuthorizedIdentityEntry(t *testing.T) {
+	for _, mode := range []string{"legacy", "up", "foreign_owner", "unauthorized_site", "unverified_markets", "expiring", "authorization_changed", "read_failure", "uptin_wait", "mapping_conflict", "token_rotation"} {
+		t.Run(mode, func(t *testing.T) {
+			s, db, owner, store := setupRefreshTest(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '30 minutes' WHERE id=$1::uuid`, store); err != nil {
+				t.Fatal(err)
+			}
+			scope := ListingScope{Site: "MLB", Logistic: "remote"}
+			row, _, err := s.listingScope(ctx, owner, store, scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixtures := wb06D32Fixture(row.sellerID)
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				n := calls.Add(1)
+				path := req.URL.RequestURI()
+				if req.Method != http.MethodGet || req.Header.Get("Authorization") != "Bearer synthetic_old_access" {
+					t.Error("unexpected provider request")
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				if strings.Contains(path, "/description") {
+					t.Error("light identity fetched description")
+				}
+				if n == 1 && mode == "authorization_changed" {
+					if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET marketplaces=marketplaces || '[{"user_id":987655,"site_id":"MLM","logistic_type":"remote"}]'::jsonb WHERE id=$1::uuid`, store); err != nil {
+						t.Error(err)
+					}
+				}
+				if mode == "read_failure" {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				if mode == "uptin_wait" && path == "/marketplace/items/CBT90/migration_live_listing" {
+					w.WriteHeader(http.StatusBadRequest)
+					fmt.Fprint(w, `{"message":"The item variations are not migrated yet"}`)
+					return
+				}
+				if mode == "mapping_conflict" && path == "/marketplace/user-products/U1/mapping" {
+					fmt.Fprint(w, `[{"item_id":"CBT1","owner_id":1,"site_id":"CBT","siteless_user_product_id":"U1","site_items":[]}]`)
+					return
+				}
+				body, ok := fixtures[path]
+				if !ok {
+					t.Errorf("unexpected provider path %s", path)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				fmt.Fprint(w, body)
+			}))
+			defer server.Close()
+			s.apiURL, s.client = server.URL, server.Client()
+			s.importSourceRequests.interval = time.Nanosecond
+			selection := copyBatchSelection{StoreID: store, Site: "MLB", Logistic: "remote", ItemID: "MLB90"}
+			want, wantCalls := copyBatchResolved, int32(4)
+			switch mode {
+			case "up", "mapping_conflict":
+				selection.ItemID, wantCalls = "MLB1", 6
+				if mode == "mapping_conflict" {
+					want, wantCalls = copyBatchMerchantUnresolved, 5
+				}
+			case "foreign_owner":
+				owner, want, wantCalls = "11111111-1111-4111-8111-111111111111", copyBatchRejected, 0
+			case "unauthorized_site":
+				selection.Site, selection.ItemID, want, wantCalls = "MLM", "MLM90", copyBatchRejected, 0
+			case "unverified_markets":
+				if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET marketplaces_status='pending' WHERE id=$1::uuid`, store); err != nil {
+					t.Fatal(err)
+				}
+				want, wantCalls = copyBatchUnpartitioned, 0
+			case "expiring":
+				if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '30 seconds' WHERE id=$1::uuid`, store); err != nil {
+					t.Fatal(err)
+				}
+				want, wantCalls = copyBatchMerchantUnresolved, 0
+			case "authorization_changed":
+				want = copyBatchUnpartitioned
+			case "read_failure":
+				want, wantCalls = copyBatchMerchantUnresolved, 1
+			case "uptin_wait":
+				want, wantCalls = copyBatchMerchantUnresolved, 3
+			}
+			got, err := s.readCopyBatchIdentity(ctx, owner, selection)
+			if err != nil || got.State != want || got.Selection != selection || calls.Load() != wantCalls {
+				t.Fatalf("state=%s want=%s calls=%d want=%d cause=%v err=%v", got.State, want, calls.Load(), wantCalls, got.Cause, err)
+			}
+			if want == copyBatchResolved || want == copyBatchMerchantUnresolved {
+				if got.Merchant != row.sellerID || got.ObservedAt.IsZero() || got.AccessHash == ([32]byte{}) || got.MarketsHash == ([32]byte{}) {
+					t.Fatal("verified partition evidence lost")
+				}
+			} else if got.Merchant != "" {
+				t.Fatal("unknown or rejected partition disclosed")
+			}
+			if want == copyBatchResolved {
+				if got.Cause != nil || got.Identity == nil || !validCopyBatchIdentity(owner, row.sellerID, *got.Identity) {
+					t.Fatalf("invalid resolved evidence: %+v", got)
+				}
+			} else if got.Identity != nil || got.Cause == nil {
+				t.Fatalf("failed business outcome ambiguous: %+v", got)
+			}
+			if mode == "uptin_wait" {
+				if _, waiting := importMigrationWaitDelay(got.Cause, time.Now()); !waiting {
+					t.Fatal("migration wait lost")
+				}
+			}
+			if mode == "token_rotation" {
+				access, err := s.cipher.Seal("synthetic_old_access", tokenAAD(owner, row.sellerID, "access"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET access_token_ciphertext=$2,access_token_expires_at=now()+interval '30 minutes' WHERE id=$1::uuid`, store, access); err != nil {
+					t.Fatal(err)
+				}
+				next, err := s.readCopyBatchIdentity(ctx, owner, selection)
+				if err != nil || next.State != copyBatchResolved || next.AccessHash == got.AccessHash || next.MarketsHash != got.MarketsHash {
+					t.Fatalf("stable identity after token refresh: %+v %v", next, err)
+				}
+			}
+		})
+	}
+}

@@ -17,7 +17,7 @@
 | 生产后端 | 固定 revision `f0b67f4f60c0a197073cebc5d689bd9dc29d5736`；部署及 T+120 运行观察通过，生产迁移 0034–0036 已应用。认证态业务 API 仍有 NOT_RUN 项；不因健康检查通过而声称业务全验收 |
 | 生产 Schema / 图片 | 0038–0041 已进入代码主线，但本台账没有其生产 applied 证据；不得执行或推断已部署 |
 | 桌面客户端 | V1.0.0-beta.1 已完成可信签名构建，Tag `desktop-test-v1.0.0-beta.1` → `591051b9`；Release 仍 Draft + Pre-release，未公开发布。手动实机验收未闭环，OTA HOLD；不移动、不覆盖现有 Tag/制品 |
-| 商品复制 | WB-06A–D 主要代码切片已合并；#209 完成资产槽位编辑客户端及明确再次复制入口。WB-06E 真实联合验收、多选同批去重仍未完成；[#210](https://github.com/Fan6512/una-seller/pull/210) 为 Draft 开发候选（D3.2 V2 路线登记、轻量身份及冲突协议代码与行为测试，待精确 HEAD CI）；复制任务与图片 Worker 默认关闭 |
+| 商品复制 | WB-06A–D 主要代码切片已合并；#209 完成资产槽位编辑客户端及明确再次复制入口。WB-06E 真实联合验收、多选同批去重仍未完成；[#210](https://github.com/Fan6512/una-seller/pull/210) 为 Draft 开发候选（D3.2 V2 路线登记、轻量身份及冲突协议代码与行为测试；5c579417 CI 通过、独立复审提出 R1–R9，修复候选待新 HEAD CI）；复制任务与图片 Worker 默认关闭 |
 | 对象存储 | 通用 S3 适配器和隔离 MinIO 证据已具备；正式厂商/区域选择、追加区域测试及生产接入按负责人决定暂缓 |
 | 开放 PR | #179 AI-03、#181 订单详情、#156 发布自动化、#171 客户端验收文档仍为 Draft；#194 是冻结的旧路线，禁止合并。开放状态不代表当前执行优先级 |
 
@@ -27,8 +27,8 @@
 
 ### P0 · 商品复制闭环与客户端验收
 
-1. **WB-06E 单商品真实联合验收。** 在单独授权后，用真实授权来源做 GET-only 读取，在隔离 PG17/MinIO/Chromium 环境验收完整 Family 分段、成员变化重读、图片失败/缺失、断网/重启/取消、资产槽位编辑/重试、加入产品库时间及独立副本。保持 100 SKU 本地目标；20 SKU/2 站点只是首批验收样本，不是上限。正式存储厂商和生产桶不在本轮默认范围。
-2. **WB-06 多选同批去重。** 允许在单商品 E 真实验收前推进隔离开发；真实启用仍须通过 E 及批量联合验收；同一批次按可靠 Legacy parent / UP Family 身份去重，相似商品只提示、不自动合并。不得复活永久 canonical/alias 或旧 #194 路线。
+1. **WB-06E 真实联合验收（负责人 2026-12-09 批准后置至 D3.7/D3.8 隔离闭环及复审之后）。** 在单独授权后，用真实授权来源做 GET-only 读取，在隔离 PG17/MinIO/Chromium 环境验收完整 Family 分段、成员变化重读、图片失败/缺失、断网/重启/取消、资产槽位编辑/重试、加入产品库时间及独立副本。保持 100 SKU 本地目标；20 SKU/2 站点只是首批验收样本，不是上限。正式存储厂商和生产桶不在本轮默认范围。
+2. **WB-06 多选同批去重。** 负责人 2026-12-09 明确批准隔离开发优先、E 真实联合验收后置；D3.2–D3.8 顺序门禁不变，真实启用仍须通过 E 及独立发布审批；同一批次按可靠 Legacy parent / UP Family 身份去重，相似商品只提示、不自动合并。不得复活永久 canonical/alias 或旧 #194 路线。
 3. **V1.0 Windows 实机验收。** 手动安装现有签名 Beta，验证登录/店铺隔离、商品工作台、图片墙、SKU 保存、价格手动/自动切换、Ding、重启恢复、WebView2、IME、键盘及 100/125/150/200% DPI。原生 Tauri job 未执行时不得写成 PASS；不启动 OTA。
 4. **FIN-02A / FIN-02B / OPS-05 认证态联合验收。** 用正式用户会话读取真实订单、预计净回款和运营汇总；未知利润继续显示待核实/—，实际结算不由预计值推断。
 
@@ -125,7 +125,7 @@
 | WB-03 | 多语言编辑、图片墙、变体 SKU/成本/收益 | 已合并待验收 | DS-06A/B/C 已合并；待真实商品验证属性组合、SKU 图片/成本/库存/目标净回款保存及 100 SKU 端到端 | [#203](https://github.com/Fan6512/una-seller/pull/203) · [#205](https://github.com/Fan6512/una-seller/pull/205) · [#207](https://github.com/Fan6512/una-seller/pull/207) |
 | WB-04 | 同款整理组模型、采购信息与成员生命周期 | 已合并待验收 | API 与桌面工作区已合并，Nginx 路由已修复；待合法会话列表、创建/添加/转出/冲突/历史保留实测 | [#161](https://github.com/Fan6512/una-seller/pull/161) · [#182](https://github.com/Fan6512/una-seller/pull/182) |
 | WB-05 | 账户级定价、阶梯利润率、汇率及目标净回款 | 已合并待验收 | 计算引擎已合并/部署；待 GUI 核对商品/SKU 手动目标、恢复自动及全局设置只影响采集箱 | [#160](https://github.com/Fan6512/una-seller/pull/160) · [#168](https://github.com/Fan6512/una-seller/pull/168) |
-| WB-06 | 跨 seller_id 一次性复制到独立账号级 OwnProduct | 开发中 | A–D 单商品代码切片已合并；E 单商品真实联合验收未完成；D3 多选同批去重在 [#210](https://github.com/Fan6512/una-seller/pull/210) 隔离开发。生产复制/图片 Worker 仍关闭 | [#199](https://github.com/Fan6512/una-seller/pull/199) · [#204](https://github.com/Fan6512/una-seller/pull/204) · [#206](https://github.com/Fan6512/una-seller/pull/206) · [#208](https://github.com/Fan6512/una-seller/pull/208) · [#209](https://github.com/Fan6512/una-seller/pull/209) |
+| WB-06 | 跨 seller_id 一次性复制到独立账号级 OwnProduct | 开发中 | A–D 单商品代码切片已合并；E 真实联合验收后置且未完成；D3 多选同批去重在 [#210](https://github.com/Fan6512/una-seller/pull/210) 隔离开发。生产复制/图片 Worker 仍关闭 | [#199](https://github.com/Fan6512/una-seller/pull/199) · [#204](https://github.com/Fan6512/una-seller/pull/204) · [#206](https://github.com/Fan6512/una-seller/pull/206) · [#208](https://github.com/Fan6512/una-seller/pull/208) · [#209](https://github.com/Fan6512/una-seller/pull/209) |
 | IMG-01 | Mercado Libre 官方图片上传与 Picture ID 管理 | 暂缓 / 依赖阻塞 | 等 CBT-02 可销售商品、合法素材、正式存储决策及单独官方写入授权 | — |
 | IMG-01A | 图片资产模型、不可变版本、用户隔离与引用管理 | 已合并待验收 | #197 最小模型与隔离 PG17 验收通过；0038 未有生产 applied 证据 | [#197](https://github.com/Fan6512/una-seller/pull/197) |
 | IMG-01B | 通用 S3 私有存储适配器与短期签名读取 | 已合并待验收 | 适配器/MinIO 隔离验证通过；正式厂商/区域选择和生产接入按负责人决定暂缓 | [#197](https://github.com/Fan6512/una-seller/pull/197) |
