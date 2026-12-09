@@ -1,0 +1,730 @@
+package meli
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	wb06D33Owner    = "11111111-1111-4111-8111-111111111111"
+	wb06D33Merchant = "987650"
+)
+
+type wb06D33Selection struct {
+	Scope    ListingScope
+	Child    string
+	Item     string
+	Parent   string
+	UP       string
+	SiteUP   string
+	FamilyID string
+}
+
+type wb06D33Sample struct {
+	Owner    string
+	Merchant string
+	Markets  []Marketplace
+	Rows     []wb06D33Selection
+	Fixtures map[string]json.RawMessage
+	SKUs     int
+	Sites    int
+}
+
+type wb06D33Metrics struct {
+	Calls int
+	Bytes int64
+	ByPath map[string]int
+}
+
+func (m *wb06D33Metrics) record(path string, raw []byte) {
+	m.Calls++
+	m.Bytes += int64(len(raw))
+	if m.ByPath == nil {
+		m.ByPath = make(map[string]int)
+	}
+	switch {
+	case strings.Contains(path, "/description?"):
+		m.ByPath["description"]++
+	case strings.Contains(path, "/mapping"):
+		m.ByPath["mapping"]++
+	case strings.Contains(path, "/user-products-families/"):
+		m.ByPath["family"]++
+	case strings.HasPrefix(path, "/user-products/"):
+		m.ByPath["user_product"]++
+	case strings.HasPrefix(path, "/items/"):
+		m.ByPath["legacy_mapping"]++
+	case strings.HasSuffix(path, "/migration_live_listing"):
+		m.ByPath["migration"]++
+	case strings.Contains(path, "/marketplace/items/"):
+		m.ByPath["marketplace_item"]++
+	default:
+		m.ByPath["other"]++
+	}
+}
+
+func wb06D33BuildSample(tb testing.TB, skuCount, siteCount, maxRows, familyNumber, skuBase int) wb06D33Sample {
+	tb.Helper()
+	sites := []string{"MLM", "MLB", "MCO", "MLC", "MLU"}
+	children := []string{"987654", "987655", "987656", "987657", "987658"}
+	if skuCount < 1 || skuCount > 100 || siteCount < 1 || siteCount > len(sites) {
+		tb.Fatalf("invalid D3.3 fixture dimensions: sku=%d sites=%d", skuCount, siteCount)
+	}
+	if maxRows <= 0 || maxRows > maxCopyBatchSelections {
+		maxRows = maxCopyBatchSelections
+	}
+	familyID := fmt.Sprint(familyNumber)
+	sample := wb06D33Sample{
+		Owner: wb06D33Owner, Merchant: wb06D33Merchant,
+		Fixtures: make(map[string]json.RawMessage), SKUs: skuCount, Sites: siteCount,
+	}
+	for siteIndex := 0; siteIndex < siteCount; siteIndex++ {
+		sample.Markets = append(sample.Markets, Marketplace{
+			UserID: json.Number(children[siteIndex]), SiteID: sites[siteIndex], LogisticType: "remote",
+		})
+	}
+	put := func(path string, value any) {
+		tb.Helper()
+		raw, err := json.Marshal(value)
+		if err != nil {
+			tb.Fatalf("marshal fixture %s: %v", path, err)
+		}
+		sample.Fixtures[path] = raw
+	}
+	members := make([]string, 0, skuCount)
+	for skuIndex := 0; skuIndex < skuCount; skuIndex++ {
+		suffix := fmt.Sprintf("%06d", skuBase+skuIndex+1)
+		upID := "U" + suffix
+		parentID := "CBT" + suffix
+		members = append(members, upID)
+		links := make([]importLink, 0, siteCount)
+		for siteIndex := 0; siteIndex < siteCount; siteIndex++ {
+			site, child := sites[siteIndex], children[siteIndex]
+			itemID := site + suffix
+			siteUPID := site + "U" + suffix
+			siteFamilyID := fmt.Sprint(700 + siteIndex)
+			link := importLink{
+				Item: itemID, Site: site, Logistic: "remote", Seller: json.Number(child),
+				Siteless: upID, UP: siteUPID, Parent: parentID,
+				ParentSeller: json.Number(wb06D33Merchant), ParentUP: expectedCBTParentUPID(upID),
+			}
+			links = append(links, link)
+			local := ImportSourceItem{
+				ID: itemID, Site: site, Seller: json.Number(child), Logistic: "remote",
+				Global: parentID, UP: siteUPID, Siteless: upID,
+				Family: json.Number(familyID), SiteFamily: json.Number(siteFamilyID),
+				Status: "active", Title: "Synthetic product " + suffix, Category: "CBT123",
+				Permalink: "https://example.invalid/" + itemID,
+				Pictures: json.RawMessage("[]"), Attributes: json.RawMessage("[]"),
+				Variations: json.RawMessage("[]"), Price: json.RawMessage("1000"),
+				Currency: json.RawMessage("\"USD\""), SKU: json.RawMessage("\"SKU-" + suffix + "\""),
+			}
+			put("/marketplace/items/"+itemID+"?include_attributes=all", local)
+			put("/user-products/"+siteUPID, struct {
+				ID     string      "json:\"id\""
+				Seller json.Number "json:\"user_id\""
+				Family json.Number "json:\"family_id\""
+			}{siteUPID, json.Number(child), json.Number(siteFamilyID)})
+			description := "Synthetic description " + parentID + " " + site
+			put("/marketplace/items/"+parentID+"/description?logistic_type=remote&site_id="+site, ImportSourceDescription{Plain: &description})
+			if len(sample.Rows) < maxRows {
+				sample.Rows = append(sample.Rows, wb06D33Selection{
+					Scope: ListingScope{Site: site, Logistic: "remote"}, Child: child,
+					Item: itemID, Parent: parentID, UP: upID, SiteUP: siteUPID, FamilyID: familyID,
+				})
+			}
+		}
+		parent := ImportSourceItem{
+			ID: parentID, Site: "CBT", Seller: json.Number(wb06D33Merchant),
+			UP: expectedCBTParentUPID(upID), Siteless: upID, Family: json.Number(familyID),
+			Status: "active", Category: "CBT123", Markets: links,
+			Pictures: json.RawMessage("[]"), Attributes: json.RawMessage("[]"),
+		}
+		put("/marketplace/items/"+parentID+"?include_attributes=all", parent)
+		put("/user-products/"+upID, ImportSourceUP{
+			ID: upID, Seller: json.Number(wb06D33Merchant), Family: json.Number(familyID),
+			Category: "CBT123", Pictures: json.RawMessage("[]"), Attributes: json.RawMessage("[]"),
+		})
+		put("/marketplace/user-products/"+upID+"/mapping", []importUPMapping{{
+			Item: parentID, Owner: json.Number(wb06D33Merchant), Site: "CBT",
+			Siteless: upID, Links: links,
+		}})
+	}
+	put("/sites/CBT/user-products-families/"+familyID, importSegmentFamily{
+		ID: json.Number(familyID), Seller: json.Number(wb06D33Merchant), Members: members,
+	})
+	return sample
+}
+
+func wb06D33Getter(fixtures map[string]json.RawMessage, metrics *wb06D33Metrics) importGetter {
+	return func(path string, target any) error {
+		raw, ok := fixtures[path]
+		if !ok {
+			return fmt.Errorf("D3.3 fixture missing GET %s", path)
+		}
+		metrics.record(path, raw)
+		return json.Unmarshal(raw, target)
+	}
+}
+
+func wb06D33ReadAll(tb testing.TB, sample wb06D33Sample, metrics *wb06D33Metrics) {
+	tb.Helper()
+	for _, row := range sample.Rows {
+		_, err := readImportSource(sample.Owner, sample.Merchant, sample.Markets, row.Scope, row.Child, row.Item,
+			wb06D33Getter(sample.Fixtures, metrics))
+		if err != nil {
+			tb.Fatalf("full read %s: %v", row.Item, err)
+		}
+	}
+}
+
+func wb06D33IdentityThenFull(tb testing.TB, sample wb06D33Sample, metrics *wb06D33Metrics) {
+	tb.Helper()
+	var first *importIdentityCandidate
+	for _, row := range sample.Rows {
+		candidate, err := readImportIdentityCandidate(sample.Owner, sample.Merchant, sample.Markets, row.Scope, row.Child, row.Item,
+			wb06D33Getter(sample.Fixtures, metrics))
+		if err != nil {
+			tb.Fatalf("identity read %s: %v", row.Item, err)
+		}
+		if !validCopyBatchIdentity(sample.Owner, sample.Merchant, candidate) {
+			tb.Fatalf("identity candidate invalid for %s", row.Item)
+		}
+		if first == nil {
+			copy := candidate
+			first = &copy
+		} else if candidate.Key != first.Key || !slices.Equal(candidate.Members, first.Members) {
+			tb.Fatalf("same Family produced inconsistent identity for %s", row.Item)
+		}
+	}
+	if len(sample.Rows) == 0 {
+		tb.Fatal("sample has no selections")
+	}
+	row := sample.Rows[0]
+	source, err := readImportSource(sample.Owner, sample.Merchant, sample.Markets, row.Scope, row.Child, row.Item,
+		wb06D33Getter(sample.Fixtures, metrics))
+	if err != nil {
+		tb.Fatalf("complete Family read: %v", err)
+	}
+	if first == nil || source.Key != first.Key || len(source.Variants) != sample.SKUs {
+		tb.Fatalf("complete read disagrees with identity plan: key=%+v variants=%d", source.Key, len(source.Variants))
+	}
+}
+
+type wb06D33ReadCache struct {
+	entries map[string]json.RawMessage
+	Hits    int
+	Misses  int
+}
+
+func wb06D33CacheScope(owner, merchant string, accessHash, marketsHash [32]byte, apiVersion string) string {
+	return fmt.Sprintf("%s|%s|%x|%x|%s", owner, merchant, accessHash, marketsHash, apiVersion)
+}
+
+// Test-only cache prototype. It is not used by production code. Callers must
+// bypass selected identity anchors; only successful exact GET coordinates are reusable.
+func (c *wb06D33ReadCache) getter(scope string, fetch importGetter, bypass func(string) bool) importGetter {
+	if c.entries == nil {
+		c.entries = make(map[string]json.RawMessage)
+	}
+	return func(path string, target any) error {
+		key := scope + "|GET|" + path
+		if bypass == nil || !bypass(path) {
+			if raw, ok := c.entries[key]; ok {
+				c.Hits++
+				return json.Unmarshal(raw, target)
+			}
+		}
+		var raw json.RawMessage
+		if err := fetch(path, &raw); err != nil {
+			return err
+		}
+		c.Misses++
+		if bypass == nil || !bypass(path) {
+			c.entries[key] = append(json.RawMessage(nil), raw...)
+		}
+		return json.Unmarshal(raw, target)
+	}
+}
+
+func wb06D33FreshAnchor(row wb06D33Selection) func(string) bool {
+	fresh := map[string]bool{
+		"/marketplace/items/" + row.Item + "?include_attributes=all": true,
+		"/marketplace/items/" + row.Parent + "?include_attributes=all": true,
+		"/user-products/" + row.UP: true,
+		"/sites/CBT/user-products-families/" + row.FamilyID: true,
+		"/marketplace/user-products/" + row.UP + "/mapping": true,
+		"/user-products/" + row.SiteUP: true,
+	}
+	return func(path string) bool { return fresh[path] || strings.HasSuffix(path, "/migration_live_listing") }
+}
+
+func wb06D33RunSegmentedRead(tb testing.TB, sample wb06D33Sample) (ImportSource, wb06D33Metrics, int, [][]byte, []byte, int64) {
+	tb.Helper()
+	if len(sample.Rows) == 0 {
+		tb.Fatal("sample has no selections")
+	}
+	row := sample.Rows[0]
+	p := importSelectedCheckpoint{
+		Version: importSegmentVersion, Owner: sample.Owner, Store: "33333333-3333-4333-8333-333333333333",
+		Merchant: sample.Merchant, Child: row.Child, Item: row.Item, Scope: row.Scope,
+		Started: time.Now().Add(-time.Minute), Expires: time.Now().Add(time.Hour),
+		AccessHash: sha256.Sum256([]byte("synthetic-access-snapshot")),
+		MarketsHash: sha256.Sum256([]byte("synthetic-market-snapshot")),
+	}
+	var metrics wb06D33Metrics
+	fresh := wb06D33Getter(sample.Fixtures, &metrics)
+	anchor := func(path string, target any) error {
+		return fresh(path, target)
+	}
+	var snapshots [][]byte
+	var source ImportSource
+	segments := 0
+	var checkpointWriteBytes int64
+	for segments < 100 {
+		if len(p.Reads) != 0 {
+			if err := p.verifyAnchors(anchor); err != nil {
+				tb.Fatalf("segment %d anchor verification: %v", segments+1, err)
+			}
+		}
+		cursor := 0
+		segments++
+		got, err := readImportSource(sample.Owner, sample.Merchant, sample.Markets, row.Scope, row.Child, row.Item,
+			p.getter(fresh, &cursor))
+		if errors.Is(err, ErrImportSourceBudgetExceeded) {
+			encoded, encodeErr := p.encode()
+			if encodeErr != nil {
+				tb.Fatalf("segment %d checkpoint encode: %v", segments, encodeErr)
+			}
+			snapshots = append(snapshots, append([]byte(nil), encoded...))
+			checkpointWriteBytes += int64(len(encoded))
+			var restored importSelectedCheckpoint
+			if err := json.Unmarshal(encoded, &restored); err != nil {
+				tb.Fatalf("segment %d checkpoint restore: %v", segments, err)
+			}
+			p = restored
+			continue
+		}
+		if err != nil {
+			tb.Fatalf("segment %d full read: %v", segments, err)
+		}
+		if cursor != len(p.Reads) {
+			tb.Fatalf("segment %d replay cursor=%d records=%d", segments, cursor, len(p.Reads))
+		}
+		if err := p.verifyAnchors(anchor); err != nil {
+			tb.Fatalf("final anchor verification: %v", err)
+		}
+		source = got
+		final, err := p.encode()
+		if err != nil {
+			tb.Fatalf("final checkpoint size: %v", err)
+		}
+		return source, metrics, segments, snapshots, final, checkpointWriteBytes
+	}
+	tb.Fatal("segmented read exceeded 100 passes")
+	return ImportSource{}, metrics, segments, snapshots, nil, checkpointWriteBytes
+}
+
+func TestWB06D33ReadCostSameFamily(t *testing.T) {
+	sample := wb06D33BuildSample(t, 10, 5, 100, 500, 0)
+	var baseline wb06D33Metrics
+	wb06D33ReadAll(t, sample, &baseline)
+	fullCalls := 1 + 3*sample.SKUs + 3*sample.SKUs*sample.Sites
+	wantBaseline := len(sample.Rows) * fullCalls
+	if baseline.Calls != wantBaseline {
+		t.Fatalf("baseline GETs=%d want=%d (rows=%d full-read=%d)", baseline.Calls, wantBaseline, len(sample.Rows), fullCalls)
+	}
+	var staged wb06D33Metrics
+	wb06D33IdentityThenFull(t, sample, &staged)
+	wantStaged := len(sample.Rows)*6 + fullCalls
+	if staged.Calls != wantStaged {
+		t.Fatalf("identity + one complete read GETs=%d want=%d", staged.Calls, wantStaged)
+	}
+	if staged.Calls >= baseline.Calls {
+		t.Fatalf("same-Family pre-grouping did not reduce GETs: staged=%d baseline=%d", staged.Calls, baseline.Calls)
+	}
+	t.Logf("synthetic same-Family sample: rows=%d SKUs=%d sites=%d baseline_GET=%d staged_GET=%d reduction=%.2f%% baseline_bytes=%d staged_bytes=%d",
+		len(sample.Rows), sample.SKUs, sample.Sites, baseline.Calls, staged.Calls,
+		100*(1-float64(staged.Calls)/float64(baseline.Calls)), baseline.Bytes, staged.Bytes)
+}
+
+func TestWB06D33DistinctFamilyOverheadIsMeasured(t *testing.T) {
+	const families = 10
+	var sample wb06D33Sample
+	for i := 0; i < families; i++ {
+		one := wb06D33BuildSample(t, 1, 1, 1, 500+i, i*100)
+		if i == 0 {
+			sample = one
+			continue
+		}
+		for path, raw := range one.Fixtures {
+			sample.Fixtures[path] = raw
+		}
+		sample.Rows = append(sample.Rows, one.Rows...)
+	}
+	var baseline wb06D33Metrics
+	wb06D33ReadAll(t, sample, &baseline)
+	var staged wb06D33Metrics
+	for _, row := range sample.Rows {
+		candidate, err := readImportIdentityCandidate(sample.Owner, sample.Merchant, sample.Markets, row.Scope, row.Child, row.Item,
+			wb06D33Getter(sample.Fixtures, &staged))
+		if err != nil {
+			t.Fatal(err)
+		}
+		source, err := readImportSource(sample.Owner, sample.Merchant, sample.Markets, row.Scope, row.Child, row.Item,
+			wb06D33Getter(sample.Fixtures, &staged))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if candidate.Key != source.Key {
+			t.Fatalf("family %d identity/full key mismatch", i)
+		}
+	}
+	if baseline.Calls != families*7 || staged.Calls != families*13 {
+		t.Fatalf("distinct-family GETs baseline=%d staged=%d; want %d and %d", baseline.Calls, staged.Calls, families*7, families*13)
+	}
+	t.Logf("synthetic distinct-Family sample: families=%d baseline_GET=%d identity_plus_full_GET=%d overhead=%.2f%%",
+		families, baseline.Calls, staged.Calls, 100*(float64(staged.Calls)/float64(baseline.Calls)-1))
+}
+
+func TestWB06D33CheckpointSegmentCapacity(t *testing.T) {
+	sample := wb06D33BuildSample(t, 100, 5, 100, 500, 0)
+	source, metrics, segments, snapshots, final, writeBytes := wb06D33RunSegmentedRead(t, sample)
+	reads := 0
+	for _, variant := range source.Variants {
+		reads += len(variant.Aliases)
+	}
+	if len(source.Variants) != 100 || reads != 500 {
+		t.Fatalf("incomplete Family: variants=%d aliases=%d", len(source.Variants), reads)
+	}
+	if segments != 10 || len(snapshots) != 9 {
+		t.Fatalf("segments=%d checkpoints=%d; want 10 and 9", segments, len(snapshots))
+	}
+	var checkpoint importSelectedCheckpoint
+	if err := json.Unmarshal(final, &checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	if len(checkpoint.Reads) != 1801 || len(checkpoint.Reads) > importSegmentReads || len(final) > importSegmentBytes {
+		t.Fatalf("checkpoint records=%d bytes=%d", len(checkpoint.Reads), len(final))
+	}
+	if metrics.Calls != 1841 {
+		t.Fatalf("actual GETs including fresh anchors=%d want=1841", metrics.Calls)
+	}
+	t.Logf("synthetic 100-SKU x 5-site Family: segments=%d source_GET=1801 anchor_GET=40 total_GET=%d checkpoint_records=%d final_checkpoint_bytes=%d intermediate_checkpoint_write_bytes=%d response_bytes=%d",
+		segments, metrics.Calls-40, metrics.Calls, len(checkpoint.Reads), len(final), writeBytes, metrics.Bytes)
+}
+
+func TestWB06D33CheckpointLimitsFailClosed(t *testing.T) {
+	p := importSelectedCheckpoint{Version: importSegmentVersion}
+	for i := 0; i < importSegmentReads; i++ {
+		p.Reads = append(p.Reads, importSegmentRead{Path: fmt.Sprintf("/probe/%d", i), Body: json.RawMessage("{}")})
+	}
+	cursor := 0
+	get := p.getter(func(string, any) error { return errors.New("unexpected fresh read") }, &cursor)
+	var raw json.RawMessage
+	if err := get("/overflow", &raw); !errors.Is(err, ErrImportCheckpointLimit) {
+		t.Fatalf("read-count limit error=%v", err)
+	}
+	tooLarge := importSelectedCheckpoint{Version: importSegmentVersion, Reads: []importSegmentRead{{
+		Path: "/probe/large", Body: json.RawMessage("\"" + strings.Repeat("x", importSegmentBytes) + "\""),
+	}}}
+	if _, err := tooLarge.encode(); !errors.Is(err, ErrImportCheckpointLimit) {
+		t.Fatalf("encoded checkpoint limit error=%v", err)
+	}
+}
+
+func TestWB06D33ReadCacheScopeAndErrorRules(t *testing.T) {
+	accessA, marketsA := sha256.Sum256([]byte("access-a")), sha256.Sum256([]byte("markets-a"))
+	scopeA := wb06D33CacheScope(wb06D33Owner, wb06D33Merchant, accessA, marketsA, "v2")
+	var cache wb06D33ReadCache
+	var calls int
+	fetch := func(path string, target any) error {
+		calls++
+		return json.Unmarshal(json.RawMessage("{\"id\":\"U1\"}"), target)
+	}
+	for i := 0; i < 2; i++ {
+		var got map[string]string
+		if err := cache.getter(scopeA, fetch, nil)("/user-products/U1", &got); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 1 || cache.Hits != 1 {
+		t.Fatalf("same-scope cache calls=%d hits=%d", calls, cache.Hits)
+	}
+	scopeB := wb06D33CacheScope("22222222-2222-4222-8222-222222222222", wb06D33Merchant, accessA, marketsA, "v2")
+	scopeC := wb06D33CacheScope(wb06D33Owner, wb06D33Merchant, sha256.Sum256([]byte("access-b")), marketsA, "v2")
+	scopeD := wb06D33CacheScope(wb06D33Owner, wb06D33Merchant, accessA, sha256.Sum256([]byte("markets-b")), "v2")
+	scopeE := wb06D33CacheScope(wb06D33Owner, wb06D33Merchant, accessA, marketsA, "v3")
+	for _, scope := range []string{scopeB, scopeC, scopeD, scopeE} {
+		var got map[string]string
+		if err := cache.getter(scope, fetch, nil)("/user-products/U1", &got); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 5 {
+		t.Fatalf("cache crossed owner/token/markets/API-version boundary: calls=%d", calls)
+	}
+	var failedCache wb06D33ReadCache
+	attempts := 0
+	flaky := func(string, any) error {
+		attempts++
+		if attempts == 1 {
+			return ErrListingTransport
+		}
+		return nil
+	}
+	var got map[string]string
+	if err := failedCache.getter(scopeA, flaky, nil)("/probe", &got); !errors.Is(err, ErrListingTransport) {
+		t.Fatalf("first error=%v", err)
+	}
+	if err := failedCache.getter(scopeA, flaky, nil)("/probe", &got); err != nil {
+		t.Fatalf("second fetch after error: %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("error response was cached: attempts=%d", attempts)
+	}
+}
+
+func TestWB06D33MigrationErrorClassificationMatrix(t *testing.T) {
+	now := time.Now()
+	path := "/marketplace/items/CBT90/migration_live_listing"
+	cases := []struct {
+		name string
+		code int
+		body string
+		wait bool
+	}{
+		{"exact UPTIN pending", http.StatusBadRequest, "{\"message\":\"The item variations are not migrated yet\"}", true},
+		{"other 400", http.StatusBadRequest, "{\"message\":\"Other bad request\"}", false},
+		{"unauthorized", http.StatusUnauthorized, "{\"message\":\"Unauthorized\"}", false},
+		{"not found", http.StatusNotFound, "{\"message\":\"Not found\"}", false},
+		{"rate limited", http.StatusTooManyRequests, "{\"message\":\"Rate limited\"}", false},
+		{"server error", http.StatusServiceUnavailable, "{\"message\":\"Unavailable\"}", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := classifyImportMigrationWait(path, tc.code, []byte(tc.body), "120", now)
+			_, wait := importMigrationWaitDelay(err, now)
+			if wait != tc.wait {
+				t.Fatalf("wait=%v want=%v err=%v", wait, tc.wait, err)
+			}
+		})
+	}
+}
+
+func TestWB06D33CooldownIsProcessLocal(t *testing.T) {
+	var first, second importSourceRequestGate
+	first.interval, second.interval = time.Nanosecond, time.Nanosecond
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := first.acquire(ctx); err != nil {
+		t.Fatal(err)
+	}
+	first.release(http.StatusTooManyRequests, "30")
+	started := time.Now()
+	if err := second.acquire(ctx); err != nil {
+		t.Fatal(err)
+	}
+	elapsed := time.Since(started)
+	second.release(http.StatusOK, "")
+	if elapsed > 100*time.Millisecond {
+		t.Fatalf("independent Service gate unexpectedly shared cooldown: %s", elapsed)
+	}
+	t.Logf("two independent Service gates: second gate proceeded after %s while first retained 30s Retry-After; cross-instance coordination remains unproven", elapsed)
+}
+
+func BenchmarkWB06D33ReadCost(b *testing.B) {
+	for _, skus := range []int{1, 10, 20, 50, 100} {
+		for _, sites := range []int{1, 3, 5} {
+			sample := wb06D33BuildSample(b, skus, sites, 100, 500, 0)
+			fullCalls := 1 + 3*skus + 3*skus*sites
+			b.Run(fmt.Sprintf("sku=%d/sites=%d/full-per-selection", skus, sites), func(b *testing.B) {
+				b.ReportAllocs()
+				var totalGETs int64
+				var totalBytes int64
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					var metrics wb06D33Metrics
+					wb06D33ReadAll(b, sample, &metrics)
+					totalGETs += int64(metrics.Calls)
+					totalBytes += metrics.Bytes
+				}
+				b.ReportMetric(float64(totalGETs)/float64(b.N), "GET/op")
+				b.ReportMetric(float64(totalBytes)/float64(b.N), "response-B/op")
+			})
+			b.Run(fmt.Sprintf("sku=%d/sites=%d/identity-plus-one-full", skus, sites), func(b *testing.B) {
+				b.ReportAllocs()
+				var totalGETs int64
+				var totalBytes int64
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					var metrics wb06D33Metrics
+					wb06D33IdentityThenFull(b, sample, &metrics)
+					totalGETs += int64(metrics.Calls)
+					totalBytes += metrics.Bytes
+				}
+				b.ReportMetric(float64(totalGETs)/float64(b.N), "GET/op")
+				b.ReportMetric(float64(totalBytes)/float64(b.N), "response-B/op")
+			})
+			b.Run(fmt.Sprintf("sku=%d/sites=%d/cache-prototype", skus, sites), func(b *testing.B) {
+				b.ReportAllocs()
+				var totalGETs int64
+				var totalBytes int64
+				var totalHits int64
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					var metrics wb06D33Metrics
+					var cache wb06D33ReadCache
+					accessHash := sha256.Sum256([]byte("synthetic-access-snapshot"))
+					marketsHash := sha256.Sum256([]byte("synthetic-market-snapshot"))
+					scope := wb06D33CacheScope(sample.Owner, sample.Merchant, accessHash, marketsHash, "v2")
+					for _, row := range sample.Rows {
+						get := cache.getter(scope, wb06D33Getter(sample.Fixtures, &metrics), wb06D33FreshAnchor(row))
+						_, err := readImportSource(sample.Owner, sample.Merchant, sample.Markets, row.Scope, row.Child, row.Item, get)
+						if err != nil {
+							b.Fatalf("cached full read %s: %v", row.Item, err)
+						}
+					}
+					totalGETs += int64(metrics.Calls)
+					totalBytes += metrics.Bytes
+					totalHits += int64(cache.Hits)
+				}
+				b.ReportMetric(float64(totalGETs)/float64(b.N), "GET/op")
+				b.ReportMetric(float64(totalBytes)/float64(b.N), "response-B/op")
+				b.ReportMetric(float64(totalHits)/float64(b.N), "cache-hit/op")
+			})
+			_ = fullCalls
+		}
+	}
+}
+
+func BenchmarkWB06D33GateContention(b *testing.B) {
+	for _, largeRequests := range []int{10, 50} {
+		b.Run(fmt.Sprintf("large-task-requests=%d", largeRequests), func(b *testing.B) {
+			waitNanos := make([]int64, 0, b.N)
+			for i := 0; i < b.N; i++ {
+				gate := importSourceRequestGate{interval: time.Microsecond}
+				start := make(chan struct{})
+				done := make(chan struct{}, 2)
+				var smallWait int64
+				go func() {
+					<-start
+					for n := 0; n < largeRequests; n++ {
+						if gate.acquire(context.Background()) != nil {
+							b.Error("large task gate acquire failed")
+							break
+						}
+						gate.release(http.StatusOK, "")
+					}
+					done <- struct{}{}
+				}()
+				go func() {
+					<-start
+					at := time.Now()
+					if gate.acquire(context.Background()) != nil {
+						b.Error("small task gate acquire failed")
+					} else {
+						smallWait = time.Since(at).Nanoseconds()
+						gate.release(http.StatusOK, "")
+					}
+					done <- struct{}{}
+				}()
+				close(start)
+				<-done
+				<-done
+				waitNanos = append(waitNanos, smallWait)
+			}
+			slices.Sort(waitNanos)
+			if len(waitNanos) != 0 {
+				p50 := waitNanos[(len(waitNanos)-1)*50/100]
+				p95 := waitNanos[(len(waitNanos)-1)*95/100]
+				b.ReportMetric(float64(p50), "small-p50-ns/op")
+				b.ReportMetric(float64(p95), "small-p95-ns/op")
+			}
+		})
+	}
+}
+
+func TestWB06D33PostgresCheckpointStorageCost(t *testing.T) {
+	_, db, _, _ := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	var version int
+	if err := db.QueryRow(ctx, "SHOW server_version_num").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version < 170000 || version >= 180000 {
+		t.Skipf("D3.3 WAL sample requires PostgreSQL 17; got server_version_num=%d", version)
+	}
+	sample := wb06D33BuildSample(t, 100, 5, 100, 500, 0)
+	_, _, _, snapshots, final, _ := wb06D33RunSegmentedRead(t, sample)
+	if len(snapshots) == 0 || len(final) == 0 {
+		t.Fatal("100 SKU sample did not produce checkpoint evidence")
+	}
+	table := fmt.Sprintf("wb06d33_checkpoint_%d", time.Now().UnixNano())
+	qualified := "app." + table
+	if _, err := db.Exec(ctx, "CREATE TABLE "+qualified+" (id text PRIMARY KEY, body bytea NOT NULL)"); err != nil {
+		t.Skipf("isolated PG17 role cannot create probe table: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.Exec(context.Background(), "DROP TABLE IF EXISTS "+qualified); err != nil {
+			t.Errorf("drop D3.3 probe table: %v", err)
+		}
+	})
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	var totalWAL int64
+	for i, snapshot := range snapshots {
+		var before, after string
+		if err := tx.QueryRow(ctx, "SELECT pg_current_wal_lsn()::text").Scan(&before); err != nil {
+			t.Skipf("PG17 WAL LSN observation unavailable: %v", err)
+		}
+		if i == 0 {
+			_, err = tx.Exec(ctx, "INSERT INTO "+qualified+" (id,body) VALUES ('checkpoint',$1)", snapshot)
+		} else {
+			_, err = tx.Exec(ctx, "UPDATE "+qualified+" SET body=$1 WHERE id='checkpoint'", snapshot)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.QueryRow(ctx, "SELECT pg_current_wal_lsn()::text").Scan(&after); err != nil {
+			t.Skipf("PG17 WAL LSN observation unavailable after write: %v", err)
+		}
+		var delta int64
+		if err := tx.QueryRow(ctx, "SELECT pg_wal_lsn_diff($1::pg_lsn,$2::pg_lsn)::bigint", after, before).Scan(&delta); err != nil {
+			t.Skipf("PG17 WAL difference unavailable: %v", err)
+		}
+		totalWAL += delta
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var plainBytes, storedBytes, relationBytes, totalRelationBytes, toastBytes int64
+	err = db.QueryRow(ctx, fmt.Sprintf(
+		"SELECT octet_length(body)::bigint, pg_column_size(body)::bigint FROM %s WHERE id='checkpoint'", qualified,
+	)).Scan(&plainBytes, &storedBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.QueryRow(ctx, "SELECT pg_relation_size(c.oid), pg_total_relation_size(c.oid), COALESCE(pg_relation_size(NULLIF(c.reltoastrelid,0)),0) FROM pg_class c WHERE c.oid=$1::regclass", qualified).Scan(
+		&relationBytes, &totalRelationBytes, &toastBytes,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var allocated runtime.MemStats
+	runtime.ReadMemStats(&allocated)
+	t.Logf("PG17 checkpoint WAL sample: snapshots=%d final_encoded_bytes=%d stored_column_bytes=%d table_bytes=%d total_relation_bytes=%d toast_bytes=%d update_WAL_bytes=%d heap_alloc_after=%d",
+		len(snapshots), plainBytes, storedBytes, relationBytes, totalRelationBytes, toastBytes, totalWAL, allocated.HeapAlloc)
+}
