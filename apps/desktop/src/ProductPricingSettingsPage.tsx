@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Button, Input, Select } from "./ui";
 import {
   getProductPricingSettings,
   saveProductPricingSettings,
@@ -44,6 +45,7 @@ export default function ProductPricingSettingsPage() {
   const [settings, setSettings] = useState<ProductPricingSettings | null>(null);
   const [draft, setDraft] = useState<Draft>(blankDraft);
   const [loading, setLoading] = useState(true);
+  const [readAttempt, setReadAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -51,6 +53,7 @@ export default function ProductPricingSettingsPage() {
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
+    setError("");
     void getProductPricingSettings(controller.signal).then(result => {
       if (controller.signal.aborted) return;
       setSettings(result);
@@ -61,7 +64,7 @@ export default function ProductPricingSettingsPage() {
       if (!controller.signal.aborted) setLoading(false);
     });
     return () => controller.abort();
-  }, []);
+  }, [readAttempt]);
 
   const updateTier = (index: number, patch: Partial<TierDraft>) => {
     setDraft(current => ({
@@ -149,26 +152,27 @@ export default function ProductPricingSettingsPage() {
       <div className="product-pricing-card-heading">
         <div><h2>账户级定价规则</h2><p>已转入产品箱的商品保留原有价格快照。</p></div>
       </div>
-      {loading ? <p className="account-help">正在读取商品定价设置…</p> : <>
+      {loading ? <p className="account-help" role="status">正在读取商品定价设置…</p> : !settings ?
+        <div className="product-pricing-empty"><Button variant="outline" onClick={() => { setLoading(true); setReadAttempt(attempt => attempt + 1); }}>重新读取</Button></div> : <>
         <div className="product-pricing-settings-grid">
           <label className="account-field">
             默认单包裹费（CNY）
-            <input inputMode="decimal" value={draft.package_fee_cny}
+            <Input inputMode="decimal" value={draft.package_fee_cny}
               onChange={event => setDraft(current => ({ ...current, package_fee_cny: event.target.value }))}
               placeholder="没有打包费请填 0" disabled={saving} />
           </label>
           <label className="account-field">
             汇率方式
-            <select value={draft.fx_mode} disabled={saving}
+            <Select value={draft.fx_mode} disabled={saving}
               onChange={event => setDraft(current => ({ ...current, fx_mode: event.target.value as Draft["fx_mode"] }))}>
               <option value="auto">自动获取当天汇率</option>
               <option value="manual">手动填写汇率</option>
-            </select>
+            </Select>
             <small>汇率单位：CNY / USD。</small>
           </label>
           {draft.fx_mode === "manual" && <label className="account-field">
             手动汇率（1 USD = ? CNY）
-            <input inputMode="decimal" value={draft.manual_fx_rate}
+            <Input inputMode="decimal" value={draft.manual_fx_rate}
               onChange={event => setDraft(current => ({ ...current, manual_fx_rate: event.target.value }))}
               placeholder="例如 6.85" disabled={saving} />
           </label>}
@@ -185,36 +189,36 @@ export default function ProductPricingSettingsPage() {
         </div>
         <div className="product-pricing-tier-heading">
           <div><h3>阶梯利润率</h3><p>按采购价匹配；下限包含、上限不包含，最后一档可不设上限。</p></div>
-          <button type="button" onClick={addTier} disabled={saving}>＋ 添加档位</button>
+          <Button variant="outline" onClick={addTier} disabled={saving}>＋ 添加档位</Button>
         </div>
         {!draft.tiers.length ? <div className="product-pricing-empty">尚未设置利润率档位。添加第一档并从 ¥0 开始。</div>
           : <div className="product-pricing-tier-list">
             {draft.tiers.map((tier, index) => <div className="product-pricing-tier" key={index}>
               <label className="account-field">
                 <span>第 {index + 1} 档 · 下限（CNY）</span>
-                <input inputMode="decimal" value={tier.min_purchase_cny}
+                <Input inputMode="decimal" value={tier.min_purchase_cny}
                   onChange={event => updateTier(index, { min_purchase_cny: event.target.value })} disabled={saving} />
               </label>
               <label className="account-field">
                 <span>上限（CNY）</span>
-                <input inputMode="decimal" value={tier.max_purchase_cny}
+                <Input inputMode="decimal" value={tier.max_purchase_cny}
                   onChange={event => updateTier(index, { max_purchase_cny: event.target.value })} disabled={saving}
                   placeholder={index === draft.tiers.length - 1 ? "留空 = 无上限" : "必填"} />
               </label>
               <label className="account-field">
                 <span>利润率（%）</span>
-                <input inputMode="decimal" value={tier.profit_rate_percent}
+                <Input inputMode="decimal" value={tier.profit_rate_percent}
                   onChange={event => updateTier(index, { profit_rate_percent: event.target.value })} disabled={saving}
                   placeholder="例如 25" />
               </label>
-              <button type="button" className="product-pricing-remove-tier"
-                onClick={() => removeTier(index)} disabled={saving}>删除</button>
+              <Button variant="destructive" className="product-pricing-remove-tier" aria-label={`删除第 ${index + 1} 档`}
+                onClick={() => removeTier(index)} disabled={saving}>删除</Button>
             </div>)}
           </div>}
         <div className="product-pricing-actions">
-          <button type="button" className="product-pricing-save" onClick={() => void save()} disabled={saving || !settings}>
+          <Button className="product-pricing-save" onClick={() => void save()} disabled={!settings} loading={saving}>
             {saving ? "保存中…" : "保存设置"}
-          </button>
+          </Button>
         </div>
       </>}
     </section>
