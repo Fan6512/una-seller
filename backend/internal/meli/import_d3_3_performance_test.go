@@ -474,12 +474,12 @@ func TestWB06D33ReadCacheScopeAndErrorRules(t *testing.T) {
 	}
 	var failedCache wb06D33ReadCache
 	attempts := 0
-	flaky := func(string, any) error {
+	flaky := func(_ string, target any) error {
 		attempts++
 		if attempts == 1 {
 			return ErrListingTransport
 		}
-		return nil
+		return json.Unmarshal(json.RawMessage("{\\"id\\":\\"U1\\"}"), target)
 	}
 	var got map[string]string
 	if err := failedCache.getter(scopeA, flaky, nil)("/probe", &got); !errors.Is(err, ErrListingTransport) {
