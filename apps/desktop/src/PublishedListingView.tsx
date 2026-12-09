@@ -1,4 +1,5 @@
 import Icon from "./Icon";
+import { ProductImage } from "./ProductImage";
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { publishedCardImageFallbackUrl, publishedCardImageUrl, securePictureUrl } from "./publishedImageSource";
 import { expandedRowEnd, galleryColumns } from "./publishedGalleryLayout";
@@ -113,8 +114,7 @@ function SkuGallery({ members }: { members: Listing[] }) {
           <small>库存 {row.stock ?? "未获取"}</small></div>
         <div className="published-photo-scroll">
           {row.pictures.length ? row.pictures.map((pic, index) => <div className="published-photo-item" key={row.key + ":" + index}>
-            <img src={pictureURL(pic)} alt={row.name + " 图片 " + (index + 1)}
-              referrerPolicy="no-referrer" loading="lazy" />
+            <ProductImage src={pictureURL(pic)} alt={row.name + " 图片 " + (index + 1)} />
             <span>{index === 0 ? "主图" : "图片 " + (index + 1)}</span>
           </div>) : <div className="published-no-photo">平台未返回图片</div>}
         </div>
@@ -141,13 +141,8 @@ function Detail({ group, selected, site, logistic, store, familyMode, onDirtyCha
 }
 
 function CardImage({ url, fallbackUrl, className = "" }: { url?: string; fallbackUrl?: string; className?: string }) {
-  const [failedSource, setFailedSource] = useState("");
-  useEffect(() => setFailedSource(""), [url, fallbackUrl]);
-  const source = url && url !== failedSource ? url
-    : fallbackUrl && fallbackUrl !== failedSource ? fallbackUrl : undefined;
   return <span className={"published-card-image " + className}>
-    {source ? <img src={source} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"
-      onError={() => setFailedSource(source)}/> : <span>暂无图片</span>}
+    <ProductImage src={url} fallbackSrc={fallbackUrl} alt="" />
   </span>;
 }
 
