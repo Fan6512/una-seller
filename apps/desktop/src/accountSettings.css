@@ -60,8 +60,8 @@
   font-weight: 400;
 }
 
-.account-form input:focus,
-.account-form select:focus {
+.account-form input:focus-visible,
+.account-form select:focus-visible {
   outline: 2px solid var(--ui-focus);
   border-color: var(--ui-focus);
 }
