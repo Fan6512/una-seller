@@ -765,6 +765,7 @@ func BenchmarkWB06D33GateContention(b *testing.B) {
 					gate := importSourceRequestGate{interval: interval}
 					start := make(chan struct{})
 					longAcquired := make(chan struct{})
+					smallAttempting := make(chan struct{})
 					done := make(chan struct{}, 2)
 					var smallWait int64
 					var largeElapsed int64
@@ -777,8 +778,9 @@ func BenchmarkWB06D33GateContention(b *testing.B) {
 							return
 						}
 						close(longAcquired)
-						// Let the short request enter the gate wait queue while the
-						// large task owns its first in-flight request slot.
+						// The short goroutine signals immediately before acquire.
+						// Keep the first request slot held briefly so it can queue.
+						<-smallAttempting
 						time.Sleep(5 * time.Millisecond)
 						gate.release(http.StatusOK, "")
 						for n := 1; n < largeRequests; n++ {
@@ -793,6 +795,7 @@ func BenchmarkWB06D33GateContention(b *testing.B) {
 					}()
 					go func() {
 						<-longAcquired
+						close(smallAttempting)
 						at := time.Now()
 						if gate.acquire(context.Background()) != nil {
 							b.Error("small task gate acquire failed")
