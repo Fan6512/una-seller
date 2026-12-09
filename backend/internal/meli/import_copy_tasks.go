@@ -261,7 +261,12 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 	defer cancel()
 	state, code, delay, failures := "needs_review", "source_review", time.Duration(0), c.Failures+1
 	var remote ListingPlatformError
+	migrationDelay, migrationWaiting := importMigrationWaitDelay(cause, time.Now())
 	switch {
+	case migrationWaiting:
+		// Discard the old source evidence: migration can change selected
+		// membership. The durable task due time owns the bounded wait.
+		state, code, delay, next = "retry_wait", "uptin_migrating", migrationDelay, nil
 	case errors.Is(cause, errCopyPersistReview):
 		state, code = "needs_review", "persistence_review"
 	case errors.Is(cause, errCopyPersistRetry):
@@ -286,6 +291,9 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 	}
 	if failures >= maxCopyFailures && state == "retry_wait" {
 		state, code = "needs_review", "retry_exhausted"
+		if migrationWaiting {
+			code = "uptin_migration_retry_exhausted"
+		}
 	}
 	if state == "needs_review" {
 		next = nil

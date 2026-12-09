@@ -3,12 +3,56 @@ package meli
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
 )
 
 var ErrImportMigrationPending = errors.New("legacy import migration evidence requires review")
+
+// Only the documented UPTIN HTTP 400 message is a timed migration wait.
+// The raw response is neither retained nor surfaced to the user.
+type importMigrationWaitError struct {
+	until time.Time
+}
+
+func (e *importMigrationWaitError) Error() string { return "legacy import migration in progress" }
+
+func isImportMigrationPath(path string) bool {
+	const prefix, suffix = "/marketplace/items/", "/migration_live_listing"
+	if !strings.HasPrefix(path, prefix) || !strings.HasSuffix(path, suffix) {
+		return false
+	}
+	id := strings.TrimSuffix(strings.TrimPrefix(path, prefix), suffix)
+	return strings.HasPrefix(id, "CBT") && listingID.MatchString(id)
+}
+
+func classifyImportMigrationWait(path string, status int, body []byte, retryAfter string, now time.Time) error {
+	if status != http.StatusBadRequest || !isImportMigrationPath(path) {
+		return nil
+	}
+	var response struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(body, &response) != nil || response.Message != "The item variations are not migrated yet" {
+		return nil
+	}
+	until := now.Add(time.Minute)
+	if remote := importSourceRetryDeadline(retryAfter, now); remote.After(until) {
+		until = remote
+	}
+	return &importMigrationWaitError{until: until}
+}
+
+func importMigrationWaitDelay(err error, now time.Time) (time.Duration, bool) {
+	var pending *importMigrationWaitError
+	if !errors.As(err, &pending) || pending == nil {
+		return 0, false
+	}
+	return max(time.Minute, pending.until.Sub(now)), true
+}
+
 
 type ImportMigratedVariant struct {
 	Variation json.Number `json:"variation_id"`

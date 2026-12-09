@@ -401,6 +401,17 @@ func (s *Service) listingGET(ctx context.Context, token, path string, target any
 				s.listingWorkerRequests.cooldown(timing.retryAfter)
 			}
 		}
+		// UPTIN migration pending is a narrow source-specific 400, not a
+		// generic retryable platform response. Do not retain the remote body.
+		if resp.StatusCode == http.StatusBadRequest && isImportMigrationPath(path) {
+			const maxMigrationErrorBody = 16 << 10
+			data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxMigrationErrorBody+1))
+			if readErr == nil && len(data) <= maxMigrationErrorBody {
+				if pending := classifyImportMigrationWait(path, resp.StatusCode, data, resp.Header.Get("Retry-After"), time.Now()); pending != nil {
+					return resp.StatusCode, pending
+				}
+			}
+		}
 		// CBT Billing can wrap its own upstream 429 in HTTP 400. Recognize
 		// only the observed endpoint-specific marker, never expose the body.
 		if resp.StatusCode == http.StatusBadRequest && strings.HasPrefix(path, "/billing/integration/group/ML/order/details?") {
