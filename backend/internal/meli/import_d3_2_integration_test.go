@@ -66,7 +66,7 @@ func wb06D32Reads(t *testing.T, fixtures map[string]string, paths ...string) []i
 }
 
 func TestWB06D32UPTINWaitPersistence(t *testing.T) {
-	for _, mode := range []string{"completes", "exhausted", "other_400", "long_wait", "aged_task", "expired_reclaim", "rate_limited_after_wait"} {
+	for _, mode := range []string{"completes", "deadline_after_wait", "other_400", "long_wait", "aged_task", "expired_reclaim", "rate_limited_after_wait", "transient_after_wait"} {
 		t.Run(mode, func(t *testing.T) {
 			s, db, owner, store := setupRefreshTest(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -122,6 +122,9 @@ func TestWB06D32UPTINWaitPersistence(t *testing.T) {
 						w.Header().Set("Retry-After", "120")
 						w.WriteHeader(http.StatusTooManyRequests)
 						return
+					} else if mode == "transient_after_wait" {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
 					} else {
 						w.Header().Set("Retry-After", "5")
 					}
@@ -169,6 +172,14 @@ func TestWB06D32UPTINWaitPersistence(t *testing.T) {
 			if _, err := db.Exec(ctx, `UPDATE app.meli_copy_tasks SET checkpoint=$2 WHERE id=$1::uuid`, task.ID, old); err != nil {
 				t.Fatal(err)
 			}
+			// Existing genuine failures survive normal migration polling.
+			initialFailures := 0
+			if mode == "completes" {
+				initialFailures = 2
+				if _, err := db.Exec(ctx, "UPDATE app.meli_copy_tasks SET failures=$2 WHERE id=$1::uuid", task.ID, initialFailures); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if mode == "aged_task" || mode == "rate_limited_after_wait" {
 				age := "23 hours 59 minutes"
 				if mode == "rate_limited_after_wait" {
@@ -184,7 +195,7 @@ func TestWB06D32UPTINWaitPersistence(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for attempt := 1; attempt <= maxCopyFailures; attempt++ {
+			for attempt := 1; attempt <= 8; attempt++ {
 				var beforeStep time.Time
 				if err := db.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&beforeStep); err != nil {
 					t.Fatal(err)
@@ -192,19 +203,25 @@ func TestWB06D32UPTINWaitPersistence(t *testing.T) {
 				worked, cause := s.runCopyTaskStep(ctx)
 				_, waiting := importMigrationWaitDelay(cause, time.Now())
 				var remote ListingPlatformError
-				wantMigrationWait := mode != "other_400" && !(mode == "rate_limited_after_wait" && attempt == 2)
 				wantRateLimit := mode == "rate_limited_after_wait" && attempt == 2
+				wantTransient := mode == "transient_after_wait" && attempt > 1
+				wantMigrationWait := mode != "other_400" && !wantRateLimit && !wantTransient
 				if !worked || waiting != wantMigrationWait ||
 					(mode == "other_400" && (!errors.As(cause, &remote) || int(remote) != 400)) ||
-					(wantRateLimit && (!errors.As(cause, &remote) || int(remote) != http.StatusTooManyRequests)) {
+					(wantRateLimit && (!errors.As(cause, &remote) || int(remote) != http.StatusTooManyRequests)) ||
+					(wantTransient && (!errors.As(cause, &remote) || int(remote) != http.StatusServiceUnavailable)) {
 					t.Fatalf("attempt %d: worked=%t cause=%v", attempt, worked, cause)
 				}
 				var state, code string
 				var failures, attempts, products int
 				var cleared, released, finished, deferred bool
 				minimum := 60
-				if attempt == 1 && mode != "rate_limited_after_wait" {
-					minimum = 120
+				if wantMigrationWait {
+					// Independent expected schedule, not the implementation helper.
+					minimum = []int{60, 120, 240, 480, 900, 1800, 1800, 1800}[attempt-1]
+					if attempt == 1 && mode != "rate_limited_after_wait" {
+						minimum = 120
+					}
 				}
 				if err := db.QueryRow(ctx, `SELECT state,error_code,failures,attempts,checkpoint IS NULL,
  lease_token IS NULL AND lease_until IS NULL,finished_at IS NOT NULL,
@@ -214,19 +231,20 @@ func TestWB06D32UPTINWaitPersistence(t *testing.T) {
 					t.Fatal(err)
 				}
 				wantState, wantCode := "retry_wait", "uptin_migrating"
-				wantFailures := attempt
-				if mode == "rate_limited_after_wait" && attempt == 2 {
-					wantState, wantCode, wantFailures = "needs_review", "uptin_migration_deadline", 1
-				}
-				if mode == "other_400" {
-					wantState, wantCode = "needs_review", "source_review"
-				} else if mode == "long_wait" || mode == "aged_task" {
+				wantFailures := initialFailures
+				if wantTransient {
+					wantFailures += attempt - 1
+					if wantFailures == maxCopyFailures {
+						wantState, wantCode = "needs_review", "retry_exhausted"
+					}
+				} else if mode == "other_400" {
+					wantState, wantCode, wantFailures = "needs_review", "source_review", 1
+				} else if mode == "long_wait" || mode == "aged_task" || wantRateLimit ||
+					(mode == "deadline_after_wait" && attempt == 8) {
 					wantState, wantCode = "needs_review", "uptin_migration_deadline"
-				} else if attempt == maxCopyFailures {
-					wantState, wantCode = "needs_review", "uptin_migration_retry_exhausted"
 				}
 				if state != wantState || code != wantCode || failures != wantFailures || attempts != attempt ||
-					!cleared || !released || finished != (wantState == "needs_review") ||
+					(!wantTransient || wantState == "needs_review") && !cleared || !released || finished != (wantState == "needs_review") ||
 					(wantState == "retry_wait" && !deferred) || products != 0 || legacyReads.Load() != 0 {
 					t.Fatalf("attempt=%d state=%s code=%s failures=%d attempts=%d clear=%t release=%t finished=%t deferred=%t products=%d legacy=%d",
 						attempt, state, code, failures, attempts, cleared, released, finished, deferred, products, legacyReads.Load())
@@ -249,13 +267,18 @@ func TestWB06D32UPTINWaitPersistence(t *testing.T) {
 					}
 					var expired bool
 					if err := db.QueryRow(ctx, `SELECT state='needs_review' AND error_code='uptin_migration_deadline'
- AND checkpoint IS NULL AND lease_token IS NULL AND lease_until IS NULL AND finished_at IS NOT NULL AND attempts=1
+ AND checkpoint IS NULL AND lease_token IS NULL AND lease_until IS NULL AND finished_at IS NOT NULL AND attempts=1 AND failures=0
  FROM app.meli_copy_tasks WHERE id=$1::uuid`, task.ID).Scan(&expired); err != nil || !expired {
 						t.Fatalf("expired wait did not close: %t %v", expired, err)
 					}
 					return
 				}
-				if mode == "completes" {
+				if mode == "deadline_after_wait" && attempt == 7 {
+					if _, err := db.Exec(ctx, "UPDATE app.meli_copy_tasks SET created_at=clock_timestamp()-interval '23 hours 59 minutes' WHERE id=$1::uuid", task.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if mode == "completes" && attempt == 7 {
 					completed.Store(true)
 					if worked, err := s.runCopyTaskStep(ctx); !worked || err != nil {
 						t.Fatalf("completed migration did not recover: %t %v", worked, err)
@@ -264,7 +287,7 @@ func TestWB06D32UPTINWaitPersistence(t *testing.T) {
 					if err := db.QueryRow(ctx, `SELECT count(*),COALESCE(max(jsonb_array_length(p.listing_fields->'variants')),0),
  (SELECT count(*) FROM app.meli_import_identities WHERE owner_user_id=$2::uuid)
  FROM app.meli_copy_tasks t JOIN app.own_products p ON p.id=t.product_id AND p.owner_user_id=t.owner_user_id
- WHERE t.id=$1::uuid AND t.state='completed' AND t.checkpoint IS NULL`, task.ID, owner).Scan(&count, &variants, &identities); err != nil || count != 1 || variants != 2 || identities != 0 || legacyReads.Load() != 0 {
+ WHERE t.id=$1::uuid AND t.state='completed' AND t.checkpoint IS NULL AND t.failures=2 AND t.attempts=8`, task.ID, owner).Scan(&count, &variants, &identities); err != nil || count != 1 || variants != 2 || identities != 0 || legacyReads.Load() != 0 {
 						t.Fatalf("migration recovery count=%d variants=%d identities=%d legacy=%d err=%v", count, variants, identities, legacyReads.Load(), err)
 					}
 					before = calls.Load()

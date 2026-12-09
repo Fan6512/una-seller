@@ -251,8 +251,8 @@ func validCopyBatchMappings(c importIdentityCandidate) bool {
 			}
 			seenRoot[root] = true
 		}
-		for _, alias := range m.Aliases {
-			if !slices.Contains(m.Roots, alias.Root) || !listingID.MatchString(alias.Item) || len(alias.Site) != 3 ||
+		for i, alias := range m.Aliases {
+			if (i > 0 && compareIdentityAlias(m.Aliases[i-1], alias) >= 0) || !slices.Contains(m.Roots, alias.Root) || !listingID.MatchString(alias.Item) || len(alias.Site) != 3 ||
 				alias.Site == "CBT" || !strings.HasPrefix(alias.Item, alias.Site) || seenAlias[alias.Item] {
 				return false
 			}

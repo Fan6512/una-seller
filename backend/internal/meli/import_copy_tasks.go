@@ -25,7 +25,7 @@ type copyTask struct {
 	ErrorCode                                      string
 	Scope                                          ListingScope
 	Checkpoint                                     []byte
-	Failures                                       int
+	Failures, Attempts                             int
 }
 
 type copyTaskResult struct {
@@ -118,7 +118,7 @@ func (s *Service) claimCopyTask(ctx context.Context) (copyTask, error) {
 	var state string
 	// A crashed or DB-unreachable worker cannot record its failure. Charge
 	// the expired lease once on reclaim; the fifth failure closes the task
-	// without making another provider request. Normal 429/segment releases
+	// without making another provider request. Normal UPTIN/429/segment releases
 	// are retry_wait, not expired leases, and do not consume this budget.
 	err := s.db.QueryRow(ctx, `WITH candidate AS (
  SELECT id,state='running' AS expired,
@@ -140,7 +140,7 @@ func (s *Service) claimCopyTask(ctx context.Context) (copyTask, error) {
  updated_at=clock_timestamp()
  FROM candidate c WHERE t.id=c.id
  RETURNING t.id::text,t.owner_user_id::text,t.store_id::text,t.merchant_id,t.child_seller_id,t.item_id,
- COALESCE(t.lease_token::text,''),t.site_id,t.logistic_type,t.checkpoint,t.failures,t.error_code,t.state`, maxCopyFailures).Scan(&c.ID, &c.Owner, &c.Store, &c.Merchant, &c.Child, &c.Item, &c.Lease, &c.Scope.Site, &c.Scope.Logistic, &c.Checkpoint, &c.Failures, &c.ErrorCode, &state)
+ COALESCE(t.lease_token::text,''),t.site_id,t.logistic_type,t.checkpoint,t.failures,t.attempts,t.error_code,t.state`, maxCopyFailures).Scan(&c.ID, &c.Owner, &c.Store, &c.Merchant, &c.Child, &c.Item, &c.Lease, &c.Scope.Site, &c.Scope.Logistic, &c.Checkpoint, &c.Failures, &c.Attempts, &c.ErrorCode, &state)
 	if err == nil && state == "needs_review" {
 		return copyTask{}, pgx.ErrNoRows
 	}
@@ -268,7 +268,7 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 	case migrationWaiting:
 		// Discard the old source evidence: migration can change selected
 		// membership. The durable task due time owns the bounded wait.
-		state, code, delay, next = "retry_wait", "uptin_migrating", migrationDelay, nil
+		state, code, delay, next, failures = "retry_wait", "uptin_migrating", max(migrationDelay, importMigrationPollBackoff(c.Attempts)), nil, c.Failures
 		if delay > importMigrationLifetime {
 			state, code, delay = "needs_review", "uptin_migration_deadline", 0
 		}
@@ -296,9 +296,6 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 	}
 	if failures >= maxCopyFailures && state == "retry_wait" {
 		state, code = "needs_review", "retry_exhausted"
-		if migrationWaiting {
-			code = "uptin_migration_retry_exhausted"
-		}
 	}
 	if state == "needs_review" {
 		next = nil
