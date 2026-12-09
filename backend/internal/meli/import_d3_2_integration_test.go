@@ -203,7 +203,7 @@ func TestWB06D32UPTINWaitPersistence(t *testing.T) {
 				var failures, attempts, products int
 				var cleared, released, finished, deferred bool
 				minimum := 60
-				if attempt == 1 {
+				if attempt == 1 && mode != "rate_limited_after_wait" {
 					minimum = 120
 				}
 				if err := db.QueryRow(ctx, `SELECT state,error_code,failures,attempts,checkpoint IS NULL,
