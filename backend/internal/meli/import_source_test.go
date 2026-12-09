@@ -37,6 +37,29 @@ func TestImportSourceLegacyCrossSiteIdentity(t *testing.T) {
 		a.Aliases[0].DescriptionEvidence.Translated == nil || *a.Aliases[0].DescriptionEvidence.Translated != "Portuguese" {
 		t.Fatal("lost site-specific descriptions")
 	}
+	// Compare selected-source identity with the complete reader without
+	// reading any descriptions or sibling aliases.
+	for _, tc := range []struct {
+		scope ListingScope
+		child string
+		item  string
+	}{
+		{ListingScope{"MLM", "remote"}, "201", "MLM11"},
+		{ListingScope{"MLB", "remote"}, "202", "MLB12"},
+	} {
+		calls := 0
+		light := func(path string, target any) error {
+			calls++
+			if strings.Contains(path, "/description?") {
+				t.Fatal("identity probe fetched description")
+			}
+			return get(path, target)
+		}
+		got, err := readImportIdentityCandidate("owner", "100", importTestMarkets(), tc.scope, tc.child, tc.item, light)
+		if err != nil || got.Key != a.Key || !reflect.DeepEqual(got.Variations, []string{"10"}) || calls != 4 {
+			t.Fatalf("Legacy identity probe: %+v err=%v calls=%d", got, err, calls)
+		}
+	}
 	// Both directions must agree when the parent explicitly lists aliases.
 	parentPath, mappingPath := "/marketplace/items/CBT1?include_attributes=all", "/items/CBT1/marketplace_items"
 	for _, path := range []string{parentPath, mappingPath} {
@@ -94,6 +117,29 @@ func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 		len(a.Variants[0].Parents) != 1 || a.Variants[0].Parents[0].ID != "CBT1" || !a.RequiresLegacyReconciliation {
 		t.Fatalf("UP family not stable across entry points: %+v", a)
 	}
+	for _, tc := range []struct {
+		scope ListingScope
+		child string
+		item  string
+	}{
+		{ListingScope{"MLM", "remote"}, "201", "MLM11"},
+		{ListingScope{"MLB", "remote"}, "202", "MLB12"},
+		{ListingScope{"MLM", "remote"}, "201", "MLM21"},
+	} {
+		calls := 0
+		light := func(path string, target any) error {
+			calls++
+			if strings.Contains(path, "/description?") {
+				t.Fatal("identity probe fetched description")
+			}
+			return get(path, target)
+		}
+		got, err := readImportIdentityCandidate("owner", "100", importTestMarkets(), tc.scope, tc.child, tc.item, light)
+		if err != nil || got.Key != a.Key || !reflect.DeepEqual(got.Members, []string{"U1", "U2"}) || calls != 6 {
+			t.Fatalf("UP identity probe: %+v err=%v calls=%d", got, err, calls)
+		}
+	}
+
 	// Check both directions using the same selected Mexico entry. Brazil
 	// must not silently disappear even when the selected entry still exists.
 	parentPath, mappingPath := "/marketplace/items/CBT1?include_attributes=all", "/marketplace/user-products/U1/mapping"
@@ -129,6 +175,11 @@ func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 		historical.Migration.Variants[0].Variation.String() != "9007199254740993" || !reflect.DeepEqual(historical.Variants, a.Variants) {
 		t.Fatalf("historical entry did not resolve to canonical UP: %+v, %v", historical, err)
 	}
+	migratedCandidate, err := readImportIdentityCandidate("owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM90", get)
+	if err != nil || migratedCandidate.Key != a.Key || migratedCandidate.MigratedFrom != "CBT90" ||
+		!reflect.DeepEqual(migratedCandidate.Members, []string{"U1", "U2"}) {
+		t.Fatalf("historical identity probe did not converge: %+v %v", migratedCandidate, err)
+	}
 	for _, bad := range []string{
 		strings.Replace(complete, `"activation_completed":"2026-04-20T20:16:14Z"`, `"activation_completed":null`, 1),
 		strings.Replace(complete, `"migration_status":"completed"`, `"migration_status":"pending"`, 1),
@@ -139,6 +190,10 @@ func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 		fixtures[migrationPath] = bad
 		if got, err := read(ListingScope{"MLM", "remote"}, "201", "MLM90"); !errors.Is(err, ErrImportMigrationPending) || got.Key.ID != "" {
 			t.Fatalf("uncertain migration generated a candidate: %+v, %v", got, err)
+		}
+		got, err := readImportIdentityCandidate("owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM90", get)
+		if !errors.Is(err, ErrImportMigrationPending) || got.Key.ID != "" {
+			t.Fatalf("identity probe accepted uncertain migration: %+v %v", got, err)
 		}
 	}
 	fixtures[migrationPath] = complete
