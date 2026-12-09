@@ -399,5 +399,5 @@ Collector 的实际计算依据是独立保存且摘要校验的 `calculation.bi
 - 订单详情只保留 `OrderProfitCard` 内的一张 `ExpectedProfitPanel`。移除独立 `OrderActualProfitPanel`，避免重复的净额确认入口、打包成本编辑、刷新状态和利润展示；商品清单与利润卡置于左列，订单/官方物流/采购信息置于右列。
 - 唯一展示口径仍为**预计利润**：`billing_estimate` 与人工核实的 Seller Center 预计净回款保留各自来源和风险标识；未知、共享费用归属不明或证据失效时继续显示待核实，不把估算改名为实际结算或银行到账。
 - FIN-02B 的 `order-profit` API、`order_profit_confirmation` 字段、迁移及历史记录暂时保留为兼容边界；本次不删除、不迁移、不合并两种确认记录，也不通过 FIN-02A 自动推断 FIN-02B 确认。该旧接口的数据来源是 Seller Center 订单级总计，不构成银行到账证明。
-- 采购成本、`packing_cost_cny`、订单日固定汇率及现有利润算术不变。打包成本沿用当前固定/人工维护字段，不新增打包系统动态取值，不硬编码或推断全局成本金额。
+- FIN-02A 与 FIN-02B 保留各自净额证据校验、revision/CAS 和 API 合同，但 USD 利润、利润率与人民币精确利润统一经 `calculateProfitAmounts` 计算；不因来源不同而复制公式。新增同额、亏损和零打包成本的跨路径一致性测试。采购成本、`packing_cost_cny`、订单日固定汇率及现有舍入口径不变；不新增打包系统动态取值，不硬编码或推断全局成本金额。
 - 本次仅桌面 UI、回归测试与文档/台账调整；无数据库迁移、生产写入、后端部署、签名构建或 OTA。
