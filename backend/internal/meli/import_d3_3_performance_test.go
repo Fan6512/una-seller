@@ -998,30 +998,50 @@ func TestWB06D33FamilyDistributionCrossover(t *testing.T) {
 	cases := []struct {
 		rows     int
 		families int
+		skus     int
+		sites    int
 	}{
-		{1, 1},
-		{3, 1},
-		{3, 3},
-		{10, 1},
-		{10, 2},
-		{10, 5},
-		{10, 10},
+		// Earlier 20-SKU/5-site batch-distribution samples.
+		{1, 1, 20, 5},
+		{3, 1, 20, 5},
+		{3, 3, 20, 5},
+		{10, 1, 20, 5},
+		{10, 2, 20, 5},
+		{10, 5, 20, 5},
+		{10, 10, 20, 5},
+		// Single-selection overhead across small, typical and large Families.
+		{1, 1, 1, 1},
+		{1, 1, 1, 5},
+		{1, 1, 10, 5},
+		{1, 1, 100, 5},
+		// Two selected rows in the same Family.
+		{2, 1, 1, 5},
+		{2, 1, 10, 5},
+		{2, 1, 20, 5},
+		{2, 1, 100, 5},
+		// Two selected rows in distinct Families.
+		{2, 2, 1, 1},
+		{2, 2, 1, 5},
+		{2, 2, 10, 5},
+		{2, 2, 20, 5},
+		{2, 2, 100, 5},
 	}
-	const familySKUs, sites = 20, 5
-	fullGETsPerFamily := 1 + 3*familySKUs + 3*familySKUs*sites
 	for _, tc := range cases {
-		t.Run(fmt.Sprintf("rows=%d/families=%d", tc.rows, tc.families), func(t *testing.T) {
+		t.Run(fmt.Sprintf("rows=%d/families=%d/skus=%d/sites=%d", tc.rows, tc.families, tc.skus, tc.sites), func(t *testing.T) {
 			if tc.rows%tc.families != 0 {
-				t.Fatalf("rows=%d not divisible by family groups=%d", tc.rows, tc.families)
+				t.Fatalf("rows=%d not divisible by Family groups=%d", tc.rows, tc.families)
 			}
 			rowsPerFamily := tc.rows / tc.families
 			merged := wb06D33Sample{
 				Owner: wb06D33Owner, Merchant: wb06D33Merchant,
-				Fixtures: make(map[string]json.RawMessage), SKUs: familySKUs, Sites: sites,
+				Fixtures: make(map[string]json.RawMessage), SKUs: tc.skus, Sites: tc.sites,
 			}
 			groups := make([]wb06D33Sample, 0, tc.families)
 			for i := 0; i < tc.families; i++ {
-				group := wb06D33BuildSample(t, familySKUs, sites, rowsPerFamily, 500+i, i*100)
+				group := wb06D33BuildSample(t, tc.skus, tc.sites, rowsPerFamily, 500+i, i*100)
+				if len(group.Rows) != rowsPerFamily {
+					t.Fatalf("Family group %d generated %d rows; want %d", i, len(group.Rows), rowsPerFamily)
+				}
 				if i == 0 {
 					merged.Markets = group.Markets
 				}
@@ -1039,15 +1059,16 @@ func TestWB06D33FamilyDistributionCrossover(t *testing.T) {
 			for _, group := range groups {
 				wb06D33IdentityThenFull(t, group, &staged)
 			}
+			fullGETsPerFamily := 1 + 3*tc.skus + 3*tc.skus*tc.sites
 			wantBaseline := tc.rows * fullGETsPerFamily
 			wantStaged := tc.rows*6 + tc.families*fullGETsPerFamily
 			if baseline.Calls != wantBaseline || staged.Calls != wantStaged {
-				t.Fatalf("rows=%d families=%d GET baseline=%d staged=%d; want %d and %d",
-					tc.rows, tc.families, baseline.Calls, staged.Calls, wantBaseline, wantStaged)
+				t.Fatalf("rows=%d families=%d SKU=%d sites=%d GET baseline=%d staged=%d; want %d and %d",
+					tc.rows, tc.families, tc.skus, tc.sites, baseline.Calls, staged.Calls, wantBaseline, wantStaged)
 			}
 			delta := 100 * (float64(staged.Calls)/float64(baseline.Calls) - 1)
 			t.Logf("synthetic Family-distribution crossover: rows=%d families=%d rows_per_family=%d family_SKUs=%d sites=%d full_GET_per_family=%d baseline_GET=%d identity_plus_group_full_GET=%d delta=%.2f%% baseline_path_GET={%s} staged_path_GET={%s}",
-				tc.rows, tc.families, rowsPerFamily, familySKUs, sites, fullGETsPerFamily,
+				tc.rows, tc.families, rowsPerFamily, tc.skus, tc.sites, fullGETsPerFamily,
 				baseline.Calls, staged.Calls, delta, baseline.pathSummary(), staged.pathSummary())
 		})
 	}
