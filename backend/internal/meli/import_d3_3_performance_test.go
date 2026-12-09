@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"reflect"
 	"runtime"
 	"slices"
@@ -14,6 +15,31 @@ import (
 	"testing"
 	"time"
 )
+
+func wb06D33EvidenceOnly(t *testing.T) {
+	t.Helper()
+	if os.Getenv("WB06D33_FULL_MATRIX") != "1" {
+		t.Skip("D3.3 performance evidence runs once in the path-triggered verbose CI step")
+	}
+}
+
+func wb06D33RequirePostgres(t *testing.T) bool {
+	t.Helper()
+	required := os.Getenv("WB06D33_REQUIRE_PG") == "1"
+	if required && os.Getenv("TEST_DATABASE_URL") == "" {
+		t.Fatal("WB06D33_REQUIRE_PG=1 requires TEST_DATABASE_URL")
+	}
+	return required
+}
+
+func wb06D33SkipOrFailPostgres(t *testing.T, required bool, reason string) {
+	t.Helper()
+	if required {
+		t.Fatal(reason)
+	}
+	t.Skip(reason)
+}
+
 
 const (
 	wb06D33Owner    = "11111111-1111-4111-8111-111111111111"
@@ -410,7 +436,8 @@ func wb06D33RunSegmentedRead(tb testing.TB, sample wb06D33Sample) (ImportSource,
 	return ImportSource{}, metrics, segments, snapshots, nil, checkpointWriteBytes
 }
 
-func TestWB06D33ReadCostSameFamily(t *testing.T) {
+func TestWB06D33EvidenceReadCostSameFamily(t *testing.T) {
+	wb06D33EvidenceOnly(t)
 	sample := wb06D33BuildSample(t, 10, 5, 100, 500, 0)
 	var baseline wb06D33Metrics
 	wb06D33ReadAll(t, sample, &baseline)
@@ -433,7 +460,8 @@ func TestWB06D33ReadCostSameFamily(t *testing.T) {
 		100*(1-float64(staged.Calls)/float64(baseline.Calls)), baseline.Bytes, staged.Bytes, baseline.pathSummary(), staged.pathSummary())
 }
 
-func TestWB06D33DistinctFamilyOverheadIsMeasured(t *testing.T) {
+func TestWB06D33EvidenceDistinctFamilyOverhead(t *testing.T) {
+	wb06D33EvidenceOnly(t)
 	const families = 10
 	var sample wb06D33Sample
 	for i := 0; i < families; i++ {
@@ -525,7 +553,8 @@ func TestWB06D33LegacyAndMigratedReadCosts(t *testing.T) {
 	})
 }
 
-func TestWB06D33CheckpointSegmentCapacity(t *testing.T) {
+func TestWB06D33EvidenceCheckpointSegmentCapacity(t *testing.T) {
+	wb06D33EvidenceOnly(t)
 	for _, sites := range []int{3, 5} {
 		t.Run(fmt.Sprintf("sites=%d", sites), func(t *testing.T) {
 			sample := wb06D33BuildSample(t, 100, sites, 100, 500, 0)
@@ -755,7 +784,8 @@ func BenchmarkWB06D33ReadCost(b *testing.B) {
 	}
 }
 
-func TestWB06D33ReadCostMatrix(t *testing.T) {
+func TestWB06D33EvidenceReadCostMatrix(t *testing.T) {
+	wb06D33EvidenceOnly(t)
 	const repeats = 3
 	for _, skus := range []int{1, 10, 20, 50, 100} {
 		for _, sites := range []int{1, 3, 5} {
@@ -904,7 +934,8 @@ func wb06D33P95Index(n int) int {
 	return index
 }
 
-func TestWB06D33GateContentionMatrix(t *testing.T) {
+func TestWB06D33EvidenceGateContentionMatrix(t *testing.T) {
+	wb06D33EvidenceOnly(t)
 	for _, interval := range []time.Duration{25 * time.Millisecond, importSourceRequestInterval} {
 		for _, largeRequests := range []int{10, 50} {
 			t.Run(fmt.Sprintf("interval=%s/large-task-requests=%d", interval, largeRequests), func(t *testing.T) {
@@ -912,8 +943,23 @@ func TestWB06D33GateContentionMatrix(t *testing.T) {
 				if len(waitNanos) != 5 || len(largeNanos) != 5 {
 					t.Fatalf("gate samples short=%d large=%d; want 5", len(waitNanos), len(largeNanos))
 				}
+				minimumShortWait := int64(interval / 2)
+				maximumShortWait := int64(3*interval + 50*time.Millisecond)
+				minimumLargeDuration := int64(time.Duration(largeRequests-1) * interval * 3 / 4)
+				for sample, wait := range waitNanos {
+					if wait < minimumShortWait || wait > maximumShortWait {
+						t.Fatalf("short waiter sample %d=%s; want pacing wait in [%s,%s], indicating it queued ahead of the remaining long-task requests",
+							sample+1, time.Duration(wait), time.Duration(minimumShortWait), time.Duration(maximumShortWait))
+					}
+				}
+				for sample, elapsed := range largeNanos {
+					if elapsed < minimumLargeDuration {
+						t.Fatalf("large task sample %d=%s; want at least %s for %d paced requests",
+							sample+1, time.Duration(elapsed), time.Duration(minimumLargeDuration), largeRequests)
+					}
+				}
 				index := wb06D33P95Index(len(waitNanos))
-				t.Logf("long-task-first gate contention: interval=%s large_requests=%d samples=%d small_p50_ms=%.2f small_p95_ms=%.2f large_p50_ms=%.2f large_p95_ms=%.2f (five samples; p95 is the sample maximum, diagnostic only)",
+				t.Logf("long-task-first FIFO gate contention: interval=%s large_requests=%d samples=%d small_p50_ms=%.2f small_p95_ms=%.2f large_p50_ms=%.2f large_p95_ms=%.2f (five samples; p95 is the sample maximum, diagnostic only; each short wait must stay within three pacing intervals)",
 					interval, largeRequests, len(waitNanos),
 					float64(waitNanos[(len(waitNanos)-1)/2])/float64(time.Millisecond),
 					float64(waitNanos[index])/float64(time.Millisecond),
@@ -950,7 +996,9 @@ func wb06D33SQLState(err error) string {
 	return ""
 }
 
-func TestWB06D33PostgresCheckpointToastStorage(t *testing.T) {
+func TestWB06D33EvidencePostgresCheckpointToastStorage(t *testing.T) {
+	wb06D33EvidenceOnly(t)
+	requirePostgres := wb06D33RequirePostgres(t)
 	_, db, _, _ := setupRefreshTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
@@ -959,7 +1007,7 @@ func TestWB06D33PostgresCheckpointToastStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if version < 170000 || version >= 180000 {
-		t.Skipf("D3.3 TOAST sample requires PostgreSQL 17; got server_version_num=%d", version)
+		wb06D33SkipOrFailPostgres(t, requirePostgres, fmt.Sprintf("D3.3 TOAST sample requires PostgreSQL 17; got server_version_num=%d", version))
 	}
 	sample := wb06D33BuildSample(t, 100, 5, 100, 500, 0)
 	_, _, _, snapshots, _, _ := wb06D33RunSegmentedRead(t, sample)
@@ -975,7 +1023,7 @@ func TestWB06D33PostgresCheckpointToastStorage(t *testing.T) {
 	qualified := "pg_temp." + table
 	if _, err := conn.Exec(ctx, "CREATE TEMP TABLE "+table+" (id text PRIMARY KEY, body bytea NOT NULL)"); err != nil {
 		if wb06D33SQLState(err) == "42501" {
-			t.Skipf("TOAST probe requires TEMP privilege on the test database: %v", err)
+			wb06D33SkipOrFailPostgres(t, requirePostgres, fmt.Sprintf("TOAST probe requires TEMP privilege on the test database: %v", err))
 		}
 		t.Fatal(err)
 	}
@@ -1014,7 +1062,9 @@ func TestWB06D33PostgresCheckpointToastStorage(t *testing.T) {
 		len(snapshots), plainBytes, storedBytes, relationBytes, totalRelationBytes, toastBytes, allocated.HeapAlloc)
 }
 
-func TestWB06D33PostgresCheckpointWALCost(t *testing.T) {
+func TestWB06D33EvidencePostgresCheckpointWALCost(t *testing.T) {
+	wb06D33EvidenceOnly(t)
+	requirePostgres := wb06D33RequirePostgres(t)
 	_, db, _, _ := setupRefreshTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
@@ -1023,26 +1073,31 @@ func TestWB06D33PostgresCheckpointWALCost(t *testing.T) {
 		t.Fatal(err)
 	}
 	if version < 170000 || version >= 180000 {
-		t.Skipf("D3.3 WAL sample requires PostgreSQL 17; got server_version_num=%d", version)
+		wb06D33SkipOrFailPostgres(t, requirePostgres, fmt.Sprintf("D3.3 WAL sample requires PostgreSQL 17; got server_version_num=%d", version))
 	}
 	sample := wb06D33BuildSample(t, 100, 5, 100, 500, 0)
 	_, _, _, snapshots, _, _ := wb06D33RunSegmentedRead(t, sample)
 	if len(snapshots) == 0 {
 		t.Fatal("100 SKU sample did not produce checkpoint evidence")
 	}
+	conn, err := db.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
 	table := fmt.Sprintf("wb06d33_checkpoint_wal_%d", time.Now().UnixNano())
-	qualified := "app." + table
-	if _, err := db.Exec(ctx, "CREATE TABLE "+qualified+" (id text PRIMARY KEY, body bytea NOT NULL)"); err != nil {
+	qualified := "pg_temp." + table
+	if _, err := conn.Exec(ctx, "CREATE TEMP TABLE "+table+" (id text PRIMARY KEY, body bytea NOT NULL)"); err != nil {
 		if wb06D33SQLState(err) == "42501" {
-			t.Skipf("WAL probe skipped: test role lacks CREATE on app schema; TOAST probe is independent: %v", err)
+			wb06D33SkipOrFailPostgres(t, requirePostgres, fmt.Sprintf("WAL probe requires TEMP privilege on the test database: %v", err))
 		}
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		if _, err := db.Exec(context.Background(), "DROP TABLE IF EXISTS "+qualified); err != nil {
-			t.Errorf("drop D3.3 WAL probe: %v", err)
+	defer func() {
+		if _, err := conn.Exec(context.Background(), "DROP TABLE IF EXISTS "+qualified); err != nil {
+			t.Errorf("drop temporary D3.3 WAL probe: %v", err)
 		}
-	})
+	}()
 	var totalWAL int64
 	for i, snapshot := range snapshots {
 		statement := fmt.Sprintf("EXPLAIN (ANALYZE, WAL, FORMAT JSON) INSERT INTO %s (id,body) VALUES ('checkpoint',$1)", qualified)
@@ -1050,7 +1105,7 @@ func TestWB06D33PostgresCheckpointWALCost(t *testing.T) {
 			statement = fmt.Sprintf("EXPLAIN (ANALYZE, WAL, FORMAT JSON) UPDATE %s SET body=$1 WHERE id='checkpoint'", qualified)
 		}
 		var explainJSON []byte
-		if err := db.QueryRow(ctx, statement, snapshot).Scan(&explainJSON); err != nil {
+		if err := conn.QueryRow(ctx, statement, snapshot).Scan(&explainJSON); err != nil {
 			t.Fatalf("checkpoint write %d EXPLAIN WAL: %v", i+1, err)
 		}
 		var explain []map[string]any
@@ -1093,7 +1148,8 @@ func TestWB06D33CachedSourceEquivalence(t *testing.T) {
 	t.Logf("synthetic cached full-source equivalence: rows=%d full_GET=%d cached_GET=%d hits=%d misses=%d full_path_GET={%s} cached_path_GET={%s}", len(sample.Rows), baselineMetrics.Calls, cachedMetrics.Calls, cache.Hits, cache.Misses, baselineMetrics.pathSummary(), cachedMetrics.pathSummary())
 }
 
-func TestWB06D33RawSelectionMatrix(t *testing.T) {
+func TestWB06D33EvidenceRawSelectionMatrix(t *testing.T) {
+	wb06D33EvidenceOnly(t)
 	for _, count := range []int{1, 10, 20, 50, 100} {
 		t.Run(fmt.Sprintf("selections=%d", count), func(t *testing.T) {
 			sample := wb06D33BuildSample(t, 20, 5, count, 500, 0)
@@ -1108,7 +1164,8 @@ func TestWB06D33RawSelectionMatrix(t *testing.T) {
 	}
 }
 
-func TestWB06D33FamilyDistributionCrossover(t *testing.T) {
+func TestWB06D33EvidenceFamilyDistributionCrossover(t *testing.T) {
+	wb06D33EvidenceOnly(t)
 	cases := []struct {
 		rows     int
 		families int
@@ -1188,7 +1245,8 @@ func TestWB06D33FamilyDistributionCrossover(t *testing.T) {
 	}
 }
 
-func TestWB06D33MigrationPollCost(t *testing.T) {
+func TestWB06D33EvidenceMigrationPollCost(t *testing.T) {
+	wb06D33EvidenceOnly(t)
 	const migrationPath = "/marketplace/items/CBT90/migration_live_listing"
 	const pendingBody = "{\"message\":\"The item variations are not migrated yet\"}"
 	markets := []Marketplace{{UserID: json.Number("987654"), SiteID: "MLB", LogisticType: "remote"}}

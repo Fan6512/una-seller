@@ -23,6 +23,7 @@ jobs:
       desktop: ${{ steps.scope.outputs.desktop }}
       extension: ${{ steps.scope.outputs.extension }}
       persistence: ${{ steps.scope.outputs.persistence }}
+      wb06d33: ${{ steps.scope.outputs.wb06d33 }}
     steps:
       - name: Check out repository (shallow)
         uses: actions/checkout@v7
@@ -38,9 +39,15 @@ jobs:
           set -euo pipefail
           if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || ! git fetch --no-tags --depth=1 origin "$BASE_SHA" || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
             echo 'Missing compare base: run all checks'
-            printf 'backend=true\ndesktop=true\nextension=true\npersistence=true\n' >> "$GITHUB_OUTPUT"
+            printf 'backend=true\ndesktop=true\nextension=true\npersistence=true\nwb06d33=true\n' >> "$GITHUB_OUTPUT"
           else
-            git diff --name-only "$BASE_SHA" HEAD | bash scripts/ci/changed-scopes.sh >> "$GITHUB_OUTPUT"
+            changed_files="$(git diff --name-only "$BASE_SHA" HEAD)"
+            printf '%s\n' "$changed_files" | bash scripts/ci/changed-scopes.sh >> "$GITHUB_OUTPUT"
+            if grep -Fxq 'backend/internal/meli/import_d3_3_performance_test.go' <<< "$changed_files"; then
+              echo 'wb06d33=true' >> "$GITHUB_OUTPUT"
+            else
+              echo 'wb06d33=false' >> "$GITHUB_OUTPUT"
+            fi
           fi
           cat "$GITHUB_OUTPUT"
 
@@ -99,8 +106,209 @@ jobs:
           go test -p 1 ./...
           go build ./...
 
+      - name: Capture WB-06D3.3 isolated performance evidence
+        if: needs.changes.outputs.wb06d33 == 'true'
+        env:
+          WB06D33_FULL_MATRIX: '1'
+          WB06D33_REQUIRE_PG: '1'
+        run: go test -v -p 1 -count=1 -run '^TestWB06D33Evidence' ./internal/meli
+
       - name: Verify migration serialization and lock release
-        run: go test -v -count=1 -run '^TestMigrationApplySerializesAndReleasesLock$' ./migrations
+        run: go test -v -count=1 -run '^TestMigrationApplySerializesAndReleasesLock
+
+      - name: Verify original asset immutability in PostgreSQL
+        run: go test -v -count=1 -run '^TestIndependentMediaOwnerAndImmutability$' ./internal/collections
+
+      - name: Verify actual disposable S3 and PG17 asset lifecycle
+        run: bash ../scripts/ci/s3-acceptance.sh
+
+      - name: Verify finance image evidence and migration in PostgreSQL
+        run: go test -v -p 1 -count=1 -run '^TestFinanceEvidence' ./internal/meli
+
+      - name: Race test Mercado Libre worker and integration package
+        run: go test -race -p 1 -count=1 ./internal/meli
+
+      - name: Race test media and independent committed image workers
+        env:
+          TEST_MEDIA_WORKER_COMMITTED: '1'
+        run: go test -race -v -p 1 -count=1 ./internal/media
+
+      - name: Verify worker cancellation and test database guards
+        run: >-
+          go test -v -p 1 -count=1
+          -run '^(TestListingWorkerCancellationReleasesLeaseInPostgres|TestPlanIsolatedDatabase|TestIsolatedDatabaseGuardKeepsSentinelData|TestIsolatedDatabasePrepWaitsForConcurrentOwner|TestNotificationsPoolUsesDerivedDatabase)$'
+          ./internal/meli ./internal/notifications
+
+      - name: Seed PostgreSQL restart persistence fixture
+        if: needs.changes.outputs.persistence == 'true'
+        env:
+          TEST_RESTART_PHASE: before
+          TEST_WB06_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-restart.json
+          TEST_MEDIA_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-media-restart.json
+        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart|TestListingWorkerLeaseRestartPostgres|TestWB06CopyPostgresRestart|TestCopyImageWorkerPostgresRestart)$' ./internal/collections ./internal/meli ./internal/notifications ./internal/media
+
+      - name: Stop PostgreSQL 17, verify offline ACK, and restart
+        if: needs.changes.outputs.persistence == 'true'
+        env:
+          TEST_WB06_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-restart.json
+          TEST_MEDIA_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-media-restart.json
+        run: |
+          container="${{ job.services.postgres.id }}"
+          docker stop "$container"
+          TEST_RESTART_PHASE=down go test -v -count=1 -run '^TestNotificationPostgresRestart$' ./internal/notifications
+          TEST_RESTART_PHASE=down go test -v -count=1 -run '^TestWB06CopyPostgresRestart$' ./internal/meli
+          TEST_RESTART_PHASE=down go test -v -count=1 -run '^TestCopyImageWorkerPostgresRestart$' ./internal/media
+          docker start "$container"
+          ready=0
+          for attempt in $(seq 1 30); do
+            if docker exec "$container" pg_isready -U postgres -d una_seller_test >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            docker logs "$container"
+            echo "PostgreSQL did not become ready after restart"
+            exit 1
+          fi
+
+      - name: Verify PostgreSQL data after process restart
+        if: needs.changes.outputs.persistence == 'true'
+        env:
+          TEST_RESTART_PHASE: after
+          TEST_WB06_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-restart.json
+          TEST_MEDIA_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-media-restart.json
+        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart|TestListingWorkerLeaseRestartPostgres|TestWB06CopyPostgresRestart|TestCopyImageWorkerPostgresRestart)$' ./internal/collections ./internal/meli ./internal/notifications ./internal/media
+
+  desktop:
+    name: Desktop Frontend
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22.x'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify operation feedback state
+        run: node --experimental-strip-types --test tests/operationFeedback.test.mjs
+
+      - name: Verify order workbench scope switching
+        run: node --test tests/ordersScope.test.mjs
+
+      - name: Verify CBT category form
+        run: node --test tests/categoryAttributes.test.mjs
+
+      - name: Verify product-box workflow decisions
+        run: node --experimental-strip-types --test tests/workbenchRules.test.mjs
+
+      - name: Verify editable listing field defaults and validation
+        run: node --experimental-strip-types --test tests/listingFields.test.mjs
+
+      - name: Verify working-draft gallery and variant editor invariants
+        run: node --experimental-strip-types --test tests/editorUx.test.mjs
+
+      - name: Verify desktop version files agree
+        run: node ../../scripts/desktop-version.mjs --check
+
+      - name: Verify two-part version display
+        run: node --experimental-strip-types --test tests/desktopVersion.test.mjs
+
+      - name: Verify operations message card states
+        run: node --experimental-strip-types --test tests/operationsMessageDisplay.test.mjs
+
+      - name: Verify readable and bounded API errors
+        run: node --experimental-strip-types --test tests/apiErrors.test.mjs
+
+      - name: Verify shared desktop motion invariants
+        run: node --test tests/motion.test.mjs
+
+      - name: Verify operations financial display
+        if: hashFiles('apps/desktop/tests/operationsFinancialDisplay.test.mjs') != ''
+        run: node --experimental-strip-types --test tests/operationsFinancialDisplay.test.mjs
+
+      - name: Verify pricing settings copy
+        if: hashFiles('apps/desktop/tests/productPricingUi.test.mjs') != ''
+        run: node --test tests/productPricingUi.test.mjs
+
+      - name: Verify listing sync progress
+        if: hashFiles('apps/desktop/tests/listingSyncProgress.test.mjs') != ''
+        run: node --experimental-strip-types --test tests/listingSyncProgress.test.mjs
+
+      - name: Verify SKU combination preview
+        if: hashFiles('apps/desktop/tests/variantCombinationPreview.test.mjs') != ''
+        run: node --experimental-strip-types --test tests/variantCombinationPreview.test.mjs
+
+      - name: Verify published image source selection
+        if: hashFiles('apps/desktop/tests/publishedImageSource.test.mjs') != ''
+        run: node --experimental-strip-types --test tests/publishedImageSource.test.mjs
+
+      - name: Verify same-group editor copy
+        if: hashFiles('apps/desktop/tests/productGroupsUiCopy.test.mjs') != ''
+        run: node --test tests/productGroupsUiCopy.test.mjs
+
+      - name: Verify product-box save copy
+        if: hashFiles('apps/desktop/tests/ownProductsUiCopy.test.mjs') != ''
+        run: node --test tests/ownProductsUiCopy.test.mjs
+
+      - name: TypeScript check and Vite build
+        run: npm run build
+
+      - name: Verify shared UI components and dev-only lab exclusion
+        if: hashFiles('apps/desktop/tests/uiComponents.test.mjs') != ''
+        run: node --test tests/uiComponents.test.mjs
+
+  extension:
+    name: Browser Extension MV3
+    needs: changes
+    if: needs.changes.outputs.extension == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: apps/browser-extension
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22.x'
+      - name: Validate manifest, script syntax and parser
+        run: |
+          node --check amazon-core.js
+          node --check content.js
+          node --check background.js
+          node --check popup.js
+          node --test tests/*.test.cjs
+      - name: Package extension ZIP
+        id: package
+        run: |
+          version="$(node -p 'require("./manifest.json").version')"
+          zip -9 "una-seller-extension-v${version}.zip" manifest.json amazon-core.js content.js content.css background.js popup.html popup.js popup.css README.md
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - name: Upload installable extension ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: una-seller-extension-v${{ steps.package.outputs.version }}
+          path: apps/browser-extension/una-seller-extension-v${{ steps.package.outputs.version }}.zip
+          if-no-files-found: error
+          retention-days: 14
+ ./migrations
 
       - name: Verify original asset immutability in PostgreSQL
         run: go test -v -count=1 -run '^TestIndependentMediaOwnerAndImmutability$' ./internal/collections
