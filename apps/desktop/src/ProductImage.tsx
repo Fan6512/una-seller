@@ -3,6 +3,8 @@ import Icon from "./Icon";
 import { imageCandidates, nextImageAttempt } from "./productImageSource";
 import "./productImage.css";
 
+const MAX_MANUAL_RETRIES = 2;
+
 type Props = {
   src?: string | null;
   fallbackSrc?: string | null;
@@ -32,6 +34,7 @@ function ImageAttempt({ candidates, sourceProvided, alt, className = "", eager =
   }) {
   const [attempt, setAttempt] = useState(0);
   const [loadedSource, setLoadedSource] = useState<string | null>(null);
+  const [manualRetries, setManualRetries] = useState(0);
   const source = candidates[attempt];
   if (!source) {
     if (!sourceProvided) return <>{placeholder ?? <span className={"image-fallback " + className}
@@ -40,8 +43,10 @@ function ImageAttempt({ candidates, sourceProvided, alt, className = "", eager =
       role="group" aria-label={alt ? alt + "：图片加载失败" : "图片加载失败"}>
       <Icon name="image" size={20} />
       <span>图片加载失败</span>
-      {retryable && candidates.length > 0 && <button type="button" className="product-image-retry"
-        onClick={() => { onRetry?.(); setLoadedSource(null); setAttempt(0); }}>重试</button>}
+      {retryable && candidates.length > 0 && (manualRetries < MAX_MANUAL_RETRIES
+        ? <button type="button" className="product-image-retry"
+            onClick={() => { onRetry?.(); setManualRetries(count => count + 1); setLoadedSource(null); setAttempt(0); }}>重试</button>
+        : <span>重试次数已用完，请重新加载商品</span>)}
     </span>;
   }
   return <img key={attempt} className={className} src={source} alt={alt}
