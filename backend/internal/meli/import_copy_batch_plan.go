@@ -87,7 +87,7 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 			i = len(groups)
 			index[identity.Key] = i
 			groups = append(groups, copyBatchPlannedGroup{
-				Key: copyBatchGroupKey{Batch: strings.ToLower(batch), Source: identity.Key},
+				Key:            copyBatchGroupKey{Batch: strings.ToLower(batch), Source: identity.Key},
 				Representative: selection,
 			})
 			identities = append(identities, nil)

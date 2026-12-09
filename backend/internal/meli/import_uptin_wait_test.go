@@ -19,14 +19,14 @@ func TestImportUPTINWaitClassification(t *testing.T) {
 		want                    time.Duration
 	}{
 		{"exact", path, body, "", 400, time.Minute},
-		{"longer retry", path, body, "120", 400, 2*time.Minute},
+		{"longer retry", path, body, "120", 400, 2 * time.Minute},
 		{"shorter retry", path, body, "5", 400, time.Minute},
 		{"wrong path", "/marketplace/items/MLM123/migration_live_listing", body, "", 400, 0},
 		{"wrong endpoint", "/marketplace/items/CBT123", body, "", 400, 0},
 		{"wrong code", path, body, "", 404, 0},
 		{"other message", path, `{"message":"Other bad request"}`, "", 400, 0},
 		{"substring", path, `{"message":"Other: The item variations are not migrated yet"}`, "", 400, 0},
-		{"malformed", path, body+"x", "", 400, 0},
+		{"malformed", path, body + "x", "", 400, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := classifyImportMigrationWait(tc.path, tc.status, []byte(tc.body), tc.after, now)
