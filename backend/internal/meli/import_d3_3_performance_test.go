@@ -793,11 +793,11 @@ func TestWB06D33PostgresCheckpointToastStorage(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
+	defer func() {
 		if _, err := conn.Exec(context.Background(), "DROP TABLE IF EXISTS "+qualified); err != nil {
 			t.Errorf("drop temporary D3.3 TOAST probe: %v", err)
 		}
-	})
+	}()
 	// A temporary table is sufficient for TOAST/compression and relation-size
 	// measurements; it avoids requiring CREATE on the shared app schema.
 	for i, snapshot := range snapshots {
