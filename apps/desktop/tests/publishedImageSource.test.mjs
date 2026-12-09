@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { publishedCardImageFallbackUrl, publishedCardImageUrl, securePictureUrl } from "../src/publishedImageSource.ts";
+import { hasPublishedImageRecord, publishedCardImageFallbackUrl, publishedCardImageUrl, securePictureUrl } from "../src/publishedImageSource.ts";
 
 test("published card prefers the official picture URL over the low-resolution thumbnail", () => {
   assert.equal(publishedCardImageUrl({
@@ -58,6 +58,19 @@ test("picture URL selection prefers an HTTPS source even when secure_url is inva
 });
 
 
+test("published image evidence survives display URL filtering", () => {
+  assert.equal(hasPublishedImageRecord({}), false);
+  assert.equal(hasPublishedImageRecord({ pictures: [], secure_thumbnail: "" }), false);
+  for (const item of [
+    { pictures: [{ url: "http://img.example/cover.jpg" }] },
+    { pictures: [{}] },
+    { secure_thumbnail: "http://img.example/thumb.jpg" },
+  ]) {
+    assert.equal(publishedCardImageUrl(item), undefined);
+    assert.equal(hasPublishedImageRecord(item), true);
+  }
+});
+
 const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
 const ownProducts = readFileSync(new URL("../src/OwnProductsPage.tsx", import.meta.url), "utf8");
 const publishedView = readFileSync(new URL("../src/PublishedListingView.tsx", import.meta.url), "utf8");
@@ -68,6 +81,9 @@ test("workbench uses the shared ProductImage rather than a duplicate local compo
   assert.match(app, /className="gallery-main" eager reveal retryable/);
   assert.match(ownProducts, /eager retryable onRetry=\{refresh\}/);
   assert.match(publishedView, /sourcePresent=\{true\}[^>]*retryable/);
+  assert.ok(publishedView.includes("sourcePresent={hasPublishedImageRecord(item)}"));
+  assert.equal(publishedView.split("sourcePresent={hasPublishedImageRecord(row.fromItem)}").length - 1, 2);
+  assert.ok(publishedView.includes("hasPublishedImageRecord(row.fromItem) ? <div className=\"published-photo-item\">"));
 });
 
 import { imageCandidates, nextImageAttempt } from "../src/productImageSource.ts";
