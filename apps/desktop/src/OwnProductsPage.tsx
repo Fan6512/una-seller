@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createProductDraftStore } from "./productDraftStore";
 import CopyImageWall from "./CopyImageWall";
+import { ProductImage } from "./ProductImage";
 import { authLifetime } from "./auth";
 import { editCopyImages } from "./ownProducts";
 import type { CopyImageEdit, CopyImageState } from "./copyImageModel";
@@ -245,8 +246,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
         :<div className="product-card-grid">
           {items.map(item=><article key={item.id} className={"product-card-tile "+(item.id===selected?"selected":"")}>
             <button type="button" onClick={()=>changeSelection(item.id)} aria-label={"打开产品箱商品 "+item.title}>
-              {item.main_image_url?<img src={item.main_image_url} alt={item.title} loading="lazy" referrerPolicy="no-referrer" />
-                :<span className="image-fallback">暂无图片</span>}
+              <ProductImage src={item.main_image_url} alt={item.title} placeholder={<span className="image-fallback">暂无图片</span>} />
               <strong title={item.title}>{item.title}</strong>
               <small>来源参考价：{formatMoney(item.price,item.currency)}</small>
               <small className="product-added-date">加入：{formatOwnProductAddedAt(item.created_at)} 北京时间</small>
@@ -266,9 +266,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
           <div className="detail-toolbar"><span className="detail-eyebrow">产品箱 · 独立商品草稿</span>
             <button className="refresh-button" type="button" onClick={refresh}>重新加载</button></div>
           <div className="own-product-preview">
-            {fields.listing_fields.images?.[0]?.url
-              ?<img src={fields.listing_fields.images[0].url} alt={fields.title} referrerPolicy="no-referrer" />
-              :<span>暂无图片</span>}
+            <ProductImage src={fields.listing_fields.images?.[0]?.url} alt={fields.title} eager />
             <div><strong>{product.source_title}</strong><small>来源：{product.source_platform} · {product.source_site}</small>
               <small>来源参考价：{formatMoney(product.price,product.currency)}</small>
               <a href={product.source_url} target="_blank" rel="noopener noreferrer">查看原商品</a></div>
