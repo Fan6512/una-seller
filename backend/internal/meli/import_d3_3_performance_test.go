@@ -258,12 +258,12 @@ func (c *wb06D33ReadCache) getter(scope string, fetch importGetter, bypass func(
 
 func wb06D33FreshAnchor(row wb06D33Selection) func(string) bool {
 	fresh := map[string]bool{
-		"/marketplace/items/" + row.Item + "?include_attributes=all": true,
+		"/marketplace/items/" + row.Item + "?include_attributes=all":   true,
 		"/marketplace/items/" + row.Parent + "?include_attributes=all": true,
-		"/user-products/" + row.UP: true,
-		"/sites/CBT/user-products-families/" + row.FamilyID: true,
-		"/marketplace/user-products/" + row.UP + "/mapping": true,
-		"/user-products/" + row.SiteUP: true,
+		"/user-products/" + row.UP:                                     true,
+		"/sites/CBT/user-products-families/" + row.FamilyID:            true,
+		"/marketplace/user-products/" + row.UP + "/mapping":            true,
+		"/user-products/" + row.SiteUP:                                 true,
 	}
 	return func(path string) bool { return fresh[path] || strings.HasSuffix(path, "/migration_live_listing") }
 }
