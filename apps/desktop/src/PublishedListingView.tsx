@@ -1,7 +1,7 @@
 import Icon from "./Icon";
 import { ProductImage } from "./ProductImage";
 import { Fragment, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { publishedCardImageFallbackUrl, publishedCardImageUrl, securePictureUrl } from "./publishedImageSource";
+import { hasPublishedImageRecord, publishedCardImageFallbackUrl, publishedCardImageUrl, securePictureUrl } from "./publishedImageSource";
 import { expandedRowEnd, galleryColumns } from "./publishedGalleryLayout";
 import PublishedListingEditor from "./PublishedListingEditor";
 import CopyToOwnProductAction from "./CopyToOwnProductAction";
@@ -122,7 +122,9 @@ function SkuGallery({ members }: { members: Listing[] }) {
           {row.pictures.length ? row.pictures.map((pic, index) => <div className="published-photo-item" key={row.key + ":" + index}>
             <ProductImage src={pictureDisplayURL(pic)} sourcePresent={true} alt={row.name + " 图片 " + (index + 1)} retryable />
             <span>{index === 0 ? "主图" : "图片 " + (index + 1)}</span>
-          </div>) : <div className="published-no-photo">平台未返回图片</div>}
+          </div>) : hasPublishedImageRecord(row.fromItem) ? <div className="published-photo-item">
+            <ProductImage sourcePresent={true} alt={row.name + " 图片"} />
+          </div> : <div className="published-no-photo">平台未返回图片</div>}
         </div>
       </div>)}
     </div>
@@ -146,9 +148,9 @@ function Detail({ group, selected, site, logistic, store, familyMode, onDirtyCha
   </article>;
 }
 
-function CardImage({ url, fallbackUrl, className = "" }: { url?: string; fallbackUrl?: string; className?: string }) {
+function CardImage({ url, fallbackUrl, sourcePresent, className = "" }: { url?: string; fallbackUrl?: string; sourcePresent?: boolean; className?: string }) {
   return <span className={"published-card-image " + className}>
-    <ProductImage src={url} fallbackSrc={fallbackUrl} alt="" placeholder={<span>暂无图片</span>} />
+    <ProductImage src={url} fallbackSrc={fallbackUrl} sourcePresent={sourcePresent} alt="" placeholder={<span>暂无图片</span>} />
   </span>;
 }
 
@@ -251,7 +253,7 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
             return <Fragment key={group.key}>
               <article className={"published-gallery-card" + (group === active ? " selected" : "") + (isExpanded ? " expanded" : "")}>
                 <button type="button" className="published-cover-button" disabled={selectionDisabled} aria-pressed={group === active} onClick={() => select(item)}>
-                  <CardImage key={thumb(item)} url={thumb(item)} fallbackUrl={publishedCardImageFallbackUrl(item, thumb(item))}/>
+                  <CardImage key={thumb(item)} url={thumb(item)} sourcePresent={hasPublishedImageRecord(item)} fallbackUrl={publishedCardImageFallbackUrl(item, thumb(item))}/>
                   <strong className="published-card-title" title={title}>{title}</strong>
                 </button>
                 {mode === "family" && <>
@@ -260,6 +262,7 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
                       title={row.name} disabled={selectionDisabled} aria-label={"查看 " + row.name} onClick={() => select(row.fromItem, row.key)}>
                       <CardImage key={row.pictures[0] && pictureURL(row.pictures[0])}
                         url={row.pictures[0] && pictureURL(row.pictures[0])}
+                        sourcePresent={hasPublishedImageRecord(row.fromItem)}
                         fallbackUrl={publishedCardImageFallbackUrl(row.fromItem, row.pictures[0] && pictureURL(row.pictures[0]))}/>
                     </button>)}
                     {rows.length > 4 && <span>+{rows.length - 4}</span>}
@@ -278,7 +281,7 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
                   {(rowsByGroup.get(expanded.key) ?? []).map((row) => <button type="button" key={row.key}
                     className={"published-variant-card" + (selectedId === row.fromItem.id && (variantKey === row.key || variantKey === row.fromItem.id && !row.fromItem.variations?.length) ? " selected" : "")}
                     disabled={selectionDisabled} onClick={() => select(row.fromItem, row.key)} title={row.name}>
-                    <CardImage key={row.pictures[0] && pictureURL(row.pictures[0])} url={row.pictures[0] && pictureURL(row.pictures[0])}/>
+                    <CardImage key={row.pictures[0] && pictureURL(row.pictures[0])} url={row.pictures[0] && pictureURL(row.pictures[0])} sourcePresent={hasPublishedImageRecord(row.fromItem)}/>
                     <strong>{row.name}</strong><small>{row.sku || row.fromItem.id}</small>
                   </button>)}
                 </div>
