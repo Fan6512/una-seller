@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Button, Input, Select } from "./ui";
 import {
   getProductPricingSettings,
+  ProductPricingConflictError,
   saveProductPricingSettings,
   type ProductPricingSettings,
   type ProductPricingTier,
@@ -47,6 +48,7 @@ export default function ProductPricingSettingsPage() {
   const [loading, setLoading] = useState(true);
   const [readAttempt, setReadAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [conflict, setConflict] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -54,17 +56,30 @@ export default function ProductPricingSettingsPage() {
     const controller = new AbortController();
     setLoading(true);
     setError("");
+    setConflict(false);
     void getProductPricingSettings(controller.signal).then(result => {
       if (controller.signal.aborted) return;
       setSettings(result);
       setDraft(fromSettings(result));
     }).catch(reason => {
-      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "商品定价设置读取失败");
+      if (!controller.signal.aborted) {
+        setConflict(reason instanceof ProductPricingConflictError);
+        setError(reason instanceof Error ? reason.message : "商品定价设置读取失败");
+      }
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false);
     });
     return () => controller.abort();
   }, [readAttempt]);
+
+  const reloadSettings = () => {
+    setLoading(true);
+    setSettings(null);
+    setConflict(false);
+    setError("");
+    setNotice("");
+    setReadAttempt(attempt => attempt + 1);
+  };
 
   const updateTier = (index: number, patch: Partial<TierDraft>) => {
     setDraft(current => ({
@@ -113,7 +128,7 @@ export default function ProductPricingSettingsPage() {
   };
 
   const save = async () => {
-    if (!settings || saving) return;
+    if (!settings || saving || conflict) return;
     setSaving(true);
     setError("");
     setNotice("");
@@ -133,6 +148,7 @@ export default function ProductPricingSettingsPage() {
       setDraft(fromSettings(result));
       setNotice("已保存。仅影响采集箱中的自动模式商品。");
     } catch (reason) {
+      setConflict(reason instanceof ProductPricingConflictError);
       setError(reason instanceof Error ? reason.message : "商品定价设置保存失败");
     } finally {
       setSaving(false);
@@ -146,14 +162,17 @@ export default function ProductPricingSettingsPage() {
         <p>设置默认单包裹费、阶梯利润率和汇率；仅影响采集箱中的自动模式商品。</p>
       </div>
     </div>
-    {error && <p className="account-message error" role="alert">{error}</p>}
+    {error && <div className={"account-message error" + (conflict ? " product-pricing-conflict" : "")} role="alert">
+      <span>{error}</span>
+      {conflict && <Button variant="outline" onClick={reloadSettings} disabled={saving || conflict}>重新读取并覆盖未保存修改</Button>}
+    </div>}
     {notice && <p className="account-message" role="status">{notice}</p>}
     <section className="account-card" aria-label="账户级定价规则">
       <div className="product-pricing-card-heading">
         <div><h2>账户级定价规则</h2><p>已转入产品箱的商品保留原有价格快照。</p></div>
       </div>
       {loading ? <p className="account-help" role="status">正在读取商品定价设置…</p> : !settings ?
-        <div className="product-pricing-empty"><Button variant="outline" onClick={() => { setLoading(true); setReadAttempt(attempt => attempt + 1); }}>重新读取</Button></div> : <>
+        <div className="product-pricing-empty"><Button variant="outline" onClick={reloadSettings}>重新读取</Button></div> : <>
         <div className="product-pricing-settings-grid">
           <label className="account-field">
             默认单包裹费（CNY）
@@ -216,7 +235,7 @@ export default function ProductPricingSettingsPage() {
             </div>)}
           </div>}
         <div className="product-pricing-actions">
-          <Button variant="primary" className="product-pricing-save" onClick={() => void save()} disabled={!settings} loading={saving}>
+          <Button variant="primary" className="product-pricing-save" onClick={() => void save()} disabled={!settings || conflict} loading={saving}>
             {saving ? "保存中…" : "保存设置"}
           </Button>
         </div>
