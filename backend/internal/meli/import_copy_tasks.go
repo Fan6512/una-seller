@@ -129,13 +129,13 @@ func (s *Service) claimCopyTask(ctx context.Context) (copyTask, error) {
  ORDER BY next_due_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
  UPDATE app.meli_copy_tasks t SET
  state=CASE WHEN c.exhausted OR c.migration_expired THEN 'needs_review' ELSE 'running' END,
- lease_token=CASE WHEN c.exhausted THEN NULL ELSE gen_random_uuid() END,
- lease_until=CASE WHEN c.exhausted THEN NULL ELSE clock_timestamp()+interval '120 seconds' END,
- attempts=attempts+CASE WHEN c.exhausted THEN 0 ELSE 1 END,
+ lease_token=CASE WHEN c.exhausted OR c.migration_expired THEN NULL ELSE gen_random_uuid() END,
+ lease_until=CASE WHEN c.exhausted OR c.migration_expired THEN NULL ELSE clock_timestamp()+interval '120 seconds' END,
+ attempts=attempts+CASE WHEN c.exhausted OR c.migration_expired THEN 0 ELSE 1 END,
  failures=failures+CASE WHEN c.expired THEN 1 ELSE 0 END,
- checkpoint=CASE WHEN c.exhausted THEN NULL ELSE t.checkpoint END,
- error_code=CASE WHEN c.exhausted THEN 'retry_exhausted' ELSE t.error_code END,
- finished_at=CASE WHEN c.exhausted THEN clock_timestamp() ELSE NULL END,
+ checkpoint=CASE WHEN c.exhausted OR c.migration_expired THEN NULL ELSE t.checkpoint END,
+ error_code=CASE WHEN c.migration_expired THEN 'uptin_migration_deadline' WHEN c.exhausted THEN 'retry_exhausted' ELSE t.error_code END,
+ finished_at=CASE WHEN c.exhausted OR c.migration_expired THEN clock_timestamp() ELSE NULL END,
  updated_at=clock_timestamp()
  FROM candidate c WHERE t.id=c.id
  RETURNING t.id::text,t.owner_user_id::text,t.store_id::text,t.merchant_id,t.child_seller_id,t.item_id,

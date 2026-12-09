@@ -66,7 +66,7 @@ func wb06D32Reads(t *testing.T, fixtures map[string]string, paths ...string) []i
 }
 
 func TestWB06D32UPTINWaitPersistence(t *testing.T) {
-	for _, mode := range []string{"completes", "exhausted", "other_400", "long_wait", "aged_task"} {
+	for _, mode := range []string{"completes", "exhausted", "other_400", "long_wait", "aged_task", "expired_reclaim"} {
 		t.Run(mode, func(t *testing.T) {
 			s, db, owner, store := setupRefreshTest(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -221,6 +221,21 @@ func TestWB06D32UPTINWaitPersistence(t *testing.T) {
 					return
 				}
 				advance()
+				if mode == "expired_reclaim" {
+					if _, err := db.Exec(ctx, `UPDATE app.meli_copy_tasks SET created_at=clock_timestamp()-interval '25 hours' WHERE id=$1::uuid`, task.ID); err != nil {
+						t.Fatal(err)
+					}
+					if worked, err := s.runCopyTaskStep(ctx); worked || err != nil || calls.Load() != before {
+						t.Fatalf("expired wait made provider request: %t %v", worked, err)
+					}
+					var expired bool
+					if err := db.QueryRow(ctx, `SELECT state='needs_review' AND error_code='uptin_migration_deadline'
+ AND checkpoint IS NULL AND lease_token IS NULL AND lease_until IS NULL AND finished_at IS NOT NULL AND attempts=1
+ FROM app.meli_copy_tasks WHERE id=$1::uuid`, task.ID).Scan(&expired); err != nil || !expired {
+						t.Fatalf("expired wait did not close: %t %v", expired, err)
+					}
+					return
+				}
 				if mode == "completes" {
 					completed.Store(true)
 					if worked, err := s.runCopyTaskStep(ctx); !worked || err != nil {
@@ -435,7 +450,7 @@ func TestWB06D32AuthorizedIdentityEntry(t *testing.T) {
 			case "unauthorized_site":
 				selection.Site, selection.ItemID, want, wantCalls = "MLM", "MLM90", copyBatchRejected, 0
 			case "unverified_markets":
-				if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET marketplaces_status='pending' WHERE id=$1::uuid`, store); err != nil {
+				if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET marketplaces_status='unverified' WHERE id=$1::uuid`, store); err != nil {
 					t.Fatal(err)
 				}
 				want, wantCalls = copyBatchUnpartitioned, 0

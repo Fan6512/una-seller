@@ -90,7 +90,7 @@ func TestCopyBatchPlanVerifiedGroupingAndBarriers(t *testing.T) {
 		check(t, copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "999"}, [3]bool{true, true, true})
 	})
 	t.Run("same store markets changed", func(t *testing.T) {
-		check(t, copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100", MarketsHash: [32]byte{1}}, [3]bool{true, true, true})
+		check(t, copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100", MarketsHash: [32]byte{1}}, [3]bool{true, true, false})
 	})
 	t.Run("token rotation alone", func(t *testing.T) {
 		rs := slices.Clone(base[:2])

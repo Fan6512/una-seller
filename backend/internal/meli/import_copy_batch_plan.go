@@ -128,15 +128,18 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 	// Normal token rotation between independently verified reads is not
 	// a merchant conflict; the complete reader must still revalidate it.
 	stores := map[string]copyBatchResolution{}
-	changed := map[string]bool{}
+	changedMerchants := map[string]bool{}
+	partitionChanged := false
 	for _, selection := range normalized {
 		r := bySelection[selection]
 		if r.Merchant == "" {
 			continue
 		}
 		if prior, ok := stores[selection.StoreID]; ok {
-			if prior.Merchant != r.Merchant || prior.MarketsHash != r.MarketsHash {
-				changed[selection.StoreID] = true
+			if prior.Merchant != r.Merchant {
+				partitionChanged = true
+			} else if prior.MarketsHash != r.MarketsHash {
+				changedMerchants[r.Merchant] = true
 			}
 		} else {
 			stores[selection.StoreID] = r
@@ -145,7 +148,7 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 	for i := range groups {
 		// A changed store partition is unknown until re-resolution. It
 		// may overlap any observed merchant in this batch.
-		if len(changed) != 0 {
+		if partitionChanged || changedMerchants[groups[i].Key.Source.Merchant] {
 			blockCopyBatchGroup(&groups[i], "authorization_snapshot_changed")
 		}
 		for _, resolution := range plan.Unresolved {
