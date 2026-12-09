@@ -1,4 +1,5 @@
 import Icon from "./Icon";
+import { ProductImage } from "./ProductImage";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -55,18 +56,6 @@ function CapturePill({ status }: { status: string }) {
   return <span className={"capture-pill " + style}>{label}</span>;
 }
 
-function ProductImage({ src, alt, className = "", eager = false, reveal = false }: { src: string | null; alt: string; className?: string; eager?: boolean; reveal?: boolean }) {
-  const [failed, setFailed] = useState(false);
-  const [loadedSource, setLoadedSource] = useState<string | null>(null);
-  useEffect(() => setFailed(false), [src]);
-  if (!src || failed) {
-    return <span className={"image-fallback " + className} role="img" aria-label="暂无商品图片"><Icon name="image" size={24} /></span>;
-  }
-  return <img className={className} src={src} alt={alt} loading={eager ? "eager" : "lazy"} referrerPolicy="no-referrer"
-    data-motion-image={reveal && loadedSource === src ? "ready" : undefined}
-    onLoad={reveal ? () => setLoadedSource(src) : undefined} onError={() => setFailed(true)} />;
-}
-
 // The cloud database retains original source URLs for auditability. Displaying a
 // low-resolution transform and its high-resolution sibling as separate photos
 // makes an image gallery misleading. Collapse display-only duplicates.
@@ -109,7 +98,7 @@ function ProductGallery({ images, title }: { images: CollectionDetail["images"];
   return (
     <div className="gallery">
       <div className="gallery-stage">
-        <ProductImage key={selected.url} src={selected.url} alt={title + "，图片 " + (active + 1)} className="gallery-main" eager reveal />
+        <ProductImage key={selected.url} src={selected.url} alt={title + "，图片 " + (active + 1)} className="gallery-main" eager reveal retryable />
         {images.length > 1 && (
           <>
             <span className="gallery-count"><MotionValue value={`${active + 1} / ${images.length}`} /></span>

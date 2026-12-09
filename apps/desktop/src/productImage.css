@@ -1,0 +1,27 @@
+.product-image-failure {
+  box-sizing:border-box;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:4px;
+  min-width:0;
+  padding:4px;
+  color:var(--ui-muted, #657181);
+  font-size:11px;
+  line-height:1.35;
+  text-align:center;
+}
+.product-image-retry {
+  min-height:24px;
+  padding:2px 8px;
+  border:0;
+  border-radius:6px;
+  background:transparent;
+  color:var(--ui-accent-text, #0066cc);
+  font:inherit;
+  white-space:nowrap;
+  cursor:pointer;
+}
+.product-image-retry:hover { background:var(--ui-hover, #eef2f7); }
+.product-image-retry:focus-visible { outline:2px solid var(--ui-focus); outline-offset:2px; }
