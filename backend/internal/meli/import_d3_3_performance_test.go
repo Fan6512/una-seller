@@ -775,7 +775,7 @@ func TestWB06D33PostgresCheckpointStorageCost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = db.QueryRow(ctx, "SELECT pg_relation_size(c.oid), pg_total_relation_size(c.oid), COALESCE(pg_relation_size(NULLIF(c.reltoastrelid,0)),0) FROM pg_class c WHERE c.oid=$1::regclass", qualified).Scan(
+	err = db.QueryRow(ctx, "SELECT pg_relation_size(c.oid), pg_total_relation_size(c.oid), CASE WHEN c.reltoastrelid = 0::oid THEN 0 ELSE pg_relation_size(c.reltoastrelid) END FROM pg_class c WHERE c.oid=$1::regclass", qualified).Scan(
 		&relationBytes, &totalRelationBytes, &toastBytes,
 	)
 	if err != nil {
