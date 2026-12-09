@@ -60,10 +60,10 @@ func TestCopyBatchPlanVerifiedGroupingAndBarriers(t *testing.T) {
 		return plan
 	}
 	t.Run("merchant wildcard", func(t *testing.T) {
-		check(t, copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100"}, [3]bool{true, true, false})
+		check(t, copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100", Cause: ErrListingTokenExpired}, [3]bool{true, true, false})
 	})
 	t.Run("unknown partition", func(t *testing.T) {
-		check(t, copyBatchResolution{State: copyBatchUnpartitioned, Selection: unknown}, [3]bool{true, true, true})
+		check(t, copyBatchResolution{State: copyBatchUnpartitioned, Selection: unknown, Cause: ErrListingAuthorizationChanged}, [3]bool{true, true, true})
 	})
 	t.Run("explicit rejection and reorder", func(t *testing.T) {
 		rejected := copyBatchResolution{State: copyBatchRejected, Selection: unknown, Cause: ErrSiteNotAuthorized}
@@ -87,10 +87,10 @@ func TestCopyBatchPlanVerifiedGroupingAndBarriers(t *testing.T) {
 		}
 	})
 	t.Run("same store merchant changed", func(t *testing.T) {
-		check(t, copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "999"}, [3]bool{true, true, true})
+		check(t, copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "999", Cause: ErrListingAuthorizationChanged}, [3]bool{true, true, true})
 	})
 	t.Run("same store markets changed", func(t *testing.T) {
-		check(t, copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100", MarketsHash: [32]byte{1}}, [3]bool{true, true, false})
+		check(t, copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100", MarketsHash: [32]byte{1}, Cause: ErrListingAuthorizationChanged}, [3]bool{true, true, false})
 	})
 	t.Run("token rotation alone", func(t *testing.T) {
 		rs := slices.Clone(base[:2])
@@ -141,6 +141,17 @@ func TestCopyBatchPlanVerifiedGroupingAndBarriers(t *testing.T) {
 		plan, err = planCopyBatch(owner, batch, []copyBatchSelection{mx, br}, []copyBatchResolution{resolved(mx, legacy), resolved(br, &changed)})
 		if err != nil || len(plan.Groups) != 1 || !plan.Groups[0].Blocked {
 			t.Fatalf("legacy alias conflict released: %+v %v", plan, err)
+		}
+	})
+	t.Run("missing outcome cause rejected", func(t *testing.T) {
+		for _, resolution := range []copyBatchResolution{
+			{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100"},
+			{State: copyBatchUnpartitioned, Selection: unknown},
+			{State: copyBatchRejected, Selection: unknown},
+		} {
+			if _, err := planCopyBatch(owner, batch, []copyBatchSelection{unknown}, []copyBatchResolution{resolution}); err == nil {
+				t.Fatal("outcome without cause accepted")
+			}
 		}
 	})
 	t.Run("foreign owner and merchant rejected", func(t *testing.T) {

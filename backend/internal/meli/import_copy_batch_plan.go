@@ -80,11 +80,11 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 				return copyBatchPlan{}, ErrListingIdentity
 			}
 		case copyBatchMerchantUnresolved:
-			if resolution.Merchant == "" || resolution.Identity != nil {
+			if resolution.Merchant == "" || resolution.Identity != nil || resolution.Cause == nil {
 				return copyBatchPlan{}, ErrListingIdentity
 			}
 		case copyBatchUnpartitioned, copyBatchRejected:
-			if resolution.Merchant != "" || resolution.Identity != nil {
+			if resolution.Merchant != "" || resolution.Identity != nil || resolution.Cause == nil {
 				return copyBatchPlan{}, ErrListingIdentity
 			}
 		default:

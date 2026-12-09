@@ -22,6 +22,7 @@ var (
 
 type copyTask struct {
 	ID, Owner, Store, Merchant, Child, Item, Lease string
+	ErrorCode                                      string
 	Scope                                          ListingScope
 	Checkpoint                                     []byte
 	Failures                                       int
@@ -139,7 +140,7 @@ func (s *Service) claimCopyTask(ctx context.Context) (copyTask, error) {
  updated_at=clock_timestamp()
  FROM candidate c WHERE t.id=c.id
  RETURNING t.id::text,t.owner_user_id::text,t.store_id::text,t.merchant_id,t.child_seller_id,t.item_id,
- COALESCE(t.lease_token::text,''),t.site_id,t.logistic_type,t.checkpoint,t.failures,t.state`, maxCopyFailures).Scan(&c.ID, &c.Owner, &c.Store, &c.Merchant, &c.Child, &c.Item, &c.Lease, &c.Scope.Site, &c.Scope.Logistic, &c.Checkpoint, &c.Failures, &state)
+ COALESCE(t.lease_token::text,''),t.site_id,t.logistic_type,t.checkpoint,t.failures,t.error_code,t.state`, maxCopyFailures).Scan(&c.ID, &c.Owner, &c.Store, &c.Merchant, &c.Child, &c.Item, &c.Lease, &c.Scope.Site, &c.Scope.Logistic, &c.Checkpoint, &c.Failures, &c.ErrorCode, &state)
 	if err == nil && state == "needs_review" {
 		return copyTask{}, pgx.ErrNoRows
 	}
@@ -318,16 +319,24 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 	if err := lockCopyLease(ctx, tx, c); err != nil {
 		return err
 	}
+	// Once a task enters UPTIN wait, keep its 24h wall-clock budget active
+	// across later retryable failures (429, transient reads, cancellation,
+	// checkpoint-budget yields). Otherwise overwriting error_code would
+	// accidentally reset the migration deadline.
+	migrationBudgetActive := migrationWaiting || c.ErrorCode == "uptin_migrating"
+	if migrationBudgetActive && state == "retry_wait" {
+		code = "uptin_migrating"
+	}
 	// Use the persisted creation time, not a process-local timer. If the
 	// provider delay cannot fit, stop automatic work instead of shortening it.
-	if code == "uptin_migrating" {
+	if migrationBudgetActive && state == "retry_wait" {
 		var fits bool
 		if err := tx.QueryRow(ctx, `SELECT clock_timestamp()+$2*interval '1 second'<created_at+interval '24 hours'
  FROM app.meli_copy_tasks WHERE id=$1::uuid`, c.ID, delay.Seconds()).Scan(&fits); err != nil {
 			return err
 		}
 		if !fits {
-			state, code, delay = "needs_review", "uptin_migration_deadline", 0
+			state, code, delay, next = "needs_review", "uptin_migration_deadline", 0, nil
 		}
 	}
 	tag, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks SET state=$4,error_code=$5,checkpoint=$6,failures=$7,
