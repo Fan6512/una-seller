@@ -215,6 +215,7 @@ func wb06D33ReadAll(tb testing.TB, sample wb06D33Sample, metrics *wb06D33Metrics
 func wb06D33IdentityThenFull(tb testing.TB, sample wb06D33Sample, metrics *wb06D33Metrics) {
 	tb.Helper()
 	var first *importIdentityCandidate
+	candidatesByUP := make(map[string]importIdentityCandidate)
 	for _, row := range sample.Rows {
 		candidate, err := readImportIdentityCandidate(sample.Owner, sample.Merchant, sample.Markets, row.Scope, row.Child, row.Item,
 			wb06D33Getter(sample.Fixtures, metrics))
@@ -230,6 +231,13 @@ func wb06D33IdentityThenFull(tb testing.TB, sample wb06D33Sample, metrics *wb06D
 		} else if candidate.Key != first.Key || !slices.Equal(candidate.Members, first.Members) {
 			tb.Fatalf("same Family produced inconsistent identity for %s", row.Item)
 		}
+		if previous, ok := candidatesByUP[candidate.Siteless]; ok {
+			if !reflect.DeepEqual(previous.Mappings, candidate.Mappings) {
+				tb.Fatalf("same UP produced inconsistent mapping evidence for %s", candidate.Siteless)
+			}
+		} else {
+			candidatesByUP[candidate.Siteless] = candidate
+		}
 	}
 	if len(sample.Rows) == 0 {
 		tb.Fatal("sample has no selections")
@@ -242,6 +250,49 @@ func wb06D33IdentityThenFull(tb testing.TB, sample wb06D33Sample, metrics *wb06D
 	}
 	if first == nil || source.Key != first.Key || len(source.Variants) != sample.SKUs {
 		tb.Fatalf("complete read disagrees with identity plan: key=%+v variants=%d", source.Key, len(source.Variants))
+	}
+
+	sourceMembers := make([]string, 0, len(source.Variants))
+	variantByUP := make(map[string]ImportSourceVariant, len(source.Variants))
+	totalAliases := 0
+	for _, variant := range source.Variants {
+		if _, exists := variantByUP[variant.UP.ID]; exists {
+			tb.Fatalf("complete reader returned duplicate UP member %s", variant.UP.ID)
+		}
+		sourceMembers = append(sourceMembers, variant.UP.ID)
+		variantByUP[variant.UP.ID] = variant
+		totalAliases += len(variant.Aliases)
+	}
+	slices.Sort(sourceMembers)
+	if !slices.Equal(sourceMembers, first.Members) {
+		tb.Fatalf("identity Family members differ from complete reader: identity=%v complete=%v", first.Members, sourceMembers)
+	}
+	if totalAliases != sample.SKUs*sample.Sites {
+		tb.Fatalf("complete Family alias count=%d want=%d", totalAliases, sample.SKUs*sample.Sites)
+	}
+
+	for upID, candidate := range candidatesByUP {
+		variant, ok := variantByUP[upID]
+		if !ok {
+			tb.Fatalf("selected identity UP %s is absent from complete Family", upID)
+		}
+		expected := importIdentityMapping{UP: upID, Complete: true}
+		for _, parent := range variant.Parents {
+			expected.Roots = append(expected.Roots, parent.ID)
+		}
+		for _, alias := range variant.Aliases {
+			root, err := importParent(alias.Item)
+			if err != nil {
+				tb.Fatalf("complete alias %s parent: %v", alias.Item.ID, err)
+			}
+			expected.Aliases = append(expected.Aliases, importIdentityAlias{
+				Root: root, Item: alias.Item.ID, Site: alias.Item.Site, Logistic: alias.Item.Logistic,
+			})
+		}
+		sortIdentityMapping(&expected)
+		if len(candidate.Mappings) != 1 || !reflect.DeepEqual(candidate.Mappings[0], expected) {
+			tb.Fatalf("identity mapping differs from complete reader for UP %s: identity=%+v complete=%+v", upID, candidate.Mappings, expected)
+		}
 	}
 }
 
