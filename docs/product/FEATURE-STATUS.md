@@ -17,7 +17,7 @@
 | 生产后端 | 固定 revision `f0b67f4f60c0a197073cebc5d689bd9dc29d5736`；部署及 T+120 运行观察通过，生产迁移 0034–0036 已应用。认证态业务 API 仍有 NOT_RUN 项；不因健康检查通过而声称业务全验收 |
 | 生产 Schema / 图片 | 0038–0041 已进入代码主线，但本台账没有其生产 applied 证据；不得执行或推断已部署 |
 | 桌面客户端 | V1.0.0-beta.1 已完成可信签名构建，Tag `desktop-test-v1.0.0-beta.1` → `591051b9`；Release 仍 Draft + Pre-release，未公开发布。手动实机验收未闭环，OTA HOLD；不移动、不覆盖现有 Tag/制品 |
-| 商品复制 | WB-06A–D 主要代码切片已合并；#209 完成资产槽位编辑客户端及明确再次复制入口。#210 D3.2（R1–R9）隔离身份解析与预分组实现、基线独立复审通过（`9bcefe9a`、`bcf67b40` CI PASS）；M1/M2 最终增量复审通过，997f8ff7 CI 48249390836 SUCCESS；#210 已 Squash Merge 至 main 09b572eb；UPTIN 不消耗失败预算、本地退避 1/2/4/8/15/30 分钟、不超过创建后 24h、Alias 严格有序；批量 helper 待 D3.5 接入。#213 D3.3 Draft 已同步 main，专项实验待实证。WB-06E 真实联合验收按批准路线后置；复制任务与图片 Worker 仍默认关闭 |
+| 商品复制 | WB-06A–D 主要代码切片已合并；#209 完成资产槽位编辑客户端及明确再次复制入口。#210 D3.2（R1–R9）隔离身份解析与预分组实现、基线独立复审通过（`9bcefe9a`、`bcf67b40` CI PASS）；M1/M2 最终增量复审通过，997f8ff7 CI 48249390836 SUCCESS；#210 已 Squash Merge 至 main 09b572eb；UPTIN 不消耗失败预算、本地退避 1/2/4/8/15/30 分钟、不超过创建后 24h、Alias 严格有序；批量 helper 待 D3.5 接入。#213 D3.3 Draft 已同步 main；基线 HEAD `67bc3b72` 的完整 CI `48259964954` PASS，已取得同 Family 去重、100 SKU 分段及 PG17 WAL/TOAST 基线证据。当前 HEAD `0020ed07` 又增加完整 identity/full 映射等价断言、Family 规模/站点交叉矩阵、长任务先行的 gate 排队实验及 `-benchmem`；最新完整 CI 待执行/核实。真实 API、共享限流和订单同步影响仍 NOT_RUN。WB-06E 真实联合验收按批准路线后置；复制任务与图片 Worker 仍默认关闭 |
 | 对象存储 | 通用 S3 适配器和隔离 MinIO 证据已具备；正式厂商/区域选择、追加区域测试及生产接入按负责人决定暂缓 |
 | 开放 PR | #179 AI-03、#181 订单详情、#156 发布自动化、#171 客户端验收文档仍为 Draft；#194 是冻结的旧路线，禁止合并。开放状态不代表当前执行优先级 |
 
@@ -28,7 +28,7 @@
 ### P0 · 商品复制闭环与客户端验收
 
 1. **WB-06E 真实联合验收（负责人 2026-12-09 批准后置至 D3.7/D3.8 隔离闭环及复审之后）。** 在单独授权后，用真实授权来源做 GET-only 读取，在隔离 PG17/MinIO/Chromium 环境验收完整 Family 分段、成员变化重读、图片失败/缺失、断网/重启/取消、资产槽位编辑/重试、加入产品库时间及独立副本。保持 100 SKU 本地目标；20 SKU/2 站点只是首批验收样本，不是上限。正式存储厂商和生产桶不在本轮默认范围。
-2. **WB-06 多选同批去重。** D3.2 已通过 R1–R9、M1/M2 最终复审及精确 HEAD CI，#210 已合并（09b572eb），未部署。独立 #213 D3.3：隔离测量 1/10/20/50/100 选择量、100 SKU Family、GET/重放成本、429/共享冷却与公平性；不先冻结 DDL。负责人 2026-12-09 明确批准隔离开发优先、WB-06E 真实联合验收后置到 D3.7/D3.8 之后；真实启用仍须通过 E 及独立发布审批。不得复活永久 canonical/alias 或旧 #194 路线。
+2. **WB-06 多选同批去重。** D3.2 已通过 R1–R9、M1/M2 最终复审及精确 HEAD CI，#210 已合并（09b572eb），未部署。独立 #213 D3.3：基线完整 CI `48259964954` PASS；同 Family 50 行样本 GET 减少 94.69%，100 SKU × 3/5 站点分段与 PG17 WAL/TOAST 探针通过。当前 HEAD `0020ed07` 已增加完整身份/资料映射等价、Family SKU/站点交叉矩阵、长任务先行的短任务排队实验和分配指标，最新完整 CI 尚待确认。真实 API、跨实例共享冷却、订单同步影响未验证；不先冻结 DDL。负责人 2026-12-09 明确批准隔离开发优先、WB-06E 真实联合验收后置到 D3.7/D3.8 之后；真实启用仍须通过 E 及独立发布审批。不得复活永久 canonical/alias 或旧 #194 路线。
 3. **V1.0 Windows 实机验收。** 手动安装现有签名 Beta，验证登录/店铺隔离、商品工作台、图片墙、SKU 保存、价格手动/自动切换、Ding、重启恢复、WebView2、IME、键盘及 100/125/150/200% DPI。原生 Tauri job 未执行时不得写成 PASS；不启动 OTA。
 4. **FIN-02A / FIN-02B / OPS-05 认证态联合验收。** 用正式用户会话读取真实订单、预计净回款和运营汇总；未知利润继续显示待核实/—，实际结算不由预计值推断。
 
@@ -125,7 +125,7 @@
 | WB-03 | 多语言编辑、图片墙、变体 SKU/成本/收益 | 已合并待验收 | DS-06A/B/C 已合并；待真实商品验证属性组合、SKU 图片/成本/库存/目标净回款保存及 100 SKU 端到端 | [#203](https://github.com/Fan6512/una-seller/pull/203) · [#205](https://github.com/Fan6512/una-seller/pull/205) · [#207](https://github.com/Fan6512/una-seller/pull/207) |
 | WB-04 | 同款整理组模型、采购信息与成员生命周期 | 已合并待验收 | API 与桌面工作区已合并，Nginx 路由已修复；待合法会话列表、创建/添加/转出/冲突/历史保留实测 | [#161](https://github.com/Fan6512/una-seller/pull/161) · [#182](https://github.com/Fan6512/una-seller/pull/182) |
 | WB-05 | 账户级定价、阶梯利润率、汇率及目标净回款 | 已合并待验收 | 计算引擎已合并/部署；待 GUI 核对商品/SKU 手动目标、恢复自动及全局设置只影响采集箱 | [#160](https://github.com/Fan6512/una-seller/pull/160) · [#168](https://github.com/Fan6512/una-seller/pull/168) |
-| WB-06 | 跨 seller_id 一次性复制到独立账号级 OwnProduct | 开发中 | A–D 单商品代码切片已合并；E 真实联合验收后置且未完成；D3 多选同批去重在 [#210](https://github.com/Fan6512/una-seller/pull/210) 隔离开发。生产复制/图片 Worker 仍关闭 | [#199](https://github.com/Fan6512/una-seller/pull/199) · [#204](https://github.com/Fan6512/una-seller/pull/204) · [#206](https://github.com/Fan6512/una-seller/pull/206) · [#208](https://github.com/Fan6512/una-seller/pull/208) · [#209](https://github.com/Fan6512/una-seller/pull/209) |
+| WB-06 | 跨 seller_id 一次性复制到独立账号级 OwnProduct | 开发中 | A–D 单商品代码切片已合并；E 真实联合验收后置且未完成；D3.2 在 [#210](https://github.com/Fan6512/una-seller/pull/210) 已合并，D3.3 在 [#213](https://github.com/Fan6512/una-seller/pull/213) 隔离实验中。基线 CI PASS；当前 HEAD 的扩展交叉矩阵、完整映射等价和 gate 排队实验待最新 CI。生产复制/图片 Worker 仍关闭 | [#199](https://github.com/Fan6512/una-seller/pull/199) · [#204](https://github.com/Fan6512/una-seller/pull/204) · [#206](https://github.com/Fan6512/una-seller/pull/206) · [#208](https://github.com/Fan6512/una-seller/pull/208) · [#209](https://github.com/Fan6512/una-seller/pull/209) |
 | IMG-01 | Mercado Libre 官方图片上传与 Picture ID 管理 | 暂缓 / 依赖阻塞 | 等 CBT-02 可销售商品、合法素材、正式存储决策及单独官方写入授权 | — |
 | IMG-01A | 图片资产模型、不可变版本、用户隔离与引用管理 | 已合并待验收 | #197 最小模型与隔离 PG17 验收通过；0038 未有生产 applied 证据 | [#197](https://github.com/Fan6512/una-seller/pull/197) |
 | IMG-01B | 通用 S3 私有存储适配器与短期签名读取 | 已合并待验收 | 适配器/MinIO 隔离验证通过；正式厂商/区域选择和生产接入按负责人决定暂缓 | [#197](https://github.com/Fan6512/una-seller/pull/197) |
