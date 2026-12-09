@@ -59,11 +59,15 @@ test("picture URL selection prefers an HTTPS source even when secure_url is inva
 
 
 const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+const ownProducts = readFileSync(new URL("../src/OwnProductsPage.tsx", import.meta.url), "utf8");
+const publishedView = readFileSync(new URL("../src/PublishedListingView.tsx", import.meta.url), "utf8");
 
 test("workbench uses the shared ProductImage rather than a duplicate local component", () => {
   assert.ok(app.includes('import { ProductImage } from "./ProductImage";'));
   assert.ok(!app.includes("function ProductImage("));
   assert.match(app, /className="gallery-main" eager reveal retryable/);
+  assert.match(ownProducts, /eager retryable onRetry=\{refresh\}/);
+  assert.match(publishedView, /sourcePresent=\{true\}[^>]*retryable/);
 });
 
 import { imageCandidates, nextImageAttempt } from "../src/productImageSource.ts";
@@ -110,9 +114,9 @@ const root = createRoot(document.querySelector("main"));
 const primary = "https://image-fixture.invalid/primary.png";
 const fallback = "https://image-fixture.invalid/fallback.png";
 const check = (ok, message) => { if (!ok) throw Error(message); };
-const render = (src, fallbackSrc, eager = false) => flushSync(() => root.render(
+const render = (src, fallbackSrc, eager = false, sourcePresent = false) => flushSync(() => root.render(
   React.createElement("div", {className:"published-photo-item"},
-    React.createElement(ProductImage, {src, fallbackSrc, eager, retryable:true, reveal:true, className:"fixture-image", alt:"测试图片"}))));
+    React.createElement(ProductImage, {src, fallbackSrc, eager, sourcePresent:sourcePresent ? true : undefined, retryable:true, onRetry:()=>{window.__retryCount=(window.__retryCount||0)+1;}, reveal:true, className:"fixture-image", alt:"测试图片"}))));
 const img = () => document.querySelector("img");
 const fail = node => flushSync(() => node.dispatchEvent(new Event("error")));
 const click = node => flushSync(() => node.click());
@@ -137,10 +141,12 @@ try {
   check(before.width === after.width && before.height === after.height, "failure changed image geometry");
   check(buttonRetry() !== null, "manual retry control missing");
   click(buttonRetry());
-  check(img()?.getAttribute("src") === primary, "manual retry did not restart at the first candidate");
+  check(img()?.getAttribute("src") === primary && window.__retryCount === 1, "manual retry did not restart the first candidate and notify its owner");
   render(undefined, undefined);
   check(!img() && document.querySelector(".image-fallback")?.getAttribute("aria-label") === "测试图片：暂无图片"
     && !document.querySelector(".product-image-failure"), "missing image was confused with a failed source");
+  render(undefined, undefined, false, true);
+  check(!img() && document.querySelector(".product-image-failure") && !buttonRetry(), "returned image record without a usable URL was misclassified as no image");
   render("http://image-fixture.invalid/insecure.png");
   check(!img() && document.querySelector(".product-image-failure") && !buttonRetry(), "unsafe source was requested or offered an impossible retry");
   document.body.dataset.result = "pass";
