@@ -216,7 +216,7 @@ export default function ProductPricingSettingsPage() {
             </div>)}
           </div>}
         <div className="product-pricing-actions">
-          <Button className="product-pricing-save" onClick={() => void save()} disabled={!settings} loading={saving}>
+          <Button variant="primary" className="product-pricing-save" onClick={() => void save()} disabled={!settings} loading={saving}>
             {saving ? "保存中…" : "保存设置"}
           </Button>
         </div>
