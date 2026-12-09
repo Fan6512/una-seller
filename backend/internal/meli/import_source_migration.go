@@ -69,6 +69,26 @@ func importMigrationWaitDelay(err error, now time.Time) (time.Duration, bool) {
 	return max(time.Minute, pending.until.Sub(now)), true
 }
 
+// The persisted claim count includes earlier work as well as migration
+// polls; using it conservatively avoids a new counter or restart reset.
+// The cap applies only to local backoff, never to provider Retry-After.
+func importMigrationPollBackoff(attempts int) time.Duration {
+	switch {
+	case attempts <= 1:
+		return time.Minute
+	case attempts == 2:
+		return 2 * time.Minute
+	case attempts == 3:
+		return 4 * time.Minute
+	case attempts == 4:
+		return 8 * time.Minute
+	case attempts == 5:
+		return 15 * time.Minute
+	default:
+		return 30 * time.Minute
+	}
+}
+
 type ImportMigratedVariant struct {
 	Variation json.Number `json:"variation_id"`
 	Parent    string      `json:"new_item_id"`

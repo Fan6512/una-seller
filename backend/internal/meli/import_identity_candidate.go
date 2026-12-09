@@ -44,16 +44,18 @@ type importIdentityAlias struct {
 	Root, Item, Site, Logistic string
 }
 
+func compareIdentityAlias(a, b importIdentityAlias) int {
+	for _, pair := range [][2]string{{a.Root, b.Root}, {a.Item, b.Item}, {a.Site, b.Site}, {a.Logistic, b.Logistic}} {
+		if c := strings.Compare(pair[0], pair[1]); c != 0 {
+			return c
+		}
+	}
+	return 0
+}
+
 func sortIdentityMapping(m *importIdentityMapping) {
 	slices.Sort(m.Roots)
-	slices.SortFunc(m.Aliases, func(a, b importIdentityAlias) int {
-		for _, pair := range [][2]string{{a.Root, b.Root}, {a.Item, b.Item}, {a.Site, b.Site}, {a.Logistic, b.Logistic}} {
-			if c := strings.Compare(pair[0], pair[1]); c != 0 {
-				return c
-			}
-		}
-		return 0
-	})
+	slices.SortFunc(m.Aliases, compareIdentityAlias)
 }
 
 func appendIdentityAliases(m *importIdentityMapping, root string, links []importLink) error {

@@ -73,3 +73,16 @@ func TestImportUPTINWaitThroughListingGET(t *testing.T) {
 		})
 	}
 }
+
+func TestImportMigrationPollBackoff(t *testing.T) {
+	for _, tc := range []struct {
+		attempts int
+		minutes  int
+	}{
+		{0, 1}, {1, 1}, {2, 2}, {3, 4}, {4, 8}, {5, 15}, {6, 30}, {7, 30}, {1000000, 30},
+	} {
+		if got := importMigrationPollBackoff(tc.attempts); got != time.Duration(tc.minutes)*time.Minute {
+			t.Fatalf("attempts=%d backoff=%v want=%d minutes", tc.attempts, got, tc.minutes)
+		}
+	}
+}

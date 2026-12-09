@@ -181,3 +181,32 @@ func TestCopyBatchMappingCanonicalOrder(t *testing.T) {
 		t.Fatal("changed alias root ignored")
 	}
 }
+
+func TestCopyBatchMappingRejectsUnsortedAliases(t *testing.T) {
+	const owner = "11111111-1111-4111-8111-111111111111"
+	const batch = "22222222-2222-4222-8222-222222222222"
+	row := copyBatchSelection{"33333333-3333-4333-8333-333333333333", "MLM", "remote", "MLM1"}
+	candidate := importIdentityCandidate{
+		Key: ImportSourceKey{owner, "100", "up", "500"}, Parent: "CBT1", Siteless: "U1", Members: []string{"U1"},
+		Mappings: []importIdentityMapping{{UP: "U1", Roots: []string{"CBT1", "CBT2"}, Complete: true,
+			Aliases: []importIdentityAlias{{"CBT2", "MLB2", "MLB", "remote"}, {"CBT1", "MLM1", "MLM", "remote"}}}},
+	}
+	resolution := copyBatchResolution{State: copyBatchResolved, Selection: row, Merchant: "100", Identity: &candidate}
+	if validCopyBatchIdentity(owner, "100", candidate) {
+		t.Fatal("unsorted aliases accepted")
+	}
+	if _, err := planCopyBatch(owner, batch, []copyBatchSelection{row}, []copyBatchResolution{resolution}); err == nil {
+		t.Fatal("planner accepted unsorted alias evidence")
+	}
+	sortIdentityMapping(&candidate.Mappings[0])
+	if !validCopyBatchIdentity(owner, "100", candidate) {
+		t.Fatal("canonical alias evidence rejected")
+	}
+	if got, err := planCopyBatch(owner, batch, []copyBatchSelection{row}, []copyBatchResolution{resolution}); err != nil || len(got.Groups) != 1 || got.Groups[0].Blocked {
+		t.Fatalf("canonical plan: %+v %v", got, err)
+	}
+	candidate.Mappings[0].Aliases = append(candidate.Mappings[0].Aliases, candidate.Mappings[0].Aliases[1])
+	if validCopyBatchIdentity(owner, "100", candidate) {
+		t.Fatal("duplicate aliases accepted")
+	}
+}
