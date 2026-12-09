@@ -55,3 +55,30 @@ test("picture URL selection prefers an HTTPS source even when secure_url is inva
     url: "https://img.example/picture-secure.jpg",
   }), "https://img.example/picture-secure.jpg");
 });
+
+import { imageCandidates, nextImageAttempt } from "../src/productImageSource.ts";
+
+test("shared product image retains exact signed HTTPS URLs, order and distinct fallback", () => {
+  const original = "https://img.example/original%20file.jpg?X-Amz-Signature=abc%2Fdef&z=2";
+  const fallback = "https://img.example/small.jpg";
+  assert.deepEqual(imageCandidates(original, fallback), [original, fallback]);
+  assert.deepEqual(imageCandidates(original, original), [original]);
+  assert.deepEqual(imageCandidates(undefined, fallback), [fallback]);
+});
+
+test("shared product image omits unsafe or malformed sources", () => {
+  for (const value of ["http://img.example/a", "javascript:alert(1)", "data:image/png;base64,a", "https://", "https://user:pass@img.example/a", "https://img.example/a b", "https://img.example/a\\b"]) {
+    assert.deepEqual(imageCandidates(value), [], value);
+  }
+});
+
+test("shared product image stops after the final failure and ignores stale errors", () => {
+  let index = nextImageAttempt(0, 0, 2);
+  assert.equal(index, 1);
+  assert.equal(nextImageAttempt(index, 0, 2), 1);
+  index = nextImageAttempt(index, 1, 2);
+  assert.equal(index, 2);
+  assert.equal(nextImageAttempt(index, 1, 2), 2);
+  assert.equal(nextImageAttempt(index, 2, 2), 2);
+  assert.equal(nextImageAttempt(0, 0, 0), 0);
+});
