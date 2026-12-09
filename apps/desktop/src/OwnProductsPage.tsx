@@ -266,7 +266,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
           <div className="detail-toolbar"><span className="detail-eyebrow">产品箱 · 独立商品草稿</span>
             <button className="refresh-button" type="button" onClick={refresh}>重新加载</button></div>
           <div className="own-product-preview">
-            <ProductImage src={fields.listing_fields.images?.[0]?.url} alt={fields.title} eager retryable onRetry={refresh} />
+            <ProductImage src={fields.listing_fields.images?.[0]?.url} alt={fields.title} eager retryable onRetry={refresh} placeholder={<span>暂无图片</span>} />
             <div><strong>{product.source_title}</strong><small>来源：{product.source_platform} · {product.source_site}</small>
               <small>来源参考价：{formatMoney(product.price,product.currency)}</small>
               <a href={product.source_url} target="_blank" rel="noopener noreferrer">查看原商品</a></div>
