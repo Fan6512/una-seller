@@ -1080,24 +1080,19 @@ func TestWB06D33EvidencePostgresCheckpointWALCost(t *testing.T) {
 	if len(snapshots) == 0 {
 		t.Fatal("100 SKU sample did not produce checkpoint evidence")
 	}
-	conn, err := db.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Release()
 	table := fmt.Sprintf("wb06d33_checkpoint_wal_%d", time.Now().UnixNano())
-	qualified := "pg_temp." + table
-	if _, err := conn.Exec(ctx, "CREATE TEMP TABLE "+table+" (id text PRIMARY KEY, body bytea NOT NULL)"); err != nil {
+	qualified := "app." + table
+	if _, err := db.Exec(ctx, "CREATE TABLE "+qualified+" (id text PRIMARY KEY, body bytea NOT NULL)"); err != nil {
 		if wb06D33SQLState(err) == "42501" {
-			wb06D33SkipOrFailPostgres(t, requirePostgres, fmt.Sprintf("WAL probe requires TEMP privilege on the test database: %v", err))
+			wb06D33SkipOrFailPostgres(t, requirePostgres, fmt.Sprintf("WAL probe requires CREATE on app schema: %v", err))
 		}
 		t.Fatal(err)
 	}
-	defer func() {
-		if _, err := conn.Exec(context.Background(), "DROP TABLE IF EXISTS "+qualified); err != nil {
-			t.Errorf("drop temporary D3.3 WAL probe: %v", err)
+	t.Cleanup(func() {
+		if _, err := db.Exec(context.Background(), "DROP TABLE IF EXISTS "+qualified); err != nil {
+			t.Errorf("drop D3.3 WAL probe: %v", err)
 		}
-	}()
+	})
 	var totalWAL int64
 	for i, snapshot := range snapshots {
 		statement := fmt.Sprintf("EXPLAIN (ANALYZE, WAL, FORMAT JSON) INSERT INTO %s (id,body) VALUES ('checkpoint',$1)", qualified)
@@ -1105,7 +1100,7 @@ func TestWB06D33EvidencePostgresCheckpointWALCost(t *testing.T) {
 			statement = fmt.Sprintf("EXPLAIN (ANALYZE, WAL, FORMAT JSON) UPDATE %s SET body=$1 WHERE id='checkpoint'", qualified)
 		}
 		var explainJSON []byte
-		if err := conn.QueryRow(ctx, statement, snapshot).Scan(&explainJSON); err != nil {
+		if err := db.QueryRow(ctx, statement, snapshot).Scan(&explainJSON); err != nil {
 			t.Fatalf("checkpoint write %d EXPLAIN WAL: %v", i+1, err)
 		}
 		var explain []map[string]any
