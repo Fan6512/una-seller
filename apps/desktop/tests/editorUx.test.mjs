@@ -1,6 +1,14 @@
+import { copyTaskPayload, copyTaskPath, copyTaskObservation, copyTaskActive, copyImageNeedsAttention, copyAttentionKey } from "../src/copyTaskModel.ts";
+import { createCopyTaskStore, copyTimestamp, validCopyTaskStatus } from "../src/copyTaskStore.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { createServer } from "vite";
 import { getSiteTitleMode, setSiteTitleMode, subscribeSiteTitleMode } from "../src/titleModePreference.ts";
 import { moveGalleryImage, removeDuplicateGalleryLinks, renameVariantAttribute, toggleVariantImage, planSecondaryImageReuse } from "../src/editorUx.ts";
 import { workbenchGridTemplateColumns } from "../src/workbenchSplitLayout.ts";
@@ -67,6 +75,8 @@ test("gallery can move an image directly to any position without mutating the so
   assert.deepEqual(moved.map(x=>x.url),[original[0].url,original[2].url,original[3].url,original[1].url]);
   assert.deepEqual(moved.map(x=>x.type),["main","additional","additional","additional"]);
   assert.deepEqual(moveGalleryImage(original,2,2),original);
+  assert.equal(moveGalleryImage(original,NaN,0),original);
+  assert.equal(moveGalleryImage(original,0,1.5),original);
   assert.deepEqual(original.map(x=>x.url),[
     "https://cdn.example/1.jpg","https://cdn.example/2.jpg",
     "https://cdn.example/3.jpg","https://cdn.example/4.jpg",
@@ -171,9 +181,9 @@ test("workbench keeps one editable selling-points area at the bottom of the basi
   assert.match(own,/清空超长历史描述/);
   assert.match(own,/window\.confirm\("确认清空超长历史描述/);
   assert.match(own,/description:p\.description/);
-  assert.match(own,/updateOwnProduct\(product\.id,\{\.\.\.fields,revision:product\.revision\}/);
+  assert.match(own,/updateOwnProduct\(product\.id,\{\.\.\.current,revision:product\.revision\}/);
   const app=readFileSync(new URL("../src/App.tsx",import.meta.url),"utf8");
-  assert.match(app,/product\.own_product_id && product\.bullet_points\.length > 0/);
+  assert.match(app,/<SourceProductMaterials key=\{product\.id\} description=\{product\.description\} points=\{product\.bullet_points\}/);
 });
 
 test("package fields are the single editor source for official PACKAGE_* attributes",()=>{
@@ -211,7 +221,7 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
     "Tauri close guard refs must clear before the pending close/navigation action");
   assert.match(draft,/onRegisterSave\(invokeSave\)/);
   assert.match(draft,/onRequestLeave\(\(\) => setReload/);
-  assert.match(own,/onRequestLeave\(\(\)=>setSelected/);
+  assert.match(own,/onRequestLeave\(\(\)=>\{pendingInitialSelection\.current=null;setSelected\(id\);split\.revealDetail\(\);\},dirty\)/);
   assert.match(own,/onRegisterSave\(invokeSave\)/);
   assert.doesNotMatch(app,/window\.confirm\("当前工作台存在未保存的修改/);
 });
@@ -334,4 +344,618 @@ test("product library date presets and added timestamps use Beijing calendar tim
   assert.equal(shiftCalendarDate("2026-01-01",-1),"2025-12-31");
   assert.equal(formatOwnProductAddedAt("2026-12-03T16:00:00.000Z"),"2026-12-04 00:00");
   assert.equal(formatOwnProductAddedAt("not-a-date"),"时间未知");
+});
+
+import { packagePresentation, modelUsesOfficialEntry, parseWorkbenchView, effectiveWorkbenchView, commonRuleEditable, variantRuleEditable } from "../src/workbenchPresentation.ts";
+test("DS-06A package presentation never guesses missing or invalid measurements",()=>{
+  const fields={weight_g:"200",length_cm:"20",width_cm:"15",height_cm:"20"};
+  assert.deepEqual(packagePresentation(fields),{volumetric:"1.00kg",summary:"200g · 20×15×20cm · 抛重 1.00kg"});
+  for(const raw of ["","0","-2","NaN","Infinity","2e3","10001"])assert.equal(packagePresentation({...fields,width_cm:raw}).volumetric,null);
+  assert.equal(packagePresentation({...fields,weight_g:""}).volumetric,"1.00kg");
+  assert.equal(fields.weight_g,"200");
+  assert.equal(modelUsesOfficialEntry(null),false);
+  assert.equal(modelUsesOfficialEntry({attributes:[],technical_requirements:["MODEL"]}),false);
+  assert.equal(modelUsesOfficialEntry({attributes:[{id:"BRAND",name:"Brand",value_type:"string"}]}),false);
+});
+
+test("DS-06A MODEL hides legacy input only for the actual editable common or SKU path",()=>{
+  const model={id:"MODEL",name:"Model",value_type:"string"};
+  const rules=rule=>({attributes:[rule]});
+  assert.equal(modelUsesOfficialEntry(rules(model)),true);
+  for(const tag of ["read_only","fixed","hidden","conditional_required","variation_attribute","allow_variations","multivalued","size_grid_required"]){
+    const rule={...model,tags:{[tag]:true}};
+    assert.equal(commonRuleEditable(rule),false,tag);
+    assert.equal(modelUsesOfficialEntry(rules(rule)),false,tag);
+  }
+  for(const rule of [{...model,hierarchy:"CHILD_DEPENDENT"},{...model,value_type:"unknown"},
+      {...model,value_type:"list",values:[]},{...model,value_type:"number_unit",allowed_units:[]}]){
+    assert.equal(modelUsesOfficialEntry(rules(rule)),false);
+  }
+  const child={...model,hierarchy:"CHILD_PK",tags:{variation_attribute:true}};
+  assert.equal(modelUsesOfficialEntry(rules(child),false),commonRuleEditable(child));
+  assert.equal(modelUsesOfficialEntry(rules(child),true),variantRuleEditable(child));
+  assert.equal(modelUsesOfficialEntry(rules({...child,tags:{read_only:true}}),true),false);
+});
+test("DS-06A view preference is validated separately from temporary selection fallback",()=>{
+  for(const mode of ["split","list","editor"]){
+    assert.equal(parseWorkbenchView(mode),mode);
+    assert.equal(effectiveWorkbenchView(mode,false),"list");
+    assert.equal(effectiveWorkbenchView(mode,true),mode);
+  }
+  for(const invalid of [null,undefined,"",{},42,"EDITOR"])assert.equal(parseWorkbenchView(invalid),"split");
+});
+
+import {applyGalleryLink,galleryLinkError,removeGalleryImage} from "../src/editorUx.ts";
+test("DS-06B link modal commits only valid unique HTTPS URLs; cancel has no draft mutation",()=>{
+  const first={url:"https://cdn.example/a.jpg",type:"main"};
+  const original=[first];
+  for(const invalid of ["","http://cdn.example/b","file:///tmp/a","blob:https://cdn.example/id","https://","https://user:pass@cdn.example/b","https://cdn.example/a.jpg"]){
+    assert.notEqual(galleryLinkError(original,invalid,null),"");
+    assert.equal(applyGalleryLink(original,invalid,null),original);
+  }
+  const next=applyGalleryLink(original," https://cdn.example/b.jpg ",null);
+  assert.deepEqual(next,[first,{url:"https://cdn.example/b.jpg",type:"additional"}]);
+  assert.equal(original.length,1);
+  assert.equal(applyGalleryLink(next,first.url,1),next);
+  assert.deepEqual(applyGalleryLink(next,"https://cdn.example/c.jpg",1).map(x=>x.url),[first.url,"https://cdn.example/c.jpg"]);
+  assert.deepEqual(removeGalleryImage(next,0),[{url:"https://cdn.example/b.jpg",type:"main"}]);
+  assert.equal(removeGalleryImage(next,-1),next);
+  const cap=Array.from({length:60},(_,i)=>({url:"https://cdn.example/"+i,type:i?"additional":"main"}));
+  assert.equal(applyGalleryLink(cap,"https://cdn.example/new",null),cap);
+});
+
+import {galleryTileKeys,galleryEdgeSpeed} from "../src/editorUx.ts";
+test("DS-06B gallery keys preserve URL identity and duplicate occurrences",()=>{
+  const original=["a","b","a",""].map((url,i)=>({url,type:i?"additional":"main"}));
+  const keys=galleryTileKeys(original);
+  assert.equal(new Set(keys).size,4);
+  assert.equal(galleryTileKeys(moveGalleryImage(original,1,0))[0],keys[1]);
+  assert.equal(galleryTileKeys(moveGalleryImage(original,1,0))[1],keys[0]);
+});
+test("DS-06B edge scroll speed uses bounded visible vertical region",()=>{
+  assert.equal(galleryEdgeSpeed(0,0,300),-720);
+  assert.equal(galleryEdgeSpeed(300,0,300),720);
+  assert.equal(galleryEdgeSpeed(24,0,300),-360);
+  assert.equal(galleryEdgeSpeed(276,0,300),360);
+  for(const y of [-1,48,150,252,301,NaN])assert.equal(galleryEdgeSpeed(y,0,300),0);
+  assert.equal(galleryEdgeSpeed(10,0,20),0);
+  assert.equal(galleryEdgeSpeed(10,20,10),0);
+});
+
+test("copy task retains the original request UUID and only sends selected source coordinates",()=>{
+  const source={request_id:"same-request",store_id:"source-store",site_id:"MLM",
+    logistic_type:"remote",item_id:"MLM123",target_store_id:"not allowed",owner:"not allowed"};
+  const expected={request_id:"same-request",store_id:"source-store",site_id:"MLM",logistic_type:"remote",item_id:"MLM123"};
+  assert.deepEqual(copyTaskPayload(source),expected);
+  assert.deepEqual(copyTaskPayload(source),copyTaskPayload(expected));
+  assert.notEqual(copyTaskPayload(source),source);
+  assert.equal(copyTaskPath(),"/api/v1/stores/copy-tasks");
+  assert.equal(copyTaskPath("task/id"),"/api/v1/stores/copy-tasks/task%2Fid");
+  assert.equal(copyTaskPath("task-id",true),"/api/v1/stores/copy-tasks/task-id/cancel");
+  assert.throws(()=>copyTaskPath("",true));
+  assert.throws(()=>copyTaskPath(undefined,true));
+});
+
+test("copy status distinguishes durable product creation from current image evidence",()=>{
+  const task={id:"task",state:"completed",product_id:"product",publication_blocked:true,
+    image_count:5,pending_images:1,ready_images:2,failed_images:1,unresolved_images:1,
+    review_count:3,updated_at:"2026-12-08T04:00:00Z"};
+  assert.deepEqual(copyTaskObservation(task),{active:false,productId:"product",
+    imageCounts:{total:5,pending:1,ready:2,failed:1,unresolved:1}});
+  assert.deepEqual(copyTaskObservation({...task,state:"running"}),{active:true,productId:null,imageCounts:null});
+  assert.equal(copyTaskObservation({...task,product_id:null}).productId,null);
+  assert.equal(copyTaskObservation({...task,image_count:4}).imageCounts,null);
+  assert.equal(copyTaskObservation({...task,unresolved_images:-1,image_count:3}).imageCounts,null);
+  assert.equal(copyTaskObservation({...task,image_count:0,pending_images:0,ready_images:0,failed_images:0,unresolved_images:0}).imageCounts.total,0);
+  assert.equal(copyTaskObservation({...task,ready_images:5,pending_images:0,failed_images:0,unresolved_images:0}).productId,"product");
+  assert.equal(copyTaskActive("queued"),true);
+  assert.equal(copyTaskActive("retry_wait"),true);
+  assert.equal(copyTaskActive("needs_review"),false);
+  assert.equal(copyTaskActive("cancelled"),false);
+});
+
+test("copy task recovery is account-scoped, idempotent and survives app restart",()=>{
+  const previous=globalThis.window;
+  const values=new Map();
+  Object.defineProperty(globalThis,"window",{configurable:true,value:{localStorage:{
+    getItem:key=>values.get(key)??null,
+    setItem:(key,value)=>values.set(key,value),
+  }}});
+  try {
+    const selection={store_id:"store-a",site_id:"MLM",logistic_type:"remote",item_id:"MLM123"};
+    const first=createCopyTaskStore("account-a");
+    const begun=first.begin(selection,"Example product");
+    assert.equal(begun.created,true);
+    assert.equal(begun.persisted,true);
+    assert.match(begun.entry.request_id,/^[0-9a-f-]{36}$/i);
+    const duplicate=first.begin(selection,"Example product");
+    assert.equal(duplicate.created,false);
+    assert.equal(duplicate.entry.request_id,begun.entry.request_id);
+    const otherSite=first.begin({...selection,site_id:"MLB"},"Example product");
+    assert.equal(otherSite.created,true);
+    const isolated=createCopyTaskStore("account-b");
+    assert.equal(isolated.getEntries().length,0);
+
+    const restarted=createCopyTaskStore("account-a");
+    assert.equal(restarted.getEntries().length,2);
+    const status={id:"task-a",state:"running",product_id:null,publication_blocked:true,
+      image_count:3,pending_images:2,ready_images:1,failed_images:0,unresolved_images:0,
+      review_count:2,updated_at:"2026-12-08T04:00:00Z"};
+    assert.equal(restarted.observe(status,begun.entry.request_id),true);
+    assert.equal(restarted.getEntries()[0].task_id,"task-a");
+    assert.equal(restarted.activeEntries().length,1);
+    const afterRestart=createCopyTaskStore("account-a");
+    assert.equal(afterRestart.getEntries()[0].state,"running");
+    assert.equal(afterRestart.getEntries()[0].last_status.ready_images,1);
+    const complete={...status,state:"completed",product_id:"own-product-1",
+      image_count:3,pending_images:1,ready_images:2,missing_image_groups:0,updated_at:"2026-12-08T04:01:00Z"};
+    assert.equal(afterRestart.observe(complete,begun.entry.request_id),true);
+    assert.equal(afterRestart.activeEntries().length,1);
+    assert.equal(afterRestart.getEntries().find(entry=>entry.request_id===begun.entry.request_id).product_id,"own-product-1");
+    assert.equal(afterRestart.observe({...complete,product_id:null,updated_at:"2026-12-08T04:01:10Z"},begun.entry.request_id),true);
+    assert.equal(afterRestart.getEntries().find(entry=>entry.request_id===begun.entry.request_id).product_id,null);
+    assert.equal(afterRestart.activeEntries().length,0,"missing identity is terminal, explicit GET can verify it");
+    const imagesDone={...complete,pending_images:0,ready_images:3,updated_at:"2026-12-08T04:01:30Z"};
+    assert.equal(afterRestart.observe(imagesDone,begun.entry.request_id),true);
+    assert.equal(afterRestart.activeEntries().length,0);
+    const finalRestart=createCopyTaskStore("account-a");
+    assert.equal(finalRestart.getEntries().find(entry=>entry.request_id===begun.entry.request_id).last_status.product_id,"own-product-1");
+    assert.equal(finalRestart.begin(selection,"Example product").created,false);
+    const newest={...imagesDone,updated_at:"2026-12-08T04:01:30.900000Z"};
+    assert.equal(finalRestart.observe(newest,begun.entry.request_id),true);
+    assert.equal(finalRestart.observe({...status,updated_at:"2026-12-08T04:01:30.100000Z"},begun.entry.request_id),false);
+    assert.equal(finalRestart.getEntries().find(entry=>entry.request_id===begun.entry.request_id).state,"completed");
+    assert.equal(finalRestart.observe({...status,updated_at:"2026-12-08T04:00:30Z"},begun.entry.request_id),false);
+    const secondSelection={...selection,site_id:"MLB"};
+    const cancelled={...status,id:"task-b",state:"cancelled",product_id:null,updated_at:"2026-12-08T04:02:00Z"};
+    assert.equal(finalRestart.observe(cancelled,otherSite.entry.request_id),true);
+    const retry=finalRestart.begin(secondSelection,"Example product");
+    assert.equal(retry.created,true);
+    assert.notEqual(retry.entry.request_id,otherSite.entry.request_id);
+  } finally {
+    if(previous===undefined)delete globalThis.window;
+    else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
+  }
+});
+
+test("copy task is not submitted when durable local request recovery cannot be stored",()=>{
+  const previous=globalThis.window;
+  Object.defineProperty(globalThis,"window",{configurable:true,value:{localStorage:{
+    getItem:()=>null,setItem:()=>{throw new Error("storage denied");},
+  }}});
+  try {
+    const store=createCopyTaskStore("account-a");
+    const result=store.begin({store_id:"store-a",site_id:"MLM",logistic_type:"remote",item_id:"MLM123"},"Example");
+    assert.equal(result.persisted,false);
+    assert.equal(result.entry,null);
+    assert.equal(store.getEntries().length,0);
+  } finally {
+    if(previous===undefined)delete globalThis.window;
+    else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
+  }
+});
+
+test("copy task retries a failed status persistence write on the next identical poll",()=>{
+  const previous=globalThis.window;
+  const values=new Map();
+  let failWrites=0;
+  Object.defineProperty(globalThis,"window",{configurable:true,value:{localStorage:{
+    getItem:key=>values.get(key)??null,
+    setItem:(key,value)=>{if(failWrites>0){failWrites--;throw new Error("storage temporarily unavailable");}values.set(key,value);},
+  }}});
+  try {
+    const selection={store_id:"store-a",site_id:"MLM",logistic_type:"remote",item_id:"MLM123"};
+    const store=createCopyTaskStore("account-a");
+    const begun=store.begin(selection,"Example");
+    assert.equal(begun.persisted,true);
+    const key=[...values.keys()][0];
+    const status={id:"task-persist",state:"running",product_id:null,publication_blocked:true,
+      image_count:2,pending_images:2,ready_images:0,failed_images:0,unresolved_images:0,
+      review_count:0,updated_at:"2026-12-08T04:00:00Z"};
+    failWrites=1;
+    assert.equal(store.observe(status,begun.entry.request_id),false);
+    assert.equal(JSON.parse(values.get(key))[0].task_id,undefined);
+    assert.equal(store.getEntries()[0].task_id,"task-persist");
+    assert.equal(store.observe(status,begun.entry.request_id),true);
+    assert.equal(JSON.parse(values.get(key))[0].task_id,"task-persist");
+    const restarted=createCopyTaskStore("account-a");
+    assert.equal(restarted.getEntries()[0].task_id,"task-persist");
+    assert.equal(restarted.getEntries()[0].state,"running");
+  } finally {
+    if(previous===undefined)delete globalThis.window;
+    else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
+  }
+});
+
+test("RFC3339Nano task ordering respects trimmed zeroes and offsets",()=>{
+  const t="2026-12-08T04:01:30";
+  assert.ok(copyTimestamp(t+".000123Z")>copyTimestamp(t+".00012Z"));
+  assert.ok(copyTimestamp(t+".00012Z")<copyTimestamp(t+".000123Z"));
+  assert.equal(copyTimestamp(t+".12Z"),copyTimestamp(t+".120000000Z"));
+  assert.equal(copyTimestamp(t+".000123Z"),copyTimestamp("2026-12-08T12:01:30.000123+08:00"));
+  assert.equal(copyTimestamp(t+".1234567890Z"),null);
+});
+
+test("copy status requests serialize same-timestamp image readback; terminal attention can be dismissed without deleting recovery",async()=>{
+  const previous=globalThis.window;
+  const values=new Map();
+  Object.defineProperty(globalThis,"window",{configurable:true,value:{localStorage:{
+    getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value),
+  }}});
+  try {
+    const selection={store_id:"s",site_id:"MLM",logistic_type:"remote",item_id:"MLM1"};
+    const store=createCopyTaskStore("a");
+    const begun=store.begin(selection,"Product").entry;
+    const timestamp="2026-12-08T04:01:30.000123Z";
+    const pending={id:"task-a",state:"completed",product_id:"product",publication_blocked:true,
+      image_count:2,pending_images:1,ready_images:1,failed_images:0,unresolved_images:0,
+      review_count:0,missing_image_groups:0,updated_at:timestamp};
+    const failed={...pending,pending_images:0,failed_images:1};
+    const missing={...failed,image_count:1,ready_images:1,failed_images:0,missing_image_groups:1};
+    assert.equal(validCopyTaskStatus({...pending,product_id:null}),true);
+    assert.equal(copyImageNeedsAttention({...pending,pending_images:0,ready_images:2,missing_image_groups:0}),false);
+    assert.equal(copyImageNeedsAttention({...pending,pending_images:0,ready_images:2,missing_image_groups:undefined}),true);
+    assert.equal(copyImageNeedsAttention({...pending,image_count:0,pending_images:0,ready_images:0,missing_image_groups:1}),true);
+    assert.equal(copyImageNeedsAttention(missing),true);
+    assert.equal(copyImageNeedsAttention(failed),true);
+    assert.equal(store.observe(pending,begun.request_id),true);
+    assert.equal(store.observe({...pending,updated_at:"2026-12-08T04:01:30.00012Z"},begun.request_id),false);
+    let release;
+    let secondStarted=false;
+    const first=store.requestStatus(begun.request_id,()=>new Promise(resolve=>{release=resolve;}));
+    const second=store.requestStatus(begun.request_id,async()=>{secondStarted=true;return failed;});
+    await new Promise(resolve=>setTimeout(resolve,0));
+    assert.equal(secondStarted,false);
+    release(pending);
+    await Promise.all([first,second]);
+    assert.equal(store.getEntries()[0].last_status.failed_images,1);
+    assert.equal(store.dismissAttention("copy-images:task-a"),true);
+    const restarted=createCopyTaskStore("a");
+    assert.equal(restarted.getEntries()[0].dismissed_attention,copyAttentionKey(failed));
+    assert.equal(restarted.begin(selection,"Product").entry.request_id,begun.request_id);
+    assert.equal(restarted.activeEntries().length,0);
+    assert.equal(restarted.observe(missing,begun.request_id),true);
+    assert.equal(restarted.getEntries()[0].dismissed_attention,undefined);
+    assert.equal(restarted.activeEntries().length,1);
+    const reviewSelection={...selection,item_id:"MLM2"};
+    const reviewRequest=restarted.begin(reviewSelection,"Review").entry;
+    const review={...pending,id:"review-task",state:"needs_review",product_id:null,
+      image_count:0,pending_images:0,ready_images:0,missing_image_groups:null,error_code:"source_review"};
+    assert.equal(restarted.observe(review,reviewRequest.request_id),true);
+    assert.equal(restarted.dismissAttention("copy:review-task"),true);
+    assert.equal(restarted.begin(reviewSelection,"Review").entry.request_id,reviewRequest.request_id);
+    assert.equal(createCopyTaskStore("a").getEntries().find(e=>e.request_id===reviewRequest.request_id).dismissed_attention,copyAttentionKey(review));
+  } finally {
+    if(previous===undefined)delete globalThis.window;
+    else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
+  }
+});
+
+test("explicit repeat copy keeps previous products and recovers the same new UUID",()=>{
+  const previous=globalThis.window;
+  const values=new Map();
+  Object.defineProperty(globalThis,"window",{configurable:true,value:{localStorage:{
+    getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value),
+  }}});
+  try {
+    const selection={store_id:"store-a",site_id:"MLM",logistic_type:"remote",item_id:"MLM123"};
+    const first=createCopyTaskStore("account-a");
+    const original=first.begin(selection,"Original").entry;
+    const complete={id:"task-a",state:"completed",product_id:"product-a",publication_blocked:true,
+      image_count:1,pending_images:1,ready_images:0,failed_images:0,unresolved_images:0,
+      missing_image_groups:0,review_count:0,updated_at:"2026-12-08T04:00:00Z"};
+    assert.equal(first.observe(complete,original.request_id),true);
+    assert.equal(first.begin(selection,"Original").created,false);
+    const next=first.begin(selection,"Copy",original.request_id);
+    assert.equal(next.created,true);
+    assert.notEqual(next.entry.request_id,original.request_id);
+    assert.equal(first.begin(selection,"Copy",original.request_id).entry.request_id,next.entry.request_id);
+    const restarted=createCopyTaskStore("account-a");
+    assert.equal(restarted.getEntry("store-a","MLM","remote","MLM123").request_id,next.entry.request_id);
+    assert.equal(restarted.begin(selection,"Copy",original.request_id).created,false);
+    assert.equal(restarted.observe({...complete,id:"task-b",product_id:"product-b",pending_images:0,ready_images:1},next.entry.request_id),true);
+    assert.equal(restarted.observe({...complete,pending_images:0,ready_images:1,updated_at:"2026-12-08T04:02:00Z"},original.request_id),true);
+    const final=createCopyTaskStore("account-a");
+    assert.equal(final.getEntry("store-a","MLM","remote","MLM123").product_id,"product-b");
+    assert.equal(final.getEntries().find(e=>e.request_id===original.request_id).product_id,"product-a");
+    assert.equal(final.begin(selection,"Stale confirmation",original.request_id).created,false);
+    final.markStale("task-b");
+    assert.ok(final.activeEntries().some(e=>e.task_id==="task-b"));
+    assert.equal(final.observe({...complete,id:"task-b",product_id:"product-b",pending_images:0,ready_images:1},next.entry.request_id),true);
+    assert.equal(final.activeEntries().some(e=>e.task_id==="task-b"),false);
+    assert.equal(final.begin(selection,"Third copy",next.entry.request_id).created,true);
+  }finally{
+    if(previous===undefined)delete globalThis.window;
+    else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
+  }
+});
+
+test("managed copy image edits use current slot coordinates and verified asset ids only",async()=>{
+  const {validateCopyImageState,imageGroup,imageGroupEdit,imageReasonLabel}=await import("../src/copyImageModel.ts");
+  const state=validateCopyImageState({revision:7,source_review:[],review_confirmed:false,local_ready:false,publication_blocked:true,
+    reasons:["copy_missing","invalid_fields"],slots:[
+      {variant_key:"",position:0,state:"pending",asset_id:null,error_code:"",attempts:0,can_retry:false},
+      {variant_key:"",position:1,state:"failed",asset_id:null,error_code:"source_missing",attempts:0,can_retry:false},
+      {variant_key:"sku1",position:0,state:"ready",asset_id:"asset-1",error_code:"",attempts:0,can_retry:false}
+    ]});
+  assert.equal(imageGroup(state,"").length,2);
+  assert.deepEqual(imageGroupEdit(state,"",[{position:1},{position:0},{asset_id:"asset-1"}]),
+    {expected_revision:7,action:"set_group",variant_key:"",slots:[{position:1},{position:0},{asset_id:"asset-1"}]});
+  assert.throws(()=>imageGroupEdit(state,"",[{position:0},{position:0}]));
+  assert.throws(()=>imageGroupEdit(state,"",[{asset_id:"https://example.invalid/signed"}]));
+  assert.throws(()=>validateCopyImageState({...state,slots:[...state.slots,state.slots[0]]}));
+  assert.notEqual(imageReasonLabel("copy_missing"),imageReasonLabel("invalid_fields"));
+});
+
+test("managed groups reject retained and newly selected duplicate assets but permit cross-group reuse and repair",async()=>{
+  const {imageGroupEdit,uniqueImagePositions}=await import("../src/copyImageModel.ts");
+  const make=(variant_key,position,asset_id)=>({variant_key,position,asset_id,state:asset_id?"ready":"failed",error_code:"",attempts:0,can_retry:false});
+  const state={revision:4,slots:[make("",0,"asset-a"),make("",1,null),make("sku",0,"asset-a"),make("sku",1,"asset-b")]};
+  assert.throws(()=>imageGroupEdit(state,"",[{position:0},{asset_id:"asset-a"}]),/不能重复/);
+  assert.throws(()=>imageGroupEdit(state,"",[{asset_id:"asset-b"},{asset_id:"asset-b"}]),/不能重复/);
+  assert.deepEqual(imageGroupEdit(state,"",[{position:0},{asset_id:"asset-b"}]).slots,[{position:0},{asset_id:"asset-b"}]);
+  assert.deepEqual(imageGroupEdit(state,"sku",[{position:0},{position:1}]).slots,[{position:0},{position:1}]);
+  const duplicate={...state,slots:[...state.slots,make("",2,"asset-a"),make("",3,"asset-a")]};
+  assert.throws(()=>imageGroupEdit(duplicate,"",[{position:0},{position:2}]),/不能重复/);
+  const positions=uniqueImagePositions(duplicate.slots.filter(s=>s.variant_key===""));
+  assert.deepEqual(positions,[0,1]);
+  assert.deepEqual(imageGroupEdit(duplicate,"",positions.map(position=>({position}))).slots,[{position:0},{position:1}]);
+});
+
+import {planVariantBatch} from "../src/editorUx.ts";
+test("DS-06C batch plans preserve identity, pricing and images, and require explicit valid targets",()=>{
+  const rows=[{seller_sku:"A",available_quantity:null,variant_id:"one",pricing:{mode:"manual"},image_urls:["a"]},{seller_sku:"B",available_quantity:0,variant_id:"two",pricing:{mode:"auto"},image_urls:["b"]},{seller_sku:"",available_quantity:7,variant_id:"three"}];
+  assert.ok(planVariantBatch(rows,[],"stock","99").error);
+  for(const raw of ["","-1","1.5","1e2","2147483648"])assert.ok(planVariantBatch(rows,[0],"stock",raw).error);
+  assert.ok(planVariantBatch(rows,[3],"stock","99").error);
+  const stock=planVariantBatch(rows,[1,0,0],"stock","0");
+  assert.deepEqual(stock.changes,[{index:0,before:"未填写",after:"0"}]);assert.equal(stock.next[0].available_quantity,0);assert.equal(stock.next[1],rows[1]);assert.equal(stock.next[2],rows[2]);assert.equal(rows[0].available_quantity,null);
+  assert.equal(stock.next[0].pricing,rows[0].pricing);assert.equal(stock.next[0].image_urls,rows[0].image_urls);assert.equal(stock.next[0].variant_id,"one");
+  const sku=planVariantBatch(rows,[2,0],"sku","X-","sequence");assert.equal(sku.error,"");assert.deepEqual(sku.next.map(r=>r.seller_sku),["X-1","B","X-2"]);assert.equal(sku.next[1],rows[1]);
+  assert.ok(planVariantBatch(rows,[2],"sku","X","prefix").error);assert.ok(planVariantBatch(rows,[0],"sku","a".repeat(120),"suffix").error);
+  assert.ok(planVariantBatch([{seller_sku:"A"},{seller_sku:"XA"}],[0],"sku","X").error);
+  // Generated rows may not collide with one another, including whitespace-normalized codes.
+  assert.ok(planVariantBatch([{seller_sku:"A "},{seller_sku:"A"}],[0,1],"sku","X","prefix").error);
+  // Sequence values are unique by construction, but still must not collide with untouched rows.
+  assert.ok(planVariantBatch([{seller_sku:"A"},{seller_sku:"NEW-2"},{seller_sku:"C"}],[0,2],"sku","NEW-","sequence").error);
+  assert.equal(planVariantBatch([{seller_sku:"A"},{seller_sku:"B"},{seller_sku:"C"}],[0,2],"sku","NEW-","sequence").error,"");
+  assert.equal(planVariantBatch(rows,[0],"sku","-X","suffix").next[0].seller_sku,"A-X");
+});
+
+
+import { createProductDraftStore } from "../src/productDraftStore.ts";
+
+const draftSku = i => ({
+  variant_id:"", seller_sku:"SKU-"+i, available_quantity:99, attributes:{Color:"Blue", Size:String(i)},
+  price:"5",currency:"USD",image_urls:["https://cdn.example/"+i+".jpg"],purchase_cost_cny:"20.25",
+  target_net_proceeds_usd:"8",pricing:{mode:"manual"},category_attributes:[]
+});
+const draftFixture = n => ({title:"Product",description:"",notes:"",listing_fields:{titles:{en:"Product",es:"",pt:""},variants:Array.from({length:n},(_,i)=>draftSku(i))}});
+
+test("draft store: 100 rows, local edit and atomic bulk preserve complete payload",()=>{
+  const original=draftFixture(100), store=createProductDraftStore(original);
+  const ids=store.getSkuIds(), base=store.getBaseSnapshot(), untouched=store.getSku(ids[99]);
+  const notifications=Array(100).fill(0);
+  const unsubs=ids.map((id,i)=>store.subscribeSku(id,()=>notifications[i]++));
+  let listChanges=0,baseChanges=0,dirtyChanges=0;
+  store.subscribeSkuIds(()=>listChanges++);
+  store.subscribeBase(()=>baseChanges++);
+  store.subscribeDirty(()=>dirtyChanges++);
+  assert.equal(store.updateSku(ids[0],row=>({...row,purchase_cost_cny:"21.25"})),true);
+  assert.equal(store.getDirty(),true);
+  assert.deepEqual(notifications,[1,...Array(99).fill(0)]);
+  assert.equal(store.getSkuIds(),ids);
+  assert.equal(store.getBaseSnapshot(),base);
+  assert.equal(store.getSku(ids[99]),untouched);
+  const stock=store.getSnapshot().listing_fields.variants;
+  assert.equal(store.applySkuPlan(stock,stock.map(row=>({...row,available_quantity:37}))),true);
+  const codes=store.getSnapshot().listing_fields.variants;
+  assert.equal(store.applySkuPlan(codes,codes.map((row,i)=>({...row,seller_sku:"NEW-"+i}))),true);
+  store.updateBase(current=>({...current,notes:"中文备注"}));
+  const saved=store.getSnapshot();
+  assert.deepEqual(saved,{...original,notes:"中文备注",listing_fields:{...original.listing_fields,
+    variants:original.listing_fields.variants.map((row,i)=>({...row,seller_sku:"NEW-"+i,available_quantity:37,
+      purchase_cost_cny:i===0?"21.25":"20.25"}))}});
+  assert.equal(original.listing_fields.variants[0].purchase_cost_cny,"20.25");
+  assert.equal(listChanges,0);assert.equal(baseChanges,1);assert.equal(dirtyChanges,1);
+  assert.ok(!JSON.stringify(saved).includes("draft-sku-"));
+  unsubs.forEach(fn=>fn());
+});
+
+test("draft store: stable UID across removal/reorder, stale preview rejected",()=>{
+  const store=createProductDraftStore(draftFixture(4));
+  const [a,b,c,d]=store.getSkuIds(), oldRows=store.getSnapshot().listing_fields.variants;
+  let cChanges=0;
+  const unsubscribe=store.subscribeSku(c,()=>cChanges++);
+  assert.equal(store.removeSku(b),true);
+  assert.deepEqual(store.getSkuIds(),[a,c,d]);
+  assert.equal(store.moveSku(c,0),true);
+  assert.deepEqual(store.getSkuIds(),[c,a,d]);
+  assert.equal(cChanges,0);
+  assert.equal(store.applySkuPlan(oldRows,oldRows.map(row=>({...row,available_quantity:0}))),false);
+  assert.equal(store.updateSku(b,row=>({...row,seller_sku:"wrong"})),false);
+  assert.equal(store.updateSku(c,row=>({...row,seller_sku:"correct"})),true);
+  assert.equal(store.getSnapshot().listing_fields.variants[0].seller_sku,"correct");
+  assert.equal(cChanges,1);
+  const added=store.addSku(draftSku(5));
+  assert.ok(added&&!([a,b,c,d].includes(added)));
+  unsubscribe();
+  store.updateSku(c,row=>({...row,seller_sku:"after unsubscribe"}));
+  assert.equal(cChanges,1);
+});
+
+test("draft store: exact reversion clears dirty; obsolete batch cannot overwrite latest edit",()=>{
+  const initial=draftFixture(2),store=createProductDraftStore(initial);
+  const [a,b]=store.getSkuIds(), expected=store.getSnapshot().listing_fields.variants;
+  store.updateSku(a,row=>({...row,purchase_cost_cny:"21.25"}));
+  store.updateSku(b,row=>({...row,seller_sku:"另一个"}));
+  assert.equal(store.applySkuPlan(expected,expected.map(row=>({...row,available_quantity:12}))),false);
+  store.updateSku(a,row=>({...row,purchase_cost_cny:"20.25"}));
+  assert.equal(store.getDirty(),true);
+  store.updateSku(b,row=>({...row,seller_sku:"SKU-1"}));
+  assert.equal(store.getDirty(),false);
+  store.reset(initial,null);
+  const [newA]=store.getSkuIds();
+  assert.notEqual(newA,a);
+  assert.equal(store.getDirty(),false);
+  store.updateSku(newA,row=>({...row,seller_sku:"first save"}));
+  assert.equal(store.getDirty(),true);
+  store.reset(store.getSnapshot());
+  assert.equal(store.getDirty(),false);
+});
+
+test("production draft entry points read the store at save time, without deferred state copies",()=>{
+  for(const path of ["OwnProductsPage.tsx","WorkingDraftEditor.tsx"]){const source=readFileSync(new URL("../src/"+path,import.meta.url),"utf8");assert.match(source,/const current=store\.getSnapshot\(\)/);assert.match(source,/useSyncExternalStore\(store\.subscribeBase/);assert.doesNotMatch(source,/fieldsRef|dirtyVariantIndexesRef|deferParentRender/);}
+  const source=readFileSync(new URL("../src/ListingFieldsEditor.tsx",import.meta.url),"utf8");assert.match(source,/store\.subscribeSku\(uid,listener\)/);assert.match(source,/store\.applySkuPlan\(batch\.snapshot,batchPlan\.next\)/);assert.doesNotMatch(source,/latestDraft|commitVariantDraft|lastPropValue/);
+});
+
+test("SKU overview is stable for price, pricing and inventory edits, but not display fields",()=>{
+  const store=createProductDraftStore(draftFixture(100)),ids=store.getSkuIds(),overview=store.getSkuOverview();
+  store.updateSku(ids[49],row=>({...row,purchase_cost_cny:"21.25",target_net_proceeds_usd:"9",available_quantity:0,pricing:{mode:"manual"}}));
+  assert.equal(store.getSkuOverview(),overview);
+  assert.equal(store.getSku(ids[49]).purchase_cost_cny,"21.25");
+  store.updateSku(ids[49],row=>({...row,seller_sku:"中文SKU"}));
+  const changed=store.getSkuOverview();assert.notEqual(changed,overview);assert.equal(changed[49].seller_sku,"中文SKU");
+  assert.equal(changed[48],overview[48]);assert.equal(changed[50],overview[50]);
+  store.removeSku(ids[0]);assert.equal(store.getSkuOverview()[48],changed[49]);
+});
+
+const workingDraftSaveFixture = String.raw`
+import React from "react";
+import {createRoot} from "react-dom/client";
+import {flushSync} from "react-dom";
+import WorkingDraftEditor from "/src/WorkingDraftEditor.tsx";
+import {createFeedback} from "/src/operationFeedback.ts";
+import {OperationFeedbackContext} from "/src/operationFeedbackContext.ts";
+import {setSiteTitleMode} from "/src/titleModePreference.ts";
+import "/src/styles.css";
+import "/src/workbench.css";
+let reads=0,writes=0,lastBody=null,registeredSave=null,dirty=false;
+window.fetch=(input,options={})=>{
+  const url=new URL(input,location.href);
+  if(url.pathname!=="/api/v1/collections/fixture-collection/working-draft")
+    throw Error("unexpected fixture request "+url.pathname);
+  if(options.method==="PUT"){
+    writes++;lastBody=JSON.parse(options.body);
+    const {expected_revision,...draft}=lastBody;
+    return Promise.resolve(Response.json({draft:{source_product_id:"fixture-source",
+      revision:expected_revision+1,...draft,updated_at:"2026-12-08T00:00:00Z"}}));
+  }
+  reads++;return Promise.resolve(Response.json({draft:null}));
+};
+setSiteTitleMode("localized");
+const feedback=createFeedback(()=>{});
+const root=createRoot(document.querySelector("main"));
+const register=action=>{registeredSave=action;};
+const mountSeed=sourceTitle=>flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+  React.createElement(WorkingDraftEditor,{
+    collectionId:"fixture-collection",sourceTitle,sourceDescription:"Source description",
+    sourceProduct:{images:[],variants:[],bullet_points:[]},locked:false,
+    onDirtyChange:value=>{dirty=value;},onRegisterSave:register,
+    onRequestLeave:(action,isDirty)=>{if(isDirty)throw Error("unexpected dirty navigation");action();}
+  }))));
+mountSeed("Seed Product");
+const check=(ok,message)=>{if(!ok)throw Error(message);};
+const waitFor=async(fn,message)=>{
+  for(let i=0;i<160;i++){if(fn())return;await new Promise(resolve=>setTimeout(resolve,10));}
+  throw Error("Timed out: "+message);
+};
+const button=()=>document.querySelector(".workbench-save-bar button");
+const headingStatus=()=>document.querySelector(".working-draft-heading span")?.textContent;
+const barStatus=()=>document.querySelector(".workbench-save-bar [role=status]")?.textContent;
+const titleInput=()=>document.querySelector(".listing-active-title textarea");
+const clickLanguage=label=>{
+  const el=[...document.querySelectorAll("button")].find(node=>node.textContent.trim().startsWith(label));
+  check(el,"missing language tab "+label);flushSync(()=>el.click());
+};
+const setTitle=value=>{
+  const el=titleInput();check(el,"missing active title input");
+  const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set;
+  flushSync(()=>{setter.call(el,value);el.dispatchEvent(new Event("input",{bubbles:true}));});
+};
+const saveShortcut=()=>{
+  const el=titleInput();check(el,"missing title input for shortcut");el.focus();
+  return !el.dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true}));
+};
+const run=async()=>{
+  await waitFor(()=>reads===1&&headingStatus()==="尚未保存","initial working draft load");
+  check(barStatus()==="尚未保存","heading and save bar disagree before first save");
+  check(button()&&!button().disabled,"valid initialized source must allow first save");
+  check(dirty===false,"initial source must not be marked dirty just to enable first save");
+  flushSync(()=>button().click());
+  await waitFor(()=>writes===1&&barStatus()==="已保存","first save of initialized source");
+  check(button().disabled,"saved clean draft must disable save");
+  check(lastBody.expected_revision===0&&lastBody.title==="Seed Product","first save payload/revision mismatch");
+
+  clickLanguage("西语 MX");
+  setTitle("S".repeat(61));
+  await waitFor(()=>document.querySelector(".working-draft-error")?.textContent.includes("墨西哥西语与巴西葡语标题不能超过 60 字符"),"Spanish 61-char validation");
+  check(button().disabled,"invalid Spanish title left save button enabled");
+  check(saveShortcut(),"Ctrl+S was not intercepted for invalid Spanish title");
+  await new Promise(resolve=>setTimeout(resolve,0));
+  check(writes===1,"invalid Spanish title issued a PUT");
+
+  setTitle("S".repeat(60));
+  await waitFor(()=>!document.querySelector(".working-draft-error")&&!button().disabled,"valid 60-char Spanish title did not recover");
+  clickLanguage("英语 EN");
+  setTitle("E".repeat(501));
+  await waitFor(()=>document.querySelector(".working-draft-error")?.textContent.includes("商品标题不能超过 500 字符"),"base title 501-char validation");
+  check(button().disabled,"overlong base title left save button enabled");
+  check(saveShortcut(),"Ctrl+S was not intercepted for overlong base title");
+  await new Promise(resolve=>setTimeout(resolve,0));
+  check(writes===1,"invalid base title issued a PUT");
+
+  setTitle("Valid title");
+  await waitFor(()=>!document.querySelector(".working-draft-error")&&!button().disabled,"valid title did not restore save action");
+  check(saveShortcut(),"Ctrl+S did not reach valid save action");
+  await waitFor(()=>writes===2&&barStatus()==="已保存","valid edited draft did not save");
+  check(lastBody.expected_revision===1&&lastBody.title==="Valid title","second save did not use current snapshot/revision");
+  flushSync(()=>root.render(null));
+  mountSeed("");
+  await waitFor(()=>reads===2&&headingStatus()==="尚未保存"&&document.querySelector(".working-draft-error")?.textContent.includes("请填写商品标题"),"invalid initial source");
+  check(button().disabled,"invalid initialized source enabled first save");
+  check(saveShortcut(),"invalid first-save Ctrl+S was not intercepted");
+  check(typeof registeredSave==="function"&&await registeredSave()===false,"registered first-save action bypassed validation");
+  check(writes===2,"invalid initial source issued a PUT");
+  document.body.dataset.result="pass";
+};
+void run().catch(error=>{document.body.dataset.result="fail";const node=document.createElement("pre");node.textContent=error.stack||String(error);document.body.append(node);});
+`;
+test("DS-06C working draft first-save state and validation gate agree across button and Ctrl+S",{timeout:45_000},async()=>{
+  const profile=await mkdtemp(join(tmpdir(),"una-working-draft-save-"));
+  const server=await createServer({
+    server:{port:0},
+    optimizeDeps:{include:["react","react-dom","react-dom/client","react/jsx-runtime"]},
+    plugins:[{
+      name:"working-draft-save-fixture",enforce:"pre",
+      resolveId(id){
+        if(id==="./auth")return "\0working-draft-save-auth";
+        if(id==="/working-draft-save-fixture.js")return "\0working-draft-save-fixture.js";
+      },
+      load(id){
+        if(id==="\0working-draft-save-auth")
+          return 'export const getAccessToken=async()=>"fixture-token";export const rejectSession=()=>{};';
+        if(id==="\0working-draft-save-fixture.js")return workingDraftSaveFixture;
+      },
+      configureServer(server){server.middlewares.use(async(req,res,next)=>{
+        if(req.url!=="/working-draft-save")return next();
+        res.setHeader("Content-Type","text/html; charset=utf-8");
+        res.end(await server.transformIndexHtml(req.url,
+          '<!doctype html><html><head></head><body><main></main><script type="module" src="/working-draft-save-fixture.js"></script></body></html>'));
+      });}
+    }]
+  });
+  try{
+    await server.listen();
+    const port=server.httpServer.address().port;
+    const chrome=process.env.CHROME_BIN??(process.platform==="win32"?"C:/Program Files/Google/Chrome/Application/chrome.exe":"google-chrome");
+    const {stdout}=await promisify(execFile)(chrome,[
+      "--headless","--no-sandbox","--disable-background-networking","--user-data-dir="+profile,
+      "--dump-dom","--virtual-time-budget=20000","http://127.0.0.1:"+port+"/working-draft-save"
+    ],{timeout:35_000});
+    assert.ok(stdout.includes('data-result="pass"'),stdout.slice(-3000));
+  }finally{
+    await server.close();
+    await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+  }
 });

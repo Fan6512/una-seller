@@ -1,7 +1,9 @@
 /* One motion language for state changes. No layout-property transitions,
    no blanket will-change, no per-row entrance animation. */
 :root {
+  /* Control priority: press 100ms > hovered 120ms > ordinary state 160ms; content 200ms; modal 220ms. */
   --motion-fast: 100ms;
+  --motion-hover: 120ms;
   --motion-standard: 160ms;
   --motion-enter: 200ms;
   --motion-modal: 220ms;
@@ -11,7 +13,7 @@
 
 /* Interaction feedback: do not animate font metrics or layout. */
 :where(.app-shell, .login-page) :is(button, a, input, select, textarea, summary),
-.search-box, .password-field, .product-card-tile, .published-item,
+.search-box, .password-field, .product-card-tile, .published-item, .product-pricing-tier,
 .listing-variant-image-options label, .capture-pill, .store-status,
 .store-type-label, .connection-indicator, .connection-dot, .published-state,
 .orders-purchase-badge, .localized-title-count, .published-char-counter {
@@ -19,21 +21,26 @@
   transition-duration: var(--motion-standard);
   transition-timing-function: var(--motion-ease);
 }
-:where(.app-shell, .login-page) :is(.primary-button, .primary-action, .login-submit,
+:where(.app-shell, .login-page) :is(.una-button, .primary-button, .primary-action, .login-submit,
 .refresh-button, .logout-action, .store-health-button, .page-actions button,
 .gallery-arrows button, .gallery-thumb, .orders-main-button,
 .orders-table-action, .orders-detail-head button, .listing-variant-images-button,
-.listing-gallery-actions button, .localized-title-actions button) {
+.localized-title-actions button) {
   transition-property: background-color, border-color, color, opacity, transform;
 }
-:where(.app-shell, .login-page) :is(.primary-button, .primary-action, .login-submit,
+:where(.app-shell, .login-page) :is(.una-button, .primary-button, .primary-action, .login-submit,
 .refresh-button, .logout-action, .store-health-button, .page-actions button,
 .gallery-arrows button, .gallery-thumb, .orders-main-button,
 .orders-table-action, .orders-detail-head button, .listing-variant-images-button,
-.listing-gallery-actions button, .localized-title-actions button):active:not(:disabled) {
+.localized-title-actions button):active:not(:disabled) {
   transform: scale(.98);
   transition-duration: var(--motion-fast);
   transition-timing-function: var(--motion-press-ease);
+}
+
+/* Hovered controls use the short duration, including state changes while hovered. Press takes priority. */
+:where(.app-shell, .login-page) :is(button, a):hover:not(:active):not(:disabled) {
+  transition-duration: var(--motion-hover);
 }
 
 /* Stable type metrics when switching a selected tab or validation state. */
@@ -48,7 +55,7 @@
 
 /* Reveal only bounded regions or newly mounted detail content, never rows. */
 .login-card, .product-detail > .detail-toolbar, .published-detail-card > .published-detail-header,
-.listing-gallery-preview > div, .listing-variant-image-picker-head,
+.listing-variant-image-picker-head,
 [data-motion-entry="content"] {
   animation: una-content-in var(--motion-enter) var(--motion-ease);
 }
@@ -83,6 +90,10 @@ dialog.orders-modal[open] {
 dialog.orders-modal[open]::backdrop {
   animation: una-feedback-in var(--motion-standard) var(--motion-ease);
 }
+/* Keep the shared modal free of transform containing blocks for its fixed tooltips. */
+dialog.una-dialog[open] { animation: una-feedback-in var(--motion-modal) var(--motion-ease); }
+dialog.una-dialog[open]::backdrop { animation: una-backdrop-in var(--motion-modal) var(--motion-ease); }
+@keyframes una-backdrop-in { from { opacity: 0; } to { opacity: .35; } }
 @keyframes una-dialog-in {
   from { opacity: .72; transform: translateY(6px) scale(.985); }
   to { opacity: 1; transform: translateY(0) scale(1); }
@@ -90,7 +101,7 @@ dialog.orders-modal[open]::backdrop {
 
 /* Only genuine in-flight indicators loop. Native progress, checkboxes and
    resizing remain direct and precise. Numeric labels never interpolate data. */
-.spinner { animation: una-spin 800ms linear infinite; }
+.spinner, .una-button-spinner { animation: una-spin 800ms linear infinite; }
 @keyframes una-spin { to { transform: rotate(360deg); } }
 .motion-value, .gallery-count, .published-char-counter, .localized-title-count,
 .list-meta, .orders-money, .orders-tabs-meta, .published-browser-count {
@@ -103,6 +114,8 @@ dialog.orders-modal[open]::backdrop {
     transition: none !important;
     scroll-behavior: auto !important;
   }
+  /* Separate selector: an older WebView without backdrop support must not invalidate the universal rule. */
+  dialog::backdrop { animation: none !important; transition: none !important; }
   :where(.app-shell, .login-page) :is(button, a):active {
     transform: none !important;
   }

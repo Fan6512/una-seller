@@ -5,8 +5,10 @@ import {
   removeProductGroupMember, updateProductGroup,
   type CollectionSummary, type ProductGroup, type ProductGroupInput,
 } from "./collections";
-import { useWorkbenchSplit, WorkbenchSplitter } from "./workbenchSplit";
+import { useWorkbenchSplit, WorkbenchSplitter, WorkbenchViewControls } from "./workbenchSplit";
+import { WorkbenchSaveBar, handleWorkbenchSaveKey } from "./WorkbenchSaveBar";
 import { workbenchGridTemplateColumns } from "./workbenchSplitLayout";
+import { effectiveWorkbenchView } from "./workbenchPresentation";
 import type { WorkbenchLeaveRequest, WorkbenchSaveAction, WorkbenchSaveRegistration } from "./workbenchGuard";
 
 type GroupEditor = {
@@ -285,8 +287,8 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
     onRequestLeave(reloadFromServer, dirty);
   };
   const selectGroup = (id: string) => {
-    if (id === selectedID) return;
-    onRequestLeave(() => setSelectedID(id), dirty);
+    if (id === selectedID) { split.revealDetail(); return; }
+    onRequestLeave(() => { setSelectedID(id); split.revealDetail(); }, dirty);
   };
   const openPicker = (mode: PickerMode) => {
     const action = () => {
@@ -459,7 +461,9 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
   const visibleMembers = group ? group.members.filter(member => member.lifecycle !== "transferred") : [];
 
   return (
-    <div ref={workspaceRef} className="workspace product-groups-workspace"
+    <>
+    <WorkbenchViewControls view={split.view} onChange={split.setView} detailAvailable={selectedID!==null&&!listError} />
+    <div ref={workspaceRef} className="workspace product-groups-workspace" data-workbench-view={effectiveWorkbenchView(split.view,selectedID!==null&&!listError)}
       style={{ gridTemplateColumns: workbenchGridTemplateColumns(split.ratio, 250, 320), columnGap: 0, rowGap: 0 }}>
       <section className="list-pane" aria-label="同款组列表">
         <div className="list-toolbar product-groups-list-toolbar">
@@ -488,7 +492,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
         {detailError ? <div className="load-error" role="alert"><h2>同款组暂时无法打开</h2><p>{detailError}</p><button type="button" onClick={refresh}>重新加载</button></div>
           : detailLoading ? <div className="loading-state">正在读取同款组…</div>
           : !group ? <div className="empty-state"><h2>选择一个同款组</h2><p>也可以新建同款组，从采集箱选择 3–5 个商品。</p></div>
-          : <div className="product-detail product-group-editor">
+          : <div className="product-detail product-group-editor" onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),!dirty||!valid||saving||unknown)}>
             <div className="detail-toolbar">
               <span className="detail-eyebrow">同款组 · {activeMembers} / 5 个有效来源</span>
               <div className="detail-actions">
@@ -538,12 +542,8 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
               </div>
             </fieldset>
             {validation && <p className="working-draft-error" role="alert">{validation}</p>}
-            <div className="own-editor-actions">
-              <span>{dirty ? "有未保存修改" : "已保存"}</span>
-              <button type="button" className="primary-button" disabled={!dirty || !valid || saving || unknown} onClick={() => void save()}>
-                {saving ? "保存中…" : "保存采购信息"}
-              </button>
-            </div>
+            <WorkbenchSaveBar status={unknown?"保存状态待核实":dirty ? "有未保存修改" : "已保存"} label="保存采购信息"
+              saving={saving} disabled={!dirty||!valid||unknown} onSave={()=>void save()}/>
             {status && <p role="status" className="workspace-feedback">{status}</p>}
             {unknown && <p role="alert" className="workspace-feedback">当前操作需要重新读取服务器状态。请先点击“重新读取核实”，勿重复提交。</p>}
             <p className="product-group-note">删除组会删除组内采购信息与快照，来源商品保留。</p>
@@ -611,6 +611,6 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
           </div>
         </section>
       </div>}
-    </div>
+    </div></>
   );
 }

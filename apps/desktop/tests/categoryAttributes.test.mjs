@@ -1,14 +1,20 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
-import { createServer } from "vite";
+import { createServer, build } from "vite";
+import { createServer as createHttpServer } from "node:http";
+
+import { createHash } from "node:crypto";
+
+const DS06C_BASELINE_BLOBS = {editor:"2ce00c5870c853531699c2d728371b6bc0293d0f",ux:"5122b6d273516dac450dfba66d7330b1c643876b",parent:"92dc5dd5363aedc1641c0b4dccc1e5373451a43c"};
 
 const fixture = String.raw`
-import React, { useState } from "react";
+import React, { useState, useSyncExternalStore } from "react";
+import { createProductDraftStore } from "/src/productDraftStore.ts";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import ListingFieldsEditor from "/src/ListingFieldsEditor.tsx";
@@ -17,8 +23,15 @@ import { OperationFeedbackContext } from "/src/operationFeedbackContext.ts";
 import PublishedListingEditor from "/src/PublishedListingEditor.tsx";
 import PublishedListingView from "/src/PublishedListingView.tsx";
 import { usePublishedDraftGuard } from "/src/publishedDraftGuard.ts";
+import { createCopyTaskStore } from "/src/copyTaskStore.ts";
 import { initialListingFields, validateListingFields } from "/src/listingFields.ts";
 import { setSiteTitleMode } from "/src/titleModePreference.ts";
+import OwnProductsPage from "/src/OwnProductsPage.tsx";
+import { getAssetSignedRead } from "/src/ownProducts.ts";
+import SourceProductMaterials from "/src/SourceProductMaterials.tsx";
+import ListingGalleryWall from "/src/ListingGalleryWall.tsx";
+import "/src/styles.css";
+import "/src/workbench.css";
 
 const fields = [
   { id: "BRAND", name: "Brand", value_type: "string", tags: { required: true } },
@@ -93,7 +106,7 @@ window.fetch = (path, options) => {
     category_id: id, technical_specs_verified: true,
     translations_zh: id === "CBT2" ? { Brand: "品牌", Plastic: "塑料", Style: "款式" } : undefined,
     path_zh: id === "CBT2" ? ["家居", "Other"] : undefined,
-    technical_requirements: id === "CBT2" ? ["STYLE","READONLY_CODE","SPECIAL_GRID"] : id === "CBT1055" ? ["INTERNAL_MEMORY"] : undefined,
+    technical_requirements: id === "CBT2" ? ["STYLE","READONLY_CODE","SPECIAL_GRID"] : id === "CBT1055" ? ["INTERNAL_MEMORY"] : id === "CBT2002" ? ["MODEL"] : undefined,
     technical_requirement_names: id === "CBT2" ? { STYLE: "Style" } : undefined,
     path: [{ id: "CBT1", name: "Home" }, { id, name: id === "CBT1" ? "Jugs" : "Other" }],
     attributes: id === "CBT1" ? fields : id === "CBT2" ? [
@@ -115,16 +128,21 @@ window.fetch = (path, options) => {
         allowed_units:[{id:"g",name:"g"}]},
       {id:"PACKAGE_LENGTH",name:"Package length",hierarchy:"PARENT_PK",value_type:"number_unit",
         allowed_units:[{id:"in",name:"in"}]},
-    ] : [],
+    ] : id==="CBT2001" ? [{id:"MODEL",name:"Model",value_type:"string",tags:{read_only:true}}]
+      : id==="CBT2003" ? [{id:"MODEL",name:"Model",value_type:"string"}]
+      : id==="CBT2004" ? [{id:"MODEL",name:"Model",hierarchy:"CHILD_PK",value_type:"string",tags:{variation_attribute:true}}]
+      : [],
   }));
 };
 let editor, working, aiRequest, aiCancelled, aiMode, lateAI, saveAccepted, reloadSaved, setEditorDisabled, setEditorValue;
 function Fixture() {
-  const [value, setValue] = useState(() => initialListingFields({
+  const [store] = useState(() => createProductDraftStore({title:"Sample Jug",description:"",notes:"",listing_fields:initialListingFields({
     category_id: "CBT1", category_path: "Home / Jugs",
-    weight_g: "",
+    weight_g: "", model:"Legacy Model", length_cm:"20",width_cm:"15",height_cm:"20",
     titles: { en: "Sample Jug", es: "", pt: "" },
-  }));
+  })}));
+  const value=useSyncExternalStore(store.subscribe,store.getSnapshot).listing_fields;
+  const setValue=next=>{const current=store.getSnapshot();store.reset({...current,listing_fields:typeof next==="function"?next(current.listing_fields):next});};
   const [saved, setSaved] = useState(undefined);
   const [revision, setRevision] = useState(1);
   const [editorKey, setEditorKey] = useState(1);
@@ -146,7 +164,7 @@ function Fixture() {
     setEditorKey(n => n + 1);
   };
   return React.createElement(ListingFieldsEditor, {
-    key: editorKey, value, onChange: setValue, aiSaved: saved, disabled,
+    key: editorKey, store, aiSaved: saved, disabled,
     aiProduct: { source_product_id: "fixture-product", expected_revision: revision },
   });
 }
@@ -192,6 +210,15 @@ try {
   assert(brand.querySelector("input").getAttribute("aria-required") === "true", "required text missing");
   assert((await loaded("label","Model · 必填")).querySelector("input").getAttribute("aria-required")==="true","official MODEL required flag lost");
   await loaded("small","官方 MODEL 必填，请在官方属性或变体规格填写");
+  assert(![...document.querySelectorAll("label")].some(n=>n.textContent.includes("型号（基础参考）")),"duplicate editable MODEL");
+  await loaded("small","已保存基础型号（只读参考）：Legacy Model");
+  assert(editor.model==="Legacy Model","legacy model modified by rule load");
+  assert(document.querySelector(".listing-weight-hint").textContent.includes("1.00kg"),"volumetric hint missing");
+  assert(document.querySelector(".listing-package-summary").textContent==="250g · 20×15×20cm · 抛重 1.00kg","package summary wrong");
+  const optional=[...document.querySelectorAll("details.listing-attribute-group")].find(n=>n.querySelector("summary").textContent.includes("其他属性"));
+  assert(optional&&!optional.open,"optional attributes should start collapsed");
+  flushSync(()=>optional.querySelector("summary").click());
+  assert(optional.open,"optional attribute disclosure cannot open");
   assert((await loaded("label", "Count")).querySelector("input").getAttribute("aria-required") === "true", "new_required number missing");
   input(brand.querySelector("input"), "Sample Brand");
   input((await loaded("label", "Count")).querySelector("input"), "3");
@@ -232,6 +259,7 @@ try {
     deferredTechnical.textContent.includes("Special grid（暂无可编辑控件"),"required technical fields without editable controls were omitted");
   await loaded("option", "塑料 · Plastic");
   await loaded("small","当前已读取规则未标记 MODEL 必填");
+  assert((await loaded("label","型号（基础参考）")).querySelector("input").value==="Legacy Model","legacy model fallback lost");
   assert(![...document.querySelectorAll("label")].some(node=>node.textContent.includes("Model · 必填")),"MODEL required status leaked across categories");
   assert(newBrand.value === "" && working.length === 4 && working.every(field => field.category_id === "CBT1"),
     "changing category accepted or lost historical values");
@@ -427,6 +455,36 @@ try {
   await click("button", "AI 优化标题");
   await loaded('[role="alert"]', "AI fixture unavailable");
   assert(editor.titles.en === "Refined Glass Pitcher", "error changed adopted title");
+  // Check missing/readonly and optional official MODEL without disturbing earlier history assertions.
+  for(const id of ["CBT2001","CBT2002"]){
+    switchCategory(id);
+    await loaded("small","官方 MODEL 暂无可编辑入口");
+    const baseModel=(await loaded("label","型号（基础参考）")).querySelector("input");
+    input(baseModel,"Corrected reference");
+    assert(editor.model==="Corrected reference","uneditable official MODEL blocked editing the reference");
+    input(baseModel,"Legacy Model");
+  }
+  switchCategory("CBT2003");
+  const optionalModel=(await loaded("label","Model")).querySelector("input");
+  await loaded("small","已保存基础型号（只读参考）：Legacy Model");
+  assert(optionalModel.closest("details").open&&!document.querySelector('input[placeholder="如有实际型号可填写"]'),
+    "optional editable MODEL was hidden or duplicated");
+  // Actual SKU path: use an existing variant draft shape, not a fabricated official value.
+  switchCategory("CBT2004");
+  await loaded("small","已保存基础型号（只读参考）：Legacy Model");
+  const beforeVariants=editor.variants;
+  flushSync(()=>setEditorValue({...editor,variants:initialListingFields(null,{images:[],bullet_points:[],variants:[{
+    attributes:{Color:"Blue"},price:"",currency:"",image_urls:[]
+  }]},"Fixture").variants}));
+  await click('[role="tab"]',"SKU 变体");
+  await loaded(".listing-variant-official strong","Model");
+  const skuModel=document.querySelector('input[aria-label="变体 1 Model"]');
+  assert(skuModel&&!document.querySelector('input[placeholder="如有实际型号可填写"]'),"SKU MODEL duplicated or missing");
+  input(skuModel,"SKU model");
+  assert(editor.variants[0].category_attributes.some(f=>f.id==="MODEL"&&f.value==="SKU model")&&editor.model==="Legacy Model",
+    "SKU model edit corrupted legacy reference");
+  flushSync(()=>setEditorValue({...editor,variants:beforeVariants}));
+  await click('[role="tab"]',"基础与类目属性");
   switchCategory("CBT1066");
   const unsupportedPackage = await loaded("p", "当前类目的包装属性不能由统一包装字段安全映射");
   assert(unsupportedPackage.textContent.includes("Package weight") &&
@@ -441,6 +499,31 @@ try {
   assert(![...document.querySelectorAll("p")].some(p=>p.textContent.includes("存在特殊官方要求")),"optional dependent field alone produced a warning");
   await click("button", "+ 添加变体");
   await click("button", "+ 添加变体");
+  assert(editor.variants.every(v=>v.available_quantity===99),"new SKU stock not 99");
+  await click("button","批量改库存");
+  assert((await loaded("button","应用批量修改")).disabled,"batch without selection was actionable");
+  flushSync(()=>document.querySelector('input[aria-label="批量选择变体 1"]').click());
+  input(document.querySelector('input[aria-label="批量修改值"]'),"0");
+  assert(editor.variants[0].available_quantity===99,"batch preview mutated draft");
+  await click("button","应用批量修改");
+  assert(editor.variants[0].available_quantity===0&&editor.variants[1].available_quantity===99,"stock batch modified wrong rows");
+  await click("button","批量改编码");
+  input(document.querySelector('.listing-sku-batch select'),"sequence");
+  input(document.querySelector('input[aria-label="批量修改值"]'),"SKU-");
+  await click("button","全选 SKU");
+  await click("button","应用批量修改");
+  assert(editor.variants[0].seller_sku==="SKU-1"&&editor.variants[1].seller_sku==="SKU-2","batch sequence failed");
+  await click("button","批量改库存");
+  await click("button","全选 SKU");
+  const oldBatchRows=editor.variants;
+  input(document.querySelector('input[aria-label="变体 1 采购成本（¥）"]'),"21.25");
+  assert(editor.variants[0].purchase_cost_cny==="21.25","local SKU edit was not recorded");
+  assert((await loaded("button","应用批量修改")).disabled,"stale batch remained actionable");
+  await loaded('[role="status"]',"SKU 已变化");
+  await click("button","取消批量修改");
+  assert(editor.variants[0].available_quantity===0&&editor.variants[1].available_quantity===99&&editor.variants[0].purchase_cost_cny==="21.25","stale batch changed data");
+  input(document.querySelector('input[aria-label="变体 1 采购成本（¥）"]'),oldBatchRows[0].purchase_cost_cny??"");
+  assert(document.querySelectorAll(".listing-sku-main-slot").length===2,"missing per-SKU main slots");
   input(document.querySelector('input[aria-label="变体 1 目标净回款（USD）"]'),"8.1234");
   assert(editor.variants[0].pricing.mode==="manual" && editor.variants[1].pricing.mode==="auto","SKU mode was not independent");
   const restoreSKU=[...document.querySelectorAll("button")].filter(n=>n.textContent==="恢复此 SKU 自动计算")[0];
@@ -524,8 +607,7 @@ try {
   await click(".listing-variant-image-picker-head button","完成");
   await click("button","+ 添加变体");
   input(document.querySelector('select[aria-label="变体 3 Color"]'),"52028");
-  await click('[role="tab"]', "图片管理");
-  await click(".listing-gallery-toolbar button","批量复用副图");
+  await click(".listing-sku-column-actions button","批量复用副图");
   await loaded('[aria-label="复用副图"] label',"White（白色） / 64 GB");
   await loaded('[aria-label="复用副图"] label',"Blue（蓝色）");
   await click('[aria-label="复用副图"] button',"清空选择");
@@ -537,11 +619,45 @@ try {
   await click('[aria-label="复用副图"] button',"关闭");
   await click('[role="tab"]', "SKU 变体");
   await openPicker(2);await appendImage(img("blue"));await click(".listing-variant-image-picker-head button","完成");
-  await click('[role="tab"]', "图片管理");
-  await click(".listing-gallery-toolbar button","批量复用副图");
+  await click(".listing-sku-column-actions button","批量复用副图");
   await click("button","应用复用副图");
   assert(JSON.stringify(editor.variants[2].image_urls)===JSON.stringify([img("blue"),img("shared"),img("shared2")]),"bulk reuse changed main or lost order");
   await click('[aria-label="复用副图"] button',"关闭");
+  await click('[role="tab"]', "图片管理");
+  // Actual gallery UI: no blank image on cancel, validated URL commit, main
+  // order, exact SKU reference preservation, delete and stale modal protection.
+  const galleryBefore=JSON.stringify(editor.images??[]);
+  const skuBefore=JSON.stringify(editor.variants.map(v=>v.image_urls));
+  await click(".listing-gallery-toolbar button","链接上传");
+  await loaded("dialog[open] h2","链接上传");
+  input(document.querySelector("dialog[open] input"),"http://invalid.example/a");
+  assert((await loaded("dialog[open] button","添加链接")).disabled,"invalid HTTP accepted");
+  await click("dialog[open] button","取消");
+  assert(JSON.stringify(editor.images??[])===galleryBefore,"cancel created a blank image");
+  await click(".listing-gallery-toolbar button","链接上传");
+  input(document.querySelector("dialog[open] input"),"https://cdn.example/ds06b-a.jpg");
+  await click("dialog[open] button","添加链接");
+  await click(".listing-gallery-toolbar button","链接上传");
+  input(document.querySelector("dialog[open] input"),"https://cdn.example/ds06b-b.jpg");
+  await click("dialog[open] button","添加链接");
+  const last=editor.images.length-1;
+  assert(!document.querySelector(".listing-gallery-number,.listing-gallery-actions"),"old tile controls retained");
+  const thumb=document.querySelector('[data-gallery-index="'+last+'"] .listing-gallery-thumb');
+  flushSync(()=>thumb.click());
+  await loaded("dialog[open] h2","图片预览");
+  input(document.querySelector("dialog[open] select"),"0");
+  await click("dialog[open] button","应用顺序");
+  assert(editor.images[0].url==="https://cdn.example/ds06b-b.jpg"&&editor.images[0].type==="main","keyboard-accessible main reorder failed");
+  flushSync(()=>document.querySelector('[data-gallery-index="0"] .listing-gallery-thumb').click());
+  await click("dialog[open] button","修改链接");
+  input(document.querySelector("dialog[open] input"),"https://cdn.example/ds06b-c.jpg");
+  await click("dialog[open] button","确认修改");
+  assert(editor.images[0].url==="https://cdn.example/ds06b-c.jpg","edit link failed");
+  flushSync(()=>document.querySelector('[aria-label="删除第 1 张图片"]').click());
+  assert(editor.images[0].type==="main"&&JSON.stringify(editor.variants.map(v=>v.image_urls))===skuBefore,"gallery deletion modified SKU references or main role");
+  const extraIndex=editor.images.findIndex(x=>x.url==="https://cdn.example/ds06b-a.jpg");
+  flushSync(()=>document.querySelector('[data-gallery-index="'+extraIndex+'"] .listing-gallery-delete').click());
+  assert(JSON.stringify(editor.images??[])===galleryBefore,"gallery did not restore original data");
   assert(validateListingFields(editor)==="","new workbench fields not valid");
   flushSync(()=>saveAccepted());flushSync(()=>reloadSaved());
   assert(editor.variants[0].purchase_cost_cny==="20.25"&&editor.variants[0].target_net_proceeds_usd==="8.50"&&editor.variants[0].seller_sku==="BLACK-01"&&editor.variants[1].seller_sku==="WHITE-02"&&editor.variants[1].target_net_proceeds_usd==="12.00"&&editor.variants[2].image_urls[0]===img("blue"),"variant reload lost new fields or images");
@@ -578,7 +694,12 @@ try {
   assert(![...document.querySelectorAll(".published-category-path,.published-hint")].some(node => node.textContent.includes("家居") || node.textContent.includes("Home / Other")),
     "site-only listing reused another listing's CBT breadcrumb");
   // Exercise the production view + editor + navigation guard, not a mocked guard.
-  let replaceItems, rerenderGallery;
+  let replaceItems, rerenderGallery, openedProduct=null;
+  const copyStore=createCopyTaskStore("fixture-copy-guard");
+  const copyRequest=copyStore.begin({store_id:"guard-fixture",site_id:"MLB",logistic_type:"remote",item_id:"MLBguardA"},"Guard A").entry;
+  copyStore.observe({id:"copy-guard-task",state:"completed",product_id:"own-copy-target",publication_blocked:true,
+    image_count:1,ready_images:1,pending_images:0,failed_images:0,unresolved_images:0,
+    review_count:0,missing_image_groups:0,updated_at:"2026-12-08T04:00:00Z"},copyRequest.request_id);
   function GalleryFixture() {
     const [items, setItems] = useState([
       { ...published, id: "MLBguardA", title: "Guard A", family_id: 1 },
@@ -593,6 +714,7 @@ try {
     return React.createElement(PublishedListingView, {
       items, selectedId, onSelect, mode, onModeChange, site: "MLB", logistic: "remote",
       store: "guard-fixture", allowDiscard: guard.allowDiscard, onDirtyChange: guard.onDirtyChange,
+      copyTaskStore:copyStore,onOpenOwnProduct:(id,canLeave)=>{if(canLeave())openedProduct=id;},
     });
   }
   flushSync(() => root.render(React.createElement(GalleryFixture)));
@@ -629,6 +751,325 @@ try {
     document.querySelector(".published-family-expansion"), "saved draft close prompted or lost expansion");
   await click(".published-cover-button", "Guard A");
   assert(titleField().value === "saved A", "saved draft failed to reload");
+  input(titleField(),"copy jump unsaved");
+  window.confirm=()=>false;
+  await click(".copy-product-open","查看产品库");
+  assert(openedProduct===null&&titleField().value==="copy jump unsaved","copy jump bypassed dirty guard");
+  window.confirm=()=>true;
+  await click(".copy-product-open","查看产品库");
+  assert(openedProduct==="own-copy-target","confirmed copy jump failed exact identity");
+  // Actual product-box page, not a synthetic layout. Existing API is mocked
+  // at the transport boundary; count requests and assert exact save revision.
+  let reads=0,writes=0,publishCalls=0,dirtyState=false,savedBody;
+  let record={id:"own-fixture",source_product_id:null,source_platform:"meli",source_site:"MLB",
+    source_url:"https://example.com/p",source_title:"Original",title:"Fixture Product",description:"historical source text",
+    notes:"",price:"12",currency:"USD",main_image_url:null,created_at:"2026-12-07T01:00:00Z",
+    updated_at:"2026-12-07T01:00:00Z",category:null,bullet_points:[],images:[],variants:[],revision:7,
+    listing_fields:initialListingFields({titles:{en:"Fixture Product",es:"",pt:""},category_id:"CBT1",
+      model:"Legacy Model",weight_g:"200",length_cm:"20",width_cm:"15",height_cm:"20"})};
+  const priorFetch=window.fetch;
+  window.fetch=(path,options)=>{
+    const url=new URL(path,location.href);
+    if(url.pathname==="/api/v1/products"){reads++;return Promise.resolve(Response.json({items:[record]}));}
+    if(url.pathname==="/api/v1/products/own-fixture"){
+      if(options.method==="PUT"){writes++;savedBody=JSON.parse(options.body);
+        record={...record,...savedBody,revision:record.revision+1};
+        return Promise.resolve(Response.json({product:record}));}
+      reads++;return Promise.resolve(Response.json(record));
+    }
+    if(url.pathname.endsWith("/publication")){publishCalls++;throw Error("unexpected publication request");}
+    return priorFetch(path,options);
+  };
+  setSiteTitleMode("platform_auto");
+  const onDirtyChange=v=>{dirtyState=v;};
+  const onRegisterSave=()=>{};
+  const onRequestLeave=(action,dirty)=>{assert(!dirty,"layout switching must not prompt to leave");action();};
+  flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+    React.createElement(OwnProductsPage,{onDirtyChange,onRegisterSave,onRequestLeave}))));
+  await loaded(".product-card-tile button","Fixture Product");
+  assert(document.querySelector(".workspace").dataset.workbenchView==="list"&&document.querySelector('[aria-label="工作台视图"] input[value="editor"]').disabled,"empty product selection exposed editor-only view");
+  await click(".product-card-tile button","Fixture Product");
+  await loaded("small","已保存基础型号（只读参考）：Legacy Model");
+  const grid=document.querySelector(".workspace[data-workbench-view]");
+  const pane=grid.querySelector(".detail-pane"),list=grid.querySelector(".list-pane");
+  const chooseView=view=>flushSync(()=>document.querySelector('[aria-label="工作台视图"] input[value="'+view+'"]').click());
+  const title=pane.querySelector(".listing-active-title textarea");
+  input(title,"Edited fixture product");
+  assert(dirtyState,"editor dirty tracking lost");
+  const readsBefore=reads;
+  const stateBefore=title.value;
+  chooseView("list");
+  assert(getComputedStyle(pane).display==="none"&&getComputedStyle(list).display!=="none","full list did not hide detail");
+  chooseView("editor");
+  assert(getComputedStyle(pane).display!=="none"&&getComputedStyle(list).display==="none","full editor did not hide list");
+  assert(pane.querySelector(".listing-active-title textarea")===title&&title.value===stateBefore&&dirtyState&&reads===readsBefore,
+    "view switch remounted or refetched the unsaved editor");
+  chooseView("split");
+  grid.style.width="1000px";
+  const splitter=grid.querySelector(".workspace-splitter");
+  flushSync(()=>splitter.dispatchEvent(new KeyboardEvent("keydown",{key:"End",bubbles:true})));
+  const fieldGrid=pane.querySelector(".listing-field-grid");
+  assert(getComputedStyle(fieldGrid).gridTemplateColumns.trim().split(/\s+/).length===1,"narrow editor did not collapse attribute grid");
+  chooseView("editor");
+  assert(getComputedStyle(fieldGrid).gridTemplateColumns.trim().split(/\s+/).length===2,"wide editor did not restore two columns");
+  grid.style.width="";
+  const saveBar=pane.querySelector(".workbench-save-bar");
+  assert(getComputedStyle(saveBar).position==="sticky","save bar not sticky");
+  title.focus();
+  title.dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true,isComposing:true}));
+  assert(writes===0,"IME save shortcut submitted");
+  const nested=document.createElement("div");nested.setAttribute("role","dialog");
+  const nestedInput=document.createElement("input");nested.append(nestedInput);title.parentElement.append(nested);
+  const modalKey=new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true});
+  flushSync(()=>nestedInput.dispatchEvent(modalKey));nested.remove();
+  assert(modalKey.defaultPrevented&&writes===0,"nested dialog shortcut invoked browser save or draft save");
+  flushSync(()=>title.dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true})));
+  await loaded(".workspace-feedback","已保存到产品箱");
+  assert(writes===1&&savedBody.expected_revision===7&&savedBody.title==="Edited fixture product"&&
+    savedBody.description==="historical source text"&&savedBody.listing_fields.model==="Legacy Model"&&publishCalls===0,
+    "shortcut did not preserve CAS, historical fields or save-only semantics");
+  flushSync(()=>title.dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true,repeat:true})));
+  assert(writes===1,"repeat shortcut submitted twice");
+  assert(localStorage.getItem("una-seller:workbench-split:products:view")==="editor","view mode not persisted");
+  flushSync(()=>root.render(null));
+  flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+    React.createElement(OwnProductsPage,{onDirtyChange,onRegisterSave,onRequestLeave}))));
+  await loaded(".product-card-tile button","Edited fixture product");
+  const restoredGrid=document.querySelector(".workspace");
+  assert(restoredGrid.dataset.workbenchView==="list"&&localStorage.getItem("una-seller:workbench-split:products:view")==="editor",
+    "empty selection overwrote persisted preference");
+  await click(".product-card-tile button","Edited fixture product");
+  await loaded(".workbench-save-bar","保存产品");
+  assert(restoredGrid.dataset.workbenchView==="editor"&&getComputedStyle(restoredGrid.querySelector(".list-pane")).display==="none",
+    "selection failed to restore editor preference");
+
+  // A copy result can be outside the first page. It must open by identity,
+  // and the one-shot location must not hijack subsequent filters or sorting.
+  const copiedProduct={...record,id:"own-copy-target",title:"Copied outside first page",
+    listing_fields:initialListingFields({...record.listing_fields,titles:{en:"Copied outside first page",es:"",pt:""}})};
+  const previousProductFetch=window.fetch;
+  window.fetch=(path,options)=>{
+    const url=new URL(path,location.href);
+    if(url.pathname==="/api/v1/products/own-copy-target")return Promise.resolve(Response.json(copiedProduct));
+    return previousProductFetch(path,options);
+  };
+  flushSync(()=>root.render(null));
+  flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+    React.createElement(OwnProductsPage,{onDirtyChange,onRegisterSave,onRequestLeave,
+      initialSelectedId:"own-copy-target",onInitialSelectionHandled:()=>{}}))));
+  await loaded(".workbench-save-bar","保存产品");
+  const copiedTitle=()=>document.querySelector(".detail-pane .listing-active-title textarea");
+  assert(copiedTitle()?.value==="Copied outside first page","off-page product identity not opened");
+  await loaded(".product-card-tile button","Edited fixture product");
+  flushSync(()=>document.querySelector('[aria-label="工作台视图"] input[value="split"]').click());
+  const sorting=[...document.querySelectorAll(".product-list-filters label")].find(n=>n.textContent.includes("排序")).querySelector("select");
+  input(sorting,"created_at_asc");
+  for(let i=0;i<100&&copiedTitle();i++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert(!copiedTitle(),"one-shot copied-product selection hijacked sorting");
+  window.fetch=previousProductFetch;
+
+  // Exercise the production OwnProductsPage + CopyImageWall with transport-only
+  // fixtures. Check real button state, PUT body, readback, and recovery.
+  const assetA="6cbe41df-69cb-4594-9bad-a5473aa1a5fb",assetB="6cbe41df-69cb-4594-9bad-a5473aa1a5fc";
+  const managedId="own-managed";
+  let managedRecord={...record,id:managedId,title:"Managed copy",managed_copy_images:true,revision:7,
+    listing_fields:initialListingFields({...record.listing_fields,titles:{en:"Managed copy",es:"",pt:""},
+      variants:["sku-fixture","sku-other"].map((id,i)=>({variant_id:id,seller_sku:id,available_quantity:99,attributes:{Size:String(i)},
+        price:"12",currency:"USD",image_urls:["https://asset-preview.invalid/main.png","https://asset-preview.invalid/secondary.png"]}))})};
+  const ready=(position,id)=>({variant_key:"",position,state:"ready",asset_id:id,error_code:"",attempts:1,can_retry:false});
+  const failed={variant_key:"",position:1,state:"failed",asset_id:null,error_code:"download_retry",attempts:2,can_retry:true};
+  let imageSlots=[ready(0,assetA),failed,{...ready(0,assetB),variant_key:"sku-fixture"}];
+  let imageMode="bad-request",imageWrites=[],imageReads=0,detailReads=0,signTokens=[],staleMarks=[],resolveImageWrite;
+  const imageResponse=()=>({revision:managedRecord.revision,slots:imageSlots,source_review:[],review_confirmed:true,
+    local_ready:false,publication_blocked:true,reasons:["images_not_ready"]});
+  const beforeManagedFetch=window.fetch;
+  window.fetch=(path,options)=>{
+    const url=new URL(path,location.href);
+    if(url.pathname==="/api/v1/products")return Promise.resolve(Response.json({items:[managedRecord]}));
+    if(url.pathname==="/api/v1/products/"+managedId){detailReads++;return Promise.resolve(Response.json(managedRecord));}
+    if(url.pathname.endsWith("/signed-read")){
+      signTokens.push(options.headers.Authorization);
+      return Promise.resolve(options.headers.Authorization==="Bearer fixture-renewed"
+        ?Response.json({url:"https://asset-preview.invalid/original.png",expires_in_seconds:60})
+        :Response.json({error:"expired"},{status:401}));
+    }
+    if(url.pathname==="/api/v1/products/"+managedId+"/copy-images"){
+      if(options.method==="GET"){imageReads++;return Promise.resolve(Response.json(imageResponse()));}
+      const body=JSON.parse(options.body);imageWrites.push(body);
+      if(imageMode==="bad-request")return Promise.resolve(Response.json({error:"该图片已重试"},{status:400}));
+      if(imageMode==="conflict"){
+        managedRecord={...managedRecord,revision:managedRecord.revision+1};
+        return Promise.resolve(Response.json({error:"商品版本已变化"},{status:409}));
+      }
+      if(imageMode==="success"){
+        return new Promise(resolve=>{resolveImageWrite=()=>{
+          managedRecord={...managedRecord,revision:managedRecord.revision+1};
+          imageSlots=imageSlots.map(s=>s===failed?{...s,state:"pending",error_code:"",attempts:0,can_retry:false}:s);
+          resolve(Response.json(imageResponse()));
+        };});
+      }
+      if(imageMode==="mismatch"){
+        managedRecord={...managedRecord,revision:managedRecord.revision+1};
+        const result=imageResponse();
+        managedRecord={...managedRecord,revision:managedRecord.revision+1};
+        return Promise.resolve(Response.json(result));
+      }
+      throw Error("unexpected managed image write");
+    }
+    return beforeManagedFetch(path,options);
+  };
+  const signed=await getAssetSignedRead(assetA,new AbortController().signal);
+  assert(signed==="https://asset-preview.invalid/original.png"&&signTokens.join(",")==="Bearer fixture,Bearer fixture-renewed","signed-read did not refresh expired auth once");
+  const imageTaskStore={getEntries:()=>[{product_id:managedId,task_id:"managed-task"},{product_id:"other",task_id:"other-task"}],
+    markStale:id=>staleMarks.push(id)};
+  flushSync(()=>root.render(null));
+  flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+    React.createElement(OwnProductsPage,{onDirtyChange,onRegisterSave,onRequestLeave,copyTaskStore:imageTaskStore}))));
+  await click(".product-card-tile button","Managed copy");
+  await click('[role="tab"]',"SKU 变体");
+  assert(document.querySelectorAll(".listing-variant-card").length===2,"managed SKU fixture missing rows");
+  assert(![...document.querySelectorAll("button")].some(n=>n.textContent.trim()==="批量复用副图"),"managed SKU exposed legacy bulk image reuse");
+  assert(!document.querySelector(".listing-sku-image-strip"),"managed SKU exposed unverified legacy URL thumbnails");
+  await click(".listing-variant-images-button","管理资产图片");
+  assert(document.querySelector('[aria-controls="listing-images-panel"]').getAttribute("aria-selected")==="true",
+    "managed SKU did not route to asset image management");
+  assert(!document.querySelector('[aria-label="变体 1 图片选择"]'),"managed SKU opened legacy URL picker");
+  const retryButton=()=>[...document.querySelectorAll("button")].find(n=>n.textContent==="重试此图");
+  await loaded("button","重试此图");
+  const waitFor=async(predicate,label)=>{
+    for(let i=0;i<120;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,12));}
+    throw Error("Managed image fixture timeout: "+label);
+  };
+  await waitFor(()=>retryButton()&&!retryButton().disabled,"initial actionable retry");
+  const assetSelect=document.querySelector('[aria-label="选择已有图片资产"]');
+  assert(assetSelect&&[...assetSelect.options].some(o=>o.value===assetB)&&![...assetSelect.options].some(o=>o.value===assetA),
+    "asset picker exposed already occupied same-group asset");
+  const managedNotes=()=>[...document.querySelectorAll("label")].find(n=>n.textContent.includes("内部整理备注"))?.querySelector("textarea");
+  input(managedNotes(),"unsaved notes");
+  assert(retryButton().disabled,"dirty ordinary draft did not block image write");
+  flushSync(()=>retryButton().click());
+  assert(imageWrites.length===0,"disabled image action wrote");
+  input(managedNotes(),managedRecord.notes);
+  await waitFor(()=>retryButton()&&!retryButton().disabled,"clean draft");
+  const beforeReject=detailReads;
+  await click("button","重试此图");
+  await loaded('[role="alert"]',"该图片已重试");
+  await waitFor(()=>retryButton()&&!retryButton().disabled,"400 unlocked editor");
+  assert(imageWrites.length===1&&detailReads===beforeReject&&!managedNotes()?.disabled&&!document.body.textContent.includes("图片编辑结果待核实"),
+    "400 incorrectly entered unknown or performed readback");
+  imageMode="conflict";
+  await click("button","重试此图");
+  await loaded('[role="alert"]',"商品版本已变化");
+  await waitFor(()=>!retryButton(),"conflict stale slots blocked");
+  assert(!managedNotes()?.disabled&&!document.body.textContent.includes("图片编辑结果待核实"),"409 locked ordinary draft as unknown");
+  const beforeConflictReload=detailReads;
+  await click(".detail-toolbar button","重新加载");
+  await waitFor(()=>detailReads>beforeConflictReload&&
+    [...document.querySelectorAll('[role="tab"]')].some(n=>n.textContent.includes("基础与类目属性")&&n.getAttribute("aria-selected")==="true"),
+    "conflict detail remounted");
+  await click('[role="tab"]',"图片管理");
+  await waitFor(()=>retryButton()&&!retryButton().disabled,"reload after conflict");
+  imageMode="success";
+  const beforeSuccess=detailReads;
+  await click("button","重试此图");
+  await waitFor(()=>typeof resolveImageWrite==="function","PUT pending");
+  assert(imageWrites.at(-1).expected_revision===8&&imageWrites.at(-1).action==="retry"&&imageWrites.at(-1).position===1,
+    "retry used stale CAS or wrong coordinate");
+  assert(retryButton().disabled&&managedNotes()?.disabled,"in-flight image write did not block both editors");
+  flushSync(()=>retryButton().click());
+  assert(imageWrites.length===3,"in-flight action submitted twice");
+  resolveImageWrite();
+  await waitFor(()=>managedNotes()&&!managedNotes().disabled&&!retryButton()&&detailReads>beforeSuccess,"verified successful readback");
+  assert(staleMarks.length===3&&staleMarks.every(id=>id==="managed-task"),"image write did not refresh exact task");
+  imageMode="mismatch";
+  const remove=()=>document.querySelector('[aria-label="删除第 1 张图片"]');
+  await waitFor(()=>remove()&&!remove().disabled,"post-save gallery available");
+  flushSync(()=>remove().click());
+  await loaded('[role="alert"]',"图片编辑结果待核实");
+  assert(imageWrites.at(-1).expected_revision===9&&managedNotes()?.disabled,"readback revision mismatch did not lock editor");
+  await click(".detail-toolbar button","重新加载");
+  await waitFor(()=>managedNotes()&&!managedNotes().disabled,"explicit reload clears unknown");
+  assert(imageReads>=4&&imageWrites.length===4,"managed write/read sequence was not exercised");
+  window.fetch=beforeManagedFetch;
+
+  // Production read-only source component: no truncation, no five-point cap,
+  // independent copies, missing content hides the entire disclosure.
+  const raw="Original description\n"+"Long source text ".repeat(1600);
+  const points=["One","Two","Three","Four","Five","Six"];
+  const showSource=(description,points)=>flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+    React.createElement(SourceProductMaterials,{description,points}))));
+  showSource(raw,points);
+  const materials=document.querySelector(".source-product-materials");
+  assert(materials&&!materials.open&&materials.querySelector(".source-material-text").textContent===raw&&
+    materials.querySelectorAll("li").length===6,"source material truncated or not collapsed");
+  flushSync(()=>materials.querySelector("summary").click());
+  assert(materials.open,"source material disclosure cannot open");
+  const copiedBefore=copied.length;
+  flushSync(()=>materials.querySelector('[aria-label="复制来源商品描述"]').click());
+  await Promise.resolve();
+  flushSync(()=>materials.querySelector('[aria-label="复制来源商品卖点"]').click());
+  await Promise.resolve();
+  assert(copied.length===copiedBefore+2&&copied[copiedBefore]===raw&&copied[copiedBefore+1]===points.join("\n"),
+    "source copying changed original content");
+  showSource(null,[""]);
+  assert(!document.querySelector(".source-product-materials"),"empty source disclosure remained");
+  showSource(null,["Only point"]);
+  assert(document.querySelector(".source-product-materials")&&!document.querySelector(".source-material-text"),"points-only source omitted");
+  // Real wall DOM and pointer lifecycle. Synthetic pointer capture is
+  // explicitly shimmed here; actual geometry and React handlers are used.
+  let wallImages,wallWrites=0,wallDisabled=false,setWallDisabled,setWallImages;
+  const wallInitial=["a","b","c"].map((x,i)=>({url:"https://cdn.example/drag-"+x+".jpg",type:i?"additional":"main"}));
+  function WallFixture(){
+    const [images,setImages]=useState(wallInitial);
+    const [disabled,setDisabled]=useState(false);
+    setWallDisabled=setDisabled;setWallImages=setImages;wallImages=images;wallDisabled=disabled;
+    return React.createElement("div",{style:{width:"440px",maxWidth:"100%"}},
+      React.createElement(ListingGalleryWall,{images,disabled,active:true,onChange:next=>{wallWrites++;setImages(next);}}));
+  }
+  flushSync(()=>root.render(React.createElement(WallFixture)));
+  const tile=i=>document.querySelector('[data-gallery-index="'+i+'"] .listing-gallery-thumb');
+  const center=node=>{const rect=node.getBoundingClientRect();return {clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2};};
+  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  const pointer=(node,type,coords,extra={})=>flushSync(()=>node.dispatchEvent(new PointerEvent(type,
+    {bubbles:true,cancelable:true,pointerId:9,pointerType:"mouse",isPrimary:true,button:0,...coords,...extra})));
+  const source=tile(2);
+  source.scrollIntoView({block:"center"});
+  let captured=false;
+  source.setPointerCapture=()=>{captured=true;};source.hasPointerCapture=()=>captured;source.releasePointerCapture=()=>{captured=false;};
+  pointer(source,"pointerdown",center(source),{buttons:1});
+  await wait(320);
+  assert(document.querySelector('[data-gallery-index="2"]').hasAttribute("data-drag-source"),"long press did not create placeholder");
+  const targetPoint=center(tile(0));
+  assert(document.elementFromPoint(targetPoint.clientX,targetPoint.clientY)?.closest("[data-gallery-index]")?.dataset.galleryIndex==="0","fixture target not hittable");
+  pointer(source,"pointermove",targetPoint,{buttons:1});
+  await wait(0); // React continuous event commit
+  assert(wallWrites===0,"drag mutated before release");
+  assert(document.querySelector('[data-gallery-index="0"]').hasAttribute("data-drop-target"),"no target placeholder");
+  pointer(source,"pointerup",center(tile(0)));
+  assert(wallWrites===1&&wallImages[0].url===wallInitial[2].url&&wallImages[0].type==="main"&&
+    !document.querySelector("[data-drag-source]")&&!captured,"drop did not reorder exactly once");
+  flushSync(()=>source.dispatchEvent(new MouseEvent("click",{bubbles:true,detail:1})));
+  assert(!document.querySelector("dialog[open]"),"drag leaked preview click");
+  assert(tile(0)===source&&document.querySelector('[aria-live="polite"]').textContent.includes("第 1 张"),"reorder lost source identity or announcement");
+  pointer(source,"pointerdown",center(source),{buttons:1});await wait(320);
+  pointer(source,"pointercancel",center(source));
+  assert(wallWrites===1&&!document.querySelector("[data-drag-source]"),"cancelled drag changed order");
+  // Hover and leave with actual coordinates, no modal activation.
+  const hoverTile=tile(0);hoverTile.scrollIntoView({block:"center"});
+  pointer(hoverTile,"pointerover",center(hoverTile));await wait(1050);
+  assert(document.querySelector(".listing-gallery-hover"),"1-second hover preview missing");
+  pointer(hoverTile,"pointerout",center(hoverTile),{relatedTarget:document.body});
+  await wait(0); // React continuous event commit
+  assert(!document.querySelector(".listing-gallery-hover"),"hover preview remained after leave");
+  // Stale modal cannot edit a different image after external draft replacement.
+  flushSync(()=>tile(0).click());
+  assert(document.activeElement===document.querySelector("dialog[open] select"),"preview position control not focused");
+  flushSync(()=>setWallImages([...wallImages].reverse()));
+  assert(![...document.querySelectorAll("dialog[open] button")].some(n=>n.textContent==="应用顺序"),"stale preview retained mutating controls");
+  await click("dialog[open] button","关闭");
+  flushSync(()=>setWallDisabled(true));
+  assert(document.querySelector(".listing-gallery-delete").disabled&&
+    (await loaded(".listing-gallery-toolbar button","链接上传")).disabled,"disabled gallery allowed mutation");
   document.body.dataset.result = "pass";
 } catch (error) { document.body.dataset.result = "fail"; document.body.append(error.message); }
 `;
@@ -647,7 +1088,7 @@ test("listing editor keeps official CBT data with partial translations and expli
       },
       load(id) {
         if (id === "\0cbt-fixture.js") return fixture;
-        if (id === "\0cbt-auth") return 'const lifetime = new AbortController().signal; export const authLifetime = () => lifetime; export const getAccessToken = async () => "fixture"; export const rejectSession = () => {};';
+        if (id === "\0cbt-auth") return 'const lifetime = new AbortController().signal; export const authLifetime = () => lifetime; export const getAccessToken = async (force = false) => force ? "fixture-renewed" : "fixture"; export const rejectSession = () => {};';
       },
       configureServer(server) {
         server.middlewares.use(async (req, res, next) => {
@@ -666,11 +1107,913 @@ test("listing editor keeps official CBT data with partial translations and expli
       ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "google-chrome");
     const { stdout } = await promisify(execFile)(chrome, [
       "--headless", "--no-sandbox", "--disable-background-networking", `--user-data-dir=${profile}`,
-      "--dump-dom", "--virtual-time-budget=6000", `http://127.0.0.1:${port}/cbt-fixture`,
+      "--dump-dom", "--virtual-time-budget=20000", `http://127.0.0.1:${port}/cbt-fixture`,
     ], { timeout: 30_000 });
     assert.ok(stdout.includes('data-result="pass"'), stdout.slice(-1800));
   } finally {
     await server.close();
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+
+// Real compositor clock and trusted CDP mouse input; the legacy fixture above
+// retains its deterministic virtual clock and synthetic pointer-capture shim.
+const galleryFrameFixture = String.raw`
+import React,{useState} from "react";
+import {createRoot} from "react-dom/client";
+import ListingGalleryWall from "/src/ListingGalleryWall.tsx";
+import "/src/styles.css";
+import "/src/workbench.css";
+const initial=Array.from({length:60},(_,i)=>({url:"https://ds06b-fixture.invalid/"+(i===1?"bad":i)+".svg",type:i?"additional":"main"}));
+let writes=0;
+function Fixture(){
+  const [images,setImages]=useState(initial);
+  window.galleryState=()=>({writes,urls:images.map(x=>x.url),types:images.map(x=>x.type)});
+  return React.createElement("div",{id:"gallery-scroll",style:{position:"fixed",top:80,left:40,width:460,height:330,overflowY:"auto",padding:8,background:"white"}},
+    React.createElement(ListingGalleryWall,{images,active:true,disabled:false,onChange:next=>{writes++;setImages(next);}}));
+}
+createRoot(document.querySelector("main")).render(React.createElement(Fixture));
+`;
+
+test("DS-06B real-frame gallery auto-scroll, trusted pointer and image decoding",{timeout:60_000},async()=>{
+  const profile=await mkdtemp(join(tmpdir(),"una-gallery-frames-"));
+  const server=await createServer({
+    server:{port:0},optimizeDeps:{include:["react","react-dom","react-dom/client","react/jsx-runtime"]},
+    plugins:[{name:"ds06b-frames",enforce:"pre",
+      resolveId(id){if(id==="/gallery-frame.js")return "\0gallery-frame.js";},
+      load(id){if(id==="\0gallery-frame.js")return galleryFrameFixture;},
+      configureServer(server){server.middlewares.use(async(req,res,next)=>{
+        if(req.url!=="/gallery-frames")return next();
+        res.setHeader("Content-Type","text/html; charset=utf-8");
+        res.end(await server.transformIndexHtml(req.url,'<!doctype html><html><head></head><body><main></main><script type="module" src="/gallery-frame.js"></script></body></html>'));
+      });}}]
+  });
+  const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  let browser,socket,diagnostics="",launchError;
+  try{
+    await server.listen();
+    const port=server.httpServer.address().port;
+    const chrome=process.env.CHROME_BIN??(process.platform==="win32"?"C:/Program Files/Google/Chrome/Application/chrome.exe":"google-chrome");
+    browser=spawn(chrome,["--headless","--no-sandbox","--disable-background-networking",
+      "--disable-background-timer-throttling","--disable-renderer-backgrounding","--window-size=1000,760",
+      "--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:["ignore","ignore","pipe"]});
+    browser.stderr.on("data",chunk=>{diagnostics=(diagnostics+chunk).slice(-5000);});
+    browser.on("error",error=>{launchError=error;});
+    const until=async(fn,ms,message)=>{
+      const end=Date.now()+ms;
+      while(Date.now()<end){
+        if(launchError)throw launchError;
+        if(browser.exitCode!==null)throw new Error("Chrome exited: "+diagnostics);
+        const value=await fn();if(value)return value;await sleep(25);
+      }
+      throw new Error(message+"\n"+diagnostics);
+    };
+    const debugPort=await until(async()=>{try{return (await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0];}catch{return null;}},10000,"CDP endpoint missing");
+    const page=await until(async()=>{try{return (await (await fetch("http://127.0.0.1:"+debugPort+"/json/list")).json()).find(x=>x.type==="page");}catch{return null;}},5000,"CDP page missing");
+    socket=new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise((resolve,reject)=>{socket.addEventListener("open",resolve,{once:true});socket.addEventListener("error",reject,{once:true});});
+    let seq=0;const pending=new Map();
+    const call=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));});
+    const svg=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="navy"/></svg>').toString("base64");
+    socket.addEventListener("message",event=>{
+      const msg=JSON.parse(String(event.data));
+      if(msg.id&&pending.has(msg.id)){
+        const {resolve,reject}=pending.get(msg.id);pending.delete(msg.id);
+        if(msg.error)reject(new Error(JSON.stringify(msg.error)));else resolve(msg.result);
+      }else if(msg.method==="Fetch.requestPaused"){
+        const bad=msg.params.request.url.endsWith("/bad.svg");
+        void call("Fetch.fulfillRequest",{requestId:msg.params.requestId,responseCode:bad?404:200,
+          responseHeaders:[{name:"Content-Type",value:"image/svg+xml"},{name:"Cache-Control",value:"no-store"}],body:bad?"":svg})
+          .catch(error=>{diagnostics+="\n"+error.message;});
+      }else if(msg.method==="Runtime.exceptionThrown")diagnostics=(diagnostics+"\n"+JSON.stringify(msg.params.exceptionDetails)).slice(-5000);
+    });
+    const evaluate=async expression=>{
+      const res=await call("Runtime.evaluate",{expression,returnByValue:true});
+      if(res.exceptionDetails)throw new Error(JSON.stringify(res.exceptionDetails));
+      return res.result?.value;
+    };
+    const state=()=>evaluate("window.galleryState()");
+    const point=i=>evaluate("(()=>{const r=document.querySelector('[data-gallery-index=\""+i+"\"] .listing-gallery-thumb').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()");
+    const edges=()=>evaluate("(()=>{const n=document.querySelector('#gallery-scroll'),r=n.getBoundingClientRect();return {x:r.left+n.clientLeft+n.clientWidth/2,top:r.top+n.clientTop+8,bottom:r.top+n.clientTop+n.clientHeight-8}})()");
+    const scroll=()=>evaluate("document.querySelector('#gallery-scroll').scrollTop");
+    const mouse=(type,p,buttons=0)=>call("Input.dispatchMouseEvent",{type,...p,button:type==="mouseMoved"?"none":"left",buttons,clickCount:type==="mouseMoved"?0:1});
+    const visible=()=>evaluate("(()=>{const n=document.querySelector('#gallery-scroll'),r=n.getBoundingClientRect();return [...n.querySelectorAll('.listing-gallery-thumb')].map(el=>{const q=el.getBoundingClientRect(),x=q.left+q.width/2,y=q.top+q.height/2;return {x,y,i:Number(el.closest('[data-gallery-index]').dataset.galleryIndex),hit:el.contains(document.elementFromPoint(x,y))}}).find(p=>p.hit&&p.y>r.top+60&&p.y<r.bottom-60)})()");
+    await call("Runtime.enable");await call("Page.enable");
+    await call("Fetch.enable",{patterns:[{urlPattern:"https://ds06b-fixture.invalid/*",requestStage:"Request"}]});
+    await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/gallery-frames"});
+    await until(()=>evaluate("document.querySelector('[data-gallery-index=\"0\"] img')?.naturalWidth===640&&document.querySelector('[data-gallery-index=\"1\"] .image-fallback')?.textContent==='图片加载失败'"),8000,"real image success/failure branch missing");
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.listing-gallery-thumb')).touchAction"),"pan-y pinch-zoom");
+    const original=await state(),start=await point(0);
+    assert.equal(await evaluate("document.elementFromPoint("+start.x+","+start.y+").closest('[data-gallery-index]')?.dataset.galleryIndex"),"0");
+    await mouse("mouseMoved",start);await mouse("mousePressed",start,1);
+    await until(()=>evaluate("!!document.querySelector('[data-gallery-index=\"0\"][data-drag-source]')"),3000,"trusted long press missing");
+    const edge=await edges();
+    await mouse("mouseMoved",{x:edge.x,y:edge.bottom},1);
+    await until(async()=>await scroll()>380,5000,"downward edge scroll did not advance");
+    assert.equal((await state()).writes,0,"scroll mutated draft before release");
+    const dest=await visible();assert.ok(dest&&dest.i>0,"scrolled target not visible/hittable");
+    await mouse("mouseMoved",{x:dest.x,y:dest.y},1);
+    await until(()=>evaluate("!!document.querySelector('[data-gallery-index=\""+dest.i+"\"][data-drop-target]')"),2000,"scroll target not recomputed");
+    await mouse("mouseReleased",{x:dest.x,y:dest.y});
+    await until(async()=>(await state()).writes===1,2000,"release failed to commit exactly once");
+    const moved=await state();
+    assert.equal(moved.urls[dest.i],original.urls[0]);assert.equal(moved.types[0],"main");
+    assert.equal(moved.types.filter(x=>x==="main").length,1);
+    assert.equal(await evaluate("document.querySelector('[aria-live=\"polite\"]').textContent"),"图片已移至第 "+(dest.i+1)+" 张");
+    assert.equal(await evaluate("!!document.querySelector('dialog[open]')"),false);
+    const afterDrop=await scroll();await sleep(200);assert.equal(await scroll(),afterDrop,"auto-scroll continued after release");
+
+    // Five consecutive real-Chromium upward-drag passes. The original
+    // failure showed capture loss before the move reached React. The fix now
+    // tolerates that event; assert the user-visible scroll/cancel contract,
+    // not that Chromium must continue reproducing the old internal failure.
+    await evaluate("(" + function installUpwardTrace() {
+      const scroller = document.querySelector("#gallery-scroll");
+      const wall = scroller.querySelector(".listing-gallery-wall");
+      const events = [], frames = [];
+      let pointer = null, anchor = null, last = null, frameId = null;
+      const eventTypes = ["pointerdown", "pointermove", "pointerup", "pointercancel",
+        "gotpointercapture", "lostpointercapture"];
+      const index = node => node?.closest?.("[data-gallery-index]")?.dataset.galleryIndex ?? null;
+      const hit = (x, y) => index(document.elementFromPoint(x, y));
+      const observe = event => {
+        if (event.type === "pointerdown") anchor = event.target.closest?.(".listing-gallery-thumb") ?? null;
+        pointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
+        events.push({ t: performance.now(), type: event.type, trusted: event.isTrusted,
+          buttons: event.buttons, pointerId: event.pointerId, x: event.clientX, y: event.clientY,
+          target: index(event.target), hit: hit(event.clientX, event.clientY),
+          captured: anchor?.hasPointerCapture(event.pointerId) ?? false, scrollTop: scroller.scrollTop });
+        if (events.length > 80) events.shift();
+      };
+      for (const type of eventTypes) document.addEventListener(type, observe, true);
+      const geometry = () => {
+        const root = document.scrollingElement;
+        let selected = root;
+        const ancestors = [];
+        for (let node = wall.parentElement; node && node !== root; node = node.parentElement) {
+          const style = getComputedStyle(node);
+          const rect = node.getBoundingClientRect();
+          ancestors.push({ tag: node.tagName, id: node.id, overflowX: style.overflowX,
+            overflowY: style.overflowY, scrollBehavior: style.scrollBehavior, scrollTop: node.scrollTop,
+            scrollHeight: node.scrollHeight, clientHeight: node.clientHeight, rect: rect.toJSON() });
+          if (selected === root && /^(auto|scroll|overlay)$/.test(style.overflowY) &&
+              node.scrollHeight > node.clientHeight + 1) selected = node;
+        }
+        const rect = selected.getBoundingClientRect();
+        let top = selected === root ? 0 : Math.max(0, rect.top + selected.clientTop);
+        let bottom = selected === root ? innerHeight : Math.min(innerHeight, rect.top + selected.clientTop + selected.clientHeight);
+        let left = selected === root ? 0 : Math.max(0, rect.left + selected.clientLeft);
+        let right = selected === root ? innerWidth : Math.min(innerWidth, rect.left + selected.clientLeft + selected.clientWidth);
+        for (let node = selected.parentElement; node && node !== root; node = node.parentElement) {
+          const style = getComputedStyle(node), box = node.getBoundingClientRect();
+          if (style.overflowY !== "visible") {
+            top = Math.max(top, box.top + node.clientTop);
+            bottom = Math.min(bottom, box.top + node.clientTop + node.clientHeight);
+          }
+          if (style.overflowX !== "visible") {
+            left = Math.max(left, box.left + node.clientLeft);
+            right = Math.min(right, box.left + node.clientLeft + node.clientWidth);
+          }
+        }
+        const edge = Math.min(48, (bottom - top) / 2);
+        const expectedEdgeSpeed = !pointer || bottom <= top || pointer.x < left || pointer.x > right ||
+          pointer.y < top || pointer.y > bottom ? 0 :
+          720 * (pointer.y < top + edge ? -(top + edge - pointer.y) / edge :
+            pointer.y > bottom - edge ? (pointer.y - bottom + edge) / edge : 0);
+        return { selected: selected.id || selected.tagName, top, bottom, left, right,
+          expectedEdgeSpeed, ancestors, viewport: { width: innerWidth, height: innerHeight } };
+      };
+      const sample = now => {
+        if (!last || now - last.t >= 100) {
+          const scrollTop = scroller.scrollTop;
+          const g = geometry();
+          frames.push({ t: now, scrollTop, delta: last ? scrollTop - last.scrollTop : 0,
+            measuredSpeed: last ? 1000 * (scrollTop - last.scrollTop) / (now - last.t) : 0,
+            pointer, captured: pointer ? anchor?.hasPointerCapture(pointer.id) ?? false : false,
+            anchorConnected: anchor?.isConnected ?? false,
+            source: index(document.querySelector("[data-drag-source]")),
+            target: index(document.querySelector("[data-drop-target]")),
+            active: index(document.activeElement), selected: g.selected,
+            bounds: [g.left, g.top, g.right, g.bottom], expectedEdgeSpeed: g.expectedEdgeSpeed });
+          if (frames.length > 80) frames.shift();
+          last = { t: now, scrollTop };
+        }
+        frameId = requestAnimationFrame(sample);
+      };
+      frameId = requestAnimationFrame(sample);
+      window.ds06bUpwardTrace = () => ({ events, frames, geometry: geometry(),
+        writes: window.galleryState().writes, scrollTop: scroller.scrollTop });
+      window.ds06bStopUpwardTrace = () => {
+        cancelAnimationFrame(frameId);
+        for (const type of eventTypes) document.removeEventListener(type, observe, true);
+      };
+    }.toString() + ")()");
+    let completedUpwardPasses=0;
+    for(let attempt=0;attempt<5;attempt++){
+      await evaluate("(()=>{const n=document.querySelector('#gallery-scroll');n.scrollTop=n.scrollHeight;return n.scrollTop})()");
+      await sleep(80);
+      const second=await visible();assert.ok(second,"upward pass "+(attempt+1)+" has no visible source");
+      const baseline=await scroll();
+      assert.ok(baseline>100,"upward pass "+(attempt+1)+" has insufficient scroll range");
+      await mouse("mouseMoved",{x:second.x,y:second.y});
+      await mouse("mousePressed",{x:second.x,y:second.y},1);
+      await until(()=>evaluate("!!document.querySelector('[data-drag-source]')"),3000,"upward pass "+(attempt+1)+" long press missing");
+      const connected=await evaluate("document.querySelector('[data-drag-source] .listing-gallery-thumb').isConnected");
+      assert.equal(connected,true,"upward pass "+(attempt+1)+" source detached");
+      await mouse("mouseMoved",{x:edge.x,y:edge.top},1);
+      try{
+        await until(async()=>await scroll()<baseline-100,4000,"upward edge scroll failed on Chromium pass "+(attempt+1));
+      }catch(error){
+        const traceResult=await evaluate("window.ds06bUpwardTrace()").catch(e=>({diagnosticError:String(e)}));
+        throw new Error(String(error.message)+"\\nDS06B_UPWARD_TRACE "+JSON.stringify({attempt:attempt+1,baseline,second,edge,trace:traceResult}),{cause:error});
+      }
+      assert.equal((await state()).writes,1,"upward pass "+(attempt+1)+" mutated draft");
+      await call("Input.dispatchKeyEvent",{type:"keyDown",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+      await call("Input.dispatchKeyEvent",{type:"keyUp",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+      await until(()=>evaluate("!document.querySelector('[data-drag-source]')"),2000,"upward pass "+(attempt+1)+" Escape failed to cancel");
+      await mouse("mouseReleased",{x:edge.x,y:edge.top});
+      const cancelledScroll=await scroll();await sleep(200);
+      assert.equal(await scroll(),cancelledScroll,"upward pass "+(attempt+1)+" scroll continued after cancellation");
+      assert.equal((await state()).writes,1,"upward pass "+(attempt+1)+" cancellation committed a write");
+      completedUpwardPasses++;
+    }
+    assert.equal(completedUpwardPasses,5,"fewer than five consecutive real-Chromium upward-drag passes completed");
+    await evaluate("window.ds06bStopUpwardTrace()");
+
+    // The original resource really decodes in the enlarged hover view.
+    await evaluate("document.querySelector('#gallery-scroll').scrollTop=0");
+    await sleep(100);
+    const hover=await point(1); // original index 2 after moving index 0; successful SVG
+    await mouse("mouseMoved",{x:900,y:650});
+    await mouse("mouseMoved",hover);
+    await until(()=>evaluate("document.querySelector('.listing-gallery-hover img')?.naturalWidth===640"),4000,"original-link hover image did not decode");
+    await mouse("mouseMoved",{x:900,y:650});
+    await until(()=>evaluate("!document.querySelector('.listing-gallery-hover')"),2000,"hover failed to disappear");
+    // Browser touch input pans the same scroll container; it does not start
+    // mouse-only reorder or change the draft. This is not native Tauri QA.
+    await call("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
+    const touchStart=await point(1);
+    const touch=(type,y)=>call("Input.dispatchTouchEvent",{type,touchPoints:type==="touchEnd"?[]:[{x:touchStart.x,y,id:1}]});
+    const beforeTouch=await scroll();
+    await touch("touchStart",touchStart.y);
+    for(let i=1;i<=5;i++){await sleep(35);await touch("touchMove",touchStart.y-i*18);}
+    await touch("touchEnd",touchStart.y-90);
+    await until(async()=>await scroll()>beforeTouch+25,2000,"touch pan was swallowed by image wall");
+    assert.equal((await state()).writes,1);
+    assert.equal(await evaluate("!!document.querySelector('[data-drag-source]')"),false);
+    await call("Emulation.setTouchEmulationEnabled",{enabled:false});
+  }finally{
+    socket?.close();
+    if(browser&&browser.exitCode===null){
+      const exited=new Promise(resolve=>browser.once("exit",resolve));
+      browser.kill();await Promise.race([exited,sleep(3000)]);
+      if(browser.exitCode===null)browser.kill("SIGKILL");
+    }
+    await server.close();
+    await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+  }
+});
+
+
+const skuFrameFixture = String.raw`
+import React from "react";
+import {createRoot} from "react-dom/client";
+import {flushSync} from "react-dom";
+import OwnProductsPage from "/src/OwnProductsPage.tsx";
+import {initialListingFields} from "/src/listingFields.ts";
+import {createFeedback} from "/src/operationFeedback.ts";
+import {OperationFeedbackContext} from "/src/operationFeedbackContext.ts";
+import {setSiteTitleMode} from "/src/titleModePreference.ts";
+import "/src/styles.css";
+import "/src/workbench.css";
+const img=n=>"https://ds06c-fixture.invalid/"+n+".svg";
+const size=Number(new URL(location.href).searchParams.get("size")||100);
+const variants=Array.from({length:size},(_,i)=>({
+  variant_id:"fixture-"+(i+1),seller_sku:"SKU-"+(i+1),available_quantity:i===0?null:i===1?0:99,
+  attributes:{Color:"Black",Size:String(i+1)},price:"12.34",currency:"BRL",
+  purchase_cost_cny:"20.25",target_net_proceeds_usd:"8.50",pricing:{mode:i%2?"manual":"auto"},
+  category_attributes:[{category_id:"CBT1055",id:"COLOR",value:"Black",value_id:"52049"},
+    {category_id:"CBT1055",id:"INTERNAL_MEMORY",value:String(i+1),unit_id:"GB"}],
+  image_urls:[img("main-"+i),...Array.from({length:5},(_,n)=>img("secondary-"+n))]
+}));
+let record={id:"own-sku-fixture",source_product_id:null,source_platform:"meli",source_site:"MLB",
+  source_url:"https://example.com/product",source_title:"SKU fixture",title:"SKU fixture",description:"",notes:"",
+  price:"12",currency:"USD",main_image_url:null,created_at:"2026-12-07T01:00:00Z",
+  updated_at:"2026-12-07T01:00:00Z",category:null,bullet_points:[],images:[],variants:[],revision:7,
+  listing_fields:initialListingFields({titles:{en:"SKU fixture",es:"",pt:""},category_id:"CBT1055",variants})};
+let reads=0,writes=0,savedBody=null,publishCalls=0;
+window.fetch=(path,options={})=>{
+  const url=new URL(path,location.href);
+  if(url.pathname==="/api/v1/products"){reads++;return Promise.resolve(Response.json({items:[record]}));}
+  if(url.pathname==="/api/v1/products/own-sku-fixture"){
+    if(options.method==="PUT"){writes++;savedBody=JSON.parse(options.body);
+      record={...record,...savedBody,revision:record.revision+1};
+      return Promise.resolve(Response.json({product:record}));}
+    reads++;return Promise.resolve(Response.json(record));
+  }
+  if(url.pathname.endsWith("/publication")){publishCalls++;throw Error("unexpected publication");}
+  if(url.searchParams.get("category_id")==="CBT1055")return Promise.resolve(Response.json({category_id:"CBT1055",technical_specs_verified:true,
+    path:[{id:"CBT1055",name:"Fixture"}],technical_requirements:["INTERNAL_MEMORY"],
+    attributes:[{id:"COLOR",name:"Color",hierarchy:"CHILD_PK",value_type:"string",tags:{required:true,allow_variations:true},values:[{id:"52049",name:"Black"},...Array.from({length:10},(_,i)=>({id:"fixture-color-"+i,name:"Fixture Color "+i}))]},
+    {id:"INTERNAL_MEMORY",name:"Internal memory",hierarchy:"CHILD_PK",value_type:"number_unit",allowed_units:[{id:"GB",name:"GB"}]}]}));
+  throw Error("unexpected fixture fetch "+url.pathname);
+};
+setSiteTitleMode("platform_auto");
+localStorage.removeItem("una-seller:workbench-split:products");
+localStorage.removeItem("una-seller:workbench-split:products:view");
+let dirty=false;
+const feedback=createFeedback(()=>{});
+const root=createRoot(document.querySelector("main"));
+let commits=[];
+let typingStarted=0,typingSelector="",typingInputEvents=[],typingListener=null;
+flushSync(()=>root.render(React.createElement(React.Profiler,{id:"product-box",onRender:(id,phase,actualDuration,baseDuration)=>commits.push({phase,actualDuration,baseDuration})},React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+  React.createElement(OwnProductsPage,{onDirtyChange:v=>{dirty=v;},onRegisterSave:()=>{},onRequestLeave:(action,isDirty)=>{if(isDirty)throw Error("unexpected dirty navigation");action();}})))));
+const q=s=>document.querySelector(s);
+const find=(selector,text)=>[...document.querySelectorAll(selector)].find(n=>n.textContent.trim()===text);
+const check=(ok,message)=>{if(!ok)throw Error(message);};
+const click=(selector,text)=>{const el=find(selector,text);check(el&&!el.disabled,"missing or disabled: "+text);flushSync(()=>el.click());};
+const input=(selector,value)=>{const el=q(selector);check(el&&!el.disabled,"missing input "+selector);flushSync(()=>{
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),"value").set.call(el,value);
+  el.dispatchEvent(new Event(el instanceof HTMLSelectElement?"change":"input",{bubbles:true}));
+});};
+const typeText=async(selector,value,commitOnBlur=true)=>{
+  const el=q(selector);check(el&&!el.disabled,"missing input "+selector);el.focus();
+  commits=[];globalThis.__ds06cRowCommits=[];
+  const started=performance.now(),keyMs=[];
+  const send=async(next,inputType,data)=>{
+    const start=performance.now();
+    flushSync(()=>{
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),"value").set.call(el,next);
+      el.dispatchEvent(new InputEvent("input",{bubbles:true,inputType,data}));
+    });
+    keyMs.push(performance.now()-start);
+    check(el.value===next,"controlled SKU input lost typed value after "+inputType);
+    await new Promise(resolve=>setTimeout(resolve,8));
+  };
+  await send("","deleteContentBackward",null);
+  let current="";
+  for(const char of value){current+=char;await send(current,"insertText",char);}
+  await frame();
+  const renders=commits.slice();
+  const result={commitMs:keyMs.reduce((sum,n)=>sum+n,0),frameMs:performance.now()-started,
+    reactCommits:renders.length,reactMs:import.meta.env.PROD?null:renders.reduce((sum,r)=>sum+r.actualDuration,0),keyMs,rowCommits:globalThis.__ds06cRowCommits.slice()};
+  if(commitOnBlur){el.blur();await frame();
+    check(el.value===value,"SKU text changed on blur before commit");}
+  return result;
+};
+const frame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+const measure=async(fn)=>{commits=[];const start=performance.now();fn();const commitMs=performance.now()-start;await frame();const renders=commits.slice();return {commitMs,frameMs:performance.now()-start,reactCommits:renders.length,reactMs:import.meta.env.PROD?null:renders.reduce((sum,r)=>sum+r.actualDuration,0)};};
+const rowInput=(i,name)=>'input[aria-label="变体 '+i+' '+name+'"]';
+window.skuFixture={
+  open:()=>click(".product-card-tile button","SKU fixture"), // actual card includes metadata; called via its aria-label instead below
+  openProduct:()=>flushSync(()=>q('[aria-label="打开产品箱商品 SKU fixture"]').click()),
+  openTab:()=>measure(()=>click('[role="tab"]',"SKU 变体")),
+  state:()=>({reads,writes,publishCalls,dirty,savedBody,original:variants,production:import.meta.env.PROD}),
+  scrollGeometry:async()=>{
+    const pane=q(".detail-pane"),cards=[...pane.querySelectorAll(".listing-variant-card")];
+    check(cards.length===size&&pane.clientHeight>0,"SKU scroll fixture missing");
+    const measureHeight=()=>({height:pane.scrollHeight,client:pane.clientHeight,top:pane.scrollTop});
+    const read=async()=>{
+      pane.scrollTop=0;await frame();const top=measureHeight();
+      pane.scrollTop=Math.round((top.height-top.client)/2);await frame();const middle=measureHeight();
+      pane.scrollTop=pane.scrollHeight;await frame();const bottom=measureHeight();
+      const bounds=pane.getBoundingClientRect(),last=cards.at(-1).getBoundingClientRect();
+      const lastReachable=last.bottom<=bounds.bottom+2&&last.bottom>=bounds.top;
+      pane.scrollTop=0;await frame();const restored=measureHeight();
+      return {top,middle,bottom,restored,lastReachable};
+    };
+    const visibility=cards.map(card=>getComputedStyle(card).contentVisibility);
+    const natural=await read();
+    const styles=cards.map(card=>[card.style.contentVisibility,card.style.containIntrinsicSize]);
+    try{
+      cards.forEach(card=>{card.style.contentVisibility="visible";card.style.containIntrinsicSize="none";});
+      await frame();
+      const visible=await read();
+      return {size,visibility:[...new Set(visibility)],natural,visible};
+    }finally{
+      cards.forEach((card,i)=>{card.style.contentVisibility=styles[i][0];card.style.containIntrinsicSize=styles[i][1];});
+      pane.scrollTop=0;await frame();
+    }
+  },
+  layout:async(width,ratio)=>{
+    const grid=q(".workspace"),pane=q(".detail-pane"),list=q(".list-pane"),splitter=q(".workspace-splitter");
+    grid.style.width=width+"px";
+    flushSync(()=>splitter.dispatchEvent(new KeyboardEvent("keydown",{key:"Home",bubbles:true})));
+    if(ratio===50)flushSync(()=>splitter.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true})));
+    if(ratio===70)flushSync(()=>splitter.dispatchEvent(new KeyboardEvent("keydown",{key:"End",bubbles:true})));
+    await frame();
+    const bounds=pane.getBoundingClientRect(),row=q(".listing-sku-values"),r=row.getBoundingClientRect();
+    const cards=[...pane.querySelectorAll(".listing-variant-card")];
+    const overflow=[];
+    for(const card of cards){
+      const cr=card.getBoundingClientRect();
+      for(const control of card.querySelectorAll(".listing-sku-values input,.listing-sku-values button,.listing-variant-official input,.listing-variant-official select")){
+        const b=control.getBoundingClientRect();
+        if(b.width<=0||b.left<cr.left-2||b.right>cr.right+2||b.left<bounds.left-2||b.right>bounds.right+2)overflow.push({label:control.getAttribute("aria-label")||control.textContent, left:b.left,right:b.right,cardLeft:cr.left,cardRight:cr.right});
+      }
+    }
+    const cells=[...row.children].map(x=>x.getBoundingClientRect());
+    const overlap=cells.some((a,i)=>cells.slice(i+1).some(b=>Math.min(a.right,b.right)-Math.max(a.left,b.left)>1&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1));
+    return {width,ratio,actualRatio:Number(splitter.getAttribute("aria-valuenow")),leftPx:Math.round(list.getBoundingClientRect().width),rightPx:Math.round(bounds.width),
+      gridWidth:Math.round(grid.getBoundingClientRect().width),paneClient:pane.clientWidth,paneScroll:pane.scrollWidth,rowWidth:Math.round(r.width),
+      columns:getComputedStyle(row).gridTemplateColumns.split(/\s+/).length,cards:cards.length,overflowCount:overflow.length,overflow:overflow.slice(0,6),overlap,
+      addDisabled:find("button","+ 添加变体").disabled,mainSlots:pane.querySelectorAll(".listing-sku-main-slot").length,
+      secondaryCount:row.querySelectorAll(".listing-sku-secondary-slots img").length,more:row.querySelector(".listing-sku-secondary-slots>span")?.textContent};
+  },
+  edit:async(i,amount)=>typeText(rowInput(i,"采购成本（¥）"),String(amount)),
+  restorePurchase:async(i)=>{
+    const selector=rowInput(i,"采购成本（¥）");
+    const target=String(variants[i-1].purchase_cost_cny??"");
+    await typeText(selector,target);
+    check(q(selector).value===target,"restored purchase cost input value mismatch");
+    return dirty;
+  },
+  stock:async()=>{
+    const open=await measure(()=>click("button","批量改库存"));
+    const select=await measure(()=>click("button","全选 SKU"));
+    flushSync(()=>q('input[aria-label="批量选择变体 1"]').click());
+    const preview=await measure(()=>input('input[aria-label="批量修改值"]',"37"));
+    const count=q('[aria-label="批量修改预览"]').children.length;
+    check(q(rowInput(2,"可售库存")).value==="0","stock preview changed draft");
+    const apply=await measure(()=>click("button","应用批量修改"));
+    check(q(rowInput(1,"可售库存")).value===""&&q(rowInput(2,"可售库存")).value==="37"&&q(rowInput(100,"可售库存")).value==="37","stock batch target mismatch");
+    return {open,select,preview,apply,count};
+  },
+  sku:async()=>{
+    const open=await measure(()=>click("button","批量改编码"));
+    input(".listing-sku-batch select","sequence");
+    input('input[aria-label="批量修改值"]',"NEW-");
+    const select=await measure(()=>click("button","全选 SKU"));
+    const count=q('[aria-label="批量修改预览"]').children.length;
+    check(q(rowInput(100,"SKU")).value==="SKU-100","code preview changed draft");
+    const apply=await measure(()=>click("button","应用批量修改"));
+    check(q(rowInput(1,"SKU")).value==="NEW-1"&&q(rowInput(100,"SKU")).value==="NEW-100","SKU sequence failed");
+    return {open,select,apply,count};
+  },
+  benchmarkStock:async(amount)=>{
+    const before=Array.from({length:size},(_,i)=>q(rowInput(i+1,"可售库存")).value);
+    const open=await measure(()=>click("button","批量改库存"));
+    const select=await measure(()=>click("button","全选 SKU"));
+    flushSync(()=>q('input[aria-label="批量选择变体 1"]').click());
+    const preview=await measure(()=>input('input[aria-label="批量修改值"]',String(amount)));
+    check(q('[aria-label="批量修改预览"]').children.length===size-1,"benchmark preview count");
+    check(before.every((v,i)=>q(rowInput(i+1,"可售库存")).value===v),"benchmark preview mutation");
+    const apply=await measure(()=>click("button","应用批量修改"));
+    check(q(rowInput(1,"可售库存")).value===before[0]&&Array.from({length:size-1},(_,i)=>q(rowInput(i+2,"可售库存")).value).every(v=>v===String(amount)),"benchmark applied incorrect rows");
+    return {open,select,preview,apply};
+  },
+  benchmarkTrial:async(amount)=>window.skuFixture.benchmarkStock(amount),
+  typingTarget:()=>{
+    const selector=rowInput(Math.max(1,Math.ceil(size/2)),"采购成本（¥）");
+    return {selector,next:q(selector).value==="22.25"?"23.25":"22.25"};
+  },
+  prepareTyping:selector=>{
+    const el=q(selector);check(el&&!el.disabled,"missing CDP typing target "+selector);
+    if(typingListener)el.removeEventListener("input",typingListener);
+    typingSelector=selector;typingStarted=performance.now();typingInputEvents=[];
+    typingListener=event=>typingInputEvents.push({inputType:event.inputType??"",data:event.data??null});
+    el.addEventListener("input",typingListener);
+    commits=[];globalThis.__ds06cRowCommits=[];el.focus();el.select();
+    return true;
+  },
+  finishTyping:async(value,keyMs)=>{
+    const el=q(typingSelector);check(el&&el.value===value,"CDP multi-key SKU typing did not survive");
+    await frame();
+    const renders=commits.slice();
+    const result={commitMs:keyMs.reduce((sum,n)=>sum+n,0),frameMs:performance.now()-typingStarted,
+      reactCommits:renders.length,reactMs:import.meta.env.PROD?null:renders.reduce((sum,r)=>sum+r.actualDuration,0),
+      keyMs,inputEvents:typingInputEvents.slice(),rowCommits:globalThis.__ds06cRowCommits.slice()};
+    check(result.inputEvents.length===value.length+1,"unexpected native input event count "+result.inputEvents.length);
+    check(result.inputEvents[0].inputType==="deleteContentBackward","clear action was not a real Backspace input event");
+    el.removeEventListener("input",typingListener);typingListener=null;
+    el.blur();await frame();
+    check(el.value===value,"SKU text changed on blur before commit");
+    return result;
+  },
+  benchmarkSingleRowEdit:async()=>{
+    const index=Math.max(1,Math.ceil(size/2));
+    const selector=rowInput(index,"采购成本（¥）");
+    const next=q(selector).value==="21.25"?"22.25":"21.25";
+    const result=await typeText(selector,next);
+    check(q(selector).value===next,"single-row edit did not update the selected SKU");
+    return result;
+  },
+  benchmarkSequencePreview:async(prefix)=>{
+    click("button","批量改编码");
+    click("button","全选 SKU");
+    input(".listing-sku-batch select","sequence");
+    const result=await measure(()=>input('input[aria-label="批量修改值"]',prefix));
+    check(q('[aria-label="批量修改预览"]').children.length===size,"sequence preview count");
+    check(Array.from({length:size},(_,i)=>q(rowInput(i+1,"SKU")).value).every((sku,i)=>sku==="SKU-"+(i+1)),"sequence preview changed draft");
+    click("button","取消批量修改");
+    return result;
+  },
+  benchmarkSpecSearch:async()=>{
+    const selector='input[aria-label="搜索规格 COLOR"]';
+    if(q(selector).value!=="")input(selector,"");
+    const result=await measure(()=>input(selector,"Fixture Color 9"));
+    for(const row of [1,size]){
+      const options=[...q('select[aria-label="变体 '+row+' Color"]').options].map(option=>option.textContent);
+      check(options.some(value=>value==="Fixture Color 9"),"spec search did not update row "+row);
+      check(!options.some(value=>value==="Fixture Color 3"),"spec search did not filter row "+row);
+      check(q('select[aria-label="变体 '+row+' Color"]').value==="52049","spec search lost selected official value at row "+row);
+    }
+    input(selector,"");
+    await frame();
+    return result;
+  },
+  save:async()=>{
+    const selector=rowInput(Math.max(1,Math.ceil(size/2)),"采购成本（¥）");
+    const next=q(selector).value==="23.25"?"24.25":"23.25";
+    await typeText(selector,next,false);
+    flushSync(()=>q(selector).dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true})));
+  },
+  count:()=>document.querySelectorAll(".listing-variant-card").length
+};
+`;
+
+// The shipping-performance gate runs against Vite's minified production build.
+// Dev-mode React Profiler measurements remain visible diagnostics only.
+// The relative allowance is calibrated from paired same-runner measurements;
+// frameMs is reported separately because double-rAF timing is vsync-quantized.
+function ds06cMedianLimit(baseline){
+  assert.ok(Number.isFinite(baseline)&&baseline>0,"invalid baseline median");
+  return baseline+Math.max(1,baseline*0.2);
+}
+function assertDs06cMedianGate(size,action,metric,baseline,optimized){
+  const limit=ds06cMedianLimit(baseline);
+  assert.ok(Number.isFinite(optimized)&&optimized>=0&&optimized<=limit,
+    "DS-06C performance regression: "+size+" SKU "+action+" "+metric+
+    " baseline="+baseline+" optimized="+optimized+" limit="+limit);
+}
+test("DS-06C median gate rejects observed regressed samples and invalid measurements",()=>{
+  // Real logged observations: isolated run 47980054359 (20 SKU select)
+  // and 47981237970 (20 SKU apply, diagnostic rather than gated).
+  assert.throws(()=>assertDs06cMedianGate(20,"select","reactMs",5.4,11.2),/performance regression/);
+  assert.throws(()=>assertDs06cMedianGate(20,"apply","commitMs",6.6,25),/performance regression/);
+  assert.doesNotThrow(()=>assertDs06cMedianGate(20,"preview","commitMs",6,1.6));
+  assert.throws(()=>assertDs06cMedianGate(20,"preview","commitMs",0,1),/invalid baseline/);
+  assert.throws(()=>assertDs06cMedianGate(20,"preview","commitMs",6,NaN),/performance regression/);
+});
+// Actual Vite config, ordinary production React and default minification.
+// Fixture-only multi-entry build in memory: never overwrite release dist.
+async function ds06cProductionServer(plugin){
+  const previous=process.env.NODE_ENV;
+  let result;
+  try{
+    process.env.NODE_ENV="production";
+    result=await build({mode:"production",publicDir:false,plugins:[plugin],
+      build:{write:false,rollupOptions:{input:{optimized:"/sku-frame.js",baseline:"/sku-frame-baseline.js"}}}});
+  }finally{
+    if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;
+  }
+  const outputs=(Array.isArray(result)?result:[result]).flatMap(r=>r.output??[]);
+  const files=new Map(outputs.map(o=>["/"+o.fileName,o.type==="chunk"?o.code:o.source]));
+  const entry=Object.fromEntries(outputs.filter(o=>o.type==="chunk"&&o.isEntry).map(o=>[o.name,"/"+o.fileName]));
+  const css=outputs.filter(o=>o.type==="asset"&&o.fileName.endsWith(".css")).map(o=>"/"+o.fileName);
+  assert.ok(entry.baseline&&entry.optimized&&entry.baseline!==entry.optimized,"production entries not isolated");
+  assert.ok(css.length>0,"production CSS was not emitted");
+  console.log("DS06C_PRODUCTION_BUILD "+JSON.stringify({entry,css,assets:files.size,mode:"production",minify:"Vite default"}));
+  const httpServer=createHttpServer((req,res)=>{
+    const url=new URL(req.url,"http://127.0.0.1");
+    if(url.pathname==="/sku-frames"){
+      const script=entry[url.searchParams.get("impl")==="baseline"?"baseline":"optimized"];
+      res.setHeader("Content-Type","text/html; charset=utf-8");
+      res.end('<!doctype html><html><head>'+css.map(href=>'<link rel="stylesheet" href="'+href+'">').join("")+'</head><body><main></main><script type="module" src="'+script+'"></script></body></html>');
+      return;
+    }
+    if(!files.has(url.pathname)){res.statusCode=404;res.end();return;}
+    res.setHeader("Content-Type",url.pathname.endsWith(".css")?"text/css; charset=utf-8":url.pathname.endsWith(".js")?"text/javascript; charset=utf-8":"application/octet-stream");
+    res.end(files.get(url.pathname));
+  });
+  return {httpServer,listen:()=>new Promise((resolve,reject)=>{
+    httpServer.once("error",reject);httpServer.listen(0,"127.0.0.1",resolve);
+  }),close:()=>new Promise((resolve,reject)=>httpServer.close(error=>error?reject(error):resolve()))};
+}
+for(const production of [false,true])test(production?
+  "DS-06C Vite production-build paired SKU performance":
+  "DS-06C real-clock product-box split layout and paired SKU performance",{timeout:300_000},async()=>{
+  const readBaseline=async(name,expected)=>{
+    const bytes=await readFile(new URL("./fixtures/ds06c-"+name+".txt",import.meta.url));
+    const actual=createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex");
+    assert.equal(actual,expected,"fixed DS-06C baseline source changed");
+    return bytes.toString("utf8");
+  };
+  const baselineSource=await readBaseline("editor",DS06C_BASELINE_BLOBS.editor);
+  const baselineUx=await readBaseline("ux",DS06C_BASELINE_BLOBS.ux);
+  const baselineParent=await readBaseline("parent",DS06C_BASELINE_BLOBS.parent);
+  const plugin={name:"ds06c-frames",enforce:"pre",
+      resolveId(id){if(id==="./auth")return "\0sku-auth";if(id==="/sku-frame.js")return "\0sku-frame.js";if(id==="/sku-frame-baseline.js")return "\0sku-frame-baseline.js";},
+      async load(id){
+        if(!production&&id.endsWith("/ListingFieldsEditor.tsx")){
+          // Load raw TSX before Vite/React transform plugins rewrite it.
+          const code=await readFile(new URL("../src/ListingFieldsEditor.tsx",import.meta.url),"utf8");
+          const start='return <div className="listing-variant-card-fields listing-sku-values">';
+          const end='  </div>;\n});\ntype Props={store:ProductDraftStore';
+          assert.ok(code.includes(start)&&code.includes(end),"row profiler raw-source insertion points missing");
+          return 'import { Profiler as RowProfiler } from "react";\n'+code.replace(start,'return <RowProfiler id={"sku-"+uid} onRender={()=>globalThis.__ds06cRowCommits?.push(index+1)}><div className="listing-variant-card-fields listing-sku-values">').replace(end,'  </div></RowProfiler>;\n});\ntype Props={store:ProductDraftStore');
+        }
+        if(id==="\0sku-auth")return 'const lifetime=new AbortController().signal; export const authLifetime=()=>lifetime; export const getAccessToken=async()=>"fixture"; export const rejectSession=()=>{}';if(id==="\0sku-frame.js")return skuFrameFixture;if(id==="\0sku-frame-baseline.js")return skuFrameFixture.replace('import OwnProductsPage from "/src/OwnProductsPage.tsx";','import OwnProductsPage from "/src/OwnProductsPage.tsx?ds06c-baseline";');},
+      transform(code,id){
+        if(id.endsWith("/OwnProductsPage.tsx?ds06c-baseline"))return baselineParent.replace('from "./ListingFieldsEditor"','from "./ListingFieldsEditor.tsx?ds06c-baseline"')+'\nObject.assign(globalThis,{__ds06cParentBaseline:"'+DS06C_BASELINE_BLOBS.parent+'"});';
+        if(id.endsWith("/ListingFieldsEditor.tsx?ds06c-baseline")){
+          assert.ok(baselineSource.includes('from "./editorUx"'));
+          return baselineSource.replace('from "./editorUx"','from "./editorUx.ts?ds06c-baseline"')+
+            '\nObject.assign(globalThis,{__ds06cEditorBaseline:"'+DS06C_BASELINE_BLOBS.editor+'"});';
+        }
+        if(id.endsWith("/editorUx.ts?ds06c-baseline"))return baselineUx+
+          '\nObject.assign(globalThis,{__ds06cUxBaseline:"'+DS06C_BASELINE_BLOBS.ux+'"});';
+      },
+      configureServer(server){server.middlewares.use(async(req,res,next)=>{
+        if(req.url.split("?")[0]!=="/sku-frames")return next();
+        res.setHeader("Content-Type","text/html; charset=utf-8");
+        const script=new URL(req.url,"http://localhost").searchParams.get("impl")==="baseline"?"/sku-frame-baseline.js":"/sku-frame.js";
+        res.end(await server.transformIndexHtml(req.url,'<!doctype html><html><head></head><body><main></main><script type="module" src="'+script+'"></script></body></html>'));
+      });}};
+  const server=production?await ds06cProductionServer(plugin):await createServer({
+    server:{port:0},optimizeDeps:{include:["react","react-dom","react-dom/client","react/jsx-runtime"]},
+    plugins:[plugin]
+  });
+  const profile=await mkdtemp(join(tmpdir(),"una-sku-frames-"));
+  const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  let browser,socket,diagnostics="",launchError;
+  try{
+    await server.listen();
+    const port=server.httpServer.address().port;
+    const chrome=process.env.CHROME_BIN??(process.platform==="win32"?"C:/Program Files/Google/Chrome/Application/chrome.exe":"google-chrome");
+    browser=spawn(chrome,["--headless","--no-sandbox","--disable-background-networking",
+      "--disable-background-timer-throttling","--disable-renderer-backgrounding","--window-size=1440,1000",
+      "--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:["ignore","ignore","pipe"]});
+    browser.stderr.on("data",chunk=>{diagnostics=(diagnostics+chunk).slice(-5000);});
+    browser.on("error",error=>{launchError=error;});
+    const until=async(fn,ms,message)=>{
+      const end=Date.now()+ms;
+      while(Date.now()<end){
+        if(launchError)throw launchError;
+        if(browser.exitCode!==null)throw new Error("Chrome exited: "+diagnostics);
+        const value=await fn();if(value)return value;await sleep(25);
+      }
+      throw new Error(message+"\n"+diagnostics);
+    };
+    const debugPort=await until(async()=>{try{return (await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0];}catch{return null;}},10000,"CDP endpoint missing");
+    const page=await until(async()=>{try{return (await (await fetch("http://127.0.0.1:"+debugPort+"/json/list")).json()).find(x=>x.type==="page");}catch{return null;}},5000,"CDP page missing");
+    socket=new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise((resolve,reject)=>{socket.addEventListener("open",resolve,{once:true});socket.addEventListener("error",reject,{once:true});});
+    let seq=0;const pending=new Map();
+    const call=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));});
+    const svg=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="navy"/></svg>').toString("base64");
+    socket.addEventListener("message",event=>{
+      const msg=JSON.parse(String(event.data));
+      if(msg.id&&pending.has(msg.id)){
+        const {resolve,reject}=pending.get(msg.id);pending.delete(msg.id);
+        if(msg.error)reject(new Error(JSON.stringify(msg.error)));else resolve(msg.result);
+      }else if(msg.method==="Fetch.requestPaused"){
+        const bad=msg.params.request.url.endsWith("/bad.svg");
+        void call("Fetch.fulfillRequest",{requestId:msg.params.requestId,responseCode:bad?404:200,
+          responseHeaders:[{name:"Content-Type",value:"image/svg+xml"},{name:"Cache-Control",value:"no-store"}],body:bad?"":svg})
+          .catch(error=>{diagnostics+="\n"+error.message;});
+      }else if(msg.method==="Runtime.exceptionThrown")diagnostics=(diagnostics+"\n"+JSON.stringify(msg.params.exceptionDetails)).slice(-5000);
+    });
+    const evaluate=async expression=>{
+      const res=await call("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});
+      if(res.exceptionDetails)throw new Error(JSON.stringify(res.exceptionDetails));
+      return res.result?.value;
+    };
+    const benchmarkSingleRowTyping=async()=>{
+      const target=await evaluate("window.skuFixture.typingTarget()");
+      await evaluate("window.skuFixture.prepareTyping("+JSON.stringify(target.selector)+")");
+      const keyMs=[];
+      const send=async(action)=>{
+        const before=await evaluate("performance.now()");
+        if(action==="backspace"){
+          await call("Input.dispatchKeyEvent",{type:"keyDown",key:"Backspace",code:"Backspace",windowsVirtualKeyCode:8});
+          await call("Input.dispatchKeyEvent",{type:"keyUp",key:"Backspace",code:"Backspace",windowsVirtualKeyCode:8});
+        }else{
+          await call("Input.insertText",{text:action});
+        }
+        const after=await evaluate("performance.now()");
+        keyMs.push(after-before);
+        return await evaluate("document.querySelector("+JSON.stringify(target.selector)+").value");
+      };
+      assert.equal(await send("backspace"),"","CDP Backspace did not clear selected SKU input");
+      let expected="";
+      for(const char of target.next){
+        expected+=char;
+        assert.equal(await send(char),expected,"CDP insertText did not preserve typed SKU input");
+      }
+      return evaluate("window.skuFixture.finishTyping("+JSON.stringify(target.next)+","+JSON.stringify(keyMs)+")");
+    };
+
+    await call("Runtime.enable");await call("Page.enable");await call("Performance.enable");
+    await call("Fetch.enable",{patterns:[{urlPattern:"https://ds06c-fixture.invalid/*",requestStage:"Request"}]});
+    await call("Emulation.setDeviceMetricsOverride",{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+    await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/sku-frames"});
+    await until(()=>evaluate("!!document.querySelector('[aria-label=\"打开产品箱商品 SKU fixture\"]')"),8000,"product fixture missing");
+    await evaluate("window.skuFixture.openProduct()");
+    await until(()=>evaluate("window.skuFixture.count()===100&&!!document.querySelector('select[aria-label=\"变体 100 Color\"]')"),10000,"100 SKU or official rules missing");
+    assert.equal(await evaluate("window.skuFixture.state().production"),production,"incorrect runtime mode");
+    const opened=await evaluate("window.skuFixture.openTab()");
+    const layouts=[];
+    for(const width of [1320,1000]){
+      for(const ratio of [30,50,70]){
+        const m=await evaluate("window.skuFixture.layout("+width+","+ratio+")");
+        layouts.push(m);
+        console.log("DS06C_LAYOUT "+JSON.stringify(m));
+        assert.equal(m.actualRatio,ratio);
+        assert.equal(m.cards,100);assert.equal(m.mainSlots,100);assert.equal(m.secondaryCount,3);assert.equal(m.more,"+2");
+        assert.equal(m.addDisabled,true,"101st SKU enabled");
+        assert.ok(m.rightPx>=298&&m.leftPx>=273,"minimum pane width violated");
+        assert.equal(m.overflowCount,0,"SKU controls escaped card/pane: "+JSON.stringify(m));
+        assert.equal(m.overlap,false,"SKU cells overlap: "+JSON.stringify(m));
+        assert.ok(m.paneScroll<=m.paneClient+2,"unexpected horizontal pane overflow: "+JSON.stringify(m));
+      }
+    }
+    const before=await evaluate("window.skuFixture.state()");
+    assert.equal(before.dirty,false,"product fixture must start clean");
+    await evaluate("window.skuFixture.edit(50,'21.25')");
+    assert.equal((await evaluate("window.skuFixture.state()")).dirty,true,"single SKU edit did not mark draft dirty");
+    await evaluate("window.skuFixture.edit(49,'21.25')");
+    assert.equal(await evaluate("window.skuFixture.restorePurchase(50)"),true,"restoring one SKU must retain another dirty SKU");
+    assert.equal(await evaluate("window.skuFixture.restorePurchase(49)"),false,"restoring the final dirty SKU must clear dirty state");
+    const edit=[];
+    for(const i of [1,50,100])edit.push({index:i,...await evaluate("window.skuFixture.edit("+i+",'21.25')")});
+    const stock=await evaluate("window.skuFixture.stock()");
+    const sku=await evaluate("window.skuFixture.sku()");
+    const middle=await evaluate("window.skuFixture.state()");
+    assert.equal(middle.writes,0);assert.equal(middle.reads,before.reads);assert.equal(middle.publishCalls,0);assert.equal(middle.dirty,true);
+    assert.equal(stock.count,99);assert.equal(sku.count,100);
+    await evaluate("window.skuFixture.save()");
+    await until(()=>evaluate("window.skuFixture.state().writes===1&&document.body.textContent.includes('已保存到产品箱')"),8000,"fixture CAS save missing");
+    const final=await evaluate("window.skuFixture.state()");
+    assert.equal(final.savedBody.expected_revision,7);assert.equal(final.publishCalls,0);
+    const rows=final.savedBody.listing_fields.variants;
+    assert.equal(rows.length,100);
+    for(let i=0;i<100;i++){
+      const original=final.original[i],actual=rows[i];
+      assert.deepEqual(actual,{...original,seller_sku:"NEW-"+(i+1),available_quantity:i===0?null:37,purchase_cost_cny:i===49?"23.25":[0,99].includes(i)?"21.25":original.purchase_cost_cny},"unexpected row mutation at "+i);
+    }
+    console.log((production?"DS06C_PROD_PERF ":"DS06C_PERF ")+JSON.stringify({clock:"real Chromium performance.now / double RAF",production,opened,edit,stock,sku,rows:rows.length,reads:final.reads,writes:final.writes}));
+    // Paired performance run: same browser, runner, fixture and viewport.
+    // Each implementation gets 21 measured samples per size in ABBA order:
+    // A=baseline, B=optimized, B=optimized, A=baseline (10/10/11/11).
+    // commitMs/reactMs are primary unquantized metrics; frameMs is context only.
+    // Spec-search measurements run after the batch suite so their state churn
+    // cannot contaminate open/select/preview/apply/sequence timings.
+    const paired={};
+    const tabOpenSamples={baseline:[],optimized:[]};
+    const sessions=[["baseline",10],["optimized",10],["optimized",11],["baseline",11]];
+    const summarize=(samples,action,metric)=>{
+      assert.equal(samples.length,21,"incomplete performance sample set");
+      assert.ok(samples.every(sample=>(production?sample[action].reactCommits===0&&sample[action].reactMs===null:
+         (["singleRowEdit","singleRowTyping"].includes(action)?sample[action].reactCommits>=0:sample[action].reactCommits>0))&&
+         Number.isFinite(sample[action][metric])&&sample[action][metric]>=0),"invalid performance sample "+action+" "+metric);
+      const values=samples.map(sample=>sample[action][metric]).sort((a,b)=>a-b);
+      const percentile=q=>values[Math.ceil(values.length*q)-1];
+      return {n:values.length,median:values[Math.floor(values.length/2)],p90:percentile(.9),max:values.at(-1),samples:samples.map(sample=>sample[action][metric])};
+    };
+    for(const size of [10,20,50,100]){
+      const measurements={baseline:[],optimized:[]};
+      const searchMeasurements={baseline:[],optimized:[]};
+      for(const [impl,count] of sessions){
+        await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/sku-frames?size="+size+"&impl="+impl});
+        await until(()=>evaluate("new URL(location.href).searchParams.get('impl')==='"+impl+"'&&!!document.querySelector('[aria-label=\"打开产品箱商品 SKU fixture\"]')"),10000,"paired product missing "+size+" "+impl);
+        const identity=await evaluate("({editor:globalThis.__ds06cEditorBaseline??null,ux:globalThis.__ds06cUxBaseline??null,parent:globalThis.__ds06cParentBaseline??null})");
+        assert.deepEqual(identity,impl==="baseline"?DS06C_BASELINE_BLOBS:{editor:null,ux:null,parent:null},"paired implementation identity mismatch");
+        assert.equal(await evaluate("window.skuFixture.state().production"),production,"incorrect paired runtime mode");
+        await evaluate("window.skuFixture.openProduct()");
+        await until(()=>evaluate("window.skuFixture.count()==="+size+"&&!!document.querySelector('select[aria-label=\"变体 "+size+" Color\"]')"),12000,"paired SKU rules missing "+size+" "+impl);
+        // Both implementations now share exact natural card heights.
+        const tabOpen=await evaluate("window.skuFixture.openTab()");
+        if(production&&size===100)tabOpenSamples[impl].push(tabOpen);
+        const geometry=await evaluate("window.skuFixture.layout(1000,70)");
+        assert.equal(geometry.overflowCount,0);
+        // Independent functional regression, excluded from the timing samples.
+        // Measure default vs explicitly visible on the same card layout, not
+        // against the old editor's different geometry.
+        if(impl==="optimized"){
+          for(const [width,ratio] of [[1320,30],[1000,70]]){
+            await evaluate("window.skuFixture.layout("+width+","+ratio+")");
+            const g=await evaluate("window.skuFixture.scrollGeometry()");
+            console.log("DS06C_SCROLL_GEOMETRY "+JSON.stringify({production,width,ratio,...g}));
+            assert.deepEqual(g.visibility,["visible"],"SKU cards must not use estimated offscreen height");
+            const expected=g.visible.top.height;
+            assert.ok(expected>g.visible.top.client,"SKU fixture is not scrollable");
+            for(const run of [g.natural,g.visible]){
+              for(const phase of ["top","middle","bottom","restored"])
+                assert.ok(Math.abs(run[phase].height-expected)<=1,"SKU scroll height changed at "+phase+": "+JSON.stringify(g));
+              assert.ok(Math.abs(run.middle.top-Math.round((expected-run.middle.client)/2))<=1,"SKU middle anchor shifted");
+              assert.ok(Math.abs(run.bottom.top-(expected-run.bottom.client))<=1,"SKU bottom was not reachable");
+              assert.ok(run.lastReachable,"last SKU is not reachable at bottom");
+              assert.equal(run.restored.top,0,"SKU scroll could not return to top");
+            }
+          }
+        }
+        // Warm every measured path once; warm-up is excluded from all statistics.
+        await benchmarkSingleRowTyping();
+        await evaluate("window.skuFixture.benchmarkTrial(36)");
+        await evaluate("window.skuFixture.benchmarkSequencePreview('WARM-')");
+        await evaluate("window.skuFixture.benchmarkSingleRowEdit()");
+        await evaluate("window.skuFixture.benchmarkSpecSearch()");
+        for(let i=0;i<count;i++){
+          const singleRowTyping=await benchmarkSingleRowTyping();
+          const trial=await evaluate("window.skuFixture.benchmarkTrial("+(i%2===0?37:38)+")");
+          const sequencePreview=await evaluate("window.skuFixture.benchmarkSequencePreview('SEQ-')");
+          const singleRowEdit=await evaluate("window.skuFixture.benchmarkSingleRowEdit()");
+          measurements[impl].push({...trial,sequencePreview,singleRowEdit,singleRowTyping});
+        }
+        // Separate 21-sample search run after batch timings; each query starts
+        // and ends empty and verifies first + last SKU plus selected official value.
+        for(let i=0;i<count;i++)searchMeasurements[impl].push({specSearch:await evaluate("window.skuFixture.benchmarkSpecSearch()")});
+        // Separate diagnostics: not included in the 21 samples or median gate.
+        if((size===10||size===20)&&count===10){
+          const counters=async()=>Object.fromEntries((await call("Performance.getMetrics")).metrics.map(x=>[x.name,x.value]));
+          await call("Profiler.enable");await call("Profiler.setSamplingInterval",{interval:1000});
+          const beforeMetrics=await counters();
+          await call("Profiler.start");
+          const diagnosticTrials=[];
+          for(const amount of [41,42,43])diagnosticTrials.push(await evaluate("window.skuFixture.benchmarkTrial("+amount+")"));
+          const {profile:cpu}=await call("Profiler.stop");
+          await call("Profiler.disable");
+          const afterMetrics=await counters();
+          const names=["ScriptDuration","LayoutDuration","RecalcStyleDuration","TaskDuration","LayoutCount","RecalcStyleCount","JSHeapUsedSize"];
+          const deltas=Object.fromEntries(names.filter(n=>Number.isFinite(beforeMetrics[n])&&Number.isFinite(afterMetrics[n])).map(n=>[n,afterMetrics[n]-beforeMetrics[n]]));
+          const nodes=new Map(cpu.nodes.map(node=>[node.id,node.callFrame]));
+          const self=new Map();
+          for(let i=0;i<(cpu.samples??[]).length;i++){
+            const f=nodes.get(cpu.samples[i]);if(!f)continue;
+            const name=f.functionName+" @ "+f.url.split("/").slice(-2).join("/");
+            self.set(name,(self.get(name)??0)+(cpu.timeDeltas?.[i]??0));
+          }
+          console.log("DS06C_DIAGNOSTIC "+JSON.stringify({production,size,impl,trials:diagnosticTrials,deltas,
+            durationUnit:"seconds for CDP Duration counters, microseconds for CPU self time, bytes for heap",
+            top:[...self].sort((a,b)=>b[1]-a[1]).slice(0,25)}));
+        }
+        if(!production){
+          assert.ok(measurements.baseline.every(sample=>sample.singleRowEdit.reactCommits>0),
+            "fixed baseline must commit React for a single-row edit");
+          assert.ok(measurements.optimized.every(sample=>sample.singleRowEdit.rowCommits.length>0&&sample.singleRowEdit.rowCommits.every(row=>row===Math.max(1,Math.ceil(size/2)))),
+            "single-row edit must commit only the selected subscribed SKU main-fields subtree");
+          assert.ok(measurements.baseline.every(sample=>sample.singleRowTyping.reactCommits>=5),
+            "fixed baseline must commit React for individual typed characters");
+          assert.ok(measurements.optimized.every(sample=>sample.singleRowTyping.rowCommits.length>=5&&sample.singleRowTyping.rowCommits.every(row=>row===Math.max(1,Math.ceil(size/2)))),
+            "multi-key typing must update the selected SKU without committing other main-fields subtrees");
+        }
+        const state=await evaluate("window.skuFixture.state()");
+        assert.equal(state.writes,0);assert.equal(state.reads,2);assert.equal(state.publishCalls,0);
+      }
+      const report=(samples,actions)=>Object.fromEntries(actions.map(action=>[
+        action,Object.fromEntries((production?["commitMs","frameMs"]:["commitMs","reactMs","frameMs"]).map(metric=>[metric,summarize(samples,action,metric)]))
+      ]));
+      paired[size]={
+        baseline:report(measurements.baseline,["open","select","preview","apply","sequencePreview","singleRowEdit","singleRowTyping"]),
+        optimized:report(measurements.optimized,["open","select","preview","apply","sequencePreview","singleRowEdit","singleRowTyping"]),
+        specSearch:{baseline:report(searchMeasurements.baseline,["specSearch"]).specSearch,
+          optimized:report(searchMeasurements.optimized,["specSearch"]).specSearch}
+      };
+      console.log((production?"DS06C_PROD_PAIRED_21 ":"DS06C_DEV_INSTRUMENTED_RAW_21 ")+JSON.stringify({size,comparativeTimingValid:production,baseline:paired[size].baseline,optimized:paired[size].optimized,specSearch:paired[size].specSearch}));
+    }
+    if(production){
+      const tabMedian=values=>{const sorted=values.slice().sort((a,b)=>a-b),middle=Math.floor(sorted.length/2);return sorted.length%2?sorted[middle]:(sorted[middle-1]+sorted[middle])/2;};
+      console.log("DS06C_TAB_OPEN_100_EXPLORATORY "+JSON.stringify({
+        comparableForAcceptance:false,reason:"two samples per implementation only",
+        baseline:tabOpenSamples.baseline,optimized:tabOpenSamples.optimized,
+        baselineFrameMedian:tabMedian(tabOpenSamples.baseline.map(x=>x.frameMs)),
+        optimizedFrameMedian:tabMedian(tabOpenSamples.optimized.map(x=>x.frameMs)),
+        baselineCommitMedian:tabMedian(tabOpenSamples.baseline.map(x=>x.commitMs)),
+        optimizedCommitMedian:tabMedian(tabOpenSamples.optimized.map(x=>x.commitMs))
+      }));
+      // Gate the minified production runtime used by the desktop app. Development
+      // React instrumentation remains diagnostic and must not block shipping code.
+      const observations=[];
+      for(const size of [10,20,50,100])for(const action of ["open","select","preview","apply","sequencePreview","singleRowEdit","singleRowTyping","specSearch"]){
+        const b=action==="specSearch"?paired[size].specSearch.baseline:paired[size].baseline[action];
+        const o=action==="specSearch"?paired[size].specSearch.optimized:paired[size].optimized[action];
+        const baseline=b.commitMs.median,optimized=o.commitMs.median;
+        const limit=ds06cMedianLimit(baseline);
+        observations.push({size,action,baseline,optimized,limit,pass:optimized<=limit,
+          baselineP90:b.commitMs.p90,optimizedP90:o.commitMs.p90});
+      }
+      console.log("DS06C_PROD_MEDIAN_GATE "+JSON.stringify(observations));
+      for(const item of observations)
+        assert.ok(item.pass,"DS-06C production performance regression: "+JSON.stringify(item));
+      return;
+    }
+    // Only the optimized development entry has per-row Profiler boundaries.
+    // Raw timing output is useful for debugging, but not a valid A/B comparison.
+    // Do not report regression ratios, tolerance verdicts, or acceptance from it.
+    console.log("DS06C_DEV_PROBE_SCOPE "+JSON.stringify({
+      comparativeTimingValid:false,reason:"optimized-only row profiler boundaries",
+      acceptedEvidence:"target-row commit identity and functional assertions only"
+    }));
+  }finally{
+    socket?.close();
+    if(browser&&browser.exitCode===null){
+      const exited=new Promise(resolve=>browser.once("exit",resolve));
+      browser.kill();await Promise.race([exited,sleep(3000)]);
+      if(browser.exitCode===null)browser.kill("SIGKILL");
+    }
+    await server.close();
+    await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:200});
   }
 });

@@ -7,13 +7,16 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Fan6512/una-seller/backend/internal/cbtcategory"
 	"github.com/Fan6512/una-seller/backend/internal/collections"
 	"github.com/Fan6512/una-seller/backend/internal/httpapi"
+	"github.com/Fan6512/una-seller/backend/internal/media"
 	"github.com/Fan6512/una-seller/backend/internal/meli"
 	"github.com/Fan6512/una-seller/backend/internal/notifications"
 	"github.com/Fan6512/una-seller/backend/migrations"
@@ -92,6 +95,7 @@ func main() {
 			RedirectURI:         redirect,
 			TokenEncryptionKey:  key,
 			ListingTasksEnabled: os.Getenv("MELI_LISTING_SYNC_WORKER_ENABLED") == "1",
+			CopyTasksEnabled:    os.Getenv("UNA_SELLER_COPY_TASKS_ENABLED") == "1",
 			PKCE:                os.Getenv("MELI_PKCE_ENABLED") == "1",
 		})
 		if err != nil {
@@ -195,25 +199,10 @@ func main() {
 	}
 	if meliService != nil && meliService.ListingTasksEnabled() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		var ready bool
-		err := store.DB.QueryRow(ctx, `SELECT to_regclass('app.meli_listing_tasks') IS NOT NULL
-			AND to_regclass('app.meli_listing_task_items') IS NOT NULL
-			AND to_regclass('app.meli_listing_sync_runs') IS NOT NULL
-			AND to_regclass('app.meli_listing_sync_run_tasks') IS NOT NULL
-			AND EXISTS (
-				SELECT 1 FROM information_schema.columns
-				WHERE table_schema='app' AND table_name='meli_listing_tasks'
-				AND column_name='incomplete_scan_retries' AND data_type='integer'
-			)
-			AND NOT EXISTS (
-				SELECT 1 FROM pg_constraint
-				WHERE conrelid=to_regclass('app.meli_listing_tasks') AND contype='c'
-				AND pg_get_constraintdef(oid) ILIKE '%scan_restarts%'
-				AND (pg_get_constraintdef(oid) ILIKE '%<= 3%' OR pg_get_constraintdef(oid) ILIKE '%BETWEEN 0 AND 3%')
-			)`).Scan(&ready)
+		err := meliService.CheckListingTaskSchema(ctx)
 		cancel()
-		if err != nil || !ready {
-			log.Fatal("background listing sync enabled but migrations 0028/0029 final schema is not ready; reset unpublished task tables before migrate if needed")
+		if err != nil {
+			log.Fatal("background listing sync enabled but required migrations 0028/0029/0035 final schema is not ready")
 		}
 		go meliService.RunListingWorker(context.Background(), log.Default())
 	}
@@ -239,7 +228,11 @@ func main() {
 	if accounts == nil && os.Getenv("UNA_SELLER_CLOUD") == "1" {
 		log.Print("WARNING: account AI/translation key management is disabled: UNA_SELLER_SERVICE_CREDENTIALS_KEY is not configured")
 	}
-	handler := httpapi.HandlerWithAccountServices(store, verifier, meliService, translator, dictionary, aiCopy, accounts)
+	mediaAssets, err := configuredMediaAssets(db)
+	if err != nil {
+		log.Fatalf("media storage startup rejected: %v", err)
+	}
+	handler := httpapi.HandlerWithMediaAssets(store, verifier, meliService, translator, dictionary, aiCopy, accounts, mediaAssets)
 	if os.Getenv("MELI_COMPENSATION_ENABLED") == "1" && os.Getenv("MELI_WEBHOOK_ENABLED") != "1" {
 		log.Fatal("compensation requires the enabled notification worker")
 	}
@@ -311,6 +304,64 @@ func main() {
 			log.Print("billing collector disabled: Mercado Libre OAuth unavailable")
 		}
 	}
+	var imageWorker *media.CopyImageWorker
+	if os.Getenv("UNA_SELLER_COPY_IMAGE_WORKER_ENABLED") == "1" {
+		if os.Getenv("UNA_SELLER_COPY_TASKS_ENABLED") != "1" || mediaAssets == nil {
+			log.Fatal("copy image worker requires enabled copy tasks and media storage")
+		}
+		imageWorker, err = media.NewCopyImageWorker(db, mediaAssets)
+		if err != nil {
+			log.Fatal("copy image worker configuration rejected")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err = imageWorker.CheckSchema(ctx)
+		cancel()
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
 	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
-	log.Fatal(server.ListenAndServe())
+	// Copy stays opt-in until image processing and product readiness are
+	// delivered. A normal startup never creates a copy task.
+	if os.Getenv("UNA_SELLER_COPY_TASKS_ENABLED") != "1" {
+		log.Fatal(server.ListenAndServe())
+	}
+	if meliService == nil {
+		log.Fatal("copy tasks require configured Mercado Libre OAuth")
+	}
+	check, stopCheck := context.WithTimeout(context.Background(), 5*time.Second)
+	err = meliService.CheckCopyTaskSchema(check)
+	stopCheck()
+	if err != nil {
+		log.Fatal("copy tasks require migrations 0038/0039/0041")
+	}
+	workerCtx, stopWorker := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopWorker()
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		meliService.RunCopyWorker(workerCtx, log.Default())
+	}()
+	imageDone := make(chan struct{})
+	if imageWorker != nil {
+		go func() {
+			defer close(imageDone)
+			imageWorker.Run(workerCtx, log.Default())
+		}()
+	} else {
+		close(imageDone)
+	}
+	go func() {
+		<-workerCtx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdown)
+	}()
+	serveErr := server.ListenAndServe()
+	stopWorker()
+	<-workerDone
+	<-imageDone
+	if !errors.Is(serveErr, http.ErrServerClosed) {
+		log.Fatal(serveErr)
+	}
 }

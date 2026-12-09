@@ -13,6 +13,7 @@ import (
 	"github.com/Fan6512/una-seller/backend/internal/aicore"
 	"github.com/Fan6512/una-seller/backend/internal/cbtcategory"
 	"github.com/Fan6512/una-seller/backend/internal/collections"
+	"github.com/Fan6512/una-seller/backend/internal/media"
 	"github.com/Fan6512/una-seller/backend/internal/meli"
 )
 
@@ -40,6 +41,10 @@ func HandlerWithCategoryDictionary(store *collections.Store, verifier IdentityVe
 }
 
 func HandlerWithAccountServices(store *collections.Store, verifier IdentityVerifier, storeService *meli.Service, translator *TranslationService, dictionary *cbtcategory.Reader, aiCopy *AICopyService, accounts *AccountServices) http.Handler {
+	return HandlerWithMediaAssets(store, verifier, storeService, translator, dictionary, aiCopy, accounts, nil)
+}
+
+func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier, storeService *meli.Service, translator *TranslationService, dictionary *cbtcategory.Reader, aiCopy *AICopyService, accounts *AccountServices, assets *media.AssetService) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/healthz", Handler())
 	// Public, read-only signed updater manifest. No account or store tokens involved.
@@ -51,6 +56,9 @@ func HandlerWithAccountServices(store *collections.Store, verifier IdentityVerif
 	mux.HandleFunc("/api/v1/products", api.ownProducts)
 	mux.HandleFunc("/api/v1/products/", api.ownProductDetail)
 	mux.HandleFunc("/api/v1/products/{id}/publication", api.productPublication(storeService))
+	mux.HandleFunc("/api/v1/products/{id}/copy-images", api.copyImageRoute(storeService, assets, false))
+	mux.HandleFunc("/api/v1/products/{id}/copy-images/upload", api.copyImageRoute(storeService, assets, true))
+	mux.HandleFunc("/api/v1/products/media-assets/{asset}/signed-read", api.mediaSignedRead(assets))
 	mux.HandleFunc("/api/v1/products/ai-copy", api.aiCopyHandler())
 	mux.HandleFunc("/api/v1/account/service-configs", api.accountServiceConfigs(accounts))
 	mux.HandleFunc("/api/v1/account/service-configs/", api.accountServiceConfigAction(accounts))
@@ -66,6 +74,9 @@ func HandlerWithAccountServices(store *collections.Store, verifier IdentityVerif
 	mux.HandleFunc("/api/v1/stores/order-title-translations", s.orderTitleTranslations)
 	mux.HandleFunc("/api/v1/categories/predict", s.predictCBTCategory)
 	mux.HandleFunc("/api/v1/stores/cbt-category-attributes", s.cbtCategoryRules)
+	mux.HandleFunc("/api/v1/stores/copy-tasks", api.copyTaskRoute(storeService, "start"))
+	mux.HandleFunc("/api/v1/stores/copy-tasks/{task}", api.copyTaskRoute(storeService, "status"))
+	mux.HandleFunc("/api/v1/stores/copy-tasks/{task}/cancel", api.copyTaskRoute(storeService, "cancel"))
 	mux.HandleFunc("/api/v1/stores", s.stores)
 	mux.HandleFunc("/api/v1/stores/operations-summary", s.operationsSummary)
 	mux.HandleFunc("/api/v1/stores/oauth/start", s.start)

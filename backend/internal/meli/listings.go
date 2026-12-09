@@ -327,10 +327,10 @@ type listingDetail struct {
 }
 
 type listingGETTiming struct {
-	request, body, decode time.Duration
-	failedPhase           string
-	retryAfter            string
-	httpStatus            int
+	request, body, decode, gateWait time.Duration
+	failedPhase                     string
+	retryAfter                      string
+	httpStatus                      int
 }
 
 func (timing listingGETTiming) attrs(ctx context.Context) []any {
@@ -338,13 +338,26 @@ func (timing listingGETTiming) attrs(ctx context.Context) []any {
 	remaining := time.Until(deadline)
 	return []any{
 		"request_to_headers_or_error_ms", timing.request.Milliseconds(), "body_read_ms", timing.body.Milliseconds(),
-		"json_decode_ms", timing.decode.Milliseconds(), "failed_phase", timing.failedPhase,
+		"json_decode_ms", timing.decode.Milliseconds(), "worker_gate_wait_ms", timing.gateWait.Milliseconds(), "failed_phase", timing.failedPhase,
 		"platform_budget_remaining_ms", max(0, remaining.Milliseconds()),
 		"platform_budget_exhausted", remaining <= 0,
 	}
 }
 
 func (s *Service) listingGET(ctx context.Context, token, path string, target any, timing *listingGETTiming) (int, error) {
+	traceTiming := timing != nil
+	if timing == nil {
+		timing = &listingGETTiming{}
+	}
+	if isListingWorkerRequest(ctx) {
+		release, waited, gateErr := s.listingWorkerRequests.acquire(ctx)
+		timing.gateWait = waited
+		if gateErr != nil {
+			timing.failedPhase = "worker_request_gate"
+			return 0, gateErr
+		}
+		defer release()
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.apiURL+path, nil)
 	if err != nil {
 		return 0, ErrListingResponse
@@ -362,9 +375,7 @@ func (s *Service) listingGET(ctx context.Context, token, path string, target any
 		req.Header.Set("X-New-Domain", "true")
 	}
 	var written atomic.Bool
-	if timing == nil {
-		timing = &listingGETTiming{}
-	} else {
+	if traceTiming {
 		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
 			WroteRequest: func(info httptrace.WroteRequestInfo) { written.Store(info.Err == nil) },
 		}))
@@ -386,6 +397,20 @@ func (s *Service) listingGET(ctx context.Context, token, path string, target any
 		timing.failedPhase = "http_status"
 		if resp.StatusCode == http.StatusTooManyRequests {
 			timing.retryAfter = resp.Header.Get("Retry-After")
+			if isListingWorkerRequest(ctx) {
+				s.listingWorkerRequests.cooldown(timing.retryAfter)
+			}
+		}
+		// UPTIN migration pending is a narrow source-specific 400, not a
+		// generic retryable platform response. Do not retain the remote body.
+		if resp.StatusCode == http.StatusBadRequest && isImportMigrationPath(path) {
+			const maxMigrationErrorBody = 16 << 10
+			data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxMigrationErrorBody+1))
+			if readErr == nil && len(data) <= maxMigrationErrorBody {
+				if pending := classifyImportMigrationWait(path, resp.StatusCode, data, resp.Header.Get("Retry-After"), time.Now()); pending != nil {
+					return resp.StatusCode, pending
+				}
+			}
 		}
 		// CBT Billing can wrap its own upstream 429 in HTTP 400. Recognize
 		// only the observed endpoint-specific marker, never expose the body.

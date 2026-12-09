@@ -12,36 +12,89 @@ import (
 var errListingTaskLease = errors.New("listing task lease changed")
 var ErrListingTaskNotFound = errors.New("listing sync task not found")
 
+const maxListingCursorExpiryRestarts = 3
+
+type listingTaskSchemaQuerier interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+const listingTaskSchemaPreflightSQL = `SELECT to_regclass('app.meli_listing_tasks') IS NOT NULL
+	AND to_regclass('app.meli_listing_task_items') IS NOT NULL
+	AND to_regclass('app.meli_listing_sync_runs') IS NOT NULL
+	AND to_regclass('app.meli_listing_sync_run_tasks') IS NOT NULL
+	AND EXISTS (
+		SELECT 1 FROM information_schema.columns
+		WHERE table_schema='app' AND table_name='meli_listing_tasks'
+		AND column_name='incomplete_scan_retries' AND data_type='integer'
+	)
+	AND EXISTS (
+		SELECT 1 FROM information_schema.columns
+		WHERE table_schema='app' AND table_name='meli_listing_tasks'
+		AND column_name='scroll_id_updated_at'
+		AND data_type='timestamp with time zone' AND is_nullable='YES'
+	)
+	AND EXISTS (
+		SELECT 1 FROM information_schema.columns
+		WHERE table_schema='app' AND table_name='meli_listing_tasks'
+		AND column_name='cursor_expiry_restarts' AND data_type='integer' AND is_nullable='NO'
+	)
+	AND NOT EXISTS (
+		SELECT 1 FROM pg_constraint
+		WHERE conrelid=to_regclass('app.meli_listing_tasks') AND contype='c'
+		AND pg_get_constraintdef(oid) ILIKE '%scan_restarts%'
+		AND (pg_get_constraintdef(oid) ILIKE '%<= 3%' OR pg_get_constraintdef(oid) ILIKE '%BETWEEN 0 AND 3%')
+	)`
+
+func checkListingTaskSchema(ctx context.Context, db listingTaskSchemaQuerier) error {
+	var ready bool
+	if err := db.QueryRow(ctx, listingTaskSchemaPreflightSQL).Scan(&ready); err != nil {
+		return err
+	}
+	if !ready {
+		return errors.New("required listing task schema is not ready")
+	}
+	return nil
+}
+
+// CheckListingTaskSchema fails closed unless all tables and columns required by
+// the background listing worker are present with their expected PostgreSQL types.
+func (s *Service) CheckListingTaskSchema(ctx context.Context) error {
+	return checkListingTaskSchema(ctx, s.db)
+}
+
 // listingTaskClaim is server-only: never serialize the opaque scan cursor
 // or lease token in a desktop response.
 type listingTaskClaim struct {
 	ID, Owner, Store, ParentSeller, Seller string
 	Scope                                  ListingScope
-	ScrollID, LeaseToken                   string
+	ScrollID, LeaseToken, NextItem         string
 	Failures, IncompleteScanRetries        int
-	ScanComplete, Reclaimed                bool
+	ScanComplete, Reclaimed, CursorStale   bool
 }
 
 type ListingTaskStatus struct {
-	ID            string         `json:"id"`
-	RunID         string         `json:"run_id,omitempty"`
-	StoreID       string         `json:"store_id,omitempty"`
-	StoreNickname string         `json:"store_nickname,omitempty"`
-	Site          string         `json:"site_id,omitempty"`
-	Logistic      string         `json:"logistic_type,omitempty"`
-	State         string         `json:"state"`
-	Total         *int           `json:"total"`
-	Discovered    int            `json:"discovered"`
-	ScanComplete  bool           `json:"scan_complete"`
-	Processed     int            `json:"processed"`
-	Saved         int            `json:"saved"`
-	Partial       int            `json:"partial"`
-	Skipped       int            `json:"skipped"`
-	NeedsReview   int            `json:"needs_review"`
-	ErrorCode     string         `json:"error_code,omitempty"`
-	UpdatedAt     time.Time      `json:"updated_at"`
-	FinishedAt    *time.Time     `json:"finished_at,omitempty"`
-	Review        *ListingReview `json:"review,omitempty"`
+	ID                   string         `json:"id"`
+	RunID                string         `json:"run_id,omitempty"`
+	RunTotalScopes       int            `json:"run_total_scopes,omitempty"`
+	StoreID              string         `json:"store_id,omitempty"`
+	StoreNickname        string         `json:"store_nickname,omitempty"`
+	Site                 string         `json:"site_id,omitempty"`
+	Logistic             string         `json:"logistic_type,omitempty"`
+	State                string         `json:"state"`
+	Total                *int           `json:"total"`
+	Discovered           int            `json:"discovered"`
+	ScanComplete         bool           `json:"scan_complete"`
+	Processed            int            `json:"processed"`
+	Saved                int            `json:"saved"`
+	Partial              int            `json:"partial"`
+	Skipped              int            `json:"skipped"`
+	NeedsReview          int            `json:"needs_review"`
+	ScanRestarts         int            `json:"scan_restarts"`
+	CursorExpiryRestarts int            `json:"cursor_expiry_restarts"`
+	ErrorCode            string         `json:"error_code,omitempty"`
+	UpdatedAt            time.Time      `json:"updated_at"`
+	FinishedAt           *time.Time     `json:"finished_at,omitempty"`
+	Review               *ListingReview `json:"review,omitempty"`
 }
 
 // Recheck the current authorization inside the same transaction that
@@ -65,22 +118,36 @@ func lockListingTaskScope(ctx context.Context, tx pgx.Tx, owner, store string, r
 
 // One bounded lease covers one worker step. An expired running claim must
 // be treated as an unknown scan outcome: restart the scan if not complete,
-// retaining all unique discovered IDs.
+// retaining all unique discovered IDs. A persisted cursor whose own checkpoint
+// is older than three minutes is unsafe to reuse. updated_at tracks task activity
+// and is deliberately independent from the upstream cursor's lifetime.
 func (s *Service) claimListingTask(ctx context.Context) (listingTaskClaim, error) {
 	var c listingTaskClaim
 	err := s.db.QueryRow(ctx, `WITH candidate AS (
-		SELECT id,state='running' AS reclaimed FROM app.meli_listing_tasks
-		WHERE (state IN ('queued','retry_wait') AND next_due_at<=clock_timestamp())
-			OR (state='running' AND lease_until<=clock_timestamp())
-		ORDER BY next_due_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+		SELECT t.id,t.state='running' AS reclaimed,
+			(t.scroll_id<>'' AND NOT t.scan_complete AND
+			(t.scroll_id_updated_at IS NULL OR
+			 t.scroll_id_updated_at<=clock_timestamp()-interval '3 minutes')) AS cursor_stale
+		FROM app.meli_listing_tasks t
+		WHERE ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp())
+			OR (t.state='running' AND t.lease_until<=clock_timestamp()))
+			AND NOT EXISTS (
+				SELECT 1 FROM app.meli_listing_tasks active
+				WHERE active.id<>t.id AND active.store_id=t.store_id
+					AND active.site_id=t.site_id AND active.logistic_type=t.logistic_type
+					AND active.state='running' AND active.lease_until>clock_timestamp()
+			)
+		ORDER BY t.next_due_at,t.id LIMIT 1 FOR UPDATE OF t SKIP LOCKED
 	)
 	UPDATE app.meli_listing_tasks t SET state='running',lease_token=gen_random_uuid(),
 		lease_until=clock_timestamp()+interval '60 seconds',updated_at=clock_timestamp()
 	FROM candidate c WHERE t.id=c.id
 	RETURNING t.id::text,t.owner_user_id::text,t.store_id::text,t.parent_seller_id,t.seller_id,
-		t.site_id,t.logistic_type,t.scroll_id,t.lease_token::text,t.scan_complete,c.reclaimed,t.consecutive_failures,t.incomplete_scan_retries`).
+		t.site_id,t.logistic_type,t.scroll_id,t.lease_token::text,t.scan_complete,c.reclaimed,t.consecutive_failures,t.incomplete_scan_retries,
+		CASE WHEN t.scan_complete THEN COALESCE((SELECT i.listing_id FROM app.meli_listing_task_items i
+			WHERE i.task_id=t.id AND i.state='pending' ORDER BY i.listing_id LIMIT 1),'') ELSE '' END,c.cursor_stale`).
 		Scan(&c.ID, &c.Owner, &c.Store, &c.ParentSeller, &c.Seller,
-			&c.Scope.Site, &c.Scope.Logistic, &c.ScrollID, &c.LeaseToken, &c.ScanComplete, &c.Reclaimed, &c.Failures, &c.IncompleteScanRetries)
+			&c.Scope.Site, &c.Scope.Logistic, &c.ScrollID, &c.LeaseToken, &c.ScanComplete, &c.Reclaimed, &c.Failures, &c.IncompleteScanRetries, &c.NextItem, &c.CursorStale)
 	return c, err
 }
 
@@ -105,27 +172,32 @@ func lockListingTaskLease(ctx context.Context, tx pgx.Tx, c listingTaskClaim) er
 const maxListingIncompleteScanRetries = 2
 
 func (s *Service) stageListingTaskPage(ctx context.Context, c listingTaskClaim, row tokenSnapshot, page listingScanPage) error {
+	_, err := s.stageListingTaskPageResult(ctx, c, row, page)
+	return err
+}
+
+func (s *Service) stageListingTaskPageResult(ctx context.Context, c listingTaskClaim, row tokenSnapshot, page listingScanPage) (string, error) {
 	if c.ScanComplete || c.Reclaimed || row.sellerID != c.ParentSeller {
-		return errListingTaskLease
+		return "", errListingTaskLease
 	}
 	if err := page.validate(c.Seller); err != nil {
-		return err
+		return "", err
 	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer tx.Rollback(ctx)
 	if err := lockListingTaskScope(ctx, tx, c.Owner, c.Store, row); err != nil {
-		return err
+		return "", err
 	}
 	if err := lockListingTaskLease(ctx, tx, c); err != nil {
-		return err
+		return "", err
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO app.meli_listing_task_items(task_id,listing_id)
 		SELECT $1::uuid,id FROM unnest($2::text[]) AS ids(id)
 		ON CONFLICT (task_id,listing_id) DO NOTHING`, c.ID, page.IDs); err != nil {
-		return err
+		return "", err
 	}
 
 	var discovered, storedTotal int
@@ -135,7 +207,7 @@ func (s *Service) stageListingTaskPage(ctx context.Context, c listingTaskClaim, 
 		COALESCE(reported_total,0),reported_total IS NOT NULL
 		FROM app.meli_listing_tasks WHERE id=$1::uuid`, c.ID).
 		Scan(&discovered, &storedTotal, &hasStoredTotal); err != nil {
-		return err
+		return "", err
 	}
 	knownTotal := page.Paging.Total
 	if knownTotal == nil && hasStoredTotal {
@@ -154,9 +226,9 @@ func (s *Service) stageListingTaskPage(ctx context.Context, c listingTaskClaim, 
 		if c.IncompleteScanRetries >= maxListingIncompleteScanRetries {
 			review, marshalErr := json.Marshal(&ListingReview{Reason: "listing_scan_incomplete"})
 			if marshalErr != nil {
-				return marshalErr
+				return "", marshalErr
 			}
-			tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='',
+			tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='',scroll_id_updated_at=NULL,
 				reported_total=COALESCE($3,reported_total),state='needs_review',
 				review=$4::jsonb,error_code='listing_scan_incomplete',
 				lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
@@ -164,15 +236,15 @@ func (s *Service) stageListingTaskPage(ctx context.Context, c listingTaskClaim, 
 				AND lease_token=$5::uuid AND NOT scan_complete`,
 				c.ID, c.ScrollID, reportedValue, string(review), c.LeaseToken)
 			if err != nil {
-				return err
+				return "", err
 			}
 			if tag.RowsAffected() != 1 {
-				return errListingTaskLease
+				return "", errListingTaskLease
 			}
-			return tx.Commit(ctx)
+			return "needs_review", tx.Commit(ctx)
 		}
 
-		tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='',
+		tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='',scroll_id_updated_at=NULL,
 			reported_total=COALESCE($3,reported_total),
 			incomplete_scan_retries=incomplete_scan_retries+1,scan_restarts=scan_restarts+1,
 			state='retry_wait',lease_token=NULL,lease_until=NULL,
@@ -182,12 +254,12 @@ func (s *Service) stageListingTaskPage(ctx context.Context, c listingTaskClaim, 
 			AND lease_token=$4::uuid AND NOT scan_complete`,
 			c.ID, c.ScrollID, reportedValue, c.LeaseToken)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if tag.RowsAffected() != 1 {
-			return errListingTaskLease
+			return "", errListingTaskLease
 		}
-		return tx.Commit(ctx)
+		return "retry_wait", tx.Commit(ctx)
 	}
 
 	done := len(page.IDs) == 0
@@ -195,50 +267,66 @@ func (s *Service) stageListingTaskPage(ctx context.Context, c listingTaskClaim, 
 	if done {
 		scroll = ""
 	}
-	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id=$3,scan_complete=$4,
-		reported_total=COALESCE($5,reported_total),
+	// Mercado Libre's scan flow reuses one scroll_id across all pages. Keep
+	// the first-seen timestamp while that opaque cursor remains unchanged.
+	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id=$3,
+		scroll_id_updated_at=CASE
+			WHEN $3='' THEN NULL
+			WHEN $3=scroll_id AND scroll_id_updated_at IS NOT NULL THEN scroll_id_updated_at
+			ELSE clock_timestamp()
+		END,
+		scan_complete=$4,reported_total=COALESCE($5,reported_total),
 		incomplete_scan_retries=CASE WHEN $4 THEN 0 ELSE incomplete_scan_retries END,
+		cursor_expiry_restarts=CASE WHEN $4 THEN 0 ELSE cursor_expiry_restarts END,
 		state='queued',lease_token=NULL,lease_until=NULL,
-		next_due_at=clock_timestamp(),updated_at=clock_timestamp(),consecutive_failures=0,error_code=''
+		next_due_at=clock_timestamp(),updated_at=clock_timestamp(),consecutive_failures=0,
+		error_code=CASE WHEN NOT $4 AND cursor_expiry_restarts>0 THEN 'listing_scan_restarted' ELSE '' END
 		WHERE id=$1::uuid AND scroll_id=$2 AND NOT scan_complete`,
 		c.ID, c.ScrollID, scroll, done, page.Paging.Total)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if tag.RowsAffected() != 1 {
-		return errListingTaskLease
+		return "", errListingTaskLease
 	}
-	return tx.Commit(ctx)
+	return "scan_checkpoint", tx.Commit(ctx)
 }
 
 // A lost lease/ambiguous cursor cannot safely continue with the same scroll
 // token. Reset only scan discovery; unique IDs and completed detail results
 // remain available for deduplication.
-func (s *Service) resetListingTaskScan(ctx context.Context, c listingTaskClaim, row tokenSnapshot) error {
+func (s *Service) resetListingTaskScan(ctx context.Context, c listingTaskClaim, row tokenSnapshot) (string, error) {
 	if c.ScanComplete || row.sellerID != c.ParentSeller {
-		return errListingTaskLease
+		return "", errListingTaskLease
 	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer tx.Rollback(ctx)
 	if err := lockListingTaskScope(ctx, tx, c.Owner, c.Store, row); err != nil {
-		return err
+		return "", err
 	}
 	if err := lockListingTaskLease(ctx, tx, c); err != nil {
-		return err
+		return "", err
 	}
-	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='',reported_total=NULL,scan_restarts=scan_restarts+1,
-		state='queued',lease_token=NULL,lease_until=NULL,next_due_at=clock_timestamp(),updated_at=clock_timestamp()
-		WHERE id=$1::uuid AND NOT scan_complete`, c.ID)
+	var state string
+	err = tx.QueryRow(ctx, `UPDATE app.meli_listing_tasks SET scroll_id='',scroll_id_updated_at=NULL,
+		reported_total=NULL,scan_restarts=scan_restarts+1,
+		cursor_expiry_restarts=cursor_expiry_restarts+CASE WHEN $2 THEN 1 ELSE 0 END,
+		state=CASE WHEN $2 AND cursor_expiry_restarts+1 >= $3 THEN 'needs_review' ELSE 'queued' END,
+		review=CASE WHEN $2 AND cursor_expiry_restarts+1 >= $3 THEN jsonb_build_object('reason','listing_scan_restart_limit') ELSE review END,
+		error_code=CASE WHEN $2 AND cursor_expiry_restarts+1 >= $3 THEN 'listing_scan_restart_limit'
+			WHEN $2 THEN 'listing_scan_restarted' ELSE error_code END,
+		lease_token=NULL,lease_until=NULL,next_due_at=clock_timestamp(),updated_at=clock_timestamp()
+		WHERE id=$1::uuid AND NOT scan_complete RETURNING state`, c.ID, c.CursorStale, maxListingCursorExpiryRestarts).Scan(&state)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", errListingTaskLease
+	}
 	if err != nil {
-		return err
+		return "", err
 	}
-	if tag.RowsAffected() != 1 {
-		return errListingTaskLease
-	}
-	return tx.Commit(ctx)
+	return state, tx.Commit(ctx)
 }
 
 // The status contract exposes only counts derived from persisted unique IDs.
@@ -253,7 +341,7 @@ func (s *Service) getListingTaskStatus(ctx context.Context, owner, store string,
 	err = s.db.QueryRow(ctx, `SELECT t.id::text,t.state,
 		CASE WHEN t.scan_complete THEN counts.discovered ELSE t.reported_total END,
 		counts.discovered,t.scan_complete,counts.processed,counts.saved,counts.partial,counts.skipped,
-		CASE WHEN t.state='needs_review' THEN 1 ELSE 0 END,t.error_code,t.updated_at,t.finished_at,t.review
+		CASE WHEN t.state='needs_review' THEN 1 ELSE 0 END,t.scan_restarts,t.cursor_expiry_restarts,t.error_code,t.updated_at,t.finished_at,t.review
 		FROM app.meli_listing_tasks t
 		JOIN app.meli_store_connections c ON c.id=t.store_id AND c.owner_user_id=t.owner_user_id
 		CROSS JOIN LATERAL (
@@ -267,18 +355,11 @@ func (s *Service) getListingTaskStatus(ctx context.Context, owner, store string,
 		AND c.marketplaces=$7::jsonb AND c.marketplaces_status=$8`,
 		owner, store, scope.Site, scope.Logistic, seller, row.sellerID, row.marketsJSON, row.marketsStatus).
 		Scan(&status.ID, &status.State, &status.Total, &status.Discovered, &status.ScanComplete, &status.Processed, &status.Saved,
-			&status.Partial, &status.Skipped, &status.NeedsReview, &status.ErrorCode, &status.UpdatedAt, &status.FinishedAt, &status.Review)
+			&status.Partial, &status.Skipped, &status.NeedsReview, &status.ScanRestarts, &status.CursorExpiryRestarts, &status.ErrorCode, &status.UpdatedAt, &status.FinishedAt, &status.Review)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ListingTaskStatus{}, ErrListingTaskNotFound
 	}
 	return status, err
-}
-
-func (s *Service) nextListingTaskItem(ctx context.Context, c listingTaskClaim) (string, error) {
-	var id string
-	err := s.db.QueryRow(ctx, `SELECT listing_id FROM app.meli_listing_task_items
-		WHERE task_id=$1::uuid AND state='pending' ORDER BY listing_id LIMIT 1`, c.ID).Scan(&id)
-	return id, err
 }
 
 // If a scan request may have reached the platform but its response was lost,
@@ -288,15 +369,55 @@ func (s *Service) nextListingTaskItem(ctx context.Context, c listingTaskClaim) (
 // shortened by an arbitrary operational cap.
 const maxListingRetryDelay = time.Duration(1<<63 - 1)
 
-func (s *Service) retryListingTaskScan(ctx context.Context, c listingTaskClaim, row tokenSnapshot, delay time.Duration, code string) error {
+func (s *Service) retryListingTaskScan(ctx context.Context, c listingTaskClaim, row tokenSnapshot, delay time.Duration, code string, cursorMayExpire bool) (string, error) {
 	if c.ScanComplete || row.sellerID != c.ParentSeller {
-		return errListingTaskLease
+		return "", errListingTaskLease
 	}
 	if delay < time.Second {
 		delay = time.Second
 	}
 	if delay > maxListingRetryDelay {
 		delay = maxListingRetryDelay
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockListingTaskScope(ctx, tx, c.Owner, c.Store, row); err != nil {
+		return "", err
+	}
+	if err := lockListingTaskLease(ctx, tx, c); err != nil {
+		return "", err
+	}
+	var state string
+	err = tx.QueryRow(ctx, `UPDATE app.meli_listing_tasks SET
+		state=CASE WHEN $5 AND cursor_expiry_restarts+1 >= $6 THEN 'needs_review' ELSE 'retry_wait' END,
+		scroll_id='',scroll_id_updated_at=NULL,
+		reported_total=NULL,scan_restarts=scan_restarts+1,
+		cursor_expiry_restarts=cursor_expiry_restarts+CASE WHEN $5 THEN 1 ELSE 0 END,
+		review=CASE WHEN $5 AND cursor_expiry_restarts+1 >= $6 THEN jsonb_build_object('reason','listing_scan_restart_limit') ELSE review END,
+		consecutive_failures=consecutive_failures+1,
+		error_code=CASE WHEN $5 AND cursor_expiry_restarts+1 >= $6 THEN 'listing_scan_restart_limit' ELSE $3 END,
+		next_due_at=clock_timestamp()+($4::double precision * interval '1 millisecond'),
+		lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
+		WHERE id=$1::uuid AND state='running' AND lease_token=$2::uuid AND NOT scan_complete RETURNING state`,
+		c.ID, c.LeaseToken, code, delay.Milliseconds(), cursorMayExpire, maxListingCursorExpiryRestarts).Scan(&state)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", errListingTaskLease
+	}
+	if err != nil {
+		return "", err
+	}
+	return state, tx.Commit(ctx)
+}
+
+// Defer a request that never reached the provider, without spending a failure
+// attempt. Keep its cursor and original age: the next claim checks staleness
+// after the cooldown and charges the same expiry restart budget if necessary.
+func (s *Service) deferListingTask(ctx context.Context, c listingTaskClaim, row tokenSnapshot, delay time.Duration) error {
+	if delay < time.Second {
+		delay = time.Second
 	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -309,13 +430,12 @@ func (s *Service) retryListingTaskScan(ctx context.Context, c listingTaskClaim, 
 	if err := lockListingTaskLease(ctx, tx, c); err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',scroll_id='',
-		reported_total=NULL,scan_restarts=scan_restarts+1,
-		consecutive_failures=consecutive_failures+1,error_code=$3,
-		next_due_at=clock_timestamp()+($4::double precision * interval '1 millisecond'),
+	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',
+		error_code='listing_worker_deferred',
+		next_due_at=clock_timestamp()+($3::double precision * interval '1 millisecond'),
 		lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
-		WHERE id=$1::uuid AND state='running' AND lease_token=$2::uuid AND NOT scan_complete`,
-		c.ID, c.LeaseToken, code, delay.Milliseconds())
+		WHERE id=$1::uuid AND state='running' AND lease_token=$2::uuid`,
+		c.ID, c.LeaseToken, delay.Milliseconds())
 	if err != nil {
 		return err
 	}
@@ -406,14 +526,6 @@ func (s *Service) saveListingTaskItem(ctx context.Context, c listingTaskClaim, r
 	}
 	if err := lockListingTaskLease(ctx, tx, c); err != nil {
 		return err
-	}
-	var state string
-	if err := tx.QueryRow(ctx, `SELECT state FROM app.meli_listing_task_items
-		WHERE task_id=$1::uuid AND listing_id=$2 FOR UPDATE`, c.ID, id).Scan(&state); err != nil {
-		return err
-	}
-	if state != "pending" {
-		return errListingTaskLease
 	}
 	nextState := "skipped"
 	if unavailableAt != nil {
@@ -690,13 +802,14 @@ func (s *Service) restartListingTask(ctx context.Context, owner, store string, s
 		return id, tx.Commit(ctx)
 	}
 	if (state != "failed" && state != "needs_review") ||
-		(state == "needs_review" && reviewReason != "" && reviewReason != "listing_scan_incomplete") {
+		(state == "needs_review" && reviewReason != "" && reviewReason != "listing_scan_incomplete" && reviewReason != "listing_scan_restart_limit") {
 		return "", ErrListingReviewChanged
 	}
-	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='queued',scroll_id='',
+	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='queued',scroll_id='',scroll_id_updated_at=NULL,
 		scan_complete=false,reported_total=NULL,scan_restarts=scan_restarts+1,
-		incomplete_scan_retries=0,review=NULL,error_code='',
-		finished_at=NULL,lease_token=NULL,lease_until=NULL,next_due_at=clock_timestamp(),
+		incomplete_scan_retries=0,cursor_expiry_restarts=0,review=NULL,error_code='',
+		finished_at=NULL,lease_token=NULL,lease_until=NULL,
+		next_due_at=CASE WHEN error_code='listing_scan_restart_limit' THEN GREATEST(next_due_at,clock_timestamp()) ELSE clock_timestamp() END,
 		updated_at=clock_timestamp() WHERE id=$1::uuid`, id)
 	if err != nil {
 		return "", err
@@ -715,13 +828,14 @@ func (s *Service) RestartListingTask(ctx context.Context, owner, store string, s
 }
 
 func (s *Service) ListListingTaskStatuses(ctx context.Context, owner string) ([]ListingTaskStatus, error) {
-	rows, err := s.db.Query(ctx, `SELECT COALESCE(rt.run_id::text,''),t.id::text,t.state,
+	rows, err := s.db.Query(ctx, `SELECT COALESCE(rt.run_id::text,''),COALESCE(r.total_scopes,0),t.id::text,t.state,
 		CASE WHEN t.scan_complete THEN counts.discovered ELSE t.reported_total END,
 		counts.discovered,t.scan_complete,counts.processed,counts.saved,counts.partial,counts.skipped,
 		CASE WHEN t.state='needs_review' THEN 1 ELSE 0 END,
-		t.error_code,t.updated_at,t.finished_at,t.review,t.store_id::text,COALESCE(c.nickname,''),t.site_id,t.logistic_type
+		t.scan_restarts,t.cursor_expiry_restarts,t.error_code,t.updated_at,t.finished_at,t.review,t.store_id::text,COALESCE(c.nickname,''),t.site_id,t.logistic_type
 		FROM app.meli_listing_tasks t
 		LEFT JOIN app.meli_listing_sync_run_tasks rt ON rt.task_id=t.id
+		LEFT JOIN app.meli_listing_sync_runs r ON r.id=rt.run_id AND r.owner_user_id=t.owner_user_id
 		JOIN app.meli_store_connections c ON c.id=t.store_id AND c.owner_user_id=t.owner_user_id
 		CROSS JOIN LATERAL (
 			SELECT count(*) AS discovered,count(*) FILTER (WHERE state<>'pending') AS processed,
@@ -750,8 +864,8 @@ func (s *Service) ListListingTaskStatuses(ctx context.Context, owner string) ([]
 	items := make([]ListingTaskStatus, 0)
 	for rows.Next() {
 		var item ListingTaskStatus
-		if err := rows.Scan(&item.RunID, &item.ID, &item.State, &item.Total, &item.Discovered, &item.ScanComplete,
-			&item.Processed, &item.Saved, &item.Partial, &item.Skipped, &item.NeedsReview, &item.ErrorCode,
+		if err := rows.Scan(&item.RunID, &item.RunTotalScopes, &item.ID, &item.State, &item.Total, &item.Discovered, &item.ScanComplete,
+			&item.Processed, &item.Saved, &item.Partial, &item.Skipped, &item.NeedsReview, &item.ScanRestarts, &item.CursorExpiryRestarts, &item.ErrorCode,
 			&item.UpdatedAt, &item.FinishedAt, &item.Review, &item.StoreID, &item.StoreNickname,
 			&item.Site, &item.Logistic); err != nil {
 			return nil, err

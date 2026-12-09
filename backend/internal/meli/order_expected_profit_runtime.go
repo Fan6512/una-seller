@@ -15,10 +15,19 @@ var profitRevisionPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // Both single-order reads and dashboard aggregation use the same inputs.
 // No live provider requests in either path.
+const financialOrderItems = `CASE WHEN jsonb_typeof(o.order_items)='array' THEN (
+	SELECT COALESCE(jsonb_agg(CASE WHEN jsonb_typeof(line.value)='object'
+		THEN line.value-'image_url' ELSE line.value END ORDER BY line.ordinality),'[]'::jsonb)
+	FROM jsonb_array_elements(o.order_items) WITH ORDINALITY AS line(value,ordinality)
+	) ELSE o.order_items END`
+
+// V2 excludes only the local display image. Keep all other fields, including
+// unknown fields, item identity, quantity, price, currency and provider revision.
+// Migration 0036 rebinds only provable V1 evidence before V2 writers start.
 const expectedProfitEvidence = `encode(sha256(convert_to(jsonb_build_array(
-	o.store_id,c.seller_id,o.site_id,o.logistic_type,o.seller_id,o.order_id,o.status,
+	'finance-v2'::text,o.store_id,c.seller_id,o.site_id,o.logistic_type,o.seller_id,o.order_id,o.status,
 	o.pack_id,o.shipment_id,extract(epoch from o.date_created),extract(epoch from o.last_updated),
-	o.currency_id,o.total_amount,o.order_items,
+	o.currency_id,o.total_amount,` + financialOrderItems + `,
 	o.billing_snapshot->'shipment_id',(o.billing_snapshot->'preview')-'checked_at'
 	)::text,'UTF8')),'hex')`
 const expectedProfitRevision = `encode(sha256(convert_to(jsonb_build_array(

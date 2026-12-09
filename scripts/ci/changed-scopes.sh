@@ -85,7 +85,7 @@ while IFS= read -r path; do
       ;;
   esac
   case "$path" in
-    backend/migrations/*|backend/internal/collections/*|backend/internal/notifications/*|backend/internal/meli/order_notifications*|backend/internal/meli/order_coordination*|backend/internal/meli/order_write*|backend/internal/meli/order_shipment*|backend/internal/meli/orders.go|backend/internal/meli/order_billing*) persistence=true ;;
+    backend/migrations/*|backend/internal/collections/*|backend/internal/notifications/*|backend/internal/meli/order_notifications*|backend/internal/meli/order_coordination*|backend/internal/meli/order_write*|backend/internal/meli/order_shipment*|backend/internal/meli/orders.go|backend/internal/meli/order_billing*|backend/internal/meli/listing_lease_restart_integration_test.go|backend/internal/meli/import_copy*|backend/internal/meli/import_selected_segment*|backend/internal/media/*) persistence=true ;;
   esac
 done
 

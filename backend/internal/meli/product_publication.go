@@ -249,6 +249,20 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 		return publicationAttempt{}, err
 	}
 	defer tx.Rollback(ctx)
+	// Match import and listing-worker transactions: lock the merchant row first,
+	// then the product. Never acquire these locks in the opposite order.
+	var lockedStore string
+	err = tx.QueryRow(ctx, `SELECT id::text FROM app.meli_store_connections
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND seller_id=$3 AND status='connected'
+ AND access_token_ciphertext=$4 AND marketplaces_status='verified' AND marketplaces=$5::jsonb
+ AND access_token_expires_at>clock_timestamp()
+ FOR UPDATE`, in.StoreID, owner, scope.ParentSellerID, auth.accessCipher, string(auth.marketsJSON)).Scan(&lockedStore)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return publicationAttempt{}, ErrPublicationConflict
+	}
+	if err != nil {
+		return publicationAttempt{}, err
+	}
 	var revision int64
 	err = tx.QueryRow(ctx, `SELECT revision FROM app.own_products
  WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`, product, owner).Scan(&revision)
@@ -259,6 +273,18 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 		return publicationAttempt{}, err
 	}
 
+	// Imported drafts are intentionally blocked until the asset/review
+	// handoff has been verified. This guard cannot be bypassed by edits or
+	// manually supplying a target Picture ID.
+	var blocked bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.meli_copy_tasks
+ WHERE owner_user_id=$1::uuid AND product_id=$2::uuid AND publication_blocked)`, owner, product).Scan(&blocked); err != nil {
+		return publicationAttempt{}, err
+	}
+	if blocked {
+		return publicationAttempt{}, ErrPublicationNotReady
+	}
+
 	digest := p.PayloadSHA256()
 	a := publicationAttempt{state: "submitting", scope: scope, prepared: p}
 	err = tx.QueryRow(ctx, `WITH approved AS (
@@ -266,7 +292,8 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
  WHERE c.id=$3::uuid AND c.owner_user_id=$1::uuid AND c.seller_id=$7 AND c.status='connected'
  AND c.access_token_ciphertext=$13 AND c.marketplaces_status='verified' AND c.marketplaces=$14::jsonb
  AND i.own_product_id=$2::uuid AND i.product_revision=$4 AND i.site_id=$5 AND i.parent_seller_id=$7 AND i.site_seller_id=$8
- AND i.listing_type_id=$15 AND i.pictures_by_variant=$16::jsonb AND i.approved_until>clock_timestamp() FOR UPDATE OF c,i
+ AND i.listing_type_id=$15 AND i.pictures_by_variant=$16::jsonb AND i.approved_until>clock_timestamp()
+ FOR UPDATE OF i
  )
  INSERT INTO app.cbt_publication_attempts (owner_user_id,own_product_id,store_id,product_revision,site_id,logistic_type,
  parent_seller_id,site_seller_id,title_mode,site_family_name,payload,payload_sha256)

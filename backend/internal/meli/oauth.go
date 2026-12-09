@@ -37,25 +37,27 @@ type Config struct {
 	PKCE                bool
 	TokenEncryptionKey  string
 	ListingTasksEnabled bool
+	CopyTasksEnabled    bool
 	// HTTPClient is optional. A nil value uses the standard restricted client.
 	HTTPClient *http.Client
 }
 
 type Service struct {
-	db               *pgxpool.Pool
-	cipher           *TokenCipher
-	cfg              Config
-	client           *http.Client
-	authorizeURL     string
-	apiURL           string
-	refreshGroup     singleflight.Group
-	orderRequests    orderRequestGate
-	orderNextRequest time.Time
-	orderNextSearch  time.Time
-	orderRetryUntil  time.Time
-	probeMu          sync.Mutex
-	probeNext        map[string]time.Time
-
+	db                      *pgxpool.Pool
+	cipher                  *TokenCipher
+	cfg                     Config
+	client                  *http.Client
+	authorizeURL            string
+	apiURL                  string
+	refreshGroup            singleflight.Group
+	orderRequests           orderRequestGate
+	orderNextRequest        time.Time
+	orderNextSearch         time.Time
+	orderRetryUntil         time.Time
+	importSourceRequests    importSourceRequestGate
+	probeMu                 sync.Mutex
+	probeNext               map[string]time.Time
+	listingWorkerRequests   listingWorkerRequestGate
 	sharedOrderCoordination bool
 }
 

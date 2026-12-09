@@ -1,17 +1,28 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
+import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { promisify } from "node:util";
+import { setTimeout as sleep } from "node:timers/promises";
 import { createServer } from "vite";
 
 const fixture = String.raw`
 import React from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import OrdersPage, { dispatchDeadlineLabel } from "/src/OrdersPage.tsx";
+import OrdersPage, { dispatchDeadlineLabel, safeOrderStatus } from "/src/OrdersPage.tsx";
+import PublishedListingsPage from "/src/PublishedListingsPage.tsx";
+import DesktopToolbar, { revealToolbarFocus } from "/src/DesktopToolbar.tsx";
+import "/src/styles.css";
+import "/src/desktopShell.css";
+import "/src/motion.css";
+import BackgroundTaskIsland from "/src/BackgroundTaskIsland.tsx";
+import {createBackgroundTaskStore} from "/src/backgroundTaskStore.ts";
+import {toast} from "@yusufceng1z/ding-react";
+import ListingSyncMonitor from "/src/ListingSyncMonitor.tsx";
+import {OperationFeedbackToaster,renderOperationFeedback} from "/src/OperationFeedbackToaster.tsx";
 import { createFeedback } from "/src/operationFeedback.ts";
 import { listStores } from "/src/stores.ts";
 import { OperationFeedbackContext } from "/src/operationFeedbackContext.ts";
@@ -53,6 +64,8 @@ const order = { order_id: "102", status: "paid", order_items: [
 let slaFetchCount = 0;
 let billingFetches = 0;
 let billingCacheReads = 0;
+let expectedProfitReads = 0;
+let actualProfitReads = 0;
 let savedBilling = null;
 let billingRateLimited = false;
 let shipmentFetchCount = 0;
@@ -80,6 +93,11 @@ for (const [status, substatus, label] of [
 window.fetch = (path, options) => {
   const { pathname, searchParams } = new URL(path, location.href);
   if (pathname === "/api/v1/stores") return Promise.resolve(Response.json({ items: stores }));
+  if (pathname.endsWith("/published-listings/sync")) return Promise.resolve(Response.json({}, {status: 404}));
+  if (pathname.endsWith("/published-listings")) return Promise.resolve(Response.json({
+    items: [{id: "MLB123", title: "Fixture listing", description: "Fixture description", price: 12, currency_id: "USD", available_quantity: 10}],
+    has_more: false, synced_at: null,
+  }));
   if (decodeURIComponent(pathname).endsWith("/image-refresh")) {
     if (exerciseImages) return new Promise(resolve => imageRequests.push({ resolve, path, signal: options.signal }));
     return Promise.resolve(Response.json({ error: "order_image_unavailable" }, { status: 404 }));
@@ -111,8 +129,18 @@ window.fetch = (path, options) => {
       "translation must send scoped IDs only");
     return Promise.resolve(Response.json(refs.some(ref => ref.order_id === "200002") ? { "Lemon massage tool": "柠檬按摩工具" } : {}));
   }
+  if (pathname.endsWith("/expected-profit")) {
+    expectedProfitReads++;
+    assert(options.method === "GET", "opening order details must not write expected profit");
+    return Promise.resolve(Response.json({
+      day: "2026-11-24", revision: "0".repeat(64), can_confirm: false,
+      has_confirmation: false, reason: "net_unconfirmed", net_usd: null,
+      purchase_cny: null, packing_cost_cny: null, fx: null, profit: null,
+    }));
+  }
   if (pathname.endsWith("/order-profit")) {
-    assert(options.method === "GET", "opening order details must not write order profit");
+    actualProfitReads++;
+    assert(options.method === "GET", "legacy order profit route must remain read-only if called");
     return Promise.resolve(Response.json({
       day: "2026-11-24", revision: "0".repeat(64), can_edit: false,
       has_confirmation: false, reason: "order_or_scope_unavailable",
@@ -219,8 +247,14 @@ window.fetch = (path, options) => {
 };
 const select = (name, value) => {
   const field = document.querySelector('select[aria-label="' + name + '"]');
+  // The legacy delayed-response cases deliberately dispatch outside an open
+  // native modal; the browser correctly keeps real focus inside that modal.
+  const modalOpen = Boolean(document.querySelector("dialog[open]"));
+  if (!modalOpen) field.focus();
   field.value = value;
   flushSync(() => field.dispatchEvent(new Event("change", { bubbles: true })));
+  assert(document.querySelector('select[aria-label="' + name + '"]') === field, "scope control remounted: " + name);
+  if (!modalOpen) assert(document.activeElement === field, "scope focus lost: " + name);
 };
 const button = () => [...document.querySelectorAll("button")].find((item) => item.textContent === "同步订单");
 const refreshStoreStatus = () => [...document.querySelectorAll("button")]
@@ -253,13 +287,37 @@ const start = async () => {
 };
 let active = 0;
 try {
+  if(location.pathname==="/orders-scope-fixture"){
   let feedbackView;
   const feedback = createFeedback(view => { feedbackView = view; });
-  createRoot(document.querySelector("main")).render(React.createElement(OperationFeedbackContext.Provider, {
-    value: feedback,
-  }, React.createElement(OrdersPage, {
-    installingUpdate: false, beginSync() { active++; return () => active--; },
-  })));
+  const root = createRoot(document.querySelector("main"));
+  const taskStore=createBackgroundTaskStore();
+  const backgroundSample={id:"r",title:"Long shop name ".repeat(10),description:"发现 100/100 · 处理 24/100",progress:.62,status:"running",
+    scopes:[{id:"s",label:"MLB",description:"处理 24/100",status:"运行中",progress:.62}]};
+  let listingNav=0;
+  function Shell({ page = "orders", visible = true }) {
+    return React.createElement("div", {className: "app-shell desktop-shell", "data-sidebar-collapsed": true, "data-window-narrow": true},
+      React.createElement("aside", {className: "desktop-sidebar"}),
+      React.createElement("div", {className: "desktop-content"},
+        React.createElement(DesktopToolbar, {pageLabel: visible ? page : "设置", onManageStores() {},
+          task: React.createElement(BackgroundTaskIsland,{store:taskStore,onOpenListings(){listingNav++;}})},
+          React.createElement("div", {className: "main-content", onFocusCapture: revealToolbarFocus},
+            React.createElement("div", {hidden: !visible}, page === "orders"
+              ? React.createElement(OrdersPage, {visible, installingUpdate: false, beginSync() { active++; return () => active--; }})
+              : React.createElement(PublishedListingsPage, {visible, installingUpdate: false, beginSync() { return () => {}; }})),
+            React.createElement("div", {id: "toolbar-scroll-fixture", style: {paddingTop: 200}},
+              React.createElement("button", {id: "toolbar-focus-target"}, "Focus target"),
+              React.createElement("div", {style: {height: 900}}))))));
+  }
+  const renderShell = (page, visible, task = false) => flushSync(() => {
+    taskStore.publish(task?[backgroundSample]:[]);
+    root.render(React.createElement(OperationFeedbackContext.Provider, {value: feedback}, React.createElement(Shell, {page, visible})));
+  });
+  document.documentElement.classList.add("una-desktop-toolbar-document");
+  renderShell("orders", true);
+  await waitFor(() => document.querySelector(".desktop-toolbar-scope select[aria-label='订单店铺']"), "real portal missing");
+  assert(document.querySelectorAll("select[aria-label='订单店铺']").length === 1 &&
+    !document.querySelector(".orders-filters select"), "duplicate order filters");
   const filter = (label) => [...document.querySelectorAll(".orders-procurement-toolbar button")]
     .find((item) => item.textContent === label);
   await waitFor(() => filter("待关联"), "purchase filter unavailable");
@@ -372,6 +430,25 @@ try {
   assert(sheet?.open, "purchase dialog closed unexpectedly");
   flushSync(() => document.querySelector('button[aria-label="关闭采购关联"]').click());
   await waitFor(() => !sheet.open, "purchase dialog did not close");
+
+  // Presentation must not collapse exceptions into neutral cancellation.
+  for (const [record, expectedClass, expectedLabel] of [
+    [{ ...order, status: "paid", shipment: undefined, purchase_order_id: undefined }, "unpurchased", "未采购"],
+    [{ ...order, status: "paid", shipment: undefined, purchase_order_id: "12345678" }, "purchased", "已采购"],
+    [{ ...order, status: "paid", shipment: { ...shipmentDetails, status: "shipped", substatus: "in_transit" } }, "shipped", "已发货"],
+    [{ ...order, status: "paid", shipment: shipmentDetails }, "paid", "已签收"],
+    [{ ...order, status: "cancelled", shipment: { ...shipmentDetails, status: "not_delivered" } }, "cancelled", "已取消"],
+    [{ ...order, status: "refunded", shipment: shipmentDetails }, "refunded", "已退款"],
+    [{ ...order, status: "partially_refunded", shipment: { ...shipmentDetails, status: "not_delivered" } }, "refunded", "已退款"],
+    [{ ...order, status: "paid", shipment: { ...shipmentDetails, status: "cancelled" } }, "logistics_exception", "物流异常"],
+    [{ ...order, status: "paid", shipment: { ...shipmentDetails, status: "not_delivered" } }, "logistics_exception", "物流异常"],
+    [{ ...order, status: "paid", shipment: { ...shipmentDetails, status: "shipped", substatus: "bad_address" } }, "logistics_exception", "物流异常"],
+    [{ ...order, status: "payment_required" }, "other", "待付款"],
+    [{ ...order, status: "unknown_new" }, "other", "unknown_new"],
+  ]) {
+    assert(safeOrderStatus(record) === expectedClass, "incorrect presentation class: " + expectedClass);
+    assert(displayOrderStatus(record) === expectedLabel, "business label changed: " + expectedLabel);
+  }
 
   // Preserve both existing purchase filters and the new SLA/refund behavior.
   assert(orderStatusLabel("partially_refunded") === "部分退款", "partial refund label missing");
@@ -560,21 +637,25 @@ try {
   assert(!document.querySelector(".orders-money-net") &&
     ![...document.querySelectorAll("button")].some((item) => item.textContent === "订单设置"),
     "nonexistent finance settings should not be visible");
-  assert(![...document.querySelectorAll(".orders-detail-block h3")].some(item => item.textContent === "订单履约流程"),
-    "placeholder fulfillment explanation must not be shown in order detail");
   const profit = () => document.querySelector('section[aria-label="订单账单与利润"]');
+  const expectedPanel = () => profit()?.querySelector('section[aria-label="预计利润"]');
   const left = document.querySelector(".orders-detail-left");
   const right = document.querySelector(".orders-detail-right");
+  assert(![...document.querySelectorAll(".orders-detail-block h3")].some(item => item.textContent === "订单履约流程"),
+    "placeholder fulfillment explanation must not be shown in order detail");
   assert(left?.contains(profit()) && profit()?.previousElementSibling?.querySelector("h3")?.textContent.startsWith("商品清单") &&
     right?.querySelector("h3")?.textContent === "订单与物流" && !right.contains(profit()),
     "finance must follow the product list in the left column independently of logistics");
-  assert(billingFetches === 0 && profit()?.textContent.includes("订单利润（人民币）") &&
-    !profit()?.textContent.includes("实际结算回款"), "opening order must not auto-fetch billing or show payout as order profit");
-  await waitFor(() => billingCacheReads > 0, "opening order must read local billing cache");
+  await waitFor(() => billingCacheReads > 0 && expectedProfitReads > 0, "opening order must read local billing cache and expected profit");
+  assert(billingFetches === 0 && actualProfitReads === 0 &&
+    profit()?.querySelectorAll(".orders-finance-panel").length === 1 &&
+    expectedPanel()?.textContent.includes("预计利润（估算）") &&
+    !profit()?.textContent.includes("实际结算回款"),
+    "order detail must show one expected-profit panel and never label it as actual settlement");
   flushSync(() => profit().querySelector("button").click());
   await waitFor(() => billingFetches === 1 && profit()?.textContent.includes("-USD 3.38") &&
     profit()?.textContent.includes("+USD 7.72") && profit()?.textContent.includes("-USD 11.10") &&
-    profit()?.textContent.includes("订单利润（人民币）") && !profit()?.textContent.includes("待释放"),
+    profit()?.textContent.includes("预计利润（估算）") && !profit()?.textContent.includes("待释放"),
     "billing must show scoped shipping amounts without payout-release status");
   assert(profit().textContent.includes("USD 12.00") && profit().textContent.includes("-USD 1.12") &&
     profit().textContent.match(/11\.10/g)?.length === 1 &&
@@ -815,6 +896,220 @@ try {
   assert(missingPrice && !missingPrice.hasAttribute("title") &&
     !document.querySelector(".orders-detail-summary strong").hasAttribute("title"),
     "missing monetary values must not show an empty exact-money tooltip");
+  // Finish the existing order detail scenario before exercising normal
+  // document focus. An open native modal makes the rest of the page inert.
+  flushSync(() => document.querySelector('button[aria-label="关闭订单详情"]').click());
+  await waitFor(() => !document.querySelector("dialog[open]"), "order detail modal still open");
+  const previousStore = document.querySelector('select[aria-label="订单店铺"]').value;
+  const previousScope = document.querySelector('select[aria-label="站点和物流模式"]').value;
+  renderShell("orders", false);
+  assert(!document.querySelector(".desktop-toolbar-scope select"), "hidden order leaked scope");
+  renderShell("orders", true);
+  await waitFor(() => document.querySelector('.desktop-toolbar-scope select[aria-label="订单店铺"]'), "order scope did not recover");
+  assert(document.querySelector('select[aria-label="订单店铺"]').value === previousStore &&
+    document.querySelector('select[aria-label="站点和物流模式"]').value === previousScope, "order choice changed after settings");
+  // Actual sticky header and focus correction, not a mocked portal or CSS regex.
+  const focusTarget = document.querySelector("#toolbar-focus-target");
+  window.scrollTo(0, focusTarget.getBoundingClientRect().top + window.scrollY - 24);
+  const header = document.querySelector(".desktop-toolbar");
+  const assertToolbarHeight = () => {
+    const bounds = header.getBoundingClientRect();
+    const safeTop = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
+    assert(getComputedStyle(header).boxSizing === "border-box" &&
+      Math.abs(bounds.height - 48) < 0.5 && Math.abs(safeTop - 56) < 0.5 &&
+      Math.abs(bounds.top - 8) < 0.5 && Math.abs(bounds.bottom - safeTop) < 0.5,
+      "toolbar height/safe area mismatch: " + JSON.stringify({top: bounds.top, height: bounds.height, bottom: bounds.bottom, safeTop}));
+  };
+  assertToolbarHeight();
+  assert(focusTarget.getBoundingClientRect().top < header.getBoundingClientRect().bottom, "focus fixture not occluded");
+  focusTarget.focus({preventScroll: true});
+  assert(document.activeElement === focusTarget && focusTarget.getBoundingClientRect().top >= header.getBoundingClientRect().bottom,
+    "focused business control hidden under toolbar: active=" + document.activeElement?.id + ", target=" + focusTarget.getBoundingClientRect().top + ", header=" + header.getBoundingClientRect().bottom);
+  window.scrollTo(0, 0);
+  const shell = document.querySelector(".desktop-shell");
+  const capsule = () => document.querySelector(".desktop-toolbar-scope").getBoundingClientRect();
+  for (const width of [780, 1000, 1001, 1440]) {
+    shell.style.width = width + "px";
+    shell.dataset.sidebarCollapsed = String(width <= 1000);
+    shell.dataset.windowNarrow = String(width <= 1000);
+    renderShell("orders", true, false);
+    const emptyWidth = capsule().width;
+    assert(document.querySelector(".background-task-trigger").getBoundingClientRect().width <= 33,"idle must be icon only");
+    assertToolbarHeight();
+    renderShell("orders", true, true);
+    assertToolbarHeight();
+    const task = document.querySelector(".desktop-toolbar-task").getBoundingClientRect();
+    const actions = document.querySelector(".desktop-toolbar-actions").getBoundingClientRect();
+    assert(capsule().right <= task.left + 1 && task.right <= actions.left + 1 &&
+      actions.right <= header.getBoundingClientRect().right + 1, "toolbar collision at " + width);
+    assert(emptyWidth >= capsule().width && capsule().width > 180, "scope squeezed at " + width);
+    const trigger=document.querySelector(".background-task-trigger");
+    assert(trigger.textContent.includes("62%"),"real progress missing");
+    flushSync(()=>trigger.click());
+    const panel=document.querySelector(".background-task-popover");
+    const rect=panel.getBoundingClientRect(), bounds=header.getBoundingClientRect();
+    assert(rect.left>=bounds.left-1&&rect.right<=bounds.right+1&&rect.top>=bounds.bottom-1&&rect.bottom<=innerHeight+1,"popover escaped toolbar/viewport "+width);
+    assert(document.activeElement===panel.querySelector(".background-task-close"),"open focus missing");
+    assert(panel.querySelector('[role="progressbar"][aria-valuenow="62"]'),"popover real progress missing");
+    flushSync(()=>document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})));
+    assert(!document.querySelector(".background-task-popover")&&document.activeElement===trigger,"escape focus restore");
+
+  }
+  renderShell("orders", true, true);
+  shell.style.width = "";
+  const trigger=()=>document.querySelector(".background-task-trigger");
+  flushSync(()=>taskStore.publish([{...backgroundSample,progress:null}]));
+  assert(!trigger().textContent.includes("%"),"unknown progress invented");
+  flushSync(()=>taskStore.publish([backgroundSample,{...backgroundSample,id:"other",status:"waiting",progress:.9}]));
+  assert(trigger().textContent.includes("2 项")&&!trigger().textContent.includes("%"),"multi-task fabricated aggregate");
+  flushSync(()=>taskStore.markStale());
+  assert(!trigger().textContent.includes("%")&&trigger().getAttribute("aria-label").includes("待刷新"),"stale snapshot mislabeled");
+  flushSync(()=>trigger().click());
+  assert(document.querySelector(".background-task-stale")&&!document.querySelector(".background-task-popover [role=progressbar]"),"stale panel pretends live");
+  flushSync(()=>document.querySelector("#toolbar-focus-target").dispatchEvent(new PointerEvent("pointerdown",{bubbles:true})));
+  assert(!document.querySelector(".background-task-popover"),"outside click did not close");
+  flushSync(()=>{taskStore.publish([backgroundSample]);toast.info("即时反馈",{id:"fixture",duration:5000});});
+  assert(document.querySelector(".background-task-island").dataset.compact==="true","Ding transient competes with long capsule");
+  flushSync(()=>toast.dismiss("fixture",{immediate:true}));
+  await waitFor(()=>trigger().textContent.includes("62%"),"durable progress did not restore after exit");
+  flushSync(()=>trigger().click());
+  const nav=[...document.querySelectorAll(".background-task-popover button")].find(b=>b.textContent==="已刊登商品");
+  flushSync(()=>nav.click());
+  assert(listingNav===1&&!document.querySelector(".background-task-popover"),"listing navigation contract");
+  renderShell("orders", true, false);
+  // Real listing editor and real draft guard: cancel must restore the
+  // controlled store and site selectors without dropping dirty data.
+  for (const item of stores) { item.status = "connected"; item.token_expires_at = new Date(Date.now() + 86400000).toISOString(); }
+  await listStores(true);
+  renderShell("published", true);
+  await waitFor(() => document.querySelector(".published-cover-button:not(:disabled)"), "published fixture not loaded");
+  assert(document.querySelectorAll('select[aria-label="刊登店铺"]').length === 1 &&
+    !document.querySelector(".published-top-filters select"), "duplicate published scope");
+  flushSync(() => document.querySelector(".published-cover-button").click());
+  await waitFor(() => document.querySelector("textarea.published-edit-textarea"), "listing editor not mounted");
+  const editor = document.querySelector("textarea.published-edit-textarea");
+  flushSync(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(editor, "Unsaved listing title");
+    editor.dispatchEvent(new Event("input", {bubbles: true}));
+  });
+  let prompts = 0;
+  const oldConfirm = window.confirm;
+  window.confirm = () => { prompts++; return false; };
+  const listingStore = document.querySelector('select[aria-label="刊登店铺"]');
+  const listingSite = document.querySelector('select[aria-label="刊登站点和物流模式"]');
+  const initialStore = listingStore.value, initialSite = listingSite.value;
+  select("刊登店铺", initialStore === "one" ? "two" : "one");
+  select("刊登站点和物流模式", "MLB:fulfillment");
+  assert(prompts === 2 && listingStore.value === initialStore && listingSite.value === initialSite &&
+    editor.value === "Unsaved listing title", "cancelled listing change lost scope or draft");
+  renderShell("published", false);
+  assert(!document.querySelector(".desktop-toolbar-scope select"), "hidden listing leaked scope");
+  renderShell("published", true);
+  await waitFor(() => document.querySelector('select[aria-label="刊登店铺"]'), "listing scope did not recover");
+  assert(document.querySelector('select[aria-label="刊登店铺"]').value === initialStore &&
+    document.querySelector("textarea.published-edit-textarea") === editor && editor.value === "Unsaved listing title",
+    "listing scope or draft lost after settings");
+  window.confirm = oldConfirm;
+  root.unmount();
+  } else {
+  document.documentElement.classList.add("una-desktop-toolbar-document");
+  window.scrollTo(0,0);
+  // Actual Monitor + existing renderer + toolbar in a separate authenticated
+  // workspace. Only network replies and poll scheduling are controlled.
+  const monitorRoot=createRoot(document.querySelector("main"));
+  const monitorRequests=[], pollTimers=new Map();
+  const oldFetch=window.fetch,oldSetTimeout=window.setTimeout,oldClearTimeout=window.clearTimeout;
+  let timerId=1000000;
+  window.setTimeout=(fn,delay,...args)=>{
+    if(fn?.name==="poll"&&(delay===2000||delay===5000)){const id=++timerId;pollTimers.set(id,fn);return id;}
+    return oldSetTimeout(fn,delay,...args);
+  };
+  window.clearTimeout=id=>pollTimers.delete(id)||oldClearTimeout(id);
+  window.fetch=(path,options)=>{
+    if(new URL(path,location.href).pathname!=="/api/v1/stores/listing-sync-tasks")return oldFetch(path,options);
+    return new Promise((resolve,reject)=>monitorRequests.push({resolve,reject,signal:options.signal}));
+  };
+  const makeTask=(id,over={})=>({id,run_id:"parent",run_total_scopes:2,store_id:"store",store_nickname:"监控测试店铺",site_id:id,
+    logistic_type:"remote",state:"running",total:100,discovered:100,scan_complete:true,processed:24,saved:20,partial:2,skipped:2,error_code:"",updated_at:"2026-12-07T00:00:00Z",...over});
+  const monitorStores=new Map();
+  function MonitorWorkspace({account}) {
+    const [store]=React.useState(createBackgroundTaskStore);
+    const [fb]=React.useState(()=>createFeedback(renderOperationFeedback));
+    const [opened,setOpened]=React.useState(false);
+    monitorStores.set(account,store);
+    React.useLayoutEffect(()=>()=>fb.clear(),[fb]);
+    return React.createElement(OperationFeedbackContext.Provider,{value:fb},
+      React.createElement("div",{className:"app-shell desktop-shell","data-sidebar-collapsed":true,"data-window-narrow":true},
+        React.createElement("aside",{className:"desktop-sidebar"}),
+        React.createElement("div",{className:"desktop-content"},
+          React.createElement(OperationFeedbackToaster,{position:opened?"bottom-center":"top-center"}),
+          React.createElement(ListingSyncMonitor,{accountId:account,taskStore:store}),
+          React.createElement(DesktopToolbar,{pageLabel:"测试",task:React.createElement(BackgroundTaskIsland,{store,onOpenListings(){},onOpenChange:setOpened})},
+            React.createElement("main",{className:"main-content"},React.createElement("button",{id:"monitor-outside"},"其他操作"))))));
+  }
+  const mountMonitor=account=>flushSync(()=>monitorRoot.render(React.createElement(MonitorWorkspace,{key:account,account})));
+  const nextPoll=async()=>{
+    await waitFor(()=>pollTimers.size===1,"single monitor timer missing");
+    const [id,fn]=pollTimers.entries().next().value;pollTimers.delete(id);fn();
+    await waitFor(()=>monitorRequests.length>0,"monitor request missing");
+    return monitorRequests.shift();
+  };
+  const answer=(request,items)=>request.resolve(Response.json({items}));
+  const dingActive=()=>toast.getState().toasts.find(t=>t.phase==="open"||t.phase==="enter");
+  try {
+    mountMonitor("account-a");
+    await waitFor(()=>monitorRequests.length===1,"monitor did not poll");
+    answer(monitorRequests.shift(),[makeTask("MLB"),makeTask("MLM",{state:"retry_wait"})]);
+    const storeA=monitorStores.get("account-a");
+    await waitFor(()=>storeA.getSnapshot().tasks.length===1&&dingActive()?.title==="商品后台同步已开始","real monitor start/Ding missing");
+    await waitFor(()=>document.querySelector(".una-feedback-layer .tst[data-phase=open]"),"mounted Ding did not open");
+    const monitorHeader=document.querySelector(".desktop-toolbar");
+    const dingRect=()=>document.querySelector(".una-feedback-layer .tst[data-phase=open]")?.getBoundingClientRect();
+    const dingViewport=document.querySelector(".una-feedback-layer .tst-viewport");
+    const viewportRect=dingViewport.getBoundingClientRect(), headerRect=monitorHeader.getBoundingClientRect();
+    assert(viewportRect.top>=headerRect.bottom-1&&getComputedStyle(dingViewport).overflowY==="hidden",
+      "Ding clipping boundary covers toolbar: viewport="+viewportRect.top+" header="+headerRect.bottom);
+    const triggerRect=document.querySelector(".background-task-trigger").getBoundingClientRect();
+    const hit=document.elementFromPoint(triggerRect.left+triggerRect.width/2,triggerRect.top+triggerRect.height/2);
+    assert(hit?.closest(".background-task-trigger"),"Ding intercepts toolbar hit target");
+    await waitFor(()=>dingRect()&&dingRect().top>=headerRect.bottom-1,
+      "Ding did not settle below toolbar: toast="+dingRect()?.top+" header="+headerRect.bottom);
+    assert(document.querySelector(".background-task-island").dataset.compact==="true","real Ding did not collapse capsule");
+    flushSync(()=>document.querySelector(".background-task-trigger").click());
+    await waitFor(()=>document.querySelector(".tst-viewport[data-position=bottom-center]"),"Ding did not yield panel space");
+    const panel=document.querySelector(".background-task-popover");
+    assert(panel.textContent.includes("部分响应 4")&&panel.textContent.includes("跳过 4")&&panel.textContent.includes("等待重试"),"actual detail counts/retry lost");
+    await waitFor(()=>dingRect()&&dingRect().top>=panel.getBoundingClientRect().bottom-1,"Ding overlaps opened panel");
+    flushSync(()=>document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})));
+    assert(!document.querySelector(".background-task-popover"),"monitor Escape");
+    const startId=dingActive()?.id;
+    answer(await nextPoll(),[makeTask("MLB",{processed:30}),makeTask("MLM",{state:"retry_wait"})]);
+    await waitFor(()=>storeA.getSnapshot().tasks[0]?.progress===.635,"real poll progress not updated");
+    assert(dingActive()?.id===startId||!dingActive(),"ordinary poll replaced Ding");
+    answer(await nextPoll(),[makeTask("MLB",{state:"completed",processed:100}),makeTask("NEW",{run_id:undefined,run_total_scopes:undefined})]);
+    await waitFor(()=>storeA.getSnapshot().tasks.length===2,"partial membership not retained");
+    assert(storeA.getSnapshot().tasks.find(t=>t.id==="parent").stale===true&&storeA.getSnapshot().tasks.find(t=>t.id==="task:NEW").progress===.62,"healthy run masked by incomplete group");
+    const stored=JSON.parse(localStorage.getItem("una-seller:listing-sync:evidence-v2:account-a"));
+    assert(stored.members.some(([id,ids])=>id==="parent"&&ids.length===2),"membership not persisted");
+    const malformed=await nextPoll();malformed.resolve(Response.json({items:[{id:"broken"}]}));
+    await waitFor(()=>storeA.getSnapshot().freshness==="stale","malformed response treated as idle");
+    const rejected=await nextPoll();rejected.reject(new DOMException("timeout","TimeoutError"));
+    await waitFor(()=>pollTimers.size===1&&storeA.getSnapshot().freshness==="stale","request timeout not rescheduled");
+    const pending=await nextPoll();
+    mountMonitor("account-b");
+    await waitFor(()=>monitorRequests.length===1,"new account did not poll");
+    assert(pending.signal.aborted,"old monitor request not aborted");
+    pending.resolve(Response.json({items:[makeTask("MLB"),makeTask("MLM")]}));
+    answer(monitorRequests.shift(),[]);
+    const storeB=monitorStores.get("account-b");
+    await waitFor(()=>storeB.getSnapshot().freshness==="fresh","new account snapshot absent");
+    assert(storeB.getSnapshot().tasks.length===0&&storeA.getSnapshot().tasks.length===0,"old account leaked");
+    assert(!toast.getState().status.includes("监控测试店铺")&&!toast.getState().alert.includes("监控测试店铺"),"old live-region content leaked");
+    assert(pollTimers.size===1,"duplicate poll after account switch");
+  } finally {
+    monitorRoot.unmount();window.fetch=oldFetch;window.setTimeout=oldSetTimeout;window.clearTimeout=oldClearTimeout;
+  }
+  }
   document.body.dataset.result = "pass";
 } catch (error) {
   document.body.dataset.result = "fail";
@@ -822,11 +1117,11 @@ try {
 }
 `;
 
-test("scope changes discard delayed order results and a purchase conflict requires rereading", { timeout: 45_000 }, async () => {
+test("scope changes discard delayed order results and a purchase conflict requires rereading", { timeout: 120_000 }, async () => {
   const profile = await mkdtemp(join(tmpdir(), "una-order-scope-"));
   const server = await createServer({
     server: { port: 0 },
-    optimizeDeps: { include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime"] },
+    optimizeDeps: { include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "@yusufceng1z/ding-react"] },
     plugins: [{
       name: "orders-scope-fixture",
       enforce: "pre",
@@ -845,7 +1140,7 @@ test("scope changes discard delayed order results and a purchase conflict requir
       },
       configureServer(server) {
         server.middlewares.use(async (req, res, next) => {
-          if (req.url === "/orders-scope-fixture") {
+          if (req.url === "/orders-scope-fixture" || req.url === "/monitor-scope-fixture") {
             res.setHeader("Content-Type", "text/html; charset=utf-8");
             res.end(await server.transformIndexHtml(req.url,
               '<!doctype html><html><head></head><body><main></main><script type="module" src="/orders-scope-fixture.js"></script></body></html>'));
@@ -859,11 +1154,77 @@ test("scope changes discard delayed order results and a purchase conflict requir
     const { port } = server.httpServer.address();
     const chrome = process.env.CHROME_BIN ?? (process.platform === "win32"
       ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "google-chrome");
-    const { stdout } = await promisify(execFile)(chrome, [
-      "--headless", "--no-sandbox", "--disable-background-networking", `--user-data-dir=${profile}`,
-      "--dump-dom", "--virtual-time-budget=5000", `http://127.0.0.1:${port}/orders-scope-fixture`,
-    ], { timeout: 30_000 });
-    assert.ok(stdout.includes('data-result="pass"'), stdout.slice(-1000));
+    // Preserve the original order and listing fixture clock and viewport.
+    // Run actual monitor + Ding in a separate browser with real compositor frames.
+    const orderProfile=await mkdtemp(join(tmpdir(),"una-order-legacy-"));
+    try{
+      const {stdout,stderr}=await promisify(execFile)(chrome,[
+        "--headless","--no-sandbox","--disable-background-networking",`--user-data-dir=${orderProfile}`,
+        "--enable-logging=stderr","--dump-dom","--virtual-time-budget=10000",`http://127.0.0.1:${port}/orders-scope-fixture`,
+      ],{timeout:30_000});
+      assert.ok(stdout.includes('data-result="pass"'),stdout.slice(-1600)+"\nChrome diagnostics:\n"+stderr.slice(-3000));
+    }finally{await rm(orderProfile,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
+    // Ding's real spring uses requestAnimationFrame. The dump-dom virtual
+    // clock advances timers without compositor frames, so use CDP on normal time.
+    const browser=spawn(chrome,["--headless","--no-sandbox","--disable-background-networking",
+      "--disable-background-timer-throttling","--disable-renderer-backgrounding",
+      "--window-size=1440,900","--remote-debugging-port=0",`--user-data-dir=${profile}`,"about:blank"],{stdio:["ignore","ignore","pipe"]});
+    let diagnostics="", launchError, socket;
+    browser.stderr.on("data",chunk=>{diagnostics=(diagnostics+chunk).slice(-6000);});
+    browser.on("error",error=>{launchError=error;});
+    const until=async(fn,limit,message)=>{
+      const end=Date.now()+limit;
+      while(Date.now()<end){
+        if(launchError)throw launchError;
+        if(browser.exitCode!==null)throw new Error("Chrome exited: "+diagnostics);
+        const value=await fn();if(value)return value;
+        await sleep(50);
+      }
+      throw new Error(message+"\n"+diagnostics);
+    };
+    try{
+      const debugPort=await until(async()=>{
+        try{return (await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0];}
+        catch{return null;}
+      },10_000,"Chrome CDP endpoint missing");
+      const target=await until(async()=>{
+        try{return (await (await fetch("http://127.0.0.1:"+debugPort+"/json/list")).json()).find(item=>item.type==="page");}
+        catch{return null;}
+      },5000,"Chrome page target missing");
+      socket=new WebSocket(target.webSocketDebuggerUrl);
+      await new Promise((resolve,reject)=>{
+        socket.addEventListener("open",resolve,{once:true});
+        socket.addEventListener("error",()=>reject(new Error("Chrome CDP socket failed")),{once:true});
+      });
+      let seq=0;const pending=new Map();
+      socket.addEventListener("message",event=>{
+        const msg=JSON.parse(String(event.data));
+        if(msg.id&&pending.has(msg.id)){
+          const {resolve,reject}=pending.get(msg.id);pending.delete(msg.id);
+          if(msg.error)reject(new Error(JSON.stringify(msg.error)));else resolve(msg.result);
+        }else if(msg.method==="Runtime.exceptionThrown"){
+          diagnostics=(diagnostics+"\n"+JSON.stringify(msg.params.exceptionDetails)).slice(-6000);
+        }
+      });
+      const call=(method,params={})=>new Promise((resolve,reject)=>{
+        const id=++seq;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));
+      });
+      await call("Runtime.enable");await call("Page.enable");
+      await call("Page.navigate",{url:`http://127.0.0.1:${port}/monitor-scope-fixture`});
+      const result=await until(async()=>{
+        const response=await call("Runtime.evaluate",{expression:"document.body?.dataset.result ? ({status:document.body.dataset.result,text:document.body.innerText.slice(-1600)}) : null",returnByValue:true});
+        return response.result?.value;
+      },65_000,"Chrome fixture did not complete");
+      assert.equal(result.status,"pass",result.text+"\nChrome diagnostics:\n"+diagnostics);
+    }finally{
+      socket?.close();
+      if(browser.exitCode===null){
+        const exited=new Promise(resolve=>browser.once("exit",resolve));
+        browser.kill();
+        await Promise.race([exited,sleep(3000)]);
+        if(browser.exitCode===null)browser.kill("SIGKILL");
+      }
+    }
   } finally {
     await server.close();
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
