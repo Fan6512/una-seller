@@ -1,26 +1,50 @@
 import { useState, type ReactNode } from "react";
+import Icon from "./Icon";
 import { imageCandidates, nextImageAttempt } from "./productImageSource";
+import "./productImage.css";
 
 type Props = {
   src?: string | null;
   fallbackSrc?: string | null;
   alt: string;
+  className?: string;
   eager?: boolean;
+  reveal?: boolean;
+  retryable?: boolean;
   placeholder?: ReactNode;
 };
 
 // The keyed attempt scope resets synchronously when the ordered source set
-// changes. No retry loops, URL mutations, shared state or persistent cache.
+// changes. Retries are explicit and bounded; source URLs are never rewritten.
 export function ProductImage({ src, fallbackSrc, ...props }: Props) {
   const candidates = imageCandidates(src, fallbackSrc);
-  return <ImageAttempt key={JSON.stringify(candidates)} candidates={candidates} {...props} />;
+  const sourceProvided = Boolean(src || fallbackSrc);
+  return <ImageAttempt key={JSON.stringify([candidates, sourceProvided])}
+    candidates={candidates} sourceProvided={sourceProvided} {...props} />;
 }
 
-function ImageAttempt({ candidates, alt, eager = false, placeholder }: Omit<Props, "src" | "fallbackSrc"> & { candidates: string[] }) {
+function ImageAttempt({ candidates, sourceProvided, alt, className = "", eager = false,
+  reveal = false, retryable = false, placeholder }: Omit<Props, "src" | "fallbackSrc"> & {
+    candidates: string[];
+    sourceProvided: boolean;
+  }) {
   const [attempt, setAttempt] = useState(0);
+  const [loadedSource, setLoadedSource] = useState<string | null>(null);
   const source = candidates[attempt];
-  if (!source) return <>{placeholder ?? <span className="product-image-placeholder" role={alt ? "img" : undefined} aria-label={alt ? alt + "：暂无图片" : undefined}>暂无图片</span>}</>;
-  return <img key={attempt} src={source} alt={alt}
+  if (!source) {
+    if (!sourceProvided) return <>{placeholder ?? <span className={"image-fallback " + className}
+      role="img" aria-label={alt ? alt + "：暂无图片" : "暂无图片"}><Icon name="image" size={24} /></span>}</>;
+    return <div className={"image-fallback product-image-placeholder product-image-failure " + className}
+      role="group" aria-label={alt ? alt + "：图片加载失败" : "图片加载失败"}>
+      <Icon name="image" size={20} />
+      <span>图片加载失败</span>
+      {retryable && candidates.length > 0 && <button type="button" className="product-image-retry"
+        onClick={() => { setLoadedSource(null); setAttempt(0); }}>重试</button>}
+    </div>;
+  }
+  return <img key={attempt} className={className} src={source} alt={alt}
     loading={eager ? "eager" : "lazy"} decoding="async" referrerPolicy="no-referrer"
+    data-motion-image={reveal && loadedSource === source ? "ready" : undefined}
+    onLoad={reveal ? () => setLoadedSource(source) : undefined}
     onError={() => setAttempt(current => nextImageAttempt(current, attempt, candidates.length))} />;
 }
