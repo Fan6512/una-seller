@@ -709,24 +709,39 @@ func BenchmarkWB06D33GateContention(b *testing.B) {
 		for _, largeRequests := range []int{10, 50} {
 			b.Run(fmt.Sprintf("interval=%s/large-task-requests=%d", interval, largeRequests), func(b *testing.B) {
 				waitNanos := make([]int64, 0, b.N)
+				largeNanos := make([]int64, 0, b.N)
 				for i := 0; i < b.N; i++ {
 					gate := importSourceRequestGate{interval: interval}
 					start := make(chan struct{})
+					longAcquired := make(chan struct{})
 					done := make(chan struct{}, 2)
 					var smallWait int64
+					var largeElapsed int64
 					go func() {
 						<-start
-						for n := 0; n < largeRequests; n++ {
+						longStarted := time.Now()
+						if gate.acquire(context.Background()) != nil {
+							b.Error("large task initial gate acquire failed")
+							done <- struct{}{}
+							return
+						}
+						close(longAcquired)
+						// Let the short request enter the gate wait queue while the
+						// large task owns its first in-flight request slot.
+						time.Sleep(5 * time.Millisecond)
+						gate.release(http.StatusOK, "")
+						for n := 1; n < largeRequests; n++ {
 							if gate.acquire(context.Background()) != nil {
 								b.Error("large task gate acquire failed")
 								break
 							}
 							gate.release(http.StatusOK, "")
 						}
+						largeElapsed = time.Since(longStarted).Nanoseconds()
 						done <- struct{}{}
 					}()
 					go func() {
-						<-start
+						<-longAcquired
 						at := time.Now()
 						if gate.acquire(context.Background()) != nil {
 							b.Error("small task gate acquire failed")
@@ -740,16 +755,22 @@ func BenchmarkWB06D33GateContention(b *testing.B) {
 					<-done
 					<-done
 					waitNanos = append(waitNanos, smallWait)
+					largeNanos = append(largeNanos, largeElapsed)
 				}
 				slices.Sort(waitNanos)
+				slices.Sort(largeNanos)
 				if len(waitNanos) != 0 {
 					p50 := waitNanos[(len(waitNanos)-1)/2]
 					p95Index := (len(waitNanos)*95+99)/100 - 1
 					if p95Index >= len(waitNanos) {
 						p95Index = len(waitNanos) - 1
 					}
+					largeP50 := largeNanos[(len(largeNanos)-1)/2]
+					largeP95 := largeNanos[p95Index]
 					b.ReportMetric(float64(p50)/float64(time.Millisecond), "small-p50-ms/op")
 					b.ReportMetric(float64(waitNanos[p95Index])/float64(time.Millisecond), "small-p95-ms/op")
+					b.ReportMetric(float64(largeP50)/float64(time.Millisecond), "large-p50-ms/op")
+					b.ReportMetric(float64(largeP95)/float64(time.Millisecond), "large-p95-ms/op")
 				}
 			})
 		}
