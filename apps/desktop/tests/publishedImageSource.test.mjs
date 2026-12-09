@@ -149,7 +149,7 @@ try {
   check(img()?.getAttribute("src") === primary && window.__retryCount === 2, "second retry did not restart the source");
   fail(img());
   fail(img());
-  check(!buttonRetry() && document.querySelector(".product-image-failure")?.textContent.includes("重试次数已用完"), "manual retries were not capped");
+  check(!buttonRetry() && document.querySelector(".product-image-failure")?.textContent.includes("重试已用完"), "manual retries were not capped");
   render(primary, fallback);
   check(!img() && !buttonRetry(), "same source set reset exhausted retries without a source change");
   render(fallback, undefined, true);
