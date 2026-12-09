@@ -120,7 +120,7 @@ function SkuGallery({ members }: { members: Listing[] }) {
           <small>库存 {row.stock ?? "未获取"}</small></div>
         <div className="published-photo-scroll">
           {row.pictures.length ? row.pictures.map((pic, index) => <div className="published-photo-item" key={row.key + ":" + index}>
-            <ProductImage src={pictureDisplayURL(pic)} alt={row.name + " 图片 " + (index + 1)} retryable />
+            <ProductImage src={pictureDisplayURL(pic)} sourcePresent={true} alt={row.name + " 图片 " + (index + 1)} retryable />
             <span>{index === 0 ? "主图" : "图片 " + (index + 1)}</span>
           </div>) : <div className="published-no-photo">平台未返回图片</div>}
         </div>
