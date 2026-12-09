@@ -53,7 +53,6 @@ func importMigrationWaitDelay(err error, now time.Time) (time.Duration, bool) {
 	return max(time.Minute, pending.until.Sub(now)), true
 }
 
-
 type ImportMigratedVariant struct {
 	Variation json.Number `json:"variation_id"`
 	Parent    string      `json:"new_item_id"`

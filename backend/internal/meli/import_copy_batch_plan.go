@@ -3,17 +3,21 @@ package meli
 import (
 	"slices"
 	"strings"
+	"time"
 )
 
 // Only internal, authorization-bound resolver results may enter this pure
 // planner. No HTTP API accepts these fields. Merchant == "" is unpartitioned.
 type copyBatchResolution struct {
-	Selection copyBatchSelection
-	Merchant  string
-	Identity  *importIdentityCandidate
+	Selection   copyBatchSelection
+	Merchant    string
+	Identity    *importIdentityCandidate
+	ObservedAt  time.Time
+	AccessHash  [32]byte
+	MarketsHash [32]byte
 	// Non-nil only for an authoritative, complete finite overlap proof.
 	// The first reader never constructs it from partial hints.
-	Overlap   *copyBatchFiniteOverlap
+	Overlap *copyBatchFiniteOverlap
 }
 
 type copyBatchFiniteOverlap struct {
@@ -30,6 +34,7 @@ type copyBatchPlannedGroup struct {
 	Representative copyBatchSelection
 	Selections     []copyBatchSelection
 	Blocked        bool
+	BlockReasons   []string
 }
 
 // This is a preliminary read plan, not a claim/commit authorization. Even
@@ -93,7 +98,7 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 	for i := range groups {
 		for _, resolution := range unresolved {
 			if copyBatchPossibleOverlap(groups[i].Key.Source, resolution) {
-				groups[i].Blocked = true
+				blockCopyBatchGroup(&groups[i], "unresolved_overlap")
 			}
 		}
 		for j := i; j < len(groups); j++ {
@@ -106,14 +111,21 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 						continue
 					}
 					if copyBatchIdentityConflict(first, second) {
-						groups[i].Blocked = true
-						groups[j].Blocked = true
+						blockCopyBatchGroup(&groups[i], "conflicting_identity")
+						blockCopyBatchGroup(&groups[j], "conflicting_identity")
 					}
 				}
 			}
 		}
 	}
 	return groups, nil
+}
+
+func blockCopyBatchGroup(group *copyBatchPlannedGroup, reason string) {
+	group.Blocked = true
+	if !slices.Contains(group.BlockReasons, reason) {
+		group.BlockReasons = append(group.BlockReasons, reason)
+	}
 }
 
 func validCopyBatchIdentity(owner, merchant string, candidate importIdentityCandidate) bool {
@@ -125,7 +137,7 @@ func validCopyBatchIdentity(owner, merchant string, candidate importIdentityCand
 	switch key.Model {
 	case "legacy":
 		if key.ID != candidate.Parent || candidate.Siteless != "" || candidate.MigratedFrom != "" ||
-			len(candidate.Members) != 0 || candidate.Variations == nil || len(candidate.Variations) > 100 {
+			len(candidate.Members) != 0 || len(candidate.Migration) != 0 || candidate.Variations == nil || len(candidate.Variations) > 100 {
 			return false
 		}
 		return validIdentityIDs(candidate.Variations, sellerID.MatchString)
@@ -135,9 +147,21 @@ func validCopyBatchIdentity(owner, merchant string, candidate importIdentityCand
 			return false
 		}
 		if candidate.MigratedFrom != "" {
-			return candidate.MigratedFrom == candidate.Parent && candidate.Siteless == ""
+			if candidate.MigratedFrom != candidate.Parent || candidate.Siteless != "" || len(candidate.Migration) < 2 || len(candidate.Migration) > 100 {
+				return false
+			}
+			roots, ups := map[string]bool{}, map[string]bool{}
+			for i, anchor := range candidate.Migration {
+				if !sellerID.MatchString(anchor.Variation) || (i > 0 && candidate.Migration[i-1].Variation >= anchor.Variation) ||
+					!strings.HasPrefix(anchor.Parent, "CBT") || !listingID.MatchString(anchor.Parent) || anchor.Parent == candidate.Parent ||
+					!slices.Contains(candidate.Members, anchor.UP) || roots[anchor.Parent] || ups[anchor.UP] {
+					return false
+				}
+				roots[anchor.Parent], ups[anchor.UP] = true, true
+			}
+			return true
 		}
-		return slices.Contains(candidate.Members, candidate.Siteless)
+		return len(candidate.Migration) == 0 && slices.Contains(candidate.Members, candidate.Siteless)
 	default:
 		return false
 	}
@@ -181,8 +205,7 @@ func copyBatchIdentityConflict(a, b importIdentityCandidate) bool {
 		}
 		// The same Family with different membership is not a duplicate.
 		// Two different selected UPs cannot claim one parent.
-		return !slices.Equal(a.Members, b.Members) ||
-			(a.Parent == b.Parent && a.MigratedFrom == "" && b.MigratedFrom == "" && a.Siteless != b.Siteless)
+		return !slices.Equal(a.Members, b.Members) || copyBatchUPRootConflict(a, b)
 	}
 	// Cross-model relations are forward-only. In the absence of a
 	// proven disjoint relation, fail closed for this merchant until a
@@ -194,7 +217,39 @@ func copyBatchIdentityConflict(a, b importIdentityCandidate) bool {
 		return true
 	}
 	if a.Key.Model == "up" {
-		return slices.ContainsFunc(a.Members, func(id string) bool { return slices.Contains(b.Members, id) })
+		return copyBatchUPRootConflict(a, b) ||
+			slices.ContainsFunc(a.Members, func(id string) bool { return slices.Contains(b.Members, id) })
+	}
+	return false
+}
+
+func copyBatchUPRootConflict(a, b importIdentityCandidate) bool {
+	if a.Parent == b.Parent {
+		if a.MigratedFrom != b.MigratedFrom {
+			return true
+		}
+		if a.MigratedFrom != "" && !slices.Equal(a.Migration, b.Migration) {
+			return true
+		}
+	}
+	rootUP := func(candidate importIdentityCandidate) map[string]string {
+		if candidate.MigratedFrom == "" {
+			return map[string]string{candidate.Parent: candidate.Siteless}
+		}
+		out := make(map[string]string, len(candidate.Migration))
+		for _, anchor := range candidate.Migration {
+			out[anchor.Parent] = anchor.UP
+		}
+		return out
+	}
+	ar, br := rootUP(a), rootUP(b)
+	if a.MigratedFrom != "" && br[a.MigratedFrom] != "" || b.MigratedFrom != "" && ar[b.MigratedFrom] != "" {
+		return true
+	}
+	for root, up := range ar {
+		if other, exists := br[root]; exists && up != other {
+			return true
+		}
 	}
 	return false
 }

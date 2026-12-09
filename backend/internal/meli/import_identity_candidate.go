@@ -3,6 +3,7 @@ package meli
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -19,6 +20,13 @@ type importIdentityCandidate struct {
 	Members      []string
 	Variations   []string
 	MigratedFrom string
+	Migration    []importMigrationAnchor
+}
+
+type importMigrationAnchor struct {
+	Variation string
+	Parent    string
+	UP        string
 }
 
 func readImportIdentityCandidate(owner, merchant string, markets []Marketplace, scope ListingScope, child, selected string, get importGetter) (importIdentityCandidate, error) {
@@ -44,8 +52,12 @@ func readImportIdentityCandidate(owner, merchant string, markets []Marketplace, 
 				members = append(members, variant.UP.ID)
 			}
 			slices.Sort(members)
+			anchors := make([]importMigrationAnchor, 0, len(migration.Variants))
+			for _, variant := range migration.Variants {
+				anchors = append(anchors, importMigrationAnchor{Variation: variant.Variation.String(), Parent: variant.Parent, UP: variant.UP})
+			}
 			return importIdentityCandidate{
-				Key: source.Key, Parent: a.parentID, Members: members, MigratedFrom: a.parentID,
+				Key: source.Key, Parent: a.parentID, Members: members, MigratedFrom: a.parentID, Migration: anchors,
 			}, nil
 		}
 		var rows []struct {
@@ -199,6 +211,9 @@ func (s *Service) readCopyBatchIdentity(ctx context.Context, owner string, selec
 		return result, ErrListingAuthorizationChanged
 	}
 	result.Merchant = row.sellerID
+	result.ObservedAt = time.Now()
+	result.AccessHash = sha256.Sum256(row.accessCipher)
+	result.MarketsHash = sha256.Sum256(row.marketsJSON)
 	if readErr != nil {
 		// No complete overlap proof is produced by this first reader.
 		// An unresolved source therefore blocks the entire verified merchant.

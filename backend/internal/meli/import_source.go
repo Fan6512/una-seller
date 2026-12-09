@@ -209,11 +209,11 @@ func readImportSource(owner, merchant string, markets []Marketplace, scope Listi
 // identity probe. The item cache and market lookup keep the original full
 // reader's request sequence intact.
 type importSelectionAnchors struct {
-	item, parent ImportSourceItem
+	item, parent       ImportSourceItem
 	parentID, siteless string
-	items map[string]ImportSourceItem
-	loadItem func(string) (ImportSourceItem, error)
-	marketSeller func(string, string) string
+	items              map[string]ImportSourceItem
+	loadItem           func(string) (ImportSourceItem, error)
+	marketSeller       func(string, string) string
 }
 
 func readImportSelectionAnchors(merchant string, markets []Marketplace, scope ListingScope, child, selected string, get importGetter) (importSelectionAnchors, error) {
@@ -325,7 +325,7 @@ func loadImportUP(merchant, id string, get importGetter) (ImportSourceUP, error)
 }
 
 type importFamilyAnchor struct {
-	first ImportSourceUP
+	first  ImportSourceUP
 	family importSegmentFamily
 }
 

@@ -15,8 +15,8 @@ func TestImportUPTINWaitClassification(t *testing.T) {
 	now := time.Now()
 	for _, tc := range []struct {
 		name, path, body, after string
-		status int
-		want time.Duration
+		status                  int
+		want                    time.Duration
 	}{
 		{"exact", path, body, "", 400, time.Minute},
 		{"longer retry", path, body, "120", 400, 2*time.Minute},
@@ -41,7 +41,7 @@ func TestImportUPTINWaitClassification(t *testing.T) {
 func TestImportUPTINWaitThroughListingGET(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
-		wantWait bool
+		wantWait   bool
 	}{
 		{"exact", `{"message":"The item variations are not migrated yet"}`, true},
 		{"other", `{"message":"Other bad request"}`, false},
