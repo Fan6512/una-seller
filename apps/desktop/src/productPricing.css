@@ -68,4 +68,4 @@
 }
 .product-pricing-settings .product-pricing-conflict > span { flex:1 1 280px; min-width:0; }
 .product-pricing-settings .product-pricing-conflict .una-button { flex:none; white-space:nowrap; }
-.product-pricing-save { min-width:112px; }
+.product-pricing-save { min-width:112px; min-height:38px; }
