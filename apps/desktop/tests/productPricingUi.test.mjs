@@ -50,7 +50,7 @@ test("pricing revision conflicts are typed and expose a recoverable reload actio
   assert.match(api, /export class ProductPricingConflictError extends Error/);
   assert.match(api, /throw new ProductPricingConflictError/);
   assert.match(page, /reason instanceof ProductPricingConflictError/);
-  assert.match(page, /conflict && <Button variant="outline" onClick={reloadSettings}/);
+  assert.ok(page.includes("onClick={reloadSettings} disabled={saving}>重新读取并覆盖未保存修改"));
   assert.match(page, /重新读取并覆盖未保存修改/);
   assert.match(page, /if \(!settings \|\| saving \|\| conflict\) return/);
 });
