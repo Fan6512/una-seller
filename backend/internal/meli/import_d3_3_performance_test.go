@@ -682,7 +682,29 @@ func BenchmarkWB06D33ReadCost(b *testing.B) {
 					marketsHash := sha256.Sum256([]byte("synthetic-market-snapshot"))
 					scope := wb06D33CacheScope(sample.Owner, sample.Merchant, accessHash, marketsHash, "v2")
 					for _, row := range sample.Rows {
-						get := cache.getter(scope, wb06D33Getter(sample.Fixtures, &metrics), wb06D33FreshAnchor(rofunc BenchmarkWB06D33GateContention(b *testing.B) {
+						get := cache.getter(scope, wb06D33Getter(sample.Fixtures, &metrics), wb06D33FreshAnchor(row))
+						_, err := readImportSource(sample.Owner, sample.Merchant, sample.Markets, row.Scope, row.Child, row.Item, get)
+						if err != nil {
+							b.Fatalf("cached full read %s: %v", row.Item, err)
+						}
+					}
+					totalGETs += int64(metrics.Calls)
+					totalBytes += metrics.Bytes
+					totalHits += int64(cache.Hits)
+					totalMisses += int64(cache.Misses)
+					wb06D33AddPathCounts(totalPathGETs, &metrics)
+				}
+				b.ReportMetric(float64(totalGETs)/float64(b.N), "GET/op")
+				b.ReportMetric(float64(totalBytes)/float64(b.N), "response-B/op")
+				b.ReportMetric(float64(totalHits)/float64(b.N), "cache-hit/op")
+				b.ReportMetric(float64(totalMisses)/float64(b.N), "cache-miss/op")
+				wb06D33ReportPathMetrics(b, totalPathGETs)
+			})
+		}
+	}
+}
+
+func BenchmarkWB06D33GateContention(b *testing.B) {
 	for _, interval := range []time.Duration{25 * time.Millisecond, importSourceRequestInterval} {
 		for _, largeRequests := range []int{10, 50} {
 			b.Run(fmt.Sprintf("interval=%s/large-task-requests=%d", interval, largeRequests), func(b *testing.B) {
