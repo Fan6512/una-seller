@@ -11,20 +11,22 @@ type Props = {
   eager?: boolean;
   reveal?: boolean;
   retryable?: boolean;
+  sourcePresent?: boolean;
+  onRetry?: () => void;
   placeholder?: ReactNode;
 };
 
 // The keyed attempt scope resets synchronously when the ordered source set
 // changes. Retries are explicit and bounded; source URLs are never rewritten.
-export function ProductImage({ src, fallbackSrc, ...props }: Props) {
+export function ProductImage({ src, fallbackSrc, sourcePresent, ...props }: Props) {
   const candidates = imageCandidates(src, fallbackSrc);
-  const sourceProvided = Boolean(src || fallbackSrc);
+  const sourceProvided = sourcePresent ?? Boolean(src || fallbackSrc);
   return <ImageAttempt key={JSON.stringify([candidates, sourceProvided])}
     candidates={candidates} sourceProvided={sourceProvided} {...props} />;
 }
 
 function ImageAttempt({ candidates, sourceProvided, alt, className = "", eager = false,
-  reveal = false, retryable = false, placeholder }: Omit<Props, "src" | "fallbackSrc"> & {
+  reveal = false, retryable = false, onRetry, placeholder }: Omit<Props, "src" | "fallbackSrc" | "sourcePresent"> & {
     candidates: string[];
     sourceProvided: boolean;
   }) {
@@ -39,7 +41,7 @@ function ImageAttempt({ candidates, sourceProvided, alt, className = "", eager =
       <Icon name="image" size={20} />
       <span>图片加载失败</span>
       {retryable && candidates.length > 0 && <button type="button" className="product-image-retry"
-        onClick={() => { setLoadedSource(null); setAttempt(0); }}>重试</button>}
+        onClick={() => { onRetry?.(); setLoadedSource(null); setAttempt(0); }}>重试</button>}
     </span>;
   }
   return <img key={attempt} className={className} src={source} alt={alt}
