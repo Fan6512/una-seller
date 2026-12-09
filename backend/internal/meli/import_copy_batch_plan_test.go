@@ -29,7 +29,7 @@ func TestCopyBatchPlanVerifiedGroupingAndBarriers(t *testing.T) {
 	migrated := &importIdentityCandidate{
 		Key: a.Key, Parent: "CBT90", MigratedFrom: "CBT90", Members: []string{"U1", "U2"},
 		Migration: []importMigrationAnchor{{"10", "CBT1", "U1"}, {"20", "CBT2", "U2"}},
-		Mappings: []importIdentityMapping{a.Mappings[0], b.Mappings[0]},
+		Mappings:  []importIdentityMapping{a.Mappings[0], b.Mappings[0]},
 	}
 	c := up("100", "600", "CBT3", "U3", "U3")
 	d := up("101", "500", "CBT1", "U1", "U1")
