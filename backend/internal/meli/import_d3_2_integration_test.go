@@ -66,7 +66,7 @@ func wb06D32Reads(t *testing.T, fixtures map[string]string, paths ...string) []i
 }
 
 func TestWB06D32UPTINWaitPersistence(t *testing.T) {
-	for _, mode := range []string{"completes", "exhausted", "other_400"} {
+	for _, mode := range []string{"completes", "exhausted", "other_400", "long_wait", "aged_task"} {
 		t.Run(mode, func(t *testing.T) {
 			s, db, owner, store := setupRefreshTest(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -110,7 +110,9 @@ func TestWB06D32UPTINWaitPersistence(t *testing.T) {
 						fmt.Fprint(w, completedMigration)
 						return
 					}
-					if n == 1 {
+					if mode == "long_wait" {
+						w.Header().Set("Retry-After", "999999999999999999999999")
+					} else if n == 1 {
 						w.Header().Set("Retry-After", "120")
 					} else {
 						w.Header().Set("Retry-After", "5")
@@ -159,6 +161,11 @@ func TestWB06D32UPTINWaitPersistence(t *testing.T) {
 			if _, err := db.Exec(ctx, `UPDATE app.meli_copy_tasks SET checkpoint=$2 WHERE id=$1::uuid`, task.ID, old); err != nil {
 				t.Fatal(err)
 			}
+			if mode == "aged_task" {
+				if _, err := db.Exec(ctx, `UPDATE app.meli_copy_tasks SET created_at=clock_timestamp()-interval '23 hours 59 minutes' WHERE id=$1::uuid`, task.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
 			advance := func() {
 				t.Helper()
 				if _, err := db.Exec(ctx, `UPDATE app.meli_copy_tasks SET next_due_at=clock_timestamp()-interval '1 second' WHERE id=$1::uuid`, task.ID); err != nil {
@@ -166,6 +173,10 @@ func TestWB06D32UPTINWaitPersistence(t *testing.T) {
 				}
 			}
 			for attempt := 1; attempt <= maxCopyFailures; attempt++ {
+				var beforeStep time.Time
+				if err := db.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&beforeStep); err != nil {
+					t.Fatal(err)
+				}
 				worked, cause := s.runCopyTaskStep(ctx)
 				_, waiting := importMigrationWaitDelay(cause, time.Now())
 				var remote ListingPlatformError
@@ -176,20 +187,22 @@ func TestWB06D32UPTINWaitPersistence(t *testing.T) {
 				var state, code string
 				var failures, attempts, products int
 				var cleared, released, finished, deferred bool
-				minimum := 58
+				minimum := 60
 				if attempt == 1 {
-					minimum = 118
+					minimum = 120
 				}
 				if err := db.QueryRow(ctx, `SELECT state,error_code,failures,attempts,checkpoint IS NULL,
  lease_token IS NULL AND lease_until IS NULL,finished_at IS NOT NULL,
- next_due_at>clock_timestamp()+$3*interval '1 second',
+ next_due_at>=$4::timestamptz+$3*interval '1 second',
  (SELECT count(*) FROM app.own_products WHERE owner_user_id=$2::uuid)
- FROM app.meli_copy_tasks WHERE id=$1::uuid`, task.ID, owner, minimum).Scan(&state, &code, &failures, &attempts, &cleared, &released, &finished, &deferred, &products); err != nil {
+ FROM app.meli_copy_tasks WHERE id=$1::uuid`, task.ID, owner, minimum, beforeStep).Scan(&state, &code, &failures, &attempts, &cleared, &released, &finished, &deferred, &products); err != nil {
 					t.Fatal(err)
 				}
 				wantState, wantCode := "retry_wait", "uptin_migrating"
 				if mode == "other_400" {
 					wantState, wantCode = "needs_review", "source_review"
+				} else if mode == "long_wait" || mode == "aged_task" {
+					wantState, wantCode = "needs_review", "uptin_migration_deadline"
 				} else if attempt == maxCopyFailures {
 					wantState, wantCode = "needs_review", "uptin_migration_retry_exhausted"
 				}
@@ -233,7 +246,7 @@ func TestWB06D32UPTINWaitPersistence(t *testing.T) {
 }
 
 func TestWB06D32V1CheckpointReplay(t *testing.T) {
-	for _, mode := range []string{"legacy", "up", "unknown_version", "wrong_order"} {
+	for _, mode := range []string{"legacy", "up", "unknown_version", "wrong_order", "missing_version", "missing_access", "missing_markets", "missing_started", "wrong_access", "empty", "null"} {
 		t.Run(mode, func(t *testing.T) {
 			s, db, owner, store := setupRefreshTest(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -273,6 +286,34 @@ func TestWB06D32V1CheckpointReplay(t *testing.T) {
 				version = 999
 			}
 			raw := wb06D32OldCheckpoint(t, row, owner, store, child, item, scope, version, wb06D32Reads(t, fixtures, paths...))
+			switch mode {
+			case "empty":
+				raw = []byte(`{}`)
+			case "null":
+				raw = []byte(`null`)
+			case "missing_version", "missing_access", "missing_markets", "missing_started", "wrong_access":
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &fields); err != nil {
+					t.Fatal(err)
+				}
+				switch mode {
+				case "missing_version":
+					delete(fields, "Version")
+				case "missing_access":
+					delete(fields, "AccessHash")
+				case "missing_markets":
+					delete(fields, "MarketsHash")
+				case "missing_started":
+					delete(fields, "Started")
+				case "wrong_access":
+					fields["AccessHash"] = json.RawMessage(`[0]`)
+				}
+				var err error
+				raw, err = json.Marshal(fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			var mu sync.Mutex
 			calls := map[string]int{}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -298,13 +339,13 @@ func TestWB06D32V1CheckpointReplay(t *testing.T) {
 			got, checkpoint, err := next.readSelectedImportSegment(ctx, owner, store, scope, item, raw)
 			mu.Lock()
 			defer mu.Unlock()
-			if mode == "unknown_version" || mode == "wrong_order" {
+			if mode != "legacy" && mode != "up" {
 				want := ErrImportCheckpointExpired
 				if mode == "wrong_order" {
 					want = ErrImportSelectionChanged
 				}
 				if !errors.Is(err, want) || len(checkpoint) != 0 || !reflect.DeepEqual(got, ImportSource{}) ||
-					(mode == "unknown_version" && len(calls) != 0) {
+					(mode != "wrong_order" && len(calls) != 0) {
 					t.Fatalf("invalid checkpoint resumed: source=%+v err=%v calls=%v", got, err, calls)
 				}
 				return

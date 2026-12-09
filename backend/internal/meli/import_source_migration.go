@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -13,8 +14,11 @@ var ErrImportMigrationPending = errors.New("legacy import migration evidence req
 
 // Only the documented UPTIN HTTP 400 message is a timed migration wait.
 // The raw response is neither retained nor surfaced to the user.
+const importMigrationLifetime = 24 * time.Hour
+
 type importMigrationWaitError struct {
-	until time.Time
+	until   time.Time
+	tooLong bool
 }
 
 func (e *importMigrationWaitError) Error() string { return "legacy import migration in progress" }
@@ -39,16 +43,28 @@ func classifyImportMigrationWait(path string, status int, body []byte, retryAfte
 		return nil
 	}
 	until := now.Add(time.Minute)
-	if remote := importSourceRetryDeadline(retryAfter, now); remote.After(until) {
+	value := strings.TrimSpace(retryAfter)
+	// A valid nonnegative decimal beyond the representable duration is
+	// still a long provider wait, not a missing Retry-After.
+	if value != "" && strings.Trim(value, "0123456789") == "" {
+		seconds, err := strconv.ParseUint(value, 10, 64)
+		if err != nil || seconds > uint64(importMigrationLifetime/time.Second) {
+			return &importMigrationWaitError{tooLong: true}
+		}
+	}
+	if remote := importSourceRetryDeadline(value, now); remote.After(until) {
 		until = remote
 	}
-	return &importMigrationWaitError{until: until}
+	return &importMigrationWaitError{until: until, tooLong: until.After(now.Add(importMigrationLifetime))}
 }
 
 func importMigrationWaitDelay(err error, now time.Time) (time.Duration, bool) {
 	var pending *importMigrationWaitError
 	if !errors.As(err, &pending) || pending == nil {
 		return 0, false
+	}
+	if pending.tooLong {
+		return importMigrationLifetime + time.Second, true
 	}
 	return max(time.Minute, pending.until.Sub(now)), true
 }

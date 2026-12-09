@@ -21,6 +21,8 @@ func TestImportUPTINWaitClassification(t *testing.T) {
 		{"exact", path, body, "", 400, time.Minute},
 		{"longer retry", path, body, "120", 400, 2 * time.Minute},
 		{"shorter retry", path, body, "5", 400, time.Minute},
+		{"over lifetime", path, body, "86401", 400, importMigrationLifetime + time.Second},
+		{"overflow", path, body, "999999999999999999999999999", 400, importMigrationLifetime + time.Second},
 		{"wrong path", "/marketplace/items/MLM123/migration_live_listing", body, "", 400, 0},
 		{"wrong endpoint", "/marketplace/items/CBT123", body, "", 400, 0},
 		{"wrong code", path, body, "", 404, 0},

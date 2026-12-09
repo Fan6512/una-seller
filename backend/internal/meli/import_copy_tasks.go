@@ -121,13 +121,14 @@ func (s *Service) claimCopyTask(ctx context.Context) (copyTask, error) {
 	// are retry_wait, not expired leases, and do not consume this budget.
 	err := s.db.QueryRow(ctx, `WITH candidate AS (
  SELECT id,state='running' AS expired,
- (state='running' AND failures+1 >= $1) AS exhausted
+ (state='running' AND failures+1 >= $1) AS exhausted,
+ (error_code='uptin_migrating' AND created_at+interval '24 hours'<=clock_timestamp()) AS migration_expired
  FROM app.meli_copy_tasks WHERE
  ((state IN ('queued','retry_wait') AND next_due_at<=clock_timestamp()) OR
  (state='running' AND lease_until<=clock_timestamp()))
  ORDER BY next_due_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
  UPDATE app.meli_copy_tasks t SET
- state=CASE WHEN c.exhausted THEN 'needs_review' ELSE 'running' END,
+ state=CASE WHEN c.exhausted OR c.migration_expired THEN 'needs_review' ELSE 'running' END,
  lease_token=CASE WHEN c.exhausted THEN NULL ELSE gen_random_uuid() END,
  lease_until=CASE WHEN c.exhausted THEN NULL ELSE clock_timestamp()+interval '120 seconds' END,
  attempts=attempts+CASE WHEN c.exhausted THEN 0 ELSE 1 END,
@@ -267,6 +268,9 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 		// Discard the old source evidence: migration can change selected
 		// membership. The durable task due time owns the bounded wait.
 		state, code, delay, next = "retry_wait", "uptin_migrating", migrationDelay, nil
+		if delay > importMigrationLifetime {
+			state, code, delay = "needs_review", "uptin_migration_deadline", 0
+		}
 	case errors.Is(cause, errCopyPersistReview):
 		state, code = "needs_review", "persistence_review"
 	case errors.Is(cause, errCopyPersistRetry):
@@ -313,6 +317,18 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 	}
 	if err := lockCopyLease(ctx, tx, c); err != nil {
 		return err
+	}
+	// Use the persisted creation time, not a process-local timer. If the
+	// provider delay cannot fit, stop automatic work instead of shortening it.
+	if code == "uptin_migrating" {
+		var fits bool
+		if err := tx.QueryRow(ctx, `SELECT clock_timestamp()+$2*interval '1 second'<created_at+interval '24 hours'
+ FROM app.meli_copy_tasks WHERE id=$1::uuid`, c.ID, delay.Seconds()).Scan(&fits); err != nil {
+			return err
+		}
+		if !fits {
+			state, code, delay = "needs_review", "uptin_migration_deadline", 0
+		}
 	}
 	tag, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks SET state=$4,error_code=$5,checkpoint=$6,failures=$7,
  next_due_at=clock_timestamp()+$8*interval '1 second',lease_token=NULL,lease_until=NULL,

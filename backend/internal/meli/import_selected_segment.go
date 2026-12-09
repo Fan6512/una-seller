@@ -311,10 +311,12 @@ func (s *Service) readSelectedImportSegment(ctx context.Context, owner, store st
 		AccessHash: sha256.Sum256(row.accessCipher), MarketsHash: sha256.Sum256(row.marketsJSON)}
 	resuming := len(checkpoint) != 0
 	if resuming {
-		if len(checkpoint) > importSegmentBytes || json.Unmarshal(checkpoint, &p) != nil ||
-			len(p.Reads) > importSegmentReads || !p.matches(owner, store, item, child, scope, row, now) {
+		var restored importSelectedCheckpoint
+		if len(checkpoint) > importSegmentBytes || json.Unmarshal(checkpoint, &restored) != nil ||
+			len(restored.Reads) > importSegmentReads || !restored.matches(owner, store, item, child, scope, row, now) {
 			return ImportSource{}, nil, ErrImportCheckpointExpired
 		}
+		p = restored
 		if p.RetryUntil.After(now) {
 			return ImportSource{}, checkpoint, ListingPlatformError(http.StatusTooManyRequests)
 		}
