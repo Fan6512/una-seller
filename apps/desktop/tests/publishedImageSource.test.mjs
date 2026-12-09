@@ -142,6 +142,18 @@ try {
   check(buttonRetry() !== null, "manual retry control missing");
   click(buttonRetry());
   check(img()?.getAttribute("src") === primary && window.__retryCount === 1, "manual retry did not restart the first candidate and notify its owner");
+  fail(img());
+  fail(img());
+  check(buttonRetry() !== null, "second bounded retry was not offered");
+  click(buttonRetry());
+  check(img()?.getAttribute("src") === primary && window.__retryCount === 2, "second retry did not restart the source");
+  fail(img());
+  fail(img());
+  check(!buttonRetry() && document.querySelector(".product-image-failure")?.textContent.includes("重试次数已用完"), "manual retries were not capped");
+  render(primary, fallback);
+  check(!img() && !buttonRetry(), "same source set reset exhausted retries without a source change");
+  render(fallback, undefined, true);
+  check(img()?.getAttribute("src") === fallback && img().loading === "eager", "new source set did not reset attempts or eager loading");
   render(undefined, undefined);
   check(!img() && document.querySelector(".image-fallback")?.getAttribute("aria-label") === "测试图片：暂无图片"
     && !document.querySelector(".product-image-failure"), "missing image was confused with a failed source");
