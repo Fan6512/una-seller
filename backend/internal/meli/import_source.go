@@ -350,7 +350,10 @@ func readImportFamilyAnchor(merchant string, item, parent ImportSourceItem, site
 	}
 	slices.Sort(family.Members)
 	for i, id := range family.Members {
-		if !importUPID.MatchString(id) || (i > 0 && family.Members[i-1] == id) {
+		if !importUPID.MatchString(id) {
+			return importFamilyAnchor{}, ErrListingIdentity
+		}
+		if i > 0 && family.Members[i-1] == id {
 			return importFamilyAnchor{}, ErrImportSourceIncomplete
 		}
 	}

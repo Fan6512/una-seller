@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -21,12 +22,49 @@ type importIdentityCandidate struct {
 	Variations   []string
 	MigratedFrom string
 	Migration    []importMigrationAnchor
+	Mappings     []importIdentityMapping
 }
 
 type importMigrationAnchor struct {
 	Variation string
 	Parent    string
 	UP        string
+}
+
+// Complete means the root/alias set for this UP (or Legacy parent)
+// was observed; it does not claim every Family member was read.
+type importIdentityMapping struct {
+	UP       string
+	Roots    []string
+	Aliases  []importIdentityAlias
+	Complete bool
+}
+
+type importIdentityAlias struct {
+	Root, Item, Site, Logistic string
+}
+
+func sortIdentityMapping(m *importIdentityMapping) {
+	slices.Sort(m.Roots)
+	slices.SortFunc(m.Aliases, func(a, b importIdentityAlias) int {
+		for _, pair := range [][2]string{{a.Root, b.Root}, {a.Item, b.Item}, {a.Site, b.Site}, {a.Logistic, b.Logistic}} {
+			if c := strings.Compare(pair[0], pair[1]); c != 0 {
+				return c
+			}
+		}
+		return 0
+	})
+}
+
+func appendIdentityAliases(m *importIdentityMapping, root string, links []importLink) error {
+	for _, link := range links {
+		if !listingID.MatchString(link.Item) || len(link.Site) != 3 || link.Site == "CBT" || !strings.HasPrefix(link.Item, link.Site) ||
+			slices.ContainsFunc(m.Aliases, func(a importIdentityAlias) bool { return a.Item == link.Item }) || len(m.Aliases) >= 500 {
+			return ErrImportSourceIncomplete
+		}
+		m.Aliases = append(m.Aliases, importIdentityAlias{root, link.Item, link.Site, link.Logistic})
+	}
+	return nil
 }
 
 func readImportIdentityCandidate(owner, merchant string, markets []Marketplace, scope ListingScope, child, selected string, get importGetter) (importIdentityCandidate, error) {
@@ -48,16 +86,31 @@ func readImportIdentityCandidate(owner, merchant string, markets []Marketplace, 
 				return importIdentityCandidate{}, err
 			}
 			members := make([]string, 0, len(source.Variants))
+			mappingEvidence := make([]importIdentityMapping, 0, len(source.Variants))
 			for _, variant := range source.Variants {
 				members = append(members, variant.UP.ID)
+				evidence := importIdentityMapping{UP: variant.UP.ID, Complete: true}
+				for _, parent := range variant.Parents {
+					evidence.Roots = append(evidence.Roots, parent.ID)
+				}
+				for _, alias := range variant.Aliases {
+					root, err := importParent(alias.Item)
+					if err != nil {
+						return importIdentityCandidate{}, err
+					}
+					evidence.Aliases = append(evidence.Aliases, importIdentityAlias{root, alias.Item.ID, alias.Item.Site, alias.Item.Logistic})
+				}
+				sortIdentityMapping(&evidence)
+				mappingEvidence = append(mappingEvidence, evidence)
 			}
+			slices.SortFunc(mappingEvidence, func(a, b importIdentityMapping) int { return strings.Compare(a.UP, b.UP) })
 			slices.Sort(members)
 			anchors := make([]importMigrationAnchor, 0, len(migration.Variants))
 			for _, variant := range migration.Variants {
 				anchors = append(anchors, importMigrationAnchor{Variation: variant.Variation.String(), Parent: variant.Parent, UP: variant.UP})
 			}
 			return importIdentityCandidate{
-				Key: source.Key, Parent: a.parentID, Members: members, MigratedFrom: a.parentID, Migration: anchors,
+				Key: source.Key, Parent: a.parentID, Members: members, MigratedFrom: a.parentID, Migration: anchors, Mappings: mappingEvidence,
 			}, nil
 		}
 		var rows []struct {
@@ -95,8 +148,13 @@ func readImportIdentityCandidate(owner, merchant string, markets []Marketplace, 
 		if err := verifyIdentitySelectedLink(a, mapping.Markets, merchant, selected, false); err != nil {
 			return importIdentityCandidate{}, err
 		}
+		evidence := importIdentityMapping{Roots: []string{a.parentID}, Complete: true}
+		if err := appendIdentityAliases(&evidence, a.parentID, mapping.Markets); err != nil {
+			return importIdentityCandidate{}, err
+		}
+		sortIdentityMapping(&evidence)
 		return importIdentityCandidate{
-			Key: ImportSourceKey{owner, merchant, "legacy", a.parentID}, Parent: a.parentID, Variations: variations,
+			Key: ImportSourceKey{owner, merchant, "legacy", a.parentID}, Parent: a.parentID, Variations: variations, Mappings: []importIdentityMapping{evidence},
 		}, nil
 	}
 	f, err := readImportFamilyAnchor(merchant, a.item, a.parent, a.siteless, get)
@@ -112,6 +170,7 @@ func readImportIdentityCandidate(owner, merchant string, markets []Marketplace, 
 		return importIdentityCandidate{}, ErrImportSourceIncomplete
 	}
 	roots := make(map[string]bool, len(mappings))
+	evidence := importIdentityMapping{UP: a.siteless, Complete: true}
 	found := false
 	for _, mapping := range mappings {
 		if err := verifyImportUPMapping(mapping, merchant, a.siteless); err != nil {
@@ -121,6 +180,10 @@ func readImportIdentityCandidate(owner, merchant string, markets []Marketplace, 
 			return importIdentityCandidate{}, ErrListingIdentity
 		}
 		roots[mapping.Item] = true
+		evidence.Roots = append(evidence.Roots, mapping.Item)
+		if err := appendIdentityAliases(&evidence, mapping.Item, mapping.Links); err != nil {
+			return importIdentityCandidate{}, err
+		}
 		if mapping.Item != a.parentID {
 			if slices.ContainsFunc(mapping.Links, func(link importLink) bool { return link.Item == selected }) {
 				return importIdentityCandidate{}, ErrListingIdentity
@@ -146,8 +209,9 @@ func readImportIdentityCandidate(owner, merchant string, markets []Marketplace, 
 	if err := verifyImportAliasSiteUP(a.item, child, get); err != nil {
 		return importIdentityCandidate{}, err
 	}
+	sortIdentityMapping(&evidence)
 	return importIdentityCandidate{
-		Key: ImportSourceKey{owner, merchant, "up", familyID}, Parent: a.parentID, Siteless: a.siteless, Members: f.family.Members,
+		Key: ImportSourceKey{owner, merchant, "up", familyID}, Parent: a.parentID, Siteless: a.siteless, Members: f.family.Members, Mappings: []importIdentityMapping{evidence},
 	}, nil
 }
 
@@ -177,48 +241,58 @@ func verifyIdentitySelectedLink(a importSelectionAnchors, links []importLink, me
 	return nil
 }
 
-// This read-only entry point binds the candidate and the merchant partition
-// to current authorization. On unknown authorization it returns no merchant,
-// forcing the planner to use a batch-wide barrier. No callers may pass client
-// supplied identities or reuse this result as a final write authorization.
+// Expected business failures are explicit outcomes, never a partially
+// populated result paired with a non-nil error. Hard input errors return no
+// result; the caller must not plan on an incomplete set after such an error.
 func (s *Service) readCopyBatchIdentity(ctx context.Context, owner string, selection copyBatchSelection) (copyBatchResolution, error) {
-	result := copyBatchResolution{Selection: selection}
+	normalized, _, err := normalizeCopyBatchSelections([]copyBatchSelection{selection})
+	if err != nil || !validUUID(owner) {
+		return copyBatchResolution{}, errCopyBatchSelection
+	}
+	selection = normalized[0]
+	result := copyBatchResolution{Selection: selection, State: copyBatchUnpartitioned}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	row, child, err := s.listingScope(ctx, owner, selection.StoreID, ListingScope{Site: selection.Site, Logistic: selection.Logistic})
-	if err != nil {
-		return result, err
-	}
-	if selection.Site == "CBT" || selection.Logistic == "" || row.marketsStatus != "verified" {
-		return result, ErrSiteNotAuthorized
-	}
-	if row.expires == nil || !row.expires.After(time.Now().Add(90*time.Second)) {
-		return result, ErrListingTokenExpired
-	}
-	auth, err := s.accessFromSnapshot(owner, row)
-	if err != nil {
-		return result, err
-	}
 	scope := ListingScope{Site: selection.Site, Logistic: selection.Logistic}
-	candidate, readErr := readImportIdentityCandidate(owner, row.sellerID, auth.Markets, scope, child, selection.ItemID, s.importSourceGetter(ctx, auth.AccessToken))
-	current, seller, err := s.listingScope(ctx, owner, selection.StoreID, scope)
+	row, child, err := s.listingScope(ctx, owner, selection.StoreID, scope)
 	if err != nil {
-		return result, err
+		if errors.Is(err, ErrStoreNotFound) || (errors.Is(err, ErrSiteNotAuthorized) && row.marketsStatus == "verified") {
+			result.State = copyBatchRejected
+		}
+		result.Cause = err
+		return result, nil
 	}
-	if seller != child || current.sellerID != row.sellerID || current.marketsStatus != row.marketsStatus ||
-		!bytes.Equal(current.marketsJSON, row.marketsJSON) || !bytes.Equal(current.accessCipher, row.accessCipher) ||
-		current.expires == nil || !current.expires.After(time.Now()) {
-		return result, ErrListingAuthorizationChanged
+	if row.marketsStatus != "verified" || !sellerID.MatchString(row.sellerID) || !sellerID.MatchString(child) {
+		result.Cause = ErrSiteNotAuthorized
+		return result, nil
 	}
 	result.Merchant = row.sellerID
+	result.State = copyBatchMerchantUnresolved
 	result.ObservedAt = time.Now()
 	result.AccessHash = sha256.Sum256(row.accessCipher)
 	result.MarketsHash = sha256.Sum256(row.marketsJSON)
-	if readErr != nil {
-		// No complete overlap proof is produced by this first reader.
-		// An unresolved source therefore blocks the entire verified merchant.
-		return result, readErr
+	if row.expires == nil || !row.expires.After(time.Now().Add(importSegmentMinTokenLifetime)) {
+		result.Cause = ErrListingTokenExpired
+		return result, nil
 	}
+	auth, err := s.accessFromSnapshot(owner, row)
+	if err != nil {
+		result.Cause = err
+		return result, nil
+	}
+	candidate, readErr := readImportIdentityCandidate(owner, row.sellerID, auth.Markets, scope, child, selection.ItemID, s.importSourceGetter(ctx, auth.AccessToken))
+	current, seller, err := s.listingScope(ctx, owner, selection.StoreID, scope)
+	if err != nil || seller != child || current.sellerID != row.sellerID || current.marketsStatus != row.marketsStatus ||
+		!bytes.Equal(current.marketsJSON, row.marketsJSON) || !bytes.Equal(current.accessCipher, row.accessCipher) ||
+		current.expires == nil || !current.expires.After(time.Now()) || !current.expires.Equal(*row.expires) {
+		return copyBatchResolution{Selection: selection, State: copyBatchUnpartitioned, Cause: ErrListingAuthorizationChanged}, nil
+	}
+	result.ObservedAt = time.Now()
+	if readErr != nil {
+		result.Cause = readErr
+		return result, nil
+	}
+	result.State = copyBatchResolved
 	result.Identity = &candidate
 	return result, nil
 }

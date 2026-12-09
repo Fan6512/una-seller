@@ -8,20 +8,30 @@ import (
 
 // Only internal, authorization-bound resolver results may enter this pure
 // planner. No HTTP API accepts these fields. Merchant == "" is unpartitioned.
+type copyBatchResolutionState string
+
+const (
+	copyBatchResolved           copyBatchResolutionState = "resolved"
+	copyBatchMerchantUnresolved copyBatchResolutionState = "merchant_unresolved"
+	copyBatchUnpartitioned      copyBatchResolutionState = "unpartitioned"
+	copyBatchRejected           copyBatchResolutionState = "rejected"
+)
+
 type copyBatchResolution struct {
+	State       copyBatchResolutionState
+	Cause       error
 	Selection   copyBatchSelection
 	Merchant    string
 	Identity    *importIdentityCandidate
 	ObservedAt  time.Time
 	AccessHash  [32]byte
 	MarketsHash [32]byte
-	// Non-nil only for an authoritative, complete finite overlap proof.
-	// The first reader never constructs it from partial hints.
-	Overlap *copyBatchFiniteOverlap
 }
 
-type copyBatchFiniteOverlap struct {
-	keys []ImportSourceKey
+type copyBatchPlan struct {
+	Groups     []copyBatchPlannedGroup
+	Unresolved []copyBatchResolution
+	Rejected   []copyBatchResolution
 }
 
 type copyBatchGroupKey struct {
@@ -39,13 +49,13 @@ type copyBatchPlannedGroup struct {
 
 // This is a preliminary read plan, not a claim/commit authorization. Even
 // unblocked groups need complete source reads and fresh anchor validation.
-func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolutions []copyBatchResolution) ([]copyBatchPlannedGroup, error) {
+func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolutions []copyBatchResolution) (copyBatchPlan, error) {
 	if !validUUID(owner) || !validUUID(batch) {
-		return nil, errCopyBatchSelection
+		return copyBatchPlan{}, errCopyBatchSelection
 	}
 	normalized, _, err := normalizeCopyBatchSelections(selections)
 	if err != nil {
-		return nil, err
+		return copyBatchPlan{}, err
 	}
 	allowed := make(map[copyBatchSelection]bool, len(normalized))
 	for _, selection := range normalized {
@@ -56,29 +66,48 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 		selection := resolution.Selection
 		selection.StoreID = strings.ToLower(selection.StoreID)
 		if !allowed[selection] {
-			return nil, errCopyBatchSelection
+			return copyBatchPlan{}, errCopyBatchSelection
 		}
 		if _, exists := bySelection[selection]; exists {
-			return nil, errCopyBatchSelection
+			return copyBatchPlan{}, errCopyBatchSelection
 		}
 		if resolution.Merchant != "" && !sellerID.MatchString(resolution.Merchant) {
-			return nil, ErrListingIdentity
+			return copyBatchPlan{}, ErrListingIdentity
 		}
-		if resolution.Identity != nil {
-			if !validCopyBatchIdentity(owner, resolution.Merchant, *resolution.Identity) {
-				return nil, ErrListingIdentity
+		switch resolution.State {
+		case copyBatchResolved:
+			if resolution.Identity == nil || resolution.Cause != nil || !validCopyBatchIdentity(owner, resolution.Merchant, *resolution.Identity) {
+				return copyBatchPlan{}, ErrListingIdentity
 			}
+		case copyBatchMerchantUnresolved:
+			if resolution.Merchant == "" || resolution.Identity != nil {
+				return copyBatchPlan{}, ErrListingIdentity
+			}
+		case copyBatchUnpartitioned, copyBatchRejected:
+			if resolution.Merchant != "" || resolution.Identity != nil {
+				return copyBatchPlan{}, ErrListingIdentity
+			}
+		default:
+			return copyBatchPlan{}, errCopyBatchSelection
 		}
+		resolution.Selection = selection
 		bySelection[selection] = resolution
 	}
+	plan := copyBatchPlan{}
 	groups := make([]copyBatchPlannedGroup, 0)
 	identities := make([][]importIdentityCandidate, 0)
 	index := make(map[ImportSourceKey]int)
-	unresolved := make([]copyBatchResolution, 0)
-	for _, selection := range normalized {
-		resolution := bySelection[selection]
-		if resolution.Identity == nil {
-			unresolved = append(unresolved, resolution)
+		for _, selection := range normalized {
+		resolution, exists := bySelection[selection]
+		if !exists {
+			resolution = copyBatchResolution{Selection: selection, State: copyBatchUnpartitioned}
+		}
+		if resolution.State == copyBatchRejected {
+			plan.Rejected = append(plan.Rejected, resolution)
+			continue
+		}
+		if resolution.State != copyBatchResolved {
+			plan.Unresolved = append(plan.Unresolved, resolution)
 			continue
 		}
 		identity := *resolution.Identity
@@ -95,8 +124,31 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 		groups[i].Selections = append(groups[i].Selections, selection)
 		identities[i] = append(identities[i], identity)
 	}
+	// Same store cannot silently straddle merchant/market snapshots.
+	// Normal token rotation between independently verified reads is not
+	// a merchant conflict; the complete reader must still revalidate it.
+	stores := map[string]copyBatchResolution{}
+	changed := map[string]bool{}
+	for _, selection := range normalized {
+		r := bySelection[selection]
+		if r.Merchant == "" {
+			continue
+		}
+		if prior, ok := stores[selection.StoreID]; ok {
+			if prior.Merchant != r.Merchant || prior.MarketsHash != r.MarketsHash {
+				changed[selection.StoreID] = true
+			}
+		} else {
+			stores[selection.StoreID] = r
+		}
+	}
 	for i := range groups {
-		for _, resolution := range unresolved {
+		// A changed store partition is unknown until re-resolution. It
+		// may overlap any observed merchant in this batch.
+		if len(changed) != 0 {
+			blockCopyBatchGroup(&groups[i], "authorization_snapshot_changed")
+		}
+		for _, resolution := range plan.Unresolved {
 			if copyBatchPossibleOverlap(groups[i].Key.Source, resolution) {
 				blockCopyBatchGroup(&groups[i], "unresolved_overlap")
 			}
@@ -118,7 +170,8 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 			}
 		}
 	}
-	return groups, nil
+	plan.Groups = groups
+	return plan, nil
 }
 
 func blockCopyBatchGroup(group *copyBatchPlannedGroup, reason string) {
@@ -132,6 +185,9 @@ func validCopyBatchIdentity(owner, merchant string, candidate importIdentityCand
 	key := candidate.Key
 	if merchant == "" || key.Owner != owner || key.Merchant != merchant ||
 		!strings.HasPrefix(candidate.Parent, "CBT") || !listingID.MatchString(candidate.Parent) {
+		return false
+	}
+	if !validCopyBatchMappings(candidate) {
 		return false
 	}
 	switch key.Model {
@@ -167,6 +223,55 @@ func validCopyBatchIdentity(owner, merchant string, candidate importIdentityCand
 	}
 }
 
+func validCopyBatchMappings(c importIdentityCandidate) bool {
+	if len(c.Mappings) == 0 || len(c.Mappings) > 100 {
+		return false
+	}
+	seenUP, seenRoot, seenAlias := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, m := range c.Mappings {
+		if !m.Complete || seenUP[m.UP] || len(m.Roots) == 0 || len(m.Roots) > 500 ||
+			!validIdentityIDs(m.Roots, func(id string) bool { return strings.HasPrefix(id, "CBT") && listingID.MatchString(id) }) ||
+			len(m.Aliases) > 500 {
+			return false
+		}
+		seenUP[m.UP] = true
+		if c.Key.Model == "legacy" {
+			if m.UP != "" || len(m.Roots) != 1 || m.Roots[0] != c.Parent {
+				return false
+			}
+		} else if !slices.Contains(c.Members, m.UP) {
+			return false
+		}
+		for _, root := range m.Roots {
+			if seenRoot[root] {
+				return false
+			}
+			seenRoot[root] = true
+		}
+		for _, alias := range m.Aliases {
+			if !slices.Contains(m.Roots, alias.Root) || !listingID.MatchString(alias.Item) || len(alias.Site) != 3 ||
+				alias.Site == "CBT" || !strings.HasPrefix(alias.Item, alias.Site) || seenAlias[alias.Item] {
+				return false
+			}
+			seenAlias[alias.Item] = true
+		}
+	}
+	if c.MigratedFrom != "" {
+		if len(c.Mappings) != len(c.Members) {
+			return false
+		}
+		for _, anchor := range c.Migration {
+			if !slices.ContainsFunc(c.Mappings, func(m importIdentityMapping) bool {
+				return m.UP == anchor.UP && slices.Contains(m.Roots, anchor.Parent)
+			}) {
+				return false
+			}
+		}
+		return true
+	}
+	return len(c.Mappings) == 1 && c.Mappings[0].UP == c.Siteless && slices.Contains(c.Mappings[0].Roots, c.Parent)
+}
+
 func validIdentityIDs(ids []string, valid func(string) bool) bool {
 	for i, id := range ids {
 		if !valid(id) || (i > 0 && ids[i-1] >= id) {
@@ -176,29 +281,50 @@ func validIdentityIDs(ids []string, valid func(string) bool) bool {
 	return true
 }
 
-// A nil, malformed or unpartitioned scope cannot prove non-overlap. Only
-// validated internal complete proofs may restrict a merchant-wide barrier.
+// D3.2 deliberately has no finite proof producer or release switch.
 func copyBatchPossibleOverlap(key ImportSourceKey, unresolved copyBatchResolution) bool {
-	if unresolved.Merchant == "" {
-		return true
-	}
-	if unresolved.Merchant != key.Merchant {
-		return false
-	}
-	if unresolved.Overlap == nil || len(unresolved.Overlap.keys) == 0 || len(unresolved.Overlap.keys) > maxCopyBatchSelections {
-		return true
-	}
-	for _, possible := range unresolved.Overlap.keys {
-		if possible.Owner != key.Owner || possible.Merchant != unresolved.Merchant ||
-			!(possible.Model == "legacy" && strings.HasPrefix(possible.ID, "CBT") && listingID.MatchString(possible.ID) ||
-				possible.Model == "up" && sellerID.MatchString(possible.ID)) {
-			return true
+	return unresolved.Merchant == "" || unresolved.Merchant == key.Merchant
+}
+
+func copyBatchMappingConflict(a, b importIdentityCandidate) bool {
+	for _, x := range a.Mappings {
+		for _, y := range b.Mappings {
+			if x.UP == y.UP && (x.UP != "" || a.Key == b.Key) && x.Complete && y.Complete {
+				if !slices.Equal(x.Roots, y.Roots) || len(x.Aliases) != len(y.Aliases) {
+					return true
+				}
+				for i, left := range x.Aliases {
+					right := y.Aliases[i]
+					if left.Root != right.Root || left.Item != right.Item || left.Site != right.Site ||
+						(left.Logistic != "" && right.Logistic != "" && left.Logistic != right.Logistic) {
+						return true
+					}
+				}
+			}
+			for _, root := range x.Roots {
+				if x.UP != y.UP && slices.Contains(y.Roots, root) {
+					return true
+				}
+			}
+			aliases := make(map[string]importIdentityAlias, len(y.Aliases))
+			for _, right := range y.Aliases {
+				aliases[right.Item] = right
+			}
+			for _, left := range x.Aliases {
+				if right, ok := aliases[left.Item]; ok && (left.Root != right.Root || x.UP != y.UP ||
+					left.Site != right.Site || (left.Logistic != "" && right.Logistic != "" && left.Logistic != right.Logistic)) {
+					return true
+				}
+			}
 		}
 	}
-	return slices.Contains(unresolved.Overlap.keys, key)
+	return false
 }
 
 func copyBatchIdentityConflict(a, b importIdentityCandidate) bool {
+	if copyBatchMappingConflict(a, b) {
+		return true
+	}
 	if a.Key == b.Key {
 		if a.Key.Model == "legacy" {
 			return !slices.Equal(a.Variations, b.Variations)
