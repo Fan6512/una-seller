@@ -179,8 +179,8 @@ test("pricing settings browser behavior: failed read, typed 409 recovery, exact 
   const server=await createServer({
     server:{port:0},optimizeDeps:{include:["react","react-dom","react-dom/client","react/jsx-runtime"]},
     plugins:[{name:"pricing-page-fixture",enforce:"pre",
-      resolveId(id){if(id==="/pricing-page-fixture.js")return "\\0pricing-page";if(id==="pricing-api-fixture"||id==="./productPricing")return "\\0pricing-api";},
-      load(id){if(id==="\\0pricing-page")return pricingPageFixture;if(id==="\\0pricing-api")return pricingApiFixture;},
+      resolveId(id){if(id==="/pricing-page-fixture.js")return "\0pricing-page";if(id==="pricing-api-fixture"||id==="./productPricing")return "\0pricing-api";},
+      load(id){if(id==="\0pricing-page")return pricingPageFixture;if(id==="\0pricing-api")return pricingApiFixture;},
       configureServer(server){server.middlewares.use(async(req,res,next)=>{
         if(req.url!=="/pricing-page-fixture")return next();
         res.setHeader("Content-Type","text/html; charset=utf-8");
