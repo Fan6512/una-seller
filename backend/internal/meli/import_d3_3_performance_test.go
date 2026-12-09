@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -40,8 +41,8 @@ type wb06D33Sample struct {
 }
 
 type wb06D33Metrics struct {
-	Calls int
-	Bytes int64
+	Calls  int
+	Bytes  int64
 	ByPath map[string]int
 }
 
@@ -485,7 +486,7 @@ func TestWB06D33CheckpointLimitsFailClosed(t *testing.T) {
 	for i := 0; i < importSegmentReads; i++ {
 		p.Reads = append(p.Reads, importSegmentRead{Path: fmt.Sprintf("/probe/%d", i), Body: json.RawMessage("{}")})
 	}
-	cursor := 0
+	cursor := len(p.Reads)
 	get := p.getter(func(string, any) error { return errors.New("unexpected fresh read") }, &cursor)
 	var raw json.RawMessage
 	if err := get("/overflow", &raw); !errors.Is(err, ErrImportCheckpointLimit) {
@@ -537,7 +538,7 @@ func TestWB06D33ReadCacheScopeAndErrorRules(t *testing.T) {
 		if attempts == 1 {
 			return ErrListingTransport
 		}
-		return json.Unmarshal(json.RawMessage("{\\"id\\":\\"U1\\"}"), target)
+		return json.Unmarshal(json.RawMessage("{\"id\":\"U1\"}"), target)
 	}
 	var got map[string]string
 	if err := failedCache.getter(scopeA, flaky, nil)("/probe", &got); !errors.Is(err, ErrListingTransport) {
@@ -593,8 +594,8 @@ func TestWB06D33CooldownIsProcessLocal(t *testing.T) {
 	}
 	elapsed := time.Since(started)
 	second.release(http.StatusOK, "")
-	if elapsed > 100*time.Millisecond {
-		t.Fatalf("independent Service gate unexpectedly shared cooldown: %s", elapsed)
+	if !first.retryUntil.After(time.Now()) || !second.retryUntil.IsZero() {
+		t.Fatal("independent gate unexpectedly shared cooldown state")
 	}
 	t.Logf("two independent Service gates: second gate proceeded after %s while first retained 30s Retry-After; cross-instance coordination remains unproven", elapsed)
 }
@@ -603,7 +604,6 @@ func BenchmarkWB06D33ReadCost(b *testing.B) {
 	for _, skus := range []int{1, 10, 20, 50, 100} {
 		for _, sites := range []int{1, 3, 5} {
 			sample := wb06D33BuildSample(b, skus, sites, 100, 500, 0)
-			fullCalls := 1 + 3*skus + 3*skus*sites
 			b.Run(fmt.Sprintf("sku=%d/sites=%d/full-per-selection", skus, sites), func(b *testing.B) {
 				b.ReportAllocs()
 				var totalGETs int64
@@ -659,7 +659,6 @@ func BenchmarkWB06D33ReadCost(b *testing.B) {
 				b.ReportMetric(float64(totalBytes)/float64(b.N), "response-B/op")
 				b.ReportMetric(float64(totalHits)/float64(b.N), "cache-hit/op")
 			})
-			_ = fullCalls
 		}
 	}
 }
@@ -716,7 +715,7 @@ func TestWB06D33PostgresCheckpointStorageCost(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	var version int
-	if err := db.QueryRow(ctx, "SHOW server_version_num").Scan(&version); err != nil {
+	if err := db.QueryRow(ctx, "SELECT current_setting('server_version_num')::int").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
 	if version < 170000 || version >= 180000 {
@@ -730,46 +729,39 @@ func TestWB06D33PostgresCheckpointStorageCost(t *testing.T) {
 	table := fmt.Sprintf("wb06d33_checkpoint_%d", time.Now().UnixNano())
 	qualified := "app." + table
 	if _, err := db.Exec(ctx, "CREATE TABLE "+qualified+" (id text PRIMARY KEY, body bytea NOT NULL)"); err != nil {
-		t.Skipf("isolated PG17 role cannot create probe table: %v", err)
+		t.Fatalf("isolated PG17 role cannot create probe table: %v", err)
 	}
 	t.Cleanup(func() {
 		if _, err := db.Exec(context.Background(), "DROP TABLE IF EXISTS "+qualified); err != nil {
 			t.Errorf("drop D3.3 probe table: %v", err)
 		}
 	})
-	tx, err := db.Begin(ctx)
-	if err != nil {
+	// Each checkpoint update is committed separately, like task persistence.
+	// LSN differences are server-wide, not an isolated per-row WAL counter.
+	var before, after string
+	if err := db.QueryRow(ctx, "SELECT pg_current_wal_insert_lsn()::text").Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
-	var totalWAL int64
 	for i, snapshot := range snapshots {
-		var before, after string
-		if err := tx.QueryRow(ctx, "SELECT pg_current_wal_lsn()::text").Scan(&before); err != nil {
-			t.Skipf("PG17 WAL LSN observation unavailable: %v", err)
-		}
+		var err error
 		if i == 0 {
-			_, err = tx.Exec(ctx, "INSERT INTO "+qualified+" (id,body) VALUES ('checkpoint',$1)", snapshot)
+			_, err = db.Exec(ctx, "INSERT INTO "+qualified+" (id,body) VALUES ('checkpoint',$1)", snapshot)
 		} else {
-			_, err = tx.Exec(ctx, "UPDATE "+qualified+" SET body=$1 WHERE id='checkpoint'", snapshot)
+			_, err = db.Exec(ctx, "UPDATE "+qualified+" SET body=$1 WHERE id='checkpoint'", snapshot)
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := tx.QueryRow(ctx, "SELECT pg_current_wal_lsn()::text").Scan(&after); err != nil {
-			t.Skipf("PG17 WAL LSN observation unavailable after write: %v", err)
-		}
-		var delta int64
-		if err := tx.QueryRow(ctx, "SELECT pg_wal_lsn_diff($1::pg_lsn,$2::pg_lsn)::bigint", after, before).Scan(&delta); err != nil {
-			t.Skipf("PG17 WAL difference unavailable: %v", err)
-		}
-		totalWAL += delta
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := db.QueryRow(ctx, "SELECT pg_current_wal_insert_lsn()::text").Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	var totalWAL int64
+	if err := db.QueryRow(ctx, "SELECT pg_wal_lsn_diff($1::pg_lsn,$2::pg_lsn)::bigint", after, before).Scan(&totalWAL); err != nil {
 		t.Fatal(err)
 	}
 	var plainBytes, storedBytes, relationBytes, totalRelationBytes, toastBytes int64
-	err = db.QueryRow(ctx, fmt.Sprintf(
+	err := db.QueryRow(ctx, fmt.Sprintf(
 		"SELECT octet_length(body)::bigint, pg_column_size(body)::bigint FROM %s WHERE id='checkpoint'", qualified,
 	)).Scan(&plainBytes, &storedBytes)
 	if err != nil {
@@ -783,6 +775,96 @@ func TestWB06D33PostgresCheckpointStorageCost(t *testing.T) {
 	}
 	var allocated runtime.MemStats
 	runtime.ReadMemStats(&allocated)
-	t.Logf("PG17 checkpoint WAL sample: snapshots=%d final_encoded_bytes=%d stored_column_bytes=%d table_bytes=%d total_relation_bytes=%d toast_bytes=%d update_WAL_bytes=%d heap_alloc_after=%d",
+	t.Logf("PG17 checkpoint WAL sample: snapshots=%d last_persisted_encoded_bytes=%d stored_column_bytes=%d table_bytes=%d total_relation_bytes=%d toast_bytes=%d update_WAL_bytes=%d heap_alloc_after=%d",
 		len(snapshots), plainBytes, storedBytes, relationBytes, totalRelationBytes, toastBytes, totalWAL, allocated.HeapAlloc)
+}
+
+func TestWB06D33CachedSourceEquivalence(t *testing.T) {
+	sample := wb06D33BuildSample(t, 10, 3, 30, 500, 0)
+	var baselineMetrics, cachedMetrics wb06D33Metrics
+	var cache wb06D33ReadCache
+	hash := sha256.Sum256([]byte("synthetic"))
+	scope := wb06D33CacheScope(sample.Owner, sample.Merchant, hash, hash, "v2")
+	for _, row := range sample.Rows {
+		want, err := readImportSource(sample.Owner, sample.Merchant, sample.Markets, row.Scope, row.Child, row.Item, wb06D33Getter(sample.Fixtures, &baselineMetrics))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := readImportSource(sample.Owner, sample.Merchant, sample.Markets, row.Scope, row.Child, row.Item, cache.getter(scope, wb06D33Getter(sample.Fixtures, &cachedMetrics), wb06D33FreshAnchor(row)))
+		if err != nil || !reflect.DeepEqual(want, got) {
+			t.Fatalf("cached source mismatch for %s: %v", row.Item, err)
+		}
+	}
+	if cachedMetrics.Calls >= baselineMetrics.Calls || cache.Hits == 0 {
+		t.Fatal("cache prototype did not reduce fixed-fixture GETs")
+	}
+	t.Logf("synthetic cached full-source equivalence: rows=%d full_GET=%d cached_GET=%d hits=%d", len(sample.Rows), baselineMetrics.Calls, cachedMetrics.Calls, cache.Hits)
+}
+
+func TestWB06D33RawSelectionMatrix(t *testing.T) {
+	for _, count := range []int{1, 10, 20, 50, 100} {
+		t.Run(fmt.Sprintf("selections=%d", count), func(t *testing.T) {
+			sample := wb06D33BuildSample(t, 20, 5, count, 500, 0)
+			var baseline, staged wb06D33Metrics
+			wb06D33ReadAll(t, sample, &baseline)
+			wb06D33IdentityThenFull(t, sample, &staged)
+			if len(sample.Rows) != count {
+				t.Fatal("incorrect selection count")
+			}
+			t.Logf("fixed 20-SKU/5-site Family: selections=%d full_GET=%d staged_GET=%d full_bytes=%d staged_bytes=%d", count, baseline.Calls, staged.Calls, baseline.Bytes, staged.Bytes)
+		})
+	}
+}
+
+func TestWB06D33MigrationPollCost(t *testing.T) {
+	const migrationPath = "/marketplace/items/CBT90/migration_live_listing"
+	const pendingBody = "{\"message\":\"The item variations are not migrated yet\"}"
+	markets := []Marketplace{{UserID: json.Number("987654"), SiteID: "MLB", LogisticType: "remote"}}
+	scope := ListingScope{Site: "MLB", Logistic: "remote"}
+	fixtures := make(map[string]json.RawMessage)
+	for path, body := range wb06D32Fixture(wb06D33Merchant) {
+		fixtures[path] = json.RawMessage(body)
+	}
+	for _, tc := range []struct {
+		name        string
+		priorClaims int
+		retryAfter  string
+	}{
+		{"default", 0, ""},
+		{"prior-six-claims", 6, ""},
+		{"longer-provider-delay", 0, "3600"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var metrics wb06D33Metrics
+			start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			now := start
+			polls := 0
+			for {
+				fetch := wb06D33Getter(fixtures, &metrics)
+				get := func(path string, target any) error {
+					if path == migrationPath {
+						metrics.record(path, []byte(pendingBody))
+						return classifyImportMigrationWait(path, http.StatusBadRequest, []byte(pendingBody), tc.retryAfter, now)
+					}
+					return fetch(path, target)
+				}
+				_, err := readImportSource(wb06D33Owner, wb06D33Merchant, markets, scope, "987654", "MLB90", get)
+				delay, waiting := importMigrationWaitDelay(err, now)
+				if !waiting {
+					t.Fatalf("expected pending migration, got %v", err)
+				}
+				polls++
+				delay = max(delay, importMigrationPollBackoff(tc.priorClaims+polls))
+				next := now.Add(delay)
+				if !next.Before(start.Add(importMigrationLifetime)) {
+					break
+				}
+				now = next
+			}
+			if metrics.Calls != polls*3 || polls < 1 || polls > 1440 {
+				t.Fatalf("polls=%d GETs=%d", polls, metrics.Calls)
+			}
+			t.Logf("synthetic migration schedule: prior_claims=%d retry_after=%q polls=%d GET=%d GET_per_poll=3 last_poll_age=%s (100 parallel tasks projected_GET=%d; excludes network/429/auth overhead)", tc.priorClaims, tc.retryAfter, polls, metrics.Calls, now.Sub(start), metrics.Calls*100)
+		})
+	}
 }
