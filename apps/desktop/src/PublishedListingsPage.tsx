@@ -90,12 +90,12 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
       <div className="published-top-filters">
         <DesktopToolbarScope visible={visible}>
         <label><span>店铺</span>
-          <Select aria-label="刊登店铺" value={store.id} onChange={(event) => { if (allowDiscard()) { setStoreId(event.target.value); setScope(""); } }}>
+          <Select className="published-scope-select" aria-label="刊登店铺" value={store.id} onChange={(event) => { if (allowDiscard()) { setStoreId(event.target.value); setScope(""); } }}>
             {stores?.map((item) => <option key={item.id} value={item.id}>{toolbarStoreLabel(item)}</option>)}
           </Select>
         </label>
         <label><span>站点</span>
-          <Select aria-label="刊登站点和物流模式" value={scopeValue} onChange={(event) => { if (allowDiscard()) setScope(event.target.value); }} disabled={markets.length === 0}>
+          <Select className="published-scope-select" aria-label="刊登站点和物流模式" value={scopeValue} onChange={(event) => { if (allowDiscard()) setScope(event.target.value); }} disabled={markets.length === 0}>
             {markets.map((market) => {
               const value = market.site_id + ":" + market.logistic_type;
               return <option key={value} value={value}>{SITE_LABELS[market.site_id] || market.site_id} · {market.logistic_type}</option>;
