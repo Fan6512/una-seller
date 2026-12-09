@@ -148,7 +148,7 @@ function Detail({ group, selected, site, logistic, store, familyMode, onDirtyCha
 
 function CardImage({ url, fallbackUrl, className = "" }: { url?: string; fallbackUrl?: string; className?: string }) {
   return <span className={"published-card-image " + className}>
-    <ProductImage src={url} fallbackSrc={fallbackUrl} alt="" />
+    <ProductImage src={url} fallbackSrc={fallbackUrl} alt="" placeholder={<span>暂无图片</span>} />
   </span>;
 }
 
