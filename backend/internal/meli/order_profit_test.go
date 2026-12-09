@@ -33,3 +33,36 @@ func TestCalculateOrderProfitFromSellerCenterNet(t *testing.T) {
 		}
 	}
 }
+
+
+func TestExpectedAndConfirmedOrderProfitShareExactArithmetic(t *testing.T) {
+	observed := time.Date(2026, 11, 29, 1, 48, 0, 0, time.UTC)
+	fx := ProfitFXRate{CNYPerUSD: "6.6", Source: dailyFXSource, AsOf: time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)}
+	cases := []struct {
+		amount, purchase, packing, profitUSD, profitCNY string
+	}{
+		{"7.90", "16.80", "2.00", "5.05", "33.34"},
+		{"8.99", "56.00", "7.00", "-0.01", "-0.07"},
+		{"7.90", "16.80", "0", "5.35", "35.34"},
+	}
+	for _, tc := range cases {
+		expected, err := EstimateProfitFromExpectedNet(
+			ConfirmedExpectedUSDNet{Amount: tc.amount, Source: ExpectedNetSellerCenter, ObservedAt: observed},
+			fx, tc.purchase, tc.packing)
+		if err != nil {
+			t.Fatalf("expected profit: %+v %v", expected, err)
+		}
+		confirmed, err := CalculateOrderProfit(
+			ConfirmedOrderProfitUSDNet{Amount: tc.amount, Source: OrderProfitNetSellerCenter, ObservedAt: observed},
+			fx, tc.purchase, tc.packing)
+		if err != nil {
+			t.Fatalf("confirmed order profit: %+v %v", confirmed, err)
+		}
+		if expected.NetUSD != confirmed.NetUSD || expected.ProfitUSD != confirmed.ProfitUSD ||
+			expected.ProfitCNY != confirmed.ProfitCNY || expected.MarginPercent == nil ||
+			confirmed.MarginPercent == nil || *expected.MarginPercent != *confirmed.MarginPercent ||
+			expected.ProfitUSD != tc.profitUSD || expected.ProfitCNY != tc.profitCNY {
+			t.Fatalf("expected and confirmed arithmetic diverged for %+v: expected=%+v confirmed=%+v", tc, expected, confirmed)
+		}
+	}
+}
