@@ -2,8 +2,8 @@
 .published-page { min-width: 0; }
 .published-top-filters { display:flex; align-items:end; flex-wrap:wrap; gap:14px; margin-bottom:18px; }
 .published-top-filters label { display:grid; gap:6px; color:var(--ui-muted, #657181); font-size:12px; }
-.published-top-filters select { height:40px; min-width:175px; max-width:300px; padding:0 12px;
-  background:#fff; border:1px solid var(--ui-outline, #dce3ec); border-radius:10px; color:var(--ui-text, #192638); }
+.published-top-filters .una-input { height:40px; min-height:40px; min-width:175px; max-width:300px; padding:0 12px;
+  background:var(--ui-surface, #fff); border-color:var(--ui-outline, #dce3ec); border-radius:10px; color:var(--ui-text, #192638); }
 .published-filter-hint { color:var(--ui-muted, #657181); font-size:12px; margin:0 0 10px; }
 .published-sync-bar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 18px; padding:13px 16px;
   background:#fff; border:1px solid var(--ui-outline, #dce3ec); border-radius:14px; margin-bottom:18px; }
@@ -25,12 +25,12 @@
 .published-browser { background:#fff; border-radius:18px; border:1px solid var(--ui-outline, #dce3ec); min-width:0; overflow:hidden; }
 .published-browser-toolbar { display:flex; gap:13px; align-items:center; flex-wrap:wrap; padding:14px 18px;
   border-bottom:1px solid var(--ui-outline, #dce3ec); }
-.published-view-switch { display:inline-flex; padding:4px; background:var(--ui-elevated, #f4f6f9); border-radius:10px; gap:3px; }
-.published-view-switch button { border:0; border-radius:8px; background:transparent; color:var(--ui-muted, #657181);
-  font-size:12px; padding:9px 13px; }
-.published-view-switch button.active { background:#fff; color:var(--ui-accent-text); font-weight:700; box-shadow:0 1px 6px #0000000a; }
+.published-view-switch { display:inline-flex; flex:none; min-width:0; }
+.published-view-switch .una-segmented { flex-wrap:nowrap; }
+.published-view-switch .una-segment span { min-height:30px; padding:2px 13px; border-radius:8px; font-size:12px; }
+.published-view-switch .una-segment input:checked + span { background:var(--ui-surface); color:var(--ui-accent-text); font-weight:700; box-shadow:0 1px 6px #0000000a; }
 .published-search { display:flex; gap:10px; align-items:center; flex:1; min-width:220px; font-size:11px; color:var(--ui-muted, #657181); }
-.published-search input { flex:1; min-width:0; padding:10px 12px; color:var(--ui-text, #192638); border:1px solid var(--ui-outline, #dce3ec);
+.published-search .una-input { flex:1; min-width:0; min-height:40px; padding:10px 12px; color:var(--ui-text, #192638);
   border-radius:10px; outline-offset:2px; }
 .published-browser-count { color:var(--ui-muted, #657181); font-size:12px; }
 .published-browser-main { display:grid; grid-template-columns:minmax(0,1fr); min-height:520px; }
