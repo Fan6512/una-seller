@@ -104,7 +104,7 @@ jobs:
         if: hashFiles('backend/internal/meli/import_d3_3_performance_test.go') != ''
         run: |
           go test -v -count=1 -run '^TestWB06D33' ./internal/meli
-          go test -run '^
+          go test -run '^$' -bench '^BenchmarkWB06D33ReadCost$' -benchmem -benchtime=3x -count=3 ./internal/meli
           go test -run '^$' -bench '^BenchmarkWB06D33GateContention$' -benchtime=5x -count=1 ./internal/meli
 
       - name: Verify migration serialization and lock release
