@@ -40,7 +40,6 @@ func wb06D33SkipOrFailPostgres(t *testing.T, required bool, reason string) {
 	t.Skip(reason)
 }
 
-
 const (
 	wb06D33Owner    = "11111111-1111-4111-8111-111111111111"
 	wb06D33Merchant = "987650"
