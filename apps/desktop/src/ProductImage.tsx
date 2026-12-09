@@ -46,7 +46,7 @@ function ImageAttempt({ candidates, sourceProvided, alt, className = "", eager =
       {retryable && candidates.length > 0 && (manualRetries < MAX_MANUAL_RETRIES
         ? <button type="button" className="product-image-retry"
             onClick={() => { onRetry?.(); setManualRetries(count => count + 1); setLoadedSource(null); setAttempt(0); }}>重试</button>
-        : <span>重试次数已用完，请重新加载商品</span>)}
+        : <span>重试已用完，请刷新页面</span>)}
     </span>;
   }
   return <img key={attempt} className={className} src={source} alt={alt}
