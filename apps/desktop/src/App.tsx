@@ -448,29 +448,32 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     if(reason){setApproveNotice(reason);return;}
     closeGuardState.current.approving = true;
     setApproving(true);setApproveNotice("");
-    const outcomes:ApprovalOutcome[]=[];
-    const errors:string[]=[];
-    const failed=new Set<string>();
-    for(const id of checked) {
-      try {
-        // Read the revision immediately before POST; unknown saves are never
-        // retried automatically and a concurrent edit is rejected by the API.
-        const {draft}=await getWorkingDraft(id,AbortSignal.timeout(15_000));
-        const result=await approveCollection(id,draft?.revision??0,AbortSignal.timeout(20_000));
-        outcomes.push(result.result);
-      } catch(e) {
-        outcomes.push("failed");
-        failed.add(id);
-        const item=items.find(x=>x.id===id);
-        errors.push((item?.title.slice(0,24)??id)+": "+(e instanceof Error && e.name !== "TimeoutError" ? e.message : "转入结果未确认，请刷新产品箱后再决定是否重试"));
+    try {
+      const outcomes:ApprovalOutcome[]=[];
+      const errors:string[]=[];
+      const failed=new Set<string>();
+      for(const id of checked) {
+        try {
+          // Read the revision immediately before POST; unknown saves are never
+          // retried automatically and a concurrent edit is rejected by the API.
+          const {draft}=await getWorkingDraft(id,AbortSignal.timeout(15_000));
+          const result=await approveCollection(id,draft?.revision??0,AbortSignal.timeout(20_000));
+          outcomes.push(result.result);
+        } catch(e) {
+          outcomes.push("failed");
+          failed.add(id);
+          const item=items.find(x=>x.id===id);
+          errors.push((item?.title.slice(0,24)??id)+": "+(e instanceof Error && e.name !== "TimeoutError" ? e.message : "转入结果未确认，请刷新产品箱后再决定是否重试"));
+        }
       }
+      const summary=countApprovalOutcomes(outcomes);
+      setChecked(failed);
+      setApproveNotice(`本次新转入 ${summary.created} 件；此前已转入 ${summary.alreadyApproved} 件；${summary.failed} 件未确认。`+(errors.length?" "+errors.join("；"):""));
+      if(summary.created>0||summary.alreadyApproved>0)reload();
+    } finally {
+      closeGuardState.current.approving = false;
+      setApproving(false);
     }
-    const summary=countApprovalOutcomes(outcomes);
-    setChecked(failed);
-    setApproveNotice(`本次新转入 ${summary.created} 件；此前已转入 ${summary.alreadyApproved} 件；${summary.failed} 件未确认。`+(errors.length?" "+errors.join("；"):""));
-    closeGuardState.current.approving = false;
-    setApproving(false);
-    if(summary.created>0||summary.alreadyApproved>0)reload();
   };
   const reload = () => {
     detailCache.current.clear();
@@ -779,7 +782,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
             <button type="button" className="workbench-guard-save" onClick={() => void saveAndLeave()} disabled={leaveBusy || approving || !leaveGuard.hasPending()}>
               {leaveBusy ? "正在保存…" : "保存并继续"}
             </button>
-            <button type="button" onClick={() => finishPendingLeave(false)} disabled={leaveBusy || approving}>放弃修改</button>
+            <button type="button" onClick={() => finishPendingLeave(false)} disabled={leaveBusy || approving || !leaveGuard.hasPending()}>放弃修改</button>
             <button type="button" onClick={cancelPendingLeave} disabled={leaveBusy}>取消</button>
           </div>
         </section>
