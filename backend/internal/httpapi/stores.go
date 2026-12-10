@@ -83,9 +83,46 @@ func (a storeAPI) start(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"authorization_url": link})
 }
 
+func (a storeAPI) afterSales(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	owner, ok := a.requireOwner(w, r)
+	if !ok {
+		return
+	}
+	query := r.URL.Query()
+	limit := 0
+	if raw := query.Get("limit"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid after-sales limit")
+			return
+		}
+		limit = parsed
+	}
+	page, err := a.service.ListAfterSales(r.Context(), owner, query.Get("store_id"),
+		query.Get("site_id"), query.Get("kind"), query.Get("status"), limit, query.Get("cursor"))
+	switch {
+	case errors.Is(err, meli.ErrInvalidAfterSalesFilter):
+		writeError(w, http.StatusBadRequest, "invalid after-sales filter")
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "could not read after-sales records")
+	default:
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, page)
+	}
+}
+
 // storeAction is a reusable ownership/status gate for store-scoped operations.
 // The platform Access Token never leaves Go, including on a successful check.
 func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
+  if r.URL.Path == "/api/v1/stores/after-sales" {
+		a.afterSales(w, r)
+		return
+	}
 	if r.URL.Path == "/api/v1/stores/listing-sync-tasks" {
 		owner, ok := a.requireOwner(w, r)
 		if ok {
