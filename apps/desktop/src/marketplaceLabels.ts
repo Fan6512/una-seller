@@ -6,6 +6,13 @@ export const SITE_NAMES: Readonly<Record<string, string>> = {
   MCO: "哥伦比亚",
 };
 
+// Source-platform labels use the same regional names, with a site suffix.
+// US is an Amazon source site, not a Mercado Libre sales site.
+export function sourceSiteLabel(site: string): string {
+  if (site === "US") return "美国站";
+  return Object.hasOwn(SITE_NAMES, site) ? SITE_NAMES[site] + "站" : site;
+}
+
 export function logisticLabel(value?: string | null): string {
   if (value === "remote") return "自发货";
   if (value === "fulfillment" || value === "fulfilment") return "海外仓";
@@ -13,6 +20,6 @@ export function logisticLabel(value?: string | null): string {
 }
 
 export function marketplaceScopeLabel(site: string, logistic?: string | null): string {
-  const siteName = SITE_NAMES[site] ?? (site || "站点未确认");
+  const siteName = Object.hasOwn(SITE_NAMES, site) ? SITE_NAMES[site] : (site || "站点未确认");
   return siteName + " · " + logisticLabel(logistic);
 }

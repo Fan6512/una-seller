@@ -1435,7 +1435,7 @@ test("DS-05B actual scope outlet forwards controlled native filters, hides inact
   assert.equal(exports.DesktopToolbarScope({ children: filters, visible: false }), null);
   assert.equal(portals.length, 1);
   assert.equal(descendants(frame, n => n.type === ui.Button).length, 0, "global toolbar must not expose store management");
-  assert.equal(descendants(frame, n => n.props.className === "desktop-toolbar-actions").length, 1, "empty layout slot may remain but must not contain actions");
+  assert.equal(descendants(frame, n => n.props.className === "desktop-toolbar-actions").length, 0, "unused toolbar slot must be removed");
   assert.equal(descendants(frame, n => n.props.className === "desktop-toolbar-task").length, 1);
   const store = { nickname: "测试店", seller_id: "123", publication_mode: "standard_up" };
   assert.equal(exports.toolbarStoreLabel(store), "测试店");
@@ -1452,6 +1452,10 @@ test("DS-05B preserves real page scope handlers, hidden page boundary, non-overl
   assert.match(app, /<PublishedListingsPage[^>]+visible=\{!settings\}/);
   assert.match(app, /<OrdersPage[^>]+visible=\{!settings\}/);
   assert.doesNotMatch(app, /onManageStores=/);
+  assert.match(app, /const openStoreSettings = \(\) => requestLeave\(\(\) => \{ setSettings\(true\); setSettingsSection\("stores"\); \}\)/);
+  assert.match(app, /<PublishedListingsPage[^>]+onOpenStoreSettings=\{openStoreSettings\}/);
+  assert.match(app, /<OrdersPage[^>]+onOpenStoreSettings=\{openStoreSettings\}/);
+  assert.doesNotMatch(css, /desktop-toolbar-actions/);
   assert.doesNotMatch(read("src/DesktopToolbar.tsx"), /店铺管理/);
   assert.match(published, /<DesktopToolbarScope visible=\{visible\}>/);
   assert.match(published, /if \(allowDiscard\(\)\) \{ setStoreId\(event.target.value\); setScope\(""\); \}/);
@@ -1532,7 +1536,7 @@ test("WB-06D managed image wall uses saved revision, owner-scoped asset reads an
 test("DS-06 published listing browser uses shared scope, search and view controls", () => {
   const page = read("src/PublishedListingsPage.tsx");
   const view = read("src/PublishedListingView.tsx");
-  assert.match(page, /import \{ Select \} from "\.\/ui"/);
+  assert.match(page, /import \{ Button, Select \} from "\.\/ui"/);
   assert.match(page, /<Select className="published-scope-select" aria-label="刊登店铺"/);
   assert.match(page, /<Select className="published-scope-select" aria-label="刊登站点和物流模式"/);
   assert.match(view, /import \{ Input \} from "\.\/ui"/);

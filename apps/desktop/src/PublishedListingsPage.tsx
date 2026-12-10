@@ -5,7 +5,7 @@ import PublishedListingView, { type PublishedViewMode } from "./PublishedListing
 import { listingSyncAggregateProgress, listingSyncPercent, listingSyncTaskPercent, listingSyncCountLabel, listingSyncScopeCounts } from "./listingSyncProgress";
 import { usePublishedDraftGuard } from "./publishedDraftGuard";
 import { DesktopToolbarScope, toolbarStoreLabel } from "./DesktopToolbar";
-import { Select } from "./ui";
+import { Button, Select } from "./ui";
 import { marketplaceScopeLabel } from "./marketplaceLabels";
 import type { CopyTaskStore } from "./copyTaskStore";
 
@@ -40,9 +40,10 @@ function message(error: unknown) {
   return readableStoreError(error, "无法读取已刊登商品");
 }
 
-export default function PublishedListingsPage({ beginSync, installingUpdate, visible = true, copyTaskStore, onOpenOwnProduct }: {
+export default function PublishedListingsPage({ beginSync, installingUpdate, visible = true, copyTaskStore, onOpenOwnProduct, onOpenStoreSettings }: {
   beginSync: BeginSync; installingUpdate: boolean; visible?: boolean; copyTaskStore: CopyTaskStore;
   onOpenOwnProduct: (id:string, guard:()=>boolean)=>void;
+  onOpenStoreSettings: () => void;
 }) {
   const [stores, setStores] = useState(() => {
     const cached = cachedStores();
@@ -85,7 +86,7 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
     </div>
     {error && <p role="alert" className="published-alert">{error}</p>}
     {!stores && !error && <p role="status">正在读取店铺…</p>}
-    {stores?.length === 0 && <p className="published-empty">暂无已连接店铺。请先在店铺管理检查授权状态。</p>}
+    {stores?.length === 0 && <div className="published-empty"><p>暂无已连接店铺。请检查授权状态。</p><Button size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button></div>}
     {store && <>
       <div className="published-top-filters">
         <DesktopToolbarScope visible={visible}>
@@ -112,7 +113,7 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
         ? <ListingScope key={store.id + ":" + scopeValue} store={store.id} storeLabel={toolbarStoreLabel(store)} scope={scopeValue}
             beginSync={beginSync} installingUpdate={installingUpdate} allowDiscard={allowDiscard}
             onDirtyChange={onDirtyChange} hasUnsaved={hasUnsaved} copyTaskStore={copyTaskStore} onOpenOwnProduct={onOpenOwnProduct} />
-        : <p className="published-empty">该店铺尚无已验证的站点，请到店铺管理检查站点关联。</p>}
+        : <div className="published-empty"><p>该店铺尚无已验证的站点，请检查站点关联。</p><Button size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button></div>}
     </>}
   </div>;
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { marketplaceScopeLabel, logisticLabel } from "../src/marketplaceLabels.ts";
+import { marketplaceScopeLabel, logisticLabel, sourceSiteLabel } from "../src/marketplaceLabels.ts";
 
 test("published and order scopes use the same localized site and logistics labels", () => {
   assert.equal(marketplaceScopeLabel("MLB", "remote"), "巴西 · 自发货");
@@ -12,4 +12,14 @@ test("unknown logistics values remain visible rather than being guessed", () => 
   assert.equal(logisticLabel("future_mode"), "future_mode");
   assert.equal(marketplaceScopeLabel("MCO", "future_mode"), "哥伦比亚 · future_mode");
   assert.equal(marketplaceScopeLabel("XYZ", ""), "XYZ · —");
+  assert.equal(marketplaceScopeLabel("constructor", "remote"), "constructor · 自发货");
+});
+
+test("source site labels derive from the same regional names without inventing sales sites", () => {
+  for (const [site, name] of [["MLB","巴西"],["MLM","墨西哥"],["MLA","阿根廷"],["MLC","智利"],["MCO","哥伦比亚"]]) {
+    assert.equal(sourceSiteLabel(site), name + "站");
+    assert.equal(marketplaceScopeLabel(site,"remote"), name + " · 自发货");
+  }
+  assert.equal(sourceSiteLabel("US"), "美国站");
+  assert.equal(sourceSiteLabel("XYZ"), "XYZ");
 });

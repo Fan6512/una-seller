@@ -2,14 +2,20 @@ import { useId } from "react";
 import { Button } from "./ui";
 import { useOperationFeedback } from "./operationFeedbackContext";
 
+// An editable item keeps a heading for assistive technology without repeating
+// the visible title field. Converted items show the source title once.
+export function SourceProductHeading({title,converted}:{title:string;converted:boolean}) {
+  return <h2 className={converted ? undefined : "una-visually-hidden"}>{title}</h2>;
+}
+
 // Keep the original source snapshot read-only and collapsed by default.
 // The editable working draft is a separate copy and never writes back here.
-export default function SourceProductMaterials({title,description,points}:{
-  title:string;description:string|null;points:readonly string[];
+export default function SourceProductMaterials({title,description,points,showTitle=true}:{
+  title:string;description:string|null;points:readonly string[];showTitle?:boolean;
 }) {
   const scope=useId();
   const feedback=useOperationFeedback();
-  const hasTitle=!!title.trim();
+  const hasTitle=showTitle&&!!title.trim();
   const hasDescription=!!description?.trim();
   const hasPoints=points.some(text=>text.trim());
   if(!hasTitle&&!hasDescription&&!hasPoints)return null;

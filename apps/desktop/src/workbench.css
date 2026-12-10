@@ -607,6 +607,8 @@ button.listing-variant-preview-row:focus-visible {
 }
 
 /* DS-06A source snapshot: read only, collapsed unless the merchant asks. */
+/* The generic product-summary h2 rule also applies to the accessible heading. */
+.product-summary h2.una-visually-hidden { margin:-1px; }
 .source-product-materials { margin:12px 0; border:1px solid var(--ui-outline); border-radius:var(--ui-radius-control); }
 .source-product-materials > summary { cursor:pointer; padding:10px 12px; color:var(--ui-text); font-size:13px; font-weight:600; }
 .source-material-section { display:grid; gap:8px; padding:10px 12px 14px; border-top:1px solid var(--ui-outline); min-width:0; }

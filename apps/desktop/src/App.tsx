@@ -21,7 +21,8 @@ import ProductPricingSettingsPage from "./ProductPricingSettingsPage";
 import { useWorkbenchSplit, WorkbenchSplitter, WorkbenchViewControls } from "./workbenchSplit";
 import { workbenchGridTemplateColumns } from "./workbenchSplitLayout";
 import { effectiveWorkbenchView } from "./workbenchPresentation";
-import SourceProductMaterials from "./SourceProductMaterials";
+import SourceProductMaterials, { SourceProductHeading } from "./SourceProductMaterials";
+import { sourceSiteLabel } from "./marketplaceLabels";
 import { cachedStores, checkStoreConnection, listStores, watchStoreList } from "./stores";
 import { checkStoresOnLogin, resolveManualStoreCheck, storeHealthFromList, type StoreHealth } from "./storeLoginCheck";
 import PublishedListingsPage from "./PublishedListingsPage";
@@ -45,9 +46,8 @@ import {
 type ServiceStatus = "checking" | "online" | "offline";
 
 function siteName(platform: string, site: string) {
-  const region: Record<string, string> = { US: "美国站", MLM: "墨西哥站", MLB: "巴西站", MLA: "阿根廷站" };
   const brand = platform === "mercadolibre" ? "Mercado Libre" : platform === "amazon" ? "Amazon" : platform;
-  return brand + " · " + (region[site] ?? site);
+  return brand + " · " + sourceSiteLabel(site);
 }
 
 function CapturePill({ status }: { status: string }) {
@@ -141,7 +141,7 @@ function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyC
         <ProductGallery key={product.id + ":" + product.last_collected_at} images={distinctGalleryImages(product.images)} title={product.title} />
         <div className="product-summary">
           <p className="source-name">{siteName(product.source_platform, product.source_site)}</p>
-          {product.own_product_id && <h2>{product.title}</h2>}
+          <SourceProductHeading title={product.title} converted={Boolean(product.own_product_id)} />
           <div className="product-price">{formatMoney(product.price, product.currency)}</div>
           {product.category && <p className="date-note">采集来源分类：{product.category}（仅供参考，非美客多正式类目）</p>}
           <div className="product-status"><CapturePill status={product.collection_status} /></div>
@@ -149,7 +149,7 @@ function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyC
         </div>
       </div>
 
-      <SourceProductMaterials key={product.id} title={product.title} description={product.description} points={product.bullet_points}/>
+      <SourceProductMaterials key={product.id} title={product.title} description={product.description} points={product.bullet_points} showTitle={!product.own_product_id}/>
 
       {product.own_product_id
         ? <p className="converted-draft-hint" role="status">此商品已移入产品箱，原工作稿停止编辑。请切换到「产品箱」继续修改商品。</p>
@@ -378,6 +378,8 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     }
     action();
   };
+  // Settings overlays the current business page; do not discard its draft.
+  const openStoreSettings = () => requestLeave(() => { setSettings(true); setSettingsSection("stores"); });
   const openOwnProduct = (id:string, guard:()=>boolean) => requestLeave(() => {
     if(!guard())return;
     setSettings(false);setSection("collections");setWorkspaceTab("products");setInitialOwnProductId(id);
@@ -635,8 +637,8 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
           }} />}
         </>}
         {section === "published" ? <div hidden={settings} data-motion-view="true"><PublishedListingsPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings}
-            copyTaskStore={copyTasks} onOpenOwnProduct={openOwnProduct} /></div>
-          : section === "orders" ? <div hidden={settings} data-motion-view="true"><OrdersPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings} /></div>
+            copyTaskStore={copyTasks} onOpenOwnProduct={openOwnProduct} onOpenStoreSettings={openStoreSettings} /></div>
+          : section === "orders" ? <div hidden={settings} data-motion-view="true"><OrdersPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings} onOpenStoreSettings={openStoreSettings} /></div>
           : section === "operations" ? (!settings && <OperationsPage onNavigate={target => requestLeave(() => setSection(target))} />)
           : section === "afterSales" ? (!settings && <section className="desktop-module-preview">
               <div className="page-heading"><h1>售后管理</h1></div>
@@ -770,7 +772,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
         hidden={service !== "online" || (settings && settingsSection === "stores")}
         title="店铺连接需要检查" message={storeHealth.message}
         actionLabel="店铺管理" onAction={() => {
-          requestLeave(() => { setSettings(true); setSettingsSection("stores"); }); return true;
+          openStoreSettings(); return true;
         }} />}
     </div>
   );
