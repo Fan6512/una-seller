@@ -118,8 +118,8 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 	// A printed shipping label is a normal progress state, not an actionable todo.
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_orders
 		(store_id,site_id,logistic_type,seller_id,order_id,status,currency_id,total_amount,date_created,last_updated,updated_at,shipment_id,shipment_snapshot)
-		VALUES($1,'MLB','remote','111','903','paid','USD',10,$2,now(),now(),'shipment-903',
-			jsonb_build_object('shipment_id','shipment-903','status','ready_to_ship','substatus','printed'))`, storeA, salesTime); err != nil {
+		VALUES($1,'MLB','remote','111','9900000001','paid','USD',10,$2,now(),now(),'shipment-9900000001',
+			jsonb_build_object('shipment_id','shipment-9900000001','status','ready_to_ship','substatus','printed'))`, storeA, salesTime); err != nil {
 		t.Fatal(err)
 	}
 	overview, err := svc.OperationsOverview(ctx, ownerA, storeA, "MLB")
@@ -133,12 +133,12 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 	}
 	printedLabelInActivity, printedLabelInTodos := false, false
 	for _, row := range overview.Activity {
-		if row.Kind == "order" && row.ResourceID == "903" && row.Status == "label_printed" {
+		if row.Kind == "order" && row.ResourceID == "9900000001" && row.Status == "label_printed" {
 			printedLabelInActivity = true
 		}
 	}
 	for _, row := range overview.Todos {
-		if row.Kind == "order" && row.ResourceID == "903" {
+		if row.Kind == "order" && row.ResourceID == "9900000001" {
 			printedLabelInTodos = true
 		}
 	}
