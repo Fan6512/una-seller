@@ -122,3 +122,12 @@ export function createRunNoticeTracker(initial: Partial<RunNoticeState> = {}, no
     members:[...members].map(([id,ids])=>[id,[...ids]]),missingSince:[...missing],
   })};
 }
+
+// Cache only confirmed writes; failed persistence must be retried next poll.
+export function createRunNoticePersistence(write: (serialized: string) => boolean) {
+  let persisted: string | undefined;
+  return (state: RunNoticeState) => {
+    const serialized = JSON.stringify(state);
+    if (serialized !== persisted && write(serialized)) persisted = serialized;
+  };
+}
