@@ -14,7 +14,7 @@ import TranslatedOrderTitle, { useOrderTitleTranslations } from "./TranslatedOrd
 import { useOperationFeedback } from "./operationFeedbackContext";
 import { DesktopToolbarScope, toolbarStoreLabel } from "./DesktopToolbar";
 import { Select } from "./ui";
-import { SITE_NAMES, marketplaceScopeLabel } from "./marketplaceLabels";
+import { SITE_NAMES, logisticLabel, marketplaceScopeLabel } from "./marketplaceLabels";
 import "./orders.css";
 
 const PAGE_SIZE = 20;
