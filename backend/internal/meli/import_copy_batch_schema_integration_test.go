@@ -406,6 +406,12 @@ func TestWB06D34BSealedPartitionBlockIsAtomicAndFenced(t *testing.T) {
 
 	f.blockReleasedGroup(t, ctx, groupID, childID)
 	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batches
+ SET state='copying',updated_at=clock_timestamp() WHERE id=$1::uuid`, f.batch); err == nil {
+		t.Fatal("coordinator release after terminal partition block unexpectedly succeeded")
+	} else {
+		requireWB06SQLState(t, err, "23514")
+	}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batches
  SET sealed_merchant_partitions=$3::jsonb WHERE owner_user_id=$1::uuid AND id=$2::uuid`,
 		f.owner, f.batch, wb06PartitionJSON(t, f.merchant, "active", "")); err == nil {
 		t.Fatal("blocked merchant partition was reactivated")
@@ -426,6 +432,15 @@ func TestWB06D34BSealedPartitionBlockIsAtomicAndFenced(t *testing.T) {
  VALUES($1::uuid,$2::uuid,$3,'up','12346',1,1,$4,1,'{"version":1}'::jsonb,'released')`,
 		f.owner, f.batch, f.merchant, strings.Repeat("e", 64)); err == nil {
 		t.Fatal("blocked merchant partition accepted a new released Group")
+	} else {
+		requireWB06SQLState(t, err, "23514")
+	}
+	if _, err := f.db.Exec(ctx, `INSERT INTO app.meli_copy_batch_groups
+ (owner_user_id,batch_id,merchant_id,identity_model,identity_key,representative_ordinal,plan_revision,
+  state,reason_code,finished_at)
+ VALUES($1::uuid,$2::uuid,$3,'up','12347',1,1,'completed','',clock_timestamp())`,
+		f.owner, f.batch, f.merchant); err == nil {
+		t.Fatal("blocked merchant partition accepted a final-completed Group")
 	} else {
 		requireWB06SQLState(t, err, "23514")
 	}
@@ -468,6 +483,20 @@ func TestWB06D34BAccountCascadeAndEvidenceRetention(t *testing.T) {
 	f, ctx := newWB06D34BFixture(t)
 	groupID, childID := f.releaseGroup(t, ctx)
 	f.completeGroup(t, ctx, groupID, childID)
+
+	// A later merchant-partition block must not roll back an already completed Group.
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batches
+ SET sealed_merchant_partitions=$3::jsonb,updated_at=clock_timestamp()
+ WHERE owner_user_id=$1::uuid AND id=$2::uuid`,
+		f.owner, f.batch, wb06PartitionJSON(t, f.merchant, "blocked", "authorization_changed")); err != nil {
+		t.Fatalf("later partition block must preserve completed Group: %v", err)
+	}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batch_groups
+ SET state='needs_review' WHERE id=$1::uuid`, groupID); err == nil {
+		t.Fatal("completed Group was rolled back after partition block")
+	} else {
+		requireWB06SQLState(t, err, "23514")
+	}
 
 	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batch_group_evidence
  SET observed_at=clock_timestamp() WHERE group_id=$1::uuid`, groupID); err == nil {
