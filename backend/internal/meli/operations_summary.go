@@ -52,7 +52,7 @@ func (s *Service) OperationsSummary(ctx context.Context, owner string) (Operatio
 		FROM app.meli_store_connections WHERE owner_user_id=$1::uuid
 		ORDER BY id LIMIT 101
 	)
-	SELECT c.id::text,c.nickname,c.connected,
+	SELECT c.id::text,COALESCE(NULLIF(c.display_name,''),c.nickname,''),c.connected,
 		(SELECT count(*) FROM app.meli_orders o WHERE c.connected AND o.store_id=c.id
 		  AND o.status='paid' AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.marketplaces) m(value)
 		    WHERE m.value->>'user_id'=o.seller_id AND m.value->>'site_id'=o.site_id
