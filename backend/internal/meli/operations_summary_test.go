@@ -67,9 +67,12 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_claim_notifications
-		(store_id,owner_user_id,parent_seller_id,seller_id,site_id,claim_id,resource_type,related_id,status,stage,claim_type,reason_code,last_updated,checked_at)
-		VALUES($1,$2,'900','111','MLB','1','order','1','opened','claim','mediations','PNR1',now(),now()),
-		($1,$2,'900','111','MLB','2','order','2','closed','claim','mediations','PNR1',now(),now())`, storeA, ownerA); err != nil {
+		(store_id,owner_user_id,parent_seller_id,seller_id,site_id,claim_id,resource_type,related_id,status,stage,claim_type,reason_code,due_at,last_updated,checked_at,
+		 action_responsible,detail_due_at,claim_evidence,claim_evidence_checked_at)
+		VALUES($1,$2,'900','111','MLB','1','order','1','opened','claim','mediations','PNR1',NULL,now(),now(),
+		 'seller',now()+interval '1 day','verified',now()),
+		($1,$2,'900','111','MLB','2','order','2','closed','claim','mediations','PNR1',now()+interval '1 day',now(),now(),
+		 '',NULL,'unknown',NULL)`, storeA, ownerA); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_item_notifications
@@ -95,8 +98,11 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 		t.Fatalf("message projection list: %+v %v", messages, err)
 	}
 	claims, err := svc.ListAfterSales(ctx, ownerA, storeA, "MLB", "claim", "", 50, "")
-	if err != nil || len(claims.Items) != 2 || claims.Items[0].EvidenceCurrent || claims.Items[0].ClaimEvidence != "unknown" {
-		t.Fatalf("claim projection list: %+v %v", claims, err)
+	if err != nil || len(claims.Items) != 2 || claims.Items[0].EvidenceCurrent ||
+		claims.Items[0].ClaimEvidence != "unknown" || claims.Items[0].DueAt != nil ||
+		!claims.Items[1].EvidenceCurrent || claims.Items[1].ClaimEvidence != "verified" ||
+		claims.Items[1].DueAt == nil {
+		t.Fatalf("claim projection list or detail-only deadline: %+v %v", claims, err)
 	}
 	first, err := svc.ListAfterSales(ctx, ownerA, storeA, "MLB", "", "", 2, "")
 	if err != nil || len(first.Items) != 2 || first.NextCursor == "" {
