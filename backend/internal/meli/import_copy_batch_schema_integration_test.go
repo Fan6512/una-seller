@@ -70,7 +70,7 @@ func newWB06D34BFixture(t *testing.T) (*wb06D34BFixture, context.Context) {
 func wb06PartitionJSON(t *testing.T, merchant, state, reason string) []byte {
 	t.Helper()
 	part := map[string]any{
-		"merchant_id":        merchant,
+		"merchant_id":         merchant,
 		"ordinals":            []int{1, 2},
 		"partition_digest":    strings.Repeat("a", 64),
 		"authorization_state": state,
@@ -477,7 +477,6 @@ func TestWB06D34BAccountCascadeAndEvidenceRetention(t *testing.T) {
 	}
 }
 
-
 func TestWB06D34BBatchRequiresCoordinatorAndTaskKindMatrix(t *testing.T) {
 	_, db, owner, store := setupRefreshTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -570,7 +569,6 @@ func TestWB06D34BGroupCompletionRequiresFinalEvidence(t *testing.T) {
 		t.Fatalf("failed final-evidence transaction leaked partial state: group=%s batch=%s", groupState, batchState)
 	}
 }
-
 
 func TestWB06D34BLegacyIdentityKeyUsesNumericCBTParent(t *testing.T) {
 	f, ctx := newWB06D34BFixture(t)
