@@ -60,7 +60,7 @@ function AfterSalesRecord({ item }: { item: AfterSalesItem }) {
         </span>}
         {item.kind === "claim" && <span className="after-sales-direction-tag">{responsibilityLabel(item)}</span>}
       </div>
-      <time>{formatBeijing(item.created_at)}</time>
+      <time>{item.time_kind === "updated" ? "平台更新 " : "创建 "}{formatBeijing(item.created_at)}</time>
     </div>
     <div className="after-sales-record-scope">
       {siteLabels[item.site_id] || item.site_id} · {item.related_id ? "关联 " + item.related_id : "无关联编号"}
@@ -171,14 +171,14 @@ export default function AfterSalesPage() {
     <div className="after-sales-filters">
       <label>店铺
         <Select size="compact" aria-label="售后店铺" value={storeId}
-          onChange={(value) => setStoreId(value)}>
+          onChange={(event) => setStoreId(event.currentTarget.value)}>
           <option value="">全部店铺</option>
           {stores.map((store) => <option key={store.id} value={store.id}>{storeLabel(store)}</option>)}
         </Select>
       </label>
       <label>站点
         <Select size="compact" aria-label="售后站点" value={siteId}
-          onChange={(value) => setSiteId(value)}>
+          onChange={(event) => setSiteId(event.currentTarget.value)}>
           <option value="">全部站点</option>
           {siteOptions.map((site) => <option key={site} value={site}>{siteLabels[site] || site}</option>)}
         </Select>
