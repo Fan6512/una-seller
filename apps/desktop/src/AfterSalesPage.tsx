@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import "./afterSales.css";
 import { Select } from "./ui";
 import {
   cachedStores, listAfterSales, listStores, watchStoreList,
