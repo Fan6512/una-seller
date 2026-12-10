@@ -115,6 +115,13 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 	if other.Stores[0].CachedUnanswered != nil || other.Stores[0].OpenClaims != nil {
 		t.Fatal("no observations were displayed as zero")
 	}
+	// A printed shipping label is a normal progress state, not an actionable todo.
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_orders
+		(store_id,site_id,logistic_type,seller_id,order_id,status,currency_id,total_amount,date_created,last_updated,updated_at,shipment_id,shipment_snapshot)
+		VALUES($1,'MLB','remote','111','903','paid','USD',10,$2,now(),now(),'shipment-903',
+			jsonb_build_object('shipment_id','shipment-903','status','ready_to_ship','substatus','printed'))`, storeA, salesTime); err != nil {
+		t.Fatal(err)
+	}
 	overview, err := svc.OperationsOverview(ctx, ownerA, storeA, "MLB")
 	if err != nil {
 		t.Fatal(err)
@@ -124,6 +131,21 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 		overview.Messages.Claims.Pending != nil || overview.Messages.Claims.Uncertain != 1 {
 		t.Fatalf("scoped customer metrics: %+v", overview.Messages)
 	}
+	printedLabelInActivity, printedLabelInTodos := false, false
+	for _, row := range overview.Activity {
+		if row.Kind == "order" && row.ResourceID == "903" && row.Status == "label_printed" {
+			printedLabelInActivity = true
+		}
+	}
+	for _, row := range overview.Todos {
+		if row.Kind == "order" && row.ResourceID == "903" {
+			printedLabelInTodos = true
+		}
+	}
+	if !printedLabelInActivity || printedLabelInTodos {
+		t.Fatalf("printed label must remain visible in activity but not todos: activity=%v todos=%v", printedLabelInActivity, printedLabelInTodos)
+	}
+
 	// An opened claim alone is not evidence of new pending action.
 	if _, err := db.Exec(ctx, `UPDATE app.meli_claim_notifications SET due_at=now()+interval '1 day'
 		WHERE store_id=$1 AND claim_id='1'`, storeA); err != nil {
@@ -256,7 +278,7 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 	if _, err := svc.ConfirmExpectedOrderProfit(ctx, ownerA, storeA, ps, "901", confirmed.Revision, "9", "0", false); err == nil {
 		t.Fatal("changed billing evidence accepted old revision")
 	}
-	if len(overview.Activity) != 9 || len(overview.Todos) != 2 {
+	if len(overview.Activity) != 10 || len(overview.Todos) != 2 {
 		t.Fatalf("filtered activity/todos: %+v", overview)
 	}
 	for _, row := range overview.Todos {
