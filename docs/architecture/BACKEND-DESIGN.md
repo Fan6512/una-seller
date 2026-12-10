@@ -3,6 +3,7 @@
 > 2026-11-18 · 设计基线 · 面向现有 `backend/` 与 M0→M3 路线
 > 关联：[Foundation](FOUNDATION.md) · [Delivery](DELIVERY.md) · [Domain](DOMAIN_AND_EXECUTION.md) · [ERP-MVP](ERP-MVP.md) · [M0 部署](DEPLOYMENT_M0.md) · [ADR-0006 身份边界](../decisions/0006-auth-identity-boundary.md) · [云端 Go API 部署](CLOUD_GO_API_DEPLOY.md)
 > 本文是目标结构与落地顺序，**不是已完成功能清单**。
+> 2026-12-10 组织边界更新：以 [模块架构 V2](MODULE-ARCHITECTURE-V2.md) 为准；下方旧目录为历史设计参考，ERP Core 不按每个功能强制拆包，既有安全及业务契约继续有效。
 > 修订：2026-11-18（PR #22）；代码对照基线为 `main` 的 `6b42689`，现场状态以 PR #18、#19 的执行报告及用户反馈为据；规划不等于交付。
 
 ## 代码现状（先读）
@@ -17,7 +18,7 @@
 
 ## 0. 结论
 
-保持**一个 Go 二进制 + 一个 PostgreSQL + 现有 Nginx**；身份使用托管 Supabase Auth，不新增自建认证服务。内部按业务域分包，每个业务模块按需保留三层：
+保持**一个 Go 二进制 + 一个 PostgreSQL + 现有 Nginx**；身份使用托管 Supabase Auth，不新增自建认证服务。核心 ERP 集成、独立扩展按实际边界组织；以下职责按需区分，不要求每个模块机械建立三层或新增接口：
 
 ```
 HTTP 层（路由/中间件/DTO/错误映射）

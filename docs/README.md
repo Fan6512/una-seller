@@ -14,6 +14,8 @@
 
 ## 现行架构规范
 
+- **[模块架构 V2：核心 ERP、独立扩展与共享基础设施](architecture/MODULE-ARCHITECTURE-V2.md)**：现行组织边界及渐进优化约束，不作为实现状态证明。
+
 1. [Foundation：产品与技术原则](architecture/FOUNDATION.md)
 2. [Delivery：分阶段开发路线](architecture/DELIVERY.md)
 3. [Domain：数据模型与写入契约](architecture/DOMAIN_AND_EXECUTION.md)
