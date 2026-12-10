@@ -320,13 +320,19 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
         setLeaveDialogOpen(true);
         return;
       }
-      pendingLeaveAction.current = () => { void currentWindow.destroy(); };
+      pendingLeaveAction.current = () => {
+        void currentWindow.destroy().catch(error => {
+          console.error("Desktop window destruction failed", error);
+          setLeaveError("关闭窗口失败，请取消后重试关闭。");
+          setLeaveDialogOpen(true);
+        });
+      };
       setLeaveError("");
       setLeaveDialogOpen(true);
     }).then(stop => {
       if (active) unlisten = stop;
       else stop();
-    }).catch(() => {});
+    }).catch(error => { console.error("Desktop close listener registration failed", error); });
     return () => {
       active = false;
       unlisten?.();
