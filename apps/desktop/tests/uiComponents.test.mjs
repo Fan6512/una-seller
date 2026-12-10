@@ -1462,7 +1462,7 @@ test("custom store names propagate to operations, listing tasks and publication 
   assert.match(monitor, /\[feedback,accountId,taskStore,copyTaskStore,storeNames\]/);
   assert.match(ownProducts, /target\.store_name/);
   const orders = read("src/OrdersPage.tsx");
-  assert.match(orders, /className="orders-subline" title=\{storeDisplayName/);
+  assert.match(orders, /className="orders-subline" title=\{\(\s*storeDisplayName/);
   assert.match(orders, /Array\.from\(storeDisplayName[\s\S]*?\.slice\(0, 12\)/);
   const stores = read("src/StoresPage.tsx");
   assert.match(stores, /una-visually-hidden/);
