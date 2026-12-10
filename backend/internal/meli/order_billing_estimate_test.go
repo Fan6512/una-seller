@@ -156,23 +156,21 @@ func TestBillingEstimateProfitSourceAndMissingCost(t *testing.T) {
 	if out.Profit == nil || out.NetSource != ExpectedNetSellerCenter || out.Profit.Kind != "expected" || out.Profit.ProfitCNY != "67.40" {
 		t.Fatalf("confirmed precedence and explicit cost: %+v", out)
 	}
-	// The legacy FIN-02B record is surfaced as archived history only. It never
-	// supplies the current FIN-02A net or profit by itself.
+	// Manual confirmation remains available in the scoped single-order USD
+	// fallback even when the Billing snapshot is unavailable.
 	fallback := i
 	fallback.eligible = false
 	fallback.manualConfirmEligible = true
 	fallback.confirmation = nil
 	fallback.estimate = nil
 	fallback.attempt = nil
-	fallback.legacyConfirmation = true
 	out = fallback.result()
-	if !out.CanConfirm || !out.HasLegacyConfirmation || out.NetUSD != nil || out.Profit != nil {
-		t.Fatalf("legacy record was inferred as current expected net: %+v", out)
+	if !out.CanConfirm || out.NetUSD != nil || out.Profit != nil {
+		t.Fatalf("manual fallback should not infer a net before owner confirmation: %+v", out)
 	}
 	fallback.confirmation = i.confirmation
 	out = fallback.result()
-	if !out.HasLegacyConfirmation || out.NetUSD == nil || *out.NetUSD != "14.00" ||
-		out.Profit == nil || out.Profit.ProfitCNY != "67.40" {
+	if out.NetUSD == nil || *out.NetUSD != "14.00" || out.Profit == nil || out.Profit.ProfitCNY != "67.40" {
 		t.Fatalf("manual confirmation did not work without billing snapshot: %+v", out)
 	}
 }
