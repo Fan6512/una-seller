@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -77,5 +78,25 @@ func TestAfterSalesRejectsInvalidFiltersBeforeDatabaseAccess(t *testing.T) {
 				t.Fatalf("error=%v, want ErrInvalidAfterSalesFilter", err)
 			}
 		})
+	}
+}
+
+func TestAfterSalesPaginationPreservesSameResourceAcrossChildSellersPostgres(t *testing.T) {
+	c := newNotificationCase(t, http.NotFound)
+	ctx := t.Context()
+	if _, err := c.db.Exec(ctx, `INSERT INTO app.meli_customer_notifications
+		(store_id,owner_user_id,parent_seller_id,seller_id,site_id,topic,resource_id,status,created_at,checked_at)
+		VALUES($1,$2,$3,'987654','MLB','marketplace_questions','123','UNANSWERED',now(),now()),
+		      ($1,$2,$3,'987655','MLB','marketplace_questions','123','UNANSWERED',now(),now())`,
+		c.store, c.owner, c.parent); err != nil {
+		t.Fatal(err)
+	}
+	first, err := c.service.ListAfterSales(ctx, c.owner, c.store, "MLB", "question", "", 1, "")
+	if err != nil || len(first.Items) != 1 || first.Items[0].SellerID != "987655" || first.NextCursor == "" {
+		t.Fatalf("first seller page: %+v %v", first, err)
+	}
+	second, err := c.service.ListAfterSales(ctx, c.owner, c.store, "MLB", "question", "", 1, first.NextCursor)
+	if err != nil || len(second.Items) != 1 || second.Items[0].SellerID != "987654" || second.Items[0].ResourceID != first.Items[0].ResourceID || second.NextCursor != "" {
+		t.Fatalf("second seller page: %+v %v", second, err)
 	}
 }
