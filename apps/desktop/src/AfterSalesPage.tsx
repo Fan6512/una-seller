@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import "./afterSales.css";
 import { Select } from "./ui";
 import {
@@ -97,6 +97,7 @@ export default function AfterSalesPage() {
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
+  const loadMoreController = useRef<AbortController | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -121,7 +122,10 @@ export default function AfterSalesPage() {
 
   useEffect(() => {
     const controller = new AbortController();
+    loadMoreController.current?.abort();
+    loadMoreController.current = null;
     setLoading(true);
+    setLoadingMore(false);
     setError("");
     setItems([]);
     setNextCursor("");
@@ -135,22 +139,25 @@ export default function AfterSalesPage() {
         if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "无法读取售后记录");
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
+    return () => { controller.abort(); loadMoreController.current?.abort(); };
   }, [storeId, siteId, kind]);
 
   async function loadMore() {
     if (!nextCursor || loadingMore) return;
     const controller = new AbortController();
+    loadMoreController.current?.abort();
+    loadMoreController.current = controller;
     setLoadingMore(true);
     setError("");
     try {
       const page = await listAfterSales({ storeId, siteId, kind, limit: 50, cursor: nextCursor }, controller.signal);
+      if (controller.signal.aborted) return;
       setItems((current) => [...current, ...page.items]);
       setNextCursor(page.next_cursor ?? "");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "无法读取更多售后记录");
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "无法读取更多售后记录");
     } finally {
-      setLoadingMore(false);
+      if (!controller.signal.aborted) setLoadingMore(false);
     }
   }
 
