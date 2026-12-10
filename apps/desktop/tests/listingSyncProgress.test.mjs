@@ -122,7 +122,7 @@ test("empty task groups never invent an aggregate percentage", () => {
   assert.equal(progress.processing, false);
 });
 
-import { createBackgroundTaskStore, createRunNoticeTracker } from "../src/backgroundTaskStore.ts";
+import { createBackgroundTaskStore, createRunNoticePersistence, createRunNoticeTracker } from "../src/backgroundTaskStore.ts";
 test("task store is session-local, stable and stale-aware",()=>{
   const a=createBackgroundTaskStore(), b=createBackgroundTaskStore();
   let n=0;const stop=a.subscribe(()=>n++);
@@ -237,4 +237,24 @@ test("terminal history bounded in memory, missing active remains tracked and rec
   tracker.reconcile([incomplete]);assert.deepEqual(tracker.incompleteIds(),["r"]);
   assert.deepEqual(tracker.reconcile([{...incomplete,members:["a","b"]}]),[]);
   assert.deepEqual(tracker.incompleteIds(),[]);
+});
+
+test("100 unchanged polls persist notice evidence once, changed evidence persists again", () => {
+  const writes=[];
+  const persist=createRunNoticePersistence(value=>{writes.push(value);return true;});
+  const tracker=createRunNoticeTracker();
+  for(let i=0;i<100;i++) persist(tracker.keys());
+  assert.equal(writes.length,1);
+  const changed={...tracker.keys(),terminal:["finished"]};
+  persist(changed);persist(changed);
+  assert.equal(writes.length,2);
+  assert.deepEqual(JSON.parse(writes[1]),changed);
+});
+
+test("failed notice persistence retries the same state without advancing the confirmed key", () => {
+  let attempts=0;
+  const persist=createRunNoticePersistence(()=>++attempts>1);
+  const state=createRunNoticeTracker().keys();
+  persist(state);persist(state);persist(state);
+  assert.equal(attempts,2);
 });
