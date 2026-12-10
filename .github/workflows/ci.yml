@@ -24,6 +24,7 @@ jobs:
       extension: ${{ steps.scope.outputs.extension }}
       persistence: ${{ steps.scope.outputs.persistence }}
       wb06d33: ${{ steps.scope.outputs.wb06d33 }}
+      wb06d34b: ${{ steps.scope.outputs.wb06d34b }}
     steps:
       - name: Check out repository (shallow)
         uses: actions/checkout@v7
@@ -39,7 +40,7 @@ jobs:
           set -euo pipefail
           if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || ! git fetch --no-tags --depth=1 origin "$BASE_SHA" || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
             echo 'Missing compare base: run all checks'
-            printf 'backend=true\ndesktop=true\nextension=true\npersistence=true\nwb06d33=true\n' >> "$GITHUB_OUTPUT"
+            printf 'backend=true\ndesktop=true\nextension=true\npersistence=true\nwb06d33=true\nwb06d34b=true\n' >> "$GITHUB_OUTPUT"
           else
             changed_files="$(git diff --name-only "$BASE_SHA" HEAD)"
             printf '%s\n' "$changed_files" | bash scripts/ci/changed-scopes.sh >> "$GITHUB_OUTPUT"
@@ -47,6 +48,11 @@ jobs:
               echo 'wb06d33=true' >> "$GITHUB_OUTPUT"
             else
               echo 'wb06d33=false' >> "$GITHUB_OUTPUT"
+            fi
+            if grep -Eq '^backend/(migrations/0043_wb06_batch_schema\.sql|migrations/migrations\.go|internal/meli/import_copy_batch_schema_integration_test\.go)$|^\.github/workflows/ci\.yml$' <<< "$changed_files"; then
+              echo 'wb06d34b=true' >> "$GITHUB_OUTPUT"
+            else
+              echo 'wb06d34b=false' >> "$GITHUB_OUTPUT"
             fi
           fi
           cat "$GITHUB_OUTPUT"
@@ -115,6 +121,21 @@ jobs:
           WB06D33_FULL_MATRIX: '1'
           WB06D33_REQUIRE_PG: '1'
         run: go test -v -p 1 -count=1 -run '^TestWB06D33Evidence' ./internal/meli
+
+      - name: Capture WB-06D3.4B PostgreSQL schema and lock evidence
+        if: needs.changes.outputs.wb06d34b == 'true'
+        run: |
+          set -euo pipefail
+          : "${TEST_DATABASE_URL:?PG17 test database is required}"
+          report="$RUNNER_TEMP/wb06d34b-pg17.log"
+          go test -v -p 1 -count=1 -run '^TestWB06D34B' ./internal/meli | tee "$report"
+          expected="$(grep -c '^func TestWB06D34B' internal/meli/import_copy_batch_schema_integration_test.go)"
+          passed="$(grep -c '^--- PASS: TestWB06D34B' "$report" || true)"
+          if [[ "$expected" -eq 0 || "$passed" -ne "$expected" ]] || grep -Eq '^[[:space:]]*--- SKIP:' "$report"; then
+            echo "Incomplete D3.4B evidence: expected=$expected passed=$passed"
+            exit 1
+          fi
+          echo "D3.4B top-level cases: $passed/$expected PASS; no skipped cases"
 
       - name: Verify migration serialization and lock release
         run: go test -v -count=1 -run '^TestMigrationApplySerializesAndReleasesLock$' ./migrations
