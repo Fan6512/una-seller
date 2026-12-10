@@ -24,6 +24,28 @@ export type StoreConnection = {
   publication_evidence?: PublicationEvidence | null;
 };
 
+export type AfterSalesKind = "question" | "message" | "claim";
+export type AfterSalesItem = {
+  kind: AfterSalesKind;
+  store_id: string;
+  site_id: string;
+  resource_id: string;
+  related_id: string;
+  status: string;
+  body: string;
+  translated_body: string;
+  answer: string;
+  direction: string;
+  created_at: string;
+  checked_at: string;
+  due_at?: string | null;
+  seller_mandatory: boolean;
+  action_responsible: string;
+  claim_evidence: string;
+  evidence_current: boolean;
+};
+export type AfterSalesPage = { items: AfterSalesItem[]; next_cursor?: string };
+
 export type PublicationEvidence = {
   publication_mode: "fully_managed" | "standard_up" | "legacy_candidate" | "undetermined";
   mode_evidence_level: "c0_read_only_not_publish_approved";
@@ -289,6 +311,28 @@ export function watchStoreList(listener: (items: StoreConnection[]) => void) {
   const { storeListeners } = storeSession(lifetime);
   storeListeners.add(listener);
   return () => { storeListeners.delete(listener); };
+}
+
+export async function listAfterSales(options: {
+  storeId?: string;
+  siteId?: string;
+  kind?: AfterSalesKind;
+  status?: string;
+  cursor?: string;
+  limit?: number;
+}, signal: AbortSignal): Promise<AfterSalesPage> {
+  const query = new URLSearchParams();
+  if (options.storeId) query.set("store_id", options.storeId);
+  if (options.siteId) query.set("site_id", options.siteId);
+  if (options.kind) query.set("kind", options.kind);
+  if (options.status) query.set("status", options.status);
+  if (options.cursor) query.set("cursor", options.cursor);
+  if (options.limit) query.set("limit", String(options.limit));
+  return storeRequest<AfterSalesPage>(
+    "/api/v1/stores/after-sales?" + query.toString(),
+    "GET",
+    signal,
+  );
 }
 
 export function listStores(fresh = false): Promise<StoreConnection[]> {
