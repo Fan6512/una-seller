@@ -149,11 +149,11 @@ WITH events AS (
     SELECT 'claim'::text, owner_user_id, store_id::text, site_id,
            claim_id, COALESCE(related_id,''), COALESCE(status,''), COALESCE(stage,''), COALESCE(claim_type,''), COALESCE(reason_code,''),
            ''::text, ''::text, ''::text, ''::text,
-           COALESCE(last_updated,checked_at), checked_at, 'updated'::text, due_at,
+           COALESCE(last_updated,checked_at), checked_at, 'updated'::text, "+claimDueSQL+",
            COALESCE(seller_mandatory,false), COALESCE(action_responsible,''),
            COALESCE(claim_evidence,'unknown'),
            claim_evidence_checked_at IS NOT NULL AND claim_evidence_checked_at=checked_at
-    FROM app.meli_claim_notifications
+    FROM app.meli_claim_notifications n
 )
 SELECT kind,store_id,site_id,resource_id,related_id,status,stage,claim_type,reason_code,body,translated_body,answer,direction,
        created_at,checked_at,time_kind,due_at,seller_mandatory,action_responsible,claim_evidence,evidence_current
