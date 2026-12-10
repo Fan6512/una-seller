@@ -683,8 +683,9 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='copy group evidence digest is immutable';
     END IF;
     IF OLD.planning_identity_evidence IS NOT NULL
-       AND NEW.planning_identity_evidence IS DISTINCT FROM OLD.planning_identity_evidence
-       AND NOT (NEW.state='completed' AND NEW.planning_identity_evidence IS NULL) THEN
+       AND (NEW.planning_identity_evidence IS DISTINCT FROM OLD.planning_identity_evidence
+            OR NEW.planning_evidence_version IS DISTINCT FROM OLD.planning_evidence_version)
+       AND NOT (NEW.state='completed' AND NEW.planning_identity_evidence IS NULL AND NEW.planning_evidence_version IS NULL) THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='planning identity evidence is immutable except atomic final transfer';
     END IF;
     IF OLD.state<>'released' AND NEW.state IS DISTINCT FROM OLD.state THEN
@@ -742,6 +743,7 @@ BEGIN
 
     IF TG_OP='UPDATE' THEN
         IF NEW.task_kind IS DISTINCT FROM OLD.task_kind
+           OR (OLD.task_kind<>'single_copy' AND (NEW.id IS DISTINCT FROM OLD.id OR NEW.owner_user_id IS DISTINCT FROM OLD.owner_user_id))
            OR NEW.batch_id IS DISTINCT FROM OLD.batch_id
            OR NEW.batch_group_id IS DISTINCT FROM OLD.batch_group_id
            OR NEW.request_id IS DISTINCT FROM OLD.request_id THEN
@@ -753,7 +755,7 @@ BEGIN
         IF NEW.provider_get_attempts_reserved > OLD.provider_get_attempts_reserved
            AND (NEW.provider_get_attempts_reserved <> OLD.provider_get_attempts_reserved + 1
                 OR NEW.state<>'running' OR NEW.identity_recovery_state IS DISTINCT FROM 'pending'
-                OR NEW.settlement_reason IS NOT NULL OR NEW.lease_until <= clock_timestamp()) THEN
+                OR NEW.settlement_reason IS NOT NULL OR NEW.lease_until IS NULL OR NEW.lease_until <= clock_timestamp()) THEN
             RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='child GET reservation requires one exact increment and a durable pending marker';
         END IF;
         IF OLD.settlement_reason IS NOT NULL AND NEW.settlement_reason IS DISTINCT FROM OLD.settlement_reason
@@ -1110,60 +1112,95 @@ RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, app
 AS $$
-DECLARE
-    v_owner uuid;
-    v_batch uuid;
-    v_group uuid;
 BEGIN
+    -- All lifecycle-changing writes still use Batch -> Group -> Task locks.
+    -- Skip unchanged matrix inputs, including GET/lease/checkpoint counters
+    -- and completed product_id SET NULL. Row CHECKs and BEFORE guards still run.
+    -- Immutable associations mean UPDATE only needs one final-row validation,
+    -- except a Selection's initial group assignment (old group was NULL).
+    IF TG_OP='UPDATE' THEN
+        CASE TG_TABLE_NAME
+        WHEN 'meli_copy_batches' THEN
+            IF NEW.state IS NOT DISTINCT FROM OLD.state
+               AND NEW.cancelled_at IS NOT DISTINCT FROM OLD.cancelled_at
+               AND NEW.sealed_merchant_partitions IS NOT DISTINCT FROM OLD.sealed_merchant_partitions THEN
+                RETURN NULL;
+            END IF;
+        WHEN 'meli_copy_batch_groups' THEN
+            IF NEW.state IS NOT DISTINCT FROM OLD.state
+               AND NEW.evidence_digest IS NOT DISTINCT FROM OLD.evidence_digest
+               AND NEW.planning_identity_evidence IS NOT DISTINCT FROM OLD.planning_identity_evidence THEN
+                RETURN NULL;
+            END IF;
+        WHEN 'meli_copy_batch_selections' THEN
+            IF NEW.state IS NOT DISTINCT FROM OLD.state
+               AND NEW.group_id IS NOT DISTINCT FROM OLD.group_id
+               AND NEW.merchant_id IS NOT DISTINCT FROM OLD.merchant_id
+               AND NEW.identity_model IS NOT DISTINCT FROM OLD.identity_model
+               AND NEW.identity_key IS NOT DISTINCT FROM OLD.identity_key THEN
+                RETURN NULL;
+            END IF;
+        WHEN 'meli_copy_tasks' THEN
+            IF NEW.task_kind='single_copy'
+               OR NEW.state IS NOT DISTINCT FROM OLD.state
+               OR (NEW.state IN ('queued','running','retry_wait')
+                   AND OLD.state IN ('queued','running','retry_wait')) THEN
+                RETURN NULL;
+            END IF;
+        ELSE
+            -- Final evidence cannot be updated (BEFORE guard).
+            NULL;
+        END CASE;
+    END IF;
+
     IF TG_TABLE_NAME='meli_copy_batches' THEN
-        IF TG_OP<>'INSERT' THEN
+        IF TG_OP='DELETE' THEN
             PERFORM app.meli_copy_batch_assert(OLD.owner_user_id, OLD.id);
-        END IF;
-        IF TG_OP<>'DELETE' THEN
+        ELSE
             PERFORM app.meli_copy_batch_assert(NEW.owner_user_id, NEW.id);
         END IF;
     ELSIF TG_TABLE_NAME='meli_copy_batch_groups' THEN
-        IF TG_OP<>'INSERT' THEN
+        IF TG_OP='DELETE' THEN
             PERFORM app.meli_copy_batch_group_assert(OLD.owner_user_id, OLD.batch_id, OLD.id);
             PERFORM app.meli_copy_batch_assert(OLD.owner_user_id, OLD.batch_id);
-        END IF;
-        IF TG_OP<>'DELETE' THEN
+        ELSE
             PERFORM app.meli_copy_batch_group_assert(NEW.owner_user_id, NEW.batch_id, NEW.id);
             PERFORM app.meli_copy_batch_assert(NEW.owner_user_id, NEW.batch_id);
         END IF;
     ELSIF TG_TABLE_NAME='meli_copy_batch_selections' THEN
-        IF TG_OP<>'INSERT' THEN
+        IF TG_OP='DELETE' THEN
             IF OLD.group_id IS NOT NULL THEN
                 PERFORM app.meli_copy_batch_group_assert(OLD.owner_user_id, OLD.batch_id, OLD.group_id);
             END IF;
             PERFORM app.meli_copy_batch_assert(OLD.owner_user_id, OLD.batch_id);
-        END IF;
-        IF TG_OP<>'DELETE' THEN
+        ELSE
             IF NEW.group_id IS NOT NULL THEN
                 PERFORM app.meli_copy_batch_group_assert(NEW.owner_user_id, NEW.batch_id, NEW.group_id);
             END IF;
             PERFORM app.meli_copy_batch_assert(NEW.owner_user_id, NEW.batch_id);
         END IF;
     ELSIF TG_TABLE_NAME='meli_copy_batch_group_evidence' THEN
-        IF TG_OP<>'INSERT' THEN
+        IF TG_OP='DELETE' THEN
             PERFORM app.meli_copy_batch_group_assert(OLD.owner_user_id, OLD.batch_id, OLD.group_id);
             PERFORM app.meli_copy_batch_assert(OLD.owner_user_id, OLD.batch_id);
-        END IF;
-        IF TG_OP<>'DELETE' THEN
+        ELSE
             PERFORM app.meli_copy_batch_group_assert(NEW.owner_user_id, NEW.batch_id, NEW.group_id);
             PERFORM app.meli_copy_batch_assert(NEW.owner_user_id, NEW.batch_id);
         END IF;
     ELSIF TG_TABLE_NAME='meli_copy_tasks' THEN
-        IF TG_OP<>'INSERT' AND OLD.task_kind IN ('batch_resolve','batch_group_copy') THEN
-            PERFORM app.meli_copy_batch_assert(OLD.owner_user_id, OLD.batch_id);
-            IF OLD.task_kind='batch_group_copy' THEN
-                PERFORM app.meli_copy_batch_group_assert(OLD.owner_user_id, OLD.batch_id, OLD.batch_group_id);
+        IF TG_OP='DELETE' THEN
+            IF OLD.task_kind IN ('batch_resolve','batch_group_copy') THEN
+                PERFORM app.meli_copy_batch_assert(OLD.owner_user_id, OLD.batch_id);
+                IF OLD.task_kind='batch_group_copy' THEN
+                    PERFORM app.meli_copy_batch_group_assert(OLD.owner_user_id, OLD.batch_id, OLD.batch_group_id);
+                END IF;
             END IF;
-        END IF;
-        IF TG_OP<>'DELETE' AND NEW.task_kind IN ('batch_resolve','batch_group_copy') THEN
-            PERFORM app.meli_copy_batch_assert(NEW.owner_user_id, NEW.batch_id);
-            IF NEW.task_kind='batch_group_copy' THEN
-                PERFORM app.meli_copy_batch_group_assert(NEW.owner_user_id, NEW.batch_id, NEW.batch_group_id);
+        ELSE
+            IF NEW.task_kind IN ('batch_resolve','batch_group_copy') THEN
+                PERFORM app.meli_copy_batch_assert(NEW.owner_user_id, NEW.batch_id);
+                IF NEW.task_kind='batch_group_copy' THEN
+                    PERFORM app.meli_copy_batch_group_assert(NEW.owner_user_id, NEW.batch_id, NEW.batch_group_id);
+                END IF;
             END IF;
         END IF;
     END IF;
