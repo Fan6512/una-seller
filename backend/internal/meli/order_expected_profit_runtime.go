@@ -48,10 +48,15 @@ const expectedProfitEstimateEligible = `COALESCE(o.status='paid' AND o.site_id I
 		AND other.pack_id=o.pack_id)=1
 	AND (SELECT count(*) FROM app.meli_orders other WHERE other.store_id=o.store_id
 		AND other.shipment_id=o.shipment_id)=1,false)`
-const expectedProfitFields = `o.date_created,` + expectedProfitEligible + `,` + expectedProfitEstimateEligible + `,` +
-	expectedProfitEvidence + `,` + expectedProfitRevision + `,
-	o.expected_profit_confirmation,o.expected_profit_billing_estimate,o.expected_profit_billing_attempt,trim_scale(o.packing_cost_cny)::text,trim_scale(p.cost_cny)::text,
-	f.locked_rate::text,f.source,f.observation_day::text`
+
+// Keep the original billing-snapshot path, but restore manual Seller Center
+// expected-net confirmation for the former FIN-02B single-order USD scope.
+// Local Pack/Shipment uniqueness is a scope guard, not official membership proof.
+const expectedProfitManualConfirmEligible = `COALESCE(` + expectedProfitEligible + ` OR (` + expectedProfitEstimateEligible + ` AND o.currency_id='USD'),false)`
+const expectedProfitFields = `o.date_created,` + expectedProfitEligible + `,` + expectedProfitManualConfirmEligible + `,` +
+	expectedProfitEstimateEligible + `,` + expectedProfitEvidence + `,` + expectedProfitRevision + `,
+	o.expected_profit_confirmation,o.expected_profit_billing_estimate,o.expected_profit_billing_attempt,
+	trim_scale(o.packing_cost_cny)::text,trim_scale(p.cost_cny)::text,f.locked_rate::text,f.source,f.observation_day::text`
 const expectedProfitJoins = `LEFT JOIN app.meli_order_purchases p ON
 	(p.store_id,p.site_id,p.logistic_type,p.seller_id,p.order_id)=
 	(o.store_id,o.site_id,o.logistic_type,o.seller_id,o.order_id)
@@ -105,24 +110,25 @@ type OrderExpectedProfit struct {
 }
 
 type expectedProfitInput struct {
-	created                         time.Time
-	eligible, estimateEligible      bool
-	evidence, revision              string
-	confirmation, estimate, attempt []byte
-	packing, purchase, rate, source sql.NullString
-	observation                     sql.NullString
+	created                                           time.Time
+	eligible, manualConfirmEligible, estimateEligible bool
+	evidence, revision                                string
+	confirmation, estimate, attempt                   []byte
+	packing, purchase, rate, source                   sql.NullString
+	observation                                       sql.NullString
 }
 
 func (i *expectedProfitInput) scanArgs() []any {
-	return []any{&i.created, &i.eligible, &i.estimateEligible, &i.evidence, &i.revision, &i.confirmation,
-		&i.estimate, &i.attempt, &i.packing, &i.purchase, &i.rate, &i.source, &i.observation}
+	return []any{&i.created, &i.eligible, &i.manualConfirmEligible, &i.estimateEligible, &i.evidence, &i.revision,
+		&i.confirmation, &i.estimate, &i.attempt, &i.packing, &i.purchase, &i.rate, &i.source, &i.observation}
 }
 
 func (i expectedProfitInput) result() OrderExpectedProfit {
 	day, _, _ := salesDay(i.created)
-	out := OrderExpectedProfit{Day: day, Revision: i.revision, CanConfirm: i.eligible,
-		HasConfirmation: len(i.confirmation) > 0, CanSetPackingCost: i.eligible || i.estimateEligible,
-		CanSetExtraCost: i.eligible || i.estimateEligible, Reason: "net_unconfirmed"}
+	out := OrderExpectedProfit{Day: day, Revision: i.revision, CanConfirm: i.manualConfirmEligible,
+		HasConfirmation:   len(i.confirmation) > 0,
+		CanSetPackingCost: i.eligible || i.estimateEligible,
+		CanSetExtraCost:   i.eligible || i.estimateEligible, Reason: "net_unconfirmed"}
 	if i.packing.Valid && purchaseCostPattern.MatchString(i.packing.String) {
 		out.PackingCostCNY, out.ExtraCNY = &i.packing.String, &i.packing.String
 	}
@@ -141,7 +147,7 @@ func (i expectedProfitInput) result() OrderExpectedProfit {
 	}
 	var c expectedProfitConfirmation
 	var e storedBillingEstimate
-	if i.eligible && len(i.confirmation) > 0 {
+	if i.manualConfirmEligible && len(i.confirmation) > 0 {
 		if json.Unmarshal(i.confirmation, &c) == nil {
 			packing := c.PackingCostCNY
 			if packing == "" {
@@ -254,7 +260,7 @@ func (s *Service) ConfirmExpectedOrderProfit(ctx context.Context, owner, store s
 		'observed_at',to_jsonb(clock_timestamp()),'evidence',`+expectedProfitEvidence+`) END,
 		packing_cost_cny=CASE WHEN $9::boolean THEN o.packing_cost_cny ELSE NULLIF($8,'')::numeric END
 	FROM authorized c WHERE o.store_id=c.id AND `+expectedProfitScope+`
-	AND `+expectedProfitRevision+`=$6 AND ($9::boolean OR `+expectedProfitEligible+`)
+	AND `+expectedProfitRevision+`=$6 AND ($9::boolean OR `+expectedProfitManualConfirmEligible+`)
 	RETURNING o.order_id`, store, owner, scope.Site, scope.Logistic, orderID, revision, netUSD, packingCostCNY, clear, ExpectedNetSellerCenter).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OrderExpectedProfit{}, ErrOrderAuthorizationChanged

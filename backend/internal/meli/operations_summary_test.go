@@ -323,6 +323,37 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 	if foreign.Messages.ScopeCount != 0 || foreign.Messages.Questions.Pending != nil || foreign.Messages.Messages.Pending != nil || foreign.Messages.Claims.Pending != nil {
 		t.Fatalf("foreign customer metrics leaked: %+v", foreign.Messages)
 	}
+	// FIN-02A retains a manual Seller Center expected-net fallback when the
+	// Billing snapshot is unavailable, limited to the former single-order
+	// MLB/MLM remote USD scope.
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_orders
+		(store_id,site_id,logistic_type,seller_id,order_id,pack_id,shipment_id,status,currency_id,total_amount,
+		 date_created,last_updated,packing_cost_cny)
+		VALUES
+		($1,'MLB','remote','111','903','pack-903','shipment-903','paid','USD',10,$2,now(),2),
+		($1,'MLB','remote','111','904','pack-904','shipment-904','paid','BRL',10,$2,now(),2)`, storeA, salesTime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_order_purchases
+		(store_id,site_id,logistic_type,seller_id,order_id,purchase_order_id,cost_cny)
+		VALUES($1,'MLB','remote','111','903','12345679',10)`, storeA); err != nil {
+		t.Fatal(err)
+	}
+	fallback, err := svc.GetExpectedOrderProfit(ctx, ownerA, storeA, ps, "903")
+	if err != nil || !fallback.CanConfirm || fallback.NetUSD != nil || fallback.Profit != nil {
+		t.Fatalf("manual fallback eligibility: %+v %v", fallback, err)
+	}
+	fallback, err = svc.ConfirmExpectedOrderProfit(ctx, ownerA, storeA, ps, "903", fallback.Revision, "8.00", "2", false)
+	if err != nil || fallback.NetUSD == nil || *fallback.NetUSD != "8.00" ||
+		fallback.NetSource != ExpectedNetSellerCenter || fallback.Profit == nil ||
+		fallback.Profit.ProfitCNY != "40.80" {
+		t.Fatalf("manual net fallback without Billing snapshot: %+v %v", fallback, err)
+	}
+	nonUSD, err := svc.GetExpectedOrderProfit(ctx, ownerA, storeA, ps, "904")
+	if err != nil || nonUSD.CanConfirm || !nonUSD.CanSetPackingCost {
+		t.Fatalf("manual net fallback must remain USD-only: %+v %v", nonUSD, err)
+	}
+
 	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET status='disconnected' WHERE id=$1`, storeA); err != nil {
 		t.Fatal(err)
 	}

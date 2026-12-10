@@ -147,7 +147,7 @@ func TestBillingEstimateProfitSourceAndMissingCost(t *testing.T) {
 	if out := i.result(); out.NetUSD != nil || out.Profit != nil {
 		t.Fatal("ineligible order used estimate")
 	}
-	i.estimateEligible, i.eligible = true, true
+	i.estimateEligible, i.eligible, i.manualConfirmEligible = true, true, true
 	i.confirmation, err = json.Marshal(expectedProfitConfirmation{NetUSD: "14.00", ExtraCNY: "0", Source: ExpectedNetSellerCenter, ObservedAt: now, Evidence: "current"})
 	if err != nil {
 		t.Fatal(err)
@@ -155,6 +155,23 @@ func TestBillingEstimateProfitSourceAndMissingCost(t *testing.T) {
 	out = i.result()
 	if out.Profit == nil || out.NetSource != ExpectedNetSellerCenter || out.Profit.Kind != "expected" || out.Profit.ProfitCNY != "67.40" {
 		t.Fatalf("confirmed precedence and explicit cost: %+v", out)
+	}
+	// Manual confirmation remains available in the scoped single-order USD
+	// fallback even when the Billing snapshot is unavailable.
+	fallback := i
+	fallback.eligible = false
+	fallback.manualConfirmEligible = true
+	fallback.confirmation = nil
+	fallback.estimate = nil
+	fallback.attempt = nil
+	out = fallback.result()
+	if !out.CanConfirm || out.NetUSD != nil || out.Profit != nil {
+		t.Fatalf("manual fallback should not infer a net before owner confirmation: %+v", out)
+	}
+	fallback.confirmation = i.confirmation
+	out = fallback.result()
+	if out.NetUSD == nil || *out.NetUSD != "14.00" || out.Profit == nil || out.Profit.ProfitCNY != "67.40" {
+		t.Fatalf("manual confirmation did not work without billing snapshot: %+v", out)
 	}
 }
 

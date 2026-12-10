@@ -64,6 +64,8 @@ const order = { order_id: "102", status: "paid", order_items: [
 let slaFetchCount = 0;
 let billingFetches = 0;
 let billingCacheReads = 0;
+let expectedProfitReads = 0;
+let actualProfitReads = 0;
 let savedBilling = null;
 let billingRateLimited = false;
 let shipmentFetchCount = 0;
@@ -127,8 +129,18 @@ window.fetch = (path, options) => {
       "translation must send scoped IDs only");
     return Promise.resolve(Response.json(refs.some(ref => ref.order_id === "200002") ? { "Lemon massage tool": "柠檬按摩工具" } : {}));
   }
+  if (pathname.endsWith("/expected-profit")) {
+    expectedProfitReads++;
+    assert(options.method === "GET", "opening order details must not write expected profit");
+    return Promise.resolve(Response.json({
+      day: "2026-11-24", revision: "0".repeat(64), can_confirm: true,
+      has_confirmation: false, reason: "billing_review", collection_reason: "rate_limited", net_usd: null,
+      purchase_cny: null, packing_cost_cny: null, fx: null, profit: null,
+    }));
+  }
   if (pathname.endsWith("/order-profit")) {
-    assert(options.method === "GET", "opening order details must not write order profit");
+    actualProfitReads++;
+    assert(options.method === "GET", "legacy order profit route must remain read-only if called");
     return Promise.resolve(Response.json({
       day: "2026-11-24", revision: "0".repeat(64), can_edit: false,
       has_confirmation: false, reason: "order_or_scope_unavailable",
@@ -564,13 +576,13 @@ try {
   transportReads=statusReads.length;
   flushSync(() => shipmentButton().click());
   await waitFor(() => shipmentDetailsCount === 1 &&
-    document.querySelector(".orders-detail-fields time")?.dateTime === shipmentDetails.shipped_at &&
-    document.querySelector(".orders-detail-fields")?.textContent.includes("Fixture official carrier"),
+    document.querySelector(".orders-detail-right .orders-detail-fields time")?.dateTime === shipmentDetails.shipped_at &&
+    document.querySelector(".orders-detail-right .orders-detail-fields")?.textContent.includes("Fixture official carrier"),
     "single-order shipment refresh did not show carrier and dispatch time");
   await waitFor(() => statusReads.length > transportReads && statusReads.at(-1) === "business_shipped" &&
     document.querySelectorAll(".orders-id").length === 0 && document.querySelector("dialog.orders-modal:not(.orders-purchase-modal)")?.open,
     "single-order delivery must requery the filtered list without closing details");
-  const detailsFields = document.querySelector(".orders-detail-fields");
+  const detailsFields = document.querySelector(".orders-detail-right .orders-detail-fields");
   assert(detailsFields.textContent.includes("OFFICIAL-TRACK-102") &&
     detailsFields.textContent.includes("物流最近核验") &&
     detailsFields.textContent.includes("首程承运商Fixture first mile") &&
@@ -614,25 +626,41 @@ try {
   await waitFor(() => statusReads.at(-1) === "" && document.querySelector(".orders-id")?.textContent === "102",
     "all orders were not restored after leaving the transport filter");
   flushSync(() => document.querySelector(".orders-id").click());
-  await waitFor(() => document.querySelector(".orders-detail-fields")?.textContent.includes("Fixture official carrier") &&
+  await waitFor(() => document.querySelector(".orders-detail-right .orders-detail-fields")?.textContent.includes("Fixture official carrier") &&
     [...document.querySelectorAll(".orders-detail-block h3")].some(item => item.textContent === "官方物流时间轴"),
     "reopening detail did not display cached carrier and history");
   assert(shipmentFetchCount === beforeReopen && shipmentDetailsCount === 1,
     "reopening cached detail must not request official shipment");
   flushSync(() => [...document.querySelectorAll(".orders-detail-refresh")][0].click());
-  await waitFor(() => document.querySelector(".orders-detail-summary")?.textContent.includes("已退款") && document.querySelector(".orders-detail-fields")?.textContent.includes("部分退款"),
+  await waitFor(() => document.querySelector(".orders-detail-summary")?.textContent.includes("已退款") && document.querySelector(".orders-detail-right .orders-detail-fields")?.textContent.includes("部分退款"),
     "manual order refresh did not display refunded state");
   assert(!document.querySelector(".orders-money-net") &&
     ![...document.querySelectorAll("button")].some((item) => item.textContent === "订单设置"),
     "nonexistent finance settings should not be visible");
   const profit = () => document.querySelector('section[aria-label="订单账单与利润"]');
-  assert(billingFetches === 0 && profit()?.textContent.includes("订单利润（人民币）") &&
-    !profit()?.textContent.includes("实际结算回款"), "opening order must not auto-fetch billing or show payout as order profit");
-  await waitFor(() => billingCacheReads > 0, "opening order must read local billing cache");
+  const expectedPanel = () => profit()?.querySelector('section[aria-label="预计利润"]');
+  const left = document.querySelector(".orders-detail-left");
+  const right = document.querySelector(".orders-detail-right");
+  assert(![...document.querySelectorAll(".orders-detail-block h3")].some(item => item.textContent === "订单履约流程"),
+    "placeholder fulfillment explanation must not be shown in order detail");
+  const productList = left?.querySelector(".orders-detail-block");
+  const productHeading = productList?.querySelector("h3");
+  assert(left?.contains(profit()) && productHeading?.textContent.startsWith("商品清单") &&
+    Boolean(productList?.compareDocumentPosition(profit()) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+    right?.querySelector("h3")?.textContent === "订单与物流" && !right.contains(profit()),
+    "finance must follow the product list in the left column independently of logistics");
+  await waitFor(() => billingCacheReads > 0 && expectedProfitReads > 0, "opening order must read local billing cache and expected profit");
+  assert(billingFetches === 0 && actualProfitReads === 0 &&
+    profit()?.querySelectorAll(".orders-finance-panel").length === 1 &&
+    expectedPanel()?.textContent.includes("预计利润（估算）") &&
+    expectedPanel()?.textContent.includes("平台限流") &&
+    [...expectedPanel().querySelectorAll("button")].some(button => button.textContent === "核实净额") &&
+    !profit()?.textContent.includes("实际结算回款"),
+    "order detail must keep manual net fallback and show one expected-profit panel");
   flushSync(() => profit().querySelector("button").click());
   await waitFor(() => billingFetches === 1 && profit()?.textContent.includes("-USD 3.38") &&
     profit()?.textContent.includes("+USD 7.72") && profit()?.textContent.includes("-USD 11.10") &&
-    profit()?.textContent.includes("订单利润（人民币）") && !profit()?.textContent.includes("待释放"),
+    profit()?.textContent.includes("预计利润（估算）") && !profit()?.textContent.includes("待释放"),
     "billing must show scoped shipping amounts without payout-release status");
   assert(profit().textContent.includes("USD 12.00") && profit().textContent.includes("-USD 1.12") &&
     profit().textContent.match(/11\.10/g)?.length === 1 &&
@@ -761,13 +789,13 @@ try {
   // Chromium can deliver the previous dialog's close event after reopening.
   flushSync(() => document.querySelector('dialog[aria-labelledby="orders-detail-title"]').dispatchEvent(new Event("close")));
   newShipment.resolve(Response.json({ ...order, order_id: "200002", shipment: shipmentDetails }));
-  await waitFor(() => document.querySelector(".orders-detail-fields")?.textContent.includes("Fixture official carrier"),
+  await waitFor(() => document.querySelector(".orders-detail-right .orders-detail-fields")?.textContent.includes("Fixture official carrier"),
     "new scoped shipment did not render");
   oldShipment.resolve(Response.json({ ...order, order_id: "200002", shipment: {
     ...shipmentDetails, details: { ...shipmentDetails.details, carrier_name: "Stale carrier" },
   } }));
   await new Promise(resolve => setTimeout(resolve, 20));
-  assert(!document.querySelector(".orders-detail-fields")?.textContent.includes("Stale carrier"),
+  assert(!document.querySelector(".orders-detail-right .orders-detail-fields")?.textContent.includes("Stale carrier"),
     "delayed result escaped the store selection guard");
   flushSync(() => document.querySelector('button[aria-label="关闭订单详情"]').click());
   exerciseImages = true;
@@ -852,7 +880,7 @@ try {
   flushSync(() => packRows[0].querySelector(".orders-id").click());
   await waitFor(() => document.querySelector("#orders-detail-title")?.textContent === "920" &&
     document.querySelector(".orders-detail-summary strong")?.textContent === "USD 22.59" &&
-    [...document.querySelectorAll(".orders-detail-fields button")].some(btn => btn.textContent.includes("102") && btn.textContent.includes("复制")),
+    [...document.querySelectorAll(".orders-detail-right .orders-detail-fields button")].some(btn => btn.textContent.includes("102") && btn.textContent.includes("复制")),
     "detail must expose Pack and internal Order ID copy");
   assert(document.querySelector(".orders-detail-summary strong").title.includes("22.59000003"), "detail exact sale missing");
   flushSync(() => document.querySelector('button[aria-label="关闭订单详情"]').click());

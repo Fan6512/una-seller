@@ -1206,6 +1206,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                 <small>下单：{orderDate(detail.date_created)}</small>
                 <small>更新：{orderDate(detail.last_updated)}</small>
               </div>
+              <div className="orders-detail-column orders-detail-left">
               <section className="orders-detail-block">
                 <h3>商品清单 <small>{orderCount(detail)}</small></h3>
                 {detail.order_items_review_required && <p className="orders-alert">存在无法确认是否重复的商品行。请更新订单状态后核实销售金额与件数，不自动删除商品行。</p>}
@@ -1221,6 +1222,11 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                     </div>
                   </div>)}
               </section>
+              <OrderProfitCard key={billingKey} rateLimit={billingCooldown.current}
+                order={detail} scope={selectedRowScope ?? scope}
+                disabled={running || Boolean(logisticsAction) || refreshingOrder || installingUpdate}/>
+              </div>
+              <div className="orders-detail-column orders-detail-right">
               <section className="orders-detail-block">
                 <h3>订单与物流</h3>
                 <dl className="orders-detail-fields">
@@ -1284,9 +1290,6 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                 </ol> : <p className="orders-muted">{detail.shipment.details.history
                   ? "平台暂无物流事件。" : "平台未提供物流历史。"}</p>}
               </section>}
-              <OrderProfitCard key={billingKey} rateLimit={billingCooldown.current}
-                order={detail} scope={selectedRowScope ?? scope}
-                disabled={running || Boolean(logisticsAction) || refreshingOrder || installingUpdate}/>
               <section className="orders-detail-block">
                 <div className="orders-detail-block-title">
                   <h3>采购</h3>
@@ -1298,28 +1301,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                   detail.purchase_cost_cny == null ? "待补录" : "¥" + detail.purchase_cost_cny
                 }（CNY）；货代签收及采购快递状态需另行核实。</p>
               </section>
-              <section className="orders-detail-block">
-                <h3>订单履约流程</h3>
-                <div className="orders-purchase-followup">
-                  <strong>采购代发货流程 · 两张订单关联</strong>
-                  <span>一张是美客多买家的销售订单，一张是向 1688 厂家采购的订单。中间由货代仓接收，再交接官方或指定承运商扫描发货。</span>
-                  <ol className="orders-fulfillment-steps" aria-label="采购至买家签收的履约流程">
-                    <li>
-                      <b>1688 厂家采购</b>
-                      <small>{purchase ? "采购单号已关联；付款与发货状态待同步" : "采购单号尚未关联"}</small>
-                    </li>
-                    <li><b>国内快递运输</b><small>厂家发货及国内物流状态待接入</small></li>
-                    <li><b>货代仓库签收</b><small>货代仓入库状态待接入</small></li>
-                    <li><b>官方物流扫描交接</b><small>{detail.shipment?.shipped_at
-                      ? "官方发货：" + orderDate(detail.shipment.shipped_at)
-                      : (detail.shipment ? "平台状态：" + shipmentStatusLabel(detail.shipment) + "；交接扫描时间待核实" : "官方物流尚未读取")}</small></li>
-                    <li><b>海外买家签收</b><small>{detail.shipment?.status === "delivered"
-                      ? (detail.shipment.delivered_at ? orderDate(detail.shipment.delivered_at) : "平台确认已签收，未提供时间")
-                      : (detail.shipment ? "平台状态：" + shipmentStatusLabel(detail.shipment) + "；尚无签收确认" : "官方物流尚未读取")}</small></li>
-                  </ol>
-                  <span>货代仓签收、官方物流接收、买家签收是三个不同事件；当前没有实时状态数据时不显示为已完成。</span>
-                </div>
-              </section>
+              </div>
             </>}
               </div>
             </div>
