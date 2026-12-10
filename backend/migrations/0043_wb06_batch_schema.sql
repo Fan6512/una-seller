@@ -530,6 +530,11 @@ BEGIN
        OR NEW.identity_evidence_bytes < OLD.identity_evidence_bytes THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='copy batch counters are monotonic';
     END IF;
+    IF NEW.provider_get_attempts_reserved > OLD.provider_get_attempts_reserved
+       AND (NEW.provider_get_attempts_reserved <> OLD.provider_get_attempts_reserved + 1
+            OR NEW.state NOT IN ('resolving','copying')) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='each active coordinator GET reservation increments exactly once';
+    END IF;
     IF OLD.cancelled_at IS NOT NULL AND NEW.cancelled_at IS DISTINCT FROM OLD.cancelled_at THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='copy batch cancellation time is immutable';
     END IF;
@@ -616,7 +621,11 @@ BEGIN
     IF OLD.evidence_digest IS NOT NULL AND
        (NEW.evidence_digest IS DISTINCT FROM OLD.evidence_digest
         OR NEW.evidence_version IS DISTINCT FROM OLD.evidence_version
-        OR NEW.identity_evidence IS DISTINCT FROM OLD.identity_evidence) THEN
+        OR NEW.identity_evidence IS DISTINCT FROM OLD.identity_evidence
+        OR NEW.family_proof_digest IS DISTINCT FROM OLD.family_proof_digest
+        OR NEW.access_hash IS DISTINCT FROM OLD.access_hash
+        OR NEW.markets_hash IS DISTINCT FROM OLD.markets_hash
+        OR NEW.observed_at IS DISTINCT FROM OLD.observed_at) THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='selected identity evidence is immutable';
     END IF;
     RETURN NEW;
@@ -738,6 +747,11 @@ BEGIN
         END IF;
         IF NEW.provider_get_attempts_reserved < OLD.provider_get_attempts_reserved THEN
             RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='provider GET reservation counter is monotonic';
+        END IF;
+        IF NEW.provider_get_attempts_reserved > OLD.provider_get_attempts_reserved
+           AND (NEW.provider_get_attempts_reserved <> OLD.provider_get_attempts_reserved + 1
+                OR NEW.state<>'running' OR NEW.identity_recovery_state IS DISTINCT FROM 'pending') THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='child GET reservation requires one exact increment and a durable pending marker';
         END IF;
         IF OLD.settlement_reason IS NOT NULL AND NEW.settlement_reason IS DISTINCT FROM OLD.settlement_reason
            AND NOT (NEW.state IN ('needs_review','completed','cancelled','resolved') AND NEW.settlement_reason IS NULL) THEN
@@ -968,6 +982,9 @@ BEGIN
 
     IF v_state='resolving' AND v_coordinator_state NOT IN ('queued','running','retry_wait') THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='resolving batch requires an active coordinator';
+    END IF;
+    IF v_state='completed' AND v_coordinator_state IS DISTINCT FROM 'resolved' THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='completed batch requires a resolved coordinator';
     END IF;
 END;
 $$;
