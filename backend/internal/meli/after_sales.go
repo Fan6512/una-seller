@@ -1,0 +1,179 @@
+package meli
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"strings"
+	"time"
+)
+
+var ErrInvalidAfterSalesFilter = errors.New("invalid after-sales filter")
+
+type AfterSalesItem struct {
+	Kind             string     `json:"kind"`
+	StoreID          string     `json:"store_id"`
+	SiteID           string     `json:"site_id"`
+	ResourceID       string     `json:"resource_id"`
+	RelatedID        string     `json:"related_id"`
+	Status           string     `json:"status"`
+	Body             string     `json:"body"`
+	TranslatedBody   string     `json:"translated_body"`
+	Answer           string     `json:"answer"`
+	Direction        string     `json:"direction"`
+	CreatedAt        time.Time  `json:"created_at"`
+	CheckedAt        time.Time  `json:"checked_at"`
+	DueAt            *time.Time `json:"due_at,omitempty"`
+	SellerMandatory  bool       `json:"seller_mandatory"`
+	ActionResponsible string    `json:"action_responsible"`
+	ClaimEvidence    string     `json:"claim_evidence"`
+	EvidenceCurrent  bool       `json:"evidence_current"`
+}
+
+type AfterSalesPage struct {
+	Items      []AfterSalesItem `json:"items"`
+	NextCursor string           `json:"next_cursor,omitempty"`
+}
+
+type afterSalesCursor struct {
+	createdAt  time.Time
+	storeID    string
+	resourceID string
+	kind       string
+}
+
+func encodeAfterSalesCursor(item AfterSalesItem) string {
+	raw := item.CreatedAt.UTC().Format(time.RFC3339Nano) + "\n" +
+		item.StoreID + "\n" + item.ResourceID + "\n" + item.Kind
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+func decodeAfterSalesCursor(raw string) (*afterSalesCursor, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, ErrInvalidAfterSalesFilter
+	}
+	parts := strings.Split(string(decoded), "\n")
+	if len(parts) != 4 || !validUUID(parts[1]) || parts[2] == "" ||
+		(parts[3] != "question" && parts[3] != "message" && parts[3] != "claim") {
+		return nil, ErrInvalidAfterSalesFilter
+	}
+	createdAt, err := time.Parse(time.RFC3339Nano, parts[0])
+	if err != nil {
+		return nil, ErrInvalidAfterSalesFilter
+	}
+	return &afterSalesCursor{createdAt: createdAt, storeID: parts[1], resourceID: parts[2], kind: parts[3]}, nil
+}
+
+// ListAfterSales reads only locally persisted, owner-scoped webhook projections.
+// It never calls Mercado Libre and does not mark messages or questions as read.
+func (s *Service) ListAfterSales(ctx context.Context, owner, storeID, siteID, kind, status string, limit int, cursor string) (AfterSalesPage, error) {
+	storeID = strings.TrimSpace(storeID)
+	siteID = strings.TrimSpace(siteID)
+	kind = strings.TrimSpace(kind)
+	status = strings.TrimSpace(status)
+	if storeID != "" && !validUUID(storeID) {
+		return AfterSalesPage{}, ErrInvalidAfterSalesFilter
+	}
+	if siteID != "" {
+		if len(siteID) < 3 || len(siteID) > 8 {
+			return AfterSalesPage{}, ErrInvalidAfterSalesFilter
+		}
+		for _, r := range siteID {
+			if r < 'A' || r > 'Z' {
+				return AfterSalesPage{}, ErrInvalidAfterSalesFilter
+			}
+		}
+	}
+	if kind != "" && kind != "question" && kind != "message" && kind != "claim" {
+		return AfterSalesPage{}, ErrInvalidAfterSalesFilter
+	}
+	if len(status) > 64 {
+		return AfterSalesPage{}, ErrInvalidAfterSalesFilter
+	}
+	if limit == 0 {
+		limit = 50
+	}
+	if limit < 1 || limit > 100 {
+		return AfterSalesPage{}, ErrInvalidAfterSalesFilter
+	}
+	after, err := decodeAfterSalesCursor(cursor)
+	if err != nil {
+		return AfterSalesPage{}, err
+	}
+	var afterAt any
+	var afterStore, afterResource, afterKind string
+	if after != nil {
+		afterAt = after.createdAt
+		afterStore = after.storeID
+		afterResource = after.resourceID
+		afterKind = after.kind
+	}
+	rows, err := s.db.Query(ctx, `
+WITH events AS (
+    SELECT 'question'::text AS kind, owner_user_id, store_id::text AS store_id, site_id,
+           resource_id, COALESCE(related_id,'') AS related_id, COALESCE(status,'') AS status,
+           COALESCE(body,'') AS body, COALESCE(translated_body,'') AS translated_body,
+           COALESCE(answer,'') AS answer, COALESCE(direction,'') AS direction,
+           created_at, checked_at, NULL::timestamptz AS due_at,
+           false AS seller_mandatory, ''::text AS action_responsible,
+           ''::text AS claim_evidence, false AS evidence_current
+    FROM app.meli_customer_notifications
+    WHERE topic='marketplace_questions'
+    UNION ALL
+    SELECT 'message'::text, owner_user_id, store_id::text, site_id,
+           resource_id, COALESCE(related_id,''), COALESCE(status,''),
+           COALESCE(body,''), COALESCE(translated_body,''), COALESCE(answer,''),
+           COALESCE(direction,''), created_at, checked_at, NULL::timestamptz,
+           false, ''::text, ''::text, false
+    FROM app.meli_customer_notifications
+    WHERE topic='marketplace_messages'
+    UNION ALL
+    SELECT 'claim'::text, owner_user_id, store_id::text, site_id,
+           claim_id, COALESCE(related_id,''), COALESCE(status,''),
+           ''::text, ''::text, ''::text, ''::text,
+           COALESCE(last_updated,checked_at), checked_at, due_at,
+           COALESCE(seller_mandatory,false), COALESCE(action_responsible,''),
+           COALESCE(claim_evidence,'unknown'),
+           claim_evidence_checked_at IS NOT NULL AND claim_evidence_checked_at=checked_at
+    FROM app.meli_claim_notifications
+)
+SELECT kind,store_id,site_id,resource_id,related_id,status,body,translated_body,answer,direction,
+       created_at,checked_at,due_at,seller_mandatory,action_responsible,claim_evidence,evidence_current
+FROM events
+WHERE owner_user_id=$1::uuid
+  AND ($2='' OR store_id=$2)
+  AND ($3='' OR site_id=$3)
+  AND ($4='' OR kind=$4)
+  AND ($5='' OR status=$5)
+  AND ($6::timestamptz IS NULL OR (created_at,store_id,resource_id,kind) < ($6::timestamptz,$7::text,$8::text,$9::text))
+ORDER BY created_at DESC,store_id DESC,resource_id DESC,kind DESC
+LIMIT $10`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterResource, afterKind, limit+1)
+	if err != nil {
+		return AfterSalesPage{}, err
+	}
+	defer rows.Close()
+	items := make([]AfterSalesItem, 0, limit+1)
+	for rows.Next() {
+		var item AfterSalesItem
+		if err := rows.Scan(&item.Kind, &item.StoreID, &item.SiteID, &item.ResourceID, &item.RelatedID,
+			&item.Status, &item.Body, &item.TranslatedBody, &item.Answer, &item.Direction,
+			&item.CreatedAt, &item.CheckedAt, &item.DueAt, &item.SellerMandatory, &item.ActionResponsible,
+			&item.ClaimEvidence, &item.EvidenceCurrent); err != nil {
+			return AfterSalesPage{}, err
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return AfterSalesPage{}, err
+	}
+	page := AfterSalesPage{Items: items}
+	if len(items) > limit {
+		page.Items = items[:limit]
+		page.NextCursor = encodeAfterSalesCursor(page.Items[len(page.Items)-1])
+	}
+	return page, nil
+}
