@@ -101,7 +101,7 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
     try {
       const { draft } = await saveWorkingDraft(collectionId, {
         ...current, expected_revision: revision,
-      }, controller.signal);
+      }, AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]));
       if (controller.signal.aborted) return false;
       const next = { title: draft.title, description: draft.description, notes: draft.notes,
         listing_fields: initialListingFields(draft.listing_fields,sourceProduct,draft.title) };
