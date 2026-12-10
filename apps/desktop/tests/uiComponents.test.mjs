@@ -1458,8 +1458,18 @@ test("custom store names propagate to operations, listing tasks and publication 
   assert.match(operations, /displayStoreName\(row\.store_id/);
   assert.match(operations, /displayStoreName\(store\.store_id/);
   assert.match(monitor, /watchStoreList/);
-  assert.match(monitor, /storeNames\.current/);
+  assert.match(monitor, /const \[storeNames, setStoreNames\] = useState/);
+  assert.match(monitor, /\[feedback,accountId,taskStore,copyTaskStore,storeNames\]/);
   assert.match(ownProducts, /target\.store_name/);
+  const orders = read("src/OrdersPage.tsx");
+  assert.match(orders, /className="orders-subline" title=\{storeDisplayName/);
+  assert.match(orders, /Array\.from\(storeDisplayName[\s\S]*?\.slice\(0, 12\)/);
+  const stores = read("src/StoresPage.tsx");
+  assert.match(stores, /una-visually-hidden/);
+  assert.match(stores, /aria-hidden="true"/);
+  assert.match(stores, /store-alias-count-over/);
+  assert.match(read("src/styles.css"), /\.store-alias-count-over/);
+  assert.match(operations, /official_nickname: string/);
 });
 
 test("DS-05B preserves real page scope handlers, hidden page boundary, non-overlay toolbar and single task slot", () => {

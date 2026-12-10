@@ -228,7 +228,8 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
                 </div>
                 <div className="store-card-badges">
                   <span className="store-type-label" title={item.publication_mode_checked_at ? publicationModeNames[item.publication_mode ?? "undetermined"] ?? "刊登类型待确认" : "尚未取得刊登类型证据"}>
-                    {item.publication_mode_checked_at ? publicationModeBadges[item.publication_mode ?? "undetermined"] ?? "待检测" : "待检测"}
+                    <span aria-hidden="true">{item.publication_mode_checked_at ? publicationModeBadges[item.publication_mode ?? "undetermined"] ?? "待检测" : "待检测"}</span>
+                    <span className="una-visually-hidden">{item.publication_mode_checked_at ? publicationModeNames[item.publication_mode ?? "undetermined"] ?? "刊登类型待确认" : "刊登类型待检测"}</span>
                   </span>
                   <span className={"store-status " + (item.status === "connected" ? "store-connected" : "store-attention")}>{statusText[item.status] || "状态未知"}</span>
                 </div>
@@ -236,11 +237,16 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
               <div className="store-alias-row">
                 <label>
                   <span>自定义名称</span>
-                  <input aria-label={"店铺自定义名称 " + item.seller_id} maxLength={64} disabled={busy || savingAliasId !== null}
+                  <input aria-label={"店铺自定义名称 " + item.seller_id} maxLength={64}
+                    aria-invalid={Array.from((aliasDrafts[item.id] ?? item.display_name ?? "").trim()).length > 32}
+                    disabled={busy || savingAliasId !== null}
                     value={aliasDrafts[item.id] ?? item.display_name ?? ""}
                     placeholder={item.nickname || item.seller_id}
                     onChange={(event) => setAliasDrafts((current) => ({ ...current, [item.id]: event.target.value }))}/>
-                  <small>{Array.from((aliasDrafts[item.id] ?? item.display_name ?? "").trim()).length}/32</small>
+                  <small className={Array.from((aliasDrafts[item.id] ?? item.display_name ?? "").trim()).length > 32
+                    ? "store-alias-count store-alias-count-over" : "store-alias-count"}>
+                    {Array.from((aliasDrafts[item.id] ?? item.display_name ?? "").trim()).length}/32
+                  </small>
                 </label>
                 <div className="store-alias-actions">
                   <button type="button" className="refresh-button" disabled={busy || savingAliasId !== null ||

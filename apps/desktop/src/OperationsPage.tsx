@@ -10,7 +10,7 @@ import { Select } from "./ui";
 import { SITE_NAMES } from "./marketplaceLabels";
 
 type StoreSummary = {
-  store_id: string; nickname: string; connected: boolean; sites: string[];
+  store_id: string; nickname: string; official_nickname: string; connected: boolean; sites: string[];
   paid_orders: number; cached_unanswered: number | null; pending_message_conversations: number | null;
   open_claims: number | null; paused_items: number | null; pending_jobs: number; dead_jobs: number;
 };

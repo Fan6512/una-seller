@@ -680,6 +680,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .store-alias-row label > span { font-size: 12px; font-weight: 600; color: var(--ui-muted); }
 .store-alias-row label input { grid-column: 1 / -1; }
 .store-alias-row label small { justify-self: end; color: var(--ui-muted); font-size: 11px; }
+.store-alias-row label small.store-alias-count-over { color: var(--ui-danger); font-weight: 600; }
 .store-alias-actions { justify-content: flex-end; }
 .store-site-summary { display: grid; gap: 7px; }
 .store-section-label { font-size: 12px; font-weight: 600; color: var(--ui-muted); }

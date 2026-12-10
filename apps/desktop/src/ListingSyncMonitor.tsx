@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useState } from "react";
 import { cachedStores, getCopyTask, listingErrorMessage, storeRequest, watchStoreList, type ListingSyncTask, type StoreConnection } from "./stores";
 import { storeDisplayName } from "./storeDisplayName";
 import { copyAttentionKey, copyImageNeedsAttention, copyTaskActive, copyTaskObservation, type CopyTaskStatus } from "./copyTaskModel";
@@ -158,10 +158,16 @@ function describeScope(task: ListingSyncTask) {
 // the toolbar owns the long-running progress snapshot.
 export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}: {accountId:string;taskStore:BackgroundTaskStore;copyTaskStore?:CopyTaskStore}) {
   const feedback = useOperationFeedback();
-  const storeNames = useRef<Record<string, string>>({});
+  const [storeNames, setStoreNames] = useState<Record<string, string>>(() =>
+    Object.fromEntries((cachedStores() ?? []).map(store => [store.id, storeDisplayName(store)])));
   useEffect(() => {
     const sync = (items: StoreConnection[]) => {
-      storeNames.current = Object.fromEntries(items.map(store => [store.id, storeDisplayName(store)]));
+      const next = Object.fromEntries(items.map(store => [store.id, storeDisplayName(store)]));
+      setStoreNames(current => {
+        const keys = Object.keys(next);
+        return Object.keys(current).length === keys.length && keys.every(key => current[key] === next[key])
+          ? current : next;
+      });
     };
     const current = cachedStores();
     if (current) sync(current);
@@ -341,6 +347,6 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
     };
     void poll();
     return () => { stopped = true; if (timer) clearTimeout(timer); controller?.abort(); taskStore.clear(); };
-  }, [feedback,accountId,taskStore,copyTaskStore]);
+  }, [feedback,accountId,taskStore,copyTaskStore,storeNames]);
   return null;
 }

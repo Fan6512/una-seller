@@ -1131,8 +1131,10 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                         selectedRowScope?.logistic ?? scope?.logistic ?? "", selectedId].join("|") ? "selected" : ""}>
                     <td><button type="button" className="orders-id" title={order.pack_id ? "销售订单号" : "内部 Order ID"} onClick={() =>
                         openOrder(order.order_id, orderRecordScope(order, scope))}>{order.pack_id || order.order_id}</button>
-                      <span className="orders-subline">{(
-                        storeDisplayName(stores.find((item) => item.id === (order.store_id ?? scope?.storeId)) ?? store ?? { seller_id: "" })).trim()}（{
+                      <span className="orders-subline" title={(
+                        storeDisplayName(stores.find((item) => item.id === (order.store_id ?? scope?.storeId)) ?? store ?? { seller_id: "" })).trim()}>
+                        {Array.from(storeDisplayName(stores.find((item) => item.id === (order.store_id ?? scope?.storeId)) ?? store ?? { seller_id: "" }).trim()).slice(0, 12).join("")}
+                        {Array.from(storeDisplayName(stores.find((item) => item.id === (order.store_id ?? scope?.storeId)) ?? store ?? { seller_id: "" }).trim()).length > 12 ? "…" : ""}（{
                         SITE_NAMES[order.site_id ?? scope?.site ?? ""] ?? order.site_id ?? scope?.site
                       }） · {logisticLabel(order.logistic_type ?? scope?.logistic)}</span>
                     </td>
