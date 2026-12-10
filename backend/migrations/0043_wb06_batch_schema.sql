@@ -157,7 +157,7 @@ CREATE TABLE IF NOT EXISTS app.meli_copy_batch_groups (
     FOREIGN KEY(owner_user_id, batch_id, plan_revision)
         REFERENCES app.meli_copy_batches(owner_user_id, id, plan_revision) ON DELETE CASCADE,
     CHECK (
-        (identity_model='legacy' AND identity_key ~ '^CBT[0-9]{1,30}$')
+        (identity_model='legacy' AND identity_key ~ '^[0-9]{1,30}$')
         OR (identity_model='up' AND identity_key ~ '^[0-9]{1,30}$')
     ),
     CHECK (
@@ -212,7 +212,7 @@ CREATE TABLE IF NOT EXISTS app.meli_copy_batch_selections (
         DEFERRABLE INITIALLY DEFERRED,
     CHECK (
         (identity_model IS NULL AND identity_key IS NULL)
-        OR (identity_model='legacy' AND identity_key IS NOT NULL AND identity_key ~ '^CBT[0-9]{1,30}$')
+        OR (identity_model='legacy' AND identity_key IS NOT NULL AND identity_key ~ '^[0-9]{1,30}$')
         OR (identity_model='up' AND identity_key IS NOT NULL AND identity_key ~ '^[0-9]{1,30}$')
     ),
     CHECK (
