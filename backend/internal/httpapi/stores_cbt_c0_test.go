@@ -22,3 +22,18 @@ func TestCBTC0ProbeRequiresPostAndSession(t *testing.T) {
 		t.Fatalf("unauthenticated POST status=%d challenge=%q", post.Code, post.Header().Get("WWW-Authenticate"))
 	}
 }
+
+func TestAfterSalesReadEndpointRequiresGetAndSession(t *testing.T) {
+	h := HandlerWithCollections(&collections.Store{}, stubVerifier{})
+	const path = "/api/v1/stores/after-sales"
+	post := httptest.NewRecorder()
+	h.ServeHTTP(post, httptest.NewRequest(http.MethodPost, path, nil))
+	if post.Code != http.StatusMethodNotAllowed || post.Header().Get("Allow") != "GET" {
+		t.Fatalf("POST status=%d allow=%q", post.Code, post.Header().Get("Allow"))
+	}
+	get := httptest.NewRecorder()
+	h.ServeHTTP(get, httptest.NewRequest(http.MethodGet, path, nil))
+	if get.Code != http.StatusUnauthorized || get.Header().Get("WWW-Authenticate") != "Bearer" {
+		t.Fatalf("unauthenticated GET status=%d challenge=%q", get.Code, get.Header().Get("WWW-Authenticate"))
+	}
+}
