@@ -612,9 +612,8 @@ button.listing-variant-preview-row:focus-visible {
 .source-material-section { display:grid; gap:8px; padding:10px 12px 14px; border-top:1px solid var(--ui-outline); min-width:0; }
 .source-material-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
 .source-material-heading h3 { margin:0; font-size:13px; color:var(--ui-text); }
-.source-material-text, .source-material-points li { white-space:pre-wrap; overflow-wrap:anywhere; color:var(--ui-text); font-size:13px; line-height:1.65; user-select:text; }
+.source-material-text { white-space:pre-wrap; overflow-wrap:anywhere; color:var(--ui-text); font-size:13px; line-height:1.65; user-select:text; }
 .source-material-text { margin:0; }
-.source-material-points { margin:0; padding-inline-start:20px; display:grid; gap:6px; }
 
 /* DS-06C: compact SKU fields, responsive to the actual workbench pane. */
 .listing-sku-batch-actions {display:flex;align-items:center;flex-wrap:wrap;gap:8px;}
