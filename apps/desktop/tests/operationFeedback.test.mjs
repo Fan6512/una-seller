@@ -164,11 +164,13 @@ test("Ding 0.0.9 renderer clears stale fields, counts, ticks and session state",
     assert.equal(item().description,"");
     assert.equal(sounds.length,initialSound);
     send({id:5,kind:"info",title:"商品后台同步已开始",description:"官方店名"});
+    const noticeSound=sounds.length;
     toast.close(item().id,{immediate:true});
     send({id:5,kind:"info",title:"商品后台同步已开始",description:"自定义店名",presentationOnly:true});
     assert.equal(item(),undefined,"presentation-only relabel must not resurrect a dismissed Ding");
+    assert.equal(sounds.length,noticeSound,"presentation-only relabel must not emit sound");
     send({...base,title:"详情",progress:.8});
-    assert.equal(sounds.length,initialSound+1);
+    assert.equal(sounds.length,noticeSound+1);
     assert.equal(item().title,"详情");
     send({id:1,kind:"success",title:"完成"});
     assert.equal(item().description,"");
