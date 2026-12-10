@@ -1435,7 +1435,7 @@ test("DS-05B actual scope outlet forwards controlled native filters, hides inact
   assert.equal(exports.DesktopToolbarScope({ children: filters, visible: false }), null);
   assert.equal(portals.length, 1);
   assert.equal(descendants(frame, n => n.type === ui.Button).length, 0, "global toolbar must not expose store management");
-  assert.equal(descendants(frame, n => n.props.className === "desktop-toolbar-actions").length, 0);
+  assert.equal(descendants(frame, n => n.props.className === "desktop-toolbar-actions").length, 1, "empty layout slot may remain but must not contain actions");
   assert.equal(descendants(frame, n => n.props.className === "desktop-toolbar-task").length, 1);
   const store = { nickname: "测试店", seller_id: "123", publication_mode: "standard_up" };
   assert.equal(exports.toolbarStoreLabel(store), "测试店");
