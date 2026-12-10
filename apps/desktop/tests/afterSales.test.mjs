@@ -13,6 +13,8 @@ test("after-sales page uses local read-only projections and explains empty data 
   assert.match(page, /onChange=\{\(event\) => setStoreId\(event\.currentTarget\.value\)\}/);
   assert.match(page, /onChange=\{\(event\) => setSiteId\(event\.currentTarget\.value\)\}/);
   assert.match(page, /item\.time_kind === "updated"/);
+  assert.match(page, /item\.claim_evidence !== "verified"/);
+  assert.match(page, /item\.evidence_current && item\.claim_evidence === "verified"/);
   assert.match(page, /不提供回复、发消息或处理索赔等平台写入操作/);
   assert.doesNotMatch(page, /mark_as_read|sendMessage|replyToQuestion|resolveClaim/);
 });
