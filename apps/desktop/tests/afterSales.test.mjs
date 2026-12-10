@@ -10,6 +10,9 @@ test("after-sales page uses local read-only projections and explains empty data 
   assert.match(page, /暂未观测到记录/);
   assert.match(page, /空列表不代表平台没有待处理事项/);
   assert.match(page, /页面不会自动标记已读/);
+  assert.match(page, /onChange=\{\(event\) => setStoreId\(event\.currentTarget\.value\)\}/);
+  assert.match(page, /onChange=\{\(event\) => setSiteId\(event\.currentTarget\.value\)\}/);
+  assert.match(page, /item\.time_kind === "updated"/);
   assert.match(page, /不提供回复、发消息或处理索赔等平台写入操作/);
   assert.doesNotMatch(page, /mark_as_read|sendMessage|replyToQuestion|resolveClaim/);
 });
