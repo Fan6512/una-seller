@@ -178,7 +178,10 @@ func (s *Service) OperationsOverview(ctx context.Context, owner, store, site str
 	), observed AS (
 		SELECT o.store_id::text AS store_id,o.site_id AS site,'order'::text AS kind,o.order_id AS resource_id,o.status,
 		  o.updated_at AS observed_at,CASE WHEN o.status IN ('awaiting_dispatch','label_printed') THEN o.expected_date END AS due_at,
-		  o.status IN ('awaiting_dispatch','logistics_exception','shipment_cancelled') AS todo,
+		  (
+		    o.status IN ('awaiting_dispatch','logistics_exception','shipment_cancelled')
+		    OR (o.status='label_printed' AND o.expected_date IS NOT NULL AND o.expected_date<=now())
+		  ) AS todo,
 		  ''::text AS claim_evidence,''::text AS claim_responsible
 		FROM order_states o
 		UNION ALL
