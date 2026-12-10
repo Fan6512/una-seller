@@ -323,6 +323,40 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 	if foreign.Messages.ScopeCount != 0 || foreign.Messages.Questions.Pending != nil || foreign.Messages.Messages.Pending != nil || foreign.Messages.Claims.Pending != nil {
 		t.Fatalf("foreign customer metrics leaked: %+v", foreign.Messages)
 	}
+	// FIN-02A retains a manual Seller Center expected-net fallback when the
+	// Billing snapshot is unavailable, but only for the former single-order
+	// MLB/MLM remote USD scope. The old FIN-02B confirmation is shown as
+	// archived history and is never promoted into the current expected net.
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_orders
+		(store_id,site_id,logistic_type,seller_id,order_id,pack_id,shipment_id,status,currency_id,total_amount,
+		 date_created,last_updated,packing_cost_cny,order_profit_confirmation)
+		VALUES
+		($1,'MLB','remote','111','903','pack-903','shipment-903','paid','USD',10,$2,now(),2,
+		 '{"net_usd":"7.90","source":"seller_center_order_total","observed_at":"2026-11-27T00:00:00Z","evidence":"legacy"}'::jsonb),
+		($1,'MLB','remote','111','904','pack-904','shipment-904','paid','BRL',10,$2,now(),2,NULL)`, storeA, salesTime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_order_purchases
+		(store_id,site_id,logistic_type,seller_id,order_id,purchase_order_id,cost_cny)
+		VALUES($1,'MLB','remote','111','903','12345679',10)`, storeA); err != nil {
+		t.Fatal(err)
+	}
+	fallback, err := svc.GetExpectedOrderProfit(ctx, ownerA, storeA, ps, "903")
+	if err != nil || !fallback.CanConfirm || !fallback.HasLegacyConfirmation ||
+		fallback.NetUSD != nil || fallback.Profit != nil {
+		t.Fatalf("manual fallback or archived-history visibility: %+v %v", fallback, err)
+	}
+	fallback, err = svc.ConfirmExpectedOrderProfit(ctx, ownerA, storeA, ps, "903", fallback.Revision, "8.00", "2", false)
+	if err != nil || fallback.NetUSD == nil || *fallback.NetUSD != "8.00" ||
+		fallback.NetSource != ExpectedNetSellerCenter || fallback.Profit == nil ||
+		fallback.Profit.ProfitCNY != "40.80" || !fallback.HasLegacyConfirmation {
+		t.Fatalf("manual net fallback without Billing snapshot: %+v %v", fallback, err)
+	}
+	nonUSD, err := svc.GetExpectedOrderProfit(ctx, ownerA, storeA, ps, "904")
+	if err != nil || nonUSD.CanConfirm || !nonUSD.CanSetPackingCost {
+		t.Fatalf("manual net fallback must remain USD-only: %+v %v", nonUSD, err)
+	}
+
 	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET status='disconnected' WHERE id=$1`, storeA); err != nil {
 		t.Fatal(err)
 	}
