@@ -65,6 +65,7 @@ type Store struct {
 	ID                       string               `json:"id"`
 	SellerID                 string               `json:"seller_id"`
 	Nickname                 string               `json:"nickname"`
+	DisplayName              string               `json:"display_name"`
 	Status                   string               `json:"status"`
 	TokenExpiresAt           *time.Time           `json:"token_expires_at,omitempty"`
 	UpdatedAt                time.Time            `json:"updated_at"`
@@ -358,7 +359,7 @@ func (s *Service) Complete(ctx context.Context, state, code, providerError strin
 }
 
 func (s *Service) List(ctx context.Context, owner string) ([]Store, error) {
-	rows, err := s.db.Query(ctx, `SELECT c.id::text,c.seller_id,COALESCE(c.nickname,''),c.status,c.access_token_expires_at,
+	rows, err := s.db.Query(ctx, `SELECT c.id::text,c.seller_id,COALESCE(c.nickname,''),COALESCE(c.display_name,''),c.status,c.access_token_expires_at,
  c.updated_at,c.marketplaces_status,c.marketplaces,
  COALESCE(p.publication_mode,'undetermined'),p.checked_at,p.evidence
  FROM app.meli_store_connections c
@@ -372,7 +373,7 @@ func (s *Service) List(ctx context.Context, owner string) ([]Store, error) {
 	for rows.Next() {
 		var st Store
 		var marketJSON, proofJSON []byte
-		if err = rows.Scan(&st.ID, &st.SellerID, &st.Nickname, &st.Status,
+		if err = rows.Scan(&st.ID, &st.SellerID, &st.Nickname, &st.DisplayName, &st.Status,
 			&st.TokenExpiresAt, &st.UpdatedAt, &st.MarketsStatus, &marketJSON,
 			&st.PublicationMode, &st.PublicationModeCheckedAt, &proofJSON); err != nil {
 			return nil, err
