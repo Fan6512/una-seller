@@ -133,8 +133,8 @@ window.fetch = (path, options) => {
     expectedProfitReads++;
     assert(options.method === "GET", "opening order details must not write expected profit");
     return Promise.resolve(Response.json({
-      day: "2026-11-24", revision: "0".repeat(64), can_confirm: false,
-      has_confirmation: false, reason: "net_unconfirmed", net_usd: null,
+      day: "2026-11-24", revision: "0".repeat(64), can_confirm: true,
+      has_confirmation: false, has_legacy_confirmation: true, reason: "billing_review", collection_reason: "rate_limited", net_usd: null,
       purchase_cny: null, packing_cost_cny: null, fx: null, profit: null,
     }));
   }
@@ -643,15 +643,21 @@ try {
   const right = document.querySelector(".orders-detail-right");
   assert(![...document.querySelectorAll(".orders-detail-block h3")].some(item => item.textContent === "订单履约流程"),
     "placeholder fulfillment explanation must not be shown in order detail");
-  assert(left?.contains(profit()) && profit()?.previousElementSibling?.querySelector("h3")?.textContent.startsWith("商品清单") &&
+  const productList = left?.querySelector(".orders-detail-block");
+  const productHeading = productList?.querySelector("h3");
+  assert(left?.contains(profit()) && productHeading?.textContent.startsWith("商品清单") &&
+    Boolean(productList?.compareDocumentPosition(profit()) & Node.DOCUMENT_POSITION_FOLLOWING) &&
     right?.querySelector("h3")?.textContent === "订单与物流" && !right.contains(profit()),
     "finance must follow the product list in the left column independently of logistics");
   await waitFor(() => billingCacheReads > 0 && expectedProfitReads > 0, "opening order must read local billing cache and expected profit");
   assert(billingFetches === 0 && actualProfitReads === 0 &&
     profit()?.querySelectorAll(".orders-finance-panel").length === 1 &&
     expectedPanel()?.textContent.includes("预计利润（估算）") &&
+    expectedPanel()?.textContent.includes("平台限流") &&
+    expectedPanel()?.textContent.includes("存在历史订单净额确认记录（仅存档") &&
+    [...expectedPanel().querySelectorAll("button")].some(button => button.textContent === "核实净额") &&
     !profit()?.textContent.includes("实际结算回款"),
-    "order detail must show one expected-profit panel and never label it as actual settlement");
+    "order detail must keep manual net fallback, disclose archived history, and show one expected-profit panel");
   flushSync(() => profit().querySelector("button").click());
   await waitFor(() => billingFetches === 1 && profit()?.textContent.includes("-USD 3.38") &&
     profit()?.textContent.includes("+USD 7.72") && profit()?.textContent.includes("-USD 11.10") &&
