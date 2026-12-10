@@ -29,6 +29,7 @@ export type AfterSalesItem = {
   kind: AfterSalesKind;
   store_id: string;
   site_id: string;
+  seller_id: string;
   resource_id: string;
   related_id: string;
   status: string;
