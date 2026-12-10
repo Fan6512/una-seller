@@ -6,6 +6,7 @@ import { listingSyncAggregateProgress, listingSyncPercent, listingSyncTaskPercen
 import { usePublishedDraftGuard } from "./publishedDraftGuard";
 import { DesktopToolbarScope, toolbarStoreLabel } from "./DesktopToolbar";
 import { Select } from "./ui";
+import { marketplaceScopeLabel } from "./marketplaceLabels";
 import type { CopyTaskStore } from "./copyTaskStore";
 
 const eligibleStores = (items: StoreConnection[]) =>
@@ -28,7 +29,6 @@ function listingRetryReason(errorCode: string) {
 const pageSize = 20;
 type BeginSync = () => (() => void) | undefined;
 
-const SITE_LABELS: Record<string, string> = { MLM: "墨西哥 MX", MLB: "巴西 BR", MLA: "阿根廷 AR", MLC: "智利 CL", MCO: "哥伦比亚 CO" };
 
 function message(error: unknown) {
   if (error instanceof Error && error.name === "TimeoutError") {
@@ -98,7 +98,7 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
           <Select className="published-scope-select" aria-label="刊登站点和物流模式" value={scopeValue} onChange={(event) => { if (allowDiscard()) setScope(event.target.value); }} disabled={markets.length === 0}>
             {markets.map((market) => {
               const value = market.site_id + ":" + market.logistic_type;
-              return <option key={value} value={value}>{SITE_LABELS[market.site_id] || market.site_id} · {market.logistic_type}</option>;
+              return <option key={value} value={value}>{marketplaceScopeLabel(market.site_id, market.logistic_type)}</option>;
             })}
           </Select>
         </label>
@@ -269,11 +269,11 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
         const itemProgressLabel = item.scan_complete ? "处理" : "发现";
         return <li key={item.id}>
           <div className="published-site-heading">
-            <strong>{SITE_LABELS[item.site_id ?? ""] || item.site_id} · {item.logistic_type}</strong>
+            <strong>{marketplaceScopeLabel(item.site_id ?? "", item.logistic_type)}</strong>
             <span>{childState(item)}</span>
           </div>
           {itemProgress !== null && <div className="published-progress" role="progressbar"
-            aria-label={(SITE_LABELS[item.site_id ?? ""] || item.site_id) + " 同步进度"}
+            aria-label={marketplaceScopeLabel(item.site_id ?? "", item.logistic_type) + " 同步进度"}
             aria-valuemin={0} aria-valuemax={100} aria-valuenow={itemProgress}>
             <span style={{ width: itemProgress + "%" }} />
           </div>}
