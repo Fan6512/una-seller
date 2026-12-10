@@ -383,6 +383,13 @@ func TestWB06D34BSealedPartitionBlockIsAtomicAndFenced(t *testing.T) {
 	}
 
 	f.blockReleasedGroup(t, ctx, groupID, childID)
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batches
+ SET sealed_merchant_partitions=$3::jsonb WHERE owner_user_id=$1::uuid AND id=$2::uuid`,
+		f.owner, f.batch, wb06PartitionJSON(t, f.merchant, "active", "")); err == nil {
+		t.Fatal("blocked merchant partition was reactivated")
+	} else {
+		requireWB06SQLState(t, err, "23514")
+	}
 	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks
  SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds',
      identity_recovery_state='pending',provider_get_attempts_reserved=1
@@ -561,5 +568,53 @@ func TestWB06D34BGroupCompletionRequiresFinalEvidence(t *testing.T) {
 	}
 	if groupState != "released" || batchState != "copying" {
 		t.Fatalf("failed final-evidence transaction leaked partial state: group=%s batch=%s", groupState, batchState)
+	}
+}
+
+
+func TestWB06D34BLegacyIdentityKeyUsesNumericCBTParent(t *testing.T) {
+	f, ctx := newWB06D34BFixture(t)
+	var groupID string
+	if err := f.db.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&groupID); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batch_selections
+ SET merchant_id=$3,identity_model='legacy',identity_key='12345',state='needs_review',group_id=$4::uuid
+ WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid`, f.owner, f.batch, f.merchant, groupID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batch_groups
+ (id,owner_user_id,batch_id,merchant_id,identity_model,identity_key,representative_ordinal,plan_revision,
+  state,reason_code,finished_at)
+ VALUES($1::uuid,$2::uuid,$3::uuid,$4,'legacy','12345',1,1,'blocked','identity_conflict',clock_timestamp())`,
+		groupID, f.owner, f.batch, f.merchant); err != nil {
+		t.Fatalf("numeric CBT parent identity key should be valid: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks
+ SET state='needs_review',finished_at=clock_timestamp(),updated_at=clock_timestamp()
+ WHERE id=$1::uuid`, f.coordinator); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches
+ SET state='needs_review',finished_at=clock_timestamp(),updated_at=clock_timestamp()
+ WHERE id=$1::uuid`, f.batch); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.db.Exec(ctx, `INSERT INTO app.meli_copy_batch_groups
+ (owner_user_id,batch_id,merchant_id,identity_model,identity_key,representative_ordinal,plan_revision,
+  state,reason_code,finished_at)
+ VALUES($1::uuid,$2::uuid,$3,'legacy','CBT12345',1,1,'blocked','identity_conflict',clock_timestamp())`,
+		f.owner, f.batch, f.merchant); err == nil {
+		t.Fatal("prefixed CBT identity key unexpectedly accepted")
+	} else {
+		requireWB06SQLState(t, err, "23514")
 	}
 }
