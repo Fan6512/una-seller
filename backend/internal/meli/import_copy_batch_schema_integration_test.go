@@ -1,0 +1,470 @@
+package meli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Fan6512/una-seller/backend/migrations"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type wb06D34BFixture struct {
+	db          *pgxpool.Pool
+	owner       string
+	store       string
+	merchant    string
+	batch       string
+	coordinator string
+}
+
+func newWB06D34BFixture(t *testing.T) (*wb06D34BFixture, context.Context) {
+	t.Helper()
+	_, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+
+	var merchant string
+	if err := db.QueryRow(ctx, `SELECT seller_id FROM app.meli_store_connections WHERE id=$1::uuid`, store).Scan(&merchant); err != nil {
+		t.Fatal(err)
+	}
+	f := &wb06D34BFixture{db: db, owner: owner, store: store, merchant: merchant}
+	if err := db.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&f.batch); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batches(id,owner_user_id,request_id,payload_digest)
+ VALUES($1::uuid,$2::uuid,$1::uuid,$3)`, f.batch, owner, strings.Repeat("a", 64)); err != nil {
+		t.Fatal(err)
+	}
+	for ordinal := 1; ordinal <= 2; ordinal++ {
+		if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batch_selections
+ (owner_user_id,batch_id,ordinal,store_id,site_id,logistic_type,item_id)
+ VALUES($1::uuid,$2::uuid,$3,$4::uuid,'MLB','remote',$5)`,
+			owner, f.batch, ordinal, store, fmt.Sprintf("MLB%d", 900000+ordinal)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.QueryRow(ctx, `INSERT INTO app.meli_copy_tasks
+ (owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id,task_kind,batch_id)
+ VALUES($1::uuid,$2::uuid,$3::uuid,$4,'987654','MLB','remote','MLB900001','batch_resolve',$2::uuid)
+ RETURNING id::text`, owner, f.batch, store, merchant).Scan(&f.coordinator); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return f, ctx
+}
+
+func wb06PartitionJSON(t *testing.T, merchant, state, reason string) []byte {
+	t.Helper()
+	part := map[string]any{
+		"merchant_id":        merchant,
+		"ordinals":            []int{1, 2},
+		"partition_digest":    strings.Repeat("a", 64),
+		"authorization_state": state,
+		"blocked_reason":      nil,
+		"blocked_at":          nil,
+	}
+	if state == "blocked" {
+		part["blocked_reason"] = reason
+		part["blocked_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	raw, err := json.Marshal(map[string]any{"version": 1, "partitions": []any{part}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func (f *wb06D34BFixture) releaseGroup(t *testing.T, ctx context.Context) (groupID, childID string) {
+	t.Helper()
+	if err := f.db.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&groupID); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batch_selections
+ SET merchant_id=$3,identity_model='up',identity_key='12345',state='grouped',group_id=$4::uuid
+ WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid`, f.owner, f.batch, f.merchant, groupID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches SET sealed_merchant_partitions=$3::jsonb,updated_at=clock_timestamp()
+ WHERE owner_user_id=$1::uuid AND id=$2::uuid`, f.owner, f.batch, wb06PartitionJSON(t, f.merchant, "active", "")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batch_groups
+ (id,owner_user_id,batch_id,merchant_id,identity_model,identity_key,representative_ordinal,plan_revision,
+  evidence_digest,planning_evidence_version,planning_identity_evidence,state)
+ VALUES($1::uuid,$2::uuid,$3::uuid,$4,'up','12345',1,1,$5,1,'{"version":1}'::jsonb,'released')`,
+		groupID, f.owner, f.batch, f.merchant, strings.Repeat("b", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow(ctx, `INSERT INTO app.meli_copy_tasks
+ (owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id,
+  task_kind,batch_id,batch_group_id)
+ VALUES($1::uuid,$2::uuid,$3::uuid,$4,'987654','MLB','remote','MLB900001',
+  'batch_group_copy',$5::uuid,$2::uuid)
+ RETURNING id::text`, f.owner, groupID, f.store, f.merchant, f.batch).Scan(&childID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks
+ SET state='resolved',finished_at=clock_timestamp(),updated_at=clock_timestamp()
+ WHERE id=$1::uuid`, f.coordinator); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches SET state='copying',updated_at=clock_timestamp()
+ WHERE id=$1::uuid`, f.batch); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return groupID, childID
+}
+
+func (f *wb06D34BFixture) completeGroup(t *testing.T, ctx context.Context, groupID, childID string) {
+	t.Helper()
+	tx, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batch_groups
+ SET state='completed',planning_evidence_version=NULL,planning_identity_evidence=NULL,
+     finished_at=clock_timestamp(),updated_at=clock_timestamp()
+ WHERE id=$1::uuid`, groupID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks
+ SET state='completed',finished_at=clock_timestamp(),checkpoint=NULL,lease_token=NULL,lease_until=NULL,
+     updated_at=clock_timestamp()
+ WHERE id=$1::uuid`, childID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batch_group_evidence
+ (owner_user_id,batch_id,group_id,evidence_version,identity_evidence,evidence_digest,
+  final_revalidation_digest,candidate_digest,observed_at)
+ VALUES($1::uuid,$2::uuid,$3::uuid,1,'{"version":1}'::jsonb,$4,$5,$6,clock_timestamp())`,
+		f.owner, f.batch, groupID, strings.Repeat("b", 64), strings.Repeat("c", 64), strings.Repeat("d", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches
+ SET state='completed',finished_at=clock_timestamp(),updated_at=clock_timestamp()
+ WHERE id=$1::uuid`, f.batch); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *wb06D34BFixture) blockReleasedGroup(t *testing.T, ctx context.Context, groupID, childID string) {
+	t.Helper()
+	tx, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches
+ SET sealed_merchant_partitions=$3::jsonb,updated_at=clock_timestamp()
+ WHERE owner_user_id=$1::uuid AND id=$2::uuid`, f.owner, f.batch, wb06PartitionJSON(t, f.merchant, "blocked", "identity_conflict")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batch_groups
+ SET state='needs_review',reason_code='identity_conflict',finished_at=clock_timestamp(),updated_at=clock_timestamp()
+ WHERE id=$1::uuid`, groupID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks
+ SET state='needs_review',error_code='identity_conflict',finished_at=clock_timestamp(),
+     checkpoint=NULL,lease_token=NULL,lease_until=NULL,settlement_reason=NULL,identity_recovery_state=NULL,
+     updated_at=clock_timestamp()
+ WHERE id=$1::uuid`, childID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batch_selections
+ SET state='needs_review',reason_code='identity_conflict',updated_at=clock_timestamp()
+ WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid`, f.owner, f.batch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches
+ SET state='needs_review',finished_at=clock_timestamp(),updated_at=clock_timestamp()
+ WHERE id=$1::uuid`, f.batch); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requireWB06SQLState(t *testing.T, err error, code string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected PostgreSQL SQLSTATE %s, got nil", code)
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != code {
+		t.Fatalf("expected PostgreSQL SQLSTATE %s, got %v", code, err)
+	}
+}
+
+func TestWB06D34BBatchSchemaReplayAndRLS(t *testing.T) {
+	_, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if err := migrations.Apply(ctx, db); err != nil {
+		t.Fatalf("second migration apply must be idempotent: %v", err)
+	}
+	for _, table := range []string{
+		"app.meli_copy_batches",
+		"app.meli_copy_batch_selections",
+		"app.meli_copy_batch_groups",
+		"app.meli_copy_batch_group_evidence",
+	} {
+		var enabled bool
+		var policies int
+		if err := db.QueryRow(ctx, `SELECT c.relrowsecurity,
+ (SELECT count(*) FROM pg_policy p WHERE p.polrelid=c.oid)
+ FROM pg_class c WHERE c.oid=$1::regclass`, table).Scan(&enabled, &policies); err != nil {
+			t.Fatal(err)
+		}
+		if !enabled || policies != 0 {
+			t.Fatalf("%s RLS enabled=%t policies=%d, want enabled with no public policies", table, enabled, policies)
+		}
+	}
+	var invalid int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM pg_constraint
+ WHERE conrelid='app.meli_copy_tasks'::regclass
+   AND conname IN ('meli_copy_tasks_state_v2_check','meli_copy_tasks_finished_at_null_v2_check',
+                   'meli_copy_tasks_finished_at_active_v2_check','meli_copy_tasks_terminal_checkpoint_v2_check',
+                   'meli_copy_tasks_kind_state_check','meli_copy_tasks_kind_association_check',
+                   'meli_copy_tasks_provider_get_attempts_check','meli_copy_tasks_batch_owner_fk',
+                   'meli_copy_tasks_batch_group_owner_fk')
+   AND NOT convalidated`).Scan(&invalid); err != nil || invalid != 0 {
+		t.Fatalf("task schema has unvalidated constraints: %d %v", invalid, err)
+	}
+
+	request := "aa000000-0000-4000-8000-000000000101"
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_copy_tasks
+ (owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id)
+ VALUES($1::uuid,$2::uuid,$3::uuid,'987654','987654','MLB','remote','MLB900101')`, owner, request, store); err != nil {
+		t.Fatalf("legacy single_copy insert must remain valid: %v", err)
+	}
+	var kind string
+	var gets int
+	var recovery, settlement *string
+	if err := db.QueryRow(ctx, `SELECT task_kind,provider_get_attempts_reserved,identity_recovery_state,settlement_reason
+ FROM app.meli_copy_tasks WHERE owner_user_id=$1::uuid AND request_id=$2::uuid`, owner, request).
+		Scan(&kind, &gets, &recovery, &settlement); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "single_copy" || gets != 0 || recovery != nil || settlement != nil {
+		t.Fatalf("single_copy defaults changed: kind=%s gets=%d recovery=%v settlement=%v", kind, gets, recovery, settlement)
+	}
+}
+
+func TestWB06D34BBatchCoordinatorAndDeferredGroupMatrix(t *testing.T) {
+	f, ctx := newWB06D34BFixture(t)
+	groupID, childID := f.releaseGroup(t, ctx)
+
+	var state string
+	if err := f.db.QueryRow(ctx, `SELECT g.state FROM app.meli_copy_batch_groups g WHERE g.id=$1::uuid`, groupID).Scan(&state); err != nil || state != "released" {
+		t.Fatalf("released group not persisted: %s %v", state, err)
+	}
+	f.completeGroup(t, ctx, groupID, childID)
+	if err := f.db.QueryRow(ctx, `SELECT state FROM app.meli_copy_batches WHERE id=$1::uuid`, f.batch).Scan(&state); err != nil || state != "completed" {
+		t.Fatalf("completed batch not persisted: %s %v", state, err)
+	}
+
+	tx, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM app.meli_copy_tasks WHERE id=$1::uuid`, f.coordinator); err == nil {
+		t.Fatal("direct coordinator deletion unexpectedly succeeded")
+	} else {
+		requireWB06SQLState(t, err, "23514")
+	}
+	_ = tx.Rollback(ctx)
+
+	var count int
+	if err := f.db.QueryRow(ctx, `SELECT count(*) FROM app.meli_copy_batch_group_evidence WHERE group_id=$1::uuid`, groupID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("completed group final evidence count=%d err=%v", count, err)
+	}
+}
+
+func TestWB06D34BIdentityRecoveryMarkerTransitions(t *testing.T) {
+	f, ctx := newWB06D34BFixture(t)
+	groupID, childID := f.releaseGroup(t, ctx)
+
+	tx, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks
+ SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds',
+     provider_get_attempts_reserved=1,identity_recovery_state='pending',updated_at=clock_timestamp()
+ WHERE id=$1::uuid`, childID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks
+ SET provider_get_attempts_reserved=2,identity_recovery_state='block_required',updated_at=clock_timestamp()
+ WHERE id=$1::uuid`, childID); err != nil {
+		t.Fatalf("pending must escalate to block_required: %v", err)
+	}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks
+ SET identity_recovery_state='pending' WHERE id=$1::uuid`, childID); err == nil {
+		t.Fatal("block_required downgrade unexpectedly succeeded")
+	} else {
+		requireWB06SQLState(t, err, "23514")
+	}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks
+ SET identity_recovery_state=NULL WHERE id=$1::uuid`, childID); err == nil {
+		t.Fatal("nonterminal recovery marker clear unexpectedly succeeded")
+	} else {
+		requireWB06SQLState(t, err, "23514")
+	}
+
+	f.blockReleasedGroup(t, ctx, groupID, childID)
+	var marker *string
+	var state string
+	if err := f.db.QueryRow(ctx, `SELECT identity_recovery_state,state FROM app.meli_copy_tasks WHERE id=$1::uuid`, childID).Scan(&marker, &state); err != nil {
+		t.Fatal(err)
+	}
+	if marker != nil || state != "needs_review" {
+		t.Fatalf("terminal settlement did not atomically clear marker: marker=%v state=%s", marker, state)
+	}
+}
+
+func TestWB06D34BSealedPartitionBlockIsAtomicAndFenced(t *testing.T) {
+	f, ctx := newWB06D34BFixture(t)
+	groupID, childID := f.releaseGroup(t, ctx)
+
+	tx, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches
+ SET sealed_merchant_partitions=$3::jsonb WHERE id=$1::uuid AND owner_user_id=$2::uuid`,
+		f.batch, f.owner, wb06PartitionJSON(t, f.merchant, "blocked", "identity_conflict")); err != nil {
+		t.Fatal(err)
+	}
+	err = tx.Commit(ctx)
+	requireWB06SQLState(t, err, "23514")
+
+	var authState string
+	if err := f.db.QueryRow(ctx, `SELECT p->>'authorization_state'
+ FROM app.meli_copy_batches b CROSS JOIN LATERAL jsonb_array_elements(b.sealed_merchant_partitions->'partitions') p
+ WHERE b.id=$1::uuid`, f.batch).Scan(&authState); err != nil || authState != "active" {
+		t.Fatalf("failed block transaction left partition changed: %s %v", authState, err)
+	}
+
+	f.blockReleasedGroup(t, ctx, groupID, childID)
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks
+ SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds',
+     identity_recovery_state='pending',provider_get_attempts_reserved=1
+ WHERE id=$1::uuid`, childID); err == nil {
+		t.Fatal("blocked child was allowed to resume or reserve a provider GET")
+	} else {
+		requireWB06SQLState(t, err, "23514")
+	}
+	if _, err := f.db.Exec(ctx, `INSERT INTO app.meli_copy_batch_groups
+ (owner_user_id,batch_id,merchant_id,identity_model,identity_key,representative_ordinal,plan_revision,
+  evidence_digest,planning_evidence_version,planning_identity_evidence,state)
+ VALUES($1::uuid,$2::uuid,$3,'up','12346',1,1,$4,1,'{"version":1}'::jsonb,'released')`,
+		f.owner, f.batch, f.merchant, strings.Repeat("e", 64)); err == nil {
+		t.Fatal("blocked merchant partition accepted a new released Group")
+	} else {
+		requireWB06SQLState(t, err, "23514")
+	}
+}
+
+func TestWB06D34BLockTimeoutRollsBackWithoutBlocking(t *testing.T) {
+	f, ctx := newWB06D34BFixture(t)
+	_, _ = f.releaseGroup(t, ctx)
+
+	holder, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `SELECT id FROM app.meli_copy_batches WHERE id=$1::uuid FOR UPDATE`, f.batch); err != nil {
+		t.Fatal(err)
+	}
+	waiter, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := waiter.Exec(ctx, `SET LOCAL lock_timeout='100ms'`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = waiter.Exec(ctx, `SELECT id FROM app.meli_copy_batches WHERE id=$1::uuid FOR UPDATE`, f.batch)
+	requireWB06SQLState(t, err, "55P03")
+	_ = waiter.Rollback(ctx)
+	_ = holder.Rollback(ctx)
+
+	var authState string
+	if err := f.db.QueryRow(ctx, `SELECT p->>'authorization_state'
+ FROM app.meli_copy_batches b CROSS JOIN LATERAL jsonb_array_elements(b.sealed_merchant_partitions->'partitions') p
+ WHERE b.id=$1::uuid`, f.batch).Scan(&authState); err != nil || authState != "active" {
+		t.Fatalf("lock timeout changed sealed partition: %s %v", authState, err)
+	}
+}
+
+func TestWB06D34BAccountCascadeAndEvidenceRetention(t *testing.T) {
+	f, ctx := newWB06D34BFixture(t)
+	groupID, childID := f.releaseGroup(t, ctx)
+	f.completeGroup(t, ctx, groupID, childID)
+
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batch_group_evidence
+ SET observed_at=clock_timestamp() WHERE group_id=$1::uuid`, groupID); err == nil {
+		t.Fatal("final evidence update unexpectedly succeeded")
+	} else {
+		requireWB06SQLState(t, err, "23514")
+	}
+	if _, err := f.db.Exec(ctx, `DELETE FROM app.meli_copy_batch_group_evidence WHERE group_id=$1::uuid`, groupID); err == nil {
+		t.Fatal("final evidence delete unexpectedly succeeded")
+	} else {
+		requireWB06SQLState(t, err, "23514")
+	}
+
+	if _, err := f.db.Exec(ctx, `DELETE FROM app.users WHERE id=$1::uuid`, f.owner); err != nil {
+		t.Fatalf("owner cascade failed: %v", err)
+	}
+	for table, column := range map[string]string{
+		"app.meli_copy_batches":              "id",
+		"app.meli_copy_batch_selections":     "batch_id",
+		"app.meli_copy_batch_groups":         "batch_id",
+		"app.meli_copy_batch_group_evidence": "batch_id",
+		"app.meli_copy_tasks":                "batch_id",
+	} {
+		query := fmt.Sprintf("SELECT count(*) FROM %s WHERE %s=$1::uuid", table, column)
+		var count int
+		if err := f.db.QueryRow(ctx, query, f.batch).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("%s retained %d rows after owner cascade: %v", table, count, err)
+		}
+	}
+}
