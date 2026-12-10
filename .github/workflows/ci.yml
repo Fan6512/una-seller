@@ -209,6 +209,8 @@ jobs:
 
       - name: Verify operation feedback state
         run: node --experimental-strip-types --test tests/operationFeedback.test.mjs
+      - name: Verify store display name precedence
+        run: node --experimental-strip-types --test tests/storeDisplayName.test.mjs
 
       - name: Verify order workbench scope switching
         run: node --test tests/ordersScope.test.mjs
