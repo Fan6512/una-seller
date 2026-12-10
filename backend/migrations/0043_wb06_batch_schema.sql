@@ -257,6 +257,8 @@ CREATE TABLE IF NOT EXISTS app.meli_copy_batch_group_evidence (
         REFERENCES app.meli_copy_batch_groups(owner_user_id, batch_id, id) ON DELETE CASCADE
 );
 
+-- The privileged application/migration role owns these tables (or has BYPASSRLS).
+-- No policy grants access to ordinary roles; application queries must still scope owner.
 ALTER TABLE app.meli_copy_batches ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.meli_copy_batch_groups ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.meli_copy_batch_selections ENABLE ROW LEVEL SECURITY;
@@ -266,17 +268,30 @@ CREATE INDEX IF NOT EXISTS meli_copy_batches_owner_created_idx
     ON app.meli_copy_batches(owner_user_id, created_at DESC, id);
 CREATE INDEX IF NOT EXISTS meli_copy_batch_selections_batch_state_idx
     ON app.meli_copy_batch_selections(owner_user_id, batch_id, state, ordinal);
+CREATE INDEX IF NOT EXISTS meli_copy_batch_selections_group_idx
+    ON app.meli_copy_batch_selections(owner_user_id, batch_id, group_id)
+    WHERE group_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS meli_copy_batch_groups_batch_state_idx
     ON app.meli_copy_batch_groups(owner_user_id, batch_id, state, id);
 
--- Add the task-kind columns without changing any existing single-copy row.
-ALTER TABLE app.meli_copy_tasks
-    ADD COLUMN IF NOT EXISTS task_kind text NOT NULL DEFAULT 'single_copy',
-    ADD COLUMN IF NOT EXISTS batch_id uuid,
-    ADD COLUMN IF NOT EXISTS batch_group_id uuid,
-    ADD COLUMN IF NOT EXISTS provider_get_attempts_reserved integer NOT NULL DEFAULT 0,
-    ADD COLUMN IF NOT EXISTS identity_recovery_state text,
-    ADD COLUMN IF NOT EXISTS settlement_reason text;
+-- First application needs ACCESS EXCLUSIVE on the existing task table.
+-- Avoid issuing ALTER on replay when every required column already exists.
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM pg_attribute
+        WHERE attrelid='app.meli_copy_tasks'::regclass AND attnum>0 AND NOT attisdropped
+          AND attname IN ('task_kind','batch_id','batch_group_id','provider_get_attempts_reserved',
+                          'identity_recovery_state','settlement_reason')) <> 6 THEN
+        ALTER TABLE app.meli_copy_tasks
+            ADD COLUMN IF NOT EXISTS task_kind text NOT NULL DEFAULT 'single_copy',
+            ADD COLUMN IF NOT EXISTS batch_id uuid,
+            ADD COLUMN IF NOT EXISTS batch_group_id uuid,
+            ADD COLUMN IF NOT EXISTS provider_get_attempts_reserved integer NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS identity_recovery_state text,
+            ADD COLUMN IF NOT EXISTS settlement_reason text;
+    END IF;
+END;
+$$;
 
 -- Replace only the three 0039 checks whose frozen terminal matrix gains
 -- batch_resolve/resolved. Identify old auto-named checks by their definitions,
@@ -589,7 +604,22 @@ RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, app
 AS $$
+DECLARE
+    v_batch_state text;
 BEGIN
+    IF TG_OP='INSERT' THEN
+        -- POST order: Batch, all normalized selections, then coordinator.
+        -- Serialize with the parent before testing membership closure.
+        SELECT state INTO v_batch_state FROM app.meli_copy_batches
+         WHERE owner_user_id=NEW.owner_user_id AND id=NEW.batch_id FOR UPDATE;
+        IF NOT FOUND OR v_batch_state<>'resolving' OR EXISTS (
+            SELECT 1 FROM app.meli_copy_tasks
+             WHERE owner_user_id=NEW.owner_user_id AND batch_id=NEW.batch_id AND task_kind='batch_resolve'
+        ) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='normalized selection set is frozen once the coordinator exists';
+        END IF;
+        RETURN NEW;
+    END IF;
     IF TG_OP='DELETE' THEN
         IF EXISTS (SELECT 1 FROM app.users u WHERE u.id=OLD.owner_user_id)
            AND EXISTS (SELECT 1 FROM app.meli_copy_batches b WHERE b.owner_user_id=OLD.owner_user_id AND b.id=OLD.batch_id) THEN
@@ -749,6 +779,10 @@ BEGIN
            OR NEW.request_id IS DISTINCT FROM OLD.request_id THEN
             RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='copy task kind and batch association are immutable';
         END IF;
+        IF OLD.task_kind<>'single_copy' AND OLD.state IN ('completed','resolved','needs_review','cancelled')
+           AND (NEW.state IS DISTINCT FROM OLD.state OR NEW.finished_at IS DISTINCT FROM OLD.finished_at) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='terminal batch task state and finish time are immutable';
+        END IF;
         IF NEW.provider_get_attempts_reserved < OLD.provider_get_attempts_reserved THEN
             RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='provider GET reservation counter is monotonic';
         END IF;
@@ -876,44 +910,32 @@ BEGIN
      WHERE owner_user_id=p_owner AND batch_id=p_batch
        AND state IN ('queued','running','retry_wait');
 
+    -- Expand the bounded ordinal list once. Compare both directions with
+    -- the same scoped selection set instead of re-expanding JSON per row.
     IF EXISTS (
-        SELECT 1
-          FROM jsonb_array_elements(v_partitions->'partitions') p
-          CROSS JOIN LATERAL jsonb_array_elements(p->'ordinals') o
-          LEFT JOIN app.meli_copy_batch_selections s
-            ON s.owner_user_id=p_owner AND s.batch_id=p_batch AND s.ordinal=(o #>> '{}')::integer
-         WHERE s.id IS NULL OR s.merchant_id IS DISTINCT FROM p->>'merchant_id'
+        WITH partitions AS MATERIALIZED (
+            SELECT p->>'merchant_id' AS merchant, p->>'authorization_state' AS auth_state,
+                   p->'ordinals' AS ordinals
+              FROM jsonb_array_elements(v_partitions->'partitions') p
+        ), members AS MATERIALIZED (
+            SELECT p.merchant, p.auth_state, (o #>> '{}')::integer AS ordinal
+              FROM partitions p CROSS JOIN LATERAL jsonb_array_elements(p.ordinals) o
+        ), selections AS MATERIALIZED (
+            SELECT ordinal, merchant_id, state, group_id
+              FROM app.meli_copy_batch_selections
+             WHERE owner_user_id=p_owner AND batch_id=p_batch
+        )
+        SELECT 1 FROM members m LEFT JOIN selections s ON s.ordinal=m.ordinal
+         WHERE s.ordinal IS NULL OR s.merchant_id IS DISTINCT FROM m.merchant
+            OR s.state NOT IN ('grouped','needs_review','rejected','cancelled')
+            OR (m.auth_state='active' AND s.state='needs_review' AND s.group_id IS NULL)
+        UNION ALL
+        SELECT 1 FROM selections s JOIN partitions p ON p.merchant=s.merchant_id
+          LEFT JOIN members m ON m.merchant=s.merchant_id AND m.ordinal=s.ordinal
+         WHERE m.ordinal IS NULL
     ) THEN
         RAISE EXCEPTION USING ERRCODE='23514', CONSTRAINT='meli_copy_batch_partition_selection_membership',
-            MESSAGE='sealed merchant partition ordinals must resolve to selections for the same merchant';
-    END IF;
-
-    IF EXISTS (
-        SELECT 1
-          FROM app.meli_copy_batch_selections s
-          JOIN jsonb_array_elements(v_partitions->'partitions') p
-            ON p->>'merchant_id'=s.merchant_id
-         WHERE s.owner_user_id=p_owner AND s.batch_id=p_batch
-           AND NOT EXISTS (
-             SELECT 1 FROM jsonb_array_elements(p->'ordinals') o
-              WHERE (o #>> '{}')::integer=s.ordinal
-         )
-    ) THEN
-        RAISE EXCEPTION USING ERRCODE='23514', CONSTRAINT='meli_copy_batch_partition_covers_merchant_selections',
-            MESSAGE='a sealed merchant partition must cover every Selection assigned to that merchant';
-    END IF;
-
-    IF EXISTS (
-        SELECT 1
-          FROM jsonb_array_elements(v_partitions->'partitions') p
-          CROSS JOIN LATERAL jsonb_array_elements(p->'ordinals') o
-          JOIN app.meli_copy_batch_selections s
-            ON s.owner_user_id=p_owner AND s.batch_id=p_batch AND s.ordinal=(o #>> '{}')::integer
-         WHERE s.state NOT IN ('grouped','needs_review','rejected','cancelled')
-            OR (p->>'authorization_state'='active' AND s.state='needs_review' AND s.group_id IS NULL)
-    ) THEN
-        RAISE EXCEPTION USING ERRCODE='23514', CONSTRAINT='meli_copy_batch_partition_selection_terminal',
-            MESSAGE='sealed merchant partition cannot contain unresolved or unmaterialized selections';
+            MESSAGE='sealed partition must cover exactly its merchant selections with determined outcomes';
     END IF;
 
     IF jsonb_array_length(v_partitions->'partitions')>0 AND EXISTS (
@@ -925,17 +947,9 @@ BEGIN
             MESSAGE='unknown-merchant unresolved selection is a global wildcard and blocks partition release';
     END IF;
 
-    IF EXISTS (
-        SELECT 1
-          FROM jsonb_array_elements(v_partitions->'partitions') p
-          JOIN app.meli_copy_batch_groups g
-            ON g.owner_user_id=p_owner AND g.batch_id=p_batch AND g.merchant_id=p->>'merchant_id'
-         WHERE p->>'authorization_state'='active' AND g.state='blocked'
-    ) THEN
-        RAISE EXCEPTION USING ERRCODE='23514', CONSTRAINT='meli_copy_batch_active_partition_no_blocked_group',
-            MESSAGE='identity-blocked group requires its merchant partition to be blocked';
-    END IF;
-
+    -- Group identity outcomes and partition authorization are distinct.
+    -- A proven blocked group has no child; unresolved wildcards above still
+    -- prevent release, and a blocked partition below has no released group.
     IF EXISTS (
         SELECT 1
           FROM jsonb_array_elements(v_partitions->'partitions') p
@@ -954,6 +968,16 @@ BEGIN
     IF v_state IN ('completed','partial','needs_review','cancelled') AND v_active_tasks <> 0 THEN
         RAISE EXCEPTION USING ERRCODE='23514', CONSTRAINT='meli_copy_batch_no_active_terminal_tasks',
             MESSAGE='terminal copy batch cannot retain active coordinator or child tasks';
+    END IF;
+
+    IF v_state IN ('completed','partial','needs_review','cancelled') AND EXISTS (
+        SELECT 1 FROM app.meli_copy_batch_selections
+         WHERE owner_user_id=p_owner AND batch_id=p_batch AND state IN ('pending_identity','resolved')
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='terminal batch cannot retain pending or unmaterialized resolved selections';
+    END IF;
+    IF v_state='needs_review' AND v_cancelled_at IS NOT NULL THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='cancelled batch without successful groups must be cancelled, not needs_review';
     END IF;
 
     IF v_state='completed' THEN
@@ -1230,7 +1254,7 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_trigger
         WHERE tgrelid='app.meli_copy_batch_selections'::regclass AND tgname='meli_copy_batch_selections_guard' AND NOT tgisinternal) THEN
         CREATE TRIGGER meli_copy_batch_selections_guard
-            BEFORE UPDATE OR DELETE ON app.meli_copy_batch_selections
+            BEFORE INSERT OR UPDATE OR DELETE ON app.meli_copy_batch_selections
             FOR EACH ROW EXECUTE FUNCTION app.meli_copy_selection_guard();
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_trigger

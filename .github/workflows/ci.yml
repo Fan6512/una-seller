@@ -131,7 +131,7 @@ jobs:
           go test -v -p 1 -count=1 -run '^TestWB06D34B' ./internal/meli | tee "$report"
           expected="$(grep -c '^func TestWB06D34B' internal/meli/import_copy_batch_schema_integration_test.go)"
           passed="$(grep -c '^--- PASS: TestWB06D34B' "$report" || true)"
-          if [[ "$expected" -eq 0 || "$passed" -ne "$expected" ]] || grep -Eq '^[[:space:]]*--- SKIP:' "$report"; then
+          if [[ "$expected" -lt 16 || "$passed" -ne "$expected" ]] || grep -Eq '^[[:space:]]*--- SKIP:' "$report"; then
             echo "Incomplete D3.4B evidence: expected=$expected passed=$passed"
             exit 1
           fi
