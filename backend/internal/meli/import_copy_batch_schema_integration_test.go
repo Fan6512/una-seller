@@ -411,7 +411,8 @@ func TestWB06D34BLockTimeoutRollsBackWithoutBlocking(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer holder.Rollback(ctx)
-	if _, err := holder.Exec(ctx, `SELECT id FROM app.meli_copy_batches WHERE id=$1::uuid FOR UPDATE`, f.batch); err != nil {
+	var lockedID string
+	if err := holder.QueryRow(ctx, `SELECT id::text FROM app.meli_copy_batches WHERE id=$1::uuid FOR UPDATE`, f.batch).Scan(&lockedID); err != nil {
 		t.Fatal(err)
 	}
 	waiter, err := f.db.Begin(ctx)
@@ -421,7 +422,7 @@ func TestWB06D34BLockTimeoutRollsBackWithoutBlocking(t *testing.T) {
 	if _, err := waiter.Exec(ctx, `SET LOCAL lock_timeout='100ms'`); err != nil {
 		t.Fatal(err)
 	}
-	_, err = waiter.Exec(ctx, `SELECT id FROM app.meli_copy_batches WHERE id=$1::uuid FOR UPDATE`, f.batch)
+	err = waiter.QueryRow(ctx, `SELECT id::text FROM app.meli_copy_batches WHERE id=$1::uuid FOR UPDATE`, f.batch).Scan(&lockedID)
 	requireWB06SQLState(t, err, "55P03")
 	_ = waiter.Rollback(ctx)
 	_ = holder.Rollback(ctx)
