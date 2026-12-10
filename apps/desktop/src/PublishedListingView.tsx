@@ -1,4 +1,6 @@
 import Icon from "./Icon";
+import { Input } from "./ui";
+import { SegmentedControl } from "./uiInteractions";
 import { ProductImage } from "./ProductImage";
 import { Fragment, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { hasPublishedImageRecord, publishedCardImageFallbackUrl, publishedCardImageUrl, securePictureUrl } from "./publishedImageSource";
@@ -230,14 +232,15 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
 
   return <div className="published-browser">
     <div className="published-browser-toolbar">
-      <div className="published-view-switch" role="group" aria-label="商品查看方式">
-        <button type="button" className={mode === "family" ? "active" : ""} aria-pressed={mode === "family"}
-          onClick={() => switchMode("family")}>家族视图</button>
-        <button type="button" className={mode === "listing" ? "active" : ""} aria-pressed={mode === "listing"}
-          onClick={() => switchMode("listing")}>刊登视图</button>
+      <div className="published-view-switch">
+        <SegmentedControl label="商品查看方式" value={mode} onChange={(next) => {
+          if (next === "family" || next === "listing") switchMode(next);
+        }} items={[
+          { id: "family", label: "家族视图" }, { id: "listing", label: "刊登视图" },
+        ]} />
       </div>
       <label className="published-search"><span>搜索当前页</span>
-        <input value={search} onChange={(e) => setSearch(e.target.value)}
+        <Input type="search" aria-label="搜索当前页" value={search} onChange={(e) => setSearch(e.target.value)}
           placeholder="标题 / SKU / Family ID / 刊登 ID" /></label>
       <span className="published-browser-count">当前页 {items.length} 条刊登{mode === "family" ? " · " + groups.length + " 组" : ""}</span>
     </div>

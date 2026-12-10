@@ -1002,6 +1002,13 @@ try {
   window.confirm = () => { prompts++; return false; };
   const listingStore = document.querySelector('select[aria-label="刊登店铺"]');
   const listingSite = document.querySelector('select[aria-label="刊登站点和物流模式"]');
+  for (const control of [listingStore, listingSite]) {
+    const style = getComputedStyle(control);
+    assert(style.height === "30px" && style.minHeight === "30px" && style.minWidth === "0px" &&
+      style.borderTopWidth === "0px" && style.borderTopLeftRadius === "999px" &&
+      style.backgroundColor === "rgba(0, 0, 0, 0)",
+      "published scope Select must preserve compact dynamic-island geometry");
+  }
   const initialStore = listingStore.value, initialSite = listingSite.value;
   select("刊登店铺", initialStore === "one" ? "two" : "one");
   select("刊登站点和物流模式", "MLB:fulfillment");
