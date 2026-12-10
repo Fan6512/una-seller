@@ -6,7 +6,7 @@ ALTER TABLE app.meli_store_connections
 
 -- Keep direct SQL writes and future services within the same Unicode code-point
 -- limit enforced by the application service. This migration is replay-safe.
-DO $
+DO $migration$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint
         WHERE conrelid='app.meli_store_connections'::regclass
@@ -16,4 +16,4 @@ BEGIN
             CHECK (display_name IS NULL OR char_length(display_name) <= 32);
     END IF;
 END;
-$;
+$migration$;
