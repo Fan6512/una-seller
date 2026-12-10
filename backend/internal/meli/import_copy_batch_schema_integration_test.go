@@ -469,3 +469,97 @@ func TestWB06D34BAccountCascadeAndEvidenceRetention(t *testing.T) {
 		}
 	}
 }
+
+
+func TestWB06D34BBatchRequiresCoordinatorAndTaskKindMatrix(t *testing.T) {
+	_, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	var batch string
+	if err := db.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&batch); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batches(id,owner_user_id,request_id,payload_digest)
+ VALUES($1::uuid,$2::uuid,$1::uuid,$3)`, batch, owner, strings.Repeat("a", 64)); err != nil {
+		t.Fatal(err)
+	}
+	for ordinal := 1; ordinal <= 2; ordinal++ {
+		if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batch_selections
+ (owner_user_id,batch_id,ordinal,store_id,site_id,logistic_type,item_id)
+ VALUES($1::uuid,$2::uuid,$3,$4::uuid,'MLB','remote',$5)`,
+			owner, batch, ordinal, store, fmt.Sprintf("MLB%d", 910000+ordinal)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = tx.Commit(ctx)
+	requireWB06SQLState(t, err, "23514")
+
+	f, ctx := newWB06D34BFixture(t)
+	if _, err := f.db.Exec(ctx, `INSERT INTO app.meli_copy_tasks
+ (owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id,task_kind,batch_id)
+ VALUES($1::uuid,'aa000000-0000-4000-8000-000000000202',$2::uuid,$3,'987654','MLB','remote','MLB900202','batch_resolve',$4::uuid)`,
+		f.owner, f.store, f.merchant, f.batch); err == nil {
+		t.Fatal("coordinator with request_id != batch_id unexpectedly inserted")
+	} else {
+		requireWB06SQLState(t, err, "23514")
+	}
+	if _, err := f.db.Exec(ctx, `INSERT INTO app.meli_copy_tasks
+ (owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id,task_kind,batch_id)
+ VALUES($1::uuid,'aa000000-0000-4000-8000-000000000203',$2::uuid,$3,'987654','MLB','remote','MLB900203','batch_group_copy',$4::uuid)`,
+		f.owner, f.store, f.merchant, f.batch); err == nil {
+		t.Fatal("batch child without batch_group_id unexpectedly inserted")
+	} else {
+		requireWB06SQLState(t, err, "23514")
+	}
+	if _, err := f.db.Exec(ctx, `INSERT INTO app.meli_copy_tasks
+ (owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id,batch_id)
+ VALUES($1::uuid,'aa000000-0000-4000-8000-000000000204',$2::uuid,$3,'987654','MLB','remote','MLB900204',$4::uuid)`,
+		f.owner, f.store, f.merchant, f.batch); err == nil {
+		t.Fatal("single_copy task with batch_id unexpectedly inserted")
+	} else {
+		requireWB06SQLState(t, err, "23514")
+	}
+}
+
+func TestWB06D34BGroupCompletionRequiresFinalEvidence(t *testing.T) {
+	f, ctx := newWB06D34BFixture(t)
+	groupID, childID := f.releaseGroup(t, ctx)
+	tx, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batch_groups
+ SET state='completed',planning_evidence_version=NULL,planning_identity_evidence=NULL,
+     finished_at=clock_timestamp(),updated_at=clock_timestamp()
+ WHERE id=$1::uuid`, groupID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks
+ SET state='completed',finished_at=clock_timestamp(),checkpoint=NULL,lease_token=NULL,lease_until=NULL,
+     updated_at=clock_timestamp()
+ WHERE id=$1::uuid`, childID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches
+ SET state='completed',finished_at=clock_timestamp(),updated_at=clock_timestamp()
+ WHERE id=$1::uuid`, f.batch); err != nil {
+		t.Fatal(err)
+	}
+	err = tx.Commit(ctx)
+	requireWB06SQLState(t, err, "23514")
+
+	var groupState, batchState string
+	if err := f.db.QueryRow(ctx, `SELECT g.state,b.state
+ FROM app.meli_copy_batch_groups g JOIN app.meli_copy_batches b ON b.id=g.batch_id
+ WHERE g.id=$1::uuid`, groupID).Scan(&groupState, &batchState); err != nil {
+		t.Fatal(err)
+	}
+	if groupState != "released" || batchState != "copying" {
+		t.Fatalf("failed final-evidence transaction leaked partial state: group=%s batch=%s", groupState, batchState)
+	}
+}
