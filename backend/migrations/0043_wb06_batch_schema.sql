@@ -617,6 +617,22 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION app.meli_copy_batch_partition_is_active(p_owner uuid, p_batch uuid, p_merchant text)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = pg_catalog, app
+AS $$
+    SELECT EXISTS (
+        SELECT 1
+          FROM app.meli_copy_batches b
+          CROSS JOIN LATERAL jsonb_array_elements(b.sealed_merchant_partitions->'partitions') p
+         WHERE b.owner_user_id=p_owner AND b.id=p_batch
+           AND p->>'merchant_id'=p_merchant
+           AND p->>'authorization_state'='active'
+    );
+$$;
+
 CREATE OR REPLACE FUNCTION app.meli_copy_group_guard()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -628,6 +644,13 @@ BEGIN
             RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='copy groups are retained with their batch';
         END IF;
         RETURN OLD;
+    END IF;
+    IF TG_OP='INSERT' THEN
+        IF NEW.state IN ('released','completed')
+           AND NOT app.meli_copy_batch_partition_is_active(NEW.owner_user_id, NEW.batch_id, NEW.merchant_id) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='group release requires an active sealed merchant partition';
+        END IF;
+        RETURN NEW;
     END IF;
     IF NEW.id IS DISTINCT FROM OLD.id
        OR NEW.owner_user_id IS DISTINCT FROM OLD.owner_user_id
@@ -654,6 +677,10 @@ BEGIN
     IF OLD.state='released' AND NEW.state NOT IN ('released','completed','needs_review','cancelled') THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='released copy group has no blocked transition';
     END IF;
+    IF NEW.state IN ('released','completed')
+       AND NOT app.meli_copy_batch_partition_is_active(NEW.owner_user_id, NEW.batch_id, NEW.merchant_id) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='released or completed group requires an active sealed merchant partition';
+    END IF;
     IF OLD.finished_at IS NOT NULL AND NEW.finished_at IS DISTINCT FROM OLD.finished_at THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='copy group finish time is immutable';
     END IF;
@@ -666,6 +693,9 @@ RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, app
 AS $$
+DECLARE
+    v_group_state text;
+    v_merchant text;
 BEGIN
     IF TG_OP='DELETE' THEN
         IF OLD.task_kind IN ('batch_resolve','batch_group_copy')
@@ -674,6 +704,25 @@ BEGIN
         END IF;
         RETURN OLD;
     END IF;
+
+    IF TG_OP='INSERT' THEN
+        IF NEW.task_kind IN ('batch_resolve','batch_group_copy') AND
+           (NEW.state<>'queued' OR NEW.provider_get_attempts_reserved<>0
+            OR NEW.identity_recovery_state IS NOT NULL OR NEW.settlement_reason IS NOT NULL) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='new batch tasks must start queued without reservations or recovery markers';
+        END IF;
+        IF NEW.task_kind='batch_group_copy' THEN
+            SELECT g.state, g.merchant_id INTO v_group_state, v_merchant
+              FROM app.meli_copy_batch_groups g
+             WHERE g.owner_user_id=NEW.owner_user_id AND g.batch_id=NEW.batch_id AND g.id=NEW.batch_group_id;
+            IF NOT FOUND OR v_group_state<>'released'
+               OR NOT app.meli_copy_batch_partition_is_active(NEW.owner_user_id, NEW.batch_id, v_merchant) THEN
+                RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='child task requires a released group in an active merchant partition';
+            END IF;
+        END IF;
+        RETURN NEW;
+    END IF;
+
     IF TG_OP='UPDATE' THEN
         IF NEW.task_kind IS DISTINCT FROM OLD.task_kind
            OR NEW.batch_id IS DISTINCT FROM OLD.batch_id
@@ -703,6 +752,20 @@ BEGIN
            AND NEW.identity_recovery_state IS NULL
            AND NEW.state NOT IN ('needs_review','completed','cancelled','resolved') THEN
             RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='identity recovery marker clears only with terminal settlement';
+        END IF;
+
+        IF NEW.task_kind='batch_group_copy'
+           AND (NEW.state IN ('queued','running','retry_wait','completed')
+                OR NEW.provider_get_attempts_reserved>OLD.provider_get_attempts_reserved) THEN
+            SELECT g.state, g.merchant_id INTO v_group_state, v_merchant
+              FROM app.meli_copy_batch_groups g
+             WHERE g.owner_user_id=NEW.owner_user_id AND g.batch_id=NEW.batch_id AND g.id=NEW.batch_group_id;
+            IF NOT FOUND
+               OR (NEW.state IN ('queued','running','retry_wait') AND v_group_state<>'released')
+               OR (NEW.state='completed' AND v_group_state NOT IN ('released','completed'))
+               OR NOT app.meli_copy_batch_partition_is_active(NEW.owner_user_id, NEW.batch_id, v_merchant) THEN
+                RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='child execution, GET reservation and completion require an active released merchant partition';
+            END IF;
         END IF;
     END IF;
     RETURN NEW;
@@ -739,9 +802,10 @@ DECLARE
     v_selection_count integer;
     v_completed_groups integer;
     v_active_tasks integer;
+    v_partitions jsonb;
 BEGIN
-    SELECT state, finished_at, cancelled_at
-      INTO v_state, v_finished_at, v_cancelled_at
+    SELECT state, finished_at, cancelled_at, sealed_merchant_partitions
+      INTO v_state, v_finished_at, v_cancelled_at, v_partitions
       FROM app.meli_copy_batches
      WHERE owner_user_id=p_owner AND id=p_batch;
     IF NOT FOUND THEN
@@ -773,6 +837,33 @@ BEGIN
       FROM app.meli_copy_tasks
      WHERE owner_user_id=p_owner AND batch_id=p_batch
        AND state IN ('queued','running','retry_wait');
+
+    IF EXISTS (
+        SELECT 1
+          FROM jsonb_array_elements(v_partitions->'partitions') p
+          CROSS JOIN LATERAL jsonb_array_elements(p->'ordinals') o
+          LEFT JOIN app.meli_copy_batch_selections s
+            ON s.owner_user_id=p_owner AND s.batch_id=p_batch AND s.ordinal=(o #>> '{}')::integer
+         WHERE s.id IS NULL OR s.merchant_id IS DISTINCT FROM p->>'merchant_id'
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', CONSTRAINT='meli_copy_batch_partition_selection_membership',
+            MESSAGE='sealed merchant partition ordinals must resolve to selections for the same merchant';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+          FROM jsonb_array_elements(v_partitions->'partitions') p
+          JOIN app.meli_copy_batch_groups g
+            ON g.owner_user_id=p_owner AND g.batch_id=p_batch AND g.merchant_id=p->>'merchant_id'
+         WHERE p->>'authorization_state'='blocked' AND g.state='released'
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', CONSTRAINT='meli_copy_batch_blocked_partition_no_released_group',
+            MESSAGE='blocked merchant partition cannot retain a released group or active child';
+    END IF;
+
+    IF v_state IN ('resolving','copying') AND v_active_tasks=0 THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='active copy batch must retain an active coordinator or child task';
+    END IF;
 
     IF v_state IN ('completed','partial','needs_review','cancelled') AND v_active_tasks <> 0 THEN
         RAISE EXCEPTION USING ERRCODE='23514', CONSTRAINT='meli_copy_batch_no_active_terminal_tasks',
@@ -1021,13 +1112,13 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_trigger
         WHERE tgrelid='app.meli_copy_batch_groups'::regclass AND tgname='meli_copy_batch_groups_guard' AND NOT tgisinternal) THEN
         CREATE TRIGGER meli_copy_batch_groups_guard
-            BEFORE UPDATE OR DELETE ON app.meli_copy_batch_groups
+            BEFORE INSERT OR UPDATE OR DELETE ON app.meli_copy_batch_groups
             FOR EACH ROW EXECUTE FUNCTION app.meli_copy_group_guard();
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_trigger
         WHERE tgrelid='app.meli_copy_tasks'::regclass AND tgname='meli_copy_tasks_batch_guard' AND NOT tgisinternal) THEN
         CREATE TRIGGER meli_copy_tasks_batch_guard
-            BEFORE UPDATE OR DELETE ON app.meli_copy_tasks
+            BEFORE INSERT OR UPDATE OR DELETE ON app.meli_copy_tasks
             FOR EACH ROW EXECUTE FUNCTION app.meli_copy_task_guard();
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_trigger
