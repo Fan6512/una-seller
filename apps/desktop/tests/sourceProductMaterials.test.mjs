@@ -11,7 +11,7 @@ test("workbench keeps original title and description collapsed as read-only sour
   assert.match(source, /<h3>原始描述<\/h3>/);
   assert.match(source, /<h3>原始亚马逊要点<\/h3>/);
   assert.match(app, /<SourceProductMaterials[^>]+title=\{product\.title\}[^>]+description=\{product\.description\}[^>]+points=\{product\.bullet_points\}/);
-  assert.doesNotMatch(app, /<h2>\{product\.title\}<\/h2>/);
+  assert.match(app, /product\.own_product_id && <h2>\{product\.title\}<\/h2>/);
 });
 
 test("original Amazon bullet points remain available in the collapsed read-only source disclosure", () => {
