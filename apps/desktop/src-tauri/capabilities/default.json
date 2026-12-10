@@ -7,6 +7,7 @@
   ],
   "permissions": [
     "core:default",
+    "core:window:allow-destroy",
     "allow-desktop-app-version",
     "allow-desktop-update-version",
     "allow-official-tracking",
