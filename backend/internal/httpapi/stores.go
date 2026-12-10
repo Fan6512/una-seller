@@ -119,7 +119,7 @@ func (a storeAPI) afterSales(w http.ResponseWriter, r *http.Request) {
 // storeAction is a reusable ownership/status gate for store-scoped operations.
 // The platform Access Token never leaves Go, including on a successful check.
 func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
-  if r.URL.Path == "/api/v1/stores/after-sales" {
+	if r.URL.Path == "/api/v1/stores/after-sales" {
 		a.afterSales(w, r)
 		return
 	}
