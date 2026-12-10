@@ -41,13 +41,14 @@ type AfterSalesPage struct {
 type afterSalesCursor struct {
 	createdAt  time.Time
 	storeID    string
+	siteID     string
 	resourceID string
 	kind       string
 }
 
 func encodeAfterSalesCursor(item AfterSalesItem) string {
 	raw := item.CreatedAt.UTC().Format(time.RFC3339Nano) + "\n" +
-		item.StoreID + "\n" + item.ResourceID + "\n" + item.Kind
+		item.StoreID + "\n" + item.SiteID + "\n" + item.ResourceID + "\n" + item.Kind
 	return base64.RawURLEncoding.EncodeToString([]byte(raw))
 }
 
@@ -55,20 +56,35 @@ func decodeAfterSalesCursor(raw string) (*afterSalesCursor, error) {
 	if raw == "" {
 		return nil, nil
 	}
+	if len(raw) > 512 {
+		return nil, ErrInvalidAfterSalesFilter
+	}
 	decoded, err := base64.RawURLEncoding.DecodeString(raw)
 	if err != nil {
 		return nil, ErrInvalidAfterSalesFilter
 	}
 	parts := strings.Split(string(decoded), "\n")
-	if len(parts) != 4 || !validUUID(parts[1]) || parts[2] == "" ||
-		(parts[3] != "question" && parts[3] != "message" && parts[3] != "claim") {
+	if len(parts) != 5 || !validUUID(parts[1]) || !validAfterSalesSiteID(parts[2]) || parts[3] == "" ||
+		(parts[4] != "question" && parts[4] != "message" && parts[4] != "claim") {
 		return nil, ErrInvalidAfterSalesFilter
 	}
 	createdAt, err := time.Parse(time.RFC3339Nano, parts[0])
 	if err != nil {
 		return nil, ErrInvalidAfterSalesFilter
 	}
-	return &afterSalesCursor{createdAt: createdAt, storeID: parts[1], resourceID: parts[2], kind: parts[3]}, nil
+	return &afterSalesCursor{createdAt: createdAt, storeID: parts[1], siteID: parts[2], resourceID: parts[3], kind: parts[4]}, nil
+}
+
+func validAfterSalesSiteID(siteID string) bool {
+	if len(siteID) < 3 || len(siteID) > 8 {
+		return false
+	}
+	for _, r := range siteID {
+		if r < 'A' || r > 'Z' {
+			return false
+		}
+	}
+	return true
 }
 
 // ListAfterSales reads only locally persisted, owner-scoped webhook projections.
@@ -81,15 +97,8 @@ func (s *Service) ListAfterSales(ctx context.Context, owner, storeID, siteID, ki
 	if storeID != "" && !validUUID(storeID) {
 		return AfterSalesPage{}, ErrInvalidAfterSalesFilter
 	}
-	if siteID != "" {
-		if len(siteID) < 3 || len(siteID) > 8 {
-			return AfterSalesPage{}, ErrInvalidAfterSalesFilter
-		}
-		for _, r := range siteID {
-			if r < 'A' || r > 'Z' {
-				return AfterSalesPage{}, ErrInvalidAfterSalesFilter
-			}
-		}
+	if siteID != "" && !validAfterSalesSiteID(siteID) {
+		return AfterSalesPage{}, ErrInvalidAfterSalesFilter
 	}
 	if kind != "" && kind != "question" && kind != "message" && kind != "claim" {
 		return AfterSalesPage{}, ErrInvalidAfterSalesFilter
@@ -108,10 +117,11 @@ func (s *Service) ListAfterSales(ctx context.Context, owner, storeID, siteID, ki
 		return AfterSalesPage{}, err
 	}
 	var afterAt any
-	var afterStore, afterResource, afterKind string
+	var afterStore, afterSite, afterResource, afterKind string
 	if after != nil {
 		afterAt = after.createdAt
 		afterStore = after.storeID
+		afterSite = after.siteID
 		afterResource = after.resourceID
 		afterKind = after.kind
 	}
@@ -152,9 +162,9 @@ WHERE owner_user_id=$1::uuid
   AND ($3='' OR site_id=$3)
   AND ($4='' OR kind=$4)
   AND ($5='' OR status=$5)
-  AND ($6::timestamptz IS NULL OR (created_at,store_id,resource_id,kind) < ($6::timestamptz,$7::text,$8::text,$9::text))
-ORDER BY created_at DESC,store_id DESC,resource_id DESC,kind DESC
-LIMIT $10`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterResource, afterKind, limit+1)
+  AND ($6::timestamptz IS NULL OR (created_at,store_id,site_id,resource_id,kind) < ($6::timestamptz,$7::text,$8::text,$9::text,$10::text))
+ORDER BY created_at DESC,store_id DESC,site_id DESC,resource_id DESC,kind DESC
+LIMIT $11`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterSite, afterResource, afterKind, limit+1)
 	if err != nil {
 		return AfterSalesPage{}, err
 	}
