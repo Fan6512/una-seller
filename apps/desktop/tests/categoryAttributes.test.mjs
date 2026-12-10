@@ -1010,17 +1010,19 @@ try {
   assert(imageReads>=4&&imageWrites.length===4,"managed write/read sequence was not exercised");
   window.fetch=beforeManagedFetch;
 
-  // Original source title and description remain available in one collapsed,
-  // read-only disclosure. Imported bullet points are shown only in the editor.
+  // All original source fields remain read-only in one collapsed disclosure.
+  // The working draft is editable separately and does not replace the source snapshot.
   const rawTitle="Original source title";
   const rawDescription="Original description\n"+"Long source text ".repeat(1600);
-  const showSource=(title,description)=>flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
-    React.createElement(SourceProductMaterials,{title,description}))));
-  showSource(rawTitle,rawDescription);
+  const rawPoints=["Source point one","Source point two","Source point three"];
+  const showSource=(title,description,points=[])=>flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+    React.createElement(SourceProductMaterials,{title,description,points}))));
+  showSource(rawTitle,rawDescription,rawPoints);
   const materials=document.querySelector(".source-product-materials");
   const sourceTexts=[...materials.querySelectorAll(".source-material-text")].map(node=>node.textContent);
   assert(materials&&!materials.open&&sourceTexts[0]===rawTitle&&sourceTexts[1]===rawDescription&&
-    materials.querySelectorAll("li").length===0,"source material was duplicated, truncated or not collapsed");
+    [...materials.querySelectorAll(".source-material-points li")].map(node=>node.textContent).join("|")===rawPoints.join("|"),
+    "source material was truncated, lost or not collapsed");
   flushSync(()=>materials.querySelector("summary").click());
   assert(materials.open,"source material disclosure cannot open");
   const copiedBefore=copied.length;
@@ -1028,11 +1030,13 @@ try {
   await Promise.resolve();
   flushSync(()=>materials.querySelector('[aria-label="复制原始来源描述"]').click());
   await Promise.resolve();
-  assert(copied.length===copiedBefore+2&&copied[copiedBefore]===rawTitle&&copied[copiedBefore+1]===rawDescription,
-    "source copying changed original content");
-  showSource("",null);
+  flushSync(()=>materials.querySelector('[aria-label="复制原始来源要点"]').click());
+  await Promise.resolve();
+  assert(copied.length===copiedBefore+3&&copied[copiedBefore]===rawTitle&&copied[copiedBefore+1]===rawDescription&&
+    copied[copiedBefore+2]===rawPoints.join("\n"),"source copying changed original content");
+  showSource("",null,[]);
   assert(!document.querySelector(".source-product-materials"),"empty source disclosure remained");
-  showSource("Only title",null);
+  showSource("Only title",null,[]);
   assert(document.querySelector(".source-product-materials")&&document.querySelector(".source-material-text").textContent==="Only title",
     "title-only source omitted");
   // Real wall DOM and pointer lifecycle. Synthetic pointer capture is
