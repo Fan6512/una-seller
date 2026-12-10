@@ -17,6 +17,7 @@ test("after-sales page uses local read-only projections and explains empty data 
   assert.match(page, /if \(item\.seller_mandatory\)/);
   assert.match(page, /item\.due_kind === "resource"/);
   assert.match(page, /平台资源中已确认的卖家强制动作与期限仍会保留/);
+  assert.match(page, /该主题当前未启用或尚未收到事件/);
   assert.match(page, /item\.evidence_current && item\.claim_evidence === "verified"/);
   assert.match(page, /不提供回复、发消息或处理索赔等平台写入操作/);
   assert.doesNotMatch(page, /mark_as_read|sendMessage|replyToQuestion|resolveClaim/);
