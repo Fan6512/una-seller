@@ -43,6 +43,7 @@ export type AfterSalesItem = {
   checked_at: string;
   time_kind: "created" | "updated";
   due_at?: string | null;
+  due_kind: "" | "resource" | "detail";
   seller_mandatory: boolean;
   action_responsible: string;
   claim_evidence: string;
