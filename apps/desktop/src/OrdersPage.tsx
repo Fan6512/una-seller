@@ -13,15 +13,11 @@ import OrderProfitCard from "./OrderProfitCard";
 import TranslatedOrderTitle, { useOrderTitleTranslations } from "./TranslatedOrderTitle";
 import { useOperationFeedback } from "./operationFeedbackContext";
 import { DesktopToolbarScope, toolbarStoreLabel } from "./DesktopToolbar";
+import { Select } from "./ui";
+import { SITE_NAMES, marketplaceScopeLabel } from "./marketplaceLabels";
 import "./orders.css";
 
 const PAGE_SIZE = 20;
-const SITE_NAMES: Record<string, string> = {
-  MLB: "巴西", MLM: "墨西哥", MLA: "阿根廷", MLC: "智利", MCO: "哥伦比亚",
-};
-function logisticLabel(value?: string) {
-  return value === "remote" ? "自发货" : value === "fulfillment" ? "海外仓" : value || "—";
-}
 const FILTERS = [
   { value: "", label: "全部订单" },
   { value: "business_unpurchased", label: "未采购" },
@@ -197,18 +193,18 @@ export default function OrdersPage({ beginSync, installingUpdate, visible = true
   return <>
     <DesktopToolbarScope visible={visible} inlineClassName="orders-filters orders-scope-inline">
       <label><span>店铺</span>
-        <select aria-label="订单店铺" value={storeFilter} onChange={(event) => { const id = event.target.value; setStoreChoice(id); setScopeChoice(id === "all" ? "all" : ""); }}>
+        <Select size="compact" aria-label="订单店铺" value={storeFilter} onChange={(event) => { const id = event.target.value; setStoreChoice(id); setScopeChoice(id === "all" ? "all" : ""); }}>
           {availableStores.length > 1 && <option value="all">所有店铺</option>}
           {availableStores.map((item) => <option key={item.id} value={item.id}>{toolbarStoreLabel(item)}</option>)}
-        </select>
+        </Select>
       </label>
       <label><span>站点 / 物流模式</span>
-        <select aria-label="站点和物流模式" value={scopeKey} onChange={(event) => setScopeChoice(event.target.value)}>
+        <Select size="compact" aria-label="站点和物流模式" value={scopeKey} onChange={(event) => setScopeChoice(event.target.value)}>
           {marketplaces.length > 0 && <option value="all">所有站点</option>}
           {marketplaces.map((market) => <option key={market.site_id + market.logistic_type} value={market.site_id + "|" + market.logistic_type}>
-            {(SITE_NAMES[market.site_id] ?? market.site_id) + " · " + logisticLabel(market.logistic_type)}
+            {marketplaceScopeLabel(market.site_id, market.logistic_type)}
           </option>)}
-        </select>
+        </Select>
       </label>
     </DesktopToolbarScope>
     <ScopedOrders key={JSON.stringify([scope, selectedMarket?.user_id, scopeKey, allStores])}
