@@ -594,8 +594,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
       <OperationFeedbackToaster sound={feedbackSound} position={taskPanelOpen?"bottom-center":"top-center"} />
       <ListingSyncMonitor accountId={accountId} taskStore={backgroundTasks} copyTaskStore={copyTasks} />
       <DesktopToolbar pageLabel={settings ? (settingsSection === "account" ? "个人中心" : "设置") : desktopSections.find(item => item.id === section)?.label ?? "UNA Seller"}
-        task={<BackgroundTaskIsland store={backgroundTasks} onDismissAttention={id=>copyTasks.dismissAttention(id)} onOpenChange={setTaskPanelOpen} onOpenListings={() => requestLeave(() => { setSettings(false); setSection("published"); })} />}
-        onManageStores={settings && settingsSection === "stores" ? undefined : () => requestLeave(() => { setSettings(true); setSettingsSection("stores"); })}>
+        task={<BackgroundTaskIsland store={backgroundTasks} onDismissAttention={id=>copyTasks.dismissAttention(id)} onOpenChange={setTaskPanelOpen} onOpenListings={() => requestLeave(() => { setSettings(false); setSection("published"); })} />}>
       <main className="main-content" onFocusCapture={revealToolbarFocus}>
         {settings && <>
           <nav className="settings-navigation" aria-label="设置分类">
@@ -676,9 +675,9 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
               setApproveNotice("");
             }}>{selectedId&&checked.has(selectedId)?"取消勾选当前商品":"勾选当前商品"}</button>
           <button type="button" className="primary-button" disabled={approving || listLoading || deletingId !== null} onClick={()=>void approveSelected()}>{approving?"转入中…":"通过并移入产品箱"}</button>
+          <WorkbenchViewControls view={inboxSplit.view} onChange={inboxSplit.setView} detailAvailable={detailAvailable} />
         </div>
         {approveNotice&&<p className="workspace-feedback" role="status">{approveNotice}</p>}
-        <WorkbenchViewControls view={inboxSplit.view} onChange={inboxSplit.setView} detailAvailable={detailAvailable} />
         <div ref={inboxWorkspaceRef} className={"workspace " + (!showDetail ? "workspace-single" : "")} data-workbench-view={effectiveWorkbenchView(inboxSplit.view,detailAvailable)}
           style={{ gridTemplateColumns: showDetail ? workbenchGridTemplateColumns(inboxSplit.ratio,275,300) : "minmax(0,1fr)", columnGap: 0, rowGap: 0 }}>
           <section className="list-pane" aria-label="采集商品列表">
