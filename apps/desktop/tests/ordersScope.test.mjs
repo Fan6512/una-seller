@@ -944,6 +944,7 @@ try {
     renderShell("orders", true, true);
     assertToolbarHeight();
     const task = document.querySelector(".desktop-toolbar-task").getBoundingClientRect();
+    assert(!document.querySelector(".desktop-toolbar-actions button"), "global toolbar still exposes store management");
     const actions = document.querySelector(".desktop-toolbar-actions").getBoundingClientRect();
     assert(capsule().right <= task.left + 1 && task.right <= actions.left + 1 &&
       actions.right <= header.getBoundingClientRect().right + 1, "toolbar collision at " + width);
