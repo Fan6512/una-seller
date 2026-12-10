@@ -319,7 +319,8 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
       const destroy = () => {
         exitPhase.current = "closing";
         void currentWindow.destroy().catch(error => {
-          exitPhase.current = "idle";
+          exitPhase.current = "confirming";
+          pendingLeaveAction.current = null;
           console.error("Desktop window destruction failed", error);
           setLeaveError("关闭窗口失败，请取消后重试关闭。");
           setLeaveDialogOpen(true);
@@ -400,6 +401,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
   });
   const finishPendingLeave = () => {
     const action = pendingLeaveAction.current;
+    if (!action || (exitPhase.current !== "confirming" && exitPhase.current !== "saving")) return;
     pendingLeaveAction.current = null;
     exitPhase.current = "idle";
     // Clear the synchronous close-guard refs before Tauri replays the close
@@ -778,7 +780,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
           <p>先保存再继续，或放弃本次修改。取消会留在当前页面。</p>
           {leaveError && <p className="workbench-guard-error" role="alert">{leaveError}</p>}
           <div className="workbench-guard-actions">
-            <button type="button" className="workbench-guard-save" onClick={() => void saveAndLeave()} disabled={leaveBusy || approving}>
+            <button type="button" className="workbench-guard-save" onClick={() => void saveAndLeave()} disabled={leaveBusy || approving || !pendingLeaveAction.current}>
               {leaveBusy ? "正在保存…" : "保存并继续"}
             </button>
             <button type="button" onClick={finishPendingLeave} disabled={leaveBusy || approving}>放弃修改</button>
