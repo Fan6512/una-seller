@@ -943,6 +943,16 @@ try {
     assertToolbarHeight();
     renderShell("orders", true, true);
     assertToolbarHeight();
+    const scopeSelects = [...document.querySelectorAll(".desktop-toolbar-scope select")];
+    assert(scopeSelects.length === 2, "order store/site selectors missing from the shared toolbar");
+    for (const control of scopeSelects) {
+      const style = getComputedStyle(control);
+      assert(style.height === "30px" && style.borderTopLeftRadius === "999px" &&
+        style.borderTopRightRadius === "999px" && style.borderTopWidth === "0px",
+        "order store/site selectors must share rounded toolbar geometry: " + JSON.stringify({
+          height: style.height, radius: style.borderTopLeftRadius, border: style.borderTopWidth,
+        }));
+    }
     const task = document.querySelector(".desktop-toolbar-task").getBoundingClientRect();
     assert(!document.querySelector(".desktop-toolbar-actions button"), "global toolbar still exposes store management");
     const actions = document.querySelector(".desktop-toolbar-actions").getBoundingClientRect();
