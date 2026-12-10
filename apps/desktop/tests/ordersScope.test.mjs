@@ -294,17 +294,19 @@ try {
   const taskStore=createBackgroundTaskStore();
   const backgroundSample={id:"r",title:"Long shop name ".repeat(10),description:"发现 100/100 · 处理 24/100",progress:.62,status:"running",
     scopes:[{id:"s",label:"MLB",description:"处理 24/100",status:"运行中",progress:.62}]};
-  let listingNav=0;
+  let listingNav=0, storeSettingsNav=0;
+  const openStoreSettings=()=>{storeSettingsNav++;};
+  const storeSettingsButton=()=>[...document.querySelectorAll("button")].find(b=>b.textContent==="前往店铺管理"&&!b.closest("[hidden]"));
   function Shell({ page = "orders", visible = true }) {
     return React.createElement("div", {className: "app-shell desktop-shell", "data-sidebar-collapsed": true, "data-window-narrow": true},
       React.createElement("aside", {className: "desktop-sidebar"}),
       React.createElement("div", {className: "desktop-content"},
-        React.createElement(DesktopToolbar, {pageLabel: visible ? page : "设置", onManageStores() {},
+        React.createElement(DesktopToolbar, {pageLabel: visible ? page : "设置",
           task: React.createElement(BackgroundTaskIsland,{store:taskStore,onOpenListings(){listingNav++;}})},
           React.createElement("div", {className: "main-content", onFocusCapture: revealToolbarFocus},
             React.createElement("div", {hidden: !visible}, page === "orders"
-              ? React.createElement(OrdersPage, {visible, installingUpdate: false, beginSync() { active++; return () => active--; }})
-              : React.createElement(PublishedListingsPage, {visible, installingUpdate: false, beginSync() { return () => {}; }})),
+              ? React.createElement(OrdersPage, {visible, onOpenStoreSettings:openStoreSettings, installingUpdate: false, beginSync() { active++; return () => active--; }})
+              : React.createElement(PublishedListingsPage, {visible, onOpenStoreSettings:openStoreSettings, installingUpdate: false, beginSync() { return () => {}; }})),
             React.createElement("div", {id: "toolbar-scroll-fixture", style: {paddingTop: 200}},
               React.createElement("button", {id: "toolbar-focus-target"}, "Focus target"),
               React.createElement("div", {style: {height: 900}}))))));
@@ -413,11 +415,22 @@ try {
   await listStores(true);
   await waitFor(() => button()?.disabled && document.querySelector(".orders-filter-note")?.textContent.includes("重新授权"),
     "reauthorization status did not disable sync");
+  assert(storeSettingsButton(), "reauthorization has no recovery action");
+  flushSync(()=>storeSettingsButton().click());
+  assert(storeSettingsNav===1,"reauthorization action did not navigate");
+  stores[0].status = "refresh_unknown";
+  await listStores(true);
+  await waitFor(()=>button()?.disabled && document.querySelector(".orders-filter-note[role=status] + .orders-filter-note")?.textContent.includes("续签") && storeSettingsButton(), "unknown refresh recovery missing");
+  flushSync(()=>storeSettingsButton().click());
+  assert(storeSettingsNav===2,"unknown refresh action did not navigate");
   stores[0].status = "token_expired";
   await listStores(true);
   await waitFor(() => button() && !button().disabled &&
     document.querySelector(".orders-filter-note")?.textContent.includes("访问令牌已到期"),
     "expired-token store remained disabled after refreshing status");
+  assert(storeSettingsButton(),"expired token recovery action missing");
+  flushSync(()=>storeSettingsButton().click());
+  assert(storeSettingsNav===3,"expired-token action did not navigate");
   const afterRefresh = await start();
   stores[0].status = "connected";
   afterRefresh.resolve(Response.json({ ...progress, has_more: false }));
@@ -933,6 +946,19 @@ try {
   window.scrollTo(0, 0);
   const shell = document.querySelector(".desktop-shell");
   const capsule = () => document.querySelector(".desktop-toolbar-scope").getBoundingClientRect();
+  const assertToolbarBounds = width => {
+    const bounds=header.getBoundingClientRect(), style=getComputedStyle(header);
+    const innerLeft=bounds.left+parseFloat(style.paddingLeft)+parseFloat(style.borderLeftWidth);
+    const innerRight=bounds.right-parseFloat(style.paddingRight)-parseFloat(style.borderRightWidth);
+    const task=document.querySelector(".desktop-toolbar-task").getBoundingClientRect();
+    const trigger=document.querySelector(".background-task-trigger").getBoundingClientRect();
+    assert(!document.querySelector(".desktop-toolbar-actions")&&!header.textContent.includes("店铺管理"),"global toolbar still exposes store management or an empty slot");
+    assert(capsule().left>=innerLeft-1 && capsule().right<=task.left+1 && task.right<=innerRight+1 && trigger.left>=task.left-1 && trigger.right<=innerRight+1,
+      "toolbar collision/overflow at "+width);
+  };
+  const oldNick=stores[0].nickname;
+  stores[0].nickname="Long store name ".repeat(12);
+  await listStores(true);
   for (const width of [780, 1000, 1001, 1440]) {
     shell.style.width = width + "px";
     shell.dataset.sidebarCollapsed = String(width <= 1000);
@@ -941,12 +967,20 @@ try {
     const emptyWidth = capsule().width;
     assert(document.querySelector(".background-task-trigger").getBoundingClientRect().width <= 33,"idle must be icon only");
     assertToolbarHeight();
+    assertToolbarBounds(width);
     renderShell("orders", true, true);
     assertToolbarHeight();
-    const task = document.querySelector(".desktop-toolbar-task").getBoundingClientRect();
-    const actions = document.querySelector(".desktop-toolbar-actions").getBoundingClientRect();
-    assert(capsule().right <= task.left + 1 && task.right <= actions.left + 1 &&
-      actions.right <= header.getBoundingClientRect().right + 1, "toolbar collision at " + width);
+    const scopeSelects = [...document.querySelectorAll(".desktop-toolbar-scope select")];
+    assert(scopeSelects.length === 2, "order store/site selectors missing from the shared toolbar");
+    for (const control of scopeSelects) {
+      const style = getComputedStyle(control);
+      assert(style.height === "30px" && style.borderTopLeftRadius === "999px" &&
+        style.borderTopRightRadius === "999px" && style.borderTopWidth === "0px",
+        "order store/site selectors must share rounded toolbar geometry: " + JSON.stringify({
+          height: style.height, radius: style.borderTopLeftRadius, border: style.borderTopWidth,
+        }));
+    }
+    assertToolbarBounds(width);
     assert(emptyWidth >= capsule().width && capsule().width > 180, "scope squeezed at " + width);
     const trigger=document.querySelector(".background-task-trigger");
     assert(trigger.textContent.includes("62%"),"real progress missing");
@@ -960,6 +994,8 @@ try {
     assert(!document.querySelector(".background-task-popover")&&document.activeElement===trigger,"escape focus restore");
 
   }
+  stores[0].nickname=oldNick;
+  await listStores(true);
   renderShell("orders", true, true);
   shell.style.width = "";
   const trigger=()=>document.querySelector(".background-task-trigger");
@@ -1022,6 +1058,21 @@ try {
     document.querySelector("textarea.published-edit-textarea") === editor && editor.value === "Unsaved listing title",
     "listing scope or draft lost after settings");
   window.confirm = oldConfirm;
+  // Empty states must provide a direct action without restoring the global shortcut.
+  for (const item of stores) item.status="disconnected";
+  await listStores(true);
+  await waitFor(()=>document.querySelector(".published-empty")?.textContent.includes("暂无已连接店铺")&&storeSettingsButton(),"published empty recovery missing");
+  flushSync(()=>storeSettingsButton().click());
+  assert(storeSettingsNav===4,"published empty action did not navigate");
+  stores[0].status="connected"; stores[0].marketplaces_status="unverified";
+  await listStores(true);
+  await waitFor(()=>document.querySelector(".published-empty")?.textContent.includes("尚无已验证的站点")&&storeSettingsButton(),"published no-site recovery missing");
+  flushSync(()=>storeSettingsButton().click());
+  assert(storeSettingsNav===5,"published no-site action did not navigate");
+  renderShell("orders",true);
+  await waitFor(()=>document.querySelector(".orders-empty")&&storeSettingsButton(),"order empty recovery missing");
+  flushSync(()=>storeSettingsButton().click());
+  assert(storeSettingsNav===6,"order empty action did not navigate");
   root.unmount();
   } else {
   document.documentElement.classList.add("una-desktop-toolbar-document");
