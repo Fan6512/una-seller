@@ -91,7 +91,7 @@ export default function AfterSalesPage() {
   const [stores, setStores] = useState<StoreConnection[]>(() => cachedStores() ?? []);
   const [storeId, setStoreId] = useState("");
   const [siteId, setSiteId] = useState("");
-  const [kind, setKind] = useState<AfterSalesKind>("question");
+  const [kind, setKind] = useState<AfterSalesKind>("claim");
   const [items, setItems] = useState<AfterSalesItem[]>([]);
   const [nextCursor, setNextCursor] = useState("");
   const [loading, setLoading] = useState(false);
