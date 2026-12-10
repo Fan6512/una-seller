@@ -111,7 +111,7 @@ html.una-desktop-toolbar-document { scroll-padding-top: var(--desktop-toolbar-sa
   top: var(--desktop-shell-gap);
   z-index: 12;
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: var(--ui-space-8);
   height: var(--desktop-toolbar-height);
@@ -121,8 +121,9 @@ html.una-desktop-toolbar-document { scroll-padding-top: var(--desktop-toolbar-sa
   border-radius: var(--ui-radius-card) var(--ui-radius-card) 0 0;
   background: var(--ui-surface);
 }
-.desktop-toolbar[data-has-task="true"] { grid-template-columns: minmax(0, 1fr) minmax(0, 28%); }
-.desktop-toolbar-context, .desktop-toolbar-task { min-width: 0; }
+.desktop-toolbar[data-has-task="true"] { grid-template-columns: minmax(0, 1fr) minmax(0, 28%) auto; }
+.desktop-toolbar-context, .desktop-toolbar-task, .desktop-toolbar-actions { min-width: 0; }
+.desktop-toolbar-actions { grid-column: 3; }
 .desktop-toolbar-task:empty { display: none; }
 .desktop-toolbar-task > * { min-width: 0; max-width: 100%; }
 .desktop-toolbar-context { display: flex; align-items: center; }
@@ -162,6 +163,7 @@ html.una-desktop-toolbar-document { scroll-padding-top: var(--desktop-toolbar-sa
 .desktop-toolbar-scope select:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
 .desktop-toolbar-scope select:disabled { color: var(--ui-disabled-text); cursor: default; }
 .desktop-toolbar-task { justify-self: center; width: 100%; }
+.desktop-toolbar-actions { display:flex; justify-content:flex-end; width:0; flex:0 0 0; }
 /* Only the moved scope controls leave their page; search and other actions stay. */
 .desktop-content .orders-filters { grid-template-columns: minmax(0, 1fr); }
 .desktop-content .operations-filters:empty, .desktop-content .operations-filter-row:has(> .operations-filters:empty) { display: none; }
