@@ -204,6 +204,23 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 	if err != nil || len(current) != 1 || current[0].PublicationEvidence != nil || autoTagCalls.Load() != 2 {
 		t.Fatalf("failed C0 retained old evidence or retried on List: %+v err=%v calls=%d", current, err, autoTagCalls.Load())
 	}
+
+	if _, err := service.UpdateDisplayName(ctx, owner2, store.ID, "other owner"); !errors.Is(err, ErrStoreNotFound) {
+		t.Fatalf("another owner changed the store display name: %v", err)
+	}
+	if _, err := service.UpdateDisplayName(ctx, owner1, store.ID, strings.Repeat("界", 33)); !errors.Is(err, ErrInvalidStoreDisplayName) {
+		t.Fatalf("overlong store display name was accepted: %v", err)
+	}
+	if name, err := service.UpdateDisplayName(ctx, owner1, store.ID, "  巴西主店  "); err != nil || name != "巴西主店" {
+		t.Fatalf("store display name normalization failed: name=%q err=%v", name, err)
+	}
+	current, err = service.List(ctx, owner1)
+	if err != nil || len(current) != 1 || current[0].DisplayName != "巴西主店" || current[0].Nickname != "Synthetic CBT Seller" {
+		t.Fatalf("custom display name was not persisted independently from official nickname: %+v err=%v", current, err)
+	}
+	if name, err := service.UpdateDisplayName(ctx, owner1, store.ID, "   "); err != nil || name != "" {
+		t.Fatalf("empty display name should reset to official nickname: name=%q err=%v", name, err)
+	}
 	stores, err := service.List(ctx, owner2)
 	if err != nil || len(stores) != 0 {
 		t.Fatalf("another owner can see the store: %v, %v", stores, err)
