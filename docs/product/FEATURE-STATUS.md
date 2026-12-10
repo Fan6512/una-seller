@@ -180,7 +180,7 @@
 | ID | 功能范围 | 当前状态 | 下一门禁 / 说明 | 证据 |
 |---|---|---|---|---|
 | OPS-01 | Webhook 统一入口、持久队列与 Worker 基础设施 | 已完成（限定范围） | 基础设施完成不等于所有官方主题均已启用 | [#153](https://github.com/Fan6512/una-seller/pull/153) |
-| OPS-02 | 运营通知中心、待办统计与最新动态 | 已部署待业务验收 | 无观测数据时 pending=null；#217：已打印面单正常时仅显示最近动态，只有官方 dispatch SLA expected_date 已到期才进入待办；无官方期限不推断、不提醒。订单页 ready_to_ship 仍显示待发货；待真实问答/消息/索赔样本及 GUI 验收 | [#105](https://github.com/Fan6512/una-seller/pull/105) · [#138](https://github.com/Fan6512/una-seller/pull/138) · [#217](https://github.com/Fan6512/una-seller/pull/217) |
+| OPS-02 | 运营通知中心、待办统计与最新动态 | 已部署待业务验收 | 无观测数据时 pending=null；#217（待合并）：已打印面单正常时仅显示最近动态，只有官方 dispatch SLA expected_date 已到期才进入待办；无官方期限不推断、不提醒。订单页 ready_to_ship 仍显示待发货；待真实问答/消息/索赔样本及 GUI 验收 | [#105](https://github.com/Fan6512/una-seller/pull/105) · [#138](https://github.com/Fan6512/una-seller/pull/138) · [#217](https://github.com/Fan6512/una-seller/pull/217) |
 | OPS-03 | 订单/物流 30/60 分钟自动补偿 | 已部署待业务验收 | 已验证既有周期桶及任务清理；继续按自然样本观察，不外推至所有主题 | — |
 | OPS-04 | 高级运营分析、商品监控、调价与报表 | 候选 | DS-07 先做只读经营分析；自动调价及平台写入仍不在当前范围 | — |
 | OPS-05 | 运营中心每日销售额与利润总览 | 已部署待业务验收 | 汇总接线已部署；正式用户 Bearer API、首页 GUI、财务覆盖率和日期口径待验证 | [#116](https://github.com/Fan6512/una-seller/pull/116) · [#118](https://github.com/Fan6512/una-seller/pull/118) |
