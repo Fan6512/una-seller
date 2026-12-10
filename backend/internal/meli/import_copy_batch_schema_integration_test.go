@@ -688,3 +688,80 @@ func TestWB06D34BBatchCoordinatorGETReservationIncrementsExactlyOnce(t *testing.
 		t.Fatalf("single coordinator GET reservation should be allowed: %v", err)
 	}
 }
+
+func TestWB06D34BPartitionCoverageIsBatchAndOwnerScoped(t *testing.T) {
+	f, ctx := newWB06D34BFixture(t)
+	other, otherCtx := newWB06D34BFixture(t)
+	// Another owner may have observations for the same merchant. Its third
+	// ordinal must not be included in the first batch's sealed partition.
+	if _, err := other.db.Exec(otherCtx, `INSERT INTO app.meli_copy_batch_selections
+ (owner_user_id,batch_id,ordinal,store_id,site_id,logistic_type,item_id,merchant_id)
+ VALUES($1::uuid,$2::uuid,3,$3::uuid,'MLB','remote','MLB900003',$4)`,
+		other.owner, other.batch, other.store, f.merchant); err != nil {
+		t.Fatal(err)
+	}
+	f.releaseGroup(t, ctx)
+	var state string
+	var count int
+	if err := other.db.QueryRow(otherCtx, `SELECT state FROM app.meli_copy_batches
+ WHERE owner_user_id=$1::uuid AND id=$2::uuid`, other.owner, other.batch).Scan(&state); err != nil || state != "resolving" {
+		t.Fatalf("unrelated batch changed: %s %v", state, err)
+	}
+	if err := other.db.QueryRow(otherCtx, `SELECT count(*) FROM app.meli_copy_batch_selections
+ WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND ordinal=3 AND state='pending_identity'`,
+		other.owner, other.batch).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("unrelated selection changed: %d %v", count, err)
+	}
+}
+
+func TestWB06D34BBatchEvidenceBytesBoundedButNotMonotonic(t *testing.T) {
+	f, ctx := newWB06D34BFixture(t)
+	for _, n := range []int{16777216, 1024, 0} {
+		if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batches
+ SET identity_evidence_bytes=$2 WHERE id=$1::uuid`, f.batch, n); err != nil {
+			t.Fatalf("current byte count %d should be allowed: %v", n, err)
+		}
+	}
+	for _, n := range []int{-1, 16777217} {
+		_, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batches
+ SET identity_evidence_bytes=$2 WHERE id=$1::uuid`, f.batch, n)
+		requireWB06SQLState(t, err, "23514")
+	}
+	var n int
+	if err := f.db.QueryRow(ctx, `SELECT identity_evidence_bytes FROM app.meli_copy_batches
+ WHERE id=$1::uuid`, f.batch).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("failed byte-budget update leaked: %d %v", n, err)
+	}
+}
+
+func TestWB06D34BChildReservationRollbackAndExpiredLease(t *testing.T) {
+	f, ctx := newWB06D34BFixture(t)
+	_, childID := f.releaseGroup(t, ctx)
+	tx, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks
+ SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds',
+     provider_get_attempts_reserved=1,identity_recovery_state='pending'
+ WHERE id=$1::uuid`, childID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	var gets int
+	var marker *string
+	if err := f.db.QueryRow(ctx, `SELECT state,provider_get_attempts_reserved,identity_recovery_state
+ FROM app.meli_copy_tasks WHERE id=$1::uuid`, childID).Scan(&state, &gets, &marker); err != nil || state != "queued" || gets != 0 || marker != nil {
+		t.Fatalf("reservation rollback leaked: state=%s gets=%d marker=%v err=%v", state, gets, marker, err)
+	}
+	_, err = f.db.Exec(ctx, `UPDATE app.meli_copy_tasks
+ SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()-interval '1 second',
+     provider_get_attempts_reserved=1,identity_recovery_state='pending'
+ WHERE id=$1::uuid`, childID)
+	requireWB06SQLState(t, err, "23514")
+}
+
