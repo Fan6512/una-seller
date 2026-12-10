@@ -235,11 +235,11 @@ test("store alias relabels the existing notice in place and updates deferred not
   const foreground=feedback.task({scope:"orders",key:"sync"},"订单同步中");
   feedback.notice(identity,"info","商品后台同步已开始","旧店名");
   feedback.relabelNotice(identity,"商品后台同步已开始","新店名");
+  foreground.finish("success","订单同步完成");
   now=5001;
   feedback.flushNotices();
   assert.equal(view.description,"新店名");
   assert.equal(view.presentationOnly,undefined);
-  foreground.finish("success","订单同步完成");
 });
 
 test("background notices cannot invalidate foreground task progress, result or pending copy tickets",()=>{
