@@ -5,7 +5,7 @@ import { copyAttentionKey, copyImageNeedsAttention, copyTaskActive, copyTaskObse
 import type { CopyTaskStore } from "./copyTaskStore";
 import { listingSyncAggregateProgress, listingSyncCountLabel, listingSyncGroupTitle } from "./listingSyncProgress";
 import { useOperationFeedback } from "./operationFeedbackContext";
-import { createRunNoticeTracker, type BackgroundTaskStore, type BackgroundTaskSnapshot, type RunObservation, type RunNoticeState } from "./backgroundTaskStore";
+import { createRunNoticePersistence, createRunNoticeTracker, type BackgroundTaskStore, type BackgroundTaskSnapshot, type RunObservation, type RunNoticeState } from "./backgroundTaskStore";
 
 const STORAGE_PREFIX = "una-seller:listing-sync:";
 function storageKey(accountId:string) { return STORAGE_PREFIX+"evidence-v2:"+encodeURIComponent(accountId); }
@@ -176,7 +176,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
     let controller: AbortController | undefined;
     const tracker = createRunNoticeTracker(readState(accountId));
     let copyPollAfter="";
-    let persistedNoticeKeys: string | undefined;
+    const persistNoticeState = createRunNoticePersistence(serialized => writeState(accountId, serialized));
     let lastListingItems: ListingSyncTask[] = [];
     let storeNames: Record<string, string> = Object.fromEntries(
       (cachedStores() ?? []).map(store => [store.id, storeDisplayName(store)]));
@@ -364,11 +364,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         const displayedIds = new Set(taskStore.getSnapshot().tasks.map(task => task.id));
         for (const id of labelSources.keys()) if (!displayedIds.has(id)) labelSources.delete(id);
         relabel();
-        const noticeKeys = tracker.keys();
-        const serializedKeys = JSON.stringify(noticeKeys);
-        if (serializedKeys !== persistedNoticeKeys && writeState(accountId,serializedKeys)) {
-          persistedNoticeKeys = serializedKeys;
-        }
+        persistNoticeState(tracker.keys());
         if (notices.length === 1) {
           const notice = notices[0]!;
           feedback.notice({scope:"listing-sync",key:notice.id},notice.kind,notice.title,notice.description);
