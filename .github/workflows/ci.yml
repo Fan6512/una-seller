@@ -212,6 +212,8 @@ jobs:
 
       - name: Verify marketplace scope labels
         run: node --experimental-strip-types --test tests/marketplaceLabels.test.mjs
+      - name: Verify original source material presentation
+        run: node --experimental-strip-types --test tests/sourceProductMaterials.test.mjs
 
       - name: Verify order workbench scope switching
         run: node --test tests/ordersScope.test.mjs
