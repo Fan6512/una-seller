@@ -6,7 +6,7 @@ type Operation = "stores_get" | "listings_get" | "description_get" | "store_toke
   | "listing_tasks_get" | "listing_task_get" | "listing_task_post" | "legacy_sync_retired"
   | "orders_get" | "order_state_get" | "order_detail_get" | "order_purchase_get"
   | "orders_sync_post" | "orders_skip_post" | "orders_reset_post" | "order_purchase_post"
-  | "order_refresh_post" | "order_sla_post";
+  | "order_refresh_post" | "order_sla_post" | "store_display_name_patch";
 type Phase = "token_preflight" | "response_headers" | "response_body" | "failed";
 type Entry = {
   time: string;
@@ -56,11 +56,12 @@ export function clearDiagnostics() {
   changed();
 }
 
-export function beginRequestDiagnostic(path: string, method: "GET" | "POST") {
+export function beginRequestDiagnostic(path: string, method: "GET" | "POST" | "PATCH") {
   if (!diagnosticsEnabled) return;
   const route = path.split("?", 1)[0];
   let operation: Operation;
   if (method === "GET" && route === "/api/v1/stores") operation = "stores_get";
+  else if (method === "PATCH" && /^\\/api\\/v1\\/stores\\/[^/]+\\/display-name$/.test(route)) operation = "store_display_name_patch";
   else if (method === "GET" && route === "/api/v1/stores/listing-sync-tasks") operation = "listing_tasks_get";
   else if (/^\/api\/v1\/stores\/[^/]+\/published-listings\/sync$/.test(route)) {
     if (method === "GET") operation = "listing_task_get";
