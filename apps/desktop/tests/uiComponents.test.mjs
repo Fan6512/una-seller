@@ -1422,8 +1422,7 @@ test("DS-05B actual scope outlet forwards controlled native filters, hides inact
   assert.equal(initial.props.children, filters);
   outlet = { target: null };
   assert.equal(exports.DesktopToolbarScope({ children: filters }), null);
-  let managed = 0;
-  const frame = exports.default({ pageLabel: "订单管理", onManageStores: () => managed++, children: h("main") });
+  const frame = exports.default({ pageLabel: "订单管理", children: h("main") });
   const slot = descendants(frame, n => n.props.className === "desktop-toolbar-scope")[0];
   const destination = {};
   slot.props.ref(destination);
@@ -1435,8 +1434,8 @@ test("DS-05B actual scope outlet forwards controlled native filters, hides inact
   assert.equal(selected, "BR:fulfillment");
   assert.equal(exports.DesktopToolbarScope({ children: filters, visible: false }), null);
   assert.equal(portals.length, 1);
-  descendants(frame, n => n.type === ui.Button)[0].props.onClick();
-  assert.equal(managed, 1);
+  assert.equal(descendants(frame, n => n.type === ui.Button).length, 0, "global toolbar must not expose store management");
+  assert.equal(descendants(frame, n => n.props.className === "desktop-toolbar-actions").length, 0);
   assert.equal(descendants(frame, n => n.props.className === "desktop-toolbar-task").length, 1);
   const store = { nickname: "测试店", seller_id: "123", publication_mode: "standard_up" };
   assert.equal(exports.toolbarStoreLabel(store), "测试店");
@@ -1452,7 +1451,8 @@ test("DS-05B preserves real page scope handlers, hidden page boundary, non-overl
   assert.match(app, /<DesktopToolbar pageLabel=/);
   assert.match(app, /<PublishedListingsPage[^>]+visible=\{!settings\}/);
   assert.match(app, /<OrdersPage[^>]+visible=\{!settings\}/);
-  assert.match(app, /onManageStores=\{settings && settingsSection === "stores" \? undefined : \(\) => requestLeave/);
+  assert.doesNotMatch(app, /onManageStores=/);
+  assert.doesNotMatch(read("src/DesktopToolbar.tsx"), /店铺管理/);
   assert.match(published, /<DesktopToolbarScope visible=\{visible\}>/);
   assert.match(published, /if \(allowDiscard\(\)\) \{ setStoreId\(event.target.value\); setScope\(""\); \}/);
   assert.match(published, /if \(allowDiscard\(\)\) setScope\(event.target.value\)/);
