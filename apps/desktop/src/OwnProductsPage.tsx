@@ -140,7 +140,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     if(currentValidation||!current.title.trim())return false;
     mutation.current=true;saveInFlight.current=true;setSaving(true);setStatus("");
     try {
-      const {product:next}=await updateOwnProduct(product.id,{...current,revision:product.revision},new AbortController().signal);
+      const {product:next}=await updateOwnProduct(product.id,{...current,revision:product.revision},AbortSignal.any([authLifetime(),AbortSignal.timeout(20_000)]));
       setProduct(next);store.reset({title:next.title,description:next.description,notes:next.notes,
         listing_fields:initialListingFields(next.listing_fields,next,next.title)});
       // Product-library order is based on immutable created_at; editing must not move a card.
