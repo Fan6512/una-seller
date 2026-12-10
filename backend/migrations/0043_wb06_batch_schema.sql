@@ -70,7 +70,7 @@ BEGIN
             END IF;
         ELSE
             IF v_reason IS NULL OR v_reason NOT IN ('authorization_changed','identity_conflict')
-               OR v_blocked_at IS NULL THEN
+               OR v_blocked_at IS NULL OR v_blocked_at !~ '(Z|[+-][0-9]{2}:[0-9]{2})$' THEN
                 RETURN false;
             END IF;
             BEGIN
@@ -849,6 +849,53 @@ BEGIN
     ) THEN
         RAISE EXCEPTION USING ERRCODE='23514', CONSTRAINT='meli_copy_batch_partition_selection_membership',
             MESSAGE='sealed merchant partition ordinals must resolve to selections for the same merchant';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+          FROM app.meli_copy_batch_selections s
+          JOIN jsonb_array_elements(v_partitions->'partitions') p
+            ON p->>'merchant_id'=s.merchant_id
+         WHERE NOT EXISTS (
+             SELECT 1 FROM jsonb_array_elements(p->'ordinals') o
+              WHERE (o #>> '{}')::integer=s.ordinal
+         )
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', CONSTRAINT='meli_copy_batch_partition_covers_merchant_selections',
+            MESSAGE='a sealed merchant partition must cover every Selection assigned to that merchant';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+          FROM jsonb_array_elements(v_partitions->'partitions') p
+          CROSS JOIN LATERAL jsonb_array_elements(p->'ordinals') o
+          JOIN app.meli_copy_batch_selections s
+            ON s.owner_user_id=p_owner AND s.batch_id=p_batch AND s.ordinal=(o #>> '{}')::integer
+         WHERE s.state NOT IN ('grouped','needs_review','rejected','cancelled')
+            OR (p->>'authorization_state'='active' AND s.state='needs_review' AND s.group_id IS NULL)
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', CONSTRAINT='meli_copy_batch_partition_selection_terminal',
+            MESSAGE='sealed merchant partition cannot contain unresolved or unmaterialized selections';
+    END IF;
+
+    IF jsonb_array_length(v_partitions->'partitions')>0 AND EXISTS (
+        SELECT 1 FROM app.meli_copy_batch_selections s
+         WHERE s.owner_user_id=p_owner AND s.batch_id=p_batch
+           AND s.merchant_id IS NULL AND s.state IN ('pending_identity','unresolved','needs_review')
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', CONSTRAINT='meli_copy_batch_no_unresolved_global_wildcard',
+            MESSAGE='unknown-merchant unresolved selection is a global wildcard and blocks partition release';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+          FROM jsonb_array_elements(v_partitions->'partitions') p
+          JOIN app.meli_copy_batch_groups g
+            ON g.owner_user_id=p_owner AND g.batch_id=p_batch AND g.merchant_id=p->>'merchant_id'
+         WHERE p->>'authorization_state'='active' AND g.state='blocked'
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', CONSTRAINT='meli_copy_batch_active_partition_no_blocked_group',
+            MESSAGE='identity-blocked group requires its merchant partition to be blocked';
     END IF;
 
     IF EXISTS (
