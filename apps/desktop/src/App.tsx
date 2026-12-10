@@ -31,6 +31,7 @@ import { createBackgroundTaskStore } from "./backgroundTaskStore";
 import { createCopyTaskStore } from "./copyTaskStore";
 import OrdersPage from "./OrdersPage";
 import OperationsPage from "./OperationsPage";
+import AfterSalesPage from "./AfterSalesPage";
 import WorkingDraftEditor from "./WorkingDraftEditor";
 import OwnProductsPage from "./OwnProductsPage";
 import ProductGroupsPage from "./ProductGroupsPage";
@@ -639,14 +640,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
             copyTaskStore={copyTasks} onOpenOwnProduct={openOwnProduct} /></div>
           : section === "orders" ? <div hidden={settings} data-motion-view="true"><OrdersPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings} /></div>
           : section === "operations" ? (!settings && <OperationsPage onNavigate={target => requestLeave(() => setSection(target))} />)
-          : section === "afterSales" ? (!settings && <section className="desktop-module-preview">
-              <div className="page-heading"><h1>售后管理</h1></div>
-              <div className="desktop-module-panel">
-                <h2>客服与售后</h2>
-                <p>售前问答、买家消息和投诉纠纷管理将逐步开放。目前可在运营中心查看已支持的待办与动态。</p>
-                <button type="button" className="refresh-button" onClick={() => requestLeave(() => setSection("operations"))}>查看运营中心</button>
-              </div>
-            </section>)
+          : section === "afterSales" ? (!settings && <AfterSalesPage />)
           : !settings && <>
         <div className="page-heading">
           <div><h1>工作台</h1></div>
