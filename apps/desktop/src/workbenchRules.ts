@@ -24,3 +24,53 @@ export function productSaveNeedsReadback(status: number | undefined): boolean {
 export function emptyProductPageFallback(offset: number, itemCount: number, pageSize: number): number | null {
   return offset > 0 && itemCount === 0 ? Math.max(0, offset - pageSize) : null;
 }
+
+type LeaveIntent = { kind: "navigate" | "close"; run: () => void };
+type LeavePhase = "idle" | "confirming" | "saving" | "closing";
+
+// Synchronous gate: React rendering is not a lock for native close events.
+export function createLeaveGuard() {
+  let phase: LeavePhase = "idle";
+  let pending: LeaveIntent | null = null;
+  return {
+    phase: () => phase,
+    hasPending: () => pending !== null,
+    confirm(intent: LeaveIntent | null) {
+      if (phase !== "idle") return false;
+      pending = intent;
+      phase = "confirming";
+      return true;
+    },
+    beginSave() {
+      if (phase !== "confirming" || !pending) return false;
+      phase = "saving";
+      return true;
+    },
+    saveFailed() {
+      if (phase === "saving") phase = "confirming";
+    },
+    take(saved: boolean) {
+      if (phase !== (saved ? "saving" : "confirming") || !pending) return null;
+      const intent = pending;
+      pending = null;
+      phase = "idle";
+      return intent;
+    },
+    cancel() {
+      if (phase !== "confirming") return false;
+      pending = null;
+      phase = "idle";
+      return true;
+    },
+    beginClose() {
+      if (phase !== "idle") return false;
+      phase = "closing";
+      return true;
+    },
+    closeFailed() {
+      if (phase !== "closing") return;
+      pending = null;
+      phase = "confirming";
+    },
+  };
+}
