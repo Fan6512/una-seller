@@ -91,17 +91,32 @@ func TestWB06D34BPopulatedLegacyMigrationReplay(t *testing.T) {
 		}
 		return fingerprint
 	}
-	start := time.Now()
-	if _, err := conn.PgConn().Exec(ctx, wb06BatchSchemaSQL).ReadAll(); err != nil {
-		t.Fatal(err)
+	apply := func(label string) time.Duration {
+		t.Helper()
+		start := time.Now()
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := conn.PgConn().Exec(ctx, wb06BatchSchemaSQL).ReadAll(); err != nil {
+			t.Fatal(err)
+		}
+		var modes string
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(string_agg(mode,',' ORDER BY mode),'none')
+ FROM pg_locks WHERE pid=pg_backend_pid() AND relation='app.meli_copy_tasks'::regclass AND granted`).Scan(&modes); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		elapsed := time.Since(start)
+		t.Logf("0043 %s: held task lock modes=%s total=%s", label, modes, elapsed)
+		return elapsed
 	}
-	first := time.Since(start)
+	first := apply("first")
 	before := snapshot()
-	start = time.Now()
-	if _, err := conn.PgConn().Exec(ctx, wb06BatchSchemaSQL).ReadAll(); err != nil {
-		t.Fatal(err)
-	}
-	replay := time.Since(start)
+	replay := apply("replay")
 	if after := snapshot(); before != after {
 		t.Fatal("constraint OID/definition changed on replay")
 	}

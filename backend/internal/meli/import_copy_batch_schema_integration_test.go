@@ -1404,3 +1404,142 @@ func TestWB06D34BReleasedGroupWithoutChildRejected(t *testing.T) {
 	}
 	requireWB06SQLState(t, tx.Commit(ctx), "23514")
 }
+
+// The fixture encoder is deliberately synthetic; D3.5 owns real Family
+// proof decoding and provider evidence. This proves byte-preserving transfer
+// and atomic rollback at the PG transaction boundary.
+func TestWB06D34BCanonicalProofTransferAndBudget(t *testing.T) {
+	f, ctx := newWB06D34BFixture(t)
+	const limit = 16 << 20
+	type proof struct {
+		Version int    `json:"version"`
+		Payload string `json:"payload"`
+	}
+	empty, err := json.Marshal(proof{Version: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(proof{Version: 1, Payload: strings.Repeat("x", limit-len(empty)-1024)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET checkpoint=$2 WHERE id=$1::uuid`, f.coordinator, raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batches SET identity_evidence_bytes=$2 WHERE id=$1::uuid`, f.batch, len(raw)); err != nil {
+		t.Fatal(err)
+	}
+	// Create the released Group and clear its checkpoint in one transaction.
+	var groupID, childID string
+	tx, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := tx.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&groupID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batch_selections SET merchant_id=$3,identity_model='up',
+ identity_key='12345',state='grouped',group_id=$4::uuid WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid`,
+		f.owner, f.batch, f.merchant, groupID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches SET sealed_merchant_partitions=$2::jsonb WHERE id=$1::uuid`,
+		f.batch, wb06PartitionJSON(t, f.merchant, "active", "")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batch_groups
+ (id,owner_user_id,batch_id,merchant_id,identity_model,identity_key,representative_ordinal,plan_revision,
+ evidence_digest,planning_evidence_version,planning_identity_evidence,state)
+ VALUES($1::uuid,$2::uuid,$3::uuid,$4,'up','12345',1,1,$5,1,$6::jsonb,'released')`,
+		groupID, f.owner, f.batch, f.merchant, digest, raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow(ctx, `INSERT INTO app.meli_copy_tasks
+ (owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id,task_kind,batch_id,batch_group_id)
+ VALUES($1::uuid,$2::uuid,$3::uuid,$4,'987654','MLB','remote','MLB900001','batch_group_copy',$5::uuid,$2::uuid)
+ RETURNING id::text`, f.owner, groupID, f.store, f.merchant, f.batch).Scan(&childID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks SET state='resolved',checkpoint=NULL,
+ finished_at=clock_timestamp() WHERE id=$1::uuid`, f.coordinator); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches SET state='copying' WHERE id=$1::uuid`, f.batch); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Read JSONB and re-encode its typed canonical representation, never
+	// compare the JSONB physical size or serialization order.
+	var stored []byte
+	var bytes int
+	if err := f.db.QueryRow(ctx, `SELECT g.planning_identity_evidence,b.identity_evidence_bytes
+ FROM app.meli_copy_batch_groups g JOIN app.meli_copy_batches b ON b.id=g.batch_id WHERE g.id=$1::uuid`, groupID).
+		Scan(&stored, &bytes); err != nil {
+		t.Fatal(err)
+	}
+	var decoded proof
+	if err := json.Unmarshal(stored, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := json.Marshal(decoded)
+	if err != nil || len(canonical) != bytes || fmt.Sprintf("%x", sha256.Sum256(canonical)) != digest {
+		t.Fatalf("planning canonical proof mismatch: bytes=%d err=%v", bytes, err)
+	}
+	for _, overflow := range []bool{true, false} {
+		final, err := f.db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer final.Rollback(ctx)
+		if _, err := final.Exec(ctx, `INSERT INTO app.meli_copy_batch_group_evidence
+ (owner_user_id,batch_id,group_id,evidence_version,identity_evidence,evidence_digest,final_revalidation_digest,candidate_digest,observed_at)
+ SELECT owner_user_id,batch_id,id,planning_evidence_version,planning_identity_evidence,evidence_digest,$2,$2,clock_timestamp()
+ FROM app.meli_copy_batch_groups WHERE id=$1::uuid`, groupID, digest); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := final.Exec(ctx, `UPDATE app.meli_copy_batch_groups SET state='completed',planning_evidence_version=NULL,
+ planning_identity_evidence=NULL,finished_at=clock_timestamp() WHERE id=$1::uuid`, groupID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := final.Exec(ctx, `UPDATE app.meli_copy_tasks SET state='completed',finished_at=clock_timestamp()
+ WHERE id=$1::uuid`, childID); err != nil {
+			t.Fatal(err)
+		}
+		// Synthetic final-only canonical metadata is separately encoded.
+		meta, err := json.Marshal(struct {
+			Digest string `json:"digest"`
+		}{Digest: digest})
+		if err != nil {
+			t.Fatal(err)
+		}
+		nextBytes := len(canonical) + len(meta)
+		if overflow {
+			nextBytes = limit + 1
+		}
+		_, err = final.Exec(ctx, `UPDATE app.meli_copy_batches SET identity_evidence_bytes=$2,state='completed',
+ finished_at=clock_timestamp() WHERE id=$1::uuid`, f.batch, nextBytes)
+		if overflow {
+			requireWB06SQLState(t, err, "23514")
+			if err := final.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var state string
+			var n int
+			if err := f.db.QueryRow(ctx, `SELECT state,(SELECT count(*) FROM app.meli_copy_batch_group_evidence WHERE group_id=$1::uuid)
+ FROM app.meli_copy_batch_groups WHERE id=$1::uuid`, groupID).Scan(&state, &n); err != nil || state != "released" || n != 0 {
+				t.Fatalf("overflow transfer leaked: state=%s evidence=%d err=%v", state, n, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := final.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
