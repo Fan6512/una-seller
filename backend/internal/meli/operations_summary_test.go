@@ -416,8 +416,8 @@ func TestOperationsOverviewPrintedLabelDeadlineAndOrderTodoStatesPostgres(t *tes
 	if _, err := db.Exec(ctx, `INSERT INTO app.users(id) VALUES($1)`, owner); err != nil {
 		t.Fatal(err)
 	}
-	defer db.Exec(ctx, `DELETE FROM app.meli_store_connections WHERE id=$1`, store)
 	defer db.Exec(ctx, `DELETE FROM app.users WHERE id=$1`, owner)
+	defer db.Exec(ctx, `DELETE FROM app.meli_store_connections WHERE id=$1`, store)
 	mapping := `[{"user_id":"111","site_id":"MLB","logistic_type":"remote"}]`
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_store_connections
 		(id,owner_user_id,seller_id,nickname,marketplaces,marketplaces_status,status,
