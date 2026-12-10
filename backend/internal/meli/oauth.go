@@ -65,6 +65,7 @@ type Store struct {
 	ID                       string               `json:"id"`
 	SellerID                 string               `json:"seller_id"`
 	Nickname                 string               `json:"nickname"`
+	DisplayName              string               `json:"display_name"`
 	Status                   string               `json:"status"`
 	TokenExpiresAt           *time.Time           `json:"token_expires_at,omitempty"`
 	UpdatedAt                time.Time            `json:"updated_at"`
@@ -317,10 +318,10 @@ func (s *Service) Complete(ctx context.Context, state, code, providerError strin
  marketplaces_checked_at=EXCLUDED.marketplaces_checked_at,
  refresh_lock=NULL,refresh_lease_until=NULL
  WHERE app.meli_store_connections.owner_user_id=EXCLUDED.owner_user_id
- RETURNING id::text,seller_id,COALESCE(nickname,''),status,access_token_expires_at,
+ RETURNING id::text,seller_id,COALESCE(nickname,''),COALESCE(display_name,''),status,access_token_expires_at,
  updated_at,marketplaces_status,marketplaces`,
 		owner, sid, seller.Nickname, access, refresh, token.ExpiresIn, string(marketplacesJSON), mappingStatus).Scan(
-		&out.ID, &out.SellerID, &out.Nickname, &out.Status,
+		&out.ID, &out.SellerID, &out.Nickname, &out.DisplayName, &out.Status,
 		&out.TokenExpiresAt, &out.UpdatedAt, &out.MarketsStatus, &marketplacesJSON)
 	if err == nil {
 		err = json.Unmarshal(marketplacesJSON, &out.Marketplaces)
@@ -358,7 +359,7 @@ func (s *Service) Complete(ctx context.Context, state, code, providerError strin
 }
 
 func (s *Service) List(ctx context.Context, owner string) ([]Store, error) {
-	rows, err := s.db.Query(ctx, `SELECT c.id::text,c.seller_id,COALESCE(c.nickname,''),c.status,c.access_token_expires_at,
+	rows, err := s.db.Query(ctx, `SELECT c.id::text,c.seller_id,COALESCE(c.nickname,''),COALESCE(c.display_name,''),c.status,c.access_token_expires_at,
  c.updated_at,c.marketplaces_status,c.marketplaces,
  COALESCE(p.publication_mode,'undetermined'),p.checked_at,p.evidence
  FROM app.meli_store_connections c
@@ -372,7 +373,7 @@ func (s *Service) List(ctx context.Context, owner string) ([]Store, error) {
 	for rows.Next() {
 		var st Store
 		var marketJSON, proofJSON []byte
-		if err = rows.Scan(&st.ID, &st.SellerID, &st.Nickname, &st.Status,
+		if err = rows.Scan(&st.ID, &st.SellerID, &st.Nickname, &st.DisplayName, &st.Status,
 			&st.TokenExpiresAt, &st.UpdatedAt, &st.MarketsStatus, &marketJSON,
 			&st.PublicationMode, &st.PublicationModeCheckedAt, &proofJSON); err != nil {
 			return nil, err

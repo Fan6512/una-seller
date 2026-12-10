@@ -14,6 +14,7 @@ import TranslatedOrderTitle, { useOrderTitleTranslations } from "./TranslatedOrd
 import { useOperationFeedback } from "./operationFeedbackContext";
 import { DesktopToolbarScope, toolbarStoreLabel } from "./DesktopToolbar";
 import { Button, Select } from "./ui";
+import { storeDisplayName } from "./storeDisplayName";
 import { SITE_NAMES, logisticLabel, marketplaceScopeLabel } from "./marketplaceLabels";
 import "./orders.css";
 
@@ -1022,7 +1023,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
       </div>
 
       <p className="orders-filter-note" role="status">
-        {store ? "当前店铺：" + (store.nickname || store.seller_id) + " · " +
+        {store ? "当前店铺：" + storeDisplayName(store) + " · " +
           (storeStatusText[store.status] ?? "状态未知") : "当前查看：所有已验证店铺"}
         {" · "}{marketplaces.length ? "已核实站点 / 物流组合 " + marketplaces.length + " 个" : "无可选站点"}
       </p>
@@ -1130,9 +1131,10 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                         selectedRowScope?.logistic ?? scope?.logistic ?? "", selectedId].join("|") ? "selected" : ""}>
                     <td><button type="button" className="orders-id" title={order.pack_id ? "销售订单号" : "内部 Order ID"} onClick={() =>
                         openOrder(order.order_id, orderRecordScope(order, scope))}>{order.pack_id || order.order_id}</button>
-                      <span className="orders-subline">{(
-                        stores.find((item) => item.id === (order.store_id ?? scope?.storeId))?.nickname ||
-                        store?.nickname || "店铺").trim().slice(0, 12)}（{
+                      <span className="orders-subline" title={(
+                        storeDisplayName(stores.find((item) => item.id === (order.store_id ?? scope?.storeId)) ?? store ?? { seller_id: "" })).trim()}>
+                        {Array.from(storeDisplayName(stores.find((item) => item.id === (order.store_id ?? scope?.storeId)) ?? store ?? { seller_id: "" }).trim()).slice(0, 12).join("")}
+                        {Array.from(storeDisplayName(stores.find((item) => item.id === (order.store_id ?? scope?.storeId)) ?? store ?? { seller_id: "" }).trim()).length > 12 ? "…" : ""}（{
                         SITE_NAMES[order.site_id ?? scope?.site ?? ""] ?? order.site_id ?? scope?.site
                       }） · {logisticLabel(order.logistic_type ?? scope?.logistic)}</span>
                     </td>
@@ -1323,7 +1325,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
             <p className="orders-muted" data-testid="purchase-target-scope">
               店铺：{(() => {
                 const current = stores.find((item) => item.id === (purchaseRowScope?.storeId ?? scope?.storeId));
-                return current?.nickname || current?.seller_id || "未知店铺";
+                return current ? storeDisplayName(current) : "未知店铺";
               })()} · 站点：{SITE_NAMES[purchaseRowScope?.site ?? scope?.site ?? ""] ??
                 purchaseRowScope?.site ?? scope?.site ?? "未知站点"} · 物流：{
                 logisticLabel(purchaseRowScope?.logistic ?? scope?.logistic)}

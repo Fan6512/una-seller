@@ -510,6 +510,11 @@ func TestWB06D34BAccountCascadeAndEvidenceRetention(t *testing.T) {
 		requireWB06SQLState(t, err, "23514")
 	}
 
+	// The existing store-to-owner FK is RESTRICT, not CASCADE. Remove the
+	// source store first; batch source coordinates must survive that deletion.
+	if _, err := f.db.Exec(ctx, `DELETE FROM app.meli_store_connections WHERE owner_user_id=$1::uuid`, f.owner); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.db.Exec(ctx, `DELETE FROM app.users WHERE id=$1::uuid`, f.owner); err != nil {
 		t.Fatalf("owner cascade failed: %v", err)
 	}
@@ -621,7 +626,7 @@ func TestWB06D34BGroupCompletionRequiresFinalEvidence(t *testing.T) {
 	}
 }
 
-func TestWB06D34BLegacyIdentityKeyUsesNumericCBTParent(t *testing.T) {
+func TestWB06D34BLegacyIdentityKeyUsesCBTParent(t *testing.T) {
 	f, ctx := newWB06D34BFixture(t)
 	var groupID string
 	if err := f.db.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&groupID); err != nil {
@@ -632,16 +637,16 @@ func TestWB06D34BLegacyIdentityKeyUsesNumericCBTParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batch_selections
- SET merchant_id=$3,identity_model='legacy',identity_key='12345',state='needs_review',group_id=$4::uuid
+ SET merchant_id=$3,identity_model='legacy',identity_key='CBT12345',state='needs_review',group_id=$4::uuid
  WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid`, f.owner, f.batch, f.merchant, groupID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batch_groups
  (id,owner_user_id,batch_id,merchant_id,identity_model,identity_key,representative_ordinal,plan_revision,
   state,reason_code,finished_at)
- VALUES($1::uuid,$2::uuid,$3::uuid,$4,'legacy','12345',1,1,'blocked','identity_conflict',clock_timestamp())`,
+ VALUES($1::uuid,$2::uuid,$3::uuid,$4,'legacy','CBT12345',1,1,'blocked','identity_conflict',clock_timestamp())`,
 		groupID, f.owner, f.batch, f.merchant); err != nil {
-		t.Fatalf("numeric CBT parent identity key should be valid: %v", err)
+		t.Fatalf("verified CBT parent identity key should be valid: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks
  SET state='needs_review',finished_at=clock_timestamp(),updated_at=clock_timestamp()
@@ -660,9 +665,9 @@ func TestWB06D34BLegacyIdentityKeyUsesNumericCBTParent(t *testing.T) {
 	if _, err := f.db.Exec(ctx, `INSERT INTO app.meli_copy_batch_groups
  (owner_user_id,batch_id,merchant_id,identity_model,identity_key,representative_ordinal,plan_revision,
   state,reason_code,finished_at)
- VALUES($1::uuid,$2::uuid,$3,'legacy','CBT12345',1,1,'blocked','identity_conflict',clock_timestamp())`,
+ VALUES($1::uuid,$2::uuid,$3,'legacy','12345',1,1,'blocked','identity_conflict',clock_timestamp())`,
 		f.owner, f.batch, f.merchant); err == nil {
-		t.Fatal("prefixed CBT identity key unexpectedly accepted")
+		t.Fatal("unprefixed CBT identity key unexpectedly accepted")
 	} else {
 		requireWB06SQLState(t, err, "23514")
 	}

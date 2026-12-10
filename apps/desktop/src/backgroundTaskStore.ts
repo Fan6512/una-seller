@@ -34,6 +34,10 @@ export function createBackgroundTaskStore() {
       const copy = next.map(task => ({...task,scopes:task.scopes.map(scope=>({...scope}))}));
       replace({freshness,tasks:copy.sort((a,b)=>a.id.localeCompare(b.id))});
     },
+    // A presentation-only change must not discard the evidence or change freshness.
+    relabel(map: (task: BackgroundTaskSnapshot) => BackgroundTaskSnapshot) {
+      replace({...snapshot,tasks:snapshot.tasks.map(map)});
+    },
     dismiss(id:string) { replace({...snapshot,tasks:snapshot.tasks.filter(task=>task.id!==id||!task.dismissible)}); },
     markStale() { replace({freshness:"stale",tasks:snapshot.tasks}); },
     clear() { replace({freshness:"loading",tasks:[]}); },

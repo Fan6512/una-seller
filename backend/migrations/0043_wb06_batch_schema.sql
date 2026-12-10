@@ -92,7 +92,7 @@ BEGIN
                 RETURN false;
             END IF;
             v_ordinal := v_ordinal_text::integer;
-            IF v_ordinal <= v_previous OR v_ordinal = ANY(v_ordinals) THEN
+            IF v_ordinal > 100 OR v_ordinal <= v_previous OR v_ordinal = ANY(v_ordinals) THEN
                 RETURN false;
             END IF;
             v_previous := v_ordinal;
@@ -157,7 +157,7 @@ CREATE TABLE IF NOT EXISTS app.meli_copy_batch_groups (
     FOREIGN KEY(owner_user_id, batch_id, plan_revision)
         REFERENCES app.meli_copy_batches(owner_user_id, id, plan_revision) ON DELETE CASCADE,
     CHECK (
-        (identity_model='legacy' AND identity_key ~ '^[0-9]{1,30}$')
+        (identity_model='legacy' AND identity_key ~ '^CBT[0-9]{1,30}$')
         OR (identity_model='up' AND identity_key ~ '^[0-9]{1,30}$')
     ),
     CHECK (
@@ -212,8 +212,8 @@ CREATE TABLE IF NOT EXISTS app.meli_copy_batch_selections (
         DEFERRABLE INITIALLY DEFERRED,
     CHECK (
         (identity_model IS NULL AND identity_key IS NULL)
-        OR (identity_model='legacy' AND identity_key IS NOT NULL AND identity_key ~ '^[0-9]{1,30}$')
-        OR (identity_model='up' AND identity_key IS NOT NULL AND identity_key ~ '^[0-9]{1,30}$')
+        OR (identity_model IS NOT NULL AND identity_model='legacy' AND identity_key IS NOT NULL AND identity_key ~ '^CBT[0-9]{1,30}$')
+        OR (identity_model IS NOT NULL AND identity_model='up' AND identity_key IS NOT NULL AND identity_key ~ '^[0-9]{1,30}$')
     ),
     CHECK (
         (evidence_version IS NULL AND identity_evidence IS NULL AND evidence_digest IS NULL)
@@ -526,9 +526,8 @@ BEGIN
        OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='copy batch identity and plan are immutable';
     END IF;
-    IF NEW.provider_get_attempts_reserved < OLD.provider_get_attempts_reserved
-       OR NEW.identity_evidence_bytes < OLD.identity_evidence_bytes THEN
-        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='copy batch counters are monotonic';
+    IF NEW.provider_get_attempts_reserved < OLD.provider_get_attempts_reserved THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='copy batch GET reservation counter is monotonic';
     END IF;
     IF NEW.provider_get_attempts_reserved > OLD.provider_get_attempts_reserved
        AND (NEW.provider_get_attempts_reserved <> OLD.provider_get_attempts_reserved + 1
@@ -592,7 +591,8 @@ SET search_path = pg_catalog, app
 AS $$
 BEGIN
     IF TG_OP='DELETE' THEN
-        IF EXISTS (SELECT 1 FROM app.meli_copy_batches b WHERE b.owner_user_id=OLD.owner_user_id AND b.id=OLD.batch_id) THEN
+        IF EXISTS (SELECT 1 FROM app.users u WHERE u.id=OLD.owner_user_id)
+           AND EXISTS (SELECT 1 FROM app.meli_copy_batches b WHERE b.owner_user_id=OLD.owner_user_id AND b.id=OLD.batch_id) THEN
             RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='copy selections are retained with their batch';
         END IF;
         RETURN OLD;
@@ -655,7 +655,8 @@ SET search_path = pg_catalog, app
 AS $$
 BEGIN
     IF TG_OP='DELETE' THEN
-        IF EXISTS (SELECT 1 FROM app.meli_copy_batches b WHERE b.owner_user_id=OLD.owner_user_id AND b.id=OLD.batch_id) THEN
+        IF EXISTS (SELECT 1 FROM app.users u WHERE u.id=OLD.owner_user_id)
+           AND EXISTS (SELECT 1 FROM app.meli_copy_batches b WHERE b.owner_user_id=OLD.owner_user_id AND b.id=OLD.batch_id) THEN
             RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='copy groups are retained with their batch';
         END IF;
         RETURN OLD;
@@ -714,6 +715,7 @@ DECLARE
 BEGIN
     IF TG_OP='DELETE' THEN
         IF OLD.task_kind IN ('batch_resolve','batch_group_copy')
+           AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=OLD.owner_user_id)
            AND EXISTS (SELECT 1 FROM app.meli_copy_batches b WHERE b.owner_user_id=OLD.owner_user_id AND b.id=OLD.batch_id) THEN
             RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='batch tasks are retained with their batch';
         END IF;
@@ -750,7 +752,8 @@ BEGIN
         END IF;
         IF NEW.provider_get_attempts_reserved > OLD.provider_get_attempts_reserved
            AND (NEW.provider_get_attempts_reserved <> OLD.provider_get_attempts_reserved + 1
-                OR NEW.state<>'running' OR NEW.identity_recovery_state IS DISTINCT FROM 'pending') THEN
+                OR NEW.state<>'running' OR NEW.identity_recovery_state IS DISTINCT FROM 'pending'
+                OR NEW.settlement_reason IS NOT NULL OR NEW.lease_until <= clock_timestamp()) THEN
             RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='child GET reservation requires one exact increment and a durable pending marker';
         END IF;
         IF OLD.settlement_reason IS NOT NULL AND NEW.settlement_reason IS DISTINCT FROM OLD.settlement_reason
@@ -802,7 +805,8 @@ BEGIN
     IF TG_OP='UPDATE' THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='final copy group evidence is immutable';
     END IF;
-    IF EXISTS (SELECT 1 FROM app.meli_copy_batches b WHERE b.owner_user_id=OLD.owner_user_id AND b.id=OLD.batch_id) THEN
+    IF EXISTS (SELECT 1 FROM app.users u WHERE u.id=OLD.owner_user_id)
+           AND EXISTS (SELECT 1 FROM app.meli_copy_batches b WHERE b.owner_user_id=OLD.owner_user_id AND b.id=OLD.batch_id) THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='final copy group evidence is retained with its batch';
     END IF;
     RETURN OLD;
@@ -876,7 +880,8 @@ BEGIN
           FROM app.meli_copy_batch_selections s
           JOIN jsonb_array_elements(v_partitions->'partitions') p
             ON p->>'merchant_id'=s.merchant_id
-         WHERE NOT EXISTS (
+         WHERE s.owner_user_id=p_owner AND s.batch_id=p_batch
+           AND NOT EXISTS (
              SELECT 1 FROM jsonb_array_elements(p->'ordinals') o
               WHERE (o #>> '{}')::integer=s.ordinal
          )

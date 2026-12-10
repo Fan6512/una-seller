@@ -1413,6 +1413,11 @@ test("DS-05B actual scope outlet forwards controlled native filters, hides inact
       useState: () => [target, value => { target = value; }],
     };
     if (name === "react-dom") return { createPortal: (children, destination) => { portals.push({ children, destination }); return children; } };
+    if (name === "./storeDisplayName") {
+      const names = {};
+      compileFunction(ts.transpileModule(read("src/storeDisplayName.ts"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, ["exports"])(names);
+      return names;
+    }
     if (name === "./ui") return ui;
     return require(name);
   }, exports);
@@ -1439,9 +1444,33 @@ test("DS-05B actual scope outlet forwards controlled native filters, hides inact
   assert.equal(descendants(frame, n => n.props.className === "desktop-toolbar-task").length, 1);
   const store = { nickname: "测试店", seller_id: "123", publication_mode: "standard_up" };
   assert.equal(exports.toolbarStoreLabel(store), "测试店");
+  assert.equal(exports.toolbarStoreLabel({ ...store, display_name: "主店", publication_mode_checked_at: "2026-12-07" }), "UP · 主店");
   assert.equal(exports.toolbarStoreLabel({ ...store, publication_mode_checked_at: "2026-12-07" }), "UP · 测试店");
   assert.equal(exports.toolbarStoreLabel({ ...store, publication_mode: "legacy_candidate", publication_mode_checked_at: "2026-12-07" }), "传统待确认 · 测试店");
   assert.equal(exports.toolbarStoreLabel({ ...store, nickname: "", publication_mode: "undetermined", publication_mode_checked_at: "2026-12-07" }), "123");
+});
+
+test("custom store names propagate to operations, listing tasks and publication targets", () => {
+  const operations = read("src/OperationsPage.tsx");
+  const monitor = read("src/ListingSyncMonitor.tsx");
+  const ownProducts = read("src/OwnProductsPage.tsx");
+  assert.match(operations, /watchStoreList/);
+  assert.match(operations, /displayStoreName\(row\.store_id/);
+  assert.match(operations, /displayStoreName\(store\.store_id/);
+  assert.match(monitor, /watchStoreList/);
+  assert.match(monitor, /watchStoreList\(syncStoreNames\)/);
+  assert.match(monitor, /taskStore\.relabel/);
+  assert.match(monitor, /\[feedback,accountId,taskStore,copyTaskStore\]/);
+  assert.match(ownProducts, /target\.store_name/);
+  const orders = read("src/OrdersPage.tsx");
+  assert.match(orders, /className="orders-subline" title=\{\(\s*storeDisplayName/);
+  assert.match(orders, /Array\.from\(storeDisplayName[\s\S]*?\.slice\(0, 12\)/);
+  const stores = read("src/StoresPage.tsx");
+  assert.match(stores, /una-visually-hidden/);
+  assert.match(stores, /aria-hidden="true"/);
+  assert.match(stores, /store-alias-count-over/);
+  assert.match(read("src/styles.css"), /\.store-alias-count-over/);
+  assert.match(operations, /official_nickname: string/);
 });
 
 test("DS-05B preserves real page scope handlers, hidden page boundary, non-overlay toolbar and single task slot", () => {

@@ -14,6 +14,7 @@ export type StoreConnection = {
   id: string;
   seller_id: string;
   nickname: string;
+  display_name?: string;
   status: "connected" | "token_expired" | "reauth_required" | "refresh_unknown" | "disconnected";
   token_expires_at?: string | null;
   updated_at: string;
@@ -171,7 +172,7 @@ export function readableStoreError(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-export async function storeRequest<T>(path: string, method: "GET" | "POST", signal?: AbortSignal, listing = false, body?: string,
+export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PATCH", signal?: AbortSignal, listing = false, body?: string,
   errorLabel?: (code: string, status: number) => string): Promise<T> {
   const lifetime = authLifetime();
   const diagnostic = beginRequestDiagnostic(path, method);
@@ -181,6 +182,7 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST", sign
   };
   const unreadable = () => new Error(method === "POST"
     ? "未收到可读取的任务响应，请刷新任务状态确认服务器是否已接收"
+    : method === "PATCH" ? "店铺名称保存结果未能确认，请刷新店铺列表核实"
     : "无法读取服务端已保存商品，请重试读取");
   const request = async (refresh = false) => {
     let duringPreflight = true;
@@ -318,6 +320,29 @@ export function listStores(fresh = false): Promise<StoreConnection[]> {
     if (session.storesRevision === revision) session.storesRead = undefined;
   });
   return session.storesRead;
+}
+
+export async function updateStoreDisplayName(id: string, displayName: string): Promise<string> {
+  const lifetime = authLifetime();
+  const result = await storeRequest<{ display_name: string }>(
+    "/api/v1/stores/" + encodeURIComponent(id) + "/display-name",
+    "PATCH",
+    AbortSignal.any([lifetime, AbortSignal.timeout(10_000)]),
+    false,
+    JSON.stringify({ display_name: displayName }),
+  );
+  lifetime.throwIfAborted();
+  if (typeof result?.display_name !== "string") throw new Error("店铺名称保存结果未能确认，请刷新店铺列表核实");
+  const session = storeSession(lifetime);
+  session.storesRevision++;
+  session.storesRead = undefined;
+  if (session.stores) {
+    const items = session.stores.items.map((item) => item.id === id
+      ? { ...item, display_name: result.display_name } : item);
+    session.stores = { items, expires: Date.now() + cacheTTL };
+    for (const listener of session.storeListeners) listener(items);
+  }
+  return result.display_name;
 }
 
 export async function startStoreAuthorization() {

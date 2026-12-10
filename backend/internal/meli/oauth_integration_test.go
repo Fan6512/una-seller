@@ -186,6 +186,9 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 
 	// An optional C0 failure after reauthorization must keep the new
 	// grant connected, remove old evidence, and not retry on List.
+	if name, err := service.UpdateDisplayName(ctx, owner1, store.ID, "  巴西主店  "); err != nil || name != "巴西主店" {
+		t.Fatalf("pre-reauthorization alias: %q %v", name, err)
+	}
 	failAuto.Store(true)
 	relink, err := service.Start(ctx, owner1)
 	if err != nil {
@@ -197,12 +200,36 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 	}
 	challenge.Store(reurl.Query().Get("code_challenge"))
 	rebound, err := service.Complete(ctx, reurl.Query().Get("state"), "code_test", "")
-	if err != nil || rebound.ID != store.ID || rebound.Status != "connected" || rebound.PublicationEvidence != nil || rebound.PublicationMode != "undetermined" {
+	if err != nil || rebound.ID != store.ID || rebound.DisplayName != "巴西主店" || rebound.Status != "connected" || rebound.PublicationEvidence != nil || rebound.PublicationMode != "undetermined" {
 		t.Fatalf("optional C0 failure changed authorization: %+v err=%v", rebound, err)
 	}
 	current, err := service.List(ctx, owner1)
 	if err != nil || len(current) != 1 || current[0].PublicationEvidence != nil || autoTagCalls.Load() != 2 {
 		t.Fatalf("failed C0 retained old evidence or retried on List: %+v err=%v calls=%d", current, err, autoTagCalls.Load())
+	}
+
+	if _, err := service.UpdateDisplayName(ctx, owner2, store.ID, "other owner"); !errors.Is(err, ErrStoreNotFound) {
+		t.Fatalf("another owner changed the store display name: %v", err)
+	}
+	if _, err := service.UpdateDisplayName(ctx, owner1, store.ID, strings.Repeat("界", 33)); !errors.Is(err, ErrInvalidStoreDisplayName) {
+		t.Fatalf("overlong store display name was accepted: %v", err)
+	}
+	if name, err := service.UpdateDisplayName(ctx, owner1, store.ID, "  巴西主店  "); err != nil || name != "巴西主店" {
+		t.Fatalf("store display name normalization failed: name=%q err=%v", name, err)
+	}
+	current, err = service.List(ctx, owner1)
+	if err != nil || len(current) != 1 || current[0].DisplayName != "巴西主店" || current[0].Nickname != "Synthetic CBT Seller" {
+		t.Fatalf("custom display name was not persisted independently from official nickname: %+v err=%v", current, err)
+	}
+	if name, err := service.UpdateDisplayName(ctx, owner1, store.ID, strings.Repeat("界", 32)); err != nil || name != strings.Repeat("界", 32) {
+		t.Fatalf("32-character boundary: %q %v", name, err)
+	}
+	if name, err := service.UpdateDisplayName(ctx, owner1, store.ID, "   "); err != nil || name != "" {
+		t.Fatalf("empty display name should reset to official nickname: name=%q err=%v", name, err)
+	}
+	current, err = service.List(ctx, owner1)
+	if err != nil || len(current) != 1 || current[0].DisplayName != "" || current[0].Nickname != "Synthetic CBT Seller" {
+		t.Fatalf("reset was not persisted: %+v err=%v", current, err)
 	}
 	stores, err := service.List(ctx, owner2)
 	if err != nil || len(stores) != 0 {
