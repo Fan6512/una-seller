@@ -320,6 +320,14 @@ func TestWB06D34BIdentityRecoveryMarkerTransitions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks
+ SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds',
+     provider_get_attempts_reserved=1,updated_at=clock_timestamp()
+ WHERE id=$1::uuid`, childID); err == nil {
+		t.Fatal("first GET reservation without durable pending marker unexpectedly succeeded")
+	} else {
+		requireWB06SQLState(t, err, "23514")
+	}
 	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks
  SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds',
      provider_get_attempts_reserved=1,identity_recovery_state='pending',updated_at=clock_timestamp()
@@ -331,9 +339,23 @@ func TestWB06D34BIdentityRecoveryMarkerTransitions(t *testing.T) {
 	}
 
 	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks
- SET provider_get_attempts_reserved=2,identity_recovery_state='block_required',updated_at=clock_timestamp()
+ SET provider_get_attempts_reserved=3,identity_recovery_state='pending',updated_at=clock_timestamp()
+ WHERE id=$1::uuid`, childID); err == nil {
+		t.Fatal("child GET counter accepted an increment larger than one")
+	} else {
+		requireWB06SQLState(t, err, "23514")
+	}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks
+ SET identity_recovery_state='block_required',updated_at=clock_timestamp()
  WHERE id=$1::uuid`, childID); err != nil {
 		t.Fatalf("pending must escalate to block_required: %v", err)
+	}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks
+ SET provider_get_attempts_reserved=2,updated_at=clock_timestamp()
+ WHERE id=$1::uuid`, childID); err == nil {
+		t.Fatal("block_required child unexpectedly reserved another provider GET")
+	} else {
+		requireWB06SQLState(t, err, "23514")
 	}
 	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks
  SET identity_recovery_state='pending' WHERE id=$1::uuid`, childID); err == nil {
@@ -614,5 +636,22 @@ func TestWB06D34BLegacyIdentityKeyUsesNumericCBTParent(t *testing.T) {
 		t.Fatal("prefixed CBT identity key unexpectedly accepted")
 	} else {
 		requireWB06SQLState(t, err, "23514")
+	}
+}
+
+
+func TestWB06D34BBatchCoordinatorGETReservationIncrementsExactlyOnce(t *testing.T) {
+	f, ctx := newWB06D34BFixture(t)
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batches
+ SET provider_get_attempts_reserved=2,updated_at=clock_timestamp()
+ WHERE id=$1::uuid`, f.batch); err == nil {
+		t.Fatal("coordinator GET counter accepted an increment larger than one")
+	} else {
+		requireWB06SQLState(t, err, "23514")
+	}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batches
+ SET provider_get_attempts_reserved=1,updated_at=clock_timestamp()
+ WHERE id=$1::uuid`, f.batch); err != nil {
+		t.Fatalf("single coordinator GET reservation should be allowed: %v", err)
 	}
 }
