@@ -35,8 +35,8 @@ function formatBeijing(value?: string | null) {
     date.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
 }
 function responsibilityLabel(item: AfterSalesItem) {
+  if (item.seller_mandatory) return item.claim_evidence === "conflict" ? "卖家需处理 · 详情冲突" : "卖家需处理";
   if (!item.evidence_current || item.claim_evidence !== "verified") return "责任待核实";
-  if (item.seller_mandatory) return "卖家需处理";
   if (item.action_responsible === "buyer") return "买家负责";
   if (item.action_responsible === "mediator") return "平台处理";
   if (item.action_responsible === "seller") return "卖家负责";
@@ -82,7 +82,7 @@ function AfterSalesRecord({ item }: { item: AfterSalesItem }) {
       <span>原因：{item.reason_code || "待确认"}</span>
       <span>责任证据：{evidenceLabel(item.claim_evidence)}</span>
       <span>核验：{formatBeijing(item.checked_at)}</span>
-      {item.due_at && <span>{item.evidence_current && item.claim_evidence === "verified" ? "截止时间：" : "最近已知期限（待核实）：" }{formatBeijing(item.due_at)}</span>}
+      {item.due_at && <span>{item.due_kind === "resource" ? "卖家强制动作期限：" : item.evidence_current && item.claim_evidence === "verified" ? "详情核实期限：" : "详情期限（待核实）：" }{formatBeijing(item.due_at)}</span>}
     </div>}
   </article>;
 }
