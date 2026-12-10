@@ -4,6 +4,7 @@ import "./operations.css";
 import { DesktopToolbarScope } from "./DesktopToolbar";
 import { messageCardDisplay, type MessageMetric } from "./operationsMessageDisplay";
 import { operationsFinancialCards } from "./operationsFinancialDisplay";
+import { operationsDeadlineLabel } from "./operationsWorkRowDisplay";
 import { Select } from "./ui";
 import { SITE_NAMES } from "./marketplaceLabels";
 
@@ -130,16 +131,19 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
       }
       return Date.parse(b.observed_at) - Date.parse(a.observed_at);
     });
-    return sorted.length ? <ul className="operations-list">{sorted.map((row, index) => <li key={row.store_id + row.site + row.kind + row.resource_id + index}>
-      <div><strong>{kinds[row.kind] ?? row.kind} · {workStatus(row)}</strong>
-        <span>{stores.find(s => s.store_id === row.store_id)?.nickname || "店铺"} · {SITE_NAMES[row.site] ?? (row.site || "站点未确认")} · {row.kind === "message" ? "会话 " : ""}{row.resource_id}</span></div>
-      <div className="operations-row-time">{row.due_at && <strong>{row.kind === "claim" ? "处理期限：" : "缓存期限："}{date(row.due_at)}</strong>}<span>{date(row.observed_at)}</span>
-        {row.kind === "claim" && row.pending && !row.due_at && <span>期限待核实</span>}
-        {row.kind === "claim" && row.claim_evidence && row.claim_evidence !== "verified" && <span title="责任或期限证据尚不完整，已确认的待办仍保留">待核实</span>}
-        {todos && row.kind === "order" && <button type="button" onClick={() => onNavigate("orders")}>订单管理</button>}
-        {todos && row.kind === "item" && <button type="button" onClick={() => onNavigate("published")}>已刊登商品</button>}
-      </div>
-    </li>)}</ul> : <p className="operations-note">当前范围暂无本地记录，不代表平台无待办。</p>;
+    return sorted.length ? <ul className="operations-list">{sorted.map((row, index) => {
+      const deadlineLabel = operationsDeadlineLabel(row, todos ? "todo" : "activity");
+      return <li key={row.store_id + row.site + row.kind + row.resource_id + index}>
+        <div><strong>{kinds[row.kind] ?? row.kind} · {workStatus(row)}</strong>
+          <span>{stores.find(s => s.store_id === row.store_id)?.nickname || "店铺"} · {SITE_NAMES[row.site] ?? (row.site || "站点未确认")} · {row.kind === "message" ? "会话 " : ""}{row.resource_id}</span></div>
+        <div className="operations-row-time">{deadlineLabel && row.due_at && <strong>{deadlineLabel}{date(row.due_at)}</strong>}<span>{date(row.observed_at)}</span>
+          {row.kind === "claim" && row.pending && !row.due_at && <span>期限待核实</span>}
+          {row.kind === "claim" && row.claim_evidence && row.claim_evidence !== "verified" && <span title="责任或期限证据尚不完整，已确认的待办仍保留">待核实</span>}
+          {todos && row.kind === "order" && <button type="button" onClick={() => onNavigate("orders")}>订单管理</button>}
+          {todos && row.kind === "item" && <button type="button" onClick={() => onNavigate("published")}>已刊登商品</button>}
+        </div>
+      </li>;
+    })}</ul> : <p className="operations-note">当前范围暂无本地记录，不代表平台无待办。</p>;
   };
   return <section className="operations-page operations-dashboard">
     <div className="page-heading operations-heading">
