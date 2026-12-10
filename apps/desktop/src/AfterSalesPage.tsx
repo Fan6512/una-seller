@@ -161,7 +161,7 @@ export default function AfterSalesPage() {
     }
   }
 
-  return <section className="after-sales-page">
+  return <section className="after-sales-page" aria-busy={loading}>
     <header className="page-heading">
       <div>
         <h1>售后管理</h1>
@@ -184,9 +184,9 @@ export default function AfterSalesPage() {
         </Select>
       </label>
     </div>
-    <div className="after-sales-tabs" role="tablist" aria-label="售后记录类型">
+    <div className="after-sales-tabs" role="group" aria-label="售后记录类型">
       {(["question", "message", "claim"] as const).map((value) =>
-        <button type="button" role="tab" aria-selected={kind === value} key={value}
+        <button type="button" aria-pressed={kind === value} key={value}
           className={kind === value ? "active" : ""}
           onClick={() => setKind(value)}>{kindLabels[value]}</button>)}
     </div>
