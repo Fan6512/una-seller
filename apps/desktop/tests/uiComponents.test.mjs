@@ -1458,8 +1458,9 @@ test("custom store names propagate to operations, listing tasks and publication 
   assert.match(operations, /displayStoreName\(row\.store_id/);
   assert.match(operations, /displayStoreName\(store\.store_id/);
   assert.match(monitor, /watchStoreList/);
-  assert.match(monitor, /const \[storeNames, setStoreNames\] = useState/);
-  assert.match(monitor, /\[feedback,accountId,taskStore,copyTaskStore,storeNames\]/);
+  assert.match(monitor, /watchStoreList\(syncStoreNames\)/);
+  assert.match(monitor, /taskStore\.relabel/);
+  assert.match(monitor, /\[feedback,accountId,taskStore,copyTaskStore\]/);
   assert.match(ownProducts, /target\.store_name/);
   const orders = read("src/OrdersPage.tsx");
   assert.match(orders, /className="orders-subline" title=\{\(\s*storeDisplayName/);

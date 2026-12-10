@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { cachedStores, getCopyTask, listingErrorMessage, storeRequest, watchStoreList, type ListingSyncTask, type StoreConnection } from "./stores";
 import { storeDisplayName } from "./storeDisplayName";
 import { copyAttentionKey, copyImageNeedsAttention, copyTaskActive, copyTaskObservation, type CopyTaskStatus } from "./copyTaskModel";
@@ -147,6 +147,12 @@ function taskLabel(task: ListingSyncTask, storeNames?: Record<string, string>) {
   return store + (scope ? " · " + scope : "");
 }
 
+function listingGroupLabel(group: ListingSyncTask[], storeNames: Record<string, string>) {
+  const first = group[0]!;
+  const store = (first.store_id && storeNames[first.store_id]) || first.store_nickname || "店铺";
+  return group.length === 1 ? taskLabel(first, storeNames) : store + " · 全站点";
+}
+
 function scopeStatus(task: ListingSyncTask) {
   return {queued:"排队中",running:"运行中",retry_wait:"等待重试",needs_review:"待核实",completed:"已完成",failed:"失败"}[task.state];
 }
@@ -158,21 +164,6 @@ function describeScope(task: ListingSyncTask) {
 // the toolbar owns the long-running progress snapshot.
 export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}: {accountId:string;taskStore:BackgroundTaskStore;copyTaskStore?:CopyTaskStore}) {
   const feedback = useOperationFeedback();
-  const [storeNames, setStoreNames] = useState<Record<string, string>>(() =>
-    Object.fromEntries((cachedStores() ?? []).map(store => [store.id, storeDisplayName(store)])));
-  useEffect(() => {
-    const sync = (items: StoreConnection[]) => {
-      const next = Object.fromEntries(items.map(store => [store.id, storeDisplayName(store)]));
-      setStoreNames(current => {
-        const keys = Object.keys(next);
-        return Object.keys(current).length === keys.length && keys.every(key => current[key] === next[key])
-          ? current : next;
-      });
-    };
-    const current = cachedStores();
-    if (current) sync(current);
-    return watchStoreList(sync);
-  }, []);
   useEffect(() => {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -180,7 +171,29 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
     const tracker = createRunNoticeTracker(readState(accountId));
     let copyPollAfter="";
     let lastListingItems: ListingSyncTask[] = [];
+    let storeNames: Record<string, string> = Object.fromEntries(
+      (cachedStores() ?? []).map(store => [store.id, storeDisplayName(store)]));
+    // Keep the identity sources for the displayed (including stale) snapshot.
+    // Renaming a store must never restart a poll or reconcile task evidence.
+    const labelSources = new Map<string, ListingSyncTask[]>();
+    const relabel = () => taskStore.relabel(task => {
+      const group = labelSources.get(task.id);
+      if (!group?.length) return task;
+      const byId = new Map(group.map(source => [source.id, source]));
+      return {...task, title: listingGroupLabel(group, storeNames) + " · 商品同步",
+        scopes: task.scopes.map(scope => {
+          const source = byId.get(scope.id);
+          return source ? {...scope, label: taskLabel(source, storeNames)} : scope;
+        })};
+    });
     taskStore.clear();
+    const syncStoreNames = (items: StoreConnection[]) => {
+      storeNames = Object.fromEntries(items.map(store => [store.id, storeDisplayName(store)]));
+      relabel();
+    };
+    const unsubscribe = watchStoreList(syncStoreNames);
+    const current = cachedStores();
+    if (current) syncStoreNames(current);
     const poll = async () => {
       controller = new AbortController();
       try {
@@ -232,9 +245,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           const active = group.some(tracked);
           const attention = group.some(task => task.state === "failed" || task.state === "needs_review");
           const running = group.some(task => task.state === "running");
-          const first = group[0]!;
-          const groupStoreName = (first.store_id && storeNames[first.store_id]) || first.store_nickname || "店铺";
-          const label = group.length === 1 ? taskLabel(first, storeNames) : groupStoreName + " · 全站点";
+          const label = listingGroupLabel(group, storeNames);
           const reason = group.filter(task => task.state === "failed" || task.state === "needs_review")
             .map(task => taskLabel(task, storeNames)+" · "+describeScope(task)).join("；");
           observations.push({id,members:group.map(task=>task.id),expectedMembers:expectedMembers(group),active,attention,label,
@@ -320,7 +331,17 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         }
         const notices = tracker.reconcile(observations);
         const listingIncomplete=listingFailed?[...groups].filter(([,group])=>group.some(tracked)).map(([id])=>id):[];
-        taskStore.publish(islandTasks, [...tracker.incompleteIds(),...listingIncomplete,...copyIncomplete], listingFailed?"stale":"fresh");
+        const incompleteIds = [...tracker.incompleteIds(),...listingIncomplete,...copyIncomplete];
+        const incompleteSet = new Set(incompleteIds);
+        // publish retains previous confirmed data for incomplete IDs. Keep its
+        // corresponding label sources rather than replacing them with partial membership.
+        for (const [id, group] of groups) {
+          if (!incompleteSet.has(id) || !labelSources.has(id)) labelSources.set(id, group);
+        }
+        taskStore.publish(islandTasks, incompleteIds, listingFailed?"stale":"fresh");
+        const displayedIds = new Set(taskStore.getSnapshot().tasks.map(task => task.id));
+        for (const id of labelSources.keys()) if (!displayedIds.has(id)) labelSources.delete(id);
+        relabel();
         writeState(accountId,tracker.keys());
         if (notices.length === 1) {
           const notice = notices[0]!;
@@ -346,7 +367,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
       }
     };
     void poll();
-    return () => { stopped = true; if (timer) clearTimeout(timer); controller?.abort(); taskStore.clear(); };
-  }, [feedback,accountId,taskStore,copyTaskStore,storeNames]);
+    return () => { stopped = true; unsubscribe(); if (timer) clearTimeout(timer); controller?.abort(); taskStore.clear(); };
+  }, [feedback,accountId,taskStore,copyTaskStore]);
   return null;
 }
