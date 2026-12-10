@@ -36,7 +36,7 @@ import WorkingDraftEditor from "./WorkingDraftEditor";
 import OwnProductsPage from "./OwnProductsPage";
 import ProductGroupsPage from "./ProductGroupsPage";
 import { approveCollection } from "./ownProducts";
-import { approvalBlockReason, countApprovalOutcomes, type ApprovalOutcome } from "./workbenchRules";
+import { approvalBlockReason, countApprovalOutcomes, createLeaveGuard, type ApprovalOutcome } from "./workbenchRules";
 import DesktopUpdates, { useDesktopUpdates } from "./DesktopUpdates";
 import {
   apiBase, deleteCollection, formatDate, formatShortDate, formatMoney, getCollection, getCollectionPage, getWorkingDraft, getHealth, PAGE_SIZE,
@@ -273,8 +273,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
   const inboxSaveAction = useRef<WorkbenchSaveAction | null>(null);
   const ownSaveAction = useRef<WorkbenchSaveAction | null>(null);
   const groupSaveAction = useRef<WorkbenchSaveAction | null>(null);
-  const pendingLeaveAction = useRef<(() => void) | null>(null);
-  const exitPhase = useRef<"idle" | "confirming" | "saving" | "closing">("idle");
+  const [leaveGuard] = useState(createLeaveGuard);
   const [leaveDialogOpen,setLeaveDialogOpen] = useState(false);
   const [leaveBusy,setLeaveBusy] = useState(false);
   const [leaveError,setLeaveError] = useState("");
@@ -310,31 +309,30 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     const currentWindow = getCurrentWindow();
     void currentWindow.onCloseRequested(event => {
       if (!active) return;
-      if (exitPhase.current !== "idle") { event.preventDefault(); return; }
+      if (leaveGuard.phase() !== "idle") { event.preventDefault(); return; }
       const state = closeGuardState.current;
       const dirty = (state.workspaceTab === "inbox" && state.draftDirty) ||
         (state.workspaceTab === "products" && state.ownDirty) ||
         (state.workspaceTab === "groups" && state.groupDirty);
       event.preventDefault();
       const destroy = () => {
-        exitPhase.current = "closing";
+        if (!leaveGuard.beginClose()) return;
         void currentWindow.destroy().catch(error => {
-          exitPhase.current = "confirming";
-          pendingLeaveAction.current = null;
+          if (!active) return;
+          leaveGuard.closeFailed();
           console.error("Desktop window destruction failed", error);
           setLeaveError("关闭窗口失败，请取消后重试关闭。");
           setLeaveDialogOpen(true);
         });
       };
       if (!state.approving && !dirty) { destroy(); return; }
-      exitPhase.current = "confirming";
       if (state.approving) {
-        pendingLeaveAction.current = null;
+        leaveGuard.confirm(null);
         setLeaveError("商品正在转入产品箱，完成前不能关闭窗口。");
         setLeaveDialogOpen(true);
         return;
       }
-      pendingLeaveAction.current = destroy;
+      leaveGuard.confirm({kind:"close",run:destroy});
       setLeaveError("");
       setLeaveDialogOpen(true);
     }).then(stop => {
@@ -381,12 +379,11 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     groupSaveAction.current = save;
   }, []);
   const requestLeave: WorkbenchLeaveRequest = (action, dirtyOverride) => {
-    if (approving || exitPhase.current !== "idle") return;
+    if (closeGuardState.current.approving || leaveGuard.phase() !== "idle") return;
     const dirty = dirtyOverride ?? (workspaceTab === "inbox" ? draftDirtyRef.current
       : workspaceTab === "products" ? ownDirtyRef.current : groupDirtyRef.current);
     if (dirty) {
-      exitPhase.current = "confirming";
-      pendingLeaveAction.current = action;
+      leaveGuard.confirm({kind:"navigate",run:action});
       setLeaveError("");
       setLeaveDialogOpen(true);
       return;
@@ -399,46 +396,45 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     if(!guard())return;
     setSettings(false);setSection("collections");setWorkspaceTab("products");setInitialOwnProductId(id);
   });
-  const finishPendingLeave = () => {
-    const action = pendingLeaveAction.current;
-    if (!action || (exitPhase.current !== "confirming" && exitPhase.current !== "saving")) return;
-    pendingLeaveAction.current = null;
-    exitPhase.current = "idle";
-    // Clear the synchronous close-guard refs before Tauri replays the close
-    // request; React state/effects may not have committed yet.
-    if (workspaceTab === "inbox") updateDraftDirty(false);
-    else if (workspaceTab === "products") updateOwnDirty(false);
-    else updateGroupDirty(false);
+  const finishPendingLeave = (saved: boolean) => {
+    const intent = leaveGuard.take(saved);
+    if (!intent) return;
+    // A failed native destroy must not silently mark discarded edits clean.
+    // Navigation keeps the existing discard semantics; successful saves
+    // update the editor's own dirty state.
+    if (intent.kind === "navigate") {
+      if (workspaceTab === "inbox") updateDraftDirty(false);
+      else if (workspaceTab === "products") updateOwnDirty(false);
+      else updateGroupDirty(false);
+    }
     setLeaveDialogOpen(false);
     setLeaveError("");
-    action?.();
+    intent.run();
   };
   const cancelPendingLeave = () => {
-    if (exitPhase.current === "saving" || exitPhase.current === "closing") return;
-    exitPhase.current = "idle";
-    pendingLeaveAction.current = null;
+    if (!leaveGuard.cancel()) return;
     setLeaveDialogOpen(false);
     setLeaveError("");
   };
   const saveAndLeave = async () => {
-    if (approving || exitPhase.current !== "confirming" || !pendingLeaveAction.current) return;
+    if (closeGuardState.current.approving || leaveGuard.phase() !== "confirming" || !leaveGuard.hasPending()) return;
     const save = workspaceTab === "inbox" ? inboxSaveAction.current
       : workspaceTab === "products" ? ownSaveAction.current : groupSaveAction.current;
     if (!save) {
       setLeaveError("编辑器尚未准备好保存，请稍后重试或取消离开。");
       return;
     }
-    exitPhase.current = "saving";
+    if (!leaveGuard.beginSave()) return;
     setLeaveBusy(true);
     setLeaveError("");
     try {
       const saved = await save();
-      if (saved) finishPendingLeave();
+      if (saved) finishPendingLeave(true);
       else setLeaveError("保存未完成，当前修改仍保留。请检查编辑区的提示，修正后重试，或选择取消。");
     } catch {
       setLeaveError("保存结果未确认，当前修改仍保留。请重新读取核实后再离开。");
     } finally {
-      if (exitPhase.current === "saving") exitPhase.current = "confirming";
+      leaveGuard.saveFailed();
       setLeaveBusy(false);
     }
   };
@@ -447,7 +443,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     requestLeave(() => { setSelectedId(id); inboxSplit.revealDetail(); }, draftDirtyRef.current);
   };
   const approveSelected=async()=>{
-    if (approving || listLoading || deletingId) return;
+    if (closeGuardState.current.approving || leaveGuard.phase() !== "idle" || listLoading || deletingId) return;
     const reason=approvalBlockReason(checked.size,draftDirtyRef.current);
     if(reason){setApproveNotice(reason);return;}
     closeGuardState.current.approving = true;
@@ -780,10 +776,10 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
           <p>先保存再继续，或放弃本次修改。取消会留在当前页面。</p>
           {leaveError && <p className="workbench-guard-error" role="alert">{leaveError}</p>}
           <div className="workbench-guard-actions">
-            <button type="button" className="workbench-guard-save" onClick={() => void saveAndLeave()} disabled={leaveBusy || approving || !pendingLeaveAction.current}>
+            <button type="button" className="workbench-guard-save" onClick={() => void saveAndLeave()} disabled={leaveBusy || approving || !leaveGuard.hasPending()}>
               {leaveBusy ? "正在保存…" : "保存并继续"}
             </button>
-            <button type="button" onClick={finishPendingLeave} disabled={leaveBusy || approving}>放弃修改</button>
+            <button type="button" onClick={() => finishPendingLeave(false)} disabled={leaveBusy || approving}>放弃修改</button>
             <button type="button" onClick={cancelPendingLeave} disabled={leaveBusy}>取消</button>
           </div>
         </section>
