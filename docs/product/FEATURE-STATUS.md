@@ -88,7 +88,7 @@
 | DESK-03 | 统一图片组件、高清预览、懒加载与本地缓存 | 开发中 | #211 已合并共享 ProductImage，覆盖工作台、产品箱和已刊登商品图片展示，具备有界 fallback / 手动重试；账号隔离 LRU 本地缓存尚未实现，Windows WebView2、真实图片源、IME/DPI 与页面视觉验收也未完成 | [#211](https://github.com/Fan6512/una-seller/pull/211) · [Issue #83](https://github.com/Fan6512/una-seller/issues/83) |
 | DESK-03A | 已刊登商品高清图片 URL 优先级修复 | 已合并待验收 | #172 已优先 secure_url；待 Windows 多页面、像素和 DPI 实机核验 | [#172](https://github.com/Fan6512/una-seller/pull/172) |
 | DESK-04 | 冷启动重新登录与缓存隔离 | 暂缓 / 依赖阻塞 | 按既定策略后置；不跨冷启动持久化 ERP 会话 | — |
-| DESK-07 | 窗口退出与长时间运行稳定性 | 开发中 | #223：主窗口 destroy 权限、退出重入保护、失败反馈、后台通知去重写入已提交；行为测试、完整资源审计、性能对照及 Windows 真机验证待完成，实际故障根因未确认 | [#223](https://github.com/Fan6512/una-seller/pull/223) |
+| DESK-07 | 窗口退出与长时间运行稳定性 | 开发中 | #223：主窗口 destroy 权限、同步退出门禁、失败后保留未保存编辑、转库 finally 释放、通知去重与失败重试已提交；Node 22.16.0 workbenchRules 7/7（源/测试 blob 06abd00a/b6d2d03d），100 次重复请求仅 1 次门禁放行（非真实 IPC 耗时实测）；完整资源审计、集成测试、完整 CI、性能基线和 Windows 真机验证待完成，实际故障根因未确认 | [#223](https://github.com/Fan6512/una-seller/pull/223) |
 | DESK-05 | 桌面统一状态动效与交互反馈 | 已完成（限定范围） | V0.7.0 已交付；日常发现具体问题再定点修复 | [#114](https://github.com/Fan6512/una-seller/pull/114) |
 | DESK-06 | Ding 全局操作反馈、Batch & Counter、Task 生命周期 | 已合并待验收 | #186/#187 已合并；#187 后端接口部署、真实 Worker 进度/重开恢复及 GUI 仍待验收 | [#186](https://github.com/Fan6512/una-seller/pull/186) · [#187](https://github.com/Fan6512/una-seller/pull/187) |
 | DESK-07 | 桌面主导航与运营中心入口 | 已完成（限定范围） | 基础导航已交付；DS-07 运营中心是后续独立业务范围 | [#114](https://github.com/Fan6512/una-seller/pull/114) |
