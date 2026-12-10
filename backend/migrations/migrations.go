@@ -129,6 +129,9 @@ var copyImageWorkerSQL string
 //go:embed 0041_copy_image_editor.sql
 var copyImageEditorSQL string
 
+//go:embed 0042_store_display_name.sql
+var storeDisplayNameSQL string
+
 // One database-wide session lock serializes all cooperating migration runners.
 const migrationLockKey int64 = 0x554e415f4d494752
 
@@ -309,6 +312,10 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	_, err = conn.PgConn().Exec(ctx, copyImageEditorSQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply copy image editor schema: %w", err)
+	}
+	_, err = conn.PgConn().Exec(ctx, storeDisplayNameSQL).ReadAll()
+	if err != nil {
+		return fmt.Errorf("apply store display name schema: %w", err)
 	}
 	return nil
 }
