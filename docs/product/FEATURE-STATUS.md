@@ -171,8 +171,8 @@
 | ORD-06 | 货代仓库签收/转运与官方物流双物流关联 | 暂缓 / 依赖阻塞 | 依赖稳定可用的货代/国内物流数据源 | — |
 | ORD-07 | Track718 / 17TRACK 第三方物流 API | 暂缓 / 依赖阻塞 | 负责人已明确暂缓；保留官方查询和网页入口 | — |
 | FIN-01 | CBT 账单只读、费用/冲正明细与快照 | 已合并待验收 | 持久化、单笔缓存和重启读回通过；补退款/共享货件费用对账及真实 429 来源 | [#49](https://github.com/Fan6512/una-seller/pull/49) · [#97](https://github.com/Fan6512/una-seller/pull/97) |
-| FIN-02A | 唯一订单利润展示：预计净回款、采购/打包成本及订单日固定汇率 | 已部署待业务验收 | #181 保留单卡内人工净额兜底：账单快照缺失时，仅 paid、MLB/MLM、remote、USD、单一授权用户且本地 Pack/Shipment 均唯一的订单可核对 Seller Center 订单级净额；旧 FIN-02B 记录仅提示存档、不参与当前利润。#191/0036 数据级验收通过；认证态 API、真实补图与净回款覆盖率待核，未知继续显示待核实 | [#181](https://github.com/Fan6512/una-seller/pull/181) · [#162](https://github.com/Fan6512/una-seller/pull/162) · [#191](https://github.com/Fan6512/una-seller/pull/191) |
-| FIN-02B | 历史 Seller Center 订单净额确认接口（不等同资金到账） | 已部署待业务验收 | #181 收敛独立 UI，后端 `order-profit` API、迁移及历史字段继续保留；旧记录在单卡只读提示为存档，不自动迁移/推断/参与当前利润。真正资金结算/到账须以转账批次和收款流水证据另行建设 | [#181](https://github.com/Fan6512/una-seller/pull/181) · [#191](https://github.com/Fan6512/una-seller/pull/191) |
+| FIN-02A | 唯一订单利润展示：预计净回款、采购/打包成本及订单日固定汇率 | 已部署待业务验收 | #181 保留单卡内人工净额兜底：账单快照缺失时，仅 paid、MLB/MLM、remote、USD、单一授权用户且本地 Pack/Shipment 均唯一的订单可核对 Seller Center 订单级净额；2026-12-10 只读快照（Supabase `una-seller` PG17.11）318 单，旧确认 0、FIN-02A 确认 0；无现存历史记录造成的 UI 损失。#191/0036 数据级验收通过；认证态 API、真实补图与净回款覆盖率待核，未知继续显示待核实 | [#181](https://github.com/Fan6512/una-seller/pull/181) · [#162](https://github.com/Fan6512/una-seller/pull/162) · [#191](https://github.com/Fan6512/una-seller/pull/191) |
+| FIN-02B | 历史 Seller Center 订单净额确认接口（不等同资金到账） | 已部署待业务验收 | #181 收敛独立 UI，后端 `order-profit` API、迁移及历史字段继续保留；2026-12-10 只读计数为 0 条旧确认，不需要额外历史提示，不迁移/清理数据。真正资金结算/到账须以转账批次和收款流水证据另行建设 | [#181](https://github.com/Fan6512/una-seller/pull/181) · [#191](https://github.com/Fan6512/una-seller/pull/191) |
 | FIN-03 | 高级财务统计与利润分析 | 候选 | 等 FIN-01/02 的净回款、退款、汇率、成本口径收口后再立项 | — |
 
 ### 4.6 运营、Webhook、客服与模块边界（15）
