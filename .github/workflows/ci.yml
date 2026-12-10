@@ -233,6 +233,8 @@ jobs:
 
       - name: Verify operations message card states
         run: node --experimental-strip-types --test tests/operationsMessageDisplay.test.mjs
+      - name: Verify operations work-row deadline labels
+        run: node --experimental-strip-types --test tests/operationsWorkRowDisplay.test.mjs
 
       - name: Verify readable and bounded API errors
         run: node --experimental-strip-types --test tests/apiErrors.test.mjs
