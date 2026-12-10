@@ -55,7 +55,7 @@ const expectedProfitEstimateEligible = `COALESCE(o.status='paid' AND o.site_id I
 const expectedProfitManualConfirmEligible = `COALESCE(` + expectedProfitEligible + ` OR (` + expectedProfitEstimateEligible + ` AND o.currency_id='USD'),false)`
 const expectedProfitFields = `o.date_created,` + expectedProfitEligible + `,` + expectedProfitManualConfirmEligible + `,` +
 	expectedProfitEstimateEligible + `,` + expectedProfitEvidence + `,` + expectedProfitRevision + `,
-	o.expected_profit_confirmation,o.order_profit_confirmation,o.expected_profit_billing_estimate,o.expected_profit_billing_attempt,
+	o.expected_profit_confirmation,(o.order_profit_confirmation IS NOT NULL),o.expected_profit_billing_estimate,o.expected_profit_billing_attempt,
 	trim_scale(o.packing_cost_cny)::text,trim_scale(p.cost_cny)::text,f.locked_rate::text,f.source,f.observation_day::text`
 const expectedProfitJoins = `LEFT JOIN app.meli_order_purchases p ON
 	(p.store_id,p.site_id,p.logistic_type,p.seller_id,p.order_id)=
@@ -114,7 +114,8 @@ type expectedProfitInput struct {
 	created                         time.Time
 	eligible, manualConfirmEligible, estimateEligible bool
 	evidence, revision                              string
-	confirmation, legacyConfirmation, estimate, attempt []byte
+	confirmation, estimate, attempt []byte
+	legacyConfirmation bool
 	packing, purchase, rate, source sql.NullString
 	observation                     sql.NullString
 }
@@ -127,7 +128,7 @@ func (i *expectedProfitInput) scanArgs() []any {
 func (i expectedProfitInput) result() OrderExpectedProfit {
 	day, _, _ := salesDay(i.created)
 	out := OrderExpectedProfit{Day: day, Revision: i.revision, CanConfirm: i.manualConfirmEligible,
-		HasConfirmation: len(i.confirmation) > 0, HasLegacyConfirmation: len(i.legacyConfirmation) > 0,
+		HasConfirmation: len(i.confirmation) > 0, HasLegacyConfirmation: i.legacyConfirmation,
 		CanSetPackingCost: i.eligible || i.estimateEligible,
 		CanSetExtraCost: i.eligible || i.estimateEligible, Reason: "net_unconfirmed"}
 	if i.packing.Valid && purchaseCostPattern.MatchString(i.packing.String) {
