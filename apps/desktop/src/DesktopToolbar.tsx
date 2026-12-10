@@ -2,6 +2,7 @@ import { createContext, useContext, useState, type FocusEvent, type ReactNode } 
 import { createPortal } from "react-dom";
 import { Button } from "./ui";
 import type { StoreConnection } from "./stores";
+import { storeDisplayName } from "./storeDisplayName";
 
 // The toolbar owns layout only. Each business page still owns its selection,
 // authorization, query and draft guard. Standalone pages keep their inline controls.
@@ -16,7 +17,7 @@ export function DesktopToolbarScope({ children, visible = true, inlineClassName 
 
 // No guessed UP badge: the mode must have existing read-only evidence.
 export function toolbarStoreLabel(store: StoreConnection) {
-  const name = store.nickname || store.seller_id;
+  const name = storeDisplayName(store);
   if (!store.publication_mode_checked_at) return name;
   const mode = store.publication_mode === "standard_up" ? "UP"
     : store.publication_mode === "fully_managed" ? "全托"
