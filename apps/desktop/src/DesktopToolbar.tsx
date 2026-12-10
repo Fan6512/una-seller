@@ -1,6 +1,5 @@
 import { createContext, useContext, useState, type FocusEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Button } from "./ui";
 import type { StoreConnection } from "./stores";
 import { storeDisplayName } from "./storeDisplayName";
 
@@ -41,8 +40,8 @@ export function revealToolbarFocus(event: FocusEvent<HTMLElement>) {
   }
 }
 
-export default function DesktopToolbar({ pageLabel, onManageStores, task, children }: {
-  pageLabel: string; onManageStores?: () => void; task?: ReactNode; children: ReactNode;
+export default function DesktopToolbar({ pageLabel, task, children }: {
+  pageLabel: string; task?: ReactNode; children: ReactNode;
 }) {
   const [target, setTarget] = useState<HTMLDivElement | null>(null);
   return <ScopeOutlet.Provider value={{ target }}>
@@ -53,9 +52,6 @@ export default function DesktopToolbar({ pageLabel, onManageStores, task, childr
       </div>
       {/* DS-05C / #187 mounts its single real task island here, in normal flow. */}
       <div className="desktop-toolbar-task">{task}</div>
-      <div className="desktop-toolbar-actions">
-        {onManageStores && <Button variant="ghost" size="compact" onClick={onManageStores}>店铺管理</Button>}
-      </div>
     </header>
     {children}
   </ScopeOutlet.Provider>;

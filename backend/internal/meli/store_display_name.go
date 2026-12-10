@@ -19,7 +19,7 @@ func (s *Service) UpdateDisplayName(ctx context.Context, owner, id, displayName 
 		return "", ErrStoreNotFound
 	}
 	name := strings.TrimSpace(displayName)
-	if utf8.RuneCountInString(name) > MaxStoreDisplayNameLength {
+	if !utf8.ValidString(name) || strings.ContainsRune(name, 0) || utf8.RuneCountInString(name) > MaxStoreDisplayNameLength {
 		return "", ErrInvalidStoreDisplayName
 	}
 	tag, err := s.db.Exec(ctx, `UPDATE app.meli_store_connections

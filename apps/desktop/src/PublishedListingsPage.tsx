@@ -5,7 +5,8 @@ import PublishedListingView, { type PublishedViewMode } from "./PublishedListing
 import { listingSyncAggregateProgress, listingSyncPercent, listingSyncTaskPercent, listingSyncCountLabel, listingSyncScopeCounts } from "./listingSyncProgress";
 import { usePublishedDraftGuard } from "./publishedDraftGuard";
 import { DesktopToolbarScope, toolbarStoreLabel } from "./DesktopToolbar";
-import { Select } from "./ui";
+import { Button, Select } from "./ui";
+import { marketplaceScopeLabel } from "./marketplaceLabels";
 import type { CopyTaskStore } from "./copyTaskStore";
 
 const eligibleStores = (items: StoreConnection[]) =>
@@ -28,7 +29,6 @@ function listingRetryReason(errorCode: string) {
 const pageSize = 20;
 type BeginSync = () => (() => void) | undefined;
 
-const SITE_LABELS: Record<string, string> = { MLM: "墨西哥 MX", MLB: "巴西 BR", MLA: "阿根廷 AR", MLC: "智利 CL", MCO: "哥伦比亚 CO" };
 
 function message(error: unknown) {
   if (error instanceof Error && error.name === "TimeoutError") {
@@ -40,9 +40,10 @@ function message(error: unknown) {
   return readableStoreError(error, "无法读取已刊登商品");
 }
 
-export default function PublishedListingsPage({ beginSync, installingUpdate, visible = true, copyTaskStore, onOpenOwnProduct }: {
+export default function PublishedListingsPage({ beginSync, installingUpdate, visible = true, copyTaskStore, onOpenOwnProduct, onOpenStoreSettings }: {
   beginSync: BeginSync; installingUpdate: boolean; visible?: boolean; copyTaskStore: CopyTaskStore;
   onOpenOwnProduct: (id:string, guard:()=>boolean)=>void;
+  onOpenStoreSettings: () => void;
 }) {
   const [stores, setStores] = useState(() => {
     const cached = cachedStores();
@@ -85,7 +86,7 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
     </div>
     {error && <p role="alert" className="published-alert">{error}</p>}
     {!stores && !error && <p role="status">正在读取店铺…</p>}
-    {stores?.length === 0 && <p className="published-empty">暂无已连接店铺。请先在店铺管理检查授权状态。</p>}
+    {stores?.length === 0 && <div className="published-empty"><p>暂无已连接店铺。请检查授权状态。</p><Button size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button></div>}
     {store && <>
       <div className="published-top-filters">
         <DesktopToolbarScope visible={visible}>
@@ -98,7 +99,7 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
           <Select className="published-scope-select" aria-label="刊登站点和物流模式" value={scopeValue} onChange={(event) => { if (allowDiscard()) setScope(event.target.value); }} disabled={markets.length === 0}>
             {markets.map((market) => {
               const value = market.site_id + ":" + market.logistic_type;
-              return <option key={value} value={value}>{SITE_LABELS[market.site_id] || market.site_id} · {market.logistic_type}</option>;
+              return <option key={value} value={value}>{marketplaceScopeLabel(market.site_id, market.logistic_type)}</option>;
             })}
           </Select>
         </label>
@@ -112,7 +113,7 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
         ? <ListingScope key={store.id + ":" + scopeValue} store={store.id} storeLabel={toolbarStoreLabel(store)} scope={scopeValue}
             beginSync={beginSync} installingUpdate={installingUpdate} allowDiscard={allowDiscard}
             onDirtyChange={onDirtyChange} hasUnsaved={hasUnsaved} copyTaskStore={copyTaskStore} onOpenOwnProduct={onOpenOwnProduct} />
-        : <p className="published-empty">该店铺尚无已验证的站点，请到店铺管理检查站点关联。</p>}
+        : <div className="published-empty"><p>该店铺尚无已验证的站点，请检查站点关联。</p><Button size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button></div>}
     </>}
   </div>;
 }
@@ -269,11 +270,11 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
         const itemProgressLabel = item.scan_complete ? "处理" : "发现";
         return <li key={item.id}>
           <div className="published-site-heading">
-            <strong>{SITE_LABELS[item.site_id ?? ""] || item.site_id} · {item.logistic_type}</strong>
+            <strong>{marketplaceScopeLabel(item.site_id ?? "", item.logistic_type)}</strong>
             <span>{childState(item)}</span>
           </div>
           {itemProgress !== null && <div className="published-progress" role="progressbar"
-            aria-label={(SITE_LABELS[item.site_id ?? ""] || item.site_id) + " 同步进度"}
+            aria-label={marketplaceScopeLabel(item.site_id ?? "", item.logistic_type) + " 同步进度"}
             aria-valuemin={0} aria-valuemax={100} aria-valuenow={itemProgress}>
             <span style={{ width: itemProgress + "%" }} />
           </div>}

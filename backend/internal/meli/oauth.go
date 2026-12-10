@@ -318,10 +318,10 @@ func (s *Service) Complete(ctx context.Context, state, code, providerError strin
  marketplaces_checked_at=EXCLUDED.marketplaces_checked_at,
  refresh_lock=NULL,refresh_lease_until=NULL
  WHERE app.meli_store_connections.owner_user_id=EXCLUDED.owner_user_id
- RETURNING id::text,seller_id,COALESCE(nickname,''),status,access_token_expires_at,
+ RETURNING id::text,seller_id,COALESCE(nickname,''),COALESCE(display_name,''),status,access_token_expires_at,
  updated_at,marketplaces_status,marketplaces`,
 		owner, sid, seller.Nickname, access, refresh, token.ExpiresIn, string(marketplacesJSON), mappingStatus).Scan(
-		&out.ID, &out.SellerID, &out.Nickname, &out.Status,
+		&out.ID, &out.SellerID, &out.Nickname, &out.DisplayName, &out.Status,
 		&out.TokenExpiresAt, &out.UpdatedAt, &out.MarketsStatus, &marketplacesJSON)
 	if err == nil {
 		err = json.Unmarshal(marketplacesJSON, &out.Marketplaces)

@@ -1,7 +1,7 @@
 /* M1-A/2: image-first Workbench cards, without introducing a new UI framework. */
 .workbench-tabs {
-  display: flex; align-items: center; gap: 8px; margin: -10px 0 16px;
-  border-bottom: 1px solid var(--ui-outline); padding-bottom: 11px;
+  display: flex; align-items: center; gap: 8px; margin: -10px 0 10px;
+  border-bottom: 1px solid var(--ui-outline); padding-bottom: 8px;
 }
 .workbench-tabs button {
   border: 1px solid var(--ui-outline); background: var(--ui-surface);
@@ -13,7 +13,7 @@
   border-color: #bccce7; font-weight: 700;
 }
 .workbench-approval {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 16px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px;
   color: var(--ui-muted); font-size: 12px;
 }
 .workbench-approval label { display: inline-flex; align-items: center; gap: 6px; }
@@ -574,6 +574,7 @@ button.listing-variant-preview-row:focus-visible {
 /* DS-06A: one view preference, no conditional editor remount. The existing
    detail scroll container keeps draft state; only the visible grid changes. */
 .workbench-view-controls { display:flex; justify-content:flex-end; margin:0 0 8px; }
+.workbench-approval .workbench-view-controls { margin:0 0 0 auto; flex:0 0 auto; }
 .workspace[data-workbench-view="list"], .workspace[data-workbench-view="editor"] { grid-template-columns:minmax(0,1fr) !important; }
 .workspace[data-workbench-view="list"] > .detail-pane,
 .workspace[data-workbench-view="editor"] > .list-pane,
@@ -606,6 +607,8 @@ button.listing-variant-preview-row:focus-visible {
 }
 
 /* DS-06A source snapshot: read only, collapsed unless the merchant asks. */
+/* The generic product-summary h2 rule also applies to the accessible heading. */
+.product-summary h2.una-visually-hidden { margin:-1px; }
 .source-product-materials { margin:12px 0; border:1px solid var(--ui-outline); border-radius:var(--ui-radius-control); }
 .source-product-materials > summary { cursor:pointer; padding:10px 12px; color:var(--ui-text); font-size:13px; font-weight:600; }
 .source-material-section { display:grid; gap:8px; padding:10px 12px 14px; border-top:1px solid var(--ui-outline); min-width:0; }

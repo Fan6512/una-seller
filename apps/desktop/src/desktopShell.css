@@ -111,7 +111,7 @@ html.una-desktop-toolbar-document { scroll-padding-top: var(--desktop-toolbar-sa
   top: var(--desktop-shell-gap);
   z-index: 12;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
   gap: var(--ui-space-8);
   height: var(--desktop-toolbar-height);
@@ -121,11 +121,10 @@ html.una-desktop-toolbar-document { scroll-padding-top: var(--desktop-toolbar-sa
   border-radius: var(--ui-radius-card) var(--ui-radius-card) 0 0;
   background: var(--ui-surface);
 }
-.desktop-toolbar[data-has-task="true"] { grid-template-columns: minmax(0, 1fr) minmax(0, 28%) auto; }
-.desktop-toolbar-context, .desktop-toolbar-task, .desktop-toolbar-actions { min-width: 0; }
+.desktop-toolbar[data-has-task="true"] { grid-template-columns: minmax(0, 1fr) minmax(0, 28%); }
+.desktop-toolbar-context, .desktop-toolbar-task { min-width: 0; }
 .desktop-toolbar-task:empty { display: none; }
 .desktop-toolbar-task > * { min-width: 0; max-width: 100%; }
-.desktop-toolbar-actions { grid-column: 3; }
 .desktop-toolbar-context { display: flex; align-items: center; }
 .desktop-toolbar-page { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
 .desktop-toolbar-scope:not(:empty) + .desktop-toolbar-page { display: none; }
@@ -144,7 +143,8 @@ html.una-desktop-toolbar-document { scroll-padding-top: var(--desktop-toolbar-sa
 .desktop-toolbar-scope label:first-child { flex: 1.65 1 0; }
 .desktop-toolbar-scope label + label { border-inline-start: 1px solid var(--ui-outline); }
 .desktop-toolbar-scope label > span { display: none; }
-.desktop-toolbar-scope select {
+/* Outrank .una-input.una-size-compact so portaled shared Select keeps the 30px pill geometry. */
+.desktop-toolbar .desktop-toolbar-scope select {
   appearance: auto;
   min-width: 0;
   width: 100%;
@@ -162,8 +162,6 @@ html.una-desktop-toolbar-document { scroll-padding-top: var(--desktop-toolbar-sa
 .desktop-toolbar-scope select:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
 .desktop-toolbar-scope select:disabled { color: var(--ui-disabled-text); cursor: default; }
 .desktop-toolbar-task { justify-self: center; width: 100%; }
-.desktop-toolbar-actions { display: flex; justify-content: flex-end; }
-.desktop-toolbar-actions button { white-space: nowrap; }
 /* Only the moved scope controls leave their page; search and other actions stay. */
 .desktop-content .orders-filters { grid-template-columns: minmax(0, 1fr); }
 .desktop-content .operations-filters:empty, .desktop-content .operations-filter-row:has(> .operations-filters:empty) { display: none; }
@@ -175,7 +173,7 @@ html.una-desktop-toolbar-document { scroll-padding-top: var(--desktop-toolbar-sa
 /* DS-05C: one durable capsule in the real toolbar row. Ding-inspired glyph,
    pill and progress; no layout-property animation or invented ticks. */
 .desktop-toolbar[data-has-task="true"]:has(.background-task-island[data-compact="true"]) {
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 .desktop-toolbar-task:has(.background-task-island[data-compact="true"]) { width: auto; }
 .background-task-island { min-width: 0; width: 100%; }

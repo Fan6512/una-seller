@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { recordCacheHit } from "./DevelopmentDiagnostics";
 import { cachedStores, checkStoreConnection, disconnectStore, ensureStoreConnection, listStores, probeStorePublicationMode, startStoreAuthorization, updateStoreDisplayName, readableStoreError, type StoreConnection } from "./stores";
 import { storeDisplayName } from "./storeDisplayName";
+import { marketplaceScopeLabel } from "./marketplaceLabels";
 
 const statusText: Record<StoreConnection["status"], string> = {
   connected: "已连接",
@@ -34,6 +35,7 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
   const [notice, setNotice] = useState("");
   const [aliasDrafts, setAliasDrafts] = useState<Record<string, string>>({});
   const [savingAliasId, setSavingAliasId] = useState<string | null>(null);
+  const aliasSaving = useRef(false);
   const lifecycle = useRef<AbortController>(null);
   const lastLoad = useRef(0);
   const cacheReported = useRef(false);
@@ -146,23 +148,27 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
   }
 
   async function saveAlias(item: StoreConnection, reset = false) {
+    if (busy || aliasSaving.current) return;
     const raw = reset ? "" : aliasDrafts[item.id] ?? item.display_name ?? "";
     const normalized = raw.trim();
     if (Array.from(normalized).length > 32) {
       setError("店铺自定义名称不能超过 32 个字符");
       return;
     }
+    aliasSaving.current = true;
     setSavingAliasId(item.id);
     setError("");
+    setNotice("");
     try {
       const displayName = await updateStoreDisplayName(item.id, normalized);
       setItems((current) => current.map((store) => store.id === item.id
         ? { ...store, display_name: displayName } : store));
-      setAliasDrafts((current) => ({ ...current, [item.id]: displayName }));
+      setAliasDrafts((current) => { const next = { ...current }; delete next[item.id]; return next; });
       setNotice(displayName ? "已保存店铺自定义名称" : "已恢复使用官方店铺昵称");
     } catch (e) {
       setError(readableStoreError(e, "无法保存店铺自定义名称"));
     } finally {
+      aliasSaving.current = false;
       setSavingAliasId(null);
     }
   }
@@ -188,8 +194,8 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
       <div className="page-heading">
         <div><h1>店铺管理</h1><p>连接 Mercado Libre Global Selling 卖家账号。采集箱不需要店铺授权。</p></div>
         <div className="store-actions">
-          <button type="button" className="refresh-button" onClick={() => void reload()} disabled={loading || busy}>刷新店铺</button>
-          <button type="button" className="primary-button" onClick={() => void authorize()} disabled={busy}>添加美客多店铺</button>
+          <button type="button" className="refresh-button" onClick={() => void reload()} disabled={loading || busy || savingAliasId !== null}>刷新店铺</button>
+          <button type="button" className="primary-button" onClick={() => void authorize()} disabled={busy || savingAliasId !== null}>添加美客多店铺</button>
         </div>
       </div>
 
@@ -230,18 +236,18 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
               <div className="store-alias-row">
                 <label>
                   <span>自定义名称</span>
-                  <input aria-label={"店铺自定义名称 " + item.seller_id} maxLength={64}
+                  <input aria-label={"店铺自定义名称 " + item.seller_id} maxLength={64} disabled={busy || savingAliasId !== null}
                     value={aliasDrafts[item.id] ?? item.display_name ?? ""}
                     placeholder={item.nickname || item.seller_id}
                     onChange={(event) => setAliasDrafts((current) => ({ ...current, [item.id]: event.target.value }))}/>
-                  <small>{Array.from(aliasDrafts[item.id] ?? item.display_name ?? "").length}/32</small>
+                  <small>{Array.from((aliasDrafts[item.id] ?? item.display_name ?? "").trim()).length}/32</small>
                 </label>
                 <div className="store-alias-actions">
-                  <button type="button" className="refresh-button" disabled={busy || savingAliasId === item.id ||
+                  <button type="button" className="refresh-button" disabled={busy || savingAliasId !== null ||
                     (aliasDrafts[item.id] ?? item.display_name ?? "").trim() === (item.display_name ?? "") ||
                     Array.from((aliasDrafts[item.id] ?? item.display_name ?? "").trim()).length > 32}
                     onClick={() => void saveAlias(item)}>保存</button>
-                  <button type="button" className="refresh-button" disabled={busy || savingAliasId === item.id || !item.display_name}
+                  <button type="button" className="refresh-button" disabled={busy || savingAliasId !== null || !item.display_name}
                     onClick={() => void saveAlias(item, true)}>恢复官方名称</button>
                 </div>
               </div>
@@ -253,7 +259,7 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
                     ? <span className="store-note">该账号目前没有返回可经营站点。</span>
                     : <div className="store-site-chips">{item.marketplaces.map((site) =>
                         <span className="store-site-chip" key={site.site_id + ":" + site.logistic_type + ":" + site.user_id}>
-                          {site.site_id} · {site.logistic_type === "remote" ? "自发货" : site.logistic_type === "fulfillment" ? "海外仓" : site.logistic_type}
+                          {marketplaceScopeLabel(site.site_id, site.logistic_type)}
                         </span>)}</div>}
               </div>
               <details className="store-evidence-details">
@@ -270,13 +276,13 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
               </details>
               <div className="store-card-actions">
                 {(item.status === "reauth_required" || item.status === "refresh_unknown" || item.status === "disconnected") &&
-                  <button type="button" className="refresh-button" disabled={busy} onClick={() => void authorize()}>重新授权</button>}
+                  <button type="button" className="refresh-button" disabled={busy || savingAliasId !== null} onClick={() => void authorize()}>重新授权</button>}
                 {item.status !== "disconnected" &&
-                  <button type="button" className="refresh-button" disabled={busy} onClick={() => void check(item)}>验证连接</button>}
+                  <button type="button" className="refresh-button" disabled={busy || savingAliasId !== null} onClick={() => void check(item)}>验证连接</button>}
                 {item.status !== "disconnected" &&
-                  <button type="button" className="refresh-button" disabled={busy} onClick={() => void probeMode(item)}>核实刊登模式</button>}
+                  <button type="button" className="refresh-button" disabled={busy || savingAliasId !== null} onClick={() => void probeMode(item)}>核实刊登模式</button>}
                 {item.status !== "disconnected" &&
-                  <button type="button" className="refresh-button" disabled={busy} onClick={() => void disconnect(item)}>断开连接</button>}
+                  <button type="button" className="refresh-button" disabled={busy || savingAliasId !== null} onClick={() => void disconnect(item)}>断开连接</button>}
               </div>
             </article>
           ))}

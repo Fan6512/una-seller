@@ -14,7 +14,7 @@ export type StoreConnection = {
   id: string;
   seller_id: string;
   nickname: string;
-  display_name: string;
+  display_name?: string;
   status: "connected" | "token_expired" | "reauth_required" | "refresh_unknown" | "disconnected";
   token_expires_at?: string | null;
   updated_at: string;
@@ -332,6 +332,7 @@ export async function updateStoreDisplayName(id: string, displayName: string): P
     JSON.stringify({ display_name: displayName }),
   );
   lifetime.throwIfAborted();
+  if (typeof result?.display_name !== "string") throw new Error("店铺名称保存结果未能确认，请刷新店铺列表核实");
   const session = storeSession(lifetime);
   session.storesRevision++;
   session.storesRead = undefined;
