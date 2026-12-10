@@ -32,6 +32,9 @@ export type AfterSalesItem = {
   resource_id: string;
   related_id: string;
   status: string;
+  stage: string;
+  claim_type: string;
+  reason_code: string;
   body: string;
   translated_body: string;
   answer: string;
