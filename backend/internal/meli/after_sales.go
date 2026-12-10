@@ -149,7 +149,7 @@ WITH events AS (
     SELECT 'claim'::text, owner_user_id, store_id::text, site_id,
            claim_id, COALESCE(related_id,''), COALESCE(status,''), COALESCE(stage,''), COALESCE(claim_type,''), COALESCE(reason_code,''),
            ''::text, ''::text, ''::text, ''::text,
-           COALESCE(last_updated,checked_at), checked_at, 'updated'::text, ` + claimDueSQL + `,
+           COALESCE(last_updated,checked_at), checked_at, 'updated'::text, `+claimDueSQL+`,
            COALESCE(seller_mandatory,false), COALESCE(action_responsible,''),
            COALESCE(claim_evidence,'unknown'),
            claim_evidence_checked_at IS NOT NULL AND claim_evidence_checked_at=checked_at
