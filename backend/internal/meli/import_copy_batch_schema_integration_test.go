@@ -369,6 +369,12 @@ func TestWB06D34BIdentityRecoveryMarkerTransitions(t *testing.T) {
 	} else {
 		requireWB06SQLState(t, err, "23514")
 	}
+	for _, state := range []string{"completed", "needs_review"} {
+		_, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks
+ SET state=$2,finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL,identity_recovery_state=NULL
+ WHERE id=$1::uuid`, childID, state)
+		requireWB06SQLState(t, err, "23514")
+	}
 
 	f.blockReleasedGroup(t, ctx, groupID, childID)
 	var marker *string
@@ -766,8 +772,8 @@ func TestWB06D34BChildReservationRollbackAndExpiredLease(t *testing.T) {
 }
 
 // This is a schema/locking test, not a Worker or provider benchmark.
-// Two independent child reservations can hold compatible parent locks;
-// a partition lifecycle writer must wait for both reservations to finish.
+// Two transactions can hold compatible parent locks;
+// a partition lifecycle writer must wait for those shared locks to release.
 func TestWB06D34BSharedReservationLocksAndPartitionWriter(t *testing.T) {
 	f, ctx := newWB06D34BFixture(t)
 	groupID, childID := f.releaseGroup(t, ctx)
@@ -798,6 +804,12 @@ func TestWB06D34BSharedReservationLocksAndPartitionWriter(t *testing.T) {
 	}
 	if err := first.QueryRow(ctx, `SELECT id::text FROM app.meli_copy_tasks
  WHERE id=$1::uuid FOR UPDATE`, childID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Exec(ctx, `UPDATE app.meli_copy_tasks
+ SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds',
+     provider_get_attempts_reserved=1,identity_recovery_state='pending'
+ WHERE id=$1::uuid`, childID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := second.Exec(ctx, `SET LOCAL lock_timeout='200ms'`); err != nil {
@@ -957,5 +969,51 @@ func TestWB06D34BMaximumGroupPartitionSchemaBudget(t *testing.T) {
  (SELECT count(*) FROM app.meli_copy_batch_selections WHERE batch_id=$1::uuid AND state='needs_review')`,
 		f.batch).Scan(&groups, &children, &selections); err != nil || groups != count || children != count || selections != count {
 		t.Fatalf("incomplete partition settlement: groups=%d children=%d selections=%d err=%v", groups, children, selections, err)
+	}
+}
+
+// The existing store schema allows only one row per seller ID. This test
+// measures distinct store row locks across a synthetic batch of merchants,
+// rather than pretending that one merchant can have 100 identical stores.
+func TestWB06D34BDistinctStoreLockBudget(t *testing.T) {
+	f, ctx := newWB06D34BFixture(t)
+	if _, err := f.db.Exec(ctx, `INSERT INTO app.meli_store_connections(owner_user_id,seller_id,status)
+ SELECT $1::uuid,$2::text||n::text,'disconnected' FROM generate_series(1,99) n`,
+		f.owner, f.merchant+"000"); err != nil {
+		t.Fatal(err)
+	}
+	for _, count := range []int{1, 3, 10, 100} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			lockCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			start := time.Now()
+			tx, err := f.db.Begin(lockCtx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			rows, err := tx.Query(lockCtx, `SELECT id::text FROM app.meli_store_connections
+ WHERE owner_user_id=$1::uuid ORDER BY id LIMIT $2 FOR UPDATE`, f.owner, count)
+			if err != nil {
+				t.Fatal(err)
+			}
+			locked := 0
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					rows.Close()
+					t.Fatal(err)
+				}
+				locked++
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil || locked != count {
+				t.Fatalf("locked=%d want=%d err=%v", locked, count, err)
+			}
+			if err := tx.Commit(lockCtx); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("distinct store row locks: count=%d duration=%s", count, time.Since(start))
+		})
 	}
 }

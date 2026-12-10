@@ -762,6 +762,17 @@ BEGIN
            AND NOT (NEW.state IN ('needs_review','completed','cancelled','resolved') AND NEW.settlement_reason IS NULL) THEN
             RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='settlement reason is immutable until terminal settlement';
         END IF;
+        IF OLD.identity_recovery_state='block_required' AND NEW.state='completed' THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='block_required child cannot complete';
+        END IF;
+        IF OLD.identity_recovery_state='block_required' AND NEW.state='needs_review' THEN
+            SELECT g.merchant_id INTO v_merchant
+              FROM app.meli_copy_batch_groups g
+             WHERE g.owner_user_id=NEW.owner_user_id AND g.batch_id=NEW.batch_id AND g.id=NEW.batch_group_id;
+            IF NOT FOUND OR app.meli_copy_batch_partition_is_active(NEW.owner_user_id, NEW.batch_id, v_merchant) THEN
+                RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='block_required child requires partition settlement';
+            END IF;
+        END IF;
         IF OLD.identity_recovery_state='block_required'
            AND NEW.identity_recovery_state IS DISTINCT FROM OLD.identity_recovery_state
            AND NOT (NEW.state IN ('needs_review','completed','cancelled','resolved') AND NEW.identity_recovery_state IS NULL) THEN
