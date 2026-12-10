@@ -3,7 +3,7 @@ import { type OrderRecord, type OrderScope } from "./orders";
 import { storeRequest } from "./stores";
 
 type ExpectedProfit = {
-  day: string; revision: string; can_confirm: boolean; has_confirmation: boolean; reason: string;
+  day: string; revision: string; can_confirm: boolean; has_confirmation: boolean; has_legacy_confirmation?: boolean; reason: string;
   net_usd: string | null; purchase_cny: string | null; packing_cost_cny?: string | null; extra_cny?: string | null;
   net_source?: string; net_risk?: string; net_observed_at?: string; collection_reason?: string;
   can_set_packing_cost?: boolean; can_set_extra_cost?: boolean;
@@ -110,6 +110,9 @@ export default function ExpectedProfitPanel({order, scope, disabled, billingChec
       <div><dt>利润率</dt><dd>{data?.profit?.margin_percent==null?"—":data.profit.margin_percent+"%"}</dd></div>
     </dl>
     <p className="orders-finance-note">预计利润为估算值，不代表平台实际结算或银行到账。</p>
+    {data?.has_legacy_confirmation && <p className="orders-finance-risk">
+      存在历史订单净额确认记录（仅存档，不参与当前预计利润）；请按当前 Seller Center 数据重新核对。
+    </p>}
     {data && !ready && <p className="orders-finance-note">
       {data.reason==="billing_review" && data.collection_reason
         ? collectionReasons[data.collection_reason]??"账单采集待核实"
