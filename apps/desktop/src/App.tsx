@@ -274,6 +274,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
   const ownSaveAction = useRef<WorkbenchSaveAction | null>(null);
   const groupSaveAction = useRef<WorkbenchSaveAction | null>(null);
   const pendingLeaveAction = useRef<(() => void) | null>(null);
+  const exitPhase = useRef<"idle" | "confirming" | "saving" | "closing">("idle");
   const [leaveDialogOpen,setLeaveDialogOpen] = useState(false);
   const [leaveBusy,setLeaveBusy] = useState(false);
   const [leaveError,setLeaveError] = useState("");
@@ -308,25 +309,31 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     let unlisten: (() => void) | undefined;
     const currentWindow = getCurrentWindow();
     void currentWindow.onCloseRequested(event => {
+      if (!active) return;
+      if (exitPhase.current !== "idle") { event.preventDefault(); return; }
       const state = closeGuardState.current;
       const dirty = (state.workspaceTab === "inbox" && state.draftDirty) ||
         (state.workspaceTab === "products" && state.ownDirty) ||
         (state.workspaceTab === "groups" && state.groupDirty);
-      if (!state.approving && !dirty) return;
       event.preventDefault();
+      const destroy = () => {
+        exitPhase.current = "closing";
+        void currentWindow.destroy().catch(error => {
+          exitPhase.current = "idle";
+          console.error("Desktop window destruction failed", error);
+          setLeaveError("关闭窗口失败，请取消后重试关闭。");
+          setLeaveDialogOpen(true);
+        });
+      };
+      if (!state.approving && !dirty) { destroy(); return; }
+      exitPhase.current = "confirming";
       if (state.approving) {
         pendingLeaveAction.current = null;
         setLeaveError("商品正在转入产品箱，完成前不能关闭窗口。");
         setLeaveDialogOpen(true);
         return;
       }
-      pendingLeaveAction.current = () => {
-        void currentWindow.destroy().catch(error => {
-          console.error("Desktop window destruction failed", error);
-          setLeaveError("关闭窗口失败，请取消后重试关闭。");
-          setLeaveDialogOpen(true);
-        });
-      };
+      pendingLeaveAction.current = destroy;
       setLeaveError("");
       setLeaveDialogOpen(true);
     }).then(stop => {
@@ -373,10 +380,11 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     groupSaveAction.current = save;
   }, []);
   const requestLeave: WorkbenchLeaveRequest = (action, dirtyOverride) => {
-    if (approving || leaveBusy) return;
+    if (approving || exitPhase.current !== "idle") return;
     const dirty = dirtyOverride ?? (workspaceTab === "inbox" ? draftDirtyRef.current
       : workspaceTab === "products" ? ownDirtyRef.current : groupDirtyRef.current);
     if (dirty) {
+      exitPhase.current = "confirming";
       pendingLeaveAction.current = action;
       setLeaveError("");
       setLeaveDialogOpen(true);
@@ -393,6 +401,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
   const finishPendingLeave = () => {
     const action = pendingLeaveAction.current;
     pendingLeaveAction.current = null;
+    exitPhase.current = "idle";
     // Clear the synchronous close-guard refs before Tauri replays the close
     // request; React state/effects may not have committed yet.
     if (workspaceTab === "inbox") updateDraftDirty(false);
@@ -403,18 +412,21 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     action?.();
   };
   const cancelPendingLeave = () => {
+    if (exitPhase.current === "saving" || exitPhase.current === "closing") return;
+    exitPhase.current = "idle";
     pendingLeaveAction.current = null;
     setLeaveDialogOpen(false);
     setLeaveError("");
   };
   const saveAndLeave = async () => {
-    if (approving || leaveBusy) return;
+    if (approving || exitPhase.current !== "confirming" || !pendingLeaveAction.current) return;
     const save = workspaceTab === "inbox" ? inboxSaveAction.current
       : workspaceTab === "products" ? ownSaveAction.current : groupSaveAction.current;
     if (!save) {
       setLeaveError("编辑器尚未准备好保存，请稍后重试或取消离开。");
       return;
     }
+    exitPhase.current = "saving";
     setLeaveBusy(true);
     setLeaveError("");
     try {
@@ -424,6 +436,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     } catch {
       setLeaveError("保存结果未确认，当前修改仍保留。请重新读取核实后再离开。");
     } finally {
+      if (exitPhase.current === "saving") exitPhase.current = "confirming";
       setLeaveBusy(false);
     }
   };
@@ -435,6 +448,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     if (approving || listLoading || deletingId) return;
     const reason=approvalBlockReason(checked.size,draftDirtyRef.current);
     if(reason){setApproveNotice(reason);return;}
+    closeGuardState.current.approving = true;
     setApproving(true);setApproveNotice("");
     const outcomes:ApprovalOutcome[]=[];
     const errors:string[]=[];
@@ -456,6 +470,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     const summary=countApprovalOutcomes(outcomes);
     setChecked(failed);
     setApproveNotice(`本次新转入 ${summary.created} 件；此前已转入 ${summary.alreadyApproved} 件；${summary.failed} 件未确认。`+(errors.length?" "+errors.join("；"):""));
+    closeGuardState.current.approving = false;
     setApproving(false);
     if(summary.created>0||summary.alreadyApproved>0)reload();
   };
