@@ -164,7 +164,7 @@ func TestBillingEstimateProfitSourceAndMissingCost(t *testing.T) {
 	fallback.confirmation = nil
 	fallback.estimate = nil
 	fallback.attempt = nil
-	fallback.legacyConfirmation = []byte(`{"net_usd":"7.90","source":"seller_center_order_total"}`)
+	fallback.legacyConfirmation = true
 	out = fallback.result()
 	if !out.CanConfirm || !out.HasLegacyConfirmation || out.NetUSD != nil || out.Profit != nil {
 		t.Fatalf("legacy record was inferred as current expected net: %+v", out)
