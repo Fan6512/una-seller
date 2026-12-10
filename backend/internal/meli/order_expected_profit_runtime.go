@@ -90,23 +90,23 @@ type storedBillingEstimate struct {
 }
 
 type OrderExpectedProfit struct {
-	Day                   string                  `json:"day"`
-	Revision              string                  `json:"revision"`
-	CanConfirm            bool                    `json:"can_confirm"`
-	HasConfirmation       bool                    `json:"has_confirmation"`
-	CanSetPackingCost     bool                    `json:"can_set_packing_cost"`
-	CanSetExtraCost       bool                    `json:"can_set_extra_cost,omitempty"` // legacy client compatibility
-	NetSource             string                  `json:"net_source,omitempty"`
-	NetRisk               string                  `json:"net_risk,omitempty"`
-	NetObservedAt         *time.Time              `json:"net_observed_at,omitempty"`
-	CollectionReason      string                  `json:"collection_reason,omitempty"`
-	Reason                string                  `json:"reason"`
-	NetUSD                *string                 `json:"net_usd"`
-	PackingCostCNY        *string                 `json:"packing_cost_cny"`
-	ExtraCNY              *string                 `json:"extra_cny,omitempty"` // legacy client compatibility
-	PurchaseCNY           *string                 `json:"purchase_cny"`
-	FX                    *ProfitFXRate           `json:"fx"`
-	Profit                *ExpectedOrderProfitUSD `json:"profit"`
+	Day               string                  `json:"day"`
+	Revision          string                  `json:"revision"`
+	CanConfirm        bool                    `json:"can_confirm"`
+	HasConfirmation   bool                    `json:"has_confirmation"`
+	CanSetPackingCost bool                    `json:"can_set_packing_cost"`
+	CanSetExtraCost   bool                    `json:"can_set_extra_cost,omitempty"` // legacy client compatibility
+	NetSource         string                  `json:"net_source,omitempty"`
+	NetRisk           string                  `json:"net_risk,omitempty"`
+	NetObservedAt     *time.Time              `json:"net_observed_at,omitempty"`
+	CollectionReason  string                  `json:"collection_reason,omitempty"`
+	Reason            string                  `json:"reason"`
+	NetUSD            *string                 `json:"net_usd"`
+	PackingCostCNY    *string                 `json:"packing_cost_cny"`
+	ExtraCNY          *string                 `json:"extra_cny,omitempty"` // legacy client compatibility
+	PurchaseCNY       *string                 `json:"purchase_cny"`
+	FX                *ProfitFXRate           `json:"fx"`
+	Profit            *ExpectedOrderProfitUSD `json:"profit"`
 }
 
 type expectedProfitInput struct {
@@ -126,7 +126,7 @@ func (i *expectedProfitInput) scanArgs() []any {
 func (i expectedProfitInput) result() OrderExpectedProfit {
 	day, _, _ := salesDay(i.created)
 	out := OrderExpectedProfit{Day: day, Revision: i.revision, CanConfirm: i.manualConfirmEligible,
-		HasConfirmation: len(i.confirmation) > 0,
+		HasConfirmation:   len(i.confirmation) > 0,
 		CanSetPackingCost: i.eligible || i.estimateEligible,
 		CanSetExtraCost:   i.eligible || i.estimateEligible, Reason: "net_unconfirmed"}
 	if i.packing.Valid && purchaseCostPattern.MatchString(i.packing.String) {
