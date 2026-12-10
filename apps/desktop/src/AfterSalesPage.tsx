@@ -75,7 +75,10 @@ function AfterSalesRecord({ item }: { item: AfterSalesItem }) {
       </div>}
     </>}
     {item.kind === "claim" && <div className="after-sales-claim-meta">
-      <span>阶段：{item.status || "待确认"}</span>
+      <span>状态：{statusLabels[item.status] || item.status || "待确认"}</span>
+      <span>阶段：{item.stage || "待确认"}</span>
+      <span>类型：{item.claim_type || "待确认"}</span>
+      <span>原因：{item.reason_code || "待确认"}</span>
       <span>责任证据：{evidenceLabel(item.claim_evidence)}</span>
       <span>核验：{formatBeijing(item.checked_at)}</span>
       {item.due_at && <span>{item.evidence_current ? "截止时间：" : "最近已知期限（待核实）：" }{formatBeijing(item.due_at)}</span>}
@@ -184,7 +187,7 @@ export default function AfterSalesPage() {
         ? "仅显示已接收的问答通知；该主题尚未启用或尚未收到事件时，空列表不代表平台没有待回复问题。"
         : kind === "message"
           ? "仅显示已接收的单条消息通知，不代表未读状态；空列表不代表平台没有买家消息。"
-          : "仅显示已接收的索赔通知。责任和期限只有在证据核验通过时才视为确定；空列表不代表平台没有索赔。"}
+          : "仅显示已接收的索赔通知；真实样本仍待验收。责任和期限只有在证据核验通过时才视为确定，空列表不代表平台没有索赔。"}
       页面不会自动标记已读，也不提供回复、发消息或处理索赔等平台写入操作。
     </p>
     {error && <p className="after-sales-error" role="alert">{error}</p>}
