@@ -148,7 +148,7 @@ function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyC
         </div>
       </div>
 
-      <SourceProductMaterials key={product.id} title={product.title} description={product.description}/>
+      <SourceProductMaterials key={product.id} title={product.title} description={product.description} points={product.bullet_points}/>
 
       {product.own_product_id
         ? <p className="converted-draft-hint" role="status">此商品已移入产品箱，原工作稿停止编辑。请切换到「产品箱」继续修改商品。</p>
