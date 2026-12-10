@@ -764,4 +764,3 @@ func TestWB06D34BChildReservationRollbackAndExpiredLease(t *testing.T) {
  WHERE id=$1::uuid`, childID)
 	requireWB06SQLState(t, err, "23514")
 }
-
