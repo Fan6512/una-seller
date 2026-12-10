@@ -49,7 +49,7 @@ function evidenceLabel(value: string) {
   return "证据待核实";
 }
 
-function AfterSalesRecord({ item }: { item: AfterSalesItem }) {
+function AfterSalesRecord({ item, storeName }: { item: AfterSalesItem; storeName: string }) {
   return <article className="after-sales-record">
     <div className="after-sales-record-top">
       <div className="after-sales-record-tags">
@@ -63,8 +63,8 @@ function AfterSalesRecord({ item }: { item: AfterSalesItem }) {
       <time>{item.time_kind === "updated" ? "平台更新 " : "创建 "}{formatBeijing(item.created_at)}</time>
     </div>
     <div className="after-sales-record-scope">
-      {siteLabels[item.site_id] || item.site_id} · {item.related_id ? "关联 " + item.related_id : "无关联编号"}
-      <span>记录 ID：{item.resource_id}</span>
+      {storeName} · {siteLabels[item.site_id] || item.site_id} · {item.related_id ? "关联 " + item.related_id : "无关联编号"}
+      <span>记录 ID：{item.resource_id}</span><span>子账号：{item.seller_id}</span>
     </div>
     {item.kind !== "claim" && <>
       {item.body && <p className="after-sales-record-body">{item.body}</p>}
@@ -205,7 +205,7 @@ export default function AfterSalesPage() {
         <span>这里只展示 UNA Seller 已接收并完成归属校验的本地记录，没有历史回填。请勿将空列表理解为平台没有待处理事项。</span>
       </div>
       : <div className="after-sales-record-list">{items.map((item) =>
-          <AfterSalesRecord key={item.kind + ":" + item.store_id + ":" + item.resource_id} item={item}/>)}</div>}
+          <AfterSalesRecord key={JSON.stringify([item.kind, item.store_id, item.site_id, item.seller_id, item.resource_id])} item={item} storeName={stores.find((store) => store.id === item.store_id) ? storeLabel(stores.find((store) => store.id === item.store_id)!) : item.store_id}/>)}</div>}
     {nextCursor && <div className="after-sales-load-more">
       <button type="button" className="refresh-button" disabled={loadingMore} onClick={() => void loadMore()}>
         {loadingMore ? "读取中…" : "加载更多"}
