@@ -17,6 +17,9 @@ type AfterSalesItem struct {
 	ResourceID       string     `json:"resource_id"`
 	RelatedID        string     `json:"related_id"`
 	Status           string     `json:"status"`
+	Stage            string     `json:"stage"`
+	ClaimType        string     `json:"claim_type"`
+	ReasonCode       string     `json:"reason_code"`
 	Body             string     `json:"body"`
 	TranslatedBody   string     `json:"translated_body"`
 	Answer           string     `json:"answer"`
@@ -116,7 +119,7 @@ func (s *Service) ListAfterSales(ctx context.Context, owner, storeID, siteID, ki
 WITH events AS (
     SELECT 'question'::text AS kind, owner_user_id, store_id::text AS store_id, site_id,
            resource_id, COALESCE(related_id,'') AS related_id, COALESCE(status,'') AS status,
-           COALESCE(body,'') AS body, COALESCE(translated_body,'') AS translated_body,
+           ''::text AS stage, ''::text AS claim_type, ''::text AS reason_code, COALESCE(body,'') AS body, COALESCE(translated_body,'') AS translated_body,
            COALESCE(answer,'') AS answer, COALESCE(direction,'') AS direction,
            created_at, checked_at, NULL::timestamptz AS due_at,
            false AS seller_mandatory, ''::text AS action_responsible,
@@ -125,7 +128,7 @@ WITH events AS (
     WHERE topic='marketplace_questions'
     UNION ALL
     SELECT 'message'::text, owner_user_id, store_id::text, site_id,
-           resource_id, COALESCE(related_id,''), COALESCE(status,''),
+           resource_id, COALESCE(related_id,''), COALESCE(status,''), ''::text, ''::text, ''::text,
            COALESCE(body,''), COALESCE(translated_body,''), COALESCE(answer,''),
            COALESCE(direction,''), created_at, checked_at, NULL::timestamptz,
            false, ''::text, ''::text, false
@@ -133,7 +136,7 @@ WITH events AS (
     WHERE topic='marketplace_messages'
     UNION ALL
     SELECT 'claim'::text, owner_user_id, store_id::text, site_id,
-           claim_id, COALESCE(related_id,''), COALESCE(status,''),
+           claim_id, COALESCE(related_id,''), COALESCE(status,''), COALESCE(stage,''), COALESCE(claim_type,''), COALESCE(reason_code,''),
            ''::text, ''::text, ''::text, ''::text,
            COALESCE(last_updated,checked_at), checked_at, due_at,
            COALESCE(seller_mandatory,false), COALESCE(action_responsible,''),
@@ -141,7 +144,7 @@ WITH events AS (
            claim_evidence_checked_at IS NOT NULL AND claim_evidence_checked_at=checked_at
     FROM app.meli_claim_notifications
 )
-SELECT kind,store_id,site_id,resource_id,related_id,status,body,translated_body,answer,direction,
+SELECT kind,store_id,site_id,resource_id,related_id,status,stage,claim_type,reason_code,body,translated_body,answer,direction,
        created_at,checked_at,due_at,seller_mandatory,action_responsible,claim_evidence,evidence_current
 FROM events
 WHERE owner_user_id=$1::uuid
@@ -160,7 +163,7 @@ LIMIT $10`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterReso
 	for rows.Next() {
 		var item AfterSalesItem
 		if err := rows.Scan(&item.Kind, &item.StoreID, &item.SiteID, &item.ResourceID, &item.RelatedID,
-			&item.Status, &item.Body, &item.TranslatedBody, &item.Answer, &item.Direction,
+			&item.Status, &item.Stage, &item.ClaimType, &item.ReasonCode, &item.Body, &item.TranslatedBody, &item.Answer, &item.Direction,
 			&item.CreatedAt, &item.CheckedAt, &item.DueAt, &item.SellerMandatory, &item.ActionResponsible,
 			&item.ClaimEvidence, &item.EvidenceCurrent); err != nil {
 			return AfterSalesPage{}, err
