@@ -66,7 +66,11 @@ func TestAfterSalesRejectsInvalidFiltersBeforeDatabaseAccess(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := svc.ListAfterSales(ctx, "owner", firstNonEmpty(tc.store, validStore), tc.site, tc.kind, tc.status, tc.limit, tc.cursor)
+			storeID := tc.store
+			if storeID == "" {
+				storeID = validStore
+			}
+			_, err := svc.ListAfterSales(ctx, "owner", storeID, tc.site, tc.kind, tc.status, tc.limit, tc.cursor)
 			if !errors.Is(err, ErrInvalidAfterSalesFilter) {
 				t.Fatalf("error=%v, want ErrInvalidAfterSalesFilter", err)
 			}
