@@ -64,8 +64,8 @@ func TestStoreRoutesRejectExtensionOrigin(t *testing.T) {
 	r.Header.Set("Origin", "tauri://localhost")
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, r)
-	if w.Code != http.StatusNoContent {
-		t.Fatalf("tauri store preflight status=%d", w.Code)
+	if w.Code != http.StatusNoContent || w.Header().Get("Access-Control-Allow-Methods") != "GET, POST, OPTIONS" {
+		t.Fatalf("tauri store preflight status=%d methods=%q", w.Code, w.Header().Get("Access-Control-Allow-Methods"))
 	}
 	const aliasPath = "/api/v1/stores/6cbe41df-69cb-4594-9bad-a5473aa1a5fb/display-name"
 	r = httptest.NewRequest(http.MethodOptions, aliasPath, nil)

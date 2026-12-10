@@ -233,12 +233,12 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           const attention = group.some(task => task.state === "failed" || task.state === "needs_review");
           const running = group.some(task => task.state === "running");
           const first = group[0]!;
-          const groupStoreName = (first.store_id && storeNames.current[first.store_id]) || first.store_nickname || "店铺";
-          const label = group.length === 1 ? taskLabel(first, storeNames.current) : groupStoreName + " · 全站点";
+          const groupStoreName = (first.store_id && storeNames[first.store_id]) || first.store_nickname || "店铺";
+          const label = group.length === 1 ? taskLabel(first, storeNames) : groupStoreName + " · 全站点";
           const reason = group.filter(task => task.state === "failed" || task.state === "needs_review")
-            .map(task => taskLabel(task, storeNames.current)+" · "+describeScope(task)).join("；");
+            .map(task => taskLabel(task, storeNames)+" · "+describeScope(task)).join("；");
           observations.push({id,members:group.map(task=>task.id),expectedMembers:expectedMembers(group),active,attention,label,
-            attentionDescription:reason,terminal:terminalResult(group, storeNames.current)});
+            attentionDescription:reason,terminal:terminalResult(group, storeNames)});
           if (!active) continue;
           const aggregate = listingSyncAggregateProgress(group);
           const completed = group.filter(task => task.state === "completed").length;
@@ -255,7 +255,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
               ...(review?["待核实 "+review]:[]),...(failed?["失败站点 "+failed]:[])].join(" · "),
             progress: aggregate.ratio ?? null, status: attention ? "attention" : running ? "running" :
               group.some(task=>task.state==="retry_wait")?"retry_wait":"queued",
-            scopes: group.map(task => ({id:task.id,label:taskLabel(task, storeNames.current),status:scopeStatus(task),
+            scopes: group.map(task => ({id:task.id,label:taskLabel(task, storeNames),status:scopeStatus(task),
               description:describeScope(task),progress:listingSyncAggregateProgress([task]).ratio ?? null})).sort((a,b)=>a.id.localeCompare(b.id)),
           });
         }

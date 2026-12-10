@@ -102,9 +102,7 @@ func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier,
 				if (strings.HasPrefix(r.URL.Path, "/api/v1/collections") && allowedAppOrigin(origin)) ||
 					strings.HasPrefix(r.URL.Path, "/api/v1/products") || strings.HasPrefix(r.URL.Path, "/api/v1/product-groups") || strings.HasPrefix(r.URL.Path, "/api/v1/account/") {
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-				} else if strings.HasPrefix(r.URL.Path, "/api/v1/stores/") &&
-					strings.HasSuffix(r.URL.Path, "/display-name") &&
-					len(strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/stores/"), "/")) == 2 {
+				} else if isStoreDisplayNamePath(r.URL.Path) {
 					// Store aliases are a desktop-only write; extension origins were
 					// rejected above and must never receive PATCH permission.
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
@@ -124,6 +122,15 @@ func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier,
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func isStoreDisplayNamePath(path string) bool {
+	part, ok := strings.CutPrefix(path, "/api/v1/stores/")
+	if !ok {
+		return false
+	}
+	parts := strings.Split(part, "/")
+	return len(parts) == 2 && parts[0] != "" && parts[1] == "display-name"
 }
 
 func timedStoreRoute(method, path string) bool {
