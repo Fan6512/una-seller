@@ -1,0 +1,21 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+const page = readFileSync(new URL("../src/AfterSalesPage.tsx", import.meta.url), "utf8");
+const api = readFileSync(new URL("../src/stores.ts", import.meta.url), "utf8");
+
+test("after-sales page uses local read-only projections and explains empty data honestly", () => {
+  assert.match(page, /listAfterSales\(/);
+  assert.match(page, /暂未观测到记录/);
+  assert.match(page, /空列表不代表平台没有待处理事项/);
+  assert.match(page, /页面不会自动标记已读/);
+  assert.match(page, /不提供回复、发消息或处理索赔等平台写入操作/);
+  assert.doesNotMatch(page, /mark_as_read|sendMessage|replyToQuestion|resolveClaim/);
+});
+
+test("after-sales client only issues GET projection reads", () => {
+  assert.match(api, /\/api\/v1\/stores\/after-sales/);
+  assert.match(api, /"GET"/);
+  assert.doesNotMatch(api, /\/api\/v1\/stores\/after-sales[^\n]*"POST"/);
+});
