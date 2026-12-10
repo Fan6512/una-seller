@@ -102,7 +102,7 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(other.Stores) != 1 || other.Stores[0].StoreID != storeB || other.Stores[0].PaidOrders != 0 {
+	if len(other.Stores) != 1 || other.Stores[0].StoreID != storeB || other.Stores[0].Nickname != "store-901" || other.Stores[0].PaidOrders != 0 {
 		t.Fatalf("owner isolation failed: %+v", other.Stores)
 	}
 	empty, err := svc.OperationsSummary(ctx, "00000000-0000-4000-8000-000000000099")

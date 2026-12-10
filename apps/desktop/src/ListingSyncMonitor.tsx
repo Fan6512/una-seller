@@ -1,5 +1,6 @@
-import { useEffect } from "react";
-import { getCopyTask, listingErrorMessage, storeRequest, type ListingSyncTask } from "./stores";
+import { useEffect, useRef } from "react";
+import { cachedStores, getCopyTask, listingErrorMessage, storeRequest, watchStoreList, type ListingSyncTask, type StoreConnection } from "./stores";
+import { storeDisplayName } from "./storeDisplayName";
 import { copyAttentionKey, copyImageNeedsAttention, copyTaskActive, copyTaskObservation, type CopyTaskStatus } from "./copyTaskModel";
 import type { CopyTaskStore } from "./copyTaskStore";
 import { listingSyncAggregateProgress, listingSyncCountLabel, listingSyncGroupTitle } from "./listingSyncProgress";
@@ -108,12 +109,12 @@ function taskDescription(task:ListingSyncTask) {
   return parts.filter(Boolean).join(" · ");
 }
 
-function terminalResult(tasks: ListingSyncTask[]) {
+function terminalResult(tasks: ListingSyncTask[], storeNames?: Record<string, string>) {
   const failed = tasks.find(task => task.state === "failed");
   const review = tasks.find(task => task.state === "needs_review");
   const partial = tasks.some(task => task.skipped > 0 || task.partial > 0);
   if (failed) {
-    return { kind: "error" as const, title: "商品后台同步失败", description: taskLabel(failed) + " · " + listingErrorMessage(failed.error_code) };
+    return { kind: "error" as const, title: "商品后台同步失败", description: taskLabel(failed, storeNames) + " · " + listingErrorMessage(failed.error_code) };
   }
   if (review) {
     const reason = review.review?.reason
@@ -123,7 +124,7 @@ function terminalResult(tasks: ListingSyncTask[]) {
     return {
       kind: "warning" as const,
       title: "商品同步暂停，等待人工核实",
-      description: taskLabel(review) + " · " + reason + " · " + counts,
+      description: taskLabel(review, storeNames) + " · " + reason + " · " + counts,
     };
   }
   const total = tasks.reduce((sum, task) => sum + task.discovered, 0);
@@ -140,8 +141,8 @@ function terminalResult(tasks: ListingSyncTask[]) {
   };
 }
 
-function taskLabel(task: ListingSyncTask) {
-  const store = task.store_nickname || (task.store_id ? "店铺 " + task.store_id.slice(0, 8) : "店铺");
+function taskLabel(task: ListingSyncTask, storeNames?: Record<string, string>) {
+  const store = (task.store_id && storeNames?.[task.store_id]) || task.store_nickname || (task.store_id ? "店铺 " + task.store_id.slice(0, 8) : "店铺");
   const scope = [task.site_id, task.logistic_type].filter(Boolean).join("/");
   return store + (scope ? " · " + scope : "");
 }
@@ -157,6 +158,15 @@ function describeScope(task: ListingSyncTask) {
 // the toolbar owns the long-running progress snapshot.
 export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}: {accountId:string;taskStore:BackgroundTaskStore;copyTaskStore?:CopyTaskStore}) {
   const feedback = useOperationFeedback();
+  const storeNames = useRef<Record<string, string>>({});
+  useEffect(() => {
+    const sync = (items: StoreConnection[]) => {
+      storeNames.current = Object.fromEntries(items.map(store => [store.id, storeDisplayName(store)]));
+    };
+    const current = cachedStores();
+    if (current) sync(current);
+    return watchStoreList(sync);
+  }, []);
   useEffect(() => {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -216,11 +226,13 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           const active = group.some(tracked);
           const attention = group.some(task => task.state === "failed" || task.state === "needs_review");
           const running = group.some(task => task.state === "running");
-          const label = group.length === 1 ? taskLabel(group[0]!) : (group[0]?.store_nickname || "店铺") + " · 全站点";
+          const first = group[0]!;
+          const groupStoreName = (first.store_id && storeNames.current[first.store_id]) || first.store_nickname || "店铺";
+          const label = group.length === 1 ? taskLabel(first, storeNames.current) : groupStoreName + " · 全站点";
           const reason = group.filter(task => task.state === "failed" || task.state === "needs_review")
-            .map(task => taskLabel(task)+" · "+describeScope(task)).join("；");
+            .map(task => taskLabel(task, storeNames.current)+" · "+describeScope(task)).join("；");
           observations.push({id,members:group.map(task=>task.id),expectedMembers:expectedMembers(group),active,attention,label,
-            attentionDescription:reason,terminal:terminalResult(group)});
+            attentionDescription:reason,terminal:terminalResult(group, storeNames.current)});
           if (!active) continue;
           const aggregate = listingSyncAggregateProgress(group);
           const completed = group.filter(task => task.state === "completed").length;
@@ -237,7 +249,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
               ...(review?["待核实 "+review]:[]),...(failed?["失败站点 "+failed]:[])].join(" · "),
             progress: aggregate.ratio ?? null, status: attention ? "attention" : running ? "running" :
               group.some(task=>task.state==="retry_wait")?"retry_wait":"queued",
-            scopes: group.map(task => ({id:task.id,label:taskLabel(task),status:scopeStatus(task),
+            scopes: group.map(task => ({id:task.id,label:taskLabel(task, storeNames.current),status:scopeStatus(task),
               description:describeScope(task),progress:listingSyncAggregateProgress([task]).ratio ?? null})).sort((a,b)=>a.id.localeCompare(b.id)),
           });
         }

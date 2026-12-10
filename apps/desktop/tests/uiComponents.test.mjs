@@ -1450,6 +1450,18 @@ test("DS-05B actual scope outlet forwards controlled native filters, hides inact
   assert.equal(exports.toolbarStoreLabel({ ...store, nickname: "", publication_mode: "undetermined", publication_mode_checked_at: "2026-12-07" }), "123");
 });
 
+test("custom store names propagate to operations, listing tasks and publication targets", () => {
+  const operations = read("src/OperationsPage.tsx");
+  const monitor = read("src/ListingSyncMonitor.tsx");
+  const ownProducts = read("src/OwnProductsPage.tsx");
+  assert.match(operations, /watchStoreList/);
+  assert.match(operations, /displayStoreName\(row\.store_id/);
+  assert.match(operations, /displayStoreName\(store\.store_id/);
+  assert.match(monitor, /watchStoreList/);
+  assert.match(monitor, /storeNames\.current/);
+  assert.match(ownProducts, /target\.store_name/);
+});
+
 test("DS-05B preserves real page scope handlers, hidden page boundary, non-overlay toolbar and single task slot", () => {
   const app = read("src/App.tsx"), published = read("src/PublishedListingsPage.tsx");
   const orders = read("src/OrdersPage.tsx"), operations = read("src/OperationsPage.tsx");
