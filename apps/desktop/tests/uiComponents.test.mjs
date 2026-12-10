@@ -1529,3 +1529,15 @@ test("WB-06D managed image wall uses saved revision, owner-scoped asset reads an
   assert.match(api,/\/signed-read/);
   assert.doesNotMatch(wall,/startCopyTask|confirmPublication|image_urls:/);
 });
+test("DS-06 published listing browser uses shared scope, search and view controls", () => {
+  const page = read("src/PublishedListingsPage.tsx");
+  const view = read("src/PublishedListingView.tsx");
+  assert.match(page, /import \{ Select \} from "\.\/ui"/);
+  assert.match(page, /<Select className="published-scope-select" aria-label="刊登店铺"/);
+  assert.match(page, /<Select className="published-scope-select" aria-label="刊登站点和物流模式"/);
+  assert.match(view, /import \{ Input \} from "\.\/ui"/);
+  assert.match(view, /import \{ SegmentedControl \} from "\.\/uiInteractions"/);
+  assert.match(view, /label="商品查看方式"/);
+  assert.match(view, /<Input type="search" aria-label="搜索当前页"/);
+  assert.doesNotMatch(view, /published-view-switch" role="group"/);
+});

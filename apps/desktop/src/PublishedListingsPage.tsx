@@ -5,6 +5,7 @@ import PublishedListingView, { type PublishedViewMode } from "./PublishedListing
 import { listingSyncAggregateProgress, listingSyncPercent, listingSyncTaskPercent, listingSyncCountLabel, listingSyncScopeCounts } from "./listingSyncProgress";
 import { usePublishedDraftGuard } from "./publishedDraftGuard";
 import { DesktopToolbarScope, toolbarStoreLabel } from "./DesktopToolbar";
+import { Select } from "./ui";
 import type { CopyTaskStore } from "./copyTaskStore";
 
 const eligibleStores = (items: StoreConnection[]) =>
@@ -89,17 +90,17 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
       <div className="published-top-filters">
         <DesktopToolbarScope visible={visible}>
         <label><span>店铺</span>
-          <select aria-label="刊登店铺" value={store.id} onChange={(event) => { if (allowDiscard()) { setStoreId(event.target.value); setScope(""); } }}>
+          <Select className="published-scope-select" aria-label="刊登店铺" value={store.id} onChange={(event) => { if (allowDiscard()) { setStoreId(event.target.value); setScope(""); } }}>
             {stores?.map((item) => <option key={item.id} value={item.id}>{toolbarStoreLabel(item)}</option>)}
-          </select>
+          </Select>
         </label>
         <label><span>站点</span>
-          <select aria-label="刊登站点和物流模式" value={scopeValue} onChange={(event) => { if (allowDiscard()) setScope(event.target.value); }} disabled={markets.length === 0}>
+          <Select className="published-scope-select" aria-label="刊登站点和物流模式" value={scopeValue} onChange={(event) => { if (allowDiscard()) setScope(event.target.value); }} disabled={markets.length === 0}>
             {markets.map((market) => {
               const value = market.site_id + ":" + market.logistic_type;
               return <option key={value} value={value}>{SITE_LABELS[market.site_id] || market.site_id} · {market.logistic_type}</option>;
             })}
-          </select>
+          </Select>
         </label>
         </DesktopToolbarScope>
         <span className="published-filter-hint">每个站点的数据独立显示</span>
