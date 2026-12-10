@@ -9,11 +9,12 @@ import (
 	"time"
 )
 
-func TestAfterSalesCursorRoundTripIncludesSite(t *testing.T) {
+func TestAfterSalesCursorRoundTripIncludesSiteAndSeller(t *testing.T) {
 	want := AfterSalesItem{
 		Kind:       "claim",
 		StoreID:    "6cbe41df-69cb-4594-9bad-a5473aa1a5fb",
 		SiteID:     "MLB",
+		SellerID:   "987654",
 		ResourceID: "123456",
 		CreatedAt:  time.Date(2026, 12, 10, 4, 25, 21, 123456789, time.UTC),
 	}
@@ -23,7 +24,7 @@ func TestAfterSalesCursorRoundTripIncludesSite(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got == nil || !got.createdAt.Equal(want.CreatedAt) || got.storeID != want.StoreID ||
-		got.siteID != want.SiteID || got.resourceID != want.ResourceID || got.kind != want.Kind {
+		got.siteID != want.SiteID || got.sellerID != want.SellerID || got.resourceID != want.ResourceID || got.kind != want.Kind {
 		t.Fatalf("cursor round trip mismatch: got=%+v want=%+v", got, want)
 	}
 }
@@ -32,11 +33,12 @@ func TestAfterSalesCursorRejectsMalformedValues(t *testing.T) {
 	validUUID := "6cbe41df-69cb-4594-9bad-a5473aa1a5fb"
 	cases := []string{
 		"!",
-		base64.RawURLEncoding.EncodeToString([]byte("not-a-time\n" + validUUID + "\nMLB\n123\nclaim")),
-		base64.RawURLEncoding.EncodeToString([]byte("2026-12-10T04:25:21Z\nnot-a-uuid\nMLB\n123\nclaim")),
-		base64.RawURLEncoding.EncodeToString([]byte("2026-12-10T04:25:21Z\n" + validUUID + "\nmlb\n123\nclaim")),
-		base64.RawURLEncoding.EncodeToString([]byte("2026-12-10T04:25:21Z\n" + validUUID + "\nMLB\n\nclaim")),
-		base64.RawURLEncoding.EncodeToString([]byte("2026-12-10T04:25:21Z\n" + validUUID + "\nMLB\n123\nunknown")),
+		base64.RawURLEncoding.EncodeToString([]byte("not-a-time\n" + validUUID + "\nMLB\n987654\n123\nclaim")),
+		base64.RawURLEncoding.EncodeToString([]byte("2026-12-10T04:25:21Z\nnot-a-uuid\nMLB\n987654\n123\nclaim")),
+		base64.RawURLEncoding.EncodeToString([]byte("2026-12-10T04:25:21Z\n" + validUUID + "\nmlb\n987654\n123\nclaim")),
+		base64.RawURLEncoding.EncodeToString([]byte("2026-12-10T04:25:21Z\n" + validUUID + "\nMLB\n987654\n\nclaim")),
+		base64.RawURLEncoding.EncodeToString([]byte("2026-12-10T04:25:21Z\n" + validUUID + "\nMLB\n987654\n123\nunknown")),
+		base64.RawURLEncoding.EncodeToString([]byte("2026-12-10T04:25:21Z\n" + validUUID + "\nMLB\n\n123\nclaim")),
 		strings.Repeat("A", 513),
 	}
 	for _, raw := range cases {
