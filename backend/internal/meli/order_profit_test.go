@@ -73,3 +73,21 @@ func TestExpectedBillingAndConfirmedOrderProfitShareExactArithmetic(t *testing.T
 		}
 	}
 }
+
+
+func TestProfitBoundaryZeroNetAndZeroFX(t *testing.T) {
+	observed := time.Date(2026, 11, 29, 1, 48, 0, 0, time.UTC)
+	fx := ProfitFXRate{CNYPerUSD: "6.6", Source: dailyFXSource, AsOf: observed}
+	zeroNet, err := EstimateProfitFromExpectedNet(
+		ConfirmedExpectedUSDNet{Amount: "0", Source: ExpectedNetSellerCenter, ObservedAt: observed},
+		fx, "0", "0")
+	if err != nil || zeroNet.NetUSD != "0.00" || zeroNet.MarginPercent != nil {
+		t.Fatalf("zero net must remain valid without a margin: %+v %v", zeroNet, err)
+	}
+	fx.CNYPerUSD = "0"
+	if _, err := EstimateProfitFromExpectedNet(
+		ConfirmedExpectedUSDNet{Amount: "7.90", Source: ExpectedNetSellerCenter, ObservedAt: observed},
+		fx, "0", "0"); err != ErrProfitInputsInvalid {
+		t.Fatalf("zero FX rate must be rejected, got %v", err)
+	}
+}
