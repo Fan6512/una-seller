@@ -14,6 +14,7 @@ type AfterSalesItem struct {
 	Kind              string     `json:"kind"`
 	StoreID           string     `json:"store_id"`
 	SiteID            string     `json:"site_id"`
+	SellerID          string     `json:"seller_id"`
 	ResourceID        string     `json:"resource_id"`
 	RelatedID         string     `json:"related_id"`
 	Status            string     `json:"status"`
@@ -44,13 +45,14 @@ type afterSalesCursor struct {
 	createdAt  time.Time
 	storeID    string
 	siteID     string
+	sellerID   string
 	resourceID string
 	kind       string
 }
 
 func encodeAfterSalesCursor(item AfterSalesItem) string {
 	raw := item.CreatedAt.UTC().Format(time.RFC3339Nano) + "\n" +
-		item.StoreID + "\n" + item.SiteID + "\n" + item.ResourceID + "\n" + item.Kind
+		item.StoreID + "\n" + item.SiteID + "\n" + item.SellerID + "\n" + item.ResourceID + "\n" + item.Kind
 	return base64.RawURLEncoding.EncodeToString([]byte(raw))
 }
 
@@ -66,15 +68,15 @@ func decodeAfterSalesCursor(raw string) (*afterSalesCursor, error) {
 		return nil, ErrInvalidAfterSalesFilter
 	}
 	parts := strings.Split(string(decoded), "\n")
-	if len(parts) != 5 || !validUUID(parts[1]) || !validAfterSalesSiteID(parts[2]) || parts[3] == "" ||
-		(parts[4] != "question" && parts[4] != "message" && parts[4] != "claim") {
+	if len(parts) != 6 || !validUUID(parts[1]) || !validAfterSalesSiteID(parts[2]) || parts[3] == "" || parts[4] == "" ||
+		(parts[5] != "question" && parts[5] != "message" && parts[5] != "claim") {
 		return nil, ErrInvalidAfterSalesFilter
 	}
 	createdAt, err := time.Parse(time.RFC3339Nano, parts[0])
 	if err != nil {
 		return nil, ErrInvalidAfterSalesFilter
 	}
-	return &afterSalesCursor{createdAt: createdAt, storeID: parts[1], siteID: parts[2], resourceID: parts[3], kind: parts[4]}, nil
+	return &afterSalesCursor{createdAt: createdAt, storeID: parts[1], siteID: parts[2], sellerID: parts[3], resourceID: parts[4], kind: parts[5]}, nil
 }
 
 func validAfterSalesSiteID(siteID string) bool {
@@ -119,17 +121,18 @@ func (s *Service) ListAfterSales(ctx context.Context, owner, storeID, siteID, ki
 		return AfterSalesPage{}, err
 	}
 	var afterAt any
-	var afterStore, afterSite, afterResource, afterKind string
+	var afterStore, afterSite, afterSeller, afterResource, afterKind string
 	if after != nil {
 		afterAt = after.createdAt
 		afterStore = after.storeID
 		afterSite = after.siteID
+		afterSeller = after.sellerID
 		afterResource = after.resourceID
 		afterKind = after.kind
 	}
 	rows, err := s.db.Query(ctx, `
 WITH events AS (
-    SELECT 'question'::text AS kind, owner_user_id, store_id::text AS store_id, site_id,
+    SELECT 'question'::text AS kind, owner_user_id, store_id::text AS store_id, site_id, seller_id,
            resource_id, COALESCE(related_id,'') AS related_id, COALESCE(status,'') AS status,
            ''::text AS stage, ''::text AS claim_type, ''::text AS reason_code, COALESCE(body,'') AS body, COALESCE(translated_body,'') AS translated_body,
            COALESCE(answer,'') AS answer, COALESCE(direction,'') AS direction,
@@ -139,7 +142,7 @@ WITH events AS (
     FROM app.meli_customer_notifications
     WHERE topic='marketplace_questions'
     UNION ALL
-    SELECT 'message'::text, owner_user_id, store_id::text, site_id,
+    SELECT 'message'::text, owner_user_id, store_id::text, site_id, seller_id,
            resource_id, COALESCE(related_id,''), COALESCE(status,''), ''::text, ''::text, ''::text,
            COALESCE(body,''), COALESCE(translated_body,''), COALESCE(answer,''),
            COALESCE(direction,''), created_at, checked_at, 'created'::text, NULL::timestamptz, ''::text,
@@ -147,7 +150,7 @@ WITH events AS (
     FROM app.meli_customer_notifications
     WHERE topic='marketplace_messages'
     UNION ALL
-    SELECT 'claim'::text, owner_user_id, store_id::text, site_id,
+    SELECT 'claim'::text, owner_user_id, store_id::text, site_id, seller_id,
            claim_id, COALESCE(related_id,''), COALESCE(status,''), COALESCE(stage,''), COALESCE(claim_type,''), COALESCE(reason_code,''),
            ''::text, ''::text, ''::text, ''::text,
            COALESCE(last_updated,checked_at), checked_at, 'updated'::text, `+claimDueSQL+`, CASE WHEN `+claimDueSQL+` IS NULL THEN '' WHEN n.due_at IS NOT NULL THEN 'resource' ELSE 'detail' END,
@@ -156,7 +159,7 @@ WITH events AS (
            claim_evidence_checked_at IS NOT NULL AND claim_evidence_checked_at=checked_at
     FROM app.meli_claim_notifications n
 )
-SELECT kind,store_id,site_id,resource_id,related_id,status,stage,claim_type,reason_code,body,translated_body,answer,direction,
+SELECT kind,store_id,site_id,seller_id,resource_id,related_id,status,stage,claim_type,reason_code,body,translated_body,answer,direction,
        created_at,checked_at,time_kind,due_at,due_kind,seller_mandatory,action_responsible,claim_evidence,evidence_current
 FROM events
 WHERE owner_user_id=$1::uuid
@@ -164,9 +167,9 @@ WHERE owner_user_id=$1::uuid
   AND ($3='' OR site_id=$3)
   AND ($4='' OR kind=$4)
   AND ($5='' OR status=$5)
-  AND ($6::timestamptz IS NULL OR (created_at,store_id,site_id,resource_id,kind) < ($6::timestamptz,$7::text,$8::text,$9::text,$10::text))
-ORDER BY created_at DESC,store_id DESC,site_id DESC,resource_id DESC,kind DESC
-LIMIT $11`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterSite, afterResource, afterKind, limit+1)
+  AND ($6::timestamptz IS NULL OR (created_at,store_id,site_id,seller_id,resource_id,kind) < ($6::timestamptz,$7::text,$8::text,$9::text,$10::text,$11::text))
+ORDER BY created_at DESC,store_id DESC,site_id DESC,seller_id DESC,resource_id DESC,kind DESC
+LIMIT $12`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterSite, afterSeller, afterResource, afterKind, limit+1)
 	if err != nil {
 		return AfterSalesPage{}, err
 	}
@@ -174,7 +177,7 @@ LIMIT $11`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterSite
 	items := make([]AfterSalesItem, 0, limit+1)
 	for rows.Next() {
 		var item AfterSalesItem
-		if err := rows.Scan(&item.Kind, &item.StoreID, &item.SiteID, &item.ResourceID, &item.RelatedID,
+		if err := rows.Scan(&item.Kind, &item.StoreID, &item.SiteID, &item.SellerID, &item.ResourceID, &item.RelatedID,
 			&item.Status, &item.Stage, &item.ClaimType, &item.ReasonCode, &item.Body, &item.TranslatedBody, &item.Answer, &item.Direction,
 			&item.CreatedAt, &item.CheckedAt, &item.TimeKind, &item.DueAt, &item.DueKind, &item.SellerMandatory, &item.ActionResponsible,
 			&item.ClaimEvidence, &item.EvidenceCurrent); err != nil {
