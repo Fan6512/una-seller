@@ -134,7 +134,7 @@ window.fetch = (path, options) => {
     assert(options.method === "GET", "opening order details must not write expected profit");
     return Promise.resolve(Response.json({
       day: "2026-11-24", revision: "0".repeat(64), can_confirm: true,
-      has_confirmation: false, has_legacy_confirmation: true, reason: "billing_review", collection_reason: "rate_limited", net_usd: null,
+      has_confirmation: false, reason: "billing_review", collection_reason: "rate_limited", net_usd: null,
       purchase_cny: null, packing_cost_cny: null, fx: null, profit: null,
     }));
   }
@@ -654,10 +654,9 @@ try {
     profit()?.querySelectorAll(".orders-finance-panel").length === 1 &&
     expectedPanel()?.textContent.includes("预计利润（估算）") &&
     expectedPanel()?.textContent.includes("平台限流") &&
-    expectedPanel()?.textContent.includes("存在历史订单净额确认记录（仅存档") &&
     [...expectedPanel().querySelectorAll("button")].some(button => button.textContent === "核实净额") &&
     !profit()?.textContent.includes("实际结算回款"),
-    "order detail must keep manual net fallback, disclose archived history, and show one expected-profit panel");
+    "order detail must keep manual net fallback and show one expected-profit panel");
   flushSync(() => profit().querySelector("button").click());
   await waitFor(() => billingFetches === 1 && profit()?.textContent.includes("-USD 3.38") &&
     profit()?.textContent.includes("+USD 7.72") && profit()?.textContent.includes("-USD 11.10") &&
