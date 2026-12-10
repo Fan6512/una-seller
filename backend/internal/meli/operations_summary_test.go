@@ -169,10 +169,22 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 	}
 	claimPage, err := svc.ListAfterSales(ctx, ownerA, storeA, "MLB", "claim", "", 50, "")
 	if err != nil || len(claimPage.Items) != 2 ||
-		claimPage.Items[0].ResourceID != "2" || claimPage.Items[0].DueAt != nil ||
+		claimPage.Items[0].ResourceID != "2" || claimPage.Items[0].DueAt != nil || claimPage.Items[0].DueKind != "" ||
 		claimPage.Items[1].ResourceID != "1" || !claimPage.Items[1].EvidenceCurrent ||
-		claimPage.Items[1].ClaimEvidence != "verified" || claimPage.Items[1].DueAt == nil {
+		claimPage.Items[1].ClaimEvidence != "verified" || claimPage.Items[1].DueAt == nil || claimPage.Items[1].DueKind != "detail" {
 		t.Fatalf("detail-only deadline or closed-claim exclusion: %+v %v", claimPage, err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_claim_notifications SET
+		due_at=now()+interval '1 day',detail_due_at=NULL,claim_evidence='incomplete',
+		claim_evidence_checked_at=checked_at,action_responsible='seller'
+		WHERE store_id=$1 AND claim_id='1'`, storeA); err != nil {
+		t.Fatal(err)
+	}
+	resourceDeadlinePage, err := svc.ListAfterSales(ctx, ownerA, storeA, "MLB", "claim", "", 50, "")
+	if err != nil || len(resourceDeadlinePage.Items) != 2 ||
+		resourceDeadlinePage.Items[1].ResourceID != "1" || resourceDeadlinePage.Items[1].DueAt == nil ||
+		resourceDeadlinePage.Items[1].DueKind != "resource" || resourceDeadlinePage.Items[1].ClaimEvidence != "incomplete" {
+		t.Fatalf("resource deadline was not preserved with incomplete detail evidence: %+v %v", resourceDeadlinePage, err)
 	}
 	if _, err := db.Exec(ctx, `UPDATE app.meli_claim_notifications SET action_responsible='',
 		detail_due_at=NULL,claim_evidence='unknown',claim_evidence_checked_at=NULL,due_at=NULL
