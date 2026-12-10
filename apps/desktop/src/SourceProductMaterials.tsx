@@ -2,16 +2,17 @@ import { useId } from "react";
 import { Button } from "./ui";
 import { useOperationFeedback } from "./operationFeedbackContext";
 
-// Original source title/description stay available for reference, but the
-// editable title and imported bullet points already live in the work draft.
-export default function SourceProductMaterials({title,description}:{
-  title:string;description:string|null;
+// Keep the original source snapshot read-only and collapsed by default.
+// The editable working draft is a separate copy and never writes back here.
+export default function SourceProductMaterials({title,description,points}:{
+  title:string;description:string|null;points:readonly string[];
 }) {
   const scope=useId();
   const feedback=useOperationFeedback();
   const hasTitle=!!title.trim();
   const hasDescription=!!description?.trim();
-  if(!hasTitle&&!hasDescription)return null;
+  const hasPoints=points.some(text=>text.trim());
+  if(!hasTitle&&!hasDescription&&!hasPoints)return null;
   const copy=async(text:string,label:string)=>{
     const finish=feedback.notify({scope,key:"source-material-copy"});
     try {
@@ -34,6 +35,12 @@ export default function SourceProductMaterials({title,description}:{
         <Button variant="ghost" size="compact" aria-label="复制原始来源描述" onClick={()=>void copy(description!,"原始来源描述")}>复制</Button>
       </div>
       <p className="source-material-text">{description}</p>
+    </section>}
+    {hasPoints&&<section className="source-material-section">
+      <div className="source-material-heading"><h3>原始亚马逊要点</h3>
+        <Button variant="ghost" size="compact" aria-label="复制原始来源要点" onClick={()=>void copy(points.join("\n"),"原始来源要点")}>复制</Button>
+      </div>
+      <ol className="source-material-points">{points.map((text,index)=><li key={index}>{text}</li>)}</ol>
     </section>}
   </details>;
 }
