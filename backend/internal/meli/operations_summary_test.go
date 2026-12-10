@@ -39,9 +39,9 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 	mapping := `[{"user_id":"111","site_id":"MLB","logistic_type":"remote"}]`
 	for _, row := range [][4]string{{storeA, ownerA, "900", "connected"}, {storeB, ownerB, "901", "connected"}} {
 		if _, err := db.Exec(ctx, `INSERT INTO app.meli_store_connections
-			(id,owner_user_id,seller_id,nickname,marketplaces,marketplaces_status,status,
+			(id,owner_user_id,seller_id,nickname,display_name,marketplaces,marketplaces_status,status,
 			 access_token_ciphertext,refresh_token_ciphertext,access_token_expires_at)
-			VALUES($1,$2,$3,$4,$5::jsonb,'verified',$6,decode('aa','hex'),decode('aa','hex'),now()+interval '1 hour')`,
+			VALUES($1,$2,$3,$4,CASE WHEN $3='900' THEN '运营测试店' ELSE NULL END,$5::jsonb,'verified',$6,decode('aa','hex'),decode('aa','hex'),now()+interval '1 hour')`,
 			row[0], row[1], row[2], "store-"+row[2], mapping, row[3]); err != nil {
 			t.Fatal(err)
 		}
@@ -93,7 +93,7 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 		t.Fatalf("stores=%d", len(got.Stores))
 	}
 	s := got.Stores[0]
-	if !s.Connected || s.PaidOrders != 1 || s.CachedUnanswered == nil || *s.CachedUnanswered != 1 ||
+	if s.Nickname != "运营测试店" || !s.Connected || s.PaidOrders != 1 || s.CachedUnanswered == nil || *s.CachedUnanswered != 1 ||
 		s.PendingMessages == nil || *s.PendingMessages != 0 || s.OpenClaims == nil || *s.OpenClaims != 1 ||
 		s.PausedItems == nil || *s.PausedItems != 1 || s.PendingJobs != 2 || s.DeadJobs != 1 {
 		t.Fatalf("summary mismatch: %+v", s)
