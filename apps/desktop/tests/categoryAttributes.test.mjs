@@ -28,7 +28,7 @@ import { initialListingFields, validateListingFields } from "/src/listingFields.
 import { setSiteTitleMode } from "/src/titleModePreference.ts";
 import OwnProductsPage from "/src/OwnProductsPage.tsx";
 import { getAssetSignedRead } from "/src/ownProducts.ts";
-import SourceProductMaterials from "/src/SourceProductMaterials.tsx";
+import SourceProductMaterials, { SourceProductHeading } from "/src/SourceProductMaterials.tsx";
 import ListingGalleryWall from "/src/ListingGalleryWall.tsx";
 import "/src/styles.css";
 import "/src/workbench.css";
@@ -1010,29 +1010,44 @@ try {
   assert(imageReads>=4&&imageWrites.length===4,"managed write/read sequence was not exercised");
   window.fetch=beforeManagedFetch;
 
-  // Production read-only source component: no truncation, no five-point cap,
-  // independent copies, missing content hides the entire disclosure.
-  const raw="Original description\n"+"Long source text ".repeat(1600);
-  const points=["One","Two","Three","Four","Five","Six"];
-  const showSource=(description,points)=>flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
-    React.createElement(SourceProductMaterials,{description,points}))));
-  showSource(raw,points);
+  // All original source fields remain read-only in one collapsed disclosure.
+  // The working draft is editable separately and does not replace the source snapshot.
+  const rawTitle="Original source title";
+  const rawDescription="Original description\n"+"Long source text ".repeat(1600);
+  const rawPoints=["Source point one","Source point two","Source point three","Four","Five","Six"];
+  const showSource=(title,description,points=[],converted=false)=>flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+    React.createElement("div",null,React.createElement(SourceProductHeading,{title,converted}),
+      React.createElement(SourceProductMaterials,{title,description,points,showTitle:!converted})))));
+  showSource(rawTitle,rawDescription,rawPoints);
   const materials=document.querySelector(".source-product-materials");
-  assert(materials&&!materials.open&&materials.querySelector(".source-material-text").textContent===raw&&
-    materials.querySelectorAll("li").length===6,"source material truncated or not collapsed");
+  const sourceTexts=[...materials.querySelectorAll(".source-material-text")].map(node=>node.textContent);
+  assert(materials&&!materials.open&&sourceTexts[0]===rawTitle&&sourceTexts[1]===rawDescription&&
+    [...materials.querySelectorAll(".source-material-points li")].map(node=>node.textContent).join("|")===rawPoints.join("|"),
+    "source material was truncated, lost or not collapsed");
   flushSync(()=>materials.querySelector("summary").click());
   assert(materials.open,"source material disclosure cannot open");
   const copiedBefore=copied.length;
-  flushSync(()=>materials.querySelector('[aria-label="复制来源商品描述"]').click());
+  flushSync(()=>materials.querySelector('[aria-label="复制原始来源标题"]').click());
   await Promise.resolve();
-  flushSync(()=>materials.querySelector('[aria-label="复制来源商品卖点"]').click());
+  flushSync(()=>materials.querySelector('[aria-label="复制原始来源描述"]').click());
   await Promise.resolve();
-  assert(copied.length===copiedBefore+2&&copied[copiedBefore]===raw&&copied[copiedBefore+1]===points.join("\n"),
-    "source copying changed original content");
-  showSource(null,[""]);
+  flushSync(()=>materials.querySelector('[aria-label="复制原始来源要点"]').click());
+  await Promise.resolve();
+  assert(copied.length===copiedBefore+3&&copied[copiedBefore]===rawTitle&&copied[copiedBefore+1]===rawDescription&&
+    copied[copiedBefore+2]===rawPoints.join("\n"),"source copying changed original content");
+  showSource("",null,[]);
   assert(!document.querySelector(".source-product-materials"),"empty source disclosure remained");
-  showSource(null,["Only point"]);
-  assert(document.querySelector(".source-product-materials")&&!document.querySelector(".source-material-text"),"points-only source omitted");
+  showSource("Only title",null,[]);
+  assert(document.querySelector(".source-product-materials")&&document.querySelector(".source-material-text").textContent==="Only title",
+    "title-only source omitted");
+  showSource("",null,["Only point"]);
+  assert(document.querySelector(".source-material-points li")?.textContent==="Only point","points-only source omitted");
+  showSource(rawTitle,rawDescription,rawPoints,false);
+  assert(document.querySelector("h2.una-visually-hidden")?.textContent===rawTitle,"accessible source heading missing");
+  showSource(rawTitle,rawDescription,rawPoints,true);
+  assert(document.querySelector("h2:not(.una-visually-hidden)")?.textContent===rawTitle && !document.querySelector('[aria-label="复制原始来源标题"]') && document.querySelector(".source-material-text")?.textContent===rawDescription,"converted item duplicated its title or lost description");
+  showSource(rawTitle,null,[],true);
+  assert(!document.querySelector(".source-product-materials"),"converted title-only source repeated in disclosure");
   // Real wall DOM and pointer lifecycle. Synthetic pointer capture is
   // explicitly shimmed here; actual geometry and React handlers are used.
   let wallImages,wallWrites=0,wallDisabled=false,setWallDisabled,setWallImages;

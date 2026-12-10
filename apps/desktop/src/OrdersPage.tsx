@@ -13,15 +13,11 @@ import OrderProfitCard from "./OrderProfitCard";
 import TranslatedOrderTitle, { useOrderTitleTranslations } from "./TranslatedOrderTitle";
 import { useOperationFeedback } from "./operationFeedbackContext";
 import { DesktopToolbarScope, toolbarStoreLabel } from "./DesktopToolbar";
+import { Button, Select } from "./ui";
+import { SITE_NAMES, logisticLabel, marketplaceScopeLabel } from "./marketplaceLabels";
 import "./orders.css";
 
 const PAGE_SIZE = 20;
-const SITE_NAMES: Record<string, string> = {
-  MLB: "巴西", MLM: "墨西哥", MLA: "阿根廷", MLC: "智利", MCO: "哥伦比亚",
-};
-function logisticLabel(value?: string) {
-  return value === "remote" ? "自发货" : value === "fulfillment" ? "海外仓" : value || "—";
-}
 const FILTERS = [
   { value: "", label: "全部订单" },
   { value: "business_unpurchased", label: "未采购" },
@@ -139,10 +135,11 @@ function ProductThumbnail({ src, title, size = "list" }: {
   </span>;
 }
 
-export default function OrdersPage({ beginSync, installingUpdate, visible = true }: {
+export default function OrdersPage({ beginSync, installingUpdate, visible = true, onOpenStoreSettings }: {
   beginSync: BeginSync;
   installingUpdate: boolean;
   visible?: boolean;
+  onOpenStoreSettings: () => void;
 }) {
   const [stores, setStores] = useState<StoreConnection[]>(() => cachedStores() ?? []);
   const [storeError, setStoreError] = useState("");
@@ -197,18 +194,18 @@ export default function OrdersPage({ beginSync, installingUpdate, visible = true
   return <>
     <DesktopToolbarScope visible={visible} inlineClassName="orders-filters orders-scope-inline">
       <label><span>店铺</span>
-        <select aria-label="订单店铺" value={storeFilter} onChange={(event) => { const id = event.target.value; setStoreChoice(id); setScopeChoice(id === "all" ? "all" : ""); }}>
+        <Select size="compact" aria-label="订单店铺" value={storeFilter} onChange={(event) => { const id = event.target.value; setStoreChoice(id); setScopeChoice(id === "all" ? "all" : ""); }}>
           {availableStores.length > 1 && <option value="all">所有店铺</option>}
           {availableStores.map((item) => <option key={item.id} value={item.id}>{toolbarStoreLabel(item)}</option>)}
-        </select>
+        </Select>
       </label>
       <label><span>站点 / 物流模式</span>
-        <select aria-label="站点和物流模式" value={scopeKey} onChange={(event) => setScopeChoice(event.target.value)}>
+        <Select size="compact" aria-label="站点和物流模式" value={scopeKey} onChange={(event) => setScopeChoice(event.target.value)}>
           {marketplaces.length > 0 && <option value="all">所有站点</option>}
           {marketplaces.map((market) => <option key={market.site_id + market.logistic_type} value={market.site_id + "|" + market.logistic_type}>
-            {(SITE_NAMES[market.site_id] ?? market.site_id) + " · " + logisticLabel(market.logistic_type)}
+            {marketplaceScopeLabel(market.site_id, market.logistic_type)}
           </option>)}
-        </select>
+        </Select>
       </label>
     </DesktopToolbarScope>
     <ScopedOrders key={JSON.stringify([scope, selectedMarket?.user_id, scopeKey, allStores])}
@@ -221,13 +218,13 @@ export default function OrdersPage({ beginSync, installingUpdate, visible = true
     marketplaces={marketplaces}
     selectScope={setScopeChoice}
     beginSync={beginSync} installingUpdate={installingUpdate} visible={visible}
-    reloadStores={reloadStores} />
+    reloadStores={reloadStores} onOpenStoreSettings={onOpenStoreSettings} />
   </>;
 }
 
 function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter, setStatusFilter,
   searchText, setSearchText, activeQuery, setActiveQuery, storeFilter, siteFilter, logisticFilter, marketplaces,
-  selectScope, beginSync, installingUpdate, visible, reloadStores }: {
+  selectScope, beginSync, installingUpdate, visible, reloadStores, onOpenStoreSettings }: {
   scope: OrderScope | null;
   scopeKey: string;
   store: StoreConnection | undefined;
@@ -248,6 +245,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   installingUpdate: boolean;
   visible: boolean;
   reloadStores: () => Promise<void>;
+  onOpenStoreSettings: () => void;
 }) {
   const feedback = useOperationFeedback();
   const feedbackScope = JSON.stringify([scope, storeFilter, siteFilter, logisticFilter]);
@@ -1001,8 +999,8 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
     reauth_required: "需要重新授权", refresh_unknown: "续签状态待确认", disconnected: "已断开",
   };
   const disabledReason = !scope ? "请先选择已验证的店铺、站点和物流类型"
-    : store?.status === "reauth_required" ? "店铺需要重新授权，请到店铺管理处理"
-      : store?.status === "refresh_unknown" ? "令牌续签状态未知，请到店铺管理核实"
+    : store?.status === "reauth_required" ? "店铺需要重新授权"
+      : store?.status === "refresh_unknown" ? "令牌续签状态未知，请核实连接"
         : installingUpdate ? "正在安装应用更新" : "当前店铺暂不可同步，请检查连接状态";
 
   return (
@@ -1029,9 +1027,12 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
         {" · "}{marketplaces.length ? "已核实站点 / 物流组合 " + marketplaces.length + " 个" : "无可选站点"}
       </p>
       {store?.status === "token_expired" && <p className="orders-filter-note" role="status">
-        美客多访问令牌已到期。点击「同步订单」后服务端将尝试续签；若失败，请到「店铺管理」验证连接。
+        美客多访问令牌已到期。点击「同步订单」后服务端将尝试续签；若失败，请验证连接。{" "}
+        <Button variant="ghost" size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button>
       </p>}
-      {scope && !canSync && !installingUpdate && <p className="orders-filter-note" role="status">{disabledReason}</p>}
+      {scope && !canSync && !installingUpdate && <p className="orders-filter-note" role="status">{disabledReason}{" "}
+        <Button variant="ghost" size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button>
+      </p>}
       <div className="orders-filters">
         <label className="orders-filter-search">搜索订单或商品标题
           <span className="orders-search-inner">
@@ -1048,7 +1049,8 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
       {storeError && <p className="orders-alert" role="alert">{storeError}</p>}
       {!stores.length && <div className="orders-empty">
         <strong>还没有可查看订单的店铺</strong>
-        <p>请先在“店铺管理”完成美客多 OAuth 授权并验证站点映射。</p>
+        <p>请先完成美客多 OAuth 授权并验证站点映射。</p>
+        <Button size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button>
       </div>}
 
       {stores.length > 0 && <>

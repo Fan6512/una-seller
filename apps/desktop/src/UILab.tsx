@@ -202,7 +202,7 @@ export function ShellExamples() {
           onNavigate={id => { setSection(id); setPage("business"); }}
           onAccount={() => setPage("account")} onSettings={() => setPage("settings")}/>
         <div className="desktop-content">
-          <DesktopToolbar pageLabel={label ?? "UNA Seller"} onManageStores={() => setPage("settings")}
+          <DesktopToolbar pageLabel={label ?? "UNA Seller"}
             task={fixtureTask ? <span className="una-lab-task-fixture" title="虚构长任务名称，仅布局测试">虚构长任务名称 · 仅布局测试</span> : undefined}>
             {page === "business" && section !== "collections" && section !== "afterSales" && <DesktopToolbarScope>
               <label><span>店铺</span><select aria-label="模拟店铺" value={fixtureStore} onChange={e => { setFixtureStore(e.target.value); setFixtureSite("MX"); }}>
