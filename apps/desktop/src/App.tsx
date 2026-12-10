@@ -141,7 +141,6 @@ function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyC
         <ProductGallery key={product.id + ":" + product.last_collected_at} images={distinctGalleryImages(product.images)} title={product.title} />
         <div className="product-summary">
           <p className="source-name">{siteName(product.source_platform, product.source_site)}</p>
-          <h2>{product.title}</h2>
           <div className="product-price">{formatMoney(product.price, product.currency)}</div>
           {product.category && <p className="date-note">采集来源分类：{product.category}（仅供参考，非美客多正式类目）</p>}
           <div className="product-status"><CapturePill status={product.collection_status} /></div>
@@ -149,7 +148,7 @@ function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyC
         </div>
       </div>
 
-      <SourceProductMaterials key={product.id} description={product.description} points={product.bullet_points}/>
+      <SourceProductMaterials key={product.id} title={product.title} description={product.description}/>
 
       {product.own_product_id
         ? <p className="converted-draft-hint" role="status">此商品已移入产品箱，原工作稿停止编辑。请切换到「产品箱」继续修改商品。</p>
