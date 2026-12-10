@@ -2,7 +2,7 @@
 
 > 项目：Una Seller — Mercado Libre AI ERP  
 > 版本：v0.4（2026-11-15，采集箱/产品库/产品列表与轻量插件化规划）  
-> 状态：需求基线，待实施  
+> 状态：历史 M0-03 需求基线（不代表当前交付状态）；组织边界以 [模块架构 V2](MODULE-ARCHITECTURE-V2.md) 为准。  
 > 客户端：Windows + macOS 双平台桌面应用  
 > 关联规范：[Foundation](FOUNDATION.md)、[Delivery](DELIVERY.md)、[Domain and Execution](DOMAIN_AND_EXECUTION.md)、[Cross Platform](CROSS_PLATFORM.md)、[Browser Collection Plugin](../product/BROWSER-COLLECTION-PLUGIN-MVP.md)
 
@@ -36,10 +36,10 @@ Amazon 只作为商品研究和采集来源，**首期采集仅适配 Amazon.com
 | 浏览器插件 | Chrome / Edge Manifest V3；Amazon.com 美国站优先，Mercado Libre MLM/MLB/MLA；独立适配器 |
 | 开发部署 | 先本地开发测试，后续部署云服务器 |
 | 用户体系 | 首期单用户；未来按真实团队需求扩展 |
-| 功能组织 | 一个 Core 主题/主程序 + 构建时集成的内置业务插件；单后端与单数据库 |
+| 功能组织 | 历史规划：一个主程序 + 构建时集成能力；现行以模块架构 V2 的 ERP 核心集成、独立扩展和共享基础设施为准，保持单后端与单数据库 |
 | 商业化 | 当前不做支付、订阅、计费或第三方 SaaS |
 
-本任务书遵循仓库现行 Foundation v2.1、Delivery v2.1 和 ADR-0004。不得用 Wails、Electron、NestJS 或 Ant Design 替换已经确定的 Tauri 2 + React 路线；如未来要更换技术栈，必须先提供实测依据并单独修订 ADR。
+本任务书记录当时 MVP 需求；后续开发遵循仓库现行 [Foundation](FOUNDATION.md)、[Delivery](DELIVERY.md)、模块架构 V2 和 ADR-0004，功能状态以台账为准。不得用 Wails、Electron、NestJS 或 Ant Design 替换已经确定的 Tauri 2 + React 路线；如未来要更换技术栈，必须先提供实测依据并单独修订 ADR。
 
 当前 M0-03 明确复用现有 Go 服务作为**唯一业务后端**。这是基于已有工程与最小开发成本的取舍，**不是声称 Go/Fastify 已做完性能对比**；出现可证实的阻塞后再评估更换（见 ADR-0001 更新）。
 
