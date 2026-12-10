@@ -14,15 +14,14 @@
 
 ## 现行架构规范
 
-- **[模块架构 V2：核心 ERP、独立扩展与共享基础设施](architecture/MODULE-ARCHITECTURE-V2.md)**：现行组织边界及渐进优化约束，不作为实现状态证明。
-
-1. [Foundation：产品与技术原则](architecture/FOUNDATION.md)
-2. [Delivery：分阶段开发路线](architecture/DELIVERY.md)
-3. [Domain：数据模型与写入契约](architecture/DOMAIN_AND_EXECUTION.md)
-4. [后端设计（Go 单体）](architecture/BACKEND-DESIGN.md)
-5. [CI 与运行环境](architecture/CI_AND_RUNTIME.md)
-6. [Windows/macOS 双平台规范](architecture/CROSS_PLATFORM.md)
-7. [架构决策记录（ADR）](decisions/README.md)
+1. **[模块架构 V2：核心 ERP、独立扩展与共享基础设施](architecture/MODULE-ARCHITECTURE-V2.md)**：组织边界总纲，优先于旧组织描述，不作为实现状态证明。
+2. [Foundation：产品与技术原则](architecture/FOUNDATION.md)
+3. [Delivery：分阶段开发路线](architecture/DELIVERY.md)
+4. [Domain：数据模型与写入契约](architecture/DOMAIN_AND_EXECUTION.md)
+5. [后端设计（Go 单体）](architecture/BACKEND-DESIGN.md)
+6. [CI 与运行环境](architecture/CI_AND_RUNTIME.md)
+7. [Windows/macOS 双平台规范](architecture/CROSS_PLATFORM.md)
+8. [架构决策记录（ADR）](decisions/README.md)
 
 ## 重点业务与验收资料
 
