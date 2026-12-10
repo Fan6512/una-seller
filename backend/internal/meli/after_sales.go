@@ -11,27 +11,27 @@ import (
 var ErrInvalidAfterSalesFilter = errors.New("invalid after-sales filter")
 
 type AfterSalesItem struct {
-	Kind             string     `json:"kind"`
-	StoreID          string     `json:"store_id"`
-	SiteID           string     `json:"site_id"`
-	ResourceID       string     `json:"resource_id"`
-	RelatedID        string     `json:"related_id"`
-	Status           string     `json:"status"`
-	Stage            string     `json:"stage"`
-	ClaimType        string     `json:"claim_type"`
-	ReasonCode       string     `json:"reason_code"`
-	Body             string     `json:"body"`
-	TranslatedBody   string     `json:"translated_body"`
-	Answer           string     `json:"answer"`
-	Direction        string     `json:"direction"`
-	CreatedAt        time.Time  `json:"created_at"`
-	CheckedAt        time.Time  `json:"checked_at"`
-	TimeKind         string     `json:"time_kind"`
-	DueAt            *time.Time `json:"due_at,omitempty"`
-	SellerMandatory  bool       `json:"seller_mandatory"`
-	ActionResponsible string    `json:"action_responsible"`
-	ClaimEvidence    string     `json:"claim_evidence"`
-	EvidenceCurrent  bool       `json:"evidence_current"`
+	Kind              string     `json:"kind"`
+	StoreID           string     `json:"store_id"`
+	SiteID            string     `json:"site_id"`
+	ResourceID        string     `json:"resource_id"`
+	RelatedID         string     `json:"related_id"`
+	Status            string     `json:"status"`
+	Stage             string     `json:"stage"`
+	ClaimType         string     `json:"claim_type"`
+	ReasonCode        string     `json:"reason_code"`
+	Body              string     `json:"body"`
+	TranslatedBody    string     `json:"translated_body"`
+	Answer            string     `json:"answer"`
+	Direction         string     `json:"direction"`
+	CreatedAt         time.Time  `json:"created_at"`
+	CheckedAt         time.Time  `json:"checked_at"`
+	TimeKind          string     `json:"time_kind"`
+	DueAt             *time.Time `json:"due_at,omitempty"`
+	SellerMandatory   bool       `json:"seller_mandatory"`
+	ActionResponsible string     `json:"action_responsible"`
+	ClaimEvidence     string     `json:"claim_evidence"`
+	EvidenceCurrent   bool       `json:"evidence_current"`
 }
 
 type AfterSalesPage struct {
