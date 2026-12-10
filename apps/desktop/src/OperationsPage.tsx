@@ -4,6 +4,8 @@ import "./operations.css";
 import { DesktopToolbarScope } from "./DesktopToolbar";
 import { messageCardDisplay, type MessageMetric } from "./operationsMessageDisplay";
 import { operationsFinancialCards } from "./operationsFinancialDisplay";
+import { Select } from "./ui";
+import { SITE_NAMES } from "./marketplaceLabels";
 
 type StoreSummary = {
   store_id: string; nickname: string; connected: boolean; sites: string[];
@@ -15,7 +17,6 @@ type Sales = { day: string; amount_usd: string | null; paid_orders: number; incl
 type MessageCounts = { scope_count: number; questions: MessageMetric; messages: MessageMetric; claims: MessageMetric };
 type Summary = { messages?: MessageCounts; sales?: Sales; stores: StoreSummary[]; checked_at: string; truncated: boolean; cache_only: boolean; activity: WorkRow[]; todos: WorkRow[] };
 type Target = "orders" | "published";
-const SITE_NAMES: Record<string, string> = { MLB: "巴西", MLM: "墨西哥", MLA: "阿根廷", MLC: "智利", MCO: "哥伦比亚" };
 const messageCards = [
   ["questions", "待回答问答", "已同步的未回答问答"],
   ["messages", "待回复会话", "已同步的待回复会话，按会话去重"],
@@ -148,8 +149,8 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
     <div className="operations-filter-row">
       <div className="operations-filters">
         <DesktopToolbarScope>
-        <label><span>店铺</span> <select aria-label="运营店铺" value={scope} onChange={e => { setScope(e.target.value); setSite(""); }}><option value="">全部店铺</option>{stores.map(s => <option key={s.store_id} value={s.store_id}>{s.nickname || "店铺"}</option>)}</select></label>
-        <label><span>站点</span> <select aria-label="运营站点" value={site} onChange={e => setSite(e.target.value)}><option value="">全部站点</option>{sites.map(s => <option key={s} value={s}>{SITE_NAMES[s] ?? s}</option>)}</select></label>
+        <label><span>店铺</span> <Select size="compact" aria-label="运营店铺" value={scope} onChange={e => { setScope(e.target.value); setSite(""); }}><option value="">全部店铺</option>{stores.map(s => <option key={s.store_id} value={s.store_id}>{s.nickname || "店铺"}</option>)}</Select></label>
+        <label><span>站点</span> <Select size="compact" aria-label="运营站点" value={site} onChange={e => setSite(e.target.value)}><option value="">全部站点</option>{sites.map(s => <option key={s} value={s}>{SITE_NAMES[s] ?? s}</option>)}</Select></label>
         </DesktopToolbarScope>
       </div>
     </div>
