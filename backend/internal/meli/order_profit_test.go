@@ -74,7 +74,6 @@ func TestExpectedBillingAndConfirmedOrderProfitShareExactArithmetic(t *testing.T
 	}
 }
 
-
 func TestProfitBoundaryZeroNetAndZeroFX(t *testing.T) {
 	observed := time.Date(2026, 11, 29, 1, 48, 0, 0, time.UTC)
 	fx := ProfitFXRate{CNYPerUSD: "6.6", Source: dailyFXSource, AsOf: observed}
