@@ -1237,7 +1237,32 @@ func TestWB06D34BSingleChildCommitAndProductDeleteAt100Groups(t *testing.T) {
 		t.Fatal(err)
 	}
 	wb06D34BRecordBudget(t, "single child final commit in 100 groups", start, beforeCommit, 500*time.Millisecond)
-	if _, err := f.db.Exec(ctx, `DELETE FROM app.own_products WHERE id=$1::uuid`, product); err != nil {
+	// Product-first delete must not acquire a reverse Batch lock through
+	// the completed task's FK SET NULL or deferred matrix checks.
+	holder, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	var id string
+	if err := holder.QueryRow(ctx, `SELECT id::text FROM app.meli_copy_batches WHERE id=$1::uuid FOR UPDATE`, f.batch).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	deleter, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deleter.Rollback(ctx)
+	if _, err := deleter.Exec(ctx, `SET LOCAL lock_timeout='200ms'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deleter.Exec(ctx, `DELETE FROM app.own_products WHERE id=$1::uuid`, product); err != nil {
+		t.Fatal(err)
+	}
+	if err := deleter.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var state string
@@ -1542,4 +1567,107 @@ func TestWB06D34BCanonicalProofTransferAndBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+func TestWB06D34BUnknownMerchantWildcardPreventsSealing(t *testing.T) {
+	f, ctx := newWB06D34BFixtureCount(t, 3)
+	tx, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batch_selections SET merchant_id=$3,state='rejected'
+ WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND ordinal<=2`, f.owner, f.batch, f.merchant); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches SET sealed_merchant_partitions=$2::jsonb
+ WHERE id=$1::uuid`, f.batch, wb06PartitionJSON(t, f.merchant, "active", "")); err != nil {
+		t.Fatal(err)
+	}
+	err = tx.Commit(ctx)
+	requireWB06SQLState(t, err, "23514")
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.ConstraintName != "meli_copy_batch_no_unresolved_global_wildcard" {
+		t.Fatalf("expected wildcard barrier, got %v", err)
+	}
+}
+
+func TestWB06D34BConcurrentChildDeleteAndLifecycle(t *testing.T) {
+	f, ctx := newWB06D34BFixture(t)
+	groupID, childID := f.releaseGroup(t, ctx)
+	writer, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback(ctx)
+	var id string
+	for _, q := range []struct {
+		sql string
+		id  string
+	}{
+		{`SELECT id::text FROM app.meli_copy_batches WHERE id=$1::uuid FOR UPDATE`, f.batch},
+		{`SELECT id::text FROM app.meli_copy_batch_groups WHERE id=$1::uuid FOR UPDATE`, groupID},
+		{`SELECT id::text FROM app.meli_copy_tasks WHERE id=$1::uuid FOR UPDATE`, childID},
+	} {
+		if err := writer.QueryRow(ctx, q.sql, q.id).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waiter, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer waiter.Rollback(ctx)
+	if _, err := waiter.Exec(ctx, `SET LOCAL lock_timeout='100ms'`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = waiter.Exec(ctx, `DELETE FROM app.meli_copy_tasks WHERE id=$1::uuid`, childID)
+	requireWB06SQLState(t, err, "55P03")
+	if err := waiter.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.blockReleasedGroup(t, ctx, groupID, childID)
+	_, err = f.db.Exec(ctx, `DELETE FROM app.meli_copy_tasks WHERE id=$1::uuid`, childID)
+	requireWB06SQLState(t, err, "23514")
+	var state string
+	if err := f.db.QueryRow(ctx, `SELECT state FROM app.meli_copy_tasks WHERE id=$1::uuid`, childID).Scan(&state); err != nil || state != "needs_review" {
+		t.Fatalf("child lifecycle was lost: state=%s err=%v", state, err)
+	}
+}
+
+func TestWB06D34BConcurrentSelectionAppendRejected(t *testing.T) {
+	f, ctx := newWB06D34BFixture(t)
+	holder, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	var id string
+	if err := holder.QueryRow(ctx, `SELECT id::text FROM app.meli_copy_batches WHERE id=$1::uuid FOR UPDATE`, f.batch).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	waiter, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer waiter.Rollback(ctx)
+	if _, err := waiter.Exec(ctx, `SET LOCAL lock_timeout='100ms'`); err != nil {
+		t.Fatal(err)
+	}
+	const appendSQL = `INSERT INTO app.meli_copy_batch_selections
+ (owner_user_id,batch_id,ordinal,store_id,site_id,logistic_type,item_id)
+ VALUES($1::uuid,$2::uuid,3,$3::uuid,'MLB','remote','MLB900003')`
+	_, err = waiter.Exec(ctx, appendSQL, f.owner, f.batch, f.store)
+	requireWB06SQLState(t, err, "55P03")
+	if err := waiter.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.db.Exec(ctx, appendSQL, f.owner, f.batch, f.store)
+	requireWB06SQLState(t, err, "23514")
 }
