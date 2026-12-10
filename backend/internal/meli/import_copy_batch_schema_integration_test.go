@@ -204,6 +204,14 @@ func (f *wb06D34BFixture) blockReleasedGroup(t *testing.T, ctx context.Context, 
 	}
 	defer tx.Rollback(ctx)
 
+	f.settleBlockedGroup(t, ctx, tx, groupID, childID)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *wb06D34BFixture) settleBlockedGroup(t *testing.T, ctx context.Context, tx pgx.Tx, groupID, childID string) {
+	t.Helper()
 	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches
  SET sealed_merchant_partitions=$3::jsonb,updated_at=clock_timestamp()
  WHERE owner_user_id=$1::uuid AND id=$2::uuid`, f.owner, f.batch, wb06PartitionJSON(t, f.merchant, "blocked", "identity_conflict")); err != nil {
@@ -229,9 +237,6 @@ func (f *wb06D34BFixture) blockReleasedGroup(t *testing.T, ctx context.Context, 
 	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches
  SET state='needs_review',finished_at=clock_timestamp(),updated_at=clock_timestamp()
  WHERE id=$1::uuid`, f.batch); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1626,10 +1631,11 @@ func TestWB06D34BConcurrentChildDeleteAndLifecycle(t *testing.T) {
 	if err := waiter.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.Rollback(ctx); err != nil {
+	// Finish the lifecycle write with the original locks still held.
+	f.settleBlockedGroup(t, ctx, writer, groupID, childID)
+	if err := writer.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	f.blockReleasedGroup(t, ctx, groupID, childID)
 	_, err = f.db.Exec(ctx, `DELETE FROM app.meli_copy_tasks WHERE id=$1::uuid`, childID)
 	requireWB06SQLState(t, err, "23514")
 	var state string
