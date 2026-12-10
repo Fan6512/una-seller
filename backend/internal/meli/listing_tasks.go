@@ -832,7 +832,7 @@ func (s *Service) ListListingTaskStatuses(ctx context.Context, owner string) ([]
 		CASE WHEN t.scan_complete THEN counts.discovered ELSE t.reported_total END,
 		counts.discovered,t.scan_complete,counts.processed,counts.saved,counts.partial,counts.skipped,
 		CASE WHEN t.state='needs_review' THEN 1 ELSE 0 END,
-		t.scan_restarts,t.cursor_expiry_restarts,t.error_code,t.updated_at,t.finished_at,t.review,t.store_id::text,COALESCE(c.nickname,''),t.site_id,t.logistic_type
+		t.scan_restarts,t.cursor_expiry_restarts,t.error_code,t.updated_at,t.finished_at,t.review,t.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),t.site_id,t.logistic_type
 		FROM app.meli_listing_tasks t
 		LEFT JOIN app.meli_listing_sync_run_tasks rt ON rt.task_id=t.id
 		LEFT JOIN app.meli_listing_sync_runs r ON r.id=rt.run_id AND r.owner_user_id=t.owner_user_id

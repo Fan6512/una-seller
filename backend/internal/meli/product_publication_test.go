@@ -240,8 +240,11 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET nickname='Official publication store',display_name='巴西主店' WHERE id=$1::uuid`, store); err != nil {
+				t.Fatal(err)
+			}
 			targets, err := s.PublicationTargets(ctx, owner, p)
-			if err != nil || len(targets) != 1 || targets[0].ListingType != "gold_pro" {
+			if err != nil || len(targets) != 1 || targets[0].ListingType != "gold_pro" || targets[0].StoreName != "巴西主店" {
 				t.Fatalf("targets=%+v err=%v", targets, err)
 			}
 

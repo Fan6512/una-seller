@@ -24,7 +24,7 @@ import {toast} from "@yusufceng1z/ding-react";
 import ListingSyncMonitor from "/src/ListingSyncMonitor.tsx";
 import {OperationFeedbackToaster,renderOperationFeedback} from "/src/OperationFeedbackToaster.tsx";
 import { createFeedback } from "/src/operationFeedback.ts";
-import { listStores } from "/src/stores.ts";
+import { listStores, updateStoreDisplayName } from "/src/stores.ts";
 import { OperationFeedbackContext } from "/src/operationFeedbackContext.ts";
 import { displayOrderStatus, hasProcurement, orderMoney, orderStatusLabel, orderVariationText,
   shouldApplyOrderRefresh, shouldStopLogisticsBatch, shipmentStatusLabel, orderDate, officialTrackingURL, orderUSD, orderFulfillmentStatus, orderBusinessStatus } from "/src/orders.ts";
@@ -93,6 +93,12 @@ for (const [status, substatus, label] of [
 window.fetch = (path, options) => {
   const { pathname, searchParams } = new URL(path, location.href);
   if (pathname === "/api/v1/stores") return Promise.resolve(Response.json({ items: stores }));
+  if (pathname.endsWith("/display-name") && options.method === "PATCH") {
+    const item=stores.find(s=>pathname==="/api/v1/stores/"+s.id+"/display-name");
+    if (!item) return Promise.resolve(Response.json({}, {status:404}));
+    item.display_name=JSON.parse(options.body).display_name;
+    return Promise.resolve(Response.json({display_name:item.display_name}));
+  }
   if (pathname.endsWith("/published-listings/sync")) return Promise.resolve(Response.json({}, {status: 404}));
   if (pathname.endsWith("/published-listings")) return Promise.resolve(Response.json({
     items: [{id: "MLB123", title: "Fixture listing", description: "Fixture description", price: 12, currency_id: "USD", available_quantity: 10}],
@@ -957,6 +963,11 @@ try {
       "toolbar collision/overflow at "+width);
   };
   const oldNick=stores[0].nickname;
+  await updateStoreDisplayName("one","自定义主店");
+  await waitFor(()=>document.querySelector('select[aria-label="订单店铺"] option[value="one"]')?.textContent.includes("自定义主店"),"alias did not refresh the live selector");
+  assert(stores[0].nickname===oldNick,"alias overwrote official name");
+  await updateStoreDisplayName("one","");
+  await waitFor(()=>document.querySelector('select[aria-label="订单店铺"] option[value="one"]')?.textContent.includes(oldNick),"alias reset did not refresh selector");
   stores[0].nickname="Long store name ".repeat(12);
   await listStores(true);
   for (const width of [780, 1000, 1001, 1440]) {
@@ -1120,6 +1131,8 @@ try {
   const answer=(request,items)=>request.resolve(Response.json({items}));
   const dingActive=()=>toast.getState().toasts.find(t=>t.phase==="open"||t.phase==="enter");
   try {
+    stores.push({id:"store",nickname:"监控测试店铺",seller_id:"123",status:"connected",marketplaces_status:"verified",marketplaces:markets});
+    await listStores(true);
     mountMonitor("account-a");
     await waitFor(()=>monitorRequests.length===1,"monitor did not poll");
     answer(monitorRequests.shift(),[makeTask("MLB"),makeTask("MLM",{state:"retry_wait"})]);
@@ -1146,12 +1159,31 @@ try {
     flushSync(()=>document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})));
     assert(!document.querySelector(".background-task-popover"),"monitor Escape");
     const startId=dingActive()?.id;
-    answer(await nextPoll(),[makeTask("MLB",{processed:30}),makeTask("MLM",{state:"retry_wait"})]);
+    const pendingRename=await nextPoll();
+    const beforeRename=storeA.getSnapshot();
+    const evidenceBeforeRename=localStorage.getItem("una-seller:listing-sync:evidence-v2:account-a");
+    const originalDingId=dingActive()?.id;
+    await updateStoreDisplayName("store","自定义同步店");
+    await waitFor(()=>storeA.getSnapshot().tasks[0]?.title.includes("自定义同步店"),"rename did not immediately update the running task");
+    await waitFor(()=>dingActive()?.description?.includes("自定义同步店"),"live Ding notice did not immediately update its store label");
+    const renamed=storeA.getSnapshot();
+    assert(renamed.freshness===beforeRename.freshness&&renamed.tasks[0].progress===beforeRename.tasks[0].progress&&renamed.tasks[0].scopes.every(s=>s.label.startsWith("自定义同步店")),"rename lost confirmed task evidence or scope labels");
+    assert(!pendingRename.signal.aborted&&monitorRequests.length===0&&pollTimers.size===0,"rename restarted the in-flight poll");
+    assert(localStorage.getItem("una-seller:listing-sync:evidence-v2:account-a")===evidenceBeforeRename,"rename changed run evidence");
+    assert(dingActive()?.id===originalDingId&&originalDingId===startId,"rename replaced the existing Ding notice instead of relabeling it");
+    answer(pendingRename,[makeTask("MLB",{processed:30}),makeTask("MLM",{state:"retry_wait"})]);
     await waitFor(()=>storeA.getSnapshot().tasks[0]?.progress===.635,"real poll progress not updated");
     assert(dingActive()?.id===startId||!dingActive(),"ordinary poll replaced Ding");
     answer(await nextPoll(),[makeTask("MLB",{state:"completed",processed:100}),makeTask("NEW",{run_id:undefined,run_total_scopes:undefined})]);
     await waitFor(()=>storeA.getSnapshot().tasks.length===2,"partial membership not retained");
     assert(storeA.getSnapshot().tasks.find(t=>t.id==="parent").stale===true&&storeA.getSnapshot().tasks.find(t=>t.id==="task:NEW").progress===.62,"healthy run masked by incomplete group");
+    const staleBeforeReset=storeA.getSnapshot().tasks.find(t=>t.id==="parent");
+    const timerBeforeReset=[...pollTimers.keys()][0];
+    await updateStoreDisplayName("store","");
+    await waitFor(()=>storeA.getSnapshot().tasks.find(t=>t.id==="parent")?.title.startsWith("监控测试店铺"),"reset did not relabel the retained stale snapshot");
+    const staleAfterReset=storeA.getSnapshot().tasks.find(t=>t.id==="parent");
+    assert(staleAfterReset.stale===true&&staleAfterReset.progress===staleBeforeReset.progress&&staleAfterReset.scopes.length===2&&staleAfterReset.scopes.every(s=>s.label.startsWith("监控测试店铺")),"reset changed incomplete evidence");
+    assert(pollTimers.size===1&&pollTimers.has(timerBeforeReset)&&monitorRequests.length===0,"reset changed scheduled poll");
     const stored=JSON.parse(localStorage.getItem("una-seller:listing-sync:evidence-v2:account-a"));
     assert(stored.members.some(([id,ids])=>id==="parent"&&ids.length===2),"membership not persisted");
     const malformed=await nextPoll();malformed.resolve(Response.json({items:[{id:"broken"}]}));
