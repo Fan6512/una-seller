@@ -677,7 +677,7 @@ BEGIN
     IF OLD.state='released' AND NEW.state NOT IN ('released','completed','needs_review','cancelled') THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='released copy group has no blocked transition';
     END IF;
-    IF NEW.state IN ('released','completed')
+    IF (NEW.state='released' OR (NEW.state='completed' AND OLD.state IS DISTINCT FROM 'completed'))
        AND NOT app.meli_copy_batch_partition_is_active(NEW.owner_user_id, NEW.batch_id, NEW.merchant_id) THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='released or completed group requires an active sealed merchant partition';
     END IF;
@@ -755,7 +755,8 @@ BEGIN
         END IF;
 
         IF NEW.task_kind='batch_group_copy'
-           AND (NEW.state IN ('queued','running','retry_wait','completed')
+           AND (NEW.state IN ('queued','running','retry_wait')
+                OR (NEW.state='completed' AND OLD.state IS DISTINCT FROM 'completed')
                 OR NEW.provider_get_attempts_reserved>OLD.provider_get_attempts_reserved) THEN
             SELECT g.state, g.merchant_id INTO v_group_state, v_merchant
               FROM app.meli_copy_batch_groups g
