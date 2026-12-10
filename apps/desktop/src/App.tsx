@@ -141,6 +141,7 @@ function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyC
         <ProductGallery key={product.id + ":" + product.last_collected_at} images={distinctGalleryImages(product.images)} title={product.title} />
         <div className="product-summary">
           <p className="source-name">{siteName(product.source_platform, product.source_site)}</p>
+          {product.own_product_id && <h2>{product.title}</h2>}
           <div className="product-price">{formatMoney(product.price, product.currency)}</div>
           {product.category && <p className="date-note">采集来源分类：{product.category}（仅供参考，非美客多正式类目）</p>}
           <div className="product-status"><CapturePill status={product.collection_status} /></div>
