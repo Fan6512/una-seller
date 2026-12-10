@@ -47,7 +47,7 @@ const operationsMessagePendingSQL = `(n.last_incoming IS NOT NULL
 func (s *Service) OperationsSummary(ctx context.Context, owner string) (OperationsSummary, error) {
 	out := OperationsSummary{Stores: []OperationsStoreSummary{}, CacheOnly: true}
 	rows, err := s.db.Query(ctx, `WITH stores AS (
-		SELECT id,owner_user_id,seller_id,nickname,marketplaces,
+		SELECT id,owner_user_id,seller_id,nickname,display_name,marketplaces,
 		       status='connected' AND marketplaces_status='verified' AS connected
 		FROM app.meli_store_connections WHERE owner_user_id=$1::uuid
 		ORDER BY id LIMIT 101
