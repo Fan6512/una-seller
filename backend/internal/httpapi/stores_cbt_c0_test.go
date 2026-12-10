@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Fan6512/una-seller/backend/internal/collections"
+	"github.com/Fan6512/una-seller/backend/internal/meli"
 )
 
 func TestCBTC0ProbeRequiresPostAndSession(t *testing.T) {
@@ -21,6 +22,31 @@ func TestCBTC0ProbeRequiresPostAndSession(t *testing.T) {
 	h.ServeHTTP(post, httptest.NewRequest(http.MethodPost, path, nil))
 	if post.Code != http.StatusUnauthorized || post.Header().Get("WWW-Authenticate") != "Bearer" {
 		t.Fatalf("unauthenticated POST status=%d challenge=%q", post.Code, post.Header().Get("WWW-Authenticate"))
+	}
+}
+
+func TestStoreDisplayNameRejectsMalformedJSONBeforeStoreLookup(t *testing.T) {
+	const owner = "6cbe41df-69cb-4594-9bad-a5473aa1a5fb"
+	const path = "/api/v1/stores/6cbe41df-69cb-4594-9bad-a5473aa1a5fb/display-name"
+	h := HandlerWithCollections(&collections.Store{}, stubVerifier{id: owner}, &meli.Service{})
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "unknown field", body: `{"display_name":"x","extra":1}`},
+		{name: "trailing JSON", body: `{"display_name":"x"}{}`},
+		{name: "missing display_name", body: `{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPatch, path, strings.NewReader(tc.body))
+			r.Header.Set("Authorization", "Bearer synthetic-session")
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("status=%d body=%s, want 400", w.Code, w.Body.String())
+			}
+		})
 	}
 }
 

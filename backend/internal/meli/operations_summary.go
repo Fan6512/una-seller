@@ -7,7 +7,8 @@ import (
 
 type OperationsStoreSummary struct {
 	StoreID          string   `json:"store_id"`
-	Nickname         string   `json:"nickname"`
+	Nickname         string   `json:"nickname"` // Display label; retained for existing clients.
+	OfficialNickname string   `json:"official_nickname"`
 	Connected        bool     `json:"connected"`
 	PaidOrders       int      `json:"paid_orders"`
 	CachedUnanswered *int     `json:"cached_unanswered"`
@@ -52,7 +53,7 @@ func (s *Service) OperationsSummary(ctx context.Context, owner string) (Operatio
 		FROM app.meli_store_connections WHERE owner_user_id=$1::uuid
 		ORDER BY id LIMIT 101
 	)
-	SELECT c.id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),c.connected,
+	SELECT c.id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),COALESCE(c.nickname,''),c.connected,
 		(SELECT count(*) FROM app.meli_orders o WHERE c.connected AND o.store_id=c.id
 		  AND o.status='paid' AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.marketplaces) m(value)
 		    WHERE m.value->>'user_id'=o.seller_id AND m.value->>'site_id'=o.site_id
@@ -101,7 +102,7 @@ func (s *Service) OperationsSummary(ctx context.Context, owner string) (Operatio
 	defer rows.Close()
 	for rows.Next() {
 		var v OperationsStoreSummary
-		if err := rows.Scan(&v.StoreID, &v.Nickname, &v.Connected, &v.PaidOrders, &v.CachedUnanswered,
+		if err := rows.Scan(&v.StoreID, &v.Nickname, &v.OfficialNickname, &v.Connected, &v.PaidOrders, &v.CachedUnanswered,
 			&v.PendingMessages, &v.OpenClaims, &v.PausedItems, &v.PendingJobs, &v.DeadJobs, &v.Sites); err != nil {
 			return out, err
 		}

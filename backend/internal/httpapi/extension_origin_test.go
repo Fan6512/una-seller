@@ -67,6 +67,25 @@ func TestStoreRoutesRejectExtensionOrigin(t *testing.T) {
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("tauri store preflight status=%d", w.Code)
 	}
+	const aliasPath = "/api/v1/stores/6cbe41df-69cb-4594-9bad-a5473aa1a5fb/display-name"
+	r = httptest.NewRequest(http.MethodOptions, aliasPath, nil)
+	r.Header.Set("Origin", "tauri://localhost")
+	r.Header.Set("Access-Control-Request-Method", "PATCH")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusNoContent || w.Header().Get("Access-Control-Allow-Origin") != "tauri://localhost" ||
+		w.Header().Get("Access-Control-Allow-Methods") != "GET, POST, PATCH, OPTIONS" {
+		t.Fatalf("tauri display-name PATCH preflight status=%d origin=%q methods=%q",
+			w.Code, w.Header().Get("Access-Control-Allow-Origin"), w.Header().Get("Access-Control-Allow-Methods"))
+	}
+	r = httptest.NewRequest(http.MethodOptions, aliasPath, nil)
+	r.Header.Set("Origin", "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	r.Header.Set("Access-Control-Request-Method", "PATCH")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusForbidden || w.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("store display-name PATCH preflight from extension status=%d origin=%q", w.Code, w.Header().Get("Access-Control-Allow-Origin"))
+	}
 	r = httptest.NewRequest(http.MethodOptions, "/api/v1/collections", nil)
 	r.Header.Set("Origin", "tauri://localhost")
 	w = httptest.NewRecorder()
