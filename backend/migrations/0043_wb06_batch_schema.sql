@@ -490,6 +490,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS meli_copy_tasks_one_coordinator_idx
 CREATE UNIQUE INDEX IF NOT EXISTS meli_copy_tasks_one_group_child_idx
     ON app.meli_copy_tasks(batch_group_id)
     WHERE task_kind='batch_group_copy' AND batch_group_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS meli_copy_tasks_batch_state_idx
+    ON app.meli_copy_tasks(owner_user_id, batch_id, state)
+    WHERE batch_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS meli_copy_tasks_group_state_idx
+    ON app.meli_copy_tasks(owner_user_id, batch_id, batch_group_id, state)
+    WHERE task_kind='batch_group_copy' AND batch_group_id IS NOT NULL;
 
 CREATE OR REPLACE FUNCTION app.meli_copy_batch_guard_update()
 RETURNS trigger
