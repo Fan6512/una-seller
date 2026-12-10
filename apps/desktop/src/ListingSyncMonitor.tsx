@@ -36,13 +36,14 @@ function readState(accountId:string):Partial<RunNoticeState> {
     return {active,terminal:strings(value.terminal),attention:strings(value.attention),members,missingSince};
   }catch{return {};}
 }
-function writeState(accountId:string,state:RunNoticeState) {
+function writeState(accountId:string,serialized:string):boolean {
   try {
-    window.localStorage.setItem(storageKey(accountId),JSON.stringify(state));
+    window.localStorage.setItem(storageKey(accountId),serialized);
     const suffix=":"+encodeURIComponent(accountId);
     for(const key of ["previous-active","seen-terminal","seen-attention"])
       window.localStorage.removeItem(STORAGE_PREFIX+key+suffix);
-  }catch{/* In-memory evidence remains available. */}
+    return true;
+  }catch{/* In-memory evidence remains available. */ return false;}
 }
 function copyStateLabel(task:CopyTaskStatus) {
   return ({queued:"排队中",running:"读取商品资料",retry_wait:"等待自动重试",needs_review:"等待核实",completed:"已入库",cancelled:"已取消",failed:"失败"})[task.state];
@@ -175,7 +176,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
     let controller: AbortController | undefined;
     const tracker = createRunNoticeTracker(readState(accountId));
     let copyPollAfter="";
-    let persistedNoticeKeys = JSON.stringify(tracker.keys());
+    let persistedNoticeKeys: string | undefined;
     let lastListingItems: ListingSyncTask[] = [];
     let storeNames: Record<string, string> = Object.fromEntries(
       (cachedStores() ?? []).map(store => [store.id, storeDisplayName(store)]));
@@ -365,8 +366,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         relabel();
         const noticeKeys = tracker.keys();
         const serializedKeys = JSON.stringify(noticeKeys);
-        if (serializedKeys !== persistedNoticeKeys) {
-          writeState(accountId,noticeKeys);
+        if (serializedKeys !== persistedNoticeKeys && writeState(accountId,serializedKeys)) {
           persistedNoticeKeys = serializedKeys;
         }
         if (notices.length === 1) {
