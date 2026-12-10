@@ -85,6 +85,34 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := &Service{db: db, cfg: Config{ClientID: "test-client"}}
+	questions, err := svc.ListAfterSales(ctx, ownerA, storeA, "MLB", "question", "", 50, "")
+	if err != nil || len(questions.Items) != 2 || questions.NextCursor != "" {
+		t.Fatalf("question projection list: %+v %v", questions, err)
+	}
+	messages, err := svc.ListAfterSales(ctx, ownerA, storeA, "MLB", "message", "", 50, "")
+	if err != nil || len(messages.Items) != 2 || messages.NextCursor != "" {
+		t.Fatalf("message projection list: %+v %v", messages, err)
+	}
+	claims, err := svc.ListAfterSales(ctx, ownerA, storeA, "MLB", "claim", "", 50, "")
+	if err != nil || len(claims.Items) != 2 || claims.Items[0].EvidenceCurrent || claims.Items[0].ClaimEvidence != "unknown" {
+		t.Fatalf("claim projection list: %+v %v", claims, err)
+	}
+	first, err := svc.ListAfterSales(ctx, ownerA, storeA, "MLB", "", "", 2, "")
+	if err != nil || len(first.Items) != 2 || first.NextCursor == "" {
+		t.Fatalf("first after-sales page: %+v %v", first, err)
+	}
+	second, err := svc.ListAfterSales(ctx, ownerA, storeA, "MLB", "", "", 2, first.NextCursor)
+	if err != nil || len(second.Items) != 2 || second.NextCursor == "" ||
+		(first.Items[0].ResourceID == second.Items[0].ResourceID && first.Items[0].Kind == second.Items[0].Kind) {
+		t.Fatalf("second after-sales page or cursor: %+v %v", second, err)
+	}
+	foreignAfterSales, err := svc.ListAfterSales(ctx, ownerB, storeA, "", "", "", 50, "")
+	if err != nil || len(foreignAfterSales.Items) != 0 {
+		t.Fatalf("foreign after-sales projection leaked: %+v %v", foreignAfterSales, err)
+	}
+	if _, err := svc.ListAfterSales(ctx, ownerA, storeA, "mlb", "", "", 50, ""); !errors.Is(err, ErrInvalidAfterSalesFilter) {
+		t.Fatalf("invalid site filter accepted: %v", err)
+	}
 	got, err := svc.OperationsSummary(ctx, ownerA)
 	if err != nil {
 		t.Fatal(err)
