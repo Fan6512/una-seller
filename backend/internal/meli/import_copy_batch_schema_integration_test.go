@@ -921,7 +921,6 @@ func (f *wb06D34BFixture) materializeGroups(t *testing.T, ctx context.Context) {
 		t.Fatal(err)
 	}
 	wb06D34BRecordBudget(t, "schema materialization (precreated selections)", start, beforeCommit, 2500*time.Millisecond)
-
 }
 
 func wb06D34BRecordBudget(t *testing.T, label string, start, beforeCommit time.Time, target time.Duration) {
@@ -1211,7 +1210,7 @@ func TestWB06D34BSingleChildCommitAndProductDeleteAt100Groups(t *testing.T) {
 	defer tx.Rollback(finalCtx)
 	wb06D34BLockAll(t, finalCtx, tx, f, 1, 100)
 	if err := tx.QueryRow(finalCtx, `INSERT INTO app.own_products(owner_user_id,source_platform,source_site,source_url,source_title,title)
- VALUES($1::uuid,'synthetic','MLB','','Synthetic','Synthetic') RETURNING id::text`, f.owner).Scan(&product); err != nil {
+ VALUES($1::uuid,'mercadolibre','MLB','','Synthetic','Synthetic') RETURNING id::text`, f.owner).Scan(&product); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(finalCtx, `INSERT INTO app.meli_copy_batch_group_evidence
@@ -1303,4 +1302,105 @@ func TestWB06D34BCanonicalCheckpointByteBudgetRollback(t *testing.T) {
 		n != limit || sha256.Sum256(stored) != digest {
 		t.Fatalf("checkpoint/count rollback mismatch: bytes=%d err=%v", n, err)
 	}
+}
+
+func TestWB06D34BStaleLeaseAndRecoveryRollback(t *testing.T) {
+	f, ctx := newWB06D34BFixture(t)
+	groupID, childID := f.releaseGroup(t, ctx)
+	var oldLease, newLease string
+	if err := f.db.QueryRow(ctx, `UPDATE app.meli_copy_tasks SET state='running',
+ lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds',
+ provider_get_attempts_reserved=1,identity_recovery_state='pending'
+ WHERE id=$1::uuid RETURNING lease_token::text`, childID).Scan(&oldLease); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET lease_until=clock_timestamp()-interval '1 second'
+ WHERE id=$1::uuid`, childID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.QueryRow(ctx, `UPDATE app.meli_copy_tasks SET lease_token=gen_random_uuid(),
+ lease_until=clock_timestamp()+interval '60 seconds',identity_recovery_state='block_required',
+ failures=failures+1 WHERE id=$1::uuid AND lease_until<=clock_timestamp()
+ RETURNING lease_token::text`, childID).Scan(&newLease); err != nil {
+		t.Fatal(err)
+	}
+	if newLease == oldLease {
+		t.Fatal("recovery did not replace expired lease")
+	}
+	tag, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET next_due_at=clock_timestamp()
+ WHERE id=$1::uuid AND state='running' AND lease_token=$2::uuid AND lease_until>clock_timestamp()`, childID, oldLease)
+	if err != nil || tag.RowsAffected() != 0 {
+		t.Fatalf("old lease affected %d rows: %v", tag.RowsAffected(), err)
+	}
+	tx, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches SET sealed_merchant_partitions=$2::jsonb
+ WHERE id=$1::uuid`, f.batch, wb06PartitionJSON(t, f.merchant, "blocked", "identity_conflict")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks SET state='needs_review',
+ finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL,identity_recovery_state=NULL
+ WHERE id=$1::uuid AND lease_token=$2::uuid`, childID, newLease); err != nil {
+		t.Fatal(err)
+	}
+	// The incomplete partition settlement must fail at COMMIT and preserve
+	// the recovery marker, lease and previous reservation.
+	requireWB06SQLState(t, tx.Commit(ctx), "23514")
+	var marker, token string
+	var gets, failures int
+	if err := f.db.QueryRow(ctx, `SELECT identity_recovery_state,lease_token::text,provider_get_attempts_reserved,failures
+ FROM app.meli_copy_tasks WHERE id=$1::uuid`, childID).Scan(&marker, &token, &gets, &failures); err != nil ||
+		marker != "block_required" || token != newLease || gets != 1 || failures != 1 {
+		t.Fatalf("recovery rollback: marker=%s gets=%d failures=%d err=%v", marker, gets, failures, err)
+	}
+	f.blockReleasedGroup(t, ctx, groupID, childID)
+}
+
+func TestWB06D34BNonCompletedFinalEvidenceAndCrossOwnerFK(t *testing.T) {
+	f, ctx := newWB06D34BFixture(t)
+	groupID, _ := f.releaseGroup(t, ctx)
+	other, otherCtx := newWB06D34BFixture(t)
+	_, err := other.db.Exec(otherCtx, `INSERT INTO app.meli_copy_batch_group_evidence
+ (owner_user_id,batch_id,group_id,evidence_version,identity_evidence,evidence_digest,final_revalidation_digest,candidate_digest,observed_at)
+ VALUES($1::uuid,$2::uuid,$3::uuid,1,'{"version":1}'::jsonb,$4,$4,$4,clock_timestamp())`,
+		other.owner, f.batch, groupID, strings.Repeat("b", 64))
+	requireWB06SQLState(t, err, "23503")
+	_, err = f.db.Exec(ctx, `INSERT INTO app.meli_copy_batch_group_evidence
+ (owner_user_id,batch_id,group_id,evidence_version,identity_evidence,evidence_digest,final_revalidation_digest,candidate_digest,observed_at)
+ VALUES($1::uuid,$2::uuid,$3::uuid,1,'{"version":1}'::jsonb,$4,$4,$4,clock_timestamp())`,
+		f.owner, f.batch, groupID, strings.Repeat("b", 64))
+	requireWB06SQLState(t, err, "23514")
+}
+
+func TestWB06D34BReleasedGroupWithoutChildRejected(t *testing.T) {
+	f, ctx := newWB06D34BFixture(t)
+	tx, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	var groupID string
+	if err := tx.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&groupID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batch_selections SET merchant_id=$3,identity_model='up',
+ identity_key='12345',state='grouped',group_id=$4::uuid WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid`,
+		f.owner, f.batch, f.merchant, groupID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches SET sealed_merchant_partitions=$2::jsonb WHERE id=$1::uuid`,
+		f.batch, wb06PartitionJSON(t, f.merchant, "active", "")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batch_groups
+ (id,owner_user_id,batch_id,merchant_id,identity_model,identity_key,representative_ordinal,plan_revision,
+ evidence_digest,planning_evidence_version,planning_identity_evidence,state)
+ VALUES($1::uuid,$2::uuid,$3::uuid,$4,'up','12345',1,1,$5,1,'{"version":1}'::jsonb,'released')`,
+		groupID, f.owner, f.batch, f.merchant, strings.Repeat("b", 64)); err != nil {
+		t.Fatal(err)
+	}
+	requireWB06SQLState(t, tx.Commit(ctx), "23514")
 }
