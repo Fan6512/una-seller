@@ -2,6 +2,7 @@ package meli
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Fan6512/una-seller/backend/migrations"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -29,6 +31,11 @@ func newWB06D34BFixture(t *testing.T) (*wb06D34BFixture, context.Context) {
 }
 
 func newWB06D34BFixtureCount(t *testing.T, count int) (*wb06D34BFixture, context.Context) {
+	t.Helper()
+	return newWB06D34BFixtureStores(t, count, 1)
+}
+
+func newWB06D34BFixtureStores(t *testing.T, count, stores int) (*wb06D34BFixture, context.Context) {
 	t.Helper()
 	_, db, owner, store := setupRefreshTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -52,11 +59,20 @@ func newWB06D34BFixtureCount(t *testing.T, count int) (*wb06D34BFixture, context
  VALUES($1::uuid,$2::uuid,$1::uuid,$3)`, f.batch, owner, strings.Repeat("a", 64)); err != nil {
 		t.Fatal(err)
 	}
+	storeIDs := []string{store}
+	for i := 1; i < stores; i++ {
+		var id string
+		if err := tx.QueryRow(ctx, `INSERT INTO app.meli_store_connections(owner_user_id,seller_id,status)
+ VALUES($1::uuid,$2,'disconnected') RETURNING id::text`, owner, fmt.Sprintf("%s%03d", merchant, i)).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		storeIDs = append(storeIDs, id)
+	}
 	for ordinal := 1; ordinal <= count; ordinal++ {
 		if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batch_selections
  (owner_user_id,batch_id,ordinal,store_id,site_id,logistic_type,item_id)
  VALUES($1::uuid,$2::uuid,$3,$4::uuid,'MLB','remote',$5)`,
-			owner, f.batch, ordinal, store, fmt.Sprintf("MLB%d", 900000+ordinal)); err != nil {
+			owner, f.batch, ordinal, storeIDs[(ordinal-1)%len(storeIDs)], fmt.Sprintf("MLB%d", 900000+ordinal)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -847,9 +863,8 @@ func TestWB06D34BSharedReservationLocksAndPartitionWriter(t *testing.T) {
 
 // The maximum 100 distinct groups use one merchant and one real store.
 // Store locks across distinct merchants are a separate measurement.
-func TestWB06D34BMaximumGroupPartitionSchemaBudget(t *testing.T) {
-	const count = 100
-	f, ctx := newWB06D34BFixtureCount(t, count)
+func (f *wb06D34BFixture) materializeGroups(t *testing.T, ctx context.Context) {
+	t.Helper()
 	tx, err := f.db.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -857,17 +872,19 @@ func TestWB06D34BMaximumGroupPartitionSchemaBudget(t *testing.T) {
 	defer tx.Rollback(ctx)
 
 	start := time.Now()
-	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batch_selections
- SET merchant_id=$3,identity_model='up',identity_key=(10000+ordinal)::text
- WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid`, f.owner, f.batch, f.merchant); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batch_selections s
+ SET merchant_id=c.seller_id,identity_model='up',identity_key=(10000+s.ordinal)::text
+ FROM app.meli_store_connections c WHERE s.owner_user_id=$1::uuid AND s.batch_id=$2::uuid
+ AND c.owner_user_id=s.owner_user_id AND c.id=s.store_id`, f.owner, f.batch); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches
- SET sealed_merchant_partitions=jsonb_build_object('version',1,'partitions',jsonb_build_array(
- jsonb_build_object('merchant_id',$3::text,'ordinals',(SELECT jsonb_agg(n ORDER BY n) FROM generate_series(1,100) n),
- 'partition_digest',$4::text,'authorization_state','active','blocked_reason',NULL,'blocked_at',NULL)))
- WHERE id=$2::uuid AND owner_user_id=$1::uuid`,
-		f.owner, f.batch, f.merchant, strings.Repeat("a", 64)); err != nil {
+ SET sealed_merchant_partitions=jsonb_build_object('version',1,'partitions',(
+ SELECT jsonb_agg(jsonb_build_object('merchant_id',merchant_id,'ordinals',ordinals,
+ 'partition_digest',$3::text,'authorization_state','active','blocked_reason',NULL,'blocked_at',NULL) ORDER BY merchant_id)
+ FROM (SELECT merchant_id,jsonb_agg(ordinal ORDER BY ordinal) AS ordinals
+ FROM app.meli_copy_batch_selections WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid GROUP BY merchant_id) p))
+ WHERE id=$2::uuid AND owner_user_id=$1::uuid`, f.owner, f.batch, strings.Repeat("a", 64)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batch_groups
@@ -903,7 +920,26 @@ func TestWB06D34BMaximumGroupPartitionSchemaBudget(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("100-group schema materialization: total=%s deferred_commit=%s", time.Since(start), time.Since(beforeCommit))
+	wb06D34BRecordBudget(t, "schema materialization (precreated selections)", start, beforeCommit, 2500*time.Millisecond)
+
+}
+
+func wb06D34BRecordBudget(t *testing.T, label string, start, beforeCommit time.Time, target time.Duration) {
+	t.Helper()
+	elapsed := time.Since(start)
+	t.Logf("%s: total=%s deferred_commit=%s diagnostic_target=%s", label, elapsed, time.Since(beforeCommit), target)
+	if elapsed > 5*time.Second {
+		t.Fatalf("%s exceeded 5s transaction budget: %s", label, elapsed)
+	}
+	if elapsed > target {
+		t.Logf("PERFORMANCE_WARNING: %s exceeded diagnostic target %s", label, target)
+	}
+}
+
+func TestWB06D34BMaximumGroupPartitionSchemaBudget(t *testing.T) {
+	const count = 100
+	f, ctx := newWB06D34BFixtureCount(t, count)
+	f.materializeGroups(t, ctx)
 
 	// Exercise the frozen 5s transaction budget for the database-only block.
 	blockCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -913,7 +949,7 @@ func TestWB06D34BMaximumGroupPartitionSchemaBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer block.Rollback(ctx)
-	start = time.Now()
+	start := time.Now()
 	var locked string
 	if err := block.QueryRow(blockCtx, `SELECT id::text FROM app.meli_store_connections
  WHERE id=$1::uuid FOR UPDATE`, f.store).Scan(&locked); err != nil {
@@ -955,11 +991,11 @@ func TestWB06D34BMaximumGroupPartitionSchemaBudget(t *testing.T) {
  WHERE id=$1::uuid`, f.batch); err != nil {
 		t.Fatal(err)
 	}
-	beforeCommit = time.Now()
+	beforeCommit := time.Now()
 	if err := block.Commit(blockCtx); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("100-group schema partition block: total=%s deferred_commit=%s", time.Since(start), time.Since(beforeCommit))
+	wb06D34BRecordBudget(t, "100-group schema partition block", start, beforeCommit, 2500*time.Millisecond)
 	var groups, children, selections int
 	if err := f.db.QueryRow(ctx, `SELECT
  (SELECT count(*) FROM app.meli_copy_batch_groups WHERE batch_id=$1::uuid AND state='needs_review'),
@@ -970,18 +1006,14 @@ func TestWB06D34BMaximumGroupPartitionSchemaBudget(t *testing.T) {
 	}
 }
 
-// The existing store schema allows only one row per seller ID. This test
-// measures distinct store row locks across a synthetic batch of merchants,
-// rather than pretending that one merchant can have 100 identical stores.
+// This synthetic fixture spans distinct merchant/store partitions. It
+// measures the complete lock order, not provider authorization or latency.
 func TestWB06D34BDistinctStoreLockBudget(t *testing.T) {
-	f, ctx := newWB06D34BFixture(t)
-	if _, err := f.db.Exec(ctx, `INSERT INTO app.meli_store_connections(owner_user_id,seller_id,status)
- SELECT $1::uuid,$2::text||n::text,'disconnected' FROM generate_series(1,99) n`,
-		f.owner, f.merchant+"000"); err != nil {
-		t.Fatal(err)
-	}
 	for _, count := range []int{1, 3, 10, 100} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			selections := max(2, count)
+			f, ctx := newWB06D34BFixtureStores(t, selections, count)
+			f.materializeGroups(t, ctx)
 			lockCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			start := time.Now()
@@ -989,30 +1021,34 @@ func TestWB06D34BDistinctStoreLockBudget(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer tx.Rollback(ctx)
-			rows, err := tx.Query(lockCtx, `SELECT id::text FROM app.meli_store_connections
- WHERE owner_user_id=$1::uuid ORDER BY id LIMIT $2 FOR UPDATE`, f.owner, count)
-			if err != nil {
-				t.Fatal(err)
-			}
-			locked := 0
-			for rows.Next() {
-				var id string
-				if err := rows.Scan(&id); err != nil {
-					rows.Close()
-					t.Fatal(err)
-				}
-				locked++
-			}
-			rows.Close()
-			if err := rows.Err(); err != nil || locked != count {
-				t.Fatalf("locked=%d want=%d err=%v", locked, count, err)
-			}
+			defer tx.Rollback(lockCtx)
+			wb06D34BLockAll(t, lockCtx, tx, f, count, selections)
+			beforeCommit := time.Now()
 			if err := tx.Commit(lockCtx); err != nil {
 				t.Fatal(err)
 			}
-			t.Logf("distinct store row locks: count=%d duration=%s", count, time.Since(start))
+			wb06D34BRecordBudget(t, fmt.Sprintf("full lock order stores=%d selections=%d", count, selections), start, beforeCommit, 500*time.Millisecond)
 		})
+	}
+}
+
+func wb06D34BLockAll(t *testing.T, ctx context.Context, tx pgx.Tx, f *wb06D34BFixture, stores, selections int) {
+	t.Helper()
+	for _, q := range []struct {
+		sql  string
+		args []any
+		want int
+	}{
+		{`SELECT id FROM app.meli_store_connections WHERE owner_user_id=$1::uuid ORDER BY id FOR UPDATE`, []any{f.owner}, stores},
+		{`SELECT id FROM app.meli_copy_batches WHERE owner_user_id=$1::uuid AND id=$2::uuid FOR UPDATE`, []any{f.owner, f.batch}, 1},
+		{`SELECT id FROM app.meli_copy_batch_groups WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid ORDER BY id FOR UPDATE`, []any{f.owner, f.batch}, selections},
+		{`SELECT id FROM app.meli_copy_tasks WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid ORDER BY id FOR UPDATE`, []any{f.owner, f.batch}, selections + 1},
+		{`SELECT id FROM app.meli_copy_batch_selections WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid ORDER BY ordinal FOR UPDATE`, []any{f.owner, f.batch}, selections},
+	} {
+		tag, err := tx.Exec(ctx, q.sql, q.args...)
+		if err != nil || tag.RowsAffected() != int64(q.want) {
+			t.Fatalf("lock sequence: locked=%d want=%d err=%v", tag.RowsAffected(), q.want, err)
+		}
 	}
 }
 
@@ -1141,4 +1177,130 @@ func TestWB06D34BLockTimeoutAfterWriteRollsBack(t *testing.T) {
 		t.Fatalf("timeout rollback leaked: batch=%s group=%s child=%s auth=%s selections=%d err=%v", batchState, groupState, childState, auth, selections, err)
 	}
 	f.blockReleasedGroup(t, ctx, groupID, childID)
+}
+
+func TestWB06D34BSingleChildCommitAndProductDeleteAt100Groups(t *testing.T) {
+	f, ctx := newWB06D34BFixtureCount(t, 100)
+	f.materializeGroups(t, ctx)
+	var groupID, childID, lease, product string
+	if err := f.db.QueryRow(ctx, `SELECT g.id::text,c.id::text
+ FROM app.meli_copy_batch_groups g JOIN app.meli_copy_tasks c ON c.batch_group_id=g.id
+ WHERE g.batch_id=$1::uuid AND g.representative_ordinal=1`, f.batch).Scan(&groupID, &childID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.QueryRow(ctx, `UPDATE app.meli_copy_tasks SET state='running',
+ lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds',
+ identity_recovery_state='pending',provider_get_attempts_reserved=1
+ WHERE id=$1::uuid RETURNING lease_token::text`, childID).Scan(&lease); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := f.db.Exec(c, `DELETE FROM app.own_products WHERE owner_user_id=$1::uuid`, f.owner); err != nil {
+			t.Error(err)
+		}
+	})
+	finalCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	tx, err := f.db.Begin(finalCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(finalCtx)
+	wb06D34BLockAll(t, finalCtx, tx, f, 1, 100)
+	if err := tx.QueryRow(finalCtx, `INSERT INTO app.own_products(owner_user_id,source_platform,source_site,source_url,source_title,title)
+ VALUES($1::uuid,'synthetic','MLB','','Synthetic','Synthetic') RETURNING id::text`, f.owner).Scan(&product); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(finalCtx, `INSERT INTO app.meli_copy_batch_group_evidence
+ (owner_user_id,batch_id,group_id,evidence_version,identity_evidence,evidence_digest,final_revalidation_digest,candidate_digest,observed_at)
+ SELECT owner_user_id,batch_id,id,planning_evidence_version,planning_identity_evidence,evidence_digest,$2,$3,clock_timestamp()
+ FROM app.meli_copy_batch_groups WHERE id=$1::uuid`, groupID, strings.Repeat("c", 64), strings.Repeat("d", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(finalCtx, `UPDATE app.meli_copy_batch_groups SET state='completed',
+ planning_evidence_version=NULL,planning_identity_evidence=NULL,finished_at=clock_timestamp() WHERE id=$1::uuid`, groupID); err != nil {
+		t.Fatal(err)
+	}
+	tag, err := tx.Exec(finalCtx, `UPDATE app.meli_copy_tasks SET state='completed',product_id=$2::uuid,
+ finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL,identity_recovery_state=NULL
+ WHERE id=$1::uuid AND state='running' AND lease_token=$3::uuid AND lease_until>clock_timestamp()`, childID, product, lease)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("fenced child completion: rows=%d err=%v", tag.RowsAffected(), err)
+	}
+	if _, err := tx.Exec(finalCtx, `UPDATE app.meli_copy_batches SET updated_at=clock_timestamp() WHERE id=$1::uuid`, f.batch); err != nil {
+		t.Fatal(err)
+	}
+	beforeCommit := time.Now()
+	if err := tx.Commit(finalCtx); err != nil {
+		t.Fatal(err)
+	}
+	wb06D34BRecordBudget(t, "single child final commit in 100 groups", start, beforeCommit, 500*time.Millisecond)
+	if _, err := f.db.Exec(ctx, `DELETE FROM app.own_products WHERE id=$1::uuid`, product); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	var productID *string
+	var evidence int
+	if err := f.db.QueryRow(ctx, `SELECT state,product_id::text,
+ (SELECT count(*) FROM app.meli_copy_batch_group_evidence WHERE group_id=$2::uuid)
+ FROM app.meli_copy_tasks WHERE id=$1::uuid`, childID, groupID).Scan(&state, &productID, &evidence); err != nil ||
+		state != "completed" || productID != nil || evidence != 1 {
+		t.Fatalf("product delete erased success: state=%s product=%v evidence=%d err=%v", state, productID, evidence, err)
+	}
+}
+
+// Test-only canonical payload, not the D3.5 provider proof encoder.
+func TestWB06D34BCanonicalCheckpointByteBudgetRollback(t *testing.T) {
+	f, ctx := newWB06D34BFixture(t)
+	const limit = 16 << 20
+	type proof struct {
+		Version int    `json:"version"`
+		Payload string `json:"payload"`
+	}
+	empty, err := json.Marshal(proof{Version: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(proof{Version: 1, Payload: strings.Repeat("x", limit-len(empty))})
+	if err != nil || len(raw) != limit {
+		t.Fatalf("canonical payload bytes=%d err=%v", len(raw), err)
+	}
+	digest := sha256.Sum256(raw)
+	tx, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks SET checkpoint=$2 WHERE id=$1::uuid`, f.coordinator, raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches SET identity_evidence_bytes=$2 WHERE id=$1::uuid`, f.batch, len(raw)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tx, err = f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks SET checkpoint=NULL WHERE id=$1::uuid`, f.coordinator); err != nil {
+		t.Fatal(err)
+	}
+	_, err = tx.Exec(ctx, `UPDATE app.meli_copy_batches SET identity_evidence_bytes=$2 WHERE id=$1::uuid`, f.batch, limit+1)
+	requireWB06SQLState(t, err, "23514")
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var stored []byte
+	var n int
+	if err := f.db.QueryRow(ctx, `SELECT c.checkpoint,b.identity_evidence_bytes FROM app.meli_copy_tasks c
+ JOIN app.meli_copy_batches b ON b.id=c.batch_id WHERE c.id=$1::uuid`, f.coordinator).Scan(&stored, &n); err != nil ||
+		n != limit || sha256.Sum256(stored) != digest {
+		t.Fatalf("checkpoint/count rollback mismatch: bytes=%d err=%v", n, err)
+	}
 }
