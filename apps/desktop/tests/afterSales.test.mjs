@@ -8,7 +8,7 @@ const api = readFileSync(new URL("../src/stores.ts", import.meta.url), "utf8");
 test("after-sales page uses local read-only projections and explains empty data honestly", () => {
   assert.match(page, /listAfterSales\(/);
   assert.match(page, /暂未观测到记录/);
-  assert.match(page, /空列表不代表平台没有待处理事项/);
+  assert.match(page, /请勿将空列表理解为平台没有待处理事项/);
   assert.match(page, /页面不会自动标记已读/);
   assert.match(page, /onChange=\{\(event\) => setStoreId\(event\.currentTarget\.value\)\}/);
   assert.match(page, /onChange=\{\(event\) => setSiteId\(event\.currentTarget\.value\)\}/);
