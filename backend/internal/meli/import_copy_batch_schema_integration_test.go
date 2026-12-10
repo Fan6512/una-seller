@@ -639,7 +639,6 @@ func TestWB06D34BLegacyIdentityKeyUsesNumericCBTParent(t *testing.T) {
 	}
 }
 
-
 func TestWB06D34BBatchCoordinatorGETReservationIncrementsExactlyOnce(t *testing.T) {
 	f, ctx := newWB06D34BFixture(t)
 	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batches
