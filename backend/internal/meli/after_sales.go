@@ -26,6 +26,7 @@ type AfterSalesItem struct {
 	Direction        string     `json:"direction"`
 	CreatedAt        time.Time  `json:"created_at"`
 	CheckedAt        time.Time  `json:"checked_at"`
+	TimeKind         string     `json:"time_kind"`
 	DueAt            *time.Time `json:"due_at,omitempty"`
 	SellerMandatory  bool       `json:"seller_mandatory"`
 	ActionResponsible string    `json:"action_responsible"`
@@ -131,7 +132,7 @@ WITH events AS (
            resource_id, COALESCE(related_id,'') AS related_id, COALESCE(status,'') AS status,
            ''::text AS stage, ''::text AS claim_type, ''::text AS reason_code, COALESCE(body,'') AS body, COALESCE(translated_body,'') AS translated_body,
            COALESCE(answer,'') AS answer, COALESCE(direction,'') AS direction,
-           created_at, checked_at, NULL::timestamptz AS due_at,
+           created_at, checked_at, 'created'::text AS time_kind, NULL::timestamptz AS due_at,
            false AS seller_mandatory, ''::text AS action_responsible,
            ''::text AS claim_evidence, false AS evidence_current
     FROM app.meli_customer_notifications
@@ -140,7 +141,7 @@ WITH events AS (
     SELECT 'message'::text, owner_user_id, store_id::text, site_id,
            resource_id, COALESCE(related_id,''), COALESCE(status,''), ''::text, ''::text, ''::text,
            COALESCE(body,''), COALESCE(translated_body,''), COALESCE(answer,''),
-           COALESCE(direction,''), created_at, checked_at, NULL::timestamptz,
+           COALESCE(direction,''), created_at, checked_at, 'created'::text, NULL::timestamptz,
            false, ''::text, ''::text, false
     FROM app.meli_customer_notifications
     WHERE topic='marketplace_messages'
@@ -148,14 +149,14 @@ WITH events AS (
     SELECT 'claim'::text, owner_user_id, store_id::text, site_id,
            claim_id, COALESCE(related_id,''), COALESCE(status,''), COALESCE(stage,''), COALESCE(claim_type,''), COALESCE(reason_code,''),
            ''::text, ''::text, ''::text, ''::text,
-           COALESCE(last_updated,checked_at), checked_at, due_at,
+           COALESCE(last_updated,checked_at), checked_at, 'updated'::text, due_at,
            COALESCE(seller_mandatory,false), COALESCE(action_responsible,''),
            COALESCE(claim_evidence,'unknown'),
            claim_evidence_checked_at IS NOT NULL AND claim_evidence_checked_at=checked_at
     FROM app.meli_claim_notifications
 )
 SELECT kind,store_id,site_id,resource_id,related_id,status,stage,claim_type,reason_code,body,translated_body,answer,direction,
-       created_at,checked_at,due_at,seller_mandatory,action_responsible,claim_evidence,evidence_current
+       created_at,checked_at,time_kind,due_at,seller_mandatory,action_responsible,claim_evidence,evidence_current
 FROM events
 WHERE owner_user_id=$1::uuid
   AND ($2='' OR store_id=$2)
@@ -174,7 +175,7 @@ LIMIT $11`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterSite
 		var item AfterSalesItem
 		if err := rows.Scan(&item.Kind, &item.StoreID, &item.SiteID, &item.ResourceID, &item.RelatedID,
 			&item.Status, &item.Stage, &item.ClaimType, &item.ReasonCode, &item.Body, &item.TranslatedBody, &item.Answer, &item.Direction,
-			&item.CreatedAt, &item.CheckedAt, &item.DueAt, &item.SellerMandatory, &item.ActionResponsible,
+			&item.CreatedAt, &item.CheckedAt, &item.TimeKind, &item.DueAt, &item.SellerMandatory, &item.ActionResponsible,
 			&item.ClaimEvidence, &item.EvidenceCurrent); err != nil {
 			return AfterSalesPage{}, err
 		}
