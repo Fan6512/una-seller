@@ -1162,13 +1162,15 @@ try {
     const pendingRename=await nextPoll();
     const beforeRename=storeA.getSnapshot();
     const evidenceBeforeRename=localStorage.getItem("una-seller:listing-sync:evidence-v2:account-a");
+    const originalDingId=dingActive()?.id;
     await updateStoreDisplayName("store","自定义同步店");
     await waitFor(()=>storeA.getSnapshot().tasks[0]?.title.includes("自定义同步店"),"rename did not immediately update the running task");
+    await waitFor(()=>dingActive()?.description?.includes("自定义同步店"),"live Ding notice did not immediately update its store label");
     const renamed=storeA.getSnapshot();
     assert(renamed.freshness===beforeRename.freshness&&renamed.tasks[0].progress===beforeRename.tasks[0].progress&&renamed.tasks[0].scopes.every(s=>s.label.startsWith("自定义同步店")),"rename lost confirmed task evidence or scope labels");
     assert(!pendingRename.signal.aborted&&monitorRequests.length===0&&pollTimers.size===0,"rename restarted the in-flight poll");
     assert(localStorage.getItem("una-seller:listing-sync:evidence-v2:account-a")===evidenceBeforeRename,"rename changed run evidence");
-    assert(dingActive()?.id===startId||!dingActive(),"rename emitted a new Ding");
+    assert(dingActive()?.id===originalDingId&&originalDingId===startId,"rename replaced the existing Ding notice instead of relabeling it");
     answer(pendingRename,[makeTask("MLB",{processed:30}),makeTask("MLM",{state:"retry_wait"})]);
     await waitFor(()=>storeA.getSnapshot().tasks[0]?.progress===.635,"real poll progress not updated");
     assert(dingActive()?.id===startId||!dingActive(),"ordinary poll replaced Ding");

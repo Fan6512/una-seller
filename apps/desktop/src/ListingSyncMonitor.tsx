@@ -153,6 +153,11 @@ function listingGroupLabel(group: ListingSyncTask[], storeNames: Record<string, 
   return group.length === 1 ? taskLabel(first, storeNames) : store + " · 全站点";
 }
 
+function listingAttentionDescription(group: ListingSyncTask[], storeNames: Record<string, string>) {
+  return group.filter(task => task.state === "failed" || task.state === "needs_review")
+    .map(task => taskLabel(task, storeNames)+" · "+describeScope(task)).join("；");
+}
+
 function scopeStatus(task: ListingSyncTask) {
   return {queued:"排队中",running:"运行中",retry_wait:"等待重试",needs_review:"待核实",completed:"已完成",failed:"失败"}[task.state];
 }
@@ -186,10 +191,26 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           return source ? {...scope, label: taskLabel(source, storeNames)} : scope;
         })};
     });
+    const relabelNotices = () => {
+      const state = tracker.keys();
+      for (const [id, group] of labelSources) {
+        if (!state.active.includes(id)) continue;
+        const attention = group.some(task => task.state === "failed" || task.state === "needs_review");
+        if (state.attention.includes(id)) {
+          // A prior attention notice remains historical once the condition clears.
+          if (attention) feedback.relabelNotice({scope:"listing-sync",key:id},
+            "商品同步需要关注",listingAttentionDescription(group,storeNames));
+        } else {
+          feedback.relabelNotice({scope:"listing-sync",key:id},
+            "商品后台同步已开始",listingGroupLabel(group,storeNames));
+        }
+      }
+    };
     taskStore.clear();
     const syncStoreNames = (items: StoreConnection[]) => {
       storeNames = Object.fromEntries(items.map(store => [store.id, storeDisplayName(store)]));
       relabel();
+      relabelNotices();
     };
     const unsubscribe = watchStoreList(syncStoreNames);
     const current = cachedStores();
@@ -246,8 +267,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           const attention = group.some(task => task.state === "failed" || task.state === "needs_review");
           const running = group.some(task => task.state === "running");
           const label = listingGroupLabel(group, storeNames);
-          const reason = group.filter(task => task.state === "failed" || task.state === "needs_review")
-            .map(task => taskLabel(task, storeNames)+" · "+describeScope(task)).join("；");
+          const reason = listingAttentionDescription(group,storeNames);
           observations.push({id,members:group.map(task=>task.id),expectedMembers:expectedMembers(group),active,attention,label,
             attentionDescription:reason,terminal:terminalResult(group, storeNames)});
           if (!active) continue;

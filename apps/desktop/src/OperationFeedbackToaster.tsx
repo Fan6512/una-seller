@@ -26,12 +26,17 @@ function present(view: FeedbackView) {
     lastModal = modal;
   }
   const previous = activeView?.id === view.id ? activeView : null;
-  const same = previous && previous.kind === view.kind && previous.title === view.title &&
-    previous.description === view.description && previous.progress === view.progress && previous.count === view.count;
-  if (same) return;
   const meta = view.count && view.count > 1 ? "×" + view.count : undefined;
   const live = dingToastId !== null && toast.getState().toasts.some(item =>
     item.id === dingToastId && (item.phase === "enter" || item.phase === "open"));
+  if (previous && view.presentationOnly && !live) {
+    // Update the remembered notice, but never resurrect a toast the user closed.
+    activeView = { ...view };
+    return;
+  }
+  const same = previous && previous.kind === view.kind && previous.title === view.title &&
+    previous.description === view.description && previous.progress === view.progress && previous.count === view.count;
+  if (same) return;
   // Dismissal hides subsequent ticks for this task; its terminal result is a new
   // meaningful notification. A new operation or actual repeat can still appear.
   if (previous && !live && view.kind === "loading" && previous.kind === "loading") {
