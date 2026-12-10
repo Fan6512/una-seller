@@ -51,6 +51,7 @@ export default function DesktopToolbar({ pageLabel, task, children }: {
       </div>
       {/* DS-05C / #187 mounts its single real task island here, in normal flow. */}
       <div className="desktop-toolbar-task">{task}</div>
+      <div className="desktop-toolbar-actions" aria-hidden="true" />
     </header>
     {children}
   </ScopeOutlet.Provider>;
