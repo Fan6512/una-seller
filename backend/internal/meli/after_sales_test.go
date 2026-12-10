@@ -11,9 +11,9 @@ import (
 
 func TestAfterSalesCursorRoundTripIncludesSite(t *testing.T) {
 	want := AfterSalesItem{
-		Kind: "claim",
-		StoreID: "6cbe41df-69cb-4594-9bad-a5473aa1a5fb",
-		SiteID: "MLB",
+		Kind:      "claim",
+		StoreID:   "6cbe41df-69cb-4594-9bad-a5473aa1a5fb",
+		SiteID:    "MLB",
 		ResourceID: "123456",
 		CreatedAt: time.Date(2026, 12, 10, 4, 25, 21, 123456789, time.UTC),
 	}
@@ -51,10 +51,10 @@ func TestAfterSalesRejectsInvalidFiltersBeforeDatabaseAccess(t *testing.T) {
 	ctx := context.Background()
 	validStore := "6cbe41df-69cb-4594-9bad-a5473aa1a5fb"
 	cases := []struct {
-		name string
+		name                string
 		store, site, kind, status string
-		limit int
-		cursor string
+		limit               int
+		cursor              string
 	}{
 		{name: "invalid store", store: "not-a-uuid"},
 		{name: "invalid site", site: "mlb"},
