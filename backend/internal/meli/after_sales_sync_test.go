@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -137,7 +139,9 @@ func TestAfterSalesWebhookDiscoversOnlyLocalPackAndVerifiesMessageBeforeCommitPo
 			if !assertReadOnlyPackRequest(t, w, r, "700") {
 				return
 			}
-			msgs := []map[string]any{syntheticPackMessage(oldPackMessageID, "MLB", "700", "987654", "12345")}
+			outgoing := syntheticPackMessage(oldPackMessageID, "MLB", "700", "987654", "12345")
+			outgoing["message_date"] = map[string]string{"created": "2026-12-10T00:01:00Z"}
+			msgs := []map[string]any{outgoing}
 			if includeEvent.Load() {
 				msgs = append(msgs, syntheticPackMessage(newPackMessageID, "MLB", "700", "12345", "987654"))
 			}
@@ -161,6 +165,11 @@ func TestAfterSalesWebhookDiscoversOnlyLocalPackAndVerifiesMessageBeforeCommitPo
 	if err := c.apply(t, res); err != nil {
 		t.Fatal(err)
 	}
+	summary, err := c.service.OperationsSummary(t.Context(), c.owner)
+	if err != nil || len(summary.Stores) != 1 || summary.Stores[0].PendingMessages == nil ||
+		*summary.Stores[0].PendingMessages != 0 {
+		t.Fatalf("observed newer seller reply must clear the operations pending count: %+v %v", summary, err)
+	}
 	res, err = c.prepare(t, job)
 	if err != nil || len(c.calls()) != 5 || c.calls()[4].path != "/messages/packs/700/sellers/987654" {
 		t.Fatalf("known resource failed to reuse local pack (or contacted legacy API): %v", err)
@@ -172,8 +181,8 @@ func TestAfterSalesWebhookDiscoversOnlyLocalPackAndVerifiesMessageBeforeCommitPo
 	if err := c.apply(t, res); !errors.Is(err, notifications.ErrScope) {
 		t.Fatalf("stale worker scope committed: %v", err)
 	}
-	if got := c.count(t, "SELECT count(*) FROM app.meli_customer_notifications WHERE store_id=$1", c.store); got != 1 {
-		t.Fatalf("worker must save only the event, got %d", got)
+	if got := c.count(t, "SELECT count(*) FROM app.meli_customer_notifications WHERE store_id=$1", c.store); got != 2 {
+		t.Fatalf("worker should save the already-validated rows of the matched pack, got %d", got)
 	}
 }
 
@@ -250,8 +259,12 @@ VALUES($1,$2,$3,'987654','MLB','marketplace_messages','unreturnedoldrecord','700
 			rowCount := func() int {
 				return c.count(t, "SELECT count(*) FROM app.meli_customer_notifications WHERE store_id=$1", c.store)
 			}
-			if rowCount() != 2 {
-				t.Fatal("worker changed history or stored a duplicate event")
+			if rowCount() != tc.workerPackCalls*packMessagePageSize+1 {
+				t.Fatal("worker persisted beyond observed pages, removed the old row, or stored duplicates")
+			}
+			if got := c.count(t, "SELECT count(*) FROM app.meli_customer_notifications WHERE store_id=$1 AND resource_id=$2",
+				c.store, newPackMessageID); got != 1 {
+				t.Fatalf("expected exactly one event row after replay, got %d", got)
 			}
 			refresh := func(cursor string) (AfterSalesRefreshResult, error) {
 				return c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", cursor)
@@ -307,5 +320,68 @@ func TestAfterSalesNotificationDistinguishesMissingOrderAndPlatformPostgres(t *t
 	unavailable.Store(true)
 	if res, err := c.prepare(t, job); !errors.Is(err, notifications.ErrMessagePlatformRead) || res.Apply != nil {
 		t.Fatalf("provider failure misclassified: %v", err)
+	}
+}
+
+func TestAfterSalesFindsNoticeInsideExistingPageBudgetPostgres(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		total, pageSize, position int
+		expectedOffsets           []int
+	}{
+		{"fourth_standard_page", 150, 30, 100, []int{0, 30, 60, 90}},
+		{"provider_reduced_limit", 50, 10, 25, []int{0, 10, 20}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var offsetMu sync.Mutex
+			var offsets []int
+			c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/marketplace/messages/unread" {
+					_, _ = w.Write([]byte(`{"userId":987654,"results":[{"resource":"/packs/700"}]}`))
+					return
+				}
+				if !assertReadOnlyPackRequest(t, w, r, "700") {
+					return
+				}
+				offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+				limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+				limit = min(tc.pageSize, limit)
+				offsetMu.Lock()
+				offsets = append(offsets, offset)
+				offsetMu.Unlock()
+				var messages []map[string]any
+				for i := offset; i < min(tc.total, offset+limit); i++ {
+					id := fmt.Sprintf("oldmessage%016d", i)
+					if i == tc.position {
+						id = newPackMessageID
+					}
+					messages = append(messages, syntheticPackMessage(id, "MLB", "700", "12345", "987654"))
+				}
+				fakeMessagePage(w, offset, limit, tc.total, messages...)
+			})
+			seedMessageOrder(t, c, "MLB", "700")
+			c.service.cfg.AfterSalesConversationSyncEnabled = true
+			job := c.job(messageTopic, newPackMessageID, "987654")
+			res, err := c.prepare(t, job)
+			if err != nil || res.ResourceID != job.ResourceID {
+				t.Fatalf("did not find event within established budget: %v", err)
+			}
+			offsetMu.Lock()
+			gotOffsets := append([]int(nil), offsets...)
+			offsetMu.Unlock()
+			if !slices.Equal(gotOffsets, tc.expectedOffsets) {
+				t.Fatalf("did not scan by actual returned rows: got %v, want %v", gotOffsets, tc.expectedOffsets)
+			}
+			if n := c.count(t, "SELECT count(*) FROM app.meli_customer_notifications WHERE store_id=$1", c.store); n != 0 {
+				t.Fatalf("prepare wrote %d rows before worker commit", n)
+			}
+			if err = c.apply(t, res); err != nil {
+				t.Fatal(err)
+			}
+			if n := c.count(t, "SELECT count(*) FROM app.meli_customer_notifications WHERE store_id=$1 AND resource_id=$2",
+				c.store, newPackMessageID); n != 1 {
+				t.Fatalf("event was not stored once: %d", n)
+			}
+		})
 	}
 }

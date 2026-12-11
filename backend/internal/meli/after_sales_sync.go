@@ -264,61 +264,96 @@ func (r *packMessageReader) history(ctx context.Context, c packHistoryCursor) ([
 	return result, c, nil
 }
 
-// The worker proves and writes only the exact event. It checks both edges
-// without assuming ordering, then uses retry attempts to sample the interior.
-// It never needs to read or commit the entire conversation.
-func (r *packMessageReader) findEvent(ctx context.Context, eventID string, interiorAttempt int) (customerNotice, bool, error) {
-	page, err := r.page(ctx, 0, packMessagePageSize)
-	if err != nil {
-		return customerNotice{}, false, err
-	}
-	match := func(items []customerNotice) (customerNotice, bool) {
-		for _, item := range items {
-			if item.id == eventID {
-				return item, true
-			}
-		}
-		return customerNotice{}, false
-	}
-	firstEnd := len(page)
-	if n, ok := match(page); ok {
-		return n, true, nil
-	}
-	if r.total <= firstEnd {
-		return customerNotice{}, false, nil
-	}
-	tailStart := max(firstEnd, r.total-firstEnd)
-	page, err = r.page(ctx, tailStart, firstEnd)
-	if err != nil {
-		return customerNotice{}, false, err
-	}
-	if n, ok := match(page); ok {
-		return n, true, nil
-	}
-	if tailStart == firstEnd {
-		return customerNotice{}, false, nil
-	}
-	for _, offset := range interiorSampleOffsets(firstEnd, tailStart, interiorAttempt) {
-		page, err = r.page(ctx, offset, min(packMessagePageSize, tailStart-offset))
-		if err != nil {
-			return customerNotice{}, false, err
-		}
-		if n, ok := match(page); ok {
-			return n, true, nil
-		}
-	}
-	return customerNotice{}, false, nil
+// A matching event authorizes applying only the already-validated pages
+// of that exact pack. In particular an observed seller reply can close the
+// local pending-reply card, without waiting for a separate history refresh.
+type packEventMatch struct {
+	event    customerNotice
+	observed []customerNotice
 }
 
-func interiorSampleOffsets(start, stop, attempt int) []int {
-	if start >= stop {
+func (r *packMessageReader) findEvent(ctx context.Context, eventID string, interiorAttempt int) (packEventMatch, error) {
+	var match packEventMatch
+	budget := packMessagePageCap
+	read := func(offset, limit int) (int, error) {
+		budget--
+		page, err := r.page(ctx, offset, limit)
+		if err != nil {
+			return 0, err
+		}
+		match.observed = append(match.observed, page...)
+		for _, item := range page {
+			if item.id == eventID {
+				match.event = item
+			}
+		}
+		return len(page), nil
+	}
+	firstEnd, err := read(0, packMessagePageSize)
+	if err != nil {
+		return packEventMatch{}, err
+	}
+	if match.event.id != "" {
+		return match, nil
+	}
+	if r.total <= firstEnd {
+		return packEventMatch{}, nil
+	}
+
+	// Preserve coverage when the whole conversation fits the existing
+	// five-request budget, including a smaller provider paging.limit.
+	if r.total <= firstEnd*packMessagePageCap {
+		for offset := firstEnd; budget > 0 && offset < r.total; {
+			readCount, err := read(offset, packMessagePageSize)
+			if err != nil {
+				return packEventMatch{}, err
+			}
+			if match.event.id != "" {
+				return match, nil
+			}
+			offset += readCount
+		}
+		return packEventMatch{}, nil
+	}
+
+	// For a longer conversation, prioritize the other edge without
+	// assuming ordering. Spend the remainder on rotating interior windows.
+	tailStart := r.total - firstEnd
+	if _, err := read(tailStart, packMessagePageSize); err != nil {
+		return packEventMatch{}, err
+	}
+	if match.event.id != "" {
+		return match, nil
+	}
+	for _, start := range interiorSampleOffsets(firstEnd, tailStart, firstEnd, interiorAttempt, budget) {
+		end := start + min(firstEnd, tailStart-start)
+		for offset := start; budget > 0 && offset < end; {
+			readCount, err := read(offset, end-offset)
+			if err != nil {
+				return packEventMatch{}, err
+			}
+			if match.event.id != "" {
+				return match, nil
+			}
+			offset += readCount
+		}
+		if budget == 0 {
+			break
+		}
+	}
+	return packEventMatch{}, nil
+}
+
+func interiorSampleOffsets(start, stop, step, attempt, budget int) []int {
+	if start >= stop || step <= 0 || budget <= 0 {
 		return nil
 	}
-	windows := (stop-start-1)/packMessagePageSize + 1
-	index := ((attempt - 1) * 2) % windows
-	out := []int{start + index*packMessagePageSize}
-	if windows > 1 {
-		out = append(out, start+((index+1)%windows)*packMessagePageSize)
+	windows := (stop-start-1)/step + 1
+	budget = min(budget, windows)
+	index := ((attempt - 1) * budget) % windows
+	out := make([]int, 0, budget)
+	for i := 0; i < budget; i++ {
+		out = append(out, start+((index+i)%windows)*step)
 	}
 	return out
 }
@@ -357,7 +392,7 @@ func (s *Service) preparePackNotification(ctx context.Context, job notifications
 		if err != nil {
 			return notifications.VerifiedResource{}, err
 		}
-		n, found, err := reader.findEvent(ctx, job.ResourceID, job.Attempt())
+		match, err := reader.findEvent(ctx, job.ResourceID, job.Attempt())
 		if errors.Is(err, ListingPlatformError(http.StatusNotFound)) || errors.Is(err, ListingPlatformError(http.StatusForbidden)) {
 			providerErr = err
 			continue // A different verified candidate could contain the event.
@@ -365,10 +400,10 @@ func (s *Service) preparePackNotification(ctx context.Context, job notifications
 		if err != nil {
 			return notifications.VerifiedResource{}, notificationAuthError(messagePlatformFailure(err))
 		}
-		if found {
-			return notifications.VerifiedResource{Topic: job.Topic, ResourceID: n.id, SellerID: n.seller,
+		if match.event.id != "" {
+			return notifications.VerifiedResource{Topic: job.Topic, ResourceID: match.event.id, SellerID: match.event.seller,
 				Apply: func(ctx context.Context, tx notifications.LocalWriter) error {
-					return applyPackMessages(ctx, tx, job, p, []customerNotice{n})
+					return applyPackMessages(ctx, tx, job, p, match.observed)
 				}}, nil
 		}
 	}
