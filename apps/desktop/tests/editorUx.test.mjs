@@ -209,6 +209,7 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
   assert.match(app,/>取消<\/button>/);
   assert.match(app,/currentWindow\.destroy\(\)/);
   assert.match(app,/currentWindow\.close\(\)/);
+  assert.match(app,/if \(destroyInFlight\.current\) \{[\s\S]*?markCloseFailureAvailable\(true\)/);
   assert.match(app,/WINDOW_DESTROY_TIMEOUT_MS/);
   assert.match(app,/closeRequestDecision/);
   assert.match(app,/if \(decision === "allow-native"\)/);

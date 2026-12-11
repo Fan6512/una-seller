@@ -329,6 +329,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     };
     const destroy = (): boolean => {
       if (destroyInFlight.current) {
+        markCloseFailureAvailable(true);
         setLeaveError("上一关闭请求仍在等待系统响应。可以等待结果，或选择强制关闭。");
         setLeaveDialogOpen(true);
         return false;
