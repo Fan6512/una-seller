@@ -495,7 +495,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
   };
   const cancelPendingLeave = () => {
     if (leaveGuard.cancel() || (leaveGuard.phase() === "idle" && !leaveGuard.hasPending())) {
-      markCloseFailureAvailable(false);
+      // Keep the clean-state native fallback available after returning to the app.
       setForceCloseConfirm(false);
       setLeaveDialogOpen(false);
       setLeaveError("");
