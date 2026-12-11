@@ -4,7 +4,7 @@
 > 状态：只读证据；没有生产 DDL/DML、迁移、重启或配置变更。  
 > Supabase 项目：una-seller / project ref rwktwfxzfkzglxwaulcm；region ap-northeast-1；项目状态 ACTIVE_HEALTHY。  
 > 数据库：postgres；PostgreSQL 17.11（项目元数据版本 17.11.0.019）。  
-> 捕获窗口：2026-12-11 05:11:34–05:38:14 UTC；各查询的实际时间列在结果中。  
+> 捕获窗口：2026-12-11 05:11:34–08:14:43 UTC；各查询的实际时间列在结果中。  
 > 敏感性：不包含账号 ID、店铺 ID、seller ID、订单明细、完整 DSN、密码、token 或密钥。
 
 ## 1. 执行边界与身份
@@ -31,6 +31,43 @@ COMMIT;
 | postgres | postgres | PostgreSQL 17.11 x86_64 | on |
 
 Supabase 项目元数据同时返回：project ref 与本附录头部一致、ACTIVE_HEALTHY、region ap-northeast-1、数据库版本 17.11.0.019。
+
+
+### 1.2 pg_stat_activity 运行时连接归属观察
+
+SQL（仅聚合 application_name / role / state；不读取 SQL 文本、client address 或连接参数）：
+
+~~~sql
+BEGIN READ ONLY;
+SELECT
+  clock_timestamp() AT TIME ZONE 'UTC' AS observed_at_utc,
+  COALESCE(NULLIF(btrim(application_name),''),'(empty)') AS application_name,
+  COALESCE(usename,'(null)') AS database_role,
+  COALESCE(state,'(null)') AS session_state,
+  count(*) AS sessions
+FROM pg_stat_activity
+WHERE datname=current_database()
+GROUP BY 2,3,4
+ORDER BY 2,3,4;
+COMMIT;
+~~~
+
+结果（2026-12-11 08:14:43 UTC）：
+
+| application_name | database_role | state | sessions |
+|---|---|---|---:|
+| (empty) | pgbouncer | idle | 1 |
+| (empty) | supabase_admin | idle | 1 |
+| mgmt-api | postgres | active | 1 |
+| pg_cron scheduler | supabase_admin | (null) | 1 |
+| pg_net 0.20.4 | postgres | idle | 1 |
+| postgres_exporter | supabase_admin | idle | 1 |
+| PostgREST 14.18 | authenticator | idle | 1 |
+| Supavisor | postgres | idle | 2 |
+| Supavisor | postgres | idle in transaction | 1 |
+| Supavisor (auth_query) | pgbouncer | idle | 1 |
+
+该快照没有可明确归属为 UNA Seller Go API 的 application_name；唯一 active 的 mgmt-api / postgres 是本次 Supabase 管理只读查询连接。Supavisor 的 idle session 不能单凭名称归属到 Go API，也不能据此确认 Go API 的运行时登录角色。此观察是单次快照，不证明其他时段没有 API 连接。
 
 ## 2. app Schema / RLS / Policy / owner 计数
 
