@@ -283,6 +283,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
   const [destroyPending,setDestroyPending] = useState(false);
   const destroyInFlight = useRef(false);
   const forceCloseBypass = useRef(false);
+  const forceCloseRequestInFlight = useRef(false);
   const destroyAction = useRef<() => boolean>(() => false);
   const markCloseFailureAvailable = (available:boolean) => {
     closeFailureAvailableRef.current = available;
@@ -367,6 +368,11 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
       if (!active) return;
       if (forceCloseBypass.current) {
         forceCloseBypass.current = false;
+        forceCloseRequestInFlight.current = false;
+        return;
+      }
+      if (forceCloseRequestInFlight.current) {
+        event.preventDefault();
         return;
       }
       const state = closeGuardState.current;
@@ -514,20 +520,25 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     }
   };
   const confirmForceClose = () => {
-    if (!forceCloseConfirm || !isTauri()) return;
+    if (!forceCloseConfirm || !isTauri() || forceCloseRequestInFlight.current || forceCloseBypass.current) return;
     const currentWindow = getCurrentWindow();
     const showFailure = (error: unknown) => {
       forceCloseBypass.current = false;
+      forceCloseRequestInFlight.current = false;
       markCloseFailureAvailable(true);
       setForceCloseConfirm(false);
       setLeaveError("强制关闭请求失败。可以重试关闭，或返回应用保留当前修改。");
       setLeaveDialogOpen(true);
       console.error("Desktop forced close failed", error);
     };
+    forceCloseRequestInFlight.current = true;
     forceCloseBypass.current = true;
     // Tauri normally emits CloseRequested before close() settles. This timer
     // prevents a stale one-shot bypass if the native event is not delivered.
-    window.setTimeout(() => { forceCloseBypass.current = false; }, 2_000);
+    window.setTimeout(() => {
+      forceCloseBypass.current = false;
+      forceCloseRequestInFlight.current = false;
+    }, 2_000);
     try {
       void currentWindow.close().catch(showFailure);
     } catch (error) {
