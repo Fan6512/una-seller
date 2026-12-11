@@ -98,3 +98,30 @@ func TestAfterSalesConversationRejectsIncompleteScope(t *testing.T) {
 		}
 	}
 }
+
+func TestAfterSalesRefreshMethodAuthenticationAndDefaultGate(t *testing.T) {
+	const path = "/api/v1/stores/after-sales/refresh"
+	const owner = "6cbe41df-69cb-4594-9bad-a5473aa1a5fb"
+	const body = `{"store_id":"6cbe41df-69cb-4594-9bad-a5473aa1a5fb","site_id":"MLB","seller_id":"987654","pack_id":"700"}`
+	h := HandlerWithCollections(&collections.Store{}, stubVerifier{id: owner}, &meli.Service{})
+	for _, tc := range []struct {
+		method, body, bearer string
+		want                 int
+	}{
+		{http.MethodGet, "", "", http.StatusMethodNotAllowed},
+		{http.MethodPost, body, "", http.StatusUnauthorized},
+		{http.MethodPost, body + "{}", "fixture", http.StatusBadRequest},
+		{http.MethodPost, `{"owner":"other"}`, "fixture", http.StatusBadRequest},
+		{http.MethodPost, body, "fixture", http.StatusServiceUnavailable},
+	} {
+		r := httptest.NewRequest(tc.method, path, strings.NewReader(tc.body))
+		if tc.bearer != "" {
+			r.Header.Set("Authorization", "Bearer "+tc.bearer)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.want || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("method %s status=%d expected=%d cache=%s", tc.method, w.Code, tc.want, w.Header().Get("Cache-Control"))
+		}
+	}
+}

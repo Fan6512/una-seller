@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import "./afterSales.css";
+import { readThenRefreshAfterSales } from "./afterSalesConversation";
 import { Select } from "./ui";
 import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSitePreferences";
 import { storeDisplayName } from "./storeDisplayName";
 import { visibleStoreMarkets } from "./storeSiteVisibility";
 import {
-  cachedStores, listAfterSales, listStores, watchStoreList,
-  type AfterSalesItem, type AfterSalesKind, type StoreConnection,
+  cachedStores, listAfterSales, listStores, refreshAfterSalesConversation, watchStoreList,
+  type AfterSalesConversation, type AfterSalesItem, type AfterSalesKind, type StoreConnection,
 } from "./stores";
 
 const kindLabels: Record<AfterSalesKind, string> = {
@@ -49,10 +50,8 @@ function evidenceLabel(value: string) {
   return "证据待核实";
 }
 
-type Conversation = { storeId: string; siteId: string; sellerId: string; packId: string };
-
 function AfterSalesRecord({ item, storeName, onOpenConversation }: {
-  item: AfterSalesItem; storeName: string; onOpenConversation?: (value: Conversation) => void;
+  item: AfterSalesItem; storeName: string; onOpenConversation?: (value: AfterSalesConversation) => void;
 }) {
   return <article className="after-sales-record">
     <div className="after-sales-record-top">
@@ -96,13 +95,15 @@ function AfterSalesRecord({ item, storeName, onOpenConversation }: {
   </article>;
 }
 
-export default function AfterSalesPage() {
+export default function AfterSalesPage({ initialConversation = null }: { initialConversation?: AfterSalesConversation | null }) {
   const [stores, setStores] = useState<StoreConnection[]>(() => cachedStores() ?? []);
   const [storeId, setStoreId] = useState("");
   const { hidden } = useStoreSitePreferences();
   const [siteId, setSiteId] = useState("");
-  const [kind, setKind] = useState<AfterSalesKind>("claim");
-  const [conversation, setConversation] = useState<Conversation | null>(null);
+  const [kind, setKind] = useState<AfterSalesKind>(initialConversation ? "message" : "claim");
+  const [conversation, setConversation] = useState<AfterSalesConversation | null>(initialConversation);
+  const [refreshState, setRefreshState] = useState<"local" | "syncing" | "success" | "failed">("local");
+  const [refreshError, setRefreshError] = useState("");
   const [items, setItems] = useState<AfterSalesItem[]>([]);
   const [nextCursor, setNextCursor] = useState("");
   const [loading, setLoading] = useState(true);
@@ -154,22 +155,37 @@ export default function AfterSalesPage() {
     setError("");
     setItems([]);
     setNextCursor("");
-    void listAfterSales({ ...query, limit: 50 },
-      AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
-      .then((page) => {
-        if (controller.signal.aborted) return;
+    setRefreshState("local");
+    setRefreshError("");
+    const readFirstPage = () => listAfterSales({ ...query, limit: 50 },
+      AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]));
+    const scope = query.conversation;
+    void readThenRefreshAfterSales({
+      isConversation: Boolean(scope),
+      signal: controller.signal,
+      read: readFirstPage,
+      refresh: async () => {
+        if (scope) await refreshAfterSalesConversation(scope,
+          AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]));
+      },
+      present: (page) => {
         setItems(page.items);
         setNextCursor(page.next_cursor ?? "");
-      })
-      .catch((e) => {
-        if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "无法读取售后记录");
-      })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+      },
+      syncing: () => { setRefreshState("syncing"); setLoading(false); },
+      complete: () => setRefreshState("success"),
+      refreshFailed: (e) => {
+        setRefreshError(e instanceof Error ? e.message : "未能从美客多更新会话");
+        setRefreshState("failed");
+      },
+    }).catch((e) => {
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "无法读取售后记录");
+    }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => { controller.abort(); loadMoreController.current?.abort(); };
   }, [query, scopeKey]);
 
   async function loadMore() {
-    if (reading || !nextCursor || loadMoreController.current) return;
+    if (reading || refreshState === "syncing" || !nextCursor || loadMoreController.current) return;
     const controller = new AbortController();
     loadMoreController.current = controller;
     setLoadingMore(true);
@@ -194,7 +210,7 @@ export default function AfterSalesPage() {
     <header className="page-heading">
       <div>
         <h1>售后管理</h1>
-        <p>只读查看已接收并保存的问答、消息和索赔通知。</p>
+        <p>查看售前问答、售后消息和索赔通知。</p>
       </div>
     </header>
     <StoreSitePreferenceStatus />
@@ -225,20 +241,29 @@ export default function AfterSalesPage() {
       {kind === "question"
         ? "仅显示已接收的问答通知；该主题尚未启用或尚未收到事件时，空列表不代表平台没有待回复问题。"
         : kind === "message"
-          ? "仅显示已接收的单条消息通知；该主题当前未启用或尚未收到事件，不代表未读状态；空列表不代表平台没有买家消息。"
+          ? "列表显示已保存的消息，不代表平台未读状态；未收到事件时，空列表不代表平台没有买家消息。"
           : "仅显示已接收的索赔通知，不含索赔沟通记录。详情责任和期限须经核验；平台资源中已确认的卖家强制动作与期限仍会保留。空列表不代表平台没有索赔。"}
       页面不会自动标记已读，也不提供回复、发消息或处理索赔等平台写入操作。
     </p>
     {conversation && <div className="after-sales-record-scope" role="group" aria-label="当前订单包">
       <button type="button" className="refresh-button" onClick={() => setConversation(null)}>返回消息列表</button>
       <span>{storeNames.get(conversation.storeId) ?? conversation.storeId} · {siteLabels[conversation.siteId] || conversation.siteId}
-        {" · 订单包 "}{conversation.packId}{" · 仅已保存记录，不是完整平台会话"}</span>
+        {" · 订单包 "}{conversation.packId}</span>
+      {!reading && <span role="status">
+        {refreshState === "syncing" ? "正在从美客多补齐，先显示已保存记录"
+          : refreshState === "success" ? "已从美客多更新"
+          : refreshState === "failed" ? refreshError + "；已保留本地记录"
+          : "仅已保存记录，不是完整平台会话"}
+      </span>}
+      {!reading && refreshState === "failed" &&
+        <button type="button" className="refresh-button" onClick={() => setAttempt(value => value + 1)}>重试更新</button>}
     </div>}
     {!reading && error && <p className="after-sales-error" role="alert">{error}</p>}
     {reading ? <div className="after-sales-empty" role="status">正在读取本地售后记录…</div>
       : error && items.length === 0 ? <div className="after-sales-empty">
         <button type="button" className="refresh-button" onClick={() => setAttempt(value => value + 1)}>重试读取</button>
       </div>
+      : items.length === 0 && refreshState === "syncing" ? null
       : items.length === 0 ? <div className="after-sales-empty">
         <strong>暂未观测到记录</strong>
         <span>这里只展示 UNA Seller 已接收并完成归属校验的本地记录，没有历史回填。请勿将空列表理解为平台没有待处理事项。</span>
@@ -248,7 +273,7 @@ export default function AfterSalesPage() {
             storeName={storeNames.get(item.store_id) ?? item.store_id}
             onOpenConversation={conversation ? undefined : setConversation}/>)}</div>}
     {!reading && nextCursor && <div className="after-sales-load-more">
-      <button type="button" className="refresh-button" disabled={loadingMore} onClick={() => void loadMore()}>
+      <button type="button" className="refresh-button" disabled={loadingMore || refreshState === "syncing"} onClick={() => void loadMore()}>
         {loadingMore ? "读取中…" : "加载更多"}
       </button>
     </div>}

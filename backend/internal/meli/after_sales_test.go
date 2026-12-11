@@ -128,6 +128,9 @@ func TestAfterSalesConversationReadsOnlyExactLocalPackPostgres(t *testing.T) {
 	if _, err := c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987655", "700", 1, first.NextCursor); !errors.Is(err, ErrInvalidAfterSalesFilter) {
 		t.Fatalf("accepted another seller's cursor: %v", err)
 	}
+	if _, err := c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "701", 1, first.NextCursor); !errors.Is(err, ErrInvalidAfterSalesFilter) {
+		t.Fatalf("accepted another pack's cursor: %v", err)
+	}
 	for _, scope := range [][2]string{{"9f25a96b-321b-411b-bc4a-99fa9c65bf42", c.store}, {c.owner, "873219d4-613f-4298-94ec-f2db7e5746cc"}} {
 		foreign, err := c.service.ListAfterSalesConversation(ctx, scope[0], scope[1], "MLB", "987654", "700", 50, "")
 		if err != nil || len(foreign.Items) != 0 {

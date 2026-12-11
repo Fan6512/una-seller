@@ -197,7 +197,7 @@
 | WH-05 | 投诉纠纷与商品状态通知只读后端 | 已合并待验收 | claims 主题已纳入现行配置；仍需真实索赔样本和字段/期限核对，不执行官方纠纷动作 | [#139](https://github.com/Fan6512/una-seller/pull/139) · [#151](https://github.com/Fan6512/una-seller/pull/151) |
 | WH-06 | Webhook ACK、去重、漏单与故障恢复 | 已部署待业务验收 | 保留 other 主题不可见、索赔自然样本不足及 missed-feed replay 关闭边界 | [#117](https://github.com/Fan6512/una-seller/pull/117) · [#153](https://github.com/Fan6512/una-seller/pull/153) · [#157](https://github.com/Fan6512/una-seller/pull/157) |
 | CS-01 | 售前问答客户端 | 开发中 | #221 只读显示已保存的问题及已有回复；WH-04 自然样本与合法读取前置仍待验，不发送回复 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
-| CS-02 | 售后消息客户端 | 开发中 | #221 只读显示已保存的买家来信、卖家发出消息，不声明完整会话/未读；无副作用的真实样本待验，不发送消息 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
+| CS-02 | 售后消息客户端 | 开发中 | #221 Draft：默认只读本地收发；增加通知队列自动同步及打开已同步订单时补齐的候选路径（默认关），隔离用例已跑；真实未读不变、订阅与上线待独立验收，不发送消息 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
 | CS-03 | 投诉纠纷管理客户端 | 开发中 | #221 只读显示已保存的索赔状态、责任证据、动作及期限；未接入索赔沟通记录或处理，真实样本待验 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
 | CS-04 | AI 客服辅助、翻译与回复候选 | 候选 | 仅人工采纳；自动回复不纳入当前范围 | — |
 | MOD-01 | 模块 ID、数据归属、内部接口和内置模块边界 | 开发中 | #224 只做规范、未合并；核心 ERP 集成，商品复制/售后/采购物流为扩展。代码迁移、运行时和生产验收均未开始，不追溯重构在途工作 | [#224](https://github.com/Fan6512/una-seller/pull/224) |

@@ -24,7 +24,7 @@ import { workbenchGridTemplateColumns } from "./workbenchSplitLayout";
 import { effectiveWorkbenchView } from "./workbenchPresentation";
 import SourceProductMaterials, { SourceProductHeading } from "./SourceProductMaterials";
 import { sourceSiteLabel } from "./marketplaceLabels";
-import { cachedStores, checkStoreConnection, listStores, watchStoreList } from "./stores";
+import { cachedStores, checkStoreConnection, listStores, watchStoreList, type AfterSalesConversation } from "./stores";
 import { checkStoresOnLogin, resolveManualStoreCheck, storeHealthFromList, type StoreHealth } from "./storeLoginCheck";
 import PublishedListingsPage from "./PublishedListingsPage";
 import ListingSyncMonitor from "./ListingSyncMonitor";
@@ -234,6 +234,9 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     return () => root.classList.remove("una-desktop-toolbar-document");
   }, []);
   const [section, setSection] = useState<DesktopSection>("operations");
+  const [orderConversation, setOrderConversation] = useState<AfterSalesConversation | null>(null);
+  useEffect(() => { if (section !== "afterSales") setOrderConversation(null); }, [section]);
+
   const [workspaceTab,setWorkspaceTab] = useState<"inbox"|"products"|"groups">("inbox");
   const inboxWorkspaceRef = useRef<HTMLDivElement>(null);
   const inboxSplit = useWorkbenchSplit("una-seller:workbench-split:inbox");
@@ -791,9 +794,10 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
         </>}
         {section === "published" ? <div hidden={settings} data-motion-view="true"><PublishedListingsPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings}
             copyTaskStore={copyTasks} onOpenOwnProduct={openOwnProduct} onOpenStoreSettings={openStoreSettings} /></div>
-          : section === "orders" ? <div hidden={settings} data-motion-view="true"><OrdersPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings} onOpenStoreSettings={openStoreSettings} /></div>
+          : section === "orders" ? <div hidden={settings} data-motion-view="true"><OrdersPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings} onOpenStoreSettings={openStoreSettings}
+            onOpenAfterSales={conversation => requestLeave(() => { setOrderConversation(conversation); setSection("afterSales"); })} /></div>
           : section === "operations" ? (!settings && <OperationsPage onNavigate={target => requestLeave(() => setSection(target))} />)
-          : section === "afterSales" ? (!settings && <AfterSalesPage />)
+          : section === "afterSales" ? (!settings && <AfterSalesPage initialConversation={orderConversation} />)
           : !settings && <>
         <div className="page-heading">
           <div><h1>工作台</h1></div>

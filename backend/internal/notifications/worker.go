@@ -29,6 +29,9 @@ type Job struct {
 	leaseToken                                          string
 }
 
+// Attempt returns the current 1-based claim attempt in the existing retry budget.
+func (j Job) Attempt() int { return max(j.attempts, 1) }
+
 // Prepare must use the connected store's current OAuth authorization to GET the
 // official resource. Return identity from that response and only local writes
 // in Apply. The worker runs Apply in the fenced PostgreSQL transaction.

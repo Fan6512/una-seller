@@ -25,6 +25,7 @@ export type StoreConnection = {
   publication_evidence?: PublicationEvidence | null;
 };
 
+export type AfterSalesConversation = { storeId: string; siteId: string; sellerId: string; packId: string };
 export type AfterSalesKind = "question" | "message" | "claim";
 export type AfterSalesItem = {
   kind: AfterSalesKind;
@@ -51,7 +52,7 @@ export type AfterSalesItem = {
   claim_evidence: string;
   evidence_current: boolean;
 };
-export type AfterSalesPage = { items: AfterSalesItem[]; next_cursor?: string };
+export type AfterSalesPage = { items: AfterSalesItem[]; next_cursor?: string; can_refresh?: boolean };
 
 export type PublicationEvidence = {
   publication_mode: "fully_managed" | "standard_up" | "legacy_candidate" | "undetermined";
@@ -326,6 +327,20 @@ export function watchStoreList(listener: (items: StoreConnection[]) => void) {
   const { storeListeners } = storeSession(lifetime);
   storeListeners.add(listener);
   return () => { storeListeners.delete(listener); };
+}
+
+export async function refreshAfterSalesConversation(
+  conversation: AfterSalesConversation, signal: AbortSignal,
+): Promise<void> {
+  await storeRequest<{ status: "refreshed" }>(
+    "/api/v1/stores/after-sales/refresh", "POST", signal, false, JSON.stringify({
+      store_id: conversation.storeId, site_id: conversation.siteId,
+      seller_id: conversation.sellerId, pack_id: conversation.packId,
+    }), (code) => {
+      if (code === "after_sales_platform_access") return "平台未授权读取该会话";
+      if (code === "after_sales_limited") return "平台限流，请稍后再试";
+      return "未能从美客多更新会话";
+    });
 }
 
 export async function listAfterSales(options: {

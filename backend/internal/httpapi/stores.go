@@ -14,6 +14,7 @@ import (
 
 	"github.com/Fan6512/una-seller/backend/internal/cbtcategory"
 	"github.com/Fan6512/una-seller/backend/internal/meli"
+	"github.com/Fan6512/una-seller/backend/internal/notifications"
 )
 
 type storeAPI struct {
@@ -165,9 +166,58 @@ func (a storeAPI) afterSales(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// The POST requests a local cache refresh; upstream message reads always use GET.
+func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	owner, ok := a.requireOwner(w, r)
+	if !ok {
+		return
+	}
+	var input struct {
+		Store  string `json:"store_id"`
+		Site   string `json:"site_id"`
+		Seller string `json:"seller_id"`
+		Pack   string `json:"pack_id"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil || decoder.Decode(&struct{}{}) != io.EOF {
+		writeError(w, http.StatusBadRequest, "after_sales_invalid")
+		return
+	}
+	err := a.service.RefreshAfterSalesConversation(r.Context(), owner, input.Store, input.Site, input.Seller, input.Pack)
+	var limited *meli.OrderRateLimitError
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, map[string]string{"status": "refreshed"})
+	case errors.Is(err, meli.ErrAfterSalesSyncDisabled):
+		writeError(w, http.StatusServiceUnavailable, "after_sales_disabled")
+	case errors.Is(err, meli.ErrInvalidAfterSalesFilter):
+		writeError(w, http.StatusBadRequest, "after_sales_invalid")
+	case errors.Is(err, meli.ErrSiteNotAuthorized), errors.Is(err, meli.ErrStoreNotFound), errors.Is(err, notifications.ErrScope):
+		writeError(w, http.StatusNotFound, "after_sales_scope")
+	case errors.Is(err, meli.ErrReauthorizationRequired), errors.Is(err, meli.ErrRefreshUnknown), errors.Is(err, meli.ListingPlatformError(http.StatusForbidden)), errors.Is(err, meli.ListingPlatformError(http.StatusUnauthorized)):
+		writeError(w, http.StatusConflict, "after_sales_platform_access")
+	case errors.As(err, &limited):
+		w.Header().Set("Retry-After", limited.RetryAfter())
+		writeError(w, http.StatusTooManyRequests, "after_sales_limited")
+	default:
+		writeError(w, http.StatusServiceUnavailable, "after_sales_incomplete")
+	}
+}
+
 // storeAction is a reusable ownership/status gate for store-scoped operations.
 // The platform Access Token never leaves Go, including on a successful check.
 func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/v1/stores/after-sales/refresh" {
+		a.refreshAfterSales(w, r)
+		return
+	}
 	if r.URL.Path == "/api/v1/stores/after-sales" {
 		a.afterSales(w, r)
 		return

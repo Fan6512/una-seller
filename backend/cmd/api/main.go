@@ -96,13 +96,14 @@ func main() {
 			log.Fatal("Mercado Libre OAuth needs configured database and Supabase Auth")
 		}
 		meliService, err = meli.NewService(store.DB, meli.Config{
-			ClientID:            id,
-			ClientSecret:        secret,
-			RedirectURI:         redirect,
-			TokenEncryptionKey:  key,
-			ListingTasksEnabled: os.Getenv("MELI_LISTING_SYNC_WORKER_ENABLED") == "1",
-			CopyTasksEnabled:    copyTasksRequested,
-			PKCE:                os.Getenv("MELI_PKCE_ENABLED") == "1",
+			ClientID:                          id,
+			ClientSecret:                      secret,
+			RedirectURI:                       redirect,
+			TokenEncryptionKey:                key,
+			ListingTasksEnabled:               os.Getenv("MELI_LISTING_SYNC_WORKER_ENABLED") == "1",
+			CopyTasksEnabled:                  copyTasksRequested,
+			AfterSalesConversationSyncEnabled: os.Getenv("MELI_AFTER_SALES_CONVERSATION_SYNC_ENABLED") == "1",
+			PKCE:                              os.Getenv("MELI_PKCE_ENABLED") == "1",
 		})
 		if err != nil {
 			log.Fatalf("invalid Mercado Libre OAuth config: %v", err)

@@ -39,6 +39,7 @@ type AfterSalesItem struct {
 type AfterSalesPage struct {
 	Items      []AfterSalesItem `json:"items"`
 	NextCursor string           `json:"next_cursor,omitempty"`
+	CanRefresh bool             `json:"can_refresh,omitempty"`
 }
 
 type afterSalesCursor struct {
@@ -48,11 +49,19 @@ type afterSalesCursor struct {
 	sellerID   string
 	resourceID string
 	kind       string
+	packID     string
 }
 
 func encodeAfterSalesCursor(item AfterSalesItem) string {
+	return encodeAfterSalesCursorForPack(item, "")
+}
+
+func encodeAfterSalesCursorForPack(item AfterSalesItem, packID string) string {
 	raw := item.CreatedAt.UTC().Format(time.RFC3339Nano) + "\n" +
 		item.StoreID + "\n" + item.SiteID + "\n" + item.SellerID + "\n" + item.ResourceID + "\n" + item.Kind
+	if packID != "" {
+		raw += "\n" + packID
+	}
 	return base64.RawURLEncoding.EncodeToString([]byte(raw))
 }
 
@@ -68,7 +77,7 @@ func decodeAfterSalesCursor(raw string) (*afterSalesCursor, error) {
 		return nil, ErrInvalidAfterSalesFilter
 	}
 	parts := strings.Split(string(decoded), "\n")
-	if len(parts) != 6 || !validUUID(parts[1]) || !validAfterSalesSiteID(parts[2]) || parts[3] == "" || parts[4] == "" ||
+	if (len(parts) != 6 && len(parts) != 7) || !validUUID(parts[1]) || !validAfterSalesSiteID(parts[2]) || parts[3] == "" || parts[4] == "" ||
 		(parts[5] != "question" && parts[5] != "message" && parts[5] != "claim") {
 		return nil, ErrInvalidAfterSalesFilter
 	}
@@ -76,7 +85,14 @@ func decodeAfterSalesCursor(raw string) (*afterSalesCursor, error) {
 	if err != nil {
 		return nil, ErrInvalidAfterSalesFilter
 	}
-	return &afterSalesCursor{createdAt: createdAt, storeID: parts[1], siteID: parts[2], sellerID: parts[3], resourceID: parts[4], kind: parts[5]}, nil
+	pack := ""
+	if len(parts) == 7 {
+		pack = parts[6]
+		if parts[5] != "message" || !orderNumber(pack) || pack == "0" {
+			return nil, ErrInvalidAfterSalesFilter
+		}
+	}
+	return &afterSalesCursor{createdAt: createdAt, storeID: parts[1], siteID: parts[2], sellerID: parts[3], resourceID: parts[4], kind: parts[5], packID: pack}, nil
 }
 
 func validAfterSalesSiteID(siteID string) bool {
@@ -104,7 +120,9 @@ func (s *Service) ListAfterSalesConversation(ctx context.Context, owner, storeID
 		!orderNumber(sellerID) || sellerID == "0" || !orderNumber(packID) || packID == "0" {
 		return AfterSalesPage{}, ErrInvalidAfterSalesFilter
 	}
-	return s.listAfterSales(ctx, owner, storeID, siteID, "message", "", sellerID, packID, limit, cursor)
+	page, err := s.listAfterSales(ctx, owner, storeID, siteID, "message", "", sellerID, packID, limit, cursor)
+	page.CanRefresh = s.cfg.AfterSalesConversationSyncEnabled
+	return page, err
 }
 
 func (s *Service) listAfterSales(ctx context.Context, owner, storeID, siteID, kind, status, sellerID, packID string, limit int, cursor string) (AfterSalesPage, error) {
@@ -137,7 +155,7 @@ func (s *Service) listAfterSales(ctx context.Context, owner, storeID, siteID, ki
 	var afterAt any
 	var afterStore, afterSite, afterSeller, afterResource, afterKind string
 	if after != nil {
-		if packID != "" && (after.storeID != storeID || after.siteID != siteID || after.sellerID != sellerID || after.kind != "message") {
+		if after.packID != packID || packID != "" && (after.storeID != storeID || after.siteID != siteID || after.sellerID != sellerID || after.kind != "message") {
 			return AfterSalesPage{}, ErrInvalidAfterSalesFilter
 		}
 		afterAt = after.createdAt
@@ -209,7 +227,7 @@ LIMIT $12`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterSite
 	page := AfterSalesPage{Items: items}
 	if len(items) > limit {
 		page.Items = items[:limit]
-		page.NextCursor = encodeAfterSalesCursor(page.Items[len(page.Items)-1])
+		page.NextCursor = encodeAfterSalesCursorForPack(page.Items[len(page.Items)-1], packID)
 	}
 	return page, nil
 }
