@@ -664,6 +664,89 @@ func TestWB06D35BBatchCreatePersistsMaximumSelectionSet(t *testing.T) {
 	}
 }
 
+
+func TestWB06D35BBatchCancelMaximumSelectionSet(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	items := make([]string, 0, maxCopyBatchSelections)
+	for i := 1; i <= maxCopyBatchSelections; i++ {
+		items = append(items, fmt.Sprintf("MLB%06d", i))
+	}
+	in := wb06D35BInput("aa000000-0000-4000-8000-000000000216", store, items...)
+	id, err := s.createCopyBatchRecord(ctx, owner, in)
+	if err != nil {
+		t.Fatalf("create maximum-size batch before cancellation: %v", err)
+	}
+
+	started := time.Now()
+	if err := s.cancelCopyBatchRecord(ctx, owner, id); err != nil {
+		t.Fatalf("cancel maximum-size batch: %v", err)
+	}
+	elapsed := time.Since(started)
+	t.Logf("100-selection cancellation transaction: %s (service deadline: 5s)", elapsed)
+	if elapsed >= 5*time.Second {
+		t.Fatalf("100-selection cancellation exceeded its 5-second service budget: %s", elapsed)
+	}
+
+	status, err := s.getCopyBatch(ctx, owner, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.State != "cancelled" || status.CancelledAt == nil || status.FinishedAt == nil ||
+		status.CoordinatorState != "cancelled" || status.Stats.SelectionCount != maxCopyBatchSelections ||
+		status.Stats.CancelledRows != maxCopyBatchSelections || status.Stats.ActiveRows != 0 ||
+		status.Stats.NeedsReviewRows != 0 || len(status.Selections) != maxCopyBatchSelections {
+		t.Fatalf("100-selection cancellation did not settle the entire batch: state=%s stats=%+v selections=%d",
+			status.State, status.Stats, len(status.Selections))
+	}
+	for _, selection := range status.Selections {
+		if selection.State != "cancelled" || selection.ReasonCode != "user_cancelled" {
+			t.Fatalf("selection ordinal %d was not cancelled: %+v", selection.Ordinal, selection)
+		}
+	}
+
+	var cancelledRows, activeRows, distinctUpdatedAt int
+	if err := db.QueryRow(ctx, `SELECT
+ count(*) FILTER (WHERE state='cancelled'),
+ count(*) FILTER (WHERE state IN ('pending_identity','resolved','grouped')),
+ count(DISTINCT updated_at)
+ FROM app.meli_copy_batch_selections
+ WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid`, owner, id).Scan(
+		&cancelledRows, &activeRows, &distinctUpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	if cancelledRows != maxCopyBatchSelections || activeRows != 0 || distinctUpdatedAt != 1 {
+		t.Fatalf("100-row cancellation persistence is inconsistent: cancelled=%d active=%d distinct_updated_at=%d",
+			cancelledRows, activeRows, distinctUpdatedAt)
+	}
+
+	firstCancelled, firstFinished := *status.CancelledAt, *status.FinishedAt
+	if err := s.cancelCopyBatchRecord(ctx, owner, id); err != nil {
+		t.Fatalf("repeat maximum-size cancellation: %v", err)
+	}
+	again, err := s.getCopyBatch(ctx, owner, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.CancelledAt == nil || again.FinishedAt == nil ||
+		!again.CancelledAt.Equal(firstCancelled) || !again.FinishedAt.Equal(firstFinished) {
+		t.Fatalf("repeat 100-selection cancellation rewrote batch timestamps: %+v", again)
+	}
+	var repeatedDistinctUpdatedAt int
+	if err := db.QueryRow(ctx, `SELECT count(DISTINCT updated_at)
+ FROM app.meli_copy_batch_selections
+ WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid`, owner, id).Scan(&repeatedDistinctUpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	if repeatedDistinctUpdatedAt != distinctUpdatedAt {
+		t.Fatalf("repeat cancellation rewrote Selection timestamps: distinct updated_at %d -> %d",
+			distinctUpdatedAt, repeatedDistinctUpdatedAt)
+	}
+}
+
 func TestWB06D35BBatchPrimaryKeyCollisionRetriesWithoutAdoptingExistingBatch(t *testing.T) {
 	useWB06D35AIsolatedTestDatabase(t)
 	f, ctx := newWB06D34BFixture(t)
