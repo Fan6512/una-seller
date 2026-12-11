@@ -664,6 +664,82 @@ func TestWB06D35BBatchCreatePersistsMaximumSelectionSet(t *testing.T) {
 	}
 }
 
+
+func TestWB06D35BBatchCancelPreservesBlockedPartitionGroup(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	in := wb06D35BInput("aa000000-0000-4000-8000-000000000217", store, "MLB900317", "MLB900318")
+	batchID, err := s.createCopyBatchRecord(ctx, owner, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var merchant string
+	if err := db.QueryRow(ctx, `SELECT seller_id FROM app.meli_store_connections
+ WHERE owner_user_id=$1::uuid AND id=$2::uuid`, owner, store).Scan(&merchant); err != nil {
+		t.Fatal(err)
+	}
+	groupID := "bb000000-0000-4000-8000-000000000217"
+	blockedAt := time.Now().UTC()
+	partition := map[string]any{
+		"merchant_id": merchant, "ordinals": []int{1, 2},
+		"partition_digest": strings.Repeat("d", 64), "authorization_state": "blocked",
+		"blocked_reason": "authorization_changed", "blocked_at": blockedAt.Format(time.RFC3339Nano),
+	}
+	partitionJSON, err := json.Marshal(map[string]any{"version": 1, "partitions": []any{partition}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches
+ SET sealed_merchant_partitions=$3::jsonb,updated_at=$4
+ WHERE owner_user_id=$1::uuid AND id=$2::uuid`, owner, batchID, string(partitionJSON), blockedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batch_selections
+ SET state='needs_review',reason_code='authorization_changed',merchant_id=$3,
+     identity_model='up',identity_key='33333',group_id=$4::uuid
+ WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid`, owner, batchID, merchant, groupID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batch_groups
+ (id,owner_user_id,batch_id,merchant_id,identity_model,identity_key,representative_ordinal,
+  plan_revision,state,reason_code)
+ VALUES($1::uuid,$2::uuid,$3::uuid,$4,'up','33333',1,1,'blocked','authorization_changed')`,
+		groupID, owner, batchID, merchant); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.cancelCopyBatchRecord(ctx, owner, batchID); err != nil {
+		t.Fatalf("cancel batch with a blocked merchant partition/group: %v", err)
+	}
+	status, err := s.getCopyBatch(ctx, owner, batchID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.State != "cancelled" || status.CancelledAt == nil ||
+		status.Stats.SelectionCount != 2 || status.Stats.ActiveRows != 0 ||
+		status.Stats.NeedsReviewRows != 2 || status.Stats.NeedsReviewGroups != 1 ||
+		status.Stats.CancelledRows != 0 || len(status.Selections) != 2 {
+		t.Fatalf("blocked partition cancellation aggregate is inconsistent: %+v", status.Stats)
+	}
+	for _, selection := range status.Selections {
+		if selection.State != "needs_review" || selection.ReasonCode != "authorization_changed" ||
+			selection.GroupState == nil || *selection.GroupState != "blocked" {
+			t.Fatalf("cancellation overwrote blocked partition/group evidence: %+v", selection)
+		}
+	}
+}
+
 func TestWB06D35BBatchCancelMaximumSelectionSet(t *testing.T) {
 	useWB06D35AIsolatedTestDatabase(t)
 	s, db, owner, store := setupRefreshTest(t)
