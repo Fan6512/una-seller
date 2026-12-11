@@ -68,6 +68,7 @@ func TestCopyBatchRoutesRemainClosedAndEnforceOwnerContract(t *testing.T) {
 		{"GET", path + "/missing", "", true, true, meli.ErrCopyBatchNotFound, 404},
 		{"POST", path + "/batch/cancel", "", true, true, nil, 200},
 		{"POST", path + "/batch/cancel", "", true, true, meli.ErrCopyBatchTerminal, 409},
+		{"POST", path + "/batch/cancel", "", true, true, meli.ErrCopyBatchCompletionPending, 409},
 		{"GET", path + "/batch", "", true, true, errors.New("private batch detail"), 503},
 	} {
 		s.enabled, s.err, s.owner, s.calls = tc.enabled, tc.err, "", 0
@@ -80,6 +81,9 @@ func TestCopyBatchRoutesRemainClosedAndEnforceOwnerContract(t *testing.T) {
 		mux.ServeHTTP(w, req)
 		if w.Code != tc.want || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("%s %s: status=%d body=%s want=%d", tc.method, tc.route, w.Code, w.Body, tc.want)
+		}
+		if tc.want == http.StatusServiceUnavailable && w.Header().Get("Retry-After") != "5" {
+			t.Fatalf("%s %s: Retry-After=%q want=5", tc.method, tc.route, w.Header().Get("Retry-After"))
 		}
 		if tc.want == 503 && tc.enabled == false && s.calls != 0 {
 			t.Fatal("closed batch API called the service")
