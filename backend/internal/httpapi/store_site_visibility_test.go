@@ -61,7 +61,7 @@ func TestStoreSiteVisibilityHTTPPostgres(t *testing.T) {
 	if dsn == "" {
 		t.Skip("PostgreSQL integration requires TEST_DATABASE_URL")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	db, err := pgxpool.New(ctx, dsn)
 	if err != nil {
@@ -76,8 +76,14 @@ func TestStoreSiteVisibilityHTTPPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() {
-		_, _ = db.Exec(ctx, "DELETE FROM app.meli_store_connections WHERE owner_user_id=$1::uuid", owner)
-		_, _ = db.Exec(ctx, "DELETE FROM app.users WHERE id=$1::uuid", owner)
+		clean, done := context.WithTimeout(context.Background(), 5*time.Second)
+		defer done()
+		if _, err := db.Exec(clean, "DELETE FROM app.meli_store_connections WHERE owner_user_id=$1::uuid", owner); err != nil {
+			t.Errorf("clean test store: %v", err)
+		}
+		if _, err := db.Exec(clean, "DELETE FROM app.users WHERE id=$1::uuid", owner); err != nil {
+			t.Errorf("clean test owner: %v", err)
+		}
 	}()
 	if err := db.QueryRow(ctx, `INSERT INTO app.meli_store_connections(owner_user_id,seller_id,marketplaces,marketplaces_status,status)
 VALUES ($1,gen_random_uuid()::text,'[{"site_id":"MLB"}]'::jsonb,'verified','disconnected') RETURNING id::text`, owner).Scan(&store); err != nil {

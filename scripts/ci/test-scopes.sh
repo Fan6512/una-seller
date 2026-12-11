@@ -20,7 +20,8 @@ expect() {
 }
 
 expect 'docs/architecture/DELIVERY.md' $'backend=false\ndesktop=false\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
-expect 'apps/desktop/src/App.tsx' $'backend=false\ndesktop=true\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
+expect 'apps/desktop/src/App.tsx' $'backend=false\ndesktop=true\nextension=false\npersistence=false\nwindows=true\nwindows_mode=test_nsis'
+expect 'apps/desktop/src/WorkingDraftEditor.tsx' $'backend=false\ndesktop=true\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
 expect 'apps/desktop/src/PublishedListingsPage.tsx' $'backend=false\ndesktop=true\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
 expect 'apps/desktop/src/publishedListings.css' $'backend=false\ndesktop=true\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
 expect 'backend/internal/httpapi/orders.go' $'backend=true\ndesktop=false\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'

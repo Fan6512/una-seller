@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createBackgroundTaskStore, createRunNoticePersistence, createRunNoticeTracker, writeRunNoticeState } from "../src/backgroundTaskStore.ts";
 import { listingSyncAggregateProgress, listingSyncTaskPercent, listingSyncActivePhaseTitle, listingSyncCountLabel, listingSyncScopeCounts, listingSyncGroupTitle } from "../src/listingSyncProgress.ts";
 
 test("scope counts clamp independently without mutating server data", () => {
@@ -122,7 +123,6 @@ test("empty task groups never invent an aggregate percentage", () => {
   assert.equal(progress.processing, false);
 });
 
-import { createBackgroundTaskStore, createRunNoticeTracker } from "../src/backgroundTaskStore.ts";
 test("task store is session-local, stable and stale-aware",()=>{
   const a=createBackgroundTaskStore(), b=createBackgroundTaskStore();
   let n=0;const stop=a.subscribe(()=>n++);
@@ -237,4 +237,59 @@ test("terminal history bounded in memory, missing active remains tracked and rec
   tracker.reconcile([incomplete]);assert.deepEqual(tracker.incompleteIds(),["r"]);
   assert.deepEqual(tracker.reconcile([{...incomplete,members:["a","b"]}]),[]);
   assert.deepEqual(tracker.incompleteIds(),[]);
+});
+
+test("100 unchanged polls persist notice evidence once, changed evidence persists again", () => {
+  const writes=[];
+  const persist=createRunNoticePersistence(value=>{writes.push(value);return true;});
+  const tracker=createRunNoticeTracker();
+  for(let i=0;i<100;i++) persist(tracker.keys());
+  assert.equal(writes.length,1);
+  const changed={...tracker.keys(),terminal:["finished"]};
+  persist(changed);persist(changed);
+  assert.equal(writes.length,2);
+  assert.deepEqual(JSON.parse(writes[1]),changed);
+});
+
+test("failed notice persistence retries the same state without advancing the confirmed key", () => {
+  let attempts=0;
+  const persist=createRunNoticePersistence(()=>++attempts>1);
+  const state=createRunNoticeTracker().keys();
+  persist(state);persist(state);persist(state);
+  assert.equal(attempts,2);
+});
+
+
+test("notice persistence retries a failed primary write but ignores legacy cleanup failures", () => {
+  const state = {active:["run-1"],terminal:[],attention:[],members:[],missingSince:[]};
+  let writes = 0;
+  const persisted = [];
+  const storage = {
+    setItem(_key, value) {
+      writes++;
+      if (writes === 1) throw new Error("quota exceeded");
+      persisted.push(value);
+    },
+    removeItem() { throw new Error("legacy key cleanup denied"); },
+  };
+  const persist = createRunNoticePersistence(serialized =>
+    writeRunNoticeState(storage,"notice-key",serialized,["legacy-a","legacy-b"]));
+  persist(state);
+  persist(state);
+  persist(state);
+  assert.equal(writes,2,"a failed primary write is retried, then deduplicated after success");
+  assert.deepEqual(persisted,[JSON.stringify(state)]);
+});
+
+test("notice persistence reports a failed primary storage write without advancing the watermark", () => {
+  const state = {active:["run-2"],terminal:[],attention:[],members:[],missingSince:[]};
+  let writes = 0;
+  const persist = createRunNoticePersistence(serialized =>
+    writeRunNoticeState({
+      setItem() { writes++; throw new Error("storage unavailable"); },
+      removeItem() {},
+    },"notice-key",serialized,[]));
+  persist(state);
+  persist(state);
+  assert.equal(writes,2);
 });

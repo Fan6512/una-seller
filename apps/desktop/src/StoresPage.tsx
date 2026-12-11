@@ -1,4 +1,4 @@
-import { useStoreSitePreferences } from "./StoreSitePreferences";
+import { useStoreSitePreferences, type StoreSiteWriteResult } from "./StoreSitePreferences";
 import { isStoreSiteVisible } from "./storeSiteVisibility";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { recordCacheHit } from "./DevelopmentDiagnostics";
@@ -29,8 +29,8 @@ const publicationModeBadges: Record<string, string> = {
 };
 
 export default function StoresPage({ onConnectionChecked }: { onConnectionChecked?: (storeId: string) => void }) {
-  const { hidden, ready, busy: siteBusy, loadError, refresh: refreshSites, setVisible, confirmVisible } = useStoreSitePreferences();
-  const [siteError, setSiteError] = useState<{ storeId: string; siteId: string } | null>(null);
+  const { hidden, ready, busy: siteBusy, loadError, loadOnce: loadSitesOnce, setVisible, confirmVisible } = useStoreSitePreferences();
+  const [siteErrors, setSiteErrors] = useState<Record<string, { siteId: string; result: Exclude<StoreSiteWriteResult, "ok"> }>>({});
   const [items, setItems] = useState<StoreConnection[]>(() => cachedStores() ?? []);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -180,7 +180,17 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
   }
 
   async function toggleSite(storeId: string, siteId: string, visible: boolean) {
-    if (!await setVisible(storeId, siteId, visible)) setSiteError({ storeId, siteId });
+    const result = await setVisible(storeId, siteId, visible);
+    setSiteErrors(current => {
+      if (result === "ok") {
+        if (!current[storeId]) return current;
+        const next = { ...current };
+        delete next[storeId];
+        return next;
+      }
+      if (current[storeId]?.result === "unconfirmed") return current;
+      return { ...current, [storeId]: { siteId, result } };
+    });
   }
 
   async function disconnect(item: StoreConnection) {
@@ -231,6 +241,7 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
         <div className="store-list">
           {items.map((item) => {
             const siteIds = [...new Set(item.marketplaces.map(site => site.site_id).filter(Boolean))];
+            const siteError = siteErrors[item.id];
             const visibleCount = siteIds.filter(siteId => isStoreSiteVisible(hidden, item.id, siteId)).length;
             return <details key={item.id} className="store-card">
               <summary className="store-card-top">
@@ -286,26 +297,36 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
                     : siteIds.length === 0
                       ? <span className="store-note">该账号目前没有返回可经营站点。</span>
                       : loadError
-                        ? <div className="store-actions"><span role="status">云端设置暂不可读取</span><button type="button" className="refresh-button" disabled={siteBusy} onClick={() => void refreshSites()}>重试</button></div>
+                        ? <div className="store-actions"><span role="status">云端设置暂不可读取</span><button type="button" className="refresh-button" disabled={siteBusy} onClick={() => void loadSitesOnce()}>重试</button></div>
                         : !ready ? <span role="status">正在读取云端设置…</span>
                         : <div className="store-site-chips" role="group" aria-label={storeDisplayName(item) + " 的筛选站点"}>
                           {siteIds.map(siteId => {
                             const shown = isStoreSiteVisible(hidden, item.id, siteId);
                             return <button key={siteId} type="button" className="store-site-chip"
                               title={shown ? "已显示，点击隐藏" : "已隐藏，点击显示"}
-                              aria-pressed={shown} disabled={siteBusy || siteError !== null} onClick={() => void toggleSite(item.id, siteId, !shown)}>
+                              aria-pressed={shown} disabled={siteBusy || siteError?.result === "unconfirmed"} onClick={() => void toggleSite(item.id, siteId, !shown)}>
                               <span aria-hidden="true">{shown ? "✓" : "–"}</span> {sourceSiteLabel(siteId)}
                             </button>;
                           })}
                         </div>}
-                  {siteError?.storeId === item.id && <div className="store-actions">
-                    <p className="store-row-feedback store-error" role="alert">未能确认云端保存，请先重新读取。</p>
-                    <button type="button" className="refresh-button" disabled={siteBusy}
+                  {siteError && <div className="store-actions">
+                    <p className="store-row-feedback store-error" role="alert">{
+                      siteError.result === "busy" ? "另一项站点操作正在进行，本次未发送。"
+                        : siteError.result === "not_sent" ? "本次未发送，请稍后重试。"
+                          : siteError.result === "rejected" ? "云端未接受这次修改，请检查店铺状态后重试。"
+                            : "未能确认云端保存，请先重新读取。"
+                    }</p>
+                    {siteError.result === "unconfirmed" && <button type="button" className="refresh-button" disabled={siteBusy}
                       onClick={async () => {
-                        if (await confirmVisible(siteError.storeId, siteError.siteId)) {
-                          setSiteError(current => current === siteError ? null : current);
+                        if (await confirmVisible(item.id, siteError.siteId)) {
+                          setSiteErrors(current => {
+                            if (current[item.id] !== siteError) return current;
+                            const next = { ...current };
+                            delete next[item.id];
+                            return next;
+                          });
                         }
-                      }}>重新读取</button>
+                      }}>重新读取</button>}
                   </div>}
                 </div>
                 {(item.status === "reauth_required" || item.status === "refresh_unknown" || item.status === "disconnected") &&

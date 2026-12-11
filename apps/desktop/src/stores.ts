@@ -173,7 +173,7 @@ export function readableStoreError(error: unknown, fallback: string): string {
 }
 
 export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PATCH" | "PUT", signal?: AbortSignal, listing = false, body?: string,
-  errorLabel?: (code: string, status: number) => string): Promise<T> {
+  errorLabel?: (code: string, status: number) => string, onDispatch?: () => void): Promise<T> {
   const lifetime = authLifetime();
   const diagnostic = beginRequestDiagnostic(path, method);
   const assertActive = () => {
@@ -192,6 +192,7 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PA
         ? (cached) => diagnostic("token_preflight", undefined, undefined, cached) : undefined);
       duringPreflight = false;
       assertActive();
+      onDispatch?.();
       const response = await fetch(apiBase + path, {
         method,
         signal,

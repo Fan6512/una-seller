@@ -14,7 +14,8 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import OrdersPage, { dispatchDeadlineLabel, safeOrderStatus } from "/src/OrdersPage.tsx";
 import PublishedListingsPage from "/src/PublishedListingsPage.tsx";
-import { StoreSitePreferences } from "/src/StoreSitePreferences.tsx";
+import { StoreSitePreferences, useStoreSitePreferences } from "/src/StoreSitePreferences.tsx";
+import StoresPage from "/src/StoresPage.tsx";
 import DesktopToolbar, { revealToolbarFocus } from "/src/DesktopToolbar.tsx";
 import "/src/styles.css";
 import "/src/desktopShell.css";
@@ -94,11 +95,20 @@ for (const [status, substatus, label] of [
 let cloudSiteReads = 0;
 let cloudHiddenSites = [];
 let cloudSiteUnavailable = false;
+const cloudSiteWrites = [];
+let holdSiteWrite = false;
+let pendingSiteFailure;
 window.fetch = (path, options) => {
   const { pathname, searchParams } = new URL(path, location.href);
   if (pathname === "/api/v1/account/store-site-visibility" && options?.method === "GET") {
     cloudSiteReads++;
     return Promise.resolve(cloudSiteUnavailable ? Response.json({}, { status: 503 }) : Response.json({ items: cloudHiddenSites }));
+  }
+  if (pathname === "/api/v1/account/store-site-visibility" && options?.method === "PUT") {
+    const body = JSON.parse(options.body);
+    cloudSiteWrites.push(body);
+    if (holdSiteWrite) return new Promise((_, reject) => { pendingSiteFailure = reject; });
+    return Promise.resolve(Response.json({ visible: body.visible }));
   }
   if (pathname === "/api/v1/stores") return Promise.resolve(Response.json({ items: stores }));
   if (pathname.endsWith("/display-name") && options.method === "PATCH") {
@@ -320,16 +330,22 @@ try {
           React.createElement("div", {className: "main-content", onFocusCapture: revealToolbarFocus},
             React.createElement("div", {hidden: !visible}, page === "orders"
               ? React.createElement(OrdersPage, {visible, onOpenStoreSettings:openStoreSettings, installingUpdate: false, beginSync() { active++; return () => active--; }})
-              : React.createElement(PublishedListingsPage, {visible, onOpenStoreSettings:openStoreSettings, installingUpdate: false, beginSync() { return () => {}; }})),
+              : page === "stores" ? React.createElement(StoresPage)
+                : React.createElement(PublishedListingsPage, {visible, onOpenStoreSettings:openStoreSettings, installingUpdate: false, beginSync() { return () => {}; }})),
             React.createElement("div", {id: "toolbar-scroll-fixture", style: {paddingTop: 200}},
               React.createElement("button", {id: "toolbar-focus-target"}, "Focus target"),
               React.createElement("div", {style: {height: 900}}))))));
   }
   let siteSession = 0;
+  let sitePrefs;
+  function SiteProbe() {
+    sitePrefs = useStoreSitePreferences();
+    return null;
+  }
   const renderShell = (page, visible, task = false) => flushSync(() => {
     taskStore.publish(task?[backgroundSample]:[]);
     root.render(React.createElement(OperationFeedbackContext.Provider, {value: feedback},
-      React.createElement(StoreSitePreferences, {key: siteSession}, React.createElement(Shell, {page, visible}))));
+      React.createElement(StoreSitePreferences, {key: siteSession}, React.createElement(SiteProbe), React.createElement(Shell, {page, visible}))));
   });
   document.documentElement.classList.add("una-desktop-toolbar-document");
   renderShell("orders", true);
@@ -1108,6 +1124,24 @@ try {
   const hiddenSiteSelect = document.querySelector('select[aria-label="站点和物流模式"]');
   assert(hiddenSiteSelect?.options.length === 1 && hiddenSiteSelect.value === "all" && storeSettingsButton(),
     "all-hidden preference removed the history scope or settings recovery");
+  renderShell("stores", true);
+  await waitFor(() => document.querySelectorAll(".store-card").length === 2, "store rows missing");
+  const [firstStoreRow, secondStoreRow] = document.querySelectorAll(".store-card");
+  flushSync(() => { firstStoreRow.open = true; secondStoreRow.open = true; });
+  const siteButton = row => row.querySelector(".store-site-chip");
+  holdSiteWrite = true;
+  flushSync(() => siteButton(firstStoreRow).click());
+  await waitFor(() => pendingSiteFailure, "first store write did not dispatch");
+  const responseWhenBusy = await sitePrefs.setVisible("two", "MLM", false);
+  assert(responseWhenBusy === "busy" && cloudSiteWrites.length === 1, "busy write was sent or reported as unknown");
+  holdSiteWrite = false;
+  pendingSiteFailure(new TypeError("synthetic transport failure"));
+  await waitFor(() => firstStoreRow.textContent.includes("未能确认云端保存") && !siteButton(secondStoreRow).disabled,
+    "uncertain write did not isolate its recovery to the failed store");
+  assert(siteButton(firstStoreRow).disabled, "uncertain store allowed another write before readback");
+  flushSync(() => siteButton(secondStoreRow).click());
+  await waitFor(() => cloudSiteWrites.length === 2 && !siteButton(secondStoreRow).disabled, "the other store could not save");
+  assert(firstStoreRow.textContent.includes("未能确认云端保存"), "saving the other store cleared the first store's warning");
   renderShell("published", true);
   // Empty states must provide a direct action without restoring the global shortcut.
   for (const item of stores) item.status="disconnected";

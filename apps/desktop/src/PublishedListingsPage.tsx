@@ -96,7 +96,9 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
     ? verifiedMarkets.find(market => marketKey(market) === scopeValue) : undefined;
   function onDirtyChange(dirty: boolean) {
     draftGuard.onDirtyChange(dirty);
-    setEditing(dirty && store && scopeValue ? { store: store.id, scope: scopeValue } : null);
+    setEditing(current => !dirty || !store || !scopeValue ? null
+      : current?.store === store.id && current.scope === scopeValue ? current
+        : { store: store.id, scope: scopeValue });
   }
   return <div className="published-page">
     <div className="page-heading">
