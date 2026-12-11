@@ -13,7 +13,7 @@ import { getOwnProduct, getOwnProductPage, updateOwnProduct, OWN_PRODUCT_PAGE_SI
 import { confirmPublication, getPublicationTargets, type ProductPublicationTarget } from "./ownProducts";
 import { getSiteTitleMode, type SiteTitleMode } from "./titleModePreference";
 import { formatOwnProductAddedAt, resolveOwnProductDateRange, type OwnProductDatePreset, type OwnProductSort } from "./productDateFilters";
-import { emptyProductPageFallback, productSaveNeedsReadback } from "./workbenchRules";
+import { emptyProductPageFallback, saveFailureMessage, saveNeedsReadback, WORKBENCH_SAVE_TIMEOUT_MS } from "./workbenchRules";
 import { useWorkbenchSplit, WorkbenchSplitter, WorkbenchViewControls } from "./workbenchSplit";
 import { workbenchGridTemplateColumns } from "./workbenchSplitLayout";
 import { effectiveWorkbenchView } from "./workbenchPresentation";
@@ -140,7 +140,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     if(currentValidation||!current.title.trim())return false;
     mutation.current=true;saveInFlight.current=true;setSaving(true);setStatus("");
     try {
-      const {product:next}=await updateOwnProduct(product.id,{...current,revision:product.revision},new AbortController().signal);
+      const {product:next}=await updateOwnProduct(product.id,{...current,revision:product.revision},AbortSignal.any([authLifetime(),AbortSignal.timeout(WORKBENCH_SAVE_TIMEOUT_MS)]));
       setProduct(next);store.reset({title:next.title,description:next.description,notes:next.notes,
         listing_fields:initialListingFields(next.listing_fields,next,next.title)});
       // Product-library order is based on immutable created_at; editing must not move a card.
@@ -151,11 +151,11 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
       setStatus("已保存到产品箱，重启后可恢复");
       return true;
     } catch(e) {
-      const message=e instanceof Error?e.message:"保存失败";
+      const message=saveFailureMessage(e)??(e instanceof Error?e.message:"保存失败");
       setStatus(message);
       // A timeout or 202 may have committed. Do not replay stale revision.
       const code=e instanceof ProductRequestError?e.status:undefined;
-      if(productSaveNeedsReadback(code))setUnknown(true);
+      if(saveNeedsReadback(code))setUnknown(true);
       return false;
     } finally {mutation.current=false;saveInFlight.current=false;setSaving(false);}
   };

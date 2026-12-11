@@ -202,12 +202,23 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
   const app=readFileSync(new URL("../src/App.tsx",import.meta.url),"utf8");
   const draft=readFileSync(new URL("../src/WorkingDraftEditor.tsx",import.meta.url),"utf8");
   const own=readFileSync(new URL("../src/OwnProductsPage.tsx",import.meta.url),"utf8");
+  const capability=readFileSync(new URL("../src-tauri/capabilities/default.json",import.meta.url),"utf8");
+  assert.match(capability,/"core:window:allow-close"/);
+  assert.match(capability,/"core:window:allow-destroy"/);
   assert.match(app,/onCloseRequested/);
   assert.match(app,/aria-modal="true"/);
   assert.match(app,/保存并继续/);
   assert.match(app,/放弃修改/);
   assert.match(app,/>取消<\/button>/);
   assert.match(app,/currentWindow\.destroy\(\)/);
+  assert.match(app,/currentWindow\.close\(\)/);
+  assert.match(app,/forceCloseRequestInFlight\.current/);
+  assert.match(app,/if \(destroyInFlight\.current\) \{[\s\S]*?markCloseFailureAvailable\(true\)/);
+  assert.match(app,/WINDOW_DESTROY_TIMEOUT_MS/);
+  assert.match(app,/closeRequestDecision/);
+  assert.match(app,/if \(decision === "allow-native"\)/);
+  assert.match(app,/markCloseFailureAvailable\(false\)/);
+  assert.doesNotMatch(app,/leaveGuard\.confirm\(null\)/);
   assert.match(app,/if \(!afterGuard && draftDirtyRef\.current\)/);
   assert.match(app,/registerInboxSave/);
   assert.match(app,/registerOwnSave/);
@@ -217,8 +228,13 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
   assert.match(leaveFinish,/if \(workspaceTab === "inbox"\) updateDraftDirty\(false\)/);
   assert.match(leaveFinish,/else if \(workspaceTab === "products"\) updateOwnDirty\(false\)/);
   assert.match(leaveFinish,/else updateGroupDirty\(false\)/);
-  assert.ok(leaveFinish.indexOf("updateDraftDirty(false)")<leaveFinish.indexOf("action?.()"),
-    "Tauri close guard refs must clear before the pending close/navigation action");
+  assert.ok(leaveFinish.indexOf("leaveGuard.take(saved)")<leaveFinish.indexOf("intent.run()"),
+    "the synchronous leave gate must reset before running the pending close/navigation action");
+  assert.match(leaveFinish,/if \(intent\.kind === "navigate" && !saved\)/);
+  assert.match(leaveFinish,/leaveGuard\.restore\(intent\)/);
+  assert.ok(leaveFinish.indexOf("intent.run()")<leaveFinish.indexOf("updateDraftDirty(false)"),
+    "dirty state must only be cleared after the navigation action succeeds");
+  assert.doesNotMatch(leaveFinish,/action\?\.\(\)/);
   assert.match(draft,/onRegisterSave\(invokeSave\)/);
   assert.match(draft,/onRequestLeave\(\(\) => setReload/);
   assert.match(own,/onRequestLeave\(\(\)=>\{pendingInitialSelection\.current=null;setSelected\(id\);split\.revealDetail\(\);\},dirty\)/);

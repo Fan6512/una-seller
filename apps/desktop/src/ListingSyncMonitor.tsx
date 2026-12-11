@@ -5,7 +5,7 @@ import { copyAttentionKey, copyImageNeedsAttention, copyTaskActive, copyTaskObse
 import type { CopyTaskStore } from "./copyTaskStore";
 import { listingSyncAggregateProgress, listingSyncCountLabel, listingSyncGroupTitle } from "./listingSyncProgress";
 import { useOperationFeedback } from "./operationFeedbackContext";
-import { createRunNoticeTracker, type BackgroundTaskStore, type BackgroundTaskSnapshot, type RunObservation, type RunNoticeState } from "./backgroundTaskStore";
+import { createRunNoticePersistence, createRunNoticeTracker, writeRunNoticeState, type BackgroundTaskStore, type BackgroundTaskSnapshot, type RunObservation, type RunNoticeState } from "./backgroundTaskStore";
 
 const STORAGE_PREFIX = "una-seller:listing-sync:";
 function storageKey(accountId:string) { return STORAGE_PREFIX+"evidence-v2:"+encodeURIComponent(accountId); }
@@ -36,13 +36,16 @@ function readState(accountId:string):Partial<RunNoticeState> {
     return {active,terminal:strings(value.terminal),attention:strings(value.attention),members,missingSince};
   }catch{return {};}
 }
-function writeState(accountId:string,state:RunNoticeState) {
+function writeState(accountId:string,serialized:string):boolean {
+  const suffix=":"+encodeURIComponent(accountId);
+  const legacyKeys=["previous-active","seen-terminal","seen-attention"]
+    .map(key=>STORAGE_PREFIX+key+suffix);
+  // In-memory evidence remains available when the primary storage write fails.
   try {
-    window.localStorage.setItem(storageKey(accountId),JSON.stringify(state));
-    const suffix=":"+encodeURIComponent(accountId);
-    for(const key of ["previous-active","seen-terminal","seen-attention"])
-      window.localStorage.removeItem(STORAGE_PREFIX+key+suffix);
-  }catch{/* In-memory evidence remains available. */}
+    return writeRunNoticeState(window.localStorage,storageKey(accountId),serialized,legacyKeys);
+  } catch {
+    return false;
+  }
 }
 function copyStateLabel(task:CopyTaskStatus) {
   return ({queued:"排队中",running:"读取商品资料",retry_wait:"等待自动重试",needs_review:"等待核实",completed:"已入库",cancelled:"已取消",failed:"失败"})[task.state];
@@ -175,6 +178,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
     let controller: AbortController | undefined;
     const tracker = createRunNoticeTracker(readState(accountId));
     let copyPollAfter="";
+    const persistNoticeState = createRunNoticePersistence(serialized => writeState(accountId, serialized));
     let lastListingItems: ListingSyncTask[] = [];
     let storeNames: Record<string, string> = Object.fromEntries(
       (cachedStores() ?? []).map(store => [store.id, storeDisplayName(store)]));
@@ -362,7 +366,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         const displayedIds = new Set(taskStore.getSnapshot().tasks.map(task => task.id));
         for (const id of labelSources.keys()) if (!displayedIds.has(id)) labelSources.delete(id);
         relabel();
-        writeState(accountId,tracker.keys());
+        persistNoticeState(tracker.keys());
         if (notices.length === 1) {
           const notice = notices[0]!;
           feedback.notice({scope:"listing-sync",key:notice.id},notice.kind,notice.title,notice.description);
@@ -387,7 +391,16 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
       }
     };
     void poll();
-    return () => { stopped = true; unsubscribe(); if (timer) clearTimeout(timer); controller?.abort(); taskStore.clear(); };
+    return () => {
+      stopped = true;
+      unsubscribe();
+      if (timer) clearTimeout(timer);
+      controller?.abort();
+      // Persist the final tracker snapshot; a failed prior write gets one last attempt.
+      try { persistNoticeState(tracker.keys()); } catch { /* Keep teardown best-effort. */ }
+      try { feedback.flushNotices(); } catch { /* Cleanup must still release resources. */ }
+      taskStore.clear();
+    };
   }, [feedback,accountId,taskStore,copyTaskStore]);
   return null;
 }

@@ -2,9 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   approvalBlockReason,
+  closeRequestDecision,
   countApprovalOutcomes,
+  createLeaveGuard,
   emptyProductPageFallback,
-  productSaveNeedsReadback,
+  saveFailureMessage,
+  saveNeedsReadback,
+  WINDOW_DESTROY_TIMEOUT_MS,
+  WORKBENCH_SAVE_TIMEOUT_MS,
 } from "../src/workbenchRules.ts";
 
 test("batch approval distinguishes actual transfers, existing products and failures", () => {
@@ -18,10 +23,10 @@ test("batch approval distinguishes actual transfers, existing products and failu
 
 test("deterministic write rejection does not lock the product editor", () => {
   for (const code of [400,404,409,415,422]) {
-    assert.equal(productSaveNeedsReadback(code), false, String(code));
+    assert.equal(saveNeedsReadback(code), false, String(code));
   }
-  for (const code of [undefined,202,401,500,504]) {
-    assert.equal(productSaveNeedsReadback(code), true, String(code));
+  for (const code of [undefined,202,401,408,500,504]) {
+    assert.equal(saveNeedsReadback(code), true, String(code));
   }
 });
 
@@ -39,4 +44,80 @@ test("approve button gives actionable feedback without bypassing selection and s
   assert.match(approvalBlockReason(1,true),/保存/);
   assert.equal(approvalBlockReason(1,false),null);
   assert.equal(approvalBlockReason(9,false),null);
+});
+
+test("100 repeated close requests admit one native destroy", () => {
+  const guard = createLeaveGuard();
+  let destroys = 0;
+  for (let i = 0; i < 100; i++) {
+    if (guard.beginClose()) destroys++;
+  }
+  assert.equal(destroys, 1);
+  assert.equal(guard.phase(), "closing");
+  assert.equal(guard.cancel(), false);
+  guard.closeFailed();
+  assert.equal(guard.phase(), "idle", "destroy failure must restore an actionable state");
+  assert.equal(guard.hasPending(), false);
+  assert.equal(guard.take(false), null);
+  assert.equal(guard.cancel(), false);
+  assert.equal(guard.beginClose(), true, "the user can retry after failure");
+});
+
+test("save in flight preserves the first leave intent and rejects discard", () => {
+  const guard = createLeaveGuard();
+  const close = {kind:"close", run:()=>{}};
+  const navigate = {kind:"navigate", run:()=>{}};
+  assert.equal(guard.confirm(close), true);
+  assert.equal(guard.beginSave(), true);
+  assert.equal(guard.confirm(navigate), false);
+  assert.equal(guard.beginSave(), false);
+  assert.equal(guard.cancel(), false);
+  assert.equal(guard.take(false), null);
+  assert.equal(guard.beginClose(), false);
+  guard.saveFailed();
+  assert.equal(guard.phase(), "confirming");
+  assert.equal(guard.beginSave(), true);
+  assert.equal(guard.take(true), close);
+  assert.equal(guard.take(true), null);
+  assert.equal(guard.beginClose(), true);
+});
+
+test("approval close requests do not reserve or poison the leave state machine", () => {
+  const guard = createLeaveGuard();
+  assert.equal(closeRequestDecision({
+    approving:true, phase:guard.phase(), dirty:true, closeFailureAvailable:false,
+  }), "blocked-approval");
+  assert.equal(guard.phase(), "idle");
+  assert.equal(guard.hasPending(), false);
+  assert.equal(guard.beginSave(), false);
+  assert.equal(guard.beginClose(), true, "navigation and close become available after approval ends");
+});
+
+test("close policy provides a native fallback after destroy failure only when clean", () => {
+  const common = {approving:false,phase:"idle",closeFailureAvailable:true};
+  assert.equal(closeRequestDecision({...common,dirty:false}), "allow-native");
+  assert.equal(closeRequestDecision({...common,dirty:true}), "show-close-failure");
+  assert.equal(closeRequestDecision({...common,approving:true,dirty:false}), "blocked-approval");
+  assert.equal(closeRequestDecision({...common,phase:"closing",dirty:false}), "blocked-transition");
+});
+
+test("failed navigation can restore its leave intent without clearing dirty state", () => {
+  const guard = createLeaveGuard();
+  const navigate = {kind:"navigate",run:()=>false};
+  assert.equal(guard.confirm(navigate),true);
+  const intent=guard.take(false);
+  assert.equal(intent,navigate);
+  assert.equal(guard.phase(),"idle");
+  assert.equal(guard.restore(intent),true);
+  assert.equal(guard.phase(),"confirming");
+  assert.equal(guard.hasPending(),true);
+  assert.equal(guard.take(false),navigate);
+});
+
+test("save deadlines and timeout messages are consistent and localized", () => {
+  assert.equal(WORKBENCH_SAVE_TIMEOUT_MS,20_000);
+  assert.equal(WINDOW_DESTROY_TIMEOUT_MS,8_000);
+  assert.match(saveFailureMessage({name:"TimeoutError"}),/等待超时/);
+  assert.match(saveFailureMessage({name:"AbortError"}),/请求中断/);
+  assert.equal(saveFailureMessage({name:"TypeError",message:"offline"}),null);
 });
