@@ -12,6 +12,12 @@ test("after-sales page uses local read-only projections and explains empty data 
   assert.match(page, /页面不会自动标记已读/);
   assert.match(page, /onChange=\{\(event\) => setStoreId\(event\.currentTarget\.value\)\}/);
   assert.match(page, /onChange=\{\(event\) => setSiteId\(event\.currentTarget\.value\)\}/);
+  assert.match(page, /visibleStoreMarkets\(hidden, store\.id, store\.marketplaces\)/);
+  assert.match(page, /storeDisplayName\(store\)/);
+  assert.match(page, /平台记录的回复/);
+  assert.match(page, /item\.direction === "outgoing" \? "卖家发出"/);
+  assert.match(page, /不含索赔沟通记录/);
+  assert.match(page, /error && items\.length === 0[\s\S]*重试读取/);
   assert.match(page, /item\.time_kind === "updated"/);
   assert.match(page, /item\.claim_evidence !== "verified"/);
   assert.match(page, /if \(item\.seller_mandatory\)/);

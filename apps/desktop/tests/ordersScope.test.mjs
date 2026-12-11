@@ -14,6 +14,8 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import OrdersPage, { dispatchDeadlineLabel, safeOrderStatus } from "/src/OrdersPage.tsx";
 import PublishedListingsPage from "/src/PublishedListingsPage.tsx";
+import { StoreSitePreferences, useStoreSitePreferences } from "/src/StoreSitePreferences.tsx";
+import StoresPage from "/src/StoresPage.tsx";
 import DesktopToolbar, { revealToolbarFocus } from "/src/DesktopToolbar.tsx";
 import "/src/styles.css";
 import "/src/desktopShell.css";
@@ -24,7 +26,7 @@ import {toast} from "@yusufceng1z/ding-react";
 import ListingSyncMonitor from "/src/ListingSyncMonitor.tsx";
 import {OperationFeedbackToaster,renderOperationFeedback} from "/src/OperationFeedbackToaster.tsx";
 import { createFeedback } from "/src/operationFeedback.ts";
-import { listStores } from "/src/stores.ts";
+import { listStores, updateStoreDisplayName } from "/src/stores.ts";
 import { OperationFeedbackContext } from "/src/operationFeedbackContext.ts";
 import { displayOrderStatus, hasProcurement, orderMoney, orderStatusLabel, orderVariationText,
   shouldApplyOrderRefresh, shouldStopLogisticsBatch, shipmentStatusLabel, orderDate, officialTrackingURL, orderUSD, orderFulfillmentStatus, orderBusinessStatus } from "/src/orders.ts";
@@ -90,9 +92,33 @@ for (const [status, substatus, label] of [
   ["shipped", "out_for_delivery", "派送中"], ["delivered", "", "已签收"],
   ["cancelled", "", "物流已取消"], ["unknown_new", "", "未知状态"],
 ]) assert(shipmentStatusLabel({ status, substatus }) === label, "wrong official shipment label: " + status);
+let cloudSiteReads = 0;
+let cloudHiddenSites = [];
+let cloudSiteUnavailable = false;
+const cloudSiteWrites = [];
+let holdSiteWrite = false;
+let denySiteWrite = false;
+let pendingSiteFailure;
 window.fetch = (path, options) => {
   const { pathname, searchParams } = new URL(path, location.href);
+  if (pathname === "/api/v1/account/store-site-visibility" && options?.method === "GET") {
+    cloudSiteReads++;
+    return Promise.resolve(cloudSiteUnavailable ? Response.json({}, { status: 503 }) : Response.json({ items: cloudHiddenSites }));
+  }
+  if (pathname === "/api/v1/account/store-site-visibility" && options?.method === "PUT") {
+    const body = JSON.parse(options.body);
+    cloudSiteWrites.push(body);
+    if (denySiteWrite) return Promise.resolve(Response.json({}, { status: 401 }));
+    if (holdSiteWrite) return new Promise((_, reject) => { pendingSiteFailure = reject; });
+    return Promise.resolve(Response.json({ visible: body.visible }));
+  }
   if (pathname === "/api/v1/stores") return Promise.resolve(Response.json({ items: stores }));
+  if (pathname.endsWith("/display-name") && options.method === "PATCH") {
+    const item=stores.find(s=>pathname==="/api/v1/stores/"+s.id+"/display-name");
+    if (!item) return Promise.resolve(Response.json({}, {status:404}));
+    item.display_name=JSON.parse(options.body).display_name;
+    return Promise.resolve(Response.json({display_name:item.display_name}));
+  }
   if (pathname.endsWith("/published-listings/sync")) return Promise.resolve(Response.json({}, {status: 404}));
   if (pathname.endsWith("/published-listings")) return Promise.resolve(Response.json({
     items: [{id: "MLB123", title: "Fixture listing", description: "Fixture description", price: 12, currency_id: "USD", available_quantity: 10}],
@@ -294,24 +320,34 @@ try {
   const taskStore=createBackgroundTaskStore();
   const backgroundSample={id:"r",title:"Long shop name ".repeat(10),description:"发现 100/100 · 处理 24/100",progress:.62,status:"running",
     scopes:[{id:"s",label:"MLB",description:"处理 24/100",status:"运行中",progress:.62}]};
-  let listingNav=0;
+  let listingNav=0, storeSettingsNav=0;
+  const openStoreSettings=()=>{storeSettingsNav++;};
+  const storeSettingsButton=()=>[...document.querySelectorAll("button")].find(b=>b.textContent==="前往店铺管理"&&!b.closest("[hidden]"));
   function Shell({ page = "orders", visible = true }) {
     return React.createElement("div", {className: "app-shell desktop-shell", "data-sidebar-collapsed": true, "data-window-narrow": true},
       React.createElement("aside", {className: "desktop-sidebar"}),
       React.createElement("div", {className: "desktop-content"},
-        React.createElement(DesktopToolbar, {pageLabel: visible ? page : "设置", onManageStores() {},
+        React.createElement(DesktopToolbar, {pageLabel: visible ? page : "设置",
           task: React.createElement(BackgroundTaskIsland,{store:taskStore,onOpenListings(){listingNav++;}})},
           React.createElement("div", {className: "main-content", onFocusCapture: revealToolbarFocus},
             React.createElement("div", {hidden: !visible}, page === "orders"
-              ? React.createElement(OrdersPage, {visible, installingUpdate: false, beginSync() { active++; return () => active--; }})
-              : React.createElement(PublishedListingsPage, {visible, installingUpdate: false, beginSync() { return () => {}; }})),
+              ? React.createElement(OrdersPage, {visible, onOpenStoreSettings:openStoreSettings, installingUpdate: false, beginSync() { active++; return () => active--; }})
+              : page === "stores" ? React.createElement(StoresPage)
+                : React.createElement(PublishedListingsPage, {visible, onOpenStoreSettings:openStoreSettings, installingUpdate: false, beginSync() { return () => {}; }})),
             React.createElement("div", {id: "toolbar-scroll-fixture", style: {paddingTop: 200}},
               React.createElement("button", {id: "toolbar-focus-target"}, "Focus target"),
               React.createElement("div", {style: {height: 900}}))))));
   }
+  let siteSession = 0;
+  let sitePrefs;
+  function SiteProbe() {
+    sitePrefs = useStoreSitePreferences();
+    return null;
+  }
   const renderShell = (page, visible, task = false) => flushSync(() => {
     taskStore.publish(task?[backgroundSample]:[]);
-    root.render(React.createElement(OperationFeedbackContext.Provider, {value: feedback}, React.createElement(Shell, {page, visible})));
+    root.render(React.createElement(OperationFeedbackContext.Provider, {value: feedback},
+      React.createElement(StoreSitePreferences, {key: siteSession}, React.createElement(SiteProbe), React.createElement(Shell, {page, visible}))));
   });
   document.documentElement.classList.add("una-desktop-toolbar-document");
   renderShell("orders", true);
@@ -413,11 +449,22 @@ try {
   await listStores(true);
   await waitFor(() => button()?.disabled && document.querySelector(".orders-filter-note")?.textContent.includes("重新授权"),
     "reauthorization status did not disable sync");
+  assert(storeSettingsButton(), "reauthorization has no recovery action");
+  flushSync(()=>storeSettingsButton().click());
+  assert(storeSettingsNav===1,"reauthorization action did not navigate");
+  stores[0].status = "refresh_unknown";
+  await listStores(true);
+  await waitFor(()=>button()?.disabled && document.querySelector(".orders-filter-note[role=status] + .orders-filter-note")?.textContent.includes("续签") && storeSettingsButton(), "unknown refresh recovery missing");
+  flushSync(()=>storeSettingsButton().click());
+  assert(storeSettingsNav===2,"unknown refresh action did not navigate");
   stores[0].status = "token_expired";
   await listStores(true);
   await waitFor(() => button() && !button().disabled &&
     document.querySelector(".orders-filter-note")?.textContent.includes("访问令牌已到期"),
     "expired-token store remained disabled after refreshing status");
+  assert(storeSettingsButton(),"expired token recovery action missing");
+  flushSync(()=>storeSettingsButton().click());
+  assert(storeSettingsNav===3,"expired-token action did not navigate");
   const afterRefresh = await start();
   stores[0].status = "connected";
   afterRefresh.resolve(Response.json({ ...progress, has_more: false }));
@@ -933,6 +980,24 @@ try {
   window.scrollTo(0, 0);
   const shell = document.querySelector(".desktop-shell");
   const capsule = () => document.querySelector(".desktop-toolbar-scope").getBoundingClientRect();
+  const assertToolbarBounds = width => {
+    const bounds=header.getBoundingClientRect(), style=getComputedStyle(header);
+    const innerLeft=bounds.left+parseFloat(style.paddingLeft)+parseFloat(style.borderLeftWidth);
+    const innerRight=bounds.right-parseFloat(style.paddingRight)-parseFloat(style.borderRightWidth);
+    const task=document.querySelector(".desktop-toolbar-task").getBoundingClientRect();
+    const trigger=document.querySelector(".background-task-trigger").getBoundingClientRect();
+    assert(!document.querySelector(".desktop-toolbar-actions")&&!header.textContent.includes("店铺管理"),"global toolbar still exposes store management or an empty slot");
+    assert(capsule().left>=innerLeft-1 && capsule().right<=task.left+1 && task.right<=innerRight+1 && trigger.left>=task.left-1 && trigger.right<=innerRight+1,
+      "toolbar collision/overflow at "+width);
+  };
+  const oldNick=stores[0].nickname;
+  await updateStoreDisplayName("one","自定义主店");
+  await waitFor(()=>document.querySelector('select[aria-label="订单店铺"] option[value="one"]')?.textContent.includes("自定义主店"),"alias did not refresh the live selector");
+  assert(stores[0].nickname===oldNick,"alias overwrote official name");
+  await updateStoreDisplayName("one","");
+  await waitFor(()=>document.querySelector('select[aria-label="订单店铺"] option[value="one"]')?.textContent.includes(oldNick),"alias reset did not refresh selector");
+  stores[0].nickname="Long store name ".repeat(12);
+  await listStores(true);
   for (const width of [780, 1000, 1001, 1440]) {
     shell.style.width = width + "px";
     shell.dataset.sidebarCollapsed = String(width <= 1000);
@@ -941,12 +1006,20 @@ try {
     const emptyWidth = capsule().width;
     assert(document.querySelector(".background-task-trigger").getBoundingClientRect().width <= 33,"idle must be icon only");
     assertToolbarHeight();
+    assertToolbarBounds(width);
     renderShell("orders", true, true);
     assertToolbarHeight();
-    const task = document.querySelector(".desktop-toolbar-task").getBoundingClientRect();
-    const actions = document.querySelector(".desktop-toolbar-actions").getBoundingClientRect();
-    assert(capsule().right <= task.left + 1 && task.right <= actions.left + 1 &&
-      actions.right <= header.getBoundingClientRect().right + 1, "toolbar collision at " + width);
+    const scopeSelects = [...document.querySelectorAll(".desktop-toolbar-scope select")];
+    assert(scopeSelects.length === 2, "order store/site selectors missing from the shared toolbar");
+    for (const control of scopeSelects) {
+      const style = getComputedStyle(control);
+      assert(style.height === "30px" && style.borderTopLeftRadius === "999px" &&
+        style.borderTopRightRadius === "999px" && style.borderTopWidth === "0px",
+        "order store/site selectors must share rounded toolbar geometry: " + JSON.stringify({
+          height: style.height, radius: style.borderTopLeftRadius, border: style.borderTopWidth,
+        }));
+    }
+    assertToolbarBounds(width);
     assert(emptyWidth >= capsule().width && capsule().width > 180, "scope squeezed at " + width);
     const trigger=document.querySelector(".background-task-trigger");
     assert(trigger.textContent.includes("62%"),"real progress missing");
@@ -960,6 +1033,8 @@ try {
     assert(!document.querySelector(".background-task-popover")&&document.activeElement===trigger,"escape focus restore");
 
   }
+  stores[0].nickname=oldNick;
+  await listStores(true);
   renderShell("orders", true, true);
   shell.style.width = "";
   const trigger=()=>document.querySelector(".background-task-trigger");
@@ -1021,7 +1096,80 @@ try {
   assert(document.querySelector('select[aria-label="刊登店铺"]').value === initialStore &&
     document.querySelector("textarea.published-edit-textarea") === editor && editor.value === "Unsaved listing title",
     "listing scope or draft lost after settings");
+  // A server snapshot changed by device B must not touch device A's dirty
+  // listing on window focus. Only a newly started workspace imports it.
+  assert(cloudSiteReads === 1, "site preference should load once after sign-in");
+  cloudHiddenSites = [{ store_id: initialStore, site_id: initialSite.split(":")[0] }];
+  window.dispatchEvent(new Event("focus"));
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert(cloudSiteReads === 1 && document.querySelector("textarea.published-edit-textarea") === editor &&
+    editor.value === "Unsaved listing title", "cloud update on focus discarded the active draft");
   window.confirm = oldConfirm;
+  siteSession++;
+  cloudSiteUnavailable = true;
+  renderShell("published", true);
+  await waitFor(() => [...document.querySelectorAll('[role="status"]')].some(el => el.textContent.includes("云端站点设置暂不可用")), "missing explicit cloud fallback");
+  const siteRetry = [...document.querySelectorAll("button")].find(btn => btn.textContent === "重试" && btn.closest(".store-note"));
+  assert(siteRetry && cloudSiteReads === 2, "new session did not attempt its own cloud read");
+  cloudSiteUnavailable = false;
+  flushSync(() => siteRetry.click());
+  await waitFor(() => {
+    const control = document.querySelector('select[aria-label="刊登站点和物流模式"]');
+    return control?.options.length > 0 && ![...control.options].some(option => option.value === initialSite);
+  }, "restart and explicit retry did not apply the cloud snapshot");
+  assert(cloudSiteReads === 3, "startup retry must read the snapshot once");
+  // All hidden must explain the empty choice without removing history.
+  cloudHiddenSites = [...new Set(markets.map(m => m.site_id))].map(site_id => ({ store_id: initialStore, site_id }));
+  siteSession++;
+  renderShell("orders", true);
+  await waitFor(() => document.querySelector(".orders-page")?.textContent.includes("仍可查看全部站点的历史订单。"), "all-hidden order scope lacked recovery");
+  const hiddenSiteSelect = document.querySelector('select[aria-label="站点和物流模式"]');
+  assert(hiddenSiteSelect?.options.length === 1 && hiddenSiteSelect.value === "all" && storeSettingsButton(),
+    "all-hidden preference removed the history scope or settings recovery");
+  renderShell("stores", true);
+  await waitFor(() => document.querySelectorAll(".store-card").length === 2, "store rows missing");
+  const [firstStoreRow, secondStoreRow] = document.querySelectorAll(".store-card");
+  flushSync(() => { firstStoreRow.open = true; secondStoreRow.open = true; });
+  const siteButton = row => row.querySelector(".store-site-chip");
+  holdSiteWrite = true;
+  flushSync(() => siteButton(firstStoreRow).click());
+  await waitFor(() => pendingSiteFailure, "first store write did not dispatch");
+  const responseWhenBusy = await sitePrefs.setVisible("two", "MLM", false);
+  assert(responseWhenBusy === "busy" && cloudSiteWrites.length === 1, "busy write was sent or reported as unknown");
+  holdSiteWrite = false;
+  pendingSiteFailure(new TypeError("synthetic transport failure"));
+  await waitFor(() => firstStoreRow.textContent.includes("未能确认云端保存") && !siteButton(secondStoreRow).disabled,
+    "uncertain write did not isolate its recovery to the failed store");
+  assert(siteButton(firstStoreRow).disabled, "uncertain store allowed another write before readback");
+  flushSync(() => siteButton(secondStoreRow).click());
+  await waitFor(() => cloudSiteWrites.length === 2 && !siteButton(secondStoreRow).disabled, "the other store could not save");
+  assert(firstStoreRow.textContent.includes("未能确认云端保存"), "saving the other store cleared the first store's warning");
+  const previousSiteState = siteButton(secondStoreRow).getAttribute("aria-pressed");
+  denySiteWrite = true;
+  flushSync(() => siteButton(secondStoreRow).click());
+  await waitFor(() => secondStoreRow.textContent.includes("登录已过期，本次未保存") && !siteButton(secondStoreRow).disabled,
+    "two definitive 401 responses were treated as an unknown save");
+  assert(cloudSiteWrites.length === 4 && window.fixtureSessionRejections === 1 &&
+    siteButton(secondStoreRow).getAttribute("aria-pressed") === previousSiteState &&
+    siteButton(firstStoreRow).disabled && firstStoreRow.textContent.includes("未能确认云端保存"),
+    "expired session changed preferences, retried too many times, or cleared an independent uncertain write");
+  denySiteWrite = false;
+  renderShell("published", true);
+  // Empty states must provide a direct action without restoring the global shortcut.
+  for (const item of stores) item.status="disconnected";
+  await listStores(true);
+  await waitFor(()=>document.querySelector(".published-empty")?.textContent.includes("暂无已连接店铺")&&storeSettingsButton(),"published empty recovery missing");
+  flushSync(()=>storeSettingsButton().click());
+  assert(storeSettingsNav===4,"published empty action did not navigate");
+  stores[0].status="connected"; stores[0].marketplaces_status="unverified";
+  await listStores(true);
+  await waitFor(()=>document.querySelector(".published-empty")?.textContent.includes("尚无已验证的站点")&&storeSettingsButton(),"published no-site recovery missing");
+  flushSync(()=>storeSettingsButton().click());
+  assert(storeSettingsNav===5,"published no-site action did not navigate");
+  renderShell("orders",true);
+  await waitFor(()=>document.querySelector(".orders-empty")&&storeSettingsButton(),"order empty recovery missing");
+  flushSync(()=>storeSettingsButton().click());
+  assert(storeSettingsNav===6,"order empty action did not navigate");
   root.unmount();
   } else {
   document.documentElement.classList.add("una-desktop-toolbar-document");
@@ -1069,6 +1217,8 @@ try {
   const answer=(request,items)=>request.resolve(Response.json({items}));
   const dingActive=()=>toast.getState().toasts.find(t=>t.phase==="open"||t.phase==="enter");
   try {
+    stores.push({id:"store",nickname:"监控测试店铺",seller_id:"123",status:"connected",marketplaces_status:"verified",marketplaces:markets});
+    await listStores(true);
     mountMonitor("account-a");
     await waitFor(()=>monitorRequests.length===1,"monitor did not poll");
     answer(monitorRequests.shift(),[makeTask("MLB"),makeTask("MLM",{state:"retry_wait"})]);
@@ -1095,12 +1245,31 @@ try {
     flushSync(()=>document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})));
     assert(!document.querySelector(".background-task-popover"),"monitor Escape");
     const startId=dingActive()?.id;
-    answer(await nextPoll(),[makeTask("MLB",{processed:30}),makeTask("MLM",{state:"retry_wait"})]);
+    const pendingRename=await nextPoll();
+    const beforeRename=storeA.getSnapshot();
+    const evidenceBeforeRename=localStorage.getItem("una-seller:listing-sync:evidence-v2:account-a");
+    const originalDingId=dingActive()?.id;
+    await updateStoreDisplayName("store","自定义同步店");
+    await waitFor(()=>storeA.getSnapshot().tasks[0]?.title.includes("自定义同步店"),"rename did not immediately update the running task");
+    await waitFor(()=>dingActive()?.description?.includes("自定义同步店"),"live Ding notice did not immediately update its store label");
+    const renamed=storeA.getSnapshot();
+    assert(renamed.freshness===beforeRename.freshness&&renamed.tasks[0].progress===beforeRename.tasks[0].progress&&renamed.tasks[0].scopes.every(s=>s.label.startsWith("自定义同步店")),"rename lost confirmed task evidence or scope labels");
+    assert(!pendingRename.signal.aborted&&monitorRequests.length===0&&pollTimers.size===0,"rename restarted the in-flight poll");
+    assert(localStorage.getItem("una-seller:listing-sync:evidence-v2:account-a")===evidenceBeforeRename,"rename changed run evidence");
+    assert(dingActive()?.id===originalDingId&&originalDingId===startId,"rename replaced the existing Ding notice instead of relabeling it");
+    answer(pendingRename,[makeTask("MLB",{processed:30}),makeTask("MLM",{state:"retry_wait"})]);
     await waitFor(()=>storeA.getSnapshot().tasks[0]?.progress===.635,"real poll progress not updated");
     assert(dingActive()?.id===startId||!dingActive(),"ordinary poll replaced Ding");
     answer(await nextPoll(),[makeTask("MLB",{state:"completed",processed:100}),makeTask("NEW",{run_id:undefined,run_total_scopes:undefined})]);
     await waitFor(()=>storeA.getSnapshot().tasks.length===2,"partial membership not retained");
     assert(storeA.getSnapshot().tasks.find(t=>t.id==="parent").stale===true&&storeA.getSnapshot().tasks.find(t=>t.id==="task:NEW").progress===.62,"healthy run masked by incomplete group");
+    const staleBeforeReset=storeA.getSnapshot().tasks.find(t=>t.id==="parent");
+    const timerBeforeReset=[...pollTimers.keys()][0];
+    await updateStoreDisplayName("store","");
+    await waitFor(()=>storeA.getSnapshot().tasks.find(t=>t.id==="parent")?.title.startsWith("监控测试店铺"),"reset did not relabel the retained stale snapshot");
+    const staleAfterReset=storeA.getSnapshot().tasks.find(t=>t.id==="parent");
+    assert(staleAfterReset.stale===true&&staleAfterReset.progress===staleBeforeReset.progress&&staleAfterReset.scopes.length===2&&staleAfterReset.scopes.every(s=>s.label.startsWith("监控测试店铺")),"reset changed incomplete evidence");
+    assert(pollTimers.size===1&&pollTimers.has(timerBeforeReset)&&monitorRequests.length===0,"reset changed scheduled poll");
     const stored=JSON.parse(localStorage.getItem("una-seller:listing-sync:evidence-v2:account-a"));
     assert(stored.members.some(([id,ids])=>id==="parent"&&ids.length===2),"membership not persisted");
     const malformed=await nextPoll();malformed.resolve(Response.json({items:[{id:"broken"}]}));
@@ -1147,7 +1316,7 @@ test("scope changes discard delayed order results and a purchase conflict requir
           const signal = new AbortController().signal;
           export const authLifetime = () => signal;
           export const getAccessToken = async () => "fixture";
-          export const rejectSession = () => {};
+          export const rejectSession = () => { window.fixtureSessionRejections = (window.fixtureSessionRejections ?? 0) + 1; };
         `;
       },
       configureServer(server) {

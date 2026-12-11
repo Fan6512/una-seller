@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strconv"
@@ -58,6 +59,43 @@ func (a storeAPI) stores(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+func (a storeAPI) displayName(w http.ResponseWriter, r *http.Request, storeID string) {
+	if r.Method != http.MethodPatch {
+		w.Header().Set("Allow", "PATCH")
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	owner, ok := a.requireOwner(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		DisplayName *string `json:"display_name"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&body); err != nil || body.DisplayName == nil {
+		writeError(w, http.StatusBadRequest, "invalid store display name")
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		writeError(w, http.StatusBadRequest, "invalid store display name")
+		return
+	}
+	name, err := a.service.UpdateDisplayName(r.Context(), owner, storeID, *body.DisplayName)
+	switch {
+	case errors.Is(err, meli.ErrStoreNotFound):
+		writeError(w, http.StatusNotFound, "store not found")
+	case errors.Is(err, meli.ErrInvalidStoreDisplayName):
+		writeError(w, http.StatusBadRequest, "store display name must be 32 characters or fewer")
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "could not update store display name")
+	default:
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]string{"display_name": name})
+	}
+}
+
 func setStoreReadTiming(w http.ResponseWriter, authStart, readStart time.Time) {
 	w.Header().Set("Server-Timing", fmt.Sprintf("auth;dur=%.1f, read;dur=%.1f",
 		float64(readStart.Sub(authStart))/float64(time.Millisecond),
@@ -84,6 +122,7 @@ func (a storeAPI) start(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a storeAPI) afterSales(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -111,7 +150,6 @@ func (a storeAPI) afterSales(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "could not read after-sales records")
 	default:
-		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, page)
 	}
 }
@@ -241,6 +279,10 @@ func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
 			writeJSON(w, http.StatusOK, evidence)
 		}
+		return
+	}
+	if storeID, matched := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/stores/"), "/display-name"); matched && storeID != "" && !strings.Contains(storeID, "/") {
+		a.displayName(w, r, storeID)
 		return
 	}
 	if r.Method != http.MethodPost {

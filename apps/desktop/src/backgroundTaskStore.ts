@@ -34,6 +34,10 @@ export function createBackgroundTaskStore() {
       const copy = next.map(task => ({...task,scopes:task.scopes.map(scope=>({...scope}))}));
       replace({freshness,tasks:copy.sort((a,b)=>a.id.localeCompare(b.id))});
     },
+    // A presentation-only change must not discard the evidence or change freshness.
+    relabel(map: (task: BackgroundTaskSnapshot) => BackgroundTaskSnapshot) {
+      replace({...snapshot,tasks:snapshot.tasks.map(map)});
+    },
     dismiss(id:string) { replace({...snapshot,tasks:snapshot.tasks.filter(task=>task.id!==id||!task.dismissible)}); },
     markStale() { replace({freshness:"stale",tasks:snapshot.tasks}); },
     clear() { replace({freshness:"loading",tasks:[]}); },
@@ -117,4 +121,31 @@ export function createRunNoticeTracker(initial: Partial<RunNoticeState> = {}, no
     active:[...active],terminal:[...terminal],attention:[...attention],
     members:[...members].map(([id,ids])=>[id,[...ids]]),missingSince:[...missing],
   })};
+}
+
+// A successful primary write is authoritative even when obsolete-key cleanup fails.
+export function writeRunNoticeState(
+  storage: Pick<Storage, "setItem" | "removeItem">,
+  key: string,
+  serialized: string,
+  legacyKeys: readonly string[],
+): boolean {
+  try {
+    storage.setItem(key, serialized);
+  } catch {
+    return false;
+  }
+  for (const legacyKey of legacyKeys) {
+    try { storage.removeItem(legacyKey); } catch { /* Legacy cleanup is best-effort. */ }
+  }
+  return true;
+}
+
+// Cache only confirmed writes; failed persistence must be retried next poll.
+export function createRunNoticePersistence(write: (serialized: string) => boolean) {
+  let persisted: string | undefined;
+  return (state: RunNoticeState) => {
+    const serialized = JSON.stringify(state);
+    if (serialized !== persisted && write(serialized)) persisted = serialized;
+  };
 }

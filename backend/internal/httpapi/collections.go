@@ -66,6 +66,7 @@ func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier,
 	mux.HandleFunc("/api/v1/product-groups", api.productGroups)
 	mux.HandleFunc("/api/v1/product-groups/", api.productGroups)
 	s := storeAPI{auth: api, service: storeService, translator: translator, categoryDictionary: dictionary, accounts: accounts}
+	mux.HandleFunc("/api/v1/account/store-site-visibility", s.storeSiteVisibility)
 	if translator != nil {
 		s.localizeCategoryAttributes = func(ctx context.Context, rules meli.CategoryRules) map[string]string {
 			return translator.translateCategoryRules(ctx, rules)
@@ -77,6 +78,9 @@ func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier,
 	mux.HandleFunc("/api/v1/stores/copy-tasks", api.copyTaskRoute(storeService, "start"))
 	mux.HandleFunc("/api/v1/stores/copy-tasks/{task}", api.copyTaskRoute(storeService, "status"))
 	mux.HandleFunc("/api/v1/stores/copy-tasks/{task}/cancel", api.copyTaskRoute(storeService, "cancel"))
+	mux.HandleFunc("/api/v1/stores/copy-batches", api.copyBatchRoute(storeService, "create"))
+	mux.HandleFunc("/api/v1/stores/copy-batches/{batch}", api.copyBatchRoute(storeService, "status"))
+	mux.HandleFunc("/api/v1/stores/copy-batches/{batch}/cancel", api.copyBatchRoute(storeService, "cancel"))
 	mux.HandleFunc("/api/v1/stores", s.stores)
 	mux.HandleFunc("/api/v1/stores/operations-summary", s.operationsSummary)
 	mux.HandleFunc("/api/v1/stores/oauth/start", s.start)
@@ -102,6 +106,10 @@ func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier,
 				if (strings.HasPrefix(r.URL.Path, "/api/v1/collections") && allowedAppOrigin(origin)) ||
 					strings.HasPrefix(r.URL.Path, "/api/v1/products") || strings.HasPrefix(r.URL.Path, "/api/v1/product-groups") || strings.HasPrefix(r.URL.Path, "/api/v1/account/") {
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+				} else if isStoreDisplayNamePath(r.URL.Path) {
+					// Store aliases are a desktop-only write; extension origins were
+					// rejected above and must never receive PATCH permission.
+					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
 				} else {
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 				}
@@ -118,6 +126,15 @@ func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier,
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func isStoreDisplayNamePath(path string) bool {
+	part, ok := strings.CutPrefix(path, "/api/v1/stores/")
+	if !ok {
+		return false
+	}
+	parts := strings.Split(part, "/")
+	return len(parts) == 2 && parts[0] != "" && parts[1] == "display-name"
 }
 
 func timedStoreRoute(method, path string) bool {

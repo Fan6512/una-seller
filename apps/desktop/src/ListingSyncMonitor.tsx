@@ -1,10 +1,11 @@
 import { useEffect } from "react";
-import { getCopyTask, listingErrorMessage, storeRequest, type ListingSyncTask } from "./stores";
+import { cachedStores, getCopyTask, listingErrorMessage, storeRequest, watchStoreList, type ListingSyncTask, type StoreConnection } from "./stores";
+import { storeDisplayName } from "./storeDisplayName";
 import { copyAttentionKey, copyImageNeedsAttention, copyTaskActive, copyTaskObservation, type CopyTaskStatus } from "./copyTaskModel";
 import type { CopyTaskStore } from "./copyTaskStore";
 import { listingSyncAggregateProgress, listingSyncCountLabel, listingSyncGroupTitle } from "./listingSyncProgress";
 import { useOperationFeedback } from "./operationFeedbackContext";
-import { createRunNoticeTracker, type BackgroundTaskStore, type BackgroundTaskSnapshot, type RunObservation, type RunNoticeState } from "./backgroundTaskStore";
+import { createRunNoticePersistence, createRunNoticeTracker, writeRunNoticeState, type BackgroundTaskStore, type BackgroundTaskSnapshot, type RunObservation, type RunNoticeState } from "./backgroundTaskStore";
 
 const STORAGE_PREFIX = "una-seller:listing-sync:";
 function storageKey(accountId:string) { return STORAGE_PREFIX+"evidence-v2:"+encodeURIComponent(accountId); }
@@ -35,13 +36,16 @@ function readState(accountId:string):Partial<RunNoticeState> {
     return {active,terminal:strings(value.terminal),attention:strings(value.attention),members,missingSince};
   }catch{return {};}
 }
-function writeState(accountId:string,state:RunNoticeState) {
+function writeState(accountId:string,serialized:string):boolean {
+  const suffix=":"+encodeURIComponent(accountId);
+  const legacyKeys=["previous-active","seen-terminal","seen-attention"]
+    .map(key=>STORAGE_PREFIX+key+suffix);
+  // In-memory evidence remains available when the primary storage write fails.
   try {
-    window.localStorage.setItem(storageKey(accountId),JSON.stringify(state));
-    const suffix=":"+encodeURIComponent(accountId);
-    for(const key of ["previous-active","seen-terminal","seen-attention"])
-      window.localStorage.removeItem(STORAGE_PREFIX+key+suffix);
-  }catch{/* In-memory evidence remains available. */}
+    return writeRunNoticeState(window.localStorage,storageKey(accountId),serialized,legacyKeys);
+  } catch {
+    return false;
+  }
 }
 function copyStateLabel(task:CopyTaskStatus) {
   return ({queued:"排队中",running:"读取商品资料",retry_wait:"等待自动重试",needs_review:"等待核实",completed:"已入库",cancelled:"已取消",failed:"失败"})[task.state];
@@ -108,12 +112,12 @@ function taskDescription(task:ListingSyncTask) {
   return parts.filter(Boolean).join(" · ");
 }
 
-function terminalResult(tasks: ListingSyncTask[]) {
+function terminalResult(tasks: ListingSyncTask[], storeNames?: Record<string, string>) {
   const failed = tasks.find(task => task.state === "failed");
   const review = tasks.find(task => task.state === "needs_review");
   const partial = tasks.some(task => task.skipped > 0 || task.partial > 0);
   if (failed) {
-    return { kind: "error" as const, title: "商品后台同步失败", description: taskLabel(failed) + " · " + listingErrorMessage(failed.error_code) };
+    return { kind: "error" as const, title: "商品后台同步失败", description: taskLabel(failed, storeNames) + " · " + listingErrorMessage(failed.error_code) };
   }
   if (review) {
     const reason = review.review?.reason
@@ -123,7 +127,7 @@ function terminalResult(tasks: ListingSyncTask[]) {
     return {
       kind: "warning" as const,
       title: "商品同步暂停，等待人工核实",
-      description: taskLabel(review) + " · " + reason + " · " + counts,
+      description: taskLabel(review, storeNames) + " · " + reason + " · " + counts,
     };
   }
   const total = tasks.reduce((sum, task) => sum + task.discovered, 0);
@@ -140,10 +144,21 @@ function terminalResult(tasks: ListingSyncTask[]) {
   };
 }
 
-function taskLabel(task: ListingSyncTask) {
-  const store = task.store_nickname || (task.store_id ? "店铺 " + task.store_id.slice(0, 8) : "店铺");
+function taskLabel(task: ListingSyncTask, storeNames?: Record<string, string>) {
+  const store = (task.store_id && storeNames?.[task.store_id]) || task.store_nickname || (task.store_id ? "店铺 " + task.store_id.slice(0, 8) : "店铺");
   const scope = [task.site_id, task.logistic_type].filter(Boolean).join("/");
   return store + (scope ? " · " + scope : "");
+}
+
+function listingGroupLabel(group: ListingSyncTask[], storeNames: Record<string, string>) {
+  const first = group[0]!;
+  const store = (first.store_id && storeNames[first.store_id]) || first.store_nickname || "店铺";
+  return group.length === 1 ? taskLabel(first, storeNames) : store + " · 全站点";
+}
+
+function listingAttentionDescription(group: ListingSyncTask[], storeNames: Record<string, string>) {
+  return group.filter(task => task.state === "failed" || task.state === "needs_review")
+    .map(task => taskLabel(task, storeNames)+" · "+describeScope(task)).join("；");
 }
 
 function scopeStatus(task: ListingSyncTask) {
@@ -163,8 +178,47 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
     let controller: AbortController | undefined;
     const tracker = createRunNoticeTracker(readState(accountId));
     let copyPollAfter="";
+    const persistNoticeState = createRunNoticePersistence(serialized => writeState(accountId, serialized));
     let lastListingItems: ListingSyncTask[] = [];
+    let storeNames: Record<string, string> = Object.fromEntries(
+      (cachedStores() ?? []).map(store => [store.id, storeDisplayName(store)]));
+    // Keep the identity sources for the displayed (including stale) snapshot.
+    // Renaming a store must never restart a poll or reconcile task evidence.
+    const labelSources = new Map<string, ListingSyncTask[]>();
+    const relabel = () => taskStore.relabel(task => {
+      const group = labelSources.get(task.id);
+      if (!group?.length) return task;
+      const byId = new Map(group.map(source => [source.id, source]));
+      return {...task, title: listingGroupLabel(group, storeNames) + " · 商品同步",
+        scopes: task.scopes.map(scope => {
+          const source = byId.get(scope.id);
+          return source ? {...scope, label: taskLabel(source, storeNames)} : scope;
+        })};
+    });
+    const relabelNotices = () => {
+      const state = tracker.keys();
+      for (const [id, group] of labelSources) {
+        if (!state.active.includes(id)) continue;
+        const attention = group.some(task => task.state === "failed" || task.state === "needs_review");
+        if (state.attention.includes(id)) {
+          // A prior attention notice remains historical once the condition clears.
+          if (attention) feedback.relabelNotice({scope:"listing-sync",key:id},
+            "商品同步需要关注",listingAttentionDescription(group,storeNames));
+        } else {
+          feedback.relabelNotice({scope:"listing-sync",key:id},
+            "商品后台同步已开始",listingGroupLabel(group,storeNames));
+        }
+      }
+    };
     taskStore.clear();
+    const syncStoreNames = (items: StoreConnection[]) => {
+      storeNames = Object.fromEntries(items.map(store => [store.id, storeDisplayName(store)]));
+      relabel();
+      relabelNotices();
+    };
+    const unsubscribe = watchStoreList(syncStoreNames);
+    const current = cachedStores();
+    if (current) syncStoreNames(current);
     const poll = async () => {
       controller = new AbortController();
       try {
@@ -216,11 +270,10 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           const active = group.some(tracked);
           const attention = group.some(task => task.state === "failed" || task.state === "needs_review");
           const running = group.some(task => task.state === "running");
-          const label = group.length === 1 ? taskLabel(group[0]!) : (group[0]?.store_nickname || "店铺") + " · 全站点";
-          const reason = group.filter(task => task.state === "failed" || task.state === "needs_review")
-            .map(task => taskLabel(task)+" · "+describeScope(task)).join("；");
+          const label = listingGroupLabel(group, storeNames);
+          const reason = listingAttentionDescription(group,storeNames);
           observations.push({id,members:group.map(task=>task.id),expectedMembers:expectedMembers(group),active,attention,label,
-            attentionDescription:reason,terminal:terminalResult(group)});
+            attentionDescription:reason,terminal:terminalResult(group, storeNames)});
           if (!active) continue;
           const aggregate = listingSyncAggregateProgress(group);
           const completed = group.filter(task => task.state === "completed").length;
@@ -237,7 +290,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
               ...(review?["待核实 "+review]:[]),...(failed?["失败站点 "+failed]:[])].join(" · "),
             progress: aggregate.ratio ?? null, status: attention ? "attention" : running ? "running" :
               group.some(task=>task.state==="retry_wait")?"retry_wait":"queued",
-            scopes: group.map(task => ({id:task.id,label:taskLabel(task),status:scopeStatus(task),
+            scopes: group.map(task => ({id:task.id,label:taskLabel(task, storeNames),status:scopeStatus(task),
               description:describeScope(task),progress:listingSyncAggregateProgress([task]).ratio ?? null})).sort((a,b)=>a.id.localeCompare(b.id)),
           });
         }
@@ -302,8 +355,18 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         }
         const notices = tracker.reconcile(observations);
         const listingIncomplete=listingFailed?[...groups].filter(([,group])=>group.some(tracked)).map(([id])=>id):[];
-        taskStore.publish(islandTasks, [...tracker.incompleteIds(),...listingIncomplete,...copyIncomplete], listingFailed?"stale":"fresh");
-        writeState(accountId,tracker.keys());
+        const incompleteIds = [...tracker.incompleteIds(),...listingIncomplete,...copyIncomplete];
+        const incompleteSet = new Set(incompleteIds);
+        // publish retains previous confirmed data for incomplete IDs. Keep its
+        // corresponding label sources rather than replacing them with partial membership.
+        for (const [id, group] of groups) {
+          if (!incompleteSet.has(id) || !labelSources.has(id)) labelSources.set(id, group);
+        }
+        taskStore.publish(islandTasks, incompleteIds, listingFailed?"stale":"fresh");
+        const displayedIds = new Set(taskStore.getSnapshot().tasks.map(task => task.id));
+        for (const id of labelSources.keys()) if (!displayedIds.has(id)) labelSources.delete(id);
+        relabel();
+        persistNoticeState(tracker.keys());
         if (notices.length === 1) {
           const notice = notices[0]!;
           feedback.notice({scope:"listing-sync",key:notice.id},notice.kind,notice.title,notice.description);
@@ -328,7 +391,16 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
       }
     };
     void poll();
-    return () => { stopped = true; if (timer) clearTimeout(timer); controller?.abort(); taskStore.clear(); };
+    return () => {
+      stopped = true;
+      unsubscribe();
+      if (timer) clearTimeout(timer);
+      controller?.abort();
+      // Persist the final tracker snapshot; a failed prior write gets one last attempt.
+      try { persistNoticeState(tracker.keys()); } catch { /* Keep teardown best-effort. */ }
+      try { feedback.flushNotices(); } catch { /* Cleanup must still release resources. */ }
+      taskStore.clear();
+    };
   }, [feedback,accountId,taskStore,copyTaskStore]);
   return null;
 }

@@ -1,12 +1,18 @@
+import { isStoreSiteVisible } from "./storeSiteVisibility";
+import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSitePreferences";
 import { useEffect, useState } from "react";
-import { storeRequest } from "./stores";
+import { cachedStores, storeRequest, watchStoreList, type StoreConnection } from "./stores";
+import { storeDisplayName } from "./storeDisplayName";
 import "./operations.css";
 import { DesktopToolbarScope } from "./DesktopToolbar";
 import { messageCardDisplay, type MessageMetric } from "./operationsMessageDisplay";
 import { operationsFinancialCards } from "./operationsFinancialDisplay";
+import { operationsDeadlineLabel } from "./operationsWorkRowDisplay";
+import { Select } from "./ui";
+import { SITE_NAMES } from "./marketplaceLabels";
 
 type StoreSummary = {
-  store_id: string; nickname: string; connected: boolean; sites: string[];
+  store_id: string; nickname: string; official_nickname: string; connected: boolean; sites: string[];
   paid_orders: number; cached_unanswered: number | null; pending_message_conversations: number | null;
   open_claims: number | null; paused_items: number | null; pending_jobs: number; dead_jobs: number;
 };
@@ -15,7 +21,6 @@ type Sales = { day: string; amount_usd: string | null; paid_orders: number; incl
 type MessageCounts = { scope_count: number; questions: MessageMetric; messages: MessageMetric; claims: MessageMetric };
 type Summary = { messages?: MessageCounts; sales?: Sales; stores: StoreSummary[]; checked_at: string; truncated: boolean; cache_only: boolean; activity: WorkRow[]; todos: WorkRow[] };
 type Target = "orders" | "published";
-const SITE_NAMES: Record<string, string> = { MLB: "巴西", MLM: "墨西哥", MLA: "阿根廷", MLC: "智利", MCO: "哥伦比亚" };
 const messageCards = [
   ["questions", "待回答问答", "已同步的未回答问答"],
   ["messages", "待回复会话", "已同步的待回复会话，按会话去重"],
@@ -63,6 +68,7 @@ function BeijingClock({ onDay }: { onDay: (day: string) => void }) {
 }
 
 export default function OperationsPage({ onNavigate }: { onNavigate: (target: Target) => void }) {
+  const { hidden } = useStoreSitePreferences();
   const [summary, setSummary] = useState<Summary | null>(null);
   const [day, setDay] = useState(() => beijingDay(new Date()));
   const [scope, setScope] = useState("");
@@ -71,7 +77,27 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  const scopeKey = scope + "/" + site;
+  const stores = summary?.stores ?? [];
+  const selected = stores.filter(s => !scope || s.store_id === scope);
+  const sites = [...new Set(selected.flatMap(s => (s.sites ?? []).filter(id => isStoreSiteVisible(hidden, s.store_id, id))))].sort();
+  const activeSite = !summary || sites.includes(site) ? site : "";
+  const scopeKey = scope + "/" + activeSite;
+  useEffect(() => {
+    if (site && !activeSite) setSite("");
+  }, [site, activeSite]);
+  const [storeNames, setStoreNames] = useState<Record<string, string>>(() =>
+    Object.fromEntries((cachedStores() ?? []).map(store => [store.id, storeDisplayName(store)])));
+  useEffect(() => {
+    const sync = (items: StoreConnection[]) => {
+      setStoreNames(Object.fromEntries(items.map(store => [store.id, storeDisplayName(store)])));
+    };
+    const unsubscribe = watchStoreList(sync);
+    const current = cachedStores();
+    if (current) sync(current);
+    return unsubscribe;
+  }, []);
+  const displayStoreName = (storeId: string, fallback?: string) =>
+    storeNames[storeId] || fallback?.trim() || "店铺";
   useEffect(() => {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -83,7 +109,7 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
       const timeout = setTimeout(() => request.abort(), 10000);
       setLoading(true);
       try {
-        const query = new URLSearchParams({ store_id: scope, site });
+        const query = new URLSearchParams({ store_id: scope, site: activeSite });
         const next = await storeRequest<Summary>("/api/v1/stores/operations-summary?" + query.toString(), "GET", request.signal);
         if (!Array.isArray(next.activity) || !Array.isArray(next.todos)) throw new Error("operations API not upgraded");
         if (!stopped && !request.signal.aborted) {
@@ -113,11 +139,8 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
       controller?.abort();
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [refresh, scope, site, scopeKey]);
+  }, [refresh, scope, activeSite, scopeKey]);
 
-  const stores = summary?.stores ?? [];
-  const selected = stores.filter(s => !scope || s.store_id === scope);
-  const sites = [...new Set(selected.flatMap(s => s.sites ?? []))].sort();
   const currentRows = loadedScope === scopeKey ? summary : null;
   const sales = currentRows?.sales;
   const list = (rows: WorkRow[], todos: boolean) => {
@@ -129,27 +152,31 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
       }
       return Date.parse(b.observed_at) - Date.parse(a.observed_at);
     });
-    return sorted.length ? <ul className="operations-list">{sorted.map((row, index) => <li key={row.store_id + row.site + row.kind + row.resource_id + index}>
-      <div><strong>{kinds[row.kind] ?? row.kind} · {workStatus(row)}</strong>
-        <span>{stores.find(s => s.store_id === row.store_id)?.nickname || "店铺"} · {SITE_NAMES[row.site] ?? (row.site || "站点未确认")} · {row.kind === "message" ? "会话 " : ""}{row.resource_id}</span></div>
-      <div className="operations-row-time">{row.due_at && <strong>{row.kind === "claim" ? "处理期限：" : "缓存期限："}{date(row.due_at)}</strong>}<span>{date(row.observed_at)}</span>
-        {row.kind === "claim" && row.pending && !row.due_at && <span>期限待核实</span>}
-        {row.kind === "claim" && row.claim_evidence && row.claim_evidence !== "verified" && <span title="责任或期限证据尚不完整，已确认的待办仍保留">待核实</span>}
-        {todos && row.kind === "order" && <button type="button" onClick={() => onNavigate("orders")}>订单管理</button>}
-        {todos && row.kind === "item" && <button type="button" onClick={() => onNavigate("published")}>已刊登商品</button>}
-      </div>
-    </li>)}</ul> : <p className="operations-note">当前范围暂无本地记录，不代表平台无待办。</p>;
+    return sorted.length ? <ul className="operations-list">{sorted.map((row, index) => {
+      const deadlineLabel = operationsDeadlineLabel(row, todos ? "todo" : "activity");
+      return <li key={row.store_id + row.site + row.kind + row.resource_id + index}>
+        <div><strong>{kinds[row.kind] ?? row.kind} · {workStatus(row)}</strong>
+          <span>{displayStoreName(row.store_id, stores.find(s => s.store_id === row.store_id)?.nickname)} · {SITE_NAMES[row.site] ?? (row.site || "站点未确认")} · {row.kind === "message" ? "会话 " : ""}{row.resource_id}</span></div>
+        <div className="operations-row-time">{deadlineLabel && row.due_at && <strong>{deadlineLabel}{date(row.due_at)}</strong>}<span>{date(row.observed_at)}</span>
+          {row.kind === "claim" && row.pending && !row.due_at && <span>期限待核实</span>}
+          {row.kind === "claim" && row.claim_evidence && row.claim_evidence !== "verified" && <span title="责任或期限证据尚不完整，已确认的待办仍保留">待核实</span>}
+          {todos && row.kind === "order" && <button type="button" onClick={() => onNavigate("orders")}>订单管理</button>}
+          {todos && row.kind === "item" && <button type="button" onClick={() => onNavigate("published")}>已刊登商品</button>}
+        </div>
+      </li>;
+    })}</ul> : <p className="operations-note">当前范围暂无本地记录，不代表平台无待办。</p>;
   };
   return <section className="operations-page operations-dashboard">
     <div className="page-heading operations-heading">
       <div><h1>运营中心</h1><p>经营概览与待处理事项</p></div>
       <button type="button" className="refresh-button" disabled={loading} onClick={() => setRefresh(n => n + 1)}>{loading ? "刷新中…" : "刷新"}</button>
     </div>
+    <StoreSitePreferenceStatus />
     <div className="operations-filter-row">
       <div className="operations-filters">
         <DesktopToolbarScope>
-        <label><span>店铺</span> <select aria-label="运营店铺" value={scope} onChange={e => { setScope(e.target.value); setSite(""); }}><option value="">全部店铺</option>{stores.map(s => <option key={s.store_id} value={s.store_id}>{s.nickname || "店铺"}</option>)}</select></label>
-        <label><span>站点</span> <select aria-label="运营站点" value={site} onChange={e => setSite(e.target.value)}><option value="">全部站点</option>{sites.map(s => <option key={s} value={s}>{SITE_NAMES[s] ?? s}</option>)}</select></label>
+        <label><span>店铺</span> <Select size="compact" aria-label="运营店铺" value={scope} onChange={e => { setScope(e.target.value); setSite(""); }}><option value="">全部店铺</option>{stores.map(s => <option key={s.store_id} value={s.store_id}>{displayStoreName(s.store_id, s.nickname)}</option>)}</Select></label>
+        <label><span>站点</span> <Select size="compact" aria-label="运营站点" value={activeSite} onChange={e => setSite(e.target.value)}><option value="">全部站点</option>{sites.map(s => <option key={s} value={s}>{SITE_NAMES[s] ?? s}</option>)}</Select></label>
         </DesktopToolbarScope>
       </div>
     </div>
@@ -186,7 +213,7 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
       {selected.length > 0 && <details className="operations-breakdown">
         <summary>店铺同步状态</summary>
         {selected.map(store => <article className="operations-store" key={store.store_id}>
-          <div className="operations-store-header"><h3>{store.nickname || "店铺"}</h3></div>
+          <div className="operations-store-header"><h3>{displayStoreName(store.store_id, store.nickname)}</h3></div>
           {currentRows && store.connected ? <div className="operations-metrics">{syncMetrics.map(([key,label]) =>
             <div className="operations-metric" key={key}><span>{label}</span><strong>{store[key] ?? "—"}</strong></div>
           )}</div> : <p className="operations-note">{!store.connected ? "当前授权不可用，请前往设置检查店铺连接。" : "当前范围尚未读取摘要。"}</p>}

@@ -1,8 +1,8 @@
 # ERP 后端与 Windows / macOS 桌面客户端 MVP 开发任务书
 
 > 项目：Una Seller — Mercado Libre AI ERP  
-> 版本：v0.4（2026-11-15，采集箱/产品库/产品列表与轻量插件化规划）  
-> 状态：需求基线，待实施  
+> 版本：v0.4（2026-11-15，采集箱/产品库/产品列表历史规划）  
+> 状态：历史 M0-03 需求基线（不代表当前交付状态）；组织边界以 [模块架构 V2](MODULE-ARCHITECTURE-V2.md) 为准。  
 > 客户端：Windows + macOS 双平台桌面应用  
 > 关联规范：[Foundation](FOUNDATION.md)、[Delivery](DELIVERY.md)、[Domain and Execution](DOMAIN_AND_EXECUTION.md)、[Cross Platform](CROSS_PLATFORM.md)、[Browser Collection Plugin](../product/BROWSER-COLLECTION-PLUGIN-MVP.md)
 
@@ -36,10 +36,10 @@ Amazon 只作为商品研究和采集来源，**首期采集仅适配 Amazon.com
 | 浏览器插件 | Chrome / Edge Manifest V3；Amazon.com 美国站优先，Mercado Libre MLM/MLB/MLA；独立适配器 |
 | 开发部署 | 先本地开发测试，后续部署云服务器 |
 | 用户体系 | 首期单用户；未来按真实团队需求扩展 |
-| 功能组织 | 一个 Core 主题/主程序 + 构建时集成的内置业务插件；单后端与单数据库 |
+| 功能组织 | 历史规划：一个主程序 + 构建时集成能力；现行以模块架构 V2 的 ERP 核心集成、独立扩展和共享基础设施为准，保持单后端与单数据库 |
 | 商业化 | 当前不做支付、订阅、计费或第三方 SaaS |
 
-本任务书遵循仓库现行 Foundation v2.1、Delivery v2.1 和 ADR-0004。不得用 Wails、Electron、NestJS 或 Ant Design 替换已经确定的 Tauri 2 + React 路线；如未来要更换技术栈，必须先提供实测依据并单独修订 ADR。
+本任务书记录当时 MVP 需求；后续开发遵循仓库现行 [Foundation](FOUNDATION.md)、[Delivery](DELIVERY.md)、模块架构 V2 和 ADR-0004，功能状态以台账为准。不得用 Wails、Electron、NestJS 或 Ant Design 替换已经确定的 Tauri 2 + React 路线；如未来要更换技术栈，必须先提供实测依据并单独修订 ADR。
 
 当前 M0-03 明确复用现有 Go 服务作为**唯一业务后端**。这是基于已有工程与最小开发成本的取舍，**不是声称 Go/Fastify 已做完性能对比**；出现可证实的阻塞后再评估更换（见 ADR-0001 更新）。
 
@@ -322,7 +322,7 @@ Tauri 2 + React + TypeScript + Vite，**一个统一主程序/主题、按业务
 
 ## 10. 当前 M0 采集闭环不开发（M1 已有独立路线）
 
-**下列限制仅用于当前 M0-03 / Issue #6 的首批代码 PR**。用户已确认 M1 分阶段需要产品库、AI 文案、AI 白底、店铺/站点模板、多站点上传、错误回读与已发布产品列表；不能把“首批不做”理解为“产品永远不做”。具体里程碑以 [Delivery v2.1](DELIVERY.md) 为准。
+**下列限制仅用于当前 M0-03 / Issue #6 的首批代码 PR**。用户已确认 M1 分阶段需要产品库、AI 文案、AI 白底、店铺/站点模板、多站点上传、错误回读与已发布产品列表；不能把“首批不做”理解为“产品永远不做”。具体里程碑以 [现行 Delivery](DELIVERY.md) 为准。
 
 - AI 商品分析、AI 选品、AI 翻译和改写。
 - Mercado Libre 平台刊登（M1-E 才实施，届时由用户确认后发布）。
@@ -345,7 +345,7 @@ Tauri 2 + React + TypeScript + Vite，**一个统一主程序/主题、按业务
 - **PR-B：Tauri 跨平台采集箱**。Core + 采集箱列表/内部详情，真实 API 显示图片/普通描述/独立卖点/变体和缺失原因；在已批准的可达**测试数据库 + Go API** 上验收真实记录。配置 Tauri CSP/CORS，CI 检查原生跨平台构建；Windows 原生启动、macOS 实机状态另行按事实验收，测试数据源未就绪则 `BLOCKED`。
 - **PR-C：Amazon.com MV3 浏览器采集**。用户点击 → 结构化采集 → Go API → 桌面采集箱可见；重复、部分和错误状态准确。以后另开范围扩展 Mercado Libre 的 PR。
 
-M1 产品库/AI/店铺/刊登均由 [Delivery v2.1](DELIVERY.md) 逐阶段授权，**不得混入 M0-03**。每个 PR 保持小范围、Draft 审核后再决定合并。
+M1 产品库/AI/店铺/刊登均由 [现行 Delivery](DELIVERY.md) 逐阶段授权，**不得混入 M0-03**。每个 PR 保持小范围、Draft 审核后再决定合并。
 
 ## 12. MVP 验收标准
 
@@ -403,9 +403,11 @@ M1 产品库/AI/店铺/刊登均由 [Delivery v2.1](DELIVERY.md) 逐阶段授权
 - 账号模板：保留默认允许站点与按站点销售参数；一次勾选多个有权限的站点，每个站点独立校验/追踪结果；真实 API 允许按账号模型一次包含多个站点，不强制每站点独立发布请求。
 - 服务端对每个目标记录 pending / processing / success / failed / needs_check；可用时按官方返回的各站点结果（如 site_items[]）和只读回查判定，整体请求成功不等于全部站点成功。失败原因需字段级可读，成功目标不能因其他目标失败而重复发布。
 
-### 轻量插件机制
+### 历史轻量插件机制规划（已由模块架构 V2 取代）
 
-Core 的统一主题、导航、会话和 API 层共享；功能插件构建时注册页面和业务模块，后端仍是一个服务，数据库仍是一个 PostgreSQL。仅随着真实功能出现添加对应插件代码，不预先安装运行时插件系统。
+以下仅记录 M0-03 阶段的历史设计，不构成当前模块边界、内置业务插件注册或运行时启用要求。现行 ERP Core、独立扩展及共享基础设施边界以 [模块架构 V2](MODULE-ARCHITECTURE-V2.md) 为准。浏览器 MV3 采集扩展仍是独立应用，通过统一 Backend API 工作。
+
+Core 的统一主题、导航、会话和 API 层共享；当时规划的功能插件构建时注册页面和业务模块，后端仍是一个服务，数据库仍是一个 PostgreSQL。仅随着真实功能出现添加对应代码，不预先安装运行时插件系统。
 
 完整可操作要求：[PRODUCT-WORKFLOW-AND-EDITOR.md](../product/PRODUCT-WORKFLOW-AND-EDITOR.md)。
 

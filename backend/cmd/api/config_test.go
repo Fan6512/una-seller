@@ -77,3 +77,50 @@ func TestLocalConfigFileEncoding(t *testing.T) {
 		t.Fatalf("UTF-16LE config should explain required UTF-8 encoding: %v", err)
 	}
 }
+
+func TestBatchCopyStartupGateRemainsClosed(t *testing.T) {
+	for _, value := range []string{"", "  ", "0", " 0 ", "false", " FALSE ", "off", " OFF ", "no", " No "} {
+		if err := validateBatchCopyStartupGate(value); err != nil {
+			t.Fatalf("disabled gate %q rejected: %v", value, err)
+		}
+	}
+	for _, value := range []string{"1", " 1 ", "true", "TRUE", "on", "yes"} {
+		if err := validateBatchCopyStartupGate(value); err == nil {
+			t.Fatalf("premature activation %q accepted", value)
+		}
+	}
+	for _, value := range []string{"invalid", "2", "enabled"} {
+		if err := validateBatchCopyStartupGate(value); err == nil {
+			t.Fatalf("invalid value %q did not fail closed", value)
+		}
+	}
+}
+
+func TestCopyTasksStartupRequiresExplicitConfigAndSchema(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		requested, service, schema bool
+		want                       bool
+	}{
+		{"all ready", true, true, true, true},
+		{"not requested", false, true, true, false},
+		{"OAuth unavailable", true, false, true, false},
+		{"schema unavailable", true, true, false, false},
+		{"nothing configured", false, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			disabled := false
+			var disable func()
+			if tc.service {
+				disable = func() { disabled = true }
+			}
+			got := applyCopyTasksStartupGate(tc.requested, tc.service, tc.schema, disable)
+			if got != tc.want {
+				t.Fatalf("startup enabled=%t want=%t", got, tc.want)
+			}
+			if disabled != (tc.service && !tc.want) {
+				t.Fatalf("service downgraded=%t want=%t", disabled, tc.service && !tc.want)
+			}
+		})
+	}
+}

@@ -58,6 +58,9 @@ func (s *Store) GetCopyImageState(ctx context.Context, owner, product string) (C
 	return readCopyImageState(ctx, s.DB, owner, product)
 }
 
+// Image review follows completed OwnProduct ownership, not task kind. A future
+// batch child also creates one independent product and must share this same
+// image readiness, retry and review lifecycle as a single-copy product.
 func readCopyImageState(ctx context.Context, db copyImageQuery, owner, product string) (CopyImageState, error) {
 	if !ValidUserID(owner) || !ValidUserID(product) {
 		return CopyImageState{}, ErrNotFound

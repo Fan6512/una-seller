@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import "./afterSales.css";
 import { Select } from "./ui";
+import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSitePreferences";
+import { storeDisplayName } from "./storeDisplayName";
+import { visibleStoreMarkets } from "./storeSiteVisibility";
 import {
   cachedStores, listAfterSales, listStores, watchStoreList,
   type AfterSalesItem, type AfterSalesKind, type StoreConnection,
@@ -8,7 +11,7 @@ import {
 
 const kindLabels: Record<AfterSalesKind, string> = {
   question: "售前问答",
-  message: "买家消息",
+  message: "售后消息",
   claim: "投诉与纠纷",
 };
 const siteLabels: Record<string, string> = {
@@ -25,11 +28,8 @@ const statusLabels: Record<string, string> = {
   cancelled: "已取消",
 };
 
-function storeLabel(store: StoreConnection) {
-  return store.nickname || store.seller_id;
-}
 function formatBeijing(value?: string | null) {
-  if (!value) return "时间待核实";
+  if (!value || value.startsWith("0001-")) return "时间待核实";
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "时间待核实" :
     date.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
@@ -90,11 +90,15 @@ function AfterSalesRecord({ item, storeName }: { item: AfterSalesItem; storeName
 export default function AfterSalesPage() {
   const [stores, setStores] = useState<StoreConnection[]>(() => cachedStores() ?? []);
   const [storeId, setStoreId] = useState("");
+  const { hidden } = useStoreSitePreferences();
   const [siteId, setSiteId] = useState("");
   const [kind, setKind] = useState<AfterSalesKind>("claim");
   const [items, setItems] = useState<AfterSalesItem[]>([]);
   const [nextCursor, setNextCursor] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [requestScope, setRequestScope] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const [storeError, setStoreError] = useState("");
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
   const loadMoreController = useRef<AbortController | null>(null);
@@ -103,7 +107,7 @@ export default function AfterSalesPage() {
     let active = true;
     const unwatch = watchStoreList((next) => { if (active) setStores(next); });
     void listStores().then((next) => { if (active) setStores(next); })
-      .catch((e) => { if (active) setError(e instanceof Error ? e.message : "无法读取店铺列表"); });
+      .catch((e) => { if (active) setStoreError(e instanceof Error ? e.message : "无法读取店铺列表"); });
     return () => { active = false; unwatch(); };
   }, []);
 
@@ -111,10 +115,14 @@ export default function AfterSalesPage() {
     const scope = storeId ? stores.filter((store) => store.id === storeId) : stores;
     const sites = new Set<string>();
     for (const store of scope) {
-      for (const market of store.marketplaces) sites.add(market.site_id);
+      for (const market of visibleStoreMarkets(hidden, store.id, store.marketplaces)) sites.add(market.site_id);
     }
     return [...sites].sort();
-  }, [stores, storeId]);
+  }, [hidden, stores, storeId]);
+  const storeNames = useMemo(() => new Map(stores.map(store => [store.id, storeDisplayName(store)])), [stores]);
+  const effectiveSite = siteOptions.includes(siteId) ? siteId : "";
+  const scopeKey = JSON.stringify([storeId, effectiveSite, kind, attempt]);
+  const reading = loading || requestScope !== scopeKey;
 
   useEffect(() => {
     if (siteId && !siteOptions.includes(siteId)) setSiteId("");
@@ -124,12 +132,14 @@ export default function AfterSalesPage() {
     const controller = new AbortController();
     loadMoreController.current?.abort();
     loadMoreController.current = null;
+    setRequestScope(scopeKey);
     setLoading(true);
     setLoadingMore(false);
     setError("");
     setItems([]);
     setNextCursor("");
-    void listAfterSales({ storeId, siteId, kind, limit: 50 }, controller.signal)
+    void listAfterSales({ storeId, siteId: effectiveSite, kind, limit: 50 },
+      AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
       .then((page) => {
         if (controller.signal.aborted) return;
         setItems(page.items);
@@ -140,44 +150,49 @@ export default function AfterSalesPage() {
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => { controller.abort(); loadMoreController.current?.abort(); };
-  }, [storeId, siteId, kind]);
+  }, [storeId, effectiveSite, kind, scopeKey]);
 
   async function loadMore() {
-    if (!nextCursor || loadingMore) return;
+    if (reading || !nextCursor || loadMoreController.current) return;
     const controller = new AbortController();
-    loadMoreController.current?.abort();
     loadMoreController.current = controller;
     setLoadingMore(true);
     setError("");
     try {
-      const page = await listAfterSales({ storeId, siteId, kind, limit: 50, cursor: nextCursor }, controller.signal);
+      const page = await listAfterSales({ storeId, siteId: effectiveSite, kind, limit: 50, cursor: nextCursor },
+        AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]));
       if (controller.signal.aborted) return;
       setItems((current) => [...current, ...page.items]);
       setNextCursor(page.next_cursor ?? "");
     } catch (e) {
       if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "无法读取更多售后记录");
     } finally {
-      if (!controller.signal.aborted) setLoadingMore(false);
+      if (loadMoreController.current === controller) {
+        loadMoreController.current = null;
+        setLoadingMore(false);
+      }
     }
   }
 
-  return <section className="after-sales-page" aria-busy={loading}>
+  return <section className="after-sales-page" aria-busy={reading || loadingMore}>
     <header className="page-heading">
       <div>
         <h1>售后管理</h1>
         <p>只读查看已接收并保存的问答、消息和索赔通知。</p>
       </div>
     </header>
+    <StoreSitePreferenceStatus />
+    {storeError && <p className="after-sales-error" role="status">{storeError}</p>}
     <div className="after-sales-filters">
       <label>店铺
         <Select size="compact" aria-label="售后店铺" value={storeId}
           onChange={(event) => setStoreId(event.currentTarget.value)}>
           <option value="">全部店铺</option>
-          {stores.map((store) => <option key={store.id} value={store.id}>{storeLabel(store)}</option>)}
+          {stores.map((store) => <option key={store.id} value={store.id}>{storeDisplayName(store)}</option>)}
         </Select>
       </label>
       <label>站点
-        <Select size="compact" aria-label="售后站点" value={siteId}
+        <Select size="compact" aria-label="售后站点" value={effectiveSite}
           onChange={(event) => setSiteId(event.currentTarget.value)}>
           <option value="">全部站点</option>
           {siteOptions.map((site) => <option key={site} value={site}>{siteLabels[site] || site}</option>)}
@@ -195,18 +210,21 @@ export default function AfterSalesPage() {
         ? "仅显示已接收的问答通知；该主题尚未启用或尚未收到事件时，空列表不代表平台没有待回复问题。"
         : kind === "message"
           ? "仅显示已接收的单条消息通知；该主题当前未启用或尚未收到事件，不代表未读状态；空列表不代表平台没有买家消息。"
-          : "仅显示已接收的索赔通知；真实样本仍待验收。详情责任和详情期限只有在当前证据核验通过时才视为确定；平台资源中已确认的卖家强制动作与期限仍会保留。空列表不代表平台没有索赔。"}
+          : "仅显示已接收的索赔通知，不含索赔沟通记录。详情责任和期限须经核验；平台资源中已确认的卖家强制动作与期限仍会保留。空列表不代表平台没有索赔。"}
       页面不会自动标记已读，也不提供回复、发消息或处理索赔等平台写入操作。
     </p>
-    {error && <p className="after-sales-error" role="alert">{error}</p>}
-    {loading ? <div className="after-sales-empty">正在读取本地售后记录…</div>
+    {!reading && error && <p className="after-sales-error" role="alert">{error}</p>}
+    {reading ? <div className="after-sales-empty" role="status">正在读取本地售后记录…</div>
+      : error && items.length === 0 ? <div className="after-sales-empty">
+        <button type="button" className="refresh-button" onClick={() => setAttempt(value => value + 1)}>重试读取</button>
+      </div>
       : items.length === 0 ? <div className="after-sales-empty">
         <strong>暂未观测到记录</strong>
         <span>这里只展示 UNA Seller 已接收并完成归属校验的本地记录，没有历史回填。请勿将空列表理解为平台没有待处理事项。</span>
       </div>
       : <div className="after-sales-record-list">{items.map((item) =>
-          <AfterSalesRecord key={JSON.stringify([item.kind, item.store_id, item.site_id, item.seller_id, item.resource_id])} item={item} storeName={stores.find((store) => store.id === item.store_id) ? storeLabel(stores.find((store) => store.id === item.store_id)!) : item.store_id}/>)}</div>}
-    {nextCursor && <div className="after-sales-load-more">
+          <AfterSalesRecord key={JSON.stringify([item.kind, item.store_id, item.site_id, item.seller_id, item.resource_id])} item={item} storeName={storeNames.get(item.store_id) ?? item.store_id}/>)}</div>}
+    {!reading && nextCursor && <div className="after-sales-load-more">
       <button type="button" className="refresh-button" disabled={loadingMore} onClick={() => void loadMore()}>
         {loadingMore ? "读取中…" : "加载更多"}
       </button>

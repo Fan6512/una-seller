@@ -39,11 +39,13 @@ type copyTaskReader interface {
 
 // A replay belongs to the account and original explicit selection, not to
 // the current authorization or seller mapping of the source store.
+// A task-kind mismatch intentionally shares the conflict result rather than
+// 404, so a request UUID cannot reveal another task kind's existence.
 func readCopyRequest(ctx context.Context, q copyTaskReader, owner, store, request string, scope ListingScope, item string) (copyTaskResult, error) {
 	var result copyTaskResult
 	var matches bool
 	err := q.QueryRow(ctx, `SELECT id::text,state,product_id::text,
- (store_id=$3::uuid AND site_id=$4 AND logistic_type=$5 AND item_id=$6)
+ (task_kind='single_copy' AND store_id=$3::uuid AND site_id=$4 AND logistic_type=$5 AND item_id=$6)
  FROM app.meli_copy_tasks WHERE owner_user_id=$1::uuid AND request_id=$2::uuid`,
 		owner, request, store, scope.Site, scope.Logistic, item).Scan(&result.ID, &result.State, &result.ProductID, &matches)
 	if err != nil {
@@ -84,8 +86,8 @@ func (s *Service) enqueueCopyTask(ctx context.Context, owner, store, request str
 	if err := lockCopyStore(ctx, tx, owner, store, row, importSegmentMinTokenLifetime); err != nil {
 		return copyTaskResult{}, err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO app.meli_copy_tasks(owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id)
- VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8) ON CONFLICT(owner_user_id,request_id) DO NOTHING`, owner, request, store, row.sellerID, child, scope.Site, scope.Logistic, item)
+	_, err = tx.Exec(ctx, `INSERT INTO app.meli_copy_tasks(owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id,task_kind)
+ VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,'single_copy') ON CONFLICT(owner_user_id,request_id) DO NOTHING`, owner, request, store, row.sellerID, child, scope.Site, scope.Logistic, item)
 	if err != nil {
 		return copyTaskResult{}, err
 	}
@@ -113,6 +115,8 @@ func lockCopyStore(ctx context.Context, tx pgx.Tx, owner, store string, row toke
 
 const maxCopyFailures = 5
 
+// D3.5A: the single-copy claim path is not a generic batch claim.
+// Batch kinds remain unclaimable until their complete fenced handlers exist.
 func (s *Service) claimCopyTask(ctx context.Context) (copyTask, error) {
 	var c copyTask
 	var state string
@@ -124,10 +128,13 @@ func (s *Service) claimCopyTask(ctx context.Context) (copyTask, error) {
  SELECT id,state='running' AS expired,
  (state='running' AND failures+1 >= $1) AS exhausted,
  (error_code='uptin_migrating' AND created_at+interval '24 hours'<=clock_timestamp()) AS migration_expired
- FROM app.meli_copy_tasks WHERE
+ FROM app.meli_copy_tasks WHERE task_kind='single_copy' AND
  ((state IN ('queued','retry_wait') AND next_due_at<=clock_timestamp()) OR
  (state='running' AND lease_until<=clock_timestamp()))
  ORDER BY next_due_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
+ -- Keep the outer kind predicate as a second write guard even though the
+ -- candidate CTE already filters it; this prevents a later CTE edit from
+ -- widening the UPDATE to batch rows.
  UPDATE app.meli_copy_tasks t SET
  state=CASE WHEN c.exhausted OR c.migration_expired THEN 'needs_review' ELSE 'running' END,
  lease_token=CASE WHEN c.exhausted OR c.migration_expired THEN NULL ELSE gen_random_uuid() END,
@@ -138,7 +145,7 @@ func (s *Service) claimCopyTask(ctx context.Context) (copyTask, error) {
  error_code=CASE WHEN c.migration_expired THEN 'uptin_migration_deadline' WHEN c.exhausted THEN 'retry_exhausted' ELSE t.error_code END,
  finished_at=CASE WHEN c.exhausted OR c.migration_expired THEN clock_timestamp() ELSE NULL END,
  updated_at=clock_timestamp()
- FROM candidate c WHERE t.id=c.id
+ FROM candidate c WHERE t.id=c.id AND t.task_kind='single_copy'
  RETURNING t.id::text,t.owner_user_id::text,t.store_id::text,t.merchant_id,t.child_seller_id,t.item_id,
  COALESCE(t.lease_token::text,''),t.site_id,t.logistic_type,t.checkpoint,t.failures,t.attempts,t.error_code,t.state`, maxCopyFailures).Scan(&c.ID, &c.Owner, &c.Store, &c.Merchant, &c.Child, &c.Item, &c.Lease, &c.Scope.Site, &c.Scope.Logistic, &c.Checkpoint, &c.Failures, &c.Attempts, &c.ErrorCode, &state)
 	if err == nil && state == "needs_review" {
@@ -150,7 +157,7 @@ func (s *Service) claimCopyTask(ctx context.Context) (copyTask, error) {
 func lockCopyLease(ctx context.Context, tx pgx.Tx, c copyTask) error {
 	var id string
 	err := tx.QueryRow(ctx, `SELECT id::text FROM app.meli_copy_tasks
- WHERE id=$1::uuid AND owner_user_id=$2::uuid AND lease_token=$3::uuid AND state='running'
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND task_kind='single_copy' AND lease_token=$3::uuid AND state='running'
  AND lease_until>clock_timestamp() AND store_id=$4::uuid AND merchant_id=$5 AND child_seller_id=$6
  AND site_id=$7 AND logistic_type=$8 AND item_id=$9 FOR UPDATE`, c.ID, c.Owner, c.Lease,
 		c.Store, c.Merchant, c.Child, c.Scope.Site, c.Scope.Logistic, c.Item).Scan(&id)
@@ -244,7 +251,7 @@ func (s *Service) completeCopyTask(ctx context.Context, c copyTask, row tokenSna
 	tag, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks SET state='completed',product_id=$4::uuid,
  image_plan=$5::jsonb,review=$6::jsonb,publication_blocked=true,checkpoint=NULL,
  lease_token=NULL,lease_until=NULL,error_code='',finished_at=clock_timestamp(),updated_at=clock_timestamp()
- WHERE id=$1::uuid AND owner_user_id=$2::uuid AND lease_token=$3::uuid AND lease_until>clock_timestamp()`,
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND task_kind='single_copy' AND lease_token=$3::uuid AND lease_until>clock_timestamp()`,
 		c.ID, c.Owner, c.Lease, product.ID, string(images), string(issues))
 	if err != nil {
 		return "", err
@@ -329,7 +336,10 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 	if migrationBudgetActive && state == "retry_wait" {
 		var fits bool
 		if err := tx.QueryRow(ctx, `SELECT clock_timestamp()+$2*interval '1 second'<created_at+interval '24 hours'
- FROM app.meli_copy_tasks WHERE id=$1::uuid`, c.ID, delay.Seconds()).Scan(&fits); err != nil {
+ FROM app.meli_copy_tasks WHERE id=$1::uuid AND task_kind='single_copy'`, c.ID, delay.Seconds()).Scan(&fits); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errCopyLeaseLost
+			}
 			return err
 		}
 		if !fits {
@@ -339,7 +349,7 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 	tag, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks SET state=$4,error_code=$5,checkpoint=$6,failures=$7,
  next_due_at=clock_timestamp()+$8*interval '1 second',lease_token=NULL,lease_until=NULL,
  finished_at=CASE WHEN $4='needs_review' THEN clock_timestamp() ELSE NULL END,updated_at=clock_timestamp()
- WHERE id=$1::uuid AND owner_user_id=$2::uuid AND lease_token=$3::uuid AND lease_until>clock_timestamp()`,
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND task_kind='single_copy' AND lease_token=$3::uuid AND lease_until>clock_timestamp()`,
 		c.ID, c.Owner, c.Lease, state, code, next, failures, delay.Seconds())
 	if err != nil {
 		return err
@@ -359,7 +369,7 @@ func (s *Service) resolveCopyCompletion(ctx context.Context, c copyTask, row tok
 	var state string
 	var lease *string
 	if err := s.db.QueryRow(check, `SELECT state,lease_token::text FROM app.meli_copy_tasks
- WHERE id=$1::uuid AND owner_user_id=$2::uuid`, c.ID, c.Owner).Scan(&state, &lease); err != nil {
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND task_kind='single_copy'`, c.ID, c.Owner).Scan(&state, &lease); err != nil {
 		// No authoritative readback. Leave the lease for bounded reclaim.
 		return errors.Join(cause, err)
 	}
@@ -407,7 +417,7 @@ func (s *Service) runCopyTaskStep(parent context.Context) (bool, error) {
 		defer stop()
 		_, _ = s.db.Exec(cleanup, `UPDATE app.meli_copy_tasks SET state='retry_wait',
  lease_token=NULL,lease_until=NULL,next_due_at=clock_timestamp(),updated_at=clock_timestamp()
- WHERE id=$1::uuid AND owner_user_id=$2::uuid AND state='running' AND lease_token=$3::uuid`, c.ID, c.Owner, c.Lease)
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND task_kind='single_copy' AND state='running' AND lease_token=$3::uuid`, c.ID, c.Owner, c.Lease)
 	}()
 	row, child, err := s.listingScope(ctx, c.Owner, c.Store, c.Scope)
 	if err == nil && (row.sellerID != c.Merchant || child != c.Child || row.marketsStatus != "verified") {
@@ -437,6 +447,6 @@ func (s *Service) cancelCopyTask(ctx context.Context, owner, id string) (bool, e
 	}
 	tag, err := s.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET state='cancelled',checkpoint=NULL,
  lease_token=NULL,lease_until=NULL,finished_at=clock_timestamp(),updated_at=clock_timestamp()
- WHERE id=$1::uuid AND owner_user_id=$2::uuid AND state IN ('queued','running','retry_wait')`, id, owner)
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND task_kind='single_copy' AND state IN ('queued','running','retry_wait')`, id, owner)
 	return tag.RowsAffected() == 1, err
 }

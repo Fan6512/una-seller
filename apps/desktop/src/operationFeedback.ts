@@ -7,6 +7,8 @@ export type FeedbackView = {
   description?: string;
   count?: number;
   progress?: number;
+  // Presentation-only updates may refresh a live notice without reopening a dismissed toast.
+  presentationOnly?: boolean;
 };
 type Outcome = "success" | "failed" | "skipped";
 type Identity = { scope: string; key: string };
@@ -87,6 +89,18 @@ export function createFeedback(render: (view: FeedbackView | null) => void, now 
     }
     flushNotices();
   }
+  function relabelNotice(identity: Identity, title: string, description?: string) {
+    if (deferred?.count === 1 && deferred.identity.scope === identity.scope &&
+        deferred.identity.key === identity.key) {
+      deferred = {...deferred,view:{...deferred.view,title,description}};
+    }
+    if (active && !active.single && active.identity.scope === identity.scope &&
+        active.identity.key === identity.key && active.view.kind !== "loading" &&
+        active.view.title !== "后台任务状态更新" &&
+        (active.view.title !== title || active.view.description !== description)) {
+      update(active.view.id,{...active.view,title,description,presentationOnly:true});
+    }
+  }
   function task(identity: Identity, title: string) {
     const id = start(identity, { kind: "loading", title });
     let finished = false;
@@ -132,5 +146,5 @@ export function createFeedback(render: (view: FeedbackView | null) => void, now 
     pendingNotice = null; deferred = null; foregroundId = null; foregroundAt = -Infinity;
     present(null);
   }
-  return { notify, notice, flushNotices, task, batch, clear };
+  return { notify, notice, relabelNotice, flushNotices, task, batch, clear };
 }

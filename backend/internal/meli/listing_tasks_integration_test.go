@@ -767,8 +767,11 @@ func TestListingTaskReviewCanBeRetriedWithoutSkipping(t *testing.T) {
 	if err != nil || reviewStatus.State != "needs_review" || reviewStatus.NeedsReview != 1 {
 		t.Fatalf("pending review count was not exposed: %+v err=%v", reviewStatus, err)
 	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET nickname='Official store',display_name='墨西哥主店' WHERE id=$1::uuid`, store); err != nil {
+		t.Fatal(err)
+	}
 	monitorItems, err := s.ListListingTaskStatuses(ctx, owner)
-	if err != nil || len(monitorItems) != 1 || monitorItems[0].NeedsReview != 1 {
+	if err != nil || len(monitorItems) != 1 || monitorItems[0].NeedsReview != 1 || monitorItems[0].StoreNickname != "墨西哥主店" {
 		t.Fatalf("global Ding feed omitted the pending review count: %+v err=%v", monitorItems, err)
 	}
 	if err := s.SkipListingTaskItem(ctx, owner, store, scope, "CBT201"); !errors.Is(err, ErrListingReviewChanged) {

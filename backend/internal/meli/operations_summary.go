@@ -7,7 +7,8 @@ import (
 
 type OperationsStoreSummary struct {
 	StoreID          string   `json:"store_id"`
-	Nickname         string   `json:"nickname"`
+	Nickname         string   `json:"nickname"` // Display label; retained for existing clients.
+	OfficialNickname string   `json:"official_nickname"`
 	Connected        bool     `json:"connected"`
 	PaidOrders       int      `json:"paid_orders"`
 	CachedUnanswered *int     `json:"cached_unanswered"`
@@ -47,12 +48,12 @@ const operationsMessagePendingSQL = `(n.last_incoming IS NOT NULL
 func (s *Service) OperationsSummary(ctx context.Context, owner string) (OperationsSummary, error) {
 	out := OperationsSummary{Stores: []OperationsStoreSummary{}, CacheOnly: true}
 	rows, err := s.db.Query(ctx, `WITH stores AS (
-		SELECT id,owner_user_id,seller_id,nickname,marketplaces,
+		SELECT id,owner_user_id,seller_id,nickname,display_name,marketplaces,
 		       status='connected' AND marketplaces_status='verified' AS connected
 		FROM app.meli_store_connections WHERE owner_user_id=$1::uuid
 		ORDER BY id LIMIT 101
 	)
-	SELECT c.id::text,c.nickname,c.connected,
+	SELECT c.id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),COALESCE(c.nickname,''),c.connected,
 		(SELECT count(*) FROM app.meli_orders o WHERE c.connected AND o.store_id=c.id
 		  AND o.status='paid' AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.marketplaces) m(value)
 		    WHERE m.value->>'user_id'=o.seller_id AND m.value->>'site_id'=o.site_id
@@ -101,7 +102,7 @@ func (s *Service) OperationsSummary(ctx context.Context, owner string) (Operatio
 	defer rows.Close()
 	for rows.Next() {
 		var v OperationsStoreSummary
-		if err := rows.Scan(&v.StoreID, &v.Nickname, &v.Connected, &v.PaidOrders, &v.CachedUnanswered,
+		if err := rows.Scan(&v.StoreID, &v.Nickname, &v.OfficialNickname, &v.Connected, &v.PaidOrders, &v.CachedUnanswered,
 			&v.PendingMessages, &v.OpenClaims, &v.PausedItems, &v.PendingJobs, &v.DeadJobs, &v.Sites); err != nil {
 			return out, err
 		}
@@ -178,7 +179,10 @@ func (s *Service) OperationsOverview(ctx context.Context, owner, store, site str
 	), observed AS (
 		SELECT o.store_id::text AS store_id,o.site_id AS site,'order'::text AS kind,o.order_id AS resource_id,o.status,
 		  o.updated_at AS observed_at,CASE WHEN o.status IN ('awaiting_dispatch','label_printed') THEN o.expected_date END AS due_at,
-		  o.status IN ('awaiting_dispatch','label_printed','logistics_exception','shipment_cancelled') AS todo,
+		  (
+		    o.status IN ('awaiting_dispatch','logistics_exception','shipment_cancelled')
+		    OR (o.status='label_printed' AND o.expected_date IS NOT NULL AND o.expected_date<=now())
+		  ) AS todo,
 		  ''::text AS claim_evidence,''::text AS claim_responsible
 		FROM order_states o
 		UNION ALL

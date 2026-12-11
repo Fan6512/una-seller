@@ -1,6 +1,6 @@
 # UNA Seller · 功能状态总台账
 
-> **唯一现行状态入口** · 更新时间：2026-12-10（北京时间）
+> **唯一现行状态入口** · 更新时间：2026-12-11（北京时间）
 >
 > 产品范围：Mercado Libre CBT 跨境运营 ERP。主链路：采集 → 工作稿/产品库 → AI 整理 → CBT 刊登 → 已刊登管理 → 订单、物流、售后与财务。
 >
@@ -11,15 +11,15 @@
 | 项目 | 当前已核实事实 |
 |---|---|
 | 仓库 | [Fan6512/una-seller](https://github.com/Fan6512/una-seller)，Public 仓库、Proprietary Software 专有许可；公开仓库不代表开源 |
-| 重构基线 main | `37650fabdde1f5a63203e378fc62b07fe83362a4`；这是本次文档重构的父提交，不是重构后的 HEAD |
-| 重构前主线 CI | [Run 48091955809](https://github.com/Fan6512/una-seller/actions/runs/48091955809) · push · HEAD `37650fabdde1f5a63203e378fc62b07fe83362a4` · SUCCESS |
+| 本次台账核对基线 | `fdd7e6a5cf630481df15b5fadcf6cd496ccfb074`（main，含 #223、#226、#228）；非生产 revision |
+| 证据口径 | 以精确 PR HEAD 的实际执行 job 和部署回执为准；文档／scope 通过不等于产品验收 |
 | DS-06C | PR [#207](https://github.com/Fan6512/una-seller/pull/207) 已 Squash Merge，merge `1705e9763d63584e43234b35ce85bf2774486652`；代码 HEAD `c314b1bf`，文档 HEAD `8b9ec96d`。PR CI [48079780101](https://github.com/Fan6512/una-seller/actions/runs/48079780101) SUCCESS；174 项前端测试、editorUx 42/42、托管图片墙 35/35、TS/Vite、生产性能门禁与滚动几何门禁通过。Windows workflow [48079780236](https://github.com/Fan6512/una-seller/actions/runs/48079780236) SUCCESS，但原生 Tauri/签名按 scope 跳过；不等于真实 WebView2 验收 |
 | 生产后端 | 固定 revision `f0b67f4f60c0a197073cebc5d689bd9dc29d5736`；部署及 T+120 运行观察通过，生产迁移 0034–0036 已应用。认证态业务 API 仍有 NOT_RUN 项；不因健康检查通过而声称业务全验收 |
-| 生产 Schema / 图片 | 0038–0041 已进入代码主线，但本台账没有其生产 applied 证据；不得执行或推断已部署 |
-| 桌面客户端 | V1.0.0-beta.1 已完成可信签名构建，Tag `desktop-test-v1.0.0-beta.1` → `591051b9`；Release 仍 Draft + Pre-release，未公开发布。DS-06 定价设置 #212 已于 2026-12-09 Squash Merge；订单详情 #181 与已刊登商品页 DS-06D #214 已于 2026-12-10 Squash Merge 至 main，#214 merge SHA `2b2074bdc81f085f181d64d3c6f1b6eb4ec1d9d4`。#214 精确 HEAD CI [48457009955](https://github.com/Fan6512/una-seller/actions/runs/48457009955) PASS；Windows scope [48457009944](https://github.com/Fan6512/una-seller/actions/runs/48457009944) 的 29 项检查 PASS、`windows_mode=none`，原生 Tauri compile/test 未运行。计划内客户端 UI 优化已收尾；下一门禁为固定候选的 V1.0 Windows 集成实机验收。手动实机验收未闭环，OTA HOLD，不移动、不覆盖现有 Tag/制品 |
-| 商品复制 | WB-06A–D 主要代码切片已合并；#209 完成资产槽位编辑客户端及明确再次复制入口。#210 D3.2 已 Squash Merge 至 main `09b572eb`；UPTIN 不消耗失败预算、本地退避 1/2/4/8/15/30 分钟、不超过创建后 24h、Alias 严格有序；批量 helper 待 D3.5 接入。#213 D3.3 已于 2026-12-09 Squash Merge 至 main `0b0c3fd7`（PR HEAD `03432eb2`）；精确 PR CI `48321539758` 与合并后 main Push CI `48323734306` 均完整 PASS。D3.3 10/10 专项顶层测试 PASS、0 SKIP；15 组读取矩阵、20 例 Family 分布、4 组 Gate、5 组 raw selection、3 组 UPTIN 虚拟时钟、2 组 checkpoint 容量及 PG17.12 WAL/TOAST 均有实测证据。N1–N6 证据可见性与强制 PG 门禁已落实。该合并仅完成隔离实验与证据，不代表真实 API、跨实例共享限流或订单同步验收；D3.4 数据结构/事务设计为下一步。WB-06E 真实联合验收按批准路线后置；复制任务与图片 Worker 仍默认关闭 |
+| 生产 Schema / 图片 | 0038–0041、0042（店铺别名）、0043（批量复制底座）已进入代码主线；未取得这些迁移的生产 applied 证据，不推断已部署 |
+| 桌面客户端 | DS-06 收尾 [#212](https://github.com/Fan6512/una-seller/pull/212)、[#214](https://github.com/Fan6512/una-seller/pull/214)、订单详情 [#181](https://github.com/Fan6512/una-seller/pull/181)、工作台与全局 UI [#218](https://github.com/Fan6512/una-seller/pull/218) 已合并；[#220](https://github.com/Fan6512/una-seller/pull/220) 店铺别名与 0042 已合并（`2b1495d9`）。固定 Beta.1 制品不覆盖；[#216](https://github.com/Fan6512/una-seller/pull/216) Beta.2 `897aba02` 为旧 Windows QA 包，不含 #217/#218/#220 与 DESK-08 修复。[#223](https://github.com/Fan6512/una-seller/pull/223) DESK-08 第二轮修复与 Windows 实机验收已通过（用户于 2026-12-11 确认；逐项日志未附）。运行时代码 HEAD `2f6bbf22` 的完整 CI/Race PASS（48740435566）；Windows NSIS QA artifact 16499654985 已核验，用户于 2026-12-11 确认 Windows 实机验收通过（逐项日志未附）。PR 分支已同步 main 的 #226 文档提交；后续仅文档更新，当前精确 HEAD 的 CI/Windows 检查以 PR Checks 为准，合并前必须全绿。代码及增量复审无源码阻断；不发布/不 OTA |
+| 商品复制 | P0；单件 A–D 已合并；D3.5B [#227](https://github.com/Fan6512/una-seller/pull/227) Draft，内部批次 API/幂等/状态/原子取消完成；精确代码 HEAD `ff29a43c` 的 CI [48745248881](https://github.com/Fan6512/una-seller/actions/runs/48745248881) SUCCESS，PG17 联合专项 46/46、0 SKIP（D3.5B 14/14），100 条取消实测 39.99 ms；Windows scope [48745248826](https://github.com/Fan6512/una-seller/actions/runs/48745248826) SUCCESS，原生 Tauri 按 scope 跳过。公共批次 API 编译期关闭（503）；0043 无生产 applied 证据，不推断当前运行库已迁移。 |
 | 对象存储 | 通用 S3 适配器和隔离 MinIO 证据已具备；正式厂商/区域选择、追加区域测试及生产接入按负责人决定暂缓 |
-| 开放 PR | #179 AI-03、#156 发布自动化、#171 客户端验收文档仍为 Draft；#194 已被替代，禁止合并。#181 订单详情、#212 DS-06 定价设置、#213 WB-06D-3.3 与 #214 DS-06D 已合并，不再列入开放 PR。开放状态不代表当前执行优先级 |
+| 开放 PR | [#216](https://github.com/Fan6512/una-seller/pull/216) 旧 Windows QA 候选、[#221](https://github.com/Fan6512/una-seller/pull/221) 售后工作台（Draft）、[#227](https://github.com/Fan6512/una-seller/pull/227) D3.5B 批次 API（Draft）、[#229](https://github.com/Fan6512/una-seller/pull/229) DESK-08 台账补记。#179 AI-03、#171 验收文档、#156 发布自动化暂不占当前线；#194 已替代、禁止合并。 |
 
 ## 2. 当前执行路线
 
@@ -27,27 +27,34 @@
 
 ### 2.1 后端线
 
-1. **P0 · WB-06 多选同批去重。** D3.2 [#210](https://github.com/Fan6512/una-seller/pull/210) 和 D3.3 [#213](https://github.com/Fan6512/una-seller/pull/213) 已合并；D3.3 仅关闭隔离实验证据门禁。先做 **D3.4 数据结构与事务设计**：批次、选择与同批唯一认领分开，明确幂等重放、并发、租约、授权复核和旧单件兼容；不先冻结 DDL，不恢复永久 canonical/alias 或旧 #194 路线。再做 **D3.5 Worker/API**：复用现有调度，支持提交、查询、取消、续跑和部分成功，分别记录选择、去重、入库、待核实及图片就绪状态。
+1. **P0 · WB-06 商品批量复制：D3.5A 已合并，D3.5B 开发中。** [#210](https://github.com/Fan6512/una-seller/pull/210) D3.2、[#213](https://github.com/Fan6512/una-seller/pull/213) D3.3、[#215](https://github.com/Fan6512/una-seller/pull/215) D3.4A、[#222](https://github.com/Fan6512/una-seller/pull/222) D3.4B 均已合并；D3.4B 仅 Schema 与隔离 PG17 验证，未执行生产迁移。D3.5A [#225](https://github.com/Fan6512/una-seller/pull/225) 已 Squash Merge，merge SHA `d89171616c13c487dd676fbd82c81457e4e92600`；同步 main 后精确 HEAD `41d6f8d2` 的 CI [48707413315](https://github.com/Fan6512/una-seller/actions/runs/48707413315) 与 Windows scope [48707483718](https://github.com/Fan6512/una-seller/actions/runs/48707483718) SUCCESS，D3.4B+D3.5A PG17 32/32、0 SKIP。当前推进 [#227](https://github.com/Fan6512/una-seller/pull/227) D3.5B：内部 owner-scoped 批次 create/query/cancel、规范化幂等、持久统计、原子取消；公共批次路由 hard-disabled，内部测试仅在隔离 `_test` DB 创建不可领取的 Batch / Coordinator / Child fixtures。上一轮精确代码 HEAD `ff29a43c` 的 [CI 48745248881](https://github.com/Fan6512/una-seller/actions/runs/48745248881) PG17 联合专项 46/46、0 SKIP（D3.5B 14/14）；同步主线后的验收以 #227 最新 CI 为准。C/D/E/F 未开始；C/D 必须同步实现 GET 预留、Lease fencing、容量约束和失败收口；D3.5F 完整验收并另行批准前禁止真实批次执行。不恢复 #194，不将复制变成持续同步或直接刊登。本轮未执行生产迁移/部署。
 2. **P1 · PUB-06A / ORD-01 同步可靠性。** PUB-06A 两店 10/10 子任务完成；历史 18,611 discovered、14,587 saved、4,024 partial、0 pending。42 条分层抽样（30 条 206、12 条 200）不代表全量；保留 partial，不自动重扫。先量测订单到达至可见、分页、429、成功前缀持久化与续跑，观察商品同步吞吐、前台延迟和 Ding 恢复；不先提高并发，不以减少请求为由漏订单。
 
 ### 2.2 客户端线
 
 1. **P0 · DS-06D 已刊登商品页收尾。** #211 共享图片、#212 定价设置与 #214 已合并；#214 已重放到 main `969e89a1` 后 Squash Merge（merge `2b2074bd`）。精确 HEAD CI [48457009955](https://github.com/Fan6512/una-seller/actions/runs/48457009955) PASS，Windows scope [48457009944](https://github.com/Fan6512/una-seller/actions/runs/48457009944) 的 29 项检查 PASS、`windows_mode=none`。店铺/站点、Family/Listing、当前页搜索及未保存保护已完成代码收敛；计划内 UI 范围冻结，进入 V1.0 Windows 集成实机验收。
-2. **P0 · V1.0 必要 UI 收尾。** #181 订单详情与 #214 已刊登商品页均已合并；本轮计划内 UI 优化冻结，不再扩展新功能。仅在 Windows 集成验收发现阻断问题时做最小修复，随后集中完成 WebView2、IME、DPI、真实商品编辑/保存、Ding 任务与重启恢复验收。
+2. **V1.0 UI 代码已收尾，转验收。** [#218](https://github.com/Fan6512/una-seller/pull/218) 紧凑工作台、选择器与站点标签已合并。[#220](https://github.com/Fan6512/una-seller/pull/220) 店铺管理已合并：统一「自定义名称 → 官方昵称 → seller ID」，0042 与 owner-scoped PATCH；不改变授权、官方昵称或店铺身份。原生客户端的保存/清空、改名后全局显示和授权恢复待验证；别名写入只在匹配含 0042 的隔离后端验证。
+   - 店铺管理后续（[#228](https://github.com/Fan6512/una-seller/pull/228)）：已合并（`fdd7e6a5`）、未部署；原生 Windows 验收未运行。批准沿用紧凑列表；站点显示由 UNA Seller 云端按登录账号和店铺保存（需 0044），应用于订单、已刊登、运营中心站点选择；其他设备改动在重新打开客户端或重新登录后读取。本机写入确认后只更新对应站点；忙碌时不发送，单店结果未知只锁该店并按站点读回。全部站点汇总数据不变，站点筛选项按隐藏偏好收缩；全店同步、平台授权及实际刊登目标不变。原站点恢复绑定时，同账号同店的显示偏好保留。上线前须通过[站点偏好网关与 0044 门禁](../architecture/CLOUD_GO_API_DEPLOY.md#站点显示偏好发布门禁228)。改名线上端到端验收仍待核对网关、后端版本及 0042。
+
+3. **P0 · 关闭异常（DESK-08，见 [#223](https://github.com/Fan6512/una-seller/pull/223)）。** 第一轮修复 destroy capability、重复关闭、保存超时与通知去重；第二轮补齐 destroy 失败/挂起恢复、审批期间状态锁、导航失败保留 dirty、主写入与旧键清理隔离。已完成：关闭失败回到 idle、8 秒 destroy 看门狗、重试/干净态原生 fallback/二次确认强制关闭；审批期间不占用 leaveGuard；导航成功后才清 dirty，失败恢复原意图；三编辑器统一 20 秒写超时与中文未知结果提示；通知卸载前 flush 并对失败写入重试。Tauri capability 显式授予 `core:window:allow-close` 与既有 `core:window:allow-destroy`，并增加权限回归断言；App.tsx 变更触发 Windows NSIS QA，普通页面组件仍不触发。精确代码 HEAD `2f6bbf22` 的 Changed Files、Desktop Frontend、TypeScript/Vite、Browser Extension MV3、Go Backend 与 Race 全部 PASS（[CI 48740435566](https://github.com/Fan6512/una-seller/actions/runs/48740435566)）。运行时代码 HEAD `2f6bbf22` 的完整 CI/Race PASS（[CI 48740435566](https://github.com/Fan6512/una-seller/actions/runs/48740435566)）；PR 后续提交均为文档变更，已同步 main 的 #226 文档提交。Windows NSIS artifact 16499654985（Beta.1，unsigned manual QA only）已核验，用户于 2026-12-11 确认实机验收通过（逐项日志未附）。当前 PR 精确 HEAD 的 CI/Windows 检查以 PR Checks 为准，合并前必须全绿。代码复审及最新增量复审均无源码级阻断。已合并（`12bc397d`）；不发布、不部署、不 OTA。
 
 ### 2.3 共同验收
 
-1. **WB-06 批量复制。** D3.5 契约明确后接 **D3.6 桌面多选、结果与 Ding**，随后做 **D3.7 隔离联合验收 → D3.8 独立复审 → WB-06E 真实联合验收**。WB-06E 按 2026-12-09 已批准的顺序后置，真实授权来源的 GET-only 读取需另行批准；使用隔离 PG17/MinIO/Chromium 验证单件和多选、分段/成员变化、图片失败/重试、断网/重启/取消、加入产品库时间及独立副本。20 SKU/2 站点是首批样本，不是上限；保留 100 SKU 本地验证目标。真实 API、跨实例共享冷却和订单同步影响仍 NOT_RUN；生产开关、正式对象存储与刊登不在此轮。
-2. **V1.0 Windows 实机验收。** 旧签名 Beta 仅作既有基线，不覆盖现有 Tag/制品；用包含本轮 UI 改动的固定候选，验证登录/店铺隔离、工作台/图片墙、SKU 保存、定价、Ding、重启恢复、WebView2、IME、键盘和 100/125/150/200% DPI。Windows scope PASS 不代表原生构建或实机 PASS；OTA HOLD。
+1. **P0 · WB-06 批量复制（依赖 D3.5 完整验收）。** D3.5 契约明确后再做 **D3.6 桌面多选、结果与 Ding → D3.7 隔离联合验收 → D3.8 独立复审 → WB-06E 真实联合验收**。隔离测单件/批量、Family/Legacy 去重、部分成功、取消/断网/重启、图片失败重试、加入时间与独立副本；20 SKU/2 站点是首批样本，不是上限，保留 100 SKU 本地目标。真实来源 GET-only、正式存储、生产开关和官方写入各自单独审批；不以人工样本替代跨实例冷却及订单影响证据。
+2. **V1.0 Windows 实机验收。** 旧 Windows NSIS QA 包 [48724457401](https://github.com/Fan6512/una-seller/actions/runs/48724457401) 基于旧 HEAD `4fec49a8`，不得作为第二轮修复的验收包。修复后的新 HEAD 必须重新触发 Windows NSIS 构建并安装测试；优先测 X/Alt+F4、干净/有未保存修改、保存/放弃/取消、destroy 失败与 8 秒超时、重试/强制关闭、审批期间关闭、导航守卫失败、真实进程退出；再测长时打开、休眠恢复、后台服务端任务连续性。合并覆盖登录/店铺隔离、工作台、图片墙/SKU、定价、Ding、WebView2、IME、键盘与 DPI；别名写入依赖隔离 0042。OTA HOLD。
 3. **FIN-02A / FIN-02B / OPS-05 与运营真实数据。** 用获准的正式用户会话只读核对订单、预计净回款、实际结算和运营汇总；未知利润显示待核实/—。逐项核对 ORD-03/04、FIN-01/02、WH-03/04/05/06、OPS-02/05 的真实会话、自然样本与 GUI；没有样本保留 NOT_RUN。
 
-### 2.4 后续与暂缓
+### 2.4 模块架构与后续
+
+- **模块架构 V2 · [#224](https://github.com/Fan6512/una-seller/pull/224)（Draft）。** 已确认核心 ERP 集成在一起；商品复制、售后管理、采购物流作为三个独立扩展。官方物流留在核心，外部采购/物流通过适配器接入，独立保存外部事实，不覆盖人工成本或官方结算。保留单 Go 后端、单 PostgreSQL、Tauri/React，复用认证、任务、媒体等基础设施；不做动态插件或微服务拆分。精确 HEAD `eb55cdf9` [CI 48567136120](https://github.com/Fan6512/una-seller/actions/runs/48567136120) 文档范围 PASS，后端/桌面/MV3 按范围 SKIPPED，增量复审和合并待完成。不追溯改在途 PR，不提前迁包；规范获批后，先从低耦合的新边界做小步验证，不能抢占批量复制与桌面验收门禁。
+- **模块化推进建议（不等于实施批准）：** 先收口 #224，再并行做 ARCH-OPT-01 只读依赖、数据归属和性能基线，不改代码。规范生效后，第一项代码试点选 ARCH-OPT-02A 后端生命周期，只缩到应用启动/取消/等待/释放边界，先核对在途 Worker 差异，不动业务任务语义、SQL、API 或 Schema；到不了独立范围就暂缓。#223 收口后，再选一个低风险只读调用验证 ARCH-OPT-03A，不批量迁移。复制业务优先交付，独立边界可先明确，存量迁包待闭环后再做；售后从 #221 只读能力增量进入，采购物流等首个真实外部系统再做单适配器，不先搭平台。
+- **后续优化：** 先处理安全及数据正确性（采集会话隔离、订单 429/503 成功前缀续跑、刊登不完整字段保护）；性能先合并刊登查询与列表刷新，再按首屏路线拆包。以请求次数、PG 查询量、Windows P50/P95 对照为准，不承诺整机 100 倍。
 
 - **非本轮：** #179 AI-03、#156 发布自动化、#171 客户端验收文档 PR 暂不占当前两条开发线；不因此延后必要实机验收。#194 已替代、禁止合并。团队/子账号权限、充值、支付、订阅、多租户等 M4 商业化能力继续冻结。未获批准不调用真实付费 Provider。
 - **DS-07 运营中心：** 先确认 FIN-02A/02B/OPS-05 的真实 API 口径与覆盖率，再做 KPI、趋势、站点分布、商品排行和待办；未知利润不显示为零。
 - **PUB-06B / PUB-06 / PUB-04 / PUB-08：** 先完成 CBT 单店单站点真实刊登闭环，再按已有依赖推进增量刷新、刊登生命周期、二次编辑与商品×店铺×站点记录；先确认官方订阅、字段完整性、站点防重和安全重试。
 - **DS-08 / IMG-005 / IMG-02：** 后置图片编辑器与本地背景处理；先落实原图保护、资产版本、局部填色坐标、撤销重做和引用隔离。
-- **CS-01/02/03：** 等 WH-04/05 有合法、无已读副作用的真实读取路径和样本后再做客户端。
+- **CS-01/02/03：** 第一阶段 [#221](https://github.com/Fan6512/una-seller/pull/221) 只读接入既有本地投影。真实样本、订阅状态及索赔沟通记录的无副作用读取须单独核实；不以合成记录代替生产验收。
 
 ## 3. 状态定义与维护规则
 
@@ -91,8 +98,9 @@
 | DESK-05 | 桌面统一状态动效与交互反馈 | 已完成（限定范围） | V0.7.0 已交付；日常发现具体问题再定点修复 | [#114](https://github.com/Fan6512/una-seller/pull/114) |
 | DESK-06 | Ding 全局操作反馈、Batch & Counter、Task 生命周期 | 已合并待验收 | #186/#187 已合并；#187 后端接口部署、真实 Worker 进度/重开恢复及 GUI 仍待验收 | [#186](https://github.com/Fan6512/una-seller/pull/186) · [#187](https://github.com/Fan6512/una-seller/pull/187) |
 | DESK-07 | 桌面主导航与运营中心入口 | 已完成（限定范围） | 基础导航已交付；DS-07 运营中心是后续独立业务范围 | [#114](https://github.com/Fan6512/una-seller/pull/114) |
+| DESK-08 | 窗口退出与长时间运行稳定性 | 验收通过，待合并 | #223 完成第二轮退出状态机、失败恢复、8 秒 destroy 看门狗、三编辑器 20 秒保存超时、通知持久化修复及 Tauri close/destroy 最小权限；运行时代码 HEAD `2f6bbf22` 完整 CI/Race PASS；PR 后续提交仅更新文档并已同步 main 的 #226。Windows NSIS artifact 16499654985 已核验，用户于 2026-12-11 确认 Windows 实机验收通过（逐项日志未附）。当前精确 HEAD 的 CI/Windows 检查以 PR Checks 为准，合并前必须全绿。代码及增量复审无源码级阻断；已同步 main 的 #226 文档提交，待用户批准合并，未发布/未 OTA | [#223](https://github.com/Fan6512/una-seller/pull/223) |
 | DS-01 | Design System V1.0 规范与文档治理 | 已完成（限定范围） | 规范与 AI 开发约束已合并；不代表后续 DS 包均完成 | [#192](https://github.com/Fan6512/una-seller/pull/192) |
-| DS-06A | 商品工作台视图与基础编辑器 | 已合并待验收 | #203 已合并；待原生客户端、真实商品、保存/恢复 GUI 验收 | [#203](https://github.com/Fan6512/una-seller/pull/203) |
+| DS-06A | 商品工作台视图与基础编辑器 | 已合并待验收 | #203 与 [#218](https://github.com/Fan6512/una-seller/pull/218) 已合并；紧凑布局、来源资料只读折叠与标题去重、按需店铺管理入口及全局选择器/站点标签统一的代码和适用 CI 验收通过；待原生客户端、真实商品、保存/恢复 GUI 验收 | [#203](https://github.com/Fan6512/una-seller/pull/203) |
 | DS-06B | 商品图片墙与链接管理 | 已合并待验收 | #205 已合并；待 WebView2/IME/DPI、拖拽、上传与真实商品验收 | [#205](https://github.com/Fan6512/una-seller/pull/205) |
 | DS-06C | SKU 编辑器、批量编辑与定价交互 | 已合并待验收 | #207 已合并；性能 CI PASS 不替代采集箱 100 SKU 端到端及原生实机验收 | [#207](https://github.com/Fan6512/una-seller/pull/207) |
 | DOC-01 | 早期文档与当前产品状态对齐 | 待开发 | 逐份标注历史/现行并更新索引；不得大规模重写仍有效的技术合同 | — |
@@ -127,7 +135,7 @@
 | WB-03 | 多语言编辑、图片墙、变体 SKU/成本/收益 | 已合并待验收 | DS-06A/B/C 已合并；待真实商品验证属性组合、SKU 图片/成本/库存/目标净回款保存及 100 SKU 端到端 | [#203](https://github.com/Fan6512/una-seller/pull/203) · [#205](https://github.com/Fan6512/una-seller/pull/205) · [#207](https://github.com/Fan6512/una-seller/pull/207) |
 | WB-04 | 同款整理组模型、采购信息与成员生命周期 | 已合并待验收 | API 与桌面工作区已合并，Nginx 路由已修复；待合法会话列表、创建/添加/转出/冲突/历史保留实测 | [#161](https://github.com/Fan6512/una-seller/pull/161) · [#182](https://github.com/Fan6512/una-seller/pull/182) |
 | WB-05 | 账户级定价、阶梯利润率、汇率及目标净回款 | 已合并待验收 | 计算引擎已合并/部署；待 GUI 核对商品/SKU 手动目标、恢复自动及全局设置只影响采集箱 | [#160](https://github.com/Fan6512/una-seller/pull/160) · [#168](https://github.com/Fan6512/una-seller/pull/168) |
-| WB-06 | 跨 seller_id 一次性复制到独立账号级 OwnProduct | 开发中 | A–D 单商品代码切片已合并；E 真实联合验收后置且未完成；D3.2 #210 已合并（`09b572eb`）；D3.3 #213 已 Squash Merge 至 main `0b0c3fd7`，PR HEAD `03432eb2` 的 CI `48321539758` 与 main Push CI `48323734306` 均 PASS，10 个专项顶层测试全部 PASS、0 SKIP，PG17.12 WAL/TOAST 通过；N1–N6 强制取证与路径门禁已落实。D3.4 数据结构/事务设计待启动；本次实验不代表真实 API 或生产验收。生产复制/图片 Worker 仍关闭 | [#199](https://github.com/Fan6512/una-seller/pull/199) · [#204](https://github.com/Fan6512/una-seller/pull/204) · [#206](https://github.com/Fan6512/una-seller/pull/206) · [#208](https://github.com/Fan6512/una-seller/pull/208) · [#209](https://github.com/Fan6512/una-seller/pull/209) · [#210](https://github.com/Fan6512/una-seller/pull/210) · [#213](https://github.com/Fan6512/una-seller/pull/213) |
+| WB-06 | 跨 seller_id 一次性复制到独立账号级 OwnProduct | 开发中 | P0；单件 A–D 代码已合并；D3.4A 设计冻结、D3.4B 0043 数据库底座已合并。D3.5A [#225](https://github.com/Fan6512/una-seller/pull/225) 已 Squash Merge（`d89171616c13c487dd676fbd82c81457e4e92600`）；同步后 HEAD `41d6f8d2` 精确 CI [48707413315](https://github.com/Fan6512/una-seller/actions/runs/48707413315) 和 Windows scope [48707483718](https://github.com/Fan6512/una-seller/actions/runs/48707483718) SUCCESS，PG17 联合专项 32/32、0 SKIP。D3.5B [#227](https://github.com/Fan6512/una-seller/pull/227) Draft 开发中，批次 API/幂等/持久状态/原子取消；上一轮代码 HEAD `ff29a43c` 的 [CI 48745248881](https://github.com/Fan6512/una-seller/actions/runs/48745248881) PG17 46/46、0 SKIP（D3.5B 14/14），公共批次 API 保持关闭；Windows 原生 Tauri 按 scope 跳过。C–F 未开始；生产迁移/部署未执行；D3.6–D3.8 与 WB-06E 待做 | [#199](https://github.com/Fan6512/una-seller/pull/199) · [#204](https://github.com/Fan6512/una-seller/pull/204) · [#206](https://github.com/Fan6512/una-seller/pull/206) · [#208](https://github.com/Fan6512/una-seller/pull/208) · [#209](https://github.com/Fan6512/una-seller/pull/209) · [#210](https://github.com/Fan6512/una-seller/pull/210) · [#213](https://github.com/Fan6512/una-seller/pull/213) · [#215](https://github.com/Fan6512/una-seller/pull/215) · [#222](https://github.com/Fan6512/una-seller/pull/222) · [#225](https://github.com/Fan6512/una-seller/pull/225) · [#227](https://github.com/Fan6512/una-seller/pull/227) · [CI 48707413315](https://github.com/Fan6512/una-seller/actions/runs/48707413315) · [Windows scope 48707483718](https://github.com/Fan6512/una-seller/actions/runs/48707483718) |
 | IMG-01 | Mercado Libre 官方图片上传与 Picture ID 管理 | 暂缓 / 依赖阻塞 | 等 CBT-02 可销售商品、合法素材、正式存储决策及单独官方写入授权 | — |
 | IMG-01A | 图片资产模型、不可变版本、用户隔离与引用管理 | 已合并待验收 | #197 最小模型与隔离 PG17 验收通过；0038 未有生产 applied 证据 | [#197](https://github.com/Fan6512/una-seller/pull/197) |
 | IMG-01B | 通用 S3 私有存储适配器与短期签名读取 | 已合并待验收 | 适配器/MinIO 隔离验证通过；正式厂商/区域选择和生产接入按负责人决定暂缓 | [#197](https://github.com/Fan6512/una-seller/pull/197) |
@@ -180,7 +188,7 @@
 | ID | 功能范围 | 当前状态 | 下一门禁 / 说明 | 证据 |
 |---|---|---|---|---|
 | OPS-01 | Webhook 统一入口、持久队列与 Worker 基础设施 | 已完成（限定范围） | 基础设施完成不等于所有官方主题均已启用 | [#153](https://github.com/Fan6512/una-seller/pull/153) |
-| OPS-02 | 运营通知中心、待办统计与最新动态 | 已部署待业务验收 | 无观测数据时 pending=null；待有效会话、真实问答/消息/索赔样本及 GUI | [#105](https://github.com/Fan6512/una-seller/pull/105) · [#138](https://github.com/Fan6512/una-seller/pull/138) |
+| OPS-02 | 运营通知中心、待办统计与最新动态 | 已部署待业务验收 | 无观测数据时 pending=null；#217 已于 2026-12-10 Squash Merge（merge SHA `49e7b909`）：已打印面单正常时仅显示最近动态，只有官方 dispatch SLA expected_date 已到期才进入待办；无官方期限不推断、不提醒。订单页 ready_to_ship 仍显示待发货；待真实问答/消息/索赔样本及 GUI 验收 | [#105](https://github.com/Fan6512/una-seller/pull/105) · [#138](https://github.com/Fan6512/una-seller/pull/138) · [#217](https://github.com/Fan6512/una-seller/pull/217) |
 | OPS-03 | 订单/物流 30/60 分钟自动补偿 | 已部署待业务验收 | 已验证既有周期桶及任务清理；继续按自然样本观察，不外推至所有主题 | — |
 | OPS-04 | 高级运营分析、商品监控、调价与报表 | 候选 | DS-07 先做只读经营分析；自动调价及平台写入仍不在当前范围 | — |
 | OPS-05 | 运营中心每日销售额与利润总览 | 已部署待业务验收 | 汇总接线已部署；正式用户 Bearer API、首页 GUI、财务覆盖率和日期口径待验证 | [#116](https://github.com/Fan6512/una-seller/pull/116) · [#118](https://github.com/Fan6512/una-seller/pull/118) |
@@ -188,11 +196,11 @@
 | WH-04 | 售前问答与售后消息只读后端 | 已部署待业务验收 | questions/messages 当前未启用；寻找无已读副作用读取路径，暂无真实样本 | [#101](https://github.com/Fan6512/una-seller/pull/101) |
 | WH-05 | 投诉纠纷与商品状态通知只读后端 | 已合并待验收 | claims 主题已纳入现行配置；仍需真实索赔样本和字段/期限核对，不执行官方纠纷动作 | [#139](https://github.com/Fan6512/una-seller/pull/139) · [#151](https://github.com/Fan6512/una-seller/pull/151) |
 | WH-06 | Webhook ACK、去重、漏单与故障恢复 | 已部署待业务验收 | 保留 other 主题不可见、索赔自然样本不足及 missed-feed replay 关闭边界 | [#117](https://github.com/Fan6512/una-seller/pull/117) · [#153](https://github.com/Fan6512/una-seller/pull/153) · [#157](https://github.com/Fan6512/una-seller/pull/157) |
-| CS-01 | 售前问答客户端 | 待开发 | 依赖 WH-04 合法只读数据；发送回复属于官方写入，需单独批准 | — |
-| CS-02 | 售后消息客户端 | 待开发 | 依赖 WH-04 无副作用读取路径；发送消息需单独批准 | — |
-| CS-03 | 投诉纠纷管理客户端 | 待开发 | 依赖 WH-05 责任/期限字段及真实样本；官方动作需单独批准 | — |
+| CS-01 | 售前问答客户端 | 开发中 | #221 只读显示已保存的问题及已有回复；WH-04 自然样本与合法读取前置仍待验，不发送回复 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
+| CS-02 | 售后消息客户端 | 开发中 | #221 只读显示已保存的买家来信、卖家发出消息，不声明完整会话/未读；无副作用的真实样本待验，不发送消息 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
+| CS-03 | 投诉纠纷管理客户端 | 开发中 | #221 只读显示已保存的索赔状态、责任证据、动作及期限；未接入索赔沟通记录或处理，真实样本待验 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
 | CS-04 | AI 客服辅助、翻译与回复候选 | 候选 | 仅人工采纳；自动回复不纳入当前范围 | — |
-| MOD-01 | 模块 ID、数据归属、内部接口和内置插件边界 | 待开发 | 轻量随主程序构建；不做动态插件市场、微服务或大规模重构 | — |
+| MOD-01 | 模块 ID、数据归属、内部接口和内置模块边界 | 开发中 | #224 只做规范、未合并；核心 ERP 集成，商品复制/售后/采购物流为扩展。代码迁移、运行时和生产验收均未开始，不追溯重构在途工作 | [#224](https://github.com/Fan6512/una-seller/pull/224) |
 | MOD-02 | 内置应用目录/模块启用管理 | 候选 | MOD-01 稳定后再设计；不预设收费、订阅、支付或第三方动态插件 | — |
 
 ## 5. 生产、存储与发布门禁
@@ -201,12 +209,12 @@
 |---|---|---|
 | 后端生产 | revision `f0b67f4f` 已部署；0034–0036 applied；T+120 通过；认证态业务仍未全验收 | 新部署须有独立候选、回滚策略、迁移清单和真实验收；禁止直接回滚旧二进制覆盖新数据 |
 | 图片 Schema | 0038–0041 仅确认进入 main，当前无生产 applied 证据 | 单独核对生产 migration ledger、旧 writer/任务、备份和停写窗口，获批准后执行 |
-| 商品复制 | `UNA_SELLER_COPY_TASKS_ENABLED` 默认关闭 | WB-06E、容量/并发/限流保护、真实业务证据及单独生产授权全部通过 |
+| 商品复制 | P0；`UNA_SELLER_COPY_TASKS_ENABLED` 默认关闭，D3.5B 批次 API 编译期关闭（公共路由 503）；0043 无生产 applied 证据，未核实运行库实时版本，未授权执行 0043。 | WB-06E、容量/并发/限流保护、真实业务证据及单独生产授权全部通过 |
 | 图片 Worker | `UNA_SELLER_COPY_IMAGE_WORKER_ENABLED` 默认关闭 | 必要图片 ready 闭环、存储 profile 一致性、限流/容量保护和单独授权 |
 | 对象存储 | 通用 S3 适配器及 MinIO 隔离验证已完成；正式厂商/区域与生产接入暂缓 | 恢复时重新核对成本、网络、性能、数据位置、私有桶和回滚；不默认选 COS/R2/七牛 |
 | Webhook | orders/shipments/claims 为当前启用主题；items/questions/messages 未启用 | 新主题必须逐项验证官方订阅、处理器、权限、幂等、回放和回滚 |
 | 官方写入 | 图片上传、商品创建/更新、客服回复、纠纷动作、订阅修改均未获本文件授权 | 每项操作单独获得负责人明确授权并完成读回/防重/未知结果处理 |
-| 桌面发布 | Beta.1 签名制品固定；Draft + Pre-release；OTA HOLD | Windows GUI、财务 API、发布资产连通性、回滚和签名门禁独立通过后再审批 |
+| 桌面发布 | Beta.1 与 #216 Beta.2 只作固定旧基线；#223 运行时代码 HEAD `2f6bbf22` CI/Race PASS，后续 PR 提交仅文档变更且已同步 main 的 #226；当前精确 HEAD 的 CI/Windows 检查以 PR Checks 为准，合并前必须全绿；Windows NSIS QA artifact 16499654985（SHA-256 `4dbf546d227bf9d9156008d045c0291e7d6cbb916ea04f21de8009da4e674d31`）已核验，用户确认 Windows 实机验收通过；#223 待合并审批，未发布、未 OTA | 精确候选构建、Windows 真机退出及业务 GUI、财务 API、资产连通、回滚独立通过后再审批 |
 
 ## 6. 维护入口与历史
 

@@ -163,8 +163,14 @@ test("Ding 0.0.9 renderer clears stale fields, counts, ticks and session state",
     assert.equal(item().progress,undefined);
     assert.equal(item().description,"");
     assert.equal(sounds.length,initialSound);
+    send({id:5,kind:"info",title:"商品后台同步已开始",description:"官方店名"});
+    const noticeSound=sounds.length;
+    toast.close(item().id,{immediate:true});
+    send({id:5,kind:"info",title:"商品后台同步已开始",description:"自定义店名",presentationOnly:true});
+    assert.equal(item(),undefined,"presentation-only relabel must not resurrect a dismissed Ding");
+    assert.equal(sounds.length,noticeSound,"presentation-only relabel must not emit sound");
     send({...base,title:"详情",progress:.8});
-    assert.equal(sounds.length,initialSound+1);
+    assert.equal(sounds.length,noticeSound+1);
     assert.equal(item().title,"详情");
     send({id:1,kind:"success",title:"完成"});
     assert.equal(item().description,"");
@@ -215,6 +221,29 @@ test("background transitions are finite non-loading notices and do not own a tas
   assert.equal(view.title,"已复制");
   now=5001;feedback.flushNotices();assert.equal(view.title,"后台同步完成");
 });
+test("store alias relabels the existing notice in place and updates deferred notices",()=>{
+  let view,now=0;
+  const feedback=createFeedback(v=>view=v,()=>now);
+  const identity={scope:"listing-sync",key:"run"};
+  feedback.notice(identity,"info","商品后台同步已开始","官方店名 · MLB/remote");
+  const id=view.id;
+  feedback.relabelNotice(identity,"商品后台同步已开始","自定义店名 · MLB/remote");
+  assert.equal(view.id,id);
+  assert.equal(view.description,"自定义店名 · MLB/remote");
+  assert.equal(view.presentationOnly,true);
+  feedback.relabelNotice({scope:"listing-sync",key:"other"},"商品后台同步已开始","其他店");
+  assert.equal(view.description,"自定义店名 · MLB/remote");
+
+  const foreground=feedback.task({scope:"orders",key:"sync"},"订单同步中");
+  feedback.notice(identity,"info","商品后台同步已开始","旧店名");
+  feedback.relabelNotice(identity,"商品后台同步已开始","新店名");
+  foreground.finish("success","订单同步完成");
+  now=5001;
+  feedback.flushNotices();
+  assert.equal(view.description,"新店名");
+  assert.equal(view.presentationOnly,undefined);
+});
+
 test("background notices cannot invalidate foreground task progress, result or pending copy tickets",()=>{
   let now=0;const views=[];const feedback=createFeedback(v=>views.push(v),()=>now);
   const task=feedback.task({scope:"orders",key:"sync"},"同步订单");

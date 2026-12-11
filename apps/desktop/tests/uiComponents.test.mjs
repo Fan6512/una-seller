@@ -1413,6 +1413,11 @@ test("DS-05B actual scope outlet forwards controlled native filters, hides inact
       useState: () => [target, value => { target = value; }],
     };
     if (name === "react-dom") return { createPortal: (children, destination) => { portals.push({ children, destination }); return children; } };
+    if (name === "./storeDisplayName") {
+      const names = {};
+      compileFunction(ts.transpileModule(read("src/storeDisplayName.ts"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, ["exports"])(names);
+      return names;
+    }
     if (name === "./ui") return ui;
     return require(name);
   }, exports);
@@ -1422,8 +1427,7 @@ test("DS-05B actual scope outlet forwards controlled native filters, hides inact
   assert.equal(initial.props.children, filters);
   outlet = { target: null };
   assert.equal(exports.DesktopToolbarScope({ children: filters }), null);
-  let managed = 0;
-  const frame = exports.default({ pageLabel: "订单管理", onManageStores: () => managed++, children: h("main") });
+  const frame = exports.default({ pageLabel: "订单管理", children: h("main") });
   const slot = descendants(frame, n => n.props.className === "desktop-toolbar-scope")[0];
   const destination = {};
   slot.props.ref(destination);
@@ -1435,14 +1439,38 @@ test("DS-05B actual scope outlet forwards controlled native filters, hides inact
   assert.equal(selected, "BR:fulfillment");
   assert.equal(exports.DesktopToolbarScope({ children: filters, visible: false }), null);
   assert.equal(portals.length, 1);
-  descendants(frame, n => n.type === ui.Button)[0].props.onClick();
-  assert.equal(managed, 1);
+  assert.equal(descendants(frame, n => n.type === ui.Button).length, 0, "global toolbar must not expose store management");
+  assert.equal(descendants(frame, n => n.props.className === "desktop-toolbar-actions").length, 0, "unused toolbar slot must be removed");
   assert.equal(descendants(frame, n => n.props.className === "desktop-toolbar-task").length, 1);
   const store = { nickname: "测试店", seller_id: "123", publication_mode: "standard_up" };
   assert.equal(exports.toolbarStoreLabel(store), "测试店");
+  assert.equal(exports.toolbarStoreLabel({ ...store, display_name: "主店", publication_mode_checked_at: "2026-12-07" }), "UP · 主店");
   assert.equal(exports.toolbarStoreLabel({ ...store, publication_mode_checked_at: "2026-12-07" }), "UP · 测试店");
   assert.equal(exports.toolbarStoreLabel({ ...store, publication_mode: "legacy_candidate", publication_mode_checked_at: "2026-12-07" }), "传统待确认 · 测试店");
   assert.equal(exports.toolbarStoreLabel({ ...store, nickname: "", publication_mode: "undetermined", publication_mode_checked_at: "2026-12-07" }), "123");
+});
+
+test("custom store names propagate to operations, listing tasks and publication targets", () => {
+  const operations = read("src/OperationsPage.tsx");
+  const monitor = read("src/ListingSyncMonitor.tsx");
+  const ownProducts = read("src/OwnProductsPage.tsx");
+  assert.match(operations, /watchStoreList/);
+  assert.match(operations, /displayStoreName\(row\.store_id/);
+  assert.match(operations, /displayStoreName\(store\.store_id/);
+  assert.match(monitor, /watchStoreList/);
+  assert.match(monitor, /watchStoreList\(syncStoreNames\)/);
+  assert.match(monitor, /taskStore\.relabel/);
+  assert.match(monitor, /\[feedback,accountId,taskStore,copyTaskStore\]/);
+  assert.match(ownProducts, /target\.store_name/);
+  const orders = read("src/OrdersPage.tsx");
+  assert.match(orders, /className="orders-subline" title=\{\(\s*storeDisplayName/);
+  assert.match(orders, /Array\.from\(storeDisplayName[\s\S]*?\.slice\(0, 12\)/);
+  const stores = read("src/StoresPage.tsx");
+  assert.match(stores, /una-visually-hidden/);
+  assert.match(stores, /aria-hidden="true"/);
+  assert.match(stores, /store-alias-count-over/);
+  assert.match(read("src/styles.css"), /\.store-alias-count-over/);
+  assert.match(operations, /official_nickname: string/);
 });
 
 test("DS-05B preserves real page scope handlers, hidden page boundary, non-overlay toolbar and single task slot", () => {
@@ -1452,7 +1480,12 @@ test("DS-05B preserves real page scope handlers, hidden page boundary, non-overl
   assert.match(app, /<DesktopToolbar pageLabel=/);
   assert.match(app, /<PublishedListingsPage[^>]+visible=\{!settings\}/);
   assert.match(app, /<OrdersPage[^>]+visible=\{!settings\}/);
-  assert.match(app, /onManageStores=\{settings && settingsSection === "stores" \? undefined : \(\) => requestLeave/);
+  assert.doesNotMatch(app, /onManageStores=/);
+  assert.match(app, /const openStoreSettings = \(\) => requestLeave\(\(\) => \{ setSettings\(true\); setSettingsSection\("stores"\); \}\)/);
+  assert.match(app, /<PublishedListingsPage[^>]+onOpenStoreSettings=\{openStoreSettings\}/);
+  assert.match(app, /<OrdersPage[^>]+onOpenStoreSettings=\{openStoreSettings\}/);
+  assert.doesNotMatch(css, /desktop-toolbar-actions/);
+  assert.doesNotMatch(read("src/DesktopToolbar.tsx"), /店铺管理/);
   assert.match(published, /<DesktopToolbarScope visible=\{visible\}>/);
   assert.match(published, /if \(allowDiscard\(\)\) \{ setStoreId\(event.target.value\); setScope\(""\); \}/);
   assert.match(published, /if \(allowDiscard\(\)\) setScope\(event.target.value\)/);
@@ -1488,7 +1521,7 @@ test("WB-06D single listing copy binds the selected source, durable task and pro
   assert.match(action,/startCopyTask\(copyTaskPayload\(current!\),AbortSignal\.any\(\[lifetime,AbortSignal\.timeout\(12_000\)\]\)\)/);
   assert.match(action,/taskStore\.requestStatus\(current\.request_id/);
   assert.match(action,/onOpenProduct\(productId\)/);
-  assert.match(app,/if\(!guard\(\)\)return;\s*setSettings\(false\);setSection\("collections"\);setWorkspaceTab\("products"\);setInitialOwnProductId\(id\)/);
+  assert.match(app,/if\(!guard\(\)\)return false;\s*setSettings\(false\);setSection\("collections"\);setWorkspaceTab\("products"\);setInitialOwnProductId\(id\)/);
   assert.match(products,/initialSelectedId/);
   assert.match(products,/getOwnProduct\(selected,c\.signal\)/);
   assert.doesNotMatch(action,/confirmPublication|confirmPublicationTarget/);
@@ -1532,7 +1565,7 @@ test("WB-06D managed image wall uses saved revision, owner-scoped asset reads an
 test("DS-06 published listing browser uses shared scope, search and view controls", () => {
   const page = read("src/PublishedListingsPage.tsx");
   const view = read("src/PublishedListingView.tsx");
-  assert.match(page, /import \{ Select \} from "\.\/ui"/);
+  assert.match(page, /import \{ Button, Select \} from "\.\/ui"/);
   assert.match(page, /<Select className="published-scope-select" aria-label="刊登店铺"/);
   assert.match(page, /<Select className="published-scope-select" aria-label="刊登站点和物流模式"/);
   assert.match(view, /import \{ Input \} from "\.\/ui"/);

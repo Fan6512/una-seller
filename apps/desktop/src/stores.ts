@@ -14,6 +14,7 @@ export type StoreConnection = {
   id: string;
   seller_id: string;
   nickname: string;
+  display_name?: string;
   status: "connected" | "token_expired" | "reauth_required" | "refresh_unknown" | "disconnected";
   token_expires_at?: string | null;
   updated_at: string;
@@ -199,8 +200,8 @@ export function readableStoreError(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-export async function storeRequest<T>(path: string, method: "GET" | "POST", signal?: AbortSignal, listing = false, body?: string,
-  errorLabel?: (code: string, status: number) => string): Promise<T> {
+export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PATCH" | "PUT", signal?: AbortSignal, listing = false, body?: string,
+  errorLabel?: (code: string, status: number) => string, onDispatch?: () => void): Promise<T> {
   const lifetime = authLifetime();
   const diagnostic = beginRequestDiagnostic(path, method);
   const assertActive = () => {
@@ -209,6 +210,7 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST", sign
   };
   const unreadable = () => new Error(method === "POST"
     ? "未收到可读取的任务响应，请刷新任务状态确认服务器是否已接收"
+    : method === "PATCH" ? "店铺名称保存结果未能确认，请刷新店铺列表核实"
     : "无法读取服务端已保存商品，请重试读取");
   const request = async (refresh = false) => {
     let duringPreflight = true;
@@ -218,6 +220,7 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST", sign
         ? (cached) => diagnostic("token_preflight", undefined, undefined, cached) : undefined);
       duringPreflight = false;
       assertActive();
+      onDispatch?.();
       const response = await fetch(apiBase + path, {
         method,
         signal,
@@ -236,7 +239,7 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST", sign
         lifetime.aborted || signal?.aborted ? "aborted" :
         duringPreflight ? "token_preflight" : "network");
       assertActive();
-      if (listing && error instanceof TypeError) throw unreadable();
+      if ((listing || (method === "PATCH" && !duringPreflight)) && error instanceof TypeError) throw unreadable();
       if (error instanceof TypeError) throw new Error("无法连接店铺服务，请检查网络后重试");
       throw error;
     }
@@ -244,19 +247,25 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST", sign
   let response = await request();
   assertActive();
   if (response.status === 401) {
-    if (method === "POST") {
-      // A POST cannot be retried automatically after an unknown commit.
+    if (method === "POST" || (method === "PUT" && path !== "/api/v1/account/store-site-visibility")) {
+      // Keep non-idempotent operations on the explicit recovery path.
       diagnostic?.("failed", response);
       await getAccessToken(true, diagnostic
         ? (cached) => diagnostic("token_preflight", undefined, undefined, cached) : undefined);
       assertActive();
       throw new StoreRequestError("登录令牌已刷新，请确认状态后重新发起操作", 401);
     }
+    // The site preference handler returns 401 before writing. A definitive
+    // refusal can retry once with the same authenticated account; transport
+    // failures never replay the mutation.
     response = await request(true);
     assertActive();
     if (response.status === 401) {
       diagnostic?.("failed", response);
       rejectSession();
+      if (method === "PUT" && path === "/api/v1/account/store-site-visibility") {
+        throw new StoreRequestError("登录已过期，请重新登录", 401, "session_expired");
+      }
       throw new Error("登录已过期，请重新登录");
     }
   }
@@ -368,6 +377,42 @@ export function listStores(fresh = false): Promise<StoreConnection[]> {
     if (session.storesRevision === revision) session.storesRead = undefined;
   });
   return session.storesRead;
+}
+
+export async function updateStoreDisplayName(id: string, displayName: string): Promise<string> {
+  const lifetime = authLifetime();
+  const deadline = AbortSignal.timeout(10_000);
+  const result = await storeRequest<{ display_name: string }>(
+    "/api/v1/stores/" + encodeURIComponent(id) + "/display-name",
+    "PATCH",
+    AbortSignal.any([lifetime, deadline]),
+    false,
+    JSON.stringify({ display_name: displayName }),
+    (_code, status) => {
+      if (status === 405 || status === 501) return "当前店铺服务暂不支持自定义名称";
+      if (status === 404) return "未找到此店铺或无权修改，请刷新店铺列表核实";
+      if (status === 400) return "自定义名称不符合要求，请检查是否超过 32 个字符";
+      return "未能保存店铺名称（HTTP " + status + "），请刷新店铺列表核实";
+    },
+  ).catch((error: unknown) => {
+    lifetime.throwIfAborted();
+    if (deadline.aborted || error instanceof SyntaxError) {
+      throw new Error("店铺名称保存结果未能确认，请刷新店铺列表核实");
+    }
+    throw error;
+  });
+  lifetime.throwIfAborted();
+  if (typeof result?.display_name !== "string") throw new Error("店铺名称保存结果未能确认，请刷新店铺列表核实");
+  const session = storeSession(lifetime);
+  session.storesRevision++;
+  session.storesRead = undefined;
+  if (session.stores) {
+    const items = session.stores.items.map((item) => item.id === id
+      ? { ...item, display_name: result.display_name } : item);
+    session.stores = { items, expires: Date.now() + cacheTTL };
+    for (const listener of session.storeListeners) listener(items);
+  }
+  return result.display_name;
 }
 
 export async function startStoreAuthorization() {

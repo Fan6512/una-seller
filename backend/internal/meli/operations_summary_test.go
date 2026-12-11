@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,12 +41,24 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 	mapping := `[{"user_id":"111","site_id":"MLB","logistic_type":"remote"}]`
 	for _, row := range [][4]string{{storeA, ownerA, "900", "connected"}, {storeB, ownerB, "901", "connected"}} {
 		if _, err := db.Exec(ctx, `INSERT INTO app.meli_store_connections
-			(id,owner_user_id,seller_id,nickname,marketplaces,marketplaces_status,status,
+			(id,owner_user_id,seller_id,nickname,display_name,marketplaces,marketplaces_status,status,
 			 access_token_ciphertext,refresh_token_ciphertext,access_token_expires_at)
-			VALUES($1,$2,$3,$4,$5::jsonb,'verified',$6,decode('aa','hex'),decode('aa','hex'),now()+interval '1 hour')`,
+			VALUES($1,$2,$3,$4,CASE WHEN $3='900' THEN '运营测试店' ELSE NULL END,$5::jsonb,'verified',$6,decode('aa','hex'),decode('aa','hex'),now()+interval '1 hour')`,
 			row[0], row[1], row[2], "store-"+row[2], mapping, row[3]); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// The database independently enforces the same Unicode code-point limit as the service.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET display_name=$2 WHERE id=$1`,
+		storeB, strings.Repeat("界", 32)); err != nil {
+		t.Fatalf("32-character display name rejected by database: %v", err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET display_name=$2 WHERE id=$1`,
+		storeB, strings.Repeat("界", 33)); err == nil {
+		t.Fatal("database accepted a 33-character display name")
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET display_name=NULL WHERE id=$1`, storeB); err != nil {
+		t.Fatal(err)
 	}
 	// Fix the order creation time and the sales read clock to the same Beijing day.
 	// The other operations assertions intentionally keep their live timestamps.
@@ -85,14 +98,26 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 		($1,$2,'900','test-client','111','marketplace_orders','3',now())`, storeA, ownerA); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_customer_notifications SET
+		answer=CASE WHEN topic='marketplace_questions' AND resource_id='2' THEN 'fixture seller answer' ELSE answer END,
+		body=CASE WHEN topic='marketplace_messages' AND direction='outgoing' THEN 'fixture outgoing reply' ELSE body END
+		WHERE store_id=$1`, storeA); err != nil {
+		t.Fatal(err)
+	}
 	svc := &Service{db: db, cfg: Config{ClientID: "test-client"}}
 	questions, err := svc.ListAfterSales(ctx, ownerA, storeA, "MLB", "question", "", 50, "")
 	if err != nil || len(questions.Items) != 2 || questions.NextCursor != "" {
 		t.Fatalf("question projection list: %+v %v", questions, err)
 	}
+	if questions.Items[0].ResourceID != "2" || questions.Items[0].Answer != "fixture seller answer" || questions.Items[1].Answer != "" {
+		t.Fatalf("stored question reply not preserved: %+v", questions)
+	}
 	messages, err := svc.ListAfterSales(ctx, ownerA, storeA, "MLB", "message", "", 50, "")
 	if err != nil || len(messages.Items) != 2 || messages.NextCursor != "" {
 		t.Fatalf("message projection list: %+v %v", messages, err)
+	}
+	if messages.Items[0].Direction != "outgoing" || messages.Items[0].Body != "fixture outgoing reply" || messages.Items[1].Direction != "incoming" {
+		t.Fatalf("stored seller reply and buyer message are not distinct: %+v", messages)
 	}
 	claims, err := svc.ListAfterSales(ctx, ownerA, storeA, "MLB", "claim", "", 50, "")
 	if err != nil || len(claims.Items) != 2 || claims.Items[0].EvidenceCurrent ||
@@ -125,7 +150,7 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 		t.Fatalf("stores=%d", len(got.Stores))
 	}
 	s := got.Stores[0]
-	if !s.Connected || s.PaidOrders != 1 || s.CachedUnanswered == nil || *s.CachedUnanswered != 1 ||
+	if s.Nickname != "运营测试店" || s.OfficialNickname != "store-900" || !s.Connected || s.PaidOrders != 1 || s.CachedUnanswered == nil || *s.CachedUnanswered != 1 ||
 		s.PendingMessages == nil || *s.PendingMessages != 0 || s.OpenClaims == nil || *s.OpenClaims != 1 ||
 		s.PausedItems == nil || *s.PausedItems != 1 || s.PendingJobs != 2 || s.DeadJobs != 1 {
 		t.Fatalf("summary mismatch: %+v", s)
@@ -134,7 +159,7 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(other.Stores) != 1 || other.Stores[0].StoreID != storeB || other.Stores[0].PaidOrders != 0 {
+	if len(other.Stores) != 1 || other.Stores[0].StoreID != storeB || other.Stores[0].Nickname != "store-901" || other.Stores[0].OfficialNickname != "store-901" || other.Stores[0].PaidOrders != 0 {
 		t.Fatalf("owner isolation failed: %+v", other.Stores)
 	}
 	empty, err := svc.OperationsSummary(ctx, "00000000-0000-4000-8000-000000000099")
@@ -147,6 +172,14 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 	if other.Stores[0].CachedUnanswered != nil || other.Stores[0].OpenClaims != nil {
 		t.Fatal("no observations were displayed as zero")
 	}
+	// Keep the work-list fixture outside the fixed Beijing sales window.
+	// A printed label without an official dispatch SLA remains activity only.
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_orders
+		(store_id,site_id,logistic_type,seller_id,order_id,status,currency_id,total_amount,date_created,last_updated,updated_at,shipment_id,shipment_snapshot)
+		VALUES($1,'MLB','remote','111','9900000001','paid','USD',10,$2,now(),now(),'shipment-9900000001',
+			jsonb_build_object('shipment_id','shipment-9900000001','status','ready_to_ship','substatus','printed'))`, storeA, salesTime.Add(-48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	overview, err := svc.OperationsOverview(ctx, ownerA, storeA, "MLB")
 	if err != nil {
 		t.Fatal(err)
@@ -156,6 +189,21 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 		overview.Messages.Claims.Pending != nil || overview.Messages.Claims.Uncertain != 1 {
 		t.Fatalf("scoped customer metrics: %+v", overview.Messages)
 	}
+	printedLabelInActivity, printedLabelInTodos := false, false
+	for _, row := range overview.Activity {
+		if row.Kind == "order" && row.ResourceID == "9900000001" && row.Status == "label_printed" {
+			printedLabelInActivity = true
+		}
+	}
+	for _, row := range overview.Todos {
+		if row.Kind == "order" && row.ResourceID == "9900000001" && row.Status == "label_printed" {
+			printedLabelInTodos = true
+		}
+	}
+	if !printedLabelInActivity || printedLabelInTodos {
+		t.Fatalf("printed label must remain visible in activity but not todos: activity=%v todos=%v", printedLabelInActivity, printedLabelInTodos)
+	}
+
 	// The shared claim deadline predicate includes a verified detail-only seller date,
 	// but must not surface a due date for a closed claim even if its legacy due_at is set.
 	if _, err := db.Exec(ctx, `UPDATE app.meli_claim_notifications SET
@@ -268,7 +316,8 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 	fixedSummary := got
 	fixedSummary.CheckedAt = salesTime
 	sales, err := svc.operationsSales(ctx, ownerA, storeA, "MLB", fixedSummary)
-	if err != nil || sales.AmountUSD == nil || *sales.AmountUSD != "6.50" || sales.IncludedOrders != 1 || sales.CancelledOrders != 1 {
+	if err != nil || sales.AmountUSD == nil || *sales.AmountUSD != "6.50" || sales.PaidOrders != 1 ||
+		sales.IncludedOrders != 1 || sales.ReviewOrders != 0 || sales.CancelledOrders != 1 {
 		t.Fatalf("daily cached merchandise sales: %+v %v", sales, err)
 	}
 	// Synthetic confirmed net: production never substitutes the fee subtotal.
@@ -323,7 +372,7 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 	if _, err := svc.ConfirmExpectedOrderProfit(ctx, ownerA, storeA, ps, "901", confirmed.Revision, "9", "0", false); err == nil {
 		t.Fatal("changed billing evidence accepted old revision")
 	}
-	if len(overview.Activity) != 9 || len(overview.Todos) != 2 {
+	if len(overview.Activity) != 10 || len(overview.Todos) != 2 {
 		t.Fatalf("filtered activity/todos: %+v", overview)
 	}
 	for _, row := range overview.Todos {
@@ -432,5 +481,130 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 	if s.Connected || s.PaidOrders != 0 || s.CachedUnanswered != nil || s.PendingMessages != nil ||
 		s.OpenClaims != nil || s.PausedItems != nil || s.PendingJobs != 0 || s.DeadJobs != 0 {
 		t.Fatalf("revoked authorization leaked cached metrics: %+v", s)
+	}
+}
+
+func TestOperationsOverviewPrintedLabelDeadlineAndOrderTodoStatesPostgres(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("PostgreSQL integration requires TEST_DATABASE_URL")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := migrations.Apply(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	var owner, store string
+	for _, target := range []*string{&owner, &store} {
+		if err := db.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.users(id) VALUES($1)`, owner); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec(ctx, `DELETE FROM app.users WHERE id=$1`, owner)
+	defer db.Exec(ctx, `DELETE FROM app.meli_store_connections WHERE id=$1`, store)
+	mapping := `[{"user_id":"111","site_id":"MLB","logistic_type":"remote"}]`
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_store_connections
+		(id,owner_user_id,seller_id,nickname,marketplaces,marketplaces_status,status,
+		 access_token_ciphertext,refresh_token_ciphertext,access_token_expires_at)
+		VALUES($1,$2,'900','dispatch-test',$3::jsonb,'verified','connected',
+		 decode('aa','hex'),decode('aa','hex'),now()+interval '1 hour')`, store, owner, mapping); err != nil {
+		t.Fatal(err)
+	}
+	createdAt := time.Now().UTC().Add(-48 * time.Hour)
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_orders
+		(store_id,site_id,logistic_type,seller_id,order_id,status,currency_id,total_amount,
+		 date_created,last_updated,updated_at,shipment_id,shipment_snapshot)
+		VALUES
+		($1,'MLB','remote','111','9900000001','paid','USD',10,$2,now(),now(),'10001',
+		 jsonb_build_object('shipment_id','10001','status','ready_to_ship','substatus','printed')),
+		($1,'MLB','remote','111','9900000002','paid','USD',10,$2,now(),now(),'10002',
+		 jsonb_build_object('shipment_id','10002','status','ready_to_ship','substatus','printed')),
+		($1,'MLB','remote','111','9900000003','paid','USD',10,$2,now(),now(),'10003',
+		 jsonb_build_object('shipment_id','10003','status','ready_to_ship','substatus','printed')),
+		($1,'MLB','remote','111','9900000004','paid','USD',10,$2,now(),now(),'10004',
+		 jsonb_build_object('shipment_id','10004','status','handling')),
+		($1,'MLB','remote','111','9900000005','paid','USD',10,$2,now(),now(),'10005',
+		 jsonb_build_object('shipment_id','10005','status','not_delivered')),
+		($1,'MLB','remote','111','9900000006','paid','USD',10,$2,now(),now(),'10006',
+		 jsonb_build_object('shipment_id','10006','status','cancelled'))`, store, createdAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_order_dispatch_sla
+		(store_id,site_id,logistic_type,seller_id,order_id,shipment_id,sla_status,expected_date)
+		VALUES
+		($1,'MLB','remote','111','9900000001','10001','on_time',now()+interval '1 hour'),
+		($1,'MLB','remote','111','9900000002','10002','delayed',now()-interval '1 hour')`, store); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := &Service{db: db, cfg: Config{ClientID: "test-client"}}
+	overview, err := svc.OperationsOverview(ctx, owner, store, "MLB")
+	if err != nil {
+		t.Fatal(err)
+	}
+	activity := make(map[string]OperationsRow, len(overview.Activity))
+	for _, row := range overview.Activity {
+		if row.Kind != "order" {
+			t.Fatalf("unexpected activity kind: %+v", row)
+		}
+		activity[row.ResourceID] = row
+	}
+	if len(activity) != 6 {
+		t.Fatalf("expected all six observed orders in activity, got %d: %+v", len(activity), overview.Activity)
+	}
+	wantStatus := map[string]string{
+		"9900000001": "label_printed",
+		"9900000002": "label_printed",
+		"9900000003": "label_printed",
+		"9900000004": "awaiting_dispatch",
+		"9900000005": "logistics_exception",
+		"9900000006": "shipment_cancelled",
+	}
+	for id, status := range wantStatus {
+		if row, ok := activity[id]; !ok || row.Status != status {
+			t.Fatalf("activity status for %s: got %+v, want %s", id, row, status)
+		}
+	}
+	if activity["9900000001"].DueAt == nil || !activity["9900000001"].DueAt.After(time.Now().UTC()) {
+		t.Fatalf("future official SLA missing from activity: %+v", activity["9900000001"])
+	}
+	if activity["9900000002"].DueAt == nil || !activity["9900000002"].DueAt.Before(time.Now().UTC()) {
+		t.Fatalf("expired official SLA missing from activity: %+v", activity["9900000002"])
+	}
+	if activity["9900000003"].DueAt != nil {
+		t.Fatalf("unknown SLA must not fabricate a deadline: %+v", activity["9900000003"])
+	}
+
+	todos := make(map[string]OperationsRow, len(overview.Todos))
+	for _, row := range overview.Todos {
+		if row.Kind != "order" {
+			t.Fatalf("unexpected todo kind: %+v", row)
+		}
+		todos[row.ResourceID] = row
+	}
+	if len(todos) != 4 {
+		t.Fatalf("expected overdue printed label and three existing order todo states, got %+v", overview.Todos)
+	}
+	for _, id := range []string{"9900000002", "9900000004", "9900000005", "9900000006"} {
+		if _, ok := todos[id]; !ok {
+			t.Fatalf("expected order %s in todos: %+v", id, overview.Todos)
+		}
+	}
+	for _, id := range []string{"9900000001", "9900000003"} {
+		if _, ok := todos[id]; ok {
+			t.Fatalf("non-overdue or unknown-deadline printed label %s must stay out of todos: %+v", id, overview.Todos)
+		}
+	}
+	if todos["9900000002"].Status != "label_printed" || todos["9900000002"].DueAt == nil ||
+		!todos["9900000002"].DueAt.Before(time.Now().UTC()) {
+		t.Fatalf("overdue printed label todo must carry its official expired cutoff: %+v", todos["9900000002"])
 	}
 }
