@@ -10,12 +10,13 @@ import (
 )
 
 func copyBatchProofTestMapping(member, root, item string) importUPMapping {
+	site := item[:3]
 	return importUPMapping{
 		Item: root, UP: expectedCBTParentUPID(member), ParentUP: expectedCBTParentUPID(member),
 		Owner: json.Number("100"), Site: "CBT", Siteless: member,
 		Links: []importLink{{
-			Item: item, Site: "MLM", Logistic: "remote", Seller: json.Number("201"),
-			SellerID: json.Number("201"), UP: "MLMU" + member[1:],
+			Item: item, Site: site, Logistic: "remote", Seller: json.Number("201"),
+			SellerID: json.Number("201"), UP: site + "U" + member[1:],
 			Parent: root, ParentSeller: json.Number("100"),
 			ParentUP: expectedCBTParentUPID(member), Siteless: member,
 		}},
@@ -153,5 +154,30 @@ func TestWB06D35CFamilyProofUsesPerUPAliasLimit(t *testing.T) {
 	}
 	if !slices.Contains(proof.MemberIDs, "U1") {
 		t.Fatal("member coverage missing")
+	}
+}
+
+func TestWB06D35CFamilyProofReusesPreloadedMemberMapping(t *testing.T) {
+	owner := "11111111-1111-4111-8111-111111111111"
+	observed := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	preloaded := map[string][]importUPMapping{
+		"U1": {copyBatchProofTestMapping("U1", "CBT10", "MLM10")},
+	}
+	calls := 0
+	get := func(path string, target any) error {
+		calls++
+		if path != "/marketplace/user-products/U2/mapping" {
+			t.Fatalf("unexpected provider path: %s", path)
+		}
+		rows := []importUPMapping{copyBatchProofTestMapping("U2", "CBT20", "MLB20")}
+		raw, err := json.Marshal(rows)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(raw, target)
+	}
+	proof, err := readCopyBatchFamilyMappingProof(owner, "100", "500", []string{"U1", "U2"}, get, preloaded, observed)
+	if err != nil || calls != 1 || len(proof.Mappings) != 2 {
+		t.Fatalf("preloaded member mapping was fetched again or proof incomplete: calls=%d proof=%+v err=%v", calls, proof, err)
 	}
 }
