@@ -105,8 +105,9 @@ func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 		}
 		return get(path, target)
 	}
+	const proofOwner = "11111111-1111-4111-8111-111111111111"
 	candidate, candidateErr := readImportIdentityCandidateWithFamilyProof(
-		"owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM11", countingGet)
+		proofOwner, "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM11", countingGet)
 	if candidateErr != nil || candidate.FamilyProof == nil ||
 		!reflect.DeepEqual(candidate.Members, []string{"U1", "U2"}) {
 		t.Fatalf("selected-UP identity reader did not produce complete Family proof: %+v %v", candidate, candidateErr)
@@ -133,6 +134,7 @@ func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 	// Family proof conversion consumes the exact validated mapping links retained
 	// by the complete reader; it must not depend on optional CBT parent metadata.
 	proofSource := a
+	proofSource.Key.Owner = proofOwner
 	proofSource.Variants = append([]ImportSourceVariant(nil), a.Variants...)
 	for i := range proofSource.Variants {
 		proofSource.Variants[i].Parents = append([]ImportSourceItem(nil), a.Variants[i].Parents...)
@@ -141,7 +143,7 @@ func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 			proofSource.Variants[i].Parents[j].Markets = nil
 		}
 	}
-	familyProof, err := copyBatchFamilyProofFromImportSource("owner", "100", proofSource, time.Now())
+	familyProof, err := copyBatchFamilyProofFromImportSource(proofOwner, "100", proofSource, time.Now())
 	if err != nil || validateCopyBatchFamilyProof(familyProof) != nil ||
 		!reflect.DeepEqual(familyProof.MemberIDs, []string{"U1", "U2"}) {
 		t.Fatalf("complete ImportSource did not produce a valid Family proof: %+v %v", familyProof, err)
@@ -165,14 +167,14 @@ func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 	badSource.Variants = append([]ImportSourceVariant(nil), proofSource.Variants...)
 	badSource.Variants[0].Aliases = append([]ImportSourceAlias(nil), proofSource.Variants[0].Aliases...)
 	badSource.Variants[0].Aliases[0].identityLink.ParentUP = "CBTU999"
-	if _, err := copyBatchFamilyProofFromImportSource("owner", "100", badSource, time.Now()); !errors.Is(err, ErrListingIdentity) {
+	if _, err := copyBatchFamilyProofFromImportSource(proofOwner, "100", badSource, time.Now()); !errors.Is(err, ErrListingIdentity) {
 		t.Fatalf("mismatched source mapping identity was accepted: %v", err)
 	}
 	badParent := proofSource
 	badParent.Variants = append([]ImportSourceVariant(nil), proofSource.Variants...)
 	badParent.Variants[0].Parents = append([]ImportSourceItem(nil), proofSource.Variants[0].Parents...)
 	badParent.Variants[0].Parents[0].Seller = json.Number("999")
-	if _, err := copyBatchFamilyProofFromImportSource("owner", "100", badParent, time.Now()); !errors.Is(err, ErrListingIdentity) {
+	if _, err := copyBatchFamilyProofFromImportSource(proofOwner, "100", badParent, time.Now()); !errors.Is(err, ErrListingIdentity) {
 		t.Fatalf("foreign CBT parent seller was accepted: %v", err)
 	}
 

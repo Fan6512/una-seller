@@ -40,7 +40,7 @@ func (s *Service) CopyBatchCoordinatorEnabled() bool {
 func (s *Service) claimCopyBatchCoordinatorTask(ctx context.Context) (copyBatchCoordinatorTask, error) {
 	var task copyBatchCoordinatorTask
 	err := s.db.QueryRow(ctx, `WITH candidate_batch AS MATERIALIZED (
- SELECT b.owner_user_id,b.id,t.id AS task_id
+ SELECT b.owner_user_id,b.id,t.id AS task_id,b.state AS batch_state
  FROM app.meli_copy_batches b
  JOIN app.meli_copy_tasks t ON t.owner_user_id=b.owner_user_id AND t.batch_id=b.id
  WHERE t.task_kind='batch_resolve'
@@ -50,7 +50,7 @@ func (s *Service) claimCopyBatchCoordinatorTask(ctx context.Context) (copyBatchC
  ORDER BY CASE WHEN t.state='running' THEN t.lease_until ELSE t.next_due_at END,t.id
  LIMIT 1 FOR UPDATE OF b SKIP LOCKED
 ), candidate_task AS MATERIALIZED (
- SELECT t.id,b.owner_user_id,b.id AS batch_id,
+ SELECT t.id,b.owner_user_id,b.id AS batch_id,b.batch_state,
         (t.state='running') AS expired,
         (t.state='running' AND t.failures+1 >= $1) AS exhausted
  FROM app.meli_copy_tasks t
@@ -59,6 +59,23 @@ func (s *Service) claimCopyBatchCoordinatorTask(ctx context.Context) (copyBatchC
    AND ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp())
      OR (t.state='running' AND t.lease_until<=clock_timestamp()))
  FOR UPDATE OF t SKIP LOCKED
+)
+ , settled_selections AS (
+ UPDATE app.meli_copy_batch_selections s
+ SET state='needs_review',reason_code='retry_exhausted',updated_at=clock_timestamp()
+ FROM candidate_task c
+ WHERE c.exhausted AND c.batch_state='resolving'
+   AND s.owner_user_id=c.owner_user_id AND s.batch_id=c.batch_id
+   AND s.state IN ('pending_identity','resolved','unresolved')
+ RETURNING s.id
+), settled_batch AS (
+ UPDATE app.meli_copy_batches b
+ SET state='needs_review',finished_at=clock_timestamp(),updated_at=clock_timestamp()
+ FROM candidate_task c
+ WHERE c.exhausted AND c.batch_state='resolving'
+   AND b.owner_user_id=c.owner_user_id AND b.id=c.batch_id
+   AND b.state='resolving' AND b.cancelled_at IS NULL
+ RETURNING b.id
 )
 UPDATE app.meli_copy_tasks t SET
  state=CASE WHEN c.exhausted THEN 'needs_review' ELSE 'running' END,

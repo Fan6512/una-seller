@@ -188,6 +188,20 @@ func TestWB06D35CCoordinatorClaimExhaustsRepeatedExpiredLeases(t *testing.T) {
 		t.Fatalf("exhausted coordinator did not fail closed: state=%s code=%s failures=%d attempts=%d lease=%v leaseUntil=%v finished=%v checkpoint=%q",
 			state, code, failures, attempts, lease, leaseUntil, finishedAt, checkpoint)
 	}
+	var batchState string
+	var batchFinished *time.Time
+	var reviewRows int
+	if err := f.db.QueryRow(ctx, `SELECT state,finished_at FROM app.meli_copy_batches WHERE id=$1::uuid`, f.batch).Scan(&batchState, &batchFinished); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.QueryRow(ctx, `SELECT count(*) FROM app.meli_copy_batch_selections
+ WHERE batch_id=$1::uuid AND state='needs_review' AND reason_code='retry_exhausted'`, f.batch).Scan(&reviewRows); err != nil {
+		t.Fatal(err)
+	}
+	if batchState != "needs_review" || batchFinished == nil || reviewRows != 2 {
+		t.Fatalf("exhausted resolving Batch was not atomically terminalized: state=%s finished=%v reviewRows=%d",
+			batchState, batchFinished, reviewRows)
+	}
 }
 
 func TestWB06D35CCoordinatorGETReservationUnknownCommitReadback(t *testing.T) {
