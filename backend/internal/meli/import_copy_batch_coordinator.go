@@ -11,24 +11,24 @@ import (
 const (
 	copyBatchCoordinatorStepTimeout = 90 * time.Second
 	copyBatchCoordinatorLease       = 120 * time.Second
-	copyBatchCoordinatorMaxStepGET = 200
+	copyBatchCoordinatorMaxStepGET  = 200
 	copyBatchCoordinatorMaxGET      = 4096
 )
 
 var (
-	ErrCopyBatchCapacityExceeded       = errors.New("copy batch provider GET capacity exceeded")
-	ErrCopyBatchCoordinatorStepYield   = errors.New("copy batch coordinator step budget yielded")
-	errCopyBatchCoordinatorLeaseLost   = errors.New("copy batch coordinator lease lost")
+	ErrCopyBatchCapacityExceeded     = errors.New("copy batch provider GET capacity exceeded")
+	ErrCopyBatchCoordinatorStepYield = errors.New("copy batch coordinator step budget yielded")
+	errCopyBatchCoordinatorLeaseLost = errors.New("copy batch coordinator lease lost")
 )
 
 // A coordinator lease is distinct from the single-copy task lease. The
 // public batch API and coordinator worker switch remain independently closed.
 type copyBatchCoordinatorTask struct {
 	ID, Owner, BatchID, Lease string
-	Checkpoint               []byte
-	Failures, Attempts       int
-	ErrorCode                string
-	State                    string
+	Checkpoint                []byte
+	Failures, Attempts        int
+	ErrorCode                 string
+	State                     string
 }
 
 func (s *Service) CopyBatchCoordinatorEnabled() bool {
