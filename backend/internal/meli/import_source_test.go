@@ -90,8 +90,8 @@ func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 		"/user-products/U1":                                                    `{"id":"U1","user_id":100,"family_id":500,"family_name":"Product","attributes":[{"id":"SELLER_SKU","value_name":"RED"}]}`,
 		"/user-products/U2":                                                    `{"id":"U2","user_id":100,"family_id":500,"family_name":"Product","attributes":[{"id":"SELLER_SKU","value_name":"BLUE"}]}`,
 		"/sites/CBT/user-products-families/500":                                `{"family_id":500,"user_id":100,"user_products_ids":["U2","U1"]}`,
-		"/marketplace/user-products/U1/mapping":                                `[{"item_id":"CBT1","owner_id":100,"site_id":"CBT","siteless_user_product_id":"U1","site_items":[{"item_id":"MLM11","site_id":"MLM","logistic_type":"remote"},{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote"}]}]`,
-		"/marketplace/user-products/U2/mapping":                                `[{"item_id":"CBT2","owner_id":100,"site_id":"CBT","siteless_user_product_id":"U2","site_items":[{"item_id":"MLM21","site_id":"MLM","logistic_type":"remote"}]}]`,
+		"/marketplace/user-products/U1/mapping":                                `[{"item_id":"CBT1","owner_id":100,"site_id":"CBT","siteless_user_product_id":"U1","site_items":[{"item_id":"MLM11","site_id":"MLM","logistic_type":"remote","user_id":201,"seller_id":201,"user_product_id":"MLMU11","parent_id":"CBT1","parent_user_id":100,"parent_user_product_id":"CBTU1","siteless_user_product_id":"U1"},{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote","user_id":202,"seller_id":202,"user_product_id":"MLBU12","parent_id":"CBT1","parent_user_id":100,"parent_user_product_id":"CBTU1","siteless_user_product_id":"U1"}]}]`,
+		"/marketplace/user-products/U2/mapping":                                `[{"item_id":"CBT2","owner_id":100,"site_id":"CBT","siteless_user_product_id":"U2","site_items":[{"item_id":"MLM21","site_id":"MLM","logistic_type":"remote","user_id":201,"seller_id":201,"user_product_id":"MLMU21","parent_id":"CBT2","parent_user_id":100,"parent_user_product_id":"CBTU2","siteless_user_product_id":"U2"}]}]`,
 		"/marketplace/items/CBT1/description?logistic_type=remote&site_id=MLM": `{"plain_text":"Spanish"}`,
 		"/marketplace/items/CBT1/description?logistic_type=remote&site_id=MLB": `{"plain_text":"Portuguese"}`,
 		"/marketplace/items/CBT2/description?logistic_type=remote&site_id=MLM": `{"plain_text":"Blue"}`,
@@ -112,6 +112,52 @@ func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Family proof conversion consumes the exact validated mapping links retained
+	// by the complete reader; it must not depend on optional CBT parent metadata.
+	proofSource := a
+	proofSource.Variants = append([]ImportSourceVariant(nil), a.Variants...)
+	for i := range proofSource.Variants {
+		proofSource.Variants[i].Parents = append([]ImportSourceItem(nil), a.Variants[i].Parents...)
+		proofSource.Variants[i].Aliases = append([]ImportSourceAlias(nil), a.Variants[i].Aliases...)
+		for j := range proofSource.Variants[i].Parents {
+			proofSource.Variants[i].Parents[j].Markets = nil
+		}
+	}
+	familyProof, err := copyBatchFamilyProofFromImportSource("owner", "100", proofSource, time.Now())
+	if err != nil || validateCopyBatchFamilyProof(familyProof) != nil ||
+		!reflect.DeepEqual(familyProof.MemberIDs, []string{"U1", "U2"}) {
+		t.Fatalf("complete ImportSource did not produce a valid Family proof: %+v %v", familyProof, err)
+	}
+	var preservedOptional bool
+	for _, mapping := range familyProof.Mappings {
+		if mapping.UPID != "U1" {
+			continue
+		}
+		for _, alias := range mapping.Aliases {
+			if alias.ItemID == "MLM11" && alias.UserID != nil && *alias.UserID == "201" &&
+				alias.ParentUserProductID != nil && *alias.ParentUserProductID == "CBTU1" {
+				preservedOptional = true
+			}
+		}
+	}
+	if !preservedOptional {
+		t.Fatal("Family proof conversion dropped exact optional mapping-link identity fields")
+	}
+	badSource := proofSource
+	badSource.Variants = append([]ImportSourceVariant(nil), proofSource.Variants...)
+	badSource.Variants[0].Aliases = append([]ImportSourceAlias(nil), proofSource.Variants[0].Aliases...)
+	badSource.Variants[0].Aliases[0].identityLink.ParentUP = "CBTU999"
+	if _, err := copyBatchFamilyProofFromImportSource("owner", "100", badSource, time.Now()); !errors.Is(err, ErrListingIdentity) {
+		t.Fatalf("mismatched source mapping identity was accepted: %v", err)
+	}
+	badParent := proofSource
+	badParent.Variants = append([]ImportSourceVariant(nil), proofSource.Variants...)
+	badParent.Variants[0].Parents = append([]ImportSourceItem(nil), proofSource.Variants[0].Parents...)
+	badParent.Variants[0].Parents[0].Seller = json.Number("999")
+	if _, err := copyBatchFamilyProofFromImportSource("owner", "100", badParent, time.Now()); !errors.Is(err, ErrListingIdentity) {
+		t.Fatalf("foreign CBT parent seller was accepted: %v", err)
+	}
+
 	if !reflect.DeepEqual(a, b) || !reflect.DeepEqual(a, c) || a.Key != (ImportSourceKey{"owner", "100", "up", "500"}) ||
 		len(a.Variants) != 2 || a.Variants[0].UP.ID != "U1" || len(a.Variants[0].Aliases) != 2 || a.Variants[1].UP.ID != "U2" ||
 		len(a.Variants[0].Parents) != 1 || a.Variants[0].Parents[0].ID != "CBT1" || !a.RequiresLegacyReconciliation {

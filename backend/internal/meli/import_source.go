@@ -86,6 +86,10 @@ type ImportSourceAlias struct {
 	Item                ImportSourceItem
 	Description         string
 	DescriptionEvidence ImportSourceDescription
+	// Preserve the exact official UP mapping link that was validated against
+	// the local item. Family proof construction must not reconstruct optional
+	// identity fields from the CBT parent's optional marketplace_items array.
+	identityLink importLink
 }
 
 type ImportSourceVariant struct {
@@ -464,7 +468,7 @@ func readImportSourceMode(owner, merchant string, markets []Marketplace, scope L
 		if desc.Plain == nil && desc.Translated == nil && desc.Text == nil {
 			return ImportSourceAlias{}, ErrImportSourceIncomplete
 		}
-		return ImportSourceAlias{Item: local, Description: value, DescriptionEvidence: desc}, nil
+		return ImportSourceAlias{Item: local, Description: value, DescriptionEvidence: desc, identityLink: link}, nil
 	}
 	sortAliases := func(aliases []ImportSourceAlias) {
 		slices.SortFunc(aliases, func(a, b ImportSourceAlias) int { return strings.Compare(a.Item.ID, b.Item.ID) })

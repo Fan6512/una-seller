@@ -436,11 +436,55 @@ func copyBatchFamilyProofFromImportSource(owner, merchant string, source ImportS
 			return copyBatchFamilyProofV1{}, ErrListingIdentity
 		}
 		members = append(members, up)
+
+		rootIndexes := make(map[string]int, len(variant.Parents))
 		for _, parent := range variant.Parents {
+			if !listingID.MatchString(parent.ID) || !strings.HasPrefix(parent.ID, "CBT") ||
+				parent.Site != "CBT" || parent.Seller.String() != merchant ||
+				(parent.Siteless != "" && parent.Siteless != up) ||
+				(parent.UP != "" && parent.UP != expectedCBTParentUPID(up)) ||
+				(parent.Family != "" && parent.Family.String() != source.Key.ID) {
+				return copyBatchFamilyProofV1{}, ErrListingIdentity
+			}
+			if _, exists := rootIndexes[parent.ID]; exists {
+				return copyBatchFamilyProofV1{}, ErrListingIdentity
+			}
+			rootIndexes[parent.ID] = len(mappings[up])
 			mappings[up] = append(mappings[up], importUPMapping{
 				Item: parent.ID, UP: expectedCBTParentUPID(up), ParentUP: expectedCBTParentUPID(up),
-				Owner: variant.UP.Seller, Site: "CBT", Siteless: up, Links: slices.Clone(parent.Markets),
+				Owner: variant.UP.Seller, Site: "CBT", Siteless: up, Links: []importLink{},
 			})
+		}
+		if len(variant.Aliases) == 0 {
+			return copyBatchFamilyProofV1{}, ErrImportSourceIncomplete
+		}
+		for _, alias := range variant.Aliases {
+			root, err := importParent(alias.Item)
+			if err != nil {
+				return copyBatchFamilyProofV1{}, err
+			}
+			index, ok := rootIndexes[root]
+			if !ok {
+				return copyBatchFamilyProofV1{}, ErrListingIdentity
+			}
+			link := alias.identityLink
+			if link.Item == "" || link.Item != alias.Item.ID || link.Site != alias.Item.Site ||
+				link.Logistic != alias.Item.Logistic || !listingID.MatchString(alias.Item.ID) ||
+				len(alias.Item.Site) != 3 || alias.Item.Site == "CBT" ||
+				!strings.HasPrefix(alias.Item.ID, alias.Item.Site) || alias.Item.Logistic == "" ||
+				!sellerID.MatchString(alias.Item.Seller.String()) ||
+				!strings.HasPrefix(alias.Item.UP, alias.Item.Site+"U") ||
+				!sellerID.MatchString(strings.TrimPrefix(alias.Item.UP, alias.Item.Site+"U")) ||
+				(alias.Item.Family != "" && alias.Item.Family.String() != source.Key.ID) ||
+				!validImportLink(link, alias.Item, root, merchant, up) {
+				return copyBatchFamilyProofV1{}, ErrListingIdentity
+			}
+			mappings[up][index].Links = append(mappings[up][index].Links, link)
+		}
+		for _, mapping := range mappings[up] {
+			if len(mapping.Links) == 0 {
+				return copyBatchFamilyProofV1{}, ErrImportSourceIncomplete
+			}
 		}
 	}
 	return copyBatchFamilyProofFromMappings(owner, merchant, source.Key.ID, members, mappings, observedAt)
