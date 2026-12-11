@@ -211,13 +211,21 @@
 当前观察到的主要依赖方向：
 
 ```text
-cmd/api (composition root)
-  └─ httpapi
-       ├─ collections
-       ├─ meli
-       ├─ media
-       ├─ aicore
-       └─ cbtcategory
+cmd/api (composition root; direct imports / wiring)
+  ├─ httpapi
+  ├─ collections
+  ├─ meli
+  ├─ media
+  ├─ notifications
+  ├─ cbtcategory
+  └─ migrations
+
+httpapi
+  ├─ collections
+  ├─ meli
+  ├─ media
+  ├─ aicore
+  └─ cbtcategory
 
 meli
   ├─ collections
@@ -229,13 +237,12 @@ meli
 
 collections
   └─ publication
-
-media / notifications / aicore / publication
-  └─ shared or leaf capabilities
 ```
 
+箭头只表示 Go package import / 装配方向，不代表 SQL 访问方向；SQL 跨域读取/写入单独列于 §5.2。
+
 - 没有观察到 Go package import cycle。
-- `cmd/api/main.go` 是装配根，创建一个 DB pool，并将其交给 meli、notifications、media 等组件。
+- `cmd/api/main.go` 是装配根，直接导入并装配 `httpapi`、`collections`、`meli`、`media`、`notifications`、`cbtcategory` 和 `migrations`；它不是 `httpapi` 的子节点。`httpapi` 再直接依赖 `collections`、`meli`、`media`、`aicore` 和 `cbtcategory`。
 - `meli` 目前有 118 个 Go 文件，其中 60 个非测试文件；除原有 `collections` / `notifications` / `publication` 依赖外，生产代码还直接导入 `cbtcategory`（`category_attributes.go`）、`collectors/fx`（`daily_fx.go`）和 `collectors/billing`（`order_billing_collector.go`）。`collectors` 是一个一级目录、两个 Go package。`meli` 是较大的平台集成/业务包，不等于已经实现 V2 的独立扩展边界。
 - 不建议按目录数量重构。商品复制仍是 P0；等 WB-06 关键闭环稳定后，再按真实替换/所有权需求提取最小边界。
 
@@ -244,12 +251,16 @@ media / notifications / aicore / publication
 | 发起方 | 访问他域数据 | 读/写 | 目的 | 审计判断 |
 |---|---|---|---|---|
 | `notifications` | `meli_store_connections` | 读 | webhook seller → 唯一 store/owner 解析 | 合理；歧义时 fail-closed |
-| `notifications` | `meli_orders`, `meli_order_dispatch_sla` | 读 | 漏单/物流补偿及订单证据核对 | 合理只读；必须沿 store/owner 范围 |
+| `notifications` | `meli_orders`, `meli_order_dispatch_sla`, `meli_store_connections` | 读 | 漏单/物流补偿、Shipment SLA 与已授权店铺 scope 核验 | 合理只读；必须沿 store/owner/site/logistic/seller 范围 |
+| `notifications` | `meli_order_read_coordination` | 读 | 共享订单读取冷却/退避 | 全局 application_id 级协调，无 owner；阻塞时不推进发现游标 |
+| `meli`（customer notification handler） | `meli_store_connections`, `meli_customer_notifications` | 读/写 | 官方问答/消息读取后复核店铺与站点卖家并幂等写通知 | store + owner + parent seller + site + child seller；checked_at 单调保护 |
+| `collections` | `media_assets` | 读 | 图片墙选择外部资产时验证资产归属 | 仅允许同 owner 的 asset_id；不删除资产 |
 | `meli` | `collections.InsertIndependentCopy` | 写入契约 | 复制后创建标准 OwnProduct | 正确方向 |
 | `meli` | `media_refs` | 写 | 同一复制事务中创建初始图片引用 | **绕过 media 写入入口**；需收口 |
 | `collections` | `meli_copy_tasks` | 读/写 | 编辑器读取复制状态、写 `copy_reviewed_revision` | **跨模块写入未通过 owner 契约** |
 | `collections` | `media_refs` | 读/写 | 图片墙读取、编辑、重试及 slot 变更 | **直接操作媒体状态/引用表** |
-| `media` | `meli_copy_tasks` | 读 | 仅领取已完成复制任务的图片引用 | 合理只读，但需在矩阵中固定 |
+| `media` | `meli_copy_tasks`, `own_products` | 读 | 只领取已完成复制任务的图片引用；完成时锁定商品 | owner + product 精确匹配；仅读取 task.state，按 owner/product 锁定 OwnProduct |
+| `media` | `media_refs`, `media_assets` | 读/写 | 领取图片引用、持久化原图、完成/失败状态回写 | owner + product + variant + position + lease token + source_url fencing；Media 独占资产状态写入 |
 | `meli`（`product_publication.go` 刊登门禁路径） | `meli_copy_tasks` | 读 | 刊登前阻止未完成复制状态 | 合理只读门禁；不是独立 `internal/publication` 包读取 |
 | `httpapi` | `user_service_credentials`, `user_product_pricing_settings` | 读/写 | 账号服务配置、商品定价配置 | owner 谓词存在；持久化位置在 HTTP 包内，属于层次耦合 |
 | `collections` / `httpapi` / `meli` | `app.users` | 写（幂等 bootstrap） | 认证后按需确保经验证的 owner 主键存在 | 四个实际入口：`collections/store.go`、`httpapi/account_services.go`、`httpapi/product_pricing.go`、`meli/oauth.go`；均 `ON CONFLICT DO NOTHING`，应视为 Core 身份 bootstrap，不是角色授权写入 |
@@ -265,7 +276,102 @@ media / notifications / aicore / publication
 - [通知 store 映射唯一性检查](../../backend/internal/notifications/postgres.go#L28-L63)
 - [售后通知写入前重新验证店铺 owner 与 marketplace](../../backend/internal/meli/customer_notifications.go#L237-L275)
 
-### 5.3 最小收口建议
+#
+### 5.2.1 实际 JOIN、字段、授权范围与时效契约
+
+下列契约按当前 main 生产代码核对。字段清单指 SQL/调用边界实际读取或写入的业务字段，不包含未选择的凭证密文或整行对象。
+
+**A. Notifications → Store / Orders / SLA**
+
+1. **Webhook seller → store scope（只读）**
+   - SQL 谓词：`meli_store_connections.seller_id=$1`，或 `EXISTS (SELECT 1 FROM jsonb_array_elements(marketplaces) WHERE value->>'user_id'=$1)`；按 store id 排序，`LIMIT 2 FOR SHARE`。
+   - 读取字段：store id、owner_user_id、parent seller_id、由 status/marketplaces_status 派生的 ready 标志；不读取 access/refresh token。
+   - 授权规则：必须恰好命中一个 store；0 个或多个命中均为 `ErrScope`；唯一命中但非 connected / verified 为 `ErrScopeUnavailable`。不猜测 CBT 父子账号映射，不用“第一个匹配项”。
+   - 来源：[scopeCandidatesSQL / resolveScope](../../backend/internal/notifications/postgres.go#L31-L70)。
+
+2. **Order discovery → Store / marketplace scope（读 store、写 notifications 自有 discovery/checkpoint）**
+   - 创建候选时仅从 connected + verified store 的 marketplaces JSON 展开 `site_id`、`logistic_type`、`user_id`；排除 CBT site，并校验 seller/site/logistic 格式。
+   - 领取 due scope 时按 `d.store_id = c.id` JOIN，并同时要求 `c.owner_user_id = d.owner_user_id`、`c.seller_id = d.parent_seller_id`、connected、verified，以及 marketplaces 中精确存在 `(site_id, logistic_type, user_id=seller_id)`。
+   - `checkDiscoveryMapping` 再次通过 child seller 解析唯一 store，并要求同一 site 的 logistic_type 恰好一个、site 的 child seller 恰好一个、目标三元组精确存在；store 行 `FOR SHARE`。
+   - 只读/持久化字段：store/owner/parent seller、site、logistic、child seller、window_from/window_to、next_offset、pending_ids/count/more、revision；不保存 OAuth token 或原始平台搜索 payload。
+   - 时效语义：窗口结束保留 2 分钟 indexing lag，使用 30 分钟 overlap；先持久化整页 pending IDs 再逐个入队，每 tick 最多 8 个；页面变化时 rewind，不推进 watermark；不在持有 DB 锁时等待官方网络请求。
+   - 来源：[checkDiscoveryMapping](../../backend/internal/notifications/discovery.go#L35-L75)、[reserveDiscovery / cursor reservation](../../backend/internal/notifications/discovery.go#L140-L205)。
+
+3. **Compensation sweep → Orders / Shipment SLA / Store（只读）**
+   - JOIN：`meli_orders o JOIN meli_store_connections c ON c.id=o.store_id`；SLA 用完整复合键 `(store_id, site_id, logistic_type, seller_id, order_id)` 左连接。
+   - marketplace 谓词：必须在 c.marketplaces 中精确匹配 `user_id=o.seller_id AND site_id=o.site_id AND logistic_type=o.logistic_type`；store 必须 connected + verified。
+   - 读取字段：order_id、shipment_id、updated_at、shipment_snapshot、status、logistic_type；SLA 只读取 checked_at / sla_status，且仅在 shipment_id 一致时使用。
+   - 资格/时效：订单状态限制为 paid / payment_required / payment_in_process / confirmed；订单补偿 30 分钟 cadence，Shipment 60 分钟；每轮最多 8 个候选。按 store + owner + parent seller + application + topic + resource 检查 inbox/jobs/cooldowns，并检查全局 application_id 的 order_read_coordination 与队列容量。
+   - 未知语义：shipment_snapshot 与当前 shipment_id 不一致或状态缺失时，不推断已发货/已签收；未知 checked 时间按待核实处理，不伪造 SLA 结论。
+   - 来源：[CompensationSweep](../../backend/internal/notifications/compensation.go)。
+
+4. **Customer question/message → Store recheck / customer notification upsert**
+   - 官方 GET 前要求 `RequireStoreConnection(job.OwnerID, job.StoreID)` 和 `notificationStoreMatches`；401/403 被记为可恢复 Deferred，不伪装成永久身份冲突。
+   - 写入事务内再次读取 store，谓词为 `id + owner_user_id + parent seller_id + status='connected' + marketplaces_status='verified'`，`FOR SHARE`；解析 marketplaces 后由 customerSeller 验证 notification user、source seller、site 与最终 child seller 一致。
+   - 写入字段：store_id、owner_user_id、parent_seller_id、seller_id、site_id、topic、resource_id、related_id、status、body/translated_body/answer/direction、created_at、checked_at。
+   - 幂等键：`(store_id, site_id, seller_id, topic, resource_id)`；冲突更新还要求 owner 与 parent seller 不变、旧 checked_at 不晚于新 checked_at，避免旧响应覆盖新状态。
+   - 来源：[prepareCustomerNotification / recheckNotificationSiteSeller / writeCustomerNotice](../../backend/internal/meli/customer_notifications.go#L190-L275)。
+
+**B. Copy / Collections / Media / Publication**
+
+5. **meli copy use case → collections.InsertIndependentCopy（事务内调用）**
+   - 进入入库前要求 candidate source owner = task owner、candidate merchant = task merchant、token snapshot seller = task merchant；锁 store 时按 `id + owner + seller + connected + verified`，并比较 access-token ciphertext、marketplaces JSON、expiry 快照，确保授权未在读取期间变化；随后锁 copy lease。
+   - `InsertIndependentCopy(ctx, tx, owner, product)` 只创建独立 OwnProduct：写 source_platform/site/url/title、title、description、category、bullet_points、variants、listing_fields；拒绝外部 product ID、source_product_id、远端价格/币种、平台变体 ID、图片 URL/远端库存等不属于标准副本身份的字段；本地库存默认 99。方法接受调用方事务，不单独提交。
+   - 来源：[copy task store/lease/complete path](../../backend/internal/meli/import_copy_tasks.go#L175-L270)、[InsertIndependentCopy](../../backend/internal/collections/independent_copy.go)。
+
+6. **meli copy completion → media_refs（当前直接跨域写）**
+   - 在与 OwnProduct 入库和 copy task 完成相同的事务中，按 JSON recordset 批量插入 `media_refs`，字段仅为 owner_user_id、own_product_id、variant_key、position、source_url、state、copy_error_code。
+   - 非空且通过 URL 校验的 source_url → pending；空 URL → failed + source_missing。任务完成时按 `id + owner_user_id + task_kind='single_copy' + lease_token + lease_until>clock_timestamp()` fencing，写 product_id、image_plan、review、publication_blocked=true，并清空 lease/error。
+   - 该写入保留跨域原子性，但绕过 Media owner 的写入入口；后续应由接受既有事务的窄 Media 方法承接，不能拆成跨服务 HTTP。
+   - 来源：[completeCopyTask](../../backend/internal/meli/import_copy_tasks.go#L175-L270)。
+
+7. **collections editor → meli_copy_tasks（跨域读写）**
+   - 读取时 JOIN：`own_products p JOIN meli_copy_tasks t ON t.owner_user_id=p.owner_user_id AND t.product_id=p.id`；过滤请求 owner/product 且 `t.state='completed'`，`FOR UPDATE OF p`。
+   - 读取字段：product revision/listing_fields，以及 task review、copy_reviewed_revision、publication_blocked；只允许当前 owner 的已完成复制商品进入图片墙。
+   - 写入字段：confirm_review 更新 copy_reviewed_revision；图片编辑先 CAS/锁定 OwnProduct revision，再按 owner + product 更新 task 的 copy_reviewed_revision，避免图片编辑与其他字段 review 冲突。
+   - 边界问题：`collections` 仍直接写 Copy owner 的内部状态 copy_reviewed_revision；这是明确的 P2 收口点，不应由通用 Repository 掩盖。
+   - 来源：[readCopyImageState / EditCopyImages](../../backend/internal/collections/copy_images.go#L45-L285)。
+
+8. **collections editor → media_refs / media_assets（跨域读写）**
+   - 读取 slots 按 `owner_user_id=p.owner_user_id AND own_product_id=p.id`，只聚合 variant_key、position、state、asset_id、copy_error_code、copy_attempts，以及由 failed + source_url 非空推导的 can_retry。
+   - retry 只更新匹配 owner + product + variant + position 且 state='failed'、source_url 非空的引用；设 pending、attempts=0、next_due=now，并清除 error/lease。
+   - set_group 按 owner + product + variant `FOR UPDATE` 读取旧 slot；外部 asset 选择必须通过 `media_assets.owner_user_id=owner AND id=asset_id` 验证；只删除/重建受影响 media_refs 坐标，不删除 media_assets 原图。
+   - 来源：[readCopyImageState / retry / setCopyImageGroup](../../backend/internal/collections/copy_images.go)。
+
+9. **Media Worker → meli_copy_tasks / own_products / media_refs**
+   - 领取查询 JOIN：`media_refs r JOIN meli_copy_tasks t ON t.owner_user_id=r.owner_user_id AND t.product_id=r.own_product_id AND t.state='completed'`；只领取 state=pending、next_due 已到且 lease 为空/过期的 slot，`FOR UPDATE OF r SKIP LOCKED`。
+   - claim 仅返回 owner/product/variant/position/source_url/lease token/attempts/state；Media 不读取 copy task 的其他业务资料，也不更新 meli_copy_tasks。
+   - 原图保存以 owner 为作用域；finish 先按 `own_products.id + owner_user_id` 锁商品，再按 owner/product/variant/position/lease token/lease 未过期/state pending/source_url 原值更新对应 media_refs。
+   - 时效/未知语义：lease 120 秒；attempts 达上限后 failed/retry_exhausted；失去 lease 或 source_url 被编辑替换时旧 Worker 不能覆盖新 slot。
+   - 来源：[CopyImageWorker readiness / claim / finish](../../backend/internal/media/copy_worker.go#L45-L115)。
+
+10. **meli publication gate → meli_copy_tasks / store / publication input**
+    - 复制门禁只读取 `meli_copy_tasks` 中 `owner_user_id + product_id` 对应的 publication_blocked；true 时返回 ErrPublicationNotReady。
+    - 后续 target approval JOIN：`cbt_publication_inputs i JOIN meli_store_connections c ON c.id=i.store_id AND c.owner_user_id=i.owner_user_id`；核验 store owner、seller、connected、verified、token ciphertext 与 marketplaces 快照未变；核验 own_product_id、product_revision、site_id、parent_seller_id、site_seller_id、listing_type_id、pictures_by_variant、approved_until，并 `FOR UPDATE OF i`。只有全部匹配才创建 publication attempt。
+    - 未知/过期语义：approval 到期、revision 变化、授权快照变化或图片映射不匹配均 fail closed；不重复创建 active attempt。
+    - 来源：[publication readiness gate / approved target](../../backend/internal/meli/product_publication.go#L275-L310)。
+
+**C. Core / HTTP / Finance**
+
+11. **httpapi → user_service_credentials / user_product_pricing_settings（handler 直接持久化）**
+    - credentials 以 `(owner_user_id, kind)` 定位；写 provider/base_url/model/region/app_id/key_id/encrypted_data，revision 自增；删除也按 owner + kind；日志只记非密钥操作元数据。读取按 owner + kind。
+    - pricing 以 owner_user_id 定位，字段为 package_fee_cny、fx_mode、manual_fx_rate、tiers、revision；更新使用 expected revision CAS，冲突返回 409；提交后回读，回读失败明确为“已提交但结果待核实”。
+    - 这是层次耦合而非当前 owner 越权证据；后续若抽离，应保留 owner 谓词、revision 与未知提交结果语义。
+    - 来源：[AccountServices save/lookup](../../backend/internal/httpapi/account_services.go)、[product pricing handler](../../backend/internal/httpapi/product_pricing.go)。
+
+12. **Core app.users bootstrap（四个幂等入口）**
+    - `collections/store.go`、`httpapi/account_services.go`、`httpapi/product_pricing.go`、`meli/oauth.go` 均只执行 `INSERT INTO app.users(id) ... ON CONFLICT DO NOTHING`，owner 来自已验证 Auth identity / 服务端 OAuth state，不接收客户端自选角色。
+    - 不写 role、权限或 profile；它是 Core 身份外键按需建立，不代表四个模块分别拥有 users。
+    - 来源：[collections](../../backend/internal/collections/store.go)、[account services](../../backend/internal/httpapi/account_services.go)、[product pricing](../../backend/internal/httpapi/product_pricing.go)、[OAuth](../../backend/internal/meli/oauth.go)。
+
+13. **meli daily FX → daily_usd_cny_rates（全局表写入）**
+    - 写入 accounting_day、observation_day、raw_rate、locked_rate、source；冲突键为 accounting_day，ON CONFLICT DO NOTHING。
+    - 表无 owner_user_id；同一 accounting day 首次锁定后不由后续刷新覆盖。
+    - 来源：[saveDailyFX](../../backend/internal/meli/daily_fx.go#L76-L83)。
+
+以上访问契约说明当前确有少量直接跨域 SQL 写入（meli → media_refs、collections → meli_copy_tasks/media_refs），但没有证据支持机械拆包。后续只在这些已证实的写入点增加接受现有事务的窄 owner 方法，并保留上述 owner、store、site、logistic、seller、revision、lease 与时间边界。
+
+## 5.3 最小收口建议
 
 不创建通用 Repository、Factory、事件总线或空接口。后续只在真实跨模块写入点提供窄的 owner 入口，并允许调用方传入既有事务，以保留跨域原子性：
 
