@@ -73,6 +73,14 @@ func TestWB06D35CCoordinatorGETReservationFencedAndMonotonic(t *testing.T) {
 			t.Fatalf("reservation count=%d want=%d err=%v", got, want, err)
 		}
 	}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batches
+ SET provider_get_attempts_reserved=provider_get_attempts_reserved+2 WHERE id=$1::uuid`, f.batch); err == nil {
+		t.Fatal("multi-step GET reservation counter jump was accepted")
+	}
+	var afterJump int
+	if err := f.db.QueryRow(ctx, `SELECT provider_get_attempts_reserved FROM app.meli_copy_batches WHERE id=$1::uuid`, f.batch).Scan(&afterJump); err != nil || afterJump != 2 {
+		t.Fatalf("rejected counter jump changed persisted value: got=%d err=%v", afterJump, err)
+	}
 	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1::uuid`, f.coordinator); err != nil {
 		t.Fatal(err)
 	}
@@ -88,37 +96,61 @@ func TestWB06D35CCoordinatorGETReservationFencedAndMonotonic(t *testing.T) {
 func TestWB06D35CCoordinatorGETReservationEnforcesBatchCapAndCancellation(t *testing.T) {
 	useWB06D35AIsolatedTestDatabase(t)
 	f, ctx := newWB06D34BFixture(t)
-	var lease string
-	if err := f.db.QueryRow(ctx, `UPDATE app.meli_copy_tasks
- SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds'
- WHERE id=$1::uuid RETURNING lease_token::text`, f.coordinator).Scan(&lease); err != nil {
-		t.Fatal(err)
-	}
-	s := &Service{db: f.db}
-	task := copyBatchCoordinatorTask{ID: f.coordinator, Owner: f.owner, BatchID: f.batch, Lease: lease}
+
+	// Seed a valid persisted boundary state on INSERT. The separate monotonic
+	// test proves that every subsequent UPDATE is exactly +1.
+	var batchID, requestID, coordinatorID string
 	tx, err := f.db.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < copyBatchCoordinatorMaxGET; i++ {
-		if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches
- SET provider_get_attempts_reserved=provider_get_attempts_reserved+1
- WHERE id=$1::uuid`, f.batch); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT gen_random_uuid()::text,gen_random_uuid()::text`).Scan(&batchID, &requestID); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batches
+ (id,owner_user_id,request_id,payload_digest,provider_get_attempts_reserved)
+ VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5)`,
+		batchID, f.owner, requestID, strings.Repeat("c", 64), copyBatchCoordinatorMaxGET); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	for ordinal := 1; ordinal <= 2; ordinal++ {
+		if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batch_selections
+ (owner_user_id,batch_id,ordinal,store_id,site_id,logistic_type,item_id,state,merchant_id)
+ VALUES($1::uuid,$2::uuid,$3,$4::uuid,'MLB','remote',$5,'pending_identity',$6)`,
+			f.owner, batchID, ordinal, f.store, fmt.Sprintf("MLB900%03d", 600+ordinal), f.merchant); err != nil {
 			_ = tx.Rollback(ctx)
-			t.Fatalf("seed legal reservation %d: %v", i+1, err)
+			t.Fatal(err)
 		}
+	}
+	if err := tx.QueryRow(ctx, `INSERT INTO app.meli_copy_tasks
+ (owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id,task_kind,batch_id)
+ VALUES($1::uuid,$2::uuid,$3::uuid,$4,'987654','MLB','remote','MLB900601','batch_resolve',$2::uuid)
+ RETURNING id::text`, f.owner, batchID, f.store, f.merchant).Scan(&coordinatorID); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
+	var lease string
+	if err := f.db.QueryRow(ctx, `UPDATE app.meli_copy_tasks
+ SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds'
+ WHERE id=$1::uuid RETURNING lease_token::text`, coordinatorID).Scan(&lease); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Service{db: f.db}
+	task := copyBatchCoordinatorTask{ID: coordinatorID, Owner: f.owner, BatchID: batchID, Lease: lease}
 	if err := s.reserveCopyBatchCoordinatorGET(ctx, task); !errors.Is(err, ErrCopyBatchCapacityExceeded) {
 		t.Fatalf("4097th batch GET reservation accepted: %v", err)
 	}
 	var got int
-	if err := f.db.QueryRow(ctx, `SELECT provider_get_attempts_reserved FROM app.meli_copy_batches WHERE id=$1::uuid`, f.batch).Scan(&got); err != nil || got != 4096 {
+	if err := f.db.QueryRow(ctx, `SELECT provider_get_attempts_reserved FROM app.meli_copy_batches WHERE id=$1::uuid`, batchID).Scan(&got); err != nil || got != copyBatchCoordinatorMaxGET {
 		t.Fatalf("capacity rejection changed counter: got=%d err=%v", got, err)
 	}
-	if err := s.cancelCopyBatchRecord(ctx, f.owner, f.batch); err != nil {
+	if err := s.cancelCopyBatchRecord(ctx, f.owner, batchID); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.reserveCopyBatchCoordinatorGET(ctx, task); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
