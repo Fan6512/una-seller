@@ -3,6 +3,7 @@ package meli
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"sync/atomic"
@@ -72,7 +73,8 @@ func TestAfterSalesRefreshInitialLocalUnknownAndTwoPageBackfillPostgres(t *testi
 	seedMessageOrder(t, c, "MLB", "700")
 	ctx := t.Context()
 	refresh := func() error {
-		return c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700")
+		_, err := c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", "")
+		return err
 	}
 	if err := refresh(); !errors.Is(err, ErrAfterSalesSyncDisabled) || len(c.calls()) != 0 {
 		t.Fatalf("default gate did not fail closed: %v", err)
@@ -84,7 +86,7 @@ func TestAfterSalesRefreshInitialLocalUnknownAndTwoPageBackfillPostgres(t *testi
 		{c.owner, "MLM", "987654", "700"},
 		{c.owner, "MLB", "987655", "700"},
 	} {
-		err := c.service.RefreshAfterSalesConversation(ctx, denied.owner, c.store, denied.site, denied.seller, denied.pack)
+		_, err := c.service.RefreshAfterSalesConversation(ctx, denied.owner, c.store, denied.site, denied.seller, denied.pack, "")
 		if !errors.Is(err, ErrSiteNotAuthorized) || len(c.calls()) != 0 {
 			t.Fatalf("invalid scope contacted upstream or returned %v", err)
 		}
@@ -145,7 +147,7 @@ func TestAfterSalesWebhookDiscoversOnlyLocalPackAndVerifiesMessageBeforeCommitPo
 	seedMessageOrder(t, c, "MLB", "700")
 	c.service.cfg.AfterSalesConversationSyncEnabled = true
 	job := c.job(messageTopic, newPackMessageID, "987654")
-	if resource, err := c.prepare(t, job); err == nil || resource.Apply != nil {
+	if resource, err := c.prepare(t, job); !errors.Is(err, notifications.ErrMessageEventNotFound) || resource.Apply != nil {
 		t.Fatalf("event without exact message was accepted: %v", err)
 	}
 	if got := c.count(t, "SELECT count(*) FROM app.meli_customer_notifications WHERE store_id=$1", c.store); got != 0 {
@@ -170,7 +172,140 @@ func TestAfterSalesWebhookDiscoversOnlyLocalPackAndVerifiesMessageBeforeCommitPo
 	if err := c.apply(t, res); !errors.Is(err, notifications.ErrScope) {
 		t.Fatalf("stale worker scope committed: %v", err)
 	}
-	if got := c.count(t, "SELECT count(*) FROM app.meli_customer_notifications WHERE store_id=$1", c.store); got != 2 {
-		t.Fatalf("expected two persisted records, got %d", got)
+	if got := c.count(t, "SELECT count(*) FROM app.meli_customer_notifications WHERE store_id=$1", c.store); got != 1 {
+		t.Fatalf("worker must save only the event, got %d", got)
+	}
+}
+
+func TestAfterSalesLongConversationEventAndHistoryAreIndependentPostgres(t *testing.T) {
+	for _, tc := range []struct {
+		name                                  string
+		total, eventPosition, workerPackCalls int
+	}{
+		{"151_latest_at_offset_150", 151, 150, 2},
+		{"301_latest_at_offset_0", 301, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var added atomic.Bool
+			c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/marketplace/messages/unread" {
+					if r.Method != http.MethodGet || r.URL.Query().Get("user_id") != "987654" {
+						t.Error("unexpected unread inventory identity")
+					}
+					_, _ = w.Write([]byte(`{"userId":987654,"results":[{"resource":"/packs/700"}]}`))
+					return
+				}
+				if !assertReadOnlyPackRequest(t, w, r, "700") {
+					return
+				}
+				offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+				limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+				total := tc.total
+				if added.Load() {
+					total++
+				}
+				if limit < 1 || limit > 30 || offset < 0 || offset >= total {
+					t.Error("unexpected page window")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				var messages []map[string]any
+				for index := offset; index < min(total, offset+limit); index++ {
+					id := fmt.Sprintf("history%016d", index)
+					if index == tc.eventPosition {
+						id = newPackMessageID
+					}
+					messages = append(messages, syntheticPackMessage(id, "MLB", "700", "12345", "987654"))
+				}
+				fakeMessagePage(w, offset, limit, total, messages...)
+			})
+			seedMessageOrder(t, c, "MLB", "700")
+			c.service.cfg.AfterSalesConversationSyncEnabled = true
+			ctx := t.Context()
+			_, err := c.db.Exec(ctx, `INSERT INTO app.meli_customer_notifications
+(store_id,owner_user_id,parent_seller_id,seller_id,site_id,topic,resource_id,related_id,status,created_at,checked_at)
+VALUES($1,$2,$3,'987654','MLB','marketplace_messages','unreturnedoldrecord','700','available',now(),now())`,
+				c.store, c.owner, c.parent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < 2; i++ {
+				baselineCalls := len(c.calls())
+				job := c.job(messageTopic, newPackMessageID, "987654")
+				resource, err := c.prepare(t, job)
+				if err != nil || resource.ResourceID != job.ResourceID {
+					t.Fatalf("notified event failed independently of history: %v", err)
+				}
+				expected := tc.workerPackCalls
+				if i == 0 {
+					expected++
+				} // Unread inventory only before the event has a known pack.
+				if len(c.calls())-baselineCalls != expected {
+					t.Fatalf("event needed full history or incorrect edge: %d", len(c.calls())-baselineCalls)
+				}
+				if err := c.apply(t, resource); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rowCount := func() int {
+				return c.count(t, "SELECT count(*) FROM app.meli_customer_notifications WHERE store_id=$1", c.store)
+			}
+			if rowCount() != 2 {
+				t.Fatal("worker changed history or stored a duplicate event")
+			}
+			refresh := func(cursor string) (AfterSalesRefreshResult, error) {
+				return c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", cursor)
+			}
+			result, err := refresh("")
+			if err != nil || !result.HistoryPartial || result.HistoryCursor == "" || rowCount() != 151 {
+				t.Fatalf("bounded first history segment was not reported: partial=%t, rows=%d, %v", result.HistoryPartial, rowCount(), err)
+			}
+			foreignCalls := len(c.calls())
+			if _, err = c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "701", result.HistoryCursor); !errors.Is(err, ErrInvalidAfterSalesFilter) || len(c.calls()) != foreignCalls {
+				t.Fatalf("foreign pack reused history cursor: %v", err)
+			}
+			added.Store(true)
+			if _, err = refresh(result.HistoryCursor); !errors.Is(err, ErrAfterSalesHistoryChanged) || rowCount() != 151 {
+				t.Fatalf("changed provider total changed the cache: %v", err)
+			}
+			added.Store(false)
+			for segment := 0; result.HistoryCursor != "" && segment < 3; segment++ {
+				result, err = refresh(result.HistoryCursor)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if result.HistoryPartial || result.HistoryCursor != "" || rowCount() != tc.total+1 {
+				t.Fatalf("resume lost prior local records or duplicated items: partial=%t rows=%d", result.HistoryPartial, rowCount())
+			}
+			if old := c.count(t, "SELECT count(*) FROM app.meli_customer_notifications WHERE store_id=$1 AND resource_id='unreturnedoldrecord'", c.store); old != 1 {
+				t.Fatal("past local record was removed")
+			}
+		})
+	}
+}
+
+func TestAfterSalesNotificationDistinguishesMissingOrderAndPlatformPostgres(t *testing.T) {
+	var unavailable atomic.Bool
+	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/marketplace/messages/unread" || r.Method != http.MethodGet {
+			t.Error("unresolved job attempted unscoped pack read")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if unavailable.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"userId":987654,"results":[{"resource":"/packs/700"}]}`))
+	})
+	c.service.cfg.AfterSalesConversationSyncEnabled = true
+	job := c.job(messageTopic, newPackMessageID, "987654")
+	if res, err := c.prepare(t, job); !errors.Is(err, notifications.ErrMessageOrderUnresolved) || res.Apply != nil {
+		t.Fatalf("missing order misclassified: %v", err)
+	}
+	unavailable.Store(true)
+	if res, err := c.prepare(t, job); !errors.Is(err, notifications.ErrMessagePlatformRead) || res.Apply != nil {
+		t.Fatalf("provider failure misclassified: %v", err)
 	}
 }

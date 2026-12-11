@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { readThenRefreshAfterSales } from "../src/afterSalesConversation.ts";
+import { readRefreshedAfterSales, readThenRefreshAfterSales, refreshAndReadAfterSales } from "../src/afterSalesConversation.ts";
 
 const page = readFileSync(new URL("../src/AfterSalesPage.tsx", import.meta.url), "utf8");
 const api = readFileSync(new URL("../src/stores.ts", import.meta.url), "utf8");
@@ -38,6 +38,10 @@ test("local GET and refresh POST remain separately scoped", () => {
   assert.match(page, /查看本单消息/);
   assert.match(page, /仅已保存记录，不是完整平台会话/);
   assert.match(api, /\/api\/v1\/stores\/after-sales\/refresh", "POST"/);
+  assert.match(api, /history_cursor: historyCursor/);
+  assert.match(page, /kind: "readback", result: refreshState\.result[\s\S]*重试读取本地消息/);
+  assert.match(page, /refreshState\.kind === "success" && refreshState\.result\.history_cursor[\s\S]*补更多历史/);
+  assert.match(page, /仍有历史待补/);
 });
 
 
@@ -49,9 +53,10 @@ test("open presents local records before background refresh and then reads fresh
     read: async () => (++reads === 1 ? { can_refresh: true, items: ["cached"] } : { items: ["cached", "new"] }),
     present: (page) => events.push(page.items.join(",")),
     syncing: () => events.push("syncing"),
-    refresh: async () => { events.push("fetch"); },
+    refresh: async () => { events.push("fetch"); return { status: "refreshed" }; },
     complete: () => events.push("complete"),
     refreshFailed: () => assert.fail("unexpected refresh failure"),
+    readbackFailed: () => assert.fail("unexpected readback failure"),
   });
   assert.deepEqual(events, ["cached", "syncing", "fetch", "cached,new", "complete"]);
 });
@@ -66,6 +71,7 @@ test("provider failure keeps cached content; disabled mode never dispatches", as
     refresh: async () => { throw new Error("provider"); },
     complete: () => assert.fail("unexpected refresh success"),
     refreshFailed: (e) => events.push(e.message),
+    readbackFailed: () => assert.fail("refresh failure mislabeled as readback failure"),
   };
   await readThenRefreshAfterSales(options);
   assert.deepEqual(events, ["cached", "syncing", "provider"]);
@@ -82,9 +88,65 @@ test("switching conversation discards refresh completion", async () => {
     read: async () => { reads++; return { can_refresh: true }; },
     present: () => {},
     syncing: () => {},
-    refresh: async () => { controller.abort(); },
+    refresh: async () => { controller.abort(); return { status: "refreshed" }; },
     complete: () => assert.fail("stale completion"),
-    refreshFailed: () => assert.fail("stale error"),
+    refreshFailed: () => assert.fail("stale refresh error"),
+    readbackFailed: () => assert.fail("stale readback error"),
   });
   assert.equal(reads, 1);
+});
+
+
+test("confirmed refresh with failed local GET preserves cache and retries only the GET", async () => {
+  const events = [];
+  let reads = 0;
+  let postCount = 0;
+  const result = { status: "refreshed", history_partial: true, history_cursor: "next-history" };
+  const options = {
+    isConversation: true, signal: new AbortController().signal,
+    read: async () => {
+      reads++;
+      if (reads === 2) throw new Error("Local store temporarily unavailable");
+      return { can_refresh: true, items: reads === 1 ? ["cached"] : ["cached", "new"] };
+    },
+    present: (page) => events.push(page.items.join(",")),
+    syncing: () => events.push("syncing"),
+    refresh: async () => { postCount++; return result; },
+    complete: (info) => events.push(["read back", info]),
+    refreshFailed: () => assert.fail("successful POST mislabeled as failed"),
+    readbackFailed: (info) => events.push(["readback unavailable", info]),
+  };
+  await readThenRefreshAfterSales(options);
+  assert.deepEqual(events, ["cached", "syncing", ["readback unavailable", result]]);
+  await readRefreshedAfterSales(options, result);
+  assert.deepEqual(events, ["cached", "syncing", ["readback unavailable", result], "cached,new", ["read back", result]]);
+  assert.equal(postCount, 1);
+  assert.equal(reads, 3);
+});
+
+test("manual history sync stays bounded to one POST and retains the server continuation", async () => {
+  const events = [];
+  const result = { status: "refreshed", history_partial: true, history_cursor: "further-history" };
+  await refreshAndReadAfterSales({
+    signal: new AbortController().signal,
+    read: async () => { events.push("GET"); return { items: ["previous", "history"] }; },
+    present: (page) => events.push(page.items),
+    syncing: () => events.push("syncing"),
+    refresh: async () => { events.push("POST"); return result; },
+    complete: (info) => events.push(info),
+    refreshFailed: () => assert.fail("unexpected refresh failure"),
+    readbackFailed: () => assert.fail("unexpected readback failure"),
+  });
+  assert.deepEqual(events, ["syncing", "POST", "GET", ["previous", "history"], result]);
+});
+
+test("aborted local readback never publishes or reports a stale failure", async () => {
+  const controller = new AbortController();
+  await readRefreshedAfterSales({
+    signal: controller.signal,
+    read: async () => { controller.abort(); throw new Error("canceled"); },
+    present: () => assert.fail("stale data"),
+    complete: () => assert.fail("stale completion"),
+    readbackFailed: () => assert.fail("stale readback error"),
+  }, { status: "refreshed" });
 });

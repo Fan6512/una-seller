@@ -179,10 +179,11 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		Store  string `json:"store_id"`
-		Site   string `json:"site_id"`
-		Seller string `json:"seller_id"`
-		Pack   string `json:"pack_id"`
+		Store         string `json:"store_id"`
+		Site          string `json:"site_id"`
+		Seller        string `json:"seller_id"`
+		Pack          string `json:"pack_id"`
+		HistoryCursor string `json:"history_cursor"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 	decoder.DisallowUnknownFields()
@@ -190,13 +191,15 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "after_sales_invalid")
 		return
 	}
-	err := a.service.RefreshAfterSalesConversation(r.Context(), owner, input.Store, input.Site, input.Seller, input.Pack)
+	result, err := a.service.RefreshAfterSalesConversation(r.Context(), owner, input.Store, input.Site, input.Seller, input.Pack, input.HistoryCursor)
 	var limited *meli.OrderRateLimitError
 	switch {
 	case err == nil:
-		writeJSON(w, http.StatusOK, map[string]string{"status": "refreshed"})
+		writeJSON(w, http.StatusOK, result)
 	case errors.Is(err, meli.ErrAfterSalesSyncDisabled):
 		writeError(w, http.StatusServiceUnavailable, "after_sales_disabled")
+	case errors.Is(err, meli.ErrAfterSalesHistoryChanged):
+		writeError(w, http.StatusConflict, "after_sales_history_changed")
 	case errors.Is(err, meli.ErrInvalidAfterSalesFilter):
 		writeError(w, http.StatusBadRequest, "after_sales_invalid")
 	case errors.Is(err, meli.ErrSiteNotAuthorized), errors.Is(err, meli.ErrStoreNotFound), errors.Is(err, notifications.ErrScope):

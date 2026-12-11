@@ -1,3 +1,4 @@
+import type { AfterSalesRefreshResult } from "./afterSalesConversation";
 import { copyTaskPath, copyTaskPayload, type CopyTaskSelection, type CopyTaskStatus } from "./copyTaskModel";
 import { authLifetime, getAccessToken, rejectSession } from "./auth";
 import { apiBase } from "./collections";
@@ -330,15 +331,17 @@ export function watchStoreList(listener: (items: StoreConnection[]) => void) {
 }
 
 export async function refreshAfterSalesConversation(
-  conversation: AfterSalesConversation, signal: AbortSignal,
-): Promise<void> {
-  await storeRequest<{ status: "refreshed" }>(
+  conversation: AfterSalesConversation, signal: AbortSignal, historyCursor?: string,
+): Promise<AfterSalesRefreshResult> {
+  return storeRequest<AfterSalesRefreshResult>(
     "/api/v1/stores/after-sales/refresh", "POST", signal, false, JSON.stringify({
       store_id: conversation.storeId, site_id: conversation.siteId,
       seller_id: conversation.sellerId, pack_id: conversation.packId,
+      history_cursor: historyCursor,
     }), (code) => {
       if (code === "after_sales_platform_access") return "平台未授权读取该会话";
       if (code === "after_sales_limited") return "平台限流，请稍后再试";
+      if (code === "after_sales_history_changed") return "平台会话有变化，请重新更新后再补历史";
       return "未能从美客多更新会话";
     });
 }

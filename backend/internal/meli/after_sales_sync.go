@@ -2,6 +2,7 @@ package meli
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -16,10 +17,63 @@ import (
 )
 
 var ErrAfterSalesSyncDisabled = errors.New("after-sales conversation sync disabled")
+var ErrAfterSalesHistoryChanged = errors.New("after-sales conversation pagination changed")
 
 const messageTopic = "marketplace_messages"
 const packMessagePageSize = 30
 const packMessagePageCap = 5
+
+type AfterSalesRefreshResult struct {
+	Status         string `json:"status"`
+	HistoryPartial bool   `json:"history_partial,omitempty"`
+	HistoryCursor  string `json:"history_cursor,omitempty"`
+}
+
+type packHistoryCursor struct {
+	next, stop, total int
+}
+
+func packHistoryAAD(owner, store string, p packScope) []byte {
+	return []byte(strings.Join([]string{"after-sales-history-v1", owner, store, p.site, p.seller, p.pack}, "\n"))
+}
+
+func (s *Service) encodePackHistoryCursor(c packHistoryCursor, owner, store string, p packScope) (string, error) {
+	raw := strings.Join([]string{strconv.Itoa(c.next), strconv.Itoa(c.stop), strconv.Itoa(c.total)}, "\n")
+	sealed, err := s.cipher.Seal(raw, packHistoryAAD(owner, store, p))
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(sealed), nil
+}
+
+func (s *Service) decodePackHistoryCursor(raw, owner, store string, p packScope) (packHistoryCursor, error) {
+	if raw == "" {
+		return packHistoryCursor{}, nil
+	}
+	if len(raw) > 180 {
+		return packHistoryCursor{}, ErrInvalidAfterSalesFilter
+	}
+	d, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return packHistoryCursor{}, ErrInvalidAfterSalesFilter
+	}
+	value, err := s.cipher.Open(d, packHistoryAAD(owner, store, p))
+	if err != nil {
+		return packHistoryCursor{}, ErrInvalidAfterSalesFilter
+	}
+	fields := strings.Split(value, "\n")
+	if len(fields) != 3 {
+		return packHistoryCursor{}, ErrInvalidAfterSalesFilter
+	}
+	next, e1 := strconv.Atoi(fields[0])
+	stop, e2 := strconv.Atoi(fields[1])
+	total, e3 := strconv.Atoi(fields[2])
+	if e1 != nil || e2 != nil || e3 != nil || next <= 0 || next >= stop || stop > total ||
+		total-stop > packMessagePageSize {
+		return packHistoryCursor{}, ErrInvalidAfterSalesFilter
+	}
+	return packHistoryCursor{next, stop, total}, nil
+}
 
 type packScope struct{ site, seller, pack string }
 
@@ -44,36 +98,55 @@ func (s *Service) hasLocalPack(ctx context.Context, owner, store string, p packS
 
 // RefreshAfterSalesConversation writes only to UNA's customer message cache.
 // The local list GET stays side-effect-free, including pagination and prefetch.
-func (s *Service) RefreshAfterSalesConversation(ctx context.Context, owner, store, site, seller, pack string) error {
+func (s *Service) RefreshAfterSalesConversation(ctx context.Context, owner, store, site, seller, pack, historyCursor string) (AfterSalesRefreshResult, error) {
 	p := packScope{site, seller, pack}
 	if !validUUID(owner) || !validUUID(store) || !p.valid() {
-		return ErrInvalidAfterSalesFilter
+		return AfterSalesRefreshResult{}, ErrInvalidAfterSalesFilter
+	}
+	cursor, err := s.decodePackHistoryCursor(historyCursor, owner, store, p)
+	if err != nil {
+		return AfterSalesRefreshResult{}, err
 	}
 	if !s.cfg.AfterSalesConversationSyncEnabled {
-		return ErrAfterSalesSyncDisabled
+		return AfterSalesRefreshResult{}, ErrAfterSalesSyncDisabled
 	}
 	ctx, cancel := context.WithTimeout(ctx, 11*time.Second)
 	defer cancel()
 	known, err := s.hasLocalPack(ctx, owner, store, p)
 	if err != nil {
-		return err
+		return AfterSalesRefreshResult{}, err
 	}
 	if !known {
-		return ErrSiteNotAuthorized
+		return AfterSalesRefreshResult{}, ErrSiteNotAuthorized
 	}
 	auth, err := s.RequireStoreConnection(ctx, owner, store)
 	if err != nil {
-		return err
+		return AfterSalesRefreshResult{}, err
 	}
 	job := notifications.Job{OwnerID: owner, StoreID: store, ParentSellerID: auth.SellerID,
 		NotificationUserID: seller, Topic: messageTopic}
-	notices, err := s.fetchPackMessages(ctx, job, auth, p)
+	reader, err := s.newPackMessageReader(job, auth, p)
 	if err != nil {
-		return err
+		return AfterSalesRefreshResult{}, err
 	}
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	notices, next, err := reader.history(ctx, cursor)
+	if err != nil {
+		return AfterSalesRefreshResult{}, err
+	}
+	result := AfterSalesRefreshResult{Status: "refreshed"}
+	if next.next < next.stop {
+		result.HistoryPartial = true
+		result.HistoryCursor, err = s.encodePackHistoryCursor(next, owner, store, p)
+		if err != nil {
+			return AfterSalesRefreshResult{}, err
+		}
+	}
+	if err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		return applyPackMessages(ctx, tx, job, p, notices)
-	})
+	}); err != nil {
+		return AfterSalesRefreshResult{}, err
+	}
+	return result, nil
 }
 
 type packMessagePage struct {
@@ -85,56 +158,169 @@ type packMessagePage struct {
 	Messages *[]json.RawMessage `json:"messages"`
 }
 
-func (s *Service) fetchPackMessages(ctx context.Context, job notifications.Job, auth AuthorizedStore, p packScope) ([]customerNotice, error) {
+// A reader validates each batch of offset reads against a common total and
+// rejects duplicate IDs. This detects observable drift, not an upstream snapshot.
+type packMessageReader struct {
+	service *Service
+	job     notifications.Job
+	auth    AuthorizedStore
+	scope   packScope
+	started time.Time
+	total   int
+	seen    map[string]bool
+}
+
+func (s *Service) newPackMessageReader(job notifications.Job, auth AuthorizedStore, p packScope) (*packMessageReader, error) {
 	if child, err := customerSeller(auth, job.NotificationUserID, p.seller, p.site); err != nil || child != p.seller {
 		return nil, notifications.ErrScope
 	}
-	seen := make(map[string]bool)
-	total, offset := -1, 0
-	started := time.Now().UTC().Truncate(time.Microsecond)
-	var notices []customerNotice
-	for pageNumber := 0; pageNumber < packMessagePageCap; pageNumber++ {
-		query := url.Values{"tag": {"post_sale"}, "mark_as_read": {"false"},
-			"limit": {strconv.Itoa(packMessagePageSize)}, "offset": {strconv.Itoa(offset)}}
-		var page packMessagePage
-		status, err := s.orderGET(ctx, auth.AccessToken,
-			"/messages/packs/"+p.pack+"/sellers/"+p.seller+"?"+query.Encode(), &page)
+	return &packMessageReader{service: s, job: job, auth: auth, scope: p,
+		started: time.Now().UTC().Truncate(time.Microsecond), total: -1, seen: make(map[string]bool)}, nil
+}
+
+func (r *packMessageReader) page(ctx context.Context, offset, requestLimit int) ([]customerNotice, error) {
+	query := url.Values{"tag": {"post_sale"}, "mark_as_read": {"false"},
+		"limit": {strconv.Itoa(requestLimit)}, "offset": {strconv.Itoa(offset)}}
+	var page packMessagePage
+	status, err := r.service.orderGET(ctx, r.auth.AccessToken,
+		"/messages/packs/"+r.scope.pack+"/sellers/"+r.scope.seller+"?"+query.Encode(), &page)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK || page.Paging == nil || page.Paging.Offset == nil || page.Paging.Total == nil ||
+		page.Paging.Limit == nil || page.Messages == nil {
+		return nil, ErrOrderInvalidResponse
+	}
+	limit, gotTotal := *page.Paging.Limit, *page.Paging.Total
+	if gotTotal >= 0 && r.total >= 0 && gotTotal != r.total {
+		return nil, ErrAfterSalesHistoryChanged
+	}
+	if limit < 1 || limit > requestLimit || *page.Paging.Offset != offset || gotTotal < offset ||
+		len(*page.Messages) != min(limit, gotTotal-offset) {
+		return nil, ErrOrderInvalidResponse
+	}
+	r.total = gotTotal
+	result := make([]customerNotice, 0, len(*page.Messages))
+	for _, raw := range *page.Messages {
+		var id struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(raw, &id) != nil || !notifications.ValidResourceID(messageTopic, id.ID) || r.seen[id.ID] {
+			return nil, ErrOrderInvalidResponse
+		}
+		r.seen[id.ID] = true
+		n, err := decodeCustomerMessage(raw, id.ID, r.job, r.auth, r.started)
 		if err != nil {
 			return nil, err
 		}
-		if status != http.StatusOK || page.Paging == nil || page.Paging.Offset == nil || page.Paging.Total == nil ||
-			page.Paging.Limit == nil || page.Messages == nil {
-			return nil, ErrOrderInvalidResponse
+		if n.site != r.scope.site || n.seller != r.scope.seller || n.related != r.scope.pack {
+			return nil, notifications.ErrScope
 		}
-		limit, pageOffset, gotTotal := *page.Paging.Limit, *page.Paging.Offset, *page.Paging.Total
-		if limit < 1 || limit > packMessagePageSize || pageOffset != offset || gotTotal < 0 || gotTotal > packMessagePageSize*packMessagePageCap ||
-			(total >= 0 && gotTotal != total) || len(*page.Messages) != min(limit, gotTotal-offset) {
-			return nil, ErrOrderInvalidResponse
+		result = append(result, n)
+	}
+	return result, nil
+}
+
+// Manual history loads a bounded range and reports an explicit continuation.
+// For a large initial view also sample the opposite edge; the API doesn't
+// guarantee newest-first. This stores a verified subset, never deletes rows.
+func (r *packMessageReader) history(ctx context.Context, c packHistoryCursor) ([]customerNotice, packHistoryCursor, error) {
+	var result []customerNotice
+	budget := packMessagePageCap
+	if c.total == 0 {
+		first, err := r.page(ctx, 0, packMessagePageSize)
+		if err != nil {
+			return nil, c, err
 		}
-		total = gotTotal
-		for _, raw := range *page.Messages {
-			var id struct {
-				ID string `json:"id"`
-			}
-			if json.Unmarshal(raw, &id) != nil || !notifications.ValidResourceID(messageTopic, id.ID) || seen[id.ID] {
-				return nil, ErrOrderInvalidResponse
-			}
-			seen[id.ID] = true
-			n, err := decodeCustomerMessage(raw, id.ID, job, auth, started)
+		result, c = first, packHistoryCursor{len(first), r.total, r.total}
+		budget--
+		if r.total > packMessagePageSize*packMessagePageCap {
+			tailLimit := len(first)
+			offset := r.total - tailLimit
+			tail, err := r.page(ctx, offset, tailLimit)
 			if err != nil {
-				return nil, err
+				return nil, c, err
 			}
-			if n.site != p.site || n.seller != p.seller || n.related != p.pack {
-				return nil, notifications.ErrScope
+			// If the provider returned a reduced limit, the last page did
+			// not prove the entire edge. Do not skip a potentially missing range.
+			if len(tail) != tailLimit {
+				return nil, c, ErrOrderInvalidResponse
 			}
-			notices = append(notices, n)
+			result = append(result, tail...)
+			c.stop = offset
+			budget--
 		}
-		offset += len(*page.Messages)
-		if offset == total {
-			return notices, nil
+	} else {
+		r.total = c.total
+	}
+	for i := 0; i < budget && c.next < c.stop; i++ {
+		page, err := r.page(ctx, c.next, min(packMessagePageSize, c.stop-c.next))
+		if err != nil {
+			return nil, c, err
+		}
+		result = append(result, page...)
+		c.next += len(page)
+	}
+	return result, c, nil
+}
+
+// The worker proves and writes only the exact event. It checks both edges
+// without assuming ordering, then uses retry attempts to sample the interior.
+// It never needs to read or commit the entire conversation.
+func (r *packMessageReader) findEvent(ctx context.Context, eventID string, interiorAttempt int) (customerNotice, bool, error) {
+	page, err := r.page(ctx, 0, packMessagePageSize)
+	if err != nil {
+		return customerNotice{}, false, err
+	}
+	match := func(items []customerNotice) (customerNotice, bool) {
+		for _, item := range items {
+			if item.id == eventID {
+				return item, true
+			}
+		}
+		return customerNotice{}, false
+	}
+	firstEnd := len(page)
+	if n, ok := match(page); ok {
+		return n, true, nil
+	}
+	if r.total <= firstEnd {
+		return customerNotice{}, false, nil
+	}
+	tailStart := max(firstEnd, r.total-firstEnd)
+	page, err = r.page(ctx, tailStart, firstEnd)
+	if err != nil {
+		return customerNotice{}, false, err
+	}
+	if n, ok := match(page); ok {
+		return n, true, nil
+	}
+	if tailStart == firstEnd {
+		return customerNotice{}, false, nil
+	}
+	for _, offset := range interiorSampleOffsets(firstEnd, tailStart, interiorAttempt) {
+		page, err = r.page(ctx, offset, min(packMessagePageSize, tailStart-offset))
+		if err != nil {
+			return customerNotice{}, false, err
+		}
+		if n, ok := match(page); ok {
+			return n, true, nil
 		}
 	}
-	return nil, ErrOrderInvalidResponse
+	return customerNotice{}, false, nil
+}
+
+func interiorSampleOffsets(start, stop, attempt int) []int {
+	if start >= stop {
+		return nil
+	}
+	windows := (stop-start-1)/packMessagePageSize + 1
+	index := ((attempt - 1) * 2) % windows
+	out := []int{start + index*packMessagePageSize}
+	if windows > 1 {
+		out = append(out, start+((index+1)%windows)*packMessagePageSize)
+	}
+	return out
 }
 
 func applyPackMessages(ctx context.Context, tx notifications.LocalWriter, job notifications.Job, p packScope, notices []customerNotice) error {
@@ -162,24 +348,41 @@ func (s *Service) preparePackNotification(ctx context.Context, job notifications
 	if err != nil {
 		return notifications.VerifiedResource{}, notificationAuthError(err)
 	}
+	if len(candidates) == 0 {
+		return notifications.VerifiedResource{}, notifications.ErrMessageOrderUnresolved
+	}
+	var providerErr error
 	for _, p := range candidates {
-		notices, err := s.fetchPackMessages(ctx, job, auth, p)
+		reader, err := s.newPackMessageReader(job, auth, p)
+		if err != nil {
+			return notifications.VerifiedResource{}, err
+		}
+		n, found, err := reader.findEvent(ctx, job.ResourceID, job.Attempt())
 		if errors.Is(err, ListingPlatformError(http.StatusNotFound)) || errors.Is(err, ListingPlatformError(http.StatusForbidden)) {
-			continue // Another already-authorized candidate may hold the notified ID.
+			providerErr = err
+			continue // A different verified candidate could contain the event.
 		}
 		if err != nil {
-			return notifications.VerifiedResource{}, notificationAuthError(err)
+			return notifications.VerifiedResource{}, notificationAuthError(messagePlatformFailure(err))
 		}
-		for _, n := range notices {
-			if n.id == job.ResourceID {
-				return notifications.VerifiedResource{Topic: job.Topic, ResourceID: n.id, SellerID: n.seller,
-					Apply: func(ctx context.Context, tx notifications.LocalWriter) error {
-						return applyPackMessages(ctx, tx, job, p, notices)
-					}}, nil
-			}
+		if found {
+			return notifications.VerifiedResource{Topic: job.Topic, ResourceID: n.id, SellerID: n.seller,
+				Apply: func(ctx context.Context, tx notifications.LocalWriter) error {
+					return applyPackMessages(ctx, tx, job, p, []customerNotice{n})
+				}}, nil
 		}
 	}
-	return notifications.VerifiedResource{}, ErrOrderInvalidResponse
+	if providerErr != nil {
+		return notifications.VerifiedResource{}, messagePlatformFailure(providerErr)
+	}
+	return notifications.VerifiedResource{}, notifications.ErrMessageEventNotFound
+}
+
+func messagePlatformFailure(err error) error {
+	if errors.Is(err, notifications.ErrScope) || err == nil {
+		return err
+	}
+	return errors.Join(notifications.ErrMessagePlatformRead, err)
 }
 
 func (s *Service) notificationPackCandidates(ctx context.Context, job notifications.Job, auth AuthorizedStore) ([]packScope, error) {
@@ -222,17 +425,17 @@ func (s *Service) notificationPackCandidates(ctx context.Context, job notificati
 	}
 	status, err := s.orderGET(ctx, auth.AccessToken, "/marketplace/messages/unread?"+q.Encode(), &inventory)
 	if err != nil {
-		return nil, err
+		return nil, messagePlatformFailure(err)
 	}
 	if status != http.StatusOK || inventory.UserID.String() != job.NotificationUserID ||
 		inventory.Results == nil || len(*inventory.Results) > 1000 {
-		return nil, ErrOrderInvalidResponse
+		return nil, messagePlatformFailure(ErrOrderInvalidResponse)
 	}
 	packs := make([]string, 0, len(*inventory.Results))
 	for _, item := range *inventory.Results {
 		pack, ok := strings.CutPrefix(item.Resource, "/packs/")
 		if !ok || pack == "0" || !orderNumber(pack) {
-			return nil, ErrOrderInvalidResponse
+			return nil, messagePlatformFailure(ErrOrderInvalidResponse)
 		}
 		packs = append(packs, pack)
 	}
@@ -263,6 +466,9 @@ func (s *Service) notificationPackCandidates(ctx context.Context, job notificati
 	// most 24 recent local candidates. Never mark an unresolved event done.
 	if len(known) == 0 {
 		return nil, nil
+	}
+	if len(known) <= 3 {
+		return known, nil
 	}
 	start := ((job.Attempt() - 1) * 3) % len(known)
 	return known[start:min(start+3, len(known))], nil

@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import "./afterSales.css";
-import { readThenRefreshAfterSales } from "./afterSalesConversation";
+import { readRefreshedAfterSales, readThenRefreshAfterSales, refreshAndReadAfterSales,
+  type AfterSalesRefreshResult } from "./afterSalesConversation";
 import { Select } from "./ui";
 import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSitePreferences";
 import { storeDisplayName } from "./storeDisplayName";
 import { visibleStoreMarkets } from "./storeSiteVisibility";
 import {
   cachedStores, listAfterSales, listStores, refreshAfterSalesConversation, watchStoreList,
-  type AfterSalesConversation, type AfterSalesItem, type AfterSalesKind, type StoreConnection,
+  type AfterSalesConversation, type AfterSalesItem, type AfterSalesKind, type AfterSalesPage, type StoreConnection,
 } from "./stores";
 
 const kindLabels: Record<AfterSalesKind, string> = {
@@ -95,6 +96,17 @@ function AfterSalesRecord({ item, storeName, onOpenConversation }: {
   </article>;
 }
 
+type RefreshState =
+  | { kind: "local" | "syncing" | "rereading" }
+  | { kind: "success" | "readback_failed"; result: AfterSalesRefreshResult }
+  | { kind: "refresh_failed"; error: string; history: boolean };
+
+type ConversationAttempt = { scopeKey: string } & (
+  | { kind: "initial" }
+  | { kind: "refresh"; historyCursor?: string }
+  | { kind: "readback"; result: AfterSalesRefreshResult }
+);
+
 export default function AfterSalesPage({ initialConversation = null }: { initialConversation?: AfterSalesConversation | null }) {
   const [stores, setStores] = useState<StoreConnection[]>(() => cachedStores() ?? []);
   const [storeId, setStoreId] = useState("");
@@ -102,13 +114,13 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
   const [siteId, setSiteId] = useState("");
   const [kind, setKind] = useState<AfterSalesKind>(initialConversation ? "message" : "claim");
   const [conversation, setConversation] = useState<AfterSalesConversation | null>(initialConversation);
-  const [refreshState, setRefreshState] = useState<"local" | "syncing" | "success" | "failed">("local");
-  const [refreshError, setRefreshError] = useState("");
+  const [refreshState, setRefreshState] = useState<RefreshState>({ kind: "local" });
   const [items, setItems] = useState<AfterSalesItem[]>([]);
   const [nextCursor, setNextCursor] = useState("");
   const [loading, setLoading] = useState(true);
   const [requestScope, setRequestScope] = useState("");
-  const [attempt, setAttempt] = useState(0);
+  const [attempt, setAttempt] = useState<ConversationAttempt | null>(null);
+  const presentedScope = useRef("");
   const [storeError, setStoreError] = useState("");
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
@@ -132,14 +144,17 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
   }, [hidden, stores, storeId]);
   const storeNames = useMemo(() => new Map(stores.map(store => [store.id, storeDisplayName(store)])), [stores]);
   const effectiveSite = siteOptions.includes(siteId) ? siteId : "";
+  const queryStore = conversation?.storeId ?? storeId;
+  const querySite = conversation?.siteId ?? effectiveSite;
   const query = useMemo(() => ({
-    storeId: conversation?.storeId ?? storeId,
-    siteId: conversation?.siteId ?? effectiveSite,
+    storeId: queryStore,
+    siteId: querySite,
     kind,
     conversation: conversation ?? undefined,
-  }), [conversation, effectiveSite, kind, storeId]);
-  const scopeKey = JSON.stringify([query, attempt]);
+  }), [conversation, querySite, kind, queryStore]);
+  const scopeKey = JSON.stringify(query);
   const reading = loading || requestScope !== scopeKey;
+  const updating = refreshState.kind === "syncing" || refreshState.kind === "rereading";
 
   useEffect(() => {
     if (siteId && !siteOptions.includes(siteId)) setSiteId("");
@@ -149,43 +164,62 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
     const controller = new AbortController();
     loadMoreController.current?.abort();
     loadMoreController.current = null;
+    const sameScope = presentedScope.current === scopeKey;
+    const retry = sameScope && attempt?.scopeKey === scopeKey ? attempt : null;
     setRequestScope(scopeKey);
-    setLoading(true);
+    setLoading(!sameScope);
     setLoadingMore(false);
     setError("");
-    setItems([]);
-    setNextCursor("");
-    setRefreshState("local");
-    setRefreshError("");
-    const readFirstPage = () => listAfterSales({ ...query, limit: 50 },
+    setRefreshState({ kind: "local" });
+    if (!sameScope) {
+      presentedScope.current = "";
+      setItems([]);
+      setNextCursor("");
+    }
+    const read = () => listAfterSales({ ...query, limit: 50 },
       AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]));
-    const scope = query.conversation;
-    void readThenRefreshAfterSales({
-      isConversation: Boolean(scope),
-      signal: controller.signal,
-      read: readFirstPage,
-      refresh: async () => {
-        if (scope) await refreshAfterSalesConversation(scope,
-          AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]));
-      },
-      present: (page) => {
+    const options = {
+      signal: controller.signal, read,
+      present: (page: AfterSalesPage) => {
+        presentedScope.current = scopeKey;
         setItems(page.items);
         setNextCursor(page.next_cursor ?? "");
       },
-      syncing: () => { setRefreshState("syncing"); setLoading(false); },
-      complete: () => setRefreshState("success"),
-      refreshFailed: (e) => {
-        setRefreshError(e instanceof Error ? e.message : "未能从美客多更新会话");
-        setRefreshState("failed");
-      },
-    }).catch((e) => {
+      complete: (result: AfterSalesRefreshResult) => setRefreshState({ kind: "success", result }),
+      readbackFailed: (result: AfterSalesRefreshResult) => setRefreshState({ kind: "readback_failed", result }),
+    };
+    const scope = query.conversation;
+    async function load() {
+      if (retry?.kind === "readback") {
+        setRefreshState({ kind: "rereading" });
+        await readRefreshedAfterSales(options, retry.result);
+      } else if (scope) {
+        const historyCursor = retry?.kind === "refresh" ? retry.historyCursor : undefined;
+        const flow = {
+          ...options,
+          refresh: () => refreshAfterSalesConversation(scope,
+            AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]), historyCursor),
+          syncing: () => { setRefreshState({ kind: "syncing" }); setLoading(false); },
+          refreshFailed: (e: unknown) => setRefreshState({
+            kind: "refresh_failed", history: Boolean(historyCursor),
+            error: e instanceof Error ? e.message : "未能从美客多更新会话",
+          }),
+        };
+        if (retry?.kind === "refresh") await refreshAndReadAfterSales(flow);
+        else await readThenRefreshAfterSales({ ...flow, isConversation: true });
+      } else {
+        const page = await read();
+        if (!controller.signal.aborted) options.present(page);
+      }
+    }
+    void load().catch((e) => {
       if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "无法读取售后记录");
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => { controller.abort(); loadMoreController.current?.abort(); };
-  }, [query, scopeKey]);
+  }, [query, scopeKey, attempt]);
 
   async function loadMore() {
-    if (reading || refreshState === "syncing" || !nextCursor || loadMoreController.current) return;
+    if (reading || updating || !nextCursor || loadMoreController.current) return;
     const controller = new AbortController();
     loadMoreController.current = controller;
     setLoadingMore(true);
@@ -250,30 +284,40 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
       <span>{storeNames.get(conversation.storeId) ?? conversation.storeId} · {siteLabels[conversation.siteId] || conversation.siteId}
         {" · 订单包 "}{conversation.packId}</span>
       {!reading && <span role="status">
-        {refreshState === "syncing" ? "正在从美客多补齐，先显示已保存记录"
-          : refreshState === "success" ? "已从美客多更新"
-          : refreshState === "failed" ? refreshError + "；已保留本地记录"
+        {refreshState.kind === "syncing" ? "正在从美客多补齐，先显示已保存记录"
+          : refreshState.kind === "rereading" ? "正在重新读取本地消息"
+          : refreshState.kind === "success" ? (refreshState.result.history_partial ? "已补齐部分消息，仍有历史待补" : "已从美客多更新")
+          : refreshState.kind === "refresh_failed" ? (refreshState.history ? "历史补齐失败：" : "") + refreshState.error + "；已保留本地记录"
+          : refreshState.kind === "readback_failed" ? "已同步到 UNA Seller，但未能重新读取；仍显示上次记录"
           : "仅已保存记录，不是完整平台会话"}
       </span>}
-      {!reading && refreshState === "failed" &&
-        <button type="button" className="refresh-button" onClick={() => setAttempt(value => value + 1)}>重试更新</button>}
+      {!reading && refreshState.kind === "refresh_failed" &&
+        <button type="button" className="refresh-button" onClick={() => setAttempt({ scopeKey, kind: "refresh" })}>
+          {refreshState.history ? "重新更新会话" : "重试更新"}
+        </button>}
+      {!reading && refreshState.kind === "readback_failed" &&
+        <button type="button" className="refresh-button"
+          onClick={() => setAttempt({ scopeKey, kind: "readback", result: refreshState.result })}>重试读取本地消息</button>}
+      {!reading && refreshState.kind === "success" && refreshState.result.history_cursor &&
+        <button type="button" className="refresh-button"
+          onClick={() => setAttempt({ scopeKey, kind: "refresh", historyCursor: refreshState.result.history_cursor })}>补更多历史</button>}
     </div>}
     {!reading && error && <p className="after-sales-error" role="alert">{error}</p>}
     {reading ? <div className="after-sales-empty" role="status">正在读取本地售后记录…</div>
       : error && items.length === 0 ? <div className="after-sales-empty">
-        <button type="button" className="refresh-button" onClick={() => setAttempt(value => value + 1)}>重试读取</button>
+        <button type="button" className="refresh-button" onClick={() => setAttempt({ scopeKey, kind: "initial" })}>重试读取</button>
       </div>
-      : items.length === 0 && refreshState === "syncing" ? null
+      : items.length === 0 && updating ? null
       : items.length === 0 ? <div className="after-sales-empty">
-        <strong>暂未观测到记录</strong>
-        <span>这里只展示 UNA Seller 已接收并完成归属校验的本地记录，没有历史回填。请勿将空列表理解为平台没有待处理事项。</span>
+        <strong>{refreshState.kind === "readback_failed" ? "上次读取暂无本地消息" : "暂未观测到记录"}</strong>
+        <span>这里只展示 UNA Seller 已接收并完成归属校验的本地记录。请勿将空列表理解为平台没有待处理事项。</span>
       </div>
       : <div className="after-sales-record-list">{items.map((item) =>
           <AfterSalesRecord key={JSON.stringify([item.kind, item.store_id, item.site_id, item.seller_id, item.resource_id])} item={item}
             storeName={storeNames.get(item.store_id) ?? item.store_id}
             onOpenConversation={conversation ? undefined : setConversation}/>)}</div>}
     {!reading && nextCursor && <div className="after-sales-load-more">
-      <button type="button" className="refresh-button" disabled={loadingMore || refreshState === "syncing"} onClick={() => void loadMore()}>
+      <button type="button" className="refresh-button" disabled={loadingMore || updating} onClick={() => void loadMore()}>
         {loadingMore ? "读取中…" : "加载更多"}
       </button>
     </div>}

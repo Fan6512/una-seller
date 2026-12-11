@@ -1109,3 +1109,30 @@ func TestNotificationNewGenerationSurvivesOldFailurePostgres(t *testing.T) {
 		})
 	}
 }
+
+func TestNotificationMessageFailureReasonsPostgres(t *testing.T) {
+	ctx, p := testDatabase(t)
+	seedStores(t, ctx, p)
+	t.Cleanup(func() { cleanStores(t, ctx, p) })
+	h := testReceiver(t, p)
+	for _, tc := range []struct {
+		id     string
+		reason string
+		err    error
+	}{
+		{"aaaaaaaaaaaaaaaa", "message_order_unresolved", ErrMessageOrderUnresolved},
+		{"bbbbbbbbbbbbbbbb", "message_platform_read_failed", errors.Join(ErrMessagePlatformRead, errors.New("synthetic upstream detail"))},
+		{"cccccccccccccccc", "message_event_not_found", ErrMessageEventNotFound},
+	} {
+		assertACK(t, h, 200, "marketplace_messages", tc.id, testChildA, tc.id)
+		w := NewWorker(p, testApp, map[string]Prepare{"marketplace_messages": func(context.Context, Job) (VerifiedResource, error) {
+			return VerifiedResource{}, tc.err
+		}})
+		if err := w.runOnce(ctx); err != nil {
+			t.Fatalf("message job did not retry: %v", err)
+		}
+		assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs
+WHERE store_id=$1 AND resource_id=$2 AND last_failure=$3 AND attempts=1 AND dead_at IS NULL AND lease_token IS NULL`,
+			testStoreA, tc.id, tc.reason)
+	}
+}
