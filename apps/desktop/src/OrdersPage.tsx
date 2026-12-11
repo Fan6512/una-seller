@@ -1,3 +1,5 @@
+import { visibleStoreMarkets } from "./storeSiteVisibility";
+import { useStoreSitePreferences } from "./StoreSitePreferences";
 import Icon from "./Icon";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -142,6 +144,7 @@ export default function OrdersPage({ beginSync, installingUpdate, visible = true
   visible?: boolean;
   onOpenStoreSettings: () => void;
 }) {
+  const { hidden } = useStoreSitePreferences();
   const [stores, setStores] = useState<StoreConnection[]>(() => cachedStores() ?? []);
   const [storeError, setStoreError] = useState("");
   const [storeChoice, setStoreChoice] = useState("");
@@ -175,15 +178,20 @@ export default function OrdersPage({ beginSync, installingUpdate, visible = true
   const allStores = storeChoice === "all";
   const store = allStores ? undefined : availableStores.find((item) => item.id === storeChoice) ?? availableStores[0];
   const marketplaces = useMemo(() => {
-    if (!allStores) return store?.marketplaces ?? [];
+    if (!allStores) return store ? visibleStoreMarkets(hidden, store.id, store.marketplaces) : [];
     const unique = new Map<string, StoreConnection["marketplaces"][number]>();
-    for (const item of availableStores) for (const market of item.marketplaces)
+    for (const item of availableStores) for (const market of visibleStoreMarkets(hidden, item.id, item.marketplaces))
       unique.set(market.site_id + "|" + market.logistic_type, market);
     return [...unique.values()];
-  }, [allStores, store, availableStores]);
-  const scopeKey = scopeChoice === "all" || allStores && scopeChoice === "" ? "all"
-    : marketplaces.some((m) => m.site_id + "|" + m.logistic_type === scopeChoice)
-      ? scopeChoice : marketplaces[0] ? marketplaces[0].site_id + "|" + marketplaces[0].logistic_type : "";
+  }, [allStores, store, availableStores, hidden]);
+  const hasMarkets = allStores ? availableStores.length > 0 : !!store?.marketplaces.length;
+  const choiceIsVisible = marketplaces.some((m) => m.site_id + "|" + m.logistic_type === scopeChoice);
+  const scopeKey = !hasMarkets ? "" : scopeChoice === "all" || allStores && !scopeChoice ? "all"
+    : choiceIsVisible ? scopeChoice
+      : !scopeChoice && marketplaces[0] ? marketplaces[0].site_id + "|" + marketplaces[0].logistic_type : "all";
+  useEffect(() => {
+    if (hasMarkets && scopeChoice && scopeChoice !== "all" && !choiceIsVisible) setScopeChoice("all");
+  }, [choiceIsVisible, hasMarkets, scopeChoice]);
   const selectedMarket = marketplaces.find((m) => m.site_id + "|" + m.logistic_type === scopeKey);
   const scope = useMemo<OrderScope | null>(() => store && selectedMarket
     ? { storeId: store.id, site: selectedMarket.site_id, logistic: selectedMarket.logistic_type } : null,
@@ -202,7 +210,7 @@ export default function OrdersPage({ beginSync, installingUpdate, visible = true
       </label>
       <label><span>站点 / 物流模式</span>
         <Select size="compact" aria-label="站点和物流模式" value={scopeKey} onChange={(event) => setScopeChoice(event.target.value)}>
-          {marketplaces.length > 0 && <option value="all">所有站点</option>}
+          {hasMarkets && <option value="all">所有站点</option>}
           {marketplaces.map((market) => <option key={market.site_id + market.logistic_type} value={market.site_id + "|" + market.logistic_type}>
             {marketplaceScopeLabel(market.site_id, market.logistic_type)}
           </option>)}
@@ -1025,7 +1033,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
       <p className="orders-filter-note" role="status">
         {store ? "当前店铺：" + storeDisplayName(store) + " · " +
           (storeStatusText[store.status] ?? "状态未知") : "当前查看：所有已验证店铺"}
-        {" · "}{marketplaces.length ? "已核实站点 / 物流组合 " + marketplaces.length + " 个" : "无可选站点"}
+        {" · "}{marketplaces.length ? "可选站点 / 物流组合 " + marketplaces.length + " 个" : "无可选站点"}
       </p>
       {store?.status === "token_expired" && <p className="orders-filter-note" role="status">
         美客多访问令牌已到期。点击「同步订单」后服务端将尝试续签；若失败，请验证连接。{" "}

@@ -1,3 +1,5 @@
+import { visibleStoreMarkets } from "./storeSiteVisibility";
+import { useStoreSitePreferences } from "./StoreSitePreferences";
 import { useEffect, useRef, useState } from "react";
 import { recordCacheHit } from "./DevelopmentDiagnostics";
 import { cachedListingPage, cachedStores, ensureStoreConnection, invalidateListingPages, listingAccessDenied, listingErrorMessage, listStores, loadListingPage, storeRequest, watchStoreList, readableStoreError, StoreRequestError, type ListingInitializationStatus, type ListingPage, type ListingSyncTask, type Review, type StoreConnection, type StoreMarketplace } from "./stores";
@@ -45,6 +47,7 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
   onOpenOwnProduct: (id:string, guard:()=>boolean)=>void;
   onOpenStoreSettings: () => void;
 }) {
+  const { hidden } = useStoreSitePreferences();
   const [stores, setStores] = useState(() => {
     const cached = cachedStores();
     return cached && eligibleStores(cached);
@@ -76,8 +79,9 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
   }, []);
 
   const store = stores?.find((item) => item.id === storeId) ?? stores?.[0];
-  const markets = store?.marketplaces_status === "verified"
+  const verifiedMarkets = store?.marketplaces_status === "verified"
     ? store.marketplaces.filter((market) => market.site_id && market.logistic_type) : [];
+  const markets = store ? visibleStoreMarkets(hidden, store.id, verifiedMarkets) : [];
   const scopeValue = markets.some((market) => market.site_id + ":" + market.logistic_type === scope)
     ? scope : markets[0] ? markets[0].site_id + ":" + markets[0].logistic_type : "";
   return <div className="published-page">
@@ -106,14 +110,14 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
         </DesktopToolbarScope>
         <span className="published-filter-hint">每个站点的数据独立显示</span>
       </div>
-      <ListingInitialization key={store.id} store={store} markets={markets}
+      <ListingInitialization key={store.id} store={store} markets={verifiedMarkets}
         beginSync={beginSync} installingUpdate={installingUpdate}
         allowDiscard={allowDiscard} hasUnsaved={hasUnsaved} />
       {scopeValue
         ? <ListingScope key={store.id + ":" + scopeValue} store={store.id} storeLabel={toolbarStoreLabel(store)} scope={scopeValue}
             beginSync={beginSync} installingUpdate={installingUpdate} allowDiscard={allowDiscard}
             onDirtyChange={onDirtyChange} hasUnsaved={hasUnsaved} copyTaskStore={copyTaskStore} onOpenOwnProduct={onOpenOwnProduct} />
-        : <div className="published-empty"><p>该店铺尚无已验证的站点，请检查站点关联。</p><Button size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button></div>}
+        : <div className="published-empty"><p>{verifiedMarkets.length ? "该店铺没有显示的站点，可在店铺管理中重新打开。" : "该店铺尚无已验证的站点，请检查站点关联。"}</p><Button size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button></div>}
     </>}
   </div>;
 }

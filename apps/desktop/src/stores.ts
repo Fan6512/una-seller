@@ -210,7 +210,7 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PA
         lifetime.aborted || signal?.aborted ? "aborted" :
         duringPreflight ? "token_preflight" : "network");
       assertActive();
-      if (listing && error instanceof TypeError) throw unreadable();
+      if ((listing || (method === "PATCH" && !duringPreflight)) && error instanceof TypeError) throw unreadable();
       if (error instanceof TypeError) throw new Error("无法连接店铺服务，请检查网络后重试");
       throw error;
     }
@@ -324,13 +324,26 @@ export function listStores(fresh = false): Promise<StoreConnection[]> {
 
 export async function updateStoreDisplayName(id: string, displayName: string): Promise<string> {
   const lifetime = authLifetime();
+  const deadline = AbortSignal.timeout(10_000);
   const result = await storeRequest<{ display_name: string }>(
     "/api/v1/stores/" + encodeURIComponent(id) + "/display-name",
     "PATCH",
-    AbortSignal.any([lifetime, AbortSignal.timeout(10_000)]),
+    AbortSignal.any([lifetime, deadline]),
     false,
     JSON.stringify({ display_name: displayName }),
-  );
+    (_code, status) => {
+      if (status === 405 || status === 501) return "当前店铺服务暂不支持自定义名称";
+      if (status === 404) return "未找到此店铺或无权修改，请刷新店铺列表核实";
+      if (status === 400) return "自定义名称不符合要求，请检查是否超过 32 个字符";
+      return "未能保存店铺名称（HTTP " + status + "），请刷新店铺列表核实";
+    },
+  ).catch((error: unknown) => {
+    lifetime.throwIfAborted();
+    if (deadline.aborted || error instanceof SyntaxError) {
+      throw new Error("店铺名称保存结果未能确认，请刷新店铺列表核实");
+    }
+    throw error;
+  });
   lifetime.throwIfAborted();
   if (typeof result?.display_name !== "string") throw new Error("店铺名称保存结果未能确认，请刷新店铺列表核实");
   const session = storeSession(lifetime);

@@ -1,3 +1,4 @@
+import { StoreSitePreferences } from "./StoreSitePreferences";
 import Icon from "./Icon";
 import { ProductImage } from "./ProductImage";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
@@ -783,7 +784,9 @@ function AuthenticatedWorkspace(props: Omit<ComponentProps<typeof CollectionWork
   const [feedback] = useState(() => createFeedback(renderOperationFeedback));
   useLayoutEffect(() => () => feedback.clear(), [feedback]);
   return <OperationFeedbackContext.Provider value={feedback}>
-    <CollectionWorkspace {...props} feedbackSound={sound} setFeedbackSound={setSound} />
+    <StoreSitePreferences key={props.accountId} accountId={props.accountId}>
+      <CollectionWorkspace {...props} feedbackSound={sound} setFeedbackSound={setSound} />
+    </StoreSitePreferences>
   </OperationFeedbackContext.Provider>;
 }
 
