@@ -5,7 +5,7 @@ import { isStoreSiteVisible, readHiddenStoreSites, withStoreSiteVisibility, type
 
 const path = "/api/v1/account/store-site-visibility";
 const empty: HiddenStoreSites = new Set();
-export type StoreSiteWriteResult = "ok" | "busy" | "not_sent" | "rejected" | "unconfirmed";
+export type StoreSiteWriteResult = "ok" | "busy" | "not_sent" | "session_expired" | "rejected" | "unconfirmed";
 
 const StoreSiteContext = createContext<{
   hidden: HiddenStoreSites; ready: boolean; busy: boolean; loadError: boolean;
@@ -78,7 +78,10 @@ export function StoreSitePreferences({ children }: { children: ReactNode }) {
         return "ok";
       } catch (error) {
         if (!dispatched) return "not_sent";
-        if (error instanceof StoreRequestError && [400, 401, 403, 404, 405].includes(error.status)) return "rejected";
+        if (error instanceof StoreRequestError) {
+          if (error.status === 401 && error.code === "session_expired") return "session_expired";
+          if ([400, 401, 403, 404, 405].includes(error.status)) return "rejected";
+        }
         return "unconfirmed";
       }
     }, busy => busy ? "busy" : "not_sent");

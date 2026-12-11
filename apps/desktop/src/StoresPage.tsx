@@ -303,7 +303,7 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
                           {siteIds.map(siteId => {
                             const shown = isStoreSiteVisible(hidden, item.id, siteId);
                             return <button key={siteId} type="button" className="store-site-chip"
-                              title={shown ? "已显示，点击隐藏" : "已隐藏，点击显示"}
+                              title={(shown ? "已显示，点击隐藏" : "已隐藏，点击显示") + "（同时作用于自发货和海外仓筛选）"}
                               aria-pressed={shown} disabled={siteBusy || siteError?.result === "unconfirmed"} onClick={() => void toggleSite(item.id, siteId, !shown)}>
                               <span aria-hidden="true">{shown ? "✓" : "–"}</span> {sourceSiteLabel(siteId)}
                             </button>;
@@ -313,8 +313,9 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
                     <p className="store-row-feedback store-error" role="alert">{
                       siteError.result === "busy" ? "另一项站点操作正在进行，本次未发送。"
                         : siteError.result === "not_sent" ? "本次未发送，请稍后重试。"
-                          : siteError.result === "rejected" ? "云端未接受这次修改，请检查店铺状态后重试。"
-                            : "未能确认云端保存，请先重新读取。"
+                          : siteError.result === "session_expired" ? "登录已过期，本次未保存，请重新登录。"
+                            : siteError.result === "rejected" ? "云端未接受这次修改，请检查店铺状态后重试。"
+                              : "未能确认云端保存，请先重新读取。"
                     }</p>
                     {siteError.result === "unconfirmed" && <button type="button" className="refresh-button" disabled={siteBusy}
                       onClick={async () => {

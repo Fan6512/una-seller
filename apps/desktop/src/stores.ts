@@ -235,6 +235,9 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PA
     if (response.status === 401) {
       diagnostic?.("failed", response);
       rejectSession();
+      if (method === "PUT" && path === "/api/v1/account/store-site-visibility") {
+        throw new StoreRequestError("登录已过期，请重新登录", 401, "session_expired");
+      }
       throw new Error("登录已过期，请重新登录");
     }
   }

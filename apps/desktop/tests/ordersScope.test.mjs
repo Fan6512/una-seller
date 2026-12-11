@@ -97,6 +97,7 @@ let cloudHiddenSites = [];
 let cloudSiteUnavailable = false;
 const cloudSiteWrites = [];
 let holdSiteWrite = false;
+let denySiteWrite = false;
 let pendingSiteFailure;
 window.fetch = (path, options) => {
   const { pathname, searchParams } = new URL(path, location.href);
@@ -107,6 +108,7 @@ window.fetch = (path, options) => {
   if (pathname === "/api/v1/account/store-site-visibility" && options?.method === "PUT") {
     const body = JSON.parse(options.body);
     cloudSiteWrites.push(body);
+    if (denySiteWrite) return Promise.resolve(Response.json({}, { status: 401 }));
     if (holdSiteWrite) return new Promise((_, reject) => { pendingSiteFailure = reject; });
     return Promise.resolve(Response.json({ visible: body.visible }));
   }
@@ -1142,6 +1144,16 @@ try {
   flushSync(() => siteButton(secondStoreRow).click());
   await waitFor(() => cloudSiteWrites.length === 2 && !siteButton(secondStoreRow).disabled, "the other store could not save");
   assert(firstStoreRow.textContent.includes("未能确认云端保存"), "saving the other store cleared the first store's warning");
+  const previousSiteState = siteButton(secondStoreRow).getAttribute("aria-pressed");
+  denySiteWrite = true;
+  flushSync(() => siteButton(secondStoreRow).click());
+  await waitFor(() => secondStoreRow.textContent.includes("登录已过期，本次未保存") && !siteButton(secondStoreRow).disabled,
+    "two definitive 401 responses were treated as an unknown save");
+  assert(cloudSiteWrites.length === 4 && window.fixtureSessionRejections === 1 &&
+    siteButton(secondStoreRow).getAttribute("aria-pressed") === previousSiteState &&
+    siteButton(firstStoreRow).disabled && firstStoreRow.textContent.includes("未能确认云端保存"),
+    "expired session changed preferences, retried too many times, or cleared an independent uncertain write");
+  denySiteWrite = false;
   renderShell("published", true);
   // Empty states must provide a direct action without restoring the global shortcut.
   for (const item of stores) item.status="disconnected";
@@ -1304,7 +1316,7 @@ test("scope changes discard delayed order results and a purchase conflict requir
           const signal = new AbortController().signal;
           export const authLifetime = () => signal;
           export const getAccessToken = async () => "fixture";
-          export const rejectSession = () => {};
+          export const rejectSession = () => { window.fixtureSessionRejections = (window.fixtureSessionRejections ?? 0) + 1; };
         `;
       },
       configureServer(server) {
