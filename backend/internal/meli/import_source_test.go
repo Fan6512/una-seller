@@ -78,7 +78,7 @@ func TestImportSourceLegacyCrossSiteIdentity(t *testing.T) {
 	}
 }
 
-func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
+func TestWB06D35CImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 	fixtures := map[string]string{
 		"/marketplace/items/MLM11?include_attributes=all":                      `{"id":"MLM11","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT1","user_product_id":"MLMU11"}`,
 		"/marketplace/items/MLB12?include_attributes=all":                      `{"id":"MLB12","site_id":"MLB","seller_id":202,"user_logistic_type":"remote","cbt_item_id":"CBT1","user_product_id":"MLBU12"}`,
@@ -97,13 +97,13 @@ func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 		"/marketplace/items/CBT1/description?logistic_type=remote&site_id=MLB": `{"plain_text":"Portuguese"}`,
 		"/marketplace/items/CBT2/description?logistic_type=remote&site_id=MLM": `{"plain_text":"Blue"}`,
 	}
-	get := importFixtureGetter(t, fixtures)
+	candidateGet := importFixtureGetter(t, fixtures)
 	mappingCalls := map[string]int{}
 	countingGet := func(path string, target any) error {
 		if strings.HasSuffix(path, "/mapping") {
 			mappingCalls[path]++
 		}
-		return get(path, target)
+		return candidateGet(path, target)
 	}
 	const proofOwner = "11111111-1111-4111-8111-111111111111"
 	candidate, candidateErr := readImportIdentityCandidateWithFamilyProof(
@@ -116,6 +116,7 @@ func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 		mappingCalls["/marketplace/user-products/U2/mapping"] != 1 {
 		t.Fatalf("selected mapping preload/sibling mapping reads=%v", mappingCalls)
 	}
+	get := importFixtureGetter(t, fixtures)
 	read := func(scope ListingScope, child, id string) (ImportSource, error) {
 		return readImportSource("owner", "100", importTestMarkets(), scope, child, id, get)
 	}
