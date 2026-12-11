@@ -114,6 +114,13 @@ curl -i https://mkd.186512.xyz/api/v1/collections
 - 不影响既有 RSS 站点，Cloudflare 不缓存含认证的响应。
 - macOS 与浏览器插件独立后续验收，不能冒充已通过。
 
+### 站点显示偏好发布门禁（#228）
+
+- 核对实际部署的 Go 版本、服务连接的数据库及运行角色，确认 0044 已具备所需权限且账号隔离通过；不能用数据库管理角色的结果代替。
+- 仓库的 Nginx 模板与线上生效规则可能不同。只读核对实际 vhost、边缘代理和 Go 日志，确认 `/api/v1/account/store-site-visibility` 可转发到 Go、保留 Authorization，且不缓存账户响应。仅记录脱敏差异；补齐模板须独立评审，不直接覆盖现役 vhost。
+- 用桌面应用真实 Origin 做 OPTIONS，预期 204、允许该 Origin、PUT 和必要请求头（Authorization、Content-Type）；匿名 GET 为 401，测试账号 Bearer GET 为 200。还须在使用同套网关配置的隔离环境以合成店铺实际 PUT、GET 读回、恢复原值并再次读回。预检和 GET 都通过不代表 PUT 可用；不要在生产为验证而修改用户偏好。
+- 此门禁不覆盖店铺改名。该功能另验 PATCH、后端版本、0042 及隔离写入读回。缺证据则暂停发布，不把 CI 成功当作生产验收。
+
 **限制：桌面应用依然直接访问 Supabase Auth。** 即使 Go API 已云端化，当前 Windows 网络若无法访问 Supabase Auth，登录/续签仍可能需要本机代理；本期不另做登录代理。
 
 ## 5.1 Auth 校验快路径（PR #81，待审核部署）

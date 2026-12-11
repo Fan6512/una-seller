@@ -6,6 +6,7 @@ import { WorkbenchSaveBar, handleWorkbenchSaveKey } from "./WorkbenchSaveBar";
 import { initialListingFields, listingTextCount, validateListingFields, type ListingFields, type ListingSource } from "./listingFields";
 import { getWorkingDraft, isDraftConflict, isDraftConverted, isDraftRejected, isVariantUpgradeRequired, saveWorkingDraft, type WorkingDraftInput } from "./collections";
 import type { WorkbenchLeaveRequest, WorkbenchSaveRegistration, WorkbenchSaveAction } from "./workbenchGuard";
+import { saveFailureMessage, WORKBENCH_SAVE_TIMEOUT_MS } from "./workbenchRules";
 
 type DraftFields = Pick<WorkingDraftInput, "title" | "description" | "notes"> & {listing_fields: ListingFields};
 type LoadState = "loading" | "ready" | "error";
@@ -101,7 +102,7 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
     try {
       const { draft } = await saveWorkingDraft(collectionId, {
         ...current, expected_revision: revision,
-      }, controller.signal);
+      }, AbortSignal.any([controller.signal, AbortSignal.timeout(WORKBENCH_SAVE_TIMEOUT_MS)]));
       if (controller.signal.aborted) return false;
       const next = { title: draft.title, description: draft.description, notes: draft.notes,
         listing_fields: initialListingFields(draft.listing_fields,sourceProduct,draft.title) };
@@ -123,7 +124,7 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
             ? "旧版变体编辑无法安全保存，请先复制未保存的修改，再升级支持新版变体字段的客户端。本次未写入。"
           : isDraftRejected(e)
             ? "服务器拒绝保存（请求格式或长度不符合要求），内容没有写入。请修改后重新保存。"
-            : (e instanceof Error ? e.message : "保存失败") + "。保存状态未确认，请重新加载后再试。");
+            : saveFailureMessage(e) ?? ((e instanceof Error ? e.message : "保存失败") + "。保存状态未确认，请重新加载后再试。"));
       }
       return false;
     } finally {

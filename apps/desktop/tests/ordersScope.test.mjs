@@ -14,6 +14,8 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import OrdersPage, { dispatchDeadlineLabel, safeOrderStatus } from "/src/OrdersPage.tsx";
 import PublishedListingsPage from "/src/PublishedListingsPage.tsx";
+import { StoreSitePreferences, useStoreSitePreferences } from "/src/StoreSitePreferences.tsx";
+import StoresPage from "/src/StoresPage.tsx";
 import DesktopToolbar, { revealToolbarFocus } from "/src/DesktopToolbar.tsx";
 import "/src/styles.css";
 import "/src/desktopShell.css";
@@ -90,8 +92,26 @@ for (const [status, substatus, label] of [
   ["shipped", "out_for_delivery", "派送中"], ["delivered", "", "已签收"],
   ["cancelled", "", "物流已取消"], ["unknown_new", "", "未知状态"],
 ]) assert(shipmentStatusLabel({ status, substatus }) === label, "wrong official shipment label: " + status);
+let cloudSiteReads = 0;
+let cloudHiddenSites = [];
+let cloudSiteUnavailable = false;
+const cloudSiteWrites = [];
+let holdSiteWrite = false;
+let denySiteWrite = false;
+let pendingSiteFailure;
 window.fetch = (path, options) => {
   const { pathname, searchParams } = new URL(path, location.href);
+  if (pathname === "/api/v1/account/store-site-visibility" && options?.method === "GET") {
+    cloudSiteReads++;
+    return Promise.resolve(cloudSiteUnavailable ? Response.json({}, { status: 503 }) : Response.json({ items: cloudHiddenSites }));
+  }
+  if (pathname === "/api/v1/account/store-site-visibility" && options?.method === "PUT") {
+    const body = JSON.parse(options.body);
+    cloudSiteWrites.push(body);
+    if (denySiteWrite) return Promise.resolve(Response.json({}, { status: 401 }));
+    if (holdSiteWrite) return new Promise((_, reject) => { pendingSiteFailure = reject; });
+    return Promise.resolve(Response.json({ visible: body.visible }));
+  }
   if (pathname === "/api/v1/stores") return Promise.resolve(Response.json({ items: stores }));
   if (pathname.endsWith("/display-name") && options.method === "PATCH") {
     const item=stores.find(s=>pathname==="/api/v1/stores/"+s.id+"/display-name");
@@ -312,14 +332,22 @@ try {
           React.createElement("div", {className: "main-content", onFocusCapture: revealToolbarFocus},
             React.createElement("div", {hidden: !visible}, page === "orders"
               ? React.createElement(OrdersPage, {visible, onOpenStoreSettings:openStoreSettings, installingUpdate: false, beginSync() { active++; return () => active--; }})
-              : React.createElement(PublishedListingsPage, {visible, onOpenStoreSettings:openStoreSettings, installingUpdate: false, beginSync() { return () => {}; }})),
+              : page === "stores" ? React.createElement(StoresPage)
+                : React.createElement(PublishedListingsPage, {visible, onOpenStoreSettings:openStoreSettings, installingUpdate: false, beginSync() { return () => {}; }})),
             React.createElement("div", {id: "toolbar-scroll-fixture", style: {paddingTop: 200}},
               React.createElement("button", {id: "toolbar-focus-target"}, "Focus target"),
               React.createElement("div", {style: {height: 900}}))))));
   }
+  let siteSession = 0;
+  let sitePrefs;
+  function SiteProbe() {
+    sitePrefs = useStoreSitePreferences();
+    return null;
+  }
   const renderShell = (page, visible, task = false) => flushSync(() => {
     taskStore.publish(task?[backgroundSample]:[]);
-    root.render(React.createElement(OperationFeedbackContext.Provider, {value: feedback}, React.createElement(Shell, {page, visible})));
+    root.render(React.createElement(OperationFeedbackContext.Provider, {value: feedback},
+      React.createElement(StoreSitePreferences, {key: siteSession}, React.createElement(SiteProbe), React.createElement(Shell, {page, visible}))));
   });
   document.documentElement.classList.add("una-desktop-toolbar-document");
   renderShell("orders", true);
@@ -1068,7 +1096,65 @@ try {
   assert(document.querySelector('select[aria-label="刊登店铺"]').value === initialStore &&
     document.querySelector("textarea.published-edit-textarea") === editor && editor.value === "Unsaved listing title",
     "listing scope or draft lost after settings");
+  // A server snapshot changed by device B must not touch device A's dirty
+  // listing on window focus. Only a newly started workspace imports it.
+  assert(cloudSiteReads === 1, "site preference should load once after sign-in");
+  cloudHiddenSites = [{ store_id: initialStore, site_id: initialSite.split(":")[0] }];
+  window.dispatchEvent(new Event("focus"));
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert(cloudSiteReads === 1 && document.querySelector("textarea.published-edit-textarea") === editor &&
+    editor.value === "Unsaved listing title", "cloud update on focus discarded the active draft");
   window.confirm = oldConfirm;
+  siteSession++;
+  cloudSiteUnavailable = true;
+  renderShell("published", true);
+  await waitFor(() => [...document.querySelectorAll('[role="status"]')].some(el => el.textContent.includes("云端站点设置暂不可用")), "missing explicit cloud fallback");
+  const siteRetry = [...document.querySelectorAll("button")].find(btn => btn.textContent === "重试" && btn.closest(".store-note"));
+  assert(siteRetry && cloudSiteReads === 2, "new session did not attempt its own cloud read");
+  cloudSiteUnavailable = false;
+  flushSync(() => siteRetry.click());
+  await waitFor(() => {
+    const control = document.querySelector('select[aria-label="刊登站点和物流模式"]');
+    return control?.options.length > 0 && ![...control.options].some(option => option.value === initialSite);
+  }, "restart and explicit retry did not apply the cloud snapshot");
+  assert(cloudSiteReads === 3, "startup retry must read the snapshot once");
+  // All hidden must explain the empty choice without removing history.
+  cloudHiddenSites = [...new Set(markets.map(m => m.site_id))].map(site_id => ({ store_id: initialStore, site_id }));
+  siteSession++;
+  renderShell("orders", true);
+  await waitFor(() => document.querySelector(".orders-page")?.textContent.includes("仍可查看全部站点的历史订单。"), "all-hidden order scope lacked recovery");
+  const hiddenSiteSelect = document.querySelector('select[aria-label="站点和物流模式"]');
+  assert(hiddenSiteSelect?.options.length === 1 && hiddenSiteSelect.value === "all" && storeSettingsButton(),
+    "all-hidden preference removed the history scope or settings recovery");
+  renderShell("stores", true);
+  await waitFor(() => document.querySelectorAll(".store-card").length === 2, "store rows missing");
+  const [firstStoreRow, secondStoreRow] = document.querySelectorAll(".store-card");
+  flushSync(() => { firstStoreRow.open = true; secondStoreRow.open = true; });
+  const siteButton = row => row.querySelector(".store-site-chip");
+  holdSiteWrite = true;
+  flushSync(() => siteButton(firstStoreRow).click());
+  await waitFor(() => pendingSiteFailure, "first store write did not dispatch");
+  const responseWhenBusy = await sitePrefs.setVisible("two", "MLM", false);
+  assert(responseWhenBusy === "busy" && cloudSiteWrites.length === 1, "busy write was sent or reported as unknown");
+  holdSiteWrite = false;
+  pendingSiteFailure(new TypeError("synthetic transport failure"));
+  await waitFor(() => firstStoreRow.textContent.includes("未能确认云端保存") && !siteButton(secondStoreRow).disabled,
+    "uncertain write did not isolate its recovery to the failed store");
+  assert(siteButton(firstStoreRow).disabled, "uncertain store allowed another write before readback");
+  flushSync(() => siteButton(secondStoreRow).click());
+  await waitFor(() => cloudSiteWrites.length === 2 && !siteButton(secondStoreRow).disabled, "the other store could not save");
+  assert(firstStoreRow.textContent.includes("未能确认云端保存"), "saving the other store cleared the first store's warning");
+  const previousSiteState = siteButton(secondStoreRow).getAttribute("aria-pressed");
+  denySiteWrite = true;
+  flushSync(() => siteButton(secondStoreRow).click());
+  await waitFor(() => secondStoreRow.textContent.includes("登录已过期，本次未保存") && !siteButton(secondStoreRow).disabled,
+    "two definitive 401 responses were treated as an unknown save");
+  assert(cloudSiteWrites.length === 4 && window.fixtureSessionRejections === 1 &&
+    siteButton(secondStoreRow).getAttribute("aria-pressed") === previousSiteState &&
+    siteButton(firstStoreRow).disabled && firstStoreRow.textContent.includes("未能确认云端保存"),
+    "expired session changed preferences, retried too many times, or cleared an independent uncertain write");
+  denySiteWrite = false;
+  renderShell("published", true);
   // Empty states must provide a direct action without restoring the global shortcut.
   for (const item of stores) item.status="disconnected";
   await listStores(true);
@@ -1230,7 +1316,7 @@ test("scope changes discard delayed order results and a purchase conflict requir
           const signal = new AbortController().signal;
           export const authLifetime = () => signal;
           export const getAccessToken = async () => "fixture";
-          export const rejectSession = () => {};
+          export const rejectSession = () => { window.fixtureSessionRejections = (window.fixtureSessionRejections ?? 0) + 1; };
         `;
       },
       configureServer(server) {

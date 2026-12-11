@@ -1,3 +1,5 @@
+import { isStoreSiteVisible } from "./storeSiteVisibility";
+import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSitePreferences";
 import { useEffect, useState } from "react";
 import { cachedStores, storeRequest, watchStoreList, type StoreConnection } from "./stores";
 import { storeDisplayName } from "./storeDisplayName";
@@ -66,6 +68,7 @@ function BeijingClock({ onDay }: { onDay: (day: string) => void }) {
 }
 
 export default function OperationsPage({ onNavigate }: { onNavigate: (target: Target) => void }) {
+  const { hidden } = useStoreSitePreferences();
   const [summary, setSummary] = useState<Summary | null>(null);
   const [day, setDay] = useState(() => beijingDay(new Date()));
   const [scope, setScope] = useState("");
@@ -74,7 +77,14 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  const scopeKey = scope + "/" + site;
+  const stores = summary?.stores ?? [];
+  const selected = stores.filter(s => !scope || s.store_id === scope);
+  const sites = [...new Set(selected.flatMap(s => (s.sites ?? []).filter(id => isStoreSiteVisible(hidden, s.store_id, id))))].sort();
+  const activeSite = !summary || sites.includes(site) ? site : "";
+  const scopeKey = scope + "/" + activeSite;
+  useEffect(() => {
+    if (site && !activeSite) setSite("");
+  }, [site, activeSite]);
   const [storeNames, setStoreNames] = useState<Record<string, string>>(() =>
     Object.fromEntries((cachedStores() ?? []).map(store => [store.id, storeDisplayName(store)])));
   useEffect(() => {
@@ -99,7 +109,7 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
       const timeout = setTimeout(() => request.abort(), 10000);
       setLoading(true);
       try {
-        const query = new URLSearchParams({ store_id: scope, site });
+        const query = new URLSearchParams({ store_id: scope, site: activeSite });
         const next = await storeRequest<Summary>("/api/v1/stores/operations-summary?" + query.toString(), "GET", request.signal);
         if (!Array.isArray(next.activity) || !Array.isArray(next.todos)) throw new Error("operations API not upgraded");
         if (!stopped && !request.signal.aborted) {
@@ -129,11 +139,8 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
       controller?.abort();
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [refresh, scope, site, scopeKey]);
+  }, [refresh, scope, activeSite, scopeKey]);
 
-  const stores = summary?.stores ?? [];
-  const selected = stores.filter(s => !scope || s.store_id === scope);
-  const sites = [...new Set(selected.flatMap(s => s.sites ?? []))].sort();
   const currentRows = loadedScope === scopeKey ? summary : null;
   const sales = currentRows?.sales;
   const list = (rows: WorkRow[], todos: boolean) => {
@@ -164,11 +171,12 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
       <div><h1>运营中心</h1><p>经营概览与待处理事项</p></div>
       <button type="button" className="refresh-button" disabled={loading} onClick={() => setRefresh(n => n + 1)}>{loading ? "刷新中…" : "刷新"}</button>
     </div>
+    <StoreSitePreferenceStatus />
     <div className="operations-filter-row">
       <div className="operations-filters">
         <DesktopToolbarScope>
         <label><span>店铺</span> <Select size="compact" aria-label="运营店铺" value={scope} onChange={e => { setScope(e.target.value); setSite(""); }}><option value="">全部店铺</option>{stores.map(s => <option key={s.store_id} value={s.store_id}>{displayStoreName(s.store_id, s.nickname)}</option>)}</Select></label>
-        <label><span>站点</span> <Select size="compact" aria-label="运营站点" value={site} onChange={e => setSite(e.target.value)}><option value="">全部站点</option>{sites.map(s => <option key={s} value={s}>{SITE_NAMES[s] ?? s}</option>)}</Select></label>
+        <label><span>站点</span> <Select size="compact" aria-label="运营站点" value={activeSite} onChange={e => setSite(e.target.value)}><option value="">全部站点</option>{sites.map(s => <option key={s} value={s}>{SITE_NAMES[s] ?? s}</option>)}</Select></label>
         </DesktopToolbarScope>
       </div>
     </div>

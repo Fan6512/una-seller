@@ -238,7 +238,7 @@ jobs:
         run: node --experimental-strip-types --test tests/operationFeedback.test.mjs
 
       - name: Verify store display name precedence
-        run: node --experimental-strip-types --test tests/storeDisplayName.test.mjs
+        run: node --experimental-strip-types --test tests/storeDisplayName.test.mjs tests/storeSiteVisibility.test.mjs
 
       - name: Verify marketplace scope labels
         run: node --experimental-strip-types --test tests/marketplaceLabels.test.mjs
