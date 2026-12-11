@@ -2,12 +2,12 @@
 
 > 状态：只读取证完成；本报告不代表已实施边界重构、生产迁移或运行时安全改造。  
 > 审计日期：2026-12-11（UTC）  
-> 代码基线：`main` / `0b822da10e3eaf6dd4aabf7096d4a222a3496929`（#224 Squash Merge 后）  
+> 代码基线：`main` / `d89171616c13c487dd676fbd82c81457e4e92600`（#225 D3.5A 合并后；本轮已同步）  
 > 生产数据库：Supabase project ref `rwktwfxzfkzglxwaulcm`，PostgreSQL 17.11。报告不包含账号 ID、店铺 ID、订单明细或密钥。
 
 ## 1. 结论摘要
 
-**当前架构可以继续保持单 Go 后端、单 PostgreSQL、集成式 ERP Core；不需要为了模块化全面拆包。** Go 包导入图没有观察到循环依赖，认证入口和主要数据路径存在 owner/store 范围检查，生产库 21 项抽样关联一致性检查均为 0 错配。
+**当前架构可以继续保持单 Go 后端、单 PostgreSQL、集成式 ERP Core；不需要为了模块化全面拆包。** Go 包导入图没有观察到循环依赖，认证入口和主要数据路径存在 owner/store 范围检查。生产关联数据已在 2026-12-11 重新执行一套可复现的 21 项只读检查，21 项 mismatch 均为 0；原始临时 SQL 未留存，故本报告不把新检查冒充成对旧查询的逐字节重放，详见[生产证据附录](ARCH-OPT-01-PRODUCTION-EVIDENCE-20261211.md)。
 
 但目前“逻辑模块边界”尚未完全落实为数据写入边界。最明确的缺口集中在商品复制与图片资产：
 
@@ -39,7 +39,7 @@
 ### 2.1 代码与迁移
 
 - 检查 main 的架构规范、Foundation、后端设计、迁移注册与业务代码。
-- 检查 `backend/internal` 的 9 个 Go 包，共 270 个 Go 源码/测试文件；其中 `meli` 包 117 个文件（60 个非测试文件）。
+- 按最新 main `d8917161` 重新统计：`backend/internal` 有 9 个一级目录、10 个 Go package、271 个 Go 源码/测试文件；其中 `meli` 118 个文件（60 个非测试文件）。`collectors` 下的 `fx` 与 `billing` 是两个独立 package。
 - 检查当前 main 的 42 个 SQL 迁移文件（编号至 0043；0037 为保留缺号）。
 - 对 `app.*` SQL 引用、Go 内部包导入和关键写入事务做静态核对。
 - 检查前端的职责边界：桌面端通过后端 HTTP API 访问业务数据，不持有 PostgreSQL 连接。
@@ -48,12 +48,14 @@
 
 只读查询：
 - `pg_catalog`、`information_schema`、`pg_roles`、`pg_policies`、`pg_stat_user_tables`、`pg_stat_statements`。
-- Supabase 项目表清单、项目 Advisor 安全告警。
-- owner/store、owner/product、seller/site/logistic 关联一致性抽样。
+- Supabase 项目元数据与 Issues/Advisor 检查。
+- owner/store、owner/product、source-product、seller/site/logistic 关联检查。
+
+本轮用于固化的 SQL 均在显式 `BEGIN READ ONLY` / `COMMIT` 事务内执行；原始 SQL、脱敏聚合结果和查询时间见[生产证据附录](ARCH-OPT-01-PRODUCTION-EVIDENCE-20261211.md)。
 
 **本次没有执行 INSERT、UPDATE、DELETE、DDL、迁移、重启、配置修改或生产发布。**
 
-限制：当前 SQL 检查会话显示为 `postgres`；`pg_stat_activity` 未出现可明确归属为 UNA Seller Go API 的 application_name，因此没有把管理查询会话冒充为线上 Go 进程会话。后端运行时实际连接角色及其连接字符串仍需在受控只读运维检查中确认。
+限制：SQL 证据来自 Supabase 项目管理只读连接，数据库角色为 `postgres`；`pg_stat_activity` 未出现可明确归属为 UNA Seller Go API 的 `application_name`，因此没有把管理会话冒充成线上 Go 进程会话。线上 Go API 实际连接角色仍需在受控只读运维检查中确认。
 
 ## 3. 数据库访问权限与租户隔离
 
@@ -90,16 +92,19 @@
 
 ### 3.2 owner/store 一致性检查
 
-对生产现有数据做了 21 项只读关联检查，覆盖：
-- owner 与 store 归属；
-- owner 与 own product / source product 归属；
-- owner 与工作稿/商品组成员归属；
-- 订单、刊登任务、索赔通知与 store marketplaces 的 seller/site/logistic 范围；
-- CBT publication 的 owner、store、product 对应关系。
+原始审计所称的 21 项检查 SQL 未保存在 PR、仓库或已检索到的历史取证文件中，因此无法逐字节重放原始查询。本轮没有沿用旧结论充当新证据，而是根据当前生产 Schema 重建并执行了一个**明确编号、SQL 完整留存的 21 项检查集**，查询在显式只读事务中完成。
 
-**21 项检查的 mismatch 计数全部为 0。**
+覆盖范围：
+- 12 项 owner ↔ store 归属；
+- 1 项 CBT publication own-product ↔ owner（同时覆盖 inputs / attempts 两表）；
+- 3 项 source-product ↔ owner；
+- 1 项 product-group ↔ owner；
+- 1 项 working-draft ↔ owner；
+- 3 项订单/刊登/通知的 store + site + logistic/seller marketplace 作用域。
 
-这说明当前抽样到的生产数据没有发现跨账号关联错配；它不能证明所有历史路径、所有 SQL 分支或未来写入永远正确。
+**本次快照：21/21 项 mismatch = 0；按检查项累加 `rows_checked=21,184`；其中 9 项关联表当时为 0 行。** `rows_checked` 是每项关系的检查行数之和，不是去重后的全库唯一记录数；同一底层行可在 owner/store 检查和 marketplace 检查中重复计入。空表检查只证明当前无记录可错配，不代表该关系已有非空样本覆盖。
+
+这说明本次明确覆盖的生产关系中未发现错配；仍不能证明所有历史路径、所有 SQL 分支或未来写入永远正确。完整 SQL、逐项行数和结果见[生产证据附录 §4](ARCH-OPT-01-PRODUCTION-EVIDENCE-20261211.md#4-可复现的-21-项-ownerstore-与-marketplace-检查)。
 
 ### 3.3 数据库级组合约束的不足
 
@@ -111,6 +116,8 @@
 - `product_group_members.source_product_id + owner_user_id`。
 
 当前应用层有显式 owner/store 检查，且本次数据检查无错配；但数据库约束本身不能在所有这些关系上阻止“owner A + owner B 的 parent ID”被写入。
+
+**store 父表的组合键前置条件：** 生产 `meli_store_connections` 目前只有 `PRIMARY KEY(id)`、`UNIQUE(seller_id)` 和 `owner_user_id → users(id)` 独立 FK；没有 `UNIQUE(id, owner_user_id)`。因此未来若要给子表增加 `(store_id, owner_user_id) → meli_store_connections(id, owner_user_id)` 组合 FK，必须先在父表增加并验证匹配的组合唯一键。#220/0042 仅增加 `display_name`；当前 0043 的组合约束围绕 batch/group/task owner 关系，不引入该 store 组合 FK，故这是后续 A03 的前置设计，不是现有迁移冲突。生产约束快照见证据附录 §8。
 
 **建议：** 后续仅对真实 owner-parent 关系补齐可验证的组合唯一键/组合 FK，采用现有数据先检查、必要时 NOT VALID 再验证的受控迁移方式。不要一次性给所有表加重复约束，也不要把本次审计变成生产 Schema 改造。
 
@@ -130,7 +137,7 @@
 
 | 表 | 逻辑所有者 / 唯一写入责任 | 授权范围 / 主要读取方 | 说明 |
 |---|---|---|---|
-| `users` | Core 身份映射；认证后按需建立 | 主键为经验证的 Auth user ID | 不是授权角色表 |
+| `users` | Core 身份映射；认证后按需建立 | 主键为经验证的 Auth user ID | 四处幂等 bootstrap `INSERT ... ON CONFLICT DO NOTHING`：`collections/store.go`、`httpapi/account_services.go`、`httpapi/product_pricing.go`、`meli/oauth.go`；不是四套身份系统或角色写入入口 |
 | `source_products` | Core 采集箱；collections | `owner_user_id`；产品工作台、商品组、入库转换 | 来源商品快照 |
 | `source_product_variants` | Core 采集箱；collections | 通过 source product 继承 owner | 子表无独立 owner |
 | `source_product_images` | Core 采集箱；collections | 通过 source product 继承 owner | 子表无独立 owner |
@@ -168,7 +175,7 @@
 | `meli_order_resets` | Core 订单同步重置审计；meli | store + 订单范围 | owner 经 store 验证 |
 | `meli_order_purchases` | 当前 Core 人工采购成本事实；meli | 完整订单复合键 | 未来供应商/采购单/WMS/货代归采购物流；现有手工金额与成本不可被覆盖 |
 | `meli_order_dispatch_sla` | Core 官方发货 SLA 证据；meli | 完整订单复合键 | 不能被外部物流事件替代 |
-| `daily_usd_cny_rates` | Core 财务参考数据；财务同步 | accounting day，全局共享 | 非用户私有数据 |
+| `daily_usd_cny_rates` | Core 财务参考数据；实际写入入口为 `meli/daily_fx.go:saveDailyFX` | accounting day，全局共享 | 非用户私有数据；`INSERT ... ON CONFLICT (accounting_day) DO NOTHING` |
 
 ### 4.4 售后读模型与通知基础设施（9 张）
 
@@ -215,7 +222,10 @@ cmd/api (composition root)
 meli
   ├─ collections
   ├─ notifications
-  └─ publication
+  ├─ publication
+  ├─ cbtcategory
+  ├─ collectors/fx
+  └─ collectors/billing
 
 collections
   └─ publication
@@ -226,7 +236,7 @@ media / notifications / aicore / publication
 
 - 没有观察到 Go package import cycle。
 - `cmd/api/main.go` 是装配根，创建一个 DB pool，并将其交给 meli、notifications、media 等组件。
-- `meli` 目前有 60 个非测试 Go 文件，覆盖店铺、刊登、订单、财务、售后通知和商品复制；这是一个较大的平台集成/业务包，不等于已经实现了 V2 的独立扩展边界。
+- `meli` 目前有 118 个 Go 文件，其中 60 个非测试文件；除原有 `collections` / `notifications` / `publication` 依赖外，生产代码还直接导入 `cbtcategory`（`category_attributes.go`）、`collectors/fx`（`daily_fx.go`）和 `collectors/billing`（`order_billing_collector.go`）。`collectors` 是一个一级目录、两个 Go package。`meli` 是较大的平台集成/业务包，不等于已经实现 V2 的独立扩展边界。
 - 不建议按目录数量重构。商品复制仍是 P0；等 WB-06 关键闭环稳定后，再按真实替换/所有权需求提取最小边界。
 
 ### 5.2 跨模块 SQL 访问矩阵
@@ -240,14 +250,18 @@ media / notifications / aicore / publication
 | `collections` | `meli_copy_tasks` | 读/写 | 编辑器读取复制状态、写 `copy_reviewed_revision` | **跨模块写入未通过 owner 契约** |
 | `collections` | `media_refs` | 读/写 | 图片墙读取、编辑、重试及 slot 变更 | **直接操作媒体状态/引用表** |
 | `media` | `meli_copy_tasks` | 读 | 仅领取已完成复制任务的图片引用 | 合理只读，但需在矩阵中固定 |
-| `meli` publication | `meli_copy_tasks` | 读 | 刊登前阻止未完成复制状态 | 合理只读门禁 |
+| `meli`（`product_publication.go` 刊登门禁路径） | `meli_copy_tasks` | 读 | 刊登前阻止未完成复制状态 | 合理只读门禁；不是独立 `internal/publication` 包读取 |
 | `httpapi` | `user_service_credentials`, `user_product_pricing_settings` | 读/写 | 账号服务配置、商品定价配置 | owner 谓词存在；持久化位置在 HTTP 包内，属于层次耦合 |
+| `collections` / `httpapi` / `meli` | `app.users` | 写（幂等 bootstrap） | 认证后按需确保经验证的 owner 主键存在 | 四个实际入口：`collections/store.go`、`httpapi/account_services.go`、`httpapi/product_pricing.go`、`meli/oauth.go`；均 `ON CONFLICT DO NOTHING`，应视为 Core 身份 bootstrap，不是角色授权写入 |
+| `meli`（`daily_fx.go`） | `daily_usd_cny_rates` | 写 | 保存按 accounting day 锁定的 USD/CNY 参考汇率 | 全局财务参考数据，无 owner；按 `accounting_day` 冲突忽略 |
 
 关键证据：
 - [复制事务调用标准 OwnProduct 入库并直接插入 media_refs](../../backend/internal/meli/import_copy_tasks.go#L183-L258)
 - [商品图片编辑器直接写 meli_copy_tasks 与 media_refs](../../backend/internal/collections/copy_images.go#L210-L288)
 - [Media Worker 读取 meli_copy_tasks 并更新 media_refs](../../backend/internal/media/copy_worker.go#L56-L110)
-- [刊登门禁读取复制状态](../../backend/internal/meli/product_publication.go#L276-L305)
+- [刊登门禁读取复制状态（实际位于 meli/product_publication.go）](../../backend/internal/meli/product_publication.go#L276-L305)
+- [daily FX 写入全局汇率表](../../backend/internal/meli/daily_fx.go#L70-L83)
+- [四处 app.users 幂等 bootstrap：collections](../../backend/internal/collections/store.go)、[account services](../../backend/internal/httpapi/account_services.go)、[product pricing](../../backend/internal/httpapi/product_pricing.go)、[OAuth](../../backend/internal/meli/oauth.go)
 - [通知 store 映射唯一性检查](../../backend/internal/notifications/postgres.go#L28-L63)
 - [售后通知写入前重新验证店铺 owner 与 marketplace](../../backend/internal/meli/customer_notifications.go#L237-L275)
 
@@ -307,13 +321,22 @@ media / notifications / aicore / publication
 
 ### 7.2 迁移追踪限制
 
-- `backend/migrations.Apply` 在启动路径中执行，按固定顺序执行嵌入式迁移 SQL，并使用 advisory lock。
+- `backend/migrations.Apply` 仅由显式 `api migrate` 子命令执行（`backend/cmd/api/main.go:47-62`）；普通服务启动不会执行迁移。
 - 该 Go runner 没有记录每条业务迁移的独立版本账本。
 - Supabase `list_migrations` 返回的是 Supabase CLI migration ledger，不等同于 Go `migrations.Apply` 中的业务迁移状态。
 
 因此，应以生产 `pg_catalog` 的表、列、约束和索引指纹判断 Schema parity，不以 Supabase CLI migration 列表或某个版本号单独推断。
 
-**发布门禁：** 在生产启用商品复制图片 Worker、批量复制 Worker/API 或依赖 `display_name` 的新后端代码前，必须核对部署二进制、实际 DATABASE_URL 指向的项目、迁移执行回执、完整约束/索引及专项 preflight。当前审计没有执行迁移；不得把本报告当成生产已具备 WB-06D 批量 Schema 的证明。
+**发布门禁：** 在生产启用商品复制图片 Worker、批量复制 Worker/API 或依赖 `display_name` 的新后端代码前，必须核对部署二进制、实际 `DATABASE_URL` 指向的项目、迁移执行回执、完整约束/索引及专项 preflight。服务重启不会自动补迁移；不得把“新二进制已启动”当作 Schema parity。
+
+A01 必须执行以下人工三方绑定（不是现有自动化门禁）：
+1. **制品身份：** 固定候选二进制 SHA256、`go version -m` 中的 VCS revision，并确认 `vcs.modified=false`；记录实际执行 `api migrate` 的二进制 SHA。
+2. **目标数据库身份：** 在生产主机从服务受保护的同一环境读取 `DATABASE_URL`，只在内存中解析 Supabase project ref；禁止输出完整 DSN、用户名密码或 token。无法可靠解析/核对 ref 时 fail closed。通过该 DSN 建立 `BEGIN READ ONLY` 会话，记录 `current_database()`、`current_user`、`version()` 与项目 ref，确认它们指向获批项目。
+3. **迁移回执：** 在停写、备份与维护窗口门禁完成后，使用上述固定二进制和同一受保护环境显式执行 `api migrate`；记录开始/结束时间、退出码、制品 SHA、VCS revision、目标 project ref，以及迁移前后 catalog 表/列/约束/索引指纹。迁移后再以同一目标库执行只读复核。
+4. **禁止泄露：** 回执仅保存 project ref、DB identity、制品哈希、时间、退出码与脱敏 catalog 摘要；不得保存完整 DSN 或凭据。
+5. **证据一致性：** 制品 SHA/VCS、目标 project ref/DB identity、迁移回执三者任一不一致或缺失均为 BLOCKED。该检查由发布负责人按清单执行，不得写成“自动验证”。
+
+当前审计没有执行迁移；不得把本报告当成生产已具备 WB-06D 批量 Schema 的证明。
 
 ## 8. 性能基线（只作观察，不作优化承诺）
 
@@ -322,23 +345,27 @@ media / notifications / aicore / publication
 | 表 | 近似行数 | 总大小 |
 |---|---:|---:|
 | `meli_published_listings` | 18,869 | 约 40.1 MiB |
+| `meli_notification_inbox` | 1,841 | 约 13.0 MiB |
 | `meli_listing_task_items` | 18,611 | 约 4.1 MiB |
-| `meli_notification_inbox` | 1,852 | 约 13.0 MiB |
-| `meli_orders` | 337 | 约 1.3 MiB |
-| `meli_order_dispatch_sla` | 111 | 约 80 KiB |
+| `meli_orders` | 339 | 约 1.3 MiB |
+| `meli_order_dispatch_sla` | 112 | 约 80 KiB |
 | `meli_listing_tasks` | 10 | 约 96 KiB |
+
+以上 `n_live_tup` 为 `pg_stat_user_tables` 估算行数，不是 `COUNT(*)` 精确行数；大小为 `pg_total_relation_size`，包含表、索引与 TOAST。全 39 张表的行估计/死元组/大小见证据附录 §5。
 
 ### 8.2 pg_stat_statements 观察
 
 统计重置时间：2026-11-16 05:56:56 UTC。统计包含后台 Worker、运维 COPY/备份及历史请求；不能直接当作某个用户请求的 p95。
 
 排除 COPY/导出语句后，观察到的高频应用 SQL 平均执行时间大致为：
-- store seller 映射：约 0.43 ms；
-- 订单 upsert：约 0.78 ms；
-- notification admission：约 2.48 ms；
-- listing task status 汇总：约 2.57 ms；
-- order/dispatch 汇总：约 7.33 ms；
-- notification receipt 清理/补偿查询：约 8.15 ms。
+- store seller 映射：约 0.426 ms（queryid `2393794063548838323`）；
+- 订单 upsert：约 0.778 ms（queryid `6078907016020712735`）；
+- notification admission：约 2.470 ms（queryid `-4646313938504551592`）；
+- listing task status 汇总：约 2.565 ms（queryid `8544861452540762037`）；
+- order/dispatch 汇总：约 7.370 ms（queryid `8902363205517336578`）；
+- notification receipt 清理/补偿查询：约 8.104 ms（queryid `-4248858456371297444`）。
+
+这些是当前 `pg_stat_statements` 聚合均值，不是请求 p95；对应 calls、max 和统计重置时间见证据附录 §6。
 
 部分最大执行时间达到约 0.5–1.3 秒，需结合具体调用窗口、锁等待和应用端耗时进一步定位。高频扫描主要出现在小型任务/协调表（例如 notification jobs、listing tasks），在当前行数和均值下不足以证明索引缺失或需要重构。
 
@@ -348,7 +375,7 @@ media / notifications / aicore / publication
 
 ## 9. Supabase Advisor 安全观察
 
-当前 Advisor 返回 6 条 warning（没有在本次查询中返回 critical）：
+当前 Supabase Issues/Advisor 快照返回 **6 条 warning、0 条 critical**；另有三类 informational 结果：RLS enabled/no policy 39 项、unindexed foreign keys 16 项、unused indexes 7 项。安全/性能/健康三类检查均返回 complete。
 
 1. 5 个 product-group trigger function 被标记为 mutable search_path：
    - `bump_product_group_source_content`
@@ -364,15 +391,15 @@ media / notifications / aicore / publication
 - anon/authenticated/service_role 没有 `app` Schema USAGE；
 - 函数默认 EXECUTE 权限存在，但私有 Schema 不可见。
 
-因此 search_path 项是低优先级纵深加固，不是本次发现的可直接利用跨租户入口。可在独立迁移中固定 `search_path = pg_catalog` 并显式收紧 PUBLIC EXECUTE；不得与本审计混合实施。Leaked Password Protection 是独立 Auth 配置事项，也没有在本次更改。
+因此 search_path 项是低优先级纵深加固，不是本次发现的可直接利用跨租户入口。可在独立迁移中固定 `search_path = pg_catalog` 并显式收紧 PUBLIC EXECUTE；不得与本审计混合实施。Leaked Password Protection 是独立 Auth 配置事项，也没有在本次更改。RLS no-policy、未索引 FK 和未使用索引均按 informational 记录；其中 app schema 私有、无 Data API 授权的设计边界仍需保留，不能把 Advisor informational 自动转成无差别 DDL。完整结果见证据附录 §7。
 
 ## 10. 发现与后续优先级
 
 | ID | 发现 | 级别 | 建议处置 |
 |---|---|---|---|
-| A01 | 生产 Schema 比 main 少 7 张表及 `display_name` 列 | P1 发布门禁 | 在相关后端部署前按正式门禁核对/迁移；本次不执行 |
+| A01 | 生产 Schema 比 main 少 7 张表及 `display_name` 列 | P1 发布门禁 | 生产部署前完成制品 SHA/VCS ↔ 目标 project ref/DB identity ↔ 显式 `api migrate` 回执三方人工核验；重启不触发迁移；本次不执行 |
 | A02 | `collections` 与 `meli` 直接跨域写 `media_refs` / `meli_copy_tasks` | P2 | WB-06 图片闭环中按 owner 入口收口，保留事务原子性 |
-| A03 | 旧表 owner 与 parent/store 关系多为分离 FK | P2 | 按真实关系逐表评估组合 FK；先核对现存数据，禁止大范围机械迁移 |
+| A03 | 旧表 owner 与 parent/store 关系多为分离 FK | P2 | 按真实关系逐表评估组合 FK；`meli_store_connections` 父表需先具备 `UNIQUE(id, owner_user_id)`；先核对现存数据，禁止大范围机械迁移 |
 | A04 | DB pool 通过 `collections.Store.DB` 暴露给多个包 | P2 | 保留单 pool；新代码通过数据所有者的窄方法访问，不再扩散裸 SQL |
 | A05 | `httpapi/account_services.go`、`httpapi/product_pricing.go` 直接持久化 | P3 | 后续将保存/读取移动到各自数据所有者服务；不新建空 Repository |
 | A06 | `meli` 包同时承载 Core 与复制/售后/财务逻辑 | P3 结构观察 | 不立即拆包；WB-06 P0 闭环后按真实替换边界渐进处理 |
@@ -398,5 +425,6 @@ media / notifications / aicore / publication
 - 未修改商品复制、售后、采购物流或财务业务逻辑。
 - 未运行 Go/React/Windows 构建；本工作包是只读审计报告，CI 只验证文档范围。
 - 未确认线上 Go API 实际数据库登录角色；需要在服务器上用受控只读方式核实。
+- 未执行生产迁移或业务写入；本次生产证据仅来自显式只读事务及 Supabase 元数据/Issues 读取。
 
-**最终结论：** 数据模型和授权路径整体可继续演进；现阶段最需要修正的不是目录结构，而是复制/媒体之间的跨模块写入责任，以及旧表缺少的 owner-parent 组合约束。生产 Schema parity 是独立发布门禁。保留集成式 Core，不做全仓拆分。
+**最终结论：** 数据模型和授权路径整体可继续演进；现阶段最需要修正的不是目录结构，而是复制/媒体之间的跨模块写入责任，以及旧表缺少的 owner-parent 组合约束。生产 Schema parity 是独立发布门禁，必须依赖显式 `api migrate` 和可追溯的三方回执，不能依赖服务重启。21 项新建可复现关联检查均为 0 mismatch，但原始临时 SQL 未留存的历史限制已明确记录。保留集成式 Core，不做全仓拆分。
