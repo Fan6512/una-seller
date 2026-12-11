@@ -242,20 +242,32 @@ func (s *Service) createCopyBatchRecordWithID(ctx context.Context, owner string,
 		}
 		slices.Sort(storeIDs)
 		stores := make(map[string]copyBatchLocalStore, len(storeIDs))
+		// Keep the deterministic store lock order while sending all bounded
+		// lookups in one PostgreSQL round trip (at most 100 stores).
+		storeBatch := &pgx.Batch{}
 		for _, storeID := range storeIDs {
-			var row copyBatchLocalStore
-			err = tx.QueryRow(writeCtx, `SELECT seller_id,status,marketplaces,marketplaces_status
+			storeBatch.Queue(`SELECT seller_id,status,marketplaces,marketplaces_status
  FROM app.meli_store_connections
  WHERE owner_user_id=$1::uuid AND id=$2::uuid
- FOR SHARE`, owner, storeID).Scan(&row.sellerID, &row.status, &row.marketsJSON, &row.marketsStatus)
+ FOR SHARE`, owner, storeID)
+		}
+		storeResults := tx.SendBatch(writeCtx, storeBatch)
+		for _, storeID := range storeIDs {
+			var row copyBatchLocalStore
+			err = storeResults.QueryRow().Scan(&row.sellerID, &row.status, &row.marketsJSON, &row.marketsStatus)
 			if errors.Is(err, pgx.ErrNoRows) {
 				continue
 			}
 			if err != nil {
+				_ = storeResults.Close()
 				rollback()
 				return "", err
 			}
 			stores[storeID] = row
+		}
+		if err := storeResults.Close(); err != nil {
+			rollback()
+			return "", err
 		}
 
 		admissions := make([]copyBatchSelectionAdmission, len(normalized))
@@ -333,20 +345,32 @@ func (s *Service) createCopyBatchRecordWithID(ctx context.Context, owner string,
 			return "", err
 		}
 
+		// Persist the complete normalized Selection set in one bounded batch.
+		// This avoids one network round trip per selected source coordinate.
+		selectionBatch := &pgx.Batch{}
 		for i, selection := range normalized {
 			admission := admissions[i]
 			state := "pending_identity"
 			if !admission.valid {
 				state = "rejected"
 			}
-			if _, err := tx.Exec(writeCtx, `INSERT INTO app.meli_copy_batch_selections
+			selectionBatch.Queue(`INSERT INTO app.meli_copy_batch_selections
  (owner_user_id,batch_id,ordinal,store_id,site_id,logistic_type,item_id,state,merchant_id,reason_code)
  VALUES($1::uuid,$2::uuid,$3,$4::uuid,$5,$6,$7,$8,NULLIF($9,''),$10)`,
 				owner, batchID, i+1, selection.StoreID, selection.Site, selection.Logistic,
-				selection.ItemID, state, admission.merchant, admission.reason); err != nil {
+				selection.ItemID, state, admission.merchant, admission.reason)
+		}
+		selectionResults := tx.SendBatch(writeCtx, selectionBatch)
+		for range normalized {
+			if _, err := selectionResults.Exec(); err != nil {
+				_ = selectionResults.Close()
 				rollback()
 				return "", err
 			}
+		}
+		if err := selectionResults.Close(); err != nil {
+			rollback()
+			return "", err
 		}
 
 		anchorSelection := normalized[anchor]
