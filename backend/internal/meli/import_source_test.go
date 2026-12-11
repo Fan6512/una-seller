@@ -215,7 +215,7 @@ func TestWB06D35CImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 		link string
 	}{
 		{parentPath, `,{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote","user_id":202,"user_product_id":"MLBU12","parent_id":"CBT1","parent_user_id":100,"parent_user_product_id":"CBTU1","siteless_user_product_id":"U1"}`},
-		{mappingPath, `,{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote"}`},
+		{mappingPath, `,{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote","user_id":202,"seller_id":202,"user_product_id":"MLBU12","parent_id":"CBT1","parent_user_id":100,"parent_user_product_id":"CBTU1","siteless_user_product_id":"U1"}`},
 	} {
 		original := fixtures[tc.path]
 		fixtures[tc.path] = strings.Replace(original, tc.link, "", 1)
