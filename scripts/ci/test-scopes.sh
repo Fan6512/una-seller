@@ -20,7 +20,9 @@ expect() {
 }
 
 expect 'docs/architecture/DELIVERY.md' $'backend=false\ndesktop=false\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
-expect 'apps/desktop/src/App.tsx' expect 'apps/desktop/src/publishedListings.css' $'backend=false\ndesktop=true\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
+expect 'apps/desktop/src/App.tsx' $'backend=false\ndesktop=true\nextension=false\npersistence=false\nwindows=true\nwindows_mode=test_nsis'
+expect 'apps/desktop/src/PublishedListingsPage.tsx' $'backend=false\ndesktop=true\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
+expect 'apps/desktop/src/WorkingDraftEditor.tsx' $'backend=false\ndesktop=true\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
 expect 'backend/internal/httpapi/orders.go' $'backend=true\ndesktop=false\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
 expect 'backend/migrations/0005_meli_order_purchases.sql' $'backend=true\ndesktop=false\nextension=false\npersistence=true\nwindows=false\nwindows_mode=none'
 expect 'backend/internal/collections/collections.go' $'backend=true\ndesktop=false\nextension=false\npersistence=true\nwindows=false\nwindows_mode=none'
