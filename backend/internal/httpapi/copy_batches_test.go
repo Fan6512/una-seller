@@ -59,6 +59,7 @@ func TestCopyBatchRoutesRemainClosedAndEnforceOwnerContract(t *testing.T) {
 		{"GET", path, "", true, true, nil, 405},
 		{"POST", path, body, true, false, nil, 503},
 		{"POST", path, `{"request_id":"x","unknown":true}`, true, true, nil, 400},
+		{"POST", path, strings.Repeat(" ", (64<<10)+1), true, true, nil, 413},
 		{"POST", path, body, true, true, nil, 202},
 		{"POST", path, body, true, true, meli.ErrCopyBatchRequestConflict, 409},
 		{"POST", path, body, true, true, meli.ErrCopyBatchAnchorUnavailable, 422},
@@ -82,6 +83,9 @@ func TestCopyBatchRoutesRemainClosedAndEnforceOwnerContract(t *testing.T) {
 		}
 		if tc.want == 503 && tc.enabled == false && s.calls != 0 {
 			t.Fatal("closed batch API called the service")
+		}
+		if tc.want == 413 && s.calls != 0 {
+			t.Fatal("oversized batch body reached the service")
 		}
 		if (tc.want == 202 || tc.want == 200) && s.owner != owner {
 			t.Fatal("owner did not come from verified bearer")

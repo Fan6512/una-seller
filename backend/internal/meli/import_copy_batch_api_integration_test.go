@@ -46,6 +46,11 @@ func TestWB06D35BBatchCreateIdempotencyAndPersistedStats(t *testing.T) {
 		t.Fatalf("unexpected initial durable status: %+v", status)
 	}
 
+	// A persisted replay is resolved before current store authorization.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET status='disconnected'
+ WHERE owner_user_id=$1::uuid AND id=$2::uuid`, owner, store); err != nil {
+		t.Fatal(err)
+	}
 	replay := wb06D35BInput(in.RequestID, store, "MLB900202", "MLB900201")
 	replayedID, err := s.createCopyBatchRecord(ctx, owner, replay)
 	if err != nil || replayedID != id {
@@ -502,5 +507,177 @@ func TestWB06D35BBatchAPIAndWorkerRemainClosed(t *testing.T) {
 	}
 	if batches != 0 || tasks != 0 {
 		t.Fatalf("closed public API created rows: batches=%d batchTasks=%d", batches, tasks)
+	}
+}
+
+
+func TestWB06D35BBatchCreatePersistsRejectedSelectionAlongsideValidAnchor(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	s, _, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	in := CopyBatchInput{RequestID: "aa000000-0000-4000-8000-000000000211", Selections: []CopyBatchSelectionInput{
+		{StoreID: store, Site: "MLB", Logistic: "remote", ItemID: "MLB900311"},
+		{StoreID: store, Site: "MLA", Logistic: "remote", ItemID: "MLA900312"},
+	}}
+	id, err := s.createCopyBatchRecord(ctx, owner, in)
+	if err != nil {
+		t.Fatalf("create mixed-admission batch: %v", err)
+	}
+	status, err := s.getCopyBatch(ctx, owner, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Stats.SelectionCount != 2 || status.Stats.ActiveRows != 1 ||
+		status.Stats.RejectedRows != 1 || status.State != "resolving" {
+		t.Fatalf("mixed-admission statistics are wrong: %+v", status.Stats)
+	}
+	if status.Selections[0].Site != "MLA" || status.Selections[0].State != "rejected" ||
+		status.Selections[0].ReasonCode != "site_not_authorized" ||
+		status.Selections[1].Site != "MLB" || status.Selections[1].State != "pending_identity" {
+		t.Fatalf("invalid row was not retained independently of the valid anchor: %+v", status.Selections)
+	}
+}
+
+func TestWB06D35BBatchCancelPreservesNeedsReviewGroup(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	in := wb06D35BInput("aa000000-0000-4000-8000-000000000212", store, "MLB900313", "MLB900314")
+	batchID, err := s.createCopyBatchRecord(ctx, owner, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var merchant string
+	if err := db.QueryRow(ctx, `SELECT seller_id FROM app.meli_store_connections
+ WHERE owner_user_id=$1::uuid AND id=$2::uuid`, owner, store).Scan(&merchant); err != nil {
+		t.Fatal(err)
+	}
+	groupReleased := "bb000000-0000-4000-8000-000000000211"
+	groupReview := "bb000000-0000-4000-8000-000000000212"
+	partition := map[string]any{
+		"merchant_id": merchant, "ordinals": []int{1, 2},
+		"partition_digest": strings.Repeat("c", 64), "authorization_state": "active",
+		"blocked_reason": nil, "blocked_at": nil,
+	}
+	partitionJSON, err := json.Marshal(map[string]any{"version": 1, "partitions": []any{partition}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches
+ SET sealed_merchant_partitions=$3::jsonb,updated_at=$4
+ WHERE owner_user_id=$1::uuid AND id=$2::uuid`, owner, batchID, string(partitionJSON), now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batch_selections
+ SET state='grouped',merchant_id=$3,identity_model='up',identity_key='11111',group_id=$4::uuid
+ WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND ordinal=1`,
+		owner, batchID, merchant, groupReleased); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batch_selections
+ SET state='needs_review',reason_code='identity_conflict',merchant_id=$3,
+     identity_model='up',identity_key='22222',group_id=$4::uuid
+ WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND ordinal=2`,
+		owner, batchID, merchant, groupReview); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batch_groups
+ (id,owner_user_id,batch_id,merchant_id,identity_model,identity_key,representative_ordinal,plan_revision,
+  evidence_digest,planning_evidence_version,planning_identity_evidence,state)
+ VALUES($1::uuid,$2::uuid,$3::uuid,$4,'up','11111',1,1,$5,1,'{"version":1}'::jsonb,'released')`,
+		groupReleased, owner, batchID, merchant, strings.Repeat("a", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batch_groups
+ (id,owner_user_id,batch_id,merchant_id,identity_model,identity_key,representative_ordinal,plan_revision,
+  state,reason_code,finished_at,updated_at)
+ VALUES($1::uuid,$2::uuid,$3::uuid,$4,'up','22222',2,1,'needs_review','identity_conflict',$5,$5)`,
+		groupReview, owner, batchID, merchant, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_tasks
+ (owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id,
+  task_kind,batch_id,batch_group_id)
+ VALUES($1::uuid,$2::uuid,$3::uuid,$4,'987654','MLB','remote','MLB900313',
+  'batch_group_copy',$5::uuid,$2::uuid)`,
+		owner, groupReleased, store, merchant, batchID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.cancelCopyBatchRecord(ctx, owner, batchID); err != nil {
+		t.Fatalf("cancel batch with a settled needs-review group: %v", err)
+	}
+	status, err := s.getCopyBatch(ctx, owner, batchID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.State != "cancelled" || status.CancelledAt == nil ||
+		status.Stats.CancelledRows != 1 || status.Stats.NeedsReviewRows != 1 ||
+		status.Stats.ActiveRows != 0 || status.Stats.NeedsReviewGroups != 1 {
+		t.Fatalf("cancellation aggregate did not preserve settled review group: %+v", status)
+	}
+	if len(status.Selections) != 2 ||
+		status.Selections[0].State != "cancelled" || status.Selections[0].GroupState == nil ||
+		*status.Selections[0].GroupState != "cancelled" ||
+		status.Selections[1].State != "needs_review" || status.Selections[1].GroupState == nil ||
+		*status.Selections[1].GroupState != "needs_review" {
+		t.Fatalf("cancellation overwrote a settled needs-review outcome: %+v", status.Selections)
+	}
+}
+
+func TestWB06D35BBatchPrimaryKeyCollisionRetriesWithoutAdoptingExistingBatch(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	f, ctx := newWB06D34BFixture(t)
+	s := &Service{db: f.db}
+
+	const nextID = "aa000000-0000-4000-8000-000000000213"
+	ids := []string{f.batch, nextID}
+	next := 0
+	generator := func(context.Context, pgx.Tx) (string, error) {
+		if next >= len(ids) {
+			return "", fmt.Errorf("unexpected batch id generation %d", next)
+		}
+		id := ids[next]
+		next++
+		return id, nil
+	}
+	in := wb06D35BInput("aa000000-0000-4000-8000-000000000214", f.store, "MLB900315", "MLB900316")
+	id, err := s.createCopyBatchRecordWithID(ctx, f.owner, in, generator)
+	if err != nil || id != nextID || next != 2 {
+		t.Fatalf("Batch primary-key collision retry id=%s generated=%d err=%v", id, next, err)
+	}
+	var originalRequest, originalCoordinators, newBatches, newCoordinators string
+	if err := f.db.QueryRow(ctx, `SELECT request_id::text FROM app.meli_copy_batches WHERE owner_user_id=$1::uuid AND id=$2::uuid`,
+		f.owner, f.batch).Scan(&originalRequest); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.QueryRow(ctx, `SELECT count(*)::text FROM app.meli_copy_tasks
+ WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND task_kind='batch_resolve'`, f.owner, f.batch).Scan(&originalCoordinators); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.QueryRow(ctx, `SELECT count(*)::text FROM app.meli_copy_batches
+ WHERE owner_user_id=$1::uuid AND id=$2::uuid AND request_id=$3::uuid`, f.owner, nextID, in.RequestID).Scan(&newBatches); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.QueryRow(ctx, `SELECT count(*)::text FROM app.meli_copy_tasks
+ WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND task_kind='batch_resolve'`, f.owner, nextID).Scan(&newCoordinators); err != nil {
+		t.Fatal(err)
+	}
+	if originalRequest != f.batch || originalCoordinators != "1" || newBatches != "1" || newCoordinators != "1" {
+		t.Fatalf("existing Batch was adopted or rewritten: original_request=%s original_coordinators=%s new_batches=%s new_coordinators=%s",
+			originalRequest, originalCoordinators, newBatches, newCoordinators)
 	}
 }

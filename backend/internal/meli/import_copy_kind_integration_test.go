@@ -16,12 +16,12 @@ import (
 
 // The production claim query is intentionally global. Run this test in a
 // disposable database so unrelated package fixtures can never be claimed or
-// mutated by the assertion.
+// mutated by D3.5A/B assertions.
 func useWB06D35AIsolatedTestDatabase(t *testing.T) {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL is required for isolated D3.5A PostgreSQL evidence")
+		t.Skip("TEST_DATABASE_URL is required for isolated D3.5A/B PostgreSQL evidence")
 	}
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {

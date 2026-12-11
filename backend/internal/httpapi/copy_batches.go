@@ -54,8 +54,23 @@ func (a collectionAPI) copyBatchRoute(service copyBatchService, action string) h
 			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 			dec.DisallowUnknownFields()
 			var in meli.CopyBatchInput
-			if err := dec.Decode(&in); err != nil || dec.Decode(new(any)) != io.EOF {
-				writeCopyBatchError(w, http.StatusBadRequest, "invalid_copy_batch", "invalid copy batch request")
+			decodeErr := dec.Decode(&in)
+			if decodeErr == nil {
+				if trailingErr := dec.Decode(new(any)); trailingErr != io.EOF {
+					if trailingErr == nil {
+						decodeErr = errors.New("multiple JSON values")
+					} else {
+						decodeErr = trailingErr
+					}
+				}
+			}
+			if decodeErr != nil {
+				var maxBytesErr *http.MaxBytesError
+				if errors.As(decodeErr, &maxBytesErr) {
+					writeCopyBatchError(w, http.StatusRequestEntityTooLarge, "request_too_large", "copy batch request exceeds 64 KiB")
+				} else {
+					writeCopyBatchError(w, http.StatusBadRequest, "invalid_copy_batch", "invalid copy batch request")
+				}
 				return
 			}
 			out, err = service.StartCopyBatch(r.Context(), owner, in)
