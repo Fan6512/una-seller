@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -65,25 +64,25 @@ func TestWB06D35CCoordinatorGETReservationFencedAndMonotonic(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Service{db: f.db}
-	task := copyBatchCoordinatorTask{ID:f.coordinator,Owner:f.owner,BatchID:f.batch,Lease:lease}
-	for want:=1; want<=2; want++ {
-		if err:=s.reserveCopyBatchCoordinatorGET(ctx,task); err!=nil {
-			t.Fatalf("reservation %d: %v",want,err)
+	task := copyBatchCoordinatorTask{ID: f.coordinator, Owner: f.owner, BatchID: f.batch, Lease: lease}
+	for want := 1; want <= 2; want++ {
+		if err := s.reserveCopyBatchCoordinatorGET(ctx, task); err != nil {
+			t.Fatalf("reservation %d: %v", want, err)
 		}
 		var got int
-		if err:=f.db.QueryRow(ctx,`SELECT provider_get_attempts_reserved FROM app.meli_copy_batches WHERE id=$1::uuid`,f.batch).Scan(&got);err!=nil || got!=want {
-			t.Fatalf("reservation count=%d want=%d err=%v",got,want,err)
+		if err := f.db.QueryRow(ctx, `SELECT provider_get_attempts_reserved FROM app.meli_copy_batches WHERE id=$1::uuid`, f.batch).Scan(&got); err != nil || got != want {
+			t.Fatalf("reservation count=%d want=%d err=%v", got, want, err)
 		}
 	}
-	if _,err:=f.db.Exec(ctx,`UPDATE app.meli_copy_tasks SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1::uuid`,f.coordinator);err!=nil {
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1::uuid`, f.coordinator); err != nil {
 		t.Fatal(err)
 	}
-	if err:=s.reserveCopyBatchCoordinatorGET(ctx,task);!errors.Is(err,errCopyBatchCoordinatorLeaseLost) {
-		t.Fatalf("expired lease reserved another GET: %v",err)
+	if err := s.reserveCopyBatchCoordinatorGET(ctx, task); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+		t.Fatalf("expired lease reserved another GET: %v", err)
 	}
 	var got int
-	if err:=f.db.QueryRow(ctx,`SELECT provider_get_attempts_reserved FROM app.meli_copy_batches WHERE id=$1::uuid`,f.batch).Scan(&got);err!=nil || got!=2 {
-		t.Fatalf("stale lease changed monotonic counter: got=%d err=%v",got,err)
+	if err := f.db.QueryRow(ctx, `SELECT provider_get_attempts_reserved FROM app.meli_copy_batches WHERE id=$1::uuid`, f.batch).Scan(&got); err != nil || got != 2 {
+		t.Fatalf("stale lease changed monotonic counter: got=%d err=%v", got, err)
 	}
 }
 
@@ -97,23 +96,23 @@ func TestWB06D35CCoordinatorGETReservationEnforcesBatchCapAndCancellation(t *tes
  WHERE id=$1::uuid RETURNING lease_token::text`, f.coordinator).Scan(&lease); err != nil {
 		t.Fatal(err)
 	}
-	s := &Service{db:f.db}
-	task := copyBatchCoordinatorTask{ID:f.coordinator,Owner:f.owner,BatchID:f.batch,Lease:lease}
-	if _,err:=f.db.Exec(ctx,`UPDATE app.meli_copy_batches SET provider_get_attempts_reserved=4096 WHERE id=$1::uuid`,f.batch);err!=nil {
+	s := &Service{db: f.db}
+	task := copyBatchCoordinatorTask{ID: f.coordinator, Owner: f.owner, BatchID: f.batch, Lease: lease}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batches SET provider_get_attempts_reserved=4096 WHERE id=$1::uuid`, f.batch); err != nil {
 		t.Fatal(err)
 	}
-	if err:=s.reserveCopyBatchCoordinatorGET(ctx,task);!errors.Is(err,ErrCopyBatchCapacityExceeded) {
-		t.Fatalf("4097th batch GET reservation accepted: %v",err)
+	if err := s.reserveCopyBatchCoordinatorGET(ctx, task); !errors.Is(err, ErrCopyBatchCapacityExceeded) {
+		t.Fatalf("4097th batch GET reservation accepted: %v", err)
 	}
 	var got int
-	if err:=f.db.QueryRow(ctx,`SELECT provider_get_attempts_reserved FROM app.meli_copy_batches WHERE id=$1::uuid`,f.batch).Scan(&got);err!=nil || got!=4096 {
-		t.Fatalf("capacity rejection changed counter: got=%d err=%v",got,err)
+	if err := f.db.QueryRow(ctx, `SELECT provider_get_attempts_reserved FROM app.meli_copy_batches WHERE id=$1::uuid`, f.batch).Scan(&got); err != nil || got != 4096 {
+		t.Fatalf("capacity rejection changed counter: got=%d err=%v", got, err)
 	}
-	if err:=s.cancelCopyBatchRecord(ctx,f.owner,f.batch);err!=nil {
+	if err := s.cancelCopyBatchRecord(ctx, f.owner, f.batch); err != nil {
 		t.Fatal(err)
 	}
-	if err:=s.reserveCopyBatchCoordinatorGET(ctx,task);!errors.Is(err,errCopyBatchCoordinatorLeaseLost) {
-		t.Fatalf("cancelled batch reserved another GET: %v",err)
+	if err := s.reserveCopyBatchCoordinatorGET(ctx, task); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+		t.Fatalf("cancelled batch reserved another GET: %v", err)
 	}
 }
 
@@ -121,15 +120,19 @@ func TestWB06D35CCoordinatorGETBudgetReservesBeforeNetworkAndCapsAt200(t *testin
 	reserveCalls, networkCalls := 0, 0
 	base := func(path string, target any) error {
 		networkCalls++
-		if path != "/probe" { t.Fatalf("unexpected path %s",path) }
-		return json.Unmarshal([]byte(`{"ok":true}`),target)
+		if path != "/probe" {
+			t.Fatalf("unexpected path %s", path)
+		}
+		return json.Unmarshal([]byte(`{"ok":true}`), target)
 	}
 	budget := &copyBatchCoordinatorGETBudget{
-		task: copyBatchCoordinatorTask{ID: "11111111-1111-4111-8111-111111111111"},
+		task:    copyBatchCoordinatorTask{ID: "11111111-1111-4111-8111-111111111111"},
 		started: time.Now(),
 		reserve: func(context.Context, copyBatchCoordinatorTask) error {
 			reserveCalls++
-			if networkCalls+1 != reserveCalls { t.Fatal("network was attempted before durable reservation") }
+			if networkCalls+1 != reserveCalls {
+				t.Fatal("network was attempted before durable reservation")
+			}
 			return nil
 		},
 	}
@@ -137,15 +140,15 @@ func TestWB06D35CCoordinatorGETBudgetReservesBeforeNetworkAndCapsAt200(t *testin
 	for i := 0; i < copyBatchCoordinatorMaxStepGET; i++ {
 		var out map[string]bool
 		if err := get("/probe", &out); err != nil || !out["ok"] {
-			t.Fatalf("GET %d failed: out=%v err=%v",i,out,err)
+			t.Fatalf("GET %d failed: out=%v err=%v", i, out, err)
 		}
 	}
 	var out map[string]bool
 	if err := get("/probe", &out); !errors.Is(err, ErrCopyBatchCoordinatorStepYield) {
-		t.Fatalf("201st GET did not yield: %v",err)
+		t.Fatalf("201st GET did not yield: %v", err)
 	}
-	if reserveCalls!=200 || networkCalls!=200 {
-		t.Fatalf("step budget counts differ: reserve=%d network=%d",reserveCalls,networkCalls)
+	if reserveCalls != 200 || networkCalls != 200 {
+		t.Fatalf("step budget counts differ: reserve=%d network=%d", reserveCalls, networkCalls)
 	}
 }
 
@@ -157,15 +160,15 @@ func TestWB06D35CCoordinatorGETBudgetYieldsBeforeReservationAtDeadline(t *testin
 	}
 	get := budget.wrap(context.Background(), func(string, any) error { networkCalls++; return nil })
 	if err := get("/probe", &map[string]any{}); !errors.Is(err, ErrCopyBatchCoordinatorStepYield) {
-		t.Fatalf("expired step did not yield: %v",err)
+		t.Fatalf("expired step did not yield: %v", err)
 	}
 	if reserveCalls != 0 || networkCalls != 0 {
-		t.Fatalf("expired step attempted work: reserve=%d network=%d",reserveCalls,networkCalls)
+		t.Fatalf("expired step attempted work: reserve=%d network=%d", reserveCalls, networkCalls)
 	}
 }
 
 func TestWB06D35CCoordinatorGETBudgetPropagatesReservationFailure(t *testing.T) {
-	want := fmt.Errorf("synthetic reservation unavailable")
+	want := errors.New("synthetic reservation unavailable")
 	reserveCalls, networkCalls := 0, 0
 	budget := &copyBatchCoordinatorGETBudget{
 		reserve: func(context.Context, copyBatchCoordinatorTask) error { reserveCalls++; return want },
@@ -173,9 +176,9 @@ func TestWB06D35CCoordinatorGETBudgetPropagatesReservationFailure(t *testing.T) 
 	}
 	get := budget.wrap(context.Background(), func(string, any) error { networkCalls++; return nil })
 	if err := get("/probe", &map[string]any{}); !errors.Is(err, want) {
-		t.Fatalf("reservation error was not returned: %v",err)
+		t.Fatalf("reservation error was not returned: %v", err)
 	}
 	if reserveCalls != 1 || networkCalls != 0 {
-		t.Fatalf("network called without reservation: reserve=%d network=%d",reserveCalls,networkCalls)
+		t.Fatalf("network called without reservation: reserve=%d network=%d", reserveCalls, networkCalls)
 	}
 }
