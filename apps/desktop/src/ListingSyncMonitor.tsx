@@ -396,7 +396,8 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
       unsubscribe();
       if (timer) clearTimeout(timer);
       controller?.abort();
-      // Persist the final in-memory notice snapshot before clearing task state.
+      // Persist the final tracker snapshot; a failed prior write gets one last attempt.
+      try { persistNoticeState(tracker.keys()); } catch { /* Keep teardown best-effort. */ }
       try { feedback.flushNotices(); } catch { /* Cleanup must still release resources. */ }
       taskStore.clear();
     };
