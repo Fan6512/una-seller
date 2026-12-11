@@ -3,6 +3,7 @@ package meli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"time"
 
@@ -50,14 +51,38 @@ type CopyTaskStatus struct {
 
 func (s *Service) CopyTasksEnabled() bool { return s != nil && s.cfg.CopyTasksEnabled }
 
+// DisableCopyTasks is a startup-only, monotonic downgrade. Call before the
+// HTTP handler serves requests or either copy worker is started.
+func (s *Service) DisableCopyTasks() {
+	if s != nil {
+		s.cfg.CopyTasksEnabled = false
+	}
+}
+
 func (s *Service) CheckCopyTaskSchema(ctx context.Context) error {
 	var ready bool
 	err := s.db.QueryRow(ctx, `SELECT to_regclass('app.meli_copy_tasks') IS NOT NULL
  AND to_regclass('app.media_refs') IS NOT NULL AND to_regclass('app.media_assets') IS NOT NULL
  AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='app' AND table_name='meli_copy_tasks'
- AND column_name IN ('copy_reviewed_revision','task_kind'))=2`).Scan(&ready)
-	if err != nil || !ready {
-		return errors.New("copy task schema unavailable")
+ AND column_name IN ('copy_reviewed_revision','task_kind'))=2
+ AND EXISTS (
+  SELECT 1 FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+  WHERE a.attrelid=to_regclass('app.meli_copy_tasks') AND a.attname='task_kind'
+    AND NOT a.attisdropped AND a.attnotnull
+    AND pg_get_expr(d.adbin,d.adrelid)='''single_copy''::text'
+ )
+ AND (SELECT count(*) FROM pg_constraint
+  WHERE conrelid=to_regclass('app.meli_copy_tasks')
+    AND conname IN ('meli_copy_tasks_kind_state_check','meli_copy_tasks_kind_association_check')
+    AND convalidated)=2
+ AND EXISTS (SELECT 1 FROM pg_trigger
+  WHERE tgrelid=to_regclass('app.meli_copy_tasks')
+    AND tgname='meli_copy_tasks_batch_guard' AND NOT tgisinternal AND tgenabled<>'D')`).Scan(&ready)
+	if err != nil {
+		return fmt.Errorf("copy task schema preflight query failed: %w", err)
+	}
+	if !ready {
+		return errors.New("copy task schema unavailable: 0043 task_kind default, validated kind constraints, or batch guard trigger missing")
 	}
 	return nil
 }

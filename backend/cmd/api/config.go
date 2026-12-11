@@ -61,12 +61,22 @@ func configValue(key, saved string) string {
 }
 
 // Reserved batch activation switch; D3.5A cannot enable batch execution.
-// The existing single-copy switch is independent and unchanged.
+// Common false spellings are accepted. Invalid values fail closed and are
+// reported to the operator without disabling unrelated API services.
 func validateBatchCopyStartupGate(value string) error {
-	switch value {
-	case "", "0":
+	normalized := strings.ToLower(strings.TrimSpace(value))
+	switch normalized {
+	case "", "0", "false", "off", "no":
 		return nil
+	case "1", "true", "on", "yes":
+		return errors.New("batch copy execution is not available; UNA_SELLER_BATCH_COPY_TASKS_ENABLED must remain disabled")
 	default:
-		return errors.New("batch copy execution is not available; UNA_SELLER_BATCH_COPY_TASKS_ENABLED must be unset or 0")
+		return fmt.Errorf("invalid UNA_SELLER_BATCH_COPY_TASKS_ENABLED value %q; batch copy remains disabled", normalized)
 	}
+}
+
+// Copy workers start only when explicitly requested, OAuth is configured,
+// and the required task schema preflight has passed.
+func copyTasksStartupEnabled(requested, serviceAvailable, schemaReady bool) bool {
+	return requested && serviceAvailable && schemaReady
 }

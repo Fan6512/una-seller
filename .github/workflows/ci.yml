@@ -49,7 +49,7 @@ jobs:
             else
               echo 'wb06d33=false' >> "$GITHUB_OUTPUT"
             fi
-            if grep -Eq '^backend/(migrations/0043_wb06_batch_schema\.sql|migrations/migrations\.go|migrations/wb06_batch_migration_test\.go|internal/meli/import_copy_batch_schema_integration_test\.go)$|^\.github/workflows/ci\.yml$' <<< "$changed_files"; then
+            if grep -Eq '^backend/(migrations/0043_wb06_batch_schema\.sql|migrations/migrations\.go|migrations/wb06_batch_migration_test\.go|internal/meli/import_copy_batch_schema_integration_test\.go|internal/meli/import_copy_kind_integration_test\.go|internal/meli/import_copy_tasks\.go|internal/meli/import_copy_api\.go|cmd/api/main\.go|cmd/api/config\.go|cmd/api/config_test\.go)$|^\.github/workflows/ci\.yml$' <<< "$changed_files"; then
               echo 'wb06d34b=true' >> "$GITHUB_OUTPUT"
             else
               echo 'wb06d34b=false' >> "$GITHUB_OUTPUT"
@@ -122,20 +122,23 @@ jobs:
           WB06D33_REQUIRE_PG: '1'
         run: go test -v -p 1 -count=1 -run '^TestWB06D33Evidence' ./internal/meli
 
-      - name: Capture WB-06D3.4B PostgreSQL schema and lock evidence
+      - name: Capture WB-06D3.4B and D3.5A PostgreSQL evidence
         if: needs.changes.outputs.wb06d34b == 'true'
         run: |
           set -euo pipefail
           : "${TEST_DATABASE_URL:?PG17 test database is required}"
-          report="$RUNNER_TEMP/wb06d34b-pg17.log"
-          go test -v -p 1 -count=1 -run '^TestWB06D34B' ./internal/meli | tee "$report"
-          expected="$(grep -c '^func TestWB06D34B' internal/meli/import_copy_batch_schema_integration_test.go)"
-          passed="$(grep -c '^--- PASS: TestWB06D34B' "$report" || true)"
-          if [[ "$expected" -lt 28 || "$passed" -ne "$expected" ]] || grep -Eq '^[[:space:]]*--- SKIP:' "$report"; then
-            echo "Incomplete D3.4B evidence: expected=$expected passed=$passed"
+          report="$RUNNER_TEMP/wb06d34b-d35a-pg17.log"
+          go test -v -p 1 -count=1 -run '^TestWB06D3(4B|5A)' ./internal/meli | tee "$report"
+          expected_d34b="$(grep -c '^func TestWB06D34B' internal/meli/import_copy_batch_schema_integration_test.go || true)"
+          expected_d35a="$(grep -c '^func TestWB06D35A' internal/meli/import_copy_kind_integration_test.go || true)"
+          expected=$((expected_d34b + expected_d35a))
+          passed="$(grep -Ec '^--- PASS: TestWB06D3(4B|5A)' "$report" || true)"
+          skipped="$(grep -Ec '^--- SKIP: TestWB06D3(4B|5A)' "$report" || true)"
+          if [[ "$expected_d34b" -lt 28 || "$expected_d35a" -lt 4 || "$passed" -ne "$expected" || "$skipped" -ne 0 ]]; then
+            echo "Incomplete D3.4B/D3.5A evidence: D3.4B=$expected_d34b D3.5A=$expected_d35a expected=$expected passed=$passed skipped=$skipped"
             exit 1
           fi
-          echo "D3.4B top-level cases: $passed/$expected PASS; no skipped cases"
+          echo "D3.4B + D3.5A top-level cases: $passed/$expected PASS (D3.4B=$expected_d34b, D3.5A=$expected_d35a); no skipped cases"
           go test -v -p 1 -count=1 -run '^TestWB06D34BPopulatedLegacyMigrationReplay$' ./migrations | tee "$RUNNER_TEMP/wb06d34b-migration.log"
           grep -q '^--- PASS: TestWB06D34BPopulatedLegacyMigrationReplay ' "$RUNNER_TEMP/wb06d34b-migration.log"
 

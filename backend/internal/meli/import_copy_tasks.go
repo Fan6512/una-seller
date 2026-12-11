@@ -39,6 +39,8 @@ type copyTaskReader interface {
 
 // A replay belongs to the account and original explicit selection, not to
 // the current authorization or seller mapping of the source store.
+// A task-kind mismatch intentionally shares the conflict result rather than
+// 404, so a request UUID cannot reveal another task kind's existence.
 func readCopyRequest(ctx context.Context, q copyTaskReader, owner, store, request string, scope ListingScope, item string) (copyTaskResult, error) {
 	var result copyTaskResult
 	var matches bool
@@ -130,6 +132,9 @@ func (s *Service) claimCopyTask(ctx context.Context) (copyTask, error) {
  ((state IN ('queued','retry_wait') AND next_due_at<=clock_timestamp()) OR
  (state='running' AND lease_until<=clock_timestamp()))
  ORDER BY next_due_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
+ -- Keep the outer kind predicate as a second write guard even though the
+ -- candidate CTE already filters it; this prevents a later CTE edit from
+ -- widening the UPDATE to batch rows.
  UPDATE app.meli_copy_tasks t SET
  state=CASE WHEN c.exhausted OR c.migration_expired THEN 'needs_review' ELSE 'running' END,
  lease_token=CASE WHEN c.exhausted OR c.migration_expired THEN NULL ELSE gen_random_uuid() END,
@@ -332,6 +337,9 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 		var fits bool
 		if err := tx.QueryRow(ctx, `SELECT clock_timestamp()+$2*interval '1 second'<created_at+interval '24 hours'
  FROM app.meli_copy_tasks WHERE id=$1::uuid AND task_kind='single_copy'`, c.ID, delay.Seconds()).Scan(&fits); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errCopyLeaseLost
+			}
 			return err
 		}
 		if !fits {
