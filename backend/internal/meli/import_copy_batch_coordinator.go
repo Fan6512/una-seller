@@ -58,7 +58,7 @@ func (s *Service) claimCopyBatchCoordinatorTask(ctx context.Context) (copyBatchC
 UPDATE app.meli_copy_tasks t SET
  state='running',lease_token=gen_random_uuid(),
  lease_until=clock_timestamp()+interval '120 seconds',
- attempts=attempts+1,identity_recovery_state='pending',updated_at=clock_timestamp()
+ attempts=attempts+1,updated_at=clock_timestamp()
 FROM candidate_task c
 WHERE t.id=c.id AND t.task_kind='batch_resolve'
 RETURNING t.id::text,t.owner_user_id::text,t.batch_id::text,
@@ -101,14 +101,14 @@ func (s *Service) reserveCopyBatchCoordinatorGET(ctx context.Context, task copyB
 
 	var taskState, lease, batchID string
 	var leaseActive bool
-	var recovery, settlement *string
+	var settlement *string
 	err = tx.QueryRow(ctx, `SELECT state,COALESCE(lease_token::text,''),lease_until>clock_timestamp(),batch_id::text,
- identity_recovery_state,settlement_reason
+ settlement_reason
  FROM app.meli_copy_tasks
  WHERE id=$1::uuid AND owner_user_id=$2::uuid AND task_kind='batch_resolve'
    AND batch_id=$3::uuid
  FOR UPDATE`, task.ID, task.Owner, task.BatchID).Scan(
-		&taskState, &lease, &leaseActive, &batchID, &recovery, &settlement)
+		&taskState, &lease, &leaseActive, &batchID, &settlement)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errCopyBatchCoordinatorLeaseLost
 	}
@@ -116,7 +116,7 @@ func (s *Service) reserveCopyBatchCoordinatorGET(ctx context.Context, task copyB
 		return err
 	}
 	if taskState != "running" || lease != task.Lease || batchID != task.BatchID ||
-		!leaseActive || recovery == nil || *recovery != "pending" || settlement != nil {
+		!leaseActive || settlement != nil {
 		return errCopyBatchCoordinatorLeaseLost
 	}
 	if reserved >= copyBatchCoordinatorMaxGET {
@@ -139,23 +139,21 @@ func (s *Service) reserveCopyBatchCoordinatorGET(ctx context.Context, task copyB
 		var readReserved int
 		var readState, readLease, readBatchState string
 		var readLeaseActive bool
-		var readRecovery, readSettlement *string
+		var readSettlement *string
 		var readCancelledAt *time.Time
 		readErr := s.db.QueryRow(readCtx, `SELECT b.provider_get_attempts_reserved,t.state,
- COALESCE(t.lease_token::text,''),t.lease_until>clock_timestamp(),b.state,t.identity_recovery_state,
- t.settlement_reason,b.cancelled_at
+ COALESCE(t.lease_token::text,''),t.lease_until>clock_timestamp(),b.state,t.settlement_reason,b.cancelled_at
  FROM app.meli_copy_batches b
  JOIN app.meli_copy_tasks t ON t.owner_user_id=b.owner_user_id AND t.batch_id=b.id
  WHERE b.owner_user_id=$1::uuid AND b.id=$2::uuid
    AND t.id=$3::uuid AND t.task_kind='batch_resolve'`,
 			task.Owner, task.BatchID, task.ID).Scan(
 			&readReserved, &readState, &readLease, &readLeaseActive, &readBatchState,
-			&readRecovery, &readSettlement, &readCancelledAt)
+			&readSettlement, &readCancelledAt)
 		if readErr == nil && readReserved == reserved+1 && readState == "running" &&
 			readLease == task.Lease && readLeaseActive &&
 			(readBatchState == "resolving" || readBatchState == "copying") &&
-			readCancelledAt == nil && readRecovery != nil && *readRecovery == "pending" &&
-			readSettlement == nil {
+			readCancelledAt == nil && readSettlement == nil {
 			return nil
 		}
 		if readErr != nil {

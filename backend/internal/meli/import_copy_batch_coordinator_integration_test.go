@@ -45,8 +45,8 @@ func TestWB06D35CCoordinatorClaimIsKindScopedAndLeased(t *testing.T) {
  FROM app.meli_copy_tasks WHERE id=$1::uuid`, claimed.ID).Scan(&recovery, &taskGETs); err != nil {
 		t.Fatal(err)
 	}
-	if recovery == nil || *recovery != "pending" || taskGETs != 0 {
-		t.Fatalf("claim recovery marker or task-local counter wrong: recovery=%v taskGETs=%d", recovery, taskGETs)
+	if recovery != nil || taskGETs != 0 {
+		t.Fatalf("batch_resolve must retain NULL recovery marker and zero task-local GET counter: recovery=%v taskGETs=%d", recovery, taskGETs)
 	}
 	if _, err := s.claimCopyTask(ctx); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("single-copy claim crossed into batch task: %v", err)
@@ -59,7 +59,7 @@ func TestWB06D35CCoordinatorGETReservationFencedAndMonotonic(t *testing.T) {
 	var lease string
 	if err := f.db.QueryRow(ctx, `UPDATE app.meli_copy_tasks
  SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds',
-     identity_recovery_state='pending'
+     
  WHERE id=$1::uuid RETURNING lease_token::text`, f.coordinator).Scan(&lease); err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestWB06D35CCoordinatorGETReservationEnforcesBatchCapAndCancellation(t *tes
 	var lease string
 	if err := f.db.QueryRow(ctx, `UPDATE app.meli_copy_tasks
  SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds',
-     identity_recovery_state='pending'
+     
  WHERE id=$1::uuid RETURNING lease_token::text`, f.coordinator).Scan(&lease); err != nil {
 		t.Fatal(err)
 	}
