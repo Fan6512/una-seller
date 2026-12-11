@@ -510,7 +510,6 @@ func TestWB06D35BBatchAPIAndWorkerRemainClosed(t *testing.T) {
 	}
 }
 
-
 func TestWB06D35BBatchCreatePersistsRejectedSelectionAlongsideValidAnchor(t *testing.T) {
 	useWB06D35AIsolatedTestDatabase(t)
 	s, _, owner, store := setupRefreshTest(t)
