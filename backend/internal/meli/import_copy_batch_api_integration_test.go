@@ -637,7 +637,6 @@ func TestWB06D35BBatchCancelPreservesNeedsReviewGroup(t *testing.T) {
 	}
 }
 
-
 func TestWB06D35BBatchCreatePersistsMaximumSelectionSet(t *testing.T) {
 	useWB06D35AIsolatedTestDatabase(t)
 	s, _, owner, store := setupRefreshTest(t)
