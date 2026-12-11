@@ -252,4 +252,3 @@ func TestWB06D35ADisableCopyTasksClosesService(t *testing.T) {
 		t.Fatalf("disabled cancel returned %v", err)
 	}
 }
-
