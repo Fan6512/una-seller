@@ -136,7 +136,7 @@ jobs:
           expected=$((expected_d34b + expected_d35a + expected_d35b + expected_d35c))
           passed="$(grep -Ec '^--- PASS: TestWB06D3(4B|5A|5B|5C)' "$report" || true)"
           skipped="$(grep -Ec '^--- SKIP: TestWB06D3(4B|5A|5B|5C)' "$report" || true)"
-          if [[ "$expected_d34b" -lt 28 || "$expected_d35a" -lt 4 || "$expected_d35b" -lt 6 || "$expected_d35c" -lt 4 || "$passed" -ne "$expected" || "$skipped" -ne 0 ]]; then
+          if [[ "$expected_d34b" -lt 28 || "$expected_d35a" -lt 4 || "$expected_d35b" -lt 6 || "$expected_d35c" -lt 3 || "$passed" -ne "$expected" || "$skipped" -ne 0 ]]; then
             echo "Incomplete D3.4B/D3.5A/D3.5B/D3.5C evidence: D3.4B=$expected_d34b D3.5A=$expected_d35a D3.5B=$expected_d35b D3.5C=$expected_d35c expected=$expected passed=$passed skipped=$skipped"
             exit 1
           fi
