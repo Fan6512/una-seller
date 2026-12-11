@@ -123,6 +123,24 @@ export function createRunNoticeTracker(initial: Partial<RunNoticeState> = {}, no
   })};
 }
 
+// A successful primary write is authoritative even when obsolete-key cleanup fails.
+export function writeRunNoticeState(
+  storage: Pick<Storage, "setItem" | "removeItem">,
+  key: string,
+  serialized: string,
+  legacyKeys: readonly string[],
+): boolean {
+  try {
+    storage.setItem(key, serialized);
+  } catch {
+    return false;
+  }
+  for (const legacyKey of legacyKeys) {
+    try { storage.removeItem(legacyKey); } catch { /* Legacy cleanup is best-effort. */ }
+  }
+  return true;
+}
+
 // Cache only confirmed writes; failed persistence must be retried next poll.
 export function createRunNoticePersistence(write: (serialized: string) => boolean) {
   let persisted: string | undefined;

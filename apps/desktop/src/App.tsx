@@ -36,7 +36,7 @@ import WorkingDraftEditor from "./WorkingDraftEditor";
 import OwnProductsPage from "./OwnProductsPage";
 import ProductGroupsPage from "./ProductGroupsPage";
 import { approveCollection } from "./ownProducts";
-import { approvalBlockReason, countApprovalOutcomes, createLeaveGuard, type ApprovalOutcome } from "./workbenchRules";
+import { approvalBlockReason, closeRequestDecision, countApprovalOutcomes, createLeaveGuard, WINDOW_DESTROY_TIMEOUT_MS, type ApprovalOutcome } from "./workbenchRules";
 import DesktopUpdates, { useDesktopUpdates } from "./DesktopUpdates";
 import {
   apiBase, deleteCollection, formatDate, formatShortDate, formatMoney, getCollection, getCollectionPage, getWorkingDraft, getHealth, PAGE_SIZE,
@@ -277,6 +277,17 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
   const [leaveDialogOpen,setLeaveDialogOpen] = useState(false);
   const [leaveBusy,setLeaveBusy] = useState(false);
   const [leaveError,setLeaveError] = useState("");
+  const [closeFailureAvailable,setCloseFailureAvailable] = useState(false);
+  const closeFailureAvailableRef = useRef(false);
+  const [forceCloseConfirm,setForceCloseConfirm] = useState(false);
+  const [destroyPending,setDestroyPending] = useState(false);
+  const destroyInFlight = useRef(false);
+  const forceCloseBypass = useRef(false);
+  const destroyAction = useRef<() => boolean>(() => false);
+  const markCloseFailureAvailable = (available:boolean) => {
+    closeFailureAvailableRef.current = available;
+    setCloseFailureAvailable(available);
+  };
   const [settings, setSettings] = useState(false);
   const [settingsSection, setSettingsSection] = useState<"updates" | "stores" | "account" | "titles" | "pricing">("updates");
   const [storeHealth, setStoreHealth] = useState<StoreHealth>({
@@ -307,40 +318,90 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     let active = true;
     let unlisten: (() => void) | undefined;
     const currentWindow = getCurrentWindow();
-    void currentWindow.onCloseRequested(event => {
+    const showDestroyFailure = (error: unknown) => {
       if (!active) return;
-      if (leaveGuard.phase() !== "idle") { event.preventDefault(); return; }
+      leaveGuard.closeFailed();
+      markCloseFailureAvailable(true);
+      setForceCloseConfirm(false);
+      console.error("Desktop window destruction failed", error);
+      setLeaveError("窗口关闭未完成。可以重试关闭、返回应用，或在二次确认后强制关闭。");
+      setLeaveDialogOpen(true);
+    };
+    const destroy = (): boolean => {
+      if (destroyInFlight.current) {
+        setLeaveError("上一关闭请求仍在等待系统响应。可以等待结果，或选择强制关闭。");
+        setLeaveDialogOpen(true);
+        return false;
+      }
+      if (!leaveGuard.beginClose()) return false;
+      markCloseFailureAvailable(false);
+      setForceCloseConfirm(false);
+      let request: Promise<void>;
+      try {
+        request = currentWindow.destroy();
+      } catch (error) {
+        showDestroyFailure(error);
+        return true;
+      }
+      destroyInFlight.current = true;
+      setDestroyPending(true);
+      void request.finally(() => {
+        destroyInFlight.current = false;
+        if (active) setDestroyPending(false);
+      }).catch(() => {});
+      let timeoutId: ReturnType<typeof window.setTimeout> | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        timeoutId = window.setTimeout(() => reject(new Error("Window destruction timed out")), WINDOW_DESTROY_TIMEOUT_MS);
+      });
+      void Promise.race([request, timeout]).catch(showDestroyFailure).finally(() => {
+        if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+      });
+      return true;
+    };
+    destroyAction.current = destroy;
+    void currentWindow.onCloseRequested(event => {
+      // The listener is being torn down; allow the native close to proceed.
+      if (!active) return;
+      if (forceCloseBypass.current) {
+        forceCloseBypass.current = false;
+        return;
+      }
       const state = closeGuardState.current;
       const dirty = (state.workspaceTab === "inbox" && state.draftDirty) ||
         (state.workspaceTab === "products" && state.ownDirty) ||
         (state.workspaceTab === "groups" && state.groupDirty);
+      const decision = closeRequestDecision({
+        approving: state.approving,
+        phase: leaveGuard.phase(),
+        dirty,
+        closeFailureAvailable: closeFailureAvailableRef.current,
+      });
+      if (decision === "allow-native") return;
       event.preventDefault();
-      const destroy = () => {
-        if (!leaveGuard.beginClose()) return;
-        void currentWindow.destroy().catch(error => {
-          if (!active) return;
-          leaveGuard.closeFailed();
-          console.error("Desktop window destruction failed", error);
-          setLeaveError("关闭窗口失败，请取消后重试关闭。");
-          setLeaveDialogOpen(true);
-        });
-      };
-      if (!state.approving && !dirty) { destroy(); return; }
-      if (state.approving) {
-        leaveGuard.confirm(null);
-        setLeaveError("商品正在转入产品箱，完成前不能关闭窗口。");
+      if (decision === "blocked-approval") {
+        setApproveNotice("商品正在转入产品箱，完成前不能关闭窗口。");
+        return;
+      }
+      if (decision === "blocked-transition") return;
+      if (decision === "show-close-failure") {
         setLeaveDialogOpen(true);
         return;
       }
-      leaveGuard.confirm({kind:"close",run:destroy});
-      setLeaveError("");
-      setLeaveDialogOpen(true);
+      if (decision === "destroy") {
+        destroy();
+        return;
+      }
+      if (decision === "confirm" && leaveGuard.confirm({kind:"close",run:destroy})) {
+        setLeaveError("");
+        setLeaveDialogOpen(true);
+      }
     }).then(stop => {
       if (active) unlisten = stop;
       else stop();
     }).catch(error => { console.error("Desktop close listener registration failed", error); });
     return () => {
       active = false;
+      destroyAction.current = () => false;
       unlisten?.();
     };
   }, []);
@@ -388,33 +449,76 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
       setLeaveDialogOpen(true);
       return;
     }
-    action();
+    try {
+      if (action() === false) {
+        setLeaveError("目标操作未能完成，当前页面和修改均已保留。");
+        setLeaveDialogOpen(true);
+      }
+    } catch {
+      setLeaveError("目标操作未能完成，当前页面和修改均已保留。");
+      setLeaveDialogOpen(true);
+    }
   };
   // Settings overlays the current business page; do not discard its draft.
   const openStoreSettings = () => requestLeave(() => { setSettings(true); setSettingsSection("stores"); });
   const openOwnProduct = (id:string, guard:()=>boolean) => requestLeave(() => {
-    if(!guard())return;
+    if(!guard())return false;
     setSettings(false);setSection("collections");setWorkspaceTab("products");setInitialOwnProductId(id);
+    return true;
   });
   const finishPendingLeave = (saved: boolean) => {
     const intent = leaveGuard.take(saved);
-    if (!intent) return;
-    // A failed native destroy must not silently mark discarded edits clean.
-    // Navigation keeps the existing discard semantics; successful saves
-    // update the editor's own dirty state.
-    if (intent.kind === "navigate") {
+    if (!intent) return false;
+    let completed: boolean | void;
+    try {
+      completed = intent.run();
+    } catch {
+      completed = false;
+    }
+    if (completed === false) {
+      leaveGuard.restore(intent);
+      setLeaveError("操作未完成，当前修改仍保留。请重试或取消。");
+      setLeaveDialogOpen(true);
+      return false;
+    }
+    // Discard only after the requested navigation has actually succeeded.
+    if (intent.kind === "navigate" && !saved) {
       if (workspaceTab === "inbox") updateDraftDirty(false);
       else if (workspaceTab === "products") updateOwnDirty(false);
       else updateGroupDirty(false);
     }
     setLeaveDialogOpen(false);
     setLeaveError("");
-    intent.run();
+    return true;
   };
   const cancelPendingLeave = () => {
-    if (!leaveGuard.cancel()) return;
-    setLeaveDialogOpen(false);
-    setLeaveError("");
+    if (leaveGuard.cancel() || (leaveGuard.phase() === "idle" && !leaveGuard.hasPending())) {
+      markCloseFailureAvailable(false);
+      setForceCloseConfirm(false);
+      setLeaveDialogOpen(false);
+      setLeaveError("");
+    }
+  };
+  const retryWindowClose = () => {
+    const started = destroyAction.current();
+    if (started) {
+      setLeaveDialogOpen(false);
+      setLeaveError("");
+    }
+  };
+  const confirmForceClose = () => {
+    if (!forceCloseConfirm || !isTauri()) return;
+    const currentWindow = getCurrentWindow();
+    forceCloseBypass.current = true;
+    window.setTimeout(() => { forceCloseBypass.current = false; }, 2_000);
+    void currentWindow.close().catch(error => {
+      forceCloseBypass.current = false;
+      markCloseFailureAvailable(true);
+      setForceCloseConfirm(false);
+      setLeaveError("强制关闭请求失败。可以重试关闭，或返回应用保留当前修改。");
+      setLeaveDialogOpen(true);
+      console.error("Desktop forced close failed", error);
+    });
   };
   const saveAndLeave = async () => {
     if (closeGuardState.current.approving || leaveGuard.phase() !== "confirming" || !leaveGuard.hasPending()) return;
@@ -775,15 +879,33 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
       </div>
       {leaveDialogOpen && <div className="workbench-guard-backdrop">
         <section className="workbench-guard-dialog" role="dialog" aria-modal="true" aria-labelledby="workbench-guard-title">
-          <h2 id="workbench-guard-title">当前有未保存的修改</h2>
-          <p>先保存再继续，或放弃本次修改。取消会留在当前页面。</p>
+          <h2 id="workbench-guard-title">{closeFailureAvailable ? "窗口关闭未完成" : leaveGuard.hasPending() ? "当前有未保存的修改" : "操作未完成"}</h2>
+          <p>{closeFailureAvailable
+            ? "窗口未能正常关闭。你可以重试、返回应用，或在二次确认后强制关闭。"
+            : leaveGuard.hasPending()
+              ? "先保存再继续，或放弃本次修改。取消会留在当前页面。"
+              : "目标操作未能完成，当前页面和修改均已保留。"}</p>
           {leaveError && <p className="workbench-guard-error" role="alert">{leaveError}</p>}
           <div className="workbench-guard-actions">
-            <button type="button" className="workbench-guard-save" onClick={() => void saveAndLeave()} disabled={leaveBusy || approving || !leaveGuard.hasPending()}>
-              {leaveBusy ? "正在保存…" : "保存并继续"}
-            </button>
-            <button type="button" onClick={() => finishPendingLeave(false)} disabled={leaveBusy || approving || !leaveGuard.hasPending()}>放弃修改</button>
-            <button type="button" onClick={cancelPendingLeave} disabled={leaveBusy}>取消</button>
+            {closeFailureAvailable ? (forceCloseConfirm ? <>
+              <p role="alert">强制关闭会立即结束桌面窗口，可能丢失所有尚未保存的修改。确认继续？</p>
+              <button type="button" className="workbench-guard-save" onClick={confirmForceClose}>确认强制关闭</button>
+              <button type="button" onClick={() => setForceCloseConfirm(false)}>返回</button>
+            </> : <>
+              <button type="button" className="workbench-guard-save" onClick={retryWindowClose} disabled={destroyPending}>
+                {destroyPending ? "关闭请求仍在等待…" : "重试关闭"}
+              </button>
+              <button type="button" onClick={() => setForceCloseConfirm(true)}>强制关闭…</button>
+              <button type="button" onClick={cancelPendingLeave} disabled={destroyPending}>返回应用</button>
+            </>) : <>
+              {leaveGuard.hasPending() && <>
+                <button type="button" className="workbench-guard-save" onClick={() => void saveAndLeave()} disabled={leaveBusy || approving}>
+                  {leaveBusy ? "正在保存…" : "保存并继续"}
+                </button>
+                <button type="button" onClick={() => finishPendingLeave(false)} disabled={leaveBusy || approving}>放弃修改</button>
+              </>}
+              <button type="button" onClick={cancelPendingLeave} disabled={leaveBusy}>{leaveGuard.hasPending() ? "取消" : "关闭"}</button>
+            </>}
           </div>
         </section>
       </div>}

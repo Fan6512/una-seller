@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createRunNoticePersistence, writeRunNoticeState } from "../src/backgroundTaskStore.ts";
 import { listingSyncAggregateProgress, listingSyncTaskPercent, listingSyncActivePhaseTitle, listingSyncCountLabel, listingSyncScopeCounts, listingSyncGroupTitle } from "../src/listingSyncProgress.ts";
 
 test("scope counts clamp independently without mutating server data", () => {
@@ -257,4 +258,39 @@ test("failed notice persistence retries the same state without advancing the con
   const state=createRunNoticeTracker().keys();
   persist(state);persist(state);persist(state);
   assert.equal(attempts,2);
+});
+
+
+test("notice persistence retries a failed primary write but ignores legacy cleanup failures", () => {
+  const state = {active:["run-1"],terminal:[],attention:[],members:[],missingSince:[]};
+  let writes = 0;
+  const persisted = [];
+  const storage = {
+    setItem(_key, value) {
+      writes++;
+      if (writes === 1) throw new Error("quota exceeded");
+      persisted.push(value);
+    },
+    removeItem() { throw new Error("legacy key cleanup denied"); },
+  };
+  const persist = createRunNoticePersistence(serialized =>
+    writeRunNoticeState(storage,"notice-key",serialized,["legacy-a","legacy-b"]));
+  persist(state);
+  persist(state);
+  persist(state);
+  assert.equal(writes,2,"a failed primary write is retried, then deduplicated after success");
+  assert.deepEqual(persisted,[JSON.stringify(state)]);
+});
+
+test("notice persistence reports a failed primary storage write without advancing the watermark", () => {
+  const state = {active:["run-2"],terminal:[],attention:[],members:[],missingSince:[]};
+  let writes = 0;
+  const persist = createRunNoticePersistence(serialized =>
+    writeRunNoticeState({
+      setItem() { writes++; throw new Error("storage unavailable"); },
+      removeItem() {},
+    },"notice-key",serialized,[]));
+  persist(state);
+  persist(state);
+  assert.equal(writes,2);
 });

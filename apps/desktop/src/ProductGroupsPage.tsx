@@ -10,6 +10,7 @@ import { WorkbenchSaveBar, handleWorkbenchSaveKey } from "./WorkbenchSaveBar";
 import { workbenchGridTemplateColumns } from "./workbenchSplitLayout";
 import { effectiveWorkbenchView } from "./workbenchPresentation";
 import type { WorkbenchLeaveRequest, WorkbenchSaveAction, WorkbenchSaveRegistration } from "./workbenchGuard";
+import { saveFailureMessage, saveNeedsReadback, WORKBENCH_SAVE_TIMEOUT_MS } from "./workbenchRules";
 
 type GroupEditor = {
   name: string;
@@ -232,7 +233,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
         purchase_cost_cny: nullableNumber(editor.purchase_cost_cny),
         expected_revision: group.revision,
       };
-      const result = await updateProductGroup(group.id, input, AbortSignal.timeout(20_000));
+      const result = await updateProductGroup(group.id, input, AbortSignal.timeout(WORKBENCH_SAVE_TIMEOUT_MS));
       setCurrentGroup(result.group);
       setEditor(editorFromGroup(result.group));
       setGroups(previous => previous.map(item => item.id === result.group.id ? result.group : item));
@@ -245,9 +246,9 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
         setStatus(code === 409
           ? "同款组已被其他操作更新，请重新读取服务器版本后再继续。"
           : "同款组已不存在或不可访问，请重新读取服务器状态。");
-      } else if (code === undefined || code === 408 || code >= 500) {
+      } else if (saveNeedsReadback(code)) {
         setUnknown(true);
-        setStatus("保存结果未确认，请重新读取服务器状态，勿重复提交。");
+        setStatus(saveFailureMessage(error) ?? "保存结果未确认，请重新读取服务器状态，勿重复提交。");
       } else {
         setStatus(error instanceof Error ? error.message : "同款组保存失败");
       }

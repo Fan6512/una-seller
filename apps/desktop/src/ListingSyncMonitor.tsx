@@ -5,7 +5,7 @@ import { copyAttentionKey, copyImageNeedsAttention, copyTaskActive, copyTaskObse
 import type { CopyTaskStore } from "./copyTaskStore";
 import { listingSyncAggregateProgress, listingSyncCountLabel, listingSyncGroupTitle } from "./listingSyncProgress";
 import { useOperationFeedback } from "./operationFeedbackContext";
-import { createRunNoticePersistence, createRunNoticeTracker, type BackgroundTaskStore, type BackgroundTaskSnapshot, type RunObservation, type RunNoticeState } from "./backgroundTaskStore";
+import { createRunNoticePersistence, createRunNoticeTracker, writeRunNoticeState, type BackgroundTaskStore, type BackgroundTaskSnapshot, type RunObservation, type RunNoticeState } from "./backgroundTaskStore";
 
 const STORAGE_PREFIX = "una-seller:listing-sync:";
 function storageKey(accountId:string) { return STORAGE_PREFIX+"evidence-v2:"+encodeURIComponent(accountId); }
@@ -37,13 +37,15 @@ function readState(accountId:string):Partial<RunNoticeState> {
   }catch{return {};}
 }
 function writeState(accountId:string,serialized:string):boolean {
+  const suffix=":"+encodeURIComponent(accountId);
+  const legacyKeys=["previous-active","seen-terminal","seen-attention"]
+    .map(key=>STORAGE_PREFIX+key+suffix);
+  // In-memory evidence remains available when the primary storage write fails.
   try {
-    window.localStorage.setItem(storageKey(accountId),serialized);
-    const suffix=":"+encodeURIComponent(accountId);
-    for(const key of ["previous-active","seen-terminal","seen-attention"])
-      window.localStorage.removeItem(STORAGE_PREFIX+key+suffix);
-    return true;
-  }catch{/* In-memory evidence remains available. */ return false;}
+    return writeRunNoticeState(window.localStorage,storageKey(accountId),serialized,legacyKeys);
+  } catch {
+    return false;
+  }
 }
 function copyStateLabel(task:CopyTaskStatus) {
   return ({queued:"排队中",running:"读取商品资料",retry_wait:"等待自动重试",needs_review:"等待核实",completed:"已入库",cancelled:"已取消",failed:"失败"})[task.state];
@@ -389,7 +391,15 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
       }
     };
     void poll();
-    return () => { stopped = true; unsubscribe(); if (timer) clearTimeout(timer); controller?.abort(); taskStore.clear(); };
+    return () => {
+      stopped = true;
+      unsubscribe();
+      if (timer) clearTimeout(timer);
+      controller?.abort();
+      // Persist the final in-memory notice snapshot before clearing task state.
+      try { feedback.flushNotices(); } catch { /* Cleanup must still release resources. */ }
+      taskStore.clear();
+    };
   }, [feedback,accountId,taskStore,copyTaskStore]);
   return null;
 }
