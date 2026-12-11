@@ -361,24 +361,24 @@ collections
 
 **C. Core / HTTP / Finance**
 
-11. **httpapi → user_service_credentials / user_product_pricing_settings（handler 直接持久化）**
+12. **httpapi → user_service_credentials / user_product_pricing_settings（handler 直接持久化）**
     - credentials 以 `(owner_user_id, kind)` 定位；写 provider/base_url/model/region/app_id/key_id/encrypted_data，revision 自增；删除也按 owner + kind；日志只记非密钥操作元数据。读取按 owner + kind。
     - pricing 以 owner_user_id 定位，字段为 package_fee_cny、fx_mode、manual_fx_rate、tiers、revision；更新使用 expected revision CAS，冲突返回 409；提交后回读，回读失败明确为“已提交但结果待核实”。
     - 这是层次耦合而非当前 owner 越权证据；后续若抽离，应保留 owner 谓词、revision 与未知提交结果语义。
     - 来源：[AccountServices save/lookup](../../backend/internal/httpapi/account_services.go)、[product pricing handler](../../backend/internal/httpapi/product_pricing.go)。
 
-12. **Core app.users bootstrap（四个幂等入口）**
+13. **Core app.users bootstrap（四个幂等入口）**
     - `collections/store.go`、`httpapi/account_services.go`、`httpapi/product_pricing.go`、`meli/oauth.go` 均只执行 `INSERT INTO app.users(id) ... ON CONFLICT DO NOTHING`，owner 来自已验证 Auth identity / 服务端 OAuth state，不接收客户端自选角色。
     - 不写 role、权限或 profile；它是 Core 身份外键按需建立，不代表四个模块分别拥有 users。
     - 来源：[collections](../../backend/internal/collections/store.go)、[account services](../../backend/internal/httpapi/account_services.go)、[product pricing](../../backend/internal/httpapi/product_pricing.go)、[OAuth](../../backend/internal/meli/oauth.go)。
 
-13. **meli CopyTask status API → own_products / media_refs（只读状态投影）**
+14. **meli CopyTask status API → own_products / media_refs（只读状态投影）**
     - 主任务必须匹配 id + owner_user_id + task_kind='single_copy'；所有 media_refs 子查询均按 owner_user_id=t.owner_user_id AND own_product_id=t.product_id 过滤。
     - 读取 task 的 state、product_id、error_code、publication_blocked、review 数量、updated_at / finished_at；聚合 media_refs 的总数、pending、ready、failed（排除 source_missing）和 source_missing 数量。
     - own_products 子查询按 p.owner_user_id=t.owner_user_id AND p.id=t.product_id 读取 listing_fields，计算 gallery + SKU groups 中缺少 position 0 主图的组数；商品已删除时 MissingImageGroups 为 nil。
     - 语义：completed 只表示标准商品、初始图片引用和任务结果已原子提交，不表示图片 ready、local_ready 或可刊登；source_missing 与下载失败分开统计。
     - 来源：[GetCopyTask](../../backend/internal/meli/import_copy_api.go#L95-L140)。
-14. **meli daily FX → daily_usd_cny_rates（全局表写入）**
+15. **meli daily FX → daily_usd_cny_rates（全局表写入）**
     - 写入 accounting_day、observation_day、raw_rate、locked_rate、source；冲突键为 accounting_day，ON CONFLICT DO NOTHING。
     - 表无 owner_user_id；同一 accounting day 首次锁定后不由后续刷新覆盖。
     - 来源：[saveDailyFX](../../backend/internal/meli/daily_fx.go#L76-L83)。
