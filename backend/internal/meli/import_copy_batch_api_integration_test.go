@@ -664,7 +664,6 @@ func TestWB06D35BBatchCreatePersistsMaximumSelectionSet(t *testing.T) {
 	}
 }
 
-
 func TestWB06D35BBatchCancelMaximumSelectionSet(t *testing.T) {
 	useWB06D35AIsolatedTestDatabase(t)
 	s, db, owner, store := setupRefreshTest(t)
