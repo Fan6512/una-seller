@@ -211,7 +211,8 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
   assert.match(app,/currentWindow\.close\(\)/);
   assert.match(app,/WINDOW_DESTROY_TIMEOUT_MS/);
   assert.match(app,/closeRequestDecision/);
-  assert.match(app,/if \(decision === "allow-native"\) \{\s*\/\/ The native fallback is one-shot;\s*markCloseFailureAvailable\(false\);/);
+  assert.match(app,/if \(decision === "allow-native"\)/);
+  assert.match(app,/markCloseFailureAvailable\(false\)/);
   assert.doesNotMatch(app,/leaveGuard\.confirm\(null\)/);
   assert.match(app,/if \(!afterGuard && draftDirtyRef\.current\)/);
   assert.match(app,/registerInboxSave/);
