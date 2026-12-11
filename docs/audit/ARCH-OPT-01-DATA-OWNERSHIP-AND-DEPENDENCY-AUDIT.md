@@ -240,7 +240,7 @@ media / notifications / aicore / publication
 | `collections` | `meli_copy_tasks` | 读/写 | 编辑器读取复制状态、写 `copy_reviewed_revision` | **跨模块写入未通过 owner 契约** |
 | `collections` | `media_refs` | 读/写 | 图片墙读取、编辑、重试及 slot 变更 | **直接操作媒体状态/引用表** |
 | `media` | `meli_copy_tasks` | 读 | 仅领取已完成复制任务的图片引用 | 合理只读，但需在矩阵中固定 |
-| `meli` publication | `meli_copy_tasks`, `media_refs` | 读 | 刊登前阻止未完成图片/复制状态 | 合理只读门禁 |
+| `meli` publication | `meli_copy_tasks` | 读 | 刊登前阻止未完成复制状态 | 合理只读门禁 |
 | `httpapi` | `user_service_credentials`, `user_product_pricing_settings` | 读/写 | 账号服务配置、商品定价配置 | owner 谓词存在；持久化位置在 HTTP 包内，属于层次耦合 |
 
 关键证据：
