@@ -340,7 +340,9 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
       try {
         request = currentWindow.destroy();
       } catch (error) {
-        showDestroyFailure(error);
+        // Defer the dialog until finishPendingLeave has completed its current
+        // state transition; otherwise its success cleanup could hide the error.
+        void Promise.resolve().then(() => showDestroyFailure(error));
         return true;
       }
       destroyInFlight.current = true;
@@ -509,16 +511,23 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
   const confirmForceClose = () => {
     if (!forceCloseConfirm || !isTauri()) return;
     const currentWindow = getCurrentWindow();
-    forceCloseBypass.current = true;
-    window.setTimeout(() => { forceCloseBypass.current = false; }, 2_000);
-    void currentWindow.close().catch(error => {
+    const showFailure = (error: unknown) => {
       forceCloseBypass.current = false;
       markCloseFailureAvailable(true);
       setForceCloseConfirm(false);
       setLeaveError("强制关闭请求失败。可以重试关闭，或返回应用保留当前修改。");
       setLeaveDialogOpen(true);
       console.error("Desktop forced close failed", error);
-    });
+    };
+    forceCloseBypass.current = true;
+    // Tauri normally emits CloseRequested before close() settles. This timer
+    // prevents a stale one-shot bypass if the native event is not delivered.
+    window.setTimeout(() => { forceCloseBypass.current = false; }, 2_000);
+    try {
+      void currentWindow.close().catch(showFailure);
+    } catch (error) {
+      showFailure(error);
+    }
   };
   const saveAndLeave = async () => {
     if (closeGuardState.current.approving || leaveGuard.phase() !== "confirming" || !leaveGuard.hasPending()) return;
