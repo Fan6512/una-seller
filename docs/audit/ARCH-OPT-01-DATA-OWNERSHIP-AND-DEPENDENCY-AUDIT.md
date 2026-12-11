@@ -195,7 +195,7 @@
 
 | 表 | 逻辑所有者 / 唯一写入责任 | 授权范围 / 主要读取方 | 生产状态 |
 |---|---|---|---|
-| `meli_import_identities` | WB-06 预留的身份映射表；私有 helper 位于 `meli/import_identity.go` | owner + merchant + identity | **生产存在，0 行；当前无 public API / Worker caller，未接入活动复制链路** |
+| `meli_import_identities` | WB-06 预留的身份映射表；私有 helper 位于 `meli/import_identity.go` | owner + merchant + identity | **生产存在；2026-12-11 08:25:19 UTC 精确 COUNT(*)=0；当前无 public API / Worker caller，未接入活动复制链路** |
 | `media_assets` | 共享媒体资产；media | owner + asset | **生产缺失** |
 | `media_refs` | 共享媒体引用与资产状态；media；商品编辑/复制通过契约提出变更 | owner + own product + variant + position | **生产缺失** |
 | `meli_copy_tasks` | 商品复制任务/恢复；WB-06 | owner + request/store/merchant/item | **生产缺失** |

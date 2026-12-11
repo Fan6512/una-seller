@@ -4,7 +4,7 @@
 > 状态：只读证据；没有生产 DDL/DML、迁移、重启或配置变更。  
 > Supabase 项目：una-seller / project ref rwktwfxzfkzglxwaulcm；region ap-northeast-1；项目状态 ACTIVE_HEALTHY。  
 > 数据库：postgres；PostgreSQL 17.11（项目元数据版本 17.11.0.019）。  
-> 捕获窗口：2026-12-11 05:11:34–08:14:43 UTC；各查询的实际时间列在结果中。  
+> 捕获窗口：2026-12-11 05:11:34–08:25:19 UTC；各查询的实际时间列在结果中。  
 > 敏感性：不包含账号 ID、店铺 ID、seller ID、订单明细、完整 DSN、密码、token 或密钥。
 
 ## 1. 执行边界与身份
@@ -210,6 +210,22 @@ COMMIT;
 | meli_import_identities | true |
 
 结论：生产当前为 39 张 app 表；main 的迁移定义为 46 张表（42 个 SQL 迁移文件，0037 保留缺号），缺少 7 张表和 0042 的 display_name。本附录未执行迁移。Supabase CLI migration ledger 不作为 Go migrations.Apply 的业务迁移状态依据。
+
+
+### 3.3 meli_import_identities 精确行数
+
+SQL：
+
+~~~sql
+BEGIN READ ONLY;
+SELECT
+  clock_timestamp() AT TIME ZONE 'UTC' AS observed_at_utc,
+  count(*) AS meli_import_identities_rows
+FROM app.meli_import_identities;
+COMMIT;
+~~~
+
+结果（2026-12-11 08:25:19.812639 UTC）：表存在，精确 COUNT(*) = 0。该结果仅描述本次快照；不表示该私有 helper 已被活动复制 API / Worker 调用。
 
 ## 4. 可复现的 21 项 owner/store 与 marketplace 检查
 
