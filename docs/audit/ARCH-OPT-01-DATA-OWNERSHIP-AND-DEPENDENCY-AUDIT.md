@@ -187,7 +187,7 @@
 | `meli_notification_inbox` | 通知接收/去重基础设施；notifications | owner + store + application + resource | webhook seller 映射必须唯一，否则 fail-closed |
 | `meli_notification_jobs` | 通知持久任务队列；notifications | owner + store + application + topic | meli 处理器消费 |
 | `meli_notification_cooldowns` | 通知冷却/节流；notifications | owner + store + application | 共享基础状态 |
-| `meli_order_read_coordination` | 官方 API 共享读协调；notifications/meli | application_id，全局 | 不是用户私有数据 |
+| `meli_order_read_coordination` | Core 官方订单 API 共享读协调；唯一生产写入入口为 `meli/order_coordination.go` | `application_id`，全局；notifications 只读用于阻止冲突领取/发现 | 不含 owner 或资源 ID；持久化 next_request_at / next_search_at / retry_until，按 greatest 单调延长；不是用户私有数据 |
 | `meli_order_discovery` | 订单发现游标；notifications | owner + store + site + logistic + seller | 后台发现任务 |
 | `meli_missed_feed_replay` | webhook 补偿/重放游标；notifications | application + topic + credential scope | 系统级游标，不归某个商品/订单用户字段 |
 
