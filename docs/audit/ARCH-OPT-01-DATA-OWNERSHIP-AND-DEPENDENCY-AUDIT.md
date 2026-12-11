@@ -437,8 +437,8 @@ collections
 
 A01 的操作顺序与停写、备份、显式迁移、迁移后验证及回滚边界，沿用[统一后端发布准备与安全验收](../architecture/UNIFIED-BACKEND-DEPLOY-PREP-20261206.md)的 DEPLOY-01–05 / §4–6。该文件中的 2026-12-06 生产身份、候选制品及门禁状态均为历史快照，不得当作当前生产状态；执行时必须重新核实。下列三方绑定是对既有发布门禁的补充，仍由发布负责人人工执行，不是自动化门禁：
 1. **制品身份：** 固定候选二进制 SHA256、`go version -m` 中的 VCS revision，并确认 `vcs.modified=false`；记录实际执行 `api migrate` 的二进制 SHA。
-2. **目标数据库身份：** 在生产主机从服务受保护的同一环境读取 `DATABASE_URL`，只在内存中解析 Supabase project ref；禁止输出完整 DSN、用户名密码或 token。无法可靠解析/核对 ref 时 fail closed。通过该 DSN 建立 `BEGIN READ ONLY` 会话，记录 `current_database()`、`current_user`、`version()` 与项目 ref，确认它们指向获批项目。
-3. **迁移回执：** 在停写、备份与维护窗口门禁完成后，使用上述固定二进制和同一受保护环境显式执行 `api migrate`；记录开始/结束时间、退出码、制品 SHA、VCS revision、目标 project ref，以及迁移前后 catalog 表/列/约束/索引指纹。迁移后再以同一目标库执行只读复核。
+2. **目标数据库身份：** 在生产主机从服务受保护的同一环境读取 `DATABASE_URL`，只在内存中解析 Supabase project ref；仅接受可明确验证的直连主机 `db.<project-ref>.supabase.co`，或 Supabase pooler 主机配合用户名 `postgres.<project-ref>` 的标准格式。自定义主机/用户名、格式不匹配或无法唯一解析时 fail closed，不猜测、不回退到本地推断。禁止输出完整 DSN、用户名密码或 token。通过该 DSN 建立 `BEGIN READ ONLY` 会话，记录 `current_database()`、`current_user`、`version()` 与 project ref，确认它们指向获批项目。
+3. **迁移回执：** 在停写、备份与维护窗口门禁完成后，使用上述固定二进制和同一受保护环境显式执行 `api migrate`；当前 runner 会顺序重放嵌入式迁移链（main 0001–0043，0037 保留缺号），没有逐版本业务 migration ledger，且 `main.go` 给整个调用 15 秒 Context。不得假定它只执行“缺失迁移”；必须先在最新备份恢复出的 PG17 隔离库验证完整迁移链两次均稳定在 15 秒内，超时/部分失败即 BLOCKED，先独立修复迁移 runner 再申请发布。记录开始/结束时间、退出码、制品 SHA、VCS revision、目标 project ref，以及迁移前后 catalog 表/列/约束/索引指纹。迁移后再以同一目标库执行只读复核。
 4. **禁止泄露：** 回执仅保存 project ref、DB identity、制品哈希、时间、退出码与脱敏 catalog 摘要；不得保存完整 DSN 或凭据。
 5. **证据一致性：** 制品 SHA/VCS、目标 project ref/DB identity、迁移回执三者任一不一致或缺失均为 BLOCKED。该检查由发布负责人按清单执行，不得写成“自动验证”。
 
