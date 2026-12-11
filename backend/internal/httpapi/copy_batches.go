@@ -92,7 +92,11 @@ func (a collectionAPI) copyBatchRoute(service copyBatchService, action string) h
 		case errors.Is(err, meli.ErrCopyBatchesDisabled):
 			writeCopyBatchError(w, http.StatusServiceUnavailable, "copy_batch_api_disabled", "copy batch API disabled")
 		case err != nil:
-			writeCopyBatchError(w, http.StatusServiceUnavailable, "copy_batch_unavailable", "copy batch unavailable; retry with the same request id and payload")
+			message := "copy batch unavailable; retry the same operation"
+			if action == "create" {
+				message = "copy batch unavailable; retry with the same request id and payload"
+			}
+			writeCopyBatchError(w, http.StatusServiceUnavailable, "copy_batch_unavailable", message)
 		default:
 			status := http.StatusOK
 			if action == "create" {
