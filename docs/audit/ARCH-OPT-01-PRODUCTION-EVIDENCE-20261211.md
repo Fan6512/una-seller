@@ -4,7 +4,7 @@
 > 状态：只读证据；没有生产 DDL/DML、迁移、重启或配置变更。  
 > Supabase 项目：una-seller / project ref rwktwfxzfkzglxwaulcm；region ap-northeast-1；项目状态 ACTIVE_HEALTHY。  
 > 数据库：postgres；PostgreSQL 17.11（项目元数据版本 17.11.0.019）。  
-> 捕获窗口：2026-12-11 05:11:34–05:18:30 UTC；各查询的实际时间列在结果中。  
+> 捕获窗口：2026-12-11 05:11:34–05:38:14 UTC；各查询的实际时间列在结果中。  
 > 敏感性：不包含账号 ID、店铺 ID、seller ID、订单明细、完整 DSN、密码、token 或密钥。
 
 ## 1. 执行边界与身份
@@ -613,7 +613,37 @@ COMMIT;
 
 其余为 status / marketplace / seller_id CHECK。当前没有 UNIQUE(id, owner_user_id)。因此后续若为引用店铺的子表增加 owner + store 组合 FK，父表需先增加匹配的组合唯一键；#220/0042 与 0043 当前没有建立这条 store 组合 FK。
 
-## 9. 可复现性与限制
+
+## 9. meli_notification_inbox vacuum / analyze 观察
+
+SQL：
+
+~~~sql
+BEGIN READ ONLY;
+SELECT
+  clock_timestamp() AT TIME ZONE 'UTC' AS observed_at_utc,
+  pg_size_pretty(pg_relation_size('app.meli_notification_inbox'::regclass)) AS heap_size,
+  pg_size_pretty(pg_indexes_size('app.meli_notification_inbox'::regclass)) AS index_size,
+  pg_size_pretty(pg_total_relation_size('app.meli_notification_inbox'::regclass)) AS total_size,
+  s.n_live_tup AS estimated_live_rows,
+  s.n_dead_tup AS estimated_dead_rows,
+  s.last_autovacuum AT TIME ZONE 'UTC' AS last_autovacuum_utc,
+  s.autovacuum_count,
+  s.last_autoanalyze AT TIME ZONE 'UTC' AS last_autoanalyze_utc
+FROM pg_stat_user_tables s
+WHERE s.relid='app.meli_notification_inbox'::regclass;
+COMMIT;
+~~~
+
+结果（2026-12-11 05:38:14.975397 UTC）：
+
+| heap | indexes | total | estimated live | estimated dead | last autovacuum UTC | autovacuum count | last autoanalyze UTC |
+|---:|---:|---:|---:|---:|---|---:|---|
+| 568 kB | 12 MB | 13 MB | 1,841 | 331 | 2026-12-11 04:56:37.131154 | 288 | 2026-12-11 05:33:37.128215 |
+
+n_live_tup / n_dead_tup 仍是统计估算；autovacuum_count 为累计次数。该快照支持“近期发生过 autovacuum / autoanalyze”，但不意味着 dead tuples 会持续为零，也不构成重建索引的依据。
+
+## 10. 可复现性与限制
 
 1. 本附录固化的是 2026-12-11 新建的 21 项检查集；原始审计临时 SQL 未保存，不能声称与旧查询逐字节相同。
 2. 21 项检查的 rows_checked 为逐项计数之和，存在关系重叠；不是去重后的数据库行总数。9 项当时为空表/空关系，不能算作非空样本覆盖。
