@@ -17,6 +17,7 @@ var (
 	ErrCopyBatchRequestConflict   = errors.New("copy batch request id payload conflict")
 	ErrCopyBatchAnchorUnavailable = errors.New("copy batch has no authorized coordinator anchor")
 	ErrCopyBatchTerminal          = errors.New("copy batch already terminal")
+	ErrCopyBatchCompletionPending = errors.New("copy batch work is complete and awaits final settlement")
 	ErrCopyBatchInvalid           = errors.New("invalid copy batch request")
 	ErrCopyBatchIDUnavailable     = errors.New("unable to allocate an isolated copy batch task id")
 	ErrCopyBatchSelectionTooSmall = errors.New("normalized copy batch must contain at least two selections")
@@ -197,6 +198,9 @@ func (s *Service) createCopyBatchRecordWithID(ctx context.Context, owner string,
 	if err != nil {
 		return "", ErrCopyBatchInvalid
 	}
+	// One 5-second deadline bounds the entire create operation, including all
+	// collision retries. Attempts deliberately do not each receive a fresh
+	// 5 seconds: retry amplification must not extend the frozen DB budget.
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 
@@ -495,9 +499,21 @@ func (s *Service) getCopyBatch(ctx context.Context, owner, id string) (CopyBatch
 	if err != nil {
 		return CopyBatchStatus{}, err
 	}
-	classifiedRows := out.Stats.CompletedRows + out.Stats.ActiveRows + out.Stats.NeedsReviewRows +
+	// Reconcile the joined aggregate against the Selection base table through
+	// an independent query. This detects JOIN fan-out and duplicate ordinals;
+	// the bucket sum below is only a partition-arithmetic check, not proof
+	// that the CASE classification itself is semantically correct.
+	var rawSelectionCount, distinctOrdinalCount int
+	if err := tx.QueryRow(readCtx, `SELECT count(*)::integer,count(DISTINCT ordinal)::integer
+ FROM app.meli_copy_batch_selections
+ WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid`, owner, id).Scan(
+		&rawSelectionCount, &distinctOrdinalCount); err != nil {
+		return CopyBatchStatus{}, err
+	}
+	bucketTotal := out.Stats.CompletedRows + out.Stats.ActiveRows + out.Stats.NeedsReviewRows +
 		out.Stats.RejectedRows + out.Stats.CancelledRows
-	if out.CoordinatorState == "" || classifiedRows != out.Stats.SelectionCount {
+	if out.CoordinatorState == "" || rawSelectionCount != distinctOrdinalCount ||
+		out.Stats.SelectionCount != rawSelectionCount || bucketTotal != rawSelectionCount {
 		return CopyBatchStatus{}, errors.New("copy batch persisted state/statistics are inconsistent")
 	}
 	out.Stats.DeduplicatedRows = out.Stats.CompletedRows - out.Stats.CompletedProducts
@@ -534,12 +550,11 @@ func (s *Service) getCopyBatch(ctx context.Context, owner, id string) (CopyBatch
 		return CopyBatchStatus{}, err
 	}
 	rows.Close()
-	if len(out.Selections) != out.Stats.SelectionCount {
+	if len(out.Selections) != distinctOrdinalCount {
 		return CopyBatchStatus{}, errors.New("copy batch selection snapshot is incomplete")
 	}
-	if err := tx.Commit(readCtx); err != nil {
-		return CopyBatchStatus{}, err
-	}
+	// This is a read-only snapshot. Rollback via the deferred cleanup rather
+	// than paying for an unnecessary COMMIT round trip.
 	return out, nil
 }
 
@@ -578,7 +593,7 @@ func (s *Service) cancelCopyBatchRecord(ctx context.Context, owner, id string) e
 		// without manufacturing a cancellation timestamp or rewriting finish.
 		return tx.Commit(cancelCtx)
 	default:
-		return ErrCopyBatchTerminal
+		return errors.New("copy batch has an unsupported persisted state")
 	}
 
 	// Fixed lock order: Batch -> all Groups -> all batch Tasks -> all Selections.
@@ -650,7 +665,7 @@ func (s *Service) cancelCopyBatchRecord(ctx context.Context, owner, id string) e
 		return err
 	}
 	if completedRows > 0 && outsideCompletedRows == 0 {
-		return ErrCopyBatchTerminal
+		return ErrCopyBatchCompletionPending
 	}
 
 	var now time.Time
