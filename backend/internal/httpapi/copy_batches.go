@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 
@@ -37,7 +38,10 @@ func (a collectionAPI) copyBatchRoute(service copyBatchService, action string) h
 		// This gate is intentionally false in D3.5B. Keep routes registered so
 		// clients receive a stable 503 rather than a misleading 404, but no
 		// create/query/cancel operation is externally reachable before D3.5F.
+		// The concrete *meli.Service gate is nil-receiver safe and compile-time
+		// false in this phase; service==nil additionally handles a nil interface.
 		if service == nil || !service.CopyBatchAPIsEnabled() {
+			w.Header().Set("Retry-After", "5")
 			writeCopyBatchError(w, http.StatusServiceUnavailable, "copy_batch_api_disabled", "copy batch API disabled")
 			return
 		}
@@ -102,11 +106,15 @@ func (a collectionAPI) copyBatchRoute(service copyBatchService, action string) h
 			writeCopyBatchError(w, http.StatusBadRequest, "batch_selection_too_small", "batch selection must contain at least two distinct source coordinates")
 		case errors.Is(err, meli.ErrCopyBatchTerminal):
 			writeCopyBatchError(w, http.StatusConflict, "copy_batch_terminal", "copy batch is already terminal")
+		case errors.Is(err, meli.ErrCopyBatchCompletionPending):
+			writeCopyBatchError(w, http.StatusConflict, "copy_batch_completion_pending", "batch work is complete and awaits final settlement")
 		case errors.Is(err, meli.ErrCopyBatchInvalid):
 			writeCopyBatchError(w, http.StatusBadRequest, "invalid_copy_batch", "invalid copy batch request")
 		case errors.Is(err, meli.ErrCopyBatchesDisabled):
 			writeCopyBatchError(w, http.StatusServiceUnavailable, "copy_batch_api_disabled", "copy batch API disabled")
 		case err != nil:
+			w.Header().Set("Retry-After", "5")
+			log.Printf("copy batch %s failed owner=%s batch=%s error_type=%T", action, owner, r.PathValue("batch"), err)
 			message := "copy batch unavailable; retry the same operation"
 			if action == "create" {
 				message = "copy batch unavailable; retry with the same request id and payload"
