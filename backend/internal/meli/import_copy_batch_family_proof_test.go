@@ -177,7 +177,7 @@ func TestWB06D35CFamilyProofBindsPlannerAndOptionalIdentityFields(t *testing.T) 
 	}
 	candidate := func(proof copyBatchFamilyProofV1) importIdentityCandidate {
 		return importIdentityCandidate{
-			Key: ImportSourceKey{Owner: owner, Merchant: "100", Model: "up", ID: "500"},
+			Key:    ImportSourceKey{Owner: owner, Merchant: "100", Model: "up", ID: "500"},
 			Parent: "CBT10", Siteless: "U1", Members: []string{"U1"},
 			Mappings: copyBatchFamilyProofIdentityMappings(proof), FamilyProof: &proof,
 		}
