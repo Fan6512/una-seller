@@ -1,0 +1,402 @@
+# ARCH-OPT-01 · 数据归属、读写权限与依赖审计
+
+> 状态：只读取证完成；本报告不代表已实施边界重构、生产迁移或运行时安全改造。  
+> 审计日期：2026-12-11（UTC）  
+> 代码基线：`main` / `0b822da10e3eaf6dd4aabf7096d4a222a3496929`（#224 Squash Merge 后）  
+> 生产数据库：Supabase project ref `rwktwfxzfkzglxwaulcm`，PostgreSQL 17.11。报告不包含账号 ID、店铺 ID、订单明细或密钥。
+
+## 1. 结论摘要
+
+**当前架构可以继续保持单 Go 后端、单 PostgreSQL、集成式 ERP Core；不需要为了模块化全面拆包。** Go 包导入图没有观察到循环依赖，认证入口和主要数据路径存在 owner/store 范围检查，生产库 21 项抽样关联一致性检查均为 0 错配。
+
+但目前“逻辑模块边界”尚未完全落实为数据写入边界。最明确的缺口集中在商品复制与图片资产：
+
+1. `meli` 复制流程直接插入 `media_refs`；
+2. `collections/copy_images.go` 直接更新 `media_refs`，也直接更新 `meli_copy_tasks`；
+3. `media` 图片 Worker 和刊登流程读取 `meli_copy_tasks`；
+4. `collections` 读取复制任务表以构建商品编辑状态。
+
+这些读取大多有明确业务理由，但跨模块写入绕过了数据所有者入口，与 V2 §3 的写入契约不完全一致。**这是 ARCH-OPT-01 最值得后续收口的代码边界，不建议现在做机械拆包。**
+
+另一个重要事实：生产数据库当前只有 39 张 `app` 表；当前 main 的迁移定义包含 46 张表。生产缺少媒体资产及复制任务/批次表，并缺少店铺 `display_name` 列。没有执行任何迁移。
+
+### 结论分级
+
+| 项目 | 结论 | 级别 |
+|---|---|---|
+| Go 包导入方向 | 无循环依赖；组合根装配 | PASS |
+| API 身份验证 | 由 Supabase Auth 验证并产生 owner ID | PASS |
+| 生产表 RLS / Schema 权限 | 私有 Schema；非后端角色无访问权 | PASS（按现有私有后端模型） |
+| owner/store 数据关联 | 21 项抽样检查均无错配 | PASS（抽样，不是全量证明） |
+| 跨模块 SQL 读写所有权 | 复制/媒体存在直接跨域写入 | P2 |
+| 旧表 owner 组合外键 | 多处只有独立 FK，缺少 owner 与 parent 的组合约束 | P2 |
+| main 与生产 Schema | 7 张表及 1 个字段缺失 | P1 发布门禁 |
+| HTTP handler 直接持有 SQL | 2 个持久化入口 | P3 |
+| 数据库性能 | 未发现足以支持立即重构的证据；有 Worker 轮询观察项 | 观察 |
+
+## 2. 审计范围与方法
+
+### 2.1 代码与迁移
+
+- 检查 main 的架构规范、Foundation、后端设计、迁移注册与业务代码。
+- 检查 `backend/internal` 的 9 个 Go 包，共 270 个 Go 源码/测试文件；其中 `meli` 包 117 个文件（60 个非测试文件）。
+- 检查当前 main 的 42 个 SQL 迁移文件（编号至 0043；0037 为保留缺号）。
+- 对 `app.*` SQL 引用、Go 内部包导入和关键写入事务做静态核对。
+- 检查前端的职责边界：桌面端通过后端 HTTP API 访问业务数据，不持有 PostgreSQL 连接。
+
+### 2.2 生产数据库
+
+只读查询：
+- `pg_catalog`、`information_schema`、`pg_roles`、`pg_policies`、`pg_stat_user_tables`、`pg_stat_statements`。
+- Supabase 项目表清单、项目 Advisor 安全告警。
+- owner/store、owner/product、seller/site/logistic 关联一致性抽样。
+
+**本次没有执行 INSERT、UPDATE、DELETE、DDL、迁移、重启、配置修改或生产发布。**
+
+限制：当前 SQL 检查会话显示为 `postgres`；`pg_stat_activity` 未出现可明确归属为 UNA Seller Go API 的 application_name，因此没有把管理查询会话冒充为线上 Go 进程会话。后端运行时实际连接角色及其连接字符串仍需在受控只读运维检查中确认。
+
+## 3. 数据库访问权限与租户隔离
+
+### 3.1 生产数据库实际状态
+
+| 检查 | 实际结果 |
+|---|---|
+| PostgreSQL | 17.11 |
+| `app` Schema 业务表 | 39 |
+| RLS enabled | 39/39 |
+| `FORCE ROW LEVEL SECURITY` | 0 张启用 |
+| `app` Schema policies | 0 |
+| 表 owner | 39 张均为 `postgres` |
+| anon / authenticated / service_role 的 app Schema USAGE | 均无 |
+| anon / authenticated / service_role 的业务表 SELECT | 均无 |
+
+仓库 `backend/README.md:48` 明确说明：`app` 是私有 Schema，无 anon/authenticated grants 或 policies；Go 后端必须使用 schema/table-owning PostgreSQL role，默认绕过 RLS；不得把 Schema 暴露到 Supabase Data API。
+
+因此当前模型是：
+
+1. Supabase Auth 验证 Bearer token，服务端取得经过验证的 user ID；
+2. HTTP handler 的 `owner()` 通过验证器取得 owner；仅显式 allowlist 的只读路由可使用 VerifyFast；
+3. Go 后端以私有数据库连接访问 `app`；
+4. 用户级查询通过 `owner_user_id`，或先校验 owner 所属的 store，再按 store/site/logistic/seller/order 查询。
+
+关键代码：
+- [Supabase Auth Verify](../../backend/internal/httpapi/auth.go#L60-L100)
+- [HTTP owner 解析](../../backend/internal/httpapi/collections.go#L239-L265)
+- [订单写入要求调用方先锁定已验证店铺](../../backend/internal/meli/order_write.go#L10-L35)
+- [订单刷新重新校验 owner、seller、marketplaces](../../backend/internal/meli/order_refresh.go#L47-L80)
+- [后端私有 Schema 约束](../../backend/README.md#L48)
+
+**判断：** 私有 Schema 和无 Data API 授权是有效的外围隔离；但 RLS 没有 policy，且未 FORCE，不能把 RLS 当成 Go 后端的行级授权层。若后端连接角色是表 owner，行隔离完全依赖 Go 认证、SQL owner/store 谓词、事务锁与业务校验。不能直接添加 `auth.uid()` policy 或 FORCE RLS：当前 Go 连接没有证据表明会话内存在 Supabase JWT claim，且连接池/后台 Worker 不是逐请求 Supabase Data API 会话。
+
+### 3.2 owner/store 一致性检查
+
+对生产现有数据做了 21 项只读关联检查，覆盖：
+- owner 与 store 归属；
+- owner 与 own product / source product 归属；
+- owner 与工作稿/商品组成员归属；
+- 订单、刊登任务、索赔通知与 store marketplaces 的 seller/site/logistic 范围；
+- CBT publication 的 owner、store、product 对应关系。
+
+**21 项检查的 mismatch 计数全部为 0。**
+
+这说明当前抽样到的生产数据没有发现跨账号关联错配；它不能证明所有历史路径、所有 SQL 分支或未来写入永远正确。
+
+### 3.3 数据库级组合约束的不足
+
+若干旧表将 `owner_user_id` 与 parent ID 分别设为 FK，但没有把两者作为一个组合关系约束。典型对象包括：
+
+- `meli_store_connections` 与带 `owner_user_id + store_id` 的通知、发现、刊登任务、CBT 证据/发布输入/发布尝试表；
+- `collection_working_drafts` 的 `source_product_id + owner_user_id`；
+- `own_products.source_product_id + owner_user_id`；
+- `product_group_members.source_product_id + owner_user_id`。
+
+当前应用层有显式 owner/store 检查，且本次数据检查无错配；但数据库约束本身不能在所有这些关系上阻止“owner A + owner B 的 parent ID”被写入。
+
+**建议：** 后续仅对真实 owner-parent 关系补齐可验证的组合唯一键/组合 FK，采用现有数据先检查、必要时 NOT VALID 再验证的受控迁移方式。不要一次性给所有表加重复约束，也不要把本次审计变成生产 Schema 改造。
+
+值得复用的新模式：
+- `meli_import_identities` 对 `own_products(id, owner_user_id)` 的组合 FK；
+- `media_refs` 对 `own_products(id, owner_user_id)` 和 `media_assets(id, owner_user_id)` 的组合 FK；
+- `meli_copy_tasks` 对 `own_products(id, owner_user_id)` 的组合 FK；
+- 0043 批次、组、选择和证据表的 owner + batch/group 组合 FK。
+
+这些新约束是 WB-06 新表的目标模式，但对应表目前尚未出现在生产库中。
+
+## 4. 生产表归属与读写矩阵
+
+下表是**逻辑数据所有权**，不是要求每个表拆成独立 Go package。标为“继承”的表必须沿 parent/store 查询并验证 owner，不能把缺少 owner 字段理解成公开数据。
+
+### 4.1 ERP Core：身份、采集与标准产品库（10 张）
+
+| 表 | 逻辑所有者 / 唯一写入责任 | 授权范围 / 主要读取方 | 说明 |
+|---|---|---|---|
+| `users` | Core 身份映射；认证后按需建立 | 主键为经验证的 Auth user ID | 不是授权角色表 |
+| `source_products` | Core 采集箱；collections | `owner_user_id`；产品工作台、商品组、入库转换 | 来源商品快照 |
+| `source_product_variants` | Core 采集箱；collections | 通过 source product 继承 owner | 子表无独立 owner |
+| `source_product_images` | Core 采集箱；collections | 通过 source product 继承 owner | 子表无独立 owner |
+| `collection_working_drafts` | Core 工作稿；collections | owner + source product | source FK 与 owner FK 分离 |
+| `own_products` | Core 标准商品库；collections 入库契约 | `owner_user_id`；编辑、定价、刊登、复制和媒体 | WB-06 必须通过标准入库入口 |
+| `product_groups` | Core 同款组；collections | `owner_user_id`；商品工作台 | 当前同时保存采购/包装事实，见 §7 |
+| `product_group_members` | Core 同款组成员；collections | owner + group；source/draft 关联 | group 有组合 owner FK；source owner 主要由应用检查 |
+| `user_product_pricing_settings` | Core 定价设置；当前由 HTTP handler 直接持久化 | `owner_user_id`；collections 定价逻辑 | 有 revision CAS |
+| `user_service_credentials` | 账号服务配置基础能力；AccountServices | owner + kind；AI/翻译配置读取 | AES-GCM 加密，owner/kind 作为 AAD |
+
+### 4.2 ERP Core：店铺、刊登与发布（12 张）
+
+| 表 | 逻辑所有者 / 唯一写入责任 | 授权范围 / 主要读取方 | 说明 |
+|---|---|---|---|
+| `meli_oauth_states` | Core 店铺 OAuth；meli | owner | 一次性授权状态 |
+| `meli_store_connections` | Core 店铺身份与授权；meli | owner + store；订单、刊登、通知等授权读取 | Token ciphertext、seller、marketplaces；seller_id 全局唯一 |
+| `meli_cbt_c0_evidence` | Core 店铺资格证据；meli | owner + store | owner/store 分别 FK |
+| `meli_published_listings` | Core 已刊登快照；meli | store + site + logistic + listing；owner 从 store 继承 | 不应被来源产品覆盖 |
+| `meli_listing_syncs` | Core 刊登同步游标；meli | store + site + logistic；owner 从 store 继承 | 同步状态 |
+| `meli_listing_tasks` | Core 刊登同步任务；meli | owner + store + site + logistic + seller | Worker 事务内重新锁定店铺授权 |
+| `meli_listing_task_items` | Core 刊登任务子项；meli | task_id 继承 owner/store | 子表 |
+| `meli_listing_sync_runs` | Core 多站点同步运行；meli | owner + store | run 状态 |
+| `meli_listing_sync_run_tasks` | Core run 子项；meli | run/task 继承范围 | 子表 |
+| `cbt_publication_inputs` | Core 发布预检/批准证据；meli | owner + own product + store + site + revision | 应用层 join 校验 owner/store/product |
+| `cbt_publication_attempts` | Core 发布提交/恢复状态；meli | owner + own product + store | 持久化未知结果 |
+| `cbt_publication_identities` | Core 发布身份子记录；meli | request_id/store 继承 attempt owner | 子表 |
+
+### 4.3 ERP Core：订单、官方物流与财务（7 张）
+
+| 表 | 逻辑所有者 / 唯一写入责任 | 授权范围 / 主要读取方 | 说明 |
+|---|---|---|---|
+| `meli_orders` | Core 官方订单与财务证据；meli | store + site + logistic + seller + order；owner 经 store 验证 | 表中同时含订单快照、预计/实际财务证据 |
+| `meli_order_syncs` | Core 订单同步游标；meli | store + site + logistic；owner 经 store 验证 | 同步状态 |
+| `meli_order_skips` | Core 订单同步人工跳过记录；meli | store + 订单范围 | owner 经 store 验证 |
+| `meli_order_resets` | Core 订单同步重置审计；meli | store + 订单范围 | owner 经 store 验证 |
+| `meli_order_purchases` | 当前 Core 人工采购成本事实；meli | 完整订单复合键 | 未来供应商/采购单/WMS/货代归采购物流；现有手工金额与成本不可被覆盖 |
+| `meli_order_dispatch_sla` | Core 官方发货 SLA 证据；meli | 完整订单复合键 | 不能被外部物流事件替代 |
+| `daily_usd_cny_rates` | Core 财务参考数据；财务同步 | accounting day，全局共享 | 非用户私有数据 |
+
+### 4.4 售后读模型与通知基础设施（9 张）
+
+| 表 | 逻辑所有者 / 唯一写入责任 | 授权范围 / 主要读取方 | 说明 |
+|---|---|---|---|
+| `meli_customer_notifications` | 售后/客户消息读模型；meli 消息同步用例 | owner + store + site + seller + resource | 写前重验 store owner/marketplace |
+| `meli_claim_notifications` | 售后/索赔责任读模型；meli 状态通知用例 | owner + store + site + seller + claim | mandatory 与证据语义不可被部分回读擦除 |
+| `meli_item_notifications` | 商品/刊登状态通知读模型；meli | owner + store + site + seller + item | 运营只读 |
+| `meli_notification_inbox` | 通知接收/去重基础设施；notifications | owner + store + application + resource | webhook seller 映射必须唯一，否则 fail-closed |
+| `meli_notification_jobs` | 通知持久任务队列；notifications | owner + store + application + topic | meli 处理器消费 |
+| `meli_notification_cooldowns` | 通知冷却/节流；notifications | owner + store + application | 共享基础状态 |
+| `meli_order_read_coordination` | 官方 API 共享读协调；notifications/meli | application_id，全局 | 不是用户私有数据 |
+| `meli_order_discovery` | 订单发现游标；notifications | owner + store + site + logistic + seller | 后台发现任务 |
+| `meli_missed_feed_replay` | webhook 补偿/重放游标；notifications | application + topic + credential scope | 系统级游标，不归某个商品/订单用户字段 |
+
+### 4.5 商品复制与共享媒体（8 张）
+
+| 表 | 逻辑所有者 / 唯一写入责任 | 授权范围 / 主要读取方 | 生产状态 |
+|---|---|---|---|
+| `meli_import_identities` | 商品复制身份/去重；WB-06 | owner + merchant + identity；复用 OwnProduct | 存在 |
+| `media_assets` | 共享媒体资产；media | owner + asset | **生产缺失** |
+| `media_refs` | 共享媒体引用与资产状态；media；商品编辑/复制通过契约提出变更 | owner + own product + variant + position | **生产缺失** |
+| `meli_copy_tasks` | 商品复制任务/恢复；WB-06 | owner + request/store/merchant/item | **生产缺失** |
+| `meli_copy_batches` | 批量复制批次；WB-06 | owner + request | **生产缺失** |
+| `meli_copy_batch_groups` | 同批 Family/Legacy 分组；WB-06 | owner + batch + group | **生产缺失** |
+| `meli_copy_batch_selections` | 批次选择与状态；WB-06 | owner + batch + ordinal | **生产缺失** |
+| `meli_copy_batch_group_evidence` | Family/Legacy 分组证据；WB-06 | owner + batch + group | **生产缺失** |
+
+## 5. 跨模块读写与依赖图
+
+### 5.1 Go 包依赖
+
+当前观察到的主要依赖方向：
+
+```text
+cmd/api (composition root)
+  └─ httpapi
+       ├─ collections
+       ├─ meli
+       ├─ media
+       ├─ aicore
+       └─ cbtcategory
+
+meli
+  ├─ collections
+  ├─ notifications
+  └─ publication
+
+collections
+  └─ publication
+
+media / notifications / aicore / publication
+  └─ shared or leaf capabilities
+```
+
+- 没有观察到 Go package import cycle。
+- `cmd/api/main.go` 是装配根，创建一个 DB pool，并将其交给 meli、notifications、media 等组件。
+- `meli` 目前有 60 个非测试 Go 文件，覆盖店铺、刊登、订单、财务、售后通知和商品复制；这是一个较大的平台集成/业务包，不等于已经实现了 V2 的独立扩展边界。
+- 不建议按目录数量重构。商品复制仍是 P0；等 WB-06 关键闭环稳定后，再按真实替换/所有权需求提取最小边界。
+
+### 5.2 跨模块 SQL 访问矩阵
+
+| 发起方 | 访问他域数据 | 读/写 | 目的 | 审计判断 |
+|---|---|---|---|---|
+| `notifications` | `meli_store_connections` | 读 | webhook seller → 唯一 store/owner 解析 | 合理；歧义时 fail-closed |
+| `notifications` | `meli_orders`, `meli_order_dispatch_sla` | 读 | 漏单/物流补偿及订单证据核对 | 合理只读；必须沿 store/owner 范围 |
+| `meli` | `collections.InsertIndependentCopy` | 写入契约 | 复制后创建标准 OwnProduct | 正确方向 |
+| `meli` | `media_refs` | 写 | 同一复制事务中创建初始图片引用 | **绕过 media 写入入口**；需收口 |
+| `collections` | `meli_copy_tasks` | 读/写 | 编辑器读取复制状态、写 `copy_reviewed_revision` | **跨模块写入未通过 owner 契约** |
+| `collections` | `media_refs` | 读/写 | 图片墙读取、编辑、重试及 slot 变更 | **直接操作媒体状态/引用表** |
+| `media` | `meli_copy_tasks` | 读 | 仅领取已完成复制任务的图片引用 | 合理只读，但需在矩阵中固定 |
+| `meli` publication | `meli_copy_tasks`, `media_refs` | 读 | 刊登前阻止未完成图片/复制状态 | 合理只读门禁 |
+| `httpapi` | `user_service_credentials`, `user_product_pricing_settings` | 读/写 | 账号服务配置、商品定价配置 | owner 谓词存在；持久化位置在 HTTP 包内，属于层次耦合 |
+
+关键证据：
+- [复制事务调用标准 OwnProduct 入库并直接插入 media_refs](../../backend/internal/meli/import_copy_tasks.go#L183-L258)
+- [商品图片编辑器直接写 meli_copy_tasks 与 media_refs](../../backend/internal/collections/copy_images.go#L210-L288)
+- [Media Worker 读取 meli_copy_tasks 并更新 media_refs](../../backend/internal/media/copy_worker.go#L56-L110)
+- [刊登门禁读取复制状态](../../backend/internal/meli/product_publication.go#L276-L305)
+- [通知 store 映射唯一性检查](../../backend/internal/notifications/postgres.go#L28-L63)
+- [售后通知写入前重新验证店铺 owner 与 marketplace](../../backend/internal/meli/customer_notifications.go#L237-L275)
+
+### 5.3 最小收口建议
+
+不创建通用 Repository、Factory、事件总线或空接口。后续只在真实跨模块写入点提供窄的 owner 入口，并允许调用方传入既有事务，以保留跨域原子性：
+
+1. **Media owner**：提供事务内创建/替换/重试媒体引用的窄操作；Media Worker 独占资产状态、租约、重试和错误状态写入。
+2. **Copy owner**：明确 `meli_copy_tasks` 的状态字段写入责任。特别处理目前由 `collections` 写入的 `copy_reviewed_revision`；不要让商品编辑器直接修改复制任务内部状态。
+3. **只读契约**：固定 `collections`、`media`、publication 允许读取的复制完成状态/图片就绪字段及其 owner/store/product 作用域。
+4. **事务协调**：WB-06 的事务可以继续由用例协调；调用 Media/Copy owner 的窄写入方法，不要求内部 HTTP/RPC。
+
+这项收口应与 WB-06 图片闭环及后续获批切片协调，不应在本只读审计中改代码。
+
+## 6. 现有 Core 字段与未来采购物流边界
+
+目前采购相关事实分布在 Core：
+
+- `meli_order_purchases` 保存订单级人工采购成本/采购关联字段；
+- `meli_orders` 保存打包成本和财务证据；
+- `product_groups` 保存 `procurement_raw_text`、`procurement_confirmed_facts`、包装重量/尺寸和采购成本。
+
+这是当前产品工作台与财务合同的一部分，不代表采购物流扩展已实现独立数据所有权。
+
+建议保持以下过渡规则：
+
+- 现有人工采购/打包成本和财务确认数据继续由当前合同保护，不迁移、不自动覆盖。
+- 未来采购物流扩展拥有新增的供应商、外部采购单、国内仓、货代和外部运单记录。
+- 外部采购成本/履约事实通过明确入口提供给 Core；Core 保留官方订单/Shipment/财务计算口径。
+- 在真实外部系统接入前，不新增通用 Provider 平台，不把现有字段强行迁到新模块。
+
+## 7. Schema parity：当前 main 与生产库不一致
+
+### 7.1 当前 main 的迁移定义
+
+当前 main 的迁移定义包含 46 张业务表。生产 `app` Schema 实际只有 39 张。
+
+生产缺少以下 7 张 main 已定义的表：
+
+| 迁移 | 缺失对象 |
+|---|---|
+| 0038 | `media_assets` |
+| 0038 | `media_refs` |
+| 0039 | `meli_copy_tasks` |
+| 0043 | `meli_copy_batches` |
+| 0043 | `meli_copy_batch_groups` |
+| 0043 | `meli_copy_batch_selections` |
+| 0043 | `meli_copy_batch_group_evidence` |
+
+另外：
+- 0042 的 `meli_store_connections.display_name` 生产缺失。
+- 0040/0041 依赖 `media_refs` 的 Worker/编辑字段与约束，因此当前生产也不具备这些结构。
+- 0035 的 `scroll_id_updated_at`、`cursor_expiry_restarts` 在生产表中存在。
+- 0034 的 `meli_import_identities` 在生产中存在。
+- 0036 是财务证据数据重绑定迁移，不新增表/列，不能仅靠表清单确认是否完整执行。
+- 0037 是保留缺号，不是生产缺失迁移。
+
+### 7.2 迁移追踪限制
+
+- `backend/migrations.Apply` 在启动路径中执行，按固定顺序执行嵌入式迁移 SQL，并使用 advisory lock。
+- 该 Go runner 没有记录每条业务迁移的独立版本账本。
+- Supabase `list_migrations` 返回的是 Supabase CLI migration ledger，不等同于 Go `migrations.Apply` 中的业务迁移状态。
+
+因此，应以生产 `pg_catalog` 的表、列、约束和索引指纹判断 Schema parity，不以 Supabase CLI migration 列表或某个版本号单独推断。
+
+**发布门禁：** 在生产启用商品复制图片 Worker、批量复制 Worker/API 或依赖 `display_name` 的新后端代码前，必须核对部署二进制、实际 DATABASE_URL 指向的项目、迁移执行回执、完整约束/索引及专项 preflight。当前审计没有执行迁移；不得把本报告当成生产已具备 WB-06D 批量 Schema 的证明。
+
+## 8. 性能基线（只作观察，不作优化承诺）
+
+### 8.1 数据规模快照
+
+| 表 | 近似行数 | 总大小 |
+|---|---:|---:|
+| `meli_published_listings` | 18,869 | 约 40.1 MiB |
+| `meli_listing_task_items` | 18,611 | 约 4.1 MiB |
+| `meli_notification_inbox` | 1,852 | 约 13.0 MiB |
+| `meli_orders` | 337 | 约 1.3 MiB |
+| `meli_order_dispatch_sla` | 111 | 约 80 KiB |
+| `meli_listing_tasks` | 10 | 约 96 KiB |
+
+### 8.2 pg_stat_statements 观察
+
+统计重置时间：2026-11-16 05:56:56 UTC。统计包含后台 Worker、运维 COPY/备份及历史请求；不能直接当作某个用户请求的 p95。
+
+排除 COPY/导出语句后，观察到的高频应用 SQL 平均执行时间大致为：
+- store seller 映射：约 0.43 ms；
+- 订单 upsert：约 0.78 ms；
+- notification admission：约 2.48 ms；
+- listing task status 汇总：约 2.57 ms；
+- order/dispatch 汇总：约 7.33 ms；
+- notification receipt 清理/补偿查询：约 8.15 ms。
+
+部分最大执行时间达到约 0.5–1.3 秒，需结合具体调用窗口、锁等待和应用端耗时进一步定位。高频扫描主要出现在小型任务/协调表（例如 notification jobs、listing tasks），在当前行数和均值下不足以证明索引缺失或需要重构。
+
+`meli_notification_inbox` 索引大小约 12.4 MiB，约 1,852 条 live rows、328 条 dead tuples；本次查询时 autovacuum 已运行。建议持续观察，不据此立即重建索引。
+
+**性能结论：** 当前数据规模没有证据支持“为了模块化而优化 100 倍”或大规模 SQL 改写。保留现有索引与 Worker 状态机；后续只对可复现的慢查询、轮询频率或锁竞争建立 AB 对照。
+
+## 9. Supabase Advisor 安全观察
+
+当前 Advisor 返回 6 条 warning（没有在本次查询中返回 critical）：
+
+1. 5 个 product-group trigger function 被标记为 mutable search_path：
+   - `bump_product_group_source_content`
+   - `bump_product_group_source_facts`
+   - `invalidate_product_group_member_inputs`
+   - `invalidate_product_group_owned_inputs`
+   - `mark_product_group_source_unavailable`
+2. Supabase Auth 的 Leaked Password Protection 当前未启用。
+
+对 5 个函数进一步核对：
+- 均为 SECURITY INVOKER，不是 SECURITY DEFINER；
+- 函数体中的业务表引用使用 `app.*` 完整限定；
+- anon/authenticated/service_role 没有 `app` Schema USAGE；
+- 函数默认 EXECUTE 权限存在，但私有 Schema 不可见。
+
+因此 search_path 项是低优先级纵深加固，不是本次发现的可直接利用跨租户入口。可在独立迁移中固定 `search_path = pg_catalog` 并显式收紧 PUBLIC EXECUTE；不得与本审计混合实施。Leaked Password Protection 是独立 Auth 配置事项，也没有在本次更改。
+
+## 10. 发现与后续优先级
+
+| ID | 发现 | 级别 | 建议处置 |
+|---|---|---|---|
+| A01 | 生产 Schema 比 main 少 7 张表及 `display_name` 列 | P1 发布门禁 | 在相关后端部署前按正式门禁核对/迁移；本次不执行 |
+| A02 | `collections` 与 `meli` 直接跨域写 `media_refs` / `meli_copy_tasks` | P2 | WB-06 图片闭环中按 owner 入口收口，保留事务原子性 |
+| A03 | 旧表 owner 与 parent/store 关系多为分离 FK | P2 | 按真实关系逐表评估组合 FK；先核对现存数据，禁止大范围机械迁移 |
+| A04 | DB pool 通过 `collections.Store.DB` 暴露给多个包 | P2 | 保留单 pool；新代码通过数据所有者的窄方法访问，不再扩散裸 SQL |
+| A05 | `httpapi/account_services.go`、`httpapi/product_pricing.go` 直接持久化 | P3 | 后续将保存/读取移动到各自数据所有者服务；不新建空 Repository |
+| A06 | `meli` 包同时承载 Core 与复制/售后/财务逻辑 | P3 结构观察 | 不立即拆包；WB-06 P0 闭环后按真实替换边界渐进处理 |
+| A07 | `product_groups` 和 `meli_order_purchases` 含当前采购/包装事实 | P2 过渡边界 | 旧字段保留 Core 契约；未来采购物流只通过事实入口接入，不直接覆盖 |
+| A08 | 5 个 trigger function mutable search_path | P3 | 独立安全加固迁移，固定 search_path 并收紧执行权限 |
+| A09 | Auth Leaked Password Protection 未启用 | P3 / 独立 | 管理员在 Supabase Auth 配置中评估启用 |
+| A10 | Worker 队列表存在高频轮询统计 | 观察 | 先建立周期/负载基线；没有证据不改调度和索引 |
+
+### 推荐执行顺序
+
+1. **继续保障 WB-06 商品批量复制 P0。** 当前审计不改变 D3.5 暂缓决定。
+2. 在复制图片/Worker 后续变更中，先落实 A02：Media/Copy 数据写入责任与窄事务入口。
+3. 另行安排 A03 的 owner 组合 FK 设计和真实数据预检，不与 WB-06 功能开发混为一个大 PR。
+4. A04/A05 只在真实新增跨模块访问或相关文件改动时逐步收口。
+5. A01 是生产发布门禁；不要在审计 PR 中执行迁移。
+6. A08/A09 作为独立安全配置/迁移任务，不扩大 ARCH-OPT-01 代码范围。
+
+## 11. 本次未做事项
+
+- 未创建/修改/删除任何业务表或数据。
+- 未执行生产迁移、重启、配置修改、Worker 启用、OTA。
+- 未拆分 Go 包、移动目录、创建 Repository/Interface 框架。
+- 未修改商品复制、售后、采购物流或财务业务逻辑。
+- 未运行 Go/React/Windows 构建；本工作包是只读审计报告，CI 只验证文档范围。
+- 未确认线上 Go API 实际数据库登录角色；需要在服务器上用受控只读方式核实。
+
+**最终结论：** 数据模型和授权路径整体可继续演进；现阶段最需要修正的不是目录结构，而是复制/媒体之间的跨模块写入责任，以及旧表缺少的 owner-parent 组合约束。生产 Schema parity 是独立发布门禁。保留集成式 Core，不做全仓拆分。
