@@ -44,8 +44,8 @@ func TestWB06D35CFamilyProofCanonicalAndOptionalFields(t *testing.T) {
 					Root: row.Item, ItemID: link.Item, SiteID: link.Site, LogisticType: link.Logistic,
 					UserID: copyBatchProofOptionalNumber(link.Seller), SellerID: copyBatchProofOptionalNumber(link.SellerID),
 					UserProductID: copyBatchProofOptionalString(link.UP), ParentID: copyBatchProofOptionalString(link.Parent),
-					ParentUserID: copyBatchProofOptionalNumber(link.ParentSeller),
-					ParentUserProductID: copyBatchProofOptionalString(link.ParentUP),
+					ParentUserID:          copyBatchProofOptionalNumber(link.ParentSeller),
+					ParentUserProductID:   copyBatchProofOptionalString(link.ParentUP),
 					SitelessUserProductID: copyBatchProofOptionalString(link.Siteless),
 				}
 				if err := validateCopyBatchFamilyAlias(alias, "100", member); err != nil {
