@@ -368,7 +368,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
       if (!active) return;
       if (forceCloseBypass.current) {
         forceCloseBypass.current = false;
-        forceCloseRequestInFlight.current = false;
+        // Keep the in-flight lock until close() settles or the watchdog expires.
         return;
       }
       if (forceCloseRequestInFlight.current) {
