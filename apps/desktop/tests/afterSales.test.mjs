@@ -10,8 +10,8 @@ test("after-sales page uses local read-only projections and explains empty data 
   assert.match(page, /暂未观测到记录/);
   assert.match(page, /请勿将空列表理解为平台没有待处理事项/);
   assert.match(page, /页面不会自动标记已读/);
-  assert.match(page, /onChange=\{\(event\) => setStoreId\(event\.currentTarget\.value\)\}/);
-  assert.match(page, /onChange=\{\(event\) => setSiteId\(event\.currentTarget\.value\)\}/);
+  assert.match(page, /setConversation\(null\); setStoreId\(event\.currentTarget\.value\)/);
+  assert.match(page, /setConversation\(null\); setSiteId\(event\.currentTarget\.value\)/);
   assert.match(page, /visibleStoreMarkets\(hidden, store\.id, store\.marketplaces\)/);
   assert.match(page, /storeDisplayName\(store\)/);
   assert.match(page, /平台记录的回复/);
@@ -32,5 +32,9 @@ test("after-sales page uses local read-only projections and explains empty data 
 test("after-sales client only issues GET projection reads", () => {
   assert.match(api, /\/api\/v1\/stores\/after-sales/);
   assert.match(api, /"GET"/);
+  assert.match(api, /query\.set\("pack_id", options\.conversation\.packId\)/);
+  assert.match(api, /query\.set\("seller_id", options\.conversation\.sellerId\)/);
+  assert.match(page, /查看本单消息/);
+  assert.match(page, /仅已保存记录，不是完整平台会话/);
   assert.doesNotMatch(api, /\/api\/v1\/stores\/after-sales[^\n]*"POST"/);
 });

@@ -332,6 +332,7 @@ export async function listAfterSales(options: {
   storeId?: string;
   siteId?: string;
   kind?: AfterSalesKind;
+  conversation?: { packId: string; sellerId: string };
   status?: string;
   cursor?: string;
   limit?: number;
@@ -340,6 +341,10 @@ export async function listAfterSales(options: {
   if (options.storeId) query.set("store_id", options.storeId);
   if (options.siteId) query.set("site_id", options.siteId);
   if (options.kind) query.set("kind", options.kind);
+  if (options.conversation) {
+    query.set("pack_id", options.conversation.packId);
+    query.set("seller_id", options.conversation.sellerId);
+  }
   if (options.status) query.set("status", options.status);
   if (options.cursor) query.set("cursor", options.cursor);
   if (options.limit) query.set("limit", String(options.limit));

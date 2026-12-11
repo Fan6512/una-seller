@@ -94,6 +94,20 @@ func validAfterSalesSiteID(siteID string) bool {
 // ListAfterSales reads only locally persisted, owner-scoped webhook projections.
 // It never calls Mercado Libre and does not mark messages or questions as read.
 func (s *Service) ListAfterSales(ctx context.Context, owner, storeID, siteID, kind, status string, limit int, cursor string) (AfterSalesPage, error) {
+	return s.listAfterSales(ctx, owner, storeID, siteID, kind, status, "", "", limit, cursor)
+}
+
+// ListAfterSalesConversation reads only an exact local seller/site/pack slice.
+// In particular it never refreshes a pack from the platform or changes read state.
+func (s *Service) ListAfterSalesConversation(ctx context.Context, owner, storeID, siteID, sellerID, packID string, limit int, cursor string) (AfterSalesPage, error) {
+	if !validUUID(storeID) || !validAfterSalesSiteID(siteID) ||
+		!orderNumber(sellerID) || sellerID == "0" || !orderNumber(packID) || packID == "0" {
+		return AfterSalesPage{}, ErrInvalidAfterSalesFilter
+	}
+	return s.listAfterSales(ctx, owner, storeID, siteID, "message", "", sellerID, packID, limit, cursor)
+}
+
+func (s *Service) listAfterSales(ctx context.Context, owner, storeID, siteID, kind, status, sellerID, packID string, limit int, cursor string) (AfterSalesPage, error) {
 	storeID = strings.TrimSpace(storeID)
 	siteID = strings.TrimSpace(siteID)
 	kind = strings.TrimSpace(kind)
@@ -123,6 +137,9 @@ func (s *Service) ListAfterSales(ctx context.Context, owner, storeID, siteID, ki
 	var afterAt any
 	var afterStore, afterSite, afterSeller, afterResource, afterKind string
 	if after != nil {
+		if packID != "" && (after.storeID != storeID || after.siteID != siteID || after.sellerID != sellerID || after.kind != "message") {
+			return AfterSalesPage{}, ErrInvalidAfterSalesFilter
+		}
 		afterAt = after.createdAt
 		afterStore = after.storeID
 		afterSite = after.siteID
@@ -167,9 +184,10 @@ WHERE owner_user_id=$1::uuid
   AND ($3='' OR site_id=$3)
   AND ($4='' OR kind=$4)
   AND ($5='' OR status=$5)
+  AND ($13='' OR (kind='message' AND seller_id=$13 AND related_id=$14))
   AND ($6::timestamptz IS NULL OR (created_at,store_id,site_id,seller_id,resource_id,kind) < ($6::timestamptz,$7::text,$8::text,$9::text,$10::text,$11::text))
 ORDER BY created_at DESC,store_id DESC,site_id DESC,seller_id DESC,resource_id DESC,kind DESC
-LIMIT $12`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterSite, afterSeller, afterResource, afterKind, limit+1)
+LIMIT $12`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterSite, afterSeller, afterResource, afterKind, limit+1, sellerID, packID)
 	if err != nil {
 		return AfterSalesPage{}, err
 	}

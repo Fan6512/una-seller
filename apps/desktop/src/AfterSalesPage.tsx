@@ -49,7 +49,11 @@ function evidenceLabel(value: string) {
   return "证据待核实";
 }
 
-function AfterSalesRecord({ item, storeName }: { item: AfterSalesItem; storeName: string }) {
+type Conversation = { storeId: string; siteId: string; sellerId: string; packId: string };
+
+function AfterSalesRecord({ item, storeName, onOpenConversation }: {
+  item: AfterSalesItem; storeName: string; onOpenConversation?: (value: Conversation) => void;
+}) {
   return <article className="after-sales-record">
     <div className="after-sales-record-top">
       <div className="after-sales-record-tags">
@@ -65,6 +69,11 @@ function AfterSalesRecord({ item, storeName }: { item: AfterSalesItem; storeName
     <div className="after-sales-record-scope">
       {storeName} · {siteLabels[item.site_id] || item.site_id} · {item.related_id ? "关联 " + item.related_id : "无关联编号"}
       <span>记录 ID：{item.resource_id}</span><span>子账号：{item.seller_id}</span>
+      {onOpenConversation && item.kind === "message" && /^[0-9]{1,30}$/.test(item.related_id) && item.related_id !== "0" &&
+        /^[0-9]{1,30}$/.test(item.seller_id) && item.seller_id !== "0" &&
+        <button type="button" className="refresh-button" onClick={() => onOpenConversation({
+          storeId: item.store_id, siteId: item.site_id, sellerId: item.seller_id, packId: item.related_id,
+        })}>查看本单消息</button>}
     </div>
     {item.kind !== "claim" && <>
       {item.body && <p className="after-sales-record-body">{item.body}</p>}
@@ -93,6 +102,7 @@ export default function AfterSalesPage() {
   const { hidden } = useStoreSitePreferences();
   const [siteId, setSiteId] = useState("");
   const [kind, setKind] = useState<AfterSalesKind>("claim");
+  const [conversation, setConversation] = useState<Conversation | null>(null);
   const [items, setItems] = useState<AfterSalesItem[]>([]);
   const [nextCursor, setNextCursor] = useState("");
   const [loading, setLoading] = useState(true);
@@ -121,7 +131,13 @@ export default function AfterSalesPage() {
   }, [hidden, stores, storeId]);
   const storeNames = useMemo(() => new Map(stores.map(store => [store.id, storeDisplayName(store)])), [stores]);
   const effectiveSite = siteOptions.includes(siteId) ? siteId : "";
-  const scopeKey = JSON.stringify([storeId, effectiveSite, kind, attempt]);
+  const query = useMemo(() => ({
+    storeId: conversation?.storeId ?? storeId,
+    siteId: conversation?.siteId ?? effectiveSite,
+    kind,
+    conversation: conversation ?? undefined,
+  }), [conversation, effectiveSite, kind, storeId]);
+  const scopeKey = JSON.stringify([query, attempt]);
   const reading = loading || requestScope !== scopeKey;
 
   useEffect(() => {
@@ -138,7 +154,7 @@ export default function AfterSalesPage() {
     setError("");
     setItems([]);
     setNextCursor("");
-    void listAfterSales({ storeId, siteId: effectiveSite, kind, limit: 50 },
+    void listAfterSales({ ...query, limit: 50 },
       AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
       .then((page) => {
         if (controller.signal.aborted) return;
@@ -150,7 +166,7 @@ export default function AfterSalesPage() {
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => { controller.abort(); loadMoreController.current?.abort(); };
-  }, [storeId, effectiveSite, kind, scopeKey]);
+  }, [query, scopeKey]);
 
   async function loadMore() {
     if (reading || !nextCursor || loadMoreController.current) return;
@@ -159,7 +175,7 @@ export default function AfterSalesPage() {
     setLoadingMore(true);
     setError("");
     try {
-      const page = await listAfterSales({ storeId, siteId: effectiveSite, kind, limit: 50, cursor: nextCursor },
+      const page = await listAfterSales({ ...query, limit: 50, cursor: nextCursor },
         AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]));
       if (controller.signal.aborted) return;
       setItems((current) => [...current, ...page.items]);
@@ -186,14 +202,14 @@ export default function AfterSalesPage() {
     <div className="after-sales-filters">
       <label>店铺
         <Select size="compact" aria-label="售后店铺" value={storeId}
-          onChange={(event) => setStoreId(event.currentTarget.value)}>
+          onChange={(event) => { setConversation(null); setStoreId(event.currentTarget.value); }}>
           <option value="">全部店铺</option>
           {stores.map((store) => <option key={store.id} value={store.id}>{storeDisplayName(store)}</option>)}
         </Select>
       </label>
       <label>站点
         <Select size="compact" aria-label="售后站点" value={effectiveSite}
-          onChange={(event) => setSiteId(event.currentTarget.value)}>
+          onChange={(event) => { setConversation(null); setSiteId(event.currentTarget.value); }}>
           <option value="">全部站点</option>
           {siteOptions.map((site) => <option key={site} value={site}>{siteLabels[site] || site}</option>)}
         </Select>
@@ -203,7 +219,7 @@ export default function AfterSalesPage() {
       {(["question", "message", "claim"] as const).map((value) =>
         <button type="button" aria-pressed={kind === value} key={value}
           className={kind === value ? "active" : ""}
-          onClick={() => setKind(value)}>{kindLabels[value]}</button>)}
+          onClick={() => { setConversation(null); setKind(value); }}>{kindLabels[value]}</button>)}
     </div>
     <p className="after-sales-data-note">
       {kind === "question"
@@ -213,6 +229,11 @@ export default function AfterSalesPage() {
           : "仅显示已接收的索赔通知，不含索赔沟通记录。详情责任和期限须经核验；平台资源中已确认的卖家强制动作与期限仍会保留。空列表不代表平台没有索赔。"}
       页面不会自动标记已读，也不提供回复、发消息或处理索赔等平台写入操作。
     </p>
+    {conversation && <div className="after-sales-record-scope" role="group" aria-label="当前订单包">
+      <button type="button" className="refresh-button" onClick={() => setConversation(null)}>返回消息列表</button>
+      <span>{storeNames.get(conversation.storeId) ?? conversation.storeId} · {siteLabels[conversation.siteId] || conversation.siteId}
+        {" · 订单包 "}{conversation.packId}{" · 仅已保存记录，不是完整平台会话"}</span>
+    </div>}
     {!reading && error && <p className="after-sales-error" role="alert">{error}</p>}
     {reading ? <div className="after-sales-empty" role="status">正在读取本地售后记录…</div>
       : error && items.length === 0 ? <div className="after-sales-empty">
@@ -223,7 +244,9 @@ export default function AfterSalesPage() {
         <span>这里只展示 UNA Seller 已接收并完成归属校验的本地记录，没有历史回填。请勿将空列表理解为平台没有待处理事项。</span>
       </div>
       : <div className="after-sales-record-list">{items.map((item) =>
-          <AfterSalesRecord key={JSON.stringify([item.kind, item.store_id, item.site_id, item.seller_id, item.resource_id])} item={item} storeName={storeNames.get(item.store_id) ?? item.store_id}/>)}</div>}
+          <AfterSalesRecord key={JSON.stringify([item.kind, item.store_id, item.site_id, item.seller_id, item.resource_id])} item={item}
+            storeName={storeNames.get(item.store_id) ?? item.store_id}
+            onOpenConversation={conversation ? undefined : setConversation}/>)}</div>}
     {!reading && nextCursor && <div className="after-sales-load-more">
       <button type="button" className="refresh-button" disabled={loadingMore} onClick={() => void loadMore()}>
         {loadingMore ? "读取中…" : "加载更多"}

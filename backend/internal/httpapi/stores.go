@@ -142,8 +142,19 @@ func (a storeAPI) afterSales(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = parsed
 	}
-	page, err := a.service.ListAfterSales(r.Context(), owner, query.Get("store_id"),
-		query.Get("site_id"), query.Get("kind"), query.Get("status"), limit, query.Get("cursor"))
+	var page meli.AfterSalesPage
+	var err error
+	if query.Has("pack_id") || query.Has("seller_id") {
+		if query.Get("kind") != "message" || query.Has("status") || len(query["pack_id"]) != 1 || len(query["seller_id"]) != 1 {
+			writeError(w, http.StatusBadRequest, "invalid after-sales conversation filter")
+			return
+		}
+		page, err = a.service.ListAfterSalesConversation(r.Context(), owner, query.Get("store_id"),
+			query.Get("site_id"), query.Get("seller_id"), query.Get("pack_id"), limit, query.Get("cursor"))
+	} else {
+		page, err = a.service.ListAfterSales(r.Context(), owner, query.Get("store_id"),
+			query.Get("site_id"), query.Get("kind"), query.Get("status"), limit, query.Get("cursor"))
+	}
 	switch {
 	case errors.Is(err, meli.ErrInvalidAfterSalesFilter):
 		writeError(w, http.StatusBadRequest, "invalid after-sales filter")

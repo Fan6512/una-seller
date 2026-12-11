@@ -100,3 +100,46 @@ func TestAfterSalesPaginationPreservesSameResourceAcrossChildSellersPostgres(t *
 		t.Fatalf("second seller page: %+v %v", second, err)
 	}
 }
+
+func TestAfterSalesConversationReadsOnlyExactLocalPackPostgres(t *testing.T) {
+	c := newNotificationCase(t, http.NotFound)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	_, err := c.db.Exec(ctx, `INSERT INTO app.meli_customer_notifications
+		(store_id,owner_user_id,parent_seller_id,seller_id,site_id,topic,resource_id,related_id,status,direction,body,created_at,checked_at)
+		VALUES($1,$2,$3,'987654','MLB','marketplace_messages','old','700','available','incoming','fixture buyer',$4,$4),
+		($1,$2,$3,'987654','MLB','marketplace_messages','new','700','available','outgoing','fixture seller',$5,$4),
+		($1,$2,$3,'987654','MLB','marketplace_messages','pack','701','available','incoming','other pack',$5,$4),
+		($1,$2,$3,'987655','MLB','marketplace_messages','seller','700','available','incoming','other seller',$5,$4),
+		($1,$2,$3,'987654','MLM','marketplace_messages','site','700','available','incoming','other site',$5,$4),
+		($1,$2,$3,'987654','MLB','marketplace_questions','question','700','UNANSWERED','','other topic',$5,$4)`,
+		c.store, c.owner, c.parent, now, now.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", 1, "")
+	if err != nil || len(first.Items) != 1 || first.Items[0].Body != "fixture seller" || first.Items[0].Direction != "outgoing" || first.NextCursor == "" {
+		t.Fatalf("seller reply missing on first page: %+v %v", first, err)
+	}
+	second, err := c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", 1, first.NextCursor)
+	if err != nil || len(second.Items) != 1 || second.Items[0].Body != "fixture buyer" || second.Items[0].Direction != "incoming" || second.NextCursor != "" {
+		t.Fatalf("buyer message or page isolation failed: %+v %v", second, err)
+	}
+	if _, err := c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987655", "700", 1, first.NextCursor); !errors.Is(err, ErrInvalidAfterSalesFilter) {
+		t.Fatalf("accepted another seller's cursor: %v", err)
+	}
+	for _, scope := range [][2]string{{"9f25a96b-321b-411b-bc4a-99fa9c65bf42", c.store}, {c.owner, "873219d4-613f-4298-94ec-f2db7e5746cc"}} {
+		foreign, err := c.service.ListAfterSalesConversation(ctx, scope[0], scope[1], "MLB", "987654", "700", 50, "")
+		if err != nil || len(foreign.Items) != 0 {
+			t.Fatalf("conversation leaked across owner or store: %+v %v", foreign, err)
+		}
+	}
+	if len(c.calls()) != 0 {
+		t.Fatal("opening a local conversation must never contact the upstream")
+	}
+	var unchanged int
+	if err := c.db.QueryRow(ctx, `SELECT count(*) FROM app.meli_customer_notifications
+		WHERE store_id=$1 AND checked_at=$2`, c.store, now).Scan(&unchanged); err != nil || unchanged != 6 {
+		t.Fatalf("local projection changed after opening: count=%d err=%v", unchanged, err)
+	}
+}

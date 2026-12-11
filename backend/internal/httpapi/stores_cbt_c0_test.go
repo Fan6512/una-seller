@@ -79,3 +79,22 @@ func TestStoreDisplayNameRequiresPatchAndSession(t *testing.T) {
 		t.Fatalf("unauthenticated PATCH status=%d challenge=%q", patch.Code, patch.Header().Get("WWW-Authenticate"))
 	}
 }
+
+func TestAfterSalesConversationRejectsIncompleteScope(t *testing.T) {
+	h := HandlerWithCollections(&collections.Store{}, stubVerifier{id: "6cbe41df-69cb-4594-9bad-a5473aa1a5fb"}, &meli.Service{})
+	for _, q := range []string{
+		"kind=message&pack_id=700",
+		"kind=message&seller_id=111",
+		"kind=message&pack_id=700&seller_id=111&site_id=MLB",
+		"kind=claim&pack_id=700&seller_id=111",
+		"kind=message&pack_id=700&pack_id=701&seller_id=111",
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/stores/after-sales?"+q, nil)
+		req.Header.Set("Authorization", "Bearer fixture")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("incomplete conversation scope %q: status=%d cache=%q", q, w.Code, w.Header().Get("Cache-Control"))
+		}
+	}
+}
