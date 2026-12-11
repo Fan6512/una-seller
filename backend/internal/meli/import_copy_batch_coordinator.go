@@ -40,31 +40,45 @@ func (s *Service) CopyBatchCoordinatorEnabled() bool {
 func (s *Service) claimCopyBatchCoordinatorTask(ctx context.Context) (copyBatchCoordinatorTask, error) {
 	var task copyBatchCoordinatorTask
 	err := s.db.QueryRow(ctx, `WITH candidate_batch AS MATERIALIZED (
- SELECT b.owner_user_id,b.id,t.id AS task_id,t.next_due_at
+ SELECT b.owner_user_id,b.id,t.id AS task_id
  FROM app.meli_copy_batches b
  JOIN app.meli_copy_tasks t ON t.owner_user_id=b.owner_user_id AND t.batch_id=b.id
- WHERE t.task_kind='batch_resolve' AND t.state IN ('queued','retry_wait')
-   AND t.next_due_at<=clock_timestamp()
+ WHERE t.task_kind='batch_resolve'
+   AND ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp())
+     OR (t.state='running' AND t.lease_until<=clock_timestamp()))
    AND b.state IN ('resolving','copying') AND b.cancelled_at IS NULL
- ORDER BY t.next_due_at,t.id
+ ORDER BY CASE WHEN t.state='running' THEN t.lease_until ELSE t.next_due_at END,t.id
  LIMIT 1 FOR UPDATE OF b SKIP LOCKED
 ), candidate_task AS MATERIALIZED (
- SELECT t.id
+ SELECT t.id,b.owner_user_id,b.id AS batch_id,
+        (t.state='running') AS expired,
+        (t.state='running' AND t.failures+1 >= $1) AS exhausted
  FROM app.meli_copy_tasks t
  JOIN candidate_batch b ON b.owner_user_id=t.owner_user_id AND b.id=t.batch_id AND b.task_id=t.id
- WHERE t.task_kind='batch_resolve' AND t.state IN ('queued','retry_wait')
+ WHERE t.task_kind='batch_resolve'
+   AND ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp())
+     OR (t.state='running' AND t.lease_until<=clock_timestamp()))
  FOR UPDATE OF t SKIP LOCKED
 )
 UPDATE app.meli_copy_tasks t SET
- state='running',lease_token=gen_random_uuid(),
- lease_until=clock_timestamp()+interval '120 seconds',
- attempts=attempts+1,updated_at=clock_timestamp()
+ state=CASE WHEN c.exhausted THEN 'needs_review' ELSE 'running' END,
+ lease_token=CASE WHEN c.exhausted THEN NULL ELSE gen_random_uuid() END,
+ lease_until=CASE WHEN c.exhausted THEN NULL ELSE clock_timestamp()+interval '120 seconds' END,
+ attempts=attempts+CASE WHEN c.exhausted THEN 0 ELSE 1 END,
+ failures=failures+CASE WHEN c.expired THEN 1 ELSE 0 END,
+ checkpoint=CASE WHEN c.exhausted THEN NULL ELSE t.checkpoint END,
+ error_code=CASE WHEN c.exhausted THEN 'retry_exhausted' ELSE t.error_code END,
+ finished_at=CASE WHEN c.exhausted THEN clock_timestamp() ELSE NULL END,
+ updated_at=clock_timestamp()
 FROM candidate_task c
 WHERE t.id=c.id AND t.task_kind='batch_resolve'
 RETURNING t.id::text,t.owner_user_id::text,t.batch_id::text,
  COALESCE(t.lease_token::text,''),t.checkpoint,t.failures,t.attempts,t.error_code,t.state`).Scan(
 		&task.ID, &task.Owner, &task.BatchID, &task.Lease, &task.Checkpoint,
 		&task.Failures, &task.Attempts, &task.ErrorCode, &task.State)
+	if err == nil && task.State == "needs_review" {
+		return copyBatchCoordinatorTask{}, pgx.ErrNoRows
+	}
 	return task, err
 }
 
@@ -73,7 +87,15 @@ RETURNING t.id::text,t.owner_user_id::text,t.batch_id::text,
 // response is accepted only when the exact +1 reservation and the same live
 // lease are visible on authoritative readback.
 func (s *Service) reserveCopyBatchCoordinatorGET(ctx context.Context, task copyBatchCoordinatorTask) error {
-	if !validUUID(task.ID) || !validUUID(task.Owner) || !validUUID(task.BatchID) || !validUUID(task.Lease) {
+	return s.reserveCopyBatchCoordinatorGETWithCommit(ctx, task, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.Commit(ctx)
+	})
+}
+
+// The commit function is an internal fault-injection seam for the ambiguous
+// COMMIT acknowledgement path. Production always supplies pgx.Tx.Commit.
+func (s *Service) reserveCopyBatchCoordinatorGETWithCommit(ctx context.Context, task copyBatchCoordinatorTask, commit func(context.Context, pgx.Tx) error) error {
+	if !validUUID(task.ID) || !validUUID(task.Owner) || !validUUID(task.BatchID) || !validUUID(task.Lease) || commit == nil {
 		return errCopyBatchCoordinatorLeaseLost
 	}
 	tx, err := s.db.Begin(ctx)
@@ -133,7 +155,11 @@ func (s *Service) reserveCopyBatchCoordinatorGET(ctx context.Context, task copyB
 	if tag.RowsAffected() != 1 {
 		return ErrCopyBatchCapacityExceeded
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := commit(ctx, tx); err != nil {
+		// A failed acknowledgement may still mean COMMIT succeeded. Close any
+		// still-open transaction before authoritative readback; after a real
+		// successful COMMIT this rollback is harmless.
+		_ = tx.Rollback(context.WithoutCancel(ctx))
 		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		var readReserved int

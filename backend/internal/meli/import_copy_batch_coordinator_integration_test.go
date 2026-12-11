@@ -55,6 +55,108 @@ func TestWB06D35CCoordinatorClaimIsKindScopedAndLeased(t *testing.T) {
 	}
 }
 
+func TestWB06D35CCoordinatorClaimReclaimsExpiredLease(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	f, ctx := newWB06D34BFixture(t)
+	s := &Service{db: f.db}
+
+	var oldLease string
+	if err := f.db.QueryRow(ctx, `UPDATE app.meli_copy_tasks
+ SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()-interval '1 second',
+     failures=2,attempts=7,next_due_at=clock_timestamp()-interval '1 minute'
+ WHERE id=$1::uuid RETURNING lease_token::text`, f.coordinator).Scan(&oldLease); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := s.claimCopyBatchCoordinatorTask(ctx)
+	if err != nil {
+		t.Fatalf("expired coordinator lease was not reclaimed: %v", err)
+	}
+	if claimed.ID != f.coordinator || claimed.BatchID != f.batch || claimed.State != "running" ||
+		claimed.Lease == "" || claimed.Lease == oldLease || claimed.Failures != 3 || claimed.Attempts != 8 {
+		t.Fatalf("expired coordinator lease recovery mismatch: %+v oldLease=%s", claimed, oldLease)
+	}
+	var state, lease string
+	var failures, attempts int
+	var active bool
+	if err := f.db.QueryRow(ctx, `SELECT state,lease_token::text,lease_until>clock_timestamp(),failures,attempts
+ FROM app.meli_copy_tasks WHERE id=$1::uuid`, f.coordinator).Scan(&state, &lease, &active, &failures, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	if state != "running" || lease != claimed.Lease || !active || failures != 3 || attempts != 8 {
+		t.Fatalf("reclaimed lease was not persisted: state=%s lease=%s active=%t failures=%d attempts=%d",
+			state, lease, active, failures, attempts)
+	}
+}
+
+func TestWB06D35CCoordinatorClaimExhaustsRepeatedExpiredLeases(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	f, ctx := newWB06D34BFixture(t)
+	s := &Service{db: f.db}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks
+ SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()-interval '1 second',
+     failures=$2,attempts=4,checkpoint='stale checkpoint',next_due_at=clock_timestamp()-interval '1 minute'
+ WHERE id=$1::uuid`, f.coordinator, maxCopyFailures-1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.claimCopyBatchCoordinatorTask(ctx); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("exhausted coordinator was returned for execution: %v", err)
+	}
+	var state, code string
+	var failures, attempts int
+	var lease *string
+	var leaseUntil, finishedAt *time.Time
+	var checkpoint []byte
+	if err := f.db.QueryRow(ctx, `SELECT state,error_code,failures,attempts,lease_token::text,lease_until,finished_at,checkpoint
+ FROM app.meli_copy_tasks WHERE id=$1::uuid`, f.coordinator).Scan(
+		&state, &code, &failures, &attempts, &lease, &leaseUntil, &finishedAt, &checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	if state != "needs_review" || code != "retry_exhausted" || failures != maxCopyFailures ||
+		attempts != 4 || lease != nil || leaseUntil != nil || finishedAt == nil || checkpoint != nil {
+		t.Fatalf("exhausted coordinator did not fail closed: state=%s code=%s failures=%d attempts=%d lease=%v leaseUntil=%v finished=%v checkpoint=%q",
+			state, code, failures, attempts, lease, leaseUntil, finishedAt, checkpoint)
+	}
+}
+
+func TestWB06D35CCoordinatorGETReservationUnknownCommitReadback(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	f, ctx := newWB06D34BFixture(t)
+	var lease string
+	if err := f.db.QueryRow(ctx, `UPDATE app.meli_copy_tasks
+ SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds'
+ WHERE id=$1::uuid RETURNING lease_token::text`, f.coordinator).Scan(&lease); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{db: f.db}
+	task := copyBatchCoordinatorTask{ID: f.coordinator, Owner: f.owner, BatchID: f.batch, Lease: lease}
+	lostAck := errors.New("synthetic COMMIT acknowledgement lost")
+	err := s.reserveCopyBatchCoordinatorGETWithCommit(ctx, task, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		return lostAck
+	})
+	if err != nil {
+		t.Fatalf("authoritative exact +1 readback did not accept committed reservation: %v", err)
+	}
+	var reserved int
+	if err := f.db.QueryRow(ctx, `SELECT provider_get_attempts_reserved FROM app.meli_copy_batches WHERE id=$1::uuid`, f.batch).Scan(&reserved); err != nil || reserved != 1 {
+		t.Fatalf("ambiguous COMMIT reservation count=%d err=%v", reserved, err)
+	}
+
+	// A failure before COMMIT must not be mistaken for a successful reservation.
+	notCommitted := errors.New("synthetic COMMIT failed before commit")
+	err = s.reserveCopyBatchCoordinatorGETWithCommit(ctx, task, func(context.Context, pgx.Tx) error {
+		return notCommitted
+	})
+	if !errors.Is(err, notCommitted) || !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+		t.Fatalf("uncommitted reservation was not rejected by readback: %v", err)
+	}
+	if err := f.db.QueryRow(ctx, `SELECT provider_get_attempts_reserved FROM app.meli_copy_batches WHERE id=$1::uuid`, f.batch).Scan(&reserved); err != nil || reserved != 1 {
+		t.Fatalf("failed COMMIT changed reservation count=%d err=%v", reserved, err)
+	}
+}
+
 func TestWB06D35CCoordinatorGETReservationFencedAndMonotonic(t *testing.T) {
 	useWB06D35AIsolatedTestDatabase(t)
 	f, ctx := newWB06D34BFixture(t)
