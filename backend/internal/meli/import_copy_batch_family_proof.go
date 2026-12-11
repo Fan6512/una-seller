@@ -19,35 +19,35 @@ const copyBatchFamilyProofVersion = 1
 // It preserves every optional identity field from the official mapping link;
 // source-item validation is deliberately deferred to the complete reader.
 type copyBatchFamilyProofV1 struct {
-	Version          int                        `json:"version"`
-	OwnerID          string                     `json:"owner_id"`
-	MerchantID       string                     `json:"merchant_id"`
-	FamilyID         string                     `json:"family_id"`
-	MemberIDs        []string                   `json:"member_ids"`
-	Mappings         []copyBatchFamilyMappingV1 `json:"mappings"`
-	CoverageComplete bool                       `json:"coverage_complete"`
-	ObservedAt       time.Time                  `json:"observed_at"`
-	Digest           string                     `json:"digest"`
+	Version          int                           `json:"version"`
+	OwnerID          string                        `json:"owner_id"`
+	MerchantID       string                        `json:"merchant_id"`
+	FamilyID         string                        `json:"family_id"`
+	MemberIDs        []string                      `json:"member_ids"`
+	Mappings         []copyBatchFamilyMappingV1    `json:"mappings"`
+	CoverageComplete bool                          `json:"coverage_complete"`
+	ObservedAt       time.Time                     `json:"observed_at"`
+	Digest           string                        `json:"digest"`
 }
 
 type copyBatchFamilyMappingV1 struct {
-	UPID    string                   `json:"up_id"`
-	Roots   []string                 `json:"roots"`
-	Aliases []copyBatchFamilyAliasV1 `json:"aliases"`
+	UPID    string                       `json:"up_id"`
+	Roots   []string                     `json:"roots"`
+	Aliases []copyBatchFamilyAliasV1     `json:"aliases"`
 }
 
 type copyBatchFamilyAliasV1 struct {
-	Root                  string  `json:"root"`
-	ItemID                string  `json:"item_id"`
-	SiteID                string  `json:"site_id"`
-	LogisticType          string  `json:"logistic_type"`
-	UserID                *string `json:"user_id"`
-	SellerID              *string `json:"seller_id"`
-	UserProductID         *string `json:"user_product_id"`
-	ParentID              *string `json:"parent_id"`
-	ParentUserID          *string `json:"parent_user_id"`
-	ParentUserProductID   *string `json:"parent_user_product_id"`
-	SitelessUserProductID *string `json:"siteless_user_product_id"`
+	Root                    string  `json:"root"`
+	ItemID                  string  `json:"item_id"`
+	SiteID                  string  `json:"site_id"`
+	LogisticType            string  `json:"logistic_type"`
+	UserID                  *string `json:"user_id"`
+	SellerID                *string `json:"seller_id"`
+	UserProductID           *string `json:"user_product_id"`
+	ParentID                *string `json:"parent_id"`
+	ParentUserID            *string `json:"parent_user_id"`
+	ParentUserProductID     *string `json:"parent_user_product_id"`
+	SitelessUserProductID   *string `json:"siteless_user_product_id"`
 }
 
 type copyBatchFamilyProofDigestV1 struct {
@@ -185,9 +185,9 @@ func copyBatchFamilyProofFromMappings(owner, merchant, familyID string, members 
 				alias := copyBatchFamilyAliasV1{
 					Root: row.Item, ItemID: link.Item, SiteID: link.Site, LogisticType: link.Logistic,
 					UserID: copyBatchProofOptionalNumber(link.Seller), SellerID: copyBatchProofOptionalNumber(link.SellerID),
-					UserProductID:         copyBatchProofOptionalString(link.UP), ParentID: copyBatchProofOptionalString(link.Parent),
-					ParentUserID:          copyBatchProofOptionalNumber(link.ParentSeller),
-					ParentUserProductID:   copyBatchProofOptionalString(link.ParentUP),
+					UserProductID: copyBatchProofOptionalString(link.UP), ParentID: copyBatchProofOptionalString(link.Parent),
+					ParentUserID: copyBatchProofOptionalNumber(link.ParentSeller),
+					ParentUserProductID: copyBatchProofOptionalString(link.ParentUP),
 					SitelessUserProductID: copyBatchProofOptionalString(link.Siteless),
 				}
 				if err := validateCopyBatchFamilyAlias(alias, merchant, member); err != nil {
