@@ -262,6 +262,15 @@ func validCopyBatchMappings(c importIdentityCandidate) bool {
 				}
 			}
 		}
+		if c.MigratedFrom != "" {
+			for _, anchor := range c.Migration {
+				if !slices.ContainsFunc(proof.Mappings, func(mapping copyBatchFamilyMappingV1) bool {
+					return mapping.UPID == anchor.UP && slices.Contains(mapping.Roots, anchor.Parent)
+				}) {
+					return false
+				}
+			}
+		}
 		return true
 	}
 	if len(c.Mappings) == 0 || len(c.Mappings) > 100 {

@@ -10,12 +10,13 @@ import (
 )
 
 func copyBatchProofTestMapping(member, root, item string) importUPMapping {
+	site := item[:3]
 	return importUPMapping{
 		Item: root, UP: expectedCBTParentUPID(member), ParentUP: expectedCBTParentUPID(member),
 		Owner: json.Number("100"), Site: "CBT", Siteless: member,
 		Links: []importLink{{
-			Item: item, Site: "MLM", Logistic: "remote", Seller: json.Number("201"),
-			SellerID: json.Number("201"), UP: "MLMU" + member[1:],
+			Item: item, Site: site, Logistic: "remote", Seller: json.Number("201"),
+			SellerID: json.Number("201"), UP: site + "U" + member[1:],
 			Parent: root, ParentSeller: json.Number("100"),
 			ParentUP: expectedCBTParentUPID(member), Siteless: member,
 		}},
@@ -180,17 +181,19 @@ func TestWB06D35CFamilyProofBindsPlannerAndOptionalIdentityFields(t *testing.T) 
 	observed := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
 	rowsA := map[string][]importUPMapping{
 		"U1": {copyBatchProofTestMapping("U1", "CBT10", "MLM10")},
+		"U2": {copyBatchProofTestMapping("U2", "CBT20", "MLB20")},
 	}
-	proofA, err := copyBatchFamilyProofFromMappings(owner, "100", "500", []string{"U1"}, rowsA, observed)
+	proofA, err := copyBatchFamilyProofFromMappings(owner, "100", "500", []string{"U1", "U2"}, rowsA, observed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rowsB := map[string][]importUPMapping{
 		"U1": {copyBatchProofTestMapping("U1", "CBT10", "MLM10")},
+		"U2": {copyBatchProofTestMapping("U2", "CBT20", "MLB20")},
 	}
 	rowsB["U1"][0].Links[0].Seller = json.Number("202")
 	rowsB["U1"][0].Links[0].SellerID = json.Number("202")
-	proofB, err := copyBatchFamilyProofFromMappings(owner, "100", "500", []string{"U1"}, rowsB, observed)
+	proofB, err := copyBatchFamilyProofFromMappings(owner, "100", "500", []string{"U1", "U2"}, rowsB, observed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,12 +211,29 @@ func TestWB06D35CFamilyProofBindsPlannerAndOptionalIdentityFields(t *testing.T) 
 	if !copyBatchIdentityConflict(a, b) {
 		t.Fatal("optional seller identity difference was omitted from Family conflict comparison")
 	}
-	later, err := copyBatchFamilyProofFromMappings(owner, "100", "500", []string{"U1"}, rowsA, observed.Add(time.Hour))
+	later, err := copyBatchFamilyProofFromMappings(owner, "100", "500", []string{"U1", "U2"}, rowsA, observed.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if copyBatchIdentityConflict(a, candidate(later)) {
 		t.Fatal("observation time/digest metadata changed semantic identity")
+	}
+	migrated := candidate(proofA)
+	migrated.Parent = "CBT90"
+	migrated.Siteless = ""
+	migrated.MigratedFrom = "CBT90"
+	migrated.Migration = []importMigrationAnchor{
+		{Variation: "900001", Parent: "CBT10", UP: "U1"},
+		{Variation: "900002", Parent: "CBT20", UP: "U2"},
+	}
+	if !validCopyBatchIdentity(owner, "100", migrated) {
+		t.Fatal("migrated Legacy anchors that are covered by the Family proof were rejected")
+	}
+	badMigration := migrated
+	badMigration.Migration = slices.Clone(migrated.Migration)
+	badMigration.Migration[1].Parent = "CBT99"
+	if validCopyBatchIdentity(owner, "100", badMigration) {
+		t.Fatal("migrated Legacy anchor not present under its UP in Family proof was accepted")
 	}
 	withoutProof := candidate(proofA)
 	withoutProof.FamilyProof = nil
