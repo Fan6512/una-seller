@@ -202,6 +202,9 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
   const app=readFileSync(new URL("../src/App.tsx",import.meta.url),"utf8");
   const draft=readFileSync(new URL("../src/WorkingDraftEditor.tsx",import.meta.url),"utf8");
   const own=readFileSync(new URL("../src/OwnProductsPage.tsx",import.meta.url),"utf8");
+  const capability=readFileSync(new URL("../src-tauri/capabilities/default.json",import.meta.url),"utf8");
+  assert.match(capability,/"core:window:allow-close"/);
+  assert.match(capability,/"core:window:allow-destroy"/);
   assert.match(app,/onCloseRequested/);
   assert.match(app,/aria-modal="true"/);
   assert.match(app,/保存并继续/);
