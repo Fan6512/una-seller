@@ -217,8 +217,10 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
   assert.match(leaveFinish,/if \(workspaceTab === "inbox"\) updateDraftDirty\(false\)/);
   assert.match(leaveFinish,/else if \(workspaceTab === "products"\) updateOwnDirty\(false\)/);
   assert.match(leaveFinish,/else updateGroupDirty\(false\)/);
-  assert.ok(leaveFinish.indexOf("updateDraftDirty(false)")<leaveFinish.indexOf("action?.()"),
-    "Tauri close guard refs must clear before the pending close/navigation action");
+  assert.ok(leaveFinish.indexOf("leaveGuard.take(saved)")<leaveFinish.indexOf("intent.run()"),
+    "the synchronous leave gate must reset before running the pending close/navigation action");
+  assert.match(leaveFinish,/if \(intent\.kind === "navigate"\)/);
+  assert.doesNotMatch(leaveFinish,/action\?\.\(\)/);
   assert.match(draft,/onRegisterSave\(invokeSave\)/);
   assert.match(draft,/onRequestLeave\(\(\) => setReload/);
   assert.match(own,/onRequestLeave\(\(\)=>\{pendingInitialSelection\.current=null;setSelected\(id\);split\.revealDetail\(\);\},dirty\)/);
