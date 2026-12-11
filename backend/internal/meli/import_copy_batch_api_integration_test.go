@@ -637,6 +637,34 @@ func TestWB06D35BBatchCancelPreservesNeedsReviewGroup(t *testing.T) {
 	}
 }
 
+
+func TestWB06D35BBatchCreatePersistsMaximumSelectionSet(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	s, _, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	items := make([]string, 0, maxCopyBatchSelections)
+	for i := 1; i <= maxCopyBatchSelections; i++ {
+		items = append(items, fmt.Sprintf("MLB%06d", i))
+	}
+	in := wb06D35BInput("aa000000-0000-4000-8000-000000000215", store, items...)
+	id, err := s.createCopyBatchRecord(ctx, owner, in)
+	if err != nil {
+		t.Fatalf("create maximum-size batch: %v", err)
+	}
+	status, err := s.getCopyBatch(ctx, owner, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Stats.SelectionCount != maxCopyBatchSelections ||
+		status.Stats.ActiveRows != maxCopyBatchSelections ||
+		status.Stats.CompletedRows != 0 || status.Stats.RejectedRows != 0 ||
+		len(status.Selections) != maxCopyBatchSelections {
+		t.Fatalf("maximum-size Batch was not persisted as one complete snapshot: %+v", status.Stats)
+	}
+}
+
 func TestWB06D35BBatchPrimaryKeyCollisionRetriesWithoutAdoptingExistingBatch(t *testing.T) {
 	useWB06D35AIsolatedTestDatabase(t)
 	f, ctx := newWB06D34BFixture(t)
