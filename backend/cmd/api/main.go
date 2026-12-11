@@ -24,6 +24,9 @@ import (
 )
 
 func main() {
+	if err := validateBatchCopyStartupGate(os.Getenv("UNA_SELLER_BATCH_COPY_TASKS_ENABLED")); err != nil {
+		log.Printf("batch copy remains disabled: %v", err)
+	}
 	translator := configuredTranslator()
 	dictionaryDir := os.Getenv("CBT_CATEGORY_DICTIONARY_DIR")
 	if len(os.Args) > 1 && os.Args[1] == "cbt-categories" {
@@ -64,6 +67,8 @@ func main() {
 	if len(os.Args) > 1 && !replayCommand && !billingProbeCommand && !billingPackGroupCommand {
 		log.Fatal("usage: api [migrate | cbt-categories update [-max-batches N] | cbt-categories review | cbt-categories incremental {plan|build|assemble|publish|rollback} | missed-feeds-replay OWNER_UUID STORE_UUID TOPIC | billing-probe OWNER_UUID STORE_UUID SITE LOGISTIC PACK_ID | billing-pack-group-probe {inventory | OWNER_UUID STORE_UUID SITE LOGISTIC PACK_ID}]")
 	}
+	// No runnable batch entry point exists in D3.5A. The reserved switch is
+	// checked above and cannot enable batch execution.
 	if os.Getenv("UNA_SELLER_CLOUD") == "1" && (dsn == "" || supabaseURL == "" || publishableKey == "") {
 		log.Fatal("cloud API requires DATABASE_URL, SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY")
 	}
@@ -84,6 +89,7 @@ func main() {
 		defer store.DB.Close()
 	}
 	var meliService *meli.Service
+	copyTasksRequested := os.Getenv("UNA_SELLER_COPY_TASKS_ENABLED") == "1"
 	id, secret, redirect, key := os.Getenv("MELI_CLIENT_ID"), os.Getenv("MELI_CLIENT_SECRET"), os.Getenv("MELI_REDIRECT_URI"), os.Getenv("MELI_TOKEN_ENCRYPTION_KEY")
 	if strings.TrimSpace(id+secret+redirect+key) != "" {
 		if store == nil {
@@ -95,13 +101,32 @@ func main() {
 			RedirectURI:         redirect,
 			TokenEncryptionKey:  key,
 			ListingTasksEnabled: os.Getenv("MELI_LISTING_SYNC_WORKER_ENABLED") == "1",
-			CopyTasksEnabled:    os.Getenv("UNA_SELLER_COPY_TASKS_ENABLED") == "1",
+			CopyTasksEnabled:    copyTasksRequested,
 			PKCE:                os.Getenv("MELI_PKCE_ENABLED") == "1",
 		})
 		if err != nil {
 			log.Fatalf("invalid Mercado Libre OAuth config: %v", err)
 		}
 	}
+	copyTasksSchemaReady := false
+	if copyTasksRequested && meliService != nil {
+		check, stopCheck := context.WithTimeout(context.Background(), 5*time.Second)
+		schemaErr := meliService.CheckCopyTaskSchema(check)
+		stopCheck()
+		if schemaErr != nil {
+			log.Printf("product copy disabled: required schema preflight failed: %v", schemaErr)
+		} else {
+			copyTasksSchemaReady = true
+		}
+	} else if copyTasksRequested {
+		log.Print("product copy disabled: Mercado Libre OAuth service is unavailable")
+	}
+	var disableCopyTasks func()
+	if meliService != nil {
+		disableCopyTasks = meliService.DisableCopyTasks
+	}
+	copyTasksEnabled := applyCopyTasksStartupGate(copyTasksRequested, meliService != nil, copyTasksSchemaReady, disableCopyTasks)
+
 	if billingPackGroupCommand {
 		if store == nil || os.Getenv("UNA_SELLER_BILLING_PACK_GROUP_PROBE_ENABLED") != "1" {
 			log.Fatal("pack group diagnostic requires configured database and explicit operator enablement")
@@ -306,34 +331,33 @@ func main() {
 	}
 	var imageWorker *media.CopyImageWorker
 	if os.Getenv("UNA_SELLER_COPY_IMAGE_WORKER_ENABLED") == "1" {
-		if os.Getenv("UNA_SELLER_COPY_TASKS_ENABLED") != "1" || mediaAssets == nil {
-			log.Fatal("copy image worker requires enabled copy tasks and media storage")
-		}
-		imageWorker, err = media.NewCopyImageWorker(db, mediaAssets)
-		if err != nil {
-			log.Fatal("copy image worker configuration rejected")
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err = imageWorker.CheckSchema(ctx)
-		cancel()
-		if err != nil {
-			log.Fatal(err)
+		switch {
+		case !copyTasksEnabled:
+			log.Print("copy image worker disabled: product copy service is unavailable")
+		case mediaAssets == nil:
+			log.Print("copy image worker disabled: media storage is unavailable")
+		default:
+			candidate, workerErr := media.NewCopyImageWorker(db, mediaAssets)
+			if workerErr != nil {
+				log.Printf("copy image worker disabled: configuration rejected: %v", workerErr)
+				break
+			}
+			checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			workerErr = candidate.CheckSchema(checkCtx)
+			checkCancel()
+			if workerErr != nil {
+				log.Printf("copy image worker disabled: required image schema unavailable: %v", workerErr)
+			} else {
+				imageWorker = candidate
+			}
 		}
 	}
 	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	// Copy stays opt-in until image processing and product readiness are
 	// delivered. A normal startup never creates a copy task.
-	if os.Getenv("UNA_SELLER_COPY_TASKS_ENABLED") != "1" {
+	if !copyTasksEnabled {
+		log.Print("product copy workers not started: copy is disabled or required schema is unavailable")
 		log.Fatal(server.ListenAndServe())
-	}
-	if meliService == nil {
-		log.Fatal("copy tasks require configured Mercado Libre OAuth")
-	}
-	check, stopCheck := context.WithTimeout(context.Background(), 5*time.Second)
-	err = meliService.CheckCopyTaskSchema(check)
-	stopCheck()
-	if err != nil {
-		log.Fatal("copy tasks require migrations 0038/0039/0041")
 	}
 	workerCtx, stopWorker := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopWorker()
