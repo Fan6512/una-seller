@@ -195,7 +195,7 @@
 
 | 表 | 逻辑所有者 / 唯一写入责任 | 授权范围 / 主要读取方 | 生产状态 |
 |---|---|---|---|
-| `meli_import_identities` | 商品复制身份/去重；WB-06 | owner + merchant + identity；复用 OwnProduct | 存在 |
+| `meli_import_identities` | WB-06 预留的身份映射表；私有 helper 位于 `meli/import_identity.go` | owner + merchant + identity | **生产存在，0 行；当前无 public API / Worker caller，未接入活动复制链路** |
 | `media_assets` | 共享媒体资产；media | owner + asset | **生产缺失** |
 | `media_refs` | 共享媒体引用与资产状态；media；商品编辑/复制通过契约提出变更 | owner + own product + variant + position | **生产缺失** |
 | `meli_copy_tasks` | 商品复制任务/恢复；WB-06 | owner + request/store/merchant/item | **生产缺失** |
@@ -255,7 +255,7 @@ collections
 | `notifications` | `meli_order_read_coordination` | 读 | 共享订单读取冷却/退避 | 全局 application_id 级协调，无 owner；阻塞时不推进发现游标 |
 | `meli`（customer notification handler） | `meli_store_connections`, `meli_customer_notifications` | 读/写 | 官方问答/消息读取后复核店铺与站点卖家并幂等写通知 | store + owner + parent seller + site + child seller；checked_at 单调保护 |
 | `collections` | `media_assets` | 读 | 图片墙选择外部资产时验证资产归属 | 仅允许同 owner 的 asset_id；不删除资产 |
-| `meli` | `meli_import_identities`, `own_products`, `collections.InsertIndependentCopy` | 读/写 | 按 owner + merchant + identity claims 归并复制身份；事务内创建并锁定标准 OwnProduct | 身份映射按 owner/merchant 隔离；新产品 ID 由事务生成，产品锁按 owner + id |
+| `meli`（私有 `commitImportIdentity` helper） | `meli_import_identities`, `own_products` | 读/写代码存在；当前未激活 | Legacy/Family 身份证据归并与预留 OwnProduct ID | **NOT ACTIVE**：当前只有定义与测试引用，无 public API / Worker caller；不能记作活动复制路径 |
 | `meli`（CopyTask status API） | `own_products`, `media_refs` | 读 | 复制任务状态回读时计算当前图片状态、失败/缺失计数及缺少主图的 SKU 组 | task owner + product 作用域；completed 不等于图片 ready |
 | `meli` | `media_refs` | 写 | 同一复制事务中创建初始图片引用 | **绕过 media 写入入口**；需收口 |
 | `collections` | `meli_copy_tasks` | 读/写 | 编辑器读取复制状态、写 `copy_reviewed_revision` | **跨模块写入未通过 owner 契约** |
@@ -315,11 +315,12 @@ collections
 
 **B. Copy / Collections / Media / Publication**
 
-5. **meli identity resolver → meli_import_identities / own_products / collections.InsertIndependentCopy**
-   - 未解决 Legacy roots 只按 owner_user_id + merchant_id 读取；身份 claims 按 owner + merchant + identity_kind + identity_value 查找，Legacy/CBT parent 冲突交叉检查也限定在同一 owner + merchant。
-   - 若没有 canonical identity，事务内生成新 UUID；对随机 UUID 做全局 collision guard（仅检查刚生成的随机 ID，不读取其他 owner 的产品资料），再通过调用方 create callback 执行 collections.InsertIndependentCopy。随后按 own_products.id + owner_user_id FOR KEY SHARE 锁定产品，防止删除；重复导入不改商品字段、时间戳、revision 或 source_product_id。
-   - identity claims 以 (owner_user_id, merchant_id, identity_kind, identity_value) 为幂等冲突键；冲突更新仅在 own_product_id、siteless_up_id 与 migration_evidence 不矛盾时允许。写入与 OwnProduct 创建处于同一事务。
-   - 来源：[unresolved roots / identity resolve / claims upsert](../../backend/internal/meli/import_identity.go#L50-L90)、[事务内产品锁与 claims 写入](../../backend/internal/meli/import_identity.go#L430-L535)、[标准 OwnProduct 入库](../../backend/internal/collections/independent_copy.go)。
+5. **meli private identity writer → meli_import_identities / own_products（未接入的代码路径）**
+   - `commitImportIdentity` 当前只有私有方法定义与集成测试引用；对 main 的符号引用检索没有发现 public API / Worker caller。WB-06 当前活动单件复制链路不调用它，因此不得将此路径描述为已运行的身份归并/入库能力。
+   - 若未来被调用，未解决 Legacy roots 按 owner_user_id + merchant_id 读取；身份 claims 按 owner + merchant + identity_kind + identity_value 查询与冲突检查；写入 claims 的唯一冲突键为 (owner_user_id, merchant_id, identity_kind, identity_value)。
+   - 该 helper 锁店铺后生成随机产品 UUID并做全局 collision guard，再按 own_products.id + owner_user_id FOR KEY SHARE 锁定产品；传入的 create callback 必须插入这个预留 ID。当前 collections.InsertIndependentCopy 明确拒绝预先设置的 p.ID，因此不能直接作为该 callback；如要重新启用，必须先设计并测试兼容的事务内标准入库入口。
+   - 生产 meli_import_identities 表存在但当前统计为 0 行；该 helper 与身份表应保持“预留/未激活”标注，不能算作现有批量复制闭环或活动跨模块路径。
+   - 来源：[commitImportIdentity / identity claims](../../backend/internal/meli/import_identity.go#L250-L535)、[当前单件复制链路](../../backend/internal/meli/import_copy_tasks.go#L175-L270)、[标准入库对预设 ID 的拒绝规则](../../backend/internal/collections/independent_copy.go)、[WB-06 依赖审计记录 no public API / Worker caller](../architecture/WB-06-INDEPENDENT-PRODUCT-COPY.md)。
 
 6. **meli copy use case → collections.InsertIndependentCopy（事务内调用）**
    - 进入入库前要求 candidate source owner = task owner、candidate merchant = task merchant、token snapshot seller = task merchant；锁 store 时按 id + owner + seller + connected + verified，并比较 access-token ciphertext、marketplaces JSON、expiry 快照，确保授权未在读取期间变化；随后锁 copy lease。
