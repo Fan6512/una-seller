@@ -1,0 +1,108 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+
+	"github.com/Fan6512/una-seller/backend/internal/meli"
+)
+
+type copyBatchService interface {
+	CopyBatchAPIsEnabled() bool
+	StartCopyBatch(context.Context, string, meli.CopyBatchInput) (meli.CopyBatchStatus, error)
+	GetCopyBatch(context.Context, string, string) (meli.CopyBatchStatus, error)
+	CancelCopyBatch(context.Context, string, string) (meli.CopyBatchStatus, error)
+}
+
+func (a collectionAPI) copyBatchRoute(service copyBatchService, action string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		method := http.MethodPost
+		if action == "status" {
+			method = http.MethodGet
+		}
+		if r.Method != method {
+			w.Header().Set("Allow", method)
+			writeCopyBatchError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+			return
+		}
+		owner, ok := a.owner(w, r)
+		if !ok {
+			return
+		}
+		// This gate is intentionally false in D3.5B. Keep routes registered so
+		// clients receive a stable 503 rather than a misleading 404, but no
+		// create/query/cancel operation is externally reachable before D3.5F.
+		if service == nil || !service.CopyBatchAPIsEnabled() {
+			writeCopyBatchError(w, http.StatusServiceUnavailable, "copy_batch_api_disabled", "copy batch API disabled")
+			return
+		}
+
+		var out meli.CopyBatchStatus
+		var err error
+		switch action {
+		case "create":
+			mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if mediaType != "application/json" {
+				writeCopyBatchError(w, http.StatusUnsupportedMediaType, "content_type_required", "expected application/json")
+				return
+			}
+			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+			dec.DisallowUnknownFields()
+			var in meli.CopyBatchInput
+			if err := dec.Decode(&in); err != nil || dec.Decode(new(any)) != io.EOF {
+				writeCopyBatchError(w, http.StatusBadRequest, "invalid_copy_batch", "invalid copy batch request")
+				return
+			}
+			out, err = service.StartCopyBatch(r.Context(), owner, in)
+		case "status":
+			out, err = service.GetCopyBatch(r.Context(), owner, r.PathValue("batch"))
+		case "cancel":
+			out, err = service.CancelCopyBatch(r.Context(), owner, r.PathValue("batch"))
+		default:
+			writeCopyBatchError(w, http.StatusNotFound, "copy_batch_not_found", "copy batch not found")
+			return
+		}
+		switch {
+		case errors.Is(err, meli.ErrCopyBatchNotFound):
+			writeCopyBatchError(w, http.StatusNotFound, "copy_batch_not_found", "copy batch not found")
+		case errors.Is(err, meli.ErrCopyBatchRequestConflict):
+			writeCopyBatchError(w, http.StatusConflict, "request_id_payload_conflict", "request id was already used with a different selection set")
+		case errors.Is(err, meli.ErrCopyBatchAnchorUnavailable):
+			writeCopyBatchError(w, http.StatusUnprocessableEntity, "batch_anchor_unavailable", "no selected source is currently authorized for the coordinator")
+		case errors.Is(err, meli.ErrCopyBatchSelectionTooSmall):
+			var small *meli.CopyBatchSelectionTooSmallError
+			if errors.As(err, &small) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"error":                "batch selection must contain at least two distinct source coordinates",
+					"reason_code":          "batch_selection_too_small",
+					"normalized_selection": small.Selection,
+				})
+				return
+			}
+			writeCopyBatchError(w, http.StatusBadRequest, "batch_selection_too_small", "batch selection must contain at least two distinct source coordinates")
+		case errors.Is(err, meli.ErrCopyBatchTerminal):
+			writeCopyBatchError(w, http.StatusConflict, "copy_batch_terminal", "copy batch is already terminal")
+		case errors.Is(err, meli.ErrCopyBatchInvalid):
+			writeCopyBatchError(w, http.StatusBadRequest, "invalid_copy_batch", "invalid copy batch request")
+		case errors.Is(err, meli.ErrCopyBatchesDisabled):
+			writeCopyBatchError(w, http.StatusServiceUnavailable, "copy_batch_api_disabled", "copy batch API disabled")
+		case err != nil:
+			writeCopyBatchError(w, http.StatusServiceUnavailable, "copy_batch_unavailable", "copy batch unavailable; retry with the same request id and payload")
+		default:
+			status := http.StatusOK
+			if action == "create" {
+				status = http.StatusAccepted
+			}
+			writeJSON(w, status, out)
+		}
+	}
+}
+
+func writeCopyBatchError(w http.ResponseWriter, status int, reason, message string) {
+	writeJSON(w, status, map[string]string{"error": message, "reason_code": reason})
+}
