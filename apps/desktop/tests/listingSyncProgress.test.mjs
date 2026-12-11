@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createRunNoticePersistence, writeRunNoticeState } from "../src/backgroundTaskStore.ts";
+import { createBackgroundTaskStore, createRunNoticePersistence, createRunNoticeTracker, writeRunNoticeState } from "../src/backgroundTaskStore.ts";
 import { listingSyncAggregateProgress, listingSyncTaskPercent, listingSyncActivePhaseTitle, listingSyncCountLabel, listingSyncScopeCounts, listingSyncGroupTitle } from "../src/listingSyncProgress.ts";
 
 test("scope counts clamp independently without mutating server data", () => {
@@ -123,7 +123,6 @@ test("empty task groups never invent an aggregate percentage", () => {
   assert.equal(progress.processing, false);
 });
 
-import { createBackgroundTaskStore, createRunNoticePersistence, createRunNoticeTracker } from "../src/backgroundTaskStore.ts";
 test("task store is session-local, stable and stale-aware",()=>{
   const a=createBackgroundTaskStore(), b=createBackgroundTaskStore();
   let n=0;const stop=a.subscribe(()=>n++);
