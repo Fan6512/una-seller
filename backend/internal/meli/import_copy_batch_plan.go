@@ -49,6 +49,16 @@ type copyBatchPlannedGroup struct {
 
 // This is a preliminary read plan, not a claim/commit authorization. Even
 // unblocked groups need complete source reads and fresh anchor validation.
+func planCopyBatchWithFamilyProof(owner, batch string, selections []copyBatchSelection, resolutions []copyBatchResolution) (copyBatchPlan, error) {
+	for _, resolution := range resolutions {
+		if resolution.State == copyBatchResolved && resolution.Identity != nil &&
+			resolution.Identity.Key.Model == "up" && resolution.Identity.FamilyProof == nil {
+			return copyBatchPlan{}, ErrListingIdentity
+		}
+	}
+	return planCopyBatch(owner, batch, selections, resolutions)
+}
+
 func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolutions []copyBatchResolution) (copyBatchPlan, error) {
 	if !validUUID(owner) || !validUUID(batch) {
 		return copyBatchPlan{}, errCopyBatchSelection
@@ -231,6 +241,29 @@ func validCopyBatchIdentity(owner, merchant string, candidate importIdentityCand
 }
 
 func validCopyBatchMappings(c importIdentityCandidate) bool {
+	if c.FamilyProof != nil {
+		proof := *c.FamilyProof
+		if c.Key.Model != "up" || validateCopyBatchFamilyProof(proof) != nil ||
+			proof.OwnerID != c.Key.Owner || proof.MerchantID != c.Key.Merchant || proof.FamilyID != c.Key.ID ||
+			!slices.Equal(proof.MemberIDs, c.Members) || len(c.Mappings) != len(proof.Mappings) {
+			return false
+		}
+		for i, familyMapping := range proof.Mappings {
+			mapping := c.Mappings[i]
+			if !mapping.Complete || mapping.UP != familyMapping.UPID ||
+				!slices.Equal(mapping.Roots, familyMapping.Roots) || len(mapping.Aliases) != len(familyMapping.Aliases) {
+				return false
+			}
+			for j, alias := range familyMapping.Aliases {
+				projected := mapping.Aliases[j]
+				if projected.Root != alias.Root || projected.Item != alias.ItemID ||
+					projected.Site != alias.SiteID || projected.Logistic != alias.LogisticType {
+					return false
+				}
+			}
+		}
+		return true
+	}
 	if len(c.Mappings) == 0 || len(c.Mappings) > 100 {
 		return false
 	}
@@ -294,6 +327,12 @@ func copyBatchPossibleOverlap(key ImportSourceKey, unresolved copyBatchResolutio
 }
 
 func copyBatchMappingConflict(a, b importIdentityCandidate) bool {
+	if a.Key == b.Key && (a.FamilyProof != nil || b.FamilyProof != nil) {
+		if a.FamilyProof == nil || b.FamilyProof == nil ||
+			!copyBatchFamilyProofSemanticEqual(*a.FamilyProof, *b.FamilyProof) {
+			return true
+		}
+	}
 	for _, x := range a.Mappings {
 		for _, y := range b.Mappings {
 			if x.UP == y.UP && (x.UP != "" || a.Key == b.Key) && x.Complete && y.Complete {

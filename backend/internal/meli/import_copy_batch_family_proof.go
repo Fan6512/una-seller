@@ -400,3 +400,48 @@ func reserveImportAlias(seenItems map[string]bool, aliasesByUP map[string]int, u
 	aliasesByUP[up]++
 	return nil
 }
+
+func copyBatchFamilyProofIdentityMappings(proof copyBatchFamilyProofV1) []importIdentityMapping {
+	mappings := make([]importIdentityMapping, 0, len(proof.Mappings))
+	for _, familyMapping := range proof.Mappings {
+		mapping := importIdentityMapping{
+			UP: familyMapping.UPID, Roots: slices.Clone(familyMapping.Roots), Complete: true,
+			Aliases: make([]importIdentityAlias, 0, len(familyMapping.Aliases)),
+		}
+		for _, alias := range familyMapping.Aliases {
+			mapping.Aliases = append(mapping.Aliases, importIdentityAlias{
+				Root: alias.Root, Item: alias.ItemID, Site: alias.SiteID, Logistic: alias.LogisticType,
+			})
+		}
+		sortIdentityMapping(&mapping)
+		mappings = append(mappings, mapping)
+	}
+	return mappings
+}
+
+func copyBatchFamilyProofFromImportSource(owner, merchant string, source ImportSource, observedAt time.Time) (copyBatchFamilyProofV1, error) {
+	if source.Key.Owner != owner || source.Key.Merchant != merchant || source.Key.Model != "up" ||
+		!sellerID.MatchString(source.Key.ID) || len(source.Variants) == 0 || len(source.Variants) > 100 {
+		return copyBatchFamilyProofV1{}, ErrImportSourceIncomplete
+	}
+	members := make([]string, 0, len(source.Variants))
+	mappings := make(map[string][]importUPMapping, len(source.Variants))
+	for _, variant := range source.Variants {
+		up := variant.UP.ID
+		if !importUPID.MatchString(up) || variant.UP.Seller.String() != merchant ||
+			variant.UP.Family.String() != source.Key.ID || len(variant.Parents) == 0 {
+			return copyBatchFamilyProofV1{}, ErrListingIdentity
+		}
+		if _, exists := mappings[up]; exists {
+			return copyBatchFamilyProofV1{}, ErrListingIdentity
+		}
+		members = append(members, up)
+		for _, parent := range variant.Parents {
+			mappings[up] = append(mappings[up], importUPMapping{
+				Item: parent.ID, UP: expectedCBTParentUPID(up), ParentUP: expectedCBTParentUPID(up),
+				Owner: variant.UP.Seller, Site: "CBT", Siteless: up, Links: slices.Clone(parent.Markets),
+			})
+		}
+	}
+	return copyBatchFamilyProofFromMappings(owner, merchant, source.Key.ID, members, mappings, observedAt)
+}

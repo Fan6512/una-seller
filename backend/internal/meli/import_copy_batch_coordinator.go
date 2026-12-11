@@ -159,33 +159,33 @@ func (s *Service) reserveCopyBatchCoordinatorGET(ctx context.Context, task copyB
 }
 
 type copyBatchCoordinatorGETBudget struct {
-	task    copyBatchCoordinatorTask
-	base    importGetter
-	reserve func(context.Context, copyBatchCoordinatorTask) error
-	started time.Time
+	task     copyBatchCoordinatorTask
+	reserve  func(context.Context, copyBatchCoordinatorTask) error
+	started  time.Time
 	attempts int
 }
 
-func (budget *copyBatchCoordinatorGETBudget) get(ctx context.Context, path string, target any) error {
-	if budget == nil || budget.base == nil || budget.reserve == nil {
-		return ErrImportSourceIncomplete
+func (budget *copyBatchCoordinatorGETBudget) wrap(ctx context.Context, base importGetter) importGetter {
+	return func(path string, target any) error {
+		if budget == nil || base == nil || budget.reserve == nil {
+			return ErrImportSourceIncomplete
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if budget.attempts >= copyBatchCoordinatorMaxStepGET || time.Since(budget.started) >= copyBatchCoordinatorStepTimeout {
+			return ErrCopyBatchCoordinatorStepYield
+		}
+		if err := budget.reserve(ctx, budget.task); err != nil {
+			return err
+		}
+		budget.attempts++
+		return base(path, target)
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if budget.attempts >= copyBatchCoordinatorMaxStepGET || time.Since(budget.started) >= copyBatchCoordinatorStepTimeout {
-		return ErrCopyBatchCoordinatorStepYield
-	}
-	if err := budget.reserve(ctx, budget.task); err != nil {
-		return err
-	}
-	budget.attempts++
-	return budget.base(path, target)
 }
 
-func (s *Service) newCopyBatchCoordinatorGETBudget(ctx context.Context, task copyBatchCoordinatorTask, token string) *copyBatchCoordinatorGETBudget {
+func (s *Service) newCopyBatchCoordinatorGETBudget(task copyBatchCoordinatorTask) *copyBatchCoordinatorGETBudget {
 	return &copyBatchCoordinatorGETBudget{
-		task: task, base: s.importSourceGetter(ctx, token),
-		reserve: s.reserveCopyBatchCoordinatorGET, started: time.Now(),
+		task: task, reserve: s.reserveCopyBatchCoordinatorGET, started: time.Now(),
 	}
 }

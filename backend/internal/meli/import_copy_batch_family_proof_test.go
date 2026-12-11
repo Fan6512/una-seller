@@ -155,3 +155,52 @@ func TestWB06D35CFamilyProofUsesPerUPAliasLimit(t *testing.T) {
 		t.Fatal("member coverage missing")
 	}
 }
+
+func TestWB06D35CFamilyProofBindsPlannerAndOptionalIdentityFields(t *testing.T) {
+	owner := "11111111-1111-4111-8111-111111111111"
+	observed := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	rowsA := map[string][]importUPMapping{
+		"U1": {copyBatchProofTestMapping("U1", "CBT10", "MLM10")},
+	}
+	proofA, err := copyBatchFamilyProofFromMappings(owner, "100", "500", []string{"U1"}, rowsA, observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rowsB := map[string][]importUPMapping{
+		"U1": {copyBatchProofTestMapping("U1", "CBT10", "MLM10")},
+	}
+	rowsB["U1"][0].Links[0].Seller = json.Number("202")
+	rowsB["U1"][0].Links[0].SellerID = json.Number("202")
+	proofB, err := copyBatchFamilyProofFromMappings(owner, "100", "500", []string{"U1"}, rowsB, observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := func(proof copyBatchFamilyProofV1) importIdentityCandidate {
+		return importIdentityCandidate{
+			Key: ImportSourceKey{Owner: owner, Merchant: "100", Model: "up", ID: "500"},
+			Parent: "CBT10", Siteless: "U1", Members: []string{"U1"},
+			Mappings: copyBatchFamilyProofIdentityMappings(proof), FamilyProof: &proof,
+		}
+	}
+	a, b := candidate(proofA), candidate(proofB)
+	if !validCopyBatchIdentity(owner, "100", a) || !validCopyBatchIdentity(owner, "100", b) {
+		t.Fatal("complete Family proof candidate failed planner validation")
+	}
+	if !copyBatchIdentityConflict(a, b) {
+		t.Fatal("optional seller identity difference was omitted from Family conflict comparison")
+	}
+	later, err := copyBatchFamilyProofFromMappings(owner, "100", "500", []string{"U1"}, rowsA, observed.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if copyBatchIdentityConflict(a, candidate(later)) {
+		t.Fatal("observation time/digest metadata changed semantic identity")
+	}
+	withoutProof := candidate(proofA)
+	withoutProof.FamilyProof = nil
+	selection := copyBatchSelection{StoreID: "33333333-3333-4333-8333-333333333333", Site: "MLM", Logistic: "remote", ItemID: "MLM10"}
+	resolution := copyBatchResolution{State: copyBatchResolved, Selection: selection, Merchant: "100", Identity: &withoutProof}
+	if _, err := planCopyBatchWithFamilyProof(owner, "22222222-2222-4222-8222-222222222222", []copyBatchSelection{selection}, []copyBatchResolution{resolution}); !errors.Is(err, ErrListingIdentity) {
+		t.Fatalf("release planner accepted UP candidate without Family proof: %v", err)
+	}
+}
