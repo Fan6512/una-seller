@@ -82,11 +82,11 @@ func TestWB06D35CCoordinatorIdentityReadBuildsFamilyProofOncePerMember(t *testin
 	linkU2 := fmt.Sprintf("{\"item_id\":\"MLM21\",\"site_id\":\"MLM\",\"logistic_type\":\"remote\",\"user_id\":%s,\"seller_id\":%s,\"user_product_id\":\"MLMU21\",\"parent_id\":\"CBT2\",\"parent_user_id\":%s,\"parent_user_product_id\":\"CBTU2\",\"siteless_user_product_id\":\"U2\"}", child, child, merchant)
 	fixtures := map[string]string{
 		"/marketplace/items/MLM11?include_attributes=all": "{\"id\":\"MLM11\",\"site_id\":\"MLM\",\"seller_id\":987654,\"user_logistic_type\":\"remote\",\"cbt_item_id\":\"CBT1\",\"user_product_id\":\"MLMU11\",\"siteless_user_product_id\":\"U1\",\"family_id\":601}",
-		"/marketplace/items/CBT1?include_attributes=all": fmt.Sprintf("{\"id\":\"CBT1\",\"site_id\":\"CBT\",\"seller_id\":%s,\"user_product_id\":\"CBTU1\",\"siteless_user_product_id\":\"U1\",\"marketplace_items\":[%s]}", merchant, linkU1),
-		"/user-products/U1": fmt.Sprintf("{\"id\":\"U1\",\"user_id\":%s,\"family_id\":500}", merchant),
+		"/marketplace/items/CBT1?include_attributes=all":  fmt.Sprintf("{\"id\":\"CBT1\",\"site_id\":\"CBT\",\"seller_id\":%s,\"user_product_id\":\"CBTU1\",\"siteless_user_product_id\":\"U1\",\"marketplace_items\":[%s]}", merchant, linkU1),
+		"/user-products/U1":                     fmt.Sprintf("{\"id\":\"U1\",\"user_id\":%s,\"family_id\":500}", merchant),
 		"/sites/CBT/user-products-families/500": fmt.Sprintf("{\"family_id\":500,\"user_id\":%s,\"user_products_ids\":[\"U1\",\"U2\"]}", merchant),
 		"/marketplace/user-products/U1/mapping": fmt.Sprintf("[{\"item_id\":\"CBT1\",\"user_product_id\":\"CBTU1\",\"parent_user_product_id\":\"CBTU1\",\"owner_id\":%s,\"site_id\":\"CBT\",\"siteless_user_product_id\":\"U1\",\"site_items\":[%s]}]", merchant, linkU1),
-		"/user-products/MLMU11": fmt.Sprintf("{\"id\":\"MLMU11\",\"user_id\":%s,\"family_id\":601}", child),
+		"/user-products/MLMU11":                 fmt.Sprintf("{\"id\":\"MLMU11\",\"user_id\":%s,\"family_id\":601}", child),
 		"/marketplace/user-products/U2/mapping": fmt.Sprintf("[{\"item_id\":\"CBT2\",\"user_product_id\":\"CBTU2\",\"parent_user_product_id\":\"CBTU2\",\"owner_id\":%s,\"site_id\":\"CBT\",\"siteless_user_product_id\":\"U2\",\"site_items\":[%s]}]", merchant, linkU2),
 	}
 	calls := make(map[string]int)
