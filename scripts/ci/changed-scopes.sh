@@ -31,6 +31,11 @@ while IFS= read -r path; do
   [[ -n "$path" ]] || continue
   case "$path" in
     backend/*) backend=true ;;
+    # The root shell owns Tauri window lifecycle wiring; validate it in the Windows host.
+    apps/desktop/src/App.tsx)
+      desktop=true
+      mark_windows test_nsis
+      ;;
     apps/desktop/src/*|apps/desktop/tests/*) desktop=true ;;
     apps/desktop/src-tauri/src/*|apps/desktop/src-tauri/Cargo.toml|apps/desktop/src-tauri/Cargo.lock|apps/desktop/src-tauri/build.rs|apps/desktop/package.json|apps/desktop/package-lock.json)
       desktop=true
