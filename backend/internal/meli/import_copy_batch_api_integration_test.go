@@ -709,9 +709,9 @@ func TestWB06D35BBatchCancelPreservesBlockedPartitionGroup(t *testing.T) {
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batch_groups
  (id,owner_user_id,batch_id,merchant_id,identity_model,identity_key,representative_ordinal,
-  plan_revision,state,reason_code)
- VALUES($1::uuid,$2::uuid,$3::uuid,$4,'up','33333',1,1,'blocked','authorization_changed')`,
-		groupID, owner, batchID, merchant); err != nil {
+  plan_revision,state,reason_code,finished_at,updated_at)
+ VALUES($1::uuid,$2::uuid,$3::uuid,$4,'up','33333',1,1,'blocked','authorization_changed',$5,$5)`,
+		groupID, owner, batchID, merchant, blockedAt); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
