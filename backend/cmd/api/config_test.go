@@ -98,9 +98,9 @@ func TestBatchCopyStartupGateRemainsClosed(t *testing.T) {
 
 func TestCopyTasksStartupRequiresExplicitConfigAndSchema(t *testing.T) {
 	for _, tc := range []struct {
-		name string
+		name                       string
 		requested, service, schema bool
-		want bool
+		want                       bool
 	}{
 		{"all ready", true, true, true, true},
 		{"not requested", false, true, true, false},
