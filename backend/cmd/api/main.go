@@ -121,10 +121,11 @@ func main() {
 	} else if copyTasksRequested {
 		log.Print("product copy disabled: Mercado Libre OAuth service is unavailable")
 	}
-	copyTasksEnabled := copyTasksStartupEnabled(copyTasksRequested, meliService != nil, copyTasksSchemaReady)
-	if meliService != nil && !copyTasksEnabled {
-		meliService.DisableCopyTasks()
+	var disableCopyTasks func()
+	if meliService != nil {
+		disableCopyTasks = meliService.DisableCopyTasks
 	}
+	copyTasksEnabled := applyCopyTasksStartupGate(copyTasksRequested, meliService != nil, copyTasksSchemaReady, disableCopyTasks)
 
 	if billingPackGroupCommand {
 		if store == nil || os.Getenv("UNA_SELLER_BILLING_PACK_GROUP_PROBE_ENABLED") != "1" {

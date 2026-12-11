@@ -74,10 +74,10 @@ func (s *Service) CheckCopyTaskSchema(ctx context.Context) error {
  AND (SELECT count(*) FROM pg_constraint
   WHERE conrelid=to_regclass('app.meli_copy_tasks')
     AND conname IN ('meli_copy_tasks_kind_state_check','meli_copy_tasks_kind_association_check')
-    AND convalidated)=2
+    AND contype='c' AND convalidated)=2
  AND EXISTS (SELECT 1 FROM pg_trigger
   WHERE tgrelid=to_regclass('app.meli_copy_tasks')
-    AND tgname='meli_copy_tasks_batch_guard' AND NOT tgisinternal AND tgenabled<>'D')`).Scan(&ready)
+    AND tgname='meli_copy_tasks_batch_guard' AND NOT tgisinternal AND tgenabled IN ('O','A'))`).Scan(&ready)
 	if err != nil {
 		return fmt.Errorf("copy task schema preflight query failed: %w", err)
 	}

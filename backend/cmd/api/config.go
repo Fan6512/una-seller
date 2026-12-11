@@ -80,3 +80,13 @@ func validateBatchCopyStartupGate(value string) error {
 func copyTasksStartupEnabled(requested, serviceAvailable, schemaReady bool) bool {
 	return requested && serviceAvailable && schemaReady
 }
+
+// applyCopyTasksStartupGate wires the startup decision to a monotonic service
+// downgrade, so a missing schema cannot leave copy routes enabled accidentally.
+func applyCopyTasksStartupGate(requested, serviceAvailable, schemaReady bool, disable func()) bool {
+	enabled := copyTasksStartupEnabled(requested, serviceAvailable, schemaReady)
+	if !enabled && serviceAvailable && disable != nil {
+		disable()
+	}
+	return enabled
+}

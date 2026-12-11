@@ -109,8 +109,17 @@ func TestCopyTasksStartupRequiresExplicitConfigAndSchema(t *testing.T) {
 		{"nothing configured", false, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := copyTasksStartupEnabled(tc.requested, tc.service, tc.schema); got != tc.want {
+			disabled := false
+			var disable func()
+			if tc.service {
+				disable = func() { disabled = true }
+			}
+			got := applyCopyTasksStartupGate(tc.requested, tc.service, tc.schema, disable)
+			if got != tc.want {
 				t.Fatalf("startup enabled=%t want=%t", got, tc.want)
+			}
+			if disabled != (tc.service && !tc.want) {
+				t.Fatalf("service downgraded=%t want=%t", disabled, tc.service && !tc.want)
 			}
 		})
 	}

@@ -188,6 +188,11 @@ func TestWB06D35AEnqueueWritesSingleCopyKind(t *testing.T) {
 	if err := s.CheckCopyTaskSchema(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// Remove the database default so this test proves enqueueCopyTask writes
+	// task_kind explicitly instead of silently relying on 0043's default.
+	if _, err := db.Exec(ctx, "ALTER TABLE app.meli_copy_tasks ALTER COLUMN task_kind DROP DEFAULT"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections
  SET access_token_expires_at=clock_timestamp()+interval '30 minutes'
  WHERE id=$1::uuid AND owner_user_id=$2::uuid`, store, owner); err != nil {
@@ -210,7 +215,7 @@ func TestWB06D35AEnqueueWritesSingleCopyKind(t *testing.T) {
 	}
 }
 
-func TestWB06D35ASchemaPreflightRejectsMissingTaskKindDefault(t *testing.T) {
+func TestWB06D35ASchemaPreflightRejectsPartial0043(t *testing.T) {
 	useWB06D35AIsolatedTestDatabase(t)
 	s, db, _, _ := setupRefreshTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -229,6 +234,26 @@ func TestWB06D35ASchemaPreflightRejectsMissingTaskKindDefault(t *testing.T) {
 	}
 	if err := s.CheckCopyTaskSchema(ctx); err != nil {
 		t.Fatalf("restored 0043 schema rejected: %v", err)
+	}
+	if _, err := db.Exec(ctx, "DROP TRIGGER meli_copy_tasks_batch_guard ON app.meli_copy_tasks"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CheckCopyTaskSchema(ctx); err == nil {
+		t.Fatal("0043 schema without the task batch-guard trigger was accepted")
+	}
+	if _, err := db.Exec(ctx, `CREATE TRIGGER meli_copy_tasks_batch_guard
+ BEFORE INSERT OR UPDATE OR DELETE ON app.meli_copy_tasks
+ FOR EACH ROW EXECUTE FUNCTION app.meli_copy_task_guard()`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CheckCopyTaskSchema(ctx); err != nil {
+		t.Fatalf("restored task batch-guard trigger rejected: %v", err)
+	}
+	if _, err := db.Exec(ctx, "ALTER TABLE app.meli_copy_tasks DROP CONSTRAINT meli_copy_tasks_kind_association_check"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CheckCopyTaskSchema(ctx); err == nil {
+		t.Fatal("0043 schema without the kind association constraint was accepted")
 	}
 }
 
