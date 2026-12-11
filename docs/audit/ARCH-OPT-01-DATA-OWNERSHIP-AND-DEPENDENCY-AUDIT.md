@@ -127,7 +127,7 @@
 - `meli_copy_tasks` 对 `own_products(id, owner_user_id)` 的组合 FK；
 - 0043 批次、组、选择和证据表的 owner + batch/group 组合 FK。
 
-这些新约束是 WB-06 新表的目标模式，但对应表目前尚未出现在生产库中。
+这些组合约束体现 WB-06 的目标模式，但生产状态需区分：`meli_import_identities`（0034）已在生产；`media_refs`（0038）、`meli_copy_tasks`（0039）及四张批次表（0043）尚未在生产。不能将所有 WB-06 约束表笼统描述为生产缺失。
 
 ## 4. 生产表归属与读写矩阵
 
@@ -435,7 +435,7 @@ collections
 
 **发布门禁：** 在生产启用商品复制图片 Worker、批量复制 Worker/API 或依赖 `display_name` 的新后端代码前，必须核对部署二进制、实际 `DATABASE_URL` 指向的项目、迁移执行回执、完整约束/索引及专项 preflight。服务重启不会自动补迁移；不得把“新二进制已启动”当作 Schema parity。
 
-A01 必须执行以下人工三方绑定（不是现有自动化门禁）：
+A01 的操作顺序与停写、备份、显式迁移、迁移后验证及回滚边界，沿用[统一后端发布准备与安全验收](../architecture/UNIFIED-BACKEND-DEPLOY-PREP-20261206.md)的 DEPLOY-01–05 / §4–6。该文件中的 2026-12-06 生产身份、候选制品及门禁状态均为历史快照，不得当作当前生产状态；执行时必须重新核实。下列三方绑定是对既有发布门禁的补充，仍由发布负责人人工执行，不是自动化门禁：
 1. **制品身份：** 固定候选二进制 SHA256、`go version -m` 中的 VCS revision，并确认 `vcs.modified=false`；记录实际执行 `api migrate` 的二进制 SHA。
 2. **目标数据库身份：** 在生产主机从服务受保护的同一环境读取 `DATABASE_URL`，只在内存中解析 Supabase project ref；禁止输出完整 DSN、用户名密码或 token。无法可靠解析/核对 ref 时 fail closed。通过该 DSN 建立 `BEGIN READ ONLY` 会话，记录 `current_database()`、`current_user`、`version()` 与项目 ref，确认它们指向获批项目。
 3. **迁移回执：** 在停写、备份与维护窗口门禁完成后，使用上述固定二进制和同一受保护环境显式执行 `api migrate`；记录开始/结束时间、退出码、制品 SHA、VCS revision、目标 project ref，以及迁移前后 catalog 表/列/约束/索引指纹。迁移后再以同一目标库执行只读复核。
