@@ -64,6 +64,13 @@ func main() {
 	if len(os.Args) > 1 && !replayCommand && !billingProbeCommand && !billingPackGroupCommand {
 		log.Fatal("usage: api [migrate | cbt-categories update [-max-batches N] | cbt-categories review | cbt-categories incremental {plan|build|assemble|publish|rollback} | missed-feeds-replay OWNER_UUID STORE_UUID TOPIC | billing-probe OWNER_UUID STORE_UUID SITE LOGISTIC PACK_ID | billing-pack-group-probe {inventory | OWNER_UUID STORE_UUID SITE LOGISTIC PACK_ID}]")
 	}
+	// No runnable batch entry point exists in D3.5A. Reject premature
+	// server activation instead of silently accepting an ineffective flag.
+	if len(os.Args) == 1 {
+		if err := validateBatchCopyStartupGate(os.Getenv("UNA_SELLER_BATCH_COPY_TASKS_ENABLED")); err != nil {
+			log.Fatal(err)
+		}
+	}
 	if os.Getenv("UNA_SELLER_CLOUD") == "1" && (dsn == "" || supabaseURL == "" || publishableKey == "") {
 		log.Fatal("cloud API requires DATABASE_URL, SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY")
 	}
@@ -333,7 +340,7 @@ func main() {
 	err = meliService.CheckCopyTaskSchema(check)
 	stopCheck()
 	if err != nil {
-		log.Fatal("copy tasks require migrations 0038/0039/0041")
+		log.Fatal("copy tasks require migrations 0038/0039/0041/0043")
 	}
 	workerCtx, stopWorker := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopWorker()

@@ -59,3 +59,14 @@ func configValue(key, saved string) string {
 	}
 	return strings.TrimSpace(saved)
 }
+
+// Reserved batch activation switch; D3.5A cannot enable batch execution.
+// The existing single-copy switch is independent and unchanged.
+func validateBatchCopyStartupGate(value string) error {
+	switch value {
+	case "", "0":
+		return nil
+	default:
+		return errors.New("batch copy execution is not available; UNA_SELLER_BATCH_COPY_TASKS_ENABLED must be unset or 0")
+	}
+}

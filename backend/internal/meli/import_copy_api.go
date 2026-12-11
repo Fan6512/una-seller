@@ -55,7 +55,7 @@ func (s *Service) CheckCopyTaskSchema(ctx context.Context) error {
 	err := s.db.QueryRow(ctx, `SELECT to_regclass('app.meli_copy_tasks') IS NOT NULL
  AND to_regclass('app.media_refs') IS NOT NULL AND to_regclass('app.media_assets') IS NOT NULL
  AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='app' AND table_name='meli_copy_tasks'
- AND column_name='copy_reviewed_revision')=1`).Scan(&ready)
+ AND column_name IN ('copy_reviewed_revision','task_kind'))=2`).Scan(&ready)
 	if err != nil || !ready {
 		return errors.New("copy task schema unavailable")
 	}
@@ -97,7 +97,7 @@ func (s *Service) GetCopyTask(ctx context.Context, owner, id string) (CopyTaskSt
   WHERE r.owner_user_id=p.owner_user_id AND r.own_product_id=p.id AND r.variant_key=g.variant_key AND r.position=0))
  FROM app.own_products p WHERE p.owner_user_id=t.owner_user_id AND p.id=t.product_id),
  t.updated_at,t.finished_at
- FROM app.meli_copy_tasks t WHERE t.id=$1::uuid AND t.owner_user_id=$2::uuid`, id, owner).Scan(
+ FROM app.meli_copy_tasks t WHERE t.id=$1::uuid AND t.owner_user_id=$2::uuid AND t.task_kind='single_copy'`, id, owner).Scan(
 		&out.ID, &out.State, &out.ProductID, &out.ErrorCode, &out.PublicationBlocked,
 		&out.ImageCount, &out.PendingImages, &out.ReadyImages, &out.FailedImages, &out.UnresolvedImages, &out.ReviewCount, &out.MissingImageGroups, &out.UpdatedAt, &out.FinishedAt)
 	if errors.Is(err, pgx.ErrNoRows) {

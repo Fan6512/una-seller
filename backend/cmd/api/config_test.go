@@ -77,3 +77,16 @@ func TestLocalConfigFileEncoding(t *testing.T) {
 		t.Fatalf("UTF-16LE config should explain required UTF-8 encoding: %v", err)
 	}
 }
+
+func TestBatchCopyStartupGateRemainsClosed(t *testing.T) {
+	for _, value := range []string{"", "0"} {
+		if err := validateBatchCopyStartupGate(value); err != nil {
+			t.Fatalf("disabled gate %q rejected: %v", value, err)
+		}
+	}
+	for _, value := range []string{"1", "true", "invalid"} {
+		if err := validateBatchCopyStartupGate(value); err == nil {
+			t.Fatalf("premature activation %q accepted", value)
+		}
+	}
+}
