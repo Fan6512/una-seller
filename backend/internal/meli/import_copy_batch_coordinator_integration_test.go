@@ -58,8 +58,7 @@ func TestWB06D35CCoordinatorGETReservationFencedAndMonotonic(t *testing.T) {
 	f, ctx := newWB06D34BFixture(t)
 	var lease string
 	if err := f.db.QueryRow(ctx, `UPDATE app.meli_copy_tasks
- SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds',
-     
+ SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds'
  WHERE id=$1::uuid RETURNING lease_token::text`, f.coordinator).Scan(&lease); err != nil {
 		t.Fatal(err)
 	}
@@ -91,8 +90,7 @@ func TestWB06D35CCoordinatorGETReservationEnforcesBatchCapAndCancellation(t *tes
 	f, ctx := newWB06D34BFixture(t)
 	var lease string
 	if err := f.db.QueryRow(ctx, `UPDATE app.meli_copy_tasks
- SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds',
-     
+ SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds'
  WHERE id=$1::uuid RETURNING lease_token::text`, f.coordinator).Scan(&lease); err != nil {
 		t.Fatal(err)
 	}
