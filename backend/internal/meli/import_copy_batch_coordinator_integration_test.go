@@ -96,7 +96,19 @@ func TestWB06D35CCoordinatorGETReservationEnforcesBatchCapAndCancellation(t *tes
 	}
 	s := &Service{db: f.db}
 	task := copyBatchCoordinatorTask{ID: f.coordinator, Owner: f.owner, BatchID: f.batch, Lease: lease}
-	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batches SET provider_get_attempts_reserved=4096 WHERE id=$1::uuid`, f.batch); err != nil {
+	tx, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < copyBatchCoordinatorMaxGET; i++ {
+		if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches
+ SET provider_get_attempts_reserved=provider_get_attempts_reserved+1
+ WHERE id=$1::uuid`, f.batch); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("seed legal reservation %d: %v", i+1, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.reserveCopyBatchCoordinatorGET(ctx, task); !errors.Is(err, ErrCopyBatchCapacityExceeded) {

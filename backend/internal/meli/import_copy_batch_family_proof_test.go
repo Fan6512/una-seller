@@ -31,6 +31,29 @@ func TestWB06D35CFamilyProofCanonicalAndOptionalFields(t *testing.T) {
 		},
 		"U2": {copyBatchProofTestMapping("U2", "CBT20", "MLB20")},
 	}
+	for member, rows := range mappingsA {
+		if !importUPID.MatchString(member) {
+			t.Fatalf("invalid fixture member %q", member)
+		}
+		for _, row := range rows {
+			if err := verifyImportUPMapping(row, "100", member); err != nil {
+				t.Fatalf("fixture mapping %s/%s failed verification: %v", member, row.Item, err)
+			}
+			for _, link := range row.Links {
+				alias := copyBatchFamilyAliasV1{
+					Root: row.Item, ItemID: link.Item, SiteID: link.Site, LogisticType: link.Logistic,
+					UserID: copyBatchProofOptionalNumber(link.Seller), SellerID: copyBatchProofOptionalNumber(link.SellerID),
+					UserProductID: copyBatchProofOptionalString(link.UP), ParentID: copyBatchProofOptionalString(link.Parent),
+					ParentUserID: copyBatchProofOptionalNumber(link.ParentSeller),
+					ParentUserProductID: copyBatchProofOptionalString(link.ParentUP),
+					SitelessUserProductID: copyBatchProofOptionalString(link.Siteless),
+				}
+				if err := validateCopyBatchFamilyAlias(alias, "100", member); err != nil {
+					t.Fatalf("fixture alias %s/%s failed verification: %v", member, link.Item, err)
+				}
+			}
+		}
+	}
 	first, err := copyBatchFamilyProofFromMappings("11111111-1111-4111-8111-111111111111", "100", "500",
 		[]string{"U2", "U1"}, mappingsA, observed)
 	if err != nil {
@@ -133,12 +156,8 @@ func TestWB06D35CFamilyProofUsesPerUPAliasLimit(t *testing.T) {
 	seen := map[string]bool{}
 	counts := map[string]int{}
 	for i := 0; i < 500; i++ {
-		up := "U1"
-		if i >= 250 {
-			up = "U2"
-		}
 		item := fmt.Sprintf("MLX%d", i+1)
-		if err := reserveImportAlias(seen, counts, up, item); err != nil {
+		if err := reserveImportAlias(seen, counts, "U1", item); err != nil {
 			t.Fatalf("per-UP reservation %d failed: %v", i, err)
 		}
 	}
