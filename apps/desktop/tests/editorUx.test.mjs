@@ -211,6 +211,7 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
   assert.match(app,/currentWindow\.close\(\)/);
   assert.match(app,/WINDOW_DESTROY_TIMEOUT_MS/);
   assert.match(app,/closeRequestDecision/);
+  assert.match(app,/if \(decision === "allow-native"\) \{\s*\/\/ The native fallback is one-shot;\s*markCloseFailureAvailable\(false\);/);
   assert.doesNotMatch(app,/leaveGuard\.confirm\(null\)/);
   assert.match(app,/if \(!afterGuard && draftDirtyRef\.current\)/);
   assert.match(app,/registerInboxSave/);
@@ -223,7 +224,7 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
   assert.match(leaveFinish,/else updateGroupDirty\(false\)/);
   assert.ok(leaveFinish.indexOf("leaveGuard.take(saved)")<leaveFinish.indexOf("intent.run()"),
     "the synchronous leave gate must reset before running the pending close/navigation action");
-  assert.match(leaveFinish,/if \(intent\.kind === "navigate"\)/);
+  assert.match(leaveFinish,/if \(intent\.kind === "navigate" && !saved\)/);
   assert.match(leaveFinish,/leaveGuard\.restore\(intent\)/);
   assert.ok(leaveFinish.indexOf("intent.run()")<leaveFinish.indexOf("updateDraftDirty(false)"),
     "dirty state must only be cleared after the navigation action succeeds");

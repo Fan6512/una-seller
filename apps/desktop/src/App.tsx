@@ -378,7 +378,11 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
         dirty,
         closeFailureAvailable: closeFailureAvailableRef.current,
       });
-      if (decision === "allow-native") return;
+      if (decision === "allow-native") {
+        // The native fallback is one-shot; if it fails, the next close can retry destroy.
+        markCloseFailureAvailable(false);
+        return;
+      }
       event.preventDefault();
       if (decision === "blocked-approval") {
         setApproveNotice("商品正在转入产品箱，完成前不能关闭窗口。");
