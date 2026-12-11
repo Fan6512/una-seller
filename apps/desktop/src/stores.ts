@@ -175,7 +175,7 @@ export function readableStoreError(error: unknown, fallback: string): string {
 export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PATCH" | "PUT", signal?: AbortSignal, listing = false, body?: string,
   errorLabel?: (code: string, status: number) => string): Promise<T> {
   const lifetime = authLifetime();
-  const diagnostic = method === "PUT" ? undefined : beginRequestDiagnostic(path, method);
+  const diagnostic = beginRequestDiagnostic(path, method);
   const assertActive = () => {
     lifetime.throwIfAborted();
     signal?.throwIfAborted();
@@ -218,14 +218,17 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PA
   let response = await request();
   assertActive();
   if (response.status === 401) {
-    if (method === "POST" || method === "PUT") {
-      // Do not automatically replay these writes after a lost response.
+    if (method === "POST" || (method === "PUT" && path !== "/api/v1/account/store-site-visibility")) {
+      // Keep non-idempotent operations on the explicit recovery path.
       diagnostic?.("failed", response);
       await getAccessToken(true, diagnostic
         ? (cached) => diagnostic("token_preflight", undefined, undefined, cached) : undefined);
       assertActive();
       throw new StoreRequestError("登录令牌已刷新，请确认状态后重新发起操作", 401);
     }
+    // The site preference handler returns 401 before writing. A definitive
+    // refusal can retry once with the same authenticated account; transport
+    // failures never replay the mutation.
     response = await request(true);
     assertActive();
     if (response.status === 401) {

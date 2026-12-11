@@ -14,6 +14,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import OrdersPage, { dispatchDeadlineLabel, safeOrderStatus } from "/src/OrdersPage.tsx";
 import PublishedListingsPage from "/src/PublishedListingsPage.tsx";
+import { StoreSitePreferences } from "/src/StoreSitePreferences.tsx";
 import DesktopToolbar, { revealToolbarFocus } from "/src/DesktopToolbar.tsx";
 import "/src/styles.css";
 import "/src/desktopShell.css";
@@ -90,8 +91,15 @@ for (const [status, substatus, label] of [
   ["shipped", "out_for_delivery", "派送中"], ["delivered", "", "已签收"],
   ["cancelled", "", "物流已取消"], ["unknown_new", "", "未知状态"],
 ]) assert(shipmentStatusLabel({ status, substatus }) === label, "wrong official shipment label: " + status);
+let cloudSiteReads = 0;
+let cloudHiddenSites = [];
+let cloudSiteUnavailable = false;
 window.fetch = (path, options) => {
   const { pathname, searchParams } = new URL(path, location.href);
+  if (pathname === "/api/v1/account/store-site-visibility" && options?.method === "GET") {
+    cloudSiteReads++;
+    return Promise.resolve(cloudSiteUnavailable ? Response.json({}, { status: 503 }) : Response.json({ items: cloudHiddenSites }));
+  }
   if (pathname === "/api/v1/stores") return Promise.resolve(Response.json({ items: stores }));
   if (pathname.endsWith("/display-name") && options.method === "PATCH") {
     const item=stores.find(s=>pathname==="/api/v1/stores/"+s.id+"/display-name");
@@ -317,9 +325,11 @@ try {
               React.createElement("button", {id: "toolbar-focus-target"}, "Focus target"),
               React.createElement("div", {style: {height: 900}}))))));
   }
+  let siteSession = 0;
   const renderShell = (page, visible, task = false) => flushSync(() => {
     taskStore.publish(task?[backgroundSample]:[]);
-    root.render(React.createElement(OperationFeedbackContext.Provider, {value: feedback}, React.createElement(Shell, {page, visible})));
+    root.render(React.createElement(OperationFeedbackContext.Provider, {value: feedback},
+      React.createElement(StoreSitePreferences, {key: siteSession}, React.createElement(Shell, {page, visible}))));
   });
   document.documentElement.classList.add("una-desktop-toolbar-document");
   renderShell("orders", true);
@@ -1068,7 +1078,37 @@ try {
   assert(document.querySelector('select[aria-label="刊登店铺"]').value === initialStore &&
     document.querySelector("textarea.published-edit-textarea") === editor && editor.value === "Unsaved listing title",
     "listing scope or draft lost after settings");
+  // A server snapshot changed by device B must not touch device A's dirty
+  // listing on window focus. Only a newly started workspace imports it.
+  assert(cloudSiteReads === 1, "site preference should load once after sign-in");
+  cloudHiddenSites = [{ store_id: initialStore, site_id: initialSite.split(":")[0] }];
+  window.dispatchEvent(new Event("focus"));
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert(cloudSiteReads === 1 && document.querySelector("textarea.published-edit-textarea") === editor &&
+    editor.value === "Unsaved listing title", "cloud update on focus discarded the active draft");
   window.confirm = oldConfirm;
+  siteSession++;
+  cloudSiteUnavailable = true;
+  renderShell("published", true);
+  await waitFor(() => [...document.querySelectorAll('[role="status"]')].some(el => el.textContent.includes("云端站点设置暂不可用")), "missing explicit cloud fallback");
+  const siteRetry = [...document.querySelectorAll("button")].find(btn => btn.textContent === "重试" && btn.closest(".store-note"));
+  assert(siteRetry && cloudSiteReads === 2, "new session did not attempt its own cloud read");
+  cloudSiteUnavailable = false;
+  flushSync(() => siteRetry.click());
+  await waitFor(() => {
+    const control = document.querySelector('select[aria-label="刊登站点和物流模式"]');
+    return control?.options.length > 0 && ![...control.options].some(option => option.value === initialSite);
+  }, "restart and explicit retry did not apply the cloud snapshot");
+  assert(cloudSiteReads === 3, "startup retry must read the snapshot once");
+  // All hidden must explain the empty choice without removing history.
+  cloudHiddenSites = [...new Set(markets.map(m => m.site_id))].map(site_id => ({ store_id: initialStore, site_id }));
+  siteSession++;
+  renderShell("orders", true);
+  await waitFor(() => document.querySelector(".orders-page")?.textContent.includes("仍可查看全部站点的历史订单。"), "all-hidden order scope lacked recovery");
+  const hiddenSiteSelect = document.querySelector('select[aria-label="站点和物流模式"]');
+  assert(hiddenSiteSelect?.options.length === 1 && hiddenSiteSelect.value === "all" && storeSettingsButton(),
+    "all-hidden preference removed the history scope or settings recovery");
+  renderShell("published", true);
   // Empty states must provide a direct action without restoring the global shortcut.
   for (const item of stores) item.status="disconnected";
   await listStores(true);

@@ -29,8 +29,8 @@ const publicationModeBadges: Record<string, string> = {
 };
 
 export default function StoresPage({ onConnectionChecked }: { onConnectionChecked?: (storeId: string) => void }) {
-  const { hidden, ready, busy: siteBusy, loadError, refresh: refreshSites, setVisible } = useStoreSitePreferences();
-  const [siteError, setSiteError] = useState<string | null>(null);
+  const { hidden, ready, busy: siteBusy, loadError, refresh: refreshSites, setVisible, confirmVisible } = useStoreSitePreferences();
+  const [siteError, setSiteError] = useState<{ storeId: string; siteId: string } | null>(null);
   const [items, setItems] = useState<StoreConnection[]>(() => cachedStores() ?? []);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -180,7 +180,7 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
   }
 
   async function toggleSite(storeId: string, siteId: string, visible: boolean) {
-    setSiteError(await setVisible(storeId, siteId, visible) ? null : storeId);
+    if (!await setVisible(storeId, siteId, visible)) setSiteError({ storeId, siteId });
   }
 
   async function disconnect(item: StoreConnection) {
@@ -234,18 +234,18 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
             const visibleCount = siteIds.filter(siteId => isStoreSiteVisible(hidden, item.id, siteId)).length;
             return <details key={item.id} className="store-card">
               <summary className="store-card-top">
-                <div className="store-card-identity">
+                <span className="store-card-identity">
                   <strong title={storeDisplayName(item)}>{storeDisplayName(item)}</strong>
                   <span className="store-row-sites">{item.marketplaces_status === "verified"
                     ? ready ? "显示 " + visibleCount + " / " + siteIds.length + " 个站点" : siteIds.length + " 个已核实站点" : "站点待核实"}</span>
-                </div>
-                <div className="store-card-badges">
+                </span>
+                <span className="store-card-badges">
                   <span className="store-type-label" title={item.publication_mode_checked_at ? publicationModeNames[item.publication_mode ?? "undetermined"] ?? "刊登类型待确认" : "尚未取得刊登类型证据"}>
                     <span aria-hidden="true">{item.publication_mode_checked_at ? publicationModeBadges[item.publication_mode ?? "undetermined"] ?? "待检测" : "待检测"}</span>
                     <span className="una-visually-hidden">{item.publication_mode_checked_at ? publicationModeNames[item.publication_mode ?? "undetermined"] ?? "刊登类型待确认" : "刊登类型待检测"}</span>
                   </span>
                   <span className={"store-status " + (item.status === "connected" ? "store-connected" : "store-attention")}>{statusText[item.status] || "状态未知"}</span>
-                </div>
+                </span>
               </summary>
               <div className="store-card-body">
                 <p className="store-note">官方昵称：{item.nickname || "未提供"} · CBT 主账号 ID：{item.seller_id}</p>
@@ -257,7 +257,10 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
                       disabled={busy || savingAliasId !== null}
                       value={aliasDrafts[item.id] ?? item.display_name ?? ""}
                       placeholder={item.nickname || item.seller_id}
-                      onChange={(event) => setAliasDrafts((current) => ({ ...current, [item.id]: event.target.value }))}/>
+                      onChange={(event) => {
+                        setAliasFeedback(current => current?.id === item.id ? null : current);
+                        setAliasDrafts((current) => ({ ...current, [item.id]: event.target.value }));
+                      }}/>
                     <small className={Array.from((aliasDrafts[item.id] ?? item.display_name ?? "").trim()).length > 32
                       ? "store-alias-count store-alias-count-over" : "store-alias-count"}>
                       {Array.from((aliasDrafts[item.id] ?? item.display_name ?? "").trim()).length}/32
@@ -290,15 +293,19 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
                             const shown = isStoreSiteVisible(hidden, item.id, siteId);
                             return <button key={siteId} type="button" className="store-site-chip"
                               title={shown ? "已显示，点击隐藏" : "已隐藏，点击显示"}
-                              aria-pressed={shown} disabled={siteBusy || siteError === item.id} onClick={() => void toggleSite(item.id, siteId, !shown)}>
+                              aria-pressed={shown} disabled={siteBusy || siteError !== null} onClick={() => void toggleSite(item.id, siteId, !shown)}>
                               <span aria-hidden="true">{shown ? "✓" : "–"}</span> {sourceSiteLabel(siteId)}
                             </button>;
                           })}
                         </div>}
-                  {siteError === item.id && <div className="store-actions">
+                  {siteError?.storeId === item.id && <div className="store-actions">
                     <p className="store-row-feedback store-error" role="alert">未能确认云端保存，请先重新读取。</p>
                     <button type="button" className="refresh-button" disabled={siteBusy}
-                      onClick={() => { setSiteError(null); void refreshSites(); }}>重新读取</button>
+                      onClick={async () => {
+                        if (await confirmVisible(siteError.storeId, siteError.siteId)) {
+                          setSiteError(current => current === siteError ? null : current);
+                        }
+                      }}>重新读取</button>
                   </div>}
                 </div>
                 {(item.status === "reauth_required" || item.status === "refresh_unknown" || item.status === "disconnected") &&

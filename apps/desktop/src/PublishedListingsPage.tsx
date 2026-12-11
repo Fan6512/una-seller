@@ -1,5 +1,5 @@
-import { visibleStoreMarkets } from "./storeSiteVisibility";
-import { useStoreSitePreferences } from "./StoreSitePreferences";
+import { resolvePublishedScope, visibleStoreMarkets } from "./storeSiteVisibility";
+import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSitePreferences";
 import { useEffect, useRef, useState } from "react";
 import { recordCacheHit } from "./DevelopmentDiagnostics";
 import { cachedListingPage, cachedStores, ensureStoreConnection, invalidateListingPages, listingAccessDenied, listingErrorMessage, listStores, loadListingPage, storeRequest, watchStoreList, readableStoreError, StoreRequestError, type ListingInitializationStatus, type ListingPage, type ListingSyncTask, type Review, type StoreConnection, type StoreMarketplace } from "./stores";
@@ -55,7 +55,14 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
   const storeCacheReported = useRef(false);
   const [storeId, setStoreId] = useState("");
   const [scope, setScope] = useState("");
-  const { allowDiscard, onDirtyChange, hasUnsaved } = usePublishedDraftGuard();
+  const draftGuard = usePublishedDraftGuard();
+  const { hasUnsaved } = draftGuard;
+  const [editing, setEditing] = useState<{ store: string; scope: string } | null>(null);
+  function allowDiscard() {
+    if (!draftGuard.allowDiscard()) return false;
+    setEditing(null);
+    return true;
+  }
   const [error, setError] = useState("");
   useEffect(() => {
     if (!storeCacheReported.current && cachedStores()) {
@@ -82,12 +89,20 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
   const verifiedMarkets = store?.marketplaces_status === "verified"
     ? store.marketplaces.filter((market) => market.site_id && market.logistic_type) : [];
   const markets = store ? visibleStoreMarkets(hidden, store.id, verifiedMarkets) : [];
-  const scopeValue = markets.some((market) => market.site_id + ":" + market.logistic_type === scope)
-    ? scope : markets[0] ? markets[0].site_id + ":" + markets[0].logistic_type : "";
+  const marketKey = (market: StoreMarketplace) => market.site_id + ":" + market.logistic_type;
+  const scopeValue = resolvePublishedScope(verifiedMarkets.map(marketKey), markets.map(marketKey), scope,
+    editing && editing.store === store?.id ? editing.scope : "");
+  const pinnedMarket = scopeValue && !markets.some(market => marketKey(market) === scopeValue)
+    ? verifiedMarkets.find(market => marketKey(market) === scopeValue) : undefined;
+  function onDirtyChange(dirty: boolean) {
+    draftGuard.onDirtyChange(dirty);
+    setEditing(dirty && store && scopeValue ? { store: store.id, scope: scopeValue } : null);
+  }
   return <div className="published-page">
     <div className="page-heading">
       <div><h1>已刊登商品</h1><p>按站点管理已同步的商品与 SKU</p></div>
     </div>
+    <StoreSitePreferenceStatus />
     {error && <p role="alert" className="published-alert">{error}</p>}
     {!stores && !error && <p role="status">正在读取店铺…</p>}
     {stores?.length === 0 && <div className="published-empty"><p>暂无已连接店铺。请检查授权状态。</p><Button size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button></div>}
@@ -100,7 +115,8 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
           </Select>
         </label>
         <label><span>站点</span>
-          <Select className="published-scope-select" aria-label="刊登站点和物流模式" value={scopeValue} onChange={(event) => { if (allowDiscard()) setScope(event.target.value); }} disabled={markets.length === 0}>
+          <Select className="published-scope-select" aria-label="刊登站点和物流模式" value={scopeValue} onChange={(event) => { if (allowDiscard()) setScope(event.target.value); }} disabled={markets.length === 0 && !pinnedMarket}>
+            {pinnedMarket && <option value={scopeValue}>{marketplaceScopeLabel(pinnedMarket.site_id, pinnedMarket.logistic_type)} · 编辑中</option>}
             {markets.map((market) => {
               const value = market.site_id + ":" + market.logistic_type;
               return <option key={value} value={value}>{marketplaceScopeLabel(market.site_id, market.logistic_type)}</option>;
@@ -108,7 +124,7 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
           </Select>
         </label>
         </DesktopToolbarScope>
-        <span className="published-filter-hint">每个站点的数据独立显示</span>
+        <span className="published-filter-hint">{pinnedMarket ? "当前站点已隐藏。保存或放弃修改后生效。" : "每个站点的数据独立显示"}</span>
       </div>
       <ListingInitialization key={store.id} store={store} markets={verifiedMarkets}
         beginSync={beginSync} installingUpdate={installingUpdate}

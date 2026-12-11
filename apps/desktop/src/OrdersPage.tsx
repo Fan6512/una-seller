@@ -1,5 +1,5 @@
 import { visibleStoreMarkets } from "./storeSiteVisibility";
-import { useStoreSitePreferences } from "./StoreSitePreferences";
+import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSitePreferences";
 import Icon from "./Icon";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -217,6 +217,7 @@ export default function OrdersPage({ beginSync, installingUpdate, visible = true
         </Select>
       </label>
     </DesktopToolbarScope>
+    <StoreSitePreferenceStatus />
     <ScopedOrders key={JSON.stringify([scope, selectedMarket?.user_id, scopeKey, allStores])}
     scope={scope} scopeKey={scopeKey} store={store} stores={availableStores} storeError={storeError}
     statusFilter={statusFilter} setStatusFilter={setStatusFilter}
@@ -1007,7 +1008,8 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
     connected: "已连接", token_expired: "访问令牌已到期",
     reauth_required: "需要重新授权", refresh_unknown: "续签状态待确认", disconnected: "已断开",
   };
-  const disabledReason = !scope ? "请先选择已验证的店铺、站点和物流类型"
+  const allSitesHidden = Boolean(store?.marketplaces.length && !marketplaces.length);
+  const disabledReason = !scope ? allSitesHidden ? "该店铺没有显示的站点" : "请先选择已验证的店铺、站点和物流类型"
     : store?.status === "reauth_required" ? "店铺需要重新授权"
       : store?.status === "refresh_unknown" ? "令牌续签状态未知，请核实连接"
         : installingUpdate ? "正在安装应用更新" : "当前店铺暂不可同步，请检查连接状态";
@@ -1037,6 +1039,10 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
       </p>
       {store?.status === "token_expired" && <p className="orders-filter-note" role="status">
         美客多访问令牌已到期。点击「同步订单」后服务端将尝试续签；若失败，请验证连接。{" "}
+        <Button variant="ghost" size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button>
+      </p>}
+      {allSitesHidden && <p className="orders-filter-note" role="status">
+        该店铺没有显示的站点。仍可查看全部站点的历史订单。{" "}
         <Button variant="ghost" size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button>
       </p>}
       {scope && !canSync && !installingUpdate && <p className="orders-filter-note" role="status">{disabledReason}{" "}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Fan6512/una-seller/backend/migrations"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -49,6 +50,11 @@ VALUES($1,gen_random_uuid()::text,'[{"site_id":"MLB"},{"site_id":"MLM"}]'::jsonb
 RETURNING id::text`
 	if err := db.QueryRow(ctx, seed, owner).Scan(&storeID); err != nil {
 		t.Fatal(err)
+	}
+	_, err = db.Exec(ctx, "INSERT INTO app.user_hidden_store_sites(owner_user_id,store_id,site_id) VALUES($1,$2,'MLB')", stranger, storeID)
+	var constraint *pgconn.PgError
+	if !errors.As(err, &constraint) || constraint.Code != "23503" || constraint.ConstraintName != "user_hidden_store_sites_store_owner_fk" {
+		t.Fatalf("database must reject cross-owner pairs: %v", err)
 	}
 	a, b := &Service{db: db}, &Service{db: db}
 	for i := 0; i < 2; i++ {

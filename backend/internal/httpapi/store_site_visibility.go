@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/Fan6512/una-seller/backend/internal/collections"
 	"github.com/Fan6512/una-seller/backend/internal/meli"
 )
 
@@ -36,7 +37,7 @@ func (a storeAPI) storeSiteVisibility(w http.ResponseWriter, r *http.Request) {
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&body); err != nil || body.Visible == nil || body.StoreID == "" || !meli.ValidStoreSitePreferenceID(body.SiteID) {
+	if err := decoder.Decode(&body); err != nil || body.Visible == nil || !collections.ValidUserID(body.StoreID) || !meli.ValidStoreSitePreferenceID(body.SiteID) {
 		writeError(w, http.StatusBadRequest, "invalid store site preference")
 		return
 	}

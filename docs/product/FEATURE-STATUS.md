@@ -34,7 +34,7 @@
 
 1. **P0 · DS-06D 已刊登商品页收尾。** #211 共享图片、#212 定价设置与 #214 已合并；#214 已重放到 main `969e89a1` 后 Squash Merge（merge `2b2074bd`）。精确 HEAD CI [48457009955](https://github.com/Fan6512/una-seller/actions/runs/48457009955) PASS，Windows scope [48457009944](https://github.com/Fan6512/una-seller/actions/runs/48457009944) 的 29 项检查 PASS、`windows_mode=none`。店铺/站点、Family/Listing、当前页搜索及未保存保护已完成代码收敛；计划内 UI 范围冻结，进入 V1.0 Windows 集成实机验收。
 2. **V1.0 UI 代码已收尾，转验收。** [#218](https://github.com/Fan6512/una-seller/pull/218) 紧凑工作台、选择器与站点标签已合并。[#220](https://github.com/Fan6512/una-seller/pull/220) 店铺管理已合并：统一「自定义名称 → 官方昵称 → seller ID」，0042 与 owner-scoped PATCH；不改变授权、官方昵称或店铺身份。原生客户端的保存/清空、改名后全局显示和授权恢复待验证；别名写入只在匹配含 0042 的隔离后端验证。
-   - 店铺管理后续：批准沿用紧凑列表；站点显示由 UNA Seller 云端按登录账号和店铺保存（需 0044），应用于订单、已刊登、运营中心站点选择；全部站点汇总、全店同步、平台授权及刊登目标保持原语义。改名线上端到端验收仍待核对网关、后端版本及 0042。
+   - 店铺管理后续：批准沿用紧凑列表；站点显示由 UNA Seller 云端按登录账号和店铺保存（需 0044），应用于订单、已刊登、运营中心站点选择；其他设备改动在重新打开客户端或重新登录后读取。本机写入确认后只更新对应站点；仅隐藏筛选项，全部站点汇总（含全店模式下按某站点聚合）、全店同步、平台授权及实际刊登目标不变。原站点恢复绑定时，同账号同店的显示偏好保留。上线前须用实际服务角色核对 0044 的读写与隔离。改名线上端到端验收仍待核对网关、后端版本及 0042。
 3. **P0 · 关闭异常（拟登记 DESK-08，见 [#223](https://github.com/Fan6512/una-seller/pull/223)）。** Draft HEAD `2943cb69`：统一退出状态、拦截重复关闭、保存超时及未知写入读回、通知持久化去重，检查轮询/事件/请求清理；不扩大重构。精确 HEAD [CI 48556719009](https://github.com/Fan6512/una-seller/actions/runs/48556719009) FAIL（Desktop Frontend 工作稿图片墙与变体验证步骤），[Windows scope](https://github.com/Fan6512/una-seller/actions/runs/48556718826) PASS，原生 Tauri 作业 SKIPPED。用户要求停在合并前；先修 CI、独立复审，再做同一候选的原生验证。长期打开后无法退出的现场根因未证实；100 次重复动作的去重是操作数证据，不是整机提速 100 倍。
 
 ### 2.3 共同验收

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isStoreSiteVisible, readHiddenStoreSites, visibleStoreMarkets, withStoreSiteVisibility } from "../src/storeSiteVisibility.ts";
+import { isStoreSiteVisible, readHiddenStoreSites, resolvePublishedScope, visibleStoreMarkets, withStoreSiteVisibility } from "../src/storeSiteVisibility.ts";
 
 test("new and newly authorized sites are visible by default", () => {
   assert.equal(isStoreSiteVisible(readHiddenStoreSites([]), "store-A", "MLB"), true);
@@ -26,4 +26,11 @@ test("cloud snapshot and immutable point updates do not erase other sites", () =
   assert.equal(restored.size, 1);
   assert.equal(isStoreSiteVisible(restored, "store-B", "MLC"), false);
   assert.equal(isStoreSiteVisible(recovered, "store-B", "MLA"), false);
+});
+
+test("a late snapshot does not discard a dirty editor; confirmed edits use the next visible site", () => {
+  assert.equal(resolvePublishedScope(["MLM:remote", "MLB:remote"], ["MLB:remote"], "MLM:remote", "MLM:remote"), "MLM:remote");
+  assert.equal(resolvePublishedScope(["MLM:remote"], [], "", "MLM:remote"), "MLM:remote");
+  assert.equal(resolvePublishedScope(["MLM:remote", "MLB:remote"], ["MLB:remote"], "MLM:remote", ""), "MLB:remote");
+  assert.equal(resolvePublishedScope(["MLB:remote"], ["MLB:remote"], "MLM:remote", "MLM:remote"), "MLB:remote");
 });

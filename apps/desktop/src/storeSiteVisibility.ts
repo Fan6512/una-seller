@@ -33,3 +33,10 @@ export function withStoreSiteVisibility(hidden: HiddenStoreSites, storeId: strin
 export function visibleStoreMarkets<T extends { site_id: string }>(hidden: HiddenStoreSites, storeId: string, markets: readonly T[]): T[] {
   return markets.filter(market => isStoreSiteVisible(hidden, storeId, market.site_id));
 }
+
+// Cloud visibility is a display preference, not an authorization decision.
+// Keep a dirty editor only while its exact scope is still verified.
+export function resolvePublishedScope(verified: readonly string[], visible: readonly string[], selected: string, editing: string): string {
+  if (editing && verified.includes(editing)) return editing;
+  return visible.includes(selected) ? selected : (visible[0] ?? "");
+}

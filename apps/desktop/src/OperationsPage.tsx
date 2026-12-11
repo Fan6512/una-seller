@@ -1,5 +1,5 @@
 import { isStoreSiteVisible } from "./storeSiteVisibility";
-import { useStoreSitePreferences } from "./StoreSitePreferences";
+import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSitePreferences";
 import { useEffect, useState } from "react";
 import { cachedStores, storeRequest, watchStoreList, type StoreConnection } from "./stores";
 import { storeDisplayName } from "./storeDisplayName";
@@ -171,6 +171,7 @@ export default function OperationsPage({ onNavigate }: { onNavigate: (target: Ta
       <div><h1>运营中心</h1><p>经营概览与待处理事项</p></div>
       <button type="button" className="refresh-button" disabled={loading} onClick={() => setRefresh(n => n + 1)}>{loading ? "刷新中…" : "刷新"}</button>
     </div>
+    <StoreSitePreferenceStatus />
     <div className="operations-filter-row">
       <div className="operations-filters">
         <DesktopToolbarScope>
