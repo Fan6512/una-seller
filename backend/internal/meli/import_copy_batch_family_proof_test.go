@@ -23,6 +23,53 @@ func copyBatchProofTestMapping(member, root, item string) importUPMapping {
 	}
 }
 
+func TestWB06D35CFamilyMappingProofReadsEachMissingMemberOnce(t *testing.T) {
+	owner := "11111111-1111-4111-8111-111111111111"
+	preloaded := map[string][]importUPMapping{
+		"U1": {copyBatchProofTestMapping("U1", "CBT10", "MLM10")},
+	}
+	responses := map[string][]importUPMapping{
+		"/marketplace/user-products/U2/mapping": {copyBatchProofTestMapping("U2", "CBT20", "MLB20")},
+		"/marketplace/user-products/U3/mapping": {copyBatchProofTestMapping("U3", "CBT30", "MLA30")},
+	}
+	calls := map[string]int{}
+	get := func(path string, target any) error {
+		calls[path]++
+		rows, ok := responses[path]
+		if !ok {
+			return fmt.Errorf("unexpected mapping GET %s", path)
+		}
+		raw, err := json.Marshal(rows)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(raw, target)
+	}
+	proof, err := readCopyBatchFamilyMappingProof(owner, "100", "500", []string{"U1", "U2", "U3"}, get, preloaded, time.Now())
+	if err != nil || validateCopyBatchFamilyProof(proof) != nil {
+		t.Fatalf("Family proof mapping read failed: %v", err)
+	}
+	if calls["/marketplace/user-products/U1/mapping"] != 0 ||
+		calls["/marketplace/user-products/U2/mapping"] != 1 ||
+		calls["/marketplace/user-products/U3/mapping"] != 1 {
+		t.Fatalf("preloaded/sibling mapping GET counts=%v", calls)
+	}
+
+	providerErr := errors.New("synthetic sibling mapping failure")
+	failureCalls := map[string]int{}
+	failingGet := func(path string, _ any) error {
+		failureCalls[path]++
+		return providerErr
+	}
+	if _, err := readCopyBatchFamilyMappingProof(owner, "100", "500", []string{"U1", "U2"}, failingGet, preloaded, time.Now()); !errors.Is(err, providerErr) {
+		t.Fatalf("provider mapping failure was not propagated: %v", err)
+	}
+	if failureCalls["/marketplace/user-products/U1/mapping"] != 0 ||
+		failureCalls["/marketplace/user-products/U2/mapping"] != 1 {
+		t.Fatalf("failed mapping read counts=%v", failureCalls)
+	}
+}
+
 func TestWB06D35CFamilyProofCanonicalAndOptionalFields(t *testing.T) {
 	observed := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
 	mappingsA := map[string][]importUPMapping{

@@ -73,7 +73,7 @@ UPDATE app.meli_copy_tasks t SET
 FROM candidate_task c
 WHERE t.id=c.id AND t.task_kind='batch_resolve'
 RETURNING t.id::text,t.owner_user_id::text,t.batch_id::text,
- COALESCE(t.lease_token::text,''),t.checkpoint,t.failures,t.attempts,t.error_code,t.state`).Scan(
+ COALESCE(t.lease_token::text,''),t.checkpoint,t.failures,t.attempts,t.error_code,t.state`, maxCopyFailures).Scan(
 		&task.ID, &task.Owner, &task.BatchID, &task.Lease, &task.Checkpoint,
 		&task.Failures, &task.Attempts, &task.ErrorCode, &task.State)
 	if err == nil && task.State == "needs_review" {

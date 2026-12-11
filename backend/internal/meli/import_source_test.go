@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestImportSourceLegacyCrossSiteIdentity(t *testing.T) {
@@ -97,6 +98,23 @@ func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 		"/marketplace/items/CBT2/description?logistic_type=remote&site_id=MLM": `{"plain_text":"Blue"}`,
 	}
 	get := importFixtureGetter(t, fixtures)
+	mappingCalls := map[string]int{}
+	countingGet := func(path string, target any) error {
+		if strings.HasSuffix(path, "/mapping") {
+			mappingCalls[path]++
+		}
+		return get(path, target)
+	}
+	candidate, candidateErr := readImportIdentityCandidateWithFamilyProof(
+		"owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM11", countingGet)
+	if candidateErr != nil || candidate.FamilyProof == nil ||
+		!reflect.DeepEqual(candidate.Members, []string{"U1", "U2"}) {
+		t.Fatalf("selected-UP identity reader did not produce complete Family proof: %+v %v", candidate, candidateErr)
+	}
+	if mappingCalls["/marketplace/user-products/U1/mapping"] != 1 ||
+		mappingCalls["/marketplace/user-products/U2/mapping"] != 1 {
+		t.Fatalf("selected mapping preload/sibling mapping reads=%v", mappingCalls)
+	}
 	read := func(scope ListingScope, child, id string) (ImportSource, error) {
 		return readImportSource("owner", "100", importTestMarkets(), scope, child, id, get)
 	}
