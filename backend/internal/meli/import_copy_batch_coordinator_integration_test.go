@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +54,75 @@ func TestWB06D35CCoordinatorClaimIsKindScopedAndLeased(t *testing.T) {
 	}
 	if _, err := s.claimCopyTask(ctx); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("single-copy claim crossed into batch task: %v", err)
+	}
+}
+
+func TestWB06D35CCoordinatorIdentityReadBuildsFamilyProofOncePerMember(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	var merchant string
+	if err := db.QueryRow(ctx, "SELECT seller_id FROM app.meli_store_connections WHERE id=$1::uuid", store).Scan(&merchant); err != nil {
+		t.Fatal(err)
+	}
+	const child = "987654"
+	markets := "[{\"user_id\":987654,\"site_id\":\"MLM\",\"logistic_type\":\"remote\"}]"
+	accessCipher, err := s.cipher.Seal("synthetic_copy_access", tokenAAD(owner, merchant, "access"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET access_token_ciphertext=$3,access_token_expires_at=clock_timestamp()+interval '3 hours',marketplaces=$4::jsonb,marketplaces_status='verified' WHERE owner_user_id=$1::uuid AND id=$2::uuid", owner, store, accessCipher, markets); err != nil {
+		t.Fatal(err)
+	}
+
+	linkU1 := fmt.Sprintf("{\"item_id\":\"MLM11\",\"site_id\":\"MLM\",\"logistic_type\":\"remote\",\"user_id\":%s,\"seller_id\":%s,\"user_product_id\":\"MLMU11\",\"parent_id\":\"CBT1\",\"parent_user_id\":%s,\"parent_user_product_id\":\"CBTU1\",\"siteless_user_product_id\":\"U1\"}", child, child, merchant)
+	linkU2 := fmt.Sprintf("{\"item_id\":\"MLM21\",\"site_id\":\"MLM\",\"logistic_type\":\"remote\",\"user_id\":%s,\"seller_id\":%s,\"user_product_id\":\"MLMU21\",\"parent_id\":\"CBT2\",\"parent_user_id\":%s,\"parent_user_product_id\":\"CBTU2\",\"siteless_user_product_id\":\"U2\"}", child, child, merchant)
+	fixtures := map[string]string{
+		"/marketplace/items/MLM11?include_attributes=all": "{\"id\":\"MLM11\",\"site_id\":\"MLM\",\"seller_id\":987654,\"user_logistic_type\":\"remote\",\"cbt_item_id\":\"CBT1\",\"user_product_id\":\"MLMU11\",\"siteless_user_product_id\":\"U1\",\"family_id\":601}",
+		"/marketplace/items/CBT1?include_attributes=all": fmt.Sprintf("{\"id\":\"CBT1\",\"site_id\":\"CBT\",\"seller_id\":%s,\"user_product_id\":\"CBTU1\",\"siteless_user_product_id\":\"U1\",\"marketplace_items\":[%s]}", merchant, linkU1),
+		"/user-products/U1": fmt.Sprintf("{\"id\":\"U1\",\"user_id\":%s,\"family_id\":500}", merchant),
+		"/sites/CBT/user-products-families/500": fmt.Sprintf("{\"family_id\":500,\"user_id\":%s,\"user_products_ids\":[\"U1\",\"U2\"]}", merchant),
+		"/marketplace/user-products/U1/mapping": fmt.Sprintf("[{\"item_id\":\"CBT1\",\"user_product_id\":\"CBTU1\",\"parent_user_product_id\":\"CBTU1\",\"owner_id\":%s,\"site_id\":\"CBT\",\"siteless_user_product_id\":\"U1\",\"site_items\":[%s]}]", merchant, linkU1),
+		"/user-products/MLMU11": fmt.Sprintf("{\"id\":\"MLMU11\",\"user_id\":%s,\"family_id\":601}", child),
+		"/marketplace/user-products/U2/mapping": fmt.Sprintf("[{\"item_id\":\"CBT2\",\"user_product_id\":\"CBTU2\",\"parent_user_product_id\":\"CBTU2\",\"owner_id\":%s,\"site_id\":\"CBT\",\"siteless_user_product_id\":\"U2\",\"site_items\":[%s]}]", merchant, linkU2),
+	}
+	calls := make(map[string]int)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer synthetic_copy_access" {
+			t.Errorf("provider request did not use the snapshotted access token: %q", r.Header.Get("Authorization"))
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		path := r.URL.RequestURI()
+		calls[path]++
+		body, ok := fixtures[path]
+		if !ok {
+			t.Errorf("unexpected provider GET %s", path)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer server.Close()
+	s.apiURL = server.URL
+
+	selection := copyBatchSelection{StoreID: store, Site: "MLM", Logistic: "remote", ItemID: "MLM11"}
+	resolution, err := s.readCopyBatchIdentityWithFamilyProof(ctx, owner, selection, nil)
+	if err != nil || resolution.State != copyBatchResolved || resolution.Cause != nil ||
+		resolution.Identity == nil || resolution.Identity.FamilyProof == nil {
+		t.Fatalf("Family identity read did not resolve with proof: state=%s cause=%v err=%v", resolution.State, resolution.Cause, err)
+	}
+	if !slices.Equal(resolution.Identity.FamilyProof.MemberIDs, []string{"U1", "U2"}) {
+		t.Fatalf("Family proof member coverage=%v", resolution.Identity.FamilyProof.MemberIDs)
+	}
+	for member, want := range map[string]int{"U1": 1, "U2": 1} {
+		path := "/marketplace/user-products/" + member + "/mapping"
+		if calls[path] != want {
+			t.Fatalf("Family member %s mapping GET count=%d want=%d; all calls=%v", member, calls[path], want, calls)
+		}
 	}
 }
 
