@@ -88,18 +88,26 @@ func TestWB06D35BBatchCreateRejectsMissingAnchorAndSingleNormalizedSelection(t *
 	if _, err := s.createCopyBatchRecord(ctx, owner, noAnchor); !errors.Is(err, ErrCopyBatchAnchorUnavailable) {
 		t.Fatalf("batch without an authorized site anchor returned %v", err)
 	}
-	single := wb06D35BInput("aa000000-0000-4000-8000-000000000203", store, "MLB900203", "MLB900203")
+	valid := wb06D35BInput("aa000000-0000-4000-8000-000000000203", store, "MLB900203", "MLB900204")
+	if _, err := s.createCopyBatchRecord(ctx, owner, valid); err != nil {
+		t.Fatalf("create valid batch before replay conflict: %v", err)
+	}
+	changedToSingleton := wb06D35BInput(valid.RequestID, store, "MLB900203", "MLB900203")
+	if _, err := s.createCopyBatchRecord(ctx, owner, changedToSingleton); !errors.Is(err, ErrCopyBatchRequestConflict) {
+		t.Fatalf("same request id with a normalized singleton payload did not conflict: %v", err)
+	}
+	single := wb06D35BInput("aa000000-0000-4000-8000-000000000204", store, "MLB900205", "MLB900205")
 	_, err := s.createCopyBatchRecord(ctx, owner, single)
 	var tooSmall *CopyBatchSelectionTooSmallError
-	if !errors.As(err, &tooSmall) || tooSmall.Selection.ItemID != "MLB900203" {
+	if !errors.As(err, &tooSmall) || tooSmall.Selection.ItemID != "MLB900205" {
 		t.Fatalf("single normalized row did not return its canonical coordinate: %v", err)
 	}
 	var count int
 	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_copy_batches WHERE owner_user_id=$1::uuid`, owner).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	if count != 0 {
-		t.Fatalf("rejected requests persisted %d batches", count)
+	if count != 1 {
+		t.Fatalf("rejected requests changed valid batch count: got %d want=1", count)
 	}
 }
 
