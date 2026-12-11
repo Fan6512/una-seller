@@ -913,7 +913,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
                 </button>
                 <button type="button" onClick={() => finishPendingLeave(false)} disabled={leaveBusy || approving}>放弃修改</button>
               </>}
-              <button type="button" onClick={cancelPendingLeave} disabled={leaveBusy}>{leaveGuard.hasPending() ? "取消" : "关闭"}</button>
+              <button type="button" onClick={cancelPendingLeave} disabled={leaveBusy}>取消</button>
             </>}
           </div>
         </section>

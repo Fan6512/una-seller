@@ -72,7 +72,7 @@ export function createLeaveGuard() {
   return {
     phase: () => phase,
     hasPending: () => pending !== null,
-    confirm(intent: LeaveIntent | null) {
+    confirm(intent: LeaveIntent) {
       if (phase !== "idle") return false;
       pending = intent;
       phase = "confirming";

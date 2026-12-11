@@ -208,6 +208,10 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
   assert.match(app,/放弃修改/);
   assert.match(app,/>取消<\/button>/);
   assert.match(app,/currentWindow\.destroy\(\)/);
+  assert.match(app,/currentWindow\.close\(\)/);
+  assert.match(app,/WINDOW_DESTROY_TIMEOUT_MS/);
+  assert.match(app,/closeRequestDecision/);
+  assert.doesNotMatch(app,/leaveGuard\.confirm\(null\)/);
   assert.match(app,/if \(!afterGuard && draftDirtyRef\.current\)/);
   assert.match(app,/registerInboxSave/);
   assert.match(app,/registerOwnSave/);
@@ -220,6 +224,9 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
   assert.ok(leaveFinish.indexOf("leaveGuard.take(saved)")<leaveFinish.indexOf("intent.run()"),
     "the synchronous leave gate must reset before running the pending close/navigation action");
   assert.match(leaveFinish,/if \(intent\.kind === "navigate"\)/);
+  assert.match(leaveFinish,/leaveGuard\.restore\(intent\)/);
+  assert.ok(leaveFinish.indexOf("intent.run()")<leaveFinish.indexOf("updateDraftDirty(false)"),
+    "dirty state must only be cleared after the navigation action succeeds");
   assert.doesNotMatch(leaveFinish,/action\?\.\(\)/);
   assert.match(draft,/onRegisterSave\(invokeSave\)/);
   assert.match(draft,/onRequestLeave\(\(\) => setReload/);
