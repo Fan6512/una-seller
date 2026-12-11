@@ -128,8 +128,7 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 	// Normal token rotation between independently verified reads is not
 	// a merchant conflict; the complete reader must still revalidate it.
 	stores := map[string]copyBatchResolution{}
-	changedMerchants := map[string]bool{}
-	partitionChanged := false
+	partitionConflictMerchants := map[string]bool{}
 	for _, selection := range normalized {
 		r := bySelection[selection]
 		if r.Merchant == "" {
@@ -137,18 +136,23 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 		}
 		if prior, ok := stores[selection.StoreID]; ok {
 			if prior.Merchant != r.Merchant {
-				partitionChanged = true
+				// A merchant switch on one store can affect only the merchants
+				// actually observed for that store. Do not poison unrelated
+				// merchant partitions in the same Batch.
+				partitionConflictMerchants[prior.Merchant] = true
+				partitionConflictMerchants[r.Merchant] = true
 			} else if prior.MarketsHash != r.MarketsHash {
-				changedMerchants[r.Merchant] = true
+				partitionConflictMerchants[r.Merchant] = true
 			}
 		} else {
 			stores[selection.StoreID] = r
 		}
 	}
 	for i := range groups {
-		// A changed store partition is unknown until re-resolution. It
-		// may overlap any observed merchant in this batch.
-		if partitionChanged || changedMerchants[groups[i].Key.Source.Merchant] {
+		// A changed store partition is unknown until re-resolution. Fence
+		// only the merchant partitions observed on that store; unresolved
+		// rows with no merchant remain a separate global wildcard below.
+		if partitionConflictMerchants[groups[i].Key.Source.Merchant] {
 			blockCopyBatchGroup(&groups[i], "authorization_snapshot_changed")
 		}
 		for _, resolution := range plan.Unresolved {

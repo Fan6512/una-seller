@@ -425,11 +425,12 @@ func readImportSourceMode(owner, merchant string, markets []Marketplace, scope L
 	items, loadItem, marketSeller := anchors.items, anchors.loadItem, anchors.marketSeller
 
 	seenItems := map[string]bool{}
+	aliasesByUP := map[string]int{}
 	localUPOwners := map[string]string{}
 	rootOwners := map[string]string{}
 	readAlias := func(link importLink, root, up string) (ImportSourceAlias, error) {
-		if seenItems[link.Item] || len(seenItems) >= 500 {
-			return ImportSourceAlias{}, ErrImportSourceIncomplete
+		if err := reserveImportAlias(seenItems, aliasesByUP, up, link.Item); err != nil {
+			return ImportSourceAlias{}, err
 		}
 		local, err := loadItem(link.Item)
 		if err != nil {
@@ -463,7 +464,6 @@ func readImportSourceMode(owner, merchant string, markets []Marketplace, scope L
 		if desc.Plain == nil && desc.Translated == nil && desc.Text == nil {
 			return ImportSourceAlias{}, ErrImportSourceIncomplete
 		}
-		seenItems[link.Item] = true
 		return ImportSourceAlias{Item: local, Description: value, DescriptionEvidence: desc}, nil
 	}
 	sortAliases := func(aliases []ImportSourceAlias) {
