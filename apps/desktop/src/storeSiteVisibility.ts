@@ -1,31 +1,20 @@
 export type HiddenStoreSites = ReadonlySet<string>;
-
-export function storeSitePreferenceKey(accountId: string) {
-  return "una-seller:store-hidden-sites:v1:" + encodeURIComponent(accountId);
-}
+export type HiddenStoreSite = { store_id: string; site_id: string };
 
 function pair(storeId: string, siteId: string) {
   return JSON.stringify([storeId, siteId]);
 }
 
-export function readHiddenStoreSites(raw: string | null): HiddenStoreSites {
-  if (!raw) return new Set();
-  try {
-    const value: unknown = JSON.parse(raw);
-    if (!Array.isArray(value)) return new Set();
-    return new Set(value.flatMap((entry: unknown) => {
-      if (typeof entry !== "string") return [];
-      try {
-        const ids: unknown = JSON.parse(entry);
-        return Array.isArray(ids) && ids.length === 2 && ids.every(id => typeof id === "string" && id.length > 0)
-          ? [pair(ids[0], ids[1])] : [];
-      } catch {
-        return [];
-      }
-    }));
-  } catch {
-    return new Set();
-  }
+export function readHiddenStoreSites(value: unknown): HiddenStoreSites {
+  if (!Array.isArray(value)) throw new Error("站点显示设置响应无效");
+  return new Set(value.map((entry: unknown) => {
+    if (!entry || typeof entry !== "object" || !("store_id" in entry) || !("site_id" in entry) ||
+        typeof entry.store_id !== "string" || !entry.store_id ||
+        typeof entry.site_id !== "string" || !/^[A-Z][A-Z0-9]{2,7}$/.test(entry.site_id)) {
+      throw new Error("站点显示设置响应无效");
+    }
+    return pair(entry.store_id, entry.site_id);
+  }));
 }
 
 export function isStoreSiteVisible(hidden: HiddenStoreSites, storeId: string, siteId: string): boolean {

@@ -172,10 +172,10 @@ export function readableStoreError(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PATCH", signal?: AbortSignal, listing = false, body?: string,
+export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PATCH" | "PUT", signal?: AbortSignal, listing = false, body?: string,
   errorLabel?: (code: string, status: number) => string): Promise<T> {
   const lifetime = authLifetime();
-  const diagnostic = beginRequestDiagnostic(path, method);
+  const diagnostic = method === "PUT" ? undefined : beginRequestDiagnostic(path, method);
   const assertActive = () => {
     lifetime.throwIfAborted();
     signal?.throwIfAborted();
@@ -218,8 +218,8 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PA
   let response = await request();
   assertActive();
   if (response.status === 401) {
-    if (method === "POST") {
-      // A POST cannot be retried automatically after an unknown commit.
+    if (method === "POST" || method === "PUT") {
+      // Do not automatically replay these writes after a lost response.
       diagnostic?.("failed", response);
       await getAccessToken(true, diagnostic
         ? (cached) => diagnostic("token_preflight", undefined, undefined, cached) : undefined);

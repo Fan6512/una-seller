@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isStoreSiteVisible, readHiddenStoreSites, storeSitePreferenceKey, visibleStoreMarkets, withStoreSiteVisibility } from "../src/storeSiteVisibility.ts";
+import { isStoreSiteVisible, readHiddenStoreSites, visibleStoreMarkets, withStoreSiteVisibility } from "../src/storeSiteVisibility.ts";
 
 test("new and newly authorized sites are visible by default", () => {
-  assert.equal(isStoreSiteVisible(readHiddenStoreSites(null), "store-A", "MLB"), true);
-  assert.equal(isStoreSiteVisible(readHiddenStoreSites("broken"), "store-A", "MLM"), true);
+  assert.equal(isStoreSiteVisible(readHiddenStoreSites([]), "store-A", "MLB"), true);
+  assert.throws(() => readHiddenStoreSites("broken"), /响应无效/);
 });
 
 test("hiding a site affects both logistics modes in that store, not another store or the backing list", () => {
@@ -17,13 +17,13 @@ test("hiding a site affects both logistics modes in that store, not another stor
   assert.equal(markets.length, 3);
 });
 
-test("per-account storage is independent; repeated setting and malformed entries are safe", () => {
-  assert.notEqual(storeSitePreferenceKey("account/A"), storeSitePreferenceKey("account-B"));
-  const hidden = withStoreSiteVisibility(new Set(), "store-B", "MLA", false);
-  const recovered = readHiddenStoreSites(JSON.stringify([...hidden, "invalid", 18]));
-  assert.deepEqual(recovered, hidden);
+test("cloud snapshot and immutable point updates do not erase other sites", () => {
+  const recovered = readHiddenStoreSites([{ store_id: "store-B", site_id: "MLA" }]);
+  assert.throws(() => readHiddenStoreSites([{ store_id: "store-B" }]), /响应无效/);
   assert.equal(withStoreSiteVisibility(recovered, "store-B", "MLA", false), recovered);
-  const restored = withStoreSiteVisibility(recovered, "store-B", "MLA", true);
-  assert.equal(restored.size, 0);
+  const extra = withStoreSiteVisibility(recovered, "store-B", "MLC", false);
+  const restored = withStoreSiteVisibility(extra, "store-B", "MLA", true);
+  assert.equal(restored.size, 1);
+  assert.equal(isStoreSiteVisible(restored, "store-B", "MLC"), false);
   assert.equal(isStoreSiteVisible(recovered, "store-B", "MLA"), false);
 });

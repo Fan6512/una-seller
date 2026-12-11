@@ -29,7 +29,7 @@ const publicationModeBadges: Record<string, string> = {
 };
 
 export default function StoresPage({ onConnectionChecked }: { onConnectionChecked?: (storeId: string) => void }) {
-  const { hidden, setVisible } = useStoreSitePreferences();
+  const { hidden, ready, busy: siteBusy, loadError, refresh: refreshSites, setVisible } = useStoreSitePreferences();
   const [siteError, setSiteError] = useState<string | null>(null);
   const [items, setItems] = useState<StoreConnection[]>(() => cachedStores() ?? []);
   const [loading, setLoading] = useState(true);
@@ -179,6 +179,10 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
     }
   }
 
+  async function toggleSite(storeId: string, siteId: string, visible: boolean) {
+    setSiteError(await setVisible(storeId, siteId, visible) ? null : storeId);
+  }
+
   async function disconnect(item: StoreConnection) {
     if (!window.confirm("确定断开店铺“" + storeDisplayName(item) + "”？之后需重新授权才能访问该店铺数据。")) return;
     setBusy(true);
@@ -233,7 +237,7 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
                 <div className="store-card-identity">
                   <strong title={storeDisplayName(item)}>{storeDisplayName(item)}</strong>
                   <span className="store-row-sites">{item.marketplaces_status === "verified"
-                    ? "显示 " + visibleCount + " / " + siteIds.length + " 个站点" : "站点待核实"}</span>
+                    ? ready ? "显示 " + visibleCount + " / " + siteIds.length + " 个站点" : siteIds.length + " 个已核实站点" : "站点待核实"}</span>
                 </div>
                 <div className="store-card-badges">
                   <span className="store-type-label" title={item.publication_mode_checked_at ? publicationModeNames[item.publication_mode ?? "undetermined"] ?? "刊登类型待确认" : "尚未取得刊登类型证据"}>
@@ -278,17 +282,24 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
                     ? <span className="store-note">站点映射未验证，不开放站点刊登或订单操作。</span>
                     : siteIds.length === 0
                       ? <span className="store-note">该账号目前没有返回可经营站点。</span>
-                      : <div className="store-site-chips" role="group" aria-label={storeDisplayName(item) + " 的筛选站点"}>
+                      : loadError
+                        ? <div className="store-actions"><span role="status">云端设置暂不可读取</span><button type="button" className="refresh-button" disabled={siteBusy} onClick={() => void refreshSites()}>重试</button></div>
+                        : !ready ? <span role="status">正在读取云端设置…</span>
+                        : <div className="store-site-chips" role="group" aria-label={storeDisplayName(item) + " 的筛选站点"}>
                           {siteIds.map(siteId => {
                             const shown = isStoreSiteVisible(hidden, item.id, siteId);
                             return <button key={siteId} type="button" className="store-site-chip"
                               title={shown ? "已显示，点击隐藏" : "已隐藏，点击显示"}
-                              aria-pressed={shown} onClick={() => setSiteError(setVisible(item.id, siteId, !shown) ? null : item.id)}>
+                              aria-pressed={shown} disabled={siteBusy || siteError === item.id} onClick={() => void toggleSite(item.id, siteId, !shown)}>
                               <span aria-hidden="true">{shown ? "✓" : "–"}</span> {sourceSiteLabel(siteId)}
                             </button>;
                           })}
                         </div>}
-                  {siteError === item.id && <p className="store-row-feedback store-error" role="alert">未能保存站点显示偏好，请重试。</p>}
+                  {siteError === item.id && <div className="store-actions">
+                    <p className="store-row-feedback store-error" role="alert">未能确认云端保存，请先重新读取。</p>
+                    <button type="button" className="refresh-button" disabled={siteBusy}
+                      onClick={() => { setSiteError(null); void refreshSites(); }}>重新读取</button>
+                  </div>}
                 </div>
                 {(item.status === "reauth_required" || item.status === "refresh_unknown" || item.status === "disconnected") &&
                   <div className="store-card-actions"><button type="button" className="refresh-button"

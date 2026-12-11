@@ -784,7 +784,7 @@ function AuthenticatedWorkspace(props: Omit<ComponentProps<typeof CollectionWork
   const [feedback] = useState(() => createFeedback(renderOperationFeedback));
   useLayoutEffect(() => () => feedback.clear(), [feedback]);
   return <OperationFeedbackContext.Provider value={feedback}>
-    <StoreSitePreferences key={props.accountId} accountId={props.accountId}>
+    <StoreSitePreferences key={props.accountId}>
       <CollectionWorkspace {...props} feedbackSound={sound} setFeedbackSound={setSound} />
     </StoreSitePreferences>
   </OperationFeedbackContext.Provider>;
