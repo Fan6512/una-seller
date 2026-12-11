@@ -10,7 +10,6 @@ import (
 
 const (
 	copyBatchCoordinatorStepTimeout = 90 * time.Second
-	copyBatchCoordinatorLease       = 120 * time.Second
 	copyBatchCoordinatorMaxStepGET  = 200
 	copyBatchCoordinatorMaxGET      = 4096
 )
@@ -40,18 +39,27 @@ func (s *Service) CopyBatchCoordinatorEnabled() bool {
 // only batch_resolve, never batch_group_copy or single_copy.
 func (s *Service) claimCopyBatchCoordinatorTask(ctx context.Context) (copyBatchCoordinatorTask, error) {
 	var task copyBatchCoordinatorTask
-	err := s.db.QueryRow(ctx, `WITH candidate AS (
- SELECT id FROM app.meli_copy_tasks
- WHERE task_kind='batch_resolve' AND state IN ('queued','retry_wait')
-   AND next_due_at<=clock_timestamp()
- ORDER BY next_due_at,id
- LIMIT 1 FOR UPDATE SKIP LOCKED
+	err := s.db.QueryRow(ctx, `WITH candidate_batch AS MATERIALIZED (
+ SELECT b.owner_user_id,b.id,t.id AS task_id,t.next_due_at
+ FROM app.meli_copy_batches b
+ JOIN app.meli_copy_tasks t ON t.owner_user_id=b.owner_user_id AND t.batch_id=b.id
+ WHERE t.task_kind='batch_resolve' AND t.state IN ('queued','retry_wait')
+   AND t.next_due_at<=clock_timestamp()
+   AND b.state IN ('resolving','copying') AND b.cancelled_at IS NULL
+ ORDER BY t.next_due_at,t.id
+ LIMIT 1 FOR UPDATE OF b SKIP LOCKED
+), candidate_task AS MATERIALIZED (
+ SELECT t.id
+ FROM app.meli_copy_tasks t
+ JOIN candidate_batch b ON b.owner_user_id=t.owner_user_id AND b.id=t.batch_id AND b.task_id=t.id
+ WHERE t.task_kind='batch_resolve' AND t.state IN ('queued','retry_wait')
+ FOR UPDATE OF t SKIP LOCKED
 )
 UPDATE app.meli_copy_tasks t SET
  state='running',lease_token=gen_random_uuid(),
  lease_until=clock_timestamp()+interval '120 seconds',
  attempts=attempts+1,identity_recovery_state='pending',updated_at=clock_timestamp()
-FROM candidate c
+FROM candidate_task c
 WHERE t.id=c.id AND t.task_kind='batch_resolve'
 RETURNING t.id::text,t.owner_user_id::text,t.batch_id::text,
  COALESCE(t.lease_token::text,''),t.checkpoint,t.failures,t.attempts,t.error_code,t.state`).Scan(
@@ -92,15 +100,15 @@ func (s *Service) reserveCopyBatchCoordinatorGET(ctx context.Context, task copyB
 	}
 
 	var taskState, lease, batchID string
-	var leaseUntil time.Time
+	var leaseActive bool
 	var recovery, settlement *string
-	err = tx.QueryRow(ctx, `SELECT state,COALESCE(lease_token::text,''),lease_until,batch_id::text,
+	err = tx.QueryRow(ctx, `SELECT state,COALESCE(lease_token::text,''),lease_until>clock_timestamp(),batch_id::text,
  identity_recovery_state,settlement_reason
  FROM app.meli_copy_tasks
  WHERE id=$1::uuid AND owner_user_id=$2::uuid AND task_kind='batch_resolve'
    AND batch_id=$3::uuid
  FOR UPDATE`, task.ID, task.Owner, task.BatchID).Scan(
-		&taskState, &lease, &leaseUntil, &batchID, &recovery, &settlement)
+		&taskState, &lease, &leaseActive, &batchID, &recovery, &settlement)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errCopyBatchCoordinatorLeaseLost
 	}
@@ -108,7 +116,7 @@ func (s *Service) reserveCopyBatchCoordinatorGET(ctx context.Context, task copyB
 		return err
 	}
 	if taskState != "running" || lease != task.Lease || batchID != task.BatchID ||
-		!leaseUntil.After(time.Now()) || recovery == nil || *recovery != "pending" || settlement != nil {
+		!leaseActive || recovery == nil || *recovery != "pending" || settlement != nil {
 		return errCopyBatchCoordinatorLeaseLost
 	}
 	if reserved >= copyBatchCoordinatorMaxGET {
@@ -130,21 +138,21 @@ func (s *Service) reserveCopyBatchCoordinatorGET(ctx context.Context, task copyB
 		defer cancel()
 		var readReserved int
 		var readState, readLease, readBatchState string
-		var readLeaseUntil time.Time
+		var readLeaseActive bool
 		var readRecovery, readSettlement *string
 		var readCancelledAt *time.Time
 		readErr := s.db.QueryRow(readCtx, `SELECT b.provider_get_attempts_reserved,t.state,
- COALESCE(t.lease_token::text,''),t.lease_until,b.state,t.identity_recovery_state,
+ COALESCE(t.lease_token::text,''),t.lease_until>clock_timestamp(),b.state,t.identity_recovery_state,
  t.settlement_reason,b.cancelled_at
  FROM app.meli_copy_batches b
  JOIN app.meli_copy_tasks t ON t.owner_user_id=b.owner_user_id AND t.batch_id=b.id
  WHERE b.owner_user_id=$1::uuid AND b.id=$2::uuid
    AND t.id=$3::uuid AND t.task_kind='batch_resolve'`,
 			task.Owner, task.BatchID, task.ID).Scan(
-			&readReserved, &readState, &readLease, &readLeaseUntil, &readBatchState,
+			&readReserved, &readState, &readLease, &readLeaseActive, &readBatchState,
 			&readRecovery, &readSettlement, &readCancelledAt)
 		if readErr == nil && readReserved == reserved+1 && readState == "running" &&
-			readLease == task.Lease && readLeaseUntil.After(time.Now()) &&
+			readLease == task.Lease && readLeaseActive &&
 			(readBatchState == "resolving" || readBatchState == "copying") &&
 			readCancelledAt == nil && readRecovery != nil && *readRecovery == "pending" &&
 			readSettlement == nil {

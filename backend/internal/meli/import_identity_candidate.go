@@ -332,6 +332,10 @@ func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, s
 	} else {
 		candidate, readErr = readImportIdentityCandidate(owner, row.sellerID, auth.Markets, scope, child, selection.ItemID, get)
 	}
+	if errors.Is(readErr, ErrCopyBatchCoordinatorStepYield) || errors.Is(readErr, context.DeadlineExceeded) {
+		result.Cause = ErrCopyBatchCoordinatorStepYield
+		return result, nil
+	}
 	current, seller, err := s.listingScope(ctx, owner, selection.StoreID, scope)
 	if err != nil || seller != child || current.sellerID != row.sellerID || current.marketsStatus != row.marketsStatus ||
 		!bytes.Equal(current.marketsJSON, row.marketsJSON) || !bytes.Equal(current.accessCipher, row.accessCipher) ||

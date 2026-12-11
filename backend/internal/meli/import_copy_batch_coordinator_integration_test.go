@@ -2,8 +2,8 @@ package meli
 
 import (
 	"context"
-	"errors"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -125,22 +125,23 @@ func TestWB06D35CCoordinatorGETBudgetReservesBeforeNetworkAndCapsAt200(t *testin
 		return json.Unmarshal([]byte(`{"ok":true}`),target)
 	}
 	budget := &copyBatchCoordinatorGETBudget{
-		task:copyBatchCoordinatorTask{ID:"11111111-1111-4111-8111-111111111111"},
-		base:base,started:time.Now(),
-		reserve:func(context.Context,copyBatchCoordinatorTask)error{
+		task: copyBatchCoordinatorTask{ID: "11111111-1111-4111-8111-111111111111"},
+		started: time.Now(),
+		reserve: func(context.Context, copyBatchCoordinatorTask) error {
 			reserveCalls++
 			if networkCalls+1 != reserveCalls { t.Fatal("network was attempted before durable reservation") }
 			return nil
 		},
 	}
-	for i:=0;i<copyBatchCoordinatorMaxStepGET;i++ {
+	get := budget.wrap(context.Background(), base)
+	for i := 0; i < copyBatchCoordinatorMaxStepGET; i++ {
 		var out map[string]bool
-		if err:=budget.get(context.Background(),"/probe",&out);err!=nil || !out["ok"] {
+		if err := get("/probe", &out); err != nil || !out["ok"] {
 			t.Fatalf("GET %d failed: out=%v err=%v",i,out,err)
 		}
 	}
 	var out map[string]bool
-	if err:=budget.get(context.Background(),"/probe",&out);!errors.Is(err,ErrCopyBatchCoordinatorStepYield) {
+	if err := get("/probe", &out); !errors.Is(err, ErrCopyBatchCoordinatorStepYield) {
 		t.Fatalf("201st GET did not yield: %v",err)
 	}
 	if reserveCalls!=200 || networkCalls!=200 {
@@ -151,30 +152,30 @@ func TestWB06D35CCoordinatorGETBudgetReservesBeforeNetworkAndCapsAt200(t *testin
 func TestWB06D35CCoordinatorGETBudgetYieldsBeforeReservationAtDeadline(t *testing.T) {
 	reserveCalls, networkCalls := 0, 0
 	budget := &copyBatchCoordinatorGETBudget{
-		base:func(string,any)error{networkCalls++;return nil},
-		reserve:func(context.Context,copyBatchCoordinatorTask)error{reserveCalls++;return nil},
-		started:time.Now().Add(-copyBatchCoordinatorStepTimeout-time.Second),
+		reserve: func(context.Context, copyBatchCoordinatorTask) error { reserveCalls++; return nil },
+		started: time.Now().Add(-copyBatchCoordinatorStepTimeout - time.Second),
 	}
-	if err:=budget.get(context.Background(),"/probe",&map[string]any{});!errors.Is(err,ErrCopyBatchCoordinatorStepYield) {
+	get := budget.wrap(context.Background(), func(string, any) error { networkCalls++; return nil })
+	if err := get("/probe", &map[string]any{}); !errors.Is(err, ErrCopyBatchCoordinatorStepYield) {
 		t.Fatalf("expired step did not yield: %v",err)
 	}
-	if reserveCalls!=0 || networkCalls!=0 {
+	if reserveCalls != 0 || networkCalls != 0 {
 		t.Fatalf("expired step attempted work: reserve=%d network=%d",reserveCalls,networkCalls)
 	}
 }
 
 func TestWB06D35CCoordinatorGETBudgetPropagatesReservationFailure(t *testing.T) {
-	want:=fmt.Errorf("synthetic reservation unavailable")
-	reserveCalls,networkCalls:=0,0
-	budget:=&copyBatchCoordinatorGETBudget{
-		base:func(string,any)error{networkCalls++;return nil},
-		reserve:func(context.Context,copyBatchCoordinatorTask)error{reserveCalls++;return want},
-		started:time.Now(),
+	want := fmt.Errorf("synthetic reservation unavailable")
+	reserveCalls, networkCalls := 0, 0
+	budget := &copyBatchCoordinatorGETBudget{
+		reserve: func(context.Context, copyBatchCoordinatorTask) error { reserveCalls++; return want },
+		started: time.Now(),
 	}
-	if err:=budget.get(context.Background(),"/probe",&map[string]any{});!errors.Is(err,want) {
+	get := budget.wrap(context.Background(), func(string, any) error { networkCalls++; return nil })
+	if err := get("/probe", &map[string]any{}); !errors.Is(err, want) {
 		t.Fatalf("reservation error was not returned: %v",err)
 	}
-	if reserveCalls!=1 || networkCalls!=0 {
+	if reserveCalls != 1 || networkCalls != 0 {
 		t.Fatalf("network called without reservation: reserve=%d network=%d",reserveCalls,networkCalls)
 	}
 }
