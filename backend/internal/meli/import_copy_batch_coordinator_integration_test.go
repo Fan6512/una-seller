@@ -839,9 +839,9 @@ func TestWB06D35CCoordinatorGETBudgetYieldsBeforeReservationAtDeadline(t *testin
 
 func TestWB06D35CCoordinatorGETBudgetRechecksAfterReservation(t *testing.T) {
 	for _, tc := range []struct {
-		name string
+		name   string
 		cancel bool
-		want error
+		want   error
 	}{
 		{name: "step deadline", want: ErrCopyBatchCoordinatorStepYield},
 		{name: "caller cancellation", cancel: true, want: context.Canceled},
@@ -852,7 +852,7 @@ func TestWB06D35CCoordinatorGETBudgetRechecksAfterReservation(t *testing.T) {
 			reserveCalls, networkCalls := 0, 0
 			var budget *copyBatchCoordinatorGETBudget
 			budget = &copyBatchCoordinatorGETBudget{
-				task: copyBatchCoordinatorTask{ID: "11111111-1111-4111-8111-111111111111"},
+				task:    copyBatchCoordinatorTask{ID: "11111111-1111-4111-8111-111111111111"},
 				started: time.Now(),
 				reserve: func(context.Context, copyBatchCoordinatorTask) error {
 					reserveCalls++
