@@ -122,14 +122,12 @@ export class StoreRequestError extends Error {
   readonly status: number;
   readonly code: string;
   readonly retryAfter: string | null;
-  readonly replyRetry?: { attempt: number; at: string };
 
-  constructor(message: string, status: number, code = "", retryAfter: string | null = null, replyRetry?: { attempt: number; at: string }) {
+  constructor(message: string, status: number, code = "", retryAfter: string | null = null) {
     super(message);
     this.status = status;
     this.code = code;
     this.retryAfter = retryAfter;
-    this.replyRetry = replyRetry;
   }
 }
 
@@ -290,16 +288,11 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PA
       throw new StoreRequestError(detail?.skipped ? reason + "，该批已跳过 " + detail.skipped + " 条" : reason, response.status);
     }
     if (errorLabel) {
-      const detail = await response.json().catch(() => null) as { error?: string; retry_attempt?: unknown; retry_at?: unknown } | null;
+      const detail = await response.json().catch(() => null) as { error?: string } | null;
       assertActive();
       diagnostic?.("failed", response, detail?.error);
       const code = detail?.error || "order_unavailable";
-      const attempt = detail?.retry_attempt;
-      const at = detail?.retry_at;
-      const replyRetry = code === "after_sales_rejected" && typeof attempt === "number" &&
-        Number.isSafeInteger(attempt) && attempt > 0 && typeof at === "string" && Number.isFinite(Date.parse(at))
-        ? { attempt, at } : undefined;
-      throw new StoreRequestError(errorLabel(code, response.status), response.status, code, response.headers.get("Retry-After"), replyRetry);
+      throw new StoreRequestError(errorLabel(code, response.status), response.status, code, response.headers.get("Retry-After"));
     }
     diagnostic?.("failed", response);
     const reason = ({
@@ -348,16 +341,15 @@ export function recheckAfterSalesReply(item: AfterSalesItem) {
     () => "尚未确认发送结果，请核对平台或稍后重新核验；不会重发");
 }
 
-export function submitAfterSalesReply(item: AfterSalesItem, text: string, retryAttempt?: number) {
+export function submitAfterSalesReply(item: AfterSalesItem, text: string) {
   const { kind, store_id, site_id, seller_id, resource_id, checked_at } = item;
   return storeRequest<{ status: "accepted" }>("/api/v1/stores/after-sales/reply", "POST",
     AbortSignal.timeout(20000), false,
-    JSON.stringify({ kind, store_id, site_id, seller_id, resource_id, checked_at, text, confirmed: true, retry_attempt: retryAttempt }),
+    JSON.stringify({ kind, store_id, site_id, seller_id, resource_id, checked_at, text, confirmed: true }),
     code => {
       if (code === "after_sales_history_changed" || code === "after_sales_scope") return "记录或权限已变化，请重新读取后核实";
       if (code === "after_sales_disabled") return "发送功能未启用";
       if (code === "after_sales_invalid") return "回复内容或目标无效";
-      if (code === "after_sales_rejected") return "平台拒绝本次回复，请到平台核实限制";
       return "发送结果待确认，请先到平台查看，勿重复发送";
     });
 }

@@ -331,7 +331,7 @@ func main() {
 			log.Fatal("receipt recovery requires database and Mercado Libre OAuth")
 		}
 		checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_, err := db.Exec(checkCtx, "SELECT state,attempt,checks,source_hash,content_hash,retry_at,manual_checks,last_manual_check_at,last_manual_check_state FROM app.after_sales_replies LIMIT 0")
+		_, err := db.Exec(checkCtx, "SELECT state,attempt,checks,source_hash,content_hash,retry_at,check_reason,manual_checks,last_manual_check_at,last_manual_check_state FROM app.after_sales_replies LIMIT 0")
 		if err == nil && os.Getenv("MELI_WEBHOOK_ENABLED") != "1" {
 			err = meliService.EnableSharedOrderCoordination(checkCtx)
 		}

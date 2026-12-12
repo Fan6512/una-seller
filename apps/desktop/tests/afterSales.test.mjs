@@ -37,6 +37,15 @@ test("after-sales page explains cached results without claiming unread state", (
   assert.doesNotMatch(page, /mark_as_read|sendMessage|replyToQuestion|resolveClaim/);
 });
 
+test("question confirmation reports platform observation, never request attribution or re-arm", () => {
+  assert.match(page, /已在美客多核实相同答复，无需重发/);
+  assert.match(page, /setMessage\(verifiedQuestionReply\)/);
+  assert.match(page, /response.status === "accepted" \? verifiedQuestionReply/);
+  assert.match(page, /item.reply_state === "accepted" \? verifiedQuestionReply/);
+  assert.doesNotMatch(page, /平台已接收|replyRetry/);
+  assert.doesNotMatch(api, /retry_attempt|replyRetry/);
+});
+
 test("local GET and refresh POST remain separately scoped", () => {
   assert.match(api, /\/api\/v1\/stores\/after-sales/);
   assert.match(api, /"GET"/);

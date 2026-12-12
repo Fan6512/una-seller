@@ -6,8 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -18,19 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-var (
-	ErrReplyUnknown  = errors.New("after-sales reply outcome unknown or already reserved")
-	ErrReplyRejected = errors.New("after-sales reply rejected")
-)
-
-// A rejected reply may be re-armed manually, but only for this attempt.
-type ReplyRejection struct {
-	Attempt int64
-	RetryAt time.Time
-}
-
-func (*ReplyRejection) Error() string { return ErrReplyRejected.Error() }
-func (*ReplyRejection) Unwrap() error { return ErrReplyRejected }
+var ErrReplyUnknown = errors.New("after-sales reply outcome unknown or already reserved")
 
 func replyHash(text string) []byte {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))))
@@ -42,15 +28,14 @@ type AfterSalesReply struct {
 	sourceHash  []byte
 	manualCheck bool
 	AfterSalesTarget
-	Kind         string    `json:"kind"`
-	Text         string    `json:"text"`
-	Confirmed    bool      `json:"confirmed"`
-	Checked      time.Time `json:"checked_at"`
-	RetryAttempt int64     `json:"retry_attempt,omitempty"`
+	Kind      string    `json:"kind"`
+	Text      string    `json:"text"`
+	Confirmed bool      `json:"confirmed"`
+	Checked   time.Time `json:"checked_at"`
 }
 
 func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSalesReply) error {
-	if r.RetryAttempt < 0 || !r.Confirmed || strings.TrimSpace(r.Text) == "" || strings.ContainsRune(r.Text, 0) || strings.ContainsRune(r.Text, utf8.RuneError) || utf8.RuneCountInString(r.Text) > 2000 {
+	if !r.Confirmed || strings.TrimSpace(r.Text) == "" || strings.ContainsRune(r.Text, 0) || strings.ContainsRune(r.Text, utf8.RuneError) || utf8.RuneCountInString(r.Text) > 2000 {
 		return ErrInvalidAfterSalesFilter
 	}
 	ctx, cancel := context.WithTimeout(ctx, 14*time.Second)
@@ -195,34 +180,12 @@ func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesR
 			}
 		}
 		args := []any{r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, auth.accessCipher, replyHash(r.Text), r.sourceHash}
-		var err error
-		if r.RetryAttempt == 0 {
-			err = tx.QueryRow(ctx, `INSERT INTO app.after_sales_replies(store_id,owner_user_id,site_id,seller_id,kind,conversation_id,revision,state,content_hash,source_hash,retry_at)
+		err := tx.QueryRow(ctx, `INSERT INTO app.after_sales_replies(store_id,owner_user_id,site_id,seller_id,kind,conversation_id,revision,state,content_hash,source_hash,retry_at)
  SELECT id,owner_user_id,$3,$4,$5,$6,$7,'reserved',$9,$10,now()+interval '1 minute' FROM app.meli_store_connections
  WHERE id=$1 AND owner_user_id=$2 AND access_token_ciphertext=$8 AND access_token_expires_at>now()
  ON CONFLICT DO NOTHING RETURNING attempt`, args...).Scan(&attempt)
-		} else {
-			err = tx.QueryRow(ctx, `UPDATE app.after_sales_replies a SET state='reserved', attempt=a.attempt+1, checks=0,content_hash=$9,source_hash=$10,retry_at=now()+interval '1 minute'
- FROM app.meli_store_connections s
- WHERE a.store_id=$1 AND a.owner_user_id=$2 AND a.site_id=$3 AND a.seller_id=$4 AND a.kind=$5
- AND a.conversation_id=$6 AND a.revision=$7 AND a.state='rejected' AND a.retry_at<=clock_timestamp() AND a.attempt=$11 AND a.content_hash<>$9
- AND s.id=a.store_id AND s.owner_user_id=a.owner_user_id AND s.access_token_ciphertext=$8 AND s.access_token_expires_at>now()
- RETURNING a.attempt`, append(args, r.RetryAttempt)...).Scan(&attempt)
-		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
-		}
-		{
-			var rejected ReplyRejection
-			err := tx.QueryRow(ctx, `SELECT attempt,retry_at FROM app.after_sales_replies
- WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND kind=$5
- AND conversation_id=$6 AND revision=$7 AND state='rejected' AND retry_at IS NOT NULL`, args[:7]...).Scan(&rejected.Attempt, &rejected.RetryAt)
-			if err == nil {
-				return &rejected
-			}
-			if !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
 		}
 		return ErrReplyUnknown
 	})
@@ -242,8 +205,6 @@ func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesR
 					state = "accepted"
 				}
 			}
-		} else if (resp.StatusCode == 401 || resp.StatusCode == 403 || resp.StatusCode == 404) && verifiedNoWriteReplyError(r.Kind, resp.StatusCode, resp.Body) {
-			state = "rejected"
 		}
 	}
 	return s.finishReply(ctx, owner, r, conversation, revision, attempt, 0, state)
@@ -254,7 +215,7 @@ func (s *Service) finishReply(ctx context.Context, owner string, r AfterSalesRep
 	defer cancel()
 	tag, err := s.db.Exec(finish, `UPDATE app.after_sales_replies SET state=$8,check_reason=CASE WHEN $8='unknown' THEN NULLIF($11,'') END,
  last_manual_check_state=CASE WHEN $12 THEN $8 ELSE last_manual_check_state END,
- retry_at=CASE WHEN $8='rejected' THEN now() WHEN $8='unknown' AND $5<>'claim' AND checks<6 THEN now()+interval '1 minute'*(1<<checks) END
+ retry_at=CASE WHEN $8='unknown' AND $5<>'claim' AND checks<6 THEN now()+interval '1 minute'*(1<<checks) END
  WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND kind=$5 AND conversation_id=$6 AND revision=$7 AND state IN ('reserved','verifying') AND attempt=$9 AND checks=$10`, r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, state, attempt, checks, r.checkReason, r.manualCheck)
 	if err != nil || tag.RowsAffected() != 1 {
 		return ErrReplyUnknown
@@ -262,52 +223,7 @@ func (s *Service) finishReply(ctx context.Context, owner string, r AfterSalesRep
 	if state == "accepted" {
 		return nil
 	}
-	if state == "rejected" {
-		return &ReplyRejection{Attempt: attempt, RetryAt: time.Now().UTC()}
-	}
 	return ErrReplyUnknown
-}
-
-func verifiedNoWriteReplyError(kind string, status int, body io.Reader) bool {
-	const cap = 16 * 1024
-	b, err := io.ReadAll(io.LimitReader(body, cap+1))
-	if err != nil || len(b) == 0 || len(b) > cap {
-		return false
-	}
-	var response struct {
-		Code    json.RawMessage `json:"code"`
-		Error   string          `json:"error"`
-		Message string          `json:"message"`
-		Status  json.RawMessage `json:"status"`
-	}
-	if json.Unmarshal(b, &response) != nil {
-		return false
-	}
-	if len(response.Status) != 0 {
-		var declared int
-		if json.Unmarshal(response.Status, &declared) != nil || declared != status {
-			return false
-		}
-	}
-	code := strings.TrimSpace(string(response.Code))
-	var codeString string
-	if json.Unmarshal(response.Code, &codeString) == nil {
-		code = codeString
-	}
-	numericCode := code == fmt.Sprint(status)
-	switch kind {
-	case "message":
-		return numericCode && (status == http.StatusUnauthorized && response.Error == "unauthorized_request_error" ||
-			status == http.StatusNotFound && response.Error == "not_found_error")
-	case "claim":
-		return status == http.StatusUnauthorized && response.Error == "unauthorized_request_error" ||
-			status == http.StatusForbidden && code == "PA_UNAUTHORIZED_RESULT_FROM_POLICIES" ||
-			status == http.StatusForbidden && response.Error == "forbidden_error" &&
-				strings.Contains(strings.ToLower(response.Message), "forbidden for cbt model 6 sellers") ||
-			status == http.StatusNotFound && response.Error == "not_found_error"
-	default:
-		return false
-	}
 }
 
 // RecoverReply claims one due receipt independently of all send switches.
