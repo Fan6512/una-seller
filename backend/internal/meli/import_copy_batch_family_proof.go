@@ -253,6 +253,8 @@ func (progress *copyBatchFamilyProgress) readCopyBatchFamilyMappingProof(owner, 
 			len(saved.Mappings) >= len(members) {
 			return copyBatchFamilyProofV1{}, ErrListingIdentity
 		}
+		// ObservedAt is the oldest planning observation, never the time
+		// coverage finished. Resuming cannot refresh the evidence age.
 		proof = *saved
 		if err := sealCopyBatchMappingCoverage(&proof, false); err != nil {
 			return copyBatchFamilyProofV1{}, err
@@ -273,6 +275,8 @@ func (progress *copyBatchFamilyProgress) readCopyBatchFamilyMappingProof(owner, 
 		if err != nil {
 			return copyBatchFamilyProofV1{}, err
 		}
+		// Only a saved prefix retains the timestamp included in this digest.
+		// A yield before member zero starts a fresh observation on retry.
 		if len(proof.Mappings) > 0 && progress.SelectedDigest != one.Digest {
 			return copyBatchFamilyProofV1{}, ErrListingIdentity
 		}
@@ -430,15 +434,15 @@ func validateCopyBatchFamilyProofStructure(proof copyBatchFamilyProofV1, complet
 }
 
 func validateCopyBatchFamilyProof(proof copyBatchFamilyProofV1) error {
-	if len(proof.Digest) != 64 {
-		return ErrImportSourceIncomplete
-	}
-	if _, err := hex.DecodeString(proof.Digest); err != nil || strings.ToLower(proof.Digest) != proof.Digest {
-		return ErrImportSourceIncomplete
-	}
 	expected := proof.Digest
 	if err := sealCopyBatchFamilyProof(&proof); err != nil {
 		return err
+	}
+	if len(expected) != 2*sha256.Size {
+		return ErrImportSourceIncomplete
+	}
+	if _, err := hex.DecodeString(expected); err != nil || strings.ToLower(expected) != expected {
+		return ErrImportSourceIncomplete
 	}
 	if proof.Digest != expected {
 		return ErrListingIdentity
@@ -478,15 +482,6 @@ func copyBatchFamilyProofSemanticEqual(a, b copyBatchFamilyProofV1) bool {
 	left, leftErr := json.Marshal(copyBatchFamilyProofSemanticPayload(a))
 	right, rightErr := json.Marshal(copyBatchFamilyProofSemanticPayload(b))
 	return leftErr == nil && rightErr == nil && bytes.Equal(left, right)
-}
-
-func reserveImportAlias(seenItems map[string]bool, aliasesByUP map[string]int, up, item string) error {
-	if seenItems[item] || aliasesByUP[up] >= 500 {
-		return ErrImportSourceIncomplete
-	}
-	seenItems[item] = true
-	aliasesByUP[up]++
-	return nil
 }
 
 func copyBatchFamilyProofIdentityMappings(proof copyBatchFamilyProofV1) []importIdentityMapping {

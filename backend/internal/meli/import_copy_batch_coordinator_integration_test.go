@@ -191,8 +191,12 @@ func TestWB06D35CCoordinatorIdentityReadBuildsFamilyProofOncePerMember(t *testin
 }
 
 func TestWB06D35CCoordinatorExhaustionAfterRelease(t *testing.T) {
-	for _, want := range []string{"copying", "partial", "completed"} {
+	for _, want := range []string{"copying", "partial", "completed", "sealed rejection"} {
 		t.Run(want, func(t *testing.T) {
+			rejected := want == "sealed rejection"
+			if rejected {
+				want = "partial"
+			}
 			useWB06D35AIsolatedTestDatabase(t)
 			count := 3
 			if want == "completed" {
@@ -200,7 +204,11 @@ func TestWB06D35CCoordinatorExhaustionAfterRelease(t *testing.T) {
 			}
 			f, ctx := newWB06D34BFixtureCount(t, count)
 			f.keepCoordinator = true
-			if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batch_selections SET merchant_id=$2
+			if rejected {
+				if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batch_selections SET merchant_id=$2,state='rejected',reason_code='site_not_authorized' WHERE batch_id=$1::uuid AND ordinal=3`, f.batch, f.merchant); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batch_selections SET merchant_id=$2
  WHERE batch_id=$1::uuid AND ordinal=3`, f.batch, f.merchant+"9"); err != nil {
 				t.Fatal(err)
 			}
@@ -224,10 +232,10 @@ func TestWB06D35CCoordinatorExhaustionAfterRelease(t *testing.T) {
  (b.finished_at IS NULL)=(b.state='copying') AND t.lease_token IS NULL AND t.failures=$4 AND t.attempts=5 AND
  NOT EXISTS (SELECT 1 FROM app.meli_copy_batch_selections WHERE batch_id=b.id AND
  ((ordinal<=2 AND (state<>'grouped' OR group_id IS DISTINCT FROM $5::uuid)) OR
- (ordinal=3 AND (state<>'needs_review' OR reason_code<>'retry_exhausted'))))
+ (ordinal=3 AND (state<>CASE WHEN $6 THEN 'rejected' ELSE 'needs_review' END OR reason_code<>CASE WHEN $6 THEN 'site_not_authorized' ELSE 'retry_exhausted' END))))
  FROM app.meli_copy_batches b JOIN app.meli_copy_tasks t ON t.batch_id=b.id
  JOIN app.meli_copy_tasks c ON c.batch_id=b.id WHERE b.id=$1::uuid AND t.id=$2::uuid AND c.id=$3::uuid`,
-				f.batch, f.coordinator, child, maxCopyFailures, group).Scan(&batch, &coordinator, &childState, &clean)
+				f.batch, f.coordinator, child, maxCopyFailures, group, rejected).Scan(&batch, &coordinator, &childState, &clean)
 			wantChild, wantCoordinator := "completed", "needs_review"
 			if want == "copying" {
 				wantChild = "queued"
@@ -572,6 +580,15 @@ func TestWB06D35CCoordinatorGETReservationEnforcesBatchCapAndCancellation(t *tes
 	}
 	if err := s.reserveCopyBatchCoordinatorGET(ctx, task); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
 		t.Fatalf("cancelled batch reserved another GET: %v", err)
+	}
+}
+
+func TestWB06D35CCoordinatorGETBudgetConfiguration(t *testing.T) {
+	var budget *copyBatchCoordinatorGETBudget
+	for _, b := range []*copyBatchCoordinatorGETBudget{budget, {}} {
+		if err := b.wrap(context.Background(), func(string, any) error { return nil })("", nil); !errors.Is(err, errCopyBatchGETConfiguration) {
+			t.Fatalf("configuration: %v", err)
+		}
 	}
 }
 

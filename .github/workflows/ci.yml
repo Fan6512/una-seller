@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    # Temporary WB-06 stack targets. Restore branches: [main] before #233 lands.
     branches:
       - main
       - codex/wb06d35c-coordinator-family-grouping
@@ -138,7 +139,7 @@ jobs:
           expected_d34b="$(grep -c '^func TestWB06D34B' internal/meli/import_copy_batch_schema_integration_test.go || true)"
           expected_d35a="$(grep -c '^func TestWB06D35A' internal/meli/import_copy_kind_integration_test.go || true)"
           expected_d35b="$(grep -c '^func TestWB06D35B' internal/meli/import_copy_batch_api_integration_test.go || true)"
-          expected_d35c="$({ grep -h -c '^func TestWB06D35C' internal/meli/import_copy_batch_family_proof_test.go internal/meli/import_copy_batch_coordinator_integration_test.go internal/meli/import_source_test.go || true; } | awk '{ total += $1 } END { print total+0 }')"
+          expected_d35c="$({ grep -h -c '^func TestWB06D35C' internal/meli/*_test.go || true; } | awk '{ total += $1 } END { print total+0 }')"
           expected=$((expected_d34b + expected_d35a + expected_d35b + expected_d35c))
           passed="$(grep -Ec '^--- PASS: TestWB06D3(4B|5A|5B|5C)' "$report" || true)"
           skipped="$(grep -Ec '^--- SKIP: TestWB06D3(4B|5A|5B|5C)' "$report" || true)"

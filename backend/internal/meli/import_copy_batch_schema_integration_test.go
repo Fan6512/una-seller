@@ -126,8 +126,10 @@ func (f *wb06D34BFixture) releaseGroup(t *testing.T, ctx context.Context) (group
  WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND (NOT $5 OR ordinal<=2)`, f.owner, f.batch, f.merchant, groupID, f.keepCoordinator); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches SET sealed_merchant_partitions=$3::jsonb,updated_at=clock_timestamp()
- WHERE owner_user_id=$1::uuid AND id=$2::uuid`, f.owner, f.batch, wb06PartitionJSON(t, f.merchant, "active", "")); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches SET sealed_merchant_partitions=jsonb_set($3::jsonb,'{partitions,0,ordinals}',
+ (SELECT jsonb_agg(ordinal ORDER BY ordinal) FROM app.meli_copy_batch_selections
+ WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND merchant_id=$4)),updated_at=clock_timestamp()
+ WHERE owner_user_id=$1::uuid AND id=$2::uuid`, f.owner, f.batch, wb06PartitionJSON(t, f.merchant, "active", ""), f.merchant); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batch_groups

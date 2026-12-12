@@ -149,6 +149,11 @@ func TestWB06D35CSelectedMemberBeyondPausedPrefix(t *testing.T) {
 	members := []string{"U1", "U2", "U3"}
 	preloaded := map[string][]importUPMapping{"U3": {copyBatchProofTestMapping("U3", "CBT30", "MLM30")}}
 	progress := copyBatchFamilyProgress{SelectedUP: "U3"}
+	_, firstErr := progress.readCopyBatchFamilyMappingProof(owner, "100", "500", members,
+		func(string, any) error { return ErrCopyBatchCoordinatorStepYield }, preloaded, time.Now().Add(-time.Hour))
+	if !errors.Is(firstErr, ErrCopyBatchCoordinatorStepYield) || progress.Prefix != nil || progress.SelectedDigest == "" {
+		t.Fatalf("before first member: %v", firstErr)
+	}
 	get := func(path string, target any) error {
 		if path == "/marketplace/user-products/U1/mapping" {
 			*target.(*[]importUPMapping) = []importUPMapping{copyBatchProofTestMapping("U1", "CBT10", "MLM10")}
@@ -290,6 +295,13 @@ func TestWB06D35CFamilyProofCanonicalCapacity(t *testing.T) {
 		t.Fatal(err)
 	}
 	alias := &proof.Mappings[0].Aliases[0]
+	root := alias.Root
+	alias.Root = "CBT999"
+	proof.Digest = "bad"
+	if err := validateCopyBatchFamilyProof(proof); !errors.Is(err, ErrListingIdentity) {
+		t.Fatalf("invalid identity masked by digest: %v", err)
+	}
+	alias.Root = root
 	alias.LogisticType += strings.Repeat("x", (16<<20)-len(raw))
 	if err := sealCopyBatchFamilyProof(&proof); err != nil {
 		t.Fatal(err)
@@ -332,22 +344,11 @@ func TestWB06D35CFamilyProofUsesPerUPAliasLimit(t *testing.T) {
 		t.Fatalf("Family aggregate over 500 aliases was incorrectly rejected: aliases=%d err=%v",
 			len(proof.Mappings[0].Aliases)+len(proof.Mappings[1].Aliases), err)
 	}
-	seen := map[string]bool{}
-	counts := map[string]int{}
-	for i := 0; i < 500; i++ {
-		item := fmt.Sprintf("MLX%d", i+1)
-		if err := reserveImportAlias(seen, counts, "U1", item); err != nil {
-			t.Fatalf("per-UP reservation %d failed: %v", i, err)
-		}
+	for i := 251; i < 501; i++ {
+		mappings["U1"] = append(mappings["U1"], copyBatchProofTestMapping("U1", fmt.Sprintf("CBT%d", 1000+i), fmt.Sprintf("MLM%d", 2000+i)))
 	}
-	if err := reserveImportAlias(seen, counts, "U1", "MLX9999"); !errors.Is(err, ErrImportSourceIncomplete) {
-		t.Fatalf("501st alias for one UP accepted: %v", err)
-	}
-	if err := reserveImportAlias(seen, counts, "U2", "MLX9999"); err != nil {
-		t.Fatalf("independent UP budget should remain available: %v", err)
-	}
-	if err := reserveImportAlias(seen, counts, "U3", "MLX1"); !errors.Is(err, ErrImportSourceIncomplete) {
-		t.Fatalf("duplicate Family-wide alias accepted: %v", err)
+	if _, err := copyBatchFamilyProofFromMappings(owner, "100", "500", members, mappings, time.Now()); !errors.Is(err, ErrImportSourceIncomplete) {
+		t.Fatalf("501 aliases on one UP: %v", err)
 	}
 	if !slices.Contains(proof.MemberIDs, "U1") {
 		t.Fatal("member coverage missing")

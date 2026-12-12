@@ -311,7 +311,11 @@ func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, s
 	}
 	selection = normalized[0]
 	result := copyBatchResolution{Selection: selection, State: copyBatchUnpartitioned}
-	ctx, cancel := context.WithTimeoutCause(ctx, copyBatchCoordinatorStepTimeout, ErrCopyBatchCoordinatorStepYield)
+	var timeoutCause error
+	if progress != nil {
+		timeoutCause = ErrCopyBatchCoordinatorStepYield
+	}
+	ctx, cancel := context.WithTimeoutCause(ctx, copyBatchCoordinatorStepTimeout, timeoutCause)
 	defer cancel()
 	scope := ListingScope{Site: selection.Site, Logistic: selection.Logistic}
 	row, child, err := s.listingScope(ctx, owner, selection.StoreID, scope)
