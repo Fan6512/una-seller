@@ -53,7 +53,7 @@ function evidenceLabel(value: string) {
   return "证据待核实";
 }
 
-function ReplyEditor({ item, recipient }: { item: AfterSalesItem; recipient: string }) {
+function ReplyEditor({ item, recipient, thread }: { item: AfterSalesItem; recipient: string; thread?: ClaimThread }) {
   const [step, setStep] = useState<"closed" | "edit" | "review" | "sending" | "done">("closed");
   const [text, setText] = useState("");
   const [result, setResult] = useState("");
@@ -70,7 +70,7 @@ function ReplyEditor({ item, recipient }: { item: AfterSalesItem; recipient: str
     setStep("sending");
     const unknown = "发送结果待核实，请先到平台查看，勿重复发送";
     try {
-      const response = await submitAfterSalesReply(item, text, retry?.attempt);
+      const response = await submitAfterSalesReply(item, text, retry?.attempt, thread);
       setResult(response.status === "accepted" ? "平台已接收请求，送达和审核结果以平台为准" : unknown);
     } catch (e) {
       if (item.kind === "question" && e instanceof StoreRequestError && e.replyRetry) {
@@ -148,6 +148,9 @@ function ClaimMessages({ item }: { item: AfterSalesItem }) {
         <p className="after-sales-record-body">{m.message || "暂无可展示正文"}</p>
         {m.translated_message && <p className="after-sales-record-translation">{m.translated_message}</p>}
       </div>))}
+    {thread?.can_reply && thread.receiver_role &&
+      <ReplyEditor key={thread.revision} item={item} thread={thread}
+        recipient={"索赔回复给" + claimRole(thread.receiver_role, thread.seller_role)} />}
   </section>;
 }
 
