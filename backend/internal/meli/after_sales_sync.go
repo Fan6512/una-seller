@@ -150,6 +150,10 @@ func (s *Service) RefreshAfterSalesConversation(ctx context.Context, owner, stor
 }
 
 type packMessagePage struct {
+	Conversation struct {
+		Path   string `json:"path"`
+		Status string `json:"status"`
+	} `json:"conversation_status"`
 	Paging *struct {
 		Limit  *int `json:"limit"`
 		Offset *int `json:"offset"`
@@ -161,13 +165,14 @@ type packMessagePage struct {
 // A reader validates each batch of offset reads against a common total and
 // rejects duplicate IDs. This detects observable drift, not an upstream snapshot.
 type packMessageReader struct {
-	service *Service
-	job     notifications.Job
-	auth    AuthorizedStore
-	scope   packScope
-	started time.Time
-	total   int
-	seen    map[string]bool
+	requireActive bool
+	service       *Service
+	job           notifications.Job
+	auth          AuthorizedStore
+	scope         packScope
+	started       time.Time
+	total         int
+	seen          map[string]bool
 }
 
 func (s *Service) newPackMessageReader(job notifications.Job, auth AuthorizedStore, p packScope) (*packMessageReader, error) {
@@ -190,6 +195,9 @@ func (r *packMessageReader) page(ctx context.Context, offset, requestLimit int) 
 	if status != http.StatusOK || page.Paging == nil || page.Paging.Offset == nil || page.Paging.Total == nil ||
 		page.Paging.Limit == nil || page.Messages == nil {
 		return nil, ErrOrderInvalidResponse
+	}
+	if r.requireActive && (page.Conversation.Status != "active" || page.Conversation.Path != "/packs/"+r.scope.pack+"/seller/"+r.scope.seller) {
+		return nil, ErrAfterSalesHistoryChanged
 	}
 	limit, gotTotal := *page.Paging.Limit, *page.Paging.Total
 	if gotTotal >= 0 && r.total >= 0 && gotTotal != r.total {

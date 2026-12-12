@@ -65,3 +65,55 @@ func TestAfterSalesQuestionReplyPostgres(t *testing.T) {
 		t.Fatal("repeat", err, posts.Load())
 	}
 }
+
+func TestAfterSalesPackReplyPostgres(t *testing.T) {
+	var posts atomic.Int32
+	var active atomic.Bool
+	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			posts.Add(1)
+			var body map[string]string
+			if r.URL.Path != "/marketplace/messages/packs/700" || json.NewDecoder(r.Body).Decode(&body) != nil || body["text"] != "reply" || len(body) != 1 {
+				t.Error("wrong pack payload")
+			}
+			w.WriteHeader(502)
+			return
+		}
+		if !assertReadOnlyPackRequest(t, w, r, "700") {
+			return
+		}
+		state := "blocked"
+		if active.Load() {
+			state = "active"
+		}
+		json.NewEncoder(w).Encode(map[string]any{"paging": map[string]int{"offset": 0, "limit": 30, "total": 1}, "conversation_status": map[string]string{"status": state, "path": "/packs/700/seller/987654"}, "messages": []any{syntheticPackMessage(newPackMessageID, "MLB", "700", "12345", "987654")}})
+	})
+	seedMessageOrder(t, c, "MLB", "700")
+	ctx := t.Context()
+	c.service.cfg.AfterSalesConversationSyncEnabled = true
+	if _, err := c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", ""); err != nil {
+		t.Fatal(err)
+	}
+	page, err := c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", 50, "")
+	if err != nil || len(page.Items) != 1 {
+		t.Fatal(err)
+	}
+	reply := AfterSalesReply{AfterSalesTarget: AfterSalesTarget{c.store, "MLB", "987654", newPackMessageID}, Kind: "message", Text: "reply", Confirmed: true, Checked: page.Items[0].CheckedAt}
+	send := func() error { return c.service.ReplyAfterSales(ctx, c.owner, reply) }
+	if err := send(); !errors.Is(err, ErrAfterSalesSyncDisabled) {
+		t.Fatal(err)
+	}
+	c.service.cfg.AfterSalesPackRepliesEnabled = true
+	if err := send(); !errors.Is(err, ErrAfterSalesHistoryChanged) {
+		t.Fatal(err)
+	}
+	active.Store(true)
+	for range 2 {
+		if err := send(); !errors.Is(err, ErrReplyUnknown) {
+			t.Fatal(err)
+		}
+	}
+	if posts.Load() != 1 {
+		t.Fatal("ambiguous reply replayed", posts.Load())
+	}
+}

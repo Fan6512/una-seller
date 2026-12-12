@@ -33,17 +33,23 @@ func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSale
 	}
 	ctx, cancel := context.WithTimeout(ctx, 14*time.Second)
 	defer cancel()
-	const topic = "marketplace_questions"
-	if r.Kind != "question" || !r.valid(owner, topic) || r.Checked.IsZero() {
+	topic, enabled := "marketplace_questions", s.cfg.AfterSalesAnswersEnabled
+	if r.Kind == "message" {
+		topic, enabled = messageTopic, s.cfg.AfterSalesPackRepliesEnabled && s.cfg.AfterSalesConversationSyncEnabled
+	} else if r.Kind != "question" {
 		return ErrInvalidAfterSalesFilter
 	}
-	if !s.cfg.AfterSalesAnswersEnabled {
+	if !r.valid(owner, topic) || r.Checked.IsZero() {
+		return ErrInvalidAfterSalesFilter
+	}
+	if !enabled {
 		return ErrAfterSalesSyncDisabled
 	}
 	var parent, related, body string
 	err := s.db.QueryRow(ctx, `SELECT parent_seller_id,related_id,body FROM app.meli_customer_notifications
  WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4 AND resource_id=$5 AND checked_at=$6
- AND topic='marketplace_questions' AND status='UNANSWERED' AND answer='' AND body<>''`, owner, r.Store, r.Site, r.Seller, r.Resource, r.Checked).Scan(&parent, &related, &body)
+ AND topic=$7 AND body<>'' AND ((topic='marketplace_questions' AND status='UNANSWERED' AND answer='')
+ OR (topic='marketplace_messages' AND status='available' AND direction='incoming'))`, owner, r.Store, r.Site, r.Seller, r.Resource, r.Checked, topic).Scan(&parent, &related, &body)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrSiteNotAuthorized
 	}
@@ -60,6 +66,40 @@ func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSale
 	}
 	if err = recheckNotificationSiteSeller(ctx, s.db, job, r.Seller, r.Seller, r.Site); err != nil {
 		return err
+	}
+	if topic == messageTopic {
+		scope := packScope{r.Site, r.Seller, related}
+		if !scope.valid() {
+			return ErrInvalidAfterSalesFilter
+		}
+		reader, err := s.newPackMessageReader(job, auth, scope)
+		if err != nil {
+			return err
+		}
+		reader.requireActive = true
+		notices, cursor, err := reader.history(ctx, packHistoryCursor{})
+		if err != nil {
+			return err
+		}
+		// No ordering guarantee. Never infer the last buyer turn from a partial pack.
+		if cursor.next < cursor.stop || len(notices) == 0 {
+			return ErrAfterSalesHistoryChanged
+		}
+		latest := notices[0]
+		for _, n := range notices[1:] {
+			if n.created.After(latest.created) {
+				latest = n
+			}
+		}
+		for _, n := range notices {
+			if n.id != latest.id && n.created.Equal(latest.created) {
+				return ErrAfterSalesHistoryChanged
+			}
+		}
+		if latest.id != r.Resource || latest.direction != "incoming" || latest.status != "available" || latest.body != body {
+			return ErrAfterSalesHistoryChanged
+		}
+		return s.dispatchReply(ctx, owner, r, auth, related, r.Resource, "/marketplace/messages/packs/"+related, map[string]string{"text": r.Text})
 	}
 	var raw json.RawMessage
 	status, err := s.orderGET(ctx, auth.AccessToken, "/marketplace/questions/"+r.Resource, &raw)
