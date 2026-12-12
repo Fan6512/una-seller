@@ -616,22 +616,19 @@ func (s *Service) cancelCopyBatchRecord(ctx context.Context, owner, id string) e
 	}
 	groupRows.Close()
 
-	taskRows, err := tx.Query(cancelCtx, `SELECT CASE WHEN task_kind='batch_resolve'
- THEN COALESCE(octet_length(checkpoint),0) ELSE 0 END FROM app.meli_copy_tasks
+	taskRows, err := tx.Query(cancelCtx, `SELECT id::text FROM app.meli_copy_tasks
  WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid
    AND task_kind IN ('batch_resolve','batch_group_copy')
  ORDER BY id FOR UPDATE`, owner, id)
 	if err != nil {
 		return err
 	}
-	var coordinatorBytes int
 	for taskRows.Next() {
-		var size int
-		if err := taskRows.Scan(&size); err != nil {
+		var taskID string
+		if err := taskRows.Scan(&taskID); err != nil {
 			taskRows.Close()
 			return err
 		}
-		coordinatorBytes += size
 	}
 	if err := taskRows.Err(); err != nil {
 		taskRows.Close()
@@ -656,6 +653,9 @@ func (s *Service) cancelCopyBatchRecord(ctx context.Context, owner, id string) e
 		return err
 	}
 	selectionRows.Close()
+	if err := releaseCoordinatorBytes(cancelCtx, tx, owner, id); err != nil {
+		return err
+	}
 
 	var completedRows, outsideCompletedRows int
 	if err := tx.QueryRow(cancelCtx, `SELECT
@@ -706,9 +706,8 @@ func (s *Service) cancelCopyBatchRecord(ctx context.Context, owner, id string) e
 		nextState = "partial"
 	}
 	if _, err := tx.Exec(cancelCtx, `UPDATE app.meli_copy_batches
- SET state=$3,cancelled_at=COALESCE(cancelled_at,$4),finished_at=$4,updated_at=$4,
-     identity_evidence_bytes=identity_evidence_bytes-$5
- WHERE owner_user_id=$1::uuid AND id=$2::uuid`, owner, id, nextState, now, coordinatorBytes); err != nil {
+ SET state=$3,cancelled_at=COALESCE(cancelled_at,$4),finished_at=$4,updated_at=$4
+ WHERE owner_user_id=$1::uuid AND id=$2::uuid`, owner, id, nextState, now); err != nil {
 		return err
 	}
 	if err := tx.Commit(cancelCtx); err != nil {

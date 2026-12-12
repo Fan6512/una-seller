@@ -1,6 +1,7 @@
 package meli
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -143,6 +144,32 @@ func TestWB06D35CFamilyMemberResume(t *testing.T) {
 	}
 }
 
+func TestWB06D35CSelectedMemberBeyondPausedPrefix(t *testing.T) {
+	const owner = "11111111-1111-4111-8111-111111111111"
+	members := []string{"U1", "U2", "U3"}
+	preloaded := map[string][]importUPMapping{"U3": {copyBatchProofTestMapping("U3", "CBT30", "MLM30")}}
+	progress := copyBatchFamilyProgress{SelectedUP: "U3"}
+	get := func(path string, target any) error {
+		if path == "/marketplace/user-products/U1/mapping" {
+			*target.(*[]importUPMapping) = []importUPMapping{copyBatchProofTestMapping("U1", "CBT10", "MLM10")}
+			return nil
+		}
+		return ErrCopyBatchCoordinatorStepYield
+	}
+	_, err := progress.readCopyBatchFamilyMappingProof(owner, "100", "500", members, get, preloaded, time.Now())
+	if !errors.Is(err, ErrCopyBatchCoordinatorStepYield) || progress.Prefix == nil || len(progress.Prefix.Mappings) != 1 {
+		t.Fatalf("missing U1 prefix: %v", err)
+	}
+	preloaded["U3"][0].Links[0].Item = "MLM31"
+	_, err = progress.readCopyBatchFamilyMappingProof(owner, "100", "500", members, func(string, any) error {
+		t.Fatal("mapping drift should abort before sibling reads")
+		return nil
+	}, preloaded, time.Now())
+	if !errors.Is(err, ErrListingIdentity) {
+		t.Fatalf("changed selected mapping accepted: %v", err)
+	}
+}
+
 func TestWB06D35CFamilyProofCanonicalAndOptionalFields(t *testing.T) {
 	observed := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
 	mappingsA := map[string][]importUPMapping{
@@ -271,8 +298,13 @@ func TestWB06D35CFamilyProofCanonicalCapacity(t *testing.T) {
 	if err != nil || len(raw) != 16<<20 {
 		t.Fatalf("exact limit: bytes=%d err=%v", len(raw), err)
 	}
+	proof.ObservedAt = proof.ObservedAt.In(time.FixedZone("UTC+8", 8*60*60))
+	offset, err := canonicalCopyBatchFamilyProofBytes(proof)
+	if err != nil || !bytes.Equal(offset, raw) {
+		t.Fatalf("offset changed canonical bytes: %d err=%v", len(offset), err)
+	}
 	alias.LogisticType += "x"
-	if err := sealCopyBatchFamilyProof(&proof); !errors.Is(err, ErrCopyBatchCapacityExceeded) || proof.Digest != "" {
+	if err := sealCopyBatchFamilyProof(&proof); !errors.Is(err, ErrCopyBatchCapacityExceeded) || !errors.Is(err, errCopyBatchProofCapacity) || proof.Digest != "" {
 		t.Fatalf("oversized proof sealed: %v", err)
 	}
 }
@@ -351,6 +383,13 @@ func TestWB06D35CFamilyProofBindsPlannerAndOptionalIdentityFields(t *testing.T) 
 		}
 	}
 	a, b := candidate(proofA), candidate(proofB)
+	for _, parent := range []string{"CBT20", "CBT999"} {
+		wrong := a
+		wrong.Parent = parent
+		if validCopyBatchIdentity(owner, "100", wrong) {
+			t.Fatalf("selected U1 accepted unrelated parent %s", parent)
+		}
+	}
 	if !validCopyBatchIdentity(owner, "100", a) || !validCopyBatchIdentity(owner, "100", b) {
 		t.Fatal("complete Family proof candidate failed planner validation")
 	}
