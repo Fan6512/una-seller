@@ -11,6 +11,8 @@ import (
 var ErrInvalidAfterSalesFilter = errors.New("invalid after-sales filter")
 
 type AfterSalesItem struct {
+	ReplyState        string     `json:"reply_state,omitempty"`
+	CanReply          bool       `json:"can_reply,omitempty"`
 	CanReadClaim      bool       `json:"can_read_claim,omitempty"`
 	Kind              string     `json:"kind"`
 	StoreID           string     `json:"store_id"`
@@ -196,8 +198,13 @@ WITH events AS (
     FROM app.meli_claim_notifications n
 )
 SELECT kind,store_id,site_id,seller_id,resource_id,related_id,status,stage,claim_type,reason_code,body,translated_body,answer,direction,
-       created_at,checked_at,time_kind,due_at,due_kind,seller_mandatory,action_responsible,claim_evidence,evidence_current
-FROM events
+       created_at,checked_at,time_kind,due_at,due_kind,seller_mandatory,action_responsible,claim_evidence,evidence_current,
+ COALESCE((SELECT a.state FROM app.after_sales_replies a
+ WHERE a.owner_user_id=e.owner_user_id AND a.store_id=e.store_id::uuid AND a.site_id=e.site_id AND a.seller_id=e.seller_id AND a.kind=e.kind
+ AND a.conversation_id=CASE WHEN e.kind='message' THEN e.related_id ELSE e.resource_id END
+ AND (a.revision=e.resource_id OR a.state IN ('unknown','reserved','verifying'))
+ ORDER BY (a.state IN ('unknown','reserved','verifying')) DESC,a.created_at DESC LIMIT 1),'')
+FROM events e
 WHERE owner_user_id=$1::uuid
   AND ($2='' OR store_id=$2)
   AND ($3='' OR site_id=$3)
@@ -217,10 +224,14 @@ LIMIT $12`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterSite
 		if err := rows.Scan(&item.Kind, &item.StoreID, &item.SiteID, &item.SellerID, &item.ResourceID, &item.RelatedID,
 			&item.Status, &item.Stage, &item.ClaimType, &item.ReasonCode, &item.Body, &item.TranslatedBody, &item.Answer, &item.Direction,
 			&item.CreatedAt, &item.CheckedAt, &item.TimeKind, &item.DueAt, &item.DueKind, &item.SellerMandatory, &item.ActionResponsible,
-			&item.ClaimEvidence, &item.EvidenceCurrent); err != nil {
+			&item.ClaimEvidence, &item.EvidenceCurrent, &item.ReplyState); err != nil {
 			return AfterSalesPage{}, err
 		}
 		item.CanReadClaim = item.Kind == "claim" && s.cfg.AfterSalesClaimMessagesEnabled
+		item.CanReply = item.Kind == "question" && s.cfg.AfterSalesAnswersEnabled && item.Status == "UNANSWERED" && item.Answer == "" && item.Body != ""
+		if item.ReplyState != "" && item.ReplyState != "rejected" {
+			item.CanReply = false
+		}
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
