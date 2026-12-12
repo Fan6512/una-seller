@@ -31,6 +31,7 @@ export type AfterSalesKind = "question" | "message" | "claim";
 export type AfterSalesItem = {
   can_read_claim?: boolean;
   can_reply?: boolean;
+  reply_state?: "reserved" | "verifying" | "unknown" | "accepted" | "rejected";
   kind: AfterSalesKind;
   store_id: string;
   site_id: string;
@@ -349,7 +350,7 @@ export function submitAfterSalesReply(item: AfterSalesItem, text: string, retryA
       if (code === "after_sales_disabled") return "发送功能未启用";
       if (code === "after_sales_invalid") return "回复内容或目标无效";
       if (code === "after_sales_rejected") return "平台拒绝本次回复，请到平台核实限制";
-      return "发送结果待核实，请先到平台查看，勿重复发送";
+      return "发送结果待确认，请先到平台查看，勿重复发送";
     });
 }
 

@@ -20,3 +20,19 @@ ALTER TABLE app.after_sales_replies ENABLE ROW LEVEL SECURITY;
 -- Each explicit retry names the last confirmed rejection it is resolving.
 ALTER TABLE app.after_sales_replies ADD COLUMN IF NOT EXISTS attempt bigint NOT NULL DEFAULT 1;
 ALTER TABLE app.after_sales_replies ADD COLUMN IF NOT EXISTS retry_at timestamptz;
+
+-- Keep legacy outcomes locked. Old 4xx classifications lack no-write evidence.
+BEGIN;
+ALTER TABLE app.after_sales_replies
+ ADD COLUMN IF NOT EXISTS content_hash bytea,
+ ADD COLUMN IF NOT EXISTS source_hash bytea,
+ ADD COLUMN IF NOT EXISTS checks integer NOT NULL DEFAULT 0;
+ALTER TABLE app.after_sales_replies DROP CONSTRAINT IF EXISTS after_sales_replies_state_check;
+ALTER TABLE app.after_sales_replies ADD CONSTRAINT after_sales_replies_state_check
+ CHECK (state IN ('reserved','verifying','unknown','accepted','rejected'));
+UPDATE app.after_sales_replies SET state='unknown',retry_at=NULL
+ WHERE state='rejected' AND content_hash IS NULL AND kind='question';
+CREATE UNIQUE INDEX IF NOT EXISTS after_sales_pending_v2
+ ON app.after_sales_replies(store_id,site_id,seller_id,kind,conversation_id)
+ WHERE state IN ('reserved','verifying','unknown');
+COMMIT;

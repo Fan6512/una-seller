@@ -20,7 +20,7 @@ func TestAfterSalesQuestionReplyPostgres(t *testing.T) {
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/marketplace/questions/123":
 			if answered.Load() {
-				fmt.Fprint(w, `{"id":123,"seller_id":987654,"site_id":"MLB","item_id":"CBT123","text":"question","status":"ANSWERED","answer":{"text":"reply","status":"ACTIVE"},"hold":false,"deleted_from_listing":false,"date_created":"2026-11-20T00:00:00Z"}`)
+				fmt.Fprint(w, `{"id":123,"seller_id":987654,"site_id":"MLB","item_id":"CBT123","text":"question","status":"ANSWERED","answer":{"text":"edited","status":"ACTIVE"},"hold":false,"deleted_from_listing":false,"date_created":"2026-11-20T00:00:00Z"}`)
 			} else {
 				fmt.Fprintf(w, `{"id":123,"seller_id":987654,"site_id":"MLB","item_id":"CBT123","text":"question","status":"UNANSWERED","hold":%t,"deleted_from_listing":false,"date_created":"2026-11-20T00:00:00Z"}`, hold.Load())
 			}
@@ -30,7 +30,7 @@ func TestAfterSalesQuestionReplyPostgres(t *testing.T) {
 				ID   int    `json:"question_id"`
 				Text string `json:"text"`
 			}
-			if json.NewDecoder(r.Body).Decode(&body) != nil || body.ID != 123 || body.Text != "reply" || r.Header.Get("Authorization") == "" {
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body.ID != 123 || body.Text != "reply" && body.Text != "edited" || r.Header.Get("Authorization") == "" {
 				t.Error("bad answer payload")
 			}
 			w.Header().Set("Retry-After", "120")
@@ -70,38 +70,30 @@ func TestAfterSalesQuestionReplyPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	hold.Store(false)
-	var rejection *ReplyRejection
-	if err := send(); !errors.As(err, &rejection) || rejection.Attempt != 1 || time.Until(rejection.RetryAt) < 110*time.Second {
-		t.Fatal("first rejection", err)
-	}
-	if err := send(); !errors.As(err, &rejection) || posts.Load() != 1 {
-		t.Fatal("normal confirmation must not replay", err, posts.Load())
-	}
-	reply.RetryAttempt = rejection.Attempt
-	if err := send(); !errors.As(err, &rejection) || posts.Load() != 1 {
-		t.Fatal("retry before cooldown", err, posts.Load())
-	}
-	expire := func() {
-		t.Helper()
-		if _, err := c.db.Exec(ctx, "UPDATE app.after_sales_replies SET retry_at=now()-interval '1 second' WHERE store_id=$1", c.store); err != nil {
-			t.Fatal(err)
-		}
-	}
-	expire()
-	if err := send(); !errors.As(err, &rejection) || rejection.Attempt != 2 || posts.Load() != 2 {
-		t.Fatal("second confirmed rejection", err, posts.Load())
-	}
-	expire()
-	if err := send(); !errors.As(err, &rejection) || posts.Load() != 2 {
-		t.Fatal("old confirmation replayed", err, posts.Load())
-	}
-	reply.RetryAttempt = rejection.Attempt
-	status.Store(201)
-	if err := send(); err != nil {
+	if err := send(); !errors.Is(err, ErrReplyUnknown) {
 		t.Fatal(err)
 	}
-	if err := send(); !errors.Is(err, ErrAfterSalesHistoryChanged) || posts.Load() != 3 {
-		t.Fatal("repeat", err, posts.Load())
+	reply.Text = "edited"
+	reply.RetryAttempt = 1
+	if err := send(); !errors.Is(err, ErrReplyUnknown) || posts.Load() != 1 {
+		t.Fatal(err, posts.Load())
+	}
+	page, err := c.service.ListAfterSales(ctx, c.owner, c.store, "MLB", "question", "", 10, "")
+	if err != nil || len(page.Items) != 1 || page.Items[0].ReplyState != "unknown" || page.Items[0].CanReply {
+		t.Fatal("pending state", err)
+	}
+	// Only independent proof of rejection permits an edited confirmation.
+	if _, err = c.db.Exec(ctx, "UPDATE app.after_sales_replies SET state='rejected',retry_at=now() WHERE store_id=$1", c.store); err != nil {
+		t.Fatal(err)
+	}
+	reply.Text = " reply "
+	if err := send(); !errors.Is(err, ErrReplyRejected) || posts.Load() != 1 {
+		t.Fatal(err)
+	}
+	reply.Text = "edited"
+	status.Store(201)
+	if err := send(); err != nil || posts.Load() != 2 {
+		t.Fatal(err)
 	}
 }
 
@@ -153,5 +145,88 @@ func TestAfterSalesQuestionReply202RequiresQuestionReadbackPostgres(t *testing.T
 	}
 	if err := c.service.ReplyAfterSales(ctx, c.owner, reply); !errors.Is(err, ErrAfterSalesHistoryChanged) || posts.Load() != 1 {
 		t.Fatalf("a confirmed answer was replayed: err=%v posts=%d", err, posts.Load())
+	}
+}
+
+func TestAfterSalesQuestionReplyRecoveryPostgres(t *testing.T) {
+	for _, failure := range []string{"reset", "timeout", "proxy", "503", "202"} {
+		t.Run(failure, func(t *testing.T) {
+			var posts atomic.Int32
+			var visible atomic.Bool
+			c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "POST" {
+					posts.Add(1)
+					switch failure {
+					case "reset":
+						panic(http.ErrAbortHandler)
+					case "timeout":
+						time.Sleep(500 * time.Millisecond)
+					case "proxy":
+						fmt.Fprint(w, "<html>proxy</html>")
+					case "503":
+						w.WriteHeader(503)
+					case "202":
+						w.WriteHeader(202)
+					}
+					return
+				}
+				if visible.Load() {
+					fmt.Fprint(w, `{"id":123,"seller_id":987654,"site_id":"MLB","item_id":"CBT123","text":"question","status":"ANSWERED","answer":{"text":"one\ntwo","status":"ACTIVE"},"date_created":"2026-11-20T00:00:00Z"}`)
+					return
+				}
+				if posts.Load() > 0 && failure == "202" {
+					w.WriteHeader(504)
+					return
+				}
+				fmt.Fprint(w, `{"id":123,"seller_id":987654,"site_id":"MLB","item_id":"CBT123","text":"question","status":"UNANSWERED","hold":false,"deleted_from_listing":false,"date_created":"2026-11-20T00:00:00Z"}`)
+			})
+			ctx := t.Context()
+			checked := time.Now().UTC().Truncate(time.Microsecond)
+			if _, err := c.db.Exec(ctx, `INSERT INTO app.meli_customer_notifications(store_id,owner_user_id,parent_seller_id,seller_id,site_id,topic,resource_id,related_id,status,body,created_at,checked_at)
+ VALUES($1,$2,$3,'987654','MLB','marketplace_questions','123','CBT123','UNANSWERED','question',now(),$4)`, c.store, c.owner, c.parent, checked); err != nil {
+				t.Fatal(err)
+			}
+			c.service.cfg.AfterSalesAnswersEnabled = true
+			if failure == "timeout" {
+				c.service.client = &http.Client{Timeout: 250 * time.Millisecond}
+			}
+			reply := AfterSalesReply{AfterSalesTarget: AfterSalesTarget{c.store, "MLB", "987654", "123"}, Kind: "question", Text: " one\r\ntwo ", Confirmed: true, Checked: checked}
+			clients := 2
+			if failure == "202" {
+				clients = 1
+			}
+			results := make(chan error, clients)
+			for range clients {
+				go func() { results <- c.service.ReplyAfterSales(ctx, c.owner, reply) }()
+			}
+			for range clients {
+				err := <-results
+				if !errors.Is(err, ErrReplyUnknown) && !errors.Is(err, ErrOrderBusy) && !errors.Is(err, ErrAfterSalesHistoryChanged) {
+					t.Fatal(err)
+				}
+			}
+			var state string
+			if err := c.db.QueryRow(ctx, "SELECT state FROM app.after_sales_replies WHERE store_id=$1", c.store).Scan(&state); err != nil || state != "unknown" || posts.Load() != 1 {
+				t.Fatal(state, err, posts.Load())
+			}
+			if failure == "reset" {
+				state = "reserved"
+			}
+			if _, err := c.db.Exec(ctx, "UPDATE app.after_sales_replies SET state=$2,retry_at=now() WHERE store_id=$1", c.store, state); err != nil {
+				t.Fatal(err)
+			}
+			fresh, err := NewService(c.db, c.service.cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fresh.apiURL = c.service.apiURL
+			visible.Store(true)
+			if err = fresh.RecoverReply(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err = c.db.QueryRow(ctx, "SELECT state FROM app.after_sales_replies WHERE store_id=$1", c.store).Scan(&state); err != nil || state != "accepted" || posts.Load() != 1 {
+				t.Fatal(state, err, posts.Load())
+			}
+		})
 	}
 }
