@@ -178,6 +178,33 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if r.URL.Path == "/api/v1/stores/after-sales/recheck" {
+		var input struct {
+			meli.AfterSalesTarget
+			Kind string `json:"kind"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			writeError(w, 400, "after_sales_invalid")
+			return
+		}
+		err := a.service.RecheckAfterSalesReply(r.Context(), owner, input.Kind, input.AfterSalesTarget)
+		writeAfterSalesResult(w, map[string]string{"status": "accepted"}, err)
+		return
+	}
+	if r.URL.Path == "/api/v1/stores/after-sales/reply" {
+		var reply meli.AfterSalesReply
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&reply) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			writeError(w, 400, "after_sales_invalid")
+			return
+		}
+		err := a.service.ReplyAfterSales(r.Context(), owner, reply)
+		writeAfterSalesResult(w, map[string]string{"status": "accepted"}, err)
+		return
+	}
 	if r.URL.Path == "/api/v1/stores/after-sales/claim-messages" {
 		var target meli.AfterSalesTarget
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
@@ -208,9 +235,16 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 }
 func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 	var limited *meli.OrderRateLimitError
+	var rejected *meli.ReplyRejection
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, result)
+	case errors.Is(err, meli.ErrReplyUnknown):
+		writeError(w, 409, "after_sales_unknown")
+	case errors.As(err, &rejected):
+		writeJSON(w, 422, map[string]any{"error": "after_sales_rejected", "retry_attempt": rejected.Attempt, "retry_at": rejected.RetryAt})
+	case errors.Is(err, meli.ErrReplyRejected):
+		writeError(w, 422, "after_sales_rejected")
 	case errors.Is(err, meli.ErrAfterSalesSyncDisabled):
 		writeError(w, http.StatusServiceUnavailable, "after_sales_disabled")
 	case errors.Is(err, meli.ErrAfterSalesHistoryChanged):
@@ -232,7 +266,7 @@ func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 // storeAction is a reusable ownership/status gate for store-scoped operations.
 // The platform Access Token never leaves Go, including on a successful check.
 func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/api/v1/stores/after-sales/refresh" || r.URL.Path == "/api/v1/stores/after-sales/claim-messages" {
+	if r.URL.Path == "/api/v1/stores/after-sales/recheck" || r.URL.Path == "/api/v1/stores/after-sales/reply" || r.URL.Path == "/api/v1/stores/after-sales/refresh" || r.URL.Path == "/api/v1/stores/after-sales/claim-messages" {
 		a.refreshAfterSales(w, r)
 		return
 	}
