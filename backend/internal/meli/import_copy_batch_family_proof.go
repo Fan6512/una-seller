@@ -392,15 +392,6 @@ func copyBatchFamilyProofSemanticEqual(a, b copyBatchFamilyProofV1) bool {
 	return leftErr == nil && rightErr == nil && bytes.Equal(left, right)
 }
 
-func reserveImportAlias(seenItems map[string]bool, aliasesByUP map[string]int, up, item string) error {
-	if seenItems[item] || aliasesByUP[up] >= 500 {
-		return ErrImportSourceIncomplete
-	}
-	seenItems[item] = true
-	aliasesByUP[up]++
-	return nil
-}
-
 func copyBatchFamilyProofIdentityMappings(proof copyBatchFamilyProofV1) []importIdentityMapping {
 	mappings := make([]importIdentityMapping, 0, len(proof.Mappings))
 	for _, familyMapping := range proof.Mappings {

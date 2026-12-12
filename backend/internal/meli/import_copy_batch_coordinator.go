@@ -18,6 +18,7 @@ var (
 	ErrCopyBatchCapacityExceeded     = errors.New("copy batch provider GET capacity exceeded")
 	ErrCopyBatchCoordinatorStepYield = errors.New("copy batch coordinator step budget yielded")
 	errCopyBatchCoordinatorLeaseLost = errors.New("copy batch coordinator lease lost")
+	errCopyBatchGETConfiguration     = errors.New("copy batch GET budget is not configured")
 )
 
 // A coordinator lease is distinct from the single-copy task lease. The
@@ -328,7 +329,7 @@ type copyBatchCoordinatorGETBudget struct {
 func (budget *copyBatchCoordinatorGETBudget) wrap(ctx context.Context, base importGetter) importGetter {
 	return func(path string, target any) error {
 		if budget == nil || base == nil || budget.reserve == nil {
-			return ErrImportSourceIncomplete
+			return errCopyBatchGETConfiguration
 		}
 		if err := ctx.Err(); err != nil {
 			return err

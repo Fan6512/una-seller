@@ -3,6 +3,7 @@ package meli
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
@@ -75,6 +76,42 @@ func TestImportSourceLegacyCrossSiteIdentity(t *testing.T) {
 	fixtures["/marketplace/items/CBT1?include_attributes=all"] = `{"id":"CBT1","site_id":"CBT","seller_id":999}`
 	if _, err := readImportSource("owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM11", get); !errors.Is(err, ErrListingIdentity) {
 		t.Fatalf("foreign parent: %v", err)
+	}
+}
+
+func TestWB06D35CSingleSourceAggregateAliasLimit(t *testing.T) {
+	// Supply cached responses as the segmented reader does on replay.
+	fixtures := map[string]string{
+		"/sites/CBT/user-products-families/500": `{"family_id":500,"user_id":100,"user_products_ids":["U1","U2"]}`,
+	}
+	var rows []string
+	for i := 1; i <= 501; i++ {
+		up := "U1"
+		if i > 250 {
+			up = "U2"
+		}
+		if i == 251 {
+			rows = nil
+		}
+		fixtures["/user-products/"+up] = fmt.Sprintf(`{"id":"%s","user_id":100,"family_id":500}`, up)
+		fixtures[fmt.Sprintf("/marketplace/items/MLM%d?include_attributes=all", i)] = fmt.Sprintf(`{"id":"MLM%[1]d","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT%[1]d","user_product_id":"MLMU%[1]d"}`, i)
+		fixtures[fmt.Sprintf("/marketplace/items/CBT%d?include_attributes=all", i)] = fmt.Sprintf(`{"id":"CBT%d","site_id":"CBT","seller_id":100,"siteless_user_product_id":"%s"}`, i, up)
+		fixtures[fmt.Sprintf("/user-products/MLMU%d", i)] = fmt.Sprintf(`{"id":"MLMU%d","user_id":201,"family_id":601}`, i)
+		fixtures[fmt.Sprintf("/marketplace/items/CBT%d/description?logistic_type=remote&site_id=MLM", i)] = `{"plain_text":"test"}`
+		rows = append(rows, fmt.Sprintf(`{"item_id":"CBT%[1]d","owner_id":100,"site_id":"CBT","siteless_user_product_id":"%[2]s","site_items":[{"item_id":"MLM%[1]d","site_id":"MLM","logistic_type":"remote","user_id":201,"user_product_id":"MLMU%[1]d"}]}`, i, up))
+		if i == 250 || i >= 500 {
+			fixtures["/marketplace/user-products/"+up+"/mapping"] = "[" + strings.Join(rows, ",") + "]"
+		}
+		if i < 500 {
+			continue
+		}
+		got, err := readImportSourceMode("owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM1", importFixtureGetter(t, fixtures), true)
+		if i == 500 && (err != nil || len(got.Variants) != 2) {
+			t.Fatalf("500 aliases: %v", err)
+		}
+		if i == 501 && !errors.Is(err, ErrImportSourceIncomplete) {
+			t.Fatalf("501 aliases: %v", err)
+		}
 	}
 }
 
