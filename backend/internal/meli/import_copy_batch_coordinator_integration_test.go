@@ -564,6 +564,37 @@ func TestWB06D35CCoordinatorGETBudgetYieldsBeforeReservationAtDeadline(t *testin
 	}
 }
 
+func TestWB06D35CCoordinatorGETBudgetStopsAfterSlowReservation(t *testing.T) {
+	for _, reason := range []string{"deadline", "cancel"} {
+		t.Run(reason, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			budget := &copyBatchCoordinatorGETBudget{started: time.Now()}
+			want := ErrCopyBatchCoordinatorStepYield
+			budget.reserve = func(reservation context.Context, _ copyBatchCoordinatorTask) error {
+				deadline, ok := reservation.Deadline()
+				if !ok || !deadline.Equal(budget.started.Add(copyBatchCoordinatorStepTimeout)) {
+					t.Error("reservation not bounded by the original step deadline")
+				}
+				if reason == "cancel" {
+					cancel()
+					want = context.Canceled
+				} else {
+					budget.started = time.Now().Add(-copyBatchCoordinatorStepTimeout)
+				}
+				return nil
+			}
+			get := budget.wrap(ctx, func(string, any) error {
+				t.Fatal("provider called after step ended")
+				return nil
+			})
+			if err := get("/probe", nil); !errors.Is(err, want) || budget.attempts != 1 {
+				t.Fatalf("attempts=%d err=%v", budget.attempts, err)
+			}
+		})
+	}
+}
+
 func TestWB06D35CCoordinatorGETBudgetPropagatesReservationFailure(t *testing.T) {
 	want := errors.New("synthetic reservation unavailable")
 	reserveCalls, networkCalls := 0, 0

@@ -404,10 +404,20 @@ func (budget *copyBatchCoordinatorGETBudget) wrap(ctx context.Context, base impo
 		if budget.attempts >= copyBatchCoordinatorMaxStepGET || time.Since(budget.started) >= copyBatchCoordinatorStepTimeout {
 			return ErrCopyBatchCoordinatorStepYield
 		}
-		if err := budget.reserve(ctx, budget.task); err != nil {
+		reservation, cancel := context.WithDeadline(ctx, budget.started.Add(copyBatchCoordinatorStepTimeout))
+		err := budget.reserve(reservation, budget.task)
+		cancel()
+		if err != nil {
 			return err
 		}
+		// A committed reservation remains charged even if no GET can now start.
 		budget.attempts++
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if time.Since(budget.started) >= copyBatchCoordinatorStepTimeout {
+			return ErrCopyBatchCoordinatorStepYield
+		}
 		return base(path, target)
 	}
 }
