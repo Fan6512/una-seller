@@ -185,9 +185,10 @@ func TestAfterSalesPackReplyRequiresReadbackPostgres(t *testing.T) {
 			seller["text"] = "reply"
 			messages = append(messages, seller)
 		}
-		fakeMessagePage(w, 0, 30, len(messages), messages...)
 		_ = json.NewEncoder(w).Encode(map[string]any{
+			"paging": map[string]int{"offset": 0, "limit": 30, "total": len(messages)},
 			"conversation_status": map[string]string{"status": "active", "path": "/packs/700/seller/987654"},
+			"messages": messages,
 		})
 	})
 	seedMessageOrder(t, c, "MLB", "700")
