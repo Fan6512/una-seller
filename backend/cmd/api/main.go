@@ -297,6 +297,7 @@ func main() {
 			log.Fatal("notification activation schema preflight failed")
 		}
 		worker := notifications.NewWorker(inbox, id, enabled)
+		worker.RecoverReply = meliService.RecoverReply
 		if err := worker.ValidateTopicsActivation(topics); err != nil {
 			log.Fatal(err)
 		}

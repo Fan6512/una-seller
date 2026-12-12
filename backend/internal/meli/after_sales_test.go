@@ -150,74 +150,130 @@ func TestAfterSalesConversationReadsOnlyExactLocalPackPostgres(t *testing.T) {
 }
 
 func TestClaimMessagesPostgres(t *testing.T) {
-	var posts atomic.Int32
-	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == "POST" && r.URL.Path == "/marketplace/v2/claims/123/actions/send-message" {
-			posts.Add(1)
-			var body map[string]string
-			if json.NewDecoder(r.Body).Decode(&body) != nil || body["receiver_role"] != "mediator" || body["message"] != "reply" || len(body) != 2 {
-				t.Error("wrong recipient or payload")
+	for _, receipt := range []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"json", 201, `"status 201 created"`, "accepted"},
+		{"raw", 200, "status 201 created", "accepted"},
+		{"empty", 201, "", "unknown"},
+		{"async", 202, "status 201 created", "unknown"},
+		{"html", 200, "<html>status 201 created</html>", "unknown"},
+		{"proxy_json", 200, `{"status":201}`, "unknown"},
+		{"redirect", 307, "status 201 created", "unknown"},
+	} {
+		t.Run(receipt.name, func(t *testing.T) {
+			var posts, readsAfterPost atomic.Int32
+			var participant atomic.Int32
+			c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "POST" && r.URL.Path == "/marketplace/v2/claims/123/actions/send-message" {
+					posts.Add(1)
+					var body map[string]string
+					if json.NewDecoder(r.Body).Decode(&body) != nil || body["receiver_role"] != "mediator" || body["message"] != "reply" || len(body) != 2 {
+						t.Error("wrong recipient or payload")
+					}
+					if receipt.status == 307 {
+						w.Header().Set("Location", "/redirected")
+					}
+					w.WriteHeader(receipt.status)
+					_, _ = w.Write([]byte(receipt.body))
+					return
+				}
+				if r.Method != "GET" {
+					t.Error("unexpected write")
+				}
+				if posts.Load() > 0 {
+					readsAfterPost.Add(1)
+				}
+				switch r.URL.Path {
+				case "/marketplace/v2/claims/123":
+					payload := `{"id":123,"resource_id":700,"resource":"order","status":"opened","stage":"dispute","type":"mediations","reason_id":"PDD9939","site_id":"MLB","last_updated":"2026-11-21T00:00:00Z","players":[{"role":"respondent","user_id":987654,"available_actions":[{"action":"send_message_to_mediator","mandatory":false},{"action":"send_message_to_complainant","mandatory":false}]},{"role":"complainant","user_id":111},{"role":"mediator","user_id":222}]}`
+					switch participant.Load() {
+					case 1:
+						payload = strings.Replace(payload, `,{"role":"mediator","user_id":222}`, "", 1)
+					case 2:
+						payload = strings.Replace(payload, `"user_id":222}`, `"user_id":222},{"role":"mediator","user_id":333}`, 1)
+					case 3:
+						payload = strings.Replace(payload, "222", "333", 1)
+					case 4:
+						payload = strings.Replace(payload, "send_message_to_mediator", "other", 1)
+					}
+					w.Write([]byte(payload))
+				case "/marketplace/v2/claims/123/messages":
+					w.Write([]byte(`[{"sender_role":"mediator","receiver_role":"respondent","message":"visible","date_created":"2026-11-23T00:00:00Z","stage":"dispute","status":"available","message_moderation":{"status":"clean"}},{"sender_role":"respondent","receiver_role":"mediator","message":"hidden","translated_message":"hidden","date_created":"2026-11-22T00:00:00Z","status":"available"},{"sender_role":"mediator","receiver_role":"complainant","message":"out of seller scope","date_created":"2026-11-24T00:00:00Z","status":"available","message_moderation":{"status":"clean"}}]`))
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			ctx := t.Context()
+			target := AfterSalesTarget{c.store, "MLB", "987654", "123"}
+			if _, err := c.service.ClaimMessages(ctx, c.owner, target); !errors.Is(err, ErrAfterSalesSyncDisabled) {
+				t.Fatal(err)
 			}
-			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`"status 201 created"`))
-			return
-		}
-		if r.Method != "GET" {
-			t.Error("unexpected write")
-		}
-		switch r.URL.Path {
-		case "/marketplace/v2/claims/123":
-			w.Write([]byte(`{"id":123,"resource_id":700,"resource":"order","status":"opened","stage":"dispute","type":"mediations","reason_id":"PDD9939","site_id":"MLB","last_updated":"2026-11-21T00:00:00Z","players":[{"role":"respondent","user_id":987654,"available_actions":[{"action":"send_message_to_mediator","mandatory":false},{"action":"send_message_to_complainant","mandatory":false}]},{"role":"complainant","user_id":111},{"role":"mediator","user_id":222}]}`))
-		case "/marketplace/v2/claims/123/messages":
-			w.Write([]byte(`[{"sender_role":"mediator","receiver_role":"respondent","message":"visible","date_created":"2026-11-23T00:00:00Z","stage":"dispute","status":"available","message_moderation":{"status":"clean"}},{"sender_role":"respondent","receiver_role":"mediator","message":"hidden","translated_message":"hidden","date_created":"2026-11-22T00:00:00Z","status":"available"},{"sender_role":"mediator","receiver_role":"complainant","message":"out of seller scope","date_created":"2026-11-24T00:00:00Z","status":"available","message_moderation":{"status":"clean"}}]`))
-		default:
-			http.NotFound(w, r)
-		}
-	})
-	ctx := t.Context()
-	target := AfterSalesTarget{c.store, "MLB", "987654", "123"}
-	if _, err := c.service.ClaimMessages(ctx, c.owner, target); !errors.Is(err, ErrAfterSalesSyncDisabled) {
-		t.Fatal(err)
-	}
-	c.service.cfg.AfterSalesClaimMessagesEnabled = true
-	if _, err := c.service.ClaimMessages(ctx, c.owner, target); !errors.Is(err, ErrSiteNotAuthorized) || len(c.calls()) != 0 {
-		t.Fatal("missing claim did not fail closed", err)
-	}
-	resource, err := c.prepare(t, c.job("marketplace_claims", "123", "987654"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = c.apply(t, resource); err != nil {
-		t.Fatal(err)
-	}
-	result, err := c.service.ClaimMessages(ctx, c.owner, target)
-	if err != nil || result.Receiver != "mediator" || len(result.Messages) != 2 || result.Messages[0].Body != "visible" || result.Messages[1].Body != "" || result.Messages[1].Translation != "" || len(result.Revision) != 64 {
-		t.Fatal("invalid thread", err)
-	}
-	reply := AfterSalesReply{AfterSalesTarget: target, Kind: "claim", Text: "reply", Confirmed: true, Revision: result.Revision, Receiver: "mediator"}
-	send := func() error { return c.service.ReplyAfterSales(ctx, c.owner, reply) }
-	if result.CanReply || !errors.Is(send(), ErrAfterSalesSyncDisabled) {
-		t.Fatal("gate")
-	}
-	c.service.cfg.AfterSalesClaimRepliesEnabled = true
-	if err := send(); !errors.Is(err, ErrAfterSalesHistoryChanged) {
-		t.Fatal("stale", err)
-	}
-	result, err = c.service.ClaimMessages(ctx, c.owner, target)
-	if err != nil || !result.CanReply {
-		t.Fatal(err)
-	}
-	reply.Revision = result.Revision
-	reply.Receiver = "complainant"
-	if err := send(); !errors.Is(err, ErrAfterSalesHistoryChanged) {
-		t.Fatal("wrong receiver", err)
-	}
-	reply.Receiver = "mediator"
-	if err := send(); err != nil {
-		t.Fatal(err)
-	}
-	if err := send(); !errors.Is(err, ErrReplyUnknown) || posts.Load() != 1 {
-		t.Fatal("repeat", err, posts.Load())
+			c.service.cfg.AfterSalesClaimMessagesEnabled = true
+			if _, err := c.service.ClaimMessages(ctx, c.owner, target); !errors.Is(err, ErrSiteNotAuthorized) || len(c.calls()) != 0 {
+				t.Fatal("missing claim did not fail closed", err)
+			}
+			resource, err := c.prepare(t, c.job("marketplace_claims", "123", "987654"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = c.apply(t, resource); err != nil {
+				t.Fatal(err)
+			}
+			result, err := c.service.ClaimMessages(ctx, c.owner, target)
+			if err != nil || result.Receiver != "mediator" || len(result.Messages) != 2 || result.Messages[0].Body != "visible" || result.Messages[1].Body != "" || result.Messages[1].Translation != "" || len(result.Revision) != 64 {
+				t.Fatal("invalid thread", err)
+			}
+			reply := AfterSalesReply{AfterSalesTarget: target, Kind: "claim", Text: "reply", Confirmed: true, Revision: result.Revision, Receiver: "mediator"}
+			send := func() error { return c.service.ReplyAfterSales(ctx, c.owner, reply) }
+			if result.CanReply || !errors.Is(send(), ErrAfterSalesSyncDisabled) {
+				t.Fatal("gate")
+			}
+			c.service.cfg.AfterSalesClaimRepliesEnabled = true
+			if err := send(); !errors.Is(err, ErrAfterSalesHistoryChanged) {
+				t.Fatal("stale", err)
+			}
+			result, err = c.service.ClaimMessages(ctx, c.owner, target)
+			if err != nil || !result.CanReply {
+				t.Fatal(err)
+			}
+			reply.Revision = result.Revision
+			reply.Receiver = "complainant"
+			if err := send(); !errors.Is(err, ErrAfterSalesHistoryChanged) {
+				t.Fatal("wrong receiver", err)
+			}
+			reply.Receiver = "mediator"
+			if receipt.name == "json" {
+				for i := int32(1); i <= 4; i++ {
+					participant.Store(i)
+					if err := send(); !errors.Is(err, ErrAfterSalesHistoryChanged) || posts.Load() != 0 {
+						t.Fatal(i, err)
+					}
+				}
+				participant.Store(0)
+			}
+			err = send()
+			if receipt.want == "unknown" && !errors.Is(err, ErrReplyUnknown) || receipt.want == "accepted" && err != nil {
+				t.Fatal(err)
+			}
+			reply.Text = "changed"
+			if err := send(); !errors.Is(err, ErrReplyUnknown) || posts.Load() != 1 {
+				t.Fatal("repeat", err, posts.Load())
+			}
+			if _, err = c.db.Exec(ctx, "UPDATE app.after_sales_replies SET retry_at=now() WHERE store_id=$1", c.store); err != nil {
+				t.Fatal(err)
+			}
+			if err = c.service.RecoverReply(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var state string
+			if err = c.db.QueryRow(ctx, "SELECT state FROM app.after_sales_replies WHERE store_id=$1", c.store).Scan(&state); err != nil || state != receipt.want || readsAfterPost.Load() != 0 {
+				t.Fatal(err, state, readsAfterPost.Load())
+			}
+		})
 	}
 }
 
@@ -231,6 +287,9 @@ func TestClaimReplyTurnRequiresActiveStageAndParticipant(t *testing.T) {
 		message := claimMessage{Sender: roles[0], Receiver: roles[1], Stage: stage, Body: "synthetic", Created: now}
 		if claimReplyTurn([]claimMessage{message}, stage, roles[1], roles[0]) == "" {
 			t.Fatalf("rejected valid roles %v", roles)
+		}
+		if claimReplyTurn([]claimMessage{message, message}, stage, roles[1], roles[0]) != "" {
+			t.Fatal("tied latest message")
 		}
 		message.Stage = "earlier"
 		if claimReplyTurn([]claimMessage{message}, stage, roles[1], roles[0]) != "" {

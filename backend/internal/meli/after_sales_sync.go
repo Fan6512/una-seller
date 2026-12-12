@@ -22,6 +22,7 @@ var ErrAfterSalesHistoryChanged = errors.New("after-sales conversation paginatio
 const messageTopic = "marketplace_messages"
 const packMessagePageSize = 30
 const packMessagePageCap = 5
+const packReplyPageCap = 20
 
 type AfterSalesRefreshResult struct {
 	Status                 string `json:"status"`
@@ -32,6 +33,8 @@ type AfterSalesRefreshResult struct {
 
 type packHistoryCursor struct {
 	next, stop, total int
+	started           int64
+	anchor            string
 }
 
 func packHistoryAAD(owner, store string, p packScope) []byte {
@@ -39,7 +42,7 @@ func packHistoryAAD(owner, store string, p packScope) []byte {
 }
 
 func (s *Service) encodePackHistoryCursor(c packHistoryCursor, owner, store string, p packScope) (string, error) {
-	raw := strings.Join([]string{strconv.Itoa(c.next), strconv.Itoa(c.stop), strconv.Itoa(c.total)}, "\n")
+	raw := strings.Join([]string{strconv.Itoa(c.next), strconv.Itoa(c.stop), strconv.Itoa(c.total), strconv.FormatInt(c.started, 10), c.anchor}, "\n")
 	sealed, err := s.cipher.Seal(raw, packHistoryAAD(owner, store, p))
 	if err != nil {
 		return "", err
@@ -51,7 +54,7 @@ func (s *Service) decodePackHistoryCursor(raw, owner, store string, p packScope)
 	if raw == "" {
 		return packHistoryCursor{}, nil
 	}
-	if len(raw) > 180 {
+	if len(raw) > 256 {
 		return packHistoryCursor{}, ErrInvalidAfterSalesFilter
 	}
 	d, err := base64.RawURLEncoding.DecodeString(raw)
@@ -63,17 +66,18 @@ func (s *Service) decodePackHistoryCursor(raw, owner, store string, p packScope)
 		return packHistoryCursor{}, ErrInvalidAfterSalesFilter
 	}
 	fields := strings.Split(value, "\n")
-	if len(fields) != 3 {
+	if len(fields) != 5 {
 		return packHistoryCursor{}, ErrInvalidAfterSalesFilter
 	}
 	next, e1 := strconv.Atoi(fields[0])
 	stop, e2 := strconv.Atoi(fields[1])
 	total, e3 := strconv.Atoi(fields[2])
-	if e1 != nil || e2 != nil || e3 != nil || next <= 0 || next >= stop || stop > total ||
+	started, e4 := strconv.ParseInt(fields[3], 10, 64)
+	if e4 != nil || started <= 0 || fields[4] == "" || e1 != nil || e2 != nil || e3 != nil || next <= 0 || next >= stop || stop > total ||
 		total-stop > packMessagePageSize {
 		return packHistoryCursor{}, ErrInvalidAfterSalesFilter
 	}
-	return packHistoryCursor{next, stop, total}, nil
+	return packHistoryCursor{next, stop, total, started, fields[4]}, nil
 }
 
 type packScope struct{ site, seller, pack string }
@@ -136,10 +140,8 @@ func (s *Service) RefreshAfterSalesConversation(ctx context.Context, owner, stor
 	}
 	result := AfterSalesRefreshResult{
 		Status: "refreshed",
-		// A completed continuation proves cached history, not that the send-time
-		// preflight can verify this pack from scratch in a single request budget.
-		ReplyPreflightEligible: s.cfg.AfterSalesPackRepliesEnabled && historyCursor == "" &&
-			next.next == next.total && len(notices) > 0,
+		// Eligibility only permits a new, independent full preflight.
+		ReplyPreflightEligible: s.cfg.AfterSalesPackRepliesEnabled && next.next == next.stop && next.total > 0 && next.total < packMessagePageSize*packReplyPageCap,
 	}
 	if next.next < next.stop {
 		result.HistoryPartial = true
@@ -149,7 +151,22 @@ func (s *Service) RefreshAfterSalesConversation(ctx context.Context, owner, stor
 		}
 	}
 	if err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		return applyPackMessages(ctx, tx, job, p, notices)
+		if err := applyPackMessages(ctx, tx, job, p, notices); err != nil {
+			return err
+		}
+		if historyCursor != "" || result.HistoryPartial {
+			// All segments share a single read fence. Duplicate IDs and intervening
+			// newer cache writes cannot count toward this continuation.
+			var count int
+			err := tx.QueryRow(ctx, `SELECT count(*) FROM app.meli_customer_notifications WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4 AND related_id=$5 AND topic='marketplace_messages' AND checked_at=$6`, owner, store, site, seller, pack, time.UnixMicro(next.started)).Scan(&count)
+			if err != nil {
+				return err
+			}
+			if count != next.next+(next.total-next.stop) {
+				return ErrAfterSalesHistoryChanged
+			}
+		}
+		return nil
 	}); err != nil {
 		return AfterSalesRefreshResult{}, err
 	}
@@ -173,6 +190,7 @@ type packMessagePage struct {
 // rejects duplicate IDs. This detects observable drift, not an upstream snapshot.
 type packMessageReader struct {
 	requireActive bool
+	lastStatus    int
 	service       *Service
 	job           notifications.Job
 	auth          AuthorizedStore
@@ -196,6 +214,7 @@ func (r *packMessageReader) page(ctx context.Context, offset, requestLimit int) 
 	var page packMessagePage
 	status, err := r.service.orderGET(ctx, r.auth.AccessToken,
 		"/messages/packs/"+r.scope.pack+"/sellers/"+r.scope.seller+"?"+query.Encode(), &page)
+	r.lastStatus = status
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +266,10 @@ func (r *packMessageReader) history(ctx context.Context, c packHistoryCursor) ([
 		if err != nil {
 			return nil, c, err
 		}
-		result, c = first, packHistoryCursor{len(first), r.total, r.total}
+		result, c = first, packHistoryCursor{next: len(first), stop: r.total, total: r.total, started: r.started.UnixMicro()}
+		if len(first) > 0 {
+			c.anchor = first[0].id
+		}
 		budget--
 		if r.total > packMessagePageSize*packMessagePageCap {
 			tailLimit := len(first)
@@ -267,6 +289,19 @@ func (r *packMessageReader) history(ctx context.Context, c packHistoryCursor) ([
 		}
 	} else {
 		r.total = c.total
+		r.started = time.UnixMicro(c.started)
+		head, err := r.page(ctx, 0, 1)
+		if err != nil {
+			return nil, c, err
+		}
+		if len(head) != 1 || head[0].id != c.anchor {
+			return nil, c, ErrAfterSalesHistoryChanged
+		}
+	}
+	if r.requireActive {
+		// Allow a complete multi-window preflight and the extra receipt page.
+		// The caller's deadline and this page cap both fail closed.
+		budget += packReplyPageCap - packMessagePageCap
 	}
 	for i := 0; i < budget && c.next < c.stop; i++ {
 		page, err := r.page(ctx, c.next, min(packMessagePageSize, c.stop-c.next))

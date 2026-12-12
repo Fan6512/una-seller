@@ -34,8 +34,10 @@ type claimMessage struct {
 }
 
 type ClaimThread struct {
-	CanReply   bool `json:"can_reply,omitempty"`
+	ReplyState string `json:"reply_state,omitempty"`
+	CanReply   bool   `json:"can_reply,omitempty"`
 	parent     string
+	checked    time.Time
 	turn       string
 	Messages   []claimMessage `json:"messages"`
 	SellerRole string         `json:"seller_role"`
@@ -57,7 +59,8 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	var parent string
-	err := s.db.QueryRow(ctx, `SELECT parent_seller_id FROM app.meli_claim_notifications WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4 AND claim_id=$5`, owner, t.Store, t.Site, t.Seller, t.Resource).Scan(&parent)
+	var checked time.Time
+	err := s.db.QueryRow(ctx, `SELECT parent_seller_id,checked_at FROM app.meli_claim_notifications WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4 AND claim_id=$5`, owner, t.Store, t.Site, t.Seller, t.Resource).Scan(&parent, &checked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ClaimThread{}, ErrSiteNotAuthorized
 	}
@@ -83,7 +86,7 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 	if status != 200 || err != nil || n.seller != t.Seller || n.site != t.Site || n.claim.sellerRoleCount != 1 {
 		return ClaimThread{}, notifications.ErrScope
 	}
-	result := ClaimThread{SellerRole: n.claim.sellerRole, parent: parent}
+	result := ClaimThread{SellerRole: n.claim.sellerRole, parent: parent, checked: checked}
 	status, err = s.orderGET(ctx, auth.AccessToken, path+"/messages", &result.Messages)
 	if err != nil {
 		return ClaimThread{}, err
@@ -112,13 +115,15 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 		visible = append(visible, m)
 	}
 	result.Messages = visible
-	if n.status == "opened" && n.claim.otherRoleCount == 1 && n.claim.otherRole != "" {
+	if n.status == "opened" && n.claim.actionsKnown && n.claim.otherRoleCount == 1 && n.claim.otherRole != "" {
 		role := ""
 		switch n.stage {
 		case "claim":
 			role = n.claim.otherRole
 		case "dispute":
-			role = "mediator"
+			if n.mediatorCount == 1 && n.mediatorID != "" && n.mediatorID != n.otherID {
+				role = "mediator"
+			}
 		}
 		if role != "" && strings.Contains(","+n.actions+",", ",send_message_to_"+role+",") {
 			result.Receiver = role
@@ -130,13 +135,24 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 	result.turn = claimReplyTurn(result.Messages, n.stage, result.SellerRole, result.Receiver)
 	result.CanReply = result.turn != "" && s.cfg.AfterSalesClaimRepliesEnabled
 	snapshot, err := json.Marshal(struct {
-		Stage  string
-		Thread ClaimThread
-	}{n.stage, result})
+		Stage, Seller, Other, Mediator, Actions, Related string
+		Updated, Checked                                 time.Time
+		Thread                                           ClaimThread
+	}{n.stage, n.sourceSeller, n.otherID, n.mediatorID, n.actions, n.related, n.updated, checked, result})
 	if err != nil {
 		return ClaimThread{}, err
 	}
 	result.Revision = fmt.Sprintf("%x", sha256.Sum256(snapshot))
+	err = s.db.QueryRow(ctx, `SELECT COALESCE((SELECT state FROM app.after_sales_replies
+ WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4 AND kind='claim' AND conversation_id=$5
+ AND (revision=$6 OR state IN ('reserved','verifying','unknown'))
+ ORDER BY (state IN ('reserved','verifying','unknown')) DESC LIMIT 1),'')`, owner, t.Store, t.Site, t.Seller, t.Resource, result.turn).Scan(&result.ReplyState)
+	if err != nil {
+		return ClaimThread{}, err
+	}
+	if result.ReplyState != "" && result.ReplyState != "rejected" {
+		result.CanReply = false
+	}
 	return result, nil
 }
 
@@ -154,7 +170,7 @@ func claimReplyTurn(messages []claimMessage, stage, sellerRole, receiver string)
 			tied = true
 		}
 	}
-	if !tied && latest.Stage == stage && latest.Body != "" &&
+	if !tied && latest.Stage == stage && strings.TrimSpace(latest.Body) != "" &&
 		latest.Receiver == sellerRole && latest.Sender == receiver {
 		return latest.Created.UTC().Format(time.RFC3339Nano)
 	}
