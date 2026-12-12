@@ -111,10 +111,33 @@ func TestWB06D35CCoordinatorIdentityReadBuildsFamilyProofOncePerMember(t *testin
 	s.apiURL = server.URL
 
 	selection := copyBatchSelection{StoreID: store, Site: "MLM", Logistic: "remote", ItemID: "MLM11"}
+	const batch = "22222222-2222-4222-8222-222222222222"
+	budget := copyBatchCoordinatorGETBudget{
+		started: time.Now(), attempts: copyBatchCoordinatorMaxStepGET,
+		reserve: func(context.Context, copyBatchCoordinatorTask) error {
+			t.Fatal("paused step reserved a GET")
+			return nil
+		},
+	}
+	paused, err := s.readCopyBatchIdentityWithFamilyProof(ctx, owner, selection, func(get importGetter) importGetter {
+		return budget.wrap(ctx, get)
+	})
+	if err != nil || !errors.Is(paused.Cause, ErrCopyBatchCoordinatorStepYield) {
+		t.Fatalf("expected step yield, cause=%v err=%v", paused.Cause, err)
+	}
+	plan, err := planCopyBatchWithFamilyProof(owner, batch, []copyBatchSelection{selection}, []copyBatchResolution{paused})
+	if !errors.Is(err, ErrCopyBatchCoordinatorStepYield) || len(plan.Groups)+len(plan.Unresolved)+len(plan.Rejected) != 0 {
+		t.Fatalf("paused selection entered plan: %+v err=%v", plan, err)
+	}
+
 	resolution, err := s.readCopyBatchIdentityWithFamilyProof(ctx, owner, selection, nil)
 	if err != nil || resolution.State != copyBatchResolved || resolution.Cause != nil ||
 		resolution.Identity == nil || resolution.Identity.FamilyProof == nil {
 		t.Fatalf("Family identity read did not resolve with proof: state=%s cause=%v err=%v", resolution.State, resolution.Cause, err)
+	}
+	plan, err = planCopyBatchWithFamilyProof(owner, batch, []copyBatchSelection{selection}, []copyBatchResolution{resolution})
+	if err != nil || len(plan.Groups) != 1 || plan.Groups[0].Blocked {
+		t.Fatalf("retry failed to produce an unblocked group: %+v err=%v", plan, err)
 	}
 	if !slices.Equal(resolution.Identity.FamilyProof.MemberIDs, []string{"U1", "U2"}) {
 		t.Fatalf("Family proof member coverage=%v", resolution.Identity.FamilyProof.MemberIDs)
