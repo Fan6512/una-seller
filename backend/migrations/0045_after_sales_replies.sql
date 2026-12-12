@@ -16,3 +16,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS after_sales_one_pending_reply
     ON app.after_sales_replies(store_id,site_id,seller_id,kind,conversation_id)
     WHERE state='unknown';
 ALTER TABLE app.after_sales_replies ENABLE ROW LEVEL SECURITY;
+
+-- Each explicit retry names the last confirmed rejection it is resolving.
+ALTER TABLE app.after_sales_replies ADD COLUMN IF NOT EXISTS attempt bigint NOT NULL DEFAULT 1;
+ALTER TABLE app.after_sales_replies ADD COLUMN IF NOT EXISTS retry_at timestamptz;

@@ -24,9 +24,10 @@ const packMessagePageSize = 30
 const packMessagePageCap = 5
 
 type AfterSalesRefreshResult struct {
-	Status         string `json:"status"`
-	HistoryPartial bool   `json:"history_partial,omitempty"`
-	HistoryCursor  string `json:"history_cursor,omitempty"`
+	Status                 string `json:"status"`
+	HistoryPartial         bool   `json:"history_partial,omitempty"`
+	HistoryCursor          string `json:"history_cursor,omitempty"`
+	ReplyPreflightEligible bool   `json:"reply_preflight_eligible,omitempty"`
 }
 
 type packHistoryCursor struct {
@@ -133,7 +134,13 @@ func (s *Service) RefreshAfterSalesConversation(ctx context.Context, owner, stor
 	if err != nil {
 		return AfterSalesRefreshResult{}, err
 	}
-	result := AfterSalesRefreshResult{Status: "refreshed"}
+	result := AfterSalesRefreshResult{
+		Status: "refreshed",
+		// A completed continuation proves cached history, not that the send-time
+		// preflight can verify this pack from scratch in a single request budget.
+		ReplyPreflightEligible: s.cfg.AfterSalesPackRepliesEnabled && historyCursor == "" &&
+			next.next == next.total && len(notices) > 0,
+	}
 	if next.next < next.stop {
 		result.HistoryPartial = true
 		result.HistoryCursor, err = s.encodePackHistoryCursor(next, owner, store, p)

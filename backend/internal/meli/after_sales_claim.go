@@ -87,15 +87,27 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 	if status != 200 || result.Messages == nil {
 		return ClaimThread{}, ErrOrderInvalidResponse
 	}
-	for i := range result.Messages {
-		m := &result.Messages[i]
+	// Keep only messages addressed to or sent by the uniquely verified seller.
+	// The upstream claim-level scope alone is not proof of per-message visibility.
+	visible := result.Messages[:0]
+	knownRole := func(role string) bool {
+		return role == result.SellerRole || role == "mediator" ||
+			(n.claim.otherRoleCount == 1 && role == n.claim.otherRole)
+	}
+	for _, m := range result.Messages {
 		if m.Created.IsZero() || m.Sender == "" || m.Receiver == "" || m.Sender == m.Receiver {
 			return ClaimThread{}, ErrOrderInvalidResponse
+		}
+		if !knownRole(m.Sender) || !knownRole(m.Receiver) ||
+			(m.Sender != result.SellerRole && m.Receiver != result.SellerRole) {
+			continue
 		}
 		if m.Status != "available" || m.Moderation.Status != "clean" {
 			m.Body, m.Translation = "", ""
 		}
+		visible = append(visible, m)
 	}
+	result.Messages = visible
 	if n.status == "opened" && n.claim.otherRoleCount == 1 && n.claim.otherRole != "" {
 		role := ""
 		switch n.stage {
