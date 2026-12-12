@@ -74,10 +74,11 @@ func TestCopyBatchPlanVerifiedGroupingAndBarriers(t *testing.T) {
 	})
 	t.Run("capacity is not an identity conflict or a step yield", func(t *testing.T) {
 		full := copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100",
-			Cause: fmt.Errorf("mapping: %w", ErrCopyBatchCapacityExceeded)}
-		for _, rs := range [][]copyBatchResolution{{full}, {full, {State: copyBatchUnpartitioned, Selection: mx, Cause: ErrCopyBatchCoordinatorStepYield}}} {
+			Cause: fmt.Errorf("mapping: %w", errCopyBatchProofCapacity)}
+		paused := copyBatchResolution{State: copyBatchUnpartitioned, Selection: mx, Cause: ErrCopyBatchCoordinatorStepYield}
+		for _, rs := range [][]copyBatchResolution{{full}, {full, paused}, {paused, full}} {
 			plan, err := planCopyBatch(owner, batch, rows, rs)
-			if !errors.Is(err, ErrCopyBatchCapacityExceeded) || !reflect.DeepEqual(plan, copyBatchPlan{}) {
+			if !errors.Is(err, ErrCopyBatchCapacityExceeded) || !errors.Is(err, errCopyBatchProofCapacity) || !reflect.DeepEqual(plan, copyBatchPlan{}) {
 				t.Fatalf("plan=%+v err=%v", plan, err)
 			}
 		}
