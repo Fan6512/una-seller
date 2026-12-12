@@ -3,6 +3,7 @@ package meli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,13 +13,20 @@ const (
 	copyBatchCoordinatorStepTimeout = 90 * time.Second
 	copyBatchCoordinatorMaxStepGET  = 200
 	copyBatchCoordinatorMaxGET      = 4096
+	copyBatchMaxEvidenceBytes       = 16 << 20
 )
 
 var (
-	ErrCopyBatchCapacityExceeded     = errors.New("copy batch provider GET capacity exceeded")
+	ErrCopyBatchCapacityExceeded     = errors.New("copy batch capacity exceeded")
+	errCopyBatchCheckpointCapacity   = fmt.Errorf("%w: checkpoint and retained evidence exceed %d bytes", ErrCopyBatchCapacityExceeded, copyBatchMaxEvidenceBytes)
+	errCopyBatchEvidenceCount        = errors.New("copy batch evidence byte count mismatch")
+	errCopyBatchCheckpointVersion    = errors.New("unsupported copy batch checkpoint version")
+	errCopyBatchCursor               = errors.New("copy batch selection cursor mismatch")
+	errCopyBatchGETCapacity          = fmt.Errorf("%w: provider GET limit %d", ErrCopyBatchCapacityExceeded, copyBatchCoordinatorMaxGET)
+	errCopyBatchProofCapacity        = fmt.Errorf("%w: Family proof exceeds %d bytes", ErrCopyBatchCapacityExceeded, copyBatchMaxEvidenceBytes)
+	errCopyBatchGETConfiguration     = errors.New("copy batch GET budget is not configured")
 	ErrCopyBatchCoordinatorStepYield = errors.New("copy batch coordinator step budget yielded")
 	errCopyBatchCoordinatorLeaseLost = errors.New("copy batch coordinator lease lost")
-	errCopyBatchGETConfiguration     = errors.New("copy batch GET budget is not configured")
 )
 
 // A coordinator lease is distinct from the single-copy task lease. The
@@ -266,7 +274,7 @@ func (s *Service) reserveCopyBatchCoordinatorGETWithCommit(ctx context.Context, 
 		return errCopyBatchCoordinatorLeaseLost
 	}
 	if reserved >= copyBatchCoordinatorMaxGET {
-		return ErrCopyBatchCapacityExceeded
+		return errCopyBatchGETCapacity
 	}
 	tag, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches
  SET provider_get_attempts_reserved=provider_get_attempts_reserved+1,updated_at=clock_timestamp()
@@ -277,7 +285,7 @@ func (s *Service) reserveCopyBatchCoordinatorGETWithCommit(ctx context.Context, 
 		return err
 	}
 	if tag.RowsAffected() != 1 {
-		return ErrCopyBatchCapacityExceeded
+		return errCopyBatchGETCapacity
 	}
 	if err := commit(ctx, tx); err != nil {
 		// A failed acknowledgement may still mean COMMIT succeeded. Close any
