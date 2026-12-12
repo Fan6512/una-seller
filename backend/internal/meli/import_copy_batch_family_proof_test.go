@@ -178,40 +178,37 @@ func TestWB06D35CFamilyProofRejectsIncompleteAndConflictingCoverage(t *testing.T
 	}
 }
 
-func TestWB06D35CFamilyProofUsesPerUPAliasLimit(t *testing.T) {
+func TestWB06D35CFamilyProofEnforcesAggregateAliasLimit(t *testing.T) {
 	owner := "11111111-1111-4111-8111-111111111111"
 	members := []string{"U1", "U2"}
-	mappings := map[string][]importUPMapping{"U1": {}, "U2": {}}
-	for i := 0; i < 251; i++ {
-		root := fmt.Sprintf("CBT%d", 1000+i)
-		item := fmt.Sprintf("MLM%d", 2000+i)
-		row := copyBatchProofTestMapping("U1", root, item)
-		mappings["U1"] = append(mappings["U1"], row)
+	rows := func(member, site string, start, count int) []importUPMapping {
+		out := make([]importUPMapping, count)
+		for i := range out {
+			id := start + i
+			out[i] = copyBatchProofTestMapping(member, fmt.Sprintf("CBT%d", id), fmt.Sprintf("%s%d", site, id))
+		}
+		return out
 	}
-	for i := 0; i < 250; i++ {
-		root := fmt.Sprintf("CBT%d", 3000+i)
-		item := fmt.Sprintf("MLB%d", 4000+i)
-		row := copyBatchProofTestMapping("U2", root, item)
-		row.Links[0].Site = "MLB"
-		row.Links[0].UP = "MLBU2"
-		mappings["U2"] = append(mappings["U2"], row)
+	exactLimit := map[string][]importUPMapping{
+		"U1": rows("U1", "MLM", 1000, 250),
+		"U2": rows("U2", "MLB", 2000, 250),
 	}
-	proof, err := copyBatchFamilyProofFromMappings(owner, "100", "500", members, mappings, time.Now().UTC())
-	if err != nil || len(proof.Mappings[0].Aliases)+len(proof.Mappings[1].Aliases) != 501 {
-		t.Fatalf("Family aggregate over 500 aliases was incorrectly rejected: aliases=%d err=%v",
-			len(proof.Mappings[0].Aliases)+len(proof.Mappings[1].Aliases), err)
+	proof, err := copyBatchFamilyProofFromMappings(owner, "100", "500", members, exactLimit, time.Now().UTC())
+	if err != nil || len(proof.Mappings[0].Aliases)+len(proof.Mappings[1].Aliases) != copyBatchMaxFamilyAliases {
+		t.Fatalf("exact aggregate alias limit was rejected: err=%v", err)
 	}
-	for i := 251; i < 501; i++ {
-		mappings["U1"] = append(mappings["U1"], copyBatchProofTestMapping("U1", fmt.Sprintf("CBT%d", 1000+i), fmt.Sprintf("MLM%d", 2000+i)))
+	overLimit := map[string][]importUPMapping{
+		"U1": rows("U1", "MLM", 1000, 251),
+		"U2": rows("U2", "MLB", 2000, 250),
 	}
-	if _, err := copyBatchFamilyProofFromMappings(owner, "100", "500", members, mappings, time.Now()); !errors.Is(err, ErrImportSourceIncomplete) {
-		t.Fatalf("501 aliases on one UP: %v", err)
+	if _, err := copyBatchFamilyProofFromMappings(owner, "100", "500", members, overLimit, time.Now()); !errors.Is(err, ErrCopyBatchCapacityExceeded) ||
+		!errors.Is(err, errCopyBatchFamilyAliasLimit) {
+		t.Fatalf("Family aggregate alias count above the complete reader limit was accepted: %v", err)
 	}
 	if !slices.Contains(proof.MemberIDs, "U1") {
 		t.Fatal("member coverage missing")
 	}
 }
-
 func TestWB06D35CFamilyProofBindsPlannerAndOptionalIdentityFields(t *testing.T) {
 	owner := "11111111-1111-4111-8111-111111111111"
 	observed := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
