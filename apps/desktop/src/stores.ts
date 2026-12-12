@@ -347,6 +347,7 @@ export function submitAfterSalesReply(item: AfterSalesItem, text: string) {
     AbortSignal.timeout(20000), false,
     JSON.stringify({ kind, store_id, site_id, seller_id, resource_id, checked_at, text, confirmed: true }),
     code => {
+      if (code === "after_sales_translation_pending") return "这笔订单有消息正在翻译，暂不能核验回复。请稍后再试，或到美客多卖家中心回复。";
       if (code === "after_sales_history_changed" || code === "after_sales_scope") return "记录或权限已变化，请重新读取后核实";
       if (code === "after_sales_disabled") return "发送功能未启用";
       if (code === "after_sales_invalid") return "回复内容或目标无效";

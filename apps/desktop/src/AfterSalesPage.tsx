@@ -59,7 +59,9 @@ function ReplyReceiptCheck({ item }: { item: AfterSalesItem }) {
   const busyRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [accepted, setAccepted] = useState(false);
-  const [message, setMessage] = useState("发送结果待确认，勿重复发送");
+  const [message, setMessage] = useState(item.kind === "message"
+    ? "这笔订单有回复待确认。可重新核验；如需继续回复，请到美客多卖家中心处理。"
+    : "发送结果待确认，勿重复发送");
   async function check() {
     if (busyRef.current || accepted) return;
     busyRef.current = true;

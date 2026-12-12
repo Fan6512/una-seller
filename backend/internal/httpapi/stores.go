@@ -242,6 +242,8 @@ func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 		writeError(w, 409, "after_sales_unknown")
 	case errors.Is(err, meli.ErrAfterSalesSyncDisabled):
 		writeError(w, http.StatusServiceUnavailable, "after_sales_disabled")
+	case errors.Is(err, meli.ErrReplyTranslationPending):
+		writeError(w, http.StatusConflict, "after_sales_translation_pending")
 	case errors.Is(err, meli.ErrAfterSalesHistoryChanged):
 		writeError(w, http.StatusConflict, "after_sales_history_changed")
 	case errors.Is(err, meli.ErrInvalidAfterSalesFilter):

@@ -76,6 +76,7 @@ func TestAfterSalesQuestionReplyPostgres(t *testing.T) {
 func TestAfterSalesPackReplyPostgres(t *testing.T) {
 	var posts atomic.Int32
 	var active atomic.Bool
+	var nextBuyer atomic.Bool
 	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {
 			posts.Add(1)
@@ -93,7 +94,13 @@ func TestAfterSalesPackReplyPostgres(t *testing.T) {
 		if active.Load() {
 			state = "active"
 		}
-		json.NewEncoder(w).Encode(map[string]any{"paging": map[string]int{"offset": 0, "limit": 30, "total": 1}, "conversation_status": map[string]string{"status": state, "path": "/packs/700/seller/987654"}, "messages": []any{syntheticPackMessage(newPackMessageID, "MLB", "700", "12345", "987654")}})
+		messages := []any{syntheticPackMessage(newPackMessageID, "MLB", "700", "12345", "987654")}
+		if nextBuyer.Load() {
+			next := syntheticPackMessage("eeeeeeeeeeeeeeee", "MLB", "700", "12345", "987654")
+			next["message_date"] = map[string]string{"created": "2026-12-12T00:00:00Z"}
+			messages = append(messages, next)
+		}
+		json.NewEncoder(w).Encode(map[string]any{"paging": map[string]int{"offset": 0, "limit": 30, "total": len(messages)}, "conversation_status": map[string]string{"status": state, "path": "/packs/700/seller/987654"}, "messages": messages})
 	})
 	seedMessageOrder(t, c, "MLB", "700")
 	ctx := t.Context()
@@ -132,6 +139,30 @@ func TestAfterSalesPackReplyPostgres(t *testing.T) {
 	if posts.Load() != 1 {
 		t.Fatal("ambiguous reply replayed", posts.Load())
 	}
+	nextBuyer.Store(true)
+	if _, err = c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", ""); err != nil {
+		t.Fatal(err)
+	}
+	page, err = c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", 50, "")
+	if err != nil || len(page.Items) != 2 || page.Items[0].ResourceID != "eeeeeeeeeeeeeeee" ||
+		page.Items[0].ReplyState != "unknown" || page.Items[0].CanReply {
+		t.Fatalf("new buyer turn must retain the conversation block: %+v, %v", page.Items, err)
+	}
+	reply.Resource, reply.Checked = page.Items[0].ResourceID, page.Items[0].CheckedAt
+	if err := send(); !errors.Is(err, ErrReplyUnknown) || posts.Load() != 1 {
+		t.Fatalf("the new buyer turn must not reopen ambiguous sends: %v, POSTs=%d", err, posts.Load())
+	}
+	target := reply.AfterSalesTarget
+	for _, bad := range []string{"0", "eeeeeeeeeeeeeeee"} {
+		target.Resource = bad
+		if err := c.service.RecheckAfterSalesReply(ctx, c.owner, "message", target); !errors.Is(err, ErrInvalidAfterSalesFilter) {
+			t.Fatalf("invalid pack identifier was accepted: %q, %v", bad, err)
+		}
+	}
+	target.Resource = "700"
+	if err := c.service.RecheckAfterSalesReply(ctx, c.owner, "message", target); !errors.Is(err, ErrReplyUnknown) || posts.Load() != 1 {
+		t.Fatalf("numeric pack recheck must be read-only: %v, POSTs=%d", err, posts.Load())
+	}
 }
 
 func TestAfterSalesPackReplyRequiresReadbackPostgres(t *testing.T) {
@@ -160,8 +191,11 @@ func TestAfterSalesPackReplyRequiresReadbackPostgres(t *testing.T) {
 		if historyMode.Load() != 0 {
 			old := syntheticPackMessage("dddddddddddddddd", "MLB", "700", "987654", "12345")
 			old["text"] = "reply"
-			if historyMode.Load() == 1 {
+			if historyMode.Load() == 1 || historyMode.Load() == 3 {
 				old["message_date"] = map[string]string{"created": "2026-12-09T00:00:00Z"}
+			}
+			if historyMode.Load() == 3 {
+				old["status"] = "pending_translation"
 			}
 			messages = append(messages, old)
 		}
@@ -200,13 +234,17 @@ func TestAfterSalesPackReplyRequiresReadbackPostgres(t *testing.T) {
 		AfterSalesTarget: AfterSalesTarget{c.store, "MLB", "987654", newPackMessageID},
 		Kind:             "message", Text: "reply", Confirmed: true, Checked: page.Items[0].CheckedAt,
 	}
-	for _, mode := range []int32{1, 2} {
-		historyMode.Store(mode)
-		if err := c.service.ReplyAfterSales(ctx, c.owner, reply); !errors.Is(err, ErrAfterSalesHistoryChanged) || posts.Load() != 0 {
-			t.Fatal(mode, err)
-		}
+	historyMode.Store(2)
+	if err := c.service.ReplyAfterSales(ctx, c.owner, reply); !errors.Is(err, ErrAfterSalesHistoryChanged) || posts.Load() != 0 {
+		t.Fatalf("timestamp tie: %v, POSTs=%d", err, posts.Load())
 	}
-	historyMode.Store(0)
+	historyMode.Store(3)
+	if err := c.service.ReplyAfterSales(ctx, c.owner, reply); !errors.Is(err, ErrReplyTranslationPending) || posts.Load() != 0 {
+		t.Fatalf("pending translation: %v, POSTs=%d", err, posts.Load())
+	}
+	// An available identical reply strictly before this new buyer turn
+	// must not stop its new POST or count as its readback.
+	historyMode.Store(1)
 	if err := c.service.ReplyAfterSales(ctx, c.owner, reply); !errors.Is(err, ErrReplyUnknown) {
 		t.Fatal(err)
 	}

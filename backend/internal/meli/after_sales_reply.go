@@ -16,7 +16,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-var ErrReplyUnknown = errors.New("after-sales reply outcome unknown or already reserved")
+var (
+	ErrReplyUnknown            = errors.New("after-sales reply outcome unknown or already reserved")
+	ErrReplyTranslationPending = errors.New("after-sales reply history has pending translation")
+)
 
 func replyHash(text string) []byte {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))))
@@ -107,10 +110,12 @@ func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSale
 			return ErrAfterSalesHistoryChanged
 		}
 		for _, n := range notices {
-			if n.status == "pending_translation" || n.direction == "outgoing" && bytes.Equal(replyHash(n.body), replyHash(r.Text)) {
-				return ErrAfterSalesHistoryChanged
+			if n.status == "pending_translation" {
+				return ErrReplyTranslationPending
 			}
 		}
+		// Older identical replies are valid history. Receipt matching counts
+		// only outgoing messages after the unique latest incoming anchor.
 		r.sourceHash = packFingerprint(notices)
 		return s.dispatchReply(ctx, owner, r, auth, related, r.Resource, "/marketplace/messages/packs/"+related, map[string]string{"text": r.Text},
 			func(verifyCtx context.Context, _ *http.Response) string {
@@ -233,7 +238,17 @@ func (s *Service) RecoverReply(ctx context.Context) error {
 
 // RecheckAfterSalesReply reads the platform using current credentials only.
 func (s *Service) RecheckAfterSalesReply(ctx context.Context, owner, kind string, target AfterSalesTarget) error {
-	if (kind != "question" && kind != "message") || !target.valid(owner, "marketplace_questions") {
+	switch kind {
+	case "question":
+		if !target.valid(owner, "marketplace_questions") {
+			return ErrInvalidAfterSalesFilter
+		}
+	case "message":
+		scope := packScope{target.Site, target.Seller, target.Resource}
+		if !validUUID(owner) || !validUUID(target.Store) || !scope.valid() {
+			return ErrInvalidAfterSalesFilter
+		}
+	default:
 		return ErrInvalidAfterSalesFilter
 	}
 	if s.db == nil {
