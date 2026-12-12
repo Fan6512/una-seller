@@ -837,6 +837,50 @@ func TestWB06D35CCoordinatorGETBudgetYieldsBeforeReservationAtDeadline(t *testin
 	}
 }
 
+func TestWB06D35CCoordinatorGETBudgetRechecksAfterReservation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cancel bool
+		want error
+	}{
+		{name: "step deadline", want: ErrCopyBatchCoordinatorStepYield},
+		{name: "caller cancellation", cancel: true, want: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			reserveCalls, networkCalls := 0, 0
+			var budget *copyBatchCoordinatorGETBudget
+			budget = &copyBatchCoordinatorGETBudget{
+				task: copyBatchCoordinatorTask{ID: "11111111-1111-4111-8111-111111111111"},
+				started: time.Now(),
+				reserve: func(context.Context, copyBatchCoordinatorTask) error {
+					reserveCalls++
+					if tc.cancel {
+						cancel()
+					} else {
+						// Model the reservation finishing after the fixed step deadline
+						// without waiting 90 seconds in the test.
+						budget.started = time.Now().Add(-copyBatchCoordinatorStepTimeout - time.Second)
+					}
+					return nil
+				},
+			}
+			get := budget.wrap(ctx, func(string, any) error {
+				networkCalls++
+				return nil
+			})
+			if err := get("/probe", &map[string]any{}); !errors.Is(err, tc.want) {
+				t.Fatalf("post-reservation result=%v want=%v", err, tc.want)
+			}
+			if reserveCalls != 1 || budget.attempts != 1 || networkCalls != 0 {
+				t.Fatalf("reservation/network accounting: reserve=%d attempts=%d network=%d",
+					reserveCalls, budget.attempts, networkCalls)
+			}
+		})
+	}
+}
+
 func TestWB06D35CCoordinatorGETBudgetPropagatesReservationFailure(t *testing.T) {
 	want := errors.New("synthetic reservation unavailable")
 	reserveCalls, networkCalls := 0, 0
