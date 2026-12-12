@@ -252,6 +252,13 @@ func TestWB06D35CFamilyProofBindsPlannerAndOptionalIdentityFields(t *testing.T) 
 		}
 	}
 	a, b := candidate(proofA), candidate(proofB)
+	for _, parent := range []string{"CBT20", "CBT999"} {
+		wrong := a
+		wrong.Parent = parent
+		if validCopyBatchIdentity(owner, "100", wrong) {
+			t.Fatalf("selected U1 accepted unrelated parent %s", parent)
+		}
+	}
 	if !validCopyBatchIdentity(owner, "100", a) || !validCopyBatchIdentity(owner, "100", b) {
 		t.Fatal("complete Family proof candidate failed planner validation")
 	}
