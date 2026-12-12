@@ -292,7 +292,7 @@ func sealCopyBatchFamilyProof(proof *copyBatchFamilyProofV1) error {
 	// V1 adds exactly one fixed-size hex digest field to the canonical payload.
 	const digestBytes = len(`,"digest":""`) + 2*sha256.Size
 	if len(raw)+digestBytes > copyBatchMaxEvidenceBytes {
-		return ErrCopyBatchCapacityExceeded
+		return errCopyBatchProofCapacity
 	}
 	digest := sha256.Sum256(raw)
 	proof.Digest = hex.EncodeToString(digest[:])
@@ -365,6 +365,8 @@ func canonicalCopyBatchFamilyProofBytes(proof copyBatchFamilyProofV1) ([]byte, e
 	if err := validateCopyBatchFamilyProof(proof); err != nil {
 		return nil, err
 	}
+	// Match the UTC payload used for both the digest and byte accounting.
+	proof.ObservedAt = proof.ObservedAt.UTC()
 	return json.Marshal(proof)
 }
 

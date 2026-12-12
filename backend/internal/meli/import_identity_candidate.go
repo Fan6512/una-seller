@@ -292,11 +292,15 @@ func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, s
 	}
 	selection = normalized[0]
 	result := copyBatchResolution{Selection: selection, State: copyBatchUnpartitioned}
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	ctx, cancel := context.WithTimeoutCause(ctx, copyBatchCoordinatorStepTimeout, ErrCopyBatchCoordinatorStepYield)
 	defer cancel()
 	scope := ListingScope{Site: selection.Site, Logistic: selection.Logistic}
 	row, child, err := s.listingScope(ctx, owner, selection.StoreID, scope)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) && errors.Is(context.Cause(ctx), ErrCopyBatchCoordinatorStepYield) {
+			result.Cause = ErrCopyBatchCoordinatorStepYield
+			return result, nil
+		}
 		if errors.Is(err, ErrStoreNotFound) || (errors.Is(err, ErrSiteNotAuthorized) && row.marketsStatus == "verified") {
 			result.State = copyBatchRejected
 		}
@@ -332,11 +336,16 @@ func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, s
 	} else {
 		candidate, readErr = readImportIdentityCandidate(owner, row.sellerID, auth.Markets, scope, child, selection.ItemID, get)
 	}
-	if errors.Is(readErr, ErrCopyBatchCoordinatorStepYield) || errors.Is(readErr, context.DeadlineExceeded) {
+	if errors.Is(readErr, ErrCopyBatchCoordinatorStepYield) ||
+		(errors.Is(readErr, context.DeadlineExceeded) && errors.Is(context.Cause(ctx), ErrCopyBatchCoordinatorStepYield)) {
 		result.Cause = ErrCopyBatchCoordinatorStepYield
 		return result, nil
 	}
 	current, seller, err := s.listingScope(ctx, owner, selection.StoreID, scope)
+	if errors.Is(err, context.DeadlineExceeded) && errors.Is(context.Cause(ctx), ErrCopyBatchCoordinatorStepYield) {
+		result.Cause = ErrCopyBatchCoordinatorStepYield
+		return result, nil
+	}
 	if err != nil || seller != child || current.sellerID != row.sellerID || current.marketsStatus != row.marketsStatus ||
 		!bytes.Equal(current.marketsJSON, row.marketsJSON) || !bytes.Equal(current.accessCipher, row.accessCipher) ||
 		current.expires == nil || !current.expires.After(time.Now()) || !current.expires.Equal(*row.expires) {

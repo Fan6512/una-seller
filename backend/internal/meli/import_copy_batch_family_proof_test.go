@@ -1,6 +1,7 @@
 package meli
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -199,8 +200,13 @@ func TestWB06D35CFamilyProofCanonicalCapacity(t *testing.T) {
 	if err != nil || len(raw) != 16<<20 {
 		t.Fatalf("exact limit: bytes=%d err=%v", len(raw), err)
 	}
+	proof.ObservedAt = proof.ObservedAt.In(time.FixedZone("UTC+8", 8*60*60))
+	offset, err := canonicalCopyBatchFamilyProofBytes(proof)
+	if err != nil || !bytes.Equal(offset, raw) {
+		t.Fatalf("offset changed canonical bytes: %d err=%v", len(offset), err)
+	}
 	alias.LogisticType += "x"
-	if err := sealCopyBatchFamilyProof(&proof); !errors.Is(err, ErrCopyBatchCapacityExceeded) || proof.Digest != "" {
+	if err := sealCopyBatchFamilyProof(&proof); !errors.Is(err, ErrCopyBatchCapacityExceeded) || !errors.Is(err, errCopyBatchProofCapacity) || proof.Digest != "" {
 		t.Fatalf("oversized proof sealed: %v", err)
 	}
 }
@@ -279,6 +285,13 @@ func TestWB06D35CFamilyProofBindsPlannerAndOptionalIdentityFields(t *testing.T) 
 		}
 	}
 	a, b := candidate(proofA), candidate(proofB)
+	for _, parent := range []string{"CBT20", "CBT999"} {
+		wrong := a
+		wrong.Parent = parent
+		if validCopyBatchIdentity(owner, "100", wrong) {
+			t.Fatalf("selected U1 accepted unrelated parent %s", parent)
+		}
+	}
 	if !validCopyBatchIdentity(owner, "100", a) || !validCopyBatchIdentity(owner, "100", b) {
 		t.Fatal("complete Family proof candidate failed planner validation")
 	}
