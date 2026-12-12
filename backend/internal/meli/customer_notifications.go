@@ -108,14 +108,14 @@ func decodeCustomerNotice(raw json.RawMessage, job notifications.Job, auth Autho
 		if json.Unmarshal(raw, &p) != nil || len(p.Messages) != 1 {
 			return n, ErrOrderInvalidResponse
 		}
-		return decodeCustomerMessage(p.Messages[0], n.id, job, auth, checked)
+		return decodeCustomerMessage(p.Messages[0], n.id, job, auth, checked, packScope{})
 	default:
 		return n, notifications.ErrScope
 	}
 	return validateCustomerNotice(n)
 }
 
-func decodeCustomerMessage(raw json.RawMessage, id string, job notifications.Job, auth AuthorizedStore, checked time.Time) (customerNotice, error) {
+func decodeCustomerMessage(raw json.RawMessage, id string, job notifications.Job, auth AuthorizedStore, checked time.Time, scope packScope) (customerNotice, error) {
 	n := customerNotice{id: id, checked: checked}
 	var msg struct {
 		ID         string `json:"id"`
@@ -126,7 +126,7 @@ func decodeCustomerMessage(raw json.RawMessage, id string, job notifications.Job
 		From       struct {
 			UserID notificationID `json:"user_id"`
 		} `json:"from"`
-		To struct {
+		To *struct {
 			UserID notificationID `json:"user_id"`
 		} `json:"to"`
 		Date struct {
@@ -141,9 +141,11 @@ func decodeCustomerMessage(raw json.RawMessage, id string, job notifications.Job
 		return n, ErrOrderInvalidResponse
 	}
 	var seller, pack string
+	var singularSeller bool
 	for _, resource := range msg.Resources {
 		switch resource.Name {
-		case "sellers":
+		case "seller", "sellers":
+			singularSeller = resource.Name == "seller"
 			if seller != "" || !orderNumber(resource.ID.String()) || resource.ID.String() == "0" {
 				return n, ErrOrderInvalidResponse
 			}
@@ -163,8 +165,18 @@ func decodeCustomerMessage(raw json.RawMessage, id string, job notifications.Job
 	if err != nil {
 		return n, err
 	}
-	from, to := msg.From.UserID.String(), msg.To.UserID.String()
-	if !orderNumber(from) || !orderNumber(to) || from == "0" || to == "0" {
+	from := msg.From.UserID.String()
+	var to string
+	if msg.To != nil {
+		to = msg.To.UserID.String()
+		if !orderNumber(to) || to == "0" {
+			return n, ErrOrderInvalidResponse
+		}
+	} else if !singularSeller || seller != n.seller || scope != (packScope{msg.SiteID, n.seller, pack}) {
+		// Pack responses may omit the recipient. Require exact child scope.
+		return n, notifications.ErrScope
+	}
+	if !orderNumber(from) || from == "0" {
 		return n, ErrOrderInvalidResponse
 	}
 	isSeller := func(id string) bool { return id == n.seller || id == auth.SellerID }
@@ -175,7 +187,7 @@ func decodeCustomerMessage(raw json.RawMessage, id string, job notifications.Job
 		}
 	}
 	switch {
-	case isSeller(to) && !isSeller(from):
+	case (to == "" || isSeller(to)) && !isSeller(from):
 		n.direction = "incoming"
 	case isSeller(from) && !isSeller(to):
 		n.direction = "outgoing"

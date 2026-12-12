@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Fan6512/una-seller/backend/internal/notifications"
 )
@@ -383,5 +384,20 @@ func TestAfterSalesFindsNoticeInsideExistingPageBudgetPostgres(t *testing.T) {
 				t.Fatalf("event was not stored once: %d", n)
 			}
 		})
+	}
+}
+
+func TestPackMessageWithoutRecipient(t *testing.T) {
+	auth := AuthorizedStore{SellerID: "1234", Verified: true, Markets: []Marketplace{{UserID: "987654", SiteID: "MLB"}, {UserID: "987655", SiteID: "MLM"}}}
+	job := notifications.Job{Topic: messageTopic, NotificationUserID: "987654"}
+	for from, want := range map[string]string{"987654": "outgoing", "12345": "incoming", "987655": "", "0": ""} {
+		msg := syntheticPackMessage(newPackMessageID, "MLB", "700", from, "")
+		delete(msg, "to")
+		msg["message_resources"].([]map[string]string)[1]["name"] = "seller"
+		raw, _ := json.Marshal(msg)
+		got, err := decodeCustomerMessage(raw, newPackMessageID, job, auth, time.Now(), packScope{"MLB", "987654", "700"})
+		if got.direction != want || (err == nil) != (want != "") {
+			t.Errorf("from %s: %s %v", from, got.direction, err)
+		}
 	}
 }
