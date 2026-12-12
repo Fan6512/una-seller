@@ -653,6 +653,9 @@ func (s *Service) cancelCopyBatchRecord(ctx context.Context, owner, id string) e
 		return err
 	}
 	selectionRows.Close()
+	if err := releaseCoordinatorBytes(cancelCtx, tx, owner, id); err != nil {
+		return err
+	}
 
 	var completedRows, outsideCompletedRows int
 	if err := tx.QueryRow(cancelCtx, `SELECT
