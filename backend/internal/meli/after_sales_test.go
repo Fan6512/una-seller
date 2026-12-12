@@ -159,7 +159,7 @@ func TestClaimMessagesPostgres(t *testing.T) {
 				t.Error("wrong recipient or payload")
 			}
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte("status 201 created"))
+			_, _ = w.Write([]byte(`"status 201 created"`))
 			return
 		}
 		if r.Method != "GET" {
@@ -245,12 +245,14 @@ func TestVerifiedClaimReplyReceiptRequiresDocumented201(t *testing.T) {
 		body   string
 		want   bool
 	}{
+		{http.StatusCreated, `"status 201 created"`, true},
+		{http.StatusOK, `"status 201 created"`, true},
 		{http.StatusCreated, "status 201 created", true},
 		{http.StatusOK, "status 201 created", true},
 		{http.StatusCreated, "", false},
 		{http.StatusCreated, "<html>OK</html>", false},
 		{http.StatusOK, "<html>OK</html>", false},
-		{http.StatusAccepted, "status 201 created", false},
+		{http.StatusAccepted, `"status 201 created"`, false},
 	} {
 		if got := verifiedClaimReceipt(tc.status, strings.NewReader(tc.body)); got != tc.want {
 			t.Fatalf("status=%d body=%q got=%t want=%t", tc.status, tc.body, got, tc.want)

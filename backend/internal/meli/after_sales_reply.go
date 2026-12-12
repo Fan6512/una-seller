@@ -339,7 +339,14 @@ func verifiedClaimReceipt(status int, body io.Reader) bool {
 	}
 	const cap = 4096
 	b, err := io.ReadAll(io.LimitReader(body, cap+1))
-	return err == nil && len(b) <= cap && strings.EqualFold(strings.TrimSpace(string(b)), "status 201 created")
+	if err != nil || len(b) == 0 || len(b) > cap {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(string(b)), "status 201 created") {
+		return true
+	}
+	var receipt string
+	return json.Unmarshal(b, &receipt) == nil && strings.EqualFold(receipt, "status 201 created")
 }
 
 func questionRetryAt(now time.Time, value string) time.Time {
