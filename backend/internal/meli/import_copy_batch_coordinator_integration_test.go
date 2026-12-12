@@ -1017,7 +1017,6 @@ func TestWB06D35CReadErrorRechecksAuthorizationExceptUnknownReservation(t *testi
 			if err := db.QueryRow(ctx, "SELECT seller_id FROM app.meli_store_connections WHERE id=$1::uuid", store).Scan(&merchant); err != nil {
 				t.Fatal(err)
 			}
-			const child = "987654"
 			markets := `[{"user_id":987654,"site_id":"MLM","logistic_type":"remote"}]`
 			accessCipher, err := s.cipher.Seal("synthetic_copy_access", tokenAAD(owner, merchant, "access"))
 			if err != nil {
@@ -1051,4 +1050,3 @@ func TestWB06D35CReadErrorRechecksAuthorizationExceptUnknownReservation(t *testi
 		})
 	}
 }
-
