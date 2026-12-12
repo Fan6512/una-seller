@@ -19,7 +19,7 @@
 | 桌面客户端 | DS-06 收尾 [#212](https://github.com/Fan6512/una-seller/pull/212)、[#214](https://github.com/Fan6512/una-seller/pull/214)、订单详情 [#181](https://github.com/Fan6512/una-seller/pull/181)、工作台与全局 UI [#218](https://github.com/Fan6512/una-seller/pull/218) 已合并；[#220](https://github.com/Fan6512/una-seller/pull/220) 店铺别名与 0042 已合并（`2b1495d9`）。固定 Beta.1 制品不覆盖；[#216](https://github.com/Fan6512/una-seller/pull/216) Beta.2 `897aba02` 为旧 Windows QA 包，不含 #217/#218/#220 与 DESK-08 修复。[#223](https://github.com/Fan6512/una-seller/pull/223) DESK-08 第二轮修复与 Windows 实机验收已通过（用户于 2026-12-11 确认；逐项日志未附）。运行时代码 HEAD `2f6bbf22` 的完整 CI/Race PASS（48740435566）；Windows NSIS QA artifact 16499654985 已核验，用户于 2026-12-11 确认 Windows 实机验收通过（逐项日志未附）。PR 分支已同步 main 的 #226 文档提交；后续仅文档更新，当前精确 HEAD 的 CI/Windows 检查以 PR Checks 为准，合并前必须全绿。代码及增量复审无源码阻断；不发布/不 OTA |
 | 商品复制 | P0；单件 A–D 已合并；D3.5B [#227](https://github.com/Fan6512/una-seller/pull/227) Draft，内部批次 API/幂等/状态/原子取消完成；精确代码 HEAD `ff29a43c` 的 CI [48745248881](https://github.com/Fan6512/una-seller/actions/runs/48745248881) SUCCESS，PG17 联合专项 46/46、0 SKIP（D3.5B 14/14），100 条取消实测 39.99 ms；Windows scope [48745248826](https://github.com/Fan6512/una-seller/actions/runs/48745248826) SUCCESS，原生 Tauri 按 scope 跳过。公共批次 API 编译期关闭（503）；0043 无生产 applied 证据，不推断当前运行库已迁移。 |
 | 对象存储 | 通用 S3 适配器和隔离 MinIO 证据已具备；正式厂商/区域选择、追加区域测试及生产接入按负责人决定暂缓 |
-| 开放 PR | [#216](https://github.com/Fan6512/una-seller/pull/216) 旧 Windows QA 候选、[#221](https://github.com/Fan6512/una-seller/pull/221) 售后工作台（Draft）、[#227](https://github.com/Fan6512/una-seller/pull/227) D3.5B 批次 API（Draft）、[#229](https://github.com/Fan6512/una-seller/pull/229) DESK-08 台账补记。#179 AI-03、#171 验收文档、#156 发布自动化暂不占当前线；#194 已替代、禁止合并。 |
+| 开放 PR | [#216](https://github.com/Fan6512/una-seller/pull/216) 旧 Windows QA 候选、[#227](https://github.com/Fan6512/una-seller/pull/227) D3.5B 批次 API（Draft）、[#229](https://github.com/Fan6512/una-seller/pull/229) DESK-08 台账补记。#179 AI-03、#171 验收文档、#156 发布自动化暂不占当前线；#194 已替代、禁止合并。 |
 
 ## 2. 当前执行路线
 
@@ -54,7 +54,7 @@
 - **DS-07 运营中心：** 先确认 FIN-02A/02B/OPS-05 的真实 API 口径与覆盖率，再做 KPI、趋势、站点分布、商品排行和待办；未知利润不显示为零。
 - **PUB-06B / PUB-06 / PUB-04 / PUB-08：** 先完成 CBT 单店单站点真实刊登闭环，再按已有依赖推进增量刷新、刊登生命周期、二次编辑与商品×店铺×站点记录；先确认官方订阅、字段完整性、站点防重和安全重试。
 - **DS-08 / IMG-005 / IMG-02：** 后置图片编辑器与本地背景处理；先落实原图保护、资产版本、局部填色坐标、撤销重做和引用隔离。
-- **CS-01/02/03：** 第一阶段 [#221](https://github.com/Fan6512/una-seller/pull/221) 只读接入既有本地投影。真实样本、订阅状态及索赔沟通记录的无副作用读取须单独核实；不以合成记录代替生产验收。
+- **CS-01/02/03：** 第一阶段 [#221](https://github.com/Fan6512/una-seller/pull/221) 已合并（`e0a8cc04`），未部署；只读接入既有本地投影。售后同步默认关闭。真实样本、订阅状态及索赔沟通记录的无副作用读取须单独核实；不以合成记录代替生产验收。
 
 ## 3. 状态定义与维护规则
 
@@ -196,9 +196,9 @@
 | WH-04 | 售前问答与售后消息只读后端 | 已部署待业务验收 | questions/messages 当前未启用；寻找无已读副作用读取路径，暂无真实样本 | [#101](https://github.com/Fan6512/una-seller/pull/101) |
 | WH-05 | 投诉纠纷与商品状态通知只读后端 | 已合并待验收 | claims 主题已纳入现行配置；仍需真实索赔样本和字段/期限核对，不执行官方纠纷动作 | [#139](https://github.com/Fan6512/una-seller/pull/139) · [#151](https://github.com/Fan6512/una-seller/pull/151) |
 | WH-06 | Webhook ACK、去重、漏单与故障恢复 | 已部署待业务验收 | 保留 other 主题不可见、索赔自然样本不足及 missed-feed replay 关闭边界 | [#117](https://github.com/Fan6512/una-seller/pull/117) · [#153](https://github.com/Fan6512/una-seller/pull/153) · [#157](https://github.com/Fan6512/una-seller/pull/157) |
-| CS-01 | 售前问答客户端 | 开发中 | #221 只读显示已保存的问题及已有回复；WH-04 自然样本与合法读取前置仍待验，不发送回复 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
-| CS-02 | 售后消息客户端 | 开发中 | #221 Draft：默认只读本地收发；增加通知队列自动同步及打开已同步订单时补齐的候选路径（默认关），隔离用例已跑；真实未读不变、订阅与上线待独立验收，不发送消息 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
-| CS-03 | 投诉纠纷管理客户端 | 开发中 | #221 只读显示已保存的索赔状态、责任证据、动作及期限；未接入索赔沟通记录或处理，真实样本待验 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
+| CS-01 | 售前问答客户端 | 已合并待验收 | #221 只读显示已保存的问题及已有回复；WH-04 自然样本与合法读取前置仍待验，不发送回复 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
+| CS-02 | 售后消息客户端 | 已合并待验收 | #221 未部署：默认只读本地收发；增加通知队列自动同步及打开已同步订单时补齐的候选路径（默认关），隔离用例已跑；真实未读不变、订阅与上线待独立验收，不发送消息 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
+| CS-03 | 投诉纠纷管理客户端 | 已合并待验收 | #221 只读显示已保存的索赔状态、责任证据、动作及期限；未接入索赔沟通记录或处理，真实样本待验 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
 | CS-04 | AI 客服辅助、翻译与回复候选 | 候选 | 仅人工采纳；自动回复不纳入当前范围 | — |
 | MOD-01 | 模块 ID、数据归属、内部接口和内置模块边界 | 开发中 | #224 只做规范、未合并；核心 ERP 集成，商品复制/售后/采购物流为扩展。代码迁移、运行时和生产验收均未开始，不追溯重构在途工作 | [#224](https://github.com/Fan6512/una-seller/pull/224) |
 | MOD-02 | 内置应用目录/模块启用管理 | 候选 | MOD-01 稳定后再设计；不预设收费、订阅、支付或第三方动态插件 | — |

@@ -67,9 +67,10 @@ type RateLimited struct {
 func (*RateLimited) Error() string { return "notification upstream rate limited" }
 
 const (
-	DeferBusy          = "local_busy"
-	DeferAuthorization = "scope_unavailable"
-	DeferAssociation   = "association_pending"
+	DeferBusy                = "local_busy"
+	DeferAuthorization       = "scope_unavailable"
+	DeferAssociation         = "association_pending"
+	DeferMessageSyncDisabled = "message_sync_disabled"
 )
 
 // Deferred is a bounded wait, not a failed upstream attempt. The lease is
@@ -329,7 +330,7 @@ func (w *Worker) retry(ctx context.Context, j Job, cause error) error {
 	switch {
 	case errors.As(cause, &deferred):
 		switch deferred.Reason {
-		case DeferBusy, DeferAuthorization, DeferAssociation:
+		case DeferBusy, DeferAuthorization, DeferAssociation, DeferMessageSyncDisabled:
 			reason = deferred.Reason
 			delay = min(max(deferred.Delay, time.Second), time.Hour)
 			refund = true

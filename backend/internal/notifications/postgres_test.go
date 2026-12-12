@@ -975,6 +975,32 @@ FROM app.meli_notification_jobs WHERE id=$1`, j.ID).Scan(&wait); err != nil {
 	}
 }
 
+func TestMessageSyncDisabledDefersWithoutBurningAttemptsPostgres(t *testing.T) {
+	ctx, p := testDatabase(t)
+	seedStores(t, ctx, p)
+	defer cleanStores(t, ctx, p)
+	const topic = "marketplace_messages"
+	const id = "a35cf79864a845ca9a3bf6aee59bb4d7"
+	h := testReceiver(t, p)
+	assertACK(t, h, 200, topic, id, testChildA, "sync-disabled")
+	worker := NewWorker(p, testApp, map[string]Prepare{topic: func(context.Context, Job) (VerifiedResource, error) {
+		return VerifiedResource{}, &Deferred{Reason: DeferMessageSyncDisabled, Delay: time.Minute}
+	}})
+	if err := worker.runOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs
+WHERE store_id=$1 AND resource_id=$2 AND attempts=0 AND lease_token IS NULL
+AND dead_at IS NULL AND last_failure='message_sync_disabled' AND available_at>now()`, testStoreA, id)
+	mustExec(t, ctx, p, `UPDATE app.meli_notification_jobs SET pending_since=now()-interval '25 hours',
+available_at=now() WHERE store_id=$1 AND resource_id=$2`, testStoreA, id)
+	if err := worker.runOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs
+WHERE store_id=$1 AND resource_id=$2 AND attempts=0 AND dead_at IS NOT NULL AND last_failure='message_sync_disabled'`, testStoreA, id)
+}
+
 func TestNotificationPermanentScopeDeadLettersImmediately(t *testing.T) {
 	ctx, p := testDatabase(t)
 	seedStores(t, ctx, p)
