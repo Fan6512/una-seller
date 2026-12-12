@@ -844,3 +844,113 @@ func TestWB06D35CCoordinatorGETBudgetPropagatesReservationFailure(t *testing.T) 
 		t.Fatalf("network called without reservation: reserve=%d network=%d", reserveCalls, networkCalls)
 	}
 }
+
+func TestWB06D35CCoordinatorTerminalSettlementIgnoresCorruptAnchorEvidence(t *testing.T) {
+	for _, corruption := range []string{"digest", "version"} {
+		for _, terminal := range []string{"cancel", "exhaust"} {
+			t.Run(corruption+"/"+terminal, func(t *testing.T) {
+				useWB06D35AIsolatedTestDatabase(t)
+				f, ctx := newWB06D34BFixture(t)
+				const anchor = `{"key":"500","model":"up"}`
+				anchorDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(anchor)))
+				if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batch_selections
+ SET state='resolved',merchant_id=$3,identity_model='up',identity_key='500',
+ evidence_version=1,identity_evidence=$4::jsonb,evidence_digest=$5,
+ family_proof_digest=repeat('a',64),access_hash=repeat('b',64),markets_hash=repeat('c',64),
+ observed_at=clock_timestamp()
+ WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND ordinal=1`,
+					f.owner, f.batch, f.merchant, anchor, anchorDigest); err != nil {
+					t.Fatal(err)
+				}
+				anchorBytes := len(anchor)
+				if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batches SET identity_evidence_bytes=$2 WHERE id=$1::uuid`, f.batch, anchorBytes); err != nil {
+					t.Fatal(err)
+				}
+
+				var selection copyBatchSelection
+				if err := f.db.QueryRow(ctx, `SELECT store_id::text,site_id,logistic_type,item_id
+ FROM app.meli_copy_batch_selections WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND ordinal=2`,
+					f.owner, f.batch).Scan(&selection.StoreID, &selection.Site, &selection.Logistic, &selection.ItemID); err != nil {
+					t.Fatal(err)
+				}
+				s := &Service{db: f.db}
+				task, err := s.claimCopyBatchCoordinatorTask(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				progress := copyBatchFamilyProgress{
+					Selection: selection, SelectedUP: "U1", Parent: "CBT10",
+					AccessHash: [32]byte{1}, MarketsHash: [32]byte{2},
+				}
+				_, err = progress.readCopyBatchFamilyMappingProof(f.owner, f.merchant, "500", []string{"U1", "U2"},
+					func(string, any) error { return ErrCopyBatchCoordinatorStepYield },
+					map[string][]importUPMapping{"U1": {copyBatchProofTestMapping("U1", "CBT10", "MLB900001")}}, time.Now())
+				if !errors.Is(err, ErrCopyBatchCoordinatorStepYield) || progress.Prefix == nil {
+					t.Fatalf("checkpoint prefix setup: %v", err)
+				}
+				if err := s.yieldCopyBatchFamily(ctx, task, 2, progress, 0); err != nil {
+					t.Fatalf("persist checkpoint: %v", err)
+				}
+
+				switch corruption {
+				case "digest":
+					if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batch_selections
+ SET evidence_digest=repeat('f',64) WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND ordinal=1`, f.owner, f.batch); err != nil {
+						t.Fatal(err)
+					}
+				case "version":
+					if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batch_selections
+ SET evidence_version=2 WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND ordinal=1`, f.owner, f.batch); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				tx, err := f.db.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, strictErr := copyBatchAnchorBytes(ctx, tx, f.owner, f.batch)
+				_ = tx.Rollback(ctx)
+				if strictErr == nil {
+					t.Fatal("corrupt retained anchor unexpectedly passed strict resume validation")
+				}
+
+				if terminal == "cancel" {
+					if err := s.cancelCopyBatchRecord(ctx, f.owner, f.batch); err != nil {
+						t.Fatalf("corrupt anchor blocked cancellation: %v", err)
+					}
+				} else {
+					if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET state='running',
+ lease_token=gen_random_uuid(),lease_until=clock_timestamp()-interval '1 second',
+ failures=$2,attempts=4,settlement_reason=NULL,next_due_at=clock_timestamp()-interval '1 minute'
+ WHERE id=$1::uuid`, f.coordinator, maxCopyFailures-1); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := s.claimCopyBatchCoordinatorTask(ctx); !errors.Is(err, pgx.ErrNoRows) {
+						t.Fatalf("exhausted coordinator did not settle: %v", err)
+					}
+				}
+
+				var batchState, taskState string
+				var retainedBytes int
+				var checkpointCleared bool
+				if err := f.db.QueryRow(ctx, `SELECT b.state,b.identity_evidence_bytes,t.state,t.checkpoint IS NULL
+ FROM app.meli_copy_batches b JOIN app.meli_copy_tasks t
+ ON t.owner_user_id=b.owner_user_id AND t.batch_id=b.id
+ WHERE b.owner_user_id=$1::uuid AND b.id=$2::uuid AND t.id=$3::uuid`,
+					f.owner, f.batch, f.coordinator).Scan(&batchState, &retainedBytes, &taskState, &checkpointCleared); err != nil {
+					t.Fatal(err)
+				}
+				wantBatch, wantTask := "cancelled", "cancelled"
+				if terminal == "exhaust" {
+					wantBatch, wantTask = "needs_review", "needs_review"
+				}
+				if batchState != wantBatch || taskState != wantTask || !checkpointCleared || retainedBytes != anchorBytes {
+					t.Fatalf("terminal state batch=%s task=%s checkpointCleared=%v retainedBytes=%d want=%s/%s/%d",
+						batchState, taskState, checkpointCleared, retainedBytes, wantBatch, wantTask, anchorBytes)
+				}
+			})
+		}
+	}
+}
+
