@@ -105,15 +105,18 @@ function ReplyEditor({ item, recipient }: { item: AfterSalesItem; recipient: str
   if (step === "done") return result === "发送结果待确认，请先到平台查看，勿重复发送" && item.kind === "question"
     ? <ReplyReceiptCheck item={item} /> : <p role="status" className="after-sales-data-note">{result}</p>;
   if (step === "closed") return <div><Button variant="outline" onClick={() => setStep("edit")}>回复</Button></div>;
-  return <section className="after-sales-record-answer" aria-label="回复编辑">
+  return <section className="after-sales-record-answer" aria-label="回复编辑" data-motion-entry="content">
     {step === "edit" && result && <p role="status">{result}</p>}
     <span>{recipient} · {item.site_id} · 子账号 {item.seller_id} · 记录 {item.resource_id}</span>
     {step === "edit" ? <>
-      <textarea aria-label="回复正文" rows={4} value={text} onChange={e => setText(e.currentTarget.value)} />
+      <textarea autoFocus aria-label="回复正文" rows={4} value={text} onChange={e => setText(e.currentTarget.value)} />
       <span>{length} / 2000 字符 · 离开记录将清空草稿</span>
       <div className="after-sales-record-scope">
         <Button disabled={!text.trim() || length > 2000} onClick={() => setStep("review")}>核对回复</Button>
-        <Button variant="ghost" onClick={() => { setText(""); setResult(""); setStep("closed"); }}>放弃草稿</Button>
+        <Button variant="ghost" onClick={() => {
+          if (text.trim() && !window.confirm("放弃这条回复草稿？已输入的内容将无法恢复。")) return;
+          setText(""); setResult(""); setStep("closed");
+        }}>{text.trim() ? "放弃草稿" : "取消"}</Button>
       </div>
     </> : <>
       <p className="after-sales-record-body">{text}</p>
@@ -391,7 +394,7 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
       {(["question", "message", "claim"] as const).map((value) =>
         <button type="button" aria-pressed={kind === value} key={value}
           className={kind === value ? "active" : ""}
-          onClick={() => { setConversation(null); setKind(value); }}>{kindLabels[value]}</button>)}
+          onClick={() => { if (kind !== value) { setConversation(null); setKind(value); } }}>{kindLabels[value]}</button>)}
     </div>
     <p className="after-sales-data-note">
       {kind === "question"
