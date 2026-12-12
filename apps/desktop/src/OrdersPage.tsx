@@ -3,7 +3,7 @@ import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSiteP
 import Icon from "./Icon";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { cachedStores, listStores, watchStoreList, StoreRequestError, type StoreConnection } from "./stores";
+import { cachedStores, listStores, watchStoreList, StoreRequestError, type AfterSalesConversation, type StoreConnection } from "./stores";
 import {
   getOrder, getOrderSyncState, listShipmentRefreshCandidates, listOrders, searchOrders, orderRecordScope, orderRecordKey, orderDate, orderUSD, officialTrackingURL,
   OrderRequestError, refreshOrderImage, refreshOneOrder, refreshOrderLogistics, resetOrderCursor, skipOrder, syncOrders,
@@ -138,11 +138,12 @@ function ProductThumbnail({ src, title, size = "list" }: {
   </span>;
 }
 
-export default function OrdersPage({ beginSync, installingUpdate, visible = true, onOpenStoreSettings }: {
+export default function OrdersPage({ beginSync, installingUpdate, visible = true, onOpenStoreSettings, onOpenAfterSales }: {
   beginSync: BeginSync;
   installingUpdate: boolean;
   visible?: boolean;
   onOpenStoreSettings: () => void;
+  onOpenAfterSales?: (value: AfterSalesConversation) => void;
 }) {
   const { hidden } = useStoreSitePreferences();
   const [stores, setStores] = useState<StoreConnection[]>(() => cachedStores() ?? []);
@@ -228,13 +229,13 @@ export default function OrdersPage({ beginSync, installingUpdate, visible = true
     marketplaces={marketplaces}
     selectScope={setScopeChoice}
     beginSync={beginSync} installingUpdate={installingUpdate} visible={visible}
-    reloadStores={reloadStores} onOpenStoreSettings={onOpenStoreSettings} />
+    reloadStores={reloadStores} onOpenStoreSettings={onOpenStoreSettings} onOpenAfterSales={onOpenAfterSales} />
   </>;
 }
 
 function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter, setStatusFilter,
   searchText, setSearchText, activeQuery, setActiveQuery, storeFilter, siteFilter, logisticFilter, marketplaces,
-  selectScope, beginSync, installingUpdate, visible, reloadStores, onOpenStoreSettings }: {
+  selectScope, beginSync, installingUpdate, visible, reloadStores, onOpenStoreSettings, onOpenAfterSales }: {
   scope: OrderScope | null;
   scopeKey: string;
   store: StoreConnection | undefined;
@@ -256,6 +257,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   visible: boolean;
   reloadStores: () => Promise<void>;
   onOpenStoreSettings: () => void;
+  onOpenAfterSales?: (value: AfterSalesConversation) => void;
 }) {
   const feedback = useOperationFeedback();
   const feedbackScope = JSON.stringify([scope, storeFilter, siteFilter, logisticFilter]);
@@ -281,6 +283,16 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   const [trackingProvider, setTrackingProvider] = useState<"track718" | "17track">("track718");
   const [detailLoading, setDetailLoading] = useState(false);
   const [selectedRowScope, setSelectedRowScope] = useState<OrderScope | null>(null);
+  const conversationScope = selectedRowScope ?? scope;
+  const conversationStore = stores.find(s => s.id === conversationScope?.storeId &&
+    s.status === "connected" && s.marketplaces_status === "verified");
+  const conversationSellers = Array.from(new Set(conversationStore?.marketplaces
+    .filter(m => m.site_id === conversationScope?.site && m.logistic_type === conversationScope?.logistic)
+    .map(m => String(m.user_id)) ?? []));
+  const orderConversation = detail?.order_id === selectedId && detail?.pack_id && conversationScope &&
+    conversationSellers.length === 1 && /^[1-9][0-9]{0,29}$/.test(conversationSellers[0])
+    ? { storeId: conversationScope.storeId, siteId: conversationScope.site, sellerId: conversationSellers[0], packId: detail.pack_id }
+    : null;
   const billingKey = detail ? JSON.stringify([orderRecordKey(detail, selectedRowScope ?? scope), detail.last_updated, detail.shipment_id]) : "";
   const [purchaseRowScope, setPurchaseRowScope] = useState<OrderScope | null>(null);
   const [running, setRunning] = useState(false);
@@ -1207,6 +1219,9 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
               <header className="orders-detail-head"><div><small>订单详情 · {SITE_NAMES[selectedRowScope?.site ?? scope?.site ?? ""] ?? selectedRowScope?.site ?? scope?.site}</small>
                 <h2 id="orders-detail-title">{detail?.pack_id || selectedId || "订单详情"}</h2></div>
                 <div className="orders-detail-head-actions">
+                  {orderConversation && onOpenAfterSales && <button type="button" className="orders-detail-refresh"
+                    disabled={Boolean(logisticsAction) || installingUpdate}
+                    onClick={() => { closeOrder(); onOpenAfterSales(orderConversation); }}>查看本单消息</button>}
                   <button type="button" className="orders-detail-refresh" disabled={refreshingOrder || running || Boolean(logisticsAction) || installingUpdate}
                     onClick={() => void refreshSelectedOrder()}>
                     {refreshingOrder ? "读取中…" : "更新订单状态"}

@@ -236,6 +236,8 @@ jobs:
 
       - name: Verify operation feedback state
         run: node --experimental-strip-types --test tests/operationFeedback.test.mjs
+      - name: Verify after-sales read-only presentation
+        run: node --experimental-strip-types --test tests/afterSales.test.mjs
 
       - name: Verify store display name precedence
         run: node --experimental-strip-types --test tests/storeDisplayName.test.mjs tests/storeSiteVisibility.test.mjs
