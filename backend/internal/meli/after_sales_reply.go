@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -44,17 +45,23 @@ func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSale
 	}
 	ctx, cancel := context.WithTimeout(ctx, 14*time.Second)
 	defer cancel()
-	const topic = "marketplace_questions"
-	if r.Kind != "question" || !r.valid(owner, topic) || r.Checked.IsZero() {
+	topic, enabled := "marketplace_questions", s.cfg.AfterSalesAnswersEnabled
+	if r.Kind == "message" {
+		topic, enabled = messageTopic, s.cfg.AfterSalesPackRepliesEnabled && s.cfg.AfterSalesConversationSyncEnabled
+	} else if r.Kind != "question" {
 		return ErrInvalidAfterSalesFilter
 	}
-	if !s.cfg.AfterSalesAnswersEnabled {
+	if !r.valid(owner, topic) || r.Checked.IsZero() {
+		return ErrInvalidAfterSalesFilter
+	}
+	if !enabled {
 		return ErrAfterSalesSyncDisabled
 	}
 	var parent, related, body string
 	err := s.db.QueryRow(ctx, `SELECT parent_seller_id,related_id,body FROM app.meli_customer_notifications
  WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4 AND resource_id=$5 AND checked_at=$6
- AND topic='marketplace_questions' AND status='UNANSWERED' AND answer='' AND body<>''`, owner, r.Store, r.Site, r.Seller, r.Resource, r.Checked).Scan(&parent, &related, &body)
+ AND topic=$7 AND body<>'' AND ((topic='marketplace_questions' AND status='UNANSWERED' AND answer='')
+ OR (topic='marketplace_messages' AND status='available' AND direction='incoming'))`, owner, r.Store, r.Site, r.Seller, r.Resource, r.Checked, topic).Scan(&parent, &related, &body)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrSiteNotAuthorized
 	}
@@ -71,6 +78,49 @@ func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSale
 	}
 	if err = recheckNotificationSiteSeller(ctx, s.db, job, r.Seller, r.Seller, r.Site); err != nil {
 		return err
+	}
+	if topic == messageTopic {
+		scope := packScope{r.Site, r.Seller, related}
+		if !scope.valid() {
+			return ErrInvalidAfterSalesFilter
+		}
+		reader, err := s.newPackMessageReader(job, auth, scope)
+		if err != nil {
+			return err
+		}
+		reader.requireActive = true
+		notices, cursor, err := reader.history(ctx, packHistoryCursor{})
+		if err != nil {
+			return err
+		}
+		// No ordering guarantee. Never infer the last buyer turn from a partial pack.
+		if cursor.next < cursor.stop || len(notices) == 0 {
+			return ErrAfterSalesHistoryChanged
+		}
+		latest := notices[0]
+		for _, n := range notices[1:] {
+			if n.created.After(latest.created) {
+				latest = n
+			}
+		}
+		for _, n := range notices {
+			if n.id != latest.id && n.created.Equal(latest.created) {
+				return ErrAfterSalesHistoryChanged
+			}
+		}
+		if latest.id != r.Resource || latest.direction != "incoming" || latest.status != "available" || latest.body != body {
+			return ErrAfterSalesHistoryChanged
+		}
+		beforeIDs := make(map[string]struct{}, len(notices))
+		for _, notice := range notices {
+			beforeIDs[notice.id] = struct{}{}
+		}
+		return s.dispatchReply(ctx, owner, r, auth, related, r.Resource, "/marketplace/messages/packs/"+related, map[string]string{"text": r.Text},
+			func(verifyCtx context.Context, _ *http.Response) bool {
+				// This GET explicitly uses mark_as_read=false. A newly observed
+				// outgoing message is the only success evidence for this endpoint.
+				return s.verifiedPackReply(verifyCtx, job, auth, scope, beforeIDs, r.Text)
+			})
 	}
 	var raw json.RawMessage
 	status, err := s.orderGET(ctx, auth.AccessToken, "/marketplace/questions/"+r.Resource, &raw)
@@ -91,7 +141,6 @@ func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSale
 		func(verifyCtx context.Context, _ *http.Response) bool {
 			// The POST example's id is not the question id and its receipt omits site_id.
 			// Always reconcile the exact original question resource before accepting.
-			// This GET is read-only and never authorizes another POST.
 			return s.verifiedQuestionReplyReadback(verifyCtx, auth, job, r, related, body)
 		})
 }
@@ -165,10 +214,16 @@ func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesR
 			return ErrReplyUnknown
 		}
 	case 400, 401, 403, 404, 409, 422, 429:
-		state = "rejected"
 		if r.Kind == "question" {
+			state = "rejected"
 			t := questionRetryAt(time.Now().UTC(), resp.Header.Get("Retry-After"))
 			retryAt = &t
+		} else if verifiedNoWriteReplyError(r.Kind, resp.StatusCode, resp.Body) {
+			state = "rejected"
+		} else {
+			// A status alone cannot distinguish a hard rejection from a write
+			// that already happened (for example duplicate-action 400 or 403).
+			return ErrReplyUnknown
 		}
 	default:
 		return ErrReplyUnknown
@@ -186,6 +241,37 @@ func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesR
 		return ErrReplyRejected
 	}
 	return nil
+}
+
+func verifiedNoWriteReplyError(kind string, status int, body io.Reader) bool {
+	const cap = 16 * 1024
+	b, err := io.ReadAll(io.LimitReader(body, cap+1))
+	if err != nil || len(b) == 0 || len(b) > cap {
+		return false
+	}
+	var response struct {
+		Code    json.RawMessage `json:"code"`
+		Error   string          `json:"error"`
+		Message string          `json:"message"`
+		Status  int             `json:"status"`
+	}
+	if json.Unmarshal(b, &response) != nil || (response.Status != 0 && response.Status != status) {
+		return false
+	}
+	code := strings.Trim(strings.TrimSpace(string(response.Code)), `"`)
+	switch kind {
+	case "message":
+		return status == http.StatusUnauthorized && response.Error == "unauthorized_request_error" ||
+			status == http.StatusNotFound && response.Error == "not_found_error"
+	case "claim":
+		return status == http.StatusUnauthorized && response.Error == "unauthorized_request_error" ||
+			status == http.StatusForbidden && code == "PA_UNAUTHORIZED_RESULT_FROM_POLICIES" ||
+			status == http.StatusForbidden && response.Error == "forbidden_error" &&
+				strings.Contains(strings.ToLower(response.Message), "forbidden for cbt model 6 sellers") ||
+			status == http.StatusNotFound && response.Error == "not_found_error"
+	default:
+		return false
+	}
 }
 
 func (s *Service) verifiedQuestionReplyReadback(ctx context.Context, auth AuthorizedStore, job notifications.Job, r AfterSalesReply, related, questionText string) bool {
@@ -207,6 +293,28 @@ func (s *Service) verifiedQuestionReplyReadback(ctx context.Context, auth Author
 	return n.seller == r.Seller && n.site == r.Site && n.related == related &&
 		n.body == questionText && n.status == "ANSWERED" &&
 		result.Answer != nil && result.Answer.Status == "ACTIVE" && result.Answer.Text == r.Text
+}
+
+func (s *Service) verifiedPackReply(ctx context.Context, job notifications.Job, auth AuthorizedStore, scope packScope, beforeIDs map[string]struct{}, text string) bool {
+	reader, err := s.newPackMessageReader(job, auth, scope)
+	if err != nil {
+		return false
+	}
+	reader.requireActive = true
+	notices, cursor, err := reader.history(ctx, packHistoryCursor{})
+	if err != nil || cursor.next < cursor.stop {
+		return false
+	}
+	for _, notice := range notices {
+		if _, existed := beforeIDs[notice.id]; existed {
+			continue
+		}
+		if notice.site == scope.site && notice.seller == scope.seller && notice.related == scope.pack &&
+			notice.direction == "outgoing" && notice.status == "available" && notice.body == text {
+			return true
+		}
+	}
+	return false
 }
 
 func questionRetryAt(now time.Time, value string) time.Time {
