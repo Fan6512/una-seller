@@ -837,6 +837,50 @@ func TestWB06D35CCoordinatorGETBudgetYieldsBeforeReservationAtDeadline(t *testin
 	}
 }
 
+func TestWB06D35CCoordinatorGETBudgetRechecksAfterReservation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cancel bool
+		want   error
+	}{
+		{name: "step deadline", want: ErrCopyBatchCoordinatorStepYield},
+		{name: "caller cancellation", cancel: true, want: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			reserveCalls, networkCalls := 0, 0
+			var budget *copyBatchCoordinatorGETBudget
+			budget = &copyBatchCoordinatorGETBudget{
+				task:    copyBatchCoordinatorTask{ID: "11111111-1111-4111-8111-111111111111"},
+				started: time.Now(),
+				reserve: func(context.Context, copyBatchCoordinatorTask) error {
+					reserveCalls++
+					if tc.cancel {
+						cancel()
+					} else {
+						// Model the reservation finishing after the fixed step deadline
+						// without waiting 90 seconds in the test.
+						budget.started = time.Now().Add(-copyBatchCoordinatorStepTimeout - time.Second)
+					}
+					return nil
+				},
+			}
+			get := budget.wrap(ctx, func(string, any) error {
+				networkCalls++
+				return nil
+			})
+			if err := get("/probe", &map[string]any{}); !errors.Is(err, tc.want) {
+				t.Fatalf("post-reservation result=%v want=%v", err, tc.want)
+			}
+			if reserveCalls != 1 || budget.attempts != 1 || networkCalls != 0 {
+				t.Fatalf("reservation/network accounting: reserve=%d attempts=%d network=%d",
+					reserveCalls, budget.attempts, networkCalls)
+			}
+		})
+	}
+}
+
 func TestWB06D35CCoordinatorGETBudgetPropagatesReservationFailure(t *testing.T) {
 	want := errors.New("synthetic reservation unavailable")
 	reserveCalls, networkCalls := 0, 0
@@ -985,11 +1029,123 @@ func TestWB06D35CCoordinatorTerminalSettlementIgnoresCorruptAnchorEvidence(t *te
 	}
 }
 
+func TestWB06D35CCoordinatorReservationDeadlineClassification(t *testing.T) {
+	unknown := errors.Join(context.DeadlineExceeded, errCopyBatchGETReservationUnknown)
+	leaseLost := errors.Join(context.DeadlineExceeded, errCopyBatchCoordinatorLeaseLost)
+	joined := errors.Join(context.DeadlineExceeded, errors.New("secondary failure"))
+	cases := []struct {
+		name      string
+		err       error
+		cause     error
+		wantYield bool
+	}{
+		{name: "plain deadline", err: context.DeadlineExceeded, cause: ErrCopyBatchCoordinatorStepYield, wantYield: true},
+		{name: "wrapped deadline", err: fmt.Errorf("reservation: %w", context.DeadlineExceeded), cause: ErrCopyBatchCoordinatorStepYield, wantYield: true},
+		{name: "caller cancellation", err: fmt.Errorf("reservation: %w", context.DeadlineExceeded), cause: context.Canceled},
+		{name: "unknown reservation", err: unknown, cause: ErrCopyBatchCoordinatorStepYield},
+		{name: "lost lease", err: leaseLost, cause: ErrCopyBatchCoordinatorStepYield},
+		{name: "joined secondary error", err: joined, cause: ErrCopyBatchCoordinatorStepYield},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := copyBatchCoordinatorReservationError(tc.err, tc.cause)
+			if tc.wantYield {
+				if !errors.Is(got, ErrCopyBatchCoordinatorStepYield) {
+					t.Fatalf("wrapped reservation deadline was not yielded: %v", got)
+				}
+				return
+			}
+			if got != tc.err {
+				t.Fatalf("ambiguous/caller error was rewritten: got=%v want=%v", got, tc.err)
+			}
+		})
+	}
+}
+
 func TestWB06D35CCoordinatorGETBudgetConfiguration(t *testing.T) {
 	var budget *copyBatchCoordinatorGETBudget
 	for _, b := range []*copyBatchCoordinatorGETBudget{budget, {}} {
 		if err := b.wrap(context.Background(), func(string, any) error { return nil })("", nil); !errors.Is(err, errCopyBatchGETConfiguration) {
 			t.Fatalf("configuration: %v", err)
 		}
+	}
+}
+
+func TestWB06D35CCoordinatorStepDeadlineDoesNotMaskReservationAmbiguity(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(ErrCopyBatchCoordinatorStepYield)
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "plain deadline", err: context.DeadlineExceeded, want: true},
+		{name: "wrapped deadline", err: fmt.Errorf("authorization read: %w", context.DeadlineExceeded), want: true},
+		{name: "unknown reservation", err: errors.Join(context.DeadlineExceeded, errCopyBatchGETReservationUnknown)},
+		{name: "lost lease", err: errors.Join(context.DeadlineExceeded, errCopyBatchCoordinatorLeaseLost)},
+		{name: "joined secondary error", err: errors.Join(context.DeadlineExceeded, errors.New("secondary failure"))},
+		{name: "yield joined with unknown reservation", err: errors.Join(ErrCopyBatchCoordinatorStepYield, errCopyBatchGETReservationUnknown)},
+		{name: "yield joined with secondary error", err: errors.Join(ErrCopyBatchCoordinatorStepYield, errors.New("secondary failure"))},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isCopyBatchCoordinatorStepYield(tc.err, ctx); got != tc.want {
+				t.Fatalf("step-yield classification=%v want=%v err=%v", got, tc.want, tc.err)
+			}
+		})
+	}
+}
+
+func TestWB06D35CReadErrorRechecksAuthorizationExceptUnknownReservation(t *testing.T) {
+	cases := []struct {
+		name    string
+		readErr error
+		want    error
+	}{
+		{name: "ordinary provider error", readErr: errors.New("provider read failed"), want: ErrListingAuthorizationChanged},
+		{name: "unknown reservation", readErr: errCopyBatchGETReservationUnknown, want: errCopyBatchGETReservationUnknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			useWB06D35AIsolatedTestDatabase(t)
+			s, db, owner, store := setupRefreshTest(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+
+			var merchant string
+			if err := db.QueryRow(ctx, "SELECT seller_id FROM app.meli_store_connections WHERE id=$1::uuid", store).Scan(&merchant); err != nil {
+				t.Fatal(err)
+			}
+			markets := `[{"user_id":987654,"site_id":"MLM","logistic_type":"remote"}]`
+			accessCipher, err := s.cipher.Seal("synthetic_copy_access", tokenAAD(owner, merchant, "access"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET access_token_ciphertext=$3,access_token_expires_at=clock_timestamp()+interval '3 hours',marketplaces=$4::jsonb,marketplaces_status='verified' WHERE owner_user_id=$1::uuid AND id=$2::uuid", owner, store, accessCipher, markets); err != nil {
+				t.Fatal(err)
+			}
+
+			selection := copyBatchSelection{StoreID: store, Site: "MLM", Logistic: "remote", ItemID: "MLM11"}
+			changedMarkets := `[{"user_id":987654,"site_id":"MLM","logistic_type":"remote"},{"user_id":987655,"site_id":"MLB","logistic_type":"remote"}]`
+			calls := 0
+			resolution, err := s.readCopyBatchIdentityWithFamilyProof(ctx, owner, selection, &copyBatchFamilyProgress{}, func(importGetter) importGetter {
+				return func(string, any) error {
+					calls++
+					if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET marketplaces=$3::jsonb WHERE owner_user_id=$1::uuid AND id=$2::uuid", owner, store, changedMarkets); err != nil {
+						return err
+					}
+					return tc.readErr
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !errors.Is(resolution.Cause, tc.want) {
+				t.Fatalf("read cause=%v want=%v", resolution.Cause, tc.want)
+			}
+			if calls != 1 {
+				t.Fatalf("provider wrapper calls=%d want=1", calls)
+			}
+		})
 	}
 }

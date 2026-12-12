@@ -25,16 +25,17 @@ const (
 )
 
 var (
-	ErrCopyBatchCapacityExceeded     = errors.New("copy batch capacity exceeded")
-	errCopyBatchCheckpointCapacity   = fmt.Errorf("%w: checkpoint and retained evidence exceed %d bytes", ErrCopyBatchCapacityExceeded, copyBatchMaxEvidenceBytes)
-	errCopyBatchEvidenceCount        = errors.New("copy batch evidence byte count mismatch")
-	errCopyBatchCheckpointVersion    = errors.New("unsupported copy batch checkpoint version")
-	errCopyBatchCursor               = errors.New("copy batch selection cursor mismatch")
-	errCopyBatchGETCapacity          = fmt.Errorf("%w: provider GET limit %d", ErrCopyBatchCapacityExceeded, copyBatchCoordinatorMaxGET)
-	errCopyBatchProofCapacity        = fmt.Errorf("%w: Family proof exceeds %d bytes", ErrCopyBatchCapacityExceeded, copyBatchMaxEvidenceBytes)
-	errCopyBatchGETConfiguration     = errors.New("copy batch GET budget is not configured")
-	ErrCopyBatchCoordinatorStepYield = errors.New("copy batch coordinator step budget yielded")
-	errCopyBatchCoordinatorLeaseLost = errors.New("copy batch coordinator lease lost")
+	ErrCopyBatchCapacityExceeded      = errors.New("copy batch capacity exceeded")
+	errCopyBatchCheckpointCapacity    = fmt.Errorf("%w: checkpoint and retained evidence exceed %d bytes", ErrCopyBatchCapacityExceeded, copyBatchMaxEvidenceBytes)
+	errCopyBatchEvidenceCount         = errors.New("copy batch evidence byte count mismatch")
+	errCopyBatchCheckpointVersion     = errors.New("unsupported copy batch checkpoint version")
+	errCopyBatchCursor                = errors.New("copy batch selection cursor mismatch")
+	errCopyBatchGETCapacity           = fmt.Errorf("%w: provider GET limit %d", ErrCopyBatchCapacityExceeded, copyBatchCoordinatorMaxGET)
+	errCopyBatchProofCapacity         = fmt.Errorf("%w: Family proof exceeds %d bytes", ErrCopyBatchCapacityExceeded, copyBatchMaxEvidenceBytes)
+	errCopyBatchGETConfiguration      = errors.New("copy batch GET budget is not configured")
+	errCopyBatchGETReservationUnknown = errors.New("copy batch GET reservation outcome unconfirmed")
+	ErrCopyBatchCoordinatorStepYield  = errors.New("copy batch coordinator step budget yielded")
+	errCopyBatchCoordinatorLeaseLost  = errors.New("copy batch coordinator lease lost")
 )
 
 // A coordinator lease is distinct from the single-copy task lease. The
@@ -654,9 +655,9 @@ func (s *Service) reserveCopyBatchCoordinatorGETWithCommit(ctx context.Context, 
 			return nil
 		}
 		if readErr != nil {
-			return errors.Join(err, readErr)
+			return errors.Join(errCopyBatchGETReservationUnknown, err, readErr)
 		}
-		return errors.Join(err, errCopyBatchCoordinatorLeaseLost)
+		return errors.Join(errCopyBatchGETReservationUnknown, err, errCopyBatchCoordinatorLeaseLost)
 	}
 	return nil
 }
@@ -666,6 +667,22 @@ type copyBatchCoordinatorGETBudget struct {
 	reserve  func(context.Context, copyBatchCoordinatorTask) error
 	started  time.Time
 	attempts int
+}
+
+func copyBatchCoordinatorReservationError(err, cause error) error {
+	if err == nil || errors.Is(err, errCopyBatchGETReservationUnknown) ||
+		errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+		return err
+	}
+	if errors.Is(err, context.DeadlineExceeded) && errors.Is(cause, ErrCopyBatchCoordinatorStepYield) {
+		// A wrapped deadline is still a normal step yield, but joined errors
+		// may carry an ambiguous COMMIT/readback or lease failure and stay fatal.
+		var joined interface{ Unwrap() []error }
+		if !errors.As(err, &joined) {
+			return ErrCopyBatchCoordinatorStepYield
+		}
+	}
+	return err
 }
 
 func (budget *copyBatchCoordinatorGETBudget) wrap(ctx context.Context, base importGetter) importGetter {
@@ -679,10 +696,21 @@ func (budget *copyBatchCoordinatorGETBudget) wrap(ctx context.Context, base impo
 		if budget.attempts >= copyBatchCoordinatorMaxStepGET || time.Since(budget.started) >= copyBatchCoordinatorStepTimeout {
 			return ErrCopyBatchCoordinatorStepYield
 		}
-		if err := budget.reserve(ctx, budget.task); err != nil {
+		reservation, cancel := context.WithDeadlineCause(ctx, budget.started.Add(copyBatchCoordinatorStepTimeout), ErrCopyBatchCoordinatorStepYield)
+		err := budget.reserve(reservation, budget.task)
+		cause := context.Cause(reservation)
+		cancel()
+		if err != nil {
+			return copyBatchCoordinatorReservationError(err, cause)
+		}
+		// A committed reservation remains charged even if no GET can now start.
+		budget.attempts++
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		budget.attempts++
+		if time.Since(budget.started) >= copyBatchCoordinatorStepTimeout {
+			return ErrCopyBatchCoordinatorStepYield
+		}
 		return base(path, target)
 	}
 }
