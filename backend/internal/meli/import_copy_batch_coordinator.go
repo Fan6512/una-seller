@@ -1,9 +1,17 @@
 package meli
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,12 +27,16 @@ const (
 
 var (
 	ErrCopyBatchCapacityExceeded     = errors.New("copy batch capacity exceeded")
+	errCopyBatchCheckpointCapacity   = fmt.Errorf("%w: checkpoint and retained evidence exceed %d bytes", ErrCopyBatchCapacityExceeded, copyBatchMaxEvidenceBytes)
+	errCopyBatchEvidenceCount        = errors.New("copy batch evidence byte count mismatch")
+	errCopyBatchCheckpointVersion    = errors.New("unsupported copy batch checkpoint version")
+	errCopyBatchCursor               = errors.New("copy batch selection cursor mismatch")
 	errCopyBatchGETCapacity          = fmt.Errorf("%w: provider GET limit %d", ErrCopyBatchCapacityExceeded, copyBatchCoordinatorMaxGET)
 	errCopyBatchProofCapacity        = fmt.Errorf("%w: Family proof exceeds %d bytes", ErrCopyBatchCapacityExceeded, copyBatchMaxEvidenceBytes)
 	errCopyBatchFamilyAliasLimit  = fmt.Errorf("%w: Family alias limit %d", ErrCopyBatchCapacityExceeded, copyBatchMaxFamilyAliases)
+	errCopyBatchGETConfiguration     = errors.New("copy batch GET budget is not configured")
 	ErrCopyBatchCoordinatorStepYield = errors.New("copy batch coordinator step budget yielded")
 	errCopyBatchCoordinatorLeaseLost = errors.New("copy batch coordinator lease lost")
-	errCopyBatchGETConfiguration     = errors.New("copy batch GET budget is not configured")
 )
 
 // A coordinator lease is distinct from the single-copy task lease. The
@@ -32,6 +44,8 @@ var (
 type copyBatchCoordinatorTask struct {
 	ID, Owner, BatchID, Lease   string
 	Checkpoint                  []byte
+	PayloadDigest               string
+	PlanRevision, EvidenceBytes int
 	Failures, Attempts          int
 	ErrorCode, SettlementReason string
 	State                       string
@@ -68,7 +82,7 @@ func (s *Service) claimCopyBatchCoordinatorTask(ctx context.Context) (copyBatchC
 func (s *Service) claimCopyBatchCoordinatorLease(ctx context.Context) (copyBatchCoordinatorTask, error) {
 	var task copyBatchCoordinatorTask
 	err := s.db.QueryRow(ctx, `WITH candidate_batch AS MATERIALIZED (
- SELECT b.owner_user_id,b.id,t.id AS task_id
+ SELECT b.owner_user_id,b.id,t.id AS task_id,b.payload_digest,b.plan_revision,b.identity_evidence_bytes
  FROM app.meli_copy_batches b
  JOIN app.meli_copy_tasks t ON t.owner_user_id=b.owner_user_id AND t.batch_id=b.id
  WHERE t.task_kind='batch_resolve'
@@ -78,7 +92,8 @@ func (s *Service) claimCopyBatchCoordinatorLease(ctx context.Context) (copyBatch
  ORDER BY CASE WHEN t.state='running' THEN t.lease_until ELSE t.next_due_at END,t.id
  LIMIT 1 FOR UPDATE OF b SKIP LOCKED
 ), candidate_task AS MATERIALIZED (
- SELECT t.id, (t.state='running' AND t.settlement_reason IS NULL) AS expired,
+ SELECT t.id,b.payload_digest,b.plan_revision,b.identity_evidence_bytes,
+        (t.state='running' AND t.settlement_reason IS NULL) AS expired,
         (t.settlement_reason IS NOT NULL OR (t.state='running' AND t.failures+1 >= $1)) AS exhausted
  FROM app.meli_copy_tasks t
  JOIN candidate_batch b ON b.owner_user_id=t.owner_user_id AND b.id=t.batch_id AND b.task_id=t.id
@@ -95,9 +110,299 @@ UPDATE app.meli_copy_tasks t SET state='running',
  updated_at=clock_timestamp()
 FROM candidate_task c WHERE t.id=c.id AND t.task_kind='batch_resolve'
 RETURNING t.id::text,t.owner_user_id::text,t.batch_id::text,t.lease_token::text,
- t.checkpoint,t.failures,t.attempts,t.error_code,t.state,COALESCE(t.settlement_reason,'')`, maxCopyFailures).Scan(
-		&task.ID, &task.Owner, &task.BatchID, &task.Lease, &task.Checkpoint, &task.Failures, &task.Attempts, &task.ErrorCode, &task.State, &task.SettlementReason)
+ t.checkpoint,t.failures,t.attempts,t.error_code,t.state,COALESCE(t.settlement_reason,''),
+ c.payload_digest,c.plan_revision,c.identity_evidence_bytes`, maxCopyFailures).Scan(
+		&task.ID, &task.Owner, &task.BatchID, &task.Lease, &task.Checkpoint, &task.Failures, &task.Attempts, &task.ErrorCode, &task.State, &task.SettlementReason,
+		&task.PayloadDigest, &task.PlanRevision, &task.EvidenceBytes)
 	return task, err
+}
+
+// A direct-UP cursor before partition release. Completed rows retain their
+// separate anchor evidence. The envelope digest also binds the row ordinal.
+type copyBatchFamilyCheckpoint struct {
+	Version       int                     `json:"version"`
+	Owner         string                  `json:"owner_id"`
+	Batch         string                  `json:"batch_id"`
+	PayloadDigest string                  `json:"payload_digest"`
+	Revision      int                     `json:"plan_revision"`
+	Ordinal       int                     `json:"next_selection_ordinal"`
+	Progress      copyBatchFamilyProgress `json:"family"`
+	Bytes         int                     `json:"identity_evidence_bytes_snapshot"`
+	Digest        string                  `json:"digest"`
+}
+
+func (c copyBatchFamilyCheckpoint) encode(task copyBatchCoordinatorTask) ([]byte, error) {
+	p := c.Progress
+	if c.Version != 1 {
+		return nil, errCopyBatchCheckpointVersion
+	}
+	if c.Owner != task.Owner || c.Batch != task.BatchID || c.PayloadDigest != task.PayloadDigest ||
+		c.Revision != 1 || c.Revision != task.PlanRevision || c.Ordinal < 1 || c.Ordinal > maxCopyBatchSelections ||
+		p.Prefix == nil || p.Prefix.OwnerID != c.Owner || !slices.Contains(p.Prefix.MemberIDs, p.SelectedUP) ||
+		!strings.HasPrefix(p.Parent, "CBT") || !listingID.MatchString(p.Parent) ||
+		p.AccessHash == [32]byte{} || p.MarketsHash == [32]byte{} || len(p.SelectedDigest) != 64 {
+		return nil, ErrListingIdentity
+	}
+	rows, _, err := normalizeCopyBatchSelections([]copyBatchSelection{p.Selection})
+	if err != nil || rows[0] != p.Selection {
+		return nil, errCopyBatchSelection
+	}
+	prefix := *p.Prefix
+	if err := sealCopyBatchMappingCoverage(&prefix, false); err != nil {
+		return nil, err
+	}
+	if prefix.Digest != p.Prefix.Digest {
+		return nil, ErrListingIdentity
+	}
+	// Include retained anchors, the fixed-width digest and the snapshot itself.
+	c.Digest = ""
+	c.Bytes = 0
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return nil, err
+	}
+	base := len(raw) - 1 + 2*sha256.Size + task.EvidenceBytes - len(task.Checkpoint)
+	c.Bytes = len(raw)
+	for base+len(strconv.Itoa(c.Bytes)) != c.Bytes {
+		c.Bytes = base + len(strconv.Itoa(c.Bytes))
+	}
+	if c.Bytes > copyBatchMaxEvidenceBytes {
+		return nil, errCopyBatchCheckpointCapacity
+	}
+	raw, err = json.Marshal(c)
+	if err != nil {
+		return nil, err
+	}
+	digest := sha256.Sum256(raw)
+	c.Digest = hex.EncodeToString(digest[:])
+	return json.Marshal(c)
+}
+
+func (task copyBatchCoordinatorTask) decodeFamilyCheckpoint() (copyBatchFamilyCheckpoint, error) {
+	var c copyBatchFamilyCheckpoint
+	if len(task.Checkpoint) == 0 || len(task.Checkpoint) > task.EvidenceBytes || task.EvidenceBytes > copyBatchMaxEvidenceBytes {
+		return c, errCopyBatchEvidenceCount
+	}
+	if err := json.Unmarshal(task.Checkpoint, &c); err != nil {
+		return copyBatchFamilyCheckpoint{}, ErrImportSourceIncomplete
+	}
+	if c.Bytes != task.EvidenceBytes {
+		return copyBatchFamilyCheckpoint{}, errCopyBatchEvidenceCount
+	}
+	raw, err := c.encode(task)
+	if err != nil {
+		return copyBatchFamilyCheckpoint{}, err
+	}
+	if !bytes.Equal(raw, task.Checkpoint) {
+		return copyBatchFamilyCheckpoint{}, ErrImportSourceIncomplete
+	}
+	return c, nil
+}
+
+// Selection JSONB does not retain its original whitespace or key order.
+// Count the canonical V1 object only after checking its recorded digest.
+func copyBatchAnchorBytes(ctx context.Context, tx pgx.Tx, owner, batch string) (int, error) {
+	rows, err := tx.Query(ctx, `SELECT evidence_version,identity_evidence,evidence_digest
+ FROM app.meli_copy_batch_selections WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid
+ AND identity_evidence IS NOT NULL ORDER BY ordinal`, owner, batch)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	total := 0
+	for rows.Next() {
+		var version int
+		var raw []byte
+		var digest string
+		if err := rows.Scan(&version, &raw, &digest); err != nil {
+			return 0, err
+		}
+		if version != 1 {
+			return 0, errCopyBatchCheckpointVersion
+		}
+		var anchor map[string]any
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&anchor); err != nil || len(anchor) == 0 {
+			return 0, ErrImportSourceIncomplete
+		}
+		canonical, err := json.Marshal(anchor)
+		if err != nil {
+			return 0, err
+		}
+		sum := sha256.Sum256(canonical)
+		if hex.EncodeToString(sum[:]) != digest {
+			return 0, ErrListingIdentity
+		}
+		total += len(canonical)
+		if total > copyBatchMaxEvidenceBytes {
+			return 0, errCopyBatchCheckpointCapacity
+		}
+	}
+	return total, rows.Err()
+}
+
+// Hold Batch before Task. Earlier rows must be accounted for before this
+// cursor can replace another row's checkpoint. No group transfer happens here.
+func lockCopyBatchCursor(ctx context.Context, tx pgx.Tx, task copyBatchCoordinatorTask, ordinal int, row copyBatchSelection) (int, error) {
+	var count int
+	err := tx.QueryRow(ctx, `SELECT identity_evidence_bytes FROM app.meli_copy_batches
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND payload_digest=$3 AND plan_revision=$4
+ AND state='resolving' AND cancelled_at IS NULL FOR UPDATE`, task.BatchID, task.Owner, task.PayloadDigest, task.PlanRevision).Scan(&count)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, errCopyBatchCoordinatorLeaseLost
+	}
+	if err != nil {
+		return 0, err
+	}
+	tag, err := tx.Exec(ctx, `SELECT id FROM app.meli_copy_tasks
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND batch_id=$3::uuid AND task_kind='batch_resolve'
+ AND state='running' AND lease_token=$4::uuid AND lease_until>clock_timestamp() AND settlement_reason IS NULL
+ AND checkpoint IS NOT DISTINCT FROM $5::bytea AND attempts=$6 FOR UPDATE`,
+		task.ID, task.Owner, task.BatchID, task.Lease, task.Checkpoint, task.Attempts)
+	if err != nil {
+		return 0, err
+	}
+	if tag.RowsAffected() != 1 {
+		return 0, errCopyBatchCoordinatorLeaseLost
+	}
+	var valid bool
+	err = tx.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM app.meli_copy_batch_groups WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid)
+ AND NOT EXISTS (SELECT 1 FROM app.meli_copy_batch_selections WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid
+ AND ordinal<$3 AND NOT (state IN ('rejected','needs_review','cancelled') OR
+ (state='resolved' AND identity_evidence IS NOT NULL AND (identity_model='legacy' OR family_proof_digest IS NOT NULL) AND identity_model IS NOT NULL)))
+ AND EXISTS (SELECT 1 FROM app.meli_copy_batch_selections WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid
+ AND ordinal=$3 AND state='pending_identity' AND identity_evidence IS NULL
+ AND ($4='' OR (store_id::text=$4 AND site_id=$5 AND logistic_type=$6 AND item_id=$7)))`,
+		task.Owner, task.BatchID, ordinal, row.StoreID, row.Site, row.Logistic, row.ItemID).Scan(&valid)
+	if err != nil {
+		return 0, err
+	}
+	if !valid {
+		return 0, errCopyBatchCursor
+	}
+	anchors, err := copyBatchAnchorBytes(ctx, tx, task.Owner, task.BatchID)
+	if err != nil {
+		return 0, err
+	}
+	if count != anchors+len(task.Checkpoint) {
+		return 0, errCopyBatchEvidenceCount
+	}
+	return anchors, nil
+}
+
+func (s *Service) restoreFamilyCheckpoint(ctx context.Context, task copyBatchCoordinatorTask) (copyBatchFamilyCheckpoint, error) {
+	c, err := task.decodeFamilyCheckpoint()
+	if err != nil {
+		return copyBatchFamilyCheckpoint{}, err
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return copyBatchFamilyCheckpoint{}, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := lockCopyBatchCursor(ctx, tx, task, c.Ordinal, c.Progress.Selection); err != nil {
+		return copyBatchFamilyCheckpoint{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return copyBatchFamilyCheckpoint{}, err
+	}
+	return c, nil
+}
+
+func (s *Service) yieldCopyBatchFamily(ctx context.Context, task copyBatchCoordinatorTask, ordinal int, progress copyBatchFamilyProgress, elapsed time.Duration) error {
+	return s.yieldCopyBatchFamilyWithCommit(ctx, task, ordinal, progress, elapsed, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.Commit(ctx)
+	})
+}
+
+func (s *Service) yieldCopyBatchFamilyWithCommit(ctx context.Context, task copyBatchCoordinatorTask, ordinal int, progress copyBatchFamilyProgress, elapsed time.Duration, commit func(context.Context, pgx.Tx) error) error {
+	if !validUUID(task.Owner) || !validUUID(task.BatchID) || !validUUID(task.ID) || !validUUID(task.Lease) ||
+		task.Attempts < 1 || elapsed < 0 || commit == nil {
+		return errCopyBatchCoordinatorLeaseLost
+	}
+	if task.Checkpoint != nil {
+		previous, err := task.decodeFamilyCheckpoint()
+		if err != nil {
+			return err
+		}
+		if ordinal < previous.Ordinal {
+			return errCopyBatchCursor
+		}
+		if ordinal == previous.Ordinal {
+			if progress.Prefix == nil {
+				if progress.Selection != (copyBatchSelection{}) && progress.Selection != previous.Progress.Selection {
+					return errCopyBatchCursor
+				}
+				progress = previous.Progress
+			}
+			old, current := previous.Progress.Prefix, progress.Prefix
+			previous.Progress.Prefix = current
+			if previous.Progress != progress || old.MerchantID != current.MerchantID || old.FamilyID != current.FamilyID ||
+				!old.ObservedAt.Equal(current.ObservedAt) || !slices.Equal(old.MemberIDs, current.MemberIDs) ||
+				len(current.Mappings) < len(old.Mappings) || !reflect.DeepEqual(old.Mappings, current.Mappings[:len(old.Mappings)]) {
+				return ErrListingIdentity
+			}
+		}
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	anchors, err := lockCopyBatchCursor(ctx, tx, task, ordinal, progress.Selection)
+	if err != nil {
+		return err
+	}
+	// Yield before the first mapping is a normal release with no stored prefix.
+	var raw []byte
+	if progress.Prefix != nil {
+		task.EvidenceBytes = anchors + len(task.Checkpoint)
+		c := copyBatchFamilyCheckpoint{Version: 1, Owner: task.Owner, Batch: task.BatchID, PayloadDigest: task.PayloadDigest,
+			Revision: task.PlanRevision, Ordinal: ordinal, Progress: progress}
+		raw, err = c.encode(task)
+		if err != nil {
+			return err
+		}
+	}
+	total := anchors + len(raw)
+	if total > copyBatchMaxEvidenceBytes {
+		return errCopyBatchCheckpointCapacity
+	}
+	tag, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks SET state='retry_wait',checkpoint=$5,lease_token=NULL,lease_until=NULL,
+ next_due_at=GREATEST(next_due_at,clock_timestamp()+GREATEST(1,$6::float8)*interval '1 second'),updated_at=clock_timestamp()
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND batch_id=$3::uuid AND task_kind='batch_resolve'
+ AND state='running' AND lease_token=$4::uuid AND lease_until>clock_timestamp() AND settlement_reason IS NULL
+ AND checkpoint IS NOT DISTINCT FROM $7::bytea AND attempts=$8`,
+		task.ID, task.Owner, task.BatchID, task.Lease, raw, elapsed.Seconds(), task.Checkpoint, task.Attempts)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errCopyBatchCoordinatorLeaseLost
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches SET identity_evidence_bytes=$3,updated_at=clock_timestamp()
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid`, task.BatchID, task.Owner, total); err != nil {
+		return err
+	}
+
+	if err := commit(ctx, tx); err != nil {
+		rollbackCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = tx.Rollback(rollbackCtx)
+		stop()
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		var saved bool
+		readErr := s.db.QueryRow(readCtx, `SELECT EXISTS (SELECT 1 FROM app.meli_copy_tasks t
+ JOIN app.meli_copy_batches b ON b.id=t.batch_id AND b.owner_user_id=t.owner_user_id
+ WHERE t.id=$1::uuid AND t.owner_user_id=$2::uuid AND t.batch_id=$3::uuid AND t.task_kind='batch_resolve'
+ AND t.state='retry_wait' AND t.attempts=$4 AND t.checkpoint IS NOT DISTINCT FROM $5::bytea AND b.identity_evidence_bytes=$6
+ AND b.state='resolving' AND b.cancelled_at IS NULL)`, task.ID, task.Owner, task.BatchID, task.Attempts, raw, total).Scan(&saved)
+		if readErr != nil || !saved {
+			return errors.Join(err, readErr)
+		}
+	}
+	return nil
 }
 
 // Only a real transient failure is charged here. Yield, cancellation, UPTIN
@@ -153,6 +458,32 @@ func (s *Service) retryCopyBatchCoordinatorFailure(ctx context.Context, task cop
 	return tx.Commit(ctx)
 }
 
+// Batch, groups, tasks and selections are already locked. Only the coordinator
+// checkpoint is billed here. Child checkpoints have their own budget.
+func releaseCoordinatorBytes(ctx context.Context, tx pgx.Tx, owner, batch string) error {
+	var count, size int
+	err := tx.QueryRow(ctx, `SELECT b.identity_evidence_bytes,octet_length(t.checkpoint)
+ FROM app.meli_copy_batches b JOIN app.meli_copy_tasks t ON t.owner_user_id=b.owner_user_id AND t.batch_id=b.id
+ WHERE b.owner_user_id=$1::uuid AND b.id=$2::uuid AND t.task_kind='batch_resolve' AND t.checkpoint IS NOT NULL`, owner, batch).Scan(&count, &size)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// The persisted counter is authoritative when releasing a coordinator
+	// checkpoint. Resume remains strict (lockCopyBatchCursor re-decodes and
+	// verifies every anchor), but cancellation/exhaustion must not revalidate
+	// retained evidence: a bad digest or unknown evidence version must never
+	// make the task impossible to cancel or settle.
+	remaining := count - size
+	if remaining < 0 {
+		return errCopyBatchEvidenceCount
+	}
+	_, err = tx.Exec(ctx, `UPDATE app.meli_copy_batches SET identity_evidence_bytes=$3 WHERE owner_user_id=$1::uuid AND id=$2::uuid`, owner, batch, remaining)
+	return err
+}
+
 // Lock all related rows in the same order as cancel.
 // A completed child is authoritative even if the coordinator crashed last.
 func settleExhaustedCoordinator(ctx context.Context, tx pgx.Tx, task copyBatchCoordinatorTask) error {
@@ -172,6 +503,9 @@ func settleExhaustedCoordinator(ctx context.Context, tx pgx.Tx, task copyBatchCo
 		if _, err := tx.Exec(ctx, query, task.Owner, task.BatchID); err != nil {
 			return err
 		}
+	}
+	if err := releaseCoordinatorBytes(ctx, tx, task.Owner, task.BatchID); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batch_selections
  SET state='needs_review',reason_code='retry_exhausted',updated_at=clock_timestamp()
