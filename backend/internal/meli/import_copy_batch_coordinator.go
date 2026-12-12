@@ -12,12 +12,10 @@ const (
 	copyBatchCoordinatorStepTimeout = 90 * time.Second
 	copyBatchCoordinatorMaxStepGET  = 200
 	copyBatchCoordinatorMaxGET      = 4096
-	copyBatchMaxFamilyAliases       = 500
 )
 
 var (
 	ErrCopyBatchCapacityExceeded     = errors.New("copy batch provider GET capacity exceeded")
-	errCopyBatchFamilyAliasLimit     = errors.New("copy batch Family alias limit exceeded")
 	ErrCopyBatchCoordinatorStepYield = errors.New("copy batch coordinator step budget yielded")
 	errCopyBatchCoordinatorLeaseLost = errors.New("copy batch coordinator lease lost")
 	errCopyBatchGETConfiguration     = errors.New("copy batch GET budget is not configured")

@@ -154,7 +154,6 @@ func copyBatchFamilyProofFromMappings(owner, merchant, familyID string, members 
 
 	seenRoots := make(map[string]string)
 	seenAliases := make(map[string]bool)
-	totalAliases := 0
 	for _, member := range memberIDs {
 		rows, ok := mappings[member]
 		if !ok || len(rows) == 0 || len(rows) > 500 {
@@ -197,9 +196,8 @@ func copyBatchFamilyProofFromMappings(owner, merchant, familyID string, members 
 				seenAliases[link.Item] = true
 				rootAliases[row.Item]++
 				mapping.Aliases = append(mapping.Aliases, alias)
-				totalAliases++
-				if len(mapping.Aliases) > copyBatchMaxFamilyAliases || totalAliases > copyBatchMaxFamilyAliases {
-					return copyBatchFamilyProofV1{}, errors.Join(ErrCopyBatchCapacityExceeded, errCopyBatchFamilyAliasLimit)
+				if len(mapping.Aliases) > 500 {
+					return copyBatchFamilyProofV1{}, ErrImportSourceIncomplete
 				}
 			}
 		}
@@ -306,14 +304,9 @@ func validateCopyBatchFamilyProofStructure(proof copyBatchFamilyProofV1) error {
 		return ErrImportSourceIncomplete
 	}
 	seenRoots, seenAliases := map[string]bool{}, map[string]bool{}
-	totalAliases := 0
 	for i, mapping := range proof.Mappings {
-		totalAliases += len(mapping.Aliases)
-		if totalAliases > copyBatchMaxFamilyAliases {
-			return errors.Join(ErrCopyBatchCapacityExceeded, errCopyBatchFamilyAliasLimit)
-		}
-		if mapping.UPID != proof.MemberIDs[i] || len(mapping.Roots) == 0 || len(mapping.Roots) > copyBatchMaxFamilyAliases ||
-			len(mapping.Aliases) == 0 || len(mapping.Aliases) > copyBatchMaxFamilyAliases ||
+		if mapping.UPID != proof.MemberIDs[i] || len(mapping.Roots) == 0 || len(mapping.Roots) > 500 ||
+			len(mapping.Aliases) == 0 || len(mapping.Aliases) > 500 ||
 			!validIdentityIDs(mapping.Roots, func(id string) bool { return strings.HasPrefix(id, "CBT") && listingID.MatchString(id) }) {
 			return ErrImportSourceIncomplete
 		}
