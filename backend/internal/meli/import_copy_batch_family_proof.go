@@ -199,7 +199,7 @@ func copyBatchFamilyProofFromMappings(owner, merchant, familyID string, members 
 				mapping.Aliases = append(mapping.Aliases, alias)
 				totalAliases++
 				if len(mapping.Aliases) > copyBatchMaxFamilyAliases || totalAliases > copyBatchMaxFamilyAliases {
-					return copyBatchFamilyProofV1{}, errCopyBatchFamilyAliasCapacity
+					return copyBatchFamilyProofV1{}, errCopyBatchFamilyAliasLimit
 				}
 			}
 		}
@@ -315,7 +315,7 @@ func validateCopyBatchFamilyProofStructure(proof copyBatchFamilyProofV1) error {
 	for i, mapping := range proof.Mappings {
 		totalAliases += len(mapping.Aliases)
 		if totalAliases > copyBatchMaxFamilyAliases {
-			return errCopyBatchFamilyAliasCapacity
+			return errCopyBatchFamilyAliasLimit
 		}
 		if mapping.UPID != proof.MemberIDs[i] || len(mapping.Roots) == 0 || len(mapping.Roots) > copyBatchMaxFamilyAliases ||
 			len(mapping.Aliases) == 0 || len(mapping.Aliases) > copyBatchMaxFamilyAliases ||

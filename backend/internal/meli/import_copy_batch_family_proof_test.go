@@ -242,7 +242,7 @@ func TestWB06D35CFamilyProofEnforcesAggregateAliasLimit(t *testing.T) {
 		"U2": rows("U2", "MLB", 2000, 250),
 	}
 	if _, err := copyBatchFamilyProofFromMappings(owner, "100", "500", members, overLimit, time.Now()); !errors.Is(err, ErrCopyBatchCapacityExceeded) ||
-		!errors.Is(err, errCopyBatchFamilyAliasCapacity) {
+		!errors.Is(err, errCopyBatchFamilyAliasLimit) {
 		t.Fatalf("Family aggregate alias count above the complete reader limit was accepted: %v", err)
 	}
 	if !slices.Contains(proof.MemberIDs, "U1") {

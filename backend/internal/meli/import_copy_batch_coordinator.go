@@ -21,7 +21,7 @@ var (
 	ErrCopyBatchCapacityExceeded     = errors.New("copy batch capacity exceeded")
 	errCopyBatchGETCapacity          = fmt.Errorf("%w: provider GET limit %d", ErrCopyBatchCapacityExceeded, copyBatchCoordinatorMaxGET)
 	errCopyBatchProofCapacity        = fmt.Errorf("%w: Family proof exceeds %d bytes", ErrCopyBatchCapacityExceeded, copyBatchMaxEvidenceBytes)
-	errCopyBatchFamilyAliasCapacity  = fmt.Errorf("%w: Family alias limit %d", ErrCopyBatchCapacityExceeded, copyBatchMaxFamilyAliases)
+	errCopyBatchFamilyAliasLimit  = fmt.Errorf("%w: Family alias limit %d", ErrCopyBatchCapacityExceeded, copyBatchMaxFamilyAliases)
 	ErrCopyBatchCoordinatorStepYield = errors.New("copy batch coordinator step budget yielded")
 	errCopyBatchCoordinatorLeaseLost = errors.New("copy batch coordinator lease lost")
 	errCopyBatchGETConfiguration     = errors.New("copy batch GET budget is not configured")
