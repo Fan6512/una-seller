@@ -151,7 +151,8 @@ function ClaimMessages({ item }: { item: AfterSalesItem }) {
   </section>;
 }
 
-function AfterSalesRecord({ item, storeName, onOpenConversation }: {
+function AfterSalesRecord({ item, storeName, onOpenConversation, packReady }: {
+  packReady: boolean;
   item: AfterSalesItem; storeName: string; onOpenConversation?: (value: AfterSalesConversation) => void;
 }) {
   return <article className="after-sales-record">
@@ -193,6 +194,8 @@ function AfterSalesRecord({ item, storeName, onOpenConversation }: {
       <span>核验：{formatBeijing(item.checked_at)}</span>
       {item.due_at && <span>{item.due_kind === "resource" ? "卖家强制动作期限：" : item.evidence_current && item.claim_evidence === "verified" ? "详情核实期限：" : "详情期限（待核实）：" }{formatBeijing(item.due_at)}</span>}
     </div>}
+    {item.kind === "message" && packReady && item.can_reply &&
+      <ReplyEditor key={item.checked_at} item={item} recipient={"订单包 " + item.related_id + " 的买家"} />}
     {item.kind === "question" && item.can_reply && <ReplyEditor key={item.checked_at} item={item} recipient="售前公开答复" />}
     {item.kind === "claim" && item.can_read_claim && <ClaimMessages item={item} />}
   </article>;
@@ -416,8 +419,16 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
       </div>
       : <div className="after-sales-record-list">{items.map((item) =>
           <AfterSalesRecord key={JSON.stringify([item.kind, item.store_id, item.site_id, item.seller_id, item.resource_id])} item={item}
+            packReady={Boolean(conversation && refreshState.kind === "success" && refreshState.result.reply_preflight_eligible)}
             storeName={storeNames.get(item.store_id) ?? item.store_id}
             onOpenConversation={conversation ? undefined : setConversation}/>)}</div>}
+    {conversation && refreshState.kind === "success" && refreshState.result.history_partial &&
+      <p role="status" className="after-sales-data-note">
+        当前订单包会话较长，工作台尚未读取完整历史，暂不提供回复。可以继续补齐历史；如需立即回复，请到美客多卖家中心处理。
+      </p>}
+    {conversation && refreshState.kind === "success" && !refreshState.result.history_partial &&
+      !refreshState.result.reply_preflight_eligible && items[0]?.can_reply &&
+      <p className="after-sales-data-note">会话历史可查看；当前无法在工作台完成发送前核验，请到美客多回复。</p>}
     {!reading && nextCursor && <div className="after-sales-load-more">
       <button type="button" className="refresh-button" disabled={loadingMore || updating} onClick={() => void loadMore()}>
         {loadingMore ? "读取中…" : "加载更多"}

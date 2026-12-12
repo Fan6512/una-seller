@@ -231,6 +231,7 @@ func TestAfterSalesLongConversationEventAndHistoryAreIndependentPostgres(t *test
 			})
 			seedMessageOrder(t, c, "MLB", "700")
 			c.service.cfg.AfterSalesConversationSyncEnabled = true
+			c.service.cfg.AfterSalesPackRepliesEnabled = true
 			ctx := t.Context()
 			_, err := c.db.Exec(ctx, `INSERT INTO app.meli_customer_notifications
 (store_id,owner_user_id,parent_seller_id,seller_id,site_id,topic,resource_id,related_id,status,created_at,checked_at)
@@ -271,7 +272,7 @@ VALUES($1,$2,$3,'987654','MLB','marketplace_messages','unreturnedoldrecord','700
 				return c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", cursor)
 			}
 			result, err := refresh("")
-			if err != nil || !result.HistoryPartial || result.HistoryCursor == "" || rowCount() != 151 {
+			if err != nil || !result.HistoryPartial || result.ReplyPreflightEligible || result.HistoryCursor == "" || rowCount() != 151 {
 				t.Fatalf("bounded first history segment was not reported: partial=%t, rows=%d, %v", result.HistoryPartial, rowCount(), err)
 			}
 			foreignCalls := len(c.calls())
@@ -289,7 +290,7 @@ VALUES($1,$2,$3,'987654','MLB','marketplace_messages','unreturnedoldrecord','700
 					t.Fatal(err)
 				}
 			}
-			if result.HistoryPartial || result.HistoryCursor != "" || rowCount() != tc.total+1 {
+			if result.HistoryPartial || result.ReplyPreflightEligible || result.HistoryCursor != "" || rowCount() != tc.total+1 {
 				t.Fatalf("resume lost prior local records or duplicated items: partial=%t rows=%d", result.HistoryPartial, rowCount())
 			}
 			if old := c.count(t, "SELECT count(*) FROM app.meli_customer_notifications WHERE store_id=$1 AND resource_id='unreturnedoldrecord'", c.store); old != 1 {
