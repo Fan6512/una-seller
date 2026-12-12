@@ -30,7 +30,6 @@ func isCopyBatchCoordinatorStepYield(err error, ctx context.Context) bool {
 	return !errors.As(err, &joined)
 }
 
-
 // A candidate is selected-source evidence, not permission to write or a
 // complete Family snapshot. Only the complete reader may produce product
 // material. Provider identities stay outside OwnProduct.
@@ -401,10 +400,10 @@ func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, s
 		result.Cause = ErrCopyBatchCoordinatorStepYield
 		return result, nil
 	}
-	// A failed/unknown reservation is already the authoritative read outcome.
-	// Do not issue a second authorization query on an expired context: that
-	// secondary deadline must not overwrite the original reservation error.
-	if readErr != nil {
+	// An unconfirmed durable reservation is already the authoritative read
+	// outcome. Do not issue a second query on its expired context or risk
+	// obscuring whether the GET budget was charged.
+	if errors.Is(readErr, errCopyBatchGETReservationUnknown) {
 		result.Cause = readErr
 		return result, nil
 	}
@@ -417,6 +416,10 @@ func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, s
 		!bytes.Equal(current.marketsJSON, row.marketsJSON) || !bytes.Equal(current.accessCipher, row.accessCipher) ||
 		current.expires == nil || !current.expires.After(time.Now()) || !current.expires.Equal(*row.expires) {
 		return copyBatchResolution{Selection: selection, State: copyBatchUnpartitioned, Cause: ErrListingAuthorizationChanged}, nil
+	}
+	if readErr != nil {
+		result.Cause = readErr
+		return result, nil
 	}
 	result.ObservedAt = time.Now()
 	result.State = copyBatchResolved
