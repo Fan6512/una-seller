@@ -166,7 +166,7 @@ func (a storeAPI) afterSales(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// The POST requests a local cache refresh; upstream message reads always use GET.
+// Platform reads stay separate from the local list.
 func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
@@ -176,6 +176,18 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 	}
 	owner, ok := a.requireOwner(w, r)
 	if !ok {
+		return
+	}
+	if r.URL.Path == "/api/v1/stores/after-sales/claim-messages" {
+		var target meli.AfterSalesTarget
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&target) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			writeError(w, 400, "after_sales_invalid")
+			return
+		}
+		result, err := a.service.ClaimMessages(r.Context(), owner, target)
+		writeAfterSalesResult(w, result, err)
 		return
 	}
 	var input struct {
@@ -192,6 +204,9 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := a.service.RefreshAfterSalesConversation(r.Context(), owner, input.Store, input.Site, input.Seller, input.Pack, input.HistoryCursor)
+	writeAfterSalesResult(w, result, err)
+}
+func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 	var limited *meli.OrderRateLimitError
 	switch {
 	case err == nil:
@@ -217,7 +232,7 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 // storeAction is a reusable ownership/status gate for store-scoped operations.
 // The platform Access Token never leaves Go, including on a successful check.
 func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/api/v1/stores/after-sales/refresh" {
+	if r.URL.Path == "/api/v1/stores/after-sales/refresh" || r.URL.Path == "/api/v1/stores/after-sales/claim-messages" {
 		a.refreshAfterSales(w, r)
 		return
 	}

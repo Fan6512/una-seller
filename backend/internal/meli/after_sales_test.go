@@ -146,3 +146,39 @@ func TestAfterSalesConversationReadsOnlyExactLocalPackPostgres(t *testing.T) {
 		t.Fatalf("local projection changed after opening: count=%d err=%v", unchanged, err)
 	}
 }
+
+func TestClaimMessagesPostgres(t *testing.T) {
+	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			t.Error("unexpected write")
+		}
+		switch r.URL.Path {
+		case "/marketplace/v2/claims/123":
+			w.Write([]byte(`{"id":123,"resource_id":700,"resource":"order","status":"opened","stage":"dispute","type":"mediations","reason_id":"PDD9939","site_id":"MLB","last_updated":"2026-11-21T00:00:00Z","players":[{"role":"respondent","user_id":987654,"available_actions":[{"action":"send_message_to_mediator","mandatory":false},{"action":"send_message_to_complainant","mandatory":false}]},{"role":"complainant","user_id":111},{"role":"mediator","user_id":222}]}`))
+		case "/marketplace/v2/claims/123/messages":
+			w.Write([]byte(`[{"sender_role":"mediator","receiver_role":"respondent","message":"visible","date_created":"2026-11-21T00:00:00Z","status":"available","message_moderation":{"status":"clean"}},{"sender_role":"respondent","receiver_role":"mediator","message":"hidden","translated_message":"hidden","date_created":"2026-11-22T00:00:00Z","status":"available"}]`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	ctx := t.Context()
+	target := AfterSalesTarget{c.store, "MLB", "987654", "123"}
+	if _, err := c.service.ClaimMessages(ctx, c.owner, target); !errors.Is(err, ErrAfterSalesSyncDisabled) {
+		t.Fatal(err)
+	}
+	c.service.cfg.AfterSalesClaimMessagesEnabled = true
+	if _, err := c.service.ClaimMessages(ctx, c.owner, target); !errors.Is(err, ErrSiteNotAuthorized) || len(c.calls()) != 0 {
+		t.Fatal("missing claim did not fail closed", err)
+	}
+	resource, err := c.prepare(t, c.job("marketplace_claims", "123", "987654"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.apply(t, resource); err != nil {
+		t.Fatal(err)
+	}
+	result, err := c.service.ClaimMessages(ctx, c.owner, target)
+	if err != nil || result.Receiver != "mediator" || len(result.Messages) != 2 || result.Messages[0].Body != "visible" || result.Messages[1].Body != "" || result.Messages[1].Translation != "" || len(result.Revision) != 64 {
+		t.Fatal("invalid thread", err)
+	}
+}

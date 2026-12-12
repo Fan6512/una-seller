@@ -18,6 +18,9 @@ test("after-sales page explains cached results without claiming unread state", (
   assert.match(page, /平台记录的回复/);
   assert.match(page, /item\.direction === "outgoing" \? "卖家发出"/);
   assert.match(page, /不含索赔沟通记录/);
+  assert.match(page, /item.can_read_claim && <ClaimMessages/);
+  assert.match(page, /读取可能改变平台已读状态/);
+  assert.match(api, /claim-messages", "POST"/);
   assert.match(page, /error && items\.length === 0[\s\S]*重试读取/);
   assert.match(page, /item\.time_kind === "updated"/);
   assert.match(page, /item\.claim_evidence !== "verified"/);
