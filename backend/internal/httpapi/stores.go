@@ -220,11 +220,14 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 }
 func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 	var limited *meli.OrderRateLimitError
+	var rejected *meli.ReplyRejection
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, result)
 	case errors.Is(err, meli.ErrReplyUnknown):
 		writeError(w, 409, "after_sales_unknown")
+	case errors.As(err, &rejected):
+		writeJSON(w, 422, map[string]any{"error": "after_sales_rejected", "retry_attempt": rejected.Attempt, "retry_at": rejected.RetryAt})
 	case errors.Is(err, meli.ErrReplyRejected):
 		writeError(w, 422, "after_sales_rejected")
 	case errors.Is(err, meli.ErrAfterSalesSyncDisabled):

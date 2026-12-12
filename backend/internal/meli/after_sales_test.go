@@ -168,7 +168,7 @@ func TestClaimMessagesPostgres(t *testing.T) {
 		case "/marketplace/v2/claims/123":
 			w.Write([]byte(`{"id":123,"resource_id":700,"resource":"order","status":"opened","stage":"dispute","type":"mediations","reason_id":"PDD9939","site_id":"MLB","last_updated":"2026-11-21T00:00:00Z","players":[{"role":"respondent","user_id":987654,"available_actions":[{"action":"send_message_to_mediator","mandatory":false},{"action":"send_message_to_complainant","mandatory":false}]},{"role":"complainant","user_id":111},{"role":"mediator","user_id":222}]}`))
 		case "/marketplace/v2/claims/123/messages":
-			w.Write([]byte(`[{"sender_role":"mediator","receiver_role":"respondent","message":"visible","date_created":"2026-11-23T00:00:00Z","status":"available","message_moderation":{"status":"clean"}},{"sender_role":"respondent","receiver_role":"mediator","message":"hidden","translated_message":"hidden","date_created":"2026-11-22T00:00:00Z","status":"available"}]`))
+			w.Write([]byte(`[{"sender_role":"mediator","receiver_role":"respondent","message":"visible","date_created":"2026-11-23T00:00:00Z","stage":"dispute","status":"available","message_moderation":{"status":"clean"}},{"sender_role":"respondent","receiver_role":"mediator","message":"hidden","translated_message":"hidden","date_created":"2026-11-22T00:00:00Z","status":"available"},{"sender_role":"mediator","receiver_role":"complainant","message":"out of seller scope","date_created":"2026-11-24T00:00:00Z","status":"available","message_moderation":{"status":"clean"}}]`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -217,5 +217,23 @@ func TestClaimMessagesPostgres(t *testing.T) {
 	}
 	if err := send(); !errors.Is(err, ErrReplyUnknown) || posts.Load() != 1 {
 		t.Fatal("repeat", err, posts.Load())
+	}
+}
+
+func TestClaimReplyTurnRequiresActiveStageAndParticipant(t *testing.T) {
+	now := time.Now()
+	for _, roles := range [][2]string{{"respondent", "complainant"}, {"complainant", "respondent"}, {"mediator", "respondent"}} {
+		stage := "claim"
+		if roles[0] == "mediator" {
+			stage = "dispute"
+		}
+		message := claimMessage{Sender: roles[0], Receiver: roles[1], Stage: stage, Body: "synthetic", Created: now}
+		if claimReplyTurn([]claimMessage{message}, stage, roles[1], roles[0]) == "" {
+			t.Fatalf("rejected valid roles %v", roles)
+		}
+		message.Stage = "earlier"
+		if claimReplyTurn([]claimMessage{message}, stage, roles[1], roles[0]) != "" {
+			t.Fatalf("allowed stale-stage turn %v", roles)
+		}
 	}
 }

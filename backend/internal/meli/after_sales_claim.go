@@ -27,6 +27,7 @@ type claimMessage struct {
 	Translation string    `json:"translated_message"`
 	Created     time.Time `json:"date_created"`
 	Status      string    `json:"status"`
+	Stage       string    `json:"stage"`
 	Moderation  struct {
 		Status string `json:"status"`
 	} `json:"message_moderation"`
@@ -90,15 +91,27 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 	if status != 200 || result.Messages == nil {
 		return ClaimThread{}, ErrOrderInvalidResponse
 	}
-	for i := range result.Messages {
-		m := &result.Messages[i]
+	// Keep only messages addressed to or sent by the uniquely verified seller.
+	// The upstream claim-level scope alone is not proof of per-message visibility.
+	visible := result.Messages[:0]
+	knownRole := func(role string) bool {
+		return role == result.SellerRole || role == "mediator" ||
+			(n.claim.otherRoleCount == 1 && role == n.claim.otherRole)
+	}
+	for _, m := range result.Messages {
 		if m.Created.IsZero() || m.Sender == "" || m.Receiver == "" || m.Sender == m.Receiver {
 			return ClaimThread{}, ErrOrderInvalidResponse
+		}
+		if !knownRole(m.Sender) || !knownRole(m.Receiver) ||
+			(m.Sender != result.SellerRole && m.Receiver != result.SellerRole) {
+			continue
 		}
 		if m.Status != "available" || m.Moderation.Status != "clean" {
 			m.Body, m.Translation = "", ""
 		}
+		visible = append(visible, m)
 	}
+	result.Messages = visible
 	if n.status == "opened" && n.claim.otherRoleCount == 1 && n.claim.otherRole != "" {
 		role := ""
 		switch n.stage {
@@ -114,26 +127,36 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 	if err := recheckNotificationSiteSeller(ctx, s.db, job, n.sourceSeller, t.Seller, t.Site); err != nil {
 		return ClaimThread{}, err
 	}
-	// Use the latest inbound turn as the durable key. Moderation or a
-	// reordering of the same messages must not unlock a second submission.
-	var latest claimMessage
-	tied := false
-	for _, m := range result.Messages {
-		if m.Created.After(latest.Created) {
-			latest = m
-			tied = false
-		} else if m.Created.Equal(latest.Created) {
-			tied = true
-		}
-	}
-	if !tied && latest.Body != "" && latest.Receiver == result.SellerRole && result.Receiver != "" && latest.Sender == result.Receiver {
-		result.turn = latest.Created.UTC().Format(time.RFC3339Nano)
-		result.CanReply = s.cfg.AfterSalesClaimRepliesEnabled
-	}
-	snapshot, err := json.Marshal(result)
+	result.turn = claimReplyTurn(result.Messages, n.stage, result.SellerRole, result.Receiver)
+	result.CanReply = result.turn != "" && s.cfg.AfterSalesClaimRepliesEnabled
+	snapshot, err := json.Marshal(struct {
+		Stage  string
+		Thread ClaimThread
+	}{n.stage, result})
 	if err != nil {
 		return ClaimThread{}, err
 	}
 	result.Revision = fmt.Sprintf("%x", sha256.Sum256(snapshot))
 	return result, nil
+}
+
+// Do not use a message from an earlier claim phase to authorize a new reply.
+func claimReplyTurn(messages []claimMessage, stage, sellerRole, receiver string) string {
+	if receiver == "" || (stage != "claim" && stage != "dispute") {
+		return ""
+	}
+	var latest claimMessage
+	tied := false
+	for _, m := range messages {
+		if m.Created.After(latest.Created) {
+			latest, tied = m, false
+		} else if m.Created.Equal(latest.Created) {
+			tied = true
+		}
+	}
+	if !tied && latest.Stage == stage && latest.Body != "" &&
+		latest.Receiver == sellerRole && latest.Sender == receiver {
+		return latest.Created.UTC().Format(time.RFC3339Nano)
+	}
+	return ""
 }

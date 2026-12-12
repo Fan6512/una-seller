@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +14,8 @@ import (
 func TestAfterSalesQuestionReplyPostgres(t *testing.T) {
 	var posts atomic.Int32
 	var hold atomic.Bool
+	var status atomic.Int32
+	status.Store(429)
 	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/marketplace/questions/123":
@@ -26,7 +29,11 @@ func TestAfterSalesQuestionReplyPostgres(t *testing.T) {
 			if json.NewDecoder(r.Body).Decode(&body) != nil || body.ID != 123 || body.Text != "reply" || r.Header.Get("Authorization") == "" {
 				t.Error("bad answer payload")
 			}
-			w.WriteHeader(201)
+			w.Header().Set("Retry-After", "120")
+			w.WriteHeader(int(status.Load()))
+			if status.Load() == 201 {
+				fmt.Fprint(w, `{"id":123,"status":"ANSWERED","answer":{"status":"ACTIVE"}}`)
+			}
 		default:
 			t.Error("unexpected request")
 			http.NotFound(w, r)
@@ -58,10 +65,37 @@ func TestAfterSalesQuestionReplyPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	hold.Store(false)
+	var rejection *ReplyRejection
+	if err := send(); !errors.As(err, &rejection) || rejection.Attempt != 1 || time.Until(rejection.RetryAt) < 110*time.Second {
+		t.Fatal("first rejection", err)
+	}
+	if err := send(); !errors.As(err, &rejection) || posts.Load() != 1 {
+		t.Fatal("normal confirmation must not replay", err, posts.Load())
+	}
+	reply.RetryAttempt = rejection.Attempt
+	if err := send(); !errors.As(err, &rejection) || posts.Load() != 1 {
+		t.Fatal("retry before cooldown", err, posts.Load())
+	}
+	expire := func() {
+		t.Helper()
+		if _, err := c.db.Exec(ctx, "UPDATE app.after_sales_replies SET retry_at=now()-interval '1 second' WHERE store_id=$1", c.store); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expire()
+	if err := send(); !errors.As(err, &rejection) || rejection.Attempt != 2 || posts.Load() != 2 {
+		t.Fatal("second confirmed rejection", err, posts.Load())
+	}
+	expire()
+	if err := send(); !errors.As(err, &rejection) || posts.Load() != 2 {
+		t.Fatal("old confirmation replayed", err, posts.Load())
+	}
+	reply.RetryAttempt = rejection.Attempt
+	status.Store(201)
 	if err := send(); err != nil {
 		t.Fatal(err)
 	}
-	if err := send(); !errors.Is(err, ErrReplyUnknown) || posts.Load() != 1 {
+	if err := send(); !errors.Is(err, ErrReplyUnknown) || posts.Load() != 3 {
 		t.Fatal("repeat", err, posts.Load())
 	}
 }
@@ -108,6 +142,15 @@ func TestAfterSalesPackReplyPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	active.Store(true)
+	refresh, err := c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", "")
+	if err != nil || !refresh.ReplyPreflightEligible {
+		t.Fatal("complete bounded pack was not eligible", err)
+	}
+	page, err = c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", 50, "")
+	if err != nil || len(page.Items) != 1 {
+		t.Fatal(err)
+	}
+	reply.Checked = page.Items[0].CheckedAt
 	for range 2 {
 		if err := send(); !errors.Is(err, ErrReplyUnknown) {
 			t.Fatal(err)
@@ -115,5 +158,16 @@ func TestAfterSalesPackReplyPostgres(t *testing.T) {
 	}
 	if posts.Load() != 1 {
 		t.Fatal("ambiguous reply replayed", posts.Load())
+	}
+}
+
+func TestQuestionReplyReceiptMustMatchQuestion(t *testing.T) {
+	for _, body := range []string{"<html>OK</html>", `{"id":123,"status":"ANSWERED"}`, `{"id":124,"status":"ANSWERED","answer":{"status":"ACTIVE"}}`} {
+		if verifiedQuestionReceipt(strings.NewReader(body), "123") {
+			t.Fatalf("accepted ambiguous receipt: %s", body)
+		}
+	}
+	if !verifiedQuestionReceipt(strings.NewReader(`{"id":123,"status":"ANSWERED","answer":{"status":"ACTIVE"}}`), "123") {
+		t.Fatal("rejected matching receipt")
 	}
 }
