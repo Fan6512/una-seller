@@ -83,8 +83,11 @@ func decodeCustomerNotice(raw json.RawMessage, job notifications.Job, auth Autho
 			Text       string      `json:"text"`
 			Translated string      `json:"text_translated"`
 			Created    time.Time   `json:"date_created"`
+			Hold       bool        `json:"hold"`
+			Deleted    bool        `json:"deleted_from_listing"`
 			Answer     *struct {
-				Text string `json:"text"`
+				Status string `json:"status"`
+				Text   string `json:"text"`
 			} `json:"answer"`
 		}
 		if json.Unmarshal(raw, &q) != nil || q.ID.String() != n.id || !customerItemID.MatchString(q.ItemID) {
@@ -98,7 +101,11 @@ func decodeCustomerNotice(raw json.RawMessage, job notifications.Job, auth Autho
 		n.sourceSeller = q.SellerID.String()
 		n.site, n.related, n.status, n.created = q.SiteID, q.ItemID, q.Status, q.Created
 		n.body, n.translated = q.Text, q.Translated
-		if q.Answer != nil {
+		if q.Deleted {
+			n.status = "DELETED"
+		} else if q.Hold {
+			n.status = "ON_HOLD"
+		} else if q.Status == "ANSWERED" && q.Answer != nil && q.Answer.Status == "ACTIVE" {
 			n.answer = q.Answer.Text
 		}
 	case messageTopic:
@@ -108,14 +115,14 @@ func decodeCustomerNotice(raw json.RawMessage, job notifications.Job, auth Autho
 		if json.Unmarshal(raw, &p) != nil || len(p.Messages) != 1 {
 			return n, ErrOrderInvalidResponse
 		}
-		return decodeCustomerMessage(p.Messages[0], n.id, job, auth, checked)
+		return decodeCustomerMessage(p.Messages[0], n.id, job, auth, checked, packScope{})
 	default:
 		return n, notifications.ErrScope
 	}
 	return validateCustomerNotice(n)
 }
 
-func decodeCustomerMessage(raw json.RawMessage, id string, job notifications.Job, auth AuthorizedStore, checked time.Time) (customerNotice, error) {
+func decodeCustomerMessage(raw json.RawMessage, id string, job notifications.Job, auth AuthorizedStore, checked time.Time, scope packScope) (customerNotice, error) {
 	n := customerNotice{id: id, checked: checked}
 	var msg struct {
 		ID         string `json:"id"`
@@ -126,7 +133,7 @@ func decodeCustomerMessage(raw json.RawMessage, id string, job notifications.Job
 		From       struct {
 			UserID notificationID `json:"user_id"`
 		} `json:"from"`
-		To struct {
+		To *struct {
 			UserID notificationID `json:"user_id"`
 		} `json:"to"`
 		Date struct {
@@ -141,9 +148,11 @@ func decodeCustomerMessage(raw json.RawMessage, id string, job notifications.Job
 		return n, ErrOrderInvalidResponse
 	}
 	var seller, pack string
+	var singularSeller bool
 	for _, resource := range msg.Resources {
 		switch resource.Name {
-		case "sellers":
+		case "seller", "sellers":
+			singularSeller = resource.Name == "seller"
 			if seller != "" || !orderNumber(resource.ID.String()) || resource.ID.String() == "0" {
 				return n, ErrOrderInvalidResponse
 			}
@@ -163,8 +172,18 @@ func decodeCustomerMessage(raw json.RawMessage, id string, job notifications.Job
 	if err != nil {
 		return n, err
 	}
-	from, to := msg.From.UserID.String(), msg.To.UserID.String()
-	if !orderNumber(from) || !orderNumber(to) || from == "0" || to == "0" {
+	from := msg.From.UserID.String()
+	var to string
+	if msg.To != nil {
+		to = msg.To.UserID.String()
+		if !orderNumber(to) || to == "0" {
+			return n, ErrOrderInvalidResponse
+		}
+	} else if !singularSeller || seller != n.seller || scope != (packScope{msg.SiteID, n.seller, pack}) {
+		// Pack responses may omit the recipient. Require exact child scope.
+		return n, notifications.ErrScope
+	}
+	if !orderNumber(from) || from == "0" {
 		return n, ErrOrderInvalidResponse
 	}
 	isSeller := func(id string) bool { return id == n.seller || id == auth.SellerID }
@@ -175,7 +194,7 @@ func decodeCustomerMessage(raw json.RawMessage, id string, job notifications.Job
 		}
 	}
 	switch {
-	case isSeller(to) && !isSeller(from):
+	case (to == "" || isSeller(to)) && !isSeller(from):
 		n.direction = "incoming"
 	case isSeller(from) && !isSeller(to):
 		n.direction = "outgoing"
@@ -211,8 +230,11 @@ func (s *Service) prepareCustomerNotification(ctx context.Context, job notificat
 	switch job.Topic {
 	case "marketplace_questions":
 		prefix = "/marketplace/questions/"
-	case "marketplace_messages":
-		prefix = "/marketplace/messages/"
+	case messageTopic:
+		if !s.cfg.AfterSalesConversationSyncEnabled {
+			// Never fall back to an upstream read with unknown read-receipt behavior.
+			return notifications.VerifiedResource{}, &notifications.Deferred{Cause: ErrAfterSalesSyncDisabled, Reason: notifications.DeferMessageSyncDisabled, Delay: time.Minute}
+		}
 	default:
 		return notifications.VerifiedResource{}, notifications.ErrScope
 	}
@@ -223,7 +245,7 @@ func (s *Service) prepareCustomerNotification(ctx context.Context, job notificat
 	if !notificationStoreMatches(auth, job) {
 		return notifications.VerifiedResource{}, notifications.ErrScope
 	}
-	if job.Topic == messageTopic && s.cfg.AfterSalesConversationSyncEnabled {
+	if job.Topic == messageTopic {
 		return s.preparePackNotification(ctx, job, auth)
 	}
 	checked := time.Now().UTC().Truncate(time.Microsecond)

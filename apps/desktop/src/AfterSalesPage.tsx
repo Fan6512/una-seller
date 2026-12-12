@@ -20,6 +20,8 @@ const siteLabels: Record<string, string> = {
   MLB: "巴西", MLM: "墨西哥", MLA: "阿根廷", MLC: "智利", MCO: "哥伦比亚",
 };
 const statusLabels: Record<string, string> = {
+  ON_HOLD: "暂停答复",
+  DELETED: "已删除",
   UNANSWERED: "待回复",
   ANSWERED: "已回复",
   CLOSED_UNANSWERED: "已关闭",
