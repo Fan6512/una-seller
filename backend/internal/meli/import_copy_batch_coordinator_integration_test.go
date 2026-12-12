@@ -952,32 +952,33 @@ func TestWB06D35CCoordinatorTerminalSettlementIgnoresCorruptAnchorEvidence(t *te
 				// Simulate out-of-band evidence corruption after persistence. The
 				// production immutability trigger is deliberately bypassed only in
 				// this isolated test transaction.
-				corruptTx, err := f.db.Begin(ctx)
-				if err != nil {
+				if _, err := f.db.Exec(ctx, `ALTER TABLE app.meli_copy_batch_selections DISABLE TRIGGER meli_copy_batch_selections_guard`); err != nil {
 					t.Fatal(err)
 				}
-				defer corruptTx.Rollback(ctx)
-				if _, err := corruptTx.Exec(ctx, `ALTER TABLE app.meli_copy_batch_selections DISABLE TRIGGER meli_copy_batch_selections_guard`); err != nil {
-					t.Fatal(err)
-				}
+				triggerDisabled := true
+				defer func() {
+					if triggerDisabled {
+						if _, err := f.db.Exec(ctx, `ALTER TABLE app.meli_copy_batch_selections ENABLE TRIGGER meli_copy_batch_selections_guard`); err != nil {
+							t.Errorf("restore selection immutability trigger: %v", err)
+						}
+					}
+				}()
 				switch corruption {
 				case "digest":
-					if _, err := corruptTx.Exec(ctx, `UPDATE app.meli_copy_batch_selections
+					if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batch_selections
  SET evidence_digest=repeat('f',64) WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND ordinal=1`, f.owner, f.batch); err != nil {
 						t.Fatal(err)
 					}
 				case "version":
-					if _, err := corruptTx.Exec(ctx, `UPDATE app.meli_copy_batch_selections
+					if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batch_selections
  SET evidence_version=2 WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND ordinal=1`, f.owner, f.batch); err != nil {
 						t.Fatal(err)
 					}
 				}
-				if _, err := corruptTx.Exec(ctx, `ALTER TABLE app.meli_copy_batch_selections ENABLE TRIGGER meli_copy_batch_selections_guard`); err != nil {
+				if _, err := f.db.Exec(ctx, `ALTER TABLE app.meli_copy_batch_selections ENABLE TRIGGER meli_copy_batch_selections_guard`); err != nil {
 					t.Fatal(err)
 				}
-				if err := corruptTx.Commit(ctx); err != nil {
-					t.Fatal(err)
-				}
+				triggerDisabled = false
 
 				tx, err := f.db.Begin(ctx)
 				if err != nil {
