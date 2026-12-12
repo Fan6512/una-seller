@@ -14,12 +14,17 @@ import (
 func TestAfterSalesQuestionReplyPostgres(t *testing.T) {
 	var posts atomic.Int32
 	var hold atomic.Bool
+	var answered atomic.Bool
 	var status atomic.Int32
 	status.Store(429)
 	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/marketplace/questions/123":
-			fmt.Fprintf(w, `{"id":123,"seller_id":987654,"site_id":"MLB","item_id":"CBT123","text":"question","status":"UNANSWERED","hold":%t,"deleted_from_listing":false,"date_created":"2026-11-20T00:00:00Z"}`, hold.Load())
+			if answered.Load() {
+				fmt.Fprint(w, `{"id":123,"seller_id":987654,"site_id":"MLB","item_id":"CBT123","text":"question","status":"ANSWERED","answer":{"text":"reply","status":"ACTIVE"},"hold":false,"deleted_from_listing":false,"date_created":"2026-11-20T00:00:00Z"}`)
+			} else {
+				fmt.Fprintf(w, `{"id":123,"seller_id":987654,"site_id":"MLB","item_id":"CBT123","text":"question","status":"UNANSWERED","hold":%t,"deleted_from_listing":false,"date_created":"2026-11-20T00:00:00Z"}`, hold.Load())
+			}
 		case r.Method == "POST" && r.URL.Path == "/marketplace/answers":
 			posts.Add(1)
 			var body struct {
@@ -32,6 +37,7 @@ func TestAfterSalesQuestionReplyPostgres(t *testing.T) {
 			w.Header().Set("Retry-After", "120")
 			w.WriteHeader(int(status.Load()))
 			if status.Load() == 201 {
+				answered.Store(true)
 				fmt.Fprint(w, `{"id":6894368802,"seller_id":987654,"text":"question","item_id":"CBT123","status":"ANSWERED","answer":{"text":"reply","status":"ACTIVE"}}`)
 			}
 		default:
@@ -148,24 +154,5 @@ func TestAfterSalesQuestionReply202RequiresQuestionReadbackPostgres(t *testing.T
 	}
 	if err := c.service.ReplyAfterSales(ctx, c.owner, reply); !errors.Is(err, ErrAfterSalesHistoryChanged) || posts.Load() != 1 {
 		t.Fatalf("a confirmed answer was replayed: err=%v posts=%d", err, posts.Load())
-	}
-}
-
-func TestQuestionReplyReceiptUsesQuestionFieldsNotResponseID(t *testing.T) {
-	good := `{"id":6894368802,"seller_id":987654,"text":"question","item_id":"CBT123","status":"ANSWERED","answer":{"text":"reply","status":"ACTIVE"}}`
-	if !verifiedQuestionReceipt(strings.NewReader(good), "987654", "CBT123", "question", "reply") {
-		t.Fatal("rejected official response shape with a distinct response id")
-	}
-	for _, body := range []string{
-		"<html>OK</html>",
-		`{"id":6894368802,"seller_id":987655,"text":"question","item_id":"CBT123","status":"ANSWERED","answer":{"text":"reply","status":"ACTIVE"}}`,
-		`{"id":6894368802,"seller_id":987654,"text":"other question","item_id":"CBT123","status":"ANSWERED","answer":{"text":"reply","status":"ACTIVE"}}`,
-		`{"id":6894368802,"seller_id":987654,"text":"question","item_id":"OTHER","status":"ANSWERED","answer":{"text":"reply","status":"ACTIVE"}}`,
-		`{"id":6894368802,"seller_id":987654,"text":"question","item_id":"CBT123","status":"ANSWERED","answer":{"text":"different reply","status":"ACTIVE"}}`,
-		`{"id":6894368802,"seller_id":987654,"text":"question","item_id":"CBT123","status":"ANSWERED","answer":{"text":"reply","status":"DISABLED"}}`,
-	} {
-		if verifiedQuestionReceipt(strings.NewReader(body), "987654", "CBT123", "question", "reply") {
-			t.Fatalf("accepted ambiguous receipt: %s", body)
-		}
 	}
 }

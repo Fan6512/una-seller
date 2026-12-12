@@ -89,14 +89,10 @@ func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSale
 		return ErrAfterSalesHistoryChanged
 	}
 	return s.dispatchReply(ctx, owner, r, auth, r.Resource, r.Resource, "/marketplace/answers", map[string]any{"question_id": json.Number(r.Resource), "text": r.Text},
-		func(verifyCtx context.Context, resp *http.Response) bool {
-			if (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated) &&
-				verifiedQuestionReceipt(resp.Body, r.Seller, related, body, r.Text) {
-				return true
-			}
-			// The POST receipt's id is not the question id in the official example.
-			// If the receipt is incomplete or asynchronous, reconcile by the original
-			// question resource. This is read-only and never authorizes another POST.
+		func(verifyCtx context.Context, _ *http.Response) bool {
+			// The POST example's id is not the question id and its receipt omits site_id.
+			// Always reconcile the exact original question resource before accepting.
+			// This GET is read-only and never authorizes another POST.
 			return s.verifiedQuestionReplyReadback(verifyCtx, auth, job, r, related, body)
 		})
 }
@@ -191,28 +187,6 @@ func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesR
 		return ErrReplyRejected
 	}
 	return nil
-}
-
-func verifiedQuestionReceipt(body io.Reader, seller, related, questionText, answerText string) bool {
-	var result struct {
-		ID       json.Number `json:"id"`
-		SellerID json.Number `json:"seller_id"`
-		Text     string      `json:"text"`
-		ItemID   string      `json:"item_id"`
-		Status   string      `json:"status"`
-		Answer   *struct {
-			Text   string `json:"text"`
-			Status string `json:"status"`
-		} `json:"answer"`
-	}
-	// The official POST example returns a distinct answer id, not question_id.
-	// Require the original question identity and exact submitted answer instead.
-	const cap = 64 * 1024
-	b, err := io.ReadAll(io.LimitReader(body, cap+1))
-	return err == nil && len(b) > 0 && len(b) <= cap && json.Unmarshal(b, &result) == nil &&
-		result.ID.String() != "" && result.ID.String() != "0" && result.SellerID.String() == seller &&
-		result.Text == questionText && result.ItemID == related && result.Status == "ANSWERED" &&
-		result.Answer != nil && result.Answer.Text == answerText && result.Answer.Status == "ACTIVE"
 }
 
 func (s *Service) verifiedQuestionReplyReadback(ctx context.Context, auth AuthorizedStore, job notifications.Job, r AfterSalesReply, related, questionText string) bool {
