@@ -891,8 +891,10 @@ func TestWB06D35CCoordinatorTerminalSettlementIgnoresCorruptAnchorEvidence(t *te
 					AccessHash: [32]byte{1}, MarketsHash: [32]byte{2},
 				}
 				selectedMapping := copyBatchProofTestMapping("U1", "CBT10", "MLB900001")
+				selectedMapping.Owner = json.Number(f.merchant)
 				selectedMapping.Links[0].Site = "MLB"
 				selectedMapping.Links[0].UP = "MLBU1"
+				selectedMapping.Links[0].ParentSeller = json.Number(f.merchant)
 				_, err = progress.readCopyBatchFamilyMappingProof(f.owner, f.merchant, "500", []string{"U1", "U2"},
 					func(string, any) error { return ErrCopyBatchCoordinatorStepYield },
 					map[string][]importUPMapping{"U1": {selectedMapping}}, time.Now())
