@@ -432,7 +432,7 @@ func readImportSourceMode(owner, merchant string, markets []Marketplace, scope L
 	localUPOwners := map[string]string{}
 	rootOwners := map[string]string{}
 	readAlias := func(link importLink, root, up string) (ImportSourceAlias, error) {
-		if seenItems[link.Item] || len(seenItems) >= 500 {
+		if seenItems[link.Item] || len(seenItems) >= copyBatchMaxFamilyAliases {
 			return ImportSourceAlias{}, ErrImportSourceIncomplete
 		}
 		local, err := loadItem(link.Item)
