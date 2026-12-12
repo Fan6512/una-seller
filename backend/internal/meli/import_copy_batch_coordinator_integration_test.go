@@ -890,9 +890,12 @@ func TestWB06D35CCoordinatorTerminalSettlementIgnoresCorruptAnchorEvidence(t *te
 					Selection: selection, SelectedUP: "U1", Parent: "CBT10",
 					AccessHash: [32]byte{1}, MarketsHash: [32]byte{2},
 				}
+				selectedMapping := copyBatchProofTestMapping("U1", "CBT10", "MLB900001")
+				selectedMapping.Links[0].Site = "MLB"
+				selectedMapping.Links[0].UP = "MLBU1"
 				_, err = progress.readCopyBatchFamilyMappingProof(f.owner, f.merchant, "500", []string{"U1", "U2"},
 					func(string, any) error { return ErrCopyBatchCoordinatorStepYield },
-					map[string][]importUPMapping{"U1": {copyBatchProofTestMapping("U1", "CBT10", "MLB900001")}}, time.Now())
+					map[string][]importUPMapping{"U1": {selectedMapping}}, time.Now())
 				if !errors.Is(err, ErrCopyBatchCoordinatorStepYield) || progress.Prefix == nil {
 					t.Fatalf("checkpoint prefix setup: %v", err)
 				}

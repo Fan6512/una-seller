@@ -476,7 +476,11 @@ func releaseCoordinatorBytes(ctx context.Context, tx pgx.Tx, owner, batch string
 	// make the task impossible to cancel or settle.
 	remaining := count - size
 	if remaining < 0 {
-		return errCopyBatchEvidenceCount
+		// Terminal cleanup must not be blocked by stale/corrupt byte accounting.
+		// The evidence remains stored for audit; this counter only budgets future
+		// coordinator work, and no new coordinator work follows cancellation or
+		// exhausted settlement.
+		remaining = 0
 	}
 	_, err = tx.Exec(ctx, `UPDATE app.meli_copy_batches SET identity_evidence_bytes=$3 WHERE owner_user_id=$1::uuid AND id=$2::uuid`, owner, batch, remaining)
 	return err
