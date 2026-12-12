@@ -100,7 +100,7 @@ func TestAfterSalesQuestionReplyPostgres(t *testing.T) {
 	if err := send(); err != nil {
 		t.Fatal(err)
 	}
-	if err := send(); !errors.Is(err, ErrReplyUnknown) || posts.Load() != 3 {
+	if err := send(); !errors.Is(err, ErrAfterSalesHistoryChanged) || posts.Load() != 3 {
 		t.Fatal("repeat", err, posts.Load())
 	}
 }
