@@ -177,6 +177,118 @@ func TestWB06D35CCoordinatorIdentityReadBuildsFamilyProofOncePerMember(t *testin
 	}
 }
 
+func TestWB06D35CCoordinatorFamilyCheckpointReclaim(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	f, ctx := newWB06D34BFixture(t)
+	s := &Service{db: f.db}
+	task, err := s.claimCopyBatchCoordinatorTask(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	progress := copyBatchFamilyProgress{
+		Selection:  copyBatchSelection{f.store, "MLB", "remote", "MLB900001"},
+		SelectedUP: "U1", Parent: "CBT10", AccessHash: [32]byte{1}, MarketsHash: [32]byte{2},
+	}
+	_, err = progress.readCopyBatchFamilyMappingProof(f.owner, "100", "500", []string{"U1", "U2", "U3"},
+		func(string, any) error { return ErrCopyBatchCoordinatorStepYield },
+		map[string][]importUPMapping{"U1": {copyBatchProofTestMapping("U1", "CBT10", "MLB900001")}}, time.Now())
+	if !errors.Is(err, ErrCopyBatchCoordinatorStepYield) || progress.Prefix == nil {
+		t.Fatalf("missing prefix: %v", err)
+	}
+	if err := s.yieldCopyBatchFamily(ctx, task, 2, progress, time.Second); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+		t.Fatalf("wrong ordinal accepted: %v", err)
+	}
+	notCommitted := errors.New("synthetic commit failure")
+	err = s.yieldCopyBatchFamilyWithCommit(ctx, task, 1, progress, time.Second, func(context.Context, pgx.Tx) error { return notCommitted })
+	if !errors.Is(err, notCommitted) {
+		t.Fatalf("uncommitted yield accepted: %v", err)
+	}
+	err = s.yieldCopyBatchFamilyWithCommit(ctx, task, 1, progress, 3*time.Second, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		return errors.New("synthetic lost acknowledgement")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.yieldCopyBatchFamily(ctx, task, 1, progress, time.Second); err == nil {
+		t.Fatal("duplicate yield accepted")
+	}
+	if err := s.reserveCopyBatchCoordinatorGET(ctx, task); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+		t.Fatalf("released lease allowed a GET: %v", err)
+	}
+	var delayed bool
+	if err := f.db.QueryRow(ctx, `SELECT next_due_at-updated_at>=interval '2.9 seconds' AND failures=0 AND lease_token IS NULL
+ FROM app.meli_copy_tasks WHERE id=$1::uuid`, task.ID).Scan(&delayed); err != nil || !delayed {
+		t.Fatalf("yield did not release fairly: %v", err)
+	}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET next_due_at=clock_timestamp() WHERE id=$1::uuid`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	restarted := &Service{db: f.db}
+	next, err := restarted.claimCopyBatchCoordinatorTask(ctx)
+	if err != nil || next.Lease == task.Lease || next.Attempts != 2 || next.Failures != 0 {
+		t.Fatalf("reclaim failed: %v", err)
+	}
+	saved, err := next.restoreFamilyCheckpoint()
+	if err != nil || saved.Bytes != len(next.Checkpoint) || saved.Ordinal != 1 || len(saved.Progress.Prefix.Mappings) != 1 {
+		t.Fatalf("checkpoint roundtrip: %v", err)
+	}
+	for _, change := range []string{"batch", "digest", "revision", "bytes", "trailing"} {
+		bad := next
+		switch change {
+		case "batch":
+			bad.BatchID = f.owner
+		case "digest":
+			bad.PayloadDigest = strings.Repeat("b", 64)
+		case "revision":
+			bad.PlanRevision++
+		case "bytes":
+			bad.EvidenceBytes++
+		case "trailing":
+			bad.Checkpoint = append(slices.Clone(next.Checkpoint), ' ')
+			bad.EvidenceBytes++
+		}
+		if _, err := bad.restoreFamilyCheckpoint(); err == nil {
+			t.Fatalf("accepted changed %s", change)
+		}
+	}
+	_, err = saved.Progress.readCopyBatchFamilyMappingProof(f.owner, "100", "500", []string{"U1", "U2", "U3"},
+		func(path string, target any) error {
+			if path == "/marketplace/user-products/U2/mapping" {
+				*target.(*[]importUPMapping) = []importUPMapping{copyBatchProofTestMapping("U2", "CBT20", "MLB900002")}
+				return nil
+			}
+			if path != "/marketplace/user-products/U3/mapping" {
+				t.Fatalf("unexpected GET %s", path)
+			}
+			return ErrCopyBatchCoordinatorStepYield
+		}, nil, time.Now())
+	if !errors.Is(err, ErrCopyBatchCoordinatorStepYield) || len(saved.Progress.Prefix.Mappings) != 2 {
+		t.Fatalf("wrong member after retry: %v", err)
+	}
+	stale := next
+	stale.Lease = task.Lease
+	if err := restarted.yieldCopyBatchFamily(ctx, stale, 1, saved.Progress, time.Second); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+		t.Fatalf("stale writer: %v", err)
+	}
+	if err := restarted.yieldCopyBatchFamily(ctx, next, 1, saved.Progress, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.cancelCopyBatchRecord(ctx, f.owner, f.batch); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.yieldCopyBatchFamily(ctx, next, 1, saved.Progress, time.Second); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+		t.Fatalf("cancelled batch saved a checkpoint: %v", err)
+	}
+	var cleared bool
+	if err := f.db.QueryRow(ctx, `SELECT t.checkpoint IS NULL AND b.identity_evidence_bytes=0 AND t.state='cancelled'
+ FROM app.meli_copy_tasks t JOIN app.meli_copy_batches b ON b.id=t.batch_id WHERE t.id=$1::uuid`, task.ID).Scan(&cleared); err != nil || !cleared {
+		t.Fatalf("cancellation retained checkpoint bytes: %v", err)
+	}
+}
+
 func TestWB06D35CCoordinatorClaimReclaimsExpiredLease(t *testing.T) {
 	useWB06D35AIsolatedTestDatabase(t)
 	f, ctx := newWB06D34BFixture(t)
@@ -214,6 +326,9 @@ func TestWB06D35CCoordinatorClaimExhaustsRepeatedExpiredLeases(t *testing.T) {
 	useWB06D35AIsolatedTestDatabase(t)
 	f, ctx := newWB06D34BFixture(t)
 	s := &Service{db: f.db}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batches SET identity_evidence_bytes=octet_length('stale checkpoint'::bytea) WHERE id=$1::uuid`, f.batch); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks
  SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()-interval '1 second',
      failures=$2,attempts=4,checkpoint='stale checkpoint',next_due_at=clock_timestamp()-interval '1 minute'
@@ -241,7 +356,7 @@ func TestWB06D35CCoordinatorClaimExhaustsRepeatedExpiredLeases(t *testing.T) {
 	var batchState string
 	var batchFinished *time.Time
 	var reviewRows int
-	if err := f.db.QueryRow(ctx, `SELECT state,finished_at FROM app.meli_copy_batches WHERE id=$1::uuid`, f.batch).Scan(&batchState, &batchFinished); err != nil {
+	if err := f.db.QueryRow(ctx, `SELECT state,finished_at FROM app.meli_copy_batches WHERE id=$1::uuid AND identity_evidence_bytes=0`, f.batch).Scan(&batchState, &batchFinished); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.db.QueryRow(ctx, `SELECT count(*) FROM app.meli_copy_batch_selections
