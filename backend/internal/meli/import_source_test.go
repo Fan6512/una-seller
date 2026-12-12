@@ -125,9 +125,12 @@ func TestWB06D35CImportSourcePerUPAliasLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("501 Family aliases across two UPs were rejected: %v", err)
 	}
-	if len(got.Variants) != 2 || len(got.Variants[0].Aliases)+len(got.Variants[1].Aliases) != 501 {
-		t.Fatalf("Family alias coverage mismatch: variants=%d aliases=%d",
-			len(got.Variants), len(got.Variants[0].Aliases)+len(got.Variants[1].Aliases))
+	aliases := 0
+	for _, variant := range got.Variants {
+		aliases += len(variant.Aliases)
+	}
+	if len(got.Variants) != 2 || aliases != 501 {
+		t.Fatalf("Family alias coverage mismatch: variants=%d aliases=%d", len(got.Variants), aliases)
 	}
 
 	// The same limit remains hard for one UP, even when the Family has only
