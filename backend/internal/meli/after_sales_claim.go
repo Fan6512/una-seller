@@ -27,12 +27,16 @@ type claimMessage struct {
 	Translation string    `json:"translated_message"`
 	Created     time.Time `json:"date_created"`
 	Status      string    `json:"status"`
+	Stage       string    `json:"stage"`
 	Moderation  struct {
 		Status string `json:"status"`
 	} `json:"message_moderation"`
 }
 
 type ClaimThread struct {
+	CanReply   bool `json:"can_reply,omitempty"`
+	parent     string
+	turn       string
 	Messages   []claimMessage `json:"messages"`
 	SellerRole string         `json:"seller_role"`
 	Receiver   string         `json:"receiver_role,omitempty"`
@@ -79,7 +83,7 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 	if status != 200 || err != nil || n.seller != t.Seller || n.site != t.Site || n.claim.sellerRoleCount != 1 {
 		return ClaimThread{}, notifications.ErrScope
 	}
-	result := ClaimThread{SellerRole: n.claim.sellerRole}
+	result := ClaimThread{SellerRole: n.claim.sellerRole, parent: parent}
 	status, err = s.orderGET(ctx, auth.AccessToken, path+"/messages", &result.Messages)
 	if err != nil {
 		return ClaimThread{}, err
@@ -123,10 +127,36 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 	if err := recheckNotificationSiteSeller(ctx, s.db, job, n.sourceSeller, t.Seller, t.Site); err != nil {
 		return ClaimThread{}, err
 	}
-	snapshot, err := json.Marshal(result)
+	result.turn = claimReplyTurn(result.Messages, n.stage, result.SellerRole, result.Receiver)
+	result.CanReply = result.turn != "" && s.cfg.AfterSalesClaimRepliesEnabled
+	snapshot, err := json.Marshal(struct {
+		Stage  string
+		Thread ClaimThread
+	}{n.stage, result})
 	if err != nil {
 		return ClaimThread{}, err
 	}
 	result.Revision = fmt.Sprintf("%x", sha256.Sum256(snapshot))
 	return result, nil
+}
+
+// Do not use a message from an earlier claim phase to authorize a new reply.
+func claimReplyTurn(messages []claimMessage, stage, sellerRole, receiver string) string {
+	if receiver == "" || (stage != "claim" && stage != "dispute") {
+		return ""
+	}
+	var latest claimMessage
+	tied := false
+	for _, m := range messages {
+		if m.Created.After(latest.Created) {
+			latest, tied = m, false
+		} else if m.Created.Equal(latest.Created) {
+			tied = true
+		}
+	}
+	if !tied && latest.Stage == stage && latest.Body != "" &&
+		latest.Receiver == sellerRole && latest.Sender == receiver {
+		return latest.Created.UTC().Format(time.RFC3339Nano)
+	}
+	return ""
 }
