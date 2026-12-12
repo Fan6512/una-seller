@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -105,6 +106,121 @@ func TestAfterSalesQuestionReplyPostgres(t *testing.T) {
 	}
 }
 
+func TestAfterSalesPackReplyPostgres(t *testing.T) {
+	var posts atomic.Int32
+	var active atomic.Bool
+	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			posts.Add(1)
+			var body map[string]string
+			if r.URL.Path != "/marketplace/messages/packs/700" || json.NewDecoder(r.Body).Decode(&body) != nil || body["text"] != "reply" || len(body) != 1 {
+				t.Error("wrong pack payload")
+			}
+			w.WriteHeader(502)
+			return
+		}
+		if !assertReadOnlyPackRequest(t, w, r, "700") {
+			return
+		}
+		state := "blocked"
+		if active.Load() {
+			state = "active"
+		}
+		json.NewEncoder(w).Encode(map[string]any{"paging": map[string]int{"offset": 0, "limit": 30, "total": 1}, "conversation_status": map[string]string{"status": state, "path": "/packs/700/seller/987654"}, "messages": []any{syntheticPackMessage(newPackMessageID, "MLB", "700", "12345", "987654")}})
+	})
+	seedMessageOrder(t, c, "MLB", "700")
+	ctx := t.Context()
+	c.service.cfg.AfterSalesConversationSyncEnabled = true
+	if _, err := c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", ""); err != nil {
+		t.Fatal(err)
+	}
+	page, err := c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", 50, "")
+	if err != nil || len(page.Items) != 1 {
+		t.Fatal(err)
+	}
+	reply := AfterSalesReply{AfterSalesTarget: AfterSalesTarget{c.store, "MLB", "987654", newPackMessageID}, Kind: "message", Text: "reply", Confirmed: true, Checked: page.Items[0].CheckedAt}
+	send := func() error { return c.service.ReplyAfterSales(ctx, c.owner, reply) }
+	if err := send(); !errors.Is(err, ErrAfterSalesSyncDisabled) {
+		t.Fatal(err)
+	}
+	c.service.cfg.AfterSalesPackRepliesEnabled = true
+	if err := send(); !errors.Is(err, ErrAfterSalesHistoryChanged) {
+		t.Fatal(err)
+	}
+	active.Store(true)
+	refresh, err := c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", "")
+	if err != nil || !refresh.ReplyPreflightEligible {
+		t.Fatal("complete bounded pack was not eligible", err)
+	}
+	page, err = c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", 50, "")
+	if err != nil || len(page.Items) != 1 {
+		t.Fatal(err)
+	}
+	reply.Checked = page.Items[0].CheckedAt
+	for range 2 {
+		if err := send(); !errors.Is(err, ErrReplyUnknown) {
+			t.Fatal(err)
+		}
+	}
+	if posts.Load() != 1 {
+		t.Fatal("ambiguous reply replayed", posts.Load())
+	}
+}
+
+func TestAfterSalesPackReplyRequiresReadbackPostgres(t *testing.T) {
+	var posts atomic.Int32
+	var sent atomic.Bool
+	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+			var body map[string]string
+			if r.URL.Path != "/marketplace/messages/packs/700" || json.NewDecoder(r.Body).Decode(&body) != nil || body["text"] != "reply" || len(body) != 1 {
+				t.Error("wrong pack payload")
+			}
+			sent.Store(true)
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		if !assertReadOnlyPackRequest(t, w, r, "700") {
+			return
+		}
+		buyer := syntheticPackMessage(newPackMessageID, "MLB", "700", "12345", "987654")
+		messages := []map[string]any{buyer}
+		if sent.Load() {
+			seller := syntheticPackMessage("cccccccccccccccc", "MLB", "700", "987654", "12345")
+			seller["text"] = "reply"
+			seller["message_date"] = map[string]string{"created": "2026-12-11T00:00:00Z", "read": ""}
+			messages = append(messages, seller)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"paging": map[string]int{"offset": 0, "limit": 30, "total": len(messages)},
+			"conversation_status": map[string]string{"status": "active", "path": "/packs/700/seller/987654"},
+			"messages": messages,
+		})
+	})
+	seedMessageOrder(t, c, "MLB", "700")
+	ctx := t.Context()
+	c.service.cfg.AfterSalesConversationSyncEnabled = true
+	c.service.cfg.AfterSalesPackRepliesEnabled = true
+	if _, err := c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", ""); err != nil {
+		t.Fatal(err)
+	}
+	page, err := c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", 50, "")
+	if err != nil || len(page.Items) != 1 {
+		t.Fatal(err)
+	}
+	reply := AfterSalesReply{
+		AfterSalesTarget: AfterSalesTarget{c.store, "MLB", "987654", newPackMessageID},
+		Kind: "message", Text: "reply", Confirmed: true, Checked: page.Items[0].CheckedAt,
+	}
+	if err := c.service.ReplyAfterSales(ctx, c.owner, reply); err != nil {
+		t.Fatal("readback did not confirm the newly created outgoing message:", err)
+	}
+	if err := c.service.ReplyAfterSales(ctx, c.owner, reply); !errors.Is(err, ErrAfterSalesHistoryChanged) || posts.Load() != 1 {
+		t.Fatal("stale buyer turn was not protected from replay:", err, posts.Load())
+	}
+}
+
 func TestAfterSalesQuestionReply202RequiresQuestionReadbackPostgres(t *testing.T) {
 	var posts atomic.Int32
 	var answered atomic.Bool
@@ -155,3 +271,30 @@ func TestAfterSalesQuestionReply202RequiresQuestionReadbackPostgres(t *testing.T
 		t.Fatalf("a confirmed answer was replayed: err=%v posts=%d", err, posts.Load())
 	}
 }
+
+func TestReplyNoWriteErrorRequiresExplicitDocumentedBody(t *testing.T) {
+	cases := []struct {
+		kind   string
+		status int
+		body   string
+		want   bool
+	}{
+		{"message", http.StatusUnauthorized, `{"code":401,"error":"unauthorized_request_error","status":401}`, true},
+		{"message", http.StatusNotFound, `{"code":404,"error":"not_found_error","status":404}`, true},
+		{"message", http.StatusForbidden, `{"code":"PA_UNAUTHORIZED_RESULT_FROM_POLICIES","status":403}`, false},
+		{"claim", http.StatusUnauthorized, `{"code":401,"error":"unauthorized_request_error","status":401}`, true},
+		{"claim", http.StatusForbidden, `{"code":"PA_UNAUTHORIZED_RESULT_FROM_POLICIES","status":403}`, true},
+		{"claim", http.StatusForbidden, `{"code":403,"error":"forbidden_error","message":"Forbidden for CBT model 6 sellers.","status":403}`, true},
+		{"claim", http.StatusForbidden, `{"code":403,"error":"forbidden_error","message":"seller has already responded","status":403}`, false},
+		{"claim", http.StatusNotFound, `{"code":404,"error":"not_found_error","status":404}`, true},
+		{"claim", http.StatusBadRequest, `{"error":"bad_request","message":"duplicate action already performed","status":400}`, false},
+		{"claim", http.StatusConflict, `{"error":"conflict","status":409}`, false},
+		{"claim", http.StatusTooManyRequests, `{"error":"rate_limited","status":429}`, false},
+	}
+	for _, tc := range cases {
+		if got := verifiedNoWriteReplyError(tc.kind, tc.status, strings.NewReader(tc.body)); got != tc.want {
+			t.Fatalf("kind=%s status=%d body=%s got=%t want=%t", tc.kind, tc.status, tc.body, got, tc.want)
+		}
+	}
+}
+
