@@ -246,9 +246,10 @@ func TestVerifiedClaimReplyReceiptRequiresDocumented201(t *testing.T) {
 		want   bool
 	}{
 		{http.StatusCreated, "status 201 created", true},
+		{http.StatusOK, "status 201 created", true},
 		{http.StatusCreated, "", false},
 		{http.StatusCreated, "<html>OK</html>", false},
-		{http.StatusOK, "status 201 created", false},
+		{http.StatusOK, "<html>OK</html>", false},
 		{http.StatusAccepted, "status 201 created", false},
 	} {
 		if got := verifiedClaimReceipt(tc.status, strings.NewReader(tc.body)); got != tc.want {

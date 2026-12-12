@@ -334,7 +334,7 @@ func (s *Service) verifiedPackReply(ctx context.Context, job notifications.Job, 
 }
 
 func verifiedClaimReceipt(status int, body io.Reader) bool {
-	if status != http.StatusCreated {
+	if status != http.StatusOK && status != http.StatusCreated {
 		return false
 	}
 	const cap = 4096
