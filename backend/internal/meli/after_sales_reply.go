@@ -32,6 +32,8 @@ func (*ReplyRejection) Unwrap() error { return ErrReplyRejected }
 
 type AfterSalesReply struct {
 	AfterSalesTarget
+	Revision     string    `json:"revision"`
+	Receiver     string    `json:"receiver_role"`
 	Kind         string    `json:"kind"`
 	Text         string    `json:"text"`
 	Confirmed    bool      `json:"confirmed"`
@@ -45,6 +47,37 @@ func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSale
 	}
 	ctx, cancel := context.WithTimeout(ctx, 14*time.Second)
 	defer cancel()
+	if r.Kind == "claim" {
+		if !r.valid(owner, "marketplace_claims") || len(r.Revision) != 64 || r.Receiver == "" {
+			return ErrInvalidAfterSalesFilter
+		}
+		if !s.cfg.AfterSalesClaimRepliesEnabled {
+			return ErrAfterSalesSyncDisabled
+		}
+		thread, err := s.ClaimMessages(ctx, owner, r.AfterSalesTarget)
+		if err != nil {
+			return err
+		}
+		if !thread.CanReply || thread.Revision != r.Revision || thread.Receiver != r.Receiver {
+			return ErrAfterSalesHistoryChanged
+		}
+		auth, err := s.RequireStoreConnection(ctx, owner, r.Store)
+		if err != nil {
+			return err
+		}
+		if auth.SellerID != thread.parent {
+			return notifications.ErrScope
+		}
+		return s.dispatchReply(ctx, owner, r, auth, r.Resource, thread.turn, "/marketplace/v2/claims/"+r.Resource+"/actions/send-message", map[string]string{"receiver_role": thread.Receiver, "message": r.Text},
+			func(_ context.Context, resp *http.Response) bool {
+				// Claim messages document a 201 response with this literal receipt.
+				// Do not issue another GET here: claim-message reads may affect read state.
+				return verifiedClaimReceipt(resp.StatusCode, resp.Body)
+			})
+	}
+	if r.Revision != "" || r.Receiver != "" {
+		return ErrInvalidAfterSalesFilter
+	}
 	topic, enabled := "marketplace_questions", s.cfg.AfterSalesAnswersEnabled
 	if r.Kind == "message" {
 		topic, enabled = messageTopic, s.cfg.AfterSalesPackRepliesEnabled && s.cfg.AfterSalesConversationSyncEnabled
@@ -117,8 +150,6 @@ func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSale
 		}
 		return s.dispatchReply(ctx, owner, r, auth, related, r.Resource, "/marketplace/messages/packs/"+related, map[string]string{"text": r.Text},
 			func(verifyCtx context.Context, _ *http.Response) bool {
-				// This GET explicitly uses mark_as_read=false. A newly observed
-				// outgoing message is the only success evidence for this endpoint.
 				return s.verifiedPackReply(verifyCtx, job, auth, scope, beforeIDs, r.Text)
 			})
 	}
@@ -251,8 +282,6 @@ func verifiedQuestionReceipt(body io.Reader, seller, related, questionText, answ
 			Status string `json:"status"`
 		} `json:"answer"`
 	}
-	// The official POST example returns a distinct answer id, not question_id.
-	// Require the original question identity and exact submitted answer instead.
 	const cap = 64 * 1024
 	b, err := io.ReadAll(io.LimitReader(body, cap+1))
 	return err == nil && len(b) > 0 && len(b) <= cap && json.Unmarshal(b, &result) == nil &&
@@ -302,6 +331,15 @@ func (s *Service) verifiedPackReply(ctx context.Context, job notifications.Job, 
 		}
 	}
 	return false
+}
+
+func verifiedClaimReceipt(status int, body io.Reader) bool {
+	if status != http.StatusCreated {
+		return false
+	}
+	const cap = 4096
+	b, err := io.ReadAll(io.LimitReader(body, cap+1))
+	return err == nil && len(b) <= cap && strings.EqualFold(strings.TrimSpace(string(b)), "status 201 created")
 }
 
 func questionRetryAt(now time.Time, value string) time.Time {
