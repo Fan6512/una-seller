@@ -289,6 +289,11 @@ func sealCopyBatchFamilyProof(proof *copyBatchFamilyProofV1) error {
 	if err != nil {
 		return err
 	}
+	// V1 adds exactly one fixed-size hex digest field to the canonical payload.
+	const digestBytes = len(`,"digest":""`) + 2*sha256.Size
+	if len(raw)+digestBytes > copyBatchMaxEvidenceBytes {
+		return ErrCopyBatchCapacityExceeded
+	}
 	digest := sha256.Sum256(raw)
 	proof.Digest = hex.EncodeToString(digest[:])
 	return nil
@@ -340,21 +345,17 @@ func validateCopyBatchFamilyProofStructure(proof copyBatchFamilyProofV1) error {
 }
 
 func validateCopyBatchFamilyProof(proof copyBatchFamilyProofV1) error {
-	if err := validateCopyBatchFamilyProofStructure(proof); err != nil {
-		return err
-	}
 	if len(proof.Digest) != 64 {
 		return ErrImportSourceIncomplete
 	}
 	if _, err := hex.DecodeString(proof.Digest); err != nil || strings.ToLower(proof.Digest) != proof.Digest {
 		return ErrImportSourceIncomplete
 	}
-	raw, err := json.Marshal(copyBatchFamilyProofPayload(proof))
-	if err != nil {
+	expected := proof.Digest
+	if err := sealCopyBatchFamilyProof(&proof); err != nil {
 		return err
 	}
-	digest := sha256.Sum256(raw)
-	if proof.Digest != hex.EncodeToString(digest[:]) {
+	if proof.Digest != expected {
 		return ErrListingIdentity
 	}
 	return nil

@@ -72,6 +72,16 @@ func TestCopyBatchPlanVerifiedGroupingAndBarriers(t *testing.T) {
 			}
 		}
 	})
+	t.Run("capacity is not an identity conflict or a step yield", func(t *testing.T) {
+		full := copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100",
+			Cause: fmt.Errorf("mapping: %w", ErrCopyBatchCapacityExceeded)}
+		for _, rs := range [][]copyBatchResolution{{full}, {full, {State: copyBatchUnpartitioned, Selection: mx, Cause: ErrCopyBatchCoordinatorStepYield}}} {
+			plan, err := planCopyBatch(owner, batch, rows, rs)
+			if !errors.Is(err, ErrCopyBatchCapacityExceeded) || !reflect.DeepEqual(plan, copyBatchPlan{}) {
+				t.Fatalf("plan=%+v err=%v", plan, err)
+			}
+		}
+	})
 	t.Run("merchant wildcard", func(t *testing.T) {
 		check(t, copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100", Cause: ErrListingTokenExpired}, [3]bool{true, true, false})
 	})

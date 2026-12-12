@@ -73,7 +73,7 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 		allowed[selection] = true
 	}
 	bySelection := make(map[copyBatchSelection]copyBatchResolution, len(resolutions))
-	yielded := false
+	var stop error
 	for _, resolution := range resolutions {
 		selection := resolution.Selection
 		selection.StoreID = strings.ToLower(selection.StoreID)
@@ -102,15 +102,18 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 		default:
 			return copyBatchPlan{}, errCopyBatchSelection
 		}
-		if errors.Is(resolution.Cause, ErrCopyBatchCoordinatorStepYield) {
-			yielded = true
+		switch {
+		case errors.Is(resolution.Cause, ErrCopyBatchCapacityExceeded):
+			stop = ErrCopyBatchCapacityExceeded
+		case stop == nil && errors.Is(resolution.Cause, ErrCopyBatchCoordinatorStepYield):
+			stop = ErrCopyBatchCoordinatorStepYield
 		}
 		resolution.Selection = selection
 		bySelection[selection] = resolution
 	}
-	// Finish validating all rows, but never turn a step boundary into a merchant barrier.
-	if yielded {
-		return copyBatchPlan{}, ErrCopyBatchCoordinatorStepYield
+	// A cumulative limit takes precedence over a resumable step boundary.
+	if stop != nil {
+		return copyBatchPlan{}, stop
 	}
 	plan := copyBatchPlan{}
 	groups := make([]copyBatchPlannedGroup, 0)

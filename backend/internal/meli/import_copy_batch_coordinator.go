@@ -12,10 +12,11 @@ const (
 	copyBatchCoordinatorStepTimeout = 90 * time.Second
 	copyBatchCoordinatorMaxStepGET  = 200
 	copyBatchCoordinatorMaxGET      = 4096
+	copyBatchMaxEvidenceBytes       = 16 << 20
 )
 
 var (
-	ErrCopyBatchCapacityExceeded     = errors.New("copy batch provider GET capacity exceeded")
+	ErrCopyBatchCapacityExceeded     = errors.New("copy batch capacity exceeded")
 	ErrCopyBatchCoordinatorStepYield = errors.New("copy batch coordinator step budget yielded")
 	errCopyBatchCoordinatorLeaseLost = errors.New("copy batch coordinator lease lost")
 )
