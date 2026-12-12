@@ -209,7 +209,7 @@ func (r *packMessageReader) page(ctx context.Context, offset, requestLimit int) 
 			return nil, ErrOrderInvalidResponse
 		}
 		r.seen[id.ID] = true
-		n, err := decodeCustomerMessage(raw, id.ID, r.job, r.auth, r.started)
+		n, err := decodeCustomerMessage(raw, id.ID, r.job, r.auth, r.started, r.scope)
 		if err != nil {
 			return nil, err
 		}
