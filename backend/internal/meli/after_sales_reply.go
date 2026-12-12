@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -213,10 +214,16 @@ func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesR
 			return ErrReplyUnknown
 		}
 	case 400, 401, 403, 404, 409, 422, 429:
-		state = "rejected"
 		if r.Kind == "question" {
+			state = "rejected"
 			t := questionRetryAt(time.Now().UTC(), resp.Header.Get("Retry-After"))
 			retryAt = &t
+		} else if verifiedNoWriteReplyError(r.Kind, resp.StatusCode, resp.Body) {
+			state = "rejected"
+		} else {
+			// A status alone cannot distinguish a hard rejection from a write
+			// that already happened (for example duplicate-action 400 or 403).
+			return ErrReplyUnknown
 		}
 	default:
 		return ErrReplyUnknown
@@ -234,6 +241,37 @@ func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesR
 		return ErrReplyRejected
 	}
 	return nil
+}
+
+func verifiedNoWriteReplyError(kind string, status int, body io.Reader) bool {
+	const cap = 16 * 1024
+	b, err := io.ReadAll(io.LimitReader(body, cap+1))
+	if err != nil || len(b) == 0 || len(b) > cap {
+		return false
+	}
+	var response struct {
+		Code    json.RawMessage `json:"code"`
+		Error   string          `json:"error"`
+		Message string          `json:"message"`
+		Status  int             `json:"status"`
+	}
+	if json.Unmarshal(b, &response) != nil || (response.Status != 0 && response.Status != status) {
+		return false
+	}
+	code := strings.Trim(strings.TrimSpace(string(response.Code)), `"`)
+	switch kind {
+	case "message":
+		return status == http.StatusUnauthorized && response.Error == "unauthorized_request_error" ||
+			status == http.StatusNotFound && response.Error == "not_found_error"
+	case "claim":
+		return status == http.StatusUnauthorized && response.Error == "unauthorized_request_error" ||
+			status == http.StatusForbidden && code == "PA_UNAUTHORIZED_RESULT_FROM_POLICIES" ||
+			status == http.StatusForbidden && response.Error == "forbidden_error" &&
+				strings.Contains(strings.ToLower(response.Message), "forbidden for cbt model 6 sellers") ||
+			status == http.StatusNotFound && response.Error == "not_found_error"
+	default:
+		return false
+	}
 }
 
 func (s *Service) verifiedQuestionReplyReadback(ctx context.Context, auth AuthorizedStore, job notifications.Job, r AfterSalesReply, related, questionText string) bool {

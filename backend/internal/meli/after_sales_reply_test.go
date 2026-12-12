@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -270,3 +271,30 @@ func TestAfterSalesQuestionReply202RequiresQuestionReadbackPostgres(t *testing.T
 		t.Fatalf("a confirmed answer was replayed: err=%v posts=%d", err, posts.Load())
 	}
 }
+
+func TestReplyNoWriteErrorRequiresExplicitDocumentedBody(t *testing.T) {
+	cases := []struct {
+		kind   string
+		status int
+		body   string
+		want   bool
+	}{
+		{"message", http.StatusUnauthorized, `{"code":401,"error":"unauthorized_request_error","status":401}`, true},
+		{"message", http.StatusNotFound, `{"code":404,"error":"not_found_error","status":404}`, true},
+		{"message", http.StatusForbidden, `{"code":"PA_UNAUTHORIZED_RESULT_FROM_POLICIES","status":403}`, false},
+		{"claim", http.StatusUnauthorized, `{"code":401,"error":"unauthorized_request_error","status":401}`, true},
+		{"claim", http.StatusForbidden, `{"code":"PA_UNAUTHORIZED_RESULT_FROM_POLICIES","status":403}`, true},
+		{"claim", http.StatusForbidden, `{"code":403,"error":"forbidden_error","message":"Forbidden for CBT model 6 sellers.","status":403}`, true},
+		{"claim", http.StatusForbidden, `{"code":403,"error":"forbidden_error","message":"seller has already responded","status":403}`, false},
+		{"claim", http.StatusNotFound, `{"code":404,"error":"not_found_error","status":404}`, true},
+		{"claim", http.StatusBadRequest, `{"error":"bad_request","message":"duplicate action already performed","status":400}`, false},
+		{"claim", http.StatusConflict, `{"error":"conflict","status":409}`, false},
+		{"claim", http.StatusTooManyRequests, `{"error":"rate_limited","status":429}`, false},
+	}
+	for _, tc := range cases {
+		if got := verifiedNoWriteReplyError(tc.kind, tc.status, strings.NewReader(tc.body)); got != tc.want {
+			t.Fatalf("kind=%s status=%d body=%s got=%t want=%t", tc.kind, tc.status, tc.body, got, tc.want)
+		}
+	}
+}
+
