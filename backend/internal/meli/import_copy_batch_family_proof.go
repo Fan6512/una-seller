@@ -2,6 +2,7 @@ package meli
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -222,25 +223,85 @@ func copyBatchFamilyProofFromMappings(owner, merchant, familyID string, members 
 	return proof, nil
 }
 
-// readCopyBatchFamilyMappingProof reuses an already-read selected-UP mapping
-// when supplied and performs at most one /mapping GET for every other member.
-func readCopyBatchFamilyMappingProof(owner, merchant, familyID string, members []string, get importGetter, preloaded map[string][]importUPMapping, observedAt time.Time) (copyBatchFamilyProofV1, error) {
-	if get == nil {
+// A row-local cursor inside the coordinator checkpoint. The validated prefix
+// length is the next member ordinal. Partial coverage is never a usable proof.
+type copyBatchFamilyProgress struct {
+	SelectedUP  string                  `json:"selected_up"`
+	Parent      string                  `json:"parent"`
+	Selection   copyBatchSelection      `json:"selection"`
+	AccessHash  [32]byte                `json:"access_hash"`
+	MarketsHash [32]byte                `json:"markets_hash"`
+	Prefix      *copyBatchFamilyProofV1 `json:"prefix"`
+}
+
+func (progress *copyBatchFamilyProgress) readCopyBatchFamilyMappingProof(owner, merchant, familyID string, members []string, get importGetter, preloaded map[string][]importUPMapping, observedAt time.Time) (copyBatchFamilyProofV1, error) {
+	if get == nil || !validUUID(owner) || !sellerID.MatchString(merchant) || !sellerID.MatchString(familyID) ||
+		len(members) == 0 || len(members) > 100 || observedAt.IsZero() {
 		return copyBatchFamilyProofV1{}, ErrImportSourceIncomplete
 	}
-	rows := make(map[string][]importUPMapping, len(members))
-	for _, member := range members {
-		if cached, ok := preloaded[member]; ok {
-			rows[member] = slices.Clone(cached)
-			continue
+	members = slices.Clone(members)
+	slices.Sort(members)
+	if !validIdentityIDs(members, importUPID.MatchString) {
+		return copyBatchFamilyProofV1{}, ErrImportSourceIncomplete
+	}
+	proof := copyBatchFamilyProofV1{Version: copyBatchFamilyProofVersion, OwnerID: owner,
+		MerchantID: merchant, FamilyID: familyID, MemberIDs: members, ObservedAt: observedAt.UTC()}
+	if saved := progress.Prefix; saved != nil {
+		progress.Prefix = nil
+		if saved.OwnerID != owner || saved.MerchantID != merchant || saved.FamilyID != familyID ||
+			!slices.Equal(saved.MemberIDs, members) || saved.CoverageComplete || len(saved.Mappings) == 0 ||
+			len(saved.Mappings) >= len(members) {
+			return copyBatchFamilyProofV1{}, ErrListingIdentity
 		}
-		var mapping []importUPMapping
-		if err := get("/marketplace/user-products/"+member+"/mapping", &mapping); err != nil {
+		proof = *saved
+		if err := sealCopyBatchMappingCoverage(&proof, false); err != nil {
 			return copyBatchFamilyProofV1{}, err
 		}
-		rows[member] = mapping
+		if proof.Digest != saved.Digest {
+			return copyBatchFamilyProofV1{}, ErrListingIdentity
+		}
 	}
-	return copyBatchFamilyProofFromMappings(owner, merchant, familyID, members, rows, observedAt)
+	for i, member := range members {
+		rows, cached := preloaded[member]
+		if i < len(proof.Mappings) && !cached {
+			continue
+		}
+		if !cached {
+			err := get("/marketplace/user-products/"+member+"/mapping", &rows)
+			if err != nil {
+				if i > 0 && (errors.Is(err, ErrCopyBatchCoordinatorStepYield) || errors.Is(err, context.DeadlineExceeded)) {
+					if err := sealCopyBatchMappingCoverage(&proof, false); err != nil {
+						return copyBatchFamilyProofV1{}, err
+					}
+					progress.Prefix = &proof
+				}
+				return copyBatchFamilyProofV1{}, err
+			}
+		}
+		one, err := copyBatchFamilyProofFromMappings(owner, merchant, familyID, []string{member},
+			map[string][]importUPMapping{member: rows}, proof.ObservedAt)
+		if err != nil {
+			return copyBatchFamilyProofV1{}, err
+		}
+		if i < len(proof.Mappings) {
+			// A fresh selected-UP mapping must still agree with the saved prefix.
+			old, err := json.Marshal(proof.Mappings[i])
+			if err != nil {
+				return copyBatchFamilyProofV1{}, err
+			}
+			fresh, err := json.Marshal(one.Mappings[0])
+			if err != nil || !bytes.Equal(old, fresh) {
+				return copyBatchFamilyProofV1{}, ErrListingIdentity
+			}
+			continue
+		}
+		proof.Mappings = append(proof.Mappings, one.Mappings[0])
+	}
+	proof.CoverageComplete = true
+	if err := sealCopyBatchFamilyProof(&proof); err != nil {
+		return copyBatchFamilyProofV1{}, err
+	}
+	return proof, nil
 }
 
 func validateCopyBatchFamilyAlias(alias copyBatchFamilyAliasV1, merchant, member string) error {
@@ -278,11 +339,15 @@ func validateCopyBatchFamilyAlias(alias copyBatchFamilyAliasV1, merchant, member
 }
 
 func sealCopyBatchFamilyProof(proof *copyBatchFamilyProofV1) error {
+	return sealCopyBatchMappingCoverage(proof, true)
+}
+
+func sealCopyBatchMappingCoverage(proof *copyBatchFamilyProofV1, complete bool) error {
 	if proof == nil {
 		return ErrImportSourceIncomplete
 	}
 	proof.Digest = ""
-	if err := validateCopyBatchFamilyProofStructure(*proof); err != nil {
+	if err := validateCopyBatchFamilyProofStructure(*proof, complete); err != nil {
 		return err
 	}
 	raw, err := json.Marshal(copyBatchFamilyProofPayload(*proof))
@@ -299,13 +364,14 @@ func sealCopyBatchFamilyProof(proof *copyBatchFamilyProofV1) error {
 	return nil
 }
 
-func validateCopyBatchFamilyProofStructure(proof copyBatchFamilyProofV1) error {
+func validateCopyBatchFamilyProofStructure(proof copyBatchFamilyProofV1, complete bool) error {
 	if proof.Version != copyBatchFamilyProofVersion || !validUUID(proof.OwnerID) ||
 		!sellerID.MatchString(proof.MerchantID) || !sellerID.MatchString(proof.FamilyID) ||
-		!proof.CoverageComplete || proof.ObservedAt.IsZero() ||
+		proof.CoverageComplete != complete || proof.ObservedAt.IsZero() ||
 		len(proof.MemberIDs) == 0 || len(proof.MemberIDs) > 100 ||
 		!validIdentityIDs(proof.MemberIDs, importUPID.MatchString) ||
-		len(proof.Mappings) != len(proof.MemberIDs) {
+		len(proof.Mappings) == 0 || len(proof.Mappings) > len(proof.MemberIDs) ||
+		complete != (len(proof.Mappings) == len(proof.MemberIDs)) {
 		return ErrImportSourceIncomplete
 	}
 	seenRoots, seenAliases := map[string]bool{}, map[string]bool{}
