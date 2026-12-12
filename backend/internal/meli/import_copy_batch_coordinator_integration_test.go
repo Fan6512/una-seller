@@ -2,6 +2,7 @@ package meli
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -321,6 +322,205 @@ func TestWB06D35CCoordinatorTransientFailureBudget(t *testing.T) {
 	}
 }
 
+func TestWB06D35CCoordinatorFamilyCheckpointAcrossSelections(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	f, ctx := newWB06D34BFixtureCount(t, 100)
+	s := &Service{db: f.db}
+	claim := func() copyBatchCoordinatorTask {
+		t.Helper()
+		if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET next_due_at=clock_timestamp() WHERE batch_id=$1::uuid`, f.batch); err != nil {
+			t.Fatal(err)
+		}
+		task, err := (&Service{db: f.db}).claimCopyBatchCoordinatorTask(ctx)
+		if err != nil || task.Failures != 0 {
+			t.Fatalf("claim failures=%d err=%v", task.Failures, err)
+		}
+		return task
+	}
+	first := claim()
+	if err := s.yieldCopyBatchFamily(ctx, first, 1, copyBatchFamilyProgress{}, 0); err != nil {
+		t.Fatal(err)
+	}
+	task := claim()
+	if task.Checkpoint != nil || task.EvidenceBytes != 0 || task.Lease == first.Lease {
+		t.Fatal("empty yield retained checkpoint or lease")
+	}
+	prefix := func(item string) copyBatchFamilyProgress {
+		t.Helper()
+		p := copyBatchFamilyProgress{Selection: copyBatchSelection{f.store, "MLB", "remote", item},
+			SelectedUP: "U1", Parent: "CBT10", AccessHash: [32]byte{1}, MarketsHash: [32]byte{2}}
+		_, err := p.readCopyBatchFamilyMappingProof(f.owner, "100", "500", []string{"U1", "U2"},
+			func(string, any) error { return ErrCopyBatchCoordinatorStepYield },
+			map[string][]importUPMapping{"U1": {copyBatchProofTestMapping("U1", "CBT10", item)}}, time.Now())
+		if !errors.Is(err, ErrCopyBatchCoordinatorStepYield) || p.Prefix == nil {
+			t.Fatalf("missing prefix: %v", err)
+		}
+		return p
+	}
+	if err := s.yieldCopyBatchFamily(ctx, task, 1, prefix("MLB900001"), 0); err != nil {
+		t.Fatal(err)
+	}
+	task = claim()
+	last := prefix("MLB900100")
+	if err := s.yieldCopyBatchFamily(ctx, task, 100, last, 0); !errors.Is(err, errCopyBatchCursor) {
+		t.Fatalf("skipped pending rows: %v", err)
+	}
+	const anchor = `{"key":"500","model":"up"}`
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batch_selections SET state='resolved',merchant_id=$2,
+ identity_model='up',identity_key='500',identity_evidence=$3::jsonb,evidence_version=1,evidence_digest=$4,
+ family_proof_digest=repeat('a',64) WHERE batch_id=$1::uuid AND ordinal=1`, f.batch, f.merchant, anchor, fmt.Sprintf("%x", sha256.Sum256([]byte(anchor)))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batch_selections SET state='rejected' WHERE batch_id=$1::uuid AND ordinal BETWEEN 2 AND 99`, f.batch); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.yieldCopyBatchFamily(ctx, task, 100, last, 0); !errors.Is(err, errCopyBatchEvidenceCount) {
+		t.Fatalf("ignored anchor count drift: %v", err)
+	}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batches SET identity_evidence_bytes=identity_evidence_bytes+$2 WHERE id=$1::uuid`, f.batch, len(anchor)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.yieldCopyBatchFamily(ctx, task, 100, last, 0); err != nil {
+		t.Fatal(err)
+	}
+	task = claim()
+	c, err := s.restoreFamilyCheckpoint(ctx, task)
+	if err != nil || c.Ordinal != 100 || c.Bytes != len(anchor)+len(task.Checkpoint) {
+		t.Fatalf("last row restore: %v", err)
+	}
+	if err := s.cancelCopyBatchRecord(ctx, f.owner, f.batch); err != nil {
+		t.Fatal(err)
+	}
+	var remaining int
+	if err := f.db.QueryRow(ctx, `SELECT identity_evidence_bytes FROM app.meli_copy_batches WHERE id=$1::uuid`, f.batch).Scan(&remaining); err != nil || remaining != len(anchor) {
+		t.Fatalf("after cancel bytes=%d err=%v", remaining, err)
+	}
+}
+
+func TestWB06D35CCoordinatorFamilyCheckpointReclaim(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	f, ctx := newWB06D34BFixture(t)
+	s := &Service{db: f.db}
+	task, err := s.claimCopyBatchCoordinatorTask(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	progress := copyBatchFamilyProgress{
+		Selection:  copyBatchSelection{f.store, "MLB", "remote", "MLB900001"},
+		SelectedUP: "U1", Parent: "CBT10", AccessHash: [32]byte{1}, MarketsHash: [32]byte{2},
+	}
+	_, err = progress.readCopyBatchFamilyMappingProof(f.owner, "100", "500", []string{"U1", "U2", "U3"},
+		func(string, any) error { return ErrCopyBatchCoordinatorStepYield },
+		map[string][]importUPMapping{"U1": {copyBatchProofTestMapping("U1", "CBT10", "MLB900001")}}, time.Now())
+	if !errors.Is(err, ErrCopyBatchCoordinatorStepYield) || progress.Prefix == nil {
+		t.Fatalf("missing prefix: %v", err)
+	}
+	if err := s.yieldCopyBatchFamily(ctx, task, 2, progress, time.Second); !errors.Is(err, errCopyBatchCursor) {
+		t.Fatalf("wrong ordinal accepted: %v", err)
+	}
+	notCommitted := errors.New("synthetic commit failure")
+	err = s.yieldCopyBatchFamilyWithCommit(ctx, task, 1, progress, time.Second, func(context.Context, pgx.Tx) error { return notCommitted })
+	if !errors.Is(err, notCommitted) {
+		t.Fatalf("uncommitted yield accepted: %v", err)
+	}
+	err = s.yieldCopyBatchFamilyWithCommit(ctx, task, 1, progress, 3*time.Second, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		return errors.New("synthetic lost acknowledgement")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.yieldCopyBatchFamily(ctx, task, 1, progress, time.Second); err == nil {
+		t.Fatal("duplicate yield accepted")
+	}
+	if err := s.reserveCopyBatchCoordinatorGET(ctx, task); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+		t.Fatalf("released lease allowed a GET: %v", err)
+	}
+	var delayed bool
+	if err := f.db.QueryRow(ctx, `SELECT next_due_at-updated_at>=interval '2.9 seconds' AND failures=0 AND lease_token IS NULL
+ FROM app.meli_copy_tasks WHERE id=$1::uuid`, task.ID).Scan(&delayed); err != nil || !delayed {
+		t.Fatalf("yield did not release fairly: %v", err)
+	}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET next_due_at=clock_timestamp() WHERE id=$1::uuid`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	restarted := &Service{db: f.db}
+	next, err := restarted.claimCopyBatchCoordinatorTask(ctx)
+	if err != nil || next.Lease == task.Lease || next.Attempts != 2 || next.Failures != 0 {
+		t.Fatalf("reclaim failed: %v", err)
+	}
+	saved, err := restarted.restoreFamilyCheckpoint(ctx, next)
+	if err != nil || saved.Bytes != len(next.Checkpoint) || saved.Ordinal != 1 || len(saved.Progress.Prefix.Mappings) != 1 {
+		t.Fatalf("checkpoint roundtrip: %v", err)
+	}
+	full := next
+	full.EvidenceBytes = copyBatchMaxEvidenceBytes
+	full.Checkpoint = nil
+	if _, err := saved.encode(full); !errors.Is(err, errCopyBatchCheckpointCapacity) || !errors.Is(err, ErrCopyBatchCapacityExceeded) {
+		t.Fatalf("capacity: %v", err)
+	}
+	for _, change := range []string{"batch", "digest", "revision", "bytes", "trailing", "ordinal", "version", "short"} {
+		bad := next
+		switch change {
+		case "ordinal":
+			bad.Checkpoint = []byte(strings.Replace(string(next.Checkpoint), `"next_selection_ordinal":1`, `"next_selection_ordinal":2`, 1))
+		case "version":
+			bad.Checkpoint = []byte(strings.Replace(string(next.Checkpoint), `"version":1`, `"version":2`, 1))
+		case "short":
+			bad.EvidenceBytes--
+		case "batch":
+			bad.BatchID = f.owner
+		case "digest":
+			bad.PayloadDigest = strings.Repeat("b", 64)
+		case "revision":
+			bad.PlanRevision++
+		case "bytes":
+			bad.EvidenceBytes++
+		case "trailing":
+			bad.Checkpoint = append(slices.Clone(next.Checkpoint), ' ')
+			bad.EvidenceBytes++
+		}
+		if _, err := restarted.restoreFamilyCheckpoint(ctx, bad); err == nil {
+			t.Fatalf("accepted changed %s", change)
+		}
+	}
+	_, err = saved.Progress.readCopyBatchFamilyMappingProof(f.owner, "100", "500", []string{"U1", "U2", "U3"},
+		func(path string, target any) error {
+			if path == "/marketplace/user-products/U2/mapping" {
+				*target.(*[]importUPMapping) = []importUPMapping{copyBatchProofTestMapping("U2", "CBT20", "MLB900002")}
+				return nil
+			}
+			if path != "/marketplace/user-products/U3/mapping" {
+				t.Fatalf("unexpected GET %s", path)
+			}
+			return ErrCopyBatchCoordinatorStepYield
+		}, map[string][]importUPMapping{"U1": {copyBatchProofTestMapping("U1", "CBT10", "MLB900001")}}, time.Now())
+	if !errors.Is(err, ErrCopyBatchCoordinatorStepYield) || len(saved.Progress.Prefix.Mappings) != 2 {
+		t.Fatalf("wrong member after retry: %v", err)
+	}
+	stale := next
+	stale.Lease = task.Lease
+	if err := restarted.yieldCopyBatchFamily(ctx, stale, 1, saved.Progress, time.Second); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+		t.Fatalf("stale writer: %v", err)
+	}
+	if err := restarted.yieldCopyBatchFamily(ctx, next, 1, saved.Progress, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.cancelCopyBatchRecord(ctx, f.owner, f.batch); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.yieldCopyBatchFamily(ctx, next, 1, saved.Progress, time.Second); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+		t.Fatalf("cancelled batch saved a checkpoint: %v", err)
+	}
+	var cleared bool
+	if err := f.db.QueryRow(ctx, `SELECT t.checkpoint IS NULL AND b.identity_evidence_bytes=0 AND t.state='cancelled'
+ FROM app.meli_copy_tasks t JOIN app.meli_copy_batches b ON b.id=t.batch_id WHERE t.id=$1::uuid`, task.ID).Scan(&cleared); err != nil || !cleared {
+		t.Fatalf("cancellation retained checkpoint bytes: %v", err)
+	}
+}
+
 func TestWB06D35CCoordinatorClaimReclaimsExpiredLease(t *testing.T) {
 	useWB06D35AIsolatedTestDatabase(t)
 	f, ctx := newWB06D34BFixture(t)
@@ -399,6 +599,9 @@ func TestWB06D35CCoordinatorClaimExhaustsRepeatedExpiredLeases(t *testing.T) {
 	useWB06D35AIsolatedTestDatabase(t)
 	f, ctx := newWB06D34BFixture(t)
 	s := &Service{db: f.db}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batches SET identity_evidence_bytes=octet_length('stale checkpoint'::bytea) WHERE id=$1::uuid`, f.batch); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks
  SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()-interval '1 second',
      failures=$2,attempts=4,checkpoint='stale checkpoint',next_due_at=clock_timestamp()-interval '1 minute'
@@ -426,7 +629,7 @@ func TestWB06D35CCoordinatorClaimExhaustsRepeatedExpiredLeases(t *testing.T) {
 	var batchState string
 	var batchFinished *time.Time
 	var reviewRows int
-	if err := f.db.QueryRow(ctx, `SELECT state,finished_at FROM app.meli_copy_batches WHERE id=$1::uuid`, f.batch).Scan(&batchState, &batchFinished); err != nil {
+	if err := f.db.QueryRow(ctx, `SELECT state,finished_at FROM app.meli_copy_batches WHERE id=$1::uuid AND identity_evidence_bytes=0`, f.batch).Scan(&batchState, &batchFinished); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.db.QueryRow(ctx, `SELECT count(*) FROM app.meli_copy_batch_selections
@@ -583,15 +786,6 @@ func TestWB06D35CCoordinatorGETReservationEnforcesBatchCapAndCancellation(t *tes
 	}
 }
 
-func TestWB06D35CCoordinatorGETBudgetConfiguration(t *testing.T) {
-	var budget *copyBatchCoordinatorGETBudget
-	for _, b := range []*copyBatchCoordinatorGETBudget{budget, {}} {
-		if err := b.wrap(context.Background(), func(string, any) error { return nil })("", nil); !errors.Is(err, errCopyBatchGETConfiguration) {
-			t.Fatalf("configuration: %v", err)
-		}
-	}
-}
-
 func TestWB06D35CCoordinatorGETBudgetReservesBeforeNetworkAndCapsAt200(t *testing.T) {
 	reserveCalls, networkCalls := 0, 0
 	base := func(path string, target any) error {
@@ -656,5 +850,146 @@ func TestWB06D35CCoordinatorGETBudgetPropagatesReservationFailure(t *testing.T) 
 	}
 	if reserveCalls != 1 || networkCalls != 0 {
 		t.Fatalf("network called without reservation: reserve=%d network=%d", reserveCalls, networkCalls)
+	}
+}
+
+func TestWB06D35CCoordinatorTerminalSettlementIgnoresCorruptAnchorEvidence(t *testing.T) {
+	for _, corruption := range []string{"digest", "version"} {
+		for _, terminal := range []string{"cancel", "exhaust"} {
+			t.Run(corruption+"/"+terminal, func(t *testing.T) {
+				useWB06D35AIsolatedTestDatabase(t)
+				f, ctx := newWB06D34BFixture(t)
+				const anchor = `{"key":"500","model":"up"}`
+				anchorDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(anchor)))
+				if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batch_selections
+ SET state='resolved',merchant_id=$3,identity_model='up',identity_key='500',
+ evidence_version=1,identity_evidence=$4::jsonb,evidence_digest=$5,
+ family_proof_digest=repeat('a',64),access_hash=repeat('b',64),markets_hash=repeat('c',64),
+ observed_at=clock_timestamp()
+ WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND ordinal=1`,
+					f.owner, f.batch, f.merchant, anchor, anchorDigest); err != nil {
+					t.Fatal(err)
+				}
+				anchorBytes := len(anchor)
+				if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batches SET identity_evidence_bytes=$2 WHERE id=$1::uuid`, f.batch, anchorBytes); err != nil {
+					t.Fatal(err)
+				}
+
+				var selection copyBatchSelection
+				if err := f.db.QueryRow(ctx, `SELECT store_id::text,site_id,logistic_type,item_id
+ FROM app.meli_copy_batch_selections WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND ordinal=2`,
+					f.owner, f.batch).Scan(&selection.StoreID, &selection.Site, &selection.Logistic, &selection.ItemID); err != nil {
+					t.Fatal(err)
+				}
+				s := &Service{db: f.db}
+				task, err := s.claimCopyBatchCoordinatorTask(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				progress := copyBatchFamilyProgress{
+					Selection: selection, SelectedUP: "U1", Parent: "CBT10",
+					AccessHash: [32]byte{1}, MarketsHash: [32]byte{2},
+				}
+				selectedMapping := copyBatchProofTestMapping("U1", "CBT10", "MLB900001")
+				selectedMapping.Owner = json.Number(f.merchant)
+				selectedMapping.Links[0].Site = "MLB"
+				selectedMapping.Links[0].UP = "MLBU1"
+				selectedMapping.Links[0].ParentSeller = json.Number(f.merchant)
+				_, err = progress.readCopyBatchFamilyMappingProof(f.owner, f.merchant, "500", []string{"U1", "U2"},
+					func(string, any) error { return ErrCopyBatchCoordinatorStepYield },
+					map[string][]importUPMapping{"U1": {selectedMapping}}, time.Now())
+				if !errors.Is(err, ErrCopyBatchCoordinatorStepYield) || progress.Prefix == nil {
+					t.Fatalf("checkpoint prefix setup: %v", err)
+				}
+				if err := s.yieldCopyBatchFamily(ctx, task, 2, progress, 0); err != nil {
+					t.Fatalf("persist checkpoint: %v", err)
+				}
+
+				// Simulate out-of-band evidence corruption after persistence. The
+				// production immutability trigger is deliberately bypassed only in
+				// this isolated test transaction.
+				if _, err := f.db.Exec(ctx, `ALTER TABLE app.meli_copy_batch_selections DISABLE TRIGGER meli_copy_batch_selections_guard`); err != nil {
+					t.Fatal(err)
+				}
+				triggerDisabled := true
+				defer func() {
+					if triggerDisabled {
+						if _, err := f.db.Exec(ctx, `ALTER TABLE app.meli_copy_batch_selections ENABLE TRIGGER meli_copy_batch_selections_guard`); err != nil {
+							t.Errorf("restore selection immutability trigger: %v", err)
+						}
+					}
+				}()
+				switch corruption {
+				case "digest":
+					if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batch_selections
+ SET evidence_digest=repeat('f',64) WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND ordinal=1`, f.owner, f.batch); err != nil {
+						t.Fatal(err)
+					}
+				case "version":
+					if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batch_selections
+ SET evidence_version=2 WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND ordinal=1`, f.owner, f.batch); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := f.db.Exec(ctx, `ALTER TABLE app.meli_copy_batch_selections ENABLE TRIGGER meli_copy_batch_selections_guard`); err != nil {
+					t.Fatal(err)
+				}
+				triggerDisabled = false
+
+				tx, err := f.db.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, strictErr := copyBatchAnchorBytes(ctx, tx, f.owner, f.batch)
+				_ = tx.Rollback(ctx)
+				if strictErr == nil {
+					t.Fatal("corrupt retained anchor unexpectedly passed strict resume validation")
+				}
+
+				if terminal == "cancel" {
+					if err := s.cancelCopyBatchRecord(ctx, f.owner, f.batch); err != nil {
+						t.Fatalf("corrupt anchor blocked cancellation: %v", err)
+					}
+				} else {
+					if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET state='running',
+ lease_token=gen_random_uuid(),lease_until=clock_timestamp()-interval '1 second',
+ failures=$2,attempts=4,settlement_reason=NULL,next_due_at=clock_timestamp()-interval '1 minute'
+ WHERE id=$1::uuid`, f.coordinator, maxCopyFailures-1); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := s.claimCopyBatchCoordinatorTask(ctx); !errors.Is(err, pgx.ErrNoRows) {
+						t.Fatalf("exhausted coordinator did not settle: %v", err)
+					}
+				}
+
+				var batchState, taskState string
+				var retainedBytes int
+				var checkpointCleared bool
+				if err := f.db.QueryRow(ctx, `SELECT b.state,b.identity_evidence_bytes,t.state,t.checkpoint IS NULL
+ FROM app.meli_copy_batches b JOIN app.meli_copy_tasks t
+ ON t.owner_user_id=b.owner_user_id AND t.batch_id=b.id
+ WHERE b.owner_user_id=$1::uuid AND b.id=$2::uuid AND t.id=$3::uuid`,
+					f.owner, f.batch, f.coordinator).Scan(&batchState, &retainedBytes, &taskState, &checkpointCleared); err != nil {
+					t.Fatal(err)
+				}
+				wantBatch, wantTask := "cancelled", "cancelled"
+				if terminal == "exhaust" {
+					wantBatch, wantTask = "needs_review", "needs_review"
+				}
+				if batchState != wantBatch || taskState != wantTask || !checkpointCleared || retainedBytes != anchorBytes {
+					t.Fatalf("terminal state batch=%s task=%s checkpointCleared=%v retainedBytes=%d want=%s/%s/%d",
+						batchState, taskState, checkpointCleared, retainedBytes, wantBatch, wantTask, anchorBytes)
+				}
+			})
+		}
+	}
+}
+
+func TestWB06D35CCoordinatorGETBudgetConfiguration(t *testing.T) {
+	var budget *copyBatchCoordinatorGETBudget
+	for _, b := range []*copyBatchCoordinatorGETBudget{budget, {}} {
+		if err := b.wrap(context.Background(), func(string, any) error { return nil })("", nil); !errors.Is(err, errCopyBatchGETConfiguration) {
+			t.Fatalf("configuration: %v", err)
+		}
 	}
 }
