@@ -183,6 +183,7 @@ func TestAfterSalesPackReplyRequiresReadbackPostgres(t *testing.T) {
 		if sent.Load() {
 			seller := syntheticPackMessage("cccccccccccccccc", "MLB", "700", "987654", "12345")
 			seller["text"] = "reply"
+			seller["message_date"] = map[string]string{"created": "2026-12-11T00:00:00Z", "read": ""}
 			messages = append(messages, seller)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -209,8 +210,8 @@ func TestAfterSalesPackReplyRequiresReadbackPostgres(t *testing.T) {
 	if err := c.service.ReplyAfterSales(ctx, c.owner, reply); err != nil {
 		t.Fatal("readback did not confirm the newly created outgoing message:", err)
 	}
-	if err := c.service.ReplyAfterSales(ctx, c.owner, reply); !errors.Is(err, ErrReplyUnknown) || posts.Load() != 1 {
-		t.Fatal("confirmed reply was not protected from replay:", err, posts.Load())
+	if err := c.service.ReplyAfterSales(ctx, c.owner, reply); !errors.Is(err, ErrAfterSalesHistoryChanged) || posts.Load() != 1 {
+		t.Fatal("stale buyer turn was not protected from replay:", err, posts.Load())
 	}
 }
 
