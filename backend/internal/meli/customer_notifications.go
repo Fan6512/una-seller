@@ -218,8 +218,11 @@ func (s *Service) prepareCustomerNotification(ctx context.Context, job notificat
 	switch job.Topic {
 	case "marketplace_questions":
 		prefix = "/marketplace/questions/"
-	case "marketplace_messages":
-		prefix = "/marketplace/messages/"
+	case messageTopic:
+		if !s.cfg.AfterSalesConversationSyncEnabled {
+			// Never fall back to an upstream read with unknown read-receipt behavior.
+			return notifications.VerifiedResource{}, &notifications.Deferred{Cause: ErrAfterSalesSyncDisabled, Reason: notifications.DeferMessageSyncDisabled, Delay: time.Minute}
+		}
 	default:
 		return notifications.VerifiedResource{}, notifications.ErrScope
 	}
@@ -230,7 +233,7 @@ func (s *Service) prepareCustomerNotification(ctx context.Context, job notificat
 	if !notificationStoreMatches(auth, job) {
 		return notifications.VerifiedResource{}, notifications.ErrScope
 	}
-	if job.Topic == messageTopic && s.cfg.AfterSalesConversationSyncEnabled {
+	if job.Topic == messageTopic {
 		return s.preparePackNotification(ctx, job, auth)
 	}
 	checked := time.Now().UTC().Truncate(time.Microsecond)
