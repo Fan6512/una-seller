@@ -7,7 +7,7 @@ import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSiteP
 import { storeDisplayName } from "./storeDisplayName";
 import { visibleStoreMarkets } from "./storeSiteVisibility";
 import {
-  cachedStores, listAfterSales, listStores, refreshAfterSalesConversation, watchStoreList,
+  readClaimThread, type ClaimThread, cachedStores, listAfterSales, listStores, refreshAfterSalesConversation, watchStoreList,
   type AfterSalesConversation, type AfterSalesItem, type AfterSalesKind, type AfterSalesPage, type StoreConnection,
 } from "./stores";
 
@@ -53,6 +53,51 @@ function evidenceLabel(value: string) {
   return "证据待核实";
 }
 
+function claimRole(role: string, seller: string) {
+  if (role === seller) return "本店";
+  return ({ mediator: "平台调解员", complainant: "申诉方", respondent: "被申诉方" } as Record<string, string>)[role] ?? "其他参与方";
+}
+
+function ClaimMessages({ item }: { item: AfterSalesItem }) {
+  const [thread, setThread] = useState<ClaimThread>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  async function load() {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    setThread(undefined);
+    setError("");
+    try {
+      const result = await readClaimThread(item, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]));
+      if (!controller.signal.aborted) setThread(result);
+    } catch (e) {
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "索赔对话读取失败");
+    } finally {
+      request.current = null;
+      setBusy(false);
+    }
+  }
+  return <section aria-label="索赔对话" aria-busy={busy}>
+    <div className="after-sales-record-scope">
+      <button type="button" className="refresh-button" disabled={busy} onClick={() => void load()}>
+        {busy ? "正在读取…" : thread ? "更新索赔对话" : "查看索赔对话"}
+      </button>
+      读取可能改变平台已读状态，仅显示文本。
+    </div>
+    {error && <p role="alert" className="after-sales-error">{error}</p>}
+    {thread && (thread.messages.length === 0 ? <p role="status">本次未返回索赔消息</p> :
+      thread.messages.map((m, index) => <div key={index} className="after-sales-record-answer">
+        <span>{claimRole(m.sender_role, thread.seller_role)} 发给 {claimRole(m.receiver_role, thread.seller_role)} · {formatBeijing(m.date_created)}</span>
+        <p className="after-sales-record-body">{m.message || "暂无可展示正文"}</p>
+        {m.translated_message && <p className="after-sales-record-translation">{m.translated_message}</p>}
+      </div>))}
+  </section>;
+}
+
 function AfterSalesRecord({ item, storeName, onOpenConversation }: {
   item: AfterSalesItem; storeName: string; onOpenConversation?: (value: AfterSalesConversation) => void;
 }) {
@@ -95,6 +140,7 @@ function AfterSalesRecord({ item, storeName, onOpenConversation }: {
       <span>核验：{formatBeijing(item.checked_at)}</span>
       {item.due_at && <span>{item.due_kind === "resource" ? "卖家强制动作期限：" : item.evidence_current && item.claim_evidence === "verified" ? "详情核实期限：" : "详情期限（待核实）：" }{formatBeijing(item.due_at)}</span>}
     </div>}
+    {item.kind === "claim" && item.can_read_claim && <ClaimMessages item={item} />}
   </article>;
 }
 
@@ -278,7 +324,7 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
         ? "仅显示已接收的问答通知；该主题尚未启用或尚未收到事件时，空列表不代表平台没有待回复问题。"
         : kind === "message"
           ? "列表显示已保存的消息，不代表平台未读状态；未收到事件时，空列表不代表平台没有买家消息。"
-          : "仅显示已接收的索赔通知，不含索赔沟通记录。详情责任和期限须经核验；平台资源中已确认的卖家强制动作与期限仍会保留。空列表不代表平台没有索赔。"}
+          : "列表仅显示已接收的索赔通知，不含索赔沟通记录。授权后可单独查看对话。详情责任和期限须经核验；平台资源中已确认的卖家强制动作与期限仍会保留。空列表不代表平台没有索赔。"}
       页面不会自动标记已读，也不提供回复、发消息或处理索赔等平台写入操作。
     </p>
     {conversation && <div className="after-sales-record-scope" role="group" aria-label="当前订单包">

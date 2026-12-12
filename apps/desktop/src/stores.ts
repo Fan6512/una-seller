@@ -29,6 +29,7 @@ export type StoreConnection = {
 export type AfterSalesConversation = { storeId: string; siteId: string; sellerId: string; packId: string };
 export type AfterSalesKind = "question" | "message" | "claim";
 export type AfterSalesItem = {
+  can_read_claim?: boolean;
   kind: AfterSalesKind;
   store_id: string;
   site_id: string;
@@ -328,6 +329,17 @@ export function watchStoreList(listener: (items: StoreConnection[]) => void) {
   const { storeListeners } = storeSession(lifetime);
   storeListeners.add(listener);
   return () => { storeListeners.delete(listener); };
+}
+
+export type ClaimThread = {
+  revision: string; seller_role: string; receiver_role?: string;
+  messages: { sender_role: string; receiver_role: string; date_created: string; message: string; translated_message: string }[];
+};
+
+export function readClaimThread({ store_id, site_id, seller_id, resource_id }: AfterSalesItem, signal: AbortSignal) {
+  return storeRequest<ClaimThread>("/api/v1/stores/after-sales/claim-messages", "POST", signal, false,
+    JSON.stringify({ store_id, site_id, seller_id, resource_id }),
+    code => code === "after_sales_limited" ? "平台限流，请稍后再试" : "无法读取索赔对话，请检查授权及读取开关");
 }
 
 export async function refreshAfterSalesConversation(

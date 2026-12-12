@@ -102,6 +102,7 @@ func main() {
 			TokenEncryptionKey:                key,
 			ListingTasksEnabled:               os.Getenv("MELI_LISTING_SYNC_WORKER_ENABLED") == "1",
 			CopyTasksEnabled:                  copyTasksRequested,
+			AfterSalesClaimMessagesEnabled:    os.Getenv("MELI_AFTER_SALES_CLAIM_MESSAGES_ENABLED") == "1",
 			AfterSalesConversationSyncEnabled: os.Getenv("MELI_AFTER_SALES_CONVERSATION_SYNC_ENABLED") == "1",
 			PKCE:                              os.Getenv("MELI_PKCE_ENABLED") == "1",
 		})

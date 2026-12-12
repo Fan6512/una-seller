@@ -11,6 +11,7 @@ import (
 var ErrInvalidAfterSalesFilter = errors.New("invalid after-sales filter")
 
 type AfterSalesItem struct {
+	CanReadClaim      bool       `json:"can_read_claim,omitempty"`
 	Kind              string     `json:"kind"`
 	StoreID           string     `json:"store_id"`
 	SiteID            string     `json:"site_id"`
@@ -219,6 +220,7 @@ LIMIT $12`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterSite
 			&item.ClaimEvidence, &item.EvidenceCurrent); err != nil {
 			return AfterSalesPage{}, err
 		}
+		item.CanReadClaim = item.Kind == "claim" && s.cfg.AfterSalesClaimMessagesEnabled
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
