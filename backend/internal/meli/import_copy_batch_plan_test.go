@@ -72,6 +72,22 @@ func TestCopyBatchPlanVerifiedGroupingAndBarriers(t *testing.T) {
 			}
 		}
 	})
+	t.Run("joined step yield remains an unresolved barrier", func(t *testing.T) {
+		merchantLocal := check(t, copyBatchResolution{
+			State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100",
+			Cause: errors.Join(ErrCopyBatchCoordinatorStepYield, ErrListingIdentity),
+		}, [3]bool{true, true, false})
+		if len(merchantLocal.Unresolved) != 1 || !errors.Is(merchantLocal.Unresolved[0].Cause, ErrCopyBatchCoordinatorStepYield) {
+			t.Fatalf("joined merchant error was not retained: %+v", merchantLocal)
+		}
+		global := check(t, copyBatchResolution{
+			State: copyBatchUnpartitioned, Selection: unknown,
+			Cause: errors.Join(ErrCopyBatchCoordinatorStepYield, errors.New("ambiguous outcome")),
+		}, [3]bool{true, true, true})
+		if len(global.Unresolved) != 1 || !isJoinedCopyBatchError(global.Unresolved[0].Cause) {
+			t.Fatalf("joined unpartitioned error was not retained: %+v", global)
+		}
+	})
 	t.Run("capacity is not an identity conflict or a step yield", func(t *testing.T) {
 		full := copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100",
 			Cause: fmt.Errorf("mapping: %w", errCopyBatchProofCapacity)}

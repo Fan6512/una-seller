@@ -15,20 +15,15 @@ import (
 // Joined errors retain their non-deadline cause; in particular an unconfirmed
 // durable GET reservation must never be downgraded to a resumable yield.
 func isCopyBatchCoordinatorStepYield(err error, ctx context.Context) bool {
+	if isUnambiguousCopyBatchStepYield(err) {
+		return true
+	}
 	if err == nil || errors.Is(err, errCopyBatchGETReservationUnknown) ||
-		errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+		errors.Is(err, errCopyBatchCoordinatorLeaseLost) || isJoinedCopyBatchError(err) {
 		return false
 	}
-	if errors.Is(err, ErrCopyBatchCoordinatorStepYield) {
-		var joined interface{ Unwrap() []error }
-		return !errors.As(err, &joined)
-	}
-	if !errors.Is(context.Cause(ctx), ErrCopyBatchCoordinatorStepYield) ||
-		!errors.Is(err, context.DeadlineExceeded) {
-		return false
-	}
-	var joined interface{ Unwrap() []error }
-	return !errors.As(err, &joined)
+	return errors.Is(context.Cause(ctx), ErrCopyBatchCoordinatorStepYield) &&
+		errors.Is(err, context.DeadlineExceeded)
 }
 
 // A candidate is selected-source evidence, not permission to write or a

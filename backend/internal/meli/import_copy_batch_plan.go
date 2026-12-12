@@ -48,6 +48,21 @@ type copyBatchPlannedGroup struct {
 	BlockReasons   []string
 }
 
+// A joined error can contain a step-yield sentinel without being a safe
+// resume boundary (for example, an ambiguous reservation plus another cause).
+// Only a single, unambiguous yield may bypass normal unresolved barriers.
+func isJoinedCopyBatchError(err error) bool {
+	var joined interface{ Unwrap() []error }
+	return errors.As(err, &joined)
+}
+
+func isUnambiguousCopyBatchStepYield(err error) bool {
+	return err != nil && errors.Is(err, ErrCopyBatchCoordinatorStepYield) &&
+		!errors.Is(err, errCopyBatchGETReservationUnknown) &&
+		!errors.Is(err, errCopyBatchCoordinatorLeaseLost) &&
+		!isJoinedCopyBatchError(err)
+}
+
 // This is a preliminary read plan, not a claim/commit authorization. Even
 // unblocked groups need complete source reads and fresh anchor validation.
 func planCopyBatchWithFamilyProof(owner, batch string, selections []copyBatchSelection, resolutions []copyBatchResolution) (copyBatchPlan, error) {
@@ -105,7 +120,7 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 		switch {
 		case !errors.Is(stop, ErrCopyBatchCapacityExceeded) && errors.Is(resolution.Cause, ErrCopyBatchCapacityExceeded):
 			stop = resolution.Cause
-		case stop == nil && errors.Is(resolution.Cause, ErrCopyBatchCoordinatorStepYield):
+		case stop == nil && isUnambiguousCopyBatchStepYield(resolution.Cause):
 			stop = ErrCopyBatchCoordinatorStepYield
 		}
 		resolution.Selection = selection
