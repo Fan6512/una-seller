@@ -20,7 +20,8 @@ func isCopyBatchCoordinatorStepYield(err error, ctx context.Context) bool {
 		return false
 	}
 	if errors.Is(err, ErrCopyBatchCoordinatorStepYield) {
-		return true
+		var joined interface{ Unwrap() []error }
+		return !errors.As(err, &joined)
 	}
 	if !errors.Is(context.Cause(ctx), ErrCopyBatchCoordinatorStepYield) ||
 		!errors.Is(err, context.DeadlineExceeded) {

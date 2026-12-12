@@ -985,6 +985,7 @@ func TestWB06D35CCoordinatorStepDeadlineDoesNotMaskReservationAmbiguity(t *testi
 		{name: "lost lease", err: errors.Join(context.DeadlineExceeded, errCopyBatchCoordinatorLeaseLost)},
 		{name: "joined secondary error", err: errors.Join(context.DeadlineExceeded, errors.New("secondary failure"))},
 		{name: "yield joined with unknown reservation", err: errors.Join(ErrCopyBatchCoordinatorStepYield, errCopyBatchGETReservationUnknown)},
+		{name: "yield joined with secondary error", err: errors.Join(ErrCopyBatchCoordinatorStepYield, errors.New("secondary failure"))},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
