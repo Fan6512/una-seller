@@ -3,11 +3,12 @@ package meli
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
-	"strconv"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,7 +22,7 @@ var (
 	ErrReplyRejected = errors.New("after-sales reply rejected")
 )
 
-// A rejected question may be re-armed manually, but only for this attempt.
+// A rejected reply may be re-armed manually, but only for this attempt.
 type ReplyRejection struct {
 	Attempt int64
 	RetryAt time.Time
@@ -30,7 +31,14 @@ type ReplyRejection struct {
 func (*ReplyRejection) Error() string { return ErrReplyRejected.Error() }
 func (*ReplyRejection) Unwrap() error { return ErrReplyRejected }
 
+func replyHash(text string) []byte {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))))
+	return sum[:]
+}
+
 type AfterSalesReply struct {
+	checkReason string
+	sourceHash  []byte
 	AfterSalesTarget
 	Kind         string    `json:"kind"`
 	Text         string    `json:"text"`
@@ -40,7 +48,7 @@ type AfterSalesReply struct {
 }
 
 func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSalesReply) error {
-	if r.RetryAttempt < 0 || (r.RetryAttempt != 0 && r.Kind != "question") || !r.Confirmed || strings.TrimSpace(r.Text) == "" || strings.ContainsRune(r.Text, 0) || strings.ContainsRune(r.Text, utf8.RuneError) || utf8.RuneCountInString(r.Text) > 2000 {
+	if r.RetryAttempt < 0 || !r.Confirmed || strings.TrimSpace(r.Text) == "" || strings.ContainsRune(r.Text, 0) || strings.ContainsRune(r.Text, utf8.RuneError) || utf8.RuneCountInString(r.Text) > 2000 {
 		return ErrInvalidAfterSalesFilter
 	}
 	ctx, cancel := context.WithTimeout(ctx, 14*time.Second)
@@ -111,15 +119,17 @@ func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSale
 		if latest.id != r.Resource || latest.direction != "incoming" || latest.status != "available" || latest.body != body {
 			return ErrAfterSalesHistoryChanged
 		}
-		beforeIDs := make(map[string]struct{}, len(notices))
-		for _, notice := range notices {
-			beforeIDs[notice.id] = struct{}{}
+		for _, n := range notices {
+			if n.status == "pending_translation" || n.direction == "outgoing" && bytes.Equal(replyHash(n.body), replyHash(r.Text)) {
+				return ErrAfterSalesHistoryChanged
+			}
 		}
+		r.sourceHash = packFingerprint(notices)
 		return s.dispatchReply(ctx, owner, r, auth, related, r.Resource, "/marketplace/messages/packs/"+related, map[string]string{"text": r.Text},
-			func(verifyCtx context.Context, _ *http.Response) bool {
+			func(verifyCtx context.Context, _ *http.Response) string {
 				// This GET explicitly uses mark_as_read=false. A newly observed
 				// outgoing message is the only success evidence for this endpoint.
-				return s.verifiedPackReply(verifyCtx, job, auth, scope, beforeIDs, r.Text)
+				return s.verifiedPackReply(verifyCtx, job, auth, scope, r.sourceHash, replyHash(r.Text))
 			})
 	}
 	var raw json.RawMessage
@@ -137,17 +147,22 @@ func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSale
 		json.Unmarshal(raw, &q) != nil || q.Hold == nil || *q.Hold || q.Deleted == nil || *q.Deleted || (len(q.Answer) > 0 && string(q.Answer) != "null") {
 		return ErrAfterSalesHistoryChanged
 	}
+	r.sourceHash = replyHash(related + "\x00" + body)
 	return s.dispatchReply(ctx, owner, r, auth, r.Resource, r.Resource, "/marketplace/answers", map[string]any{"question_id": json.Number(r.Resource), "text": r.Text},
-		func(verifyCtx context.Context, _ *http.Response) bool {
+		func(verifyCtx context.Context, _ *http.Response) string {
 			// The POST example's id is not the question id and its receipt omits site_id.
 			// Always reconcile the exact original question resource before accepting.
-			return s.verifiedQuestionReplyReadback(verifyCtx, auth, job, r, related, body)
+			// This GET is read-only and never authorizes another POST.
+			if s.verifiedQuestionReplyReadback(verifyCtx, auth, job, r, r.sourceHash, replyHash(r.Text)) {
+				return ""
+			}
+			return "question_unverified"
 		})
 }
 
 // Only this method crosses the write boundary. Never replay a POST after
 // transport failure, redirect, crash, or loss of the local acknowledgement.
-func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesReply, auth AuthorizedStore, conversation, revision, path string, payload any, verify func(context.Context, *http.Response) bool) error {
+func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesReply, auth AuthorizedStore, conversation, revision, path string, payload any, verify func(context.Context, *http.Response) string) error {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -166,25 +181,36 @@ func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesR
 		if err := recheckNotificationSiteSeller(ctx, tx, job, r.Seller, r.Seller, r.Site); err != nil {
 			return err
 		}
-		args := []any{r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, auth.accessCipher}
+		if r.Kind != "claim" {
+			var current bool
+			err := tx.QueryRow(ctx, `SELECT true FROM app.meli_customer_notifications WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND resource_id=$5 AND checked_at=$6 AND (($7='question' AND topic='marketplace_questions' AND status='UNANSWERED' AND answer='') OR ($7='message' AND topic='marketplace_messages' AND related_id=$8 AND direction='incoming' AND status='available'
+ AND NOT EXISTS(SELECT 1 FROM app.meli_customer_notifications newer WHERE newer.store_id=$1 AND newer.owner_user_id=$2 AND newer.site_id=$3 AND newer.seller_id=$4 AND newer.topic='marketplace_messages' AND newer.related_id=$8 AND newer.resource_id<>$5 AND newer.created_at>=meli_customer_notifications.created_at))) FOR UPDATE`, r.Store, owner, r.Site, r.Seller, r.Resource, r.Checked, r.Kind, conversation).Scan(&current)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrAfterSalesHistoryChanged
+			}
+			if err != nil {
+				return err
+			}
+		}
+		args := []any{r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, auth.accessCipher, replyHash(r.Text), r.sourceHash}
 		var err error
 		if r.RetryAttempt == 0 {
-			err = tx.QueryRow(ctx, `INSERT INTO app.after_sales_replies(store_id,owner_user_id,site_id,seller_id,kind,conversation_id,revision)
- SELECT id,owner_user_id,$3,$4,$5,$6,$7 FROM app.meli_store_connections
+			err = tx.QueryRow(ctx, `INSERT INTO app.after_sales_replies(store_id,owner_user_id,site_id,seller_id,kind,conversation_id,revision,state,content_hash,source_hash,retry_at)
+ SELECT id,owner_user_id,$3,$4,$5,$6,$7,'reserved',$9,$10,now()+interval '1 minute' FROM app.meli_store_connections
  WHERE id=$1 AND owner_user_id=$2 AND access_token_ciphertext=$8 AND access_token_expires_at>now()
  ON CONFLICT DO NOTHING RETURNING attempt`, args...).Scan(&attempt)
 		} else {
-			err = tx.QueryRow(ctx, `UPDATE app.after_sales_replies a SET state='unknown', attempt=a.attempt+1, retry_at=NULL
+			err = tx.QueryRow(ctx, `UPDATE app.after_sales_replies a SET state='reserved', attempt=a.attempt+1, checks=0,content_hash=$9,source_hash=$10,retry_at=now()+interval '1 minute'
  FROM app.meli_store_connections s
  WHERE a.store_id=$1 AND a.owner_user_id=$2 AND a.site_id=$3 AND a.seller_id=$4 AND a.kind=$5
- AND a.conversation_id=$6 AND a.revision=$7 AND a.state='rejected' AND a.retry_at<=clock_timestamp() AND a.attempt=$9
+ AND a.conversation_id=$6 AND a.revision=$7 AND a.state='rejected' AND a.retry_at<=clock_timestamp() AND a.attempt=$11 AND a.content_hash<>$9
  AND s.id=a.store_id AND s.owner_user_id=a.owner_user_id AND s.access_token_ciphertext=$8 AND s.access_token_expires_at>now()
  RETURNING a.attempt`, append(args, r.RetryAttempt)...).Scan(&attempt)
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if r.Kind == "question" {
+		{
 			var rejected ReplyRejection
 			err := tx.QueryRow(ctx, `SELECT attempt,retry_at FROM app.after_sales_replies
  WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND kind=$5
@@ -201,46 +227,42 @@ func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesR
 	if err != nil {
 		return err
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return ErrReplyUnknown
-	}
-	defer resp.Body.Close()
-	state := "accepted"
-	var retryAt *time.Time
-	switch resp.StatusCode {
-	case 200, 201, 202:
-		if verify == nil || !verify(ctx, resp) {
-			return ErrReplyUnknown
-		}
-	case 400, 401, 403, 404, 409, 422, 429:
-		if r.Kind == "question" {
+	resp, postErr := client.Do(req)
+	state := "unknown"
+	r.checkReason = "post_transport"
+	if postErr == nil {
+		defer resp.Body.Close()
+		r.checkReason = "post_http"
+		if resp.StatusCode == 200 || resp.StatusCode == 201 || resp.StatusCode == 202 {
+			if _, err = s.db.Exec(ctx, `UPDATE app.after_sales_replies SET state='verifying' WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND kind=$5 AND conversation_id=$6 AND revision=$7 AND state='reserved' AND attempt=$8`, r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, attempt); err == nil {
+				r.checkReason = verify(ctx, resp)
+				if r.checkReason == "" {
+					state = "accepted"
+				}
+			}
+		} else if (resp.StatusCode == 401 || resp.StatusCode == 403 || resp.StatusCode == 404) && verifiedNoWriteReplyError(r.Kind, resp.StatusCode, resp.Body) {
 			state = "rejected"
-			t := questionRetryAt(time.Now().UTC(), resp.Header.Get("Retry-After"))
-			retryAt = &t
-		} else if verifiedNoWriteReplyError(r.Kind, resp.StatusCode, resp.Body) {
-			state = "rejected"
-		} else {
-			// A status alone cannot distinguish a hard rejection from a write
-			// that already happened (for example duplicate-action 400 or 403).
-			return ErrReplyUnknown
 		}
-	default:
-		return ErrReplyUnknown
 	}
+	return s.finishReply(ctx, owner, r, conversation, revision, attempt, 0, state)
+}
+
+func (s *Service) finishReply(ctx context.Context, owner string, r AfterSalesReply, conversation, revision string, attempt int64, checks int, state string) error {
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
-	tag, err := s.db.Exec(finish, `UPDATE app.after_sales_replies SET state=$8,retry_at=$10 WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND kind=$5 AND conversation_id=$6 AND revision=$7 AND state='unknown' AND attempt=$9`, r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, state, attempt, retryAt)
+	tag, err := s.db.Exec(finish, `UPDATE app.after_sales_replies SET state=$8,check_reason=CASE WHEN $8='unknown' THEN NULLIF($11,'') END,
+ retry_at=CASE WHEN $8='rejected' THEN now() WHEN $8='unknown' AND $5<>'claim' AND checks<6 THEN now()+interval '1 minute'*(1<<checks) END
+ WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND kind=$5 AND conversation_id=$6 AND revision=$7 AND state IN ('reserved','verifying') AND attempt=$9 AND checks=$10`, r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, state, attempt, checks, r.checkReason)
 	if err != nil || tag.RowsAffected() != 1 {
 		return ErrReplyUnknown
 	}
-	if state == "rejected" {
-		if retryAt != nil {
-			return &ReplyRejection{Attempt: attempt, RetryAt: *retryAt}
-		}
-		return ErrReplyRejected
+	if state == "accepted" {
+		return nil
 	}
-	return nil
+	if state == "rejected" {
+		return &ReplyRejection{Attempt: attempt, RetryAt: time.Now().UTC()}
+	}
+	return ErrReplyUnknown
 }
 
 func verifiedNoWriteReplyError(kind string, status int, body io.Reader) bool {
@@ -255,7 +277,7 @@ func verifiedNoWriteReplyError(kind string, status int, body io.Reader) bool {
 		Message string          `json:"message"`
 		Status  int             `json:"status"`
 	}
-	if json.Unmarshal(b, &response) != nil || (response.Status != 0 && response.Status != status) {
+	if json.Unmarshal(b, &response) != nil || response.Status != status {
 		return false
 	}
 	code := strings.Trim(strings.TrimSpace(string(response.Code)), `"`)
@@ -274,7 +296,55 @@ func verifiedNoWriteReplyError(kind string, status int, body io.Reader) bool {
 	}
 }
 
-func (s *Service) verifiedQuestionReplyReadback(ctx context.Context, auth AuthorizedStore, job notifications.Job, r AfterSalesReply, related, questionText string) bool {
+// Recover one due receipt on the existing notification maintenance tick.
+// The lease survives process loss. No path from here dispatches a reply.
+func (s *Service) RecoverReply(ctx context.Context) error {
+	packs := s.cfg.AfterSalesPackRepliesEnabled && s.cfg.AfterSalesConversationSyncEnabled
+	if !s.cfg.AfterSalesAnswersEnabled && !packs {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 14*time.Second)
+	defer cancel()
+	var r AfterSalesReply
+	var owner, conversation string
+	var attempt int64
+	var checks int
+	var content []byte
+	err := s.db.QueryRow(ctx, `UPDATE app.after_sales_replies SET state='verifying',checks=checks+1,retry_at=now()+interval '1 minute'
+ WHERE ctid=(SELECT ctid FROM app.after_sales_replies WHERE retry_at<=now() AND ((kind='question' AND $1) OR (kind='message' AND $2))
+ AND state IN ('reserved','unknown','verifying') AND content_hash IS NOT NULL
+ ORDER BY retry_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+ RETURNING owner_user_id::text,store_id::text,site_id,seller_id,kind,conversation_id,revision,attempt,checks,source_hash,content_hash`, s.cfg.AfterSalesAnswersEnabled, packs).Scan(&owner, &r.Store, &r.Site, &r.Seller, &r.Kind, &conversation, &r.Resource, &attempt, &checks, &r.sourceHash, &content)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	state := "unknown"
+	if checks <= 6 {
+		row, err := s.snapshot(ctx, owner, r.Store)
+		if err != nil || tokenStatusError(row.status) != nil || row.expires == nil || !row.expires.After(time.Now()) {
+			return s.finishReply(ctx, owner, r, conversation, r.Resource, attempt, checks, state)
+		}
+		auth, err := s.accessFromSnapshot(owner, row)
+		job := notifications.Job{OwnerID: owner, StoreID: r.Store, NotificationUserID: r.Seller, ParentSellerID: auth.SellerID, Topic: "marketplace_questions", ResourceID: r.Resource}
+		if err == nil && recheckNotificationSiteSeller(ctx, s.db, job, r.Seller, r.Seller, r.Site) == nil {
+			if r.Kind == "message" {
+				job.Topic = messageTopic
+				r.checkReason = s.verifiedPackReply(ctx, job, auth, packScope{r.Site, r.Seller, conversation}, r.sourceHash, content)
+				if r.checkReason == "" {
+					state = "accepted"
+				}
+			} else if s.verifiedQuestionReplyReadback(ctx, auth, job, r, r.sourceHash, content) {
+				state = "accepted"
+			}
+		}
+	}
+	return s.finishReply(ctx, owner, r, conversation, r.Resource, attempt, checks, state)
+}
+
+func (s *Service) verifiedQuestionReplyReadback(ctx context.Context, auth AuthorizedStore, job notifications.Job, r AfterSalesReply, source, content []byte) bool {
 	var raw json.RawMessage
 	status, err := s.orderGET(ctx, auth.AccessToken, "/marketplace/questions/"+r.Resource, &raw)
 	if err != nil || status != http.StatusOK {
@@ -290,41 +360,55 @@ func (s *Service) verifiedQuestionReplyReadback(ctx context.Context, auth Author
 	if err != nil || json.Unmarshal(raw, &result) != nil {
 		return false
 	}
-	return n.seller == r.Seller && n.site == r.Site && n.related == related &&
-		n.body == questionText && n.status == "ANSWERED" &&
-		result.Answer != nil && result.Answer.Status == "ACTIVE" && result.Answer.Text == r.Text
+	return n.seller == r.Seller && n.site == r.Site && bytes.Equal(replyHash(n.related+"\x00"+n.body), source) && n.status == "ANSWERED" &&
+		result.Answer != nil && result.Answer.Status == "ACTIVE" && bytes.Equal(replyHash(result.Answer.Text), content)
 }
 
-func (s *Service) verifiedPackReply(ctx context.Context, job notifications.Job, auth AuthorizedStore, scope packScope, beforeIDs map[string]struct{}, text string) bool {
+// Bind recovery to the full set of original IDs and their visible versions.
+func packFingerprint(notices []customerNotice) []byte {
+	sort.Slice(notices, func(i, j int) bool { return notices[i].id < notices[j].id })
+	h := sha256.New()
+	for _, n := range notices {
+		for _, v := range []string{n.id, n.direction, n.status, n.created.UTC().Format(time.RFC3339Nano), n.body} {
+			h.Write(replyHash(v))
+		}
+	}
+	return h.Sum(nil)
+}
+
+func (s *Service) verifiedPackReply(ctx context.Context, job notifications.Job, auth AuthorizedStore, scope packScope, source, content []byte) string {
 	reader, err := s.newPackMessageReader(job, auth, scope)
 	if err != nil {
-		return false
+		return "scope"
 	}
 	reader.requireActive = true
 	notices, cursor, err := reader.history(ctx, packHistoryCursor{})
-	if err != nil || cursor.next < cursor.stop {
-		return false
+	switch {
+	case reader.lastStatus == 429:
+		return "rate_limited"
+	case reader.lastStatus >= 500:
+		return "upstream"
+	case err != nil && reader.lastStatus == 0:
+		return "transport"
+	case err != nil || cursor.next < cursor.stop:
+		return "history_partial"
 	}
-	for _, notice := range notices {
-		if _, existed := beforeIDs[notice.id]; existed {
+	for i, n := range notices {
+		if n.status == "pending_translation" {
+			return "pending_translation"
+		}
+		if n.direction != "outgoing" || n.status != "available" || !bytes.Equal(replyHash(n.body), content) {
 			continue
 		}
-		if notice.site == scope.site && notice.seller == scope.seller && notice.related == scope.pack &&
-			notice.direction == "outgoing" && notice.status == "available" && notice.body == text {
-			return true
+		for j, old := range notices {
+			if i != j && !old.created.Before(n.created) {
+				return "history_changed"
+			}
 		}
+		if !bytes.Equal(packFingerprint(append(notices[:i], notices[i+1:]...)), source) {
+			return "history_changed"
+		}
+		return ""
 	}
-	return false
-}
-
-func questionRetryAt(now time.Time, value string) time.Time {
-	at := now.Add(time.Minute)
-	if t, err := http.ParseTime(value); err == nil && t.After(at) {
-		return t
-	}
-	if sec, err := strconv.ParseInt(value, 10, 64); err == nil && sec > 60 {
-		const maxSeconds = int64((1<<63 - 1) / int64(time.Second))
-		return now.Add(time.Duration(min(sec, maxSeconds)) * time.Second)
-	}
-	return at
+	return "not_observed"
 }

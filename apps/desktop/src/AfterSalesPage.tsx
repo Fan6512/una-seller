@@ -68,13 +68,14 @@ function ReplyEditor({ item, recipient }: { item: AfterSalesItem; recipient: str
     }
     submitted.current = true;
     setStep("sending");
-    const unknown = "发送结果待核实，请先到平台查看，勿重复发送";
+    const unknown = "发送结果待确认，请先到平台查看，勿重复发送";
     try {
       const response = await submitAfterSalesReply(item, text, retry?.attempt);
       setResult(response.status === "accepted" ? "平台已接收请求，送达和审核结果以平台为准" : unknown);
     } catch (e) {
-      if (item.kind === "question" && e instanceof StoreRequestError && e.replyRetry) {
+      if (e instanceof StoreRequestError && e.replyRetry) {
         setRetry(e.replyRetry);
+        setText("");
         setResult("平台明确拒绝。请核对原因，" + formatBeijing(e.replyRetry.at) + " 后可修改并重新确认，系统不会自动重发。");
         submitted.current = false;
         setStep("edit");
@@ -196,6 +197,7 @@ function AfterSalesRecord({ item, storeName, onOpenConversation, packReady }: {
     </div>}
     {item.kind === "message" && packReady && item.can_reply &&
       <ReplyEditor key={item.checked_at} item={item} recipient={"订单包 " + item.related_id + " 的买家"} />}
+    {item.reply_state && <p role="status">{item.reply_state === "accepted" ? "平台已接收" : item.reply_state === "rejected" ? "平台已拒绝，请核实原因并修改后重新确认" : item.reply_state === "verifying" ? "正在核验，发送结果待确认，勿重复发送" : "发送结果待确认，请到平台核实，勿重复发送"}</p>}
     {item.kind === "question" && item.can_reply && <ReplyEditor key={item.checked_at} item={item} recipient="售前公开答复" />}
     {item.kind === "claim" && item.can_read_claim && <ClaimMessages item={item} />}
   </article>;

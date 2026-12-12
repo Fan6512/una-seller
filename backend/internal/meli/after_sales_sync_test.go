@@ -197,6 +197,7 @@ func TestAfterSalesLongConversationEventAndHistoryAreIndependentPostgres(t *test
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var added atomic.Bool
+			var duplicate atomic.Bool
 			c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/marketplace/messages/unread" {
 					if r.Method != http.MethodGet || r.URL.Query().Get("user_id") != "987654" {
@@ -222,6 +223,9 @@ func TestAfterSalesLongConversationEventAndHistoryAreIndependentPostgres(t *test
 				var messages []map[string]any
 				for index := offset; index < min(total, offset+limit); index++ {
 					id := fmt.Sprintf("history%016d", index)
+					if duplicate.Load() && index == 120 {
+						id = fmt.Sprintf("history%016d", 1)
+					}
 					if index == tc.eventPosition {
 						id = newPackMessageID
 					}
@@ -279,6 +283,11 @@ VALUES($1,$2,$3,'987654','MLB','marketplace_messages','unreturnedoldrecord','700
 			if _, err = c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "701", result.HistoryCursor); !errors.Is(err, ErrInvalidAfterSalesFilter) || len(c.calls()) != foreignCalls {
 				t.Fatalf("foreign pack reused history cursor: %v", err)
 			}
+			duplicate.Store(true)
+			if _, err = refresh(result.HistoryCursor); !errors.Is(err, ErrAfterSalesHistoryChanged) || rowCount() != 151 {
+				t.Fatal("cross-segment duplicate", err)
+			}
+			duplicate.Store(false)
 			added.Store(true)
 			if _, err = refresh(result.HistoryCursor); !errors.Is(err, ErrAfterSalesHistoryChanged) || rowCount() != 151 {
 				t.Fatalf("changed provider total changed the cache: %v", err)
@@ -290,7 +299,7 @@ VALUES($1,$2,$3,'987654','MLB','marketplace_messages','unreturnedoldrecord','700
 					t.Fatal(err)
 				}
 			}
-			if result.HistoryPartial || result.ReplyPreflightEligible || result.HistoryCursor != "" || rowCount() != tc.total+1 {
+			if result.HistoryPartial || !result.ReplyPreflightEligible || result.HistoryCursor != "" || rowCount() != tc.total+1 {
 				t.Fatalf("resume lost prior local records or duplicated items: partial=%t rows=%d", result.HistoryPartial, rowCount())
 			}
 			if old := c.count(t, "SELECT count(*) FROM app.meli_customer_notifications WHERE store_id=$1 AND resource_id='unreturnedoldrecord'", c.store); old != 1 {
