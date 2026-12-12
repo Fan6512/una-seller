@@ -199,7 +199,7 @@ func copyBatchFamilyProofFromMappings(owner, merchant, familyID string, members 
 				mapping.Aliases = append(mapping.Aliases, alias)
 				totalAliases++
 				if len(mapping.Aliases) > copyBatchMaxFamilyAliases || totalAliases > copyBatchMaxFamilyAliases {
-					return copyBatchFamilyProofV1{}, errors.Join(ErrCopyBatchCapacityExceeded, errCopyBatchFamilyAliasLimit)
+					return copyBatchFamilyProofV1{}, errCopyBatchFamilyAliasCapacity
 				}
 			}
 		}
@@ -291,6 +291,11 @@ func sealCopyBatchFamilyProof(proof *copyBatchFamilyProofV1) error {
 	if err != nil {
 		return err
 	}
+	// V1 adds exactly one fixed-size hex digest field to the canonical payload.
+	const digestBytes = len(`,"digest":""`) + 2*sha256.Size
+	if len(raw)+digestBytes > copyBatchMaxEvidenceBytes {
+		return errCopyBatchProofCapacity
+	}
 	digest := sha256.Sum256(raw)
 	proof.Digest = hex.EncodeToString(digest[:])
 	return nil
@@ -310,7 +315,7 @@ func validateCopyBatchFamilyProofStructure(proof copyBatchFamilyProofV1) error {
 	for i, mapping := range proof.Mappings {
 		totalAliases += len(mapping.Aliases)
 		if totalAliases > copyBatchMaxFamilyAliases {
-			return errors.Join(ErrCopyBatchCapacityExceeded, errCopyBatchFamilyAliasLimit)
+			return errCopyBatchFamilyAliasCapacity
 		}
 		if mapping.UPID != proof.MemberIDs[i] || len(mapping.Roots) == 0 || len(mapping.Roots) > copyBatchMaxFamilyAliases ||
 			len(mapping.Aliases) == 0 || len(mapping.Aliases) > copyBatchMaxFamilyAliases ||
@@ -347,21 +352,17 @@ func validateCopyBatchFamilyProofStructure(proof copyBatchFamilyProofV1) error {
 }
 
 func validateCopyBatchFamilyProof(proof copyBatchFamilyProofV1) error {
-	if err := validateCopyBatchFamilyProofStructure(proof); err != nil {
+	expected := proof.Digest
+	if err := sealCopyBatchFamilyProof(&proof); err != nil {
 		return err
 	}
-	if len(proof.Digest) != 64 {
+	if len(expected) != 2*sha256.Size {
 		return ErrImportSourceIncomplete
 	}
-	if _, err := hex.DecodeString(proof.Digest); err != nil || strings.ToLower(proof.Digest) != proof.Digest {
+	if _, err := hex.DecodeString(expected); err != nil || strings.ToLower(expected) != expected {
 		return ErrImportSourceIncomplete
 	}
-	raw, err := json.Marshal(copyBatchFamilyProofPayload(proof))
-	if err != nil {
-		return err
-	}
-	digest := sha256.Sum256(raw)
-	if proof.Digest != hex.EncodeToString(digest[:]) {
+	if proof.Digest != expected {
 		return ErrListingIdentity
 	}
 	return nil
@@ -371,6 +372,8 @@ func canonicalCopyBatchFamilyProofBytes(proof copyBatchFamilyProofV1) ([]byte, e
 	if err := validateCopyBatchFamilyProof(proof); err != nil {
 		return nil, err
 	}
+	// Match the UTC payload used for both the digest and byte accounting.
+	proof.ObservedAt = proof.ObservedAt.UTC()
 	return json.Marshal(proof)
 }
 
