@@ -296,7 +296,6 @@ func main() {
 			log.Fatal("notification activation schema preflight failed")
 		}
 		worker := notifications.NewWorker(inbox, id, enabled)
-		worker.RecoverReply = meliService.RecoverReply
 		if err := worker.ValidateTopicsActivation(topics); err != nil {
 			log.Fatal(err)
 		}
@@ -321,6 +320,34 @@ func main() {
 			}
 			go inbox.RunCompensation(context.Background(), id, log.Default(), meliService.SearchDiscoveryOrders)
 		}
+	}
+	// Receipt recovery is independent of notification ingestion and send switches.
+	recoveryEnabled := os.Getenv("MELI_AFTER_SALES_RECEIPT_RECOVERY_ENABLED") == "1"
+	if (os.Getenv("MELI_AFTER_SALES_ANSWERS_ENABLED") == "1" || os.Getenv("MELI_AFTER_SALES_PACK_REPLIES_ENABLED") == "1") && !recoveryEnabled {
+		log.Fatal("after-sales sending requires receipt recovery")
+	}
+	if recoveryEnabled {
+		if db == nil || meliService == nil {
+			log.Fatal("receipt recovery requires database and Mercado Libre OAuth")
+		}
+		checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, err := db.Exec(checkCtx, "SELECT state,attempt,checks,source_hash,content_hash,retry_at,manual_checks,last_manual_check_at,last_manual_check_state FROM app.after_sales_replies LIMIT 0")
+		if err == nil && os.Getenv("MELI_WEBHOOK_ENABLED") != "1" {
+			err = meliService.EnableSharedOrderCoordination(checkCtx)
+		}
+		checkCancel()
+		if err != nil {
+			log.Fatal("receipt recovery schema or coordination unavailable")
+		}
+		go func() {
+			ticker := time.NewTicker(time.Minute)
+			defer ticker.Stop()
+			for range ticker.C {
+				if err := meliService.RecoverReply(context.Background()); err != nil && !errors.Is(err, meli.ErrReplyUnknown) {
+					log.Print("after-sales receipt recovery failed")
+				}
+			}
+		}()
 	}
 	// Independent public reference data; never on the notification ACK path.
 	if db != nil && os.Getenv("UNA_SELLER_DAILY_FX_ENABLED") == "1" {
