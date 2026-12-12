@@ -143,7 +143,7 @@ func TestAfterSalesQuestionReply202RequiresQuestionReadbackPostgres(t *testing.T
 	c.service.cfg.AfterSalesAnswersEnabled = true
 	reply := AfterSalesReply{
 		AfterSalesTarget: AfterSalesTarget{c.store, "MLB", "987654", "123"},
-		Kind: "question", Text: "reply", Confirmed: true, Checked: checked,
+		Kind:             "question", Text: "reply", Confirmed: true, Checked: checked,
 	}
 	if err := c.service.ReplyAfterSales(ctx, c.owner, reply); err != nil {
 		t.Fatal("202 was not reconciled through the question resource:", err)
