@@ -4,7 +4,7 @@
 >
 > 产品范围：Mercado Libre CBT 跨境运营 ERP。主链路：采集 → 工作稿/产品库 → AI 整理 → CBT 刊登 → 已刊登管理 → 订单、物流、售后与财务。
 >
-> **固定功能 ID：90 个，全部保留。** 本文件记录当前状态、下一门禁与执行顺序；不再把每次 PR 的完整审查日志堆在现行台账。历史细节见 [2026-12-08 重构前快照](FEATURE-STATUS-ARCHIVE-20261208.md)、[2026-12-03 归档](FEATURE-STATUS-ARCHIVE-20261203.md) 和 [2026-11-30 归档](FEATURE-STATUS-ARCHIVE-20261130.md)。
+> **固定功能 ID：91 个，全部保留。** 本文件记录当前状态、下一门禁与执行顺序；不再把每次 PR 的完整审查日志堆在现行台账。历史细节见 [2026-12-08 重构前快照](FEATURE-STATUS-ARCHIVE-20261208.md)、[2026-12-03 归档](FEATURE-STATUS-ARCHIVE-20261203.md) 和 [2026-11-30 归档](FEATURE-STATUS-ARCHIVE-20261130.md)。
 
 ## 1. 当前项目快照
 
@@ -82,7 +82,7 @@
 
 每个 ID 只有一个主状态。详细技术合同、测试过程及历史审查结论保留在关联专项文档/PR/归档中。
 
-### 4.1 平台、桌面与工程基础（17）
+### 4.1 平台、桌面与工程基础（18）
 
 | ID | 功能范围 | 当前状态 | 下一门禁 / 说明 | 证据 |
 |---|---|---|---|---|
@@ -193,7 +193,7 @@
 | OPS-04 | 高级运营分析、商品监控、调价与报表 | 候选 | DS-07 先做只读经营分析；自动调价及平台写入仍不在当前范围 | — |
 | OPS-05 | 运营中心每日销售额与利润总览 | 已部署待业务验收 | 汇总接线已部署；正式用户 Bearer API、首页 GUI、财务覆盖率和日期口径待验证 | [#116](https://github.com/Fan6512/una-seller/pull/116) · [#118](https://github.com/Fan6512/una-seller/pull/118) |
 | WH-03 | 订单与物流 Webhook 处理器 | 已部署待业务验收 | orders/shipments 主题链路有生产自然样本；其他主题不因本项通过自动开放 | [#100](https://github.com/Fan6512/una-seller/pull/100) · [#153](https://github.com/Fan6512/una-seller/pull/153) · [#157](https://github.com/Fan6512/una-seller/pull/157) |
-| WH-04 | 售前问答与售后消息只读后端 | 已部署待业务验收 | 订单包 GET 明确要求 mark_as_read=false；真实未读不变、主题订阅及自然样本待验。禁止退回单条消息 GET | [#101](https://github.com/Fan6512/una-seller/pull/101) |
+| WH-04 | 售前问答与售后消息只读后端 | 已部署待业务验收 | 旧版只读后端已部署；#221 订单包同步已合并未部署，候选读取显式使用 mark_as_read=false。真实未读、现行订阅与自然样本待验；关闭回退保护见 #231 | [#101](https://github.com/Fan6512/una-seller/pull/101) |
 | WH-05 | 投诉纠纷与商品状态通知只读后端 | 已合并待验收 | claims 主题已纳入现行配置；仍需真实索赔样本和字段/期限核对，不执行官方纠纷动作 | [#139](https://github.com/Fan6512/una-seller/pull/139) · [#151](https://github.com/Fan6512/una-seller/pull/151) |
 | WH-06 | Webhook ACK、去重、漏单与故障恢复 | 已部署待业务验收 | 保留 other 主题不可见、索赔自然样本不足及 missed-feed replay 关闭边界 | [#117](https://github.com/Fan6512/una-seller/pull/117) · [#153](https://github.com/Fan6512/una-seller/pull/153) · [#157](https://github.com/Fan6512/una-seller/pull/157) |
 | CS-01 | 售前问答客户端 | 已合并待验收 | #221 显示已保存问答；#238 过滤禁用答复，#241 人工回复为 Draft，须核对 hold、删除状态和实时权限 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
