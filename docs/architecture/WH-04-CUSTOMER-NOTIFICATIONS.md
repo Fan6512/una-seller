@@ -29,3 +29,17 @@ CI 全量 Go/PG，0016 新装/重复/从 0014/0015 升级，接收四主题并�
 
 - 关闭会话同步时，消息通知在任何店铺授权读取或平台请求前进入 `message_sync_disabled` 延后状态；不回退到旧单消息 GET，也不写本地投影。沿用既有有界等待：不消耗尝试次数，退避且等待超过 24 小时进入死信；恢复开关不承诺补齐死信。售前问答和索赔不受此开关影响。
 - 默认保持关闭；验收前也不改通知订阅。按真实长未读会话、实际网关、自然通知分别取证。索赔沟通记录的读取与人工回复另行接入；未核实读取副作用前只提供已存索赔状态与期限。
+
+## 三类对话候选
+
+2026-12-12 对照 Mercado Libre Global Selling。以下是 #238–243 的候选契约，未合并、未上线。上文旧单消息读取不作为回退。列表沿用本地授权投影，缺少通知不证明没有待办。当前不提供全店历史导入、附件、自动回复或退款。
+
+| 场景 | 读取与发送 | 约束 |
+| --- | --- | --- |
+| [售前问答](https://global-selling.mercadolibre.com/devsite/en_us/seller-campaign/manage-questions-answers-global-selling) | GET /marketplace/questions/{id}，POST /marketplace/answers | question_id 为整数。仅 UNANSWERED 且未暂停、未删除、无答复时发送。最多 2000 字符。历史投影需重新读取才能过滤被禁用答复。 |
+| [订单包读取](https://global-selling.mercadolibre.com/devsite/manage-sales-global-selling/pending-messages-gs)与[消息发送](https://global-selling.mercadolibre.com/devsite/messaging-after-sale-global-selling) | GET /messages/packs/{pack}/sellers/{seller}?tag=post_sale&mark_as_read=false，POST /marketplace/messages/packs/{pack} | 读取和发送使用不同前缀。发送前重新检查所有页、active、路径、唯一最新买家消息。五页读不完时拒绝发送。403 也可能是内容、次数或会话限制。 |
+| [索赔消息](https://global-selling.mercadolibre.com/devsite/messaging-after-sale-global-selling/manage-claims-messages) | GET /marketplace/v2/claims/{id}/messages，POST /marketplace/v2/claims/{id}/actions/send-message | 点击才读，未证明无已读副作用。仅显示 available 且 clean 正文。先验卖家身份、阶段与 available_actions。claim 按实际角色回复对方，dispute 只发 mediator。仅答复收件人为本店且发送方匹配的最新可见来信。 |
+
+- 发送采用独立开关 MELI_AFTER_SALES_ANSWERS_ENABLED、MELI_AFTER_SALES_PACK_REPLIES_ENABLED、MELI_AFTER_SALES_CLAIM_REPLIES_ENABLED。后两项分别依赖 MELI_AFTER_SALES_CONVERSATION_SYNC_ENABLED 和 MELI_AFTER_SALES_CLAIM_MESSAGES_ENABLED。默认均关闭。模型与授权限制须分别核对，禁止绕过 403。售后与索赔 2000 字符是客户端和服务端本地限制。
+- 只在用户核对目标、正文并确认后提交。0045 在 POST 前持久预留，关闭开关回退时保留记录。超时或进程中断保持 unknown，禁止自动重发。明确拒绝也不自动释放相同版本。人工核对平台结果和独立审查恢复方案前不清理预留。平台接收、审核、送达和本地回读分别验收。
+- 隔离 PG17 与模拟 HTTP 组合验证 #231、#238–243，26 项后端定向测试通过。桌面售后 8 项、TypeScript/Vite、窄屏 Chromium 模拟三类确认交互通过。各 PR 独立 CI、原生双端、真实授权与长会话未读、自然通知、网关、迁移和回退仍需分别验收。

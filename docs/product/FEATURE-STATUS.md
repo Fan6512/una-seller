@@ -54,7 +54,7 @@
 - **DS-07 运营中心：** 先确认 FIN-02A/02B/OPS-05 的真实 API 口径与覆盖率，再做 KPI、趋势、站点分布、商品排行和待办；未知利润不显示为零。
 - **PUB-06B / PUB-06 / PUB-04 / PUB-08：** 先完成 CBT 单店单站点真实刊登闭环，再按已有依赖推进增量刷新、刊登生命周期、二次编辑与商品×店铺×站点记录；先确认官方订阅、字段完整性、站点防重和安全重试。
 - **DS-08 / IMG-005 / IMG-02：** 后置图片编辑器与本地背景处理；先落实原图保护、资产版本、局部填色坐标、撤销重做和引用隔离。
-- **CS-01/02/03：** 第一阶段 [#221](https://github.com/Fan6512/una-seller/pull/221) 已合并（`e0a8cc04`），未部署；只读接入既有本地投影。售后同步默认关闭。真实样本、订阅状态及索赔沟通记录的无副作用读取须单独核实；不以合成记录代替生产验收。
+- **CS-01/02/03：** 第一阶段 [#221](https://github.com/Fan6512/una-seller/pull/221) 已合并（`e0a8cc04`），未部署；只读接入既有本地投影。售后同步默认关闭。2026-12-12 核对 main 和 CI 后，分项候选均停在 Draft。先审 [#231](https://github.com/Fan6512/una-seller/pull/231) 关闭回退与 [#238](https://github.com/Fan6512/una-seller/pull/238)、[#239](https://github.com/Fan6512/una-seller/pull/239) 解析，再依次审 [#240](https://github.com/Fan6512/una-seller/pull/240) 索赔读取、[#241](https://github.com/Fan6512/una-seller/pull/241) 售前及共用防重、[#242](https://github.com/Fan6512/una-seller/pull/242) 售后、[#243](https://github.com/Fan6512/una-seller/pull/243) 索赔回复。见 [接口与验收边界](../architecture/WH-04-CUSTOMER-NOTIFICATIONS.md#三类对话候选)。生产配置、真实样本与业务验收未复核。
 
 ## 3. 状态定义与维护规则
 
@@ -193,12 +193,12 @@
 | OPS-04 | 高级运营分析、商品监控、调价与报表 | 候选 | DS-07 先做只读经营分析；自动调价及平台写入仍不在当前范围 | — |
 | OPS-05 | 运营中心每日销售额与利润总览 | 已部署待业务验收 | 汇总接线已部署；正式用户 Bearer API、首页 GUI、财务覆盖率和日期口径待验证 | [#116](https://github.com/Fan6512/una-seller/pull/116) · [#118](https://github.com/Fan6512/una-seller/pull/118) |
 | WH-03 | 订单与物流 Webhook 处理器 | 已部署待业务验收 | orders/shipments 主题链路有生产自然样本；其他主题不因本项通过自动开放 | [#100](https://github.com/Fan6512/una-seller/pull/100) · [#153](https://github.com/Fan6512/una-seller/pull/153) · [#157](https://github.com/Fan6512/una-seller/pull/157) |
-| WH-04 | 售前问答与售后消息只读后端 | 已部署待业务验收 | questions/messages 当前未启用；寻找无已读副作用读取路径，暂无真实样本 | [#101](https://github.com/Fan6512/una-seller/pull/101) |
+| WH-04 | 售前问答与售后消息只读后端 | 已部署待业务验收 | 订单包 GET 明确要求 mark_as_read=false；真实未读不变、主题订阅及自然样本待验。禁止退回单条消息 GET | [#101](https://github.com/Fan6512/una-seller/pull/101) |
 | WH-05 | 投诉纠纷与商品状态通知只读后端 | 已合并待验收 | claims 主题已纳入现行配置；仍需真实索赔样本和字段/期限核对，不执行官方纠纷动作 | [#139](https://github.com/Fan6512/una-seller/pull/139) · [#151](https://github.com/Fan6512/una-seller/pull/151) |
 | WH-06 | Webhook ACK、去重、漏单与故障恢复 | 已部署待业务验收 | 保留 other 主题不可见、索赔自然样本不足及 missed-feed replay 关闭边界 | [#117](https://github.com/Fan6512/una-seller/pull/117) · [#153](https://github.com/Fan6512/una-seller/pull/153) · [#157](https://github.com/Fan6512/una-seller/pull/157) |
-| CS-01 | 售前问答客户端 | 已合并待验收 | #221 只读显示已保存的问题及已有回复；WH-04 自然样本与合法读取前置仍待验，不发送回复 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
-| CS-02 | 售后消息客户端 | 已合并待验收 | #221 未部署：默认只读本地收发；增加通知队列自动同步及打开已同步订单时补齐的候选路径（默认关），隔离用例已跑；真实未读不变、订阅与上线待独立验收，不发送消息 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
-| CS-03 | 投诉纠纷管理客户端 | 已合并待验收 | #221 只读显示已保存的索赔状态、责任证据、动作及期限；未接入索赔沟通记录或处理，真实样本待验 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
+| CS-01 | 售前问答客户端 | 已合并待验收 | #221 显示已保存问答；#238 过滤禁用答复，#241 人工回复为 Draft，须核对 hold、删除状态和实时权限 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
+| CS-02 | 售后消息客户端 | 已合并待验收 | #221 本地收发及默认关闭的订单包补齐；#231、#239、#242 为 Draft，回读完整且最新为买家来信才允许确认回复 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
+| CS-03 | 投诉纠纷管理客户端 | 已合并待验收 | #221 已有状态、责任与期限；#240 对话和 #243 按角色回复为 Draft，需单独核实读取副作用与可用动作，不执行退款 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
 | CS-04 | AI 客服辅助、翻译与回复候选 | 候选 | 仅人工采纳；自动回复不纳入当前范围 | — |
 | MOD-01 | 模块 ID、数据归属、内部接口和内置模块边界 | 开发中 | #224 只做规范、未合并；核心 ERP 集成，商品复制/售后/采购物流为扩展。代码迁移、运行时和生产验收均未开始，不追溯重构在途工作 | [#224](https://github.com/Fan6512/una-seller/pull/224) |
 | MOD-02 | 内置应用目录/模块启用管理 | 候选 | MOD-01 稳定后再设计；不预设收费、订阅、支付或第三方动态插件 | — |
