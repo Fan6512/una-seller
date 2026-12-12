@@ -34,3 +34,5 @@
   .after-sales-filters label { min-width: 0; }
   .after-sales-record-top { flex-direction: column; }
 }
+.after-sales-record-answer textarea { box-sizing: border-box; width: 100%; resize: vertical; padding: 10px; border: 1px solid var(--ui-outline); border-radius: 8px; background: var(--ui-surface); color: var(--ui-text); font: inherit; }
+.after-sales-record-answer textarea:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 2px; }

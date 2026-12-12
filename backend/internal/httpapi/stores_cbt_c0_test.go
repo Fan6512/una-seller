@@ -125,3 +125,26 @@ func TestAfterSalesRefreshMethodAuthenticationAndDefaultGate(t *testing.T) {
 		}
 	}
 }
+
+func TestAfterSalesReplyDefaultGate(t *testing.T) {
+	const owner = "6cbe41df-69cb-4594-9bad-a5473aa1a5fb"
+	const body = `{"kind":"question","store_id":"6cbe41df-69cb-4594-9bad-a5473aa1a5fb","site_id":"MLB","seller_id":"987654","resource_id":"123","text":"reply","confirmed":true,"checked_at":"2026-12-12T00:00:00Z"}`
+	h := HandlerWithCollections(&collections.Store{}, stubVerifier{id: owner}, &meli.Service{})
+	for _, tc := range []struct {
+		method, body string
+		auth         bool
+		want         int
+	}{
+		{"GET", "", false, 405}, {"POST", body, false, 401}, {"POST", body + "{}", true, 400}, {"POST", body, true, 503},
+	} {
+		r := httptest.NewRequest(tc.method, "/api/v1/stores/after-sales/reply", strings.NewReader(tc.body))
+		if tc.auth {
+			r.Header.Set("Authorization", "Bearer fixture")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.want || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+}

@@ -30,6 +30,8 @@ export type AfterSalesConversation = { storeId: string; siteId: string; sellerId
 export type AfterSalesKind = "question" | "message" | "claim";
 export type AfterSalesItem = {
   can_read_claim?: boolean;
+  can_reply?: boolean;
+  reply_state?: "reserved" | "verifying" | "unknown" | "accepted" | "rejected";
   kind: AfterSalesKind;
   store_id: string;
   site_id: string;
@@ -120,12 +122,14 @@ export class StoreRequestError extends Error {
   readonly status: number;
   readonly code: string;
   readonly retryAfter: string | null;
+  readonly replyRetry?: { attempt: number; at: string };
 
-  constructor(message: string, status: number, code = "", retryAfter: string | null = null) {
+  constructor(message: string, status: number, code = "", retryAfter: string | null = null, replyRetry?: { attempt: number; at: string }) {
     super(message);
     this.status = status;
     this.code = code;
     this.retryAfter = retryAfter;
+    this.replyRetry = replyRetry;
   }
 }
 
@@ -286,11 +290,16 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PA
       throw new StoreRequestError(detail?.skipped ? reason + "，该批已跳过 " + detail.skipped + " 条" : reason, response.status);
     }
     if (errorLabel) {
-      const detail = await response.json().catch(() => null) as { error?: string } | null;
+      const detail = await response.json().catch(() => null) as { error?: string; retry_attempt?: unknown; retry_at?: unknown } | null;
       assertActive();
       diagnostic?.("failed", response, detail?.error);
       const code = detail?.error || "order_unavailable";
-      throw new StoreRequestError(errorLabel(code, response.status), response.status, code, response.headers.get("Retry-After"));
+      const attempt = detail?.retry_attempt;
+      const at = detail?.retry_at;
+      const replyRetry = code === "after_sales_rejected" && typeof attempt === "number" &&
+        Number.isSafeInteger(attempt) && attempt > 0 && typeof at === "string" && Number.isFinite(Date.parse(at))
+        ? { attempt, at } : undefined;
+      throw new StoreRequestError(errorLabel(code, response.status), response.status, code, response.headers.get("Retry-After"), replyRetry);
     }
     diagnostic?.("failed", response);
     const reason = ({
@@ -331,7 +340,32 @@ export function watchStoreList(listener: (items: StoreConnection[]) => void) {
   return () => { storeListeners.delete(listener); };
 }
 
+export function recheckAfterSalesReply(item: AfterSalesItem) {
+  return storeRequest<{ status: "accepted" }>("/api/v1/stores/after-sales/recheck", "POST",
+    AbortSignal.timeout(20000), false,
+    JSON.stringify({ kind: item.kind, store_id: item.store_id, site_id: item.site_id,
+      seller_id: item.seller_id, resource_id: item.kind === "message" ? item.related_id : item.resource_id }),
+    () => "尚未确认发送结果，请核对平台或稍后重新核验；不会重发");
+}
+
+export function submitAfterSalesReply(item: AfterSalesItem, text: string, retryAttempt?: number, thread?: ClaimThread) {
+  const { kind, store_id, site_id, seller_id, resource_id, checked_at } = item;
+  return storeRequest<{ status: "accepted" }>("/api/v1/stores/after-sales/reply", "POST",
+    AbortSignal.timeout(20000), false,
+    JSON.stringify({ kind, store_id, site_id, seller_id, resource_id, checked_at, text, confirmed: true,
+      retry_attempt: retryAttempt, revision: thread?.revision, receiver_role: thread?.receiver_role }),
+    code => {
+      if (code === "after_sales_history_changed" || code === "after_sales_scope") return "记录或权限已变化，请重新读取后核实";
+      if (code === "after_sales_disabled") return "发送功能未启用";
+      if (code === "after_sales_invalid") return "回复内容或目标无效";
+      if (code === "after_sales_rejected") return "平台拒绝本次回复，请到平台核实限制";
+      return "发送结果待确认，请先到平台查看，勿重复发送";
+    });
+}
+
 export type ClaimThread = {
+  reply_state?: AfterSalesItem["reply_state"];
+  can_reply?: boolean;
   revision: string; seller_role: string; receiver_role?: string;
   messages: { sender_role: string; receiver_role: string; date_created: string; message: string; translated_message: string }[];
 };
