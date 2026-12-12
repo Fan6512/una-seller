@@ -29,7 +29,11 @@ test("after-sales page explains cached results without claiming unread state", (
   assert.match(page, /平台资源中已确认的卖家强制动作与期限仍会保留/);
   assert.match(page, /未收到事件时，空列表不代表平台没有买家消息/);
   assert.match(page, /item\.evidence_current && item\.claim_evidence === "verified"/);
-  assert.match(page, /不提供回复、发消息或处理索赔等平台写入操作/);
+  assert.match(page, /回复需单独启用并确认发送/);
+  assert.match(page, /submitted.current \|\| step !== "review"/);
+  assert.match(page, /item.kind === "question" && item.can_reply/);
+  assert.match(api, /after-sales\/reply", "POST"/);
+  assert.match(api, /confirmed: true/);
   assert.doesNotMatch(page, /mark_as_read|sendMessage|replyToQuestion|resolveClaim/);
 });
 
