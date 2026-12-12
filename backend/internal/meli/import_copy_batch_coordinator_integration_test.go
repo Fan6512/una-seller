@@ -119,7 +119,7 @@ func TestWB06D35CCoordinatorIdentityReadBuildsFamilyProofOncePerMember(t *testin
 			return nil
 		},
 	}
-	paused, err := s.readCopyBatchIdentityWithFamilyProof(ctx, owner, selection, func(get importGetter) importGetter {
+	paused, err := s.readCopyBatchIdentityWithFamilyProof(ctx, owner, selection, &copyBatchFamilyProgress{}, func(get importGetter) importGetter {
 		return budget.wrap(ctx, get)
 	})
 	if err != nil || !errors.Is(paused.Cause, ErrCopyBatchCoordinatorStepYield) {
@@ -130,7 +130,7 @@ func TestWB06D35CCoordinatorIdentityReadBuildsFamilyProofOncePerMember(t *testin
 		t.Fatalf("paused selection entered plan: %+v err=%v", plan, err)
 	}
 
-	resolution, err := s.readCopyBatchIdentityWithFamilyProof(ctx, owner, selection, nil)
+	resolution, err := s.readCopyBatchIdentityWithFamilyProof(ctx, owner, selection, &copyBatchFamilyProgress{}, nil)
 	if err != nil || resolution.State != copyBatchResolved || resolution.Cause != nil ||
 		resolution.Identity == nil || resolution.Identity.FamilyProof == nil {
 		t.Fatalf("Family identity read did not resolve with proof: state=%s cause=%v err=%v", resolution.State, resolution.Cause, err)
@@ -148,7 +148,35 @@ func TestWB06D35CCoordinatorIdentityReadBuildsFamilyProofOncePerMember(t *testin
 			t.Fatalf("Family member %s mapping GET count=%d want=%d; all calls=%v", member, calls[path], want, calls)
 		}
 	}
-	timed, err := s.readCopyBatchIdentityWithFamilyProof(ctx, owner, selection, func(importGetter) importGetter {
+
+	var progress copyBatchFamilyProgress
+	paused, err = s.readCopyBatchIdentityWithFamilyProof(ctx, owner, selection, &progress, func(get importGetter) importGetter {
+		return func(path string, target any) error {
+			if path == "/marketplace/user-products/U2/mapping" {
+				return ErrCopyBatchCoordinatorStepYield
+			}
+			return get(path, target)
+		}
+	})
+	if err != nil || !errors.Is(paused.Cause, ErrCopyBatchCoordinatorStepYield) || progress.Prefix == nil {
+		t.Fatalf("missing Family cursor: cause=%v err=%v", paused.Cause, err)
+	}
+	retained := progress
+	stale := progress
+	stale.AccessHash[0] ^= 1
+	rejected, err := s.readCopyBatchIdentityWithFamilyProof(ctx, owner, selection, &stale, func(importGetter) importGetter {
+		t.Fatal("authorization drift reached provider")
+		return nil
+	})
+	if err != nil || !errors.Is(rejected.Cause, ErrListingAuthorizationChanged) || stale.Prefix != nil {
+		t.Fatalf("stale cursor survived authorization drift: cause=%v err=%v", rejected.Cause, err)
+	}
+	resumed, err := s.readCopyBatchIdentityWithFamilyProof(ctx, owner, selection, &progress, nil)
+	if err != nil || resumed.State != copyBatchResolved || progress.Prefix != nil ||
+		!copyBatchFamilyProofSemanticEqual(*resolution.Identity.FamilyProof, *resumed.Identity.FamilyProof) {
+		t.Fatalf("resumed identity differs: cause=%v err=%v", resumed.Cause, err)
+	}
+	timed, err := s.readCopyBatchIdentityWithFamilyProof(ctx, owner, selection, &copyBatchFamilyProgress{}, func(importGetter) importGetter {
 		return func(string, any) error { return context.DeadlineExceeded }
 	})
 	if err != nil || !errors.Is(timed.Cause, context.DeadlineExceeded) {
@@ -156,8 +184,8 @@ func TestWB06D35CCoordinatorIdentityReadBuildsFamilyProofOncePerMember(t *testin
 	}
 	expired, stop := context.WithDeadlineCause(ctx, time.Now().Add(-time.Second), ErrCopyBatchCoordinatorStepYield)
 	defer stop()
-	scopeTimeout, err := s.readCopyBatchIdentityWithFamilyProof(expired, owner, selection, nil)
-	if err != nil || !errors.Is(scopeTimeout.Cause, ErrCopyBatchCoordinatorStepYield) {
+	scopeTimeout, err := s.readCopyBatchIdentityWithFamilyProof(expired, owner, selection, &retained, nil)
+	if err != nil || !errors.Is(scopeTimeout.Cause, ErrCopyBatchCoordinatorStepYield) || retained.Prefix == nil {
 		t.Fatalf("scope lookup lost step yield: %v %v", err, scopeTimeout.Cause)
 	}
 }
