@@ -669,6 +669,22 @@ type copyBatchCoordinatorGETBudget struct {
 	attempts int
 }
 
+func copyBatchCoordinatorReservationError(err, cause error) error {
+	if err == nil || errors.Is(err, errCopyBatchGETReservationUnknown) ||
+		errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+		return err
+	}
+	if errors.Is(err, context.DeadlineExceeded) && errors.Is(cause, ErrCopyBatchCoordinatorStepYield) {
+		// A wrapped deadline is still a normal step yield, but joined errors
+		// may carry an ambiguous COMMIT/readback or lease failure and stay fatal.
+		var joined interface{ Unwrap() []error }
+		if !errors.As(err, &joined) {
+			return ErrCopyBatchCoordinatorStepYield
+		}
+	}
+	return err
+}
+
 func (budget *copyBatchCoordinatorGETBudget) wrap(ctx context.Context, base importGetter) importGetter {
 	return func(path string, target any) error {
 		if budget == nil || base == nil || budget.reserve == nil {
@@ -685,11 +701,7 @@ func (budget *copyBatchCoordinatorGETBudget) wrap(ctx context.Context, base impo
 		cause := context.Cause(reservation)
 		cancel()
 		if err != nil {
-			// Preserve ambiguous COMMIT/readback errors, even on step expiry.
-			if err == context.DeadlineExceeded && errors.Is(cause, ErrCopyBatchCoordinatorStepYield) {
-				return ErrCopyBatchCoordinatorStepYield
-			}
-			return err
+			return copyBatchCoordinatorReservationError(err, cause)
 		}
 		// A committed reservation remains charged even if no GET can now start.
 		budget.attempts++

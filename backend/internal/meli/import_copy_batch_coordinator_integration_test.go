@@ -1029,6 +1029,39 @@ func TestWB06D35CCoordinatorTerminalSettlementIgnoresCorruptAnchorEvidence(t *te
 	}
 }
 
+func TestWB06D35CCoordinatorReservationDeadlineClassification(t *testing.T) {
+	unknown := errors.Join(context.DeadlineExceeded, errCopyBatchGETReservationUnknown)
+	leaseLost := errors.Join(context.DeadlineExceeded, errCopyBatchCoordinatorLeaseLost)
+	joined := errors.Join(context.DeadlineExceeded, errors.New("secondary failure"))
+	cases := []struct {
+		name      string
+		err       error
+		cause     error
+		wantYield bool
+	}{
+		{name: "plain deadline", err: context.DeadlineExceeded, cause: ErrCopyBatchCoordinatorStepYield, wantYield: true},
+		{name: "wrapped deadline", err: fmt.Errorf("reservation: %w", context.DeadlineExceeded), cause: ErrCopyBatchCoordinatorStepYield, wantYield: true},
+		{name: "caller cancellation", err: fmt.Errorf("reservation: %w", context.DeadlineExceeded), cause: context.Canceled},
+		{name: "unknown reservation", err: unknown, cause: ErrCopyBatchCoordinatorStepYield},
+		{name: "lost lease", err: leaseLost, cause: ErrCopyBatchCoordinatorStepYield},
+		{name: "joined secondary error", err: joined, cause: ErrCopyBatchCoordinatorStepYield},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := copyBatchCoordinatorReservationError(tc.err, tc.cause)
+			if tc.wantYield {
+				if !errors.Is(got, ErrCopyBatchCoordinatorStepYield) {
+					t.Fatalf("wrapped reservation deadline was not yielded: %v", got)
+				}
+				return
+			}
+			if got != tc.err {
+				t.Fatalf("ambiguous/caller error was rewritten: got=%v want=%v", got, tc.err)
+			}
+		})
+	}
+}
+
 func TestWB06D35CCoordinatorGETBudgetConfiguration(t *testing.T) {
 	var budget *copyBatchCoordinatorGETBudget
 	for _, b := range []*copyBatchCoordinatorGETBudget{budget, {}} {
