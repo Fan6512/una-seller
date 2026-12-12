@@ -193,9 +193,9 @@ func TestAfterSalesPackReplyRequiresReadbackPostgres(t *testing.T) {
 			messages = append(messages, seller)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"paging": map[string]int{"offset": 0, "limit": 30, "total": len(messages)},
+			"paging":              map[string]int{"offset": 0, "limit": 30, "total": len(messages)},
 			"conversation_status": map[string]string{"status": "active", "path": "/packs/700/seller/987654"},
-			"messages": messages,
+			"messages":            messages,
 		})
 	})
 	seedMessageOrder(t, c, "MLB", "700")
@@ -211,7 +211,7 @@ func TestAfterSalesPackReplyRequiresReadbackPostgres(t *testing.T) {
 	}
 	reply := AfterSalesReply{
 		AfterSalesTarget: AfterSalesTarget{c.store, "MLB", "987654", newPackMessageID},
-		Kind: "message", Text: "reply", Confirmed: true, Checked: page.Items[0].CheckedAt,
+		Kind:             "message", Text: "reply", Confirmed: true, Checked: page.Items[0].CheckedAt,
 	}
 	if err := c.service.ReplyAfterSales(ctx, c.owner, reply); err != nil {
 		t.Fatal("readback did not confirm the newly created outgoing message:", err)
