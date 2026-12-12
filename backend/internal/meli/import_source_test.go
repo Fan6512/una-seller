@@ -3,10 +3,12 @@ package meli
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestImportSourceLegacyCrossSiteIdentity(t *testing.T) {
@@ -77,7 +79,43 @@ func TestImportSourceLegacyCrossSiteIdentity(t *testing.T) {
 	}
 }
 
-func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
+func TestWB06D35CSingleSourceAggregateAliasLimit(t *testing.T) {
+	// Supply cached responses as the segmented reader does on replay.
+	fixtures := map[string]string{
+		"/sites/CBT/user-products-families/500": `{"family_id":500,"user_id":100,"user_products_ids":["U1","U2"]}`,
+	}
+	var rows []string
+	for i := 1; i <= 501; i++ {
+		up := "U1"
+		if i > 250 {
+			up = "U2"
+		}
+		if i == 251 {
+			rows = nil
+		}
+		fixtures["/user-products/"+up] = fmt.Sprintf(`{"id":"%s","user_id":100,"family_id":500}`, up)
+		fixtures[fmt.Sprintf("/marketplace/items/MLM%d?include_attributes=all", i)] = fmt.Sprintf(`{"id":"MLM%[1]d","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT%[1]d","user_product_id":"MLMU%[1]d"}`, i)
+		fixtures[fmt.Sprintf("/marketplace/items/CBT%d?include_attributes=all", i)] = fmt.Sprintf(`{"id":"CBT%d","site_id":"CBT","seller_id":100,"siteless_user_product_id":"%s"}`, i, up)
+		fixtures[fmt.Sprintf("/user-products/MLMU%d", i)] = fmt.Sprintf(`{"id":"MLMU%d","user_id":201,"family_id":601}`, i)
+		fixtures[fmt.Sprintf("/marketplace/items/CBT%d/description?logistic_type=remote&site_id=MLM", i)] = `{"plain_text":"test"}`
+		rows = append(rows, fmt.Sprintf(`{"item_id":"CBT%[1]d","owner_id":100,"site_id":"CBT","siteless_user_product_id":"%[2]s","site_items":[{"item_id":"MLM%[1]d","site_id":"MLM","logistic_type":"remote","user_id":201,"user_product_id":"MLMU%[1]d"}]}`, i, up))
+		if i == 250 || i >= 500 {
+			fixtures["/marketplace/user-products/"+up+"/mapping"] = "[" + strings.Join(rows, ",") + "]"
+		}
+		if i < 500 {
+			continue
+		}
+		got, err := readImportSourceMode("owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM1", importFixtureGetter(t, fixtures), true)
+		if i == 500 && (err != nil || len(got.Variants) != 2) {
+			t.Fatalf("500 aliases: %v", err)
+		}
+		if i == 501 && !errors.Is(err, ErrImportSourceIncomplete) {
+			t.Fatalf("501 aliases: %v", err)
+		}
+	}
+}
+
+func TestWB06D35CImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 	fixtures := map[string]string{
 		"/marketplace/items/MLM11?include_attributes=all":                      `{"id":"MLM11","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT1","user_product_id":"MLMU11"}`,
 		"/marketplace/items/MLB12?include_attributes=all":                      `{"id":"MLB12","site_id":"MLB","seller_id":202,"user_logistic_type":"remote","cbt_item_id":"CBT1","user_product_id":"MLBU12"}`,
@@ -90,11 +128,30 @@ func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 		"/user-products/U1":                                                    `{"id":"U1","user_id":100,"family_id":500,"family_name":"Product","attributes":[{"id":"SELLER_SKU","value_name":"RED"}]}`,
 		"/user-products/U2":                                                    `{"id":"U2","user_id":100,"family_id":500,"family_name":"Product","attributes":[{"id":"SELLER_SKU","value_name":"BLUE"}]}`,
 		"/sites/CBT/user-products-families/500":                                `{"family_id":500,"user_id":100,"user_products_ids":["U2","U1"]}`,
-		"/marketplace/user-products/U1/mapping":                                `[{"item_id":"CBT1","owner_id":100,"site_id":"CBT","siteless_user_product_id":"U1","site_items":[{"item_id":"MLM11","site_id":"MLM","logistic_type":"remote"},{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote"}]}]`,
-		"/marketplace/user-products/U2/mapping":                                `[{"item_id":"CBT2","owner_id":100,"site_id":"CBT","siteless_user_product_id":"U2","site_items":[{"item_id":"MLM21","site_id":"MLM","logistic_type":"remote"}]}]`,
+		"/marketplace/user-products/U1/mapping":                                `[{"item_id":"CBT1","owner_id":100,"site_id":"CBT","siteless_user_product_id":"U1","site_items":[{"item_id":"MLM11","site_id":"MLM","logistic_type":"remote","user_id":201,"seller_id":201,"user_product_id":"MLMU11","parent_id":"CBT1","parent_user_id":100,"parent_user_product_id":"CBTU1","siteless_user_product_id":"U1"},{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote","user_id":202,"seller_id":202,"user_product_id":"MLBU12","parent_id":"CBT1","parent_user_id":100,"parent_user_product_id":"CBTU1","siteless_user_product_id":"U1"}]}]`,
+		"/marketplace/user-products/U2/mapping":                                `[{"item_id":"CBT2","owner_id":100,"site_id":"CBT","siteless_user_product_id":"U2","site_items":[{"item_id":"MLM21","site_id":"MLM","logistic_type":"remote","user_id":201,"seller_id":201,"user_product_id":"MLMU21","parent_id":"CBT2","parent_user_id":100,"parent_user_product_id":"CBTU2","siteless_user_product_id":"U2"}]}]`,
 		"/marketplace/items/CBT1/description?logistic_type=remote&site_id=MLM": `{"plain_text":"Spanish"}`,
 		"/marketplace/items/CBT1/description?logistic_type=remote&site_id=MLB": `{"plain_text":"Portuguese"}`,
 		"/marketplace/items/CBT2/description?logistic_type=remote&site_id=MLM": `{"plain_text":"Blue"}`,
+	}
+	candidateGet := importFixtureGetter(t, fixtures)
+	mappingCalls := map[string]int{}
+	countingGet := func(path string, target any) error {
+		if strings.HasSuffix(path, "/mapping") {
+			mappingCalls[path]++
+		}
+		return candidateGet(path, target)
+	}
+	const proofOwner = "11111111-1111-4111-8111-111111111111"
+	candidate, candidateErr := readImportIdentityCandidateWithFamilyProof(
+		proofOwner, "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM11", countingGet)
+	if candidateErr != nil || candidate.FamilyProof == nil ||
+		!reflect.DeepEqual(candidate.Members, []string{"U1", "U2"}) {
+		t.Fatalf("selected-UP identity reader did not produce complete Family proof: %+v %v", candidate, candidateErr)
+	}
+	if mappingCalls["/marketplace/user-products/U1/mapping"] != 1 ||
+		mappingCalls["/marketplace/user-products/U2/mapping"] != 1 {
+		t.Fatalf("selected mapping preload/sibling mapping reads=%v", mappingCalls)
 	}
 	get := importFixtureGetter(t, fixtures)
 	read := func(scope ListingScope, child, id string) (ImportSource, error) {
@@ -112,6 +169,53 @@ func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Family proof conversion consumes the exact validated mapping links retained
+	// by the complete reader; it must not depend on optional CBT parent metadata.
+	proofSource := a
+	proofSource.Key.Owner = proofOwner
+	proofSource.Variants = append([]ImportSourceVariant(nil), a.Variants...)
+	for i := range proofSource.Variants {
+		proofSource.Variants[i].Parents = append([]ImportSourceItem(nil), a.Variants[i].Parents...)
+		proofSource.Variants[i].Aliases = append([]ImportSourceAlias(nil), a.Variants[i].Aliases...)
+		for j := range proofSource.Variants[i].Parents {
+			proofSource.Variants[i].Parents[j].Markets = nil
+		}
+	}
+	familyProof, err := copyBatchFamilyProofFromImportSource(proofOwner, "100", proofSource, time.Now())
+	if err != nil || validateCopyBatchFamilyProof(familyProof) != nil ||
+		!reflect.DeepEqual(familyProof.MemberIDs, []string{"U1", "U2"}) {
+		t.Fatalf("complete ImportSource did not produce a valid Family proof: %+v %v", familyProof, err)
+	}
+	var preservedOptional bool
+	for _, mapping := range familyProof.Mappings {
+		if mapping.UPID != "U1" {
+			continue
+		}
+		for _, alias := range mapping.Aliases {
+			if alias.ItemID == "MLM11" && alias.UserID != nil && *alias.UserID == "201" &&
+				alias.ParentUserProductID != nil && *alias.ParentUserProductID == "CBTU1" {
+				preservedOptional = true
+			}
+		}
+	}
+	if !preservedOptional {
+		t.Fatal("Family proof conversion dropped exact optional mapping-link identity fields")
+	}
+	badSource := proofSource
+	badSource.Variants = append([]ImportSourceVariant(nil), proofSource.Variants...)
+	badSource.Variants[0].Aliases = append([]ImportSourceAlias(nil), proofSource.Variants[0].Aliases...)
+	badSource.Variants[0].Aliases[0].identityLink.ParentUP = "CBTU999"
+	if _, err := copyBatchFamilyProofFromImportSource(proofOwner, "100", badSource, time.Now()); !errors.Is(err, ErrListingIdentity) {
+		t.Fatalf("mismatched source mapping identity was accepted: %v", err)
+	}
+	badParent := proofSource
+	badParent.Variants = append([]ImportSourceVariant(nil), proofSource.Variants...)
+	badParent.Variants[0].Parents = append([]ImportSourceItem(nil), proofSource.Variants[0].Parents...)
+	badParent.Variants[0].Parents[0].Seller = json.Number("999")
+	if _, err := copyBatchFamilyProofFromImportSource(proofOwner, "100", badParent, time.Now()); !errors.Is(err, ErrListingIdentity) {
+		t.Fatalf("foreign CBT parent seller was accepted: %v", err)
+	}
+
 	if !reflect.DeepEqual(a, b) || !reflect.DeepEqual(a, c) || a.Key != (ImportSourceKey{"owner", "100", "up", "500"}) ||
 		len(a.Variants) != 2 || a.Variants[0].UP.ID != "U1" || len(a.Variants[0].Aliases) != 2 || a.Variants[1].UP.ID != "U2" ||
 		len(a.Variants[0].Parents) != 1 || a.Variants[0].Parents[0].ID != "CBT1" || !a.RequiresLegacyReconciliation {
@@ -148,7 +252,7 @@ func TestImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 		link string
 	}{
 		{parentPath, `,{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote","user_id":202,"user_product_id":"MLBU12","parent_id":"CBT1","parent_user_id":100,"parent_user_product_id":"CBTU1","siteless_user_product_id":"U1"}`},
-		{mappingPath, `,{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote"}`},
+		{mappingPath, `,{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote","user_id":202,"seller_id":202,"user_product_id":"MLBU12","parent_id":"CBT1","parent_user_id":100,"parent_user_product_id":"CBTU1","siteless_user_product_id":"U1"}`},
 	} {
 		original := fixtures[tc.path]
 		fixtures[tc.path] = strings.Replace(original, tc.link, "", 1)
