@@ -23,6 +23,7 @@ type importIdentityCandidate struct {
 	MigratedFrom string
 	Migration    []importMigrationAnchor
 	Mappings     []importIdentityMapping
+	FamilyProof  *copyBatchFamilyProofV1
 }
 
 type importMigrationAnchor struct {
@@ -70,6 +71,14 @@ func appendIdentityAliases(m *importIdentityMapping, root string, links []import
 }
 
 func readImportIdentityCandidate(owner, merchant string, markets []Marketplace, scope ListingScope, child, selected string, get importGetter) (importIdentityCandidate, error) {
+	return readImportIdentityCandidateMode(owner, merchant, markets, scope, child, selected, get, false)
+}
+
+func readImportIdentityCandidateWithFamilyProof(owner, merchant string, markets []Marketplace, scope ListingScope, child, selected string, get importGetter) (importIdentityCandidate, error) {
+	return readImportIdentityCandidateMode(owner, merchant, markets, scope, child, selected, get, true)
+}
+
+func readImportIdentityCandidateMode(owner, merchant string, markets []Marketplace, scope ListingScope, child, selected string, get importGetter, withFamilyProof bool) (importIdentityCandidate, error) {
 	a, err := readImportSelectionAnchors(merchant, markets, scope, child, selected, get)
 	if err != nil {
 		return importIdentityCandidate{}, err
@@ -111,8 +120,18 @@ func readImportIdentityCandidate(owner, merchant string, markets []Marketplace, 
 			for _, variant := range migration.Variants {
 				anchors = append(anchors, importMigrationAnchor{Variation: variant.Variation.String(), Parent: variant.Parent, UP: variant.UP})
 			}
+			var familyProof *copyBatchFamilyProofV1
+			if withFamilyProof {
+				proof, err := copyBatchFamilyProofFromImportSource(owner, merchant, source, time.Now())
+				if err != nil {
+					return importIdentityCandidate{}, err
+				}
+				familyProof = &proof
+				mappingEvidence = copyBatchFamilyProofIdentityMappings(proof)
+			}
 			return importIdentityCandidate{
-				Key: source.Key, Parent: a.parentID, Members: members, MigratedFrom: a.parentID, Migration: anchors, Mappings: mappingEvidence,
+				Key: source.Key, Parent: a.parentID, Members: members, MigratedFrom: a.parentID,
+				Migration: anchors, Mappings: mappingEvidence, FamilyProof: familyProof,
 			}, nil
 		}
 		var rows []struct {
@@ -212,8 +231,20 @@ func readImportIdentityCandidate(owner, merchant string, markets []Marketplace, 
 		return importIdentityCandidate{}, err
 	}
 	sortIdentityMapping(&evidence)
+	candidateMappings := []importIdentityMapping{evidence}
+	var familyProof *copyBatchFamilyProofV1
+	if withFamilyProof {
+		proof, err := readCopyBatchFamilyMappingProof(owner, merchant, familyID, f.family.Members, get,
+			map[string][]importUPMapping{a.siteless: mappings}, time.Now())
+		if err != nil {
+			return importIdentityCandidate{}, err
+		}
+		familyProof = &proof
+		candidateMappings = copyBatchFamilyProofIdentityMappings(proof)
+	}
 	return importIdentityCandidate{
-		Key: ImportSourceKey{owner, merchant, "up", familyID}, Parent: a.parentID, Siteless: a.siteless, Members: f.family.Members, Mappings: []importIdentityMapping{evidence},
+		Key: ImportSourceKey{owner, merchant, "up", familyID}, Parent: a.parentID, Siteless: a.siteless,
+		Members: f.family.Members, Mappings: candidateMappings, FamilyProof: familyProof,
 	}, nil
 }
 
@@ -247,17 +278,33 @@ func verifyIdentitySelectedLink(a importSelectionAnchors, links []importLink, me
 // populated result paired with a non-nil error. Hard input errors return no
 // result; the caller must not plan on an incomplete set after such an error.
 func (s *Service) readCopyBatchIdentity(ctx context.Context, owner string, selection copyBatchSelection) (copyBatchResolution, error) {
+	return s.readCopyBatchIdentityMode(ctx, owner, selection, false, nil)
+}
+
+func (s *Service) readCopyBatchIdentityWithFamilyProof(ctx context.Context, owner string, selection copyBatchSelection, wrap func(importGetter) importGetter) (copyBatchResolution, error) {
+	return s.readCopyBatchIdentityMode(ctx, owner, selection, true, wrap)
+}
+
+func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, selection copyBatchSelection, withFamilyProof bool, wrap func(importGetter) importGetter) (copyBatchResolution, error) {
 	normalized, _, err := normalizeCopyBatchSelections([]copyBatchSelection{selection})
 	if err != nil || !validUUID(owner) {
 		return copyBatchResolution{}, errCopyBatchSelection
 	}
 	selection = normalized[0]
 	result := copyBatchResolution{Selection: selection, State: copyBatchUnpartitioned}
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	var timeoutCause error
+	if withFamilyProof {
+		timeoutCause = ErrCopyBatchCoordinatorStepYield
+	}
+	ctx, cancel := context.WithTimeoutCause(ctx, copyBatchCoordinatorStepTimeout, timeoutCause)
 	defer cancel()
 	scope := ListingScope{Site: selection.Site, Logistic: selection.Logistic}
 	row, child, err := s.listingScope(ctx, owner, selection.StoreID, scope)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) && errors.Is(context.Cause(ctx), ErrCopyBatchCoordinatorStepYield) {
+			result.Cause = ErrCopyBatchCoordinatorStepYield
+			return result, nil
+		}
 		if errors.Is(err, ErrStoreNotFound) || (errors.Is(err, ErrSiteNotAuthorized) && row.marketsStatus == "verified") {
 			result.State = copyBatchRejected
 		}
@@ -282,8 +329,27 @@ func (s *Service) readCopyBatchIdentity(ctx context.Context, owner string, selec
 		result.Cause = err
 		return result, nil
 	}
-	candidate, readErr := readImportIdentityCandidate(owner, row.sellerID, auth.Markets, scope, child, selection.ItemID, s.importSourceGetter(ctx, auth.AccessToken))
+	get := s.importSourceGetter(ctx, auth.AccessToken)
+	if wrap != nil {
+		get = wrap(get)
+	}
+	var candidate importIdentityCandidate
+	var readErr error
+	if withFamilyProof {
+		candidate, readErr = readImportIdentityCandidateWithFamilyProof(owner, row.sellerID, auth.Markets, scope, child, selection.ItemID, get)
+	} else {
+		candidate, readErr = readImportIdentityCandidate(owner, row.sellerID, auth.Markets, scope, child, selection.ItemID, get)
+	}
+	if errors.Is(readErr, ErrCopyBatchCoordinatorStepYield) ||
+		(errors.Is(readErr, context.DeadlineExceeded) && errors.Is(context.Cause(ctx), ErrCopyBatchCoordinatorStepYield)) {
+		result.Cause = ErrCopyBatchCoordinatorStepYield
+		return result, nil
+	}
 	current, seller, err := s.listingScope(ctx, owner, selection.StoreID, scope)
+	if errors.Is(err, context.DeadlineExceeded) && errors.Is(context.Cause(ctx), ErrCopyBatchCoordinatorStepYield) {
+		result.Cause = ErrCopyBatchCoordinatorStepYield
+		return result, nil
+	}
 	if err != nil || seller != child || current.sellerID != row.sellerID || current.marketsStatus != row.marketsStatus ||
 		!bytes.Equal(current.marketsJSON, row.marketsJSON) || !bytes.Equal(current.accessCipher, row.accessCipher) ||
 		current.expires == nil || !current.expires.After(time.Now()) || !current.expires.Equal(*row.expires) {

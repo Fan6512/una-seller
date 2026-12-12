@@ -17,12 +17,13 @@ import (
 )
 
 type wb06D34BFixture struct {
-	db          *pgxpool.Pool
-	owner       string
-	store       string
-	merchant    string
-	batch       string
-	coordinator string
+	db              *pgxpool.Pool
+	owner           string
+	store           string
+	merchant        string
+	batch           string
+	coordinator     string
+	keepCoordinator bool
 }
 
 func newWB06D34BFixture(t *testing.T) (*wb06D34BFixture, context.Context) {
@@ -122,11 +123,13 @@ func (f *wb06D34BFixture) releaseGroup(t *testing.T, ctx context.Context) (group
 
 	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batch_selections
  SET merchant_id=$3,identity_model='up',identity_key='12345',state='grouped',group_id=$4::uuid
- WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid`, f.owner, f.batch, f.merchant, groupID); err != nil {
+ WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND (NOT $5 OR ordinal<=2)`, f.owner, f.batch, f.merchant, groupID, f.keepCoordinator); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches SET sealed_merchant_partitions=$3::jsonb,updated_at=clock_timestamp()
- WHERE owner_user_id=$1::uuid AND id=$2::uuid`, f.owner, f.batch, wb06PartitionJSON(t, f.merchant, "active", "")); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches SET sealed_merchant_partitions=jsonb_set($3::jsonb,'{partitions,0,ordinals}',
+ (SELECT jsonb_agg(ordinal ORDER BY ordinal) FROM app.meli_copy_batch_selections
+ WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND merchant_id=$4)),updated_at=clock_timestamp()
+ WHERE owner_user_id=$1::uuid AND id=$2::uuid`, f.owner, f.batch, wb06PartitionJSON(t, f.merchant, "active", ""), f.merchant); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batch_groups
@@ -146,7 +149,7 @@ func (f *wb06D34BFixture) releaseGroup(t *testing.T, ctx context.Context) (group
 	}
 	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks
  SET state='resolved',finished_at=clock_timestamp(),updated_at=clock_timestamp()
- WHERE id=$1::uuid`, f.coordinator); err != nil {
+ WHERE id=$1::uuid AND NOT $2`, f.coordinator, f.keepCoordinator); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches SET state='copying',updated_at=clock_timestamp()
@@ -188,7 +191,7 @@ func (f *wb06D34BFixture) completeGroup(t *testing.T, ctx context.Context, group
 	}
 	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches
  SET state='completed',finished_at=clock_timestamp(),updated_at=clock_timestamp()
- WHERE id=$1::uuid`, f.batch); err != nil {
+ WHERE id=$1::uuid AND NOT $2`, f.batch, f.keepCoordinator); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {

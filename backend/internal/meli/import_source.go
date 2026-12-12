@@ -86,6 +86,10 @@ type ImportSourceAlias struct {
 	Item                ImportSourceItem
 	Description         string
 	DescriptionEvidence ImportSourceDescription
+	// Preserve the exact official UP mapping link that was validated against
+	// the local item. Family proof construction must not reconstruct optional
+	// identity fields from the CBT parent's optional marketplace_items array.
+	identityLink importLink
 }
 
 type ImportSourceVariant struct {
@@ -425,10 +429,20 @@ func readImportSourceMode(owner, merchant string, markets []Marketplace, scope L
 	items, loadItem, marketSeller := anchors.items, anchors.loadItem, anchors.marketSeller
 
 	seenItems := map[string]bool{}
+	perUPAliasCounts := map[string]int{}
 	localUPOwners := map[string]string{}
 	rootOwners := map[string]string{}
 	readAlias := func(link importLink, root, up string) (ImportSourceAlias, error) {
-		if seenItems[link.Item] || len(seenItems) >= 500 {
+		if seenItems[link.Item] {
+			return ImportSourceAlias{}, ErrImportSourceIncomplete
+		}
+		// Legacy reads retain their historical 500-alias ceiling. Family reads
+		// enforce the official mapping-response ceiling independently per UP;
+		// seenItems remains Family-wide so duplicate site items are still rejected.
+		if up == "" && len(seenItems) >= 500 {
+			return ImportSourceAlias{}, ErrImportSourceIncomplete
+		}
+		if up != "" && perUPAliasCounts[up] >= 500 {
 			return ImportSourceAlias{}, ErrImportSourceIncomplete
 		}
 		local, err := loadItem(link.Item)
@@ -464,7 +478,10 @@ func readImportSourceMode(owner, merchant string, markets []Marketplace, scope L
 			return ImportSourceAlias{}, ErrImportSourceIncomplete
 		}
 		seenItems[link.Item] = true
-		return ImportSourceAlias{Item: local, Description: value, DescriptionEvidence: desc}, nil
+		if up != "" {
+			perUPAliasCounts[up]++
+		}
+		return ImportSourceAlias{Item: local, Description: value, DescriptionEvidence: desc, identityLink: link}, nil
 	}
 	sortAliases := func(aliases []ImportSourceAlias) {
 		slices.SortFunc(aliases, func(a, b ImportSourceAlias) int { return strings.Compare(a.Item.ID, b.Item.ID) })
