@@ -1,6 +1,8 @@
 package meli
 
 import (
+	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -59,6 +61,17 @@ func TestCopyBatchPlanVerifiedGroupingAndBarriers(t *testing.T) {
 		}
 		return plan
 	}
+	t.Run("step yield returns no partial plan", func(t *testing.T) {
+		for _, paused := range []copyBatchResolution{
+			{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100", Cause: ErrCopyBatchCoordinatorStepYield},
+			{State: copyBatchUnpartitioned, Selection: unknown, Cause: fmt.Errorf("lookup: %w", ErrCopyBatchCoordinatorStepYield)},
+		} {
+			plan, err := planCopyBatch(owner, batch, rows, append(slices.Clone(base), paused))
+			if !errors.Is(err, ErrCopyBatchCoordinatorStepYield) || !reflect.DeepEqual(plan, copyBatchPlan{}) {
+				t.Fatalf("state=%s plan=%+v err=%v", paused.State, plan, err)
+			}
+		}
+	})
 	t.Run("merchant wildcard", func(t *testing.T) {
 		check(t, copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100", Cause: ErrListingTokenExpired}, [3]bool{true, true, false})
 	})
