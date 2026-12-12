@@ -11,6 +11,26 @@ import (
 	"time"
 )
 
+// isCopyBatchCoordinatorStepYield accepts only an unambiguous step deadline.
+// Joined errors retain their non-deadline cause; in particular an unconfirmed
+// durable GET reservation must never be downgraded to a resumable yield.
+func isCopyBatchCoordinatorStepYield(err error, ctx context.Context) bool {
+	if err == nil || errors.Is(err, errCopyBatchGETReservationUnknown) ||
+		errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+		return false
+	}
+	if errors.Is(err, ErrCopyBatchCoordinatorStepYield) {
+		return true
+	}
+	if !errors.Is(context.Cause(ctx), ErrCopyBatchCoordinatorStepYield) ||
+		!errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var joined interface{ Unwrap() []error }
+	return !errors.As(err, &joined)
+}
+
+
 // A candidate is selected-source evidence, not permission to write or a
 // complete Family snapshot. Only the complete reader may produce product
 // material. Provider identities stay outside OwnProduct.
@@ -294,7 +314,11 @@ func (s *Service) readCopyBatchIdentityWithFamilyProof(ctx context.Context, owne
 	}
 	previous := *progress
 	result, err := s.readCopyBatchIdentityMode(ctx, owner, selection, progress, wrap)
-	if !errors.Is(result.Cause, ErrCopyBatchCoordinatorStepYield) {
+	if errors.Is(result.Cause, errCopyBatchGETReservationUnknown) {
+		// No provider GET may follow an unconfirmed reservation. Restore the
+		// last durable prefix rather than discarding already verified members.
+		*progress = previous
+	} else if !errors.Is(result.Cause, ErrCopyBatchCoordinatorStepYield) {
 		*progress = copyBatchFamilyProgress{}
 	} else if progress.Prefix == nil {
 		// The final authorization lookup can hit the step deadline after
@@ -320,7 +344,7 @@ func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, s
 	scope := ListingScope{Site: selection.Site, Logistic: selection.Logistic}
 	row, child, err := s.listingScope(ctx, owner, selection.StoreID, scope)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) && errors.Is(context.Cause(ctx), ErrCopyBatchCoordinatorStepYield) {
+		if isCopyBatchCoordinatorStepYield(err, ctx) {
 			result.Cause = ErrCopyBatchCoordinatorStepYield
 			return result, nil
 		}
@@ -364,7 +388,7 @@ func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, s
 		read := get
 		get = func(path string, target any) error {
 			err := read(path, target)
-			if errors.Is(err, context.DeadlineExceeded) && errors.Is(context.Cause(ctx), ErrCopyBatchCoordinatorStepYield) {
+			if isCopyBatchCoordinatorStepYield(err, ctx) {
 				return ErrCopyBatchCoordinatorStepYield
 			}
 			return err
@@ -373,13 +397,19 @@ func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, s
 	} else {
 		candidate, readErr = readImportIdentityCandidate(owner, row.sellerID, auth.Markets, scope, child, selection.ItemID, get)
 	}
-	if errors.Is(readErr, ErrCopyBatchCoordinatorStepYield) ||
-		(errors.Is(readErr, context.DeadlineExceeded) && errors.Is(context.Cause(ctx), ErrCopyBatchCoordinatorStepYield)) {
+	if isCopyBatchCoordinatorStepYield(readErr, ctx) {
 		result.Cause = ErrCopyBatchCoordinatorStepYield
 		return result, nil
 	}
+	// A failed/unknown reservation is already the authoritative read outcome.
+	// Do not issue a second authorization query on an expired context: that
+	// secondary deadline must not overwrite the original reservation error.
+	if readErr != nil {
+		result.Cause = readErr
+		return result, nil
+	}
 	current, seller, err := s.listingScope(ctx, owner, selection.StoreID, scope)
-	if errors.Is(err, context.DeadlineExceeded) && errors.Is(context.Cause(ctx), ErrCopyBatchCoordinatorStepYield) {
+	if isCopyBatchCoordinatorStepYield(err, ctx) {
 		result.Cause = ErrCopyBatchCoordinatorStepYield
 		return result, nil
 	}
@@ -389,10 +419,6 @@ func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, s
 		return copyBatchResolution{Selection: selection, State: copyBatchUnpartitioned, Cause: ErrListingAuthorizationChanged}, nil
 	}
 	result.ObservedAt = time.Now()
-	if readErr != nil {
-		result.Cause = readErr
-		return result, nil
-	}
 	result.State = copyBatchResolved
 	result.Identity = &candidate
 	return result, nil
