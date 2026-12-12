@@ -829,6 +829,69 @@ func TestWB06D35CCoordinatorGETBudgetYieldsBeforeReservationAtDeadline(t *testin
 	}
 }
 
+func TestWB06D35CCoordinatorGETBudgetStopsAfterSlowReservation(t *testing.T) {
+	for _, reason := range []string{"deadline", "cancel"} {
+		t.Run(reason, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			budget := &copyBatchCoordinatorGETBudget{started: time.Now()}
+			want := ErrCopyBatchCoordinatorStepYield
+			budget.reserve = func(reservation context.Context, _ copyBatchCoordinatorTask) error {
+				deadline, ok := reservation.Deadline()
+				if !ok || !deadline.Equal(budget.started.Add(copyBatchCoordinatorStepTimeout)) {
+					t.Error("reservation not bounded by the original step deadline")
+				}
+				if reason == "cancel" {
+					cancel()
+					want = context.Canceled
+				} else {
+					budget.started = time.Now().Add(-copyBatchCoordinatorStepTimeout)
+				}
+				return nil
+			}
+			get := budget.wrap(ctx, func(string, any) error {
+				t.Fatal("provider called after step ended")
+				return nil
+			})
+			if err := get("/probe", nil); !errors.Is(err, want) || budget.attempts != 1 {
+				t.Fatalf("attempts=%d err=%v", budget.attempts, err)
+			}
+		})
+	}
+}
+
+func TestWB06D35CCoordinatorGETBudgetReservationTimeoutCause(t *testing.T) {
+	for _, reason := range []string{"step", "transport", "readback"} {
+		t.Run(reason, func(t *testing.T) {
+			budget := &copyBatchCoordinatorGETBudget{started: time.Now()}
+			want := context.DeadlineExceeded
+			if reason != "transport" {
+				budget.started = budget.started.Add(-copyBatchCoordinatorStepTimeout + 100*time.Millisecond)
+				want = ErrCopyBatchCoordinatorStepYield
+			}
+			if reason == "readback" {
+				want = errCopyBatchCoordinatorLeaseLost
+			}
+			reserved := false
+			budget.reserve = func(ctx context.Context, _ copyBatchCoordinatorTask) error {
+				reserved = true
+				if reason == "transport" {
+					return context.DeadlineExceeded
+				}
+				<-ctx.Done()
+				if reason == "readback" {
+					return errors.Join(ctx.Err(), errCopyBatchCoordinatorLeaseLost)
+				}
+				return ctx.Err()
+			}
+			get := budget.wrap(context.Background(), func(string, any) error { t.Fatal("unexpected GET"); return nil })
+			if err := get("/probe", nil); !errors.Is(err, want) || !reserved || budget.attempts != 0 {
+				t.Fatalf("reserved=%v attempts=%d error=%v", reserved, budget.attempts, err)
+			}
+		})
+	}
+}
+
 func TestWB06D35CCoordinatorGETBudgetPropagatesReservationFailure(t *testing.T) {
 	want := errors.New("synthetic reservation unavailable")
 	reserveCalls, networkCalls := 0, 0
@@ -951,6 +1014,30 @@ func TestWB06D35CCoordinatorTerminalSettlementIgnoresCorruptAnchorEvidence(t *te
 				}
 			})
 		}
+	}
+}
+
+func TestWB06D35CCoordinatorStepDeadlineDoesNotMaskReservationAmbiguity(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(ErrCopyBatchCoordinatorStepYield)
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "plain deadline", err: context.DeadlineExceeded, want: true},
+		{name: "wrapped deadline", err: fmt.Errorf("authorization read: %w", context.DeadlineExceeded), want: true},
+		{name: "unknown reservation", err: errors.Join(context.DeadlineExceeded, errCopyBatchGETReservationUnknown)},
+		{name: "lost lease", err: errors.Join(context.DeadlineExceeded, errCopyBatchCoordinatorLeaseLost)},
+		{name: "joined secondary error", err: errors.Join(context.DeadlineExceeded, errors.New("secondary failure"))},
+		{name: "yield joined with unknown reservation", err: errors.Join(ErrCopyBatchCoordinatorStepYield, errCopyBatchGETReservationUnknown)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isCopyBatchCoordinatorStepYield(tc.err, ctx); got != tc.want {
+				t.Fatalf("step-yield classification=%v want=%v err=%v", got, tc.want, tc.err)
+			}
+		})
 	}
 }
 

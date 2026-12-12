@@ -32,6 +32,7 @@ var (
 	errCopyBatchCursor               = errors.New("copy batch selection cursor mismatch")
 	errCopyBatchGETCapacity          = fmt.Errorf("%w: provider GET limit %d", ErrCopyBatchCapacityExceeded, copyBatchCoordinatorMaxGET)
 	errCopyBatchProofCapacity        = fmt.Errorf("%w: Family proof exceeds %d bytes", ErrCopyBatchCapacityExceeded, copyBatchMaxEvidenceBytes)
+	errCopyBatchGETReservationUnknown = errors.New("copy batch GET reservation outcome unconfirmed")
 	ErrCopyBatchCoordinatorStepYield = errors.New("copy batch coordinator step budget yielded")
 	errCopyBatchCoordinatorLeaseLost = errors.New("copy batch coordinator lease lost")
 )
@@ -649,9 +650,9 @@ func (s *Service) reserveCopyBatchCoordinatorGETWithCommit(ctx context.Context, 
 			return nil
 		}
 		if readErr != nil {
-			return errors.Join(err, readErr)
+			return errors.Join(errCopyBatchGETReservationUnknown, err, readErr)
 		}
-		return errors.Join(err, errCopyBatchCoordinatorLeaseLost)
+		return errors.Join(errCopyBatchGETReservationUnknown, err, errCopyBatchCoordinatorLeaseLost)
 	}
 	return nil
 }
@@ -674,10 +675,25 @@ func (budget *copyBatchCoordinatorGETBudget) wrap(ctx context.Context, base impo
 		if budget.attempts >= copyBatchCoordinatorMaxStepGET || time.Since(budget.started) >= copyBatchCoordinatorStepTimeout {
 			return ErrCopyBatchCoordinatorStepYield
 		}
-		if err := budget.reserve(ctx, budget.task); err != nil {
+		reservation, cancel := context.WithDeadlineCause(ctx, budget.started.Add(copyBatchCoordinatorStepTimeout), ErrCopyBatchCoordinatorStepYield)
+		err := budget.reserve(reservation, budget.task)
+		cause := context.Cause(reservation)
+		cancel()
+		if err != nil {
+			// Preserve ambiguous COMMIT/readback errors, even on step expiry.
+			if err == context.DeadlineExceeded && errors.Is(cause, ErrCopyBatchCoordinatorStepYield) {
+				return ErrCopyBatchCoordinatorStepYield
+			}
 			return err
 		}
+		// A committed reservation remains charged even if no GET can now start.
 		budget.attempts++
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if time.Since(budget.started) >= copyBatchCoordinatorStepTimeout {
+			return ErrCopyBatchCoordinatorStepYield
+		}
 		return base(path, target)
 	}
 }
