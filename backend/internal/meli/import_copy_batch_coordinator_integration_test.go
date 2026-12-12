@@ -970,3 +970,29 @@ func TestWB06D35CCoordinatorGETBudgetConfiguration(t *testing.T) {
 		}
 	}
 }
+
+
+func TestWB06D35CCoordinatorStepDeadlineDoesNotMaskReservationAmbiguity(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(ErrCopyBatchCoordinatorStepYield)
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "plain deadline", err: context.DeadlineExceeded, want: true},
+		{name: "wrapped deadline", err: fmt.Errorf("authorization read: %w", context.DeadlineExceeded), want: true},
+		{name: "unknown reservation", err: errors.Join(context.DeadlineExceeded, errCopyBatchGETReservationUnknown)},
+		{name: "lost lease", err: errors.Join(context.DeadlineExceeded, errCopyBatchCoordinatorLeaseLost)},
+		{name: "joined secondary error", err: errors.Join(context.DeadlineExceeded, errors.New("secondary failure"))},
+		{name: "yield joined with unknown reservation", err: errors.Join(ErrCopyBatchCoordinatorStepYield, errCopyBatchGETReservationUnknown)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isCopyBatchCoordinatorStepYield(tc.err, ctx); got != tc.want {
+				t.Fatalf("step-yield classification=%v want=%v err=%v", got, tc.want, tc.err)
+			}
+		})
+	}
+}
+
