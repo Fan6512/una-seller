@@ -20,6 +20,9 @@ test("after-sales page explains cached results without claiming unread state", (
   assert.match(page, /不含索赔沟通记录/);
   assert.match(page, /item.can_read_claim && <ClaimMessages/);
   assert.match(page, /读取可能改变平台已读状态/);
+  assert.match(page, /thread\?\.can_reply && thread.receiver_role/);
+  assert.match(page, /当前订单包会话较长[\s\S]*暂不提供回复[\s\S]*美客多卖家中心处理/);
+  assert.match(api, /revision: thread\?\.revision, receiver_role: thread\?\.receiver_role/);
   assert.match(api, /claim-messages", "POST"/);
   assert.match(page, /error && items\.length === 0[\s\S]*重试读取/);
   assert.match(page, /item\.time_kind === "updated"/);
@@ -44,7 +47,6 @@ test("local GET and refresh POST remain separately scoped", () => {
   assert.match(api, /query\.set\("seller_id", options\.conversation\.sellerId\)/);
   assert.match(page, /查看本单消息/);
   assert.match(page, /item.kind === "message" && packReady && item.can_reply/);
-  assert.match(page, /当前订单包会话较长[\s\S]*暂不提供回复[\s\S]*美客多卖家中心处理/);
   assert.match(page, /refreshState.kind === "success" && !refreshState.result.history_partial/);
   assert.match(page, /仅已保存记录，不是完整平台会话/);
   assert.match(api, /\/api\/v1\/stores\/after-sales\/refresh", "POST"/);
