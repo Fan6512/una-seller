@@ -83,8 +83,11 @@ func decodeCustomerNotice(raw json.RawMessage, job notifications.Job, auth Autho
 			Text       string      `json:"text"`
 			Translated string      `json:"text_translated"`
 			Created    time.Time   `json:"date_created"`
+			Hold       bool        `json:"hold"`
+			Deleted    bool        `json:"deleted_from_listing"`
 			Answer     *struct {
-				Text string `json:"text"`
+				Status string `json:"status"`
+				Text   string `json:"text"`
 			} `json:"answer"`
 		}
 		if json.Unmarshal(raw, &q) != nil || q.ID.String() != n.id || !customerItemID.MatchString(q.ItemID) {
@@ -98,7 +101,11 @@ func decodeCustomerNotice(raw json.RawMessage, job notifications.Job, auth Autho
 		n.sourceSeller = q.SellerID.String()
 		n.site, n.related, n.status, n.created = q.SiteID, q.ItemID, q.Status, q.Created
 		n.body, n.translated = q.Text, q.Translated
-		if q.Answer != nil {
+		if q.Deleted {
+			n.status = "DELETED"
+		} else if q.Hold {
+			n.status = "ON_HOLD"
+		} else if q.Status == "ANSWERED" && q.Answer != nil && q.Answer.Status == "ACTIVE" {
 			n.answer = q.Answer.Text
 		}
 	case messageTopic:

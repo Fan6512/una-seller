@@ -135,3 +135,21 @@ func TestCustomerMessageAcceptsQuotedIDs(t *testing.T) {
 		t.Fatalf("quoted IDs decoded incorrectly: %+v", n)
 	}
 }
+
+func TestQuestionVisibility(t *testing.T) {
+	auth := AuthorizedStore{SellerID: "1234", Verified: true, Markets: []Marketplace{{UserID: "987654", SiteID: "MLB"}}}
+	job := notifications.Job{Topic: "marketplace_questions", ResourceID: "123", NotificationUserID: "987654"}
+	for _, tc := range []struct{ flags, status, body, answer string }{
+		{`"status":"ANSWERED","answer":{"status":"ACTIVE","text":"reply"}`, "ANSWERED", "question", "reply"},
+		{`"status":"ANSWERED","answer":{"status":"DISABLED","text":"hidden"}`, "ANSWERED", "question", ""},
+		{`"status":"ANSWERED","answer":{"text":"hidden"}`, "ANSWERED", "question", ""},
+		{`"status":"UNANSWERED","hold":true`, "ON_HOLD", "", ""},
+		{`"status":"ANSWERED","deleted_from_listing":true,"answer":{"status":"ACTIVE","text":"hidden"}`, "DELETED", "", ""},
+	} {
+		raw := json.RawMessage(`{"id":123,"seller_id":987654,"site_id":"MLB","item_id":"CBT123","text":"question","date_created":"2026-11-20T00:00:00Z",` + tc.flags + `}`)
+		got, err := decodeCustomerNotice(raw, job, auth, time.Now())
+		if err != nil || got.status != tc.status || got.body != tc.body || got.answer != tc.answer {
+			t.Errorf("%s: %+v %v", tc.flags, got, err)
+		}
+	}
+}
