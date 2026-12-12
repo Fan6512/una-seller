@@ -995,3 +995,60 @@ func TestWB06D35CCoordinatorStepDeadlineDoesNotMaskReservationAmbiguity(t *testi
 		})
 	}
 }
+
+
+func TestWB06D35CReadErrorRechecksAuthorizationExceptUnknownReservation(t *testing.T) {
+	cases := []struct {
+		name string
+		readErr error
+		want error
+	}{
+		{name: "ordinary provider error", readErr: errors.New("provider read failed"), want: ErrListingAuthorizationChanged},
+		{name: "unknown reservation", readErr: errCopyBatchGETReservationUnknown, want: errCopyBatchGETReservationUnknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			useWB06D35AIsolatedTestDatabase(t)
+			s, db, owner, store := setupRefreshTest(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+
+			var merchant string
+			if err := db.QueryRow(ctx, "SELECT seller_id FROM app.meli_store_connections WHERE id=$1::uuid", store).Scan(&merchant); err != nil {
+				t.Fatal(err)
+			}
+			const child = "987654"
+			markets := `[{"user_id":987654,"site_id":"MLM","logistic_type":"remote"}]`
+			accessCipher, err := s.cipher.Seal("synthetic_copy_access", tokenAAD(owner, merchant, "access"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET access_token_ciphertext=$3,access_token_expires_at=clock_timestamp()+interval '3 hours',marketplaces=$4::jsonb,marketplaces_status='verified' WHERE owner_user_id=$1::uuid AND id=$2::uuid", owner, store, accessCipher, markets); err != nil {
+				t.Fatal(err)
+			}
+
+			selection := copyBatchSelection{StoreID: store, Site: "MLM", Logistic: "remote", ItemID: "MLM11"}
+			changedMarkets := `[{"user_id":987654,"site_id":"MLM","logistic_type":"remote"},{"user_id":987655,"site_id":"MLB","logistic_type":"remote"}]`
+			calls := 0
+			resolution, err := s.readCopyBatchIdentityWithFamilyProof(ctx, owner, selection, &copyBatchFamilyProgress{}, func(importGetter) importGetter {
+				return func(string, any) error {
+					calls++
+					if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET marketplaces=$3::jsonb WHERE owner_user_id=$1::uuid AND id=$2::uuid", owner, store, changedMarkets); err != nil {
+						return err
+					}
+					return tc.readErr
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !errors.Is(resolution.Cause, tc.want) {
+				t.Fatalf("read cause=%v want=%v", resolution.Cause, tc.want)
+			}
+			if calls != 1 {
+				t.Fatalf("provider wrapper calls=%d want=1", calls)
+			}
+		})
+	}
+}
+
