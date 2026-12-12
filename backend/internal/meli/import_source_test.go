@@ -82,20 +82,20 @@ func TestImportSourceLegacyCrossSiteIdentity(t *testing.T) {
 func TestWB06D35CImportSourcePerUPAliasLimit(t *testing.T) {
 	buildFixtures := func(u1Aliases, u2Aliases int) map[string]string {
 		fixtures := map[string]string{
-			"/user-products/U1": `{"id":"U1","user_id":100,"family_id":500}`,
-			"/user-products/U2": `{"id":"U2","user_id":100,"family_id":500}`,
-			"/sites/CBT/user-products-families/500": `{"family_id":500,"user_id":100,"user_products_ids":["U1","U2"]}`,
-			"/marketplace/items/CBT1?include_attributes=all": `{"id":"CBT1","site_id":"CBT","seller_id":100,"siteless_user_product_id":"U1"}`,
-			"/marketplace/items/CBT2?include_attributes=all": `{"id":"CBT2","site_id":"CBT","seller_id":100,"siteless_user_product_id":"U2"}`,
+			"/user-products/U1":                                                    `{"id":"U1","user_id":100,"family_id":500}`,
+			"/user-products/U2":                                                    `{"id":"U2","user_id":100,"family_id":500}`,
+			"/sites/CBT/user-products-families/500":                                `{"family_id":500,"user_id":100,"user_products_ids":["U1","U2"]}`,
+			"/marketplace/items/CBT1?include_attributes=all":                       `{"id":"CBT1","site_id":"CBT","seller_id":100,"siteless_user_product_id":"U1"}`,
+			"/marketplace/items/CBT2?include_attributes=all":                       `{"id":"CBT2","site_id":"CBT","seller_id":100,"siteless_user_product_id":"U2"}`,
 			"/marketplace/items/CBT1/description?logistic_type=remote&site_id=MLM": `{"plain_text":"test"}`,
 			"/marketplace/items/CBT2/description?logistic_type=remote&site_id=MLM": `{"plain_text":"test"}`,
-			"/user-products/MLMU1": `{"id":"MLMU1","user_id":201,"family_id":601}`,
-			"/user-products/MLMU2": `{"id":"MLMU2","user_id":201,"family_id":602}`,
+			"/user-products/MLMU1":                                                 `{"id":"MLMU1","user_id":201,"family_id":601}`,
+			"/user-products/MLMU2":                                                 `{"id":"MLMU2","user_id":201,"family_id":602}`,
 		}
 		for _, member := range []struct {
-			id string
-			root string
-			up string
+			id    string
+			root  string
+			up    string
 			count int
 			start int
 		}{{"U1", "CBT1", "MLMU1", u1Aliases, 1}, {"U2", "CBT2", "MLMU2", u2Aliases, 10001}} {
