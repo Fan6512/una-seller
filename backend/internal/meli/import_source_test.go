@@ -172,7 +172,7 @@ func TestWB06D35CImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 	}
 	const proofOwner = "11111111-1111-4111-8111-111111111111"
 	candidate, candidateErr := readImportIdentityCandidateWithFamilyProof(
-		proofOwner, "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM11", countingGet)
+		proofOwner, "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM11", countingGet, &copyBatchFamilyProgress{})
 	if candidateErr != nil || candidate.FamilyProof == nil ||
 		!reflect.DeepEqual(candidate.Members, []string{"U1", "U2"}) {
 		t.Fatalf("selected-UP identity reader did not produce complete Family proof: %+v %v", candidate, candidateErr)
