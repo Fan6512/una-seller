@@ -540,7 +540,7 @@ func TestWB06D35CCoordinatorGETReservationEnforcesBatchCapAndCancellation(t *tes
 
 	s := &Service{db: f.db}
 	task := copyBatchCoordinatorTask{ID: coordinatorID, Owner: f.owner, BatchID: batchID, Lease: lease}
-	if err := s.reserveCopyBatchCoordinatorGET(ctx, task); !errors.Is(err, ErrCopyBatchCapacityExceeded) {
+	if err := s.reserveCopyBatchCoordinatorGET(ctx, task); !errors.Is(err, ErrCopyBatchCapacityExceeded) || !errors.Is(err, errCopyBatchGETCapacity) {
 		t.Fatalf("4097th batch GET reservation accepted: %v", err)
 	}
 	var got int

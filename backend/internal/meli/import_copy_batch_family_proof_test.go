@@ -1,10 +1,12 @@
 package meli
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -175,6 +177,44 @@ func TestWB06D35CFamilyProofRejectsIncompleteAndConflictingCoverage(t *testing.T
 	badOptional["U1"][0].Links[0].ParentSeller = json.Number("999")
 	if _, err := copyBatchFamilyProofFromMappings(owner, "100", "500", []string{"U1"}, badOptional, observed); !errors.Is(err, ErrListingIdentity) {
 		t.Fatalf("foreign parent_user_id accepted: %v", err)
+	}
+}
+
+func TestWB06D35CFamilyProofCanonicalCapacity(t *testing.T) {
+	const owner = "11111111-1111-4111-8111-111111111111"
+	proof, err := copyBatchFamilyProofFromMappings(owner, "100", "500", []string{"U1"},
+		map[string][]importUPMapping{"U1": {copyBatchProofTestMapping("U1", "CBT10", "MLM10")}}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := canonicalCopyBatchFamilyProofBytes(proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := &proof.Mappings[0].Aliases[0]
+	root := alias.Root
+	alias.Root = "CBT999"
+	proof.Digest = "bad"
+	if err := validateCopyBatchFamilyProof(proof); !errors.Is(err, ErrListingIdentity) {
+		t.Fatalf("invalid identity masked by digest: %v", err)
+	}
+	alias.Root = root
+	alias.LogisticType += strings.Repeat("x", (16<<20)-len(raw))
+	if err := sealCopyBatchFamilyProof(&proof); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = canonicalCopyBatchFamilyProofBytes(proof)
+	if err != nil || len(raw) != 16<<20 {
+		t.Fatalf("exact limit: bytes=%d err=%v", len(raw), err)
+	}
+	proof.ObservedAt = proof.ObservedAt.In(time.FixedZone("UTC+8", 8*60*60))
+	offset, err := canonicalCopyBatchFamilyProofBytes(proof)
+	if err != nil || !bytes.Equal(offset, raw) {
+		t.Fatalf("offset changed canonical bytes: %d err=%v", len(offset), err)
+	}
+	alias.LogisticType += "x"
+	if err := sealCopyBatchFamilyProof(&proof); !errors.Is(err, ErrCopyBatchCapacityExceeded) || !errors.Is(err, errCopyBatchProofCapacity) || proof.Digest != "" {
+		t.Fatalf("oversized proof sealed: %v", err)
 	}
 }
 
