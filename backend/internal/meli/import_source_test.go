@@ -79,39 +79,64 @@ func TestImportSourceLegacyCrossSiteIdentity(t *testing.T) {
 	}
 }
 
-func TestWB06D35CSingleSourceAggregateAliasLimit(t *testing.T) {
-	// Supply cached responses as the segmented reader does on replay.
-	fixtures := map[string]string{
-		"/sites/CBT/user-products-families/500": `{"family_id":500,"user_id":100,"user_products_ids":["U1","U2"]}`,
+func TestWB06D35CImportSourcePerUPAliasLimit(t *testing.T) {
+	buildFixtures := func(u1Aliases, u2Aliases int) map[string]string {
+		fixtures := map[string]string{
+			"/user-products/U1": `{"id":"U1","user_id":100,"family_id":500}`,
+			"/user-products/U2": `{"id":"U2","user_id":100,"family_id":500}`,
+			"/sites/CBT/user-products-families/500": `{"family_id":500,"user_id":100,"user_products_ids":["U1","U2"]}`,
+			"/marketplace/items/CBT1?include_attributes=all": `{"id":"CBT1","site_id":"CBT","seller_id":100,"siteless_user_product_id":"U1"}`,
+			"/marketplace/items/CBT2?include_attributes=all": `{"id":"CBT2","site_id":"CBT","seller_id":100,"siteless_user_product_id":"U2"}`,
+			"/marketplace/items/CBT1/description?logistic_type=remote&site_id=MLM": `{"plain_text":"test"}`,
+			"/marketplace/items/CBT2/description?logistic_type=remote&site_id=MLM": `{"plain_text":"test"}`,
+			"/user-products/MLMU1": `{"id":"MLMU1","user_id":201,"family_id":601}`,
+			"/user-products/MLMU2": `{"id":"MLMU2","user_id":201,"family_id":602}`,
+		}
+		for _, member := range []struct {
+			id string
+			root string
+			up string
+			count int
+			start int
+		}{{"U1", "CBT1", "MLMU1", u1Aliases, 1}, {"U2", "CBT2", "MLMU2", u2Aliases, 10001}} {
+			links := make([]string, 0, member.count)
+			for i := 0; i < member.count; i++ {
+				item := fmt.Sprintf("MLM%d", member.start+i)
+				fixtures["/marketplace/items/"+item+"?include_attributes=all"] = fmt.Sprintf(
+					`{"id":%q,"site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":%q,"user_product_id":%q,"siteless_user_product_id":%q}`,
+					item, member.root, member.up, member.id)
+				links = append(links, fmt.Sprintf(
+					`{"item_id":%q,"site_id":"MLM","logistic_type":"remote","user_id":201,"user_product_id":%q,"parent_id":%q,"parent_user_id":100,"parent_user_product_id":%q,"siteless_user_product_id":%q}`,
+					item, member.up, member.root, "CBT"+member.id, member.id))
+			}
+			mapping := fmt.Sprintf(
+				`[{"item_id":%q,"owner_id":100,"site_id":"CBT","siteless_user_product_id":%q,"site_items":[%s]}]`,
+				member.root, member.id, strings.Join(links, ","))
+			fixtures["/marketplace/user-products/"+member.id+"/mapping"] = mapping
+		}
+		return fixtures
 	}
-	var rows []string
-	for i := 1; i <= 501; i++ {
-		up := "U1"
-		if i > 250 {
-			up = "U2"
-		}
-		if i == 251 {
-			rows = nil
-		}
-		fixtures["/user-products/"+up] = fmt.Sprintf(`{"id":"%s","user_id":100,"family_id":500}`, up)
-		fixtures[fmt.Sprintf("/marketplace/items/MLM%d?include_attributes=all", i)] = fmt.Sprintf(`{"id":"MLM%[1]d","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT%[1]d","user_product_id":"MLMU%[1]d"}`, i)
-		fixtures[fmt.Sprintf("/marketplace/items/CBT%d?include_attributes=all", i)] = fmt.Sprintf(`{"id":"CBT%d","site_id":"CBT","seller_id":100,"siteless_user_product_id":"%s"}`, i, up)
-		fixtures[fmt.Sprintf("/user-products/MLMU%d", i)] = fmt.Sprintf(`{"id":"MLMU%d","user_id":201,"family_id":601}`, i)
-		fixtures[fmt.Sprintf("/marketplace/items/CBT%d/description?logistic_type=remote&site_id=MLM", i)] = `{"plain_text":"test"}`
-		rows = append(rows, fmt.Sprintf(`{"item_id":"CBT%[1]d","owner_id":100,"site_id":"CBT","siteless_user_product_id":"%[2]s","site_items":[{"item_id":"MLM%[1]d","site_id":"MLM","logistic_type":"remote","user_id":201,"user_product_id":"MLMU%[1]d"}]}`, i, up))
-		if i == 250 || i >= 500 {
-			fixtures["/marketplace/user-products/"+up+"/mapping"] = "[" + strings.Join(rows, ",") + "]"
-		}
-		if i < 500 {
-			continue
-		}
-		got, err := readImportSourceMode("owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM1", importFixtureGetter(t, fixtures), true)
-		if i == 500 && (err != nil || len(got.Variants) != 2) {
-			t.Fatalf("500 aliases: %v", err)
-		}
-		if i == 501 && !errors.Is(err, ErrImportSourceIncomplete) {
-			t.Fatalf("501 aliases: %v", err)
-		}
+
+	// Family-wide aliases may exceed 500 when every member stays within its
+	// own /mapping response ceiling.
+	fixtures := buildFixtures(250, 251)
+	got, err := readImportSourceMode("owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"},
+		"201", "MLM1", importFixtureGetter(t, fixtures), true)
+	if err != nil {
+		t.Fatalf("501 Family aliases across two UPs were rejected: %v", err)
+	}
+	if len(got.Variants) != 2 || len(got.Variants[0].Aliases)+len(got.Variants[1].Aliases) != 501 {
+		t.Fatalf("Family alias coverage mismatch: variants=%d aliases=%d",
+			len(got.Variants), len(got.Variants[0].Aliases)+len(got.Variants[1].Aliases))
+	}
+
+	// The same limit remains hard for one UP, even when the Family has only
+	// two members and each member contributes a single root.
+	fixtures = buildFixtures(1, 501)
+	_, err = readImportSourceMode("owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"},
+		"201", "MLM1", importFixtureGetter(t, fixtures), true)
+	if !errors.Is(err, ErrImportSourceIncomplete) {
+		t.Fatalf("501 aliases on one UP were accepted: %v", err)
 	}
 }
 
