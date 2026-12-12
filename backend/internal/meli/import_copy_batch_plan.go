@@ -103,7 +103,7 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 			return copyBatchPlan{}, errCopyBatchSelection
 		}
 		switch {
-		case errors.Is(resolution.Cause, ErrCopyBatchCapacityExceeded):
+		case !errors.Is(stop, ErrCopyBatchCapacityExceeded) && errors.Is(resolution.Cause, ErrCopyBatchCapacityExceeded):
 			stop = resolution.Cause
 		case stop == nil && errors.Is(resolution.Cause, ErrCopyBatchCoordinatorStepYield):
 			stop = ErrCopyBatchCoordinatorStepYield

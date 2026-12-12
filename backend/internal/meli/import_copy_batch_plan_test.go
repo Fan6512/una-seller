@@ -76,7 +76,9 @@ func TestCopyBatchPlanVerifiedGroupingAndBarriers(t *testing.T) {
 		full := copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100",
 			Cause: fmt.Errorf("mapping: %w", errCopyBatchProofCapacity)}
 		paused := copyBatchResolution{State: copyBatchUnpartitioned, Selection: mx, Cause: ErrCopyBatchCoordinatorStepYield}
-		for _, rs := range [][]copyBatchResolution{{full}, {full, paused}, {paused, full}} {
+		getLimit := paused
+		getLimit.Cause = errCopyBatchGETCapacity
+		for _, rs := range [][]copyBatchResolution{{full}, {full, paused}, {paused, full}, {full, getLimit}} {
 			plan, err := planCopyBatch(owner, batch, rows, rs)
 			if !errors.Is(err, ErrCopyBatchCapacityExceeded) || !errors.Is(err, errCopyBatchProofCapacity) || !reflect.DeepEqual(plan, copyBatchPlan{}) {
 				t.Fatalf("plan=%+v err=%v", plan, err)
