@@ -1,6 +1,7 @@
 package meli
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -72,6 +73,7 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 		allowed[selection] = true
 	}
 	bySelection := make(map[copyBatchSelection]copyBatchResolution, len(resolutions))
+	yielded := false
 	for _, resolution := range resolutions {
 		selection := resolution.Selection
 		selection.StoreID = strings.ToLower(selection.StoreID)
@@ -100,8 +102,15 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 		default:
 			return copyBatchPlan{}, errCopyBatchSelection
 		}
+		if errors.Is(resolution.Cause, ErrCopyBatchCoordinatorStepYield) {
+			yielded = true
+		}
 		resolution.Selection = selection
 		bySelection[selection] = resolution
+	}
+	// Finish validating all rows, but never turn a step boundary into a merchant barrier.
+	if yielded {
+		return copyBatchPlan{}, ErrCopyBatchCoordinatorStepYield
 	}
 	plan := copyBatchPlan{}
 	groups := make([]copyBatchPlannedGroup, 0)
