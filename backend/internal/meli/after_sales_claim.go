@@ -33,6 +33,9 @@ type claimMessage struct {
 }
 
 type ClaimThread struct {
+	CanReply   bool `json:"can_reply,omitempty"`
+	parent     string
+	turn       string
 	Messages   []claimMessage `json:"messages"`
 	SellerRole string         `json:"seller_role"`
 	Receiver   string         `json:"receiver_role,omitempty"`
@@ -79,7 +82,7 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 	if status != 200 || err != nil || n.seller != t.Seller || n.site != t.Site || n.claim.sellerRoleCount != 1 {
 		return ClaimThread{}, notifications.ErrScope
 	}
-	result := ClaimThread{SellerRole: n.claim.sellerRole}
+	result := ClaimThread{SellerRole: n.claim.sellerRole, parent: parent}
 	status, err = s.orderGET(ctx, auth.AccessToken, path+"/messages", &result.Messages)
 	if err != nil {
 		return ClaimThread{}, err
@@ -110,6 +113,22 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 	}
 	if err := recheckNotificationSiteSeller(ctx, s.db, job, n.sourceSeller, t.Seller, t.Site); err != nil {
 		return ClaimThread{}, err
+	}
+	// Use the latest inbound turn as the durable key. Moderation or a
+	// reordering of the same messages must not unlock a second submission.
+	var latest claimMessage
+	tied := false
+	for _, m := range result.Messages {
+		if m.Created.After(latest.Created) {
+			latest = m
+			tied = false
+		} else if m.Created.Equal(latest.Created) {
+			tied = true
+		}
+	}
+	if !tied && latest.Body != "" && latest.Receiver == result.SellerRole && result.Receiver != "" && latest.Sender == result.Receiver {
+		result.turn = latest.Created.UTC().Format(time.RFC3339Nano)
+		result.CanReply = s.cfg.AfterSalesClaimRepliesEnabled
 	}
 	snapshot, err := json.Marshal(result)
 	if err != nil {

@@ -3,9 +3,11 @@ package meli
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -148,7 +150,17 @@ func TestAfterSalesConversationReadsOnlyExactLocalPackPostgres(t *testing.T) {
 }
 
 func TestClaimMessagesPostgres(t *testing.T) {
+	var posts atomic.Int32
 	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" && r.URL.Path == "/marketplace/v2/claims/123/actions/send-message" {
+			posts.Add(1)
+			var body map[string]string
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body["receiver_role"] != "mediator" || body["message"] != "reply" || len(body) != 2 {
+				t.Error("wrong recipient or payload")
+			}
+			w.WriteHeader(201)
+			return
+		}
 		if r.Method != "GET" {
 			t.Error("unexpected write")
 		}
@@ -156,7 +168,7 @@ func TestClaimMessagesPostgres(t *testing.T) {
 		case "/marketplace/v2/claims/123":
 			w.Write([]byte(`{"id":123,"resource_id":700,"resource":"order","status":"opened","stage":"dispute","type":"mediations","reason_id":"PDD9939","site_id":"MLB","last_updated":"2026-11-21T00:00:00Z","players":[{"role":"respondent","user_id":987654,"available_actions":[{"action":"send_message_to_mediator","mandatory":false},{"action":"send_message_to_complainant","mandatory":false}]},{"role":"complainant","user_id":111},{"role":"mediator","user_id":222}]}`))
 		case "/marketplace/v2/claims/123/messages":
-			w.Write([]byte(`[{"sender_role":"mediator","receiver_role":"respondent","message":"visible","date_created":"2026-11-21T00:00:00Z","status":"available","message_moderation":{"status":"clean"}},{"sender_role":"respondent","receiver_role":"mediator","message":"hidden","translated_message":"hidden","date_created":"2026-11-22T00:00:00Z","status":"available"}]`))
+			w.Write([]byte(`[{"sender_role":"mediator","receiver_role":"respondent","message":"visible","date_created":"2026-11-23T00:00:00Z","status":"available","message_moderation":{"status":"clean"}},{"sender_role":"respondent","receiver_role":"mediator","message":"hidden","translated_message":"hidden","date_created":"2026-11-22T00:00:00Z","status":"available"}]`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -180,5 +192,30 @@ func TestClaimMessagesPostgres(t *testing.T) {
 	result, err := c.service.ClaimMessages(ctx, c.owner, target)
 	if err != nil || result.Receiver != "mediator" || len(result.Messages) != 2 || result.Messages[0].Body != "visible" || result.Messages[1].Body != "" || result.Messages[1].Translation != "" || len(result.Revision) != 64 {
 		t.Fatal("invalid thread", err)
+	}
+	reply := AfterSalesReply{AfterSalesTarget: target, Kind: "claim", Text: "reply", Confirmed: true, Revision: result.Revision, Receiver: "mediator"}
+	send := func() error { return c.service.ReplyAfterSales(ctx, c.owner, reply) }
+	if result.CanReply || !errors.Is(send(), ErrAfterSalesSyncDisabled) {
+		t.Fatal("gate")
+	}
+	c.service.cfg.AfterSalesClaimRepliesEnabled = true
+	if err := send(); !errors.Is(err, ErrAfterSalesHistoryChanged) {
+		t.Fatal("stale", err)
+	}
+	result, err = c.service.ClaimMessages(ctx, c.owner, target)
+	if err != nil || !result.CanReply {
+		t.Fatal(err)
+	}
+	reply.Revision = result.Revision
+	reply.Receiver = "complainant"
+	if err := send(); !errors.Is(err, ErrAfterSalesHistoryChanged) {
+		t.Fatal("wrong receiver", err)
+	}
+	reply.Receiver = "mediator"
+	if err := send(); err != nil {
+		t.Fatal(err)
+	}
+	if err := send(); !errors.Is(err, ErrReplyUnknown) || posts.Load() != 1 {
+		t.Fatal("repeat", err, posts.Load())
 	}
 }

@@ -21,6 +21,8 @@ var (
 
 type AfterSalesReply struct {
 	AfterSalesTarget
+	Revision  string    `json:"revision"`
+	Receiver  string    `json:"receiver_role"`
 	Kind      string    `json:"kind"`
 	Text      string    `json:"text"`
 	Confirmed bool      `json:"confirmed"`
@@ -33,6 +35,32 @@ func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSale
 	}
 	ctx, cancel := context.WithTimeout(ctx, 14*time.Second)
 	defer cancel()
+	if r.Kind == "claim" {
+		if !r.valid(owner, "marketplace_claims") || len(r.Revision) != 64 || r.Receiver == "" {
+			return ErrInvalidAfterSalesFilter
+		}
+		if !s.cfg.AfterSalesClaimRepliesEnabled {
+			return ErrAfterSalesSyncDisabled
+		}
+		thread, err := s.ClaimMessages(ctx, owner, r.AfterSalesTarget)
+		if err != nil {
+			return err
+		}
+		if !thread.CanReply || thread.Revision != r.Revision || thread.Receiver != r.Receiver {
+			return ErrAfterSalesHistoryChanged
+		}
+		auth, err := s.RequireStoreConnection(ctx, owner, r.Store)
+		if err != nil {
+			return err
+		}
+		if auth.SellerID != thread.parent {
+			return notifications.ErrScope
+		}
+		return s.dispatchReply(ctx, owner, r, auth, r.Resource, thread.turn, "/marketplace/v2/claims/"+r.Resource+"/actions/send-message", map[string]string{"receiver_role": thread.Receiver, "message": r.Text})
+	}
+	if r.Revision != "" || r.Receiver != "" {
+		return ErrInvalidAfterSalesFilter
+	}
 	topic, enabled := "marketplace_questions", s.cfg.AfterSalesAnswersEnabled
 	if r.Kind == "message" {
 		topic, enabled = messageTopic, s.cfg.AfterSalesPackRepliesEnabled && s.cfg.AfterSalesConversationSyncEnabled

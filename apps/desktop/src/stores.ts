@@ -332,11 +332,12 @@ export function watchStoreList(listener: (items: StoreConnection[]) => void) {
   return () => { storeListeners.delete(listener); };
 }
 
-export function submitAfterSalesReply(item: AfterSalesItem, text: string) {
+export function submitAfterSalesReply(item: AfterSalesItem, text: string, thread?: ClaimThread) {
   const { kind, store_id, site_id, seller_id, resource_id, checked_at } = item;
   return storeRequest<{ status: "accepted" }>("/api/v1/stores/after-sales/reply", "POST",
     AbortSignal.timeout(20000), false,
-    JSON.stringify({ kind, store_id, site_id, seller_id, resource_id, checked_at, text, confirmed: true }),
+    JSON.stringify({ kind, store_id, site_id, seller_id, resource_id, checked_at, text, confirmed: true,
+      revision: thread?.revision, receiver_role: thread?.receiver_role }),
     code => {
       if (code === "after_sales_history_changed" || code === "after_sales_scope") return "记录或权限已变化，请重新读取后核实";
       if (code === "after_sales_disabled") return "发送功能未启用";
@@ -347,6 +348,7 @@ export function submitAfterSalesReply(item: AfterSalesItem, text: string) {
 }
 
 export type ClaimThread = {
+  can_reply?: boolean;
   revision: string; seller_role: string; receiver_role?: string;
   messages: { sender_role: string; receiver_role: string; date_created: string; message: string; translated_message: string }[];
 };
