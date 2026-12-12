@@ -43,6 +43,9 @@ test("local GET and refresh POST remain separately scoped", () => {
   assert.match(api, /query\.set\("pack_id", options\.conversation\.packId\)/);
   assert.match(api, /query\.set\("seller_id", options\.conversation\.sellerId\)/);
   assert.match(page, /查看本单消息/);
+  assert.match(page, /item.kind === "message" && packReady && item.can_reply/);
+  assert.match(page, /当前订单包会话较长[\s\S]*暂不提供回复[\s\S]*美客多卖家中心处理/);
+  assert.match(page, /refreshState.kind === "success" && !refreshState.result.history_partial/);
   assert.match(page, /仅已保存记录，不是完整平台会话/);
   assert.match(api, /\/api\/v1\/stores\/after-sales\/refresh", "POST"/);
   assert.match(api, /history_cursor: historyCursor/);

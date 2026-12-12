@@ -223,6 +223,9 @@ LIMIT $12`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterSite
 		}
 		item.CanReadClaim = item.Kind == "claim" && s.cfg.AfterSalesClaimMessagesEnabled
 		item.CanReply = item.Kind == "question" && s.cfg.AfterSalesAnswersEnabled && item.Status == "UNANSWERED" && item.Answer == "" && item.Body != ""
+		if packID != "" && after == nil && len(items) == 0 && item.Direction == "incoming" && item.Status == "available" && item.Body != "" {
+			item.CanReply = s.cfg.AfterSalesPackRepliesEnabled && s.cfg.AfterSalesConversationSyncEnabled
+		}
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
