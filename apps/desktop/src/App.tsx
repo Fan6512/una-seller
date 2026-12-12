@@ -801,14 +801,17 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
           : section === "operations" ? (!settings && <OperationsPage onNavigate={target => requestLeave(() => setSection(target))} />)
           : section === "afterSales" ? (!settings && <AfterSalesPage initialConversation={orderConversation} />)
           : !settings && <>
-        <div className="page-heading">
-          <div><h1>工作台</h1></div>
-          {workspaceTab==="inbox" && <button type="button" className="refresh-button" onClick={reload} disabled={listLoading || draftDirty || approving} aria-label="刷新采集箱"><Icon name="refresh" size={16} /> 刷新</button>}
-        </div>
-        <div className="workbench-tabs" role="tablist" aria-label="工作台分区">
-          <button type="button" role="tab" aria-selected={workspaceTab==="inbox"} onClick={()=>workspaceTab!=="inbox"&&requestLeave(()=>{setChecked(new Set());setWorkspaceTab("inbox");})}>采集箱</button>
-          <button type="button" role="tab" aria-selected={workspaceTab==="groups"} onClick={()=>workspaceTab!=="groups"&&requestLeave(()=>{setChecked(new Set());setWorkspaceTab("groups");})}>同款组</button>
-          <button type="button" role="tab" aria-selected={workspaceTab==="products"} onClick={()=>workspaceTab!=="products"&&requestLeave(()=>{setChecked(new Set());setWorkspaceTab("products");})}>产品箱</button>
+        <div className="workbench-header">
+          <h1 className="una-visually-hidden">工作台</h1>
+          <div className="workbench-tabs" role="tablist" aria-label="工作台分区">
+            <button type="button" role="tab" aria-selected={workspaceTab==="inbox"} onClick={()=>workspaceTab!=="inbox"&&requestLeave(()=>{setChecked(new Set());setWorkspaceTab("inbox");})}>采集箱</button>
+            <button type="button" role="tab" aria-selected={workspaceTab==="groups"} onClick={()=>workspaceTab!=="groups"&&requestLeave(()=>{setChecked(new Set());setWorkspaceTab("groups");})}>同款组</button>
+            <button type="button" role="tab" aria-selected={workspaceTab==="products"} onClick={()=>workspaceTab!=="products"&&requestLeave(()=>{setChecked(new Set());setWorkspaceTab("products");})}>产品箱</button>
+          </div>
+          {workspaceTab==="inbox" && <>
+            <WorkbenchViewControls view={inboxSplit.view} onChange={inboxSplit.setView} detailAvailable={detailAvailable} />
+            <button type="button" className="refresh-button" onClick={reload} disabled={listLoading || draftDirty || approving} aria-label="刷新采集箱"><Icon name="refresh" size={16} /> 刷新</button>
+          </>}
         </div>
         {workspaceTab==="products"
           ? <OwnProductsPage onDirtyChange={updateOwnDirty} onRegisterSave={registerOwnSave} onRequestLeave={requestLeave} copyTaskStore={copyTasks}
@@ -832,7 +835,6 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
           <button type="button" className="primary-button" aria-describedby="approval-status"
             disabled={!checked.size || draftDirty || approving || listLoading || deletingId !== null}
             onClick={()=>void approveSelected()}>{approving?"转入中…":"通过并移入产品箱"}</button>
-          <WorkbenchViewControls view={inboxSplit.view} onChange={inboxSplit.setView} detailAvailable={detailAvailable} />
         </div>
         {approveNotice&&<p className="workspace-feedback" role="status">{approveNotice}</p>}
         <div ref={inboxWorkspaceRef} className={"workspace " + (!showDetail ? "workspace-single" : "")} data-workbench-view={effectiveWorkbenchView(inboxSplit.view,detailAvailable)}
