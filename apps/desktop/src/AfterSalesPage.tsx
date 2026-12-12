@@ -7,7 +7,7 @@ import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSiteP
 import { storeDisplayName } from "./storeDisplayName";
 import { visibleStoreMarkets } from "./storeSiteVisibility";
 import {
-  submitAfterSalesReply, StoreRequestError, readClaimThread, type ClaimThread, cachedStores, listAfterSales, listStores, refreshAfterSalesConversation, watchStoreList,
+  recheckAfterSalesReply, submitAfterSalesReply, StoreRequestError, readClaimThread, type ClaimThread, cachedStores, listAfterSales, listStores, refreshAfterSalesConversation, watchStoreList,
   type AfterSalesConversation, type AfterSalesItem, type AfterSalesKind, type AfterSalesPage, type StoreConnection,
 } from "./stores";
 
@@ -53,6 +53,34 @@ function evidenceLabel(value: string) {
   return "证据待核实";
 }
 
+function ReplyReceiptCheck({ item }: { item: AfterSalesItem }) {
+  const busyRef = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [accepted, setAccepted] = useState(false);
+  const [message, setMessage] = useState("发送结果待确认，勿重复发送");
+  async function check() {
+    if (busyRef.current || accepted) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      const result = await recheckAfterSalesReply(item);
+      if (result.status === "accepted") {
+        setAccepted(true);
+        setMessage("平台已接收，送达及审核结果以平台为准");
+      }
+    } catch {
+      setMessage("尚未确认发送结果，请核对平台或稍后重新核验；不会重发");
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }
+  return <div className="after-sales-record-scope">
+    <span role="status">{message}</span>
+    {!accepted && <Button variant="outline" loading={busy} onClick={() => void check()}>重新核验</Button>}
+  </div>;
+}
+
 function ReplyEditor({ item, recipient, thread }: { item: AfterSalesItem; recipient: string; thread?: ClaimThread }) {
   const [step, setStep] = useState<"closed" | "edit" | "review" | "sending" | "done">("closed");
   const [text, setText] = useState("");
@@ -85,7 +113,8 @@ function ReplyEditor({ item, recipient, thread }: { item: AfterSalesItem; recipi
     }
     setStep("done");
   }
-  if (step === "done") return <p role="status" className="after-sales-data-note">{result}</p>;
+  if (step === "done") return result === "发送结果待确认，请先到平台查看，勿重复发送" && item.kind !== "claim"
+    ? <ReplyReceiptCheck item={item} /> : <p role="status" className="after-sales-data-note">{result}</p>;
   if (step === "closed") return <div><Button variant="outline" onClick={() => setStep("edit")}>回复</Button></div>;
   return <section className="after-sales-record-answer" aria-label="回复编辑">
     {step === "edit" && result && <p role="status">{result}</p>}
@@ -201,7 +230,7 @@ function AfterSalesRecord({ item, storeName, onOpenConversation, packReady }: {
     </div>}
     {item.kind === "message" && packReady && item.can_reply &&
       <ReplyEditor key={item.checked_at} item={item} recipient={"订单包 " + item.related_id + " 的买家"} />}
-    {item.reply_state && <p role="status">{item.reply_state === "accepted" ? "平台已接收" : item.reply_state === "rejected" ? "平台已拒绝，请核实原因并修改后重新确认" : item.reply_state === "verifying" ? "正在核验，发送结果待确认，勿重复发送" : "发送结果待确认，请到平台核实，勿重复发送"}</p>}
+    {item.reply_state === "unknown" && item.kind !== "claim" && (item.kind === "question" || item.direction === "incoming") ? <ReplyReceiptCheck key={item.checked_at} item={item} /> : item.reply_state && <p role="status">{item.reply_state === "accepted" ? "平台已接收" : item.reply_state === "rejected" ? "平台已拒绝，请核实原因并修改后重新确认" : item.reply_state === "verifying" ? "正在核验，发送结果待确认，勿重复发送" : "发送结果待确认，请到平台核实，勿重复发送"}</p>}
     {item.kind === "question" && item.can_reply && <ReplyEditor key={item.checked_at} item={item} recipient="售前公开答复" />}
     {item.kind === "claim" && item.can_read_claim && <ClaimMessages key={item.checked_at} item={item} />}
   </article>;

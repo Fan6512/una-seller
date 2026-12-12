@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"sort"
@@ -39,6 +40,7 @@ func replyHash(text string) []byte {
 type AfterSalesReply struct {
 	checkReason string
 	sourceHash  []byte
+	manualCheck bool
 	AfterSalesTarget
 	Revision     string    `json:"revision"`
 	Receiver     string    `json:"receiver_role"`
@@ -299,8 +301,9 @@ func (s *Service) finishReply(ctx context.Context, owner string, r AfterSalesRep
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	tag, err := s.db.Exec(finish, `UPDATE app.after_sales_replies SET state=$8,check_reason=CASE WHEN $8='unknown' THEN NULLIF($11,'') END,
+ last_manual_check_state=CASE WHEN $12 THEN $8 ELSE last_manual_check_state END,
  retry_at=CASE WHEN $8='rejected' THEN now() WHEN $8='unknown' AND $5<>'claim' AND checks<6 THEN now()+interval '1 minute'*(1<<checks) END
- WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND kind=$5 AND conversation_id=$6 AND revision=$7 AND state IN ('reserved','verifying') AND attempt=$9 AND checks=$10`, r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, state, attempt, checks, r.checkReason)
+ WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND kind=$5 AND conversation_id=$6 AND revision=$7 AND state IN ('reserved','verifying') AND attempt=$9 AND checks=$10`, r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, state, attempt, checks, r.checkReason, r.manualCheck)
 	if err != nil || tag.RowsAffected() != 1 {
 		return ErrReplyUnknown
 	}
@@ -323,40 +326,64 @@ func verifiedNoWriteReplyError(kind string, status int, body io.Reader) bool {
 		Code    json.RawMessage `json:"code"`
 		Error   string          `json:"error"`
 		Message string          `json:"message"`
-		Status  int             `json:"status"`
+		Status  json.RawMessage `json:"status"`
 	}
-	if json.Unmarshal(b, &response) != nil || response.Status != status {
+	if json.Unmarshal(b, &response) != nil {
 		return false
 	}
-	code := strings.Trim(strings.TrimSpace(string(response.Code)), `"`)
+	if len(response.Status) != 0 {
+		var declared int
+		if json.Unmarshal(response.Status, &declared) != nil || declared != status {
+			return false
+		}
+	}
+	code := strings.TrimSpace(string(response.Code))
+	var codeString string
+	if json.Unmarshal(response.Code, &codeString) == nil {
+		code = codeString
+	}
+	numericCode := code == fmt.Sprint(status)
 	switch kind {
 	case "message":
-		return status == http.StatusUnauthorized && response.Error == "unauthorized_request_error" ||
-			status == http.StatusNotFound && response.Error == "not_found_error"
+		return numericCode && (status == http.StatusUnauthorized && response.Error == "unauthorized_request_error" ||
+			status == http.StatusNotFound && response.Error == "not_found_error")
 	case "claim":
-		return status == http.StatusUnauthorized && response.Error == "unauthorized_request_error" ||
+		return numericCode && (status == http.StatusUnauthorized && response.Error == "unauthorized_request_error" ||
+			status == http.StatusNotFound && response.Error == "not_found_error") ||
 			status == http.StatusForbidden && code == "PA_UNAUTHORIZED_RESULT_FROM_POLICIES" ||
-			status == http.StatusForbidden && response.Error == "forbidden_error" &&
-				strings.Contains(strings.ToLower(response.Message), "forbidden for cbt model 6 sellers") ||
-			status == http.StatusNotFound && response.Error == "not_found_error"
+			status == http.StatusForbidden && numericCode && response.Error == "forbidden_error" &&
+				strings.EqualFold(strings.TrimSpace(response.Message), "Forbidden for CBT model 6 sellers.")
 	default:
 		return false
 	}
 }
 
-// Recover one due receipt on the existing notification maintenance tick.
-// The lease survives process loss. No path from here dispatches a reply.
+// RecoverReply claims one due receipt independently of all send switches.
 func (s *Service) RecoverReply(ctx context.Context) error {
-	if s.cfg.AfterSalesClaimRepliesEnabled {
-		// Expired claim leases become manual-only. Never read a claim for recovery.
-		if _, err := s.db.Exec(ctx, `UPDATE app.after_sales_replies SET state='unknown',retry_at=NULL WHERE kind='claim' AND state IN ('reserved','verifying') AND retry_at<=now()`); err != nil {
-			return err
-		}
+	// Claim leases expire locally; never issue a claim-message GET for recovery.
+	expireCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	_, err := s.db.Exec(expireCtx, `UPDATE app.after_sales_replies SET state='unknown',retry_at=NULL,check_reason='lease_expired'
+ WHERE ctid IN (SELECT ctid FROM app.after_sales_replies WHERE kind='claim' AND state IN ('reserved','verifying')
+ AND retry_at<=now() ORDER BY retry_at LIMIT 100 FOR UPDATE SKIP LOCKED)`)
+	cancel()
+	if err != nil {
+		return err
 	}
-	packs := s.cfg.AfterSalesPackRepliesEnabled && s.cfg.AfterSalesConversationSyncEnabled
-	if !s.cfg.AfterSalesAnswersEnabled && !packs {
-		return nil
+	return s.recoverReply(backgroundOrderRead(ctx), "", "", AfterSalesTarget{})
+}
+
+// RecheckAfterSalesReply reads the platform using current credentials only.
+func (s *Service) RecheckAfterSalesReply(ctx context.Context, owner, kind string, target AfterSalesTarget) error {
+	if (kind != "question" && kind != "message") || !target.valid(owner, "marketplace_questions") {
+		return ErrInvalidAfterSalesFilter
 	}
+	if s.db == nil {
+		return ErrAfterSalesSyncDisabled
+	}
+	return s.recoverReply(ctx, owner, kind, target)
+}
+
+func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind string, target AfterSalesTarget) error {
 	ctx, cancel := context.WithTimeout(ctx, 14*time.Second)
 	defer cancel()
 	var r AfterSalesReply
@@ -364,21 +391,32 @@ func (s *Service) RecoverReply(ctx context.Context) error {
 	var attempt int64
 	var checks int
 	var content []byte
-	err := s.db.QueryRow(ctx, `UPDATE app.after_sales_replies SET state='verifying',checks=checks+1,retry_at=now()+interval '1 minute'
- WHERE ctid=(SELECT ctid FROM app.after_sales_replies WHERE retry_at<=now() AND ((kind='question' AND $1) OR (kind='message' AND $2))
- AND state IN ('reserved','unknown','verifying') AND content_hash IS NOT NULL
- ORDER BY retry_at LIMIT 1 FOR UPDATE SKIP LOCKED)
- RETURNING owner_user_id::text,store_id::text,site_id,seller_id,kind,conversation_id,revision,attempt,checks,source_hash,content_hash`, s.cfg.AfterSalesAnswersEnabled, packs).Scan(&owner, &r.Store, &r.Site, &r.Seller, &r.Kind, &conversation, &r.Resource, &attempt, &checks, &r.sourceHash, &content)
+	manual := manualOwner != ""
+	r.manualCheck = manual
+	query := "UPDATE app.after_sales_replies SET state='verifying',checks=checks+1,retry_at=now()+interval '1 minute'," +
+		"last_manual_check_at=CASE WHEN $1 THEN now() ELSE last_manual_check_at END," +
+		"manual_checks=manual_checks+CASE WHEN $1 THEN 1 ELSE 0 END," +
+		"last_manual_check_state=CASE WHEN $1 THEN 'verifying' WHEN last_manual_check_state='verifying' THEN 'unknown' ELSE last_manual_check_state END" +
+		" WHERE ctid=(SELECT ctid FROM app.after_sales_replies WHERE kind IN ('question','message')" +
+		" AND state IN ('reserved','unknown','verifying') AND content_hash IS NOT NULL AND source_hash IS NOT NULL" +
+		" AND (NOT $1 AND retry_at<=now() OR $1 AND owner_user_id::text=$2 AND kind=$3 AND store_id::text=$4 AND site_id=$5 AND seller_id=$6 AND conversation_id=$7" +
+		" AND state='unknown' AND (last_manual_check_at IS NULL OR last_manual_check_at<=now()-interval '1 minute'))" +
+		" ORDER BY retry_at NULLS LAST LIMIT 1 FOR UPDATE SKIP LOCKED)" +
+		" RETURNING owner_user_id::text,store_id::text,site_id,seller_id,kind,conversation_id,revision,attempt,checks,source_hash,content_hash"
+	err := s.db.QueryRow(ctx, query, manual, manualOwner, manualKind, target.Store, target.Site, target.Seller, target.Resource).Scan(&owner, &r.Store, &r.Site, &r.Seller, &r.Kind, &conversation, &r.Resource, &attempt, &checks, &r.sourceHash, &content)
 	if errors.Is(err, pgx.ErrNoRows) {
+		if manual {
+			return ErrReplyUnknown
+		}
 		return nil
 	}
 	if err != nil {
 		return err
 	}
 	state := "unknown"
-	if checks <= 6 {
+	if manual || checks <= 6 {
 		row, err := s.snapshot(ctx, owner, r.Store)
-		if err != nil || tokenStatusError(row.status) != nil || row.expires == nil || !row.expires.After(time.Now()) {
+		if err != nil || tokenStatusError(row.status) != nil || row.lock != nil || row.expires == nil || !row.expires.After(time.Now()) {
 			return s.finishReply(ctx, owner, r, conversation, r.Resource, attempt, checks, state)
 		}
 		auth, err := s.accessFromSnapshot(owner, row)
@@ -447,21 +485,49 @@ func (s *Service) verifiedPackReply(ctx context.Context, job notifications.Job, 
 	case err != nil || cursor.next < cursor.stop:
 		return "history_partial"
 	}
-	for i, n := range notices {
+	return verifyPackHistoryReceipt(notices, job.ResourceID, source, content)
+}
+
+// The last incoming ID was the unique latest message at reservation time.
+// Later activity is allowed; the complete original prefix must still match.
+func verifyPackHistoryReceipt(notices []customerNotice, originalID string, source, content []byte) string {
+	var anchor *customerNotice
+	for i := range notices {
+		if notices[i].id == originalID {
+			anchor = &notices[i]
+			break
+		}
+	}
+	if anchor == nil || anchor.direction != "incoming" || anchor.status != "available" {
+		return "history_changed"
+	}
+	var original []customerNotice
+	matches := 0
+	for _, n := range notices {
+		if !n.created.After(anchor.created) {
+			if n.id != originalID && n.created.Equal(anchor.created) {
+				return "history_changed"
+			}
+			original = append(original, n)
+			continue
+		}
+		if n.direction != "outgoing" {
+			continue
+		}
 		if n.status == "pending_translation" {
 			return "pending_translation"
 		}
-		if n.direction != "outgoing" || n.status != "available" || !bytes.Equal(replyHash(n.body), content) {
-			continue
-		}
-		for j, old := range notices {
-			if i != j && !old.created.Before(n.created) {
-				return "history_changed"
-			}
-		}
-		if !bytes.Equal(packFingerprint(append(notices[:i], notices[i+1:]...)), source) {
+		if n.status != "available" || strings.TrimSpace(n.body) == "" {
 			return "history_changed"
 		}
+		if bytes.Equal(replyHash(n.body), content) {
+			matches++
+		}
+	}
+	if !bytes.Equal(packFingerprint(original), source) || matches > 1 {
+		return "history_changed"
+	}
+	if matches == 1 {
 		return ""
 	}
 	return "not_observed"

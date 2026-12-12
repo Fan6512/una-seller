@@ -178,6 +178,21 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if r.URL.Path == "/api/v1/stores/after-sales/recheck" {
+		var input struct {
+			meli.AfterSalesTarget
+			Kind string `json:"kind"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			writeError(w, 400, "after_sales_invalid")
+			return
+		}
+		err := a.service.RecheckAfterSalesReply(r.Context(), owner, input.Kind, input.AfterSalesTarget)
+		writeAfterSalesResult(w, map[string]string{"status": "accepted"}, err)
+		return
+	}
 	if r.URL.Path == "/api/v1/stores/after-sales/reply" {
 		var reply meli.AfterSalesReply
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384))
@@ -251,7 +266,7 @@ func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 // storeAction is a reusable ownership/status gate for store-scoped operations.
 // The platform Access Token never leaves Go, including on a successful check.
 func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/api/v1/stores/after-sales/reply" || r.URL.Path == "/api/v1/stores/after-sales/refresh" || r.URL.Path == "/api/v1/stores/after-sales/claim-messages" {
+	if r.URL.Path == "/api/v1/stores/after-sales/recheck" || r.URL.Path == "/api/v1/stores/after-sales/reply" || r.URL.Path == "/api/v1/stores/after-sales/refresh" || r.URL.Path == "/api/v1/stores/after-sales/claim-messages" {
 		a.refreshAfterSales(w, r)
 		return
 	}

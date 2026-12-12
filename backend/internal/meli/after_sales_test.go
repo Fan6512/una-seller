@@ -318,3 +318,28 @@ func TestVerifiedClaimReplyReceiptRequiresDocumented201(t *testing.T) {
 		}
 	}
 }
+
+func TestClaimReceiptRecoveryRemainsLocalWithSendingDisabledPostgres(t *testing.T) {
+	var reads atomic.Int32
+	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	ctx := t.Context()
+	c.service.cfg.AfterSalesClaimRepliesEnabled = false
+	_, err := c.db.Exec(ctx, `INSERT INTO app.after_sales_replies(store_id,owner_user_id,site_id,seller_id,kind,conversation_id,revision,state,retry_at,content_hash,source_hash)
+ VALUES($1,$2,'MLB','987654','claim','123','turn','reserved',now(),$3,$4)`, c.store, c.owner, replyHash("reply"), replyHash("source"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.service.RecoverReply(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	if err = c.db.QueryRow(ctx, "SELECT state FROM app.after_sales_replies WHERE store_id=$1 AND kind='claim'", c.store).Scan(&state); err != nil || state != "unknown" || reads.Load() != 0 {
+		t.Fatal(state, reads.Load(), err)
+	}
+	if err = c.service.RecheckAfterSalesReply(ctx, c.owner, "claim", AfterSalesTarget{c.store, "MLB", "987654", "123"}); !errors.Is(err, ErrInvalidAfterSalesFilter) || reads.Load() != 0 {
+		t.Fatal("claim manual recovery must not read platform", err, reads.Load())
+	}
+}

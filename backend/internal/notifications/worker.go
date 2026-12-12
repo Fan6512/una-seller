@@ -86,11 +86,10 @@ func (*Deferred) Error() string { return "notification deferred" }
 func (e *Deferred) Unwrap() error { return e.Cause }
 
 type Worker struct {
-	RecoverReply func(context.Context) error
-	inbox        PostgresInbox
-	appID        string
-	handlers     map[string]Prepare
-	topics       []string
+	inbox    PostgresInbox
+	appID    string
+	handlers map[string]Prepare
+	topics   []string
 }
 
 func NewWorker(inbox PostgresInbox, appID string, handlers map[string]Prepare) *Worker {
@@ -164,11 +163,6 @@ func (w *Worker) Run(ctx context.Context, logger *log.Logger) {
 			return
 		case <-maintenance.C:
 			report()
-			if w.RecoverReply != nil {
-				if err := w.RecoverReply(ctx); err != nil {
-					logger.Print("after-sales receipt pending")
-				}
-			}
 		case <-poll.C:
 			if err := w.runOnce(ctx); err != nil && !errors.Is(err, context.Canceled) {
 				logger.Printf("notification queue dispatch failed: %s", failureCode(err))
