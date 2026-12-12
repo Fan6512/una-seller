@@ -340,6 +340,14 @@ export function watchStoreList(listener: (items: StoreConnection[]) => void) {
   return () => { storeListeners.delete(listener); };
 }
 
+export function recheckAfterSalesReply(item: AfterSalesItem) {
+  return storeRequest<{ status: "accepted" }>("/api/v1/stores/after-sales/recheck", "POST",
+    AbortSignal.timeout(20000), false,
+    JSON.stringify({ kind: item.kind, store_id: item.store_id, site_id: item.site_id,
+      seller_id: item.seller_id, resource_id: item.resource_id }),
+    () => "尚未确认发送结果，请核对平台或稍后重新核验；不会重发");
+}
+
 export function submitAfterSalesReply(item: AfterSalesItem, text: string, retryAttempt?: number) {
   const { kind, store_id, site_id, seller_id, resource_id, checked_at } = item;
   return storeRequest<{ status: "accepted" }>("/api/v1/stores/after-sales/reply", "POST",

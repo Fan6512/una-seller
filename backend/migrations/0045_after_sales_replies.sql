@@ -26,10 +26,20 @@ BEGIN;
 ALTER TABLE app.after_sales_replies
  ADD COLUMN IF NOT EXISTS content_hash bytea,
  ADD COLUMN IF NOT EXISTS source_hash bytea,
- ADD COLUMN IF NOT EXISTS checks integer NOT NULL DEFAULT 0;
-ALTER TABLE app.after_sales_replies DROP CONSTRAINT IF EXISTS after_sales_replies_state_check;
-ALTER TABLE app.after_sales_replies ADD CONSTRAINT after_sales_replies_state_check
- CHECK (state IN ('reserved','verifying','unknown','accepted','rejected'));
+ ADD COLUMN IF NOT EXISTS checks integer NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS manual_checks integer NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS last_manual_check_at timestamptz,
+ ADD COLUMN IF NOT EXISTS last_manual_check_state text;
+DO $
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+        WHERE conrelid='app.after_sales_replies'::regclass AND conname='after_sales_replies_state_check'
+        AND pg_get_constraintdef(oid) LIKE '%reserved%' AND pg_get_constraintdef(oid) LIKE '%verifying%') THEN
+        ALTER TABLE app.after_sales_replies DROP CONSTRAINT IF EXISTS after_sales_replies_state_check;
+        ALTER TABLE app.after_sales_replies ADD CONSTRAINT after_sales_replies_state_check
+            CHECK (state IN ('reserved','verifying','unknown','accepted','rejected'));
+    END IF;
+END $;
 UPDATE app.after_sales_replies SET state='unknown',retry_at=NULL
  WHERE state='rejected' AND content_hash IS NULL AND kind='question';
 CREATE UNIQUE INDEX IF NOT EXISTS after_sales_pending_v2

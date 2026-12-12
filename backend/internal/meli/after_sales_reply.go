@@ -35,7 +35,8 @@ func replyHash(text string) []byte {
 }
 
 type AfterSalesReply struct {
-	sourceHash []byte
+	sourceHash  []byte
+	manualCheck bool
 	AfterSalesTarget
 	Kind         string    `json:"kind"`
 	Text         string    `json:"text"`
@@ -186,8 +187,9 @@ func (s *Service) finishReply(ctx context.Context, owner string, r AfterSalesRep
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	tag, err := s.db.Exec(finish, `UPDATE app.after_sales_replies SET state=$8,
+ last_manual_check_state=CASE WHEN $11 THEN $8 ELSE last_manual_check_state END,
  retry_at=CASE WHEN $8='unknown' AND $5<>'claim' AND checks<6 THEN now()+interval '1 minute'*(1<<checks) END
- WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND kind=$5 AND conversation_id=$6 AND revision=$7 AND state IN ('reserved','verifying') AND attempt=$9 AND checks=$10`, r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, state, attempt, checks)
+ WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND kind=$5 AND conversation_id=$6 AND revision=$7 AND state IN ('reserved','verifying') AND attempt=$9 AND checks=$10`, r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, state, attempt, checks, r.manualCheck)
 	if err != nil || tag.RowsAffected() != 1 {
 		return ErrReplyUnknown
 	}
@@ -200,12 +202,23 @@ func (s *Service) finishReply(ctx context.Context, owner string, r AfterSalesRep
 	return ErrReplyUnknown
 }
 
-// Recover one due receipt on the existing notification maintenance tick.
-// The lease survives process loss. No path from here dispatches a reply.
+// RecoverReply claims one due receipt independently of all send switches.
 func (s *Service) RecoverReply(ctx context.Context) error {
-	if !s.cfg.AfterSalesAnswersEnabled {
-		return nil
+	return s.recoverReply(backgroundOrderRead(ctx), "", "", AfterSalesTarget{})
+}
+
+// RecheckAfterSalesReply reads the platform using current credentials only.
+func (s *Service) RecheckAfterSalesReply(ctx context.Context, owner, kind string, target AfterSalesTarget) error {
+	if kind != "question" || !target.valid(owner, "marketplace_questions") {
+		return ErrInvalidAfterSalesFilter
 	}
+	if s.db == nil {
+		return ErrAfterSalesSyncDisabled
+	}
+	return s.recoverReply(ctx, owner, kind, target)
+}
+
+func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind string, target AfterSalesTarget) error {
 	ctx, cancel := context.WithTimeout(ctx, 14*time.Second)
 	defer cancel()
 	var r AfterSalesReply
@@ -213,21 +226,32 @@ func (s *Service) RecoverReply(ctx context.Context) error {
 	var attempt int64
 	var checks int
 	var content []byte
-	err := s.db.QueryRow(ctx, `UPDATE app.after_sales_replies SET state='verifying',checks=checks+1,retry_at=now()+interval '1 minute'
- WHERE ctid=(SELECT ctid FROM app.after_sales_replies WHERE retry_at<=now() AND kind='question'
- AND state IN ('reserved','unknown','verifying') AND content_hash IS NOT NULL
- ORDER BY retry_at LIMIT 1 FOR UPDATE SKIP LOCKED)
- RETURNING owner_user_id::text,store_id::text,site_id,seller_id,kind,conversation_id,revision,attempt,checks,source_hash,content_hash`).Scan(&owner, &r.Store, &r.Site, &r.Seller, &r.Kind, &conversation, &r.Resource, &attempt, &checks, &r.sourceHash, &content)
+	manual := manualOwner != ""
+	r.manualCheck = manual
+	query := "UPDATE app.after_sales_replies SET state='verifying',checks=checks+1,retry_at=now()+interval '1 minute'," +
+		"last_manual_check_at=CASE WHEN $1 THEN now() ELSE last_manual_check_at END," +
+		"manual_checks=manual_checks+CASE WHEN $1 THEN 1 ELSE 0 END," +
+		"last_manual_check_state=CASE WHEN $1 THEN 'verifying' WHEN last_manual_check_state='verifying' THEN 'unknown' ELSE last_manual_check_state END" +
+		" WHERE ctid=(SELECT ctid FROM app.after_sales_replies WHERE kind='question'" +
+		" AND state IN ('reserved','unknown','verifying') AND content_hash IS NOT NULL AND source_hash IS NOT NULL" +
+		" AND (NOT $1 AND retry_at<=now() OR $1 AND owner_user_id::text=$2 AND kind=$3 AND store_id::text=$4 AND site_id=$5 AND seller_id=$6 AND conversation_id=$7" +
+		" AND state='unknown' AND (last_manual_check_at IS NULL OR last_manual_check_at<=now()-interval '1 minute'))" +
+		" ORDER BY retry_at NULLS LAST LIMIT 1 FOR UPDATE SKIP LOCKED)" +
+		" RETURNING owner_user_id::text,store_id::text,site_id,seller_id,kind,conversation_id,revision,attempt,checks,source_hash,content_hash"
+	err := s.db.QueryRow(ctx, query, manual, manualOwner, manualKind, target.Store, target.Site, target.Seller, target.Resource).Scan(&owner, &r.Store, &r.Site, &r.Seller, &r.Kind, &conversation, &r.Resource, &attempt, &checks, &r.sourceHash, &content)
 	if errors.Is(err, pgx.ErrNoRows) {
+		if manual {
+			return ErrReplyUnknown
+		}
 		return nil
 	}
 	if err != nil {
 		return err
 	}
 	state := "unknown"
-	if checks <= 6 {
+	if manual || checks <= 6 {
 		row, err := s.snapshot(ctx, owner, r.Store)
-		if err != nil || tokenStatusError(row.status) != nil || row.expires == nil || !row.expires.After(time.Now()) {
+		if err != nil || tokenStatusError(row.status) != nil || row.lock != nil || row.expires == nil || !row.expires.After(time.Now()) {
 			return s.finishReply(ctx, owner, r, conversation, r.Resource, attempt, checks, state)
 		}
 		auth, err := s.accessFromSnapshot(owner, row)

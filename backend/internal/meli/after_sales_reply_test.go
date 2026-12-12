@@ -220,8 +220,24 @@ func TestAfterSalesQuestionReplyRecoveryPostgres(t *testing.T) {
 				t.Fatal(err)
 			}
 			fresh.apiURL = c.service.apiURL
+			fresh.cfg.AfterSalesAnswersEnabled = false
 			visible.Store(true)
-			if err = fresh.RecoverReply(ctx); err != nil {
+			if failure == "202" {
+				if _, err = c.db.Exec(ctx, "UPDATE app.after_sales_replies SET state='unknown',checks=6,retry_at=NULL WHERE store_id=$1", c.store); err != nil {
+					t.Fatal(err)
+				}
+				if err = fresh.RecheckAfterSalesReply(ctx, "00000000-0000-4000-8000-000000000001", "question", reply.AfterSalesTarget); !errors.Is(err, ErrReplyUnknown) {
+					t.Fatal("foreign owner", err)
+				}
+				if err = fresh.RecheckAfterSalesReply(ctx, c.owner, "question", reply.AfterSalesTarget); err != nil {
+					t.Fatal("manual recovery after exhaustion", err)
+				}
+				var attempt, count int
+				var last string
+				if err = c.db.QueryRow(ctx, "SELECT attempt,manual_checks,last_manual_check_state FROM app.after_sales_replies WHERE store_id=$1", c.store).Scan(&attempt, &count, &last); err != nil || attempt != 1 || count != 1 || last != "accepted" {
+					t.Fatal(attempt, count, last, err)
+				}
+			} else if err = fresh.RecoverReply(ctx); err != nil {
 				t.Fatal(err)
 			}
 			if err = c.db.QueryRow(ctx, "SELECT state FROM app.after_sales_replies WHERE store_id=$1", c.store).Scan(&state); err != nil || state != "accepted" || posts.Load() != 1 {
