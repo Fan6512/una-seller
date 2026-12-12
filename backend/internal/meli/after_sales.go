@@ -11,6 +11,7 @@ import (
 var ErrInvalidAfterSalesFilter = errors.New("invalid after-sales filter")
 
 type AfterSalesItem struct {
+	CanReply          bool       `json:"can_reply,omitempty"`
 	CanReadClaim      bool       `json:"can_read_claim,omitempty"`
 	Kind              string     `json:"kind"`
 	StoreID           string     `json:"store_id"`
@@ -221,6 +222,7 @@ LIMIT $12`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterSite
 			return AfterSalesPage{}, err
 		}
 		item.CanReadClaim = item.Kind == "claim" && s.cfg.AfterSalesClaimMessagesEnabled
+		item.CanReply = item.Kind == "question" && s.cfg.AfterSalesAnswersEnabled && item.Status == "UNANSWERED" && item.Answer == "" && item.Body != ""
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
