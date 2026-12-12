@@ -2,7 +2,6 @@ package meli
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -226,12 +225,13 @@ func copyBatchFamilyProofFromMappings(owner, merchant, familyID string, members 
 // A row-local cursor inside the coordinator checkpoint. The validated prefix
 // length is the next member ordinal. Partial coverage is never a usable proof.
 type copyBatchFamilyProgress struct {
-	SelectedUP  string                  `json:"selected_up"`
-	Parent      string                  `json:"parent"`
-	Selection   copyBatchSelection      `json:"selection"`
-	AccessHash  [32]byte                `json:"access_hash"`
-	MarketsHash [32]byte                `json:"markets_hash"`
-	Prefix      *copyBatchFamilyProofV1 `json:"prefix"`
+	SelectedDigest string                  `json:"selected_digest"`
+	SelectedUP     string                  `json:"selected_up"`
+	Parent         string                  `json:"parent"`
+	Selection      copyBatchSelection      `json:"selection"`
+	AccessHash     [32]byte                `json:"access_hash"`
+	MarketsHash    [32]byte                `json:"markets_hash"`
+	Prefix         *copyBatchFamilyProofV1 `json:"prefix"`
 }
 
 func (progress *copyBatchFamilyProgress) readCopyBatchFamilyMappingProof(owner, merchant, familyID string, members []string, get importGetter, preloaded map[string][]importUPMapping, observedAt time.Time) (copyBatchFamilyProofV1, error) {
@@ -261,6 +261,25 @@ func (progress *copyBatchFamilyProgress) readCopyBatchFamilyMappingProof(owner, 
 			return copyBatchFamilyProofV1{}, ErrListingIdentity
 		}
 	}
+	// The selected member can sort after the pause. Compare its fresh mapping
+	// before fetching any siblings, even when it is outside the saved prefix.
+	if progress.SelectedUP != "" {
+		selected := progress.SelectedUP
+		if !slices.Contains(members, selected) {
+			return copyBatchFamilyProofV1{}, ErrListingIdentity
+		}
+		one, err := copyBatchFamilyProofFromMappings(owner, merchant, familyID, []string{selected},
+			map[string][]importUPMapping{selected: preloaded[selected]}, proof.ObservedAt)
+		if err != nil {
+			return copyBatchFamilyProofV1{}, err
+		}
+		if len(proof.Mappings) > 0 && progress.SelectedDigest != one.Digest {
+			return copyBatchFamilyProofV1{}, ErrListingIdentity
+		}
+		progress.SelectedDigest = one.Digest
+	}
+	// Reuse validated siblings for planning only. A complete fresh proof
+	// remains mandatory before product commit.
 	for i, member := range members {
 		rows, cached := preloaded[member]
 		if i < len(proof.Mappings) && !cached {
@@ -269,7 +288,7 @@ func (progress *copyBatchFamilyProgress) readCopyBatchFamilyMappingProof(owner, 
 		if !cached {
 			err := get("/marketplace/user-products/"+member+"/mapping", &rows)
 			if err != nil {
-				if i > 0 && (errors.Is(err, ErrCopyBatchCoordinatorStepYield) || errors.Is(err, context.DeadlineExceeded)) {
+				if i > 0 && errors.Is(err, ErrCopyBatchCoordinatorStepYield) {
 					if err := sealCopyBatchMappingCoverage(&proof, false); err != nil {
 						return copyBatchFamilyProofV1{}, err
 					}
@@ -357,7 +376,7 @@ func sealCopyBatchMappingCoverage(proof *copyBatchFamilyProofV1, complete bool) 
 	// V1 adds exactly one fixed-size hex digest field to the canonical payload.
 	const digestBytes = len(`,"digest":""`) + 2*sha256.Size
 	if len(raw)+digestBytes > copyBatchMaxEvidenceBytes {
-		return ErrCopyBatchCapacityExceeded
+		return errCopyBatchProofCapacity
 	}
 	digest := sha256.Sum256(raw)
 	proof.Digest = hex.EncodeToString(digest[:])
@@ -431,6 +450,8 @@ func canonicalCopyBatchFamilyProofBytes(proof copyBatchFamilyProofV1) ([]byte, e
 	if err := validateCopyBatchFamilyProof(proof); err != nil {
 		return nil, err
 	}
+	// Match the UTC payload used for both the digest and byte accounting.
+	proof.ObservedAt = proof.ObservedAt.UTC()
 	return json.Marshal(proof)
 }
 
