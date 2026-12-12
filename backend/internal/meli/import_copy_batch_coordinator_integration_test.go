@@ -971,7 +971,6 @@ func TestWB06D35CCoordinatorGETBudgetConfiguration(t *testing.T) {
 	}
 }
 
-
 func TestWB06D35CCoordinatorStepDeadlineDoesNotMaskReservationAmbiguity(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	cancel(ErrCopyBatchCoordinatorStepYield)
