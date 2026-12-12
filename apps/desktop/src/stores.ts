@@ -30,6 +30,7 @@ export type AfterSalesConversation = { storeId: string; siteId: string; sellerId
 export type AfterSalesKind = "question" | "message" | "claim";
 export type AfterSalesItem = {
   can_read_claim?: boolean;
+  can_reply?: boolean;
   kind: AfterSalesKind;
   store_id: string;
   site_id: string;
@@ -329,6 +330,20 @@ export function watchStoreList(listener: (items: StoreConnection[]) => void) {
   const { storeListeners } = storeSession(lifetime);
   storeListeners.add(listener);
   return () => { storeListeners.delete(listener); };
+}
+
+export function submitAfterSalesReply(item: AfterSalesItem, text: string) {
+  const { kind, store_id, site_id, seller_id, resource_id, checked_at } = item;
+  return storeRequest<{ status: "accepted" }>("/api/v1/stores/after-sales/reply", "POST",
+    AbortSignal.timeout(20000), false,
+    JSON.stringify({ kind, store_id, site_id, seller_id, resource_id, checked_at, text, confirmed: true }),
+    code => {
+      if (code === "after_sales_history_changed" || code === "after_sales_scope") return "记录或权限已变化，请重新读取后核实";
+      if (code === "after_sales_disabled") return "发送功能未启用";
+      if (code === "after_sales_invalid") return "回复内容或目标无效";
+      if (code === "after_sales_rejected") return "平台拒绝本次回复，请到平台核实限制";
+      return "发送结果待核实，请先到平台查看，勿重复发送";
+    });
 }
 
 export type ClaimThread = {

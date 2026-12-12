@@ -138,6 +138,9 @@ var wb06BatchSchemaSQL string
 //go:embed 0044_store_site_visibility.sql
 var storeSiteVisibilitySQL string
 
+//go:embed 0045_after_sales_replies.sql
+var afterSalesRepliesSQL string
+
 // One database-wide session lock serializes all cooperating migration runners.
 const migrationLockKey int64 = 0x554e415f4d494752
 
@@ -330,6 +333,9 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	_, err = conn.PgConn().Exec(ctx, storeSiteVisibilitySQL).ReadAll()
 	if err != nil {
 		return fmt.Errorf("apply store site visibility schema: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, afterSalesRepliesSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply after-sales reply reservations: %w", err)
 	}
 	return nil
 }

@@ -1,0 +1,140 @@
+package meli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/Fan6512/una-seller/backend/internal/notifications"
+	"github.com/jackc/pgx/v5"
+)
+
+var (
+	ErrReplyUnknown  = errors.New("after-sales reply outcome unknown or already reserved")
+	ErrReplyRejected = errors.New("after-sales reply rejected")
+)
+
+type AfterSalesReply struct {
+	AfterSalesTarget
+	Kind      string    `json:"kind"`
+	Text      string    `json:"text"`
+	Confirmed bool      `json:"confirmed"`
+	Checked   time.Time `json:"checked_at"`
+}
+
+func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSalesReply) error {
+	if !r.Confirmed || strings.TrimSpace(r.Text) == "" || strings.ContainsRune(r.Text, 0) || strings.ContainsRune(r.Text, utf8.RuneError) || utf8.RuneCountInString(r.Text) > 2000 {
+		return ErrInvalidAfterSalesFilter
+	}
+	ctx, cancel := context.WithTimeout(ctx, 14*time.Second)
+	defer cancel()
+	const topic = "marketplace_questions"
+	if r.Kind != "question" || !r.valid(owner, topic) || r.Checked.IsZero() {
+		return ErrInvalidAfterSalesFilter
+	}
+	if !s.cfg.AfterSalesAnswersEnabled {
+		return ErrAfterSalesSyncDisabled
+	}
+	var parent, related, body string
+	err := s.db.QueryRow(ctx, `SELECT parent_seller_id,related_id,body FROM app.meli_customer_notifications
+ WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4 AND resource_id=$5 AND checked_at=$6
+ AND topic='marketplace_questions' AND status='UNANSWERED' AND answer='' AND body<>''`, owner, r.Store, r.Site, r.Seller, r.Resource, r.Checked).Scan(&parent, &related, &body)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrSiteNotAuthorized
+	}
+	if err != nil {
+		return err
+	}
+	auth, err := s.RequireStoreConnection(ctx, owner, r.Store)
+	if err != nil {
+		return err
+	}
+	job := notifications.Job{OwnerID: owner, StoreID: r.Store, NotificationUserID: r.Seller, ParentSellerID: parent, Topic: topic, ResourceID: r.Resource}
+	if auth.SellerID != parent {
+		return notifications.ErrScope
+	}
+	if err = recheckNotificationSiteSeller(ctx, s.db, job, r.Seller, r.Seller, r.Site); err != nil {
+		return err
+	}
+	var raw json.RawMessage
+	status, err := s.orderGET(ctx, auth.AccessToken, "/marketplace/questions/"+r.Resource, &raw)
+	if err != nil {
+		return err
+	}
+	var q struct {
+		Hold    *bool           `json:"hold"`
+		Deleted *bool           `json:"deleted_from_listing"`
+		Answer  json.RawMessage `json:"answer"`
+	}
+	n, err := decodeCustomerNotice(raw, job, auth, time.Now())
+	if status != 200 || err != nil || n.seller != r.Seller || n.site != r.Site || n.related != related || n.body != body || n.status != "UNANSWERED" ||
+		json.Unmarshal(raw, &q) != nil || q.Hold == nil || *q.Hold || q.Deleted == nil || *q.Deleted || (len(q.Answer) > 0 && string(q.Answer) != "null") {
+		return ErrAfterSalesHistoryChanged
+	}
+	return s.dispatchReply(ctx, owner, r, auth, r.Resource, r.Resource, "/marketplace/answers", map[string]any{"question_id": json.Number(r.Resource), "text": r.Text})
+}
+
+// Only this method crosses the write boundary. Never replay a POST after
+// transport failure, redirect, crash, or loss of the local acknowledgement.
+func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesReply, auth AuthorizedStore, conversation, revision, path string, payload any) error {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.apiURL+path, bytes.NewReader(data))
+	if err != nil {
+		return ErrInvalidAfterSalesFilter
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+auth.AccessToken)
+	client := *s.client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		job := notifications.Job{OwnerID: owner, StoreID: r.Store, ParentSellerID: auth.SellerID, NotificationUserID: r.Seller}
+		if err := recheckNotificationSiteSeller(ctx, tx, job, r.Seller, r.Seller, r.Site); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO app.after_sales_replies(store_id,owner_user_id,site_id,seller_id,kind,conversation_id,revision)
+ SELECT id,owner_user_id,$3,$4,$5,$6,$7 FROM app.meli_store_connections
+ WHERE id=$1 AND owner_user_id=$2 AND access_token_ciphertext=$8 AND access_token_expires_at>now()
+ ON CONFLICT DO NOTHING`, r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, auth.accessCipher)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrReplyUnknown
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return ErrReplyUnknown
+	}
+	resp.Body.Close()
+	state := "accepted"
+	switch resp.StatusCode {
+	case 200, 201:
+	case 400, 401, 403, 404, 409, 422, 429:
+		state = "rejected"
+	default:
+		return ErrReplyUnknown
+	}
+	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	tag, err := s.db.Exec(finish, `UPDATE app.after_sales_replies SET state=$8 WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND kind=$5 AND conversation_id=$6 AND revision=$7 AND state='unknown'`, r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, state)
+	if err != nil || tag.RowsAffected() != 1 {
+		return ErrReplyUnknown
+	}
+	if state == "rejected" {
+		return ErrReplyRejected
+	}
+	return nil
+}
