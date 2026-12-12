@@ -1096,14 +1096,18 @@ func TestWB06D35CCoordinatorStepDeadlineDoesNotMaskReservationAmbiguity(t *testi
 	}
 }
 
-func TestWB06D35CReadErrorRechecksAuthorizationExceptUnknownReservation(t *testing.T) {
+func TestWB06D35CReadErrorRechecksAuthorizationOnlyWhenContextLive(t *testing.T) {
 	cases := []struct {
-		name    string
-		readErr error
-		want    error
+		name          string
+		readErr       error
+		cancelContext bool
+		want          error
 	}{
 		{name: "ordinary provider error", readErr: errors.New("provider read failed"), want: ErrListingAuthorizationChanged},
 		{name: "unknown reservation", readErr: errCopyBatchGETReservationUnknown, want: errCopyBatchGETReservationUnknown},
+		{name: "lost lease", readErr: errCopyBatchCoordinatorLeaseLost, want: errCopyBatchCoordinatorLeaseLost},
+		{name: "caller cancellation", readErr: context.Canceled, cancelContext: true, want: context.Canceled},
+		{name: "context canceled after successful read", cancelContext: true, want: context.Canceled},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1133,6 +1137,9 @@ func TestWB06D35CReadErrorRechecksAuthorizationExceptUnknownReservation(t *testi
 					calls++
 					if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET marketplaces=$3::jsonb WHERE owner_user_id=$1::uuid AND id=$2::uuid", owner, store, changedMarkets); err != nil {
 						return err
+					}
+					if tc.cancelContext {
+						cancel()
 					}
 					return tc.readErr
 				}
