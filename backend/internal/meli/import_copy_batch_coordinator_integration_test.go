@@ -996,12 +996,11 @@ func TestWB06D35CCoordinatorStepDeadlineDoesNotMaskReservationAmbiguity(t *testi
 	}
 }
 
-
 func TestWB06D35CReadErrorRechecksAuthorizationExceptUnknownReservation(t *testing.T) {
 	cases := []struct {
-		name string
+		name    string
 		readErr error
-		want error
+		want    error
 	}{
 		{name: "ordinary provider error", readErr: errors.New("provider read failed"), want: ErrListingAuthorizationChanged},
 		{name: "unknown reservation", readErr: errCopyBatchGETReservationUnknown, want: errCopyBatchGETReservationUnknown},
