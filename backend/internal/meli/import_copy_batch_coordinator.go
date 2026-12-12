@@ -459,24 +459,22 @@ func (s *Service) retryCopyBatchCoordinatorFailure(ctx context.Context, task cop
 // checkpoint is billed here. Child checkpoints have their own budget.
 func releaseCoordinatorBytes(ctx context.Context, tx pgx.Tx, owner, batch string) error {
 	var count, size int
-	var grouped bool
-	err := tx.QueryRow(ctx, `SELECT b.identity_evidence_bytes,octet_length(t.checkpoint),
- EXISTS (SELECT 1 FROM app.meli_copy_batch_groups WHERE owner_user_id=b.owner_user_id AND batch_id=b.id)
+	err := tx.QueryRow(ctx, `SELECT b.identity_evidence_bytes,octet_length(t.checkpoint)
  FROM app.meli_copy_batches b JOIN app.meli_copy_tasks t ON t.owner_user_id=b.owner_user_id AND t.batch_id=b.id
- WHERE b.owner_user_id=$1::uuid AND b.id=$2::uuid AND t.task_kind='batch_resolve' AND t.checkpoint IS NOT NULL`, owner, batch).Scan(&count, &size, &grouped)
+ WHERE b.owner_user_id=$1::uuid AND b.id=$2::uuid AND t.task_kind='batch_resolve' AND t.checkpoint IS NOT NULL`, owner, batch).Scan(&count, &size)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	// The persisted counter is authoritative when releasing a coordinator
+	// checkpoint. Resume remains strict (lockCopyBatchCursor re-decodes and
+	// verifies every anchor), but cancellation/exhaustion must not revalidate
+	// retained evidence: a bad digest or unknown evidence version must never
+	// make the task impossible to cancel or settle.
 	remaining := count - size
-	if !grouped {
-		remaining, err = copyBatchAnchorBytes(ctx, tx, owner, batch)
-		if err != nil {
-			return err
-		}
-	} else if remaining < 0 {
+	if remaining < 0 {
 		return errCopyBatchEvidenceCount
 	}
 	_, err = tx.Exec(ctx, `UPDATE app.meli_copy_batches SET identity_evidence_bytes=$3 WHERE owner_user_id=$1::uuid AND id=$2::uuid`, owner, batch, remaining)
