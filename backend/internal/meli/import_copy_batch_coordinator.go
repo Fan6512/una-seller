@@ -25,16 +25,16 @@ const (
 )
 
 var (
-	ErrCopyBatchCapacityExceeded     = errors.New("copy batch capacity exceeded")
-	errCopyBatchCheckpointCapacity   = fmt.Errorf("%w: checkpoint and retained evidence exceed %d bytes", ErrCopyBatchCapacityExceeded, copyBatchMaxEvidenceBytes)
-	errCopyBatchEvidenceCount        = errors.New("copy batch evidence byte count mismatch")
-	errCopyBatchCheckpointVersion    = errors.New("unsupported copy batch checkpoint version")
-	errCopyBatchCursor               = errors.New("copy batch selection cursor mismatch")
-	errCopyBatchGETCapacity          = fmt.Errorf("%w: provider GET limit %d", ErrCopyBatchCapacityExceeded, copyBatchCoordinatorMaxGET)
-	errCopyBatchProofCapacity        = fmt.Errorf("%w: Family proof exceeds %d bytes", ErrCopyBatchCapacityExceeded, copyBatchMaxEvidenceBytes)
+	ErrCopyBatchCapacityExceeded      = errors.New("copy batch capacity exceeded")
+	errCopyBatchCheckpointCapacity    = fmt.Errorf("%w: checkpoint and retained evidence exceed %d bytes", ErrCopyBatchCapacityExceeded, copyBatchMaxEvidenceBytes)
+	errCopyBatchEvidenceCount         = errors.New("copy batch evidence byte count mismatch")
+	errCopyBatchCheckpointVersion     = errors.New("unsupported copy batch checkpoint version")
+	errCopyBatchCursor                = errors.New("copy batch selection cursor mismatch")
+	errCopyBatchGETCapacity           = fmt.Errorf("%w: provider GET limit %d", ErrCopyBatchCapacityExceeded, copyBatchCoordinatorMaxGET)
+	errCopyBatchProofCapacity         = fmt.Errorf("%w: Family proof exceeds %d bytes", ErrCopyBatchCapacityExceeded, copyBatchMaxEvidenceBytes)
 	errCopyBatchGETReservationUnknown = errors.New("copy batch GET reservation outcome unconfirmed")
-	ErrCopyBatchCoordinatorStepYield = errors.New("copy batch coordinator step budget yielded")
-	errCopyBatchCoordinatorLeaseLost = errors.New("copy batch coordinator lease lost")
+	ErrCopyBatchCoordinatorStepYield  = errors.New("copy batch coordinator step budget yielded")
+	errCopyBatchCoordinatorLeaseLost  = errors.New("copy batch coordinator lease lost")
 )
 
 // A coordinator lease is distinct from the single-copy task lease. The
