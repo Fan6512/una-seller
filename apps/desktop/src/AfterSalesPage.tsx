@@ -58,16 +58,28 @@ function ReplyEditor({ item, recipient }: { item: AfterSalesItem; recipient: str
   const [text, setText] = useState("");
   const [result, setResult] = useState("");
   const submitted = useRef(false);
+  const [retry, setRetry] = useState<{ attempt: number; at: string }>();
   const length = Array.from(text).length;
   async function send() {
     if (submitted.current || step !== "review") return;
+    if (retry && Date.now() < Date.parse(retry.at)) {
+      setStep("edit");
+      return;
+    }
     submitted.current = true;
     setStep("sending");
     const unknown = "发送结果待核实，请先到平台查看，勿重复发送";
     try {
-      const response = await submitAfterSalesReply(item, text);
+      const response = await submitAfterSalesReply(item, text, retry?.attempt);
       setResult(response.status === "accepted" ? "平台已接收请求，送达和审核结果以平台为准" : unknown);
     } catch (e) {
+      if (item.kind === "question" && e instanceof StoreRequestError && e.replyRetry) {
+        setRetry(e.replyRetry);
+        setResult("平台明确拒绝。请核对原因，" + formatBeijing(e.replyRetry.at) + " 后可修改并重新确认，系统不会自动重发。");
+        submitted.current = false;
+        setStep("edit");
+        return;
+      }
       setResult(e instanceof StoreRequestError && e.code.startsWith("after_sales_") ? e.message : unknown);
     }
     setStep("done");
@@ -75,13 +87,14 @@ function ReplyEditor({ item, recipient }: { item: AfterSalesItem; recipient: str
   if (step === "done") return <p role="status" className="after-sales-data-note">{result}</p>;
   if (step === "closed") return <div><Button variant="outline" onClick={() => setStep("edit")}>回复</Button></div>;
   return <section className="after-sales-record-answer" aria-label="回复编辑">
+    {step === "edit" && result && <p role="status">{result}</p>}
     <span>{recipient} · {item.site_id} · 子账号 {item.seller_id} · 记录 {item.resource_id}</span>
     {step === "edit" ? <>
       <textarea aria-label="回复正文" rows={4} value={text} onChange={e => setText(e.currentTarget.value)} />
       <span>{length} / 2000 字符 · 离开记录将清空草稿</span>
       <div className="after-sales-record-scope">
         <Button disabled={!text.trim() || length > 2000} onClick={() => setStep("review")}>核对回复</Button>
-        <Button variant="ghost" onClick={() => { setText(""); setStep("closed"); }}>放弃草稿</Button>
+        <Button variant="ghost" onClick={() => { setText(""); setResult(""); setRetry(undefined); setStep("closed"); }}>放弃草稿</Button>
       </div>
     </> : <>
       <p className="after-sales-record-body">{text}</p>

@@ -121,12 +121,14 @@ export class StoreRequestError extends Error {
   readonly status: number;
   readonly code: string;
   readonly retryAfter: string | null;
+  readonly replyRetry?: { attempt: number; at: string };
 
-  constructor(message: string, status: number, code = "", retryAfter: string | null = null) {
+  constructor(message: string, status: number, code = "", retryAfter: string | null = null, replyRetry?: { attempt: number; at: string }) {
     super(message);
     this.status = status;
     this.code = code;
     this.retryAfter = retryAfter;
+    this.replyRetry = replyRetry;
   }
 }
 
@@ -287,11 +289,16 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PA
       throw new StoreRequestError(detail?.skipped ? reason + "，该批已跳过 " + detail.skipped + " 条" : reason, response.status);
     }
     if (errorLabel) {
-      const detail = await response.json().catch(() => null) as { error?: string } | null;
+      const detail = await response.json().catch(() => null) as { error?: string; retry_attempt?: unknown; retry_at?: unknown } | null;
       assertActive();
       diagnostic?.("failed", response, detail?.error);
       const code = detail?.error || "order_unavailable";
-      throw new StoreRequestError(errorLabel(code, response.status), response.status, code, response.headers.get("Retry-After"));
+      const attempt = detail?.retry_attempt;
+      const at = detail?.retry_at;
+      const replyRetry = code === "after_sales_rejected" && typeof attempt === "number" &&
+        Number.isSafeInteger(attempt) && attempt > 0 && typeof at === "string" && Number.isFinite(Date.parse(at))
+        ? { attempt, at } : undefined;
+      throw new StoreRequestError(errorLabel(code, response.status), response.status, code, response.headers.get("Retry-After"), replyRetry);
     }
     diagnostic?.("failed", response);
     const reason = ({
@@ -332,11 +339,11 @@ export function watchStoreList(listener: (items: StoreConnection[]) => void) {
   return () => { storeListeners.delete(listener); };
 }
 
-export function submitAfterSalesReply(item: AfterSalesItem, text: string) {
+export function submitAfterSalesReply(item: AfterSalesItem, text: string, retryAttempt?: number) {
   const { kind, store_id, site_id, seller_id, resource_id, checked_at } = item;
   return storeRequest<{ status: "accepted" }>("/api/v1/stores/after-sales/reply", "POST",
     AbortSignal.timeout(20000), false,
-    JSON.stringify({ kind, store_id, site_id, seller_id, resource_id, checked_at, text, confirmed: true }),
+    JSON.stringify({ kind, store_id, site_id, seller_id, resource_id, checked_at, text, confirmed: true, retry_attempt: retryAttempt }),
     code => {
       if (code === "after_sales_history_changed" || code === "after_sales_scope") return "记录或权限已变化，请重新读取后核实";
       if (code === "after_sales_disabled") return "发送功能未启用";
