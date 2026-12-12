@@ -15,19 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-var (
-	ErrReplyUnknown  = errors.New("after-sales reply outcome unknown or already reserved")
-	ErrReplyRejected = errors.New("after-sales reply rejected")
-)
-
-// A rejected question may be re-armed manually, but only for this attempt.
-type ReplyRejection struct {
-	Attempt int64
-	RetryAt time.Time
-}
-
-func (*ReplyRejection) Error() string { return ErrReplyRejected.Error() }
-func (*ReplyRejection) Unwrap() error { return ErrReplyRejected }
+var ErrReplyUnknown = errors.New("after-sales reply outcome unknown or already reserved")
 
 func replyHash(text string) []byte {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))))
@@ -38,15 +26,14 @@ type AfterSalesReply struct {
 	sourceHash  []byte
 	manualCheck bool
 	AfterSalesTarget
-	Kind         string    `json:"kind"`
-	Text         string    `json:"text"`
-	Confirmed    bool      `json:"confirmed"`
-	Checked      time.Time `json:"checked_at"`
-	RetryAttempt int64     `json:"retry_attempt,omitempty"`
+	Kind      string    `json:"kind"`
+	Text      string    `json:"text"`
+	Confirmed bool      `json:"confirmed"`
+	Checked   time.Time `json:"checked_at"`
 }
 
 func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSalesReply) error {
-	if r.RetryAttempt < 0 || (r.RetryAttempt != 0 && r.Kind != "question") || !r.Confirmed || strings.TrimSpace(r.Text) == "" || strings.ContainsRune(r.Text, 0) || strings.ContainsRune(r.Text, utf8.RuneError) || utf8.RuneCountInString(r.Text) > 2000 {
+	if !r.Confirmed || strings.TrimSpace(r.Text) == "" || strings.ContainsRune(r.Text, 0) || strings.ContainsRune(r.Text, utf8.RuneError) || utf8.RuneCountInString(r.Text) > 2000 {
 		return ErrInvalidAfterSalesFilter
 	}
 	ctx, cancel := context.WithTimeout(ctx, 14*time.Second)
@@ -136,34 +123,12 @@ func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesR
 			}
 		}
 		args := []any{r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, auth.accessCipher, replyHash(r.Text), r.sourceHash}
-		var err error
-		if r.RetryAttempt == 0 {
-			err = tx.QueryRow(ctx, `INSERT INTO app.after_sales_replies(store_id,owner_user_id,site_id,seller_id,kind,conversation_id,revision,state,content_hash,source_hash,retry_at)
+		err := tx.QueryRow(ctx, `INSERT INTO app.after_sales_replies(store_id,owner_user_id,site_id,seller_id,kind,conversation_id,revision,state,content_hash,source_hash,retry_at)
  SELECT id,owner_user_id,$3,$4,$5,$6,$7,'reserved',$9,$10,now()+interval '1 minute' FROM app.meli_store_connections
  WHERE id=$1 AND owner_user_id=$2 AND access_token_ciphertext=$8 AND access_token_expires_at>now()
  ON CONFLICT DO NOTHING RETURNING attempt`, args...).Scan(&attempt)
-		} else {
-			err = tx.QueryRow(ctx, `UPDATE app.after_sales_replies a SET state='reserved', attempt=a.attempt+1, checks=0,content_hash=$9,source_hash=$10,retry_at=now()+interval '1 minute'
- FROM app.meli_store_connections s
- WHERE a.store_id=$1 AND a.owner_user_id=$2 AND a.site_id=$3 AND a.seller_id=$4 AND a.kind=$5
- AND a.conversation_id=$6 AND a.revision=$7 AND a.state='rejected' AND a.retry_at<=clock_timestamp() AND a.attempt=$11 AND a.content_hash<>$9
- AND s.id=a.store_id AND s.owner_user_id=a.owner_user_id AND s.access_token_ciphertext=$8 AND s.access_token_expires_at>now()
- RETURNING a.attempt`, append(args, r.RetryAttempt)...).Scan(&attempt)
-		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
-		}
-		if r.Kind == "question" {
-			var rejected ReplyRejection
-			err := tx.QueryRow(ctx, `SELECT attempt,retry_at FROM app.after_sales_replies
- WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND kind=$5
- AND conversation_id=$6 AND revision=$7 AND state='rejected' AND retry_at IS NOT NULL`, args[:7]...).Scan(&rejected.Attempt, &rejected.RetryAt)
-			if err == nil {
-				return &rejected
-			}
-			if !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
 		}
 		return ErrReplyUnknown
 	})
@@ -195,9 +160,6 @@ func (s *Service) finishReply(ctx context.Context, owner string, r AfterSalesRep
 	}
 	if state == "accepted" {
 		return nil
-	}
-	if state == "rejected" {
-		return ErrReplyRejected
 	}
 	return ErrReplyUnknown
 }

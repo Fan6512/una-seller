@@ -13,32 +13,21 @@ import (
 func TestAfterSalesQuestionReplyPostgres(t *testing.T) {
 	var posts atomic.Int32
 	var hold atomic.Bool
-	var answered atomic.Bool
-	var status atomic.Int32
-	status.Store(429)
 	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/marketplace/questions/123":
-			if answered.Load() {
-				fmt.Fprint(w, `{"id":123,"seller_id":987654,"site_id":"MLB","item_id":"CBT123","text":"question","status":"ANSWERED","answer":{"text":"edited","status":"ACTIVE"},"hold":false,"deleted_from_listing":false,"date_created":"2026-11-20T00:00:00Z"}`)
-			} else {
-				fmt.Fprintf(w, `{"id":123,"seller_id":987654,"site_id":"MLB","item_id":"CBT123","text":"question","status":"UNANSWERED","hold":%t,"deleted_from_listing":false,"date_created":"2026-11-20T00:00:00Z"}`, hold.Load())
-			}
+			fmt.Fprintf(w, `{"id":123,"seller_id":987654,"site_id":"MLB","item_id":"CBT123","text":"question","status":"UNANSWERED","hold":%t,"deleted_from_listing":false,"date_created":"2026-11-20T00:00:00Z"}`, hold.Load())
 		case r.Method == "POST" && r.URL.Path == "/marketplace/answers":
 			posts.Add(1)
 			var body struct {
 				ID   int    `json:"question_id"`
 				Text string `json:"text"`
 			}
-			if json.NewDecoder(r.Body).Decode(&body) != nil || body.ID != 123 || body.Text != "reply" && body.Text != "edited" || r.Header.Get("Authorization") == "" {
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body.ID != 123 || body.Text != "reply" || r.Header.Get("Authorization") == "" {
 				t.Error("bad answer payload")
 			}
 			w.Header().Set("Retry-After", "120")
-			w.WriteHeader(int(status.Load()))
-			if status.Load() == 201 {
-				answered.Store(true)
-				fmt.Fprint(w, `{"id":6894368802,"seller_id":987654,"text":"question","item_id":"CBT123","status":"ANSWERED","answer":{"text":"reply","status":"ACTIVE"}}`)
-			}
+			w.WriteHeader(http.StatusTooManyRequests)
 		default:
 			t.Error("unexpected request")
 			http.NotFound(w, r)
@@ -74,7 +63,6 @@ func TestAfterSalesQuestionReplyPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	reply.Text = "edited"
-	reply.RetryAttempt = 1
 	if err := send(); !errors.Is(err, ErrReplyUnknown) || posts.Load() != 1 {
 		t.Fatal(err, posts.Load())
 	}
@@ -82,19 +70,7 @@ func TestAfterSalesQuestionReplyPostgres(t *testing.T) {
 	if err != nil || len(page.Items) != 1 || page.Items[0].ReplyState != "unknown" || page.Items[0].CanReply {
 		t.Fatal("pending state", err)
 	}
-	// Only independent proof of rejection permits an edited confirmation.
-	if _, err = c.db.Exec(ctx, "UPDATE app.after_sales_replies SET state='rejected',retry_at=now() WHERE store_id=$1", c.store); err != nil {
-		t.Fatal(err)
-	}
-	reply.Text = " reply "
-	if err := send(); !errors.Is(err, ErrReplyRejected) || posts.Load() != 1 {
-		t.Fatal(err)
-	}
-	reply.Text = "edited"
-	status.Store(201)
-	if err := send(); err != nil || posts.Load() != 2 {
-		t.Fatal(err)
-	}
+
 }
 
 func TestAfterSalesQuestionReply202RequiresQuestionReadbackPostgres(t *testing.T) {
@@ -149,7 +125,7 @@ func TestAfterSalesQuestionReply202RequiresQuestionReadbackPostgres(t *testing.T
 }
 
 func TestAfterSalesQuestionReplyRecoveryPostgres(t *testing.T) {
-	for _, failure := range []string{"reset", "timeout", "proxy", "503", "202"} {
+	for _, failure := range []string{"reset", "timeout_external_same_text", "proxy", "503", "202"} {
 		t.Run(failure, func(t *testing.T) {
 			var posts atomic.Int32
 			var visible atomic.Bool
@@ -159,7 +135,7 @@ func TestAfterSalesQuestionReplyRecoveryPostgres(t *testing.T) {
 					switch failure {
 					case "reset":
 						panic(http.ErrAbortHandler)
-					case "timeout":
+					case "timeout_external_same_text":
 						time.Sleep(500 * time.Millisecond)
 					case "proxy":
 						fmt.Fprint(w, "<html>proxy</html>")
@@ -187,7 +163,7 @@ func TestAfterSalesQuestionReplyRecoveryPostgres(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.service.cfg.AfterSalesAnswersEnabled = true
-			if failure == "timeout" {
+			if failure == "timeout_external_same_text" {
 				c.service.client = &http.Client{Timeout: 250 * time.Millisecond}
 			}
 			reply := AfterSalesReply{AfterSalesTarget: AfterSalesTarget{c.store, "MLB", "987654", "123"}, Kind: "question", Text: " one\r\ntwo ", Confirmed: true, Checked: checked}
@@ -221,6 +197,8 @@ func TestAfterSalesQuestionReplyRecoveryPostgres(t *testing.T) {
 			}
 			fresh.apiURL = c.service.apiURL
 			fresh.cfg.AfterSalesAnswersEnabled = false
+			// The timeout fixture records no upstream write. This answer can be
+			// added independently by a seller using Seller Center.
 			visible.Store(true)
 			if failure == "202" {
 				if _, err = c.db.Exec(ctx, "UPDATE app.after_sales_replies SET state='unknown',checks=6,retry_at=NULL WHERE store_id=$1", c.store); err != nil {
@@ -243,6 +221,52 @@ func TestAfterSalesQuestionReplyRecoveryPostgres(t *testing.T) {
 			if err = c.db.QueryRow(ctx, "SELECT state FROM app.after_sales_replies WHERE store_id=$1", c.store).Scan(&state); err != nil || state != "accepted" || posts.Load() != 1 {
 				t.Fatal(state, err, posts.Load())
 			}
+			if failure == "timeout_external_same_text" {
+				fresh.cfg.AfterSalesAnswersEnabled = true
+				if err := fresh.ReplyAfterSales(ctx, c.owner, reply); !errors.Is(err, ErrAfterSalesHistoryChanged) || posts.Load() != 1 {
+					t.Fatalf("external answer must never trigger a second POST: %v, posts=%d", err, posts.Load())
+				}
+			}
 		})
+	}
+}
+
+// Model the committed reservation after the process exits before dispatch.
+// Recovery has no evidence of an answer and must not be a sender.
+func TestAfterSalesQuestionRecoveryBeforeDispatchPostgres(t *testing.T) {
+	var posts, gets atomic.Int32
+	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" && r.URL.Path == "/marketplace/questions/123" {
+			gets.Add(1)
+			fmt.Fprint(w, `{"id":123,"seller_id":987654,"site_id":"MLB","item_id":"CBT123","text":"question","status":"UNANSWERED","hold":false,"deleted_from_listing":false,"date_created":"2026-11-20T00:00:00Z"}`)
+			return
+		}
+		if r.Method == "POST" {
+			posts.Add(1)
+		}
+		t.Error("recovery made an unexpected platform request")
+		http.NotFound(w, r)
+	})
+	ctx := t.Context()
+	checked := time.Now().UTC().Truncate(time.Microsecond)
+	if _, err := c.db.Exec(ctx, `INSERT INTO app.meli_customer_notifications(store_id,owner_user_id,parent_seller_id,seller_id,site_id,topic,resource_id,related_id,status,body,created_at,checked_at)
+ VALUES($1,$2,$3,'987654','MLB','marketplace_questions','123','CBT123','UNANSWERED','question',now(),$4)`, c.store, c.owner, c.parent, checked); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.Exec(ctx, `INSERT INTO app.after_sales_replies(store_id,owner_user_id,site_id,seller_id,kind,conversation_id,revision,state,content_hash,source_hash,retry_at)
+ VALUES($1,$2,'MLB','987654','question','123','123','reserved',$3,$4,now())`, c.store, c.owner, replyHash("reply"), replyHash("CBT123\x00question")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.service.RecoverReply(ctx); !errors.Is(err, ErrReplyUnknown) {
+		t.Fatal(err)
+	}
+	var state string
+	if err := c.db.QueryRow(ctx, `SELECT state FROM app.after_sales_replies WHERE store_id=$1`, c.store).Scan(&state); err != nil || state != "unknown" || gets.Load() != 1 || posts.Load() != 0 {
+		t.Fatalf("state=%s, GET=%d, POST=%d, err=%v", state, gets.Load(), posts.Load(), err)
+	}
+	c.service.cfg.AfterSalesAnswersEnabled = true
+	reply := AfterSalesReply{AfterSalesTarget: AfterSalesTarget{c.store, "MLB", "987654", "123"}, Kind: "question", Text: "retry", Confirmed: true, Checked: checked}
+	if err := c.service.ReplyAfterSales(ctx, c.owner, reply); !errors.Is(err, ErrReplyUnknown) || posts.Load() != 0 {
+		t.Fatalf("ambiguous reservation was replayed: %v, POST=%d", err, posts.Load())
 	}
 }

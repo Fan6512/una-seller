@@ -229,7 +229,7 @@ LIMIT $12`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterSite
 		}
 		item.CanReadClaim = item.Kind == "claim" && s.cfg.AfterSalesClaimMessagesEnabled
 		item.CanReply = item.Kind == "question" && s.cfg.AfterSalesAnswersEnabled && item.Status == "UNANSWERED" && item.Answer == "" && item.Body != ""
-		if item.ReplyState != "" && item.ReplyState != "rejected" {
+		if item.ReplyState != "" {
 			item.CanReply = false
 		}
 		items = append(items, item)
