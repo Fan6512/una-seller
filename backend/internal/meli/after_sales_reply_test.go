@@ -32,7 +32,7 @@ func TestAfterSalesQuestionReplyPostgres(t *testing.T) {
 			w.Header().Set("Retry-After", "120")
 			w.WriteHeader(int(status.Load()))
 			if status.Load() == 201 {
-				fmt.Fprint(w, `{"id":123,"status":"ANSWERED","answer":{"status":"ACTIVE"}}`)
+				fmt.Fprint(w, `{"id":6894368802,"seller_id":987654,"text":"question","item_id":"CBT123","status":"ANSWERED","answer":{"text":"reply","status":"ACTIVE"}}`)
 			}
 		default:
 			t.Error("unexpected request")
@@ -100,13 +100,21 @@ func TestAfterSalesQuestionReplyPostgres(t *testing.T) {
 	}
 }
 
-func TestQuestionReplyReceiptMustMatchQuestion(t *testing.T) {
-	for _, body := range []string{"<html>OK</html>", `{"id":123,"status":"ANSWERED"}`, `{"id":124,"status":"ANSWERED","answer":{"status":"ACTIVE"}}`} {
-		if verifiedQuestionReceipt(strings.NewReader(body), "123") {
+func TestQuestionReplyReceiptUsesQuestionFieldsNotResponseID(t *testing.T) {
+	good := `{"id":6894368802,"seller_id":987654,"text":"question","item_id":"CBT123","status":"ANSWERED","answer":{"text":"reply","status":"ACTIVE"}}`
+	if !verifiedQuestionReceipt(strings.NewReader(good), "987654", "CBT123", "question", "reply") {
+		t.Fatal("rejected official response shape with a distinct response id")
+	}
+	for _, body := range []string{
+		"<html>OK</html>",
+		`{"id":6894368802,"seller_id":987655,"text":"question","item_id":"CBT123","status":"ANSWERED","answer":{"text":"reply","status":"ACTIVE"}}`,
+		`{"id":6894368802,"seller_id":987654,"text":"other question","item_id":"CBT123","status":"ANSWERED","answer":{"text":"reply","status":"ACTIVE"}}`,
+		`{"id":6894368802,"seller_id":987654,"text":"question","item_id":"OTHER","status":"ANSWERED","answer":{"text":"reply","status":"ACTIVE"}}`,
+		`{"id":6894368802,"seller_id":987654,"text":"question","item_id":"CBT123","status":"ANSWERED","answer":{"text":"different reply","status":"ACTIVE"}}`,
+		`{"id":6894368802,"seller_id":987654,"text":"question","item_id":"CBT123","status":"ANSWERED","answer":{"text":"reply","status":"DISABLED"}}`,
+	} {
+		if verifiedQuestionReceipt(strings.NewReader(body), "987654", "CBT123", "question", "reply") {
 			t.Fatalf("accepted ambiguous receipt: %s", body)
 		}
-	}
-	if !verifiedQuestionReceipt(strings.NewReader(`{"id":123,"status":"ANSWERED","answer":{"status":"ACTIVE"}}`), "123") {
-		t.Fatal("rejected matching receipt")
 	}
 }

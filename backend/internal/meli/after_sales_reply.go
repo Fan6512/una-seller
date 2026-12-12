@@ -88,12 +88,22 @@ func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSale
 		json.Unmarshal(raw, &q) != nil || q.Hold == nil || *q.Hold || q.Deleted == nil || *q.Deleted || (len(q.Answer) > 0 && string(q.Answer) != "null") {
 		return ErrAfterSalesHistoryChanged
 	}
-	return s.dispatchReply(ctx, owner, r, auth, r.Resource, r.Resource, "/marketplace/answers", map[string]any{"question_id": json.Number(r.Resource), "text": r.Text})
+	return s.dispatchReply(ctx, owner, r, auth, r.Resource, r.Resource, "/marketplace/answers", map[string]any{"question_id": json.Number(r.Resource), "text": r.Text},
+		func(verifyCtx context.Context, resp *http.Response) bool {
+			if (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated) &&
+				verifiedQuestionReceipt(resp.Body, r.Seller, related, body, r.Text) {
+				return true
+			}
+			// The POST receipt's id is not the question id in the official example.
+			// If the receipt is incomplete or asynchronous, reconcile by the original
+			// question resource. This is read-only and never authorizes another POST.
+			return s.verifiedQuestionReplyReadback(verifyCtx, auth, job, r, related, body)
+		})
 }
 
 // Only this method crosses the write boundary. Never replay a POST after
 // transport failure, redirect, crash, or loss of the local acknowledgement.
-func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesReply, auth AuthorizedStore, conversation, revision, path string, payload any) error {
+func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesReply, auth AuthorizedStore, conversation, revision, path string, payload any, verify func(context.Context, *http.Response) bool) error {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -155,8 +165,8 @@ func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesR
 	state := "accepted"
 	var retryAt *time.Time
 	switch resp.StatusCode {
-	case 200, 201:
-		if r.Kind == "question" && !verifiedQuestionReceipt(resp.Body, r.Resource) {
+	case 200, 201, 202:
+		if verify == nil || !verify(ctx, resp) {
 			return ErrReplyUnknown
 		}
 	case 400, 401, 403, 404, 409, 422, 429:
@@ -183,20 +193,47 @@ func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesR
 	return nil
 }
 
-func verifiedQuestionReceipt(body io.Reader, question string) bool {
+func verifiedQuestionReceipt(body io.Reader, seller, related, questionText, answerText string) bool {
 	var result struct {
-		ID     json.Number `json:"id"`
-		Status string      `json:"status"`
-		Answer *struct {
+		ID       json.Number `json:"id"`
+		SellerID json.Number `json:"seller_id"`
+		Text     string      `json:"text"`
+		ItemID   string      `json:"item_id"`
+		Status   string      `json:"status"`
+		Answer   *struct {
+			Text   string `json:"text"`
 			Status string `json:"status"`
 		} `json:"answer"`
 	}
-	// A proxy HTML page, truncated body or another question is not an ACK.
+	// The official POST example returns a distinct answer id, not question_id.
+	// Require the original question identity and exact submitted answer instead.
 	const cap = 64 * 1024
 	b, err := io.ReadAll(io.LimitReader(body, cap+1))
-	return err == nil && len(b) <= cap && json.Unmarshal(b, &result) == nil &&
-		result.ID.String() == question && result.Status == "ANSWERED" &&
-		result.Answer != nil && result.Answer.Status == "ACTIVE"
+	return err == nil && len(b) > 0 && len(b) <= cap && json.Unmarshal(b, &result) == nil &&
+		result.ID.String() != "" && result.ID.String() != "0" && result.SellerID.String() == seller &&
+		result.Text == questionText && result.ItemID == related && result.Status == "ANSWERED" &&
+		result.Answer != nil && result.Answer.Text == answerText && result.Answer.Status == "ACTIVE"
+}
+
+func (s *Service) verifiedQuestionReplyReadback(ctx context.Context, auth AuthorizedStore, job notifications.Job, r AfterSalesReply, related, questionText string) bool {
+	var raw json.RawMessage
+	status, err := s.orderGET(ctx, auth.AccessToken, "/marketplace/questions/"+r.Resource, &raw)
+	if err != nil || status != http.StatusOK {
+		return false
+	}
+	n, err := decodeCustomerNotice(raw, job, auth, time.Now())
+	var result struct {
+		Answer *struct {
+			Text   string `json:"text"`
+			Status string `json:"status"`
+		} `json:"answer"`
+	}
+	if err != nil || json.Unmarshal(raw, &result) != nil {
+		return false
+	}
+	return n.seller == r.Seller && n.site == r.Site && n.related == related &&
+		n.body == questionText && n.status == "ANSWERED" &&
+		result.Answer != nil && result.Answer.Status == "ACTIVE" && result.Answer.Text == r.Text
 }
 
 func questionRetryAt(now time.Time, value string) time.Time {
