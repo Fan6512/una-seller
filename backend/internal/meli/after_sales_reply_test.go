@@ -297,4 +297,3 @@ func TestReplyNoWriteErrorRequiresExplicitDocumentedBody(t *testing.T) {
 		}
 	}
 }
-
