@@ -100,6 +100,57 @@ func TestAfterSalesQuestionReplyPostgres(t *testing.T) {
 	}
 }
 
+func TestAfterSalesQuestionReply202RequiresQuestionReadbackPostgres(t *testing.T) {
+	var posts atomic.Int32
+	var answered atomic.Bool
+	var readbacks atomic.Int32
+	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/marketplace/questions/123":
+			if answered.Load() {
+				readbacks.Add(1)
+				fmt.Fprint(w, `{"id":123,"seller_id":987654,"site_id":"MLB","item_id":"CBT123","text":"question","status":"ANSWERED","answer":{"text":"reply","status":"ACTIVE"},"hold":false,"deleted_from_listing":false,"date_created":"2026-11-20T00:00:00Z"}`)
+			} else {
+				fmt.Fprint(w, `{"id":123,"seller_id":987654,"site_id":"MLB","item_id":"CBT123","text":"question","status":"UNANSWERED","hold":false,"deleted_from_listing":false,"date_created":"2026-11-20T00:00:00Z"}`)
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/marketplace/answers":
+			posts.Add(1)
+			var body struct {
+				ID   int    `json:"question_id"`
+				Text string `json:"text"`
+			}
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body.ID != 123 || body.Text != "reply" {
+				t.Error("bad answer payload")
+			}
+			answered.Store(true)
+			w.WriteHeader(http.StatusAccepted)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	ctx := t.Context()
+	checked := time.Now().UTC().Truncate(time.Microsecond)
+	if _, err := c.db.Exec(ctx, `INSERT INTO app.meli_customer_notifications(store_id,owner_user_id,parent_seller_id,seller_id,site_id,topic,resource_id,related_id,status,body,created_at,checked_at)
+ VALUES($1,$2,$3,'987654','MLB','marketplace_questions','123','CBT123','UNANSWERED','question',now(),$4)`, c.store, c.owner, c.parent, checked); err != nil {
+		t.Fatal(err)
+	}
+	c.service.cfg.AfterSalesAnswersEnabled = true
+	reply := AfterSalesReply{
+		AfterSalesTarget: AfterSalesTarget{c.store, "MLB", "987654", "123"},
+		Kind: "question", Text: "reply", Confirmed: true, Checked: checked,
+	}
+	if err := c.service.ReplyAfterSales(ctx, c.owner, reply); err != nil {
+		t.Fatal("202 was not reconciled through the question resource:", err)
+	}
+	if posts.Load() != 1 || readbacks.Load() != 1 {
+		t.Fatalf("unexpected POST/readback counts: posts=%d readbacks=%d", posts.Load(), readbacks.Load())
+	}
+	if err := c.service.ReplyAfterSales(ctx, c.owner, reply); !errors.Is(err, ErrAfterSalesHistoryChanged) || posts.Load() != 1 {
+		t.Fatalf("a confirmed answer was replayed: err=%v posts=%d", err, posts.Load())
+	}
+}
+
 func TestQuestionReplyReceiptUsesQuestionFieldsNotResponseID(t *testing.T) {
 	good := `{"id":6894368802,"seller_id":987654,"text":"question","item_id":"CBT123","status":"ANSWERED","answer":{"text":"reply","status":"ACTIVE"}}`
 	if !verifiedQuestionReceipt(strings.NewReader(good), "987654", "CBT123", "question", "reply") {
