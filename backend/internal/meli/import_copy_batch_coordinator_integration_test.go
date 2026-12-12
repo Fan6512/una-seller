@@ -1106,6 +1106,7 @@ func TestWB06D35CReadErrorRechecksAuthorizationOnlyWhenContextLive(t *testing.T)
 		{name: "ordinary provider error", readErr: errors.New("provider read failed"), want: ErrListingAuthorizationChanged},
 		{name: "unknown reservation", readErr: errCopyBatchGETReservationUnknown, want: errCopyBatchGETReservationUnknown},
 		{name: "lost lease", readErr: errCopyBatchCoordinatorLeaseLost, want: errCopyBatchCoordinatorLeaseLost},
+		{name: "joined provider error", readErr: errors.Join(context.DeadlineExceeded, errors.New("secondary failure")), want: errors.Join(context.DeadlineExceeded, errors.New("secondary failure"))},
 		{name: "caller cancellation", readErr: context.Canceled, cancelContext: true, want: context.Canceled},
 		{name: "context canceled after successful read", cancelContext: true, want: context.Canceled},
 	}
@@ -1149,6 +1150,12 @@ func TestWB06D35CReadErrorRechecksAuthorizationOnlyWhenContextLive(t *testing.T)
 			}
 			if !errors.Is(resolution.Cause, tc.want) {
 				t.Fatalf("read cause=%v want=%v", resolution.Cause, tc.want)
+			}
+			if tc.name == "joined provider error" {
+				var joined interface{ Unwrap() []error }
+				if !errors.As(resolution.Cause, &joined) {
+					t.Fatalf("joined provider cause was flattened: %v", resolution.Cause)
+				}
 			}
 			if calls != 1 {
 				t.Fatalf("provider wrapper calls=%d want=1", calls)

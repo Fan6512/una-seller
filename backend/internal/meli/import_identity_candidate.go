@@ -404,8 +404,10 @@ func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, s
 	// An unconfirmed durable reservation is already the authoritative read
 	// outcome. Do not issue a second query on its expired context or risk
 	// obscuring whether the GET budget was charged.
+	var joinedReadError interface{ Unwrap() []error }
 	if errors.Is(readErr, errCopyBatchGETReservationUnknown) ||
-		errors.Is(readErr, errCopyBatchCoordinatorLeaseLost) || errors.Is(readErr, context.Canceled) {
+		errors.Is(readErr, errCopyBatchCoordinatorLeaseLost) || errors.Is(readErr, context.Canceled) ||
+		errors.As(readErr, &joinedReadError) {
 		result.Cause = readErr
 		return result, nil
 	}
