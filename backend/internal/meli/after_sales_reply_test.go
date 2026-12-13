@@ -73,6 +73,262 @@ func TestAfterSalesQuestionReplyPostgres(t *testing.T) {
 
 }
 
+func TestAfterSalesPackReplyPostgres(t *testing.T) {
+	var posts atomic.Int32
+	var active atomic.Bool
+	var nextBuyer, sellerOnly atomic.Bool
+	const nextBuyerID, sellerCenterID, sellerOnlyID = "eeeeeeeeeeeeeeee", "ffffffffffffffff", "abababababababab"
+	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			posts.Add(1)
+			var body map[string]string
+			if r.URL.Path != "/marketplace/messages/packs/700" || json.NewDecoder(r.Body).Decode(&body) != nil || body["text"] != "reply" || len(body) != 1 {
+				t.Error("wrong pack payload")
+			}
+			w.WriteHeader(502)
+			return
+		}
+		if r.URL.Path == "/marketplace/messages/unread" {
+			if !nextBuyer.Load() || r.Method != http.MethodGet || r.URL.Query().Get("user_id") != "987654" ||
+				r.URL.Query().Get("role") != "seller" || r.URL.Query().Get("tag") != "post_sale" {
+				t.Error("unexpected unread inventory request")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"userId":987654,"results":[{"resource":"/packs/700"}]}`))
+			return
+		}
+		if !assertReadOnlyPackRequest(t, w, r, "700") {
+			return
+		}
+		state := "blocked"
+		if active.Load() {
+			state = "active"
+		}
+		messages := []any{syntheticPackMessage(newPackMessageID, "MLB", "700", "12345", "987654")}
+		if nextBuyer.Load() {
+			seller := syntheticPackMessage(sellerCenterID, "MLB", "700", "987654", "12345")
+			seller["text"] = "different reply sent directly in seller center"
+			seller["message_date"] = map[string]string{"created": "2026-12-11T00:00:00Z", "read": ""}
+			next := syntheticPackMessage(nextBuyerID, "MLB", "700", "12345", "987654")
+			next["text"] = "new message from buyer"
+			next["message_date"] = map[string]string{"created": "2026-12-12T00:00:00Z"}
+			messages = append(messages, seller, next)
+		}
+		if sellerOnly.Load() {
+			seller := syntheticPackMessage(sellerOnlyID, "MLB", "700", "987654", "12345")
+			seller["text"] = "seller center follow-up without a buyer notification"
+			seller["message_date"] = map[string]string{"created": "2026-12-11T12:00:00Z", "read": ""}
+			messages = append(messages, seller)
+		}
+		json.NewEncoder(w).Encode(map[string]any{"paging": map[string]int{"offset": 0, "limit": 30, "total": len(messages)}, "conversation_status": map[string]string{"status": state, "path": "/packs/700/seller/987654"}, "messages": messages})
+	})
+	seedMessageOrder(t, c, "MLB", "700")
+	ctx := t.Context()
+	c.service.cfg.AfterSalesConversationSyncEnabled = true
+	if _, err := c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", ""); err != nil {
+		t.Fatal(err)
+	}
+	page, err := c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", 50, "")
+	if err != nil || len(page.Items) != 1 {
+		t.Fatal(err)
+	}
+	reply := AfterSalesReply{AfterSalesTarget: AfterSalesTarget{c.store, "MLB", "987654", newPackMessageID}, Kind: "message", Text: "reply", Confirmed: true, Checked: page.Items[0].CheckedAt}
+	send := func() error { return c.service.ReplyAfterSales(ctx, c.owner, reply) }
+	if err := send(); !errors.Is(err, ErrAfterSalesSyncDisabled) {
+		t.Fatal(err)
+	}
+	c.service.cfg.AfterSalesPackRepliesEnabled = true
+	if err := send(); !errors.Is(err, ErrPackConversationBlocked) {
+		t.Fatal(err)
+	}
+	active.Store(true)
+	refresh, err := c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", "")
+	if err != nil || !refresh.ReplyPreflightEligible {
+		t.Fatal("complete bounded pack was not eligible", err)
+	}
+	page, err = c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", 50, "")
+	if err != nil || len(page.Items) != 1 {
+		t.Fatal(err)
+	}
+	reply.Checked = page.Items[0].CheckedAt
+	for range 2 {
+		if err := send(); !errors.Is(err, ErrReplyUnknown) {
+			t.Fatal(err)
+		}
+	}
+	if posts.Load() != 1 {
+		t.Fatal("ambiguous reply replayed", posts.Load())
+	}
+	nextBuyer.Store(true)
+	// Only the incoming message has a notification. The seller-center reply
+	// is genuinely co-read from the canonical pack, not invented as unread.
+	job := c.job(messageTopic, nextBuyerID, "987654")
+	res, err := c.prepare(t, job)
+	if err != nil || res.ResourceID != nextBuyerID {
+		t.Fatalf("incoming notification did not resolve: %+v, %v", res, err)
+	}
+	if err = c.apply(t, res); err != nil {
+		t.Fatal(err)
+	}
+	checkBothDirections := func(stage string, wantFollowUp bool) {
+		t.Helper()
+		before := len(c.calls())
+		page, err = c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", 50, "")
+		wantCount := 3
+		if wantFollowUp {
+			wantCount++
+		}
+		if err != nil || len(page.Items) != wantCount || len(c.calls()) != before {
+			t.Fatalf("%s: unexpected cached messages or upstream traffic: %+v, %v", stage, page.Items, err)
+		}
+		if wantFollowUp {
+			followUp := page.Items[1]
+			if followUp.ResourceID != sellerOnlyID || followUp.Direction != "outgoing" || followUp.Body != "seller center follow-up without a buyer notification" {
+				t.Fatalf("%s: seller-only message not imported by refresh: %+v", stage, followUp)
+			}
+		}
+		buyer, seller, original := page.Items[0], page.Items[wantCount-2], page.Items[wantCount-1]
+		if buyer.ResourceID != nextBuyerID || buyer.Direction != "incoming" || buyer.Body != "new message from buyer" ||
+			seller.ResourceID != sellerCenterID || seller.Direction != "outgoing" || seller.Body != "different reply sent directly in seller center" ||
+			original.ResourceID != newPackMessageID || buyer.ReplyState != "unknown" || buyer.CanReply || posts.Load() != 1 {
+			t.Fatalf("%s: synchronization lost a direction or changed the unknown-send guard: %+v; POSTs=%d", stage, page.Items, posts.Load())
+		}
+	}
+	checkBothDirections("notification", false)
+	sellerOnly.Store(true)
+	checkBothDirections("before open-time refresh", false)
+	for range 2 {
+		if _, err = c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", ""); err != nil {
+			t.Fatal(err)
+		}
+		checkBothDirections("open-time refresh", true)
+	}
+	reply.Resource, reply.Checked = page.Items[0].ResourceID, page.Items[0].CheckedAt
+	if err := send(); !errors.Is(err, ErrReplyUnknown) || posts.Load() != 1 {
+		t.Fatalf("the new buyer turn must not reopen ambiguous sends: %v, POSTs=%d", err, posts.Load())
+	}
+	target := reply.AfterSalesTarget
+	for _, bad := range []string{"0", "eeeeeeeeeeeeeeee"} {
+		target.Resource = bad
+		if err := c.service.RecheckAfterSalesReply(ctx, c.owner, "message", target); !errors.Is(err, ErrInvalidAfterSalesFilter) {
+			t.Fatalf("invalid pack identifier was accepted: %q, %v", bad, err)
+		}
+	}
+	target.Resource = "700"
+	if err := c.service.RecheckAfterSalesReply(ctx, c.owner, "message", target); !errors.Is(err, ErrReplyUnknown) || posts.Load() != 1 {
+		t.Fatalf("numeric pack recheck must be read-only: %v, POSTs=%d", err, posts.Load())
+	}
+}
+
+func TestAfterSalesPackReplyRequiresReadbackPostgres(t *testing.T) {
+	var posts atomic.Int32
+	var sent atomic.Bool
+	var historyMode atomic.Int32
+	var pending atomic.Bool
+	var laterBuyer atomic.Bool
+	pending.Store(true)
+	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+			var body map[string]string
+			if r.URL.Path != "/marketplace/messages/packs/700" || json.NewDecoder(r.Body).Decode(&body) != nil || body["text"] != "reply" || len(body) != 1 {
+				t.Error("wrong pack payload")
+			}
+			sent.Store(true)
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		if !assertReadOnlyPackRequest(t, w, r, "700") {
+			return
+		}
+		buyer := syntheticPackMessage(newPackMessageID, "MLB", "700", "12345", "987654")
+		messages := []map[string]any{buyer}
+		if historyMode.Load() != 0 {
+			old := syntheticPackMessage("dddddddddddddddd", "MLB", "700", "987654", "12345")
+			old["text"] = "reply"
+			if historyMode.Load() == 1 || historyMode.Load() == 3 {
+				old["message_date"] = map[string]string{"created": "2026-12-09T00:00:00Z"}
+			}
+			if historyMode.Load() == 3 {
+				old["status"] = "pending_translation"
+			}
+			messages = append(messages, old)
+		}
+		if sent.Load() {
+			seller := syntheticPackMessage("cccccccccccccccc", "MLB", "700", "987654", "12345")
+			seller["text"] = "reply"
+			if pending.Load() {
+				seller["status"] = "pending_translation"
+			}
+			seller["message_date"] = map[string]string{"created": "2026-12-11T00:00:00Z", "read": ""}
+			messages = append(messages, seller)
+			if laterBuyer.Load() {
+				next := syntheticPackMessage("eeeeeeeeeeeeeeee", "MLB", "700", "12345", "987654")
+				next["message_date"] = map[string]string{"created": "2026-12-12T00:00:00Z"}
+				messages = append(messages, next)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"paging":              map[string]int{"offset": 0, "limit": 30, "total": len(messages)},
+			"conversation_status": map[string]string{"status": "active", "path": "/packs/700/seller/987654"},
+			"messages":            messages,
+		})
+	})
+	seedMessageOrder(t, c, "MLB", "700")
+	ctx := t.Context()
+	c.service.cfg.AfterSalesConversationSyncEnabled = true
+	c.service.cfg.AfterSalesPackRepliesEnabled = true
+	if _, err := c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", ""); err != nil {
+		t.Fatal(err)
+	}
+	page, err := c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", 50, "")
+	if err != nil || len(page.Items) != 1 {
+		t.Fatal(err)
+	}
+	reply := AfterSalesReply{
+		AfterSalesTarget: AfterSalesTarget{c.store, "MLB", "987654", newPackMessageID},
+		Kind:             "message", Text: "reply", Confirmed: true, Checked: page.Items[0].CheckedAt,
+	}
+	historyMode.Store(2)
+	if err := c.service.ReplyAfterSales(ctx, c.owner, reply); !errors.Is(err, ErrAfterSalesHistoryChanged) || posts.Load() != 0 {
+		t.Fatalf("timestamp tie: %v, POSTs=%d", err, posts.Load())
+	}
+	historyMode.Store(3)
+	if err := c.service.ReplyAfterSales(ctx, c.owner, reply); !errors.Is(err, ErrReplyTranslationPending) || posts.Load() != 0 {
+		t.Fatalf("pending translation: %v, POSTs=%d", err, posts.Load())
+	}
+	// An available identical reply strictly before this new buyer turn
+	// must not stop its new POST or count as its readback.
+	historyMode.Store(1)
+	if err := c.service.ReplyAfterSales(ctx, c.owner, reply); !errors.Is(err, ErrReplyUnknown) {
+		t.Fatal(err)
+	}
+	var reason string
+	if err = c.db.QueryRow(ctx, "UPDATE app.after_sales_replies SET retry_at=now() WHERE store_id=$1 RETURNING check_reason", c.store).Scan(&reason); err != nil || reason != "pending_translation" {
+		t.Fatal(reason, err)
+	}
+	pending.Store(false)
+	laterBuyer.Store(true)
+	fresh, err := NewService(c.db, c.service.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh.apiURL = c.service.apiURL
+	fresh.cfg.AfterSalesPackRepliesEnabled = false
+	fresh.cfg.AfterSalesConversationSyncEnabled = false
+	if err = fresh.RecoverReply(ctx); err != nil || posts.Load() != 1 {
+		t.Fatal(err, posts.Load())
+	}
+	var receiptState string
+	if err = c.db.QueryRow(ctx, "SELECT state FROM app.after_sales_replies WHERE store_id=$1", c.store).Scan(&receiptState); err != nil || receiptState != "accepted" {
+		t.Fatal("new buyer message must not prevent receipt recovery", receiptState, err)
+	}
+	if err := c.service.ReplyAfterSales(ctx, c.owner, reply); !errors.Is(err, ErrAfterSalesHistoryChanged) || posts.Load() != 1 {
+		t.Fatal("stale buyer turn was not protected from replay:", err, posts.Load())
+	}
+}
+
 func TestAfterSalesQuestionReply202RequiresQuestionReadbackPostgres(t *testing.T) {
 	var posts atomic.Int32
 	var answered atomic.Bool
@@ -268,5 +524,28 @@ func TestAfterSalesQuestionRecoveryBeforeDispatchPostgres(t *testing.T) {
 	reply := AfterSalesReply{AfterSalesTarget: AfterSalesTarget{c.store, "MLB", "987654", "123"}, Kind: "question", Text: "retry", Confirmed: true, Checked: checked}
 	if err := c.service.ReplyAfterSales(ctx, c.owner, reply); !errors.Is(err, ErrReplyUnknown) || posts.Load() != 0 {
 		t.Fatalf("ambiguous reservation was replayed: %v, POST=%d", err, posts.Load())
+	}
+}
+
+func TestPackReceiptAllowsLaterActivity(t *testing.T) {
+	at := time.Now().UTC()
+	buyer := customerNotice{id: "buyer", direction: "incoming", status: "available", body: "question", created: at}
+	reply := customerNotice{id: "reply", direction: "outgoing", status: "available", body: "answer", created: at.Add(time.Second)}
+	next := customerNotice{id: "next", direction: "incoming", status: "available", body: "next question", created: at.Add(2 * time.Second)}
+	source := packFingerprint([]customerNotice{buyer})
+	content := replyHash("answer")
+	if got := verifyPackHistoryReceipt([]customerNotice{next, buyer, reply}, buyer.id, source, content); got != "" {
+		t.Fatal(got)
+	}
+	duplicate := reply
+	duplicate.id = "duplicate"
+	duplicate.created = at.Add(3 * time.Second)
+	if got := verifyPackHistoryReceipt([]customerNotice{buyer, reply, next, duplicate}, buyer.id, source, content); got != "history_changed" {
+		t.Fatal(got)
+	}
+	changed := buyer
+	changed.body = "different"
+	if got := verifyPackHistoryReceipt([]customerNotice{changed, reply}, buyer.id, source, content); got != "history_changed" {
+		t.Fatal(got)
 	}
 }

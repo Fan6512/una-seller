@@ -338,7 +338,7 @@ export function recheckAfterSalesReply(item: AfterSalesItem) {
   return storeRequest<{ status: "accepted" }>("/api/v1/stores/after-sales/recheck", "POST",
     AbortSignal.timeout(20000), false,
     JSON.stringify({ kind: item.kind, store_id: item.store_id, site_id: item.site_id,
-      seller_id: item.seller_id, resource_id: item.resource_id }),
+      seller_id: item.seller_id, ...(item.kind === "message" ? { pack_id: item.related_id } : { resource_id: item.resource_id }) }),
     () => "尚未确认发送结果，请核对平台或稍后重新核验；不会重发");
 }
 
@@ -348,6 +348,10 @@ export function submitAfterSalesReply(item: AfterSalesItem, text: string) {
     AbortSignal.timeout(20000), false,
     JSON.stringify({ kind, store_id, site_id, seller_id, resource_id, checked_at, text, confirmed: true }),
     code => {
+      if (code === "after_sales_conversation_blocked") return "美客多已限制此会话回复，仍可查看已同步消息。";
+      if (code === "after_sales_conversation_unverified") return "暂时无法确认美客多会话状态，未发送。请重新更新会话。";
+      if (code === "after_sales_reply_history_too_long") return "会话超过工作台的回复范围，仍可补齐和查看历史。";
+      if (code === "after_sales_translation_pending") return "这笔订单有消息正在翻译，暂不能核验回复。请稍后再试，或到美客多卖家中心回复。";
       if (code === "after_sales_history_changed" || code === "after_sales_scope") return "记录或权限已变化，请重新读取后核实";
       if (code === "after_sales_disabled") return "发送功能未启用";
       if (code === "after_sales_invalid") return "回复内容或目标无效";
@@ -377,6 +381,7 @@ export async function refreshAfterSalesConversation(
     }), (code) => {
       if (code === "after_sales_platform_access") return "平台未授权读取该会话";
       if (code === "after_sales_limited") return "平台限流，请稍后再试";
+      if (code === "after_sales_cursor_expired") return "历史补齐进度已失效，请重新更新会话";
       if (code === "after_sales_history_changed") return "平台会话有变化，请重新更新后再补历史";
       return "未能从美客多更新会话";
     });
