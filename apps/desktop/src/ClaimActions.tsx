@@ -97,7 +97,7 @@ export function ClaimActions({ item }: { item: AfterSalesItem }) {
   }
 
   const operation = options?.operation;
-  const blocked = Boolean(operation && ["reserved", "verifying", "unknown", "submitted", "accepted"].includes(operation.state));
+  const blocked = Boolean(operation && ["reserved", "verifying", "unknown", "submitted"].includes(operation.state));
   const needsRecheck = Boolean(operation && ["reserved", "verifying", "unknown", "submitted"].includes(operation.state));
 
   return <section className="after-sales-record-answer" aria-label="索赔处理操作" aria-busy={loading || Boolean(busy)}>
