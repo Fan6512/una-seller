@@ -86,7 +86,7 @@ func TestBatchCopyStartupGateRequiresExplicitOptIn(t *testing.T) {
 	}
 	for _, value := range []string{"1", " 1 ", "true", "TRUE", "on", "yes"} {
 		enabled, err := batchCopyRequested(value)
-		want := strings.TrimSpace(value) == "1"
+		want := isolatedBatchBuild && strings.TrimSpace(value) == "1"
 		if enabled != want || (err == nil) != want {
 			t.Fatalf("unexpected batch gate %q: %v, %v", value, enabled, err)
 		}

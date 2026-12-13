@@ -322,6 +322,18 @@ func TestWB06D35CCoordinatorTransientFailureBudget(t *testing.T) {
 	}
 }
 
+func wb06CheckpointRows(t *testing.T, ctx context.Context, f *wb06D34BFixture, task copyBatchCoordinatorTask, merchant string, first, last int) ([]copyBatchPending, copyBatchWork) {
+	t.Helper()
+	if _, err := f.db.Exec(ctx, "UPDATE app.meli_copy_batch_selections SET merchant_id=$2 WHERE batch_id=$1::uuid AND state='pending_identity'", f.batch, merchant); err != nil {
+		t.Fatal(err)
+	}
+	var pending []copyBatchPending
+	for n := first; n <= last; n++ {
+		pending = append(pending, copyBatchPending{copyBatchSelection{f.store, "MLB", "remote", fmt.Sprintf("MLB%d", 900000+n)}, n, merchant})
+	}
+	return pending, copyBatchWork{Version: 2, Owner: task.Owner, Batch: task.BatchID, Payload: task.PayloadDigest, Revision: task.PlanRevision, Rows: map[int]copyBatchObservation{}, Proofs: map[string]*copyBatchFamilyProofV1{}, Waits: map[string]copyBatchWait{}}
+}
+
 func TestWB06D35CCoordinatorFamilyCheckpointAcrossSelections(t *testing.T) {
 	useWB06D35AIsolatedTestDatabase(t)
 	f, ctx := newWB06D34BFixtureCount(t, 100)
@@ -338,12 +350,13 @@ func TestWB06D35CCoordinatorFamilyCheckpointAcrossSelections(t *testing.T) {
 		return task
 	}
 	first := claim()
-	if err := s.yieldCopyBatchFamily(ctx, first, 1, copyBatchFamilyProgress{}, 0); err != nil {
+	pending, w := wb06CheckpointRows(t, ctx, f, first, "100", 1, 100)
+	if err := s.saveCopyBatchWork(ctx, first, pending, w, "", 0, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	task := claim()
-	if task.Checkpoint != nil || task.EvidenceBytes != 0 || task.Lease == first.Lease {
-		t.Fatal("empty yield retained checkpoint or lease")
+	if task.Checkpoint == nil || task.EvidenceBytes != len(task.Checkpoint) || task.Lease == first.Lease {
+		t.Fatal("empty V2 yield lost checkpoint or retained lease")
 	}
 	prefix := func(item string) copyBatchFamilyProgress {
 		t.Helper()
@@ -357,35 +370,47 @@ func TestWB06D35CCoordinatorFamilyCheckpointAcrossSelections(t *testing.T) {
 		}
 		return p
 	}
-	if err := s.yieldCopyBatchFamily(ctx, task, 1, prefix("MLB900001"), 0); err != nil {
-		t.Fatal(err)
-	}
-	task = claim()
-	last := prefix("MLB900100")
-	if err := s.yieldCopyBatchFamily(ctx, task, 100, last, 0); !errors.Is(err, errCopyBatchCursor) {
+
+	w.Progress = prefix("MLB900100")
+	if err := s.saveCopyBatchWork(ctx, task, pending, w, "", 0, time.Now()); !errors.Is(err, errCopyBatchCursor) {
 		t.Fatalf("skipped pending rows: %v", err)
 	}
 	const anchor = `{"key":"500","model":"up"}`
 	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batch_selections SET state='resolved',merchant_id=$2,
  identity_model='up',identity_key='500',identity_evidence=$3::jsonb,evidence_version=1,evidence_digest=$4,
- family_proof_digest=repeat('a',64) WHERE batch_id=$1::uuid AND ordinal=1`, f.batch, f.merchant, anchor, fmt.Sprintf("%x", sha256.Sum256([]byte(anchor)))); err != nil {
+ family_proof_digest=repeat('a',64) WHERE batch_id=$1::uuid AND ordinal=1`, f.batch, "100", anchor, fmt.Sprintf("%x", sha256.Sum256([]byte(anchor)))); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batch_selections SET state='rejected' WHERE batch_id=$1::uuid AND ordinal BETWEEN 2 AND 99`, f.batch); err != nil {
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batch_selections SET state='rejected' WHERE batch_id=$1::uuid AND ordinal BETWEEN 2 AND 98`, f.batch); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.yieldCopyBatchFamily(ctx, task, 100, last, 0); !errors.Is(err, errCopyBatchEvidenceCount) {
+	pending = pending[98:]
+	row := copyBatchObservation{Merchant: "100", Anchor: copyBatchAnchor{Selection: pending[0].selection}, Reason: "identity_unresolved"}
+	w.Rows[99] = row
+	if err := s.saveCopyBatchWork(ctx, task, pending, w, "", 0, time.Now()); !errors.Is(err, errCopyBatchEvidenceCount) {
 		t.Fatalf("ignored anchor count drift: %v", err)
 	}
 	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batches SET identity_evidence_bytes=identity_evidence_bytes+$2 WHERE id=$1::uuid`, f.batch, len(anchor)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.yieldCopyBatchFamily(ctx, task, 100, last, 0); err != nil {
+	// The checkpoint alone fits. The retained anchor puts the batch one byte over.
+	raw, err := w.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	padded := row
+	padded.Reason += strings.Repeat("x", copyBatchMaxEvidenceBytes-len(raw)-len(anchor)+1)
+	w.Rows[99] = padded
+	if err := s.saveCopyBatchWork(ctx, task, pending, w, "", 0, time.Now()); !errors.Is(err, errCopyBatchCheckpointCapacity) || !errors.Is(err, ErrCopyBatchCapacityExceeded) {
+		t.Fatalf("combined capacity: %v", err)
+	}
+	w.Rows[99] = row
+	if err := s.saveCopyBatchWork(ctx, task, pending, w, "", 0, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	task = claim()
-	c, err := s.restoreFamilyCheckpoint(ctx, task)
-	if err != nil || c.Ordinal != 100 || c.Bytes != len(anchor)+len(task.Checkpoint) {
+	c, err := task.restoreCopyBatchWork(pending)
+	if err != nil || c.Progress.Selection != pending[1].selection || task.EvidenceBytes != len(anchor)+len(task.Checkpoint) {
 		t.Fatalf("last row restore: %v", err)
 	}
 	if err := s.cancelCopyBatchRecord(ctx, f.owner, f.batch); err != nil {
@@ -397,6 +422,14 @@ func TestWB06D35CCoordinatorFamilyCheckpointAcrossSelections(t *testing.T) {
 	}
 }
 
+func TestWB06D35CCoordinatorMigrationRequiresVariants(t *testing.T) {
+	for _, m := range []*ImportSourceMigration{nil, {}} {
+		p := copyBatchProbe{migration: m}
+		if _, err := p.migrated("", importSelectionAnchors{}, nil); !errors.Is(err, ErrImportSourceIncomplete) {
+			t.Fatalf("empty migration: %v", err)
+		}
+	}
+}
 func TestWB06D35CCoordinatorFamilyCheckpointReclaim(t *testing.T) {
 	useWB06D35AIsolatedTestDatabase(t)
 	f, ctx := newWB06D34BFixture(t)
@@ -415,15 +448,17 @@ func TestWB06D35CCoordinatorFamilyCheckpointReclaim(t *testing.T) {
 	if !errors.Is(err, ErrCopyBatchCoordinatorStepYield) || progress.Prefix == nil {
 		t.Fatalf("missing prefix: %v", err)
 	}
-	if err := s.yieldCopyBatchFamily(ctx, task, 2, progress, time.Second); !errors.Is(err, errCopyBatchCursor) {
+	pending, w := wb06CheckpointRows(t, ctx, f, task, "100", 1, 2)
+	w.Progress = progress
+	if err := s.saveCopyBatchWork(ctx, task, pending[1:], w, "", 0, time.Now()); !errors.Is(err, errCopyBatchCursor) {
 		t.Fatalf("wrong ordinal accepted: %v", err)
 	}
 	notCommitted := errors.New("synthetic commit failure")
-	err = s.yieldCopyBatchFamilyWithCommit(ctx, task, 1, progress, time.Second, func(context.Context, pgx.Tx) error { return notCommitted })
+	err = s.saveCopyBatchWorkWithCommit(ctx, task, pending, w, "", 0, time.Now(), func(pgx.Tx, context.Context) error { return notCommitted })
 	if !errors.Is(err, notCommitted) {
 		t.Fatalf("uncommitted yield accepted: %v", err)
 	}
-	err = s.yieldCopyBatchFamilyWithCommit(ctx, task, 1, progress, 3*time.Second, func(ctx context.Context, tx pgx.Tx) error {
+	err = s.saveCopyBatchWorkWithCommit(ctx, task, pending, w, "segment_pending", 0, time.Now().Add(-3*time.Second), func(tx pgx.Tx, ctx context.Context) error {
 		if err := tx.Commit(ctx); err != nil {
 			return err
 		}
@@ -432,7 +467,7 @@ func TestWB06D35CCoordinatorFamilyCheckpointReclaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.yieldCopyBatchFamily(ctx, task, 1, progress, time.Second); err == nil {
+	if err := s.saveCopyBatchWork(ctx, task, pending, w, "", 0, time.Now()); err == nil {
 		t.Fatal("duplicate yield accepted")
 	}
 	if err := s.reserveCopyBatchCoordinatorGET(ctx, task); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
@@ -451,23 +486,18 @@ func TestWB06D35CCoordinatorFamilyCheckpointReclaim(t *testing.T) {
 	if err != nil || next.Lease == task.Lease || next.Attempts != 2 || next.Failures != 0 {
 		t.Fatalf("reclaim failed: %v", err)
 	}
-	saved, err := restarted.restoreFamilyCheckpoint(ctx, next)
-	if err != nil || saved.Bytes != len(next.Checkpoint) || saved.Ordinal != 1 || len(saved.Progress.Prefix.Mappings) != 1 {
+	saved, err := next.restoreCopyBatchWork(pending)
+	if err != nil || next.EvidenceBytes != len(next.Checkpoint) || saved.Progress.Selection != pending[0].selection || len(saved.Progress.Prefix.Mappings) != 1 {
 		t.Fatalf("checkpoint roundtrip: %v", err)
 	}
-	full := next
-	full.EvidenceBytes = copyBatchMaxEvidenceBytes
-	full.Checkpoint = nil
-	if _, err := saved.encode(full); !errors.Is(err, errCopyBatchCheckpointCapacity) || !errors.Is(err, ErrCopyBatchCapacityExceeded) {
-		t.Fatalf("capacity: %v", err)
-	}
-	for _, change := range []string{"batch", "digest", "revision", "bytes", "trailing", "ordinal", "version", "short"} {
+
+	for _, change := range []string{"batch", "digest", "revision", "trailing", "selection", "version", "short"} {
 		bad := next
 		switch change {
-		case "ordinal":
-			bad.Checkpoint = []byte(strings.Replace(string(next.Checkpoint), `"next_selection_ordinal":1`, `"next_selection_ordinal":2`, 1))
+		case "selection":
+			bad.Checkpoint = []byte(strings.Replace(string(next.Checkpoint), "MLB900001", "MLB900002", 1))
 		case "version":
-			bad.Checkpoint = []byte(strings.Replace(string(next.Checkpoint), `"version":1`, `"version":2`, 1))
+			bad.Checkpoint = []byte(strings.Replace(string(next.Checkpoint), `"Version":2`, `"Version":1`, 1))
 		case "short":
 			bad.EvidenceBytes--
 		case "batch":
@@ -476,13 +506,12 @@ func TestWB06D35CCoordinatorFamilyCheckpointReclaim(t *testing.T) {
 			bad.PayloadDigest = strings.Repeat("b", 64)
 		case "revision":
 			bad.PlanRevision++
-		case "bytes":
-			bad.EvidenceBytes++
+
 		case "trailing":
 			bad.Checkpoint = append(slices.Clone(next.Checkpoint), ' ')
 			bad.EvidenceBytes++
 		}
-		if _, err := restarted.restoreFamilyCheckpoint(ctx, bad); err == nil {
+		if _, err := bad.restoreCopyBatchWork(pending); err == nil {
 			t.Fatalf("accepted changed %s", change)
 		}
 	}
@@ -500,18 +529,33 @@ func TestWB06D35CCoordinatorFamilyCheckpointReclaim(t *testing.T) {
 	if !errors.Is(err, ErrCopyBatchCoordinatorStepYield) || len(saved.Progress.Prefix.Mappings) != 2 {
 		t.Fatalf("wrong member after retry: %v", err)
 	}
+	regressed := saved
+	regressed.Progress = copyBatchFamilyProgress{}
+	if err := restarted.saveCopyBatchWork(ctx, next, pending, regressed, "", 0, time.Now()); !errors.Is(err, ErrListingIdentity) {
+		t.Fatalf("dropped prefix: %v", err)
+	}
 	stale := next
 	stale.Lease = task.Lease
-	if err := restarted.yieldCopyBatchFamily(ctx, stale, 1, saved.Progress, time.Second); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+	if err := restarted.saveCopyBatchWork(ctx, stale, pending, saved, "", 0, time.Now()); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
 		t.Fatalf("stale writer: %v", err)
 	}
-	if err := restarted.yieldCopyBatchFamily(ctx, next, 1, saved.Progress, time.Second); err != nil {
+	if err := restarted.saveCopyBatchWork(ctx, next, pending, saved, "", 0, time.Now()); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := f.db.Exec(ctx, "UPDATE app.meli_copy_tasks SET next_due_at=clock_timestamp() WHERE id=$1::uuid", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	next, err = restarted.claimCopyBatchCoordinatorTask(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.saveCopyBatchWork(ctx, next, pending, w, "", 0, time.Now()); !errors.Is(err, ErrListingIdentity) {
+		t.Fatalf("shortened prefix: %v", err)
 	}
 	if err := s.cancelCopyBatchRecord(ctx, f.owner, f.batch); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.yieldCopyBatchFamily(ctx, next, 1, saved.Progress, time.Second); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+	if err := s.saveCopyBatchWork(ctx, next, pending, saved, "", 0, time.Now()); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
 		t.Fatalf("cancelled batch saved a checkpoint: %v", err)
 	}
 	var cleared bool
@@ -945,7 +989,9 @@ func TestWB06D35CCoordinatorTerminalSettlementIgnoresCorruptAnchorEvidence(t *te
 				if !errors.Is(err, ErrCopyBatchCoordinatorStepYield) || progress.Prefix == nil {
 					t.Fatalf("checkpoint prefix setup: %v", err)
 				}
-				if err := s.yieldCopyBatchFamily(ctx, task, 2, progress, 0); err != nil {
+				pending, w := wb06CheckpointRows(t, ctx, f, task, f.merchant, 2, 2)
+				w.Progress = progress
+				if err := s.saveCopyBatchWork(ctx, task, pending, w, "", 0, time.Now()); err != nil {
 					t.Fatalf("persist checkpoint: %v", err)
 				}
 

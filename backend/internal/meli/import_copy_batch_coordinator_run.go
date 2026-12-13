@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -226,6 +228,9 @@ func (p *copyBatchProbe) getter(get importGetter) importGetter {
 func (p *copyBatchProbe) migrated(owner string, a importSelectionAnchors, get importGetter) (importIdentityCandidate, error) {
 	m := p.migration
 	p.links = a.parent.Markets
+	if m == nil || len(m.Variants) == 0 {
+		return importIdentityCandidate{}, ErrImportSourceIncomplete
+	}
 	first := m.Variants[0]
 	f, err := readImportFamilyAnchor(p.merchant, ImportSourceItem{}, ImportSourceItem{}, first.UP, get)
 	if err != nil {
@@ -325,22 +330,10 @@ func (s *Service) runCopyBatchCoordinator(ctx context.Context, task copyBatchCoo
 		if err = tx.Commit(step); err != nil {
 			return err
 		}
-		var saved copyBatchWork
-		if len(task.Checkpoint) > task.EvidenceBytes || json.Unmarshal(task.Checkpoint, &saved) != nil ||
-			saved.Version != w.Version || saved.Owner != w.Owner || saved.Batch != w.Batch || saved.Payload != w.Payload || saved.Revision != w.Revision ||
-			saved.Rows == nil || saved.Proofs == nil || saved.Waits == nil {
-			return errCopyBatchCheckpointVersion
+		w, err = task.restoreCopyBatchWork(pending)
+		if err != nil {
+			return err
 		}
-		raw, err := saved.encode()
-		if err != nil || !bytes.Equal(raw, task.Checkpoint) {
-			return errCopyBatchCursor
-		}
-		for k, proof := range saved.Proofs {
-			if proof == nil || proof.OwnerID != task.Owner || k != proof.MerchantID+"/"+proof.FamilyID || validateCopyBatchFamilyProof(*proof) != nil {
-				return ErrListingIdentity
-			}
-		}
-		w = saved
 	}
 	code := ""
 	delay := time.Duration(0)
@@ -470,7 +463,97 @@ func (s *Service) runCopyBatchCoordinator(ctx context.Context, task copyBatchCoo
 	return err
 }
 
+func (task copyBatchCoordinatorTask) restoreCopyBatchWork(pending []copyBatchPending) (copyBatchWork, error) {
+	var saved copyBatchWork
+	if len(task.Checkpoint) > task.EvidenceBytes || json.Unmarshal(task.Checkpoint, &saved) != nil ||
+		saved.Version != 2 || saved.Owner != task.Owner || saved.Batch != task.BatchID || saved.Payload != task.PayloadDigest || saved.Revision != task.PlanRevision ||
+		saved.Rows == nil || saved.Proofs == nil || saved.Waits == nil {
+		return saved, errCopyBatchCheckpointVersion
+	}
+	raw, err := saved.encode()
+	if err != nil || !bytes.Equal(raw, task.Checkpoint) {
+		return saved, errCopyBatchCursor
+	}
+	for k, proof := range saved.Proofs {
+		if proof == nil || proof.OwnerID != task.Owner || k != proof.MerchantID+"/"+proof.FamilyID || validateCopyBatchFamilyProof(*proof) != nil {
+			return saved, ErrListingIdentity
+		}
+	}
+
+	return saved, saved.validateCursor(task, pending, copyBatchWork{})
+}
+
+func (w copyBatchWork) validateCursor(task copyBatchCoordinatorTask, pending []copyBatchPending, previous copyBatchWork) error {
+	p := w.Progress
+	current := p.Prefix
+	if current != nil {
+		if current.OwnerID != task.Owner || (p.SelectedUP != "" && (!slices.Contains(current.MemberIDs, p.SelectedUP) || len(p.SelectedDigest) != 64)) ||
+			!strings.HasPrefix(p.Parent, "CBT") || !listingID.MatchString(p.Parent) || p.AccessHash == [32]byte{} || p.MarketsHash == [32]byte{} {
+			return ErrListingIdentity
+		}
+		prefix := *current
+		if err := sealCopyBatchMappingCoverage(&prefix, false); err != nil {
+			return err
+		}
+		if prefix.Digest != current.Digest {
+			return ErrListingIdentity
+		}
+	}
+	seen := 0
+	found := current == nil
+	for _, r := range pending {
+		row, done := w.Rows[r.ordinal]
+		if done {
+			seen++
+			if row.Merchant != r.merchant || row.Anchor.Selection != r.selection {
+				return errCopyBatchCursor
+			}
+		}
+		if prior, ok := previous.Rows[r.ordinal]; ok && (!done || !reflect.DeepEqual(prior, row)) {
+			return errCopyBatchCursor
+		}
+		if previous.Progress.Prefix != nil && previous.Progress.Selection == r.selection && !done {
+			old := previous.Progress.Prefix
+			prior := previous.Progress
+			prior.Prefix = current
+			if current == nil || prior != p || old.MerchantID != current.MerchantID || old.FamilyID != current.FamilyID ||
+				!old.ObservedAt.Equal(current.ObservedAt) || !slices.Equal(old.MemberIDs, current.MemberIDs) ||
+				len(current.Mappings) < len(old.Mappings) || !reflect.DeepEqual(old.Mappings, current.Mappings[:len(old.Mappings)]) {
+				return ErrListingIdentity
+			}
+		}
+		if found {
+			continue
+		}
+		if p.Selection == r.selection {
+			if done || current.MerchantID != r.merchant {
+				return errCopyBatchCursor
+			}
+			found = true
+		} else if !done {
+			waiting := false
+			for _, wait := range w.Waits {
+				if wait.Merchant == r.merchant && slices.Contains(wait.Ordinals, r.ordinal) {
+					waiting = true
+					break
+				}
+			}
+			if !waiting {
+				return errCopyBatchCursor
+			}
+		}
+	}
+	if !found || seen != len(w.Rows) {
+		return errCopyBatchCursor
+	}
+	return nil
+}
+
 func (s *Service) saveCopyBatchWork(parent context.Context, task copyBatchCoordinatorTask, pending []copyBatchPending, w copyBatchWork, code string, delay time.Duration, started time.Time) error {
+	return s.saveCopyBatchWorkWithCommit(parent, task, pending, w, code, delay, started, pgx.Tx.Commit)
+}
+
+func (s *Service) saveCopyBatchWorkWithCommit(parent context.Context, task copyBatchCoordinatorTask, pending []copyBatchPending, w copyBatchWork, code string, delay time.Duration, started time.Time, commit func(pgx.Tx, context.Context) error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 	defer cancel()
 	tx, err := s.db.Begin(ctx)
@@ -511,8 +594,9 @@ func (s *Service) saveCopyBatchWork(parent context.Context, task copyBatchCoordi
 			return err
 		}
 	}
+	index := 0
 	rejected := map[string][]int{}
-	rows, err := tx.Query(ctx, `SELECT ordinal,COALESCE(merchant_id,''),state FROM app.meli_copy_batch_selections
+	rows, err := tx.Query(ctx, `SELECT ordinal,COALESCE(merchant_id,''),state,store_id::text,site_id,logistic_type,item_id FROM app.meli_copy_batch_selections
  WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid ORDER BY ordinal FOR UPDATE`, task.Owner, task.BatchID)
 	if err != nil {
 		return err
@@ -520,9 +604,16 @@ func (s *Service) saveCopyBatchWork(parent context.Context, task copyBatchCoordi
 	defer rows.Close()
 	for rows.Next() {
 		var n int
+		var sel copyBatchSelection
 		var merchant, state string
-		if err = rows.Scan(&n, &merchant, &state); err != nil {
+		if err = rows.Scan(&n, &merchant, &state, &sel.StoreID, &sel.Site, &sel.Logistic, &sel.ItemID); err != nil {
 			return err
+		}
+		if state == "pending_identity" {
+			if index >= len(pending) || pending[index] != (copyBatchPending{sel, n, merchant}) {
+				return errCopyBatchCursor
+			}
+			index++
 		}
 		if state == "rejected" {
 			rejected[merchant] = append(rejected[merchant], n)
@@ -530,6 +621,9 @@ func (s *Service) saveCopyBatchWork(parent context.Context, task copyBatchCoordi
 	}
 	if err = rows.Err(); err != nil {
 		return err
+	}
+	if index != len(pending) {
+		return errCopyBatchCursor
 	}
 	before, err := copyBatchPersistedBytes(ctx, tx, task.Owner, task.BatchID)
 	if err != nil {
@@ -546,6 +640,17 @@ func (s *Service) saveCopyBatchWork(parent context.Context, task copyBatchCoordi
 			return err
 		}
 	} else {
+
+		var previous copyBatchWork
+		if len(task.Checkpoint) > 0 {
+			previous, err = task.restoreCopyBatchWork(pending)
+			if err != nil {
+				return err
+			}
+		}
+		if err = w.validateCursor(task, pending, previous); err != nil {
+			return err
+		}
 		blocked := map[string]string{}
 		for _, r := range pending {
 			snapshot := stores[r.selection.StoreID]
@@ -662,7 +767,23 @@ func (s *Service) saveCopyBatchWork(parent context.Context, task copyBatchCoordi
  WHERE owner_user_id=$1::uuid AND id=$2::uuid`, task.Owner, task.BatchID, total, outcome); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err = commit(tx, ctx); err != nil {
+		readCtx, stop := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+		defer stop()
+		_ = tx.Rollback(readCtx)
+		var saved bool
+		readErr := s.db.QueryRow(readCtx, `SELECT EXISTS (SELECT 1 FROM app.meli_copy_tasks t
+ JOIN app.meli_copy_batches b ON b.id=t.batch_id AND b.owner_user_id=t.owner_user_id
+ WHERE t.id=$1::uuid AND t.owner_user_id=$2::uuid AND t.batch_id=$3::uuid AND t.task_kind='batch_resolve'
+ AND t.state=$4 AND t.attempts=$5 AND t.checkpoint IS NOT DISTINCT FROM $6::bytea AND t.error_code=$7
+ AND t.lease_token IS NULL AND t.lease_until IS NULL AND t.settlement_reason IS NULL
+ AND b.identity_evidence_bytes=$8 AND b.state=$9 AND b.cancelled_at IS NULL
+ AND b.payload_digest=$10 AND b.plan_revision=$11)`, task.ID, task.Owner, task.BatchID, state, task.Attempts, checkpoint, code, total, outcome, task.PayloadDigest, task.PlanRevision).Scan(&saved)
+		if readErr != nil || !saved {
+			return errors.Join(err, readErr)
+		}
+	}
+	return nil
 }
 
 func releaseCopyBatchMerchant(ctx context.Context, tx pgx.Tx, task copyBatchCoordinatorTask, w copyBatchWork, partition []copyBatchPending, rejected []int, sealed *copyBatchPartitions) error {

@@ -428,3 +428,18 @@ func TestWB06D35CFamilyProofBindsPlannerAndOptionalIdentityFields(t *testing.T) 
 		t.Fatalf("release planner accepted UP candidate without Family proof: %v", err)
 	}
 }
+func TestWB06D35CFamilyAggregateAliasBudget(t *testing.T) {
+	var members []string
+	mappings := map[string][]importUPMapping{}
+	for i := 0; i <= importSegmentReads; i++ {
+		up := fmt.Sprintf("U%d", i/500+1)
+		if i%500 == 0 {
+			members = append(members, up)
+		}
+		mappings[up] = append(mappings[up], copyBatchProofTestMapping(up, fmt.Sprintf("CBT%d", 10000+i), fmt.Sprintf("MLM%d", 20000+i)))
+	}
+	_, err := copyBatchFamilyProofFromMappings("11111111-1111-4111-8111-111111111111", "100", "500", members, mappings, time.Now())
+	if !errors.Is(err, ErrCopyBatchCapacityExceeded) {
+		t.Fatalf("aggregate alias limit: %v", err)
+	}
+}

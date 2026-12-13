@@ -193,7 +193,7 @@ func (s *Service) completeCopyTask(ctx context.Context, c copyTask, row tokenSna
 	if err := lockCopyLease(ctx, tx, c); err != nil {
 		return "", err
 	}
-	id, err := insertCopyProduct(ctx, tx, c, candidate, "")
+	id, err := insertCopyProduct(ctx, tx, c, candidate, "", "")
 	if err != nil {
 		return "", err
 	}
@@ -205,7 +205,7 @@ func (s *Service) completeCopyTask(ctx context.Context, c copyTask, row tokenSna
 
 // Both copy paths use the same SKU and media conversion. The surrounding
 // transaction owns authorization, group evidence and the final commit.
-func insertCopyProduct(ctx context.Context, tx pgx.Tx, c copyTask, candidate importProductCandidate, groupID string) (string, error) {
+func insertCopyProduct(ctx context.Context, tx pgx.Tx, c copyTask, candidate importProductCandidate, batchID, groupID string) (string, error) {
 	product, err := collections.InsertIndependentCopy(ctx, tx, c.Owner, candidate.Product)
 	if err != nil {
 		return "", err
@@ -266,8 +266,9 @@ func insertCopyProduct(ctx context.Context, tx pgx.Tx, c copyTask, candidate imp
  lease_token=NULL,lease_until=NULL,error_code='',finished_at=clock_timestamp(),updated_at=clock_timestamp()
  WHERE id=$1::uuid AND owner_user_id=$2::uuid AND state='running' AND lease_token=$3::uuid AND lease_until>clock_timestamp()
  AND (($7::text='' AND task_kind='single_copy') OR (task_kind='batch_group_copy' AND batch_group_id=NULLIF($7,'')::uuid
- AND settlement_reason IS NULL AND identity_recovery_state='pending'))`,
-		c.ID, c.Owner, c.Lease, product.ID, string(images), string(issues), groupID)
+ AND batch_id=NULLIF($8,'')::uuid AND settlement_reason IS NULL AND identity_recovery_state='pending'
+ AND EXISTS (SELECT 1 FROM app.meli_copy_batch_group_evidence e WHERE e.owner_user_id=$2 AND e.batch_id=NULLIF($8,'')::uuid AND e.group_id=NULLIF($7,'')::uuid)))`,
+		c.ID, c.Owner, c.Lease, product.ID, string(images), string(issues), groupID, batchID)
 	if err != nil {
 		return "", err
 	}

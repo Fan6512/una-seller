@@ -161,9 +161,10 @@ export function createCopyTaskStore(accountId: string) {
   let selected:CopySource[]=[];
   let batch:CopyBatchEntry|undefined;
   let batchError="";
+  let raw:string|null|undefined;
   try {
-    const raw=window.localStorage.getItem(batchKey);
-    if(raw) {
+    raw=window.localStorage.getItem(batchKey);
+    if(raw!==null) {
       const value=JSON.parse(raw);
       if(!uuid.test(value.request_id)||value.id!==undefined&&!uuid.test(value.id)||!Array.isArray(value.selections)||
         value.selections.length<2||value.selections.length>100||!value.selections.every((row:CopySource)=>
@@ -208,8 +209,10 @@ export function createCopyTaskStore(accountId: string) {
     return next;
   }
   function saveBatch(value:CopyBatchEntry|undefined, nextSelection:CopySource[]) {
-    if(value)window.localStorage.setItem(batchKey,JSON.stringify({request_id:value.request_id,selections:value.selections,id:value.id}));
+    const next=value?JSON.stringify({request_id:value.request_id,selections:value.selections,id:value.id}):null;
+    if(next!==null)window.localStorage.setItem(batchKey,next);
     else window.localStorage.removeItem(batchKey);
+    raw=next;
     batch=value;
     selected=nextSelection;
     batchError="";
@@ -232,6 +235,12 @@ export function createCopyTaskStore(accountId: string) {
       const current={request_id:newRequestId(),selections:selected};
       saveBatch(current,[]);
       return current;
+    },
+    resetLocalBatch(requestId?:string) {
+      if((!batchError&&!batch)||batch?.request_id!==requestId||batch?.id||
+        requests.has("batch:"+requestId)||window.localStorage.getItem(batchKey)!==raw)
+        throw new Error("批次已变化或存储不可用，请重新打开核实");
+      saveBatch(undefined,[]);
     },
     rejectBatch(requestId:string) {
       if(batch?.request_id!==requestId||batch.id)return;

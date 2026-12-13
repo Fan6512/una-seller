@@ -19,14 +19,15 @@ export default function CopyBatchActions({store,disabled,openProduct,storeLabel}
   store:CopyTaskStore;disabled:boolean;openProduct:(id:string)=>void;storeLabel:(id:string)=>string;
 }) {
   const {selected,batch,batchError}=useSyncExternalStore(store.subscribe,store.getSnapshot);
-  const [confirm,setConfirm]=useState<"submit"|"cancel">();
+  const [confirm,setConfirm]=useState<"submit"|"cancel"|"reset">();
+  const [disabledRequest,setDisabledRequest]=useState<string>();
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const focus=useRef<HTMLDivElement>(null);
   const result=batch?.result;
   const active=!!batch&&batchActive(batch);
   const retryRows=result?.selections.filter(row=>batchRowState(row)==="rejected"||
-    batchRowState(row)==="needs_review"&&row.state==="needs_review"&&!!row.reason_code&&!row.product_id)??[];
+    batchRowState(row)==="needs_review"&&!!row.reason_code?.trim()&&!row.product_id)??[];
   const label=(row:CopySource)=>[storeLabel(row.store_id),row.site_id,row.logistic_type,row.item_id].join(" · ");
 
   async function run(operation:"submit"|"cancel"|"recover") {
@@ -43,6 +44,8 @@ export default function CopyBatchActions({store,disabled,openProduct,storeLabel}
       } catch(e) {
         if(lifetime.aborted)return;
         if(e instanceof CopyBatchError&&!current.id) {
+          if(operation==="recover"&&e.status===503&&e.code==="copy_batch_api_disabled")
+            setDisabledRequest(current.request_id);
           const sole=e.selection;
           if(e.status===400&&e.code==="batch_selection_too_small"&&sole&&
             current.selections.every(row=>sourceKey(row)===sourceKey(sole))) {
@@ -69,7 +72,10 @@ export default function CopyBatchActions({store,disabled,openProduct,storeLabel}
 
   return <div className="copy-batch" ref={focus} tabIndex={-1}>
     <div className="copy-product-status">
-      {!active&&!selected.length&&<span>在刊登视图中勾选商品，可跨页、跨站点选择，最多 100 条。</span>}
+      {(batchError||batch&&!batch.id&&batch.request_id===disabledRequest)&&
+        <Button size="compact" variant="outline" disabled={disabled||busy} onClick={()=>setConfirm("reset")}>
+          {batchError?"重置本机批次记录":"退出待确认批次"}</Button>}
+      {!batchError&&!active&&!selected.length&&<span>在刊登视图中勾选商品，可跨页、跨站点选择，最多 100 条。</span>}
       {!!selected.length&&<>
         <strong role="status">已选 {selected.length}/100</strong>
         {selected.length===1?<CopyToOwnProductAction key={sourceKey(selected[0])} taskStore={store}
@@ -90,7 +96,14 @@ export default function CopyBatchActions({store,disabled,openProduct,storeLabel}
             重新选择失败项（{retryRows.length}）</Button></>}
       </>}
     </div>
-    {(batchError||error)&&<p role="alert">{batchError||error}</p>}
+    {(batchError||error)&&<p role="alert">{error||batchError}</p>}
+    {!!selected.length&&<details>
+      <summary>查看或移除已选刊登</summary>
+      <ul className="copy-batch-sources">{selected.map(row=><li key={sourceKey(row)}>{label(row)}
+        <Button size="compact" variant="ghost" disabled={disabled||busy}
+          onClick={()=>store.selectSources(selected.filter(item=>sourceKey(item)!==sourceKey(row)))}>移除 {row.item_id}</Button>
+      </li>)}</ul>
+    </details>}
     {result&&<details>
       <summary>查看最近批次 · 入库后仍需核对图片和刊登资料</summary>
       <ul>{result.selections.map(row=>{
@@ -102,15 +115,27 @@ export default function CopyBatchActions({store,disabled,openProduct,storeLabel}
         </li>;
       })}</ul>
     </details>}
-    {confirm&&<Dialog open title={confirm==="submit"?"确认批量复制":"确认取消批次"} closeDisabled={busy}
+    {confirm&&<Dialog open title={confirm==="reset"?"确认清除本机批次记录":confirm==="submit"?"确认批量复制":"确认取消批次"} closeDisabled={busy}
       returnFocusFallbackRef={focus} onRequestClose={()=>setConfirm(undefined)}
       onUnavailable={()=>{setConfirm(undefined);setError("无法打开确认窗口，未提交请求");}}
       onCloseFailure={()=>setError("确认窗口无法关闭，请重试")}>
+      {confirm==="reset"?<>
+        <p>原请求可能已入库或仍在执行。请先核实产品库，跨批重复复制会新建副本。清除后无法在本机恢复原请求，不会取消服务端任务。</p>
+        {batch&&<p>原请求编号 {batch.request_id}</p>}
+        <Button disabled={disabled||busy} onClick={()=>{
+          try {
+            store.resetLocalBatch(batch?.request_id);
+            setError("");setDisabledRequest(undefined);
+          } catch {setError("无法清除记录，请检查本机存储并重新打开核实。");}
+          setConfirm(undefined);
+        }}>已核实产品库，清除本机记录</Button>
+      </>:<>
       {confirm==="submit"?<>
         <p>将按 {selected.length} 条刊登创建独立商品。同批按来源去重，跨批不去重，重复复制会新建副本。不会自动刊登。</p>
         <ul className="copy-batch-sources">{selected.map(row=><li key={sourceKey(row)}>{label(row)}</li>)}</ul>
       </>:<p>仅取消未完成的复制，已入库的商品将保留。</p>}
       <Button disabled={disabled||busy} onClick={()=>void run(confirm)}>{confirm==="submit"?"确认复制":"确认取消"}</Button>
+      </>}
     </Dialog>}
   </div>;
 }

@@ -442,6 +442,9 @@ func readImportSourceMode(owner, merchant string, markets []Marketplace, scope L
 		if up == "" && len(seenItems) >= 500 {
 			return ImportSourceAlias{}, ErrImportSourceIncomplete
 		}
+		if up != "" && len(seenItems) >= importSegmentReads {
+			return ImportSourceAlias{}, ErrImportCheckpointLimit
+		}
 		if up != "" && perUPAliasCounts[up] >= 500 {
 			return ImportSourceAlias{}, ErrImportSourceIncomplete
 		}

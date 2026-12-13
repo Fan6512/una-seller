@@ -60,6 +60,9 @@ func configValue(key, saved string) string {
 	return strings.TrimSpace(saved)
 }
 
+// Only the wb06_isolated build includes the opt-in initializer.
+var isolatedBatchBuild bool
+
 // Only an explicit opt-in may request a worker. Schema and live dispatch
 // readiness are checked separately before accepting a batch.
 func batchCopyRequested(value string) (bool, error) {
@@ -67,6 +70,9 @@ func batchCopyRequested(value string) (bool, error) {
 	case "", "0", "false", "off", "no":
 		return false, nil
 	case "1":
+		if !isolatedBatchBuild {
+			return false, errors.New("batch copy requires the isolated acceptance build")
+		}
 		return true, nil
 	default:
 		return false, errors.New("invalid UNA_SELLER_BATCH_COPY_TASKS_ENABLED (use 0 or 1)")

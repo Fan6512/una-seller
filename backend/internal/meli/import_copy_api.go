@@ -216,8 +216,10 @@ func (s *Service) RunCopyWorker(ctx context.Context, logger *log.Logger) {
 	for ctx.Err() == nil {
 		// Always poll due single copies before taking another bounded batch step.
 		worked, err := s.runCopyTaskStep(ctx)
-		if batch && !worked && err == nil {
-			worked, err = s.runCopyBatchStep(ctx)
+		if batch && (!worked || err != nil) && ctx.Err() == nil {
+			var batchErr error
+			worked, batchErr = s.runCopyBatchStep(ctx)
+			err = errors.Join(err, batchErr)
 		}
 		if err != nil && ctx.Err() == nil {
 			// Never log provider bodies, URLs, checkpoint data or credentials.

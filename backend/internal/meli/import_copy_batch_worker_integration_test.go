@@ -230,6 +230,9 @@ func TestWB06D35FHundredSelections(t *testing.T) {
 	elapsed := time.Since(start)
 	cooldown := time.Duration(resumed.Load() - limited.Load())
 	t.Logf("100 selections / 25 Families / 50 SKUs, worker=1, configured interval=%v (0=default), elapsed=%v GET=%d injected 429=1 Retry-After=1s observed=%v stats=%+v", f.s.importSourceRequests.interval, elapsed, f.calls.Load(), cooldown, result.Stats)
+	if f.calls.Load() > 1058 || limited.Load() == 0 || resumed.Load() == 0 {
+		t.Fatalf("request budget or cooldown evidence missing: GET=%d", f.calls.Load())
+	}
 	if result.State != "completed" || result.Stats.CompletedProducts != 25 || result.Stats.CompletedRows != 100 || result.Stats.DeduplicatedRows != 75 || cooldown < time.Second {
 		t.Fatalf("batch outcome %s first=%+v", result.State, result.Selections[0])
 	}
@@ -272,7 +275,11 @@ func TestWB06D35ECancelRunningGroup(t *testing.T) {
 	if err != nil || result.CancelledAt == nil || result.State != "partial" || result.Stats.CompletedProducts != 1 || result.Stats.CancelledRows != 96 || result.Stats.ActiveRows != 0 {
 		t.Fatalf("cancel state=%s %+v err=%v", result.State, result.Stats, err)
 	}
-	t.Logf("100 rows cancellation took %v GET=%d stats=%+v", time.Since(start), before, result.Stats)
+	elapsed := time.Since(start)
+	if elapsed > 5*time.Second {
+		t.Fatalf("cancel exceeded deadline: %v", elapsed)
+	}
+	t.Logf("100 rows cancellation took %v GET=%d stats=%+v", elapsed, before, result.Stats)
 	unblock <- struct{}{}
 	time.Sleep(200 * time.Millisecond)
 	again, err := f.s.CancelCopyBatch(t.Context(), f.owner, id)

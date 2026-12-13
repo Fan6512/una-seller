@@ -13,7 +13,7 @@ import (
 )
 
 func TestWB06D35EChildSettlementFences(t *testing.T) {
-	for _, scenario := range []string{"crash", "drift", "authorization", "cancel", "clean_yield"} {
+	for _, scenario := range []string{"crash", "drift", "authorization", "cancel", "clean_yield", "missing_evidence"} {
 		t.Run(scenario, func(t *testing.T) {
 			var drift atomic.Bool
 			f := wb06StartBatch(t, 2, func(_ *wb06BatchRun, w http.ResponseWriter, r *http.Request) bool {
@@ -85,9 +85,20 @@ func TestWB06D35EChildSettlementFences(t *testing.T) {
 				if err = s.finishCopyBatchChild(ctx, &c, "identity_conflict", true); err != nil {
 					t.Fatal(err)
 				}
-			case "authorization", "cancel":
+			case "authorization", "cancel", "missing_evidence":
 				if err = s.readCopyBatchChild(ctx, &c); err != nil {
 					t.Fatal(err)
+				}
+				if scenario == "missing_evidence" {
+					tx, err := s.db.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer tx.Rollback(ctx)
+					if _, err = insertCopyProduct(ctx, tx, c.copyTask, c.Candidate, c.Batch, c.Group); !errors.Is(err, errCopyLeaseLost) {
+						t.Fatalf("product completion without final evidence: %v", err)
+					}
+					return
 				}
 				if scenario == "cancel" {
 					if err = s.cancelCopyBatchRecord(ctx, f.owner, id); err != nil {

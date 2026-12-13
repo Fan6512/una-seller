@@ -44,12 +44,12 @@ jobs:
           else
             changed_files="$(git diff --name-only "$BASE_SHA" HEAD)"
             printf '%s\n' "$changed_files" | bash scripts/ci/changed-scopes.sh >> "$GITHUB_OUTPUT"
-            if grep -Fxq 'backend/internal/meli/import_d3_3_performance_test.go' <<< "$changed_files"; then
+            if grep -Eq '^backend/internal/meli/(import_d3_3_performance_test|import_source|oauth|import_copy_api)\.go$' <<< "$changed_files"; then
               echo 'wb06d33=true' >> "$GITHUB_OUTPUT"
             else
               echo 'wb06d33=false' >> "$GITHUB_OUTPUT"
             fi
-            if grep -Eq '^backend/(migrations/0043_wb06_batch_schema\.sql|migrations/migrations\.go|migrations/wb06_batch_migration_test\.go|internal/meli/import_copy_batch[^/]*\.go|internal/meli/import_copy_kind_integration_test\.go|internal/meli/import_selected_segment\.go|internal/meli/oauth\.go|internal/meli/import_source\.go|internal/meli/import_source_test\.go|internal/meli/import_identity_candidate\.go|internal/meli/import_product_conversion(_test)?\.go|internal/meli/import_copy_tasks\.go|internal/meli/import_copy_api\.go|internal/httpapi/copy_batches\.go|internal/httpapi/copy_batches_test\.go|internal/httpapi/collections\.go|cmd/api/main\.go|cmd/api/config\.go|cmd/api/config_test\.go)$|^\.github/workflows/ci\.yml$' <<< "$changed_files"; then
+            if grep -Eq '^backend/(migrations/0043_wb06_batch_schema\.sql|migrations/migrations\.go|migrations/wb06_batch_migration_test\.go|internal/meli/import_copy_batch[^/]*\.go|internal/meli/import_copy_kind_integration_test\.go|internal/meli/import_selected_segment\.go|internal/meli/oauth\.go|internal/meli/import_source\.go|internal/meli/import_source_test\.go|internal/meli/import_identity_candidate\.go|internal/meli/import_product_conversion(_test)?\.go|internal/meli/import_copy_tasks\.go|internal/meli/import_copy_api\.go|internal/httpapi/copy_batches\.go|internal/httpapi/copy_batches_test\.go|internal/httpapi/collections\.go|cmd/api/main\.go|cmd/api/config\.go|cmd/api/config_test\.go|cmd/api/batch_isolated\.go)$|^\.github/workflows/ci\.yml$' <<< "$changed_files"; then
               echo 'wb06d34b=true' >> "$GITHUB_OUTPUT"
             else
               echo 'wb06d34b=false' >> "$GITHUB_OUTPUT"
@@ -111,6 +111,7 @@ jobs:
 
       - name: Vet, test and build
         run: |
+          go test -tags wb06_isolated -count=1 -run '^TestBatchCopyStartup' ./cmd/api
           go vet ./...
           go test -p 1 ./...
           go build ./...
@@ -121,6 +122,17 @@ jobs:
           WB06D33_FULL_MATRIX: '1'
           WB06D33_REQUIRE_PG: '1'
         run: go test -v -p 1 -count=1 -run '^TestWB06D33Evidence' ./internal/meli
+
+      - name: Measure WB-06 batch copy at default pacing
+        if: needs.changes.outputs.wb06d34b == 'true'
+        env:
+          WB06D35_REAL_PACING: '1'
+        run: |
+          set -euo pipefail
+          : "${TEST_DATABASE_URL:?PG17 test database is required}"
+          report="$RUNNER_TEMP/wb06-default-pacing.log"
+          go test -p 1 -count=1 -v -run '^TestWB06D35(FHundredSelections|ECancelRunningGroup|FSinglePreemptsBatch)$' ./internal/meli | tee "$report"
+          test "$(grep -c '^--- PASS: TestWB06D35' "$report")" -eq 3
 
       - name: Capture WB-06D3.4B and D3.5A-F PostgreSQL evidence
         if: needs.changes.outputs.wb06d34b == 'true'
@@ -133,11 +145,11 @@ jobs:
           expected_d35a="$(grep -c '^func TestWB06D35A' internal/meli/import_copy_kind_integration_test.go || true)"
           expected_d35b="$(grep -c '^func TestWB06D35B' internal/meli/import_copy_batch_api_integration_test.go || true)"
           expected_d35c="$({ grep -h -c '^func TestWB06D35C' internal/meli/*_test.go || true; } | awk '{ total += $1 } END { print total+0 }')"
-          expected_def="$(grep -hE '^func TestWB06D35[D-F]' internal/meli/*_test.go | wc -l)"
+          expected_def="$({ grep -hE '^func TestWB06D35[D-F]' internal/meli/*_test.go || true; } | wc -l)"
           expected=$((expected_d34b + expected_d35a + expected_d35b + expected_d35c + expected_def))
           passed="$(grep -Ec '^--- PASS: TestWB06D3(4B|5[A-F])' "$report" || true)"
           skipped="$(grep -Ec '^--- SKIP: TestWB06D3(4B|5[A-F])' "$report" || true)"
-          if [[ "$expected_d34b" -lt 28 || "$expected_d35a" -lt 4 || "$expected_d35b" -lt 6 || "$expected_d35c" -lt 3 || "$expected_def" -lt 4 || "$passed" -ne "$expected" || "$skipped" -ne 0 ]]; then
+          if [[ "$expected_d34b" -lt 28 || "$expected_d35a" -lt 4 || "$expected_d35b" -lt 6 || "$expected_d35c" -lt 35 || "$expected_def" -lt 11 || "$passed" -ne "$expected" || "$skipped" -ne 0 ]]; then
             echo "Incomplete D3.4B/D3.5A/D3.5B/D3.5C-F evidence: D3.4B=$expected_d34b D3.5A=$expected_d35a D3.5B=$expected_d35b D3.5C=$expected_d35c D3.5D-F=$expected_def expected=$expected passed=$passed skipped=$skipped"
             exit 1
           fi

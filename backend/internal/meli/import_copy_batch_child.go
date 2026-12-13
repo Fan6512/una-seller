@@ -277,7 +277,7 @@ func (c *copyBatchChild) readAndProve(markets []Marketplace, fresh importGetter,
 		if err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(current, migration) {
+		if len(migration.Variants) == 0 || !reflect.DeepEqual(current, migration) {
 			return ErrListingIdentity
 		}
 		// The historical selected ID may be closed. The first migrated root
@@ -664,7 +664,7 @@ func (s *Service) finishCopyBatchChild(ctx context.Context, c *copyBatchChild, c
 			c.Owner, c.Batch, c.Group); err != nil {
 			return err
 		}
-		if _, err = insertCopyProduct(ctx, tx, c.copyTask, c.Candidate, c.Group); err != nil {
+		if _, err = insertCopyProduct(ctx, tx, c.copyTask, c.Candidate, c.Batch, c.Group); err != nil {
 			return err
 		}
 		total += 155

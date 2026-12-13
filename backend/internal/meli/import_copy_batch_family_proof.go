@@ -179,6 +179,10 @@ func copyBatchFamilyProofFromMappings(owner, merchant, familyID string, members 
 					strings.TrimSpace(link.Logistic) != link.Logistic {
 					return copyBatchFamilyProofV1{}, ErrImportSourceIncomplete
 				}
+				// Every distinct alias needs at least one item read in the complete source.
+				if len(seenAliases) >= importSegmentReads {
+					return copyBatchFamilyProofV1{}, ErrCopyBatchCapacityExceeded
+				}
 				if seenAliases[link.Item] {
 					return copyBatchFamilyProofV1{}, ErrListingIdentity
 				}
@@ -412,6 +416,9 @@ func validateCopyBatchFamilyProofStructure(proof copyBatchFamilyProofV1, complet
 			seenRoots[root] = true
 		}
 		for j, alias := range mapping.Aliases {
+			if len(seenAliases) >= importSegmentReads {
+				return ErrCopyBatchCapacityExceeded
+			}
 			if j > 0 && compareCopyBatchFamilyAlias(mapping.Aliases[j-1], alias) >= 0 {
 				return ErrImportSourceIncomplete
 			}
