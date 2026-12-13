@@ -27,10 +27,7 @@ function operationMessage(operation?: ClaimActionOperation) {
   return "操作结果待核验。请先查询平台状态，禁止重复提交。";
 }
 
-export function ClaimActions({ item, onChanged }: {
-  item: AfterSalesItem;
-  onChanged?: () => void;
-}) {
+export function ClaimActions({ item }: { item: AfterSalesItem }) {
   const [options, setOptions] = useState<ClaimActionOptions>();
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState("");
@@ -80,7 +77,6 @@ export function ClaimActions({ item, onChanged }: {
     } finally {
       setBusy("");
       await load();
-      onChanged?.();
     }
   }
 
