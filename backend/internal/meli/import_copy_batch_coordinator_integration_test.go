@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestWB06D35CCoordinatorClaimIsKindScopedAndLeased(t *testing.T) {
@@ -351,7 +352,7 @@ func TestWB06D35CCoordinatorFamilyCheckpointAcrossSelections(t *testing.T) {
 	}
 	first := claim()
 	pending, w := wb06CheckpointRows(t, ctx, f, first, "100", 1, 100)
-	if err := s.saveCopyBatchWork(ctx, first, pending, w, "", 0, time.Now()); err != nil {
+	if err := s.saveCopyBatchWork(ctx, first, pending, w, "", 0); err != nil {
 		t.Fatal(err)
 	}
 	task := claim()
@@ -372,7 +373,7 @@ func TestWB06D35CCoordinatorFamilyCheckpointAcrossSelections(t *testing.T) {
 	}
 
 	w.Progress = prefix("MLB900100")
-	if err := s.saveCopyBatchWork(ctx, task, pending, w, "", 0, time.Now()); !errors.Is(err, errCopyBatchCursor) {
+	if err := s.saveCopyBatchWork(ctx, task, pending, w, "", 0); !errors.Is(err, errCopyBatchCursor) {
 		t.Fatalf("skipped pending rows: %v", err)
 	}
 	const anchor = `{"key":"500","model":"up"}`
@@ -387,7 +388,7 @@ func TestWB06D35CCoordinatorFamilyCheckpointAcrossSelections(t *testing.T) {
 	pending = pending[98:]
 	row := copyBatchObservation{Merchant: "100", Anchor: copyBatchAnchor{Selection: pending[0].selection}, Reason: "identity_unresolved"}
 	w.Rows[99] = row
-	if err := s.saveCopyBatchWork(ctx, task, pending, w, "", 0, time.Now()); !errors.Is(err, errCopyBatchEvidenceCount) {
+	if err := s.saveCopyBatchWork(ctx, task, pending, w, "", 0); !errors.Is(err, errCopyBatchEvidenceCount) {
 		t.Fatalf("ignored anchor count drift: %v", err)
 	}
 	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batches SET identity_evidence_bytes=identity_evidence_bytes+$2 WHERE id=$1::uuid`, f.batch, len(anchor)); err != nil {
@@ -401,11 +402,11 @@ func TestWB06D35CCoordinatorFamilyCheckpointAcrossSelections(t *testing.T) {
 	padded := row
 	padded.Reason += strings.Repeat("x", copyBatchMaxEvidenceBytes-len(raw)-len(anchor)+1)
 	w.Rows[99] = padded
-	if err := s.saveCopyBatchWork(ctx, task, pending, w, "", 0, time.Now()); !errors.Is(err, errCopyBatchCheckpointCapacity) || !errors.Is(err, ErrCopyBatchCapacityExceeded) {
+	if err := s.saveCopyBatchWork(ctx, task, pending, w, "", 0); !errors.Is(err, errCopyBatchCheckpointCapacity) || !errors.Is(err, ErrCopyBatchCapacityExceeded) {
 		t.Fatalf("combined capacity: %v", err)
 	}
 	w.Rows[99] = row
-	if err := s.saveCopyBatchWork(ctx, task, pending, w, "", 0, time.Now()); err != nil {
+	if err := s.saveCopyBatchWork(ctx, task, pending, w, "", 0); err != nil {
 		t.Fatal(err)
 	}
 	task = claim()
@@ -450,15 +451,15 @@ func TestWB06D35CCoordinatorFamilyCheckpointReclaim(t *testing.T) {
 	}
 	pending, w := wb06CheckpointRows(t, ctx, f, task, "100", 1, 2)
 	w.Progress = progress
-	if err := s.saveCopyBatchWork(ctx, task, pending[1:], w, "", 0, time.Now()); !errors.Is(err, errCopyBatchCursor) {
+	if err := s.saveCopyBatchWork(ctx, task, pending[1:], w, "", 0); !errors.Is(err, errCopyBatchCursor) {
 		t.Fatalf("wrong ordinal accepted: %v", err)
 	}
 	notCommitted := errors.New("synthetic commit failure")
-	err = s.saveCopyBatchWorkWithCommit(ctx, task, pending, w, "", 0, time.Now(), func(pgx.Tx, context.Context) error { return notCommitted })
+	err = s.saveCopyBatchWorkWithCommit(ctx, task, pending, w, "", 0, func(pgx.Tx, context.Context) error { return notCommitted })
 	if !errors.Is(err, notCommitted) {
 		t.Fatalf("uncommitted yield accepted: %v", err)
 	}
-	err = s.saveCopyBatchWorkWithCommit(ctx, task, pending, w, "segment_pending", 0, time.Now().Add(-3*time.Second), func(tx pgx.Tx, ctx context.Context) error {
+	err = s.saveCopyBatchWorkWithCommit(ctx, task, pending, w, "segment_pending", 0, func(tx pgx.Tx, ctx context.Context) error {
 		if err := tx.Commit(ctx); err != nil {
 			return err
 		}
@@ -467,14 +468,14 @@ func TestWB06D35CCoordinatorFamilyCheckpointReclaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.saveCopyBatchWork(ctx, task, pending, w, "", 0, time.Now()); err == nil {
+	if err := s.saveCopyBatchWork(ctx, task, pending, w, "", 0); err == nil {
 		t.Fatal("duplicate yield accepted")
 	}
 	if err := s.reserveCopyBatchCoordinatorGET(ctx, task); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
 		t.Fatalf("released lease allowed a GET: %v", err)
 	}
 	var delayed bool
-	if err := f.db.QueryRow(ctx, `SELECT next_due_at-updated_at>=interval '2.9 seconds' AND failures=0 AND lease_token IS NULL
+	if err := f.db.QueryRow(ctx, `SELECT next_due_at-updated_at BETWEEN interval '0.9 second' AND interval '1.1 second' AND failures=0 AND lease_token IS NULL
  FROM app.meli_copy_tasks WHERE id=$1::uuid`, task.ID).Scan(&delayed); err != nil || !delayed {
 		t.Fatalf("yield did not release fairly: %v", err)
 	}
@@ -531,15 +532,15 @@ func TestWB06D35CCoordinatorFamilyCheckpointReclaim(t *testing.T) {
 	}
 	regressed := saved
 	regressed.Progress = copyBatchFamilyProgress{}
-	if err := restarted.saveCopyBatchWork(ctx, next, pending, regressed, "", 0, time.Now()); !errors.Is(err, ErrListingIdentity) {
+	if err := restarted.saveCopyBatchWork(ctx, next, pending, regressed, "", 0); !errors.Is(err, ErrListingIdentity) {
 		t.Fatalf("dropped prefix: %v", err)
 	}
 	stale := next
 	stale.Lease = task.Lease
-	if err := restarted.saveCopyBatchWork(ctx, stale, pending, saved, "", 0, time.Now()); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+	if err := restarted.saveCopyBatchWork(ctx, stale, pending, saved, "", 0); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
 		t.Fatalf("stale writer: %v", err)
 	}
-	if err := restarted.saveCopyBatchWork(ctx, next, pending, saved, "", 0, time.Now()); err != nil {
+	if err := restarted.saveCopyBatchWork(ctx, next, pending, saved, "", 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.db.Exec(ctx, "UPDATE app.meli_copy_tasks SET next_due_at=clock_timestamp() WHERE id=$1::uuid", task.ID); err != nil {
@@ -549,13 +550,13 @@ func TestWB06D35CCoordinatorFamilyCheckpointReclaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := restarted.saveCopyBatchWork(ctx, next, pending, w, "", 0, time.Now()); !errors.Is(err, ErrListingIdentity) {
+	if err := restarted.saveCopyBatchWork(ctx, next, pending, w, "", 0); !errors.Is(err, ErrListingIdentity) {
 		t.Fatalf("shortened prefix: %v", err)
 	}
 	if err := s.cancelCopyBatchRecord(ctx, f.owner, f.batch); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.saveCopyBatchWork(ctx, next, pending, saved, "", 0, time.Now()); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+	if err := s.saveCopyBatchWork(ctx, next, pending, saved, "", 0); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
 		t.Fatalf("cancelled batch saved a checkpoint: %v", err)
 	}
 	var cleared bool
@@ -991,7 +992,7 @@ func TestWB06D35CCoordinatorTerminalSettlementIgnoresCorruptAnchorEvidence(t *te
 				}
 				pending, w := wb06CheckpointRows(t, ctx, f, task, f.merchant, 2, 2)
 				w.Progress = progress
-				if err := s.saveCopyBatchWork(ctx, task, pending, w, "", 0, time.Now()); err != nil {
+				if err := s.saveCopyBatchWork(ctx, task, pending, w, "", 0); err != nil {
 					t.Fatalf("persist checkpoint: %v", err)
 				}
 
@@ -1143,13 +1144,20 @@ func TestWB06D35CCoordinatorStepDeadlineDoesNotMaskReservationAmbiguity(t *testi
 }
 
 func TestWB06D35CReadErrorRechecksAuthorizationOnlyWhenContextLive(t *testing.T) {
+	providerErr := errors.New("synthetic provider read failed")
 	cases := []struct {
-		name          string
-		readErr       error
-		cancelContext bool
-		want          error
+		name                           string
+		readErr                        error
+		cancelContext, unchangedScope  bool
+		initialDBError, recheckDBError bool
+		snapshotDecodeError            bool
+		want                           error
 	}{
-		{name: "ordinary provider error", readErr: errors.New("provider read failed"), want: ErrListingAuthorizationChanged},
+		{name: "provider error with actual scope drift", readErr: providerErr, want: ErrListingAuthorizationChanged},
+		{name: "provider error with unchanged scope", readErr: providerErr, unchangedScope: true, want: providerErr},
+		{name: "initial database error before any provider read", initialDBError: true},
+		{name: "database error during authorization recheck", readErr: providerErr, recheckDBError: true},
+		{name: "connected snapshot cannot be decrypted", snapshotDecodeError: true},
 		{name: "unknown reservation", readErr: errCopyBatchGETReservationUnknown, want: errCopyBatchGETReservationUnknown},
 		{name: "lost lease", readErr: errCopyBatchCoordinatorLeaseLost, want: errCopyBatchCoordinatorLeaseLost},
 		{name: "joined provider error", readErr: errors.Join(context.DeadlineExceeded, errors.New("secondary failure")), want: context.DeadlineExceeded},
@@ -1178,12 +1186,44 @@ func TestWB06D35CReadErrorRechecksAuthorizationOnlyWhenContextLive(t *testing.T)
 
 			selection := copyBatchSelection{StoreID: store, Site: "MLM", Logistic: "remote", ItemID: "MLM11"}
 			changedMarkets := `[{"user_id":987654,"site_id":"MLM","logistic_type":"remote"},{"user_id":987655,"site_id":"MLB","logistic_type":"remote"}]`
+			renamed := false
+			breakScopeQuery := func() error {
+				_, err := db.Exec(ctx, "ALTER TABLE app.meli_store_connections RENAME TO meli_store_connections_test_unavailable")
+				renamed = err == nil
+				return err
+			}
+			defer func() {
+				if renamed {
+					cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
+					defer stop()
+					if _, err := db.Exec(cleanup, "ALTER TABLE app.meli_store_connections_test_unavailable RENAME TO meli_store_connections"); err != nil {
+						t.Error(err)
+					}
+				}
+			}()
+			if tc.initialDBError {
+				if err := breakScopeQuery(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.snapshotDecodeError {
+				if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET access_token_ciphertext=$2 WHERE id=$1::uuid", store, []byte("not ciphertext")); err != nil {
+					t.Fatal(err)
+				}
+			}
 			calls := 0
 			resolution, err := s.readCopyBatchIdentityWithFamilyProof(ctx, owner, selection, &copyBatchFamilyProgress{}, func(importGetter) importGetter {
 				return func(string, any) error {
 					calls++
-					if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET marketplaces=$3::jsonb WHERE owner_user_id=$1::uuid AND id=$2::uuid", owner, store, changedMarkets); err != nil {
-						return err
+					if tc.recheckDBError {
+						if err := breakScopeQuery(); err != nil {
+							t.Error(err)
+							return err
+						}
+					} else if !tc.unchangedScope {
+						if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET marketplaces=$3::jsonb WHERE owner_user_id=$1::uuid AND id=$2::uuid", owner, store, changedMarkets); err != nil {
+							return err
+						}
 					}
 					if tc.cancelContext {
 						cancel()
@@ -1191,6 +1231,21 @@ func TestWB06D35CReadErrorRechecksAuthorizationOnlyWhenContextLive(t *testing.T)
 					return tc.readErr
 				}
 			})
+			if tc.initialDBError || tc.recheckDBError || tc.snapshotDecodeError {
+				var dbErr *pgconn.PgError
+				wantCalls := 0
+				if tc.recheckDBError {
+					wantCalls = 1
+				}
+				expectedError := errors.As(err, &dbErr) && dbErr.Code == "42P01"
+				if tc.snapshotDecodeError {
+					expectedError = errors.Is(err, ErrRefreshUnknown)
+				}
+				if !expectedError || resolution.Cause != nil || resolution.Merchant != "" || resolution.Identity != nil || calls != wantCalls {
+					t.Fatalf("authorization infrastructure failure became an observation: result=%+v err=%v calls=%d", resolution, err, calls)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1205,6 +1260,48 @@ func TestWB06D35CReadErrorRechecksAuthorizationOnlyWhenContextLive(t *testing.T)
 			}
 			if calls != 1 {
 				t.Fatalf("provider wrapper calls=%d want=1", calls)
+			}
+		})
+	}
+}
+
+func TestWB06D35CCoordinatorV2ScheduleSeparatesYieldAndBackoff(t *testing.T) {
+	for _, tc := range []struct {
+		name, code     string
+		delay, wantDue time.Duration
+		failures       int
+	}{
+		{"ordinary segment", "segment_pending", 0, time.Second, 0},
+		{"provider Retry-After", "rate_limited", 137 * time.Second, 137 * time.Second, 0},
+		{"transient failure", "transient", time.Minute, time.Minute, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			useWB06D35AIsolatedTestDatabase(t)
+			f, ctx := newWB06D34BFixture(t)
+			s := &Service{db: f.db}
+			task, err := s.claimCopyBatchCoordinatorTask(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pending, w := wb06CheckpointRows(t, ctx, f, task, "100", 1, 2)
+			if err := s.saveCopyBatchWork(ctx, task, pending, w, tc.code, tc.delay); err != nil {
+				t.Fatal(err)
+			}
+			var dueSeconds float64
+			var failures int
+			var retrying, released bool
+			var code string
+			if err := f.db.QueryRow(ctx, `SELECT extract(epoch FROM next_due_at-updated_at)::float8,failures,
+ state='retry_wait' AND checkpoint IS NOT NULL,lease_token IS NULL AND lease_until IS NULL,error_code
+ FROM app.meli_copy_tasks WHERE id=$1::uuid`, task.ID).Scan(&dueSeconds, &failures, &retrying, &released, &code); err != nil {
+				t.Fatal(err)
+			}
+			if want := tc.wantDue.Seconds(); dueSeconds < want-0.05 || dueSeconds > want+0.05 ||
+				failures != tc.failures || !retrying || !released || code != tc.code {
+				t.Fatalf("persisted schedule=%vs failures=%d retry=%t lease_released=%t code=%q; want %v", dueSeconds, failures, retrying, released, code, tc)
+			}
+			if _, err := s.claimCopyBatchCoordinatorTask(ctx); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("task was eligible before next_due_at: %v", err)
 			}
 		})
 	}

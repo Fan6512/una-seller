@@ -421,6 +421,20 @@ func verifyImportUPMapping(m importUPMapping, merchant, id string) error {
 }
 
 func readImportSourceMode(owner, merchant string, markets []Marketplace, scope ListingScope, child, selected string, get importGetter, allowLegacy bool) (ImportSource, error) {
+	return readImportSourceWithMode(owner, merchant, markets, scope, child, selected, get, importSourceReadMode{allowLegacy: allowLegacy})
+}
+
+type importSourceReadMode struct {
+	allowLegacy, batchFamily bool
+}
+
+// Only a batch child uses the proof-fed Family allowance. Its actual reads
+// still go through the child checkpoint, durable GET and evidence budgets.
+func readBatchImportSource(owner, merchant string, markets []Marketplace, scope ListingScope, child, selected string, get importGetter) (ImportSource, error) {
+	return readImportSourceWithMode(owner, merchant, markets, scope, child, selected, get, importSourceReadMode{allowLegacy: true, batchFamily: true})
+}
+
+func readImportSourceWithMode(owner, merchant string, markets []Marketplace, scope ListingScope, child, selected string, get importGetter, mode importSourceReadMode) (ImportSource, error) {
 	anchors, err := readImportSelectionAnchors(merchant, markets, scope, child, selected, get)
 	if err != nil {
 		return ImportSource{}, err
@@ -433,19 +447,18 @@ func readImportSourceMode(owner, merchant string, markets []Marketplace, scope L
 	localUPOwners := map[string]string{}
 	rootOwners := map[string]string{}
 	readAlias := func(link importLink, root, up string) (ImportSourceAlias, error) {
+		// A mapping cannot reuse a site item, even across UP members.
 		if seenItems[link.Item] {
 			return ImportSourceAlias{}, ErrImportSourceIncomplete
 		}
-		// Legacy reads retain their historical 500-alias ceiling. Family reads
-		// enforce the official mapping-response ceiling independently per UP;
-		// seenItems remains Family-wide so duplicate site items are still rejected.
-		if up == "" && len(seenItems) >= 500 {
-			return ImportSourceAlias{}, ErrImportSourceIncomplete
-		}
-		if up != "" && len(seenItems) >= importSegmentReads {
-			return ImportSourceAlias{}, ErrImportCheckpointLimit
-		}
-		if up != "" && perUPAliasCounts[up] >= 500 {
+		if mode.batchFamily && up != "" {
+			if perUPAliasCounts[up] >= 500 {
+				return ImportSourceAlias{}, ErrImportSourceIncomplete
+			}
+			if len(seenItems) >= importSegmentReads {
+				return ImportSourceAlias{}, ErrImportCheckpointLimit
+			}
+		} else if len(seenItems) >= 500 {
 			return ImportSourceAlias{}, ErrImportSourceIncomplete
 		}
 		local, err := loadItem(link.Item)
@@ -481,7 +494,7 @@ func readImportSourceMode(owner, merchant string, markets []Marketplace, scope L
 			return ImportSourceAlias{}, ErrImportSourceIncomplete
 		}
 		seenItems[link.Item] = true
-		if up != "" {
+		if mode.batchFamily && up != "" {
 			perUPAliasCounts[up]++
 		}
 		return ImportSourceAlias{Item: local, Description: value, DescriptionEvidence: desc, identityLink: link}, nil
@@ -490,7 +503,7 @@ func readImportSourceMode(owner, merchant string, markets []Marketplace, scope L
 		slices.SortFunc(aliases, func(a, b ImportSourceAlias) int { return strings.Compare(a.Item.ID, b.Item.ID) })
 	}
 	if siteless == "" {
-		if !allowLegacy {
+		if !mode.allowLegacy {
 			return ImportSource{}, ErrImportSourceIncomplete
 		}
 		migration, err := readImportMigration(parent, get)
@@ -498,7 +511,7 @@ func readImportSourceMode(owner, merchant string, markets []Marketplace, scope L
 			return ImportSource{}, err
 		}
 		if migration != nil {
-			return resolveMigratedImport(owner, merchant, markets, scope, *migration, get)
+			return resolveMigratedImportMode(owner, merchant, markets, scope, *migration, get, mode.batchFamily)
 		}
 		var mapping struct {
 			Item    string       `json:"item_id"`

@@ -122,6 +122,15 @@ func copyBatchProofMappings(proof copyBatchFamilyProofV1) map[string][]importUPM
 	return mappings
 }
 
+var errCopyBatchChildLocalRead = errors.New("copy batch child local read unavailable")
+
+func copyBatchChildLocalReadError(ctx context.Context, cause error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: %w", errCopyBatchChildLocalRead, cause)
+}
+
 func (s *Service) readCopyBatchChild(ctx context.Context, c *copyBatchChild) error {
 	var raw, anchor []byte
 	var digest string
@@ -130,7 +139,10 @@ func (s *Service) readCopyBatchChild(ctx context.Context, c *copyBatchChild) err
  AND r.group_id=g.id AND r.batch_id=g.batch_id AND r.ordinal=g.representative_ordinal
  WHERE g.owner_user_id=$1 AND g.batch_id=$2 AND g.id=$3 AND g.evidence_digest=$4 AND g.state='released'
  AND g.planning_evidence_version=1 AND r.evidence_version=1 AND r.state='grouped'`, c.Owner, c.Batch, c.Group, c.Digest).Scan(&raw, &anchor, &digest); err != nil {
-		return err
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrListingIdentity
+		}
+		return copyBatchChildLocalReadError(ctx, err)
 	}
 	var plan copyBatchGroupEvidence
 	hash, n, err := copyBatchEvidenceDigest(raw)
@@ -150,7 +162,10 @@ func (s *Service) readCopyBatchChild(ctx context.Context, c *copyBatchChild) err
 	}
 	row, child, err := s.listingScope(ctx, c.Owner, c.Store, c.Scope)
 	if err != nil {
-		return err
+		if copyBatchScopeAuthorizationError(err) {
+			return err
+		}
+		return copyBatchChildLocalReadError(ctx, err)
 	}
 	if child != c.Child || row.sellerID != c.Merchant || row.marketsStatus != "verified" {
 		return ErrListingAuthorizationChanged
@@ -173,6 +188,9 @@ func (s *Service) readCopyBatchChild(ctx context.Context, c *copyBatchChild) err
 	}
 	auth, err := s.accessFromSnapshot(c.Owner, row)
 	if err != nil {
+		if errors.Is(err, ErrRefreshUnknown) {
+			return copyBatchChildLocalReadError(ctx, err)
+		}
 		return err
 	}
 	budget := copyBatchCoordinatorGETBudget{started: c.Started, reserve: func(ctx context.Context, _ copyBatchCoordinatorTask) error { return s.reserveCopyBatchChildGET(ctx, c) }}
@@ -192,7 +210,7 @@ func (c *copyBatchChild) readAndProve(markets []Marketplace, fresh importGetter,
 		mappings = copyBatchProofMappings(*c.Proof)
 		reserve += 100
 	}
-	source, err := readImportSource(c.Owner, c.Merchant, markets, c.Scope, c.Child, c.Item, func(path string, target any) error {
+	source, err := readBatchImportSource(c.Owner, c.Merchant, markets, c.Scope, c.Child, c.Item, func(path string, target any) error {
 		switch dst := target.(type) {
 		case *ImportSourceDescription:
 			err := get(path, dst)
@@ -757,6 +775,7 @@ func (s *Service) processCopyBatchChild(parent context.Context) (bool, error) {
 		yielded := isCopyBatchCoordinatorStepYield(cause, step)
 		cancel()
 		var remote ListingPlatformError
+		localReadFailed := errors.Is(cause, errCopyBatchChildLocalRead)
 		wait, waiting := importMigrationWaitDelay(cause, time.Now())
 		switch {
 		case cause == nil:
@@ -776,12 +795,12 @@ func (s *Service) processCopyBatchChild(parent context.Context) (bool, error) {
 		case errors.Is(cause, ErrImportCheckpointExpired):
 			code, delay = "restart_source", time.Second
 			c.Failures++
-		case importSegmentRetryable(cause):
+		case localReadFailed || importSegmentRetryable(cause):
 			code, delay = "transient", time.Minute
 			c.Failures++
 		case errors.Is(cause, ErrCopyBatchCapacityExceeded) || errors.Is(cause, ErrImportCheckpointLimit):
 			code, block = "batch_capacity_exceeded", c.Recovery == "pending"
-		case errors.Is(cause, ErrListingAuthorizationChanged) || errors.Is(cause, ErrListingTokenExpired) || errors.Is(cause, ErrStoreNotFound) || errors.Is(cause, ErrSiteNotAuthorized):
+		case errors.Is(cause, ErrListingAuthorizationChanged) || errors.Is(cause, ErrListingTokenExpired) || copyBatchScopeAuthorizationError(cause):
 			code = "authorization_changed"
 		case errors.Is(cause, ErrImportConversionReview):
 			code = "source_review"
@@ -794,7 +813,7 @@ func (s *Service) processCopyBatchChild(parent context.Context) (bool, error) {
 			} else if c.Reserved >= copyBatchCoordinatorMaxGET {
 				code, delay, block = "batch_capacity_exceeded", 0, true
 			} else if !waiting && code != "restart_source" {
-				if c.Check.Version == 0 {
+				if localReadFailed || c.Check.Version == 0 {
 					next = c.Checkpoint
 				} else {
 					next, err = c.Check.encode()

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -342,6 +343,14 @@ func (s *Service) readCopyBatchIdentityWithFamilyProof(ctx context.Context, owne
 	return result, err
 }
 
+// Only explicit scope/policy outcomes from listingScope prove that the prior
+// authorization is no longer valid. PostgreSQL, decode and context failures
+// cannot be converted into an authorization observation.
+func copyBatchScopeAuthorizationError(err error) bool {
+	return errors.Is(err, ErrStoreNotFound) || errors.Is(err, ErrSiteNotAuthorized) ||
+		errors.Is(err, ErrReauthorizationRequired) || errors.Is(err, ErrRefreshUnknown)
+}
+
 func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, selection copyBatchSelection, progress *copyBatchFamilyProgress, wrap func(importGetter) importGetter, probe *copyBatchProbe) (copyBatchResolution, error) {
 	normalized, _, err := normalizeCopyBatchSelections([]copyBatchSelection{selection})
 	if err != nil || !validUUID(owner) {
@@ -361,6 +370,13 @@ func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, s
 		if isCopyBatchCoordinatorStepYield(err, ctx) {
 			result.Cause = ErrCopyBatchCoordinatorStepYield
 			return result, nil
+		}
+		if !copyBatchScopeAuthorizationError(err) {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				result.Cause = ctxErr
+				return result, nil
+			}
+			return copyBatchResolution{}, fmt.Errorf("read copy batch authorization: %w", err)
 		}
 		if errors.Is(err, ErrStoreNotFound) || (errors.Is(err, ErrSiteNotAuthorized) && row.marketsStatus == "verified") {
 			result.State = copyBatchRejected
@@ -389,6 +405,11 @@ func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, s
 	}
 	auth, err := s.accessFromSnapshot(owner, row)
 	if err != nil {
+		// The scope lookup already verified the connected state. A local
+		// decryption/decoding failure is not new authorization evidence.
+		if errors.Is(err, ErrRefreshUnknown) {
+			return copyBatchResolution{}, fmt.Errorf("load copy batch authorization snapshot: %w", err)
+		}
 		result.Cause = err
 		return result, nil
 	}
@@ -444,6 +465,15 @@ func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, s
 	if isCopyBatchCoordinatorStepYield(err, ctx) {
 		result.Cause = ErrCopyBatchCoordinatorStepYield
 		return result, nil
+	}
+	if err != nil && !copyBatchScopeAuthorizationError(err) {
+		// This step cannot seal a merchant or persist its provider outcome
+		// without a successful authorization recheck.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			result.Cause = ctxErr
+			return result, nil
+		}
+		return copyBatchResolution{}, fmt.Errorf("recheck copy batch authorization: %w", err)
 	}
 	if err != nil || seller != child || current.sellerID != row.sellerID || current.marketsStatus != row.marketsStatus ||
 		!bytes.Equal(current.marketsJSON, row.marketsJSON) || !bytes.Equal(current.accessCipher, row.accessCipher) ||

@@ -12,6 +12,46 @@ import (
 	"time"
 )
 
+func TestWB06D35EChildLocalReadFailureKeepsRetryableState(t *testing.T) {
+	f := wb06StartBatch(t, 1, nil)
+	f.stop()
+	ctx, s := t.Context(), f.s
+	s.cfg.BatchCopyTasksEnabled = false
+	id, err := s.createCopyBatchRecord(ctx, f.owner, f.input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.claimCopyBatchCoordinatorTask(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.runCopyBatchCoordinator(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	before := f.calls.Load()
+	// The claim and release do not need this authorization snapshot column;
+	// force just the child's catalog read to fail in the disposable DB.
+	if _, err = s.db.Exec(ctx, "ALTER TABLE app.meli_store_connections RENAME COLUMN refresh_lock TO refresh_lock_test_unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	worked, readErr := s.processCopyBatchChild(ctx)
+	if _, err = s.db.Exec(ctx, "ALTER TABLE app.meli_store_connections RENAME COLUMN refresh_lock_test_unavailable TO refresh_lock"); err != nil {
+		t.Fatal(err)
+	}
+	if !worked || readErr != nil || f.calls.Load() != before {
+		t.Fatalf("local read failure: worked=%t err=%v calls_before=%d calls_after=%d", worked, readErr, before, f.calls.Load())
+	}
+	var retry bool
+	if err = s.db.QueryRow(ctx, `SELECT t.state='retry_wait' AND t.error_code='transient'
+ AND t.failures=1 AND t.lease_token IS NULL AND t.lease_until IS NULL AND t.checkpoint IS NULL
+ AND t.provider_get_attempts_reserved=0 AND t.identity_recovery_state IS NULL AND g.state='released'
+ FROM app.meli_copy_tasks t JOIN app.meli_copy_batch_groups g
+ ON (g.owner_user_id,g.batch_id,g.id)=(t.owner_user_id,t.batch_id,t.batch_group_id)
+ WHERE t.batch_id=$1 AND t.task_kind='batch_group_copy'`, id).Scan(&retry); err != nil || !retry {
+		t.Fatalf("authorization query failure was not a fenced retry: retry=%t err=%v", retry, err)
+	}
+}
+
 func TestWB06D35EChildSettlementFences(t *testing.T) {
 	for _, scenario := range []string{"crash", "drift", "authorization", "cancel", "clean_yield", "missing_evidence"} {
 		t.Run(scenario, func(t *testing.T) {

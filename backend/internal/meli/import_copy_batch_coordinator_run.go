@@ -456,9 +456,9 @@ func (s *Service) runCopyBatchCoordinator(ctx context.Context, task copyBatchCoo
 			}
 		}
 	}
-	err = s.saveCopyBatchWork(ctx, task, pending, w, code, delay, budget.started)
+	err = s.saveCopyBatchWork(ctx, task, pending, w, code, delay)
 	if errors.Is(err, ErrCopyBatchCapacityExceeded) && code != "batch_capacity_exceeded" {
-		return s.saveCopyBatchWork(ctx, task, pending, copyBatchWork{}, "batch_capacity_exceeded", 0, budget.started)
+		return s.saveCopyBatchWork(ctx, task, pending, copyBatchWork{}, "batch_capacity_exceeded", 0)
 	}
 	return err
 }
@@ -549,11 +549,11 @@ func (w copyBatchWork) validateCursor(task copyBatchCoordinatorTask, pending []c
 	return nil
 }
 
-func (s *Service) saveCopyBatchWork(parent context.Context, task copyBatchCoordinatorTask, pending []copyBatchPending, w copyBatchWork, code string, delay time.Duration, started time.Time) error {
-	return s.saveCopyBatchWorkWithCommit(parent, task, pending, w, code, delay, started, pgx.Tx.Commit)
+func (s *Service) saveCopyBatchWork(parent context.Context, task copyBatchCoordinatorTask, pending []copyBatchPending, w copyBatchWork, code string, delay time.Duration) error {
+	return s.saveCopyBatchWorkWithCommit(parent, task, pending, w, code, delay, pgx.Tx.Commit)
 }
 
-func (s *Service) saveCopyBatchWorkWithCommit(parent context.Context, task copyBatchCoordinatorTask, pending []copyBatchPending, w copyBatchWork, code string, delay time.Duration, started time.Time, commit func(pgx.Tx, context.Context) error) error {
+func (s *Service) saveCopyBatchWorkWithCommit(parent context.Context, task copyBatchCoordinatorTask, pending []copyBatchPending, w copyBatchWork, code string, delay time.Duration, commit func(pgx.Tx, context.Context) error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 	defer cancel()
 	tx, err := s.db.Begin(ctx)
@@ -720,6 +720,9 @@ func (s *Service) saveCopyBatchWorkWithCommit(parent context.Context, task copyB
 	} else {
 		code = ""
 	}
+	// An ordinary segment yield uses only the fairness floor. Provider and
+	// migration backoff are separate explicit delays; the elapsed time of the
+	// finished step is not a reason to idle that same amount again.
 	tag, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks SET state=$5,checkpoint=$6,error_code=$7,
  failures=failures+CASE WHEN $7='transient' THEN 1 ELSE 0 END,
  lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp(),
@@ -728,7 +731,7 @@ func (s *Service) saveCopyBatchWorkWithCommit(parent context.Context, task copyB
  WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND id=$3::uuid AND task_kind='batch_resolve'
  AND lease_token=$4::uuid AND state='running' AND lease_until>clock_timestamp() AND settlement_reason IS NULL
  AND checkpoint IS NOT DISTINCT FROM $9::bytea AND attempts=$10`,
-		task.Owner, task.BatchID, task.ID, task.Lease, state, checkpoint, code, max(time.Since(started), delay, time.Second).Seconds(), task.Checkpoint, task.Attempts)
+		task.Owner, task.BatchID, task.ID, task.Lease, state, checkpoint, code, max(delay, time.Second).Seconds(), task.Checkpoint, task.Attempts)
 	if err != nil {
 		return err
 	}
