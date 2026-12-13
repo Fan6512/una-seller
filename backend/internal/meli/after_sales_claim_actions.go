@@ -454,7 +454,7 @@ func (s *Service) reserveClaimAction(ctx context.Context, owner string, request 
  (store_id,owner_user_id,site_id,seller_id,claim_id,request_id,action_type,state,
   percentage,amount,currency_id,claim_status,claim_stage,source_last_updated)
  SELECT id,owner_user_id,$3,$4,$5,$6,$7,'reserved',
-        NULLIF($8,'')::numeric,NULLIF($9,'')::numeric,NULLIF($10,''),$11,$12,$13
+        NULLIF($8,'')::numeric,NULLIF($9,'')::numeric,$10,$11,$12,$13
  FROM app.meli_store_connections
  WHERE id=$1 AND owner_user_id=$2 AND access_token_ciphertext=$14
    AND access_token_expires_at>now()
