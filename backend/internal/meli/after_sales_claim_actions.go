@@ -589,15 +589,27 @@ func (s *Service) reconcileClaimAction(ctx context.Context, owner string, target
 	if err != nil {
 		return "unknown", "claim_readback_failed", nil, "", "", false, err
 	}
+	n := snapshot.notice
+
+	// A closed claim with a final platform resolution is the authoritative
+	// refund result; it does not depend on the optional action-history read.
+	if n.status == "closed" {
+		if operation.Action == "refund" && (snapshot.resolution == "payment_refunded" || snapshot.resolution == "reimbursed") {
+			return "accepted", "", &n, snapshot.resolution, "refund", true, nil
+		}
+		if operation.Action == "partial_refund" && snapshot.resolution == "partial_refunded" {
+			return "accepted", "", &n, snapshot.resolution, "partial_refund", true, nil
+		}
+	}
+
 	expected, err := s.readClaimExpectedResolutions(ctx, snapshot.auth, target.Resource)
 	if err != nil {
-		return "unknown", "expected_resolution_readback_failed", &snapshot.notice, "", "", false, err
+		return "unknown", "expected_resolution_readback_failed", &n, snapshot.resolution, "", false, err
 	}
-	history, err := s.readClaimActionHistory(ctx, snapshot.auth, target.Resource)
-	if err != nil {
-		return "unknown", "action_history_readback_failed", &snapshot.notice, "", "", false, err
+	history, historyErr := s.readClaimActionHistory(ctx, snapshot.auth, target.Resource)
+	if historyErr != nil {
+		history = []claimActionHistoryEntry{}
 	}
-	n := snapshot.notice
 	seen := claimActionHistorySeen(history, operation.Action, n.claim.sellerRole, operation.CreatedAt)
 	matchedExpected, expectedStatus := "", ""
 	if operation.Action == "partial_refund" {
@@ -614,10 +626,14 @@ func (s *Service) reconcileClaimAction(ctx context.Context, owner string, target
 		}
 	}
 	if operation.Action == "refund" {
-		if item := expectedResolutionFor(expected, "refund", n.sourceSeller, "pending"); item != nil {
-			matchedExpected, expectedStatus = item.ExpectedResolution, item.Status
-		} else if item := expectedResolutionFor(expected, "refund", n.sourceSeller, "rejected"); item != nil {
-			matchedExpected, expectedStatus = item.ExpectedResolution, item.Status
+		// The platform's refund expectation may be attributed to the buyer
+		// (complainant), so action-history is required to tie it to this seller POST.
+		for i := range expected {
+			item := &expected[i]
+			if item.ExpectedResolution == "refund" && (item.Status == "pending" || item.Status == "rejected") {
+				matchedExpected, expectedStatus = item.ExpectedResolution, item.Status
+				break
+			}
 		}
 	}
 	switch operation.Action {
@@ -629,27 +645,21 @@ func (s *Service) reconcileClaimAction(ctx context.Context, owner string, target
 			return "submitted", "mediation_transition_pending", &n, snapshot.resolution, "", true, nil
 		}
 	case "refund":
-		if n.status == "closed" && (snapshot.resolution == "payment_refunded" || snapshot.resolution == "reimbursed") {
-			return "accepted", "", &n, snapshot.resolution, matchedExpected, seen, nil
+		if seen && matchedExpected == "refund" && expectedStatus == "pending" {
+			return "submitted", "refund_resolution_pending", &n, snapshot.resolution, matchedExpected, true, nil
 		}
-		if matchedExpected == "refund" && expectedStatus == "pending" {
-			return "submitted", "refund_resolution_pending", &n, snapshot.resolution, matchedExpected, seen, nil
-		}
-		if matchedExpected == "refund" && expectedStatus == "rejected" {
-			return "rejected", "refund_resolution_rejected", &n, snapshot.resolution, matchedExpected, seen, nil
+		if seen && matchedExpected == "refund" && expectedStatus == "rejected" {
+			return "rejected", "refund_resolution_rejected", &n, snapshot.resolution, matchedExpected, true, nil
 		}
 		if seen {
 			return "submitted", "refund_action_observed", &n, snapshot.resolution, matchedExpected, true, nil
 		}
 	case "partial_refund":
-		if n.status == "closed" && snapshot.resolution == "partial_refunded" {
-			return "accepted", "", &n, snapshot.resolution, "partial_refund", seen, nil
-		}
 		if matchedExpected == "partial_refund" && expectedStatus == "pending" {
-			return "submitted", "partial_refund_offer_pending", &n, snapshot.resolution, matchedExpected, seen, nil
+			return "submitted", "partial_refund_offer_pending", &n, snapshot.resolution, matchedExpected, historyErr == nil, nil
 		}
 		if matchedExpected == "partial_refund" && expectedStatus == "rejected" {
-			return "rejected", "partial_refund_offer_rejected", &n, snapshot.resolution, matchedExpected, seen, nil
+			return "rejected", "partial_refund_offer_rejected", &n, snapshot.resolution, matchedExpected, historyErr == nil, nil
 		}
 		if seen {
 			return "submitted", "partial_refund_action_observed", &n, snapshot.resolution, matchedExpected, true, nil
@@ -657,6 +667,9 @@ func (s *Service) reconcileClaimAction(ctx context.Context, owner string, target
 	}
 	if n.status == "closed" && snapshot.resolution != "" {
 		return "rejected", "claim_closed_without_matching_refund", &n, snapshot.resolution, matchedExpected, seen, nil
+	}
+	if historyErr != nil {
+		return "unknown", "action_history_readback_failed", &n, snapshot.resolution, matchedExpected, false, historyErr
 	}
 	return "unknown", "platform_outcome_not_observed", &n, snapshot.resolution, matchedExpected, seen, nil
 }
