@@ -797,8 +797,29 @@ func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request 
 	}
 	status, body, postErr := s.postClaimAction(ctx, snapshot.auth, request.Resource, request.Action, operation.Percentage)
 	if postErr != nil {
-		_ = s.updateClaimAction(ctx, owner, request.AfterSalesTarget, request.RequestID, "unknown", "post_transport", nil, "", "", "", false)
-		return operation, ErrClaimActionUnknown
+		// The write may have reached Mercado Libre even when the transport
+		// failed. Immediately perform GET-only reconciliation with a fresh,
+		// bounded context; never repeat the POST.
+		readCtx, readCancel := context.WithTimeout(context.WithoutCancel(ctx), 18*time.Second)
+		state, reason, notice, resolution, expectedValue, seen, verifyErr := s.reconcileClaimAction(readCtx, owner, request.AfterSalesTarget, operation)
+		readCancel()
+		if verifyErr != nil {
+			state, reason = "unknown", "post_transport_readback_failed"
+		}
+		if err := s.updateClaimAction(ctx, owner, request.AfterSalesTarget, request.RequestID, state, reason, notice, resolution, expectedValue, "", seen); err != nil {
+			return operation, ErrClaimActionUnknown
+		}
+		updated, err := s.claimActionByRequest(context.WithoutCancel(ctx), owner, request.AfterSalesTarget, request.RequestID)
+		if err == nil && updated != nil {
+			operation = *updated
+		}
+		if state == "rejected" {
+			return operation, ErrClaimActionRejected
+		}
+		if state == "unknown" {
+			return operation, ErrClaimActionUnknown
+		}
+		return operation, nil
 	}
 	if status == http.StatusForbidden && claimModel6Forbidden(body) {
 		_ = s.updateClaimAction(ctx, owner, request.AfterSalesTarget, request.RequestID, "rejected", "model6_restricted", nil, "", "", "", false)
