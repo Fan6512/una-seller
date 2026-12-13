@@ -616,27 +616,27 @@ func claimActionHistorySeen(history []claimActionHistoryEntry, action, sellerRol
 	return false
 }
 
-func (s *Service) reconcileClaimAction(ctx context.Context, owner string, target AfterSalesTarget, operation ClaimActionOperation) (string, string, *marketplaceStatusNotice, string, string, bool, error) {
+func (s *Service) reconcileClaimAction(ctx context.Context, owner string, target AfterSalesTarget, operation ClaimActionOperation) (string, string, *marketplaceStatusNotice, string, string, string, bool, error) {
 	snapshot, err := s.readClaimActionSnapshot(ctx, owner, target)
 	if err != nil {
-		return "unknown", "claim_readback_failed", nil, "", "", false, err
+		return "unknown", "claim_readback_failed", nil, "", "", "", false, err
 	}
 	n := snapshot.notice
 
-	// A closed claim with a final platform resolution is the authoritative
-	// refund result; it does not depend on the optional action-history read.
+	// A closed claim with a final platform resolution is authoritative; it
+	// does not depend on the optional action-history read.
 	if n.status == "closed" {
 		if operation.Action == "refund" && (snapshot.resolution == "payment_refunded" || snapshot.resolution == "reimbursed") {
-			return "accepted", "", &n, snapshot.resolution, "refund", true, nil
+			return "accepted", "", &n, snapshot.resolution, "refund", "accepted", true, nil
 		}
 		if operation.Action == "partial_refund" && snapshot.resolution == "partial_refunded" {
-			return "accepted", "", &n, snapshot.resolution, "partial_refund", true, nil
+			return "accepted", "", &n, snapshot.resolution, "partial_refund", "accepted", true, nil
 		}
 	}
 
 	expected, err := s.readClaimExpectedResolutions(ctx, snapshot.auth, target.Resource)
 	if err != nil {
-		return "unknown", "expected_resolution_readback_failed", &n, snapshot.resolution, "", false, err
+		return "unknown", "expected_resolution_readback_failed", &n, snapshot.resolution, "", "", false, err
 	}
 	history, historyErr := s.readClaimActionHistory(ctx, snapshot.auth, target.Resource)
 	if historyErr != nil {
@@ -659,8 +659,8 @@ func (s *Service) reconcileClaimAction(ctx context.Context, owner string, target
 		}
 	}
 	if operation.Action == "refund" {
-		// The platform's refund expectation may be attributed to the buyer
-		// (complainant), so action-history is required to tie it to this seller POST.
+		// Refund expectations can be attributed to the buyer; action history
+		// is required to tie a pending expectation to this seller POST.
 		for i := range expected {
 			item := &expected[i]
 			if item.ExpectedResolution == "refund" && (item.Status == "pending" || item.Status == "rejected") {
@@ -672,39 +672,39 @@ func (s *Service) reconcileClaimAction(ctx context.Context, owner string, target
 	switch operation.Action {
 	case "open_dispute":
 		if n.status == "opened" && n.stage == "dispute" && seen {
-			return "accepted", "", &n, snapshot.resolution, "", true, nil
+			return "accepted", "", &n, snapshot.resolution, "", "", true, nil
 		}
 		if seen {
-			return "submitted", "mediation_transition_pending", &n, snapshot.resolution, "", true, nil
+			return "submitted", "mediation_transition_pending", &n, snapshot.resolution, "", "", true, nil
 		}
 	case "refund":
 		if seen && matchedExpected == "refund" && expectedStatus == "pending" {
-			return "submitted", "refund_resolution_pending", &n, snapshot.resolution, matchedExpected, true, nil
+			return "submitted", "refund_resolution_pending", &n, snapshot.resolution, matchedExpected, expectedStatus, true, nil
 		}
 		if seen && matchedExpected == "refund" && expectedStatus == "rejected" {
-			return "rejected", "refund_resolution_rejected", &n, snapshot.resolution, matchedExpected, true, nil
+			return "rejected", "refund_resolution_rejected", &n, snapshot.resolution, matchedExpected, expectedStatus, true, nil
 		}
 		if seen {
-			return "submitted", "refund_action_observed", &n, snapshot.resolution, matchedExpected, true, nil
+			return "submitted", "refund_action_observed", &n, snapshot.resolution, matchedExpected, expectedStatus, true, nil
 		}
 	case "partial_refund":
 		if matchedExpected == "partial_refund" && expectedStatus == "pending" {
-			return "submitted", "partial_refund_offer_pending", &n, snapshot.resolution, matchedExpected, historyErr == nil, nil
+			return "submitted", "partial_refund_offer_pending", &n, snapshot.resolution, matchedExpected, expectedStatus, historyErr == nil, nil
 		}
 		if matchedExpected == "partial_refund" && expectedStatus == "rejected" {
-			return "rejected", "partial_refund_offer_rejected", &n, snapshot.resolution, matchedExpected, historyErr == nil, nil
+			return "rejected", "partial_refund_offer_rejected", &n, snapshot.resolution, matchedExpected, expectedStatus, historyErr == nil, nil
 		}
 		if seen {
-			return "submitted", "partial_refund_action_observed", &n, snapshot.resolution, matchedExpected, true, nil
+			return "submitted", "partial_refund_action_observed", &n, snapshot.resolution, matchedExpected, expectedStatus, true, nil
 		}
 	}
 	if n.status == "closed" && snapshot.resolution != "" {
-		return "rejected", "claim_closed_without_matching_refund", &n, snapshot.resolution, matchedExpected, seen, nil
+		return "rejected", "claim_closed_without_matching_refund", &n, snapshot.resolution, matchedExpected, expectedStatus, seen, nil
 	}
 	if historyErr != nil {
-		return "unknown", "action_history_readback_failed", &n, snapshot.resolution, matchedExpected, false, historyErr
+		return "unknown", "action_history_readback_failed", &n, snapshot.resolution, matchedExpected, expectedStatus, false, historyErr
 	}
-	return "unknown", "platform_outcome_not_observed", &n, snapshot.resolution, matchedExpected, seen, nil
+	return "unknown", "platform_outcome_not_observed", &n, snapshot.resolution, matchedExpected, expectedStatus, seen, nil
 }
 
 func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request ClaimActionRequest) (ClaimActionOperation, error) {
@@ -801,12 +801,12 @@ func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request 
 		// failed. Immediately perform GET-only reconciliation with a fresh,
 		// bounded context; never repeat the POST.
 		readCtx, readCancel := context.WithTimeout(context.WithoutCancel(ctx), 18*time.Second)
-		state, reason, notice, resolution, expectedValue, seen, verifyErr := s.reconcileClaimAction(readCtx, owner, request.AfterSalesTarget, operation)
+		state, reason, notice, resolution, expectedValue, expectedStatus, seen, verifyErr := s.reconcileClaimAction(readCtx, owner, request.AfterSalesTarget, operation)
 		readCancel()
 		if verifyErr != nil {
 			state, reason = "unknown", "post_transport_readback_failed"
 		}
-		if err := s.updateClaimAction(ctx, owner, request.AfterSalesTarget, request.RequestID, state, reason, notice, resolution, expectedValue, "", seen); err != nil {
+		if err := s.updateClaimAction(ctx, owner, request.AfterSalesTarget, request.RequestID, state, reason, notice, resolution, expectedValue, expectedStatus, seen); err != nil {
 			return operation, ErrClaimActionUnknown
 		}
 		updated, err := s.claimActionByRequest(context.WithoutCancel(ctx), owner, request.AfterSalesTarget, request.RequestID)
@@ -830,7 +830,7 @@ func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request 
 		return operation, ErrClaimActionRejected
 	}
 	_ = s.updateClaimAction(ctx, owner, request.AfterSalesTarget, request.RequestID, "verifying", "post_response_received", nil, "", "", "", false)
-	state, reason, notice, resolution, expectedValue, seen, verifyErr := s.reconcileClaimAction(ctx, owner, request.AfterSalesTarget, operation)
+	state, reason, notice, resolution, expectedValue, expectedStatus, seen, verifyErr := s.reconcileClaimAction(ctx, owner, request.AfterSalesTarget, operation)
 	if verifyErr != nil && state != "unknown" {
 		state, reason = "unknown", "readback_failed"
 	}
@@ -871,7 +871,7 @@ func (s *Service) RecheckClaimAction(ctx context.Context, owner string, target A
 	if verifyErr != nil {
 		state, reason = "unknown", "readback_failed"
 	}
-	if err := s.updateClaimAction(ctx, owner, target, operation.RequestID, state, reason, notice, resolution, expectedValue, "", seen); err != nil {
+	if err := s.updateClaimAction(ctx, owner, target, operation.RequestID, state, reason, notice, resolution, expectedValue, expectedStatus, seen); err != nil {
 		return ClaimActionOperation{}, ErrClaimActionUnknown
 	}
 	updated, err := s.claimActionByRequest(context.WithoutCancel(ctx), owner, target, operation.RequestID)
