@@ -335,3 +335,15 @@ func TestClaimActionsFailClosedForModel6RestrictedSellerPostgres(t *testing.T) {
 		t.Fatalf("restricted seller received a POST: %d", state.posts.Load())
 	}
 }
+
+func TestClaimActionNoWriteRejectionIsNarrow(t *testing.T) {
+	if got := claimActionNoWriteRejection(http.StatusBadRequest, []byte(`{"error":"bad_request_error","message":"35.5 is not a valid percentage"}`)); got != "platform_action_rejected" {
+		t.Fatalf("explicit invalid offer should be a no-write rejection, got %q", got)
+	}
+	if got := claimActionNoWriteRejection(http.StatusBadRequest, []byte(`{"error":"bad_request_error","message":"temporary platform failure"}`)); got != "" {
+		t.Fatalf("generic 400 must remain ambiguous, got %q", got)
+	}
+	if got := claimActionNoWriteRejection(http.StatusInternalServerError, []byte(`{"error":"server_error"}`)); got != "" {
+		t.Fatalf("server error must remain ambiguous, got %q", got)
+	}
+}
