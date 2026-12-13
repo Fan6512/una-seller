@@ -9,7 +9,63 @@ export type CopyTaskEntry = CopyTaskSelection & {
   dismissed_attention?: string;
   updated_at: string;
 };
+export type CopySource = Omit<CopyTaskSelection,"request_id">;
+export type CopyBatchRequest = { request_id:string; selections:CopySource[] };
+export type CopyBatchRow = CopySource & {
+  state:string; group_state?:string; reason_code?:string; product_id?:string;
+};
+export type CopyBatchStatus = {
+  id:string; request_id:string;
+  state:"resolving"|"copying"|"completed"|"partial"|"needs_review"|"cancelled";
+  stats:{selection_count:number;completed_rows:number;completed_products:number;deduplicated_rows:number;
+    active_rows:number;needs_review_rows:number;rejected_rows:number;cancelled_rows:number};
+  selections:CopyBatchRow[]; cancelled_at?:string;
+};
+export type CopyBatchEntry = CopyBatchRequest & { id?:string; result?:CopyBatchStatus; stale?:boolean };
+export function batchActive(batch:CopyBatchEntry) {
+  return !batch.result || batch.result.state==="resolving" || batch.result.state==="copying";
+}
+export function batchRowState(row:CopyBatchRow) {
+  if(row.group_state==="completed")return "completed";
+  if(row.state==="rejected"||row.state==="cancelled")return row.state;
+  if(row.state==="unresolved"||row.state==="needs_review"||row.group_state==="blocked"||row.group_state==="needs_review")
+    return "needs_review";
+  return "active";
+}
+export function batchSummary({stats:s,state,cancelled_at}:CopyBatchStatus) {
+  const label={resolving:"识别中",copying:"进行中",partial:"部分成功",completed:"已完成",needs_review:"待核实",cancelled:"已取消"}[state];
+  return label+(state==="partial"&&cancelled_at?"（已取消剩余任务）":"")+" · 成功 "+s.completed_rows+"/"+s.selection_count+
+    " 行（入库 "+s.completed_products+" 件，去重 "+s.deduplicated_rows+" 行） · 进行中 "+s.active_rows+
+    " · 失败 "+s.rejected_rows+" · 待核实 "+s.needs_review_rows+" · 已取消 "+s.cancelled_rows;
+}
+export function sourceKey(source:CopySource) {
+  return JSON.stringify([source.store_id.toLowerCase(),source.site_id,source.logistic_type,source.item_id]);
+}
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function validBatchResult(entry:CopyBatchEntry,result:CopyBatchStatus) {
+  if(!result||!uuid.test(result.id)||result.request_id!==entry.request_id||entry.id&&entry.id!==result.id||
+    !["resolving","copying","completed","partial","needs_review","cancelled"].includes(result.state))return false;
+  const s=result.stats, rows=result.selections;
+  const keys=new Set(entry.selections.map(sourceKey));
+  if(!s||!Array.isArray(rows)||s.selection_count!==keys.size||rows.length!==keys.size||
+    !rows.every(row=>keys.delete(sourceKey(row))&&(!row.product_id||uuid.test(row.product_id)&&row.group_state==="completed")&&
+      (row.reason_code===undefined||typeof row.reason_code==="string")&&
+      ["pending_identity","resolved","grouped","needs_review","unresolved","rejected","cancelled"].includes(row.state)))return false;
+  const count=(state:string)=>rows.filter(row=>batchRowState(row)===state).length;
+  return s.completed_rows===count("completed")&&s.active_rows===count("active")&&s.rejected_rows===count("rejected")&&
+    s.cancelled_rows===count("cancelled")&&s.needs_review_rows===count("needs_review")&&
+    Number.isSafeInteger(s.completed_products)&&s.completed_products>=0&&Number.isSafeInteger(s.deduplicated_rows)&&
+    s.deduplicated_rows>=0&&s.completed_products+s.deduplicated_rows===s.completed_rows&&
+    (s.completed_rows===0?s.completed_products===0:s.completed_products>0)&&
+    (result.state!=="completed"||s.completed_rows===rows.length)&&
+    (result.state!=="partial"||s.completed_rows>0)&&
+    (result.state!=="cancelled"||s.completed_rows===0)&&
+    (s.active_rows===0||result.state==="resolving"||result.state==="copying");
+}
 export type CopyTaskSnapshot = {
+  selected:CopySource[];
+  batch?:CopyBatchEntry;
+  batchError?:string;
   entries: readonly CopyTaskEntry[];
   statuses: Readonly<Record<string, CopyTaskStatus>>;
   staleTaskIds: readonly string[];
@@ -101,12 +157,27 @@ export function createCopyTaskStore(accountId: string) {
   let statuses: Record<string,CopyTaskStatus> = {};
   let stale = new Set<string>();
   let persistenceDirty = false;
-  let snapshot: CopyTaskSnapshot = {entries,statuses,staleTaskIds:[]};
+  const batchKey="una-seller:copy-batch:v1:"+encodeURIComponent(accountId);
+  let selected:CopySource[]=[];
+  let batch:CopyBatchEntry|undefined;
+  let batchError="";
+  try {
+    const raw=window.localStorage.getItem(batchKey);
+    if(raw) {
+      const value=JSON.parse(raw);
+      if(!uuid.test(value.request_id)||value.id!==undefined&&!uuid.test(value.id)||!Array.isArray(value.selections)||
+        value.selections.length<2||value.selections.length>100||!value.selections.every((row:CopySource)=>
+          uuid.test(row.store_id)&&[row.site_id,row.logistic_type,row.item_id].every(v=>typeof v==="string"&&!!v)))
+        throw new Error();
+      batch={request_id:value.request_id,selections:value.selections,id:value.id};
+    }
+  } catch { batchError="无法读取本机批量复制记录，请先核实产品库和本机存储。"; }
+  let snapshot: CopyTaskSnapshot = {entries,statuses,staleTaskIds:[],selected,batch,batchError};
   const listeners = new Set<() => void>();
   const requests = new Map<string,Promise<unknown>>();
   function publish() {
     statuses = Object.fromEntries(entries.flatMap(entry => entry.last_status ? [[entry.last_status.id,entry.last_status] as const] : []));
-    snapshot = {entries:entries.map(entry=>({...entry})),statuses:{...statuses},staleTaskIds:[...stale]};
+    snapshot = {selected,batch,batchError,entries:entries.map(entry=>({...entry})),statuses:{...statuses},staleTaskIds:[...stale]};
     listeners.forEach(listener=>listener());
   }
   function persist(next: CopyTaskEntry[]) {
@@ -136,7 +207,52 @@ export function createCopyTaskStore(accountId: string) {
     void next.then(clear,clear);
     return next;
   }
+  function saveBatch(value:CopyBatchEntry|undefined, nextSelection:CopySource[]) {
+    if(value)window.localStorage.setItem(batchKey,JSON.stringify({request_id:value.request_id,selections:value.selections,id:value.id}));
+    else window.localStorage.removeItem(batchKey);
+    batch=value;
+    selected=nextSelection;
+    batchError="";
+    publish();
+  }
   const store = {
+    selectSources(rows:CopySource[]) {
+      if(rows.length>100)throw new Error("每批最多选择 100 条刊登");
+      selected=[...new Map(rows.map(row=>[sourceKey(row),row])).values()];
+      publish();
+    },
+    beginBatch() {
+      if(batchError||batch&&batchActive(batch)||selected.length<2||selected.length>100)
+        throw new Error("请先确认上一批请求或重新选择刊登");
+      for(const row of selected) {
+        const single=currentSourceEntry(entries,row);
+        if(single&&(!single.state||copyTaskActive(single.state)||single.state==="needs_review"||
+          single.state==="completed"&&!single.product_id))throw new Error("所选刊登有单件复制结果待确认，请先核实");
+      }
+      const current={request_id:newRequestId(),selections:selected};
+      saveBatch(current,[]);
+      return current;
+    },
+    rejectBatch(requestId:string) {
+      if(batch?.request_id!==requestId||batch.id)return;
+      saveBatch(undefined,batch.selections);
+    },
+    async requestBatch(requestId:string,load:(entry:CopyBatchEntry)=>Promise<CopyBatchStatus>) {
+      return serial("batch:"+requestId,async()=>{
+        if(!batch||batch.request_id!==requestId||!batchActive(batch))return;
+        try {
+          const result=await load(batch);
+          if(!validBatchResult(batch,result))throw new Error("批次响应无法核实，请用原请求恢复");
+          const updated={...batch,id:result.id,result,stale:false};
+          if(!batch.id)saveBatch(updated,[]);
+          else {batch=updated;publish();}
+        } catch(error) {
+          batch={...batch,stale:true};
+          publish();
+          throw error;
+        }
+      });
+    },
     async requestStatus(requestId:string,load:()=>Promise<CopyTaskStatus>):Promise<{result:CopyTaskStatus;persisted:boolean}> {
       return serial(requestId,async()=>{
         const result=await load();
@@ -158,7 +274,10 @@ export function createCopyTaskStore(accountId: string) {
     getStatus: (id: string) => snapshot.statuses[id],
     getEntry: (store: string,site: string,logistic: string,item: string) =>
       currentSourceEntry(snapshot.entries,{store_id:store,site_id:site,logistic_type:logistic,item_id:item}),
-    begin(selection: Omit<CopyTaskSelection,"request_id">, title: string, againFrom?: string) {
+    begin(selection: Omit<CopyTaskSelection,"request_id">, title: string, againFrom?: string, fallbackRequestId?:string) {
+      if(batch&&batchActive(batch)&&batch.request_id!==fallbackRequestId&&
+        batch.selections.some(row=>sourceKey(row)===sourceKey(selection)))
+        throw new Error("该刊登的批量复制尚未确认，请先核实原批次");
       const existing = currentSourceEntry(entries,selection);
       const explicitAgain=!!againFrom&&existing?.request_id===againFrom&&existing.state==="completed"&&!!existing.product_id;
       if(againFrom&&!explicitAgain) {
@@ -170,7 +289,7 @@ export function createCopyTaskStore(accountId: string) {
       }
       if(existing&&!explicitAgain&&existing.state!=="cancelled"&&existing.state!=="failed")
         return {entry:existing,created:false,persisted:true};
-      const entry: CopyTaskEntry = {...selection,request_id:newRequestId(),source_title:title,updated_at:new Date().toISOString()};
+      const entry: CopyTaskEntry = {...selection,request_id:fallbackRequestId??newRequestId(),source_title:title,updated_at:new Date().toISOString()};
       const next = [...entries,entry];
       if (!replace(next,true)) return {entry:null,created:false,persisted:false};
       return {entry,created:true,persisted:true};

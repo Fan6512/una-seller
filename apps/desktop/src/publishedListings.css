@@ -215,6 +215,12 @@
 .published-detail-actions { display:flex; align-items:center; justify-content:flex-end; gap:8px; min-width:0; }
 .copy-product-action { position:relative; display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; }
 .copy-product-action:focus { outline:2px solid var(--ui-focus); outline-offset:3px; border-radius:8px; }
+.copy-batch { margin-block:10px; font-size:12px; overflow-wrap:anywhere; }
+.copy-batch summary { cursor:pointer; margin-top:6px; }
+.copy-batch ul,.copy-batch-sources { max-height:30vh; overflow:auto; padding-inline-start:20px; overflow-wrap:anywhere; }
+.copy-batch li,.copy-batch-sources li { line-height:2; }
+.copy-batch .copy-product-button,
+.copy-batch .copy-product-confirm-primary,
 .published-detail-toolbar .copy-product-button,
 .published-detail-toolbar .copy-product-confirm-primary,
 .published-detail-toolbar .copy-product-open {

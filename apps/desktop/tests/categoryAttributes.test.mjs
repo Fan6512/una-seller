@@ -24,6 +24,9 @@ import PublishedListingEditor from "/src/PublishedListingEditor.tsx";
 import PublishedListingView from "/src/PublishedListingView.tsx";
 import { usePublishedDraftGuard } from "/src/publishedDraftGuard.ts";
 import { createCopyTaskStore } from "/src/copyTaskStore.ts";
+import { createBackgroundTaskStore } from "/src/backgroundTaskStore.ts";
+import ListingSyncMonitor from "/src/ListingSyncMonitor.tsx";
+import CopyBatchActions from "/src/CopyBatchActions.tsx";
 import { initialListingFields, validateListingFields } from "/src/listingFields.ts";
 import { setSiteTitleMode } from "/src/titleModePreference.ts";
 import OwnProductsPage from "/src/OwnProductsPage.tsx";
@@ -776,6 +779,94 @@ try {
   window.confirm=()=>true;
   await click(".copy-product-open","查看产品库");
   assert(openedProduct==="own-copy-target","confirmed copy jump failed exact identity");
+  // Cross-site selections use exact coordinates. A lost POST may only replay the durable request.
+  const beforeBatchFetch=window.fetch, batchOwner="batch-test";
+  const batchStoreId=crypto.randomUUID(), batchId=crypto.randomUUID(), batchProduct=crypto.randomUUID();
+  let taskStore=createCopyTaskStore(batchOwner), batchPosts=[], batchGets=0, cancelPosts=0, singlePosts=[], canOpen=false;
+  const background=createBackgroundTaskStore();
+  const renderBatch=(site,monitor=false)=>flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+    monitor&&React.createElement(ListingSyncMonitor,{accountId:batchOwner,taskStore:background,copyTaskStore:taskStore}),
+    React.createElement(CopyBatchActions,{store:taskStore,storeLabel:id=>id,openProduct:id=>{if(canOpen)openedProduct=id;}}),
+    React.createElement(PublishedListingView,{key:site,mode:"listing",items:[{...published,id:site+"123"}],
+      site,logistic:"remote",store:batchStoreId,selectedId:"",copyTaskStore:taskStore}))));
+  window.fetch=async(path,options)=>{
+    const route=new URL(path,location.href).pathname;
+    if(route.endsWith("/listing-sync-tasks"))return Response.json({items:[]});
+    if(route.endsWith("/copy-tasks")) {
+      singlePosts.push(JSON.parse(options.body));
+      return Response.json({id:crypto.randomUUID(),state:"queued",publication_blocked:true,product_id:null,image_count:0,
+        pending_images:0,ready_images:0,failed_images:0,unresolved_images:0,review_count:0,updated_at:"2026-12-11T00:00:00Z"});
+    }
+    if(route.endsWith("/copy-batches")) {
+      batchPosts.push(options.body);
+      if(batchPosts.length===1)throw new TypeError("lost response");
+    } else if(route.endsWith("/copy-batches/"+batchId+"/cancel"))cancelPosts++;
+    else if(route.endsWith("/copy-batches/"+batchId))batchGets++;
+    else throw Error("unexpected batch route: "+route);
+    const {request_id,selections}=JSON.parse(batchPosts[0]);
+    return Response.json({id:batchId,request_id,state:cancelPosts?"partial":"copying",cancelled_at:cancelPosts?"2026-12-11T00:00:00Z":undefined,
+      stats:{selection_count:3,completed_rows:1,completed_products:1,deduplicated_rows:0,active_rows:cancelPosts?0:1,
+        rejected_rows:1,needs_review_rows:0,cancelled_rows:cancelPosts?1:0},
+      selections:[{...selections[1],state:"rejected",reason_code:"site_not_authorized"},
+        {...selections[0],state:"grouped",group_state:"completed",product_id:batchProduct},
+        {...selections[2],state:cancelPosts?"cancelled":"pending_identity"}]});
+  };
+  for(const site of ["MLB","MLM","MLC"]) {
+    renderBatch(site);
+    const check=document.querySelector('.published-gallery-card input[type="checkbox"]');
+    check.focus();assert(document.activeElement===check,"batch selection not keyboard focusable");
+    flushSync(()=>check.click());
+  }
+  const startBatch=await loaded(".copy-batch button","复制到产品库");
+  startBatch.focus();flushSync(()=>startBatch.click());
+  assert(document.activeElement.closest("dialog")&&document.querySelector("dialog").textContent.includes("MLB123"),"cross-site confirmation missing");
+  await click("dialog button","确认复制");
+  await loaded(".copy-batch [role=alert]","待确认");
+  assert(batchPosts.length===1&&!createCopyTaskStore("different-account").getSnapshot().batch,"unknown batch leaked to account");
+  taskStore=createCopyTaskStore(batchOwner);
+  renderBatch("MLB");
+  await click(".copy-batch button","恢复原请求");
+  await loaded(".copy-batch strong","成功 1/3");
+  assert(batchPosts.length===2&&batchPosts[0]===batchPosts[1]&&JSON.parse(batchPosts[0]).selections.map(r=>r.item_id).join()==="MLB123,MLM123,MLC123","replay changed coordinates");
+  taskStore=createCopyTaskStore(batchOwner);
+  renderBatch("MLB",true);
+  await loaded(".copy-batch strong","进行中 1");
+  assert(batchGets===1&&background.getSnapshot().tasks.some(task=>task.id.startsWith("copy-batch:")),"restart did not recover known batch through Ding");
+  await click(".copy-batch button","取消批次");
+  await click("dialog button","确认取消");
+  await loaded(".copy-batch strong","已取消剩余任务");
+  assert(cancelPosts===1&&batchPosts.length===2&&openedProduct==="own-copy-target","cancel restarted or auto-opened batch");
+  await click(".copy-batch summary","查看最近批次");
+  await click(".copy-batch button","查看产品库");
+  assert(openedProduct==="own-copy-target","open bypassed guard");
+  canOpen=true;
+  await click(".copy-batch button","查看产品库");
+  assert(openedProduct===batchProduct,"wrong batch product opened");
+  await click(".copy-batch button","重新选择失败项");
+  await click(".copy-batch button","复制到产品库");
+  await click("dialog button","确认复制");
+  await loaded(".copy-batch strong","复制任务排队中");
+  assert(singlePosts.length===1&&singlePosts[0].item_id==="MLM123"&&batchPosts.length===2,"retry included completed or cancelled rows");
+  // A restored raw batch may normalize to one coordinate. Persist the hand-off before the single POST.
+  const fallbackId=crypto.randomUUID(),sole={store_id:batchStoreId,site_id:"MLB",logistic_type:"remote",item_id:"MLB999"};
+  localStorage.setItem("una-seller:copy-batch:v1:fallback",JSON.stringify({request_id:fallbackId,selections:[sole,sole]}));
+  taskStore=createCopyTaskStore("fallback");
+  let smallPosts=0;
+  const batchFetch=window.fetch;
+  window.fetch=async(path,options)=>{
+    if(new URL(path,location.href).pathname.endsWith("/copy-batches")) {
+      smallPosts++;
+      return Response.json({reason_code:"batch_selection_too_small",normalized_selection:sole},{status:400});
+    }
+    return batchFetch(path,options);
+  };
+  renderBatch("MLB");
+  await click(".copy-batch button","恢复原请求");
+  await loaded(".copy-batch strong","复制任务排队中");
+  const fallbackRestart=createCopyTaskStore("fallback");
+  assert(smallPosts===1&&singlePosts.length===2&&singlePosts[1].request_id===fallbackId&&singlePosts[1].item_id===sole.item_id&&
+    !fallbackRestart.getSnapshot().batch&&fallbackRestart.getEntries()[0].request_id===fallbackId,"single fallback lost its recovery key");
+  window.fetch=beforeBatchFetch;
   // Actual product-box page, not a synthetic layout. Existing API is mocked
   // at the transport boundary; count requests and assert exact save revision.
   let reads=0,writes=0,publishCalls=0,dirtyState=false,savedBody;
@@ -1110,6 +1201,7 @@ try {
 test("listing editor keeps official CBT data with partial translations and explicitly adopted AI copy", { timeout: 45_000 }, async () => {
   const profile = await mkdtemp(join(tmpdir(), "una-cbt-attrs-"));
   const server = await createServer({
+    define:{"import.meta.env.VITE_COPY_BATCH_ENABLED":JSON.stringify("true")},
     server: { port: 0 },
     optimizeDeps: { include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime"] },
     plugins: [{
