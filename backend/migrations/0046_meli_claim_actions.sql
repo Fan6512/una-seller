@@ -35,11 +35,11 @@ CREATE TABLE IF NOT EXISTS app.meli_claim_actions (
     )
 );
 
--- One unresolved or accepted decision per claim. A rejected action can be
--- followed by a fresh, separately confirmed operation after a new platform read.
+-- One unresolved decision per claim. A terminal accepted/rejected action can
+-- be followed by a fresh, separately confirmed operation when platform actions allow it.
 CREATE UNIQUE INDEX IF NOT EXISTS meli_claim_actions_one_active
     ON app.meli_claim_actions(store_id,site_id,seller_id,claim_id)
-    WHERE state IN ('reserved','verifying','unknown','submitted','accepted');
+    WHERE state IN ('reserved','verifying','unknown','submitted');
 
 CREATE INDEX IF NOT EXISTS meli_claim_actions_owner_recent
     ON app.meli_claim_actions(owner_user_id,store_id,site_id,seller_id,claim_id,created_at DESC);
