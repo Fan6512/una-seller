@@ -62,6 +62,9 @@ func newClaimActionCase(t *testing.T) (notificationCase, *claimActionTestState) 
 				{"type": "seller", "role": "respondent", "user_id": 987654, "available_actions": state.actions},
 				{"type": "buyer", "role": "complainant", "user_id": 111, "available_actions": []any{}},
 			}
+			if state.stage == "dispute" {
+				players = append(players, map[string]any{"type": "mediator", "role": "mediator", "user_id": 222, "available_actions": []any{}})
+			}
 			claim := map[string]any{
 				"id": 123, "resource_id": 700, "resource": "order",
 				"status": state.status, "stage": state.stage, "type": "mediations",
@@ -82,7 +85,16 @@ func newClaimActionCase(t *testing.T) (notificationCase, *claimActionTestState) 
 		case r.Method == http.MethodGet && r.URL.Path == "/marketplace/v2/claims/123/actions-history":
 			_ = json.NewEncoder(w).Encode(state.history)
 		case r.Method == http.MethodGet && r.URL.Path == "/marketplace/v2/claims/123/messages":
-			_, _ = w.Write([]byte("[]"))
+			if state.stage == "dispute" {
+				_ = json.NewEncoder(w).Encode([]map[string]any{{
+					"sender_role": "mediator", "receiver_role": "respondent",
+					"message": "Please provide the requested information.", "translated_message": "",
+					"date_created": time.Now().UTC().Format(time.RFC3339Nano), "status": "available", "stage": "dispute",
+					"message_moderation": map[string]any{"status": "clean"},
+				}})
+			} else {
+				_, _ = w.Write([]byte("[]"))
+			}
 		case r.Method == http.MethodPost && (r.URL.Path == "/marketplace/v2/claims/123/actions/open-dispute" ||
 			r.URL.Path == "/marketplace/v2/claims/123/expected-resolutions/refund" ||
 			r.URL.Path == "/marketplace/v2/claims/123/expected-resolutions/partial-refund"):
@@ -236,6 +248,7 @@ func TestClaimDisputeActionRefreshesMediatorRecipientPostgres(t *testing.T) {
 	c, state := newClaimActionCase(t)
 	ctx := t.Context()
 	c.service.cfg.AfterSalesClaimMessagesEnabled = true
+	c.service.cfg.AfterSalesClaimRepliesEnabled = true
 	request := claimActionRequest(c, "open_dispute", "55555555-5555-4555-8555-555555555555")
 	result, err := c.service.ExecuteClaimAction(ctx, c.owner, request)
 	if err != nil || result.State != "accepted" || result.ClaimStage != "dispute" {
