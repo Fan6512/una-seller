@@ -34,6 +34,9 @@ export function ClaimActions({ item }: { item: AfterSalesItem }) {
   const [selectedPercentage, setSelectedPercentage] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const target = useMemo(() => ({
+    store_id: item.store_id, site_id: item.site_id, seller_id: item.seller_id, resource_id: item.resource_id,
+  }), [item.store_id, item.site_id, item.seller_id, item.resource_id]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -92,7 +95,6 @@ export function ClaimActions({ item }: { item: AfterSalesItem }) {
     } finally {
       setBusy("");
       await load();
-      onChanged?.();
     }
   }
 
