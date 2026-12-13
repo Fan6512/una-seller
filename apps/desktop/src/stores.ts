@@ -424,7 +424,7 @@ export function submitClaimAction(item: AfterSalesItem, action: ClaimActionOpera
     AbortSignal.timeout(40000), false,
     JSON.stringify({
       store_id: item.store_id, site_id: item.site_id, seller_id: item.seller_id, resource_id: item.resource_id,
-      action, ...(percentage ? { percentage: Number(percentage) } : {}),
+      action, ...(percentage ? { percentage } : {}),
       request_id: crypto.randomUUID(), confirmed: true,
     }), claimActionError);
 }
