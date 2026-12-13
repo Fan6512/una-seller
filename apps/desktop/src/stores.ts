@@ -370,6 +370,8 @@ export type ClaimThread = {
   messages: { sender_role: string; receiver_role: string; date_created: string; message: string; translated_message: string }[];
 };
 
+export type ClaimActionTarget = Pick<AfterSalesItem, "store_id" | "site_id" | "seller_id" | "resource_id">;
+
 export type ClaimActionOperation = {
   request_id: string;
   action: "open_dispute" | "partial_refund" | "refund";
@@ -413,13 +415,13 @@ function claimActionError(code: string) {
   return "索赔操作暂不可用，请检查店铺授权及平台状态。";
 }
 
-export function readClaimActionOptions(item: AfterSalesItem, signal: AbortSignal = AbortSignal.timeout(25000)) {
+export function readClaimActionOptions(item: ClaimActionTarget, signal: AbortSignal = AbortSignal.timeout(25000)) {
   return storeRequest<ClaimActionOptions>("/api/v1/stores/after-sales/claim-actions/options", "POST", signal, false,
     JSON.stringify({ store_id: item.store_id, site_id: item.site_id, seller_id: item.seller_id, resource_id: item.resource_id }),
     claimActionError);
 }
 
-export function submitClaimAction(item: AfterSalesItem, action: ClaimActionOperation["action"], percentage?: string) {
+export function submitClaimAction(item: ClaimActionTarget, action: ClaimActionOperation["action"], percentage?: string) {
   return storeRequest<ClaimActionOperation>("/api/v1/stores/after-sales/claim-actions", "POST",
     AbortSignal.timeout(40000), false,
     JSON.stringify({
@@ -429,7 +431,7 @@ export function submitClaimAction(item: AfterSalesItem, action: ClaimActionOpera
     }), claimActionError);
 }
 
-export function recheckClaimAction(item: AfterSalesItem) {
+export function recheckClaimAction(item: ClaimActionTarget) {
   return storeRequest<ClaimActionOperation>("/api/v1/stores/after-sales/claim-actions/recheck", "POST",
     AbortSignal.timeout(35000), false,
     JSON.stringify({ store_id: item.store_id, site_id: item.site_id, seller_id: item.seller_id, resource_id: item.resource_id }),
