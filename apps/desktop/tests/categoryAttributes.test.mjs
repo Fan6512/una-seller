@@ -1247,6 +1247,13 @@ try {
     await loaded(".copy-batch [role=alert]","暂未启用");
     assert(localStorage.getItem(key)===batchPosts[0]&&checkbox().disabled,"503 lost original request");
   }
+  window.fetch=async()=>{throw new TypeError("lost response")};
+  await click(".copy-batch button","恢复原请求");
+  await loaded(".copy-batch [role=alert]","待确认");
+  assert(!document.querySelector(".copy-batch").textContent.includes("退出待确认批次")&&localStorage.getItem(key)===batchPosts[0],"stale 503 allowed reset");
+  window.fetch=async()=>Response.json({reason_code:"invalid_copy_batch"},{status:400});
+  await click(".copy-batch button","恢复原请求");
+  await loaded(".copy-batch [role=alert]","批次无效");
   await click(".copy-batch button","退出待确认批次");
   await loaded("dialog","不会取消服务端任务");
   await click("dialog button","已核实产品库");

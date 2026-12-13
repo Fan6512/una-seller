@@ -111,7 +111,8 @@ jobs:
 
       - name: Vet, test and build
         run: |
-          go test -tags wb06_isolated -count=1 -run '^TestBatchCopyStartup' ./cmd/api
+          WB06_EXPECT_ISOLATED_BUILD=0 go test -count=1 -run '^TestBatchCopyStartup' ./cmd/api
+          WB06_EXPECT_ISOLATED_BUILD=1 go test -tags wb06_isolated -count=1 -run '^TestBatchCopyStartup' ./cmd/api
           go vet ./...
           go test -p 1 ./...
           go build ./...

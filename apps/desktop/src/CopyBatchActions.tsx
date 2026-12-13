@@ -34,7 +34,7 @@ export default function CopyBatchActions({store,disabled,openProduct,storeLabel}
     if(busy||disabled)return;
     const lifetime=authLifetime();
     const signal=AbortSignal.any([lifetime,AbortSignal.timeout(12_000)]);
-    setError("");setBusy(true);
+    setError("");setDisabledRequest(undefined);setBusy(true);
     let current:CopyBatchEntry|undefined;
     try {
       current=operation==="submit"?store.beginBatch():batch;
@@ -44,7 +44,9 @@ export default function CopyBatchActions({store,disabled,openProduct,storeLabel}
       } catch(e) {
         if(lifetime.aborted)return;
         if(e instanceof CopyBatchError&&!current.id) {
-          if(operation==="recover"&&e.status===503&&e.code==="copy_batch_api_disabled")
+          if((operation==="recover"&&((e.status===503&&e.code==="copy_batch_api_disabled")||
+              (e.status===400&&e.code==="invalid_copy_batch")))||
+            (e.status===409&&e.code==="request_id_payload_conflict"))
             setDisabledRequest(current.request_id);
           const sole=e.selection;
           if(e.status===400&&e.code==="batch_selection_too_small"&&sole&&

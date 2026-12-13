@@ -79,6 +79,9 @@ func TestLocalConfigFileEncoding(t *testing.T) {
 }
 
 func TestBatchCopyStartupGateRequiresExplicitOptIn(t *testing.T) {
+	if expected := os.Getenv("WB06_EXPECT_ISOLATED_BUILD"); expected != "" && isolatedBatchBuild != (expected == "1") {
+		t.Fatalf("unexpected batch build mode: isolated=%t, expected %s", isolatedBatchBuild, expected)
+	}
 	for _, value := range []string{"", "  ", "0", " 0 ", "false", " FALSE ", "off", " OFF ", "no", " No "} {
 		if enabled, err := batchCopyRequested(value); enabled || err != nil {
 			t.Fatalf("disabled gate %q rejected: %v", value, err)
