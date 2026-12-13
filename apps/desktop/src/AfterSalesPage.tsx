@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import "./afterSales.css";
+import { ClaimActions } from "./ClaimActions";
 import { readRefreshedAfterSales, readThenRefreshAfterSales, refreshAndReadAfterSales,
   type AfterSalesRefreshResult } from "./afterSalesConversation";
 import { Button, Select } from "./ui";
@@ -176,6 +177,7 @@ function ClaimMessages({ item }: { item: AfterSalesItem }) {
     {thread?.ambiguous_messages && <p role="status">有消息的参与方无法核实，正文未显示，暂不能回复。</p>}
     {thread?.reply_state && !item.reply_state && <p role="status">{thread.reply_state === "accepted" ? verifiedClaimReply :
       thread.reply_state === "rejected" ? (thread.can_reply ? "美客多明确拒绝了上次发送。处理授权后，可再手动确认一次。" : "美客多明确拒绝了发送，工作台不再重试。") : claimReplyLocked}</p>}
+    <ClaimActions item={item} onChanged={() => void load()} />
     {thread?.can_reply && thread.receiver_role &&
       <ReplyEditor key={thread.revision} item={item} thread={thread}
         recipient={"索赔回复给" + claimRole(thread.receiver_role, thread.seller_role)} />}
@@ -414,7 +416,7 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
         : kind === "message"
           ? "列表显示已保存的消息，不代表平台未读状态；未收到事件时，空列表不代表平台没有买家消息。"
           : "列表仅显示已接收的索赔通知，不含索赔沟通记录。授权后可单独查看对话。详情责任和期限须经核验；平台资源中已确认的卖家强制动作与期限仍会保留。空列表不代表平台没有索赔。"}
-      页面不会自动标记已读。回复需单独启用并确认发送，不能在此执行退款或裁决。
+      页面不会自动标记已读。回复、调解和退款操作均需单独核验平台权限、二次确认，并回查平台结果。
     </p>
     {conversation && <div className="after-sales-record-scope" role="group" aria-label="当前订单包">
       <button type="button" className="refresh-button" onClick={() => setConversation(null)}>返回消息列表</button>
