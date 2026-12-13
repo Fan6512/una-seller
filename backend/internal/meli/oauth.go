@@ -31,13 +31,18 @@ var ErrSellerOwned = errors.New("seller account already belongs to another user"
 var ErrStoreNotFound = errors.New("store not found")
 
 type Config struct {
-	ClientID            string
-	ClientSecret        string
-	RedirectURI         string
-	PKCE                bool
-	TokenEncryptionKey  string
-	ListingTasksEnabled bool
-	CopyTasksEnabled    bool
+	ClientID                          string
+	ClientSecret                      string
+	RedirectURI                       string
+	PKCE                              bool
+	TokenEncryptionKey                string
+	ListingTasksEnabled               bool
+	CopyTasksEnabled                  bool
+	AfterSalesConversationSyncEnabled bool
+	AfterSalesPackRepliesEnabled      bool
+	AfterSalesClaimRepliesEnabled     bool
+	AfterSalesAnswersEnabled          bool
+	AfterSalesClaimMessagesEnabled    bool
 	// HTTPClient is optional. A nil value uses the standard restricted client.
 	HTTPClient *http.Client
 }

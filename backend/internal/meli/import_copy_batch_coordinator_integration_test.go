@@ -1,0 +1,609 @@
+package meli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func TestWB06D35CCoordinatorClaimIsKindScopedAndLeased(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	f, ctx := newWB06D34BFixture(t)
+	s := &Service{db: f.db}
+
+	// A released child is due first, but the coordinator claim must not take it.
+	f.releaseGroup(t, ctx)
+	secondID, err := s.createCopyBatchRecord(ctx, f.owner, wb06D35BInput(
+		"aa000000-0000-4000-8000-000000000290", f.store, "MLB900290", "MLB900291"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := s.claimCopyBatchCoordinatorTask(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed.BatchID != secondID || claimed.ID == "" || claimed.Owner != f.owner ||
+		claimed.Lease == "" || claimed.State != "running" || claimed.Attempts != 1 {
+		t.Fatalf("unexpected coordinator claim: %+v want batch=%s", claimed, secondID)
+	}
+	var childState string
+	if err := f.db.QueryRow(ctx, `SELECT state FROM app.meli_copy_tasks
+ WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND task_kind='batch_group_copy'`,
+		f.owner, f.batch).Scan(&childState); err != nil {
+		t.Fatal(err)
+	}
+	if childState != "queued" {
+		t.Fatalf("coordinator claim changed child task state: %s", childState)
+	}
+	var recovery *string
+	var taskGETs int
+	if err := f.db.QueryRow(ctx, `SELECT identity_recovery_state,provider_get_attempts_reserved
+ FROM app.meli_copy_tasks WHERE id=$1::uuid`, claimed.ID).Scan(&recovery, &taskGETs); err != nil {
+		t.Fatal(err)
+	}
+	if recovery != nil || taskGETs != 0 {
+		t.Fatalf("batch_resolve must retain NULL recovery marker and zero task-local GET counter: recovery=%v taskGETs=%d", recovery, taskGETs)
+	}
+	if _, err := s.claimCopyTask(ctx); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("single-copy claim crossed into batch task: %v", err)
+	}
+}
+
+func TestWB06D35CCoordinatorIdentityReadBuildsFamilyProofOncePerMember(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	var merchant string
+	if err := db.QueryRow(ctx, "SELECT seller_id FROM app.meli_store_connections WHERE id=$1::uuid", store).Scan(&merchant); err != nil {
+		t.Fatal(err)
+	}
+	const child = "987654"
+	markets := "[{\"user_id\":987654,\"site_id\":\"MLM\",\"logistic_type\":\"remote\"}]"
+	accessCipher, err := s.cipher.Seal("synthetic_copy_access", tokenAAD(owner, merchant, "access"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET access_token_ciphertext=$3,access_token_expires_at=clock_timestamp()+interval '3 hours',marketplaces=$4::jsonb,marketplaces_status='verified' WHERE owner_user_id=$1::uuid AND id=$2::uuid", owner, store, accessCipher, markets); err != nil {
+		t.Fatal(err)
+	}
+
+	linkU1 := fmt.Sprintf("{\"item_id\":\"MLM11\",\"site_id\":\"MLM\",\"logistic_type\":\"remote\",\"user_id\":%s,\"seller_id\":%s,\"user_product_id\":\"MLMU11\",\"parent_id\":\"CBT1\",\"parent_user_id\":%s,\"parent_user_product_id\":\"CBTU1\",\"siteless_user_product_id\":\"U1\"}", child, child, merchant)
+	linkU2 := fmt.Sprintf("{\"item_id\":\"MLM21\",\"site_id\":\"MLM\",\"logistic_type\":\"remote\",\"user_id\":%s,\"seller_id\":%s,\"user_product_id\":\"MLMU21\",\"parent_id\":\"CBT2\",\"parent_user_id\":%s,\"parent_user_product_id\":\"CBTU2\",\"siteless_user_product_id\":\"U2\"}", child, child, merchant)
+	fixtures := map[string]string{
+		"/marketplace/items/MLM11?include_attributes=all": "{\"id\":\"MLM11\",\"site_id\":\"MLM\",\"seller_id\":987654,\"user_logistic_type\":\"remote\",\"cbt_item_id\":\"CBT1\",\"user_product_id\":\"MLMU11\",\"siteless_user_product_id\":\"U1\",\"family_id\":601}",
+		"/marketplace/items/CBT1?include_attributes=all":  fmt.Sprintf("{\"id\":\"CBT1\",\"site_id\":\"CBT\",\"seller_id\":%s,\"user_product_id\":\"CBTU1\",\"siteless_user_product_id\":\"U1\",\"marketplace_items\":[%s]}", merchant, linkU1),
+		"/user-products/U1":                     fmt.Sprintf("{\"id\":\"U1\",\"user_id\":%s,\"family_id\":500}", merchant),
+		"/sites/CBT/user-products-families/500": fmt.Sprintf("{\"family_id\":500,\"user_id\":%s,\"user_products_ids\":[\"U1\",\"U2\"]}", merchant),
+		"/marketplace/user-products/U1/mapping": fmt.Sprintf("[{\"item_id\":\"CBT1\",\"user_product_id\":\"CBTU1\",\"parent_user_product_id\":\"CBTU1\",\"owner_id\":%s,\"site_id\":\"CBT\",\"siteless_user_product_id\":\"U1\",\"site_items\":[%s]}]", merchant, linkU1),
+		"/user-products/MLMU11":                 fmt.Sprintf("{\"id\":\"MLMU11\",\"user_id\":%s,\"family_id\":601}", child),
+		"/marketplace/user-products/U2/mapping": fmt.Sprintf("[{\"item_id\":\"CBT2\",\"user_product_id\":\"CBTU2\",\"parent_user_product_id\":\"CBTU2\",\"owner_id\":%s,\"site_id\":\"CBT\",\"siteless_user_product_id\":\"U2\",\"site_items\":[%s]}]", merchant, linkU2),
+	}
+	calls := make(map[string]int)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer synthetic_copy_access" {
+			t.Errorf("provider request did not use the snapshotted access token: %q", r.Header.Get("Authorization"))
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		path := r.URL.RequestURI()
+		calls[path]++
+		body, ok := fixtures[path]
+		if !ok {
+			t.Errorf("unexpected provider GET %s", path)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer server.Close()
+	s.apiURL = server.URL
+
+	selection := copyBatchSelection{StoreID: store, Site: "MLM", Logistic: "remote", ItemID: "MLM11"}
+	resolution, err := s.readCopyBatchIdentityWithFamilyProof(ctx, owner, selection, nil)
+	if err != nil || resolution.State != copyBatchResolved || resolution.Cause != nil ||
+		resolution.Identity == nil || resolution.Identity.FamilyProof == nil {
+		t.Fatalf("Family identity read did not resolve with proof: state=%s cause=%v err=%v", resolution.State, resolution.Cause, err)
+	}
+	if !slices.Equal(resolution.Identity.FamilyProof.MemberIDs, []string{"U1", "U2"}) {
+		t.Fatalf("Family proof member coverage=%v", resolution.Identity.FamilyProof.MemberIDs)
+	}
+	for member, want := range map[string]int{"U1": 1, "U2": 1} {
+		path := "/marketplace/user-products/" + member + "/mapping"
+		if calls[path] != want {
+			t.Fatalf("Family member %s mapping GET count=%d want=%d; all calls=%v", member, calls[path], want, calls)
+		}
+	}
+	timed, err := s.readCopyBatchIdentityWithFamilyProof(ctx, owner, selection, func(importGetter) importGetter {
+		return func(string, any) error { return context.DeadlineExceeded }
+	})
+	if err != nil || !errors.Is(timed.Cause, context.DeadlineExceeded) {
+		t.Fatalf("transport timeout misclassified: %v %v", err, timed.Cause)
+	}
+	expired, stop := context.WithDeadlineCause(ctx, time.Now().Add(-time.Second), ErrCopyBatchCoordinatorStepYield)
+	defer stop()
+	scopeTimeout, err := s.readCopyBatchIdentityWithFamilyProof(expired, owner, selection, nil)
+	if err != nil || !errors.Is(scopeTimeout.Cause, ErrCopyBatchCoordinatorStepYield) {
+		t.Fatalf("scope lookup lost step yield: %v %v", err, scopeTimeout.Cause)
+	}
+}
+
+func TestWB06D35CCoordinatorExhaustionAfterRelease(t *testing.T) {
+	for _, want := range []string{"copying", "partial", "completed", "sealed rejection"} {
+		t.Run(want, func(t *testing.T) {
+			rejected := want == "sealed rejection"
+			if rejected {
+				want = "partial"
+			}
+			useWB06D35AIsolatedTestDatabase(t)
+			count := 3
+			if want == "completed" {
+				count = 2
+			}
+			f, ctx := newWB06D34BFixtureCount(t, count)
+			f.keepCoordinator = true
+			if rejected {
+				if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batch_selections SET merchant_id=$2,state='rejected',reason_code='site_not_authorized' WHERE batch_id=$1::uuid AND ordinal=3`, f.batch, f.merchant); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batch_selections SET merchant_id=$2
+ WHERE batch_id=$1::uuid AND ordinal=3`, f.batch, f.merchant+"9"); err != nil {
+				t.Fatal(err)
+			}
+			group, child := f.releaseGroup(t, ctx)
+			if want != "copying" {
+				f.completeGroup(t, ctx, group, child)
+			}
+			if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET state='running',lease_token=gen_random_uuid(),
+ lease_until=clock_timestamp()-interval '1 second',failures=$2,attempts=5 WHERE id=$1::uuid`, f.coordinator, maxCopyFailures-1); err != nil {
+				t.Fatal(err)
+			}
+			s := &Service{db: f.db}
+			for i := 0; i < 2; i++ {
+				if _, err := s.claimCopyBatchCoordinatorTask(ctx); !errors.Is(err, pgx.ErrNoRows) {
+					t.Fatalf("claim %d: %v", i, err)
+				}
+			}
+			var batch, coordinator, childState string
+			var clean bool
+			err := f.db.QueryRow(ctx, `SELECT b.state,t.state,c.state,
+ (b.finished_at IS NULL)=(b.state='copying') AND t.lease_token IS NULL AND t.failures=$4 AND t.attempts=5 AND
+ NOT EXISTS (SELECT 1 FROM app.meli_copy_batch_selections WHERE batch_id=b.id AND
+ ((ordinal<=2 AND (state<>'grouped' OR group_id IS DISTINCT FROM $5::uuid)) OR
+ (ordinal=3 AND (state<>CASE WHEN $6 THEN 'rejected' ELSE 'needs_review' END OR reason_code<>CASE WHEN $6 THEN 'site_not_authorized' ELSE 'retry_exhausted' END))))
+ FROM app.meli_copy_batches b JOIN app.meli_copy_tasks t ON t.batch_id=b.id
+ JOIN app.meli_copy_tasks c ON c.batch_id=b.id WHERE b.id=$1::uuid AND t.id=$2::uuid AND c.id=$3::uuid`,
+				f.batch, f.coordinator, child, maxCopyFailures, group, rejected).Scan(&batch, &coordinator, &childState, &clean)
+			wantChild, wantCoordinator := "completed", "needs_review"
+			if want == "copying" {
+				wantChild = "queued"
+			}
+			if want == "completed" {
+				wantCoordinator = "resolved"
+			}
+			if err != nil || !clean || batch != want || coordinator != wantCoordinator || childState != wantChild {
+				t.Fatalf("batch=%s task=%s child=%s clean=%t err=%v", batch, coordinator, childState, clean, err)
+			}
+		})
+	}
+}
+
+func TestWB06D35CCoordinatorSealedRejectionsSurviveExhaustion(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	f, ctx := newWB06D34BFixture(t)
+	tx, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batch_selections SET merchant_id=$2,state='rejected',
+ reason_code='site_not_authorized' WHERE batch_id=$1::uuid`, f.batch, f.merchant); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches SET sealed_merchant_partitions=$2::jsonb
+ WHERE id=$1::uuid`, f.batch, wb06PartitionJSON(t, f.merchant, "active", "")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks SET state='running',failures=$2,
+ lease_token=gen_random_uuid(),lease_until=clock_timestamp()-interval '1 second'
+ WHERE id=$1::uuid`, f.coordinator, maxCopyFailures-1); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{db: f.db}
+	if _, err := s.claimCopyBatchCoordinatorTask(ctx); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal(err)
+	}
+	var kept int
+	if err := f.db.QueryRow(ctx, `SELECT count(*) FROM app.meli_copy_batches b JOIN app.meli_copy_batch_selections s
+ ON s.batch_id=b.id WHERE b.id=$1::uuid AND b.state='needs_review' AND s.state='rejected'
+ AND s.reason_code='site_not_authorized'`, f.batch).Scan(&kept); err != nil || kept != 2 {
+		t.Fatalf("kept=%d err=%v", kept, err)
+	}
+}
+
+func TestWB06D35CCoordinatorTransientFailureBudget(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	f, ctx := newWB06D34BFixture(t)
+	s := &Service{db: f.db}
+	for i := 0; i < maxCopyFailures; i++ {
+		task, err := s.claimCopyBatchCoordinatorTask(ctx)
+		if err != nil || task.Failures != i {
+			t.Fatalf("claim %d failures=%d err=%v", i, task.Failures, err)
+		}
+		for _, cause := range []error{ErrCopyBatchCoordinatorStepYield, context.Canceled, ListingPlatformError(429), &importMigrationWaitError{}} {
+			if err := s.retryCopyBatchCoordinatorFailure(ctx, task, cause, time.Second); !errors.Is(err, cause) {
+				t.Fatalf("charged %v: %v", cause, err)
+			}
+		}
+		cause := error(context.DeadlineExceeded)
+		if i%2 == 1 {
+			cause = ListingPlatformError(503)
+		}
+		if err := s.retryCopyBatchCoordinatorFailure(ctx, task, cause, time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.retryCopyBatchCoordinatorFailure(ctx, task, cause, time.Second); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+			t.Fatalf("duplicate: %v", err)
+		}
+		if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET next_due_at=clock_timestamp() WHERE id=$1::uuid AND state='retry_wait'`, f.coordinator); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ok bool
+	if err := f.db.QueryRow(ctx, `SELECT t.failures=$2 AND t.state='needs_review' AND t.error_code='retry_exhausted' AND b.state='needs_review'
+ FROM app.meli_copy_tasks t JOIN app.meli_copy_batches b ON b.id=t.batch_id WHERE t.id=$1::uuid`, f.coordinator, maxCopyFailures).Scan(&ok); err != nil || !ok {
+		t.Fatalf("failure budget not settled: %v", err)
+	}
+}
+
+func TestWB06D35CCoordinatorClaimReclaimsExpiredLease(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	f, ctx := newWB06D34BFixture(t)
+	s := &Service{db: f.db}
+
+	var oldLease string
+	if err := f.db.QueryRow(ctx, `UPDATE app.meli_copy_tasks
+ SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()-interval '1 second',
+     failures=2,attempts=7,next_due_at=clock_timestamp()-interval '1 minute'
+ WHERE id=$1::uuid RETURNING lease_token::text`, f.coordinator).Scan(&oldLease); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := s.claimCopyBatchCoordinatorTask(ctx)
+	if err != nil {
+		t.Fatalf("expired coordinator lease was not reclaimed: %v", err)
+	}
+	if claimed.ID != f.coordinator || claimed.BatchID != f.batch || claimed.State != "running" ||
+		claimed.Lease == "" || claimed.Lease == oldLease || claimed.Failures != 3 || claimed.Attempts != 8 {
+		t.Fatalf("expired coordinator lease recovery mismatch: %+v oldLease=%s", claimed, oldLease)
+	}
+	var state, lease string
+	var failures, attempts int
+	var active bool
+	if err := f.db.QueryRow(ctx, `SELECT state,lease_token::text,lease_until>clock_timestamp(),failures,attempts
+ FROM app.meli_copy_tasks WHERE id=$1::uuid`, f.coordinator).Scan(&state, &lease, &active, &failures, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	if state != "running" || lease != claimed.Lease || !active || failures != 3 || attempts != 8 {
+		t.Fatalf("reclaimed lease was not persisted: state=%s lease=%s active=%t failures=%d attempts=%d",
+			state, lease, active, failures, attempts)
+	}
+}
+
+func TestWB06D35CCoordinatorSettlementLeaseRecovery(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	f, ctx := newWB06D34BFixture(t)
+	s := &Service{db: f.db}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET state='running',lease_token=gen_random_uuid(),
+ lease_until=clock_timestamp()-interval '1 second',failures=$2,attempts=5,checkpoint='saved'
+ WHERE id=$1::uuid`, f.coordinator, maxCopyFailures-1); err != nil {
+		t.Fatal(err)
+	}
+	var previous string
+	for _, state := range []string{"retry_wait", "running", "running"} {
+		task, err := s.claimCopyBatchCoordinatorLease(ctx)
+		if err != nil || task.SettlementReason != "retry_exhausted" || task.Failures != maxCopyFailures ||
+			task.Attempts != 5 || task.Lease == previous || string(task.Checkpoint) != "saved" {
+			t.Fatalf("settlement claim changed work counters or checkpoint: failures=%d attempts=%d err=%v", task.Failures, task.Attempts, err)
+		}
+		previous = task.Lease
+		if err := s.reserveCopyBatchCoordinatorGET(ctx, task); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+			t.Fatalf("GET on settlement lease: %v", err)
+		}
+		if err := s.retryCopyBatchCoordinatorFailure(ctx, task, ErrListingTransport, time.Second); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+			t.Fatalf("retry on settlement lease: %v", err)
+		}
+		if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET state=$2,next_due_at=clock_timestamp(),
+ lease_token=CASE WHEN $2='running' THEN lease_token END,
+ lease_until=CASE WHEN $2='running' THEN clock_timestamp()-interval '1 second' END
+ WHERE id=$1::uuid`, task.ID, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.claimCopyBatchCoordinatorTask(ctx); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal(err)
+	}
+	var ok bool
+	if err := f.db.QueryRow(ctx, `SELECT t.settlement_reason IS NULL AND t.checkpoint IS NULL AND t.state='needs_review'
+ AND t.failures=$2 AND t.attempts=5 AND b.provider_get_attempts_reserved=0
+ FROM app.meli_copy_tasks t JOIN app.meli_copy_batches b ON b.id=t.batch_id WHERE t.id=$1::uuid`, f.coordinator, maxCopyFailures).Scan(&ok); err != nil || !ok {
+		t.Fatalf("recovery failed: %v", err)
+	}
+}
+
+func TestWB06D35CCoordinatorClaimExhaustsRepeatedExpiredLeases(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	f, ctx := newWB06D34BFixture(t)
+	s := &Service{db: f.db}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks
+ SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()-interval '1 second',
+     failures=$2,attempts=4,checkpoint='stale checkpoint',next_due_at=clock_timestamp()-interval '1 minute'
+ WHERE id=$1::uuid`, f.coordinator, maxCopyFailures-1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.claimCopyBatchCoordinatorTask(ctx); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("exhausted coordinator was returned for execution: %v", err)
+	}
+	var state, code string
+	var failures, attempts int
+	var lease *string
+	var leaseUntil, finishedAt *time.Time
+	var checkpoint []byte
+	if err := f.db.QueryRow(ctx, `SELECT state,error_code,failures,attempts,lease_token::text,lease_until,finished_at,checkpoint
+ FROM app.meli_copy_tasks WHERE id=$1::uuid`, f.coordinator).Scan(
+		&state, &code, &failures, &attempts, &lease, &leaseUntil, &finishedAt, &checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	if state != "needs_review" || code != "retry_exhausted" || failures != maxCopyFailures ||
+		attempts != 4 || lease != nil || leaseUntil != nil || finishedAt == nil || checkpoint != nil {
+		t.Fatalf("exhausted coordinator did not fail closed: state=%s code=%s failures=%d attempts=%d lease=%v leaseUntil=%v finished=%v checkpoint=%q",
+			state, code, failures, attempts, lease, leaseUntil, finishedAt, checkpoint)
+	}
+	var batchState string
+	var batchFinished *time.Time
+	var reviewRows int
+	if err := f.db.QueryRow(ctx, `SELECT state,finished_at FROM app.meli_copy_batches WHERE id=$1::uuid`, f.batch).Scan(&batchState, &batchFinished); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.QueryRow(ctx, `SELECT count(*) FROM app.meli_copy_batch_selections
+ WHERE batch_id=$1::uuid AND state='needs_review' AND reason_code='retry_exhausted'`, f.batch).Scan(&reviewRows); err != nil {
+		t.Fatal(err)
+	}
+	if batchState != "needs_review" || batchFinished == nil || reviewRows != 2 {
+		t.Fatalf("exhausted resolving Batch was not atomically terminalized: state=%s finished=%v reviewRows=%d",
+			batchState, batchFinished, reviewRows)
+	}
+}
+
+func TestWB06D35CCoordinatorGETReservationUnknownCommitReadback(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	f, ctx := newWB06D34BFixture(t)
+	var lease string
+	if err := f.db.QueryRow(ctx, `UPDATE app.meli_copy_tasks
+ SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds'
+ WHERE id=$1::uuid RETURNING lease_token::text`, f.coordinator).Scan(&lease); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{db: f.db}
+	task := copyBatchCoordinatorTask{ID: f.coordinator, Owner: f.owner, BatchID: f.batch, Lease: lease}
+	lostAck := errors.New("synthetic COMMIT acknowledgement lost")
+	err := s.reserveCopyBatchCoordinatorGETWithCommit(ctx, task, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		return lostAck
+	})
+	if err != nil {
+		t.Fatalf("authoritative exact +1 readback did not accept committed reservation: %v", err)
+	}
+	var reserved int
+	if err := f.db.QueryRow(ctx, `SELECT provider_get_attempts_reserved FROM app.meli_copy_batches WHERE id=$1::uuid`, f.batch).Scan(&reserved); err != nil || reserved != 1 {
+		t.Fatalf("ambiguous COMMIT reservation count=%d err=%v", reserved, err)
+	}
+
+	// A failure before COMMIT must not be mistaken for a successful reservation.
+	notCommitted := errors.New("synthetic COMMIT failed before commit")
+	err = s.reserveCopyBatchCoordinatorGETWithCommit(ctx, task, func(context.Context, pgx.Tx) error {
+		return notCommitted
+	})
+	if !errors.Is(err, notCommitted) || !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+		t.Fatalf("uncommitted reservation was not rejected by readback: %v", err)
+	}
+	if err := f.db.QueryRow(ctx, `SELECT provider_get_attempts_reserved FROM app.meli_copy_batches WHERE id=$1::uuid`, f.batch).Scan(&reserved); err != nil || reserved != 1 {
+		t.Fatalf("failed COMMIT changed reservation count=%d err=%v", reserved, err)
+	}
+}
+
+func TestWB06D35CCoordinatorGETReservationFencedAndMonotonic(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	f, ctx := newWB06D34BFixture(t)
+	var lease string
+	if err := f.db.QueryRow(ctx, `UPDATE app.meli_copy_tasks
+ SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds'
+ WHERE id=$1::uuid RETURNING lease_token::text`, f.coordinator).Scan(&lease); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{db: f.db}
+	task := copyBatchCoordinatorTask{ID: f.coordinator, Owner: f.owner, BatchID: f.batch, Lease: lease}
+	for want := 1; want <= 2; want++ {
+		if err := s.reserveCopyBatchCoordinatorGET(ctx, task); err != nil {
+			t.Fatalf("reservation %d: %v", want, err)
+		}
+		var got int
+		if err := f.db.QueryRow(ctx, `SELECT provider_get_attempts_reserved FROM app.meli_copy_batches WHERE id=$1::uuid`, f.batch).Scan(&got); err != nil || got != want {
+			t.Fatalf("reservation count=%d want=%d err=%v", got, want, err)
+		}
+	}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_batches
+ SET provider_get_attempts_reserved=provider_get_attempts_reserved+2 WHERE id=$1::uuid`, f.batch); err == nil {
+		t.Fatal("multi-step GET reservation counter jump was accepted")
+	}
+	var afterJump int
+	if err := f.db.QueryRow(ctx, `SELECT provider_get_attempts_reserved FROM app.meli_copy_batches WHERE id=$1::uuid`, f.batch).Scan(&afterJump); err != nil || afterJump != 2 {
+		t.Fatalf("rejected counter jump changed persisted value: got=%d err=%v", afterJump, err)
+	}
+	if _, err := f.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1::uuid`, f.coordinator); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reserveCopyBatchCoordinatorGET(ctx, task); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+		t.Fatalf("expired lease reserved another GET: %v", err)
+	}
+	var got int
+	if err := f.db.QueryRow(ctx, `SELECT provider_get_attempts_reserved FROM app.meli_copy_batches WHERE id=$1::uuid`, f.batch).Scan(&got); err != nil || got != 2 {
+		t.Fatalf("stale lease changed monotonic counter: got=%d err=%v", got, err)
+	}
+}
+
+func TestWB06D35CCoordinatorGETReservationEnforcesBatchCapAndCancellation(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	f, ctx := newWB06D34BFixture(t)
+
+	// Seed a valid persisted boundary state on INSERT. The separate monotonic
+	// test proves that every subsequent UPDATE is exactly +1.
+	var batchID, requestID, coordinatorID string
+	tx, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow(ctx, `SELECT gen_random_uuid()::text,gen_random_uuid()::text`).Scan(&batchID, &requestID); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batches
+ (id,owner_user_id,request_id,payload_digest,provider_get_attempts_reserved)
+ VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5)`,
+		batchID, f.owner, requestID, strings.Repeat("c", 64), copyBatchCoordinatorMaxGET); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	for ordinal := 1; ordinal <= 2; ordinal++ {
+		if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_batch_selections
+ (owner_user_id,batch_id,ordinal,store_id,site_id,logistic_type,item_id,state,merchant_id)
+ VALUES($1::uuid,$2::uuid,$3,$4::uuid,'MLB','remote',$5,'pending_identity',$6)`,
+			f.owner, batchID, ordinal, f.store, fmt.Sprintf("MLB900%03d", 600+ordinal), f.merchant); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+	}
+	if err := tx.QueryRow(ctx, `INSERT INTO app.meli_copy_tasks
+ (owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id,task_kind,batch_id)
+ VALUES($1::uuid,$2::uuid,$3::uuid,$4,'987654','MLB','remote','MLB900601','batch_resolve',$2::uuid)
+ RETURNING id::text`, f.owner, batchID, f.store, f.merchant).Scan(&coordinatorID); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var lease string
+	if err := f.db.QueryRow(ctx, `UPDATE app.meli_copy_tasks
+ SET state='running',lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds'
+ WHERE id=$1::uuid RETURNING lease_token::text`, coordinatorID).Scan(&lease); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Service{db: f.db}
+	task := copyBatchCoordinatorTask{ID: coordinatorID, Owner: f.owner, BatchID: batchID, Lease: lease}
+	if err := s.reserveCopyBatchCoordinatorGET(ctx, task); !errors.Is(err, ErrCopyBatchCapacityExceeded) {
+		t.Fatalf("4097th batch GET reservation accepted: %v", err)
+	}
+	var got int
+	if err := f.db.QueryRow(ctx, `SELECT provider_get_attempts_reserved FROM app.meli_copy_batches WHERE id=$1::uuid`, batchID).Scan(&got); err != nil || got != copyBatchCoordinatorMaxGET {
+		t.Fatalf("capacity rejection changed counter: got=%d err=%v", got, err)
+	}
+	if err := s.cancelCopyBatchRecord(ctx, f.owner, batchID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reserveCopyBatchCoordinatorGET(ctx, task); !errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+		t.Fatalf("cancelled batch reserved another GET: %v", err)
+	}
+}
+
+func TestWB06D35CCoordinatorGETBudgetConfiguration(t *testing.T) {
+	var budget *copyBatchCoordinatorGETBudget
+	for _, b := range []*copyBatchCoordinatorGETBudget{budget, {}} {
+		if err := b.wrap(context.Background(), func(string, any) error { return nil })("", nil); !errors.Is(err, errCopyBatchGETConfiguration) {
+			t.Fatalf("configuration: %v", err)
+		}
+	}
+}
+
+func TestWB06D35CCoordinatorGETBudgetReservesBeforeNetworkAndCapsAt200(t *testing.T) {
+	reserveCalls, networkCalls := 0, 0
+	base := func(path string, target any) error {
+		networkCalls++
+		if path != "/probe" {
+			t.Fatalf("unexpected path %s", path)
+		}
+		return json.Unmarshal([]byte(`{"ok":true}`), target)
+	}
+	budget := &copyBatchCoordinatorGETBudget{
+		task:    copyBatchCoordinatorTask{ID: "11111111-1111-4111-8111-111111111111"},
+		started: time.Now(),
+		reserve: func(context.Context, copyBatchCoordinatorTask) error {
+			reserveCalls++
+			if networkCalls+1 != reserveCalls {
+				t.Fatal("network was attempted before durable reservation")
+			}
+			return nil
+		},
+	}
+	get := budget.wrap(context.Background(), base)
+	for i := 0; i < copyBatchCoordinatorMaxStepGET; i++ {
+		var out map[string]bool
+		if err := get("/probe", &out); err != nil || !out["ok"] {
+			t.Fatalf("GET %d failed: out=%v err=%v", i, out, err)
+		}
+	}
+	var out map[string]bool
+	if err := get("/probe", &out); !errors.Is(err, ErrCopyBatchCoordinatorStepYield) {
+		t.Fatalf("201st GET did not yield: %v", err)
+	}
+	if reserveCalls != 200 || networkCalls != 200 {
+		t.Fatalf("step budget counts differ: reserve=%d network=%d", reserveCalls, networkCalls)
+	}
+}
+
+func TestWB06D35CCoordinatorGETBudgetYieldsBeforeReservationAtDeadline(t *testing.T) {
+	reserveCalls, networkCalls := 0, 0
+	budget := &copyBatchCoordinatorGETBudget{
+		reserve: func(context.Context, copyBatchCoordinatorTask) error { reserveCalls++; return nil },
+		started: time.Now().Add(-copyBatchCoordinatorStepTimeout - time.Second),
+	}
+	get := budget.wrap(context.Background(), func(string, any) error { networkCalls++; return nil })
+	if err := get("/probe", &map[string]any{}); !errors.Is(err, ErrCopyBatchCoordinatorStepYield) {
+		t.Fatalf("expired step did not yield: %v", err)
+	}
+	if reserveCalls != 0 || networkCalls != 0 {
+		t.Fatalf("expired step attempted work: reserve=%d network=%d", reserveCalls, networkCalls)
+	}
+}
+
+func TestWB06D35CCoordinatorGETBudgetPropagatesReservationFailure(t *testing.T) {
+	want := errors.New("synthetic reservation unavailable")
+	reserveCalls, networkCalls := 0, 0
+	budget := &copyBatchCoordinatorGETBudget{
+		reserve: func(context.Context, copyBatchCoordinatorTask) error { reserveCalls++; return want },
+		started: time.Now(),
+	}
+	get := budget.wrap(context.Background(), func(string, any) error { networkCalls++; return nil })
+	if err := get("/probe", &map[string]any{}); !errors.Is(err, want) {
+		t.Fatalf("reservation error was not returned: %v", err)
+	}
+	if reserveCalls != 1 || networkCalls != 0 {
+		t.Fatalf("network called without reservation: reserve=%d network=%d", reserveCalls, networkCalls)
+	}
+}

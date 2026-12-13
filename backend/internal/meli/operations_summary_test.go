@@ -2,6 +2,7 @@ package meli
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -97,7 +98,50 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 		($1,$2,'900','test-client','111','marketplace_orders','3',now())`, storeA, ownerA); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_customer_notifications SET
+		answer=CASE WHEN topic='marketplace_questions' AND resource_id='2' THEN 'fixture seller answer' ELSE answer END,
+		body=CASE WHEN topic='marketplace_messages' AND direction='outgoing' THEN 'fixture outgoing reply' ELSE body END
+		WHERE store_id=$1`, storeA); err != nil {
+		t.Fatal(err)
+	}
 	svc := &Service{db: db, cfg: Config{ClientID: "test-client"}}
+	questions, err := svc.ListAfterSales(ctx, ownerA, storeA, "MLB", "question", "", 50, "")
+	if err != nil || len(questions.Items) != 2 || questions.NextCursor != "" {
+		t.Fatalf("question projection list: %+v %v", questions, err)
+	}
+	if questions.Items[0].ResourceID != "2" || questions.Items[0].Answer != "fixture seller answer" || questions.Items[1].Answer != "" {
+		t.Fatalf("stored question reply not preserved: %+v", questions)
+	}
+	messages, err := svc.ListAfterSales(ctx, ownerA, storeA, "MLB", "message", "", 50, "")
+	if err != nil || len(messages.Items) != 2 || messages.NextCursor != "" {
+		t.Fatalf("message projection list: %+v %v", messages, err)
+	}
+	if messages.Items[0].Direction != "outgoing" || messages.Items[0].Body != "fixture outgoing reply" || messages.Items[1].Direction != "incoming" {
+		t.Fatalf("stored seller reply and buyer message are not distinct: %+v", messages)
+	}
+	claims, err := svc.ListAfterSales(ctx, ownerA, storeA, "MLB", "claim", "", 50, "")
+	if err != nil || len(claims.Items) != 2 || claims.Items[0].EvidenceCurrent ||
+		claims.Items[0].ClaimEvidence != "unknown" || claims.Items[0].DueAt != nil ||
+		claims.Items[1].EvidenceCurrent || claims.Items[1].ClaimEvidence != "unknown" ||
+		claims.Items[1].DueAt != nil {
+		t.Fatalf("claim projection list: %+v %v", claims, err)
+	}
+	first, err := svc.ListAfterSales(ctx, ownerA, storeA, "MLB", "", "", 2, "")
+	if err != nil || len(first.Items) != 2 || first.NextCursor == "" {
+		t.Fatalf("first after-sales page: %+v %v", first, err)
+	}
+	second, err := svc.ListAfterSales(ctx, ownerA, storeA, "MLB", "", "", 2, first.NextCursor)
+	if err != nil || len(second.Items) != 2 || second.NextCursor == "" ||
+		(first.Items[0].ResourceID == second.Items[0].ResourceID && first.Items[0].Kind == second.Items[0].Kind) {
+		t.Fatalf("second after-sales page or cursor: %+v %v", second, err)
+	}
+	foreignAfterSales, err := svc.ListAfterSales(ctx, ownerB, storeA, "", "", "", 50, "")
+	if err != nil || len(foreignAfterSales.Items) != 0 {
+		t.Fatalf("foreign after-sales projection leaked: %+v %v", foreignAfterSales, err)
+	}
+	if _, err := svc.ListAfterSales(ctx, ownerA, storeA, "mlb", "", "", 50, ""); !errors.Is(err, ErrInvalidAfterSalesFilter) {
+		t.Fatalf("invalid site filter accepted: %v", err)
+	}
 	got, err := svc.OperationsSummary(ctx, ownerA)
 	if err != nil {
 		t.Fatal(err)
@@ -160,6 +204,41 @@ func TestOperationsSummaryOwnerScopedAndAccuratePostgres(t *testing.T) {
 		t.Fatalf("printed label must remain visible in activity but not todos: activity=%v todos=%v", printedLabelInActivity, printedLabelInTodos)
 	}
 
+	// The shared claim deadline predicate includes a verified detail-only seller date,
+	// but must not surface a due date for a closed claim even if its legacy due_at is set.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_claim_notifications SET
+		action_responsible=CASE WHEN claim_id='1' THEN 'seller' ELSE '' END,
+		detail_due_at=CASE WHEN claim_id='1' THEN now()+interval '1 day' END,
+		claim_evidence=CASE WHEN claim_id='1' THEN 'verified' ELSE 'unknown' END,
+		claim_evidence_checked_at=CASE WHEN claim_id='1' THEN checked_at END,
+		due_at=CASE WHEN claim_id='2' THEN now()+interval '1 day' END
+		WHERE store_id=$1`, storeA); err != nil {
+		t.Fatal(err)
+	}
+	claimPage, err := svc.ListAfterSales(ctx, ownerA, storeA, "MLB", "claim", "", 50, "")
+	if err != nil || len(claimPage.Items) != 2 ||
+		claimPage.Items[0].ResourceID != "2" || claimPage.Items[0].DueAt != nil || claimPage.Items[0].DueKind != "" ||
+		claimPage.Items[1].ResourceID != "1" || !claimPage.Items[1].EvidenceCurrent ||
+		claimPage.Items[1].ClaimEvidence != "verified" || claimPage.Items[1].DueAt == nil || claimPage.Items[1].DueKind != "detail" {
+		t.Fatalf("detail-only deadline or closed-claim exclusion: %+v %v", claimPage, err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_claim_notifications SET
+		due_at=now()+interval '1 day',detail_due_at=NULL,claim_evidence='incomplete',
+		claim_evidence_checked_at=checked_at,action_responsible='seller'
+		WHERE store_id=$1 AND claim_id='1'`, storeA); err != nil {
+		t.Fatal(err)
+	}
+	resourceDeadlinePage, err := svc.ListAfterSales(ctx, ownerA, storeA, "MLB", "claim", "", 50, "")
+	if err != nil || len(resourceDeadlinePage.Items) != 2 ||
+		resourceDeadlinePage.Items[1].ResourceID != "1" || resourceDeadlinePage.Items[1].DueAt == nil ||
+		resourceDeadlinePage.Items[1].DueKind != "resource" || resourceDeadlinePage.Items[1].ClaimEvidence != "incomplete" {
+		t.Fatalf("resource deadline was not preserved with incomplete detail evidence: %+v %v", resourceDeadlinePage, err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_claim_notifications SET action_responsible='',
+		detail_due_at=NULL,claim_evidence='unknown',claim_evidence_checked_at=NULL,due_at=NULL
+		WHERE store_id=$1`, storeA); err != nil {
+		t.Fatal(err)
+	}
 	// An opened claim alone is not evidence of new pending action.
 	if _, err := db.Exec(ctx, `UPDATE app.meli_claim_notifications SET due_at=now()+interval '1 day'
 		WHERE store_id=$1 AND claim_id='1'`, storeA); err != nil {

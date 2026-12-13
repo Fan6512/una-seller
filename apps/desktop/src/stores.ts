@@ -1,3 +1,4 @@
+import type { AfterSalesRefreshResult } from "./afterSalesConversation";
 import { copyTaskPath, copyTaskPayload, type CopyTaskSelection, type CopyTaskStatus } from "./copyTaskModel";
 import { authLifetime, getAccessToken, rejectSession } from "./auth";
 import { apiBase } from "./collections";
@@ -24,6 +25,38 @@ export type StoreConnection = {
   publication_mode_checked_at?: string | null;
   publication_evidence?: PublicationEvidence | null;
 };
+
+export type AfterSalesConversation = { storeId: string; siteId: string; sellerId: string; packId: string };
+export type AfterSalesKind = "question" | "message" | "claim";
+export type AfterSalesItem = {
+  can_read_claim?: boolean;
+  can_reply?: boolean;
+  reply_state?: "reserved" | "verifying" | "unknown" | "accepted" | "rejected";
+  kind: AfterSalesKind;
+  store_id: string;
+  site_id: string;
+  seller_id: string;
+  resource_id: string;
+  related_id: string;
+  status: string;
+  stage: string;
+  claim_type: string;
+  reason_code: string;
+  body: string;
+  translated_body: string;
+  answer: string;
+  direction: string;
+  created_at: string;
+  checked_at: string;
+  time_kind: "created" | "updated";
+  due_at?: string | null;
+  due_kind: "" | "resource" | "detail";
+  seller_mandatory: boolean;
+  action_responsible: string;
+  claim_evidence: string;
+  evidence_current: boolean;
+};
+export type AfterSalesPage = { items: AfterSalesItem[]; next_cursor?: string; can_refresh?: boolean };
 
 export type PublicationEvidence = {
   publication_mode: "fully_managed" | "standard_up" | "legacy_candidate" | "undetermined";
@@ -298,6 +331,93 @@ export function watchStoreList(listener: (items: StoreConnection[]) => void) {
   const { storeListeners } = storeSession(lifetime);
   storeListeners.add(listener);
   return () => { storeListeners.delete(listener); };
+}
+
+export function recheckAfterSalesReply(item: AfterSalesItem) {
+  return storeRequest<{ status: "accepted" }>("/api/v1/stores/after-sales/recheck", "POST",
+    AbortSignal.timeout(20000), false,
+    JSON.stringify({ kind: item.kind, store_id: item.store_id, site_id: item.site_id,
+      seller_id: item.seller_id, ...(item.kind === "message" ? { pack_id: item.related_id } : { resource_id: item.resource_id }) }),
+    () => "尚未确认发送结果，请核对平台或稍后重新核验；不会重发");
+}
+
+export const claimReplyLocked = "发送结果待确认，此索赔已暂停在工作台回复。请先到美客多核对，勿重复发送。";
+
+export function submitAfterSalesReply(item: AfterSalesItem, text: string, thread?: ClaimThread) {
+  const { kind, store_id, site_id, seller_id, resource_id, checked_at } = item;
+  return storeRequest<{ status: "accepted" }>("/api/v1/stores/after-sales/reply", "POST",
+    AbortSignal.timeout(20000), false,
+    JSON.stringify({ kind, store_id, site_id, seller_id, resource_id, checked_at, text, confirmed: true,
+      revision: thread?.revision, receiver_role: thread?.receiver_role }),
+    code => {
+      if (code === "after_sales_conversation_blocked") return "美客多已限制此会话回复，仍可查看已同步消息。";
+      if (code === "after_sales_conversation_unverified") return "暂时无法确认美客多会话状态，未发送。请重新更新会话。";
+      if (code === "after_sales_reply_history_too_long") return "会话超过工作台的回复范围，仍可补齐和查看历史。";
+      if (code === "after_sales_translation_pending") return "这笔订单有消息正在翻译，暂不能核验回复。请稍后再试，或到美客多卖家中心回复。";
+      if (code === "after_sales_history_changed" || code === "after_sales_scope") return "记录或权限已变化，请重新读取后核实";
+      if (code === "after_sales_disabled") return "发送功能未启用";
+      if (code === "after_sales_invalid") return "回复内容或目标无效";
+      if (code === "after_sales_claim_rejected") return "美客多明确拒绝了此次发送。请检查店铺授权，再更新索赔对话。";
+      return kind === "claim" ? claimReplyLocked : "发送结果待确认，请先到平台查看，勿重复发送";
+    });
+}
+
+export type ClaimThread = {
+  reply_state?: AfterSalesItem["reply_state"] | "rejected";
+  ambiguous_messages?: boolean;
+  can_reply?: boolean;
+  revision: string; seller_role: string; receiver_role?: string;
+  messages: { sender_role: string; receiver_role: string; date_created: string; message: string; translated_message: string }[];
+};
+
+export function readClaimThread({ store_id, site_id, seller_id, resource_id }: AfterSalesItem, signal: AbortSignal) {
+  return storeRequest<ClaimThread>("/api/v1/stores/after-sales/claim-messages", "POST", signal, false,
+    JSON.stringify({ store_id, site_id, seller_id, resource_id }),
+    code => code === "after_sales_limited" ? "平台限流，请稍后再试" : "无法读取索赔对话，请检查授权及读取开关");
+}
+
+export async function refreshAfterSalesConversation(
+  conversation: AfterSalesConversation, signal: AbortSignal, historyCursor?: string,
+): Promise<AfterSalesRefreshResult> {
+  return storeRequest<AfterSalesRefreshResult>(
+    "/api/v1/stores/after-sales/refresh", "POST", signal, false, JSON.stringify({
+      store_id: conversation.storeId, site_id: conversation.siteId,
+      seller_id: conversation.sellerId, pack_id: conversation.packId,
+      history_cursor: historyCursor,
+    }), (code) => {
+      if (code === "after_sales_platform_access") return "平台未授权读取该会话";
+      if (code === "after_sales_limited") return "平台限流，请稍后再试";
+      if (code === "after_sales_cursor_expired") return "历史补齐进度已失效，请重新更新会话";
+      if (code === "after_sales_history_changed") return "平台会话有变化，请重新更新后再补历史";
+      return "未能从美客多更新会话";
+    });
+}
+
+export async function listAfterSales(options: {
+  storeId?: string;
+  siteId?: string;
+  kind?: AfterSalesKind;
+  conversation?: { packId: string; sellerId: string };
+  status?: string;
+  cursor?: string;
+  limit?: number;
+}, signal: AbortSignal): Promise<AfterSalesPage> {
+  const query = new URLSearchParams();
+  if (options.storeId) query.set("store_id", options.storeId);
+  if (options.siteId) query.set("site_id", options.siteId);
+  if (options.kind) query.set("kind", options.kind);
+  if (options.conversation) {
+    query.set("pack_id", options.conversation.packId);
+    query.set("seller_id", options.conversation.sellerId);
+  }
+  if (options.status) query.set("status", options.status);
+  if (options.cursor) query.set("cursor", options.cursor);
+  if (options.limit) query.set("limit", String(options.limit));
+  return storeRequest<AfterSalesPage>(
+    "/api/v1/stores/after-sales?" + query.toString(),
+    "GET",
+    signal,
+  );
 }
 
 export function listStores(fresh = false): Promise<StoreConnection[]> {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/Fan6512/una-seller/backend/internal/cbtcategory"
 	"github.com/Fan6512/una-seller/backend/internal/meli"
+	"github.com/Fan6512/una-seller/backend/internal/notifications"
 )
 
 type storeAPI struct {
@@ -121,9 +122,176 @@ func (a storeAPI) start(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"authorization_url": link})
 }
 
+func (a storeAPI) afterSales(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	owner, ok := a.requireOwner(w, r)
+	if !ok {
+		return
+	}
+	query := r.URL.Query()
+	limit := 0
+	if raw := query.Get("limit"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid after-sales limit")
+			return
+		}
+		limit = parsed
+	}
+	var page meli.AfterSalesPage
+	var err error
+	if query.Has("pack_id") || query.Has("seller_id") {
+		if query.Get("kind") != "message" || query.Has("status") || len(query["pack_id"]) != 1 || len(query["seller_id"]) != 1 {
+			writeError(w, http.StatusBadRequest, "invalid after-sales conversation filter")
+			return
+		}
+		page, err = a.service.ListAfterSalesConversation(r.Context(), owner, query.Get("store_id"),
+			query.Get("site_id"), query.Get("seller_id"), query.Get("pack_id"), limit, query.Get("cursor"))
+	} else {
+		page, err = a.service.ListAfterSales(r.Context(), owner, query.Get("store_id"),
+			query.Get("site_id"), query.Get("kind"), query.Get("status"), limit, query.Get("cursor"))
+	}
+	switch {
+	case errors.Is(err, meli.ErrInvalidAfterSalesFilter):
+		writeError(w, http.StatusBadRequest, "invalid after-sales filter")
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "could not read after-sales records")
+	default:
+		writeJSON(w, http.StatusOK, page)
+	}
+}
+
+// Platform reads stay separate from the local list.
+func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	owner, ok := a.requireOwner(w, r)
+	if !ok {
+		return
+	}
+	if r.URL.Path == "/api/v1/stores/after-sales/recheck" {
+		var input struct {
+			meli.AfterSalesTarget
+			Kind string `json:"kind"`
+			Pack string `json:"pack_id"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			writeError(w, 400, "after_sales_invalid")
+			return
+		}
+		if input.Kind == "message" {
+			if input.Pack == "" || input.Resource != "" {
+				writeError(w, http.StatusBadRequest, "after_sales_invalid")
+				return
+			}
+			input.Resource = input.Pack
+		} else if input.Pack != "" {
+			writeError(w, http.StatusBadRequest, "after_sales_invalid")
+			return
+		}
+		err := a.service.RecheckAfterSalesReply(r.Context(), owner, input.Kind, input.AfterSalesTarget)
+		writeAfterSalesResult(w, map[string]string{"status": "accepted"}, err)
+		return
+	}
+	if r.URL.Path == "/api/v1/stores/after-sales/reply" {
+		var reply meli.AfterSalesReply
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&reply) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			writeError(w, 400, "after_sales_invalid")
+			return
+		}
+		err := a.service.ReplyAfterSales(r.Context(), owner, reply)
+		writeAfterSalesResult(w, map[string]string{"status": "accepted"}, err)
+		return
+	}
+	if r.URL.Path == "/api/v1/stores/after-sales/claim-messages" {
+		var target meli.AfterSalesTarget
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&target) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			writeError(w, 400, "after_sales_invalid")
+			return
+		}
+		result, err := a.service.ClaimMessages(r.Context(), owner, target)
+		writeAfterSalesResult(w, result, err)
+		return
+	}
+	var input struct {
+		Store         string `json:"store_id"`
+		Site          string `json:"site_id"`
+		Seller        string `json:"seller_id"`
+		Pack          string `json:"pack_id"`
+		HistoryCursor string `json:"history_cursor"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil || decoder.Decode(&struct{}{}) != io.EOF {
+		writeError(w, http.StatusBadRequest, "after_sales_invalid")
+		return
+	}
+	result, err := a.service.RefreshAfterSalesConversation(r.Context(), owner, input.Store, input.Site, input.Seller, input.Pack, input.HistoryCursor)
+	writeAfterSalesResult(w, result, err)
+}
+func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
+	var limited *meli.OrderRateLimitError
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, result)
+	case errors.Is(err, meli.ErrClaimReplyRejected):
+		writeError(w, http.StatusConflict, "after_sales_claim_rejected")
+	case errors.Is(err, meli.ErrReplyUnknown):
+		writeError(w, 409, "after_sales_unknown")
+	case errors.Is(err, meli.ErrAfterSalesSyncDisabled):
+		writeError(w, http.StatusServiceUnavailable, "after_sales_disabled")
+	case errors.Is(err, meli.ErrReplyTranslationPending):
+		writeError(w, http.StatusConflict, "after_sales_translation_pending")
+	case errors.Is(err, meli.ErrAfterSalesCursorExpired):
+		writeError(w, http.StatusConflict, "after_sales_cursor_expired")
+	case errors.Is(err, meli.ErrPackConversationBlocked):
+		writeError(w, http.StatusConflict, "after_sales_conversation_blocked")
+	case errors.Is(err, meli.ErrPackConversationUnverified):
+		writeError(w, http.StatusConflict, "after_sales_conversation_unverified")
+	case errors.Is(err, meli.ErrPackReplyTooLong):
+		writeError(w, http.StatusConflict, "after_sales_reply_history_too_long")
+	case errors.Is(err, meli.ErrAfterSalesHistoryChanged):
+		writeError(w, http.StatusConflict, "after_sales_history_changed")
+	case errors.Is(err, meli.ErrInvalidAfterSalesFilter):
+		writeError(w, http.StatusBadRequest, "after_sales_invalid")
+	case errors.Is(err, meli.ErrSiteNotAuthorized), errors.Is(err, meli.ErrStoreNotFound), errors.Is(err, notifications.ErrScope):
+		writeError(w, http.StatusNotFound, "after_sales_scope")
+	case errors.Is(err, meli.ErrReauthorizationRequired), errors.Is(err, meli.ErrRefreshUnknown), errors.Is(err, meli.ListingPlatformError(http.StatusForbidden)), errors.Is(err, meli.ListingPlatformError(http.StatusUnauthorized)):
+		writeError(w, http.StatusConflict, "after_sales_platform_access")
+	case errors.As(err, &limited):
+		w.Header().Set("Retry-After", limited.RetryAfter())
+		writeError(w, http.StatusTooManyRequests, "after_sales_limited")
+	default:
+		writeError(w, http.StatusServiceUnavailable, "after_sales_incomplete")
+	}
+}
+
 // storeAction is a reusable ownership/status gate for store-scoped operations.
 // The platform Access Token never leaves Go, including on a successful check.
 func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/v1/stores/after-sales/recheck" || r.URL.Path == "/api/v1/stores/after-sales/reply" || r.URL.Path == "/api/v1/stores/after-sales/refresh" || r.URL.Path == "/api/v1/stores/after-sales/claim-messages" {
+		a.refreshAfterSales(w, r)
+		return
+	}
+	if r.URL.Path == "/api/v1/stores/after-sales" {
+		a.afterSales(w, r)
+		return
+	}
 	if r.URL.Path == "/api/v1/stores/listing-sync-tasks" {
 		owner, ok := a.requireOwner(w, r)
 		if ok {

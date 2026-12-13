@@ -12,6 +12,7 @@
 }
 
 /* Interaction feedback: do not animate font metrics or layout. */
+.una-switch-track, .una-segment span,
 :where(.app-shell, .login-page) :is(button, a, input, select, textarea, summary),
 .search-box, .password-field, .product-card-tile, .published-item, .product-pricing-tier,
 .listing-variant-image-options label, .capture-pill, .store-status,
@@ -32,7 +33,7 @@
 .refresh-button, .logout-action, .store-health-button, .page-actions button,
 .gallery-arrows button, .gallery-thumb, .orders-main-button,
 .orders-table-action, .orders-detail-head button, .listing-variant-images-button,
-.localized-title-actions button):active:not(:disabled) {
+.localized-title-actions button):active:not(:disabled):not([aria-disabled="true"]) {
   transform: scale(.98);
   transition-duration: var(--motion-fast);
   transition-timing-function: var(--motion-press-ease);
@@ -43,7 +44,30 @@
   transition-duration: var(--motion-hover);
 }
 
+.una-switch-track::after {
+  transition: transform var(--motion-standard) var(--motion-ease);
+}
+.desktop-nav-item { position: relative; }
+.desktop-nav-item::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  width: 3px;
+  height: 16px;
+  border-radius: 2px;
+  background: var(--ui-accent);
+  opacity: 0;
+  transform: scaleY(.45);
+  transition: opacity var(--motion-fast) var(--motion-ease), transform var(--motion-standard) var(--motion-ease);
+}
+.desktop-nav-item[aria-current="page"]::before { opacity: 1; transform: scaleY(1); }
+.desktop-nav-item svg, .background-task-trigger svg {
+  transition: transform var(--motion-hover) var(--motion-ease);
+}
+.desktop-nav-item:active svg, .background-task-trigger:active svg { transform: scale(.92); }
+
 /* Stable type metrics when switching a selected tab or validation state. */
+.desktop-nav-item, .after-sales-tabs button,
 .settings-navigation button, .settings-navigation button[aria-pressed="true"],
 .workbench-tabs button, .workbench-tabs button[aria-selected="true"],
 .orders-tabs button, .orders-tabs button[aria-pressed="true"],
@@ -59,6 +83,9 @@
 [data-motion-entry="content"] {
   animation: una-content-in var(--motion-enter) var(--motion-ease);
 }
+.desktop-toolbar-page, .desktop-connection-alert, .store-empty, .store-row-feedback,
+.operations-error, .published-alert, .after-sales-error, .after-sales-empty, .orders-table-empty,
+.una-tooltip-bubble, .una-tab-unavailable, .listing-fields-note[role="alert"],
 .page-heading, .account-settings > .account-card, .store-link-panel,
 .loading-state, .empty-state, .load-error, .published-empty, .orders-empty,
 .orders-detail-loading, .orders-review, .workspace-feedback, .orders-notice,
@@ -116,6 +143,7 @@ dialog.una-dialog[open]::backdrop { animation: una-backdrop-in var(--motion-moda
   }
   /* Separate selector: an older WebView without backdrop support must not invalidate the universal rule. */
   dialog::backdrop { animation: none !important; transition: none !important; }
+  .desktop-nav-item:active svg, .background-task-trigger:active svg,
   :where(.app-shell, .login-page) :is(button, a):active {
     transform: none !important;
   }

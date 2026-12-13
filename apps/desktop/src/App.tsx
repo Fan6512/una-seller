@@ -24,7 +24,7 @@ import { workbenchGridTemplateColumns } from "./workbenchSplitLayout";
 import { effectiveWorkbenchView } from "./workbenchPresentation";
 import SourceProductMaterials, { SourceProductHeading } from "./SourceProductMaterials";
 import { sourceSiteLabel } from "./marketplaceLabels";
-import { cachedStores, checkStoreConnection, listStores, watchStoreList } from "./stores";
+import { cachedStores, checkStoreConnection, listStores, watchStoreList, type AfterSalesConversation } from "./stores";
 import { checkStoresOnLogin, resolveManualStoreCheck, storeHealthFromList, type StoreHealth } from "./storeLoginCheck";
 import PublishedListingsPage from "./PublishedListingsPage";
 import ListingSyncMonitor from "./ListingSyncMonitor";
@@ -33,6 +33,7 @@ import { createBackgroundTaskStore } from "./backgroundTaskStore";
 import { createCopyTaskStore } from "./copyTaskStore";
 import OrdersPage from "./OrdersPage";
 import OperationsPage from "./OperationsPage";
+import AfterSalesPage from "./AfterSalesPage";
 import WorkingDraftEditor from "./WorkingDraftEditor";
 import OwnProductsPage from "./OwnProductsPage";
 import ProductGroupsPage from "./ProductGroupsPage";
@@ -233,12 +234,16 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     return () => root.classList.remove("una-desktop-toolbar-document");
   }, []);
   const [section, setSection] = useState<DesktopSection>("operations");
+  const [orderConversation, setOrderConversation] = useState<AfterSalesConversation | null>(null);
+  useEffect(() => { if (section !== "afterSales") setOrderConversation(null); }, [section]);
+
   const [workspaceTab,setWorkspaceTab] = useState<"inbox"|"products"|"groups">("inbox");
   const inboxWorkspaceRef = useRef<HTMLDivElement>(null);
   const inboxSplit = useWorkbenchSplit("una-seller:workbench-split:inbox");
   const [showTransferred,setShowTransferred] = useState(false);
   const [checked,setChecked] = useState<Set<string>>(()=>new Set());
   const [approving,setApproving] = useState(false);
+  const [processed,setProcessed] = useState(0);
   const [approveNotice,setApproveNotice] = useState("");
   const [draftDirty,setDraftDirty] = useState(false);
   const [ownDirty,setOwnDirty] = useState(false);
@@ -577,7 +582,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     const reason=approvalBlockReason(checked.size,draftDirtyRef.current);
     if(reason){setApproveNotice(reason);return;}
     closeGuardState.current.approving = true;
-    setApproving(true);setApproveNotice("");
+    setProcessed(0);setApproving(true);setApproveNotice("");
     try {
       const outcomes:ApprovalOutcome[]=[];
       const errors:string[]=[];
@@ -595,6 +600,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
           const item=items.find(x=>x.id===id);
           errors.push((item?.title.slice(0,24)??id)+": "+(e instanceof Error && e.name !== "TimeoutError" ? e.message : "转入结果未确认，请刷新产品箱后再决定是否重试"));
         }
+        setProcessed(outcomes.length);
       }
       const summary=countApprovalOutcomes(outcomes);
       setChecked(failed);
@@ -741,7 +747,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
         accountSelected={settings && settingsSection === "account"}
         settingsSelected={settings && settingsSection !== "account"}
         updateAvailable={Boolean(updates.update)}
-        onNavigate={target => requestLeave(() => { setSettings(false); setSection(target); })}
+        onNavigate={target => { if (settings || target !== section) requestLeave(() => { setSettings(false); setSection(target); }); }}
         onAccount={() => requestLeave(() => { setSettings(true); setSettingsSection("account"); })}
         onSettings={() => requestLeave(() => { setSettings(true); setSettingsSection("updates"); })} />
       <div className="desktop-content">
@@ -790,25 +796,22 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
         </>}
         {section === "published" ? <div hidden={settings} data-motion-view="true"><PublishedListingsPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings}
             copyTaskStore={copyTasks} onOpenOwnProduct={openOwnProduct} onOpenStoreSettings={openStoreSettings} /></div>
-          : section === "orders" ? <div hidden={settings} data-motion-view="true"><OrdersPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings} onOpenStoreSettings={openStoreSettings} /></div>
+          : section === "orders" ? <div hidden={settings} data-motion-view="true"><OrdersPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings} onOpenStoreSettings={openStoreSettings}
+            onOpenAfterSales={conversation => requestLeave(() => { setOrderConversation(conversation); setSection("afterSales"); })} /></div>
           : section === "operations" ? (!settings && <OperationsPage onNavigate={target => requestLeave(() => setSection(target))} />)
-          : section === "afterSales" ? (!settings && <section className="desktop-module-preview">
-              <div className="page-heading"><h1>售后管理</h1></div>
-              <div className="desktop-module-panel">
-                <h2>客服与售后</h2>
-                <p>售前问答、买家消息和投诉纠纷管理将逐步开放。目前可在运营中心查看已支持的待办与动态。</p>
-                <button type="button" className="refresh-button" onClick={() => requestLeave(() => setSection("operations"))}>查看运营中心</button>
-              </div>
-            </section>)
+          : section === "afterSales" ? (!settings && <AfterSalesPage initialConversation={orderConversation} />)
           : !settings && <>
-        <div className="page-heading">
-          <div><h1>工作台</h1></div>
-          {workspaceTab==="inbox" && <button type="button" className="refresh-button" onClick={reload} disabled={listLoading || draftDirty || approving} aria-label="刷新采集箱"><Icon name="refresh" size={16} /> 刷新</button>}
-        </div>
-        <div className="workbench-tabs" role="tablist" aria-label="工作台分区">
-          <button type="button" role="tab" aria-selected={workspaceTab==="inbox"} onClick={()=>requestLeave(()=>{setChecked(new Set());setWorkspaceTab("inbox");})}>采集箱</button>
-          <button type="button" role="tab" aria-selected={workspaceTab==="groups"} onClick={()=>requestLeave(()=>{setChecked(new Set());setWorkspaceTab("groups");})}>同款组</button>
-          <button type="button" role="tab" aria-selected={workspaceTab==="products"} onClick={()=>requestLeave(()=>{setChecked(new Set());setWorkspaceTab("products");})}>产品箱</button>
+        <div className="workbench-header">
+          <h1 className="una-visually-hidden">工作台</h1>
+          <div className="workbench-tabs" role="tablist" aria-label="工作台分区">
+            <button type="button" role="tab" aria-selected={workspaceTab==="inbox"} onClick={()=>workspaceTab!=="inbox"&&requestLeave(()=>{setChecked(new Set());setWorkspaceTab("inbox");})}>采集箱</button>
+            <button type="button" role="tab" aria-selected={workspaceTab==="groups"} onClick={()=>workspaceTab!=="groups"&&requestLeave(()=>{setChecked(new Set());setWorkspaceTab("groups");})}>同款组</button>
+            <button type="button" role="tab" aria-selected={workspaceTab==="products"} onClick={()=>workspaceTab!=="products"&&requestLeave(()=>{setChecked(new Set());setWorkspaceTab("products");})}>产品箱</button>
+          </div>
+          {workspaceTab==="inbox" && <>
+            <WorkbenchViewControls view={inboxSplit.view} onChange={inboxSplit.setView} detailAvailable={detailAvailable} />
+            <button type="button" className="refresh-button" onClick={reload} disabled={listLoading || draftDirty || approving} aria-label="刷新采集箱"><Icon name="refresh" size={16} /> 刷新</button>
+          </>}
         </div>
         {workspaceTab==="products"
           ? <OwnProductsPage onDirtyChange={updateOwnDirty} onRegisterSave={registerOwnSave} onRequestLeave={requestLeave} copyTaskStore={copyTasks}
@@ -820,7 +823,8 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
           <label><input type="checkbox" checked={showTransferred} disabled={approving}
             onClick={e=>{if(draftDirtyRef.current){e.preventDefault();requestLeave(()=>{setShowTransferred(v=>!v);setOffset(0);setChecked(new Set());},true);}}}
             onChange={e=>{setShowTransferred(e.target.checked);setOffset(0);setChecked(new Set());}} /> 包含已转入来源</label>
-          <span>已勾选 <MotionValue value={checked.size} /> 件</span>
+          <span id="approval-status" role="status">{approving ? "已处理 "+processed+" / "+checked.size+" 件"
+            : !checked.size ? "请先勾选商品" : draftDirty ? "请先保存工作稿" : <>已勾选 <MotionValue value={checked.size} /> 件</>}</span>
           <button type="button" className="approval-select-current" disabled={!selectedId||approving||!items.some(item=>item.id===selectedId)}
             aria-pressed={selectedId!==null&&checked.has(selectedId)}
             onClick={()=>{
@@ -828,8 +832,9 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
               setChecked(prev=>{const next=new Set(prev);if(next.has(selectedId))next.delete(selectedId);else next.add(selectedId);return next;});
               setApproveNotice("");
             }}>{selectedId&&checked.has(selectedId)?"取消勾选当前商品":"勾选当前商品"}</button>
-          <button type="button" className="primary-button" disabled={approving || listLoading || deletingId !== null} onClick={()=>void approveSelected()}>{approving?"转入中…":"通过并移入产品箱"}</button>
-          <WorkbenchViewControls view={inboxSplit.view} onChange={inboxSplit.setView} detailAvailable={detailAvailable} />
+          <button type="button" className="primary-button" aria-describedby="approval-status"
+            disabled={!checked.size || draftDirty || approving || listLoading || deletingId !== null}
+            onClick={()=>void approveSelected()}>{approving?"转入中…":"通过并移入产品箱"}</button>
         </div>
         {approveNotice&&<p className="workspace-feedback" role="status">{approveNotice}</p>}
         <div ref={inboxWorkspaceRef} className={"workspace " + (!showDetail ? "workspace-single" : "")} data-workbench-view={effectiveWorkbenchView(inboxSplit.view,detailAvailable)}

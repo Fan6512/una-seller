@@ -83,8 +83,11 @@ func decodeCustomerNotice(raw json.RawMessage, job notifications.Job, auth Autho
 			Text       string      `json:"text"`
 			Translated string      `json:"text_translated"`
 			Created    time.Time   `json:"date_created"`
+			Hold       bool        `json:"hold"`
+			Deleted    bool        `json:"deleted_from_listing"`
 			Answer     *struct {
-				Text string `json:"text"`
+				Status string `json:"status"`
+				Text   string `json:"text"`
 			} `json:"answer"`
 		}
 		if json.Unmarshal(raw, &q) != nil || q.ID.String() != n.id || !customerItemID.MatchString(q.ItemID) {
@@ -98,84 +101,113 @@ func decodeCustomerNotice(raw json.RawMessage, job notifications.Job, auth Autho
 		n.sourceSeller = q.SellerID.String()
 		n.site, n.related, n.status, n.created = q.SiteID, q.ItemID, q.Status, q.Created
 		n.body, n.translated = q.Text, q.Translated
-		if q.Answer != nil {
+		if q.Deleted {
+			n.status = "DELETED"
+		} else if q.Hold {
+			n.status = "ON_HOLD"
+		} else if q.Status == "ANSWERED" && q.Answer != nil && q.Answer.Status == "ACTIVE" {
 			n.answer = q.Answer.Text
 		}
-	case "marketplace_messages":
+	case messageTopic:
 		var p struct {
-			Messages []struct {
-				ID         string `json:"id"`
-				SiteID     string `json:"site_id"`
-				Status     string `json:"status"`
-				Text       string `json:"text"`
-				Translated string `json:"text_translated"`
-				From       struct {
-					UserID notificationID `json:"user_id"`
-				} `json:"from"`
-				To struct {
-					UserID notificationID `json:"user_id"`
-				} `json:"to"`
-				Date struct {
-					Created time.Time `json:"created"`
-				} `json:"message_date"`
-				Resources []struct {
-					ID   notificationID `json:"id"`
-					Name string         `json:"name"`
-				} `json:"message_resources"`
-			} `json:"messages"`
+			Messages []json.RawMessage `json:"messages"`
 		}
-		if json.Unmarshal(raw, &p) != nil || len(p.Messages) != 1 || p.Messages[0].ID != n.id {
+		if json.Unmarshal(raw, &p) != nil || len(p.Messages) != 1 {
 			return n, ErrOrderInvalidResponse
 		}
-		msg := p.Messages[0]
-		var seller, pack string
-		for _, resource := range msg.Resources {
-			switch resource.Name {
-			case "sellers":
-				if seller != "" || !orderNumber(resource.ID.String()) || resource.ID.String() == "0" {
-					return n, ErrOrderInvalidResponse
-				}
-				seller = resource.ID.String()
-			case "packs":
-				if pack != "" || !orderNumber(resource.ID.String()) || resource.ID.String() == "0" {
-					return n, ErrOrderInvalidResponse
-				}
-				pack = resource.ID.String()
-			}
-		}
-		if seller == "" || pack == "" {
-			return n, ErrOrderInvalidResponse
-		}
-		var err error
-		n.seller, err = customerSeller(auth, job.NotificationUserID, seller, msg.SiteID)
-		if err != nil {
-			return n, err
-		}
-		from, to := msg.From.UserID.String(), msg.To.UserID.String()
-		if !orderNumber(from) || !orderNumber(to) || from == "0" || to == "0" {
-			return n, ErrOrderInvalidResponse
-		}
-		isSeller := func(id string) bool { return id == n.seller || id == auth.SellerID }
-		for _, market := range auth.Markets {
-			id := market.UserID.String()
-			if id != n.seller && (id == from || id == to) {
-				return n, notifications.ErrScope
-			}
-		}
-		switch {
-		case isSeller(to) && !isSeller(from):
-			n.direction = "incoming"
-		case isSeller(from) && !isSeller(to):
-			n.direction = "outgoing"
-		default:
-			return n, notifications.ErrScope
-		}
-		n.sourceSeller = seller
-		n.site, n.related, n.status, n.created = msg.SiteID, pack, msg.Status, msg.Date.Created
-		n.body, n.translated = msg.Text, msg.Translated
+		return decodeCustomerMessage(p.Messages[0], n.id, job, auth, checked, packScope{})
 	default:
 		return n, notifications.ErrScope
 	}
+	return validateCustomerNotice(n)
+}
+
+func decodeCustomerMessage(raw json.RawMessage, id string, job notifications.Job, auth AuthorizedStore, checked time.Time, scope packScope) (customerNotice, error) {
+	n := customerNotice{id: id, checked: checked}
+	var msg struct {
+		ID         string `json:"id"`
+		SiteID     string `json:"site_id"`
+		Status     string `json:"status"`
+		Text       string `json:"text"`
+		Translated string `json:"text_translated"`
+		From       struct {
+			UserID notificationID `json:"user_id"`
+		} `json:"from"`
+		To *struct {
+			UserID notificationID `json:"user_id"`
+		} `json:"to"`
+		Date struct {
+			Created time.Time `json:"created"`
+		} `json:"message_date"`
+		Resources []struct {
+			ID   notificationID `json:"id"`
+			Name string         `json:"name"`
+		} `json:"message_resources"`
+	}
+	if json.Unmarshal(raw, &msg) != nil || msg.ID != id {
+		return n, ErrOrderInvalidResponse
+	}
+	var seller, pack string
+	var singularSeller bool
+	for _, resource := range msg.Resources {
+		switch resource.Name {
+		case "seller", "sellers":
+			singularSeller = resource.Name == "seller"
+			if seller != "" || !orderNumber(resource.ID.String()) || resource.ID.String() == "0" {
+				return n, ErrOrderInvalidResponse
+			}
+			seller = resource.ID.String()
+		case "packs":
+			if pack != "" || !orderNumber(resource.ID.String()) || resource.ID.String() == "0" {
+				return n, ErrOrderInvalidResponse
+			}
+			pack = resource.ID.String()
+		}
+	}
+	if seller == "" || pack == "" {
+		return n, ErrOrderInvalidResponse
+	}
+	var err error
+	n.seller, err = customerSeller(auth, job.NotificationUserID, seller, msg.SiteID)
+	if err != nil {
+		return n, err
+	}
+	from := msg.From.UserID.String()
+	var to string
+	if msg.To != nil {
+		to = msg.To.UserID.String()
+		if !orderNumber(to) || to == "0" {
+			return n, ErrOrderInvalidResponse
+		}
+	} else if !singularSeller || seller != n.seller || scope != (packScope{msg.SiteID, n.seller, pack}) {
+		// Pack responses may omit the recipient. Require exact child scope.
+		return n, notifications.ErrScope
+	}
+	if !orderNumber(from) || from == "0" {
+		return n, ErrOrderInvalidResponse
+	}
+	isSeller := func(id string) bool { return id == n.seller || id == auth.SellerID }
+	for _, market := range auth.Markets {
+		id := market.UserID.String()
+		if id != n.seller && (id == from || id == to) {
+			return n, notifications.ErrScope
+		}
+	}
+	switch {
+	case (to == "" || isSeller(to)) && !isSeller(from):
+		n.direction = "incoming"
+	case isSeller(from) && !isSeller(to):
+		n.direction = "outgoing"
+	default:
+		return n, notifications.ErrScope
+	}
+	n.sourceSeller = seller
+	n.site, n.related, n.status, n.created = msg.SiteID, pack, strings.ToLower(msg.Status), msg.Date.Created
+	n.body, n.translated = msg.Text, msg.Translated
+	return validateCustomerNotice(n)
+}
+
+func validateCustomerNotice(n customerNotice) (customerNotice, error) {
 	if n.created.IsZero() || n.status == "" || !ValidOrderStatus(strings.ToLower(n.status)) ||
 		len(n.body) > 16384 || len(n.translated) > 16384 || len(n.answer) > 16384 {
 		return n, ErrOrderInvalidResponse
@@ -198,8 +230,11 @@ func (s *Service) prepareCustomerNotification(ctx context.Context, job notificat
 	switch job.Topic {
 	case "marketplace_questions":
 		prefix = "/marketplace/questions/"
-	case "marketplace_messages":
-		prefix = "/marketplace/messages/"
+	case messageTopic:
+		if !s.cfg.AfterSalesConversationSyncEnabled {
+			// Never fall back to an upstream read with unknown read-receipt behavior.
+			return notifications.VerifiedResource{}, &notifications.Deferred{Cause: ErrAfterSalesSyncDisabled, Reason: notifications.DeferMessageSyncDisabled, Delay: time.Minute}
+		}
 	default:
 		return notifications.VerifiedResource{}, notifications.ErrScope
 	}
@@ -209,6 +244,9 @@ func (s *Service) prepareCustomerNotification(ctx context.Context, job notificat
 	}
 	if !notificationStoreMatches(auth, job) {
 		return notifications.VerifiedResource{}, notifications.ErrScope
+	}
+	if job.Topic == messageTopic {
+		return s.preparePackNotification(ctx, job, auth)
 	}
 	checked := time.Now().UTC().Truncate(time.Microsecond)
 	var raw json.RawMessage
@@ -260,7 +298,11 @@ func writeCustomerNotice(ctx context.Context, tx notifications.LocalWriter, job 
 	if err := recheckNotificationSiteSeller(ctx, tx, job, n.sourceSeller, n.seller, n.site); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO app.meli_customer_notifications AS c
+	return upsertCustomerNotice(ctx, tx, job, n)
+}
+
+func upsertCustomerNotice(ctx context.Context, tx notifications.LocalWriter, job notifications.Job, n customerNotice) error {
+	tag, err := tx.Exec(ctx, `INSERT INTO app.meli_customer_notifications AS c
 (store_id,owner_user_id,parent_seller_id,seller_id,site_id,topic,resource_id,related_id,status,
 body,translated_body,answer,direction,created_at,checked_at)
 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
@@ -269,7 +311,19 @@ related_id=EXCLUDED.related_id,status=EXCLUDED.status,body=EXCLUDED.body,
 translated_body=EXCLUDED.translated_body,answer=EXCLUDED.answer,direction=EXCLUDED.direction,
 created_at=EXCLUDED.created_at,checked_at=EXCLUDED.checked_at
 WHERE c.owner_user_id=EXCLUDED.owner_user_id AND c.parent_seller_id=EXCLUDED.parent_seller_id
-AND c.checked_at<=EXCLUDED.checked_at`, job.StoreID, job.OwnerID, job.ParentSellerID, n.seller,
+AND c.checked_at<=EXCLUDED.checked_at
+AND (c.topic<>'marketplace_messages' OR c.related_id=EXCLUDED.related_id)`, job.StoreID, job.OwnerID, job.ParentSellerID, n.seller,
 		n.site, job.Topic, n.id, n.related, n.status, n.body, n.translated, n.answer, n.direction, n.created, n.checked)
+	if err != nil || tag.RowsAffected() != 0 || job.Topic != messageTopic {
+		return err
+	}
+	var same bool
+	err = tx.QueryRow(ctx, `SELECT owner_user_id=$2::uuid AND parent_seller_id=$3 AND related_id IS NOT DISTINCT FROM $7
+		FROM app.meli_customer_notifications WHERE store_id=$1::uuid AND site_id=$4 AND seller_id=$5
+		AND topic='marketplace_messages' AND resource_id=$6`, job.StoreID, job.OwnerID, job.ParentSellerID,
+		n.site, n.seller, n.id, n.related).Scan(&same)
+	if err == nil && !same {
+		return notifications.ErrScope
+	}
 	return err
 }

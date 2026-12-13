@@ -14,6 +14,7 @@ func convertWB06Fixture(source ImportSource) (importProductCandidate, error) {
 func TestWB06ConvertCurrentFamilyOnly(t *testing.T) {
 	owner := "7e880000-0000-4000-8000-000000000185"
 	source := wb06CopyUPFixture(owner, "123456", "500")
+	source.Variants[0].Aliases[0].identityLink = importLink{Item: "MLM11", ParentUP: "CBTU1", Seller: "201"}
 	for i := range source.Variants {
 		v := &source.Variants[i]
 		v.UP.Category = "CBT123"
@@ -33,6 +34,9 @@ func TestWB06ConvertCurrentFamilyOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := got.Product.ListingFields
+	if got.Source.Variants[0].Aliases[0].identityLink != source.Variants[0].Aliases[0].identityLink {
+		t.Fatal("conversion discarded the verified mapping link")
+	}
 	if !reflect.DeepEqual(got.VariantIDs, []string{"U1", "U2"}) || f.Variants == nil || len(*f.Variants) != 2 ||
 		(*f.Variants)[0].SellerSKU != "A" || (*f.Variants)[1].Attributes["COLOR"] != "Blue" ||
 		f.CategoryID != "CBT123" || f.CategoryAttributes == nil || len(*f.CategoryAttributes) != 1 {

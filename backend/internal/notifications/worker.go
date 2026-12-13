@@ -20,6 +20,13 @@ var errLeaseLost = errors.New("notification lease lost")
 // temporarily unavailable or ambiguous marketplace mapping.
 var ErrPermanentScope = fmt.Errorf("permanent notification identity mismatch: %w", ErrScope)
 
+// Stable internal reasons for message jobs; never persist provider payloads.
+var (
+	ErrMessageOrderUnresolved = errors.New("message order unresolved")
+	ErrMessageEventNotFound   = errors.New("message event not found in verified pack pages")
+	ErrMessagePlatformRead    = errors.New("message platform read failed")
+)
+
 // Job identifies the authorized scope for the handler's official read.
 type Job struct {
 	ID, StoreID, OwnerID, ParentSellerID, ApplicationID string
@@ -28,6 +35,9 @@ type Job struct {
 	attempts                                            int
 	leaseToken                                          string
 }
+
+// Attempt returns the current 1-based claim attempt in the existing retry budget.
+func (j Job) Attempt() int { return max(j.attempts, 1) }
 
 // Prepare must use the connected store's current OAuth authorization to GET the
 // official resource. Return identity from that response and only local writes
@@ -57,9 +67,10 @@ type RateLimited struct {
 func (*RateLimited) Error() string { return "notification upstream rate limited" }
 
 const (
-	DeferBusy          = "local_busy"
-	DeferAuthorization = "scope_unavailable"
-	DeferAssociation   = "association_pending"
+	DeferBusy                = "local_busy"
+	DeferAuthorization       = "scope_unavailable"
+	DeferAssociation         = "association_pending"
+	DeferMessageSyncDisabled = "message_sync_disabled"
 )
 
 // Deferred is a bounded wait, not a failed upstream attempt. The lease is
@@ -319,7 +330,7 @@ func (w *Worker) retry(ctx context.Context, j Job, cause error) error {
 	switch {
 	case errors.As(cause, &deferred):
 		switch deferred.Reason {
-		case DeferBusy, DeferAuthorization, DeferAssociation:
+		case DeferBusy, DeferAuthorization, DeferAssociation, DeferMessageSyncDisabled:
 			reason = deferred.Reason
 			delay = min(max(deferred.Delay, time.Second), time.Hour)
 			refund = true
@@ -346,6 +357,12 @@ func (w *Worker) retry(ctx context.Context, j Job, cause error) error {
 			delay = cooldown
 		}
 		refund = true
+	case errors.Is(cause, ErrMessageOrderUnresolved):
+		reason = "message_order_unresolved"
+	case errors.Is(cause, ErrMessageEventNotFound):
+		reason = "message_event_not_found"
+	case errors.Is(cause, ErrMessagePlatformRead):
+		reason = "message_platform_read_failed"
 	case errors.Is(cause, context.DeadlineExceeded):
 		reason = "deadline"
 	}
