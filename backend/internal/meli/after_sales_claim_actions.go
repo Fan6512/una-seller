@@ -496,7 +496,7 @@ func (s *Service) reserveClaimAction(ctx context.Context, owner string, request 
 }
 
 func claimActionNoWriteRejection(status int, body []byte) string {
-	if reason := claimActionNoWriteRejection(status, body); reason != "" {
+	if reason := claimNoWriteRejection(status, bytes.NewReader(body)); reason != "" {
 		return reason
 	}
 	if status != http.StatusBadRequest {
