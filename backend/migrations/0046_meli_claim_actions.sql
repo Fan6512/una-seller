@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS app.meli_claim_actions (
     action_type text NOT NULL CHECK (action_type IN ('open_dispute','partial_refund','refund')),
     state text NOT NULL DEFAULT 'reserved'
         CHECK (state IN ('reserved','verifying','unknown','submitted','accepted','rejected')),
-    percentage numeric(8,4),
+    percentage numeric(12,8),
     amount numeric(20,8),
     currency_id text NOT NULL DEFAULT '',
     claim_status text NOT NULL DEFAULT '',
