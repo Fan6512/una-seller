@@ -76,8 +76,8 @@ func TestAfterSalesQuestionReplyPostgres(t *testing.T) {
 func TestAfterSalesPackReplyPostgres(t *testing.T) {
 	var posts atomic.Int32
 	var active atomic.Bool
-	var nextBuyer atomic.Bool
-	const nextBuyerID, sellerCenterID = "eeeeeeeeeeeeeeee", "ffffffffffffffff"
+	var nextBuyer, sellerOnly atomic.Bool
+	const nextBuyerID, sellerCenterID, sellerOnlyID = "eeeeeeeeeeeeeeee", "ffffffffffffffff", "abababababababab"
 	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {
 			posts.Add(1)
@@ -114,6 +114,12 @@ func TestAfterSalesPackReplyPostgres(t *testing.T) {
 			next["text"] = "new message from buyer"
 			next["message_date"] = map[string]string{"created": "2026-12-12T00:00:00Z"}
 			messages = append(messages, seller, next)
+		}
+		if sellerOnly.Load() {
+			seller := syntheticPackMessage(sellerOnlyID, "MLB", "700", "987654", "12345")
+			seller["text"] = "seller center follow-up without a buyer notification"
+			seller["message_date"] = map[string]string{"created": "2026-12-11T12:00:00Z", "read": ""}
+			messages = append(messages, seller)
 		}
 		json.NewEncoder(w).Encode(map[string]any{"paging": map[string]int{"offset": 0, "limit": 30, "total": len(messages)}, "conversation_status": map[string]string{"status": state, "path": "/packs/700/seller/987654"}, "messages": messages})
 	})
@@ -165,25 +171,39 @@ func TestAfterSalesPackReplyPostgres(t *testing.T) {
 	if err = c.apply(t, res); err != nil {
 		t.Fatal(err)
 	}
-	checkBothDirections := func(stage string) {
+	checkBothDirections := func(stage string, wantFollowUp bool) {
 		t.Helper()
 		before := len(c.calls())
 		page, err = c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", 50, "")
-		if err != nil || len(page.Items) != 3 || len(c.calls()) != before {
+		wantCount := 3
+		if wantFollowUp {
+			wantCount++
+		}
+		if err != nil || len(page.Items) != wantCount || len(c.calls()) != before {
 			t.Fatalf("%s: unexpected cached messages or upstream traffic: %+v, %v", stage, page.Items, err)
 		}
-		buyer, seller, original := page.Items[0], page.Items[1], page.Items[2]
+		if wantFollowUp {
+			followUp := page.Items[1]
+			if followUp.ResourceID != sellerOnlyID || followUp.Direction != "outgoing" || followUp.Body != "seller center follow-up without a buyer notification" {
+				t.Fatalf("%s: seller-only message not imported by refresh: %+v", stage, followUp)
+			}
+		}
+		buyer, seller, original := page.Items[0], page.Items[wantCount-2], page.Items[wantCount-1]
 		if buyer.ResourceID != nextBuyerID || buyer.Direction != "incoming" || buyer.Body != "new message from buyer" ||
 			seller.ResourceID != sellerCenterID || seller.Direction != "outgoing" || seller.Body != "different reply sent directly in seller center" ||
 			original.ResourceID != newPackMessageID || buyer.ReplyState != "unknown" || buyer.CanReply || posts.Load() != 1 {
 			t.Fatalf("%s: synchronization lost a direction or changed the unknown-send guard: %+v; POSTs=%d", stage, page.Items, posts.Load())
 		}
 	}
-	checkBothDirections("notification")
-	if _, err = c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", ""); err != nil {
-		t.Fatal(err)
+	checkBothDirections("notification", false)
+	sellerOnly.Store(true)
+	checkBothDirections("before open-time refresh", false)
+	for range 2 {
+		if _, err = c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", ""); err != nil {
+			t.Fatal(err)
+		}
+		checkBothDirections("open-time refresh", true)
 	}
-	checkBothDirections("open-time refresh")
 	reply.Resource, reply.Checked = page.Items[0].ResourceID, page.Items[0].CheckedAt
 	if err := send(); !errors.Is(err, ErrReplyUnknown) || posts.Load() != 1 {
 		t.Fatalf("the new buyer turn must not reopen ambiguous sends: %v, POSTs=%d", err, posts.Load())
