@@ -186,12 +186,12 @@ func TestClaimActionOptionsAndPartialRefundUsesExactPlatformOfferPostgres(t *tes
 		t.Fatalf("partial refund options not derived from platform offers: %+v %v", options, err)
 	}
 	invalid := claimActionRequest(c, "partial_refund", "11111111-1111-4111-8111-111111111111")
-	invalid.Percentage = json.Number("35.5")
+	invalid.Percentage = "35.5"
 	if _, err := c.service.ExecuteClaimAction(ctx, c.owner, invalid); !errors.Is(err, ErrClaimActionUnavailable) || state.posts.Load() != 0 {
 		t.Fatalf("unlisted percentage reached platform POST: %v posts=%d", err, state.posts.Load())
 	}
 	valid := claimActionRequest(c, "partial_refund", "22222222-2222-4222-8222-222222222222")
-	valid.Percentage = json.Number("50")
+	valid.Percentage = "50"
 	result, err := c.service.ExecuteClaimAction(ctx, c.owner, valid)
 	if err != nil || result.State != "submitted" || result.Amount == "" || result.Percentage == "" || state.posts.Load() != 1 {
 		t.Fatalf("partial offer should be submitted, not marked refunded: %+v err=%v posts=%d", result, err, state.posts.Load())
