@@ -69,7 +69,7 @@ func TestMeliClaimActionsMigrationIsIdempotentAndFencesActiveClaimsPostgres(t *t
  INSERT INTO app.users(id) VALUES(gen_random_uuid()) RETURNING id
 ), store AS (
  INSERT INTO app.meli_store_connections(owner_user_id,seller_id,status)
- SELECT id,'123456','connected' FROM owner RETURNING id,owner_user_id
+ SELECT id,'123456','disconnected' FROM owner RETURNING id,owner_user_id
 )
 SELECT owner_user_id::text,id::text FROM store`).Scan(&owner, &store); err != nil {
 		t.Fatal(err)
