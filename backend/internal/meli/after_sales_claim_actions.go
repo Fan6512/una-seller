@@ -84,7 +84,9 @@ type claimExpectedResolution struct {
 	PlayerRole         string `json:"player_role"`
 	UserID             json.Number `json:"user_id"`
 	ExpectedResolution string `json:"expected_resolution"`
-	Status             string `json:"status"`
+	Status             string    `json:"status"`
+	DateCreated        time.Time `json:"date_created"`
+	LastUpdated        time.Time `json:"last_updated"`
 	Details            []struct {
 		Key   string `json:"key"`
 		Value string `json:"value"`
@@ -114,6 +116,13 @@ func claimActionBlocking(state string) bool {
 	default:
 		return false
 	}
+}
+
+func claimReasonType(reason string) string {
+	if len(reason) >= 3 {
+		return reason[:3]
+	}
+	return ""
 }
 
 func claimActionHas(actions, action string) bool {
@@ -321,7 +330,7 @@ func (s *Service) ClaimActionOptions(ctx context.Context, owner string, target A
 	snapshot.expected = expected
 	n := snapshot.notice
 	options := ClaimActionOptions{
-		ClaimStatus: n.status, Stage: n.stage, ClaimType: n.reason,
+		ClaimStatus: n.status, Stage: n.stage, ClaimType: claimReasonType(n.reason),
 		ReasonCode: n.reason, ResolutionReason: snapshot.resolution,
 		AllowedActions: []string{},
 	}
@@ -469,7 +478,7 @@ func (s *Service) reserveClaimAction(ctx context.Context, owner string, request 
 			&operation.ResolutionReason, &operation.ExpectedResolution, &operation.ExpectedResolutionState,
 			&operation.CheckReason, &operation.CreatedAt, &operation.LastCheckedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrClaimActionUnknown
+			return ErrReauthorizationRequired
 		}
 		if err != nil {
 			return err
@@ -478,6 +487,29 @@ func (s *Service) reserveClaimAction(ctx context.Context, owner string, request 
 		return nil
 	})
 	return operation, created, err
+}
+
+func claimActionNoWriteRejection(status int, body []byte) string {
+	if reason := claimActionNoWriteRejection(status, body); reason != "" {
+		return reason
+	}
+	if status != http.StatusBadRequest {
+		return ""
+	}
+	var response struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(body, &response) != nil || response.Error != "bad_request_error" {
+		return ""
+	}
+	if strings.Contains(response.Message, "not a valid percentage") ||
+		strings.Contains(response.Message, "Action allow_partial_refund not available") ||
+		strings.Contains(response.Message, "Action refund not available") ||
+		strings.Contains(response.Message, "Action open_dispute not available") {
+		return "platform_action_rejected"
+	}
+	return ""
 }
 
 func (s *Service) postClaimAction(ctx context.Context, auth AuthorizedStore, claimID, action, percentage string) (int, []byte, error) {
@@ -615,7 +647,8 @@ func (s *Service) reconcileClaimAction(ctx context.Context, owner string, target
 	if operation.Action == "partial_refund" {
 		for i := range expected {
 			item := &expected[i]
-			if item.ExpectedResolution != "partial_refund" || item.UserID.String() != n.sourceSeller {
+			if item.ExpectedResolution != "partial_refund" || item.UserID.String() != n.sourceSeller ||
+				item.DateCreated.IsZero() || item.DateCreated.Before(operation.CreatedAt.Add(-2*time.Second)) {
 				continue
 			}
 			percentage := expectedResolutionDetail(item, "percentage")
