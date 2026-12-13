@@ -31,7 +31,8 @@ test("after-sales page explains cached results without claiming unread state", (
   assert.match(page, /未收到事件时，空列表不代表平台没有买家消息/);
   assert.match(page, /item\.evidence_current && item\.claim_evidence === "verified"/);
   assert.match(page, /回复、调解和退款操作均需单独核验平台权限/);
-  assert.match(page, /ClaimActions item=\{item\} onChanged=/);
+  assert.match(page, /ClaimActions item=\{item\}/);
+  assert.doesNotMatch(page, /refreshSignal/);
   assert.match(actions, /window\.confirm\(/);
   assert.match(actions, /核验平台结果/);
   assert.match(actions, /买家接受后才会实际退款/);
