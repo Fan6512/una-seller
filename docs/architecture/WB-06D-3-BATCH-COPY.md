@@ -1,6 +1,12 @@
 # WB-06D-3 — batch copy and same-batch grouping (V2 implementation route)
 Date: 2026-12-11 (Beijing). Current main at D3.5B start: d89171616c13c487dd676fbd82c81457e4e92600. Original architecture audit baseline: 37650fabdde1f5a63203e378fc62b07fe83362a4.
 
+## Draft #265 isolated acceptance
+
+This candidate supersedes the D3.5B hard-disabled runtime and the six-slice draft status below. The existing single-copy loop serves both batch kinds only with both UNA_SELLER_COPY_TASKS_ENABLED=1 and UNA_SELLER_BATCH_COPY_TASKS_ENABLED=1. Creation requires live local dispatch and schema checks. Desktop multi-selection requires VITE_COPY_BATCH_ENABLED=true. Defaults remain off. Use synthetic credentials, a mock platform and disposable PG17 only. Run TestWB06D35FHundredSelections and TestWB06D35ECancelRunningGroup with WB06D35_REAL_PACING=1 for default pacing. The accelerated regression fixture uses one worker and a shorter test interval.
+
+Stop submitting and drain or cancel all pending batches before disabling compatible workers. Do not roll back to an incompatible binary with batch work present. No production rollout, real provider validation or OTA is implied.
+
 ## V2 registered implementation decisions (2026-12-09)
 
 Source: UNA-Seller-WB-06-商品复制整体技术路线-V2.md, dated 2026-12-09, §§2.3, 5.3–5.5, 8–12, 18. This is the in-repository implementation summary, not an assertion that all V2 proposals have been implemented or verified. Owner authorized D3.2 and on 2026-12-09 explicitly approved R1–R9 closure and isolated development before WB-06E real joint acceptance; later phase gates remain separate.
