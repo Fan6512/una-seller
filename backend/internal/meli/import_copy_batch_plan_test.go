@@ -87,7 +87,7 @@ func TestCopyBatchPlanVerifiedGroupingAndBarriers(t *testing.T) {
 		}
 	})
 	t.Run("same store merchant changed", func(t *testing.T) {
-		check(t, copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "999", Cause: ErrListingAuthorizationChanged}, [3]bool{true, true, true})
+		check(t, copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "999", Cause: ErrListingAuthorizationChanged}, [3]bool{true, true, false})
 	})
 	t.Run("same store markets changed", func(t *testing.T) {
 		check(t, copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100", MarketsHash: [32]byte{1}, Cause: ErrListingAuthorizationChanged}, [3]bool{true, true, false})
