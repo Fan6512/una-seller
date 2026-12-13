@@ -11,7 +11,7 @@
 | 项目 | 当前已核实事实 |
 |---|---|
 | 仓库 | [Fan6512/una-seller](https://github.com/Fan6512/una-seller)，Public 仓库、Proprietary Software 专有许可；公开仓库不代表开源 |
-| 本次台账核对基线 | `9e9f5ad1aa0c342c2cced2bd61b0c299010b8abd`（main，截至 #262 合并）；非生产 revision |
+| 本次台账核对基线 | `8574ae7b7d29ce2668f8b974812a5bdc20f08125`（main，截至 #259 合并）；非生产 revision |
 | 证据口径 | 以精确 PR HEAD 的实际执行 job 和部署回执为准；文档／scope 通过不等于产品验收 |
 | DS-06C | PR [#207](https://github.com/Fan6512/una-seller/pull/207) 已 Squash Merge，merge `1705e9763d63584e43234b35ce85bf2774486652`；代码 HEAD `c314b1bf`，文档 HEAD `8b9ec96d`。PR CI [48079780101](https://github.com/Fan6512/una-seller/actions/runs/48079780101) SUCCESS；174 项前端测试、editorUx 42/42、托管图片墙 35/35、TS/Vite、生产性能门禁与滚动几何门禁通过。Windows workflow [48079780236](https://github.com/Fan6512/una-seller/actions/runs/48079780236) SUCCESS，但原生 Tauri/签名按 scope 跳过；不等于真实 WebView2 验收 |
 | 生产后端 | 最后经回执确认的 revision `f0b67f4f60c0a197073cebc5d689bd9dc29d5736`；0034–0036 与 T+120 有证据。本轮未回读生产，不能用 main 或健康检查推断更新已部署或业务全验收 |
@@ -19,7 +19,7 @@
 | 桌面客户端 | DS-06 收尾 [#212](https://github.com/Fan6512/una-seller/pull/212)、[#214](https://github.com/Fan6512/una-seller/pull/214)、订单详情 [#181](https://github.com/Fan6512/una-seller/pull/181)、工作台与全局 UI [#218](https://github.com/Fan6512/una-seller/pull/218) 已合并；[#220](https://github.com/Fan6512/una-seller/pull/220) 店铺别名与 0042 已合并（`2b1495d9`）。固定 Beta.1 制品不覆盖；[#216](https://github.com/Fan6512/una-seller/pull/216) Beta.2 `897aba02` 为旧 Windows QA 包，不含 #217/#218/#220 与 DESK-08 修复。[#223](https://github.com/Fan6512/una-seller/pull/223) DESK-08 已合并（`12bc397d`）；Windows 实机验收由用户于 2026-12-11 确认（逐项日志未附），未正式发布、未 OTA |
 | 商品复制 | P0：D3.5A/B/C 底座已合并（[#225](https://github.com/Fan6512/una-seller/pull/225)、[#227](https://github.com/Fan6512/una-seller/pull/227)、[#230](https://github.com/Fan6512/una-seller/pull/230)）；[#265](https://github.com/Fan6512/una-seller/pull/265) 为未合并联合候选。公共批量入口仍关闭，未部署、未真实批量执行 |
 | 对象存储 | 通用 S3 适配器和隔离 MinIO 证据已具备；正式厂商/区域选择、追加区域测试及生产接入按负责人决定暂缓 |
-| 当前推进候选 | [#265](https://github.com/Fan6512/una-seller/pull/265) 批量复制联合验收、[#259](https://github.com/Fan6512/una-seller/pull/259) 刊登需求台账、[#266](https://github.com/Fan6512/una-seller/pull/266) 售后浏览器测试门禁仍为 Draft；[#216](https://github.com/Fan6512/una-seller/pull/216) 是旧 Windows QA。#233–#237 保留供 #265 对照，不单独抢合；#194/#232 已关闭、未合并 |
+| 当前推进候选 | [#265](https://github.com/Fan6512/una-seller/pull/265) 批量复制联合验收与 [#266](https://github.com/Fan6512/una-seller/pull/266) 售后浏览器测试门禁仍为 Draft；[#216](https://github.com/Fan6512/una-seller/pull/216) 是旧 Windows QA。#233–#237 保留供 #265 对照，不单独抢合；#194/#232 已关闭、未合并 |
 
 ## 2. 当前执行路线
 
@@ -52,7 +52,7 @@
 
 - **非本轮：** #179 AI-03、#156 发布自动化、#171 客户端验收文档 PR 暂不占当前两条开发线；不因此延后必要实机验收。#194/#232 已关闭、未合并，历史方案不恢复。团队/子账号权限、充值、支付、订阅、多租户等 M4 商业化能力继续冻结。未获批准不调用真实付费 Provider。
 - **DS-07 运营中心：** 先确认 FIN-02A/02B/OPS-05 的真实 API 口径与覆盖率，再做 KPI、趋势、站点分布、商品排行和待办；未知利润不显示为零。
-- **刊登工作台。** [#262](https://github.com/Fan6512/una-seller/pull/262) 已合并，隔离 PG17 模拟 8/8；只验证单商品／单店／单站点成功、受控恢复重试和超时不重发。[#259](https://github.com/Fan6512/una-seller/pull/259) 是独立需求台账候选。真实首单仍须准备可售商品、验证店铺与目标站点，图片上传和真实刊登分别授权；不提前扩批量、真实写入或标完成。
+- **刊登工作台。** [#262](https://github.com/Fan6512/una-seller/pull/262) 已合并，隔离 PG17 模拟 8/8；只验证单商品／单店／单站点成功、受控恢复重试和超时不重发。[#259](https://github.com/Fan6512/una-seller/pull/259) 已合并刊登需求台账，细则见 §4.4。真实首单仍须准备可售商品、验证店铺与目标站点，图片上传和真实刊登分别授权；不提前扩批量、真实写入或标完成。
 - **DS-08 / IMG-005 / IMG-02：** 后置图片编辑器与本地背景处理；先落实原图保护、资产版本、局部填色坐标、撤销重做和引用隔离。
 - **CS-01/02/03：** [#241](https://github.com/Fan6512/una-seller/pull/241) 售前问答、[#242](https://github.com/Fan6512/una-seller/pull/242) 订单消息、[#243](https://github.com/Fan6512/una-seller/pull/243) 索赔回复已合并，未部署、发送默认关闭。先用普通未读订单验双向同步和未读不变；索赔读取、真实发送回执和生产防重索引另验，不随订单消息开启。见 [售后接口与验收边界](../architecture/WH-04-CUSTOMER-NOTIFICATIONS.md)。
 
@@ -166,6 +166,15 @@
 | PUB-06B | 商品增量同步：仅刷新发生变化的商品 | 待开发 | 依赖可核实的 marketplace_items 订阅、事件投影与安全消费者；当前主题未启用 | — |
 | PUB-07 | 已刊登商品 Family 视图、规格展开、图片墙与详情 | 已合并待验收 | 待 Windows GUI 核对 3/5/10 规格、展开/收起、窗口重排、图片清晰度和隔离 | [#114](https://github.com/Fan6512/una-seller/pull/114) · [#172](https://github.com/Fan6512/una-seller/pull/172) |
 | PUB-08 | 商品 × 店铺 × 站点独立刊登记录与安全重试 | 待开发 | 活动防重键必须含 site_id；成功站点不重复创建，未知结果先核实 | — |
+
+**刊登工作台约定（2026-12-13；需求已定，尚未交付）：**
+
+- **先跑通首笔（CBT-02 / PUB-05A）：** 复用产品库现有「准备刊登」和 #115 的提交/核验底座，先做一件真实可售、单规格商品，选一家已验证店铺的一个 Standard UP / Net Proceeds / Remote 站点。首笔不加短码，不先上定时、翻译或批量。先核对类目、图片、库存、价格和额度；真实图片上传（如需）及首次刊登分别授权。提交一次并回读店铺、站点、SKU 与官方刊登 ID，核对官方刊登可打开，才记真实成功；超时只核对，不重发。
+- **统一刊登界面（PUB-05B / PUB-08）：** 从产品库选择商品；单目标和多目标共用同一页面。店铺按自定义名分组，站点直接勾选；默认只显示已验证且设为显示的站点，隐藏站点不被批量选中，展示偏好不是授权。确认页只显示选择范围、各店短码规则和可刊登数量，不逐条展示实际买家标题，也不放标题示例。先从一件商品支持多个目标，再扩到多件商品；不为批量另做一套页面。
+- **短码规则：** 不加、仅随机码、仅固定店铺短码三选一，默认不加，可选标题前或后。固定短码由用户在店铺设置填写并可修改，刊登页明确显示实际固定码和位置；短码确实用于支持提交本地标题的买家站点标题，不改变产品库原标题或英文 Family 名。选定后随尝试保存，重传沿用，修改店铺设置不影响已提交的记录。按站点/类目规则校验总长度（含分隔符与短码），只列受影响的商品与站点，不自动截断、不依赖平台截断；不把短码当作防重或绕过平台重复判定的手段。
+- **结果与重传：** 店铺只分组；按「商品 × 店铺 × 站点 × 物流」单独记录结果，同店不同站点可同时成功、失败、刊登中或待核实。失败行给简明中文原因与下一步，可展开看官方错误码；仅对已确认未创建的失败目标提供修改后重传。成功行给官方链接，不重复创建；待核实先读回，核验不到不再提交。
+
+**当前验收证据：** [#262](https://github.com/Fan6512/una-seller/pull/262) 已合并，隔离 PG17 + 模拟平台通过单商品、单店、单站点的成功、确认未创建后的受控重试、超时未知不重发。此证据不代表桌面自助重传或真实刊登；CBT-02 状态不变。
 
 ### 4.5 订单、物流与财务（11）
 
