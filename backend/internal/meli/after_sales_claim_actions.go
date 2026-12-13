@@ -57,7 +57,7 @@ type ClaimActionOptions struct {
 	ResolutionReason string                `json:"resolution_reason,omitempty"`
 	AllowedActions   []string              `json:"allowed_actions"`
 	CurrencyID       string                `json:"currency_id,omitempty"`
-	Offers           []ClaimRefundOffer     `json:"available_offers,omitempty"`
+	Offers           []ClaimRefundOffer    `json:"available_offers,omitempty"`
 	CanOpenDispute   bool                  `json:"can_open_dispute"`
 	CanPartialRefund bool                  `json:"can_partial_refund"`
 	CanRefund        bool                  `json:"can_refund"`
@@ -66,10 +66,10 @@ type ClaimActionOptions struct {
 
 type ClaimActionRequest struct {
 	AfterSalesTarget
-	Action     string      `json:"action"`
-	RequestID  string      `json:"request_id"`
-	Percentage string      `json:"percentage,omitempty"`
-	Confirmed  bool        `json:"confirmed"`
+	Action     string `json:"action"`
+	RequestID  string `json:"request_id"`
+	Percentage string `json:"percentage,omitempty"`
+	Confirmed  bool   `json:"confirmed"`
 }
 
 type claimActionSnapshot struct {
