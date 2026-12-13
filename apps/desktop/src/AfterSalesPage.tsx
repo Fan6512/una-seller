@@ -163,7 +163,11 @@ function ClaimMessages({ item, refreshSignal }: { item: AfterSalesItem; refreshS
   const loadRef = useRef(load);
   loadRef.current = load;
   useEffect(() => {
-    if (refreshSignal > 0) void loadRef.current();
+    if (refreshSignal > 0) {
+      request.current?.abort();
+      request.current = null;
+      void loadRef.current();
+    }
   }, [refreshSignal]);
   return <section aria-label="索赔对话" aria-busy={busy}>
     <div className="after-sales-record-scope">
