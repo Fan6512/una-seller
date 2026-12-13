@@ -166,7 +166,7 @@ func TestClaimMessagesPostgres(t *testing.T) {
 	} {
 		t.Run(receipt.name, func(t *testing.T) {
 			var posts, readsAfterPost atomic.Int32
-			var participant atomic.Int32
+			var participant, messageMode atomic.Int32
 			c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == "POST" && r.URL.Path == "/marketplace/v2/claims/123/actions/send-message" {
 					posts.Add(1)
@@ -202,7 +202,19 @@ func TestClaimMessagesPostgres(t *testing.T) {
 					}
 					w.Write([]byte(payload))
 				case "/marketplace/v2/claims/123/messages":
-					w.Write([]byte(`[{"sender_role":"mediator","receiver_role":"respondent","message":"visible","date_created":"2026-11-23T00:00:00Z","stage":"dispute","status":"available","message_moderation":{"status":"clean"}},{"sender_role":"respondent","receiver_role":"mediator","message":"hidden","translated_message":"hidden","date_created":"2026-11-22T00:00:00Z","status":"available"},{"sender_role":"mediator","receiver_role":"complainant","message":"out of seller scope","date_created":"2026-11-24T00:00:00Z","status":"available","message_moderation":{"status":"clean"}}]`))
+					// Documented GET roles are independent of the permitted POST receiver.
+					payload := `[{"sender_role":"complainant","receiver_role":"respondent","message":"visible","date_created":"2026-11-23T00:00:00Z","stage":"dispute","status":"available","message_moderation":{"status":"clean"}},{"sender_role":"respondent","receiver_role":"complainant","message":"hidden","translated_message":"hidden","date_created":"2026-11-22T00:00:00Z","status":"available"},{"sender_role":"mediator","receiver_role":"complainant","message":"out of seller scope","date_created":"2026-11-24T00:00:00Z","status":"available","message_moderation":{"status":"clean"}}]`
+					switch messageMode.Load() {
+					case 1:
+						payload = strings.TrimSuffix(payload, "]") + `,{"sender_role":"unknown_role","receiver_role":"respondent","message":"private","translated_message":"private","date_created":"2026-11-25T00:00:00Z","stage":"dispute","status":"available","message_moderation":{"status":"clean"}}]`
+					case 2:
+						payload = strings.Replace(payload, `"message":"hidden","translated_message":"hidden","date_created":"2026-11-22T00:00:00Z","status":"available"`, `"message":"own reviewed","translated_message":"own translation","date_created":"2026-11-22T00:00:00Z","status":"moderated","message_moderation":{"status":"clean"}`, 1)
+					case 3:
+						payload = strings.Replace(payload, `"status":"available","message_moderation":{"status":"clean"}`, `"status":"moderated","message_moderation":{"status":"clean"}`, 1)
+					case 4:
+						payload = strings.TrimSuffix(payload, "]") + `,{"sender_role":"respondent","receiver_role":"unknown_role","message":"private","date_created":"2026-11-25T00:00:00Z","stage":"dispute","status":"available","message_moderation":{"status":"clean"}}]`
+					}
+					w.Write([]byte(payload))
 				default:
 					http.NotFound(w, r)
 				}
@@ -254,6 +266,28 @@ func TestClaimMessagesPostgres(t *testing.T) {
 					}
 				}
 				participant.Store(0)
+				for _, mode := range []int32{1, 3, 4} {
+					messageMode.Store(mode)
+					blocked, err := c.service.ClaimMessages(ctx, c.owner, target)
+					if err != nil || blocked.CanReply || len(blocked.Messages) != 2 {
+						t.Fatal("ambiguous or moderated counterpart history authorized a reply", mode, err)
+					}
+					if mode == 3 && (blocked.Messages[0].Body != "" || blocked.Messages[0].Translation != "") {
+						t.Fatal("counterpart moderated message was disclosed")
+					}
+					if err := send(); !errors.Is(err, ErrAfterSalesHistoryChanged) || posts.Load() != 0 {
+						t.Fatal("unsafe history reached POST", mode, err)
+					}
+				}
+				messageMode.Store(2)
+				reviewed, err := c.service.ClaimMessages(ctx, c.owner, target)
+				if err != nil || !reviewed.CanReply || reviewed.Messages[1].Body != "own reviewed" || reviewed.Messages[1].Translation != "own translation" {
+					t.Fatal("own clean moderated message was not shown", err)
+				}
+				if err := send(); !errors.Is(err, ErrAfterSalesHistoryChanged) || posts.Load() != 0 {
+					t.Fatal("changed visible history did not invalidate confirmation", err)
+				}
+				messageMode.Store(0)
 			}
 			err = send()
 			if receipt.want == "unknown" && !errors.Is(err, ErrReplyUnknown) || receipt.want == "accepted" && err != nil {
@@ -279,21 +313,73 @@ func TestClaimMessagesPostgres(t *testing.T) {
 
 func TestClaimReplyTurnRequiresActiveStageAndParticipant(t *testing.T) {
 	now := time.Now()
-	for _, roles := range [][2]string{{"respondent", "complainant"}, {"complainant", "respondent"}, {"mediator", "respondent"}} {
-		stage := "claim"
-		if roles[0] == "mediator" {
-			stage = "dispute"
+	for _, tc := range []struct {
+		stage, seller, other, sender, receiver string
+	}{
+		{"claim", "complainant", "respondent", "respondent", "respondent"},
+		{"claim", "respondent", "complainant", "complainant", "complainant"},
+		{"dispute", "respondent", "complainant", "complainant", "mediator"},
+		{"dispute", "complainant", "respondent", "respondent", "mediator"},
+		{"dispute", "respondent", "complainant", "mediator", "mediator"},
+	} {
+		message := claimMessage{Sender: tc.sender, Receiver: tc.seller, Stage: tc.stage, Body: "synthetic", Created: now, Status: "available"}
+		message.Moderation.Status = "clean"
+		turn := func(messages ...claimMessage) string {
+			return claimReplyTurn(messages, tc.stage, tc.seller, tc.other, tc.receiver)
 		}
-		message := claimMessage{Sender: roles[0], Receiver: roles[1], Stage: stage, Body: "synthetic", Created: now}
-		if claimReplyTurn([]claimMessage{message}, stage, roles[1], roles[0]) == "" {
-			t.Fatalf("rejected valid roles %v", roles)
+		if turn(message) == "" {
+			t.Fatalf("rejected valid roles %+v", tc)
 		}
-		if claimReplyTurn([]claimMessage{message, message}, stage, roles[1], roles[0]) != "" {
-			t.Fatal("tied latest message")
+		if turn(message, message) != "" || turn() != "" {
+			t.Fatal("tied or empty latest message")
 		}
+		if tc.stage == "dispute" && claimReplyTurn([]claimMessage{message}, tc.stage, tc.seller, tc.other, tc.other) != "" {
+			t.Fatal("dispute must never authorize direct counterpart contact")
+		}
+		newer := message
+		newer.Created = now.Add(time.Second)
+		newer.Sender, newer.Receiver = tc.seller, tc.receiver
+		if turn(message, newer) != "" {
+			t.Fatal("newer seller message must fence an older incoming turn")
+		}
+		message.Status = "moderated"
+		if turn(message) != "" {
+			t.Fatal("moderated incoming message authorized a reply")
+		}
+		message.Status = "available"
+		message.Moderation.Status = "pending"
+		if turn(message) != "" {
+			t.Fatal("pending moderation authorized a reply")
+		}
+		message.Moderation.Status = "clean"
 		message.Stage = "earlier"
-		if claimReplyTurn([]claimMessage{message}, stage, roles[1], roles[0]) != "" {
-			t.Fatalf("allowed stale-stage turn %v", roles)
+		if turn(message) != "" {
+			t.Fatalf("allowed stale-stage turn %+v", tc)
+		}
+	}
+}
+
+func TestClaimMessageTextVisibility(t *testing.T) {
+	for _, tc := range []struct {
+		sender, status, moderation string
+		want                       bool
+	}{
+		{"respondent", "available", "clean", true},
+		{"complainant", "available", "clean", true},
+		{"respondent", "moderated", "clean", true},
+		{"complainant", "moderated", "clean", false},
+		{"respondent", "moderated", "rejected", false},
+		{"respondent", "moderated", "pending", false},
+		{"respondent", "moderated", "", false},
+		{"respondent", "available", "non_moderated", false},
+		{"respondent", "rejected", "clean", false},
+		{"complainant", "pending_translation", "clean", false},
+		{"respondent", "unknown", "clean", false},
+	} {
+		message := claimMessage{Sender: tc.sender, Status: tc.status}
+		message.Moderation.Status = tc.moderation
+		if got := claimMessageTextVisible(message, "respondent"); got != tc.want {
+			t.Fatalf("visibility %+v: got %t", tc, got)
 		}
 	}
 }

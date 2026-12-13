@@ -97,19 +97,25 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 	// Keep only messages addressed to or sent by the uniquely verified seller.
 	// The upstream claim-level scope alone is not proof of per-message visibility.
 	visible := result.Messages[:0]
+	ambiguousHistory := false
+	mediatorVerified := n.mediatorCount == 1 && n.mediatorID != "" && n.mediatorID != n.otherID
 	knownRole := func(role string) bool {
-		return role == result.SellerRole || role == "mediator" ||
+		return role == result.SellerRole || (role == "mediator" && mediatorVerified) ||
 			(n.claim.otherRoleCount == 1 && role == n.claim.otherRole)
 	}
 	for _, m := range result.Messages {
 		if m.Created.IsZero() || m.Sender == "" || m.Receiver == "" || m.Sender == m.Receiver {
 			return ClaimThread{}, ErrOrderInvalidResponse
 		}
-		if !knownRole(m.Sender) || !knownRole(m.Receiver) ||
-			(m.Sender != result.SellerRole && m.Receiver != result.SellerRole) {
+		if m.Sender != result.SellerRole && m.Receiver != result.SellerRole {
 			continue
 		}
-		if m.Status != "available" || m.Moderation.Status != "clean" {
+		if !knownRole(m.Sender) || !knownRole(m.Receiver) {
+			// Never let a filtered seller-involved message make an older turn eligible.
+			ambiguousHistory = true
+			continue
+		}
+		if !claimMessageTextVisible(m, result.SellerRole) {
 			m.Body, m.Translation = "", ""
 		}
 		visible = append(visible, m)
@@ -121,7 +127,7 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 		case "claim":
 			role = n.claim.otherRole
 		case "dispute":
-			if n.mediatorCount == 1 && n.mediatorID != "" && n.mediatorID != n.otherID {
+			if mediatorVerified {
 				role = "mediator"
 			}
 		}
@@ -132,7 +138,9 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 	if err := recheckNotificationSiteSeller(ctx, s.db, job, n.sourceSeller, t.Seller, t.Site); err != nil {
 		return ClaimThread{}, err
 	}
-	result.turn = claimReplyTurn(result.Messages, n.stage, result.SellerRole, result.Receiver)
+	if !ambiguousHistory {
+		result.turn = claimReplyTurn(result.Messages, n.stage, result.SellerRole, n.claim.otherRole, result.Receiver)
+	}
 	result.CanReply = result.turn != "" && s.cfg.AfterSalesClaimRepliesEnabled
 	snapshot, err := json.Marshal(struct {
 		Stage, Seller, Other, Mediator, Actions, Related string
@@ -156,9 +164,33 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 	return result, nil
 }
 
-// Do not use a message from an earlier claim phase to authorize a new reply.
-func claimReplyTurn(messages []claimMessage, stage, sellerRole, receiver string) string {
-	if receiver == "" || (stage != "claim" && stage != "dispute") {
+// The official message contract exposes moderated messages only to their
+// sender. Keep the independent clean moderation requirement; unknown, pending
+// and rejected moderation never reveals text or authorizes a reply.
+func claimMessageTextVisible(m claimMessage, sellerRole string) bool {
+	return m.Moderation.Status == "clean" &&
+		(m.Status == "available" || (m.Status == "moderated" && m.Sender == sellerRole))
+}
+
+// The read-side sender need not equal the permitted write-side receiver.
+// Dispute messages may be represented with complainant/respondent roles;
+// the verified stage and available action still restrict writes to mediator.
+// Keep the local reply-only policy: no proactive sends or stale-phase turns.
+func claimReplyTurn(messages []claimMessage, stage, sellerRole, otherRole, receiver string) string {
+	if (sellerRole != "complainant" && sellerRole != "respondent") ||
+		(otherRole != "complainant" && otherRole != "respondent") || sellerRole == otherRole {
+		return ""
+	}
+	switch stage {
+	case "claim":
+		if receiver != otherRole {
+			return ""
+		}
+	case "dispute":
+		if receiver != "mediator" {
+			return ""
+		}
+	default:
 		return ""
 	}
 	var latest claimMessage
@@ -171,7 +203,8 @@ func claimReplyTurn(messages []claimMessage, stage, sellerRole, receiver string)
 		}
 	}
 	if !tied && latest.Stage == stage && strings.TrimSpace(latest.Body) != "" &&
-		latest.Receiver == sellerRole && latest.Sender == receiver {
+		latest.Receiver == sellerRole && latest.Status == "available" && latest.Moderation.Status == "clean" &&
+		(latest.Sender == otherRole || (stage == "dispute" && latest.Sender == "mediator")) {
 		return latest.Created.UTC().Format(time.RFC3339Nano)
 	}
 	return ""
