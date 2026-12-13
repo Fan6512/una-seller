@@ -37,7 +37,6 @@ export function ClaimActions({ item, onChanged }: {
   const [selectedPercentage, setSelectedPercentage] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const scope = [item.store_id, item.site_id, item.seller_id, item.resource_id].join(":");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -52,7 +51,7 @@ export function ClaimActions({ item, onChanged }: {
     } finally {
       setLoading(false);
     }
-  }, [scope]);
+  }, [item.store_id, item.site_id, item.seller_id, item.resource_id]);
 
   useEffect(() => {
     void load();
