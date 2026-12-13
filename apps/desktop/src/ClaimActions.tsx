@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button, Select } from "./ui";
 import {
   readClaimActionOptions, recheckClaimAction, submitClaimAction, StoreRequestError,
@@ -39,7 +39,7 @@ export function ClaimActions({ item }: { item: AfterSalesItem }) {
     setLoading(true);
     setError("");
     try {
-      const result = await readClaimActionOptions(item);
+      const result = await readClaimActionOptions(target);
       setOptions(result);
       setSelectedPercentage(current => current && !(result.available_offers ?? []).some(x => x.percentage === current) ? "" : current);
       if (result.operation) setNotice(operationMessage(result.operation));
@@ -48,7 +48,7 @@ export function ClaimActions({ item }: { item: AfterSalesItem }) {
     } finally {
       setLoading(false);
     }
-  }, [item.store_id, item.site_id, item.seller_id, item.resource_id]);
+  }, [target]);
 
   useEffect(() => {
     void load();
@@ -70,7 +70,7 @@ export function ClaimActions({ item }: { item: AfterSalesItem }) {
     setNotice("");
     setError("");
     try {
-      const result = await submitClaimAction(item, action, offer?.percentage);
+      const result = await submitClaimAction(target, action, offer?.percentage);
       setNotice(operationMessage(result));
     } catch (e) {
       setNotice(e instanceof StoreRequestError ? e.message : "操作结果待核验，请勿重复提交。");
@@ -85,7 +85,7 @@ export function ClaimActions({ item }: { item: AfterSalesItem }) {
     setBusy("recheck");
     setError("");
     try {
-      const result = await recheckClaimAction(item);
+      const result = await recheckClaimAction(target);
       setNotice(operationMessage(result));
     } catch (e) {
       setNotice(e instanceof StoreRequestError ? e.message : "暂未获得平台确认；不会重新发送操作。");
