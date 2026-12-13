@@ -237,7 +237,11 @@ jobs:
       - name: Verify operation feedback state
         run: node --experimental-strip-types --test tests/operationFeedback.test.mjs
       - name: Verify after-sales read-only presentation
-        run: node --experimental-strip-types --test tests/afterSales.test.mjs tests/afterSalesUi.test.mjs
+        run: node --experimental-strip-types --test tests/afterSales.test.mjs
+      - name: Check Chrome availability
+        run: google-chrome --version
+      - name: Verify after-sales conversation in Chrome
+        run: node --test tests/afterSalesUi.test.mjs
 
       - name: Verify store display name precedence
         run: node --experimental-strip-types --test tests/storeDisplayName.test.mjs tests/storeSiteVisibility.test.mjs
