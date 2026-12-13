@@ -4,7 +4,7 @@
 >
 > 产品范围：Mercado Libre CBT 跨境运营 ERP。主链路：采集 → 工作稿/产品库 → AI 整理 → CBT 刊登 → 已刊登管理 → 订单、物流、售后与财务。
 >
-> **固定功能 ID：91 个，全部保留。** 本文件记录当前状态、下一门禁与执行顺序；不再把每次 PR 的完整审查日志堆在现行台账。历史细节见 [2026-12-08 重构前快照](FEATURE-STATUS-ARCHIVE-20261208.md)、[2026-12-03 归档](FEATURE-STATUS-ARCHIVE-20261203.md) 和 [2026-11-30 归档](FEATURE-STATUS-ARCHIVE-20261130.md)。
+> **固定功能 ID：92 个，全部保留。** 本文件记录当前状态、下一门禁与执行顺序；不再把每次 PR 的完整审查日志堆在现行台账。历史细节见 [2026-12-08 重构前快照](FEATURE-STATUS-ARCHIVE-20261208.md)、[2026-12-03 归档](FEATURE-STATUS-ARCHIVE-20261203.md) 和 [2026-11-30 归档](FEATURE-STATUS-ARCHIVE-20261130.md)。
 
 ## 1. 当前项目快照
 
@@ -78,7 +78,7 @@
 - 当前状态冲突时以最新 main、实际 PR merge、对应 HEAD 的 CI、生产回执及真实验收证据为准；本文件只放当前摘要，历史逐轮证据放归档或专项报告。
 - 不因文档写入、PR 合并或 CI 通过而授权官方写入、生产迁移、Worker 启用、对象存储接入或 OTA。
 
-## 4. 固定功能 ID 总表（91 项）
+## 4. 固定功能 ID 总表（92 项）
 
 每个 ID 只有一个主状态。详细技术合同、测试过程及历史审查结论保留在关联专项文档/PR/归档中。
 
@@ -209,6 +209,7 @@
 | CS-02 | 售后消息客户端 | 已合并待验收 | #242 单页完整会话可人工回复，未知不重发；#263/#264 已补会话补齐、只读重试、保留旧记录和列表返回的浏览器模拟证据，#266 测试门禁仍 Draft。真实普通未读 CBT 会话双向同步、不改平台未读及发送门禁仍待单验 | [#242](https://github.com/Fan6512/una-seller/pull/242) · [#263](https://github.com/Fan6512/una-seller/pull/263) · [#264](https://github.com/Fan6512/una-seller/pull/264) · [#266](https://github.com/Fan6512/una-seller/pull/266) |
 | CS-03 | 投诉纠纷管理客户端 | 已合并待验收 | #240 索赔对话和 #243 按阶段人工回复已合并，未部署、读与发默认关闭。仅指定明确拒绝可重新确认一次；未知不重发。启用前核对真实角色和回执、读取的已读影响及生产 0045 防重索引 | [#240](https://github.com/Fan6512/una-seller/pull/240) · [#243](https://github.com/Fan6512/una-seller/pull/243) · [主线 CI](https://github.com/Fan6512/una-seller/actions/runs/49104190361) |
 | CS-04 | AI 客服辅助、翻译与回复候选 | 候选 | 仅人工采纳；自动回复不纳入当前范围 | — |
+| CS-05 | 索赔调解、部分/全额退款与退款核验 | 开发中 | #268 Draft；0046 仅在分支，未部署；操作开关默认关闭。平台 POST 后必须回查索赔、expected-resolutions 与 actions-history；部分退款仅提交平台允许的 offer，买家接受前不标记退款完成；未知结果只允许 GET 核验并阻断后续写入。Windows 原生与真实平台写入均未验 | [#268](https://github.com/Fan6512/una-seller/pull/268) · [CS-05 设计契约](../architecture/CS-05-CLAIM-ACTIONS-AND-REFUND-RECONCILIATION.md) |
 | MOD-01 | 模块 ID、数据归属、内部接口和内置模块边界 | 已完成（限定范围） | 模块 V2 规范与数据归属审计已合并；仅规范/审计完成，ARCH-OPT-02A/03A、迁包、运行时与生产验收未做 | [#224](https://github.com/Fan6512/una-seller/pull/224) · [#226](https://github.com/Fan6512/una-seller/pull/226) |
 | MOD-02 | 内置应用目录/模块启用管理 | 候选 | MOD-01 稳定后再设计；不预设收费、订阅、支付或第三方动态插件 | — |
 
@@ -228,9 +229,9 @@
 ## 6. 维护入口与历史
 
 - **当前功能状态、执行顺序、生产边界：** 只维护本文件。
-- **业务阶段路线：** [DELIVERY.md](../architecture/DELIVERY.md)，只描述 M0–M4 交付目标，不复制 91 个 ID 的状态。
+- **业务阶段路线：** [DELIVERY.md](../architecture/DELIVERY.md)，只描述 M0–M4 交付目标，不复制 92 个 ID 的状态。
 - **桌面视觉与交互合同：** [UNA-DESIGN-SYSTEM-V1.0.md](UNA-DESIGN-SYSTEM-V1.0.md)，只描述设计规范与 DS 包边界；当前进度引用本文件。
 - **历史审查过程：** [2026-12-08 重构前快照](FEATURE-STATUS-ARCHIVE-20261208.md)及更早归档。历史记录不作为现行状态来源。
 - **专项证据：** 生产部署报告、独立审查报告、PR/CI run 和真实业务验收回执；本台账只摘录当前结论与下一门禁。
 
-维护本文件时，先核对 main SHA 和对应 CI，再核对开放 PR、生产部署回执与用户实测；更新后检查第 4 节的 91 个 ID 恰好各出现一次、链接有效、无旧状态残留。
+维护本文件时，先核对 main SHA 和对应 CI，再核对开放 PR、生产部署回执与用户实测；更新后检查第 4 节的 92 个 ID 恰好各出现一次、链接有效、无旧状态残留。
