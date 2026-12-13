@@ -125,6 +125,7 @@ func newClaimActionCase(t *testing.T) (notificationCase, *claimActionTestState) 
 					state.stage = "dispute"
 					state.actions = []map[string]any{
 						{"action": "send_message_to_mediator", "mandatory": false, "due_date": nil},
+						{"action": "refund", "mandatory": false, "due_date": nil},
 					}
 					state.history = append(state.history, map[string]any{
 						"action_name": "open_dispute", "player_role": "respondent",
@@ -257,6 +258,15 @@ func TestClaimDisputeActionRefreshesMediatorRecipientPostgres(t *testing.T) {
 	thread, err := c.service.ClaimMessages(ctx, c.owner, request.AfterSalesTarget)
 	if err != nil || thread.Receiver != "mediator" || !thread.CanReply || state.posts.Load() != 1 {
 		t.Fatalf("dispute thread did not route replies to mediator: %+v %v", thread, err)
+	}
+	options, err := c.service.ClaimActionOptions(ctx, c.owner, request.AfterSalesTarget)
+	if err != nil || !options.CanRefund {
+		t.Fatalf("terminal mediation receipt incorrectly blocked a newly allowed refund: %+v %v", options, err)
+	}
+	refund := claimActionRequest(c, "refund", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+	refundResult, err := c.service.ExecuteClaimAction(ctx, c.owner, refund)
+	if err != nil || refundResult.State != "submitted" || state.posts.Load() != 2 {
+		t.Fatalf("follow-up refund after mediation was not allowed by live platform action: %+v %v posts=%d", refundResult, err, state.posts.Load())
 	}
 }
 
