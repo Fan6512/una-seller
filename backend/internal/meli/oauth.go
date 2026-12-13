@@ -43,6 +43,7 @@ type Config struct {
 	AfterSalesClaimRepliesEnabled     bool
 	AfterSalesAnswersEnabled          bool
 	AfterSalesClaimMessagesEnabled    bool
+	AfterSalesClaimActionsEnabled     bool
 	// HTTPClient is optional. A nil value uses the standard restricted client.
 	HTTPClient *http.Client
 }
