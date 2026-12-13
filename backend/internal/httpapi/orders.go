@@ -177,5 +177,12 @@ func (a storeAPI) orders(w http.ResponseWriter, r *http.Request, store, tail str
 	case "order_skip_invalid", "order_reset_invalid":
 		status = http.StatusBadRequest
 	}
+	if syncResult.HasMore {
+		writeJSON(w, status, struct {
+			Error string `json:"error"`
+			meli.OrderSyncResult
+		}{code, syncResult})
+		return
+	}
 	writeJSON(w, status, map[string]string{"error": code})
 }

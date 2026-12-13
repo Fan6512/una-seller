@@ -614,10 +614,13 @@ detailLoop:
 		case errors.Is(detailErr, ErrListingResponse):
 			reason = "invalid_detail"
 		case detailErr != nil:
+			// With a completed prefix, let saveOrderBatch commit it and the remaining
+			// IDs atomically before returning the original provider error.
 			if processedDetails > 0 && (status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable) {
 				pauseErr = detailErr
 				break detailLoop
 			}
+			// Provider budget expiry can also checkpoint a fresh search before the first detail.
 			if errors.Is(detailErr, context.DeadlineExceeded) && ctx.Err() == nil &&
 				(processedDetails > 0 || len(cursor.PendingIDs) == 0) {
 				break detailLoop

@@ -884,7 +884,7 @@ func TestOrderPostgresDetailPause(t *testing.T) {
 			}))
 			defer server.Close()
 			s.apiURL = server.URL
-			_, err := s.SyncOrders(ctx, owner, store, scope)
+			paused, err := s.SyncOrders(ctx, owner, store, scope)
 			var saved, offset, count int
 			var pending string
 			var more, review, leased bool
@@ -898,7 +898,7 @@ FROM app.meli_order_syncs WHERE store_id=$1`, store).Scan(&saved, &offset, &pend
 				t.Fatal("unexpected cursor or failure point")
 			}
 			if tc.revoke {
-				if !errors.Is(err, ErrOrderAuthorizationChanged) || saved != 0 || pending != "" || count != 0 || more {
+				if paused != (OrderSyncResult{}) || !errors.Is(err, ErrOrderAuthorizationChanged) || saved != 0 || pending != "" || count != 0 || more {
 					t.Fatal("authorization change must reject batch")
 				}
 				return
@@ -911,6 +911,9 @@ FROM app.meli_order_syncs WHERE store_id=$1`, store).Scan(&saved, &offset, &pend
 				s.orderRetryUntil = time.Time{} // Simulate cooldown expiry.
 			} else if !errors.Is(err, ListingPlatformError(503)) {
 				t.Fatalf("lost provider error: %v", err)
+			}
+			if paused != (OrderSyncResult{Saved: 2, HasMore: true}) {
+				t.Fatalf("unexpected pause progress: %+v", paused)
 			}
 			if saved != 2 || pending != "103" || count != 1 || !more {
 				t.Error("missing prefix or pending page")
