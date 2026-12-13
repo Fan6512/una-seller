@@ -25,6 +25,7 @@ func TestWB06D35EChildSettlementFences(t *testing.T) {
 			})
 			f.stop()
 			ctx, s := t.Context(), f.s
+			s.cfg.BatchCopyTasksEnabled = false // Drive the queue directly with the scheduler stopped.
 			id, err := s.createCopyBatchRecord(ctx, f.owner, f.input)
 			if err != nil {
 				t.Fatal(err)
@@ -50,7 +51,7 @@ func TestWB06D35EChildSettlementFences(t *testing.T) {
 					if err = s.releaseCopyBatchChild(ctx, &c, "segment_pending", time.Second, nil, false); err != nil {
 						t.Fatal(err)
 					}
-					if _, err = s.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET next_due_at=now() WHERE id=$1`, c.ID); err != nil {
+					if _, err = s.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET next_due_at=now()-interval '1 hour' WHERE id=$1`, c.ID); err != nil {
 						t.Fatal(err)
 					}
 					renewed, err := s.claimCopyBatchChild(ctx)
@@ -127,6 +128,7 @@ func TestWB06D35DLegacyProof(t *testing.T) {
 			f := wb06StartBatch(t, 1, nil)
 			f.stop()
 			ctx, s := t.Context(), f.s
+			s.cfg.BatchCopyTasksEnabled = false // Drive the queue directly with the scheduler stopped.
 			store := f.input.Selections[0].StoreID
 			var merchant string
 			if err := s.db.QueryRow(ctx, `UPDATE app.meli_store_connections SET marketplaces='[{"user_id":987654,"site_id":"MLB","logistic_type":"remote"}]' WHERE id=$1 RETURNING seller_id`, store).Scan(&merchant); err != nil {
@@ -211,5 +213,81 @@ func TestWB06D35DLegacyProof(t *testing.T) {
 				t.Fatalf("legacy reads children=%d mapping=%d legacy=%d", count, mapping.Load(), legacy.Load())
 			}
 		})
+	}
+}
+
+func TestWB06D35DMaxFamilySegments(t *testing.T) {
+	f := wb06StartBatch(t, 1, nil)
+	f.stop()
+	ctx, s := t.Context(), f.s
+	s.cfg.BatchCopyTasksEnabled = false
+	store := f.input.Selections[0].StoreID
+	var merchant string
+	if err := s.db.QueryRow(ctx, `SELECT seller_id FROM app.meli_store_connections WHERE id=$1`, store).Scan(&merchant); err != nil {
+		t.Fatal(err)
+	}
+	sample := wb06D33BuildSample(t, 100, 1, 2, 7000, 5000)
+	var mappings, calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.RequestURI()
+		raw, ok := sample.Fixtures[path]
+		if !ok {
+			t.Errorf("unexpected GET %s", path)
+			http.NotFound(w, r)
+			return
+		}
+		if strings.HasSuffix(path, "/mapping") {
+			mappings.Add(1)
+		}
+		calls.Add(1)
+		fmt.Fprint(w, strings.NewReplacer(wb06D33Merchant, merchant, "example.invalid/MLM", "articulo.mercadolibre.com.mx/MLM").Replace(string(raw)))
+	}))
+	defer server.Close()
+	s.apiURL, s.client = server.URL, server.Client()
+	input := CopyBatchInput{RequestID: f.input.RequestID}
+	for _, row := range sample.Rows {
+		input.Selections = append(input.Selections, CopyBatchSelectionInput{store, row.Scope.Site, row.Scope.Logistic, row.Item})
+	}
+	id, err := s.createCopyBatchRecord(ctx, f.owner, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinator, err := s.claimCopyBatchCoordinatorTask(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.runCopyBatchCoordinator(ctx, coordinator); err != nil {
+		t.Fatal(err)
+	}
+	mappings.Store(0)
+	calls.Store(0)
+	for step, want := range []int32{200, 200, 101, 104} {
+		if step > 0 {
+			if _, err = s.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET next_due_at=now() WHERE batch_id=$1 AND state='retry_wait'`, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := calls.Load()
+		started := time.Now()
+		if claimed, err := s.processCopyBatchChild(ctx); err != nil || !claimed {
+			t.Fatalf("step %d claimed=%t err=%v", step, claimed, err)
+		}
+		var state string
+		var reserved, checkpoint int
+		if err = s.db.QueryRow(ctx, `SELECT state,provider_get_attempts_reserved,COALESCE(octet_length(checkpoint),0) FROM app.meli_copy_tasks WHERE batch_id=$1 AND task_kind='batch_group_copy'`, id).Scan(&state, &reserved, &checkpoint); err != nil {
+			t.Fatal(err)
+		}
+		used := calls.Load() - before
+		t.Logf("100 members step %d elapsed=%v GET=%d total=%d mappings=%d checkpoint=%d state=%s", step, time.Since(started), used, reserved, mappings.Load(), checkpoint, state)
+		if used != want || reserved != int(calls.Load()) {
+			t.Fatal("unexpected GET count")
+		}
+		if step < 3 {
+			if state != "retry_wait" || checkpoint == 0 || mappings.Load() != 0 {
+				t.Fatal("invalid source checkpoint")
+			}
+		} else if state != "completed" || checkpoint != 0 || mappings.Load() != 100 {
+			t.Fatal("fresh proof did not complete in a single step")
+		}
 	}
 }

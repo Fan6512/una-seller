@@ -206,7 +206,15 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 					if i == j && a >= b {
 						continue
 					}
-					if copyBatchIdentityConflict(first, second) {
+					// Both projections were validated against this exact proof.
+					// Only the row-specific root and migration anchors can differ.
+					conflict := false
+					if i == j && first.FamilyProof != nil && first.FamilyProof == second.FamilyProof {
+						conflict = copyBatchUPRootConflict(first, second)
+					} else {
+						conflict = copyBatchIdentityConflict(first, second)
+					}
+					if conflict {
 						blockCopyBatchGroup(&groups[i], "conflicting_identity")
 						blockCopyBatchGroup(&groups[j], "conflicting_identity")
 					}

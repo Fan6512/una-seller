@@ -288,6 +288,27 @@ func (s *Service) runCopyBatchCoordinator(ctx context.Context, task copyBatchCoo
 	w := copyBatchWork{Version: 2, Owner: task.Owner, Batch: task.BatchID, Payload: task.PayloadDigest, Revision: task.PlanRevision,
 		Rows: map[int]copyBatchObservation{}, Proofs: map[string]*copyBatchFamilyProofV1{}, Waits: map[string]copyBatchWait{}}
 	if len(task.Checkpoint) > 0 {
+		// Children may have transferred planning proofs to final evidence
+		// since the last checkpoint. Reconcile under the batch guard before I/O.
+		tx, err := s.db.Begin(step)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(step)
+		var stored int
+		if err = tx.QueryRow(step, `SELECT identity_evidence_bytes FROM app.meli_copy_batches WHERE owner_user_id=$1::uuid AND id=$2::uuid FOR SHARE`, task.Owner, task.BatchID).Scan(&stored); err != nil {
+			return err
+		}
+		size, err := copyBatchPersistedBytes(step, tx, task.Owner, task.BatchID)
+		if err != nil {
+			return err
+		}
+		if size != stored {
+			return errCopyBatchEvidenceCount
+		}
+		if err = tx.Commit(step); err != nil {
+			return err
+		}
 		var saved copyBatchWork
 		if len(task.Checkpoint) > task.EvidenceBytes || json.Unmarshal(task.Checkpoint, &saved) != nil ||
 			saved.Version != w.Version || saved.Owner != w.Owner || saved.Batch != w.Batch || saved.Payload != w.Payload || saved.Revision != w.Revision ||
@@ -585,8 +606,12 @@ func (s *Service) saveCopyBatchWork(parent context.Context, task copyBatchCoordi
 		return err
 	}
 	var active, completed int
-	if err = tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE state='released'), count(*) FILTER (WHERE state='completed')
- FROM app.meli_copy_batch_groups WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid`, task.Owner, task.BatchID).Scan(&active, &completed); err != nil {
+	var covered bool
+	if err = tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE state='released'), count(*) FILTER (WHERE state='completed'),
+ NOT EXISTS (SELECT 1 FROM app.meli_copy_batch_selections s LEFT JOIN app.meli_copy_batch_groups g
+ ON g.owner_user_id=s.owner_user_id AND g.batch_id=s.batch_id AND g.id=s.group_id
+ WHERE s.owner_user_id=$1::uuid AND s.batch_id=$2::uuid AND g.state IS DISTINCT FROM 'completed')
+ FROM app.meli_copy_batch_groups WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid`, task.Owner, task.BatchID).Scan(&active, &completed, &covered); err != nil {
 		return err
 	}
 	if total+active*155 > copyBatchMaxEvidenceBytes {
@@ -594,10 +619,12 @@ func (s *Service) saveCopyBatchWork(parent context.Context, task copyBatchCoordi
 	}
 	outcome := "needs_review"
 	switch {
-	case active > 0:
+	case active > 0 || (state == "retry_wait" && len(sealed.Partitions) > 0):
 		outcome = "copying"
 	case state == "retry_wait":
 		outcome = "resolving"
+	case completed > 0 && covered:
+		outcome = "completed"
 	case completed > 0:
 		outcome = "partial"
 	}
@@ -654,7 +681,9 @@ func releaseCopyBatchMerchant(ctx context.Context, tx pgx.Tx, task copyBatchCoor
 	}
 	p.Digest = copyBatchPartitionDigest(p.Ordinals, evidence)
 	sealed.Partitions = append(sealed.Partitions, p)
-	if _, err = tx.Exec(ctx, `UPDATE app.meli_copy_batches SET sealed_merchant_partitions=$3::jsonb WHERE owner_user_id=$1::uuid AND id=$2::uuid`, task.Owner, task.BatchID, sealed); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE app.meli_copy_batches SET sealed_merchant_partitions=jsonb_set(
+ sealed_merchant_partitions,'{partitions}',(sealed_merchant_partitions->'partitions') || jsonb_build_array($3::jsonb))
+ WHERE owner_user_id=$1::uuid AND id=$2::uuid`, task.Owner, task.BatchID, p); err != nil {
 		return err
 	}
 	for _, group := range plan.Groups {
