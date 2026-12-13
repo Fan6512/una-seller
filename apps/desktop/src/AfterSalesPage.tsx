@@ -137,7 +137,7 @@ function claimRole(role: string, seller: string) {
   return ({ mediator: "平台调解员", complainant: "申诉方", respondent: "被申诉方" } as Record<string, string>)[role] ?? "其他参与方";
 }
 
-function ClaimMessages({ item }: { item: AfterSalesItem }) {
+function ClaimMessages({ item, refreshSignal }: { item: AfterSalesItem; refreshSignal: number }) {
   const [thread, setThread] = useState<ClaimThread>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -160,6 +160,11 @@ function ClaimMessages({ item }: { item: AfterSalesItem }) {
       setBusy(false);
     }
   }
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  useEffect(() => {
+    if (refreshSignal > 0) void loadRef.current();
+  }, [refreshSignal]);
   return <section aria-label="索赔对话" aria-busy={busy}>
     <div className="after-sales-record-scope">
       <button type="button" className="refresh-button" disabled={busy} onClick={() => void load()}>
@@ -177,7 +182,6 @@ function ClaimMessages({ item }: { item: AfterSalesItem }) {
     {thread?.ambiguous_messages && <p role="status">有消息的参与方无法核实，正文未显示，暂不能回复。</p>}
     {thread?.reply_state && !item.reply_state && <p role="status">{thread.reply_state === "accepted" ? verifiedClaimReply :
       thread.reply_state === "rejected" ? (thread.can_reply ? "美客多明确拒绝了上次发送。处理授权后，可再手动确认一次。" : "美客多明确拒绝了发送，工作台不再重试。") : claimReplyLocked}</p>}
-    <ClaimActions item={item} onChanged={() => void load()} />
     {thread?.can_reply && thread.receiver_role &&
       <ReplyEditor key={thread.revision} item={item} thread={thread}
         recipient={"索赔回复给" + claimRole(thread.receiver_role, thread.seller_role)} />}
@@ -188,6 +192,7 @@ function AfterSalesRecord({ item, storeName, onOpenConversation, packReady }: {
   packReady: boolean;
   item: AfterSalesItem; storeName: string; onOpenConversation?: (value: AfterSalesConversation) => void;
 }) {
+  const [claimRefreshSignal, setClaimRefreshSignal] = useState(0);
   return <article className="after-sales-record">
     <div className="after-sales-record-top">
       <div className="after-sales-record-tags">
@@ -231,7 +236,8 @@ function AfterSalesRecord({ item, storeName, onOpenConversation, packReady }: {
       <ReplyEditor key={item.checked_at} item={item} recipient={"订单包 " + item.related_id + " 的买家"} />}
     {item.reply_state === "unknown" && item.kind !== "claim" && (item.kind === "question" || item.direction === "incoming") ? <ReplyReceiptCheck key={item.checked_at} item={item} /> : item.reply_state && <p role="status">{item.reply_state === "accepted" ? (item.kind === "claim" ? verifiedClaimReply : verifiedQuestionReply) : item.kind === "claim" ? claimReplyLocked : item.reply_state === "verifying" ? "正在核验，发送结果待确认，勿重复发送" : "发送结果待确认，请到平台核实，勿重复发送"}</p>}
     {item.kind === "question" && item.can_reply && <ReplyEditor key={item.checked_at} item={item} recipient="售前公开答复" />}
-    {item.kind === "claim" && item.can_read_claim && <ClaimMessages item={item} />}
+    {item.kind === "claim" && <ClaimActions item={item} onChanged={() => setClaimRefreshSignal(value => value + 1)} />}
+    {item.kind === "claim" && item.can_read_claim && <ClaimMessages item={item} refreshSignal={claimRefreshSignal} />}
   </article>;
 }
 
