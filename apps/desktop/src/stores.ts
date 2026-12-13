@@ -341,6 +341,8 @@ export function recheckAfterSalesReply(item: AfterSalesItem) {
     () => "尚未确认发送结果，请核对平台或稍后重新核验；不会重发");
 }
 
+export const claimReplyLocked = "发送结果待确认，此索赔已暂停在工作台回复。请先到美客多核对，勿重复发送。";
+
 export function submitAfterSalesReply(item: AfterSalesItem, text: string, thread?: ClaimThread) {
   const { kind, store_id, site_id, seller_id, resource_id, checked_at } = item;
   return storeRequest<{ status: "accepted" }>("/api/v1/stores/after-sales/reply", "POST",
@@ -355,12 +357,14 @@ export function submitAfterSalesReply(item: AfterSalesItem, text: string, thread
       if (code === "after_sales_history_changed" || code === "after_sales_scope") return "记录或权限已变化，请重新读取后核实";
       if (code === "after_sales_disabled") return "发送功能未启用";
       if (code === "after_sales_invalid") return "回复内容或目标无效";
-      return "发送结果待确认，请先到平台查看，勿重复发送";
+      if (code === "after_sales_claim_rejected") return "美客多明确拒绝了此次发送。请检查店铺授权，再更新索赔对话。";
+      return kind === "claim" ? claimReplyLocked : "发送结果待确认，请先到平台查看，勿重复发送";
     });
 }
 
 export type ClaimThread = {
-  reply_state?: AfterSalesItem["reply_state"];
+  reply_state?: AfterSalesItem["reply_state"] | "rejected";
+  ambiguous_messages?: boolean;
   can_reply?: boolean;
   revision: string; seller_role: string; receiver_role?: string;
   messages: { sender_role: string; receiver_role: string; date_created: string; message: string; translated_message: string }[];

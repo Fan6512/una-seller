@@ -34,15 +34,17 @@ type claimMessage struct {
 }
 
 type ClaimThread struct {
-	ReplyState string `json:"reply_state,omitempty"`
-	CanReply   bool   `json:"can_reply,omitempty"`
-	parent     string
-	checked    time.Time
-	turn       string
-	Messages   []claimMessage `json:"messages"`
-	SellerRole string         `json:"seller_role"`
-	Receiver   string         `json:"receiver_role,omitempty"`
-	Revision   string         `json:"revision"`
+	ReplyState        string `json:"reply_state,omitempty"`
+	CanReply          bool   `json:"can_reply,omitempty"`
+	parent            string
+	checked           time.Time
+	turn              string
+	retryAttempt      int64
+	AmbiguousMessages bool           `json:"ambiguous_messages,omitempty"`
+	Messages          []claimMessage `json:"messages"`
+	SellerRole        string         `json:"seller_role"`
+	Receiver          string         `json:"receiver_role,omitempty"`
+	Revision          string         `json:"revision"`
 }
 
 func (t AfterSalesTarget) valid(owner, topic string) bool {
@@ -141,26 +143,30 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 	if !ambiguousHistory {
 		result.turn = claimReplyTurn(result.Messages, n.stage, result.SellerRole, n.claim.otherRole, result.Receiver)
 	}
-	result.CanReply = result.turn != "" && s.cfg.AfterSalesClaimRepliesEnabled
+	result.AmbiguousMessages = ambiguousHistory
+	var attempt int64
+	var reason string
+	err = s.db.QueryRow(ctx, `SELECT state,attempt,COALESCE(check_reason,'') FROM app.after_sales_replies
+ WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4 AND kind='claim' AND conversation_id=$5
+ AND (revision=$6 OR state IN ('reserved','verifying','unknown'))
+ ORDER BY (state IN ('reserved','verifying','unknown')) DESC LIMIT 1`, owner, t.Store, t.Site, t.Seller, t.Resource, result.turn).Scan(&result.ReplyState, &attempt, &reason)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return ClaimThread{}, err
+	}
+	if result.ReplyState == "rejected" && attempt == 1 && (reason == "claim_auth_denied" || reason == "claim_policy_denied") {
+		result.retryAttempt = attempt
+	}
+	result.CanReply = result.turn != "" && s.cfg.AfterSalesClaimRepliesEnabled && (result.ReplyState == "" || result.retryAttempt != 0)
 	snapshot, err := json.Marshal(struct {
 		Stage, Seller, Other, Mediator, Actions, Related string
 		Updated, Checked                                 time.Time
+		RetryAttempt                                     int64
 		Thread                                           ClaimThread
-	}{n.stage, n.sourceSeller, n.otherID, n.mediatorID, n.actions, n.related, n.updated, checked, result})
+	}{n.stage, n.sourceSeller, n.otherID, n.mediatorID, n.actions, n.related, n.updated, checked, result.retryAttempt, result})
 	if err != nil {
 		return ClaimThread{}, err
 	}
 	result.Revision = fmt.Sprintf("%x", sha256.Sum256(snapshot))
-	err = s.db.QueryRow(ctx, `SELECT COALESCE((SELECT state FROM app.after_sales_replies
- WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4 AND kind='claim' AND conversation_id=$5
- AND (revision=$6 OR state IN ('reserved','verifying','unknown'))
- ORDER BY (state IN ('reserved','verifying','unknown')) DESC LIMIT 1),'')`, owner, t.Store, t.Site, t.Seller, t.Resource, result.turn).Scan(&result.ReplyState)
-	if err != nil {
-		return ClaimThread{}, err
-	}
-	if result.ReplyState != "" {
-		result.CanReply = false
-	}
 	return result, nil
 }
 

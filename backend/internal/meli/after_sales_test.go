@@ -165,6 +165,10 @@ func TestClaimMessagesPostgres(t *testing.T) {
 		{"redirect", 307, "status 201 created", "unknown"},
 		{"forbidden", 403, `{"code":403,"error":"forbidden_error"}`, "unknown"},
 		{"limited", 429, `{"error":"rate_limited"}`, "unknown"},
+		{"duplicate", 400, `{"status":400,"error":"bad_request","message":"Action already performed"}`, "unknown"},
+		{"unverified_422", 422, `{"status":422,"error":"invalid_receiver"}`, "unknown"},
+		{"auth_denied", 401, `{"code":401,"error":"unauthorized_request_error","message":"Invalid caller.id","cause":null}`, "rejected"},
+		{"policy_denied", 403, `{"code":"PA_UNAUTHORIZED_RESULT_FROM_POLICIES","blocked_by":"PolicyAgent","message":"At least one policy returned UNAUTHORIZED.","status":403}`, "rejected"},
 	} {
 		t.Run(receipt.name, func(t *testing.T) {
 			var posts, readsAfterPost atomic.Int32
@@ -271,7 +275,7 @@ func TestClaimMessagesPostgres(t *testing.T) {
 				for _, mode := range []int32{1, 3, 4} {
 					messageMode.Store(mode)
 					blocked, err := c.service.ClaimMessages(ctx, c.owner, target)
-					if err != nil || blocked.CanReply || len(blocked.Messages) != 2 {
+					if err != nil || blocked.CanReply || len(blocked.Messages) != 2 || blocked.AmbiguousMessages != (mode != 3) {
 						t.Fatal("ambiguous or moderated counterpart history authorized a reply", mode, err)
 					}
 					if mode == 3 && (blocked.Messages[0].Body != "" || blocked.Messages[0].Translation != "") {
@@ -292,6 +296,35 @@ func TestClaimMessagesPostgres(t *testing.T) {
 				messageMode.Store(0)
 			}
 			err = send()
+			if receipt.want == "rejected" {
+				if !errors.Is(err, ErrClaimReplyRejected) || posts.Load() != 1 || readsAfterPost.Load() != 0 {
+					t.Fatal("explicit rejection", err, posts.Load(), readsAfterPost.Load())
+				}
+				if err := send(); !errors.Is(err, ErrAfterSalesHistoryChanged) || posts.Load() != 1 {
+					t.Fatal("stale retry was not stopped", err, posts.Load())
+				}
+				fresh, err := c.service.ClaimMessages(ctx, c.owner, target)
+				if err != nil || !fresh.CanReply || fresh.ReplyState != "rejected" || fresh.Revision == reply.Revision {
+					t.Fatal("fresh confirmation was not offered", err, fresh)
+				}
+				reply.Revision = fresh.Revision
+				if err := send(); !errors.Is(err, ErrClaimReplyRejected) || posts.Load() != 2 {
+					t.Fatal("one explicit retry", err, posts.Load())
+				}
+				final, err := c.service.ClaimMessages(ctx, c.owner, target)
+				if err != nil || final.CanReply || final.ReplyState != "rejected" {
+					t.Fatal("a third attempt must not be offered", err, final)
+				}
+				reply.Revision = final.Revision
+				if err := send(); !errors.Is(err, ErrAfterSalesHistoryChanged) || posts.Load() != 2 {
+					t.Fatal("third attempt reached POST", err, posts.Load())
+				}
+				var attempt int
+				if err := c.db.QueryRow(ctx, "SELECT attempt FROM app.after_sales_replies WHERE store_id=$1", c.store).Scan(&attempt); err != nil || attempt != 2 {
+					t.Fatal("durable attempt", err, attempt)
+				}
+				return
+			}
 			if receipt.want == "unknown" && !errors.Is(err, ErrReplyUnknown) || receipt.want == "accepted" && err != nil {
 				t.Fatal(err)
 			}
@@ -308,6 +341,19 @@ func TestClaimMessagesPostgres(t *testing.T) {
 			var state string
 			if err = c.db.QueryRow(ctx, "SELECT state FROM app.after_sales_replies WHERE store_id=$1", c.store).Scan(&state); err != nil || state != receipt.want || readsAfterPost.Load() != 0 {
 				t.Fatal(err, state, readsAfterPost.Load())
+			}
+			if receipt.want == "accepted" {
+				if _, err := c.db.Exec(ctx, "UPDATE app.meli_claim_notifications SET checked_at=checked_at+interval '1 second' WHERE store_id=$1 AND claim_id='123'", c.store); err != nil {
+					t.Fatal(err)
+				}
+				refreshed, err := c.service.ClaimMessages(ctx, c.owner, target)
+				if err != nil || refreshed.Revision == reply.Revision || refreshed.ReplyState != "accepted" || refreshed.CanReply {
+					t.Fatal("projection refresh unlocked an accepted turn", err, refreshed)
+				}
+				reply.Revision = refreshed.Revision
+				if err := send(); !errors.Is(err, ErrAfterSalesHistoryChanged) || posts.Load() != 1 {
+					t.Fatal("new revision resent an accepted turn", err, posts.Load())
+				}
 			}
 		})
 	}

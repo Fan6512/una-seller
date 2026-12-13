@@ -19,6 +19,7 @@ import (
 
 var (
 	ErrReplyUnknown            = errors.New("after-sales reply outcome unknown or already reserved")
+	ErrClaimReplyRejected      = errors.New("claim reply explicitly rejected upstream")
 	ErrReplyTranslationPending = errors.New("after-sales reply history has pending translation")
 )
 
@@ -28,9 +29,10 @@ func replyHash(text string) []byte {
 }
 
 type AfterSalesReply struct {
-	checkReason string
-	sourceHash  []byte
-	manualCheck bool
+	checkReason       string
+	sourceHash        []byte
+	manualCheck       bool
+	claimRetryAttempt int64
 	AfterSalesTarget
 	Kind      string    `json:"kind"`
 	Text      string    `json:"text"`
@@ -76,6 +78,7 @@ func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSale
 			return notifications.ErrScope
 		}
 		r.Checked = thread.checked
+		r.claimRetryAttempt = thread.retryAttempt
 		return s.dispatchReply(ctx, owner, r, auth, r.Resource, thread.turn, "/marketplace/v2/claims/"+r.Resource+"/actions/send-message", map[string]string{"receiver_role": thread.Receiver, "message": r.Text},
 			func(_ context.Context, resp *http.Response) string {
 				// Claim messages document a 201 response with this literal receipt.
@@ -233,6 +236,25 @@ func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesR
 			return lockErr
 		}
 		args := []any{r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, auth.accessCipher, replyHash(r.Text), r.sourceHash}
+
+		if r.claimRetryAttempt == 1 && r.Kind == "claim" {
+			// Fresh, user-confirmed retry of a provable no-write result only.
+			// The claim lock above serializes reservations even across turns.
+			err := tx.QueryRow(ctx, `UPDATE app.after_sales_replies a SET state='reserved', attempt=2,
+ content_hash=$9,source_hash=$10,retry_at=now()+interval '1 minute',check_reason=NULL
+ WHERE a.store_id=$1 AND a.owner_user_id=$2 AND a.site_id=$3 AND a.seller_id=$4 AND a.kind=$5
+ AND a.conversation_id=$6 AND a.revision=$7 AND a.state='rejected' AND a.attempt=1
+ AND a.check_reason IN ('claim_auth_denied','claim_policy_denied')
+ AND EXISTS(SELECT 1 FROM app.meli_store_connections c WHERE c.id=$1 AND c.owner_user_id=$2
+ AND c.access_token_ciphertext=$8 AND c.access_token_expires_at>now())
+ AND NOT EXISTS(SELECT 1 FROM app.after_sales_replies b WHERE b.store_id=$1 AND b.site_id=$3
+ AND b.seller_id=$4 AND b.kind=$5 AND b.conversation_id=$6 AND b.state IN ('reserved','verifying','unknown'))
+ RETURNING a.attempt`, args...).Scan(&attempt)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrReplyUnknown
+			}
+			return err
+		}
 		err := tx.QueryRow(ctx, `INSERT INTO app.after_sales_replies(store_id,owner_user_id,site_id,seller_id,kind,conversation_id,revision,state,content_hash,source_hash,retry_at)
  SELECT id,owner_user_id,$3,$4,$5,$6,$7,'reserved',$9,$10,now()+interval '1 minute' FROM app.meli_store_connections
  WHERE id=$1 AND owner_user_id=$2 AND access_token_ciphertext=$8 AND access_token_expires_at>now()
@@ -251,6 +273,12 @@ func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesR
 	if postErr == nil {
 		defer resp.Body.Close()
 		r.checkReason = "post_http"
+		if r.Kind == "claim" {
+			if reason := claimNoWriteRejection(resp.StatusCode, resp.Body); reason != "" {
+				r.checkReason = reason
+				return s.finishReply(ctx, owner, r, conversation, revision, attempt, 0, "rejected")
+			}
+		}
 		if resp.StatusCode == 200 || resp.StatusCode == 201 || resp.StatusCode == 202 {
 			if _, err = s.db.Exec(ctx, `UPDATE app.after_sales_replies SET state='verifying' WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND kind=$5 AND conversation_id=$6 AND revision=$7 AND state='reserved' AND attempt=$8`, r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, attempt); err == nil {
 				r.checkReason = verify(ctx, resp)
@@ -266,7 +294,7 @@ func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesR
 func (s *Service) finishReply(ctx context.Context, owner string, r AfterSalesReply, conversation, revision string, attempt int64, checks int, state string) error {
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
-	tag, err := s.db.Exec(finish, `UPDATE app.after_sales_replies SET state=$8,check_reason=CASE WHEN $8='unknown' THEN NULLIF($11,'') END,
+	tag, err := s.db.Exec(finish, `UPDATE app.after_sales_replies SET state=$8,check_reason=CASE WHEN $8 IN ('unknown','rejected') THEN NULLIF($11,'') END,
  last_manual_check_state=CASE WHEN $12 THEN $8 ELSE last_manual_check_state END,
  retry_at=CASE WHEN $8='unknown' AND $5<>'claim' AND checks<6 THEN now()+interval '1 minute'*(1<<checks) END
  WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND kind=$5 AND conversation_id=$6 AND revision=$7 AND state IN ('reserved','verifying') AND attempt=$9 AND checks=$10`, r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, state, attempt, checks, r.checkReason, r.manualCheck)
@@ -275,6 +303,9 @@ func (s *Service) finishReply(ctx context.Context, owner string, r AfterSalesRep
 	}
 	if state == "accepted" {
 		return nil
+	}
+	if r.Kind == "claim" && state == "rejected" {
+		return ErrClaimReplyRejected
 	}
 	return ErrReplyUnknown
 }
@@ -481,4 +512,38 @@ func verifiedClaimReceipt(status int, body io.Reader) bool {
 	}
 	var receipt string
 	return json.Unmarshal(b, &receipt) == nil && receipt == "status 201 created"
+}
+
+// Only documented, bounded authentication or PolicyAgent refusals establish
+// that the write never ran. In particular, 400 can mean a duplicate action.
+func claimNoWriteRejection(status int, body io.Reader) string {
+	if status != http.StatusUnauthorized && status != http.StatusForbidden {
+		return ""
+	}
+	const maxBody = 4096
+	raw, err := io.ReadAll(io.LimitReader(body, maxBody+1))
+	if err != nil || len(raw) > maxBody {
+		return ""
+	}
+	var denied struct {
+		Code      json.RawMessage `json:"code"`
+		Error     string          `json:"error"`
+		Message   string          `json:"message"`
+		Status    int             `json:"status"`
+		BlockedBy string          `json:"blocked_by"`
+	}
+	if json.Unmarshal(raw, &denied) != nil {
+		return ""
+	}
+	if status == http.StatusUnauthorized && string(denied.Code) == "401" &&
+		denied.Error == "unauthorized_request_error" && denied.Message == "Invalid caller.id" &&
+		(denied.Status == 0 || denied.Status == status) && denied.BlockedBy == "" {
+		return "claim_auth_denied"
+	}
+	if status == http.StatusForbidden && string(denied.Code) == `"PA_UNAUTHORIZED_RESULT_FROM_POLICIES"` &&
+		denied.Status == status && denied.BlockedBy == "PolicyAgent" &&
+		denied.Message == "At least one policy returned UNAUTHORIZED." && denied.Error == "" {
+		return "claim_policy_denied"
+	}
+	return ""
 }
