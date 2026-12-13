@@ -17,11 +17,11 @@ import (
 )
 
 var (
-	ErrClaimActionsDisabled  = errors.New("claim actions disabled")
-	ErrClaimActionUnknown    = errors.New("claim action outcome unknown; platform recheck required")
-	ErrClaimActionRejected   = errors.New("claim action explicitly rejected or superseded")
-	ErrClaimActionRestricted = errors.New("claim actions are restricted for this seller")
-	ErrClaimActionNotFound   = errors.New("claim action receipt not found")
+	ErrClaimActionsDisabled   = errors.New("claim actions disabled")
+	ErrClaimActionUnknown     = errors.New("claim action outcome unknown; platform recheck required")
+	ErrClaimActionRejected    = errors.New("claim action explicitly rejected or superseded")
+	ErrClaimActionRestricted  = errors.New("claim actions are restricted for this seller")
+	ErrClaimActionNotFound    = errors.New("claim action receipt not found")
 	ErrClaimActionUnavailable = errors.New("claim action is not currently available")
 )
 
@@ -57,7 +57,7 @@ type ClaimActionOptions struct {
 	ResolutionReason string                `json:"resolution_reason,omitempty"`
 	AllowedActions   []string              `json:"allowed_actions"`
 	CurrencyID       string                `json:"currency_id,omitempty"`
-	Offers           []ClaimRefundOffer    `json:"available_offers,omitempty"`
+	Offers           []ClaimRefundOffer     `json:"available_offers,omitempty"`
 	CanOpenDispute   bool                  `json:"can_open_dispute"`
 	CanPartialRefund bool                  `json:"can_partial_refund"`
 	CanRefund        bool                  `json:"can_refund"`
@@ -66,27 +66,27 @@ type ClaimActionOptions struct {
 
 type ClaimActionRequest struct {
 	AfterSalesTarget
-	Action     string     `json:"action"`
-	RequestID  string     `json:"request_id"`
+	Action     string      `json:"action"`
+	RequestID  string      `json:"request_id"`
 	Percentage json.Number `json:"percentage,omitempty"`
-	Confirmed  bool       `json:"confirmed"`
+	Confirmed  bool        `json:"confirmed"`
 }
 
 type claimActionSnapshot struct {
-	auth            AuthorizedStore
-	job             notifications.Job
-	notice          marketplaceStatusNotice
-	resolution      string
-	expected        []claimExpectedResolution
+	auth       AuthorizedStore
+	job        notifications.Job
+	notice     marketplaceStatusNotice
+	resolution string
+	expected   []claimExpectedResolution
 }
 
 type claimExpectedResolution struct {
-	PlayerRole         string `json:"player_role"`
+	PlayerRole         string      `json:"player_role"`
 	UserID             json.Number `json:"user_id"`
-	ExpectedResolution string `json:"expected_resolution"`
-	Status             string    `json:"status"`
-	DateCreated        time.Time `json:"date_created"`
-	LastUpdated        time.Time `json:"last_updated"`
+	ExpectedResolution string      `json:"expected_resolution"`
+	Status             string      `json:"status"`
+	DateCreated        time.Time   `json:"date_created"`
+	LastUpdated        time.Time   `json:"last_updated"`
 	Details            []struct {
 		Key   string `json:"key"`
 		Value string `json:"value"`
@@ -94,10 +94,10 @@ type claimExpectedResolution struct {
 }
 
 type claimActionHistoryEntry struct {
-	ActionName string    `json:"action_name"`
-	PlayerRole string    `json:"player_role"`
-	ClaimStage string    `json:"claim_stage"`
-	ClaimStatus string   `json:"claim_status"`
+	ActionName  string    `json:"action_name"`
+	PlayerRole  string    `json:"player_role"`
+	ClaimStage  string    `json:"claim_stage"`
+	ClaimStatus string    `json:"claim_status"`
 	DateCreated time.Time `json:"date_created"`
 }
 
@@ -825,7 +825,7 @@ func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request 
 		_ = s.updateClaimAction(ctx, owner, request.AfterSalesTarget, request.RequestID, "rejected", "model6_restricted", nil, "", "", "", false)
 		return operation, ErrClaimActionRestricted
 	}
-	if reason := claimNoWriteRejection(status, bytes.NewReader(body)); reason != "" {
+	if reason := claimActionNoWriteRejection(status, body); reason != "" {
 		_ = s.updateClaimAction(ctx, owner, request.AfterSalesTarget, request.RequestID, "rejected", reason, nil, "", "", "", false)
 		return operation, ErrClaimActionRejected
 	}
