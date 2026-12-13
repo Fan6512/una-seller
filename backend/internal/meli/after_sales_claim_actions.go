@@ -321,7 +321,7 @@ func (s *Service) ClaimActionOptions(ctx context.Context, owner string, target A
 	snapshot.expected = expected
 	n := snapshot.notice
 	options := ClaimActionOptions{
-		ClaimStatus: n.status, Stage: n.stage, ClaimType: n.kind,
+		ClaimStatus: n.status, Stage: n.stage, ClaimType: n.reason,
 		ReasonCode: n.reason, ResolutionReason: snapshot.resolution,
 		AllowedActions: []string{},
 	}
@@ -528,12 +528,9 @@ func (s *Service) postClaimAction(ctx context.Context, auth AuthorizedStore, cla
 func (s *Service) updateClaimAction(ctx context.Context, owner string, target AfterSalesTarget, requestID, state, reason string, notice *marketplaceStatusNotice, resolution, expected, expectedStatus string, historySeen bool) error {
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
 	defer cancel()
-	status, stage, updated := "", "", time.Now().UTC()
+	status, stage := "", ""
 	if notice != nil {
 		status, stage = notice.status, notice.stage
-		if !notice.updated.IsZero() {
-			updated = notice.updated
-		}
 	}
 	tag, err := s.db.Exec(finish, `UPDATE app.meli_claim_actions SET state=$7,check_reason=COALESCE(NULLIF($8,''),''),
  claim_status=COALESCE(NULLIF($9,''),claim_status),claim_stage=COALESCE(NULLIF($10,''),claim_stage),
@@ -574,11 +571,12 @@ func (s *Service) readClaimActionHistory(ctx context.Context, auth AuthorizedSto
 
 func claimActionHistorySeen(history []claimActionHistoryEntry, action, sellerRole string, createdAt time.Time) bool {
 	want := action
-	if action == "partial_refund" {
+	partialAlternative := action == "partial_refund"
+	if partialAlternative {
 		want = "allow_partial_refund"
 	}
 	for _, entry := range history {
-		if entry.ActionName == want && entry.PlayerRole == sellerRole &&
+		if (entry.ActionName == want || (partialAlternative && entry.ActionName == "partial_refund")) && entry.PlayerRole == sellerRole &&
 			!entry.DateCreated.IsZero() && !entry.DateCreated.Before(createdAt.Add(-2*time.Second)) {
 			return true
 		}
