@@ -471,7 +471,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
   const combinationIncompleteCount=combinationCounts.incomplete;
   const focusVariant=(index:number)=>{
     const card=document.getElementById("listing-variant-"+index);
-    card?.scrollIntoView({behavior:"smooth",block:"center"});
+    card?.scrollIntoView({behavior:window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches?"smooth":"instant",block:"center"});
     card?.querySelector<HTMLInputElement>("input")?.focus({preventScroll:true});
   };
   // These controls have separate identities across modes and languages so an

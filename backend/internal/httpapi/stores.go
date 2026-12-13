@@ -166,7 +166,7 @@ func (a storeAPI) afterSales(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// The POST requests a local cache refresh; upstream message reads always use GET.
+// Platform reads stay separate from the local list.
 func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
@@ -176,6 +176,56 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 	}
 	owner, ok := a.requireOwner(w, r)
 	if !ok {
+		return
+	}
+	if r.URL.Path == "/api/v1/stores/after-sales/recheck" {
+		var input struct {
+			meli.AfterSalesTarget
+			Kind string `json:"kind"`
+			Pack string `json:"pack_id"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			writeError(w, 400, "after_sales_invalid")
+			return
+		}
+		if input.Kind == "message" {
+			if input.Pack == "" || input.Resource != "" {
+				writeError(w, http.StatusBadRequest, "after_sales_invalid")
+				return
+			}
+			input.Resource = input.Pack
+		} else if input.Pack != "" {
+			writeError(w, http.StatusBadRequest, "after_sales_invalid")
+			return
+		}
+		err := a.service.RecheckAfterSalesReply(r.Context(), owner, input.Kind, input.AfterSalesTarget)
+		writeAfterSalesResult(w, map[string]string{"status": "accepted"}, err)
+		return
+	}
+	if r.URL.Path == "/api/v1/stores/after-sales/reply" {
+		var reply meli.AfterSalesReply
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&reply) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			writeError(w, 400, "after_sales_invalid")
+			return
+		}
+		err := a.service.ReplyAfterSales(r.Context(), owner, reply)
+		writeAfterSalesResult(w, map[string]string{"status": "accepted"}, err)
+		return
+	}
+	if r.URL.Path == "/api/v1/stores/after-sales/claim-messages" {
+		var target meli.AfterSalesTarget
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&target) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			writeError(w, 400, "after_sales_invalid")
+			return
+		}
+		result, err := a.service.ClaimMessages(r.Context(), owner, target)
+		writeAfterSalesResult(w, result, err)
 		return
 	}
 	var input struct {
@@ -192,12 +242,29 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := a.service.RefreshAfterSalesConversation(r.Context(), owner, input.Store, input.Site, input.Seller, input.Pack, input.HistoryCursor)
+	writeAfterSalesResult(w, result, err)
+}
+func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 	var limited *meli.OrderRateLimitError
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, result)
+	case errors.Is(err, meli.ErrClaimReplyRejected):
+		writeError(w, http.StatusConflict, "after_sales_claim_rejected")
+	case errors.Is(err, meli.ErrReplyUnknown):
+		writeError(w, 409, "after_sales_unknown")
 	case errors.Is(err, meli.ErrAfterSalesSyncDisabled):
 		writeError(w, http.StatusServiceUnavailable, "after_sales_disabled")
+	case errors.Is(err, meli.ErrReplyTranslationPending):
+		writeError(w, http.StatusConflict, "after_sales_translation_pending")
+	case errors.Is(err, meli.ErrAfterSalesCursorExpired):
+		writeError(w, http.StatusConflict, "after_sales_cursor_expired")
+	case errors.Is(err, meli.ErrPackConversationBlocked):
+		writeError(w, http.StatusConflict, "after_sales_conversation_blocked")
+	case errors.Is(err, meli.ErrPackConversationUnverified):
+		writeError(w, http.StatusConflict, "after_sales_conversation_unverified")
+	case errors.Is(err, meli.ErrPackReplyTooLong):
+		writeError(w, http.StatusConflict, "after_sales_reply_history_too_long")
 	case errors.Is(err, meli.ErrAfterSalesHistoryChanged):
 		writeError(w, http.StatusConflict, "after_sales_history_changed")
 	case errors.Is(err, meli.ErrInvalidAfterSalesFilter):
@@ -217,7 +284,7 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 // storeAction is a reusable ownership/status gate for store-scoped operations.
 // The platform Access Token never leaves Go, including on a successful check.
 func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/api/v1/stores/after-sales/refresh" {
+	if r.URL.Path == "/api/v1/stores/after-sales/recheck" || r.URL.Path == "/api/v1/stores/after-sales/reply" || r.URL.Path == "/api/v1/stores/after-sales/refresh" || r.URL.Path == "/api/v1/stores/after-sales/claim-messages" {
 		a.refreshAfterSales(w, r)
 		return
 	}

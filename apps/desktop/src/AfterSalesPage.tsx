@@ -2,12 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import "./afterSales.css";
 import { readRefreshedAfterSales, readThenRefreshAfterSales, refreshAndReadAfterSales,
   type AfterSalesRefreshResult } from "./afterSalesConversation";
-import { Select } from "./ui";
+import { Button, Select } from "./ui";
 import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSitePreferences";
 import { storeDisplayName } from "./storeDisplayName";
 import { visibleStoreMarkets } from "./storeSiteVisibility";
 import {
-  cachedStores, listAfterSales, listStores, refreshAfterSalesConversation, watchStoreList,
+  recheckAfterSalesReply, submitAfterSalesReply, claimReplyLocked, StoreRequestError, readClaimThread, type ClaimThread, cachedStores, listAfterSales, listStores, refreshAfterSalesConversation, watchStoreList,
   type AfterSalesConversation, type AfterSalesItem, type AfterSalesKind, type AfterSalesPage, type StoreConnection,
 } from "./stores";
 
@@ -20,6 +20,8 @@ const siteLabels: Record<string, string> = {
   MLB: "巴西", MLM: "墨西哥", MLA: "阿根廷", MLC: "智利", MCO: "哥伦比亚",
 };
 const statusLabels: Record<string, string> = {
+  ON_HOLD: "暂停答复",
+  DELETED: "已删除",
   UNANSWERED: "待回复",
   ANSWERED: "已回复",
   CLOSED_UNANSWERED: "已关闭",
@@ -51,7 +53,137 @@ function evidenceLabel(value: string) {
   return "证据待核实";
 }
 
-function AfterSalesRecord({ item, storeName, onOpenConversation }: {
+const verifiedQuestionReply = "已在美客多核实相同答复，无需重发";
+const verifiedClaimReply = "已收到美客多索赔发送回执，送达及审核状态以平台为准";
+
+function ReplyReceiptCheck({ item }: { item: AfterSalesItem }) {
+  const busyRef = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [accepted, setAccepted] = useState(false);
+  const [message, setMessage] = useState(item.kind === "message"
+    ? "这笔订单有回复待确认，先不要重发。可重新核验，或到美客多卖家中心确认原回复是否已发出。"
+    : "发送结果待确认，勿重复发送");
+  async function check() {
+    if (busyRef.current || accepted) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      const result = await recheckAfterSalesReply(item);
+      if (result.status === "accepted") {
+        setAccepted(true);
+        setMessage(verifiedQuestionReply);
+      }
+    } catch {
+      setMessage("尚未确认发送结果，请核对平台或稍后重新核验；不会重发");
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }
+  return <div className="after-sales-record-scope">
+    <span role="status">{message}</span>
+    {!accepted && <Button variant="outline" loading={busy} onClick={() => void check()}>重新核验</Button>}
+  </div>;
+}
+
+function ReplyEditor({ item, recipient, thread }: { item: AfterSalesItem; recipient: string; thread?: ClaimThread }) {
+  const [step, setStep] = useState<"closed" | "edit" | "review" | "sending" | "done">("closed");
+  const [text, setText] = useState("");
+  const [result, setResult] = useState("");
+  const submitted = useRef(false);
+  const length = Array.from(text).length;
+  async function send() {
+    if (submitted.current || step !== "review") return;
+    submitted.current = true;
+    setStep("sending");
+    const unknown = item.kind === "claim" ? claimReplyLocked : "发送结果待确认，请先到平台查看，勿重复发送";
+    try {
+      const response = await submitAfterSalesReply(item, text, thread);
+      setResult(response.status === "accepted" ? (item.kind === "claim" ? verifiedClaimReply : verifiedQuestionReply) : unknown);
+    } catch (e) {
+      setResult(e instanceof StoreRequestError && e.code.startsWith("after_sales_") ? e.message : unknown);
+    }
+    setStep("done");
+  }
+  if (step === "done") return result === "发送结果待确认，请先到平台查看，勿重复发送" && item.kind !== "claim"
+    ? <ReplyReceiptCheck item={item} /> : <p role="status" className="after-sales-data-note">{result}</p>;
+  if (step === "closed") return <div><Button variant="outline" onClick={() => setStep("edit")}>回复</Button></div>;
+  return <section className="after-sales-record-answer" aria-label="回复编辑" data-motion-entry="content">
+    {step === "edit" && result && <p role="status">{result}</p>}
+    <span>{recipient} · {item.site_id} · 子账号 {item.seller_id} · 记录 {item.resource_id}</span>
+    {step === "edit" ? <>
+      <textarea autoFocus aria-label="回复正文" rows={4} value={text} onChange={e => setText(e.currentTarget.value)} />
+      <span>{length} / 2000 字符 · 离开记录将清空草稿</span>
+      <div className="after-sales-record-scope">
+        <Button disabled={!text.trim() || length > 2000} onClick={() => setStep("review")}>核对回复</Button>
+        <Button variant="ghost" onClick={() => {
+          if (text.trim() && !window.confirm("放弃这条回复草稿？已输入的内容将无法恢复。")) return;
+          setText(""); setResult(""); setStep("closed");
+        }}>{text.trim() ? "放弃草稿" : "取消"}</Button>
+      </div>
+    </> : <>
+      <p className="after-sales-record-body">{text}</p>
+      <div className="after-sales-record-scope">
+        <Button loading={step === "sending"} onClick={() => void send()}>确认发送至美客多</Button>
+        <Button disabled={step === "sending"} variant="ghost" onClick={() => setStep("edit")}>返回修改</Button>
+      </div>
+    </>}
+  </section>;
+}
+
+function claimRole(role: string, seller: string) {
+  if (role === seller) return "本店";
+  return ({ mediator: "平台调解员", complainant: "申诉方", respondent: "被申诉方" } as Record<string, string>)[role] ?? "其他参与方";
+}
+
+function ClaimMessages({ item }: { item: AfterSalesItem }) {
+  const [thread, setThread] = useState<ClaimThread>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  async function load() {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    setThread(undefined);
+    setError("");
+    try {
+      const result = await readClaimThread(item, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]));
+      if (!controller.signal.aborted) setThread(result);
+    } catch (e) {
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "索赔对话读取失败");
+    } finally {
+      request.current = null;
+      setBusy(false);
+    }
+  }
+  return <section aria-label="索赔对话" aria-busy={busy}>
+    <div className="after-sales-record-scope">
+      <button type="button" className="refresh-button" disabled={busy} onClick={() => void load()}>
+        {busy ? "正在读取…" : thread ? "更新索赔对话" : "查看索赔对话"}
+      </button>
+      读取可能改变平台已读状态，仅显示文本。
+    </div>
+    {error && <p role="alert" className="after-sales-error">{error}</p>}
+    {thread && (thread.messages.length === 0 ? <p role="status">本次未返回索赔消息</p> :
+      thread.messages.map((m, index) => <div key={index} className="after-sales-record-answer">
+        <span>{claimRole(m.sender_role, thread.seller_role)} 发给 {claimRole(m.receiver_role, thread.seller_role)} · {formatBeijing(m.date_created)}</span>
+        <p className="after-sales-record-body">{m.message || "暂无可展示正文"}</p>
+        {m.translated_message && <p className="after-sales-record-translation">{m.translated_message}</p>}
+      </div>))}
+    {thread?.ambiguous_messages && <p role="status">有消息的参与方无法核实，正文未显示，暂不能回复。</p>}
+    {thread?.reply_state && !item.reply_state && <p role="status">{thread.reply_state === "accepted" ? verifiedClaimReply :
+      thread.reply_state === "rejected" ? (thread.can_reply ? "美客多明确拒绝了上次发送。处理授权后，可再手动确认一次。" : "美客多明确拒绝了发送，工作台不再重试。") : claimReplyLocked}</p>}
+    {thread?.can_reply && thread.receiver_role &&
+      <ReplyEditor key={thread.revision} item={item} thread={thread}
+        recipient={"索赔回复给" + claimRole(thread.receiver_role, thread.seller_role)} />}
+  </section>;
+}
+
+function AfterSalesRecord({ item, storeName, onOpenConversation, packReady }: {
+  packReady: boolean;
   item: AfterSalesItem; storeName: string; onOpenConversation?: (value: AfterSalesConversation) => void;
 }) {
   return <article className="after-sales-record">
@@ -93,6 +225,11 @@ function AfterSalesRecord({ item, storeName, onOpenConversation }: {
       <span>核验：{formatBeijing(item.checked_at)}</span>
       {item.due_at && <span>{item.due_kind === "resource" ? "卖家强制动作期限：" : item.evidence_current && item.claim_evidence === "verified" ? "详情核实期限：" : "详情期限（待核实）：" }{formatBeijing(item.due_at)}</span>}
     </div>}
+    {item.kind === "message" && packReady && item.can_reply &&
+      <ReplyEditor key={item.checked_at} item={item} recipient={"订单包 " + item.related_id + " 的买家"} />}
+    {item.reply_state === "unknown" && item.kind !== "claim" && (item.kind === "question" || item.direction === "incoming") ? <ReplyReceiptCheck key={item.checked_at} item={item} /> : item.reply_state && <p role="status">{item.reply_state === "accepted" ? (item.kind === "claim" ? verifiedClaimReply : verifiedQuestionReply) : item.kind === "claim" ? claimReplyLocked : item.reply_state === "verifying" ? "正在核验，发送结果待确认，勿重复发送" : "发送结果待确认，请到平台核实，勿重复发送"}</p>}
+    {item.kind === "question" && item.can_reply && <ReplyEditor key={item.checked_at} item={item} recipient="售前公开答复" />}
+    {item.kind === "claim" && item.can_read_claim && <ClaimMessages item={item} />}
   </article>;
 }
 
@@ -269,15 +406,15 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
       {(["question", "message", "claim"] as const).map((value) =>
         <button type="button" aria-pressed={kind === value} key={value}
           className={kind === value ? "active" : ""}
-          onClick={() => { setConversation(null); setKind(value); }}>{kindLabels[value]}</button>)}
+          onClick={() => { if (kind !== value) { setConversation(null); setKind(value); } }}>{kindLabels[value]}</button>)}
     </div>
     <p className="after-sales-data-note">
       {kind === "question"
         ? "仅显示已接收的问答通知；该主题尚未启用或尚未收到事件时，空列表不代表平台没有待回复问题。"
         : kind === "message"
           ? "列表显示已保存的消息，不代表平台未读状态；未收到事件时，空列表不代表平台没有买家消息。"
-          : "仅显示已接收的索赔通知，不含索赔沟通记录。详情责任和期限须经核验；平台资源中已确认的卖家强制动作与期限仍会保留。空列表不代表平台没有索赔。"}
-      页面不会自动标记已读，也不提供回复、发消息或处理索赔等平台写入操作。
+          : "列表仅显示已接收的索赔通知，不含索赔沟通记录。授权后可单独查看对话。详情责任和期限须经核验；平台资源中已确认的卖家强制动作与期限仍会保留。空列表不代表平台没有索赔。"}
+      页面不会自动标记已读。回复需单独启用并确认发送，不能在此执行退款或裁决。
     </p>
     {conversation && <div className="after-sales-record-scope" role="group" aria-label="当前订单包">
       <button type="button" className="refresh-button" onClick={() => setConversation(null)}>返回消息列表</button>
@@ -314,8 +451,21 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
       </div>
       : <div className="after-sales-record-list">{items.map((item) =>
           <AfterSalesRecord key={JSON.stringify([item.kind, item.store_id, item.site_id, item.seller_id, item.resource_id])} item={item}
+            packReady={Boolean(conversation && refreshState.kind === "success" && refreshState.result.reply_preflight_eligible)}
             storeName={storeNames.get(item.store_id) ?? item.store_id}
             onOpenConversation={conversation ? undefined : setConversation}/>)}</div>}
+    {conversation && refreshState.kind === "success" && refreshState.result.history_partial &&
+      <p role="status" className="after-sales-data-note">
+        当前订单包会话较长，工作台尚未读取完整历史，暂不提供回复。可以继续补齐历史；如需立即回复，请到美客多卖家中心处理。
+      </p>}
+    {conversation && refreshState.kind === "success" && !refreshState.result.history_partial &&
+      !refreshState.result.reply_preflight_eligible && items[0]?.can_reply &&
+      <p role="status" className="after-sales-data-note">
+        {refreshState.result.reply_unavailable_reason === "conversation_blocked" ? "美客多已限制此会话回复，仍可查看已同步消息。"
+          : refreshState.result.reply_unavailable_reason === "conversation_unverified" ? "暂时无法确认美客多会话状态，仍可查看已同步消息。"
+          : refreshState.result.reply_unavailable_reason === "history_too_long" ? "会话超过工作台的回复范围，仍可查看历史；请到美客多卖家中心处理。"
+          : "会话历史可查看；当前无法在工作台完成发送前核验。"}
+      </p>}
     {!reading && nextCursor && <div className="after-sales-load-more">
       <button type="button" className="refresh-button" disabled={loadingMore || updating} onClick={() => void loadMore()}>
         {loadingMore ? "读取中…" : "加载更多"}

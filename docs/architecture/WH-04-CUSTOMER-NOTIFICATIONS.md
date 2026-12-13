@@ -1,6 +1,6 @@
-# WH-04 客服通知只读处理（候选）
+# WH-04 客服通知与售后工作台
  
-基线：WH-03 #100 已合并。保持 `MELI_WEBHOOK_ENABLED=0`，不得修改官方订阅。候选实现，尚未独立编译或实际联调。
+下文「资源、模块和权限」与「门禁」记录旧版只读接入的设计基线，不代表现行部署状态；当前主线和上线门禁见后文。本次台账更新不调整官方订阅。
 
 ## 资源、模块和权限
 
@@ -21,25 +21,23 @@ CI 全量 Go/PG，0016 新装/重复/从 0014/0015 升级，接收四主题并�
 - 工作台和已同步订单详情均可打开「查看本单消息」。列表 GET 仅读本地投影，分页绑定店、站点、子卖家和订单包；会话打开时先展示本地消息。仅 MELI_AFTER_SALES_CONVERSATION_SYNC_ENABLED=1 才发独立 refresh POST，服务端验证 owner、连接、站点、子卖家和已同步订单或已核实的本地消息关联；成功再读取本地第一页，失败显示未能更新并保留已有内容。这个 POST 只更新 UNA 私有本地消息缓存，不是官方回复接口。
 - [Global Selling 待处理消息](https://global-selling.mercadolibre.com/devsite/manage-questions-answers-global-selling/pending-messages-gs) 明确区分订单包读取与标已读。候选仅使用 GET /messages/packs/{pack_id}/sellers/{seller_id}?tag=post_sale&mark_as_read=false（分页始终带相同参数），不回退到默认会标已读的调用。历史每段最多 5 页、每页最多 30 条；长会话先读取首尾及有界范围，未完成返回与账号/店铺/站点/子卖家/订单包绑定的续页游标，用户可手动补更多。单段内发现总数变化、重复、页形不合或资源身份不合，整段不提交，也不删除旧消息。偏移分页不能保证总数不变时上游没有重排。刷新请求失败和刷新已确认但本地读回失败分开，后者重试只读 GET。
 - 后台复用原来通知队列、令牌、限流、事务、租约及重试。已知消息用本地 pack；新通知通常只有消息 ID，先查询同一授权卖家的 unread 包索引，再与已同步订单交集。最多考虑 24 个本地候选、每次最多 3 个。每个候选仍最多 5 页：若按上游实际页容量可读完则连续扫描、按实际行数前进；较长会话优先探首尾，再按重试轮次有限采样中间页，不假定平台固定正序或倒序。只在查到通知的确切 ID 后保存同次已读且同包、同站点、同卖家校验通过的消息，包括平台已存在的卖家回复，不为了入库去补完历史。找不到本地订单关联、已授权页未命中消息、平台读取失败分别记录 message_order_unresolved、message_event_not_found、message_platform_read_failed；原授权/限流分类不变，绝不确认尚未找到的事件，超过重试预算进入原待核实流程。不降级到旧单消息接口。轮询不是全店历史补偿，也不保证覆盖所有遗漏通知；打开时补齐已知订单。
-- 只保存原投影白名单，拒绝不属于同一订单/卖家/站点或复用同 ID 至另一订单的结果；不读取附件，不保存平台已读字段或原始 payload，不新增表。不自动开 webhook 主题或回填历史。默认关闭；实际打开前独立验证：一笔已有未读且超过 150 条的合法 CBT 样本，先读同一卖家的官方 unread 索引作前置基线，再按免已读路径读首尾与必要续页，最后再次读索引，并核对同一批观察到的消息已读时间；不在此验收中部署、改订阅、显式标已读、对买家发消息或主动轮换 Token。并发有新消息或另一设备标读导致基线变化时标记证据不足，不能报 PASS。另核对自动通知天然样本、live 网关 POST 及部署配置。不把隔离 PG/模拟 HTTP 验证当作该证据。
-- 索赔对话是独立接口：当前只显示现有索赔状态、责任与期限，不能用售后的免已读参数作为索赔无副作用的证据。售前答复、售后回复、索赔动作均未开启。
+- 只保存原投影白名单，拒绝不属于同一订单/卖家/站点或复用同 ID 至另一订单的结果；不读取附件，不保存平台已读字段或原始 payload，不新增表。不自动开 webhook 主题或回填历史。默认关闭；实际打开前独立验证：一笔已有未读的普通 CBT 订单会话即可（例如十来条消息），先读同一卖家的官方 unread 索引作前置基线，再验证免已读同步和打开时补齐，最后再次读索引，并核对同一批观察到的消息已读时间；不在此验收中部署、改订阅、显式标已读、对买家发消息或主动轮换 Token。并发有新消息或另一设备标读导致基线变化时标记证据不足，不能报 PASS。另核对自动通知天然样本、live 网关 POST 及部署配置。不把隔离 PG/模拟 HTTP 验证当作该证据。
+- 索赔对话是独立接口：关闭读取时只显示已有索赔状态、责任与期限。不能用订单会话的免已读参数证明索赔读取无副作用。三类发送默认关闭。
 
 
 ### 关闭与回退
 
 - 关闭会话同步时，消息通知在任何店铺授权读取或平台请求前进入 `message_sync_disabled` 延后状态；不回退到旧单消息 GET，也不写本地投影。沿用既有有界等待：不消耗尝试次数，退避且等待超过 24 小时进入死信；恢复开关不承诺补齐死信。售前问答和索赔不受此开关影响。
-- 默认保持关闭；验收前也不改通知订阅。按真实长未读会话、实际网关、自然通知分别取证。索赔沟通记录的读取与人工回复另行接入；未核实读取副作用前只提供已存索赔状态与期限。
+- 默认保持关闭；验收前也不改通知订阅。按普通真实未读会话、实际网关、自然通知分别取证。索赔对话与人工回复已接入主线，仍单独验收，不随订单消息开启。
 
-## 三类对话候选
+## 三类对话：已合并，未上线（2026-12-13）
 
-2026-12-12 对照 Mercado Libre Global Selling。以下是 #238–243 的候选契约，未合并、未上线。上文旧单消息读取不作为回退。列表沿用本地授权投影，缺少通知不证明没有待办。当前不提供全店历史导入、附件、自动回复或退款。
+- [#241](https://github.com/Fan6512/una-seller/pull/241) 售前问答、[#242](https://github.com/Fan6512/una-seller/pull/242) 订单消息、[#243](https://github.com/Fan6512/una-seller/pull/243) 索赔回复均已合并。#243 合并提交 `35d73ab0` 的 [主线 CI](https://github.com/Fan6512/una-seller/actions/runs/49104190361) 已通过（Go/PG17、桌面测试与构建；MV3 按范围跳过）。这不是部署或真实店铺验收。保留 main 的单页订单包发送/核验门禁、历史补齐与无重发语义；不恢复旧人工 re-arm 或扩展订单包发送范围。问答/订单包的 unknown 仍可仅用 GET 人工核验；不会再次发送。
+- 索赔读与发分别默认关闭，发送要求独立回执恢复开关；发送前核对 owner/store/site/seller、索赔角色、唯一调解员、当前阶段与卖家 available_actions，并重新读取历史和校验版本。事务内锁定本地索赔投影，沿用 0045 持久占位及唯一索引；不新增迁移。仅 HTTP 200/201 且精确文本或 JSON 字符串回执确认。仅官方文档列出的特定 401 身份拒绝、403 PolicyAgent 拒绝判定为未发送；处理店铺授权后，重新读取对话并重新确认，同一轮最多手动再试一次。裸状态码、通用 400/422（含重复动作）、429、超时或不明确的成功回执仍记 unknown，不自动重发、不允许工作台解锁。崩溃后的过期占位只在本地转 unknown，不调用索赔 GET。发送预检会重新读取索赔详情及对话（可能改变已读）；发送后及回执恢复不读索赔。未知角色消息仅显示合并提示，不显示正文且不授权发送。禁止自动发送、退款、附件与订阅变更。
+- 上线前分别核对：售前授权与可答状态；订单会话双向同步与普通未读样本的已读不变（不要求 150 条，不进行真实发送）；索赔角色、真实发送回执的 HTTP 状态和正文、独立读取的已读影响，以及生产 0045 的 `after_sales_pending_v2` 部分唯一索引是否有效。索赔读取、发送、通知订阅和部署分别验收、分别授权。
 
-| 场景 | 读取与发送 | 约束 |
-| --- | --- | --- |
-| [售前问答](https://global-selling.mercadolibre.com/devsite/en_us/seller-campaign/manage-questions-answers-global-selling) | GET /marketplace/questions/{id}，POST /marketplace/answers | question_id 为整数。仅 UNANSWERED 且未暂停、未删除、无答复时发送。最多 2000 字符。历史投影需重新读取才能过滤被禁用答复。 |
-| [订单包读取](https://global-selling.mercadolibre.com/devsite/manage-sales-global-selling/pending-messages-gs)与[消息发送](https://global-selling.mercadolibre.com/devsite/messaging-after-sale-global-selling) | GET /messages/packs/{pack}/sellers/{seller}?tag=post_sale&mark_as_read=false，POST /marketplace/messages/packs/{pack} | 读取和发送使用不同前缀。发送前重新检查所有页、active、路径、唯一最新买家消息。只有首次读取能在五页预算内完成才提供工作台回复；历史续页补完不改变发送资格，超范围请在平台回复。403 也可能是内容、次数或会话限制。 |
-| [索赔消息](https://global-selling.mercadolibre.com/devsite/messaging-after-sale-global-selling/manage-claims-messages) | GET /marketplace/v2/claims/{id}/messages，POST /marketplace/v2/claims/{id}/actions/send-message | 点击才读，未证明无已读副作用。仅显示涉及本店的 available 且 clean 正文，审核态与已读副作用待真实样本，不放宽。先验卖家身份、阶段与 available_actions。claim 按实际角色回复对方，dispute 只发 mediator。仅答复当前阶段、收件人为本店且发送方匹配的最新可见来信。 |
+### #243 索赔角色与可见性契约补充（2026-12-13）
 
-- 发送采用独立开关 MELI_AFTER_SALES_ANSWERS_ENABLED、MELI_AFTER_SALES_PACK_REPLIES_ENABLED、MELI_AFTER_SALES_CLAIM_REPLIES_ENABLED。后两项分别依赖 MELI_AFTER_SALES_CONVERSATION_SYNC_ENABLED 和 MELI_AFTER_SALES_CLAIM_MESSAGES_ENABLED。默认均关闭。模型与授权限制须分别核对，禁止绕过 403。售后与索赔 2000 字符是客户端和服务端本地限制。
-- 只在用户核对目标、正文并确认后提交。0045 在 POST 前持久预留，关闭开关回退时保留记录。超时或进程中断保持 unknown，禁止自动重发。售前仅对平台明确拒绝开放人工恢复：遵守冷却，再校验问题仍可答、要求重新确认，以拒绝代次原子恢复；未知结果不开放，不能被新来信解锁。订单包、索赔不复用售前恢复按钮。平台接收、审核、送达和本地回读分别验收。
-- 隔离 PG17 与模拟 HTTP 组合验证 #231、#238–243，26 项后端定向测试通过。桌面售后 8 项、TypeScript/Vite、窄屏 Chromium 模拟三类确认交互通过。各 PR 独立 CI、原生双端、真实授权与长会话未读、自然通知、网关、迁移和回退仍需分别验收。
+- [官方索赔消息](https://global-selling.mercadolibre.com/devsite/manage-claims-messages) 列出 GET 的 complainant/respondent 角色和本方 moderated 消息可见规则；[发送动作表](https://global-selling.mercadolibre.com/devsite/en_us/seller-campaign/manage-claims-messages) 与 [争议处理说明](https://global-selling.mercadolibre.com/devsite/api-docs/manage-claim-resolutions) 明确 dispute 只向 mediator 发送。保持本地仅人工答复当前阶段入站消息的策略；不新增主动联系、附件或其他索赔动作。
+- 正文及翻译仅在 moderation.status=clean 且 message.status=available，或本方发出的 moderated 时展示；对方 moderated、审核拒绝/待审核、未知状态继续遮蔽。moderated 不是审核通过的充分证据；仍需真实样本验证两字段组合。未知或无法唯一验证的角色若涉及本店，则不显示正文、不授权任何旧 turn；与本店无关的消息继续过滤。较新的已遮蔽消息保留其时间位置，不回退到旧消息授权。
+- 新增按官方 GET 角色构造的模拟 dispute 响应、接收方约束、moderated 可见性、未知角色入站/出站阻断、版本失效及防重回归测试；非真实商家样本。不能用这些模拟结果替代真实角色、审核状态、读取副作用或生产启用验收。

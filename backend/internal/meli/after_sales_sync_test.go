@@ -1,6 +1,7 @@
 package meli
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Fan6512/una-seller/backend/internal/notifications"
 )
@@ -196,6 +198,7 @@ func TestAfterSalesLongConversationEventAndHistoryAreIndependentPostgres(t *test
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var added atomic.Bool
+			var duplicate atomic.Bool
 			c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/marketplace/messages/unread" {
 					if r.Method != http.MethodGet || r.URL.Query().Get("user_id") != "987654" {
@@ -221,6 +224,9 @@ func TestAfterSalesLongConversationEventAndHistoryAreIndependentPostgres(t *test
 				var messages []map[string]any
 				for index := offset; index < min(total, offset+limit); index++ {
 					id := fmt.Sprintf("history%016d", index)
+					if duplicate.Load() && index == 120 {
+						id = fmt.Sprintf("history%016d", 1)
+					}
 					if index == tc.eventPosition {
 						id = newPackMessageID
 					}
@@ -230,6 +236,7 @@ func TestAfterSalesLongConversationEventAndHistoryAreIndependentPostgres(t *test
 			})
 			seedMessageOrder(t, c, "MLB", "700")
 			c.service.cfg.AfterSalesConversationSyncEnabled = true
+			c.service.cfg.AfterSalesPackRepliesEnabled = true
 			ctx := t.Context()
 			_, err := c.db.Exec(ctx, `INSERT INTO app.meli_customer_notifications
 (store_id,owner_user_id,parent_seller_id,seller_id,site_id,topic,resource_id,related_id,status,created_at,checked_at)
@@ -270,13 +277,18 @@ VALUES($1,$2,$3,'987654','MLB','marketplace_messages','unreturnedoldrecord','700
 				return c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", cursor)
 			}
 			result, err := refresh("")
-			if err != nil || !result.HistoryPartial || result.HistoryCursor == "" || rowCount() != 151 {
+			if err != nil || !result.HistoryPartial || result.ReplyPreflightEligible || result.HistoryCursor == "" || rowCount() != 151 {
 				t.Fatalf("bounded first history segment was not reported: partial=%t, rows=%d, %v", result.HistoryPartial, rowCount(), err)
 			}
 			foreignCalls := len(c.calls())
 			if _, err = c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "701", result.HistoryCursor); !errors.Is(err, ErrInvalidAfterSalesFilter) || len(c.calls()) != foreignCalls {
 				t.Fatalf("foreign pack reused history cursor: %v", err)
 			}
+			duplicate.Store(true)
+			if _, err = refresh(result.HistoryCursor); !errors.Is(err, ErrAfterSalesHistoryChanged) || rowCount() != 151 {
+				t.Fatal("cross-segment duplicate", err)
+			}
+			duplicate.Store(false)
 			added.Store(true)
 			if _, err = refresh(result.HistoryCursor); !errors.Is(err, ErrAfterSalesHistoryChanged) || rowCount() != 151 {
 				t.Fatalf("changed provider total changed the cache: %v", err)
@@ -288,7 +300,7 @@ VALUES($1,$2,$3,'987654','MLB','marketplace_messages','unreturnedoldrecord','700
 					t.Fatal(err)
 				}
 			}
-			if result.HistoryPartial || result.HistoryCursor != "" || rowCount() != tc.total+1 {
+			if result.HistoryPartial || result.ReplyPreflightEligible || result.ReplyUnavailableReason != "history_too_long" || result.HistoryCursor != "" || rowCount() != tc.total+1 {
 				t.Fatalf("resume lost prior local records or duplicated items: partial=%t rows=%d", result.HistoryPartial, rowCount())
 			}
 			if old := c.count(t, "SELECT count(*) FROM app.meli_customer_notifications WHERE store_id=$1 AND resource_id='unreturnedoldrecord'", c.store); old != 1 {
@@ -383,5 +395,110 @@ func TestAfterSalesFindsNoticeInsideExistingPageBudgetPostgres(t *testing.T) {
 				t.Fatalf("event was not stored once: %d", n)
 			}
 		})
+	}
+}
+
+func TestPackMessageWithoutRecipient(t *testing.T) {
+	auth := AuthorizedStore{SellerID: "1234", Verified: true, Markets: []Marketplace{{UserID: "987654", SiteID: "MLB"}, {UserID: "987655", SiteID: "MLM"}}}
+	job := notifications.Job{Topic: messageTopic, NotificationUserID: "987654"}
+	for from, want := range map[string]string{"987654": "outgoing", "12345": "incoming", "987655": "", "0": ""} {
+		msg := syntheticPackMessage(newPackMessageID, "MLB", "700", from, "")
+		delete(msg, "to")
+		msg["message_resources"].([]map[string]string)[1]["name"] = "seller"
+		raw, _ := json.Marshal(msg)
+		got, err := decodeCustomerMessage(raw, newPackMessageID, job, auth, time.Now(), packScope{"MLB", "987654", "700"})
+		if got.direction != want || (err == nil) != (want != "") {
+			t.Errorf("from %s: %s %v", from, got.direction, err)
+		}
+	}
+}
+
+func TestAfterSalesReplyOnePageAndStatusPostgres(t *testing.T) {
+	var upstream atomic.Int32
+	var total atomic.Int32
+	var shape atomic.Int32
+	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+		if !assertReadOnlyPackRequest(t, w, r, "700") {
+			return
+		}
+		upstream.Add(1)
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		count := int(total.Load())
+		rows := []map[string]any{}
+		for i := offset; i < min(count, offset+limit); i++ {
+			n := syntheticPackMessage(fmt.Sprintf("%016d", i+1), "MLB", "700", "12345", "987654")
+			n["message_date"] = map[string]string{"created": time.Date(2026, 12, 10, 0, i, 0, 0, time.UTC).Format(time.RFC3339)}
+			rows = append(rows, n)
+		}
+		doc := map[string]any{"paging": map[string]int{"limit": limit, "total": count, "offset": offset}, "messages": rows}
+		switch shape.Load() {
+		case 0:
+			doc["conversation_status"] = map[string]string{"path": "/packs/700/sellers/987654", "status": "active"}
+		case 1:
+			doc["conversation_status"] = map[string]string{"path": "/packs/700/seller/987654", "status": "blocked"}
+		case 2:
+			doc["conversation_status"] = map[string]string{"path": "/packs/701/seller/987654", "status": "active"}
+		case 4:
+			doc["conversation_status"] = map[string]any{"path": "/packs/700/seller/987654", "status": 1}
+		}
+		_ = json.NewEncoder(w).Encode(doc)
+	})
+	ctx := t.Context()
+	seedMessageOrder(t, c, "MLB", "700")
+	c.service.cfg.AfterSalesConversationSyncEnabled = true
+	c.service.cfg.AfterSalesPackRepliesEnabled = true
+	refresh := func(cursor string) (AfterSalesRefreshResult, error) {
+		return c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", cursor)
+	}
+	for _, tt := range []struct {
+		total, shape int32
+		eligible     bool
+		reason       string
+		err          error
+	}{
+		{29, 0, true, "", nil}, {30, 0, false, "history_too_long", ErrPackReplyTooLong},
+		{31, 0, false, "history_too_long", ErrPackReplyTooLong},
+		{29, 1, false, "conversation_blocked", ErrPackConversationBlocked},
+		{29, 2, false, "conversation_unverified", ErrPackConversationUnverified},
+		{29, 3, false, "conversation_unverified", ErrPackConversationUnverified},
+		{29, 4, false, "conversation_unverified", ErrPackConversationUnverified},
+	} {
+		total.Store(tt.total)
+		shape.Store(tt.shape)
+		result, err := refresh("")
+		if err != nil || result.HistoryPartial || result.ReplyPreflightEligible != tt.eligible || result.ReplyUnavailableReason != tt.reason {
+			t.Fatalf("read must remain available with correct reply gate: %+v, %v for %+v", result, err, tt)
+		}
+		if tt.err != nil {
+			page, err := c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", 50, "")
+			if err != nil || len(page.Items) == 0 {
+				t.Fatalf("no cached item: %v", err)
+			}
+			var item AfterSalesItem
+			for _, row := range page.Items {
+				if row.ResourceID == fmt.Sprintf("%016d", tt.total) {
+					item = row
+					break
+				}
+			}
+			before := upstream.Load()
+			err = c.service.ReplyAfterSales(ctx, c.owner, AfterSalesReply{
+				AfterSalesTarget: AfterSalesTarget{c.store, "MLB", "987654", item.ResourceID},
+				Kind:             "message", Text: "not sent", Confirmed: true, Checked: item.CheckedAt,
+			})
+			if !errors.Is(err, tt.err) || upstream.Load()-before != 1 {
+				t.Fatalf("preflight must refuse after one GET: %v (GETs %d) for %+v", err, upstream.Load()-before, tt)
+			}
+		}
+	}
+	scope := packScope{"MLB", "987654", "700"}
+	sealed, err := c.service.cipher.Seal("1\n2\n3", packHistoryAAD(c.owner, c.store, scope))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := upstream.Load()
+	if _, err = refresh(base64.RawURLEncoding.EncodeToString(sealed)); !errors.Is(err, ErrAfterSalesCursorExpired) || upstream.Load() != before {
+		t.Fatalf("an old authenticated cursor should request a reset before I/O: %v", err)
 	}
 }

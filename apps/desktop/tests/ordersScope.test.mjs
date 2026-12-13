@@ -766,7 +766,14 @@ try {
     nativeSetter.call(input, "200002");
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  flushSync(() => submitSearch().click());
+  const pressEnter = options => flushSync(() => searchInput().dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Enter", bubbles: true, ...options })));
+  const beforeEnter = searchRequests.length;
+  pressEnter({ isComposing: true });
+  pressEnter({ keyCode: 229 });
+  pressEnter({ repeat: true });
+  assert(searchRequests.length === beforeEnter, "IME or repeated Enter submitted a search");
+  pressEnter({});
   await waitFor(() => searchRequests.some((q) => q.q === "200002" && q.site === "*") &&
     document.querySelector('select[aria-label="站点和物流模式"]')?.value === "all" &&
     document.querySelector(".orders-id")?.textContent === "200002",
