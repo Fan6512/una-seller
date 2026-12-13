@@ -411,6 +411,12 @@ func (s *Service) claimActionByRequest(ctx context.Context, owner string, target
 	return &operation, nil
 }
 
+func (s *Service) readClaimActionReceipt(ctx context.Context, owner string, target AfterSalesTarget, requestID string) (*ClaimActionOperation, error) {
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
+	defer cancel()
+	return s.claimActionByRequest(readCtx, owner, target, requestID)
+}
+
 func (s *Service) reserveClaimAction(ctx context.Context, owner string, request ClaimActionRequest, auth AuthorizedStore, notice marketplaceStatusNotice, offer *ClaimRefundOffer, currency string) (ClaimActionOperation, bool, error) {
 	var operation ClaimActionOperation
 	created := false
@@ -809,7 +815,7 @@ func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request 
 		if err := s.updateClaimAction(ctx, owner, request.AfterSalesTarget, request.RequestID, state, reason, notice, resolution, expectedValue, expectedStatus, seen); err != nil {
 			return operation, ErrClaimActionUnknown
 		}
-		updated, err := s.claimActionByRequest(context.WithoutCancel(ctx), owner, request.AfterSalesTarget, request.RequestID)
+		updated, err := s.readClaimActionReceipt(ctx, owner, request.AfterSalesTarget, request.RequestID)
 		if err == nil && updated != nil {
 			operation = *updated
 		}
@@ -874,7 +880,7 @@ func (s *Service) RecheckClaimAction(ctx context.Context, owner string, target A
 	if err := s.updateClaimAction(ctx, owner, target, operation.RequestID, state, reason, notice, resolution, expectedValue, expectedStatus, seen); err != nil {
 		return ClaimActionOperation{}, ErrClaimActionUnknown
 	}
-	updated, err := s.claimActionByRequest(context.WithoutCancel(ctx), owner, target, operation.RequestID)
+	updated, err := s.readClaimActionReceipt(ctx, owner, target, operation.RequestID)
 	if err != nil || updated == nil {
 		return ClaimActionOperation{}, ErrClaimActionUnknown
 	}
