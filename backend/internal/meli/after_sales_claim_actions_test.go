@@ -21,6 +21,7 @@ type claimActionTestState struct {
 	offers      map[string]any
 	hijackPost  bool
 	mutatePost  bool
+	model6      bool
 	posts       atomic.Int32
 }
 
@@ -52,6 +53,11 @@ func newClaimActionCase(t *testing.T) (notificationCase, *claimActionTestState) 
 		defer state.mu.Unlock()
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/marketplace/v2/claims/123":
+			if state.model6 {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"code":403,"error":"forbidden_error","message":"Forbidden for CBT model 6 sellers."}`))
+				return
+			}
 			players := []map[string]any{
 				{"type": "seller", "role": "respondent", "user_id": 987654, "available_actions": state.actions},
 				{"type": "buyer", "role": "complainant", "user_id": 111, "available_actions": []any{}},
@@ -274,5 +280,35 @@ func TestClaimActionTransportErrorCanBeResolvedByImmediateReadbackPostgres(t *te
 	result, err := c.service.ExecuteClaimAction(ctx, c.owner, request)
 	if err != nil || result.State != "submitted" || state.posts.Load() != 1 {
 		t.Fatalf("transport error with platform action evidence should reconcile as submitted: %+v %v posts=%d", result, err, state.posts.Load())
+	}
+}
+
+func TestClaimActionsDefaultOffDoesNotReadOrWritePlatformPostgres(t *testing.T) {
+	c, state := newClaimActionCase(t)
+	c.service.cfg.AfterSalesClaimActionsEnabled = false
+	target := AfterSalesTarget{c.store, "MLB", "987654", "123"}
+	if _, err := c.service.ClaimActionOptions(t.Context(), c.owner, target); !errors.Is(err, ErrClaimActionsDisabled) {
+		t.Fatalf("claim action options should remain default-off: %v", err)
+	}
+	if state.posts.Load() != 0 {
+		t.Fatalf("default-off gate allowed platform write: %d", state.posts.Load())
+	}
+}
+
+func TestClaimActionsFailClosedForModel6RestrictedSellerPostgres(t *testing.T) {
+	c, state := newClaimActionCase(t)
+	state.mu.Lock()
+	state.model6 = true
+	state.mu.Unlock()
+	target := AfterSalesTarget{c.store, "MLB", "987654", "123"}
+	if _, err := c.service.ClaimActionOptions(t.Context(), c.owner, target); !errors.Is(err, ErrClaimActionRestricted) {
+		t.Fatalf("Model 6 restriction not surfaced: %v", err)
+	}
+	request := claimActionRequest(c, "refund", "99999999-9999-4999-8999-999999999999")
+	if _, err := c.service.ExecuteClaimAction(t.Context(), c.owner, request); !errors.Is(err, ErrClaimActionRestricted) {
+		t.Fatalf("Model 6 restriction did not block write: %v", err)
+	}
+	if state.posts.Load() != 0 {
+		t.Fatalf("restricted seller received a POST: %d", state.posts.Load())
 	}
 }
