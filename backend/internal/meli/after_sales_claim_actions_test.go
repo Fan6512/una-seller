@@ -11,18 +11,18 @@ import (
 )
 
 type claimActionTestState struct {
-	mu          sync.Mutex
-	status      string
-	stage       string
-	resolution  string
-	actions     []map[string]any
-	expected    []map[string]any
-	history     []map[string]any
-	offers      map[string]any
-	hijackPost  bool
-	mutatePost  bool
-	model6      bool
-	posts       atomic.Int32
+	mu         sync.Mutex
+	status     string
+	stage      string
+	resolution string
+	actions    []map[string]any
+	expected   []map[string]any
+	history    []map[string]any
+	offers     map[string]any
+	hijackPost bool
+	mutatePost bool
+	model6     bool
+	posts      atomic.Int32
 }
 
 func newClaimActionCase(t *testing.T) (notificationCase, *claimActionTestState) {
@@ -70,7 +70,7 @@ func newClaimActionCase(t *testing.T) (notificationCase, *claimActionTestState) 
 				"status": state.status, "stage": state.stage, "type": "mediations",
 				"reason_id": "PDD9939", "site_id": "MLB",
 				"last_updated": time.Now().UTC().Format(time.RFC3339Nano),
-				"players": players,
+				"players":      players,
 			}
 			if state.resolution != "" {
 				claim["resolution"] = map[string]any{"reason": state.resolution}
@@ -185,7 +185,7 @@ func newClaimActionCase(t *testing.T) (notificationCase, *claimActionTestState) 
 func claimActionRequest(c notificationCase, action, requestID string) ClaimActionRequest {
 	return ClaimActionRequest{
 		AfterSalesTarget: AfterSalesTarget{c.store, "MLB", "987654", "123"},
-		Action: action, RequestID: requestID, Confirmed: true,
+		Action:           action, RequestID: requestID, Confirmed: true,
 	}
 }
 
