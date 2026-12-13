@@ -139,7 +139,7 @@ func TestAfterSalesPackReplyPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.service.cfg.AfterSalesPackRepliesEnabled = true
-	if err := send(); !errors.Is(err, ErrAfterSalesHistoryChanged) {
+	if err := send(); !errors.Is(err, ErrPackConversationBlocked) {
 		t.Fatal(err)
 	}
 	active.Store(true)

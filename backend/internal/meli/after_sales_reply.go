@@ -86,13 +86,12 @@ func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSale
 		if err != nil {
 			return err
 		}
-		reader.requireActive = true
-		notices, cursor, err := reader.history(ctx, packHistoryCursor{})
+		notices, err := reader.replyPage(ctx, packReplyLimit)
 		if err != nil {
 			return err
 		}
 		// No ordering guarantee. Never infer the last buyer turn from a partial pack.
-		if cursor.next < cursor.stop || len(notices) == 0 {
+		if len(notices) == 0 {
 			return ErrAfterSalesHistoryChanged
 		}
 		latest := notices[0]
@@ -347,8 +346,7 @@ func (s *Service) verifiedPackReply(ctx context.Context, job notifications.Job, 
 	if err != nil {
 		return "scope"
 	}
-	reader.requireActive = true
-	notices, cursor, err := reader.history(ctx, packHistoryCursor{})
+	notices, err := reader.replyPage(ctx, packMessagePageSize)
 	switch {
 	case reader.lastStatus == 429:
 		return "rate_limited"
@@ -356,7 +354,11 @@ func (s *Service) verifiedPackReply(ctx context.Context, job notifications.Job, 
 		return "upstream"
 	case err != nil && reader.lastStatus == 0:
 		return "transport"
-	case err != nil || cursor.next < cursor.stop:
+	case errors.Is(err, ErrPackConversationBlocked):
+		return "conversation_blocked"
+	case errors.Is(err, ErrPackConversationUnverified):
+		return "conversation_unverified"
+	case err != nil:
 		return "history_partial"
 	}
 	return verifyPackHistoryReceipt(notices, job.ResourceID, source, content)

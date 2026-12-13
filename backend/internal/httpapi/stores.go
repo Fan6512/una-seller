@@ -182,11 +182,22 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 		var input struct {
 			meli.AfterSalesTarget
 			Kind string `json:"kind"`
+			Pack string `json:"pack_id"`
 		}
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF {
 			writeError(w, 400, "after_sales_invalid")
+			return
+		}
+		if input.Kind == "message" {
+			if input.Pack == "" || input.Resource != "" {
+				writeError(w, http.StatusBadRequest, "after_sales_invalid")
+				return
+			}
+			input.Resource = input.Pack
+		} else if input.Pack != "" {
+			writeError(w, http.StatusBadRequest, "after_sales_invalid")
 			return
 		}
 		err := a.service.RecheckAfterSalesReply(r.Context(), owner, input.Kind, input.AfterSalesTarget)
@@ -244,6 +255,14 @@ func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 		writeError(w, http.StatusServiceUnavailable, "after_sales_disabled")
 	case errors.Is(err, meli.ErrReplyTranslationPending):
 		writeError(w, http.StatusConflict, "after_sales_translation_pending")
+	case errors.Is(err, meli.ErrAfterSalesCursorExpired):
+		writeError(w, http.StatusConflict, "after_sales_cursor_expired")
+	case errors.Is(err, meli.ErrPackConversationBlocked):
+		writeError(w, http.StatusConflict, "after_sales_conversation_blocked")
+	case errors.Is(err, meli.ErrPackConversationUnverified):
+		writeError(w, http.StatusConflict, "after_sales_conversation_unverified")
+	case errors.Is(err, meli.ErrPackReplyTooLong):
+		writeError(w, http.StatusConflict, "after_sales_reply_history_too_long")
 	case errors.Is(err, meli.ErrAfterSalesHistoryChanged):
 		writeError(w, http.StatusConflict, "after_sales_history_changed")
 	case errors.Is(err, meli.ErrInvalidAfterSalesFilter):

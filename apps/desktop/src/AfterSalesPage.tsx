@@ -453,7 +453,12 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
       </p>}
     {conversation && refreshState.kind === "success" && !refreshState.result.history_partial &&
       !refreshState.result.reply_preflight_eligible && items[0]?.can_reply &&
-      <p className="after-sales-data-note">会话历史可查看；当前无法在工作台完成发送前核验，请到美客多回复。</p>}
+      <p role="status" className="after-sales-data-note">
+        {refreshState.result.reply_unavailable_reason === "conversation_blocked" ? "美客多已限制此会话回复，仍可查看已同步消息。"
+          : refreshState.result.reply_unavailable_reason === "conversation_unverified" ? "暂时无法确认美客多会话状态，仍可查看已同步消息。"
+          : refreshState.result.reply_unavailable_reason === "history_too_long" ? "会话超过工作台的回复范围，仍可查看历史；请到美客多卖家中心处理。"
+          : "会话历史可查看；当前无法在工作台完成发送前核验。"}
+      </p>}
     {!reading && nextCursor && <div className="after-sales-load-more">
       <button type="button" className="refresh-button" disabled={loadingMore || updating} onClick={() => void loadMore()}>
         {loadingMore ? "读取中…" : "加载更多"}
