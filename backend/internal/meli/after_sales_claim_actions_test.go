@@ -42,8 +42,8 @@ func newClaimActionCase(t *testing.T) (notificationCase, *claimActionTestState) 
 		offers: map[string]any{
 			"currency_id": "USD",
 			"available_offers": []map[string]any{
-				{"amount": 10.10, "percentage": 50.0},
-				{"amount": 8.08, "percentage": 40.0},
+				{"amount": json.Number("10.10125"), "percentage": json.Number("50.125")},
+				{"amount": json.Number("8.081"), "percentage": json.Number("40.25")},
 			},
 		},
 		mutatePost: true,
@@ -101,7 +101,7 @@ func newClaimActionCase(t *testing.T) (notificationCase, *claimActionTestState) 
 					t.Error("invalid partial refund payload")
 				}
 				percentage = body.Percentage.String()
-				if percentage != "50" {
+				if percentage != "50.125" {
 					t.Errorf("partial refund percentage = %q, want exact allowed 50", percentage)
 				}
 			}
@@ -132,7 +132,7 @@ func newClaimActionCase(t *testing.T) (notificationCase, *claimActionTestState) 
 						{"player_role": "respondent", "user_id": 987654, "expected_resolution": "partial_refund", "status": "pending",
 							"details": []map[string]string{
 								{"key": "percentage", "value": percentage},
-								{"key": "seller_amount", "value": "10.10"},
+								{"key": "seller_amount", "value": "10.10125"},
 								{"key": "seller_currency", "value": "US$"},
 							}, "date_created": now},
 					}
@@ -182,7 +182,7 @@ func TestClaimActionOptionsAndPartialRefundUsesExactPlatformOfferPostgres(t *tes
 	target := AfterSalesTarget{c.store, "MLB", "987654", "123"}
 	options, err := c.service.ClaimActionOptions(ctx, c.owner, target)
 	if err != nil || !options.CanPartialRefund || len(options.Offers) != 2 || options.CurrencyID != "USD" ||
-		options.Offers[0].Percentage != "50" && options.Offers[0].Percentage != "50.0" {
+		options.Offers[0].Percentage != "50.125" {
 		t.Fatalf("partial refund options not derived from platform offers: %+v %v", options, err)
 	}
 	invalid := claimActionRequest(c, "partial_refund", "11111111-1111-4111-8111-111111111111")
@@ -191,7 +191,7 @@ func TestClaimActionOptionsAndPartialRefundUsesExactPlatformOfferPostgres(t *tes
 		t.Fatalf("unlisted percentage reached platform POST: %v posts=%d", err, state.posts.Load())
 	}
 	valid := claimActionRequest(c, "partial_refund", "22222222-2222-4222-8222-222222222222")
-	valid.Percentage = "50"
+	valid.Percentage = "50.125"
 	result, err := c.service.ExecuteClaimAction(ctx, c.owner, valid)
 	if err != nil || result.State != "submitted" || result.Amount == "" || result.Percentage == "" || state.posts.Load() != 1 {
 		t.Fatalf("partial offer should be submitted, not marked refunded: %+v err=%v posts=%d", result, err, state.posts.Load())
