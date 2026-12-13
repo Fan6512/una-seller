@@ -602,6 +602,7 @@ func (s *Service) SyncOrders(ctx context.Context, owner, store string, scope Ord
 	batchSize := min(orderDetailBatchSize, len(ids))
 	records := make([]OrderRecord, 0, batchSize)
 	processedDetails := 0
+	var pauseErr error
 detailLoop:
 	for _, id := range ids[:batchSize] {
 		var raw json.RawMessage
@@ -613,7 +614,13 @@ detailLoop:
 		case errors.Is(detailErr, ErrListingResponse):
 			reason = "invalid_detail"
 		case detailErr != nil:
-			// Keep an already processed prefix when only the provider budget expires.
+			// With a completed prefix, let saveOrderBatch commit it and the remaining
+			// IDs atomically before returning the original provider error.
+			if processedDetails > 0 && (status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable) {
+				pauseErr = detailErr
+				break detailLoop
+			}
+			// Provider budget expiry can also checkpoint a fresh search before the first detail.
 			if errors.Is(detailErr, context.DeadlineExceeded) && ctx.Err() == nil &&
 				(processedDetails > 0 || len(cursor.PendingIDs) == 0) {
 				break detailLoop
@@ -661,7 +668,7 @@ detailLoop:
 			OrderID: cursor.PendingIDs[0], ReviewID: cursor.ReviewID, Offset: result.NextOffset, Reason: cursor.ReviewReason,
 		}
 	}
-	return result, nil
+	return result, pauseErr
 }
 
 func (s *Service) saveOrderBatch(ctx context.Context, owner, store string, scope OrderScope,

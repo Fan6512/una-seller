@@ -48,7 +48,7 @@ export default function DesktopToolbar({ pageLabel, task, children }: {
     <header className="desktop-toolbar" aria-label="全局工具栏" data-has-task={Boolean(task)}>
       <div className="desktop-toolbar-context">
         <div className="desktop-toolbar-scope" ref={setTarget}/>
-        <span className="desktop-toolbar-page">{pageLabel}</span>
+        <span key={pageLabel} className="desktop-toolbar-page">{pageLabel}</span>
       </div>
       {/* DS-05C / #187 mounts its single real task island here, in normal flow. */}
       <div className="desktop-toolbar-task">{task}</div>

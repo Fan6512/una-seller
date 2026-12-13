@@ -394,8 +394,16 @@ try {
   (await start()).resolve(Response.json({ ...progress, has_more: false }));
   await waitFor(() => feedbackView?.kind === "success" && feedbackView.title === "订单同步完成", "current success missing");
   assert(!document.querySelector(".orders-notice")?.textContent.includes("订单同步完成"), "duplicate legacy success notice");
+  for (const [status, error] of [[429, "order_rate_limited"], [502, "order_platform_unavailable"]]) {
+    (await start()).resolve(Response.json(progress));
+    await waitFor(() => deferred.length > 0, "second sync batch missing");
+    deferred.shift().resolve(Response.json({ error, saved: 2, processed: 0, next_offset: 3, has_more: true }, { status }));
+    await waitFor(() => document.querySelector(".orders-notice")?.textContent.includes("本轮已保存约 9 笔"),
+      "interrupted sync did not count the committed prefix for HTTP " + status);
+  }
   (await start()).resolve(reviewResponse());
   await waitFor(() => document.querySelector(".orders-review")?.textContent.includes("102"), "current Review missing");
+  assert(document.querySelector(".orders-notice")?.textContent.includes("本轮已保存 7 笔"), "review progress counted twice");
 
   const staleRead = await openPurchase();
   select("订单店铺", "one");
@@ -766,7 +774,14 @@ try {
     nativeSetter.call(input, "200002");
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  flushSync(() => submitSearch().click());
+  const pressEnter = options => flushSync(() => searchInput().dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Enter", bubbles: true, ...options })));
+  const beforeEnter = searchRequests.length;
+  pressEnter({ isComposing: true });
+  pressEnter({ keyCode: 229 });
+  pressEnter({ repeat: true });
+  assert(searchRequests.length === beforeEnter, "IME or repeated Enter submitted a search");
+  pressEnter({});
   await waitFor(() => searchRequests.some((q) => q.q === "200002" && q.site === "*") &&
     document.querySelector('select[aria-label="站点和物流模式"]')?.value === "all" &&
     document.querySelector(".orders-id")?.textContent === "200002",

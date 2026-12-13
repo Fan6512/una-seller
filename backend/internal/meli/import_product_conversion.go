@@ -91,6 +91,12 @@ func projectImportProduct(source ImportSource) (importProductCandidate, error) {
 	if err := json.Unmarshal(raw, &cloned); err != nil {
 		return importProductCandidate{}, err
 	}
+	// The verified mapping is private evidence, intentionally absent from JSON.
+	for i, variant := range source.Variants {
+		for j, alias := range variant.Aliases {
+			cloned.Variants[i].Aliases[j].identityLink = alias.identityLink
+		}
+	}
 	source = cloned
 
 	var aliases []ImportSourceAlias

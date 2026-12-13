@@ -901,6 +901,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
       } else {
         const detail = error instanceof OrderRequestError
           ? "（HTTP " + error.status + " · " + error.code + "）" : "";
+        if (error instanceof OrderRequestError) saved += error.progress?.saved ?? 0;
         task.finish("error", "订单同步中断");
         setNotice("本轮已保存约 " + saved + " 笔。同步中断：" + displayError(error) + detail +
           "。如请求结果未知，请先刷新确认，不要连续重试。");
@@ -1067,7 +1068,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
               onChange={(event) => { setSearchText(event.target.value);
                 if (!event.target.value) { setActiveQuery(""); setOffset(0); }
               }}
-              onKeyDown={(event) => { if (event.key === "Enter") searchOrder(); }} />
+              onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && !event.repeat) searchOrder(); }} />
             <button type="button" onClick={searchOrder} title="在所选店铺的全部已同步订单中查找">搜索</button>
           </span>
         </label>
