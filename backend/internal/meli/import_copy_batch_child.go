@@ -552,7 +552,7 @@ func (c *copyBatchChild) lockPartition(ctx context.Context, tx pgx.Tx) (string, 
 		row := locked[sel.StoreID]
 		child, reason := copyBatchSelectionChild(row.marketsJSON, sel)
 		if row.status != "connected" || row.sellerID != c.Merchant || row.marketsStatus != "verified" || row.expires == nil ||
-			!row.expires.After(time.Now()) || len(row.accessCipher) == 0 || fmt.Sprintf("%x", sha256.Sum256(row.marketsJSON)) != markets || reason != "" || child != a.Child {
+			!row.expires.After(time.Now()) || len(row.accessCipher) == 0 || a.MarketsHash != sha256.Sum256(row.marketsJSON) || fmt.Sprintf("%x", a.MarketsHash) != markets || reason != "" || child != a.Child {
 			unauthorized = true
 		}
 		if g.seen >= len(g.plan.Ordinals) || g.seen >= len(g.plan.Digests) || g.plan.Ordinals[g.seen] != n || g.plan.Digests[g.seen] != digest ||
@@ -829,6 +829,10 @@ func (s *Service) processCopyBatchChild(parent context.Context) (bool, error) {
 	}
 	if !live {
 		return true, nil
+	}
+	if delay > 0 {
+		// Releasing the same live lease must preserve provider cooldown and checkpoint.
+		return true, s.releaseCopyBatchChild(ctx, &c, code, delay, next, block)
 	}
 	if errors.Is(err, ErrImportCheckpointExpired) {
 		return true, s.releaseCopyBatchChild(ctx, &c, "restart_source", time.Second, nil, false)

@@ -378,3 +378,55 @@ func TestWB06D35FSinglePreemptsBatch(t *testing.T) {
 		t.Fatalf("single=%t batch=%+v err=%v", done, result.Stats, err)
 	}
 }
+func TestWB06D35CSharedMigrationWait(t *testing.T) {
+	w := copyBatchWork{Waits: map[string]copyBatchWait{"parent": {Ordinals: []int{1, 2}, Deadline: time.Unix(10000, 0)}}}
+	w.removeWaitRow("parent", 1)
+	wait := w.Waits["parent"]
+	if len(wait.Ordinals) != 1 || wait.Ordinals[0] != 2 || wait.Deadline.Unix() != 10000 {
+		t.Fatal("lost sibling deadline")
+	}
+	w.removeWaitRow("parent", 2)
+	if len(w.Waits) != 0 {
+		t.Fatal("finished parent retained")
+	}
+}
+
+func TestWB06D35EReleaseRetryPreservesCooldown(t *testing.T) {
+	f := wb06StartBatch(t, 1, func(_ *wb06BatchRun, w http.ResponseWriter, r *http.Request) bool {
+		if !strings.HasSuffix(r.URL.Path, "/description") {
+			return false
+		}
+		w.Header().Set("Retry-After", "180")
+		w.WriteHeader(429)
+		return true
+	})
+	ctx := t.Context()
+	_, err := f.s.db.Exec(ctx, `CREATE SEQUENCE fail_once;
+ CREATE FUNCTION reject_first_release() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+ IF nextval('fail_once')=1 THEN RAISE EXCEPTION 'injected rollback'; END IF;
+ RETURN NEW; END $$;
+ CREATE TRIGGER fail_release BEFORE UPDATE ON app.meli_copy_tasks FOR EACH ROW
+ WHEN (NEW.task_kind='batch_group_copy' AND NEW.state='retry_wait') EXECUTE FUNCTION reject_first_release()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := f.submit(t)
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		var code string
+		var preserved bool
+		err = f.s.db.QueryRow(ctx, `SELECT COALESCE(max(error_code),''),COALESCE(bool_and(next_due_at>now()+interval '150 seconds' AND checkpoint IS NOT NULL),false)
+ FROM app.meli_copy_tasks WHERE batch_id=$1 AND state='retry_wait' AND task_kind='batch_group_copy'`, id).Scan(&code, &preserved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code != "" || time.Now().After(deadline) {
+			if code != "rate_limited" || !preserved {
+				t.Fatalf("release lost cooldown: %s %t", code, preserved)
+			}
+			return
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+}

@@ -866,6 +866,13 @@ try {
   const fallbackRestart=createCopyTaskStore("fallback");
   assert(smallPosts===1&&singlePosts.length===2&&singlePosts[1].request_id===fallbackId&&singlePosts[1].item_id===sole.item_id&&
     !fallbackRestart.getSnapshot().batch&&fallbackRestart.getEntries()[0].request_id===fallbackId,"single fallback lost its recovery key");
+  localStorage.setItem("una-seller:copy-batch:v1:rejected",batchPosts[0]);
+  taskStore=createCopyTaskStore("rejected");
+  window.fetch=async()=>Response.json({reason_code:"batch_anchor_unavailable"},{status:422});
+  renderBatch("MLB");
+  await click(".copy-batch button","恢复原请求");
+  await loaded(".copy-batch strong","已选 3/100");
+  assert(!taskStore.getSnapshot().batch,"definitively rejected recovery kept batch locked");
   window.fetch=beforeBatchFetch;
   // Actual product-box page, not a synthetic layout. Existing API is mocked
   // at the transport boundary; count requests and assert exact save revision.

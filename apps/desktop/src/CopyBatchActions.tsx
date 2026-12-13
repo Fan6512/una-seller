@@ -54,7 +54,8 @@ export default function CopyBatchActions({store,disabled,openProduct,storeLabel}
             if(created)await store.requestStatus(entry.request_id,()=>startCopyTask(entry,signal));
             return;
           }
-          if(operation==="submit"&&["copy_batch_api_disabled","invalid_copy_batch","batch_anchor_unavailable"].includes(e.code))
+          if((operation==="submit"&&["copy_batch_api_disabled","invalid_copy_batch"].includes(e.code))||
+            (e.status===422&&e.code==="batch_anchor_unavailable"))
             store.rejectBatch(current.request_id);
         }
         throw e;

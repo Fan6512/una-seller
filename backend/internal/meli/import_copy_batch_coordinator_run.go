@@ -21,6 +21,7 @@ type copyBatchGroupEvidence struct {
 }
 
 type copyBatchAnchor struct {
+	MarketsHash [32]byte
 	Selection   copyBatchSelection
 	Identity    importIdentityCandidate
 	Child       string
@@ -135,12 +136,24 @@ type copyBatchWait struct {
 	Ordinals           []int
 	RetryDue, Deadline time.Time
 }
+
+// A migration wait belongs to every selection of this legacy parent.
+func (w *copyBatchWork) removeWaitRow(key string, ordinal int) {
+	wait := w.Waits[key]
+	wait.Ordinals = slices.DeleteFunc(wait.Ordinals, func(n int) bool { return n == ordinal })
+	if len(wait.Ordinals) == 0 {
+		delete(w.Waits, key)
+	} else {
+		w.Waits[key] = wait
+	}
+}
+
 type copyBatchObservation struct {
-	Merchant                string
-	Anchor                  copyBatchAnchor
-	AccessHash, MarketsHash [32]byte
-	ObservedAt              time.Time
-	Reason                  string
+	Merchant   string
+	Anchor     copyBatchAnchor
+	AccessHash [32]byte
+	ObservedAt time.Time
+	Reason     string
 }
 
 func (w copyBatchWork) encode() ([]byte, error) {
@@ -354,7 +367,7 @@ func (s *Service) runCopyBatchCoordinator(ctx context.Context, task copyBatchCoo
 			}
 			if !time.Now().Before(deadline) {
 				w.Rows[n] = copyBatchObservation{Merchant: r.merchant, Anchor: copyBatchAnchor{Selection: r.selection}, Reason: "uptin_migration_deadline"}
-				delete(w.Waits, key)
+				w.removeWaitRow(key, n)
 				continue
 			}
 		}
@@ -401,10 +414,10 @@ func (s *Service) runCopyBatchCoordinator(ctx context.Context, task copyBatchCoo
 		}
 		w.Progress = copyBatchFamilyProgress{}
 		if key != "" {
-			delete(w.Waits, key)
+			w.removeWaitRow(key, n)
 		}
-		anchor := copyBatchAnchor{Selection: r.selection, Child: p.child, LegacyLinks: p.links, Migration: p.migration}
-		observation := copyBatchObservation{Merchant: r.merchant, AccessHash: result.AccessHash, MarketsHash: result.MarketsHash, ObservedAt: result.ObservedAt, Anchor: anchor}
+		anchor := copyBatchAnchor{Selection: r.selection, Child: p.child, MarketsHash: result.MarketsHash, LegacyLinks: p.links, Migration: p.migration}
+		observation := copyBatchObservation{Merchant: r.merchant, AccessHash: result.AccessHash, ObservedAt: result.ObservedAt, Anchor: anchor}
 		if d, waiting := importMigrationWaitDelay(cause, time.Now()); waiting && result.Merchant == r.merchant && p.parent != "" {
 			due := time.Now().Add(max(d, importMigrationPollBackoff(task.Attempts)))
 			if due.Before(deadline) {
@@ -413,8 +426,11 @@ func (s *Service) runCopyBatchCoordinator(ctx context.Context, task copyBatchCoo
 				if len(wait.Ordinals) == 0 {
 					wait = copyBatchWait{Merchant: r.merchant, Parent: p.parent, RetryDue: due, Deadline: deadline}
 				}
+				wait.RetryDue = due
 				wait.Ordinals = append(wait.Ordinals, n)
+				slices.Sort(wait.Ordinals)
 				w.Waits[k] = wait
+				waits[n] = k
 				continue
 			}
 			observation.Reason = "uptin_migration_deadline"
@@ -433,6 +449,19 @@ func (s *Service) runCopyBatchCoordinator(ctx context.Context, task copyBatchCoo
 			observation.Anchor.Identity = candidate
 		}
 		w.Rows[n] = observation
+	}
+	if delay > 0 && !time.Now().Add(delay).Before(deadline) {
+		for _, r := range pending {
+			if key := waits[r.ordinal]; key != "" {
+				if _, done := w.Rows[r.ordinal]; !done {
+					w.Rows[r.ordinal] = copyBatchObservation{Merchant: r.merchant, Anchor: copyBatchAnchor{Selection: r.selection}, Reason: "uptin_migration_deadline"}
+					w.removeWaitRow(key, r.ordinal)
+					if w.Progress.Selection == r.selection {
+						w.Progress = copyBatchFamilyProgress{}
+					}
+				}
+			}
+		}
 	}
 	err = s.saveCopyBatchWork(ctx, task, pending, w, code, delay, budget.started)
 	if errors.Is(err, ErrCopyBatchCapacityExceeded) && code != "batch_capacity_exceeded" {
@@ -524,7 +553,7 @@ func (s *Service) saveCopyBatchWork(parent context.Context, task copyBatchCoordi
 			observation, done := w.Rows[r.ordinal]
 			if snapshot.sellerID != r.merchant || snapshot.status != "connected" || snapshot.marketsStatus != "verified" || why != "" ||
 				snapshot.expires == nil || !snapshot.expires.After(time.Now()) || len(snapshot.accessCipher) == 0 ||
-				(done && observation.Reason == "" && (observation.MarketsHash != sha256.Sum256(snapshot.marketsJSON) || observation.Anchor.Child != child)) {
+				(done && observation.Reason == "" && (observation.Anchor.MarketsHash != sha256.Sum256(snapshot.marketsJSON) || observation.Anchor.Child != child)) {
 				blocked[r.merchant] = "authorization_changed"
 				blocked[snapshot.sellerID] = "authorization_changed"
 			} else if done && observation.Reason != "" {
@@ -668,7 +697,7 @@ func releaseCopyBatchMerchant(ctx context.Context, tx pgx.Tx, task copyBatchCoor
 		selections = append(selections, r.selection)
 		ordinals[r.selection] = r.ordinal
 		results = append(results, copyBatchResolution{State: copyBatchResolved, Selection: r.selection, Merchant: merchant, Identity: &candidate,
-			ObservedAt: observation.ObservedAt, AccessHash: observation.AccessHash, MarketsHash: observation.MarketsHash})
+			ObservedAt: observation.ObservedAt, AccessHash: observation.AccessHash, MarketsHash: observation.Anchor.MarketsHash})
 	}
 	plan, err := planCopyBatchWithFamilyProof(task.Owner, task.BatchID, selections, results)
 	if err != nil {
@@ -734,7 +763,7 @@ func releaseCopyBatchMerchant(ctx context.Context, tx pgx.Tx, task copyBatchCoor
     access_hash=$12,markets_hash=$13,observed_at=$14,updated_at=clock_timestamp()
     WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND ordinal=$3 AND state='pending_identity' AND merchant_id=$15`,
 				task.Owner, task.BatchID, n, selectionState, reason, id, key.Model, key.ID, anchors[n], digests[n], proofDigest,
-				hex.EncodeToString(r.AccessHash[:]), hex.EncodeToString(r.MarketsHash[:]), r.ObservedAt, merchant)
+				hex.EncodeToString(r.AccessHash[:]), hex.EncodeToString(r.Anchor.MarketsHash[:]), r.ObservedAt, merchant)
 			if err != nil {
 				return err
 			}
