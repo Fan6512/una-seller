@@ -249,6 +249,8 @@ func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, result)
+	case errors.Is(err, meli.ErrClaimReplyRejected):
+		writeError(w, http.StatusConflict, "after_sales_claim_rejected")
 	case errors.Is(err, meli.ErrReplyUnknown):
 		writeError(w, 409, "after_sales_unknown")
 	case errors.Is(err, meli.ErrAfterSalesSyncDisabled):

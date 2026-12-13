@@ -27,16 +27,24 @@ type claimMessage struct {
 	Translation string    `json:"translated_message"`
 	Created     time.Time `json:"date_created"`
 	Status      string    `json:"status"`
+	Stage       string    `json:"stage"`
 	Moderation  struct {
 		Status string `json:"status"`
 	} `json:"message_moderation"`
 }
 
 type ClaimThread struct {
-	Messages   []claimMessage `json:"messages"`
-	SellerRole string         `json:"seller_role"`
-	Receiver   string         `json:"receiver_role,omitempty"`
-	Revision   string         `json:"revision"`
+	ReplyState        string `json:"reply_state,omitempty"`
+	CanReply          bool   `json:"can_reply,omitempty"`
+	parent            string
+	checked           time.Time
+	turn              string
+	retryAttempt      int64
+	AmbiguousMessages bool           `json:"ambiguous_messages,omitempty"`
+	Messages          []claimMessage `json:"messages"`
+	SellerRole        string         `json:"seller_role"`
+	Receiver          string         `json:"receiver_role,omitempty"`
+	Revision          string         `json:"revision"`
 }
 
 func (t AfterSalesTarget) valid(owner, topic string) bool {
@@ -53,7 +61,8 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	var parent string
-	err := s.db.QueryRow(ctx, `SELECT parent_seller_id FROM app.meli_claim_notifications WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4 AND claim_id=$5`, owner, t.Store, t.Site, t.Seller, t.Resource).Scan(&parent)
+	var checked time.Time
+	err := s.db.QueryRow(ctx, `SELECT parent_seller_id,checked_at FROM app.meli_claim_notifications WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4 AND claim_id=$5`, owner, t.Store, t.Site, t.Seller, t.Resource).Scan(&parent, &checked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ClaimThread{}, ErrSiteNotAuthorized
 	}
@@ -79,7 +88,7 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 	if status != 200 || err != nil || n.seller != t.Seller || n.site != t.Site || n.claim.sellerRoleCount != 1 {
 		return ClaimThread{}, notifications.ErrScope
 	}
-	result := ClaimThread{SellerRole: n.claim.sellerRole}
+	result := ClaimThread{SellerRole: n.claim.sellerRole, parent: parent, checked: checked}
 	status, err = s.orderGET(ctx, auth.AccessToken, path+"/messages", &result.Messages)
 	if err != nil {
 		return ClaimThread{}, err
@@ -90,31 +99,39 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 	// Keep only messages addressed to or sent by the uniquely verified seller.
 	// The upstream claim-level scope alone is not proof of per-message visibility.
 	visible := result.Messages[:0]
+	ambiguousHistory := false
+	mediatorVerified := n.mediatorCount == 1 && n.mediatorID != "" && n.mediatorID != n.otherID
 	knownRole := func(role string) bool {
-		return role == result.SellerRole || role == "mediator" ||
+		return role == result.SellerRole || (role == "mediator" && mediatorVerified) ||
 			(n.claim.otherRoleCount == 1 && role == n.claim.otherRole)
 	}
 	for _, m := range result.Messages {
 		if m.Created.IsZero() || m.Sender == "" || m.Receiver == "" || m.Sender == m.Receiver {
 			return ClaimThread{}, ErrOrderInvalidResponse
 		}
-		if !knownRole(m.Sender) || !knownRole(m.Receiver) ||
-			(m.Sender != result.SellerRole && m.Receiver != result.SellerRole) {
+		if m.Sender != result.SellerRole && m.Receiver != result.SellerRole {
 			continue
 		}
-		if m.Status != "available" || m.Moderation.Status != "clean" {
+		if !knownRole(m.Sender) || !knownRole(m.Receiver) {
+			// Never let a filtered seller-involved message make an older turn eligible.
+			ambiguousHistory = true
+			continue
+		}
+		if !claimMessageTextVisible(m, result.SellerRole) {
 			m.Body, m.Translation = "", ""
 		}
 		visible = append(visible, m)
 	}
 	result.Messages = visible
-	if n.status == "opened" && n.claim.otherRoleCount == 1 && n.claim.otherRole != "" {
+	if n.status == "opened" && n.claim.actionsKnown && n.claim.otherRoleCount == 1 && n.claim.otherRole != "" {
 		role := ""
 		switch n.stage {
 		case "claim":
 			role = n.claim.otherRole
 		case "dispute":
-			role = "mediator"
+			if mediatorVerified {
+				role = "mediator"
+			}
 		}
 		if role != "" && strings.Contains(","+n.actions+",", ",send_message_to_"+role+",") {
 			result.Receiver = role
@@ -123,10 +140,78 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 	if err := recheckNotificationSiteSeller(ctx, s.db, job, n.sourceSeller, t.Seller, t.Site); err != nil {
 		return ClaimThread{}, err
 	}
-	snapshot, err := json.Marshal(result)
+	if !ambiguousHistory {
+		result.turn = claimReplyTurn(result.Messages, n.stage, result.SellerRole, n.claim.otherRole, result.Receiver)
+	}
+	result.AmbiguousMessages = ambiguousHistory
+	var attempt int64
+	var reason string
+	err = s.db.QueryRow(ctx, `SELECT state,attempt,COALESCE(check_reason,'') FROM app.after_sales_replies
+ WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4 AND kind='claim' AND conversation_id=$5
+ AND (revision=$6 OR state IN ('reserved','verifying','unknown'))
+ ORDER BY (state IN ('reserved','verifying','unknown')) DESC LIMIT 1`, owner, t.Store, t.Site, t.Seller, t.Resource, result.turn).Scan(&result.ReplyState, &attempt, &reason)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return ClaimThread{}, err
+	}
+	if result.ReplyState == "rejected" && attempt == 1 && (reason == "claim_auth_denied" || reason == "claim_policy_denied") {
+		result.retryAttempt = attempt
+	}
+	result.CanReply = result.turn != "" && s.cfg.AfterSalesClaimRepliesEnabled && (result.ReplyState == "" || result.retryAttempt != 0)
+	snapshot, err := json.Marshal(struct {
+		Stage, Seller, Other, Mediator, Actions, Related string
+		Updated, Checked                                 time.Time
+		RetryAttempt                                     int64
+		Thread                                           ClaimThread
+	}{n.stage, n.sourceSeller, n.otherID, n.mediatorID, n.actions, n.related, n.updated, checked, result.retryAttempt, result})
 	if err != nil {
 		return ClaimThread{}, err
 	}
 	result.Revision = fmt.Sprintf("%x", sha256.Sum256(snapshot))
 	return result, nil
+}
+
+// The official message contract exposes moderated messages only to their
+// sender. Keep the independent clean moderation requirement; unknown, pending
+// and rejected moderation never reveals text or authorizes a reply.
+func claimMessageTextVisible(m claimMessage, sellerRole string) bool {
+	return m.Moderation.Status == "clean" &&
+		(m.Status == "available" || (m.Status == "moderated" && m.Sender == sellerRole))
+}
+
+// The read-side sender need not equal the permitted write-side receiver.
+// Dispute messages may be represented with complainant/respondent roles;
+// the verified stage and available action still restrict writes to mediator.
+// Keep the local reply-only policy: no proactive sends or stale-phase turns.
+func claimReplyTurn(messages []claimMessage, stage, sellerRole, otherRole, receiver string) string {
+	if (sellerRole != "complainant" && sellerRole != "respondent") ||
+		(otherRole != "complainant" && otherRole != "respondent") || sellerRole == otherRole {
+		return ""
+	}
+	switch stage {
+	case "claim":
+		if receiver != otherRole {
+			return ""
+		}
+	case "dispute":
+		if receiver != "mediator" {
+			return ""
+		}
+	default:
+		return ""
+	}
+	var latest claimMessage
+	tied := false
+	for _, m := range messages {
+		if m.Created.After(latest.Created) {
+			latest, tied = m, false
+		} else if m.Created.Equal(latest.Created) {
+			tied = true
+		}
+	}
+	if !tied && latest.Stage == stage && strings.TrimSpace(latest.Body) != "" &&
+		latest.Receiver == sellerRole && latest.Status == "available" && latest.Moderation.Status == "clean" &&
+		(latest.Sender == otherRole || (stage == "dispute" && latest.Sender == "mediator")) {
+		return latest.Created.UTC().Format(time.RFC3339Nano)
+	}
+	return ""
 }

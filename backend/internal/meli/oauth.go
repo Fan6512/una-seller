@@ -42,6 +42,7 @@ type Config struct {
 	BatchCopyTasksEnabled             bool
 	AfterSalesConversationSyncEnabled bool
 	AfterSalesPackRepliesEnabled      bool
+	AfterSalesClaimRepliesEnabled     bool
 	AfterSalesAnswersEnabled          bool
 	AfterSalesClaimMessagesEnabled    bool
 	// HTTPClient is optional. A nil value uses the standard restricted client.

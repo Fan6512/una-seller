@@ -40,8 +40,10 @@ test("after-sales page explains cached results without claiming unread state", (
 test("question confirmation reports platform observation, never request attribution or re-arm", () => {
   assert.match(page, /已在美客多核实相同答复，无需重发/);
   assert.match(page, /setMessage\(verifiedQuestionReply\)/);
-  assert.match(page, /response.status === "accepted" \? verifiedQuestionReply/);
-  assert.match(page, /item.reply_state === "accepted" \? verifiedQuestionReply/);
+  assert.match(page, /response.status === "accepted" \? \(item.kind === "claim" \? verifiedClaimReply : verifiedQuestionReply\)/);
+  assert.match(page, /item.reply_state === "accepted" \? \(item.kind === "claim" \? verifiedClaimReply : verifiedQuestionReply\)/);
+  assert.match(page, /thread\?\.can_reply && thread.receiver_role/);
+  assert.match(api, /revision: thread\?\.revision, receiver_role: thread\?\.receiver_role/);
   assert.doesNotMatch(page, /平台已接收|replyRetry/);
   assert.doesNotMatch(api, /retry_attempt|replyRetry/);
 });

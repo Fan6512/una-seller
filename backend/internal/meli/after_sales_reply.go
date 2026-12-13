@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 var (
 	ErrReplyUnknown            = errors.New("after-sales reply outcome unknown or already reserved")
+	ErrClaimReplyRejected      = errors.New("claim reply explicitly rejected upstream")
 	ErrReplyTranslationPending = errors.New("after-sales reply history has pending translation")
 )
 
@@ -27,14 +29,17 @@ func replyHash(text string) []byte {
 }
 
 type AfterSalesReply struct {
-	checkReason string
-	sourceHash  []byte
-	manualCheck bool
+	checkReason       string
+	sourceHash        []byte
+	manualCheck       bool
+	claimRetryAttempt int64
 	AfterSalesTarget
 	Kind      string    `json:"kind"`
 	Text      string    `json:"text"`
 	Confirmed bool      `json:"confirmed"`
 	Checked   time.Time `json:"checked_at"`
+	Revision  string    `json:"revision"`
+	Receiver  string    `json:"receiver_role"`
 }
 
 func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSalesReply) error {
@@ -43,6 +48,50 @@ func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSale
 	}
 	ctx, cancel := context.WithTimeout(ctx, 14*time.Second)
 	defer cancel()
+	if r.Kind == "claim" {
+		if !r.valid(owner, "marketplace_claims") || len(r.Revision) != 64 || r.Receiver == "" {
+			return ErrInvalidAfterSalesFilter
+		}
+		if !s.cfg.AfterSalesClaimRepliesEnabled {
+			return ErrAfterSalesSyncDisabled
+		}
+		r.sourceHash = replyHash(r.Revision)
+		var blocked bool
+		if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.after_sales_replies WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4 AND kind='claim' AND conversation_id=$5 AND (state IN ('reserved','unknown','verifying') OR (state='accepted' AND source_hash=$6)))`, owner, r.Store, r.Site, r.Seller, r.Resource, r.sourceHash).Scan(&blocked); err != nil {
+			return err
+		}
+		if blocked {
+			return ErrReplyUnknown
+		}
+		thread, err := s.ClaimMessages(ctx, owner, r.AfterSalesTarget)
+		if err != nil {
+			return err
+		}
+		if !thread.CanReply || thread.Revision != r.Revision || thread.Receiver != r.Receiver {
+			return ErrAfterSalesHistoryChanged
+		}
+		auth, err := s.RequireStoreConnection(ctx, owner, r.Store)
+		if err != nil {
+			return err
+		}
+		if auth.SellerID != thread.parent {
+			return notifications.ErrScope
+		}
+		r.Checked = thread.checked
+		r.claimRetryAttempt = thread.retryAttempt
+		return s.dispatchReply(ctx, owner, r, auth, r.Resource, thread.turn, "/marketplace/v2/claims/"+r.Resource+"/actions/send-message", map[string]string{"receiver_role": thread.Receiver, "message": r.Text},
+			func(_ context.Context, resp *http.Response) string {
+				// Claim messages document a 201 response with this literal receipt.
+				// Do not issue another GET here: claim-message reads may affect read state.
+				if verifiedClaimReceipt(resp.StatusCode, resp.Body) {
+					return ""
+				}
+				return "claim_unverified"
+			})
+	}
+	if r.Revision != "" || r.Receiver != "" {
+		return ErrInvalidAfterSalesFilter
+	}
 	topic, enabled := "marketplace_questions", s.cfg.AfterSalesAnswersEnabled
 	if r.Kind == "message" {
 		topic, enabled = messageTopic, s.cfg.AfterSalesPackRepliesEnabled && s.cfg.AfterSalesConversationSyncEnabled
@@ -172,18 +221,40 @@ func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesR
 		if err := recheckNotificationSiteSeller(ctx, tx, job, r.Seller, r.Seller, r.Site); err != nil {
 			return err
 		}
-		if r.Kind != "claim" {
-			var current bool
-			err := tx.QueryRow(ctx, `SELECT true FROM app.meli_customer_notifications WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND resource_id=$5 AND checked_at=$6 AND (($7='question' AND topic='marketplace_questions' AND status='UNANSWERED' AND answer='') OR ($7='message' AND topic='marketplace_messages' AND related_id=$8 AND direction='incoming' AND status='available'
+		var current bool
+		var lockErr error
+		if r.Kind == "claim" {
+			lockErr = tx.QueryRow(ctx, `SELECT true FROM app.meli_claim_notifications WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4 AND claim_id=$5 AND checked_at=$6 AND parent_seller_id=$7 FOR UPDATE`, owner, r.Store, r.Site, r.Seller, r.Resource, r.Checked, auth.SellerID).Scan(&current)
+		} else {
+			lockErr = tx.QueryRow(ctx, `SELECT true FROM app.meli_customer_notifications WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND resource_id=$5 AND checked_at=$6 AND (($7='question' AND topic='marketplace_questions' AND status='UNANSWERED' AND answer='') OR ($7='message' AND topic='marketplace_messages' AND related_id=$8 AND direction='incoming' AND status='available'
  AND NOT EXISTS(SELECT 1 FROM app.meli_customer_notifications newer WHERE newer.store_id=$1 AND newer.owner_user_id=$2 AND newer.site_id=$3 AND newer.seller_id=$4 AND newer.topic='marketplace_messages' AND newer.related_id=$8 AND newer.resource_id<>$5 AND newer.created_at>=meli_customer_notifications.created_at))) FOR UPDATE`, r.Store, owner, r.Site, r.Seller, r.Resource, r.Checked, r.Kind, conversation).Scan(&current)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrAfterSalesHistoryChanged
-			}
-			if err != nil {
-				return err
-			}
+		}
+		if errors.Is(lockErr, pgx.ErrNoRows) {
+			return ErrAfterSalesHistoryChanged
+		}
+		if lockErr != nil {
+			return lockErr
 		}
 		args := []any{r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, auth.accessCipher, replyHash(r.Text), r.sourceHash}
+
+		if r.claimRetryAttempt == 1 && r.Kind == "claim" {
+			// Fresh, user-confirmed retry of a provable no-write result only.
+			// The claim lock above serializes reservations even across turns.
+			err := tx.QueryRow(ctx, `UPDATE app.after_sales_replies a SET state='reserved', attempt=2,
+ content_hash=$9,source_hash=$10,retry_at=now()+interval '1 minute',check_reason=NULL
+ WHERE a.store_id=$1 AND a.owner_user_id=$2 AND a.site_id=$3 AND a.seller_id=$4 AND a.kind=$5
+ AND a.conversation_id=$6 AND a.revision=$7 AND a.state='rejected' AND a.attempt=1
+ AND a.check_reason IN ('claim_auth_denied','claim_policy_denied')
+ AND EXISTS(SELECT 1 FROM app.meli_store_connections c WHERE c.id=$1 AND c.owner_user_id=$2
+ AND c.access_token_ciphertext=$8 AND c.access_token_expires_at>now())
+ AND NOT EXISTS(SELECT 1 FROM app.after_sales_replies b WHERE b.store_id=$1 AND b.site_id=$3
+ AND b.seller_id=$4 AND b.kind=$5 AND b.conversation_id=$6 AND b.state IN ('reserved','verifying','unknown'))
+ RETURNING a.attempt`, args...).Scan(&attempt)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrReplyUnknown
+			}
+			return err
+		}
 		err := tx.QueryRow(ctx, `INSERT INTO app.after_sales_replies(store_id,owner_user_id,site_id,seller_id,kind,conversation_id,revision,state,content_hash,source_hash,retry_at)
  SELECT id,owner_user_id,$3,$4,$5,$6,$7,'reserved',$9,$10,now()+interval '1 minute' FROM app.meli_store_connections
  WHERE id=$1 AND owner_user_id=$2 AND access_token_ciphertext=$8 AND access_token_expires_at>now()
@@ -202,6 +273,12 @@ func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesR
 	if postErr == nil {
 		defer resp.Body.Close()
 		r.checkReason = "post_http"
+		if r.Kind == "claim" {
+			if reason := claimNoWriteRejection(resp.StatusCode, resp.Body); reason != "" {
+				r.checkReason = reason
+				return s.finishReply(ctx, owner, r, conversation, revision, attempt, 0, "rejected")
+			}
+		}
 		if resp.StatusCode == 200 || resp.StatusCode == 201 || resp.StatusCode == 202 {
 			if _, err = s.db.Exec(ctx, `UPDATE app.after_sales_replies SET state='verifying' WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND kind=$5 AND conversation_id=$6 AND revision=$7 AND state='reserved' AND attempt=$8`, r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, attempt); err == nil {
 				r.checkReason = verify(ctx, resp)
@@ -217,7 +294,7 @@ func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesR
 func (s *Service) finishReply(ctx context.Context, owner string, r AfterSalesReply, conversation, revision string, attempt int64, checks int, state string) error {
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
-	tag, err := s.db.Exec(finish, `UPDATE app.after_sales_replies SET state=$8,check_reason=CASE WHEN $8='unknown' THEN NULLIF($11,'') END,
+	tag, err := s.db.Exec(finish, `UPDATE app.after_sales_replies SET state=$8,check_reason=CASE WHEN $8 IN ('unknown','rejected') THEN NULLIF($11,'') END,
  last_manual_check_state=CASE WHEN $12 THEN $8 ELSE last_manual_check_state END,
  retry_at=CASE WHEN $8='unknown' AND $5<>'claim' AND checks<6 THEN now()+interval '1 minute'*(1<<checks) END
  WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND kind=$5 AND conversation_id=$6 AND revision=$7 AND state IN ('reserved','verifying') AND attempt=$9 AND checks=$10`, r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, state, attempt, checks, r.checkReason, r.manualCheck)
@@ -227,11 +304,23 @@ func (s *Service) finishReply(ctx context.Context, owner string, r AfterSalesRep
 	if state == "accepted" {
 		return nil
 	}
+	if r.Kind == "claim" && state == "rejected" {
+		return ErrClaimReplyRejected
+	}
 	return ErrReplyUnknown
 }
 
 // RecoverReply claims one due receipt independently of all send switches.
 func (s *Service) RecoverReply(ctx context.Context) error {
+	// Claim leases expire locally; never issue a claim-message GET for recovery.
+	expireCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	_, err := s.db.Exec(expireCtx, `UPDATE app.after_sales_replies SET state='unknown',retry_at=NULL,check_reason='lease_expired'
+ WHERE ctid IN (SELECT ctid FROM app.after_sales_replies WHERE kind='claim' AND state IN ('reserved','verifying')
+ AND retry_at<=now() ORDER BY retry_at LIMIT 100 FOR UPDATE SKIP LOCKED)`)
+	cancel()
+	if err != nil {
+		return err
+	}
 	return s.recoverReply(backgroundOrderRead(ctx), "", "", AfterSalesTarget{})
 }
 
@@ -407,4 +496,54 @@ func verifyPackHistoryReceipt(notices []customerNotice, originalID string, sourc
 		return ""
 	}
 	return "not_observed"
+}
+
+func verifiedClaimReceipt(status int, body io.Reader) bool {
+	if status != http.StatusOK && status != http.StatusCreated {
+		return false
+	}
+	const cap = 4096
+	b, err := io.ReadAll(io.LimitReader(body, cap+1))
+	if err != nil || len(b) == 0 || len(b) > cap {
+		return false
+	}
+	if strings.TrimSpace(string(b)) == "status 201 created" {
+		return true
+	}
+	var receipt string
+	return json.Unmarshal(b, &receipt) == nil && receipt == "status 201 created"
+}
+
+// Only documented, bounded authentication or PolicyAgent refusals establish
+// that the write never ran. In particular, 400 can mean a duplicate action.
+func claimNoWriteRejection(status int, body io.Reader) string {
+	if status != http.StatusUnauthorized && status != http.StatusForbidden {
+		return ""
+	}
+	const maxBody = 4096
+	raw, err := io.ReadAll(io.LimitReader(body, maxBody+1))
+	if err != nil || len(raw) > maxBody {
+		return ""
+	}
+	var denied struct {
+		Code      json.RawMessage `json:"code"`
+		Error     string          `json:"error"`
+		Message   string          `json:"message"`
+		Status    int             `json:"status"`
+		BlockedBy string          `json:"blocked_by"`
+	}
+	if json.Unmarshal(raw, &denied) != nil {
+		return ""
+	}
+	if status == http.StatusUnauthorized && string(denied.Code) == "401" &&
+		denied.Error == "unauthorized_request_error" && denied.Message == "Invalid caller.id" &&
+		(denied.Status == 0 || denied.Status == status) && denied.BlockedBy == "" {
+		return "claim_auth_denied"
+	}
+	if status == http.StatusForbidden && string(denied.Code) == `"PA_UNAUTHORIZED_RESULT_FROM_POLICIES"` &&
+		denied.Status == status && denied.BlockedBy == "PolicyAgent" &&
+		denied.Message == "At least one policy returned UNAUTHORIZED." && denied.Error == "" {
+		return "claim_policy_denied"
+	}
+	return ""
 }
