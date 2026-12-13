@@ -45,9 +45,7 @@ export function ClaimActions({ item, onChanged }: {
     try {
       const result = await readClaimActionOptions(item);
       setOptions(result);
-      if (selectedPercentage && !(result.available_offers ?? []).some(x => x.percentage === selectedPercentage)) {
-        setSelectedPercentage("");
-      }
+      setSelectedPercentage(current => current && !(result.available_offers ?? []).some(x => x.percentage === current) ? "" : current);
       if (result.operation) setNotice(operationMessage(result.operation));
     } catch (e) {
       setError(e instanceof Error ? e.message : "无法读取索赔操作权限");
@@ -58,7 +56,6 @@ export function ClaimActions({ item, onChanged }: {
 
   useEffect(() => {
     void load();
-    return () => {};
   }, [load]);
 
   async function perform(action: ClaimActionOperation["action"]) {
