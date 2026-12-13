@@ -1,4 +1,4 @@
-export type AfterSalesRefreshResult = { status: "refreshed"; history_partial?: boolean; history_cursor?: string };
+export type AfterSalesRefreshResult = { status: "refreshed"; history_partial?: boolean; history_cursor?: string; reply_preflight_eligible?: boolean; reply_unavailable_reason?: "conversation_blocked" | "conversation_unverified" | "history_too_long" };
 
 type LocalReadback<P> = {
   signal: AbortSignal;

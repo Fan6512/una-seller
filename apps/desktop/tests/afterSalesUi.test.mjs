@@ -17,7 +17,7 @@ const scope = { store_id: "store-a", site_id: "MLM", seller_id: "345", pack_id: 
 const messages = Array.from({ length: 16 }, (_, i) => ({
   store_id: scope.store_id, site_id: scope.site_id, seller_id: scope.seller_id,
   related_id: scope.pack_id, kind: "message", resource_id: String(100 + i),
-  direction: i % 2 ? "incoming" : "outgoing", body: "模拟消息 " + i,
+  direction: i % 2 || i === 0 ? "incoming" : "outgoing", can_reply: i === 0, body: "模拟消息 " + i,
 }));
 const saved = messages.slice(2);
 const scenario = location.hash.slice(1);
@@ -50,7 +50,10 @@ window.fetch = async (input, init) => {
     calls.push("refresh");
     refreshSignal = init.signal;
     await refresh.promise;
-    return Response.json({ status: "refreshed" });
+    return Response.json(scenario === "blocked"
+      ? { status: "refreshed", reply_unavailable_reason: "conversation_blocked" }
+      : scenario === "partial" ? { status: "refreshed", history_partial: true, history_cursor: "fixture" }
+      : { status: "refreshed" });
   }
   unexpected.push(method + " " + pathname + search);
   throw Error("Unexpected request");
@@ -95,6 +98,13 @@ async function run() {
     return;
   }
   refresh.resolve();
+  if (scenario === "blocked" || scenario === "partial") {
+    const note = scenario === "blocked" ? "美客多已限制此会话回复" : "暂不提供回复";
+    await expectState(() => showing(messages) && document.body.innerText.includes(note) &&
+      !button("回复") && !document.querySelector('[aria-label="回复编辑"]'),
+      "read,refresh,read", "readable messages without unsafe reply entry");
+    return;
+  }
   if (scenario === "success") {
     await expectState(() => showing(messages) && document.body.innerText.includes("已从美客多更新") &&
       !button("重试读取本地消息"), "read,refresh,read", "successful readback");
@@ -153,6 +163,8 @@ test("CS-02 conversation page", async (t) => {
   try {
     await server.listen();
     for (const [scenario, label] of Object.entries({
+      blocked: "blocked conversation is readable without a reply entry",
+      partial: "partial conversation hides reply and keeps history available",
       retry: "failed readback keeps saved messages and retries only the GET",
       success: "successful refresh reads back new messages once",
       local: "disabled refresh and active tab preserve local conversation",

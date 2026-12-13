@@ -49,6 +49,16 @@ type copyBatchPlannedGroup struct {
 
 // This is a preliminary read plan, not a claim/commit authorization. Even
 // unblocked groups need complete source reads and fresh anchor validation.
+func planCopyBatchWithFamilyProof(owner, batch string, selections []copyBatchSelection, resolutions []copyBatchResolution) (copyBatchPlan, error) {
+	for _, resolution := range resolutions {
+		if resolution.State == copyBatchResolved && resolution.Identity != nil &&
+			resolution.Identity.Key.Model == "up" && resolution.Identity.FamilyProof == nil {
+			return copyBatchPlan{}, ErrListingIdentity
+		}
+	}
+	return planCopyBatch(owner, batch, selections, resolutions)
+}
+
 func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolutions []copyBatchResolution) (copyBatchPlan, error) {
 	if !validUUID(owner) || !validUUID(batch) {
 		return copyBatchPlan{}, errCopyBatchSelection
@@ -128,8 +138,7 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 	// Normal token rotation between independently verified reads is not
 	// a merchant conflict; the complete reader must still revalidate it.
 	stores := map[string]copyBatchResolution{}
-	changedMerchants := map[string]bool{}
-	partitionChanged := false
+	partitionConflictMerchants := map[string]bool{}
 	for _, selection := range normalized {
 		r := bySelection[selection]
 		if r.Merchant == "" {
@@ -137,18 +146,23 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 		}
 		if prior, ok := stores[selection.StoreID]; ok {
 			if prior.Merchant != r.Merchant {
-				partitionChanged = true
+				// A merchant switch on one store can affect only the merchants
+				// actually observed for that store. Do not poison unrelated
+				// merchant partitions in the same Batch.
+				partitionConflictMerchants[prior.Merchant] = true
+				partitionConflictMerchants[r.Merchant] = true
 			} else if prior.MarketsHash != r.MarketsHash {
-				changedMerchants[r.Merchant] = true
+				partitionConflictMerchants[r.Merchant] = true
 			}
 		} else {
 			stores[selection.StoreID] = r
 		}
 	}
 	for i := range groups {
-		// A changed store partition is unknown until re-resolution. It
-		// may overlap any observed merchant in this batch.
-		if partitionChanged || changedMerchants[groups[i].Key.Source.Merchant] {
+		// A changed store partition is unknown until re-resolution. Fence
+		// only the merchant partitions observed on that store; unresolved
+		// rows with no merchant remain a separate global wildcard below.
+		if partitionConflictMerchants[groups[i].Key.Source.Merchant] {
 			blockCopyBatchGroup(&groups[i], "authorization_snapshot_changed")
 		}
 		for _, resolution := range plan.Unresolved {
@@ -227,6 +241,41 @@ func validCopyBatchIdentity(owner, merchant string, candidate importIdentityCand
 }
 
 func validCopyBatchMappings(c importIdentityCandidate) bool {
+	if c.FamilyProof != nil {
+		proof := *c.FamilyProof
+		if c.Key.Model != "up" || validateCopyBatchFamilyProof(proof) != nil ||
+			proof.OwnerID != c.Key.Owner || proof.MerchantID != c.Key.Merchant || proof.FamilyID != c.Key.ID ||
+			!slices.Equal(proof.MemberIDs, c.Members) || len(c.Mappings) != len(proof.Mappings) {
+			return false
+		}
+		for i, familyMapping := range proof.Mappings {
+			mapping := c.Mappings[i]
+			if !mapping.Complete || mapping.UP != familyMapping.UPID ||
+				!slices.Equal(mapping.Roots, familyMapping.Roots) || len(mapping.Aliases) != len(familyMapping.Aliases) {
+				return false
+			}
+			for j, alias := range familyMapping.Aliases {
+				projected := mapping.Aliases[j]
+				if projected.Root != alias.Root || projected.Item != alias.ItemID ||
+					projected.Site != alias.SiteID || projected.Logistic != alias.LogisticType {
+					return false
+				}
+			}
+		}
+		if c.MigratedFrom == "" {
+			return slices.ContainsFunc(proof.Mappings, func(mapping copyBatchFamilyMappingV1) bool {
+				return mapping.UPID == c.Siteless && slices.Contains(mapping.Roots, c.Parent)
+			})
+		}
+		for _, anchor := range c.Migration {
+			if !slices.ContainsFunc(proof.Mappings, func(mapping copyBatchFamilyMappingV1) bool {
+				return mapping.UPID == anchor.UP && slices.Contains(mapping.Roots, anchor.Parent)
+			}) {
+				return false
+			}
+		}
+		return true
+	}
 	if len(c.Mappings) == 0 || len(c.Mappings) > 100 {
 		return false
 	}
@@ -290,6 +339,12 @@ func copyBatchPossibleOverlap(key ImportSourceKey, unresolved copyBatchResolutio
 }
 
 func copyBatchMappingConflict(a, b importIdentityCandidate) bool {
+	if a.Key == b.Key && (a.FamilyProof != nil || b.FamilyProof != nil) {
+		if a.FamilyProof == nil || b.FamilyProof == nil ||
+			!copyBatchFamilyProofSemanticEqual(*a.FamilyProof, *b.FamilyProof) {
+			return true
+		}
+	}
 	for _, x := range a.Mappings {
 		for _, y := range b.Mappings {
 			if x.UP == y.UP && (x.UP != "" || a.Key == b.Key) && x.Complete && y.Complete {

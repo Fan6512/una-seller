@@ -155,11 +155,14 @@ func TestPublicationReservationLocksStoreBeforeProduct(t *testing.T) {
 
 func TestProductPublicationPostgresHTTP(t *testing.T) {
 	for _, scenario := range []struct {
-		name                  string
-		mode                  publication.TitleMode
-		family, partial, lost bool
+		name                    string
+		mode                    publication.TitleMode
+		family, partial, lost   bool
+		rejectedRetry, timedOut bool
 	}{
 		{name: "single_auto", mode: publication.PlatformAuto},
+		{name: "single_rejected_then_retry", mode: publication.PlatformAuto, lost: true, rejectedRetry: true},
+		{name: "single_timeout_no_resend", mode: publication.PlatformAuto, lost: true, timedOut: true},
 		{name: "family_auto", mode: publication.PlatformAuto, family: true},
 		{name: "family_localized", mode: publication.Localized, family: true},
 		{name: "partial", mode: publication.PlatformAuto, family: true, partial: true},
@@ -251,14 +254,15 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			const globalFamily = "9007199254740993"
 			const siteFamily = "9007199254740995"
 			var posts atomic.Int32
-			var resolved atomic.Bool
+			var resolved, retryApproved atomic.Bool
 			postStarted, release := make(chan struct{}), make(chan struct{})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer synthetic_old_access" {
 					t.Error("missing scoped OAuth token")
 				}
 				if r.Method == http.MethodPost {
-					if posts.Add(1) != 1 {
+					post := posts.Add(1)
+					if post != 1 && !(post == 2 && scenario.rejectedRetry && retryApproved.Load()) {
 						t.Error("duplicate official POST")
 						http.Error(w, "duplicate", 500)
 						return
@@ -290,18 +294,26 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						(strings.Contains(string(body), `"family_name":"Camisa de algodão"`) != (scenario.mode == publication.Localized)) {
 						t.Errorf("unexpected wire payload: %s", body)
 					}
-					close(postStarted)
-					select {
-					case <-release:
-					case <-r.Context().Done():
+					if post == 1 {
+						close(postStarted)
+						select {
+						case <-release:
+						case <-r.Context().Done():
+							return
+						}
+					}
+					if scenario.timedOut {
+						// The request reached the platform; delay the reply beyond the HTTP
+						// deadline. A timeout is not evidence that no listing was created.
+						<-r.Context().Done()
 						return
 					}
-					if scenario.name == "confirmed_absent" {
+					if post == 1 && (scenario.name == "confirmed_absent" || scenario.rejectedRetry) {
 						w.WriteHeader(http.StatusBadRequest)
 						fmt.Fprint(w, `{"error":"validation_error","message":"private response"}`)
 						return
 					}
-					if scenario.lost {
+					if scenario.lost && post == 1 {
 						conn, _, err := w.(http.Hijacker).Hijack()
 						if err != nil {
 							t.Error(err)
@@ -380,6 +392,9 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			}))
 			defer server.Close()
 			s.apiURL, s.client = server.URL, server.Client()
+			if scenario.timedOut {
+				s.client.Timeout = 2 * time.Second
+			}
 			in := PublicationConfirmation{StoreID: store, Site: "MLB", Revision: 1, TitleMode: scenario.mode}
 			if _, err := s.SubmitPublication(ctx, owner, p, PublicationConfirmation{StoreID: store, Site: "MLB", Revision: 2, TitleMode: scenario.mode}); !errors.Is(err, ErrPublicationConflict) {
 				t.Fatalf("stale revision: %v", err)
@@ -468,7 +483,23 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					_, err := db.Exec(ctx, `SELECT app.cbt_recover_publication($1,$2,$3,$4,'case-123',$5)`, read.RequestID, owner, product, store, up)
 					return err
 				}
-				if scenario.name == "confirmed_absent" {
+				if scenario.timedOut {
+					var noReceipt, active bool
+					if err := db.QueryRow(ctx, `SELECT platform_http_status IS NULL AND platform_error_code IS NULL, released_at IS NULL
+ FROM app.cbt_publication_attempts WHERE request_id=$1::uuid`, read.RequestID).Scan(&noReceipt, &active); err != nil || !noReceipt || !active {
+						t.Fatalf("timed-out attempt lost its active reservation: receiptAbsent=%t active=%t err=%v", noReceipt, active, err)
+					}
+					targets, err := s.PublicationTargets(ctx, owner, p)
+					if err != nil || len(targets) != 1 || targets[0].Site != "MLB" || targets[0].State != "pending_verify" {
+						t.Fatalf("reopened target should offer readback only: %+v, %v", targets, err)
+					}
+					reopened, err := s.SubmitPublication(ctx, owner, p, in)
+					if err != nil || reopened.RequestID != read.RequestID || reopened.State != "pending_verify" || posts.Load() != 1 {
+						t.Fatalf("timeout should not permit resend even after deadline: %+v, %v; posts=%d", reopened, err, posts.Load())
+					}
+					return
+				}
+				if scenario.name == "confirmed_absent" || scenario.rejectedRetry {
 					var status int
 					var code string
 					if err := db.QueryRow(ctx, `SELECT platform_http_status,platform_error_code FROM app.cbt_publication_attempts WHERE request_id=$1::uuid`, read.RequestID).Scan(&status, &code); err != nil || status != 400 || code != "validation_error" {
@@ -500,6 +531,34 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				var action string
 				if err := db.QueryRow(ctx, `SELECT recovery_audit->0->>'action' FROM app.cbt_publication_attempts WHERE request_id=$1::uuid`, read.RequestID).Scan(&action); err != nil || action == "" || posts.Load() != 1 {
 					t.Fatalf("recovery audit=%q posts=%d err=%v", action, posts.Load(), err)
+				}
+				if scenario.rejectedRetry {
+					// Only this fixture knows no creation occurred (its first POST
+					// returned before creating anything). A 400/code alone did not
+					// release the real reservation. Simulate the documented operator
+					// recovery and issue a new approval for the new product revision.
+					next, err := box.GetOwnProduct(ctx, owner, product)
+					if err != nil {
+						t.Fatal(err)
+					}
+					in.Revision = next.Revision
+					if _, err := s.SubmitPublication(ctx, owner, next, in); !errors.Is(err, ErrPublicationNotReady) || posts.Load() != 1 {
+						t.Fatalf("recovery reused stale approval: %v; posts=%d", err, posts.Load())
+					}
+					if _, err := db.Exec(ctx, `UPDATE app.cbt_publication_inputs SET product_revision=$2
+ WHERE own_product_id=$1::uuid AND store_id=$3::uuid AND site_id='MLB'`, product, next.Revision, store); err != nil {
+						t.Fatal(err)
+					}
+					retryApproved.Store(true)
+					retried, err := s.SubmitPublication(ctx, owner, next, in)
+					if err != nil || retried.RequestID == read.RequestID || retried.Site != "MLB" || retried.State != "success" ||
+						len(retried.Variants) != 1 || retried.Variants[0].Listing.ItemID != "MLB1" || len(retried.Pending) != 0 || posts.Load() != 2 {
+						t.Fatalf("new approval did not produce one verified retry: %+v, %v; posts=%d", retried, err, posts.Load())
+					}
+					replay, err := s.SubmitPublication(ctx, owner, next, in)
+					if err != nil || replay.RequestID != retried.RequestID || replay.State != "success" || posts.Load() != 2 {
+						t.Fatalf("successful retry was not idempotent: %+v, %v; posts=%d", replay, err, posts.Load())
+					}
 				}
 				return
 			}

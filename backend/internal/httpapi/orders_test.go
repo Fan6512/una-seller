@@ -168,16 +168,31 @@ SELECT owner_user_id::text,id::text,review_id::text FROM connection CROSS JOIN r
 	}()
 	key := base64.StdEncoding.EncodeToString([]byte("01234567890123456789012345678901"))
 	upstreamCalls := 0
+	upstreamCallsByResource := make(map[string]int)
 	svc, err := meli.NewService(cs.DB, meli.Config{
 		ClientID: "synthetic", ClientSecret: "synthetic", RedirectURI: "https://example.invalid" + meli.CallbackPath,
 		TokenEncryptionKey: key,
 		HTTPClient: &http.Client{Transport: listingTestTransport(func(r *http.Request) (*http.Response, error) {
 			upstreamCalls++
-			if r.URL.Path != "/marketplace/orders/search" {
+			status, body := http.StatusOK, ""
+			id := strings.TrimPrefix(r.URL.Path, "/marketplace/orders/")
+			upstreamCallsByResource[id]++
+			switch id {
+			case "search":
+				body = `{"results":[{"orders":[{"id":201},{"id":202},{"id":203}]}],"paging":{"total":1}}`
+			case "201", "202":
+				if id == "202" && upstreamCallsByResource[id] == 1 {
+					status = http.StatusServiceUnavailable
+					break
+				}
+				body = fmt.Sprintf(`{"id":%s,"seller":{"id":987654},"context":{"site":"MLB"},"status":"paid","currency_id":"USD","total_amount":12,"date_created":"2026-11-01T00:00:00Z","last_updated":"2026-11-01T01:00:00Z"}`, id)
+			case "203":
+				status = http.StatusTooManyRequests
+			default:
 				t.Errorf("unexpected upstream request: %s", r.URL.Path)
 			}
-			return &http.Response{StatusCode: http.StatusTooManyRequests,
-				Header: http.Header{"Retry-After": {"30"}}, Body: io.NopCloser(strings.NewReader(""))}, nil
+			return &http.Response{StatusCode: status,
+				Header: http.Header{"Retry-After": {"30"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 		})},
 	})
 	if err != nil {
@@ -260,7 +275,7 @@ SELECT owner_user_id::text,id::text,review_id::text FROM connection CROSS JOIN r
 		}
 	})
 
-	t.Run("provider 429 and cooldown", func(t *testing.T) {
+	t.Run("detail 503 then 429 and cooldown", func(t *testing.T) {
 		cipher, err := meli.NewTokenCipher(key)
 		if err != nil {
 			t.Fatal(err)
@@ -274,16 +289,37 @@ SELECT owner_user_id::text,id::text,review_id::text FROM connection CROSS JOIN r
  access_token_expires_at=now()+interval '30 minutes' WHERE id=$1::uuid`, store, access); err != nil {
 			t.Fatal(err)
 		}
-		for range 2 {
+		// 201 commits before 503, then 202 before 429. Local cooldown commits nothing.
+		for i, code := range []string{"order_platform_unavailable", "order_rate_limited", "order_rate_limited"} {
 			response := post("sync", "")
+			var got struct {
+				Error string `json:"error"`
+				*meli.OrderSyncResult
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || got.Error != code ||
+				(i < 2 && (got.OrderSyncResult == nil || *got.OrderSyncResult != (meli.OrderSyncResult{Saved: 1, HasMore: true}))) ||
+				(i == 2 && got.OrderSyncResult != nil) {
+				t.Fatalf("attempt %d unexpected progress: %s", i, response.Body)
+			}
+			if i == 0 {
+				if response.Code != http.StatusBadGateway {
+					t.Fatalf("503 mapped to HTTP %d", response.Code)
+				}
+				continue
+			}
 			retry, err := strconv.Atoi(response.Header().Get("Retry-After"))
 			if response.Code != http.StatusTooManyRequests || err != nil || retry < 29 || retry > 30 ||
 				!strings.Contains(response.Body.String(), "order_rate_limited") {
 				t.Fatalf("rate limit HTTP %d Retry-After=%q %s", response.Code, response.Header().Get("Retry-After"), response.Body)
 			}
 		}
-		if upstreamCalls != 1 {
+		if upstreamCalls != 5 {
 			t.Fatalf("cooldown allowed another upstream request, calls=%d", upstreamCalls)
+		}
+		for id, want := range map[string]int{"search": 1, "201": 1, "202": 2, "203": 1} {
+			if got := upstreamCallsByResource[id]; got != want {
+				t.Fatalf("upstream calls for %s = %d, want %d", id, got, want)
+			}
 		}
 		var leased, reviewing bool
 		if err := cs.DB.QueryRow(ctx, `SELECT lease_id IS NOT NULL, review_id IS NOT NULL
