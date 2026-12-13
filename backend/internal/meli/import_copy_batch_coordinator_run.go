@@ -138,7 +138,10 @@ type copyBatchWait struct {
 }
 
 // A migration wait belongs to every selection of this legacy parent.
-func (w *copyBatchWork) removeWaitRow(key string, ordinal int) {
+func (w *copyBatchWork) removeWaitRow(key string, ordinal int, selection copyBatchSelection) {
+	if w.Progress.Selection == selection {
+		w.Progress = copyBatchFamilyProgress{}
+	}
 	wait := w.Waits[key]
 	wait.Ordinals = slices.DeleteFunc(wait.Ordinals, func(n int) bool { return n == ordinal })
 	if len(wait.Ordinals) == 0 {
@@ -367,7 +370,7 @@ func (s *Service) runCopyBatchCoordinator(ctx context.Context, task copyBatchCoo
 			}
 			if !time.Now().Before(deadline) {
 				w.Rows[n] = copyBatchObservation{Merchant: r.merchant, Anchor: copyBatchAnchor{Selection: r.selection}, Reason: "uptin_migration_deadline"}
-				w.removeWaitRow(key, n)
+				w.removeWaitRow(key, n, r.selection)
 				continue
 			}
 		}
@@ -414,7 +417,7 @@ func (s *Service) runCopyBatchCoordinator(ctx context.Context, task copyBatchCoo
 		}
 		w.Progress = copyBatchFamilyProgress{}
 		if key != "" {
-			w.removeWaitRow(key, n)
+			w.removeWaitRow(key, n, r.selection)
 		}
 		anchor := copyBatchAnchor{Selection: r.selection, Child: p.child, MarketsHash: result.MarketsHash, LegacyLinks: p.links, Migration: p.migration}
 		observation := copyBatchObservation{Merchant: r.merchant, AccessHash: result.AccessHash, ObservedAt: result.ObservedAt, Anchor: anchor}
@@ -455,10 +458,7 @@ func (s *Service) runCopyBatchCoordinator(ctx context.Context, task copyBatchCoo
 			if key := waits[r.ordinal]; key != "" {
 				if _, done := w.Rows[r.ordinal]; !done {
 					w.Rows[r.ordinal] = copyBatchObservation{Merchant: r.merchant, Anchor: copyBatchAnchor{Selection: r.selection}, Reason: "uptin_migration_deadline"}
-					w.removeWaitRow(key, r.ordinal)
-					if w.Progress.Selection == r.selection {
-						w.Progress = copyBatchFamilyProgress{}
-					}
+					w.removeWaitRow(key, r.ordinal, r.selection)
 				}
 			}
 		}

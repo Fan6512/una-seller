@@ -380,12 +380,17 @@ func TestWB06D35FSinglePreemptsBatch(t *testing.T) {
 }
 func TestWB06D35CSharedMigrationWait(t *testing.T) {
 	w := copyBatchWork{Waits: map[string]copyBatchWait{"parent": {Ordinals: []int{1, 2}, Deadline: time.Unix(10000, 0)}}}
-	w.removeWaitRow("parent", 1)
+	row := copyBatchSelection{ItemID: "MLB1"}
+	w.Progress.Selection = row
+	w.removeWaitRow("parent", 1, row)
+	if w.Progress.Selection == row {
+		t.Fatal("expired row kept the Family cursor")
+	}
 	wait := w.Waits["parent"]
 	if len(wait.Ordinals) != 1 || wait.Ordinals[0] != 2 || wait.Deadline.Unix() != 10000 {
 		t.Fatal("lost sibling deadline")
 	}
-	w.removeWaitRow("parent", 2)
+	w.removeWaitRow("parent", 2, copyBatchSelection{ItemID: "MLB2"})
 	if len(w.Waits) != 0 {
 		t.Fatal("finished parent retained")
 	}
