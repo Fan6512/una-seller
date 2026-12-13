@@ -97,7 +97,7 @@ SELECT NOT EXISTS(SELECT FROM attempt)`, store, owner).Scan(&blocked); err != ni
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_claim_actions
 (store_id,owner_user_id,site_id,seller_id,claim_id,request_id,action_type,state,
  percentage,amount,currency_id)
-VALUES($1,$2,'MLM','123456','7002',gen_random_uuid(),'partial_refund','submitted',50,10.25,'USD')`, store, owner); err != nil {
+VALUES($1,$2,'MLM','123456','7002',gen_random_uuid(),'partial_refund','submitted',50.125,10.10125,'USD')`, store, owner); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_claim_actions
