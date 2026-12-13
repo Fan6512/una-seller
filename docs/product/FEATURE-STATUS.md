@@ -4,7 +4,7 @@
 >
 > 产品范围：Mercado Libre CBT 跨境运营 ERP。主链路：采集 → 工作稿/产品库 → AI 整理 → CBT 刊登 → 已刊登管理 → 订单、物流、售后与财务。
 >
-> **固定功能 ID：90 个，全部保留。** 本文件记录当前状态、下一门禁与执行顺序；不再把每次 PR 的完整审查日志堆在现行台账。历史细节见 [2026-12-08 重构前快照](FEATURE-STATUS-ARCHIVE-20261208.md)、[2026-12-03 归档](FEATURE-STATUS-ARCHIVE-20261203.md) 和 [2026-11-30 归档](FEATURE-STATUS-ARCHIVE-20261130.md)。
+> **固定功能 ID：91 个，全部保留。** 本文件记录当前状态、下一门禁与执行顺序；不再把每次 PR 的完整审查日志堆在现行台账。历史细节见 [2026-12-08 重构前快照](FEATURE-STATUS-ARCHIVE-20261208.md)、[2026-12-03 归档](FEATURE-STATUS-ARCHIVE-20261203.md) 和 [2026-11-30 归档](FEATURE-STATUS-ARCHIVE-20261130.md)。
 
 ## 1. 当前项目快照
 
@@ -54,7 +54,7 @@
 - **DS-07 运营中心：** 先确认 FIN-02A/02B/OPS-05 的真实 API 口径与覆盖率，再做 KPI、趋势、站点分布、商品排行和待办；未知利润不显示为零。
 - **PUB-06B / PUB-06 / PUB-04 / PUB-08：** 先完成 CBT 单店单站点真实刊登闭环，再按已有依赖推进增量刷新、刊登生命周期、二次编辑与商品×店铺×站点记录；先确认官方订阅、字段完整性、站点防重和安全重试。
 - **DS-08 / IMG-005 / IMG-02：** 后置图片编辑器与本地背景处理；先落实原图保护、资产版本、局部填色坐标、撤销重做和引用隔离。
-- **CS-01/02/03：** 第一阶段 [#221](https://github.com/Fan6512/una-seller/pull/221) 已合并（`e0a8cc04`），未部署；只读接入既有本地投影。售后同步默认关闭。真实样本、订阅状态及索赔沟通记录的无副作用读取须单独核实；不以合成记录代替生产验收。
+- **CS-01/02/03：** [#241](https://github.com/Fan6512/una-seller/pull/241) 售前问答、[#242](https://github.com/Fan6512/una-seller/pull/242) 订单消息、[#243](https://github.com/Fan6512/una-seller/pull/243) 索赔回复已合并，未部署、发送默认关闭。先用普通未读订单验双向同步和未读不变；索赔读取、真实发送回执和生产防重索引另验，不随订单消息开启。见 [售后接口与验收边界](../architecture/WH-04-CUSTOMER-NOTIFICATIONS.md)。
 
 ## 3. 状态定义与维护规则
 
@@ -78,11 +78,11 @@
 - 当前状态冲突时以最新 main、实际 PR merge、对应 HEAD 的 CI、生产回执及真实验收证据为准；本文件只放当前摘要，历史逐轮证据放归档或专项报告。
 - 不因文档写入、PR 合并或 CI 通过而授权官方写入、生产迁移、Worker 启用、对象存储接入或 OTA。
 
-## 4. 固定功能 ID 总表（90 项）
+## 4. 固定功能 ID 总表（91 项）
 
 每个 ID 只有一个主状态。详细技术合同、测试过程及历史审查结论保留在关联专项文档/PR/归档中。
 
-### 4.1 平台、桌面与工程基础（17）
+### 4.1 平台、桌面与工程基础（18）
 
 | ID | 功能范围 | 当前状态 | 下一门禁 / 说明 | 证据 |
 |---|---|---|---|---|
@@ -193,12 +193,12 @@
 | OPS-04 | 高级运营分析、商品监控、调价与报表 | 候选 | DS-07 先做只读经营分析；自动调价及平台写入仍不在当前范围 | — |
 | OPS-05 | 运营中心每日销售额与利润总览 | 已部署待业务验收 | 汇总接线已部署；正式用户 Bearer API、首页 GUI、财务覆盖率和日期口径待验证 | [#116](https://github.com/Fan6512/una-seller/pull/116) · [#118](https://github.com/Fan6512/una-seller/pull/118) |
 | WH-03 | 订单与物流 Webhook 处理器 | 已部署待业务验收 | orders/shipments 主题链路有生产自然样本；其他主题不因本项通过自动开放 | [#100](https://github.com/Fan6512/una-seller/pull/100) · [#153](https://github.com/Fan6512/una-seller/pull/153) · [#157](https://github.com/Fan6512/una-seller/pull/157) |
-| WH-04 | 售前问答与售后消息只读后端 | 已部署待业务验收 | questions/messages 当前未启用；寻找无已读副作用读取路径，暂无真实样本 | [#101](https://github.com/Fan6512/una-seller/pull/101) |
+| WH-04 | 售前问答与售后消息只读后端 | 已部署待业务验收 | 旧只读后端状态不变；#221 订单包免已读同步和 #231 关闭回退保护已合并，未部署。普通未读会话、现行订阅和自然通知待验 | [#101](https://github.com/Fan6512/una-seller/pull/101) · [#221](https://github.com/Fan6512/una-seller/pull/221) · [#231](https://github.com/Fan6512/una-seller/pull/231) |
 | WH-05 | 投诉纠纷与商品状态通知只读后端 | 已合并待验收 | claims 主题已纳入现行配置；仍需真实索赔样本和字段/期限核对，不执行官方纠纷动作 | [#139](https://github.com/Fan6512/una-seller/pull/139) · [#151](https://github.com/Fan6512/una-seller/pull/151) |
 | WH-06 | Webhook ACK、去重、漏单与故障恢复 | 已部署待业务验收 | 保留 other 主题不可见、索赔自然样本不足及 missed-feed replay 关闭边界 | [#117](https://github.com/Fan6512/una-seller/pull/117) · [#153](https://github.com/Fan6512/una-seller/pull/153) · [#157](https://github.com/Fan6512/una-seller/pull/157) |
 | CS-01 | 售前问答客户端 | 已合并待验收 | #241 人工确认、持久防重、只读核验已合并；真实样本、发送开关和部署待独立验收 | [#241](https://github.com/Fan6512/una-seller/pull/241) |
 | CS-02 | 售后消息客户端 | 已合并待验收 | #242 单页完整会话人工回复及只读核验已合并；保留长历史补齐和卖家中心处理门禁，真实未读不变、发送及部署待验 | [#242](https://github.com/Fan6512/una-seller/pull/242) |
-| CS-03 | 投诉纠纷管理客户端 | 已合并待验收 | 索赔只读对话已合并；#243 Draft 候选：分离读取角色与发送动作、本方 moderated 可见性、未知角色阻断、严格回执；新 HEAD CI、真实样本与独立复审待验，不开启发送 | [#243](https://github.com/Fan6512/una-seller/pull/243) |
+| CS-03 | 投诉纠纷管理客户端 | 已合并待验收 | #240 索赔对话和 #243 按阶段人工回复已合并，未部署、读与发默认关闭。仅指定明确拒绝可重新确认一次；未知不重发。启用前核对真实角色和回执、读取的已读影响及生产 0045 防重索引 | [#240](https://github.com/Fan6512/una-seller/pull/240) · [#243](https://github.com/Fan6512/una-seller/pull/243) · [主线 CI](https://github.com/Fan6512/una-seller/actions/runs/49104190361) |
 | CS-04 | AI 客服辅助、翻译与回复候选 | 候选 | 仅人工采纳；自动回复不纳入当前范围 | — |
 | MOD-01 | 模块 ID、数据归属、内部接口和内置模块边界 | 开发中 | #224 只做规范、未合并；核心 ERP 集成，商品复制/售后/采购物流为扩展。代码迁移、运行时和生产验收均未开始，不追溯重构在途工作 | [#224](https://github.com/Fan6512/una-seller/pull/224) |
 | MOD-02 | 内置应用目录/模块启用管理 | 候选 | MOD-01 稳定后再设计；不预设收费、订阅、支付或第三方动态插件 | — |
