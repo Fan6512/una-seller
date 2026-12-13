@@ -325,7 +325,7 @@ func main() {
 	}
 	// Receipt recovery is independent of notification ingestion and send switches.
 	recoveryEnabled := os.Getenv("MELI_AFTER_SALES_RECEIPT_RECOVERY_ENABLED") == "1"
-	if (os.Getenv("MELI_AFTER_SALES_ANSWERS_ENABLED") == "1" || os.Getenv("MELI_AFTER_SALES_PACK_REPLIES_ENABLED") == "1" || os.Getenv("MELI_AFTER_SALES_CLAIM_REPLIES_ENABLED") == "1") && !recoveryEnabled {
+	if (os.Getenv("MELI_AFTER_SALES_ANSWERS_ENABLED") == "1" || os.Getenv("MELI_AFTER_SALES_PACK_REPLIES_ENABLED") == "1" || os.Getenv("MELI_AFTER_SALES_CLAIM_REPLIES_ENABLED") == "1" || os.Getenv("MELI_AFTER_SALES_CLAIM_ACTIONS_ENABLED") == "1") && !recoveryEnabled {
 		log.Fatal("after-sales sending requires receipt recovery")
 	}
 	if recoveryEnabled {
