@@ -149,6 +149,46 @@ func (s *Service) CancelCopyTask(ctx context.Context, owner, id string) (CopyTas
 	return current, err
 }
 
+// A partial 0043 installation must not disable the independent single queue.
+func (s *Service) checkBatchWorkerSchema(ctx context.Context) error {
+	if err := s.CheckCopyTaskSchema(ctx); err != nil {
+		return err
+	}
+	var ready bool
+	err := s.db.QueryRow(ctx, `WITH required(rel,guard,integrity) AS (VALUES
+ ('app.meli_copy_batches','meli_copy_batches_guard','meli_copy_batches_integrity_deferred'),
+ ('app.meli_copy_batch_selections','meli_copy_batch_selections_guard','meli_copy_batch_selections_integrity_deferred'),
+ ('app.meli_copy_batch_groups','meli_copy_batch_groups_guard','meli_copy_batch_groups_integrity_deferred'),
+ ('app.meli_copy_batch_group_evidence','meli_copy_batch_group_evidence_immutable','meli_copy_batch_group_evidence_integrity_deferred'),
+ ('app.meli_copy_tasks','meli_copy_tasks_batch_guard','meli_copy_tasks_batch_integrity_deferred'))
+ SELECT count(*)=5 FROM required r
+ JOIN pg_trigger g ON g.tgrelid=to_regclass(r.rel) AND g.tgname=r.guard
+ JOIN pg_trigger d ON d.tgrelid=g.tgrelid AND d.tgname=r.integrity
+ WHERE g.tgenabled IN ('O','A') AND d.tgenabled IN ('O','A') AND d.tgdeferrable AND d.tginitdeferred
+ AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid=to_regclass('app.meli_copy_tasks_one_coordinator_idx') AND i.indisvalid AND i.indisunique)
+ AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid=to_regclass('app.meli_copy_tasks_one_group_child_idx') AND i.indisvalid AND i.indisunique)`).Scan(&ready)
+	if err != nil {
+		return err
+	}
+	if !ready {
+		return errors.New("missing batch integrity guards or unique task indexes")
+	}
+	return nil
+}
+
+func (s *Service) runCopyBatchStep(parent context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeout(parent, 100*time.Second)
+	defer cancel()
+	task, err := s.claimCopyBatchCoordinatorTask(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return s.processCopyBatchChild(ctx)
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, s.runCopyBatchCoordinator(ctx, task)
+}
+
 // One worker per service process. SKIP LOCKED and lease fencing coordinate
 // independent processes. No scan or task creation occurs on startup.
 func (s *Service) RunCopyWorker(ctx context.Context, logger *log.Logger) {
@@ -158,8 +198,27 @@ func (s *Service) RunCopyWorker(ctx context.Context, logger *log.Logger) {
 	if logger == nil {
 		logger = log.Default()
 	}
+	batch := s.CopyBatchCoordinatorEnabled()
+	if batch {
+		check, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := s.checkBatchWorkerSchema(check)
+		cancel()
+		if err != nil {
+			logger.Print("batch copy disabled: worker schema preflight failed")
+			batch = false
+		} else {
+			if !s.batchWorker.CompareAndSwap(nil, &ctx) {
+				return
+			}
+			defer s.batchWorker.Store(nil)
+		}
+	}
 	for ctx.Err() == nil {
+		// Always poll due single copies before taking another bounded batch step.
 		worked, err := s.runCopyTaskStep(ctx)
+		if batch && !worked && err == nil {
+			worked, err = s.runCopyBatchStep(ctx)
+		}
 		if err != nil && ctx.Err() == nil {
 			// Never log provider bodies, URLs, checkpoint data or credentials.
 			logger.Print("product copy worker step deferred or failed")

@@ -1,0 +1,380 @@
+package meli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestWB06D35FWorkerGate(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	s, db, owner, store := setupRefreshTest(t)
+	ctx := t.Context()
+	s.cfg.CopyTasksEnabled = true
+	s.cfg.BatchCopyTasksEnabled = true
+	in := wb06D35BInput("aa000000-0000-4000-8000-000000000888", store, "MLB1", "MLB2")
+	if _, err := s.StartCopyBatch(ctx, owner, in); !errors.Is(err, ErrCopyBatchesDisabled) {
+		t.Fatal("accepted before worker start", err)
+	}
+	if err := s.checkBatchWorkerSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "ALTER TABLE app.meli_copy_batch_groups DISABLE TRIGGER meli_copy_batch_groups_integrity_deferred"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.checkBatchWorkerSchema(ctx); err == nil || !s.CopyTasksEnabled() {
+		t.Fatal("partial schema did not isolate batch queue")
+	}
+}
+
+type wb06BatchRun struct {
+	s     *Service
+	owner string
+	input CopyBatchInput
+	calls atomic.Int32
+	stop  func()
+}
+
+func (f *wb06BatchRun) start(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); f.s.RunCopyWorker(ctx, nil) }()
+	f.stop = func() { cancel(); <-done }
+	t.Cleanup(f.stop)
+	deadline := time.Now().Add(6 * time.Second)
+	for !f.s.CopyBatchAPIsEnabled() {
+		if time.Now().After(deadline) {
+			t.Fatal("batch worker not ready")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// Each Family contains two SKUs, each visible on two sites. Use the existing
+// D3.3 platform responses with valid product links, SKU and image data.
+func wb06StartBatch(t *testing.T, families int, intercept func(*wb06BatchRun, http.ResponseWriter, *http.Request) bool) *wb06BatchRun {
+	t.Helper()
+	useWB06D35AIsolatedTestDatabase(t)
+	s, db, owner, store := setupRefreshTest(t)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := db.Exec(ctx, "DELETE FROM app.own_products WHERE owner_user_id=$1", owner); err != nil {
+			t.Error(err)
+		}
+	})
+	f := &wb06BatchRun{s: s, owner: owner, input: CopyBatchInput{RequestID: "aa000000-0000-4000-8000-000000000890"}}
+	s.cfg.CopyTasksEnabled = true
+	s.cfg.BatchCopyTasksEnabled = true
+	if os.Getenv("WB06D35_REAL_PACING") != "1" {
+		s.importSourceRequests.interval = time.Millisecond
+	}
+	var merchant string
+	if err := db.QueryRow(t.Context(), `UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '3 hours',
+ marketplaces='[{"user_id":987654,"site_id":"MLM","logistic_type":"remote"},{"user_id":987655,"site_id":"MLB","logistic_type":"remote"}]'
+ WHERE id=$1::uuid RETURNING seller_id`, store).Scan(&merchant); err != nil {
+		t.Fatal(err)
+	}
+	fixtures := map[string]string{}
+	for i := 0; i < families; i++ {
+		sample := wb06D33BuildSample(t, 2, 2, 4, 8100+i, 1000+2*i)
+		for path, raw := range sample.Fixtures {
+			body := strings.NewReplacer(wb06D33Merchant, merchant, "example.invalid/MLB", "produto.mercadolivre.com.br/MLB", "example.invalid/MLM", "articulo.mercadolibre.com.mx/MLM").Replace(string(raw))
+			if strings.HasPrefix(path, "/marketplace/items/CBT") && strings.Contains(path, "?include_attributes") {
+				var parent ImportSourceItem
+				if err := json.Unmarshal([]byte(body), &parent); err != nil {
+					t.Fatal(err)
+				}
+				parent.SKU = json.RawMessage(fmt.Sprintf("%q", "SKU-"+parent.ID))
+				parent.Pictures = json.RawMessage(fmt.Sprintf(`[{"id":"%s","secure_url":"https://http2.mlstatic.com/%s.jpg"}]`, parent.ID, parent.ID))
+				data, err := json.Marshal(parent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body = string(data)
+			}
+			fixtures[path] = body
+		}
+		for _, row := range sample.Rows {
+			f.input.Selections = append(f.input.Selections, CopyBatchSelectionInput{store, row.Scope.Site, row.Scope.Logistic, row.Item})
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.calls.Add(1)
+		path := r.URL.RequestURI()
+		body, ok := fixtures[path]
+		if !ok || r.Method != "GET" || r.Header.Get("Authorization") != "Bearer synthetic_old_access" {
+			t.Errorf("unexpected platform request %s %s", r.Method, path)
+			http.NotFound(w, r)
+			return
+		}
+		if intercept != nil && intercept(f, w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, body)
+	}))
+	t.Cleanup(server.Close)
+	s.apiURL, s.client = server.URL, server.Client()
+	f.start(t)
+	return f
+}
+
+func (f *wb06BatchRun) submit(t *testing.T) string {
+	t.Helper()
+	status, err := f.s.StartCopyBatch(t.Context(), f.owner, f.input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return status.ID
+}
+
+func (f *wb06BatchRun) wait(t *testing.T, id string, limit time.Duration) CopyBatchStatus {
+	t.Helper()
+	deadline := time.Now().Add(limit)
+	for {
+		status, err := f.s.GetCopyBatch(t.Context(), f.owner, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.FinishedAt != nil {
+			return status
+		}
+		if time.Now().After(deadline) {
+			var tasks string
+			err = f.s.db.QueryRow(t.Context(), `SELECT string_agg(task_kind||':'||state||':'||error_code||':'||attempts,',') FROM app.meli_copy_tasks WHERE batch_id=$1`, id).Scan(&tasks)
+			t.Fatalf("worker stalled %+v tasks=%s err=%v GET=%d", status.Stats, tasks, err, f.calls.Load())
+		}
+		time.Sleep(min(100*time.Millisecond, limit/500))
+	}
+}
+
+func TestWB06D35DCrossSiteProductCopy(t *testing.T) {
+	f := wb06StartBatch(t, 2, nil)
+	rows := f.input.Selections
+	f.input.Selections = []CopyBatchSelectionInput{rows[0], rows[1], rows[4]}
+	id := f.submit(t)
+	if f.submit(t) != id {
+		t.Fatal("active replay duplicated batch")
+	}
+	result := f.wait(t, id, 25*time.Second)
+	if result.State != "completed" || result.Stats.CompletedProducts != 2 || result.Stats.CompletedRows != 3 || result.Stats.DeduplicatedRows != 1 {
+		t.Fatalf("cross-site outcome %+v", result)
+	}
+	if f.submit(t) != id {
+		t.Fatal("terminal replay duplicated batch")
+	}
+	ctx := t.Context()
+	var products, complete, refs int
+	err := f.s.db.QueryRow(ctx, `SELECT count(*),count(*) FILTER(WHERE p.title LIKE 'Synthetic product %' AND p.description LIKE 'Synthetic description %'
+ AND jsonb_array_length(p.listing_fields->'variants')=2 AND p.listing_fields#>>'{variants,0,seller_sku}' LIKE 'SKU-CBT%'
+ AND p.listing_fields#>>'{variants,1,seller_sku}' LIKE 'SKU-CBT%' AND t.publication_blocked)
+ FROM app.own_products p LEFT JOIN app.meli_copy_tasks t ON t.product_id=p.id AND t.batch_id=$2 WHERE p.owner_user_id=$1`, f.owner, id).Scan(&products, &complete)
+	if err != nil || products != 2 || complete != 2 {
+		t.Fatalf("products=%d complete=%d err=%v", products, complete, err)
+	}
+	if err := f.s.db.QueryRow(ctx, `SELECT count(*) FROM app.media_refs WHERE owner_user_id=$1 AND state='pending' AND variant_key<>'' AND source_url LIKE 'https://http2.mlstatic.com/CBT%'`, f.owner).Scan(&refs); err != nil || refs != 4 {
+		t.Fatalf("SKU image refs=%d err=%v", refs, err)
+	}
+	// Explicit new requests own independent records. Earlier user edits survive.
+	if _, err := f.s.db.Exec(ctx, "UPDATE app.own_products SET title='Edited' WHERE owner_user_id=$1", f.owner); err != nil {
+		t.Fatal(err)
+	}
+	f.input.RequestID = "aa000000-0000-4000-8000-000000000891"
+	again := f.wait(t, f.submit(t), 25*time.Second)
+	if err := f.s.db.QueryRow(ctx, "SELECT count(*),count(*) FILTER(WHERE title='Edited') FROM app.own_products WHERE owner_user_id=$1", f.owner).Scan(&products, &complete); err != nil || products != 4 || complete != 2 || again.State != "completed" {
+		t.Fatalf("independent copies=%d edited=%d err=%v", products, complete, err)
+	}
+}
+
+func TestWB06D35EGroupFailureIsolated(t *testing.T) {
+	f := wb06StartBatch(t, 2, func(_ *wb06BatchRun, w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasPrefix(r.URL.Path, "/marketplace/items/CBT001003/description") {
+			fmt.Fprint(w, `{"plain_text":{"invalid":true}}`)
+			return true
+		}
+		return false
+	})
+	result := f.wait(t, f.submit(t), 25*time.Second)
+	if result.State != "partial" || result.Stats.CompletedProducts != 1 || result.Stats.NeedsReviewRows != 4 || result.Stats.ActiveRows != 0 {
+		t.Fatalf("partial outcome %+v", result)
+	}
+}
+
+func TestWB06D35FHundredSelections(t *testing.T) {
+	var limited, resumed atomic.Int64
+	f := wb06StartBatch(t, 25, func(f *wb06BatchRun, w http.ResponseWriter, r *http.Request) bool {
+		if f.calls.Load() == 3 {
+			limited.Store(time.Now().UnixNano())
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return true
+		}
+		if f.calls.Load() == 4 {
+			resumed.Store(time.Now().UnixNano())
+		}
+		return false
+	})
+	start := time.Now()
+	id := f.submit(t)
+	result := f.wait(t, id, 6*time.Minute)
+	elapsed := time.Since(start)
+	cooldown := time.Duration(resumed.Load() - limited.Load())
+	t.Logf("100 selections / 25 Families / 50 SKUs, worker=1, configured interval=%v (0=default), elapsed=%v GET=%d injected 429=1 Retry-After=1s observed=%v stats=%+v", f.s.importSourceRequests.interval, elapsed, f.calls.Load(), cooldown, result.Stats)
+	if result.State != "completed" || result.Stats.CompletedProducts != 25 || result.Stats.CompletedRows != 100 || result.Stats.DeduplicatedRows != 75 || cooldown < time.Second {
+		t.Fatalf("batch outcome %s first=%+v", result.State, result.Selections[0])
+	}
+}
+func TestWB06D35ECancelRunningGroup(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	unblock := make(chan struct{}, 1)
+	f := wb06StartBatch(t, 25, func(f *wb06BatchRun, w http.ResponseWriter, r *http.Request) bool {
+		if !strings.Contains(r.URL.Path, "/description") {
+			return false
+		}
+		var completed int
+		if err := f.s.db.QueryRow(r.Context(), `SELECT count(*) FROM app.meli_copy_tasks WHERE owner_user_id=$1 AND task_kind='batch_group_copy' AND state='completed'`, f.owner).Scan(&completed); err != nil {
+			t.Error(err)
+			return true
+		}
+		if completed == 0 {
+			return false
+		}
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-unblock:
+		case <-r.Context().Done():
+		}
+		return false
+	})
+	defer close(unblock)
+	id := f.submit(t)
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Minute):
+		t.Fatal("second child never entered")
+	}
+	before := f.calls.Load()
+	start := time.Now()
+	result, err := f.s.CancelCopyBatch(t.Context(), f.owner, id)
+	if err != nil || result.CancelledAt == nil || result.State != "partial" || result.Stats.CompletedProducts != 1 || result.Stats.CancelledRows != 96 || result.Stats.ActiveRows != 0 {
+		t.Fatalf("cancel state=%s %+v err=%v", result.State, result.Stats, err)
+	}
+	t.Logf("100 rows cancellation took %v GET=%d stats=%+v", time.Since(start), before, result.Stats)
+	unblock <- struct{}{}
+	time.Sleep(200 * time.Millisecond)
+	again, err := f.s.CancelCopyBatch(t.Context(), f.owner, id)
+	if err != nil || again.Stats != result.Stats || f.calls.Load() != before {
+		t.Fatalf("post-cancel progress %+v err=%v calls=%d", again.Stats, err, f.calls.Load())
+	}
+}
+
+func TestWB06D35ERestartDuringBackoff(t *testing.T) {
+	f := wb06StartBatch(t, 2, func(f *wb06BatchRun, w http.ResponseWriter, r *http.Request) bool {
+		if f.calls.Load() != 12 {
+			return false
+		}
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
+		return true
+	})
+	ctx := t.Context()
+	id := f.submit(t)
+	deadline := time.Now().Add(12 * time.Second)
+	for {
+		var saved bool
+		if err := f.s.db.QueryRow(ctx, `SELECT state='retry_wait' AND error_code='rate_limited' AND failures=0 AND octet_length(checkpoint)>0
+ FROM app.meli_copy_tasks WHERE batch_id=$1 AND task_kind='batch_resolve'`, id).Scan(&saved); err != nil {
+			t.Fatal(err)
+		}
+		if saved {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no durable cooldown")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	f.stop()
+	if _, err := f.s.StartCopyBatch(ctx, f.owner, f.input); !errors.Is(err, ErrCopyBatchesDisabled) {
+		t.Fatal("worker exit left create route active")
+	}
+	next, err := NewService(f.s.db, f.s.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.client, next.apiURL, next.importSourceRequests.interval = f.s.client, f.s.apiURL, f.s.importSourceRequests.interval
+	f.s = next
+	f.start(t)
+	if f.submit(t) != id {
+		t.Fatal("lost batch after restart")
+	}
+	result := f.wait(t, id, 25*time.Second)
+	if result.State != "completed" || result.Stats.CompletedProducts != 2 {
+		t.Fatalf("restart outcome %+v", result)
+	}
+}
+func TestWB06D35FSinglePreemptsBatch(t *testing.T) {
+	arrived := make(chan struct{})
+	queued := make(chan struct{})
+	f := wb06StartBatch(t, 2, func(f *wb06BatchRun, w http.ResponseWriter, r *http.Request) bool {
+		if f.calls.Load() == 3 {
+			close(arrived)
+			select {
+			case <-queued:
+			case <-r.Context().Done():
+			}
+		}
+		return false
+	})
+	ctx := t.Context()
+	id := f.submit(t)
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no coordinator GET")
+	}
+	row := f.input.Selections[0]
+	start := time.Now()
+	single, err := f.s.StartCopyTask(ctx, f.owner, CopyTaskInput{StoreID: row.StoreID, Site: row.Site, Logistic: row.Logistic, ItemID: row.ItemID, RequestID: "aa000000-0000-4000-8000-000000000892"})
+	close(queued)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := start.Add(15 * time.Second)
+	for {
+		var state string
+		var held bool
+		if err = f.s.db.QueryRow(ctx, `SELECT t.state,EXISTS(SELECT FROM app.meli_copy_tasks c WHERE c.batch_id=$2 AND c.task_kind='batch_resolve' AND c.state='retry_wait' AND c.attempts=1) FROM app.meli_copy_tasks t WHERE t.id=$1`, single.ID, id).Scan(&state, &held); err != nil {
+			t.Fatal(err)
+		}
+		if state == "running" || state == "completed" {
+			if !held {
+				t.Fatal("coordinator did not yield to single copy")
+			}
+			t.Logf("single copy picked up within %v", time.Since(start))
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("single copy not claimed", state)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	result := f.wait(t, id, 30*time.Second)
+	var done bool
+	if err = f.s.db.QueryRow(ctx, `SELECT state='completed' AND product_id IS NOT NULL FROM app.meli_copy_tasks WHERE id=$1`, single.ID).Scan(&done); err != nil || !done || result.Stats.CompletedProducts != 2 {
+		t.Fatalf("single=%t batch=%+v err=%v", done, result.Stats, err)
+	}
+}

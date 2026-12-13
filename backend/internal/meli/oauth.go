@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -38,6 +39,7 @@ type Config struct {
 	TokenEncryptionKey                string
 	ListingTasksEnabled               bool
 	CopyTasksEnabled                  bool
+	BatchCopyTasksEnabled             bool
 	AfterSalesConversationSyncEnabled bool
 	AfterSalesAnswersEnabled          bool
 	AfterSalesClaimMessagesEnabled    bool
@@ -46,6 +48,7 @@ type Config struct {
 }
 
 type Service struct {
+	batchWorker             atomic.Pointer[context.Context]
 	db                      *pgxpool.Pool
 	cipher                  *TokenCipher
 	cfg                     Config

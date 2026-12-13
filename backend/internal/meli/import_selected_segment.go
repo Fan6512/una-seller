@@ -75,6 +75,10 @@ func (p *importSelectedCheckpoint) body(path string) json.RawMessage {
 }
 
 func (p *importSelectedCheckpoint) getter(fresh importGetter, cursor *int) importGetter {
+	return p.getterWithLimit(fresh, cursor, maxImportSourceCalls-importSegmentReserve)
+}
+
+func (p *importSelectedCheckpoint) getterWithLimit(fresh importGetter, cursor *int, limit int) importGetter {
 	calls, size := 0, 0
 	for _, read := range p.Reads {
 		size += len(read.Path) + len(read.Body)
@@ -91,7 +95,7 @@ func (p *importSelectedCheckpoint) getter(fresh importGetter, cursor *int) impor
 		if len(p.Reads) >= importSegmentReads || size >= importSegmentBytes {
 			return ErrImportCheckpointLimit
 		}
-		if calls >= maxImportSourceCalls-importSegmentReserve {
+		if calls >= limit {
 			return ErrImportSourceBudgetExceeded
 		}
 		calls++

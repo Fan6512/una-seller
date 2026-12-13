@@ -1,0 +1,215 @@
+package meli
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestWB06D35EChildSettlementFences(t *testing.T) {
+	for _, scenario := range []string{"crash", "drift", "authorization", "cancel", "clean_yield"} {
+		t.Run(scenario, func(t *testing.T) {
+			var drift atomic.Bool
+			f := wb06StartBatch(t, 2, func(_ *wb06BatchRun, w http.ResponseWriter, r *http.Request) bool {
+				if drift.Load() && strings.HasSuffix(r.URL.Path, "/mapping") {
+					fmt.Fprint(w, `[]`)
+					return true
+				}
+				return false
+			})
+			f.stop()
+			ctx, s := t.Context(), f.s
+			id, err := s.createCopyBatchRecord(ctx, f.owner, f.input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			coordinator, err := s.claimCopyBatchCoordinatorTask(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = s.runCopyBatchCoordinator(ctx, coordinator); err != nil {
+				t.Fatal(err)
+			}
+			c, err := s.claimCopyBatchChild(ctx)
+			if err != nil || c.Batch != id {
+				t.Fatalf("claim %v %v", c.Batch, err)
+			}
+			reason := "identity_conflict"
+			switch scenario {
+			case "crash", "clean_yield":
+				if err = s.reserveCopyBatchChildGET(ctx, &c); err != nil {
+					t.Fatal(err)
+				}
+				if scenario == "clean_yield" {
+					if err = s.releaseCopyBatchChild(ctx, &c, "segment_pending", time.Second, nil, false); err != nil {
+						t.Fatal(err)
+					}
+					if _, err = s.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET next_due_at=now() WHERE id=$1`, c.ID); err != nil {
+						t.Fatal(err)
+					}
+					renewed, err := s.claimCopyBatchChild(ctx)
+					if err != nil || renewed.Lease == c.Lease || renewed.Recovery != "pending" || renewed.Failures != 0 {
+						t.Fatalf("clean yield: %s %d %v", renewed.Recovery, renewed.Failures, err)
+					}
+					if err = s.finishCopyBatchChild(ctx, &c, "identity_conflict", true); !errors.Is(err, errCopyLeaseLost) {
+						t.Fatalf("stale lease: %v", err)
+					}
+					return
+				}
+				for i := 0; i < 2; i++ {
+					if _, err = s.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET lease_until=now()-interval '1 second' WHERE id=$1`, c.ID); err != nil {
+						t.Fatal(err)
+					}
+					renewed, err := s.claimCopyBatchChild(ctx)
+					if err != nil || renewed.Recovery != "block_required" || renewed.Reserved != 1 || renewed.Failures != 1 || renewed.Attempts != 1 {
+						t.Fatalf("recovery: %s %d %d %v", renewed.Recovery, renewed.Failures, renewed.Attempts, err)
+					}
+					c = renewed
+				}
+				before := f.calls.Load()
+				if err = s.finishCopyBatchChild(ctx, &c, "", true); err != nil || f.calls.Load() != before {
+					t.Fatalf("local recovery err=%v", err)
+				}
+			case "drift":
+				drift.Store(true)
+				if err = s.readCopyBatchChild(ctx, &c); !errors.Is(err, ErrImportSourceIncomplete) && !errors.Is(err, ErrListingIdentity) {
+					t.Fatalf("fresh mapping drift %v", err)
+				}
+				if err = s.finishCopyBatchChild(ctx, &c, "identity_conflict", true); err != nil {
+					t.Fatal(err)
+				}
+			case "authorization", "cancel":
+				if err = s.readCopyBatchChild(ctx, &c); err != nil {
+					t.Fatal(err)
+				}
+				if scenario == "cancel" {
+					if err = s.cancelCopyBatchRecord(ctx, f.owner, id); err != nil {
+						t.Fatal(err)
+					}
+					if err = s.finishCopyBatchChild(ctx, &c, "", false); err == nil {
+						t.Fatal("completed after cancel")
+					}
+					status, err := s.getCopyBatch(ctx, f.owner, id)
+					if err != nil || status.State != "cancelled" || status.Stats.CompletedProducts != 0 {
+						t.Fatalf("cancel %v %v", status.Stats, err)
+					}
+					return
+				}
+				reason = "authorization_changed"
+				if _, err = s.db.Exec(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=now() WHERE id=$1`, c.Store); err != nil {
+					t.Fatal(err)
+				}
+				if err = s.finishCopyBatchChild(ctx, &c, "", false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var blocked bool
+			if err = s.db.QueryRow(ctx, `SELECT state='needs_review' AND sealed_merchant_partitions#>>'{partitions,0,blocked_reason}'=$2
+ AND (SELECT count(*) FROM app.meli_copy_tasks WHERE batch_id=$1 AND state='needs_review' AND task_kind='batch_group_copy'
+ AND identity_recovery_state IS NULL AND lease_token IS NULL AND checkpoint IS NULL AND product_id IS NULL)=2
+ AND NOT EXISTS(SELECT FROM app.meli_copy_batch_group_evidence WHERE batch_id=$1)
+ FROM app.meli_copy_batches WHERE id=$1`, id, reason).Scan(&blocked); err != nil || !blocked {
+				t.Fatalf("partition recovery %v %v", blocked, err)
+			}
+		})
+	}
+}
+
+func TestWB06D35DLegacyProof(t *testing.T) {
+	for _, migrated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("migrated=%t", migrated), func(t *testing.T) {
+			f := wb06StartBatch(t, 1, nil)
+			f.stop()
+			ctx, s := t.Context(), f.s
+			store := f.input.Selections[0].StoreID
+			var merchant string
+			if err := s.db.QueryRow(ctx, `UPDATE app.meli_store_connections SET marketplaces='[{"user_id":987654,"site_id":"MLB","logistic_type":"remote"}]' WHERE id=$1 RETURNING seller_id`, store).Scan(&merchant); err != nil {
+				t.Fatal(err)
+			}
+			fixtures := wb06D32Fixture(merchant)
+			migrationPath := "/marketplace/items/CBT90/migration_live_listing"
+			if migrated {
+				m := wb06CompletedMigration("CBT90")
+				m.Variants[0].Variation, m.Variants[0].Parent = "10", "CBT1"
+				m.Variants[1].Variation, m.Variants[1].Parent = "20", "CBT2"
+				raw, err := json.Marshal(m)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fixtures[migrationPath] = string(raw)
+			}
+			for path, body := range fixtures {
+				if strings.Contains(path, "CBT90") || strings.Contains(path, "MLB90") {
+					fixtures[strings.ReplaceAll(path, "90", "91")] = strings.NewReplacer("CBT90", "CBT91", "MLB90", "MLB91").Replace(body)
+				}
+			}
+			var mapping, legacy, other, migration atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				path := r.URL.RequestURI()
+				switch {
+				case path == migrationPath:
+					migration.Add(1)
+				case strings.HasSuffix(path, "/migration_live_listing"):
+					other.Add(1)
+				case strings.HasSuffix(path, "/mapping"):
+					mapping.Add(1)
+				case strings.HasSuffix(path, "/marketplace_items"):
+					legacy.Add(1)
+				}
+				body, ok := fixtures[path]
+				if !ok {
+					t.Errorf("unexpected request %q", path)
+					http.NotFound(w, r)
+					return
+				}
+				fmt.Fprint(w, body)
+			}))
+			defer server.Close()
+			s.apiURL, s.client = server.URL, server.Client()
+			id, err := s.createCopyBatchRecord(ctx, f.owner, wb06D35BInput(f.input.RequestID, store, "MLB90", "MLB91"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			coordinator, err := s.claimCopyBatchCoordinatorTask(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = s.runCopyBatchCoordinator(ctx, coordinator); err != nil {
+				t.Fatal(err)
+			}
+			if migration.Load() != 1 || other.Load() != 1 {
+				t.Fatalf("planning migration calls %d + %d", migration.Load(), other.Load())
+			}
+			mapping.Store(0)
+			legacy.Store(0)
+			count := 0
+			for {
+				claimed, err := s.processCopyBatchChild(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !claimed {
+					break
+				}
+				count++
+			}
+			status, err := s.getCopyBatch(ctx, f.owner, id)
+			if err != nil || status.State != "completed" || status.Stats.CompletedRows != 2 {
+				t.Fatalf("legacy: %+v %v", status, err)
+			}
+			if migrated {
+				if count != 1 || migration.Load() != 2 || other.Load() != 1 || mapping.Load() != 2 {
+					t.Fatalf("migrated reads children=%d migration=%d,%d mappings=%d", count, migration.Load(), other.Load(), mapping.Load())
+				}
+			} else if count != 2 || legacy.Load() != 4 || mapping.Load() != 0 {
+				t.Fatalf("legacy reads children=%d mapping=%d legacy=%d", count, mapping.Load(), legacy.Load())
+			}
+		})
+	}
+}

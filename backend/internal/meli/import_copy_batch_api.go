@@ -87,10 +87,14 @@ type CopyBatchStatus struct {
 	CancelledAt      *time.Time                 `json:"cancelled_at,omitempty"`
 }
 
-// Batch APIs remain hard-disabled in D3.5B. D3.5F may replace this
-// compile-time closed gate only after complete worker support and separate
-// owner approval. The worker execution switch remains independently closed.
-func (s *Service) CopyBatchAPIsEnabled() bool { return false }
+// A configured process without a live dispatcher cannot accept new work.
+func (s *Service) CopyBatchAPIsEnabled() bool {
+	if !s.CopyBatchCoordinatorEnabled() {
+		return false
+	}
+	worker := s.batchWorker.Load()
+	return worker != nil && (*worker).Err() == nil
+}
 
 func (s *Service) StartCopyBatch(ctx context.Context, owner string, in CopyBatchInput) (CopyBatchStatus, error) {
 	if !s.CopyBatchAPIsEnabled() {
@@ -174,9 +178,6 @@ func randomCopyBatchID(ctx context.Context, tx pgx.Tx) (string, error) {
 	return id, err
 }
 
-// This internal primitive persists a queued coordinator but is not reachable
-// through the closed HTTP/API surface. D3.5A claims single_copy only, so the
-// coordinator cannot be executed until a later, separately gated phase.
 func (s *Service) createCopyBatchRecord(ctx context.Context, owner string, in CopyBatchInput) (string, error) {
 	return s.createCopyBatchRecordWithID(ctx, owner, in, randomCopyBatchID)
 }
@@ -397,6 +398,10 @@ func (s *Service) createCopyBatchRecordWithID(ctx context.Context, owner string,
 			return "", err
 		}
 
+		if s.cfg.BatchCopyTasksEnabled && !s.CopyBatchAPIsEnabled() {
+			rollback()
+			return "", ErrCopyBatchesDisabled
+		}
 		if err := tx.Commit(writeCtx); err != nil {
 			// COMMIT can succeed even when its response is lost. Read back the
 			// owner/request/digest tuple before reporting a durable success.

@@ -56,13 +56,13 @@ type importLink struct {
 	Item         string      `json:"item_id"`
 	Site         string      `json:"site_id"`
 	Logistic     string      `json:"logistic_type"`
-	Seller       json.Number `json:"user_id"`
+	Seller       json.Number `json:"user_id,omitempty"`
 	Siteless     string      `json:"siteless_user_product_id"`
 	UP           string      `json:"user_product_id"`
 	Parent       string      `json:"parent_id"`
-	ParentSeller json.Number `json:"parent_user_id"`
+	ParentSeller json.Number `json:"parent_user_id,omitempty"`
 	ParentUP     string      `json:"parent_user_product_id"`
-	SellerID     json.Number `json:"seller_id"`
+	SellerID     json.Number `json:"seller_id,omitempty"`
 }
 
 type ImportSourceUP struct {

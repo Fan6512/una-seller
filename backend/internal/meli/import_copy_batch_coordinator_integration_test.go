@@ -1163,3 +1163,99 @@ func TestWB06D35CReadErrorRechecksAuthorizationOnlyWhenContextLive(t *testing.T)
 		})
 	}
 }
+
+func TestWB06D35CCoordinatorResumesAcrossRowsAndReleasesOnce(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	sample := wb06D33BuildSample(t, 2, 2, 2, 500, 10)
+	var merchant string
+	if err := db.QueryRow(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=clock_timestamp()+interval '3 hours',
+ marketplaces=$2::jsonb WHERE id=$1::uuid RETURNING seller_id`, store, sample.Markets).Scan(&merchant); err != nil {
+		t.Fatal(err)
+	}
+	calls := map[string]int{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.RequestURI()
+		calls[path]++
+		if path == "/marketplace/items/MLM000011?include_attributes=all" && calls[path] == 1 {
+			http.Error(w, "temporary", 503)
+			return
+		}
+		fixture, ok := sample.Fixtures[path]
+		if !ok {
+			t.Errorf("unexpected GET %s", path)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(strings.ReplaceAll(string(fixture), wb06D33Merchant, merchant)))
+	}))
+	defer server.Close()
+	s.apiURL = server.URL
+	in := CopyBatchInput{RequestID: "aa000000-0000-4000-8000-000000000591"}
+	for _, row := range sample.Rows {
+		in.Selections = append(in.Selections, CopyBatchSelectionInput{StoreID: store, Site: row.Scope.Site, Logistic: row.Scope.Logistic, ItemID: row.Item})
+	}
+	id, err := s.createCopyBatchRecord(ctx, owner, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func() {
+		t.Helper()
+		task, err := s.claimCopyBatchCoordinatorTask(ctx)
+		if err != nil || task.BatchID != id {
+			t.Fatalf("unexpected claim %s: %v", task.BatchID, err)
+		}
+		if err = s.runCopyBatchCoordinator(ctx, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run()
+	var waiting bool
+	if err = db.QueryRow(ctx, `UPDATE app.meli_copy_tasks SET next_due_at=clock_timestamp() WHERE batch_id=$1::uuid AND task_kind='batch_resolve'
+ RETURNING state='retry_wait' AND failures=1 AND checkpoint IS NOT NULL`, id).Scan(&waiting); err != nil || !waiting {
+		t.Fatalf("missing retry checkpoint: %v, %v; calls=%v", waiting, err, calls)
+	}
+	run()
+	status, err := s.getCopyBatch(ctx, owner, id)
+	if err != nil || status.State != "copying" || status.CoordinatorState != "resolved" || status.Stats.ActiveGroups != 1 || status.Stats.ActiveRows != 2 {
+		t.Fatalf("release: %+v, %v", status, err)
+	}
+	for _, path := range []string{"/sites/CBT/user-products-families/500", "/marketplace/user-products/U000011/mapping", "/marketplace/user-products/U000012/mapping"} {
+		if calls[path] != 1 {
+			t.Fatalf("repeated Family read %s: %d", path, calls[path])
+		}
+	}
+	if _, err = s.claimCopyBatchCoordinatorTask(ctx); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("resolved coordinator reclaimed: %v", err)
+	}
+}
+
+func TestWB06D35CCoordinatorSharedProofPlanning(t *testing.T) {
+	sample := wb06D33BuildSample(t, 100, 1, 100, 500, 90)
+	var metrics wb06D33Metrics
+	get := wb06D33Getter(sample.Fixtures, &metrics)
+	first := sample.Rows[0]
+	candidate, err := readImportIdentityCandidateWithFamilyProof(sample.Owner, sample.Merchant, sample.Markets, first.Scope, first.Child, first.Item, get, &copyBatchFamilyProgress{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var selections []copyBatchSelection
+	var resolutions []copyBatchResolution
+	for _, row := range sample.Rows {
+		sel := copyBatchSelection{StoreID: sample.Owner, Site: row.Scope.Site, Logistic: row.Scope.Logistic, ItemID: row.Item}
+		value := candidate
+		value.Siteless = row.UP
+		value.Parent = row.Parent
+		selections = append(selections, sel)
+		resolutions = append(resolutions, copyBatchResolution{State: copyBatchResolved, Selection: sel, Merchant: sample.Merchant, Identity: &value})
+	}
+	start := time.Now()
+	plan, err := planCopyBatchWithFamilyProof(sample.Owner, "22222222-2222-4222-8222-222222222222", selections, resolutions)
+	if err != nil || len(plan.Groups) != 1 || plan.Groups[0].Blocked || len(plan.Groups[0].Selections) != 100 {
+		t.Fatalf("shared proof planning failed: %v", err)
+	}
+	t.Logf("100 selections over 100 members: %v", time.Since(start))
+}

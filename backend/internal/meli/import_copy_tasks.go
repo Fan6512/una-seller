@@ -193,6 +193,19 @@ func (s *Service) completeCopyTask(ctx context.Context, c copyTask, row tokenSna
 	if err := lockCopyLease(ctx, tx, c); err != nil {
 		return "", err
 	}
+	id, err := insertCopyProduct(ctx, tx, c, candidate, "")
+	if err != nil {
+		return "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// Both copy paths use the same SKU and media conversion. The surrounding
+// transaction owns authorization, group evidence and the final commit.
+func insertCopyProduct(ctx context.Context, tx pgx.Tx, c copyTask, candidate importProductCandidate, groupID string) (string, error) {
 	product, err := collections.InsertIndependentCopy(ctx, tx, c.Owner, candidate.Product)
 	if err != nil {
 		return "", err
@@ -249,18 +262,17 @@ func (s *Service) completeCopyTask(ctx context.Context, c copyTask, row tokenSna
 		return "", err
 	}
 	tag, err := tx.Exec(ctx, `UPDATE app.meli_copy_tasks SET state='completed',product_id=$4::uuid,
- image_plan=$5::jsonb,review=$6::jsonb,publication_blocked=true,checkpoint=NULL,
+ image_plan=$5::jsonb,review=$6::jsonb,publication_blocked=true,checkpoint=NULL,identity_recovery_state=NULL,
  lease_token=NULL,lease_until=NULL,error_code='',finished_at=clock_timestamp(),updated_at=clock_timestamp()
- WHERE id=$1::uuid AND owner_user_id=$2::uuid AND task_kind='single_copy' AND lease_token=$3::uuid AND lease_until>clock_timestamp()`,
-		c.ID, c.Owner, c.Lease, product.ID, string(images), string(issues))
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND state='running' AND lease_token=$3::uuid AND lease_until>clock_timestamp()
+ AND (($7::text='' AND task_kind='single_copy') OR (task_kind='batch_group_copy' AND batch_group_id=NULLIF($7,'')::uuid
+ AND settlement_reason IS NULL AND identity_recovery_state='pending'))`,
+		c.ID, c.Owner, c.Lease, product.ID, string(images), string(issues), groupID)
 	if err != nil {
 		return "", err
 	}
 	if tag.RowsAffected() != 1 {
 		return "", errCopyLeaseLost
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return "", err
 	}
 	return product.ID, nil
 }

@@ -24,8 +24,9 @@ import (
 )
 
 func main() {
-	if err := validateBatchCopyStartupGate(os.Getenv("UNA_SELLER_BATCH_COPY_TASKS_ENABLED")); err != nil {
-		log.Printf("batch copy remains disabled: %v", err)
+	batchRequested, batchErr := batchCopyRequested(os.Getenv("UNA_SELLER_BATCH_COPY_TASKS_ENABLED"))
+	if batchErr != nil {
+		log.Printf("batch copy remains disabled: %v", batchErr)
 	}
 	translator := configuredTranslator()
 	dictionaryDir := os.Getenv("CBT_CATEGORY_DICTIONARY_DIR")
@@ -102,6 +103,7 @@ func main() {
 			TokenEncryptionKey:                key,
 			ListingTasksEnabled:               os.Getenv("MELI_LISTING_SYNC_WORKER_ENABLED") == "1",
 			CopyTasksEnabled:                  copyTasksRequested,
+			BatchCopyTasksEnabled:             batchRequested,
 			AfterSalesAnswersEnabled:          os.Getenv("MELI_AFTER_SALES_ANSWERS_ENABLED") == "1",
 			AfterSalesClaimMessagesEnabled:    os.Getenv("MELI_AFTER_SALES_CLAIM_MESSAGES_ENABLED") == "1",
 			AfterSalesConversationSyncEnabled: os.Getenv("MELI_AFTER_SALES_CONVERSATION_SYNC_ENABLED") == "1",
