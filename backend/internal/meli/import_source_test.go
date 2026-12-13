@@ -79,7 +79,7 @@ func TestImportSourceLegacyCrossSiteIdentity(t *testing.T) {
 	}
 }
 
-func TestWB06D35CImportSourcePerUPAliasLimit(t *testing.T) {
+func TestWB06D35CImportSourceRetainsCumulativeAliasLimit(t *testing.T) {
 	buildFixtures := func(u1Aliases, u2Aliases int) map[string]string {
 		fixtures := map[string]string{
 			"/user-products/U1":                                                    `{"id":"U1","user_id":100,"family_id":500}`,
@@ -117,29 +117,27 @@ func TestWB06D35CImportSourcePerUPAliasLimit(t *testing.T) {
 		return fixtures
 	}
 
-	// Family-wide aliases may exceed 500 when every member stays within its
-	// own /mapping response ceiling.
-	fixtures := buildFixtures(250, 251)
+	// A complete single-source read allows the exact historical limit.
+	fixtures := buildFixtures(250, 250)
 	got, err := readImportSourceMode("owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"},
 		"201", "MLM1", importFixtureGetter(t, fixtures), true)
 	if err != nil {
-		t.Fatalf("501 Family aliases across two UPs were rejected: %v", err)
+		t.Fatalf("500 Family aliases across two UPs were rejected: %v", err)
 	}
 	aliases := 0
 	for _, variant := range got.Variants {
 		aliases += len(variant.Aliases)
 	}
-	if len(got.Variants) != 2 || aliases != 501 {
+	if len(got.Variants) != 2 || aliases != 500 {
 		t.Fatalf("Family alias coverage mismatch: variants=%d aliases=%d", len(got.Variants), aliases)
 	}
 
-	// The same limit remains hard for one UP, even when the Family has only
-	// two members and each member contributes a single root.
-	fixtures = buildFixtures(1, 501)
+	// A Family split across two UPs cannot bypass the single-source cap.
+	fixtures = buildFixtures(250, 251)
 	_, err = readImportSourceMode("owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"},
 		"201", "MLM1", importFixtureGetter(t, fixtures), true)
 	if !errors.Is(err, ErrImportSourceIncomplete) {
-		t.Fatalf("501 aliases on one UP were accepted: %v", err)
+		t.Fatalf("501 aliases across two UPs were accepted in a single-source read: %v", err)
 	}
 }
 
