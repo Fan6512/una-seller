@@ -101,6 +101,16 @@ VALUES($1,$2,'MLM','123456','7002',gen_random_uuid(),'partial_refund','submitted
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_claim_actions
+(store_id,owner_user_id,site_id,seller_id,claim_id,request_id,action_type,state)
+VALUES($1,$2,'MLM','123456','7004',gen_random_uuid(),'open_dispute','accepted')`, store, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_claim_actions
+(store_id,owner_user_id,site_id,seller_id,claim_id,request_id,action_type,state)
+VALUES($1,$2,'MLM','123456','7004',gen_random_uuid(),'refund','reserved')`, store, owner); err != nil {
+		t.Fatalf("terminal mediation receipt should not fence a later allowed refund: %v", err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_claim_actions
 (store_id,owner_user_id,site_id,seller_id,claim_id,request_id,action_type,state,
  percentage,amount,currency_id)
 VALUES($1,$2,'MLM','123456','7003',gen_random_uuid(),'partial_refund','submitted',100,20,'USD')`, store, owner); err == nil {
@@ -113,7 +123,7 @@ WHERE n.nspname='app' AND c.relname='meli_claim_actions'`).Scan(&rls); err != ni
 		t.Fatalf("claim action table RLS not enabled: %v %v", rls, err)
 	}
 	var rows int
-	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_claim_actions`).Scan(&rows); err != nil || rows != 2 {
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_claim_actions`).Scan(&rows); err != nil || rows != 4 {
 		t.Fatalf("unexpected durable receipt count %d: %v", rows, err)
 	}
 }
