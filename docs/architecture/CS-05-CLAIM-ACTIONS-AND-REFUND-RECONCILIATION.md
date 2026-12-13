@@ -10,7 +10,7 @@ CS-05 extends the existing CS-01/02/03 after-sales path with three seller action
 - Offer a partial refund (`allow_partial_refund`).
 - Execute a full refund (`refund`).
 
-The action controls are independent of the claim-message read flag. After a verified transition to `dispute`, the existing claim-thread reader is refreshed; its current stage/action logic selects the mediator as the recipient for subsequent messages.
+The action controls are independent of the claim-message read flag. The existing claim-thread reader derives its recipient from the live claim stage/action list; after a verified transition to `dispute`, the next explicit thread read selects the mediator. Message reads remain user-initiated and are not triggered automatically by a refund or mediation action.
 
 ## Platform contract
 
@@ -70,7 +70,7 @@ A partial unique index allows only one active/unknown/submitted/accepted operati
 - Each write requires an explicit confirmation.
 - Submitted, accepted, rejected and unknown outcomes are displayed distinctly.
 - Unknown/submitted operations expose a read-only **核验平台结果** action; no retry button is offered.
-- After mediation, the claim thread is refreshed so the existing receiver-role logic routes replies to the mediator.
+- After mediation, the next explicit claim-thread read uses the current stage/action list and routes replies to the mediator. The action panel does not automatically fetch messages, preserving the existing explicit-read behavior.
 
 ## Release gates
 
