@@ -163,6 +163,8 @@ func TestClaimMessagesPostgres(t *testing.T) {
 		{"html", 200, "<html>status 201 created</html>", "unknown"},
 		{"proxy_json", 200, `{"status":201}`, "unknown"},
 		{"redirect", 307, "status 201 created", "unknown"},
+		{"forbidden", 403, `{"code":403,"error":"forbidden_error"}`, "unknown"},
+		{"limited", 429, `{"error":"rate_limited"}`, "unknown"},
 	} {
 		t.Run(receipt.name, func(t *testing.T) {
 			var posts, readsAfterPost atomic.Int32
@@ -203,7 +205,7 @@ func TestClaimMessagesPostgres(t *testing.T) {
 					w.Write([]byte(payload))
 				case "/marketplace/v2/claims/123/messages":
 					// Documented GET roles are independent of the permitted POST receiver.
-					payload := `[{"sender_role":"complainant","receiver_role":"respondent","message":"visible","date_created":"2026-11-23T00:00:00Z","stage":"dispute","status":"available","message_moderation":{"status":"clean"}},{"sender_role":"respondent","receiver_role":"complainant","message":"hidden","translated_message":"hidden","date_created":"2026-11-22T00:00:00Z","status":"available"},{"sender_role":"mediator","receiver_role":"complainant","message":"out of seller scope","date_created":"2026-11-24T00:00:00Z","status":"available","message_moderation":{"status":"clean"}}]`
+					payload := `[{"sender_role":"complainant","receiver_role":"respondent","message":"visible","translated_message":"visible translation","date_created":"2026-11-23T00:00:00Z","stage":"dispute","status":"available","message_moderation":{"status":"clean"}},{"sender_role":"respondent","receiver_role":"complainant","message":"hidden","translated_message":"hidden","date_created":"2026-11-22T00:00:00Z","status":"available"},{"sender_role":"mediator","receiver_role":"complainant","message":"out of seller scope","date_created":"2026-11-24T00:00:00Z","status":"available","message_moderation":{"status":"clean"}}]`
 					switch messageMode.Load() {
 					case 1:
 						payload = strings.TrimSuffix(payload, "]") + `,{"sender_role":"unknown_role","receiver_role":"respondent","message":"private","translated_message":"private","date_created":"2026-11-25T00:00:00Z","stage":"dispute","status":"available","message_moderation":{"status":"clean"}}]`

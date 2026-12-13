@@ -158,7 +158,7 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 	if err != nil {
 		return ClaimThread{}, err
 	}
-	if result.ReplyState != "" && result.ReplyState != "rejected" {
+	if result.ReplyState != "" {
 		result.CanReply = false
 	}
 	return result, nil

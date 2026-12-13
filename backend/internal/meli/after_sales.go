@@ -232,7 +232,7 @@ LIMIT $12`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterSite
 		if packID != "" && after == nil && len(items) == 0 && item.Direction == "incoming" && item.Status == "available" && item.Body != "" {
 			item.CanReply = s.cfg.AfterSalesPackRepliesEnabled && s.cfg.AfterSalesConversationSyncEnabled
 		}
-		if item.ReplyState != "" && item.ReplyState != "rejected" {
+		if item.ReplyState != "" {
 			item.CanReply = false
 		}
 		items = append(items, item)

@@ -22,13 +22,23 @@ var ErrAfterSalesHistoryChanged = errors.New("after-sales conversation paginatio
 const messageTopic = "marketplace_messages"
 const packMessagePageSize = 30
 const packMessagePageCap = 5
-const packReplyPageCap = 20
+
+// Leave room for the outgoing receipt in the same page.
+const packReplyLimit = packMessagePageSize - 1
+
+var (
+	ErrAfterSalesCursorExpired    = errors.New("after-sales history cursor needs a fresh read")
+	ErrPackConversationBlocked    = errors.New("platform conversation is blocked")
+	ErrPackConversationUnverified = errors.New("platform conversation metadata is missing or unverified")
+	ErrPackReplyTooLong           = errors.New("pack cannot be verified in one page")
+)
 
 type AfterSalesRefreshResult struct {
 	Status                 string `json:"status"`
 	HistoryPartial         bool   `json:"history_partial,omitempty"`
 	HistoryCursor          string `json:"history_cursor,omitempty"`
 	ReplyPreflightEligible bool   `json:"reply_preflight_eligible,omitempty"`
+	ReplyUnavailableReason string `json:"reply_unavailable_reason,omitempty"`
 }
 
 type packHistoryCursor struct {
@@ -66,6 +76,10 @@ func (s *Service) decodePackHistoryCursor(raw, owner, store string, p packScope)
 		return packHistoryCursor{}, ErrInvalidAfterSalesFilter
 	}
 	fields := strings.Split(value, "\n")
+	// Only an authenticated, scope-bound old cursor can reach this branch.
+	if len(fields) == 3 {
+		return packHistoryCursor{}, ErrAfterSalesCursorExpired
+	}
 	if len(fields) != 5 {
 		return packHistoryCursor{}, ErrInvalidAfterSalesFilter
 	}
@@ -138,10 +152,18 @@ func (s *Service) RefreshAfterSalesConversation(ctx context.Context, owner, stor
 	if err != nil {
 		return AfterSalesRefreshResult{}, err
 	}
-	result := AfterSalesRefreshResult{
-		Status: "refreshed",
-		// Eligibility only permits a new, independent full preflight.
-		ReplyPreflightEligible: s.cfg.AfterSalesPackRepliesEnabled && next.next == next.stop && next.total > 0 && next.total < packMessagePageSize*packReplyPageCap,
+	result := AfterSalesRefreshResult{Status: "refreshed"}
+	if s.cfg.AfterSalesPackRepliesEnabled {
+		switch {
+		case next.total > packReplyLimit || reader.pages > 1:
+			result.ReplyUnavailableReason = "history_too_long"
+		case errors.Is(reader.conversationErr, ErrPackConversationBlocked):
+			result.ReplyUnavailableReason = "conversation_blocked"
+		case reader.conversationErr != nil:
+			result.ReplyUnavailableReason = "conversation_unverified"
+		default:
+			result.ReplyPreflightEligible = historyCursor == "" && next.next == next.stop && next.total > 0
+		}
 	}
 	if next.next < next.stop {
 		result.HistoryPartial = true
@@ -174,11 +196,8 @@ func (s *Service) RefreshAfterSalesConversation(ctx context.Context, owner, stor
 }
 
 type packMessagePage struct {
-	Conversation struct {
-		Path   string `json:"path"`
-		Status string `json:"status"`
-	} `json:"conversation_status"`
-	Paging *struct {
+	Conversation json.RawMessage `json:"conversation_status"`
+	Paging       *struct {
 		Limit  *int `json:"limit"`
 		Offset *int `json:"offset"`
 		Total  *int `json:"total"`
@@ -189,15 +208,16 @@ type packMessagePage struct {
 // A reader validates each batch of offset reads against a common total and
 // rejects duplicate IDs. This detects observable drift, not an upstream snapshot.
 type packMessageReader struct {
-	requireActive bool
-	lastStatus    int
-	service       *Service
-	job           notifications.Job
-	auth          AuthorizedStore
-	scope         packScope
-	started       time.Time
-	total         int
-	seen          map[string]bool
+	conversationErr error
+	pages           int
+	lastStatus      int
+	service         *Service
+	job             notifications.Job
+	auth            AuthorizedStore
+	scope           packScope
+	started         time.Time
+	total           int
+	seen            map[string]bool
 }
 
 func (s *Service) newPackMessageReader(job notifications.Job, auth AuthorizedStore, p packScope) (*packMessageReader, error) {
@@ -222,8 +242,17 @@ func (r *packMessageReader) page(ctx context.Context, offset, requestLimit int) 
 		page.Paging.Limit == nil || page.Messages == nil {
 		return nil, ErrOrderInvalidResponse
 	}
-	if r.requireActive && (page.Conversation.Status != "active" || page.Conversation.Path != "/packs/"+r.scope.pack+"/seller/"+r.scope.seller) {
-		return nil, ErrAfterSalesHistoryChanged
+	r.pages++
+	if r.pages == 1 {
+		var fields struct {
+			Path   string `json:"path"`
+			Status string `json:"status"`
+		}
+		if json.Unmarshal(page.Conversation, &fields) != nil {
+			r.conversationErr = ErrPackConversationUnverified
+		} else {
+			r.conversationErr = packConversationError(r.scope, fields.Path, fields.Status)
+		}
 	}
 	limit, gotTotal := *page.Paging.Limit, *page.Paging.Total
 	if gotTotal >= 0 && r.total >= 0 && gotTotal != r.total {
@@ -253,6 +282,36 @@ func (r *packMessageReader) page(ctx context.Context, offset, requestLimit int) 
 		result = append(result, n)
 	}
 	return result, nil
+}
+
+// Official examples use both spellings. Match exact scoped paths only.
+func packConversationError(scope packScope, path, status string) error {
+	if path != "/packs/"+scope.pack+"/seller/"+scope.seller &&
+		path != "/packs/"+scope.pack+"/sellers/"+scope.seller {
+		return ErrPackConversationUnverified
+	}
+	switch status {
+	case "active":
+		return nil
+	case "blocked":
+		return ErrPackConversationBlocked
+	default:
+		return ErrPackConversationUnverified
+	}
+}
+
+func (r *packMessageReader) replyPage(ctx context.Context, limit int) ([]customerNotice, error) {
+	rows, err := r.page(ctx, 0, packMessagePageSize)
+	if err != nil {
+		return nil, err
+	}
+	if r.conversationErr != nil {
+		return nil, r.conversationErr
+	}
+	if r.total > limit || len(rows) != r.total {
+		return nil, ErrPackReplyTooLong
+	}
+	return rows, nil
 }
 
 // Manual history loads a bounded range and reports an explicit continuation.
@@ -297,11 +356,6 @@ func (r *packMessageReader) history(ctx context.Context, c packHistoryCursor) ([
 		if len(head) != 1 || head[0].id != c.anchor {
 			return nil, c, ErrAfterSalesHistoryChanged
 		}
-	}
-	if r.requireActive {
-		// Allow a complete multi-window preflight and the extra receipt page.
-		// The caller's deadline and this page cap both fail closed.
-		budget += packReplyPageCap - packMessagePageCap
 	}
 	for i := 0; i < budget && c.next < c.stop; i++ {
 		page, err := r.page(ctx, c.next, min(packMessagePageSize, c.stop-c.next))

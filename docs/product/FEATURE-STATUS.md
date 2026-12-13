@@ -196,10 +196,9 @@
 | WH-04 | 售前问答与售后消息只读后端 | 已部署待业务验收 | questions/messages 当前未启用；寻找无已读副作用读取路径，暂无真实样本 | [#101](https://github.com/Fan6512/una-seller/pull/101) |
 | WH-05 | 投诉纠纷与商品状态通知只读后端 | 已合并待验收 | claims 主题已纳入现行配置；仍需真实索赔样本和字段/期限核对，不执行官方纠纷动作 | [#139](https://github.com/Fan6512/una-seller/pull/139) · [#151](https://github.com/Fan6512/una-seller/pull/151) |
 | WH-06 | Webhook ACK、去重、漏单与故障恢复 | 已部署待业务验收 | 保留 other 主题不可见、索赔自然样本不足及 missed-feed replay 关闭边界 | [#117](https://github.com/Fan6512/una-seller/pull/117) · [#153](https://github.com/Fan6512/una-seller/pull/153) · [#157](https://github.com/Fan6512/una-seller/pull/157) |
-| CS-01 | 售前问答客户端 | 已合并待验收 | #221 只读显示已保存的问题及已有回复；WH-04 自然样本与合法读取前置仍待验，不发送回复 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
-| CS-02 | 售后消息客户端 | 已合并待验收 | #221 未部署：默认只读本地收发；增加通知队列自动同步及打开已同步订单时补齐的候选路径（默认关），隔离用例已跑；真实未读不变、订阅与上线待独立验收，不发送消息 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
-| CS-03 | 投诉纠纷管理客户端 | 已合并待验收 | #221 只读显示已保存的索赔状态、责任证据、动作及期限；未接入索赔沟通记录或处理，真实样本待验 | [#221](https://github.com/Fan6512/una-seller/pull/221) |
-| CS-01/02/03 回复 | [人工回复可靠性候选](../architecture/WH-04-CUSTOMER-NOTIFICATIONS.md) | Draft，待独立复审 | #241 问答与 #242 订单包持久防重、只读核验；#243 索赔严格回执、读取角色与发送动作分离、本方 moderated 可见性及未知角色阻断；新 HEAD CI 待核，未上线。五项开关默认关闭，真实角色、已读副作用及拒绝样本待验。 | [#241](https://github.com/Fan6512/una-seller/pull/241)、[#242](https://github.com/Fan6512/una-seller/pull/242)、[#243](https://github.com/Fan6512/una-seller/pull/243) |
+| CS-01 | 售前问答客户端 | 已合并待验收 | #241 人工确认、持久防重、只读核验已合并；真实样本、发送开关和部署待独立验收 | [#241](https://github.com/Fan6512/una-seller/pull/241) |
+| CS-02 | 售后消息客户端 | 已合并待验收 | #242 单页完整会话人工回复及只读核验已合并；保留长历史补齐和卖家中心处理门禁，真实未读不变、发送及部署待验 | [#242](https://github.com/Fan6512/una-seller/pull/242) |
+| CS-03 | 投诉纠纷管理客户端 | 已合并待验收 | 索赔只读对话已合并；#243 Draft 候选：分离读取角色与发送动作、本方 moderated 可见性、未知角色阻断、严格回执；新 HEAD CI、真实样本与独立复审待验，不开启发送 | [#243](https://github.com/Fan6512/una-seller/pull/243) |
 | CS-04 | AI 客服辅助、翻译与回复候选 | 候选 | 仅人工采纳；自动回复不纳入当前范围 | — |
 | MOD-01 | 模块 ID、数据归属、内部接口和内置模块边界 | 开发中 | #224 只做规范、未合并；核心 ERP 集成，商品复制/售后/采购物流为扩展。代码迁移、运行时和生产验收均未开始，不追溯重构在途工作 | [#224](https://github.com/Fan6512/una-seller/pull/224) |
 | MOD-02 | 内置应用目录/模块启用管理 | 候选 | MOD-01 稳定后再设计；不预设收费、订阅、支付或第三方动态插件 | — |
@@ -226,5 +225,3 @@
 - **专项证据：** 生产部署报告、独立审查报告、PR/CI run 和真实业务验收回执；本台账只摘录当前结论与下一门禁。
 
 维护本文件时，先核对 main SHA 和对应 CI，再核对开放 PR、生产部署回执与用户实测；更新后检查 90 个 ID 恰好各出现一次、链接有效、无旧状态残留。
-
-> 2026-12-12 CS-01/02/03 可靠性增量候选：独立只读恢复、人工重核验、订单包并发消息回执与严格拒绝分类，三 PR 仍为 Draft；新 HEAD CI、真实平台样本与发布验收待核实。无部署、无生产开关变更。

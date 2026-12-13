@@ -20,9 +20,6 @@ test("after-sales page explains cached results without claiming unread state", (
   assert.match(page, /不含索赔沟通记录/);
   assert.match(page, /item.can_read_claim && <ClaimMessages/);
   assert.match(page, /读取可能改变平台已读状态/);
-  assert.match(page, /thread\?\.can_reply && thread.receiver_role/);
-  assert.match(page, /当前订单包会话较长[\s\S]*暂不提供回复[\s\S]*美客多卖家中心处理/);
-  assert.match(api, /revision: thread\?\.revision, receiver_role: thread\?\.receiver_role/);
   assert.match(api, /claim-messages", "POST"/);
   assert.match(page, /error && items\.length === 0[\s\S]*重试读取/);
   assert.match(page, /item\.time_kind === "updated"/);
@@ -40,6 +37,17 @@ test("after-sales page explains cached results without claiming unread state", (
   assert.doesNotMatch(page, /mark_as_read|sendMessage|replyToQuestion|resolveClaim/);
 });
 
+test("question confirmation reports platform observation, never request attribution or re-arm", () => {
+  assert.match(page, /已在美客多核实相同答复，无需重发/);
+  assert.match(page, /setMessage\(verifiedQuestionReply\)/);
+  assert.match(page, /response.status === "accepted" \? \(item.kind === "claim" \? verifiedClaimReply : verifiedQuestionReply\)/);
+  assert.match(page, /item.reply_state === "accepted" \? \(item.kind === "claim" \? verifiedClaimReply : verifiedQuestionReply\)/);
+  assert.match(page, /thread\?\.can_reply && thread.receiver_role/);
+  assert.match(api, /revision: thread\?\.revision, receiver_role: thread\?\.receiver_role/);
+  assert.doesNotMatch(page, /平台已接收|replyRetry/);
+  assert.doesNotMatch(api, /retry_attempt|replyRetry/);
+});
+
 test("local GET and refresh POST remain separately scoped", () => {
   assert.match(api, /\/api\/v1\/stores\/after-sales/);
   assert.match(api, /"GET"/);
@@ -47,6 +55,9 @@ test("local GET and refresh POST remain separately scoped", () => {
   assert.match(api, /query\.set\("seller_id", options\.conversation\.sellerId\)/);
   assert.match(page, /查看本单消息/);
   assert.match(page, /item.kind === "message" && packReady && item.can_reply/);
+  assert.match(api, /after_sales_translation_pending[^\n]*正在翻译/);
+  assert.match(page, /这笔订单有回复待确认，先不要重发[^\n]*美客多卖家中心确认原回复是否已发出/);
+  assert.match(page, /当前订单包会话较长[\s\S]*暂不提供回复[\s\S]*美客多卖家中心处理/);
   assert.match(page, /refreshState.kind === "success" && !refreshState.result.history_partial/);
   assert.match(page, /仅已保存记录，不是完整平台会话/);
   assert.match(api, /\/api\/v1\/stores\/after-sales\/refresh", "POST"/);

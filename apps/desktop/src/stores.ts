@@ -122,14 +122,12 @@ export class StoreRequestError extends Error {
   readonly status: number;
   readonly code: string;
   readonly retryAfter: string | null;
-  readonly replyRetry?: { attempt: number; at: string };
 
-  constructor(message: string, status: number, code = "", retryAfter: string | null = null, replyRetry?: { attempt: number; at: string }) {
+  constructor(message: string, status: number, code = "", retryAfter: string | null = null) {
     super(message);
     this.status = status;
     this.code = code;
     this.retryAfter = retryAfter;
-    this.replyRetry = replyRetry;
   }
 }
 
@@ -290,16 +288,11 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PA
       throw new StoreRequestError(detail?.skipped ? reason + "，该批已跳过 " + detail.skipped + " 条" : reason, response.status);
     }
     if (errorLabel) {
-      const detail = await response.json().catch(() => null) as { error?: string; retry_attempt?: unknown; retry_at?: unknown } | null;
+      const detail = await response.json().catch(() => null) as { error?: string } | null;
       assertActive();
       diagnostic?.("failed", response, detail?.error);
       const code = detail?.error || "order_unavailable";
-      const attempt = detail?.retry_attempt;
-      const at = detail?.retry_at;
-      const replyRetry = code === "after_sales_rejected" && typeof attempt === "number" &&
-        Number.isSafeInteger(attempt) && attempt > 0 && typeof at === "string" && Number.isFinite(Date.parse(at))
-        ? { attempt, at } : undefined;
-      throw new StoreRequestError(errorLabel(code, response.status), response.status, code, response.headers.get("Retry-After"), replyRetry);
+      throw new StoreRequestError(errorLabel(code, response.status), response.status, code, response.headers.get("Retry-After"));
     }
     diagnostic?.("failed", response);
     const reason = ({
@@ -344,21 +337,24 @@ export function recheckAfterSalesReply(item: AfterSalesItem) {
   return storeRequest<{ status: "accepted" }>("/api/v1/stores/after-sales/recheck", "POST",
     AbortSignal.timeout(20000), false,
     JSON.stringify({ kind: item.kind, store_id: item.store_id, site_id: item.site_id,
-      seller_id: item.seller_id, resource_id: item.kind === "message" ? item.related_id : item.resource_id }),
+      seller_id: item.seller_id, ...(item.kind === "message" ? { pack_id: item.related_id } : { resource_id: item.resource_id }) }),
     () => "尚未确认发送结果，请核对平台或稍后重新核验；不会重发");
 }
 
-export function submitAfterSalesReply(item: AfterSalesItem, text: string, retryAttempt?: number, thread?: ClaimThread) {
+export function submitAfterSalesReply(item: AfterSalesItem, text: string, thread?: ClaimThread) {
   const { kind, store_id, site_id, seller_id, resource_id, checked_at } = item;
   return storeRequest<{ status: "accepted" }>("/api/v1/stores/after-sales/reply", "POST",
     AbortSignal.timeout(20000), false,
     JSON.stringify({ kind, store_id, site_id, seller_id, resource_id, checked_at, text, confirmed: true,
-      retry_attempt: retryAttempt, revision: thread?.revision, receiver_role: thread?.receiver_role }),
+      revision: thread?.revision, receiver_role: thread?.receiver_role }),
     code => {
+      if (code === "after_sales_conversation_blocked") return "美客多已限制此会话回复，仍可查看已同步消息。";
+      if (code === "after_sales_conversation_unverified") return "暂时无法确认美客多会话状态，未发送。请重新更新会话。";
+      if (code === "after_sales_reply_history_too_long") return "会话超过工作台的回复范围，仍可补齐和查看历史。";
+      if (code === "after_sales_translation_pending") return "这笔订单有消息正在翻译，暂不能核验回复。请稍后再试，或到美客多卖家中心回复。";
       if (code === "after_sales_history_changed" || code === "after_sales_scope") return "记录或权限已变化，请重新读取后核实";
       if (code === "after_sales_disabled") return "发送功能未启用";
       if (code === "after_sales_invalid") return "回复内容或目标无效";
-      if (code === "after_sales_rejected") return "平台拒绝本次回复，请到平台核实限制";
       return "发送结果待确认，请先到平台查看，勿重复发送";
     });
 }
@@ -387,6 +383,7 @@ export async function refreshAfterSalesConversation(
     }), (code) => {
       if (code === "after_sales_platform_access") return "平台未授权读取该会话";
       if (code === "after_sales_limited") return "平台限流，请稍后再试";
+      if (code === "after_sales_cursor_expired") return "历史补齐进度已失效，请重新更新会话";
       if (code === "after_sales_history_changed") return "平台会话有变化，请重新更新后再补历史";
       return "未能从美客多更新会话";
     });
