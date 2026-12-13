@@ -168,17 +168,20 @@ SELECT owner_user_id::text,id::text,review_id::text FROM connection CROSS JOIN r
 	}()
 	key := base64.StdEncoding.EncodeToString([]byte("01234567890123456789012345678901"))
 	upstreamCalls := 0
+	upstreamCallsByResource := make(map[string]int)
 	svc, err := meli.NewService(cs.DB, meli.Config{
 		ClientID: "synthetic", ClientSecret: "synthetic", RedirectURI: "https://example.invalid" + meli.CallbackPath,
 		TokenEncryptionKey: key,
 		HTTPClient: &http.Client{Transport: listingTestTransport(func(r *http.Request) (*http.Response, error) {
 			upstreamCalls++
 			status, body := http.StatusOK, ""
-			switch id := strings.TrimPrefix(r.URL.Path, "/marketplace/orders/"); id {
+			id := strings.TrimPrefix(r.URL.Path, "/marketplace/orders/")
+			upstreamCallsByResource[id]++
+			switch id {
 			case "search":
 				body = `{"results":[{"orders":[{"id":201},{"id":202},{"id":203}]}],"paging":{"total":1}}`
 			case "201", "202":
-				if id == "202" && upstreamCalls == 3 {
+				if id == "202" && upstreamCallsByResource[id] == 1 {
 					status = http.StatusServiceUnavailable
 					break
 				}
@@ -312,6 +315,11 @@ SELECT owner_user_id::text,id::text,review_id::text FROM connection CROSS JOIN r
 		}
 		if upstreamCalls != 5 {
 			t.Fatalf("cooldown allowed another upstream request, calls=%d", upstreamCalls)
+		}
+		for id, want := range map[string]int{"search": 1, "201": 1, "202": 2, "203": 1} {
+			if got := upstreamCallsByResource[id]; got != want {
+				t.Fatalf("upstream calls for %s = %d, want %d", id, got, want)
+			}
 		}
 		var leased, reviewing bool
 		if err := cs.DB.QueryRow(ctx, `SELECT lease_id IS NOT NULL, review_id IS NOT NULL

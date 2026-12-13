@@ -177,6 +177,8 @@ func (a storeAPI) orders(w http.ResponseWriter, r *http.Request, store, tail str
 	case "order_skip_invalid", "order_reset_invalid":
 		status = http.StatusBadRequest
 	}
+	// Interrupted sync has more only after committing the checkpoint and pending IDs.
+	// Early errors (including a failed commit) return a zero result.
 	if syncResult.HasMore {
 		writeJSON(w, status, struct {
 			Error string `json:"error"`

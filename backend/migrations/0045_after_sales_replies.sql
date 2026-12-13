@@ -26,6 +26,7 @@ BEGIN;
 ALTER TABLE app.after_sales_replies
  ADD COLUMN IF NOT EXISTS content_hash bytea,
  ADD COLUMN IF NOT EXISTS source_hash bytea,
+ ADD COLUMN IF NOT EXISTS check_reason text,
  ADD COLUMN IF NOT EXISTS checks integer NOT NULL DEFAULT 0,
  ADD COLUMN IF NOT EXISTS manual_checks integer NOT NULL DEFAULT 0,
  ADD COLUMN IF NOT EXISTS last_manual_check_at timestamptz,
