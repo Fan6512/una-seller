@@ -77,6 +77,7 @@ func TestAfterSalesPackReplyPostgres(t *testing.T) {
 	var posts atomic.Int32
 	var active atomic.Bool
 	var nextBuyer atomic.Bool
+	const nextBuyerID, sellerCenterID = "eeeeeeeeeeeeeeee", "ffffffffffffffff"
 	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {
 			posts.Add(1)
@@ -85,6 +86,16 @@ func TestAfterSalesPackReplyPostgres(t *testing.T) {
 				t.Error("wrong pack payload")
 			}
 			w.WriteHeader(502)
+			return
+		}
+		if r.URL.Path == "/marketplace/messages/unread" {
+			if !nextBuyer.Load() || r.Method != http.MethodGet || r.URL.Query().Get("user_id") != "987654" ||
+				r.URL.Query().Get("role") != "seller" || r.URL.Query().Get("tag") != "post_sale" {
+				t.Error("unexpected unread inventory request")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"userId":987654,"results":[{"resource":"/packs/700"}]}`))
 			return
 		}
 		if !assertReadOnlyPackRequest(t, w, r, "700") {
@@ -96,9 +107,13 @@ func TestAfterSalesPackReplyPostgres(t *testing.T) {
 		}
 		messages := []any{syntheticPackMessage(newPackMessageID, "MLB", "700", "12345", "987654")}
 		if nextBuyer.Load() {
-			next := syntheticPackMessage("eeeeeeeeeeeeeeee", "MLB", "700", "12345", "987654")
+			seller := syntheticPackMessage(sellerCenterID, "MLB", "700", "987654", "12345")
+			seller["text"] = "different reply sent directly in seller center"
+			seller["message_date"] = map[string]string{"created": "2026-12-11T00:00:00Z", "read": ""}
+			next := syntheticPackMessage(nextBuyerID, "MLB", "700", "12345", "987654")
+			next["text"] = "new message from buyer"
 			next["message_date"] = map[string]string{"created": "2026-12-12T00:00:00Z"}
-			messages = append(messages, next)
+			messages = append(messages, seller, next)
 		}
 		json.NewEncoder(w).Encode(map[string]any{"paging": map[string]int{"offset": 0, "limit": 30, "total": len(messages)}, "conversation_status": map[string]string{"status": state, "path": "/packs/700/seller/987654"}, "messages": messages})
 	})
@@ -140,14 +155,35 @@ func TestAfterSalesPackReplyPostgres(t *testing.T) {
 		t.Fatal("ambiguous reply replayed", posts.Load())
 	}
 	nextBuyer.Store(true)
+	// Only the incoming message has a notification. The seller-center reply
+	// is genuinely co-read from the canonical pack, not invented as unread.
+	job := c.job(messageTopic, nextBuyerID, "987654")
+	res, err := c.prepare(t, job)
+	if err != nil || res.ResourceID != nextBuyerID {
+		t.Fatalf("incoming notification did not resolve: %+v, %v", res, err)
+	}
+	if err = c.apply(t, res); err != nil {
+		t.Fatal(err)
+	}
+	checkBothDirections := func(stage string) {
+		t.Helper()
+		before := len(c.calls())
+		page, err = c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", 50, "")
+		if err != nil || len(page.Items) != 3 || len(c.calls()) != before {
+			t.Fatalf("%s: unexpected cached messages or upstream traffic: %+v, %v", stage, page.Items, err)
+		}
+		buyer, seller, original := page.Items[0], page.Items[1], page.Items[2]
+		if buyer.ResourceID != nextBuyerID || buyer.Direction != "incoming" || buyer.Body != "new message from buyer" ||
+			seller.ResourceID != sellerCenterID || seller.Direction != "outgoing" || seller.Body != "different reply sent directly in seller center" ||
+			original.ResourceID != newPackMessageID || buyer.ReplyState != "unknown" || buyer.CanReply || posts.Load() != 1 {
+			t.Fatalf("%s: synchronization lost a direction or changed the unknown-send guard: %+v; POSTs=%d", stage, page.Items, posts.Load())
+		}
+	}
+	checkBothDirections("notification")
 	if _, err = c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", ""); err != nil {
 		t.Fatal(err)
 	}
-	page, err = c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", 50, "")
-	if err != nil || len(page.Items) != 2 || page.Items[0].ResourceID != "eeeeeeeeeeeeeeee" ||
-		page.Items[0].ReplyState != "unknown" || page.Items[0].CanReply {
-		t.Fatalf("new buyer turn must retain the conversation block: %+v, %v", page.Items, err)
-	}
+	checkBothDirections("open-time refresh")
 	reply.Resource, reply.Checked = page.Items[0].ResourceID, page.Items[0].CheckedAt
 	if err := send(); !errors.Is(err, ErrReplyUnknown) || posts.Load() != 1 {
 		t.Fatalf("the new buyer turn must not reopen ambiguous sends: %v, POSTs=%d", err, posts.Load())
