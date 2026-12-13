@@ -834,7 +834,7 @@ func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request 
 	if verifyErr != nil && state != "unknown" {
 		state, reason = "unknown", "readback_failed"
 	}
-	if err := s.updateClaimAction(ctx, owner, request.AfterSalesTarget, request.RequestID, state, reason, notice, resolution, expectedValue, "", seen); err != nil {
+	if err := s.updateClaimAction(ctx, owner, request.AfterSalesTarget, request.RequestID, state, reason, notice, resolution, expectedValue, expectedStatus, seen); err != nil {
 		return operation, ErrClaimActionUnknown
 	}
 	updated, err := s.claimActionByRequest(context.WithoutCancel(ctx), owner, request.AfterSalesTarget, request.RequestID)
@@ -867,7 +867,7 @@ func (s *Service) RecheckClaimAction(ctx context.Context, owner string, target A
 	if operation == nil || !claimActionBlocking(operation.State) {
 		return ClaimActionOperation{}, ErrClaimActionNotFound
 	}
-	state, reason, notice, resolution, expectedValue, seen, verifyErr := s.reconcileClaimAction(ctx, owner, target, *operation)
+	state, reason, notice, resolution, expectedValue, expectedStatus, seen, verifyErr := s.reconcileClaimAction(ctx, owner, target, *operation)
 	if verifyErr != nil {
 		state, reason = "unknown", "readback_failed"
 	}
