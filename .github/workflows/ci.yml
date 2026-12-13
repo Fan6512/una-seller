@@ -49,7 +49,7 @@ jobs:
             else
               echo 'wb06d33=false' >> "$GITHUB_OUTPUT"
             fi
-            if grep -Eq '^backend/(migrations/0043_wb06_batch_schema\.sql|migrations/migrations\.go|migrations/wb06_batch_migration_test\.go|internal/meli/import_copy_batch_schema_integration_test\.go|internal/meli/import_copy_kind_integration_test\.go|internal/meli/import_copy_batch_api\.go|internal/meli/import_copy_batch_api_integration_test\.go|internal/meli/import_copy_tasks\.go|internal/meli/import_copy_api\.go|internal/httpapi/copy_batches\.go|internal/httpapi/copy_batches_test\.go|internal/httpapi/collections\.go|cmd/api/main\.go|cmd/api/config\.go|cmd/api/config_test\.go)$|^\.github/workflows/ci\.yml$' <<< "$changed_files"; then
+            if grep -Eq '^backend/(migrations/0043_wb06_batch_schema\.sql|migrations/migrations\.go|migrations/wb06_batch_migration_test\.go|internal/meli/import_copy_batch_schema_integration_test\.go|internal/meli/import_copy_kind_integration_test\.go|internal/meli/import_copy_batch_api\.go|internal/meli/import_copy_batch_api_integration_test\.go|internal/meli/import_copy_batch_plan\.go|internal/meli/import_copy_batch_plan_test\.go|internal/meli/import_copy_batch_family_proof\.go|internal/meli/import_copy_batch_family_proof_test\.go|internal/meli/import_copy_batch_coordinator\.go|internal/meli/import_copy_batch_coordinator_integration_test\.go|internal/meli/import_source\.go|internal/meli/import_copy_tasks\.go|internal/meli/import_copy_api\.go|internal/httpapi/copy_batches\.go|internal/httpapi/copy_batches_test\.go|internal/httpapi/collections\.go|cmd/api/main\.go|cmd/api/config\.go|cmd/api/config_test\.go)$|^\.github/workflows/ci\.yml$' <<< "$changed_files"; then
               echo 'wb06d34b=true' >> "$GITHUB_OUTPUT"
             else
               echo 'wb06d34b=false' >> "$GITHUB_OUTPUT"
@@ -127,19 +127,20 @@ jobs:
         run: |
           set -euo pipefail
           : "${TEST_DATABASE_URL:?PG17 test database is required}"
-          report="$RUNNER_TEMP/wb06d34b-d35ab-pg17.log"
-          go test -v -p 1 -count=1 -run '^TestWB06D3(4B|5A|5B)' ./internal/meli | tee "$report"
+          report="$RUNNER_TEMP/wb06d34b-d35abc-pg17.log"
+          go test -v -p 1 -count=1 -run '^TestWB06D3(4B|5A|5B|5C)' ./internal/meli | tee "$report"
           expected_d34b="$(grep -c '^func TestWB06D34B' internal/meli/import_copy_batch_schema_integration_test.go || true)"
           expected_d35a="$(grep -c '^func TestWB06D35A' internal/meli/import_copy_kind_integration_test.go || true)"
           expected_d35b="$(grep -c '^func TestWB06D35B' internal/meli/import_copy_batch_api_integration_test.go || true)"
-          expected=$((expected_d34b + expected_d35a + expected_d35b))
-          passed="$(grep -Ec '^--- PASS: TestWB06D3(4B|5A|5B)' "$report" || true)"
-          skipped="$(grep -Ec '^--- SKIP: TestWB06D3(4B|5A|5B)' "$report" || true)"
-          if [[ "$expected_d34b" -lt 28 || "$expected_d35a" -lt 4 || "$expected_d35b" -lt 6 || "$passed" -ne "$expected" || "$skipped" -ne 0 ]]; then
-            echo "Incomplete D3.4B/D3.5A/D3.5B evidence: D3.4B=$expected_d34b D3.5A=$expected_d35a D3.5B=$expected_d35b expected=$expected passed=$passed skipped=$skipped"
+          expected_d35c="$({ grep -h -c '^func TestWB06D35C' internal/meli/import_copy_batch_family_proof_test.go internal/meli/import_copy_batch_coordinator_integration_test.go internal/meli/import_source_test.go || true; } | awk '{ total += $1 } END { print total+0 }')"
+          expected=$((expected_d34b + expected_d35a + expected_d35b + expected_d35c))
+          passed="$(grep -Ec '^--- PASS: TestWB06D3(4B|5A|5B|5C)' "$report" || true)"
+          skipped="$(grep -Ec '^--- SKIP: TestWB06D3(4B|5A|5B|5C)' "$report" || true)"
+          if [[ "$expected_d34b" -lt 28 || "$expected_d35a" -lt 4 || "$expected_d35b" -lt 6 || "$expected_d35c" -lt 3 || "$passed" -ne "$expected" || "$skipped" -ne 0 ]]; then
+            echo "Incomplete D3.4B/D3.5A/D3.5B/D3.5C evidence: D3.4B=$expected_d34b D3.5A=$expected_d35a D3.5B=$expected_d35b D3.5C=$expected_d35c expected=$expected passed=$passed skipped=$skipped"
             exit 1
           fi
-          echo "D3.4B + D3.5A + D3.5B top-level cases: $passed/$expected PASS (D3.4B=$expected_d34b, D3.5A=$expected_d35a, D3.5B=$expected_d35b); no skipped cases"
+          echo "D3.4B + D3.5A + D3.5B + D3.5C top-level cases: $passed/$expected PASS (D3.4B=$expected_d34b, D3.5A=$expected_d35a, D3.5B=$expected_d35b, D3.5C=$expected_d35c); no skipped cases"
           go test -v -p 1 -count=1 -run '^TestWB06D34BPopulatedLegacyMigrationReplay$' ./migrations | tee "$RUNNER_TEMP/wb06d34b-migration.log"
           grep -q '^--- PASS: TestWB06D34BPopulatedLegacyMigrationReplay ' "$RUNNER_TEMP/wb06d34b-migration.log"
 
