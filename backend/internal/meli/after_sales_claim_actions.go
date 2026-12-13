@@ -111,7 +111,7 @@ type claimAvailableOffers struct {
 
 func claimActionBlocking(state string) bool {
 	switch state {
-	case "reserved", "verifying", "unknown", "submitted", "accepted":
+	case "reserved", "verifying", "unknown", "submitted":
 		return true
 	default:
 		return false
@@ -448,7 +448,7 @@ func (s *Service) reserveClaimAction(ctx context.Context, owner string, request 
 		var active bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.meli_claim_actions
  WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4 AND claim_id=$5
- AND state IN ('reserved','verifying','unknown','submitted','accepted'))`,
+ AND state IN ('reserved','verifying','unknown','submitted'))`,
 			owner, request.Store, request.Site, request.Seller, request.Resource).Scan(&active); err != nil {
 			return err
 		}
