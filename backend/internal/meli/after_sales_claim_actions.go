@@ -535,13 +535,15 @@ func (s *Service) updateClaimAction(ctx context.Context, owner string, target Af
 			updated = notice.updated
 		}
 	}
-	tag, err := s.db.Exec(finish, `UPDATE app.meli_claim_actions SET state=$7,check_reason=NULLIF($8,''),
- claim_status=NULLIF($9,''),claim_stage=NULLIF($10,''),resolution_reason=NULLIF($11,''),
- expected_resolution=NULLIF($12,''),expected_resolution_status=NULLIF($13,''),
- action_history_seen=$14,last_checked_at=$15,updated_at=now()
+	tag, err := s.db.Exec(finish, `UPDATE app.meli_claim_actions SET state=$7,check_reason=COALESCE(NULLIF($8,''),''),
+ claim_status=COALESCE(NULLIF($9,''),claim_status),claim_stage=COALESCE(NULLIF($10,''),claim_stage),
+ resolution_reason=COALESCE(NULLIF($11,''),resolution_reason),
+ expected_resolution=COALESCE(NULLIF($12,''),expected_resolution),
+ expected_resolution_status=COALESCE(NULLIF($13,''),expected_resolution_status),
+ action_history_seen=action_history_seen OR $14,last_checked_at=now(),updated_at=now()
  WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4 AND claim_id=$5
  AND request_id=$6`, owner, target.Store, target.Site, target.Seller, target.Resource, requestID,
-		state, reason, status, stage, resolution, expected, expectedStatus, historySeen, updated)
+		state, reason, status, stage, resolution, expected, expectedStatus, historySeen)
 	if err != nil || tag.RowsAffected() != 1 {
 		return ErrClaimActionUnknown
 	}
@@ -682,7 +684,14 @@ func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request 
 		return ClaimActionOperation{}, err
 	}
 	if existing != nil {
-		return *existing, nil
+		switch existing.State {
+		case "unknown", "reserved", "verifying":
+			return *existing, ErrClaimActionUnknown
+		case "rejected":
+			return *existing, ErrClaimActionRejected
+		default:
+			return *existing, nil
+		}
 	}
 	snapshot, err := s.readClaimActionSnapshot(ctx, owner, request.AfterSalesTarget)
 	if err != nil {
@@ -746,6 +755,10 @@ func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request 
 	if postErr != nil {
 		_ = s.updateClaimAction(ctx, owner, request.AfterSalesTarget, request.RequestID, "unknown", "post_transport", nil, "", "", "", false)
 		return operation, ErrClaimActionUnknown
+	}
+	if status == http.StatusForbidden && claimModel6Forbidden(body) {
+		_ = s.updateClaimAction(ctx, owner, request.AfterSalesTarget, request.RequestID, "rejected", "model6_restricted", nil, "", "", "", false)
+		return operation, ErrClaimActionRestricted
 	}
 	if reason := claimNoWriteRejection(status, bytes.NewReader(body)); reason != "" {
 		_ = s.updateClaimAction(ctx, owner, request.AfterSalesTarget, request.RequestID, "rejected", reason, nil, "", "", "", false)
