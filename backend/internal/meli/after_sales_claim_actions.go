@@ -68,7 +68,7 @@ type ClaimActionRequest struct {
 	AfterSalesTarget
 	Action     string      `json:"action"`
 	RequestID  string      `json:"request_id"`
-	Percentage json.Number `json:"percentage,omitempty"`
+	Percentage string      `json:"percentage,omitempty"`
 	Confirmed  bool        `json:"confirmed"`
 }
 
@@ -369,8 +369,8 @@ func (s *Service) ClaimActionOptions(ctx context.Context, owner string, target A
 
 func (s *Service) latestClaimAction(ctx context.Context, owner string, target AfterSalesTarget) (*ClaimActionOperation, error) {
 	var operation ClaimActionOperation
-	err := s.db.QueryRow(ctx, `SELECT request_id::text,action_type,state,COALESCE(percentage::text,''),
- COALESCE(amount::text,''),COALESCE(currency_id,''),COALESCE(claim_status,''),
+	err := s.db.QueryRow(ctx, `SELECT request_id::text,action_type,state,COALESCE(trim_scale(percentage)::text,''),
+ COALESCE(trim_scale(amount)::text,''),COALESCE(currency_id,''),COALESCE(claim_status,''),
  COALESCE(claim_stage,''),COALESCE(resolution_reason,''),COALESCE(expected_resolution,''),
  COALESCE(expected_resolution_status,''),COALESCE(check_reason,''),created_at,last_checked_at
  FROM app.meli_claim_actions WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3
@@ -391,8 +391,8 @@ func (s *Service) latestClaimAction(ctx context.Context, owner string, target Af
 
 func (s *Service) claimActionByRequest(ctx context.Context, owner string, target AfterSalesTarget, requestID string) (*ClaimActionOperation, error) {
 	var operation ClaimActionOperation
-	err := s.db.QueryRow(ctx, `SELECT request_id::text,action_type,state,COALESCE(percentage::text,''),
- COALESCE(amount::text,''),COALESCE(currency_id,''),COALESCE(claim_status,''),
+	err := s.db.QueryRow(ctx, `SELECT request_id::text,action_type,state,COALESCE(trim_scale(percentage)::text,''),
+ COALESCE(trim_scale(amount)::text,''),COALESCE(currency_id,''),COALESCE(claim_status,''),
  COALESCE(claim_stage,''),COALESCE(resolution_reason,''),COALESCE(expected_resolution,''),
  COALESCE(expected_resolution_status,''),COALESCE(check_reason,''),created_at,last_checked_at
  FROM app.meli_claim_actions WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3
@@ -428,8 +428,8 @@ func (s *Service) reserveClaimAction(ctx context.Context, owner string, request 
 		if parent != auth.SellerID {
 			return notifications.ErrScope
 		}
-		err = tx.QueryRow(ctx, `SELECT request_id::text,action_type,state,COALESCE(percentage::text,''),
- COALESCE(amount::text,''),COALESCE(currency_id,''),COALESCE(claim_status,''),
+		err = tx.QueryRow(ctx, `SELECT request_id::text,action_type,state,COALESCE(trim_scale(percentage)::text,''),
+ COALESCE(trim_scale(amount)::text,''),COALESCE(currency_id,''),COALESCE(claim_status,''),
  COALESCE(claim_stage,''),COALESCE(resolution_reason,''),COALESCE(expected_resolution,''),
  COALESCE(expected_resolution_status,''),COALESCE(check_reason,''),created_at,last_checked_at
  FROM app.meli_claim_actions WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3
@@ -467,8 +467,8 @@ func (s *Service) reserveClaimAction(ctx context.Context, owner string, request 
  FROM app.meli_store_connections
  WHERE id=$1 AND owner_user_id=$2 AND access_token_ciphertext=$14
    AND access_token_expires_at>now()
- RETURNING request_id::text,action_type,state,COALESCE(percentage::text,''),
- COALESCE(amount::text,''),COALESCE(currency_id,''),COALESCE(claim_status,''),
+ RETURNING request_id::text,action_type,state,COALESCE(trim_scale(percentage)::text,''),
+ COALESCE(trim_scale(amount)::text,''),COALESCE(currency_id,''),COALESCE(claim_status,''),
  COALESCE(claim_stage,''),COALESCE(resolution_reason,''),COALESCE(expected_resolution,''),
  COALESCE(expected_resolution_status,''),COALESCE(check_reason,''),created_at,last_checked_at`,
 			request.Store, owner, request.Site, request.Seller, request.Resource, request.RequestID,
@@ -718,7 +718,7 @@ func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request 
 	if !request.AfterSalesTarget.valid(owner, "marketplace_claims") {
 		return ClaimActionOperation{}, ErrInvalidAfterSalesFilter
 	}
-	if request.Action != "partial_refund" && request.Percentage.String() != "" {
+	if request.Action != "partial_refund" && request.Percentage != "" {
 		return ClaimActionOperation{}, ErrInvalidAfterSalesFilter
 	}
 	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
@@ -767,7 +767,7 @@ func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request 
 			!claimActionHas(n.actions, "allow_partial_refund") || returnProduct == nil {
 			return ClaimActionOperation{}, ErrClaimActionUnavailable
 		}
-		if !claimDecimalValid(request.Percentage.String(), false) || claimDecimalEqual(request.Percentage.String(), "100") {
+		if !claimDecimalValid(request.Percentage, false) || claimDecimalEqual(request.Percentage, "100") {
 			return ClaimActionOperation{}, ErrInvalidAfterSalesFilter
 		}
 		var offers []ClaimRefundOffer
@@ -776,7 +776,7 @@ func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request 
 			return ClaimActionOperation{}, err
 		}
 		for i := range offers {
-			if claimDecimalEqual(offers[i].Percentage, request.Percentage.String()) {
+			if claimDecimalEqual(offers[i].Percentage, request.Percentage) {
 				offer = &offers[i]
 				break
 			}
