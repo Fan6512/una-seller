@@ -137,7 +137,7 @@ function claimRole(role: string, seller: string) {
   return ({ mediator: "平台调解员", complainant: "申诉方", respondent: "被申诉方" } as Record<string, string>)[role] ?? "其他参与方";
 }
 
-function ClaimMessages({ item, refreshSignal }: { item: AfterSalesItem; refreshSignal: number }) {
+function ClaimMessages({ item }: { item: AfterSalesItem }) {
   const [thread, setThread] = useState<ClaimThread>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -160,15 +160,6 @@ function ClaimMessages({ item, refreshSignal }: { item: AfterSalesItem; refreshS
       setBusy(false);
     }
   }
-  const loadRef = useRef(load);
-  loadRef.current = load;
-  useEffect(() => {
-    if (refreshSignal > 0) {
-      request.current?.abort();
-      request.current = null;
-      void loadRef.current();
-    }
-  }, [refreshSignal]);
   return <section aria-label="索赔对话" aria-busy={busy}>
     <div className="after-sales-record-scope">
       <button type="button" className="refresh-button" disabled={busy} onClick={() => void load()}>
@@ -196,7 +187,6 @@ function AfterSalesRecord({ item, storeName, onOpenConversation, packReady }: {
   packReady: boolean;
   item: AfterSalesItem; storeName: string; onOpenConversation?: (value: AfterSalesConversation) => void;
 }) {
-  const [claimRefreshSignal, setClaimRefreshSignal] = useState(0);
   return <article className="after-sales-record">
     <div className="after-sales-record-top">
       <div className="after-sales-record-tags">
@@ -240,8 +230,8 @@ function AfterSalesRecord({ item, storeName, onOpenConversation, packReady }: {
       <ReplyEditor key={item.checked_at} item={item} recipient={"订单包 " + item.related_id + " 的买家"} />}
     {item.reply_state === "unknown" && item.kind !== "claim" && (item.kind === "question" || item.direction === "incoming") ? <ReplyReceiptCheck key={item.checked_at} item={item} /> : item.reply_state && <p role="status">{item.reply_state === "accepted" ? (item.kind === "claim" ? verifiedClaimReply : verifiedQuestionReply) : item.kind === "claim" ? claimReplyLocked : item.reply_state === "verifying" ? "正在核验，发送结果待确认，勿重复发送" : "发送结果待确认，请到平台核实，勿重复发送"}</p>}
     {item.kind === "question" && item.can_reply && <ReplyEditor key={item.checked_at} item={item} recipient="售前公开答复" />}
-    {item.kind === "claim" && <ClaimActions item={item} onChanged={() => setClaimRefreshSignal(value => value + 1)} />}
-    {item.kind === "claim" && item.can_read_claim && <ClaimMessages item={item} refreshSignal={claimRefreshSignal} />}
+    {item.kind === "claim" && <ClaimActions item={item} />}
+    {item.kind === "claim" && item.can_read_claim && <ClaimMessages item={item} />}
   </article>;
 }
 
