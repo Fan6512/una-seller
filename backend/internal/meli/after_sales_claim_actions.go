@@ -469,7 +469,7 @@ func (s *Service) reserveClaimAction(ctx context.Context, owner string, request 
 			&operation.ResolutionReason, &operation.ExpectedResolution, &operation.ExpectedResolutionState,
 			&operation.CheckReason, &operation.CreatedAt, &operation.LastCheckedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrReplyUnknown
+			return ErrClaimActionUnknown
 		}
 		if err != nil {
 			return err
@@ -669,7 +669,7 @@ func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request 
 	if !s.cfg.AfterSalesClaimActionsEnabled {
 		return ClaimActionOperation{}, ErrClaimActionsDisabled
 	}
-	if !request.valid(owner, "marketplace_claims") {
+	if !request.AfterSalesTarget.valid(owner, "marketplace_claims") {
 		return ClaimActionOperation{}, ErrInvalidAfterSalesFilter
 	}
 	if request.Action != "partial_refund" && request.Percentage.String() != "" {
