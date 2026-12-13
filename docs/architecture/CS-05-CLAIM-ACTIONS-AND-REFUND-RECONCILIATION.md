@@ -52,7 +52,7 @@ States:
 - `rejected`: the platform explicitly rejected the operation or the partial offer was rejected.
 - `unknown`: transport/read-back evidence is ambiguous.
 
-A partial unique index allows only one active/unknown/submitted/accepted operation per claim. Reusing the same request ID returns the existing receipt and never replays the POST. A different request ID is blocked while an operation is active.
+A partial unique index allows only one unresolved operation (`reserved`, `verifying`, `unknown`, or `submitted`) per claim. `accepted` and `rejected` are terminal receipts, not active locks; a later operation is allowed only if a fresh platform read exposes a new seller action. Reusing the same request ID returns the existing receipt and never replays the POST. A different request ID is blocked while an operation is unresolved.
 
 ## Result semantics
 
