@@ -32,6 +32,7 @@ export type Listing = {
   cbt_category_path?: { original: string[]; zh?: string[] };
   secure_thumbnail?: string; pictures?: Picture[];
   seller_custom_field?: string | null; attributes?: Attribute[]; variations?: Variation[];
+  tags?: string[] | null;
   description?: string;
 };
 type Group = { key: string; familyId?: string; members: Listing[] };

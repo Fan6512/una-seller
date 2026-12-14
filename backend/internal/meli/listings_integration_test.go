@@ -65,6 +65,7 @@ func TestPublishedListingGETPlatformErrors(t *testing.T) {
 
 func TestMergePartialListingPreservesExistingFields(t *testing.T) {
 	previous := json.RawMessage(`{"price":15,"title":"Synthetic item","available_quantity":9,
+		"tags":["dynamic_standard_price"],
 		"pictures":[{"id":"p","secure_url":"https://example.invalid/p"}],
 		"attributes":[{"id":"COLOR","value_name":"blue"}],
 		"variations":[{"id":9007199254740993,"available_quantity":5,
@@ -80,13 +81,24 @@ func TestMergePartialListingPreservesExistingFields(t *testing.T) {
 	if err := json.Unmarshal(merged, &fields); err != nil {
 		t.Fatal(err)
 	}
-	if string(fields["price"]) != "15" || string(fields["title"]) != `"Synthetic item"` ||
+	if string(fields["tags"]) != `["dynamic_standard_price"]` ||
+		string(fields["price"]) != "15" || string(fields["title"]) != `"Synthetic item"` ||
 		string(fields["available_quantity"]) != "0" || string(fields["pictures"]) != "[]" ||
 		!strings.Contains(string(fields["attributes"]), "blue") ||
 		!strings.Contains(string(fields["variations"]), "variant-sku") ||
 		!strings.Contains(string(fields["variations"]), "9007199254740993") ||
 		!strings.Contains(string(fields["variations"]), `"available_quantity":0`) {
 		t.Fatalf("partial update lost preserved fields or explicit zero/empty values: %s", merged)
+	}
+	cleared, err := mergePartialListing(previous, json.RawMessage(`{"tags":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(cleared, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if string(fields["tags"]) != "[]" {
+		t.Fatalf("explicit empty tags did not clear the prior automation marker: %s", cleared)
 	}
 }
 
