@@ -218,7 +218,7 @@
 |---|---|---|
 | 后端生产 | revision `f0b67f4f` 已部署；0034–0036 applied；T+120 通过；认证态业务仍未全验收 | 新部署须有独立候选、回滚策略、迁移清单和真实验收；禁止直接回滚旧二进制覆盖新数据 |
 | 图片 Schema | 0038–0041 仅确认进入 main，当前无生产 applied 证据 | 单独核对生产 migration ledger、旧 writer/任务、备份和停写窗口，获批准后执行 |
-| 商品复制 | P0：D3.5A/B/C 底座已合并（[#225](https://github.com/Fan6512/una-seller/pull/225)、[#227](https://github.com/Fan6512/una-seller/pull/227)、[#230](https://github.com/Fan6512/una-seller/pull/230)）；[#265](https://github.com/Fan6512/una-seller/pull/265) F1–F10 已在精确 HEAD `2d57826c` 通过 CI 与独立复审；真实平台延迟与生产 Worker 实际进程数 NOT RUN，批量入口/Worker 关闭，未部署、未真实批量执行 | WB-06E 隔离联合验收、容量/并发/限流/恢复保护、真实业务证据、精确 HEAD CI 与独立复审、Windows Tauri/WebView2 发布前验收及单独生产授权全部通过；0043 当前无生产 applied 回执，且未获授权执行 |
+| 商品复制 | P0：D3.5A/B/C 底座已合并（[#225](https://github.com/Fan6512/una-seller/pull/225)、[#227](https://github.com/Fan6512/una-seller/pull/227)、[#230](https://github.com/Fan6512/una-seller/pull/230)）；[#265](https://github.com/Fan6512/una-seller/pull/265) 保持 Draft。本轮在原 PR 补齐共享读取器的单件/批量 Legacy Alias 授权测试、DRR 两个 pacing 槽位上限与 P95 门禁，并明确单件约 50% / 两条批量 lane 各约 25% 的实测调度取舍；206 字段完整性验证覆盖共享读取器的单件及批量路径。精确 HEAD、CI、Windows 范围和最终复审以 #265 当前候选区块为准，避免重复手工锚点漂移。真实平台延迟、生产 Worker 实际进程数仍 NOT RUN；批量入口/Worker 关闭，未部署、未真实批量执行 | WB-06E 隔离联合验收、容量/并发/限流/恢复保护、真实业务证据、精确 HEAD CI 与独立复审、Windows Tauri/WebView2 发布前验收及单独生产授权全部通过；0043 当前无生产 applied 回执，且未获授权执行 |
 | 图片 Worker | `UNA_SELLER_COPY_IMAGE_WORKER_ENABLED` 默认关闭 | 必要图片 ready 闭环、存储 profile 一致性、限流/容量保护和单独授权 |
 | 对象存储 | 通用 S3 适配器及 MinIO 隔离验证已完成；正式厂商/区域与生产接入暂缓 | 恢复时重新核对成本、网络、性能、数据位置、私有桶和回滚；不默认选 COS/R2/七牛 |
 | Webhook | orders/shipments/claims 为当前启用主题；items/questions/messages 未启用 | 新主题必须逐项验证官方订阅、处理器、权限、幂等、回放和回滚 |

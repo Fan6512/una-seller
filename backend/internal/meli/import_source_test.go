@@ -492,9 +492,9 @@ func TestWB06D35CAliasAuthorizationRequiresCurrentMarkets(t *testing.T) {
 	}
 	for _, reader := range readers {
 		t.Run(reader.name+" reader rejects unapproved mapping alias", func(t *testing.T) {
-			_, err := reader.read("owner", "100", markets, ListingScope{"MLM", "remote"}, "201", "MLM11", get)
-			if !errors.Is(err, ErrListingIdentity) {
-				t.Fatalf("unapproved Legacy mapping alias returned %v, want ErrListingIdentity", err)
+			got, err := reader.read("owner", "100", markets, ListingScope{"MLM", "remote"}, "201", "MLM11", get)
+			if !errors.Is(err, ErrListingIdentity) || !reflect.DeepEqual(got, ImportSource{}) {
+				t.Fatalf("unapproved Legacy mapping alias returned source=%+v err=%v, want empty source and ErrListingIdentity", got, err)
 			}
 		})
 	}
