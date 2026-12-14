@@ -457,16 +457,16 @@ func TestWB06D35CAliasAuthorizationRequiresCurrentMarkets(t *testing.T) {
 	mx := importLink{Item: "MLM11", Site: "MLM", Logistic: "remote", Seller: "201", SellerID: "201"}
 	br := importLink{Item: "MLB12", Site: "MLB", Logistic: "remote", Seller: "202", SellerID: "202"}
 	for _, tc := range []struct {
-		name string
+		name           string
 		parent, mapping []importLink
-		want error
+		want           error
 	}{
 		{"authorized mapping without parent evidence", nil, []importLink{mx}, nil},
 		{"mapping alias outside authorized markets", nil, []importLink{br}, ErrListingIdentity},
 		{"unavailable parent alias is not required", []importLink{mx, br}, []importLink{mx}, nil},
 		{"unavailable parent alias cannot be reintroduced", []importLink{mx, br}, []importLink{mx, br}, ErrImportSourceIncomplete},
-		{"foreign seller in authorized site", nil, []importLink{{Item:"MLM11", Site:"MLM", Logistic:"remote", Seller:"999"}}, ErrListingIdentity},
-		{"unapproved logistics in authorized site", nil, []importLink{{Item:"MLM11", Site:"MLM", Logistic:"flex"}}, ErrListingIdentity},
+		{"foreign seller in authorized site", nil, []importLink{{Item: "MLM11", Site: "MLM", Logistic: "remote", Seller: "999"}}, ErrListingIdentity},
+		{"unapproved logistics in authorized site", nil, []importLink{{Item: "MLM11", Site: "MLM", Logistic: "flex"}}, ErrListingIdentity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := verifyImportAliasCoverage(tc.parent, tc.mapping, markets); !errors.Is(err, tc.want) {
@@ -486,7 +486,10 @@ func TestWB06D35CAliasAuthorizationRequiresCurrentMarkets(t *testing.T) {
 	readers := []struct {
 		name string
 		read func(string, string, []Marketplace, ListingScope, string, string, importGetter) (ImportSource, error)
-	}{{"single", readImportSource}, {"batch", readBatchImportSource}}
+	}{
+		{"single", readImportSource},
+		{"batch", readBatchImportSource},
+	}
 	for _, reader := range readers {
 		t.Run(reader.name+" reader rejects unapproved mapping alias", func(t *testing.T) {
 			_, err := reader.read("owner", "100", markets, ListingScope{"MLM", "remote"}, "201", "MLM11", get)
@@ -630,17 +633,24 @@ func TestWB06D35FSingleWaitBoundedByTwoPacingSlots(t *testing.T) {
 		lane := gate.active.lane
 		gate.queues[lane] = append(gate.queues[lane], newWaiter(lane))
 		gate.mu.Unlock()
+
 		counts[lane]++
 		if lane == importSourceLaneSingle {
-			if consecutiveBatchSlots > 2 { t.Fatalf("single waited behind %d batch pacing slots", consecutiveBatchSlots) }
+			if consecutiveBatchSlots > 2 {
+				t.Fatalf("single waited behind %d batch pacing slots", consecutiveBatchSlots)
+			}
 			consecutiveBatchSlots = 0
 		} else {
 			consecutiveBatchSlots++
-			if consecutiveBatchSlots > 2 { t.Fatalf("single waited behind %d batch pacing slots", consecutiveBatchSlots) }
+			if consecutiveBatchSlots > 2 {
+				t.Fatalf("single waited behind %d batch pacing slots", consecutiveBatchSlots)
+			}
 		}
 		gate.releaseMeasured(http.StatusOK, "", 0)
 	}
-	if counts[importSourceLaneSingle] != 40 || counts[importSourceLaneCoordinator] != 40 || counts[importSourceLaneChild] != 40 {
+	if counts[importSourceLaneSingle] != 40 ||
+		counts[importSourceLaneCoordinator] != 40 ||
+		counts[importSourceLaneChild] != 40 {
 		t.Fatalf("unexpected continuously-backlogged lane admission counts: %v", counts)
 	}
 }
