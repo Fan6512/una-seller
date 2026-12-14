@@ -16,16 +16,16 @@ import (
 )
 
 var (
-	ErrListingAuthorizationChanged = errors.New("listing authorization snapshot changed")
-	ErrListingReviewChanged        = errors.New("listing review changed or cannot be skipped")
-	ErrListingIdentity             = errors.New("marketplace listing identity mismatch")
-	ErrListingTransport            = errors.New("marketplace listing transport failed")
-	ErrListingTokenExpired         = errors.New("store Access Token expired")
-	ErrListingResponse             = errors.New("unexpected marketplace listing response")
+	ErrListingAuthorizationChanged         = errors.New("listing authorization snapshot changed")
+	ErrListingReviewChanged                = errors.New("listing review changed or cannot be skipped")
+	ErrListingIdentity                     = errors.New("marketplace listing identity mismatch")
+	ErrListingTransport                    = errors.New("marketplace listing transport failed")
+	ErrListingTokenExpired                 = errors.New("store Access Token expired")
+	ErrListingResponse                     = errors.New("unexpected marketplace listing response")
 	ErrListingPriceAutomationNotFound      = errors.New("marketplace item has no price automation")
 	ErrListingPriceAutomationNotApplicable = errors.New("marketplace item does not support price automation")
-	listingID                      = regexp.MustCompile(`^[A-Z]{3}[0-9]{1,30}$`)
-	sellerID                       = regexp.MustCompile(`^[0-9]{1,30}$`)
+	listingID                              = regexp.MustCompile(`^[A-Z]{3}[0-9]{1,30}$`)
+	sellerID                               = regexp.MustCompile(`^[0-9]{1,30}$`)
 )
 
 type ListingPlatformError int
@@ -322,12 +322,12 @@ type listingDetail struct {
 	LastUpdated    *string         `json:"last_updated,omitempty"`
 	Thumbnail      *string         `json:"secure_thumbnail,omitempty"`
 	// Tags are persisted verbatim. dynamic_standard_price is a positive signal.
-	Tags           []string        `json:"tags"`
-	SKU            json.RawMessage `json:"seller_custom_field,omitempty"`
-	Pictures       json.RawMessage `json:"pictures,omitempty"`
-	Attributes     json.RawMessage `json:"attributes,omitempty"`
-	Variations     json.RawMessage `json:"variations,omitempty"`
-	Markets        json.RawMessage `json:"marketplace_items,omitempty"`
+	Tags       []string        `json:"tags"`
+	SKU        json.RawMessage `json:"seller_custom_field,omitempty"`
+	Pictures   json.RawMessage `json:"pictures,omitempty"`
+	Attributes json.RawMessage `json:"attributes,omitempty"`
+	Variations json.RawMessage `json:"variations,omitempty"`
+	Markets    json.RawMessage `json:"marketplace_items,omitempty"`
 }
 
 type listingGETTiming struct {
