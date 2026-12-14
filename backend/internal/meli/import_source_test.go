@@ -483,7 +483,7 @@ func TestWB06D35FFairSchedulerWeightsUseObservedLatency(t *testing.T) {
 func runWB06D35FGateLoad(t *testing.T, lanes []importSourceLane, requests int, latency [importSourceLaneCount]time.Duration) map[importSourceLane][]time.Duration {
 	t.Helper()
 	gate := importSourceRequestGate{interval: importSourceRequestInterval}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
 	var workers sync.WaitGroup
@@ -536,13 +536,13 @@ func TestWB06D35FFairSchedulerSingleP95WithinOneSecond(t *testing.T) {
 		15 * time.Millisecond,
 		30 * time.Millisecond,
 	}
-	baseline := runWB06D35FGateLoad(t, []importSourceLane{importSourceLaneSingle}, 40, latency)
+	baseline := runWB06D35FGateLoad(t, []importSourceLane{importSourceLaneSingle}, 100, latency)
 	mixed := runWB06D35FGateLoad(t, []importSourceLane{
 		importSourceLaneSingle, importSourceLaneCoordinator, importSourceLaneChild,
-	}, 40, latency)
+	}, 100, latency)
 	baseP95 := wb06D35FP95(baseline[importSourceLaneSingle])
 	mixedP95 := wb06D35FP95(mixed[importSourceLaneSingle])
-	if len(mixed[importSourceLaneCoordinator]) != 40 || len(mixed[importSourceLaneChild]) != 40 {
+	if len(mixed[importSourceLaneCoordinator]) != 100 || len(mixed[importSourceLaneChild]) != 100 {
 		t.Fatalf("a batch lane starved under continuous mixed load: coordinator=%d child=%d",
 			len(mixed[importSourceLaneCoordinator]), len(mixed[importSourceLaneChild]))
 	}
@@ -550,6 +550,6 @@ func TestWB06D35FFairSchedulerSingleP95WithinOneSecond(t *testing.T) {
 		t.Fatalf("single request-gate P95 regressed by more than 1s: baseline=%s mixed=%s",
 			baseP95, mixedP95)
 	}
-	t.Logf("single gate-wait P95 n=%d baseline=%s mixed n=%d mixed=%s delta=%s; coordinator and child each completed 40 requests",
+	t.Logf("single gate-wait P95 n=%d baseline=%s mixed n=%d mixed=%s delta=%s; coordinator and child each completed 100 requests",
 		len(baseline[importSourceLaneSingle]), baseP95, len(mixed[importSourceLaneSingle]), mixedP95, mixedP95-baseP95)
 }

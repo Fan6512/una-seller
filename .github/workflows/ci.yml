@@ -147,7 +147,7 @@ jobs:
           expected_names="$(go test -list '^TestWB06D3' ./internal/meli | grep -E '^TestWB06D3(4B|5[A-F])' || true)"
           expected="$(printf '%s\n' "$expected_names" | sed '/^$/d' | wc -l | tr -d ' ')"
           passed="$(grep -Ec '^--- PASS: TestWB06D3(4B|5[A-F])[^/ ]* \(' "$report" || true)"
-          skipped="$(grep -Ec '^--- SKIP: TestWB06D3(4B|5[A-F])[^/ ]* \(' "$report" || true)"
+          skipped="$(grep -Ec '^--- SKIP: TestWB06D3(4B|5[A-F])' "$report" || true)"
           if [[ "$expected" -eq 0 || "$passed" -ne "$expected" || "$skipped" -ne 0 ]]; then
             echo "Incomplete D3.4B/D3.5A-F evidence: listed=$expected passed=$passed skipped=$skipped"
             printf 'Listed tests:\n%s\n' "$expected_names"
@@ -744,7 +744,7 @@ jobs:
           expected_names="$(go test -list '^TestWB06D3' ./internal/meli | grep -E '^TestWB06D3(4B|5[A-F])' || true)"
           expected="$(printf '%s\n' "$expected_names" | sed '/^$/d' | wc -l | tr -d ' ')"
           passed="$(grep -Ec '^--- PASS: TestWB06D3(4B|5[A-F])[^/ ]* \(' "$report" || true)"
-          skipped="$(grep -Ec '^--- SKIP: TestWB06D3(4B|5[A-F])[^/ ]* \(' "$report" || true)"
+          skipped="$(grep -Ec '^--- SKIP: TestWB06D3(4B|5[A-F])' "$report" || true)"
           if [[ "$expected" -eq 0 || "$passed" -ne "$expected" || "$skipped" -ne 0 ]]; then
             echo "Incomplete D3.4B/D3.5A-F evidence: listed=$expected passed=$passed skipped=$skipped"
             printf 'Listed tests:\n%s\n' "$expected_names"
