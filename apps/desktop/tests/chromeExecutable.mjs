@@ -8,17 +8,21 @@ export function resolveChromeExecutable({
 } = {}) {
   const windows = platform === "win32";
   const path = windows ? win32 : posix;
-  const candidates = [];
+  const candidates = new Map();
   function add(command) {
+    command = command?.trim();
     if (!command) return;
     const names = windows && !path.extname(command) ? [command + ".exe"] : [command];
     for (const name of names) {
       if (path.isAbsolute(name) || path.dirname(name) !== "." || name.includes("/") || (windows && name.includes("\\"))) {
-        candidates.push(path.resolve(cwd, name));
+        candidates.set(path.resolve(cwd, name), false);
       } else {
         for (const entry of (env.PATH ?? env.Path ?? "").split(path.delimiter)) {
           const dir = windows ? entry.replace(/^"(.*)"$/, "$1") : entry;
-          if (dir) candidates.push(path.resolve(cwd, dir, name));
+          if (dir) {
+            const candidate = path.resolve(cwd, dir, name);
+            if (!candidates.has(candidate)) candidates.set(candidate, true);
+          }
         }
       }
     }
@@ -40,17 +44,30 @@ export function resolveChromeExecutable({
     add("google-chrome-stable");
   }
 
-  for (const candidate of new Set(candidates)) {
+  // A PATH search can encounter unrelated directories or inaccessible entries.
+  // Continue looking for a real file, but never report an unresolved I/O error
+  // as an absent browser. Explicit file paths remain strict.
+  let scanError;
+  for (const [candidate, fromPath] of candidates) {
     let info;
     try {
       info = stat(candidate);
     } catch (error) {
-      if (error.code === "ENOENT" || error.code === "ENOTDIR") continue;
+      if (error.code === "ENOENT") continue;
+      if (fromPath && error.code === "ENOTDIR") continue;
+      if (fromPath && ["EACCES", "EPERM", "EIO"].includes(error.code)) {
+        scanError ??= new Error("Cannot inspect Chrome PATH candidate: " + candidate, { cause: error });
+        continue;
+      }
       throw error;
     }
-    if (!info.isFile()) throw Error("Chrome candidate is not a file: " + candidate);
+    if (!info.isFile()) {
+      if (fromPath) continue;
+      throw Error("Chrome candidate is not a file: " + candidate);
+    }
     return candidate;
   }
+  if (scanError) throw scanError;
   return null;
 }
 

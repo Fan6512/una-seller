@@ -168,7 +168,9 @@ test("CS-02 conversation page", async (t) => {
           "--headless", ...(process.platform === "linux" ? ["--no-sandbox"] : []), "--disable-background-networking", "--user-data-dir=" + profile,
           "--enable-logging=stderr", "--dump-dom", "--virtual-time-budget=10000",
           "http://127.0.0.1:" + server.httpServer.address().port + "/conversation#" + scenario,
-        ], { timeout: 30000 });
+        ], { timeout: 30000 }).catch(error => {
+          throw new Error("Chrome process failed (" + scenario + "): " + error.message, { cause: error });
+        });
         assert.ok(stdout.includes('data-result="' + scenario + '"'), stdout.slice(stdout.indexOf("<body"), stdout.indexOf("<body")+600) + stderr.slice(-1200));
       });
     }

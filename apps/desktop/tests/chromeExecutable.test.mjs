@@ -34,11 +34,13 @@ test("Windows CHROME_BIN supports explicit absolute and relative paths and bare 
   const exe = "D:\\Browser Files\\chrome.exe";
   const local = "C:\\repo\\tools\\chrome.exe";
   assert.equal(resolveChromeExecutable(windows({ CHROME_BIN: exe }, [exe])), exe);
+  assert.equal(resolveChromeExecutable(windows({ CHROME_BIN: "  " + exe + "  " }, [exe])), exe);
   assert.equal(resolveChromeExecutable(windows({ CHROME_BIN: ".\\tools\\chrome" }, [local])), local);
   for (const name of ["chrome", "chrome.exe"]) {
     assert.equal(resolveChromeExecutable(windows({ CHROME_BIN: name, PATH: '"D:\\Browser Files";C:\\other' }, [exe])), exe);
   }
   assert.equal(resolveChromeExecutable(windows({ PATH: "D:\\Browser Files" }, [exe])), exe);
+  assert.equal(resolveChromeExecutable(windows({ CHROME_BIN: " chrome ", PATH: "D:\\Browser Files" }, [exe])), exe);
 });
 
 test("explicit missing Chrome never falls back to another installation", () => {
@@ -56,6 +58,42 @@ test("invalid or inaccessible candidate is not a missing installation", () => {
   assert.throws(() => requireChrome({ ...opts, stat() {
     throw Object.assign(Error("denied"), { code: "EACCES" });
   }}), /denied/);
+});
+
+test("PATH directories do not mask a later browser, including explicit bare commands", () => {
+  const directory = "C:\\first\\chrome.exe";
+  const exe = "C:\\second\\chrome.exe";
+  for (const CHROME_BIN of [undefined, "chrome"]) {
+    const env = { PATH: "C:\\first;C:\\second", ...(CHROME_BIN ? { CHROME_BIN } : {}) };
+    assert.equal(resolveChromeExecutable(windows(env, [exe], [directory])), exe);
+  }
+});
+
+test("malformed explicit paths fail while non-directory PATH entries are ignored", () => {
+  const dir = "C:\\file\\chrome.exe";
+  const exe = "C:\\valid\\chrome.exe";
+  const failure = Object.assign(Error("parent is not a directory"), { code: "ENOTDIR" });
+  const opts = windows({ CHROME_BIN: dir });
+  assert.throws(() => requireChrome({ ...opts, stat() { throw failure; } }), { code: "ENOTDIR" });
+  const search = windows({ CHROME_BIN: "chrome", PATH: "C:\\file;C:\\valid" }, [exe]);
+  assert.equal(resolveChromeExecutable({ ...search, stat(p) {
+    if (p === dir) throw failure;
+    return search.stat(p);
+  }}), exe);
+});
+
+test("PATH access and I/O failures allow a later valid browser but never become NOT_RUN", () => {
+  const exe = "C:\\valid\\chrome.exe";
+  for (const code of ["EACCES", "EPERM", "EIO"]) {
+    const opts = windows({ CHROME_BIN: "chrome", PATH: "C:\\unavailable;C:\\valid" }, [exe]);
+    const stat = p => {
+      if (p.startsWith("C:\\unavailable\\")) throw Object.assign(Error("unavailable"), { code });
+      return opts.stat(p);
+    };
+    assert.equal(resolveChromeExecutable({ ...opts, stat }), exe);
+    assert.throws(() => requireChrome({ ...opts, env: { CHROME_BIN: "chrome", PATH: "C:\\unavailable" }, stat }),
+      error => /Cannot inspect Chrome PATH candidate/.test(error.message) && error.cause?.code === code);
+  }
 });
 
 test("CI false values permit local NOT_RUN but GitHub Actions is always strict", () => {
@@ -128,6 +166,7 @@ test("page entry fails instead of skipping a browser that cannot start", () => {
     const result = runPage(invalid, "false");
     assert.equal(result.status, 1, result.output);
     assert.match(result.output, /Chrome executable:/);
+    assert.match(result.output, /Chrome process failed \(blocked\):/);
     assert.match(result.output, /# skipped 0\b/);
     assert.doesNotMatch(result.output, /NOT_RUN: Chrome 未找到/);
   } finally {
@@ -144,6 +183,7 @@ test("page entry fails assertions even when a fake browser exits zero",
       const result = runPage(fake, "false");
       assert.equal(result.status, 1, result.output);
       assert.match(result.output, /invalid fixture/);
+      assert.doesNotMatch(result.output, /Chrome process failed/);
       assert.match(result.output, /# skipped 0\b/);
       assert.doesNotMatch(result.output, /NOT_RUN: Chrome 未找到/);
     } finally {
