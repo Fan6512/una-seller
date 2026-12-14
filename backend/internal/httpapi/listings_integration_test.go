@@ -85,7 +85,10 @@ func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_published_listings
 		(store_id,site_id,logistic_type,listing_id,details) VALUES
 		($1::uuid,'CBT','','CBT1',jsonb_build_object('id','CBT1','seller_id',$2::text)),
-		($1::uuid,'CBT','','CBT2',jsonb_build_object('id','CBT2','seller_id',$2::text))`, store, seller); err != nil {
+		($1::uuid,'CBT','','CBT2',jsonb_build_object('id','CBT2','seller_id',$2::text)),
+		($1::uuid,'MLB','remote','MLB1',jsonb_build_object('id','MLB1','seller_id','678903','cbt_item_id','CBT1')),
+		($1::uuid,'MLB','remote','MLB2',jsonb_build_object('id','MLB2','seller_id','678903','cbt_item_id','CBT1')),
+		($1::uuid,'MLB','remote','MLB3',jsonb_build_object('id','MLB3','seller_id','678903','cbt_item_id','CBT1'))`, store, seller); err != nil {
 		t.Fatal(err)
 	}
 
@@ -93,6 +96,24 @@ func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 		ClientID: "synthetic", ClientSecret: "synthetic",
 		RedirectURI:        "https://example.invalid" + meli.CallbackPath,
 		TokenEncryptionKey: key, ListingTasksEnabled: true,
+		HTTPClient: &http.Client{Transport: listingTestTransport(func(req *http.Request) (*http.Response, error) {
+			status, body := http.StatusOK, `{"item_id":"MLB1","status":"ACTIVE","item_rule":{"rule_id":"INT_EXT"},"min_price":10,"max_price":20}`
+			switch req.URL.Path {
+			case "/marketplace/items/MLB1/prices/automate":
+			case "/marketplace/items/MLB2/prices/automate":
+				status, body = http.StatusNotFound, `{"error":"automation_not_found"}`
+			case "/marketplace/items/MLB3/prices/automate":
+				status, body = http.StatusNotFound, `{"error":"item_not_found"}`
+			default:
+				status, body = http.StatusNotFound, `{"error":"item_not_found"}`
+			}
+			if req.Method != http.MethodGet || req.Header.Get("Authorization") != "Bearer "+access {
+				return &http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header),
+					Body: io.NopCloser(strings.NewReader(`{"error":"unauthorized"}`)), Request: req}, nil
+			}
+			return &http.Response{StatusCode: status, Header: make(http.Header),
+				Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+		})},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -173,6 +194,32 @@ func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 	}
 	if _, ok := firstPage["scan_required"]; ok {
 		t.Fatal("ordinary list response exposed the retired scan flag")
+	}
+
+	// The selected listing's automation status is read-only and owner/seller scoped.
+	status, headers, automation := call(http.MethodGet,
+		listingPath+"/MLB1/price-automation?site=MLB&logistic_type=remote")
+	if status != http.StatusOK || headers.Get("Cache-Control") != "no-store" ||
+		automation["item_id"] != "MLB1" || automation["state"] != "protected" {
+		t.Fatalf("active price automation was not exposed as protected: HTTP %d body=%v", status, automation)
+	}
+	if details, ok := automation["automation"].(map[string]any); !ok || details["status"] != "ACTIVE" {
+		t.Fatalf("automation details missing: %v", automation)
+	}
+	status, _, automation = call(http.MethodGet,
+		listingPath+"/MLB2/price-automation?site=MLB&logistic_type=remote")
+	if status != http.StatusOK || automation["state"] != "inactive" {
+		t.Fatalf("explicit automation_not_found was not classified inactive: HTTP %d body=%v", status, automation)
+	}
+	status, _, automation = call(http.MethodGet,
+		listingPath+"/MLB3/price-automation?site=MLB&logistic_type=remote")
+	if status != http.StatusOK || automation["state"] != "not_applicable" {
+		t.Fatalf("documented item_not_found was not classified not_applicable: HTTP %d body=%v", status, automation)
+	}
+	status, _, automation = call(http.MethodGet,
+		listingPath+"/MLB999/price-automation?site=MLB&logistic_type=remote")
+	if status != http.StatusNotFound || automation["code"] != "listing_price_automation_listing_missing" {
+		t.Fatalf("uncached listing automation query was not rejected: HTTP %d body=%v", status, automation)
 	}
 
 	// One explicit click creates a parent initialization and one child task
