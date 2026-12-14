@@ -1319,11 +1319,12 @@ func TestWB06D35CCoordinatorResumesAcrossRowsAndReleasesOnce(t *testing.T) {
  marketplaces=$2::jsonb WHERE id=$1::uuid RETURNING seller_id`, store, sample.Markets).Scan(&merchant); err != nil {
 		t.Fatal(err)
 	}
+	retryPath := "/marketplace/items/MLB000011?include_attributes=all"
 	calls := map[string]int{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.RequestURI()
 		calls[path]++
-		if path == "/marketplace/items/MLM000011?include_attributes=all" && calls[path] == 1 {
+		if path == retryPath && calls[path] == 1 {
 			http.Error(w, "temporary", 503)
 			return
 		}
@@ -1357,12 +1358,18 @@ func TestWB06D35CCoordinatorResumesAcrossRowsAndReleasesOnce(t *testing.T) {
 		}
 	}
 	run()
+	if calls[retryPath] != 1 {
+		t.Fatalf("injected 503 did not hit the expected source GET: calls=%d", calls[retryPath])
+	}
 	var waiting bool
 	if err = db.QueryRow(ctx, `UPDATE app.meli_copy_tasks SET next_due_at=clock_timestamp() WHERE batch_id=$1::uuid AND task_kind='batch_resolve'
  RETURNING state='retry_wait' AND failures=1 AND checkpoint IS NOT NULL`, id).Scan(&waiting); err != nil || !waiting {
 		t.Fatalf("missing retry checkpoint: %v, %v; calls=%v", waiting, err, calls)
 	}
 	run()
+	if calls[retryPath] != 2 {
+		t.Fatalf("failed source GET was not retried exactly once: calls=%d", calls[retryPath])
+	}
 	status, err := s.getCopyBatch(ctx, owner, id)
 	if err != nil || status.State != "copying" || status.CoordinatorState != "resolved" || status.Stats.ActiveGroups != 1 || status.Stats.ActiveRows != 2 {
 		t.Fatalf("release: %+v, %v", status, err)

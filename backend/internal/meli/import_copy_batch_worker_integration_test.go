@@ -422,8 +422,8 @@ func TestWB06D35FHundredMemberFamilyWithin90Seconds(t *testing.T) {
 	result := f.wait(t, id, 90*time.Second)
 	elapsed := time.Since(started)
 	if elapsed > 90*time.Second || result.State != "completed" ||
-		result.Stats.CompletedProducts != 100 || result.Stats.CompletedRows != 100 ||
-		result.Stats.DeduplicatedRows != 0 {
+		result.Stats.SelectionCount != 100 || result.Stats.CompletedProducts != 1 ||
+		result.Stats.CompletedRows != 100 || result.Stats.DeduplicatedRows != 99 {
 		t.Fatalf("100-member Family did not complete within 90s: elapsed=%s state=%s stats=%+v",
 			elapsed, result.State, result.Stats)
 	}
@@ -435,8 +435,20 @@ func TestWB06D35FHundredMemberFamilyWithin90Seconds(t *testing.T) {
 	f.s.importSourceRequests.mu.Lock()
 	pacing := f.s.importSourceRequests.interval
 	f.s.importSourceRequests.mu.Unlock()
-	t.Logf("100-member Family: selections=100 products=100 elapsed=%s child_attempts=%d provider_GET=%d pacing=%s",
-		elapsed, attempts, f.calls.Load(), pacing)
+	var productCount, variantCount int
+	if err := f.s.db.QueryRow(t.Context(), `SELECT count(DISTINCT p.id),
+ COALESCE(max(jsonb_array_length(p.listing_fields->'variants')),0)
+ FROM app.meli_copy_tasks task
+ JOIN app.own_products p ON p.owner_user_id=task.owner_user_id AND p.id=task.product_id
+ WHERE task.batch_id=$1::uuid AND task.task_kind='batch_group_copy' AND task.product_id IS NOT NULL`, id).
+		Scan(&productCount, &variantCount); err != nil {
+		t.Fatal(err)
+	}
+	if productCount != 1 || variantCount != 100 {
+		t.Fatalf("100-member Family persisted products=%d variants=%d; want one product with 100 variants", productCount, variantCount)
+	}
+	t.Logf("100-member Family: selections=100 products=%d variants=%d deduplicated=99 elapsed=%s child_attempts=%d provider_GET=%d pacing=%s",
+		productCount, variantCount, elapsed, attempts, f.calls.Load(), pacing)
 }
 func TestWB06D35CSharedMigrationWait(t *testing.T) {
 	w := copyBatchWork{Waits: map[string]copyBatchWait{"parent": {Ordinals: []int{1, 2}, Deadline: time.Unix(10000, 0)}}}
