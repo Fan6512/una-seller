@@ -54,7 +54,7 @@ func (a storeAPI) publishedListingPriceAutomation(w http.ResponseWriter, r *http
 	case errors.Is(err, context.DeadlineExceeded):
 		status, code = http.StatusGatewayTimeout, "listing_timeout"
 	case errors.As(err, &platform):
-		if int(platform) == http.StatusUnauthorized || int(platform) == http.StatusForbidden {
+		if int(platform) == http.StatusUnauthorized || int(platform) == http.StatusForbidden || int(platform) == http.StatusPreconditionFailed {
 			status, code = http.StatusForbidden, "listing_platform_auth"
 		} else if int(platform) == http.StatusTooManyRequests {
 			status, code = http.StatusTooManyRequests, "listing_rate_limited"
