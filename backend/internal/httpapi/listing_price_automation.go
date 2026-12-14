@@ -10,6 +10,10 @@ import (
 
 func (a storeAPI) publishedListingPriceAutomation(w http.ResponseWriter, r *http.Request, owner, store, listing string) {
 	w.Header().Set("Cache-Control", "no-store")
+	if a.service == nil {
+		writeListingError(w, http.StatusServiceUnavailable, "listing_price_automation_unavailable", "listing service is not configured")
+		return
+	}
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		writeListingError(w, http.StatusMethodNotAllowed, "listing_price_automation_method", "method not allowed")
