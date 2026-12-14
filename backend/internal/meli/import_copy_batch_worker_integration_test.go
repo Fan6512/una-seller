@@ -529,7 +529,9 @@ func TestWB06D35FFairBatchProgressWithSingleBacklog(t *testing.T) {
 		result.Stats.CompletedRows != 8 || result.Stats.DeduplicatedRows != 6 {
 		t.Fatalf("mixed-load batch outcome %+v", result.Stats)
 	}
-}func TestWB06D35FHundredMemberFamilyWithin90Seconds(t *testing.T) {
+}
+
+func TestWB06D35FHundredMemberFamilyWithin90Seconds(t *testing.T) {
 	f := wb06StartBatchShape(t, 100, 1, 100, 1, nil)
 	f.s.importSourceRequests.mu.Lock()
 	f.s.importSourceRequests.interval = importSourceRequestInterval
