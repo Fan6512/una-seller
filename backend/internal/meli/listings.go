@@ -363,6 +363,7 @@ type listingGETTiming struct {
 	failedPhase                     string
 	retryAfter                      string
 	httpStatus                      int
+	contentRange                    bool
 }
 
 func (timing listingGETTiming) attrs(ctx context.Context) []any {
@@ -425,6 +426,7 @@ func (s *Service) listingGET(ctx context.Context, token, path string, target any
 	}
 	defer resp.Body.Close()
 	timing.httpStatus = resp.StatusCode
+	timing.contentRange = resp.Header.Get("Content-Range") != ""
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		timing.failedPhase = "http_status"
 		// Only the two documented 404 codes are definitive automation outcomes.
