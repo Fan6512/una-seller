@@ -11,7 +11,7 @@ const maxPriceAutomationPending = 8
 
 type priceAutomationReadKey struct {
 	owner, store, site, logistic, listing, seller, merchant string
-	token, markets                                        [32]byte
+	token, markets                                          [32]byte
 }
 
 type priceAutomationFlight struct {
