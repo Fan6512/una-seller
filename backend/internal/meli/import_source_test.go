@@ -609,49 +609,71 @@ func TestWB06D35FFairSchedulerSingleP95WithinTwoPacingSlots(t *testing.T) {
 }
 
 func TestWB06D35FSingleWaitBoundedByTwoPacingSlots(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	gate := importSourceRequestGate{interval: importSourceRequestInterval, next: time.Now().Add(time.Hour)}
-	newWaiter := func(lane importSourceLane) *importSourceGateWaiter {
-		return &importSourceGateWaiter{ctx: ctx, lane: lane, ready: make(chan struct{})}
-	}
-	gate.mu.Lock()
-	for lane := importSourceLane(0); lane < importSourceLaneCount; lane++ {
-		gate.queues[lane] = append(gate.queues[lane], newWaiter(lane))
-	}
-	gate.dispatchLocked()
-	gate.mu.Unlock()
-
-	var counts [importSourceLaneCount]int
-	consecutiveBatchSlots := 0
-	for slot := 0; slot < 120; slot++ {
-		gate.mu.Lock()
-		if gate.active == nil {
+	for _, tc := range []struct {
+		name    string
+		latency [importSourceLaneCount]time.Duration
+	}{
+		{"equal", [importSourceLaneCount]time.Duration{100 * time.Millisecond, 100 * time.Millisecond, 100 * time.Millisecond}},
+		{"slow coordinator", [importSourceLaneCount]time.Duration{time.Millisecond, 30 * time.Second, 5 * time.Millisecond}},
+		{"slow single", [importSourceLaneCount]time.Duration{30 * time.Second, time.Millisecond, 5 * time.Millisecond}},
+		{"slow child", [importSourceLaneCount]time.Duration{time.Millisecond, 5 * time.Millisecond, 30 * time.Second}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			gate := importSourceRequestGate{interval: time.Nanosecond, latencyEWMA: tc.latency}
+			newWaiter := func(lane importSourceLane) *importSourceGateWaiter {
+				return &importSourceGateWaiter{ctx: ctx, lane: lane, ready: make(chan struct{})}
+			}
+			gate.mu.Lock()
+			for lane := importSourceLane(0); lane < importSourceLaneCount; lane++ {
+				for i := 0; i < 4; i++ {
+					gate.queues[lane] = append(gate.queues[lane], newWaiter(lane))
+				}
+			}
+			gate.dispatchLocked()
 			gate.mu.Unlock()
-			t.Fatalf("request gate had no active waiter at slot %d", slot)
-		}
-		lane := gate.active.lane
-		gate.queues[lane] = append(gate.queues[lane], newWaiter(lane))
-		gate.mu.Unlock()
 
-		counts[lane]++
-		if lane == importSourceLaneSingle {
-			if consecutiveBatchSlots > 2 {
-				t.Fatalf("single waited behind %d batch pacing slots", consecutiveBatchSlots)
+			var counts, gaps [importSourceLaneCount]int
+			for slot := 0; slot < 120; slot++ {
+				gate.mu.Lock()
+				w := gate.active
+				if w == nil {
+					gate.mu.Unlock()
+					t.Fatalf("no active waiter at slot %d", slot)
+				}
+				gate.queues[w.lane] = append(gate.queues[w.lane], newWaiter(w.lane))
+				gate.mu.Unlock()
+				select {
+				case <-w.ready:
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+
+				counts[w.lane]++
+				for lane := importSourceLane(0); lane < importSourceLaneCount; lane++ {
+					if lane == w.lane {
+						gaps[lane] = 0
+						continue
+					}
+					gaps[lane]++
+					limit := 3
+					if lane == importSourceLaneSingle {
+						limit = 2
+					}
+					if gaps[lane] > limit {
+						t.Fatalf("lane %d waited behind %d grants; counts=%v", lane, gaps[lane], counts)
+					}
+				}
+				gate.releaseMeasured(http.StatusOK, "", tc.latency[w.lane])
 			}
-			consecutiveBatchSlots = 0
-		} else {
-			consecutiveBatchSlots++
-			if consecutiveBatchSlots > 2 {
-				t.Fatalf("single waited behind %d batch pacing slots", consecutiveBatchSlots)
+			if counts[importSourceLaneSingle] != 60 ||
+				counts[importSourceLaneCoordinator] != 30 ||
+				counts[importSourceLaneChild] != 30 {
+				t.Fatalf("unexpected saturated lane grant counts: %v", counts)
 			}
-		}
-		gate.releaseMeasured(http.StatusOK, "", 0)
-	}
-	if counts[importSourceLaneSingle] != 40 ||
-		counts[importSourceLaneCoordinator] != 40 ||
-		counts[importSourceLaneChild] != 40 {
-		t.Fatalf("unexpected continuously-backlogged lane admission counts: %v", counts)
+			t.Logf("saturated grant counts=%v observed lane latency=%v", counts, tc.latency)
+		})
 	}
 }
 

@@ -64,9 +64,11 @@ type importSourceRequestGate struct {
 	retryUntil time.Time
 	interval   time.Duration // injectable only for deterministic tests
 
-	latencyEWMA [importSourceLaneCount]time.Duration
-	deficit     [importSourceLaneCount]time.Duration
-	cursor      importSourceLane
+	latencyEWMA      [importSourceLaneCount]time.Duration
+	deficit          [importSourceLaneCount]time.Duration
+	cursor           importSourceLane
+	visitGrants      int
+	batchSinceSingle int
 }
 
 // acquire preserves the historical single-copy default for callers that do
@@ -105,15 +107,17 @@ func (g *importSourceRequestGate) cancelWaiter(w *importSourceGateWaiter) {
 	defer g.mu.Unlock()
 	if g.active == w {
 		g.active = nil
-		// The waiter was selected but never received a permit. Refund its
-		// estimated service cost so cancellation cannot consume lane credit.
-		g.deficit[w.lane] += w.cost
-		if len(g.queues[w.lane]) == 0 {
-			g.deficit[w.lane] = 0
-		} else if g.deficit[w.lane] < g.estimateLocked(w.lane) {
-			g.cursor = (w.lane + 1) % importSourceLaneCount
-		} else {
-			g.cursor = w.lane
+		// Refund an ungranted selection within its still-open visit. A
+		// completed visit must not rewind the cursor or restore burst credit.
+		if g.cursor == w.lane {
+			g.deficit[w.lane] += w.cost
+			if g.visitGrants > 0 {
+				g.visitGrants--
+			}
+			if len(g.queues[w.lane]) == 0 {
+				g.deficit[w.lane] = 0
+				g.advanceVisitLocked(w.lane)
+			}
 		}
 		g.dispatchLocked()
 		return
@@ -174,21 +178,31 @@ func (g *importSourceRequestGate) weightSnapshot() [importSourceLaneCount]time.D
 	return g.weightsLocked()
 }
 
-// dispatchLocked uses latency-aware weighted deficit round robin. Each
-// backlogged lane receives one measured-service-time quantum per visit;
-// Single receives twice the largest measured lane quantum, so it has the
-// highest weight without excluding either batch lane. Empty lanes discard
-// credit and cannot accumulate a burst while idle.
+// advanceVisitLocked closes one scheduling visit, not an HTTP request.
+func (g *importSourceRequestGate) advanceVisitLocked(lane importSourceLane) {
+	g.cursor = (lane + 1) % importSourceLaneCount
+	g.visitGrants = 0
+}
+
+// dispatchLocked uses latency-aware weighted deficit round robin, bounded
+// to two Single selections or one selection per batch lane per visit.
+// A large latency ratio must not turn measured credit into a long burst.
+// Empty lanes discard credit. A pending Single is selected no later than
+// after two batch grants; cancellation does not count as a Single grant.
 func (g *importSourceRequestGate) dispatchLocked() {
 	if g.active != nil {
 		return
+	}
+	if g.batchSinceSingle >= 2 && len(g.queues[importSourceLaneSingle]) != 0 && g.cursor != importSourceLaneSingle {
+		g.cursor = importSourceLaneSingle
+		g.visitGrants = 0
 	}
 	weights := g.weightsLocked()
 	for visited := 0; visited < int(importSourceLaneCount); visited++ {
 		lane := g.cursor
 		if len(g.queues[lane]) == 0 {
 			g.deficit[lane] = 0
-			g.cursor = (lane + 1) % importSourceLaneCount
+			g.advanceVisitLocked(lane)
 			continue
 		}
 		cost := g.estimateLocked(lane)
@@ -196,18 +210,23 @@ func (g *importSourceRequestGate) dispatchLocked() {
 			g.deficit[lane] += weights[lane]
 		}
 		if g.deficit[lane] < cost {
-			g.cursor = (lane + 1) % importSourceLaneCount
+			g.advanceVisitLocked(lane)
 			continue
 		}
 		w := g.queues[lane][0]
 		g.queues[lane] = g.queues[lane][1:]
 		w.cost = cost
 		g.deficit[lane] -= cost
-		if len(g.queues[lane]) == 0 {
+		g.visitGrants++
+		visitLimit := 1
+		if lane == importSourceLaneSingle {
+			visitLimit = 2
+		}
+		if len(g.queues[lane]) == 0 || g.visitGrants >= visitLimit {
 			g.deficit[lane] = 0
-			g.cursor = (lane + 1) % importSourceLaneCount
+			g.advanceVisitLocked(lane)
 		} else if g.deficit[lane] < g.estimateLocked(lane) {
-			g.cursor = (lane + 1) % importSourceLaneCount
+			g.advanceVisitLocked(lane)
 		}
 		g.active = w
 		go g.grant(w)
@@ -253,6 +272,11 @@ func (g *importSourceRequestGate) grant(w *importSourceGateWaiter) {
 		interval = importSourceRequestInterval
 	}
 	g.next = time.Now().Add(interval)
+	if w.lane == importSourceLaneSingle {
+		g.batchSinceSingle = 0
+	} else if g.batchSinceSingle < 2 {
+		g.batchSinceSingle++
+	}
 	close(w.ready)
 	g.mu.Unlock()
 }
