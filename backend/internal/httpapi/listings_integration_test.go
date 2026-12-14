@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -92,11 +93,15 @@ func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var automationRequests atomic.Int32
 	service, err := meli.NewService(db, meli.Config{
 		ClientID: "synthetic", ClientSecret: "synthetic",
 		RedirectURI:        "https://example.invalid" + meli.CallbackPath,
 		TokenEncryptionKey: key, ListingTasksEnabled: true,
 		HTTPClient: &http.Client{Transport: listingTestTransport(func(req *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(req.URL.Path, "/prices/automate") {
+				automationRequests.Add(1)
+			}
 			status, body := http.StatusOK, `{"item_id":"MLB1","status":"ACTIVE","item_rule":{"rule_id":"INT_EXT","description":"discard"},"status_detail":{"private":"discard"},"min_price":10,"max_price":20}`
 			switch req.URL.Path {
 			case "/marketplace/items/MLB1/prices/automate":
@@ -198,7 +203,7 @@ func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 
 	// The selected listing's automation status is read-only and owner/seller scoped.
 	status, headers, methodError := call(http.MethodPost, listingPath+"/MLB1/price-automation?site=MLB&logistic_type=remote")
-	if status != http.StatusMethodNotAllowed || headers.Get("Allow") != http.MethodGet || methodError["code"] != "listing_price_automation_method" {
+	if status != http.StatusMethodNotAllowed || headers.Get("Allow") != http.MethodGet || methodError["code"] != "listing_price_automation_method" || automationRequests.Load() != 0 {
 		t.Fatalf("automation POST was not rejected: HTTP %d body=%v", status, methodError)
 	}
 	status, headers, automation := call(http.MethodGet,

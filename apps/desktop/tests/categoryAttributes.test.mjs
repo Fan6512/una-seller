@@ -47,6 +47,8 @@ const fields = [
 const master = "For home use.";
 const originalDigest = "a".repeat(64);
 const revisedDigest = "b".repeat(64);
+let staleAutomationResolve, staleAutomationSignal;
+let staleAutomationCalls = 0;
 window.fetch = (path, options) => {
   const url = new URL(path, location.href);
   if (url.pathname === "/api/v1/products/ai-copy") {
@@ -99,6 +101,14 @@ window.fetch = (path, options) => {
       automation: { status: "PAUSED", item_rule: { rule_id: "INT_EXT" }, min_price: 10, max_price: 20 },
       checked_at: "2026-12-14T05:00:00Z",
     }));
+    if (listingId === "MLB6") {
+      staleAutomationCalls++;
+      if (staleAutomationCalls === 1) {
+        staleAutomationSignal = options.signal;
+        return new Promise(resolve => { staleAutomationResolve = resolve; });
+      }
+      return Promise.resolve(Response.json({ item_id: listingId, state: "protected", automation: { status: "ACTIVE" } }));
+    }
     if (listingId === "MLB5") return Promise.resolve(Response.json({
       item_id: listingId, state: "not_applicable", checked_at: "2026-12-14T05:00:00Z",
     }));
@@ -731,6 +741,16 @@ try {
   assert(!document.querySelector('input[min="0.01"]').disabled, "not_applicable should unlock the local draft");
   await click("button", "重新核验价格状态");
   await loaded(".published-price-automation-status", "不适用 CBT 价格自动化接口");
+  const staleListing = { ...published, id: "MLB6", tags: [] };
+  showSame(staleListing);
+  for (let i = 0; i < 100 && !staleAutomationResolve; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert(staleAutomationResolve, "first deferred price request was not dispatched");
+  showSame({ ...staleListing });
+  await loaded(".published-price-automation-status", "平台自动调价配置");
+  assert(staleAutomationSignal.aborted, "superseded price lookup was not canceled");
+  staleAutomationResolve(Response.json({ item_id: "MLB6", state: "inactive" }));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert(document.querySelector('input[min="0.01"]').disabled, "late inactive result unlocked current protected listing");
   showPublished({ ...published, id: "MLB2", tags: ["dynamic_standard_price"], cbt_category_path: undefined });
   await loaded(".published-price-automation-status", "平台自动调价配置");
   assert(document.querySelector('input[min="0.01"]').disabled,

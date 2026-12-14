@@ -65,9 +65,10 @@ func (s *Service) GetPublishedPriceAutomation(ctx context.Context, owner, store 
 			JOIN app.meli_store_connections c ON c.id=item.store_id
 			WHERE (item.store_id,item.site_id,item.logistic_type,item.listing_id)=($1::uuid,$2,$3,$4)
 			  AND item.details->>'seller_id'=$5 AND c.owner_user_id=$6::uuid AND c.status='connected'
-			  AND c.marketplaces=$7::jsonb AND c.marketplaces_status=$8 AND c.access_token_ciphertext=$9`,
+			  AND c.marketplaces=$7::jsonb AND c.marketplaces_status=$8 AND c.access_token_ciphertext=$9
+			  AND c.seller_id=$10 AND c.access_token_expires_at=$11`,
 			store, scope.Site, scope.Logistic, listing, child, owner,
-			snapshot.marketsJSON, snapshot.marketsStatus, snapshot.accessCipher).Scan(&found)
+			snapshot.marketsJSON, snapshot.marketsStatus, snapshot.accessCipher, snapshot.sellerID, snapshot.expires).Scan(&found)
 	}
 	err = findListing(readCtx, row, seller)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -108,7 +109,10 @@ func (s *Service) GetPublishedPriceAutomation(ctx context.Context, owner, store 
 		}
 		defer release()
 		if err := findListing(requestCtx, row, seller); err != nil {
-			return ListingPriceAutomationResult{}, ErrListingAuthorizationChanged
+			if errors.Is(err, pgx.ErrNoRows) {
+				err = ErrListingAuthorizationChanged
+			}
+			return ListingPriceAutomationResult{}, err
 		}
 		if !row.expires.After(time.Now()) {
 			return ListingPriceAutomationResult{}, ErrListingTokenExpired
@@ -120,7 +124,10 @@ func (s *Service) GetPublishedPriceAutomation(ctx context.Context, owner, store 
 	}
 	// Every waiter rechecks its own authorization, even when sharing the GET.
 	if err := findListing(readCtx, row, seller); err != nil {
-		return ListingPriceAutomationResult{}, ErrListingAuthorizationChanged
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = ErrListingAuthorizationChanged
+		}
+		return ListingPriceAutomationResult{}, err
 	}
 	return result, nil
 }

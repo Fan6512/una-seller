@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestListingDetailRetainsDynamicPriceAutomationTag(t *testing.T) {
@@ -139,5 +140,184 @@ func TestListingPriceAutomationUnknown404RemainsPlatformError(t *testing.T) {
 	var platform ListingPlatformError
 	if !errors.As(err, &platform) || int(platform) != http.StatusNotFound {
 		t.Fatalf("unrecognized 404 was treated as a safe no-automation result: %v", err)
+	}
+}
+
+func TestListingTagsMalformedDetailDoesNotLosePositiveEvidence(t *testing.T) {
+	cases := []struct {
+		name, fragment, wantJSON, wantMerged string
+	}{
+		{"missing", "", "null", `["dynamic_standard_price"]`},
+		{"null", `,"tags":null`, "null", `["dynamic_standard_price"]`},
+		{"object", `,"tags":{"bad":true}`, "null", `["dynamic_standard_price"]`},
+		{"string", `,"tags":"dynamic_standard_price"`, "null", `["dynamic_standard_price"]`},
+		{"mixed_negative", `,"tags":["other",123,null]`, "null", `["dynamic_standard_price"]`},
+		{"mixed_positive", `,"tags":[{},null,"dynamic_standard_price",42]`, `["dynamic_standard_price"]`, `["dynamic_standard_price"]`},
+		{"explicit_clear", `,"tags":[]`, "[]", "[]"},
+		{"valid_nonempty", `,"tags":["other"]`, `["other"]`, `["other"]`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, status := range []int{http.StatusOK, http.StatusPartialContent} {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(status)
+					fmt.Fprintf(w, `{"id":"MLB1","site_id":"MLB","seller_id":987654,"title":"Valid title","price":12%s}`, tc.fragment)
+				}))
+				s := Service{apiURL: server.URL, client: server.Client()}
+				item, reason, err := s.fetchListingDetail(context.Background(), "synthetic", "987654", ListingScope{Site: "MLB", Logistic: "remote"}, "MLB1", &listingGETTiming{})
+				server.Close()
+				if err != nil || reason != "" || item.Title == nil || *item.Title != "Valid title" || string(item.Price) != "12" || item.Partial != (status == http.StatusPartialContent) {
+					t.Fatalf("auxiliary tags invalidated detail: %+v %q %v", item, reason, err)
+				}
+				raw, err := json.Marshal(item)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &fields); err != nil || string(fields["tags"]) != tc.wantJSON {
+					t.Fatalf("normalized tags = %s, want %s, err=%v", fields["tags"], tc.wantJSON, err)
+				}
+				merged, err := mergePartialListing(json.RawMessage(`{"tags":["dynamic_standard_price"]}`), raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(merged, &fields); err != nil || string(fields["tags"]) != tc.wantMerged {
+					t.Fatalf("merged tags = %s, want %s, err=%v", fields["tags"], tc.wantMerged, err)
+				}
+			}
+		})
+	}
+}
+
+func waitPriceAutomationWaiters(t *testing.T, g *priceAutomationReadGroup, key priceAutomationReadKey, want int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		g.mu.Lock()
+		f := g.flights[key]
+		got := 0
+		if f != nil {
+			got = f.waiters
+		}
+		g.mu.Unlock()
+		if got == want {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("did not observe %d waiting callers", want)
+}
+
+func TestPriceAutomationReadGroupSharesOnlyOverlappingReads(t *testing.T) {
+	var group priceAutomationReadGroup
+	var calls atomic.Int32
+	key := priceAutomationReadKey{owner: "owner", store: "store", listing: "MLB1"}
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	firstCtx, cancelFirst := context.WithCancel(ctx)
+	defer cancelFirst()
+	release := make(chan struct{})
+	run := func(ctx context.Context) (ListingPriceAutomationResult, error) {
+		calls.Add(1)
+		select {
+		case <-ctx.Done():
+			return ListingPriceAutomationResult{}, ctx.Err()
+		case <-release:
+			return ListingPriceAutomationResult{State: "inactive"}, nil
+		}
+	}
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := group.read(firstCtx, key, run)
+		first <- err
+	}()
+	waitPriceAutomationWaiters(t, &group, key, 1)
+	go func() {
+		result, err := group.read(ctx, key, run)
+		if err == nil && result.State != "inactive" {
+			err = errors.New("unexpected shared result")
+		}
+		second <- err
+	}()
+	waitPriceAutomationWaiters(t, &group, key, 2)
+	cancelFirst()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatalf("first waiter: %v", err)
+	}
+	close(release)
+	if err := <-second; err != nil || calls.Load() != 1 {
+		t.Fatalf("surviving waiter: %v, calls=%d", err, calls.Load())
+	}
+	if _, err := group.read(ctx, key, run); err != nil || calls.Load() != 2 {
+		t.Fatalf("completed result was cached: %v, calls=%d", err, calls.Load())
+	}
+}
+
+func TestPriceAutomationReadGroupBoundsAndCancelsAbandonedReads(t *testing.T) {
+	var group priceAutomationReadGroup
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	callCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	finished := make(chan struct{}, maxPriceAutomationPending)
+	run := func(ctx context.Context) (ListingPriceAutomationResult, error) {
+		<-ctx.Done()
+		finished <- struct{}{}
+		return ListingPriceAutomationResult{}, ctx.Err()
+	}
+	results := make(chan error, maxPriceAutomationPending)
+	for i := 0; i < maxPriceAutomationPending; i++ {
+		key := priceAutomationReadKey{listing: fmt.Sprint(i)}
+		go func() {
+			_, err := group.read(callCtx, key, run)
+			results <- err
+		}()
+		waitPriceAutomationWaiters(t, &group, key, 1)
+	}
+	_, err := group.read(ctx, priceAutomationReadKey{listing: "overflow"}, run)
+	var platform ListingPlatformError
+	if !errors.As(err, &platform) || int(platform) != http.StatusTooManyRequests {
+		t.Fatalf("pending capacity not enforced: %v", err)
+	}
+	cancel()
+	for i := 0; i < maxPriceAutomationPending; i++ {
+		select {
+		case err := <-results:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("waiter cancellation: %v", err)
+			}
+		case <-ctx.Done():
+			t.Fatal("waiter stuck")
+		}
+		select {
+		case <-finished:
+		case <-ctx.Done():
+			t.Fatal("abandoned provider request not canceled")
+		}
+	}
+}
+
+func TestPriceAutomation429SetsCooldownWithoutRetry(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "30")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	s := Service{apiURL: server.URL, client: server.Client()}
+	_, err := s.readPriceAutomation(context.Background(), "synthetic", "MLB1")
+	var platform ListingPlatformError
+	if !errors.As(err, &platform) || int(platform) != http.StatusTooManyRequests {
+		t.Fatalf("429 not preserved: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	release, _, err := s.priceAutomationGate.acquire(ctx)
+	if release != nil {
+		release()
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || calls.Load() != 1 {
+		t.Fatalf("cooldown not respected or automatic retry: %v, calls=%d", err, calls.Load())
 	}
 }
