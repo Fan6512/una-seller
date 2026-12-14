@@ -145,31 +145,31 @@ jobs:
           report="$RUNNER_TEMP/wb06d34b-d35abc-pg17.log"
           go test -v -p 1 -count=1 -run '^TestWB06D3(4B|5[A-F])' ./internal/meli | tee "$report"
           expected_names="$(go test -list '^TestWB06D3' ./internal/meli | grep -E '^TestWB06D3(4B|5[A-F])' || true)"
-          expected="$(printf '%s\\n' "$expected_names" | sed '/^$/d' | wc -l | tr -d ' ')"
-          passed="$(grep -Ec '^--- PASS: TestWB06D3(4B|5[A-F])[^/ ]* \\(' "$report" || true)"
+          expected="$(printf '%s\n' "$expected_names" | sed '/^$/d' | wc -l | tr -d ' ')"
+          passed="$(grep -Ec '^--- PASS: TestWB06D3(4B|5[A-F])[^/ ]* \(' "$report" || true)"
           skipped="$(grep -Ec '^--- SKIP: TestWB06D3(4B|5[A-F])' "$report" || true)"
           if [[ "$expected" -eq 0 || "$passed" -ne "$expected" || "$skipped" -ne 0 ]]; then
             echo "Incomplete D3.4B/D3.5A-F evidence: listed=$expected passed=$passed skipped=$skipped"
-            printf 'Listed tests:\\n%s\\n' "$expected_names"
+            printf 'Listed tests:\n%s\n' "$expected_names"
             exit 1
           fi
           echo "D3.4B + D3.5A-F top-level cases from go test -list: $passed/$expected PASS; no skipped cases"
-          for key in TestWB06D35CImportSourceRetainsCumulativeAliasLimit \\
-              TestWB06D35CFamilyProofUsesPerUPAliasLimit \\
-              TestWB06D35CFamilyAggregateAliasBudget \\
-              TestWB06D35CCoordinatorGETReservationUnknownCommitReadback \\
-              TestWB06D35CCoordinatorResumesAcrossRowsAndReleasesOnce \\
-              TestWB06D35CCoordinatorFamilyCheckpointReclaim \\
-              TestWB06D35CReadErrorRechecksAuthorizationOnlyWhenContextLive \\
-              TestWB06D35CCoordinatorV2ScheduleSeparatesYieldAndBackoff \\
-              TestWB06D35DCrossSiteProductCopy \\
-              TestWB06D35EGroupFailureIsolated \\
-              TestWB06D35EChildLocalReadFailureKeepsRetryableState \\
-              TestWB06D35ERestartDuringBackoff \\
-              TestWB06D35FWorkerGate \\
-              TestWB06D35FSinglePreemptsBatch \\
-              TestWB06D35FHundredMemberFamilyWithin90Seconds \\
-              TestWB06D35FFairSchedulerWeightsUseObservedLatency \\
+          for key in TestWB06D35CImportSourceRetainsCumulativeAliasLimit \
+              TestWB06D35CFamilyProofUsesPerUPAliasLimit \
+              TestWB06D35CFamilyAggregateAliasBudget \
+              TestWB06D35CCoordinatorGETReservationUnknownCommitReadback \
+              TestWB06D35CCoordinatorResumesAcrossRowsAndReleasesOnce \
+              TestWB06D35CCoordinatorFamilyCheckpointReclaim \
+              TestWB06D35CReadErrorRechecksAuthorizationOnlyWhenContextLive \
+              TestWB06D35CCoordinatorV2ScheduleSeparatesYieldAndBackoff \
+              TestWB06D35DCrossSiteProductCopy \
+              TestWB06D35EGroupFailureIsolated \
+              TestWB06D35EChildLocalReadFailureKeepsRetryableState \
+              TestWB06D35ERestartDuringBackoff \
+              TestWB06D35FWorkerGate \
+              TestWB06D35FSinglePreemptsBatch \
+              TestWB06D35FHundredMemberFamilyWithin90Seconds \
+              TestWB06D35FFairSchedulerWeightsUseObservedLatency \
               TestWB06D35FFairSchedulerSingleP95WithinOneSecond; do
             grep -Fq -- "--- PASS: $key (" "$report" || { echo "Missing required WB-06 PASS: $key"; exit 1; }
           done
