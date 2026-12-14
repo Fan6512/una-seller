@@ -351,6 +351,51 @@ func copyBatchScopeAuthorizationError(err error) bool {
 		errors.Is(err, ErrReauthorizationRequired) || errors.Is(err, ErrRefreshUnknown)
 }
 
+func copyBatchIdentityFromFamilyProof(owner, merchant, child string, selection copyBatchSelection, proofs map[string]*copyBatchFamilyProofV1) (importIdentityCandidate, bool, error) {
+	var selected copyBatchFamilyAliasV1
+	var member string
+	var selectedProof *copyBatchFamilyProofV1
+	found := false
+	for key, proof := range proofs {
+		if !strings.HasPrefix(key, merchant+"/") {
+			continue
+		}
+		if proof == nil || proof.OwnerID != owner || proof.MerchantID != merchant ||
+			key != merchant+"/"+proof.FamilyID || validateCopyBatchFamilyProof(*proof) != nil {
+			return importIdentityCandidate{}, false, ErrListingIdentity
+		}
+		for _, mapping := range proof.Mappings {
+			for _, alias := range mapping.Aliases {
+				if alias.ItemID != selection.ItemID {
+					continue
+				}
+				if alias.SiteID != selection.Site || alias.LogisticType != selection.Logistic || found {
+					return importIdentityCandidate{}, true, ErrListingIdentity
+				}
+				selected, member, selectedProof, found = alias, mapping.UPID, proof, true
+			}
+		}
+	}
+	if !found {
+		return importIdentityCandidate{}, false, nil
+	}
+	if (selected.UserID != nil && *selected.UserID != child) ||
+		(selected.SellerID != nil && *selected.SellerID != child) {
+		return importIdentityCandidate{}, true, ErrListingIdentity
+	}
+	candidate := importIdentityCandidate{
+		Key: ImportSourceKey{owner, merchant, "up", selectedProof.FamilyID},
+		Parent: selected.Root, Siteless: member,
+		Members: slices.Clone(selectedProof.MemberIDs),
+		Mappings: copyBatchFamilyProofIdentityMappings(*selectedProof),
+		FamilyProof: selectedProof,
+	}
+	if !validCopyBatchIdentity(owner, merchant, candidate) {
+		return importIdentityCandidate{}, true, ErrListingIdentity
+	}
+	return candidate, true, nil
+}
+
 func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, selection copyBatchSelection, progress *copyBatchFamilyProgress, wrap func(importGetter) importGetter, probe *copyBatchProbe) (copyBatchResolution, error) {
 	normalized, _, err := normalizeCopyBatchSelections([]copyBatchSelection{selection})
 	if err != nil || !validUUID(owner) {
@@ -419,6 +464,41 @@ func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, s
 			return copyBatchResolution{Selection: selection, State: copyBatchUnpartitioned, Cause: ErrListingAuthorizationChanged}, nil
 		}
 		probe.child = child
+		// A complete Family proof already contains the selected alias and its
+		// parent/UP coordinates. Reuse it for subsequent selections in this
+		// Family; the Child still performs a full fresh source read and final
+		// proof comparison before any product write.
+		if (progress == nil || progress.Prefix == nil) && probe.work != nil {
+			candidate, found, proofErr := copyBatchIdentityFromFamilyProof(owner, row.sellerID, child, selection, probe.work.Proofs)
+			if proofErr != nil {
+				result.Cause = proofErr
+				return result, nil
+			}
+			if found {
+				current, seller, recheckErr := s.listingScope(ctx, owner, selection.StoreID, scope)
+				if isCopyBatchCoordinatorStepYield(recheckErr, ctx) {
+					result.Cause = ErrCopyBatchCoordinatorStepYield
+					return result, nil
+				}
+				if recheckErr != nil && !copyBatchScopeAuthorizationError(recheckErr) {
+					if ctxErr := ctx.Err(); ctxErr != nil {
+						result.Cause = ctxErr
+						return result, nil
+					}
+					return copyBatchResolution{}, fmt.Errorf("recheck copy batch authorization: %w", recheckErr)
+				}
+				if recheckErr != nil || seller != child || current.sellerID != row.sellerID ||
+					current.marketsStatus != row.marketsStatus || !bytes.Equal(current.marketsJSON, row.marketsJSON) ||
+					!bytes.Equal(current.accessCipher, row.accessCipher) || current.expires == nil ||
+					!current.expires.After(time.Now()) || !current.expires.Equal(*row.expires) {
+					return copyBatchResolution{Selection: selection, State: copyBatchUnpartitioned, Cause: ErrListingAuthorizationChanged}, nil
+				}
+				result.ObservedAt = time.Now()
+				result.State = copyBatchResolved
+				result.Identity = &candidate
+				return result, nil
+			}
+		}
 		get = probe.getter(probe.budget.wrap(ctx, s.importSourceGetterWithRetry(ctx, auth.AccessToken, &probe.retryUntil)))
 	}
 	if wrap != nil {

@@ -1376,6 +1376,66 @@ func TestWB06D35CCoordinatorResumesAcrossRowsAndReleasesOnce(t *testing.T) {
 	}
 }
 
+func TestWB06D35CCoordinatorReusesFamilyProofForSameFamilySelections(t *testing.T) {
+	useWB06D35AIsolatedTestDatabase(t)
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	sample := wb06D33BuildSample(t, 100, 1, 100, 500, 10)
+	var merchant string
+	if err := db.QueryRow(ctx, `UPDATE app.meli_store_connections
+ SET access_token_expires_at=clock_timestamp()+interval '3 hours',marketplaces=$2::jsonb
+ WHERE id=$1::uuid RETURNING seller_id`, store, sample.Markets).Scan(&merchant); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.RequestURI()
+		calls++
+		fixture, ok := sample.Fixtures[path]
+		if !ok {
+			t.Errorf("unexpected GET %s", path)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(strings.ReplaceAll(string(fixture), wb06D33Merchant, merchant)))
+	}))
+	defer server.Close()
+	s.apiURL = server.URL
+	s.importSourceRequests.mu.Lock()
+	s.importSourceRequests.interval = time.Nanosecond
+	s.importSourceRequests.mu.Unlock()
+
+	in := CopyBatchInput{RequestID: "aa000000-0000-4000-8000-000000000894"}
+	for _, row := range sample.Rows {
+		in.Selections = append(in.Selections, CopyBatchSelectionInput{
+			StoreID: store, Site: row.Scope.Site, Logistic: row.Scope.Logistic, ItemID: row.Item,
+		})
+	}
+	id, err := s.createCopyBatchRecord(ctx, owner, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.claimCopyBatchCoordinatorTask(ctx)
+	if err != nil || task.BatchID != id {
+		t.Fatalf("coordinator claim: batch=%s err=%v", task.BatchID, err)
+	}
+	if err = s.runCopyBatchCoordinator(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if calls > 110 {
+		t.Fatalf("same-Family proof was not reused: 100 selections required %d provider GETs, want <=110", calls)
+	}
+	status, err := s.getCopyBatch(ctx, owner, id)
+	if err != nil || status.State != "copying" || status.CoordinatorState != "resolved" ||
+		status.Stats.ActiveGroups != 1 || status.Stats.ActiveRows != 100 {
+		t.Fatalf("same-Family release: state=%s coordinator=%s stats=%+v err=%v",
+			status.State, status.CoordinatorState, status.Stats, err)
+	}
+	t.Logf("100 same-Family selections resolved with %d provider GETs", calls)
+}
+
 func TestWB06D35CCoordinatorSharedProofPlanning(t *testing.T) {
 	sample := wb06D33BuildSample(t, 100, 1, 100, 500, 90)
 	var metrics wb06D33Metrics
