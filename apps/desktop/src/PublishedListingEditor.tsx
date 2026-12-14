@@ -10,6 +10,12 @@ type Rule = {
   attribute_group_id?: string; attribute_group_name?: string; allowed_units?: unknown;
 };
 type RulesResponse = { category_id: string; attributes: Rule[]; path?: { id: string; name: string }[]; path_zh?: string[]; translations_zh?: Record<string, string> };
+type PriceAutomationResponse = {
+  item_id: string; state: "protected" | "inactive" | "not_applicable";
+  checked_at: string;
+  automation?: { status: string; item_rule?: { rule_id?: string; title?: string }; min_price?: string | number; max_price?: string | number };
+};
+type PriceAutomationState = "loading" | "protected" | "inactive" | "not_applicable" | "unknown";
 type Draft = {
   category_id: string;
   attributes: Record<string, string>;
@@ -166,6 +172,9 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
   const [remoteDescription, setRemoteDescription] = useState("");
   const [descriptionState, setDescriptionState] = useState<"idle" | "loading" | "loaded" | "empty" | "error">("idle");
   const [descriptionError, setDescriptionError] = useState("");
+  const priceAutomationTag = (listing.tags || []).includes("dynamic_standard_price");
+  const [priceAutomationState, setPriceAutomationState] = useState<PriceAutomationState>("loading");
+  const [priceAutomation, setPriceAutomation] = useState<PriceAutomationResponse["automation"]>();
   const descriptionTouched = useRef(false);
   const dirtyCallback = useRef(onDirtyChange);
   useLayoutEffect(() => { dirtyCallback.current = onDirtyChange; }, [onDirtyChange]);
@@ -217,6 +226,37 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
     });
     return () => controller.abort();
   }, [localKey, store, site, logistic, listing.id, listing.description, descriptionReload]);
+
+  // Query only the selected listing. A persisted dynamic_standard_price tag is
+  // a second signal; a disagreement or failed read must fail closed.
+  useEffect(() => {
+    const controller = new AbortController();
+    setPriceAutomationState("loading");
+    setPriceAutomation(undefined);
+    const path = "/api/v1/stores/" + encodeURIComponent(store) + "/published-listings/" +
+      encodeURIComponent(listing.id) + "/price-automation?" +
+      new URLSearchParams({ site, logistic_type: logistic }).toString();
+    storeRequest<PriceAutomationResponse>(path, "GET", controller.signal, true).then((response) => {
+      if (controller.signal.aborted) return;
+      if (response.item_id !== listing.id) {
+        setPriceAutomationState("unknown");
+        return;
+      }
+      if (response.state === "protected" && response.automation && typeof response.automation.status === "string" &&
+          response.automation.status.trim()) {
+        setPriceAutomation(response.automation);
+        setPriceAutomationState("protected");
+      } else if ((response.state === "inactive" || response.state === "not_applicable") && !priceAutomationTag) {
+        setPriceAutomationState(response.state);
+      } else {
+        setPriceAutomationState("unknown");
+      }
+    }).catch(() => {
+      if (!controller.signal.aborted) setPriceAutomationState("unknown");
+    });
+    return () => controller.abort();
+  }, [localKey, store, site, logistic, listing.id, priceAutomationTag]);
+
   const category = draft.category_id.trim();
   const cbtPath = category === listing.category_id ? listing.cbt_category_path : undefined;
   const [settledCategory, setSettledCategory] = useState(category);
@@ -276,6 +316,7 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
   const platformRequired = (rules || []).filter((r) => ruleRequired(r) &&
     (isFixed(r) || r.tags?.hidden) && !currentValue(draft, r).trim()).map((r) => display(r.name || r.id));
   const priceValid = draft.price === "" || (Number.isFinite(Number(draft.price)) && Number(draft.price) > 0);
+  const priceLocked = priceAutomationState === "loading" || priceAutomationState === "protected" || priceAutomationState === "unknown";
   const stockValid = draft.quantity === "" || (/^[0-9]+$/.test(draft.quantity) && Number.isSafeInteger(Number(draft.quantity)));
   const attrs = listing.attributes || [];
   const fallbackAttributes = attrs.filter((a) => a.value_name != null && a.id !== "SELLER_SKU" && !unitField.test(a.id));
@@ -389,7 +430,8 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
       <div className="published-block-head"><h3>价格与库存</h3><span>{site} 当前站点 · 本地草稿</span></div>
       <div className="published-edit-grid">
         <label className="published-edit-field"><span>站点售价 {listing.currency_id || ""}</span>
-          <input type="number" min="0.01" step="0.01" value={draft.price} onChange={(e) => update("price", e.target.value)} />
+          <input type="number" min="0.01" step="0.01" value={draft.price} disabled={priceLocked}
+            onChange={(e) => update("price", e.target.value)} />
           {!priceValid && <small className="published-form-error">售价必须大于 0</small>}
         </label>
         <label className="published-edit-field"><span>可售库存</span>
@@ -397,6 +439,24 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
           {!stockValid && <small className="published-form-error">库存必须为非负整数</small>}
         </label>
       </div>
+      {priceAutomationState === "loading" && <p role="status" className="published-hint published-price-automation-status">
+        正在核验平台自动调价状态，核验完成前已锁定售价。
+      </p>}
+      {priceAutomationState === "protected" && <p role="alert" className="published-form-warning published-price-automation-status">
+        已检测到平台自动调价配置（{priceAutomation?.status}），售价由平台策略管理，当前草稿价格已锁定。
+        {priceAutomation?.item_rule?.rule_id ? " 规则：" + priceAutomation.item_rule.rule_id + "。" : ""}
+        {priceAutomation?.min_price != null ? " 最低价：" + priceAutomation.min_price + "。" : ""}
+        {priceAutomation?.max_price != null ? " 最高价：" + priceAutomation.max_price + "。" : ""}
+      </p>}
+      {priceAutomationState === "unknown" && <p role="alert" className="published-form-warning published-price-automation-status">
+        无法核验平台自动调价状态，已按安全策略锁定售价。请刷新商品同步并检查店铺授权后重试。
+      </p>}
+      {priceAutomationState === "inactive" && <p role="status" className="published-hint published-price-automation-status">
+        已核验：未配置平台自动调价。此处仍仅保存本地草稿，不会修改线上价格。
+      </p>}
+      {priceAutomationState === "not_applicable" && <p role="status" className="published-hint published-price-automation-status">
+        该商品不适用 CBT 价格自动化接口；此处仍仅保存本地草稿，不会修改线上价格。
+      </p>}
       <div className="published-field-grid published-readonly-metrics">
         <Field label="预期净回款" value="尚未接入平台回款数据"/>
         <Field label="促销优惠" value="尚未接入平台促销数据"/>
