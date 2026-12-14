@@ -423,7 +423,9 @@ func TestWB06D35FFairBatchProgressWithSingleBacklog(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var blocked atomic.Bool
-	f := wb06StartBatch(t, 2, func(_ *wb06BatchRun, _ http.ResponseWriter, r *http.Request) bool {
+	// Keep single-copy demand sustained through Coordinator and Child startup.
+	// Only the first two families belong to the eight-row batch below.
+	f := wb06StartBatch(t, 8, func(_ *wb06BatchRun, _ http.ResponseWriter, r *http.Request) bool {
 		if blocked.CompareAndSwap(false, true) {
 			close(entered)
 			select {
@@ -484,6 +486,7 @@ func TestWB06D35FFairBatchProgressWithSingleBacklog(t *testing.T) {
 		taskIDs = append(taskIDs, status.ID)
 	}
 
+	f.input.Selections = f.input.Selections[:8]
 	batchID := f.submit(t)
 	queueDeadline := time.Now().Add(10 * time.Second)
 	for {
