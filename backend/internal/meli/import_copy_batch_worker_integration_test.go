@@ -462,7 +462,7 @@ func TestWB06D35FFairBatchProgressWithSingleBacklog(t *testing.T) {
 	firstRow := f.input.Selections[0]
 	first, err := f.s.StartCopyTask(ctx, f.owner, CopyTaskInput{
 		RequestID: "aa000000-0000-4000-8000-000000009000",
-		StoreID: firstRow.StoreID, Site: firstRow.Site, Logistic: firstRow.Logistic, ItemID: firstRow.ItemID,
+		StoreID:   firstRow.StoreID, Site: firstRow.Site, Logistic: firstRow.Logistic, ItemID: firstRow.ItemID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -476,7 +476,7 @@ func TestWB06D35FFairBatchProgressWithSingleBacklog(t *testing.T) {
 	for i, row := range f.input.Selections[1:] {
 		status, err := f.s.StartCopyTask(ctx, f.owner, CopyTaskInput{
 			RequestID: fmt.Sprintf("aa000000-0000-4000-8000-%012d", 9001+i),
-			StoreID: row.StoreID, Site: row.Site, Logistic: row.Logistic, ItemID: row.ItemID,
+			StoreID:   row.StoreID, Site: row.Site, Logistic: row.Logistic, ItemID: row.ItemID,
 		})
 		if err != nil {
 			t.Fatalf("queue single task %d: %v", i+1, err)

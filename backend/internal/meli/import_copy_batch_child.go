@@ -18,7 +18,7 @@ import (
 type copyBatchChild struct {
 	copyTask
 	Batch, Group, Digest, Recovery, Settlement string
-	Reserved, EvidenceBytes, PlanRevision       int
+	Reserved, EvidenceBytes, PlanRevision      int
 	Created, Started                           time.Time
 	Rep                                        copyBatchAnchor
 	Proof                                      *copyBatchFamilyProofV1
