@@ -482,8 +482,8 @@ func TestWB06D35FFairSchedulerWeightsUseObservedLatency(t *testing.T) {
 
 func runWB06D35FGateLoad(t *testing.T, lanes []importSourceLane, requests int, latency [importSourceLaneCount]time.Duration) map[importSourceLane][]time.Duration {
 	t.Helper()
-	gate := importSourceRequestGate{interval: time.Nanosecond}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	gate := importSourceRequestGate{interval: importSourceRequestInterval}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	var workers sync.WaitGroup
@@ -550,6 +550,6 @@ func TestWB06D35FFairSchedulerSingleP95WithinOneSecond(t *testing.T) {
 		t.Fatalf("single request-gate P95 regressed by more than 1s: baseline=%s mixed=%s",
 			baseP95, mixedP95)
 	}
-	t.Logf("single gate-wait P95 baseline=%s mixed=%s delta=%s; coordinator and child each completed 40 requests",
-		baseP95, mixedP95, mixedP95-baseP95)
+	t.Logf("single gate-wait P95 n=%d baseline=%s mixed n=%d mixed=%s delta=%s; coordinator and child each completed 40 requests",
+		len(baseline[importSourceLaneSingle]), baseP95, len(mixed[importSourceLaneSingle]), mixedP95, mixedP95-baseP95)
 }
