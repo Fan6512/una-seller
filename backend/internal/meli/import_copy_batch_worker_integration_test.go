@@ -629,3 +629,126 @@ func TestWB06D35EReleaseRetryPreservesCooldown(t *testing.T) {
 		time.Sleep(30 * time.Millisecond)
 	}
 }
+
+// A26-shaped fixture: the local published row still reports active and a
+// historical CBT key, whereas the provider's inactive item has no parent.
+// Run each worker lane against the real PG17 persistence boundary.
+func TestWB06D35EA26ParentDriftNeverWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		lane importSourceLane
+	}{
+		{"single", importSourceLaneSingle},
+		{"coordinator", importSourceLaneCoordinator},
+		{"child", importSourceLaneChild},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var blocked atomic.Bool
+			var missingReads atomic.Int32
+			blocked.Store(true)
+			f := wb06StartBatch(t, 1, func(f *wb06BatchRun, w http.ResponseWriter, r *http.Request) bool {
+				if !blocked.Load() {
+					return false
+				}
+				row := f.input.Selections[0]
+				if r.URL.Path != "/marketplace/items/"+row.ItemID {
+					return false
+				}
+				f.s.importSourceRequests.mu.Lock()
+				active := f.s.importSourceRequests.active
+				match := active != nil && active.lane == tc.lane
+				f.s.importSourceRequests.mu.Unlock()
+				if !match {
+					return false
+				}
+				_, seller, err := f.s.listingScope(r.Context(), f.owner, row.StoreID, ListingScope{row.Site, row.Logistic})
+				if err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusInternalServerError)
+					return true
+				}
+				missingReads.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusPartialContent)
+				fmt.Fprintf(w, `{"id":%q,"site_id":%q,"seller_id":%s,"user_logistic_type":%q,"status":"inactive","title":"A26","category_id":%q,"pictures":[{"id":"p"}],"attributes":[{"id":"BRAND","value_name":"Test"}],"variations":[]}`,
+					row.ItemID, row.Site, seller, row.Logistic, row.Site+"123")
+				return true
+			})
+			ctx := t.Context()
+			row := f.input.Selections[0]
+			_, seller, err := f.s.listingScope(ctx, f.owner, row.StoreID, ListingScope{row.Site, row.Logistic})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.s.db.Exec(ctx, `INSERT INTO app.meli_published_listings
+ (store_id,site_id,logistic_type,listing_id,details)
+ VALUES($1::uuid,$2,$3,$4,jsonb_build_object('id',$4::text,'seller_id',$5::text,
+ 'status','active','cbt_item_id','CBT999999'))`, row.StoreID, row.Site, row.Logistic, row.ItemID, seller); err != nil {
+				t.Fatal(err)
+			}
+			assertNoWrite := func() {
+				t.Helper()
+				var products int
+				var status, parent string
+				if err := f.s.db.QueryRow(ctx, "SELECT count(*) FROM app.own_products WHERE owner_user_id=$1", f.owner).Scan(&products); err != nil || products != 0 {
+					t.Fatalf("unexpected OwnProduct count=%d err=%v", products, err)
+				}
+				if err := f.s.db.QueryRow(ctx, `SELECT details->>'status',details->>'cbt_item_id'
+ FROM app.meli_published_listings WHERE store_id=$1 AND site_id=$2 AND logistic_type=$3 AND listing_id=$4`,
+					row.StoreID, row.Site, row.Logistic, row.ItemID).Scan(&status, &parent); err != nil || status != "active" || parent != "CBT999999" {
+					t.Fatalf("source snapshot was mutated: status=%q parent=%q err=%v", status, parent, err)
+				}
+			}
+			if tc.lane == importSourceLaneSingle {
+				started, err := f.s.StartCopyTask(ctx, f.owner, CopyTaskInput{
+					RequestID: "aa000000-0000-4000-8000-000000009126",
+					StoreID:   row.StoreID, Site: row.Site, Logistic: row.Logistic, ItemID: row.ItemID,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				deadline := time.Now().Add(25 * time.Second)
+				for {
+					status, err := f.s.GetCopyTask(ctx, f.owner, started.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if status.FinishedAt != nil {
+						if status.State != "needs_review" || status.ProductID != nil {
+							t.Fatalf("unexpected single outcome %+v", status)
+						}
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("single task did not settle")
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			} else {
+				id := f.submit(t)
+				result := f.wait(t, id, 25*time.Second)
+				if result.State != "needs_review" || result.Stats.CompletedProducts != 0 || result.Stats.ActiveRows != 0 {
+					t.Fatalf("unexpected batch outcome %+v", result)
+				}
+				if tc.lane == importSourceLaneCoordinator {
+					var groups int
+					if err := f.s.db.QueryRow(ctx, "SELECT count(*) FROM app.meli_copy_batch_groups WHERE batch_id=$1", id).Scan(&groups); err != nil || groups != 0 {
+						t.Fatalf("unverified parent generated groups=%d err=%v", groups, err)
+					}
+				}
+			}
+			if missingReads.Load() != 2 {
+				t.Fatalf("partial parent GETs=%d, expected one initial and one bounded recovery", missingReads.Load())
+			}
+			assertNoWrite()
+			// A new request may succeed only after the provider supplies
+			// authoritative identity again; the stale local row is unchanged.
+			blocked.Store(false)
+			f.input.RequestID = "aa000000-0000-4000-8000-000000009127"
+			recovered := f.wait(t, f.submit(t), 25*time.Second)
+			if recovered.State != "completed" || recovered.Stats.CompletedProducts != 1 {
+				t.Fatalf("fresh authoritative recovery failed %+v", recovered)
+			}
+		})
+	}
+}
