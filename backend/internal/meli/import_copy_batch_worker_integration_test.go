@@ -654,13 +654,11 @@ func TestWB06D35EA26ParentDriftNeverWrites(t *testing.T) {
 				if r.URL.Path != "/marketplace/items/"+row.ItemID {
 					return false
 				}
-				f.s.importSourceRequests.mu.Lock()
-				active := f.s.importSourceRequests.active
-				match := active != nil && active.lane == tc.lane
-				f.s.importSourceRequests.mu.Unlock()
-				if !match {
-					return false
-				}
+				// The fixture server sees only provider requests. Do not inspect
+				// the scheduler's in-flight waiter here: the HTTP handler is
+				// deliberately independent of worker-lane implementation.
+				// The coordinator subtest also asserts no group was sealed,
+				// proving this response was consumed during identity planning.
 				_, seller, err := f.s.listingScope(r.Context(), f.owner, row.StoreID, ListingScope{row.Site, row.Logistic})
 				if err != nil {
 					t.Error(err)
