@@ -132,7 +132,8 @@ jobs:
           set -euo pipefail
           : "${TEST_DATABASE_URL:?PG17 test database is required}"
           report="$RUNNER_TEMP/wb06-default-pacing.log"
-          go test -p 1 -count=1 -v -run '^TestWB06D35(FHundredSelections|FHundredMemberFamilyWithin90Seconds|ECancelRunningGroup|FSinglePreemptsBatch|FFairSchedulerSingleP95WithinOneSecond)
+          go test -p 1 -count=1 -v -run '^TestWB06D35(FHundredSelections|FHundredMemberFamilyWithin90Seconds|ECancelRunningGroup|FSinglePreemptsBatch|FFairSchedulerSingleP95WithinOneSecond)$' ./internal/meli | tee "$report"
+          for key in TestWB06D35FHundredSelections TestWB06D35FHundredMemberFamilyWithin90Seconds TestWB06D35ECancelRunningGroup TestWB06D35FSinglePreemptsBatch TestWB06D35FFairSchedulerSingleP95WithinOneSecond; do
             grep -Fq -- "--- PASS: $key (" "$report" || { echo "Missing default-pacing PASS: $key"; exit 1; }
           done
 
