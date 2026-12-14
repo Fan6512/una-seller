@@ -236,6 +236,15 @@ func TestListingInitializationWorkerCompletesAllScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Seed prior positive evidence on both listings. A full malformed tag
+	// response must preserve it; an explicit [] on another listing clears it.
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_published_listings
+		(store_id,site_id,logistic_type,listing_id,details) VALUES
+		($1::uuid,'MLB','remote','MLB100','{"id":"MLB100","seller_id":987654,"tags":["dynamic_standard_price"]}'),
+		($1::uuid,'MLM','remote','MLM100','{"id":"MLM100","seller_id":987656,"tags":["dynamic_standard_price"]}')`, store); err != nil {
+		t.Fatal(err)
+	}
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer synthetic_old_access" {
 			t.Error("unexpected method or authorization")
@@ -272,7 +281,11 @@ func TestListingInitializationWorkerCompletesAllScopes(t *testing.T) {
 				return
 			}
 			if scope.item != "" && r.URL.Path == "/marketplace/items/"+scope.item {
-				fmt.Fprintf(w, `{"id":%q,"site_id":%q,"seller_id":%s,"user_logistic_type":"remote","title":"Synthetic item","status":"active"}`, scope.item, scope.site, scope.seller)
+				tags := `[]`
+				if scope.site == "MLB" {
+					tags = `[null,123,{"unexpected":true}]`
+				}
+				fmt.Fprintf(w, `{"id":%q,"site_id":%q,"seller_id":%s,"user_logistic_type":"remote","title":"Synthetic item","status":"active","tags":%s}`, scope.item, scope.site, scope.seller, tags)
 				return
 			}
 		}
@@ -314,6 +327,20 @@ func TestListingInitializationWorkerCompletesAllScopes(t *testing.T) {
 		page, err := s.ListPublished(ctx, owner, store, ListingScope{Site: item.Site, Logistic: item.Logistic}, 0)
 		if err != nil || len(page.Items) != want || page.SyncedAt == nil {
 			t.Fatalf("persisted site %s: items=%d want=%d synced=%v err=%v", item.Site, len(page.Items), want, page.SyncedAt, err)
+		}
+		if want == 1 {
+			var tags string
+			if err := db.QueryRow(ctx, `SELECT (details->'tags')::text FROM app.meli_published_listings
+				WHERE store_id=$1::uuid AND site_id=$2 AND logistic_type=$3`, store, item.Site, item.Logistic).Scan(&tags); err != nil {
+				t.Fatal(err)
+			}
+			wantTags := "[]"
+			if item.Site == "MLB" {
+				wantTags = `["dynamic_standard_price"]`
+			}
+			if tags != wantTags {
+				t.Fatalf("full detail sync %s lost tag semantics: got %s want %s", item.Site, tags, wantTags)
+			}
 		}
 	}
 }
