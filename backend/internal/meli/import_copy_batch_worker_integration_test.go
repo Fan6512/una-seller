@@ -650,7 +650,16 @@ func TestWB06D35EA26ParentDriftNeverWrites(t *testing.T) {
 				if !blocked.Load() {
 					return false
 				}
-				row := f.input.Selections[0]
+				rawSelections := make([]copyBatchSelection, 0, len(f.input.Selections))
+				for _, selection := range f.input.Selections {
+					rawSelections = append(rawSelections, copyBatchSelection{selection.StoreID, selection.Site, selection.Logistic, selection.ItemID})
+				}
+				normalized, _, normalizeErr := normalizeCopyBatchSelections(rawSelections)
+				if normalizeErr != nil || len(normalized) == 0 {
+					t.Errorf("normalize intercepted selections: rows=%d err=%v", len(normalized), normalizeErr)
+					return true
+				}
+				row := normalized[0]
 				if r.URL.Path != "/marketplace/items/"+row.ItemID {
 					return false
 				}
