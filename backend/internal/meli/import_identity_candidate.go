@@ -500,7 +500,7 @@ func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, s
 				return result, nil
 			}
 		}
-		get = probe.getter(probe.budget.wrap(ctx, s.importSourceGetterWithRetry(ctx, auth.AccessToken, &probe.retryUntil)))
+		get = probe.getter(retryIncompleteImportItem(probe.budget.wrap(ctx, s.importSourceGetterWithRetry(ctx, auth.AccessToken, &probe.retryUntil))))
 	}
 	if wrap != nil {
 		get = wrap(get)

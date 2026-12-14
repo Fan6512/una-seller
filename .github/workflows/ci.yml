@@ -156,12 +156,12 @@ jobs:
           expected_d35f="$(count_phase TestWB06D35F)"
           passed="$(grep -Ec '^--- PASS: TestWB06D3(4B|5[A-F])[^/ ]* \(' "$report" || true)"
           skipped="$(grep -Ec '^--- SKIP: TestWB06D3(4B|5[A-F])' "$report" || true)"
-          if [[ "$expected" -lt 103 || "$expected_d34b" -lt 28 || "$expected_d35a" -lt 4 || "$expected_d35b" -lt 14 || "$expected_d35c" -lt 40 || "$expected_d35d" -lt 3 || "$expected_d35e" -lt 6 || "$expected_d35f" -lt 8 || "$passed" -ne "$expected" || "$skipped" -ne 0 ]]; then
-            echo "Incomplete D3.4B/D3.5A-F evidence: total=$expected floors=28/4/14/40/3/6/8 actual=$expected_d34b/$expected_d35a/$expected_d35b/$expected_d35c/$expected_d35d/$expected_d35e/$expected_d35f passed=$passed skipped=$skipped"
+          if [[ "$expected" -lt 104 || "$expected_d34b" -lt 28 || "$expected_d35a" -lt 4 || "$expected_d35b" -lt 14 || "$expected_d35c" -lt 41 || "$expected_d35d" -lt 3 || "$expected_d35e" -lt 6 || "$expected_d35f" -lt 8 || "$passed" -ne "$expected" || "$skipped" -ne 0 ]]; then
+            echo "Incomplete D3.4B/D3.5A-F evidence: total=$expected floors=28/4/14/41/3/6/8 actual=$expected_d34b/$expected_d35a/$expected_d35b/$expected_d35c/$expected_d35d/$expected_d35e/$expected_d35f passed=$passed skipped=$skipped"
             printf 'Listed tests:\n%s\n' "$expected_names"
             exit 1
           fi
-          echo "D3.4B + D3.5A-F: $passed/$expected PASS, 0 SKIP; per-phase minimums 28/4/14/40/3/6/8 met"
+          echo "D3.4B + D3.5A-F: $passed/$expected PASS, 0 SKIP; per-phase minimums 28/4/14/41/3/6/8 met"
           for key in TestWB06D35CImportSourceRetainsCumulativeAliasLimit \
               TestWB06D35CFamilyProofUsesPerUPAliasLimit \
               TestWB06D35CFamilyAggregateAliasBudget \
@@ -170,6 +170,7 @@ jobs:
               TestWB06D35CCoordinatorFamilyCheckpointReclaim \
               TestWB06D35CReadErrorRechecksAuthorizationOnlyWhenContextLive \
               TestWB06D35CPartialFamilyProof \
+              TestWB06D35CPartialItemBoundedRecovery \
               TestWB06D35CCoordinatorV2ScheduleSeparatesYieldAndBackoff \
               TestWB06D35DCrossSiteProductCopy \
               TestWB06D35EGroupFailureIsolated \

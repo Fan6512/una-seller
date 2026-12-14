@@ -193,7 +193,7 @@ func (s *Service) readCopyBatchChild(ctx context.Context, c *copyBatchChild) err
 		return err
 	}
 	budget := copyBatchCoordinatorGETBudget{started: c.Started, reserve: func(ctx context.Context, _ copyBatchCoordinatorTask) error { return s.reserveCopyBatchChildGET(ctx, c) }}
-	fresh := budget.wrap(ctx, s.importSourceGetterWithRetry(ctx, auth.AccessToken, &c.Check.RetryUntil))
+	fresh := retryIncompleteImportItem(budget.wrap(ctx, s.importSourceGetterWithRetry(ctx, auth.AccessToken, &c.Check.RetryUntil)))
 	return c.readAndProve(auth.Markets, fresh, &budget)
 }
 

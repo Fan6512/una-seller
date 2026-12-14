@@ -150,7 +150,7 @@ type importGetter func(path string, target any) error
 const maxImportSourceCalls = 200
 
 func (s *Service) importSourceGetter(ctx context.Context, token string) importGetter {
-	return s.importSourceGetterWithRetry(ctx, token, nil)
+	return retryIncompleteImportItem(s.importSourceGetterWithRetry(ctx, token, nil))
 }
 
 func (s *Service) importSourceGetterWithRetry(ctx context.Context, token string, retryUntil *time.Time) importGetter {
@@ -199,6 +199,54 @@ func (s *Service) importSourceGetterWithRetry(ctx context.Context, token string,
 	}
 }
 
+// An otherwise validated partial item may be missing a required field.
+// Recovery must use a fresh, complete response, never a merged snapshot.
+type importPartialMissingError struct {
+	item ImportSourceItem
+}
+
+func (e *importPartialMissingError) Error() string { return ErrImportSourceIncomplete.Error() }
+func (e *importPartialMissingError) Unwrap() error { return ErrImportSourceIncomplete }
+
+// Wrap the already budgeted getter. Each GET, including the single recovery
+// attempt, consumes the normal reservation, pacing and response-byte budget.
+func retryIncompleteImportItem(get importGetter) importGetter {
+	return func(path string, target any) error {
+		err := get(path, target)
+		var missing *importPartialMissingError
+		if !errors.As(err, &missing) {
+			return err
+		}
+		var raw json.RawMessage
+		if err := get(path, &raw); err != nil {
+			return err
+		}
+		// A recovery response with HTTP 200 must also be complete.
+		if err := validatePartialImportItem(path, raw); err != nil {
+			return err
+		}
+		var current ImportSourceItem
+		if json.Unmarshal(raw, &current) != nil {
+			return ErrListingResponse
+		}
+		old := missing.item
+		if old.ID != current.ID || old.Site != current.Site || old.Seller != current.Seller ||
+			old.Logistic != current.Logistic || (old.Global != "" && old.Global != current.Global) ||
+			(old.Parent != "" && old.Parent != current.Parent) || (old.UP != "" && old.UP != current.UP) ||
+			(old.Siteless != "" && old.Siteless != current.Siteless) || (old.Family != "" && old.Family != current.Family) ||
+			(old.SiteFamily != "" && old.SiteFamily != current.SiteFamily) || (old.Status != "" && old.Status != current.Status) ||
+			(old.Category != "" && old.Category != current.Category) ||
+			(importUPHint(old) && !importUPHint(current)) ||
+			(len(old.Markets) != 0 && !slices.Equal(old.Markets, current.Markets)) {
+			return ErrListingIdentity
+		}
+		if err := json.Unmarshal(raw, target); err != nil {
+			return ErrListingResponse
+		}
+		return nil
+	}
+}
+
 // Validate before any raw-body checkpoint or cache. The caller must still
 // prove authorization, parent/alias coverage and UP/Family or Legacy mapping.
 func validatePartialImportItem(path string, raw json.RawMessage) error {
@@ -213,6 +261,7 @@ func validatePartialImportItem(path string, raw json.RawMessage) error {
 	if item.Site != item.ID[:3] || !sellerID.MatchString(item.Seller.String()) {
 		return ErrListingIdentity
 	}
+	missing := false
 	if item.Site == "CBT" {
 		if (item.Global != "" && item.Global != item.ID) || (item.Parent != "" && item.Parent != item.ID) {
 			return ErrListingIdentity
@@ -224,27 +273,44 @@ func validatePartialImportItem(path string, raw json.RawMessage) error {
 			}
 		}
 	} else {
-		if _, err := importParent(item.ImportSourceItem); err != nil || item.Logistic == "" {
+		if item.Logistic == "" {
 			return ErrImportSourceIncomplete
 		}
+		if item.Global == "" && item.Parent == "" {
+			missing = true
+		} else if _, err := importParent(item.ImportSourceItem); err != nil {
+			return ErrListingIdentity
+		}
 	}
-	if strings.TrimSpace(item.Title) == "" || !categoryIDPattern.MatchString(item.Category) || !strings.HasPrefix(item.Category, item.Site) {
+	if item.Title == "" || item.Category == "" {
+		missing = true
+	}
+	if (item.Title != "" && strings.TrimSpace(item.Title) == "") ||
+		(item.Category != "" && (!categoryIDPattern.MatchString(item.Category) || !strings.HasPrefix(item.Category, item.Site))) {
 		return ErrImportSourceIncomplete
 	}
 	pictures, err := decodeImportPictures(item.Pictures)
-	if err != nil || len(pictures) == 0 || slices.ContainsFunc(pictures, func(p importPicture) bool { return p.ID == "" && importPictureURL(p) == "" }) {
+	if err != nil || slices.ContainsFunc(pictures, func(p importPicture) bool { return p.ID == "" && importPictureURL(p) == "" }) {
 		return ErrImportSourceIncomplete
 	}
+	if len(pictures) == 0 {
+		missing = true
+	}
 	attrs, err := importProductAttributes(item.Attributes)
-	if err != nil || len(attrs) == 0 {
+	if err != nil {
 		return ErrImportSourceIncomplete
+	}
+	if len(attrs) == 0 {
+		missing = true
 	}
 	var variants []struct {
 		ID         json.Number     `json:"id"`
 		Attributes json.RawMessage `json:"attributes"`
 		Options    json.RawMessage `json:"attribute_combinations"`
 	}
-	if json.Unmarshal(item.Variations, &variants) != nil || variants == nil || len(variants) > 100 {
+	if len(item.Variations) == 0 || bytes.Equal(bytes.TrimSpace(item.Variations), []byte("null")) {
+		missing = true
+	} else if json.Unmarshal(item.Variations, &variants) != nil || variants == nil || len(variants) > 100 {
 		return ErrImportSourceIncomplete
 	}
 	// UP variants are projected from their own UP/parent attributes, not
@@ -300,6 +366,9 @@ func validatePartialImportItem(path string, raw json.RawMessage) error {
 		if _, nested := fields["SIZE_GRID_ID"]; nested || ok != (grid != "") || (ok && !validRow(row.Value)) {
 			return ErrImportSourceIncomplete
 		}
+	}
+	if missing {
+		return &importPartialMissingError{item: item.ImportSourceItem}
 	}
 	return nil
 }

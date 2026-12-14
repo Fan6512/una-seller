@@ -329,7 +329,7 @@ func (s *Service) readSelectedImportSegment(ctx context.Context, owner, store st
 	if err != nil {
 		return ImportSource{}, nil, err
 	}
-	fresh := s.importSourceGetterWithRetry(ctx, auth.AccessToken, &p.RetryUntil)
+	fresh := retryIncompleteImportItem(s.importSourceGetterWithRetry(ctx, auth.AccessToken, &p.RetryUntil))
 	retry := func(err error) (ImportSource, []byte, error) {
 		if !importSegmentRetryable(err) {
 			return ImportSource{}, nil, err

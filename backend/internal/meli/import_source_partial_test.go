@@ -225,3 +225,59 @@ func TestImportSourcePartialUPGridRowStaysOnVariant(t *testing.T) {
 		t.Fatal("UP grid row detached")
 	}
 }
+
+// A26-shaped inactive child: a missing parent is never filled from a local
+// snapshot. Only a complete fresh response for the same identity can recover.
+func TestWB06D35CPartialItemBoundedRecovery(t *testing.T) {
+	const path = "/marketplace/items/MLM1?include_attributes=all"
+	const missing = `{"id":"MLM1","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","status":"inactive",` + partialFacts + `}`
+	first := strings.Replace(missing, "CBT123", "MLM123", 1)
+	complete := strings.Replace(first, `"status"`, `"cbt_item_id":"CBT1","status"`, 1)
+	for _, tc := range []struct {
+		name, initial, next string
+		status, calls       int
+		ok                  bool
+	}{
+		{"recover 200", first, complete, 200, 2, true},
+		{"recover 206", first, complete, 206, 2, true},
+		{"still missing", first, first, 206, 2, false},
+		{"incomplete 200", first, `{"id":"MLM1"}`, 200, 2, false},
+		{"foreign seller", first, strings.Replace(complete, "201", "999", 1), 200, 2, false},
+		{"status drift", first, strings.Replace(complete, "inactive", "active", 1), 200, 2, false},
+		{"conflicting parents", strings.Replace(complete, `"status"`, `"parent_item_id":"CBT2","status"`, 1), complete, 200, 1, false},
+		{"missing title", strings.Replace(complete, `"title":"Shoe",`, "", 1), complete, 200, 2, true},
+		{"malformed variants", strings.Replace(complete, `"variations":[]`, `"variations":{}`, 1), complete, 200, 1, false},
+		{"429", first, "", 429, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			get := retryIncompleteImportItem(func(p string, dst any) error {
+				calls++
+				if p != path || calls > 2 {
+					t.Fatalf("unexpected recovery GET %s (%d)", p, calls)
+				}
+				body, status := tc.initial, http.StatusPartialContent
+				if calls == 2 {
+					body, status = tc.next, tc.status
+				}
+				if status == http.StatusTooManyRequests {
+					return ListingPlatformError(status)
+				}
+				if status == http.StatusPartialContent {
+					if err := validatePartialImportItem(p, []byte(body)); err != nil {
+						return err
+					}
+				}
+				return json.Unmarshal([]byte(body), dst)
+			})
+			var raw json.RawMessage
+			err := get(path, &raw)
+			if calls != tc.calls || (err == nil) != tc.ok || (!tc.ok && raw != nil) {
+				t.Fatalf("calls=%d err=%v returned=%v", calls, err, raw != nil)
+			}
+			if tc.ok && string(raw) != complete {
+				t.Fatal("recovery did not return the complete fresh body")
+			}
+		})
+	}
+}
