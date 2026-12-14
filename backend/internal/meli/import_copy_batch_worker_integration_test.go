@@ -414,7 +414,9 @@ func TestWB06D35FSinglePreemptsBatch(t *testing.T) {
 
 func TestWB06D35FHundredMemberFamilyWithin90Seconds(t *testing.T) {
 	f := wb06StartBatchShape(t, 100, 1, 100, 1, nil)
+	f.s.importSourceRequests.mu.Lock()
 	f.s.importSourceRequests.interval = importSourceRequestInterval
+	f.s.importSourceRequests.mu.Unlock()
 	started := time.Now()
 	id := f.submit(t)
 	result := f.wait(t, id, 90*time.Second)
@@ -430,8 +432,11 @@ func TestWB06D35FHundredMemberFamilyWithin90Seconds(t *testing.T) {
  WHERE batch_id=$1::uuid AND task_kind='batch_group_copy'`, id).Scan(&attempts); err != nil || attempts != 1 {
 		t.Fatalf("100-member Family required more than one Child step: attempts=%d err=%v", attempts, err)
 	}
+	f.s.importSourceRequests.mu.Lock()
+	pacing := f.s.importSourceRequests.interval
+	f.s.importSourceRequests.mu.Unlock()
 	t.Logf("100-member Family: selections=100 products=100 elapsed=%s child_attempts=%d provider_GET=%d pacing=%s",
-		elapsed, attempts, f.calls.Load(), f.s.importSourceRequests.interval)
+		elapsed, attempts, f.calls.Load(), pacing)
 }
 func TestWB06D35CSharedMigrationWait(t *testing.T) {
 	w := copyBatchWork{Waits: map[string]copyBatchWait{"parent": {Ordinals: []int{1, 2}, Deadline: time.Unix(10000, 0)}}}

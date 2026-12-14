@@ -452,7 +452,6 @@ func TestImportAliasCoverageExplicitAndAbsentEvidence(t *testing.T) {
 	}
 }
 
-
 func TestWB06D35FFairSchedulerWeightsUseObservedLatency(t *testing.T) {
 	gate := importSourceRequestGate{interval: time.Nanosecond}
 	samples := []struct {

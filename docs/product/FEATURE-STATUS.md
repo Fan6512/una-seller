@@ -17,7 +17,7 @@
 | 生产后端 | 最后经回执确认的 revision `f0b67f4f60c0a197073cebc5d689bd9dc29d5736`；0034–0036 与 T+120 有证据。本轮未回读生产，不能用 main 或健康检查推断更新已部署或业务全验收 |
 | 生产 Schema / 图片 | 0038–0045 已见于 main（0042 店铺别名、0043 批量复制、0044 站点偏好、0045 客服回复防重）；本轮无对应生产 applied 证据，不据此推断已部署 |
 | 桌面客户端 | DS-06 收尾 [#212](https://github.com/Fan6512/una-seller/pull/212)、[#214](https://github.com/Fan6512/una-seller/pull/214)、订单详情 [#181](https://github.com/Fan6512/una-seller/pull/181)、工作台与全局 UI [#218](https://github.com/Fan6512/una-seller/pull/218) 已合并；[#220](https://github.com/Fan6512/una-seller/pull/220) 店铺别名与 0042 已合并（`2b1495d9`）。固定 Beta.1 制品不覆盖；[#216](https://github.com/Fan6512/una-seller/pull/216) Beta.2 `897aba02` 为旧 Windows QA 包，不含 #217/#218/#220 与 DESK-08 修复。[#223](https://github.com/Fan6512/una-seller/pull/223) DESK-08 已合并（`12bc397d`）；Windows 实机验收由用户于 2026-12-11 确认（逐项日志未附），未正式发布、未 OTA |
-| 商品复制 | P0：D3.5A/B/C 底座已合并（[#225](https://github.com/Fan6512/una-seller/pull/225)、[#227](https://github.com/Fan6512/una-seller/pull/227)、[#230](https://github.com/Fan6512/una-seller/pull/230)）；[#265](https://github.com/Fan6512/una-seller/pull/265) 为未合并联合候选。公共批量入口仍关闭，未部署、未真实批量执行 |
+| 商品复制 | P0：D3.5A/B/C 底座已合并（[#225](https://github.com/Fan6512/una-seller/pull/225)、[#227](https://github.com/Fan6512/una-seller/pull/227)、[#230](https://github.com/Fan6512/una-seller/pull/230)）；[#265](https://github.com/Fan6512/una-seller/pull/265) 正在收口 D3.5F 三层加权公平调度与性能硬门禁。公共批量入口仍关闭，未部署、未真实批量执行 |
 | 对象存储 | 通用 S3 适配器和隔离 MinIO 证据已具备；正式厂商/区域选择、追加区域测试及生产接入按负责人决定暂缓 |
 | 当前推进候选 | [#265](https://github.com/Fan6512/una-seller/pull/265) 批量复制联合验收与 [#266](https://github.com/Fan6512/una-seller/pull/266) 售后浏览器测试门禁仍为 Draft；[#216](https://github.com/Fan6512/una-seller/pull/216) 是旧 Windows QA。#233–#237 保留供 #265 对照，不单独抢合；#194/#232 已关闭、未合并 |
 
@@ -27,7 +27,7 @@
 
 ### 2.1 后端线
 
-1. **P0 · WB-06 商品批量复制。** D3.5A/B/C 已合并：[#225](https://github.com/Fan6512/una-seller/pull/225) 类型分流、[#227](https://github.com/Fan6512/una-seller/pull/227) 批次 API／幂等／取消、[#230](https://github.com/Fan6512/una-seller/pull/230) Coordinator／Family 证据底座（`45a90ae7`，[合并后 CI](https://github.com/Fan6512/una-seller/actions/runs/49114042757) 专项 PG17 68/68）。[#265](https://github.com/Fan6512/una-seller/pull/265) 集成 #233–#237 的设计与后续子任务、恢复、调度及桌面多选；`4da5c7ee` 的[原基线 CI](https://github.com/Fan6512/una-seller/actions/runs/49116780115) 专项 PG17 96/96、零跳过，不替代最新主线复核。先同步 main、跑精确 HEAD CI 和独立复审，再完成隔离 Windows Tauri/WebView2 联调，之后才评估合并。#233–#237 保留供追溯，不单独抢合；不恢复 #194。
+1. **P0 · WB-06 商品批量复制。** D3.5A/B/C 已合并：[#225](https://github.com/Fan6512/una-seller/pull/225) 类型分流、[#227](https://github.com/Fan6512/una-seller/pull/227) 批次 API／幂等／取消、[#230](https://github.com/Fan6512/una-seller/pull/230) Coordinator／Family 证据底座。#265 在原 PR 内完成主线同步、三层独立 Worker 与延迟驱动的加权公平调度；单件混合负载 gate-wait P95 增量 ≤1 秒、100 成员 Family 一步完成 ≤90 秒为硬门禁。随后精确 HEAD CI、独立复审；Windows Tauri/WebView2 隔离联调仍是发布前门禁。#233–#237 保留供追溯，不单独抢合；不恢复 #194。
 2. **P1 · ORD-01 / PUB-06A 同步可靠性。** [#260](https://github.com/Fan6512/una-seller/pull/260) 已合并（`03715028`，[主线 CI](https://github.com/Fan6512/una-seller/actions/runs/49123644123)通过）：详情遇 429/503 时保存成功前缀，下次从失败项续跑，不重复查前面的订单。未部署，Windows 原生/DPI 与真实平台留到发布前；ORD-01 整体仍待验收。PUB-06A 保留 4,024 条 partial，不因 42 条分层样本自动重扫；先测分页、延迟和吞吐，再考虑并发调整。
 
 ### 2.2 客户端线
@@ -135,7 +135,7 @@
 | WB-03 | 多语言编辑、图片墙、变体 SKU/成本/收益 | 已合并待验收 | DS-06A/B/C 已合并；待真实商品验证属性组合、SKU 图片/成本/库存/目标净回款保存及 100 SKU 端到端 | [#203](https://github.com/Fan6512/una-seller/pull/203) · [#205](https://github.com/Fan6512/una-seller/pull/205) · [#207](https://github.com/Fan6512/una-seller/pull/207) |
 | WB-04 | 同款整理组模型、采购信息与成员生命周期 | 已合并待验收 | API 与桌面工作区已合并，Nginx 路由已修复；待合法会话列表、创建/添加/转出/冲突/历史保留实测 | [#161](https://github.com/Fan6512/una-seller/pull/161) · [#182](https://github.com/Fan6512/una-seller/pull/182) |
 | WB-05 | 账户级定价、阶梯利润率、汇率及目标净回款 | 已合并待验收 | 计算引擎已合并/部署；待 GUI 核对商品/SKU 手动目标、恢复自动及全局设置只影响采集箱 | [#160](https://github.com/Fan6512/una-seller/pull/160) · [#168](https://github.com/Fan6512/una-seller/pull/168) |
-| WB-06 | 跨 seller_id 一次性复制到独立账号级 OwnProduct | 开发中（P0） | D3.5A/B/C 底座已合并；#265 联合候选未合并。下一门禁：对齐 main、精确 CI、独立复审及隔离 Windows 原生联调。普通批量入口仍关闭（503）；未部署、无 0043 生产应用证据、未真实执行 | [#199](https://github.com/Fan6512/una-seller/pull/199) · [#206](https://github.com/Fan6512/una-seller/pull/206) · [#208](https://github.com/Fan6512/una-seller/pull/208) · [#209](https://github.com/Fan6512/una-seller/pull/209) · [#210](https://github.com/Fan6512/una-seller/pull/210) · [#213](https://github.com/Fan6512/una-seller/pull/213) · [#215](https://github.com/Fan6512/una-seller/pull/215) · [#222](https://github.com/Fan6512/una-seller/pull/222) · [#225](https://github.com/Fan6512/una-seller/pull/225) · [#227](https://github.com/Fan6512/una-seller/pull/227) · [#230](https://github.com/Fan6512/una-seller/pull/230) · [#265](https://github.com/Fan6512/una-seller/pull/265) |
+| WB-06 | 跨 seller_id 一次性复制到独立账号级 OwnProduct | 开发中（P0） | D3.5A/B/C 底座已合并；#265 联合候选补齐 D3.5F 三层加权公平调度。硬门禁：单件混合负载 gate-wait P95 相对单件基线增量 ≤1 秒；100 成员 Family 完整核验与入库 ≤90 秒且 Child 一步完成。普通批量入口仍关闭（503）；未部署、无 0043 生产应用证据、未真实执行 | [#199](https://github.com/Fan6512/una-seller/pull/199) · [#206](https://github.com/Fan6512/una-seller/pull/206) · [#208](https://github.com/Fan6512/una-seller/pull/208) · [#209](https://github.com/Fan6512/una-seller/pull/209) · [#210](https://github.com/Fan6512/una-seller/pull/210) · [#213](https://github.com/Fan6512/una-seller/pull/213) · [#215](https://github.com/Fan6512/una-seller/pull/215) · [#222](https://github.com/Fan6512/una-seller/pull/222) · [#225](https://github.com/Fan6512/una-seller/pull/225) · [#227](https://github.com/Fan6512/una-seller/pull/227) · [#230](https://github.com/Fan6512/una-seller/pull/230) · [#265](https://github.com/Fan6512/una-seller/pull/265) |
 | IMG-01 | Mercado Libre 官方图片上传与 Picture ID 管理 | 暂缓 / 依赖阻塞 | 等 CBT-02 可销售商品、合法素材、正式存储决策及单独官方写入授权 | — |
 | IMG-01A | 图片资产模型、不可变版本、用户隔离与引用管理 | 已合并待验收 | #197 最小模型与隔离 PG17 验收通过；0038 未有生产 applied 证据 | [#197](https://github.com/Fan6512/una-seller/pull/197) |
 | IMG-01B | 通用 S3 私有存储适配器与短期签名读取 | 已合并待验收 | 适配器/MinIO 隔离验证通过；正式厂商/区域选择和生产接入按负责人决定暂缓 | [#197](https://github.com/Fan6512/una-seller/pull/197) |
@@ -218,7 +218,7 @@
 |---|---|---|
 | 后端生产 | revision `f0b67f4f` 已部署；0034–0036 applied；T+120 通过；认证态业务仍未全验收 | 新部署须有独立候选、回滚策略、迁移清单和真实验收；禁止直接回滚旧二进制覆盖新数据 |
 | 图片 Schema | 0038–0041 仅确认进入 main，当前无生产 applied 证据 | 单独核对生产 migration ledger、旧 writer/任务、备份和停写窗口，获批准后执行 |
-| 商品复制 | P0；`UNA_SELLER_COPY_TASKS_ENABLED` 默认关闭，D3.5B 批次 API 编译期关闭（公共路由 503）；0043 无生产 applied 证据，未核实运行库实时版本，未授权执行 0043。 | WB-06E、容量/并发/限流保护、真实业务证据及单独生产授权全部通过 |
+| 商品复制 | P0：D3.5A/B/C 底座已合并（[#225](https://github.com/Fan6512/una-seller/pull/225)、[#227](https://github.com/Fan6512/una-seller/pull/227)、[#230](https://github.com/Fan6512/una-seller/pull/230)）；[#265](https://github.com/Fan6512/una-seller/pull/265) 正在收口 D3.5F 三层加权公平调度与性能硬门禁。公共批量入口仍关闭，未部署、未真实批量执行 |
 | 图片 Worker | `UNA_SELLER_COPY_IMAGE_WORKER_ENABLED` 默认关闭 | 必要图片 ready 闭环、存储 profile 一致性、限流/容量保护和单独授权 |
 | 对象存储 | 通用 S3 适配器及 MinIO 隔离验证已完成；正式厂商/区域与生产接入暂缓 | 恢复时重新核对成本、网络、性能、数据位置、私有桶和回滚；不默认选 COS/R2/七牛 |
 | Webhook | orders/shipments/claims 为当前启用主题；items/questions/messages 未启用 | 新主题必须逐项验证官方订阅、处理器、权限、幂等、回放和回滚 |
