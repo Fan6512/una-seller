@@ -89,6 +89,21 @@ window.fetch = (path, options) => {
     return Promise.resolve(Response.json({ items: [{ category_id: "CBT2", category_name: "Other", domain_name: "Mixed",
       path: [{ id: "CBT1", name: "Home" }, { id: "CBT2", name: "Other" }], path_zh: ["家居", "Other"] }] }));
   }
+  if (url.pathname.endsWith("/price-automation")) {
+    const listingId = url.pathname.split("/").at(-2);
+    if (listingId === "MLB1") return Promise.resolve(Response.json({
+      item_id: listingId, state: "inactive", checked_at: "2026-12-14T05:00:00Z",
+    }));
+    if (listingId === "MLB2") return Promise.resolve(Response.json({
+      item_id: listingId, state: "protected",
+      automation: { status: "PAUSED", item_rule: { rule_id: "INT_EXT" }, min_price: 10, max_price: 20 },
+      checked_at: "2026-12-14T05:00:00Z",
+    }));
+    if (listingId === "MLB4") return Promise.resolve(Response.json({
+      item_id: listingId, state: "inactive", checked_at: "2026-12-14T05:00:00Z",
+    }));
+    return Promise.resolve(Response.json({ error: "fixture unavailable" }, { status: 502 }));
+  }
   const id = url.searchParams.get("category_id");
   if (id === "CBT4") return Promise.resolve(Response.json({ error: "upstream failed" }, { status: 502 }));
   if (!options.headers.Authorization) throw Error("missing bearer");
@@ -675,6 +690,9 @@ try {
     key: listing.id, listing, site: "MLB", logistic: "remote", store: "fixture", members: [listing], onDirtyChange: () => {},
   })));
   showPublished(published);
+  await loaded(".published-price-automation-status", "未配置平台自动调价");
+  assert(!document.querySelector('input[min="0.01"]').disabled,
+    "verified inactive automation should leave the local price draft editable");
   await loaded(".published-category-path", "Home / Other");
   await loaded(".published-hint", "家居 / 其他");
   await loaded(".published-category-path", "Jarras");
@@ -689,10 +707,21 @@ try {
   const publishedDraft = JSON.parse(localStorage.getItem("una-seller:published-draft:v1:fixture:MLB:remote:MLB1"));
   assert(publishedDraft.attributes.BRAND === "Generic" && publishedDraft.attributes.ITEM_CONDITION === "Usado",
     "Chinese presentation changed the saved draft values");
-  showPublished({ ...published, id: "MLB2", cbt_category_path: undefined });
+  showPublished({ ...published, id: "MLB2", tags: ["dynamic_standard_price"], cbt_category_path: undefined });
+  await loaded(".published-price-automation-status", "平台自动调价配置");
+  assert(document.querySelector('input[min="0.01"]').disabled,
+    "paused platform automation must still protect the local price draft");
   await loaded(".published-category-path", "Jarras");
   assert(![...document.querySelectorAll(".published-category-path,.published-hint")].some(node => node.textContent.includes("家居") || node.textContent.includes("Home / Other")),
     "site-only listing reused another listing's CBT breadcrumb");
+  showPublished({ ...published, id: "MLB3", tags: [] });
+  await loaded(".published-price-automation-status", "无法核验平台自动调价状态");
+  assert(document.querySelector('input[min="0.01"]').disabled,
+    "unknown automation state must fail closed and lock the local price draft");
+  showPublished({ ...published, id: "MLB4", tags: ["dynamic_standard_price"] });
+  await loaded(".published-price-automation-status", "无法核验平台自动调价状态");
+  assert(document.querySelector('input[min="0.01"]').disabled,
+    "a persisted dynamic_standard_price tag must not be cleared by a contradictory inactive lookup");
   // Exercise the production view + editor + navigation guard, not a mocked guard.
   let replaceItems, rerenderGallery, openedProduct=null;
   const copyStore=createCopyTaskStore("fixture-copy-guard");
