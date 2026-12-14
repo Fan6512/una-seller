@@ -553,3 +553,90 @@ func TestWB06D35FFairSchedulerSingleP95WithinOneSecond(t *testing.T) {
 	t.Logf("single gate-wait P95 n=%d baseline=%s mixed n=%d mixed=%s delta=%s; coordinator and child each completed 100 requests",
 		len(baseline[importSourceLaneSingle]), baseP95, len(mixed[importSourceLaneSingle]), mixedP95, mixedP95-baseP95)
 }
+
+func TestWB06D35FFairSchedulerContinuousSingleLoad(t *testing.T) {
+	gate := importSourceRequestGate{interval: time.Millisecond}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	const singleWorkers, singlePerWorker = 16, 100
+	const batchWorkers, batchPerWorker = 4, 20
+	const singleTotal = singleWorkers * singlePerWorker
+	const coordinatorTotal = batchWorkers * batchPerWorker
+	const childTotal = batchWorkers * batchPerWorker
+
+	var workers sync.WaitGroup
+	var mu sync.Mutex
+	var completed [importSourceLaneCount]int
+	var singleAtBatchCompletion int
+	var batchCompletionCaptured bool
+	errs := make(chan error, singleWorkers+2*batchWorkers)
+	startSingles := make(chan struct{})
+	firstSinglePermit := make(chan struct{}, 1)
+
+	run := func(lane importSourceLane, count int, start <-chan struct{}, notify chan<- struct{}) {
+		defer workers.Done()
+		<-start
+		for i := 0; i < count; i++ {
+			if err := gate.acquireLane(ctx, lane); err != nil {
+				errs <- err
+				return
+			}
+			if notify != nil && i == 0 {
+				select {
+				case notify <- struct{}{}:
+				default:
+				}
+			}
+			time.Sleep(500 * time.Microsecond)
+			gate.releaseMeasured(http.StatusOK, "", 500*time.Microsecond)
+			mu.Lock()
+			completed[lane]++
+			if !batchCompletionCaptured &&
+				completed[importSourceLaneCoordinator] == coordinatorTotal &&
+				completed[importSourceLaneChild] == childTotal {
+				singleAtBatchCompletion = completed[importSourceLaneSingle]
+				batchCompletionCaptured = true
+			}
+			mu.Unlock()
+		}
+	}
+
+	for i := 0; i < singleWorkers; i++ {
+		workers.Add(1)
+		go run(importSourceLaneSingle, singlePerWorker, startSingles, firstSinglePermit)
+	}
+	close(startSingles)
+	select {
+	case <-firstSinglePermit:
+	case <-ctx.Done():
+		t.Fatal("single lane did not receive its first permit")
+	}
+
+	startBatch := make(chan struct{})
+	for i := 0; i < batchWorkers; i++ {
+		workers.Add(2)
+		go run(importSourceLaneCoordinator, batchPerWorker, startBatch, nil)
+		go run(importSourceLaneChild, batchPerWorker, startBatch, nil)
+	}
+	close(startBatch)
+	workers.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if completed[importSourceLaneSingle] != singleTotal ||
+		completed[importSourceLaneCoordinator] != coordinatorTotal ||
+		completed[importSourceLaneChild] != childTotal {
+		t.Fatalf("incomplete sustained load: single=%d coordinator=%d child=%d",
+			completed[importSourceLaneSingle], completed[importSourceLaneCoordinator], completed[importSourceLaneChild])
+	}
+	if !batchCompletionCaptured || singleAtBatchCompletion <= 0 || singleAtBatchCompletion >= singleTotal {
+		t.Fatalf("batch lanes did not finish while single backlog remained: single_at_batch_completion=%d total_single=%d",
+			singleAtBatchCompletion, singleTotal)
+	}
+	t.Logf("continuous backlog: single=%d/%d before both batch lanes completed; coordinator=%d/%d child=%d/%d",
+		singleAtBatchCompletion, singleTotal, coordinatorTotal, coordinatorTotal, childTotal, childTotal)
+}

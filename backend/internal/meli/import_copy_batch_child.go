@@ -18,7 +18,7 @@ import (
 type copyBatchChild struct {
 	copyTask
 	Batch, Group, Digest, Recovery, Settlement string
-	Reserved, EvidenceBytes                    int
+	Reserved, EvidenceBytes, PlanRevision       int
 	Created, Started                           time.Time
 	Rep                                        copyBatchAnchor
 	Proof                                      *copyBatchFamilyProofV1
@@ -33,18 +33,18 @@ func (s *Service) claimCopyBatchChild(ctx context.Context) (copyBatchChild, erro
 	var c copyBatchChild
 	c.Started = time.Now()
 	err := s.db.QueryRow(ctx, `WITH batch AS MATERIALIZED (
- SELECT b.id,b.owner_user_id,t.id AS task,t.batch_group_id AS gid
+ SELECT b.id,b.owner_user_id,t.id AS task,t.batch_group_id AS gid,b.plan_revision
  FROM app.meli_copy_batches b JOIN app.meli_copy_tasks t ON t.batch_id=b.id AND t.owner_user_id=b.owner_user_id
  WHERE b.state IN ('resolving','copying') AND b.cancelled_at IS NULL AND t.task_kind='batch_group_copy'
  AND ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp()) OR
       (t.state='running' AND t.lease_until<=clock_timestamp()))
  ORDER BY CASE WHEN t.state='running' THEN t.lease_until ELSE t.next_due_at END,t.id LIMIT 1 FOR UPDATE OF b SKIP LOCKED
 ), grp AS MATERIALIZED (
- SELECT g.*,b.task FROM batch b JOIN app.meli_copy_batch_groups g ON g.batch_id=b.id AND g.owner_user_id=b.owner_user_id AND g.id=b.gid
+ SELECT g.*,b.task,b.plan_revision FROM batch b JOIN app.meli_copy_batch_groups g ON g.batch_id=b.id AND g.owner_user_id=b.owner_user_id AND g.id=b.gid
  WHERE g.state='released' AND app.meli_copy_batch_partition_is_active(g.owner_user_id,g.batch_id,g.merchant_id)
  FOR UPDATE OF g SKIP LOCKED
 ), picked AS MATERIALIZED (
- SELECT t.id,g.evidence_digest,
+ SELECT t.id,g.evidence_digest,g.plan_revision,
  t.state='running' AND t.settlement_reason IS NULL AND t.identity_recovery_state IS DISTINCT FROM 'block_required' AS expired,
  COALESCE(t.settlement_reason, CASE
  WHEN t.error_code='uptin_migrating' AND t.created_at+interval '24 hours'<=clock_timestamp() THEN 'uptin_migration_deadline'
@@ -62,9 +62,9 @@ UPDATE app.meli_copy_tasks t SET state='running',lease_token=gen_random_uuid(),l
  FROM picked p WHERE t.id=p.id RETURNING t.id::text,t.owner_user_id::text,t.batch_id::text,t.batch_group_id::text,
  t.store_id::text,t.merchant_id,t.child_seller_id,t.item_id,t.site_id,t.logistic_type,t.lease_token::text,
  t.failures,t.attempts,t.created_at,t.checkpoint,t.error_code,t.provider_get_attempts_reserved,
- COALESCE(t.identity_recovery_state,''),COALESCE(t.settlement_reason,''),p.evidence_digest`, maxCopyFailures).Scan(
+ COALESCE(t.identity_recovery_state,''),COALESCE(t.settlement_reason,''),p.evidence_digest,p.plan_revision`, maxCopyFailures).Scan(
 		&c.ID, &c.Owner, &c.Batch, &c.Group, &c.Store, &c.Merchant, &c.Child, &c.Item, &c.Scope.Site, &c.Scope.Logistic, &c.Lease,
-		&c.Failures, &c.Attempts, &c.Created, &c.Checkpoint, &c.ErrorCode, &c.Reserved, &c.Recovery, &c.Settlement, &c.Digest)
+		&c.Failures, &c.Attempts, &c.Created, &c.Checkpoint, &c.ErrorCode, &c.Reserved, &c.Recovery, &c.Settlement, &c.Digest, &c.PlanRevision)
 	return c, err
 }
 
@@ -86,8 +86,7 @@ func (s *Service) reserveCopyBatchChildGET(ctx context.Context, c *copyBatchChil
  UPDATE app.meli_copy_tasks t SET identity_recovery_state='pending',provider_get_attempts_reserved=provider_get_attempts_reserved+1
  FROM g WHERE t.owner_user_id=$1 AND t.batch_id=$2 AND t.batch_group_id=g.id AND t.id=$4 AND t.lease_token=$5
  AND t.state='running' AND t.lease_until>clock_timestamp() AND t.task_kind='batch_group_copy' AND t.settlement_reason IS NULL
- AND t.identity_recovery_state IS DISTINCT FROM 'block_required' AND t.provider_get_attempts_reserved=$6
- AND NOT EXISTS (SELECT FROM app.meli_copy_tasks WHERE task_kind='single_copy' AND ((state IN ('queued','retry_wait') AND next_due_at<=clock_timestamp()) OR (state='running' AND lease_until<=clock_timestamp())))`,
+ AND t.identity_recovery_state IS DISTINCT FROM 'block_required' AND t.provider_get_attempts_reserved=$6`,
 		c.Owner, c.Batch, c.Group, c.ID, c.Lease, c.Reserved, c.Digest)
 	if err != nil {
 		return errors.Join(errCopyBatchGETReservationUnknown, err)
@@ -473,8 +472,11 @@ func (c *copyBatchChild) lockPartition(ctx context.Context, tx pgx.Tx) (string, 
 	}
 	var parts copyBatchPartitions
 	var total int
+	if c.PlanRevision <= 0 {
+		return "", 0, 0, errCopyLeaseLost
+	}
 	if err = tx.QueryRow(ctx, `SELECT sealed_merchant_partitions,identity_evidence_bytes FROM app.meli_copy_batches
- WHERE owner_user_id=$1 AND id=$2 AND state IN ('resolving','copying') AND cancelled_at IS NULL AND plan_revision=1 FOR UPDATE`, c.Owner, c.Batch).Scan(&parts, &total); err != nil {
+ WHERE owner_user_id=$1 AND id=$2 AND state IN ('resolving','copying') AND cancelled_at IS NULL AND plan_revision=$3 FOR UPDATE`, c.Owner, c.Batch, c.PlanRevision).Scan(&parts, &total); err != nil {
 		return "", 0, 0, err
 	}
 	index := slices.IndexFunc(parts.Partitions, func(p copyBatchPartition) bool { return p.Merchant == c.Merchant && p.AuthorizationState == "active" })
@@ -485,8 +487,8 @@ func (c *copyBatchChild) lockPartition(ctx context.Context, tx pgx.Tx) (string, 
 	rows, err := tx.Query(ctx, `SELECT g.id::text,g.state,g.identity_model,g.identity_key,g.representative_ordinal,
  COALESCE(g.planning_identity_evidence,e.identity_evidence),COALESCE(g.evidence_digest,''),COALESCE(g.planning_evidence_version,e.evidence_version,0)
  FROM app.meli_copy_batch_groups g LEFT JOIN app.meli_copy_batch_group_evidence e ON e.owner_user_id=g.owner_user_id AND e.batch_id=g.batch_id AND e.group_id=g.id
- WHERE g.owner_user_id=$1 AND g.batch_id=$2 AND g.merchant_id=$3 AND g.plan_revision=1
- ORDER BY g.id FOR UPDATE OF g`, c.Owner, c.Batch, c.Merchant)
+ WHERE g.owner_user_id=$1 AND g.batch_id=$2 AND g.merchant_id=$3 AND g.plan_revision=$4
+ ORDER BY g.id FOR UPDATE OF g`, c.Owner, c.Batch, c.Merchant, c.PlanRevision)
 	if err != nil {
 		return "", 0, 0, err
 	}

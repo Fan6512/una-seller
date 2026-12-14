@@ -323,13 +323,10 @@ func (s *Service) reserveCopyBatchCoordinatorGETWithCommit(ctx context.Context, 
 	var batchState string
 	var reserved int
 	var cancelledAt *time.Time
-	var singleDue bool
-	err = tx.QueryRow(ctx, `SELECT state,provider_get_attempts_reserved,cancelled_at,
- EXISTS(SELECT 1 FROM app.meli_copy_tasks WHERE task_kind='single_copy' AND
- ((state IN ('queued','retry_wait') AND next_due_at<=clock_timestamp()) OR (state='running' AND lease_until<=clock_timestamp())))
+	err = tx.QueryRow(ctx, `SELECT state,provider_get_attempts_reserved,cancelled_at
  FROM app.meli_copy_batches
  WHERE owner_user_id=$1::uuid AND id=$2::uuid
- FOR UPDATE`, task.Owner, task.BatchID).Scan(&batchState, &reserved, &cancelledAt, &singleDue)
+ FOR UPDATE`, task.Owner, task.BatchID).Scan(&batchState, &reserved, &cancelledAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errCopyBatchCoordinatorLeaseLost
 	}
@@ -362,9 +359,6 @@ func (s *Service) reserveCopyBatchCoordinatorGETWithCommit(ctx context.Context, 
 	}
 	if reserved >= copyBatchCoordinatorMaxGET {
 		return errCopyBatchGETCapacity
-	}
-	if singleDue {
-		return ErrCopyBatchCoordinatorStepYield
 	}
 	tag, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches
  SET provider_get_attempts_reserved=provider_get_attempts_reserved+1,updated_at=clock_timestamp()

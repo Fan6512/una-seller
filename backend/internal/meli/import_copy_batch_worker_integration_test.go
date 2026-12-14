@@ -30,6 +30,13 @@ func TestWB06D35FWorkerGate(t *testing.T) {
 	if _, err := db.Exec(ctx, "ALTER TABLE app.meli_copy_batch_groups DISABLE TRIGGER meli_copy_batch_groups_integrity_deferred"); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := db.Exec(cleanupCtx, "ALTER TABLE app.meli_copy_batch_groups ENABLE TRIGGER meli_copy_batch_groups_integrity_deferred"); err != nil {
+			t.Errorf("restore batch group integrity trigger: %v", err)
+		}
+	})
 	if err := s.checkBatchWorkerSchema(ctx); err == nil || !s.CopyTasksEnabled() {
 		t.Fatal("partial schema did not isolate batch queue")
 	}
@@ -409,6 +416,68 @@ func TestWB06D35FSinglePreemptsBatch(t *testing.T) {
 	var done bool
 	if err = f.s.db.QueryRow(ctx, `SELECT state='completed' AND product_id IS NOT NULL FROM app.meli_copy_tasks WHERE id=$1`, single.ID).Scan(&done); err != nil || !done || result.Stats.CompletedProducts != 1 {
 		t.Fatalf("single=%t batch=%+v err=%v", done, result.Stats, err)
+	}
+}
+
+func TestWB06D35FFairBatchProgressWithSingleBacklog(t *testing.T) {
+	f := wb06StartBatch(t, 2, nil)
+	ctx := t.Context()
+	row := f.input.Selections[0]
+	const singleTasks = 48
+	taskIDs := make([]string, 0, singleTasks)
+	for i := 0; i < singleTasks; i++ {
+		requestID := fmt.Sprintf("aa000000-0000-4000-8000-%012d", 9000+i)
+		status, err := f.s.StartCopyTask(ctx, f.owner, CopyTaskInput{
+			RequestID: requestID, StoreID: row.StoreID, Site: row.Site,
+			Logistic: row.Logistic, ItemID: row.ItemID,
+		})
+		if err != nil {
+			t.Fatalf("queue single task %d: %v", i, err)
+		}
+		taskIDs = append(taskIDs, status.ID)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		for _, id := range taskIDs {
+			status, err := f.s.GetCopyTask(cleanupCtx, f.owner, id)
+			if err != nil || status.State == "completed" || status.State == "cancelled" {
+				continue
+			}
+			if _, err := f.s.CancelCopyTask(cleanupCtx, f.owner, id); err != nil && !errors.Is(err, ErrCopyTaskTerminal) {
+				t.Errorf("cancel remaining single task %s: %v", id, err)
+			}
+		}
+	})
+	batchID := f.submit(t)
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var completedGroups, pendingSingles int
+		err := f.s.db.QueryRow(ctx, `SELECT
+ count(*) FILTER (WHERE task_kind='batch_group_copy' AND state='completed'),
+ count(*) FILTER (WHERE task_kind='single_copy' AND state IN ('queued','running','retry_wait'))
+ FROM app.meli_copy_tasks
+ WHERE owner_user_id=$1 AND ((batch_id=$2::uuid AND task_kind='batch_group_copy') OR task_kind='single_copy')`,
+			f.owner, batchID).Scan(&completedGroups, &pendingSingles)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if completedGroups > 0 {
+			if pendingSingles == 0 {
+				t.Fatal("batch made progress only after the single-copy backlog drained")
+			}
+			t.Logf("batch groups completed=%d while %d single tasks remained queued/running/retry_wait", completedGroups, pendingSingles)
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("batch did not make progress while single-copy backlog remained")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	result := f.wait(t, batchID, 45*time.Second)
+	if result.State != "completed" || result.Stats.CompletedProducts != 2 ||
+		result.Stats.CompletedRows != 8 || result.Stats.DeduplicatedRows != 6 {
+		t.Fatalf("mixed-load batch outcome %+v", result.Stats)
 	}
 }
 

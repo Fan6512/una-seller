@@ -48,6 +48,7 @@ type importSourceGateWaiter struct {
 	ctx   context.Context
 	lane  importSourceLane
 	ready chan struct{}
+	cost  time.Duration
 }
 
 // importSourceRequestGate serializes source GETs and applies one shared
@@ -64,8 +65,8 @@ type importSourceRequestGate struct {
 	interval   time.Duration // injectable only for deterministic tests
 
 	latencyEWMA [importSourceLaneCount]time.Duration
-	virtualTime float64
-	finish      [importSourceLaneCount]float64
+	deficit     [importSourceLaneCount]time.Duration
+	cursor      importSourceLane
 }
 
 // acquire preserves the historical single-copy default for callers that do
@@ -104,6 +105,16 @@ func (g *importSourceRequestGate) cancelWaiter(w *importSourceGateWaiter) {
 	defer g.mu.Unlock()
 	if g.active == w {
 		g.active = nil
+		// The waiter was selected but never received a permit. Refund its
+		// estimated service cost so cancellation cannot consume lane credit.
+		g.deficit[w.lane] += w.cost
+		if len(g.queues[w.lane]) == 0 {
+			g.deficit[w.lane] = 0
+		} else if g.deficit[w.lane] < g.estimateLocked(w.lane) {
+			g.cursor = (w.lane + 1) % importSourceLaneCount
+		} else {
+			g.cursor = w.lane
+		}
 		g.dispatchLocked()
 		return
 	}
@@ -111,19 +122,31 @@ func (g *importSourceRequestGate) cancelWaiter(w *importSourceGateWaiter) {
 	for i, queued := range queue {
 		if queued == w {
 			g.queues[w.lane] = append(queue[:i], queue[i+1:]...)
+			if len(g.queues[w.lane]) == 0 {
+				g.deficit[w.lane] = 0
+			}
 			return
 		}
 	}
 }
 
 func (g *importSourceRequestGate) estimateLocked(lane importSourceLane) time.Duration {
-	if estimate := g.latencyEWMA[lane]; estimate > 0 {
-		return estimate
+	estimate := g.latencyEWMA[lane]
+	if estimate <= 0 {
+		estimate = g.interval
+		if estimate <= 0 {
+			estimate = importSourceRequestInterval
+		}
 	}
-	if g.interval > 0 {
-		return g.interval
+	// Keep one anomalously slow request from creating unbounded scheduler
+	// quanta, while retaining its effect in the EWMA over subsequent samples.
+	if estimate < time.Millisecond {
+		return time.Millisecond
 	}
-	return importSourceRequestInterval
+	if estimate > 30*time.Second {
+		return 30 * time.Second
+	}
+	return estimate
 }
 
 // weightsLocked derives all three service weights from observed per-lane GET
@@ -151,38 +174,45 @@ func (g *importSourceRequestGate) weightSnapshot() [importSourceLaneCount]time.D
 	return g.weightsLocked()
 }
 
-// dispatchLocked applies weighted fair queueing using the measured service
-// time divided by the current lane weight. The virtual finish tag is advanced
-// only for the selected lane, so a continuously queued lane cannot starve.
+// dispatchLocked uses latency-aware weighted deficit round robin. Each
+// backlogged lane receives one measured-service-time quantum per visit;
+// Single receives twice the largest measured lane quantum, so it has the
+// highest weight without excluding either batch lane. Empty lanes discard
+// credit and cannot accumulate a burst while idle.
 func (g *importSourceRequestGate) dispatchLocked() {
 	if g.active != nil {
 		return
 	}
 	weights := g.weightsLocked()
-	bestLane := importSourceLaneCount
-	bestFinish := 0.0
-	for lane := importSourceLane(0); lane < importSourceLaneCount; lane++ {
+	for visited := 0; visited < int(importSourceLaneCount); visited++ {
+		lane := g.cursor
 		if len(g.queues[lane]) == 0 {
+			g.deficit[lane] = 0
+			g.cursor = (lane + 1) % importSourceLaneCount
 			continue
 		}
-		start := g.finish[lane]
-		if g.virtualTime > start {
-			start = g.virtualTime
+		cost := g.estimateLocked(lane)
+		if g.deficit[lane] < cost {
+			g.deficit[lane] += weights[lane]
 		}
-		finish := start + float64(g.estimateLocked(lane))/float64(weights[lane])
-		if bestLane == importSourceLaneCount || finish < bestFinish {
-			bestLane, bestFinish = lane, finish
+		if g.deficit[lane] < cost {
+			g.cursor = (lane + 1) % importSourceLaneCount
+			continue
 		}
-	}
-	if bestLane == importSourceLaneCount {
+		w := g.queues[lane][0]
+		g.queues[lane] = g.queues[lane][1:]
+		w.cost = cost
+		g.deficit[lane] -= cost
+		if len(g.queues[lane]) == 0 {
+			g.deficit[lane] = 0
+			g.cursor = (lane + 1) % importSourceLaneCount
+		} else if g.deficit[lane] < g.estimateLocked(lane) {
+			g.cursor = (lane + 1) % importSourceLaneCount
+		}
+		g.active = w
+		go g.grant(w)
 		return
 	}
-	g.finish[bestLane] = bestFinish
-	g.virtualTime = bestFinish
-	w := g.queues[bestLane][0]
-	g.queues[bestLane] = g.queues[bestLane][1:]
-	g.active = w
-	go g.grant(w)
 }
 
 func (g *importSourceRequestGate) grant(w *importSourceGateWaiter) {
@@ -256,6 +286,9 @@ func (g *importSourceRequestGate) releaseMeasured(status int, retryAfter string,
 		} else {
 			g.latencyEWMA[w.lane] = (7*previous + elapsed) / 8
 		}
+	}
+	if len(g.queues[w.lane]) == 0 {
+		g.deficit[w.lane] = 0
 	}
 	g.active = nil
 	g.dispatchLocked()

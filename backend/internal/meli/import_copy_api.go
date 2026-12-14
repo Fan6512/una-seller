@@ -177,19 +177,6 @@ func (s *Service) checkBatchWorkerSchema(ctx context.Context) error {
 	return nil
 }
 
-func (s *Service) runCopyBatchStep(parent context.Context) (bool, error) {
-	ctx, cancel := context.WithTimeout(parent, 100*time.Second)
-	defer cancel()
-	task, err := s.claimCopyBatchCoordinatorTask(ctx)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return s.processCopyBatchChild(ctx)
-	}
-	if err != nil {
-		return false, err
-	}
-	return true, s.runCopyBatchCoordinator(ctx, task)
-}
-
 func (s *Service) runCopyBatchCoordinatorStep(parent context.Context) (bool, error) {
 	ctx, cancel := context.WithTimeout(parent, 100*time.Second)
 	defer cancel()
