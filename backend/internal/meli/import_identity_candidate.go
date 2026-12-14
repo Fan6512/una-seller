@@ -384,10 +384,11 @@ func copyBatchIdentityFromFamilyProof(owner, merchant, child string, selection c
 		return importIdentityCandidate{}, true, ErrListingIdentity
 	}
 	candidate := importIdentityCandidate{
-		Key: ImportSourceKey{owner, merchant, "up", selectedProof.FamilyID},
-		Parent: selected.Root, Siteless: member,
-		Members: slices.Clone(selectedProof.MemberIDs),
-		Mappings: copyBatchFamilyProofIdentityMappings(*selectedProof),
+		Key:         ImportSourceKey{owner, merchant, "up", selectedProof.FamilyID},
+		Parent:      selected.Root,
+		Siteless:    member,
+		Members:     slices.Clone(selectedProof.MemberIDs),
+		Mappings:    copyBatchFamilyProofIdentityMappings(*selectedProof),
 		FamilyProof: selectedProof,
 	}
 	if !validCopyBatchIdentity(owner, merchant, candidate) {
