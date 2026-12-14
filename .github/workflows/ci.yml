@@ -44,7 +44,7 @@ jobs:
           else
             changed_files="$(git diff --name-only "$BASE_SHA" HEAD)"
             printf '%s\n' "$changed_files" | bash scripts/ci/changed-scopes.sh >> "$GITHUB_OUTPUT"
-            if grep -Eq '^backend/internal/meli/(import_d3_3_performance_test|import_source(_gate)?|import_selected_segment|oauth|import_copy_api)\.go
+            if grep -Eq '^backend/internal/meli/(import_d3_3_performance_test|import_source(_gate)?|import_selected_segment|oauth|import_copy_api)\.go$' <<< "$changed_files"; then
               echo 'wb06d33=true' >> "$GITHUB_OUTPUT"
             else
               echo 'wb06d33=false' >> "$GITHUB_OUTPUT"
