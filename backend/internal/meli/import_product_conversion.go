@@ -276,7 +276,7 @@ func projectImportProduct(source ImportSource) (importProductCandidate, error) {
 			}
 		}
 		for id, attr := range common {
-			if id != "SELLER_SKU" {
+			if id != "SELLER_SKU" && id != "SIZE_GRID_ROW_ID" {
 				parentAttributes = append(parentAttributes, attr)
 				for i := range rows {
 					delete(rows[i].attrs, id)
@@ -571,6 +571,9 @@ func importProductAttributes(raw json.RawMessage) ([]importProductAttribute, err
 			if nested.UnitID != "" {
 				a.UnitID = nested.UnitID
 			}
+		}
+		if (a.ID == "SIZE_GRID_ID" || a.ID == "SIZE_GRID_ROW_ID") && (strings.TrimSpace(a.Value) == "" || a.Multi != "" || (a.ValueID != "" && a.ValueID != a.Value)) {
+			return nil, ErrImportConversionReview
 		}
 		if strings.TrimSpace(a.Value) == "" && a.ValueID == "" && a.Multi == "" {
 			continue

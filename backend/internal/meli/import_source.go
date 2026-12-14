@@ -177,7 +177,19 @@ func (s *Service) importSourceGetterWithRetry(ctx context.Context, token string,
 			return err
 		}
 		total += len(raw)
-		if status != http.StatusOK || total > 16<<20 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		if total > 16<<20 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return ErrImportSourceIncomplete
+		}
+		switch status {
+		case http.StatusOK:
+		case http.StatusPartialContent:
+			if timing.contentRange {
+				return ErrImportSourceIncomplete
+			}
+			if err := validatePartialImportItem(path, raw); err != nil {
+				return err
+			}
+		default:
 			return ErrImportSourceIncomplete
 		}
 		if err := json.Unmarshal(raw, target); err != nil {
@@ -185,6 +197,121 @@ func (s *Service) importSourceGetterWithRetry(ctx context.Context, token string,
 		}
 		return nil
 	}
+}
+
+// Validate before any raw-body checkpoint or cache. The caller must still
+// prove authorization, parent/alias coverage and UP/Family or Legacy mapping.
+func validatePartialImportItem(path string, raw json.RawMessage) error {
+	var item struct {
+		ImportSourceItem
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(raw, &item) != nil || len(item.Error) > 0 || !listingID.MatchString(item.ID) ||
+		path != "/marketplace/items/"+item.ID+"?include_attributes=all" {
+		return ErrImportSourceIncomplete
+	}
+	if item.Site != item.ID[:3] || !sellerID.MatchString(item.Seller.String()) {
+		return ErrListingIdentity
+	}
+	if item.Site == "CBT" {
+		if (item.Global != "" && item.Global != item.ID) || (item.Parent != "" && item.Parent != item.ID) {
+			return ErrListingIdentity
+		}
+		for _, link := range item.Markets {
+			if (link.Parent != "" && link.Parent != item.ID) || (link.ParentSeller != "" && link.ParentSeller != item.Seller) ||
+				(link.Siteless != "" && item.UP != "" && item.UP != expectedCBTParentUPID(link.Siteless)) {
+				return ErrListingIdentity
+			}
+		}
+	} else {
+		if _, err := importParent(item.ImportSourceItem); err != nil || item.Logistic == "" {
+			return ErrImportSourceIncomplete
+		}
+	}
+	if strings.TrimSpace(item.Title) == "" || !categoryIDPattern.MatchString(item.Category) || !strings.HasPrefix(item.Category, item.Site) {
+		return ErrImportSourceIncomplete
+	}
+	pictures, err := decodeImportPictures(item.Pictures)
+	if err != nil || len(pictures) == 0 || slices.ContainsFunc(pictures, func(p importPicture) bool { return p.ID == "" && importPictureURL(p) == "" }) {
+		return ErrImportSourceIncomplete
+	}
+	attrs, err := importProductAttributes(item.Attributes)
+	if err != nil || len(attrs) == 0 {
+		return ErrImportSourceIncomplete
+	}
+	var variants []struct {
+		ID         json.Number     `json:"id"`
+		Attributes json.RawMessage `json:"attributes"`
+		Options    json.RawMessage `json:"attribute_combinations"`
+	}
+	if json.Unmarshal(item.Variations, &variants) != nil || variants == nil || len(variants) > 100 {
+		return ErrImportSourceIncomplete
+	}
+	// UP variants are projected from their own UP/parent attributes, not
+	// from a nested Legacy variation list. Never discard an ambiguous row.
+	up := importUPHint(item.ImportSourceItem) || slices.ContainsFunc(item.Markets, func(l importLink) bool {
+		return l.Siteless != "" || l.UP != "" || l.ParentUP != ""
+	})
+	if up && len(variants) != 0 {
+		return ErrImportSourceIncomplete
+	}
+	grid, topRow := "", ""
+	for _, a := range attrs {
+		switch a.ID {
+		case "SIZE_GRID_ID":
+			grid = a.Value
+			if !sellerID.MatchString(grid) {
+				return ErrImportSourceIncomplete
+			}
+		case "SIZE_GRID_ROW_ID":
+			topRow = a.Value
+		}
+	}
+	validRow := func(row string) bool {
+		id, n, found := strings.Cut(row, ":")
+		return found && grid != "" && id == grid && sellerID.MatchString(n)
+	}
+	if len(variants) == 0 {
+		if (grid != "" || topRow != "") && !validRow(topRow) {
+			return ErrImportSourceIncomplete
+		}
+	} else if topRow != "" {
+		return ErrImportSourceIncomplete
+	}
+	seen := map[json.Number]bool{}
+	for _, v := range variants {
+		if !sellerID.MatchString(v.ID.String()) || seen[v.ID] {
+			return ErrImportSourceIncomplete
+		}
+		seen[v.ID] = true
+		a, err := importProductAttributes(v.Attributes)
+		if err != nil {
+			return ErrImportSourceIncomplete
+		}
+		opts, err := importProductAttributes(v.Options)
+		if err != nil {
+			return ErrImportSourceIncomplete
+		}
+		fields, err := mergeImportProductAttributes(opts, a)
+		if err != nil || len(fields) == 0 {
+			return ErrImportSourceIncomplete
+		}
+		row, ok := fields["SIZE_GRID_ROW_ID"]
+		if _, nested := fields["SIZE_GRID_ID"]; nested || ok != (grid != "") || (ok && !validRow(row.Value)) {
+			return ErrImportSourceIncomplete
+		}
+	}
+	return nil
+}
+
+// A site item can supply the UP identity even if the parent omits it.
+// Legacy variation rows cannot be silently projected as one UP.
+func hasImportVariations(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var rows []json.RawMessage
+	return json.Unmarshal(raw, &rows) != nil || len(rows) > 0
 }
 
 func importParent(item ImportSourceItem) (string, error) {
@@ -306,6 +433,19 @@ func readImportSelectionAnchors(merchant string, markets []Marketplace, scope Li
 			return importSelectionAnchors{}, ErrListingIdentity
 		}
 		siteless = parent.Siteless
+	}
+	if siteless != "" && hasImportVariations(parent.Variations) {
+		return importSelectionAnchors{}, ErrImportSourceIncomplete
+	}
+	// A sibling alias must not contradict the selected root before a
+	// coordinator can seal its Family proof.
+	for _, link := range parent.Markets {
+		if (link.Siteless != "" && link.Siteless != siteless) ||
+			(link.ParentUP != "" && link.ParentUP != expectedCBTParentUPID(siteless)) ||
+			(link.Parent != "" && link.Parent != parentID) ||
+			(link.ParentSeller != "" && link.ParentSeller.String() != merchant) {
+			return importSelectionAnchors{}, ErrListingIdentity
+		}
 	}
 	// Do not treat an unresolved UP or mixed migration as a legacy product.
 	if siteless == "" && (importUPHint(item) || importUPHint(parent) || slices.ContainsFunc(parent.Markets, func(link importLink) bool { return link.Siteless != "" || link.UP != "" || link.ParentUP != "" })) {
@@ -589,6 +729,9 @@ func readImportSourceWithMode(owner, merchant string, markets []Marketplace, sco
 				(root.UP != "" && root.UP != expectedCBTParentUPID(id)) || (root.Family != "" && root.Family.String() != familyID) {
 				return ImportSource{}, ErrListingIdentity
 			}
+			if hasImportVariations(root.Variations) {
+				return ImportSource{}, ErrImportSourceIncomplete
+			}
 			variant.Parents = append(variant.Parents, root)
 			if len(m.Links) == 0 {
 				return ImportSource{}, ErrImportSourceIncomplete
@@ -632,9 +775,6 @@ func readImportSourceWithMode(owner, merchant string, markets []Marketplace, sco
 // A missing logistics type in parent evidence means any authorized scope on
 // that site is relevant; readAlias still validates the actual child scope.
 func verifyImportAliasCoverage(parent, mapping []importLink, markets []Marketplace) error {
-	if parent == nil {
-		return nil
-	}
 	expected := make(map[string]importLink, len(parent))
 	for _, link := range parent {
 		if !listingID.MatchString(link.Item) || len(link.Site) != 3 ||
@@ -653,10 +793,24 @@ func verifyImportAliasCoverage(parent, mapping []importLink, markets []Marketpla
 	}
 	for _, link := range mapping {
 		evidence, exists := expected[link.Item]
-		if !exists {
+		if parent != nil && !exists {
 			return ErrImportSourceIncomplete
 		}
-		if evidence.Site != link.Site || (evidence.Logistic != "" && link.Logistic != "" && evidence.Logistic != link.Logistic) {
+		if exists && (evidence.Site != link.Site || (evidence.Logistic != "" && link.Logistic != "" && evidence.Logistic != link.Logistic)) {
+			return ErrListingIdentity
+		}
+		if evidence.UP != "" && link.UP != "" && evidence.UP != link.UP {
+			return ErrListingIdentity
+		}
+		// Even if marketplace_items is absent the mapping cannot claim
+		// another seller. All supplied IDs must agree on a single scope.
+		if !slices.ContainsFunc(markets, func(m Marketplace) bool {
+			return m.SiteID == link.Site &&
+				(link.Logistic == "" || m.LogisticType == link.Logistic) &&
+				(evidence.Logistic == "" || m.LogisticType == evidence.Logistic) &&
+				(link.Seller == "" || link.Seller == m.UserID) && (link.SellerID == "" || link.SellerID == m.UserID) &&
+				(evidence.Seller == "" || evidence.Seller == m.UserID) && (evidence.SellerID == "" || evidence.SellerID == m.UserID)
+		}) {
 			return ErrListingIdentity
 		}
 		delete(expected, link.Item)
