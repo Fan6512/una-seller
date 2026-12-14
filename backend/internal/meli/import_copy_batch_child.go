@@ -95,7 +95,7 @@ func (s *Service) reserveCopyBatchChildGETs(ctx context.Context, c *copyBatchChi
  AND state IN ('resolving','copying') AND cancelled_at IS NULL FOR SHARE
  ), g AS MATERIALIZED (
  SELECT g.id FROM b JOIN app.meli_copy_batch_groups g ON g.batch_id=b.id AND g.owner_user_id=b.owner_user_id
- WHERE g.id=$3 AND g.state='released' AND g.evidence_digest=$7 AND EXISTS
+ WHERE g.id=$3 AND g.state='released' AND g.evidence_digest=$8 AND EXISTS
  (SELECT FROM jsonb_array_elements(b.sealed_merchant_partitions->'partitions') p
  WHERE p->>'merchant_id'=g.merchant_id AND p->>'authorization_state'='active') FOR SHARE OF g
  )
@@ -103,9 +103,9 @@ func (s *Service) reserveCopyBatchChildGETs(ctx context.Context, c *copyBatchChi
  FROM g WHERE t.owner_user_id=$1 AND t.batch_id=$2 AND t.batch_group_id=g.id AND t.id=$4 AND t.lease_token=$5
  AND t.state='running' AND t.lease_until>clock_timestamp() AND t.task_kind='batch_group_copy' AND t.settlement_reason IS NULL
  AND t.identity_recovery_state IS DISTINCT FROM 'block_required' AND t.provider_get_attempts_reserved=$6
- AND t.provider_get_attempts_reserved <= $8-$7
+ AND t.provider_get_attempts_reserved <= $9-$7
  AND NOT EXISTS (SELECT FROM app.meli_copy_tasks WHERE task_kind='single_copy' AND ((state IN ('queued','retry_wait') AND next_due_at<=clock_timestamp()) OR (state='running' AND lease_until<=clock_timestamp())))`,
-		c.Owner, c.Batch, c.Group, c.ID, c.Lease, c.Reserved, count, copyBatchCoordinatorMaxGET)
+		c.Owner, c.Batch, c.Group, c.ID, c.Lease, c.Reserved, count, c.Digest, copyBatchCoordinatorMaxGET)
 	if err != nil {
 		return errors.Join(errCopyBatchGETReservationUnknown, err)
 	}
