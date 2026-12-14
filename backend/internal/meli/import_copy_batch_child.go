@@ -757,6 +757,7 @@ func (s *Service) releaseCopyBatchChild(ctx context.Context, c *copyBatchChild, 
 }
 
 func (s *Service) processCopyBatchChild(parent context.Context) (bool, error) {
+	parent = withImportSourceLane(parent, importSourceLaneChild)
 	ctx, stop := context.WithTimeout(parent, 100*time.Second)
 	defer stop()
 	c, err := s.claimCopyBatchChild(ctx)

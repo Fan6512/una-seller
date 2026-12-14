@@ -162,13 +162,14 @@ func (s *Service) importSourceGetterWithRetry(ctx context.Context, token string,
 			return ErrImportSourceBudgetExceeded
 		}
 		calls++
-		if err := s.importSourceRequests.acquire(ctx); err != nil {
+		if err := s.importSourceRequests.acquireLane(ctx, importSourceLaneFromContext(ctx)); err != nil {
 			return err
 		}
+		requestStarted := time.Now()
 		var raw json.RawMessage
 		var timing listingGETTiming
 		status, err := s.listingGET(ctx, token, path, &raw, &timing)
-		s.importSourceRequests.release(status, timing.retryAfter)
+		s.importSourceRequests.releaseMeasured(status, timing.retryAfter, time.Since(requestStarted))
 		if err != nil {
 			if status == http.StatusTooManyRequests && retryUntil != nil {
 				*retryUntil = importSourceRetryDeadline(timing.retryAfter, time.Now())

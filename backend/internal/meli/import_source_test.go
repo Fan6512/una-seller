@@ -1,12 +1,15 @@
 package meli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -447,4 +450,107 @@ func TestImportAliasCoverageExplicitAndAbsentEvidence(t *testing.T) {
 			}
 		})
 	}
+}
+
+
+func TestWB06D35FFairSchedulerWeightsUseObservedLatency(t *testing.T) {
+	gate := importSourceRequestGate{interval: time.Nanosecond}
+	samples := []struct {
+		lane    importSourceLane
+		latency time.Duration
+	}{
+		{importSourceLaneSingle, 40 * time.Millisecond},
+		{importSourceLaneCoordinator, 20 * time.Millisecond},
+		{importSourceLaneChild, 30 * time.Millisecond},
+	}
+	for _, sample := range samples {
+		if err := gate.acquireLane(context.Background(), sample.lane); err != nil {
+			t.Fatal(err)
+		}
+		gate.releaseMeasured(http.StatusOK, "", sample.latency)
+	}
+	weights := gate.weightSnapshot()
+	if weights[importSourceLaneSingle] != 80*time.Millisecond ||
+		weights[importSourceLaneCoordinator] != 20*time.Millisecond ||
+		weights[importSourceLaneChild] != 30*time.Millisecond {
+		t.Fatalf("weights were not derived from measured lane latency: %v", weights)
+	}
+	if weights[importSourceLaneSingle] <= weights[importSourceLaneCoordinator] ||
+		weights[importSourceLaneSingle] <= weights[importSourceLaneChild] {
+		t.Fatalf("single lane is not the highest-weight lane: %v", weights)
+	}
+}
+
+func runWB06D35FGateLoad(t *testing.T, lanes []importSourceLane, requests int, latency [importSourceLaneCount]time.Duration) map[importSourceLane][]time.Duration {
+	t.Helper()
+	gate := importSourceRequestGate{interval: time.Nanosecond}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	var workers sync.WaitGroup
+	var mu sync.Mutex
+	waits := make(map[importSourceLane][]time.Duration, importSourceLaneCount)
+	errs := make(chan error, len(lanes))
+	for _, lane := range lanes {
+		lane := lane
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for i := 0; i < requests; i++ {
+				queuedAt := time.Now()
+				if err := gate.acquireLane(ctx, lane); err != nil {
+					errs <- err
+					return
+				}
+				wait := time.Since(queuedAt)
+				mu.Lock()
+				waits[lane] = append(waits[lane], wait)
+				mu.Unlock()
+				time.Sleep(latency[lane])
+				gate.releaseMeasured(http.StatusOK, "", latency[lane])
+			}
+		}()
+	}
+	workers.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return waits
+}
+
+func wb06D35FP95(values []time.Duration) time.Duration {
+	ordered := append([]time.Duration(nil), values...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i] < ordered[j] })
+	if len(ordered) == 0 {
+		return 0
+	}
+	index := (95*len(ordered)+99)/100 - 1
+	return ordered[index]
+}
+
+func TestWB06D35FFairSchedulerSingleP95WithinOneSecond(t *testing.T) {
+	latency := [importSourceLaneCount]time.Duration{
+		20 * time.Millisecond,
+		15 * time.Millisecond,
+		30 * time.Millisecond,
+	}
+	baseline := runWB06D35FGateLoad(t, []importSourceLane{importSourceLaneSingle}, 40, latency)
+	mixed := runWB06D35FGateLoad(t, []importSourceLane{
+		importSourceLaneSingle, importSourceLaneCoordinator, importSourceLaneChild,
+	}, 40, latency)
+	baseP95 := wb06D35FP95(baseline[importSourceLaneSingle])
+	mixedP95 := wb06D35FP95(mixed[importSourceLaneSingle])
+	if len(mixed[importSourceLaneCoordinator]) != 40 || len(mixed[importSourceLaneChild]) != 40 {
+		t.Fatalf("a batch lane starved under continuous mixed load: coordinator=%d child=%d",
+			len(mixed[importSourceLaneCoordinator]), len(mixed[importSourceLaneChild]))
+	}
+	if mixedP95 > baseP95+time.Second {
+		t.Fatalf("single request-gate P95 regressed by more than 1s: baseline=%s mixed=%s",
+			baseP95, mixedP95)
+	}
+	t.Logf("single gate-wait P95 baseline=%s mixed=%s delta=%s; coordinator and child each completed 40 requests",
+		baseP95, mixedP95, mixedP95-baseP95)
 }

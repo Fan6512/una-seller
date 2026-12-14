@@ -259,6 +259,7 @@ func (p *copyBatchProbe) migrated(owner string, a importSelectionAnchors, get im
 }
 
 func (s *Service) runCopyBatchCoordinator(ctx context.Context, task copyBatchCoordinatorTask) error {
+	ctx = withImportSourceLane(ctx, importSourceLaneCoordinator)
 	budget := s.newCopyBatchCoordinatorGETBudget(task)
 	step, cancel := context.WithTimeoutCause(ctx, copyBatchCoordinatorStepTimeout, ErrCopyBatchCoordinatorStepYield)
 	defer cancel()

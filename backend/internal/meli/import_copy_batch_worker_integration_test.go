@@ -59,9 +59,13 @@ func (f *wb06BatchRun) start(t *testing.T) {
 	}
 }
 
-// Each Family contains two SKUs, each visible on two sites. Use the existing
-// D3.3 platform responses with valid product links, SKU and image data.
+// Each Family contains two SKUs, each visible on two sites by default. The
+// shaped helper also builds a single 100-member Family for the D3.5F hard gate.
 func wb06StartBatch(t *testing.T, families int, intercept func(*wb06BatchRun, http.ResponseWriter, *http.Request) bool) *wb06BatchRun {
+	return wb06StartBatchShape(t, 2, 2, 4, families, intercept)
+}
+
+func wb06StartBatchShape(t *testing.T, skuCount, siteCount, maxRows, families int, intercept func(*wb06BatchRun, http.ResponseWriter, *http.Request) bool) *wb06BatchRun {
 	t.Helper()
 	useWB06D35AIsolatedTestDatabase(t)
 	s, db, owner, store := setupRefreshTest(t)
@@ -78,15 +82,21 @@ func wb06StartBatch(t *testing.T, families int, intercept func(*wb06BatchRun, ht
 	if os.Getenv("WB06D35_REAL_PACING") != "1" {
 		s.importSourceRequests.interval = time.Millisecond
 	}
+	samples := make([]wb06D33Sample, 0, families)
+	for i := 0; i < families; i++ {
+		samples = append(samples, wb06D33BuildSample(t, skuCount, siteCount, maxRows, 8100+i, 1000+skuCount*i))
+	}
+	marketsJSON, err := json.Marshal(samples[0].Markets)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var merchant string
 	if err := db.QueryRow(t.Context(), `UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '3 hours',
- marketplaces='[{"user_id":987654,"site_id":"MLM","logistic_type":"remote"},{"user_id":987655,"site_id":"MLB","logistic_type":"remote"}]'
- WHERE id=$1::uuid RETURNING seller_id`, store).Scan(&merchant); err != nil {
+ marketplaces=$2::jsonb WHERE id=$1::uuid RETURNING seller_id`, store, string(marketsJSON)).Scan(&merchant); err != nil {
 		t.Fatal(err)
 	}
 	fixtures := map[string]string{}
-	for i := 0; i < families; i++ {
-		sample := wb06D33BuildSample(t, 2, 2, 4, 8100+i, 1000+2*i)
+	for _, sample := range samples {
 		for path, raw := range sample.Fixtures {
 			body := strings.NewReplacer(wb06D33Merchant, merchant, "example.invalid/MLB", "produto.mercadolivre.com.br/MLB", "example.invalid/MLM", "articulo.mercadolibre.com.mx/MLM").Replace(string(raw))
 			if strings.HasPrefix(path, "/marketplace/items/CBT") && strings.Contains(path, "?include_attributes") {
@@ -335,55 +345,93 @@ func TestWB06D35ERestartDuringBackoff(t *testing.T) {
 }
 func TestWB06D35FSinglePreemptsBatch(t *testing.T) {
 	arrived := make(chan struct{})
-	queued := make(chan struct{})
+	releaseCoordinator := make(chan struct{})
+	singleStarted := make(chan time.Time, 1)
+	var blocked atomic.Bool
 	f := wb06StartBatch(t, 2, func(f *wb06BatchRun, w http.ResponseWriter, r *http.Request) bool {
-		if f.calls.Load() == 3 {
+		if strings.Contains(r.URL.RequestURI(), "001001") {
+			select {
+			case singleStarted <- time.Now():
+			default:
+			}
+		}
+		if f.calls.Load() == 3 && blocked.CompareAndSwap(false, true) {
 			close(arrived)
 			select {
-			case <-queued:
+			case <-releaseCoordinator:
 			case <-r.Context().Done():
+				return true
 			}
 		}
 		return false
 	})
 	ctx := t.Context()
+	singleRow := f.input.Selections[0]
+	f.input.Selections = append([]CopyBatchSelectionInput(nil), f.input.Selections[4:]...)
 	id := f.submit(t)
 	select {
 	case <-arrived:
 	case <-time.After(10 * time.Second):
 		t.Fatal("no coordinator GET")
 	}
-	row := f.input.Selections[0]
-	start := time.Now()
-	single, err := f.s.StartCopyTask(ctx, f.owner, CopyTaskInput{StoreID: row.StoreID, Site: row.Site, Logistic: row.Logistic, ItemID: row.ItemID, RequestID: "aa000000-0000-4000-8000-000000000892"})
-	close(queued)
+	single, err := f.s.StartCopyTask(ctx, f.owner, CopyTaskInput{
+		StoreID: singleRow.StoreID, Site: singleRow.Site, Logistic: singleRow.Logistic,
+		ItemID: singleRow.ItemID, RequestID: "aa000000-0000-4000-8000-000000000892",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := start.Add(15 * time.Second)
+	queueDeadline := time.Now().Add(5 * time.Second)
 	for {
-		var state string
-		var held bool
-		if err = f.s.db.QueryRow(ctx, `SELECT t.state,EXISTS(SELECT FROM app.meli_copy_tasks c WHERE c.batch_id=$2 AND c.task_kind='batch_resolve' AND c.state='retry_wait' AND c.attempts=1) FROM app.meli_copy_tasks t WHERE t.id=$1`, single.ID, id).Scan(&state, &held); err != nil {
-			t.Fatal(err)
-		}
-		if state == "running" || state == "completed" {
-			if !held {
-				t.Fatal("coordinator did not yield to single copy")
-			}
-			t.Logf("single copy picked up within %v", time.Since(start))
+		f.s.importSourceRequests.mu.Lock()
+		queued := len(f.s.importSourceRequests.queues[importSourceLaneSingle]) > 0
+		f.s.importSourceRequests.mu.Unlock()
+		if queued {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("single copy not claimed", state)
+		if time.Now().After(queueDeadline) {
+			t.Fatal("single lane did not queue a provider GET")
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
-	result := f.wait(t, id, 30*time.Second)
+	queuedAt := time.Now()
+	close(releaseCoordinator)
+	select {
+	case started := <-singleStarted:
+		if delay := started.Sub(queuedAt); delay > time.Second {
+			t.Fatalf("single GET wait exceeded 1s after gate enqueue: %s", delay)
+		}
+		t.Logf("single GET started after %s while batch lanes remained active", started.Sub(queuedAt))
+	case <-time.After(time.Second):
+		t.Fatal("single lane did not receive the next fair request slot within 1s")
+	}
+	result := f.wait(t, id, 45*time.Second)
 	var done bool
 	if err = f.s.db.QueryRow(ctx, `SELECT state='completed' AND product_id IS NOT NULL FROM app.meli_copy_tasks WHERE id=$1`, single.ID).Scan(&done); err != nil || !done || result.Stats.CompletedProducts != 2 {
 		t.Fatalf("single=%t batch=%+v err=%v", done, result.Stats, err)
 	}
+}
+
+func TestWB06D35FHundredMemberFamilyWithin90Seconds(t *testing.T) {
+	f := wb06StartBatchShape(t, 100, 1, 100, 1, nil)
+	f.s.importSourceRequests.interval = importSourceRequestInterval
+	started := time.Now()
+	id := f.submit(t)
+	result := f.wait(t, id, 90*time.Second)
+	elapsed := time.Since(started)
+	if elapsed > 90*time.Second || result.State != "completed" ||
+		result.Stats.CompletedProducts != 100 || result.Stats.CompletedRows != 100 ||
+		result.Stats.DeduplicatedRows != 0 {
+		t.Fatalf("100-member Family did not complete within 90s: elapsed=%s state=%s stats=%+v",
+			elapsed, result.State, result.Stats)
+	}
+	var attempts int
+	if err := f.s.db.QueryRow(t.Context(), `SELECT attempts FROM app.meli_copy_tasks
+ WHERE batch_id=$1::uuid AND task_kind='batch_group_copy'`, id).Scan(&attempts); err != nil || attempts != 1 {
+		t.Fatalf("100-member Family required more than one Child step: attempts=%d err=%v", attempts, err)
+	}
+	t.Logf("100-member Family: selections=100 products=100 elapsed=%s child_attempts=%d provider_GET=%d pacing=%s",
+		elapsed, attempts, f.calls.Load(), f.s.importSourceRequests.interval)
 }
 func TestWB06D35CSharedMigrationWait(t *testing.T) {
 	w := copyBatchWork{Waits: map[string]copyBatchWait{"parent": {Ordinals: []int{1, 2}, Deadline: time.Unix(10000, 0)}}}

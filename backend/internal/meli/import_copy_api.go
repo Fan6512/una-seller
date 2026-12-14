@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -189,8 +190,46 @@ func (s *Service) runCopyBatchStep(parent context.Context) (bool, error) {
 	return true, s.runCopyBatchCoordinator(ctx, task)
 }
 
-// One worker per service process. SKIP LOCKED and lease fencing coordinate
-// independent processes. No scan or task creation occurs on startup.
+func (s *Service) runCopyBatchCoordinatorStep(parent context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeout(parent, 100*time.Second)
+	defer cancel()
+	ctx = withImportSourceLane(ctx, importSourceLaneCoordinator)
+	task, err := s.claimCopyBatchCoordinatorTask(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, s.runCopyBatchCoordinator(ctx, task)
+}
+
+func (s *Service) runCopyBatchChildStep(parent context.Context) (bool, error) {
+	return s.processCopyBatchChild(withImportSourceLane(parent, importSourceLaneChild))
+}
+
+func (s *Service) runCopyWorkerLane(ctx context.Context, logger *log.Logger, idlePoll time.Duration, step func(context.Context) (bool, error)) {
+	for ctx.Err() == nil {
+		worked, err := step(ctx)
+		if err != nil && ctx.Err() == nil {
+			// Never log provider bodies, URLs, checkpoint data or credentials.
+			logger.Print("product copy worker step deferred or failed")
+		}
+		if worked && err == nil {
+			continue
+		}
+		timer := time.NewTimer(idlePoll)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+// A batch-enabled process runs one poller for each task kind. The shared
+// request gate, not sequential task-step polling, arbitrates provider GETs.
 func (s *Service) RunCopyWorker(ctx context.Context, logger *log.Logger) {
 	if !s.CopyTasksEnabled() {
 		return
@@ -204,36 +243,32 @@ func (s *Service) RunCopyWorker(ctx context.Context, logger *log.Logger) {
 		err := s.checkBatchWorkerSchema(check)
 		cancel()
 		if err != nil {
-			logger.Print("batch copy disabled: worker schema preflight failed")
+			logger.Printf("batch copy disabled: worker schema preflight failed: %v", err)
 			batch = false
-		} else {
-			if !s.batchWorker.CompareAndSwap(nil, &ctx) {
-				return
-			}
-			defer s.batchWorker.Store(nil)
 		}
 	}
-	for ctx.Err() == nil {
-		// Always poll due single copies before taking another bounded batch step.
-		worked, err := s.runCopyTaskStep(ctx)
-		if batch && (!worked || err != nil) && ctx.Err() == nil {
-			var batchErr error
-			worked, batchErr = s.runCopyBatchStep(ctx)
-			err = errors.Join(err, batchErr)
-		}
-		if err != nil && ctx.Err() == nil {
-			// Never log provider bodies, URLs, checkpoint data or credentials.
-			logger.Print("product copy worker step deferred or failed")
-		}
-		if worked && err == nil {
-			continue
-		}
-		timer := time.NewTimer(time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
+	if !batch {
+		s.runCopyWorkerLane(ctx, logger, 250*time.Millisecond, s.runCopyTaskStep)
+		return
 	}
+	if !s.batchWorker.CompareAndSwap(nil, &ctx) {
+		return
+	}
+	defer s.batchWorker.Store(nil)
+
+	var workers sync.WaitGroup
+	workers.Add(3)
+	go func() {
+		defer workers.Done()
+		s.runCopyWorkerLane(ctx, logger, 250*time.Millisecond, s.runCopyTaskStep)
+	}()
+	go func() {
+		defer workers.Done()
+		s.runCopyWorkerLane(ctx, logger, 500*time.Millisecond, s.runCopyBatchCoordinatorStep)
+	}()
+	go func() {
+		defer workers.Done()
+		s.runCopyWorkerLane(ctx, logger, 500*time.Millisecond, s.runCopyBatchChildStep)
+	}()
+	workers.Wait()
 }

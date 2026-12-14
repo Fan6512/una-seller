@@ -411,6 +411,7 @@ func (s *Service) resolveCopyCompletion(ctx context.Context, c copyTask, row tok
 
 // One cancellable step; the opt-in scheduler owns the parent context.
 func (s *Service) runCopyTaskStep(parent context.Context) (bool, error) {
+	parent = withImportSourceLane(parent, importSourceLaneSingle)
 	ctx, cancel := context.WithTimeout(parent, 100*time.Second)
 	defer cancel()
 	c, err := s.claimCopyTask(ctx)
