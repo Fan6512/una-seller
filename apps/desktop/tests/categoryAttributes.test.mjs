@@ -589,6 +589,39 @@ try {
   input(secondCustom," black ");
   await loaded("small","重复官方规格组合");
   input(secondColor,"52055");
+  const existingRows=JSON.stringify(editor.variants);
+  const axis=document.querySelector(".sku-axis");
+  await click(".sku-axis button","+ 添加选项");
+  input(axis.querySelector('select[aria-label="新增 COLOR"]'),"52028");
+  await click(".sku-option-editor button","添加");
+  assert(JSON.stringify(editor.variants)===existingRows,"staged option mutated rows");
+  await click("button","应用组合（新增 1）");
+  assert(JSON.stringify(editor.variants.slice(0,2))===existingRows&&editor.variants.length===3&&
+    editor.variants[2].category_attributes.some(f=>f.value_id==="52028")&&editor.variants[2].image_urls.length===0,"matrix lost rows or copied images");
+  flushSync(()=>document.querySelector('[aria-label="选择变体 3"]').click());
+  await click("button","批量改采购成本");
+  input(document.querySelector('[aria-label="批量修改值"]'),"23.45");
+  await click("button","应用批量修改");
+  await click("button","批量改目标净回款");
+  input(document.querySelector('[aria-label="批量修改值"]'),"9.50");
+  await click("button","应用批量修改");
+  assert(editor.variants[2].purchase_cost_cny==="23.45"&&editor.variants[2].target_net_proceeds_usd==="9.50"&&
+    editor.variants[2].pricing.mode==="manual"&&JSON.stringify(editor.variants.slice(0,2))===existingRows,"selected money batch leaked");
+  await click(".sku-axis:nth-of-type(3) button","+ 添加选项");
+  input(document.querySelector('input[aria-label="新增 INTERNAL_MEMORY"]'),"128");
+  input(document.querySelector('select[aria-label="新增 INTERNAL_MEMORY unit"]'),"GB");
+  await click(".sku-option-editor button","添加");
+  await click("button","应用组合（新增 3）");
+  assert(editor.variants.length===6&&new Set(editor.variants.map(v=>v.category_attributes.map(f=>f.value).join("_"))).size===6,
+    "three colors and two capacities did not generate six combinations");
+  window.confirm=()=>true;
+  flushSync(()=>document.querySelector('[aria-label="移除 Internal memory 128GB"]').click());
+  assert(editor.variants.length===3&&editor.variants[2].purchase_cost_cny==="23.45","matrix expansion lost existing SKU data");
+  const removeBlue=()=>flushSync(()=>document.querySelector('[aria-label="移除 Color Blue"]').click());
+  window.confirm=()=>false;removeBlue();
+  assert(editor.variants.length===3,"cancelled deletion removed SKU");
+  window.confirm=()=>true;removeBlue();
+  assert(JSON.stringify(editor.variants)===existingRows,"option deletion damaged retained rows");
   await click('[role="tab"]', "基础与类目属性");
   switchCategory("CBT2");
   await click('[role="tab"]', "SKU 变体");
@@ -639,6 +672,10 @@ try {
   await loaded('[aria-label="复用副图"] label',"White（白色） / 64 GB");
   await loaded('[aria-label="复用副图"] label',"Blue（蓝色）");
   await click('[aria-label="复用副图"] button',"清空选择");
+  const bulkSource=document.querySelector('[aria-label="复用副图"] select');
+  input(bulkSource,"1");
+  assert(!document.querySelector('[aria-label="复用副图"] input:checked'),"source change silently selected other SKUs");
+  input(bulkSource,"0");
   assert((await loaded("button","应用复用副图")).disabled,"empty target selection remained actionable");
   await click('[aria-label="复用副图"] button',"全选其他变体");
   await click("button","应用复用副图");
@@ -1646,6 +1683,7 @@ window.skuFixture={
     for(const card of cards){
       const cr=card.getBoundingClientRect();
       for(const control of card.querySelectorAll(".listing-sku-values input,.listing-sku-values button,.listing-variant-official input,.listing-variant-official select")){
+        if(control.closest(".sku-details[hidden]"))continue;
         const b=control.getBoundingClientRect();
         if(b.width<=0||b.left<cr.left-2||b.right>cr.right+2||b.left<bounds.left-2||b.right>bounds.right+2)overflow.push({label:control.getAttribute("aria-label")||control.textContent, left:b.left,right:b.right,cardLeft:cr.left,cardRight:cr.right});
       }
@@ -1951,8 +1989,10 @@ for(const production of [false,true])test(production?
     await until(()=>evaluate("window.skuFixture.count()===100&&!!document.querySelector('select[aria-label=\"变体 100 Color\"]')"),10000,"100 SKU or official rules missing");
     assert.equal(await evaluate("window.skuFixture.state().production"),production,"incorrect runtime mode");
     const opened=await evaluate("window.skuFixture.openTab()");
+    await evaluate('document.querySelector(".sku-combination").click()');
+    assert.equal(await evaluate('document.querySelector(".sku-details").hidden'),false);
     const layouts=[];
-    for(const width of [1320,1000]){
+    for(const width of [1440,1320,1000]){
       for(const ratio of [30,50,70]){
         const m=await evaluate("window.skuFixture.layout("+width+","+ratio+")");
         layouts.push(m);
