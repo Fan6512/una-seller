@@ -236,7 +236,9 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
     const path = "/api/v1/stores/" + encodeURIComponent(store) + "/published-listings/" +
       encodeURIComponent(listing.id) + "/price-automation?" +
       new URLSearchParams({ site, logistic_type: logistic }).toString();
-    storeRequest<PriceAutomationResponse>(path, "GET", controller.signal, true).then((response) => {
+    ensureStoreConnection(store, controller.signal).then(() =>
+      storeRequest<PriceAutomationResponse>(path, "GET", controller.signal, true),
+    ).then((response) => {
       if (controller.signal.aborted) return;
       if (response.item_id !== listing.id) {
         setPriceAutomationState("unknown");
