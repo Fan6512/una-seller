@@ -1,9 +1,7 @@
 package meli
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -72,21 +70,17 @@ func (s *Service) GetPublishedPriceAutomation(ctx context.Context, owner, store 
 	}
 	err = findListing(readCtx, row, seller)
 	if errors.Is(err, pgx.ErrNoRows) {
-		current, child, scopeErr := s.listingScope(readCtx, owner, store, scope)
-		if scopeErr != nil {
-			return ListingPriceAutomationResult{}, scopeErr
-		}
-		if bytes.Equal(row.accessCipher, current.accessCipher) && bytes.Equal(row.marketsJSON, current.marketsJSON) {
-			return ListingPriceAutomationResult{}, ErrListingPriceAutomationListingMissing
-		}
-		switch err = findListing(readCtx, current, child); {
-		case errors.Is(err, pgx.ErrNoRows):
-			return ListingPriceAutomationResult{}, ErrListingPriceAutomationListingMissing
-		case err != nil:
-			return ListingPriceAutomationResult{}, err
-		default:
+		current, snapshotErr := s.snapshot(readCtx, owner, store)
+		if errors.Is(snapshotErr, ErrStoreNotFound) {
 			return ListingPriceAutomationResult{}, ErrListingAuthorizationChanged
 		}
+		if snapshotErr != nil {
+			return ListingPriceAutomationResult{}, snapshotErr
+		}
+		if priceAutomationAuthorization(row) != priceAutomationAuthorization(current) {
+			return ListingPriceAutomationResult{}, ErrListingAuthorizationChanged
+		}
+		return ListingPriceAutomationResult{}, ErrListingPriceAutomationListingMissing
 	}
 	if err != nil {
 		return ListingPriceAutomationResult{}, err
@@ -99,7 +93,7 @@ func (s *Service) GetPublishedPriceAutomation(ctx context.Context, owner, store 
 
 	key := priceAutomationReadKey{
 		owner: owner, store: store, site: scope.Site, logistic: scope.Logistic, listing: listing,
-		seller: seller, merchant: row.sellerID, token: sha256.Sum256(row.accessCipher), markets: sha256.Sum256(row.marketsJSON),
+		seller: seller, authorization: priceAutomationAuthorization(row),
 	}
 	result, err := s.priceAutomationReads.read(readCtx, key, func(requestCtx context.Context) (ListingPriceAutomationResult, error) {
 		// Dedicated interactive budget; never consume the background worker gate.

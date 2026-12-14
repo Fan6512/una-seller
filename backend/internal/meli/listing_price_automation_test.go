@@ -321,3 +321,131 @@ func TestPriceAutomation429SetsCooldownWithoutRetry(t *testing.T) {
 		t.Fatalf("cooldown not respected or automatic retry: %v, calls=%d", err, calls.Load())
 	}
 }
+
+func TestPriceAutomationAuthorizationKeyMirrorsReadFence(t *testing.T) {
+	expires := time.Now().UTC().Truncate(time.Microsecond)
+	base := tokenSnapshot{sellerID: "merchant", status: "connected", marketsStatus: "verified", accessCipher: []byte("access"), marketsJSON: []byte("markets"), expires: &expires}
+	original := priceAutomationAuthorization(base)
+	changes := []struct {
+		name string
+		edit func(*tokenSnapshot)
+	}{
+		{"merchant", func(row *tokenSnapshot) { row.sellerID = "other" }},
+		{"status", func(row *tokenSnapshot) { row.status = "disconnected" }},
+		{"markets_status", func(row *tokenSnapshot) { row.marketsStatus = "unknown" }},
+		{"access_cipher", func(row *tokenSnapshot) { row.accessCipher = []byte("other") }},
+		{"markets", func(row *tokenSnapshot) { row.marketsJSON = []byte("other") }},
+		{"expiry", func(row *tokenSnapshot) { value := expires.Add(time.Microsecond); row.expires = &value }},
+		{"missing_expiry", func(row *tokenSnapshot) { row.expires = nil }},
+	}
+	for _, change := range changes {
+		t.Run(change.name, func(t *testing.T) {
+			current := base
+			change.edit(&current)
+			if priceAutomationAuthorization(current) == original {
+				t.Fatal("changed authorization reused the old read key")
+			}
+		})
+	}
+	equivalent := base
+	sameInstant := expires.In(time.FixedZone("UTC+8", 8*60*60))
+	equivalent.expires = &sameInstant
+	if priceAutomationAuthorization(equivalent) != original {
+		t.Fatal("same database instant produced a different authorization key")
+	}
+}
+
+func TestPublishedPriceAutomationDoesNotShareAcrossExpiryChange(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections
+		SET access_token_expires_at=now()+interval '30 minutes' WHERE id=$1::uuid`, store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_published_listings
+		(store_id,site_id,logistic_type,listing_id,details)
+		VALUES ($1::uuid,'MLB','remote','MLB1','{"id":"MLB1","seller_id":"987654"}')`, store); err != nil {
+		t.Fatal(err)
+	}
+	firstStarted := make(chan struct{})
+	secondStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/marketplace/items/MLB1/prices/automate" ||
+			r.Header.Get("Authorization") != "Bearer synthetic_old_access" {
+			t.Errorf("unexpected provider request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		switch calls.Add(1) {
+		case 1:
+			close(firstStarted)
+			select {
+			case <-releaseFirst:
+			case <-r.Context().Done():
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"error":"automation_not_found"}`)
+		case 2:
+			close(secondStarted)
+			fmt.Fprint(w, `{"item_id":"MLB1","status":"ACTIVE"}`)
+		default:
+			t.Error("unexpected additional provider request")
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer server.Close()
+	s.apiURL, s.client = server.URL, server.Client()
+	scope := ListingScope{Site: "MLB", Logistic: "remote"}
+	type outcome struct {
+		result ListingPriceAutomationResult
+		err    error
+	}
+	first, second := make(chan outcome, 1), make(chan outcome, 1)
+	go func() {
+		result, err := s.GetPublishedPriceAutomation(ctx, owner, store, scope, "MLB1")
+		first <- outcome{result, err}
+	}()
+	select {
+	case <-firstStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first provider request did not start")
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections
+		SET access_token_expires_at=access_token_expires_at+interval '1 minute' WHERE id=$1::uuid`, store); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		result, err := s.GetPublishedPriceAutomation(ctx, owner, store, scope, "MLB1")
+		second <- outcome{result, err}
+	}()
+	// The new snapshot must dispatch its own GET while the old one is blocked.
+	select {
+	case <-secondStarted:
+	case <-time.After(4 * time.Second):
+		t.Fatal("new authorization joined the old in-flight read")
+	}
+	close(releaseFirst)
+	select {
+	case got := <-second:
+		if got.err != nil || got.result.State != "protected" {
+			t.Fatalf("new snapshot did not receive its own protected observation: %+v %v", got.result, got.err)
+		}
+	case <-ctx.Done():
+		t.Fatal("new snapshot did not finish")
+	}
+	select {
+	case got := <-first:
+		if !errors.Is(got.err, ErrListingAuthorizationChanged) || got.result.State != "" {
+			t.Fatalf("old snapshot returned stale observation: %+v %v", got.result, got.err)
+		}
+	case <-ctx.Done():
+		t.Fatal("old snapshot did not finish")
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("provider calls=%d, want 2", calls.Load())
+	}
+}

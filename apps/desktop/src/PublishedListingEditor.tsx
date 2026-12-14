@@ -16,6 +16,21 @@ type PriceAutomationResponse = {
   automation?: { status: string; item_rule?: { rule_id?: string; title?: string }; min_price?: string | number; max_price?: string | number };
 };
 type PriceAutomationState = "loading" | "protected" | "inactive" | "not_applicable" | "unknown";
+const PRICE_AUTOMATION_VALID_MS = 60_000;
+type PriceAutomationObservation = {
+  state: PriceAutomationState;
+  automation?: PriceAutomationResponse["automation"];
+  deadline?: number;
+  monotonicDeadline?: number;
+};
+function priceAutomationStateNow(read?: PriceAutomationObservation): PriceAutomationState {
+  if (!read) return "loading";
+  if (read.state === "inactive" || read.state === "not_applicable") {
+    if (read.deadline === undefined || read.monotonicDeadline === undefined ||
+        Date.now() >= read.deadline || performance.now() >= read.monotonicDeadline) return "unknown";
+  }
+  return read.state;
+}
 type Draft = {
   category_id: string;
   attributes: Record<string, string>;
@@ -177,11 +192,9 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
   // A new snapshot or explicit refresh must invalidate the old result during
   // render, not one passive effect later.
   const automationQuery = useMemo(() => ({ localKey, listing, automationReload }), [localKey, listing, automationReload]);
-  const [automationRead, setAutomationRead] = useState<{
-    query: typeof automationQuery; state: PriceAutomationState; automation?: PriceAutomationResponse["automation"];
-  }>();
+  const [automationRead, setAutomationRead] = useState<PriceAutomationObservation & { query: typeof automationQuery }>();
   const currentAutomation = automationRead?.query === automationQuery ? automationRead : undefined;
-  const priceAutomationState = currentAutomation?.state ?? "loading";
+  const priceAutomationState = priceAutomationStateNow(currentAutomation);
   const priceAutomation = currentAutomation?.automation;
   const descriptionTouched = useRef(false);
   const dirtyCallback = useRef(onDirtyChange);
@@ -240,6 +253,17 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
   useEffect(() => {
     const controller = new AbortController();
     let expiry: ReturnType<typeof setTimeout> | undefined;
+    // Start the validity budget before dispatch, not after a delayed response.
+    // Wall time handles sleep; monotonic time handles backward clock changes.
+    const deadline = Date.now() + PRICE_AUTOMATION_VALID_MS;
+    const monotonicDeadline = performance.now() + PRICE_AUTOMATION_VALID_MS;
+    const expireIfNeeded = () => {
+      setAutomationRead(old => old?.query === automationQuery &&
+        priceAutomationStateNow(old) === "unknown" && old.state !== "unknown"
+        ? { query: automationQuery, state: "unknown" } : old);
+    };
+    window.addEventListener("focus", expireIfNeeded);
+    document.addEventListener("visibilitychange", expireIfNeeded);
     const timeout = setTimeout(() => {
       controller.abort();
       setAutomationRead({ query: automationQuery, state: "unknown" });
@@ -257,8 +281,15 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
           response.automation.status.trim()) {
         setAutomationRead({ query: automationQuery, state: "protected", automation: response.automation });
       } else if ((response.state === "inactive" || response.state === "not_applicable") && !priceAutomationTag) {
-        setAutomationRead({ query: automationQuery, state: response.state });
-        expiry = setTimeout(() => setAutomationRead({ query: automationQuery, state: "unknown" }), 60_000);
+        const observation = { query: automationQuery, state: response.state, deadline, monotonicDeadline };
+        if (priceAutomationStateNow(observation) === "unknown") {
+          setAutomationRead({ query: automationQuery, state: "unknown" });
+        } else {
+          setAutomationRead(observation);
+          const remaining = Math.min(deadline - Date.now(), monotonicDeadline - performance.now());
+          // The event/render checks remain authoritative if this timer is delayed.
+          expiry = setTimeout(expireIfNeeded, Math.max(0, Math.ceil(remaining)));
+        }
       } else {
         setAutomationRead({ query: automationQuery, state: "unknown" });
       }
@@ -269,6 +300,8 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
       controller.abort();
       clearTimeout(timeout);
       if (expiry !== undefined) clearTimeout(expiry);
+      window.removeEventListener("focus", expireIfNeeded);
+      document.removeEventListener("visibilitychange", expireIfNeeded);
     };
   }, [automationQuery, store, site, logistic, listing.id, priceAutomationTag]);
 
@@ -344,7 +377,16 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
   };
 
   function update(field: keyof Omit<Draft, "attributes">, value: string) {
-    if (field === "price" && priceLocked) return;
+    if (field === "price") {
+      const stateNow = priceAutomationStateNow(currentAutomation);
+      if (priceAutomationTag || (stateNow !== "inactive" && stateNow !== "not_applicable")) {
+        // The DOM may still be enabled when a suspended timer has not fired.
+        if (stateNow === "unknown" && currentAutomation?.state !== "unknown") {
+          setAutomationRead({ query: automationQuery, state: "unknown" });
+        }
+        return;
+      }
+    }
     onDirtyChange(true);
     if (field === "description") descriptionTouched.current = true;
     setDraft((old) => ({ ...old, [field]: value })); setSaved("");

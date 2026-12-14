@@ -2,6 +2,7 @@ package meli
 
 import (
 	"context"
+	"crypto/sha256"
 	"net/http"
 	"sync"
 	"time"
@@ -9,9 +10,33 @@ import (
 
 const maxPriceAutomationPending = 8
 
+// Comparable authorization identity mirrors the SQL fence. Refresh leases and
+// refresh-token ciphertext are not read authorization; access credentials are.
+type priceAutomationAuthorizationKey struct {
+	merchant      string
+	status        string
+	marketsStatus string
+	token         [32]byte
+	markets       [32]byte
+	hasExpiry     bool
+	expiry        int64
+}
+
+func priceAutomationAuthorization(row tokenSnapshot) priceAutomationAuthorizationKey {
+	key := priceAutomationAuthorizationKey{
+		merchant: row.sellerID, status: row.status, marketsStatus: row.marketsStatus,
+		token: sha256.Sum256(row.accessCipher), markets: sha256.Sum256(row.marketsJSON),
+	}
+	if row.expires != nil {
+		key.hasExpiry = true
+		key.expiry = row.expires.UnixMicro()
+	}
+	return key
+}
+
 type priceAutomationReadKey struct {
-	owner, store, site, logistic, listing, seller, merchant string
-	token, markets                                          [32]byte
+	owner, store, site, logistic, listing, seller string
+	authorization                                 priceAutomationAuthorizationKey
 }
 
 type priceAutomationFlight struct {

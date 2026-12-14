@@ -741,6 +741,37 @@ try {
   assert(!document.querySelector('input[min="0.01"]').disabled, "not_applicable should unlock the local draft");
   await click("button", "重新核验价格状态");
   await loaded(".published-price-automation-status", "不适用 CBT 价格自动化接口");
+  // Advance wall time synchronously without running the 60s timer. The
+  // price event must refuse the edit even when the last DOM commit was enabled.
+  const priceInput = () => document.querySelector('input[min="0.01"]');
+  input(priceInput(), "21");
+  assert(priceInput().value === "21", "fresh verification did not allow price change");
+  const realDateNow = Date.now;
+  try {
+    const beforeSleep = realDateNow();
+    Date.now = () => beforeSleep + 61_000;
+    assert(!priceInput().disabled, "fixture unexpectedly ran the expiry timer");
+    input(priceInput(), "99");
+    assert(priceInput().disabled, "expired price event did not synchronously lock the input");
+    assert(priceInput().value === "21", "expired price event changed the local price draft");
+  } finally { Date.now = realDateNow; }
+  await loaded(".published-price-automation-status", "无法核验平台自动调价状态");
+  await click("button", "重新核验价格状态");
+  await loaded(".published-price-automation-status", "不适用 CBT 价格自动化接口");
+  try {
+    const beforeSleep = realDateNow();
+    Date.now = () => beforeSleep + 61_000;
+    flushSync(() => window.dispatchEvent(new Event("focus")));
+    assert(priceInput().disabled, "focus recovery did not lock expired verification");
+  } finally { Date.now = realDateNow; }
+  await click("button", "重新核验价格状态");
+  await loaded(".published-price-automation-status", "不适用 CBT 价格自动化接口");
+  try {
+    const beforeSleep = realDateNow();
+    Date.now = () => beforeSleep + 61_000;
+    flushSync(() => document.dispatchEvent(new Event("visibilitychange")));
+    assert(priceInput().disabled, "visibility recovery did not lock expired verification");
+  } finally { Date.now = realDateNow; }
   const staleListing = { ...published, id: "MLB6", tags: [] };
   showSame(staleListing);
   for (let i = 0; i < 100 && !staleAutomationResolve; i++) await new Promise(resolve => setTimeout(resolve, 10));
