@@ -654,11 +654,13 @@ func TestWB06D35EA26ParentDriftNeverWrites(t *testing.T) {
 				if r.URL.Path != "/marketplace/items/"+row.ItemID {
 					return false
 				}
-				// The fixture server sees only provider requests. Do not inspect
-				// the scheduler's in-flight waiter here: the HTTP handler is
-				// deliberately independent of worker-lane implementation.
-				// The coordinator subtest also asserts no group was sealed,
-				// proving this response was consumed during identity planning.
+				f.s.importSourceRequests.mu.Lock()
+				active := f.s.importSourceRequests.active
+				match := active != nil && active.lane == tc.lane
+				f.s.importSourceRequests.mu.Unlock()
+				if !match {
+					return false
+				}
 				_, seller, err := f.s.listingScope(r.Context(), f.owner, row.StoreID, ListingScope{row.Site, row.Logistic})
 				if err != nil {
 					t.Error(err)
@@ -673,7 +675,18 @@ func TestWB06D35EA26ParentDriftNeverWrites(t *testing.T) {
 				return true
 			})
 			ctx := t.Context()
-			row := f.input.Selections[0]
+			rawSelections := make([]copyBatchSelection, 0, len(f.input.Selections))
+			for _, selection := range f.input.Selections {
+				rawSelections = append(rawSelections, copyBatchSelection{selection.StoreID, selection.Site, selection.Logistic, selection.ItemID})
+			}
+			normalized, _, err := normalizeCopyBatchSelections(rawSelections)
+			if err != nil || len(normalized) == 0 {
+				t.Fatalf("normalize fixture selections: rows=%d err=%v", len(normalized), err)
+			}
+			// The coordinator processes the canonical sorted order, not the
+			// fixture insertion order (MLB sorts before MLM).
+			row := CopyBatchSelectionInput{StoreID: normalized[0].StoreID, Site: normalized[0].Site,
+				Logistic: normalized[0].Logistic, ItemID: normalized[0].ItemID}
 			_, seller, err := f.s.listingScope(ctx, f.owner, row.StoreID, ListingScope{row.Site, row.Logistic})
 			if err != nil {
 				t.Fatal(err)
