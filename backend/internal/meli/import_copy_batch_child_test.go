@@ -52,6 +52,49 @@ func TestWB06D35EChildLocalReadFailureKeepsRetryableState(t *testing.T) {
 	}
 }
 
+func TestWB06D35FChildGETReservationWindowRechecksQueuedSingle(t *testing.T) {
+	f := wb06StartBatch(t, 1, nil)
+	f.stop()
+	ctx, s := t.Context(), f.s
+	s.cfg.BatchCopyTasksEnabled = false
+	id, err := s.createCopyBatchRecord(ctx, f.owner, f.input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinator, err := s.claimCopyBatchCoordinatorTask(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.runCopyBatchCoordinator(ctx, coordinator); err != nil {
+		t.Fatal(err)
+	}
+	c, err := s.claimCopyBatchChild(ctx)
+	if err != nil || c.Batch != id {
+		t.Fatalf("child claim: batch=%s err=%v", c.Batch, err)
+	}
+	if err = s.reserveCopyBatchChildGETs(ctx, &c, copyBatchChildGETReservationChunk); err != nil {
+		t.Fatal(err)
+	}
+	var reserved int
+	if err = s.db.QueryRow(ctx, `SELECT provider_get_attempts_reserved FROM app.meli_copy_tasks WHERE id=$1`, c.ID).Scan(&reserved); err != nil || reserved != copyBatchChildGETReservationChunk {
+		t.Fatalf("durable reservation window: reserved=%d err=%v", reserved, err)
+	}
+	row := f.input.Selections[0]
+	if _, err = s.StartCopyTask(ctx, f.owner, CopyTaskInput{
+		StoreID: row.StoreID, Site: row.Site, Logistic: row.Logistic,
+		ItemID: row.ItemID, RequestID: "aa000000-0000-4000-8000-000000000893",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.reserveCopyBatchChildGETs(ctx, &c, 1); !errors.Is(err, ErrCopyBatchCoordinatorStepYield) {
+		t.Fatalf("batch reserved beyond its window while single-copy was queued: %v", err)
+	}
+	var after int
+	if err = s.db.QueryRow(ctx, `SELECT provider_get_attempts_reserved FROM app.meli_copy_tasks WHERE id=$1`, c.ID).Scan(&after); err != nil || after != reserved {
+		t.Fatalf("blocked reservation changed durable count: before=%d after=%d err=%v", reserved, after, err)
+	}
+}
+
 func TestWB06D35EChildSettlementFences(t *testing.T) {
 	for _, scenario := range []string{"crash", "drift", "authorization", "cancel", "clean_yield", "missing_evidence"} {
 		t.Run(scenario, func(t *testing.T) {

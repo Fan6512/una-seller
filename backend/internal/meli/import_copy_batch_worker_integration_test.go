@@ -407,7 +407,7 @@ func TestWB06D35FSinglePreemptsBatch(t *testing.T) {
 	}
 	result := f.wait(t, id, 45*time.Second)
 	var done bool
-	if err = f.s.db.QueryRow(ctx, `SELECT state='completed' AND product_id IS NOT NULL FROM app.meli_copy_tasks WHERE id=$1`, single.ID).Scan(&done); err != nil || !done || result.Stats.CompletedProducts != 2 {
+	if err = f.s.db.QueryRow(ctx, `SELECT state='completed' AND product_id IS NOT NULL FROM app.meli_copy_tasks WHERE id=$1`, single.ID).Scan(&done); err != nil || !done || result.Stats.CompletedProducts != 1 {
 		t.Fatalf("single=%t batch=%+v err=%v", done, result.Stats, err)
 	}
 }

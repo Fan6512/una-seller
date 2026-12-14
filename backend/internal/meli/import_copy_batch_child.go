@@ -27,6 +27,12 @@ type copyBatchChild struct {
 	Candidate                                  importProductCandidate
 }
 
+// A tiny durable reservation window amortizes the PostgreSQL round trip.
+// Every provider GET still passes through the shared weighted-fair gate.
+// If another worker queues a single-copy task, at most one unused batch GET
+// can remain outside the database's single-copy check.
+const copyBatchChildGETReservationChunk = 2
+
 // Expiry after a reservation means a process may have seen identity drift
 // without classifying it. Such claims perform local settlement only.
 func (s *Service) claimCopyBatchChild(ctx context.Context) (copyBatchChild, error) {
@@ -71,9 +77,19 @@ UPDATE app.meli_copy_tasks t SET state='running',lease_token=gen_random_uuid(),l
 // A single autocommit statement takes compatible parent guards, then
 // increments exactly once on this lease. An uncertain result never sends HTTP.
 func (s *Service) reserveCopyBatchChildGET(ctx context.Context, c *copyBatchChild) error {
-	if c.Reserved >= copyBatchCoordinatorMaxGET {
+	return s.reserveCopyBatchChildGETs(ctx, c, 1)
+}
+
+func (s *Service) reserveCopyBatchChildGETs(ctx context.Context, c *copyBatchChild, count int) error {
+	if count < 1 || count > copyBatchChildGETReservationChunk {
+		return ErrCopyBatchCapacityExceeded
+	}
+	if c.Reserved > copyBatchCoordinatorMaxGET-count {
 		return errCopyBatchGETCapacity
 	}
+	// A single autocommit statement takes compatible parent guards, then
+	// increments the durable reservation count by a bounded window. An
+	// uncertain result never sends HTTP; unused reservations remain charged.
 	tag, err := s.db.Exec(ctx, `WITH b AS MATERIALIZED (
  SELECT id,owner_user_id,sealed_merchant_partitions FROM app.meli_copy_batches WHERE owner_user_id=$1 AND id=$2
  AND state IN ('resolving','copying') AND cancelled_at IS NULL FOR SHARE
@@ -83,19 +99,20 @@ func (s *Service) reserveCopyBatchChildGET(ctx context.Context, c *copyBatchChil
  (SELECT FROM jsonb_array_elements(b.sealed_merchant_partitions->'partitions') p
  WHERE p->>'merchant_id'=g.merchant_id AND p->>'authorization_state'='active') FOR SHARE OF g
  )
- UPDATE app.meli_copy_tasks t SET identity_recovery_state='pending',provider_get_attempts_reserved=provider_get_attempts_reserved+1
+ UPDATE app.meli_copy_tasks t SET identity_recovery_state='pending',provider_get_attempts_reserved=provider_get_attempts_reserved+$7
  FROM g WHERE t.owner_user_id=$1 AND t.batch_id=$2 AND t.batch_group_id=g.id AND t.id=$4 AND t.lease_token=$5
  AND t.state='running' AND t.lease_until>clock_timestamp() AND t.task_kind='batch_group_copy' AND t.settlement_reason IS NULL
  AND t.identity_recovery_state IS DISTINCT FROM 'block_required' AND t.provider_get_attempts_reserved=$6
+ AND t.provider_get_attempts_reserved <= $8-$7
  AND NOT EXISTS (SELECT FROM app.meli_copy_tasks WHERE task_kind='single_copy' AND ((state IN ('queued','retry_wait') AND next_due_at<=clock_timestamp()) OR (state='running' AND lease_until<=clock_timestamp())))`,
-		c.Owner, c.Batch, c.Group, c.ID, c.Lease, c.Reserved, c.Digest)
+		c.Owner, c.Batch, c.Group, c.ID, c.Lease, c.Reserved, count, copyBatchCoordinatorMaxGET)
 	if err != nil {
 		return errors.Join(errCopyBatchGETReservationUnknown, err)
 	}
 	if tag.RowsAffected() != 1 {
 		return ErrCopyBatchCoordinatorStepYield
 	}
-	c.Reserved++
+	c.Reserved += count
 	c.Recovery = "pending"
 	return nil
 }
@@ -193,7 +210,23 @@ func (s *Service) readCopyBatchChild(ctx context.Context, c *copyBatchChild) err
 		}
 		return err
 	}
-	budget := copyBatchCoordinatorGETBudget{started: c.Started, reserve: func(ctx context.Context, _ copyBatchCoordinatorTask) error { return s.reserveCopyBatchChildGET(ctx, c) }}
+	reservedWindow := 0
+	reserveChildGET := func(ctx context.Context, _ copyBatchCoordinatorTask) error {
+		if reservedWindow > 0 {
+			reservedWindow--
+			return nil
+		}
+		count := min(copyBatchChildGETReservationChunk, copyBatchCoordinatorMaxGET-c.Reserved)
+		if count <= 0 {
+			return errCopyBatchGETCapacity
+		}
+		if err := s.reserveCopyBatchChildGETs(ctx, c, count); err != nil {
+			return err
+		}
+		reservedWindow = count - 1
+		return nil
+	}
+	budget := copyBatchCoordinatorGETBudget{started: c.Started, reserve: reserveChildGET}
 	fresh := budget.wrap(ctx, s.importSourceGetterWithRetry(ctx, auth.AccessToken, &c.Check.RetryUntil))
 	return c.readAndProve(auth.Markets, fresh, &budget)
 }
