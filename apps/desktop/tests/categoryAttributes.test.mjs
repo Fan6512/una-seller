@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 const DS06C_BASELINE_BLOBS = {editor:"2ce00c5870c853531699c2d728371b6bc0293d0f",ux:"5122b6d273516dac450dfba66d7330b1c643876b",parent:"92dc5dd5363aedc1641c0b4dccc1e5373451a43c"};
 
 const fixture = String.raw`
-import React, { useState, useSyncExternalStore } from "react";
+import React, { useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { createProductDraftStore } from "/src/productDraftStore.ts";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
@@ -98,6 +98,9 @@ window.fetch = (path, options) => {
       item_id: listingId, state: "protected",
       automation: { status: "PAUSED", item_rule: { rule_id: "INT_EXT" }, min_price: 10, max_price: 20 },
       checked_at: "2026-12-14T05:00:00Z",
+    }));
+    if (listingId === "MLB5") return Promise.resolve(Response.json({
+      item_id: listingId, state: "not_applicable", checked_at: "2026-12-14T05:00:00Z",
     }));
     if (listingId === "MLB4") return Promise.resolve(Response.json({
       item_id: listingId, state: "inactive", checked_at: "2026-12-14T05:00:00Z",
@@ -707,6 +710,27 @@ try {
   const publishedDraft = JSON.parse(localStorage.getItem("una-seller:published-draft:v1:fixture:MLB:remote:MLB1"));
   assert(publishedDraft.attributes.BRAND === "Generic" && publishedDraft.attributes.ITEM_CONDITION === "Usado",
     "Chinese presentation changed the saved draft values");
+  // Check at layout commit, before passive effects can mask a brief unlock.
+  let lockedAtCommit = false;
+  function SameListingProbe({ listing }) {
+    useLayoutEffect(() => {
+      lockedAtCommit = document.querySelector('input[min="0.01"]').disabled;
+    });
+    return React.createElement(PublishedListingEditor, {
+      listing, site: "MLB", logistic: "remote", store: "fixture", members: [listing], onDirtyChange: () => {},
+    });
+  }
+  const showSame = listing => flushSync(() => root.render(React.createElement(SameListingProbe, { listing })));
+  showSame(published);
+  await loaded(".published-price-automation-status", "未配置平台自动调价");
+  showSame({ ...published, tags: ["dynamic_standard_price"] });
+  assert(lockedAtCommit, "same listing tag refresh briefly unlocked before passive effect");
+  await loaded(".published-price-automation-status", "无法核验平台自动调价状态");
+  showPublished({ ...published, id: "MLB5", tags: [] });
+  await loaded(".published-price-automation-status", "不适用 CBT 价格自动化接口");
+  assert(!document.querySelector('input[min="0.01"]').disabled, "not_applicable should unlock the local draft");
+  await click("button", "重新核验价格状态");
+  await loaded(".published-price-automation-status", "不适用 CBT 价格自动化接口");
   showPublished({ ...published, id: "MLB2", tags: ["dynamic_standard_price"], cbt_category_path: undefined });
   await loaded(".published-price-automation-status", "平台自动调价配置");
   assert(document.querySelector('input[min="0.01"]').disabled,

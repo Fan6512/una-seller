@@ -97,7 +97,7 @@ func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 		RedirectURI:        "https://example.invalid" + meli.CallbackPath,
 		TokenEncryptionKey: key, ListingTasksEnabled: true,
 		HTTPClient: &http.Client{Transport: listingTestTransport(func(req *http.Request) (*http.Response, error) {
-			status, body := http.StatusOK, `{"item_id":"MLB1","status":"ACTIVE","item_rule":{"rule_id":"INT_EXT"},"min_price":10,"max_price":20}`
+			status, body := http.StatusOK, `{"item_id":"MLB1","status":"ACTIVE","item_rule":{"rule_id":"INT_EXT","description":"discard"},"status_detail":{"private":"discard"},"min_price":10,"max_price":20}`
 			switch req.URL.Path {
 			case "/marketplace/items/MLB1/prices/automate":
 			case "/marketplace/items/MLB2/prices/automate":
@@ -197,13 +197,17 @@ func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 	}
 
 	// The selected listing's automation status is read-only and owner/seller scoped.
+	status, headers, methodError := call(http.MethodPost, listingPath+"/MLB1/price-automation?site=MLB&logistic_type=remote")
+	if status != http.StatusMethodNotAllowed || headers.Get("Allow") != http.MethodGet || methodError["code"] != "listing_price_automation_method" {
+		t.Fatalf("automation POST was not rejected: HTTP %d body=%v", status, methodError)
+	}
 	status, headers, automation := call(http.MethodGet,
 		listingPath+"/MLB1/price-automation?site=MLB&logistic_type=remote")
 	if status != http.StatusOK || headers.Get("Cache-Control") != "no-store" ||
 		automation["item_id"] != "MLB1" || automation["state"] != "protected" {
 		t.Fatalf("active price automation was not exposed as protected: HTTP %d body=%v", status, automation)
 	}
-	if details, ok := automation["automation"].(map[string]any); !ok || details["status"] != "ACTIVE" {
+	if details, ok := automation["automation"].(map[string]any); !ok || details["status"] != "ACTIVE" || details["status_detail"] != nil || details["item_rule"].(map[string]any)["description"] != nil {
 		t.Fatalf("automation details missing: %v", automation)
 	}
 	status, _, automation = call(http.MethodGet,

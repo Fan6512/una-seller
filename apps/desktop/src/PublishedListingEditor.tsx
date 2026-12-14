@@ -172,9 +172,17 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
   const [remoteDescription, setRemoteDescription] = useState("");
   const [descriptionState, setDescriptionState] = useState<"idle" | "loading" | "loaded" | "empty" | "error">("idle");
   const [descriptionError, setDescriptionError] = useState("");
-  const priceAutomationTag = (listing.tags || []).includes("dynamic_standard_price");
-  const [priceAutomationState, setPriceAutomationState] = useState<PriceAutomationState>("loading");
-  const [priceAutomation, setPriceAutomation] = useState<PriceAutomationResponse["automation"]>();
+  const priceAutomationTag = Array.isArray(listing.tags) && listing.tags.includes("dynamic_standard_price");
+  const [automationReload, setAutomationReload] = useState(0);
+  // A new snapshot or explicit refresh must invalidate the old result during
+  // render, not one passive effect later.
+  const automationQuery = useMemo(() => ({ localKey, listing, automationReload }), [localKey, listing, automationReload]);
+  const [automationRead, setAutomationRead] = useState<{
+    query: typeof automationQuery; state: PriceAutomationState; automation?: PriceAutomationResponse["automation"];
+  }>();
+  const currentAutomation = automationRead?.query === automationQuery ? automationRead : undefined;
+  const priceAutomationState = currentAutomation?.state ?? "loading";
+  const priceAutomation = currentAutomation?.automation;
   const descriptionTouched = useRef(false);
   const dirtyCallback = useRef(onDirtyChange);
   useLayoutEffect(() => { dirtyCallback.current = onDirtyChange; }, [onDirtyChange]);
@@ -227,35 +235,42 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
     return () => controller.abort();
   }, [localKey, store, site, logistic, listing.id, listing.description, descriptionReload]);
 
-  // Query only the selected listing. A persisted dynamic_standard_price tag is
-  // a second signal; a disagreement or failed read must fail closed.
+  // No completed-result cache. Abort old reads and expire an unlock after
+  // 60 seconds; a new explicit check or listing snapshot is required.
   useEffect(() => {
     const controller = new AbortController();
-    setPriceAutomationState("loading");
-    setPriceAutomation(undefined);
+    let expiry: ReturnType<typeof setTimeout> | undefined;
+    const timeout = setTimeout(() => {
+      controller.abort();
+      setAutomationRead({ query: automationQuery, state: "unknown" });
+    }, 12_000);
     const path = "/api/v1/stores/" + encodeURIComponent(store) + "/published-listings/" +
       encodeURIComponent(listing.id) + "/price-automation?" +
       new URLSearchParams({ site, logistic_type: logistic }).toString();
     storeRequest<PriceAutomationResponse>(path, "GET", controller.signal, true).then((response) => {
       if (controller.signal.aborted) return;
       if (response.item_id !== listing.id) {
-        setPriceAutomationState("unknown");
+        setAutomationRead({ query: automationQuery, state: "unknown" });
         return;
       }
       if (response.state === "protected" && response.automation && typeof response.automation.status === "string" &&
           response.automation.status.trim()) {
-        setPriceAutomation(response.automation);
-        setPriceAutomationState("protected");
+        setAutomationRead({ query: automationQuery, state: "protected", automation: response.automation });
       } else if ((response.state === "inactive" || response.state === "not_applicable") && !priceAutomationTag) {
-        setPriceAutomationState(response.state);
+        setAutomationRead({ query: automationQuery, state: response.state });
+        expiry = setTimeout(() => setAutomationRead({ query: automationQuery, state: "unknown" }), 60_000);
       } else {
-        setPriceAutomationState("unknown");
+        setAutomationRead({ query: automationQuery, state: "unknown" });
       }
     }).catch(() => {
-      if (!controller.signal.aborted) setPriceAutomationState("unknown");
-    });
-    return () => controller.abort();
-  }, [localKey, store, site, logistic, listing.id, priceAutomationTag]);
+      if (!controller.signal.aborted) setAutomationRead({ query: automationQuery, state: "unknown" });
+    }).finally(() => clearTimeout(timeout));
+    return () => {
+      controller.abort();
+      clearTimeout(timeout);
+      if (expiry !== undefined) clearTimeout(expiry);
+    };
+  }, [automationQuery, store, site, logistic, listing.id, priceAutomationTag]);
 
   const category = draft.category_id.trim();
   const cbtPath = category === listing.category_id ? listing.cbt_category_path : undefined;
@@ -316,7 +331,7 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
   const platformRequired = (rules || []).filter((r) => ruleRequired(r) &&
     (isFixed(r) || r.tags?.hidden) && !currentValue(draft, r).trim()).map((r) => display(r.name || r.id));
   const priceValid = draft.price === "" || (Number.isFinite(Number(draft.price)) && Number(draft.price) > 0);
-  const priceLocked = priceAutomationState === "loading" || priceAutomationState === "protected" || priceAutomationState === "unknown";
+  const priceLocked = priceAutomationTag || (priceAutomationState !== "inactive" && priceAutomationState !== "not_applicable");
   const stockValid = draft.quantity === "" || (/^[0-9]+$/.test(draft.quantity) && Number.isSafeInteger(Number(draft.quantity)));
   const attrs = listing.attributes || [];
   const fallbackAttributes = attrs.filter((a) => a.value_name != null && a.id !== "SELLER_SKU" && !unitField.test(a.id));
@@ -329,6 +344,7 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
   };
 
   function update(field: keyof Omit<Draft, "attributes">, value: string) {
+    if (field === "price" && priceLocked) return;
     onDirtyChange(true);
     if (field === "description") descriptionTouched.current = true;
     setDraft((old) => ({ ...old, [field]: value })); setSaved("");
@@ -449,7 +465,7 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
         {priceAutomation?.max_price != null ? " 最高价：" + priceAutomation.max_price + "。" : ""}
       </p>}
       {priceAutomationState === "unknown" && <p role="alert" className="published-form-warning published-price-automation-status">
-        无法核验平台自动调价状态，已按安全策略锁定售价。请刷新商品同步并检查店铺授权后重试。
+        无法核验平台自动调价状态，已锁定售价。
       </p>}
       {priceAutomationState === "inactive" && <p role="status" className="published-hint published-price-automation-status">
         已核验：未配置平台自动调价。此处仍仅保存本地草稿，不会修改线上价格。
@@ -457,6 +473,8 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
       {priceAutomationState === "not_applicable" && <p role="status" className="published-hint published-price-automation-status">
         该商品不适用 CBT 价格自动化接口；此处仍仅保存本地草稿，不会修改线上价格。
       </p>}
+      <button type="button" className="published-inline-action" disabled={priceAutomationState === "loading"}
+        onClick={() => setAutomationReload((old) => old + 1)}>重新核验价格状态</button>
       <div className="published-field-grid published-readonly-metrics">
         <Field label="预期净回款" value="尚未接入平台回款数据"/>
         <Field label="促销优惠" value="尚未接入平台促销数据"/>

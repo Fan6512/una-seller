@@ -3,8 +3,10 @@ package meli
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 
@@ -14,18 +16,16 @@ import (
 var ErrListingPriceAutomationListingMissing = errors.New("published listing was not found for this store and site")
 
 type ListingPriceAutomationRule struct {
-	RuleID      string `json:"rule_id,omitempty"`
-	Title       string `json:"title,omitempty"`
-	Description string `json:"description,omitempty"`
+	RuleID string `json:"rule_id,omitempty"`
+	Title  string `json:"title,omitempty"`
 }
 
 type ListingPriceAutomation struct {
-	ItemID       string                     `json:"item_id"`
-	Status       string                     `json:"status"`
-	ItemRule     ListingPriceAutomationRule `json:"item_rule"`
-	MinPrice     json.Number                `json:"min_price,omitempty"`
-	MaxPrice     json.Number                `json:"max_price,omitempty"`
-	StatusDetail json.RawMessage            `json:"status_detail,omitempty"`
+	ItemID   string                     `json:"item_id"`
+	Status   string                     `json:"status"`
+	ItemRule ListingPriceAutomationRule `json:"item_rule"`
+	MinPrice json.Number                `json:"min_price,omitempty"`
+	MaxPrice json.Number                `json:"max_price,omitempty"`
 }
 
 type ListingPriceAutomationResult struct {
@@ -58,9 +58,9 @@ func (s *Service) GetPublishedPriceAutomation(ctx context.Context, owner, store 
 
 	// Never query the platform using a caller-supplied ID until the cached row
 	// proves owner, store, site, logistic and current child-seller ownership.
-	findListing := func(snapshot tokenSnapshot, child string) error {
+	findListing := func(checkCtx context.Context, snapshot tokenSnapshot, child string) error {
 		var found bool
-		return s.db.QueryRow(readCtx, `SELECT true
+		return s.db.QueryRow(checkCtx, `SELECT true
 			FROM app.meli_published_listings item
 			JOIN app.meli_store_connections c ON c.id=item.store_id
 			WHERE (item.store_id,item.site_id,item.logistic_type,item.listing_id)=($1::uuid,$2,$3,$4)
@@ -69,7 +69,7 @@ func (s *Service) GetPublishedPriceAutomation(ctx context.Context, owner, store 
 			store, scope.Site, scope.Logistic, listing, child, owner,
 			snapshot.marketsJSON, snapshot.marketsStatus, snapshot.accessCipher).Scan(&found)
 	}
-	err = findListing(row, seller)
+	err = findListing(readCtx, row, seller)
 	if errors.Is(err, pgx.ErrNoRows) {
 		current, child, scopeErr := s.listingScope(readCtx, owner, store, scope)
 		if scopeErr != nil {
@@ -78,7 +78,7 @@ func (s *Service) GetPublishedPriceAutomation(ctx context.Context, owner, store 
 		if bytes.Equal(row.accessCipher, current.accessCipher) && bytes.Equal(row.marketsJSON, current.marketsJSON) {
 			return ListingPriceAutomationResult{}, ErrListingPriceAutomationListingMissing
 		}
-		switch err = findListing(current, child); {
+		switch err = findListing(readCtx, current, child); {
 		case errors.Is(err, pgx.ErrNoRows):
 			return ListingPriceAutomationResult{}, ErrListingPriceAutomationListingMissing
 		case err != nil:
@@ -96,9 +96,43 @@ func (s *Service) GetPublishedPriceAutomation(ctx context.Context, owner, store 
 		return ListingPriceAutomationResult{}, err
 	}
 
+	key := priceAutomationReadKey{
+		owner: owner, store: store, site: scope.Site, logistic: scope.Logistic, listing: listing,
+		seller: seller, merchant: row.sellerID, token: sha256.Sum256(row.accessCipher), markets: sha256.Sum256(row.marketsJSON),
+	}
+	result, err := s.priceAutomationReads.read(readCtx, key, func(requestCtx context.Context) (ListingPriceAutomationResult, error) {
+		// Dedicated interactive budget; never consume the background worker gate.
+		release, _, err := s.priceAutomationGate.acquire(requestCtx)
+		if err != nil {
+			return ListingPriceAutomationResult{}, err
+		}
+		defer release()
+		if err := findListing(requestCtx, row, seller); err != nil {
+			return ListingPriceAutomationResult{}, ErrListingAuthorizationChanged
+		}
+		if !row.expires.After(time.Now()) {
+			return ListingPriceAutomationResult{}, ErrListingTokenExpired
+		}
+		return s.readPriceAutomation(requestCtx, auth.AccessToken, listing)
+	})
+	if err != nil {
+		return ListingPriceAutomationResult{}, err
+	}
+	// Every waiter rechecks its own authorization, even when sharing the GET.
+	if err := findListing(readCtx, row, seller); err != nil {
+		return ListingPriceAutomationResult{}, ErrListingAuthorizationChanged
+	}
+	return result, nil
+}
+
+func (s *Service) readPriceAutomation(ctx context.Context, token, listing string) (ListingPriceAutomationResult, error) {
 	var automation ListingPriceAutomation
-	_, err = s.listingGET(readCtx, auth.AccessToken,
-		"/marketplace/items/"+listing+"/prices/automate", &automation, nil)
+	var timing listingGETTiming
+	status, err := s.listingGET(ctx, token,
+		"/marketplace/items/"+listing+"/prices/automate", &automation, &timing)
+	if status == http.StatusTooManyRequests {
+		s.priceAutomationGate.cooldown(timing.retryAfter)
+	}
 	checkedAt := time.Now().UTC()
 	switch {
 	case errors.Is(err, ErrListingPriceAutomationNotFound):
@@ -108,7 +142,7 @@ func (s *Service) GetPublishedPriceAutomation(ctx context.Context, owner, store 
 	case err != nil:
 		return ListingPriceAutomationResult{}, err
 	}
-	if automation.ItemID != listing || strings.TrimSpace(automation.Status) == "" {
+	if status != http.StatusOK || automation.ItemID != listing || strings.TrimSpace(automation.Status) == "" {
 		return ListingPriceAutomationResult{}, ErrListingResponse
 	}
 

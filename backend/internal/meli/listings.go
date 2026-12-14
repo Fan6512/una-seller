@@ -321,13 +321,41 @@ type listingDetail struct {
 	Status         *string         `json:"status,omitempty"`
 	LastUpdated    *string         `json:"last_updated,omitempty"`
 	Thumbnail      *string         `json:"secure_thumbnail,omitempty"`
-	// Tags are persisted verbatim. dynamic_standard_price is a positive signal.
-	Tags       []string        `json:"tags"`
+	// No omitempty: nil -> null preserves prior evidence; [] explicitly clears.
+	// Auxiliary tag shape drift must not invalidate the primary item detail.
+	Tags       listingTags     `json:"tags"`
 	SKU        json.RawMessage `json:"seller_custom_field,omitempty"`
 	Pictures   json.RawMessage `json:"pictures,omitempty"`
 	Attributes json.RawMessage `json:"attributes,omitempty"`
 	Variations json.RawMessage `json:"variations,omitempty"`
 	Markets    json.RawMessage `json:"marketplace_items,omitempty"`
+}
+
+// listingTags accepts only affirmative strings from malformed arrays. A mixed
+// array without a positive automation marker is inconclusive, not a clear.
+type listingTags []string
+
+func (tags *listingTags) UnmarshalJSON(data []byte) error {
+	*tags = nil
+	var entries []json.RawMessage
+	if json.Unmarshal(data, &entries) != nil || entries == nil {
+		return nil
+	}
+	values := make(listingTags, 0, len(entries))
+	complete, positive := true, false
+	for _, entry := range entries {
+		var value string
+		if len(entry) == 0 || entry[0] != '"' || json.Unmarshal(entry, &value) != nil {
+			complete = false
+			continue
+		}
+		values = append(values, value)
+		positive = positive || value == "dynamic_standard_price"
+	}
+	if complete || positive {
+		*tags = values
+	}
+	return nil
 }
 
 type listingGETTiming struct {

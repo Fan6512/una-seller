@@ -558,10 +558,15 @@ func (s *Service) saveListingTaskItem(ctx context.Context, c listingTaskClaim, r
 		} else {
 			nextState = "saved"
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO app.meli_published_listings
+		_, err = tx.Exec(ctx, `INSERT INTO app.meli_published_listings AS existing
 			(store_id,site_id,logistic_type,listing_id,details) VALUES ($1::uuid,$2,$3,$4,$5)
 			ON CONFLICT (store_id,site_id,logistic_type,listing_id)
-			DO UPDATE SET details=EXCLUDED.details,detail_unavailable_at=NULL`,
+			DO UPDATE SET details=CASE
+				WHEN EXCLUDED.details->'tags' = 'null'::jsonb
+				  AND existing.details->>'seller_id'=EXCLUDED.details->>'seller_id'
+				  AND existing.details ? 'tags'
+				THEN jsonb_set(EXCLUDED.details,'{tags}',existing.details->'tags')
+				ELSE EXCLUDED.details END,detail_unavailable_at=NULL`,
 			c.Store, c.Scope.Site, c.Scope.Logistic, id, raw)
 		if err != nil {
 			return err
