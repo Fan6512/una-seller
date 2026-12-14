@@ -239,8 +239,8 @@ jobs:
         run: node --experimental-strip-types --test tests/operationFeedback.test.mjs
       - name: Verify after-sales read-only presentation
         run: node --experimental-strip-types --test tests/afterSales.test.mjs
-      - name: Check Chrome availability
-        run: google-chrome --version
+      - name: Verify Chrome executable discovery
+        run: node --test tests/chromeExecutable.test.mjs
       - name: Verify after-sales conversation in Chrome
         run: node --test tests/afterSalesUi.test.mjs
 

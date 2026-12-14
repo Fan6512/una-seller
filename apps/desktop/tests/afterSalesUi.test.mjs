@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, delimiter, join } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { createServer } from "vite";
+import { requireChrome } from "./chromeExecutable.mjs";
 
 const fixture = String.raw`
 import React from "react";
@@ -120,16 +120,9 @@ run().then(() => { document.body.dataset.result = scenario; }).catch(error => { 
 `;
 
 test("CS-02 conversation page", async (t) => {
-  const chrome = process.env.CHROME_BIN ?? (process.platform === "win32"
-    ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "google-chrome");
-  const candidates = basename(chrome) === chrome
-    ? (process.env.PATH ?? "").split(delimiter).map(dir => join(dir, chrome))
-    : [chrome];
-  if (!candidates.some(existsSync)) {
-    const reason = "Chrome 未找到，请安装 Chrome 或设置 CHROME_BIN 指向可执行文件";
-    if (process.env.CI) assert.fail(reason);
-    return t.skip("NOT_RUN: " + reason);
-  }
+  const chrome = requireChrome();
+  if (!chrome) return t.skip("NOT_RUN: Chrome 未找到，请安装 Chrome 或设置 CHROME_BIN 指向可执行文件");
+  t.diagnostic("Chrome executable: " + chrome);
   const server = await createServer({
     server: { host: "127.0.0.1", port: 0, hmr: false },
     define: { "import.meta.env.VITE_API_BASE_URL": JSON.stringify("http://127.0.0.1") },
