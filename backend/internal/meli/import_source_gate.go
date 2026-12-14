@@ -239,13 +239,13 @@ func (g *importSourceRequestGate) grant(w *importSourceGateWaiter) {
 	}
 
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	if g.active != w {
+		g.mu.Unlock()
 		return
 	}
 	if err := w.ctx.Err(); err != nil {
-		g.active = nil
-		g.dispatchLocked()
+		g.mu.Unlock()
+		g.cancelWaiter(w)
 		return
 	}
 	interval := g.interval
@@ -254,6 +254,7 @@ func (g *importSourceRequestGate) grant(w *importSourceGateWaiter) {
 	}
 	g.next = time.Now().Add(interval)
 	close(w.ready)
+	g.mu.Unlock()
 }
 
 func (g *importSourceRequestGate) release(status int, retryAfter string) {

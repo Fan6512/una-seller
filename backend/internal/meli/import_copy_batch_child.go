@@ -40,11 +40,11 @@ func (s *Service) claimCopyBatchChild(ctx context.Context) (copyBatchChild, erro
       (t.state='running' AND t.lease_until<=clock_timestamp()))
  ORDER BY CASE WHEN t.state='running' THEN t.lease_until ELSE t.next_due_at END,t.id LIMIT 1 FOR UPDATE OF b SKIP LOCKED
 ), grp AS MATERIALIZED (
- SELECT g.*,b.task,b.plan_revision FROM batch b JOIN app.meli_copy_batch_groups g ON g.batch_id=b.id AND g.owner_user_id=b.owner_user_id AND g.id=b.gid
+ SELECT g.*,b.task,b.plan_revision AS batch_plan_revision FROM batch b JOIN app.meli_copy_batch_groups g ON g.batch_id=b.id AND g.owner_user_id=b.owner_user_id AND g.id=b.gid
  WHERE g.state='released' AND app.meli_copy_batch_partition_is_active(g.owner_user_id,g.batch_id,g.merchant_id)
  FOR UPDATE OF g SKIP LOCKED
 ), picked AS MATERIALIZED (
- SELECT t.id,g.evidence_digest,g.plan_revision,
+ SELECT t.id,g.evidence_digest,g.batch_plan_revision AS plan_revision,
  t.state='running' AND t.settlement_reason IS NULL AND t.identity_recovery_state IS DISTINCT FROM 'block_required' AS expired,
  COALESCE(t.settlement_reason, CASE
  WHEN t.error_code='uptin_migrating' AND t.created_at+interval '24 hours'<=clock_timestamp() THEN 'uptin_migration_deadline'

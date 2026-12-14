@@ -420,23 +420,32 @@ func TestWB06D35FSinglePreemptsBatch(t *testing.T) {
 }
 
 func TestWB06D35FFairBatchProgressWithSingleBacklog(t *testing.T) {
-	f := wb06StartBatch(t, 2, nil)
-	ctx := t.Context()
-	row := f.input.Selections[0]
-	const singleTasks = 48
-	taskIDs := make([]string, 0, singleTasks)
-	for i := 0; i < singleTasks; i++ {
-		requestID := fmt.Sprintf("aa000000-0000-4000-8000-%012d", 9000+i)
-		status, err := f.s.StartCopyTask(ctx, f.owner, CopyTaskInput{
-			RequestID: requestID, StoreID: row.StoreID, Site: row.Site,
-			Logistic: row.Logistic, ItemID: row.ItemID,
-		})
-		if err != nil {
-			t.Fatalf("queue single task %d: %v", i, err)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var blocked atomic.Bool
+	f := wb06StartBatch(t, 2, func(_ *wb06BatchRun, _ http.ResponseWriter, r *http.Request) bool {
+		if blocked.CompareAndSwap(false, true) {
+			close(entered)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return true
+			}
 		}
-		taskIDs = append(taskIDs, status.ID)
-	}
+		return false
+	})
+	ctx := t.Context()
+	f.s.importSourceRequests.mu.Lock()
+	f.s.importSourceRequests.interval = time.Millisecond
+	f.s.importSourceRequests.mu.Unlock()
+
+	taskIDs := make([]string, 0, len(f.input.Selections))
 	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		for _, id := range taskIDs {
@@ -449,7 +458,48 @@ func TestWB06D35FFairBatchProgressWithSingleBacklog(t *testing.T) {
 			}
 		}
 	})
+
+	firstRow := f.input.Selections[0]
+	first, err := f.s.StartCopyTask(ctx, f.owner, CopyTaskInput{
+		RequestID: "aa000000-0000-4000-8000-000000009000",
+		StoreID: firstRow.StoreID, Site: firstRow.Site, Logistic: firstRow.Logistic, ItemID: firstRow.ItemID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskIDs = append(taskIDs, first.ID)
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("single-copy request did not enter the provider fixture")
+	}
+	for i, row := range f.input.Selections[1:] {
+		status, err := f.s.StartCopyTask(ctx, f.owner, CopyTaskInput{
+			RequestID: fmt.Sprintf("aa000000-0000-4000-8000-%012d", 9001+i),
+			StoreID: row.StoreID, Site: row.Site, Logistic: row.Logistic, ItemID: row.ItemID,
+		})
+		if err != nil {
+			t.Fatalf("queue single task %d: %v", i+1, err)
+		}
+		taskIDs = append(taskIDs, status.ID)
+	}
+
 	batchID := f.submit(t)
+	queueDeadline := time.Now().Add(10 * time.Second)
+	for {
+		f.s.importSourceRequests.mu.Lock()
+		coordinatorQueued := len(f.s.importSourceRequests.queues[importSourceLaneCoordinator]) > 0
+		f.s.importSourceRequests.mu.Unlock()
+		if coordinatorQueued {
+			break
+		}
+		if time.Now().After(queueDeadline) {
+			t.Fatal("Coordinator did not queue a GET while the first single GET remained in flight")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(release)
+
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		var completedGroups, pendingSingles int
@@ -479,9 +529,7 @@ func TestWB06D35FFairBatchProgressWithSingleBacklog(t *testing.T) {
 		result.Stats.CompletedRows != 8 || result.Stats.DeduplicatedRows != 6 {
 		t.Fatalf("mixed-load batch outcome %+v", result.Stats)
 	}
-}
-
-func TestWB06D35FHundredMemberFamilyWithin90Seconds(t *testing.T) {
+}func TestWB06D35FHundredMemberFamilyWithin90Seconds(t *testing.T) {
 	f := wb06StartBatchShape(t, 100, 1, 100, 1, nil)
 	f.s.importSourceRequests.mu.Lock()
 	f.s.importSourceRequests.interval = importSourceRequestInterval
