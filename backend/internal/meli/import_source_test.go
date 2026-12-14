@@ -452,6 +452,51 @@ func TestImportAliasCoverageExplicitAndAbsentEvidence(t *testing.T) {
 	}
 }
 
+func TestWB06D35CAliasAuthorizationRequiresCurrentMarkets(t *testing.T) {
+	markets := []Marketplace{{UserID: "201", SiteID: "MLM", LogisticType: "remote"}}
+	mx := importLink{Item: "MLM11", Site: "MLM", Logistic: "remote", Seller: "201", SellerID: "201"}
+	br := importLink{Item: "MLB12", Site: "MLB", Logistic: "remote", Seller: "202", SellerID: "202"}
+	for _, tc := range []struct {
+		name string
+		parent, mapping []importLink
+		want error
+	}{
+		{"authorized mapping without parent evidence", nil, []importLink{mx}, nil},
+		{"mapping alias outside authorized markets", nil, []importLink{br}, ErrListingIdentity},
+		{"unavailable parent alias is not required", []importLink{mx, br}, []importLink{mx}, nil},
+		{"unavailable parent alias cannot be reintroduced", []importLink{mx, br}, []importLink{mx, br}, ErrImportSourceIncomplete},
+		{"foreign seller in authorized site", nil, []importLink{{Item:"MLM11", Site:"MLM", Logistic:"remote", Seller:"999"}}, ErrListingIdentity},
+		{"unapproved logistics in authorized site", nil, []importLink{{Item:"MLM11", Site:"MLM", Logistic:"flex"}}, ErrListingIdentity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := verifyImportAliasCoverage(tc.parent, tc.mapping, markets); !errors.Is(err, tc.want) {
+				t.Fatalf("alias coverage error=%v, want %v", err, tc.want)
+			}
+		})
+	}
+	// Both entry points use the same Legacy source reader. An absent parent
+	// alias array must not let a mapping add an unauthorized site alias.
+	fixtures := map[string]string{
+		"/marketplace/items/MLM11?include_attributes=all": `{"id":"MLM11","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT1","title":"Mexico"}`,
+		"/marketplace/items/CBT1?include_attributes=all": `{"id":"CBT1","site_id":"CBT","seller_id":100,"title":"Product","variations":[{"id":10}]}`,
+		"/marketplace/items/CBT1/migration_live_listing": `{"item_id":"CBT1","site_id":"CBT","migration_completed":null,"activation_completed":null,"new_items":[]}`,
+		"/items/CBT1/marketplace_items": `{"item_id":"CBT1","marketplace_items":[{"item_id":"MLM11","site_id":"MLM","logistic_type":"remote","user_id":201,"seller_id":201},{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote","user_id":202,"seller_id":202}]}`,
+	}
+	get := importFixtureGetter(t, fixtures)
+	readers := []struct {
+		name string
+		read func(string, string, []Marketplace, ListingScope, string, string, importGetter) (ImportSource, error)
+	}{{"single", readImportSource}, {"batch", readBatchImportSource}}
+	for _, reader := range readers {
+		t.Run(reader.name+" reader rejects unapproved mapping alias", func(t *testing.T) {
+			_, err := reader.read("owner", "100", markets, ListingScope{"MLM", "remote"}, "201", "MLM11", get)
+			if !errors.Is(err, ErrListingIdentity) {
+				t.Fatalf("unapproved Legacy mapping alias returned %v, want ErrListingIdentity", err)
+			}
+		})
+	}
+}
+
 func TestWB06D35FFairSchedulerWeightsUseObservedLatency(t *testing.T) {
 	gate := importSourceRequestGate{interval: time.Nanosecond}
 	samples := []struct {
@@ -530,7 +575,7 @@ func wb06D35FP95(values []time.Duration) time.Duration {
 	return ordered[index]
 }
 
-func TestWB06D35FFairSchedulerSingleP95WithinOneSecond(t *testing.T) {
+func TestWB06D35FFairSchedulerSingleP95WithinTwoPacingSlots(t *testing.T) {
 	latency := [importSourceLaneCount]time.Duration{
 		20 * time.Millisecond,
 		15 * time.Millisecond,
@@ -546,12 +591,58 @@ func TestWB06D35FFairSchedulerSingleP95WithinOneSecond(t *testing.T) {
 		t.Fatalf("a batch lane starved under continuous mixed load: coordinator=%d child=%d",
 			len(mixed[importSourceLaneCoordinator]), len(mixed[importSourceLaneChild]))
 	}
-	if mixedP95 > baseP95+time.Second {
-		t.Fatalf("single request-gate P95 regressed by more than 1s: baseline=%s mixed=%s",
-			baseP95, mixedP95)
+	// The deterministic admission-order test below enforces the exact two-slot
+	// bound. This wall-clock sample also includes timer/runtime jitter, so allow
+	// 10 ms beyond the two 100 ms pacing slots rather than hiding regressions
+	// behind the former one-second threshold.
+	const measurementTolerance = 10 * time.Millisecond
+	maximumRegression := 2*importSourceRequestInterval + measurementTolerance
+	if mixedP95 > baseP95+maximumRegression {
+		t.Fatalf("single request-gate P95 exceeded two pacing slots: baseline=%s mixed=%s delta=%s maximum_delta=%s",
+			baseP95, mixedP95, mixedP95-baseP95, maximumRegression)
 	}
-	t.Logf("single gate-wait P95 n=%d baseline=%s mixed n=%d mixed=%s delta=%s; coordinator and child each completed 100 requests",
-		len(baseline[importSourceLaneSingle]), baseP95, len(mixed[importSourceLaneSingle]), mixedP95, mixedP95-baseP95)
+	t.Logf("single gate-wait P95 n=%d baseline=%s mixed n=%d mixed=%s delta=%s max_delta=%s; coordinator and child each completed 100 requests",
+		len(baseline[importSourceLaneSingle]), baseP95, len(mixed[importSourceLaneSingle]), mixedP95, mixedP95-baseP95, maximumRegression)
+}
+
+func TestWB06D35FSingleWaitBoundedByTwoPacingSlots(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	gate := importSourceRequestGate{interval: importSourceRequestInterval, next: time.Now().Add(time.Hour)}
+	newWaiter := func(lane importSourceLane) *importSourceGateWaiter {
+		return &importSourceGateWaiter{ctx: ctx, lane: lane, ready: make(chan struct{})}
+	}
+	gate.mu.Lock()
+	for lane := importSourceLane(0); lane < importSourceLaneCount; lane++ {
+		gate.queues[lane] = append(gate.queues[lane], newWaiter(lane))
+	}
+	gate.dispatchLocked()
+	gate.mu.Unlock()
+
+	var counts [importSourceLaneCount]int
+	consecutiveBatchSlots := 0
+	for slot := 0; slot < 120; slot++ {
+		gate.mu.Lock()
+		if gate.active == nil {
+			gate.mu.Unlock()
+			t.Fatalf("request gate had no active waiter at slot %d", slot)
+		}
+		lane := gate.active.lane
+		gate.queues[lane] = append(gate.queues[lane], newWaiter(lane))
+		gate.mu.Unlock()
+		counts[lane]++
+		if lane == importSourceLaneSingle {
+			if consecutiveBatchSlots > 2 { t.Fatalf("single waited behind %d batch pacing slots", consecutiveBatchSlots) }
+			consecutiveBatchSlots = 0
+		} else {
+			consecutiveBatchSlots++
+			if consecutiveBatchSlots > 2 { t.Fatalf("single waited behind %d batch pacing slots", consecutiveBatchSlots) }
+		}
+		gate.releaseMeasured(http.StatusOK, "", 0)
+	}
+	if counts[importSourceLaneSingle] != 40 || counts[importSourceLaneCoordinator] != 40 || counts[importSourceLaneChild] != 40 {
+		t.Fatalf("unexpected continuously-backlogged lane admission counts: %v", counts)
+	}
 }
 
 func TestWB06D35FFairSchedulerContinuousSingleLoad(t *testing.T) {

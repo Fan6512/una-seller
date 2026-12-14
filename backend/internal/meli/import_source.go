@@ -839,10 +839,12 @@ func readImportSourceWithMode(owner, merchant string, markets []Marketplace, sco
 }
 
 // If the parent explicitly provides a marketplace_items array, the mapping
-// must cover exactly its authorized aliases. Omission/null is not an explicit
-// empty array: in that case the separately verified mapping remains the source.
-// A missing logistics type in parent evidence means any authorized scope on
-// that site is relevant; readAlias still validates the actual child scope.
+// must cover exactly its aliases in the current verified market scope. Parent
+// aliases outside that scope are not required. Every mapping alias must still
+// independently resolve to an authorized site/logistic/Seller tuple, even when
+// parent evidence is absent or null; a mapping cannot reintroduce an unapproved
+// site. Omission/null is not an explicit empty array: the separately verified
+// mapping remains the source. readAlias validates the actual child item too.
 func verifyImportAliasCoverage(parent, mapping []importLink, markets []Marketplace) error {
 	expected := make(map[string]importLink, len(parent))
 	for _, link := range parent {
