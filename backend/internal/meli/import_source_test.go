@@ -457,9 +457,9 @@ func TestWB06D35CAliasAuthorizationRequiresCurrentMarkets(t *testing.T) {
 	mx := importLink{Item: "MLM11", Site: "MLM", Logistic: "remote", Seller: "201", SellerID: "201"}
 	br := importLink{Item: "MLB12", Site: "MLB", Logistic: "remote", Seller: "202", SellerID: "202"}
 	for _, tc := range []struct {
-		name           string
+		name            string
 		parent, mapping []importLink
-		want           error
+		want            error
 	}{
 		{"authorized mapping without parent evidence", nil, []importLink{mx}, nil},
 		{"mapping alias outside authorized markets", nil, []importLink{br}, ErrListingIdentity},
@@ -478,9 +478,9 @@ func TestWB06D35CAliasAuthorizationRequiresCurrentMarkets(t *testing.T) {
 	// alias array must not let a mapping add an unauthorized site alias.
 	fixtures := map[string]string{
 		"/marketplace/items/MLM11?include_attributes=all": `{"id":"MLM11","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT1","title":"Mexico"}`,
-		"/marketplace/items/CBT1?include_attributes=all": `{"id":"CBT1","site_id":"CBT","seller_id":100,"title":"Product","variations":[{"id":10}]}`,
-		"/marketplace/items/CBT1/migration_live_listing": `{"item_id":"CBT1","site_id":"CBT","migration_completed":null,"activation_completed":null,"new_items":[]}`,
-		"/items/CBT1/marketplace_items": `{"item_id":"CBT1","marketplace_items":[{"item_id":"MLM11","site_id":"MLM","logistic_type":"remote","user_id":201,"seller_id":201},{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote","user_id":202,"seller_id":202}]}`,
+		"/marketplace/items/CBT1?include_attributes=all":  `{"id":"CBT1","site_id":"CBT","seller_id":100,"title":"Product","variations":[{"id":10}]}`,
+		"/marketplace/items/CBT1/migration_live_listing":  `{"item_id":"CBT1","site_id":"CBT","migration_completed":null,"activation_completed":null,"new_items":[]}`,
+		"/items/CBT1/marketplace_items":                   `{"item_id":"CBT1","marketplace_items":[{"item_id":"MLM11","site_id":"MLM","logistic_type":"remote","user_id":201,"seller_id":201},{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote","user_id":202,"seller_id":202}]}`,
 	}
 	get := importFixtureGetter(t, fixtures)
 	readers := []struct {
