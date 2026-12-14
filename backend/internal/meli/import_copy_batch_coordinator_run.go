@@ -187,8 +187,9 @@ type copyBatchProbe struct {
 	links                   []importLink
 }
 
-// Membership and member mappings are shared across rows. The selected local
-// item, parent and UP still come from this row's own verified authorization.
+// Membership and member mappings are shared across rows. A matching
+// selection alias can reuse the complete Family proof after a fresh local
+// authorization recheck; the Child still performs the full provider read.
 func (p *copyBatchProbe) getter(get importGetter) importGetter {
 	return func(path string, dst any) error {
 		switch target := dst.(type) {
