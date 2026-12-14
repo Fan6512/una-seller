@@ -240,11 +240,86 @@ func retryIncompleteImportItem(get importGetter) importGetter {
 			(len(old.Markets) != 0 && !slices.Equal(old.Markets, current.Markets)) {
 			return ErrListingIdentity
 		}
+		if !partialImportSizeAndVariantsPreserved(old, current) {
+			return ErrImportSourceIncomplete
+		}
 		if err := json.Unmarshal(raw, target); err != nil {
 			return ErrListingResponse
 		}
 		return nil
 	}
+}
+
+// The second response may add missing facts, but cannot erase or contradict
+// known grid/row or variation evidence from the first. Compare normalized
+// facts, not JSON formatting or array order; never merge the responses.
+func partialImportSizeAndVariantsPreserved(old, current ImportSourceItem) bool {
+	preserves := func(previous, fresh []importProductAttribute, gridOnly bool) bool {
+		for _, a := range previous {
+			if gridOnly && a.ID != "SIZE_GRID_ID" && a.ID != "SIZE_GRID_ROW_ID" {
+				continue
+			}
+			if !slices.ContainsFunc(fresh, func(b importProductAttribute) bool {
+				return a.ID == b.ID && (a.Value == "" || a.Value == b.Value) &&
+					(a.ValueID == "" || a.ValueID == b.ValueID) && (a.UnitID == "" || a.UnitID == b.UnitID) &&
+					(a.Multi == "" || a.Multi == b.Multi)
+			}) {
+				return false
+			}
+		}
+		return true
+	}
+	oldAttrs, err := importProductAttributes(old.Attributes)
+	if err != nil {
+		return false
+	}
+	newAttrs, err := importProductAttributes(current.Attributes)
+	if err != nil || !preserves(oldAttrs, newAttrs, true) {
+		return false
+	}
+	type row struct {
+		ID         json.Number     `json:"id"`
+		Attributes json.RawMessage `json:"attributes"`
+		Options    json.RawMessage `json:"attribute_combinations"`
+	}
+	var previous, fresh []row
+	if len(old.Variations) != 0 && json.Unmarshal(old.Variations, &previous) != nil {
+		return false
+	}
+	if json.Unmarshal(current.Variations, &fresh) != nil {
+		return false
+	}
+	rowFacts := func(r row) ([]importProductAttribute, bool) {
+		a, err := importProductAttributes(r.Attributes)
+		if err != nil {
+			return nil, false
+		}
+		b, err := importProductAttributes(r.Options)
+		if err != nil {
+			return nil, false
+		}
+		merged, err := mergeImportProductAttributes(a, b)
+		if err != nil {
+			return nil, false
+		}
+		facts := make([]importProductAttribute, 0, len(merged))
+		for _, fact := range merged {
+			facts = append(facts, fact)
+		}
+		return facts, true
+	}
+	for _, r := range previous {
+		i := slices.IndexFunc(fresh, func(candidate row) bool { return candidate.ID == r.ID })
+		if i < 0 {
+			return false
+		}
+		a, ok := rowFacts(r)
+		b, freshOK := rowFacts(fresh[i])
+		if !ok || !freshOK || !preserves(a, b, false) {
+			return false
+		}
+	}
+	return true
 }
 
 // Validate before any raw-body checkpoint or cache. The caller must still

@@ -233,6 +233,9 @@ func TestWB06D35CPartialItemBoundedRecovery(t *testing.T) {
 	const missing = `{"id":"MLM1","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","status":"inactive",` + partialFacts + `}`
 	first := strings.Replace(missing, "CBT123", "MLM123", 1)
 	complete := strings.Replace(first, `"status"`, `"cbt_item_id":"CBT1","status"`, 1)
+	grid := strings.Replace(complete, `{"id":"BRAND","value_name":"Test"}`, `{"id":"SIZE_GRID_ID","value_name":"123"}`, 1)
+	grid = strings.Replace(grid, `"variations":[]`, `"variations":[{"id":10,"attribute_combinations":[{"id":"SIZE","value_name":"S"}],"attributes":[{"id":"SIZE_GRID_ROW_ID","value_name":"123:1"}]}]`, 1)
+	partialGrid := strings.Replace(grid, `"cbt_item_id":"CBT1",`, "", 1)
 	for _, tc := range []struct {
 		name, initial, next string
 		status, calls       int
@@ -240,6 +243,11 @@ func TestWB06D35CPartialItemBoundedRecovery(t *testing.T) {
 	}{
 		{"recover 200", first, complete, 200, 2, true},
 		{"recover 206", first, complete, 206, 2, true},
+		{"recover with grid and variant", partialGrid, grid, 200, 2, true},
+		{"lost grid and variant", partialGrid, complete, 200, 2, false},
+		{"variant identity drift", partialGrid, strings.Replace(grid, `"id":10`, `"id":20`, 1), 200, 2, false},
+		{"grid row drift", partialGrid, strings.Replace(grid, "123:1", "123:2", 1), 206, 2, false},
+		{"variant option drift", partialGrid, strings.Replace(grid, `"value_name":"S"`, `"value_name":"M"`, 1), 200, 2, false},
 		{"still missing", first, first, 206, 2, false},
 		{"incomplete 200", first, `{"id":"MLM1"}`, 200, 2, false},
 		{"foreign seller", first, strings.Replace(complete, "201", "999", 1), 200, 2, false},
@@ -275,7 +283,7 @@ func TestWB06D35CPartialItemBoundedRecovery(t *testing.T) {
 			if calls != tc.calls || (err == nil) != tc.ok || (!tc.ok && raw != nil) {
 				t.Fatalf("calls=%d err=%v returned=%v", calls, err, raw != nil)
 			}
-			if tc.ok && string(raw) != complete {
+			if tc.ok && string(raw) != tc.next {
 				t.Fatal("recovery did not return the complete fresh body")
 			}
 		})
