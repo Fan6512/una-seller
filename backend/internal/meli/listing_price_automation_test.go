@@ -58,7 +58,7 @@ func TestGetPublishedPriceAutomationUsesOnlyDocumented404Outcomes(t *testing.T) 
 	for _, id := range []string{"MLB1", "MLB2", "MLB3", "MLB4"} {
 		if _, err := db.Exec(ctx, `INSERT INTO app.meli_published_listings
 			(store_id,site_id,logistic_type,listing_id,details)
-			VALUES ($1::uuid,'MLB','remote',$2,jsonb_build_object('id',$2,'seller_id','987654','cbt_item_id','CBT1'))`,
+			VALUES ($1::uuid,'MLB','remote',$2,jsonb_build_object('id',$2::text,'seller_id','987654','cbt_item_id','CBT1'))`,
 			store, id); err != nil {
 			t.Fatal(err)
 		}
