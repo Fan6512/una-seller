@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1388,10 +1389,10 @@ func TestWB06D35CCoordinatorReusesFamilyProofForSameFamilySelections(t *testing.
  WHERE id=$1::uuid RETURNING seller_id`, store, sample.Markets).Scan(&merchant); err != nil {
 		t.Fatal(err)
 	}
-	calls := 0
+	var calls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.RequestURI()
-		calls++
+		calls.Add(1)
 		fixture, ok := sample.Fixtures[path]
 		if !ok {
 			t.Errorf("unexpected GET %s", path)
@@ -1424,8 +1425,8 @@ func TestWB06D35CCoordinatorReusesFamilyProofForSameFamilySelections(t *testing.
 	if err = s.runCopyBatchCoordinator(ctx, task); err != nil {
 		t.Fatal(err)
 	}
-	if calls > 110 {
-		t.Fatalf("same-Family proof was not reused: 100 selections required %d provider GETs, want <=110", calls)
+	if got := calls.Load(); got > 110 {
+		t.Fatalf("same-Family proof was not reused: 100 selections required %d provider GETs, want <=110", got)
 	}
 	status, err := s.getCopyBatch(ctx, owner, id)
 	if err != nil || status.State != "copying" || status.CoordinatorState != "resolved" ||
@@ -1433,7 +1434,7 @@ func TestWB06D35CCoordinatorReusesFamilyProofForSameFamilySelections(t *testing.
 		t.Fatalf("same-Family release: state=%s coordinator=%s stats=%+v err=%v",
 			status.State, status.CoordinatorState, status.Stats, err)
 	}
-	t.Logf("100 same-Family selections resolved with %d provider GETs", calls)
+	t.Logf("100 same-Family selections resolved with %d provider GETs", calls.Load())
 }
 
 func TestWB06D35CCoordinatorSharedProofPlanning(t *testing.T) {
