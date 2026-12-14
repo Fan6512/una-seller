@@ -1,6 +1,6 @@
 # UNA Seller · 功能状态总台账
 
-> **唯一现行状态入口** · 更新时间：2026-12-13（北京时间）
+> **唯一现行状态入口** · 更新时间：2026-12-14（北京时间）
 >
 > 产品范围：Mercado Libre CBT 跨境运营 ERP。主链路：采集 → 工作稿/产品库 → AI 整理 → CBT 刊登 → 已刊登管理 → 订单、物流、售后与财务。
 >
@@ -11,7 +11,7 @@
 | 项目 | 当前已核实事实 |
 |---|---|
 | 仓库 | [Fan6512/una-seller](https://github.com/Fan6512/una-seller)，Public 仓库、Proprietary Software 专有许可；公开仓库不代表开源 |
-| 本次台账核对基线 | `8574ae7b7d29ce2668f8b974812a5bdc20f08125`（main，截至 #259 合并）；非生产 revision |
+| 本次台账核对基线 | `55b6cb1c919e52f7ec47f13326a676394f8ff131`（main，截至 2026-12-14 #266 合并）；非生产 revision |
 | 证据口径 | 以精确 PR HEAD 的实际执行 job 和部署回执为准；文档／scope 通过不等于产品验收 |
 | DS-06C | PR [#207](https://github.com/Fan6512/una-seller/pull/207) 已 Squash Merge，merge `1705e9763d63584e43234b35ce85bf2774486652`；代码 HEAD `c314b1bf`，文档 HEAD `8b9ec96d`。PR CI [48079780101](https://github.com/Fan6512/una-seller/actions/runs/48079780101) SUCCESS；174 项前端测试、editorUx 42/42、托管图片墙 35/35、TS/Vite、生产性能门禁与滚动几何门禁通过。Windows workflow [48079780236](https://github.com/Fan6512/una-seller/actions/runs/48079780236) SUCCESS，但原生 Tauri/签名按 scope 跳过；不等于真实 WebView2 验收 |
 | 生产后端 | 最后经回执确认的 revision `f0b67f4f60c0a197073cebc5d689bd9dc29d5736`；0034–0036 与 T+120 有证据。本轮未回读生产，不能用 main 或健康检查推断更新已部署或业务全验收 |
@@ -19,7 +19,7 @@
 | 桌面客户端 | DS-06 收尾 [#212](https://github.com/Fan6512/una-seller/pull/212)、[#214](https://github.com/Fan6512/una-seller/pull/214)、订单详情 [#181](https://github.com/Fan6512/una-seller/pull/181)、工作台与全局 UI [#218](https://github.com/Fan6512/una-seller/pull/218) 已合并；[#220](https://github.com/Fan6512/una-seller/pull/220) 店铺别名与 0042 已合并（`2b1495d9`）。固定 Beta.1 制品不覆盖；[#216](https://github.com/Fan6512/una-seller/pull/216) Beta.2 `897aba02` 为旧 Windows QA 包，不含 #217/#218/#220 与 DESK-08 修复。[#223](https://github.com/Fan6512/una-seller/pull/223) DESK-08 已合并（`12bc397d`）；Windows 实机验收由用户于 2026-12-11 确认（逐项日志未附），未正式发布、未 OTA |
 | 商品复制 | P0：D3.5A/B/C 底座已合并（[#225](https://github.com/Fan6512/una-seller/pull/225)、[#227](https://github.com/Fan6512/una-seller/pull/227)、[#230](https://github.com/Fan6512/una-seller/pull/230)）；[#265](https://github.com/Fan6512/una-seller/pull/265) 为未合并联合候选。公共批量入口仍关闭，未部署、未真实批量执行 |
 | 对象存储 | 通用 S3 适配器和隔离 MinIO 证据已具备；正式厂商/区域选择、追加区域测试及生产接入按负责人决定暂缓 |
-| 当前推进候选 | [#265](https://github.com/Fan6512/una-seller/pull/265) 批量复制联合验收与 [#266](https://github.com/Fan6512/una-seller/pull/266) 售后浏览器测试门禁仍为 Draft；[#216](https://github.com/Fan6512/una-seller/pull/216) 是旧 Windows QA。#233–#237 保留供 #265 对照，不单独抢合；#194/#232 已关闭、未合并 |
+| 当前推进候选 | [#265](https://github.com/Fan6512/una-seller/pull/265) 批量复制联合验收仍为 Draft；[#266](https://github.com/Fan6512/una-seller/pull/266) 已于 2026-12-14 Squash Merge（merge SHA `55b6cb1c`），售后浏览器测试门禁进入 main，PR 精确 HEAD CI 与合并后 main CI 均通过。[#216](https://github.com/Fan6512/una-seller/pull/216) 是旧 Windows QA。#233–#237 保留供 #265 对照，不单独抢合；#194/#232 已关闭、未合并 |
 
 ## 2. 当前执行路线
 
@@ -54,7 +54,7 @@
 - **DS-07 运营中心：** 先确认 FIN-02A/02B/OPS-05 的真实 API 口径与覆盖率，再做 KPI、趋势、站点分布、商品排行和待办；未知利润不显示为零。
 - **刊登工作台。** [#262](https://github.com/Fan6512/una-seller/pull/262) 已合并，隔离 PG17 模拟 8/8；只验证单商品／单店／单站点成功、受控恢复重试和超时不重发。[#259](https://github.com/Fan6512/una-seller/pull/259) 已合并刊登需求台账，细则见 §4.4。真实首单仍须准备可售商品、验证店铺与目标站点，图片上传和真实刊登分别授权；不提前扩批量、真实写入或标完成。
 - **DS-08 / IMG-005 / IMG-02：** 后置图片编辑器与本地背景处理；先落实原图保护、资产版本、局部填色坐标、撤销重做和引用隔离。
-- **CS-01/02/03：** [#241](https://github.com/Fan6512/una-seller/pull/241) 售前问答、[#242](https://github.com/Fan6512/una-seller/pull/242) 订单消息、[#243](https://github.com/Fan6512/una-seller/pull/243) 索赔回复已合并，未部署、发送默认关闭。先用普通未读订单验双向同步和未读不变；索赔读取、真实发送回执和生产防重索引另验，不随订单消息开启。见 [售后接口与验收边界](../architecture/WH-04-CUSTOMER-NOTIFICATIONS.md)。
+- **CS-01/02/03：** [#241](https://github.com/Fan6512/una-seller/pull/241) 售前问答、[#242](https://github.com/Fan6512/una-seller/pull/242) 订单消息、[#243](https://github.com/Fan6512/una-seller/pull/243) 索赔回复已合并，未部署、发送默认关闭。[#266](https://github.com/Fan6512/una-seller/pull/266) 已合并售后浏览器测试门禁，覆盖 Chrome 解析、缺失/启动失败保护及六个页面场景；CI 通过不代表 Windows 原生或真实平台业务验收。先用普通未读订单验双向同步和未读不变；索赔读取、真实发送回执和生产防重索引另验，不随订单消息开启。见 [售后接口与验收边界](../architecture/WH-04-CUSTOMER-NOTIFICATIONS.md)。
 
 ## 3. 状态定义与维护规则
 
@@ -206,7 +206,7 @@
 | WH-05 | 投诉纠纷与商品状态通知只读后端 | 已合并待验收 | claims 主题已纳入现行配置；仍需真实索赔样本和字段/期限核对，不执行官方纠纷动作 | [#139](https://github.com/Fan6512/una-seller/pull/139) · [#151](https://github.com/Fan6512/una-seller/pull/151) |
 | WH-06 | Webhook ACK、去重、漏单与故障恢复 | 已部署待业务验收 | 保留 other 主题不可见、索赔自然样本不足及 missed-feed replay 关闭边界 | [#117](https://github.com/Fan6512/una-seller/pull/117) · [#153](https://github.com/Fan6512/una-seller/pull/153) · [#157](https://github.com/Fan6512/una-seller/pull/157) |
 | CS-01 | 售前问答客户端 | 已合并待验收 | #241 人工确认、持久防重、只读核验已合并；真实样本、发送开关和部署待独立验收 | [#241](https://github.com/Fan6512/una-seller/pull/241) |
-| CS-02 | 售后消息客户端 | 已合并待验收 | #242 单页完整会话可人工回复，未知不重发；#263/#264 已补会话补齐、只读重试、保留旧记录和列表返回的浏览器模拟证据，#266 测试门禁仍 Draft。真实普通未读 CBT 会话双向同步、不改平台未读及发送门禁仍待单验 | [#242](https://github.com/Fan6512/una-seller/pull/242) · [#263](https://github.com/Fan6512/una-seller/pull/263) · [#264](https://github.com/Fan6512/una-seller/pull/264) · [#266](https://github.com/Fan6512/una-seller/pull/266) |
+| CS-02 | 售后消息客户端 | 已合并待验收 | #242 单页完整会话可人工回复，未知不重发；#263/#264 已补会话补齐、只读重试、保留旧记录和列表返回的浏览器模拟证据。#266 于 2026-12-14 Squash Merge（merge SHA `55b6cb1c`）：统一 Chrome 解析与 CI fail-closed 门禁；精确 HEAD `9a05976a` 的售后逻辑 9/9、Chrome 行为 12/12、浏览器页面 6/6、TypeScript/Vite 均 PASS；合并后 main CI [49204561317](https://github.com/Fan6512/una-seller/actions/runs/49204561317) 四个 Job 全部 SUCCESS。该项是浏览器测试基础设施验收，不代表售后业务功能已完成；Windows 原生 Chrome/WebView2、真实普通未读 CBT 会话双向同步、不改平台未读及发送门禁仍待单独验收 | [#242](https://github.com/Fan6512/una-seller/pull/242) · [#263](https://github.com/Fan6512/una-seller/pull/263) · [#264](https://github.com/Fan6512/una-seller/pull/264) · [#266](https://github.com/Fan6512/una-seller/pull/266) |
 | CS-03 | 投诉纠纷管理客户端 | 已合并待验收 | #240 索赔对话和 #243 按阶段人工回复已合并，未部署、读与发默认关闭。仅指定明确拒绝可重新确认一次；未知不重发。启用前核对真实角色和回执、读取的已读影响及生产 0045 防重索引 | [#240](https://github.com/Fan6512/una-seller/pull/240) · [#243](https://github.com/Fan6512/una-seller/pull/243) · [主线 CI](https://github.com/Fan6512/una-seller/actions/runs/49104190361) |
 | CS-04 | AI 客服辅助、翻译与回复候选 | 候选 | 仅人工采纳；自动回复不纳入当前范围 | — |
 | MOD-01 | 模块 ID、数据归属、内部接口和内置模块边界 | 已完成（限定范围） | 模块 V2 规范与数据归属审计已合并；仅规范/审计完成，ARCH-OPT-02A/03A、迁包、运行时与生产验收未做 | [#224](https://github.com/Fan6512/una-seller/pull/224) · [#226](https://github.com/Fan6512/una-seller/pull/226) |
