@@ -138,6 +138,19 @@ WHERE n.nspname='app' AND c.relname='meli_claim_actions'`).Scan(&rls); err != ni
 	if _, err := db.Exec(ctx, `UPDATE app.meli_claim_actions SET amount=11,revision=revision+1 WHERE store_id=$1 AND claim_id='7002'`, store); err == nil {
 		t.Fatal("database permitted confirmed amount mutation")
 	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_claim_actions
+ (store_id,owner_user_id,site_id,seller_id,claim_id,request_id,action_type,state,dispatched,dispatched_at)
+ VALUES($1,$2,'MLM','123456','7010',gen_random_uuid(),'refund','verifying',true,clock_timestamp())`, store, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_claim_actions SET state='rejected',revision=revision+1 WHERE store_id=$1 AND claim_id='7010'`, store); err == nil {
+		t.Fatal("database released a dispatched receipt before sender return")
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_claim_action_seals
+ (store_id,owner_user_id,site_id,seller_id,claim_id,request_id)
+ VALUES($1,$2,'MLM','123456','7011',gen_random_uuid())`, store, owner); err != nil {
+		t.Fatal(err)
+	}
 	// Actual nonprivileged access, not just relrowsecurity metadata. The
 	// disposable role and grants are rolled back with the transaction.
 	tx, err := db.Begin(ctx)
@@ -147,7 +160,7 @@ WHERE n.nspname='app' AND c.relname='meli_claim_actions'`).Scan(&rls); err != ni
 	defer tx.Rollback(context.Background())
 	role := pgx.Identifier{fmt.Sprintf("claim_receipt_probe_%d", time.Now().UnixNano())}.Sanitize()
 	for _, sql := range []string{"CREATE ROLE " + role + " NOLOGIN", "GRANT USAGE ON SCHEMA app TO " + role,
-		"GRANT SELECT ON app.meli_claim_actions TO " + role, "SET LOCAL ROLE " + role} {
+		"GRANT SELECT ON app.meli_claim_actions,app.meli_claim_action_seals TO " + role, "SET LOCAL ROLE " + role} {
 		if _, err := tx.Exec(ctx, sql); err != nil {
 			t.Fatal(err)
 		}
@@ -155,6 +168,9 @@ WHERE n.nspname='app' AND c.relname='meli_claim_actions'`).Scan(&rls); err != ni
 	var visible int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM app.meli_claim_actions`).Scan(&visible); err != nil || visible != 0 {
 		t.Fatalf("nonprivileged role could read receipts: count=%d err=%v", visible, err)
+	}
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM app.meli_claim_action_seals`).Scan(&visible); err != nil || visible != 0 {
+		t.Fatalf("nonprivileged role could read request seals: count=%d err=%v", visible, err)
 	}
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
