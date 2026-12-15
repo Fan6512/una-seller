@@ -166,6 +166,14 @@ func claimModel6Forbidden(body []byte) bool {
 		response.Message == "Forbidden for CBT model 6 sellers."
 }
 
+// claimActionReadKey opts into narrow error classification without changing the
+// shared order read pacing, cooldown, or the error contract of other callers.
+type claimActionReadKey struct{}
+
+func (s *Service) claimActionGET(ctx context.Context, token, path string, target *json.RawMessage) (int, error) {
+	return s.orderGET(context.WithValue(ctx, claimActionReadKey{}, true), token, path, target)
+}
+
 func (s *Service) readClaimActionSnapshot(ctx context.Context, owner string, target AfterSalesTarget) (claimActionSnapshot, error) {
 	if !target.valid(owner, "marketplace_claims") {
 		return claimActionSnapshot{}, ErrInvalidAfterSalesFilter
@@ -193,12 +201,9 @@ func (s *Service) readClaimActionSnapshot(ctx context.Context, owner string, tar
 		NotificationUserID: target.Seller, Topic: "marketplace_claims", ResourceID: target.Resource,
 	}
 	var raw json.RawMessage
-	status, err := s.orderGET(ctx, auth.AccessToken, "/marketplace/v2/claims/"+target.Resource, &raw)
+	status, err := s.claimActionGET(ctx, auth.AccessToken, "/marketplace/v2/claims/"+target.Resource, &raw)
 	if err != nil {
 		return claimActionSnapshot{}, err
-	}
-	if status == http.StatusForbidden && claimModel6Forbidden(raw) {
-		return claimActionSnapshot{}, ErrClaimActionRestricted
 	}
 	if status != http.StatusOK {
 		return claimActionSnapshot{}, ListingPlatformError(status)
@@ -227,12 +232,9 @@ func (s *Service) readClaimActionSnapshot(ctx context.Context, owner string, tar
 
 func (s *Service) readClaimExpectedResolutions(ctx context.Context, auth AuthorizedStore, claimID string) ([]claimExpectedResolution, error) {
 	var raw json.RawMessage
-	status, err := s.orderGET(ctx, auth.AccessToken, "/marketplace/v2/claims/"+claimID+"/expected-resolutions", &raw)
+	status, err := s.claimActionGET(ctx, auth.AccessToken, "/marketplace/v2/claims/"+claimID+"/expected-resolutions", &raw)
 	if err != nil {
 		return nil, err
-	}
-	if status == http.StatusForbidden && claimModel6Forbidden(raw) {
-		return nil, ErrClaimActionRestricted
 	}
 	if status != http.StatusOK {
 		return nil, ListingPlatformError(status)
@@ -260,12 +262,9 @@ func (s *Service) readClaimExpectedResolutions(ctx context.Context, auth Authori
 
 func (s *Service) readClaimAvailableOffers(ctx context.Context, auth AuthorizedStore, claimID string) (string, []ClaimRefundOffer, error) {
 	var raw json.RawMessage
-	status, err := s.orderGET(ctx, auth.AccessToken, "/marketplace/v2/claims/"+claimID+"/partial-refund/available-offers", &raw)
+	status, err := s.claimActionGET(ctx, auth.AccessToken, "/marketplace/v2/claims/"+claimID+"/partial-refund/available-offers", &raw)
 	if err != nil {
 		return "", nil, err
-	}
-	if status == http.StatusForbidden && claimModel6Forbidden(raw) {
-		return "", nil, ErrClaimActionRestricted
 	}
 	if status != http.StatusOK {
 		return "", nil, ListingPlatformError(status)
@@ -587,12 +586,9 @@ func (s *Service) updateClaimAction(ctx context.Context, owner string, target Af
 
 func (s *Service) readClaimActionHistory(ctx context.Context, auth AuthorizedStore, claimID string) ([]claimActionHistoryEntry, error) {
 	var raw json.RawMessage
-	status, err := s.orderGET(ctx, auth.AccessToken, "/marketplace/v2/claims/"+claimID+"/actions-history", &raw)
+	status, err := s.claimActionGET(ctx, auth.AccessToken, "/marketplace/v2/claims/"+claimID+"/actions-history", &raw)
 	if err != nil {
 		return nil, err
-	}
-	if status == http.StatusForbidden && claimModel6Forbidden(raw) {
-		return nil, ErrClaimActionRestricted
 	}
 	if status != http.StatusOK {
 		return nil, ListingPlatformError(status)

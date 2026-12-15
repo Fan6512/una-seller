@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,12 +23,17 @@ type claimActionTestState struct {
 	offers     map[string]any
 	hijackPost bool
 	mutatePost bool
-	model6     bool
+	denyPath   string
+	denyBody   string
+	stallPost  bool
 	posts      atomic.Int32
 }
 
 func newClaimActionCase(t *testing.T) (notificationCase, *claimActionTestState) {
 	t.Helper()
+	if os.Getenv("CI") == "true" && os.Getenv("TEST_DATABASE_URL") == "" {
+		t.Fatal("claim action CI requires isolated PostgreSQL")
+	}
 	state := &claimActionTestState{
 		status: "opened",
 		stage:  "claim",
@@ -51,13 +58,13 @@ func newClaimActionCase(t *testing.T) (notificationCase, *claimActionTestState) 
 	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
 		state.mu.Lock()
 		defer state.mu.Unlock()
+		if r.Method == http.MethodGet && r.URL.Path == state.denyPath {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(state.denyBody))
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/marketplace/v2/claims/123":
-			if state.model6 {
-				w.WriteHeader(http.StatusForbidden)
-				_, _ = w.Write([]byte(`{"code":403,"error":"forbidden_error","message":"Forbidden for CBT model 6 sellers."}`))
-				return
-			}
 			players := []map[string]any{
 				{"type": "seller", "role": "respondent", "user_id": 987654, "available_actions": state.actions},
 				{"type": "buyer", "role": "complainant", "user_id": 111, "available_actions": []any{}},
@@ -114,7 +121,7 @@ func newClaimActionCase(t *testing.T) (notificationCase, *claimActionTestState) 
 				}
 				percentage = body.Percentage.String()
 				if percentage != "50.125" {
-					t.Errorf("partial refund percentage = %q, want exact allowed 50", percentage)
+					t.Errorf("partial refund percentage = %q, want exact allowed 50.125", percentage)
 				}
 			}
 			hijack, mutate := state.hijackPost, state.mutatePost
@@ -155,6 +162,16 @@ func newClaimActionCase(t *testing.T) (notificationCase, *claimActionTestState) 
 					})
 				}
 			}
+			if state.stallPost {
+				timer := time.NewTimer(5 * time.Second)
+				defer timer.Stop()
+				select {
+				case <-r.Context().Done():
+				case <-timer.C:
+					t.Error("mock POST was not canceled by client timeout")
+				}
+				return
+			}
 			if hijack {
 				conn, _, err := w.(http.Hijacker).Hijack()
 				if err != nil {
@@ -171,6 +188,12 @@ func newClaimActionCase(t *testing.T) (notificationCase, *claimActionTestState) 
 			http.NotFound(w, r)
 		}
 	})
+	if os.Getenv("CI") == "true" {
+		var version int
+		if err := c.db.QueryRow(t.Context(), "SELECT current_setting('server_version_num')::int").Scan(&version); err != nil || version/10000 != 17 {
+			t.Fatalf("claim action CI requires PG17: version=%d err=%v", version, err)
+		}
+	}
 	c.service.cfg.AfterSalesClaimActionsEnabled = true
 	resource, err := c.prepare(t, c.job("marketplace_claims", "123", "987654"))
 	if err != nil {
@@ -310,29 +333,123 @@ func TestClaimActionsDefaultOffDoesNotReadOrWritePlatformPostgres(t *testing.T) 
 	c, state := newClaimActionCase(t)
 	c.service.cfg.AfterSalesClaimActionsEnabled = false
 	target := AfterSalesTarget{c.store, "MLB", "987654", "123"}
+	before := len(c.calls())
 	if _, err := c.service.ClaimActionOptions(t.Context(), c.owner, target); !errors.Is(err, ErrClaimActionsDisabled) {
 		t.Fatalf("claim action options should remain default-off: %v", err)
 	}
-	if state.posts.Load() != 0 {
-		t.Fatalf("default-off gate allowed platform write: %d", state.posts.Load())
+	request := claimActionRequest(c, "refund", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+	if _, err := c.service.ExecuteClaimAction(t.Context(), c.owner, request); !errors.Is(err, ErrClaimActionsDisabled) {
+		t.Fatalf("default-off execution should be disabled: %v", err)
+	}
+	if state.posts.Load() != 0 || len(c.calls()) != before {
+		t.Fatalf("default-off gate allowed platform access: posts=%d calls=%d", state.posts.Load(), len(c.calls())-before)
 	}
 }
 
 func TestClaimActionsFailClosedForModel6RestrictedSellerPostgres(t *testing.T) {
+	const model6Body = `{"code":403,"error":"forbidden_error","message":"Forbidden for CBT model 6 sellers."}`
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"claim", "/marketplace/v2/claims/123"},
+		{"expected", "/marketplace/v2/claims/123/expected-resolutions"},
+		{"offers", "/marketplace/v2/claims/123/partial-refund/available-offers"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, state := newClaimActionCase(t)
+			state.mu.Lock()
+			state.denyPath, state.denyBody = tc.path, model6Body
+			state.mu.Unlock()
+			target := AfterSalesTarget{c.store, "MLB", "987654", "123"}
+			if _, err := c.service.ClaimActionOptions(t.Context(), c.owner, target); !errors.Is(err, ErrClaimActionRestricted) {
+				t.Fatalf("Model 6 restriction not surfaced: %v", err)
+			}
+			for _, action := range []string{"refund", "open_dispute", "partial_refund"} {
+				// The offers endpoint is consulted only for partial refunds.
+				if tc.name == "offers" && action != "partial_refund" {
+					continue
+				}
+				request := claimActionRequest(c, action, "99999999-9999-4999-8999-999999999999")
+				if action == "partial_refund" {
+					request.Percentage = "50.125"
+				}
+				if _, err := c.service.ExecuteClaimAction(t.Context(), c.owner, request); !errors.Is(err, ErrClaimActionRestricted) {
+					t.Fatalf("Model 6 restriction did not block %s: %v", action, err)
+				}
+			}
+			if state.posts.Load() != 0 || c.count(t, "SELECT count(*) FROM app.meli_claim_actions WHERE store_id=$1", c.store) != 0 {
+				t.Fatalf("restricted seller received a POST or reservation: posts=%d", state.posts.Load())
+			}
+		})
+	}
+}
+
+func TestClaimActionGenericForbiddenRemainsFailClosedPostgres(t *testing.T) {
+	c, state := newClaimActionCase(t)
+	for _, body := range []string{
+		`{"code":403,"error":"forbidden_error","message":"Other authorization failure"}`,
+		`{"code":403,"error":"forbidden_error","message":"Forbidden for CBT model 6 sellers."}` + strings.Repeat(" ", 8192),
+	} {
+		state.mu.Lock()
+		state.denyPath, state.denyBody = "/marketplace/v2/claims/123", body
+		state.mu.Unlock()
+		request := claimActionRequest(c, "refund", "cccccccc-cccc-4ccc-8ccc-cccccccccccc")
+		if _, err := c.service.ExecuteClaimAction(t.Context(), c.owner, request); !errors.Is(err, ListingPlatformError(http.StatusForbidden)) || errors.Is(err, ErrClaimActionRestricted) {
+			t.Fatalf("unproven Model 6 must stay generic 403: %v", err)
+		}
+	}
+	if state.posts.Load() != 0 || c.count(t, "SELECT count(*) FROM app.meli_claim_actions WHERE store_id=$1", c.store) != 0 {
+		t.Fatal("generic 403 allowed a write or reservation")
+	}
+}
+
+func TestClaimActionSuccessfulPOSTWithoutEvidenceStaysUnknownPostgres(t *testing.T) {
 	c, state := newClaimActionCase(t)
 	state.mu.Lock()
-	state.model6 = true
+	state.mutatePost = false
 	state.mu.Unlock()
-	target := AfterSalesTarget{c.store, "MLB", "987654", "123"}
-	if _, err := c.service.ClaimActionOptions(t.Context(), c.owner, target); !errors.Is(err, ErrClaimActionRestricted) {
-		t.Fatalf("Model 6 restriction not surfaced: %v", err)
+	request := claimActionRequest(c, "refund", "dddddddd-dddd-4ddd-8ddd-dddddddddddd")
+	result, err := c.service.ExecuteClaimAction(t.Context(), c.owner, request)
+	if !errors.Is(err, ErrClaimActionUnknown) || result.State != "unknown" || state.posts.Load() != 1 {
+		t.Fatalf("HTTP 200 alone must not complete refund: %+v %v posts=%d", result, err, state.posts.Load())
 	}
-	request := claimActionRequest(c, "refund", "99999999-9999-4999-8999-999999999999")
-	if _, err := c.service.ExecuteClaimAction(t.Context(), c.owner, request); !errors.Is(err, ErrClaimActionRestricted) {
-		t.Fatalf("Model 6 restriction did not block write: %v", err)
+	result, err = c.service.RecheckClaimAction(t.Context(), c.owner, request.AfterSalesTarget)
+	if !errors.Is(err, ErrClaimActionUnknown) || result.State != "unknown" || state.posts.Load() != 1 {
+		t.Fatalf("missing evidence must stay unknown without POST: %+v %v posts=%d", result, err, state.posts.Load())
 	}
-	if state.posts.Load() != 0 {
-		t.Fatalf("restricted seller received a POST: %d", state.posts.Load())
+}
+
+func TestClaimActionActualTimeoutNeverRepeatsPostgres(t *testing.T) {
+	c, state := newClaimActionCase(t)
+	state.mu.Lock()
+	state.stallPost = true
+	state.mutatePost = false
+	state.mu.Unlock()
+	client := *c.service.client
+	client.Timeout = time.Second
+	c.service.client = &client
+	ctx := t.Context()
+	request := claimActionRequest(c, "refund", "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
+	result, err := c.service.ExecuteClaimAction(ctx, c.owner, request)
+	if !errors.Is(err, ErrClaimActionUnknown) || result.State != "unknown" || state.posts.Load() != 1 {
+		t.Fatalf("timed-out POST must persist unknown: %+v %v posts=%d", result, err, state.posts.Load())
+	}
+	stored, err := c.service.claimActionByRequest(ctx, c.owner, request.AfterSalesTarget, request.RequestID)
+	if err != nil || stored == nil || stored.State != "unknown" {
+		t.Fatalf("unknown receipt not persisted: %+v %v", stored, err)
+	}
+	for _, id := range []string{request.RequestID, "ffffffff-ffff-4fff-8fff-ffffffffffff"} {
+		if _, err := c.service.ExecuteClaimAction(ctx, c.owner, claimActionRequest(c, "refund", id)); !errors.Is(err, ErrClaimActionUnknown) || state.posts.Load() != 1 {
+			t.Fatalf("timeout replay issued another POST: %v posts=%d", err, state.posts.Load())
+		}
+	}
+	state.mu.Lock()
+	state.status, state.resolution = "closed", "payment_refunded"
+	state.mu.Unlock()
+	result, err = c.service.RecheckClaimAction(ctx, c.owner, request.AfterSalesTarget)
+	if err != nil || result.State != "accepted" || result.ResolutionReason != "payment_refunded" || state.posts.Load() != 1 {
+		t.Fatalf("timeout recovery must use final GET evidence only: %+v %v posts=%d", result, err, state.posts.Load())
 	}
 }
 
