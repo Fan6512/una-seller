@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -106,6 +108,56 @@ func (s *Store) Save(ctx context.Context, owner string, in Input) (Product, bool
 	if _, err = tx.Exec(ctx, `INSERT INTO app.users(id) VALUES ($1) ON CONFLICT DO NOTHING`, owner); err != nil {
 		return Product{}, false, err
 	}
+	// Serialize canonical listing aliases even before their first insert. Older
+	// stored slug URLs remain intact; an ambiguous historical match is not merged.
+	if in.Platform == "mercadolibre" {
+		u, _ := url.Parse(in.SourceURL) // already validated above
+		if identity := directMeliItemURL(in.Site, strings.ToLower(u.Hostname()), u.Path); identity != "" {
+			if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, owner+"|"+in.Platform+"|"+in.Site+"|"+identity); err != nil {
+				return Product{}, false, err
+			}
+			// The old normalizer collapsed subdomains and retained escaped paths.
+			// Match literal or percent-encoded item tokens, then independently
+			// verify the original source URL before reusing any row.
+			item := identity[strings.LastIndex(identity, "/")+1:]
+			pattern := "^" + regexp.QuoteMeta(strings.TrimSuffix(identity, item))
+			for _, ch := range []byte(item) {
+				pattern += "(" + regexp.QuoteMeta(string(ch)) + "|" + fmt.Sprintf("%%%02X", ch) + ")"
+			}
+			pattern += "((-|%2D)[^/]*)?(/|%2F)*$"
+			rows, queryErr := tx.Query(ctx, `SELECT normalized_url,source_url FROM app.source_products
+				WHERE owner_user_id=$1 AND source_platform=$2 AND source_site=$3 AND normalized_url ~* $4
+				ORDER BY id LIMIT 2 FOR UPDATE`, owner, in.Platform, in.Site, pattern)
+			if queryErr != nil {
+				return Product{}, false, queryErr
+			}
+			matches := []string{}
+			for rows.Next() {
+				var matched, raw string
+				if err = rows.Scan(&matched, &raw); err != nil {
+					rows.Close()
+					return Product{}, false, err
+				}
+				verified, verifyErr := normalizedURL(in.Platform, in.Site, raw)
+				if verifyErr != nil || verified != identity {
+					rows.Close()
+					return Product{}, false, errors.New("historical source identity unverified; manual review required")
+				}
+				matches = append(matches, matched)
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return Product{}, false, err
+			}
+			if len(matches) > 1 {
+				return Product{}, false, errors.New("multiple existing source records for this item; manual review required")
+			}
+			if len(matches) == 1 {
+				norm = matches[0]
+			}
+		}
+	}
 	var id, title string
 	var existingStatus string
 	var groupIDs []string
@@ -146,25 +198,47 @@ func (s *Store) Save(ctx context.Context, owner string, in Input) (Product, bool
 	if err != nil {
 		return Product{}, false, err
 	}
-	partial := in.Status == "partial"
+	partial := in.Status == "partial" || len(in.MissingFields) > 0 || (in.PageState != "" && in.PageState != "normal")
 	var oldPrice, oldCurrency, oldCategory, oldDescription *string
 	var oldBullets []byte
 	if err = tx.QueryRow(ctx, `SELECT price::text,currency,category,description,bullet_points FROM app.source_products WHERE id=$1`, id).Scan(&oldPrice, &oldCurrency, &oldCategory, &oldDescription, &oldBullets); err != nil {
 		return Product{}, false, err
 	}
-	price := nullable(in.Price, partial, oldPrice)
-	currency := nullable(in.Currency, partial, oldCurrency)
-	category := nullable(in.Category, partial, oldCategory)
-	description := nullable(in.Description, partial, oldDescription)
+	price := nullable(in.Price, oldPrice)
+	currency := nullable(in.Currency, oldCurrency)
+	category := nullable(in.Category, oldCategory)
+	description := nullable(in.Description, oldDescription)
 	bullets := oldBullets
-	if in.BulletPoints.Present && !in.BulletPoints.Null && (!partial || len(in.BulletPoints.Value) > 0) {
-		bullets, _ = json.Marshal(in.BulletPoints.Value)
-	} else if in.BulletPoints.Present && in.BulletPoints.Null && !partial {
-		bullets = []byte(`[]`)
+	if in.BulletPoints.Present && !in.BulletPoints.Null {
+		known := []string{}
+		seen := make(map[string]bool)
+		points := in.BulletPoints.Value
+		if partial {
+			var previous []string
+			if err = json.Unmarshal(oldBullets, &previous); err != nil {
+				return Product{}, false, err
+			}
+			points = append(previous, points...)
+		}
+		for _, point := range points {
+			if point = strings.TrimSpace(point); point != "" && !seen[point] {
+				known = append(known, point)
+				seen[point] = true
+			}
+		}
+		if len(known) > 50 {
+			return Product{}, false, errors.New("combined source bullet points exceed limit; manual review required")
+		}
+		if len(known) > 0 {
+			bullets, _ = json.Marshal(known)
+		}
 	}
 	status := in.Status
-	if existingStatus == "complete" && partial {
-		status = "complete"
+	if partial {
+		status = "partial"
+		if !created && existingStatus == "complete" {
+			status = "complete"
+		}
 	}
 	warnings := append(append([]string{}, in.Warnings...), in.MissingFields...)
 	if warnings == nil {
@@ -175,7 +249,7 @@ func (s *Store) Save(ctx context.Context, owner string, in Input) (Product, bool
 	if err != nil {
 		return Product{}, false, err
 	}
-	if in.Images.Present && (!partial || (!in.Images.Null && len(in.Images.Value) > 0)) {
+	if in.Images.Present && !in.Images.Null && len(in.Images.Value) > 0 {
 		if !partial {
 			if _, err = tx.Exec(ctx, `DELETE FROM app.source_product_images WHERE source_product_id=$1 AND variant_id IS NULL`, id); err != nil {
 				return Product{}, false, err
@@ -185,9 +259,14 @@ func (s *Store) Save(ctx context.Context, owner string, in Input) (Product, bool
 			return Product{}, false, err
 		}
 	}
-	if in.Variants.Present && (!partial || (!in.Variants.Null && len(in.Variants.Value) > 0)) {
+	if in.Variants.Present && !in.Variants.Null && len(in.Variants.Value) > 0 {
 		if !partial {
-			if _, err = tx.Exec(ctx, `DELETE FROM app.source_product_variants WHERE source_product_id=$1`, id); err != nil {
+			keys := make([]string, 0, len(in.Variants.Value))
+			for _, v := range in.Variants.Value {
+				key, _ := json.Marshal(v.Attributes)
+				keys = append(keys, string(key))
+			}
+			if _, err = tx.Exec(ctx, `DELETE FROM app.source_product_variants WHERE source_product_id=$1 AND NOT (variant_key=ANY($2::text[]))`, id, keys); err != nil {
 				return Product{}, false, err
 			}
 		}
@@ -203,8 +282,8 @@ func (s *Store) Save(ctx context.Context, owner string, in Input) (Product, bool
 			} else if err != nil {
 				return Product{}, false, err
 			}
-			vPrice := nullable(v.Price, partial, oldVPrice)
-			vCurrency := nullable(v.Currency, partial, oldVCurrency)
+			vPrice := nullable(v.Price, oldVPrice)
+			vCurrency := nullable(v.Currency, oldVCurrency)
 			if variantID == "" {
 				order := i
 				if partial {
@@ -214,16 +293,21 @@ func (s *Store) Save(ctx context.Context, owner string, in Input) (Product, bool
 				}
 				err = tx.QueryRow(ctx, `INSERT INTO app.source_product_variants(source_product_id,variant_key,attributes,price,currency,sort_order) VALUES($1,$2,$3,$4,$5,$6) RETURNING id::text`, id, string(key), key, vPrice, vCurrency, order).Scan(&variantID)
 			} else {
-				_, err = tx.Exec(ctx, `UPDATE app.source_product_variants SET price=$2,currency=$3 WHERE id=$1`, variantID, vPrice, vCurrency)
+				_, err = tx.Exec(ctx, `UPDATE app.source_product_variants SET price=$2,currency=$3,sort_order=CASE WHEN $4::boolean THEN sort_order ELSE $5::integer END WHERE id=$1`, variantID, vPrice, vCurrency, partial, i)
 			}
 			if err != nil {
 				return Product{}, false, err
 			}
-			if v.ImageURLs.Present && (!partial || (!v.ImageURLs.Null && len(v.ImageURLs.Value) > 0)) {
+			if v.ImageURLs.Present && !v.ImageURLs.Null && len(v.ImageURLs.Value) > 0 {
 				for _, imageURL := range v.ImageURLs.Value {
 					variantImageIDs = append(variantImageIDs, variantID)
 					variantImageURLs = append(variantImageURLs, imageURL)
 				}
+			}
+		}
+		if !partial && !created && len(variantImageIDs) > 0 {
+			if _, err = tx.Exec(ctx, `DELETE FROM app.source_product_images WHERE source_product_id=$1 AND variant_id IN (SELECT unnest($2::text[])::uuid)`, id, variantImageIDs); err != nil {
+				return Product{}, false, err
 			}
 		}
 		if err = insertVariantImages(ctx, tx, id, variantImageIDs, variantImageURLs, partial); err != nil {

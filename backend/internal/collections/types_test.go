@@ -40,3 +40,37 @@ func TestNormalizeAndValidate(t *testing.T) {
 		t.Fatal("accepted imprecise money")
 	}
 }
+
+func TestNormalizeDirectMeliListingAliases(t *testing.T) {
+	for _, raw := range []string{
+		"https://articulo.mercadolibre.com.mx/MLM-12345-first-title-_JM?tracking=1",
+		"https://articulo.mercadolibre.com.mx/MLM-12345-other-title-_JM",
+		"https://mercadolibre.com.mx/MLM-12345/",
+		"https://www.mercadolibre.com.mx/MLM-12345-mobile",
+		"https://m.mercadolibre.com.mx/%4dLM%2d12345-escaped",
+		"https://www.mercadolibre.com.mx/MLM-12345-a//",
+		"https://www.mercadolibre.com.mx/MLM-12345-b///",
+		"https://www.mercadolibre.com.mx/MLM-12345-a%2F%2F",
+		"https://m.mercadolibre.com.mx/%4dLM%2d12345-b/%2f/",
+		"https://mercadolibre.com.mx/MLM-12345%2f%2F",
+	} {
+		got, err := normalizedURL("mercadolibre", "MLM", raw)
+		if err != nil || got != "https://mercadolibre.com.mx/MLM-12345" {
+			t.Fatalf("normalize %s: %s %v", raw, got, err)
+		}
+	}
+	for _, raw := range []string{
+		"https://mercadolibre.com.mx/p/MLM12345",
+		"https://mercadolibre.com.mx/MLM-123456",
+		"https://mercadolibre.com.mx/MLB-12345",
+		"https://mercadolibre.com.mx/MLM-12345-a/extra//",
+		"https://mercadolibre.com.mx/MLM-12345-a%2Fextra%2F",
+		"https://mercadolibre.com.mx/MLM-12345-a/../",
+		"https://mercadolibre.com.mx//MLM-12345",
+	} {
+		got, err := normalizedURL("mercadolibre", "MLM", raw)
+		if err != nil || got == "https://mercadolibre.com.mx/MLM-12345" {
+			t.Fatalf("unrelated path aliased: %s %v", got, err)
+		}
+	}
+}

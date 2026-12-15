@@ -118,7 +118,7 @@ func TestCollectionSaveImageBatchCompletePartialSemantics(t *testing.T) {
 	store, ctx := disposableDB(t, owner)
 	seed := inputJSON(t, `{"source_platform":"amazon","source_site":"US","source_url":"https://www.amazon.com/dp/B800000081","title":"Original batch title","collection_status":"complete","images":[{"url":"https://example.com/root-a.jpg","type":"main"},{"url":"https://example.com/root-a.jpg","type":"additional"},{"url":"https://example.com/root-b.jpg","type":"additional"}],"variants":[{"attributes":{"Color":"A"},"image_urls":["https://example.com/a-old.jpg","https://example.com/a-old.jpg"]},{"attributes":{"Color":"B"},"image_urls":[]}]}`)
 	p, created, err := store.Save(ctx, owner, seed)
-	if err != nil || !created || len(p.Images) != 3 || len(p.Variants) != 2 || len(p.Variants[0].ImageURLs) != 2 || len(p.Variants[1].ImageURLs) != 0 {
+	if err != nil || !created || len(p.Images) != 2 || len(p.Variants) != 2 || len(p.Variants[0].ImageURLs) != 1 || len(p.Variants[1].ImageURLs) != 0 {
 		t.Fatalf("complete seed retained duplicates: created=%v err=%v p=%+v", created, err, p)
 	}
 	if p.Images[0].Type != "main" || p.Images[1].Type != "additional" {
@@ -129,7 +129,7 @@ func TestCollectionSaveImageBatchCompletePartialSemantics(t *testing.T) {
 	if err != nil || created || p.Status != "complete" {
 		t.Fatalf("partial recapture: created=%v err=%v status=%s", created, err, p.Status)
 	}
-	wantMain := []string{"root-a.jpg", "root-a.jpg", "root-b.jpg", "root-new.jpg", "root-end.jpg"}
+	wantMain := []string{"root-a.jpg", "root-b.jpg", "root-new.jpg", "root-end.jpg"}
 	if len(p.Images) != len(wantMain) {
 		t.Fatalf("partial main images: %+v", p.Images)
 	}
@@ -138,13 +138,13 @@ func TestCollectionSaveImageBatchCompletePartialSemantics(t *testing.T) {
 			t.Fatalf("main image %d = %s; want suffix %s", i, p.Images[i].URL, suffix)
 		}
 	}
-	if p.Images[3].Type != "additional" || p.Images[4].Type != "main" {
+	if p.Images[2].Type != "additional" || p.Images[3].Type != "main" {
 		t.Fatalf("partial URL duplicate changed first-seen image type: %+v", p.Images)
 	}
 	if len(p.Variants) != 3 || p.Variants[0].Attributes["Color"] != "A" || p.Variants[1].Attributes["Color"] != "B" || p.Variants[2].Attributes["Color"] != "C" {
 		t.Fatalf("variant order changed: %+v", p.Variants)
 	}
-	wantA := []string{"a-old.jpg", "a-old.jpg", "a-new.jpg", "a-end.jpg"}
+	wantA := []string{"a-old.jpg", "a-new.jpg", "a-end.jpg"}
 	if len(p.Variants[0].ImageURLs) != len(wantA) || len(p.Variants[1].ImageURLs) != 0 || len(p.Variants[2].ImageURLs) != 1 {
 		t.Fatalf("variant group dedup incorrect: %+v", p.Variants)
 	}
@@ -159,16 +159,16 @@ func TestCollectionSaveImageBatchCompletePartialSemantics(t *testing.T) {
 	if p.Variants[2].ImageURLs[0] != "https://example.com/c-new.jpg" {
 		t.Fatalf("variant C image wrong: %+v", p.Variants[2])
 	}
-	// A complete recapture replaces old groups, preserving duplicate URLs
-	// from the new complete input, and drops unmentioned variants.
+	// A complete nonempty recapture replaces observed groups, deduplicates
+	// URLs from the new input, and drops unmentioned variants.
 	replace := inputJSON(t, `{"source_platform":"amazon","source_site":"US","source_url":"https://www.amazon.com/dp/B800000081","collection_status":"complete","images":[{"url":"https://example.com/replacement.jpg","type":"main"},{"url":"https://example.com/replacement.jpg","type":"additional"}],"variants":[{"attributes":{"Color":"A"},"image_urls":["https://example.com/a-replaced.jpg","https://example.com/a-replaced.jpg"]}]}`)
 	p, _, err = store.Save(ctx, owner, replace)
-	if err != nil || len(p.Images) != 2 || len(p.Variants) != 1 || len(p.Variants[0].ImageURLs) != 2 {
+	if err != nil || len(p.Images) != 1 || len(p.Variants) != 1 || len(p.Variants[0].ImageURLs) != 1 {
 		t.Fatalf("complete replacement: err=%v p=%+v", err, p)
 	}
 	noOp := inputJSON(t, `{"source_platform":"amazon","source_site":"US","source_url":"https://www.amazon.com/dp/B800000081","collection_status":"partial","images":[],"variants":[{"attributes":{"Color":"A"},"image_urls":null}]}`)
 	p, _, err = store.Save(ctx, owner, noOp)
-	if err != nil || len(p.Images) != 2 || len(p.Variants) != 1 || len(p.Variants[0].ImageURLs) != 2 {
+	if err != nil || len(p.Images) != 1 || len(p.Variants) != 1 || len(p.Variants[0].ImageURLs) != 1 {
 		t.Fatalf("partial null/empty erased images: err=%v p=%+v", err, p)
 	}
 	// A different authenticated owner must not access this product.

@@ -20,8 +20,8 @@ func insertCollectionImages(ctx context.Context, tx pgx.Tx, productID string, im
 		types = append(types, image.Type)
 	}
 
-	// Complete recaptures preserve incoming duplicate rows and input order.
-	// Partial recaptures skip existing URLs and later duplicates in this batch.
+	// Both modes keep the first occurrence in input order.
+	// Partial recaptures additionally skip already stored URLs.
 	// NOT EXISTS sees only the statement snapshot: occurrence=1 is essential
 	// to exclude duplicates within this same INSERT statement.
 	// MAX(image_order) is read once from the statement snapshot; row_number
@@ -36,8 +36,7 @@ func insertCollectionImages(ctx context.Context, tx pgx.Tx, productID string, im
 ), selected AS (
   SELECT r.image_url,r.image_type,r.ord
   FROM ranked r
-  WHERE NOT $4::boolean OR (
-    r.occurrence=1 AND NOT EXISTS (
+  WHERE r.occurrence=1 AND (NOT $4::boolean OR NOT EXISTS (
       SELECT 1 FROM app.source_product_images existing
       WHERE existing.source_product_id=$1::uuid
         AND existing.variant_id IS NULL AND existing.image_url=r.image_url
@@ -77,8 +76,7 @@ func insertVariantImages(ctx context.Context, tx pgx.Tx, productID string, varia
 ), selected AS (
   SELECT r.variant_id,r.image_url,r.ord
   FROM ranked r
-  WHERE NOT $4::boolean OR (
-    r.occurrence=1 AND NOT EXISTS (
+  WHERE r.occurrence=1 AND (NOT $4::boolean OR NOT EXISTS (
       SELECT 1 FROM app.source_product_images existing
       WHERE existing.variant_id=r.variant_id AND existing.image_url=r.image_url
     )
