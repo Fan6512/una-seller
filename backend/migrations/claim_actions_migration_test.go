@@ -176,7 +176,7 @@ WHERE n.nspname='app' AND c.relname='meli_claim_actions'`).Scan(&rls); err != ni
 		t.Fatal(err)
 	}
 	var rows int
-	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_claim_actions`).Scan(&rows); err != nil || rows != 4 {
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_claim_actions`).Scan(&rows); err != nil || rows != 5 {
 		t.Fatalf("unexpected durable receipt count %d: %v", rows, err)
 	}
 }
