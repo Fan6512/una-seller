@@ -6,6 +6,7 @@
 
 - [项目首页 README](../README.md)：产品定位、核心业务流程、技术架构与项目介绍。
 - **[功能状态总台账](product/FEATURE-STATUS.md)**：唯一当前状态入口，记录功能 ID、开发状态、PR、部署、验收和下一步。
+- [联合验收清单](product/ACCEPTANCE.md) · 按环境选取操作、样本与判据，逐项记录证据。
 - [桌面端本地运行](../apps/desktop/README.md) · [后端开发说明](../backend/README.md) · [浏览器扩展](../apps/browser-extension/README.md)
 - [产品工作流与商品编辑器](product/PRODUCT-WORKFLOW-AND-EDITOR.md)：采集箱 → 产品库 → 产品列表、整理工作稿、AI 文案、图片编辑和刊登边界。
 
