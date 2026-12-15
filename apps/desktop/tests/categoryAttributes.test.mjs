@@ -1392,6 +1392,9 @@ try {
   await loaded(".copy-batch strong","已取消剩余任务");
   assert(cancelPosts===1&&batchPosts.length===2&&openedProduct===null,"cancel restarted or auto-opened batch");
   await click(".copy-batch summary","查看最近批次");
+  await loaded(".copy-batch li","所选站点或物流模式未获授权");
+  assert(!document.querySelector(".copy-batch").textContent.includes("site_not_authorized"),"raw site rejection shown");
+  assert(taskStore.getSnapshot().batch.result.selections.some(row=>row.reason_code==="site_not_authorized"),"diagnostic code lost");
   await click(".copy-batch button","查看产品库");
   assert(openedProduct===null,"open bypassed guard");
   canOpen=true;
@@ -1481,12 +1484,19 @@ try {
     stats:{selection_count:3,completed_rows:0,completed_products:0,deduplicated_rows:0,active_rows:0,
       rejected_rows:0,needs_review_rows:3,cancelled_rows:0},
     selections:[{...selections[0],state:"unresolved",reason_code:"identity_unknown"},
-      {...selections[1],state:"grouped",group_state:"blocked",reason_code:"batch_capacity_exceeded"},
+      {...selections[1],state:"needs_review",group_state:"needs_review",reason_code:"authorization_changed"},
       {...selections[2],state:"needs_review"}]});
   renderBatch("MLB");
   await click(".copy-batch button","恢复原请求");
+  await click(".copy-batch summary","查看最近批次");
+  await loaded(".copy-batch li","核实产品库后新建批次");
+  const detail=document.querySelector(".copy-batch details[open]").textContent;
+  assert(detail.includes("原批次不会自动恢复")&&detail.includes("不要直接重复复制"),"batch recovery guidance missing");
+  assert(!detail.includes("authorization_changed")&&!detail.includes("identity_unknown"),"raw diagnostics shown");
+  const writesBeforeReselect=batchPosts.length;
   await click(".copy-batch button","重新选择失败项");
   assert(selectedIds()==="MLB123,MLM123","review retry scope incorrect");
+  assert(batchPosts.length===writesBeforeReselect,"row review issued an extra batch POST");
   }
   window.fetch=beforeBatchFetch;
   }

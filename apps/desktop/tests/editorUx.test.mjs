@@ -1,5 +1,5 @@
 import { copyTaskPayload, copyTaskPath, copyTaskObservation, copyTaskActive, copyImageNeedsAttention, copyAttentionKey } from "../src/copyTaskModel.ts";
-import { createCopyTaskStore, copyTimestamp, validCopyTaskStatus } from "../src/copyTaskStore.ts";
+import { batchReasonLabel, createCopyTaskStore, copyTimestamp, validCopyTaskStatus } from "../src/copyTaskStore.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -468,6 +468,27 @@ test("copy status distinguishes durable product creation from current image evid
   assert.equal(copyTaskActive("retry_wait"),true);
   assert.equal(copyTaskActive("needs_review"),false);
   assert.equal(copyTaskActive("cancelled"),false);
+});
+
+test("batch copy explains authorization recovery and keeps internal reasons out of UI labels",()=>{
+  assert.match(batchReasonLabel("authorization_changed"),/重新授权.*核实产品库后新建批次.*原批次不会自动恢复/);
+  assert.match(batchReasonLabel("batch_capacity_exceeded"),/减少选择/);
+  for(const [code,hint] of [
+    ["identity_conflict",/核对店铺、站点和来源刊登/],
+    ["identity_unresolved",/核对店铺、站点和来源刊登/],
+    ["uptin_migration_deadline",/确认迁移结果/],
+    ["source_review",/检查原刊登和产品库/],
+    ["retry_exhausted",/先核对产品库/],
+    ["user_cancelled",/已入库商品不受影响/],
+    ["unexpected_provider_detail",/不要直接重复复制/],
+    ["constructor",/不要直接重复复制/],
+  ]) {
+    const label=batchReasonLabel(code);
+    assert.match(label,hint);
+    assert.ok(!label.includes(code));
+  }
+  assert.equal(batchReasonLabel(undefined),undefined);
+  assert.equal(batchReasonLabel("  "),undefined);
 });
 
 test("batch copy blocks unpersisted or overlapping writes and ignores inconsistent snapshots",async()=>{
