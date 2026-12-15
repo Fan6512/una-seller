@@ -445,7 +445,8 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
   const [axisOrder,setAxisOrder]=useState<string[]>([]);
   const [pendingSpecs,setPendingSpecs]=useState<CategoryAttributeValue[]>([]);
   const [option,setOption]=useState<CategoryAttributeValue|null>(null);
-  useEffect(()=>{setAxisOrder([]);setPendingSpecs([]);setOption(null);},[categoryId,store]);
+  const [collapsedColor,setCollapsedColor]=useState<CategoryAttributeValue|null>(null);
+  useEffect(()=>{setAxisOrder([]);setPendingSpecs([]);setOption(null);setCollapsedColor(null);},[categoryId,store]);
   const optionRule=option&&firstChildRuleById.get(option.id);
   const colorOpen=!!optionRule&&(optionRule.value_type==="string"||optionRule.value_type==="list")&&
     (/^colou?r$/i.test(optionRule.id)||/^colou?r$/i.test(optionRule.name?.trim()??""));
@@ -453,11 +454,14 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
   useEffect(()=>{
     if(!colorOpen)return;
     const dismiss=(event:MouseEvent)=>{
-      if(colorEditor.current&&!event.composedPath().includes(colorEditor.current))setOption(null);
+      if(colorEditor.current&&!event.composedPath().includes(colorEditor.current)){
+        setCollapsedColor(option?.value?option:null);
+        setOption(null);
+      }
     };
     document.addEventListener("click",dismiss,true);
     return ()=>document.removeEventListener("click",dismiss,true);
-  },[colorOpen]);
+  },[colorOpen,option]);
   const axes=useMemo(()=>{
     const ids=new Set([...axisOrder,...familyChildRules.map(r=>r.id)]);
     return [...ids].map(id=>firstChildRuleById.get(id)).filter((r):r is CBTAttributeRule=>!!r&&supported(r));
@@ -856,7 +860,11 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
               aria-label={"移除 "+rule.name+" "+f.value+(f.unit_id??"")} onClick={()=>removeSpec(rule,key)}>
               {f.value} {childRuleUnits.get(rule)?.find(u=>u.id===f.unit_id)?.name??f.unit_id}{pendingSpecs.includes(f)&&" · 待应用"} ×
             </button>)}
-            {!editing&&<button type="button" disabled={disabled||!!option} onClick={()=>setOption({category_id:categoryId,id:rule.id,value:""})}>+ 添加选项</button>}
+            {!editing&&<button type="button" disabled={disabled||!!option} onClick={()=>{
+              if(collapsedColor?.id===rule.id&&collapsedColor.category_id===categoryId){
+                setOption(collapsedColor);setCollapsedColor(null);
+              }else setOption({category_id:categoryId,id:rule.id,value:""});
+            }}>+ 添加选项</button>}
             {editing&&<div className="sku-option-editor" ref={colorPicker?colorEditor:undefined}>
               {colorPicker&&<div className="sku-common-colors" role="group" aria-label="常用颜色">
                 {COMMON_COLORS.map(([zh,en,swatch])=>{

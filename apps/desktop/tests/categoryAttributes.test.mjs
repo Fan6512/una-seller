@@ -618,6 +618,10 @@ try {
   await click(".sku-axis button","+ 添加选项");
   assert((await loaded(".sku-common-colors button","蓝 Blue")).getAttribute("aria-pressed")==="true","reopened palette lost pending color");
   input(axis.querySelector('input[aria-label="新增 COLOR 自定义值"]'),"Ocean Mist");
+  flushSync(()=>document.querySelector(".sku-section").click());
+  assert(!axis.querySelector(".sku-common-colors")&&!axis.querySelector('[aria-label="移除 Color Ocean Mist"]'),"outside click committed unfinished text");
+  await click(".sku-axis button","+ 添加选项");
+  assert(axis.querySelector('input[aria-label="新增 COLOR 自定义值"]').value==="Ocean Mist","outside click lost unfinished text");
   await click(".sku-option-editor button","添加");
   assert(axis.querySelector('[aria-label="移除 Color Ocean Mist"]'),"custom color missing");
   flushSync(()=>axis.querySelector('[aria-label="移除 Color Ocean Mist"]').click());
