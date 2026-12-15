@@ -41,7 +41,7 @@ export function batchReasonLabel(code?: string): string | undefined {
     case "store_not_found":
       return "找不到来源店铺。请到店铺管理核对绑定后重选。";
     case "authorization_unavailable":
-      return "来源店铺未授权。请到店铺管理完成授权后重选。";
+      return "来源店铺授权不可用。请到店铺管理核对授权后重选。";
     case "site_not_authorized":
       return "所选站点或物流模式未获授权。请核对店铺授权后重选。";
     case "marketplace_mapping_invalid":
