@@ -41,6 +41,8 @@
 
 ### 2.3 共同验收
 
+按[联合验收清单](ACCEPTANCE.md)选择场景并单独留存回执。功能状态仍以本台账第 4 节为准。
+
 1. **P0 · WB-06 批量复制：隔离联合验收通过。** [#265](https://github.com/Fan6512/una-seller/pull/265) 已 Squash Merge（`e1d192e2`）；代码基线 `d12eb516` 隔离 Windows Tauri/WebView2 T0–T10 PASS（QA-only 补丁、--no-sandbox；正式发布构建/默认沙箱 NOT RUN），最终独立复审 0 阻断；仅台账变更后的 PR HEAD `d6eb6f19` [CI 49450782548](https://github.com/Fan6512/una-seller/actions/runs/49450782548) 通过。合并后 [main CI 49465337427](https://github.com/Fan6512/una-seller/actions/runs/49465337427) 四作业全 PASS，PG17 107/107、0 SKIP；默认 pacing 100 行 81.74s、Family 75.58s ≤90s、单件 lane-admission/GET gate-wait P95 基线 80.264ms / 混合 281.128ms / 增量 200.864ms ≤210ms（非端到端）。#233–#237 已核实覆盖并关闭（superseded，非单独合并）。未部署、未启用、未真实批量执行，0043 无生产 applied 回执；真实平台延迟、生产 Worker 实际进程数仍 NOT RUN。 生产发布 HOLD：先完成独立生产构建门禁设计、正式 Windows 默认沙箱验收、最新完整候选 CI、只读真实来源/生产进程数及迁移预检证据，分别授权迁移、部署、试点启用与正式发布。见 [WB-06 生产发布与启用方案](../architecture/WB-06E-PRODUCTION-RELEASE-PLAN.md)。
 2. **V1.0 Windows 实机验收。** #223 已有 NSIS QA 原件与用户确认（逐项日志未附），不重复把该项标作未测；旧包不能作为整体验收。新候选仍需覆盖登录与店铺隔离、#228 安装/GUI、#261 原生交互、工作台/图片/SKU、WebView2、IME、键盘、DPI、休眠和后台任务连续性。别名与站点偏好分别依赖 0042、0044 与网关；OTA HOLD。
 3. **FIN-02A / FIN-02B / OPS-05 与运营真实数据。** 用获准的正式用户会话只读核对订单、预计净回款、实际结算和运营汇总；未知利润显示待核实/—。逐项核对 ORD-03/04、FIN-01/02、WH-03/04/05/06、OPS-02/05 的真实会话、自然样本与 GUI；没有样本保留 NOT_RUN。
