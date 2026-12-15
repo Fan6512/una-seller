@@ -1,7 +1,7 @@
 import Icon from "./Icon";
 import CategoryAttributesForm, { choicesFor, enumOnly, requiredAttribute, unitsFor, variantRuleEditable } from "./CategoryAttributesForm";
 import AICopyPanel from "./AICopyPanel";
-import type { ListingFields, ListingVariant } from "./listingFields";
+import type { CategoryAttributeValue, ListingFields, ListingVariant } from "./listingFields";
 import type { ProductDraftStore, SkuUid } from "./productDraftStore";
 import { pricingReason, detectTitleLanguage, listingTextCount, localizedTitleLimit, preferredTitle } from "./listingFields";
 import { getCBTCategorySuggestions, type AICopyProduct, type CBTCategorySuggestion, type CBTCategoryRules, type CBTAttributeRule } from "./collections";
@@ -23,16 +23,27 @@ const VARIANT_GLOSSARY:Record<string,string>={Color:"颜色",Colour:"颜色",Siz
     Capacity:"容量",Black:"黑色",White:"白色",Red:"红色",Blue:"蓝色",Green:"绿色",Yellow:"黄色",
     Pink:"粉色",Purple:"紫色",Gray:"灰色",Grey:"灰色",Brown:"棕色",Orange:"橙色",
     Beige:"米色","Navy Blue":"藏青色",Silver:"银色",Gold:"金色",Khaki:"卡其色",Burgundy:"酒红色"};
+const COMMON_COLORS=[
+  ["黑","Black","#202124"],["蓝","Blue","#2670db"],["棕","Brown","#915837"],["灰","Gray","#93979e"],["绿","Green","#269657"],
+  ["金","Gold","#d6aa3b"],["橙","Orange","#ff9024"],["粉红","Pink","#ffabc8"],["紫","Purple","#9154c9"],["红","Red","#e34444"],
+  ["银","Silver","#c8cbd1"],["白","White","#fff"],["黄","Yellow","#ffda32"],["米黄","Beige","#eee1c6"],["透明","Clear","transparent"]
+] as const;
+const netBatchField="净回款（$） · 改为手动";
+const batchLabels={sku:"批量改编码",stock:"批量改库存",cost:"批量改采购成本",net:"批量改净回款（$）"};
+const newVariant=(category_attributes:CategoryAttributeValue[]):ListingVariant=>({
+  seller_sku:"",variant_id:"",available_quantity:99,attributes:{},price:"",currency:"",image_urls:[],
+  pricing:{mode:"auto"},purchase_cost_cny:"",target_net_proceeds_usd:"",category_attributes
+});
 type VariantSpecData=Pick<ListingVariant,"attributes"|"category_attributes">;
 type VariantSpecChoice=ReturnType<typeof choicesFor>[number];
 type VariantSpecFieldProps={
   rule:CBTAttributeRule;field:NonNullable<ListingVariant["category_attributes"]>[number]|undefined;issue:string;
   choices:ReturnType<typeof choicesFor>;units:ReturnType<typeof unitsFor>;candidate:VariantSpecChoice|undefined;
-  label:string;index:number;disabled:boolean;required:boolean;supported:boolean;hasChoices:boolean;enumOnly:boolean;search:string;
+  label:string;customPlaceholder?:string;index:number;disabled:boolean;required:boolean;supported:boolean;hasChoices:boolean;enumOnly:boolean;search:string;
   bilingual:(name:string)=>string;normalize:(value:string)=>string;
   onSetOfficialSpec:(index:number,rule:CBTAttributeRule,entered:string,valueId?:string,unitId?:string)=>void;
 };
-const MemoVariantSpecField=memo(function MemoVariantSpecField({rule,field,issue,choices,units,candidate,label,index,disabled,required,supported,hasChoices,enumOnly,search,bilingual,normalize,onSetOfficialSpec}:VariantSpecFieldProps){
+const MemoVariantSpecField=memo(function MemoVariantSpecField({rule,field,issue,choices,units,candidate,label,customPlaceholder,index,disabled,required,supported,hasChoices,enumOnly,search,bilingual,normalize,onSetOfficialSpec}:VariantSpecFieldProps){
   return <div className="listing-variant-official">
     <strong>{bilingual(rule.name||rule.id)}{required&&" · 必填"}</strong>
     {supported?<>
@@ -46,7 +57,7 @@ const MemoVariantSpecField=memo(function MemoVariantSpecField({rule,field,issue,
       </select>}
       {!enumOnly&&<input disabled={disabled} aria-label={hasChoices?label+" 自定义值":label}
         aria-required={required} aria-invalid={Boolean(issue)}
-        value={field?.value??""} placeholder={rule.value_type==="string"?"English":"数字"}
+        value={field?.value??""} placeholder={customPlaceholder??(rule.value_type==="string"?"English":"数字")}
         inputMode={rule.value_type==="string"?"text":"decimal"}
         maxLength={Math.min(rule.value_max_length||500,500)} onChange={e=>onSetOfficialSpec(index,rule,e.target.value,undefined,field?.unit_id)}/>}
       {rule.value_type==="number_unit"&&<select disabled={disabled} aria-label={label+" unit"} value={field?.unit_id??""}
@@ -112,20 +123,19 @@ const MemoVariantMainFields=memo(function MemoVariantMainFields({store,uid,index
   if(!v)return null;
   const updateVariant=(_index:number,patch:Partial<ListingVariant>)=>store.updateSku(uid,row=>({...row,...patch}));
   return <div className="listing-variant-card-fields listing-sku-values">
-    <label className="listing-field">SKU 编码<input disabled={disabled} aria-label={"变体 "+(index+1)+" SKU"} value={v.seller_sku}
+    <label className="listing-field"><span>SKU 编码</span><input disabled={disabled} aria-label={"变体 "+(index+1)+" SKU"} value={v.seller_sku}
       maxLength={120} onChange={e=>updateVariant(index,{seller_sku:e.target.value})} onCompositionEnd={e=>updateVariant(index,{seller_sku:e.currentTarget.value})} placeholder="未填写"/></label>
-    <div className="listing-field listing-sku-source-price"><span>来源价格</span><span>{v.price?v.price+" "+(v.currency||"币种未确认"):"—"}</span></div>
-    <label className="listing-field">采购成本（¥）<input disabled={disabled} aria-label={"变体 "+(index+1)+" 采购成本（¥）"} value={v.purchase_cost_cny??""}
+    <label className="listing-field"><span>采购成本（¥）</span><input disabled={disabled} aria-label={"变体 "+(index+1)+" 采购成本（¥）"} value={v.purchase_cost_cny??""}
       inputMode="decimal" maxLength={21} onChange={e=>updateVariant(index,{purchase_cost_cny:e.target.value})} placeholder={purchasePlaceholder}/></label>
     <div className="listing-field listing-sku-net">
-      <label className="listing-field">目标净回款（USD）<input disabled={disabled} aria-label={"变体 "+(index+1)+" 目标净回款（USD）"} value={v.target_net_proceeds_usd??""}
+      <label className="listing-field"><span>净回款（$）</span><input disabled={disabled} aria-label={"变体 "+(index+1)+" 净回款（$）"} value={v.target_net_proceeds_usd??""}
         inputMode="decimal" maxLength={21} onChange={e=>updateVariant(index,{target_net_proceeds_usd:e.target.value,pricing:{mode:"manual"}})} placeholder="保存后计算"/></label>
       <div className="listing-sku-pricing-actions"><SkuPricingHint index={index} mode={v.pricing?.mode ?? (v.target_net_proceeds_usd ? "manual" : "auto")} text={v.pricing?.basis?
         "服务器定价依据：（采购 ¥"+v.pricing.basis.purchase_cny+" + 包裹费 ¥"+v.pricing.basis.packing_fee_per_package_cny+"）×（1 + "+(v.pricing.basis.tier?.profit_rate_percent??"—")+"%）÷ 汇率 "+(v.pricing.basis.fx.rate??"—")+"；"+(v.pricing.basis.cost_source==="sku"?"SKU 独立成本":"继承商品成本")+"；最终美元保留4位。":
-        "服务器保存时计算；（采购成本 + 单包裹费）×（1 + 利润率）÷ 汇率。"+pricingReason(v.pricing?.reason)}/><button type="button" disabled={disabled} onClick={()=>updateVariant(index,{target_net_proceeds_usd:"",pricing:{mode:"auto",restore_auto:true}})}>恢复此 SKU 自动计算</button></div>
+        "服务器保存时计算；（采购成本 + 单包裹费）×（1 + 利润率）÷ 汇率。"+pricingReason(v.pricing?.reason)}/><button type="button" disabled={disabled} onClick={()=>updateVariant(index,{target_net_proceeds_usd:"",pricing:{mode:"auto",restore_auto:true}})} title="恢复此 SKU 自动计算" aria-label={"变体 "+(index+1)+" 恢复自动计算"}><span>恢复此 SKU 自动计算</span></button></div>
       {v.pricing?.reason&&v.pricing.reason!=="ready"&&v.pricing.reason!=="manual"&&<small role="status">{pricingReason(v.pricing.reason)}</small>}
     </div>
-    <label className="listing-field">可售库存<input type="number" min={0} step={1} max={2147483647} disabled={disabled} aria-label={"变体 "+(index+1)+" 可售库存"}
+    <label className="listing-field"><span>可售库存</span><input type="number" min={0} step={1} max={2147483647} disabled={disabled} aria-label={"变体 "+(index+1)+" 可售库存"}
       value={v.available_quantity??""} onChange={event=>updateVariant(index,{available_quantity:event.target.value===""?null:Number(event.target.value)})} placeholder="待填写"/></label>
     <div className="listing-field listing-sku-images"><span>图片</span>
       <button type="button" className="listing-variant-images-button" aria-expanded={managedImages?false:imageExpanded}
@@ -134,7 +144,7 @@ const MemoVariantMainFields=memo(function MemoVariantMainFields({store,uid,index
         {!managedImages&&<span className="listing-sku-image-strip">
           <span className="listing-sku-main-slot">{v.image_urls[0]?<img src={v.image_urls[0]} alt="主图" loading="lazy" referrerPolicy="no-referrer"/>:"主图"}</span>
           <span className="listing-sku-secondary-slots">{v.image_urls.slice(1,4).map((url,j)=><img key={j} src={url} alt={"副图 "+(j+1)} loading="lazy" referrerPolicy="no-referrer"/>)}{v.image_urls.length>4&&<span>+{v.image_urls.length-4}</span>}</span>
-        </span>}<span>{managedImages?"管理资产图片":imageExpanded?"收起图片":"选择图片"}{managedImages?"":" ("+v.image_urls.length+")"}</span>
+        </span>}<span className={!managedImages&&v.image_urls.length?"sku-image-caption":""}>{managedImages?"管理资产图片":imageExpanded?"收起图片":"选择图片"}{managedImages?"":" ("+v.image_urls.length+")"}</span>
       </button>
     </div>
   </div>;
@@ -233,12 +243,14 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
   };
   const images=value.images??EMPTY_GALLERY;
   const variants=useSyncExternalStore(store.subscribe,store.getSkuOverview);
+  const [selected,setSelected]=useState<SkuUid[]>([]);
+  useEffect(()=>setSelected([]),[skuIds]);
   const [batch,setBatch]=useState<{kind:VariantBatchKind;snapshot:ListingVariant[];targets:number[];raw:string;mode:VariantSkuMode}|null>(null);
   const batchCurrent=useSyncExternalStore(store.subscribe,()=>Boolean(batch&&batch.snapshot===store.getSnapshot().listing_fields.variants));
   const batchPlan=batch&&batchCurrent?planVariantBatch(batch.snapshot,batch.targets,batch.kind,batch.raw,batch.mode):null;
   const openBatch=(kind:VariantBatchKind)=>{
     const current=store.getSnapshot().listing_fields.variants??[];
-    if(!disabled&&current.length)setBatch({kind,snapshot:current,targets:[],raw:kind==="stock"?"99":"",mode:"prefix"});
+    if(!disabled&&current.length)setBatch({kind,snapshot:current,targets:skuIds.flatMap((id,i)=>selected.includes(id)?[i]:[]),raw:kind==="stock"?"99":"",mode:"prefix"});
   };
   const closeBatch=useCallback(()=>setBatch(null),[]);
   useEffect(()=>{if(activeTab!=="variants"||disabled)setBatch(null);},[activeTab,disabled]);
@@ -293,7 +305,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
   },[closeBatch,skuIds,managedImages]);
   const removeVariant=useCallback((index:number)=>{
     const uid=skuIds[index];
-    if(!uid||!store.removeSku(uid))return;
+    if(!uid||!window.confirm("确认删除第 "+(index+1)+" 个 SKU 及其草稿数据？")||!store.removeSku(uid))return;
     setImageUid(null);setReuseMode(null);setReuseMessage("");closeBatch();
   },[store,skuIds,closeBatch]);
   const categoryId=value.category_id;
@@ -328,11 +340,12 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
   const beginReuse=useCallback((mode:"bulk"|"single",target?:number)=>{
     if(managedImages)return;
     const current=store.getSnapshot().listing_fields.variants??[];
-    const index=current.findIndex((v,i)=>i!==target&&v.image_urls.length>1);
+    const unselected=mode==="bulk"?current.findIndex((v,i)=>!selected.includes(skuIds[i])&&v.image_urls.length>1):-1;
+    const index=unselected>=0?unselected:current.findIndex((v,i)=>i!==target&&v.image_urls.length>1);
     setReuseIds(store.getSkuIds());setReuseMode(mode);setReuseSource(index<0?"":String(index));
-    setReuseTargets(mode==="single"&&target!==undefined?[target]:current.map((_,i)=>i).filter(i=>i!==index));
+    setReuseTargets(mode==="single"&&target!==undefined?[target]:current.map((_,i)=>i).filter(i=>i!==index&&(!selected.length||selected.includes(skuIds[i]))));
     setReuseMessage("");
-  },[store,managedImages]);
+  },[store,managedImages,selected,skuIds]);
   const applyReuse=()=>{
     if(managedImages||disabled||reuseSource==="")return;
     if(reuseIds!==store.getSkuIds()){setReuseMessage("SKU 已变化，请重新选择。");return;}
@@ -362,7 +375,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     <label>来源变体
       <select disabled={disabled} value={reuseSource} onChange={e=>{
         setReuseSource(e.target.value);
-        if(reuseMode==="bulk")setReuseTargets(variants.map((_,i)=>i).filter(i=>String(i)!==e.target.value));
+        if(reuseMode==="bulk")setReuseTargets(reuseTargets.filter(i=>String(i)!==e.target.value));
         setReuseMessage("");
       }}>
         <option value="">请选择</option>
@@ -418,8 +431,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     if(rule.value_type!=="number_unit"&&field.unit_id)return "当前字段不接受单位";
     return "";
   },[supported,mandatory,familyChildRules,childRuleChoices]);
-  const completeKeys=useMemo(()=>variants.map(v=>familyChildRules.length&&familyChildRules.every(r=>!specIssue(currentSpec(v,r),r))?JSON.stringify(familyChildRules.map(r=>{
-    const f=currentSpec(v,r)!;
+  const specKey=useCallback((r:CBTAttributeRule,f:CategoryAttributeValue)=>{
     let canonical=normalize(f.value);
     if(r.value_type==="number"||r.value_type==="number_unit") {
       canonical=canonical.replace(/^(-?)0+(?=\d)/,"$1").replace(/(\.\d*?)0+$/,"$1").replace(/\.$/,"");
@@ -427,8 +439,104 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     }
     const matches=(childRuleChoices.get(r)??[]).filter(o=>normalize(o.name)===canonical);
     const id=r.value_type==="number_unit"?"":f.value_id||(matches.length===1?String(matches[0].id):"");
-    return [r.id,id?"id:"+id:"value:"+canonical,f.unit_id??""];
-  })):""),[variants,familyChildRules,specIssue,currentSpec,normalize,childRuleChoices]);
+    return JSON.stringify([r.id,id?"id:"+id:"value:"+canonical,f.unit_id??""]);
+  },[normalize,childRuleChoices]);
+  const completeKeys=useMemo(()=>variants.map(v=>familyChildRules.length&&familyChildRules.every(r=>!specIssue(currentSpec(v,r),r))?
+    JSON.stringify(familyChildRules.map(r=>specKey(r,currentSpec(v,r)!))):""),[variants,familyChildRules,specIssue,currentSpec,specKey]);
+  const [axisOrder,setAxisOrder]=useState<string[]>([]);
+  const [pendingSpecs,setPendingSpecs]=useState<CategoryAttributeValue[]>([]);
+  const [option,setOption]=useState<CategoryAttributeValue|null>(null);
+  const [collapsedColor,setCollapsedColor]=useState<CategoryAttributeValue|null>(null);
+  useEffect(()=>{setAxisOrder([]);setPendingSpecs([]);setOption(null);setCollapsedColor(null);},[categoryId,store]);
+  const optionRule=option&&firstChildRuleById.get(option.id);
+  const colorOpen=!!optionRule&&(optionRule.value_type==="string"||optionRule.value_type==="list")&&
+    (/^colou?r$/i.test(optionRule.id)||/^colou?r$/i.test(optionRule.name?.trim()??""));
+  const colorEditor=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    if(!colorOpen)return;
+    const dismiss=(event:MouseEvent)=>{
+      if(colorEditor.current&&!event.composedPath().includes(colorEditor.current)){
+        setCollapsedColor(option?.value?option:null);
+        setOption(null);
+      }
+    };
+    document.addEventListener("click",dismiss,true);
+    return ()=>document.removeEventListener("click",dismiss,true);
+  },[colorOpen,option]);
+  const axes=useMemo(()=>{
+    const ids=new Set([...axisOrder,...familyChildRules.map(r=>r.id)]);
+    for(const field of pendingSpecs)if(field.category_id===categoryId)ids.add(field.id);
+    return [...ids].map(id=>firstChildRuleById.get(id)).filter((r):r is CBTAttributeRule=>!!r&&supported(r));
+  },[axisOrder,familyChildRules,firstChildRuleById,supported,pendingSpecs,categoryId]);
+  const matrix=useMemo(()=>{
+    const columns=axes.map(rule=>{
+      const values=new Map<string,CategoryAttributeValue>();
+      for(const v of variants){
+        const f=currentSpec(v,rule);
+        if(f?.value.trim())values.set(specKey(rule,f),f);
+      }
+      for(const f of pendingSpecs)if(f.id===rule.id&&f.category_id===categoryId)values.set(specKey(rule,f),f);
+      return {rule,values};
+    });
+    const retained=variants.map((v,index)=>({index,fields:v.category_attributes}));
+    const added:ListingVariant[]=[];
+    const filled=new Set<string>();
+    const result=(error="")=>({columns,retained,added,error,filled:[...filled]});
+    if(!columns.length)return result();
+    if(columns.length>12)return result("最多支持 12 个规格属性");
+    if(columns.some(c=>!c.values.size))return result("请为每个规格添加选项");
+    if(columns.reduce((n,c)=>n*c.values.size,1)>100)return result("组合超过 100 个 SKU，请减少选项");
+    if(columns.some(c=>[...c.values.values()].some(f=>specIssue(f,c.rule))))return result("请先在列表核对已有规格");
+    const used=new Set<string>();
+    for(const row of retained){
+      const keys:string[]=[];
+      for(const {rule,values} of columns){
+        let field=currentSpec(variants[row.index],rule);
+        if(!field){
+          if(values.size!==1)return result("已有 SKU 缺少 "+bilingual(rule.name)+"，请在列表逐行指定或先添加唯一选项");
+          field=[...values.values()][0];
+          row.fields=[...row.fields??[],field];
+          filled.add(bilingual(rule.name)+" = "+field.value+(field.unit_id??""));
+        }
+        if(specIssue(field,rule)||(row.fields?.length??0)>12)return result("请先核对第 "+(row.index+1)+" 行规格和历史属性");
+        keys.push(specKey(rule,field));
+      }
+      const key=JSON.stringify(keys);
+      if(used.has(key))return result("已有 SKU 的规格组合重复，请先逐行核对");
+      used.add(key);
+    }
+    let combinations:CategoryAttributeValue[][]=[[]];
+    for(const {values} of columns)combinations=combinations.flatMap(row=>[...values.values()].map(f=>[...row,f]));
+    for(const fields of combinations){
+      if(!used.has(JSON.stringify(fields.map((f,i)=>specKey(columns[i].rule,f)))))added.push(newVariant(fields));
+    }
+    return result();
+  },[axes,variants,pendingSpecs,currentSpec,categoryId,specKey,specIssue,bilingual]);
+  const [matrixError,setMatrixError]=useState("");
+  const applyMatrix=(retained:typeof matrix.retained,added:ListingVariant[])=>{
+    if(disabled||store.getBaseSnapshot().listing_fields.category_id!==categoryId||!store.applySkuMatrix(variants,retained,added)){
+      setMatrixError("草稿已变化，请重新核对规格。");return false;
+    }
+    setMatrixError("");
+    setPendingSpecs([]);setImageUid(null);setReuseMode(null);setReuseMessage("");closeBatch();return true;
+  };
+  const removeSpec=(rule:CBTAttributeRule,key?:string)=>{
+    const matches=(f:CategoryAttributeValue)=>f.category_id===categoryId&&f.id===rule.id&&(!key||specKey(rule,f)===key);
+    const affected=variants.flatMap((v,i)=>v.category_attributes?.some(matches)?[i]:[]);
+    if(affected.length){
+      const prompt=key?"将删除以下 "+affected.length+" 个 SKU 及其草稿数据：\n"+affected.map(i=>variantLabels[i]).join("\n"):
+        "将从 "+affected.length+" 个 SKU 移除 "+bilingual(rule.name)+"，保留各行及其他数据。";
+      if(!window.confirm(prompt+"\n确认继续？"))return;
+      if(!applyMatrix(variants.flatMap((v,index)=>key&&affected.includes(index)?[]:[{index,fields:key?v.category_attributes:v.category_attributes?.filter(f=>!matches(f))}]),[]))return;
+    }
+    setPendingSpecs(pendingSpecs.filter(f=>!matches(f)));
+    if(key&&colorOpen&&option?.id===rule.id&&!mandatory(rule))setAxisOrder(axes.map(r=>r.id));
+    if(!key){
+      setAxisOrder(axes.map(r=>r.id).filter(id=>id!==rule.id));
+      setOption(null);
+      setCollapsedColor(old=>old?.id===rule.id?null:old);
+    }
+  };
   const completeCounts=useMemo(()=>{
     const counts=new Map<string,number>();
     for(const key of completeKeys)if(typeof key==="string"&&key)counts.set(key,(counts.get(key)??0)+1);
@@ -462,18 +570,6 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
         duplicate={duplicate} categoryId={categoryId} childRuleIds={childRuleIds} disabled={disabled} updateVariant={updateVariant}/>
     </div>
   ),[childRules,childRuleChoices,childRuleUnits,currentSpec,specIssue,hasChoices,exactMatch,bilingual,mandatory,supported,normalize,specSearch,setOfficialSpec,categoryId,childRuleIds,disabled,updateVariant]);
-  const combinationCounts=useMemo(()=>combinationRows.reduce((counts,row)=>{
-    counts[row.status]++;
-    return counts;
-  },{complete:0,duplicate:0,incomplete:0}),[combinationRows]);
-  const combinationValidCount=combinationCounts.complete;
-  const combinationDuplicateCount=combinationCounts.duplicate;
-  const combinationIncompleteCount=combinationCounts.incomplete;
-  const focusVariant=(index:number)=>{
-    const card=document.getElementById("listing-variant-"+index);
-    card?.scrollIntoView({behavior:window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches?"smooth":"instant",block:"center"});
-    card?.querySelector<HTMLInputElement>("input")?.focus({preventScroll:true});
-  };
   // These controls have separate identities across modes and languages so an
   // already focused Spanish/Portuguese textarea cannot become the English input.
   const renderTitle=(lang:"en"|"es"|"pt",label:string)=>{
@@ -517,13 +613,19 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     </div>
   </>;
   // Batch preview/selection does not touch the draft or row controls.
+  const [expanded,setExpanded]=useState<SkuUid[]>([]);
+  const selectingBatch=!!batch;
   const variantCards=useMemo(()=>(
     <div className="listing-variant-list">
         {variants.map((v,i)=><article id={"listing-variant-"+i} className="listing-variant-card" key={skuIds[i]} aria-label={"变体 "+(i+1)}>
           <div className="listing-variant-card-heading">
-            <strong>{variantLabels[i]}</strong>
-            <button type="button" disabled={disabled} onClick={()=>removeVariant(i)}>删除</button>
-
+            <input type="checkbox" disabled={disabled||selectingBatch} aria-label={"选择变体 "+(i+1)} checked={selected.includes(skuIds[i])}
+              onChange={e=>setSelected(e.target.checked?[...selected,skuIds[i]]:selected.filter(id=>id!==skuIds[i]))}/>
+            <button type="button" className="sku-combination" aria-expanded={expanded.includes(skuIds[i])} title={variantLabels[i]+" · 点击编辑规格，移除请使用上方规格选项"}
+              onClick={()=>setExpanded(old=>old.includes(skuIds[i])?old.filter(id=>id!==skuIds[i]):[...old,skuIds[i]])}>
+              {axes.map(r=>{const f=currentSpec(v,r);return f?.value.trim()?f.value+(childRuleUnits.get(r)?.find(u=>u.id===f.unit_id)?.name??f.unit_id??""):"";}).filter(Boolean).join("_")||Object.values(v.attributes).filter(Boolean).join("_")||"设置规格 "+(i+1)}
+              {combinationRows[i]?.status==="duplicate"?" · 重复":axes.length&&!completeKeys[i]?" · 待补全":""} {expanded.includes(skuIds[i])?"⌃":"⌄"}
+            </button>
           </div>
           <MemoVariantMainFields store={store} uid={skuIds[i]} index={i} disabled={disabled}
             purchasePlaceholder={legacyPurchase?"核实商品人民币成本":value.purchase_price?"继承 ¥"+value.purchase_price:"继承商品成本"}
@@ -572,11 +674,13 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
             }}>添加链接</button>
         </div>
       </section>}
+          <div className="sku-details" hidden={!expanded.includes(skuIds[i])}>
           <MemoVariantSpecs attributes={v.attributes} categoryAttributes={v.category_attributes} index={i}
             duplicate={typeof completeKeys[i]==="string"&&(completeCounts.get(completeKeys[i] as string)??0)>1} render={renderVariantSpecs}/>
+          </div>
         </article>)}
       </div>
-  ),[store,skuIds,variants,images,legacyPurchase,value.purchase_price,disabled,managedImages,variantImageIndex,variantImageUrlDraft,reuseMode,reusePanel,renderVariantSpecs,variantLabels,completeKeys,completeCounts,updateVariant,toggleVariantImages,removeVariant,beginReuse]);
+  ),[expanded,selected,selectingBatch,axes,currentSpec,childRuleUnits,combinationRows,store,skuIds,variants,images,legacyPurchase,value.purchase_price,disabled,managedImages,variantImageIndex,variantImageUrlDraft,reuseMode,reusePanel,renderVariantSpecs,variantLabels,completeKeys,completeCounts,updateVariant,toggleVariantImages,beginReuse]);
   return <section className="listing-fields">
     <div className="listing-editor-tabs" role="tablist" aria-label="商品编辑分区">
       <button type="button" role="tab" aria-selected={activeTab === "basic"} aria-controls="listing-basic-panel"
@@ -748,58 +852,116 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     </fieldset>
     </div>
     <div id="listing-variants-panel" className="listing-editor-tab-panel" role="tabpanel" hidden={activeTab !== "variants"}>
-    <fieldset className="listing-editor-panel">
-      <legend>变体 SKU</legend>
+    <section className="sku-section" aria-label="规格设置">
+      <div className="listing-variant-toolbar"><strong>规格设置（属性）</strong><span>添加选项后自动组合，应用后写入草稿</span></div>
+      {matrixError&&<p role="alert">{matrixError}</p>}
+      {matrix.columns.map(({rule,values},i)=>{
+        const editing=option?.id===rule.id&&option.category_id===categoryId;
+        const colorPicker=editing&&colorOpen;
+        const error=editing?(specIssue(option,rule)||(!option.value.trim()?"请输入规格值":values.has(specKey(rule,option))?"该选项已存在":"")):"";
+        return <div className="sku-axis" key={rule.id}>
+          <strong>{bilingual(rule.name||rule.id)}{mandatory(rule)&&" *"}</strong>
+          <div className="sku-options">
+            {[...values].map(([key,f])=><button type="button" className="sku-chip" disabled={disabled} key={key}
+              aria-label={"移除 "+rule.name+" "+f.value+(f.unit_id??"")} onClick={()=>removeSpec(rule,key)}>
+              {f.value} {childRuleUnits.get(rule)?.find(u=>u.id===f.unit_id)?.name??f.unit_id}{pendingSpecs.includes(f)&&" · 待应用"} ×
+            </button>)}
+            {!editing&&<button type="button" disabled={disabled||!!option} onClick={()=>{
+              if(collapsedColor?.id===rule.id&&collapsedColor.category_id===categoryId){
+                setOption(collapsedColor);setCollapsedColor(null);
+              }else setOption({category_id:categoryId,id:rule.id,value:""});
+            }}>+ 添加选项</button>}
+            {editing&&<div className="sku-option-editor" ref={colorPicker?colorEditor:undefined}>
+              {colorPicker&&<div className="sku-common-colors" role="group" aria-label="常用颜色">
+                {COMMON_COLORS.map(([zh,en,swatch])=>{
+                  const choices=childRuleChoices.get(rule)??[];
+                  let matches=choices.filter(c=>normalize(c.name)===normalize(en));
+                  if(!matches.length&&en==="Gray")matches=choices.filter(c=>normalize(c.name)==="grey");
+                  if(matches.length>1||(!matches.length&&enumOnly(rule)))return null;
+                  const official=matches[0];
+                  const field={category_id:categoryId,id:rule.id,value:official?.name??en,value_id:official?String(official.id):undefined};
+                  const key=specKey(rule,field);
+                  const chosen=values.has(key);
+                  const issue=specIssue(field,rule);
+                  return <button key={en} type="button" disabled={disabled||(!chosen&&!!issue)} aria-pressed={chosen}
+                    title={issue||undefined} onClick={()=>chosen?removeSpec(rule,key):setPendingSpecs([...pendingSpecs,field])}>
+                    <span aria-hidden="true" className={en==="Clear"?"sku-clear-swatch":undefined} style={{backgroundColor:swatch}}/>{zh} {en}
+                  </button>;
+                })}
+              </div>}
+              <MemoVariantSpecField rule={rule} field={option} issue="" choices={childRuleChoices.get(rule)??[]}
+                units={childRuleUnits.get(rule)??[]} candidate={undefined} customPlaceholder={colorPicker?"自定义颜色（英文）":undefined} label={"新增 "+rule.id} index={i} disabled={disabled}
+                required={mandatory(rule)} supported hasChoices={hasChoices(rule)} enumOnly={enumOnly(rule)}
+                search={specSearch[rule.id]??""} bilingual={bilingual} normalize={normalize}
+                onSetOfficialSpec={(_,r,value,value_id,unit_id)=>setOption({category_id:categoryId,id:r.id,value,value_id,unit_id})}/>
+              {(!colorPicker||option.value)&&<button type="button" disabled={disabled||!!error} onClick={()=>{setPendingSpecs([...pendingSpecs,option]);setOption(null);}}>添加</button>}
+              {(!colorPicker||option.value)&&<button type="button" onClick={()=>setOption(null)}>取消</button>}
+              {error&&(option.value||option.unit_id)&&<small role="status">{error}</small>}
+            </div>}
+          </div>
+          <div className="sku-axis-actions">
+            {axes.length>1&&<button type="button" disabled={disabled} aria-label={"调整顺序 "+rule.name} onClick={()=>{
+              const ids=axes.map(r=>r.id),to=i===0?1:i-1;
+              [ids[i],ids[to]]=[ids[to],ids[i]];setAxisOrder(ids);
+            }}>{i===0?"↓":"↑"}</button>}
+            {!mandatory(rule)&&<button type="button" disabled={disabled} aria-label={"删除属性 "+rule.name} onClick={()=>removeSpec(rule)}>移除</button>}
+          </div>
+        </div>;
+      })}
       <div className="listing-variant-toolbar">
-        <strong>现有 {variants.length} 个变体</strong>
-        <button type="button" disabled={disabled||variants.length>=100}
-          onClick={()=>{store.addSku({seller_sku:"",variant_id:"",available_quantity:99,attributes:{},price:"",currency:"",image_urls:[],
-            pricing:{mode:"auto"},purchase_cost_cny:"",target_net_proceeds_usd:"",category_attributes:[]});setReuseMode(null);}}>
-          + 添加变体
-        </button>
+        {variants.map((v,i)=>!axes.some(rule=>currentSpec(v,rule)?.value.trim())&&
+          <button type="button" className="sku-chip" key={skuIds[i]} disabled={disabled}
+            aria-label={"移除未关联规格的变体 "+(i+1)} title={variantLabels[i]} onClick={()=>removeVariant(i)}>未关联规格 · 变体 {i+1} ×</button>)}
+        {childRules.some(r=>supported(r)&&!axes.includes(r))&&<select disabled={disabled||axes.length>=12} aria-label="添加规格属性" value=""
+          onChange={e=>setAxisOrder([...axes.map(r=>r.id),e.target.value])}>
+          <option value="" disabled>＋ 添加规格属性</option>
+          {childRules.filter(r=>supported(r)&&!axes.includes(r)).map(r=><option key={r.id} value={r.id}>{bilingual(r.name||r.id)}</option>)}
+        </select>}
+        {matrix.error?<span role="status">{matrix.error}</span>:!!axes.length&&<>
+          {matrix.filled.length>0&&<span>缺失项将填入 {matrix.filled.join("、")}</span>}
+          {(matrix.added.length>0||matrix.filled.length>0)&&<button type="button" className="sku-apply" disabled={disabled||!!option&&(!colorOpen||!!option.value)}
+            onClick={()=>{if(applyMatrix(matrix.retained,matrix.added)){setOption(null);setCollapsedColor(null);}}}>应用组合（新增 {matrix.added.length}）</button>}
+        </>}
+        {!!pendingSpecs.length&&<button type="button" onClick={()=>{setPendingSpecs([]);setOption(null);setCollapsedColor(null);}}>取消待应用选项</button>}
       </div>
-      {!activeRules&&variants.length>0&&<p className="listing-fields-note">先在基础信息中选择类目并读取官方规则。</p>}
-      {activeRules&&childRules.length===0&&variants.length>0&&
-        <p className="listing-fields-note">当前规则未返回可编辑的变体规格。</p>}
-      {familyChildRules.length>0&&variants.length>0&&<details className="listing-variant-preview">
-        <summary>
-          <strong>规格组合预览</strong>
-          <span>有效 {combinationValidCount} · 重复 {combinationDuplicateCount} · 待补全 {combinationIncompleteCount}</span>
-        </summary>
-        <div className="listing-variant-preview-list">
-          {combinationRows.map((row,index)=><button type="button" className="listing-variant-preview-row"
-            key={skuIds[index]} onClick={()=>focusVariant(index)}
-            aria-label={"定位到 "+row.sku+" 变体"}>
-            <span>{row.sku}</span>
-            <strong>{row.combination}</strong>
-            <em className={"listing-variant-preview-state "+row.status}>
-              {row.status==="duplicate"?"重复":row.status==="complete"?"完整":"待补全"}
-            </em>
-            {row.status==="duplicate"&&row.duplicateOf&&<small>与 SKU {row.duplicateOf} 相同</small>}
-          </button>)}
-        </div>
-        <p className="listing-fields-note">中文仅辅助阅读；提交以官方英文值或属性 ID 为准。</p>
-      </details>}
-      {childRules.some(hasChoices)&&<div className="listing-variant-rule-search">
+      {!activeRules&&<p className="listing-fields-note">先在基础信息中选择类目并读取官方规则。</p>}
+      {activeRules&&!childRules.some(supported)&&<p className="listing-fields-note">当前类目没有可自动组合的规格，请逐行核对。</p>}
+      {childRules.some(r=>!supported(r))&&<p className="listing-fields-note">特殊规格需在刊登前逐行核对：{childRules.filter(r=>!supported(r)).map(r=>bilingual(r.name||r.id)).join("、")}</p>}
+      <div className="sku-checks">
+      {childRules.some(hasChoices)&&<details><summary>筛选官方选项</summary><div className="listing-variant-rule-search">
         {childRules.filter(hasChoices).map(rule=><label className="listing-field" key={rule.id}>
           {bilingual(rule.name||rule.id)}{mandatory(rule)&&" · 必填"}
           <input aria-label={"搜索规格 "+rule.id} disabled={disabled} placeholder="英文 / 中文"
             value={specSearch[rule.id]??""} onChange={e=>setSpecSearch(old=>({...old,[rule.id]:e.target.value}))}/>
         </label>)}
+      </div>
+      </details>}
+      </div>
+    </section>
+    <section className="sku-section" aria-label="SKU 列表">
+      <div className="listing-variant-toolbar listing-sku-column-actions">
+        <strong>SKU 列表</strong><span>共 {variants.length} 个 SKU{selected.length?" · 已选 "+selected.length:""}</span>
+        <button type="button" disabled={disabled||variants.length>=100} onClick={()=>{store.addSku(newVariant([]));setReuseMode(null);closeBatch();}}>+ 添加变体</button>
+        {!managedImages&&<button type="button" disabled={disabled||variants.length<2||!variants.some(v=>v.image_urls.length>1)}
+          onClick={()=>{closeBatch();setVariantImageIndex(null);beginReuse("bulk");}}>批量复用副图</button>}
+      </div>
+      {!!variants.length&&<div className="sku-head">
+        <label><input type="checkbox" aria-label="全选变体" disabled={disabled||!!batch} checked={selected.length===skuIds.length}
+          ref={el=>{if(el)el.indeterminate=selected.length>0&&selected.length<skuIds.length;}}
+          onChange={e=>setSelected(e.target.checked?[...skuIds]:[])}/>规格组合</label>
+        {(["sku","cost","net","stock"] as const).map(kind=><div key={kind} className={kind==="net"?"sku-net-head":undefined}>
+          <span>{{sku:"SKU 编码",cost:"成本（¥）",net:"净回款（$）",stock:"可售库存"}[kind]}</span>
+          <button type="button" aria-label={batchLabels[kind]} disabled={disabled} onClick={()=>{setReuseMode(null);openBatch(kind);}}>
+            批量<span>{batchLabels[kind].slice(2)}</span>
+          </button>
+        </div>)}
+        <span>图片</span>
       </div>}
-      {variants.length>0&&<div className="listing-sku-column-actions" aria-label="SKU 列操作">
-        <div><span>SKU 编码</span><button type="button" disabled={disabled} onClick={()=>{setReuseMode(null);openBatch("sku");}}>批量改编码</button></div>
-        <div><span>来源价格</span></div>
-        <div><span>采购成本（¥）</span></div>
-        <div><span>目标净回款（USD）</span></div>
-        <div><span>可售库存</span><button type="button" disabled={disabled} onClick={()=>{setReuseMode(null);openBatch("stock");}}>批量改库存</button></div>
-        <div><span>图片</span>{!managedImages&&<button type="button" disabled={disabled||variants.length<2||!variants.some(v=>v.image_urls.length>1)} onClick={()=>{closeBatch();setVariantImageIndex(null);beginReuse("bulk");}}>批量复用副图</button>}</div>
-      </div>}
-      {batch&&<section className="listing-sku-batch" aria-label={batch.kind==="sku"?"批量改编码":"批量改库存"}>
-        <strong>{batch.kind==="sku"?"批量改编码":"批量改库存"}</strong>
+      {batch&&<section className="listing-sku-batch" aria-label={batchLabels[batch.kind]}>
+        <strong>{batchLabels[batch.kind]}</strong>
         {!batchCurrent?<p role="status">SKU 已变化，请关闭后重新选择。</p>:<>
           {batch.kind==="sku"&&<label>方式<select disabled={disabled} value={batch.mode} onChange={e=>setBatch({...batch,mode:e.target.value as VariantSkuMode})}><option value="prefix">添加前缀</option><option value="suffix">添加后缀</option><option value="sequence">前缀 + 顺序编号（从1开始）</option></select></label>}
-          <label>{batch.kind==="sku"?"编码内容":"库存"}<input aria-label="批量修改值" value={batch.raw} inputMode={batch.kind==="stock"?"numeric":"text"} maxLength={batch.kind==="stock"?10:120} disabled={disabled} onChange={e=>setBatch({...batch,raw:e.target.value})}/></label>
+          <label>{batch.kind==="sku"?"编码内容":batch.kind==="net"?netBatchField:batch.kind==="cost"?"采购成本（¥）":"库存"}<input aria-label={batch.kind==="net"?netBatchField:"批量修改值"} value={batch.raw} inputMode={batch.kind==="stock"?"numeric":batch.kind==="sku"?"text":"decimal"} maxLength={batch.kind==="stock"?10:batch.kind==="sku"?120:21} disabled={disabled} onChange={e=>setBatch({...batch,raw:e.target.value})}/></label>
           <div className="listing-sku-batch-actions"><button type="button" disabled={disabled} onClick={()=>setBatch({...batch,targets:variants.map((_,i)=>i)})}>全选 SKU</button><button type="button" disabled={disabled} onClick={()=>setBatch({...batch,targets:[]})}>清空 SKU 选择</button><span>{batch.targets.length} / {variants.length}</span></div>
           <div className="listing-sku-batch-targets">{variants.map((_,i)=><label key={i}><input type="checkbox" aria-label={"批量选择变体 "+(i+1)} disabled={disabled} checked={batch.targets.includes(i)} onChange={e=>setBatch({...batch,targets:e.target.checked?[...batch.targets,i]:batch.targets.filter(x=>x!==i)})}/><span>{variantLabels[i]}</span></label>)}</div>
           {batchPlan?.error?<p role="status">{batchPlan.error}</p>:<div className="listing-sku-batch-targets" aria-label="批量修改预览">{batchPlan?.changes.length?batchPlan.changes.map(c=><div key={c.index}><span>{variantLabels[c.index]}</span><span>{c.before} → {c.after}</span></div>):<span>没有需要修改的值</span>}</div>}
@@ -809,7 +971,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
       {!managedImages&&reuseMode==="bulk"&&reusePanel}
       {variantCards}
       {variants.length===0&&<p className="listing-fields-note">未采集到变体，可点击“添加变体”手动填写真实规格。</p>}
-    </fieldset>
+    </section>
     </div>
   </section>;
 }

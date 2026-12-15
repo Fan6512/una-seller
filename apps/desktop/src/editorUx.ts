@@ -1,3 +1,4 @@
+import { isMoney } from "./listingFields.ts";
 // Pure view-model helpers. No change to the saved listing_fields JSON contract.
 type GalleryImage = { url: string; type: "main" | "additional" };
 
@@ -99,22 +100,29 @@ export function galleryEdgeSpeed(y:number,top:number,bottom:number):number {
   return t*720; // CSS pixels/second; time-based, not refresh-rate based
 }
 
-/** Batch changes are pure draft edits. No identity, pricing, or image mutation. */
-export type VariantBatchKind = "sku" | "stock";
+/** Batch changes are pure draft edits. Only a net override switches pricing to manual. Preserve row identity and images. */
+export type VariantBatchKind = "sku" | "stock" | "cost" | "net";
 export type VariantSkuMode = "prefix" | "suffix" | "sequence";
-export function planVariantBatch<T extends {seller_sku:string;available_quantity?:number|null}>(
+export function planVariantBatch<T extends {seller_sku:string;available_quantity?:number|null;purchase_cost_cny?:string;target_net_proceeds_usd?:string;pricing?:{mode:string}}>(
   rows:readonly T[], targets:readonly number[], kind:VariantBatchKind, raw:string, mode:VariantSkuMode="prefix"
 ):{error:string;changes:{index:number;before:string;after:string}[];next:T[]} {
   const fail=(error:string)=>({error,changes:[],next:rows.slice()});
   if(!targets.length)return fail("请选择需要修改的 SKU");
   const indices=[...new Set(targets)].sort((a,b)=>a-b);
   if(indices.some(i=>!Number.isInteger(i)||i<0||i>=rows.length))return fail("SKU 列表已变化，请重新选择");
+  if((kind==="cost"||kind==="net")&&(!raw||!isMoney(raw)))return fail("请输入非负金额，最多四位小数");
   if(kind==="stock"&&(!/^\d+$/.test(raw)||!Number.isSafeInteger(Number(raw))||Number(raw)>2147483647))return fail("库存请输入非负整数");
   if(kind==="sku"&&(!raw.trim()||/[\u0000-\u001f\u007f]/u.test(raw)))return fail("请输入有效的编码内容");
   const next=rows.slice(),changes:{index:number;before:string;after:string}[]=[];
   for(const [position,index] of indices.entries()){
     const row=rows[index];
-    if(kind==="stock"){
+    if(kind==="cost"||kind==="net"){
+      const cost=kind==="cost", old=cost?row.purchase_cost_cny:row.target_net_proceeds_usd;
+      if(old!==raw||(!cost&&row.pricing?.mode!=="manual")){
+        next[index]=cost?{...row,purchase_cost_cny:raw}:{...row,target_net_proceeds_usd:raw,pricing:{mode:"manual"}};
+        changes.push({index,before:old||(cost?"继承商品成本":"自动"),after:raw+(cost?"":"（手动）")});
+      }
+    }else if(kind==="stock"){
       const n=Number(raw);
       if(row.available_quantity!==n){next[index]={...row,available_quantity:n};changes.push({index,before:String(row.available_quantity??"未填写"),after:String(n)});}
     }else{
