@@ -1,6 +1,7 @@
 package meli
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -47,6 +48,21 @@ type copyBatchPlannedGroup struct {
 	BlockReasons   []string
 }
 
+// A joined error can contain a step-yield sentinel without being a safe
+// resume boundary (for example, an ambiguous reservation plus another cause).
+// Only a single, unambiguous yield may bypass normal unresolved barriers.
+func isJoinedCopyBatchError(err error) bool {
+	var joined interface{ Unwrap() []error }
+	return errors.As(err, &joined)
+}
+
+func isUnambiguousCopyBatchStepYield(err error) bool {
+	return err != nil && errors.Is(err, ErrCopyBatchCoordinatorStepYield) &&
+		!errors.Is(err, errCopyBatchGETReservationUnknown) &&
+		!errors.Is(err, errCopyBatchCoordinatorLeaseLost) &&
+		!isJoinedCopyBatchError(err)
+}
+
 // This is a preliminary read plan, not a claim/commit authorization. Even
 // unblocked groups need complete source reads and fresh anchor validation.
 func planCopyBatchWithFamilyProof(owner, batch string, selections []copyBatchSelection, resolutions []copyBatchResolution) (copyBatchPlan, error) {
@@ -72,6 +88,7 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 		allowed[selection] = true
 	}
 	bySelection := make(map[copyBatchSelection]copyBatchResolution, len(resolutions))
+	var stop error
 	for _, resolution := range resolutions {
 		selection := resolution.Selection
 		selection.StoreID = strings.ToLower(selection.StoreID)
@@ -100,8 +117,18 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 		default:
 			return copyBatchPlan{}, errCopyBatchSelection
 		}
+		switch {
+		case !errors.Is(stop, ErrCopyBatchCapacityExceeded) && errors.Is(resolution.Cause, ErrCopyBatchCapacityExceeded):
+			stop = resolution.Cause
+		case stop == nil && isUnambiguousCopyBatchStepYield(resolution.Cause):
+			stop = ErrCopyBatchCoordinatorStepYield
+		}
 		resolution.Selection = selection
 		bySelection[selection] = resolution
+	}
+	// A cumulative limit takes precedence over a resumable step boundary.
+	if stop != nil {
+		return copyBatchPlan{}, stop
 	}
 	plan := copyBatchPlan{}
 	groups := make([]copyBatchPlannedGroup, 0)
@@ -179,7 +206,15 @@ func planCopyBatch(owner, batch string, selections []copyBatchSelection, resolut
 					if i == j && a >= b {
 						continue
 					}
-					if copyBatchIdentityConflict(first, second) {
+					// Both projections were validated against this exact proof.
+					// Only the row-specific root and migration anchors can differ.
+					conflict := false
+					if i == j && first.FamilyProof != nil && first.FamilyProof == second.FamilyProof {
+						conflict = copyBatchUPRootConflict(first, second)
+					} else {
+						conflict = copyBatchIdentityConflict(first, second)
+					}
+					if conflict {
 						blockCopyBatchGroup(&groups[i], "conflicting_identity")
 						blockCopyBatchGroup(&groups[j], "conflicting_identity")
 					}

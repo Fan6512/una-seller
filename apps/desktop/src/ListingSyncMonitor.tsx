@@ -1,8 +1,8 @@
 import { useEffect } from "react";
-import { cachedStores, getCopyTask, listingErrorMessage, storeRequest, watchStoreList, type ListingSyncTask, type StoreConnection } from "./stores";
+import { cachedStores, copyBatchEnabled, requestCopyBatch, getCopyTask, listingErrorMessage, storeRequest, watchStoreList, type ListingSyncTask, type StoreConnection } from "./stores";
 import { storeDisplayName } from "./storeDisplayName";
 import { copyAttentionKey, copyImageNeedsAttention, copyTaskActive, copyTaskObservation, type CopyTaskStatus } from "./copyTaskModel";
-import type { CopyTaskStore } from "./copyTaskStore";
+import { batchActive, batchSummary, type CopyTaskStore } from "./copyTaskStore";
 import { listingSyncAggregateProgress, listingSyncCountLabel, listingSyncGroupTitle } from "./listingSyncProgress";
 import { useOperationFeedback } from "./operationFeedbackContext";
 import { createRunNoticePersistence, createRunNoticeTracker, writeRunNoticeState, type BackgroundTaskStore, type BackgroundTaskSnapshot, type RunObservation, type RunNoticeState } from "./backgroundTaskStore";
@@ -230,6 +230,10 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         const copyBatch=Array.from({length:Math.min(4,copyEntries.length)},(_,i)=>copyEntries[(start+i)%copyEntries.length]!);
         if(copyBatch.length)copyPollAfter=copyBatch[copyBatch.length-1]!.request_id;
         const copyIncomplete:string[]=[];
+        const batch=copyBatchEnabled?copyTaskStore?.getSnapshot().batch:undefined;
+        const batchPoll=batch?.id&&batchActive(batch)?copyTaskStore?.requestBatch(batch.request_id,
+          entry=>requestCopyBatch(entry,AbortSignal.any([controller!.signal,AbortSignal.timeout(8_000)])))
+          .catch(()=>{copyIncomplete.push("copy-batch:"+batch.request_id);}):undefined;
         const copyPoll=Promise.all(copyBatch.map(async entry=>{
           try {
             await copyTaskStore?.requestStatus(entry.request_id,()=>getCopyTask(entry.task_id!,
@@ -257,6 +261,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           listingFailed=true;
         }
         await copyPoll;
+        await batchPoll;
         if (stopped) return;
         const groups = new Map<string, ListingSyncTask[]>();
         for (const task of lastListingItems) {
@@ -352,6 +357,19 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
                 description:imageDetail,progress:null}],
             });
           }
+        }
+        const latest=copyBatchEnabled?copyTaskStore?.getSnapshot().batch:undefined;
+        if(latest) {
+          const id="copy-batch:"+latest.request_id;
+          const active=batchActive(latest);
+          const title="批量复制到产品库";
+          const description=latest.result?batchSummary(latest.result):"请前往已刊登商品确认原请求";
+          const success=latest.result?.state==="completed";
+          observations.push({id,members:[latest.request_id],expectedMembers:1,active,attention:false,label:title,
+            terminal:{kind:success?"success":latest.result?.state==="cancelled"?"info":"warning",
+              title:success?"批量复制已入库":"批量复制已结束",description}});
+          if(active)islandTasks.push({id,title,description,progress:null,status:latest.stale||!latest.id?"attention":"running",
+            scopes:[{id,label:"商品资料",status:latest.stale||!latest.id?"待确认":"进行中",description,progress:null}]});
         }
         const notices = tracker.reconcile(observations);
         const listingIncomplete=listingFailed?[...groups].filter(([,group])=>group.some(tracked)).map(([id])=>id):[];

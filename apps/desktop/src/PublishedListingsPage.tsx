@@ -2,7 +2,8 @@ import { resolvePublishedScope, visibleStoreMarkets } from "./storeSiteVisibilit
 import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSitePreferences";
 import { useEffect, useRef, useState } from "react";
 import { recordCacheHit } from "./DevelopmentDiagnostics";
-import { cachedListingPage, cachedStores, ensureStoreConnection, invalidateListingPages, listingAccessDenied, listingErrorMessage, listStores, loadListingPage, storeRequest, watchStoreList, readableStoreError, StoreRequestError, type ListingInitializationStatus, type ListingPage, type ListingSyncTask, type Review, type StoreConnection, type StoreMarketplace } from "./stores";
+import CopyBatchActions from "./CopyBatchActions";
+import { copyBatchEnabled, cachedListingPage, cachedStores, ensureStoreConnection, invalidateListingPages, listingAccessDenied, listingErrorMessage, listStores, loadListingPage, storeRequest, watchStoreList, readableStoreError, StoreRequestError, type ListingInitializationStatus, type ListingPage, type ListingSyncTask, type Review, type StoreConnection, type StoreMarketplace } from "./stores";
 import PublishedListingView, { type PublishedViewMode } from "./PublishedListingView";
 import { listingSyncAggregateProgress, listingSyncPercent, listingSyncTaskPercent, listingSyncCountLabel, listingSyncScopeCounts } from "./listingSyncProgress";
 import { usePublishedDraftGuard } from "./publishedDraftGuard";
@@ -105,6 +106,11 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
       <div><h1>已刊登商品</h1><p>按站点管理已同步的商品与 SKU</p></div>
     </div>
     <StoreSitePreferenceStatus />
+    {copyBatchEnabled&&copyTaskStore&&<CopyBatchActions store={copyTaskStore} disabled={installingUpdate||hasUnsaved()}
+      openProduct={id=>onOpenOwnProduct(id,allowDiscard)} storeLabel={id=>{
+        const item=stores?.find(entry=>entry.id===id);
+        return item?toolbarStoreLabel(item):id;
+      }}/>}
     {error && <p role="alert" className="published-alert">{error}</p>}
     {!stores && !error && <p role="status">正在读取店铺…</p>}
     {stores?.length === 0 && <div className="published-empty"><p>暂无已连接店铺。请检查授权状态。</p><Button size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button></div>}

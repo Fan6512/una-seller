@@ -44,12 +44,12 @@ jobs:
           else
             changed_files="$(git diff --name-only "$BASE_SHA" HEAD)"
             printf '%s\n' "$changed_files" | bash scripts/ci/changed-scopes.sh >> "$GITHUB_OUTPUT"
-            if grep -Fxq 'backend/internal/meli/import_d3_3_performance_test.go' <<< "$changed_files"; then
+            if grep -Eq '^backend/internal/meli/(import_d3_3_performance_test|import_source(_gate)?|import_selected_segment|oauth|import_copy_api)\.go$' <<< "$changed_files"; then
               echo 'wb06d33=true' >> "$GITHUB_OUTPUT"
             else
               echo 'wb06d33=false' >> "$GITHUB_OUTPUT"
             fi
-            if grep -Eq '^backend/(migrations/0043_wb06_batch_schema\.sql|migrations/migrations\.go|migrations/wb06_batch_migration_test\.go|internal/meli/import_copy_batch_schema_integration_test\.go|internal/meli/import_copy_kind_integration_test\.go|internal/meli/import_copy_batch_api\.go|internal/meli/import_copy_batch_api_integration_test\.go|internal/meli/import_copy_batch_plan\.go|internal/meli/import_copy_batch_plan_test\.go|internal/meli/import_copy_batch_family_proof\.go|internal/meli/import_copy_batch_family_proof_test\.go|internal/meli/import_copy_batch_coordinator\.go|internal/meli/import_copy_batch_coordinator_integration_test\.go|internal/meli/import_source\.go|internal/meli/import_copy_tasks\.go|internal/meli/import_copy_api\.go|internal/httpapi/copy_batches\.go|internal/httpapi/copy_batches_test\.go|internal/httpapi/collections\.go|cmd/api/main\.go|cmd/api/config\.go|cmd/api/config_test\.go)$|^\.github/workflows/ci\.yml$' <<< "$changed_files"; then
+            if grep -Eq '^backend/(migrations/0043_wb06_batch_schema\.sql|migrations/migrations\.go|migrations/wb06_batch_migration_test\.go|internal/meli/import_copy_batch[^/]*\.go|internal/meli/import_copy_kind_integration_test\.go|internal/meli/import_selected_segment\.go|internal/meli/oauth\.go|internal/meli/import_source(_gate|_migration|_test)?\.go|internal/meli/import_identity_candidate\.go|internal/meli/import_product_conversion(_test)?\.go|internal/meli/import_copy_tasks\.go|internal/meli/import_copy_api\.go|internal/httpapi/copy_batches\.go|internal/httpapi/copy_batches_test\.go|internal/httpapi/collections\.go|cmd/api/main\.go|cmd/api/config\.go|cmd/api/config_test\.go|cmd/api/batch_isolated\.go)$|^\.github/workflows/ci\.yml$' <<< "$changed_files"; then
               echo 'wb06d34b=true' >> "$GITHUB_OUTPUT"
             else
               echo 'wb06d34b=false' >> "$GITHUB_OUTPUT"
@@ -111,6 +111,8 @@ jobs:
 
       - name: Vet, test and build
         run: |
+          WB06_EXPECT_ISOLATED_BUILD=0 go test -count=1 -run '^TestBatchCopyStartup' ./cmd/api
+          WB06_EXPECT_ISOLATED_BUILD=1 go test -tags wb06_isolated -count=1 -run '^TestBatchCopyStartup' ./cmd/api
           go vet ./...
           go test -p 1 ./...
           go build ./...
@@ -154,25 +156,70 @@ jobs:
           WB06D33_REQUIRE_PG: '1'
         run: go test -v -p 1 -count=1 -run '^TestWB06D33Evidence' ./internal/meli
 
-      - name: Capture WB-06D3.4B, D3.5A and D3.5B PostgreSQL evidence
+      - name: Measure WB-06 batch copy at default pacing
+        if: needs.changes.outputs.wb06d34b == 'true'
+        env:
+          WB06D35_REAL_PACING: '1'
+        run: |
+          set -euo pipefail
+          : "${TEST_DATABASE_URL:?PG17 test database is required}"
+          report="$RUNNER_TEMP/wb06-default-pacing.log"
+          go test -p 1 -count=1 -v -run '^TestWB06D35(FHundredSelections|FHundredMemberFamilyWithin90Seconds|ECancelRunningGroup|FSinglePreemptsBatch|FFairSchedulerSingleP95WithinTwoPacingSlots|FSingleWaitBoundedByTwoPacingSlots|FFairSchedulerContinuousSingleLoad)$' ./internal/meli | tee "$report"
+          for key in TestWB06D35FHundredSelections TestWB06D35FHundredMemberFamilyWithin90Seconds TestWB06D35ECancelRunningGroup TestWB06D35FSinglePreemptsBatch TestWB06D35FFairSchedulerSingleP95WithinTwoPacingSlots TestWB06D35FSingleWaitBoundedByTwoPacingSlots TestWB06D35FFairSchedulerContinuousSingleLoad; do
+            grep -Fq -- "--- PASS: $key (" "$report" || { echo "Missing default-pacing PASS: $key"; exit 1; }
+          done
+
+      - name: Capture WB-06D3.4B and D3.5A-F PostgreSQL evidence
         if: needs.changes.outputs.wb06d34b == 'true'
         run: |
           set -euo pipefail
           : "${TEST_DATABASE_URL:?PG17 test database is required}"
           report="$RUNNER_TEMP/wb06d34b-d35abc-pg17.log"
-          go test -v -p 1 -count=1 -run '^TestWB06D3(4B|5A|5B|5C)' ./internal/meli | tee "$report"
-          expected_d34b="$(grep -c '^func TestWB06D34B' internal/meli/import_copy_batch_schema_integration_test.go || true)"
-          expected_d35a="$(grep -c '^func TestWB06D35A' internal/meli/import_copy_kind_integration_test.go || true)"
-          expected_d35b="$(grep -c '^func TestWB06D35B' internal/meli/import_copy_batch_api_integration_test.go || true)"
-          expected_d35c="$({ grep -h -c '^func TestWB06D35C' internal/meli/import_copy_batch_family_proof_test.go internal/meli/import_copy_batch_coordinator_integration_test.go internal/meli/import_source_test.go || true; } | awk '{ total += $1 } END { print total+0 }')"
-          expected=$((expected_d34b + expected_d35a + expected_d35b + expected_d35c))
-          passed="$(grep -Ec '^--- PASS: TestWB06D3(4B|5A|5B|5C)' "$report" || true)"
-          skipped="$(grep -Ec '^--- SKIP: TestWB06D3(4B|5A|5B|5C)' "$report" || true)"
-          if [[ "$expected_d34b" -lt 28 || "$expected_d35a" -lt 4 || "$expected_d35b" -lt 6 || "$expected_d35c" -lt 3 || "$passed" -ne "$expected" || "$skipped" -ne 0 ]]; then
-            echo "Incomplete D3.4B/D3.5A/D3.5B/D3.5C evidence: D3.4B=$expected_d34b D3.5A=$expected_d35a D3.5B=$expected_d35b D3.5C=$expected_d35c expected=$expected passed=$passed skipped=$skipped"
+          go test -v -p 1 -count=1 -run '^TestWB06D3(4B|5[A-F])' ./internal/meli | tee "$report"
+          expected_names="$(go test -list '^TestWB06D3' ./internal/meli | grep -E '^TestWB06D3(4B|5[A-F])' || true)"
+          expected="$(printf '%s\n' "$expected_names" | sed '/^$/d' | wc -l | tr -d ' ')"
+          count_phase() { printf '%s\n' "$expected_names" | grep -Ec "^$1" || true; }
+          expected_d34b="$(count_phase TestWB06D34B)"
+          expected_d35a="$(count_phase TestWB06D35A)"
+          expected_d35b="$(count_phase TestWB06D35B)"
+          expected_d35c="$(count_phase TestWB06D35C)"
+          expected_d35d="$(count_phase TestWB06D35D)"
+          expected_d35e="$(count_phase TestWB06D35E)"
+          expected_d35f="$(count_phase TestWB06D35F)"
+          passed="$(grep -Ec '^--- PASS: TestWB06D3(4B|5[A-F])[^/ ]* \(' "$report" || true)"
+          skipped="$(grep -Ec '^--- SKIP: TestWB06D3(4B|5[A-F])' "$report" || true)"
+          if [[ "$expected" -lt 107 || "$expected_d34b" -lt 28 || "$expected_d35a" -lt 4 || "$expected_d35b" -lt 14 || "$expected_d35c" -lt 42 || "$expected_d35d" -lt 3 || "$expected_d35e" -lt 7 || "$expected_d35f" -lt 9 || "$passed" -ne "$expected" || "$skipped" -ne 0 ]]; then
+            echo "Incomplete D3.4B/D3.5A-F evidence: total=$expected floors=28/4/14/42/3/7/9 actual=$expected_d34b/$expected_d35a/$expected_d35b/$expected_d35c/$expected_d35d/$expected_d35e/$expected_d35f passed=$passed skipped=$skipped"
+            printf 'Listed tests:\n%s\n' "$expected_names"
             exit 1
           fi
-          echo "D3.4B + D3.5A + D3.5B + D3.5C top-level cases: $passed/$expected PASS (D3.4B=$expected_d34b, D3.5A=$expected_d35a, D3.5B=$expected_d35b, D3.5C=$expected_d35c); no skipped cases"
+          echo "D3.4B + D3.5A-F: $passed/$expected PASS, 0 SKIP; per-phase minimums 28/4/14/42/3/7/9 met"
+          for key in TestWB06D35CImportSourceRetainsCumulativeAliasLimit \
+              TestWB06D35CFamilyProofUsesPerUPAliasLimit \
+              TestWB06D35CFamilyAggregateAliasBudget \
+              TestWB06D35CCoordinatorGETReservationUnknownCommitReadback \
+              TestWB06D35CCoordinatorResumesAcrossRowsAndReleasesOnce \
+              TestWB06D35CCoordinatorFamilyCheckpointReclaim \
+              TestWB06D35CReadErrorRechecksAuthorizationOnlyWhenContextLive \
+              TestWB06D35CPartialFamilyProof \
+              TestWB06D35CPartialItemBoundedRecovery \
+              TestWB06D35CAliasAuthorizationRequiresCurrentMarkets \
+              TestWB06D35CCoordinatorV2ScheduleSeparatesYieldAndBackoff \
+              TestWB06D35DCrossSiteProductCopy \
+              TestWB06D35EGroupFailureIsolated \
+              TestWB06D35EA26ParentDriftNeverWrites \
+              TestWB06D35EChildLocalReadFailureKeepsRetryableState \
+              TestWB06D35ERestartDuringBackoff \
+              TestWB06D35FWorkerGate \
+              TestWB06D35FSinglePreemptsBatch \
+              TestWB06D35FHundredMemberFamilyWithin90Seconds \
+              TestWB06D35FFairSchedulerWeightsUseObservedLatency \
+              TestWB06D35FFairSchedulerSingleP95WithinTwoPacingSlots \
+              TestWB06D35FSingleWaitBoundedByTwoPacingSlots \
+              TestWB06D35FFairSchedulerContinuousSingleLoad \
+              TestWB06D35FFairBatchProgressWithSingleBacklog; do
+            grep -Fq -- "--- PASS: $key (" "$report" || { echo "Missing required WB-06 PASS: $key"; exit 1; }
+          done
           go test -v -p 1 -count=1 -run '^TestWB06D34BPopulatedLegacyMigrationReplay$' ./migrations | tee "$RUNNER_TEMP/wb06d34b-migration.log"
           grep -q '^--- PASS: TestWB06D34BPopulatedLegacyMigrationReplay ' "$RUNNER_TEMP/wb06d34b-migration.log"
 

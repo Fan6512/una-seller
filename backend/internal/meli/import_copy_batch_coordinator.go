@@ -1,8 +1,13 @@
 package meli
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,32 +17,40 @@ const (
 	copyBatchCoordinatorStepTimeout = 90 * time.Second
 	copyBatchCoordinatorMaxStepGET  = 200
 	copyBatchCoordinatorMaxGET      = 4096
+	copyBatchMaxEvidenceBytes       = 16 << 20
 )
 
 var (
-	ErrCopyBatchCapacityExceeded     = errors.New("copy batch provider GET capacity exceeded")
-	ErrCopyBatchCoordinatorStepYield = errors.New("copy batch coordinator step budget yielded")
-	errCopyBatchCoordinatorLeaseLost = errors.New("copy batch coordinator lease lost")
-	errCopyBatchGETConfiguration     = errors.New("copy batch GET budget is not configured")
+	ErrCopyBatchCapacityExceeded      = errors.New("copy batch capacity exceeded")
+	errCopyBatchCheckpointCapacity    = fmt.Errorf("%w: checkpoint and retained evidence exceed %d bytes", ErrCopyBatchCapacityExceeded, copyBatchMaxEvidenceBytes)
+	errCopyBatchEvidenceCount         = errors.New("copy batch evidence byte count mismatch")
+	errCopyBatchCheckpointVersion     = errors.New("unsupported copy batch checkpoint version")
+	errCopyBatchCursor                = errors.New("copy batch selection cursor mismatch")
+	errCopyBatchGETCapacity           = fmt.Errorf("%w: provider GET limit %d", ErrCopyBatchCapacityExceeded, copyBatchCoordinatorMaxGET)
+	errCopyBatchProofCapacity         = fmt.Errorf("%w: Family proof exceeds %d bytes", ErrCopyBatchCapacityExceeded, copyBatchMaxEvidenceBytes)
+	errCopyBatchGETConfiguration      = errors.New("copy batch GET budget is not configured")
+	errCopyBatchGETReservationUnknown = errors.New("copy batch GET reservation outcome unconfirmed")
+	ErrCopyBatchCoordinatorStepYield  = errors.New("copy batch coordinator step budget yielded")
+	errCopyBatchCoordinatorLeaseLost  = errors.New("copy batch coordinator lease lost")
 )
 
 // A coordinator lease is distinct from the single-copy task lease. The
-// public batch API and coordinator worker switch remain independently closed.
+// batch worker is always gated separately from single-copy support.
 type copyBatchCoordinatorTask struct {
 	ID, Owner, BatchID, Lease   string
 	Checkpoint                  []byte
+	PayloadDigest               string
+	PlanRevision, EvidenceBytes int
 	Failures, Attempts          int
 	ErrorCode, SettlementReason string
 	State                       string
 }
 
 func (s *Service) CopyBatchCoordinatorEnabled() bool {
-	return false
+	return s.CopyTasksEnabled() && s.cfg.BatchCopyTasksEnabled
 }
 
-// claimCopyBatchCoordinatorTask is intentionally not wired into RunCopyWorker
-// until the complete resolver/checkpoint/release handler is ready. It claims
-// only batch_resolve, never batch_group_copy or single_copy.
+// Claim only batch_resolve, never batch_group_copy or single_copy.
 func (s *Service) claimCopyBatchCoordinatorTask(ctx context.Context) (copyBatchCoordinatorTask, error) {
 	task, err := s.claimCopyBatchCoordinatorLease(ctx)
 	if err != nil || task.SettlementReason == "" {
@@ -62,7 +75,7 @@ func (s *Service) claimCopyBatchCoordinatorTask(ctx context.Context) (copyBatchC
 func (s *Service) claimCopyBatchCoordinatorLease(ctx context.Context) (copyBatchCoordinatorTask, error) {
 	var task copyBatchCoordinatorTask
 	err := s.db.QueryRow(ctx, `WITH candidate_batch AS MATERIALIZED (
- SELECT b.owner_user_id,b.id,t.id AS task_id
+ SELECT b.owner_user_id,b.id,t.id AS task_id,b.payload_digest,b.plan_revision,b.identity_evidence_bytes
  FROM app.meli_copy_batches b
  JOIN app.meli_copy_tasks t ON t.owner_user_id=b.owner_user_id AND t.batch_id=b.id
  WHERE t.task_kind='batch_resolve'
@@ -72,7 +85,8 @@ func (s *Service) claimCopyBatchCoordinatorLease(ctx context.Context) (copyBatch
  ORDER BY CASE WHEN t.state='running' THEN t.lease_until ELSE t.next_due_at END,t.id
  LIMIT 1 FOR UPDATE OF b SKIP LOCKED
 ), candidate_task AS MATERIALIZED (
- SELECT t.id, (t.state='running' AND t.settlement_reason IS NULL) AS expired,
+ SELECT t.id,b.payload_digest,b.plan_revision,b.identity_evidence_bytes,
+        (t.state='running' AND t.settlement_reason IS NULL) AS expired,
         (t.settlement_reason IS NOT NULL OR (t.state='running' AND t.failures+1 >= $1)) AS exhausted
  FROM app.meli_copy_tasks t
  JOIN candidate_batch b ON b.owner_user_id=t.owner_user_id AND b.id=t.batch_id AND b.task_id=t.id
@@ -89,9 +103,54 @@ UPDATE app.meli_copy_tasks t SET state='running',
  updated_at=clock_timestamp()
 FROM candidate_task c WHERE t.id=c.id AND t.task_kind='batch_resolve'
 RETURNING t.id::text,t.owner_user_id::text,t.batch_id::text,t.lease_token::text,
- t.checkpoint,t.failures,t.attempts,t.error_code,t.state,COALESCE(t.settlement_reason,'')`, maxCopyFailures).Scan(
-		&task.ID, &task.Owner, &task.BatchID, &task.Lease, &task.Checkpoint, &task.Failures, &task.Attempts, &task.ErrorCode, &task.State, &task.SettlementReason)
+ t.checkpoint,t.failures,t.attempts,t.error_code,t.state,COALESCE(t.settlement_reason,''),
+ c.payload_digest,c.plan_revision,c.identity_evidence_bytes`, maxCopyFailures).Scan(
+		&task.ID, &task.Owner, &task.BatchID, &task.Lease, &task.Checkpoint, &task.Failures, &task.Attempts, &task.ErrorCode, &task.State, &task.SettlementReason,
+		&task.PayloadDigest, &task.PlanRevision, &task.EvidenceBytes)
 	return task, err
+}
+
+// Selection JSONB does not retain its original whitespace or key order.
+// Count the canonical V1 object only after checking its recorded digest.
+func copyBatchAnchorBytes(ctx context.Context, tx pgx.Tx, owner, batch string) (int, error) {
+	rows, err := tx.Query(ctx, `SELECT evidence_version,identity_evidence,evidence_digest
+ FROM app.meli_copy_batch_selections WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid
+ AND identity_evidence IS NOT NULL ORDER BY ordinal`, owner, batch)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	total := 0
+	for rows.Next() {
+		var version int
+		var raw []byte
+		var digest string
+		if err := rows.Scan(&version, &raw, &digest); err != nil {
+			return 0, err
+		}
+		if version != 1 {
+			return 0, errCopyBatchCheckpointVersion
+		}
+		var anchor map[string]any
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&anchor); err != nil || len(anchor) == 0 {
+			return 0, ErrImportSourceIncomplete
+		}
+		canonical, err := json.Marshal(anchor)
+		if err != nil {
+			return 0, err
+		}
+		sum := sha256.Sum256(canonical)
+		if hex.EncodeToString(sum[:]) != digest {
+			return 0, ErrListingIdentity
+		}
+		total += len(canonical)
+		if total > copyBatchMaxEvidenceBytes {
+			return 0, errCopyBatchCheckpointCapacity
+		}
+	}
+	return total, rows.Err()
 }
 
 // Only a real transient failure is charged here. Yield, cancellation, UPTIN
@@ -147,6 +206,36 @@ func (s *Service) retryCopyBatchCoordinatorFailure(ctx context.Context, task cop
 	return tx.Commit(ctx)
 }
 
+// Batch, groups, tasks and selections are already locked. Only the coordinator
+// checkpoint is billed here. Child checkpoints have their own budget.
+func releaseCoordinatorBytes(ctx context.Context, tx pgx.Tx, owner, batch string) error {
+	var count, size int
+	err := tx.QueryRow(ctx, `SELECT b.identity_evidence_bytes,octet_length(t.checkpoint)
+ FROM app.meli_copy_batches b JOIN app.meli_copy_tasks t ON t.owner_user_id=b.owner_user_id AND t.batch_id=b.id
+ WHERE b.owner_user_id=$1::uuid AND b.id=$2::uuid AND t.task_kind='batch_resolve' AND t.checkpoint IS NOT NULL`, owner, batch).Scan(&count, &size)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// The persisted counter is authoritative when releasing a coordinator
+	// checkpoint. Resume remains strict (copyBatchPersistedBytes re-decodes and
+	// verifies every anchor), but cancellation/exhaustion must not revalidate
+	// retained evidence: a bad digest or unknown evidence version must never
+	// make the task impossible to cancel or settle.
+	remaining := count - size
+	if remaining < 0 {
+		// Terminal cleanup must not be blocked by stale/corrupt byte accounting.
+		// The evidence remains stored for audit; this counter only budgets future
+		// coordinator work, and no new coordinator work follows cancellation or
+		// exhausted settlement.
+		remaining = 0
+	}
+	_, err = tx.Exec(ctx, `UPDATE app.meli_copy_batches SET identity_evidence_bytes=$3 WHERE owner_user_id=$1::uuid AND id=$2::uuid`, owner, batch, remaining)
+	return err
+}
+
 // Lock all related rows in the same order as cancel.
 // A completed child is authoritative even if the coordinator crashed last.
 func settleExhaustedCoordinator(ctx context.Context, tx pgx.Tx, task copyBatchCoordinatorTask) error {
@@ -166,6 +255,9 @@ func settleExhaustedCoordinator(ctx context.Context, tx pgx.Tx, task copyBatchCo
 		if _, err := tx.Exec(ctx, query, task.Owner, task.BatchID); err != nil {
 			return err
 		}
+	}
+	if err := releaseCoordinatorBytes(ctx, tx, task.Owner, task.BatchID); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE app.meli_copy_batch_selections
  SET state='needs_review',reason_code='retry_exhausted',updated_at=clock_timestamp()
@@ -266,7 +358,7 @@ func (s *Service) reserveCopyBatchCoordinatorGETWithCommit(ctx context.Context, 
 		return errCopyBatchCoordinatorLeaseLost
 	}
 	if reserved >= copyBatchCoordinatorMaxGET {
-		return ErrCopyBatchCapacityExceeded
+		return errCopyBatchGETCapacity
 	}
 	tag, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches
  SET provider_get_attempts_reserved=provider_get_attempts_reserved+1,updated_at=clock_timestamp()
@@ -277,7 +369,7 @@ func (s *Service) reserveCopyBatchCoordinatorGETWithCommit(ctx context.Context, 
 		return err
 	}
 	if tag.RowsAffected() != 1 {
-		return ErrCopyBatchCapacityExceeded
+		return errCopyBatchGETCapacity
 	}
 	if err := commit(ctx, tx); err != nil {
 		// A failed acknowledgement may still mean COMMIT succeeded. Close any
@@ -312,9 +404,9 @@ func (s *Service) reserveCopyBatchCoordinatorGETWithCommit(ctx context.Context, 
 			return nil
 		}
 		if readErr != nil {
-			return errors.Join(err, readErr)
+			return errors.Join(errCopyBatchGETReservationUnknown, err, readErr)
 		}
-		return errors.Join(err, errCopyBatchCoordinatorLeaseLost)
+		return errors.Join(errCopyBatchGETReservationUnknown, err, errCopyBatchCoordinatorLeaseLost)
 	}
 	return nil
 }
@@ -324,6 +416,22 @@ type copyBatchCoordinatorGETBudget struct {
 	reserve  func(context.Context, copyBatchCoordinatorTask) error
 	started  time.Time
 	attempts int
+}
+
+func copyBatchCoordinatorReservationError(err, cause error) error {
+	if err == nil || errors.Is(err, errCopyBatchGETReservationUnknown) ||
+		errors.Is(err, errCopyBatchCoordinatorLeaseLost) {
+		return err
+	}
+	if errors.Is(err, context.DeadlineExceeded) && errors.Is(cause, ErrCopyBatchCoordinatorStepYield) {
+		// A wrapped deadline is still a normal step yield, but joined errors
+		// may carry an ambiguous COMMIT/readback or lease failure and stay fatal.
+		var joined interface{ Unwrap() []error }
+		if !errors.As(err, &joined) {
+			return ErrCopyBatchCoordinatorStepYield
+		}
+	}
+	return err
 }
 
 func (budget *copyBatchCoordinatorGETBudget) wrap(ctx context.Context, base importGetter) importGetter {
@@ -337,10 +445,21 @@ func (budget *copyBatchCoordinatorGETBudget) wrap(ctx context.Context, base impo
 		if budget.attempts >= copyBatchCoordinatorMaxStepGET || time.Since(budget.started) >= copyBatchCoordinatorStepTimeout {
 			return ErrCopyBatchCoordinatorStepYield
 		}
-		if err := budget.reserve(ctx, budget.task); err != nil {
+		reservation, cancel := context.WithDeadlineCause(ctx, budget.started.Add(copyBatchCoordinatorStepTimeout), ErrCopyBatchCoordinatorStepYield)
+		err := budget.reserve(reservation, budget.task)
+		cause := context.Cause(reservation)
+		cancel()
+		if err != nil {
+			return copyBatchCoordinatorReservationError(err, cause)
+		}
+		// A committed reservation remains charged even if no GET can now start.
+		budget.attempts++
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		budget.attempts++
+		if time.Since(budget.started) >= copyBatchCoordinatorStepTimeout {
+			return ErrCopyBatchCoordinatorStepYield
+		}
 		return base(path, target)
 	}
 }

@@ -101,14 +101,26 @@ export type ProductPublicationTarget = {
   store_name: string;
   site_id: string;
   listing_type_id?: string;
-  state?: "submitting" | "pending_verify" | "success";
+  state?: "submitting" | "pending_verify" | "success" | "rejected";
+  platform_http_status?: number;
+  platform_error_code?: string;
 };
 type ProductPublicationResult = {
   request_id: string;
+  site_id: string;
+  platform_http_status?: number;
+  platform_error_code?: string;
   state: NonNullable<ProductPublicationTarget["state"]>;
   pending: string[];
   variants: { Key: string; TitleVerified: boolean; Listing: { SKU: string; ItemID: string } }[];
 };
+// Only expose allowlisted provider codes, never arbitrary response text.
+export function publicationRejectionReason(result: Pick<ProductPublicationResult,"state"|"platform_http_status"|"platform_error_code"> | ProductPublicationTarget): string {
+  const status=result.platform_http_status??0,code=result.platform_error_code??"";
+  if(result.state==="success"||status<400||status>=500)return "";
+  const labels:Record<string,string>={"body.required_fields":"平台确认缺少请求必填字段","body.invalid_fields":"平台确认请求字段无效",validation_error:"商品资料校验未通过",bad_request:"平台拒绝请求参数",invalid_token:"店铺授权无效",forbidden:"平台拒绝操作权限","user.quota_exceeded":"刊登额度已用完","item.max_limit_publish":"达到平台刊登数量上限"};
+  return Object.prototype.hasOwnProperty.call(labels,code)?labels[code]+"（HTTP "+status+" · "+code+"）":"HTTP "+status+"（平台未提供可展示的具体原因）";
+}
 const publicationPath = (id: string) => "/api/v1/products/" + encodeURIComponent(id) + "/publication";
 export function getPublicationTargets(id: string, signal: AbortSignal) {
   return request<{ targets: ProductPublicationTarget[] }>(publicationPath(id), signal);

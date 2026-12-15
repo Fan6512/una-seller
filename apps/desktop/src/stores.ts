@@ -4,6 +4,7 @@ import { authLifetime, getAccessToken, rejectSession } from "./auth";
 import { apiBase } from "./collections";
 import { beginRequestDiagnostic } from "./DevelopmentDiagnostics";
 import type { Listing } from "./PublishedListingView";
+import type { CopyBatchEntry, CopyBatchStatus, CopySource } from "./copyTaskStore";
 
 export type StoreMarketplace = {
   user_id: number | string;
@@ -207,7 +208,7 @@ export function readableStoreError(error: unknown, fallback: string): string {
 }
 
 export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PATCH" | "PUT", signal?: AbortSignal, listing = false, body?: string,
-  errorLabel?: (code: string, status: number) => string, onDispatch?: () => void): Promise<T> {
+  errorLabel?: (code: string, status: number, detail?: {reason_code?:string; normalized_selection?:CopySource}) => string, onDispatch?: () => void): Promise<T> {
   const lifetime = authLifetime();
   const diagnostic = beginRequestDiagnostic(path, method);
   const assertActive = () => {
@@ -289,11 +290,11 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PA
       throw new StoreRequestError(detail?.skipped ? reason + "，该批已跳过 " + detail.skipped + " 条" : reason, response.status);
     }
     if (errorLabel) {
-      const detail = await response.json().catch(() => null) as { error?: string } | null;
+      const detail = await response.json().catch(() => null) as { error?: string; reason_code?:string; normalized_selection?:CopySource } | null;
       assertActive();
       diagnostic?.("failed", response, detail?.error);
       const code = detail?.error || "order_unavailable";
-      throw new StoreRequestError(errorLabel(code, response.status), response.status, code, response.headers.get("Retry-After"));
+      throw new StoreRequestError(errorLabel(code, response.status, detail??undefined), response.status, code, response.headers.get("Retry-After"));
     }
     diagnostic?.("failed", response);
     const reason = ({
@@ -721,6 +722,33 @@ export function listingAccessDenied(error: unknown) {
 
 // 202 is a successful enqueue/readback; do not use the product-save helper
 // that interprets 202 as unknown. The caller owns request_id across retries.
+export const copyBatchEnabled=import.meta.env.VITE_COPY_BATCH_ENABLED==="true";
+
+export class CopyBatchError extends StoreRequestError {
+  selection?:CopySource;
+}
+export async function requestCopyBatch(entry:CopyBatchEntry,signal:AbortSignal,cancel=false):Promise<CopyBatchStatus> {
+  if(!copyBatchEnabled||cancel&&!entry.id)throw new Error("批量复制未启用或批次待确认");
+  const path="/api/v1/stores/copy-batches"+(entry.id?"/"+encodeURIComponent(entry.id)+(cancel?"/cancel":""):"");
+  try {
+    return await storeRequest<CopyBatchStatus>(path,entry.id&&!cancel?"GET":"POST",signal,false,
+      entry.id?undefined:JSON.stringify({request_id:entry.request_id,selections:entry.selections}),
+      (_,status,detail)=>{
+        const code=detail?.reason_code;
+        const error=new CopyBatchError(code==="copy_batch_api_disabled"?"服务端暂未启用批量复制":
+          code==="batch_anchor_unavailable"?"所选店铺授权不可用，请核对店铺和站点":
+          code==="invalid_copy_batch"?"批次无效，请重新选择刊登":
+          code==="request_id_payload_conflict"?"请求编号与原批次不一致，请先核实":
+          "批量复制结果待确认，请恢复原请求",status,code);
+        error.selection=detail?.normalized_selection;
+        throw error;
+      });
+  } catch(error) {
+    if(cancel&&error instanceof CopyBatchError&&error.status===409)return requestCopyBatch(entry,signal);
+    throw error;
+  }
+}
+
 function copyTaskError(code: string, status: number): string {
   if (code === "product copy disabled") return "商品复制暂未启用";
   if (code === "copy task already terminal") return "复制任务已结束，正在核实最终状态";

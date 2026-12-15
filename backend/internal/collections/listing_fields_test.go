@@ -183,3 +183,21 @@ func TestPreserveUnchangedDuplicateSKUGroup(t *testing.T) {
 		t.Fatalf("indistinguishable rows cannot inherit different costs: %v", err)
 	}
 }
+
+func TestDraftValidationAllowsIncompleteVariantOnly(t *testing.T) {
+	f := ListingFields{Variants: &[]ListingVariant{{Attributes: map[string]string{"Color": ""}}}}
+	if err := f.ValidateDraft(); err != nil {
+		t.Fatalf("incomplete draft rejected: %v", err)
+	}
+	if err := f.Validate(); err == nil {
+		t.Fatal("strict validation accepted incomplete variant")
+	}
+	(*f.Variants)[0].Attributes = map[string]string{"": "Red"}
+	if err := f.ValidateDraft(); err == nil {
+		t.Fatal("draft validation accepted empty attribute key")
+	}
+	(*f.Variants)[0].Attributes = map[string]string{"Color": strings.Repeat("x", 201)}
+	if err := f.ValidateDraft(); err == nil {
+		t.Fatal("draft validation accepted oversized attribute")
+	}
+}

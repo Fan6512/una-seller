@@ -64,13 +64,13 @@ type OwnProductEdit struct {
 }
 
 func (in OwnProductEdit) Validate() error {
-	if strings.TrimSpace(in.Title) == "" || !validListingTitle(in.Title) ||
+	if (in.ListingFields == nil && strings.TrimSpace(in.Title) == "") || !validListingTitle(in.Title) ||
 		utf8.RuneCountInString(in.Description) > 20000 || utf8.RuneCountInString(in.Notes) > 5000 ||
 		in.ExpectedRevision < 1 {
 		return errors.New("invalid product fields")
 	}
 	if in.ListingFields != nil {
-		return in.ListingFields.Validate()
+		return in.ListingFields.ValidateDraft()
 	}
 	return nil
 }
@@ -367,6 +367,9 @@ func (s *Store) UpdateOwnProduct(ctx context.Context, owner, id string, in OwnPr
 		}
 		if text := next.Titles.Preferred(); text != "" {
 			in.Title = text
+		} else if strings.TrimSpace(in.Title) == "" {
+			// Keep the existing display label; do not fill publication titles.
+			in.Title = current.Title
 		}
 		priced, err := priceListingWithSettings(ctx, s.DB, owner, *next, current.ListingFields, true)
 		if err != nil {

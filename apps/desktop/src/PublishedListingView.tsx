@@ -8,6 +8,8 @@ import { expandedRowEnd, galleryColumns } from "./publishedGalleryLayout";
 import PublishedListingEditor from "./PublishedListingEditor";
 import CopyToOwnProductAction from "./CopyToOwnProductAction";
 import type { CopyTaskStore } from "./copyTaskStore";
+import { BatchCheckbox } from "./CopyBatchActions";
+import { copyBatchEnabled } from "./stores";
 import "./publishedListings.css";
 
 export type Attribute = { id: string; name?: string; value_name?: string | null };
@@ -256,6 +258,8 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
             const isExpanded = expandedKey === group.key && mode === "family";
             return <Fragment key={group.key}>
               <article className={"published-gallery-card" + (group === active ? " selected" : "") + (isExpanded ? " expanded" : "")}>
+                {copyBatchEnabled&&mode==="listing"&&copyTaskStore&&<BatchCheckbox store={copyTaskStore}
+                  source={{store_id:store,site_id:site,logistic_type:logistic,item_id:item.id}} disabled={copyDisabled}/>}
                 <button type="button" className="published-cover-button" disabled={selectionDisabled} aria-pressed={group === active} onClick={() => select(item)}>
                   <CardImage key={thumb(item)} url={thumb(item)} sourcePresent={hasPublishedImageRecord(item)} fallbackUrl={publishedCardImageFallbackUrl(item, thumb(item))}/>
                   <strong className="published-card-title" title={title}>{title}</strong>
