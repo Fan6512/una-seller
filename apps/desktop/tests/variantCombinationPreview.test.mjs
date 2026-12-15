@@ -24,10 +24,13 @@ test("incomplete variants are never treated as duplicates", () => {
   assert.deepEqual(rows.map(row => row.status), ["incomplete", "incomplete", "complete"]);
 });
 
-test("preview summary separates valid, duplicate and incomplete rows and keeps official-value guidance", () => {
+test("SKU rows keep combination checks and remove options above the list", () => {
   const editor = readFileSync(new URL("../src/ListingFieldsEditor.tsx", import.meta.url), "utf8");
-  assert.match(editor, /有效 \{combinationValidCount\} · 重复 \{combinationDuplicateCount\} · 待补全 \{combinationIncompleteCount\}/);
-  assert.match(editor, /与 SKU \{row\.duplicateOf\} 相同/);
-  assert.match(editor, /中文仅辅助阅读；提交以官方英文值或属性 ID 为准/);
-  assert.match(editor, /focusVariant\(index\)/);
+  const panel = editor.slice(editor.indexOf('id="listing-variants-panel"'));
+  assert.doesNotMatch(editor, /规格组合预览|来源价格|删除此 SKU|点击规格组合可修改属性/);
+  assert.doesNotMatch(panel, /①|②|values.size\).join/);
+  assert.match(panel, /净回款（\$）/);
+  assert.match(panel, /removeSpec\(rule,key\)/);
+  assert.match(editor, /combinationRows\[i\]\?\.status==="duplicate"/);
+  assert.match(editor, /!completeKeys\[i\]/);
 });

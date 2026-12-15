@@ -122,7 +122,7 @@ const MemoVariantMainFields=memo(function MemoVariantMainFields({store,uid,index
     <label className="listing-field"><span>采购成本（¥）</span><input disabled={disabled} aria-label={"变体 "+(index+1)+" 采购成本（¥）"} value={v.purchase_cost_cny??""}
       inputMode="decimal" maxLength={21} onChange={e=>updateVariant(index,{purchase_cost_cny:e.target.value})} placeholder={purchasePlaceholder}/></label>
     <div className="listing-field listing-sku-net">
-      <label className="listing-field"><span>目标净回款（USD）</span><input disabled={disabled} aria-label={"变体 "+(index+1)+" 目标净回款（USD）"} value={v.target_net_proceeds_usd??""}
+      <label className="listing-field"><span>净回款（$）</span><input disabled={disabled} aria-label={"变体 "+(index+1)+" 目标净回款（USD）"} value={v.target_net_proceeds_usd??""}
         inputMode="decimal" maxLength={21} onChange={e=>updateVariant(index,{target_net_proceeds_usd:e.target.value,pricing:{mode:"manual"}})} placeholder="保存后计算"/></label>
       <div className="listing-sku-pricing-actions"><SkuPricingHint index={index} mode={v.pricing?.mode ?? (v.target_net_proceeds_usd ? "manual" : "auto")} text={v.pricing?.basis?
         "服务器定价依据：（采购 ¥"+v.pricing.basis.purchase_cny+" + 包裹费 ¥"+v.pricing.basis.packing_fee_per_package_cny+"）×（1 + "+(v.pricing.basis.tier?.profit_rate_percent??"—")+"%）÷ 汇率 "+(v.pricing.basis.fx.rate??"—")+"；"+(v.pricing.basis.cost_source==="sku"?"SKU 独立成本":"继承商品成本")+"；最终美元保留4位。":
@@ -542,19 +542,6 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
         duplicate={duplicate} categoryId={categoryId} childRuleIds={childRuleIds} disabled={disabled} updateVariant={updateVariant}/>
     </div>
   ),[childRules,childRuleChoices,childRuleUnits,currentSpec,specIssue,hasChoices,exactMatch,bilingual,mandatory,supported,normalize,specSearch,setOfficialSpec,categoryId,childRuleIds,disabled,updateVariant]);
-  const combinationCounts=useMemo(()=>combinationRows.reduce((counts,row)=>{
-    counts[row.status]++;
-    return counts;
-  },{complete:0,duplicate:0,incomplete:0}),[combinationRows]);
-  const combinationValidCount=combinationCounts.complete;
-  const combinationDuplicateCount=combinationCounts.duplicate;
-  const combinationIncompleteCount=combinationCounts.incomplete;
-  const focusVariant=(index:number)=>{
-    setExpanded(old=>old.includes(skuIds[index])?old:[...old,skuIds[index]]);
-    const card=document.getElementById("listing-variant-"+index);
-    card?.scrollIntoView({behavior:window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches?"smooth":"instant",block:"center"});
-    card?.querySelector<HTMLInputElement>(".listing-sku-values input")?.focus({preventScroll:true});
-  };
   // These controls have separate identities across modes and languages so an
   // already focused Spanish/Portuguese textarea cannot become the English input.
   const renderTitle=(lang:"en"|"es"|"pt",label:string)=>{
@@ -606,7 +593,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
           <div className="listing-variant-card-heading">
             <input type="checkbox" disabled={disabled||selectingBatch} aria-label={"选择变体 "+(i+1)} checked={selected.includes(skuIds[i])}
               onChange={e=>setSelected(e.target.checked?[...selected,skuIds[i]]:selected.filter(id=>id!==skuIds[i]))}/>
-            <button type="button" className="sku-combination" aria-expanded={expanded.includes(skuIds[i])} title={variantLabels[i]}
+            <button type="button" className="sku-combination" aria-expanded={expanded.includes(skuIds[i])} title={variantLabels[i]+" · 点击编辑规格，移除请使用上方规格选项"}
               onClick={()=>setExpanded(old=>old.includes(skuIds[i])?old.filter(id=>id!==skuIds[i]):[...old,skuIds[i]])}>
               {axes.map(r=>{const f=currentSpec(v,r);return f?.value.trim()?f.value+(childRuleUnits.get(r)?.find(u=>u.id===f.unit_id)?.name??f.unit_id??""):"";}).filter(Boolean).join("_")||Object.values(v.attributes).filter(Boolean).join("_")||"设置规格 "+(i+1)}
               {combinationRows[i]?.status==="duplicate"?" · 重复":axes.length&&!completeKeys[i]?" · 待补全":""} {expanded.includes(skuIds[i])?"⌃":"⌄"}
@@ -660,14 +647,12 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
         </div>
       </section>}
           <div className="sku-details" hidden={!expanded.includes(skuIds[i])}>
-          <span>来源价格　{v.price?v.price+" "+(v.currency||"币种未确认"):"—"}</span>
-          <button type="button" disabled={disabled} onClick={()=>removeVariant(i)}>删除此 SKU</button>
           <MemoVariantSpecs attributes={v.attributes} categoryAttributes={v.category_attributes} index={i}
             duplicate={typeof completeKeys[i]==="string"&&(completeCounts.get(completeKeys[i] as string)??0)>1} render={renderVariantSpecs}/>
           </div>
         </article>)}
       </div>
-  ),[expanded,selected,selectingBatch,axes,currentSpec,childRuleUnits,combinationRows,store,skuIds,variants,images,legacyPurchase,value.purchase_price,disabled,managedImages,variantImageIndex,variantImageUrlDraft,reuseMode,reusePanel,renderVariantSpecs,variantLabels,completeKeys,completeCounts,updateVariant,toggleVariantImages,removeVariant,beginReuse]);
+  ),[expanded,selected,selectingBatch,axes,currentSpec,childRuleUnits,combinationRows,store,skuIds,variants,images,legacyPurchase,value.purchase_price,disabled,managedImages,variantImageIndex,variantImageUrlDraft,reuseMode,reusePanel,renderVariantSpecs,variantLabels,completeKeys,completeCounts,updateVariant,toggleVariantImages,beginReuse]);
   return <section className="listing-fields">
     <div className="listing-editor-tabs" role="tablist" aria-label="商品编辑分区">
       <button type="button" role="tab" aria-selected={activeTab === "basic"} aria-controls="listing-basic-panel"
@@ -840,7 +825,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     </div>
     <div id="listing-variants-panel" className="listing-editor-tab-panel" role="tabpanel" hidden={activeTab !== "variants"}>
     <section className="sku-section" aria-label="规格设置">
-      <div className="listing-variant-toolbar"><strong>① 规格设置（属性）</strong><span>添加选项后自动组合，应用后写入草稿</span></div>
+      <div className="listing-variant-toolbar"><strong>规格设置（属性）</strong><span>添加选项后自动组合，应用后写入草稿</span></div>
       {matrixError&&<p role="alert">{matrixError}</p>}
       {matrix.columns.map(({rule,values},i)=>{
         const editing=option?.id===rule.id&&option.category_id===categoryId;
@@ -874,13 +859,15 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
         </div>;
       })}
       <div className="listing-variant-toolbar">
+        {variants.map((v,i)=>!axes.some(rule=>currentSpec(v,rule)?.value.trim())&&
+          <button type="button" className="sku-chip" key={skuIds[i]} disabled={disabled}
+            aria-label={"移除未关联规格的变体 "+(i+1)} title={variantLabels[i]} onClick={()=>removeVariant(i)}>未关联规格 · 变体 {i+1} ×</button>)}
         {childRules.some(r=>supported(r)&&!axes.includes(r))&&<select disabled={disabled||axes.length>=12} aria-label="添加规格属性" value=""
           onChange={e=>setAxisOrder([...axes.map(r=>r.id),e.target.value])}>
           <option value="" disabled>＋ 添加规格属性</option>
           {childRules.filter(r=>supported(r)&&!axes.includes(r)).map(r=><option key={r.id} value={r.id}>{bilingual(r.name||r.id)}</option>)}
         </select>}
         {matrix.error?<span role="status">{matrix.error}</span>:!!axes.length&&<>
-          <span>{matrix.columns.map(c=>c.values.size).join(" × ")} = {variants.length+matrix.added.length} 个 SKU</span>
           {matrix.filled.length>0&&<span>缺失项将填入 {matrix.filled.join("、")}</span>}
           {(matrix.added.length>0||matrix.filled.length>0)&&<button type="button" className="sku-apply" disabled={disabled||!!option}
             onClick={()=>applyMatrix(matrix.retained,matrix.added)}>应用组合（新增 {matrix.added.length}）</button>}
@@ -891,25 +878,6 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
       {activeRules&&!childRules.some(supported)&&<p className="listing-fields-note">当前类目没有可自动组合的规格，请逐行核对。</p>}
       {childRules.some(r=>!supported(r))&&<p className="listing-fields-note">特殊规格需在刊登前逐行核对：{childRules.filter(r=>!supported(r)).map(r=>bilingual(r.name||r.id)).join("、")}</p>}
       <div className="sku-checks">
-      {familyChildRules.length>0&&variants.length>0&&<details className="listing-variant-preview">
-        <summary>
-          <strong>规格组合预览</strong>
-          <span>有效 {combinationValidCount} · 重复 {combinationDuplicateCount} · 待补全 {combinationIncompleteCount}</span>
-        </summary>
-        <div className="listing-variant-preview-list">
-          {combinationRows.map((row,index)=><button type="button" className="listing-variant-preview-row"
-            key={skuIds[index]} onClick={()=>focusVariant(index)}
-            aria-label={"定位到 "+row.sku+" 变体"}>
-            <span>{row.sku}</span>
-            <strong>{row.combination}</strong>
-            <em className={"listing-variant-preview-state "+row.status}>
-              {row.status==="duplicate"?"重复":row.status==="complete"?"完整":"待补全"}
-            </em>
-            {row.status==="duplicate"&&row.duplicateOf&&<small>与 SKU {row.duplicateOf} 相同</small>}
-          </button>)}
-        </div>
-        <p className="listing-fields-note">中文仅辅助阅读；提交以官方英文值或属性 ID 为准。</p>
-      </details>}
       {childRules.some(hasChoices)&&<details><summary>筛选官方选项</summary><div className="listing-variant-rule-search">
         {childRules.filter(hasChoices).map(rule=><label className="listing-field" key={rule.id}>
           {bilingual(rule.name||rule.id)}{mandatory(rule)&&" · 必填"}
@@ -922,7 +890,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     </section>
     <section className="sku-section" aria-label="SKU 列表">
       <div className="listing-variant-toolbar listing-sku-column-actions">
-        <strong>② SKU 列表</strong><span>共 {variants.length} 个 SKU{selected.length?" · 已选 "+selected.length:""}</span>
+        <strong>SKU 列表</strong><span>共 {variants.length} 个 SKU{selected.length?" · 已选 "+selected.length:""}</span>
         <button type="button" disabled={disabled||variants.length>=100} onClick={()=>{store.addSku(newVariant([]));setReuseMode(null);closeBatch();}}>+ 添加变体</button>
         {!managedImages&&<button type="button" disabled={disabled||variants.length<2||!variants.some(v=>v.image_urls.length>1)}
           onClick={()=>{closeBatch();setVariantImageIndex(null);beginReuse("bulk");}}>批量复用副图</button>}
@@ -931,8 +899,8 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
         <label><input type="checkbox" aria-label="全选变体" disabled={disabled||!!batch} checked={selected.length===skuIds.length}
           ref={el=>{if(el)el.indeterminate=selected.length>0&&selected.length<skuIds.length;}}
           onChange={e=>setSelected(e.target.checked?[...skuIds]:[])}/>规格组合</label>
-        {(["sku","cost","net","stock"] as const).map(kind=><div key={kind}>
-          <span>{{sku:"SKU 编码",cost:"成本（¥）",net:"净回款（USD）",stock:"可售库存"}[kind]}</span>
+        {(["sku","cost","net","stock"] as const).map(kind=><div key={kind} className={kind==="net"?"sku-net-head":undefined}>
+          <span>{{sku:"SKU 编码",cost:"成本（¥）",net:"净回款（$）",stock:"可售库存"}[kind]}</span>
           <button type="button" aria-label={batchLabels[kind]} disabled={disabled} onClick={()=>{setReuseMode(null);openBatch(kind);}}>
             批量<span>{batchLabels[kind].slice(2)}</span>
           </button>
@@ -943,7 +911,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
         <strong>{batchLabels[batch.kind]}</strong>
         {!batchCurrent?<p role="status">SKU 已变化，请关闭后重新选择。</p>:<>
           {batch.kind==="sku"&&<label>方式<select disabled={disabled} value={batch.mode} onChange={e=>setBatch({...batch,mode:e.target.value as VariantSkuMode})}><option value="prefix">添加前缀</option><option value="suffix">添加后缀</option><option value="sequence">前缀 + 顺序编号（从1开始）</option></select></label>}
-          <label>{batch.kind==="sku"?"编码内容":batch.kind==="net"?"目标净回款（USD，改为手动）":batch.kind==="cost"?"采购成本（¥）":"库存"}<input aria-label="批量修改值" value={batch.raw} inputMode={batch.kind==="stock"?"numeric":batch.kind==="sku"?"text":"decimal"} maxLength={batch.kind==="stock"?10:batch.kind==="sku"?120:21} disabled={disabled} onChange={e=>setBatch({...batch,raw:e.target.value})}/></label>
+          <label>{batch.kind==="sku"?"编码内容":batch.kind==="net"?"目标净回款（$，改为手动）":batch.kind==="cost"?"采购成本（¥）":"库存"}<input aria-label="批量修改值" value={batch.raw} inputMode={batch.kind==="stock"?"numeric":batch.kind==="sku"?"text":"decimal"} maxLength={batch.kind==="stock"?10:batch.kind==="sku"?120:21} disabled={disabled} onChange={e=>setBatch({...batch,raw:e.target.value})}/></label>
           <div className="listing-sku-batch-actions"><button type="button" disabled={disabled} onClick={()=>setBatch({...batch,targets:variants.map((_,i)=>i)})}>全选 SKU</button><button type="button" disabled={disabled} onClick={()=>setBatch({...batch,targets:[]})}>清空 SKU 选择</button><span>{batch.targets.length} / {variants.length}</span></div>
           <div className="listing-sku-batch-targets">{variants.map((_,i)=><label key={i}><input type="checkbox" aria-label={"批量选择变体 "+(i+1)} disabled={disabled} checked={batch.targets.includes(i)} onChange={e=>setBatch({...batch,targets:e.target.checked?[...batch.targets,i]:batch.targets.filter(x=>x!==i)})}/><span>{variantLabels[i]}</span></label>)}</div>
           {batchPlan?.error?<p role="status">{batchPlan.error}</p>:<div className="listing-sku-batch-targets" aria-label="批量修改预览">{batchPlan?.changes.length?batchPlan.changes.map(c=><div key={c.index}><span>{variantLabels[c.index]}</span><span>{c.before} → {c.after}</span></div>):<span>没有需要修改的值</span>}</div>}
@@ -953,7 +921,6 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
       {!managedImages&&reuseMode==="bulk"&&reusePanel}
       {variantCards}
       {variants.length===0&&<p className="listing-fields-note">未采集到变体，可点击“添加变体”手动填写真实规格。</p>}
-      {!!variants.length&&<p className="listing-fields-note">点击规格组合可修改属性、查看原始规格或删除该行。点击图片可管理 SKU 图片。</p>}
     </section>
     </div>
   </section>;
