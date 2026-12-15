@@ -222,12 +222,12 @@ func TestClaimActionOptionsAndPartialRefundUsesExactPlatformOfferPostgres(t *tes
 		t.Fatalf("partial refund options not derived from platform offers: %+v %v", options, err)
 	}
 	invalid := claimActionRequest(c, "partial_refund", "11111111-1111-4111-8111-111111111111")
-	invalid.Percentage = "35.5"
+	invalid.Percentage, invalid.Amount, invalid.CurrencyID = "35.5", "10.10125", "USD"
 	if _, err := c.service.ExecuteClaimAction(ctx, c.owner, invalid); !errors.Is(err, ErrClaimActionUnavailable) || state.posts.Load() != 0 {
 		t.Fatalf("unlisted percentage reached platform POST: %v posts=%d", err, state.posts.Load())
 	}
 	valid := claimActionRequest(c, "partial_refund", "22222222-2222-4222-8222-222222222222")
-	valid.Percentage = "50.125"
+	valid.Percentage, valid.Amount, valid.CurrencyID = "50.125", "10.10125", "USD"
 	result, err := c.service.ExecuteClaimAction(ctx, c.owner, valid)
 	if err != nil || result.State != "submitted" || result.Amount == "" || result.Percentage == "" || state.posts.Load() != 1 {
 		t.Fatalf("partial offer should be submitted, not marked refunded: %+v err=%v posts=%d", result, err, state.posts.Load())
@@ -372,7 +372,7 @@ func TestClaimActionsFailClosedForModel6RestrictedSellerPostgres(t *testing.T) {
 				}
 				request := claimActionRequest(c, action, "99999999-9999-4999-8999-999999999999")
 				if action == "partial_refund" {
-					request.Percentage = "50.125"
+					request.Percentage, request.Amount, request.CurrencyID = "50.125", "10.10125", "USD"
 				}
 				if _, err := c.service.ExecuteClaimAction(t.Context(), c.owner, request); !errors.Is(err, ErrClaimActionRestricted) {
 					t.Fatalf("Model 6 restriction did not block %s: %v", action, err)

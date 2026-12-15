@@ -23,6 +23,7 @@ var (
 	ErrClaimActionRestricted  = errors.New("claim actions are restricted for this seller")
 	ErrClaimActionNotFound    = errors.New("claim action receipt not found")
 	ErrClaimActionUnavailable = errors.New("claim action is not currently available")
+	ErrClaimActionConflict    = errors.New("claim action request or confirmed offer changed")
 )
 
 var claimActionDecimal = regexp.MustCompile(`^[0-9]{1,12}(\.[0-9]{1,8})?$`)
@@ -47,6 +48,9 @@ type ClaimActionOperation struct {
 	CheckReason             string     `json:"check_reason,omitempty"`
 	CreatedAt               time.Time  `json:"created_at"`
 	LastCheckedAt           *time.Time `json:"last_checked_at,omitempty"`
+	revision                int64
+	dispatched              bool
+	baseline                []byte
 }
 
 type ClaimActionOptions struct {
@@ -69,6 +73,8 @@ type ClaimActionRequest struct {
 	Action     string `json:"action"`
 	RequestID  string `json:"request_id"`
 	Percentage string `json:"percentage,omitempty"`
+	Amount     string `json:"amount,omitempty"`
+	CurrencyID string `json:"currency_id,omitempty"`
 	Confirmed  bool   `json:"confirmed"`
 }
 
@@ -209,7 +215,7 @@ func (s *Service) readClaimActionSnapshot(ctx context.Context, owner string, tar
 		return claimActionSnapshot{}, ListingPlatformError(status)
 	}
 	notice, err := decodeMarketplaceStatusNotice(raw, job, auth, time.Now().UTC())
-	if err != nil || notice.seller != target.Seller || notice.site != target.Site || notice.claim.sellerRoleCount != 1 {
+	if err != nil || notice.seller != target.Seller || notice.site != target.Site || notice.claim.sellerRoleCount != 1 || notice.claim.otherRoleCount != 1 || notice.otherID == "" {
 		return claimActionSnapshot{}, notifications.ErrScope
 	}
 	var envelope struct {
@@ -279,25 +285,36 @@ func (s *Service) readClaimAvailableOffers(ctx context.Context, auth AuthorizedS
 	seen := make(map[string]bool, len(response.AvailableOffers))
 	for _, offer := range response.AvailableOffers {
 		amount, percentage := offer.Amount.String(), offer.Percentage.String()
-		if !claimDecimalValid(amount, false) || !claimDecimalValid(percentage, false) ||
-			claimDecimalEqual(percentage, "100") || seen[percentage] {
+		if !claimDecimalValid(amount, false) || !claimPercentageValid(percentage) {
 			return "", nil, ErrOrderInvalidResponse
 		}
-		seen[percentage] = true
+		rational, _ := new(big.Rat).SetString(percentage)
+		key := rational.RatString()
+		if seen[key] {
+			return "", nil, ErrOrderInvalidResponse
+		}
+		seen[key] = true
 		offers = append(offers, ClaimRefundOffer{Amount: amount, Percentage: percentage})
 	}
 	return response.CurrencyID, offers, nil
 }
 
 func expectedResolutionFor(resolutions []claimExpectedResolution, value, userID, status string) *claimExpectedResolution {
+	if userID == "" {
+		return nil
+	}
+	var match *claimExpectedResolution
 	for i := range resolutions {
 		item := &resolutions[i]
 		if item.ExpectedResolution == value && item.Status == status &&
-			(userID == "" || item.UserID.String() == userID) {
-			return item
+			item.UserID.String() == userID && item.PlayerRole == "complainant" {
+			if match != nil {
+				return nil
+			}
+			match = item
 		}
 	}
-	return nil
+	return match
 }
 
 func expectedResolutionDetail(item *claimExpectedResolution, key string) string {
@@ -316,8 +333,18 @@ func (s *Service) ClaimActionOptions(ctx context.Context, owner string, target A
 	if !s.cfg.AfterSalesClaimActionsEnabled {
 		return ClaimActionOptions{}, ErrClaimActionsDisabled
 	}
+	if !target.valid(owner, "marketplace_claims") {
+		return ClaimActionOptions{}, ErrInvalidAfterSalesFilter
+	}
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
+	operation, err := s.latestClaimAction(ctx, owner, target)
+	if err != nil {
+		return ClaimActionOptions{}, err
+	}
+	if operation != nil && claimActionBlocking(operation.State) {
+		return ClaimActionOptions{ClaimStatus: operation.ClaimStatus, Stage: operation.ClaimStage, Operation: operation, AllowedActions: []string{}}, nil
+	}
 	snapshot, err := s.readClaimActionSnapshot(ctx, owner, target)
 	if err != nil {
 		return ClaimActionOptions{}, err
@@ -336,7 +363,7 @@ func (s *Service) ClaimActionOptions(ctx context.Context, owner string, target A
 	if n.actions != "" {
 		options.AllowedActions = strings.Split(n.actions, ",")
 	}
-	operation, err := s.latestClaimAction(ctx, owner, target)
+	operation, err = s.latestClaimAction(ctx, owner, target)
 	if err != nil {
 		return ClaimActionOptions{}, err
 	}
@@ -371,14 +398,14 @@ func (s *Service) latestClaimAction(ctx context.Context, owner string, target Af
 	err := s.db.QueryRow(ctx, `SELECT request_id::text,action_type,state,COALESCE(trim_scale(percentage)::text,''),
  COALESCE(trim_scale(amount)::text,''),COALESCE(currency_id,''),COALESCE(claim_status,''),
  COALESCE(claim_stage,''),COALESCE(resolution_reason,''),COALESCE(expected_resolution,''),
- COALESCE(expected_resolution_status,''),COALESCE(check_reason,''),created_at,last_checked_at
+ COALESCE(expected_resolution_status,''),COALESCE(check_reason,''),created_at,last_checked_at,revision,dispatched,baseline
  FROM app.meli_claim_actions WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3
- AND seller_id=$4 AND claim_id=$5 ORDER BY created_at DESC LIMIT 1`,
+ AND seller_id=$4 AND claim_id=$5 ORDER BY (state IN ('reserved','verifying','unknown','submitted')) DESC,created_at DESC,id DESC LIMIT 1`,
 		owner, target.Store, target.Site, target.Seller, target.Resource).Scan(
 		&operation.RequestID, &operation.Action, &operation.State, &operation.Percentage,
 		&operation.Amount, &operation.CurrencyID, &operation.ClaimStatus, &operation.ClaimStage,
 		&operation.ResolutionReason, &operation.ExpectedResolution, &operation.ExpectedResolutionState,
-		&operation.CheckReason, &operation.CreatedAt, &operation.LastCheckedAt)
+		&operation.CheckReason, &operation.CreatedAt, &operation.LastCheckedAt, &operation.revision, &operation.dispatched, &operation.baseline)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -393,14 +420,14 @@ func (s *Service) claimActionByRequest(ctx context.Context, owner string, target
 	err := s.db.QueryRow(ctx, `SELECT request_id::text,action_type,state,COALESCE(trim_scale(percentage)::text,''),
  COALESCE(trim_scale(amount)::text,''),COALESCE(currency_id,''),COALESCE(claim_status,''),
  COALESCE(claim_stage,''),COALESCE(resolution_reason,''),COALESCE(expected_resolution,''),
- COALESCE(expected_resolution_status,''),COALESCE(check_reason,''),created_at,last_checked_at
+ COALESCE(expected_resolution_status,''),COALESCE(check_reason,''),created_at,last_checked_at,revision,dispatched,baseline
  FROM app.meli_claim_actions WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3
  AND seller_id=$4 AND claim_id=$5 AND request_id=$6`,
 		owner, target.Store, target.Site, target.Seller, target.Resource, requestID).Scan(
 		&operation.RequestID, &operation.Action, &operation.State, &operation.Percentage,
 		&operation.Amount, &operation.CurrencyID, &operation.ClaimStatus, &operation.ClaimStage,
 		&operation.ResolutionReason, &operation.ExpectedResolution, &operation.ExpectedResolutionState,
-		&operation.CheckReason, &operation.CreatedAt, &operation.LastCheckedAt)
+		&operation.CheckReason, &operation.CreatedAt, &operation.LastCheckedAt, &operation.revision, &operation.dispatched, &operation.baseline)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -416,7 +443,7 @@ func (s *Service) readClaimActionReceipt(ctx context.Context, owner string, targ
 	return s.claimActionByRequest(readCtx, owner, target, requestID)
 }
 
-func (s *Service) reserveClaimAction(ctx context.Context, owner string, request ClaimActionRequest, auth AuthorizedStore, notice marketplaceStatusNotice, offer *ClaimRefundOffer, currency string) (ClaimActionOperation, bool, error) {
+func (s *Service) reserveClaimAction(ctx context.Context, owner string, request ClaimActionRequest, auth AuthorizedStore, notice marketplaceStatusNotice, offer *ClaimRefundOffer, currency string, baseline []byte) (ClaimActionOperation, bool, error) {
 	var operation ClaimActionOperation
 	created := false
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
@@ -436,14 +463,14 @@ func (s *Service) reserveClaimAction(ctx context.Context, owner string, request 
 		err = tx.QueryRow(ctx, `SELECT request_id::text,action_type,state,COALESCE(trim_scale(percentage)::text,''),
  COALESCE(trim_scale(amount)::text,''),COALESCE(currency_id,''),COALESCE(claim_status,''),
  COALESCE(claim_stage,''),COALESCE(resolution_reason,''),COALESCE(expected_resolution,''),
- COALESCE(expected_resolution_status,''),COALESCE(check_reason,''),created_at,last_checked_at
+ COALESCE(expected_resolution_status,''),COALESCE(check_reason,''),created_at,last_checked_at,revision,dispatched,baseline
  FROM app.meli_claim_actions WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3
  AND seller_id=$4 AND claim_id=$5 AND request_id=$6 FOR UPDATE`,
 			owner, request.Store, request.Site, request.Seller, request.Resource, request.RequestID).Scan(
 			&operation.RequestID, &operation.Action, &operation.State, &operation.Percentage,
 			&operation.Amount, &operation.CurrencyID, &operation.ClaimStatus, &operation.ClaimStage,
 			&operation.ResolutionReason, &operation.ExpectedResolution, &operation.ExpectedResolutionState,
-			&operation.CheckReason, &operation.CreatedAt, &operation.LastCheckedAt)
+			&operation.CheckReason, &operation.CreatedAt, &operation.LastCheckedAt, &operation.revision, &operation.dispatched, &operation.baseline)
 		if err == nil {
 			return nil
 		}
@@ -466,22 +493,23 @@ func (s *Service) reserveClaimAction(ctx context.Context, owner string, request 
 		}
 		err = tx.QueryRow(ctx, `INSERT INTO app.meli_claim_actions
  (store_id,owner_user_id,site_id,seller_id,claim_id,request_id,action_type,state,
-  percentage,amount,currency_id,claim_status,claim_stage,source_last_updated)
+  percentage,amount,currency_id,claim_status,claim_stage,source_last_updated,baseline)
  SELECT id,owner_user_id,$3,$4,$5,$6,$7,'reserved',
-        NULLIF($8,'')::numeric,NULLIF($9,'')::numeric,$10,$11,$12,$13
+        NULLIF($8,'')::numeric,NULLIF($9,'')::numeric,$10,$11,$12,$13,$15::jsonb
  FROM app.meli_store_connections
  WHERE id=$1 AND owner_user_id=$2 AND access_token_ciphertext=$14
-   AND access_token_expires_at>now()
+   AND access_token_expires_at>now() AND status='connected' AND marketplaces_status='verified'
+   AND EXISTS (SELECT 1 FROM jsonb_array_elements(marketplaces) AS market WHERE market->>'site_id'=$3 AND market->>'user_id'=$4)
  RETURNING request_id::text,action_type,state,COALESCE(trim_scale(percentage)::text,''),
  COALESCE(trim_scale(amount)::text,''),COALESCE(currency_id,''),COALESCE(claim_status,''),
  COALESCE(claim_stage,''),COALESCE(resolution_reason,''),COALESCE(expected_resolution,''),
- COALESCE(expected_resolution_status,''),COALESCE(check_reason,''),created_at,last_checked_at`,
+ COALESCE(expected_resolution_status,''),COALESCE(check_reason,''),created_at,last_checked_at,revision,dispatched,baseline`,
 			request.Store, owner, request.Site, request.Seller, request.Resource, request.RequestID,
-			request.Action, percentage, amount, currency, notice.status, notice.stage, notice.updated, auth.accessCipher).Scan(
+			request.Action, percentage, amount, currency, notice.status, notice.stage, notice.updated, auth.accessCipher, baseline).Scan(
 			&operation.RequestID, &operation.Action, &operation.State, &operation.Percentage,
 			&operation.Amount, &operation.CurrencyID, &operation.ClaimStatus, &operation.ClaimStage,
 			&operation.ResolutionReason, &operation.ExpectedResolution, &operation.ExpectedResolutionState,
-			&operation.CheckReason, &operation.CreatedAt, &operation.LastCheckedAt)
+			&operation.CheckReason, &operation.CreatedAt, &operation.LastCheckedAt, &operation.revision, &operation.dispatched, &operation.baseline)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrReauthorizationRequired
 		}
@@ -562,7 +590,7 @@ func (s *Service) postClaimAction(ctx context.Context, auth AuthorizedStore, cla
 	return resp.StatusCode, raw, nil
 }
 
-func (s *Service) updateClaimAction(ctx context.Context, owner string, target AfterSalesTarget, requestID, state, reason string, notice *marketplaceStatusNotice, resolution, expected, expectedStatus string, historySeen bool) error {
+func (s *Service) updateClaimAction(ctx context.Context, owner string, target AfterSalesTarget, operation ClaimActionOperation, state, reason string, notice *marketplaceStatusNotice, resolution, expected, expectedStatus string, historySeen bool) error {
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
 	defer cancel()
 	status, stage := "", ""
@@ -574,10 +602,10 @@ func (s *Service) updateClaimAction(ctx context.Context, owner string, target Af
  resolution_reason=COALESCE(NULLIF($11,''),resolution_reason),
  expected_resolution=COALESCE(NULLIF($12,''),expected_resolution),
  expected_resolution_status=COALESCE(NULLIF($13,''),expected_resolution_status),
- action_history_seen=action_history_seen OR $14,last_checked_at=now(),updated_at=now()
+ action_history_seen=action_history_seen OR $14,last_checked_at=clock_timestamp(),updated_at=clock_timestamp(),revision=revision+1
  WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4 AND claim_id=$5
- AND request_id=$6`, owner, target.Store, target.Site, target.Seller, target.Resource, requestID,
-		state, reason, status, stage, resolution, expected, expectedStatus, historySeen)
+ AND request_id=$6 AND revision=$15 AND state NOT IN ('accepted','rejected')`, owner, target.Store, target.Site, target.Seller, target.Resource, operation.RequestID,
+		state, reason, status, stage, resolution, expected, expectedStatus, historySeen, operation.revision)
 	if err != nil || tag.RowsAffected() != 1 {
 		return ErrClaimActionUnknown
 	}
@@ -603,141 +631,42 @@ func (s *Service) readClaimActionHistory(ctx context.Context, auth AuthorizedSto
 	return history, nil
 }
 
-func claimActionHistorySeen(history []claimActionHistoryEntry, action, sellerRole string, createdAt time.Time) bool {
-	want := action
-	partialAlternative := action == "partial_refund"
-	if partialAlternative {
-		want = "allow_partial_refund"
-	}
-	for _, entry := range history {
-		if (entry.ActionName == want || (partialAlternative && entry.ActionName == "partial_refund")) && entry.PlayerRole == sellerRole &&
-			!entry.DateCreated.IsZero() && !entry.DateCreated.Before(createdAt.Add(-2*time.Second)) {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *Service) reconcileClaimAction(ctx context.Context, owner string, target AfterSalesTarget, operation ClaimActionOperation) (string, string, *marketplaceStatusNotice, string, string, string, bool, error) {
-	snapshot, err := s.readClaimActionSnapshot(ctx, owner, target)
-	if err != nil {
-		return "unknown", "claim_readback_failed", nil, "", "", "", false, err
-	}
-	n := snapshot.notice
-
-	// A closed claim with a final platform resolution is authoritative; it
-	// does not depend on the optional action-history read.
-	if n.status == "closed" {
-		if operation.Action == "refund" && (snapshot.resolution == "payment_refunded" || snapshot.resolution == "reimbursed") {
-			return "accepted", "", &n, snapshot.resolution, "refund", "accepted", true, nil
-		}
-		if operation.Action == "partial_refund" && snapshot.resolution == "partial_refunded" {
-			return "accepted", "", &n, snapshot.resolution, "partial_refund", "accepted", true, nil
-		}
-	}
-
-	expected, err := s.readClaimExpectedResolutions(ctx, snapshot.auth, target.Resource)
-	if err != nil {
-		return "unknown", "expected_resolution_readback_failed", &n, snapshot.resolution, "", "", false, err
-	}
-	history, historyErr := s.readClaimActionHistory(ctx, snapshot.auth, target.Resource)
-	if historyErr != nil {
-		history = []claimActionHistoryEntry{}
-	}
-	seen := claimActionHistorySeen(history, operation.Action, n.claim.sellerRole, operation.CreatedAt)
-	matchedExpected, expectedStatus := "", ""
-	if operation.Action == "partial_refund" {
-		for i := range expected {
-			item := &expected[i]
-			if item.ExpectedResolution != "partial_refund" || item.UserID.String() != n.sourceSeller ||
-				item.DateCreated.IsZero() || item.DateCreated.Before(operation.CreatedAt.Add(-2*time.Second)) {
-				continue
-			}
-			percentage := expectedResolutionDetail(item, "percentage")
-			if percentage != "" && claimDecimalEqual(percentage, operation.Percentage) {
-				matchedExpected, expectedStatus = item.ExpectedResolution, item.Status
-				break
-			}
-		}
-	}
-	if operation.Action == "refund" {
-		// Refund expectations can be attributed to the buyer; action history
-		// is required to tie a pending expectation to this seller POST.
-		for i := range expected {
-			item := &expected[i]
-			if item.ExpectedResolution == "refund" && (item.Status == "pending" || item.Status == "rejected") {
-				matchedExpected, expectedStatus = item.ExpectedResolution, item.Status
-				break
-			}
-		}
-	}
-	switch operation.Action {
-	case "open_dispute":
-		if n.status == "opened" && n.stage == "dispute" && seen {
-			return "accepted", "", &n, snapshot.resolution, "", "", true, nil
-		}
-		if seen {
-			return "submitted", "mediation_transition_pending", &n, snapshot.resolution, "", "", true, nil
-		}
-	case "refund":
-		if seen && matchedExpected == "refund" && expectedStatus == "pending" {
-			return "submitted", "refund_resolution_pending", &n, snapshot.resolution, matchedExpected, expectedStatus, true, nil
-		}
-		if seen && matchedExpected == "refund" && expectedStatus == "rejected" {
-			return "rejected", "refund_resolution_rejected", &n, snapshot.resolution, matchedExpected, expectedStatus, true, nil
-		}
-		if seen {
-			return "submitted", "refund_action_observed", &n, snapshot.resolution, matchedExpected, expectedStatus, true, nil
-		}
-	case "partial_refund":
-		if matchedExpected == "partial_refund" && expectedStatus == "pending" {
-			return "submitted", "partial_refund_offer_pending", &n, snapshot.resolution, matchedExpected, expectedStatus, historyErr == nil, nil
-		}
-		if matchedExpected == "partial_refund" && expectedStatus == "rejected" {
-			return "rejected", "partial_refund_offer_rejected", &n, snapshot.resolution, matchedExpected, expectedStatus, historyErr == nil, nil
-		}
-		if seen {
-			return "submitted", "partial_refund_action_observed", &n, snapshot.resolution, matchedExpected, expectedStatus, true, nil
-		}
-	}
-	if n.status == "closed" && snapshot.resolution != "" {
-		return "rejected", "claim_closed_without_matching_refund", &n, snapshot.resolution, matchedExpected, expectedStatus, seen, nil
-	}
-	if historyErr != nil {
-		return "unknown", "action_history_readback_failed", &n, snapshot.resolution, matchedExpected, expectedStatus, false, historyErr
-	}
-	return "unknown", "platform_outcome_not_observed", &n, snapshot.resolution, matchedExpected, expectedStatus, seen, nil
-}
-
 func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request ClaimActionRequest) (ClaimActionOperation, error) {
 	if !request.Confirmed || !validUUID(request.RequestID) ||
-		(request.Action != "open_dispute" && request.Action != "partial_refund" && request.Action != "refund") {
+		(request.Action != "open_dispute" && request.Action != "partial_refund" && request.Action != "refund") ||
+		!request.AfterSalesTarget.valid(owner, "marketplace_claims") {
 		return ClaimActionOperation{}, ErrInvalidAfterSalesFilter
 	}
 	if !s.cfg.AfterSalesClaimActionsEnabled {
 		return ClaimActionOperation{}, ErrClaimActionsDisabled
 	}
-	if !request.AfterSalesTarget.valid(owner, "marketplace_claims") {
-		return ClaimActionOperation{}, ErrInvalidAfterSalesFilter
-	}
-	if request.Action != "partial_refund" && request.Percentage != "" {
+	if request.Action == "partial_refund" {
+		if !claimPercentageValid(request.Percentage) || !claimDecimalValid(request.Amount, false) || !regexp.MustCompile(`^[A-Z]{3,8}$`).MatchString(request.CurrencyID) {
+			return ClaimActionOperation{}, ErrInvalidAfterSalesFilter
+		}
+	} else if request.Percentage != "" || request.Amount != "" || request.CurrencyID != "" {
 		return ClaimActionOperation{}, ErrInvalidAfterSalesFilter
 	}
 	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
+	lock, err := s.lockClaimAction(ctx, request.AfterSalesTarget)
+	if err != nil {
+		return ClaimActionOperation{}, err
+	}
+	defer releaseClaimAction(lock)
 	existing, err := s.claimActionByRequest(ctx, owner, request.AfterSalesTarget, request.RequestID)
 	if err != nil {
 		return ClaimActionOperation{}, err
 	}
 	if existing != nil {
-		switch existing.State {
-		case "unknown", "reserved", "verifying":
-			return *existing, ErrClaimActionUnknown
-		case "rejected":
-			return *existing, ErrClaimActionRejected
-		default:
-			return *existing, nil
-		}
+		return claimActionReplay(*existing, request)
+	}
+	active, err := s.latestClaimAction(ctx, owner, request.AfterSalesTarget)
+	if err != nil {
+		return ClaimActionOperation{}, err
+	}
+	if active != nil && claimActionBlocking(active.State) {
+		return ClaimActionOperation{}, ErrClaimActionUnknown
 	}
 	snapshot, err := s.readClaimActionSnapshot(ctx, owner, request.AfterSalesTarget)
 	if err != nil {
@@ -747,7 +676,6 @@ func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request 
 	if err != nil {
 		return ClaimActionOperation{}, err
 	}
-	snapshot.expected = expected
 	n := snapshot.notice
 	if n.status != "opened" || !n.claim.actionsKnown {
 		return ClaimActionOperation{}, ErrClaimActionUnavailable
@@ -764,13 +692,9 @@ func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request 
 			return ClaimActionOperation{}, ErrClaimActionUnavailable
 		}
 	case "partial_refund":
-		returnProduct := expectedResolutionFor(expected, "return_product", n.otherID, "pending")
-		if n.stage != "claim" || !strings.HasPrefix(n.reason, "PDD") ||
-			!claimActionHas(n.actions, "allow_partial_refund") || returnProduct == nil {
+		if n.stage != "claim" || n.claim.sellerRole != "respondent" || !strings.HasPrefix(n.reason, "PDD") ||
+			!claimActionHas(n.actions, "allow_partial_refund") || expectedResolutionFor(expected, "return_product", n.otherID, "pending") == nil {
 			return ClaimActionOperation{}, ErrClaimActionUnavailable
-		}
-		if !claimDecimalValid(request.Percentage, false) || claimDecimalEqual(request.Percentage, "100") {
-			return ClaimActionOperation{}, ErrInvalidAfterSalesFilter
 		}
 		var offers []ClaimRefundOffer
 		currency, offers, err = s.readClaimAvailableOffers(ctx, snapshot.auth, request.Resource)
@@ -786,71 +710,70 @@ func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request 
 		if offer == nil {
 			return ClaimActionOperation{}, ErrClaimActionUnavailable
 		}
-	}
-	operation, created, err := s.reserveClaimAction(ctx, owner, request, snapshot.auth, n, offer, currency)
-	if err != nil {
-		if errors.Is(err, ErrReplyUnknown) {
-			return ClaimActionOperation{}, ErrClaimActionUnknown
+		if !claimDecimalEqual(offer.Amount, request.Amount) || currency != request.CurrencyID {
+			return ClaimActionOperation{}, ErrClaimActionConflict
 		}
+	}
+	history, err := s.readClaimActionHistory(ctx, snapshot.auth, request.Resource)
+	if err != nil {
+		return ClaimActionOperation{}, err
+	}
+	baseline := captureClaimActionBaseline(history, expected)
+	operation, created, err := s.reserveClaimAction(ctx, owner, request, snapshot.auth, n, offer, currency, baseline)
+	if err != nil {
 		return ClaimActionOperation{}, err
 	}
 	if !created {
-		return operation, nil
+		return claimActionReplay(operation, request)
+	}
+	if _, err := lock.Exec(ctx, "SELECT 1"); err != nil {
+		return operation, ErrClaimActionUnknown
+	}
+	if err := s.markClaimActionDispatched(ctx, owner, request, snapshot.auth, operation); err != nil {
+		return operation, err
+	}
+	operation.revision++
+	operation.dispatched = true
+	operation.State = "verifying"
+	if _, err := lock.Exec(ctx, "SELECT 1"); err != nil {
+		return operation, ErrClaimActionUnknown
 	}
 	status, body, postErr := s.postClaimAction(ctx, snapshot.auth, request.Resource, request.Action, operation.Percentage)
-	if postErr != nil {
-		// The write may have reached Mercado Libre even when the transport
-		// failed. Immediately perform GET-only reconciliation with a fresh,
-		// bounded context; never repeat the POST.
-		readCtx, readCancel := context.WithTimeout(context.WithoutCancel(ctx), 18*time.Second)
-		state, reason, notice, resolution, expectedValue, expectedStatus, seen, verifyErr := s.reconcileClaimAction(readCtx, owner, request.AfterSalesTarget, operation)
-		readCancel()
-		if verifyErr != nil {
-			state, reason = "unknown", "post_transport_readback_failed"
+	restricted := postErr == nil && status == http.StatusForbidden && claimModel6Forbidden(body)
+	rejection := ""
+	if postErr == nil {
+		rejection = claimActionNoWriteRejection(status, body)
+	}
+	if restricted || rejection != "" {
+		if restricted {
+			rejection = "model6_restricted"
 		}
-		if err := s.updateClaimAction(ctx, owner, request.AfterSalesTarget, request.RequestID, state, reason, notice, resolution, expectedValue, expectedStatus, seen); err != nil {
+		if err := s.updateClaimAction(ctx, owner, request.AfterSalesTarget, operation, "rejected", rejection, nil, "", "", "", false); err != nil {
 			return operation, ErrClaimActionUnknown
 		}
 		updated, err := s.readClaimActionReceipt(ctx, owner, request.AfterSalesTarget, request.RequestID)
-		if err == nil && updated != nil {
-			operation = *updated
-		}
-		if state == "rejected" {
-			return operation, ErrClaimActionRejected
-		}
-		if state == "unknown" {
+		if err != nil || updated == nil {
 			return operation, ErrClaimActionUnknown
 		}
-		return operation, nil
+		if restricted {
+			return *updated, ErrClaimActionRestricted
+		}
+		return claimActionResult(*updated)
 	}
-	if status == http.StatusForbidden && claimModel6Forbidden(body) {
-		_ = s.updateClaimAction(ctx, owner, request.AfterSalesTarget, request.RequestID, "rejected", "model6_restricted", nil, "", "", "", false)
-		return operation, ErrClaimActionRestricted
-	}
-	if reason := claimActionNoWriteRejection(status, body); reason != "" {
-		_ = s.updateClaimAction(ctx, owner, request.AfterSalesTarget, request.RequestID, "rejected", reason, nil, "", "", "", false)
-		return operation, ErrClaimActionRejected
-	}
-	_ = s.updateClaimAction(ctx, owner, request.AfterSalesTarget, request.RequestID, "verifying", "post_response_received", nil, "", "", "", false)
-	state, reason, notice, resolution, expectedValue, expectedStatus, seen, verifyErr := s.reconcileClaimAction(ctx, owner, request.AfterSalesTarget, operation)
-	if verifyErr != nil && state != "unknown" {
+	readCtx, readCancel := context.WithTimeout(context.WithoutCancel(ctx), 18*time.Second)
+	state, reason, notice, resolution, expectedValue, expectedStatus, seen, verifyErr := s.reconcileClaimAction(readCtx, owner, request.AfterSalesTarget, operation)
+	readCancel()
+	if verifyErr != nil {
 		state, reason = "unknown", "readback_failed"
 	}
-	if err := s.updateClaimAction(ctx, owner, request.AfterSalesTarget, request.RequestID, state, reason, notice, resolution, expectedValue, expectedStatus, seen); err != nil {
+	if err := s.updateClaimAction(ctx, owner, request.AfterSalesTarget, operation, state, reason, notice, resolution, expectedValue, expectedStatus, seen); err != nil {
 		return operation, ErrClaimActionUnknown
 	}
-	updated, err := s.claimActionByRequest(context.WithoutCancel(ctx), owner, request.AfterSalesTarget, request.RequestID)
-	if err == nil && updated != nil {
-		operation = *updated
-	}
-	switch state {
-	case "unknown":
+	updated, err := s.readClaimActionReceipt(ctx, owner, request.AfterSalesTarget, request.RequestID)
+	if err != nil || updated == nil {
 		return operation, ErrClaimActionUnknown
-	case "rejected":
-		return operation, ErrClaimActionRejected
-	default:
-		return operation, nil
 	}
+	return claimActionResult(*updated)
 }
 
 func (s *Service) RecheckClaimAction(ctx context.Context, owner string, target AfterSalesTarget) (ClaimActionOperation, error) {
@@ -862,30 +785,38 @@ func (s *Service) RecheckClaimAction(ctx context.Context, owner string, target A
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	lock, err := s.lockClaimAction(ctx, target)
+	if err != nil {
+		return ClaimActionOperation{}, err
+	}
+	defer releaseClaimAction(lock)
 	operation, err := s.latestClaimAction(ctx, owner, target)
 	if err != nil {
 		return ClaimActionOperation{}, err
 	}
-	if operation == nil || !claimActionBlocking(operation.State) {
+	if operation == nil {
 		return ClaimActionOperation{}, ErrClaimActionNotFound
 	}
-	state, reason, notice, resolution, expectedValue, expectedStatus, seen, verifyErr := s.reconcileClaimAction(ctx, owner, target, *operation)
-	if verifyErr != nil {
-		state, reason = "unknown", "readback_failed"
+	if !claimActionBlocking(operation.State) {
+		return claimActionResult(*operation)
 	}
-	if err := s.updateClaimAction(ctx, owner, target, operation.RequestID, state, reason, notice, resolution, expectedValue, expectedStatus, seen); err != nil {
-		return ClaimActionOperation{}, ErrClaimActionUnknown
+	if !operation.dispatched {
+		// CAS prevents the former owner from marking dispatch after recovery.
+		if err := s.updateClaimAction(ctx, owner, target, *operation, "rejected", "never_dispatched", nil, "", "", "", false); err != nil {
+			return *operation, ErrClaimActionUnknown
+		}
+	} else {
+		state, reason, notice, resolution, expectedValue, expectedStatus, seen, verifyErr := s.reconcileClaimAction(ctx, owner, target, *operation)
+		if verifyErr != nil {
+			state, reason = "unknown", "readback_failed"
+		}
+		if err := s.updateClaimAction(ctx, owner, target, *operation, state, reason, notice, resolution, expectedValue, expectedStatus, seen); err != nil {
+			return *operation, ErrClaimActionUnknown
+		}
 	}
 	updated, err := s.readClaimActionReceipt(ctx, owner, target, operation.RequestID)
 	if err != nil || updated == nil {
-		return ClaimActionOperation{}, ErrClaimActionUnknown
+		return *operation, ErrClaimActionUnknown
 	}
-	switch state {
-	case "unknown":
-		return *updated, ErrClaimActionUnknown
-	case "rejected":
-		return *updated, ErrClaimActionRejected
-	default:
-		return *updated, nil
-	}
+	return claimActionResult(*updated)
 }

@@ -291,6 +291,8 @@ func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 		writeError(w, http.StatusConflict, "after_sales_claim_action_unknown")
 	case errors.Is(err, meli.ErrClaimActionRejected):
 		writeError(w, http.StatusConflict, "after_sales_claim_action_rejected")
+	case errors.Is(err, meli.ErrClaimActionConflict):
+		writeError(w, http.StatusConflict, "after_sales_claim_action_conflict")
 	case errors.Is(err, meli.ErrClaimActionUnavailable):
 		writeError(w, http.StatusConflict, "after_sales_claim_action_unavailable")
 	case errors.Is(err, meli.ErrClaimActionRestricted):
