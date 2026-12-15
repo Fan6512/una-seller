@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { createServer } from "vite";
+import { requireChrome } from "./chromeExecutable.mjs";
 
 const fixture = String.raw`
 import React from "react";
@@ -119,6 +120,9 @@ run().then(() => { document.body.dataset.result = scenario; }).catch(error => { 
 `;
 
 test("CS-02 conversation page", async (t) => {
+  const chrome = requireChrome();
+  if (!chrome) return t.skip("NOT_RUN: Chrome 未找到，请安装 Chrome 或设置 CHROME_BIN 指向可执行文件");
+  t.diagnostic("Chrome executable: " + chrome);
   const server = await createServer({
     server: { host: "127.0.0.1", port: 0, hmr: false },
     define: { "import.meta.env.VITE_API_BASE_URL": JSON.stringify("http://127.0.0.1") },
@@ -151,8 +155,6 @@ test("CS-02 conversation page", async (t) => {
   const profile = await mkdtemp(join(tmpdir(), "una-after-sales-"));
   try {
     await server.listen();
-    const chrome = process.env.CHROME_BIN ?? (process.platform === "win32"
-      ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "google-chrome");
     for (const [scenario, label] of Object.entries({
       blocked: "blocked conversation is readable without a reply entry",
       partial: "partial conversation hides reply and keeps history available",
@@ -166,7 +168,9 @@ test("CS-02 conversation page", async (t) => {
           "--headless", ...(process.platform === "linux" ? ["--no-sandbox"] : []), "--disable-background-networking", "--user-data-dir=" + profile,
           "--enable-logging=stderr", "--dump-dom", "--virtual-time-budget=10000",
           "http://127.0.0.1:" + server.httpServer.address().port + "/conversation#" + scenario,
-        ], { timeout: 30000 });
+        ], { timeout: 30000 }).catch(error => {
+          throw new Error("Chrome process failed (" + scenario + "): " + error.message, { cause: error });
+        });
         assert.ok(stdout.includes('data-result="' + scenario + '"'), stdout.slice(stdout.indexOf("<body"), stdout.indexOf("<body")+600) + stderr.slice(-1200));
       });
     }
@@ -175,7 +179,6 @@ test("CS-02 conversation page", async (t) => {
     await rm(profile, { recursive: true, force: true, maxRetries: 5 });
   }
 });
-
 
 const claimFixture = String.raw`
 import React from "react";
@@ -317,6 +320,9 @@ run().then(() => { document.body.dataset.result = scenario; }).catch(error => { 
 `;
 
 test("CS-05 claim actions browser behavior", async (t) => {
+  const chrome = requireChrome();
+  if (!chrome) return t.skip("NOT_RUN: Chrome 未找到，请安装 Chrome 或设置 CHROME_BIN 指向可执行文件");
+  t.diagnostic("Chrome executable: " + chrome);
   const server = await createServer({
     server: { host: "127.0.0.1", port: 0, hmr: false },
     define: { "import.meta.env.VITE_API_BASE_URL": JSON.stringify("http://127.0.0.1") },
@@ -349,8 +355,6 @@ test("CS-05 claim actions browser behavior", async (t) => {
   const profile = await mkdtemp(join(tmpdir(), "una-claim-actions-"));
   try {
     await server.listen();
-    const chrome = process.env.CHROME_BIN ?? (process.platform === "win32"
-      ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "google-chrome");
     for (const [scenario, label] of Object.entries({
       disabled: "disabled feature renders nothing and makes zero calls",
       readfail: "explicit load and failed refresh revoke old permissions",
@@ -363,7 +367,9 @@ test("CS-05 claim actions browser behavior", async (t) => {
           "--headless", ...(process.platform === "linux" ? ["--no-sandbox"] : []), "--disable-background-networking", "--user-data-dir=" + profile,
           "--enable-logging=stderr", "--dump-dom", "--virtual-time-budget=10000",
           "http://127.0.0.1:" + server.httpServer.address().port + "/claim-actions#" + scenario,
-        ], { timeout: 30000 });
+        ], { timeout: 30000 }).catch(error => {
+          throw new Error("Chrome process failed (" + scenario + "): " + error.message, { cause: error });
+        });
         assert.ok(stdout.includes('data-result="' + scenario + '"'), stdout.slice(stdout.indexOf("<body"), stdout.indexOf("<body")+1200) + stderr.slice(-1200));
       });
     }

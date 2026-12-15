@@ -401,6 +401,16 @@ func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	priceAutomationParts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/stores/"), "/")
+	if len(priceAutomationParts) == 4 && priceAutomationParts[0] != "" &&
+		priceAutomationParts[1] == "published-listings" && priceAutomationParts[2] != "" &&
+		priceAutomationParts[3] == "price-automation" {
+		owner, ok := a.requireOwner(w, r)
+		if ok {
+			a.publishedListingPriceAutomation(w, r, owner, priceAutomationParts[0], priceAutomationParts[2])
+		}
+		return
+	}
 	descriptionParts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/stores/"), "/")
 	if len(descriptionParts) == 4 && descriptionParts[0] != "" && descriptionParts[1] == "published-listings" &&
 		descriptionParts[2] != "" && descriptionParts[3] == "description" {

@@ -146,6 +146,7 @@ jobs:
           verify_cases ./internal/httpapi internal/httpapi/stores_after_sales_claim_actions_test.go 4 "$RUNNER_TEMP/cs05-http.log"
           verify_cases ./migrations migrations/claim_actions_migration_test.go 1 "$RUNNER_TEMP/cs05-migration.log"
 
+
       - name: Capture WB-06D3.3 isolated performance evidence
         if: needs.changes.outputs.wb06d33 == 'true'
         env:
@@ -268,11 +269,15 @@ jobs:
 
       - name: Verify operation feedback state
         run: node --experimental-strip-types --test tests/operationFeedback.test.mjs
-      - name: Verify after-sales presentation and real Chrome interaction
+      - name: Verify after-sales logic
+        run: node --experimental-strip-types --test tests/afterSales.test.mjs
+      - name: Verify Chrome executable discovery
+        run: node --test tests/chromeExecutable.test.mjs
+      - name: Verify after-sales conversation and CS-05 in Chrome
         run: |
           set -euo pipefail
           report="$RUNNER_TEMP/after-sales-ui.log"
-          node --experimental-strip-types --test tests/afterSales.test.mjs tests/afterSalesUi.test.mjs | tee "$report"
+          node --test tests/afterSalesUi.test.mjs | tee "$report"
           if grep -Eiq '^.*# (skip|todo)[[:space:]]+[1-9][0-9]*' "$report"; then
             echo "After-sales browser evidence contains skipped/todo tests"
             exit 1
@@ -280,6 +285,7 @@ jobs:
           for name in 'disabled feature renders nothing and makes zero calls' 'explicit load and failed refresh revoke old permissions' 'late response cannot authorize another claim' 'amount confirmation, one dispatch and explicit offer conflict' 'ambiguous write persists identity across remount and only rechecks'; do
             grep -Eq "^[[:space:]]*ok [0-9]+ - $name$" "$report" || { echo "Missing browser PASS: $name"; exit 1; }
           done
+
 
       - name: Verify store display name precedence
         run: node --experimental-strip-types --test tests/storeDisplayName.test.mjs tests/storeSiteVisibility.test.mjs

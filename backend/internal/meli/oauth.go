@@ -64,6 +64,8 @@ type Service struct {
 	probeMu                 sync.Mutex
 	probeNext               map[string]time.Time
 	listingWorkerRequests   listingWorkerRequestGate
+	priceAutomationGate     listingWorkerRequestGate
+	priceAutomationReads    priceAutomationReadGroup
 	sharedOrderCoordination bool
 }
 

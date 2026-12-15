@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 const DS06C_BASELINE_BLOBS = {editor:"2ce00c5870c853531699c2d728371b6bc0293d0f",ux:"5122b6d273516dac450dfba66d7330b1c643876b",parent:"92dc5dd5363aedc1641c0b4dccc1e5373451a43c"};
 
 const fixture = String.raw`
-import React, { useState, useSyncExternalStore } from "react";
+import React, { useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { createProductDraftStore } from "/src/productDraftStore.ts";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
@@ -47,6 +47,8 @@ const fields = [
 const master = "For home use.";
 const originalDigest = "a".repeat(64);
 const revisedDigest = "b".repeat(64);
+let staleAutomationResolve, staleAutomationSignal;
+let staleAutomationCalls = 0;
 window.fetch = (path, options) => {
   const url = new URL(path, location.href);
   if (url.pathname === "/api/v1/products/ai-copy") {
@@ -88,6 +90,32 @@ window.fetch = (path, options) => {
   if (url.pathname === "/api/v1/categories/predict") {
     return Promise.resolve(Response.json({ items: [{ category_id: "CBT2", category_name: "Other", domain_name: "Mixed",
       path: [{ id: "CBT1", name: "Home" }, { id: "CBT2", name: "Other" }], path_zh: ["家居", "Other"] }] }));
+  }
+  if (url.pathname.endsWith("/price-automation")) {
+    const listingId = url.pathname.split("/").at(-2);
+    if (listingId === "MLB1") return Promise.resolve(Response.json({
+      item_id: listingId, state: "inactive", checked_at: "2026-12-14T05:00:00Z",
+    }));
+    if (listingId === "MLB2") return Promise.resolve(Response.json({
+      item_id: listingId, state: "protected",
+      automation: { status: "PAUSED", item_rule: { rule_id: "INT_EXT" }, min_price: 10, max_price: 20 },
+      checked_at: "2026-12-14T05:00:00Z",
+    }));
+    if (listingId === "MLB6") {
+      staleAutomationCalls++;
+      if (staleAutomationCalls === 1) {
+        staleAutomationSignal = options.signal;
+        return new Promise(resolve => { staleAutomationResolve = resolve; });
+      }
+      return Promise.resolve(Response.json({ item_id: listingId, state: "protected", automation: { status: "ACTIVE" } }));
+    }
+    if (listingId === "MLB5") return Promise.resolve(Response.json({
+      item_id: listingId, state: "not_applicable", checked_at: "2026-12-14T05:00:00Z",
+    }));
+    if (listingId === "MLB4") return Promise.resolve(Response.json({
+      item_id: listingId, state: "inactive", checked_at: "2026-12-14T05:00:00Z",
+    }));
+    return Promise.resolve(Response.json({ error: "fixture unavailable" }, { status: 502 }));
   }
   const id = url.searchParams.get("category_id");
   if (id === "CBT4") return Promise.resolve(Response.json({ error: "upstream failed" }, { status: 502 }));
@@ -675,6 +703,9 @@ try {
     key: listing.id, listing, site: "MLB", logistic: "remote", store: "fixture", members: [listing], onDirtyChange: () => {},
   })));
   showPublished(published);
+  await loaded(".published-price-automation-status", "未配置平台自动调价");
+  assert(!document.querySelector('input[min="0.01"]').disabled,
+    "verified inactive automation should leave the local price draft editable");
   await loaded(".published-category-path", "Home / Other");
   await loaded(".published-hint", "家居 / 其他");
   await loaded(".published-category-path", "Jarras");
@@ -689,10 +720,83 @@ try {
   const publishedDraft = JSON.parse(localStorage.getItem("una-seller:published-draft:v1:fixture:MLB:remote:MLB1"));
   assert(publishedDraft.attributes.BRAND === "Generic" && publishedDraft.attributes.ITEM_CONDITION === "Usado",
     "Chinese presentation changed the saved draft values");
-  showPublished({ ...published, id: "MLB2", cbt_category_path: undefined });
+  // Check at layout commit, before passive effects can mask a brief unlock.
+  let lockedAtCommit = false;
+  function SameListingProbe({ listing }) {
+    useLayoutEffect(() => {
+      lockedAtCommit = document.querySelector('input[min="0.01"]').disabled;
+    });
+    return React.createElement(PublishedListingEditor, {
+      listing, site: "MLB", logistic: "remote", store: "fixture", members: [listing], onDirtyChange: () => {},
+    });
+  }
+  const showSame = listing => flushSync(() => root.render(React.createElement(SameListingProbe, { listing })));
+  showSame(published);
+  await loaded(".published-price-automation-status", "未配置平台自动调价");
+  showSame({ ...published, tags: ["dynamic_standard_price"] });
+  assert(lockedAtCommit, "same listing tag refresh briefly unlocked before passive effect");
+  await loaded(".published-price-automation-status", "无法核验平台自动调价状态");
+  showPublished({ ...published, id: "MLB5", tags: [] });
+  await loaded(".published-price-automation-status", "不适用 CBT 价格自动化接口");
+  assert(!document.querySelector('input[min="0.01"]').disabled, "not_applicable should unlock the local draft");
+  await click("button", "重新核验价格状态");
+  await loaded(".published-price-automation-status", "不适用 CBT 价格自动化接口");
+  // Advance wall time synchronously without running the 60s timer. The
+  // price event must refuse the edit even when the last DOM commit was enabled.
+  const priceInput = () => document.querySelector('input[min="0.01"]');
+  input(priceInput(), "21");
+  assert(priceInput().value === "21", "fresh verification did not allow price change");
+  const realDateNow = Date.now;
+  try {
+    const beforeSleep = realDateNow();
+    Date.now = () => beforeSleep + 61_000;
+    assert(!priceInput().disabled, "fixture unexpectedly ran the expiry timer");
+    input(priceInput(), "99");
+    assert(priceInput().disabled, "expired price event did not synchronously lock the input");
+    assert(priceInput().value === "21", "expired price event changed the local price draft");
+  } finally { Date.now = realDateNow; }
+  await loaded(".published-price-automation-status", "无法核验平台自动调价状态");
+  await click("button", "重新核验价格状态");
+  await loaded(".published-price-automation-status", "不适用 CBT 价格自动化接口");
+  try {
+    const beforeSleep = realDateNow();
+    Date.now = () => beforeSleep + 61_000;
+    flushSync(() => window.dispatchEvent(new Event("focus")));
+    assert(priceInput().disabled, "focus recovery did not lock expired verification");
+  } finally { Date.now = realDateNow; }
+  await click("button", "重新核验价格状态");
+  await loaded(".published-price-automation-status", "不适用 CBT 价格自动化接口");
+  try {
+    const beforeSleep = realDateNow();
+    Date.now = () => beforeSleep + 61_000;
+    flushSync(() => document.dispatchEvent(new Event("visibilitychange")));
+    assert(priceInput().disabled, "visibility recovery did not lock expired verification");
+  } finally { Date.now = realDateNow; }
+  const staleListing = { ...published, id: "MLB6", tags: [] };
+  showSame(staleListing);
+  for (let i = 0; i < 100 && !staleAutomationResolve; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert(staleAutomationResolve, "first deferred price request was not dispatched");
+  showSame({ ...staleListing });
+  await loaded(".published-price-automation-status", "平台自动调价配置");
+  assert(staleAutomationSignal.aborted, "superseded price lookup was not canceled");
+  staleAutomationResolve(Response.json({ item_id: "MLB6", state: "inactive" }));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert(document.querySelector('input[min="0.01"]').disabled, "late inactive result unlocked current protected listing");
+  showPublished({ ...published, id: "MLB2", tags: ["dynamic_standard_price"], cbt_category_path: undefined });
+  await loaded(".published-price-automation-status", "平台自动调价配置");
+  assert(document.querySelector('input[min="0.01"]').disabled,
+    "paused platform automation must still protect the local price draft");
   await loaded(".published-category-path", "Jarras");
   assert(![...document.querySelectorAll(".published-category-path,.published-hint")].some(node => node.textContent.includes("家居") || node.textContent.includes("Home / Other")),
     "site-only listing reused another listing's CBT breadcrumb");
+  showPublished({ ...published, id: "MLB3", tags: [] });
+  await loaded(".published-price-automation-status", "无法核验平台自动调价状态");
+  assert(document.querySelector('input[min="0.01"]').disabled,
+    "unknown automation state must fail closed and lock the local price draft");
+  showPublished({ ...published, id: "MLB4", tags: ["dynamic_standard_price"] });
+  await loaded(".published-price-automation-status", "无法核验平台自动调价状态");
+  assert(document.querySelector('input[min="0.01"]').disabled,
+    "a persisted dynamic_standard_price tag must not be cleared by a contradictory inactive lookup");
   // Exercise the production view + editor + navigation guard, not a mocked guard.
   let replaceItems, rerenderGallery, openedProduct=null;
   const copyStore=createCopyTaskStore("fixture-copy-guard");
