@@ -9,12 +9,12 @@ export type ProductDraftBase = Omit<ProductDraft, "listing_fields"> & {
 type Listener = () => void;
 // The list/combination/image picker only needs these display fields.
 // Price/stock edits must not recreate this snapshot or the list subtree.
-export type SkuOverview = Pick<ListingVariant,"seller_sku"|"price"|"currency"|"attributes"|"category_attributes"|"image_urls">;
+export type SkuOverview = Pick<ListingVariant,"seller_sku"|"attributes"|"category_attributes"|"image_urls">;
 const overviewOf=(row:ListingVariant):SkuOverview=>({
-  seller_sku:row.seller_sku,price:row.price,currency:row.currency,attributes:row.attributes,
+  seller_sku:row.seller_sku,attributes:row.attributes,
   category_attributes:row.category_attributes,image_urls:row.image_urls,
 });
-const sameOverview=(a:SkuOverview,b:SkuOverview)=>a.seller_sku===b.seller_sku&&a.price===b.price&&a.currency===b.currency&&
+const sameOverview=(a:SkuOverview,b:SkuOverview)=>a.seller_sku===b.seller_sku&&
   a.attributes===b.attributes&&a.category_attributes===b.category_attributes&&a.image_urls===b.image_urls;
 
 export function sameDraftValue(a: unknown, b: unknown): boolean {
