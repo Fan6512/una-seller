@@ -58,6 +58,7 @@ function ClaimActionPanel({ item }: { item: AfterSalesItem }) {
   const [error, setError] = useState("");
   const [disabled, setDisabled] = useState(false);
   const guard = useRef(false);
+  const optionsRef = useRef<ClaimActionOptions | undefined>(undefined);
   const mounted = useRef(true);
   const readController = useRef<AbortController | null>(null);
   const target = {
@@ -68,8 +69,9 @@ function ClaimActionPanel({ item }: { item: AfterSalesItem }) {
     return () => { mounted.current = false; readController.current?.abort(); };
   }, []);
 
-  function clearPending() {
+  function clearPending(expected: string) {
     try {
+      if (localStorage.getItem(key) !== expected) return;
       localStorage.removeItem(key);
       if (mounted.current) setPending("");
     } catch {
@@ -79,17 +81,19 @@ function ClaimActionPanel({ item }: { item: AfterSalesItem }) {
 
   function applyOptions(result: ClaimActionOptions) {
     if (!mounted.current) return;
+    optionsRef.current = result;
     setOptions(result);
     setSelectedPercentage("");
     if (result.operation) {
       setNotice(operationMessage(result.operation));
       const saved = readPending(key);
-      if (saved && saved === result.operation.request_id && !isPending(result.operation)) clearPending();
+      if (saved && saved === result.operation.request_id && !isPending(result.operation)) clearPending(saved);
     }
   }
 
   async function readOptions() {
     const controller = new AbortController();
+    optionsRef.current = undefined;
     readController.current = controller;
     if (mounted.current) { setLoading(true); setError(""); setOptions(undefined); setSelectedPercentage(""); }
     try {
@@ -113,6 +117,7 @@ function ClaimActionPanel({ item }: { item: AfterSalesItem }) {
   }
 
   async function perform(action: ClaimActionOperation["action"]) {
+    const options = optionsRef.current;
     if (guard.current || readPending(key) || !options || isPending(options.operation)) return;
     if ((action === "refund" && !options.can_refund) || (action === "open_dispute" && !options.can_open_dispute) ||
         (action === "partial_refund" && !options.can_partial_refund)) return;
@@ -143,16 +148,17 @@ function ClaimActionPanel({ item }: { item: AfterSalesItem }) {
       setBusy(action);
       setNotice("");
       setError("");
+      optionsRef.current = undefined;
       setOptions(undefined);
       try {
         const result = await submitClaimAction(target, intent);
         if (mounted.current) setNotice(operationMessage(result));
-        if (!isPending(result) && result.request_id === intent.request_id) clearPending();
+        if (!isPending(result) && result.request_id === intent.request_id) clearPending(intent.request_id);
       } catch (e) {
         if (mounted.current) setNotice(e instanceof StoreRequestError ? e.message : "操作结果待核验，请勿重复提交。");
         // Only explicit pre-write refusals can clear the local request fence.
         // Transport/unknown/rejected outcomes must be verified by receipt.
-        if (e instanceof StoreRequestError && ["after_sales_invalid", "after_sales_claim_action_unavailable", "after_sales_claim_action_conflict", "after_sales_disabled", "after_sales_scope"].includes(e.code)) clearPending();
+        if (e instanceof StoreRequestError && ["after_sales_invalid", "after_sales_claim_action_unavailable", "after_sales_claim_action_conflict", "after_sales_claim_action_restricted", "after_sales_platform_access", "after_sales_disabled", "after_sales_scope"].includes(e.code)) clearPending(intent.request_id);
       }
       if (mounted.current) await readOptions();
     } finally {
@@ -166,11 +172,12 @@ function ClaimActionPanel({ item }: { item: AfterSalesItem }) {
     guard.current = true;
     setBusy("recheck");
     setError("");
+    optionsRef.current = undefined;
     setOptions(undefined);
     try {
       const result = await recheckClaimAction(target);
       if (mounted.current) setNotice(operationMessage(result));
-      if (!isPending(result) && result.request_id === readPending(key)) clearPending();
+      if (!isPending(result) && result.request_id === readPending(key)) clearPending(result.request_id);
     } catch (e) {
       if (mounted.current) setNotice(e instanceof StoreRequestError ? e.message : "暂未获得平台确认；不会重新发送操作。");
     } finally {

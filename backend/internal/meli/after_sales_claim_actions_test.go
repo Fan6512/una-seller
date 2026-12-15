@@ -26,6 +26,8 @@ type claimActionTestState struct {
 	denyPath   string
 	denyBody   string
 	stallPost  bool
+	entered    chan struct{}
+	release    chan struct{}
 	posts      atomic.Int32
 }
 
@@ -106,6 +108,14 @@ func newClaimActionCase(t *testing.T) (notificationCase, *claimActionTestState) 
 			r.URL.Path == "/marketplace/v2/claims/123/expected-resolutions/refund" ||
 			r.URL.Path == "/marketplace/v2/claims/123/expected-resolutions/partial-refund"):
 			state.posts.Add(1)
+			if state.entered != nil {
+				close(state.entered)
+				select {
+				case <-state.release:
+				case <-r.Context().Done():
+					return
+				}
+			}
 			action := "open_dispute"
 			percentage := ""
 			switch r.URL.Path {
@@ -462,5 +472,250 @@ func TestClaimActionNoWriteRejectionIsNarrow(t *testing.T) {
 	}
 	if got := claimActionNoWriteRejection(http.StatusInternalServerError, []byte(`{"error":"server_error"}`)); got != "" {
 		t.Fatalf("server error must remain ambiguous, got %q", got)
+	}
+}
+
+func TestClaimActionConcurrentDispatchAndRecheckAcrossServicesPostgres(t *testing.T) {
+	c, state := newClaimActionCase(t)
+	ctx := t.Context()
+	other, err := NewService(c.db, c.service.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.apiURL = c.service.apiURL
+	state.mu.Lock()
+	state.entered, state.release = make(chan struct{}), make(chan struct{})
+	entered, release := state.entered, state.release
+	state.mu.Unlock()
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	request := claimActionRequest(c, "refund", "10000000-0000-4000-8000-000000000001")
+	type outcome struct {
+		operation ClaimActionOperation
+		err       error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		operation, err := c.service.ExecuteClaimAction(ctx, c.owner, request)
+		done <- outcome{operation, err}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("mock POST did not enter")
+	}
+	for _, id := range []string{request.RequestID, "10000000-0000-4000-8000-000000000002"} {
+		if _, err := other.ExecuteClaimAction(ctx, c.owner, claimActionRequest(c, "refund", id)); !errors.Is(err, ErrClaimActionUnknown) {
+			t.Fatalf("concurrent execution must remain unknown: %v", err)
+		}
+	}
+	if _, err := other.RecheckClaimAction(ctx, c.owner, request.AfterSalesTarget); !errors.Is(err, ErrClaimActionUnknown) {
+		t.Fatalf("in-flight recheck escaped dispatch fence: %v", err)
+	}
+	if state.posts.Load() != 1 {
+		t.Fatalf("duplicate POST: %d", state.posts.Load())
+	}
+	unblock()
+	select {
+	case result := <-done:
+		if result.err != nil || result.operation.State != "submitted" {
+			t.Fatalf("unexpected first receipt: %+v", result)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("first operation did not finish")
+	}
+}
+
+func TestClaimActionStaleCASCannotRegressTerminalReceiptPostgres(t *testing.T) {
+	c, state := newClaimActionCase(t)
+	ctx := t.Context()
+	request := claimActionRequest(c, "refund", "10000000-0000-4000-8000-000000000003")
+	old, err := c.service.ExecuteClaimAction(ctx, c.owner, request)
+	if err != nil || old.State != "submitted" {
+		t.Fatalf("initial receipt: %+v %v", old, err)
+	}
+	state.mu.Lock()
+	state.status, state.resolution = "closed", "payment_refunded"
+	state.mu.Unlock()
+	final, err := c.service.RecheckClaimAction(ctx, c.owner, request.AfterSalesTarget)
+	if err != nil || final.State != "accepted" {
+		t.Fatalf("final receipt: %+v %v", final, err)
+	}
+	if err := c.service.updateClaimAction(ctx, c.owner, request.AfterSalesTarget, old, "unknown", "late_response", nil, "", "", "", false); !errors.Is(err, ErrClaimActionUnknown) {
+		t.Fatalf("stale CAS did not fail: %v", err)
+	}
+	stored, err := c.service.claimActionByRequest(ctx, c.owner, request.AfterSalesTarget, request.RequestID)
+	if err != nil || stored == nil || stored.State != "accepted" || state.posts.Load() != 1 {
+		t.Fatalf("terminal receipt regressed: %+v %v posts=%d", stored, err, state.posts.Load())
+	}
+}
+
+func TestClaimActionUndispatchedCrashRecoveryFencesLateOwnerPostgres(t *testing.T) {
+	c, state := newClaimActionCase(t)
+	ctx := t.Context()
+	request := claimActionRequest(c, "refund", "10000000-0000-4000-8000-000000000004")
+	snapshot, err := c.service.readClaimActionSnapshot(ctx, c.owner, request.AfterSalesTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation, created, err := c.service.reserveClaimAction(ctx, c.owner, request, snapshot.auth, snapshot.notice, nil, "", captureClaimActionBaseline(nil, nil))
+	if err != nil || !created || operation.dispatched {
+		t.Fatalf("reservation fixture: %+v %v", operation, err)
+	}
+	recovered, err := c.service.RecheckClaimAction(ctx, c.owner, request.AfterSalesTarget)
+	if !errors.Is(err, ErrClaimActionRejected) || recovered.CheckReason != "never_dispatched" || recovered.State != "rejected" {
+		t.Fatalf("unsent recovery: %+v %v", recovered, err)
+	}
+	if err := c.service.markClaimActionDispatched(ctx, c.owner, request, snapshot.auth, operation); !errors.Is(err, ErrClaimActionUnknown) {
+		t.Fatalf("late former owner regained dispatch: %v", err)
+	}
+	if state.posts.Load() != 0 {
+		t.Fatal("recovery sent a POST")
+	}
+}
+
+func TestClaimActionOfferDriftAndRequestConflictPostgres(t *testing.T) {
+	c, state := newClaimActionCase(t)
+	ctx := t.Context()
+	request := claimActionRequest(c, "partial_refund", "10000000-0000-4000-8000-000000000005")
+	request.Percentage, request.Amount, request.CurrencyID = "50.125", "11", "USD"
+	if _, err := c.service.ExecuteClaimAction(ctx, c.owner, request); !errors.Is(err, ErrClaimActionConflict) || state.posts.Load() != 0 {
+		t.Fatalf("changed amount reached platform: %v", err)
+	}
+	request.Amount, request.CurrencyID = "10.10125", "BRL"
+	if _, err := c.service.ExecuteClaimAction(ctx, c.owner, request); !errors.Is(err, ErrClaimActionConflict) || state.posts.Load() != 0 {
+		t.Fatalf("changed currency reached platform: %v", err)
+	}
+	request.CurrencyID = "USD"
+	if _, err := c.service.ExecuteClaimAction(ctx, c.owner, request); err != nil || state.posts.Load() != 1 {
+		t.Fatalf("valid request: %v", err)
+	}
+	request.Amount = "11"
+	if _, err := c.service.ExecuteClaimAction(ctx, c.owner, request); !errors.Is(err, ErrClaimActionConflict) || state.posts.Load() != 1 {
+		t.Fatalf("changed immutable replay: %v", err)
+	}
+	changed := claimActionRequest(c, "refund", request.RequestID)
+	if _, err := c.service.ExecuteClaimAction(ctx, c.owner, changed); !errors.Is(err, ErrClaimActionConflict) || state.posts.Load() != 1 {
+		t.Fatalf("changed action replay: %v", err)
+	}
+}
+
+func TestClaimActionMalformedOffersFailClosedPostgres(t *testing.T) {
+	c, state := newClaimActionCase(t)
+	ctx := t.Context()
+	request := claimActionRequest(c, "partial_refund", "10000000-0000-4000-8000-000000000006")
+	request.Percentage, request.Amount, request.CurrencyID = "50.125", "10.10125", "USD"
+	for _, offers := range [][]map[string]any{
+		{{"amount": json.Number("10.10125"), "percentage": json.Number("50.125")}, {"amount": json.Number("12"), "percentage": json.Number("50.1250")}},
+		{{"amount": json.Number("10.10125"), "percentage": json.Number("101")}},
+	} {
+		state.mu.Lock()
+		state.offers["available_offers"] = offers
+		state.mu.Unlock()
+		options, err := c.service.ClaimActionOptions(ctx, c.owner, request.AfterSalesTarget)
+		if err != nil || options.CanPartialRefund {
+			t.Fatalf("invalid offers exposed: %+v %v", options, err)
+		}
+		if _, err := c.service.ExecuteClaimAction(ctx, c.owner, request); !errors.Is(err, ErrOrderInvalidResponse) || state.posts.Load() != 0 {
+			t.Fatalf("malformed offer reached POST: %v", err)
+		}
+	}
+}
+
+func TestClaimActionOldRefundRejectionCannotReleaseNewReceiptPostgres(t *testing.T) {
+	c, state := newClaimActionCase(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	state.mu.Lock()
+	state.expected = []map[string]any{
+		{"player_role": "complainant", "user_id": 111, "expected_resolution": "refund", "status": "rejected", "date_created": now},
+	}
+	state.history = []map[string]any{
+		{"action_name": "refund", "player_role": "respondent", "claim_stage": "claim", "claim_status": "opened", "date_created": now},
+	}
+	state.mutatePost = false
+	state.mu.Unlock()
+	request := claimActionRequest(c, "refund", "10000000-0000-4000-8000-000000000007")
+	result, err := c.service.ExecuteClaimAction(ctx, c.owner, request)
+	if !errors.Is(err, ErrClaimActionUnknown) || result.State != "unknown" || state.posts.Load() != 1 {
+		t.Fatalf("old rejected evidence released fence: %+v %v", result, err)
+	}
+	other := claimActionRequest(c, "refund", "10000000-0000-4000-8000-000000000008")
+	if _, err := c.service.ExecuteClaimAction(ctx, c.owner, other); !errors.Is(err, ErrClaimActionUnknown) || state.posts.Load() != 1 {
+		t.Fatalf("ambiguous refund allowed another POST: %v", err)
+	}
+}
+
+func TestClaimActionPartialFinalNeedsMatchingAcceptedEvidencePostgres(t *testing.T) {
+	c, state := newClaimActionCase(t)
+	ctx := t.Context()
+	request := claimActionRequest(c, "partial_refund", "10000000-0000-4000-8000-000000000009")
+	request.Percentage, request.Amount, request.CurrencyID = "50.125", "10.10125", "USD"
+	initial, err := c.service.ExecuteClaimAction(ctx, c.owner, request)
+	if err != nil || initial.State != "submitted" {
+		t.Fatalf("initial: %+v %v", initial, err)
+	}
+	state.mu.Lock()
+	state.status, state.resolution = "closed", "partial_refunded"
+	state.expected[1]["status"] = "accepted"
+	details := state.expected[1]["details"].([]map[string]string)
+	details[1]["value"] = "12"
+	state.mu.Unlock()
+	result, err := c.service.RecheckClaimAction(ctx, c.owner, request.AfterSalesTarget)
+	if !errors.Is(err, ErrClaimActionUnknown) || result.State != "unknown" {
+		t.Fatalf("amount mismatch completed refund: %+v %v", result, err)
+	}
+	state.mu.Lock()
+	details[1]["value"] = "10.10125"
+	state.denyPath = "/marketplace/v2/claims/123/actions-history"
+	state.denyBody = `{"code":403,"error":"forbidden_error","message":"Other authorization failure"}`
+	state.mu.Unlock()
+	result, err = c.service.RecheckClaimAction(ctx, c.owner, request.AfterSalesTarget)
+	if !errors.Is(err, ErrClaimActionUnknown) || result.State != "unknown" {
+		t.Fatalf("missing history completed refund: %+v %v", result, err)
+	}
+	state.mu.Lock()
+	state.denyPath = ""
+	state.mu.Unlock()
+	result, err = c.service.RecheckClaimAction(ctx, c.owner, request.AfterSalesTarget)
+	if err != nil || result.State != "accepted" || state.posts.Load() != 1 {
+		t.Fatalf("matching final evidence: %+v %v posts=%d", result, err, state.posts.Load())
+	}
+}
+
+func TestClaimActionClosedNonRefundSupersedesPendingHistoryPostgres(t *testing.T) {
+	c, state := newClaimActionCase(t)
+	ctx := t.Context()
+	request := claimActionRequest(c, "refund", "10000000-0000-4000-8000-000000000010")
+	if result, err := c.service.ExecuteClaimAction(ctx, c.owner, request); err != nil || result.State != "submitted" {
+		t.Fatalf("initial: %+v %v", result, err)
+	}
+	state.mu.Lock()
+	state.status, state.resolution = "closed", "return_completed"
+	state.mu.Unlock()
+	result, err := c.service.RecheckClaimAction(ctx, c.owner, request.AfterSalesTarget)
+	if !errors.Is(err, ErrClaimActionRejected) || result.State != "rejected" || state.posts.Load() != 1 {
+		t.Fatalf("closed nonrefund not adjudicated: %+v %v", result, err)
+	}
+}
+
+func TestClaimActionOtherOwnerCannotAccessOrWritePostgres(t *testing.T) {
+	c, state := newClaimActionCase(t)
+	ctx := t.Context()
+	request := claimActionRequest(c, "refund", "10000000-0000-4000-8000-000000000011")
+	otherOwner := "10000000-0000-4000-8000-000000000012"
+	before := len(c.calls())
+	if _, err := c.service.ClaimActionOptions(ctx, otherOwner, request.AfterSalesTarget); !errors.Is(err, ErrSiteNotAuthorized) {
+		t.Fatalf("other owner options: %v", err)
+	}
+	if _, err := c.service.ExecuteClaimAction(ctx, otherOwner, request); !errors.Is(err, ErrSiteNotAuthorized) {
+		t.Fatalf("other owner execute: %v", err)
+	}
+	if _, err := c.service.RecheckClaimAction(ctx, otherOwner, request.AfterSalesTarget); !errors.Is(err, ErrClaimActionNotFound) {
+		t.Fatalf("other owner recheck: %v", err)
+	}
+	if state.posts.Load() != 0 || len(c.calls()) != before {
+		t.Fatal("other owner triggered upstream access")
 	}
 }

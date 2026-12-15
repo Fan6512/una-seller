@@ -118,7 +118,7 @@ func claimActionHistorySeen(history []claimActionHistoryEntry, action, sellerRol
 	count := 0
 	for _, entry := range history {
 		if (entry.ActionName == want || (action == "partial_refund" && entry.ActionName == "partial_refund")) && entry.PlayerRole == sellerRole &&
-			!entry.DateCreated.IsZero() && !entry.DateCreated.Before(createdAt) && !baseline.History[claimHistoryKey(entry)] {
+			!entry.DateCreated.IsZero() && !entry.DateCreated.Before(createdAt) && !entry.DateCreated.After(time.Now().Add(2*time.Second)) && !baseline.History[claimHistoryKey(entry)] {
 			count++
 		}
 	}
@@ -159,7 +159,7 @@ func (s *Service) reconcileClaimAction(ctx context.Context, owner string, target
 	seen := claimActionHistorySeen(history, operation.Action, n.claim.sellerRole, operation.CreatedAt, baseline)
 	matchedExpected, expectedStatus := "", ""
 	for _, item := range expected {
-		if item.DateCreated.IsZero() || item.DateCreated.Before(operation.CreatedAt) || baseline.Expected[claimExpectedKey(item)] {
+		if item.DateCreated.IsZero() || item.DateCreated.Before(operation.CreatedAt) || item.DateCreated.After(time.Now().Add(2*time.Second)) || baseline.Expected[claimExpectedKey(item)] {
 			continue
 		}
 		match := false

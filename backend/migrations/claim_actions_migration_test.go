@@ -122,6 +122,43 @@ JOIN pg_namespace n ON n.oid=c.relnamespace
 WHERE n.nspname='app' AND c.relname='meli_claim_actions'`).Scan(&rls); err != nil || !rls {
 		t.Fatalf("claim action table RLS not enabled: %v %v", rls, err)
 	}
+	// Owner/store composite FK prevents mismatched receipts even for a privileged writer.
+	var other string
+	if err := db.QueryRow(ctx, `INSERT INTO app.users(id) VALUES(gen_random_uuid()) RETURNING id::text`).Scan(&other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_claim_actions
+ (store_id,owner_user_id,site_id,seller_id,claim_id,request_id,action_type,state)
+ VALUES($1,$2,'MLM','123456','7009',gen_random_uuid(),'refund','reserved')`, store, other); err == nil {
+		t.Fatal("mismatched owner/store receipt was accepted")
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_claim_actions SET state='unknown',revision=revision+1 WHERE store_id=$1 AND claim_id='7004' AND state='accepted'`, store); err == nil {
+		t.Fatal("database permitted terminal regression")
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_claim_actions SET amount=11,revision=revision+1 WHERE store_id=$1 AND claim_id='7002'`, store); err == nil {
+		t.Fatal("database permitted confirmed amount mutation")
+	}
+	// Actual nonprivileged access, not just relrowsecurity metadata. The
+	// disposable role and grants are rolled back with the transaction.
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	role := pgx.Identifier{fmt.Sprintf("claim_receipt_probe_%d", time.Now().UnixNano())}.Sanitize()
+	for _, sql := range []string{"CREATE ROLE " + role + " NOLOGIN", "GRANT USAGE ON SCHEMA app TO " + role,
+		"GRANT SELECT ON app.meli_claim_actions TO " + role, "SET LOCAL ROLE " + role} {
+		if _, err := tx.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var visible int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM app.meli_claim_actions`).Scan(&visible); err != nil || visible != 0 {
+		t.Fatalf("nonprivileged role could read receipts: count=%d err=%v", visible, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
 	var rows int
 	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_claim_actions`).Scan(&rows); err != nil || rows != 4 {
 		t.Fatalf("unexpected durable receipt count %d: %v", rows, err)
