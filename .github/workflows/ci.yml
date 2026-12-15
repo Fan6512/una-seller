@@ -142,8 +142,8 @@ jobs:
             done
             echo "CS-05 $pkg: ${#names[@]}/${#names[@]} top-level cases PASS, no skips"
           }
-          verify_cases ./internal/meli internal/meli/after_sales_claim_actions_test.go 11 "$RUNNER_TEMP/cs05-meli.log"
-          verify_cases ./internal/httpapi internal/httpapi/stores_after_sales_claim_actions_test.go 2 "$RUNNER_TEMP/cs05-http.log"
+          verify_cases ./internal/meli internal/meli/after_sales_claim_actions_test.go 20 "$RUNNER_TEMP/cs05-meli.log"
+          verify_cases ./internal/httpapi internal/httpapi/stores_after_sales_claim_actions_test.go 4 "$RUNNER_TEMP/cs05-http.log"
           verify_cases ./migrations migrations/claim_actions_migration_test.go 1 "$RUNNER_TEMP/cs05-migration.log"
 
       - name: Capture WB-06D3.3 isolated performance evidence
@@ -268,8 +268,18 @@ jobs:
 
       - name: Verify operation feedback state
         run: node --experimental-strip-types --test tests/operationFeedback.test.mjs
-      - name: Verify after-sales read-only presentation
-        run: node --experimental-strip-types --test tests/afterSales.test.mjs tests/afterSalesUi.test.mjs
+      - name: Verify after-sales presentation and real Chrome interaction
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/after-sales-ui.log"
+          node --experimental-strip-types --test tests/afterSales.test.mjs tests/afterSalesUi.test.mjs | tee "$report"
+          if grep -Eiq '^.*# (skip|todo)[[:space:]]+[1-9][0-9]*' "$report"; then
+            echo "After-sales browser evidence contains skipped/todo tests"
+            exit 1
+          fi
+          for name in 'disabled feature renders nothing and makes zero calls' 'explicit load and failed refresh revoke old permissions' 'late response cannot authorize another claim' 'amount confirmation, one dispatch and explicit offer conflict' 'ambiguous write persists identity across remount and only rechecks'; do
+            grep -Eq "^[[:space:]]*ok [0-9]+ - $name$" "$report" || { echo "Missing browser PASS: $name"; exit 1; }
+          done
 
       - name: Verify store display name precedence
         run: node --experimental-strip-types --test tests/storeDisplayName.test.mjs tests/storeSiteVisibility.test.mjs

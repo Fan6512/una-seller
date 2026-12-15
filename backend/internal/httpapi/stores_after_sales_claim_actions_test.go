@@ -1,13 +1,19 @@
 package httpapi
 
 import (
+	"context"
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Fan6512/una-seller/backend/internal/collections"
 	"github.com/Fan6512/una-seller/backend/internal/meli"
+	"github.com/Fan6512/una-seller/backend/migrations"
 )
 
 func TestClaimActionRoutesArePOSTOnlyAndReachAfterSalesHandler(t *testing.T) {
@@ -86,5 +92,96 @@ func TestClaimActionRoutesRequireSessionAndDefaultOff(t *testing.T) {
 				t.Fatalf("%s status=%d want=%d body=%s", route.path, rec.Code, tc.want, rec.Body.String())
 			}
 		}
+	}
+}
+
+type claimActionDenyTransport struct {
+	t *testing.T
+}
+
+func (transport claimActionDenyTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	transport.t.Error("cross-owner/default-off API accessed upstream")
+	return nil, context.Canceled
+}
+
+func TestClaimActionHTTPOwnerIsolationPostgres(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		if os.Getenv("CI") != "" {
+			t.Fatal("TEST_DATABASE_URL missing in CI")
+		}
+		t.Skip("requires disposable PostgreSQL")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	store, err := collections.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.DB.Close()
+	if err := migrations.Apply(ctx, store.DB); err != nil {
+		t.Fatal(err)
+	}
+	var owner, other, storeID string
+	if err := store.DB.QueryRow(ctx, "INSERT INTO app.users(id) VALUES(gen_random_uuid()) RETURNING id::text").Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if _, err := store.DB.Exec(cleanup, "DELETE FROM app.meli_store_connections WHERE owner_user_id=$1", owner); err != nil {
+			t.Error(err)
+		}
+		if _, err := store.DB.Exec(cleanup, "DELETE FROM app.users WHERE id=$1", owner); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := store.DB.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&other); err != nil {
+		t.Fatal(err)
+	}
+	seller := strconv.FormatInt(time.Now().UnixNano(), 10)
+	if err := store.DB.QueryRow(ctx, `INSERT INTO app.meli_store_connections(owner_user_id,seller_id,status)
+ VALUES($1,$2,'disconnected') RETURNING id::text`, owner, seller).Scan(&storeID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB.Exec(ctx, `INSERT INTO app.meli_claim_actions
+ (store_id,owner_user_id,site_id,seller_id,claim_id,request_id,action_type,state,dispatched)
+ VALUES($1,$2,'MLB',$3,'123','10000000-0000-4000-8000-000000000100','refund','unknown',true)`, storeID, owner, seller); err != nil {
+		t.Fatal(err)
+	}
+	service, err := meli.NewService(store.DB, meli.Config{
+		ClientID: "synthetic_app", ClientSecret: "synthetic_secret",
+		RedirectURI: "https://example.invalid" + meli.CallbackPath, TokenEncryptionKey: base64.StdEncoding.EncodeToString(make([]byte, 32)),
+		AfterSalesClaimActionsEnabled: true, HTTPClient: &http.Client{Transport: claimActionDenyTransport{t}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `{"store_id":"` + storeID + `","site_id":"MLB","seller_id":"` + seller + `","resource_id":"123"`
+	for _, route := range []struct {
+		path string
+		body string
+		want int
+	}{
+		{"/options", body + "}", http.StatusNotFound},
+		{"", body + `,"action":"refund","confirmed":true,"request_id":"10000000-0000-4000-8000-000000000100"}`, http.StatusNotFound},
+		{"/recheck", body + "}", http.StatusNotFound},
+	} {
+		h := HandlerWithCollections(store, stubVerifier{id: other}, service)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/stores/after-sales/claim-actions"+route.path, strings.NewReader(route.body))
+		req.Header.Set("Authorization", "Bearer fixture")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != route.want || strings.Contains(rec.Body.String(), "10000000-0000-4000-8000-000000000100") {
+			t.Fatalf("cross-owner route %s status=%d body=%s", route.path, rec.Code, rec.Body.String())
+		}
+	}
+	h := HandlerWithCollections(store, stubVerifier{id: owner}, service)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/stores/after-sales/claim-actions/options", strings.NewReader(body+"}"))
+	req.Header.Set("Authorization", "Bearer fixture")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "10000000-0000-4000-8000-000000000100") {
+		t.Fatalf("owner cannot recover own durable receipt: %d %s", rec.Code, rec.Body.String())
 	}
 }
