@@ -23,6 +23,11 @@ const VARIANT_GLOSSARY:Record<string,string>={Color:"颜色",Colour:"颜色",Siz
     Capacity:"容量",Black:"黑色",White:"白色",Red:"红色",Blue:"蓝色",Green:"绿色",Yellow:"黄色",
     Pink:"粉色",Purple:"紫色",Gray:"灰色",Grey:"灰色",Brown:"棕色",Orange:"橙色",
     Beige:"米色","Navy Blue":"藏青色",Silver:"银色",Gold:"金色",Khaki:"卡其色",Burgundy:"酒红色"};
+const COMMON_COLORS=[
+  ["黑","Black","#202124"],["蓝","Blue","#2670db"],["棕","Brown","#915837"],["灰","Gray","#93979e"],["绿","Green","#269657"],
+  ["金","Gold","#d6aa3b"],["橙","Orange","#ff9024"],["粉红","Pink","#ffabc8"],["紫","Purple","#9154c9"],["红","Red","#e34444"],
+  ["银","Silver","#c8cbd1"],["白","White","#fff"],["黄","Yellow","#ffda32"],["米黄","Beige","#eee1c6"],["透明","Clear","transparent"]
+] as const;
 const batchLabels={sku:"批量改编码",stock:"批量改库存",cost:"批量改采购成本",net:"批量改目标净回款"};
 const newVariant=(category_attributes:CategoryAttributeValue[]):ListingVariant=>({
   seller_sku:"",variant_id:"",available_quantity:99,attributes:{},price:"",currency:"",image_urls:[],
@@ -33,11 +38,11 @@ type VariantSpecChoice=ReturnType<typeof choicesFor>[number];
 type VariantSpecFieldProps={
   rule:CBTAttributeRule;field:NonNullable<ListingVariant["category_attributes"]>[number]|undefined;issue:string;
   choices:ReturnType<typeof choicesFor>;units:ReturnType<typeof unitsFor>;candidate:VariantSpecChoice|undefined;
-  label:string;index:number;disabled:boolean;required:boolean;supported:boolean;hasChoices:boolean;enumOnly:boolean;search:string;
+  label:string;customPlaceholder?:string;index:number;disabled:boolean;required:boolean;supported:boolean;hasChoices:boolean;enumOnly:boolean;search:string;
   bilingual:(name:string)=>string;normalize:(value:string)=>string;
   onSetOfficialSpec:(index:number,rule:CBTAttributeRule,entered:string,valueId?:string,unitId?:string)=>void;
 };
-const MemoVariantSpecField=memo(function MemoVariantSpecField({rule,field,issue,choices,units,candidate,label,index,disabled,required,supported,hasChoices,enumOnly,search,bilingual,normalize,onSetOfficialSpec}:VariantSpecFieldProps){
+const MemoVariantSpecField=memo(function MemoVariantSpecField({rule,field,issue,choices,units,candidate,label,customPlaceholder,index,disabled,required,supported,hasChoices,enumOnly,search,bilingual,normalize,onSetOfficialSpec}:VariantSpecFieldProps){
   return <div className="listing-variant-official">
     <strong>{bilingual(rule.name||rule.id)}{required&&" · 必填"}</strong>
     {supported?<>
@@ -51,7 +56,7 @@ const MemoVariantSpecField=memo(function MemoVariantSpecField({rule,field,issue,
       </select>}
       {!enumOnly&&<input disabled={disabled} aria-label={hasChoices?label+" 自定义值":label}
         aria-required={required} aria-invalid={Boolean(issue)}
-        value={field?.value??""} placeholder={rule.value_type==="string"?"English":"数字"}
+        value={field?.value??""} placeholder={customPlaceholder??(rule.value_type==="string"?"English":"数字")}
         inputMode={rule.value_type==="string"?"text":"decimal"}
         maxLength={Math.min(rule.value_max_length||500,500)} onChange={e=>onSetOfficialSpec(index,rule,e.target.value,undefined,field?.unit_id)}/>}
       {rule.value_type==="number_unit"&&<select disabled={disabled} aria-label={label+" unit"} value={field?.unit_id??""}
@@ -829,6 +834,8 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
       {matrixError&&<p role="alert">{matrixError}</p>}
       {matrix.columns.map(({rule,values},i)=>{
         const editing=option?.id===rule.id&&option.category_id===categoryId;
+        const colorPicker=editing&&(rule.value_type==="string"||rule.value_type==="list")&&
+          (/^colou?r$/i.test(rule.id)||/^colou?r$/i.test(rule.name?.trim()??""));
         const error=editing?(specIssue(option,rule)||(!option.value.trim()?"请输入规格值":values.has(specKey(rule,option))?"该选项已存在":"")):"";
         return <div className="sku-axis" key={rule.id}>
           <strong>{bilingual(rule.name||rule.id)}{mandatory(rule)&&" *"}</strong>
@@ -839,13 +846,29 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
             </button>)}
             {!editing&&<button type="button" disabled={disabled||!!option} onClick={()=>setOption({category_id:categoryId,id:rule.id,value:""})}>+ 添加选项</button>}
             {editing&&<div className="sku-option-editor">
+              {colorPicker&&<div className="sku-common-colors" role="group" aria-label="常用颜色">
+                {COMMON_COLORS.map(([zh,en,swatch])=>{
+                  const choices=childRuleChoices.get(rule)??[];
+                  let matches=choices.filter(c=>normalize(c.name)===normalize(en));
+                  if(!matches.length&&en==="Gray")matches=choices.filter(c=>normalize(c.name)==="grey");
+                  if(matches.length>1||(!matches.length&&enumOnly(rule)))return null;
+                  const official=matches[0];
+                  const field={category_id:categoryId,id:rule.id,value:official?.name??en,value_id:official?String(official.id):undefined};
+                  const chosen=values.has(specKey(rule,field));
+                  const issue=specIssue(field,rule);
+                  return <button key={en} type="button" disabled={disabled||chosen||!!issue} aria-pressed={chosen}
+                    title={issue||undefined} onClick={()=>setPendingSpecs([...pendingSpecs,field])}>
+                    <span aria-hidden="true" className={en==="Clear"?"sku-clear-swatch":undefined} style={{backgroundColor:swatch}}/>{zh} {en}
+                  </button>;
+                })}
+              </div>}
               <MemoVariantSpecField rule={rule} field={option} issue="" choices={childRuleChoices.get(rule)??[]}
-                units={childRuleUnits.get(rule)??[]} candidate={undefined} label={"新增 "+rule.id} index={i} disabled={disabled}
+                units={childRuleUnits.get(rule)??[]} candidate={undefined} customPlaceholder={colorPicker?"自定义颜色（英文）":undefined} label={"新增 "+rule.id} index={i} disabled={disabled}
                 required={mandatory(rule)} supported hasChoices={hasChoices(rule)} enumOnly={enumOnly(rule)}
                 search={specSearch[rule.id]??""} bilingual={bilingual} normalize={normalize}
                 onSetOfficialSpec={(_,r,value,value_id,unit_id)=>setOption({category_id:categoryId,id:r.id,value,value_id,unit_id})}/>
-              <button type="button" disabled={disabled||!!error} onClick={()=>{setPendingSpecs([...pendingSpecs,option]);setOption(null);}}>添加</button>
-              <button type="button" onClick={()=>setOption(null)}>取消</button>
+              {(!colorPicker||option.value)&&<button type="button" disabled={disabled||!!error} onClick={()=>{setPendingSpecs([...pendingSpecs,option]);setOption(null);}}>添加</button>}
+              <button type="button" onClick={()=>setOption(null)}>{colorPicker&&!option.value?"完成":"取消"}</button>
               {error&&(option.value||option.unit_id)&&<small role="status">{error}</small>}
             </div>}
           </div>

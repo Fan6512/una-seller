@@ -639,6 +639,12 @@
 }
 .sku-options { padding:5px 8px; }
 .sku-section .sku-options button.sku-chip { color:var(--ui-accent-text); background:var(--ui-selection); border:0; border-radius:18px; }
+.sku-option-editor:has(.sku-common-colors) { flex:1 1 100%; }
+.sku-common-colors { flex:1 1 100%; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,max(110px,19%)),1fr)); gap:6px; }
+.sku-section .sku-common-colors button { width:100%; display:flex; align-items:center; gap:6px; font-size:12px; }
+.sku-common-colors button>span { width:12px; height:12px; border-radius:50%; border:1px solid var(--ui-outline); }
+.sku-common-colors .sku-clear-swatch { background:repeating-conic-gradient(var(--ui-navigation) 0 25%,var(--ui-surface) 0 50%) 0 0/8px 8px; }
+.sku-section .sku-common-colors button[aria-pressed=true] { background:var(--ui-selection); color:var(--ui-accent-text); border-color:var(--ui-accent); opacity:1; }
 .sku-option-editor .listing-variant-official { display:flex; flex-wrap:wrap; gap:6px; min-width:0; flex:1 1 190px; }
 .sku-option-editor strong,.sku-head button span,.sku-image-caption,
 .listing-sku-pricing-actions>button:last-child span { display:none; }

@@ -601,8 +601,18 @@ try {
   const existingRows=JSON.stringify(editor.variants);
   const axis=document.querySelector(".sku-axis");
   await click(".sku-axis button","+ 添加选项");
-  input(axis.querySelector('select[aria-label="新增 COLOR"]'),"52028");
+  const palette=axis.querySelector(".sku-common-colors");
+  assert(palette.querySelectorAll("button").length===15,"missing common color");
+  assert((await loaded(".sku-common-colors button","黑 Black")).disabled,"existing black still selectable");
+  await click(".sku-common-colors button","蓝 Blue");
+  await click(".sku-common-colors button","透明 Clear");
+  assert((await loaded(".sku-common-colors button","蓝 Blue")).disabled,"duplicate blue selectable");
+  assert(axis.querySelector('[aria-label="移除 Color Clear"]'),"customizable color absent from official list was lost");
+  flushSync(()=>axis.querySelector('[aria-label="移除 Color Clear"]').click());
+  input(axis.querySelector('input[aria-label="新增 COLOR 自定义值"]'),"Ocean Mist");
   await click(".sku-option-editor button","添加");
+  assert(axis.querySelector('[aria-label="移除 Color Ocean Mist"]'),"custom color missing");
+  flushSync(()=>axis.querySelector('[aria-label="移除 Color Ocean Mist"]').click());
   assert(JSON.stringify(editor.variants)===existingRows,"staged option mutated rows");
   await click("button","应用组合（新增 1）");
   assert(JSON.stringify(editor.variants.slice(0,2))===existingRows&&editor.variants.length===3&&
@@ -617,6 +627,7 @@ try {
   assert(editor.variants[2].purchase_cost_cny==="23.45"&&editor.variants[2].target_net_proceeds_usd==="9.50"&&
     editor.variants[2].pricing.mode==="manual"&&JSON.stringify(editor.variants.slice(0,2))===existingRows,"selected money batch leaked");
   await click(".sku-axis:nth-of-type(3) button","+ 添加选项");
+  assert(!document.querySelector(".sku-common-colors"),"palette appeared for non-color rule");
   input(document.querySelector('input[aria-label="新增 INTERNAL_MEMORY"]'),"128");
   input(document.querySelector('select[aria-label="新增 INTERNAL_MEMORY unit"]'),"GB");
   await click(".sku-option-editor button","添加");
