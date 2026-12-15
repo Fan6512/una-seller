@@ -1,11 +1,13 @@
-# Una Seller 桌面端：登录与采集箱
+# UNA Seller 桌面端
 
-桌面端使用 **Supabase Auth** 登录，通过 Go API 读取 **PostgreSQL 中当前登录用户的来源商品**；不包含假数据、页面爬虫或 Mercado Libre 店铺授权。
+桌面端通过 **Supabase Auth** 登录，通过 Go API 访问当前用户的业务数据。登录后可在店铺管理中发起 Mercado Libre 官方 OAuth 授权。登录桌面端和授权店铺是两个独立步骤。
+
+商品采集、编辑与刊登流程见[商品工作流](../../docs/product/PRODUCT-WORKFLOW-AND-EDITOR.md)。订单、财务、售后等功能的部署和验收范围见[功能台账](../../docs/product/FEATURE-STATUS.md)。
 
 ## 本地运行
 
 1. 确认 Go 1.26、Node.js 22+、当前 Rust stable 和 Tauri 2 系统依赖已安装。桌面包声明 Rust 1.90 为最低版本，CI 使用 stable 并以 `--locked` 构建。
-2. Windows 首次在 `%LOCALAPPDATA%\\UnaSeller\\api-config.json` 保存 `DATABASE_URL`、`SUPABASE_URL`、`SUPABASE_PUBLISHABLE_KEY`（参考[后端说明](../../backend/README.md)）；以后重新下载 Go API 不再重填。执行 `go run ./cmd/api migrate`（仅未迁移时），然后 `go run ./cmd/api`。
+2. Windows 首次在 `%LOCALAPPDATA%\\UnaSeller\\api-config.json` 保存 `DATABASE_URL`、`SUPABASE_URL`、`SUPABASE_PUBLISHABLE_KEY`（参考[后端说明](../../backend/README.md)）；以后重新下载 Go API 不再重填。在 `backend/` 下确认连接的是隔离开发库。需要初始化该库时执行 `go run ./cmd/api migrate`，然后执行 `go run ./cmd/api` 启动服务。
 3. 在 Supabase Dashboard 的 **Authentication → Users** 创建/邀请一个允许登录的邮箱账号，确认邮箱和密码可用。桌面端内置的 `VITE_SUPABASE_URL` 和 `VITE_SUPABASE_PUBLISHABLE_KEY` 默认指向本仓库的 Supabase 项目，切换项目时必须同时修改构建环境与 CSP。
 4. 在 `apps/desktop/` 执行 `npm ci`、`npm run tauri:dev`（仅源码开发时需要 Rust/Tauri 工具链；使用 CI 产物时不需要）；用邮箱密码登录后进入采集箱。
 5. 桌面采集箱请求 `GET /api/v1/collections` 和详情 `GET /api/v1/collections/{id}`；列表如果为空会明确显示“这里还没有商品”，**不会伪造演示记录**。
