@@ -59,7 +59,7 @@ COMMENT ON TABLE app.meli_claim_actions IS
 
 -- Database protection complements application CAS and protects immutable evidence.
 CREATE OR REPLACE FUNCTION app.guard_meli_claim_action_update() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql AS $cs05$
 BEGIN
     IF OLD.state IN ('accepted','rejected') OR NEW.revision <> OLD.revision + 1
        OR (OLD.dispatched AND NOT NEW.dispatched)
@@ -72,7 +72,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$;
+$cs05$;
 DROP TRIGGER IF EXISTS meli_claim_action_update_guard ON app.meli_claim_actions;
 CREATE TRIGGER meli_claim_action_update_guard BEFORE UPDATE ON app.meli_claim_actions
 FOR EACH ROW EXECUTE FUNCTION app.guard_meli_claim_action_update();
