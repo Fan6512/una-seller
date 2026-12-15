@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import "./afterSales.css";
+import { ClaimActions } from "./ClaimActions";
 import { readRefreshedAfterSales, readThenRefreshAfterSales, refreshAndReadAfterSales,
   type AfterSalesRefreshResult } from "./afterSalesConversation";
 import { Button, Select } from "./ui";
@@ -229,6 +230,7 @@ function AfterSalesRecord({ item, storeName, onOpenConversation, packReady }: {
       <ReplyEditor key={item.checked_at} item={item} recipient={"订单包 " + item.related_id + " 的买家"} />}
     {item.reply_state === "unknown" && item.kind !== "claim" && (item.kind === "question" || item.direction === "incoming") ? <ReplyReceiptCheck key={item.checked_at} item={item} /> : item.reply_state && <p role="status">{item.reply_state === "accepted" ? (item.kind === "claim" ? verifiedClaimReply : verifiedQuestionReply) : item.kind === "claim" ? claimReplyLocked : item.reply_state === "verifying" ? "正在核验，发送结果待确认，勿重复发送" : "发送结果待确认，请到平台核实，勿重复发送"}</p>}
     {item.kind === "question" && item.can_reply && <ReplyEditor key={item.checked_at} item={item} recipient="售前公开答复" />}
+    {item.kind === "claim" && item.can_claim_actions && <ClaimActions item={item} />}
     {item.kind === "claim" && item.can_read_claim && <ClaimMessages item={item} />}
   </article>;
 }
@@ -414,7 +416,7 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
         : kind === "message"
           ? "列表显示已保存的消息，不代表平台未读状态；未收到事件时，空列表不代表平台没有买家消息。"
           : "列表仅显示已接收的索赔通知，不含索赔沟通记录。授权后可单独查看对话。详情责任和期限须经核验；平台资源中已确认的卖家强制动作与期限仍会保留。空列表不代表平台没有索赔。"}
-      页面不会自动标记已读。回复需单独启用并确认发送，不能在此执行退款或裁决。
+      页面不会自动标记已读。回复、调解和退款操作均需单独核验平台权限、二次确认，并回查平台结果。
     </p>
     {conversation && <div className="after-sales-record-scope" role="group" aria-label="当前订单包">
       <button type="button" className="refresh-button" onClick={() => setConversation(null)}>返回消息列表</button>

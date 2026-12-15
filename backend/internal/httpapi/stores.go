@@ -228,6 +228,57 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 		writeAfterSalesResult(w, result, err)
 		return
 	}
+	if r.URL.Path == "/api/v1/stores/after-sales/claim-actions/options" {
+		var target meli.AfterSalesTarget
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&target) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			writeError(w, 400, "after_sales_invalid")
+			return
+		}
+		result, err := a.service.ClaimActionOptions(r.Context(), owner, target)
+		writeAfterSalesResult(w, result, err)
+		return
+	}
+	if r.URL.Path == "/api/v1/stores/after-sales/claim-actions" {
+		var input meli.ClaimActionRequest
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			writeError(w, 400, "after_sales_invalid")
+			return
+		}
+		result, err := a.service.ExecuteClaimAction(r.Context(), owner, input)
+		writeAfterSalesResult(w, result, err)
+		return
+	}
+	if r.URL.Path == "/api/v1/stores/after-sales/claim-actions/recover" {
+		var input struct {
+			meli.AfterSalesTarget
+			RequestID string `json:"request_id"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			writeError(w, 400, "after_sales_invalid")
+			return
+		}
+		result, err := a.service.RecoverClaimAction(r.Context(), owner, input.AfterSalesTarget, input.RequestID)
+		writeAfterSalesResult(w, result, err)
+		return
+	}
+	if r.URL.Path == "/api/v1/stores/after-sales/claim-actions/recheck" {
+		var target meli.AfterSalesTarget
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&target) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			writeError(w, 400, "after_sales_invalid")
+			return
+		}
+		result, err := a.service.RecheckClaimAction(r.Context(), owner, target)
+		writeAfterSalesResult(w, result, err)
+		return
+	}
 	var input struct {
 		Store         string `json:"store_id"`
 		Site          string `json:"site_id"`
@@ -251,6 +302,20 @@ func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 		writeJSON(w, http.StatusOK, result)
 	case errors.Is(err, meli.ErrClaimReplyRejected):
 		writeError(w, http.StatusConflict, "after_sales_claim_rejected")
+	case errors.Is(err, meli.ErrClaimActionUnknown):
+		writeError(w, http.StatusConflict, "after_sales_claim_action_unknown")
+	case errors.Is(err, meli.ErrClaimActionRejected):
+		writeError(w, http.StatusConflict, "after_sales_claim_action_rejected")
+	case errors.Is(err, meli.ErrClaimActionConflict):
+		writeError(w, http.StatusConflict, "after_sales_claim_action_conflict")
+	case errors.Is(err, meli.ErrClaimActionUnavailable):
+		writeError(w, http.StatusConflict, "after_sales_claim_action_unavailable")
+	case errors.Is(err, meli.ErrClaimActionRestricted):
+		writeError(w, http.StatusForbidden, "after_sales_claim_action_restricted")
+	case errors.Is(err, meli.ErrClaimActionNotFound):
+		writeError(w, http.StatusNotFound, "after_sales_claim_action_not_found")
+	case errors.Is(err, meli.ErrClaimActionsDisabled):
+		writeError(w, http.StatusServiceUnavailable, "after_sales_disabled")
 	case errors.Is(err, meli.ErrReplyUnknown):
 		writeError(w, 409, "after_sales_unknown")
 	case errors.Is(err, meli.ErrAfterSalesSyncDisabled):
@@ -284,7 +349,8 @@ func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 // storeAction is a reusable ownership/status gate for store-scoped operations.
 // The platform Access Token never leaves Go, including on a successful check.
 func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/api/v1/stores/after-sales/recheck" || r.URL.Path == "/api/v1/stores/after-sales/reply" || r.URL.Path == "/api/v1/stores/after-sales/refresh" || r.URL.Path == "/api/v1/stores/after-sales/claim-messages" {
+	if r.URL.Path == "/api/v1/stores/after-sales/recheck" || r.URL.Path == "/api/v1/stores/after-sales/reply" || r.URL.Path == "/api/v1/stores/after-sales/refresh" || r.URL.Path == "/api/v1/stores/after-sales/claim-messages" ||
+		r.URL.Path == "/api/v1/stores/after-sales/claim-actions/options" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions/recheck" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions/recover" {
 		a.refreshAfterSales(w, r)
 		return
 	}

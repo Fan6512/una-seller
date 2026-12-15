@@ -14,6 +14,7 @@ type AfterSalesItem struct {
 	ReplyState        string     `json:"reply_state,omitempty"`
 	CanReply          bool       `json:"can_reply,omitempty"`
 	CanReadClaim      bool       `json:"can_read_claim,omitempty"`
+	CanClaimActions   bool       `json:"can_claim_actions,omitempty"`
 	Kind              string     `json:"kind"`
 	StoreID           string     `json:"store_id"`
 	SiteID            string     `json:"site_id"`
@@ -228,6 +229,7 @@ LIMIT $12`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterSite
 			return AfterSalesPage{}, err
 		}
 		item.CanReadClaim = item.Kind == "claim" && s.cfg.AfterSalesClaimMessagesEnabled
+		item.CanClaimActions = item.Kind == "claim" && s.cfg.AfterSalesClaimActionsEnabled
 		item.CanReply = item.Kind == "question" && s.cfg.AfterSalesAnswersEnabled && item.Status == "UNANSWERED" && item.Answer == "" && item.Body != ""
 		if packID != "" && after == nil && len(items) == 0 && item.Direction == "incoming" && item.Status == "available" && item.Body != "" {
 			item.CanReply = s.cfg.AfterSalesPackRepliesEnabled && s.cfg.AfterSalesConversationSyncEnabled
