@@ -25,6 +25,12 @@ CREATE TABLE IF NOT EXISTS app.meli_claim_actions (
     source_last_updated timestamptz,
     revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0),
     dispatched boolean NOT NULL DEFAULT false,
+    dispatched_at timestamptz,
+    post_returned_at timestamptz,
+    post_response_ok boolean NOT NULL DEFAULT false,
+    CHECK (dispatched_at IS NULL OR dispatched),
+    CHECK (post_returned_at IS NULL OR (dispatched_at IS NOT NULL AND post_returned_at >= dispatched_at)),
+    CHECK (NOT post_response_ok OR post_returned_at IS NOT NULL),
     baseline jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(baseline)='object'),
     action_history_seen boolean NOT NULL DEFAULT false,
     check_reason text NOT NULL DEFAULT '',
@@ -63,6 +69,9 @@ LANGUAGE plpgsql AS $cs05$
 BEGIN
     IF OLD.state IN ('accepted','rejected') OR NEW.revision <> OLD.revision + 1
        OR (OLD.dispatched AND NOT NEW.dispatched)
+       OR (OLD.dispatched_at IS NOT NULL AND NEW.dispatched_at IS DISTINCT FROM OLD.dispatched_at)
+       OR (OLD.post_returned_at IS NOT NULL AND (NEW.post_returned_at IS DISTINCT FROM OLD.post_returned_at OR NEW.post_response_ok IS DISTINCT FROM OLD.post_response_ok))
+       OR (NEW.state IN ('accepted','rejected') AND NEW.dispatched AND NEW.post_returned_at IS NULL)
        OR ROW(NEW.id,NEW.store_id,NEW.owner_user_id,NEW.site_id,NEW.seller_id,NEW.claim_id,
               NEW.request_id,NEW.action_type,NEW.percentage,NEW.amount,NEW.currency_id,NEW.baseline,NEW.created_at)
           IS DISTINCT FROM

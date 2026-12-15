@@ -64,19 +64,36 @@ func claimActionReplay(operation ClaimActionOperation, request ClaimActionReques
 	return claimActionResult(operation)
 }
 
-func (s *Service) markClaimActionDispatched(ctx context.Context, owner string, request ClaimActionRequest, auth AuthorizedStore, operation ClaimActionOperation) error {
-	tag, err := s.db.Exec(ctx, `UPDATE app.meli_claim_actions a SET dispatched=true,revision=revision+1,state='verifying',updated_at=clock_timestamp()
+func (s *Service) markClaimActionDispatched(ctx context.Context, owner string, request ClaimActionRequest, auth AuthorizedStore, operation ClaimActionOperation) (time.Time, error) {
+	var dispatchedAt time.Time
+	err := s.db.QueryRow(ctx, `UPDATE app.meli_claim_actions a SET dispatched=true,dispatched_at=clock_timestamp(),revision=revision+1,state='verifying',updated_at=clock_timestamp()
  WHERE a.owner_user_id=$1 AND a.store_id=$2 AND a.site_id=$3 AND a.seller_id=$4 AND a.claim_id=$5
  AND a.request_id=$6 AND a.revision=$7 AND a.state='reserved' AND NOT a.dispatched
  AND EXISTS (SELECT 1 FROM app.meli_store_connections c WHERE c.id=a.store_id AND c.owner_user_id=a.owner_user_id
  AND c.status='connected' AND c.marketplaces_status='verified' AND c.seller_id=$8 AND c.access_token_ciphertext=$9
  AND c.access_token_expires_at>now() AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.marketplaces) AS market
- WHERE market->>'site_id'=a.site_id AND market->>'user_id'=a.seller_id))`,
-		owner, request.Store, request.Site, request.Seller, request.Resource, request.RequestID, operation.revision, auth.SellerID, auth.accessCipher)
-	if err != nil || tag.RowsAffected() != 1 {
-		return ErrClaimActionUnknown
+ WHERE market->>'site_id'=a.site_id AND market->>'user_id'=a.seller_id)) RETURNING dispatched_at`,
+		owner, request.Store, request.Site, request.Seller, request.Resource, request.RequestID, operation.revision, auth.SellerID, auth.accessCipher).Scan(&dispatchedAt)
+	if err != nil {
+		return time.Time{}, ErrClaimActionUnknown
 	}
-	return nil
+	return dispatchedAt, nil
+}
+
+func (s *Service) recordClaimActionReturn(ctx context.Context, owner string, target AfterSalesTarget, operation ClaimActionOperation, responseOK bool) (time.Time, error) {
+	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
+	defer cancel()
+	var returnedAt time.Time
+	err := s.db.QueryRow(finish, `UPDATE app.meli_claim_actions SET post_returned_at=clock_timestamp(),
+ post_response_ok=$8,revision=revision+1,updated_at=clock_timestamp()
+ WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4 AND claim_id=$5
+ AND request_id=$6 AND revision=$7 AND state='verifying' AND dispatched AND post_returned_at IS NULL
+ RETURNING post_returned_at`, owner, target.Store, target.Site, target.Seller, target.Resource,
+		operation.RequestID, operation.revision, responseOK).Scan(&returnedAt)
+	if err != nil {
+		return time.Time{}, ErrClaimActionUnknown
+	}
+	return returnedAt, nil
 }
 
 type claimActionBaseline struct {
@@ -130,6 +147,9 @@ func claimOfferCurrencyMatches(value, currency string) bool {
 }
 
 func (s *Service) reconcileClaimAction(ctx context.Context, owner string, target AfterSalesTarget, operation ClaimActionOperation) (string, string, *marketplaceStatusNotice, string, string, string, bool, error) {
+	if operation.dispatchedAt == nil || operation.postReturnedAt == nil {
+		return "unknown", "sender_return_unproven", nil, "", "", "", false, nil
+	}
 	snapshot, err := s.readClaimActionSnapshot(ctx, owner, target)
 	if err != nil {
 		return "unknown", "claim_readback_failed", nil, "", "", "", false, err
@@ -138,7 +158,7 @@ func (s *Service) reconcileClaimAction(ctx context.Context, owner string, target
 	// Final claim outcome is not proof of action-history attribution.
 	if n.status == "closed" {
 		if operation.Action == "refund" && (snapshot.resolution == "payment_refunded" || snapshot.resolution == "reimbursed") {
-			return "accepted", "", &n, snapshot.resolution, "", "", false, nil
+			return "accepted", "claim_outcome_confirmed_not_attributed", &n, snapshot.resolution, "", "", false, nil
 		}
 		if snapshot.resolution != "" && !(operation.Action == "partial_refund" && snapshot.resolution == "partial_refunded") {
 			return "rejected", "claim_closed_without_matching_resolution", &n, snapshot.resolution, "", "", false, nil
@@ -156,10 +176,10 @@ func (s *Service) reconcileClaimAction(ctx context.Context, owner string, target
 	if err != nil {
 		return "unknown", "action_history_readback_failed", &n, snapshot.resolution, "", "", false, err
 	}
-	seen := claimActionHistorySeen(history, operation.Action, n.claim.sellerRole, operation.CreatedAt, baseline)
+	seen := claimActionHistorySeen(history, operation.Action, n.claim.sellerRole, *operation.dispatchedAt, baseline)
 	matchedExpected, expectedStatus := "", ""
 	for _, item := range expected {
-		if item.DateCreated.IsZero() || item.DateCreated.Before(operation.CreatedAt) || item.DateCreated.After(time.Now().Add(2*time.Second)) || baseline.Expected[claimExpectedKey(item)] {
+		if item.DateCreated.IsZero() || item.DateCreated.Before(*operation.dispatchedAt) || item.DateCreated.After(time.Now().Add(2*time.Second)) || baseline.Expected[claimExpectedKey(item)] {
 			continue
 		}
 		match := false
@@ -193,16 +213,25 @@ func (s *Service) reconcileClaimAction(ctx context.Context, owner string, target
 	switch operation.Action {
 	case "open_dispute":
 		if n.stage == "dispute" {
+			if !operation.postResponseOK {
+				return "unknown", "ambiguous_transport_mediation", &n, snapshot.resolution, "", "", true, nil
+			}
 			return "accepted", "", &n, snapshot.resolution, "", "", true, nil
 		}
 		return "submitted", "mediation_transition_pending", &n, snapshot.resolution, "", "", true, nil
 	case "refund":
 		if expectedStatus == "rejected" {
+			if !operation.postResponseOK {
+				return "unknown", "ambiguous_transport_refund_rejection", &n, snapshot.resolution, matchedExpected, expectedStatus, true, nil
+			}
 			return "rejected", "refund_resolution_rejected", &n, snapshot.resolution, matchedExpected, expectedStatus, true, nil
 		}
 		return "submitted", "refund_action_observed", &n, snapshot.resolution, matchedExpected, expectedStatus, true, nil
 	case "partial_refund":
 		if expectedStatus == "rejected" {
+			if !operation.postResponseOK {
+				return "unknown", "ambiguous_transport_partial_rejection", &n, snapshot.resolution, matchedExpected, expectedStatus, true, nil
+			}
 			return "rejected", "partial_refund_offer_rejected", &n, snapshot.resolution, matchedExpected, expectedStatus, true, nil
 		}
 		if expectedStatus == "pending" || expectedStatus == "accepted" {

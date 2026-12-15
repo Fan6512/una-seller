@@ -464,14 +464,22 @@ func TestClaimActionActualTimeoutNeverRepeatsPostgres(t *testing.T) {
 }
 
 func TestClaimActionNoWriteRejectionIsNarrow(t *testing.T) {
-	if got := claimActionNoWriteRejection(http.StatusBadRequest, []byte(`{"error":"bad_request_error","message":"35.5 is not a valid percentage"}`)); got != "platform_action_rejected" {
-		t.Fatalf("explicit invalid offer should be a no-write rejection, got %q", got)
+	for _, body := range []string{
+		`{"error":"bad_request_error","message":"35.5 is not a valid percentage"}`,
+		`{"error":"bad_request_error","message":"Action refund not available; prior attempt still processing"}`,
+		`{"error":"bad_request_error","message":"Action open_dispute not available"}`,
+		`{"error":"bad_request_error","message":"temporary platform failure"}`,
+	} {
+		if got := claimActionNoWriteRejection(http.StatusBadRequest, []byte(body)); got != "" {
+			t.Fatalf("unverified 400 must remain ambiguous: %q", got)
+		}
 	}
-	if got := claimActionNoWriteRejection(http.StatusBadRequest, []byte(`{"error":"bad_request_error","message":"temporary platform failure"}`)); got != "" {
-		t.Fatalf("generic 400 must remain ambiguous, got %q", got)
+	exact := []byte(`{"code":403,"error":"forbidden_error","message":"Forbidden for CBT model 6 sellers."}`)
+	if got := claimActionNoWriteRejection(http.StatusForbidden, exact); got != "model6_restricted" {
+		t.Fatalf("exact model6 refusal not classified: %q", got)
 	}
-	if got := claimActionNoWriteRejection(http.StatusInternalServerError, []byte(`{"error":"server_error"}`)); got != "" {
-		t.Fatalf("server error must remain ambiguous, got %q", got)
+	if got := claimActionNoWriteRejection(http.StatusBadRequest, exact); got != "" {
+		t.Fatalf("mismatched status classified: %q", got)
 	}
 }
 
@@ -567,7 +575,7 @@ func TestClaimActionUndispatchedCrashRecoveryFencesLateOwnerPostgres(t *testing.
 	if !errors.Is(err, ErrClaimActionRejected) || recovered.CheckReason != "never_dispatched" || recovered.State != "rejected" {
 		t.Fatalf("unsent recovery: %+v %v", recovered, err)
 	}
-	if err := c.service.markClaimActionDispatched(ctx, c.owner, request, snapshot.auth, operation); !errors.Is(err, ErrClaimActionUnknown) {
+	if _, err := c.service.markClaimActionDispatched(ctx, c.owner, request, snapshot.auth, operation); !errors.Is(err, ErrClaimActionUnknown) {
 		t.Fatalf("late former owner regained dispatch: %v", err)
 	}
 	if state.posts.Load() != 0 {
