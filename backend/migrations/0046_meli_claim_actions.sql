@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS app.meli_claim_actions (
 -- One unresolved decision per claim. A terminal accepted/rejected action can
 -- be followed by a fresh, separately confirmed operation when platform actions allow it.
 CREATE UNIQUE INDEX IF NOT EXISTS meli_claim_actions_one_active
-    ON app.meli_claim_actions(store_id,site_id,seller_id,claim_id)
+    ON app.meli_claim_actions(site_id,seller_id,claim_id)
     WHERE state IN ('reserved','verifying','unknown','submitted');
 
 CREATE INDEX IF NOT EXISTS meli_claim_actions_owner_recent
@@ -71,8 +71,8 @@ BEGIN
         RAISE EXCEPTION 'invalid claim action transition' USING ERRCODE='23514';
     END IF;
     RETURN NEW;
-END
-$$;
+END;
+$;
 DROP TRIGGER IF EXISTS meli_claim_action_update_guard ON app.meli_claim_actions;
 CREATE TRIGGER meli_claim_action_update_guard BEFORE UPDATE ON app.meli_claim_actions
 FOR EACH ROW EXECUTE FUNCTION app.guard_meli_claim_action_update();

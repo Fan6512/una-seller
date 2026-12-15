@@ -38,7 +38,9 @@ test("after-sales page explains cached results without claiming unread state", (
   assert.match(actions, /买家接受后才会实际退款/);
   assert.match(actions, /禁止重复提交/);
   assert.match(api, /available_offers/);
-  assert.match(api, /request_id: crypto\.randomUUID\(\)/);
+  assert.match(actions, /request_id: crypto\.randomUUID\(\)/);
+  assert.match(page, /item.can_claim_actions && <ClaimActions/);
+  assert.match(api, /\.\.\.intent, confirmed: true/);
   assert.match(api, /claim-actions\/recheck/);
   assert.match(page, /submitted.current \|\| step !== "review"/);
   assert.match(page, /item.kind === "question" && item.can_reply/);

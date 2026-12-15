@@ -30,6 +30,7 @@ export type AfterSalesConversation = { storeId: string; siteId: string; sellerId
 export type AfterSalesKind = "question" | "message" | "claim";
 export type AfterSalesItem = {
   can_read_claim?: boolean;
+  can_claim_actions?: boolean;
   can_reply?: boolean;
   reply_state?: "reserved" | "verifying" | "unknown" | "accepted" | "rejected";
   kind: AfterSalesKind;
@@ -407,6 +408,7 @@ export type ClaimActionOptions = {
 function claimActionError(code: string) {
   if (code === "after_sales_claim_action_unknown") return "操作结果尚未确认。请先核验平台状态，勿重复执行。";
   if (code === "after_sales_claim_action_rejected") return "美客多未接受此次操作。请重新读取索赔状态后再决定。";
+  if (code === "after_sales_claim_action_conflict") return "退款确认内容已变化，请重新读取并确认。";
   if (code === "after_sales_claim_action_unavailable") return "美客多当前未开放此操作，未执行。";
   if (code === "after_sales_claim_action_restricted") return "当前卖家类型受美客多接口限制，不能通过此接口处理索赔。";
   if (code === "after_sales_claim_action_not_found") return "没有找到待核验的索赔操作。";
@@ -421,13 +423,20 @@ export function readClaimActionOptions(item: ClaimActionTarget, signal: AbortSig
     claimActionError);
 }
 
-export function submitClaimAction(item: ClaimActionTarget, action: ClaimActionOperation["action"], percentage?: string) {
+export type ClaimActionIntent = {
+  request_id: string;
+  action: ClaimActionOperation["action"];
+  percentage?: string;
+  amount?: string;
+  currency_id?: string;
+};
+
+export function submitClaimAction(item: ClaimActionTarget, intent: ClaimActionIntent) {
   return storeRequest<ClaimActionOperation>("/api/v1/stores/after-sales/claim-actions", "POST",
-    AbortSignal.timeout(40000), false,
+    AbortSignal.timeout(60000), false,
     JSON.stringify({
       store_id: item.store_id, site_id: item.site_id, seller_id: item.seller_id, resource_id: item.resource_id,
-      action, ...(percentage ? { percentage } : {}),
-      request_id: crypto.randomUUID(), confirmed: true,
+      ...intent, confirmed: true,
     }), claimActionError);
 }
 

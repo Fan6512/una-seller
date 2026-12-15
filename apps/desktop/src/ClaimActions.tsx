@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, Select } from "./ui";
 import {
   readClaimActionOptions, recheckClaimAction, submitClaimAction, StoreRequestError,
-  type ClaimActionOperation, type ClaimActionOptions, type AfterSalesItem,
+  type ClaimActionOperation, type ClaimActionOptions, type AfterSalesItem, type ClaimActionIntent,
 } from "./stores";
 
 function actionLabel(action: ClaimActionOperation["action"]) {
@@ -27,87 +27,170 @@ function operationMessage(operation?: ClaimActionOperation) {
   return "操作结果待核验。请先查询平台状态，禁止重复提交。";
 }
 
+const pendingStates = ["reserved", "verifying", "unknown", "submitted"];
+const isPending = (operation?: ClaimActionOperation) => Boolean(operation && pendingStates.includes(operation.state));
+
+function pendingKey(item: AfterSalesItem) {
+  return "una.claim-action.v1:" + JSON.stringify([item.store_id, item.site_id, item.seller_id, item.resource_id]);
+}
+
+function readPending(key: string): string {
+  try { return localStorage.getItem(key) ?? ""; }
+  catch { return "storage-unavailable"; }
+}
+
+// The list keys each record by its exact store/site/seller/claim identity.
+// This additional key also prevents a late response from replacing another
+// claim if a parent reuses the component.
 export function ClaimActions({ item }: { item: AfterSalesItem }) {
+  if (!item.can_claim_actions) return null;
+  return <ClaimActionPanel key={pendingKey(item)} item={item} />;
+}
+
+function ClaimActionPanel({ item }: { item: AfterSalesItem }) {
+  const key = pendingKey(item);
+  const [pending, setPending] = useState(() => readPending(key));
   const [options, setOptions] = useState<ClaimActionOptions>();
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState("");
   const [selectedPercentage, setSelectedPercentage] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const target = useMemo(() => ({
+  const [disabled, setDisabled] = useState(false);
+  const guard = useRef(false);
+  const mounted = useRef(true);
+  const readController = useRef<AbortController | null>(null);
+  const target = {
     store_id: item.store_id, site_id: item.site_id, seller_id: item.seller_id, resource_id: item.resource_id,
-  }), [item.store_id, item.site_id, item.seller_id, item.resource_id]);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const result = await readClaimActionOptions(target);
-      setOptions(result);
-      setSelectedPercentage(current => current && !(result.available_offers ?? []).some(x => x.percentage === current) ? "" : current);
-      if (result.operation) setNotice(operationMessage(result.operation));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "无法读取索赔操作权限");
-    } finally {
-      setLoading(false);
-    }
-  }, [target]);
-
+  };
   useEffect(() => {
-    void load();
-  }, [load]);
+    mounted.current = true;
+    return () => { mounted.current = false; readController.current?.abort(); };
+  }, []);
+
+  function clearPending() {
+    try {
+      localStorage.removeItem(key);
+      if (mounted.current) setPending("");
+    } catch {
+      if (mounted.current) setPending("storage-unavailable");
+    }
+  }
+
+  function applyOptions(result: ClaimActionOptions) {
+    if (!mounted.current) return;
+    setOptions(result);
+    setSelectedPercentage("");
+    if (result.operation) {
+      setNotice(operationMessage(result.operation));
+      const saved = readPending(key);
+      if (saved && saved === result.operation.request_id && !isPending(result.operation)) clearPending();
+    }
+  }
+
+  async function readOptions() {
+    const controller = new AbortController();
+    readController.current = controller;
+    if (mounted.current) { setLoading(true); setError(""); setOptions(undefined); setSelectedPercentage(""); }
+    try {
+      const result = await readClaimActionOptions(target, AbortSignal.any([controller.signal, AbortSignal.timeout(25000)]));
+      if (!controller.signal.aborted) applyOptions(result);
+    } catch (e) {
+      if (!mounted.current || controller.signal.aborted) return;
+      if (e instanceof StoreRequestError && e.code === "after_sales_disabled") setDisabled(true);
+      else setError(e instanceof Error ? e.message : "无法读取索赔操作权限");
+    } finally {
+      readController.current = null;
+      if (mounted.current) setLoading(false);
+    }
+  }
+
+  async function load() {
+    if (guard.current) return;
+    guard.current = true;
+    try { await readOptions(); }
+    finally { guard.current = false; }
+  }
 
   async function perform(action: ClaimActionOperation["action"]) {
-    if (busy) return;
+    if (guard.current || readPending(key) || !options || isPending(options.operation)) return;
+    if ((action === "refund" && !options.can_refund) || (action === "open_dispute" && !options.can_open_dispute) ||
+        (action === "partial_refund" && !options.can_partial_refund)) return;
     const offer = action === "partial_refund"
-      ? (options?.available_offers ?? []).find(x => x.percentage === selectedPercentage)
+      ? (options.available_offers ?? []).find(x => x.percentage === selectedPercentage)
       : undefined;
-    if (action === "partial_refund" && !offer) return;
-    const confirmation = action === "open_dispute"
-      ? "确认请求 Mercado Libre 介入调解？进入 dispute 后，后续消息将切换发送给平台调解员。"
-      : action === "partial_refund"
-        ? `确认向买家提出部分退款方案：${offer?.percentage}%（${offer?.amount} ${options?.currency_id}）？买家接受后才会实际退款。`
-        : "确认通过索赔向买家执行全额退款？提交后将回查平台结果，不能重复提交。";
-    if (!window.confirm(confirmation)) return;
-    setBusy(action);
-    setNotice("");
-    setError("");
+    if (action === "partial_refund" && (!offer || !options.currency_id)) return;
+    guard.current = true;
     try {
-      const result = await submitClaimAction(target, action, offer?.percentage);
-      setNotice(operationMessage(result));
-    } catch (e) {
-      setNotice(e instanceof StoreRequestError ? e.message : "操作结果待核验，请勿重复提交。");
+      const confirmation = action === "open_dispute"
+        ? "确认请求 Mercado Libre 介入调解？进入 dispute 后，后续消息将切换发送给平台调解员。"
+        : action === "partial_refund"
+          ? `确认向买家提出部分退款方案：${offer?.percentage}%（${offer?.amount} ${options.currency_id}）？买家接受后才会实际退款。`
+          : "确认通过索赔向买家执行全额退款？提交后将回查平台结果，不能重复提交。";
+      if (!window.confirm(confirmation)) return;
+      const intent: ClaimActionIntent = {
+        request_id: crypto.randomUUID(), action,
+        ...(offer ? { percentage: offer.percentage, amount: offer.amount, currency_id: options.currency_id } : {}),
+      };
+      try {
+        localStorage.setItem(key, intent.request_id);
+      } catch {
+        setError("无法持久化操作编号，已禁止提交。");
+        setPending("storage-unavailable");
+        return;
+      }
+      setPending(intent.request_id);
+      setBusy(action);
+      setNotice("");
+      setError("");
+      setOptions(undefined);
+      try {
+        const result = await submitClaimAction(target, intent);
+        if (mounted.current) setNotice(operationMessage(result));
+        if (!isPending(result) && result.request_id === intent.request_id) clearPending();
+      } catch (e) {
+        if (mounted.current) setNotice(e instanceof StoreRequestError ? e.message : "操作结果待核验，请勿重复提交。");
+        // Only explicit pre-write refusals can clear the local request fence.
+        // Transport/unknown/rejected outcomes must be verified by receipt.
+        if (e instanceof StoreRequestError && ["after_sales_invalid", "after_sales_claim_action_unavailable", "after_sales_claim_action_conflict", "after_sales_disabled", "after_sales_scope"].includes(e.code)) clearPending();
+      }
+      if (mounted.current) await readOptions();
     } finally {
-      setBusy("");
-      await load();
+      guard.current = false;
+      if (mounted.current) setBusy("");
     }
   }
 
   async function recheck() {
-    if (busy) return;
+    if (guard.current) return;
+    guard.current = true;
     setBusy("recheck");
     setError("");
+    setOptions(undefined);
     try {
       const result = await recheckClaimAction(target);
-      setNotice(operationMessage(result));
+      if (mounted.current) setNotice(operationMessage(result));
+      if (!isPending(result) && result.request_id === readPending(key)) clearPending();
     } catch (e) {
-      setNotice(e instanceof StoreRequestError ? e.message : "暂未获得平台确认；不会重新发送操作。");
+      if (mounted.current) setNotice(e instanceof StoreRequestError ? e.message : "暂未获得平台确认；不会重新发送操作。");
     } finally {
-      setBusy("");
-      await load();
+      if (mounted.current) await readOptions();
+      guard.current = false;
+      if (mounted.current) setBusy("");
     }
   }
 
+  if (disabled) return null;
   const operation = options?.operation;
-  const blocked = Boolean(operation && ["reserved", "verifying", "unknown", "submitted"].includes(operation.state));
-  const needsRecheck = Boolean(operation && ["reserved", "verifying", "unknown", "submitted"].includes(operation.state));
+  const blocked = Boolean(pending || isPending(operation));
+  const needsRecheck = blocked;
 
   return <section className="after-sales-record-answer" aria-label="索赔处理操作" aria-busy={loading || Boolean(busy)}>
     <div className="after-sales-record-scope">
       <strong>索赔处理</strong>
       {options && <span>{options.claim_status === "closed" ? "已关闭" : options.claim_status} · {options.stage || "阶段待核实"}</span>}
       <Button size="compact" variant="ghost" disabled={loading || Boolean(busy)} onClick={() => void load()}>
-        {loading ? "读取中…" : "刷新操作权限"}
+        {loading ? "读取中…" : options ? "刷新操作权限" : "读取可用操作"}
       </Button>
     </div>
     {error && <p role="alert" className="after-sales-error">{error}</p>}
@@ -117,10 +200,13 @@ export function ClaimActions({ item }: { item: AfterSalesItem }) {
       <span>状态：{operation.state}</span>
       {operation.action === "partial_refund" && operation.amount && <span>金额：{operation.amount} {operation.currency_id}</span>}
       {operation.action === "partial_refund" && operation.percentage && <span>比例：{operation.percentage}%</span>}
-      {needsRecheck && <Button size="compact" loading={busy === "recheck"} disabled={Boolean(busy)} onClick={() => void recheck()}>核验平台结果</Button>}
     </div>}
-    {options && !blocked && <>
-      {options.can_open_dispute && <Button size="compact" disabled={Boolean(busy)} loading={busy === "open_dispute"}
+    {needsRecheck && <div className="after-sales-record-scope">
+      <span>操作结果待核验，禁止重复提交；无回执时请联系人工核查。</span>
+      <Button size="compact" loading={busy === "recheck"} disabled={loading || Boolean(busy)} onClick={() => void recheck()}>核验平台结果</Button>
+    </div>}
+    {options && !blocked && !loading && <>
+      {options.can_open_dispute && <Button size="compact" disabled={loading || Boolean(busy)} loading={busy === "open_dispute"}
         onClick={() => void perform("open_dispute")}>请求调解</Button>}
       {options.can_partial_refund && (options.available_offers?.length ?? 0) > 0 && <div className="after-sales-record-scope">
         <Select size="compact" aria-label="选择平台允许的部分退款比例和金额" value={selectedPercentage}
@@ -131,14 +217,13 @@ export function ClaimActions({ item }: { item: AfterSalesItem }) {
               {offer.percentage}% · {offer.amount} {options.currency_id}
             </option>)}
         </Select>
-        <Button size="compact" disabled={!selectedPercentage || Boolean(busy)} loading={busy === "partial_refund"}
+        <Button size="compact" disabled={loading || !selectedPercentage || Boolean(busy)} loading={busy === "partial_refund"}
           onClick={() => void perform("partial_refund")}>部分退款</Button>
       </div>}
-      {options.can_refund && <Button size="compact" disabled={Boolean(busy)} loading={busy === "refund"}
+      {options.can_refund && <Button size="compact" disabled={loading || Boolean(busy)} loading={busy === "refund"}
         onClick={() => void perform("refund")}>全额退款</Button>}
       {!options.can_open_dispute && !options.can_partial_refund && !options.can_refund &&
         <p className="after-sales-data-note">当前索赔状态没有可执行操作；以美客多最新权限为准。</p>}
     </>}
-    {!options && !loading && !error && <p className="after-sales-data-note">索赔操作权限尚未读取。</p>}
   </section>;
 }

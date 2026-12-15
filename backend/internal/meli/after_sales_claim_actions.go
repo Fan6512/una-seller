@@ -321,12 +321,17 @@ func expectedResolutionDetail(item *claimExpectedResolution, key string) string 
 	if item == nil {
 		return ""
 	}
+	value := ""
+	found := false
 	for _, detail := range item.Details {
 		if detail.Key == key {
-			return detail.Value
+			if found {
+				return ""
+			}
+			value, found = detail.Value, true
 		}
 	}
-	return ""
+	return value
 }
 
 func (s *Service) ClaimActionOptions(ctx context.Context, owner string, target AfterSalesTarget) (ClaimActionOptions, error) {
@@ -375,7 +380,7 @@ func (s *Service) ClaimActionOptions(ctx context.Context, owner string, target A
 	options.CanOpenDispute = n.stage == "claim" && claimActionHas(n.actions, "open_dispute")
 	options.CanRefund = claimActionHas(n.actions, "refund")
 	returnProduct := expectedResolutionFor(expected, "return_product", n.otherID, "pending")
-	if n.status == "opened" && n.stage == "claim" && strings.HasPrefix(n.reason, "PDD") &&
+	if n.status == "opened" && n.stage == "claim" && n.claim.sellerRole == "respondent" && strings.HasPrefix(n.reason, "PDD") &&
 		claimActionHas(n.actions, "allow_partial_refund") && returnProduct != nil {
 		currency, offers, offerErr := s.readClaimAvailableOffers(ctx, snapshot.auth, target.Resource)
 		if offerErr != nil {
