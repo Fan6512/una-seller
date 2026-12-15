@@ -62,7 +62,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     services:
       postgres:
         image: postgres:17
@@ -116,6 +116,38 @@ jobs:
           go vet ./...
           go test -p 1 ./...
           go build ./...
+
+      - name: Capture CS-05 claim action per-case PG17 evidence
+        run: |
+          set -euo pipefail
+          : "${TEST_DATABASE_URL:?PG17 test database is required}"
+          echo "Test checkout: $(git rev-parse HEAD)"
+          verify_cases() {
+            local pkg="$1" file="$2" minimum="$3" report="$4"
+            local names pattern
+            mapfile -t names < <(sed -nE 's/^func (Test[A-Za-z0-9_]+)\(t \*testing\.T\).*/\1/p' "$file")
+            if (( ${#names[@]} < minimum )); then
+              echo "Missing CS-05 cases in $file"
+              exit 1
+            fi
+            pattern="$(IFS='|'; echo "${names[*]}")"
+            go test -v -p 1 -count=1 -run "^(${pattern})$" "$pkg" | tee "$report"
+            if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+              echo "CS-05 evidence includes skipped or failed cases"
+              exit 1
+            fi
+            for name in "${names[@]}"; do
+              grep -Eq "^--- PASS: ${name} \\(" "$report" || {
+                echo "Missing executed PASS: $name"
+                exit 1
+              }
+            done
+            echo "CS-05 $pkg: ${#names[@]}/${#names[@]} top-level cases PASS, no skips"
+          }
+          verify_cases ./internal/meli internal/meli/after_sales_claim_actions_test.go 24 "$RUNNER_TEMP/cs05-meli.log"
+          verify_cases ./internal/httpapi internal/httpapi/stores_after_sales_claim_actions_test.go 4 "$RUNNER_TEMP/cs05-http.log"
+          verify_cases ./migrations migrations/claim_actions_migration_test.go 1 "$RUNNER_TEMP/cs05-migration.log"
+
 
       - name: Capture WB-06D3.3 isolated performance evidence
         if: needs.changes.outputs.wb06d33 == 'true'
@@ -288,8 +320,19 @@ jobs:
         run: node --experimental-strip-types --test tests/afterSales.test.mjs
       - name: Verify Chrome executable discovery
         run: node --test tests/chromeExecutable.test.mjs
-      - name: Verify after-sales conversation in Chrome
-        run: node --test tests/afterSalesUi.test.mjs
+      - name: Verify after-sales conversation and CS-05 in Chrome
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/after-sales-ui.log"
+          node --test tests/afterSalesUi.test.mjs | tee "$report"
+          if grep -Eiq '^.*# (skip|todo)[[:space:]]+[1-9][0-9]*' "$report"; then
+            echo "After-sales browser evidence contains skipped/todo tests"
+            exit 1
+          fi
+          for name in 'disabled feature renders nothing and makes zero calls' 'explicit load and failed refresh revoke old permissions' 'late response cannot authorize another claim' 'amount confirmation, one dispatch and explicit offer conflict' 'ambiguous write persists identity across remount and only rechecks' 'missing receipt clears pending only after durable server seal' 'mismatched recovery keeps pending and prevents writes' 'unreachable recovery keeps pending and prevents writes'; do
+            grep -Eq "^[[:space:]]*ok [0-9]+ - $name$" "$report" || { echo "Missing browser PASS: $name"; exit 1; }
+          done
+
 
       - name: Verify store display name precedence
         run: node --experimental-strip-types --test tests/storeDisplayName.test.mjs tests/storeSiteVisibility.test.mjs

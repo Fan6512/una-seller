@@ -8,7 +8,7 @@
 - #265 已 Squash Merge 到 `e1d192e2c16c25da7e7307d82ff7f041b56012c6`；[#265](https://github.com/Fan6512/una-seller/pull/265) 源码/原生 QA 基线 `d12eb516`，最终文档 HEAD `d6eb6f19`。合并后 [CI 49465337427](https://github.com/Fan6512/una-seller/actions/runs/49465337427) 四作业全通过，PG17 107/107、0 SKIP，默认 pacing：100 selections 81.74s、100-member Family 75.58s、Single request-gate wait P95 80.264ms / 281.128ms / delta 200.864ms。合成硬门禁保持 210ms / 90s，不放宽。
 - 隔离 Windows Tauri/WebView2 T0–T10 PASS，QA-only 源码补丁、模拟平台、独立 DB、--no-sandbox、CDP 均属测试环境，不能用作发布构建；未修改发布包/默认沙箱、真实平台延迟、生产实际 Worker 进程数与生产 0043 applied 仍 NOT RUN。
 - #233–#237 已由 #265 覆盖并关闭。产品语义保持一次性独立 OwnProduct、跨站点同款批次内去重、跨批次不承诺去重、复制不刊登、不与来源持续同步。商品已入库不等于图片就绪。
-- main 已推进到 `a114fb84`（本次文档基线；[CI 49480622841](https://github.com/Fan6512/una-seller/actions/runs/49480622841) 查询时运行中）。上线候选须重新固定完整前后端 SHA、迁移集和制品，不能拿 #265 的 CI 替代后续整套候选验收。
+- 原文档基线 `a114fb84` [CI 49480622841](https://github.com/Fan6512/una-seller/actions/runs/49480622841) SUCCESS；本次同步至 `26d3e4a3`，包含 #268/#271/#272 已合并变更及台账证据（[代码主线 CI 49503647812](https://github.com/Fan6512/una-seller/actions/runs/49503647812) 全绿）。上线候选须重新固定完整前后端 SHA、迁移集和制品，不能拿 #265 的 CI 替代后续整套候选验收。
 - 生产现状只依据现存回执；本轮未连接生产，不能据 main 推断实际 revision、Schema 或功能开关。
 
 ## 2. 阶段与放行条件
@@ -30,7 +30,7 @@
 
 另行审查并实现生产可启用能力：标准发布构建默认 OFF，显式、可审计的启用配置；无 Worker/Schema 未就绪/未授权范围均 fail-closed；限定初始 owner/store 范围，所有 create/status/cancel 与 worker claim 保持 owner/seller 边界。设计关闭新请求与排空已有任务的独立控制，保留既有批次的权威只读状态与安全取消；不得为关停而抛弃活动批次或重置未知结果。默认 OFF 的新/旧客户端仍能执行原单件复制；前端入口与后端能力匹配，后端为最终权威，非仅依赖 UI 隐藏。
 
-补齐中文失败原因与可操作下一步，原始 reason_code 只留诊断；被锁定的商户分区要求重新授权后新建批次，禁止承诺旧批次自动恢复。已有批次 id 遇 503 保留原 id，不盲重或伪造成功。
+中文失败原因与可操作下一步由独立 [#274](https://github.com/Fan6512/una-seller/pull/274) Draft 收尾（未合并），原始 reason_code 只留诊断；被锁定的商户分区要求重新授权后新建批次，禁止承诺旧批次自动恢复。已有批次 id 遇 503 保留原 id，不盲重或伪造成功。
 
 保持当前 Core、PG17、队列、三条 lane、100ms pacing、共享 Retry-After、持久化 GET/证据预算、授权/租约/取消栅栏及图片 pending 交接。不为发布顺手扩功能，不更改 210ms / 90s、200 GET/90s 步预算、4096 GET/16 MiB 等已有硬门禁。生产当前按单进程设计；多实例扩容在共享跨进程限流、调度与故障门禁另行实现验收前禁止启用。
 
@@ -50,7 +50,7 @@
 
 1. 停收不兼容任务并确认旧 worker/进程状态；不得使旧 worker 认领新 batch kinds。若无法证明混版安全，停止。
 2. 仅运行批准候选的迁移工具应用经核实的待迁移集合，包括若未应用的 0043。逐版本记录 applied/校验/耗时/锁等待，失败停止，不强杀业务连接、不手工改 schema 伪造 applied。
-3. 启动正式 API，批量 OFF；保留既有业务按现行配置启用。验证健康/鉴权/订单/售后/已有单件复制/图片及 DB 兼容。认证后的批量 create/query/cancel 应返回 fail-closed 503（按既有路由契约），新 request_id 不产生批次/任务/选择；网关与日志无敏感字段。
+3. 启动正式 API，批量 OFF；保留既有业务按现行配置启用。验证健康/鉴权/订单/售后/已有单件复制/图片及 DB 兼容。在从未启用且无存量批次的首次关闭态部署，认证后的批量 create/query/cancel 按现有路由契约 fail-closed 503，新 request_id 不产生批次/任务/选择；后续停收态须按 E1 独立契约保留已存在批次的授权查询/安全取消与排空，不将首次关闭态等同于停收态；网关与日志无敏感字段。
 4. 留存版本、制品 hash、迁移与验证回执、实际进程数、T+0/T+30/T+120 观察记录（建议观察点，时长由发布负责人确认）。未通过不进入试点。部署成功也不等于批量已启用。
 
 ## 6. E4 · 受限真实试点（建议梯度，待批准）

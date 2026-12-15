@@ -144,7 +144,7 @@ export function titlesFromSource(title:string):LocalizedTitles {
 export function preferredTitle(titles:LocalizedTitles):string {
   return titles.en.trim() || titles.es.trim() || titles.pt.trim();
 }
-const isMoney=(v:string)=>v===""||/^(0|[1-9][0-9]{0,15})(\.[0-9]{1,4})?$/.test(v);
+export const isMoney=(v:string)=>v===""||/^(0|[1-9][0-9]{0,15})(\.[0-9]{1,4})?$/.test(v);
 const isDecimal=(v:string,max:number,integer:boolean)=>v===""||
   (new RegExp(integer?"^[0-9]+$":"^[0-9]+(?:\\.[0-9]+)?$").test(v)&&
     Number(v)>0&&Number(v)<=max);

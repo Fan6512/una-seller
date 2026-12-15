@@ -146,11 +146,17 @@ test("page entry skips locally when absent, but fails in CI with zero skips", ()
     assert.equal(local.status, 0, local.output);
     assert.match(local.output, /NOT_RUN: Chrome 未找到/);
     assert.match(local.output, /# pass 0\b/);
-    assert.match(local.output, /# skipped 1\b/);
+    // Both independently registered suites must report NOT_RUN locally.
+    assert.match(local.output, /^ok \d+ - CS-02 conversation page # SKIP NOT_RUN:/m);
+    assert.match(local.output, /^ok \d+ - CS-05 claim actions browser behavior # SKIP NOT_RUN:/m);
+    assert.match(local.output, /# skipped 2\b/);
     for (const [ci, actions] of [["true", "false"], ["false", "true"]]) {
       const strict = runPage(missing, ci, actions);
       assert.equal(strict.status, 1, strict.output);
       assert.match(strict.output, /Chrome 未找到/);
+      assert.match(strict.output, /^not ok \d+ - CS-02 conversation page$/m);
+      assert.match(strict.output, /^not ok \d+ - CS-05 claim actions browser behavior$/m);
+      assert.match(strict.output, /# fail 2\b/);
       assert.match(strict.output, /# skipped 0\b/);
     }
   } finally {
