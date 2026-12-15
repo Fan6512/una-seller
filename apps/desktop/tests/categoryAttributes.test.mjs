@@ -162,7 +162,10 @@ window.fetch = (path, options) => {
         allowed_units:[{id:"in",name:"in"}]},
     ] : id==="CBT2001" ? [{id:"MODEL",name:"Model",value_type:"string",tags:{read_only:true}}]
       : id==="CBT2003" ? [{id:"MODEL",name:"Model",value_type:"string"}]
-      : id==="CBT2004" ? [{id:"MODEL",name:"Model",hierarchy:"CHILD_PK",value_type:"string",tags:{variation_attribute:true}}]
+      : id==="CBT2004" ? [
+          {id:"MODEL",name:"Model",hierarchy:"CHILD_PK",value_type:"string",tags:{variation_attribute:true}},
+          {id:"COLOR",name:"Color",hierarchy:"CHILD_PK",value_type:"string",tags:{allow_variations:true}}
+        ]
       : [],
   }));
 };
@@ -520,6 +523,48 @@ try {
   input(skuModel,"SKU model");
   assert(editor.variants[0].category_attributes.some(f=>f.id==="MODEL"&&f.value==="SKU model")&&editor.model==="Legacy Model",
     "SKU model edit corrupted legacy reference");
+  // A source-only refresh must not invalidate the overview or lose the latest source values.
+  const sourceStore=createProductDraftStore({title:"",description:"",notes:"",listing_fields:editor});
+  const overview=sourceStore.getSkuOverview();
+  sourceStore.updateSku(sourceStore.getSkuIds()[0],v=>({...v,price:"45.60",currency:"BRL"}));
+  assert(sourceStore.getSkuOverview()===overview&&!("price" in overview[0])&&!("currency" in overview[0]),"source fields invalidated SKU overview");
+  assert(sourceStore.applySkuMatrix(overview,[{index:0,fields:overview[0].category_attributes}],[]),"source refresh rejected the unchanged matrix");
+  const sourceRow=sourceStore.getSnapshot().listing_fields.variants[0];
+  assert(sourceRow.price==="45.60"&&sourceRow.currency==="BRL","matrix lost underlying source values");
+
+  // Start with an inferred optional axis, not an explicitly added one.
+  input(skuModel,"");
+  input(document.querySelector('input[aria-label="变体 1 Color"]'),"Black");
+  const openOptionalColor=async()=>{
+    await click(".sku-axis button","+ 添加选项");
+    const field=document.querySelector('input[aria-label="新增 COLOR"]');
+    assert(field.value==="","stale collapsed color returned");
+    return field;
+  };
+  const collapseOptionalColor=()=>flushSync(()=>document.querySelector(".sku-section").click());
+  const oldConfirm=window.confirm;
+  window.confirm=()=>true;
+  await openOptionalColor();
+  await click(".sku-common-colors button","蓝 Blue");
+  collapseOptionalColor();
+  flushSync(()=>document.querySelector('[aria-label="移除 Color Black"]').click());
+  assert(!editor.variants.length&&document.querySelector('[aria-label="移除 Color Blue"]'),"last linked option hid pending color");
+  input(await openOptionalColor(),"Old before apply");
+  collapseOptionalColor();
+  await click("button","应用组合（新增 1）");
+  assert(editor.variants.length===1&&editor.variants[0].category_attributes.some(f=>f.id==="COLOR"&&f.value==="Blue"),"remaining pending color was not applied");
+  const pendingInput=await openOptionalColor();
+  await click(".sku-common-colors button","红 Red");
+  input(pendingInput,"Old before cancel");
+  collapseOptionalColor();
+  await click("button","取消待应用选项");
+  input(await openOptionalColor(),"Old before removal");
+  collapseOptionalColor();
+  flushSync(()=>document.querySelector('[aria-label="删除属性 Color"]').click());
+  input(document.querySelector('select[aria-label="添加规格属性"]'),"COLOR");
+  await openOptionalColor();
+  collapseOptionalColor();
+  window.confirm=oldConfirm;
   flushSync(()=>setEditorValue({...editor,variants:beforeVariants}));
   await click('[role="tab"]',"基础与类目属性");
   switchCategory("CBT1066");
@@ -561,7 +606,7 @@ try {
   assert(editor.variants[0].available_quantity===0&&editor.variants[1].available_quantity===99&&editor.variants[0].purchase_cost_cny==="21.25","stale batch changed data");
   input(document.querySelector('input[aria-label="变体 1 采购成本（¥）"]'),oldBatchRows[0].purchase_cost_cny??"");
   assert(document.querySelectorAll(".listing-sku-main-slot").length===2,"missing per-SKU main slots");
-  input(document.querySelector('input[aria-label="变体 1 目标净回款（USD）"]'),"8.1234");
+  input(document.querySelector('input[aria-label="变体 1 净回款（$）"]'),"8.1234");
   assert(editor.variants[0].pricing.mode==="manual" && editor.variants[1].pricing.mode==="auto","SKU mode was not independent");
   const restoreSKU=[...document.querySelectorAll("button")].filter(n=>n.textContent==="恢复此 SKU 自动计算")[0];
   flushSync(()=>restoreSKU.click());
@@ -598,6 +643,69 @@ try {
   input(secondCustom," black ");
   await loaded("small","重复官方规格组合");
   input(secondColor,"52055");
+  const existingRows=JSON.stringify(editor.variants);
+  const axis=document.querySelector(".sku-axis");
+  await click(".sku-axis button","+ 添加选项");
+  const palette=axis.querySelector(".sku-common-colors");
+  assert(palette.querySelectorAll("button").length===15,"missing common color");
+  const black=await loaded(".sku-common-colors button","黑 Black");
+  assert(!black.disabled&&black.getAttribute("aria-pressed")==="true","existing color not toggleable");
+  assert(!axis.querySelector(".sku-option-editor").textContent.includes("完成"),"palette requires explicit completion");
+  await click(".sku-common-colors button","蓝 Blue");
+  await click(".sku-common-colors button","透明 Clear");
+  const blue=await loaded(".sku-common-colors button","蓝 Blue");
+  assert(blue.getAttribute("aria-pressed")==="true","pending blue not selected");
+  assert(axis.querySelector('[aria-label="移除 Color Clear"]'),"customizable color absent from official list was lost");
+  await click(".sku-common-colors button","透明 Clear");
+  assert(!axis.querySelector('[aria-label="移除 Color Clear"]')&&blue.getAttribute("aria-pressed")==="true","toggle lost other colors");
+  flushSync(()=>document.querySelector(".sku-section").click());
+  assert(!axis.querySelector(".sku-common-colors")&&axis.querySelector('[aria-label="移除 Color Blue"]'),"outside click failed to collapse and retain selection");
+  await click(".sku-axis button","+ 添加选项");
+  assert((await loaded(".sku-common-colors button","蓝 Blue")).getAttribute("aria-pressed")==="true","reopened palette lost pending color");
+  input(axis.querySelector('input[aria-label="新增 COLOR 自定义值"]'),"Ocean Mist");
+  flushSync(()=>document.querySelector(".sku-section").click());
+  assert(!axis.querySelector(".sku-common-colors")&&!axis.querySelector('[aria-label="移除 Color Ocean Mist"]'),"outside click committed unfinished text");
+  await click(".sku-axis button","+ 添加选项");
+  assert(axis.querySelector('input[aria-label="新增 COLOR 自定义值"]').value==="Ocean Mist","outside click lost unfinished text");
+  await click(".sku-option-editor button","添加");
+  assert(axis.querySelector('[aria-label="移除 Color Ocean Mist"]'),"custom color missing");
+  flushSync(()=>axis.querySelector('[aria-label="移除 Color Ocean Mist"]').click());
+  assert(JSON.stringify(editor.variants)===existingRows,"staged option mutated rows");
+  await click("button","应用组合（新增 1）");
+  assert(JSON.stringify(editor.variants.slice(0,2))===existingRows&&editor.variants.length===3&&
+    editor.variants[2].category_attributes.some(f=>f.value_id==="52028")&&editor.variants[2].image_urls.length===0,"matrix lost rows or copied images");
+  flushSync(()=>document.querySelector('[aria-label="选择变体 3"]').click());
+  await click("button","批量改采购成本");
+  input(document.querySelector('[aria-label="批量修改值"]'),"23.45");
+  await click("button","应用批量修改");
+  const netButton=document.querySelector('button[aria-label="批量改净回款（$）"]');
+  assert(netButton&&document.querySelector(".sku-net-head>span").textContent==="净回款（$）","net header or accessible button label mismatch");
+  flushSync(()=>netButton.click());
+  const netPanel=document.querySelector('.listing-sku-batch[aria-label="批量改净回款（$）"]');
+  assert(netPanel.querySelector("strong").textContent==="批量改净回款（$）"&&netPanel.querySelector("label").textContent==="净回款（$） · 改为手动","net panel mismatch");
+  input(netPanel.querySelector('input[aria-label="净回款（$） · 改为手动"]'),"9.50");
+  await click("button","应用批量修改");
+  assert(editor.variants[2].purchase_cost_cny==="23.45"&&editor.variants[2].target_net_proceeds_usd==="9.50"&&
+    editor.variants[2].pricing.mode==="manual"&&JSON.stringify(editor.variants.slice(0,2))===existingRows,"selected money batch leaked");
+  await click(".sku-axis:nth-of-type(3) button","+ 添加选项");
+  assert(!document.querySelector(".sku-common-colors"),"palette appeared for non-color rule");
+  input(document.querySelector('input[aria-label="新增 INTERNAL_MEMORY"]'),"128");
+  input(document.querySelector('select[aria-label="新增 INTERNAL_MEMORY unit"]'),"GB");
+  await click(".sku-option-editor button","添加");
+  await click("button","应用组合（新增 3）");
+  assert(editor.variants.length===6&&new Set(editor.variants.map(v=>v.category_attributes.map(f=>f.value).join("_"))).size===6,
+    "three colors and two capacities did not generate six combinations");
+  window.confirm=()=>true;
+  flushSync(()=>document.querySelector('[aria-label="移除 Internal memory 128GB"]').click());
+  assert(editor.variants.length===3&&editor.variants[2].purchase_cost_cny==="23.45","matrix expansion lost existing SKU data");
+  await click(".sku-axis button","+ 添加选项");
+  const linkedBlue=await loaded(".sku-common-colors button","蓝 Blue");
+  const removeBlue=()=>flushSync(()=>linkedBlue.click());
+  window.confirm=()=>false;removeBlue();
+  assert(editor.variants.length===3&&linkedBlue.getAttribute("aria-pressed")==="true","cancelled deletion removed SKU");
+  window.confirm=()=>true;removeBlue();
+  assert(linkedBlue.isConnected&&linkedBlue.getAttribute("aria-pressed")==="false","confirmed removal closed picker or left color selected");
+  assert(JSON.stringify(editor.variants)===existingRows,"option deletion damaged retained rows");
   await click('[role="tab"]', "基础与类目属性");
   switchCategory("CBT2");
   await click('[role="tab"]', "SKU 变体");
@@ -608,7 +716,7 @@ try {
   await loaded(".listing-variant-rule-search label","Color（颜色）");
   assert(document.querySelector('select[aria-label="变体 1 Color"]').value==="52049","category switch lost its historical official selection");
   input(document.querySelector('input[aria-label="变体 1 采购成本（¥）"]'),"20.25");
-  input(document.querySelector('input[aria-label="变体 1 目标净回款（USD）"]'),"8.50");
+  input(document.querySelector('input[aria-label="变体 1 净回款（$）"]'),"8.50");
   const openPicker=async i=>{flushSync(()=>document.querySelectorAll(".listing-variant-images-button")[i].click());};
   const appendImage=async url=>{
     input(document.querySelector('input[aria-label="追加变体图片 URL"]'),url);
@@ -619,7 +727,7 @@ try {
   assert(document.querySelector('article[aria-label="变体 1"] .listing-variant-image-picker'),"picker must appear within the selected variant");
   input(document.querySelector('input[aria-label="变体 1 SKU"]'),"BLACK-01");
   input(document.querySelector('input[aria-label="变体 2 SKU"]'),"WHITE-02");
-  input(document.querySelector('input[aria-label="变体 2 目标净回款（USD）"]'),"12.00");
+  input(document.querySelector('input[aria-label="变体 2 净回款（$）"]'),"12.00");
   await appendImage(img("black"));await appendImage(img("shared"));await appendImage(img("shared2"));
   await click(".listing-variant-image-picker-head button","完成");
   await openPicker(1);
@@ -648,6 +756,10 @@ try {
   await loaded('[aria-label="复用副图"] label',"White（白色） / 64 GB");
   await loaded('[aria-label="复用副图"] label',"Blue（蓝色）");
   await click('[aria-label="复用副图"] button',"清空选择");
+  const bulkSource=document.querySelector('[aria-label="复用副图"] select');
+  input(bulkSource,"1");
+  assert(!document.querySelector('[aria-label="复用副图"] input:checked'),"source change silently selected other SKUs");
+  input(bulkSource,"0");
   assert((await loaded("button","应用复用副图")).disabled,"empty target selection remained actionable");
   await click('[aria-label="复用副图"] button',"全选其他变体");
   await click("button","应用复用副图");
@@ -1822,6 +1934,7 @@ window.skuFixture={
     for(const card of cards){
       const cr=card.getBoundingClientRect();
       for(const control of card.querySelectorAll(".listing-sku-values input,.listing-sku-values button,.listing-variant-official input,.listing-variant-official select")){
+        if(control.closest(".sku-details[hidden]"))continue;
         const b=control.getBoundingClientRect();
         if(b.width<=0||b.left<cr.left-2||b.right>cr.right+2||b.left<bounds.left-2||b.right>bounds.right+2)overflow.push({label:control.getAttribute("aria-label")||control.textContent, left:b.left,right:b.right,cardLeft:cr.left,cardRight:cr.right});
       }
@@ -2127,8 +2240,10 @@ for(const production of [false,true])test(production?
     await until(()=>evaluate("window.skuFixture.count()===100&&!!document.querySelector('select[aria-label=\"变体 100 Color\"]')"),10000,"100 SKU or official rules missing");
     assert.equal(await evaluate("window.skuFixture.state().production"),production,"incorrect runtime mode");
     const opened=await evaluate("window.skuFixture.openTab()");
+    await evaluate('document.querySelector(".sku-combination").click()');
+    assert.equal(await evaluate('document.querySelector(".sku-details").hidden'),false);
     const layouts=[];
-    for(const width of [1320,1000]){
+    for(const width of [1440,1320,1000]){
       for(const ratio of [30,50,70]){
         const m=await evaluate("window.skuFixture.layout("+width+","+ratio+")");
         layouts.push(m);

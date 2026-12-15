@@ -146,6 +146,15 @@ export function createProductDraftStore(initial: ProductDraft, initialBaseline: 
       changeRows(next.map((row, i) => sameDraftValue(row, current[i]) ? current[i] : row));
       return true;
     },
+    applySkuMatrix(expected: readonly SkuOverview[], retained: {index:number; fields:ListingVariant["category_attributes"]}[], added:ListingVariant[]) {
+      if(expected!==overview || retained.length+added.length>100 ||
+        retained.some(({index},i)=>!ids[index] || (i>0 && retained[i-1].index>=index)))return false;
+      const current=rowsOf(snapshot);
+      const kept=retained.map(({index,fields})=>current[index].category_attributes===fields?current[index]:{...current[index],category_attributes:fields});
+      const nextIds=retained.length===ids.length&&!added.length?ids:[...retained.map(({index})=>ids[index]),...added.map(()=>allocate())];
+      changeRows([...kept,...added],nextIds);
+      return true;
+    },
     addSku(row: ListingVariant): SkuUid | null {
       if (ids.length >= 100) return null;
       const id = allocate();

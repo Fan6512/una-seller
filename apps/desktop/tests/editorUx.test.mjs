@@ -786,6 +786,20 @@ const draftSku = i => ({
 });
 const draftFixture = n => ({title:"Product",description:"",notes:"",listing_fields:{titles:{en:"Product",es:"",pt:""},variants:Array.from({length:n},(_,i)=>draftSku(i))}});
 
+test("SKU matrix retains identities and latest edits, rejects stale plans and excess rows",()=>{
+  const store=createProductDraftStore(draftFixture(2)),before=store.getSkuOverview();
+  const [a,b]=store.getSkuIds(), added=draftFixture(1).listing_fields.variants[0];
+  const keep=[{index:1,fields:before[1].category_attributes}];
+  store.updateSku(b,row=>({...row,purchase_cost_cny:"12.3456"}));
+  assert.equal(store.applySkuMatrix(before,keep,Array(100).fill(added)),false);
+  assert.equal(store.applySkuMatrix(before,keep,[added]),true);
+  assert.equal(store.getSkuIds()[0],b);
+  assert.equal(store.getSku(a),undefined);
+  assert.equal(store.getSku(b).purchase_cost_cny,"12.3456");
+  assert.equal(store.applySkuMatrix(before,[],[]),false);
+  for(const kind of ["cost","net"])for(const raw of ["","-1","01","1.23456","1e3"])
+    assert.ok(planVariantBatch([added],[0],kind,raw).error);
+});
 test("draft store: 100 rows, local edit and atomic bulk preserve complete payload",()=>{
   const original=draftFixture(100), store=createProductDraftStore(original);
   const ids=store.getSkuIds(), base=store.getBaseSnapshot(), untouched=store.getSku(ids[99]);
