@@ -221,10 +221,14 @@ window.fetch = async (input, init) => {
     if (receipt) return Response.json({ ...options, claim_status: receipt.state === "accepted" ? "closed" : "opened", can_refund: false, can_partial_refund: false, operation: receipt });
     return Response.json(options);
   }
-  if (path.endsWith("/claim-actions/recheck")) {
-    calls.push("recheck:" + body.resource_id);
+  if (path.endsWith("/claim-actions/recover")) {
+    calls.push("recover:" + body.resource_id);
+    if (body.request_id !== intent.request_id) throw Error("wrong recovery identity");
+    if (scenario === "missing") return Response.json({ request_id: body.request_id, sealed: true });
+    if (scenario === "mismatch") return Response.json({ request_id: "different", sealed: true });
+    if (scenario === "unreachable") return Response.json({ error: "after_sales_incomplete" }, { status: 503 });
     receipt = { ...receipt, state: "accepted" };
-    return Response.json(receipt);
+    return Response.json({ request_id: body.request_id, sealed: false, operation: receipt });
   }
   if (path.endsWith("/claim-actions")) {
     calls.push("submit:" + body.resource_id);
@@ -235,7 +239,7 @@ window.fetch = async (input, init) => {
     }
     await postBarrier.promise;
     if (scenario === "drift") return Response.json({ error: "after_sales_claim_action_conflict" }, { status: 409 });
-    receipt = { request_id: body.request_id, action: body.action, percentage: body.percentage, amount: body.amount, currency_id: body.currency_id, state: "unknown" };
+    if (!["missing","mismatch","unreachable"].includes(scenario)) receipt = { request_id: body.request_id, action: body.action, percentage: body.percentage, amount: body.amount, currency_id: body.currency_id, state: "unknown" };
     throw new TypeError("mock connection lost");
   }
   unexpected.push(path);
@@ -313,8 +317,15 @@ async function run() {
   await wait(() => button("核验平台结果"), "persisted across remount");
   expectCalls("options:900,submit:900,options:900");
   button("核验平台结果").click();
-  await wait(() => document.body.innerText.includes("平台已确认部分退款完成") && !localStorage.getItem(key) && button("刷新操作权限"), "recheck terminal");
-  expectCalls("options:900,submit:900,options:900,recheck:900,options:900");
+  if (scenario === "missing") {
+    await wait(() => document.body.innerText.includes("服务端已封存原请求") && !localStorage.getItem(key) && button("全额退款"), "sealed missing request safely re-arms");
+  } else if (scenario === "mismatch" || scenario === "unreachable") {
+    await wait(() => button("核验平台结果") && button("刷新操作权限"), "recovery error finished");
+    if (localStorage.getItem(key) !== intent.request_id || button("全额退款")) throw Error("ambiguous recovery cleared pending");
+  } else {
+    await wait(() => document.body.innerText.includes("平台已确认部分退款完成") && !localStorage.getItem(key) && button("刷新操作权限"), "recheck terminal");
+  }
+  expectCalls("options:900,submit:900,options:900,recover:900,options:900");
 }
 run().then(() => { document.body.dataset.result = scenario; }).catch(error => { document.body.innerText = error.stack; });
 `;
@@ -361,6 +372,9 @@ test("CS-05 claim actions browser behavior", async (t) => {
       scope: "late response cannot authorize another claim",
       drift: "amount confirmation, one dispatch and explicit offer conflict",
       unknown: "ambiguous write persists identity across remount and only rechecks",
+      missing: "missing receipt clears pending only after durable server seal",
+      mismatch: "mismatched recovery keeps pending and prevents writes",
+      unreachable: "unreachable recovery keeps pending and prevents writes",
     })) {
       await t.test(label, async () => {
         const { stdout, stderr } = await promisify(execFile)(chrome, [

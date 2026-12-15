@@ -748,7 +748,9 @@ func TestClaimActionAmbiguous400AndExactModel6Postgres(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, state := newClaimActionCase(t)
+			state.mu.Lock()
 			state.postStatus, state.postBody = tc.status, tc.body
+			state.mu.Unlock()
 			req := claimActionRequest(c,"refund","10000000-0000-4000-8000-000000000020")
 			result, err := c.service.ExecuteClaimAction(t.Context(),c.owner,req)
 			if !errors.Is(err,tc.want) || result.State != tc.state || state.posts.Load()!=1 {
