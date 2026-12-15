@@ -446,6 +446,18 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
   const [pendingSpecs,setPendingSpecs]=useState<CategoryAttributeValue[]>([]);
   const [option,setOption]=useState<CategoryAttributeValue|null>(null);
   useEffect(()=>{setAxisOrder([]);setPendingSpecs([]);setOption(null);},[categoryId,store]);
+  const optionRule=option&&firstChildRuleById.get(option.id);
+  const colorOpen=!!optionRule&&(optionRule.value_type==="string"||optionRule.value_type==="list")&&
+    (/^colou?r$/i.test(optionRule.id)||/^colou?r$/i.test(optionRule.name?.trim()??""));
+  const colorEditor=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    if(!colorOpen)return;
+    const dismiss=(event:MouseEvent)=>{
+      if(colorEditor.current&&!event.composedPath().includes(colorEditor.current))setOption(null);
+    };
+    document.addEventListener("click",dismiss,true);
+    return ()=>document.removeEventListener("click",dismiss,true);
+  },[colorOpen]);
   const axes=useMemo(()=>{
     const ids=new Set([...axisOrder,...familyChildRules.map(r=>r.id)]);
     return [...ids].map(id=>firstChildRuleById.get(id)).filter((r):r is CBTAttributeRule=>!!r&&supported(r));
@@ -500,7 +512,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
       setMatrixError("草稿已变化，请重新核对规格。");return false;
     }
     setMatrixError("");
-    setPendingSpecs([]);setOption(null);setImageUid(null);setReuseMode(null);setReuseMessage("");closeBatch();return true;
+    setPendingSpecs([]);setImageUid(null);setReuseMode(null);setReuseMessage("");closeBatch();return true;
   };
   const removeSpec=(rule:CBTAttributeRule,key?:string)=>{
     const matches=(f:CategoryAttributeValue)=>f.category_id===categoryId&&f.id===rule.id&&(!key||specKey(rule,f)===key);
@@ -512,6 +524,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
       if(!applyMatrix(variants.flatMap((v,index)=>key&&affected.includes(index)?[]:[{index,fields:key?v.category_attributes:v.category_attributes?.filter(f=>!matches(f))}]),[]))return;
     }
     setPendingSpecs(pendingSpecs.filter(f=>!matches(f)));
+    if(key&&colorOpen&&option?.id===rule.id&&!mandatory(rule))setAxisOrder(axes.map(r=>r.id));
     if(!key){setAxisOrder(axes.map(r=>r.id).filter(id=>id!==rule.id));setOption(null);}
   };
   const completeCounts=useMemo(()=>{
@@ -834,8 +847,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
       {matrixError&&<p role="alert">{matrixError}</p>}
       {matrix.columns.map(({rule,values},i)=>{
         const editing=option?.id===rule.id&&option.category_id===categoryId;
-        const colorPicker=editing&&(rule.value_type==="string"||rule.value_type==="list")&&
-          (/^colou?r$/i.test(rule.id)||/^colou?r$/i.test(rule.name?.trim()??""));
+        const colorPicker=editing&&colorOpen;
         const error=editing?(specIssue(option,rule)||(!option.value.trim()?"请输入规格值":values.has(specKey(rule,option))?"该选项已存在":"")):"";
         return <div className="sku-axis" key={rule.id}>
           <strong>{bilingual(rule.name||rule.id)}{mandatory(rule)&&" *"}</strong>
@@ -845,7 +857,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
               {f.value} {childRuleUnits.get(rule)?.find(u=>u.id===f.unit_id)?.name??f.unit_id}{pendingSpecs.includes(f)&&" · 待应用"} ×
             </button>)}
             {!editing&&<button type="button" disabled={disabled||!!option} onClick={()=>setOption({category_id:categoryId,id:rule.id,value:""})}>+ 添加选项</button>}
-            {editing&&<div className="sku-option-editor">
+            {editing&&<div className="sku-option-editor" ref={colorPicker?colorEditor:undefined}>
               {colorPicker&&<div className="sku-common-colors" role="group" aria-label="常用颜色">
                 {COMMON_COLORS.map(([zh,en,swatch])=>{
                   const choices=childRuleChoices.get(rule)??[];
@@ -854,10 +866,11 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
                   if(matches.length>1||(!matches.length&&enumOnly(rule)))return null;
                   const official=matches[0];
                   const field={category_id:categoryId,id:rule.id,value:official?.name??en,value_id:official?String(official.id):undefined};
-                  const chosen=values.has(specKey(rule,field));
+                  const key=specKey(rule,field);
+                  const chosen=values.has(key);
                   const issue=specIssue(field,rule);
-                  return <button key={en} type="button" disabled={disabled||chosen||!!issue} aria-pressed={chosen}
-                    title={issue||undefined} onClick={()=>setPendingSpecs([...pendingSpecs,field])}>
+                  return <button key={en} type="button" disabled={disabled||(!chosen&&!!issue)} aria-pressed={chosen}
+                    title={issue||undefined} onClick={()=>chosen?removeSpec(rule,key):setPendingSpecs([...pendingSpecs,field])}>
                     <span aria-hidden="true" className={en==="Clear"?"sku-clear-swatch":undefined} style={{backgroundColor:swatch}}/>{zh} {en}
                   </button>;
                 })}
@@ -868,7 +881,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
                 search={specSearch[rule.id]??""} bilingual={bilingual} normalize={normalize}
                 onSetOfficialSpec={(_,r,value,value_id,unit_id)=>setOption({category_id:categoryId,id:r.id,value,value_id,unit_id})}/>
               {(!colorPicker||option.value)&&<button type="button" disabled={disabled||!!error} onClick={()=>{setPendingSpecs([...pendingSpecs,option]);setOption(null);}}>添加</button>}
-              <button type="button" onClick={()=>setOption(null)}>{colorPicker&&!option.value?"完成":"取消"}</button>
+              {(!colorPicker||option.value)&&<button type="button" onClick={()=>setOption(null)}>取消</button>}
               {error&&(option.value||option.unit_id)&&<small role="status">{error}</small>}
             </div>}
           </div>
@@ -892,8 +905,8 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
         </select>}
         {matrix.error?<span role="status">{matrix.error}</span>:!!axes.length&&<>
           {matrix.filled.length>0&&<span>缺失项将填入 {matrix.filled.join("、")}</span>}
-          {(matrix.added.length>0||matrix.filled.length>0)&&<button type="button" className="sku-apply" disabled={disabled||!!option}
-            onClick={()=>applyMatrix(matrix.retained,matrix.added)}>应用组合（新增 {matrix.added.length}）</button>}
+          {(matrix.added.length>0||matrix.filled.length>0)&&<button type="button" className="sku-apply" disabled={disabled||!!option&&(!colorOpen||!!option.value)}
+            onClick={()=>{if(applyMatrix(matrix.retained,matrix.added))setOption(null);}}>应用组合（新增 {matrix.added.length}）</button>}
         </>}
         {!!pendingSpecs.length&&<button type="button" onClick={()=>{setPendingSpecs([]);setOption(null);}}>取消待应用选项</button>}
       </div>
