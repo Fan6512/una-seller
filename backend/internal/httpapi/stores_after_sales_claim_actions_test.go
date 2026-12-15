@@ -21,6 +21,7 @@ func TestClaimActionRoutesArePOSTOnlyAndReachAfterSalesHandler(t *testing.T) {
 		"/api/v1/stores/after-sales/claim-actions/options",
 		"/api/v1/stores/after-sales/claim-actions",
 		"/api/v1/stores/after-sales/claim-actions/recheck",
+		"/api/v1/stores/after-sales/claim-actions/recover",
 	} {
 		t.Run(path, func(t *testing.T) {
 			api := storeAPI{}
@@ -71,6 +72,7 @@ func TestClaimActionRoutesRequireSessionAndDefaultOff(t *testing.T) {
 		{"/api/v1/stores/after-sales/claim-actions/options", target + "}"},
 		{"/api/v1/stores/after-sales/claim-actions", target + `,"action":"refund","confirmed":true,"request_id":"6cbe41df-69cb-4594-9bad-a5473aa1a5fb"}`},
 		{"/api/v1/stores/after-sales/claim-actions/recheck", target + "}"},
+		{"/api/v1/stores/after-sales/claim-actions/recover", target + `,"request_id":"6cbe41df-69cb-4594-9bad-a5473aa1a5fb"}`},
 	} {
 		for _, tc := range []struct {
 			body string
@@ -145,8 +147,8 @@ func TestClaimActionHTTPOwnerIsolationPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := store.DB.Exec(ctx, `INSERT INTO app.meli_claim_actions
- (store_id,owner_user_id,site_id,seller_id,claim_id,request_id,action_type,state,dispatched)
- VALUES($1,$2,'MLB',$3,'123','10000000-0000-4000-8000-000000000100','refund','unknown',true)`, storeID, owner, seller); err != nil {
+ (store_id,owner_user_id,site_id,seller_id,claim_id,request_id,action_type,state,dispatched,dispatched_at)
+ VALUES($1,$2,'MLB',$3,'123','10000000-0000-4000-8000-000000000100','refund','unknown',true,clock_timestamp())`, storeID, owner, seller); err != nil {
 		t.Fatal(err)
 	}
 	service, err := meli.NewService(store.DB, meli.Config{
@@ -166,6 +168,7 @@ func TestClaimActionHTTPOwnerIsolationPostgres(t *testing.T) {
 		{"/options", body + "}", http.StatusNotFound},
 		{"", body + `,"action":"refund","confirmed":true,"request_id":"10000000-0000-4000-8000-000000000100"}`, http.StatusNotFound},
 		{"/recheck", body + "}", http.StatusNotFound},
+		{"/recover", body + `,"request_id":"10000000-0000-4000-8000-000000000100"}`, http.StatusNotFound},
 	} {
 		h := HandlerWithCollections(store, stubVerifier{id: other}, service)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/stores/after-sales/claim-actions"+route.path, strings.NewReader(route.body))

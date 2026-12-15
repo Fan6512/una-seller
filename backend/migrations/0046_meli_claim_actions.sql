@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS app.meli_claim_actions (
     dispatched_at timestamptz,
     post_returned_at timestamptz,
     post_response_ok boolean NOT NULL DEFAULT false,
-    CHECK (dispatched_at IS NULL OR dispatched),
+    CHECK (dispatched = (dispatched_at IS NOT NULL)),
     CHECK (post_returned_at IS NULL OR (dispatched_at IS NOT NULL AND post_returned_at >= dispatched_at)),
     CHECK (NOT post_response_ok OR post_returned_at IS NOT NULL),
     baseline jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(baseline)='object'),
@@ -69,6 +69,8 @@ LANGUAGE plpgsql AS $cs05$
 BEGIN
     IF OLD.state IN ('accepted','rejected') OR NEW.revision <> OLD.revision + 1
        OR (OLD.dispatched AND NOT NEW.dispatched)
+       OR (NOT OLD.dispatched AND NEW.dispatched AND (OLD.state <> 'reserved' OR NEW.state <> 'verifying' OR NEW.post_returned_at IS NOT NULL))
+       OR (OLD.post_returned_at IS NULL AND NEW.post_returned_at IS NOT NULL AND (NOT OLD.dispatched OR OLD.state <> 'verifying' OR NEW.state <> 'verifying'))
        OR (OLD.dispatched_at IS NOT NULL AND NEW.dispatched_at IS DISTINCT FROM OLD.dispatched_at)
        OR (OLD.post_returned_at IS NOT NULL AND (NEW.post_returned_at IS DISTINCT FROM OLD.post_returned_at OR NEW.post_response_ok IS DISTINCT FROM OLD.post_response_ok))
        OR (NEW.state IN ('accepted','rejected') AND NEW.dispatched AND NEW.post_returned_at IS NULL)

@@ -828,7 +828,7 @@ func (s *Service) recheckClaimActionLocked(ctx context.Context, owner string, ta
 			return operation, ErrClaimActionUnknown
 		}
 	} else {
-		state, reason, notice, resolution, expectedValue, expectedStatus, seen, verifyErr := s.reconcileClaimAction(ctx, owner, target, *operation)
+		state, reason, notice, resolution, expectedValue, expectedStatus, seen, verifyErr := s.reconcileClaimAction(ctx, owner, target, operation)
 		if verifyErr != nil {
 			state, reason = "unknown", "readback_failed"
 		}

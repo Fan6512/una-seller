@@ -26,6 +26,8 @@ type claimActionTestState struct {
 	denyPath   string
 	denyBody   string
 	stallPost  bool
+	postStatus int
+	postBody   string
 	entered    chan struct{}
 	release    chan struct{}
 	posts      atomic.Int32
@@ -115,6 +117,11 @@ func newClaimActionCase(t *testing.T) (notificationCase, *claimActionTestState) 
 				case <-r.Context().Done():
 					return
 				}
+			}
+			if state.postStatus != 0 {
+				w.WriteHeader(state.postStatus)
+				_, _ = w.Write([]byte(state.postBody))
+				return
 			}
 			action := "open_dispute"
 			percentage := ""
@@ -726,4 +733,128 @@ func TestClaimActionOtherOwnerCannotAccessOrWritePostgres(t *testing.T) {
 	if state.posts.Load() != 0 || len(c.calls()) != before {
 		t.Fatal("other owner triggered upstream access")
 	}
+}
+
+func TestClaimActionAmbiguous400AndExactModel6Postgres(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		status int
+		body string
+		want error
+		state string
+	}{
+		{"ambiguous",400,`{"error":"bad_request_error","message":"Action refund not available; earlier request still processing"}`,ErrClaimActionUnknown,"unknown"},
+		{"restricted",403,`{"code":403,"error":"forbidden_error","message":"Forbidden for CBT model 6 sellers."}`,ErrClaimActionRestricted,"rejected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, state := newClaimActionCase(t)
+			state.postStatus, state.postBody = tc.status, tc.body
+			req := claimActionRequest(c,"refund","10000000-0000-4000-8000-000000000020")
+			result, err := c.service.ExecuteClaimAction(t.Context(),c.owner,req)
+			if !errors.Is(err,tc.want) || result.State != tc.state || state.posts.Load()!=1 {
+				t.Fatalf("unexpected response: %+v err=%v posts=%d",result,err,state.posts.Load())
+			}
+			if tc.state=="unknown" {
+				other:=claimActionRequest(c,"refund","10000000-0000-4000-8000-000000000021")
+				if _,err:=c.service.ExecuteClaimAction(t.Context(),c.owner,other); !errors.Is(err,ErrClaimActionUnknown) || state.posts.Load()!=1 {
+					t.Fatalf("ambiguous response released write fence: %v",err)
+				}
+			}
+		})
+	}
+}
+
+func TestClaimActionLockSessionLossWhilePOSTInFlightPostgres(t *testing.T) {
+	c, state := newClaimActionCase(t)
+	ctx := t.Context()
+	var database string
+	if err:=c.db.QueryRow(ctx,"SELECT current_database()").Scan(&database); err!=nil || !strings.HasSuffix(database,"_test") {
+		t.Fatalf("requires isolated test database: %q %v",database,err)
+	}
+	other,err:=NewService(c.db,c.service.cfg)
+	if err!=nil { t.Fatal(err) }
+	other.apiURL=c.service.apiURL
+	state.mu.Lock()
+	state.entered,state.release=make(chan struct{}),make(chan struct{})
+	entered,release:=state.entered,state.release
+	state.mu.Unlock()
+	var once sync.Once
+	unblock:=func(){once.Do(func(){close(release)})}
+	defer unblock()
+	req:=claimActionRequest(c,"refund","10000000-0000-4000-8000-000000000022")
+	type outcome struct { operation ClaimActionOperation; err error }
+	done:=make(chan outcome,1)
+	go func(){op,err:=c.service.ExecuteClaimAction(ctx,c.owner,req);done<-outcome{op,err}}()
+	select { case <-entered: case <-time.After(10*time.Second):t.Fatal("POST barrier not reached") }
+	var pid int32
+	err=c.db.QueryRow(ctx,`WITH k AS (SELECT hashtextextended('una-seller:claim-action:MLB:987654:123',0) AS value)
+ SELECT l.pid FROM pg_locks l,k WHERE l.locktype='advisory' AND l.granted AND l.objsubid=1
+ AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database())
+ AND l.classid::bigint=((k.value>>32)&4294967295) AND l.objid::bigint=(k.value&4294967295)
+ AND l.pid<>pg_backend_pid()`).Scan(&pid)
+	if err!=nil {t.Fatal(err)}
+	var killed bool
+	if err=c.db.QueryRow(ctx,"SELECT pg_terminate_backend($1,5000)",pid).Scan(&killed);err!=nil||!killed {t.Fatalf("kill lock session: %v %v",killed,err)}
+	before,err:=other.claimActionByRequest(ctx,c.owner,req.AfterSalesTarget,req.RequestID)
+	if err!=nil||before==nil||before.dispatchedAt==nil||before.postReturnedAt!=nil {t.Fatalf("in-flight receipt: %+v %v",before,err)}
+	calls:=len(c.calls())
+	if result,err:=other.RecheckClaimAction(ctx,c.owner,req.AfterSalesTarget);!errors.Is(err,ErrClaimActionUnknown)||result.RequestID!=req.RequestID||len(c.calls())!=calls {t.Fatalf("recheck touched provider during in-flight POST: %+v %v",result,err)}
+	if result,err:=other.RecoverClaimAction(ctx,c.owner,req.AfterSalesTarget,req.RequestID);err!=nil||result.Sealed||result.Operation==nil||result.Operation.State!="verifying"||len(c.calls())!=calls {t.Fatalf("exact recovery escaped in-flight fence: %+v %v",result,err)}
+	next:=claimActionRequest(c,"refund","10000000-0000-4000-8000-000000000023")
+	if _,err:=other.ExecuteClaimAction(ctx,c.owner,next);!errors.Is(err,ErrClaimActionUnknown)||state.posts.Load()!=1 {t.Fatalf("lost lock permitted second POST: %v",err)}
+	unblock()
+	select {case got:=<-done:if got.err!=nil||got.operation.State!="submitted" {t.Fatalf("sender result: %+v",got)};case <-time.After(20*time.Second):t.Fatal("sender did not finish")}
+	final,err:=other.claimActionByRequest(ctx,c.owner,req.AfterSalesTarget,req.RequestID)
+	if err!=nil||final==nil||final.postReturnedAt==nil||!final.postResponseOK||state.posts.Load()!=1 {t.Fatalf("return boundary: %+v %v",final,err)}
+}
+
+func TestClaimActionPreDispatchEvidenceCannotResolvePostgres(t *testing.T) {
+	c,state:=newClaimActionCase(t)
+	ctx:=t.Context()
+	req:=claimActionRequest(c,"refund","10000000-0000-4000-8000-000000000024")
+	snapshot,err:=c.service.readClaimActionSnapshot(ctx,c.owner,req.AfterSalesTarget)
+	if err!=nil {t.Fatal(err)}
+	op,created,err:=c.service.reserveClaimAction(ctx,c.owner,req,snapshot.auth,snapshot.notice,nil,"",captureClaimActionBaseline(nil,nil))
+	if err!=nil||!created {t.Fatalf("reserve: %v",err)}
+	time.Sleep(2*time.Millisecond)
+	now:=time.Now().UTC().Format(time.RFC3339Nano)
+	state.mu.Lock()
+	state.expected=[]map[string]any{{"player_role":"complainant","user_id":111,"expected_resolution":"refund","status":"rejected","date_created":now}}
+	state.history=[]map[string]any{{"action_name":"refund","player_role":"respondent","claim_stage":"claim","claim_status":"opened","date_created":now}}
+	state.mu.Unlock()
+	time.Sleep(2*time.Millisecond)
+	at,err:=c.service.markClaimActionDispatched(ctx,c.owner,req,snapshot.auth,op)
+	if err!=nil {t.Fatal(err)}
+	op.revision++
+	op.dispatchedAt=&at
+	op.dispatched=true
+	op.State="verifying"
+	returned,err:=c.service.recordClaimActionReturn(ctx,c.owner,req.AfterSalesTarget,op,true)
+	if err!=nil {t.Fatal(err)}
+	op.postReturnedAt=&returned
+	op.postResponseOK=true
+	op.revision++
+	result,err:=c.service.RecheckClaimAction(ctx,c.owner,req.AfterSalesTarget)
+	if !errors.Is(err,ErrClaimActionUnknown)||result.State!="unknown"||state.posts.Load()!=0 {t.Fatalf("pre-dispatch evidence was attributed: %+v %v",result,err)}
+}
+
+func TestClaimActionRecoverMissingSealsLateReservationPostgres(t *testing.T) {
+	c,state:=newClaimActionCase(t)
+	ctx:=t.Context()
+	req:=claimActionRequest(c,"refund","10000000-0000-4000-8000-000000000025")
+	snapshot,err:=c.service.readClaimActionSnapshot(ctx,c.owner,req.AfterSalesTarget)
+	if err!=nil {t.Fatal(err)}
+	before:=len(c.calls())
+	for i:=0;i<2;i++ {
+		recovered,err:=c.service.RecoverClaimAction(ctx,c.owner,req.AfterSalesTarget,req.RequestID)
+		if err!=nil||!recovered.Sealed||recovered.Operation!=nil||recovered.RequestID!=req.RequestID {t.Fatalf("seal: %+v %v",recovered,err)}
+	}
+	if _,_,err:=c.service.reserveClaimAction(ctx,c.owner,req,snapshot.auth,snapshot.notice,nil,"",captureClaimActionBaseline(nil,nil));!errors.Is(err,ErrClaimActionRejected) {t.Fatalf("late preflight bypassed seal: %v",err)}
+	if _,err:=c.service.ExecuteClaimAction(ctx,c.owner,req);!errors.Is(err,ErrClaimActionRejected)||len(c.calls())!=before||state.posts.Load()!=0 {t.Fatalf("late submit bypassed seal: %v",err)}
+	other:=claimActionRequest(c,"refund","10000000-0000-4000-8000-000000000026")
+	if got,err:=c.service.ExecuteClaimAction(ctx,c.owner,other);err!=nil||got.State!="submitted"||state.posts.Load()!=1 {t.Fatalf("fresh request blocked by seal: %+v %v",got,err)}
+	recovered,err:=c.service.RecoverClaimAction(ctx,c.owner,req.AfterSalesTarget,req.RequestID)
+	if err!=nil||!recovered.Sealed||recovered.Operation!=nil||state.posts.Load()!=1 {t.Fatalf("different latest receipt replaced seal: %+v %v",recovered,err)}
+	recovered,err=c.service.RecoverClaimAction(ctx,c.owner,other.AfterSalesTarget,other.RequestID)
+	if err!=nil||recovered.Sealed||recovered.Operation==nil||recovered.Operation.RequestID!=other.RequestID||state.posts.Load()!=1 {t.Fatalf("exact receipt: %+v %v",recovered,err)}
 }
