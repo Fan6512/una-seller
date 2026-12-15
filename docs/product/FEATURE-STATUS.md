@@ -4,7 +4,7 @@
 >
 > 产品范围：Mercado Libre CBT 跨境运营 ERP。主链路：采集 → 工作稿/产品库 → AI 整理 → CBT 刊登 → 已刊登管理 → 订单、物流、售后与财务。
 >
-> **固定功能 ID：91 个，全部保留。** 本文件记录当前状态、下一门禁与执行顺序；不再把每次 PR 的完整审查日志堆在现行台账。历史细节见 [2026-12-08 重构前快照](FEATURE-STATUS-ARCHIVE-20261208.md)、[2026-12-03 归档](FEATURE-STATUS-ARCHIVE-20261203.md) 和 [2026-11-30 归档](FEATURE-STATUS-ARCHIVE-20261130.md)。
+> **固定功能 ID：92 个，全部保留。** 本文件记录当前状态、下一门禁与执行顺序；不再把每次 PR 的完整审查日志堆在现行台账。历史细节见 [2026-12-08 重构前快照](FEATURE-STATUS-ARCHIVE-20261208.md)、[2026-12-03 归档](FEATURE-STATUS-ARCHIVE-20261203.md) 和 [2026-11-30 归档](FEATURE-STATUS-ARCHIVE-20261130.md)。
 
 ## 1. 当前项目快照
 
@@ -15,7 +15,7 @@
 | 证据口径 | 以精确 PR HEAD 的实际执行 job 和部署回执为准；文档／scope 通过不等于产品验收 |
 | DS-06C | PR [#207](https://github.com/Fan6512/una-seller/pull/207) 已 Squash Merge，merge `1705e9763d63584e43234b35ce85bf2774486652`；代码 HEAD `c314b1bf`，文档 HEAD `8b9ec96d`。PR CI [48079780101](https://github.com/Fan6512/una-seller/actions/runs/48079780101) SUCCESS；174 项前端测试、editorUx 42/42、托管图片墙 35/35、TS/Vite、生产性能门禁与滚动几何门禁通过。Windows workflow [48079780236](https://github.com/Fan6512/una-seller/actions/runs/48079780236) SUCCESS，但原生 Tauri/签名按 scope 跳过；不等于真实 WebView2 验收；[#271](https://github.com/Fan6512/una-seller/pull/271) 已 Squash Merge（`805954f0b9eb3c2b6ee258ee8200d50e294afce2`），最终候选 `e29e16bc`，[PR CI 49490887858](https://github.com/Fan6512/una-seller/actions/runs/49490887858) SUCCESS（类目/Chromium 7/7、editorUx 45/45、组合校验 3/3，均零跳过；TS/Vite、100 SKU 布局及生产构建配对性能通过）；最终增量独立复审 0 阻断，用户确认实际渲染并冻结设计，待应用规格、颜色状态、净回款文案与来源数据保护四项整改闭环。[原合并 CI 49492703600](https://github.com/Fan6512/una-seller/actions/runs/49492703600) CANCELLED（后续文档提交触发并发取消，非测试失败）；由包含 #271 的 #268 合并主线 `bbabb986` [CI 49503647812](https://github.com/Fan6512/una-seller/actions/runs/49503647812) SUCCESS 补足完整回归证据（Chromium/类目 7/7、editorUx 45/45、组合校验 3/3，零跳过，100 SKU 布局/生产构建性能、TS/Vite 均通过）；接受现有窄栏响应式布局，原生 WebView2/IME/DPI、真实商品保存及端到端仍 NOT RUN，未部署、未发布、未 OTA |
 | 生产后端 | 最后经回执确认的 revision `f0b67f4f60c0a197073cebc5d689bd9dc29d5736`；0034–0036 与 T+120 有证据。本轮未回读生产，不能用 main 或健康检查推断更新已部署或业务全验收 |
-| 生产 Schema / 图片 | 0038–0045 已见于 main（0042 店铺别名、0043 批量复制、0044 站点偏好、0045 客服回复防重）；本轮无对应生产 applied 证据，不据此推断已部署 |
+| 生产 Schema / 图片 | 0038–0046 已见于 main（0042 店铺别名、0043 批量复制、0044 站点偏好、0045 客服回复防重、0046 索赔操作与退款核验）；本轮无对应生产 applied 证据，不据此推断已部署 |
 | 桌面客户端 | DS-06 收尾 [#212](https://github.com/Fan6512/una-seller/pull/212)、[#214](https://github.com/Fan6512/una-seller/pull/214)、订单详情 [#181](https://github.com/Fan6512/una-seller/pull/181)、工作台与全局 UI [#218](https://github.com/Fan6512/una-seller/pull/218) 已合并；[#220](https://github.com/Fan6512/una-seller/pull/220) 店铺别名与 0042 已合并（`2b1495d9`）。固定 Beta.1 制品不覆盖；[#216](https://github.com/Fan6512/una-seller/pull/216) Beta.2 `897aba02` 为旧 Windows QA 包，不含 #217/#218/#220 与 DESK-08 修复。[#223](https://github.com/Fan6512/una-seller/pull/223) DESK-08 已合并（`12bc397d`）；Windows 实机验收由用户于 2026-12-11 确认（逐项日志未附），未正式发布、未 OTA |
 | 商品复制 | P0：D3.5A–F 与 D3.6/D3.7/D3.8 隔离验收、独立复审已完成并合并。[#265](https://github.com/Fan6512/una-seller/pull/265) 已 Squash Merge（`e1d192e2`）；代码基线 `d12eb516` 隔离 Windows Tauri/WebView2 T0–T10 PASS（QA-only 补丁、--no-sandbox；正式发布构建/默认沙箱 NOT RUN），最终独立复审 0 阻断；仅台账变更后的 PR HEAD `d6eb6f19` [CI 49450782548](https://github.com/Fan6512/una-seller/actions/runs/49450782548) 通过。合并后 [main CI 49465337427](https://github.com/Fan6512/una-seller/actions/runs/49465337427) 四作业全 PASS，PG17 107/107、0 SKIP；默认 pacing 100 行 81.74s、Family 75.58s ≤90s、单件 lane-admission/GET gate-wait P95 基线 80.264ms / 混合 281.128ms / 增量 200.864ms ≤210ms（非端到端）。#233–#237 已核实覆盖并关闭（superseded，非单独合并）。未部署、未启用、未真实批量执行，0043 无生产 applied 回执；真实平台延迟、生产 Worker 实际进程数仍 NOT RUN。；生产发布 HOLD：先完成独立生产构建门禁设计、正式 Windows 默认沙箱验收、最新完整候选 CI、只读真实来源/生产进程数及迁移预检证据，分别授权迁移、部署、试点启用与正式发布。见 [WB-06 生产发布与启用方案](../architecture/WB-06E-PRODUCTION-RELEASE-PLAN.md)。 |
 | #272 采集工作台 | [#272](https://github.com/Fan6512/una-seller/pull/272) 已 Squash Merge（`a114fb84ae7bb641471032511594c9b99720828f`），[主线 CI 49480622841](https://github.com/Fan6512/una-seller/actions/runs/49480622841) SUCCESS；精确 PR CI [49476931112](https://github.com/Fan6512/una-seller/actions/runs/49476931112)、[增量复审](https://github.com/Fan6512/una-seller/pull/272#pullrequestreview-6345795184) 通过；PG17 包级、Race、重启、editorUx 44/44 零跳过、TS/Vite 通过。Windows scope/previous-validation 通过但原生 NOT RUN；真实平台拒绝回执待验证，未部署、未发布、未 OTA。仅本项更新，不代替 WB-06 #273 专项台账收尾 |
@@ -51,7 +51,7 @@
 - **下一步试点。** ARCH-OPT-02A 只处理启动、取消、等待、释放的生命周期边界；ARCH-OPT-03A 只选一个低风险只读调用。不改业务任务、API 或 Schema，不挤占批量复制与桌面验收。采购/物流有实际外部系统再接单适配器。
 - **后续优化：** 先处理安全及数据正确性（采集会话隔离、订单续跑发布验证、刊登不完整字段保护）；性能先合并刊登查询与列表刷新，再按首屏路线拆包。以请求次数、PG 查询量、Windows P50/P95 对照为准，不承诺整机 100 倍。
 
-- **非本轮：** #179 AI-03、#156 发布自动化、#171 客户端验收文档 PR 暂不占当前两条开发线；不因此延后必要实机验收。#194/#232 已关闭、未合并，历史方案不恢复。团队/子账号权限、充值、支付、订阅、多租户等 M4 商业化能力继续冻结。未获批准不调用真实付费 Provider。
+- **非本轮：** #179 AI-03、#156 发布自动化 暂不占当前两条开发线；不因此延后必要实机验收。#171 客户端验收文档与 #194/#232 已关闭、未合并，历史方案不恢复。团队/子账号权限、充值、支付、订阅、多租户等 M4 商业化能力继续冻结。未获批准不调用真实付费 Provider。
 - **DS-07 运营中心：** 先确认 FIN-02A/02B/OPS-05 的真实 API 口径与覆盖率，再做 KPI、趋势、站点分布、商品排行和待办；未知利润不显示为零。
 - **刊登工作台。** [#262](https://github.com/Fan6512/una-seller/pull/262) 已合并，隔离 PG17 模拟 8/8；只验证单商品／单店／单站点成功、受控恢复重试和超时不重发。[#259](https://github.com/Fan6512/una-seller/pull/259) 已合并刊登需求台账，细则见 §4.4。真实首单仍须准备可售商品、验证店铺与目标站点，图片上传和真实刊登分别授权；不提前扩批量、真实写入或标完成。
 - **DS-08 / IMG-005 / IMG-02：** 后置图片编辑器与本地背景处理；先落实原图保护、资产版本、局部填色坐标、撤销重做和引用隔离。
@@ -79,7 +79,7 @@
 - 当前状态冲突时以最新 main、实际 PR merge、对应 HEAD 的 CI、生产回执及真实验收证据为准；本文件只放当前摘要，历史逐轮证据放归档或专项报告。
 - 不因文档写入、PR 合并或 CI 通过而授权官方写入、生产迁移、Worker 启用、对象存储接入或 OTA。
 
-## 4. 固定功能 ID 总表（91 项）
+## 4. 固定功能 ID 总表（92 项）
 
 每个 ID 只有一个主状态。详细技术合同、测试过程及历史审查结论保留在关联专项文档/PR/归档中。
 
@@ -193,7 +193,7 @@
 | FIN-02B | 历史 Seller Center 订单净额确认接口（不等同资金到账） | 已部署待业务验收 | #181 收敛独立 UI，后端 `order-profit` API、迁移及历史字段继续保留；2026-12-10 只读计数为 0 条旧确认，不需要额外历史提示，不迁移/清理数据。真正资金结算/到账须以转账批次和收款流水证据另行建设 | [#181](https://github.com/Fan6512/una-seller/pull/181) · [#191](https://github.com/Fan6512/una-seller/pull/191) |
 | FIN-03 | 高级财务统计与利润分析 | 候选 | 等 FIN-01/02 的净回款、退款、汇率、成本口径收口后再立项 | — |
 
-### 4.6 运营、Webhook、客服与模块边界（15）
+### 4.6 运营、Webhook、客服与模块边界（16）
 
 | ID | 功能范围 | 当前状态 | 下一门禁 / 说明 | 证据 |
 |---|---|---|---|---|
@@ -230,9 +230,9 @@
 ## 6. 维护入口与历史
 
 - **当前功能状态、执行顺序、生产边界：** 只维护本文件。
-- **业务阶段路线：** [DELIVERY.md](../architecture/DELIVERY.md)，只描述 M0–M4 交付目标，不复制 91 个 ID 的状态。
+- **业务阶段路线：** [DELIVERY.md](../architecture/DELIVERY.md)，只描述 M0–M4 交付目标，不复制各功能 ID 的状态。
 - **桌面视觉与交互合同：** [UNA-DESIGN-SYSTEM-V1.0.md](UNA-DESIGN-SYSTEM-V1.0.md)，只描述设计规范与 DS 包边界；当前进度引用本文件。
 - **历史审查过程：** [2026-12-08 重构前快照](FEATURE-STATUS-ARCHIVE-20261208.md)及更早归档。历史记录不作为现行状态来源。
 - **专项证据：** 生产部署报告、独立审查报告、PR/CI run 和真实业务验收回执；本台账只摘录当前结论与下一门禁。
 
-维护本文件时，先核对 main SHA 和对应 CI，再核对开放 PR、生产部署回执与用户实测；更新后检查第 4 节的 91 个 ID 恰好各出现一次、链接有效、无旧状态残留。
+维护本文件时，先核对 main SHA 和对应 CI，再核对开放 PR、生产部署回执与用户实测；更新后检查第 4 节每个 ID 只出现一次、分组与总数相符、链接有效、无旧状态残留。
