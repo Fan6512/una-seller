@@ -7,10 +7,10 @@ import { editCopyImages } from "./ownProducts";
 import type { CopyImageEdit, CopyImageState } from "./copyImageModel";
 import type { CopyTaskStore } from "./copyTaskStore";
 import ListingFieldsEditor from "./ListingFieldsEditor";
-import { initialListingFields,listingTextCount,validateListingFields,type ListingFields } from "./listingFields";
+import { initialListingFields,listingTextCount,validateDraftListingFields,type ListingFields } from "./listingFields";
 import { formatMoney } from "./collections";
 import { getOwnProduct, getOwnProductPage, updateOwnProduct, OWN_PRODUCT_PAGE_SIZE, ProductRequestError, type OwnProduct, type OwnProductSummary } from "./ownProducts";
-import { confirmPublication, getPublicationTargets, type ProductPublicationTarget } from "./ownProducts";
+import { confirmPublication, getPublicationTargets, publicationRejectionReason, type ProductPublicationTarget } from "./ownProducts";
 import { getSiteTitleMode, type SiteTitleMode } from "./titleModePreference";
 import { formatOwnProductAddedAt, resolveOwnProductDateRange, type OwnProductDatePreset, type OwnProductSort } from "./productDateFilters";
 import { emptyProductPageFallback, saveFailureMessage, saveNeedsReadback, WORKBENCH_SAVE_TIMEOUT_MS } from "./workbenchRules";
@@ -136,8 +136,8 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     const currentValidation=count(current.description)>20000?"历史描述超过 20000 字符，请先在下方处理历史数据":
       count(current.notes)>5000?"整理备注不能超过 5000 字符":
       listingTextCount(current.title)>500?"商品标题不能超过 500 字符":
-      validateListingFields(current.listing_fields,product.listing_fields.titles);
-    if(currentValidation||!current.title.trim())return false;
+      validateDraftListingFields(current.listing_fields,product.listing_fields.titles);
+    if(currentValidation)return false;
     mutation.current=true;saveInFlight.current=true;setSaving(true);setStatus("");
     try {
       const {product:next}=await updateOwnProduct(product.id,{...current,revision:product.revision},AbortSignal.any([authLifetime(),AbortSignal.timeout(WORKBENCH_SAVE_TIMEOUT_MS)]));
@@ -196,14 +196,14 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     onRegisterSave(invokeSave);
     return ()=>onRegisterSave(null);
   },[onRegisterSave]);
-  const listingValidation=useSyncExternalStore(store.subscribe,()=>validateListingFields(store.getSnapshot().listing_fields,product?.listing_fields.titles));
+  const listingValidation=useSyncExternalStore(store.subscribe,()=>validateDraftListingFields(store.getSnapshot().listing_fields,product?.listing_fields.titles));
   const legacyDescriptionOversize = count(fields.description) > 20000;
   const validation = legacyDescriptionOversize ? "历史描述超过 20000 字符，请先在下方处理历史数据"
     : count(fields.notes) > 5000 ? "整理备注不能超过 5000 字符"
     : listingTextCount(fields.title) > 500 ? "商品标题不能超过 500 字符"
     : listingValidation;
   const aiProduct=useMemo(()=>product?{own_product_id:product.id,expected_revision:product.revision}:undefined,[product]);
-  const valid = !validation && fields.title.trim().length > 0;
+  const valid = !validation;
   return <>
     <WorkbenchViewControls view={split.view} onChange={split.setView} detailAvailable={selected!==null&&!listError} />
     <div ref={workspaceRef} className="workspace" data-workbench-view={effectiveWorkbenchView(split.view,selected!==null&&!listError)}
@@ -306,12 +306,21 @@ function ProductPublication({product,disabled}: {product:OwnProduct;disabled:boo
   const [mode,setMode]=useState<SiteTitleMode>(getSiteTitleMode);
   const [loading,setLoading]=useState(false);
   const [busy,setBusy]=useState(false);
-  const [message,setMessage]=useState("");
+  const [loadMessage,setLoadMessage]=useState("");
+  const [messages,setMessages]=useState<Record<string,string>>({});
   const [refresh,setRefresh]=useState(0);
-  const [result,setResult]=useState<Awaited<ReturnType<typeof confirmPublication>>|null>(null);
-  const [uncertain,setUncertain]=useState(false);
+  const [results,setResults]=useState<Record<string,Awaited<ReturnType<typeof confirmPublication>>|null>>({});
+  const [uncertainStores,setUncertainStores]=useState<Record<string,boolean>>({});
+  const [staleRevision,setStaleRevision]=useState(false);
   const key=(target: ProductPublicationTarget)=>target.store_id+":"+target.site_id;
   const target=targets.find(t=>key(t)===selection);
+  const targetKey=target?key(target):"";
+  const result=results[targetKey]??null;
+  const message=messages[targetKey]||loadMessage;
+  // Feedback belongs to the site; the durable creation reservation belongs
+  // to the product/store. An unresolved create must still block sibling sites.
+  const uncertain=Boolean(target&&uncertainStores[target.store_id]);
+  const siblingReserved=Boolean(target&&!target.state&&targets.some(t=>t.store_id===target.store_id&&t.site_id!==target.site_id&&t.state&&t.state!=="rejected"));
   useEffect(()=>{
     if(!open)return;
     const controller=new AbortController();
@@ -319,9 +328,16 @@ function ProductPublication({product,disabled}: {product:OwnProduct;disabled:boo
     void getPublicationTargets(product.id,controller.signal).then(({targets:next})=>{
       if(controller.signal.aborted)return;
       setTargets(next);
+      // A lost client reply can be reconciled by durable rejection history.
+      const recovered=next.filter(t=>t.state==="rejected"&&uncertainStores[t.store_id]);
+      if(recovered.length){
+        setStaleRevision(true);
+        setUncertainStores(old=>{const updated={...old};for(const t of recovered)delete updated[t.store_id];return updated;});
+        setMessages(old=>{const updated={...old};for(const t of recovered)delete updated[key(t)];return updated;});
+      }
       setSelection(current=>next.some(t=>key(t)===current)?current:next[0]?key(next[0]):"");
     }).catch(e=>{
-      if(!controller.signal.aborted)setMessage(e instanceof Error?e.message:"读取刊登目标失败");
+      if(!controller.signal.aborted)setLoadMessage(e instanceof Error?e.message:"读取刊登目标失败");
     }).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return ()=>controller.abort();
   },[product.id,open,refresh]);
@@ -330,28 +346,45 @@ function ProductPublication({product,disabled}: {product:OwnProduct;disabled:boo
   const title=fields.titles?.[regional];
   const regionalDescription=fields.descriptions?.[regional];
   const submit=async()=>{
-    if(!target||busy||loading||(!target.state&&(disabled||uncertain)))return;
+    if(!target||target.state==="rejected"||busy||loading||(!target.state&&(disabled||uncertain||siblingReserved||staleRevision)))return;
     if(!target.state&&!window.confirm("确认刊登已保存的产品到 "+target.store_name+" · "+target.site_id+" / Remote？"))return;
-    setBusy(true);setMessage("");setResult(null);
+    const selectedKey=key(target);
+    setBusy(true);setLoadMessage("");
+    setMessages(old=>({...old,[selectedKey]:""}));
+    setResults(old=>({...old,[selectedKey]:null}));
     try{
-      const next=await confirmPublication(product.id,target,new AbortController().signal,target.state?undefined:{
+      const next=await confirmPublication(product.id,target,AbortSignal.any([authLifetime(),AbortSignal.timeout(65000)]),target.state?undefined:{
         expected_revision:product.revision,title_mode:mode,
       });
-      setResult(next);
-      setUncertain(false);
-      setTargets(old=>old.map(t=>key(t)===key(target)?{...t,state:next.state}:t));
+      if(next.site_id!==target.site_id)throw new Error("刊登回执站点不匹配");
+      setResults(old=>({...old,[selectedKey]:next}));
+      if(next.state==="rejected"){
+        // Release invalidated the saved revision. Do not submit again from
+        // this stale editor; the user must reload and obtain new approval.
+        setStaleRevision(true);
+        setUncertainStores(old=>({...old,[target.store_id]:false}));
+        setTargets(old=>old.map(t=>key(t)===selectedKey?{...t,state:"rejected",platform_http_status:next.platform_http_status,platform_error_code:next.platform_error_code}:t));
+        setMessages(old=>({...old,[selectedKey]:""}));
+        return;
+      }
+      setUncertainStores(old=>({...old,[target.store_id]:false}));
+      const state=next.state;
+      setTargets(old=>old.map(t=>key(t)===key(target)?{...t,state}:t));
+      setRefresh(n=>n+1);
     }catch(e){
-      if(!target.state&&(!(e instanceof ProductRequestError)||e.status>=500||e.status===409||e.status===401)){
-        setUncertain(true);
+      const detail=e instanceof Error?e.message:"无法确认刊登结果";
+      const definiteInputRejection=!target.state&&e instanceof ProductRequestError&&[400,403,404,415,422].includes(e.status);
+      if(!target.state&&!definiteInputRejection){
+        setUncertainStores(old=>({...old,[target.store_id]:true}));
         setRefresh(n=>n+1);
       }
-      setMessage(e instanceof Error?e.message:"刊登结果待核实");
+      setMessages(old=>({...old,[selectedKey]:(definiteInputRejection?"刊登失败：":"刊登结果待核实：")+detail.replace("missing required attribute ","缺少必填属性 ")}));
     }finally{setBusy(false);}
   };
   if(!open)return <button type="button" disabled={disabled} onClick={()=>{setMode(getSiteTitleMode());setOpen(true);}}>准备刊登</button>;
   return <div className="working-draft">
     <label>刊登目标
-      <select value={selection} disabled={busy||loading} onChange={e=>{setSelection(e.target.value);setResult(null);setMessage("");}}>
+      <select value={selection} disabled={busy||loading} onChange={e=>setSelection(e.target.value)}>
         {!targets.length&&<option value="">{loading?"读取中…":"暂无获批目标"}</option>}
         {targets.map(t=><option key={key(t)} value={key(t)}>{t.store_name} · {t.site_id} / Remote {t.listing_type_id??""}</option>)}
       </select>
@@ -366,15 +399,19 @@ function ProductPublication({product,disabled}: {product:OwnProduct;disabled:boo
       <p>英文 Family 名 · {fields.titles?.en||"待填写"}</p>
       {mode==="localized"&&<p>站点标题 · {title||"待填写"}。{regionalDescription?.trim()?"使用已保存的站点描述。":"沿用英文描述。"}</p>}
     </>}
-    {target?.state&&<p role="status">{target.state==="success"?"官方商品身份已确认":target.state==="submitting"?"正在提交":"刊登结果待核实"}</p>}
+    {target?.state&&target.state!=="rejected"&&<p role="status">{target.state==="success"?"官方商品身份已确认":target.state==="submitting"?"正在提交":"刊登结果待核实"}</p>}
+    {target?.state==="rejected"&&<p role="alert">刊登失败：{publicationRejectionReason(target)}。已确认未创建，请重新加载商品、修正资料并取得新修订的刊登授权后，再主动刊登。</p>}
+    {staleRevision&&target?.state!=="rejected"&&<p>商品修订已变化，请重新加载商品后再提交。</p>}
     {result&&<ul>{result.variants.map(v=><li key={v.Key}>{v.Listing.SKU} · {v.Listing.ItemID}{!v.TitleVerified&&" · 站点标题待核实"}</li>)}
       {result.pending.length>0&&<li>{result.pending.length} 个规格待核实</li>}</ul>}
+    {result&&result.state!=="rejected"&&publicationRejectionReason(result)&&<p role="alert">平台返回拒绝：{publicationRejectionReason(result)}。尚无未创建的可靠证据，请联系管理员核实原尝试；确认未创建并取得新修订授权后可重新刊登，不自动重发。</p>}
     {message&&<p role="alert">{message}</p>}
-    {uncertain&&<p>创建结果待核实，请刷新目标并读取已有尝试。</p>}
+    {uncertain&&target?.state!=="rejected"&&result?.state!=="rejected"&&<p>该店铺有创建结果待核实，暂不能提交同店其他站点；其他店铺不受影响。请刷新目标并读取已有尝试。</p>}
+    {siblingReserved&&<p>该店铺已有刊登尝试，请切换到对应站点读取结果，不可重复创建。</p>}
     <div className="own-editor-actions">
-      <button type="button" disabled={busy||loading} onClick={()=>{setMessage("");setRefresh(n=>n+1);}}>刷新目标</button>
-      {target&&<button type="button" className="primary-button"
-        disabled={busy||loading||(!target.state&&(disabled||uncertain||(mode==="localized"&&!title?.trim())))}
+      <button type="button" disabled={busy||loading} onClick={()=>{setLoadMessage("");setRefresh(n=>n+1);}}>刷新目标</button>
+      {target&&target.state!=="rejected"&&<button type="button" className="primary-button"
+        disabled={busy||loading||(!target.state&&(disabled||uncertain||siblingReserved||staleRevision))}
         onClick={()=>void submit()}>{busy?"处理中…":target.state?"读取官方结果":"确认刊登"}</button>}
     </div>
   </div>;

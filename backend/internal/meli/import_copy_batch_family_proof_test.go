@@ -1,10 +1,12 @@
 package meli
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -45,7 +47,7 @@ func TestWB06D35CFamilyMappingProofReadsEachMissingMemberOnce(t *testing.T) {
 		}
 		return json.Unmarshal(raw, target)
 	}
-	proof, err := readCopyBatchFamilyMappingProof(owner, "100", "500", []string{"U1", "U2", "U3"}, get, preloaded, time.Now())
+	proof, err := (&copyBatchFamilyProgress{}).readCopyBatchFamilyMappingProof(owner, "100", "500", []string{"U1", "U2", "U3"}, get, preloaded, time.Now())
 	if err != nil || validateCopyBatchFamilyProof(proof) != nil {
 		t.Fatalf("Family proof mapping read failed: %v", err)
 	}
@@ -61,12 +63,115 @@ func TestWB06D35CFamilyMappingProofReadsEachMissingMemberOnce(t *testing.T) {
 		failureCalls[path]++
 		return providerErr
 	}
-	if _, err := readCopyBatchFamilyMappingProof(owner, "100", "500", []string{"U1", "U2"}, failingGet, preloaded, time.Now()); !errors.Is(err, providerErr) {
+	if _, err := (&copyBatchFamilyProgress{}).readCopyBatchFamilyMappingProof(owner, "100", "500", []string{"U1", "U2"}, failingGet, preloaded, time.Now()); !errors.Is(err, providerErr) {
 		t.Fatalf("provider mapping failure was not propagated: %v", err)
 	}
 	if failureCalls["/marketplace/user-products/U1/mapping"] != 0 ||
 		failureCalls["/marketplace/user-products/U2/mapping"] != 1 {
 		t.Fatalf("failed mapping read counts=%v", failureCalls)
+	}
+}
+
+func TestWB06D35CFamilyMemberResume(t *testing.T) {
+	const owner = "11111111-1111-4111-8111-111111111111"
+	members := []string{"U3", "U1", "U2"}
+	preloaded := map[string][]importUPMapping{"U1": {copyBatchProofTestMapping("U1", "CBT10", "MLM10")}}
+	observed := time.Now().UTC()
+	var progress copyBatchFamilyProgress
+	get := func(path string, target any) error {
+		switch path {
+		case "/marketplace/user-products/U2/mapping":
+			*target.(*[]importUPMapping) = []importUPMapping{copyBatchProofTestMapping("U2", "CBT20", "MLM20")}
+			return nil
+		case "/marketplace/user-products/U3/mapping":
+			return ErrCopyBatchCoordinatorStepYield
+		}
+		t.Fatalf("unexpected GET %s", path)
+		return nil
+	}
+	_, err := progress.readCopyBatchFamilyMappingProof(owner, "100", "500", members, get, preloaded, observed)
+	if !errors.Is(err, ErrCopyBatchCoordinatorStepYield) || progress.Prefix == nil || len(progress.Prefix.Mappings) != 2 ||
+		validateCopyBatchFamilyProof(*progress.Prefix) == nil {
+		t.Fatalf("expected incomplete prefix after two members: %v", err)
+	}
+	raw, err := json.Marshal(progress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := func() copyBatchFamilyProgress {
+		var restored copyBatchFamilyProgress
+		if err := json.Unmarshal(raw, &restored); err != nil {
+			t.Fatal(err)
+		}
+		return restored
+	}
+	for _, change := range []string{"digest", "membership", "selected", "merchant"} {
+		t.Run(change, func(t *testing.T) {
+			saved := restore()
+			current := slices.Clone(members)
+			merchant, selected := "100", preloaded
+			switch change {
+			case "digest":
+				saved.Prefix.Mappings[1].Aliases[0].ItemID = "MLM21"
+			case "membership":
+				current[0] = "U4"
+			case "selected":
+				selected = map[string][]importUPMapping{"U1": {copyBatchProofTestMapping("U1", "CBT10", "MLM12")}}
+			case "merchant":
+				merchant = "101"
+			}
+			_, err := saved.readCopyBatchFamilyMappingProof(owner, merchant, "500", current, func(string, any) error {
+				t.Fatal("GET after identity drift")
+				return nil
+			}, selected, observed)
+			if !errors.Is(err, ErrListingIdentity) || saved.Prefix != nil {
+				t.Fatalf("stale prefix reused: %v", err)
+			}
+		})
+	}
+	saved := restore()
+	calls := 0
+	proof, err := saved.readCopyBatchFamilyMappingProof(owner, "100", "500", members, func(path string, target any) error {
+		calls++
+		if path != "/marketplace/user-products/U3/mapping" {
+			t.Fatalf("unexpected replay %s", path)
+		}
+		*target.(*[]importUPMapping) = []importUPMapping{copyBatchProofTestMapping("U3", "CBT30", "MLM30")}
+		return nil
+	}, preloaded, observed.Add(time.Hour))
+	if err != nil || calls != 1 || saved.Prefix != nil || !proof.ObservedAt.Equal(observed) || validateCopyBatchFamilyProof(proof) != nil {
+		t.Fatalf("resume calls=%d err=%v", calls, err)
+	}
+}
+
+func TestWB06D35CSelectedMemberBeyondPausedPrefix(t *testing.T) {
+	const owner = "11111111-1111-4111-8111-111111111111"
+	members := []string{"U1", "U2", "U3"}
+	preloaded := map[string][]importUPMapping{"U3": {copyBatchProofTestMapping("U3", "CBT30", "MLM30")}}
+	progress := copyBatchFamilyProgress{SelectedUP: "U3"}
+	_, firstErr := progress.readCopyBatchFamilyMappingProof(owner, "100", "500", members,
+		func(string, any) error { return ErrCopyBatchCoordinatorStepYield }, preloaded, time.Now().Add(-time.Hour))
+	if !errors.Is(firstErr, ErrCopyBatchCoordinatorStepYield) || progress.Prefix != nil || progress.SelectedDigest == "" {
+		t.Fatalf("before first member: %v", firstErr)
+	}
+	get := func(path string, target any) error {
+		if path == "/marketplace/user-products/U1/mapping" {
+			*target.(*[]importUPMapping) = []importUPMapping{copyBatchProofTestMapping("U1", "CBT10", "MLM10")}
+			return nil
+		}
+		return ErrCopyBatchCoordinatorStepYield
+	}
+	_, err := progress.readCopyBatchFamilyMappingProof(owner, "100", "500", members, get, preloaded, time.Now())
+	if !errors.Is(err, ErrCopyBatchCoordinatorStepYield) || progress.Prefix == nil || len(progress.Prefix.Mappings) != 1 {
+		t.Fatalf("missing U1 prefix: %v", err)
+	}
+	preloaded["U3"][0].Links[0].Item = "MLM31"
+	_, err = progress.readCopyBatchFamilyMappingProof(owner, "100", "500", members, func(string, any) error {
+		t.Fatal("mapping drift should abort before sibling reads")
+		return nil
+	}, preloaded, time.Now())
+	if !errors.Is(err, ErrListingIdentity) {
+		t.Fatalf("changed selected mapping accepted: %v", err)
 	}
 }
 
@@ -178,6 +283,44 @@ func TestWB06D35CFamilyProofRejectsIncompleteAndConflictingCoverage(t *testing.T
 	}
 }
 
+func TestWB06D35CFamilyProofCanonicalCapacity(t *testing.T) {
+	const owner = "11111111-1111-4111-8111-111111111111"
+	proof, err := copyBatchFamilyProofFromMappings(owner, "100", "500", []string{"U1"},
+		map[string][]importUPMapping{"U1": {copyBatchProofTestMapping("U1", "CBT10", "MLM10")}}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := canonicalCopyBatchFamilyProofBytes(proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := &proof.Mappings[0].Aliases[0]
+	root := alias.Root
+	alias.Root = "CBT999"
+	proof.Digest = "bad"
+	if err := validateCopyBatchFamilyProof(proof); !errors.Is(err, ErrListingIdentity) {
+		t.Fatalf("invalid identity masked by digest: %v", err)
+	}
+	alias.Root = root
+	alias.LogisticType += strings.Repeat("x", (16<<20)-len(raw))
+	if err := sealCopyBatchFamilyProof(&proof); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = canonicalCopyBatchFamilyProofBytes(proof)
+	if err != nil || len(raw) != 16<<20 {
+		t.Fatalf("exact limit: bytes=%d err=%v", len(raw), err)
+	}
+	proof.ObservedAt = proof.ObservedAt.In(time.FixedZone("UTC+8", 8*60*60))
+	offset, err := canonicalCopyBatchFamilyProofBytes(proof)
+	if err != nil || !bytes.Equal(offset, raw) {
+		t.Fatalf("offset changed canonical bytes: %d err=%v", len(offset), err)
+	}
+	alias.LogisticType += "x"
+	if err := sealCopyBatchFamilyProof(&proof); !errors.Is(err, ErrCopyBatchCapacityExceeded) || !errors.Is(err, errCopyBatchProofCapacity) || proof.Digest != "" {
+		t.Fatalf("oversized proof sealed: %v", err)
+	}
+}
+
 func TestWB06D35CFamilyProofUsesPerUPAliasLimit(t *testing.T) {
 	owner := "11111111-1111-4111-8111-111111111111"
 	members := []string{"U1", "U2"}
@@ -283,5 +426,20 @@ func TestWB06D35CFamilyProofBindsPlannerAndOptionalIdentityFields(t *testing.T) 
 	resolution := copyBatchResolution{State: copyBatchResolved, Selection: selection, Merchant: "100", Identity: &withoutProof}
 	if _, err := planCopyBatchWithFamilyProof(owner, "22222222-2222-4222-8222-222222222222", []copyBatchSelection{selection}, []copyBatchResolution{resolution}); !errors.Is(err, ErrListingIdentity) {
 		t.Fatalf("release planner accepted UP candidate without Family proof: %v", err)
+	}
+}
+func TestWB06D35CFamilyAggregateAliasBudget(t *testing.T) {
+	var members []string
+	mappings := map[string][]importUPMapping{}
+	for i := 0; i <= importSegmentReads; i++ {
+		up := fmt.Sprintf("U%d", i/500+1)
+		if i%500 == 0 {
+			members = append(members, up)
+		}
+		mappings[up] = append(mappings[up], copyBatchProofTestMapping(up, fmt.Sprintf("CBT%d", 10000+i), fmt.Sprintf("MLM%d", 20000+i)))
+	}
+	_, err := copyBatchFamilyProofFromMappings("11111111-1111-4111-8111-111111111111", "100", "500", members, mappings, time.Now())
+	if !errors.Is(err, ErrCopyBatchCapacityExceeded) {
+		t.Fatalf("aggregate alias limit: %v", err)
 	}
 }

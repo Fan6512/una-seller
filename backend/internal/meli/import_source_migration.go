@@ -164,6 +164,10 @@ func readImportMigration(parent ImportSourceItem, get importGetter) (*ImportSour
 // Resolve the old entry to the same current Family key as a direct UP read.
 // A split family or missing migrated member never yields a legacy candidate.
 func resolveMigratedImport(owner, merchant string, markets []Marketplace, preferred ListingScope, migration ImportSourceMigration, get importGetter) (ImportSource, error) {
+	return resolveMigratedImportMode(owner, merchant, markets, preferred, migration, get, false)
+}
+
+func resolveMigratedImportMode(owner, merchant string, markets []Marketplace, preferred ListingScope, migration ImportSourceMigration, get importGetter, batchFamily bool) (ImportSource, error) {
 	// The official new parent contains marketplace_items. Try the first
 	// migrated parent, with deterministic preference for the selected site.
 	var root ImportSourceItem
@@ -191,7 +195,7 @@ func resolveMigratedImport(owner, merchant string, markets []Marketplace, prefer
 			if market.SiteID != link.Site || market.LogisticType != link.Logistic {
 				continue
 			}
-			result, err := readImportSourceMode(owner, merchant, markets, ListingScope{Site: link.Site, Logistic: link.Logistic}, market.UserID.String(), link.Item, get, false)
+			result, err := readImportSourceWithMode(owner, merchant, markets, ListingScope{Site: link.Site, Logistic: link.Logistic}, market.UserID.String(), link.Item, get, importSourceReadMode{batchFamily: batchFamily})
 			if err != nil {
 				return ImportSource{}, err
 			}

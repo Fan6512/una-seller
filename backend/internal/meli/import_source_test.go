@@ -1,12 +1,15 @@
 package meli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -139,6 +142,20 @@ func TestWB06D35CImportSourceRetainsCumulativeAliasLimit(t *testing.T) {
 	if !errors.Is(err, ErrImportSourceIncomplete) {
 		t.Fatalf("501 aliases across two UPs were accepted in a single-source read: %v", err)
 	}
+
+	// This is the same complete reader that receives frozen mappings from
+	// the batch child. It keeps its own per-UP limit rather than borrowing
+	// the ordinary reader's cumulative limit.
+	batch, err := readBatchImportSource("owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"},
+		"201", "MLM1", importFixtureGetter(t, fixtures))
+	if err != nil || len(batch.Variants) != 2 || len(batch.Variants[0].Aliases) != 250 || len(batch.Variants[1].Aliases) != 251 {
+		t.Fatalf("batch Family could not read 501 aliases across two UPs: variants=%d error=%v", len(batch.Variants), err)
+	}
+	_, err = readBatchImportSource("owner", "100", importTestMarkets(), ListingScope{"MLM", "remote"},
+		"201", "MLM1", importFixtureGetter(t, buildFixtures(1, 501)))
+	if !errors.Is(err, ErrImportSourceIncomplete) {
+		t.Fatalf("batch accepted 501 aliases on one UP: %v", err)
+	}
 }
 
 func TestWB06D35CImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
@@ -170,7 +187,7 @@ func TestWB06D35CImportSourceUPFamilyCrossSiteAndVariants(t *testing.T) {
 	}
 	const proofOwner = "11111111-1111-4111-8111-111111111111"
 	candidate, candidateErr := readImportIdentityCandidateWithFamilyProof(
-		proofOwner, "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM11", countingGet)
+		proofOwner, "100", importTestMarkets(), ListingScope{"MLM", "remote"}, "201", "MLM11", countingGet, &copyBatchFamilyProgress{})
 	if candidateErr != nil || candidate.FamilyProof == nil ||
 		!reflect.DeepEqual(candidate.Members, []string{"U1", "U2"}) {
 		t.Fatalf("selected-UP identity reader did not produce complete Family proof: %+v %v", candidate, candidateErr)
@@ -433,4 +450,316 @@ func TestImportAliasCoverageExplicitAndAbsentEvidence(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWB06D35CAliasAuthorizationRequiresCurrentMarkets(t *testing.T) {
+	markets := []Marketplace{{UserID: "201", SiteID: "MLM", LogisticType: "remote"}}
+	mx := importLink{Item: "MLM11", Site: "MLM", Logistic: "remote", Seller: "201", SellerID: "201"}
+	br := importLink{Item: "MLB12", Site: "MLB", Logistic: "remote", Seller: "202", SellerID: "202"}
+	for _, tc := range []struct {
+		name            string
+		parent, mapping []importLink
+		want            error
+	}{
+		{"authorized mapping without parent evidence", nil, []importLink{mx}, nil},
+		{"mapping alias outside authorized markets", nil, []importLink{br}, ErrListingIdentity},
+		{"unavailable parent alias is not required", []importLink{mx, br}, []importLink{mx}, nil},
+		{"unavailable parent alias cannot be reintroduced", []importLink{mx, br}, []importLink{mx, br}, ErrImportSourceIncomplete},
+		{"foreign seller in authorized site", nil, []importLink{{Item: "MLM11", Site: "MLM", Logistic: "remote", Seller: "999"}}, ErrListingIdentity},
+		{"unapproved logistics in authorized site", nil, []importLink{{Item: "MLM11", Site: "MLM", Logistic: "flex"}}, ErrListingIdentity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := verifyImportAliasCoverage(tc.parent, tc.mapping, markets); !errors.Is(err, tc.want) {
+				t.Fatalf("alias coverage error=%v, want %v", err, tc.want)
+			}
+		})
+	}
+	// Both entry points use the same Legacy source reader. An absent parent
+	// alias array must not let a mapping add an unauthorized site alias.
+	fixtures := map[string]string{
+		"/marketplace/items/MLM11?include_attributes=all": `{"id":"MLM11","site_id":"MLM","seller_id":201,"user_logistic_type":"remote","cbt_item_id":"CBT1","title":"Mexico"}`,
+		"/marketplace/items/CBT1?include_attributes=all":  `{"id":"CBT1","site_id":"CBT","seller_id":100,"title":"Product","variations":[{"id":10}]}`,
+		"/marketplace/items/CBT1/migration_live_listing":  `{"item_id":"CBT1","site_id":"CBT","migration_completed":null,"activation_completed":null,"new_items":[]}`,
+		"/items/CBT1/marketplace_items":                   `{"item_id":"CBT1","marketplace_items":[{"item_id":"MLM11","site_id":"MLM","logistic_type":"remote","user_id":201,"seller_id":201},{"item_id":"MLB12","site_id":"MLB","logistic_type":"remote","user_id":202,"seller_id":202}]}`,
+	}
+	get := importFixtureGetter(t, fixtures)
+	readers := []struct {
+		name string
+		read func(string, string, []Marketplace, ListingScope, string, string, importGetter) (ImportSource, error)
+	}{
+		{"single", readImportSource},
+		{"batch", readBatchImportSource},
+	}
+	for _, reader := range readers {
+		t.Run(reader.name+" reader rejects unapproved mapping alias", func(t *testing.T) {
+			got, err := reader.read("owner", "100", markets, ListingScope{"MLM", "remote"}, "201", "MLM11", get)
+			if !errors.Is(err, ErrListingIdentity) || !reflect.DeepEqual(got, ImportSource{}) {
+				t.Fatalf("unapproved Legacy mapping alias returned source=%+v err=%v, want empty source and ErrListingIdentity", got, err)
+			}
+		})
+	}
+}
+
+func TestWB06D35FFairSchedulerWeightsUseObservedLatency(t *testing.T) {
+	gate := importSourceRequestGate{interval: time.Nanosecond}
+	samples := []struct {
+		lane    importSourceLane
+		latency time.Duration
+	}{
+		{importSourceLaneSingle, 40 * time.Millisecond},
+		{importSourceLaneCoordinator, 20 * time.Millisecond},
+		{importSourceLaneChild, 30 * time.Millisecond},
+	}
+	for _, sample := range samples {
+		if err := gate.acquireLane(context.Background(), sample.lane); err != nil {
+			t.Fatal(err)
+		}
+		gate.releaseMeasured(http.StatusOK, "", sample.latency)
+	}
+	weights := gate.weightSnapshot()
+	if weights[importSourceLaneSingle] != 80*time.Millisecond ||
+		weights[importSourceLaneCoordinator] != 20*time.Millisecond ||
+		weights[importSourceLaneChild] != 30*time.Millisecond {
+		t.Fatalf("weights were not derived from measured lane latency: %v", weights)
+	}
+	if weights[importSourceLaneSingle] <= weights[importSourceLaneCoordinator] ||
+		weights[importSourceLaneSingle] <= weights[importSourceLaneChild] {
+		t.Fatalf("single lane is not the highest-weight lane: %v", weights)
+	}
+}
+
+func runWB06D35FGateLoad(t *testing.T, lanes []importSourceLane, requests int, latency [importSourceLaneCount]time.Duration) map[importSourceLane][]time.Duration {
+	t.Helper()
+	gate := importSourceRequestGate{interval: importSourceRequestInterval}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	var workers sync.WaitGroup
+	var mu sync.Mutex
+	waits := make(map[importSourceLane][]time.Duration, importSourceLaneCount)
+	errs := make(chan error, len(lanes))
+	for _, lane := range lanes {
+		lane := lane
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for i := 0; i < requests; i++ {
+				queuedAt := time.Now()
+				if err := gate.acquireLane(ctx, lane); err != nil {
+					errs <- err
+					return
+				}
+				wait := time.Since(queuedAt)
+				mu.Lock()
+				waits[lane] = append(waits[lane], wait)
+				mu.Unlock()
+				time.Sleep(latency[lane])
+				gate.releaseMeasured(http.StatusOK, "", latency[lane])
+			}
+		}()
+	}
+	workers.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return waits
+}
+
+func wb06D35FP95(values []time.Duration) time.Duration {
+	ordered := append([]time.Duration(nil), values...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i] < ordered[j] })
+	if len(ordered) == 0 {
+		return 0
+	}
+	index := (95*len(ordered)+99)/100 - 1
+	return ordered[index]
+}
+
+func TestWB06D35FFairSchedulerSingleP95WithinTwoPacingSlots(t *testing.T) {
+	latency := [importSourceLaneCount]time.Duration{
+		20 * time.Millisecond,
+		15 * time.Millisecond,
+		30 * time.Millisecond,
+	}
+	baseline := runWB06D35FGateLoad(t, []importSourceLane{importSourceLaneSingle}, 100, latency)
+	mixed := runWB06D35FGateLoad(t, []importSourceLane{
+		importSourceLaneSingle, importSourceLaneCoordinator, importSourceLaneChild,
+	}, 100, latency)
+	baseP95 := wb06D35FP95(baseline[importSourceLaneSingle])
+	mixedP95 := wb06D35FP95(mixed[importSourceLaneSingle])
+	if len(mixed[importSourceLaneCoordinator]) != 100 || len(mixed[importSourceLaneChild]) != 100 {
+		t.Fatalf("a batch lane starved under continuous mixed load: coordinator=%d child=%d",
+			len(mixed[importSourceLaneCoordinator]), len(mixed[importSourceLaneChild]))
+	}
+	// The deterministic admission-order test below enforces the exact two-slot
+	// bound. This wall-clock sample also includes timer/runtime jitter, so allow
+	// 10 ms beyond the two 100 ms pacing slots rather than hiding regressions
+	// behind the former one-second threshold.
+	const measurementTolerance = 10 * time.Millisecond
+	maximumRegression := 2*importSourceRequestInterval + measurementTolerance
+	if mixedP95 > baseP95+maximumRegression {
+		t.Fatalf("single request-gate P95 exceeded two pacing slots: baseline=%s mixed=%s delta=%s maximum_delta=%s",
+			baseP95, mixedP95, mixedP95-baseP95, maximumRegression)
+	}
+	t.Logf("single gate-wait P95 n=%d baseline=%s mixed n=%d mixed=%s delta=%s max_delta=%s; coordinator and child each completed 100 requests",
+		len(baseline[importSourceLaneSingle]), baseP95, len(mixed[importSourceLaneSingle]), mixedP95, mixedP95-baseP95, maximumRegression)
+}
+
+func TestWB06D35FSingleWaitBoundedByTwoPacingSlots(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		latency [importSourceLaneCount]time.Duration
+	}{
+		{"equal", [importSourceLaneCount]time.Duration{100 * time.Millisecond, 100 * time.Millisecond, 100 * time.Millisecond}},
+		{"slow coordinator", [importSourceLaneCount]time.Duration{time.Millisecond, 30 * time.Second, 5 * time.Millisecond}},
+		{"slow single", [importSourceLaneCount]time.Duration{30 * time.Second, time.Millisecond, 5 * time.Millisecond}},
+		{"slow child", [importSourceLaneCount]time.Duration{time.Millisecond, 5 * time.Millisecond, 30 * time.Second}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			gate := importSourceRequestGate{interval: time.Nanosecond, latencyEWMA: tc.latency}
+			newWaiter := func(lane importSourceLane) *importSourceGateWaiter {
+				return &importSourceGateWaiter{ctx: ctx, lane: lane, ready: make(chan struct{})}
+			}
+			gate.mu.Lock()
+			for lane := importSourceLane(0); lane < importSourceLaneCount; lane++ {
+				for i := 0; i < 4; i++ {
+					gate.queues[lane] = append(gate.queues[lane], newWaiter(lane))
+				}
+			}
+			gate.dispatchLocked()
+			gate.mu.Unlock()
+
+			var counts, gaps [importSourceLaneCount]int
+			for slot := 0; slot < 120; slot++ {
+				gate.mu.Lock()
+				w := gate.active
+				if w == nil {
+					gate.mu.Unlock()
+					t.Fatalf("no active waiter at slot %d", slot)
+				}
+				gate.queues[w.lane] = append(gate.queues[w.lane], newWaiter(w.lane))
+				gate.mu.Unlock()
+				select {
+				case <-w.ready:
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+
+				counts[w.lane]++
+				for lane := importSourceLane(0); lane < importSourceLaneCount; lane++ {
+					if lane == w.lane {
+						gaps[lane] = 0
+						continue
+					}
+					gaps[lane]++
+					limit := 3
+					if lane == importSourceLaneSingle {
+						limit = 2
+					}
+					if gaps[lane] > limit {
+						t.Fatalf("lane %d waited behind %d grants; counts=%v", lane, gaps[lane], counts)
+					}
+				}
+				gate.releaseMeasured(http.StatusOK, "", tc.latency[w.lane])
+			}
+			if counts[importSourceLaneSingle] != 60 ||
+				counts[importSourceLaneCoordinator] != 30 ||
+				counts[importSourceLaneChild] != 30 {
+				t.Fatalf("unexpected saturated lane grant counts: %v", counts)
+			}
+			t.Logf("saturated grant counts=%v observed lane latency=%v", counts, tc.latency)
+		})
+	}
+}
+
+func TestWB06D35FFairSchedulerContinuousSingleLoad(t *testing.T) {
+	gate := importSourceRequestGate{interval: time.Millisecond}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	const singleWorkers, singlePerWorker = 16, 100
+	const batchWorkers, batchPerWorker = 4, 20
+	const singleTotal = singleWorkers * singlePerWorker
+	const coordinatorTotal = batchWorkers * batchPerWorker
+	const childTotal = batchWorkers * batchPerWorker
+
+	var workers sync.WaitGroup
+	var mu sync.Mutex
+	var completed [importSourceLaneCount]int
+	var singleAtBatchCompletion int
+	var batchCompletionCaptured bool
+	errs := make(chan error, singleWorkers+2*batchWorkers)
+	startSingles := make(chan struct{})
+	firstSinglePermit := make(chan struct{}, 1)
+
+	run := func(lane importSourceLane, count int, start <-chan struct{}, notify chan<- struct{}) {
+		defer workers.Done()
+		<-start
+		for i := 0; i < count; i++ {
+			if err := gate.acquireLane(ctx, lane); err != nil {
+				errs <- err
+				return
+			}
+			if notify != nil && i == 0 {
+				select {
+				case notify <- struct{}{}:
+				default:
+				}
+			}
+			time.Sleep(500 * time.Microsecond)
+			gate.releaseMeasured(http.StatusOK, "", 500*time.Microsecond)
+			mu.Lock()
+			completed[lane]++
+			if !batchCompletionCaptured &&
+				completed[importSourceLaneCoordinator] == coordinatorTotal &&
+				completed[importSourceLaneChild] == childTotal {
+				singleAtBatchCompletion = completed[importSourceLaneSingle]
+				batchCompletionCaptured = true
+			}
+			mu.Unlock()
+		}
+	}
+
+	for i := 0; i < singleWorkers; i++ {
+		workers.Add(1)
+		go run(importSourceLaneSingle, singlePerWorker, startSingles, firstSinglePermit)
+	}
+	close(startSingles)
+	select {
+	case <-firstSinglePermit:
+	case <-ctx.Done():
+		t.Fatal("single lane did not receive its first permit")
+	}
+
+	startBatch := make(chan struct{})
+	for i := 0; i < batchWorkers; i++ {
+		workers.Add(2)
+		go run(importSourceLaneCoordinator, batchPerWorker, startBatch, nil)
+		go run(importSourceLaneChild, batchPerWorker, startBatch, nil)
+	}
+	close(startBatch)
+	workers.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if completed[importSourceLaneSingle] != singleTotal ||
+		completed[importSourceLaneCoordinator] != coordinatorTotal ||
+		completed[importSourceLaneChild] != childTotal {
+		t.Fatalf("incomplete sustained load: single=%d coordinator=%d child=%d",
+			completed[importSourceLaneSingle], completed[importSourceLaneCoordinator], completed[importSourceLaneChild])
+	}
+	if !batchCompletionCaptured || singleAtBatchCompletion <= 0 || singleAtBatchCompletion >= singleTotal {
+		t.Fatalf("batch lanes did not finish while single backlog remained: single_at_batch_completion=%d total_single=%d",
+			singleAtBatchCompletion, singleTotal)
+	}
+	t.Logf("continuous backlog: single=%d/%d before both batch lanes completed; coordinator=%d/%d child=%d/%d",
+		singleAtBatchCompletion, singleTotal, coordinatorTotal, coordinatorTotal, childTotal, childTotal)
 }

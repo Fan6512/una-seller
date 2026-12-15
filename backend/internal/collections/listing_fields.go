@@ -394,6 +394,16 @@ func (f ListingFields) prepareForSave(previous ListingFields) (*ListingFields, e
 }
 
 func (f ListingFields) Validate() error {
+	return f.validate(false)
+}
+
+// ValidateDraft permits incomplete variant values only for draft persistence.
+// All structural, length, amount and identity bounds remain shared.
+func (f ListingFields) ValidateDraft() error {
+	return f.validate(true)
+}
+
+func (f ListingFields) validate(allowIncomplete bool) error {
 	if f.VariantIdentityVersion < 0 || f.VariantIdentityVersion > 1 || !validAvailableQuantity(f.AvailableQuantity) {
 		return errors.New("invalid variant identity version or available quantity")
 	}
@@ -465,7 +475,7 @@ func (f ListingFields) Validate() error {
 				return errors.New("invalid variant fields")
 			}
 			for name, value := range v.Attributes {
-				if name == "" || value == "" || !validListingText(name, 80) || !validListingText(value, 200) {
+				if name == "" || (!allowIncomplete && value == "") || !validListingText(name, 80) || !validListingText(value, 200) {
 					return errors.New("invalid variant attribute")
 				}
 			}

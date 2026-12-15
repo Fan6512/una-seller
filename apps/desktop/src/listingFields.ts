@@ -149,7 +149,10 @@ const isDecimal=(v:string,max:number,integer:boolean)=>v===""||
   (new RegExp(integer?"^[0-9]+$":"^[0-9]+(?:\\.[0-9]+)?$").test(v)&&
     Number(v)>0&&Number(v)<=max);
 const validQuantity=(n:number|null|undefined)=>n==null||(Number.isInteger(n)&&n>=0&&n<=2147483647);
-export function validateListingFields(v:ListingFields, previousTitles?: LocalizedTitles):string {
+export function validateDraftListingFields(v:ListingFields, previousTitles?: LocalizedTitles):string {
+  return validateListingFields(v,previousTitles,true);
+}
+export function validateListingFields(v:ListingFields, previousTitles?: LocalizedTitles, allowIncomplete=false):string {
   if(!validQuantity(v.available_quantity)||v.variants?.some(x=>!validQuantity(x.available_quantity)))return "库存请输入非负整数，未填写与零库存不同";
   if(Object.values(v.titles).some(t=>listingTextCount(t)>500))return "单个语言标题不能超过 500 字符";
   for (const lang of ["es", "pt"] as const) {
@@ -161,7 +164,7 @@ export function validateListingFields(v:ListingFields, previousTitles?: Localize
   if (v.descriptions && Object.values(v.descriptions).some(text => listingTextCount(text) > 20000 || !isPlainListingText(text))) {
     return "每种语言的商品描述须为纯文本且不超过 20000 字符";
   }
-  if(!preferredTitle(v.titles))return "请至少填写一个语言的商品标题";
+  if(!allowIncomplete&&!preferredTitle(v.titles))return "请至少填写一个语言的商品标题";
   if(v.category_id && !/^CBT[0-9]{1,15}$/.test(v.category_id))return "请填写 CBT 通用类目 ID，站点类目应在上传时选择";
   if(v.category_path.length>400||v.category_id.length>60||v.brand.length>120||
     v.model.length>120||v.seller_sku.length>120||v.gtin.length>50) return "类目或基础属性过长";
@@ -177,9 +180,9 @@ export function validateListingFields(v:ListingFields, previousTitles?: Localize
   if(v.variants&&v.variants.length>100)return "规格不能超过 100 项";
   if(v.variants?.some(x=>!isMoney(x.price)||!isMoney(x.purchase_cost_cny??"")||!isMoney(x.target_net_proceeds_usd??"")||Array.from(x.seller_sku).length>120||
     (x.currency!==""&&!/^[A-Z]{3}$/.test(x.currency))||
-    (Object.keys(x.attributes).length===0&&!(x.category_attributes??[]).some(a=>a.value.trim()))||
+    (!allowIncomplete&&Object.keys(x.attributes).length===0&&!(x.category_attributes??[]).some(a=>a.value.trim()))||
     Object.keys(x.attributes).length>12||
-    Object.entries(x.attributes).some(([k,val])=>!k||!val||Array.from(k).length>80||Array.from(val).length>200)||
+    Object.entries(x.attributes).some(([k,val])=>!k||(!allowIncomplete&&!val)||Array.from(k).length>80||Array.from(val).length>200)||
     (x.category_attributes?.length??0)>12||
     (x.category_attributes??[]).some(a=>!/^CBT[0-9]{1,15}$/.test(a.category_id)||!/^[A-Z][A-Z0-9_]{0,79}$/.test(a.id)||
       Array.from(a.value).length>500||(a.value_id?.length??0)>80||(a.unit_id?.length??0)>80||
