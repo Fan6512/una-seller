@@ -24,8 +24,9 @@ import (
 )
 
 func main() {
-	if err := validateBatchCopyStartupGate(os.Getenv("UNA_SELLER_BATCH_COPY_TASKS_ENABLED")); err != nil {
-		log.Printf("batch copy remains disabled: %v", err)
+	batchRequested, batchErr := batchCopyRequested(os.Getenv("UNA_SELLER_BATCH_COPY_TASKS_ENABLED"))
+	if batchErr != nil {
+		log.Printf("batch copy remains disabled: %v", batchErr)
 	}
 	translator := configuredTranslator()
 	dictionaryDir := os.Getenv("CBT_CATEGORY_DICTIONARY_DIR")
@@ -67,8 +68,6 @@ func main() {
 	if len(os.Args) > 1 && !replayCommand && !billingProbeCommand && !billingPackGroupCommand {
 		log.Fatal("usage: api [migrate | cbt-categories update [-max-batches N] | cbt-categories review | cbt-categories incremental {plan|build|assemble|publish|rollback} | missed-feeds-replay OWNER_UUID STORE_UUID TOPIC | billing-probe OWNER_UUID STORE_UUID SITE LOGISTIC PACK_ID | billing-pack-group-probe {inventory | OWNER_UUID STORE_UUID SITE LOGISTIC PACK_ID}]")
 	}
-	// No runnable batch entry point exists in D3.5A. The reserved switch is
-	// checked above and cannot enable batch execution.
 	if os.Getenv("UNA_SELLER_CLOUD") == "1" && (dsn == "" || supabaseURL == "" || publishableKey == "") {
 		log.Fatal("cloud API requires DATABASE_URL, SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY")
 	}
@@ -102,6 +101,7 @@ func main() {
 			TokenEncryptionKey:                key,
 			ListingTasksEnabled:               os.Getenv("MELI_LISTING_SYNC_WORKER_ENABLED") == "1",
 			CopyTasksEnabled:                  copyTasksRequested,
+			BatchCopyTasksEnabled:             batchRequested,
 			AfterSalesPackRepliesEnabled:      os.Getenv("MELI_AFTER_SALES_PACK_REPLIES_ENABLED") == "1",
 			AfterSalesClaimRepliesEnabled:     os.Getenv("MELI_AFTER_SALES_CLAIM_REPLIES_ENABLED") == "1",
 			AfterSalesAnswersEnabled:          os.Getenv("MELI_AFTER_SALES_ANSWERS_ENABLED") == "1",

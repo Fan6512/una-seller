@@ -78,19 +78,24 @@ func TestLocalConfigFileEncoding(t *testing.T) {
 	}
 }
 
-func TestBatchCopyStartupGateRemainsClosed(t *testing.T) {
+func TestBatchCopyStartupGateRequiresExplicitOptIn(t *testing.T) {
+	if expected := os.Getenv("WB06_EXPECT_ISOLATED_BUILD"); expected != "" && isolatedBatchBuild != (expected == "1") {
+		t.Fatalf("unexpected batch build mode: isolated=%t, expected %s", isolatedBatchBuild, expected)
+	}
 	for _, value := range []string{"", "  ", "0", " 0 ", "false", " FALSE ", "off", " OFF ", "no", " No "} {
-		if err := validateBatchCopyStartupGate(value); err != nil {
+		if enabled, err := batchCopyRequested(value); enabled || err != nil {
 			t.Fatalf("disabled gate %q rejected: %v", value, err)
 		}
 	}
 	for _, value := range []string{"1", " 1 ", "true", "TRUE", "on", "yes"} {
-		if err := validateBatchCopyStartupGate(value); err == nil {
-			t.Fatalf("premature activation %q accepted", value)
+		enabled, err := batchCopyRequested(value)
+		want := isolatedBatchBuild && strings.TrimSpace(value) == "1"
+		if enabled != want || (err == nil) != want {
+			t.Fatalf("unexpected batch gate %q: %v, %v", value, enabled, err)
 		}
 	}
 	for _, value := range []string{"invalid", "2", "enabled"} {
-		if err := validateBatchCopyStartupGate(value); err == nil {
+		if enabled, err := batchCopyRequested(value); enabled || err == nil {
 			t.Fatalf("invalid value %q did not fail closed", value)
 		}
 	}

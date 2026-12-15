@@ -470,6 +470,44 @@ test("copy status distinguishes durable product creation from current image evid
   assert.equal(copyTaskActive("cancelled"),false);
 });
 
+test("batch copy blocks unpersisted or overlapping writes and ignores inconsistent snapshots",async()=>{
+  const previous=globalThis.window, values=new Map();
+  let writable=false;
+  Object.defineProperty(globalThis,"window",{configurable:true,value:{localStorage:{
+    getItem:key=>values.get(key)??null,
+    setItem:(key,value)=>{if(!writable)throw new Error("quota");values.set(key,value);},
+  }}});
+  try {
+    const store=createCopyTaskStore("a");
+    const rows=Array.from({length:101},(_,i)=>({store_id:"a0000000-0000-4000-8000-000000000001",site_id:"MLB",logistic_type:"remote",item_id:"MLB"+i}));
+    assert.throws(()=>store.selectSources(rows),/100/);
+    store.selectSources(rows.slice(0,100));
+    assert.equal(store.getSnapshot().selected.length,100);
+    store.selectSources([rows[0],{...rows[0],store_id:rows[0].store_id.toUpperCase()}]);
+    assert.equal(store.getSnapshot().selected.length,1);
+    const pair=rows.slice(0,2);
+    store.selectSources(pair);
+    assert.throws(()=>store.beginBatch(),/quota/);
+    assert.equal(store.getSnapshot().batch,undefined);
+    writable=true;
+    const {request_id}=store.beginBatch();
+    assert.throws(()=>store.begin(pair[0],"same"),/批量复制/);
+    const result={id:crypto.randomUUID(),request_id,state:"completed",selections:pair.map(row=>({...row,state:"grouped",group_state:"completed"})),
+      stats:{selection_count:2,completed_rows:2,completed_products:1,deduplicated_rows:1,active_rows:0,cancelled_rows:0,rejected_rows:0,needs_review_rows:0}};
+    for(const invalid of [{...result,request_id:crypto.randomUUID()},
+      {...result,selections:[result.selections[0],result.selections[0]]},{...result,stats:{...result.stats,completed_products:2}}]) {
+      await assert.rejects(store.requestBatch(request_id,async()=>invalid),/核实/);
+      assert.equal(store.getSnapshot().batch.result,undefined);
+    }
+    await store.requestBatch(request_id,async()=>result);
+    assert.equal(store.getSnapshot().batch.result.stats.deduplicated_rows,1);
+    assert.equal(createCopyTaskStore("a").getSnapshot().batch.id,result.id);
+  } finally {
+    if(previous===undefined)delete globalThis.window;
+    else Object.defineProperty(globalThis,"window",{configurable:true,value:previous});
+  }
+});
+
 test("copy task recovery is account-scoped, idempotent and survives app restart",()=>{
   const previous=globalThis.window;
   const values=new Map();

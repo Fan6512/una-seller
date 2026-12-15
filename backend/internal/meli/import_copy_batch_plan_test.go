@@ -1,6 +1,8 @@
 package meli
 
 import (
+	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -59,6 +61,46 @@ func TestCopyBatchPlanVerifiedGroupingAndBarriers(t *testing.T) {
 		}
 		return plan
 	}
+	t.Run("step yield returns no partial plan", func(t *testing.T) {
+		for _, paused := range []copyBatchResolution{
+			{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100", Cause: ErrCopyBatchCoordinatorStepYield},
+			{State: copyBatchUnpartitioned, Selection: unknown, Cause: fmt.Errorf("lookup: %w", ErrCopyBatchCoordinatorStepYield)},
+		} {
+			plan, err := planCopyBatch(owner, batch, rows, append(slices.Clone(base), paused))
+			if !errors.Is(err, ErrCopyBatchCoordinatorStepYield) || !reflect.DeepEqual(plan, copyBatchPlan{}) {
+				t.Fatalf("state=%s plan=%+v err=%v", paused.State, plan, err)
+			}
+		}
+	})
+	t.Run("joined step yield remains an unresolved barrier", func(t *testing.T) {
+		merchantLocal := check(t, copyBatchResolution{
+			State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100",
+			Cause: errors.Join(ErrCopyBatchCoordinatorStepYield, ErrListingIdentity),
+		}, [3]bool{true, true, false})
+		if len(merchantLocal.Unresolved) != 1 || !errors.Is(merchantLocal.Unresolved[0].Cause, ErrCopyBatchCoordinatorStepYield) {
+			t.Fatalf("joined merchant error was not retained: %+v", merchantLocal)
+		}
+		global := check(t, copyBatchResolution{
+			State: copyBatchUnpartitioned, Selection: unknown,
+			Cause: errors.Join(ErrCopyBatchCoordinatorStepYield, errors.New("ambiguous outcome")),
+		}, [3]bool{true, true, true})
+		if len(global.Unresolved) != 1 || !isJoinedCopyBatchError(global.Unresolved[0].Cause) {
+			t.Fatalf("joined unpartitioned error was not retained: %+v", global)
+		}
+	})
+	t.Run("capacity is not an identity conflict or a step yield", func(t *testing.T) {
+		full := copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100",
+			Cause: fmt.Errorf("mapping: %w", errCopyBatchProofCapacity)}
+		paused := copyBatchResolution{State: copyBatchUnpartitioned, Selection: mx, Cause: ErrCopyBatchCoordinatorStepYield}
+		getLimit := paused
+		getLimit.Cause = errCopyBatchGETCapacity
+		for _, rs := range [][]copyBatchResolution{{full}, {full, paused}, {paused, full}, {full, getLimit}} {
+			plan, err := planCopyBatch(owner, batch, rows, rs)
+			if !errors.Is(err, ErrCopyBatchCapacityExceeded) || !errors.Is(err, errCopyBatchProofCapacity) || !reflect.DeepEqual(plan, copyBatchPlan{}) {
+				t.Fatalf("plan=%+v err=%v", plan, err)
+			}
+		}
+	})
 	t.Run("merchant wildcard", func(t *testing.T) {
 		check(t, copyBatchResolution{State: copyBatchMerchantUnresolved, Selection: unknown, Merchant: "100", Cause: ErrListingTokenExpired}, [3]bool{true, true, false})
 	})

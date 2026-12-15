@@ -35,11 +35,9 @@ func (a collectionAPI) copyBatchRoute(service copyBatchService, action string) h
 		if !ok {
 			return
 		}
-		// This gate is intentionally false in D3.5B. Keep routes registered so
-		// clients receive a stable 503 rather than a misleading 404, but no
-		// create/query/cancel operation is externally reachable before D3.5F.
-		// The concrete *meli.Service gate is nil-receiver safe and compile-time
-		// false in this phase; service==nil additionally handles a nil interface.
+		// Keep routes registered so clients receive a stable 503 until the
+		// isolated build, explicit runtime opt-in, complete schema preflight,
+		// and live batch worker are all present. A nil service is unavailable.
 		if service == nil || !service.CopyBatchAPIsEnabled() {
 			w.Header().Set("Retry-After", "5")
 			writeCopyBatchError(w, http.StatusServiceUnavailable, "copy_batch_api_disabled", "copy batch API disabled")

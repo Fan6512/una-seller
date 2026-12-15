@@ -60,18 +60,22 @@ func configValue(key, saved string) string {
 	return strings.TrimSpace(saved)
 }
 
-// Reserved batch activation switch; D3.5A cannot enable batch execution.
-// Common false spellings are accepted. Invalid values fail closed and are
-// reported to the operator without disabling unrelated API services.
-func validateBatchCopyStartupGate(value string) error {
-	normalized := strings.ToLower(strings.TrimSpace(value))
-	switch normalized {
+// Only the wb06_isolated build includes the opt-in initializer.
+var isolatedBatchBuild bool
+
+// Only an explicit opt-in may request a worker. Schema and live dispatch
+// readiness are checked separately before accepting a batch.
+func batchCopyRequested(value string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "", "0", "false", "off", "no":
-		return nil
-	case "1", "true", "on", "yes":
-		return errors.New("batch copy execution is not available; UNA_SELLER_BATCH_COPY_TASKS_ENABLED must remain disabled")
+		return false, nil
+	case "1":
+		if !isolatedBatchBuild {
+			return false, errors.New("batch copy requires the isolated acceptance build")
+		}
+		return true, nil
 	default:
-		return fmt.Errorf("invalid UNA_SELLER_BATCH_COPY_TASKS_ENABLED value %q; batch copy remains disabled", normalized)
+		return false, errors.New("invalid UNA_SELLER_BATCH_COPY_TASKS_ENABLED (use 0 or 1)")
 	}
 }
 
