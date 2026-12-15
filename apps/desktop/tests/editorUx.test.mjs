@@ -966,11 +966,11 @@ const run=async()=>{
   check(lastBody.expected_revision===1&&lastBody.title==="Valid title","second save did not use current snapshot/revision");
   flushSync(()=>root.render(null));
   mountSeed("");
-  await waitFor(()=>reads===2&&headingStatus()==="尚未保存"&&document.querySelector(".working-draft-error")?.textContent.includes("请填写商品标题"),"invalid initial source");
-  check(button().disabled,"invalid initialized source enabled first save");
-  check(saveShortcut(),"invalid first-save Ctrl+S was not intercepted");
-  check(typeof registeredSave==="function"&&await registeredSave()===false,"registered first-save action bypassed validation");
-  check(writes===2,"invalid initial source issued a PUT");
+  await waitFor(()=>reads===2&&headingStatus()==="尚未保存"&&!button().disabled,"incomplete initial draft");
+  check(!document.querySelector(".working-draft-error"),"missing publication titles blocked draft");
+  check(saveShortcut(),"incomplete first-save Ctrl+S was not intercepted");
+  await waitFor(()=>writes===3&&barStatus()==="已保存","incomplete first save");
+  check(lastBody.expected_revision===0&&lastBody.listing_fields.titles.en==="","missing title was fabricated");
   document.body.dataset.result="pass";
 };
 void run().catch(error=>{document.body.dataset.result="fail";const node=document.createElement("pre");node.textContent=error.stack||String(error);document.body.append(node);});
@@ -1007,6 +1007,164 @@ test("DS-06C working draft first-save state and validation gate agree across but
       "--headless","--no-sandbox","--disable-background-networking","--user-data-dir="+profile,
       "--dump-dom","--virtual-time-budget=20000","http://127.0.0.1:"+port+"/working-draft-save"
     ],{timeout:35_000});
+    assert.ok(stdout.includes('data-result="pass"'),stdout.slice(-3000));
+  }finally{
+    await server.close();
+    await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+  }
+});
+
+const incompleteOwnProductFixture = String.raw`
+import React from "react";
+import {createRoot} from "react-dom/client";
+import {flushSync} from "react-dom";
+import OwnProductsPage from "/src/OwnProductsPage.tsx";
+import {initialListingFields} from "/src/listingFields.ts";
+import {createFeedback} from "/src/operationFeedback.ts";
+import {OperationFeedbackContext} from "/src/operationFeedbackContext.ts";
+import {setSiteTitleMode} from "/src/titleModePreference.ts";
+import "/src/styles.css";
+import "/src/workbench.css";
+let record={id:"own-incomplete",source_product_id:null,source_platform:"amazon",source_site:"US",
+  source_url:"https://example.invalid/item",source_title:"Fixture source",title:"Fixture source",description:"",notes:"",
+  price:null,currency:null,main_image_url:null,created_at:"2026-12-07T01:00:00Z",updated_at:"2026-12-07T01:00:00Z",
+  category:null,bullet_points:[],images:[],variants:[],revision:7,
+  listing_fields:initialListingFields({titles:{en:"Fixture source",es:"",pt:""}})};
+const targets=[
+  {store_id:"a",store_name:"A",site_id:"MLB"},
+  {store_id:"a",store_name:"A",site_id:"MLM"},
+  {store_id:"b",store_name:"B",site_id:"MLB"}
+];
+let writes=0,creates=0,reads=0,dirty=false,lastBody=null,recoveryPhase=0,successReads=0;
+window.fetch=async(path,options={})=>{
+  const url=new URL(path,location.href);
+  if(url.pathname==="/api/v1/products")return Response.json({items:[record]});
+  if(url.pathname==="/api/v1/products/own-incomplete"){
+    if(options.method==="PUT"){
+      writes++;lastBody=JSON.parse(options.body);
+      record={...record,...lastBody,title:lastBody.title||record.title,revision:record.revision+1};
+      return Response.json({product:record});
+    }
+    reads++;return Response.json(record);
+  }
+  if(url.pathname.endsWith("/publication")){
+    if(options.method==="GET"){
+      // Mirror PublicationTargets: an active successful attempt replaces its approval.
+      if(recoveryPhase===3){successReads++;return Response.json({targets:[{...targets[2],state:"success"}]});}
+      return Response.json({targets:recoveryPhase===1?[{...targets[2],state:"rejected",platform_http_status:400,platform_error_code:"body.required_fields"}]:recoveryPhase===2?[targets[2]]:targets});
+    }
+    creates++;const body=JSON.parse(options.body);
+    if(body.store_id==="a"&&body.site_id==="MLB")return Response.json({error:"缺少葡语站点标题"},{status:422});
+    if(body.store_id==="a")throw new TypeError("fixture lost response");
+    if(recoveryPhase===2){
+      if(body.expected_revision!==record.revision)throw Error("stale retry");
+      recoveryPhase=3;
+      return Response.json({request_id:"retry",site_id:"MLB",state:"success",variants:[],pending:[]});
+    }
+    if(creates===3)return Response.json({error:"缺少类目"},{status:422});
+    recoveryPhase=1;record={...record,revision:record.revision+1};
+    return Response.json({request_id:"rejected",site_id:"MLB",state:"rejected",platform_http_status:400,platform_error_code:"body.required_fields",variants:[],pending:[]});
+  }
+  throw Error("unexpected fixture fetch "+url.pathname);
+};
+window.confirm=()=>true;
+setSiteTitleMode("localized");
+localStorage.removeItem("una-seller:workbench-split:products");
+localStorage.removeItem("una-seller:workbench-split:products:view");
+const root=createRoot(document.querySelector("main"));
+const feedback=createFeedback(()=>{});
+const mount=()=>flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+  React.createElement(OwnProductsPage,{initialSelectedId:"own-incomplete",onDirtyChange:v=>{dirty=v;},onRegisterSave:()=>{},
+  onRequestLeave:(action,isDirty)=>{if(isDirty)throw Error("unexpected dirty navigation");action();}}))));
+const q=s=>document.querySelector(s);
+const check=(ok,message)=>{if(!ok)throw Error(message);};
+const waitFor=async(fn,message)=>{for(let i=0;i<200;i++){if(fn())return;await new Promise(r=>setTimeout(r,10));}throw Error("Timed out: "+message);};
+const findButton=text=>[...document.querySelectorAll("button")].find(n=>n.textContent.trim()===text);
+const click=text=>{const el=findButton(text);check(el&&!el.disabled,"missing or disabled: "+text);flushSync(()=>el.click());};
+const set=(el,value)=>{check(el&&!el.disabled,"missing or disabled input");flushSync(()=>{
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),"value").set.call(el,value);
+  el.dispatchEvent(new Event(el instanceof HTMLSelectElement?"change":"input",{bubbles:true}));
+});};
+const selectTarget=key=>{const el=[...document.querySelectorAll("select")].find(n=>[...n.options].some(o=>o.value==="a:MLB"));set(el,key);};
+const run=async()=>{
+  mount();
+  await waitFor(()=>reads===1&&q(".listing-active-title textarea"),"initial product");
+  set(q(".listing-active-title textarea"),"");
+  await waitFor(()=>dirty&&!q(".workbench-save-bar button").disabled,"incomplete draft should be saveable");
+  flushSync(()=>q(".workbench-save-bar button").click());
+  await waitFor(()=>writes===1&&!dirty&&document.body.textContent.includes("已保存到产品箱"),"incomplete save");
+  check(lastBody.expected_revision===7&&lastBody.listing_fields.titles.en==="","save invented a title or revision");
+  check(creates===0,"saving created a publication");
+  flushSync(()=>root.render(null));mount();
+  await waitFor(()=>reads===2&&q(".listing-active-title textarea"),"reopened product");
+  check(q(".listing-active-title textarea").value===""&&!dirty,"incomplete draft failed to reopen");
+  click("准备刊登");
+  await waitFor(()=>findButton("确认刊登")&&!findButton("确认刊登").disabled,"missing title must not disable click");
+  click("确认刊登");
+  await waitFor(()=>document.body.textContent.includes("刊登失败：缺少葡语站点标题"),"first target failure");
+  selectTarget("a:MLM");
+  check(!document.body.textContent.includes("刊登失败：缺少葡语站点标题"),"failure leaked to sibling site");
+  click("确认刊登");
+  await waitFor(()=>document.body.textContent.includes("刊登结果待核实：")&&findButton("确认刊登")?.disabled,"unknown result must block resend");
+  await waitFor(()=>[...document.querySelectorAll("select")].some(n=>!n.disabled&&[...n.options].some(o=>o.value==="a:MLB")),"target refresh complete");
+  selectTarget("a:MLB");
+  check(findButton("确认刊登").disabled,"same store unknown reservation not blocked");
+  check(document.body.textContent.includes("刊登失败：缺少葡语站点标题"),"original site reason lost");
+  selectTarget("b:MLB");
+  check(!findButton("确认刊登").disabled,"unrelated store incorrectly blocked");
+  click("确认刊登");
+  await waitFor(()=>document.body.textContent.includes("刊登失败：缺少类目"),"unrelated store reason");
+  check(creates===3,"unexpected replay count "+creates);
+  click("确认刊登");
+  await waitFor(()=>document.body.textContent.includes("已确认未创建")&&!findButton("确认刊登"),"definitive rejection displayed");
+  check(creates===4,"rejection unexpectedly resent");
+  flushSync(()=>root.render(null));mount();
+  await waitFor(()=>reads===3&&q(".listing-active-title textarea"),"reopened rejected product");
+  click("准备刊登");
+  await waitFor(()=>document.body.textContent.includes("已确认未创建"),"durable rejection history");
+  check(!findButton("确认刊登")&&creates===4,"old approval available after release");
+  recoveryPhase=2;
+  click("刷新目标");
+  await waitFor(()=>findButton("确认刊登")&&!findButton("确认刊登").disabled,"new approval available");
+  click("确认刊登");
+  await waitFor(()=>successReads>=1&&document.body.textContent.includes("官方商品身份已确认")&&!findButton("读取官方结果")?.disabled,"fresh explicit retry survives target refresh");
+  check(!findButton("确认刊登")&&creates===5,"successful attempt must not offer another create");
+  flushSync(()=>root.render(null));mount();
+  await waitFor(()=>reads===4&&q(".listing-active-title textarea"),"reopened successful product");
+  click("准备刊登");
+  await waitFor(()=>successReads>=2&&document.body.textContent.includes("官方商品身份已确认")&&findButton("读取官方结果"),"durable success after reopen");
+  check(!findButton("确认刊登")&&creates===5,"reopening success offered or issued another create");
+  document.body.dataset.result="pass";
+};
+void run().catch(error=>{document.body.dataset.result="fail";const el=document.createElement("pre");el.textContent=error.stack||String(error);document.body.append(el);});
+`;
+test("product-box incomplete save/reopen and target-specific publication feedback in Chromium",{timeout:45_000},async()=>{
+  const profile=await mkdtemp(join(tmpdir(),"una-incomplete-own-"));
+  const server=await createServer({
+    server:{port:0},
+    optimizeDeps:{include:["react","react-dom","react-dom/client","react/jsx-runtime"]},
+    plugins:[{
+      name:"incomplete-own-fixture",enforce:"pre",
+      resolveId(id){
+        if(id==="./auth")return "\0incomplete-own-auth";
+        if(id==="/incomplete-own-fixture.js")return "\0incomplete-own-fixture.js";
+      },
+      load(id){
+        if(id==="\0incomplete-own-auth")return 'const lifetime=new AbortController().signal; export const authLifetime=()=>lifetime; export const getAccessToken=async()=>"fixture"; export const rejectSession=()=>{};';
+        if(id==="\0incomplete-own-fixture.js")return incompleteOwnProductFixture;
+      },
+      configureServer(server){server.middlewares.use(async(req,res,next)=>{
+        if(req.url!=="/incomplete-own")return next();
+        res.setHeader("Content-Type","text/html; charset=utf-8");
+        res.end(await server.transformIndexHtml(req.url,'<!doctype html><html><head></head><body><main></main><script type="module" src="/incomplete-own-fixture.js"></script></body></html>'));
+      });}
+    }]
+  });
+  try{
+    await server.listen();
+    const port=server.httpServer.address().port;
+    const chrome=process.env.CHROME_BIN??(process.platform==="win32"?"C:/Program Files/Google/Chrome/Application/chrome.exe":"google-chrome");
+    const {stdout}=await promisify(execFile)(chrome,["--headless","--no-sandbox","--disable-background-networking","--user-data-dir="+profile,"--dump-dom","--virtual-time-budget=20000","http://127.0.0.1:"+port+"/incomplete-own"],{timeout:35000});
     assert.ok(stdout.includes('data-result="pass"'),stdout.slice(-3000));
   }finally{
     await server.close();

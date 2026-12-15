@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {detectTitleLanguage,initialListingFields,listingTextCount,preferredTitle,validateListingFields} from "../src/listingFields.ts";
+import {detectTitleLanguage,initialListingFields,listingTextCount,preferredTitle,validateDraftListingFields,validateListingFields} from "../src/listingFields.ts";
 
 test("inbox fields begin with captured images and variants, without assigning a fake purchase cost",()=>{
   const source={
@@ -187,4 +187,13 @@ test("old JSONB variants with null image arrays load with explicit clearable wor
   assert.equal(fields.variants[0].purchase_cost_cny, "");
   assert.equal(fields.variants[0].target_net_proceeds_usd, "");
   assert.equal(validateListingFields(fields), "");
+});
+
+test("incomplete draft saves without weakening format validation",()=>{
+  const f=initialListingFields();
+  f.variants=[{seller_sku:"",attributes:{Color:""},price:"",currency:"",image_urls:[],available_quantity:null}];
+  assert.equal(validateDraftListingFields(f),"");
+  assert.match(validateListingFields(f),/标题/);
+  f.weight_g="-1";
+  assert.match(validateDraftListingFields(f),/重量/);
 });

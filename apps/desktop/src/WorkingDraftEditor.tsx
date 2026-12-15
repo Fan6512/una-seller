@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import ListingFieldsEditor from "./ListingFieldsEditor";
 import { createProductDraftStore } from "./productDraftStore";
 import { WorkbenchSaveBar, handleWorkbenchSaveKey } from "./WorkbenchSaveBar";
-import { initialListingFields, listingTextCount, validateListingFields, type ListingFields, type ListingSource } from "./listingFields";
+import { initialListingFields, listingTextCount, validateDraftListingFields, type ListingFields, type ListingSource } from "./listingFields";
 import { getWorkingDraft, isDraftConflict, isDraftConverted, isDraftRejected, isVariantUpgradeRequired, saveWorkingDraft, type WorkingDraftInput } from "./collections";
 import type { WorkbenchLeaveRequest, WorkbenchSaveRegistration, WorkbenchSaveAction } from "./workbenchGuard";
 import { saveFailureMessage, WORKBENCH_SAVE_TIMEOUT_MS } from "./workbenchRules";
@@ -16,8 +16,7 @@ function validateWorkingDraft(current: DraftFields, previousTitles?: ListingFiel
   if (charCount(current.description) > 20000) return "历史描述超过 20000 字符，请先处理历史数据";
   if (charCount(current.notes) > 5000) return "整理备注不能超过 5000 字符";
   if (listingTextCount(current.title) > 500) return "商品标题不能超过 500 字符";
-  if (!current.title.trim()) return "请填写商品标题";
-  return validateListingFields(current.listing_fields, previousTitles);
+  return validateDraftListingFields(current.listing_fields, previousTitles);
 }
 export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDescription, sourceProduct, onDirtyChange, onRegisterSave, onRequestLeave, locked }: {
   collectionId: string; sourceTitle: string; sourceDescription: string | null;
@@ -40,6 +39,10 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
   const [error, setError] = useState("");
   const active = useRef<AbortController | null>(null);
   const saveAction = useRef<WorkbenchSaveAction>(async () => false);
+  // Source recapture changes the read-only source, not a mounted working draft.
+  // Use the latest source only when explicitly loading/reloading this editor.
+  const sourceRef=useRef({sourceTitle,sourceDescription,sourceProduct});
+  sourceRef.current={sourceTitle,sourceDescription,sourceProduct};
 
   useEffect(() => {
     const controller = new AbortController();
@@ -48,6 +51,7 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
     setError("");
     void getWorkingDraft(collectionId, controller.signal).then(({ draft }) => {
       if (controller.signal.aborted) return;
+      const {sourceTitle,sourceDescription,sourceProduct}=sourceRef.current;
       const next = draft
         ? { title: draft.title, description: draft.description, notes: draft.notes,
             listing_fields: initialListingFields(draft.listing_fields,sourceProduct,draft.title) }
@@ -64,7 +68,7 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
       }
     });
     return () => controller.abort();
-  }, [collectionId, sourceTitle, sourceDescription, sourceProduct, reload,store]);
+  }, [collectionId, reload,store]);
 
   // The GET effect owns its request; this cleanup also cancels any active PUT.
   useEffect(() => () => active.current?.abort(), []);

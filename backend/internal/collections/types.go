@@ -103,6 +103,26 @@ type Summary struct {
 	LastCollectedAt string  `json:"last_collected_at"`
 }
 
+var amazonASINPattern = regexp.MustCompile(`^[A-Za-z0-9]{10}$`)
+var meliItemPathPattern = regexp.MustCompile(`^/(MLM|MLB|MLA)-([0-9]{1,15})(-[^/]+)?$`)
+
+// Only explicit listing permalink paths are identity evidence; catalog /p/
+// pages, query parameters and arbitrary paths are not item aliases.
+func directMeliItemURL(site, host, path string) string {
+	suffix := map[string]string{"MLM": "mercadolibre.com.mx", "MLB": "mercadolivre.com.br", "MLA": "mercadolibre.com.ar"}[site]
+	if suffix == "" || (host != suffix && !strings.HasSuffix(host, "."+suffix)) {
+		return ""
+	}
+	// Match the same decoded, trailing-slash-trimmed path as the fallback
+	// normalizer. Both Save and normalizedURL call this helper; do not clean
+	// interior separators or dot segments into a different listing identity.
+	match := meliItemPathPattern.FindStringSubmatch(strings.TrimRight(path, "/"))
+	if len(match) == 0 || match[1] != site {
+		return ""
+	}
+	return "https://" + suffix + "/" + site + "-" + match[2]
+}
+
 var moneyPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,15})(\.[0-9]{1,4})?$`)
 var uuidPattern = regexp.MustCompile(`(?i)^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
 var currencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)
@@ -129,8 +149,9 @@ func normalizedURL(platform, site, raw string) (string, error) {
 		host = "www.amazon.com"
 		parts := strings.Split(strings.Trim(u.EscapedPath(), "/"), "/")
 		for i := 0; i+1 < len(parts); i++ {
-			if (parts[i] == "dp" || parts[i] == "product") && len(parts[i+1]) == 10 {
+			if (parts[i] == "dp" || parts[i] == "product") && amazonASINPattern.MatchString(parts[i+1]) {
 				u.Path = "/dp/" + strings.ToUpper(parts[i+1])
+				u.RawPath = ""
 				break
 			}
 		}
@@ -138,6 +159,9 @@ func normalizedURL(platform, site, raw string) (string, error) {
 		suffix := map[string]string{"MLM": "mercadolibre.com.mx", "MLB": "mercadolivre.com.br", "MLA": "mercadolibre.com.ar"}[site]
 		if suffix == "" || (host != suffix && !strings.HasSuffix(host, "."+suffix)) {
 			return "", errors.New("source_site does not match Mercado Libre URL")
+		}
+		if identity := directMeliItemURL(site, host, u.Path); identity != "" {
+			return identity, nil
 		}
 		host = suffix
 	} else {
@@ -231,17 +255,13 @@ func validImageURL(raw string) bool {
 	return e == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Port() == "" && len(raw) <= 2000
 }
 
-func nullable[T any](f Field[T], partial bool, existing *T) *T {
-	if !f.Present {
+// Null and blank captures are not reliable evidence of deletion. Preserve the
+// last observed value even if the collector labels the overall page complete.
+func nullable[T any](f Field[T], existing *T) *T {
+	if !f.Present || f.Null {
 		return existing
 	}
-	if f.Null {
-		if partial {
-			return existing
-		}
-		return nil
-	}
-	if v, ok := any(f.Value).(string); ok && v == "" && partial {
+	if v, ok := any(f.Value).(string); ok && strings.TrimSpace(v) == "" {
 		return existing
 	}
 	v := f.Value
