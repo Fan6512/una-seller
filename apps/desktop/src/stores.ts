@@ -440,6 +440,19 @@ export function submitClaimAction(item: ClaimActionTarget, intent: ClaimActionIn
     }), claimActionError);
 }
 
+export type ClaimActionRecovery = {
+  request_id: string;
+  sealed: boolean;
+  operation?: ClaimActionOperation;
+};
+
+export function recoverClaimAction(item: ClaimActionTarget, requestID: string) {
+  return storeRequest<ClaimActionRecovery>("/api/v1/stores/after-sales/claim-actions/recover", "POST",
+    AbortSignal.timeout(35000), false,
+    JSON.stringify({ store_id: item.store_id, site_id: item.site_id, seller_id: item.seller_id, resource_id: item.resource_id, request_id: requestID }),
+    claimActionError);
+}
+
 export function recheckClaimAction(item: ClaimActionTarget) {
   return storeRequest<ClaimActionOperation>("/api/v1/stores/after-sales/claim-actions/recheck", "POST",
     AbortSignal.timeout(35000), false,

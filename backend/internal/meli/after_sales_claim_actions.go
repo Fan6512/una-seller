@@ -485,6 +485,13 @@ func (s *Service) reserveClaimAction(ctx context.Context, owner string, request 
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
+		sealed, err := claimRequestSealed(ctx, tx, owner, request.AfterSalesTarget, request.RequestID)
+		if err != nil {
+			return err
+		}
+		if sealed {
+			return ErrClaimActionRejected
+		}
 		var active bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.meli_claim_actions
  WHERE site_id=$1 AND seller_id=$2 AND claim_id=$3
@@ -655,6 +662,13 @@ func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request 
 	}
 	if existing != nil {
 		return claimActionReplay(*existing, request)
+	}
+	sealed, err := claimRequestSealed(ctx, s.db, owner, request.AfterSalesTarget, request.RequestID)
+	if err != nil {
+		return ClaimActionOperation{}, err
+	}
+	if sealed {
+		return ClaimActionOperation{}, ErrClaimActionRejected
 	}
 	active, err := s.latestClaimAction(ctx, owner, request.AfterSalesTarget)
 	if err != nil {

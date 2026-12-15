@@ -85,3 +85,19 @@ $cs05$;
 DROP TRIGGER IF EXISTS meli_claim_action_update_guard ON app.meli_claim_actions;
 CREATE TRIGGER meli_claim_action_update_guard BEFORE UPDATE ON app.meli_claim_actions
 FOR EACH ROW EXECUTE FUNCTION app.guard_meli_claim_action_update();
+
+-- Recovery seals an unreceived request without manufacturing a refund receipt.
+-- Reservation and seal serialize on the same owner-scoped claim row.
+CREATE TABLE IF NOT EXISTS app.meli_claim_action_seals (
+    store_id uuid NOT NULL,
+    owner_user_id uuid NOT NULL,
+    site_id text NOT NULL CHECK (site_id ~ '^[A-Z]{3,8}$'),
+    seller_id text NOT NULL CHECK (seller_id ~ '^[0-9]{1,30}$'),
+    claim_id text NOT NULL CHECK (claim_id ~ '^[0-9]{1,30}$'),
+    request_id uuid NOT NULL,
+    sealed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY(store_id,site_id,seller_id,claim_id,request_id),
+    FOREIGN KEY(store_id,owner_user_id) REFERENCES app.meli_store_connections(id,owner_user_id) ON DELETE CASCADE
+);
+ALTER TABLE app.meli_claim_action_seals ENABLE ROW LEVEL SECURITY;
+COMMENT ON TABLE app.meli_claim_action_seals IS 'Durable do-not-dispatch request IDs; no platform writes or raw payloads.';

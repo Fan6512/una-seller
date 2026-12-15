@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, Select } from "./ui";
 import {
-  readClaimActionOptions, recheckClaimAction, submitClaimAction, StoreRequestError,
+  readClaimActionOptions, recheckClaimAction, recoverClaimAction, submitClaimAction, StoreRequestError,
   type ClaimActionOperation, type ClaimActionOptions, type AfterSalesItem, type ClaimActionIntent,
 } from "./stores";
 
@@ -16,14 +16,14 @@ function operationMessage(operation?: ClaimActionOperation) {
   if (operation.state === "accepted") {
     if (operation.action === "open_dispute") return "平台已确认进入调解阶段，后续索赔消息将发送给平台调解员。";
     if (operation.action === "partial_refund") return "平台已确认部分退款完成。";
-    return "平台已确认全额退款完成。";
+    return "平台已确认全额退款完成（不代表已确认由本次操作发起）。";
   }
   if (operation.state === "submitted") {
     if (operation.action === "partial_refund") return "部分退款方案已提交，等待买家确认；这不代表退款已经到账。";
     if (operation.action === "refund") return "全额退款方案已提交，等待平台最终确认；暂不标记为退款成功。";
     return "调解请求已提交，正在核对平台阶段。";
   }
-  if (operation.state === "rejected") return "平台未接受上次操作。请先重新读取索赔状态，再决定下一步。";
+  if (operation.state === "rejected") return operation.check_reason === "never_dispatched" ? "服务端已确认原请求未发送并安全终止，请重新读取操作权限。" : "平台未接受上次操作。请先重新读取索赔状态，再决定下一步。";
   return "操作结果待核验。请先查询平台状态，禁止重复提交。";
 }
 
@@ -175,9 +175,27 @@ function ClaimActionPanel({ item }: { item: AfterSalesItem }) {
     optionsRef.current = undefined;
     setOptions(undefined);
     try {
-      const result = await recheckClaimAction(target);
-      if (mounted.current) setNotice(operationMessage(result));
-      if (!isPending(result) && result.request_id === readPending(key)) clearPending(result.request_id);
+      const saved = readPending(key);
+      if (saved) {
+        if (saved === "storage-unavailable") {
+          if (mounted.current) setNotice("无法读取本地操作编号，请恢复本地存储后核验。");
+          return;
+        }
+        const result = await recoverClaimAction(target, saved);
+        if (result.request_id !== saved) throw new Error("核验编号不一致");
+        if (result.sealed === true && !result.operation) {
+          clearPending(saved);
+          if (mounted.current) setNotice("服务端已封存原请求，确认不会再发送；请重新读取操作权限。");
+        } else if (result.sealed === false && result.operation?.request_id === saved) {
+          if (mounted.current) setNotice(operationMessage(result.operation));
+          if (!isPending(result.operation)) clearPending(saved);
+        } else {
+          throw new Error("未获得匹配的服务端核验结果");
+        }
+      } else {
+        const result = await recheckClaimAction(target);
+        if (mounted.current) setNotice(operationMessage(result));
+      }
     } catch (e) {
       if (mounted.current) setNotice(e instanceof StoreRequestError ? e.message : "暂未获得平台确认；不会重新发送操作。");
     } finally {
@@ -209,7 +227,7 @@ function ClaimActionPanel({ item }: { item: AfterSalesItem }) {
       {operation.action === "partial_refund" && operation.percentage && <span>比例：{operation.percentage}%</span>}
     </div>}
     {needsRecheck && <div className="after-sales-record-scope">
-      <span>操作结果待核验，禁止重复提交；无回执时请联系人工核查。</span>
+      <span>操作结果待核验，禁止重复提交；按原请求编号核验或安全封存。</span>
       <Button size="compact" loading={busy === "recheck"} disabled={loading || Boolean(busy)} onClick={() => void recheck()}>核验平台结果</Button>
     </div>}
     {options && !blocked && !loading && <>

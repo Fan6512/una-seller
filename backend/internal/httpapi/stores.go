@@ -252,6 +252,21 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 		writeAfterSalesResult(w, result, err)
 		return
 	}
+	if r.URL.Path == "/api/v1/stores/after-sales/claim-actions/recover" {
+		var input struct {
+			meli.AfterSalesTarget
+			RequestID string `json:"request_id"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			writeError(w, 400, "after_sales_invalid")
+			return
+		}
+		result, err := a.service.RecoverClaimAction(r.Context(), owner, input.AfterSalesTarget, input.RequestID)
+		writeAfterSalesResult(w, result, err)
+		return
+	}
 	if r.URL.Path == "/api/v1/stores/after-sales/claim-actions/recheck" {
 		var target meli.AfterSalesTarget
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
@@ -335,7 +350,7 @@ func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 // The platform Access Token never leaves Go, including on a successful check.
 func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/api/v1/stores/after-sales/recheck" || r.URL.Path == "/api/v1/stores/after-sales/reply" || r.URL.Path == "/api/v1/stores/after-sales/refresh" || r.URL.Path == "/api/v1/stores/after-sales/claim-messages" ||
-		r.URL.Path == "/api/v1/stores/after-sales/claim-actions/options" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions/recheck" {
+		r.URL.Path == "/api/v1/stores/after-sales/claim-actions/options" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions/recheck" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions/recover" {
 		a.refreshAfterSales(w, r)
 		return
 	}
