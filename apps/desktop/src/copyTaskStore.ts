@@ -32,6 +32,39 @@ export function batchRowState(row:CopyBatchRow) {
     return "needs_review";
   return "active";
 }
+// Presentation only: the status snapshot retains the original reason_code for diagnosis.
+export function batchReasonLabel(code?: string): string | undefined {
+  if (!code?.trim()) return;
+  switch (code) {
+    case "authorization_changed":
+      return "店铺授权已变化。请到店铺管理重新授权，核实产品库后新建批次；原批次不会自动恢复。";
+    case "store_not_found":
+      return "找不到来源店铺。请到店铺管理核对绑定后重选。";
+    case "authorization_unavailable":
+      return "来源店铺授权不可用。请到店铺管理核对授权后重选。";
+    case "site_not_authorized":
+      return "所选站点或物流模式未获授权。请核对店铺授权后重选。";
+    case "marketplace_mapping_invalid":
+    case "marketplace_mapping_unverified":
+      return "店铺站点信息未能核实。请到店铺管理核对站点和物流模式。";
+    case "batch_capacity_exceeded":
+      return "超出批次容量。请先核对产品库，再减少选择。";
+    case "identity_conflict":
+    case "identity_unresolved":
+    case "merchant_identity_invalid":
+      return "无法确认来源商品身份。请先核对店铺、站点和来源刊登。";
+    case "uptin_migration_deadline":
+      return "平台商品迁移尚未完成。请在平台确认迁移结果后再处理。";
+    case "source_review":
+      return "来源商品资料需要核实。请先检查原刊登和产品库。";
+    case "retry_exhausted":
+      return "系统已停止重试。请先核对产品库，再处理仍未入库的商品。";
+    case "user_cancelled":
+      return "已取消剩余复制，已入库商品不受影响。";
+    default:
+      return "复制结果待核实。请先检查产品库，不要直接重复复制。";
+  }
+}
 export function batchSummary({stats:s,state,cancelled_at}:CopyBatchStatus) {
   const label={resolving:"识别中",copying:"进行中",partial:"部分成功",completed:"已完成",needs_review:"待核实",cancelled:"已取消"}[state];
   return label+(state==="partial"&&cancelled_at?"（已取消剩余任务）":"")+" · 成功 "+s.completed_rows+"/"+s.selection_count+

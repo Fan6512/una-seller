@@ -1,6 +1,6 @@
 import { useRef, useState, useSyncExternalStore } from "react";
 import { authLifetime } from "./auth";
-import { batchActive, batchRowState, batchSummary, sourceKey, type CopyBatchEntry, type CopySource, type CopyTaskStore } from "./copyTaskStore";
+import { batchActive, batchReasonLabel, batchRowState, batchSummary, sourceKey, type CopyBatchEntry, type CopySource, type CopyTaskStore } from "./copyTaskStore";
 import { CopyBatchError, requestCopyBatch, startCopyTask } from "./stores";
 import { Button, Checkbox } from "./ui";
 import { Dialog } from "./uiInteractions";
@@ -110,8 +110,9 @@ export default function CopyBatchActions({store,disabled,openProduct,storeLabel}
       <summary>查看最近批次 · 入库后仍需核对图片和刊登资料</summary>
       <ul>{result.selections.map(row=>{
         const state=batchRowState(row);
+        const reason=batchReasonLabel(row.reason_code);
         return <li key={sourceKey(row)}>{label(row)} · {{completed:"成功",active:"进行中",needs_review:"待核实",rejected:"失败",cancelled:"已取消"}[state]}
-          {row.reason_code&&<span> · {row.reason_code==="batch_capacity_exceeded"?"超出批次容量，请核实后减少选择":row.reason_code}</span>}
+          {reason&&<span> · {reason}</span>}
           {state==="completed"&&(row.product_id?<Button size="compact" variant="ghost" disabled={busy}
             onClick={()=>openProduct(row.product_id!)}>查看产品库</Button>:" · 商品已删除或编号待核实")}
         </li>;
