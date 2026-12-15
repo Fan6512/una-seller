@@ -31,6 +31,7 @@ export type AfterSalesConversation = { storeId: string; siteId: string; sellerId
 export type AfterSalesKind = "question" | "message" | "claim";
 export type AfterSalesItem = {
   can_read_claim?: boolean;
+  can_claim_actions?: boolean;
   can_reply?: boolean;
   reply_state?: "reserved" | "verifying" | "unknown" | "accepted" | "rejected";
   kind: AfterSalesKind;
@@ -370,6 +371,95 @@ export type ClaimThread = {
   revision: string; seller_role: string; receiver_role?: string;
   messages: { sender_role: string; receiver_role: string; date_created: string; message: string; translated_message: string }[];
 };
+
+export type ClaimActionTarget = Pick<AfterSalesItem, "store_id" | "site_id" | "seller_id" | "resource_id">;
+
+export type ClaimActionOperation = {
+  request_id: string;
+  action: "open_dispute" | "partial_refund" | "refund";
+  state: "reserved" | "verifying" | "unknown" | "submitted" | "accepted" | "rejected";
+  percentage?: string;
+  amount?: string;
+  currency_id?: string;
+  claim_status?: string;
+  claim_stage?: string;
+  resolution_reason?: string;
+  expected_resolution?: string;
+  expected_resolution_status?: string;
+  check_reason?: string;
+  created_at: string;
+  last_checked_at?: string;
+};
+
+export type ClaimActionOptions = {
+  claim_status: string;
+  stage: string;
+  claim_type: string;
+  reason_code: string;
+  resolution_reason?: string;
+  allowed_actions: string[];
+  currency_id?: string;
+  available_offers?: { amount: string; percentage: string }[];
+  can_open_dispute: boolean;
+  can_partial_refund: boolean;
+  can_refund: boolean;
+  operation?: ClaimActionOperation;
+};
+
+function claimActionError(code: string) {
+  if (code === "after_sales_claim_action_unknown") return "操作结果尚未确认。请先核验平台状态，勿重复执行。";
+  if (code === "after_sales_claim_action_rejected") return "美客多未接受此次操作。请重新读取索赔状态后再决定。";
+  if (code === "after_sales_claim_action_conflict") return "退款确认内容已变化，请重新读取并确认。";
+  if (code === "after_sales_claim_action_unavailable") return "美客多当前未开放此操作，未执行。";
+  if (code === "after_sales_claim_action_restricted") return "当前卖家类型受美客多接口限制，不能通过此接口处理索赔。";
+  if (code === "after_sales_claim_action_not_found") return "没有找到待核验的索赔操作。";
+  if (code === "after_sales_disabled") return "索赔处理操作尚未启用。";
+  if (code === "after_sales_limited") return "平台限流，请稍后再核验。";
+  return "索赔操作暂不可用，请检查店铺授权及平台状态。";
+}
+
+export function readClaimActionOptions(item: ClaimActionTarget, signal: AbortSignal = AbortSignal.timeout(25000)) {
+  return storeRequest<ClaimActionOptions>("/api/v1/stores/after-sales/claim-actions/options", "POST", signal, false,
+    JSON.stringify({ store_id: item.store_id, site_id: item.site_id, seller_id: item.seller_id, resource_id: item.resource_id }),
+    claimActionError);
+}
+
+export type ClaimActionIntent = {
+  request_id: string;
+  action: ClaimActionOperation["action"];
+  percentage?: string;
+  amount?: string;
+  currency_id?: string;
+};
+
+export function submitClaimAction(item: ClaimActionTarget, intent: ClaimActionIntent) {
+  return storeRequest<ClaimActionOperation>("/api/v1/stores/after-sales/claim-actions", "POST",
+    AbortSignal.timeout(60000), false,
+    JSON.stringify({
+      store_id: item.store_id, site_id: item.site_id, seller_id: item.seller_id, resource_id: item.resource_id,
+      ...intent, confirmed: true,
+    }), claimActionError);
+}
+
+export type ClaimActionRecovery = {
+  request_id: string;
+  sealed: boolean;
+  operation?: ClaimActionOperation;
+};
+
+export function recoverClaimAction(item: ClaimActionTarget, requestID: string) {
+  return storeRequest<ClaimActionRecovery>("/api/v1/stores/after-sales/claim-actions/recover", "POST",
+    AbortSignal.timeout(35000), false,
+    JSON.stringify({ store_id: item.store_id, site_id: item.site_id, seller_id: item.seller_id, resource_id: item.resource_id, request_id: requestID }),
+    claimActionError);
+}
+
+export function recheckClaimAction(item: ClaimActionTarget) {
+  return storeRequest<ClaimActionOperation>("/api/v1/stores/after-sales/claim-actions/recheck", "POST",
+    AbortSignal.timeout(35000), false,
+    JSON.stringify({ store_id: item.store_id, site_id: item.site_id, seller_id: item.seller_id, resource_id: item.resource_id }),
+    claimActionError);
+}
 
 export function readClaimThread({ store_id, site_id, seller_id, resource_id }: AfterSalesItem, signal: AbortSignal) {
   return storeRequest<ClaimThread>("/api/v1/stores/after-sales/claim-messages", "POST", signal, false,

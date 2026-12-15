@@ -453,6 +453,16 @@ func (s *Service) listingGET(ctx context.Context, token, path string, target any
 				s.listingWorkerRequests.cooldown(timing.retryAfter)
 			}
 		}
+		// Only claim-action preflight/readback opts into the bounded Model 6
+		// classifier. Other GET callers retain the generic status contract.
+		if resp.StatusCode == http.StatusForbidden && ctx.Value(claimActionReadKey{}) == true &&
+			strings.HasPrefix(path, "/marketplace/v2/claims/") {
+			const maxClaimErrorBody = 8192
+			data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxClaimErrorBody+1))
+			if readErr == nil && len(data) <= maxClaimErrorBody && claimModel6Forbidden(data) {
+				return resp.StatusCode, ErrClaimActionRestricted
+			}
+		}
 		// UPTIN migration pending is a narrow source-specific 400, not a
 		// generic retryable platform response. Do not retain the remote body.
 		if resp.StatusCode == http.StatusBadRequest && isImportMigrationPath(path) {
