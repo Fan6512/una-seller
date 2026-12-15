@@ -34,13 +34,13 @@ type WorkingDraft struct {
 }
 
 func (in WorkingDraftInput) Validate() error {
-	if strings.TrimSpace(in.Title) == "" || !validListingTitle(in.Title) ||
+	if (in.ListingFields == nil && strings.TrimSpace(in.Title) == "") || !validListingTitle(in.Title) ||
 		utf8.RuneCountInString(in.Description) > 20000 || utf8.RuneCountInString(in.Notes) > 5000 ||
 		in.ExpectedRevision < 0 {
 		return errors.New("invalid working draft fields")
 	}
 	if in.ListingFields != nil {
-		return in.ListingFields.Validate()
+		return in.ListingFields.ValidateDraft()
 	}
 	return nil
 }
@@ -97,6 +97,7 @@ func (s *Store) SaveWorkingDraft(ctx context.Context, owner, id string, in Worki
 		return WorkingDraft{}, err
 	}
 	var previous ListingFields
+	var previousTitle string
 	if in.ListingFields != nil {
 		if in.ExpectedRevision > 0 {
 			draft, err := s.GetWorkingDraft(ctx, owner, id)
@@ -107,6 +108,7 @@ func (s *Store) SaveWorkingDraft(ctx context.Context, owner, id string, in Worki
 				return WorkingDraft{}, ErrDraftConflict
 			}
 			previous = draft.ListingFields
+			previousTitle = draft.Title
 		}
 		next, err := in.ListingFields.prepareForSave(previous)
 		if err != nil {
@@ -124,9 +126,9 @@ func (s *Store) SaveWorkingDraft(ctx context.Context, owner, id string, in Worki
 		return WorkingDraft{}, err
 	}
 	defer tx.Rollback(ctx)
-	var sourceID string
-	err = tx.QueryRow(ctx, `SELECT id::text FROM app.source_products
-		WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`, id, owner).Scan(&sourceID)
+	var sourceID, sourceTitle string
+	err = tx.QueryRow(ctx, `SELECT id::text,title FROM app.source_products
+		WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`, id, owner).Scan(&sourceID, &sourceTitle)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return WorkingDraft{}, ErrNotFound
 	}
@@ -141,6 +143,14 @@ func (s *Store) SaveWorkingDraft(ctx context.Context, owner, id string, in Worki
 	}
 	if converted {
 		return WorkingDraft{}, ErrDraftConverted
+	}
+	// The nonempty relational title is a display label, not publication copy.
+	// Empty localized titles remain empty in listing_fields on disk.
+	if strings.TrimSpace(in.Title) == "" {
+		in.Title = previousTitle
+		if in.Title == "" {
+			in.Title = sourceTitle
+		}
 	}
 	var listingPayload any
 	if in.ListingFields != nil {
