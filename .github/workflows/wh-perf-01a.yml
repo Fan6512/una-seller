@@ -1,0 +1,80 @@
+name: WH-PERF-01A isolated baseline
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/internal/notifications/**'
+      - '.github/workflows/wh-perf-01a.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wh-perf-01a-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  baseline:
+    name: PG17 Webhook admission baseline
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+      WH_PERF_01A: '1'
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+      - name: Record isolated runner and source
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          go version
+          nproc
+          free -b
+          df -B1 .
+          test -z "$(gofmt -l internal/notifications/performance_baseline_test.go)"
+      - name: Run three isolated baseline rounds with evidence
+        run: |
+          set -euo pipefail
+          cases=(empty_distinct half_distinct near_full_distinct full_inbox_duplicate full_inbox_new full_dead_jobs_new hot_resource)
+          for round in 1 2 3; do
+            report="$RUNNER_TEMP/wh-perf-01a-$round.log"
+            echo "WH-PERF-01A round=$round checkout=$(git rev-parse HEAD)"
+            go test -v -p 1 -count=1 -run '^TestNotificationPostgresPerformanceBaseline$' ./internal/notifications | tee "$report"
+            if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+              echo "unexpected skipped or failed case"
+              exit 1
+            fi
+            grep -Eq '^--- PASS: TestNotificationPostgresPerformanceBaseline \(' "$report"
+            for name in "${cases[@]}"; do
+              grep -Eq "^[[:space:]]*--- PASS: TestNotificationPostgresPerformanceBaseline/$name " "$report"
+              test "$(grep -c "WH-PERF-01A result case=$name " "$report")" -eq 1
+            done
+            test "$(grep -c 'WH-PERF-01A offset table=' "$report")" -eq 14
+            test "$(grep -c 'WH-PERF-01A storage receipts=' "$report")" -eq 7
+            echo "WH-PERF-01A round=$round 7/7 PASS; no skips"
+          done
