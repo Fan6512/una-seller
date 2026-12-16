@@ -175,4 +175,3 @@ func TestNotificationPostgresPerformanceBaseline(t *testing.T) {
 		})
 	}
 }
-
