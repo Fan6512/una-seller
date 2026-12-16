@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -78,14 +79,21 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 		{"open_r500", 500, 32, 0},
 		{"open_r100_d50", 100, 32, 50},
 		{"open_r100_d90", 100, 32, 90},
+		{"open_r100_no_monitor", 100, 32, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			perfResetQueues(t, ctx, p)
 			p.Observations = NewReceiptObservations()
-			h, err := NewReceiverForTopics(testApp, token, p, topics)
+			h, err := NewReceiverForTopics(testApp, token, perfTrackedSink{p}, topics)
 			if err != nil {
 				t.Fatal(err)
+			}
+			h = perfTracked(h)
+			expected := make(map[perfIdentity]bool)
+			identity := func(child int, topic, resource, event string) perfIdentity {
+				store := child / 5
+				return perfEventIdentity(fmt.Sprintf("99000000-0000-4000-8000-%012d", 200+store), fmt.Sprintf("99000000-0000-4000-8000-%012d", 100+store), fmt.Sprint(81000+store), fmt.Sprint(82000+child), topic, resource, event)
 			}
 			// Preseed duplicate identities with the real receiver, excluded
 			// from the measured window. Each topic/child has its own key.
@@ -94,6 +102,7 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 				for child := 0; child < 35; child++ {
 					for _, topic := range topics {
 						assertACK(t, h, 200, topic, "999", fmt.Sprint(82000+child), "perf-retry")
+						expected[identity(child, topic, "999", "perf-retry")] = true
 						seeded++
 					}
 				}
@@ -115,10 +124,13 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 				duplicate bool
 				latency   time.Duration
 				lag       time.Duration
+				identity  perfIdentity
+				reason    string
 			}
 			results := make([]sample, n)
 			slots := make(chan struct{}, tc.concurrency)
 			var wg sync.WaitGroup
+			var inflight, peak atomic.Int64
 			// Sample advisory waiters through a separate connection, not the
 			// measured pool. Sampling is observational and may miss short waits.
 			monitor, err := pgx.ConnectConfig(ctx, p.DB.Config().ConnConfig.Copy())
@@ -132,6 +144,9 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 			var waitSamples, waitingSamples, maxWaiters int
 			go func() {
 				defer close(monitorDone)
+				if tc.name == "open_r100_no_monitor" {
+					return
+				}
 				ticker := time.NewTicker(5 * time.Millisecond)
 				defer ticker.Stop()
 				for {
@@ -177,6 +192,10 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 				}
 				wg.Go(func() {
 					defer func() { <-slots }()
+					active := inflight.Add(1)
+					defer inflight.Add(-1)
+					for old := peak.Load(); active > old && !peak.CompareAndSwap(old, active); old = peak.Load() {
+					}
 					child := i % 35
 					topic := topics[(i/35)%len(topics)]
 					resource := fmt.Sprint(3000000 + i)
@@ -195,43 +214,65 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 					began := time.Now()
 					resp, err := client.Do(req)
 					if err != nil {
-						t.Error(err)
+						results[i] = sample{status: -2, latency: time.Since(began), lag: began.Sub(scheduled), reason: "transport_unresolved"}
 						return
 					}
 					resp.Body.Close()
-					results[i] = sample{resp.StatusCode, duplicate, time.Since(began), began.Sub(scheduled)}
+					results[i] = sample{status: resp.StatusCode, duplicate: duplicate, latency: time.Since(began), lag: began.Sub(scheduled), identity: identity(child, topic, resource, event), reason: resp.Header.Get("X-Perf-Reason")}
 				})
 			}
+			launchWall := time.Since(start)
 			wg.Wait()
 			wall := time.Since(start)
 			stopMonitor()
 			<-monitorDone
 			after := p.DB.Stat()
-			var ok, rejected, dropped, newCount, duplicateCount int
-			var latencies, lags []time.Duration
+			var ok, rejected, dropped, transport, unresolved, newCount, duplicateCount int
+			var latencies, lags, newLatency, duplicateLatency, rejectedLatency []time.Duration
+			reasons := make(map[string]int)
 			for _, result := range results {
 				switch result.status {
 				case -1:
 					dropped++
 					continue
+				case -2:
+					transport++
+					continue
 				case 200:
 					ok++
+					if result.reason != "committed" {
+						t.Errorf("HTTP200 without commit evidence: %s", result.reason)
+					}
+					expected[result.identity] = true
 					if result.duplicate {
 						duplicateCount++
+						duplicateLatency = append(duplicateLatency, result.latency)
 					} else {
 						newCount++
+						newLatency = append(newLatency, result.latency)
 					}
 				case 503:
 					rejected++
+					reasons[result.reason]++
+					rejectedLatency = append(rejectedLatency, result.latency)
+					if result.reason == "persistence_unresolved" {
+						unresolved++
+					}
 				default:
 					t.Errorf("unexpected status %d", result.status)
 				}
 				latencies = append(latencies, result.latency)
 				lags = append(lags, result.lag)
 			}
-			if len(latencies) == 0 || ok == 0 || ok+rejected+dropped != n {
+			if len(latencies) == 0 || ok == 0 || ok+rejected+dropped+transport != n {
 				t.Fatalf("invalid load accounting ok=%d rejected=%d dropped=%d n=%d", ok, rejected, dropped, n)
 			}
+			t.Logf("WH-PERF-01A traffic_accounting case=%s scheduled=%d sent=%d transport_unresolved=%d persistence_unresolved=%d client_drop=%d peak_client_inflight=%d launch_wall=%s drain_wall=%s rejected_reasons=%v", tc.name, n, n-dropped, transport, unresolved, dropped, peak.Load(), launchWall, wall, reasons)
+			t.Logf("WH-PERF-01A traffic_latency case=%s new=(%s) duplicate=(%s) rejected=(%s)", tc.name, perfLatency(newLatency), perfLatency(duplicateLatency), perfLatency(rejectedLatency))
+			if transport != 0 || unresolved != 0 {
+				t.Fatal("unresolved transport/persistence outcome; do not infer rollback or claim complete identity conservation")
+			}
+			perfAssertReceiptSet(t, ctx, p, expected)
 			var observedNew, observedDuplicate uint64
 			for _, topic := range topics {
 				a, b := p.Observations.totals(topic)
@@ -257,7 +298,7 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 			slices.Sort(latencies)
 			slices.Sort(lags)
 			pct := func(a []time.Duration, p int) time.Duration { return a[(len(a)*p+99)/100-1] }
-			t.Logf("WH-PERF-01A traffic case=%s n=%d rate=%d concurrency=%d duplicate_target=%d HTTP200=%d HTTP503=%d client_drop=%d new=%d duplicate=%d wall=%s offered_rps=%.2f confirmed_new_rps=%.2f p50=%s p95=%s p99=%s max=%s launch_lag_p99=%s pool_acquire_delta=%d pool_wait_delta=%s pool_empty_delta=%d advisory_samples=%d advisory_wait_samples=%d max_advisory_waiters=%d",
+			t.Logf("WH-PERF-01A traffic case=%s n=%d rate=%d concurrency=%d duplicate_target=%d HTTP200=%d HTTP503=%d client_drop=%d new=%d duplicate=%d wall=%s scheduled_over_drain_rps=%.2f confirmed_new_rps=%.2f all_http_p50=%s all_http_p95=%s all_http_p99=%s all_http_max=%s launch_lag_p99=%s pool_acquire_delta=%d pool_wait_delta=%s pool_empty_delta=%d advisory_samples=%d advisory_wait_samples=%d max_advisory_waiters=%d",
 				tc.name, n, tc.rate, tc.concurrency, tc.duplicate, ok, rejected, dropped, newCount, duplicateCount, wall,
 				float64(n)/wall.Seconds(), float64(newCount)/wall.Seconds(), pct(latencies, 50), pct(latencies, 95), pct(latencies, 99), latencies[len(latencies)-1], pct(lags, 99),
 				after.AcquireCount()-before.AcquireCount(), after.AcquireDuration()-before.AcquireDuration(), after.EmptyAcquireCount()-before.EmptyAcquireCount(), waitSamples, waitingSamples, maxWaiters)
