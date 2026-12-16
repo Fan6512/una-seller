@@ -277,7 +277,8 @@ func main() {
 		if err != nil {
 			log.Fatal("shared order coordination unavailable: ", err)
 		}
-		inbox := notifications.PostgresInbox{DB: db}
+		observations := notifications.NewReceiptObservations()
+		inbox := notifications.PostgresInbox{DB: db, Observations: observations}
 		topics, err := notifications.ParseEnabledTopics(os.Getenv("MELI_WEBHOOK_TOPICS"))
 		if err != nil {
 			log.Fatal(err)
@@ -309,6 +310,9 @@ func main() {
 		mux.Handle(notifications.Path, receiver)
 		mux.Handle("/", handler)
 		handler = mux
+		// The receipt reporter is independent of admission and resource work.
+		// A separate logger avoids sharing the default logger's mutex.
+		go observations.Run(context.Background(), log.New(log.Writer(), log.Prefix(), log.Flags()))
 		go worker.Run(context.Background(), log.Default())
 		if os.Getenv("MELI_COMPENSATION_ENABLED") == "1" {
 			checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
