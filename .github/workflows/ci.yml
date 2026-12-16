@@ -131,6 +131,27 @@ jobs:
           go test -p 1 ./...
           go build ./...
 
+      - name: WH-01B3 committed receipt and bounded topic evidence
+        run: |
+          set -euo pipefail
+          : "${TEST_DATABASE_URL:?PG17 test database is required}"
+          echo "Test checkout: $(git rev-parse HEAD)"
+          report="$RUNNER_TEMP/wh01b3-notifications.log"
+          names=(TestObservationLabelsNeverExpandAdmission TestACKTraceOnlyReportsConfirmedReceipt TestNotificationPostgresCommittedReceiptObservability)
+          pattern="$(IFS='|'; echo "${names[*]}")"
+          go test -race -v -p 1 -count=1 -run "^(${pattern})$" ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+            echo "WH-01B3 evidence includes skipped or failed cases"
+            exit 1
+          fi
+          for name in "${names[@]}"; do
+            grep -Eq "^--- PASS: ${name} \\(" "$report" || {
+              echo "Missing executed PASS: $name"
+              exit 1
+            }
+          done
+          echo "WH-01B3: ${#names[@]}/${#names[@]} top-level cases PASS under Race, no skips"
+
       - name: Capture CS-05 claim action per-case PG17 evidence
         run: |
           set -euo pipefail
