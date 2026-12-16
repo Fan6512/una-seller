@@ -23,7 +23,7 @@ A 报告修订不新增 A 现场证据；B1 已核实页面订阅，超时根因
 
 ## 3. B1/B2 联合审计（2026-12-16；设计候选，不是实施授权）
 
-裁决：**B1 PASS（页面可见范围） / B2 DESK_REVIEW_COMPLETE / FIELD_REVIEW_COMPLETE_WITH_LIMITATIONS**。据[现场 F1–F3 脱敏回执](https://github.com/Fan6512/una-seller/issues/281#issuecomment-7764854743)及提交复审的完整报告，F1 PASS、F2/F3 PARTIAL；报告级限定复审通过，未独立重跑现场采集。16 个一级主题及展开 25 项现行全部勾选，与历史基线一致；平台独立暂停及精确 grants 未知。逐主题设计可以收口，实际启用/退订所需证据仍按阶段阻断。未新增生产平台 API 请求；B3+ HOLD。
+裁决：**B1 PASS（页面可见范围） / B2 DESK_REVIEW_COMPLETE / FIELD_REVIEW_COMPLETE_WITH_LIMITATIONS**。据[现场 F1–F3 脱敏回执](https://github.com/Fan6512/una-seller/issues/281#issuecomment-7764854743)及提交复审的完整报告，F1 PASS、F2/F3 PARTIAL；报告级限定复审通过，未独立重跑现场采集。16 个一级主题及展开 25 项现行全部勾选，与历史基线一致；平台独立暂停及精确 grants 未知。逐主题设计可以收口，实际启用/退订所需证据仍按阶段阻断。未新增生产平台 API 请求；B3 研发已单独授权（#284），B3 发布与 B4+ HOLD。
 
 固定源码基线 `79af999286130bf290636a3662a5314b4a1a1610`；文档核查日期同上。官方资料：[通知总合同](https://global-selling.mercadolibre.com/devsite/receive-notifications?nocache=true)、[UPTIN](https://global-selling.mercadolibre.com/devsite/uptin-migration)、[问答](https://global-selling.mercadolibre.com/devsite/manage-questions-answers-global-selling)、[免已读消息](https://global-selling.mercadolibre.com/devsite/manage-sales-global-selling/pending-messages-gs)、[索赔](https://global-selling.mercadolibre.com/devsite/manage-claims)、[履约库存](https://global-selling.mercadolibre.com/devsite/manage-sales-global-selling/fulfillment-stock-gs)、[促销](https://global-selling.mercadolibre.com/devsite/manage-promotions-gs)。官方样例是合同证据，不是本应用生产实测；文档自身有不一致/缺字段，不能当作放宽校验依据。
 
@@ -76,20 +76,55 @@ A 报告修订不新增 A 现场证据；B1 已核实页面订阅，超时根因
 - F3 PARTIAL：复用 A 的 8 主题 missed_feeds 首屏历史样本；字段并集含 _id/actions/application_id/user_id/received/attempts，未出现 id，首条 actions 为空，非空枚举未知。不是逐条字段存在性证明，也非实时 payload；竞争样本路径 /marketplace/resource/items/{siteItem} 与文档示例不同。其余 8 组（9 个候选名称）缺样本，other 分布 UNKNOWN。
 - 现场报告级复审认可上述范围；原始材料不公开，未独立重跑。F2/F3 未知按启用/退订对象分别阻断，不要求所有样本齐备才进行纯观测研发。禁止额外平台请求预算自动续期。
 
-### 3.5 最小 B3 研发门禁候选（仍 HOLD）
+### 3.5 最小 B3 研发门禁（#284；发布 HOLD）
 
-B3 仅观测、不扩接收范围：固定 topic 字符串枚举含已知文档别名，未知归 other；不解析任意 actions、不输出原始 ID/资源/正文/凭据；actions 合同留对应功能专项。复用现有 admission SQL 的 duplicate 判定，在成功 COMMIT 后区分新收据和重复收据，事务未确认不得计为成功；保留既有错误分类，不把所有超时或提交错误直接标为 commit_unknown。无额外数据库查询、迁移、外部 API、ACK/授权/去重/重试/Worker 行为变化。固定源码回归覆盖原六主题、未支持/未启用主题、未知及恶意 topic、重复、容量、scope、事务回滚及提交未知；隔离 PG17 验证实际持久化与 HTTP 状态，精确 HEAD CI 与独立复审。只获批研发才可另开 Draft；生产观测必须另行发布授权，不混 REL-04。
+B3 仅观测、不扩接收范围：固定 topic 字符串枚举含已知文档别名，未知归 other；不解析任意 actions、不输出原始 ID/资源/正文/凭据；actions 合同留对应功能专项。复用现有 admission SQL 的 duplicate 判定，在成功 COMMIT 后区分新收据和重复收据，事务未确认不得计为成功；保留既有错误分类，不把所有超时或提交错误直接标为 commit_unknown。无额外数据库查询、迁移、外部 API、ACK/授权/去重/重试/Worker 行为变化。固定源码回归覆盖原六主题、未支持/未启用主题、未知及恶意 topic、重复、容量、scope、事务回滚及提交未知；隔离 PG17 验证实际持久化与 HTTP 状态，精确 HEAD CI 与独立复审。负责人已授权 [#284](https://github.com/Fan6512/una-seller/pull/284) 独立研发及 F1–F4 整改，生产观测必须另行发布授权，不混 REL-04。
 
 F2 的 On-Site/FBM 与人工/外部依赖归 B4，实际客服权限及免已读归 WH-04/CS，索赔权限与发现归 D；F3 新商品主题合同归 PUB-06B/WB-06，other 真实分布归 B3 后获批观测。六个退订候选按业务逐项确认，不要求取得无意接入主题的完整解析合同才设计退订；保留核心三主题及商品/客服研发价值，不批准任何实际调整。
+
+### 3.6 B3 F1–F4 整改及统计合同（2026-12-16，候选待 CI）
+
+依据 [#284 复审](https://github.com/Fan6512/una-seller/pull/284#pullrequestreview-6368706609) 及负责人授权，F1–F4 全部在原 Draft 内完成研发候选，不新增业务功能或发布授权。
+
+**F1：成功观测与 ACK 隔离。** [receipt_observations.go](../../backend/internal/notifications/receipt_observations.go) 使用每 live receiver 一套固定原子计数器（六个已支持主题 + other，每项 new/duplicate）；仅在确认 COMMIT 成功后累加。快速成功不输出逐条日志；历史 >=200ms 慢成功诊断保留固定 64 项非阻塞缓冲，满时舍弃该诊断并累计 slow_dropped_total，不影响成功计数。API 入口只启动一个独立周期 reporter（独立 logger mutex），每分钟尝试输出累计快照并处理慢诊断；不在接收槽内等待日志、不逐请求创建 goroutine、不增加 DB 查询或迁移，不改 Worker 调度/启用、状态码、400ms 预算、容量、scope 或 SQL DML。旧有拒绝/失败同步日志路径仍保留；系统级日志阻塞对这些旧路径的治理留 C/E，不能宣称全部日志路径已隔离。Reporter 阻塞不会扩大缓冲或停止成功计数，无法保证立即退出或最终输出，生产 journal 背压实测是独立发布门禁。
+
+**F2：验收证据。** [CI](../../.github/workflows/ci.yml) 专项要求六个指定顶层用例在 Race 下逐项通过、零跳过，包括计数并发/溢出、输出错误、实际 PG17 确定性提交回滚及阻塞 Writer 的真实 HTTP 新/重复/慢成功；既有 ACKAndCapacity 同口径 96+96 请求、并发 6，候选与 PR base 均以 verbose 模式记录 P50/P95/P99/max，要求 max <500ms、原容量/权限/generation 约束成立。候选额外核对新/重复计数与入库及满载拒绝。基线与候选分别使用测试守卫创建的隔离数据库，不使用生产连接。实际精确 HEAD CI、性能值及最小增量复审尚待完成；不以测试定义替代实际执行证据，真实网络断连导致的未知提交仍归 C。
+
+**F3：统计合同。**
+
+| 输出 | 意义及限制 |
+|---|---|
+| notification committed_receipts schema=wh01b3_v1 | 每分钟尝试输出一行，固定 Topic 字段；epoch_unix_ns 为观测实例启动时间，uptime_ms 单调运行时长，用于同实例窗口分组 |
+| {topic}_accepted_new_total / {topic}_accepted_duplicate_total | 从实例启动累计、确认提交的 live 入队尝试分类；不是全局唯一事件数、当前 inbox 行数或平台收到的 HTTP 200；补偿/replay 不计 |
+| slow_pending / slow_dropped_total | 固定 64 项慢诊断缓冲的当前长度及累计溢出数；丢慢诊断不丢原子成功计数 |
+| output_errors_total | reporter 已知的累计 Writer 返回错误；日志系统下游静默丢失、阻塞或进程异常退出不一定可见 |
+| notification admission outcome=committed ... sample=slow | 仅慢成功抽样诊断，非成功计数来源；原失败日志仍按旧分类，不从该行计算成功总量 |
+
+快照各原子字段单独读取，非跨字段瞬时事务；只在同 epoch 内对累计值做差，禁止跨重启直接相减。后续成功快照可覆盖同 epoch 的已知失败输出区间；重启/异常退出前未输出的尾部计数、缓冲中诊断可能丢失。快照缺失或长期不更新标记观测缺口，不按零流量处理；无无损账本承诺。新版本与旧版（成功日志仅 >=200ms 抽样）不可直接同比，按版本与时间窗分段，与 Nginx HTTP 200、499/408 及收据独立对照；不记录原始资源 ID、正文、凭据或任意 Topic。
+
+**F4：固定观测标签证据核对。** 复用 §3.1 官方合同、§3.4 F1 当前页面和 F3 历史字段摘要；未新增生产平台请求。原 8 个标签保留；下列 13 个新增字符串覆盖 8 个一级主题及 5 个候选回调名称，合计 21 个固定标签 + other。名称精确匹配；不自动拼接站点/动作或做别名归一，不扩大 parser/activation。
+
+| 当前 DevCenter 一级标签（F1 已勾选） | 另一个文档回调名称（B2） |
+|---|---|
+| marketplace_cbt_item_uptin | up_migration（UPTIN 专文；与通知总文档差异） |
+| user_products | marketplace_user_products |
+| user_products_families | marketplace_user_products_families |
+| marketplace_price_suggestion | price_suggestion |
+| fbm_stock_operations | marketplace_fbm_stock |
+| marketplace_orders_on_site | 同名；4 个站点子选项不是新增已确认 JSON Topic |
+| public_offers | 同名候选 |
+| public_candidates | 同名候选 |
+
+上述 8 组真实生产回调均无现场样本，继续 UNKNOWN；名称核对不是实时合同验证或接收授权。items 与 marketplace_item_competition 为原有观测标签，并非本次新增；B3 测试共覆盖 15 个仅观测而不允许接收的标签。
 
 ## 4. 调整后的路线与授权
 
 | 阶段 | 内容 | 门禁 / 状态 |
 |---|---|---|
-| A | 只读审计及报告修订 | AUDIT_COMPLETE；本文与台账等待文档 PR 复审 |
+| A | 只读审计及报告修订 | AUDIT_COMPLETE；#282 已合并，文档 CI PASS |
 | B1 | DevCenter 实际订阅只读核对 | PASS（页面可见范围）；独立暂停/grants UNKNOWN |
 | B2 | Topic 策略设计 | DESK_REVIEW_COMPLETE / FIELD_REVIEW_COMPLETE_WITH_LIMITATIONS；F2/F3 PARTIAL，分阶段阻断，不批准实施 |
-| B3 | 最小可观测性补丁 | HOLD；事务成功后区分 accepted_new / accepted_duplicate；固定低基数 topic/reason，不记录原始 ID/payload，不改变 ACK |
+| B3 | 最小可观测性补丁 | #284 Draft，F1–F4 研发候选；待精确 HEAD CI/最小增量复审/合并审批；生产发布 HOLD |
 | B4 | 逐主题订阅治理实施及回滚方案 | HOLD；方案独立评审 |
 | B5 | 实际订阅调整 | HOLD；逐主题另批，不与 REL-04 同窗 |
 | C | ACK/超时可靠性 | HOLD；隔离 PG17、断连、commit 结果未知、重投幂等、峰值与端到端时序；不盲调限流/超时 |
@@ -101,4 +136,4 @@ F2 的 On-Site/FBM 与人工/外部依赖归 B4，实际客服权限及免已读
 
 ## 5. 停止边界
 
-仅文档草案及 Issue 脱敏状态登记。无生产/平台变更、代码开发、迁移、重启、重放、Worker 启用、清理、合并或 OTA。现行页面清单已核实；后续研发及生产实施分别待负责人明确批准与对应证据闭环。
+A/B1/B2 文档已合并；#284 仅获批 B3 研发及 F1–F4 整改，不授权合并、生产部署、平台变更、迁移、重启、重放、Worker 启用、清理或 OTA。B4+ 研发与各生产操作仍待负责人独立批准与证据闭环。
