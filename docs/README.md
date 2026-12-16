@@ -13,6 +13,12 @@
 - [UNA Design System V1.0](product/UNA-DESIGN-SYSTEM-V1.0.md)：桌面统一视觉、组件、业务布局、运营图表、图片编辑及分阶段验收规范。
 - [AI 开发约束](../AGENTS.md)：人工与 AI 辅助变更的统一入口。
 
+### 提交前检查
+
+在仓库根目录执行 `node scripts/ci/check-docs.mjs`，无需安装前端依赖。新增文件先加入 Git 暂存区。CI 在面向 main 的 PR 和 main 推送时运行同一检查。
+
+检查台账 ID、分组及总数，核对验收清单的 ID、名称、五列必填内容与分流统计，检查 Markdown 行内相对文件路径及验收原件是否误入库。外链、页内锚点、历史结论和实际验收结果仍需人工核对。
+
 ## 现行架构规范
 
 1. **[模块架构 V2：核心 ERP、独立扩展与共享基础设施](architecture/MODULE-ARCHITECTURE-V2.md)**：组织边界总纲，优先于旧组织描述，不作为实现状态证明。
