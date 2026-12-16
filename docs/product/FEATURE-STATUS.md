@@ -1,6 +1,6 @@
 # UNA Seller · 功能状态总台账
 
-> **唯一现行状态入口** · 更新时间：2026-12-15（北京时间）
+> **唯一现行状态入口** · 更新时间：2026-12-16（北京时间）
 >
 > 产品范围：Mercado Libre CBT 跨境运营 ERP。主链路：采集 → 工作稿/产品库 → AI 整理 → CBT 刊登 → 已刊登管理 → 订单、物流、售后与财务。
 >
@@ -11,7 +11,7 @@
 | 项目 | 当前已核实事实 |
 |---|---|
 | 仓库 | [Fan6512/una-seller](https://github.com/Fan6512/una-seller)，Public 仓库、Proprietary Software 专有许可；公开仓库不代表开源 |
-| 本次台账核对基线 | WB-06 专项收尾：`e1d192e2` 合并后 CI 已通过；本次同步基线 `26d3e4a3`，包含 #268/#271/#272 已合并台账证据（代码主线 `bbabb986` [CI 49503647812](https://github.com/Fan6512/una-seller/actions/runs/49503647812) 全绿，文档 [CI 49508159407](https://github.com/Fan6512/una-seller/actions/runs/49508159407) PASS）；#273 文档主线 `281383a6` [CI 49509110438](https://github.com/Fan6512/una-seller/actions/runs/49509110438) PASS；#274 合并主线 `01a35aa0` [主线 CI 49511276444](https://github.com/Fan6512/una-seller/actions/runs/49511276444) SUCCESS；非生产 revision，其他模块沿用既有证据，不声称本轮重新验收 |
+| 本次台账核对基线 | WB-06 专项收尾：`e1d192e2` 合并后 CI 已通过；此前同步基线 `26d3e4a3`，包含 #268/#271/#272 已合并台账证据（代码主线 `bbabb986` [CI 49503647812](https://github.com/Fan6512/una-seller/actions/runs/49503647812) 全绿，文档 [CI 49508159407](https://github.com/Fan6512/una-seller/actions/runs/49508159407) PASS）；#273 文档主线 `281383a6` [CI 49509110438](https://github.com/Fan6512/una-seller/actions/runs/49509110438) PASS；#274 合并主线 `01a35aa0` [主线 CI 49511276444](https://github.com/Fan6512/una-seller/actions/runs/49511276444) SUCCESS；本次文档核对至 `f8eb1cf1`，详见 DOC-01。非生产 revision，其他模块沿用既有证据，不声称本轮重新验收 |
 | 证据口径 | 以精确 PR HEAD 的实际执行 job 和部署回执为准；文档／scope 通过不等于产品验收 |
 | DS-06C | PR [#207](https://github.com/Fan6512/una-seller/pull/207) 已 Squash Merge，merge `1705e9763d63584e43234b35ce85bf2774486652`；代码 HEAD `c314b1bf`，文档 HEAD `8b9ec96d`。PR CI [48079780101](https://github.com/Fan6512/una-seller/actions/runs/48079780101) SUCCESS；174 项前端测试、editorUx 42/42、托管图片墙 35/35、TS/Vite、生产性能门禁与滚动几何门禁通过。Windows workflow [48079780236](https://github.com/Fan6512/una-seller/actions/runs/48079780236) SUCCESS，但原生 Tauri/签名按 scope 跳过；不等于真实 WebView2 验收；[#271](https://github.com/Fan6512/una-seller/pull/271) 已 Squash Merge（`805954f0b9eb3c2b6ee258ee8200d50e294afce2`），最终候选 `e29e16bc`，[PR CI 49490887858](https://github.com/Fan6512/una-seller/actions/runs/49490887858) SUCCESS（类目/Chromium 7/7、editorUx 45/45、组合校验 3/3，均零跳过；TS/Vite、100 SKU 布局及生产构建配对性能通过）；最终增量独立复审 0 阻断，用户确认实际渲染并冻结设计，待应用规格、颜色状态、净回款文案与来源数据保护四项整改闭环。[原合并 CI 49492703600](https://github.com/Fan6512/una-seller/actions/runs/49492703600) CANCELLED（后续文档提交触发并发取消，非测试失败）；由包含 #271 的 #268 合并主线 `bbabb986` [CI 49503647812](https://github.com/Fan6512/una-seller/actions/runs/49503647812) SUCCESS 补足完整回归证据（Chromium/类目 7/7、editorUx 45/45、组合校验 3/3，零跳过，100 SKU 布局/生产构建性能、TS/Vite 均通过）；接受现有窄栏响应式布局，原生 WebView2/IME/DPI、真实商品保存及端到端仍 NOT RUN，未部署、未发布、未 OTA |
 | 生产后端 | 最后经回执确认的 revision `f0b67f4f60c0a197073cebc5d689bd9dc29d5736`；0034–0036 与 T+120 有证据。本轮未回读生产，不能用 main 或健康检查推断更新已部署或业务全验收 |
@@ -106,7 +106,7 @@
 | DS-06A | 商品工作台视图与基础编辑器 | 已合并待验收 | #203 与 [#218](https://github.com/Fan6512/una-seller/pull/218) 已合并；紧凑布局、来源资料只读折叠与标题去重、按需店铺管理入口及全局选择器/站点标签统一的代码和适用 CI 验收通过；待原生客户端、真实商品、保存/恢复 GUI 验收 | [#203](https://github.com/Fan6512/una-seller/pull/203) |
 | DS-06B | 商品图片墙与链接管理 | 已合并待验收 | #205 已合并；待 WebView2/IME/DPI、拖拽、上传与真实商品验收 | [#205](https://github.com/Fan6512/una-seller/pull/205) |
 | DS-06C | SKU 编辑器、批量编辑与定价交互 | 已合并待验收 | #207/#271 已合并；#271 UI 实际渲染验收及最终源码复审 PASS，精确 PR CI PASS；[原合并 CI 49492703600](https://github.com/Fan6512/una-seller/actions/runs/49492703600) CANCELLED（后续文档提交触发并发取消，非测试失败）；由包含 #271 的 #268 合并主线 `bbabb986` [CI 49503647812](https://github.com/Fan6512/una-seller/actions/runs/49503647812) SUCCESS 补足完整回归证据（Chromium/类目 7/7、editorUx 45/45、组合校验 3/3，零跳过，100 SKU 布局/生产构建性能、TS/Vite 均通过）；采集箱 100 SKU 真实端到端及原生实机为发布前门禁 | [#207](https://github.com/Fan6512/una-seller/pull/207) · [#271](https://github.com/Fan6512/una-seller/pull/271) |
-| DOC-01 | 早期文档与当前产品状态对齐 | 待开发 | 逐份标注历史/现行并更新索引；不得大规模重写仍有效的技术合同 | — |
+| DOC-01 | 早期文档与当前产品状态对齐 | 已完成（限定范围） | GOV-02 更新索引、台账统计与桌面说明，GOV-03 补齐联合验收清单。早期资料仍需逐份判定适用范围，业务验收另记。两次主线范围检查通过，#275 前端通过，#276 前端及两次后端、扩展均 SKIPPED。 | [#275](https://github.com/Fan6512/una-seller/pull/275) · [28fd5336 CI](https://github.com/Fan6512/una-seller/actions/runs/49563043738) · [#276](https://github.com/Fan6512/una-seller/pull/276) · [f8eb1cf1 CI](https://github.com/Fan6512/una-seller/actions/runs/49578314123) |
 
 ### 4.2 采集、翻译与 AI（16）
 
