@@ -90,11 +90,19 @@ type parseRejectReason struct {
 
 func (r parseRejectReason) Error() string { return r.code }
 
+// This log-only allowlist is deliberately wider than topicPaths. A known
+// label does not grant admission, activation, or a resource contract.
 func safeTopicCode(topic string) string {
 	switch topic {
 	case "marketplace_orders", "marketplace_shipments", "marketplace_claims",
 		"marketplace_items", "marketplace_questions", "marketplace_messages",
-		"items", "marketplace_item_competition":
+		"items", "marketplace_item_competition",
+		"marketplace_cbt_item_uptin", "up_migration",
+		"marketplace_price_suggestion", "price_suggestion",
+		"marketplace_orders_on_site", "fbm_stock_operations", "marketplace_fbm_stock",
+		"public_offers", "public_candidates",
+		"user_products", "marketplace_user_products",
+		"user_products_families", "marketplace_user_products_families":
 		return topic
 	default:
 		return "other"

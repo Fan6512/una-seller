@@ -84,7 +84,7 @@
 ### Webhook 治理专项（WH-01，P1）
 
 - [Issue #281](https://github.com/Fan6512/una-seller/issues/281) · WH-01A 生产只读审计 **AUDIT_COMPLETE / MEDIUM-HIGH**，报告级限定范围复审及 R1–R6 口径修订；[现场脱敏结论](https://github.com/Fan6512/una-seller/issues/281#issuecomment-7763406075)。不等于核心业务验收 PASS；现行页面订阅已由 F1 核实、独立投递暂停状态未知；存在核心事件未匹配和超时样本，未确认业务数据丢失。复用 OPS-01、OPS-03、WH-03/04/05/06，固定 92 个功能 ID 与各行既有状态不变。
-- [治理路线及门禁](../architecture/WH-01-GOVERNANCE-PLAN.md)：B1 PASS（现行页面 16 一级/25 展开项全勾选，独立暂停/grants UNKNOWN）；B2 DESK_REVIEW_COMPLETE / FIELD_REVIEW_COMPLETE_WITH_LIMITATIONS，F2/F3 PARTIAL，未知按功能启用及退订对象分阶段阻断；[现场脱敏回执](https://github.com/Fan6512/una-seller/issues/281#issuecomment-7764854743)。B3 仅观测研发候选，尚未授权；B3+ HOLD，禁止生产变更。REL-04、WB-06E/E1 原有门禁不变，迁移核对独立处理。
+- [治理路线及门禁](../architecture/WH-01-GOVERNANCE-PLAN.md)：B1 PASS（现行页面 16 一级/25 展开项全勾选，独立暂停/grants UNKNOWN）；B2 DESK_REVIEW_COMPLETE / FIELD_REVIEW_COMPLETE_WITH_LIMITATIONS，F2/F3 PARTIAL，未知按功能启用及退订对象分阶段阻断；[现场脱敏回执](https://github.com/Fan6512/una-seller/issues/281#issuecomment-7764854743)。B3 [#284](https://github.com/Fan6512/una-seller/pull/284) 获批纯观测研发，F1–F4 整改候选（固定累计计数、独立 reporter、有界慢诊断、性能门禁与名称证据）；精确 HEAD CI/复审/合并待完成，生产发布及 B4+ HOLD，禁止生产变更。REL-04、WB-06E/E1 原有门禁不变，迁移核对独立处理。
 
 ## 4. 固定功能 ID 总表（92 项）
 
