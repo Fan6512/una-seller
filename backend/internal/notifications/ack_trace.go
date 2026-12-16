@@ -62,21 +62,33 @@ func ackFailureClass(err error) string {
 	}
 }
 
-func (t *ackTrace) report(err error) {
+func (t *ackTrace) report(err error, observations *ReceiptObservations) {
 	elapsed := time.Since(t.started)
-	// Count every confirmed live admission, including fast successes. Keep
-	// the existing outcome and phase fields for diagnostic compatibility.
-	// The final phase may include transaction cleanup; timings are client-side
-	// wall time, not individual server execution times or proof of commit.
 	last := t.stage
-	t.next("finished")
-	fields := fmt.Sprintf("topic=%s", safeTopicCode(t.topic))
-	if err == nil && last == "committed" {
-		switch t.receipt {
-		case receiptNew, receiptDuplicate:
-			fields += " receipt=" + string(t.receipt)
+	if err == nil {
+		if last != "committed" {
+			return
+		}
+		if observations != nil {
+			observations.record(t.topic, t.receipt)
+		}
+		// Keep the historical slow-success threshold; fast successes only
+		// increment counters. Production slow-success diagnostics are offered
+		// to a fixed buffer, never written synchronously on the ACK path.
+		if elapsed < 200*time.Millisecond {
+			return
 		}
 	}
-	log.Printf("notification admission outcome=%s final_stage=%s elapsed_ms=%d %s %s",
-		ackFailureClass(err), last, elapsed.Milliseconds(), strings.Join(t.durations, " "), fields)
+	// The final phase may include transaction cleanup; timings are client-side
+	// wall time, not individual server execution times or proof of commit.
+	t.next("finished")
+	line := fmt.Sprintf("notification admission outcome=%s final_stage=%s elapsed_ms=%d %s topic=%s",
+		ackFailureClass(err), last, elapsed.Milliseconds(), strings.Join(t.durations, " "), safeTopicCode(t.topic))
+	if err == nil && observations != nil {
+		observations.offerSlow(line + " sample=slow")
+		return
+	}
+	// The pre-existing failure diagnostic path is intentionally unchanged.
+	// Nil observations are for existing non-live callers and baseline tests.
+	log.Print(line)
 }
