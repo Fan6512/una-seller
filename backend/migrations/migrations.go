@@ -144,6 +144,9 @@ var afterSalesRepliesSQL string
 //go:embed 0046_meli_claim_actions.sql
 var meliClaimActionsSQL string
 
+//go:embed 0047_wb06e_worker_control_foundation.sql
+var wb06eWorkerControlFoundationSQL string
+
 // One database-wide session lock serializes all cooperating migration runners.
 const migrationLockKey int64 = 0x554e415f4d494752
 
@@ -342,6 +345,9 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	}
 	if _, err = conn.PgConn().Exec(ctx, meliClaimActionsSQL).ReadAll(); err != nil {
 		return fmt.Errorf("apply Mercado Libre claim action receipts: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, wb06eWorkerControlFoundationSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply WB-06E worker control foundation: %w", err)
 	}
 	return nil
 }
