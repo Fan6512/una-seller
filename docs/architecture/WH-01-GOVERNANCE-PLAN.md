@@ -35,7 +35,21 @@ WH-01A **AUDIT_COMPLETE / MEDIUM-HIGH**，报告级限定范围复审通过，�
 | marketplace_items | 支持非 CBT ID / 禁用 | 评估 Listing 增量和状态同步；不可直接启用或退订 |
 | items | 不支持 / 禁用 | 核实 CBT/UP Family 身份及 PUB/WB-06 依赖；不可直接映射 |
 | marketplace_item_competition | 不支持 / 禁用 | 优先评估退订，须证明无业务依赖 |
+| marketplace_cbt_item_uptin | 不支持 / 禁用 | UP 迁移通知；优先评估 CBT 身份与 Family 变更，官方回调合同已见样例 |
+| marketplace_price_suggestion | 页面历史名称；回调待映射 / 禁用 | 官方 JSON 示例为 price_suggestion；核对定价功能需求 |
+| marketplace_orders_on_site | 不支持 / 禁用 | 订单站点主题候选；核对资源与身份合同，不直接映射到 marketplace_orders |
+| fbm_stock_operations | 页面历史名称；回调待映射 / 禁用 | 官方履约库存示例为 marketplace_fbm_stock；按履约模式核对 |
+| public_offers | 不支持 / 禁用 | 促销报价事件；业务依赖待核 |
+| public_candidates | 不支持 / 禁用 | 促销候选事件；业务依赖待核 |
+| user_products | 不支持 / 禁用 | UP 商品事件候选；核实 Global Selling 适用范围及真实合同 |
+| user_products_families | 不支持 / 禁用 | Family 事件候选；核实 Global Selling 适用范围及真实合同 |
 | other | 脱敏桶，非已识别 Topic | 先核实完整订阅；不得把桶当作实际主题或静默 ACK |
+
+### B1 历史证据补充（2026-12-16）
+
+恢复 2026-12-03 项目历史会话中的 DevCenter 核对摘要：记录列出上述 16 个一级主题（不含 other），但本轮未重新读取原始截图，历史逐项勾选/暂停及当前子主题状态未独立确认。作为历史候选基线，不是当前完整订阅证明。WH-01A 已证实其中 8 个主题存在历史投递；新增 8 个候选是否属于 other、各自流量及现行状态均 UNKNOWN。不得把日志桶按候选数量平均分摊。
+
+[Global Selling 官方通知文档](https://global-selling.mercadolibre.com/devsite/receive-notifications?nocache=true) 给出 marketplace_cbt_item_uptin、price_suggestion、marketplace_fbm_stock 的 JSON 回调示例；页面显示标签与回调值须分列核实。官方文档证明合同样例，不证明本应用已订阅。完整现行页面、子主题/暂停及账户范围仍为 B1 门禁。
 
 B1 取证：由已有权限的应用属主在 DevCenter 只读核对主题、激活/暂停状态及适用范围；仅保留脱敏证据，不保存凭据，不修改设置。没有权限或页面证据即 BLOCKED/PARTIAL。B2 对照实际订阅、官方路径/身份/资源约束、现有处理器、功能依赖、补偿及回滚；未知保留 UNKNOWN，不靠猜测别名或额外无界 GET。源端治理优先，不能把拒绝改 200；200 仅在现行安全合同满足后返回。B4 制定逐主题变更顺序、预检、核心保护、观察及恢复清单，B5 实际变更另批。
 
@@ -44,7 +58,7 @@ B1 取证：由已有权限的应用属主在 DevCenter 只读核对主题、激
 | 阶段 | 内容 | 门禁 / 状态 |
 |---|---|---|
 | A | 只读审计及报告修订 | AUDIT_COMPLETE；本文与台账等待文档 PR 复审 |
-| B1 | DevCenter 实际订阅只读核对 | 待现场证据；不得修改 |
+| B1 | DevCenter 实际订阅只读核对 | 历史候选基线已恢复（PARTIAL）；当前页面证据待取得；不得修改 |
 | B2 | Topic 策略设计 | 初步候选；完整清单及官方合同待核实，不是批准实施 |
 | B3 | 最小可观测性补丁 | HOLD；事务成功后区分 accepted_new / accepted_duplicate；固定低基数 topic/reason，不记录原始 ID/payload，不改变 ACK |
 | B4 | 逐主题订阅治理实施及回滚方案 | HOLD；方案独立评审 |
