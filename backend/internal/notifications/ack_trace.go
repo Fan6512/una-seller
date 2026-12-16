@@ -18,6 +18,8 @@ type ackTrace struct {
 	started, changed time.Time
 	stage            string
 	durations        []string
+	topic            string
+	receipt          receiptAdmission
 }
 
 func newACKTrace() *ackTrace {
@@ -62,13 +64,19 @@ func ackFailureClass(err error) string {
 
 func (t *ackTrace) report(err error) {
 	elapsed := time.Since(t.started)
-	if err == nil && elapsed < 200*time.Millisecond {
-		return
-	}
+	// Count every confirmed live admission, including fast successes. Keep
+	// the existing outcome and phase fields for diagnostic compatibility.
 	// The final phase may include transaction cleanup; timings are client-side
 	// wall time, not individual server execution times or proof of commit.
 	last := t.stage
 	t.next("finished")
-	log.Printf("notification admission outcome=%s final_stage=%s elapsed_ms=%d %s",
-		ackFailureClass(err), last, elapsed.Milliseconds(), strings.Join(t.durations, " "))
+	fields := fmt.Sprintf("topic=%s", safeTopicCode(t.topic))
+	if err == nil && last == "committed" {
+		switch t.receipt {
+		case receiptNew, receiptDuplicate:
+			fields += " receipt=" + string(t.receipt)
+		}
+	}
+	log.Printf("notification admission outcome=%s final_stage=%s elapsed_ms=%d %s %s",
+		ackFailureClass(err), last, elapsed.Milliseconds(), strings.Join(t.durations, " "), fields)
 }
