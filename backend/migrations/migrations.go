@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Fan6512/una-seller/backend/internal/copycontrol"
 )
 
 //go:embed 0001_source_collections.sql
@@ -167,6 +169,33 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	}()
 	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1::bigint)", migrationLockKey); err != nil {
 		return fmt.Errorf("acquire migration lock: %w", err)
+	}
+	// The migration lock serializes migrators. The separate copy-worker lock
+	// excludes cooperating workers before any historical SQL is replayed.
+	// Old binaries do not participate: deployment must stop them first.
+	workerSession, err := copycontrol.TryWorkerLock(ctx, conn)
+	if err != nil {
+		return fmt.Errorf("enter copy worker maintenance: %w", err)
+	}
+	// Commit maintenance before replay, so a failure in any later SQL file
+	// leaves the contract closed. A fresh database gets the inert row in 0047.
+	// This B1 foundation intentionally does not publish a usable contract.
+	var hasControl bool
+	if err := conn.QueryRow(ctx, "SELECT to_regclass('app.meli_copy_worker_epoch') IS NOT NULL").Scan(&hasControl); err != nil {
+		return fmt.Errorf("inspect copy worker maintenance schema: %w", err)
+	}
+	if hasControl {
+		tag, err := conn.Exec(ctx, `UPDATE app.meli_copy_worker_epoch
+ SET maintenance=true,mode='off',healthy_until=NULL WHERE singleton`)
+		if err != nil {
+			return fmt.Errorf("persist copy worker maintenance: %w", err)
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("persist copy worker maintenance: expected one control row")
+		}
+	}
+	if err := copycontrol.VerifyWorkerLock(ctx, conn, workerSession); err != nil {
+		return err
 	}
 	_, err = conn.PgConn().Exec(ctx, initialSQL).ReadAll()
 	if err != nil {
@@ -346,8 +375,11 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	if _, err = conn.PgConn().Exec(ctx, meliClaimActionsSQL).ReadAll(); err != nil {
 		return fmt.Errorf("apply Mercado Libre claim action receipts: %w", err)
 	}
+	if err := copycontrol.VerifyWorkerLock(ctx, conn, workerSession); err != nil {
+		return err
+	}
 	if _, err = conn.PgConn().Exec(ctx, wb06eWorkerControlFoundationSQL).ReadAll(); err != nil {
 		return fmt.Errorf("apply WB-06E worker control foundation: %w", err)
 	}
-	return nil
+	return copycontrol.VerifyWorkerLock(ctx, conn, workerSession)
 }

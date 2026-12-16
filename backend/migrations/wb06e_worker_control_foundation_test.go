@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Fan6512/una-seller/backend/internal/copycontrol"
 )
 
 // Exercise the actual embedded migration and replay on a disposable database.
@@ -80,18 +82,34 @@ func TestWB06E1B1EpochFoundationReplay(t *testing.T) {
  FROM app.meli_copy_worker_epoch`).Scan(&initial); err != nil || !initial {
 		t.Fatalf("initial state not inert: %v", err)
 	}
-	reject("INSERT INTO "+table+"(singleton) VALUES(true)")
-	reject("DELETE FROM "+table)
-	reject("TRUNCATE "+table)
-	reject("UPDATE "+table+" SET epoch=2")
-	reject("UPDATE "+table+" SET maintenance=false")
-	reject("UPDATE "+table+" SET policy_digest=repeat('a',64)")
-	reject("UPDATE "+table+" SET pending_attempt_id=gen_random_uuid()")
+	reject("INSERT INTO " + table + "(singleton) VALUES(true)")
+	reject("DELETE FROM " + table)
+	reject("TRUNCATE " + table)
+	reject("UPDATE " + table + " SET epoch=2")
+	reject("UPDATE " + table + " SET maintenance=false")
+	reject("UPDATE " + table + " SET policy_digest=repeat('a',64)")
+	reject("UPDATE " + table + " SET pending_attempt_id=gen_random_uuid()")
 	const takeover = `UPDATE app.meli_copy_worker_epoch SET epoch=epoch+1,
  holder_pid=pg_backend_pid(),holder_backend_start=(SELECT backend_start FROM pg_stat_activity WHERE pid=pg_backend_pid())`
 	reject(takeover)
-	const workerLock int64 = 0x554e415f434f5059
-	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1::bigint)", workerLock); err != nil {
+	workerSession, err := copycontrol.TryWorkerLock(ctx, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A different physical connection must not acquire the lock or replay
+	// migrations while this session holds it.
+	contender, err := pgx.ConnectConfig(ctx, target.ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer contender.Close(context.Background())
+	if _, err := copycontrol.TryWorkerLock(ctx, contender); !errors.Is(err, copycontrol.ErrWorkerLockBusy) {
+		t.Fatalf("second session did not fail closed: %v", err)
+	}
+	if err := Apply(ctx, db); !errors.Is(err, copycontrol.ErrWorkerLockBusy) {
+		t.Fatalf("migration did not reject live cooperating worker: %v", err)
+	}
+	if err := copycontrol.VerifyWorkerLock(ctx, conn, workerSession); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := conn.Exec(ctx, takeover); err != nil {
@@ -103,9 +121,9 @@ func TestWB06E1B1EpochFoundationReplay(t *testing.T) {
  pending_lane='single',pending_task_id=gen_random_uuid(),pending_started_at=clock_timestamp()`); err != nil {
 		t.Fatal(err)
 	}
-	reject("UPDATE "+table+" SET cooldown_until='-infinity'")
-	reject("UPDATE "+table+" SET pending_attempt_id=gen_random_uuid()")
-	reject("UPDATE "+table+" SET holder_pid=holder_pid+1")
+	reject("UPDATE " + table + " SET cooldown_until='-infinity'")
+	reject("UPDATE " + table + " SET pending_attempt_id=gen_random_uuid()")
+	reject("UPDATE " + table + " SET holder_pid=holder_pid+1")
 	snapshot := func() string {
 		t.Helper()
 		var value string
@@ -116,8 +134,21 @@ func TestWB06E1B1EpochFoundationReplay(t *testing.T) {
 	}
 	before := snapshot()
 	var unlocked bool
-	if err := conn.QueryRow(ctx, "SELECT pg_advisory_unlock($1::bigint)", workerLock).Scan(&unlocked); err != nil || !unlocked {
+	if err := conn.QueryRow(ctx, "SELECT pg_advisory_unlock($1::bigint)", copycontrol.WorkerLockKey).Scan(&unlocked); err != nil || !unlocked {
 		t.Fatalf("unlock: %v", err)
+	}
+	if err := copycontrol.VerifyWorkerLock(ctx, conn, workerSession); !errors.Is(err, copycontrol.ErrWorkerLockLost) {
+		t.Fatalf("released lock was still considered held: %v", err)
+	}
+	nextSession, err := copycontrol.TryWorkerLock(ctx, contender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nextSession == workerSession {
+		t.Fatal("independent session unexpectedly has the same identity")
+	}
+	if err := contender.Close(ctx); err != nil {
+		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
 		if err := Apply(ctx, db); err != nil {
@@ -138,6 +169,6 @@ func TestWB06E1B1EpochFoundationReplay(t *testing.T) {
       AND tgname='meli_copy_batches_control_guard' AND tgenabled='O')`).Scan(&ready); err != nil || !ready {
 		t.Fatalf("missing replayed guards: %v", err)
 	}
-	reject("TRUNCATE "+table)
-	reject("UPDATE "+table+" SET epoch=0")
+	reject("TRUNCATE " + table)
+	reject("UPDATE " + table + " SET epoch=0")
 }
