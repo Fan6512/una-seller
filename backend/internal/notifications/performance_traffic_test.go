@@ -119,6 +119,43 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 			results := make([]sample, n)
 			slots := make(chan struct{}, tc.concurrency)
 			var wg sync.WaitGroup
+			// Sample advisory waiters through a separate connection, not the
+			// measured pool. Sampling is observational and may miss short waits.
+			monitor, err := pgx.ConnectConfig(ctx, p.DB.Config().ConnConfig.Copy())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer monitor.Close(ctx)
+			monitorCtx, stopMonitor := context.WithCancel(ctx)
+			defer stopMonitor()
+			monitorDone := make(chan struct{})
+			var waitSamples, waitingSamples, maxWaiters int
+			go func() {
+				defer close(monitorDone)
+				ticker := time.NewTicker(5 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-monitorCtx.Done():
+						return
+					case <-ticker.C:
+						var waiting int
+						err := monitor.QueryRow(monitorCtx, `SELECT count(*)::int FROM pg_stat_activity
+							WHERE datname=current_database() AND wait_event_type='Lock' AND wait_event='advisory'`).Scan(&waiting)
+						if err != nil {
+							if monitorCtx.Err() == nil {
+								t.Errorf("advisory wait sampling: %v", err)
+							}
+							return
+						}
+						waitSamples++
+						if waiting > 0 {
+							waitingSamples++
+						}
+						maxWaiters = max(maxWaiters, waiting)
+					}
+				}
+			}()
 			before := p.DB.Stat()
 			start := time.Now()
 			for i := 0; i < n; i++ {
@@ -167,6 +204,8 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 			}
 			wg.Wait()
 			wall := time.Since(start)
+			stopMonitor()
+			<-monitorDone
 			after := p.DB.Stat()
 			var ok, rejected, dropped, newCount, duplicateCount int
 			var latencies, lags []time.Duration
@@ -208,13 +247,20 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 				JOIN app.meli_store_connections s ON s.id=i.store_id
 				WHERE i.owner_user_id<>s.owner_user_id OR i.parent_seller_id<>s.seller_id
 				   OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements(s.marketplaces) m WHERE m->>'user_id'=i.notification_user_id)`)
+			assertCount(t, ctx, p, 0, `WITH receipts AS (
+				SELECT store_id,owner_user_id,parent_seller_id,application_id,topic,resource_id,count(*) AS generations
+				FROM app.meli_notification_inbox GROUP BY 1,2,3,4,5,6
+			)
+			SELECT count(*) FROM receipts r FULL JOIN app.meli_notification_jobs j
+			USING(store_id,owner_user_id,parent_seller_id,application_id,topic,resource_id)
+			WHERE r.generations IS DISTINCT FROM j.generation`)
 			slices.Sort(latencies)
 			slices.Sort(lags)
 			pct := func(a []time.Duration, p int) time.Duration { return a[(len(a)*p+99)/100-1] }
-			t.Logf("WH-PERF-01A traffic case=%s n=%d rate=%d concurrency=%d duplicate_target=%d HTTP200=%d HTTP503=%d client_drop=%d new=%d duplicate=%d wall=%s offered_rps=%.2f confirmed_new_rps=%.2f p50=%s p95=%s p99=%s max=%s launch_lag_p99=%s pool_acquire_delta=%d pool_wait_delta=%s pool_empty_delta=%d",
+			t.Logf("WH-PERF-01A traffic case=%s n=%d rate=%d concurrency=%d duplicate_target=%d HTTP200=%d HTTP503=%d client_drop=%d new=%d duplicate=%d wall=%s offered_rps=%.2f confirmed_new_rps=%.2f p50=%s p95=%s p99=%s max=%s launch_lag_p99=%s pool_acquire_delta=%d pool_wait_delta=%s pool_empty_delta=%d advisory_samples=%d advisory_wait_samples=%d max_advisory_waiters=%d",
 				tc.name, n, tc.rate, tc.concurrency, tc.duplicate, ok, rejected, dropped, newCount, duplicateCount, wall,
 				float64(n)/wall.Seconds(), float64(newCount)/wall.Seconds(), pct(latencies, 50), pct(latencies, 95), pct(latencies, 99), latencies[len(latencies)-1], pct(lags, 99),
-				after.AcquireCount()-before.AcquireCount(), after.AcquireDuration()-before.AcquireDuration(), after.EmptyAcquireCount()-before.EmptyAcquireCount())
+				after.AcquireCount()-before.AcquireCount(), after.AcquireDuration()-before.AcquireDuration(), after.EmptyAcquireCount()-before.EmptyAcquireCount(), waitSamples, waitingSamples, maxWaiters)
 		})
 	}
 }
