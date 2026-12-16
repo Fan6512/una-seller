@@ -18,7 +18,8 @@ const (
 var ErrCapacity = errors.New("notification queue capacity reached")
 
 type PostgresInbox struct {
-	DB *pgxpool.Pool
+	DB           *pgxpool.Pool
+	Observations *ReceiptObservations
 }
 
 type storeScope struct {
@@ -67,7 +68,7 @@ func resolveScope(ctx context.Context, tx pgx.Tx, seller string) (storeScope, er
 func (p PostgresInbox) Enqueue(ctx context.Context, e Event) (err error) {
 	trace := newACKTrace()
 	trace.topic = safeTopicCode(e.Topic)
-	defer func() { trace.report(err) }()
+	defer func() { trace.report(err, p.Observations) }()
 	conn, err := p.DB.Acquire(ctx)
 	if err != nil {
 		return err
