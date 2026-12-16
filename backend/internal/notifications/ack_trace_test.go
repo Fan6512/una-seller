@@ -94,3 +94,68 @@ func TestACKTraceOnlyReportsConfirmedReceipt(t *testing.T) {
 		t.Fatal("failed admission counted in other")
 	}
 }
+
+func TestACKTraceFastTimingAllocations(t *testing.T) {
+	allocs := testing.AllocsPerRun(1000, func() {
+		trace := newACKTrace()
+		trace.next("begin")
+		trace.next("admission")
+		trace.next("receipt_sql")
+		trace.next("commit")
+		trace.next("committed")
+		if trace.phaseCount != 5 {
+			t.Fatal("fast trace lost phases")
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("fast phase recording allocations=%v, want zero", allocs)
+	}
+	trace := newACKTrace()
+	for _, stage := range []string{"begin", "admission", "receipt_sql", "commit", "committed", "finished"} {
+		trace.next(stage)
+	}
+	fields := strings.Fields(trace.formatDurations())
+	want := []string{"acquire_ms=", "begin_ms=", "admission_ms=", "receipt_sql_ms=", "commit_ms=", "committed_ms="}
+	if len(fields) != len(want) {
+		t.Fatalf("diagnostic phases=%q, want %d", fields, len(want))
+	}
+	for i, prefix := range want {
+		if !strings.HasPrefix(fields[i], prefix) {
+			t.Fatalf("phase %d=%q, want %q", i, fields[i], prefix)
+		}
+	}
+}
+
+// Diagnostic microbenchmark: compare the old eager phase formatting with
+// fixed numeric phase recording. Does not measure HTTP or PostgreSQL ACKs.
+func BenchmarkACKTraceFastTiming(b *testing.B) {
+	stages := [...]string{"begin", "admission", "receipt_sql", "commit", "committed"}
+	b.Run("legacy_eager", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			changed := time.Now()
+			stage := "acquire"
+			var durations []string
+			for _, next := range stages {
+				now := time.Now()
+				durations = append(durations, fmt.Sprintf("%s_ms=%d", stage, now.Sub(changed).Milliseconds()))
+				stage, changed = next, now
+			}
+			if len(durations) != len(stages) {
+				b.Fatal("missing legacy phases")
+			}
+		}
+	})
+	b.Run("fixed_numeric", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			trace := newACKTrace()
+			for _, stage := range stages {
+				trace.next(stage)
+			}
+			if trace.phaseCount != len(stages) {
+				b.Fatal("missing numeric phases")
+			}
+		}
+	})
+}
