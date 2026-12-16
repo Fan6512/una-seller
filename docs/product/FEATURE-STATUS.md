@@ -84,7 +84,7 @@
 ### Webhook 治理专项（WH-01，P1）
 
 - [Issue #281](https://github.com/Fan6512/una-seller/issues/281) · WH-01A 生产只读审计 **AUDIT_COMPLETE / MEDIUM-HIGH**，报告级限定范围复审及 R1–R6 口径修订；[现场脱敏结论](https://github.com/Fan6512/una-seller/issues/281#issuecomment-7763406075)。不等于核心业务验收 PASS；完整现行订阅未知、存在核心事件未匹配和超时样本，未确认业务数据丢失。复用 OPS-01、OPS-03、WH-03/04/05/06，固定 92 个功能 ID 与各行既有状态不变。
-- [治理路线及门禁](../architecture/WH-01-GOVERNANCE-PLAN.md)：B1 已恢复历史 16 主题候选基线（PARTIAL），现行订阅/暂停状态待取证；B2 初步策略设计已扩展，实际合同及依赖待核实；B3 及以后 HOLD，禁止生产变更。REL-04、WB-06E/E1 原有门禁不变，迁移核对独立处理。
+- [治理路线及门禁](../architecture/WH-01-GOVERNANCE-PLAN.md)：B1 PARTIAL（历史 16 个已勾选一级主题摘要已恢复，现行订阅/暂停状态待现场核对）；B2 DESK_REVIEW_COMPLETE / FIELD_EVIDENCE_PENDING（官方合同、固定源码、业务依赖及设计门禁已核对；UPTIN 别名冲突、UP/Family 字段差异、核心容量隔离待验证；F1–F3 现场补证）；B3 及以后 HOLD，禁止生产变更。REL-04、WB-06E/E1 原有门禁不变，迁移核对独立处理。
 
 ## 4. 固定功能 ID 总表（92 项）
 
