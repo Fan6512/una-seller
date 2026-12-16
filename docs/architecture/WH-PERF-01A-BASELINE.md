@@ -59,6 +59,30 @@ All are proposed isolated ingress load targets, not production promises, downstr
 
 B: separate receipt retention/storage budget, active jobs (including leased, cooling and retry), dead retention. C: remove expensive OFFSET only with exact atomic capacity preservation; measure partial-index approach before selecting counters/reservations. D: remove global lock only with concurrency proof, preserve synchronous commits, measure PG group commit. E: duplicate fast path after scope verification; receipt insert, job creation/generation and reservation remain atomic. F: worker/API fairness, actual verified rate limits, no extra external requests. G: sustained and fault/recovery/release evidence. Freeze application microbatch, identity mapping normalization and extra infrastructure until profiling demonstrates need. No fixed feature ID added.
 
+## A1 actual evidence — historical validated candidate
+
+[Specialized run 49823750029](https://github.com/Fan6512/una-seller/actions/runs/49823750029), [actual job log](https://github.com/Fan6512/una-seller/actions/runs/49823750029/job/153512955271), PR HEAD `46bd344c9f2bce4c76aa4fea98305774832efadd`, checkout `fba567872f4afbf61744c66005c555d8083ea4d7` (remote comparison: zero changed files). PG17.12, Go 1.26.11, pool max=4, synchronous_commit=on. Three rounds, 21/21 cases PASS, zero skips. [Normal CI 49823750083](https://github.com/Fan6512/una-seller/actions/runs/49823750083) and [#284 main CI 49820423217](https://github.com/Fan6512/una-seller/actions/runs/49820423217) SUCCESS. These are historical results for the anchored candidate; do not substitute for extended candidate CI.
+
+| Case | Median offered/s | Median confirmed new/s | Median p95 ms | Median p99 ms | HTTP200/503 each round |
+|---|---:|---:|---:|---:|---|
+| empty_distinct | 755.52 | 755.52 | 14.955 | 19.842 | 96/0 |
+| half_distinct | 559.15 | 559.15 | 16.823 | 22.455 | 96/0 |
+| near_full_distinct | 446.42 | 446.42 | 21.620 | 28.381 | 96/0 |
+| full_inbox_duplicate | 443.38 | 0 | 26.012 | 26.292 | 96/0 |
+| full_inbox_new | 446.65 | 0 | 21.796 | 30.099 | 0/96 |
+| full_dead_jobs_new | 465.12 | 0 | 19.170 | 26.170 | 0/96 |
+| hot_resource | 168.99 | 168.99 | 54.008 | 58.576 | 96/0 |
+
+Inbox standalone OFFSET plans actually scanned 0/10,000/19,904/20,000 rows as seeded; median execution time approximately 0.007/1.058/2.167/2.380 ms (full-inbox duplicate scenario). With dead-job fill, empty logical Inbox still had physical bloat and plans took 5.284–11.359 ms. Hot-resource p99 range 25.968–302.195 ms. The near-full median admitted rate is 40.9% lower than empty in this particular sequential fixture; cannot isolate causal attribution to row count, lock or bloat. The old workload has shared physical relations across cases, small sample size and closed-loop arrivals. Do not treat rejected HTTP or duplicate ACK as new throughput; do not treat this as production or sustained-rate evidence.
+
+## A2/A3 implemented candidate — pending actual execution
+
+The extended workflow reruns A1 and executes each extended test in a separate Go process (fresh guarded database) in each of three rounds. A2 traffic uses exactly seven synthetic stores and 35 child mappings, core orders/shipments/claims; fresh TRUNCATE of isolated notification tables between scenarios, 192 closed-loop arrivals at concurrency 1/6/8/16/32, and two-second scheduled arrivals at 10/50/100/500/s. Duplicate variants at 100/s use deterministic 50%/90% targets and 105 preseeded identities; offered, HTTP200/503, client-side drops, confirmed new, duplicates and generation conservation are separately verified. No automatic retry is counted. The client bounds outstanding requests at 32; open-loop client drops and launch-lag p99 are recorded, not hidden. Pool wait stats and sampled advisory waiters use separate connection; sampling overhead and short-wait misses limit attribution. Verify every resource's generation matches receipt count and owner mapping. The direct 32-transaction phase diagnostic reproduces the existing admission statements with synchronous commit, but is not instrumentation of the HTTP load. Full admission EXPLAIN ANALYZE BUFFERS WAL runs inside a rolled-back isolated transaction.
+
+A3 uses freshly truncated synthetic receipt relations for physical table/index bytes, bulk fixture WAL delta plus separate 32 real admission WAL delta, 20 direct prune calls over 10,000 expired receipts and 10,000 dead jobs (fresh receipts/jobs remain). Cluster WAL delta includes background WAL and is not a precise per-record WAL charge. Direct prune calls quantify SQL execution, not actual minute-paced scheduler throughput. Mock-only Worker tests the actual claim/finish transaction against synthetic projection, one simulated 429 with cross-store progress and controlled cooldown expiry, then actual single-flight Run ticker for 4.2 seconds with 24 distinct receipts coalesced to eight resources. No platform API requests, real business projection, or production worker change.
+
+Remaining evidence: longer sustained runs/arrival models, repeated near-full admission plans, concurrent phase timing attribution, live Worker coexistence and real platform quota; do not claim complete A2/A3 or approve capacity algorithm until actual evidence and review. The initial proposed workload is deliberately bounded to fit an isolated CI run.
+
 ## Evidence
 
-Candidate and run links: pending exact workflow execution. Do not claim benchmark PASS or measured gain until actual logs verified. Main B3 publication and REL-04/WB-06E/E1 gates remain unchanged.
+Extended candidate and run links: pending actual workflow execution. A1 historical PASS is not extended candidate PASS. Main B3 publication and REL-04/WB-06E/E1 gates remain unchanged.
