@@ -21,45 +21,68 @@ WH-01A **AUDIT_COMPLETE / MEDIUM-HIGH**，报告级限定范围复审通过，�
 
 报告修订不新增现场证据，实际订阅、超时根因与业务完整性仍待验证。
 
-## 3. B1/B2 初步 Topic 策略（设计候选，非执行授权）
+## 3. B1/B2 联合审计（2026-12-16；设计候选，不是实施授权）
 
-以下本地解析/启用依据现场回执与固定源码 [receiver.go](../../backend/internal/notifications/receiver.go)。正式策略必须以完整 DevCenter 清单、官方合同和业务用途核对为准。
+裁决：**B1 PARTIAL / B2 DESK_REVIEW_COMPLETE，FIELD_EVIDENCE_PENDING**。已恢复 2026-12-03 历史会话中用户报告的 16 个已勾选一级主题，回调与预期一致、PKCE 开启；未重新取得原图，不能确认现行勾选、子主题、暂停状态或额外主题。A 阶段 8 个历史投递主题已证实；other 的真实分布未知。未执行新生产/API 探针。
 
-| Topic | 解析 / 启用（审计基线） | 初步方向 / 门禁 |
-|---|---|---|
-| marketplace_orders | 支持 / 启用 | 保留；核心时效、补偿与 ACK 验证 |
-| marketplace_shipments | 支持 / 启用 | 保留；同上 |
-| marketplace_claims | 支持 / 启用 | 保留；D 独立验证发现与补偿 |
-| marketplace_questions | 支持 / 禁用 | 保留候选；WH-04/CS-01 真实业务及权限验证 |
-| marketplace_messages | 支持 / 禁用 | 保留候选；WH-04/CS-02 普通未读会话、免已读及权限验证 |
-| marketplace_items | 支持非 CBT ID / 禁用 | 评估 Listing 增量和状态同步；不可直接启用或退订 |
-| items | 不支持 / 禁用 | 核实 CBT/UP Family 身份及 PUB/WB-06 依赖；不可直接映射 |
-| marketplace_item_competition | 不支持 / 禁用 | 优先评估退订，须证明无业务依赖 |
-| marketplace_cbt_item_uptin | 不支持 / 禁用 | UP 迁移通知；优先评估 CBT 身份与 Family 变更，官方回调合同已见样例 |
-| marketplace_price_suggestion | 页面历史名称；回调待映射 / 禁用 | 官方 JSON 示例为 price_suggestion；核对定价功能需求 |
-| marketplace_orders_on_site | 不支持 / 禁用 | 订单站点主题候选；核对资源与身份合同，不直接映射到 marketplace_orders |
-| fbm_stock_operations | 页面历史名称；回调待映射 / 禁用 | 官方履约库存示例为 marketplace_fbm_stock；按履约模式核对 |
-| public_offers | 不支持 / 禁用 | 促销报价事件；业务依赖待核 |
-| public_candidates | 不支持 / 禁用 | 促销候选事件；业务依赖待核 |
-| user_products | 不支持 / 禁用 | UP 商品事件候选；核实 Global Selling 适用范围及真实合同 |
-| user_products_families | 不支持 / 禁用 | Family 事件候选；核实 Global Selling 适用范围及真实合同 |
-| other | 脱敏桶，非已识别 Topic | 先核实完整订阅；不得把桶当作实际主题或静默 ACK |
+固定源码基线 `79af999286130bf290636a3662a5314b4a1a1610`；文档核查日期同上。官方资料：[通知总合同](https://global-selling.mercadolibre.com/devsite/receive-notifications?nocache=true)、[UPTIN](https://global-selling.mercadolibre.com/devsite/uptin-migration)、[问答](https://global-selling.mercadolibre.com/devsite/manage-questions-answers-global-selling)、[免已读消息](https://global-selling.mercadolibre.com/devsite/manage-sales-global-selling/pending-messages-gs)、[索赔](https://global-selling.mercadolibre.com/devsite/manage-claims)、[履约库存](https://global-selling.mercadolibre.com/devsite/manage-sales-global-selling/fulfillment-stock-gs)、[促销](https://global-selling.mercadolibre.com/devsite/manage-promotions-gs)。官方样例是合同证据，不是本应用生产实测；文档自身有不一致/缺字段，不能当作放宽校验依据。
 
-### B1 历史证据补充（2026-12-16）
+### 3.1 逐主题合同及决策
 
-恢复 2026-12-03 项目历史会话中的 DevCenter 核对摘要：记录列出上述 16 个一级主题（不含 other），但本轮未重新读取原始截图，历史逐项勾选/暂停及当前子主题状态未独立确认。作为历史候选基线，不是当前完整订阅证明。WH-01A 已证实其中 8 个主题存在历史投递；新增 8 个候选是否属于 other、各自流量及现行状态均 UNKNOWN。不得把日志桶按候选数量平均分摊。
+表中“支持”指现有 parser + handler + DB 允许的资源型；前三项生产启用，其余均禁用。GET 路径中的 ID 为占位符，不能直接跟随任意通知 URL。
 
-[Global Selling 官方通知文档](https://global-selling.mercadolibre.com/devsite/receive-notifications?nocache=true) 给出 marketplace_cbt_item_uptin、price_suggestion、marketplace_fbm_stock 的 JSON 回调示例；页面显示标签与回调值须分列核实。官方文档证明合同样例，不证明本应用已订阅。完整现行页面、子主题/暂停及账户范围仍为 B1 门禁。
+| 历史 DevCenter 标签 | 官方 JSON topic / 资源（必要时区分 GET） | 现有能力 | 业务归属与建议 |
+|---|---|---|---|
+| marketplace_orders | marketplace_orders · /marketplace/orders/{id} | 支持 | WH-03/OPS-03；保留 |
+| marketplace_shipments | marketplace_shipments · /marketplace/shipments/{id} | 支持 | WH-03/OPS-03；保留 |
+| marketplace_claims | marketplace_claims · /marketplace/claims/{id}；现有 GET /marketplace/v2/claims/{id} | 支持 | WH-05/CS-03/05；保留，D 有界发现；Model 6 授权限制 |
+| marketplace_questions | marketplace_questions · /marketplace/questions/{id} | 支持、未启用 | WH-04/CS-01；先证授权与自然样本，Model 6 403 不绕过 |
+| marketplace_messages | marketplace_messages · /marketplace/messages/{id} | 支持、未启用 | WH-04/CS-02；会话同步独立开关和免已读实证；不开回复 |
+| marketplace_items | marketplace_items · /marketplace/items/{siteItem} | 支持非 CBT ID、未启用；仅状态投影 | WH-05/PUB-06B；优先研发增量同步，容量隔离后启用 |
+| items | items · /items/{CBT} | 不支持 | PUB-06B/PUB-07/WB-06 来源身份；独立父级验证，不并入站点商品 |
+| marketplace_cbt_item_uptin | 通知总文档 marketplace_cbt_item_uptin；UPTIN 专文 up_migration；/marketplace/items/{CBT}/migration_live_listing | 不支持 | WB-06 现有迁移读回可复用；两种别名实测待核，保留价值 |
+| user_products | marketplace_user_products · /user-products/{UP}；GET /marketplace/user_products/{UP} | 不支持 | PUB-06B/07、WB-06；created/updated/purged，先核身份与 siteless/站点 ID 差异 |
+| user_products_families | marketplace_user_products_families · /sites/{site}/user-products-families/{family}；文档 GET /user-products-families/{family} | 不支持 | PUB-07/WB-06；created/updated/purged/tasks/families_members，先核站点及资源归属 |
+| marketplace_orders_on_site | marketplace_orders_on_site · /marketplace/orders/{id} | 不支持 | 官方限定 On-Site Integration；确认业务模式不适用后优先退订候选，不自动等价普通订单 |
+| marketplace_price_suggestion | price_suggestion · /marketplace/benchmarks/items/{id}/details | 不支持 | PUB-04 定价参考候选，非 automation 状态证据；未立项可退订候选 |
+| fbm_stock_operations | marketplace_fbm_stock · /marketplace/stock/fulfillment/operations/{id} | 不支持 | 确认所有授权店铺履约模式；无 FBM 才列退订候选 |
+| marketplace_item_competition | marketplace_item_competition（A 实测） · /items/{id}/price_to_win | 不支持 | 官方墨西哥适用；未见已登记竞争处理模块，优先退订候选 |
+| public_offers | public_offers · /seller-promotions/promotions/offer/{offer}/{user}；GET /marketplace/seller-promotions/promotions/offer/{offer}/{user} | 不支持 | 促销事件，未见现行处理模块，优先退订候选 |
+| public_candidates | public_candidates · /seller-promotions/promotions/candidate/{candidate}/{user}；GET 路径需按促销专文核实 | 不支持 | 同上；官方示例存在拼写差异，不直接解析 |
+| other | 日志折叠桶，非 Topic | 不支持 | 不将所有未知事件判无用，不输出原始 payload，不静默 ACK |
 
-B1 取证：由已有权限的应用属主在 DevCenter 只读核对主题、激活/暂停状态及适用范围；仅保留脱敏证据，不保存凭据，不修改设置。没有权限或页面证据即 BLOCKED/PARTIAL。B2 对照实际订阅、官方路径/身份/资源约束、现有处理器、功能依赖、补偿及回滚；未知保留 UNKNOWN，不靠猜测别名或额外无界 GET。源端治理优先，不能把拒绝改 200；200 仅在现行安全合同满足后返回。B4 制定逐主题变更顺序、预检、核心保护、观察及恢复清单，B5 实际变更另批。
+### 3.2 源码发现与业务依赖
+
+- [receiver.go](../../backend/internal/notifications/receiver.go) 35–55/93–102/124–180/218–275：只有六主题路径及资源校验；CBT 被排除在 marketplace_items 外；安全日志只识别六主题加 items/competition；仅解析 _id、received 等固定字段，缺 _id 才用 received 的时间哈希；没有 actions、id 或 attempts 的业务解析。应用 ID、用户、路径及时间均需验证。新增白名单用于观测不等于支持接收。
+- [activation.go](../../backend/internal/notifications/activation.go) 11–23、[worker.go](../../backend/internal/notifications/worker.go) 96–150、[main.go](../../backend/cmd/api/main.go) 280–324、[order_notifications.go](../../backend/internal/meli/order_notifications.go) 19–29：显式启用与六个注册 handler 一致；Worker 硬编码六主题，单消费者每秒最多认领一次。新增主题不能仅改 env 或 parser。[0017](../../backend/migrations/0017_meli_status_notifications.sql) 在 inbox/jobs 中以 CHECK 限制六主题资源 ID，新增类型需独立评估兼容迁移与旧二进制回滚。
+- [postgres.go](../../backend/internal/notifications/postgres.go) 67–94/204–274：scope 唯一、事务锁、收据和任务同事务；SQL 已计算 duplicate，却统一返回 accepted，COMMIT 成功后才记录 committed。B3 应返回有类型的 new/duplicate 结果，在确定提交后计数；未知提交不得报成功；不增加一次查询、不改变 ACK、replay/compensation 语义。B3 先扩固定低基数观测标签（含已知别名和封闭 actions 白名单），未知仍 other；不接收/持久化新主题，不记录原始 ID、URL、正文或 arbitrary topic。
+- [status_notifications.go](../../backend/internal/meli/status_notifications.go) 216–306：claims GET v2 详情与本地索赔投影，items 仅写 meli_item_notifications（状态/价格/数量等），不是 PUB-06B 的 listing 刷新。启用商品主题前须接通增量消费者、删除/关闭状态核验、父子映射和旧快照保护。PUB-06A 初始化与原补偿不移除，见[台账](../product/FEATURE-STATUS.md) PUB-01/06/06A/06B/07。
+- [customer_notifications.go](../../backend/internal/meli/customer_notifications.go) 224–274 与 [WH-04 设计](WH-04-CUSTOMER-NOTIFICATIONS.md)：关闭会话同步时先进入 Deferred，不读平台；当前候选包读取始终 mark_as_read=false，需真实普通未读会话验证，不能用索赔读取替代。401/403 分类与权限退避保留；禁止自动回复。
+- [compensation.go](../../backend/internal/notifications/compensation.go) 19–118：订单/物流 30/60 分钟补偿，无索赔发现。D 候选使用官方 /marketplace/v2/claims/search 按授权 seller 与状态有界分页，核查角色/期限，复用只读投影；具体权限/分页/窗口待验证，禁用自动调解退款回复。
+- [WB-06 合同](WB-06D-3.4A-DATA-MODEL-TRANSACTIONS.md) §2：OwnProduct 为账号级独立副本；通知只触发来源平台事实重新验证，不能回写独立商品、已封存批次、自动刊登或凭事件建立永久身份。UPTIN 必须经实际 migration 状态、activation、成员映射和读取证明。
+- [PUB-04 价格保护](PUB-04-PRICE-AUTOMATION-PROTECTION-20261214.md)：价格建议不能替代即时 automation GET，不能驱动自动 PUT。对 price_to_win、seller-promotions、fulfillment stock、On-Site Integration 的仓库定向检索未找到现有专用业务处理器（price_to_win 仅见接收器测试；检索不是绝对不存在证明）；退订须确认跨店铺业务依赖、应用级使用范围。
+
+### 3.3 新发现及硬门禁
+
+1. UPTIN 两份官方文档使用不同 topic，UP/Family 用 id 而非 _id 且含 actions；促销示例有 recieved 拼写，FBM 示例缺 application_id/received，不能因样例不完整放松安全检查。固定白名单识别、现场样本与隔离合同测试后再实现，禁止通用 URL GET 或把站点/父商品/UP/Family 混同。
+2. 现有全局 20,000 收据/任务上限、普通收据 7 天保留、单消费者与共享读取限流：高频商品通知可能耗尽核心容量。A 的拒绝计数不是唯一事件数或 GET 数；不能据此声称真实容量不足或足够。任何商品启用前必须隔离核心容量/调度配额（设计比较预留容量、加权公平及资源合并，不预选架构），验证 core P95/P99、500ms ACK、队列年龄、容量/429 与故障恢复，禁止加大容量代替验证。复用 PG，不引入新基础设施。
+3. 新旧 event_id、actions、purged/404/206、迁移中/已完成、父子 ID/跨站点/授权漂移、乱序重投、回滚与死信必须有各自测试；未验证的 purged/404 不删除本地商品或覆盖资料。
+4. 优先顺序：核心三主题保持；B3 只观测；C/D 核心可靠性与索赔；客服按单主题验收；PUB-06B 接管商品类增量设计与容量隔离；无需求主题由 B4 单独提出退订；B5 按应用级影响与回滚批准执行。E/F 保留独立门禁；无实际订阅修改。不得把启用全部主题或降低 400/503 作为成功目标。
+
+### 3.4 仅需现场补证的事项（交本地 Codex）
+
+- F1：DevCenter 只读逐项核对现行订阅、子主题、暂停/异常状态、实际 callback 与既有配置一致性，列新增/缺失；区分历史与现在，截图脱敏，不保存、不重新激活。如页面不显示暂停状态，标 UNKNOWN。
+- F2：复用 A 已留存的授权/站点/履约与历史响应证据，确认 app 覆盖店铺、On-Site Integration 是否适用、是否有 fulfillment、Model 6/权限边界；无证据 UNKNOWN，不以 remote 标签单独证明 On-Site 不适用。仅现有文件/页面/有界本地只读核查。
+- F3：优先从 A 已存官方 missed_feeds/历史响应中提取 topic、字段存在性、资源路径模板、actions 枚举、_id/id 差异；重点 UPTIN 两别名、UP/Family 和 other 候选。只输出脱敏汇总。A 的 19/20 预算不自动续期；当前授权新增生产平台请求 **0**，不得补测 GET/刷新 token、POST、重放或改配置。若无样本，登记 UNKNOWN，提出独立有界探针方案或等待 B3 另批。
+- 输出 F1–F3 PASS/PARTIAL/BLOCKED、证据来源及时间、逐主题差异与决策阻断；完成后停止，不进 B3。原始材料留受控目录。
 
 ## 4. 调整后的路线与授权
 
 | 阶段 | 内容 | 门禁 / 状态 |
 |---|---|---|
 | A | 只读审计及报告修订 | AUDIT_COMPLETE；本文与台账等待文档 PR 复审 |
-| B1 | DevCenter 实际订阅只读核对 | 历史候选基线已恢复（PARTIAL）；当前页面证据待取得；不得修改 |
-| B2 | Topic 策略设计 | 初步候选；完整清单及官方合同待核实，不是批准实施 |
+| B1 | DevCenter 实际订阅只读核对 | PARTIAL；历史 16 项已勾选摘要恢复，现场 F1–F3 待补 |
+| B2 | Topic 策略设计 | DESK_REVIEW_COMPLETE / FIELD_EVIDENCE_PENDING；不批准实施 |
 | B3 | 最小可观测性补丁 | HOLD；事务成功后区分 accepted_new / accepted_duplicate；固定低基数 topic/reason，不记录原始 ID/payload，不改变 ACK |
 | B4 | 逐主题订阅治理实施及回滚方案 | HOLD；方案独立评审 |
 | B5 | 实际订阅调整 | HOLD；逐主题另批，不与 REL-04 同窗 |
