@@ -194,8 +194,8 @@ jobs:
           }
           verify_schema() {
             local db="$1"
-            pg -d "$db" -Atc "SELECT count(*)=11 FROM information_schema.tables
-              WHERE table_schema='app' AND table_name IN ('media_assets','media_refs','meli_copy_tasks','meli_copy_batches','meli_copy_batch_groups','meli_copy_batch_selections','meli_copy_batch_group_evidence','user_hidden_store_sites','after_sales_replies','meli_claim_actions','meli_claim_action_seals')
+            pg -d "$db" -Atc "SELECT (SELECT count(*)=11 FROM information_schema.tables
+              WHERE table_schema='app' AND table_name IN ('media_assets','media_refs','meli_copy_tasks','meli_copy_batches','meli_copy_batch_groups','meli_copy_batch_selections','meli_copy_batch_group_evidence','user_hidden_store_sites','after_sales_replies','meli_claim_actions','meli_claim_action_seals'))
               AND (SELECT count(*)=0 FROM information_schema.role_table_grants WHERE table_schema='app' AND grantee IN ('anon','authenticated','service_role','PUBLIC'))
               AND (SELECT count(*)=0 FROM pg_policies WHERE schemaname='app')
               AND (SELECT bool_and(c.relrowsecurity) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='app' AND c.relname IN ('media_assets','media_refs','meli_copy_tasks','meli_copy_batches','meli_copy_batch_groups','meli_copy_batch_selections','meli_copy_batch_group_evidence','user_hidden_store_sites','after_sales_replies','meli_claim_actions','meli_claim_action_seals'))
@@ -204,7 +204,7 @@ jobs:
                 (table_name='media_refs' AND column_name IN ('copy_attempts','copy_next_due_at','copy_lease_token','copy_lease_until','copy_error_code')) OR
                 (table_name='meli_copy_tasks' AND column_name IN ('copy_reviewed_revision','task_kind','batch_id','batch_group_id','provider_get_attempts_reserved','identity_recovery_state','settlement_reason')) OR
                 (table_name='after_sales_replies' AND column_name IN ('attempt','retry_at','content_hash','source_hash','check_reason','checks','manual_checks','last_manual_check_at','last_manual_check_state'))))
-              AND (SELECT count(*)=13 FROM pg_constraint WHERE connamespace='app'::regnamespace AND conname IN ('media_refs_copy_lease_check','media_refs_source_state_v2_check','meli_store_connections_display_name_length_check','user_hidden_store_sites_store_owner_fk','after_sales_replies_state_check','meli_claim_actions_amount_shape','meli_claim_actions_store_owner','meli_copy_tasks_state_v2_check','meli_copy_tasks_kind_state_check','meli_copy_tasks_kind_association_check','meli_copy_tasks_batch_owner_fk','meli_copy_tasks_batch_group_owner_fk','meli_copy_tasks_provider_get_attempts_check') AND bool_and(convalidated))
+              AND (SELECT count(*)=13 AND bool_and(convalidated) FROM pg_constraint WHERE connamespace='app'::regnamespace AND conname IN ('media_refs_copy_lease_check','media_refs_source_state_v2_check','meli_store_connections_display_name_length_check','user_hidden_store_sites_store_owner_fk','after_sales_replies_state_check','meli_claim_actions_amount_shape','meli_claim_actions_store_owner','meli_copy_tasks_state_v2_check','meli_copy_tasks_kind_state_check','meli_copy_tasks_kind_association_check','meli_copy_tasks_batch_owner_fk','meli_copy_tasks_batch_group_owner_fk','meli_copy_tasks_provider_get_attempts_check'))
               AND (SELECT count(*)=2 FROM information_schema.triggers WHERE trigger_schema='app' AND trigger_name IN ('copy_product_image_edit_guard','meli_claim_action_update_guard'))
               AND (SELECT to_regclass('app.meli_claim_actions_one_active') IS NOT NULL AND to_regclass('app.meli_claim_action_seals') IS NOT NULL)" | grep -qx 't'
           }
