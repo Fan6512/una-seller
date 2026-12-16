@@ -1,9 +1,11 @@
 package notifications
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1161,4 +1163,63 @@ func TestNotificationMessageFailureReasonsPostgres(t *testing.T) {
 WHERE store_id=$1 AND resource_id=$2 AND last_failure=$3 AND attempts=1 AND dead_at IS NULL AND lease_token IS NULL`,
 			testStoreA, tc.id, tc.reason)
 	}
+}
+
+func TestNotificationPostgresCommittedReceiptObservability(t *testing.T) {
+	ctx, p := testDatabase(t)
+	seedStores(t, ctx, p)
+	defer cleanStores(t, ctx, p)
+	h := testReceiver(t, p)
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	defer log.SetOutput(previous)
+	check := func(want int, resource, seller, event, receipt string) {
+		t.Helper()
+		output.Reset()
+		assertACK(t, h, want, testOrder, resource, seller, event)
+		got := output.String()
+		if strings.Count(got, "notification admission ") != 1 || !strings.Contains(got, "topic=marketplace_orders") {
+			t.Fatalf("expected one bounded diagnostic: %q", got)
+		}
+		if receipt != "" {
+			if !strings.Contains(got, "outcome=committed final_stage=committed") || !strings.Contains(got, "receipt="+receipt) {
+				t.Fatalf("unexpected committed receipt: %q", got)
+			}
+		} else if strings.Contains(got, "receipt=") || strings.Contains(got, "outcome=committed") {
+			t.Fatalf("failed admission reported success: %q", got)
+		}
+		if strings.Contains(got, event) || strings.Contains(got, seller) {
+			t.Fatalf("admission diagnostic leaked identifiers: %q", got)
+		}
+	}
+	check(200, "965", testChildA, "synthetic-observation-first", string(receiptNew))
+	check(200, "965", testChildA, "synthetic-observation-first", string(receiptDuplicate))
+	check(200, "965", testChildA, "synthetic-observation-second", string(receiptNew))
+	check(403, "965", "999999", "synthetic-observation-scope", "")
+	assertCount(t, ctx, p, 2, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='965'`, testStoreA)
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs WHERE store_id=$1 AND resource_id='965' AND generation=2`, testStoreA)
+
+	// A deferred constraint trigger fails at COMMIT, after the admission
+	// statement has returned a tentative new receipt. This is a definite
+	// rollback, not a simulated ambiguous network commit.
+	mustExec(t, ctx, p, `CREATE FUNCTION app.wh01b3_test_commit_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+	BEGIN
+		IF NEW.resource_id='966' THEN
+			RAISE EXCEPTION 'synthetic commit failure' USING ERRCODE='23514';
+		END IF;
+		RETURN NEW;
+	END;
+	$$`)
+	defer mustExec(t, ctx, p, `DROP FUNCTION app.wh01b3_test_commit_failure()`)
+	mustExec(t, ctx, p, `CREATE CONSTRAINT TRIGGER wh01b3_test_commit_failure
+	AFTER INSERT ON app.meli_notification_inbox DEFERRABLE INITIALLY DEFERRED
+	FOR EACH ROW EXECUTE FUNCTION app.wh01b3_test_commit_failure()`)
+	defer mustExec(t, ctx, p, `DROP TRIGGER wh01b3_test_commit_failure ON app.meli_notification_inbox`)
+	check(503, "966", testChildA, "synthetic-observation-rollback", "")
+	if !strings.Contains(output.String(), "final_stage=commit") {
+		t.Fatalf("expected commit-phase error: %q", output.String())
+	}
+	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='966'`, testStoreA)
+	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_jobs WHERE store_id=$1 AND resource_id='966'`, testStoreA)
 }
