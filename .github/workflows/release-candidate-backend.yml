@@ -7,116 +7,322 @@ on:
     paths:
       - '.github/workflows/release-candidate-backend.yml'
   workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Exact 40-hex commit SHA to build and rehearse (defaults to the dispatched ref)
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   isolated-backend:
-    name: Linux amd64 artifact and isolated PG17 rehearsal
+    name: Linux amd64 artifact, Go checks and isolated PG17 rehearsal
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     services:
       postgres:
-        image: postgres:17
+        image: postgres:17.11
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: postgres
+          POSTGRES_DB: una_seller_test
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U postgres"
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
           --health-interval 10s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 10
     env:
-      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      CANDIDATE_SHA: ${{ github.event.inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
       PG_CONTAINER: ${{ job.services.postgres.id }}
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: backend/go.mod
-          cache: false
-      - name: Build standard candidate and record source
+          fetch-depth: 1
+      - name: Record and verify exact candidate source
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
           out="$RUNNER_TEMP/una-release-candidate"
           mkdir -p "$out"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
           printf '%s\n' "$CANDIDATE_SHA" > "$out/source-sha.txt"
-          go version > "$out/toolchain.txt"
+          git log -1 --format='%H%n%ad%n%s' --date=iso-strict > "$out/source-commit.txt"
+          git status --porcelain=v1 > "$out/source-status.txt"
+          test ! -s "$out/source-status.txt"
           sha256sum backend/migrations/*.sql > "$out/migration-source-sha256.txt"
+          git diff --exit-code
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Verify Go module and formatting
+        working-directory: backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/una-release-candidate"
+          go version | tee "$out/toolchain.txt"
+          go mod tidy -diff
+          go mod verify
+          git diff --exit-code -- go.mod go.sum
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            printf 'Unformatted Go files:\n%s\n' "$unformatted"
+            while IFS= read -r file; do gofmt -d "$file"; done <<< "$unformatted"
+            exit 1
+          fi
+      - name: Vet and build all packages
+        working-directory: backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go build ./...
+      - name: Build standard Linux amd64 candidate and verify build metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/una-release-candidate"
           (
             cd backend
-            go mod verify
             GOFLAGS= CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=true -o "$out/una-seller-api" ./cmd/api
           )
           go version -m "$out/una-seller-api" > "$out/build-info.txt"
+          grep -F "go1.26." "$out/build-info.txt"
           grep -F "vcs.revision=$CANDIDATE_SHA" "$out/build-info.txt"
           grep -F 'vcs.modified=false' "$out/build-info.txt"
+          grep -F 'CGO_ENABLED=0' "$out/build-info.txt"
+          grep -F 'GOOS=linux' "$out/build-info.txt"
+          grep -F 'GOARCH=amd64' "$out/build-info.txt"
+          grep -F -- '-trimpath=true' "$out/build-info.txt"
           if grep -F 'wb06_isolated' "$out/build-info.txt"; then
             echo 'Forbidden QA build tag' >&2
             exit 1
           fi
           (cd "$out" && sha256sum una-seller-api > SHA256SUMS)
           git diff --exit-code
-      - name: Rehearse fresh, replay, synthetic 0039 upgrade and backup restore
+      - name: Run backend unit and PostgreSQL integration tests
+        working-directory: backend
+        shell: bash
+        env:
+          WB06_EXPECT_ISOLATED_BUILD: '0'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/una-release-candidate"
+          : "${TEST_DATABASE_URL:?PG17 test database is required}"
+          WB06_EXPECT_ISOLATED_BUILD=0 go test -count=1 -run '^TestBatchCopyStartup' ./cmd/api | tee "$out/startup-gate.log"
+          WB06_EXPECT_ISOLATED_BUILD=1 go test -tags wb06_isolated -count=1 -run '^TestBatchCopyStartup' ./cmd/api | tee -a "$out/startup-gate.log"
+          go test -p 1 -count=1 -timeout 30m ./... 2>&1 | tee "$out/go-test.log"
+      - name: Run concurrency and persistence race tests
+        working-directory: backend
+        shell: bash
+        env:
+          TEST_MEDIA_WORKER_COMMITTED: '1'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/una-release-candidate"
+          go test -race -p 1 -count=1 -timeout 20m ./internal/meli 2>&1 | tee "$out/race-meli.log"
+          go test -race -p 1 -count=1 -timeout 15m ./migrations 2>&1 | tee "$out/race-migrations.log"
+          go test -race -p 1 -count=1 -timeout 15m ./internal/media 2>&1 | tee "$out/race-media.log"
+      - name: Rehearse PG17 fresh, replay, 0036/0039 upgrades, backup restore, roles and lock timeout
         shell: bash
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/una-release-candidate"
-          mkdir -p "$RUNNER_TEMP/release-isolated-home"
+          private="$RUNNER_TEMP/una-release-private"
+          mkdir -p "$RUNNER_TEMP/release-isolated-home" "$private"
           pg() { docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres "$@"; }
+          schema_hash() {
+            docker exec "$PG_CONTAINER" pg_dump -U postgres --schema-only --schema=app --no-owner --no-privileges "$1" \
+              | grep -vE '^\\(restrict|unrestrict)' | sha256sum | awk '{print $1}'
+          }
           migrate() {
             local db="$1"
-            case "$db" in fresh_test|upgrade_test) ;; *) return 1 ;; esac
-            time env -i PATH="$PATH" HOME="$RUNNER_TEMP/release-isolated-home" \
+            case "$db" in fresh_test|synthetic_0036|synthetic_0039|restore_test|lock_test) ;; *) echo "refusing unsafe database name: $db" >&2; return 1 ;; esac
+            local start end rc
+            start="$(date +%s%N)"
+            set +e
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP/release-isolated-home" \
               XDG_CONFIG_HOME="$RUNNER_TEMP/release-isolated-home" \
               DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/$db?sslmode=disable" \
               UNA_SELLER_BATCH_COPY_TASKS_ENABLED=0 \
-              "$out/una-seller-api" migrate
+              "$out/una-seller-api" migrate >"$private/migrate-$db.log" 2>&1
+            rc=$?
+            set -e
+            end="$(date +%s%N)"
+            printf 'migrate db=%s rc=%d elapsed_ms=%d\n' "$db" "$rc" "$(( (end-start)/1000000 ))"
+            cat "$private/migrate-$db.log"
+            return "$rc"
           }
-          {
-            pg -d postgres -Atc 'SHOW server_version'
-            pg -d postgres -c 'CREATE DATABASE fresh_test'
-            migrate fresh_test
-            migrate fresh_test
-            pg -d postgres -c 'CREATE DATABASE upgrade_test'
-            # This is a synthetic schema from the candidate's embedded SQL through
-            # 0039, not a copy of production or proof of production compatibility.
-            mapfile -t old < <(awk '/^\/\/go:embed [0-9]{4}_.*\.sql$/ { if (substr($2,1,4)+0 <= 39) print $2 }' backend/migrations/migrations.go)
+          apply_through() {
+            local db="$1" max="$2" expected_last="$3"
+            local migration
+            local -a old=()
+            mapfile -t old < <(awk -v max="$max" '/^\/\/go:embed [0-9][0-9][0-9][0-9]_.*\.sql$/ { if (substr($2,1,4)+0 <= max) print $2 }' backend/migrations/migrations.go)
             test "${#old[@]}" -gt 0
-            test "${old[-1]}" = '0039_wb06_copy_tasks.sql'
+            test "${old[-1]}" = "$expected_last"
             for migration in "${old[@]}"; do
               printf 'Synthetic baseline: %s\n' "$migration"
-              pg -d upgrade_test < "backend/migrations/$migration"
+              pg -d "$db" -q < "backend/migrations/$migration"
             done
-            pg -d upgrade_test -c "INSERT INTO app.users(id) VALUES ('00000000-0000-4000-8000-000000000001')"
-            docker exec "$PG_CONTAINER" pg_dump -U postgres -Fc upgrade_test > "$RUNNER_TEMP/synthetic-before.dump"
-            pg -d postgres -c 'CREATE DATABASE restore_test'
-            docker exec -i "$PG_CONTAINER" pg_restore -U postgres --exit-on-error -d restore_test < "$RUNNER_TEMP/synthetic-before.dump"
-            sentinel() {
-              pg -d "$1" -Atc "SELECT count(*) FROM app.users WHERE id='00000000-0000-4000-8000-000000000001'"
-            }
-            test "$(sentinel restore_test)" = 1
-            migrate upgrade_test
-            test "$(sentinel upgrade_test)" = 1
-            migrate upgrade_test
-            test "$(sentinel upgrade_test)" = 1
-            printf '%s\n' 'Fresh/replay, synthetic 0039 upgrade/replay and pre-upgrade backup restore passed.'
-            printf '%s\n' 'Not production data, role/lock timing, old binary compatibility, real platform or Windows acceptance.'
+          }
+          seed_0036() {
+            pg -d "$1" -q <<'SQL'
+INSERT INTO app.users(id) VALUES
+ ('11111111-1111-4111-8111-111111111111'),
+ ('22222222-2222-4222-8222-222222222222');
+INSERT INTO app.source_products(id,owner_user_id,source_platform,source_site,source_url,normalized_url,title,price,currency,category,description,bullet_points,collection_status,collection_warnings)
+VALUES ('33333333-3333-4333-8333-333333333333','11111111-1111-4111-8111-111111111111','amazon','US','https://example.invalid/p/1','https://example.invalid/p/1','Historical Source',12.3400,'USD','Home','historical description','["bullet one"]','complete','[]');
+INSERT INTO app.source_product_images(id,source_product_id,variant_id,image_url,image_order,image_type)
+VALUES ('44444444-4444-4444-8444-444444444444','33333333-3333-4333-8333-333333333333',NULL,'https://example.invalid/img1.jpg',0,'main');
+INSERT INTO app.source_product_variants(id,source_product_id,variant_key,attributes,price,currency,sort_order)
+VALUES ('55555555-5555-4555-8555-555555555555','33333333-3333-4333-8333-333333333333','v1','{"color":"red"}'::jsonb,12.3400,'USD',0);
+INSERT INTO app.own_products(id,owner_user_id,source_product_id,source_platform,source_site,source_url,source_title,title,description,notes,price,currency,category,bullet_points,images,variants,revision,listing_fields)
+VALUES ('66666666-6666-4666-8666-666666666666','11111111-1111-4111-8111-111111111111','33333333-3333-4333-8333-333333333333','amazon','US','https://example.invalid/p/1','Historical Source','Historical Own Product','historical product description','historical note',12.3400,'USD','Home','["bullet one"]'::jsonb,'[]'::jsonb,'[]'::jsonb,3,'{"title":"Historical Own Product"}'::jsonb);
+INSERT INTO app.meli_store_connections(id,owner_user_id,seller_id,nickname,access_token_ciphertext,refresh_token_ciphertext,access_token_expires_at,marketplaces,marketplaces_status,status)
+VALUES ('77777777-7777-4777-8777-777777777777','11111111-1111-4111-8111-111111111111','123456','Historical Store','\x0001'::bytea,'\x0002'::bytea,now()+interval '1 day','[{"site_id":"MLM","user_id":123456,"logistic_type":"remote"}]'::jsonb,'verified','connected');
+INSERT INTO app.meli_orders(store_id,site_id,logistic_type,seller_id,order_id,pack_id,status,currency_id,total_amount,date_created,last_updated,shipment_id,order_items,expected_profit_confirmation,order_profit_confirmation)
+VALUES ('77777777-7777-4777-8777-777777777777','MLM','remote','123456','10001','20001','paid','USD',12.34000000,now()-interval '2 days',now()-interval '1 day','30001','[{"quantity":1,"unit_price":"12.34","currency_id":"USD"}]'::jsonb,jsonb_build_object('evidence','finance-v2-seed-confirmation','state','confirmed'),jsonb_build_object('evidence','finance-v2-seed-profit','state','confirmed'));
+INSERT INTO app.meli_listing_tasks(id,store_id,owner_user_id,parent_seller_id,site_id,logistic_type,seller_id,state,scroll_id,scan_complete,scroll_id_updated_at,cursor_expiry_restarts)
+VALUES ('88888888-8888-4888-8888-888888888888','77777777-7777-4777-8777-777777777777','11111111-1111-4111-8111-111111111111','123456','MLM','remote','123456','queued','cursor-1',false,now(),2);
+INSERT INTO app.meli_listing_task_items(task_id,listing_id,state)
+VALUES ('88888888-8888-4888-8888-888888888888','MLM123','pending');
+INSERT INTO app.meli_import_identities(owner_user_id,merchant_id,identity_kind,identity_value,own_product_id,siteless_up_id)
+VALUES ('11111111-1111-4111-8111-111111111111','123456','legacy','CBT123','66666666-6666-4666-8666-666666666666','');
+INSERT INTO app.collection_working_drafts(source_product_id,owner_user_id,title,description,notes,revision,listing_fields)
+VALUES ('33333333-3333-4333-8333-333333333333','11111111-1111-4111-8111-111111111111','Historical Draft','draft description','draft note',2,'{"title":"Historical Draft"}'::jsonb);
+INSERT INTO app.meli_published_listings(store_id,site_id,logistic_type,listing_id,details)
+VALUES ('77777777-7777-4777-8777-777777777777','MLM','remote','MLM999','{"title":"Historical Listing"}'::jsonb);
+INSERT INTO app.daily_usd_cny_rates(accounting_day,observation_day,raw_rate,locked_rate,source)
+VALUES ('2026-12-01','2026-11-30',7.12,7.1,'frankfurter_v2_ecb');
+SQL
+          }
+          seed_0039_extra() {
+            pg -d "$1" -q <<'SQL'
+INSERT INTO app.media_assets(id,owner_user_id,sha256,storage_profile,object_key,byte_size,content_type,width,height)
+VALUES ('99999999-9999-4999-8999-999999999999','11111111-1111-4111-8111-111111111111','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','default','originals/11111111-1111-4111-8111-111111111111/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1024,'image/jpeg',100,100);
+INSERT INTO app.media_refs(owner_user_id,own_product_id,variant_key,position,source_url,asset_id,state)
+VALUES ('11111111-1111-4111-8111-111111111111','66666666-6666-4666-8666-666666666666','',0,'https://example.invalid/img1.jpg','99999999-9999-4999-8999-999999999999','ready');
+INSERT INTO app.meli_copy_tasks(id,owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id,state)
+VALUES ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','11111111-1111-4111-8111-111111111111','bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','77777777-7777-4777-8777-777777777777','123456','123456','MLM','remote','MLM123','queued');
+SQL
+          }
+          verify_preserved() {
+            local db="$1"
+            pg -d "$db" -Atc "SELECT (SELECT count(*) FROM app.users) = 2
+              AND (SELECT title='Historical Own Product' AND revision=3 FROM app.own_products WHERE id='66666666-6666-4666-8666-666666666666')
+              AND (SELECT expected_profit_confirmation->>'evidence'='finance-v2-seed-confirmation' FROM app.meli_orders WHERE order_id='10001')
+              AND (SELECT display_name IS NULL AND seller_id='123456' FROM app.meli_store_connections WHERE id='77777777-7777-4777-8777-777777777777')
+              AND (SELECT state='queued' AND cursor_expiry_restarts=2 FROM app.meli_listing_tasks WHERE id='88888888-8888-4888-8888-888888888888')
+              AND (SELECT count(*)=1 FROM app.meli_import_identities WHERE identity_value='CBT123')
+              AND (SELECT count(*)=1 FROM app.collection_working_drafts WHERE source_product_id='33333333-3333-4333-8333-333333333333')
+              AND (SELECT count(*)=1 FROM app.meli_published_listings WHERE listing_id='MLM999')" | grep -qx 't'
+          }
+          verify_schema() {
+            local db="$1"
+            pg -d "$db" -Atc "SELECT count(*)=11 FROM information_schema.tables
+              WHERE table_schema='app' AND table_name IN ('media_assets','media_refs','meli_copy_tasks','meli_copy_batches','meli_copy_batch_groups','meli_copy_batch_selections','meli_copy_batch_group_evidence','user_hidden_store_sites','after_sales_replies','meli_claim_actions','meli_claim_action_seals')
+              AND (SELECT count(*)=0 FROM information_schema.role_table_grants WHERE table_schema='app' AND grantee IN ('anon','authenticated','service_role','PUBLIC'))
+              AND (SELECT count(*)=0 FROM pg_policies WHERE schemaname='app')
+              AND (SELECT bool_and(c.relrowsecurity) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='app' AND c.relname IN ('media_assets','media_refs','meli_copy_tasks','meli_copy_batches','meli_copy_batch_groups','meli_copy_batch_selections','meli_copy_batch_group_evidence','user_hidden_store_sites','after_sales_replies','meli_claim_actions','meli_claim_action_seals'))
+              AND (SELECT count(*)=22 FROM information_schema.columns WHERE table_schema='app' AND (
+                (table_name='meli_store_connections' AND column_name='display_name') OR
+                (table_name='media_refs' AND column_name IN ('copy_attempts','copy_next_due_at','copy_lease_token','copy_lease_until','copy_error_code')) OR
+                (table_name='meli_copy_tasks' AND column_name IN ('copy_reviewed_revision','task_kind','batch_id','batch_group_id','provider_get_attempts_reserved','identity_recovery_state','settlement_reason')) OR
+                (table_name='after_sales_replies' AND column_name IN ('attempt','retry_at','content_hash','source_hash','check_reason','checks','manual_checks','last_manual_check_at','last_manual_check_state'))))
+              AND (SELECT count(*)=13 FROM pg_constraint WHERE connamespace='app'::regnamespace AND conname IN ('media_refs_copy_lease_check','media_refs_source_state_v2_check','meli_store_connections_display_name_length_check','user_hidden_store_sites_store_owner_fk','after_sales_replies_state_check','meli_claim_actions_amount_shape','meli_claim_actions_store_owner','meli_copy_tasks_state_v2_check','meli_copy_tasks_kind_state_check','meli_copy_tasks_kind_association_check','meli_copy_tasks_batch_owner_fk','meli_copy_tasks_batch_group_owner_fk','meli_copy_tasks_provider_get_attempts_check') AND bool_and(convalidated))
+              AND (SELECT count(*)=2 FROM information_schema.triggers WHERE trigger_schema='app' AND trigger_name IN ('copy_product_image_edit_guard','meli_claim_action_update_guard'))
+              AND (SELECT to_regclass('app.meli_claim_actions_one_active') IS NOT NULL AND to_regclass('app.meli_claim_action_seals') IS NOT NULL)" | grep -qx 't'
+          }
+          {
+            printf 'PG server: '; pg -d postgres -Atc 'SHOW server_version'
+            printf 'Candidate: '; cat "$out/source-sha.txt"
+            pg -d postgres -q -c 'CREATE DATABASE fresh_test'
+            migrate fresh_test
+            first_hash="$(schema_hash fresh_test)"
+            migrate fresh_test
+            second_hash="$(schema_hash fresh_test)"
+            test "$first_hash" = "$second_hash"
+            verify_schema fresh_test
+            printf 'Fresh/replay schema identical sha256=%s\n' "$first_hash"
+
+            pg -d postgres -q -c 'CREATE DATABASE synthetic_0036'
+            apply_through synthetic_0036 36 0036_finance_image_evidence.sql
+            seed_0036 synthetic_0036
+            verify_preserved synthetic_0036
+            docker exec "$PG_CONTAINER" pg_dump -U postgres -Fc synthetic_0036 > "$private/synthetic-0036-before.dump"
+            pg -d postgres -q -c 'CREATE DATABASE restore_test'
+            docker exec -i "$PG_CONTAINER" pg_restore -U postgres --exit-on-error -d restore_test < "$private/synthetic-0036-before.dump"
+            verify_preserved restore_test
+            migrate synthetic_0036
+            verify_preserved synthetic_0036
+            verify_schema synthetic_0036
+            migrate restore_test
+            verify_preserved restore_test
+            verify_schema restore_test
+            printf 'Synthetic 0036 upgrade, replay and backup restore passed\n'
+
+            pg -d postgres -q -c 'CREATE DATABASE synthetic_0039'
+            apply_through synthetic_0039 39 0039_wb06_copy_tasks.sql
+            seed_0036 synthetic_0039
+            seed_0039_extra synthetic_0039
+            migrate synthetic_0039
+            verify_preserved synthetic_0039
+            verify_schema synthetic_0039
+            pg -d synthetic_0039 -Atc "SELECT (SELECT id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' AND state='queued' AND task_kind='single_copy' AND copy_reviewed_revision=0 FROM app.meli_copy_tasks)
+              AND (SELECT owner_user_id='11111111-1111-4111-8111-111111111111' AND state='ready' AND asset_id='99999999-9999-4999-8999-999999999999' AND copy_attempts=0 FROM app.media_refs)
+              AND (SELECT count(*)=1 FROM app.media_assets WHERE id='99999999-9999-4999-8999-999999999999')" | grep -qx 't'
+            printf 'Synthetic 0039 upgrade preserved media_refs and copy task\n'
+
+            pg -d postgres -q -c 'CREATE DATABASE lock_test'
+            apply_through lock_test 36 0036_finance_image_evidence.sql
+            seed_0036 lock_test
+            docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d lock_test -c "BEGIN; LOCK TABLE app.meli_store_connections IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(25); COMMIT;" >"$private/lock-holder.log" 2>&1 &
+            locker=$!
+            held=0
+            for _ in $(seq 1 50); do
+              held="$(pg -d postgres -Atc "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid=l.relation WHERE c.relname='meli_store_connections' AND l.mode='AccessExclusiveLock' AND l.granted")"
+              [ "$held" = "1" ] && break
+              sleep 0.2
+            done
+            test "$held" = "1"
+            if migrate lock_test; then
+              echo 'expected migration to fail while DDL lock is held' >&2
+              kill "$locker" 2>/dev/null || true
+              exit 1
+            fi
+            wait "$locker" || true
+            migrate lock_test
+            verify_preserved lock_test
+            verify_schema lock_test
+            printf 'Lock wait timeout failed closed and recovered after lock release\n'
+
+            pg -d postgres -q -c "DO \$\$ BEGIN
+              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon NOLOGIN; END IF;
+              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
+              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN BYPASSRLS; END IF;
+              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='limited_app') THEN CREATE ROLE limited_app NOLOGIN; END IF;
+            END \$\$"
+            pg -d synthetic_0036 -q -c 'GRANT USAGE ON SCHEMA app TO limited_app; GRANT SELECT ON app.own_products TO limited_app;'
+            if pg -d synthetic_0036 -q -c 'SET ROLE anon; SELECT count(*) FROM app.own_products;'; then echo 'anon unexpectedly read app data' >&2; exit 1; fi
+            if pg -d synthetic_0036 -q -c 'SET ROLE authenticated; SELECT count(*) FROM app.own_products;'; then echo 'authenticated unexpectedly read app data' >&2; exit 1; fi
+            test "$(pg -d synthetic_0036 -Atc 'SET ROLE limited_app; SELECT count(*) FROM app.own_products;' | tail -n 1)" = "0"
+            pg -d synthetic_0036 -q -c "BEGIN; INSERT INTO app.user_hidden_store_sites(owner_user_id,store_id,site_id) VALUES ('11111111-1111-4111-8111-111111111111','77777777-7777-4777-8777-777777777777','MLM'); ROLLBACK;"
+            printf 'Role/RLS checks passed: anon and authenticated denied; non-owner RLS returns 0 rows; owner can write\n'
+            printf '%s\n' 'Isolated synthetic rehearsal only; no production data, real platform access or Windows native acceptance.'
           } 2>&1 | tee "$out/rehearsal.txt"
       - name: Upload candidate artifact and limited evidence
         uses: actions/upload-artifact@v4
         with:
-          name: una-seller-linux-amd64-candidate-${{ github.event.pull_request.head.sha || github.sha }}
+          name: una-seller-linux-amd64-candidate-${{ github.event.inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/una-release-candidate/
           if-no-files-found: error
           retention-days: 7
