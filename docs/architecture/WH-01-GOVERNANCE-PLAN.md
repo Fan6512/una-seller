@@ -6,24 +6,24 @@
 
 WH-01A **AUDIT_COMPLETE / MEDIUM-HIGH**，报告级限定范围复审通过，不等于业务验收 PASS。依据[现场脱敏回执](https://github.com/Fan6512/una-seller/issues/281#issuecomment-7763406075)、提交给复审的完整报告及固定 main 源码。详细生产统计、配置、标识、原始证据仅保存受控位置，不纳入公开仓库。未独立重跑现场审计。
 
-现有接收器支持持久化后 ACK、去重、任务合并、租约恢复、容量保护和订单/物流补偿；当前快照无积压。历史投递证据表明官方投递范围与本地解析/启用范围不一致，另有核心事件未匹配收据及回调超时样本，涉及资源均可关联业务投影，最终状态完整性未证明。索赔缺少同级补偿。当前完整订阅及暂停状态未知。
+现有接收器支持持久化后 ACK、去重、任务合并、租约恢复、容量保护和订单/物流补偿；当前快照无积压。历史投递证据表明官方投递范围与本地解析/启用范围不一致，另有核心事件未匹配收据及回调超时样本，涉及资源均可关联业务投影，最终状态完整性未证明。索赔缺少同级补偿。当前页面可见订阅已由 F1 核实；独立投递暂停状态未知。
 
 ## 2. R1–R6 报告口径收尾
 
 | ID | 修订口径 | 剩余验证 |
 |---|---|---|
 | R1 | 不承诺拒绝量降低 >99%，降幅为待测目标 | 订阅前后同口径观察 |
-| R2 | missed_feeds 是有界历史投递样本，不是当前完整订阅/激活清单 | B1 DevCenter 只读证据 |
+| R2 | missed_feeds 是有界历史投递样本，不是当前完整订阅/激活清单 | F1 页面可见范围已核实；独立投递暂停 UNKNOWN |
 | R3 | 成功响应与新收据差值仅为重复接收估算 | B3 事务确认后的新收据/重复指标 |
 | R4 | 样本 event_key 未匹配不等同于业务更新丢失；资源存在不证明最终完整 | C/D 事件级与资源级核验 |
 | R5 | 499/408 未关联 Topic，不认定全部为核心通知或 Nginx 根因 | C 分层时序与隔离故障验证 |
 | R6 | 0046 定义索赔操作回执；不以该表缺失证明 0038–0045 状态。固定 main 的 [Go Apply](../../backend/migrations/migrations.go) 顺序重放注册 SQL 至 0046（0037 缺号），会话 advisory lock，无逐版本账本写入；不排除外部记录 | REL-04 逐版本结构、部分应用、历史回执及重放门禁，不在 WH-01 迁移 |
 
-报告修订不新增现场证据，实际订阅、超时根因与业务完整性仍待验证。
+A 报告修订不新增 A 现场证据；B1 已核实页面订阅，超时根因、实际投递状态与业务完整性仍待验证。
 
 ## 3. B1/B2 联合审计（2026-12-16；设计候选，不是实施授权）
 
-裁决：**B1 PARTIAL / B2 DESK_REVIEW_COMPLETE，FIELD_EVIDENCE_PENDING**。已恢复 2026-12-03 历史会话中用户报告的 16 个已勾选一级主题，回调与预期一致、PKCE 开启；未重新取得原图，不能确认现行勾选、子主题、暂停状态或额外主题。A 阶段 8 个历史投递主题已证实；other 的真实分布未知。未执行新生产/API 探针。
+裁决：**B1 PASS（页面可见范围） / B2 DESK_REVIEW_COMPLETE / FIELD_REVIEW_COMPLETE_WITH_LIMITATIONS**。据[现场 F1–F3 脱敏回执](https://github.com/Fan6512/una-seller/issues/281#issuecomment-7764854743)及提交复审的完整报告，F1 PASS、F2/F3 PARTIAL；报告级限定复审通过，未独立重跑现场采集。16 个一级主题及展开 25 项现行全部勾选，与历史基线一致；平台独立暂停及精确 grants 未知。逐主题设计可以收口，实际启用/退订所需证据仍按阶段阻断。未新增生产平台 API 请求；B3+ HOLD。
 
 固定源码基线 `79af999286130bf290636a3662a5314b4a1a1610`；文档核查日期同上。官方资料：[通知总合同](https://global-selling.mercadolibre.com/devsite/receive-notifications?nocache=true)、[UPTIN](https://global-selling.mercadolibre.com/devsite/uptin-migration)、[问答](https://global-selling.mercadolibre.com/devsite/manage-questions-answers-global-selling)、[免已读消息](https://global-selling.mercadolibre.com/devsite/manage-sales-global-selling/pending-messages-gs)、[索赔](https://global-selling.mercadolibre.com/devsite/manage-claims)、[履约库存](https://global-selling.mercadolibre.com/devsite/manage-sales-global-selling/fulfillment-stock-gs)、[促销](https://global-selling.mercadolibre.com/devsite/manage-promotions-gs)。官方样例是合同证据，不是本应用生产实测；文档自身有不一致/缺字段，不能当作放宽校验依据。
 
@@ -31,7 +31,7 @@ WH-01A **AUDIT_COMPLETE / MEDIUM-HIGH**，报告级限定范围复审通过，�
 
 表中“支持”指现有 parser + handler + DB 允许的资源型；前三项生产启用，其余均禁用。GET 路径中的 ID 为占位符，不能直接跟随任意通知 URL。
 
-| 历史 DevCenter 标签 | 官方 JSON topic / 资源（必要时区分 GET） | 现有能力 | 业务归属与建议 |
+| 现行 DevCenter 标签（F1 已勾选） | 官方 JSON topic / 资源（必要时区分 GET） | 现有能力 | 业务归属与建议 |
 |---|---|---|---|
 | marketplace_orders | marketplace_orders · /marketplace/orders/{id} | 支持 | WH-03/OPS-03；保留 |
 | marketplace_shipments | marketplace_shipments · /marketplace/shipments/{id} | 支持 | WH-03/OPS-03；保留 |
@@ -42,7 +42,7 @@ WH-01A **AUDIT_COMPLETE / MEDIUM-HIGH**，报告级限定范围复审通过，�
 | items | items · /items/{CBT} | 不支持 | PUB-06B/PUB-07/WB-06 来源身份；独立父级验证，不并入站点商品 |
 | marketplace_cbt_item_uptin | 通知总文档 marketplace_cbt_item_uptin；UPTIN 专文 up_migration；/marketplace/items/{CBT}/migration_live_listing | 不支持 | WB-06 现有迁移读回可复用；两种别名实测待核，保留价值 |
 | user_products | marketplace_user_products · /user-products/{UP}；GET /marketplace/user_products/{UP} | 不支持 | PUB-06B/07、WB-06；created/updated/purged，先核身份与 siteless/站点 ID 差异 |
-| user_products_families | marketplace_user_products_families · /sites/{site}/user-products-families/{family}；文档 GET /user-products-families/{family} | 不支持 | PUB-07/WB-06；created/updated/purged/tasks/families_members，先核站点及资源归属 |
+| user_products_families | marketplace_user_products_families · /sites/{site}/user-products-families/{family}；文档 GET /user-products-families/{family} | 不支持 | PUB-07/WB-06；页面 created/updated/purged/family_tasks/families_members；实际 actions 待核，先核站点及资源归属 |
 | marketplace_orders_on_site | marketplace_orders_on_site · /marketplace/orders/{id} | 不支持 | 官方限定 On-Site Integration；确认业务模式不适用后优先退订候选，不自动等价普通订单 |
 | marketplace_price_suggestion | price_suggestion · /marketplace/benchmarks/items/{id}/details | 不支持 | PUB-04 定价参考候选，非 automation 状态证据；未立项可退订候选 |
 | fbm_stock_operations | marketplace_fbm_stock · /marketplace/stock/fulfillment/operations/{id} | 不支持 | 确认所有授权店铺履约模式；无 FBM 才列退订候选 |
@@ -64,25 +64,31 @@ WH-01A **AUDIT_COMPLETE / MEDIUM-HIGH**，报告级限定范围复审通过，�
 
 ### 3.3 新发现及硬门禁
 
-1. UPTIN 两份官方文档使用不同 topic，UP/Family 用 id 而非 _id 且含 actions；促销示例有 recieved 拼写，FBM 示例缺 application_id/received，不能因样例不完整放松安全检查。固定白名单识别、现场样本与隔离合同测试后再实现，禁止通用 URL GET 或把站点/父商品/UP/Family 混同。
+1. UPTIN 两份官方文档使用不同 topic，UP/Family 官方示例用 id 而非 _id 且含 actions（实际回调未知）；促销示例有 recieved 拼写，FBM 示例缺 application_id/received，不能因样例不完整放松安全检查。固定白名单识别、现场样本与隔离合同测试后再实现，禁止通用 URL GET 或把站点/父商品/UP/Family 混同。
 2. 现有全局 20,000 收据/任务上限、普通收据 7 天保留、单消费者与共享读取限流：高频商品通知可能耗尽核心容量。A 的拒绝计数不是唯一事件数或 GET 数；不能据此声称真实容量不足或足够。任何商品启用前必须隔离核心容量/调度配额（设计比较预留容量、加权公平及资源合并，不预选架构），验证 core P95/P99、500ms ACK、队列年龄、容量/429 与故障恢复，禁止加大容量代替验证。复用 PG，不引入新基础设施。
 3. 新旧 event_id、actions、purged/404/206、迁移中/已完成、父子 ID/跨站点/授权漂移、乱序重投、回滚与死信必须有各自测试；未验证的 purged/404 不删除本地商品或覆盖资料。
 4. 优先顺序：核心三主题保持；B3 只观测；C/D 核心可靠性与索赔；客服按单主题验收；PUB-06B 接管商品类增量设计与容量隔离；无需求主题由 B4 单独提出退订；B5 按应用级影响与回滚批准执行。E/F 保留独立门禁；无实际订阅修改。不得把启用全部主题或降低 400/503 作为成功目标。
 
-### 3.4 仅需现场补证的事项（交本地 Codex）
+### 3.4 F1–F3 现场复审收尾
 
-- F1：DevCenter 只读逐项核对现行订阅、子主题、暂停/异常状态、实际 callback 与既有配置一致性，列新增/缺失；区分历史与现在，截图脱敏，不保存、不重新激活。如页面不显示暂停状态，标 UNKNOWN。
-- F2：复用 A 已留存的授权/站点/履约与历史响应证据，确认 app 覆盖店铺、On-Site Integration 是否适用、是否有 fulfillment、Model 6/权限边界；无证据 UNKNOWN，不以 remote 标签单独证明 On-Site 不适用。仅现有文件/页面/有界本地只读核查。
-- F3：优先从 A 已存官方 missed_feeds/历史响应中提取 topic、字段存在性、资源路径模板、actions 枚举、_id/id 差异；重点 UPTIN 两别名、UP/Family 和 other 候选。只输出脱敏汇总。A 的 19/20 预算不自动续期；当前授权新增生产平台请求 **0**，不得补测 GET/刷新 token、POST、重放或改配置。若无样本，登记 UNKNOWN，提出独立有界探针方案或等待 B3 另批。
-- 输出 F1–F3 PASS/PARTIAL/BLOCKED、证据来源及时间、逐主题差异与决策阻断；完成后停止，不进 B3。原始材料留受控目录。
+- F1 PASS：2026-12-16 页面可见 16 个一级/25 个扁平订阅项全勾选，无主题新增减少，Callback 一致，页面未显示禁用/阻断。On-Site 子选项 mlm/mlc/mlb/mco；UP created/updated/purged；Family created/updated/purged/family_tasks/families_members。页面不证明独立投递暂停、真实 API grants 或应用认证含义；原始 need_authorization 字段语义 UNKNOWN。
+- F2 PARTIAL：生产连接及站点映射可核，现行本地业务均 remote、无 fulfillment 投影；不以此否定 On-Site/FBM 平台适用性。Model 6、逐店授权、真实端点权限与外部运营依赖仍未知；竞争、价格建议、促销未见本地业务依赖。
+- F3 PARTIAL：复用 A 的 8 主题 missed_feeds 首屏历史样本；字段并集含 _id/actions/application_id/user_id/received/attempts，未出现 id，首条 actions 为空，非空枚举未知。不是逐条字段存在性证明，也非实时 payload；竞争样本路径 /marketplace/resource/items/{siteItem} 与文档示例不同。其余 8 组（9 个候选名称）缺样本，other 分布 UNKNOWN。
+- 现场报告级复审认可上述范围；原始材料不公开，未独立重跑。F2/F3 未知按启用/退订对象分别阻断，不要求所有样本齐备才进行纯观测研发。禁止额外平台请求预算自动续期。
+
+### 3.5 最小 B3 研发门禁候选（仍 HOLD）
+
+B3 仅观测、不扩接收范围：固定 topic 字符串枚举含已知文档别名，未知归 other；不解析任意 actions、不输出原始 ID/资源/正文/凭据；actions 合同留对应功能专项。复用现有 admission SQL 的 duplicate 判定，在成功 COMMIT 后区分新收据和重复收据，事务未确认不得计为成功；保留既有错误分类，不把所有超时或提交错误直接标为 commit_unknown。无额外数据库查询、迁移、外部 API、ACK/授权/去重/重试/Worker 行为变化。固定源码回归覆盖原六主题、未支持/未启用主题、未知及恶意 topic、重复、容量、scope、事务回滚及提交未知；隔离 PG17 验证实际持久化与 HTTP 状态，精确 HEAD CI 与独立复审。只获批研发才可另开 Draft；生产观测必须另行发布授权，不混 REL-04。
+
+F2 的 On-Site/FBM 与人工/外部依赖归 B4，实际客服权限及免已读归 WH-04/CS，索赔权限与发现归 D；F3 新商品主题合同归 PUB-06B/WB-06，other 真实分布归 B3 后获批观测。六个退订候选按业务逐项确认，不要求取得无意接入主题的完整解析合同才设计退订；保留核心三主题及商品/客服研发价值，不批准任何实际调整。
 
 ## 4. 调整后的路线与授权
 
 | 阶段 | 内容 | 门禁 / 状态 |
 |---|---|---|
 | A | 只读审计及报告修订 | AUDIT_COMPLETE；本文与台账等待文档 PR 复审 |
-| B1 | DevCenter 实际订阅只读核对 | PARTIAL；历史 16 项已勾选摘要恢复，现场 F1–F3 待补 |
-| B2 | Topic 策略设计 | DESK_REVIEW_COMPLETE / FIELD_EVIDENCE_PENDING；不批准实施 |
+| B1 | DevCenter 实际订阅只读核对 | PASS（页面可见范围）；独立暂停/grants UNKNOWN |
+| B2 | Topic 策略设计 | DESK_REVIEW_COMPLETE / FIELD_REVIEW_COMPLETE_WITH_LIMITATIONS；F2/F3 PARTIAL，分阶段阻断，不批准实施 |
 | B3 | 最小可观测性补丁 | HOLD；事务成功后区分 accepted_new / accepted_duplicate；固定低基数 topic/reason，不记录原始 ID/payload，不改变 ACK |
 | B4 | 逐主题订阅治理实施及回滚方案 | HOLD；方案独立评审 |
 | B5 | 实际订阅调整 | HOLD；逐主题另批，不与 REL-04 同窗 |
@@ -95,4 +101,4 @@ WH-01A **AUDIT_COMPLETE / MEDIUM-HIGH**，报告级限定范围复审通过，�
 
 ## 5. 停止边界
 
-仅文档草案及 Issue 脱敏状态登记。无生产/平台变更、代码开发、迁移、重启、重放、Worker 启用、清理、合并或 OTA。完整订阅清单及后续实施待负责人明确批准与证据闭环。
+仅文档草案及 Issue 脱敏状态登记。无生产/平台变更、代码开发、迁移、重启、重放、Worker 启用、清理、合并或 OTA。现行页面清单已核实；后续研发及生产实施分别待负责人明确批准与对应证据闭环。
