@@ -171,4 +171,70 @@ func TestWB06E1B1EpochFoundationReplay(t *testing.T) {
 	}
 	reject("TRUNCATE " + table)
 	reject("UPDATE " + table + " SET epoch=0")
+
+	// The foundation must never start a runtime session on its own.
+	if _, err := copycontrol.AcquireWorkerSession(ctx, db, "transaction"); !errors.Is(err, copycontrol.ErrSessionMode) {
+		t.Fatalf("transaction mode not rejected: %v", err)
+	}
+	if _, err := copycontrol.AcquireWorkerSession(ctx, db, copycontrol.SessionDirect); !errors.Is(err, copycontrol.ErrWorkerContractClosed) {
+		t.Fatalf("inert migration unexpectedly permitted worker reservation: %v", err)
+	}
+	// Only this disposable fixture opens the version-one contract. The
+	// migration and production code still leave it in maintenance.
+	if _, err := conn.Exec(ctx, `UPDATE app.meli_copy_worker_epoch SET contract_version=$1,maintenance=false WHERE singleton`, copycontrol.WorkerContractVersion); err != nil {
+		t.Fatal(err)
+	}
+	first, err := copycontrol.AcquireWorkerSession(ctx, db, copycontrol.SessionDirect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	if err := first.Verify(ctx); err != nil {
+		t.Fatal(err)
+	}
+	oldEpoch := first.Epoch()
+	if oldEpoch.Number != 2 {
+		t.Fatalf("expected second epoch, got %d", oldEpoch.Number)
+	}
+	if _, err := copycontrol.AcquireWorkerSession(ctx, db, copycontrol.SessionDirect); !errors.Is(err, copycontrol.ErrWorkerLockBusy) {
+		t.Fatalf("second worker reservation was not rejected: %v", err)
+	}
+	fence := func(epoch copycontrol.Epoch, want error) {
+		t.Helper()
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if err := copycontrol.LockEpoch(ctx, tx, epoch); !errors.Is(err, want) {
+			t.Fatalf("epoch fence got %v, want %v", err, want)
+		}
+	}
+	fence(oldEpoch, nil)
+	first.Close()
+	if err := first.Verify(ctx); !errors.Is(err, copycontrol.ErrWorkerLockLost) {
+		t.Fatalf("closed session revived: %v", err)
+	}
+	fence(oldEpoch, copycontrol.ErrWorkerLockLost)
+	second, err := copycontrol.AcquireWorkerSession(ctx, db, copycontrol.SessionDirect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	if second.Epoch().Number != oldEpoch.Number+1 {
+		t.Fatal("takeover did not advance exactly one epoch")
+	}
+	fence(oldEpoch, copycontrol.ErrWorkerEpochStale)
+	fence(second.Epoch(), nil)
+	var preserved bool
+	if err := conn.QueryRow(ctx, `SELECT mode='off' AND healthy_until IS NULL
+ AND pending_epoch=1 AND pending_attempt_id IS NOT NULL
+ AND cooldown_until>clock_timestamp() FROM app.meli_copy_worker_epoch`).Scan(&preserved); err != nil || !preserved {
+		t.Fatalf("takeover changed pending/cooldown or enabled execution: %v", err)
+	}
+	second.Close()
+	if err := Apply(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	fence(second.Epoch(), copycontrol.ErrWorkerEpochStale)
 }
