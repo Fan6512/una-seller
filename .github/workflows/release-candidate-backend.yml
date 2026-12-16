@@ -1,0 +1,122 @@
+name: Release candidate backend rehearsal
+
+# No deployment, signing, production database, secrets or real platform access.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-candidate-backend.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-backend:
+    name: Linux amd64 artifact and isolated PG17 rehearsal
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      PG_CONTAINER: ${{ job.services.postgres.id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+      - name: Build standard candidate and record source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          out="$RUNNER_TEMP/una-release-candidate"
+          mkdir -p "$out"
+          printf '%s\n' "$CANDIDATE_SHA" > "$out/source-sha.txt"
+          go version > "$out/toolchain.txt"
+          sha256sum backend/migrations/*.sql > "$out/migration-source-sha256.txt"
+          (
+            cd backend
+            go mod verify
+            GOFLAGS= CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=true -o "$out/una-seller-api" ./cmd/api
+          )
+          go version -m "$out/una-seller-api" > "$out/build-info.txt"
+          grep -F "vcs.revision=$CANDIDATE_SHA" "$out/build-info.txt"
+          grep -F 'vcs.modified=false' "$out/build-info.txt"
+          if grep -F 'wb06_isolated' "$out/build-info.txt"; then
+            echo 'Forbidden QA build tag' >&2
+            exit 1
+          fi
+          (cd "$out" && sha256sum una-seller-api > SHA256SUMS)
+          git diff --exit-code
+      - name: Rehearse fresh, replay, synthetic 0039 upgrade and backup restore
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/una-release-candidate"
+          mkdir -p "$RUNNER_TEMP/release-isolated-home"
+          pg() { docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres "$@"; }
+          migrate() {
+            local db="$1"
+            case "$db" in fresh_test|upgrade_test) ;; *) return 1 ;; esac
+            time env -i PATH="$PATH" HOME="$RUNNER_TEMP/release-isolated-home" \
+              XDG_CONFIG_HOME="$RUNNER_TEMP/release-isolated-home" \
+              DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/$db?sslmode=disable" \
+              UNA_SELLER_BATCH_COPY_TASKS_ENABLED=0 \
+              "$out/una-seller-api" migrate
+          }
+          {
+            pg -d postgres -Atc 'SHOW server_version'
+            pg -d postgres -c 'CREATE DATABASE fresh_test'
+            migrate fresh_test
+            migrate fresh_test
+            pg -d postgres -c 'CREATE DATABASE upgrade_test'
+            # This is a synthetic schema from the candidate's embedded SQL through
+            # 0039, not a copy of production or proof of production compatibility.
+            mapfile -t old < <(awk '/^\/\/go:embed [0-9]{4}_.*\.sql$/ { if (substr($2,1,4)+0 <= 39) print $2 }' backend/migrations/migrations.go)
+            test "${#old[@]}" -gt 0
+            test "${old[-1]}" = '0039_wb06_copy_tasks.sql'
+            for migration in "${old[@]}"; do
+              printf 'Synthetic baseline: %s\n' "$migration"
+              pg -d upgrade_test < "backend/migrations/$migration"
+            done
+            pg -d upgrade_test -c "INSERT INTO app.users(id) VALUES ('00000000-0000-4000-8000-000000000001')"
+            docker exec "$PG_CONTAINER" pg_dump -U postgres -Fc upgrade_test > "$RUNNER_TEMP/synthetic-before.dump"
+            pg -d postgres -c 'CREATE DATABASE restore_test'
+            docker exec -i "$PG_CONTAINER" pg_restore -U postgres --exit-on-error -d restore_test < "$RUNNER_TEMP/synthetic-before.dump"
+            sentinel() {
+              pg -d "$1" -Atc "SELECT count(*) FROM app.users WHERE id='00000000-0000-4000-8000-000000000001'"
+            }
+            test "$(sentinel restore_test)" = 1
+            migrate upgrade_test
+            test "$(sentinel upgrade_test)" = 1
+            migrate upgrade_test
+            test "$(sentinel upgrade_test)" = 1
+            printf '%s\n' 'Fresh/replay, synthetic 0039 upgrade/replay and pre-upgrade backup restore passed.'
+            printf '%s\n' 'Not production data, role/lock timing, old binary compatibility, real platform or Windows acceptance.'
+          } 2>&1 | tee "$out/rehearsal.txt"
+      - name: Upload candidate artifact and limited evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: una-seller-linux-amd64-candidate-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/una-release-candidate/
+          if-no-files-found: error
+          retention-days: 7
