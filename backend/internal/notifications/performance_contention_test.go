@@ -36,6 +36,7 @@ func TestNotificationPostgresPerformanceContention(t *testing.T) {
 			}
 			expected := perfReceiptSet(t, ctx, p)
 			release := func() {}
+			defer func() { release() }()
 			switch tc.name {
 			case "pool":
 				// Exhaust only the test pool, not the observer or database.
@@ -80,6 +81,7 @@ func TestNotificationPostgresPerformanceContention(t *testing.T) {
 			requests := []perfCommercialRequest{{perfCommercialIdentity(child, testOrder, resource, event), event}}
 			results, _, wall := perfCommercialRun(t, ctx, h, requests, 0, 1)
 			release()
+			release = func() {}
 			result := results[0]
 			if result.status != http.StatusServiceUnavailable || result.reason != "persistence_unresolved" || result.stage != tc.stage {
 				t.Fatalf("unexpected blocker result: %+v expected_stage=%s", result, tc.stage)
