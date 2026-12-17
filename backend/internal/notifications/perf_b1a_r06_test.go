@@ -729,7 +729,7 @@ func TestPERFB1AR06JointBudgets(t *testing.T) {
 	// Allocate override from escrow; R/A/E/O remain independent. New
 	// mapping is explicit, not automatic reshuffle of existing resources.
 	for i, kind := range []string{"r", "a", "e", "o"} {
-		f.want(f.transfer(r06Move{id: "override-"+kind, donor: 0, recipient: 4, kind: kind, units: 3, fromEpoch: i+1, toEpoch: i+1}, false), nil)
+		f.want(f.transfer(r06Move{id: "override-" + kind, donor: 0, recipient: 4, kind: kind, units: 3, fromEpoch: i + 1, toEpoch: i + 1}, false), nil)
 	}
 	f.want(f.admit("owner-original", "r-original", 2, 1, false), nil)
 	f.want(f.admit("owner-override", "r-override", 4, 5, false), nil)
@@ -760,7 +760,7 @@ func TestPERFB1AR06JointBudgets(t *testing.T) {
 	// Retire an empty bucket only after every allocation has been returned.
 	// Shared has no floor/obligations; return each independent resource.
 	for i, kind := range []string{"r", "a", "e", "o"} {
-		f.want(f.transfer(r06Move{id: "return-"+kind, donor: 3, recipient: 0, kind: kind, units: 8, fromEpoch: i+1, toEpoch: i+5}, false), nil)
+		f.want(f.transfer(r06Move{id: "return-" + kind, donor: 3, recipient: 0, kind: kind, units: 8, fromEpoch: i + 1, toEpoch: i + 5}, false), nil)
 	}
 	f.want(f.retire(3), nil)
 	f.want(f.transfer(r06Move{id: "retired-target", donor: 0, recipient: 3, kind: "r", units: 1, fromEpoch: 9, toEpoch: 6}, false), errR06Fence)
