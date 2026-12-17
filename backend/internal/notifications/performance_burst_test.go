@@ -175,3 +175,124 @@ func TestPerformanceWaitGateContract(t *testing.T) {
 	}
 	t.Log("WH-PERF-01A wait_gate active=8 deadline=PASS cancellation=PASS reservation_release=PASS")
 }
+
+// The reservation callback makes both ready branches deterministic without
+// relying on the order in which Go select chooses ready cases.
+func TestPerformanceWaitGateBoundaries(t *testing.T) {
+	for _, expired := range []bool{false, true} {
+		t.Run(fmt.Sprintf("expired_%t", expired), func(t *testing.T) {
+			entered := make(chan struct{}, 9)
+			activeRelease := make(chan struct{})
+			reserved := make(chan struct{}, 1)
+			resume := make(chan struct{})
+			var wg sync.WaitGroup
+			h := perfWaitGateObserved(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				deadline, ok := r.Context().Deadline()
+				if !ok || time.Until(deadline) > ackBudget {
+					t.Error("invalid entry budget")
+				}
+				if r.Header.Get("X-Perf-Waiter") == "1" {
+					want, ok := r.Context().Value(perfWaitDeadlineKey{}).(time.Time)
+					if !ok || !deadline.Equal(want) {
+						t.Error("waiting reset the original request budget")
+					}
+				}
+				entered <- struct{}{}
+				<-activeRelease
+				w.WriteHeader(http.StatusNoContent)
+			}), 1, 100*time.Millisecond, func() {
+				reserved <- struct{}{}
+				<-resume
+			})
+			req := func(ctx context.Context) *http.Request {
+				r := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(""))
+				r.Header.Set(ingressHeader, token)
+				return r.WithContext(ctx)
+			}
+			activeDone := make(chan struct{}, 8)
+			for i := 0; i < 8; i++ {
+				wg.Go(func() {
+					defer func() { activeDone <- struct{}{} }()
+					h.ServeHTTP(httptest.NewRecorder(), req(context.Background()))
+				})
+			}
+			var resumeClosed, releaseClosed bool
+			defer func() {
+				if !resumeClosed {
+					close(resume)
+				}
+				if !releaseClosed {
+					close(activeRelease)
+				}
+				wg.Wait()
+			}()
+			for i := 0; i < 8; i++ {
+				select {
+				case <-entered:
+				case <-time.After(time.Second):
+					t.Fatal("active slots not occupied")
+				}
+			}
+			deadline := time.Now().Add(300 * time.Millisecond)
+			ctx, cancel := context.WithDeadline(context.WithValue(context.Background(), perfWaitDeadlineKey{}, deadline), deadline)
+			defer cancel()
+			waiter := httptest.NewRecorder()
+			waiterDone := make(chan struct{})
+			wg.Go(func() {
+				defer close(waiterDone)
+				r := req(ctx)
+				r.Header.Set("X-Perf-Waiter", "1")
+				h.ServeHTTP(waiter, r)
+			})
+			select {
+			case <-reserved:
+			case <-time.After(time.Second):
+				t.Fatal("waiting reservation not acquired")
+			}
+			full := httptest.NewRecorder()
+			h.ServeHTTP(full, req(context.Background()))
+			if full.Code != 503 || full.Header().Get("X-Perf-Reason") != "wait_full" {
+				t.Fatalf("waiting area not bounded: %d", full.Code)
+			}
+			if expired {
+				time.Sleep(120 * time.Millisecond)
+			}
+			close(activeRelease)
+			releaseClosed = true
+			// Both the active slot and expired timer are ready in the late case.
+			select {
+			case <-activeDone:
+			case <-time.After(time.Second):
+				t.Fatal("active slot did not release")
+			}
+			close(resume)
+			resumeClosed = true
+			select {
+			case <-waiterDone:
+			case <-time.After(time.Second):
+				t.Fatal("waiting request stuck")
+			}
+			if expired {
+				if waiter.Code != 503 || waiter.Header().Get("X-Perf-Reason") != "wait_timeout" {
+					t.Fatalf("expired waiting request passed: %d %s", waiter.Code, waiter.Header().Get("X-Perf-Reason"))
+				}
+			} else if waiter.Code != 204 {
+				t.Fatalf("live waiting request rejected: %d", waiter.Code)
+			}
+			wg.Wait()
+			// Drain any successful waiter's observation before testing reuse.
+			select {
+			case <-entered:
+			default:
+			}
+			reuse := httptest.NewRecorder()
+			h.ServeHTTP(reuse, req(context.Background()))
+			if reuse.Code != 204 {
+				t.Fatal("active slot not reusable")
+			}
+			t.Logf("WH-PERF-01A wait_boundary expired=%t bounded=PASS budget=PASS reuse=PASS", expired)
+		})
+	}
+}
+
+type perfWaitDeadlineKey struct{}
