@@ -151,8 +151,9 @@ jobs:
           echo "PERF-B1A r02_source_blob=$(git rev-parse HEAD:backend/internal/notifications/perf_b1a_r02_test.go)"
           echo "PERF-B1A r02_exit_source_blob=$(git rev-parse HEAD:backend/internal/notifications/perf_b1a_r02_exit_test.go)"
           echo "PERF-B1A r02_liveness_source_blob=$(git rev-parse HEAD:backend/internal/notifications/perf_b1a_r02_liveness_test.go)"
+          echo "PERF-B1A r06_source_blob=$(git rev-parse HEAD:backend/internal/notifications/perf_b1a_r06_test.go)"
           report="$RUNNER_TEMP/wh-perf-b1a-race.log"
-          names=(TestPERFB1AExactCapacity TestPERFB1AProofReservationArithmetic TestPERFB1APersistentProofRecovery TestPERFB1APersistentProofConcurrentExhaustion TestPERFB1AR02IdentityLifecycle TestPERFB1AR02ActiveTerminal TestPERFB1AR02CommitFault TestPERFB1AR02ProcessCrash TestPERFB1AR02ReadyLiveness TestPERFB1AR02SupersededLease TestPERFB1AR02RollbackFenceAndRetention)
+          names=(TestPERFB1AExactCapacity TestPERFB1AProofReservationArithmetic TestPERFB1APersistentProofRecovery TestPERFB1APersistentProofConcurrentExhaustion TestPERFB1AR02IdentityLifecycle TestPERFB1AR02ActiveTerminal TestPERFB1AR02CommitFault TestPERFB1AR02ProcessCrash TestPERFB1AR02ReadyLiveness TestPERFB1AR02SupersededLease TestPERFB1AR02RollbackFenceAndRetention TestPERFB1AR06ProtectedTransfer TestPERFB1AR06EpochContention TestPERFB1AR06JointBudgets TestPERFB1AR06CompetingTransfers)
           pattern="$(IFS='|'; echo "${names[*]}")"
           go test -race -v -p 1 -count=1 -run "^(${pattern})$" ./internal/notifications | tee "$report"
           if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
