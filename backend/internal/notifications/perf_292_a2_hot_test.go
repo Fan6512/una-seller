@@ -246,7 +246,6 @@ func a2HotCheck(t *testing.T, ctx context.Context, p PostgresInbox, receipts int
 	assertCount(t, ctx, p, 0, `SELECT count(*) FROM public.perf_a2_proof o LEFT JOIN public.perf_a2_job j USING(app,resource) WHERE j.resource IS NULL OR NOT j.terminal OR j.bucket<>o.bucket`)
 }
 
-
 // In each 20-request cycle exactly 4 or 1 requests go to the cold domain.
 // New resources share a single application; merge uses pre-seeded resources.
 func a2HotRequests(percent int, newJob bool) ([]a2Event, []bool) {
