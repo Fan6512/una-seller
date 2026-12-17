@@ -1,7 +1,7 @@
-# PUR-01B · 采购履约联合架构设计 V1.4（轻量化及仓库库存调用）
+# PUR-01B · 采购履约联合架构设计 V1.5（库存调用最终收尾候选）
 
 日期：2026-12-17  
-状态：DESIGN / HOLD，按负责人批准的轻量化范围修订；待 V1.4/B1 V0.3 增量复审。历史 V1.2 限定设计冻结见 [复审记录](PUR-01B-V1.2-FINAL-DESIGN-REVIEW.md)，仅适用于其固定 HEAD；延续 V1.3 财务与账户轻量化，按负责人批准增加库存查询、商品匹配、订单提醒、人工选择库存发货；不改变履约安全原则。
+状态：DESIGN / HOLD；INV-R1～R6 设计整改收尾候选，待 V1.5/B1 V0.4 最小增量复审与负责人冻结。审查基线 V1.4/B1 V0.3 精确 HEAD 5eb3a2df743203eca7db7af3a55a08ad2c1ea822。保留 V1.2 历史限定复审及 V1.3 轻量财务/账户合同；仅补强库存调用，不扩大功能或批准实现。
 基线：main `9b210fe4503b77f77fbce005a3e0aea240b896d5`。  
 范围：ORD-02/05/06、FIN-02A 成本事实、ARCH-OPT-07；不是实现、迁移、上线或外部写入授权。现有 WB-06、WH-PERF 与发布门禁不受本设计改变。
 
@@ -20,7 +20,7 @@
 
 卖家在1688人工下单和付款；允许单笔采购、多笔采购、合并采购和供应商分批发货。UNA Seller 从现有订单工作台提供“提交代打包”：选择已授权仓库、输入采购订单号或国内运单；持久化计划；有权取得物流后按经确认的规则自动提交，持续查询货代状态，显示与官方 Shipment 独立的履约事实。
 
-P0 可用闭环：单一销售订单/商品、唯一已授权目标仓库、已同步货代订单；人工选择正常采购（国内快递公司及运单）或已匹配且可用量充足的仓库库存，确认后提交并回查。两种发货方式独立验收，库存读取/提醒亦可先独立启用，见 §16。无需1688授权即可研发隔离实现；生产写入必须单独批准。多商品同一包裹只在商品映射及完整性可证时支持。合单、拆单、共享国内包裹模型先覆盖，自动写入默认关闭至专项验收。后续 P1 1688买家查询/成本/分批物流，P2 自动跟踪/回调/费用对账。暂不建设采购一级菜单、采购付款、供应商自动下单、自动确认收货、自动备货/补货、库存调拨、入出库管理、自动创建货品、自动选择库存发货、手工单自动创建、通用集成平台或新微服务；ORD-07 仍暂停。
+P0 可用闭环：单一销售订单/商品、唯一已授权目标仓库、已同步货代订单；人工选择正常采购（国内快递公司及运单）或已匹配且可用量充足的仓库库存，确认后提交并回查。两种发货方式独立验收，库存读取/提醒亦可先独立启用，见 §16。无需1688授权即可研发隔离实现；生产写入必须单独批准。库存模式 P0 仅整单单商品、1:1 单位、单仓；正常采购的多商品同一包裹仅在商品映射及完整性可证并独立验收后支持，不能据此扩大库存模式。合单、拆单、共享国内包裹模型先覆盖，自动写入默认关闭至专项验收。后续 P1 1688买家查询/成本/分批物流，P2 自动跟踪/回调/费用对账。暂不建设采购一级菜单、采购付款、供应商自动下单、自动确认收货、自动备货/补货、库存调拨、入出库管理、自动创建货品、自动选择库存发货、手工单自动创建、通用集成平台或新微服务；ORD-07 仍暂停。
 
 ## 3. 逻辑模块与数据所有权
 
@@ -45,8 +45,8 @@ P0 可用闭环：单一销售订单/商品、唯一已授权目标仓库、已�
 | purchase_order / purchase_line | owner + buyer_account + provider purchase ID / line ID | 原始实际金额/币种/退款及证据；人工采购可独立存在，未知不编造 |
 | domestic_package / package_line | buyer account + provider package ID，或内部 ID + carrier/tracking evidence | 多采购行与多个国内包裹；运单可重复或共享，不作全局唯一键 |
 | order_purchase_allocation | scoped ML order/item + purchase line | N:M；quantity、分摊金额/币种、分摊规则版本及确认；完整性未知保留待分配 |
-| fulfillment_plan / fulfillment_item | scoped official order/pack/shipment + HXY account + logical package + revision | 计划、目标仓库、提交前平台订单/包裹/商品 ID、国内来源；执行权独立于计划版本、货代、仓库及凭据，见 §13 F1 |
-| fulfillment_source_allocation | plan item + domestic package/采购行 | 数量分配、共享包裹、交接证据；禁止重复分配超过已核实数量 |
+| fulfillment_plan / fulfillment_item | scoped official order/pack/shipment + HXY account + logical package + revision | 计划、货源模式、目标仓库、提交前平台订单/包裹/商品 ID、国内或库存来源；执行权独立于计划版本、货代、仓库及凭据，见 §13 F1 |
+| fulfillment_source_allocation | execution + plan item + 经核实来源（国内包裹/采购行或仓库 SKU） | 数量分配、交接/库存预留；库存分支不造采购行或国内包裹，持久化物理库存键、数量及占用状态；安全记录不随映射/缓存/店铺/凭据删除，见 §16 |
 | fulfillment_remote_binding | execution + canonical account + remote order/orderItem ID | 提交后身份及证据；已提交/UNKNOWN 所需绑定独立保存，不随 Core 订单/店铺级联删除 |
 | fulfillment_execution / claim / attempt | 稳定外部履约身份 + 唯一冲突声明；attempt ID | 独立持久化最小发送许可、请求指纹、状态、远端关联与回查证据；不继承 Core/账户级联删除，不保存密钥 |
 | warehouse_sku_mapping / warehouse_stock_cache | 经核实销售 SKU scope → canonical HXY account + goodsSkuId/OuterId；库存按 account+warehouse+SKU | 人工确认映射、规格及单位比例、可用/总量/预占/在途和观察时间；仓库库存权威仍在 HXY，复用 execution 分配/预留，见 §16 |
@@ -65,7 +65,7 @@ B1 获批后先建立加法式结构与兼容读取：旧行仍由原入口维�
 
 已验证正式租户 origin + /api/open/developer_platform；仅 HTTPS 精确 origin，禁止重定向及任意 URL、私网/本地地址注入，控制出站及 DNS/代理策略；变更 origin 重新验证账户。AppKey/Secret 服务端加密保管、日志/CI/前端不输出；轮换不覆盖正在使用的第三方授权。签名 MD5(MD5(UTF8 body bytes)+Unix 秒 timestamp+Secret)，签名与发送同一字节，三头完整；文档限制300/min、pageSize<=100，实际预算保守、按账号/租户隔离。
 
-只读白名单：get_customer_info、get_warehouse_list、get_account_platform_list、get_platform_and_site_info_list_map、search_order_page、consume_detail_list、get_pack_added_service_list（SVC 已真实读取空目录）。get_logistics_list 未真实验证；不得将其直接当国内快递字典。业务结果 result=success 与 HTTP 同时检查；fail/reason、429、认证失败、解析错误、超时分别处理。真实 data.orderList、data.list、data.consumeDetailList；total int/string，ID int/string，null/空数组/缺字段区分，保留 env/version/requestLogId 私有证据。限制响应体、页数、时间窗，不因缺少字段丢掉旧可信事实。
+只读白名单：get_customer_info、get_warehouse_list、get_account_platform_list、get_platform_and_site_info_list_map、search_order_page、consume_detail_list、get_pack_added_service_list（SVC 已真实读取空目录）、search_goods_list、search_goods_sku_warehouse_list，以及条件启用的 search_goods_sku_warehouse_log_list（仅精确销售出库证据回查；三个库存读接口均待 A4-INV 验证）。get_logistics_list 未真实验证；不得将其直接当国内快递字典。业务结果 result=success 与 HTTP 同时检查；fail/reason、429、认证失败、解析错误、超时分别处理。真实 data.orderList、data.list、data.consumeDetailList；total int/string，ID int/string，null/空数组/缺字段区分，保留 env/version/requestLogId 私有证据。限制响应体、页数、时间窗，不因缺少字段丢掉旧可信事实。
 
 平台 mercadolibre；站点实测 CBT/USD、MX/MXN、BR/BRL、CL/CLP、CO/COP、AR/ARS、PE/PEN 等。目录19唯一 site（重复条目需去重；币种冲突阻断），不代表店铺授权。MLM->MX、MLB->BR 等仅映射候选，先核对订单 scope 及 shop binding。isCb=1 作为已验证跨境筛选，不把 CBT 目录值当所有订单 site。
 
@@ -88,7 +88,7 @@ draft -> waiting_purchase_logistics（可选） -> ready_for_review -> ready -> 
 - T1 短事务校验 owner、当前授权版本、计划 revision、活动 attempt 及取消状态；持久化唯一逻辑包裹 claim + 请求规范化指纹 + attempt intent；commit 确认后才可能出站。租约 token 单调 fencing，失效 worker 不得更新新结果。
 - 出站前再次核对授权、平台状态、仓库和外部状态；若有冲突 HOLD。以 CAS 将 attempt 标 dispatching 并确认本地 commit；网络请求不占数据库连接或事务锁。进程在 dispatching 后任何崩溃都按未知处理，即使可能尚未发送。不能用租约到期自动再发。
 - T2 短事务保存 HTTP/业务结果、回执与观察；响应 success 仅 acknowledged_pending_verify。网络/超时/异常/含糊失败/本地 commit 不确定 -> outcome_unknown；已知 commit 结果回查本地持久化凭据，不能重放远端写入。
-- T3 有界只读回查所有适用 tab，核实目标订单、商品、仓库及国内包裹；匹配成功才 verified_submitted。外部已存在但无法证实由本次产生，单独标 external_already_submitted，禁止重复提交。空列表不是未写入证明，可能延迟、分页、状态变化或权限不足。无外部幂等合同前，未知结果禁止再次发送；人工核实或重新授权本身不足以解除阻断。仅满足 §13 F2 的发送者收敛、无副作用证明、完整回查及新授权条件才可创建新 attempt。
+- T3 有界只读回查所有适用 tab，核实目标订单、商品、仓库及所选来源（国内包裹或库存 SKU/数量）；匹配成功才 verified_submitted。外部已存在但无法证实由本次产生，单独标 external_already_submitted，禁止重复提交。空列表不是未写入证明，可能延迟、分页、状态变化或权限不足。无外部幂等合同前，未知结果禁止再次发送；人工核实或重新授权本身不足以解除阻断。仅满足 §13 F2 的发送者收敛、无副作用证明、完整回查及新授权条件才可创建新 attempt。
 - 防重不能保证跨系统 exactly-once；使用 DB 唯一活动计划/attempt、scope/包裹唯一性、request_id replay（相同请求返回原结果，异 payload 冲突）、外部前置查验和回查。竞争 UI、重复点击、双 worker、崩溃、取消、授权撤销、妙手同时提交均纳入测试。未知状态不因时间过长自动清除。
 
 ## 8. 调度及与 WH-PERF 的资源隔离
@@ -110,10 +110,10 @@ UI 独立显示：采购（待关联/待发货/物流已知）、货代提交（
 | 阶段 | 交付 | 退出条件 / 阻断 |
 |---|---|---|
 | A4 | 自然新订单，提交前只读取证；B完成后账单补证；A4-SVC 独立查询增值服务与历史扣费 | 完整店铺/站点/Shipment/商品/包裹匹配；无样本 NOT RUN；不取消旧订单造样本 |
-| A4-INV | 货品目录及库存只读取证 | 实际类型、仓库/账号/SKU 归属、可用/锁定/在途字段、非空样本；空样本 PARTIAL，不创建货品或调整库存 |
-| B0 | 本设计 V1.4 | 独立复审 + 负责人冻结；不含实现 |
+| A4-INV | 货品目录、库存只读及按需销售出库证据补查 | 实际类型、仓库/账号/SKU 归属、可用/锁定/在途字段、出库 bizRelatedId 关联及数量语义；无样本 PARTIAL，不造订单或调整库存 |
+| B0 | 本设计 V1.5 | 独立复审 + 负责人冻结；不含实现 |
 | B1 | 精确 schema/事务/授权合同、旧数据兼容及冲突清单 | 最新 main、迁移顺序、既有读写路径与成本归属审计；单独批准 |
-| D1 | HXY 最小只读 adapter + 合成 fixture | 签名向量、URL/重定向/秘密安全、真实类型合同、分页/错误、scope、增值服务目录、货品与库存读取；精确 HEAD CI；默认未接生产 |
+| D1 | HXY 最小只读 adapter + 合成 fixture | 签名向量、URL/重定向/秘密安全、真实类型合同、分页/错误、scope、增值服务目录、货品与库存读取、按需销售出库证据；精确 HEAD CI；默认未接生产 |
 | D2 | 国内运单及库存模式独立任务/提交/回查，先模拟 | 并发/崩溃/UNKNOWN、外部已存在、跨店、取消、状态漂移；A4身份门禁及真实写入授权前不能试点 |
 | C1/C2 | 1688合法买家授权和单笔真实采购只读、后续物流同步 | 正式 method/权限/token/金额/物流/退款实证；不阻断 D1；未授权不自动查询 |
 | E | 有界任务与自动提交策略 | 1688/货代证据、单一执行方、恢复和资源隔离门禁 |
@@ -130,9 +130,9 @@ Go 单元：签名 UTF8/空体/序列化一致性，19位 ID、null/缺字段、
 ## 12. 开放决策及负责人审批
 
 P0：A4 待提交前置 ID 与官方 Shipment/商品唯一对应；同一货代订单的面单实际复用；提交结果与回查、远端重复/部分提交/修改合同；当前账号真实写入权限；与妙手互斥执行；新模型兼容旧采购/财务。P1：1688官方服务模式、采购金额/退款、共享包裹分配、回调、费用关联/单位/流水 ID。库存查询、匹配、提醒与人工库存发货列为 P0 独立子门禁；P2：自动备货、调拨、自动库存发货、混合货源、批量执行及其他 Provider。
-本版建议：V1.4 与 B1 V0.3 同步复审，确认轻量化不降低原有执行安全；A4 自然样本独立补证。历史 V1.2 复审不代替新版本验收。未执行实现 CI、数据库迁移、真实写入或生产部署；未改变 FEATURE-STATUS。
+本版建议：V1.5 与 B1 V0.4 同步最小增量复审，确认轻量化不降低原有执行安全；A4 自然样本独立补证。历史 V1.2 复审不代替新版本验收。未执行实现 CI、数据库迁移、真实写入或生产部署；未改变 FEATURE-STATUS。
 
-## 13. F1–F12 规范性合同（V1.4 修订）
+## 13. F1–F12 规范性合同（V1.5 修订）
 
 本节为强制合同，优先于前文简写或候选表达。B1 将其转成精确 SQL、锁顺序、状态表及测试，不在 B0 分配迁移序号或实施代码。所有例子为合成，非实际账户数据。
 
@@ -256,7 +256,7 @@ A4-SVC：不等待新订单，单独只读目录及最近30天消费（必要时
 | F11 | §13 F11 能力门禁 | 已修订，待复审 |
 | F12 | §13 F12、§15 pack + pack_added | SVC/R2 真实样本 PARTIAL，保持候选合同，待复审 |
 
-B0 V1.4 DESIGN/HOLD；历史 V1.2 的限定复审保留，新的收缩增量需复核。A4 身份、真实代打包/面单、1688授权、服务写入、费用自动生效及回调仍未验收。禁止据本版启动代码研发、迁移或生产操作。
+B0 V1.5 DESIGN/HOLD；历史 V1.2 的限定复审保留，新的收缩增量需复核。A4 身份、真实代打包/面单、1688授权、服务写入、费用自动生效及回调仍未验收。禁止据本版启动代码研发、迁移或生产操作。
 
 ## 15. 真实费用证据与轻量同步
 
@@ -288,13 +288,13 @@ F11/F12：单笔真实试点是独立限域、限次、显式授权的执行门�
 
 ### 15.4 当前门禁
 
-四轮累计31次只读请求成功，原始报告四个 PARTIAL 保持。V1.4/B1 V0.3 轻量修订与库存调用，待增量复审；真实提交、自动费用生效、回调、生产迁移及正式编码仍 HOLD。
+四轮累计31次只读请求成功，原始报告四个 PARTIAL 保持。V1.5/B1 V0.4 完成 INV-R1～R6 设计整改，待增量复审；真实提交、自动费用生效、回调、生产迁移及正式编码仍 HOLD。
 
 ## 16. 仓库库存调用（负责人批准 P0 独立能力）
 
 ### 16.1 接口及权威边界
 
-原始归档合同（[TMS API 文档](https://github.com/Fan6512/una-seller/blob/29f3a5459ca04479a36b6a9bae49223015e5f707/docs/reference/procurement/tms/2026-12-17/tms-api.md)）：POST /customer/goods/fetch/search_goods_list，支持 goodsClass=1、goodsSkuOuterId/goodsSkuOuterIds、page/pageSize，data.goodsList[].skuList[] 返回 goodsSkuId、goodsSkuOuterId、规格和商品属性。POST /customer/goods_sku_warehouse/fetch/search_goods_sku_warehouse_list，按 warehouseId/goodsSkuOuterId 查询，data.goodsSkuWarehouseList[] 含 customerId/accountId/warehouseId/goodsSkuId/goodsId/goodsClass/goodsSkuOuterId/stockNum/availableStockNum/lockedStockNum/onWayNum。文档给出字符串数量，真实类型及语义待 A4-INV。只纳入这两个读接口；不创建货品、不调用入出库写接口、不更改库存数量。查询库存只读，货小易为实际库存权威；平台销售库存（刊登数量）不自动同步或修改。
+原始归档合同（[TMS API 文档](https://github.com/Fan6512/una-seller/blob/29f3a5459ca04479a36b6a9bae49223015e5f707/docs/reference/procurement/tms/2026-12-17/tms-api.md)）：POST /customer/goods/fetch/search_goods_list，支持 goodsClass=1、goodsSkuOuterId/goodsSkuOuterIds、page/pageSize，data.goodsList[].skuList[] 返回 goodsSkuId、goodsSkuOuterId、规格和商品属性。POST /customer/goods_sku_warehouse/fetch/search_goods_sku_warehouse_list，按 warehouseId/goodsSkuOuterId 查询，data.goodsSkuWarehouseList[] 含 customerId/accountId/warehouseId/goodsSkuId/goodsId/goodsClass/goodsSkuOuterId/stockNum/availableStockNum/lockedStockNum/onWayNum。文档给出字符串数量，真实类型及语义待 A4-INV。第三个只读接口 POST /customer/goods_sku_warehouse/fetch/search_goods_sku_warehouse_log_list，仅在需要时按已验证 warehouseId、goodsSkuOuterId、bizCode=order_out_storage、bizNo 与有界时间窗查询；bizNo/bizRelatedId 的真实身份映射、数量正负/单位、分页及事件时序待 A4-INV。返回 data.goodsSkuWarehouseLogList[]，含 beforeStockNum/changeStockNum/afterStockNum、bizRelatedId 等；不长期同步出入库日志，不建流水表；不创建货品、不调用入出库写接口、不更改库存数量。查询库存只读，货小易为实际库存权威；平台销售库存（刊登数量）不自动同步或修改。
 
 ### 16.2 匹配、提醒及人工选择
 
@@ -304,12 +304,29 @@ F11/F12：单笔真实试点是独立限域、限次、显式授权的执行门�
 
 ### 16.3 提交防重及库存占用
 
-库存模式与正常采购共用稳定 execution/claim、request、approval、attempt 与 F2 一次性发送权，来源切换不能生成第二执行身份。授权快照绑定已核实 SKU/仓/数量、映射及库存观察版本；可在许可前作废并安全释放，任何变化需重新确认；UNKNOWN 或已发送不得直接切换正常采购再发。提交 payload 复用 submit_platform_order_package，items[].goodsSkuList=[{goodsSkuOuterId,quantity}]，仅库存字段，不传采购/运单；保留原官方身份/面单/增值服务门禁。库存不代表已发货，仍需回查货代订单的 SKU、数量、仓库、状态及可验证锁定/扣减证据。
+库存模式与正常采购共用稳定 execution/claim、request、approval、attempt 与 F2 一次性发送权，来源切换不能生成第二执行身份。授权快照绑定已核实 SKU/仓/数量、映射 revision 及初始库存观察证据；库存观察独立于用户授权版本，正常刷新且实质条件不变、数量充足、审批仍有效时无需重新点击确认；映射、规格、仓、数量、货源或其他实质条件变化、库存不足则停止，重新确认后才能恢复。许可前仅在无副作用证据时可作废并释放；UNKNOWN 或已发送不得直接切换正常采购再发。提交 payload 复用 submit_platform_order_package，items[].goodsSkuList=[{goodsSkuOuterId,quantity}]，仅库存字段，不传采购/运单；保留原官方身份/面单/增值服务门禁。库存不代表已发货，仍需回查货代订单的 SKU、数量、仓库、状态及可验证锁定/扣减证据。
 
-同一 canonical account+warehouse+goodsSkuId 的本地预留必须事务串行，与现有分配机制复用；用最近已核实 availableStockNum 减尚未证明已反映在该观察内的本地占用，保守阻断不足；不把已经明确计入货小易锁定/扣减的占用永久重复扣除，也不能靠总量下降推断某 attempt 已扣减。UNKNOWN/发送中保留占用，直到证明无副作用或已被货代权威库存状态反映并可安全释放；无法证明时暂停该 SKU 新库存调用并人工处理。其他 ERP/仓库操作不受本地锁控制，货小易原子锁定/不足拒绝行为需实际验证；本地预留不是货代锁库存，不保证外部无超售。网络调用不占 DB 事务。独立库存真实写入门禁未通过保持关闭。
+同一 canonical account+warehouse+goodsSkuId 的本地预留事务串行；在最终发送许可事务内重新取得库存容量及映射锁，使用最后一次成功、未过期且当前有效的精确库存观察，重新核算所有尚未反映在此观察中的本地占用。当前待发送任务的预留必须有效、未反映、数量等于批准数量 q；令 U_other 为其他未反映占用，则 availableStockNum >= U_other + q 才可消费 permit，不能再次扣本单 q，也不能只检查预留存在。数量不足、观察过期/失败/多义、映射失效一律零发送；刷新与提交版本竞争时有界重新核对，不绕过事务。所有未决占用通过独立 execution/allocation 持久记录，保存物理库存键、数量、状态及最小证据，不依赖可删缓存/映射/店铺/凭据 FK 或 TTL；重新授权、重建缓存时仍能查到并阻断超额调用。
+
+本地预留不是远端锁定。未消费许可且确知未发可原子释放；发送中/UNKNOWN 保留执行防重和占用；已核实成功后，只有已证实特定订单/SKU/仓/数量的锁定或出库已反映到当前库存观察才可取消额外扣减，保留履约历史。按需查询 order_out_storage 是候选证据路径：先确认 bizNo 过滤及 bizRelatedId 的权威订单关联、完整页范围、数量方向、事件完成及观察因果顺序，再结合最新可用库存确认；仅总量变化、相同金额/数量、时间戳相近、订单已提交、日志为空均不够。出库事件不能单独证明先前锁定，也不保证库存接口已更新。后续若观察回退/因果不明，冻结相关 SKU 并保守恢复额外占用或人工核实，不让旧证明覆盖新风险；不得以库存反映证明解除 F2 未知提交防重。远端原子锁定/不足拒绝必须独立真实验证；本地锁无法排除妙手/仓库外部并发。缺权威证明仅保留读取/提醒，或阻断相关 SKU 新调用，不承诺自动释放。
+
+映射确认、修改、失效、重新绑定与发送许可共用一致锁序及 revision CAS；保留旧映射身份或独立安全记录供已发送回查，不删除未决占用。最终同时验证 canonical account、仓库、goodsSkuId 与提交使用的 OuterId 唯一对应、商品类型、规格、单位、数量；不信任客户端覆盖 ID。修改发生在许可消费后不能宣称已阻止在途请求，按 F2 待核实，不再发送。
 
 ### 16.4 成本与验收
 
-库存发货不是采购成本0。仓库 SKU 可选人工确认参考单位采购成本，乘实际调用数量形成订单成本候选；不建 FIFO/批次会计/库存财务账本，不伪造1688采购号。若现有 meli_order_purchases 强制采购号，首版库存成本只展示候选或保留既有人工成本；另审最小兼容入口后方写成本，不能用假采购号绕过。打包费仍为 pack+pack_added，沿用 V1.3 轻量方案。
+库存发货不是采购成本0。实际主线 0005_meli_order_purchases.sql 的 purchase_order_id NOT NULL 且 ^[0-9]{8,40}$，现有 API/校验也需兼容评审。B1 最小候选：在原订单级采购成本行明确区分采购关联与无采购号的已核实库存来源，仅对库存成本分支放宽采购号约束，仍由 Core 现有成本字段与统一入口维护；正常采购仍要求真实采购号，旧 API/客户端读写语义、expected/actual revision、迁移与回退须另审。未验收前只展示人工单位成本×已核数量候选或保留原人工成本/未知，绝不造采购号；无需新增库存会计或财务账本，不改变 FIN 算术、净额确认 Hash。打包费仍为 pack+pack_added。
 
-A4-INV 只读取证目录、真实仓库库存、精确 SKU/仓过滤和数量类型；非空、在途/锁定样本不足保持 PARTIAL。D1 读取、F 映射/提醒可独立验收；D2 先 mock/PG17 验证库存不足、两个订单抢最后一件、跨店共享库存、陈旧/缺失/错规格、映射变更、重复点击、UNKNOWN/取消/切换来源、库存观察更新与预留扣除、其他 ERP 竞争。真实库存发货单笔试点另批，核实货代原子锁定/拒绝、回查 SKU/数量及扣减证据，不为测试创建虚假订单。普通采购和库存模式独立启用；无库存样本不阻断普通采购。当前仅设计批准，无真实库存请求/写入或功能启用。
+A4-INV 只读取证目录、真实仓库库存、精确 SKU/仓过滤、数量类型及按需历史销售出库关联；无非空样本、锁定/出库关联或因果证据时保持 PARTIAL，不能造样本。D1 读取、F 映射/提醒可独立验收；D2 先 mock/PG17 验证库存不足、最终刷新降至零、当前预留不重复扣、正常刷新不强制重批、两个订单抢最后一件、跨店共享、陈旧/缺失/错规格、映射并发失效、删除缓存/映射/店铺/凭据后 UNKNOWN 占用仍在、重复点击、取消/切换来源、出库事件与观察顺序、错误/空/多义日志、其他 ERP 竞争。真实库存发货单笔试点另批，核实货代原子锁定/拒绝、回查 SKU/数量及扣减证据；无库存样本不阻断普通采购。当前仅设计，未执行真实请求/写入。
+
+## 17. INV-R1～R6 最终收尾追踪
+
+| 发现 | 修订位置 | 当前裁决 |
+|---|---|---|
+| INV-R1 | §16.3 最终许可重新算量、刷新不改变实质授权 | 已修订待复审 |
+| INV-R2 | §4、§16.3 独立持久占用及删除保护 | 已修订待复审 |
+| INV-R3 | §6、§16.1/3 按需销售出库证据与因果门禁 | 已修订待真实取证/复审 |
+| INV-R4 | §16.3 映射 writer/permit 同锁同版本 | 已修订待复审 |
+| INV-R5 | §16.4 原采购成本行最小兼容候选 | 方向收敛，列级/API 合同待 B1 审核 |
+| INV-R6 | §2/4/6/7/10 与 B1 V0.4 同步 | 已修订待复审 |
+
+V1.5 为最终收尾候选，不是冻结或运行验收。后续仅收敛 B1 必要物理合同，库存读证据 A4-INV 可并行；不重启账单设计或重审未受影响模块。未批准真实提交、生产迁移、自动成本、回调或正式编码。
