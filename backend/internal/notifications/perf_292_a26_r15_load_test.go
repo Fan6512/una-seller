@@ -21,7 +21,7 @@ func TestPERFB1A292A26R15Hot(t *testing.T) {
 	perfRequireIsolation(t)
 	seed, err := strconv.ParseInt(os.Getenv("A25_SEED"), 10, 64)
 	if err != nil || (seed != 29281 && seed != 29282) {
-		t.Fatal("A2.6 F4 seed not pre-registered")
+		t.Fatal("R15 seed not pre-registered")
 	}
 	front, frontLock := a26F4Policy("reuse", "webhook")
 	backPolicy, backLock := a26F4Policy("reuse", "replay")
@@ -29,6 +29,7 @@ func TestPERFB1A292A26R15Hot(t *testing.T) {
 		t.Fatal("F4 frozen policy invalid")
 	}
 	t.Logf("A26F4 frozen_policy foreground_acquire=%s foreground_prepare=%s commit_reserve=%s ack_reserve=%s foreground_lock=%s background_acquire=%s background_prepare=%s background_lock=%s", front.acquire, front.prepare, front.commit, front.ack, frontLock, backPolicy.acquire, backPolicy.prepare, backLock)
+	t.Logf("A26R15 frozen_estimate acquire=%s prepare=%s grant_cutoff=%s", a26R1AcquireEstimate, a26R1PrepareEstimate, ackBudget-a26R1Reserve(*front, true))
 	percents := []int{80, 95}
 	backgrounds := []string{"pure", "mixed"}
 	modes := []string{"control", "reuse", "r1"}

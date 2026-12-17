@@ -232,7 +232,7 @@ func a26R15CalibrationSave(t *testing.T, ctx context.Context, db *pgxpool.Pool, 
 			incomplete = append(incomplete, r.r.commit.Nanoseconds())
 		}
 		safe := r.r.kind == "ack" || r.r.kind == "deadline" || r.r.kind == "budget" || (source == "foreground" && r.r.kind == "slot") || (source == "background" && (r.r.kind == "waterline" || r.r.kind == "snapshot_high" || r.r.kind == "defer"))
-		if !safe || r.outcome == "UNKNOWN" || (r.r.kind == "ack" && (r.r.overBudget || r.outcome != "COMMITTED" || !r.attempted)) {
+		if !safe || r.outcome == "UNKNOWN" || (r.r.kind != "ack" && r.outcome != "NOT_COMMITTED") || (r.r.kind == "ack" && (r.r.overBudget || r.finished > r.deadlineNS || r.outcome != "COMMITTED" || !r.attempted)) {
 			t.Errorf("A2.6 calibration hard gate %s index=%d outcome=%s result=%s readback=%s", source, i, r.outcome, r.r.kind, r.readback)
 		}
 		fmt.Fprintf(&raw, "%d,%d,%d,%d,%d,%t,%t,%d,%s,%s,%s,%s,%t,%t,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%t,%s\n",

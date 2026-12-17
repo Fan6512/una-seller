@@ -29,7 +29,7 @@ func TestPERFB1A292A26R15Eligible(t *testing.T) {
 		page := a25EPage(2, 3001+episode*20, 9)
 		var result a26R15Record
 		var holderPID int32
-		pending, resumed := false, false
+		pending, noWaiter, resumed := false, false, false
 		func() {
 			g := &a26R1Gate{}
 			w, err := g.join(ctx, 1, false)
@@ -54,6 +54,14 @@ func TestPERFB1A292A26R15Eligible(t *testing.T) {
 				a26R15R1Request(request, db, g, &r, origin, "replay", page)
 				done <- r
 			}()
+			received := false
+			defer func() {
+				closeHolder()
+				releaseHot()
+				if !received {
+					<-done
+				}
+			}()
 			for time.Since(prepared) < a2Hold {
 				g.c.mu.Lock()
 				pending = g.bg != nil && !g.bg.granted
@@ -68,7 +76,12 @@ func TestPERFB1A292A26R15Eligible(t *testing.T) {
 					t.Error("R15 background pending occupied a work connection")
 					pending = false
 				}
-				a26R1NoAppWaiter(t, ctx, db)
+				var n int
+				err := db.QueryRow(ctx, "SELECT count(*)::int FROM pg_locks WHERE locktype='advisory' AND classid=292050::oid AND objid=1::oid AND objsubid=2 AND NOT granted").Scan(&n)
+				noWaiter = err == nil && n == 0
+				if !noWaiter {
+					t.Errorf("R15 pending app waiter count=%d err=%v", n, err)
+				}
 			}
 			// Queue a foreground opportunity behind the eligible background;
 			// no business write is added to the matched nine-event page.
@@ -91,6 +104,7 @@ func TestPERFB1A292A26R15Eligible(t *testing.T) {
 			releaseHot()
 			select {
 			case result = <-done:
+				received = true
 			case <-ctx.Done():
 				t.Fatal("R15 eligible page did not finish")
 			}
@@ -116,14 +130,14 @@ func TestPERFB1A292A26R15Eligible(t *testing.T) {
 			}
 		}
 		n := len(persisted) - 1
-		if !pending || !resumed || !result.probed || result.probeActive != 22 || result.outcome != "COMMITTED" || result.r.kind != "ack" || !result.attempted || n != 9 || result.r.overBudget ||
+		if !pending || !noWaiter || !resumed || !result.probed || result.probeActive != 22 || result.outcome != "COMMITTED" || result.r.kind != "ack" || !result.attempted || n != 9 || result.r.overBudget ||
 			!result.restored || !result.clean || result.armed < 1 || result.armed+result.reused != result.checked {
 			t.Errorf("R15 eligible page gate episode=%d pending=%t resumed=%t original=%s result=%s persisted=%d", episode, pending, resumed, result.outcome, result.r.kind, n)
 		} else {
 			confirmed++
 		}
-		fmt.Fprintf(&raw, "%d,%d,%d,%t,%t,%t,%s,%s,%s,%t,%t,%d,%d,%t,%t,%d,%d,%d,%d\n", episode, holderPID, result.pid, pending, pending, resumed, result.outcome, result.r.kind, result.reason, result.rollbackConfirmed, result.attempted, result.armed, result.reused, result.restored, result.clean, result.r.elapsed.Nanoseconds(), result.remainingCommit, n, result.probeActive)
-		t.Logf("A26R15 eligible mode=r1 episode=%d pool_pending=%t foreground_resumed=%t original=%s result=%s persisted=%d elapsed_ns=%d", episode, pending, resumed, result.outcome, result.r.kind, n, result.r.elapsed.Nanoseconds())
+		fmt.Fprintf(&raw, "%d,%d,%d,%t,%t,%t,%s,%s,%s,%t,%t,%d,%d,%t,%t,%d,%d,%d,%d\n", episode, holderPID, result.pid, pending, noWaiter, resumed, result.outcome, result.r.kind, result.reason, result.rollbackConfirmed, result.attempted, result.armed, result.reused, result.restored, result.clean, result.r.elapsed.Nanoseconds(), result.remainingCommit, n, result.probeActive)
+		t.Logf("A26R15 eligible mode=r1 episode=%d pool_pending=%t no_exclusive_waiter=%t foreground_resumed=%t original=%s result=%s persisted=%d elapsed_ns=%d", episode, pending, noWaiter, resumed, result.outcome, result.r.kind, n, result.r.elapsed.Nanoseconds())
 		receipts += len(persisted)
 		a25ECheck(t, ctx, p, receipts, 22+len(persisted), 20000)
 		for _, e := range persisted {

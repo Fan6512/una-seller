@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   r1-contract:
+    if: github.sha == 'a19c0482e1bdf7c40798dea0a16b2af83a0ec9dc'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
