@@ -30,6 +30,7 @@ type a25CGate struct {
 	activePeak int
 	counts     [2]int
 	domainPeak [2]int
+	onGrant    func(*a25CWaiter)
 }
 
 func (g *a25CGate) dispatch() {
@@ -51,6 +52,9 @@ func (g *a25CGate) dispatch() {
 		g.activePeak = max(g.activePeak, g.active)
 		g.next = 1 - b
 		w.granted = true
+		if g.onGrant != nil {
+			g.onGrant(w)
+		}
 		close(w.ready)
 	}
 }

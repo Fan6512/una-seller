@@ -39,8 +39,9 @@ var errA26R1BackgroundBusy = errors.New("R1 background intent already registered
 // A pending eligible background drains existing grants before acquiring
 // a work connection. PostgreSQL remains authoritative across processes.
 type a26R1Gate struct {
-	c  a25CGate
-	bg *a25CWaiter
+	c     a25CGate
+	bg    *a25CWaiter
+	trace *a26R2Trace
 }
 
 func (g *a26R1Gate) dispatch() {
@@ -50,22 +51,39 @@ func (g *a26R1Gate) dispatch() {
 	}
 	if !g.bg.granted && g.c.active == 0 {
 		g.bg.granted = true
+		if g.trace != nil {
+			g.trace.add(g, "grant", g.trace.live[g.bg])
+		}
 		close(g.bg.ready)
 	}
 }
 
 func (g *a26R1Gate) join(ctx context.Context, bucket int, background bool) (*a25CWaiter, error) {
+	return g.joinID(ctx, bucket, background, 0)
+}
+
+func (g *a26R1Gate) joinID(ctx context.Context, bucket int, background bool, id int) (*a25CWaiter, error) {
 	g.c.mu.Lock()
 	defer g.c.mu.Unlock()
 	if err := ctx.Err(); err != nil {
+		if g.trace != nil {
+			g.trace.add(g, "reject_cancelled", id)
+		}
 		return nil, err
 	}
 	if background {
 		if g.bg != nil {
+			if g.trace != nil {
+				g.trace.add(g, "reject_background", id)
+			}
 			return nil, errA26R1BackgroundBusy
 		}
 		w := &a25CWaiter{bucket: -1, ready: make(chan struct{})}
 		g.bg = w
+		if g.trace != nil {
+			g.trace.live[w] = id
+			g.trace.add(g, "join", id)
+		}
 		g.dispatch()
 		return w, nil
 	}
@@ -73,6 +91,9 @@ func (g *a26R1Gate) join(ctx context.Context, bucket int, background bool) (*a25
 		return nil, errors.New("R1 invalid bucket")
 	}
 	if g.c.total >= a2HotSlots {
+		if g.trace != nil {
+			g.trace.add(g, "reject_full", id)
+		}
 		return nil, errA24IngressFull
 	}
 	w := &a25CWaiter{bucket: bucket - 1, mask: uint8(1 << (bucket - 1)), ready: make(chan struct{})}
@@ -81,12 +102,16 @@ func (g *a26R1Gate) join(ctx context.Context, bucket int, background bool) (*a25
 	g.c.domainPeak[w.bucket] = max(g.c.domainPeak[w.bucket], g.c.counts[w.bucket])
 	g.c.peak = max(g.c.peak, g.c.total)
 	g.c.queues[w.bucket] = append(g.c.queues[w.bucket], w)
+	if g.trace != nil {
+		g.trace.live[w] = id
+		g.trace.add(g, "join", id)
+	}
 	g.dispatch()
 	g.c.waitPeak = max(g.c.waitPeak, len(g.c.queues[0])+len(g.c.queues[1]))
 	return w, nil
 }
 
-func (g *a26R1Gate) remove(w *a25CWaiter) {
+func (g *a26R1Gate) remove(w *a25CWaiter, action string) {
 	g.c.mu.Lock()
 	defer g.c.mu.Unlock()
 	if w.bucket == -1 {
@@ -94,6 +119,11 @@ func (g *a26R1Gate) remove(w *a25CWaiter) {
 			panic("R1 background ownership lost")
 		}
 		g.bg = nil
+		if g.trace != nil {
+			id := g.trace.live[w]
+			delete(g.trace.live, w)
+			g.trace.add(g, action, id)
+		}
 		// Give already queued foreground work an opportunity before
 		// another background intent can be registered.
 		g.dispatch()
@@ -112,6 +142,11 @@ func (g *a26R1Gate) remove(w *a25CWaiter) {
 	}
 	g.c.total--
 	g.c.counts[w.bucket]--
+	if g.trace != nil {
+		id := g.trace.live[w]
+		delete(g.trace.live, w)
+		g.trace.add(g, action, id)
+	}
 	g.dispatch()
 }
 
@@ -119,13 +154,13 @@ func (g *a26R1Gate) wait(ctx context.Context, w *a25CWaiter) (func(), error) {
 	select {
 	case <-w.ready:
 		if err := ctx.Err(); err != nil {
-			g.remove(w)
+			g.remove(w, "cancel")
 			return nil, err
 		}
 		var once sync.Once
-		return func() { once.Do(func() { g.remove(w) }) }, nil
+		return func() { once.Do(func() { g.remove(w, "release") }) }, nil
 	case <-ctx.Done():
-		g.remove(w)
+		g.remove(w, "cancel")
 		return nil, ctx.Err()
 	}
 }
