@@ -7,6 +7,7 @@ on:
     branches: [main]
     paths:
       - 'backend/internal/notifications/perf_292_a2_test.go'
+      - 'backend/internal/notifications/perf_292_a2_pool_test.go'
       - '.github/workflows/wh-perf-292-a2.yml'
 
 permissions:
@@ -55,11 +56,11 @@ jobs:
           test "$checkout" = "$GITHUB_SHA"
           if test "$checkout" != "$CANDIDATE_HEAD"; then git cat-file -p "$checkout" | grep -Fx "parent $CANDIDATE_HEAD"; fi
           echo "A2 head=$CANDIDATE_HEAD base=$CANDIDATE_BASE checkout=$checkout attempt=$GITHUB_RUN_ATTEMPT"
-          git rev-parse HEAD:backend/internal/notifications/perf_292_a2_test.go HEAD:backend/internal/notifications/postgres.go HEAD:backend/internal/notifications/perf_b1a_capacity_test.go HEAD:.github/workflows/wh-perf-292-a2.yml
+          git rev-parse HEAD:backend/internal/notifications/perf_292_a2_test.go HEAD:backend/internal/notifications/perf_292_a2_pool_test.go HEAD:backend/internal/notifications/postgres.go HEAD:backend/internal/notifications/perf_b1a_capacity_test.go HEAD:.github/workflows/wh-perf-292-a2.yml
           go version
           nproc
-          gofmt -d internal/notifications/perf_292_a2_test.go
-          test -z "$(gofmt -l internal/notifications/perf_292_a2_test.go)"
+          gofmt -d internal/notifications/perf_292_a2_test.go internal/notifications/perf_292_a2_pool_test.go
+          test -z "$(gofmt -l internal/notifications/perf_292_a2_test.go internal/notifications/perf_292_a2_pool_test.go)"
       - name: Run fixed PG17 Race topology and safety matrix
         run: |
           set -euo pipefail
@@ -74,3 +75,15 @@ jobs:
             done
           done
           echo 'A2 four topology cases PASS under Race, no skips; artificial pre-COMMIT hold only; no B1A/PERF-D exit'
+      - name: Run fixed PG17 Race pool exhaustion controls
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/wh-perf-292-a2-pool.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A2PoolExhaustion$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          grep -Eq '^--- PASS: TestPERFB1A292A2PoolExhaustion ' "$report"
+          for name in shared_pool_control bounded_hot_pre_pool; do
+            grep -Eq "^[[:space:]]*--- PASS: TestPERFB1A292A2PoolExhaustion/$name " "$report"
+            test "$(grep -c "A2 pool_case=$name " "$report")" -eq 1
+          done
+          echo 'A2 two pool exhaustion cases PASS under Race, no skips; no Hot80/95 or production admission claim'
