@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,symlinkSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -19,7 +19,7 @@ test('native Go inventory/capture, no-test package, actual failure, hash tamper 
   mkdirSync(repo);mkdirSync(join(repo,'p'));mkdirSync(join(repo,'empty'));
   writeFileSync(join(repo,'go.mod'),'module example.local/lab\n\ngo 1.23\n');
   writeFileSync(join(repo,'empty','empty.go'),'package empty\n');
-  writeFileSync(join(repo,'p','p_test.go'),'package p\nimport "testing"\nfunc TestA(t *testing.T){t.Run("sub",func(t *testing.T){t.Parallel()})}\nfunc TestFail(t *testing.T){t.Fatal("synthetic failure")}\nfunc TestSkip(t *testing.T){t.Skip("synthetic skip")}\n');
+  writeFileSync(join(repo,'p','p_test.go'),'package p\nimport ("testing";"os")\nfunc TestA(t *testing.T){t.Run("sub",func(t *testing.T){t.Parallel()})}\nfunc TestFail(t *testing.T){t.Fatal("synthetic failure")}\nfunc TestSkip(t *testing.T){t.Skip("synthetic skip")}\nfunc TestPollute(t *testing.T){if err:=os.WriteFile("polluted.txt",[]byte("fixture"),0600);err!=nil{t.Fatal(err)}}\n');
   ok('git',['init','-q']);ok('git',['add','.']);ok('git',['-c','user.name=CI','-c','user.email=ci@example.invalid','commit','-qm','fixture']);
   const checkout=ok('git',['rev-parse','HEAD']);
   const identity={repository:'owner/repo',runId:'1',attempt:'1',headSha:checkout,checkoutSha:checkout,workflowSha:'a'.repeat(40),scopeHash:'b'.repeat(64),inventoryHash:'c'.repeat(64)};
@@ -49,6 +49,20 @@ test('native Go inventory/capture, no-test package, actual failure, hash tamper 
   const skip=join(root,'skip');
   assert.equal(run('capture',{...plan,flags:['-count=1','-run=^TestSkip$']},skip).status,0);
   assert.equal(json(join(skip,'invocation.json')).report.packages.find(p=>p.package.endsWith('/p')).cases[0].status,'skip');
+  const alias=join(root,'checkout-link');symlinkSync(repo,alias,'dir');
+  assert.notEqual(run('inventory',plan,join(alias,'forbidden.json')).status,0);
+  assert.equal(existsSync(join(repo,'forbidden.json')),false);
+  assert.notEqual(run('capture',plan,join(alias,'forbidden-dir')).status,0);
+  assert.equal(existsSync(join(repo,'forbidden-dir')),false);
+  const polluted=join(root,'polluted');
+  assert.notEqual(run('capture',{...plan,flags:['-count=1','-run=^TestPollute
+  assert.notEqual(run('inventory',plan,join(root,'dirty.json')).status,0);
+ }finally{rmSync(root,{recursive:true,force:true})}
+});
+]},polluted).status,0);
+  const bad=json(join(polluted,'invocation.json'));
+  assert.equal(bad.exitCode,0);assert.equal(bad.postCheckoutClean,false);
+  rmSync(join(repo,'p','polluted.txt'));
   writeFileSync(join(repo,'p','extra.go'),'package p\n');
   assert.notEqual(run('inventory',plan,join(root,'dirty.json')).status,0);
  }finally{rmSync(root,{recursive:true,force:true})}

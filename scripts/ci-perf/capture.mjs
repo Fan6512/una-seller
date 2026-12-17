@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, openSync, closeSync, readFileSync, writeFileSync, statSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { mkdirSync, openSync, closeSync, readFileSync, writeFileSync, statSync, realpathSync } from 'node:fs';
+import { resolve, join, dirname, basename, relative, isAbsolute, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { validatePlan, parsePackageList, parseTestList, verifyJobs } from './capture-core.mjs';
 import { parseGoJSON } from './evidence.mjs';
@@ -28,6 +28,14 @@ function checkCheckout(cwd,identity) {
   if(!['','off'].includes(proc(cwd,'go',['env','GOWORK']).trim()))throw Error('effective-gowork');
   if(proc(cwd,'go',['env','GOFLAGS']).trim())throw Error('effective-goflags');
 }
+function outsideCheckout(cwd,out) {
+  const root=realpathSync(proc(cwd,'git',['rev-parse','--show-toplevel']).trim());
+  // Parent must exist; canonicalize it before opening a new file or directory.
+  const target=join(realpathSync(dirname(out)),basename(out));
+  const rel=relative(root,target);
+  if(rel===''||(!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep)))throw Error('output-inside-checkout');
+  return target;
+}
 function inventory(cwd,p) {
   validatePlan(p);checkCheckout(cwd,p.identity);
   const tag=p.flags.filter(x=>x==='-race'||x.startsWith('-tags='));
@@ -38,13 +46,13 @@ function inventory(cwd,p) {
     const flags=p.flags.filter(x=>x==='-race'||x.startsWith('-tags='));
     row.tests=parseTestList(proc(cwd,'go',['test',...flags,'-count=1','-list',selection,row.package]),row.package);
   }
+  checkCheckout(cwd,p.identity);
   return {schema:1,id:p.id,mode:p.mode,fixture:p.fixture,identity:p.identity,flags:p.flags,packageArgs:p.packages,packages:rows};
 }
 function capture(cwd,p,out) {
   validatePlan(p);checkCheckout(cwd,p.identity);
   if(typeof p.id!=='string'||!p.id||typeof p.mode!=='string'||!p.mode||typeof p.fixture!=='string'||!p.fixture)throw Error('invalid-invocation');
-  const root=proc(cwd,'git',['rev-parse','--show-toplevel']).trim();
-  if(out===root||out.startsWith(root+'/')||out.startsWith(root+'\\'))throw Error('output-inside-checkout');
+  out=outsideCheckout(cwd,out);
   mkdirSync(out,{mode:0o700});
   const raw=join(out,'raw.private.jsonl'),stderr=join(out,'stderr.private.log');
   const start=new Date().toISOString(),begin=performance.now();
@@ -53,19 +61,21 @@ function capture(cwd,p,out) {
   try{r=spawnSync('go',['test','-json',...p.flags,...p.packages],{cwd,stdio:['ignore',a,b],windowsHide:true,timeout:30*60*1000});}
   finally{closeSync(a);closeSync(b);}
   const exitCode=Number.isInteger(r.status)?r.status:1;
-  const meta={schema:1,id:p.id,mode:p.mode,fixture:p.fixture,identity:p.identity,exitCode,signal:r.signal||null,spawnError:!!r.error,start,end:new Date().toISOString(),elapsedMs:performance.now()-begin,flags:p.flags,packageArgs:p.packages,goVersion:proc(cwd,'go',['version']).trim(),nodeVersion:process.version};
+  let postCheckoutClean=false;
+  try{checkCheckout(cwd,p.identity);postCheckoutClean=true}catch{}
+  const meta={schema:1,id:p.id,mode:p.mode,fixture:p.fixture,identity:p.identity,exitCode,postCheckoutClean,signal:r.signal||null,spawnError:!!r.error,start,end:new Date().toISOString(),elapsedMs:performance.now()-begin,flags:p.flags,packageArgs:p.packages,goVersion:proc(cwd,'go',['version']).trim(),nodeVersion:process.version};
   // Raw output remains private. No raw stderr/stdout is printed or copied into public reports.
   if(statSync(raw).size>MAX||statSync(stderr).size>MAX){write(join(out,'failure.json'),encode({...meta,reason:'capture-size-limit'}));return exitCode||1;}
   const buf=readFileSync(raw),report=parseGoJSON(buf.toString('utf8'));
   const result=encode({...meta,rawSha256:sha(buf),stderrSha256:sha(readFileSync(stderr)),report});
   write(join(out,'invocation.json'),result);
   write(join(out,'invocation.sha256'),sha(result)+'\n');
-  return exitCode||(r.error||r.signal||report.issues.length?1:0);
+  return exitCode||(r.error||r.signal||!postCheckoutClean||report.issues.length?1:0);
 }
 const [mode,a,b,c,...extra]=process.argv.slice(2);
 try{
   if(extra.length||!a||!b||!c)throw Error('usage');
-  if(mode==='inventory'){write(resolve(c),encode(inventory(resolve(a),json(b))));}
+  if(mode==='inventory'){const cwd=resolve(a),out=outsideCheckout(cwd,resolve(c));write(out,encode(inventory(cwd,json(b))));}
   else if(mode==='capture'){process.exitCode=capture(resolve(a),json(b),resolve(c));}
   else if(mode==='jobs'){const result=verifyJobs(json(a),json(b));write(resolve(c),encode(result));process.exitCode=result.ok?0:1;}
   else if(mode==='verify-hash'){

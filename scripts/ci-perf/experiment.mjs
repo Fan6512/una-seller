@@ -26,28 +26,55 @@ function inventory(plan,name){
  return {plan:{...plan,identity},inventory:{...inv,identity},identity};
 }
 function capture(spec,name){
- const out=join(root,name),elapsed=runCapture('capture',spec.plan,out);
+ const begin=performance.now(),out=join(root,name),elapsed=runCapture('capture',spec.plan,out);
  const bundle={manifest:readFileSync(join(out,'invocation.json')),manifestHash:readFileSync(join(out,'invocation.sha256'),'utf8').trim(),raw:readFileSync(join(out,'raw.private.jsonl')),stderr:readFileSync(join(out,'stderr.private.log'))};
  const report=JSON.parse(bundle.manifest.toString('utf8'));
  const verified=verifyBoundBundle(spec.identity,[spec.inventory],[bundle]);
- return {elapsed,report,verified};
+ return {elapsed:{...elapsed,verifiedWallMs:performance.now()-begin},report,verified};
 }
-const stats=report=>{
- const counts={packages:report.packages.length,topLevel:0,subtests:0,pass:0,skip:0,fail:0,parserIssues:report.issues.length,skippedTopLevel:[]};
+const stats=(report,inventory)=>{
+ const counts={packages:report.packages.length,topLevel:0,subtests:0,pass:0,skip:0,fail:0,parserIssues:report.issues.length,skippedTopLevel:[],skipClasses:{'known-specialist-pending':0,'unclassified':0},parserIssueCodes:{},topLevelInventoryMissing:[]};
  for(const p of report.packages)for(const c of p.cases){
   if(c.test.includes('/'))statsNoop(counts,'subtests');else statsNoop(counts,'topLevel');
   if(['pass','skip','fail'].includes(c.status))statsNoop(counts,c.status);
-  if(c.status==='skip'&&!c.test.includes('/')&&/^(Test|Example|Fuzz)[A-Za-z0-9_]+$/.test(c.test))counts.skippedTopLevel.push({package:p.package,test:c.test});
+  if(c.status==='skip'){
+   const cls=classifySkip(p.package,c.test);
+   counts.skipClasses[cls]++;
+   if(!c.test.includes('/')&&/^(Test|Example|Fuzz)[A-Za-z0-9_]+$/.test(c.test))counts.skippedTopLevel.push({package:p.package,test:c.test,classification:cls});
+  }
+ }
+ for(const issue of report.issues)counts.parserIssueCodes[issue.code]=(counts.parserIssueCodes[issue.code]||0)+1;
+ for(const p of inventory.packages){
+  const actual=new Set(report.packages.find(x=>x.package===p.package)?.cases.map(x=>x.test)||[]);
+  for(const name of p.tests)if(!actual.has(name))counts.topLevelInventoryMissing.push({package:p.package,test:name});
  }
  return counts;
 };
+// Diagnostic only. These exact source-confirmed specialist skips still FAIL
+// the strict gate unless the same-run specialist evidence is actually verified.
+function classifySkip(pkg,name){
+ const prefix='github.com/Fan6512/una-seller/backend/';
+ const known={
+  'internal/media':['TestDisposableS3PrivateRoundTrip'],
+  'internal/httpapi':['TestDisposableCopyImageHTTPUpload'],
+  'internal/meli':['TestWB06CopyPostgresRestart','TestListingWorkerLeaseRestartPostgres'],
+  'internal/notifications':['TestNotificationPostgresRestart']
+ };
+ return pkg.startsWith(prefix)&&known[pkg.slice(prefix.length)]?.includes(name)?'known-specialist-pending':'unclassified';
+}
 function statsNoop(c,k){c[k]++}
+function assertClean(){
+ const git=args=>execFileSync('git',args,{cwd,encoding:'utf8'}).trim();
+ if(git(['rev-parse','HEAD'])!==base.checkoutSha||git(['status','--porcelain','--untracked-files=all'])||git(['ls-files','--others','--ignored','--exclude-standard']))throw Error('baseline-checkout-drift');
+}
 function direct(plan,name){
  const a=openSync(join(root,name+'.stdout'),'wx',0o600),b=openSync(join(root,name+'.stderr'),'wx',0o600);
  const begin=performance.now();let r;
+ assertClean();
  try{r=spawnSync('go',['test',...plan.flags,...plan.packages],{cwd,stdio:['ignore',a,b],timeout:30*60*1000})}
  finally{closeSync(a);closeSync(b)}
  if(r.error||r.signal||r.status!==0)throw Error('baseline-command-failed');
+ assertClean();
  const output=readFileSync(join(root,name+'.stdout'),'utf8');
  if(/\(cached\)|\[no tests to run\]|--- (FAIL|SKIP):/.test(output))throw Error('baseline-invalid');
  return {wallMs:performance.now()-begin,topLevelPass:[...output.matchAll(/^--- PASS: (\S+) \(/gm)].map(m=>m[1]).sort()};
@@ -60,7 +87,7 @@ try{
  if(mode==='normal'||mode==='race'){
   const plan={id:mode,mode,fixture:'isolated-pg17',flags:['-p=1','-count=1',...(mode==='race'?['-race']:[])],packages:[mode==='race'?'./internal/meli':'./...']};
   const spec=inventory(plan,'inventory'),r=capture(spec,'capture');
-  emit({kind:'repository-compatibility',mode,identity:spec.identity,elapsed:r.elapsed,goVersion:r.report.goVersion,nodeVersion:r.report.nodeVersion,counts:stats(r.report.report),gate:r.verified});
+  emit({kind:'repository-compatibility',mode,identity:spec.identity,elapsed:r.elapsed,goVersion:r.report.goVersion,nodeVersion:r.report.nodeVersion,counts:stats(r.report.report,spec.inventory),gate:r.verified});
   if(r.elapsed.code||!r.verified.ok)process.exitCode=1;
  }else if(mode==='overhead'){
   // Paired warm-cache experiment. Both arms execute tests; verbose baseline
@@ -75,11 +102,11 @@ try{
   for(let i=0;i<3;i++){
    let a,b;
    const baseline=()=>{a=direct(plan,'baseline-'+i);if(JSON.stringify(a.topLevelPass)!==JSON.stringify(expected))throw Error('baseline-coverage-mismatch')};
-   const measured=()=>{const r=capture(spec,'instrumented-'+i);if(r.elapsed.code||!r.verified.ok)throw Error('instrumented-coverage-mismatch');b=r.elapsed.wallMs};
+   const measured=()=>{const r=capture(spec,'instrumented-'+i);if(r.elapsed.code||!r.verified.ok)throw Error('instrumented-coverage-mismatch');b=r.elapsed.verifiedWallMs};
    if(i%2){measured();baseline()}else{baseline();measured()}
    pairs.push({order:i%2?'BA':'AB',baselineMs:a.wallMs,instrumentedMs:b,deltaMs:b-a.wallMs,deltaPercent:100*(b-a.wallMs)/a.wallMs});
   }
-  emit({kind:'overhead',identity:spec.identity,scope:'3 named notification tests including PG17 receipt',cache:'warm; test-result-cache-disabled',baseline:'verbose direct Go test',pairs,medianDeltaMs:median(pairs.map(p=>p.deltaMs)),medianDeltaPercent:median(pairs.map(p=>p.deltaPercent)),note:'three pairs, not a tail or full-suite estimate'});
+  emit({kind:'overhead',identity:spec.identity,scope:'3 named notification tests including PG17 receipt',cache:'warm; test-result-cache-disabled',baseline:'verbose direct Go test plus checkout/coverage extraction',instrumented:'capture plus bound raw replay verification',pairs,medianDeltaMs:median(pairs.map(p=>p.deltaMs)),medianDeltaPercent:median(pairs.map(p=>p.deltaPercent)),note:'three pairs, not a tail or full-suite estimate'});
  }else throw Error('unknown-experiment-mode');
 }catch{console.error('CI-PERF experiment failed; no acceptance claim');process.exitCode=1}
 finally{rmSync(root,{recursive:true,force:true})}
