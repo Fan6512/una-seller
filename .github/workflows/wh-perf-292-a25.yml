@@ -41,7 +41,6 @@ jobs:
       WH_PERF_01A: '1'
       WH_PERF_292_A25: '1'
       A25_SEED: ${{ matrix.seed }}
-      A25_RAW_DIR: ${{ runner.temp }}/wh-perf-292-a25-raw
       CANDIDATE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
       CANDIDATE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
     defaults:
@@ -93,6 +92,8 @@ jobs:
             grep -Eq "^--- PASS: TestPERFB1A292${name} " "$report"
           done
       - name: A25 pre-registered contention cohort
+        env:
+          A25_RAW_DIR: ${{ runner.temp }}/wh-perf-292-a25-raw
         run: |
           set -euo pipefail
           mkdir -p "$A25_RAW_DIR"
