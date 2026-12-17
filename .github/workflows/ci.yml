@@ -148,8 +148,9 @@ jobs:
             PR_HEAD_SHA="$checkout"
           fi
           echo "PERF-B1A candidate_head=$PR_HEAD_SHA checkout=$checkout source_blob=$(git rev-parse HEAD:backend/internal/notifications/perf_b1a_capacity_test.go)"
+          echo "PERF-B1A r02_source_blob=$(git rev-parse HEAD:backend/internal/notifications/perf_b1a_r02_test.go)"
           report="$RUNNER_TEMP/wh-perf-b1a-race.log"
-          names=(TestPERFB1AExactCapacity TestPERFB1AProofReservationArithmetic)
+          names=(TestPERFB1AExactCapacity TestPERFB1AProofReservationArithmetic TestPERFB1APersistentProofRecovery TestPERFB1APersistentProofConcurrentExhaustion)
           pattern="$(IFS='|'; echo "${names[*]}")"
           go test -race -v -p 1 -count=1 -run "^(${pattern})$" ./internal/notifications | tee "$report"
           if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
