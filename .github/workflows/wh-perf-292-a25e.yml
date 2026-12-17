@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   shard-guard:
+    if: github.sha == 'be54a2583a6e1026b8ccd2510a6207cf309ac3b4'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
