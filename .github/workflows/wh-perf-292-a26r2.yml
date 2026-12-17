@@ -1,0 +1,190 @@
+name: WH-PERF-292-A26R2 bounded critical path cost and safety
+
+on:
+  push:
+    branches: [test/wh-perf-292-a2-staging]
+
+permissions:
+  contents: read
+
+jobs:
+  critical-path:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+      WH_PERF_01A: '1'
+      WH_PERF_292_A26B1: '1'
+      WH_PERF_292_A26B2A: '1'
+      WH_PERF_292_A26F12: '1'
+      WH_PERF_292_A26F3: '1'
+      WH_PERF_292_A26F4: '1'
+      WH_PERF_292_A26R1: '1'
+      WH_PERF_292_A26R15: '1'
+      WH_PERF_292_A26R2: '1'
+      WH_PERF_292_A25E: '1'
+      WH_PERF_292_A25D: '1'
+      WH_PERF_292_A25: '1'
+      WH_PERF_292_A2: '1'
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+      - name: Freeze inputs, format and compile
+        run: |
+          set -euo pipefail
+          checkout="$(git rev-parse HEAD)"
+          test "$checkout" = "$GITHUB_SHA"
+          echo "A26B head=$GITHUB_SHA checkout=$checkout attempt=$GITHUB_RUN_ATTEMPT"
+          git rev-parse HEAD:backend/internal/notifications/perf_292_a26_budget_test.go HEAD:backend/internal/notifications/perf_292_a25_shard_guard_test.go HEAD:backend/internal/notifications/perf_292_a25_lifecycle_gate_test.go HEAD:backend/internal/notifications/perf_b1a_r02_exit_test.go HEAD:backend/internal/notifications/perf_292_a26_calibration_test.go HEAD:backend/internal/notifications/perf_292_a26_calibration_load_test.go HEAD:backend/internal/notifications/perf_292_a25_contention_test.go HEAD:backend/internal/notifications/perf_292_a25_gate_test.go HEAD:backend/internal/notifications/perf_292_a25_shard_load_support_test.go HEAD:backend/internal/notifications/perf_292_a26_server_deadline_test.go HEAD:backend/internal/notifications/perf_292_a26_server_overhead_test.go HEAD:backend/internal/notifications/perf_292_a26_f4_execute_test.go HEAD:backend/internal/notifications/perf_292_a26_f4_load_test.go HEAD:backend/internal/notifications/perf_292_a26_f4_eligible_test.go HEAD:backend/internal/notifications/perf_292_a26_r1_gate_test.go HEAD:backend/internal/notifications/perf_292_a26_r1_execute_test.go HEAD:backend/internal/notifications/perf_292_a26_r1_contract_test.go HEAD:backend/internal/notifications/perf_292_a26_r15_execute_test.go HEAD:backend/internal/notifications/perf_292_a26_r15_load_test.go HEAD:backend/internal/notifications/perf_292_a26_r15_eligible_test.go HEAD:backend/internal/notifications/perf_292_a26_r2_control_test.go HEAD:backend/internal/notifications/perf_292_a26_r2_trace_test.go HEAD:backend/internal/notifications/perf_292_a26_r2_cost_test.go HEAD:.github/workflows/wh-perf-292-a26r2.yml
+          go version
+          gofmt -d internal/notifications/perf_292_a26_budget_test.go internal/notifications/perf_292_a26_calibration_test.go internal/notifications/perf_292_a26_calibration_load_test.go internal/notifications/perf_292_a26_server_deadline_test.go internal/notifications/perf_292_a26_server_overhead_test.go internal/notifications/perf_292_a26_f4_execute_test.go internal/notifications/perf_292_a26_f4_load_test.go internal/notifications/perf_292_a26_f4_eligible_test.go internal/notifications/perf_292_a26_r1_gate_test.go internal/notifications/perf_292_a26_r1_execute_test.go internal/notifications/perf_292_a26_r1_contract_test.go internal/notifications/perf_292_a26_r15_execute_test.go internal/notifications/perf_292_a26_r15_load_test.go internal/notifications/perf_292_a26_r15_eligible_test.go internal/notifications/perf_292_a26_r2_control_test.go internal/notifications/perf_292_a26_r2_trace_test.go internal/notifications/perf_292_a26_r2_cost_test.go
+          test -z "$(gofmt -l internal/notifications/perf_292_a26_budget_test.go internal/notifications/perf_292_a26_calibration_test.go internal/notifications/perf_292_a26_calibration_load_test.go internal/notifications/perf_292_a26_server_deadline_test.go internal/notifications/perf_292_a26_server_overhead_test.go internal/notifications/perf_292_a26_f4_execute_test.go internal/notifications/perf_292_a26_f4_load_test.go internal/notifications/perf_292_a26_f4_eligible_test.go internal/notifications/perf_292_a26_r1_gate_test.go internal/notifications/perf_292_a26_r1_execute_test.go internal/notifications/perf_292_a26_r1_contract_test.go internal/notifications/perf_292_a26_r15_execute_test.go internal/notifications/perf_292_a26_r15_load_test.go internal/notifications/perf_292_a26_r15_eligible_test.go internal/notifications/perf_292_a26_r2_control_test.go internal/notifications/perf_292_a26_r2_trace_test.go internal/notifications/perf_292_a26_r2_cost_test.go)"
+          go test -race -p 1 -run '^$' ./internal/notifications
+      - name: A26B1 deadline and outcome contracts
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/a26b.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A26Budget(Gate|PG)$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          grep -Fq 'A26B gate absolute_deadline=PASS early_queue_cutoff=PASS no_early_acquire=PASS slot_release=PASS' "$report"
+          for name in pre_acquire pre_begin pre_commit confirmed commit_before commit_after; do
+            grep -Eq "^[[:space:]]*--- PASS: TestPERFB1A292A26BudgetPG/$name " "$report"
+            test "$(grep -c "A26B pg_case=$name " "$report")" -eq 1
+          done
+          grep -E 'A26B pg_case=commit_before original=UNKNOWN .*ack=false .*readback=absent_at_fence' "$report"
+          grep -E 'A26B pg_case=commit_after original=UNKNOWN .*ack=false .*readback=present_at_fence' "$report"
+          grep -E 'A26B pg_case=pre_commit original=NOT_COMMITTED .*commit_attempted=false rollback_confirmed=true' "$report"
+          echo 'A26B1 6/6 PG17 under Race plus gate contract; no performance or production claim'
+      - name: Previous shard and lifecycle safety contracts
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/a26b-regression.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292(A25EShardGuard|A25CLifecycle|A25DSelection|A25DBatchContracts|A25PGTopology|A2SlowCommitIsolation|A2PoolExhaustion|A24IngressContracts)$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          for name in A25EShardGuard A25CLifecycle A25DSelection A25DBatchContracts A25PGTopology A2SlowCommitIsolation A2PoolExhaustion A24IngressContracts; do
+            grep -Eq "^--- PASS: TestPERFB1A292${name} " "$report"
+          done
+      - name: B2a actual phase cutoff contracts
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/a26-phase.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A26PhaseCutoffs$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          grep -Eq '^--- PASS: TestPERFB1A292A26PhaseCutoffs ' "$report"
+          grep -Fq 'A26 phase_case=acquire original=NOT_COMMITTED attempted=false' "$report"
+          grep -E 'A26 phase_case=prepare original=(NOT_COMMITTED|UNKNOWN) attempted=false .*readback=absent_at_fence' "$report"
+      - name: F1 F2 transaction-local server timeout and rollback contracts
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/a26f12.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A26Server(BudgetArithmetic|DeadlinePG)$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          grep -Eq '^--- PASS: TestPERFB1A292A26ServerBudgetArithmetic ' "$report"
+          grep -Fq 'A26F12 arithmetic remaining_only=PASS finite_nonzero=PASS lock_before_statement=PASS insufficient_reject=PASS' "$report"
+          for name in resource_lock app_fence statement_after_write remaining_after_write caller_cancel_after_write disconnect_before_rollback confirmed; do
+            grep -Eq "^[[:space:]]*--- PASS: TestPERFB1A292A26ServerDeadlinePG/$name " "$report"
+            test "$(grep -c "A26F12 pg_case=$name " "$report")" -eq 1
+          done
+          for name in resource_lock app_fence; do
+            grep -E "A26F12 pg_case=$name original=NOT_COMMITTED .*sqlstate=\"55P03\" .*phase_live=true rollback_confirmed=true commit_attempted=false ack=false .*same_session_clean=true .*readback=absent_at_fence exact_ledger=PASS" "$report"
+          done
+          grep -E 'A26F12 pg_case=statement_after_write original=NOT_COMMITTED .*sqlstate="57014" .*phase_live=true rollback_confirmed=true commit_attempted=false ack=false .*same_session_clean=true .*readback=absent_at_fence exact_ledger=PASS' "$report"
+          grep -E 'A26F12 pg_case=disconnect_before_rollback original=UNKNOWN .*rollback_confirmed=false commit_attempted=false ack=false .*readback=absent_at_fence exact_ledger=PASS' "$report"
+          grep -E 'A26F12 pg_case=confirmed original=COMMITTED .*commit_attempted=true ack=true restored_before_commit=true same_session_clean=true .*readback=present_at_fence exact_ledger=PASS' "$report"
+          echo 'A26F12 7/7 PG17 Race contracts and arithmetic PASS; no production budget or load claim'
+      - name: F3 conservative reuse arithmetic and original seven PG17 contracts
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/a26f3-reuse.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A26F3(ReuseArithmetic|ReusePG)$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          grep -Fq 'A26F3 reuse_arithmetic conservative=PASS stale_rearm=PASS finite=PASS' "$report"
+          for name in resource_lock app_fence statement_after_write remaining_after_write caller_cancel_after_write disconnect_before_rollback confirmed; do
+            grep -Eq "^[[:space:]]*--- PASS: TestPERFB1A292A26F3ReusePG/$name " "$report"
+            test "$(grep -c "A26F12 pg_case=$name " "$report")" -eq 1
+          done
+      - name: R1 local gate and estimate contracts plus six real PG17 cases
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/a26r1.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A26R1(Gate|Reserve|PG)$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          grep -Fq 'A26R1 gate foreground8=PASS single_background=PASS drain=PASS foreground_resume=PASS cancel_pending_and_granted=PASS' "$report"
+          grep -Fq 'A26R1 reserve estimate_distinct=PASS latest_grant=150ms hard_caps=PASS absolute_commit_reserve=PASS' "$report"
+          for name in late_grant snapshot_high stale_low busy_try eligible_gate competing_pages; do
+            grep -Eq "^[[:space:]]*--- PASS: TestPERFB1A292A26R1PG/$name " "$report"
+            test "$(grep -c "A26R1 pg_case=$name " "$report")" -eq 1
+          done
+          grep -Fq 'A26R1 pg_case=snapshot_high active=32 early_reject=PASS no_exclusive_waiter=PASS cold_before_hot_commit=PASS fresh_after_terminal=PASS exact_ledger=PASS' "$report"
+          grep -Fq 'A26R1 pg_case=stale_low initial=22 final=23 original_length=10 authoritative_reject=PASS rollback=PASS exact_ledger=PASS' "$report"
+          grep -Fq 'A26R1 pg_case=busy_try original=NOT_COMMITTED result=defer no_exclusive_waiter=PASS rollback=PASS later_attempt=PASS exact_ledger=PASS' "$report"
+          grep -E 'A26R1 pg_case=eligible_gate pool_free_while_waiting=PASS page=9 original=COMMITTED result=ack final_active=22 elapsed_ns=[0-9]+ exact_ledger=PASS' "$report"
+          echo 'A26R1 6/6 PG17 Race plus gate and arithmetic; isolated safety only'
+      - name: R2 compact timeout settings and exact gate trace
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/a26r2-contracts.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A26R2(CompactPG|Settings|Trace)$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          for name in resource_lock app_fence statement_after_write remaining_after_write caller_cancel_after_write disconnect_before_rollback confirmed; do
+            grep -Eq "^[[:space:]]*--- PASS: TestPERFB1A292A26R2CompactPG/$name " "$report"
+            test "$(grep -c "A26F12 pg_case=$name " "$report")" -eq 1
+          done
+          grep -Fq 'A26R2 settings original_capture=PASS rearm_preserves_original=PASS actual_restore=PASS same_connection=PASS' "$report"
+          grep -Fq 'A26R2 trace mutex_order=PASS full_exact_8=PASS cancel=PASS background_resume=PASS drained=PASS' "$report"
+      - name: R2 same-executor paired cost and exact slot occupancy
+        env:
+          A25_RAW_DIR: ${{ runner.temp }}/wh-perf-292-a26r2-raw
+        run: |
+          set -euo pipefail
+          mkdir -p "$A25_RAW_DIR"
+          report="$A25_RAW_DIR/cost.log"
+          set +e
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A26R2Cost$' ./internal/notifications | tee "$report"
+          result=${PIPESTATUS[0]}
+          set -e
+          for round in 1 2 3 4; do
+            for mode in reuse compact; do
+              name="r${round}_${mode}"
+              test "$(wc -l < "$A25_RAW_DIR/$name.csv")" -eq 221
+              test "$(wc -l < "$A25_RAW_DIR/$name-trace.csv")" -eq 661
+              hash="$(sha256sum "$A25_RAW_DIR/$name.csv" | cut -d' ' -f1)"
+              trace="$(sha256sum "$A25_RAW_DIR/$name-trace.csv" | cut -d' ' -f1)"
+              grep -E "A26R2 cost_case=$name measured=200 warmup=20 .*sha256=$hash" "$report"
+              grep -Fq "A26R2 trace_case=$name rows=660 sha256=$trace" "$report"
+            done
+          done
+          grep -Fq "A26R2 aggregate reuse_p50_ns=" "$report"
+          if grep -Eq '^[[:space:]]*--- SKIP:' "$report"; then exit 1; fi
+          echo "A26R2 8/8 paired cost evidence sets collected test_exit=$result"
+          exit "$result"
+      - name: Preserve R2 cost and trace evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wh-perf-292-a26r2-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wh-perf-292-a26r2-raw
+          if-no-files-found: warn
+          retention-days: 30
