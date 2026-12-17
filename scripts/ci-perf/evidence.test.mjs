@@ -38,11 +38,17 @@ function runFixtures(parse,verify) {
   reject("missing package",(e,c)=>c.invocations[0].packages.push({package:"other",tests:["TestX"]}));
   reject("cached package",e=>e.invocations[0].report=parse(raw([ev("start"),...good.slice(1,-1),{...ev("output"),Output:"ok  example/pkg  (cached)\n"},good.at(-1)])));
   reject("unexpected skip",e=>e.invocations[0].report=parse(raw([ev("start"),ev("run","TestA"),ev("skip","TestA",0),ev("pass",null,0)])));
-  test("explicit no-test package",()=>{let c=copy(contract),e=mk([ev("start"),ev("skip",null,0)]);c.invocations[0].packages[0]={package:pkg,tests:[],noTests:true};return verify(c,e).ok});
+  test("explicit no-test package",()=>{let c=copy(contract),e=mk([ev("start"),{...ev("output"),Output:"?  example/pkg  [no test files]\n"},ev("skip",null,0)]);c.invocations[0].packages[0]={package:pkg,tests:[],noTests:true};return verify(c,e).ok});
   test("approved skip requires current alternate pass",()=>{let c=copy(contract),e=mk([ev("start"),ev("run","TestA"),ev("skip","TestA",0),ev("pass",null,0)]);c.invocations[0].packages[0].skip=[{test:"TestA",alternative:"special",reason:"environment-specific"}];c.invocations.push({id:"special",mode:"special",fixture:"disposable",packages:[{package:pkg,tests:["TestA"]}]});e.invocations.push({...mk().invocations[0],id:"special",mode:"special",fixture:"disposable"});return verify(c,e).ok&&!verify(c,{...e,invocations:e.invocations.slice(0,1)}).ok});
   reject("empty contract inventory",(e,c)=>c.invocations[0].packages[0].tests=[]);
   reject("unexpected invocation",e=>e.invocations.push({...e.invocations[0],id:"unknown"}));
   reject("missing elapsed",e=>delete e.invocations[0].report.packages[0].cases[0].elapsed);
+  reject("spawn error with zero exit",e=>e.invocations[0].spawnError=true);
+  reject("signal with zero exit",e=>e.invocations[0].signal="SIGTERM");
+  reject("wrong argv",(e,c)=>{c.invocations[0].flags=["-race"];c.invocations[0].packageArgs=["./p"];e.invocations[0].flags=[];e.invocations[0].packageArgs=["./p"]});
+  test("orphan subtest",()=>parse(raw([ev("start"),ev("run","TestA/sub"),ev("pass","TestA/sub",0),ev("pass",null,1)])).issues.length>0);
+  reject("fake no-test package",(e,c)=>{c.invocations[0].packages[0]={package:pkg,tests:[],noTests:true};e.invocations[0].report=parse(raw([ev("start"),ev("skip",null,0)]))});
+  reject("no tests to run",(e,c)=>{e.invocations[0].report.packages[0].noTestsToRun=true});
   return results;
 }
 

@@ -1,0 +1,35 @@
+name: CI-PERF-02A isolated smoke
+on:
+  push:
+    branches: [docs/ci-perf-02a-contract]
+    paths:
+      - 'scripts/ci-perf/**'
+      - '.github/workflows/ci-perf-02a-smoke.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ci-perf-02a-smoke-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  offline-smoke:
+    if: github.ref == 'refs/heads/docs/ci-perf-02a-contract'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.x'
+          package-manager-cache: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+      - name: Native offline evidence and Go fixture tests
+        run: |
+          set -euo pipefail
+          node --version
+          go version
+          node --test scripts/ci-perf/*.test.mjs

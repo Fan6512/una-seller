@@ -20,8 +20,11 @@ const proc = (cwd,cmd,args) => {
 function checkCheckout(cwd,identity) {
   if(!identity||!/^[0-9a-f]{40}$/.test(identity.checkoutSha))throw Error('invalid-checkout');
   if(proc(cwd,'git',['rev-parse','HEAD']).trim()!==identity.checkoutSha)throw Error('checkout-mismatch');
-  // Refuse dirty tracked source, including staged changes. Untracked files require separate review.
-  if(proc(cwd,'git',['status','--porcelain','--untracked-files=no']).trim())throw Error('dirty-tracked-source');
+  // Require a clean, dedicated checkout. Keep every evidence file outside it.
+  if(proc(cwd,'git',['status','--porcelain','--untracked-files=all']).trim())throw Error('dirty-checkout');
+  if(proc(cwd,'git',['ls-files','--others','--ignored','--exclude-standard']).trim())throw Error('ignored-files-in-checkout');
+  if(process.env.GOFLAGS?.trim())throw Error('unexpected-goflags');
+  if(!['','off'].includes(process.env.GOWORK||''))throw Error('unexpected-gowork');
 }
 function inventory(cwd,p) {
   validatePlan(p);checkCheckout(cwd,p.identity);
@@ -33,20 +36,22 @@ function inventory(cwd,p) {
     const flags=p.flags.filter(x=>x==='-race'||x.startsWith('-tags='));
     row.tests=parseTestList(proc(cwd,'go',['test',...flags,'-count=1','-list',selection,row.package]),row.package);
   }
-  return {schema:1,id:p.id,mode:p.mode,fixture:p.fixture,identity:p.identity,flags:p.flags,packages:rows};
+  return {schema:1,id:p.id,mode:p.mode,fixture:p.fixture,identity:p.identity,flags:p.flags,packageArgs:p.packages,packages:rows};
 }
 function capture(cwd,p,out) {
   validatePlan(p);checkCheckout(cwd,p.identity);
   if(typeof p.id!=='string'||!p.id||typeof p.mode!=='string'||!p.mode||typeof p.fixture!=='string'||!p.fixture)throw Error('invalid-invocation');
+  const root=proc(cwd,'git',['rev-parse','--show-toplevel']).trim();
+  if(out===root||out.startsWith(root+'/')||out.startsWith(root+'\\'))throw Error('output-inside-checkout');
   mkdirSync(out,{mode:0o700});
   const raw=join(out,'raw.private.jsonl'),stderr=join(out,'stderr.private.log');
   const start=new Date().toISOString(),begin=performance.now();
   const a=openSync(raw,'wx',0o600),b=openSync(stderr,'wx',0o600);
   let r;
-  try{r=spawnSync('go',['test','-json',...p.flags,...p.packages],{cwd,stdio:['ignore',a,b],windowsHide:true});}
+  try{r=spawnSync('go',['test','-json',...p.flags,...p.packages],{cwd,stdio:['ignore',a,b],windowsHide:true,timeout:30*60*1000});}
   finally{closeSync(a);closeSync(b);}
   const exitCode=Number.isInteger(r.status)?r.status:1;
-  const meta={schema:1,id:p.id,mode:p.mode,fixture:p.fixture,identity:p.identity,exitCode,signal:r.signal||null,spawnError:!!r.error,start,end:new Date().toISOString(),elapsedMs:performance.now()-begin,flags:p.flags,packageArgs:p.packages};
+  const meta={schema:1,id:p.id,mode:p.mode,fixture:p.fixture,identity:p.identity,exitCode,signal:r.signal||null,spawnError:!!r.error,start,end:new Date().toISOString(),elapsedMs:performance.now()-begin,flags:p.flags,packageArgs:p.packages,goVersion:proc(cwd,'go',['version']).trim(),nodeVersion:process.version};
   // Raw output remains private. No raw stderr/stdout is printed or copied into public reports.
   if(statSync(raw).size>MAX||statSync(stderr).size>MAX){write(join(out,'failure.json'),encode({...meta,reason:'capture-size-limit'}));return exitCode||1;}
   const buf=readFileSync(raw),report=parseGoJSON(buf.toString('utf8'));

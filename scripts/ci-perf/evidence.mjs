@@ -2,7 +2,7 @@
 export function parseGoJSON(raw) {
   const packages=new Map(), issues=[];
   const issue=(line,code)=>issues.push({line,code});
-  const get=(p)=>{if(!packages.has(p))packages.set(p,{package:p,started:false,status:null,elapsed:null,cached:false,cases:new Map()});return packages.get(p)};
+  const get=(p)=>{if(!packages.has(p))packages.set(p,{package:p,started:false,status:null,elapsed:null,cached:false,noTestFiles:false,noTestsToRun:false,cases:new Map()});return packages.get(p)};
   const validElapsed=x=>typeof x==="number"&&Number.isFinite(x)&&x>=0;
   let line=0;
   for(const row of raw.split(/\r?\n/)){
@@ -16,6 +16,8 @@ export function parseGoJSON(raw) {
     if(a==="output"){
       if(typeof e.Output!=="string"){issue(line,"invalid-output");continue}
       if(!t&&/^ok\s+\S+\s+\(cached\)\s*$/m.test(e.Output))p.cached=true;
+      if(!t&&/^\?\s+\S+\s+\[no test files\]\s*$/m.test(e.Output))p.noTestFiles=true;
+      if(!t&&/\[no tests to run\]/.test(e.Output))p.noTestsToRun=true;
       continue;
     }
     if(t!==undefined&&(typeof t!=="string"||!t)){issue(line,"invalid-test");continue}
@@ -31,6 +33,8 @@ export function parseGoJSON(raw) {
     if(!p.started||p.status){issue(line,"test-outside-package");continue}
     if(a==="run"){
       if(p.cases.has(t)){issue(line,"duplicate-test-run");continue}
+      const slash=t.lastIndexOf("/");
+      if(slash>=0&&(!p.cases.has(t.slice(0,slash))||p.cases.get(t.slice(0,slash)).status)){issue(line,"orphan-subtest");continue}
       p.cases.set(t,{test:t,state:"running",status:null,elapsed:null});continue;
     }
     const c=p.cases.get(t);
@@ -72,7 +76,12 @@ export function verifyEvidence(contract,evidence) {
     const x=actual.get(spec.id);
     if(!x){err("missing-invocation",spec.id);continue}
     if(!same(contract.identity,x.identity)||typeof spec.mode!=="string"||!spec.mode||x.mode!==spec.mode||typeof spec.fixture!=="string"||!spec.fixture||x.fixture!==spec.fixture)err("invocation-identity-mismatch",spec.id);
-    if(x.exitCode!==0)err("command-failed",spec.id);
+    if(x.exitCode!==0||x.signal||x.spawnError)err("command-failed",spec.id);
+    // If the trusted contract declares argv, exact order and mode are binding.
+    if(spec.flags!==undefined||spec.packageArgs!==undefined){
+      const sameArray=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((v,i)=>typeof v==="string"&&v===b[i]);
+      if(!sameArray(spec.flags,x.flags)||!sameArray(spec.packageArgs,x.packageArgs))err("argv-mismatch",spec.id);
+    }
     if(x.report?.schema!==1||!Array.isArray(x.report?.issues)||x.report.issues.length||!Array.isArray(x.report?.packages))err("invalid-parser-report",spec.id);
     if(!Array.isArray(spec.packages)||!spec.packages.length)err("empty-package-inventory",spec.id);
     const pm=new Map(),spm=new Set();
@@ -87,8 +96,8 @@ export function verifyEvidence(contract,evidence) {
       if(p.cached!==false)err("cached-or-unknown-package",key);
       if(p.started!==true||typeof p.elapsed!=="number"||!Number.isFinite(p.elapsed)||p.elapsed<0||!Array.isArray(p.cases))err("invalid-package-evidence",key);
       if(s.noTests===true){
-        if(s.tests.length||p.cases?.length||!["skip","pass"].includes(p.status))err("invalid-no-tests-package",key);
-      }else if(p.status!=="pass"||!s.tests.length)err("package-not-pass-or-empty-inventory",key);
+        if(s.tests.length||p.cases?.length||p.status!=="skip"||p.noTestFiles!==true)err("invalid-no-tests-package",key);
+      }else if(p.status!=="pass"||!s.tests.length||p.noTestFiles||p.noTestsToRun)err("package-not-pass-or-empty-inventory",key);
       const cm=new Map(),names=new Set(s.tests);
       const skipMap=new Map();
       if(s.skip!==undefined&&!Array.isArray(s.skip))err("invalid-skip-policy",key);
@@ -106,6 +115,13 @@ export function verifyEvidence(contract,evidence) {
         err("test-not-pass",key);
       }
       for(const t of s.tests)if(!cm.has(t))err("missing-test",key);
+      for(const [name,c] of cm){
+        const slash=name.lastIndexOf("/");
+        if(slash>=0){
+          const parent=cm.get(name.slice(0,slash));
+          if(!parent||parent.status!=="pass")err("missing-or-nonpassing-parent",key);
+        }
+      }
       observed.set(JSON.stringify([spec.id,s.package]),cm);
     }
     for(const p of pm.keys())if(!spm.has(p))err("unexpected-package",spec.id+":"+p);
