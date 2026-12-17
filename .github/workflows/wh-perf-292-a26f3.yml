@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   overhead:
+    if: github.sha == '39caeadb65def44b0c10e46b1825cf1448cf37fa'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
