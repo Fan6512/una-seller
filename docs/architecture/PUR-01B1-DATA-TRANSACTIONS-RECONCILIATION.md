@@ -1,8 +1,8 @@
-# PUR-01B1 · 采购履约数据、事务、费用对账与迁移合同 V0.1
+# PUR-01B1 · 采购履约数据、事务、费用对账与迁移合同 V0.2（轻量化）
 
-状态：DESIGN_FIRST_SLICE / HOLD；待 B1 独立复审，不是数据库迁移或代码实现。
-上游冻结范围：[PUR-01B V1.2](https://github.com/Fan6512/una-seller/blob/860d951e7b8850847d77f0bc38151c7a1e571c61/docs/architecture/PUR-01B-PROCUREMENT-FULFILLMENT-ARCHITECTURE.md)，[B0 最终设计裁决](https://github.com/Fan6512/una-seller/blob/816287c3af5c4f1a65eb779e9d086b4c4c275a6f/docs/architecture/PUR-01B-V1.2-FINAL-DESIGN-REVIEW.md)。
-源码基线 main 9b210fe4503b77f77fbce005a3e0aea240b896d5。所有物理命名为待评审提案；没有执行 DDL、真实外部请求或写入。B1 首片固定键、状态与事务约束；实际迁移编号、最终字段长度/数据留存、完整写入口审计、可运行 SQL/fixture 与资源实测留给后续审查，不冒充 B1 已验收。
+状态：DESIGN / HOLD；按负责人批准的范围精简，待 B0 V1.3/B1 V0.2 增量复审，不是 DDL 或代码实现。
+上游：[PUR-01B V1.3](https://github.com/Fan6512/una-seller/blob/3d0db9dc1cfa11c1753732cb24c167b45075ca45/docs/architecture/PUR-01B-PROCUREMENT-FULFILLMENT-ARCHITECTURE.md)；[V1.2 历史限定复审](PUR-01B-V1.2-FINAL-DESIGN-REVIEW.md) 不代替本次增量复审。
+源码基线 main 9b210fe4503b77f77fbce005a3e0aea240b896d5。原 V0.1 HEAD 82533fba4564b11ec1499bcffe6d979459459321。只解决独立履约记录、单表采购账户、现有财务兼容及两项打包费用候选；其余安全合同保持。物理命名/类型为候选，不分配迁移号，不执行 DDL。
 
 ## 1. 现行合同与冲突边界
 
@@ -10,11 +10,11 @@
 |---|---|
 | [0002](../../backend/migrations/0002_meli_store_connections.sql)：parent seller_id 全局 UNIQUE，marketplaces JSON child mapping | 现有 store UUID 与当前 verified child scope 用于授权；稳定外部执行身份与 store UUID 分离；不依赖未合并的 alias revision |
 | [0004](../../backend/migrations/0004_meli_orders.sql)：订单 PK(store_id,site_id,logistic_type,seller_id,order_id)，store FK CASCADE；[0005](../../backend/migrations/0005_meli_order_purchases.sql)：同 PK、FK CASCADE、manual/extension、numeric(14,2)、updated_at | 旧表不修改；新执行阻断账本不继承这些 CASCADE；删除/重连后仍保留防重记录；当前授权须重新验证 |
-| [0011](../../backend/migrations/0011_user_service_credentials.sql)：kind 仅 ai/translation、PK owner/kind | 复用服务端加密基础设施，不扩大旧凭据表枚举或将多账号货代塞入单槽位 |
+| [0011](../../backend/migrations/0011_user_service_credentials.sql)：kind 仅 ai/translation、PK owner/kind | 旧表不动；单张采购账户表存密文、凭据版本及稳定身份；复用服务端加密能力 |
 | [0025](../../backend/migrations/0025_order_billing_estimates.sql)、[0026](../../backend/migrations/0026_order_profit.sql)：packing_cost_cny 可空、>=0、两位小数、<1e12；实际净额确认独立 | M0/M1 绝不修改 packing_cost_cny/利润确认/日汇率 |
 | [order_purchase.go](../../backend/internal/meli/order_purchase.go) 100–135：授权 share、订单 no-key-update、updated_at CAS | 兼容入口沿用锁顺序；新事务不得逆序获得 Core 锁 |
 | [orders.go](../../backend/internal/meli/orders.go) 471–475、951–962；[order_search.go](../../backend/internal/meli/order_search.go) | 列表、详情、筛选均完整 scope；不可因 N:M JOIN 复制销售行/改变分页 |
-| [order_expected_profit_runtime.go](../../backend/internal/meli/order_expected_profit_runtime.go) 17–64、246–301；[order_actual_profit.go](../../backend/internal/meli/order_actual_profit.go) 18–38、154–176 | 预计 revision 与实际 revision 不同；未来独立评审将有效成本版本加入相关并发门禁，净额证据/hash 不因采购候选变化被擦除 |
+| [order_expected_profit_runtime.go](../../backend/internal/meli/order_expected_profit_runtime.go) 17–64、246–301；[order_actual_profit.go](../../backend/internal/meli/order_actual_profit.go) 18–38、154–176 | 两套 revision 保留；候选读取不改变财务字段或 Hash；人工确认重校成本及候选版本，接线若发现缺口才最小补强成本 CAS |
 | [operations_sales.go](../../backend/internal/meli/operations_sales.go) 99–101 | 现有预计利润 fields/joins 同一投影；详情与汇总始终一致 |
 | [order_purchase HTTP](../../backend/internal/httpapi/order_purchase.go)、[OrdersPage](../../apps/desktop/src/OrdersPage.tsx)、[orderPurchases](../../apps/desktop/src/orderPurchases.ts)、[orders.ts](../../apps/desktop/src/orders.ts) | 已定位候选兼容调用方，B1 后续逐 handler/TS/SQL 与测试枚举；不宣称全 caller 清单完成 |
 
@@ -26,20 +26,20 @@ migrations.go 当前最后登记0046（0037 空号不得回填）。不占用下
 
 | 表族（提议） | PK/唯一约束 | 字段与必要关系 |
 |---|---|---|
-| account | id UUID；canonical provider identity 全局唯一登记，所有者绑定唯一 | provider, canonical tenant, verified account/customer 或 buyer identity, status, auth_revision；别名/不明身份 HOLD；不得从 AppKey 派生 |
-| account_credential | (account_id,credential_version) | 密文/key_id/生命周期，当前指针 CAS；轮换不改 canonical account；不落日志 |
+| procurement_accounts（单表） | id UUID；已核实 (provider,canonical_tenant,external_account_id) 唯一 | owner_user_id, provider, account_name, canonical_tenant, external_account_id, base_url, encrypted_credentials, key_id, credential_revision, auth_revision, status, updated_at；未证身份不可启用；密文版本 CAS，轮换不改身份 |
 | shop_binding | id；active scoped binding 唯一 | account+platform+shop external ID+site+logistic、Core parent/child/store/owner、verified evidence/version；多义阻断 |
 | warehouse / service_catalog | (account_id,warehouse_external_id) / (account_id,service_kind,service_external_id,version) | 目录与服务当前版本、状态、币种/单位未知、适用仓库证据；普通/1688分开；历史服务不等于当前目录 |
 | order_anchor / line_anchor | order anchor UUID；当前 Core scope 唯一绑定；line(anchor_id,line_id) | 保存 verified parent/child/site/logistic/order、pack/shipment、source revision；历史 scope 不覆盖；ElementID 可空，ItemID/VariationID 可能不唯一，缺可靠行映射则人工核对 |
 | purchase_order / purchase_line | (buyer canonical account,external_order_id) 唯一；采购行按 verified source line identity | 人工未知 buyer 仅内部 ID，不能与官方单自动合并；币种、付款/退款观察、数量/版本 |
 | domestic_package / package_line | package UUID；已验证 provider package ID 按账号唯一；line(package_id,line_id) | carrier+tracking 为证据非全局主键；人工运单不虚构采购行；商品数量与来源 |
 | allocation | id；唯一 current edge(销售行,采购行/手工来源,包裹行) | quantity、状态、revision、金额分摊引用；已提交历史不可删除；FK 同 owner；缺采购行允许手工来源但不得伪造成本 |
-| execution / execution_claim | execution UUID；canonical conflict key UNIQUE | 见 §3；owner 与当前业务 scope 只用于访问控制，不因重绑重新建执行权；独立于 Core cascade |
+| execution / execution_claim | execution UUID；canonical conflict key UNIQUE | 独立稳定身份、必要 owner scope/状态；不级联依赖 Core 或可删除采购账户；见 §3 |
 | plan / approval | (execution_id,revision)；approval id | 目标货代、仓库、商品/数量/运单、服务报价/来源、授权快照与时限；历史不可变；当前指针 CAS |
-| attempt / request_dedup | attempt UUID；(execution_id,attempt_seq) unique；(owner,action,request_id) unique | payload hash、approval、permit、lease epoch、回执、状态；相同请求查原结果，不再创建；非终态持久化 |
-| remote_binding / observation | (canonical account,remote_order_id) 对已证实单一归属唯一；observation UUID | 远端包裹/行、范围、时效、完整性、归因；未核实关联候选不占用已确认绑定、不自动发 |
-| fee_snapshot / fee_observation | snapshot UUID；(account,window,source_version,generation) unique；(snapshot_id,ordinal) PK | 窗口边界、页覆盖、数量/一致性、raw decimal/type/scope、balance、候选关联、重复 multiplicity；ordinal 非交易身份 |
-| fee_candidate / effective_cost_version | (scope anchor,component,snapshot_id,revision)；effective(scope anchor,version) | pack/pack_added 独立观察及整体版本；仅 M0/M1 候选，无自动有效版本；后续确认绑定人工版本/归属/覆盖/冲正证据 |
+| attempt / request_dedup | attempt UUID；(execution_id,attempt_seq) unique；(owner,action,request_id) unique | payload hash、approval、permit、lease epoch、回执、状态；安全历史随独立 execution 保存，不依赖易删除订单/凭据 |
+| remote_binding / observation | (canonical account,remote_order_id) 对已证实单一归属唯一；observation UUID | 远端包裹/行、范围、时效、归因；安全所需关联不因店铺或凭据删除丢失；未核实关联不自动发 |
+| order_packing_cost_candidate（单表） | (canonical HXY account,remote_order_id) unique，已证单一完整 Core 归属 | pack_amount、pack_added_amount（可空、原始精确金额）、币种/单位候选、覆盖范围、状态/原因、checked_at、revision、最小摘要；合计计算，现有成本字段仍为唯一有效值 |
+
+上述采购账户物理表名提议为 app.procurement_accounts，费用表名提议为 app.procurement_order_packing_cost_candidate。采购账号密文、key_id 与 credential_revision 原子更新；auth_revision 独立反映授权/绑定变化，不能用 updated_at 替代。唯一登记需使用已证 canonical tenant/外部身份，不能只用 AppKey 或用户输入；未验证账号只允许隔离鉴权，禁止进入业务执行。跨 owner 重复绑定拒绝且不泄露，断开清除凭据、保留身份和必要执行记录；不建设凭据历史表。复用加密基础设施并验证 account/provider/owner 绑定与轮换，所有秘密只在服务端使用。
 
 该表族是逻辑评审单元，并非要求一次性创建所有表。D1 目录只读可独立，不提前建设 1688/OAuth 自动化、批量 Worker、库存或通用事件表。后续按验收切片确定最少 DDL，字段 CHECK、FK、索引、迁移顺序逐条评审。
 
@@ -47,7 +47,7 @@ migrations.go 当前最后登记0046（0037 空号不得回填）。不占用下
 
 P0 只允许可证实唯一官方履约单元：当前已验证 parent/child/site/logistic、销售订单及官方 Shipment/成员证据、货代 package/item 关联；缺/共享/变化未确认则 HOLD。旧 scope/store_id 仅为授权绑定，不参与稳定执行主键。不能把不同 child 下同号订单机械合并。B1 候选冲突键至少包括稳定官方账户内 ORDER(parent,child,site,logistic,order_id)、SHIPMENT(parent,shipment_id) 的保守占位（Shipment 命名空间待证，跨站/child 不明时保守相交拒绝），及经证实的物理单元键；编码使用结构化列或版本化无歧义规范编码，不字符串拼接。已知别名登记进同一 execution，不删除旧 key。若不同 execution 声明相交，不自动合并或跨主显示内容，冻结新发送待核实；确证不同对象才允许独立。canonical identity 全局冲突检查必须在服务端安全边界内完成，不向其他 owner 返回对方数据。
 
-claim 记录不引用会 CASCADE 删除的 Core order/store；以独立安全账本保留最低必要外部身份、状态、历史 attempt 及审计。正常业务关联可通过不级联历史的锚点连接当前 Core 行；删除/解绑只使授权失效并撤销未消费许可，不能释放 UNKNOWN/已提交声明。账户删除与隐私清理必须经批准的安全与合规流程，必要的不可逆去标识冲突键仍防重，不能伪造可重新发货；密钥删除不删除安全历史。外部身份规范不明、重连映射漂移/冲突、旧 owner 不可访问时 HOLD，而非用新 UUID 绕过。
+claim、必要 attempt、请求许可和远端绑定不引用会 CASCADE 删除的 Core order/store 或可删除的采购账号；可用独立安全记录、稳定身份及不级联历史的当前 scope 关联。现有 0004/0005 及 store 删除机制不修改。断开授权暂停新任务；物理删除后旧订单/人工采购仍可能按旧关系删除，本修订不承诺恢复它们，但已提交/UNKNOWN/在途风险的最小执行记录必须保留。重新授权先核实官方 parent/child/site/logistic、订单/Shipment 和外部账号，再关联已存在 execution；无证据则 HOLD，不用新 UUID 取得第二执行权。旧 owner 不可访问时不泄露内容。密钥清除不删除安全记录；隐私清理需经批准，保留必要防重索引且不允许普通 TTL 清除。后续测试实际 store/order/账号删除及重连，不只测试软断开。
 
 ## 4. 事务、锁及状态表
 
@@ -57,7 +57,7 @@ T-ALLOC：授权及所有容量锁 → 读取版本与实际占用 → 校验新
 
 T-PLAN：核对当前订单/映射/身份/冲突声明与用户确认 → 唯一 execution + claim + plan revision + approval + request_dedup 同一事务；重复相同 request_id 先重新授权再返回原记录，异 payload 冲突；不重新生成发送许可。approval 绑定全部实质字段、价格上限/期限及自动补运单来源。T-RESERVE：短事务领取 bounded lease，递增 epoch，permit 保持 unused。T-PREFLIGHT：事务外精确查询货代/官方事实，保存 observation version；分页/状态不完整、已有外部处理、共享/多义一律禁止新发。
 
-T-PERMIT：同一事务锁当前身份/授权、相关 plan+approval+attempt，校验 lease epoch、revision、有效期、撤销、订单取消与 observation freshness；CAS unused→consumed、dispatching，保存最终字节指纹。只有原 CAS 确认提交者可以调用一次禁重试 HTTP。commit ack 丢失即便事后读到 consumed，也只回查。T-CANCEL 与 T-PERMIT 互斥：unused 可原子作废；consumed 只能标待核实并尽力取消本地 I/O，不能保证未发。T-RESULT：保存回执/错误/fencing，success→acknowledged_pending_verify，网络/不明错误→outcome_unknown；过期 Worker 仅 append 观察。T-VERIFY：有界只读回查；匹配事实与本次归因分离；远端已存在阻断新写。UNKNOWN 新许可仅满足 V1.2 F2 全部权威条件，人工重新授权不是豁免。
+T-PERMIT：同一事务锁当前身份/授权、相关 plan+approval+attempt，校验 lease epoch、revision、有效期、撤销、订单取消与 observation freshness；CAS unused→consumed、dispatching，保存最终字节指纹。只有原 CAS 确认提交者可以调用一次禁重试 HTTP。commit ack 丢失即便事后读到 consumed，也只回查。T-CANCEL 与 T-PERMIT 互斥：unused 可原子作废；consumed 只能标待核实并尽力取消本地 I/O，不能保证未发。T-RESULT：保存回执/错误/fencing，success→acknowledged_pending_verify，网络/不明错误→outcome_unknown；过期 Worker 仅 append 观察。T-VERIFY：有界只读回查；匹配事实与本次归因分离；远端已存在阻断新写。UNKNOWN 新许可仅满足 V1.3 F2 全部权威条件，人工重新授权不是豁免。
 
 | 状态 | permit | 可恢复动作 |
 |---|---|---|
@@ -67,38 +67,42 @@ T-PERMIT：同一事务锁当前身份/授权、相关 plan+approval+attempt，�
 | rejected_confirmed | 保留历史 | 权威无副作用+收敛+完整回查+新授权才评估新 attempt |
 | cancelled_before_dispatch | void | 核实从未消费、新批准后才可新 plan |
 
-## 5. 费用快照对账的精确候选合同
+## 5. 轻量打包费用同步与成本确认
 
-R2 实测103行，93 pack/10 pack_added、三次单行 MATCH_YUAN；未取得货代交易唯一 ID 或一致快照证明。两类费用仅按当前账户已观察的 CNY 元候选解析，不全局硬编码；当前目录为空、历史 B 有1服务项，不自动激活历史服务。
+R2 实测103行（93 pack/10 pack_added）、三次 MATCH_YUAN；当前账户支持 CNY 元候选，未确认正式币种/单位及流水唯一性。当前服务目录为空，历史 B 有一项服务，不能将历史服务当现行可用。原报告 PARTIAL 保持。
 
-F-READ：以 canonical account+explicit date range+source version 为任务键，单活 lease/generation；逐页在网络阶段读，校验 page/total、范围、类型、账户，Decimal 解析并记录原值。页数据暂存，(snapshot,ordinal) 保存 multiplicity；重复页/移页/未知 scope 或单位导致不完整，不用哈希替代流水 ID。F-PUBLISH：短事务 CAS 当前 generation，将完成行数/页数/观察摘要与完整性分别记录，发布“候选”版本；103/103 仅 count coverage，不提升为一致快照。失败保留旧候选/有效值和原因。
+**只存订单级候选，不建设账单系统。** 一张候选表保存已核实 canonical HXY account 与 remote_order_id、当前完整订单归属、pack_amount、pack_added_amount（两者可空）、币种/单位候选、日期覆盖、checked_at、sync_status、reason、revision 及最小证据摘要；金额原值精确 decimal，未核单位不标为 CNY 实际值。合计实时计算，缺项则未知（明确无收费证据才置0）；不新增合计列、费用流水镜像、逐页/逐流水表、版本化费用快照、经济事项账本、有效成本版本表或冲正引擎。报价/订单明细仅供对照，不参与重复累加。
 
-F-GROUP：依据已确认 canonical account+customer/warehouse+remote orderId→当前 Core 完整 scope 归属，分 pack/pack_added 精确汇总。重复同步不累加；不同窗口不直接相加；同金额不同真实记录不得集合去重。窗口不全、冲正未知、未知类型或归属多义，合计只能待核。历史服务 fee/订单明细/流水是证据渠道，不同源不重复加；缺 pack_added 行不是零。候选可显示观察原币/单位、日期与风险。
+F-READ：按 canonical account 集中有界查询日期窗、串行分页，复用有界任务/租约而非新增财务 Worker 平台；在有限内存暂存本轮记录、校验页/total、范围、账户、金额、方向与归属。超页/行/内存/时间上限、重复页、冲正不明或移页疑虑则待核；数目覆盖不等于一致性。使用 account/customer/warehouse + remote orderId 的已证单一绑定匹配，按 pack/pack_added 分类重算。不得按金额/时间/哈希伪造交易 ID 或合并两笔相同合法记录，不跨重叠窗口累加，不自动拼接跨90天窗口；共享/多义或超预算人工核实。
 
-F-EFFECTIVE（M2/M3 后、单独授权）：稳定流水唯一键或权威全量费用快照合同+币种/单位/完整范围/冲正/归属门禁均 PASS；在同一事务读取人工成本版本、候选版本及两组件，确保人工覆盖不被自动替换、完整范围一致、更新有效版本指针。实际费用合计 pack + pack_added；其他费用单列不计入该字段。人工确认完整总额为单一 override，不与自动候选相加。无稳定键且无法取得权威完整快照，永久保留候选+人工确认路径，不为自动入账绕过。重复/失败/空读不清零。FIN-02A/02B 不修改净额确认语义，OPS 统一读取；最终精确 revision 和兼容入口另批评审。
+F-SAVE：短事务核对当前账号授权/绑定与同步 lease/generation、候选 revision，原子覆盖同一已核范围的两个金额及摘要；旧 worker 不覆盖新数据。首次未知用 NULL；若查询失败、不完整、范围不可比较或返回空，不以空或0覆盖上次可信金额，仅更新状态、原因及最近尝试时间（金额观察时间与尝试时间分开）。已提交成本不因候选变化而变动。只保留当前一行候选和必要摘要，原始流水不落库；本地 commit 未知先回查，重复计算不是追加扣费。
 
-测试合成：pack 2、pack_added 0.50 合计2.50（仅当两项均完整核实）；重复读取仍2.50；两个完全相同合法增值记录不能随意去重；人工完整成本2优先、候选2.50仅差异；冲正未核实保持旧有效值和待核；缺增值行不推导0；页总量相同但内容漂移仍待核；两组件不能半更新；不同账号同 bizRelatedId 不关联。精确金额不可经 float；超 Core 精度/范围不静默舍入。
+F-CONFIRM：第一阶段只展示候选，经用户明确确认后才通过现有成本入口保存。请求包含 candidate revision 与现有财务/采购 revision；服务端按当前 owner/store/site/logistic/seller/order 校验授权，锁现有订单/采购及候选，核对版本与现有金额，拒绝陈旧确认。打包总额只写 meli_orders.packing_cost_cny；采购成本仍写 meli_order_purchases.cost_cny。人工已填成本（含0）保留，只有明确确认替换才改。旧预计/实际利润各自 revision 及净额确认 Hash、日汇率、计算公式不动；接线时若现有 expected revision 未覆盖采购变化等实际竞争，做最小成本 CAS 补强，不能只凭前端版本。现有非 NULL 金额无可靠来源区分时一律保护，不能把自动候选当人工值。M0/M1 不写财务字段。
+
+自动生效另批：需核实实际币种/单位、稳定流水键或权威订单全量费用合同、完整归属、无重复和冲正语义，且具备明确自动来源及人工覆盖保护。无这些证明则保持候选+人工确认，不为自动化降低门禁。不阻断 D1 只读或经其他门禁验收的代打包。FIN-02A/02B 与 OPS 继续从原有成本字段读取，不新增独立财务投影。
+
+最小测试：重复读取金额不增加；同额合法记录不被随意去重；两类金额精确相加（仅完整核实）；缺项/空读/错误/不同窗口/旧 worker 不清零；异账户同 ID/冲正待核；人工金额并发修改、候选变更、旧客户端写入必须拒绝陈旧确认；旧净额确认、利润与 OPS 汇总保持兼容。
 
 ## 6. 兼容迁移及回退阶段
 
-M0 旧表/旧 UI 与现行利润唯一有效。M1 独立新增私有表/索引、旧行只读 shadow，以完整 scope+旧 updated_at 版本为迁移标记；无法确定真实 buyer/行/仓库记录 legacy_unresolved，不自动建计划。新表功能禁用，不更改旧 API、packing_cost_cny、人工采购成本或财务 hash。M2 单独批准统一协调入口，锁顺序/旧新 CAS，旧 API 转接；旧格式不能表达 N:M 时读摘要、拒绝破坏性写，禁止拼接采购号。M3 对账+用户明确确认后单一有效成本投影；M4 旧接口兼容转接，无第二写入真相。逐 scope 切换，不能同时两个权威写方；失败关闭新能力，保留安全 claim、候选及历史，不 rollback 到可重发旧代码。存在新复杂关系时旧客户端不可写，禁止删表降级。
+M0 旧表/旧 UI 与现行利润唯一有效。M1 独立新增必要私有表，旧行只读 shadow，费用只保存候选，不修改旧 API、packing_cost_cny、人工采购成本或财务 Hash。旧行缺 buyer/行/仓库则 legacy_unresolved，不自动建计划。M2 仅在新采购关系实际接线时经批准统一协调入口，保持旧新 CAS；旧格式不能表示 N:M 时读摘要、拒绝破坏性写。M3 经人工确认使用现有成本字段；M4 旧接口兼容转接，无第二写入真相。不建设独立成本投影；自动成本写入不在首批。按 scope 启用/回退，不能让旧客户端破坏复杂关系。失败关闭新能力并保留安全 claim 与当前候选、现有人工成本；不回滚到可重发状态。
 
-所有迁移号与 embed/registry 在实现前按最终 main 分配；只新增，不修改历史迁移、旧表约束或生产数据。隔离 PG17 首次/重复迁移、已有真实结构的合成 legacy fixtures、旧客户端回归、并发写、权限、CAS、快照恢复及回退演练，运行时启用前单独批准。无生产查询/迁移。本次只定位已知读写路径，后续必须完成全部实际 writer（含 OAuth/断开/清理/管理员路径）、数据权限和 #289 等冲突审计，才能冻结物理 DDL。
+所有迁移号与 embed/registry 在实现前按最终 main 分配；只新增，不修改历史迁移、旧表约束或生产数据。隔离 PG17 首次/重复迁移、已有真实结构的合成 legacy fixtures、旧客户端回归、并发写、权限、CAS、候选同步及回退演练，运行时启用前单独批准。无生产查询/迁移。本次只定位已知读写路径，后续必须完成全部实际 writer（含 OAuth/断开/清理/管理员路径）、数据权限和 #289 等冲突审计，才能冻结物理 DDL。
 
 ## 7. 资源预算、证据与测试门禁
 
-D1 首次隔离建议读并发1/账号、写0、页<=100、费用每轮最多3页/账号、禁止无界 goroutine；仅为测试初始参数，不是生产容量。B1 后续根据现有连接池/Worker 与基线声明总预算、队列/每账号积压、数据库 acquire/tx/commit deadline、HTTP 请求 deadline 和 UNKNOWN 回查保留额度；不采用按凭据倍增的配额，不让网络等待占连接。真实写与常规 Worker 默认关闭。RLS、无公开授权、密文及最小字段日志；证据保留方案待 B1 确认：禁止原始 payload 默认保存，候选暂存有界清理，已提交/UNKNOWN claim 和未结清财务证据不能由普通 TTL 删除；保留期限与删除/去标识政策及容量必须先获批，不提前设置生产 TTL。
+D1 首次隔离建议读并发1/账号、写0、页<=100、费用每轮最多3页/账号、禁止无界 goroutine；仅为测试初始参数，不是生产容量。B1 后续根据现有连接池/Worker 与基线声明总预算、队列/每账号积压、数据库 acquire/tx/commit deadline、HTTP 请求 deadline 和 UNKNOWN 回查保留额度；不采用按凭据倍增的配额，不让网络等待占连接。真实写与常规 Worker 默认关闭。RLS、无公开授权、密文及最小字段日志；证据保留方案待 B1 确认：禁止原始 payload 默认保存，费用原始行仅有界内存暂存、当前候选最小留存，已提交/UNKNOWN claim 和未结清财务证据不能由普通 TTL 删除；保留期限与删除/去标识政策及容量必须先获批，不提前设置生产 TTL。
 
 | 门禁 | 最低隔离验证 |
 |---|---|
 | G1 身份/权限 | 跨 owner/store/site/logistic/child、canonical 账号别名/轮换、重连、同号、共享 Shipment、旧 scope 删除后仍阻断 |
 | G2 执行 | 重复 request、并发 claim、改仓/计划、permit CAS 竞争、COMMIT ack lost、暂停旧 Worker、取消/撤权、真实模拟 HTTP 调用计数 |
 | G3 数量 | 共享采购/包裹、最后库存竞争、确定性锁序、首写、退款少发、UNKNOWN 占用、金额分摊尾差 |
-| G4 费用 | §5 快照全矩阵、不同 scope、金额单位、人工覆盖、缺失/冲正、原子版本、详情/OPS 一致 |
+| G4 费用 | §5 两项候选重算、重复/缺项/异常、金额单位、scope、人工覆盖/版本竞争、现有利润及 OPS 回归 |
 | G5 迁移 | 旧表/旧 API 行为保持、两次迁移、重启、未知/零、回退、凭据与历史 claim 保留 |
 | G6 资源 | 慢 provider/429/大队列/UNKNOWN、同时核心 webhook/订单/复制，现有门禁不降低，实际耗时/连接池/请求计数 |
 | G7 外部试点 | A4 待提交身份、面单、只读与写入独立权限、单笔试点另批；服务目录非空与增值写入独立门禁 |
 
-## 8. 首片退出裁决
+## 8. 本次轻量修订裁决
 
-B1 DESIGN_FIRST_SLICE / HOLD：已提交候选实体、复合键/归属、稳定执行声明、事务及费用快照、M0–M4 兼容合同；尚未冻结精确物理列级 DDL、最终锁图/全部 writer、留存参数、资源预算及验收 fixture。当前不批准实现、实际迁移、真实代打包、自动入账、回调或生产启用。下一轮 B1 复审优先验证：级联删除保留、global identity 锁键与 Core alias、无真实采购号的 P0、旧财务 revision/CAS、费用快照一致性边界、迁移与开放 PR 冲突。随后按实际主线收敛精确 DDL/测试设计，再批准 D1 只读适配器研发。A4 自然样本仍独立补证，不重复 SVC/R2。
+B1 V0.2 DESIGN/HOLD：三项修补及财务收缩已落实到设计，待增量复审。旧级联与 AI/翻译凭据表、利润字段/Hash 维持原样；独立执行安全记录、采购账号单表、两项费用候选与现有成本确认是本版目标。仍需完成列级 DDL、最终锁图/全部 writer、加密及留存参数、资源预算与验收 fixture。未批准业务实现、实际迁移、代打包、自动入账、回调或生产启用；A4 自然样本独立补证，不重复 SVC/R2。
