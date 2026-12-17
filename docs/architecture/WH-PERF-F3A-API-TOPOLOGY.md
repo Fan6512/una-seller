@@ -27,3 +27,40 @@
 4. F3B 前证明单一权威、兼容旧 pacing/cooldown、R07 全实例累计额外发送上界。当前不新增 permit、不改配置、不部署。
 
 本次仅第一批源码入口与现有协调器证据，尚未达到 F3A 退出条件。
+
+## 第二批：共享与非共享调用权威（源码定向审计）
+
+现行 `orderGET` 不是整个 application 的通用限流器。以下为直接调用点和已核实的分支成本，不是观测分布。Authorization/refresh、分页、重试、缺字段补读单独计入总请求数；不能把一次业务任务等同一次 HTTP。
+
+| 业务路径 | 源码证据 | HTTP / 计数下界或分支 | 当前协调边界 |
+|---|---|---|---|
+| 问答与客户通知 | [customer_notifications:224–253](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/customer_notifications.go#L224-L253) | resource GET；消息分支另走 pack reader | orderGET，当前授权 |
+| Pack 消息同步 | [after_sales_sync:231–235](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/after_sales_sync.go#L231-L235) / [after_sales_sync:483–565](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/after_sales_sync.go#L483-L565) | 每 pack page 一次 GET；unread inventory 条件读取；历史查找/内页采样可多页 | orderGET；分页成本不可视为固定1 |
+| 索赔动作读取 | [after_sales_claim_actions:183–274](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/after_sales_claim_actions.go#L183-L274) / [after_sales_claim_actions:619](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/after_sales_claim_actions.go#L619) | snapshot、expected resolutions、available offers、actions history 各一次调用；按 action/状态选择，非每次均调用 | claimActionGET → orderGET |
+| 索赔动作写入 | [after_sales_claim_actions:572](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/after_sales_claim_actions.go#L572) | POST，结果确认与重试受现有 CS-05 契约 | 直接 HTTP；不能将 GET permit 当退款授权 |
+| 客服回复 | [after_sales_reply:176–210](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/after_sales_reply.go#L176-L210) / [after_sales_reply:403](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/after_sales_reply.go#L403) | 问答 GET 前置/回读；POST 有独立状态机 | GET orderGET；POST 直接 HTTP |
+| 物流详情 | [order_shipment:178](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/order_shipment.go#L178) / [order_shipment:286](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/order_shipment.go#L286) | snapshot + 条件各 suffix GET；关联订单另计 | orderGET |
+| 账单及运费预览 | [order_billing:426–450](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/order_billing.go#L426-L450) | 账单 GET；条件 shipment costs GET | orderGET |
+| 财务后台 Collector | [order_billing_collector:252–269](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/order_billing_collector.go#L252-L269) | 持久估算与后台批次；实际 GET 数待展开 | session advisory lock 持连接，另有读取路径自身协调；不能认为只消耗 Worker slot |
+| WB-06 单件/批量读取原语 | [import_source:152–172](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/import_source.go#L152-L172) / [import_source_gate:14–15](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/import_source_gate.go#L14-L15) | 逐 importGetter 调用；206 补读、Family/UP 证据、重试、复用影响总数 | importSourceRequests lane gate，100ms 本地间隔；listingGET 是共享 transport，不自动进入 orderGET |
+| 商品扫描/详情 | [listing_scan:64](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/listing_scan.go#L64) / [listings:257](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/listings.go#L257) / [listing_worker_gate:14–17](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/listing_worker_gate.go#L14-L17) | 每扫描页/详情一次调用，初始化、补读、重试另计 | Listing Worker 独立本地 gate 1s；不能推断所有 listingGET 调用都走该 gate |
+| 刊登 | [product_publication:365–382](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/product_publication.go#L365-L382) / [product_publication:650](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/product_publication.go#L650) / [product_publication:885](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/product_publication.go#L885) | capacity、category metadata、readback GET；create POST；条件分支 | listingGET/直接 HTTP；既有 reservation/idempotency/unknown contract |
+| OAuth 连接 | [oauth:198–229](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/oauth.go#L198-L229) / [marketplaces:25](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/marketplaces.go#L25) | token POST、users/me GET、marketplaces GET；失败与映射重读另计 | OAuth 独立交换与授权；不走 orderGET |
+| OAuth 续签 | [refresh:212–256](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/refresh.go#L212-L256) / [refresh:315–341](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/refresh.go#L315-L341) | token POST（需要续签时）；lease/status/save fencing | singleflight + DB refresh lease；不是通用 API quota |
+
+上述为当前已核对的入口；WB-06 coordinator/child 全调用链、Listing Worker 任务层、前台 refresh、财务 estimate/snapshot、类目预测、价格自动化、图片及其他 transport 尚需展开；不得把这张表称为全 repo 完整矩阵。外部 POST 与真实资金/刊登写入保持独立授权、结果回查与防重，F3A 不执行。
+
+### 成本证据口径
+
+- Source-count：单个显式 GET 调用点的计数为1；有条件分支分别列出，分页按实际页数；对 retry/206 补读分别计物理 HTTP。
+- Mock-count：固定 fixture 下按请求 method + endpoint family 聚合，记录输入任务数、GET/POST、重试、零网络 busy、各 task P50/P95、等待及外部 mock latency；未知字段不以0填充。必须区分 mock transport 与真实平台。当前未执行该统计，P50/P95 仍 UNKNOWN。
+- Shared coordinator：100ms、650ms 仅为代码本地间隔，且持锁 GET/pacing、其他调用者及 cooldown 会进一步降低吞吐。假设可用10 GET/s、每任务3次 GET，则上界约3.33 jobs/s；这是推演，非实际额度。
+- DB 占用：order coordinator 持事务直到 GET 完成，财务 collector 另持 session-level lock；实际并发池占用和其他业务前台影响待隔离测量。任何改为短事务 permit 或独立 pool 的方案均留待 F3B/对应验收。
+
+### 后续审计清单
+
+1. 逐一覆盖剩余 caller，追踪底层 transport 与授权刷新，标识当前跨进程权威/仅进程内 gate/无确认权威三类，列出实际调用者及共享 scope。
+2. 在允许的隔离 mock 范围内取证真实计数和分位数；不为取证执行真实 API、不读取 token、买家或生产业务数据。
+3. 对不同 workload 和前台占用做有界吞吐估算，若未取证仍 UNKNOWN；F3B HOLD，不能增加平台并发/配额。
+
+第二批仍是 AUDIT_IN_PROGRESS：仅源码覆盖扩大，尚未完成所有 caller 与 mock 成本数据。
