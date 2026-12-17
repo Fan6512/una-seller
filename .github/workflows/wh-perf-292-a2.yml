@@ -9,6 +9,7 @@ on:
       - 'backend/internal/notifications/perf_292_a2_test.go'
       - 'backend/internal/notifications/perf_292_a2_pool_test.go'
       - 'backend/internal/notifications/perf_292_a2_hot_test.go'
+      - 'backend/internal/notifications/perf_292_a24_ingress_test.go'
       - '.github/workflows/wh-perf-292-a2.yml'
 
 permissions:
@@ -57,11 +58,11 @@ jobs:
           test "$checkout" = "$GITHUB_SHA"
           if test "$checkout" != "$CANDIDATE_HEAD"; then git cat-file -p "$checkout" | grep -Fx "parent $CANDIDATE_HEAD"; fi
           echo "A2 head=$CANDIDATE_HEAD base=$CANDIDATE_BASE checkout=$checkout attempt=$GITHUB_RUN_ATTEMPT"
-          git rev-parse HEAD:backend/internal/notifications/perf_292_a2_test.go HEAD:backend/internal/notifications/perf_292_a2_pool_test.go HEAD:backend/internal/notifications/perf_292_a2_hot_test.go HEAD:backend/internal/notifications/postgres.go HEAD:backend/internal/notifications/perf_b1a_capacity_test.go HEAD:.github/workflows/wh-perf-292-a2.yml
+          git rev-parse HEAD:backend/internal/notifications/perf_292_a2_test.go HEAD:backend/internal/notifications/perf_292_a2_pool_test.go HEAD:backend/internal/notifications/perf_292_a2_hot_test.go HEAD:backend/internal/notifications/perf_292_a24_ingress_test.go HEAD:backend/internal/notifications/postgres.go HEAD:backend/internal/notifications/perf_b1a_capacity_test.go HEAD:.github/workflows/wh-perf-292-a2.yml
           go version
           nproc
-          gofmt -d internal/notifications/perf_292_a2_test.go internal/notifications/perf_292_a2_pool_test.go internal/notifications/perf_292_a2_hot_test.go
-          test -z "$(gofmt -l internal/notifications/perf_292_a2_test.go internal/notifications/perf_292_a2_pool_test.go internal/notifications/perf_292_a2_hot_test.go)"
+          gofmt -d internal/notifications/perf_292_a2_test.go internal/notifications/perf_292_a2_pool_test.go internal/notifications/perf_292_a2_hot_test.go internal/notifications/perf_292_a24_ingress_test.go
+          test -z "$(gofmt -l internal/notifications/perf_292_a2_test.go internal/notifications/perf_292_a2_pool_test.go internal/notifications/perf_292_a2_hot_test.go internal/notifications/perf_292_a24_ingress_test.go)"
       - name: Run fixed PG17 Race topology and safety matrix
         run: |
           set -euo pipefail
@@ -89,6 +90,8 @@ jobs:
           done
           echo 'A2 two pool exhaustion cases PASS under Race, no skips; no Hot80/95 or production admission claim'
       - name: Run fixed Hot80 Hot95 fairness cohort
+        # Historical A2.2 cohort is frozen; do not repeat it on A2.4 candidates.
+        if: env.CANDIDATE_HEAD == '66054f4602fb38f15f0534c1d06990f8c320caae'
         env:
           WH_PERF_292_A2_HOT: '1'
         run: |
@@ -109,3 +112,45 @@ jobs:
             done
           done
           echo 'A2 Hot80/95 12/12 synthetic cases executed under Race, no skips; safety only, not fairness or stage exit'
+      - name: Run A2.4 ingress and permit contracts
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/wh-perf-292-a24-contracts.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A24IngressContracts$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          grep -Eq '^--- PASS: TestPERFB1A292A24IngressContracts ' "$report"
+          grep -Fq 'A24 contracts ingress_bounds=PASS symmetric_floor=PASS cancellation=PASS idempotent_release=PASS pool_borrow=PASS next_turn=PASS permit_release=PASS' "$report"
+      - name: Run pre-registered A2.4 Hot80 Hot95 ingress cohort
+        env:
+          WH_PERF_292_A24: '1'
+          A24_RAW_DIR: ${{ runner.temp }}/wh-perf-292-a24-raw
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/wh-perf-292-a24-hot.log"
+          mkdir -p "$A24_RAW_DIR"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A24IngressHotFairness$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          grep -Eq '^--- PASS: TestPERFB1A292A24IngressHotFairness ' "$report"
+          for percent in 80 95; do
+            for kind in merge new; do
+              for reserve in 0 1 2; do
+                name="hot${percent}_${kind}_reserve${reserve}"
+                grep -Eq "^[[:space:]]*--- PASS: TestPERFB1A292A24IngressHotFairness/$name " "$report"
+                test "$(grep -c "A24 hot_config=$name " "$report")" -eq 1
+                test "$(grep -c "A24 hot_case=$name " "$report")" -eq 2
+                test "$(grep -c "A24 hot_summary=$name " "$report")" -eq 1
+                test "$(wc -l < "$A24_RAW_DIR/$name.csv")" -eq 3001
+                hash="$(sha256sum "$A24_RAW_DIR/$name.csv" | cut -d' ' -f1)"
+                grep -Fq "A24 raw_case=$name rows=3000 sha256=$hash" "$report"
+              done
+            done
+          done
+          echo 'A24 12/12 synthetic ingress cases executed under Race, raw evidence bound; safety only, not fairness exit'
+      - name: Preserve A2.4 raw evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wh-perf-292-a24-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wh-perf-292-a24-raw
+          if-no-files-found: warn
+          retention-days: 30
