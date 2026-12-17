@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -89,6 +91,12 @@ func TestNotificationPostgresPerformanceContention(t *testing.T) {
 			if result.failure != "deadline" && result.failure != "driver_timeout" && result.failure != "query_cancelled" {
 				t.Fatalf("unexpected failure class: %s", result.failure)
 			}
+			if tc.name == "pool" {
+				acquire, err := time.ParseDuration(strings.Split(strings.TrimPrefix(result.phases, "acquire="), ";")[0])
+				if err != nil || acquire < 300*time.Millisecond || !strings.Contains(result.phases, "begin=N/A;admission=N/A;receipt_sql=N/A;commit=N/A") {
+					t.Fatalf("failed acquisition timing incomplete: %s", result.phases)
+				}
+			}
 			if actual := perfFencedReceiptSet(t, p); actual[requests[0].identity] {
 				t.Fatal("controlled pre-commit blocker persisted a receipt")
 			}
@@ -115,6 +123,10 @@ type perfLostReplySink struct {
 }
 
 func (s perfLostReplySink) Enqueue(ctx context.Context, event Event) error {
+	return perfTrackEnqueue(ctx, event, s.loseReply)
+}
+
+func (s perfLostReplySink) loseReply(ctx context.Context, event Event) error {
 	// Simulate an ambiguous response at the sink boundary, not a real
 	// network COMMIT fault. One path commits; the other never starts SQL.
 	if s.persist {
@@ -140,7 +152,19 @@ func TestNotificationPostgresPerformanceReadback(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertACK(t, h, http.StatusServiceUnavailable, testOrder, resource, "92000", event)
+			requests := []perfCommercialRequest{{k, event}}
+			results, _, _ := perfCommercialRun(t, ctx, perfTracked(h), requests, 0, 1)
+			if results[0].status != 503 || results[0].reason != "persistence_unresolved" {
+				t.Fatalf("lost reply contract: %+v", results[0])
+			}
+			expected := make(map[perfIdentity]bool)
+			summary := perfCommercialReconcile(t, ctx, p, "lost_reply", requests, results, expected)
+			if summary.uncertain != 1 || summary.requireConfirmed() == nil || results[0].status != 503 || summary.preexisting != 0 {
+				t.Fatal("readback erased original uncertainty or HTTP status")
+			}
+			if persist && (summary.found != 1 || summary.absent != 0) || !persist && (summary.found != 0 || summary.absent != 1) {
+				t.Fatalf("wrong readback classification: %+v", summary)
+			}
 			actual := perfFencedReceiptSet(t, p)
 			want := 0
 			if persist {
@@ -154,8 +178,11 @@ func TestNotificationPostgresPerformanceReadback(t *testing.T) {
 			real := perfCommercialHandler(t, p)
 			assertACK(t, real, http.StatusOK, testOrder, resource, "92000", event)
 			perfAssertReceiptSet(t, ctx, p, map[perfIdentity]bool{k: true})
+			assertACK(t, real, http.StatusOK, testOrder, resource, "92000", event)
+			assertACK(t, real, http.StatusForbidden, testOrder, resource, "99999999", event)
+			perfAssertReceiptSet(t, ctx, p, map[perfIdentity]bool{k: true})
 			assertCount(t, ctx, p, 1, "SELECT count(*) FROM app.meli_notification_jobs WHERE resource_id=$1 AND generation=1", resource)
-			t.Logf("WH-PERF-01A readback_contract synthetic_persist=%t original_http=503 fenced_state=PASS replay_idempotent=PASS", persist)
+			t.Logf("WH-PERF-01A readback_contract synthetic_persist=%t original_http=503 fenced_state=PASS replay_idempotent=PASS original_gate=FAIL_AS_EXPECTED wrong_scope=PASS", persist)
 		})
 	}
 }
