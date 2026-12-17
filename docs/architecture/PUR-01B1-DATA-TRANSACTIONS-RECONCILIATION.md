@@ -1,7 +1,7 @@
-# PUR-01B1 · 采购履约数据、事务、费用对账与迁移合同 V0.4（库存调用最终收尾候选）
+# PUR-01B1 · 采购履约数据、事务、费用对账与迁移合同 V0.4（逻辑合同冻结版）
 
-状态：DESIGN / HOLD；INV-R1～R6 设计收尾，待 B0 V1.5/B1 V0.4 最小增量复审与负责人冻结，不是 DDL 或代码实现。
-上游：[PUR-01B V1.5](https://github.com/Fan6512/una-seller/blob/767b757f8f0242c1a7a57787a0c28ec9130e7d68/docs/architecture/PUR-01B-PROCUREMENT-FULFILLMENT-ARCHITECTURE.md)；[V1.2 历史限定复审](PUR-01B-V1.2-FINAL-DESIGN-REVIEW.md) 不代替本次增量复审。
+状态：LOGICAL_CONTRACT_FROZEN / PHYSICAL_CONTRACT_HOLD / IMPLEMENTATION_HOLD。负责人批准 FINAL-R1 收尾并冻结 V1.5/B1 V0.4 的业务范围、逻辑数据与安全合同；物理列、约束、实际 writer/锁图、资源预算、fixture 与研发实施仍须分片复审批准。
+上游：[PUR-01B V1.5 冻结版](https://github.com/Fan6512/una-seller/blob/18bcc96fd3c1999e9bb576a05416c451ba3c64f7/docs/architecture/PUR-01B-PROCUREMENT-FULFILLMENT-ARCHITECTURE.md)；[V1.2 历史限定复审](PUR-01B-V1.2-FINAL-DESIGN-REVIEW.md) 保留；最终联合复审基线 25ad3e245b3af5bdda516c74cce0d33195920140，冻结记录见 PUR-01B-V1.5-FINAL-FREEZE.md。
 源码基线 main 9b210fe4503b77f77fbce005a3e0aea240b896d5。本轮审查基线 V1.4/B1 V0.3 HEAD 5eb3a2df743203eca7db7af3a55a08ad2c1ea822。只解决独立履约记录、单表采购账户、现有财务兼容及两项打包费用候选；保留其余安全合同，增加库存查询、SKU匹配、订单提示和人工库存发货；不建设 WMS。物理命名/类型为候选，不分配迁移号，不执行 DDL。
 
 ## 1. 现行合同与冲突边界
@@ -89,7 +89,7 @@ F-CONFIRM：第一阶段只展示候选，两项金额、单位/币种及完整�
 
 M0 旧表/旧 UI 与现行利润唯一有效。M1 独立新增必要私有表，旧行只读 shadow，费用只保存候选，不修改旧 API、packing_cost_cny、人工采购成本或财务 Hash。旧行缺 buyer/行/仓库则 legacy_unresolved，不自动建计划。M2 仅在新采购关系实际接线时经批准统一协调入口，保持旧新 CAS；旧格式不能表示 N:M 时读摘要、拒绝破坏性写。M3 经人工确认使用现有成本字段；M4 旧接口兼容转接，无第二写入真相。不建设独立成本投影；自动成本写入不在首批。按 scope 启用/回退，不能让旧客户端破坏复杂关系。失败关闭新能力并保留安全 claim 与当前候选、现有人工成本；不回滚到可重发状态。
 
-所有迁移号与 embed/registry 在实现前按最终 main 分配；只新增，不修改历史迁移、旧表约束或生产数据。隔离 PG17 首次/重复迁移、已有真实结构的合成 legacy fixtures、旧客户端回归、并发写、权限、CAS、候选同步及回退演练，运行时启用前单独批准。无生产查询/迁移。本次只定位已知读写路径，后续必须完成全部实际 writer（含 OAuth/断开/清理/管理员路径）、数据权限和 #289 等冲突审计，才能冻结物理 DDL。
+所有迁移号与 embed/registry 在实现前按最终 main 分配；默认加法迁移，不改历史迁移文件或现有数据。唯一预留的受控兼容例外是 §9.4 库存成本分支：后续经独立批准的新迁移可最小调整现有 purchase_order_id 非空约束及来源条件；正常采购仍要求真实采购号，旧客户端兼容与回退须先验收。本次不批准该 DDL，不调整其他旧表约束。隔离 PG17 首次/重复迁移、已有真实结构的合成 legacy fixtures、旧客户端回归、并发写、权限、CAS、候选同步及回退演练，运行时启用前单独批准。无生产查询/迁移。本次只定位已知读写路径，后续必须完成全部实际 writer（含 OAuth/断开/清理/管理员路径）、数据权限和 #289 等冲突审计，才能冻结物理 DDL。
 
 ## 7. 资源预算、证据与测试门禁
 
@@ -108,7 +108,7 @@ D1 首次隔离建议读并发1/账号、写0、页<=100、费用每轮最多3�
 
 ## 8. 本次轻量修订裁决
 
-B1 V0.4 DESIGN/HOLD：INV-R1～R6 设计收尾待最小增量复审。保留独立履约记录、采购账号单表、两项费用候选及现有成本确认。库存只增加 SKU 映射/最新库存观察；占用复用独立 execution/allocation。仍须冻结列级 DDL、实际 writer/锁图、加密留存与有界预算/验收 fixture；本版不批准实现、迁移、真实库存发货、自动入账、回调或生产启用。
+B1 V0.4 LOGICAL_CONTRACT_FROZEN / PHYSICAL_CONTRACT_HOLD：INV-R1～R6 与 FINAL-R1 限定设计复审通过、负责人批准冻结。独立履约记录、账号单表、两项费用候选、现有成本确认、SKU 映射/最新库存观察及来源互斥保持；不增加库存账本或财务模块。下一步 B1A 先完成只读账户/授权、仓库、映射及库存缓存的必要物理字段、约束、索引、writer/锁图、预算和 fixture；D1 实现须单独批准。B1B 履约执行、预留及库存成本兼容另审，真实写入、自动入账、回调、迁移及生产启用仍 HOLD。
 
 ## 9. 库存查询、SKU 映射、订单提醒与人工调用合同
 
@@ -116,7 +116,7 @@ B1 V0.4 DESIGN/HOLD：INV-R1～R6 设计收尾待最小增量复审。保留独�
 
 不建独立库存账本、入出库流水、采购补货或仓库调拨。复用 procurement_accounts、warehouse、execution/claim、plan/approval、attempt 与 allocation。仅增加仓库 SKU 映射和库存最新观察两个逻辑实体，具体 DDL 随 B1 后续列级审查。
 
-mapping 的销售侧使用当前授权的完整店铺/站点/物流/child seller/item/variation 或经核实的单规格身份；现有订单商品缺 ElementID 或 variation 多义时只允许人工核对，禁止把 title/SKU 文本/同款组当唯一身份。货代侧同时核实 canonical account、goodsSkuId、goodsSkuOuterId、goodsClass=1 与规格。映射有 revision、确认人/时间、失效状态；P0 仅 1:1 单位，一个销售 SKU 在同一货代账号内至多一个启用映射；跨站点/店铺可分别映射到同一物理 SKU，不复制库存。单位采购成本可选、人工确认，未填 NULL。仓库库存按 canonical account+warehouse+goodsSkuId 唯一，保留 OuterId 及最小证据，数量解析严格非负整数（缺值 NULL），区分 stock/available/locked/onWay；只依据 available 做调用候选，不把在途或锁定计入可用，也不再次减去远端已锁数量。实际 JSON 整数类型及本轮数量关系已获样本证据，兼容与未证实语义见 §11。
+mapping 的销售侧使用当前授权的完整店铺/站点/物流/child seller/item/variation 或经核实的单规格身份；现有订单商品缺 ElementID 或 variation 多义时只允许人工核对，禁止把 title/SKU 文本/同款组当唯一身份。货代侧以库存接口返回的 goodsSkuId 为 SKU 身份候选，按 canonical account/customer + goodsId 唯一关联父货品基础资料，核实 OuterId（请求/核验辅助，非全局唯一）、goodsClass=1 与规格。D1 不依赖货品响应 skuList；库存接口非完整 SKU 目录，缺货品记录不能推断零库存。映射有 revision、确认人/时间、失效状态；P0 仅 1:1 单位，一个销售 SKU 在同一货代账号内至多一个启用映射；跨站点/店铺可分别映射到同一物理 SKU，不复制库存。单位采购成本可选、人工确认，未填 NULL。仓库库存按 canonical account+warehouse+goodsSkuId 唯一，保留 OuterId 及最小证据，数量解析严格非负整数（缺值 NULL），区分 stock/available/locked/onWay；只依据 available 做调用候选，不把在途或锁定计入可用，也不再次减去远端已锁数量。实际 JSON 整数类型及本轮数量关系已获样本证据，兼容与未证实语义见 §11。
 
 ### 9.2 读取与 UI
 
@@ -136,7 +136,7 @@ T-VERIFY/SETTLE：核实远端订单 goodsSkuList、仓库、SKU、数量及状�
 
 库存单位参考成本×已核调用数量形成候选，人工确认；现有 0005_meli_order_purchases.sql 的 purchase_order_id NOT NULL 且 8–40 位数字。最小候选为原订单级采购成本行增加明确来源区分：正常采购仍要求真实合法 purchase_order_id；仅经核实库存发货分支允许 NULL，保留原 cost_cny 和人工来源/版本保护。不得使用空字符串、假数字或伪造1688单号。旧 API/TS/查询/过滤、expected/actual revision、旧客户端读写拒绝策略及加法迁移/不可安全回退时的保护，需在 B1 列级合同中审定；若原 cost_source 与来源语义冲突另设最小来源判别，不重构财务。未验收前只显示候选/保留原人工成本或未知。pack+pack_added 继续 §5；FIN/OPS 算术和净额确认 Hash 不变，不建库存成本账本。
 
-A4-INV 只读取证货品、仓库库存、实际 ID/数量类型、精确过滤及分页，并在有真实历史销售出库样本时按需核实日志关联、数量/时间语义。无样本 PARTIAL/NOT RUN，不造货品/库存/订单；不能以只读日志证明远端原子锁定。D1/F 查询/映射/提醒与 D2 库存写入分别验收。真实库存发货另批单笔试点；无样本不阻断普通采购模式。本设计分支无实现、迁移、运行时接线、真实写入或启用；A4-INV 隔离只读取证结果见 §11。
+A4-INV/INV-R2 已 CLOSED / PASS_WITH_LIMITATIONS，原报告 PARTIAL 保留，不再开启 R3 或重复取证。§11 的真实样本合同为 D1/F 输入，精确订单出库归因、远端锁定/不足拒绝及扣减因果仍在 D2 独立试点门禁中，不因只读成功解除。D1/F 查询、人工映射和提醒可先独立验收；D2 真实库存发货另批单笔试点。无库存写入样本不阻断普通采购模式。本分支未实施迁移、业务代码、运行时接线或真实写入。
 
 ## 10. INV-R1～R6 收尾合同与最小复审门禁
 
@@ -147,7 +147,7 @@ A4-INV 只读取证货品、仓库库存、实际 ID/数量类型、精确过滤
 - R5：§9.4 为最小兼容候选，不批准 DDL。列级审查必须验证现有保存接口与前端校验、空采购号的订单筛选/显示/导出、expected/actual revision、人工成本 CAS、旧客户端拒绝破坏库存分支、迁移/回退与未知/显式0。先保留候选，成本兼容未验收不阻断库存只读/提醒。
 - R6：B0 V1.5 §2/4/6/7/10/16 与 B1 §2/4/9 对齐：三个只读库存接口、库存单商品单仓/正常采购多商品独立、来源分配明确互斥、同一执行身份、保留未知及成本边界。无新业务能力或数据表扩张。
 
-整改已写入候选，待精确 HEAD 最小增量复审；不要将设计改动称为运行验收。B1 仅剩必要字段/约束/事务及 writer 冲突、资源和 fixture 的收敛；A4-INV 已完成限定范围只读取证收口，见 §11；财务轻量化不重开。
+INV-R1～R6 已完成限定设计复审，FINAL-R1 与 V1.5 真实合同同步。A4-INV 已收口；仅收敛 B1A/B1B 必要物理合同及 writer/锁图、预算、fixture，不再扩大逻辑架构。设计冻结不等于运行验收。
 
 
 ## 11. PUR-01A4-INV / R2 最终证据回填（2026-12-18）
@@ -157,4 +157,4 @@ A4-INV 只读取证货品、仓库库存、实际 ID/数量类型、精确过滤
 - D1/F 读取合同输入：父货品查询不提供可识别的嵌套 SKU 目录；以库存接口实际返回的 SKU 身份为候选，按账号/客户范围内 goodsId 关联唯一父货品（12/12）；分类一致、范围一致、数量合法及数量关系通过样本检查。指定仓+SKU 单样本精确读取通过。适配器兼容 JSON 整数/字符串，无损保存外部 ID；数量严格非负整数，未知不清零。
 - 库存接口不等同完整 SKU 目录，未备货 SKU 不得推定为零库存；外部 SKU 编码不声明全局唯一。分页计数完整不等于跨请求快照一致。非零预占/在途样本未取得。用户侧映射仍需独立人工确认与隔离验收。
 - 90 天单仓流水 8/8 范围及算术检查通过，外部 SKU 编码可空；尚未证明指定订单出库归因、业务过滤与库存反映因果关系，不能用于自动释放占用；§9.3/§10 全部门禁保持。
-- 本节仅补齐 A4-INV 证据及限制，不冻结 B1 V0.4、不批准 DDL 或实现、不执行生产接线、不批准写入试点。B0/B1 精确 HEAD 最小增量复审、实际 writer/锁图、资源预算和 fixture 等原门禁继续 HOLD。
+- 本节只记录 A4-INV 证据及限制，取证收口本身不批准 DDL、实现、生产接线或写入试点。后续 FINAL-R1 与负责人批准使 V0.4 逻辑合同冻结（见 §8），不提升任何未验证的外部事实；实际 writer/锁图、物理约束、资源预算及 fixture 等门禁继续 HOLD。
