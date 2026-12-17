@@ -1,0 +1,80 @@
+name: WH-PERF-292-A1 isolated paired diagnostic
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/internal/notifications/perf_292_a1_test.go'
+      - '.github/workflows/wh-perf-292-a1.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostic:
+    if: github.event.pull_request.number == 287
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable&pool_max_conns=4
+      WH_PERF_01A: '1'
+      CANDIDATE_HEAD: ${{ github.event.pull_request.head.sha }}
+      CANDIDATE_BASE: ${{ github.event.pull_request.base.sha }}
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+      - name: Freeze diagnostic inputs
+        run: |
+          set -euo pipefail
+          echo "A1 head=$CANDIDATE_HEAD base=$CANDIDATE_BASE checkout=$(git rev-parse HEAD) attempt=$GITHUB_RUN_ATTEMPT"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          git rev-parse HEAD:backend/internal/notifications/perf_292_a1_test.go HEAD:backend/internal/notifications/performance_commercial_test.go HEAD:backend/internal/notifications/performance_review_helpers_test.go HEAD:backend/internal/notifications/receiver.go HEAD:backend/internal/notifications/postgres.go HEAD:.github/workflows/wh-perf-01a.yml HEAD:.github/workflows/wh-perf-292-a1.yml
+          go version
+          nproc
+          free -b
+          df -B1 .
+          docker inspect --format '{{.Image}}' $(docker ps --filter ancestor=postgres:17 --format '{{.ID}}') || echo 'A1 postgres image ID unavailable'
+          echo 'A1 other-runner concurrent jobs and exact private receiver slot occupancy unavailable; do not infer either.'
+      - name: Fixed six diagnostic rounds AB BA AB
+        run: |
+          set -euo pipefail
+          failed=0
+          round=0
+          for mode in A B B A A B; do
+            round=$((round+1))
+            export WH_PERF_292_A1="$mode"
+            report="$RUNNER_TEMP/wh-perf-292-a1-$round-$mode.log"
+            echo "A1 begin round=$round mode=$mode"
+            if ! go test -v -p 1 -count=1 -run '^TestNotificationPostgresPerf292A1$' ./internal/notifications | tee "$report"; then
+              failed=1
+            fi
+            for evidence in config pool monitor accounting rejections; do
+              if test "$(grep -c "A1 $evidence " "$report")" -ne 1; then failed=1; fi
+            done
+            if ! grep -Eq '^--- PASS: TestNotificationPostgresPerf292A1 ' "$report" || grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then failed=1; fi
+            echo "A1 end round=$round mode=$mode cumulative_failure=$failed"
+          done
+          echo "A1 six rounds collected; cumulative_failure=$failed; no replacement runs"
+          test "$failed" -eq 0
