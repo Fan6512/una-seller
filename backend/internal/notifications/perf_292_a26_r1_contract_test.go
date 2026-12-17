@@ -214,7 +214,22 @@ func TestPERFB1A292A26R1PG(t *testing.T) {
 		}
 		a26R1ReadPage(t, ctx, db, page, "absent_at_fence")
 		a25ECheck(t, ctx, p, 34, 34, 20000)
-		t.Log("A26R1 pg_case=snapshot_high active=32 early_reject=PASS no_exclusive_waiter=PASS cold_before_hot_commit=PASS exact_ledger=PASS")
+		// A prior high observation never caches an admission decision.
+		// A later scheduled attempt after terminal deltas must be eligible.
+		close()
+		for _, e := range []a2Event{hot, cold, {1, 1, 1000, 1}} {
+			if err := a25ETerminal(ctx, db, e); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a25ECheck(t, ctx, p, 34, 31, 20000)
+		if active, err := a26R1Probe(ctx, db, page); err != nil || active != 31 {
+			t.Fatalf("R1 later snapshot active=%d err=%v", active, err)
+		}
+		a26R1Confirmed(t, a26R1Run(ctx, db, "replay", page))
+		a26R1ReadPage(t, ctx, db, page, "present_at_fence")
+		a25ECheck(t, ctx, p, 35, 32, 20000)
+		t.Log("A26R1 pg_case=snapshot_high active=32 early_reject=PASS no_exclusive_waiter=PASS cold_before_hot_commit=PASS fresh_after_terminal=PASS exact_ledger=PASS")
 	})
 	t.Run("stale_low", func(t *testing.T) {
 		ctx, p, db := a26R1Fixture(t)

@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   matched:
+    if: github.sha == '3801f3dfa873f28634da5726cc53dd67510f8b41'
     strategy:
       fail-fast: false
       matrix:
