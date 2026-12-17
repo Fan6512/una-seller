@@ -186,3 +186,80 @@ func TestNotificationPostgresPerformanceReadback(t *testing.T) {
 		})
 	}
 }
+
+// A deterministic late arrival must survive the old worker's fenced finish.
+// Record the actual claimed generation and authorized child in a committed
+// projection, not just the existence of an earlier resource projection.
+func TestNotificationPostgresPerformanceLateGeneration(t *testing.T) {
+	perfRequireIsolation(t)
+	ctx, p := testDatabase(t)
+	perfSeedCommercial(t, ctx, p)
+	p.Observations = NewReceiptObservations()
+	mustExec(t, ctx, p, `CREATE TABLE public.wh_perf_generation (
+		store_id text,owner_id text,parent_id text,child_id text,resource_id text,generation bigint,
+		PRIMARY KEY(store_id,owner_id,parent_id,child_id,resource_id,generation))`)
+	h := perfCommercialHandler(t, p)
+	resource := "3999999"
+	first := perfCommercialIdentity(0, testOrder, resource, "generation-first")
+	late := perfCommercialIdentity(0, testOrder, resource, "generation-late")
+	assertACK(t, h, 200, testOrder, resource, first.user, "generation-first")
+	entered := make(chan Job, 1)
+	release := make(chan struct{})
+	workCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	prepare := func(ctx context.Context, j Job) (VerifiedResource, error) {
+		if j.generation == 1 {
+			entered <- j
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return VerifiedResource{}, ctx.Err()
+			}
+		}
+		return VerifiedResource{Topic: j.Topic, ResourceID: j.ResourceID, SellerID: j.NotificationUserID,
+			Apply: func(ctx context.Context, w LocalWriter) error {
+				_, err := w.Exec(ctx, `INSERT INTO public.wh_perf_generation
+					(store_id,owner_id,parent_id,child_id,resource_id,generation) VALUES($1,$2,$3,$4,$5,$6)`,
+					j.StoreID, j.OwnerID, j.ParentSellerID, j.NotificationUserID, j.ResourceID, j.generation)
+				return err
+			}}, nil
+	}
+	worker := NewWorker(p, testApp, map[string]Prepare{testOrder: prepare})
+	go func() { done <- worker.runOnce(workCtx) }()
+	waited := false
+	defer func() {
+		cancel()
+		if !waited {
+			<-done
+		}
+	}()
+	select {
+	case j := <-entered:
+		if j.generation != 1 || j.StoreID != first.store || j.OwnerID != first.owner || j.ParentSellerID != first.parent || j.NotificationUserID != first.user {
+			t.Fatalf("wrong first claim: %+v", j)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not reach preparation barrier")
+	}
+	assertACK(t, h, 200, testOrder, resource, late.user, "generation-late")
+	assertACK(t, h, 200, testOrder, resource, late.user, "generation-late")
+	perfAssertReceiptSet(t, ctx, p, map[perfIdentity]bool{first: true, late: true})
+	assertCount(t, ctx, p, 1, "SELECT count(*) FROM app.meli_notification_jobs WHERE resource_id=$1 AND generation=2 AND lease_token IS NOT NULL AND dead_at IS NULL", resource)
+	close(release)
+	err := <-done
+	waited = true
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCount(t, ctx, p, 1, "SELECT count(*) FROM public.wh_perf_generation WHERE generation=1 AND child_id=$1", first.user)
+	assertCount(t, ctx, p, 1, "SELECT count(*) FROM app.meli_notification_jobs WHERE resource_id=$1 AND generation=2 AND lease_token IS NULL AND dead_at IS NULL", resource)
+	if err := worker.runOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertCount(t, ctx, p, 0, "SELECT count(*) FROM app.meli_notification_jobs")
+	assertCount(t, ctx, p, 2, "SELECT count(*) FROM public.wh_perf_generation WHERE store_id=$1 AND owner_id=$2 AND parent_id=$3 AND child_id=$4 AND resource_id=$5 AND generation IN (1,2)", first.store, first.owner, first.parent, first.user, resource)
+	assertCount(t, ctx, p, 2, "SELECT count(*) FROM public.wh_perf_generation")
+	perfAssertReceiptSet(t, ctx, p, map[perfIdentity]bool{first: true, late: true})
+	t.Log("WH-PERF-01A late_generation leased_v1=PASS late_v2=PASS duplicate=PASS pending_v2=PASS committed_v2=PASS exact_child=PASS")
+}
