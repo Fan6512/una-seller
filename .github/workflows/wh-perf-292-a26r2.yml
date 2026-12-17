@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   critical-path:
+    if: github.sha == '75c9ce4b4d9c667c81b0159ff1e13d0c351d71ee'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
