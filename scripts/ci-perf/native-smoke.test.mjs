@@ -19,7 +19,7 @@ test('native Go inventory/capture, no-test package, actual failure, hash tamper 
   mkdirSync(repo);mkdirSync(join(repo,'p'));mkdirSync(join(repo,'empty'));
   writeFileSync(join(repo,'go.mod'),'module example.local/lab\n\ngo 1.23\n');
   writeFileSync(join(repo,'empty','empty.go'),'package empty\n');
-  writeFileSync(join(repo,'p','p_test.go'),'package p\nimport ("testing";"os")\nfunc TestA(t *testing.T){t.Run("sub",func(t *testing.T){t.Parallel()})}\nfunc TestFail(t *testing.T){t.Fatal("synthetic failure")}\nfunc TestSkip(t *testing.T){t.Skip("synthetic skip")}\nfunc TestPollute(t *testing.T){if err:=os.WriteFile("polluted.txt",[]byte("fixture"),0600);err!=nil{t.Fatal(err)}}\n');
+  writeFileSync(join(repo,'p','p_test.go'),'package p\nimport ("testing";"os")\nfunc TestA(t *testing.T){t.Run("path",func(t *testing.T){});t.Run("path/part",func(t *testing.T){});t.Run("sub",func(t *testing.T){t.Parallel()})}\nfunc TestFail(t *testing.T){t.Fatal("synthetic failure")}\nfunc TestSkip(t *testing.T){t.Skip("synthetic skip")}\nfunc TestPollute(t *testing.T){if err:=os.WriteFile("polluted.txt",[]byte("fixture"),0600);err!=nil{t.Fatal(err)}}\n');
   ok('git',['init','-q']);ok('git',['add','.']);ok('git',['-c','user.name=CI','-c','user.email=ci@example.invalid','commit','-qm','fixture']);
   const checkout=ok('git',['rev-parse','HEAD']);
   const identity={repository:'owner/repo',runId:'1',attempt:'1',headSha:checkout,checkoutSha:checkout,workflowSha:'a'.repeat(40),scopeHash:'b'.repeat(64),inventoryHash:'c'.repeat(64)};

@@ -1,7 +1,9 @@
 /** Offline CI evidence parser and candidate contract verifier. Not wired to required checks. */
 export function parseGoJSON(raw) {
   const packages=new Map(), issues=[];
-  const issue=(line,code)=>issues.push({line,code});
+  const issue=(line,code,context)=>issues.push({line,code,...(context?{context}:{})});
+  // Only source identifiers, never raw event output or arbitrary subtest suffixes.
+  const context=(p,t,a)=>({package:/^[A-Za-z0-9_.\/-]+$/.test(p)?p:"redacted",topLevel:typeof t==="string"&&/^(Test|Example|Fuzz)[A-Za-z0-9_]*$/.test(t.split("/")[0])?t.split("/")[0]:"redacted",action:["run","pass","fail","skip","pause","cont"].includes(a)?a:"other"});
   const get=(p)=>{if(!packages.has(p))packages.set(p,{package:p,started:false,status:null,elapsed:null,cached:false,noTestFiles:false,noTestsToRun:false,cases:new Map()});return packages.get(p)};
   const validElapsed=x=>typeof x==="number"&&Number.isFinite(x)&&x>=0;
   let line=0;
@@ -35,12 +37,14 @@ export function parseGoJSON(raw) {
       if(p.cases.has(t)){issue(line,"duplicate-test-run");continue}
       // A Go subtest name can itself contain slash characters. A real ancestor
       // must exist, but intermediate slash segments need not be separate tests.
-      const parent=[...p.cases.keys()].filter(k=>t.startsWith(k+"/")).sort((a,b)=>b.length-a.length)[0];
-      if(t.includes("/")&&(!parent||p.cases.get(parent).status)){issue(line,"orphan-subtest");continue}
-      p.cases.set(t,{test:t,state:"running",status:null,elapsed:null});continue;
+      const parent=[...p.cases.keys()].filter(k=>t.startsWith(k+"/")&&!p.cases.get(k).status).sort((a,b)=>b.length-a.length)[0];
+      if(t.includes("/")&&!parent){issue(line,"orphan-subtest",context(e.Package,t,a));continue}
+      // The closest completed path can be a slash-containing sibling, not a
+      // parent. Preserve the active ancestor from the event stream.
+      p.cases.set(t,{test:t,parent:parent||null,state:"running",status:null,elapsed:null});continue;
     }
     const c=p.cases.get(t);
-    if(!c||c.status){issue(line,"test-without-active-run");continue}
+    if(!c||c.status){issue(line,"test-without-active-run",context(e.Package,t,a));continue}
     if(a==="pause"||a==="cont"){
       const expected=a==="pause"?"running":"paused";
       if(c.state!==expected)issue(line,"invalid-test-transition");
@@ -61,7 +65,7 @@ export function parseGoJSON(raw) {
 }
 
 export function verifyEvidence(contract,evidence) {
-  const errors=[],err=(code,id="")=>errors.push({code,id});
+  const errors=[],err=(code,id="",detail)=>errors.push({code,id,...(detail?{detail}:{})});
   const fields=["repository","runId","attempt","headSha","checkoutSha","workflowSha","scopeHash","inventoryHash"];
   const validIdentity=x=>x&&typeof x==="object"&&fields.every(k=>typeof x[k]==="string"&&x[k].length>0)&&["headSha","checkoutSha","workflowSha"].every(k=>/^[0-9a-f]{40}$/.test(x[k]))&&["scopeHash","inventoryHash"].every(k=>/^[0-9a-f]{64}$/.test(x[k]))&&/^[1-9]\d*$/.test(x.runId)&&/^[1-9]\d*$/.test(x.attempt);
   const same=(a,b)=>validIdentity(a)&&validIdentity(b)&&fields.every(k=>a[k]===b[k]);
@@ -114,15 +118,15 @@ export function verifyEvidence(contract,evidence) {
         if(c.state!=="terminal"||typeof c.elapsed!=="number"||!Number.isFinite(c.elapsed)||c.elapsed<0)err("invalid-test-evidence",key);
         if(c.status==="pass")continue;
         if(c.status==="skip"&&skipMap.has(c.test)){deferred.push({from:key,test:c.test,package:s.package,to:skipMap.get(c.test).alternative});continue}
-        err("test-not-pass",key);
+        err("test-not-pass",key,{package:s.package,test:c.test,status:c.status});
       }
       for(const t of s.tests)if(!cm.has(t))err("missing-test",key);
       for(const [name,c] of cm){
         const slash=name.lastIndexOf("/");
         if(slash>=0){
-          const parentName=[...cm.keys()].filter(k=>name.startsWith(k+"/")).sort((a,b)=>b.length-a.length)[0];
+          const parentName=c.parent;
           const parent=cm.get(parentName);
-          if(!parent||parent.status!=="pass")err("missing-or-nonpassing-parent",key);
+          if(typeof parentName!=="string"||!name.startsWith(parentName+"/")||!parent||parent.status!=="pass")err("missing-or-nonpassing-parent",key);
         }
       }
       observed.set(JSON.stringify([spec.id,s.package]),cm);

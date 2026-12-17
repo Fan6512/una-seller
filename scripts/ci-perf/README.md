@@ -19,3 +19,5 @@ Capture now refuses tracked, untracked and ignored files in the dedicated checko
 
 ## F1–F5 candidate
 The branch-only observer reads GitHub's exact run attempt and prior job results using a read-only token. Candidate code is not a protected trust root. The bound bundle replays raw bytes and binds scope, inventory and argv. The real repository experiment is activated only by a change to scripts/ci-perf/experiment-request.json on the dedicated branch; it uses PG17, normal and Race coverage plus paired warm timing. Strict unclassified skips remain blockers. No raw log uploads. See docs/audit/CI-PERF-02A-F1-F5-REVIEW.md for trust boundaries and pending acceptance.
+
+Real-repository observation distinguishes strict gate failure from explicitly mapped specialist-pending SKIPs. It does not grant strict PASS. The experiment observer requires all five specialist jobs in addition to normal/race/overhead. The branch-only workflow remains diagnostic and cannot act as required check. See the review document.

@@ -5,6 +5,7 @@ import {join,resolve} from 'node:path';
 import {performance} from 'node:perf_hooks';
 import {scopeDigest,inventoryDigest,verifyBoundBundle,checkIdentity} from './binding.mjs';
 import {fileURLToPath} from 'node:url';
+import {specialistFor,observeCompatibility} from './specialist-contract.mjs';
 const cli=fileURLToPath(new URL('./capture.mjs',import.meta.url));
 const env=process.env;
 const cwd=resolve('backend'),root=mkdtempSync(join(env.RUNNER_TEMP,'ci-perf-experiment-'));
@@ -38,7 +39,7 @@ const stats=(report,inventory)=>{
   if(c.test.includes('/'))statsNoop(counts,'subtests');else statsNoop(counts,'topLevel');
   if(['pass','skip','fail'].includes(c.status))statsNoop(counts,c.status);
   if(c.status==='skip'){
-   const cls=classifySkip(p.package,c.test);
+   const cls=specialistFor(p.package,c.test)?'known-specialist-pending':'unclassified';
    counts.skipClasses[cls]++;
    if(!c.test.includes('/')&&/^(Test|Example|Fuzz)[A-Za-z0-9_]+$/.test(c.test))counts.skippedTopLevel.push({package:p.package,test:c.test,classification:cls});
   }
@@ -50,18 +51,6 @@ const stats=(report,inventory)=>{
  }
  return counts;
 };
-// Diagnostic only. These exact source-confirmed specialist skips still FAIL
-// the strict gate unless the same-run specialist evidence is actually verified.
-function classifySkip(pkg,name){
- const prefix='github.com/Fan6512/una-seller/backend/';
- const known={
-  'internal/media':['TestDisposableS3PrivateRoundTrip'],
-  'internal/httpapi':['TestDisposableCopyImageHTTPUpload'],
-  'internal/meli':['TestWB06CopyPostgresRestart','TestListingWorkerLeaseRestartPostgres'],
-  'internal/notifications':['TestNotificationPostgresRestart']
- };
- return pkg.startsWith(prefix)&&known[pkg.slice(prefix.length)]?.includes(name)?'known-specialist-pending':'unclassified';
-}
 function statsNoop(c,k){c[k]++}
 function assertClean(){
  const git=args=>execFileSync('git',args,{cwd,encoding:'utf8'}).trim();
@@ -87,8 +76,10 @@ try{
  if(mode==='normal'||mode==='race'){
   const plan={id:mode,mode,fixture:'isolated-pg17',flags:['-p=1','-count=1',...(mode==='race'?['-race']:[])],packages:[mode==='race'?'./internal/meli':'./...']};
   const spec=inventory(plan,'inventory'),r=capture(spec,'capture');
-  emit({kind:'repository-compatibility',mode,identity:spec.identity,elapsed:r.elapsed,goVersion:r.report.goVersion,nodeVersion:r.report.nodeVersion,counts:stats(r.report.report,spec.inventory),gate:r.verified});
-  if(r.elapsed.code||!r.verified.ok)process.exitCode=1;
+  emit({kind:'repository-compatibility',mode,identity:spec.identity,elapsed:r.elapsed,goVersion:r.report.goVersion,nodeVersion:r.report.nodeVersion,counts:stats(r.report.report,spec.inventory),process:{exitCode:r.report.exitCode,signal:r.report.signal,spawnError:r.report.spawnError,postCheckoutClean:r.report.postCheckoutClean},parserDiagnostics:r.report.report.issues,gate:{...r.verified,errors:r.verified.errors.map(err=>err.detail?.test?.includes('/')?{...err,detail:{...err.detail,test:err.detail.test.split('/')[0]+'/[redacted]'}}:err)},observation:observeCompatibility(r.report.report,r.verified,r.elapsed.code)});
+  // This job is an observation lane. The downstream GitHub observer requires
+  // every source-specific specialist lane as well. Do NOT claim strict PASS here.
+  if(observeCompatibility(r.report.report,r.verified,r.elapsed.code).status==='FAIL')process.exitCode=1;
  }else if(mode==='overhead'){
   // Paired warm-cache experiment. Both arms execute tests; verbose baseline
   // allows explicit case coverage comparison. Inventory and warmup excluded.

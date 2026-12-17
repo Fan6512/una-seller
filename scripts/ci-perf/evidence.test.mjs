@@ -50,6 +50,9 @@ function runFixtures(parse,verify) {
   reject("fake no-test package",(e,c)=>{c.invocations[0].packages[0]={package:pkg,tests:[],noTests:true};e.invocations[0].report=parse(raw([ev("start"),ev("skip",null,0)]))});
   reject("no tests to run",(e,c)=>{e.invocations[0].report.packages[0].noTestsToRun=true});
   test("slash inside subtest name",()=>verify(contract,mk([ev("start"),ev("run","TestA"),ev("run","TestA/path/part"),ev("pass","TestA/path/part",0),ev("pass","TestA",1),ev("pass",null,2)])).ok);
+  test("completed slash sibling is not the active parent",()=>{const x=mk([ev("start"),ev("run","TestA"),ev("run","TestA/path"),ev("pass","TestA/path",0),ev("run","TestA/path/part"),ev("pass","TestA/path/part",0),ev("pass","TestA",1),ev("pass",null,2)]);return verify(contract,x).ok&&x.invocations[0].report.packages[0].cases.find(c=>c.test==="TestA/path/part").parent==="TestA"});
+  test("missing active ancestor still fails and diagnostic redacts suffix",()=>{const r=parse(raw([ev("start"),ev("run","TestA/private-suffix"),ev("pass",null,0)]));return r.issues.some(i=>i.code==="orphan-subtest"&&i.context.topLevel==="TestA")&&!JSON.stringify(r.issues).includes("private-suffix")});
+  reject("forged subtest parent",e=>e.invocations[0].report.packages[0].cases.find(c=>c.test==="TestA/sub").parent="TestB");
   return results;
 }
 
