@@ -1,0 +1,81 @@
+name: WH-PERF-292-A26B1 deadline and outcome contracts
+
+on:
+  push:
+    branches: [test/wh-perf-292-a2-staging]
+
+permissions:
+  contents: read
+
+jobs:
+  deadline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+      WH_PERF_01A: '1'
+      WH_PERF_292_A26B1: '1'
+      WH_PERF_292_A25E: '1'
+      WH_PERF_292_A25D: '1'
+      WH_PERF_292_A25: '1'
+      WH_PERF_292_A2: '1'
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+      - name: Freeze inputs, format and compile
+        run: |
+          set -euo pipefail
+          checkout="$(git rev-parse HEAD)"
+          test "$checkout" = "$GITHUB_SHA"
+          echo "A26B head=$GITHUB_SHA checkout=$checkout attempt=$GITHUB_RUN_ATTEMPT"
+          git rev-parse HEAD:backend/internal/notifications/perf_292_a26_budget_test.go HEAD:backend/internal/notifications/perf_292_a25_shard_guard_test.go HEAD:backend/internal/notifications/perf_292_a25_lifecycle_gate_test.go HEAD:backend/internal/notifications/perf_b1a_r02_exit_test.go HEAD:.github/workflows/wh-perf-292-a26b1.yml
+          go version
+          gofmt -d internal/notifications/perf_292_a26_budget_test.go
+          test -z "$(gofmt -l internal/notifications/perf_292_a26_budget_test.go)"
+          go test -race -p 1 -run '^$' ./internal/notifications
+      - name: A26B1 deadline and outcome contracts
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/a26b.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A26Budget(Gate|PG)$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          grep -Fq 'A26B gate absolute_deadline=PASS early_queue_cutoff=PASS no_early_acquire=PASS slot_release=PASS' "$report"
+          for name in pre_acquire pre_begin pre_commit confirmed commit_before commit_after; do
+            grep -Eq "^[[:space:]]*--- PASS: TestPERFB1A292A26BudgetPG/$name " "$report"
+            test "$(grep -c "A26B pg_case=$name " "$report")" -eq 1
+          done
+          grep -E 'A26B pg_case=commit_before original=UNKNOWN .*ack=false .*readback=absent_at_fence' "$report"
+          grep -E 'A26B pg_case=commit_after original=UNKNOWN .*ack=false .*readback=present_at_fence' "$report"
+          grep -E 'A26B pg_case=pre_commit original=NOT_COMMITTED .*commit_attempted=false rollback_confirmed=true' "$report"
+          echo 'A26B1 6/6 PG17 under Race plus gate contract; no performance or production claim'
+      - name: Previous shard and lifecycle safety contracts
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/a26b-regression.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292(A25EShardGuard|A25CLifecycle|A25DSelection|A25DBatchContracts|A25PGTopology|A2SlowCommitIsolation|A2PoolExhaustion|A24IngressContracts)$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          for name in A25EShardGuard A25CLifecycle A25DSelection A25DBatchContracts A25PGTopology A2SlowCommitIsolation A2PoolExhaustion A24IngressContracts; do
+            grep -Eq "^--- PASS: TestPERFB1A292${name} " "$report"
+          done

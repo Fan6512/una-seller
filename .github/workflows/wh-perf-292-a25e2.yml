@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   shard-load:
+    if: github.sha == 'd9c05f22af88b76f39b661b283047d0a4df66916'
     strategy:
       fail-fast: false
       matrix:
