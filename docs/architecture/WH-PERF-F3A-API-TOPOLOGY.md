@@ -64,3 +64,16 @@
 3. 对不同 workload 和前台占用做有界吞吐估算，若未取证仍 UNKNOWN；F3B HOLD，不能增加平台并发/配额。
 
 第二批仍是 AUDIT_IN_PROGRESS：仅源码覆盖扩大，尚未完成所有 caller 与 mock 成本数据。
+
+## 第三批：直接调用边界与本地 Mock 计数
+
+源码补充（固定 main）：
+
+- [WB-06 child](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/import_copy_batch_child.go#L195-L205) 在 getter 之外增加 child GET reserve、step cursor/limit 和 incomplete retry；[coordinator](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/import_copy_batch_coordinator_run.go#L264) 另建 coordinator GET budget。任务级预算不等于应用全局速率，不能在 F3B 忽略。
+- [价格自动化读取](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/listing_price_automation.go#L132) 与 [类目预测](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/category_predictor.go#L63-L91) 直接 listingGET；[订单图片刷新](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/order_image_refresh.go#L50) 走 orderGET。相同 item endpoint 可由不同协调边界访问。
+- [listingGET transport](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/listings.go#L380-L418) 仅在 worker request context 下使用 Listing Worker gate，不是所有调用的统一预算权威；orderGET 与 import getter 各自有前置 gate。实际 HTTP 由 client.Do 发出。
+- [import getter](https://github.com/Fan6512/una-seller/blob/ad529a1b6767b68e265cedb02e7e483f393ff7bd/backend/internal/meli/import_source.go#L150-L205) 每 getter 最多200次调用、累计16MiB响应预算；局部拒绝也可能消耗调用计数，不能直接等同物理 HTTP 次数。
+
+本轮新增 test-only `backend/internal/meli/perf_f3a_mock_cost_test.go`，复用现有 orderGET/importSourceGetterWithRetry/listingGET，httptest loopback server 统计实际物理 GET。每种 wrapper 场景5次，记录总调用数、每次精确次数、elapsed P50/P95（nearest rank，n=5，P95等于最大值）；另验证本地 busy、实际429、冷却后抑制分别0/1/0个 GET。预期正常场景25 GET、429 1 GET，实际结果待 CI 证据，禁止用预期数冒充实测。Mock fixture 不覆盖完整业务任务/PG共享协调器/真实平台；当前不推断任务P95及官方额度。后续需完整任务 fixture、逐调用者/分页/重试证据和明确逐用例日志。真实外部请求仍为0。
+
+状态：AUDIT_IN_PROGRESS；未完成 F3A 退出门禁，不启用 F3B。
