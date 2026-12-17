@@ -111,6 +111,9 @@ func a25DBatch(parent context.Context, db a25DBeginner, members []a25DMember, be
 			earliest = deadline
 		}
 	}
+	if maxDeadline := time.Now().Add(ackBudget); maxDeadline.Before(earliest) {
+		earliest = maxDeadline
+	}
 	ctx, cancel := context.WithDeadline(parent, earliest)
 	defer cancel()
 	for _, m := range members {
@@ -282,7 +285,7 @@ func TestPERFB1A292A25DBatchContracts(t *testing.T) {
 		t.Skip("explicit isolated #292-A2.5-D contracts required")
 	}
 	perfRequireIsolation(t)
-	for _, name := range []string{"sizes", "partial_capacity", "invalid_scope", "earliest_deadline", "member_cancel", "commit_before", "commit_after"} {
+	for _, name := range []string{"sizes", "partial_capacity", "invalid_scope", "member_error", "earliest_deadline", "member_cancel", "commit_before", "commit_after"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, p := testDatabase(t)
 			var version int
@@ -372,13 +375,24 @@ func TestPERFB1A292A25DBatchContracts(t *testing.T) {
 				defer stop2()
 				a25DWant(t, a25DBatch(ctx, db, members, nil), false, false, "error", "error", "error", "error", "error")
 				a2Check(t, ctx, p, 4)
+			case "member_error":
+				// The second resource is historically in bucket 2. A non-capacity
+				// failure must roll back the preceding successful SAVEPOINT too.
+				members, cancel := fresh(a, a2Event{1, 1, 4, 2})
+				defer cancel()
+				a25DWant(t, a25DBatch(ctx, db, members, nil), false, false, "error", "error")
+				visible(members, false, false)
+				a2Check(t, ctx, p, 4)
+				assertCount(t, ctx, p, 1, "SELECT generation FROM public.perf_a2_job WHERE app=1 AND resource=4")
 			case "earliest_deadline":
 				members, cancel := fresh(a, b)
 				defer cancel()
 				early, stop := context.WithTimeout(ctx, 150*time.Millisecond)
 				defer stop()
 				members[1].ctx = early
+				reached := false
 				a25DWant(t, a25DBatch(ctx, db, members, func(batch context.Context) {
+					reached = true
 					want, _ := early.Deadline()
 					got, _ := batch.Deadline()
 					if !got.Equal(want) {
@@ -386,6 +400,9 @@ func TestPERFB1A292A25DBatchContracts(t *testing.T) {
 					}
 					<-batch.Done()
 				}), false, false, "deadline", "deadline")
+				if !reached {
+					t.Fatal("A2.5-D deadline expired before prepare completed")
+				}
 				visible(members, false, false)
 				a2Check(t, ctx, p, 4)
 			case "member_cancel":
@@ -394,7 +411,14 @@ func TestPERFB1A292A25DBatchContracts(t *testing.T) {
 				member, stop := context.WithCancel(members[1].ctx)
 				defer stop()
 				members[1].ctx = member
-				a25DWant(t, a25DBatch(ctx, db, members, func(context.Context) { stop() }), false, false, "deadline", "deadline")
+				reached := false
+				a25DWant(t, a25DBatch(ctx, db, members, func(context.Context) {
+					reached = true
+					stop()
+				}), false, false, "deadline", "deadline")
+				if !reached {
+					t.Fatal("A2.5-D cancel hook not reached")
+				}
 				visible(members, false, false)
 				a2Check(t, ctx, p, 4)
 			case "commit_before", "commit_after":

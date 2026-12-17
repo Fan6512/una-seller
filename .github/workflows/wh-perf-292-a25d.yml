@@ -59,11 +59,11 @@ jobs:
           go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A25D(Selection|BatchContracts)$' ./internal/notifications | tee "$report"
           if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
           grep -Fq 'A25D selection ready_only=PASS prefix=PASS limits=PASS incompatible=PASS cancelled=PASS' "$report"
-          for name in sizes partial_capacity invalid_scope earliest_deadline member_cancel commit_before commit_after; do
+          for name in sizes partial_capacity invalid_scope member_error earliest_deadline member_cancel commit_before commit_after; do
             grep -Eq "^[[:space:]]*--- PASS: TestPERFB1A292A25DBatchContracts/$name " "$report"
             test "$(grep -c "A25D pg_case=$name transaction_contract=PASS exact_ledger=PASS" "$report")" -eq 1
           done
-          echo 'A25D 7/7 PG17 cases under Race plus selection PASS; no microbatch throughput claim'
+          echo 'A25D 8/8 PG17 cases under Race plus selection PASS; no microbatch throughput claim'
       - name: A25 lifecycle and previous topology regressions
         run: |
           set -euo pipefail
