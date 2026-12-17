@@ -34,7 +34,6 @@ jobs:
       A_SHA: 073d7e498f03b0e184b31686e71a15cb69b3f72f
       B_SHA: ee3caf47a1f25355876106bfb3d893899dab9383
       CANDIDATE_HEAD: ${{ github.event.pull_request.head.sha }}
-      PG_CONTAINER_ID: ${{ job.services.postgres.id }}
       TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable&pool_max_conns=4
       WH_PERF_01A: '1'
       WH_C8_DIAG: '1'
@@ -51,7 +50,9 @@ jobs:
           # Run only for this exact diagnostic child of B; later fixes do not
           # automatically repeat the eight trials. A rerun is not a new sample.
           echo "C8DIAG scope candidate=$CANDIDATE_HEAD checkout=$(git rev-parse HEAD) attempt=$GITHUB_RUN_ATTEMPT"
-          if [[ "$(git rev-list --parents -n1 "$CANDIDATE_HEAD")" != "$CANDIDATE_HEAD $B_SHA" ]]; then
+          # Initial diagnostic commit did not register a run; accept only
+          # its direct correction, with the same frozen B-to-head paths.
+          if [[ "$(git rev-list --parents -n1 "$CANDIDATE_HEAD")" != "$CANDIDATE_HEAD 3ddfa768ce24e8858abbf7a7dac464d54e8f121c" ]]; then
             echo 'run=false' >> "$GITHUB_OUTPUT"
             echo 'C8DIAG frozen cohort does not apply to this candidate'
             exit 0
@@ -66,6 +67,8 @@ jobs:
           cache: false
       - name: Prepare matched frozen worktrees
         if: steps.scope.outputs.run == 'true'
+        env:
+          PG_CONTAINER_ID: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
           evidence="$RUNNER_TEMP/c8diag-evidence"
