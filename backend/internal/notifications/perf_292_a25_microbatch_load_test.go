@@ -283,11 +283,11 @@ func TestPERFB1A292A25D2Hot(t *testing.T) {
 				a25SaveObservation(t, name, observed)
 				after := db.Stat()
 				a25D2Check(t, gate, 0, 0)
-				if len(clients) != 0 || after.AcquiredConns() != 0 || sampled.n < 2500 || sampled.peak > a2HotPool {
+				if len(clients) != 0 || after.AcquiredConns() != 0 || sampled.n < 2500 || sampled.peak > 1 {
 					t.Error("A2.5-D2 lifecycle/pool bound, sampling or release failure")
 				}
-				a25D2SaveBatches(t, name, gate.stats, links, results, limit)
 				a25Report(t, name, events, results, slow, lag, admitted, entry)
+				a25D2SaveBatches(t, name, gate.stats, links, results, limit)
 				plain := make([]a2HotResult, len(results))
 				for i := range results {
 					plain[i] = results[i].a2HotResult

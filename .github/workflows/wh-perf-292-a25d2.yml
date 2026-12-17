@@ -52,8 +52,8 @@ jobs:
           set -euo pipefail
           checkout="$(git rev-parse HEAD)"
           test "$checkout" = "$GITHUB_SHA"
-          echo "A25D head=$GITHUB_SHA checkout=$checkout attempt=$GITHUB_RUN_ATTEMPT"
-          git rev-parse HEAD:backend/internal/notifications/perf_292_a25_microbatch_test.go HEAD:backend/internal/notifications/perf_292_a25_lifecycle_gate_test.go HEAD:backend/internal/notifications/perf_292_a25_lifecycle_test.go HEAD:backend/internal/notifications/perf_292_a2_test.go HEAD:backend/internal/notifications/perf_b1a_r02_exit_test.go HEAD:backend/internal/notifications/perf_292_a25_microbatch_scheduler_test.go HEAD:backend/internal/notifications/perf_292_a25_microbatch_load_test.go HEAD:.github/workflows/wh-perf-292-a25d2.yml
+          echo "A25D head=$GITHUB_SHA checkout=$checkout attempt=$GITHUB_RUN_ATTEMPT seed=$A25_SEED"
+          git rev-parse HEAD:backend/internal/notifications/perf_292_a25_microbatch_test.go HEAD:backend/internal/notifications/perf_292_a25_lifecycle_gate_test.go HEAD:backend/internal/notifications/perf_292_a25_lifecycle_test.go HEAD:backend/internal/notifications/perf_292_a2_test.go HEAD:backend/internal/notifications/perf_292_a2_hot_test.go HEAD:backend/internal/notifications/perf_292_a25_gate_test.go HEAD:backend/internal/notifications/perf_292_a25_contention_test.go HEAD:backend/internal/notifications/perf_292_a24_ingress_test.go HEAD:backend/internal/notifications/perf_b1a_r02_exit_test.go HEAD:backend/internal/notifications/perf_292_a25_microbatch_scheduler_test.go HEAD:backend/internal/notifications/perf_292_a25_microbatch_load_test.go HEAD:.github/workflows/wh-perf-292-a25d2.yml
           go version
           gofmt -d internal/notifications/perf_292_a25_microbatch_test.go internal/notifications/perf_292_a25_microbatch_scheduler_test.go internal/notifications/perf_292_a25_microbatch_load_test.go
           test -z "$(gofmt -l internal/notifications/perf_292_a25_microbatch_test.go internal/notifications/perf_292_a25_microbatch_scheduler_test.go internal/notifications/perf_292_a25_microbatch_load_test.go)"
@@ -83,10 +83,12 @@ jobs:
         run: |
           set -euo pipefail
           report="$RUNNER_TEMP/a25d2-scheduler.log"
-          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A25D2Scheduler$' ./internal/notifications | tee "$report"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A25D2(Scheduler|RunningCancel)$' ./internal/notifications | tee "$report"
           if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
           grep -Eq '^--- PASS: TestPERFB1A292A25D2Scheduler ' "$report"
           grep -Fq 'A25D2 scheduler no_fill_wait=PASS total_bound=PASS cold_turn=PASS prefix_cap=PASS queued_cancel=PASS full_reject=PASS drain=PASS' "$report"
+          grep -Eq '^--- PASS: TestPERFB1A292A25D2RunningCancel ' "$report"
+          grep -Fq 'A25D2 running_cancel no_early_release=PASS actual_outcome=PASS drain=PASS' "$report"
       - name: D2 pre-registered microbatch cohort
         env:
           A25_RAW_DIR: ${{ runner.temp }}/wh-perf-292-a25d2-raw

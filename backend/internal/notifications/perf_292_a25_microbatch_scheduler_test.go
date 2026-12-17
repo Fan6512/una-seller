@@ -269,3 +269,50 @@ func TestPERFB1A292A25D2Scheduler(t *testing.T) {
 	}
 	t.Log("A25D2 scheduler no_fill_wait=PASS total_bound=PASS cold_turn=PASS prefix_cap=PASS queued_cancel=PASS full_reject=PASS drain=PASS")
 }
+
+func TestPERFB1A292A25D2RunningCancel(t *testing.T) {
+	ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stop()
+	memberCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	started := make(chan struct{})
+	finished := make(chan struct{})
+	g := &a25D2Gate{limit: 4, execute: func(batch []*a25D2Ticket) ([]a25Result, a25DOutcome) {
+		close(started)
+		select {
+		case <-finished:
+		case <-ctx.Done():
+		}
+		return []a25Result{{a2HotResult: a2HotResult{kind: "deadline"}}}, a25DOutcome{}
+	}}
+	w := &a25D2Ticket{member: a25DMember{memberCtx, a2Event{1, 1, 100, 1}}, done: make(chan a25D2Result, 1)}
+	if err := g.join(w); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("A2.5-D2 running member not dispatched")
+	}
+	cancel()
+	observed := make(chan a25D2Result, 1)
+	go func() { observed <- g.wait(w) }()
+	// An in-flight cancellation is not an early negative acknowledgement.
+	select {
+	case <-observed:
+		t.Fatal("A2.5-D2 running member released before actual outcome")
+	case <-time.After(10 * time.Millisecond):
+	}
+	a25D2Check(t, g, 1, 1)
+	close(finished)
+	select {
+	case r := <-observed:
+		if r.batch != 1 || r.result.kind != "deadline" {
+			t.Fatal("A2.5-D2 running cancellation result mismatch")
+		}
+	case <-ctx.Done():
+		t.Fatal("A2.5-D2 running cancellation did not drain")
+	}
+	a25D2Check(t, g, 0, 0)
+	t.Log("A25D2 running_cancel no_early_release=PASS actual_outcome=PASS drain=PASS")
+}
