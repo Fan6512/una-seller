@@ -1,0 +1,75 @@
+name: WH-PERF-292-A25D microbatch contracts
+
+on:
+  push:
+    branches: [test/wh-perf-292-a2-staging]
+
+permissions:
+  contents: read
+
+jobs:
+  microbatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-retries 5
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+      WH_PERF_01A: '1'
+      WH_PERF_292_A25D: '1'
+      WH_PERF_292_A25: '1'
+      WH_PERF_292_A2: '1'
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+      - name: Freeze inputs, format and compile
+        run: |
+          set -euo pipefail
+          checkout="$(git rev-parse HEAD)"
+          test "$checkout" = "$GITHUB_SHA"
+          echo "A25D head=$GITHUB_SHA checkout=$checkout attempt=$GITHUB_RUN_ATTEMPT"
+          git rev-parse HEAD:backend/internal/notifications/perf_292_a25_microbatch_test.go HEAD:backend/internal/notifications/perf_292_a25_lifecycle_gate_test.go HEAD:backend/internal/notifications/perf_292_a25_lifecycle_test.go HEAD:backend/internal/notifications/perf_292_a2_test.go HEAD:backend/internal/notifications/perf_b1a_r02_exit_test.go HEAD:.github/workflows/wh-perf-292-a25d.yml
+          go version
+          gofmt -d internal/notifications/perf_292_a25_microbatch_test.go
+          test -z "$(gofmt -l internal/notifications/perf_292_a25_microbatch_test.go)"
+          go test -race -p 1 -run '^$' ./internal/notifications
+      - name: D1 microbatch selection and PG17 transaction contracts
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/a25d-contract.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A25D(Selection|BatchContracts)$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          grep -Fq 'A25D selection ready_only=PASS prefix=PASS limits=PASS incompatible=PASS cancelled=PASS' "$report"
+          for name in sizes partial_capacity invalid_scope earliest_deadline member_cancel commit_before commit_after; do
+            grep -Eq "^[[:space:]]*--- PASS: TestPERFB1A292A25DBatchContracts/$name " "$report"
+            test "$(grep -c "A25D pg_case=$name transaction_contract=PASS exact_ledger=PASS" "$report")" -eq 1
+          done
+          echo 'A25D 7/7 PG17 cases under Race plus selection PASS; no microbatch throughput claim'
+      - name: A25 lifecycle and previous topology regressions
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/a25d-regression.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292(A25CLifecycle|A25Contracts|A25PGTopology|A2SlowCommitIsolation|A2PoolExhaustion|A24IngressContracts)$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          for name in A25CLifecycle A25Contracts A25PGTopology A2SlowCommitIsolation A2PoolExhaustion A24IngressContracts; do
+            grep -Eq "^--- PASS: TestPERFB1A292${name} " "$report"
+          done

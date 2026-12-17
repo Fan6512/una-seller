@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   lifecycle:
-    if: github.event_name == 'push' || github.event.pull_request.number == 287
+    if: (github.event.pull_request.head.sha || github.sha) == '1221bbb90eda3930889af82155c15024975c0ab8'
     strategy:
       fail-fast: false
       matrix:
