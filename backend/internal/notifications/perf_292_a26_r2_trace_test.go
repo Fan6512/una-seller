@@ -103,16 +103,19 @@ func a26R2TraceCheck(t *testing.T, g *a26R1Gate) {
 		default:
 			t.Fatal("R2 invalid trace action")
 		}
-		n := 0
+		n, active := 0, 0
 		for _, id := range r.holders {
 			if id != 0 {
 				n++
+				if granted[id] {
+					active++
+				}
 				if !live[id] {
 					t.Fatal("R2 holder not live")
 				}
 			}
 		}
-		if n != r.total || len(live) != r.total+a26R2BoolInt(r.bg) {
+		if n != r.total || active != r.active || len(live) != r.total+a26R2BoolInt(r.bg) {
 			t.Fatalf("R2 trace ownership mismatch %+v live=%d", r, len(live))
 		}
 	}
@@ -204,6 +207,9 @@ func TestPERFB1A292A26R2Trace(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("R2 exact full owner snapshot missing")
+	}
+	if os.Getenv("A25_RAW_DIR") != "" {
+		a26R2TraceSave(t, "saturation", g.trace)
 	}
 	t.Log("A26R2 trace mutex_order=PASS full_exact_8=PASS cancel=PASS background_resume=PASS drained=PASS")
 }

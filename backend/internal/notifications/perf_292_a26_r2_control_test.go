@@ -115,5 +115,12 @@ func TestPERFB1A292A26R2Settings(t *testing.T) {
 			}
 		}()
 	}
-	t.Log("A26R2 settings original_capture=PASS rearm_preserves_original=PASS actual_restore=PASS same_connection=PASS")
+	// A confirmed outcome does not excuse returning a dirty session.
+	if _, err := c.Exec(ctx, "SELECT set_config('lock_timeout','11ms',false)"); err != nil {
+		t.Fatal(err)
+	}
+	if a26ServerSession(c, &a26ServerTx{mode: "compact", lockOriginal: "0", stmtOriginal: "0"}) || !c.Conn().IsClosed() {
+		t.Fatal("R2 unverified connection was not closed")
+	}
+	t.Log("A26R2 settings original_capture=PASS rearm_preserves_original=PASS actual_restore=PASS same_connection=PASS dirty_connection_closed=PASS")
 }
