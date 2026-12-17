@@ -40,15 +40,15 @@ jobs:
             echo 'Missing compare base: run all checks'
             printf 'backend=true\ndesktop=true\nextension=true\npersistence=true\nwb06d33=true\nwb06d34b=true\n' >> "$GITHUB_OUTPUT"
           else
-            changed_files="$(git diff --name-only "$BASE_SHA" HEAD)"
+            changed_files="$(git diff --no-renames --name-only "$BASE_SHA" HEAD)"
             # A change to this candidate workflow explicitly exercises all lanes.
             # This is diagnostic full scope, not the original CI scope or an A/B result.
-            if grep -Fxq '.github/workflows/ci-perf-shadow.yml' <<< "$changed_files"; then
-              echo "Shadow workflow change: exercise every candidate lane"
+            if grep -Eq '^(\.github/workflows/ci-perf-shadow\.yml|scripts/ci-perf/shadow-(gate|scope)(\.test)?\.(sh|mjs))$' <<< "$changed_files"; then
+              echo "Shadow workflow or gate/scope change: exercise every candidate lane"
               printf 'backend=true\ndesktop=true\nextension=true\npersistence=true\nwb06d33=true\nwb06d34b=true\n' >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            printf '%s\n' "$changed_files" | bash scripts/ci/changed-scopes.sh >> "$GITHUB_OUTPUT"
+            printf '%s\n' "$changed_files" | bash scripts/ci-perf/shadow-scope.sh >> "$GITHUB_OUTPUT"
             if grep -Eq '^backend/internal/meli/(import_d3_3_performance_test|import_source(_gate)?|import_selected_segment|oauth|import_copy_api)\.go$' <<< "$changed_files"; then
               echo 'wb06d33=true' >> "$GITHUB_OUTPUT"
             else
