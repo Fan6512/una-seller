@@ -125,7 +125,7 @@ jobs:
           set -euo pipefail
           closure_failed=0
           for round in 1 2 3; do
-            for test in TestPerformanceWaitGateContract TestNotificationPostgresPerformanceCommercial TestNotificationPostgresPerformanceBurst TestNotificationPostgresPerformanceCommercialScope TestNotificationPostgresPerformanceContention TestNotificationPostgresPerformanceReadback; do
+            for test in TestPerformanceWaitGateContract TestNotificationPostgresPerformanceCommercial TestNotificationPostgresPerformanceBurst TestNotificationPostgresPerformanceCommercialScope TestNotificationPostgresPerformanceContention TestNotificationPostgresPerformanceReadback TestPerformanceWaitGateBoundaries TestNotificationPostgresPerformanceLateGeneration; do
               report="$RUNNER_TEMP/wh-perf-01a-$test-$round.log"
               echo "WH-PERF-01A closure round=$round test=$test checkout=$(git rev-parse HEAD)"
               # Collect all independent rounds even after a test failure. A
@@ -140,51 +140,67 @@ jobs:
                 echo "WH-PERF-01A closure_test round=$round test=$test unexpected skip or fail"
                 continue
               fi
-              grep -Eq "^--- PASS: $test " "$report"
-              case "$test" in
-                TestPerformanceWaitGateContract)
-                  test "$(grep -c 'WH-PERF-01A wait_gate ' "$report")" -eq 1
-                  ;;
-                TestNotificationPostgresPerformanceCommercial)
-                  test "$(grep -c 'WH-PERF-01A commercial_config owners=100 stores=500 mappings=2500 ' "$report")" -eq 1
-                  for name in uniform_100 near_full_100 hot80_worker hot80_no_worker; do
-                    grep -Eq "^[[:space:]]*--- PASS: $test/$name " "$report"
-                    for evidence in commercial_accounting commercial_latency commercial_reconcile commercial_plan commercial_lock commercial_result; do
-                      test "$(grep -c "WH-PERF-01A $evidence case=$name " "$report")" -eq 1
+              check_closure_evidence() {
+                grep -Eq "^--- PASS: $test " "$report" || return 1
+                case "$test" in
+                  TestPerformanceWaitGateBoundaries)
+                    for state in false true; do
+                      grep -Eq "^[[:space:]]*--- PASS: $test/expired_$state " "$report" || return 1
+                      test "$(grep -c "WH-PERF-01A wait_boundary expired=$state " "$report")" -eq 1 || return 1
                     done
-                    test "$(grep -c "WH-PERF-01A tenant_summary case=$name owners=100 " "$report")" -eq 1
-                  done
-                  ;;
-                TestNotificationPostgresPerformanceBurst)
-                  for burst in 16 32 64; do
-                    for mode in fail_fast wait8_10ms wait16_25ms wait32_50ms; do
-                      name="burst${burst}_$mode"
-                      grep -Eq "^[[:space:]]*--- PASS: $test/$name " "$report"
-                      for evidence in burst_result commercial_accounting commercial_latency commercial_reconcile; do
-                        test "$(grep -c "WH-PERF-01A $evidence case=$name " "$report")" -eq 1
+                    ;;
+                  TestNotificationPostgresPerformanceLateGeneration)
+                    test "$(grep -c 'WH-PERF-01A late_generation ' "$report")" -eq 1 || return 1
+                    ;;
+                  TestPerformanceWaitGateContract)
+                    test "$(grep -c 'WH-PERF-01A wait_gate ' "$report")" -eq 1 || return 1
+                    ;;
+                  TestNotificationPostgresPerformanceCommercial)
+                    test "$(grep -c 'WH-PERF-01A commercial_config owners=100 stores=500 mappings=2500 ' "$report")" -eq 1 || return 1
+                    for name in uniform_100 near_full_100 hot80_worker hot80_no_worker; do
+                      grep -Eq "^[[:space:]]*--- PASS: $test/$name " "$report" || return 1
+                      for evidence in commercial_accounting commercial_latency commercial_reconcile commercial_rejections commercial_plan commercial_lock commercial_result; do
+                        test "$(grep -c "WH-PERF-01A $evidence case=$name " "$report")" -eq 1 || return 1
+                      done
+                      test "$(grep -c "WH-PERF-01A tenant_summary case=$name owners=100 " "$report")" -eq 1 || return 1
+                    done
+                    ;;
+                  TestNotificationPostgresPerformanceBurst)
+                    for burst in 16 32 64; do
+                      for mode in fail_fast wait8_10ms wait16_25ms wait32_50ms; do
+                        name="burst${burst}_$mode"
+                        grep -Eq "^[[:space:]]*--- PASS: $test/$name " "$report" || return 1
+                        for evidence in burst_result commercial_accounting commercial_latency commercial_reconcile; do
+                          test "$(grep -c "WH-PERF-01A $evidence case=$name " "$report")" -eq 1 || return 1
+                        done
                       done
                     done
-                  done
-                  ;;
-                TestNotificationPostgresPerformanceCommercialScope)
-                  test "$(grep -c 'WH-PERF-01A commercial_scope ' "$report")" -eq 1
-                  ;;
-                TestNotificationPostgresPerformanceContention)
-                  for name in pool admission_lock job_row_lock; do
-                    grep -Eq "^[[:space:]]*--- PASS: $test/$name " "$report"
-                    test "$(grep -c "WH-PERF-01A controlled_contention case=$name " "$report")" -eq 1
-                  done
-                  ;;
-                TestNotificationPostgresPerformanceReadback)
-                  for state in false true; do
-                    grep -Eq "^[[:space:]]*--- PASS: $test/persist_$state " "$report"
-                    test "$(grep -c "WH-PERF-01A readback_contract synthetic_persist=$state " "$report")" -eq 1
-                  done
-                  ;;
-              esac
+                    ;;
+                  TestNotificationPostgresPerformanceCommercialScope)
+                    test "$(grep -c 'WH-PERF-01A commercial_scope ' "$report")" -eq 1 || return 1
+                    ;;
+                  TestNotificationPostgresPerformanceContention)
+                    for name in pool admission_lock job_row_lock; do
+                      grep -Eq "^[[:space:]]*--- PASS: $test/$name " "$report" || return 1
+                      test "$(grep -c "WH-PERF-01A controlled_contention case=$name " "$report")" -eq 1 || return 1
+                    done
+                    ;;
+                  TestNotificationPostgresPerformanceReadback)
+                    for state in false true; do
+                      grep -Eq "^[[:space:]]*--- PASS: $test/persist_$state " "$report" || return 1
+                      test "$(grep -c "WH-PERF-01A readback_contract synthetic_persist=$state " "$report")" -eq 1 || return 1
+                    done
+                    ;;
+                esac
+              }
+              if ! check_closure_evidence; then
+                closure_failed=1
+                echo "WH-PERF-01A closure_test round=$round test=$test missing evidence FAIL"
+                continue
+              fi
               echo "WH-PERF-01A closure_test round=$round test=$test PASS"
             done
             echo "WH-PERF-01A closure round=$round collected; cumulative_failure=$closure_failed"
           done
           test "$closure_failed" -eq 0
-          echo "WH-PERF-01A closure 3 rounds, 4 commercial + 12 burst + 2 contract + 3 contention + 2 readback per round PASS; no skips"
+          echo "WH-PERF-01A closure 3 rounds, 4 commercial + 12 burst + 4 contract + 3 contention + 2 readback + 1 late-generation per round PASS; no skips"
