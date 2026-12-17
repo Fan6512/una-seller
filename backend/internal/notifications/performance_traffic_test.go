@@ -60,6 +60,7 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 	perfRequireIsolation(t)
 	ctx, p := testDatabase(t)
 	perfSeedSevenStores(t, ctx, p)
+	p = perfTracedPool(t, ctx, p)
 	topics := []string{testOrder, testShipment, "marketplace_claims"}
 	type load struct {
 		name        string
@@ -80,6 +81,9 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 		{"open_r100_d50", 100, 32, 50},
 		{"open_r100_d90", 100, 32, 90},
 		{"open_r100_no_monitor", 100, 32, 0},
+	}
+	if os.Getenv("WH_PERF_F1_COMPARE") == "1" {
+		cases = append(cases, load{"open_r500_no_monitor", 500, 32, 0})
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -126,6 +130,9 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 				lag       time.Duration
 				identity  perfIdentity
 				reason    string
+				stage     string
+				failure   string
+				phases    string
 			}
 			results := make([]sample, n)
 			slots := make(chan struct{}, tc.concurrency)
@@ -141,10 +148,10 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 			monitorCtx, stopMonitor := context.WithCancel(ctx)
 			defer stopMonitor()
 			monitorDone := make(chan struct{})
-			var waitSamples, waitingSamples, maxWaiters int
+			var waitSamples, waitingSamples, maxWaiters, holderSamples, holderIO, holderWAL, holderIdle int
 			go func() {
 				defer close(monitorDone)
-				if tc.name == "open_r100_no_monitor" {
+				if strings.HasSuffix(tc.name, "_no_monitor") {
 					return
 				}
 				ticker := time.NewTicker(5 * time.Millisecond)
@@ -154,9 +161,17 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 					case <-monitorCtx.Done():
 						return
 					case <-ticker.C:
-						var waiting int
-						err := monitor.QueryRow(monitorCtx, `SELECT count(*)::int FROM pg_stat_activity
-							WHERE datname=current_database() AND wait_event_type='Lock' AND wait_event='advisory'`).Scan(&waiting)
+						var waiting, holders, io, wal, idle int
+						err := monitor.QueryRow(monitorCtx, `WITH activity AS (
+							SELECT a.*, EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid=a.pid AND l.locktype='advisory' AND l.granted) AS holds
+							FROM pg_stat_activity a WHERE datname=current_database() AND pid<>pg_backend_pid()
+						) SELECT
+							count(*) FILTER (WHERE wait_event_type='Lock' AND wait_event='advisory')::int,
+							count(*) FILTER (WHERE holds)::int,
+							count(*) FILTER (WHERE holds AND wait_event_type='IO')::int,
+							count(*) FILTER (WHERE holds AND wait_event LIKE 'WAL%')::int,
+							count(*) FILTER (WHERE holds AND state='idle in transaction')::int
+							FROM activity`).Scan(&waiting, &holders, &io, &wal, &idle)
 						if err != nil {
 							if monitorCtx.Err() == nil {
 								t.Errorf("advisory wait sampling: %v", err)
@@ -168,6 +183,18 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 							waitingSamples++
 						}
 						maxWaiters = max(maxWaiters, waiting)
+						if holders > 0 {
+							holderSamples++
+						}
+						if io > 0 {
+							holderIO++
+						}
+						if wal > 0 {
+							holderWAL++
+						}
+						if idle > 0 {
+							holderIdle++
+						}
 					}
 				}
 			}()
@@ -214,11 +241,12 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 					began := time.Now()
 					resp, err := client.Do(req)
 					if err != nil {
-						results[i] = sample{status: -2, latency: time.Since(began), lag: began.Sub(scheduled), reason: "transport_unresolved"}
+						results[i] = sample{status: -2, latency: time.Since(began), lag: began.Sub(scheduled), reason: "transport_unresolved", identity: identity(child, topic, resource, event)}
 						return
 					}
 					resp.Body.Close()
-					results[i] = sample{status: resp.StatusCode, duplicate: duplicate, latency: time.Since(began), lag: began.Sub(scheduled), identity: identity(child, topic, resource, event), reason: resp.Header.Get("X-Perf-Reason")}
+					results[i] = sample{status: resp.StatusCode, duplicate: duplicate, latency: time.Since(began), lag: began.Sub(scheduled), identity: identity(child, topic, resource, event), reason: resp.Header.Get("X-Perf-Reason"),
+						stage: resp.Header.Get("X-Perf-Stage"), failure: resp.Header.Get("X-Perf-Error"), phases: resp.Header.Get("X-Perf-Phases")}
 				})
 			}
 			launchWall := time.Since(start)
@@ -269,7 +297,47 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 			}
 			t.Logf("WH-PERF-01A traffic_accounting case=%s scheduled=%d sent=%d transport_unresolved=%d persistence_unresolved=%d client_drop=%d peak_client_inflight=%d launch_wall=%s drain_wall=%s rejected_reasons=%v", tc.name, n, n-dropped, transport, unresolved, dropped, peak.Load(), launchWall, wall, reasons)
 			t.Logf("WH-PERF-01A traffic_latency case=%s new=(%s) duplicate=(%s) rejected=(%s)", tc.name, perfLatency(newLatency), perfLatency(duplicateLatency), perfLatency(rejectedLatency))
+			// Emit diagnostic counters even when the original zero-unresolved
+			// gate fails; this observation does not grant an ACK.
+			t.Logf("WH-PERF-F1 traffic_diagnostic case=%s pool_acquire_delta=%d pool_wait_delta=%s pool_empty_delta=%d advisory_samples=%d advisory_wait_samples=%d max_advisory_waiters=%d holder_samples=%d holder_io_samples=%d holder_wal_samples=%d holder_idle_samples=%d",
+				tc.name, after.AcquireCount()-before.AcquireCount(), after.AcquireDuration()-before.AcquireDuration(), after.EmptyAcquireCount()-before.EmptyAcquireCount(),
+				waitSamples, waitingSamples, maxWaiters, holderSamples, holderIO, holderWAL, holderIdle)
 			if transport != 0 || unresolved != 0 {
+				// The HTTP clients have drained. An independent connection
+				// obtains the same admission fence before inspecting data.
+				actual, generations, err := perfF1DiagnosticReadback(p)
+				var found, absent, preexisting, unknown int
+				for i, result := range results {
+					if result.status != -2 && result.reason != "persistence_unresolved" {
+						continue
+					}
+					state := "readback_unresolved"
+					generation := int64(-1)
+					if err != nil {
+						unknown++
+					} else {
+						generation = generations[perfF1ResourceKey(result.identity)]
+						switch {
+						case expected[result.identity] && actual[result.identity]:
+							state = "already_expected"
+							preexisting++
+						case actual[result.identity]:
+							state = "present_without_ack"
+							found++
+						case !actual[result.identity]:
+							state = "absent_at_fence"
+							absent++
+						}
+					}
+					t.Logf("WH-PERF-F1 uncertain case=%s index=%d synthetic_owner=%s topic=%s resource=%s event_key=%s status=%d stage=%s error_class=%s phases=%s readback=%s generation=%d",
+						tc.name, i, result.identity.owner, result.identity.topic, result.identity.resource, result.identity.key, result.status,
+						result.stage, result.failure, result.phases, state, generation)
+				}
+				t.Logf("WH-PERF-F1 reconcile case=%s uncertain=%d present_without_ack=%d absent_at_fence=%d already_expected=%d readback_unresolved=%d fence_ok=%t",
+					tc.name, transport+unresolved, found, absent, preexisting, unknown, err == nil)
+				if err != nil {
+					t.Logf("WH-PERF-F1 readback_error_class=%s", ackFailureClass(err))
+				}
 				t.Fatal("unresolved transport/persistence outcome; do not infer rollback or claim complete identity conservation")
 			}
 			perfAssertReceiptSet(t, ctx, p, expected)
