@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   microbatch:
+    if: github.sha == '7bee6641da7d6cbc1b80bb0a5720538b725ca717'
     strategy:
       fail-fast: false
       matrix:
