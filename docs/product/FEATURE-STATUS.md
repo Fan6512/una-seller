@@ -1,6 +1,6 @@
 # UNA Seller · 功能状态总台账
 
-> **唯一现行状态入口** · 更新时间：2026-12-16（北京时间）
+> **唯一现行状态入口** · 更新时间：2026-12-17（北京时间）
 >
 > 产品范围：Mercado Libre CBT 跨境运营 ERP。主链路：采集 → 工作稿/产品库 → AI 整理 → CBT 刊登 → 已刊登管理 → 订单、物流、售后与财务。
 >
@@ -11,7 +11,7 @@
 | 项目 | 当前已核实事实 |
 |---|---|
 | 仓库 | [Fan6512/una-seller](https://github.com/Fan6512/una-seller)，Public 仓库、Proprietary Software 专有许可；公开仓库不代表开源 |
-| 本次台账核对基线 | WB-06 专项收尾：`e1d192e2` 合并后 CI 已通过；此前同步基线 `26d3e4a3`，包含 #268/#271/#272 已合并台账证据（代码主线 `bbabb986` [CI 49503647812](https://github.com/Fan6512/una-seller/actions/runs/49503647812) 全绿，文档 [CI 49508159407](https://github.com/Fan6512/una-seller/actions/runs/49508159407) PASS）；#273 文档主线 `281383a6` [CI 49509110438](https://github.com/Fan6512/una-seller/actions/runs/49509110438) PASS；#274 合并主线 `01a35aa0` [主线 CI 49511276444](https://github.com/Fan6512/una-seller/actions/runs/49511276444) SUCCESS；本次文档核对至 `9fb8039a`，详见 DOC-01。非生产 revision，其他模块沿用既有证据，不声称本轮重新验收 |
+| 本次台账核对基线 | WB-06 专项收尾：`e1d192e2` 合并后 CI 已通过；此前同步基线 `26d3e4a3`，包含 #268/#271/#272 已合并台账证据（代码主线 `bbabb986` [CI 49503647812](https://github.com/Fan6512/una-seller/actions/runs/49503647812) 全绿，文档 [CI 49508159407](https://github.com/Fan6512/una-seller/actions/runs/49508159407) PASS）；#273 文档主线 `281383a6` [CI 49509110438](https://github.com/Fan6512/una-seller/actions/runs/49509110438) PASS；#274 合并主线 `01a35aa0` [主线 CI 49511276444](https://github.com/Fan6512/una-seller/actions/runs/49511276444) SUCCESS；本次文档核对至 `9fb8039a`，详见 DOC-01。本轮 WH-01/PERF-A 定向核对至 `d79aae11`，详见 Webhook 治理专项；非生产 revision，其他模块沿用既有证据，不声称本轮重新验收 |
 | 证据口径 | 以精确 PR HEAD 的实际执行 job 和部署回执为准；文档／scope 通过不等于产品验收 |
 | DS-06C | PR [#207](https://github.com/Fan6512/una-seller/pull/207) 已 Squash Merge，merge `1705e9763d63584e43234b35ce85bf2774486652`；代码 HEAD `c314b1bf`，文档 HEAD `8b9ec96d`。PR CI [48079780101](https://github.com/Fan6512/una-seller/actions/runs/48079780101) SUCCESS；174 项前端测试、editorUx 42/42、托管图片墙 35/35、TS/Vite、生产性能门禁与滚动几何门禁通过。Windows workflow [48079780236](https://github.com/Fan6512/una-seller/actions/runs/48079780236) SUCCESS，但原生 Tauri/签名按 scope 跳过；不等于真实 WebView2 验收；[#271](https://github.com/Fan6512/una-seller/pull/271) 已 Squash Merge（`805954f0b9eb3c2b6ee258ee8200d50e294afce2`），最终候选 `e29e16bc`，[PR CI 49490887858](https://github.com/Fan6512/una-seller/actions/runs/49490887858) SUCCESS（类目/Chromium 7/7、editorUx 45/45、组合校验 3/3，均零跳过；TS/Vite、100 SKU 布局及生产构建配对性能通过）；最终增量独立复审 0 阻断，用户确认实际渲染并冻结设计，待应用规格、颜色状态、净回款文案与来源数据保护四项整改闭环。[原合并 CI 49492703600](https://github.com/Fan6512/una-seller/actions/runs/49492703600) CANCELLED（后续文档提交触发并发取消，非测试失败）；由包含 #271 的 #268 合并主线 `bbabb986` [CI 49503647812](https://github.com/Fan6512/una-seller/actions/runs/49503647812) SUCCESS 补足完整回归证据（Chromium/类目 7/7、editorUx 45/45、组合校验 3/3，零跳过，100 SKU 布局/生产构建性能、TS/Vite 均通过）；接受现有窄栏响应式布局，原生 WebView2/IME/DPI、真实商品保存及端到端仍 NOT RUN，未部署、未发布、未 OTA |
 | 生产后端 | 最后经回执确认的 revision `f0b67f4f60c0a197073cebc5d689bd9dc29d5736`；0034–0036 与 T+120 有证据。本轮未回读生产，不能用 main 或健康检查推断更新已部署或业务全验收 |
@@ -84,7 +84,8 @@
 ### Webhook 治理专项（WH-01，P1）
 
 - [Issue #281](https://github.com/Fan6512/una-seller/issues/281) · WH-01A 生产只读审计 **AUDIT_COMPLETE / MEDIUM-HIGH**，报告级限定范围复审及 R1–R6 口径修订；[现场脱敏结论](https://github.com/Fan6512/una-seller/issues/281#issuecomment-7763406075)。不等于核心业务验收 PASS；现行页面订阅已由 F1 核实、独立投递暂停状态未知；存在核心事件未匹配和超时样本，未确认业务数据丢失。复用 OPS-01、OPS-03、WH-03/04/05/06，固定 92 个功能 ID 与各行既有状态不变。
-- [治理路线及门禁](../architecture/WH-01-GOVERNANCE-PLAN.md)：B1 PASS（现行页面 16 一级/25 展开项全勾选，独立暂停/grants UNKNOWN）；B2 DESK_REVIEW_COMPLETE / FIELD_REVIEW_COMPLETE_WITH_LIMITATIONS，F2/F3 PARTIAL，未知按功能启用及退订对象分阶段阻断；[现场脱敏回执](https://github.com/Fan6512/una-seller/issues/281#issuecomment-7764854743)。B3 [#284](https://github.com/Fan6512/una-seller/pull/284) 获批纯观测研发，F1–F4 整改候选（固定累计计数、独立 reporter、有界慢诊断、性能门禁与名称证据）；精确 HEAD CI/复审/合并待完成，生产发布及 B4+ HOLD，禁止生产变更。REL-04、WB-06E/E1 原有门禁不变，迁移核对独立处理。
+- [治理路线及门禁](../architecture/WH-01-GOVERNANCE-PLAN.md)：B1 PASS（现行页面 16 一级/25 展开项全勾选，独立暂停/grants UNKNOWN）；B2 DESK_REVIEW_COMPLETE / FIELD_REVIEW_COMPLETE_WITH_LIMITATIONS，F2/F3 PARTIAL，未知按功能启用及退订对象分阶段阻断；[现场脱敏回执](https://github.com/Fan6512/una-seller/issues/281#issuecomment-7764854743)。B3 [#284](https://github.com/Fan6512/una-seller/pull/284) 纯观测研发已合并（`bfc2ccac`，[主线 CI 49820423217](https://github.com/Fan6512/una-seller/actions/runs/49820423217) 5/5 PASS），生产发布及 B4+ HOLD，禁止生产变更。REL-04、WB-06E/E1 原有门禁不变，迁移核对独立处理。
+- **PERF-A 性能诊断：验收 PASS，已合并。** [#285](https://github.com/Fan6512/una-seller/pull/285) Squash Merge `d79aae11`，精确 HEAD `4561c758`，[专项 CI 49958347885](https://github.com/Fan6512/una-seller/actions/runs/49958347885) 144/144、0 SKIP/FAIL，[常规 CI 49958347958](https://github.com/Fan6512/una-seller/actions/runs/49958347958) 5/5，Windows scope PASS/实际构建 SKIPPED；[合并主线 CI 49962534785](https://github.com/Fan6512/una-seller/actions/runs/49962534785) 已触发，待完成核验。仅测试与诊断，非商用 SLA 或运行时优化；历史 420 slot 拒绝、8 unknown 及根因未知保留。最终数据、fixture 运行限制和 CI 范围见 [PERF-A 基线](../architecture/WH-PERF-01A-BASELINE.md)。[#286](https://github.com/Fan6512/una-seller/pull/286) B0/F0 纯架构设计 Draft，待独立评审及负责人冻结；未批准 B1/F1 实施、生产部署、订阅/Worker 或迁移。
 
 ## 4. 固定功能 ID 总表（92 项）
 
