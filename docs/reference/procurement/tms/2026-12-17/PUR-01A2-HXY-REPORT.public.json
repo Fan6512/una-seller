@@ -1,0 +1,1185 @@
+{
+  "archive_policy": "Public-safe derivative of user-provided sanitized report; tenant URL, exact timestamp and request trace IDs omitted. Preserve original locally. No raw payloads.",
+  "audit_date": "2026-12-17",
+  "stage": "PUR-01A2",
+  "live": true,
+  "tests": [
+    {
+      "test": "T1 account",
+      "endpoint": "/customer/customer/fetch/get_customer_info",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_types": {
+        "balance": [
+          "int"
+        ],
+        "code": [
+          "str"
+        ],
+        "customer": [
+          "dict"
+        ],
+        "customerId": [
+          "int"
+        ],
+        "customerName": [
+          "str"
+        ],
+        "data": [
+          "dict"
+        ],
+        "env": [
+          "str"
+        ],
+        "message": [
+          "str"
+        ],
+        "requestLogId": [
+          "int"
+        ],
+        "result": [
+          "str"
+        ],
+        "version": [
+          "int"
+        ]
+      },
+      "nonempty_fields": [
+        "balance",
+        "code",
+        "customer",
+        "customerId",
+        "customerName",
+        "data",
+        "env",
+        "message",
+        "requestLogId",
+        "result",
+        "version"
+      ]
+    },
+    {
+      "test": "T2 warehouse",
+      "endpoint": "/customer/warehouse/fetch/get_warehouse_list",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_types": {
+        "code": [
+          "str"
+        ],
+        "contactMobile": [
+          "str"
+        ],
+        "contactName": [
+          "str"
+        ],
+        "data": [
+          "dict"
+        ],
+        "env": [
+          "str"
+        ],
+        "fullAddress": [
+          "str"
+        ],
+        "list": [
+          "list"
+        ],
+        "message": [
+          "str"
+        ],
+        "requestLogId": [
+          "int"
+        ],
+        "result": [
+          "str"
+        ],
+        "version": [
+          "int"
+        ],
+        "warehouseId": [
+          "int"
+        ],
+        "warehouseName": [
+          "str"
+        ]
+      },
+      "nonempty_fields": [
+        "code",
+        "contactMobile",
+        "contactName",
+        "data",
+        "env",
+        "fullAddress",
+        "list",
+        "message",
+        "requestLogId",
+        "result",
+        "version",
+        "warehouseId",
+        "warehouseName"
+      ],
+      "row_count": 2
+    },
+    {
+      "test": "T3 platform",
+      "endpoint": "/customer/common/fetch/get_account_platform_list",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_types": {
+        "accountPlatformList": [
+          "list"
+        ],
+        "code": [
+          "str"
+        ],
+        "data": [
+          "dict"
+        ],
+        "env": [
+          "str"
+        ],
+        "message": [
+          "str"
+        ],
+        "name": [
+          "str"
+        ],
+        "platform": [
+          "str"
+        ],
+        "requestLogId": [
+          "int"
+        ],
+        "result": [
+          "str"
+        ],
+        "version": [
+          "int"
+        ]
+      },
+      "nonempty_fields": [
+        "accountPlatformList",
+        "code",
+        "data",
+        "env",
+        "message",
+        "name",
+        "platform",
+        "requestLogId",
+        "result",
+        "version"
+      ]
+    },
+    {
+      "test": "T4 site mapping",
+      "endpoint": "/customer/common/fetch/get_platform_and_site_info_list_map",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_types": {
+        "code": [
+          "str"
+        ],
+        "currencyCode": [
+          "NoneType",
+          "str"
+        ],
+        "data": [
+          "dict"
+        ],
+        "env": [
+          "str"
+        ],
+        "message": [
+          "str"
+        ],
+        "name": [
+          "str"
+        ],
+        "platformAndSiteInfoListMap": [
+          "dict"
+        ],
+        "requestLogId": [
+          "int"
+        ],
+        "result": [
+          "str"
+        ],
+        "site": [
+          "str"
+        ],
+        "version": [
+          "int"
+        ]
+      },
+      "nonempty_fields": [
+        "code",
+        "currencyCode",
+        "data",
+        "env",
+        "message",
+        "name",
+        "platformAndSiteInfoListMap",
+        "requestLogId",
+        "result",
+        "site",
+        "version"
+      ]
+    },
+    {
+      "test": "T5/T6/T7 wait_submit",
+      "endpoint": "/customer/order/fetch/search_order_page",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_types": {
+        "accountId": [
+          "NoneType"
+        ],
+        "code": [
+          "str"
+        ],
+        "customerId": [
+          "int"
+        ],
+        "data": [
+          "dict"
+        ],
+        "env": [
+          "str"
+        ],
+        "fullAddress": [
+          "NoneType",
+          "str"
+        ],
+        "gmtCreate": [
+          "str"
+        ],
+        "headPackages": [
+          "list"
+        ],
+        "isAlibbServiceOrder": [
+          "NoneType"
+        ],
+        "isCb": [
+          "int"
+        ],
+        "items": [
+          "NoneType",
+          "list"
+        ],
+        "logisticsCompany": [
+          "NoneType",
+          "str"
+        ],
+        "message": [
+          "str"
+        ],
+        "name": [
+          "NoneType",
+          "str"
+        ],
+        "orderId": [
+          "NoneType"
+        ],
+        "orderItemId": [
+          "NoneType"
+        ],
+        "orderList": [
+          "list"
+        ],
+        "orderStatus": [
+          "str"
+        ],
+        "packages": [
+          "list"
+        ],
+        "page": [
+          "int"
+        ],
+        "pageSize": [
+          "int"
+        ],
+        "platform": [
+          "str"
+        ],
+        "platformOrderId": [
+          "int"
+        ],
+        "platformOrderItemId": [
+          "int"
+        ],
+        "platformOrderPackageId": [
+          "int"
+        ],
+        "platformOrderSn": [
+          "str"
+        ],
+        "platformPackageId": [
+          "NoneType",
+          "str"
+        ],
+        "platformShopId": [
+          "str"
+        ],
+        "processStatus": [
+          "NoneType"
+        ],
+        "purchaseOrderList": [
+          "NoneType"
+        ],
+        "requestLogId": [
+          "int"
+        ],
+        "result": [
+          "str"
+        ],
+        "shopId": [
+          "int"
+        ],
+        "shopName": [
+          "str"
+        ],
+        "site": [
+          "str"
+        ],
+        "stage": [
+          "NoneType"
+        ],
+        "tab": [
+          "NoneType"
+        ],
+        "tailPackageCostFeeDetail": [
+          "NoneType"
+        ],
+        "total": [
+          "int"
+        ],
+        "trackingNo": [
+          "str"
+        ],
+        "version": [
+          "int"
+        ],
+        "warehouseId": [
+          "NoneType"
+        ],
+        "warehouseName": [
+          "NoneType"
+        ],
+        "waybillOssUrl": [
+          "NoneType"
+        ]
+      },
+      "nonempty_fields": [
+        "code",
+        "customerId",
+        "data",
+        "env",
+        "fullAddress",
+        "gmtCreate",
+        "isCb",
+        "items",
+        "logisticsCompany",
+        "message",
+        "name",
+        "orderList",
+        "orderStatus",
+        "packages",
+        "page",
+        "pageSize",
+        "platform",
+        "platformOrderId",
+        "platformOrderItemId",
+        "platformOrderPackageId",
+        "platformOrderSn",
+        "platformPackageId",
+        "platformShopId",
+        "requestLogId",
+        "result",
+        "shopId",
+        "shopName",
+        "site",
+        "total",
+        "trackingNo",
+        "version"
+      ],
+      "row_count": 4,
+      "rows_with_purchase": 0,
+      "rows_with_tracking": 4,
+      "rows_with_waybill": 0,
+      "note": "Sample only: store identity, label validity, and historical source not yet verified."
+    },
+    {
+      "test": "T5/T6/T7 part_submit",
+      "endpoint": "/customer/order/fetch/search_order_page",
+      "status": "PARTIAL",
+      "http_status": 200,
+      "business_result": "success",
+      "field_types": {
+        "code": [
+          "str"
+        ],
+        "data": [
+          "dict"
+        ],
+        "env": [
+          "str"
+        ],
+        "message": [
+          "str"
+        ],
+        "orderList": [
+          "list"
+        ],
+        "page": [
+          "int"
+        ],
+        "pageSize": [
+          "int"
+        ],
+        "requestLogId": [
+          "int"
+        ],
+        "result": [
+          "str"
+        ],
+        "total": [
+          "int"
+        ],
+        "version": [
+          "int"
+        ]
+      },
+      "nonempty_fields": [
+        "code",
+        "data",
+        "env",
+        "message",
+        "page",
+        "pageSize",
+        "requestLogId",
+        "result",
+        "total",
+        "version"
+      ],
+      "row_count": 0,
+      "note": "No usable sample; does not prove absence."
+    },
+    {
+      "test": "T5/T6/T7 wait_process",
+      "endpoint": "/customer/order/fetch/search_order_page",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_types": {
+        "accountId": [
+          "int"
+        ],
+        "code": [
+          "str"
+        ],
+        "customerId": [
+          "int"
+        ],
+        "data": [
+          "dict"
+        ],
+        "env": [
+          "str"
+        ],
+        "fullAddress": [
+          "str"
+        ],
+        "gmtCreate": [
+          "str"
+        ],
+        "headPackages": [
+          "list"
+        ],
+        "isAlibbServiceOrder": [
+          "int"
+        ],
+        "isCb": [
+          "int"
+        ],
+        "items": [
+          "list"
+        ],
+        "logisticsCompany": [
+          "str"
+        ],
+        "message": [
+          "str"
+        ],
+        "name": [
+          "str"
+        ],
+        "orderId": [
+          "int"
+        ],
+        "orderItemId": [
+          "int"
+        ],
+        "orderList": [
+          "list"
+        ],
+        "orderStatus": [
+          "str"
+        ],
+        "packages": [
+          "NoneType"
+        ],
+        "page": [
+          "int"
+        ],
+        "pageSize": [
+          "int"
+        ],
+        "platform": [
+          "str"
+        ],
+        "platformOrderId": [
+          "NoneType"
+        ],
+        "platformOrderItemId": [
+          "NoneType"
+        ],
+        "platformOrderSn": [
+          "NoneType",
+          "str"
+        ],
+        "platformPackageId": [
+          "NoneType",
+          "str"
+        ],
+        "platformShopId": [
+          "str"
+        ],
+        "processStatus": [
+          "str"
+        ],
+        "purchaseOrderList": [
+          "NoneType"
+        ],
+        "requestLogId": [
+          "int"
+        ],
+        "result": [
+          "str"
+        ],
+        "shopId": [
+          "NoneType",
+          "int"
+        ],
+        "shopName": [
+          "str"
+        ],
+        "site": [
+          "str"
+        ],
+        "stage": [
+          "str"
+        ],
+        "tab": [
+          "str"
+        ],
+        "tailPackageCostFeeDetail": [
+          "dict"
+        ],
+        "total": [
+          "str"
+        ],
+        "trackingNo": [
+          "str"
+        ],
+        "version": [
+          "int"
+        ],
+        "warehouseId": [
+          "int"
+        ],
+        "warehouseName": [
+          "str"
+        ]
+      },
+      "nonempty_fields": [
+        "accountId",
+        "code",
+        "customerId",
+        "data",
+        "env",
+        "fullAddress",
+        "gmtCreate",
+        "headPackages",
+        "isAlibbServiceOrder",
+        "isCb",
+        "items",
+        "logisticsCompany",
+        "message",
+        "name",
+        "orderId",
+        "orderItemId",
+        "orderList",
+        "orderStatus",
+        "page",
+        "pageSize",
+        "platform",
+        "platformOrderSn",
+        "platformPackageId",
+        "platformShopId",
+        "processStatus",
+        "requestLogId",
+        "result",
+        "shopId",
+        "shopName",
+        "site",
+        "stage",
+        "tab",
+        "tailPackageCostFeeDetail",
+        "total",
+        "trackingNo",
+        "version",
+        "warehouseId",
+        "warehouseName"
+      ],
+      "row_count": 1,
+      "rows_with_purchase": 0,
+      "rows_with_tracking": 1,
+      "rows_with_waybill": 0,
+      "note": "Sample only: store identity, label validity, and historical source not yet verified."
+    },
+    {
+      "test": "T5/T6/T7 has_process",
+      "endpoint": "/customer/order/fetch/search_order_page",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_types": {
+        "accountId": [
+          "int"
+        ],
+        "code": [
+          "str"
+        ],
+        "customerId": [
+          "int"
+        ],
+        "data": [
+          "dict"
+        ],
+        "env": [
+          "str"
+        ],
+        "fullAddress": [
+          "str"
+        ],
+        "gmtCreate": [
+          "str"
+        ],
+        "headPackages": [
+          "list"
+        ],
+        "isAlibbServiceOrder": [
+          "int"
+        ],
+        "isCb": [
+          "int"
+        ],
+        "items": [
+          "list"
+        ],
+        "logisticsCompany": [
+          "str"
+        ],
+        "message": [
+          "str"
+        ],
+        "name": [
+          "str"
+        ],
+        "orderId": [
+          "int"
+        ],
+        "orderItemId": [
+          "int"
+        ],
+        "orderList": [
+          "list"
+        ],
+        "orderStatus": [
+          "str"
+        ],
+        "packages": [
+          "NoneType"
+        ],
+        "page": [
+          "int"
+        ],
+        "pageSize": [
+          "int"
+        ],
+        "platform": [
+          "str"
+        ],
+        "platformOrderId": [
+          "NoneType"
+        ],
+        "platformOrderItemId": [
+          "NoneType"
+        ],
+        "platformOrderSn": [
+          "NoneType",
+          "str"
+        ],
+        "platformPackageId": [
+          "NoneType",
+          "str"
+        ],
+        "platformShopId": [
+          "str"
+        ],
+        "processStatus": [
+          "str"
+        ],
+        "purchaseOrderList": [
+          "NoneType"
+        ],
+        "requestLogId": [
+          "int"
+        ],
+        "result": [
+          "str"
+        ],
+        "shopId": [
+          "NoneType",
+          "int"
+        ],
+        "shopName": [
+          "str"
+        ],
+        "site": [
+          "str"
+        ],
+        "stage": [
+          "str"
+        ],
+        "tab": [
+          "str"
+        ],
+        "tailPackageCostFeeDetail": [
+          "dict"
+        ],
+        "total": [
+          "str"
+        ],
+        "trackingNo": [
+          "str"
+        ],
+        "version": [
+          "int"
+        ],
+        "warehouseId": [
+          "int"
+        ],
+        "warehouseName": [
+          "str"
+        ]
+      },
+      "nonempty_fields": [
+        "accountId",
+        "code",
+        "customerId",
+        "data",
+        "env",
+        "fullAddress",
+        "gmtCreate",
+        "headPackages",
+        "isAlibbServiceOrder",
+        "isCb",
+        "items",
+        "logisticsCompany",
+        "message",
+        "name",
+        "orderId",
+        "orderItemId",
+        "orderList",
+        "orderStatus",
+        "page",
+        "pageSize",
+        "platform",
+        "platformOrderSn",
+        "platformPackageId",
+        "platformShopId",
+        "processStatus",
+        "requestLogId",
+        "result",
+        "shopId",
+        "shopName",
+        "site",
+        "stage",
+        "tab",
+        "tailPackageCostFeeDetail",
+        "total",
+        "trackingNo",
+        "version",
+        "warehouseId",
+        "warehouseName"
+      ],
+      "row_count": 5,
+      "rows_with_purchase": 0,
+      "rows_with_tracking": 5,
+      "rows_with_waybill": 0,
+      "note": "Sample only: store identity, label validity, and historical source not yet verified."
+    },
+    {
+      "test": "T5/T6/T7 has_problem",
+      "endpoint": "/customer/order/fetch/search_order_page",
+      "status": "PARTIAL",
+      "http_status": 200,
+      "business_result": "success",
+      "field_types": {
+        "code": [
+          "str"
+        ],
+        "data": [
+          "dict"
+        ],
+        "env": [
+          "str"
+        ],
+        "message": [
+          "str"
+        ],
+        "orderList": [
+          "list"
+        ],
+        "page": [
+          "int"
+        ],
+        "pageSize": [
+          "int"
+        ],
+        "requestLogId": [
+          "int"
+        ],
+        "result": [
+          "str"
+        ],
+        "total": [
+          "int"
+        ],
+        "version": [
+          "int"
+        ]
+      },
+      "nonempty_fields": [
+        "code",
+        "data",
+        "env",
+        "message",
+        "page",
+        "pageSize",
+        "requestLogId",
+        "result",
+        "total",
+        "version"
+      ],
+      "row_count": 0,
+      "note": "No usable sample; does not prove absence."
+    },
+    {
+      "test": "T5/T6/T7 has_closed",
+      "endpoint": "/customer/order/fetch/search_order_page",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_types": {
+        "accountId": [
+          "int"
+        ],
+        "code": [
+          "str"
+        ],
+        "customerId": [
+          "int"
+        ],
+        "data": [
+          "dict"
+        ],
+        "env": [
+          "str"
+        ],
+        "fullAddress": [
+          "str"
+        ],
+        "gmtCreate": [
+          "str"
+        ],
+        "headPackages": [
+          "list"
+        ],
+        "isAlibbServiceOrder": [
+          "int"
+        ],
+        "isCb": [
+          "int"
+        ],
+        "items": [
+          "list"
+        ],
+        "logisticsCompany": [
+          "str"
+        ],
+        "message": [
+          "str"
+        ],
+        "name": [
+          "str"
+        ],
+        "orderId": [
+          "int"
+        ],
+        "orderItemId": [
+          "int"
+        ],
+        "orderList": [
+          "list"
+        ],
+        "orderStatus": [
+          "str"
+        ],
+        "packages": [
+          "NoneType"
+        ],
+        "page": [
+          "int"
+        ],
+        "pageSize": [
+          "int"
+        ],
+        "platform": [
+          "str"
+        ],
+        "platformOrderId": [
+          "NoneType"
+        ],
+        "platformOrderItemId": [
+          "NoneType"
+        ],
+        "platformOrderSn": [
+          "NoneType",
+          "str"
+        ],
+        "platformPackageId": [
+          "NoneType",
+          "str"
+        ],
+        "platformShopId": [
+          "str"
+        ],
+        "processStatus": [
+          "str"
+        ],
+        "purchaseOrderList": [
+          "NoneType"
+        ],
+        "requestLogId": [
+          "int"
+        ],
+        "result": [
+          "str"
+        ],
+        "shopId": [
+          "NoneType",
+          "int"
+        ],
+        "shopName": [
+          "str"
+        ],
+        "site": [
+          "str"
+        ],
+        "stage": [
+          "str"
+        ],
+        "tab": [
+          "str"
+        ],
+        "tailPackageCostFeeDetail": [
+          "dict"
+        ],
+        "total": [
+          "str"
+        ],
+        "trackingNo": [
+          "str"
+        ],
+        "version": [
+          "int"
+        ],
+        "warehouseId": [
+          "int"
+        ],
+        "warehouseName": [
+          "str"
+        ]
+      },
+      "nonempty_fields": [
+        "accountId",
+        "code",
+        "customerId",
+        "data",
+        "env",
+        "fullAddress",
+        "gmtCreate",
+        "headPackages",
+        "isAlibbServiceOrder",
+        "isCb",
+        "items",
+        "logisticsCompany",
+        "message",
+        "name",
+        "orderId",
+        "orderItemId",
+        "orderList",
+        "orderStatus",
+        "page",
+        "pageSize",
+        "platform",
+        "platformOrderSn",
+        "platformPackageId",
+        "platformShopId",
+        "processStatus",
+        "requestLogId",
+        "result",
+        "shopId",
+        "shopName",
+        "site",
+        "stage",
+        "tab",
+        "tailPackageCostFeeDetail",
+        "total",
+        "trackingNo",
+        "version",
+        "warehouseId",
+        "warehouseName"
+      ],
+      "row_count": 1,
+      "rows_with_purchase": 0,
+      "rows_with_tracking": 1,
+      "rows_with_waybill": 0,
+      "note": "Sample only: store identity, label validity, and historical source not yet verified."
+    },
+    {
+      "test": "T8 finance",
+      "endpoint": "/customer/finance/fetch/consume_detail_list",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_types": {
+        "accountId": [
+          "int"
+        ],
+        "afterBalance": [
+          "int"
+        ],
+        "amount": [
+          "int"
+        ],
+        "beforeBalance": [
+          "int"
+        ],
+        "bizRelatedId": [
+          "int"
+        ],
+        "code": [
+          "str"
+        ],
+        "consumeDetailList": [
+          "list"
+        ],
+        "customerId": [
+          "int"
+        ],
+        "data": [
+          "dict"
+        ],
+        "env": [
+          "str"
+        ],
+        "gmtCreate": [
+          "str"
+        ],
+        "message": [
+          "str"
+        ],
+        "page": [
+          "int"
+        ],
+        "pageSize": [
+          "int"
+        ],
+        "requestLogId": [
+          "int"
+        ],
+        "result": [
+          "str"
+        ],
+        "total": [
+          "str"
+        ],
+        "type": [
+          "str"
+        ],
+        "version": [
+          "int"
+        ],
+        "warehouseId": [
+          "int"
+        ],
+        "warehouseName": [
+          "str"
+        ]
+      },
+      "nonempty_fields": [
+        "accountId",
+        "afterBalance",
+        "amount",
+        "beforeBalance",
+        "bizRelatedId",
+        "code",
+        "consumeDetailList",
+        "customerId",
+        "data",
+        "env",
+        "gmtCreate",
+        "message",
+        "page",
+        "pageSize",
+        "requestLogId",
+        "result",
+        "total",
+        "type",
+        "version",
+        "warehouseId",
+        "warehouseName"
+      ],
+      "row_count": 4
+    }
+  ],
+  "meli_platform_candidates": [
+    "mercadolibre"
+  ],
+  "request_count": 11,
+  "overall": "PARTIAL",
+  "notes": [
+    "No business writes; no redirect; no retries.",
+    "No raw response values, secrets, order numbers or URLs retained.",
+    "Field presence does not prove actual logistics/label/fee semantics."
+  ]
+}
