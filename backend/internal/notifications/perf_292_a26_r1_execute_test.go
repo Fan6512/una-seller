@@ -277,4 +277,3 @@ func a26R1Measure(ctx context.Context, db *pgxpool.Pool, source string, rec *a26
 		rec.r.kind, rec.reason = "confirmed_no_ack", "late_confirmation"
 	}
 }
-
