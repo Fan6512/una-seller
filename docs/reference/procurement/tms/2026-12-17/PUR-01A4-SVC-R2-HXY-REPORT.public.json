@@ -1,0 +1,2695 @@
+{
+  "archive_policy": "Public-safe derivative of user-provided sanitized report; tenant URL, exact timestamp and request trace IDs omitted. Preserve original locally. No raw payloads.",
+  "audit_date": "2026-12-17",
+  "stage": "PUR-01A4-SVC-R2",
+  "live": true,
+  "tests": [
+    {
+      "test": "账户鉴权",
+      "endpoint": "/customer/customer/fetch/get_customer_info",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_paths": {
+        "code": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.customer": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.customer.balance": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.customer.customerId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.customer.customerName": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "env": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "message": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "requestLogId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "result": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "version": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        }
+      }
+    },
+    {
+      "test": "增值服务目录",
+      "endpoint": "/customer/pack_added_service/fetch/get_pack_added_service_list",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_paths": {
+        "code": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.alibbPackAddedServiceList": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.packAddedServiceList": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "env": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "message": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "requestLogId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "result": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "version": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        }
+      }
+    },
+    {
+      "test": "订单 A · 已处理历史订单",
+      "endpoint": "/customer/order/fetch/search_order_page",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_paths": {
+        "code": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].accountId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].appOrderStatus": {
+          "types": [
+            "NoneType"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].currency": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].customerExt": {
+          "types": [
+            "NoneType"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].customerId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].gmtCreate": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].gmtOrderStart": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].isAlibbServiceOrder": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].isCb": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items[].goodsSkuList": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].items[].headPackages": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items[].headPackages[].logisticsCompany": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items[].headPackages[].trackingNo": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items[].orderItemId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items[].platformOrderItemId": {
+          "types": [
+            "NoneType"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].items[].platformOuterSkuId": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items[].platformSkuId": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items[].purchaseOrderList": {
+          "types": [
+            "NoneType"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].items[].quantity": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].logisticsCompany": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].orderId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].orderStatus": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].packAddedServiceList": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].packages": {
+          "types": [
+            "NoneType"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].platform": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].platformOrderId": {
+          "types": [
+            "NoneType"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].platformOrderSn": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].platformPackageId": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].platformShopId": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].processStatus": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].shopId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].shopName": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].site": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].siteName": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].stage": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tab": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tailPackageCostFeeDetail": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tailPackageCostFeeDetail.tailPackageCustomerPackageAddedServiceFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tailPackageCostFeeDetail.tailPackageExtraFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tailPackageCostFeeDetail.tailPackageForwarderPackAddedServiceFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tailPackageCostFeeDetail.tailPackageFreight": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tailPackageCostFeeDetail.tailPackageLogisticsFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tailPackageCostFeeDetail.tailPackageOtherFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].trackingNo": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].warehouseId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].warehouseName": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.page": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.pageSize": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.total": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "env": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "message": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "requestLogId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "result": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "version": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        }
+      }
+    },
+    {
+      "test": "订单 B · 已处理历史订单",
+      "endpoint": "/customer/order/fetch/search_order_page",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_paths": {
+        "code": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].accountId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].appOrderStatus": {
+          "types": [
+            "NoneType"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].currency": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].customerExt": {
+          "types": [
+            "NoneType"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].customerId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].gmtCreate": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].gmtOrderStart": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].isAlibbServiceOrder": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].isCb": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items[].goodsSkuList": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].items[].headPackages": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items[].headPackages[].logisticsCompany": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items[].headPackages[].trackingNo": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items[].orderItemId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items[].platformOrderItemId": {
+          "types": [
+            "NoneType"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].items[].platformOuterSkuId": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items[].platformSkuId": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items[].purchaseOrderList": {
+          "types": [
+            "NoneType"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].items[].quantity": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].logisticsCompany": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].orderId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].orderStatus": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].packAddedServiceList": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].packAddedServiceList[].packAddedServiceId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].packAddedServiceList[].serviceFee": {
+          "types": [
+            "Decimal"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].packAddedServiceList[].serviceName": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].packages": {
+          "types": [
+            "NoneType"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].platform": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].platformOrderId": {
+          "types": [
+            "NoneType"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].platformOrderSn": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].platformPackageId": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].platformShopId": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].processStatus": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].shopId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].shopName": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].site": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].siteName": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].stage": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tab": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tailPackageCostFeeDetail": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tailPackageCostFeeDetail.tailPackageCustomerPackageAddedServiceFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tailPackageCostFeeDetail.tailPackageExtraFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tailPackageCostFeeDetail.tailPackageForwarderPackAddedServiceFee": {
+          "types": [
+            "Decimal"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tailPackageCostFeeDetail.tailPackageFreight": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tailPackageCostFeeDetail.tailPackageLogisticsFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tailPackageCostFeeDetail.tailPackageOtherFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].trackingNo": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].warehouseId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].warehouseName": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.page": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.pageSize": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.total": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "env": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "message": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "requestLogId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "result": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "version": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        }
+      }
+    },
+    {
+      "test": "消费流水 · 第 1 页",
+      "endpoint": "/customer/finance/fetch/consume_detail_list",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_paths": {
+        "code": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.consumeDetailList": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.consumeDetailList[].accountId": {
+          "types": [
+            "int"
+          ],
+          "present": 100,
+          "nonempty": 100
+        },
+        "data.consumeDetailList[].afterBalance": {
+          "types": [
+            "Decimal",
+            "int"
+          ],
+          "present": 100,
+          "nonempty": 100
+        },
+        "data.consumeDetailList[].amount": {
+          "types": [
+            "Decimal",
+            "int"
+          ],
+          "present": 100,
+          "nonempty": 100
+        },
+        "data.consumeDetailList[].beforeBalance": {
+          "types": [
+            "Decimal",
+            "int"
+          ],
+          "present": 100,
+          "nonempty": 100
+        },
+        "data.consumeDetailList[].bizRelatedId": {
+          "types": [
+            "int"
+          ],
+          "present": 100,
+          "nonempty": 100
+        },
+        "data.consumeDetailList[].customerId": {
+          "types": [
+            "int"
+          ],
+          "present": 100,
+          "nonempty": 100
+        },
+        "data.consumeDetailList[].gmtCreate": {
+          "types": [
+            "str"
+          ],
+          "present": 100,
+          "nonempty": 100
+        },
+        "data.consumeDetailList[].tabText": {
+          "types": [
+            "str"
+          ],
+          "present": 100,
+          "nonempty": 100
+        },
+        "data.consumeDetailList[].type": {
+          "types": [
+            "str"
+          ],
+          "present": 100,
+          "nonempty": 100
+        },
+        "data.consumeDetailList[].warehouseId": {
+          "types": [
+            "int"
+          ],
+          "present": 100,
+          "nonempty": 100
+        },
+        "data.consumeDetailList[].warehouseName": {
+          "types": [
+            "str"
+          ],
+          "present": 100,
+          "nonempty": 100
+        },
+        "data.page": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.pageSize": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.total": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "env": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "message": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "requestLogId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "result": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "version": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        }
+      }
+    },
+    {
+      "test": "消费流水 · 第 2 页",
+      "endpoint": "/customer/finance/fetch/consume_detail_list",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_paths": {
+        "code": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.consumeDetailList": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.consumeDetailList[].accountId": {
+          "types": [
+            "int"
+          ],
+          "present": 3,
+          "nonempty": 3
+        },
+        "data.consumeDetailList[].afterBalance": {
+          "types": [
+            "Decimal",
+            "int"
+          ],
+          "present": 3,
+          "nonempty": 3
+        },
+        "data.consumeDetailList[].amount": {
+          "types": [
+            "Decimal",
+            "int"
+          ],
+          "present": 3,
+          "nonempty": 3
+        },
+        "data.consumeDetailList[].beforeBalance": {
+          "types": [
+            "Decimal",
+            "int"
+          ],
+          "present": 3,
+          "nonempty": 3
+        },
+        "data.consumeDetailList[].bizRelatedId": {
+          "types": [
+            "int"
+          ],
+          "present": 3,
+          "nonempty": 3
+        },
+        "data.consumeDetailList[].customerId": {
+          "types": [
+            "int"
+          ],
+          "present": 3,
+          "nonempty": 3
+        },
+        "data.consumeDetailList[].gmtCreate": {
+          "types": [
+            "str"
+          ],
+          "present": 3,
+          "nonempty": 3
+        },
+        "data.consumeDetailList[].tabText": {
+          "types": [
+            "str"
+          ],
+          "present": 3,
+          "nonempty": 3
+        },
+        "data.consumeDetailList[].type": {
+          "types": [
+            "str"
+          ],
+          "present": 3,
+          "nonempty": 3
+        },
+        "data.consumeDetailList[].warehouseId": {
+          "types": [
+            "int"
+          ],
+          "present": 3,
+          "nonempty": 3
+        },
+        "data.consumeDetailList[].warehouseName": {
+          "types": [
+            "str"
+          ],
+          "present": 3,
+          "nonempty": 3
+        },
+        "data.page": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.pageSize": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.total": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "env": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "message": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "requestLogId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "result": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "version": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        }
+      }
+    }
+  ],
+  "limits": {
+    "max_requests": 7,
+    "concurrency": 1,
+    "interval_seconds": 1,
+    "max_finance_pages": 3
+  },
+  "notes": [
+    "Only fetch endpoints; no writes, retries, redirects or raw response retention.",
+    "No raw service names, order IDs or amounts in report.",
+    "Unit hypotheses compare user-reported CNY against API amounts; no transaction uniqueness or billing semantics proved."
+  ],
+  "services": {
+    "packAddedServiceList": {
+      "list_valid": true,
+      "count": 0,
+      "sample_truncated": false,
+      "duplicate_id_count_in_sample": 0,
+      "entries": []
+    },
+    "alibbPackAddedServiceList": {
+      "list_valid": true,
+      "count": 0,
+      "sample_truncated": false,
+      "duplicate_id_count_in_sample": 0,
+      "entries": []
+    }
+  },
+  "historical_orders": {
+    "A": {
+      "provided": true,
+      "shop_comparison_provided": true,
+      "list_path": "data.orderList",
+      "exact_match_count": 1,
+      "scoped_candidate_count": 1,
+      "coverage_complete": true,
+      "shop_match": true,
+      "candidate_identity": {
+        "orderId": "orderId_e682fd15988909bc0799",
+        "platformPackageId": "platformPackageId_1f54863ee94cde3d90d1",
+        "platformShopId": "platformShopId_0cbca93e9fb7652b5325",
+        "shopId": "shopId_75bc3295becbcbb954f2",
+        "warehouseId": "warehouseId_b253dfc13346c1c1f717",
+        "platformOrderSn": "platformOrderSn_f812b04b5be9e659e86b"
+      },
+      "order_services": {
+        "list_valid": true,
+        "count": 0,
+        "sample_truncated": false,
+        "duplicate_id_count_in_sample": 0,
+        "entries": []
+      },
+      "fee_fields": {
+        "tailPackageCostFeeDetail": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "tailPackageCostFeeDetail.tailPackageCustomerPackageAddedServiceFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "tailPackageCostFeeDetail.tailPackageExtraFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "tailPackageCostFeeDetail.tailPackageForwarderPackAddedServiceFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "tailPackageCostFeeDetail.tailPackageFreight": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "tailPackageCostFeeDetail.tailPackageLogisticsFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "tailPackageCostFeeDetail.tailPackageOtherFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        }
+      }
+    },
+    "B": {
+      "provided": true,
+      "shop_comparison_provided": true,
+      "list_path": "data.orderList",
+      "exact_match_count": 1,
+      "scoped_candidate_count": 1,
+      "coverage_complete": true,
+      "shop_match": true,
+      "candidate_identity": {
+        "orderId": "orderId_63d2f38c7f03b8310b9e",
+        "platformPackageId": "platformPackageId_dff2d13f3b3c953643e0",
+        "platformShopId": "platformShopId_8843d707c572cefd8009",
+        "shopId": "shopId_821ff16d6ecd25723b41",
+        "warehouseId": "warehouseId_3d2855b4f0af43aedd3d",
+        "platformOrderSn": "platformOrderSn_2b81453416a594ce2e3f"
+      },
+      "order_services": {
+        "list_valid": true,
+        "count": 1,
+        "sample_truncated": false,
+        "duplicate_id_count_in_sample": 0,
+        "entries": [
+          {
+            "service_alias": "service_604ed546b626301d6b41",
+            "id_type": "int",
+            "name_present": true,
+            "status": "unknown",
+            "fee_type": "Decimal",
+            "fee_parseable_nonnegative": true,
+            "fee_has_fraction": true,
+            "currency_field_present": false
+          }
+        ]
+      },
+      "fee_fields": {
+        "tailPackageCostFeeDetail": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "tailPackageCostFeeDetail.tailPackageCustomerPackageAddedServiceFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "tailPackageCostFeeDetail.tailPackageExtraFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "tailPackageCostFeeDetail.tailPackageForwarderPackAddedServiceFee": {
+          "types": [
+            "Decimal"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "tailPackageCostFeeDetail.tailPackageFreight": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "tailPackageCostFeeDetail.tailPackageLogisticsFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "tailPackageCostFeeDetail.tailPackageOtherFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        }
+      }
+    }
+  },
+  "finance": {
+    "window_start": "2026-10-01",
+    "window_end": "2026-12-18",
+    "pages": [
+      {
+        "page": 1,
+        "row_count": 100,
+        "total": 103,
+        "path": "data.consumeDetailList"
+      },
+      {
+        "page": 2,
+        "row_count": 3,
+        "total": 103,
+        "path": "data.consumeDetailList"
+      }
+    ],
+    "row_count": 103,
+    "pagination_count_complete": true,
+    "snapshot_consistency_confirmed": false,
+    "fee_types": {
+      "pack": {
+        "rows": 93,
+        "candidate_matches": 2,
+        "amount_types": {
+          "int": 93
+        },
+        "balance_relations": {
+          "BEFORE_MINUS_AFTER_EQUALS_AMOUNT": 93
+        },
+        "currency_present": 0,
+        "transaction_id_present": 0,
+        "entries": [
+          {
+            "matches": [
+              {
+                "target": "A",
+                "field": "orderId"
+              }
+            ],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [
+              {
+                "target": "B",
+                "field": "orderId"
+              }
+            ],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          }
+        ]
+      },
+      "pack_added": {
+        "rows": 10,
+        "candidate_matches": 1,
+        "amount_types": {
+          "Decimal": 9,
+          "int": 1
+        },
+        "balance_relations": {
+          "BEFORE_MINUS_AFTER_EQUALS_AMOUNT": 10
+        },
+        "currency_present": 0,
+        "transaction_id_present": 0,
+        "entries": [
+          {
+            "matches": [
+              {
+                "target": "B",
+                "field": "orderId"
+              }
+            ],
+            "type": "pack_added",
+            "amount_type": "Decimal",
+            "amount_has_fraction": true,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack_added",
+            "amount_type": "Decimal",
+            "amount_has_fraction": true,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack_added",
+            "amount_type": "Decimal",
+            "amount_has_fraction": true,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack_added",
+            "amount_type": "Decimal",
+            "amount_has_fraction": true,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack_added",
+            "amount_type": "Decimal",
+            "amount_has_fraction": true,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack_added",
+            "amount_type": "Decimal",
+            "amount_has_fraction": true,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack_added",
+            "amount_type": "Decimal",
+            "amount_has_fraction": true,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack_added",
+            "amount_type": "int",
+            "amount_has_fraction": false,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack_added",
+            "amount_type": "Decimal",
+            "amount_has_fraction": true,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          },
+          {
+            "matches": [],
+            "type": "pack_added",
+            "amount_type": "Decimal",
+            "amount_has_fraction": true,
+            "balance_relation": "BEFORE_MINUS_AFTER_EQUALS_AMOUNT",
+            "currency_field_present": false,
+            "transaction_id_candidates": {},
+            "biz_related_present": true
+          }
+        ]
+      }
+    },
+    "local_amount_comparisons": {
+      "A": {
+        "pack": {
+          "expected_provided": true,
+          "candidate_rows": 1,
+          "excluded_scope_rows": 0,
+          "unit_comparison": "MATCH_YUAN",
+          "transaction_uniqueness_confirmed": false,
+          "association_confirmed": false,
+          "shop_verified": true,
+          "count_coverage_complete": true,
+          "comparison_basis": "SINGLE_ROW"
+        },
+        "pack_added": {
+          "expected_provided": true,
+          "candidate_rows": 0,
+          "excluded_scope_rows": 0,
+          "unit_comparison": "NO_ROWS_NOT_PROOF_ZERO",
+          "transaction_uniqueness_confirmed": false,
+          "association_confirmed": false,
+          "shop_verified": true,
+          "count_coverage_complete": true
+        }
+      },
+      "B": {
+        "pack": {
+          "expected_provided": true,
+          "candidate_rows": 1,
+          "excluded_scope_rows": 0,
+          "unit_comparison": "MATCH_YUAN",
+          "transaction_uniqueness_confirmed": false,
+          "association_confirmed": false,
+          "shop_verified": true,
+          "count_coverage_complete": true,
+          "comparison_basis": "SINGLE_ROW"
+        },
+        "pack_added": {
+          "expected_provided": true,
+          "candidate_rows": 1,
+          "excluded_scope_rows": 0,
+          "unit_comparison": "MATCH_YUAN",
+          "transaction_uniqueness_confirmed": false,
+          "association_confirmed": false,
+          "shop_verified": true,
+          "count_coverage_complete": true,
+          "comparison_basis": "SINGLE_ROW"
+        }
+      }
+    },
+    "association_confirmed": false,
+    "fee_unit_confirmed": false,
+    "transaction_uniqueness_confirmed": false
+  },
+  "request_count": 6,
+  "overall": "PARTIAL",
+  "pending_gates": [
+    "费用匹配仅为样本假设；币种、单位、唯一流水、冲正及完整归属仍需核实",
+    "仓库费率和服务计费规则",
+    "实际提交增值服务未测试"
+  ]
+}
