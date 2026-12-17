@@ -131,6 +131,38 @@ jobs:
           go test -p 1 ./...
           go build ./...
 
+      - name: WH-PERF-B1A isolated PG17 prototype Race evidence
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          : "${TEST_DATABASE_URL:?PG17 test database is required}"
+          checkout="$(git rev-parse HEAD)"
+          [[ "$checkout" == "$GITHUB_SHA" ]]
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            [[ "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+            if [[ "$checkout" != "$PR_HEAD_SHA" ]]; then
+              git cat-file -p "$checkout" | grep -Fx "parent $PR_HEAD_SHA"
+            fi
+          else
+            PR_HEAD_SHA="$checkout"
+          fi
+          echo "PERF-B1A candidate_head=$PR_HEAD_SHA checkout=$checkout source_blob=$(git rev-parse HEAD:backend/internal/notifications/perf_b1a_capacity_test.go)"
+          report="$RUNNER_TEMP/wh-perf-b1a-race.log"
+          names=(TestPERFB1AExactCapacity TestPERFB1AProofReservationArithmetic)
+          pattern="$(IFS='|'; echo "${names[*]}")"
+          go test -race -v -p 1 -count=1 -run "^(${pattern})$" ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+            echo 'PERF-B1A evidence includes skipped or failed cases'
+            exit 1
+          fi
+          for name in "${names[@]}"; do
+            [[ "$(grep -Fc "=== RUN   $name" "$report")" == 1 ]]
+            [[ "$(grep -Ec "^--- PASS: ${name} \\(" "$report")" == 1 ]]
+          done
+          [[ "$(grep -Ec 'PERF-B1A PostgreSQL server_version_num=17[0-9]{4}$' "$report")" == "${#names[@]}" ]]
+          echo "PERF-B1A: ${#names[@]}/${#names[@]} top-level PG17 prototype cases PASS under Race, no skips; not a B1A stage exit"
+
       - name: WH-01B3 committed receipt and bounded topic evidence
         run: |
           set -euo pipefail
