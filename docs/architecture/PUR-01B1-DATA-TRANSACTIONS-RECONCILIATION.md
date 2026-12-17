@@ -1,8 +1,8 @@
-# PUR-01B1 · 采购履约数据、事务、费用对账与迁移合同 V0.3（轻量化及仓库库存调用）
+# PUR-01B1 · 采购履约数据、事务、费用对账与迁移合同 V0.4（库存调用最终收尾候选）
 
-状态：DESIGN / HOLD；按负责人批准的轻量及库存调用范围修订，待 B0 V1.4/B1 V0.3 增量复审，不是 DDL 或代码实现。
-上游：[PUR-01B V1.4](https://github.com/Fan6512/una-seller/blob/ba21715f576b264711188e99056c2cfe48fa1b98/docs/architecture/PUR-01B-PROCUREMENT-FULFILLMENT-ARCHITECTURE.md)；[V1.2 历史限定复审](PUR-01B-V1.2-FINAL-DESIGN-REVIEW.md) 不代替本次增量复审。
-源码基线 main 9b210fe4503b77f77fbce005a3e0aea240b896d5。原 V0.1 HEAD 82533fba4564b11ec1499bcffe6d979459459321。只解决独立履约记录、单表采购账户、现有财务兼容及两项打包费用候选；保留其余安全合同，增加库存查询、SKU匹配、订单提示和人工库存发货；不建设 WMS。物理命名/类型为候选，不分配迁移号，不执行 DDL。
+状态：DESIGN / HOLD；INV-R1～R6 设计收尾，待 B0 V1.5/B1 V0.4 最小增量复审与负责人冻结，不是 DDL 或代码实现。
+上游：[PUR-01B V1.5](https://github.com/Fan6512/una-seller/blob/767b757f8f0242c1a7a57787a0c28ec9130e7d68/docs/architecture/PUR-01B-PROCUREMENT-FULFILLMENT-ARCHITECTURE.md)；[V1.2 历史限定复审](PUR-01B-V1.2-FINAL-DESIGN-REVIEW.md) 不代替本次增量复审。
+源码基线 main 9b210fe4503b77f77fbce005a3e0aea240b896d5。本轮审查基线 V1.4/B1 V0.3 HEAD 5eb3a2df743203eca7db7af3a55a08ad2c1ea822。只解决独立履约记录、单表采购账户、现有财务兼容及两项打包费用候选；保留其余安全合同，增加库存查询、SKU匹配、订单提示和人工库存发货；不建设 WMS。物理命名/类型为候选，不分配迁移号，不执行 DDL。
 
 ## 1. 现行合同与冲突边界
 
@@ -32,7 +32,7 @@ migrations.go 当前最后登记0046（0037 空号不得回填）。不占用下
 | order_anchor / line_anchor | order anchor UUID；当前 Core scope 唯一绑定；line(anchor_id,line_id) | 保存 verified parent/child/site/logistic/order、pack/shipment、source revision；历史 scope 不覆盖；ElementID 可空，ItemID/VariationID 可能不唯一，缺可靠行映射则人工核对 |
 | purchase_order / purchase_line | (buyer canonical account,external_order_id) 唯一；采购行按 verified source line identity | 人工未知 buyer 仅内部 ID，不能与官方单自动合并；币种、付款/退款观察、数量/版本 |
 | domestic_package / package_line | package UUID；已验证 provider package ID 按账号唯一；line(package_id,line_id) | carrier+tracking 为证据非全局主键；人工运单不虚构采购行；商品数量与来源 |
-| allocation | id；唯一 current edge(销售行,采购行/手工来源,包裹行) | quantity、状态、revision、金额分摊引用；已提交历史不可删除；FK 同 owner；缺采购行允许手工来源但不得伪造成本 |
+| allocation | id；执行/销售行+明确来源分支的幂等边唯一 | domestic_tracking 为采购行/国内包裹；warehouse_stock 为独立 execution + 物理库存键 + 数量，保存 reserved/未反映占用及结算证据；库存不造采购行或包裹，不依赖可删除缓存/映射/店铺/账号 FK；历史防重不级联删除 |
 | execution / execution_claim | execution UUID；canonical conflict key UNIQUE | 独立稳定身份、必要 owner scope/状态；不级联依赖 Core 或可删除采购账户；见 §3 |
 | plan / approval | (execution_id,revision)；approval id | 目标货代、仓库、商品/数量/运单、服务报价/来源、授权快照与时限；历史不可变；当前指针 CAS |
 | attempt / request_dedup | attempt UUID；(execution_id,attempt_seq) unique；(owner,action,request_id) unique | payload hash、approval、permit、lease epoch、回执、状态；安全历史随独立 execution 保存，不依赖易删除订单/凭据 |
@@ -53,13 +53,13 @@ claim、必要 attempt、请求许可和远端绑定不引用会 CASCADE 删除�
 
 ## 4. 事务、锁及状态表
 
-统一顺序：Core 当前授权 store 行 FOR SHARE（排序 store UUID，核对 parent、唯一 child、site/logistic、connected、verified）→ 已有关联订单行 FOR NO KEY UPDATE（完整复合键排序）→ 采购账户及绑定授权行（确定性排序，核对独立 auth_revision；撤权/凭据变更与发送许可 CAS 互斥）→ 新身份/冲突 key 的持久 guard 行（先排序去重、INSERT ON CONFLICT 再锁已有行，首写竞争由唯一约束序列化）→ 采购/销售/国内包裹或仓库 SKU 容量（固定类别+ID 排序）→ allocation/execution/plan/approval/attempt 或费用候选行（按固定类及 ID 排序）。凡需多 scope 必须一次按全序取得，不后追加逆序锁；跨域冲突/旧 writer 清单审计后才冻结最终锁顺序。所有事务有 deadline、有限重试仅限纯本地且确定未提交的事务；commit 未知通过持久 request/permit/候选 revision 读回，不重放远端。网络读取/写入在独立阶段，不占 SQL 连接等待。
+统一顺序：Core 当前授权 store 行 FOR SHARE（排序 store UUID，核对 parent、唯一 child、site/logistic、connected、verified）→ 已有关联订单行 FOR NO KEY UPDATE（完整复合键排序）→ 采购账户及绑定授权行（确定性排序，核对独立 auth_revision；撤权/凭据变更与发送许可 CAS 互斥）→ 新身份/冲突 key 的持久 guard 行（先排序去重、INSERT ON CONFLICT 再锁已有行，首写竞争由唯一约束序列化）→ 商品映射行及采购/销售/国内包裹或仓库 SKU 容量（固定类别+ID 排序）→ allocation/execution/plan/approval/attempt 或费用候选行（按固定类及 ID 排序）。凡需多 scope 必须一次按全序取得，不后追加逆序锁；跨域冲突/旧 writer 清单审计后才冻结最终锁顺序。所有事务有 deadline、有限重试仅限纯本地且确定未提交的事务；commit 未知通过持久 request/permit/候选 revision 读回，不重放远端。网络读取/写入在独立阶段，不占 SQL 连接等待。
 
-T-ALLOC：授权及所有容量锁 → 读取版本与实际占用 → 校验新 reserved+committed 不超 sales/purchase（存在时）/package 容量 → CAS 写关系/占用/分摊 → commit。draft 不占用；reserved/committed 均占用；UNKNOWN 维持占用；只有安全未发才能 released。退款/少发使容量低于历史占用则冻结新增、差异/冲正另记，不能篡改已提交。
+T-ALLOC：授权及所有容量锁 → 读取版本与实际占用 → 按来源分支核算 → CAS 写关系/占用/分摊 → commit。国内运单分支检验 reserved+committed 不超销售/采购（存在时）/包裹容量；库存分支检验销售行数量、最新 available 与同物理库存键全部未反映占用，遵守 §9.3 T-STOCK-RESERVE/PERMIT。库存源不要求采购行或国内包裹。draft 不占用；UNKNOWN 保留占用；未消费许可且确知未发才能安全释放；已核实成功的库存分配保留历史，额外占用只在权威反映证据成立时结算，不能与历史 committed 数量混为一谈。
 
 T-PLAN：核对当前订单/映射/身份/冲突声明与用户确认 → 唯一 execution + claim + plan revision + approval + request_dedup 同一事务；重复相同 request_id 先重新授权再返回原记录，异 payload 冲突；不重新生成发送许可。approval 绑定全部实质字段、价格上限/期限及自动补运单来源。T-RESERVE：短事务领取 bounded lease，递增 epoch，permit 保持 unused。T-PREFLIGHT：事务外精确查询货代/官方事实，保存 observation version；分页/状态不完整、已有外部处理、共享/多义一律禁止新发。
 
-T-PERMIT：同一事务锁当前身份/授权、相关 plan+approval+attempt，校验 lease epoch、revision、有效期、撤销、订单取消与 observation freshness；CAS unused→consumed、dispatching，保存最终字节指纹。只有原 CAS 确认提交者可以调用一次禁重试 HTTP。commit ack 丢失即便事后读到 consumed，也只回查。T-CANCEL 与 T-PERMIT 互斥：unused 可原子作废；consumed 只能标待核实并尽力取消本地 I/O，不能保证未发。T-RESULT：保存回执/错误/fencing，success→acknowledged_pending_verify，网络/不明错误→outcome_unknown；过期 Worker 仅 append 观察。T-VERIFY：有界只读回查；匹配事实与本次归因分离；远端已存在阻断新写。UNKNOWN 新许可仅满足 V1.4 F2 全部权威条件，人工重新授权不是豁免。
+T-PERMIT：同一事务锁当前身份/授权、相关 plan+approval+attempt，校验 lease epoch、revision、有效期、撤销、订单取消与 observation freshness；CAS unused→consumed、dispatching，保存最终字节指纹。只有原 CAS 确认提交者可以调用一次禁重试 HTTP。commit ack 丢失即便事后读到 consumed，也只回查。T-CANCEL 与 T-PERMIT 互斥：unused 可原子作废；consumed 只能标待核实并尽力取消本地 I/O，不能保证未发。T-RESULT：保存回执/错误/fencing，success→acknowledged_pending_verify，网络/不明错误→outcome_unknown；过期 Worker 仅 append 观察。T-VERIFY：有界只读回查；匹配事实与本次归因分离；远端已存在阻断新写。UNKNOWN 新许可仅满足 V1.5 F2 全部权威条件，人工重新授权不是豁免。
 
 | 状态 | permit | 可恢复动作 |
 |---|---|---|
@@ -103,12 +103,12 @@ D1 首次隔离建议读并发1/账号、写0、页<=100、费用每轮最多3�
 | G4 费用 | §5 两项候选重算、重复/缺项/异常、金额单位、scope、人工覆盖/版本竞争、现有利润及 OPS 回归 |
 | G5 迁移 | 旧表/旧 API 行为保持、两次迁移、重启、未知/零、回退、凭据与历史 claim 保留 |
 | G6 资源 | 慢 provider/429/大队列/UNKNOWN、同时核心 webhook/订单/复制，现有门禁不降低，实际耗时/连接池/请求计数 |
-| G8 库存调用 | §9 映射与权限、库存读/陈旧/不足、跨店最后一件争用、预留与远端锁定证据、正常采购/库存互斥、UNKNOWN 与切换来源、旧财务兼容 |
+| G8 库存调用 | §9/10：最终库存降至零、当前预留不重复扣减、正常刷新不要求重批、跨店最后一件、删除/重连保留未知占用、映射 writer/permit 竞争、按需出库证据及观察回退、正常采购/库存互斥、旧成本兼容 |
 | G7 外部试点 | A4 待提交身份、面单、只读与写入独立权限、单笔试点另批；服务目录非空与增值写入独立门禁 |
 
 ## 8. 本次轻量修订裁决
 
-B1 V0.3 DESIGN/HOLD：三项修补、财务收缩及库存调用已落实到设计，待增量复审。旧级联与 AI/翻译凭据表、利润字段/Hash 维持原样；独立执行安全记录、采购账号单表、两项费用候选与现有成本确认是本版目标。仍需完成列级 DDL、最终锁图/全部 writer、加密及留存参数、资源预算与验收 fixture。未批准业务实现、实际迁移、代打包、自动入账、回调或生产启用；A4 自然样本独立补证，不重复 SVC/R2。
+B1 V0.4 DESIGN/HOLD：INV-R1～R6 设计收尾待最小增量复审。保留独立履约记录、采购账号单表、两项费用候选及现有成本确认。库存只增加 SKU 映射/最新库存观察；占用复用独立 execution/allocation。仍须冻结列级 DDL、实际 writer/锁图、加密留存与有界预算/验收 fixture；本版不批准实现、迁移、真实库存发货、自动入账、回调或生产启用。
 
 ## 9. 库存查询、SKU 映射、订单提醒与人工调用合同
 
@@ -120,20 +120,31 @@ mapping 的销售侧使用当前授权的完整店铺/站点/物流/child seller
 
 ### 9.2 读取与 UI
 
-D1 新增两个只读白名单 POST /customer/goods/fetch/search_goods_list 和 /customer/goods_sku_warehouse/fetch/search_goods_sku_warehouse_list；文档支持货品 SKU 过滤/批量货品列表、仓库及 SKU 库存过滤，分页与实际类型需要取证。集中同步使用既有账号级预算、单活租约；页/条数/内存/时间有界，部分或失败不清零，已删除/失效商品以明确证据标记。只保留最新可信数量、观察时间、同步状态/最近尝试时间，过期标陈旧；订单列表无逐单外部请求。打开提交弹窗与确认前精确读目标仓/SKU，核验 account/customer/warehouse/sku 归属，不在 SQL 事务内请求。前台显示按仓可用数量、更新时间、规格与不足/未知；无映射提示待匹配而非零库存。映射确认、库存提醒和选择在现有商品库/订单工作台/代打包弹窗内，不加一级菜单。
+D1 新增三个只读白名单：POST /customer/goods/fetch/search_goods_list，POST /customer/goods_sku_warehouse/fetch/search_goods_sku_warehouse_list，及按需 POST /customer/goods_sku_warehouse/fetch/search_goods_sku_warehouse_log_list（销售出库证据，独立验证后启用）。前两者集中同步复用账号级预算、单活租约；页/条数/内存/时间有界，部分/失败不清零；只保留最新可信数量与时间/状态。订单列表不逐单外部请求。弹窗与最终发送前精确读取目标仓/SKU，验证账号/客户/仓/SKU，外部请求不占 SQL 事务。出入库查询只针对必要订单，按已证 warehouseId、OuterId、bizCode=order_out_storage、bizNo、有界日期及分页；身份过滤及数量/时序语义待 A4-INV，不长期同步或保存流水。前台显示按仓可用量、更新时间、规格、不足/未知/待匹配；无映射不等于零库存。使用现有商品库/订单工作台/代打包弹窗，不加一级菜单。
 
 ### 9.3 同一执行身份、数量预留与远端回查
 
-plan/approval 增 source_mode（domestic_tracking 或 warehouse_stock）、warehouse、映射 revision、SKU ID/OuterId、调用数量及库存观察版本；两种模式互斥且共用同一稳定 execution 与 claim，不能由 source_mode 改变执行身份。P0 全量单一来源、整单单商品，混合来源/部分调用/跨仓拆分 HOLD。已有实际采购或在途记录需人工核实后才能改源；已消费 permit、UNKNOWN 或已提交不能切换源发第二次。普通采购不占用仓库库存。
+plan/approval 增 source_mode（domestic_tracking 或 warehouse_stock）、目标账号/仓、映射 revision、SKU ID/OuterId、调用数量及初始库存观察证据。用户批准的是实质货源/商品/数量等条件，正常库存刷新不修改批准内容；独立记录最后校验 observation revision 及 payload 指纹。两种模式互斥并共用同一稳定 execution/claim；P0 单商品、单仓、1:1、全量单一来源。已有实际采购/在途先人工核实；已消费 permit、UNKNOWN 或已提交不能切换来源再发；普通采购不占用库存。
 
-T-STOCK-RESERVE：在 §4 既有锁序下取得当前 Core 授权/订单、货代账号及映射/仓库 SKU 的容量锁（共享物理库存键为 canonical account+warehouse+goodsSkuId，不能按 store 分开），验证 source_mode、mapping revision、已核实 observation revision 及新鲜度，在同一事务按 availableStockNum 减尚未证明被该观察反映的本地占用核算，数量充足才写 allocation/reserved；两个订单抢最后一件只能一个取得本地预留。复用 allocation 的独立来源分支，库存分配不造采购行或国内包裹；P0 全部数量匹配销售行。库存刷新由相同容量锁/CAS 保护，不能用陈旧回包覆盖新版本。若预留或数量变化，重新确认；无库存证明不发。
+T-STOCK-RESERVE：按 §4 顺序取得当前 Core 授权/订单、账号绑定、执行冲突键、映射与物理库存容量锁（canonical account+warehouse+goodsSkuId，不按店铺隔离），校验当前映射 revision、观察版本/新鲜度与 source_mode。令 q 为批准数量，U_other 为同物理键其他未被当前可信观察反映的本地占用，要求 available>=U_other+q；在同一事务写/更新本单幂等 reserved，原预留不得重复计入。首写由唯一键+持久 guard 序列化；不存在缓存时禁止新发，不意味着既有占用为零。两个订单争最后一件只能一个取得预留。库存刷新按同物理键容量锁/CAS 发布观察；请求代次需 fencing，旧回包不得覆盖更新观察。
 
-T-PERMIT：事务外最后精确刷新与远端订单身份/状态核对，许可事务复核当前授权、映射/观察版本、数量预留及当前审批，再消费唯一 permit；原 CAS 确认者才发送一次。使用既有 submit API 的 items[].goodsSkuList=[{goodsSkuOuterId:string,quantity:integer}]，不发送 headPackages/purchaseOrderList；不直接调用出库操作。T-VERIFY：回查货代订单 goodsSkuList、仓库、商品、数量及状态；库存锁定/扣减的因果归属需要权威证据，不能仅以 available 变化推断某次执行成功。
+T-PERMIT（库存分支）：事务外最后精确刷新与远端订单状态核对；若读取失败/缺字段/多义/过期则禁止发送，不能退回旧缓存当本次新鲜证据。许可事务按 §4 再取得映射及容量锁，复核当前授权、未过期 approval、映射 revision、当前有效观察 revision、真实 SKU/OuterId/仓/数量及本单有效未反映预留 q。重新读取全部其他未反映占用 U_other，要求 available>=U_other+q；不只检查预留存在，不将本单重复扣减。观察版本竞争则在有界范围重新精确读/核对；正常成功刷新、数量仍足且实质条件不变不要求用户重新点击；实质条件变更/不足停止并重新确认后才恢复。只有上述检查与原 permit CAS 同事务提交确认者可一次发送。payload 仅 items[].goodsSkuList=[{goodsSkuOuterId:string,quantity:integer}]，不传 headPackages/purchaseOrderList。
 
-本地预留不是远端锁定。未消费 permit 且确认无副作用可释放；发送中/UNKNOWN 不释放；已核实成功后，仅在有证据其占用已被当前远端库存观察反映时解除本地额外扣减，历史执行/数量关联仍保留。无法证明时保守冻结该 SKU 新调用并人工回查；不以租约到期、刷新次数或 TTL 自动释放。远端其他 ERP/仓库写入无法用本地锁排除；库存模式真实试点必须确认货代原子占用/不足拒绝及回查能力，否则仅提供查询/提醒。库存不足提示用户可正常采购，但仅在未发送且无在途风险时切换；不自动发货/补购。所有网络阶段不占数据库事务。
+T-VERIFY/SETTLE：核实远端订单 goodsSkuList、仓库、SKU、数量及状态，提交事实和库存反映事实分开。仅在能证实特定执行的锁定/出库及其已被当前可用库存观察反映时，原子标记该占用 reflected（保留数量与执行历史），不再额外扣减。可选按需 order_out_storage 回查：必须确认 bizNo 过滤/bizRelatedId 对应的远端订单、完整页范围、账号/仓/SKU、数量方向与单位、事件完成与最新库存观察的因果顺序；空/重复/多义日志、总量变化或时间接近均不是证明。出库日志不能单独证明预占或库存已刷新。新观察回退/无法维持反映证明时保守重新计入或冻结该 SKU，禁止旧证据静默释放。不能因库存已反映解除 F2 的 UNKNOWN 执行防重。未消费许可且确知未发才可原子释放；发送中/UNKNOWN 保留占用，除非按 F2 证明无副作用或已核实提交且权威反映成立。其他 ERP/仓库并发不受本地锁控制，必须独立验证远端原子占用/不足拒绝；否则仅查询提醒或相关 SKU HOLD。
 
 ### 9.4 成本与独立验收
 
-库存单位参考成本×已核调用数量产生候选，人工确认，不使用库存会计、批次 FIFO 或自动成本结转。旧 meli_order_purchases.purchase_order_id 必填并有数字校验，库存模式无真实采购号不能伪造；首版显示候选、保留现有人工成本或未知，后续单独评审最小合法成本入口。pack+pack_added 继续 §5 轻量方案，不修改 FIN/OPS 算法。
+库存单位参考成本×已核调用数量形成候选，人工确认；现有 0005_meli_order_purchases.sql 的 purchase_order_id NOT NULL 且 8–40 位数字。最小候选为原订单级采购成本行增加明确来源区分：正常采购仍要求真实合法 purchase_order_id；仅经核实库存发货分支允许 NULL，保留原 cost_cny 和人工来源/版本保护。不得使用空字符串、假数字或伪造1688单号。旧 API/TS/查询/过滤、expected/actual revision、旧客户端读写拒绝策略及加法迁移/不可安全回退时的保护，需在 B1 列级合同中审定；若原 cost_source 与来源语义冲突另设最小来源判别，不重构财务。未验收前只显示候选/保留原人工成本或未知。pack+pack_added 继续 §5；FIN/OPS 算术和净额确认 Hash 不变，不建库存成本账本。
 
-A4-INV 先只读取证实际目录、账号、仓库、SKU、数量、精确过滤和分页；空样本为 PARTIAL/NOT RUN，不人为创建货品或库存。D1/F 查询/映射/提醒先独立验收；D2 库存 mock/PG17 与普通采购分开验收且共用防重测试。最低用例：无/错颜色/尺寸/单位映射、跨账号同 SKU、跨店共享库存、在途与预占不可用、陈旧/空/失败不当0、两个订单争最后一件、旧 Worker 刷新、取消/切换来源、UNKNOWN 保留、已反映远端占用不重复扣减、外部 ERP 并发及库存不足拒绝、实际采购成本不默认为0。真实库存发货另批单笔试点，验证面单、货代锁定/扣减及订单回查；无库存或未通过不阻断普通采购模式。当前无实现、迁移、真实读取/写入或启用。
+A4-INV 只读取证货品、仓库库存、实际 ID/数量类型、精确过滤及分页，并在有真实历史销售出库样本时按需核实日志关联、数量/时间语义。无样本 PARTIAL/NOT RUN，不造货品/库存/订单；不能以只读日志证明远端原子锁定。D1/F 查询/映射/提醒与 D2 库存写入分别验收。真实库存发货另批单笔试点；无样本不阻断普通采购模式。当前无实现、迁移、真实读取/写入或启用。
+
+## 10. INV-R1～R6 收尾合同与最小复审门禁
+
+- R1：许可事务复算公式与原预留自排除见 §9.3。测试初始2、预留1、最终0必须零发送；available=1、仅本单预留1可发送；两个不同订单争1仅一方取得；正常观察版本推进无需重批，实质变化/不足/读取失败必须阻断。每例核对 permit 及模拟 HTTP 写次数。
+- R2：库存占用沿独立 execution/allocation 保存稳定物理库存键、批准数量、attempt/状态及必要反映证据。FK 不允许从 Core order/store、映射、库存缓存或可删除账号级联消除；映射解绑、账号断开、物理删除、缓存重建/清理、重启后重新聚合全部未决占用。去标识或清理不释放未知防重与数量；不可恢复身份则冻结物理键/账户。已消费许可历史不因撤权删除。测试实际删除路径，不仅软断开。
+- R3：按需日志只读，关联与因果未证不自动释放。测试精确匹配、错误订单/仓/SKU、部分或重复页、出库晚于库存观察、日志空、观察回退、未出库但已锁定；仅权威证明可结算额外占用，UNKNOWN 不得因此解锁执行身份。若无法取得证明，保留人工核实与相关 SKU 暂停，普通采购不受影响（同执行 UNKNOWN 除外）。不新建出入库镜像。
+- R4：所有 mapping writer（确认/改绑/失效/删除）、目录身份失效与 T-PERMIT 采用一致锁序及 CAS；映射旧版保持可审计或最小安全身份独立保存。最终校验 ID/OuterId 唯一对应、goodsClass、规格、单位、账号与仓。许可前改绑使旧任务零写；许可后不能保证原 HTTP 未发，依 F2 回查且不重发。测试并发改色/改 SKU/删除/重绑与发送、旧回包。
+- R5：§9.4 为最小兼容候选，不批准 DDL。列级审查必须验证现有保存接口与前端校验、空采购号的订单筛选/显示/导出、expected/actual revision、人工成本 CAS、旧客户端拒绝破坏库存分支、迁移/回退与未知/显式0。先保留候选，成本兼容未验收不阻断库存只读/提醒。
+- R6：B0 V1.5 §2/4/6/7/10/16 与 B1 §2/4/9 对齐：三个只读库存接口、库存单商品单仓/正常采购多商品独立、来源分配明确互斥、同一执行身份、保留未知及成本边界。无新业务能力或数据表扩张。
+
+整改已写入候选，待精确 HEAD 最小增量复审；不要将设计改动称为运行验收。B1 仅剩必要字段/约束/事务及 writer 冲突、资源和 fixture 的收敛；A4-INV 可并行只读取证，财务轻量化不重开。
