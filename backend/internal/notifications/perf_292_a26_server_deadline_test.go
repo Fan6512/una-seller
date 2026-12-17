@@ -31,8 +31,11 @@ func (r a26ServerErrorRow) Scan(...any) error { return r.err }
 // adapter for batch, copy, nested transactions or other production writers.
 type a26ServerTx struct {
 	pgx.Tx
-	lockOriginal, stmtOriginal string
-	armed                      int
+	lockOriginal, stmtOriginal   string
+	armed                        int
+	mode                         string
+	checked, reused              int
+	installedLock, installedStmt int64
 }
 
 func a26ServerNew(ctx context.Context, tx pgx.Tx) (*a26ServerTx, error) {
@@ -60,10 +63,21 @@ func a26ServerMillis(ctx context.Context, now time.Time) (int64, int64, error) {
 }
 
 func (s *a26ServerTx) arm(ctx context.Context) error {
+	s.checked++
+	if s.mode == "plain" {
+		return ctx.Err()
+	}
 	now := time.Now()
 	lock, stmt, err := a26ServerMillis(ctx, now)
 	if err != nil {
 		return err
+	}
+	if s.mode == "reuse" {
+		if a26F3Reusable(s.installedLock, s.installedStmt, lock, stmt) && a26BEnough(ctx, time.Now(), time.Duration(s.installedStmt)*time.Millisecond+a26ServerMargin) {
+			s.reused++
+			return nil
+		}
+		lock, stmt = a26F3Quantize(lock, stmt)
 	}
 	_, err = s.Tx.Exec(ctx, "SELECT set_config('lock_timeout',$1,true),set_config('statement_timeout',$2,true)",
 		strconv.FormatInt(lock, 10)+"ms", strconv.FormatInt(stmt, 10)+"ms")
@@ -71,6 +85,7 @@ func (s *a26ServerTx) arm(ctx context.Context) error {
 		return err
 	}
 	s.armed++
+	s.installedLock, s.installedStmt = lock, stmt
 	if time.Since(now) > a26ServerMargin || !a26BEnough(ctx, time.Now(), time.Duration(stmt)*time.Millisecond+a26ServerMargin) {
 		return errA26ServerBudget
 	}
@@ -114,6 +129,8 @@ type a26ServerResult struct {
 	armed                                                       int
 	rollback, attempted, ack, phaseLive, restored, sessionClean bool
 	elapsed                                                     time.Duration
+	checked, reused                                             int
+	prepareElapsed, commitElapsed                               time.Duration
 }
 
 func a26ServerState(err error) string {
@@ -144,10 +161,14 @@ func a26ServerSession(c *pgxpool.Conn, s *a26ServerTx) bool {
 // Same absolute parent deadline. A separate cleanup context can confirm
 // rollback, but never starts business work or sends a late ACK.
 func a26ServerExecute(ctx context.Context, db *pgxpool.Pool, p a26BPolicy, e a2Event, after func(context.Context, *a26ServerTx) error) (r a26ServerResult) {
+	return a26ServerExecuteMode(ctx, db, p, e, "dynamic", after)
+}
+
+func a26ServerExecuteMode(ctx context.Context, db *pgxpool.Pool, p a26BPolicy, e a2Event, mode string, after func(context.Context, *a26ServerTx) error) (r a26ServerResult) {
 	start := time.Now()
 	defer func() { r.elapsed = time.Since(start) }()
 	r.outcome, r.stage, r.reason = "NOT_COMMITTED", "pre_acquire", "budget"
-	if !p.valid() || !a26BEnough(ctx, time.Now(), p.acquire+p.prepare+p.commit+p.ack) {
+	if (mode != "plain" && mode != "dynamic" && mode != "reuse") || !p.valid() || !a26BEnough(ctx, time.Now(), p.acquire+p.prepare+p.commit+p.ack) {
 		return
 	}
 	acquireCtx, stopAcquire := a26Phase(ctx, p.acquire, p.prepare+p.commit+p.ack)
@@ -177,7 +198,12 @@ func a26ServerExecute(ctx context.Context, db *pgxpool.Pool, p a26BPolicy, e a2E
 			_ = a26ServerCleanup(tx)
 		}
 	}()
+	prepareStart := time.Now()
 	s, err := a26ServerNew(phase, tx)
+	s.mode = mode
+	defer func() {
+		r.checked, r.reused = s.checked, s.reused
+	}()
 	abort := func(stage string, cause error) {
 		r.stage, r.reason, r.state = stage, a26Error(phase, cause), a26ServerState(cause)
 		if errors.Is(cause, errA26ServerBudget) {
@@ -212,11 +238,14 @@ func a26ServerExecute(ctx context.Context, db *pgxpool.Pool, p a26BPolicy, e a2E
 		abort("pre_commit", err)
 		return
 	}
-	if err := s.restore(phase); err != nil {
-		abort("restore", err)
-		return
+	if mode != "plain" {
+		if err := s.restore(phase); err != nil {
+			abort("restore", err)
+			return
+		}
+		r.restored = true
 	}
-	r.restored = true
+	r.prepareElapsed = time.Since(prepareStart)
 	r.armed = s.armed
 	stopPhase()
 	if !a26BEnough(ctx, time.Now(), p.commit+p.ack) {
@@ -224,7 +253,9 @@ func a26ServerExecute(ctx context.Context, db *pgxpool.Pool, p a26BPolicy, e a2E
 		return
 	}
 	r.stage, r.attempted = "commit", true
+	commitStart := time.Now()
 	err = tx.Commit(ctx)
+	r.commitElapsed = time.Since(commitStart)
 	closed = true
 	if err != nil {
 		r.outcome, r.reason, r.state = "UNKNOWN", a26Error(ctx, err), a26ServerState(err)
@@ -261,6 +292,10 @@ func TestPERFB1A292A26ServerBudgetArithmetic(t *testing.T) {
 }
 
 func TestPERFB1A292A26ServerDeadlinePG(t *testing.T) {
+	a26ServerDeadlinePG(t, "dynamic")
+}
+
+func a26ServerDeadlinePG(t *testing.T, mode string) {
 	if os.Getenv("WH_PERF_292_A26F12") != "1" {
 		t.Skip("explicit isolated A2.6-B2b-F1/F2 required")
 	}
@@ -357,7 +392,7 @@ func TestPERFB1A292A26ServerDeadlinePG(t *testing.T) {
 					return err
 				}
 			}
-			r := a26ServerExecute(request, db, policy, e, after)
+			r := a26ServerExecuteMode(request, db, policy, e, mode, after)
 			if holder != nil && !a26ServerCleanup(holder) {
 				t.Fatal("A2.6 holder rollback not confirmed")
 			}
