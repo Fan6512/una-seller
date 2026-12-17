@@ -19,7 +19,7 @@ jobs:
   baseline:
     name: PG17 Webhook admission baseline
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:17
@@ -76,12 +76,13 @@ jobs:
             done
             test "$(grep -c 'WH-PERF-01A offset table=' "$report")" -eq 14
             test "$(grep -c 'WH-PERF-01A storage receipts=' "$report")" -eq 7
+            test "$(grep -c 'WH-PERF-01A baseline_identity case=' "$report")" -eq 7
             echo "WH-PERF-01A round=$round 7/7 PASS; no skips"
           done
       - name: Run A2 and A3 isolated baseline rounds
         run: |
           set -euo pipefail
-          traffic=(closed_c1 closed_c6 closed_c8 closed_c16 closed_c32 open_r10 open_r50 open_r100 open_r500 open_r100_d50 open_r100_d90)
+          traffic=(closed_c1 closed_c6 closed_c8 closed_c16 closed_c32 open_r10 open_r50 open_r100 open_r500 open_r100_d50 open_r100_d90 open_r100_no_monitor)
           for round in 1 2 3; do
             for test in TestNotificationPostgresPerformanceTraffic TestNotificationPostgresPerformancePhases TestNotificationPostgresPerformanceStorage TestNotificationPostgresPerformanceWorker; do
               report="$RUNNER_TEMP/wh-perf-01a-$test-$round.log"
@@ -97,6 +98,8 @@ jobs:
                   for name in "${traffic[@]}"; do
                     grep -Eq "^[[:space:]]*--- PASS: $test/$name " "$report"
                     test "$(grep -c "WH-PERF-01A traffic case=$name " "$report")" -eq 1
+                    test "$(grep -c "WH-PERF-01A traffic_accounting case=$name " "$report")" -eq 1
+                    test "$(grep -c "WH-PERF-01A traffic_latency case=$name " "$report")" -eq 1
                   done
                   ;;
                 TestNotificationPostgresPerformancePhases)
@@ -109,11 +112,56 @@ jobs:
                   done
                   ;;
                 TestNotificationPostgresPerformanceWorker)
-                  for evidence in worker_cooldown worker_paced; do
+                  for evidence in worker_cooldown worker_paced worker_cancellation; do
                     test "$(grep -c "WH-PERF-01A $evidence " "$report")" -eq 1
                   done
                   ;;
               esac
             done
-            echo "WH-PERF-01A extended round=$round 11 traffic + 3 diagnostic cases PASS; no skips"
+            echo "WH-PERF-01A extended round=$round 12 traffic + 3 diagnostic cases PASS; no skips"
+          done
+      - name: Run R1-R4 commercial and bounded-wait closure rounds
+        run: |
+          set -euo pipefail
+          for round in 1 2 3; do
+            for test in TestPerformanceWaitGateContract TestNotificationPostgresPerformanceCommercial TestNotificationPostgresPerformanceBurst TestNotificationPostgresPerformanceCommercialScope; do
+              report="$RUNNER_TEMP/wh-perf-01a-$test-$round.log"
+              echo "WH-PERF-01A closure round=$round test=$test checkout=$(git rev-parse HEAD)"
+              go test -v -p 1 -count=1 -run "^${test}$" ./internal/notifications | tee "$report"
+              if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+                echo "unexpected skipped or failed closure case"
+                exit 1
+              fi
+              grep -Eq "^--- PASS: $test " "$report"
+              case "$test" in
+                TestPerformanceWaitGateContract)
+                  test "$(grep -c 'WH-PERF-01A wait_gate ' "$report")" -eq 1
+                  ;;
+                TestNotificationPostgresPerformanceCommercial)
+                  test "$(grep -c 'WH-PERF-01A commercial_config owners=100 stores=500 mappings=2500 ' "$report")" -eq 1
+                  for name in uniform_100 near_full_100 hot80_worker; do
+                    grep -Eq "^[[:space:]]*--- PASS: $test/$name " "$report"
+                    for evidence in commercial_accounting commercial_latency commercial_plan commercial_lock commercial_result; do
+                      test "$(grep -c "WH-PERF-01A $evidence case=$name " "$report")" -eq 1
+                    done
+                    test "$(grep -c "WH-PERF-01A tenant_summary case=$name owners=100 " "$report")" -eq 1
+                  done
+                  ;;
+                TestNotificationPostgresPerformanceBurst)
+                  for burst in 16 32 64; do
+                    for mode in fail_fast wait8_10ms wait16_25ms wait32_50ms; do
+                      name="burst${burst}_$mode"
+                      grep -Eq "^[[:space:]]*--- PASS: $test/$name " "$report"
+                      for evidence in burst_result commercial_accounting commercial_latency; do
+                        test "$(grep -c "WH-PERF-01A $evidence case=$name " "$report")" -eq 1
+                      done
+                    done
+                  done
+                  ;;
+                TestNotificationPostgresPerformanceCommercialScope)
+                  test "$(grep -c 'WH-PERF-01A commercial_scope ' "$report")" -eq 1
+                  ;;
+              esac
+            done
+            echo "WH-PERF-01A closure round=$round 3 commercial + 12 burst + 2 contract cases PASS; no skips"
           done
