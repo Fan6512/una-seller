@@ -1,7 +1,7 @@
-# PUR-01B · 采购履约联合架构设计 V1.1
+# PUR-01B · 采购履约联合架构设计 V1.2
 
 日期：2026-12-17  
-状态：DESIGN / HOLD，F1–F12 整改完成，待最小增量复审及负责人冻结。V1.0 审查对象 d0be2df6212baddfe5f5fac93243cb5ca73309d3；本版仅设计修订。  
+状态：DESIGN / HOLD，V1.2 补证及合同收尾，待精确 HEAD 最终设计复审。V1.0 审查对象 d0be2df6212baddfe5f5fac93243cb5ca73309d3；V1.1 整改基线 5348a9a28ea7fd9a2e8f5492f440e6cfc147f797；本版仅设计修订。  
 基线：main `9b210fe4503b77f77fbce005a3e0aea240b896d5`。  
 范围：ORD-02/05/06、FIN-02A 成本事实、ARCH-OPT-07；不是实现、迁移、上线或外部写入授权。现有 WB-06、WH-PERF 与发布门禁不受本设计改变。
 
@@ -11,7 +11,9 @@
 - [A3 公开脱敏报告](https://github.com/Fan6512/una-seller/blob/0fb0864b6cb3ebfc83593e63080a5471bce09257/docs/reference/procurement/tms/2026-12-17/PUR-01A3-HXY-REPORT.public.json)：10/10 HTTP 200、业务 success；指定 BR 订单 B 在 wait_process 精确命中一条，用户确认来自妙手，店铺与国内运单本地比对 MATCH，采购号 NO_VALUE，Shipment 未提供，isAlibbServiceOrder=0，面单字段未返回；费用流水9条，关联0。待提交样本未提供。整体 PARTIAL。
 - [原合同归档](https://github.com/Fan6512/una-seller/tree/29f3a5459ca04479a36b6a9bae49223015e5f707/docs/reference/procurement/tms/2026-12-17)；原始报告留在私有环境，公开副本剔除租户域名、精确时间、请求追踪 ID；不得提交凭据、买家信息、真实订单号、面单 URL 或原始响应。
 - A2 待提交4行有前置 ID 和 trackingNo 字段，但未进行精确身份/运单层级比对；A3 六个 tab 实测外层均 data.orderList，空列表不等于错误。
-- 21次真实只读请求的证据不构成写入验收、1688权限、妙手原始请求、物流事件语义或跨租户合同。A3 单样本支持优先国内运单模式，不证明所有订单都只传运单。
+- [A4-SVC 公开脱敏报告](https://github.com/Fan6512/una-seller/blob/dba7b44cf111c1506696e7f5a657b6b1abe60cc6/docs/reference/procurement/tms/2026-12-17/PUR-01A4-SVC-HXY-REPORT.public.json)：4/4 成功，目录两类空列表；9条 pack，指定历史订单候选匹配1条，均为整数，币种与独立流水 ID 未见。PARTIAL。
+- [A4-SVC-R2 公开脱敏报告](https://github.com/Fan6512/una-seller/blob/b471ac42145423aa16d708ef3476cb07775e2f8e/docs/reference/procurement/tms/2026-12-17/PUR-01A4-SVC-R2-HXY-REPORT.public.json)：6/6 成功，两笔历史订单与店铺精确匹配；103行（93 pack、10 pack_added），三个单行金额对照 MATCH_YUAN，所有扣费余额算术相符；历史 B 有一项服务，当前目录仍空。行数覆盖完整不等于一致快照；费用归属/单位/交易唯一性最终标记仍 false。PARTIAL。
+- 累计31次真实只读请求的证据不构成写入验收、1688权限、妙手原始请求、物流事件语义或跨租户合同。A3 单样本支持优先国内运单模式，不证明所有订单都只传运单。
 - [现有 1688 路线](1688-PURCHASE-INTEGRATION.md)、[Module V2](MODULE-ARCHITECTURE-V2.md)、[ARCH-OPT-01](../audit/ARCH-OPT-01-DATA-OWNERSHIP-AND-DEPENDENCY-AUDIT.md)、[FIN-02A](FIN-02A-EXPECTED-PROFIT.md)、[FEATURE-STATUS](../product/FEATURE-STATUS.md)、[现有实现](../../backend/internal/meli/order_purchase.go)。现行台账仍为 ORD-02 已合并待验收、ORD-05/06 暂缓；本设计不提前改台账状态。
 
 ## 2. 业务目标与范围
@@ -62,7 +64,7 @@ B1 获批后先建立加法式结构与兼容读取：旧行仍由原入口维�
 
 已验证正式租户 origin + /api/open/developer_platform；仅 HTTPS 精确 origin，禁止重定向及任意 URL、私网/本地地址注入，控制出站及 DNS/代理策略；变更 origin 重新验证账户。AppKey/Secret 服务端加密保管、日志/CI/前端不输出；轮换不覆盖正在使用的第三方授权。签名 MD5(MD5(UTF8 body bytes)+Unix 秒 timestamp+Secret)，签名与发送同一字节，三头完整；文档限制300/min、pageSize<=100，实际预算保守、按账号/租户隔离。
 
-只读白名单：get_customer_info、get_warehouse_list、get_account_platform_list、get_platform_and_site_info_list_map、search_order_page、consume_detail_list。get_logistics_list 未真实验证；不得将其直接当国内快递字典。业务结果 result=success 与 HTTP 同时检查；fail/reason、429、认证失败、解析错误、超时分别处理。真实 data.orderList、data.list、data.consumeDetailList；total int/string，ID int/string，null/空数组/缺字段区分，保留 env/version/requestLogId 私有证据。限制响应体、页数、时间窗，不因缺少字段丢掉旧可信事实。
+只读白名单：get_customer_info、get_warehouse_list、get_account_platform_list、get_platform_and_site_info_list_map、search_order_page、consume_detail_list、get_pack_added_service_list（SVC 已真实读取空目录）。get_logistics_list 未真实验证；不得将其直接当国内快递字典。业务结果 result=success 与 HTTP 同时检查；fail/reason、429、认证失败、解析错误、超时分别处理。真实 data.orderList、data.list、data.consumeDetailList；total int/string，ID int/string，null/空数组/缺字段区分，保留 env/version/requestLogId 私有证据。限制响应体、页数、时间窗，不因缺少字段丢掉旧可信事实。
 
 平台 mercadolibre；站点实测 CBT/USD、MX/MXN、BR/BRL、CL/CLP、CO/COP、AR/ARS、PE/PEN 等。目录19唯一 site（重复条目需去重；币种冲突阻断），不代表店铺授权。MLM->MX、MLB->BR 等仅映射候选，先核对订单 scope 及 shop binding。isCb=1 作为已验证跨境筛选，不把 CBT 目录值当所有订单 site。
 
@@ -97,7 +99,7 @@ Webhook：回调合同尚未完整，先 polling；后续签名/来源/重放窗
 
 ## 9. 财务及状态投影
 
-实际1688采购金额、国内运费、退款、货代费用各自持久化来源/原币/原单位/观察时间/版本/归属完整性；订单上的 currency BRL 是销售币种，不证明货代账单币种。A3 tailPackageCostFeeDetail 六字段为整数，9条消费流水无候选匹配，金额单位、费用包含关系、流水唯一 ID、冲正/共享归属未知。先只读显示候选，不自动计入利润；对照已完成订单和货代账单确认 bizRelatedId 的 ID 维度、单位、币种、实际扣款及稳定去重键。余额算术相符并不证明这些语义。
+实际1688采购金额、国内运费、退款、货代费用各自持久化来源/原币/原单位/观察时间/版本/归属完整性；订单上的 currency BRL 是销售币种，不证明货代账单币种。A3 tailPackageCostFeeDetail 六字段为整数，9条消费流水无候选匹配；后续 SVC/R2 已取得两类扣费与 orderId 匹配候选、三次人民币元比对及历史服务小数类型证据（§15）。正式单位/币种合同、费用包含关系、流水唯一 ID、冲正/共享归属仍未全部确认。先只读显示候选，不自动计入利润；对照已完成订单和货代账单确认 bizRelatedId 的 ID 维度、单位、币种、实际扣款及稳定去重键。余额算术相符并不证明这些语义。
 FIN-02A 保持唯一利润入口及订单日锁定汇率，不重复扣净回款已含费用。人工成本优先且不被自动覆盖；独立来源差异显式标记；无确认或分摊不完整则未知，零值需要明确可信证据。打包成本严格涵盖 pack 与 pack_added 两类经济事项，详见 §13 F6/F12；报价与实际流水不叠加。已确认费用和账单流水不能双扣；退款/冲正、分摊变更均生成版本化事实，不伪造已结算或实际到账。FIN-02B/OPS 汇总口径不变。产品组参考采购价不作为实际采购成本。
 
 UI 独立显示：采购（待关联/待发货/物流已知）、货代提交（未提交/待核实/已提交/异常）、仓库（有证据才显示签收/打包/交运）、ML 官方物流（现有 ORD-04）。仅用真实事件，不把 wait_process 当已打包。失败/缺失显示上次可信值+时间/原因。订单详情保留手工关联；提交弹窗显示仓库、商品、采购来源与国内运单，确认后异步显示结果；不把 HTTP 接受当已履约。不新增一级菜单。批量入口在单件闭环验收后评估，不提前启用。
@@ -107,7 +109,7 @@ UI 独立显示：采购（待关联/待发货/物流已知）、货代提交（
 | 阶段 | 交付 | 退出条件 / 阻断 |
 |---|---|---|
 | A4 | 自然新订单，提交前只读取证；B完成后账单补证；A4-SVC 独立查询增值服务与历史扣费 | 完整店铺/站点/Shipment/商品/包裹匹配；无样本 NOT RUN；不取消旧订单造样本 |
-| B0 | 本设计 V1.1 | 独立复审 + 负责人冻结；不含实现 |
+| B0 | 本设计 V1.2 | 独立复审 + 负责人冻结；不含实现 |
 | B1 | 精确 schema/事务/授权合同、旧数据兼容及冲突清单 | 最新 main、迁移顺序、既有读写路径与成本归属审计；单独批准 |
 | D1 | HXY 最小只读 adapter + 合成 fixture | 签名向量、URL/重定向/秘密安全、真实类型合同、分页/错误、scope、增值服务目录；精确 HEAD CI；默认未接生产 |
 | D2 | 国内运单模式的任务/提交/回查，先模拟 | 并发/崩溃/UNKNOWN、外部已存在、跨店、取消、状态漂移；A4身份门禁及真实写入授权前不能试点 |
@@ -126,7 +128,7 @@ Go 单元：签名 UTF8/空体/序列化一致性，19位 ID、null/缺字段、
 ## 12. 开放决策及负责人审批
 
 P0：A4 待提交前置 ID 与官方 Shipment/商品唯一对应；同一货代订单的面单实际复用；提交结果与回查、远端重复/部分提交/修改合同；当前账号真实写入权限；与妙手互斥执行；新模型兼容旧采购/财务。P1：1688官方服务模式、采购金额/退款、共享包裹分配、回调、费用关联/单位/流水 ID。P2：备货/库存、批量执行及其他 Provider。
-本版建议：先完成 F1–F12 最小增量复审并冻结 B0，再单独批准 B1/D1；A4 自然样本等待期间不阻断设计。V1.0 已复审；V1.1 尚待增量复审。未执行实现 CI、数据库迁移、真实写入或生产部署；未改变 FEATURE-STATUS。所有表名、状态、限额与 API 路由设计均为提案，不宣称已运行。
+本版建议：先完成 F1–F12 最小增量复审并冻结 B0，再单独批准 B1/D1；A4 自然样本等待期间不阻断设计。V1.0 已复审；V1.1/F1–F12 及 V1.2 补证待精确 HEAD 最终设计复审。未执行实现 CI、数据库迁移、真实写入或生产部署；未改变 FEATURE-STATUS。所有表名、状态、限额与 API 路由设计均为提案，不宣称已运行。
 
 ## 13. V1.1 规范性修订：F1–F12
 
@@ -182,7 +184,7 @@ B1 列举当前 Get/SaveOrderPurchaseWithShipping、订单列表筛选、订单�
 
 ### F6 费用经济事项、唯一有效成本及财务所有权（P1）
 
-分层：原始报价/订单费用/实际流水 observation -> 已核实 economic_cost_component -> 分配版本 -> 单一 effective cost projection。不同来源不是独立经济事项；同一基础打包或某项增值服务的报价/订单明细/扣费只计一次。稳定流水身份、类型、货代 canonical account、订单/包裹关联、币种单位与方向均须核实；bizRelatedId 单独不是流水唯一 ID，不能按同额/同时间推断合并。无稳定键、重复/冲正关系不清、共享归属未知则候选待核实，不自动生效。对退款/冲正建关联原记录的追加事实与版本，不覆盖原始流水或人工金额。
+分层：原始报价/订单费用/实际流水 observation -> 已核实 economic_cost_component -> 分配版本 -> 单一 effective cost projection。不同来源不是独立经济事项；同一基础打包或某项增值服务的报价/订单明细/扣费只计一次。稳定流水身份、类型、货代 canonical account、订单/包裹关联、币种单位与方向均须核实；bizRelatedId 单独不是流水唯一 ID，不能按同额/同时间推断合并。无稳定键、重复/冲正关系不清、共享归属未知则候选待核实，不自动生效。缺稳定流水键时可采用 §15 的版本化分类快照候选，不以虚构流水 ID 替代权威证据；未满足完整性/冲正门禁不得自动生效。对退款/冲正建关联原记录的追加事实与版本，不覆盖原始流水或人工金额。
 
 现有人工 packing_cost_cny 或采购成本为完整订单有效人工覆盖，包含范围未知时不叠加新候选；人工明确确认替换或逐项范围经审核后方可切换。新来源只在已批准投影中按组件选一有效版本，实际完整核实优先于同事项报价；报价不能冒充实际。部分实际+报价仅在明确不重叠且完整覆盖的情况下形成标注预计的候选，未知组件不按零。FIN-02A/FIN-02B 共用既有算术和订单日汇率；预计/实际净额确认边界不改变，OPS 同一投影。不得让采购模块直接写利润、净回款或伪造人工确认。费用范围见 F12。
 
@@ -225,7 +227,7 @@ B1/D1 实施前声明每账号/全局 HTTP 读写并发、总队列/每账号积
 
 负责人已明确：UNA Seller 打包成本包含两项：`pack`（打包扣费）与 `pack_added`（增值扣费）；非这两类不自动计入该字段。物流扣费、仓储、退件、手工扣款等保持独立待核费用，不据金额推断归类。两项分别跟踪预计、实际、冲正及未知状态，只有已验证范围完整才能形成合计；缺任一项不能默认为0。若明确无增值服务且有无收费证据，可为0；人工填写的完整打包成本仍按旧合同生效。
 
-文档证据（原合同归档 tms-api.md 中“获取增值服务”“提交代打包”“消费明细”）：POST /customer/pack_added_service/fetch/get_pack_added_service_list，body {}，data.packAddedServiceList / alibbPackAddedServiceList，packAddedServiceId、serviceName、serviceFee、status；普通与1688官方服务分开。此前未实测此接口。目录没有明确 warehouseId 请求字段，不得断言各仓价格相同或所有服务适用每仓；服务适用性、报价币种/单位、计费粒度/数量及基础打包价来源待验证。serviceFee 文档 string，真实类型待测；基础 pack 不能从目录推断；可用人工核实仓库收费规则作为预计来源。serviceFee 不是实际扣费。
+文档证据（原合同归档 tms-api.md 中“获取增值服务”“提交代打包”“消费明细”）：POST /customer/pack_added_service/fetch/get_pack_added_service_list，body {}，data.packAddedServiceList / alibbPackAddedServiceList，packAddedServiceId、serviceName、serviceFee、status；普通与1688官方服务分开。SVC/R2 两次真实调用均成功、两个列表均为空；当前服务目录不具备非空样本。目录没有明确 warehouseId 请求字段，不得断言各仓价格相同或所有服务适用每仓；服务适用性、报价币种/单位、计费粒度/数量及基础打包价来源待验证。目录 serviceFee 文档 string，非空目录真实类型待测；历史订单 serviceFee 已见 JSON 小数（Decimal），服务 ID 为 int，见 §15；基础 pack 不能从目录推断；可用人工核实仓库收费规则作为预计来源。serviceFee 不是实际扣费。
 
 D1 增加该只读白名单与服务目录快照（canonical account、服务类别、ID、名称、状态、金额原值/单位、观察时点、适用仓库证据）；ID 内部仍 string，提交 DTO 的 packages[].packAddedServiceIds 明确为 integer[]，仅在严格十进制整数且符合已核实接口范围时无损编码，禁止 JS Number 中转、禁止臆造 quantity 字段或用重复 ID 表示数量。P0 普通服务去重集合，1688官方服务模式仍 HOLD；不假设服务按件/包裹/订单计费。默认仓库/默认服务按已授权账号及店铺/仓库范围配置，不能默认执行。用户可在订单弹窗勾选，显示基础报价、服务报价、合计或未知；F3 快照绑定服务 ID、版本、适用范围、报价和授权上限；禁用/变价/过期/适用性不明暂停，重新确认。未验证服务真实提交前 D2 仅模拟；无服务的独立单件路径可按其门禁验收。
 
@@ -248,6 +250,44 @@ A4-SVC：不等待新订单，单独只读目录及最近30天消费（必要时
 | F9 | §13 F9 资源与负载门禁 | 已修订，待复审 |
 | F10 | §13 F10 生命周期 | 已修订，待复审 |
 | F11 | §13 F11 能力门禁 | 已修订，待复审 |
-| F12 | §13 F12 pack + pack_added | 业务口径确认，合同修订，真实 SVC 待取证 |
+| F12 | §13 F12、§15 pack + pack_added | 业务口径确认，SVC/R2 样本补证 PARTIAL，待最终设计复审 |
 
-B0 DESIGN/HOLD。F1–F12 是设计修订，不是实际实现验收；所有实测缺口仍保留。A4-SVC 无新订单依赖，但实际费用关联/计价仍需有效历史样本；A4 身份、真实服务与代打包写入、面单复用、1688授权、回调均未验证。不得据本版开启代码研发、生产迁移、真实外部写入或功能启用。负责人冻结后另批 B1。
+B0 DESIGN/HOLD。F1–F12 是设计修订，不是实际实现验收；所有实测缺口仍保留。A4-SVC/R2 已取得历史候选证据，仍需最终费用归属/计价/唯一性或等价快照合同；A4 身份、真实服务与代打包写入、面单复用、1688授权、回调均未验证。不得据本版开启代码研发、生产迁移、真实外部写入或功能启用。负责人冻结后另批 B1。
+
+## 15. V1.2 真实费用证据与无稳定流水 ID 的快照对账
+
+### 15.1 可冻结的读取合同与证据边界
+
+R2 窗口 2026-10-01 至 2026-12-18，100+3 行，两个 total=103，count coverage=true，snapshot_consistency=false。93条 pack 为 int，10条 pack_added 为9 Decimal+1 int；全部103行 beforeBalance-afterBalance=amount，未观察币种或独立流水 ID。两笔 has_process 历史订单各1个精确平台号/店铺候选，pack 各1行，B 的 pack_added 1行；这些行 bizRelatedId 匹配各自 orderId，且本地对照无 scope 排除。三次非零单行对照均 MATCH_YUAN，支持当前租户/账户/接口版本的 CNY 元候选，不证明所有账号、所有费种、所有字段单位一致。A 的 pack_added 无行，报告 NO_ROWS_NOT_PROOF_ZERO，不认定实际0。费用归属、单位、交易唯一性最终标志仍 false。
+
+历史 B 的 data.orderList[].packAddedServiceList 有1项，packAddedServiceId=int、serviceName=str、serviceFee=Decimal（有小数）；tailPackageForwarderPackAddedServiceFee=Decimal。不能据此证明历史服务费、订单费用明细、扣费流水三者金额相等；历史服务状态未知，不可当作当前可用目录。当前两类服务目录均为空，正常无服务提交路径独立于有服务路径；禁止自动恢复历史服务选择或推断无服务免费。基础费率不得由单一历史收费硬编码。精确金额解析支持 int、JSON decimal、文档 decimal string；拒绝 NaN、无效/溢出/未经确认超精度金额；保留原始十进制及单位证据，禁止 float 中间转换。币种和单位配置须按 canonical account、接口/字段、费种及合同版本绑定，变更则重新核实，不能覆盖原观察。
+
+### 15.2 版本化快照候选（不替代权威完整性）
+
+- 按 canonical HXY 账户集中读取有界日期窗口，内部以明确时区/日期端点语义定义覆盖范围（API 是否含结束日期待确认）；同一账号每轮单一采集租约与 fencing，限制页数/行数/时间。窗口跨轮有重叠时不得累计重叠金额；不能把日期查询参数当作可证明无遗漏的游标。
+- 逻辑 snapshot 记录 account、window、scope、source version、generation、页数/行数/total、完整性及错误、观察起止、内容摘要。页暂存为 staging；失败、超限、重复页、total 漂移、页间冲突、缺 scope/类型/金额、账单方向异常或并发写入疑虑则 incomplete/review，不发布。仅完整采集后在短事务 CAS 发布该 scope/window 的候选版本指针；旧租约不得覆盖新版本；崩溃/提交未知回查本地快照状态，不重复累加。禁止网络事务内调用。
+- 保留每条观察的原值及其出现次数（multiset），可用内部 snapshot_id+row ordinal 作观察身份，仅在该快照内有效；哈希相同不等于同一笔流水，两笔合法同额同时间扣费不得被集合去重。哈希只检测内容稳定/变化，不充当货代 transaction_id。分页重复与真实相同记录不可区分时不得发布为已核实。连续两次读取相同内容、总量相同、余额算术一致，仅是稳定性证据，不是外部快照一致性证明。
+- 订单归属候选按 canonical account + 经核实 remote orderId + 相关 customer/account/warehouse 及 Core 绑定、type=pack 或 pack_added 分组。共享包裹、类型/方向/账户或仓库不一致、同 ID 多义、无完整金额/冲正证据时 HOLD；不得按裸 bizRelatedId 或 SKU 跨账号匹配。当前只支持单一归属候选；共享归属需独立分配验收。
+- 同一订单/类型必须选择覆盖其全部相关收费及可能冲正的权威范围；不将跨窗口快照直接相加，不按观察时间切片推断冲正已结束。可发布相同 scope、同一覆盖范围的版本化分类合计候选，旧版本保留；不同覆盖范围只有证明包含/完整性且明确时间边界后才可替换。若需历史跨90天拼接，先验证不相交边界、迟到/冲正与完整归属合同；否则人工核对，禁止自动归并。
+- 费用投影在一事务内核对两类组件的身份、覆盖范围及版本、分摊、币种/单位和人工覆盖 CAS；只能使用同一经验证成本版本，禁止读到半新半旧合计。重复读取相同候选不得形成新扣费。候选变化保存差异和旧版本，旧有效成本仍保留并显示待核实；不得因空读或失败清零。仅确认费用缺失为真实无收费且无迟到/冲正风险，才允许该项0。
+- 无稳定 transaction_id 时，自动有效成本的替代退出门禁是：供应商可验证的权威完整快照或同等订单级全量费用/冲正合同（含身份、截止/迟到、完整性、重复合法记录、金额单位）、实际样本验证与隔离测试，并经负责人单独批准。若无法取得，停留只读候选与人工确认，不为自动化降低要求。R2 未达到此门禁；不批准自动入账。既有人工 packing_cost_cny 保持生效，来源未知不叠加。
+
+B1/G 验收：同一快照重复、两条完全相同但合法扣费、重复页/移页导致漏行或重复、同总量变更、部分/空页、跨窗重叠/迟到、金额或单位漂移、异账户同 ID、不同仓库、冲正/取消/负向费用、人工金额并发修改、旧 worker 发布、提交结果未知、崩溃恢复及两组件原子版本。各例核对候选/有效金额、数据库行及外部请求计数；验证不能重复入账或清除可信成本。
+
+### 15.3 F1–F12 最终收尾约束
+
+F1/F7：Core store_id 可能因重连重建，需将稳定已验证官方卖家/站点/履约身份与旧本地 scope 建别名/冲突声明；同一外部实际身份不能因重新登记或 owner 变更自动取得新执行权。身份不可证即暂停，不绕过租户授权、不泄露跨主事实。B1 审计实际 Core 约束后冻结索引和锁序。
+
+F2/F3：permit 与真正出站之间不存在原子跨系统事务。消费许可后即使撤权/停用，只能阻止新许可并尽力取消原请求；发送方无法证明无在途风险则保持 UNKNOWN。所有普通手工模式及自动模式均不得绕过同一许可，授权重放须先验证当前读取权限。
+
+F4：P0 手工运单模式不依赖已授权1688 buyer 或已验证采购单 ID；允许使用人工确认的国内包裹/商品分配及唯一销售履约单元作为执行证据，不生成虚假采购行或供应商容量，未知采购成本不参与财务。采购行存在时才校验其容量，手工包裹仍需经确认商品数量、包裹关系和同一执行对象防重；不明共享/拆分阻断自动或真实写入。
+
+F5/F6：B1 保留 Core 原有人工成本读写，不以新快照替换旧成本；只有经 M2/M3 审批的统一入口可以发布有效成本。设计“冻结”仅固定合同及拒绝路径，不证明外部事实或技术验收。
+
+F8/F9/F10：数量覆盖与快照一致性分别记录；缺证据保持 UNKNOWN。外部读与数据库工作分段预算，任何等待不能持有上一阶段稀缺资源形成互锁。业务快照的原值在私有加密存储最小化保留，公开仅脱敏统计；证据保留期限/容量上限由 B1 明确，安全 claim 与有效成本版本不因普通清理丢失。
+
+F11/F12：单笔真实试点是独立限域、限次、显式授权的执行门禁，不要求先开启常规生产 Worker；试点通过后才评估常规人工提交启用。无服务模式不依赖非空目录；有服务模式需非空现行可用服务证据、明确价格/适用性、独立真实提交/回查试点。费用候选读取可独立于自动入账，后者仍 HOLD。A4 新订单身份/面单与1688授权继续独立补证。
+
+### 15.4 当前门禁
+
+四轮累计31次只读请求成功，费用样本支持 V1.2 设计继续，原始报告四个 PARTIAL 不更改。B0 最终设计复审独立记录；B1 可在冻结后开展精确模型/事务/对账设计，无需重复现有 SVC 取证。仍禁止真实提交、自动成本投影、回调启用、生产迁移、正式编码或部署，直至各自后续批准。
