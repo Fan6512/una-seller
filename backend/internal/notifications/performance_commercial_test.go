@@ -161,6 +161,9 @@ func perfCommercialCheck(t *testing.T, ctx context.Context, p PostgresInbox, nam
 			tenants[k.owner] = x
 		}
 		x.offered++
+		if (k.topic == "marketplace_items" || k.topic == "user_products") && result.status == http.StatusOK {
+			t.Error("disabled or unsupported topic was acknowledged")
+		}
 		switch result.status {
 		case 200:
 			if result.reason != "committed" {
@@ -321,14 +324,65 @@ func TestNotificationPostgresPerformanceCommercial(t *testing.T) {
 						child = 25 + ((i/5)%99)*25 + ((i/495)%25)
 					}
 				}
+				// Mix disabled and unsupported product-like events into the
+				// hot owner's traffic without granting them admission.
+				if tc.hot && i%20 == 0 {
+					topic, resource = "marketplace_items", fmt.Sprintf("MLM%d", 3000000+i)
+				} else if tc.hot && i%20 == 5 {
+					topic, resource = "user_products", fmt.Sprint(3000000+i)
+				}
 				event := fmt.Sprintf("commercial-%d", i)
 				requests[i] = perfCommercialRequest{perfCommercialIdentity(child, topic, resource, event), event}
 			}
+			// A low-frequency observer uses a separate connection; the
+			// earlier 7-store no-monitor case provides a limited overhead
+			// comparison, not a correction factor for this workload.
+			monitor, err := pgx.ConnectConfig(ctx, p.DB.Config().ConnConfig.Copy())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer monitor.Close(ctx)
+			monitorCtx, stopMonitor := context.WithCancel(ctx)
+			defer stopMonitor()
+			monitorDone := make(chan struct{})
+			var samples, blocked, maxWaiters int
+			go func() {
+				defer close(monitorDone)
+				ticker := time.NewTicker(10 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-monitorCtx.Done():
+						return
+					case <-ticker.C:
+						var waiting int
+						err := monitor.QueryRow(monitorCtx, `SELECT count(*)::int FROM pg_stat_activity
+							WHERE datname=current_database() AND wait_event_type='Lock' AND wait_event='advisory'`).Scan(&waiting)
+						if err != nil {
+							if monitorCtx.Err() == nil {
+								t.Errorf("commercial lock sampler: %v", err)
+							}
+							return
+						}
+						samples++
+						if waiting > 0 {
+							blocked++
+						}
+						maxWaiters = max(maxWaiters, waiting)
+					}
+				}
+			}()
 			before := p.DB.Stat()
 			results, launch, drain := perfCommercialRun(t, ctx, perfCommercialHandler(t, p), requests, rate, 32)
+			stopMonitor()
+			<-monitorDone
 			cancel()
 			<-done
 			after := p.DB.Stat()
+			if samples == 0 {
+				t.Fatal("commercial lock monitor did not run")
+			}
+			t.Logf("WH-PERF-01A commercial_lock case=%s samples=%d blocked_samples=%d max_advisory_waiters=%d", tc.name, samples, blocked, maxWaiters)
 			perfCommercialCheck(t, ctx, p, tc.name, requests, results, expected)
 			if len(expected) > queueCapacity {
 				t.Fatal("receipt capacity exceeded")
@@ -344,10 +398,21 @@ func TestNotificationPostgresPerformanceCommercial(t *testing.T) {
 			), missing AS (SELECT * FROM wanted EXCEPT SELECT * FROM covered),
 			extra AS (SELECT * FROM covered EXCEPT SELECT * FROM wanted)
 			SELECT (SELECT count(*) FROM missing)+(SELECT count(*) FROM extra)`)
+			if !tc.worker {
+				assertCount(t, ctx, p, 0, `WITH r AS (
+					SELECT store_id,owner_user_id,parent_seller_id,application_id,topic,resource_id,count(*) AS generations
+					FROM app.meli_notification_inbox WHERE resource_id::bigint>=3000000 GROUP BY 1,2,3,4,5,6
+				) SELECT count(*) FROM r FULL JOIN app.meli_notification_jobs j
+				USING(store_id,owner_user_id,parent_seller_id,application_id,topic,resource_id)
+				WHERE r.generations IS DISTINCT FROM j.generation`)
+			}
 			var jobs, projected, finishes int
 			if err := p.DB.QueryRow(ctx, `SELECT (SELECT count(*) FROM app.meli_notification_jobs),
 				count(*),coalesce(sum(finishes),0)::int FROM public.wh_perf_commercial_projection`).Scan(&jobs, &projected, &finishes); err != nil {
 				t.Fatal(err)
+			}
+			if !tc.worker && (projected != 0 || finishes != 0) {
+				t.Fatal("unexpected mock projection without worker")
 			}
 			if tc.worker && finishes == 0 {
 				t.Fatal("worker coexistence did not commit any synthetic projections")
