@@ -8,8 +8,12 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type perfIdentity struct {
@@ -22,7 +26,16 @@ func perfEventIdentity(store, owner, parent, user, topic, resource, event string
 
 func perfReceiptSet(t *testing.T, ctx context.Context, p PostgresInbox) map[perfIdentity]bool {
 	t.Helper()
-	rows, err := p.DB.Query(ctx, `SELECT store_id::text,owner_user_id::text,parent_seller_id,application_id,
+	return perfReadReceiptSet(t, ctx, p.DB)
+}
+
+type perfReceiptReader interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+func perfReadReceiptSet(t *testing.T, ctx context.Context, reader perfReceiptReader) map[perfIdentity]bool {
+	t.Helper()
+	rows, err := reader.Query(ctx, `SELECT store_id::text,owner_user_id::text,parent_seller_id,application_id,
 		notification_user_id,topic,resource_id,event_key FROM app.meli_notification_inbox`)
 	if err != nil {
 		t.Fatal(err)
@@ -93,8 +106,15 @@ type perfTrackedSink struct {
 }
 
 func (s perfTrackedSink) Enqueue(ctx context.Context, e Event) error {
-	err := s.p.Enqueue(ctx, e)
+	trace := &perfQueryTrace{started: time.Now(), stage: "acquire"}
+	err := s.p.Enqueue(context.WithValue(ctx, perfQueryTraceKey{}, trace), e)
 	if w, ok := ctx.Value(perfReasonKey{}).(*perfReasonWriter); ok {
+		if err != nil {
+			w.Header().Set("X-Perf-Stage", trace.stage)
+			w.Header().Set("X-Perf-Error", ackFailureClass(err))
+			w.Header().Set("X-Perf-Phases", fmt.Sprintf("acquire=%s;begin=%s;admission=%s;receipt_sql=%s;commit=%s",
+				trace.acquire, trace.begin, trace.admission, trace.receipt, trace.commit))
+		}
 		switch {
 		case err == nil:
 			w.reason = "committed"
@@ -173,4 +193,89 @@ func perfWaitGate(h http.Handler, waiters int, wait time.Duration) http.Handler 
 		}
 		h.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// Test-only pgx query tracer: no SQL arguments or raw errors are emitted.
+// This observes the actual Enqueue statements, not a duplicate implementation.
+// QueryEnd runs on the same goroutine as QueryStart; each HTTP sink invocation
+// carries its own state. Rollback does not overwrite the failing phase.
+type perfQueryTraceKey struct{}
+
+type perfQueryTrace struct {
+	started, queryStart                        time.Time
+	stage                                      string
+	acquire, begin, admission, receipt, commit time.Duration
+}
+
+type perfAdmissionTracer struct{}
+
+func (perfAdmissionTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if trace, ok := ctx.Value(perfQueryTraceKey{}).(*perfQueryTrace); ok {
+		now := time.Now()
+		switch {
+		case data.SQL == "begin":
+			trace.acquire = now.Sub(trace.started)
+			trace.stage = "begin"
+		case strings.Contains(data.SQL, "pg_advisory_xact_lock"):
+			trace.stage = "admission"
+		case data.SQL == webhookReceiptSQL:
+			trace.stage = "receipt_sql"
+		case data.SQL == "commit":
+			trace.stage = "commit"
+		default:
+			return ctx
+		}
+		trace.queryStart = now
+	}
+	return ctx
+}
+
+func (perfAdmissionTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if trace, ok := ctx.Value(perfQueryTraceKey{}).(*perfQueryTrace); ok && !trace.queryStart.IsZero() {
+		elapsed := time.Since(trace.queryStart)
+		switch trace.stage {
+		case "begin":
+			trace.begin = elapsed
+		case "admission":
+			trace.admission = elapsed
+		case "receipt_sql":
+			trace.receipt = elapsed
+		case "commit":
+			trace.commit = elapsed
+		}
+		trace.queryStart = time.Time{}
+	}
+}
+
+func perfTracedPool(t *testing.T, ctx context.Context, p PostgresInbox) PostgresInbox {
+	t.Helper()
+	cfg := p.DB.Config()
+	cfg.ConnConfig.Tracer = perfAdmissionTracer{}
+	db, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+	p.DB = db
+	return p
+}
+
+// Read in a fresh transaction after the request handlers and mock worker
+// have drained. The unchanged admission lock fences earlier transactions;
+// no replay, repair, ACK, or write is performed during this readback.
+// A missing row is absent at this fenced snapshot, not proof the client
+// knew rollback at the time of the original 503.
+func perfFencedReceiptSet(t *testing.T, p PostgresInbox) map[perfIdentity]bool {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := p.DB.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := lockAdmission(ctx, tx, pgx.QueryExecModeExec); err != nil {
+		t.Fatal(err)
+	}
+	return perfReadReceiptSet(t, ctx, tx)
 }
