@@ -120,7 +120,7 @@ func a26Measure(ctx context.Context, db *pgxpool.Pool, source string, rec *a26Ca
 		rec.rollbackConfirmed = a25DRollback(tx) == nil
 		closed = true
 		if !rec.rollbackConfirmed {
-			rec.outcome, rec.r.kind, rec.reason = "UNKNOWN", "unknown", "rollback_unconfirmed_" + reason
+			rec.outcome, rec.r.kind, rec.reason = "UNKNOWN", "unknown", "rollback_unconfirmed_"+reason
 		}
 	}
 	rec.stage = "prepare"
@@ -333,7 +333,7 @@ func TestPERFB1A292A26PhaseCutoffs(t *testing.T) {
 	child, stopChild := a26Phase(boundary, 350*time.Millisecond, 170*time.Millisecond)
 	childDeadline, _ := child.Deadline()
 	stopChild()
-	if !childDeadline.Equal(parentDeadline.Add(-170 * time.Millisecond)) || boundary.Err() != nil {
+	if !childDeadline.Equal(parentDeadline.Add(-170*time.Millisecond)) || boundary.Err() != nil {
 		t.Fatal("A2.6 child deadline failed remaining-reserve bound")
 	}
 	// Exhaust the existing four connections, then confirm the Acquire
