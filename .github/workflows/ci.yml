@@ -149,8 +149,9 @@ jobs:
           fi
           echo "PERF-B1A candidate_head=$PR_HEAD_SHA checkout=$checkout source_blob=$(git rev-parse HEAD:backend/internal/notifications/perf_b1a_capacity_test.go)"
           echo "PERF-B1A r02_source_blob=$(git rev-parse HEAD:backend/internal/notifications/perf_b1a_r02_test.go)"
+          echo "PERF-B1A r02_exit_source_blob=$(git rev-parse HEAD:backend/internal/notifications/perf_b1a_r02_exit_test.go)"
           report="$RUNNER_TEMP/wh-perf-b1a-race.log"
-          names=(TestPERFB1AExactCapacity TestPERFB1AProofReservationArithmetic TestPERFB1APersistentProofRecovery TestPERFB1APersistentProofConcurrentExhaustion)
+          names=(TestPERFB1AExactCapacity TestPERFB1AProofReservationArithmetic TestPERFB1APersistentProofRecovery TestPERFB1APersistentProofConcurrentExhaustion TestPERFB1AR02IdentityLifecycle TestPERFB1AR02ActiveTerminal TestPERFB1AR02CommitFault TestPERFB1AR02ProcessCrash)
           pattern="$(IFS='|'; echo "${names[*]}")"
           go test -race -v -p 1 -count=1 -run "^(${pattern})$" ./internal/notifications | tee "$report"
           if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
@@ -364,7 +365,13 @@ jobs:
           TEST_RESTART_PHASE: before
           TEST_WB06_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-restart.json
           TEST_MEDIA_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-media-restart.json
-        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart|TestListingWorkerLeaseRestartPostgres|TestWB06CopyPostgresRestart|TestCopyImageWorkerPostgresRestart)$' ./internal/collections ./internal/meli ./internal/notifications ./internal/media
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/r02-restart-$TEST_RESTART_PHASE.log"
+          go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart|TestListingWorkerLeaseRestartPostgres|TestWB06CopyPostgresRestart|TestCopyImageWorkerPostgresRestart|TestPERFB1AR02Restart)$' ./internal/collections ./internal/meli ./internal/notifications ./internal/media | tee "$report"
+          grep -Fq -- "--- PASS: TestPERFB1AR02Restart (" "$report"
+          grep -Fq "PERF-B1A R02 restart phase=$TEST_RESTART_PHASE PASS" "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL): TestPERFB1AR02Restart' "$report"; then exit 1; fi
 
       - name: Stop PostgreSQL 17, verify offline ACK, and restart
         if: needs.changes.outputs.persistence == 'true'
@@ -374,7 +381,12 @@ jobs:
         run: |
           container="${{ job.services.postgres.id }}"
           docker stop "$container"
-          TEST_RESTART_PHASE=down go test -v -count=1 -run '^TestNotificationPostgresRestart$' ./internal/notifications
+          set -euo pipefail
+          report="$RUNNER_TEMP/r02-restart-down.log"
+          TEST_RESTART_PHASE=down go test -v -count=1 -run '^(TestNotificationPostgresRestart|TestPERFB1AR02Restart)$' ./internal/notifications | tee "$report"
+          grep -Fq -- "--- PASS: TestPERFB1AR02Restart (" "$report"
+          grep -Fq 'PERF-B1A R02 restart phase=down PASS' "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL): TestPERFB1AR02Restart' "$report"; then exit 1; fi
           TEST_RESTART_PHASE=down go test -v -count=1 -run '^TestWB06CopyPostgresRestart$' ./internal/meli
           TEST_RESTART_PHASE=down go test -v -count=1 -run '^TestCopyImageWorkerPostgresRestart$' ./internal/media
           docker start "$container"
@@ -398,7 +410,13 @@ jobs:
           TEST_RESTART_PHASE: after
           TEST_WB06_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-restart.json
           TEST_MEDIA_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-media-restart.json
-        run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart|TestListingWorkerLeaseRestartPostgres|TestWB06CopyPostgresRestart|TestCopyImageWorkerPostgresRestart)$' ./internal/collections ./internal/meli ./internal/notifications ./internal/media
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/r02-restart-$TEST_RESTART_PHASE.log"
+          go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart|TestListingWorkerLeaseRestartPostgres|TestWB06CopyPostgresRestart|TestCopyImageWorkerPostgresRestart|TestPERFB1AR02Restart)$' ./internal/collections ./internal/meli ./internal/notifications ./internal/media | tee "$report"
+          grep -Fq -- "--- PASS: TestPERFB1AR02Restart (" "$report"
+          grep -Fq "PERF-B1A R02 restart phase=$TEST_RESTART_PHASE PASS" "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL): TestPERFB1AR02Restart' "$report"; then exit 1; fi
 
   desktop:
     name: Desktop Frontend

@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -47,30 +47,35 @@ func newB1AProofFixture(t *testing.T, cap int) b1aProofFixture {
 		id integer PRIMARY KEY CHECK(id=1), cap integer NOT NULL,
 		used integer NOT NULL DEFAULT 0, normal integer NOT NULL DEFAULT 0, recovery integer NOT NULL DEFAULT 0,
 		CHECK(used>=0 AND normal>=0 AND recovery>=0 AND used+normal+recovery<=cap))`)
-	t.Cleanup(func() {
-		mustExec(t, ctx, p, `DROP TABLE IF EXISTS public.perf_r02_op,public.perf_r02_job,public.perf_r02_budget`)
-	})
+	if os.Getenv("TEST_RESTART_PHASE") != "before" {
+		t.Cleanup(func() {
+			mustExec(t, ctx, p, `DROP TABLE IF EXISTS public.perf_r02_child,public.perf_r02_op,public.perf_r02_job,public.perf_r02_budget; DROP SEQUENCE IF EXISTS public.perf_r02_inc`)
+		})
+	}
+	mustExec(t, ctx, p, `CREATE SEQUENCE public.perf_r02_inc AS bigint NO CYCLE`)
 	mustExec(t, ctx, p, `INSERT INTO public.perf_r02_budget(id,cap) VALUES(1,$1)`, cap)
 	mustExec(t, ctx, p, `CREATE TABLE public.perf_r02_job (
 		scope text NOT NULL, job text NOT NULL, inc integer NOT NULL, gen integer NOT NULL,
 		seq integer NOT NULL DEFAULT 0, state text NOT NULL DEFAULT 'ready',
 		op text NOT NULL DEFAULT '', token text NOT NULL DEFAULT '', lease_until integer NOT NULL DEFAULT 0,
-		recovery boolean NOT NULL DEFAULT true, PRIMARY KEY(scope,job,inc),
+		recovery boolean NOT NULL DEFAULT true, PRIMARY KEY(scope,job,inc), UNIQUE(scope,job),
 		CHECK(state IN ('ready','leased','done','dead')),
 		CHECK(recovery=(state IN ('ready','leased'))),
 		CHECK((state='leased')=(op<>'' AND token<>'' AND lease_until>0)))`)
 	mustExec(t, ctx, p, `CREATE TABLE public.perf_r02_op (
 		op text PRIMARY KEY, result_id text NOT NULL UNIQUE, scope text NOT NULL, job text NOT NULL,
 		inc integer NOT NULL, gen integer NOT NULL, seq integer NOT NULL, token text NOT NULL,
-		kind text NOT NULL CHECK(kind IN ('normal','recovery')),
+		kind text NOT NULL CHECK(kind IN ('normal','recovery','terminal')),
 		outcome text NOT NULL CHECK(outcome IN ('claimed','retry','success','expired','terminal')),
 		units integer NOT NULL, keep_until integer NOT NULL,
 		recovery_op text NOT NULL DEFAULT '', recovery_result text NOT NULL DEFAULT '', recovery_terminal boolean NOT NULL DEFAULT false,
-		FOREIGN KEY(scope,job,inc) REFERENCES public.perf_r02_job(scope,job,inc),
 		CHECK((outcome='claimed' AND kind='normal' AND units=2 AND keep_until=0)
 		   OR (outcome<>'claimed' AND units=0 AND keep_until>0)),
-		CHECK(kind<>'recovery' OR outcome='terminal'),
+		CHECK(kind='normal' OR outcome='terminal'),
 		CHECK((outcome='expired')=(recovery_op<>'' AND recovery_result<>'')))`)
+	mustExec(t, ctx, p, `CREATE TABLE public.perf_r02_child (
+		scope text NOT NULL, job text NOT NULL, inc integer NOT NULL, PRIMARY KEY(scope,job,inc),
+		FOREIGN KEY(scope,job,inc) REFERENCES public.perf_r02_job(scope,job,inc) ON DELETE CASCADE)`)
 	return b1aProofFixture{t: t, ctx: ctx, p: p}
 }
 
@@ -89,10 +94,30 @@ func (f b1aProofFixture) execOne(tx pgx.Tx, q string, args ...any) error {
 	return nil
 }
 
-func (f b1aProofFixture) admit(k b1aProofKey) error {
-	return f.tx(func(tx pgx.Tx) error {
+// The stable resource fence survives deletion of a particular incarnation.
+// Hash collisions only serialize unrelated synthetic resources; no hash is
+// used as proof identity. No per-operation tombstone is needed.
+func (f b1aProofFixture) fence(tx pgx.Tx, k b1aProofKey) error {
+	_, err := tx.Exec(f.ctx, `SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))`, k.scope, k.job)
+	return err
+}
+
+func (f b1aProofFixture) admit(k b1aProofKey) (b1aProofKey, error) {
+	err := f.tx(func(tx pgx.Tx) error {
+		if err := f.fence(tx, k); err != nil {
+			return err
+		}
+		// Allocate rather than accept a caller-supplied incarnation. Sequence
+		// gaps on abort are safe; no reset/cycle or reuse within this fixture.
+		if err := tx.QueryRow(f.ctx, `SELECT nextval('public.perf_r02_inc')`).Scan(&k.inc); err != nil {
+			return err
+		}
+		k = b1aCanonicalProofKey(k)
 		if err := f.execOne(tx, `INSERT INTO public.perf_r02_job(scope,job,inc,gen) VALUES($1,$2,$3,$4)`,
 			k.scope, k.job, k.inc, k.gen); err != nil {
+			return err
+		}
+		if err := f.execOne(tx, `INSERT INTO public.perf_r02_child(scope,job,inc) VALUES($1,$2,$3)`, k.scope, k.job, k.inc); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(f.ctx, `UPDATE public.perf_r02_budget SET recovery=recovery+1
@@ -102,6 +127,19 @@ func (f b1aProofFixture) admit(k b1aProofKey) error {
 		}
 		return err
 	})
+	if err != nil {
+		return b1aProofKey{}, err
+	}
+	return k, nil
+}
+
+func (f b1aProofFixture) mustAdmit(k b1aProofKey) b1aProofKey {
+	f.t.Helper()
+	got, err := f.admit(k)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return got
 }
 
 type b1aProofJob struct {
@@ -112,6 +150,9 @@ type b1aProofJob struct {
 
 func (f b1aProofFixture) lockJob(tx pgx.Tx, k b1aProofKey) (b1aProofJob, error) {
 	var j b1aProofJob
+	if err := f.fence(tx, k); err != nil {
+		return j, err
+	}
 	err := tx.QueryRow(f.ctx, `SELECT gen,seq,state,op,token,lease_until,recovery FROM public.perf_r02_job
 		WHERE scope=$1 AND job=$2 AND inc=$3 FOR UPDATE`, k.scope, k.job, k.inc).
 		Scan(&j.gen, &j.seq, &j.state, &j.op, &j.token, &j.until, &j.recovery)
@@ -147,10 +188,16 @@ func (f b1aProofFixture) insertOp(tx pgx.Tx, k b1aProofKey, kind, outcome string
 // An absent record is never turned into success. Claim replay cannot recreate
 // a deleted round because the durable sequence has already advanced.
 func (f b1aProofFixture) claim(k b1aProofKey, now int, abort bool) error {
-	if !strings.HasPrefix(k.op, "claim-") || !strings.HasPrefix(k.result, "result-") || k.token == "" || k.seq <= 0 {
+	return f.claimOn(f.p.DB, k, now, abort, nil)
+}
+
+func (f b1aProofFixture) claimOn(db interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, k b1aProofKey, now int, abort bool, beforeCommit func()) error {
+	if k != b1aCanonicalProofKey(k) || k.inc <= 0 || k.gen <= 0 || k.seq <= 0 {
 		return errB1AProofFence
 	}
-	return f.tx(func(tx pgx.Tx) error {
+	return pgx.BeginFunc(f.ctx, db, func(tx pgx.Tx) error {
 		j, err := f.lockJob(tx, k)
 		if err != nil {
 			return err
@@ -187,6 +234,9 @@ func (f b1aProofFixture) claim(k b1aProofKey, now int, abort bool) error {
 		if abort {
 			return errB1AProofAbort
 		}
+		if beforeCommit != nil {
+			beforeCommit()
+		}
 		return nil
 	})
 }
@@ -202,10 +252,16 @@ func (f b1aProofFixture) setJob(tx pgx.Tx, k b1aProofKey, state string, recovery
 }
 
 func (f b1aProofFixture) finish(k b1aProofKey, outcome string, now int, abort bool) error {
-	if outcome != "retry" && outcome != "success" {
+	return f.finishOn(f.p.DB, k, outcome, now, abort, nil)
+}
+
+func (f b1aProofFixture) finishOn(db interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, k b1aProofKey, outcome string, now int, abort bool, beforeCommit func()) error {
+	if outcome != "retry" && outcome != "success" && outcome != "terminal" {
 		return errB1AProofFence
 	}
-	return f.tx(func(tx pgx.Tx) error {
+	return pgx.BeginFunc(f.ctx, db, func(tx pgx.Tx) error {
 		j, err := f.lockJob(tx, k)
 		if err != nil {
 			return err
@@ -222,6 +278,19 @@ func (f b1aProofFixture) finish(k b1aProofKey, outcome string, now int, abort bo
 		}
 		if r.outcome != "claimed" {
 			if r.outcome == outcome && now < r.keep {
+				if outcome == "terminal" {
+					key := b1aTerminalProofKey(k)
+					proof, err := f.readOp(tx, key.op)
+					if errors.Is(err, pgx.ErrNoRows) {
+						return errB1AProofUnknown
+					}
+					if err != nil {
+						return err
+					}
+					if proof.key != key || proof.kind != "terminal" || proof.outcome != "terminal" || now >= proof.keep {
+						return errB1AProofFence
+					}
+				}
 				return nil
 			}
 			return errB1AProofFence
@@ -232,19 +301,28 @@ func (f b1aProofFixture) finish(k b1aProofKey, outcome string, now int, abort bo
 		if err := f.resolve(tx, k, outcome, now); err != nil {
 			return err
 		}
-		state, recovery, release := "ready", true, 0
-		if outcome == "success" {
+		state, recovery, release, used := "ready", true, 0, 1
+		switch outcome {
+		case "success":
 			state, recovery, release = "done", false, 1
+		case "terminal":
+			state, recovery, release, used = "dead", false, 1, 2
+			if err := f.insertOp(tx, b1aTerminalProofKey(k), "terminal", "terminal", 0, now+100); err != nil {
+				return err
+			}
 		}
 		if err := f.setJob(tx, k, state, recovery); err != nil {
 			return err
 		}
-		if err := f.execOne(tx, `UPDATE public.perf_r02_budget SET used=used+1,normal=normal-2,recovery=recovery-$1
-			WHERE id=1 AND normal>=2 AND recovery>=$1`, release); err != nil {
+		if err := f.execOne(tx, `UPDATE public.perf_r02_budget SET used=used+$2,normal=normal-2,recovery=recovery-$1
+			WHERE id=1 AND normal>=2 AND recovery>=$1`, release, used); err != nil {
 			return err
 		}
 		if abort {
 			return errB1AProofAbort
+		}
+		if beforeCommit != nil {
+			beforeCommit()
 		}
 		return nil
 	})
@@ -340,8 +418,7 @@ func (f b1aProofFixture) lookupOn(db interface {
 }, k b1aProofKey, now int) (string, error) {
 	var outcome string
 	err := pgx.BeginFunc(f.ctx, db, func(tx pgx.Tx) error {
-		j, err := f.lockJob(tx, k)
-		if err != nil {
+		if err := f.fence(tx, k); err != nil {
 			return err
 		}
 		r, err := f.readOp(tx, k.op)
@@ -355,11 +432,27 @@ func (f b1aProofFixture) lookupOn(db interface {
 			return errB1AProofFence
 		}
 		if r.outcome == "claimed" {
+			j, err := f.lockJob(tx, k)
+			if err != nil {
+				return err
+			}
 			if j.state != "leased" || j.seq != k.seq || j.op != k.op || j.token != k.token || now >= j.until {
 				return errB1AProofUnknown
 			}
 		} else if now >= r.keep {
 			return errB1AProofUnknown
+		} else if r.kind == "normal" && r.outcome == "terminal" {
+			key := b1aTerminalProofKey(k)
+			proof, err := f.readOp(tx, key.op)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errB1AProofUnknown
+			}
+			if err != nil {
+				return err
+			}
+			if proof.key != key || proof.kind != "terminal" || proof.outcome != "terminal" || now >= proof.keep {
+				return errB1AProofUnknown
+			}
 		}
 		outcome = r.outcome
 		return nil
@@ -371,7 +464,7 @@ func (f b1aProofFixture) lookupOn(db interface {
 // The used delta follows the actual deleted row, not merely its expiry.
 func (f b1aProofFixture) prune(k b1aProofKey, now int, abort bool) error {
 	return f.tx(func(tx pgx.Tx) error {
-		if _, err := f.lockJob(tx, k); err != nil {
+		if err := f.fence(tx, k); err != nil {
 			return err
 		}
 		r, err := f.readOp(tx, k.op)
@@ -444,17 +537,34 @@ func (f b1aProofFixture) wantJob(k b1aProofKey, state string, seq int) {
 	}
 }
 
+// Canonical injective text encoding of the complete synthetic round key.
+// %q escapes separators; prefixes separate claim/result/recovery/terminal.
+// No caller-chosen IDs and no reusable sequence after proof deletion.
+func b1aCanonicalProofKey(k b1aProofKey) b1aProofKey {
+	id := fmt.Sprintf("%q/%q/%d/%d/%d", k.scope, k.job, k.inc, k.gen, k.seq)
+	k.op, k.result, k.token = "claim-"+id, "result-"+id, "synthetic-token-"+id
+	return k
+}
+
 func b1aR02Key(job string, seq int) b1aProofKey {
-	id := fmt.Sprintf("%s-%d", job, seq)
-	return b1aProofKey{scope: "synthetic-owner", job: job, inc: 1, gen: 1, seq: seq, op: "claim-" + id,
-		token: "synthetic-token-" + id, result: "result-" + id}
+	return b1aCanonicalProofKey(b1aProofKey{scope: "synthetic-owner", job: job, gen: 1, seq: seq})
+}
+
+func b1aNextProofKey(k b1aProofKey, seq int) b1aProofKey {
+	k.seq = seq
+	return b1aCanonicalProofKey(k)
+}
+
+func b1aTerminalProofKey(k b1aProofKey) b1aProofKey {
+	k.op, k.result = "terminal-"+k.op, "terminal-"+k.result
+	return k
 }
 
 func TestPERFB1APersistentProofRecovery(t *testing.T) {
 	f := newB1AProofFixture(t, 5)
-	a1, a2, b := b1aR02Key("a", 1), b1aR02Key("a", 2), b1aR02Key("b", 1)
-	f.want(f.admit(a1), nil)
-	f.want(f.admit(b), nil)
+	a1 := f.mustAdmit(b1aR02Key("a", 1))
+	a2 := b1aNextProofKey(a1, 2)
+	b := f.mustAdmit(b1aR02Key("b", 1))
 	f.wantBudget(5, 0, 0, 2)
 	f.want(f.claim(a1, 10, true), errB1AProofAbort)
 	f.wantJob(a1, "ready", 0)
@@ -513,7 +623,8 @@ func TestPERFB1APersistentProofRecovery(t *testing.T) {
 	f.want(f.claim(a2, 13, false), nil)
 	f.want(f.claim(b, 14, false), ErrCapacity)
 	c := b1aR02Key("new-at-full", 1)
-	f.want(f.admit(c), ErrCapacity)
+	_, err = f.admit(c)
+	f.want(err, ErrCapacity)
 	assertCount(t, f.ctx, f.p, 0, `SELECT count(*) FROM public.perf_r02_job WHERE job=$1`, c.job)
 	f.wantBudget(5, 1, 2, 2)
 	f.want(f.finish(a1, "retry", 14, false), nil)
@@ -568,10 +679,7 @@ func TestPERFB1APersistentProofRecovery(t *testing.T) {
 
 func TestPERFB1APersistentProofConcurrentExhaustion(t *testing.T) {
 	f := newB1AProofFixture(t, 4)
-	keys := []b1aProofKey{b1aR02Key("c", 1), b1aR02Key("d", 1)}
-	for _, k := range keys {
-		f.want(f.admit(k), nil)
-	}
+	keys := []b1aProofKey{f.mustAdmit(b1aR02Key("c", 1)), f.mustAdmit(b1aR02Key("d", 1))}
 	observer, err := f.p.DB.Acquire(f.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -676,7 +784,7 @@ func TestPERFB1APersistentProofConcurrentExhaustion(t *testing.T) {
 	f.wantProof(winner, 21, "expired", nil)
 	f.wantJob(winner, "ready", 1)
 	f.wantBudget(4, 1, 0, 2)
-	next := b1aR02Key(winner.job, 2)
+	next := b1aNextProofKey(winner, 2)
 	f.want(f.claim(next, 21, false), ErrCapacity)
 	f.want(f.claim(loser, 21, false), ErrCapacity)
 	f.want(f.prune(winner, 119, false), errB1AProofFence)
