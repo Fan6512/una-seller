@@ -77,3 +77,9 @@
 本轮新增 test-only `backend/internal/meli/perf_f3a_mock_cost_test.go`，复用现有 orderGET/importSourceGetterWithRetry/listingGET，httptest loopback server 统计实际物理 GET。每种 wrapper 场景5次，记录总调用数、每次精确次数、elapsed P50/P95（nearest rank，n=5，P95等于最大值）；另验证本地 busy、实际429、冷却后抑制分别0/1/0个 GET。预期正常场景25 GET、429 1 GET，实际结果待 CI 证据，禁止用预期数冒充实测。Mock fixture 不覆盖完整业务任务/PG共享协调器/真实平台；当前不推断任务P95及官方额度。后续需完整任务 fixture、逐调用者/分页/重试证据和明确逐用例日志。真实外部请求仍为0。
 
 状态：AUDIT_IN_PROGRESS；未完成 F3A 退出门禁，不启用 F3B。
+
+## 第四批实测与第五批入口（2026-12-17）
+
+历史候选 `c727f9df8e5567eb033698bad54cdc6171cf7e31` / [CI 50000159959](https://github.com/Fan6512/una-seller/actions/runs/50000159959)，checkout `7a327d55f4d776d2e4c33e1108ae3d94a6b34aed`：20次双页枚举40 GET，P50=1.300860782s、P95=1.301117313s，invalid scope 0 GET；空页/缩页/429各1，冷却0。完整 Sweep→Worker 单任务3 GET（1 search + 2 detail，含一次503重试），2.027443478s，人为缩短 backoff，投影PASS。首5样本是20样本前缀；不重复累计。第三批wrapper仅历史全量包PASS，无逐用例指标；第五批公共证据门禁要求单独verbose取证。R1/R2隔离范围收口，不代表真实平台额度/完整任务P95。
+
+第五批新增双Service、独立PG pool共享coordinator竞争测试，实际数据待新CI。完整caller、持续负载/前后台公平性及官方配额仍未证实。AUDIT_IN_PROGRESS / F3B HOLD。真实平台请求0。

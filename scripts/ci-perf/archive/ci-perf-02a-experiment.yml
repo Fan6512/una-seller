@@ -1,0 +1,409 @@
+name: CI-PERF-02A real repository experiment
+on:
+  push:
+    branches: [docs/ci-perf-02a-contract]
+    paths: ['scripts/ci-perf/experiment-request.json']
+permissions:
+  contents: read
+concurrency:
+  group: ci-perf-02a-real-experiment-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  real-experiment:
+    if: github.ref == 'refs/heads/docs/ci-perf-02a-contract'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        mode: [normal, race, overhead, d33, media, s3, restart, wh]
+    name: real-${{ matrix.mode }}
+    services:
+      postgres:
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+      GOTOOLCHAIN: 'local'
+      GOWORK: 'off'
+      GOFLAGS: ''
+      CI_PERF_MODE: ${{ matrix.mode }}
+      WB06D33_FULL_MATRIX: ${{ matrix.mode == 'd33' && '1' || '' }}
+      WB06D33_REQUIRE_PG: ${{ matrix.mode == 'd33' && '1' || '' }}
+      TEST_MEDIA_WORKER_COMMITTED: ${{ matrix.mode == 'media' && '1' || '' }}
+      WH_PERF_01A: ${{ matrix.mode == 'wh' && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.24.0'
+          package-manager-cache: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Bind actual isolated fixture
+        env:
+          CI_PERF_PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: node scripts/ci-perf/fixture-cli.mjs record
+      - name: Run isolated real repository experiment
+        if: contains(fromJSON('["normal","race","overhead"]'), matrix.mode)
+        env:
+          CI_PERF_MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          go version
+          node --version
+          node scripts/ci-perf/experiment.mjs "$CI_PERF_MODE"
+      - name: D3.3 source-confirmed performance matrix
+        if: matrix.mode == 'd33'
+        working-directory: backend
+        env:
+          WB06D33_FULL_MATRIX: '1'
+          WB06D33_REQUIRE_PG: '1'
+        run: |
+          set -euo pipefail
+          verify_exact() {
+            local report="$1"
+            shift
+            if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+              echo 'specialist evidence has SKIP or FAIL'
+              return 1
+            fi
+            for name in "$@"; do
+              test "$(grep -Ec "^--- PASS: ${name} " "$report")" -eq 1 || { echo "missing or duplicate specialist PASS: $name"; return 1; }
+            done
+            test "$(grep -c '^--- PASS: ' "$report")" -eq "$#"
+            echo "specialist exact top-level PASS=$#; no skips"
+          }
+          names=(TestWB06D33EvidenceReadCostSameFamily TestWB06D33EvidenceDistinctFamilyOverhead TestWB06D33EvidenceCheckpointSegmentCapacity TestWB06D33EvidenceReadCostMatrix TestWB06D33EvidenceGateContentionMatrix TestWB06D33EvidencePostgresCheckpointToastStorage TestWB06D33EvidencePostgresCheckpointWALCost TestWB06D33EvidenceRawSelectionMatrix TestWB06D33EvidenceFamilyDistributionCrossover TestWB06D33EvidenceMigrationPollCost)
+          report="$RUNNER_TEMP/ci-perf-specialist.log"
+          go test -v -p 1 -count=1 -run '^TestWB06D33Evidence' ./internal/meli | tee "$report"
+          verify_exact "$report" "${names[@]}"
+      - name: Committed media tests under Race
+        if: matrix.mode == 'media'
+        working-directory: backend
+        env:
+          TEST_MEDIA_WORKER_COMMITTED: '1'
+        run: |
+          set -euo pipefail
+          verify_exact() {
+            local report="$1"
+            shift
+            if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+              echo 'specialist evidence has SKIP or FAIL'
+              return 1
+            fi
+            for name in "$@"; do
+              test "$(grep -Ec "^--- PASS: ${name} " "$report")" -eq 1 || { echo "missing or duplicate specialist PASS: $name"; return 1; }
+            done
+            test "$(grep -c '^--- PASS: ' "$report")" -eq "$#"
+            echo "specialist exact top-level PASS=$#; no skips"
+          }
+          names=(TestCopyImageEditorCommitted TestCopyImageMigrationIdempotence TestCopyImageWorkerIndependentClaims)
+          report="$RUNNER_TEMP/ci-perf-specialist.log"
+          go test -race -v -p 1 -count=1 -run '^(TestCopyImageEditorCommitted|TestCopyImageMigrationIdempotence|TestCopyImageWorkerIndependentClaims)$' ./internal/media | tee "$report"
+          verify_exact "$report" "${names[@]}"
+      - name: Disposable S3 real lifecycle
+        if: matrix.mode == 's3'
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          verify_exact() {
+            local report="$1"
+            shift
+            if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+              echo 'specialist evidence has SKIP or FAIL'
+              return 1
+            fi
+            for name in "$@"; do
+              test "$(grep -Ec "^--- PASS: ${name} " "$report")" -eq 1 || { echo "missing or duplicate specialist PASS: $name"; return 1; }
+            done
+            test "$(grep -c '^--- PASS: ' "$report")" -eq "$#"
+            echo "specialist exact top-level PASS=$#; no skips"
+          }
+          report="$RUNNER_TEMP/ci-perf-s3.log"
+          bash ../scripts/ci/s3-acceptance.sh | tee "$report"
+          verify_exact "$report" TestDisposableS3PrivateRoundTrip TestDisposableCopyImageHTTPUpload
+      - name: PostgreSQL 17 full restart lifecycle
+        if: matrix.mode == 'restart'
+        working-directory: backend
+        env:
+          TEST_WB06_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-restart.json
+          TEST_MEDIA_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-media-restart.json
+          CI_PERF_PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          verify_exact() {
+            local report="$1"
+            shift
+            if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+              echo 'specialist evidence has SKIP or FAIL'
+              return 1
+            fi
+            for name in "$@"; do
+              test "$(grep -Ec "^--- PASS: ${name} " "$report")" -eq 1 || { echo "missing or duplicate specialist PASS: $name"; return 1; }
+            done
+            test "$(grep -c '^--- PASS: ' "$report")" -eq "$#"
+            echo "specialist exact top-level PASS=$#; no skips"
+          }
+          names=(TestPostgresProcessRestartPersistence TestBillingSnapshotPostgresRestartPersistence TestNotificationPostgresRestart TestListingWorkerLeaseRestartPostgres TestWB06CopyPostgresRestart TestCopyImageWorkerPostgresRestart)
+          pattern="^($(IFS='|'; echo "${names[*]}"))$"
+          report="$RUNNER_TEMP/ci-perf-restart-before.log"
+          TEST_RESTART_PHASE=before go test -v -p 1 -count=1 -run "$pattern" ./internal/collections ./internal/meli ./internal/notifications ./internal/media | tee "$report"
+          verify_exact "$report" "${names[@]}"
+          container="$CI_PERF_PG_CONTAINER"
+          test -n "$container"
+          docker stop "$container"
+          trap 'docker start "$container" >/dev/null 2>&1 || true' EXIT
+          for spec in 'internal/notifications:TestNotificationPostgresRestart' 'internal/meli:TestWB06CopyPostgresRestart' 'internal/media:TestCopyImageWorkerPostgresRestart'; do
+            pkg="${spec%%:*}"; name="${spec#*:}"
+            report="$RUNNER_TEMP/ci-perf-restart-down-$name.log"
+            TEST_RESTART_PHASE=down go test -v -count=1 -run "^${name}$" "./$pkg" | tee "$report"
+            verify_exact "$report" "$name"
+          done
+          docker start "$container"
+          ready=0
+          for attempt in $(seq 1 30); do
+            if docker exec "$container" pg_isready -U postgres -d una_seller_test >/dev/null 2>&1; then ready=1; break; fi
+            sleep 1
+          done
+          test "$ready" -eq 1
+          trap - EXIT
+          report="$RUNNER_TEMP/ci-perf-restart-after.log"
+          TEST_RESTART_PHASE=after go test -v -p 1 -count=1 -run "$pattern" ./internal/collections ./internal/meli ./internal/notifications ./internal/media | tee "$report"
+          verify_exact "$report" "${names[@]}"
+      - name: Record isolated runner and source
+        if: matrix.mode == 'wh'
+        working-directory: backend
+        env:
+          WH_PERF_01A: '1'
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          go version
+          nproc
+          free -b
+          df -B1 .
+          test -z "$(gofmt -l internal/notifications/performance_*_test.go)"
+      - name: Run three isolated baseline rounds with evidence
+        if: matrix.mode == 'wh'
+        working-directory: backend
+        env:
+          WH_PERF_01A: '1'
+        run: |
+          set -euo pipefail
+          cases=(empty_distinct half_distinct near_full_distinct full_inbox_duplicate full_inbox_new full_dead_jobs_new hot_resource)
+          for round in 1 2 3; do
+            report="$RUNNER_TEMP/wh-perf-01a-$round.log"
+            echo "WH-PERF-01A round=$round checkout=$(git rev-parse HEAD)"
+            go test -v -p 1 -count=1 -run '^TestNotificationPostgresPerformanceBaseline$' ./internal/notifications | tee "$report"
+            if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+              echo "unexpected skipped or failed case"
+              exit 1
+            fi
+            grep -Eq '^--- PASS: TestNotificationPostgresPerformanceBaseline \(' "$report"
+            for name in "${cases[@]}"; do
+              grep -Eq "^[[:space:]]*--- PASS: TestNotificationPostgresPerformanceBaseline/$name " "$report"
+              test "$(grep -c "WH-PERF-01A result case=$name " "$report")" -eq 1
+            done
+            test "$(grep -c 'WH-PERF-01A offset table=' "$report")" -eq 14
+            test "$(grep -c 'WH-PERF-01A storage receipts=' "$report")" -eq 7
+            test "$(grep -c 'WH-PERF-01A baseline_identity case=' "$report")" -eq 7
+            echo "WH-PERF-01A round=$round 7/7 PASS; no skips"
+          done
+      - name: Run A2 and A3 isolated baseline rounds
+        if: matrix.mode == 'wh'
+        working-directory: backend
+        env:
+          WH_PERF_01A: '1'
+        run: |
+          set -euo pipefail
+          traffic=(closed_c1 closed_c6 closed_c8 closed_c16 closed_c32 open_r10 open_r50 open_r100 open_r500 open_r100_d50 open_r100_d90 open_r100_no_monitor)
+          for round in 1 2 3; do
+            for test in TestNotificationPostgresPerformanceTraffic TestNotificationPostgresPerformancePhases TestNotificationPostgresPerformanceStorage TestNotificationPostgresPerformanceWorker; do
+              report="$RUNNER_TEMP/wh-perf-01a-$test-$round.log"
+              echo "WH-PERF-01A extended round=$round test=$test checkout=$(git rev-parse HEAD)"
+              go test -v -p 1 -count=1 -run "^${test}$" ./internal/notifications | tee "$report"
+              if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+                echo "unexpected skipped or failed extended case"
+                exit 1
+              fi
+              grep -Eq "^--- PASS: $test " "$report"
+              case "$test" in
+                TestNotificationPostgresPerformanceTraffic)
+                  for name in "${traffic[@]}"; do
+                    grep -Eq "^[[:space:]]*--- PASS: $test/$name " "$report"
+                    test "$(grep -c "WH-PERF-01A traffic case=$name " "$report")" -eq 1
+                    test "$(grep -c "WH-PERF-01A traffic_accounting case=$name " "$report")" -eq 1
+                    test "$(grep -c "WH-PERF-01A traffic_latency case=$name " "$report")" -eq 1
+                  done
+                  ;;
+                TestNotificationPostgresPerformancePhases)
+                  test "$(grep -c 'WH-PERF-01A phase name=' "$report")" -eq 5
+                  test "$(grep -c 'WH-PERF-01A admission_plan=' "$report")" -eq 1
+                  ;;
+                TestNotificationPostgresPerformanceStorage)
+                  for evidence in compact_storage live_wal prune; do
+                    test "$(grep -c "WH-PERF-01A $evidence " "$report")" -eq 1
+                  done
+                  ;;
+                TestNotificationPostgresPerformanceWorker)
+                  for evidence in worker_cooldown worker_paced worker_cancellation; do
+                    test "$(grep -c "WH-PERF-01A $evidence " "$report")" -eq 1
+                  done
+                  ;;
+              esac
+            done
+            echo "WH-PERF-01A extended round=$round 12 traffic + 3 diagnostic cases PASS; no skips"
+          done
+      - name: Run R1-R8 commercial and bounded-wait closure rounds
+        if: matrix.mode == 'wh'
+        working-directory: backend
+        env:
+          WH_PERF_01A: '1'
+        run: |
+          set -euo pipefail
+          closure_failed=0
+          for round in 1 2 3; do
+            for test in TestPerformanceWaitGateContract TestNotificationPostgresPerformanceCommercial TestNotificationPostgresPerformanceBurst TestNotificationPostgresPerformanceCommercialScope TestNotificationPostgresPerformanceContention TestNotificationPostgresPerformanceReadback TestPerformanceWaitGateBoundaries TestNotificationPostgresPerformanceLateGeneration; do
+              report="$RUNNER_TEMP/wh-perf-01a-$test-$round.log"
+              echo "WH-PERF-01A closure round=$round test=$test checkout=$(git rev-parse HEAD)"
+              # Collect all independent rounds even after a test failure. A
+              # failure remains a red workflow; no rerun replaces its result.
+              if ! go test -v -p 1 -count=1 -run "^${test}$" ./internal/notifications | tee "$report"; then
+                closure_failed=1
+                echo "WH-PERF-01A closure_test round=$round test=$test FAIL"
+                continue
+              fi
+              if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+                closure_failed=1
+                echo "WH-PERF-01A closure_test round=$round test=$test unexpected skip or fail"
+                continue
+              fi
+              check_closure_evidence() {
+                grep -Eq "^--- PASS: $test " "$report" || return 1
+                case "$test" in
+                  TestPerformanceWaitGateBoundaries)
+                    for state in false true; do
+                      grep -Eq "^[[:space:]]*--- PASS: $test/expired_$state " "$report" || return 1
+                      test "$(grep -c "WH-PERF-01A wait_boundary expired=$state " "$report")" -eq 1 || return 1
+                    done
+                    ;;
+                  TestNotificationPostgresPerformanceLateGeneration)
+                    test "$(grep -c 'WH-PERF-01A late_generation ' "$report")" -eq 1 || return 1
+                    ;;
+                  TestPerformanceWaitGateContract)
+                    test "$(grep -c 'WH-PERF-01A wait_gate ' "$report")" -eq 1 || return 1
+                    ;;
+                  TestNotificationPostgresPerformanceCommercial)
+                    test "$(grep -c 'WH-PERF-01A commercial_config owners=100 stores=500 mappings=2500 ' "$report")" -eq 1 || return 1
+                    for name in uniform_100 near_full_100 hot80_worker hot80_no_worker; do
+                      grep -Eq "^[[:space:]]*--- PASS: $test/$name " "$report" || return 1
+                      for evidence in commercial_accounting commercial_latency commercial_reconcile commercial_rejections commercial_plan commercial_lock commercial_result; do
+                        test "$(grep -c "WH-PERF-01A $evidence case=$name " "$report")" -eq 1 || return 1
+                      done
+                      test "$(grep -c "WH-PERF-01A tenant_summary case=$name owners=100 " "$report")" -eq 1 || return 1
+                      test "$(grep -Ec "WH-PERF-01A commercial_rejections case=$name .*classified=true zero_slot_target_met=(true|false)$" "$report")" -eq 1 || return 1
+                    done
+                    ;;
+                  TestNotificationPostgresPerformanceBurst)
+                    for burst in 16 32 64; do
+                      for mode in fail_fast wait8_10ms wait16_25ms wait32_50ms; do
+                        name="burst${burst}_$mode"
+                        grep -Eq "^[[:space:]]*--- PASS: $test/$name " "$report" || return 1
+                        for evidence in burst_result commercial_accounting commercial_latency commercial_reconcile; do
+                          test "$(grep -c "WH-PERF-01A $evidence case=$name " "$report")" -eq 1 || return 1
+                        done
+                      done
+                    done
+                    ;;
+                  TestNotificationPostgresPerformanceCommercialScope)
+                    test "$(grep -c 'WH-PERF-01A commercial_scope ' "$report")" -eq 1 || return 1
+                    ;;
+                  TestNotificationPostgresPerformanceContention)
+                    for name in pool admission_lock job_row_lock; do
+                      grep -Eq "^[[:space:]]*--- PASS: $test/$name " "$report" || return 1
+                      test "$(grep -c "WH-PERF-01A controlled_contention case=$name " "$report")" -eq 1 || return 1
+                    done
+                    ;;
+                  TestNotificationPostgresPerformanceReadback)
+                    for state in false true; do
+                      grep -Eq "^[[:space:]]*--- PASS: $test/persist_$state " "$report" || return 1
+                      test "$(grep -c "WH-PERF-01A readback_contract synthetic_persist=$state " "$report")" -eq 1 || return 1
+                    done
+                    ;;
+                esac
+              }
+              if ! check_closure_evidence; then
+                closure_failed=1
+                echo "WH-PERF-01A closure_test round=$round test=$test missing evidence FAIL"
+                continue
+              fi
+              echo "WH-PERF-01A closure_test round=$round test=$test PASS"
+            done
+            echo "WH-PERF-01A closure round=$round collected; cumulative_failure=$closure_failed"
+          done
+          test "$closure_failed" -eq 0
+          echo "WH-PERF-01A closure 3 rounds, 4 commercial + 12 burst + 4 contract + 3 contention + 2 readback + 1 late-generation per round PASS; no skips"
+      - name: Verify fixture remained stable
+        env:
+          CI_PERF_PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: node scripts/ci-perf/fixture-cli.mjs verify
+      - name: Generate redacted specialist evidence
+        if: contains(fromJSON('["d33","media","s3","restart","wh"]'), matrix.mode)
+        run: node scripts/ci-perf/archive-specialist.mjs
+      - name: Upload only redacted lane evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-perf-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.mode }}
+          path: ${{ runner.temp }}/ci-perf-public/${{ matrix.mode }}.json
+          if-no-files-found: error
+          retention-days: 7
+  observe-runtime:
+    needs: real-experiment
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.24.0'
+          package-manager-cache: false
+      - name: Retrieve exact attempt lane evidence
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ci-perf-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/ci-perf-download
+          merge-multiple: false
+      - name: Verify real experiment GitHub jobs and exact cross-job case evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_PERF_WORKFLOW: .github/workflows/ci-perf-02a-experiment.yml
+          CI_PERF_ARCHIVE_DIR: ${{ runner.temp }}/ci-perf-download
+          CI_PERF_REQUIRED_JOBS: '["real-normal","real-race","real-overhead","real-d33","real-media","real-s3","real-restart","real-wh"]'
+        run: node scripts/ci-perf/observe-runtime.mjs
+      - name: Upload redacted closure report
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-perf-closure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-perf-closure.json
+          if-no-files-found: error
+          retention-days: 7

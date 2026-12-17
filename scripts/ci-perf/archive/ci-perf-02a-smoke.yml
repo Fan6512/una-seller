@@ -1,0 +1,59 @@
+name: CI-PERF-02A isolated smoke
+on:
+  push:
+    branches: [docs/ci-perf-02a-contract]
+    paths:
+      - 'scripts/ci-perf/**'
+      - '.github/workflows/ci-perf-02a-smoke.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ci-perf-02a-smoke-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  offline-smoke:
+    if: github.ref == 'refs/heads/docs/ci-perf-02a-contract'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GOTOOLCHAIN: 'local'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.24.0'
+          package-manager-cache: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Native offline evidence and Go fixture tests
+        run: |
+          set -euo pipefail
+          node --version
+          go version
+          for file in scripts/ci-perf/*.mjs; do node --check "$file"; done
+          node --test scripts/ci-perf/*.test.mjs
+  observe-runtime:
+    needs: offline-smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.24.0'
+          package-manager-cache: false
+      - name: Verify exact GitHub run attempt and completed job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_PERF_WORKFLOW: .github/workflows/ci-perf-02a-smoke.yml
+          CI_PERF_REQUIRED_JOBS: '["offline-smoke"]'
+        run: node scripts/ci-perf/observe-runtime.mjs
