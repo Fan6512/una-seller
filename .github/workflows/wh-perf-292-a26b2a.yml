@@ -55,7 +55,7 @@ jobs:
           set -euo pipefail
           checkout="$(git rev-parse HEAD)"
           test "$checkout" = "$GITHUB_SHA"
-          echo "A26B head=$GITHUB_SHA checkout=$checkout attempt=$GITHUB_RUN_ATTEMPT"
+          echo "A26B head=$GITHUB_SHA checkout=$checkout attempt=$GITHUB_RUN_ATTEMPT seed=$A25_SEED"
           git rev-parse HEAD:backend/internal/notifications/perf_292_a26_budget_test.go HEAD:backend/internal/notifications/perf_292_a25_shard_guard_test.go HEAD:backend/internal/notifications/perf_292_a25_lifecycle_gate_test.go HEAD:backend/internal/notifications/perf_b1a_r02_exit_test.go HEAD:backend/internal/notifications/perf_292_a26_calibration_test.go HEAD:backend/internal/notifications/perf_292_a26_calibration_load_test.go HEAD:backend/internal/notifications/perf_292_a25_contention_test.go HEAD:backend/internal/notifications/perf_292_a25_gate_test.go HEAD:backend/internal/notifications/perf_292_a25_shard_load_support_test.go HEAD:.github/workflows/wh-perf-292-a26b2a.yml
           go version
           gofmt -d internal/notifications/perf_292_a26_budget_test.go internal/notifications/perf_292_a26_calibration_test.go internal/notifications/perf_292_a26_calibration_load_test.go

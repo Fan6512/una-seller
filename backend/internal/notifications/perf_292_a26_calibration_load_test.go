@@ -145,6 +145,7 @@ func TestPERFB1A292A26Calibration(t *testing.T) {
 				go a26CalibrationBackground(ctx, db, origin, background == "mixed", backgroundDone)
 				for i := range events {
 					scheduled := origin.Add(time.Duration(i) * 10 * time.Millisecond)
+					records[i].scheduledNS = scheduled.Sub(origin).Nanoseconds()
 					if wait := time.Until(scheduled); wait > 0 {
 						time.Sleep(wait)
 					}
@@ -153,6 +154,8 @@ func TestPERFB1A292A26Calibration(t *testing.T) {
 					default:
 						records[i].r.kind = "client_drop"
 						records[i].outcome, records[i].stage = "NOT_COMMITTED", "client"
+						records[i].entered = time.Since(origin).Nanoseconds()
+						records[i].finished = records[i].entered
 						continue
 					}
 					wg.Add(1)

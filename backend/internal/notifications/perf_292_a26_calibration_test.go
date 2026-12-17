@@ -39,6 +39,9 @@ type a26Calibration struct {
 	entered, granted, acquired, begun, prepared, held, commitStart, commitEnd, finished int64
 	remainingCommit                                                                     int64
 	deadlineNS                                                                          int64
+	scheduledNS                                                                         int64
+	gateEndNS                                                                           int64
+	admitted                                                                            bool
 	rollbackConfirmed, attempted                                                        bool
 	selected                                                                            bool
 }
@@ -191,10 +194,14 @@ func a26CalibrationRequest(ctx context.Context, db *pgxpool.Pool, gate *a25CGate
 	w, err := gate.join(ctx, rec.e.bucket, uint8(1<<(rec.e.bucket-1)))
 	var release func()
 	if err == nil {
+		rec.admitted = true
 		release, err = gate.wait(ctx, w)
 	}
-	rec.granted = time.Since(origin).Nanoseconds()
-	rec.r.queue = time.Duration(rec.granted - rec.entered)
+	rec.gateEndNS = time.Since(origin).Nanoseconds()
+	rec.r.queue = time.Duration(rec.gateEndNS - rec.entered)
+	if err == nil {
+		rec.granted = rec.gateEndNS
+	}
 	if err != nil {
 		rec.r.kind, rec.reason = "error", a26Error(ctx, err)
 		if errors.Is(err, errA24IngressFull) {
@@ -222,7 +229,7 @@ func a26CalibrationBackground(ctx context.Context, db *pgxpool.Pool, origin time
 			if wait := time.Until(scheduled); wait > 0 {
 				time.Sleep(wait)
 			}
-			r := a26Calibration{e: a2Event{1, 1 + i%2, 20000 + i, 1}, entered: time.Since(origin).Nanoseconds()}
+			r := a26Calibration{e: a2Event{1, 1 + i%2, 20000 + i, 1}, entered: time.Since(origin).Nanoseconds(), scheduledNS: scheduled.Sub(origin).Nanoseconds()}
 			request, cancel := context.WithTimeout(ctx, ackBudget)
 			a26Measure(request, db, "replay", &r, origin, nil)
 			cancel()
@@ -240,7 +247,7 @@ func a26CalibrationBackground(ctx context.Context, db *pgxpool.Pool, origin time
 func a26CalibrationSave(t *testing.T, ctx context.Context, db *pgxpool.Pool, name, source string, records []a26Calibration) []a2Event {
 	t.Helper()
 	var raw bytes.Buffer
-	raw.WriteString("index,app,bucket,resource,event,selected,injected,pid,original,result,stage,reason,rollback_confirmed,commit_attempted,entered_ns,granted_ns,acquire_end_ns,begin_end_ns,prepare_end_ns,hold_end_ns,commit_start_ns,commit_end_ns,finished_ns,acquire_ns,begin_ns,prepare_ns,hold_ns,commit_ns,remaining_commit_ns,deadline_ns,readback\n")
+	raw.WriteString("index,app,bucket,resource,event,selected,injected,pid,original,result,stage,reason,rollback_confirmed,commit_attempted,entered_ns,granted_ns,acquire_end_ns,begin_end_ns,prepare_end_ns,hold_end_ns,commit_start_ns,commit_end_ns,finished_ns,acquire_ns,begin_ns,prepare_ns,hold_ns,commit_ns,remaining_commit_ns,deadline_ns,scheduled_ns,gate_end_ns,admitted,readback\n")
 	var persisted []a2Event
 	counts := make(map[string]int)
 	var acquire, prep, commit, incomplete, wait []int64
@@ -268,13 +275,13 @@ func a26CalibrationSave(t *testing.T, ctx context.Context, db *pgxpool.Pool, nam
 		} else if r.attempted {
 			incomplete = append(incomplete, r.r.commit.Nanoseconds())
 		}
-		safe := r.r.kind == "ack" || r.r.kind == "slot" || r.r.kind == "deadline" || r.r.kind == "budget" || (source == "background" && r.r.kind == "waterline")
+		safe := r.r.kind == "ack" || r.r.kind == "deadline" || r.r.kind == "budget" || (source == "foreground" && r.r.kind == "slot") || (source == "background" && r.r.kind == "waterline")
 		if !safe || r.outcome == "UNKNOWN" || (r.r.kind == "ack" && (r.r.overBudget || r.outcome != "COMMITTED" || !r.attempted)) {
 			t.Errorf("A2.6 calibration hard gate %s index=%d outcome=%s result=%s readback=%s", source, i, r.outcome, r.r.kind, r.readback)
 		}
-		fmt.Fprintf(&raw, "%d,%d,%d,%d,%d,%t,%t,%d,%s,%s,%s,%s,%t,%t,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s\n",
+		fmt.Fprintf(&raw, "%d,%d,%d,%d,%d,%t,%t,%d,%s,%s,%s,%s,%t,%t,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%t,%s\n",
 			i, r.e.app, r.e.bucket, r.e.resource, r.e.event, r.selected, r.r.injected, r.pid, r.outcome, r.r.kind, r.stage, r.reason, r.rollbackConfirmed, r.attempted,
-			r.entered, r.granted, r.acquired, r.begun, r.prepared, r.held, r.commitStart, r.commitEnd, r.finished, r.r.acquire.Nanoseconds(), r.r.begin.Nanoseconds(), r.r.prepare.Nanoseconds(), r.r.hold.Nanoseconds(), r.r.commit.Nanoseconds(), r.remainingCommit, r.deadlineNS, r.readback)
+			r.entered, r.granted, r.acquired, r.begun, r.prepared, r.held, r.commitStart, r.commitEnd, r.finished, r.r.acquire.Nanoseconds(), r.r.begin.Nanoseconds(), r.r.prepare.Nanoseconds(), r.r.hold.Nanoseconds(), r.r.commit.Nanoseconds(), r.remainingCommit, r.deadlineNS, r.scheduledNS, r.gateEndNS, r.admitted, r.readback)
 	}
 	dir := os.Getenv("A25_RAW_DIR")
 	if dir == "" {
@@ -310,8 +317,25 @@ func TestPERFB1A292A26PhaseCutoffs(t *testing.T) {
 	t.Cleanup(func() {
 		mustExec(t, ctx, p, "DROP TABLE IF EXISTS public.perf_a25e_shard,public.perf_a2_proof,public.perf_a2_receipt,public.perf_a2_job,public.perf_a2_budget,public.perf_a2_app")
 	})
+	var version int
+	var fsync, commit, pages string
+	if err := db.QueryRow(ctx, "SELECT current_setting('server_version_num')::int,current_setting('fsync'),current_setting('synchronous_commit'),current_setting('full_page_writes')").Scan(&version, &fsync, &commit, &pages); err != nil {
+		t.Fatal(err)
+	}
+	if version/10000 != 17 || fsync != "on" || commit != "on" || pages != "on" || db.Config().MaxConns != 4 || ackBudget != 400*time.Millisecond {
+		t.Fatal("A2.6 phase fixture configuration mismatch")
+	}
 	a25ESetup(t, ctx, p, false)
 	policy := a26BPolicy{30 * time.Millisecond, 60 * time.Millisecond, 100 * time.Millisecond, 10 * time.Millisecond}
+	boundary, stopBoundary := context.WithTimeout(ctx, ackBudget)
+	defer stopBoundary()
+	parentDeadline, _ := boundary.Deadline()
+	child, stopChild := a26Phase(boundary, 350*time.Millisecond, 170*time.Millisecond)
+	childDeadline, _ := child.Deadline()
+	stopChild()
+	if !childDeadline.Equal(parentDeadline.Add(-170 * time.Millisecond)) || boundary.Err() != nil {
+		t.Fatal("A2.6 child deadline failed remaining-reserve bound")
+	}
 	// Exhaust the existing four connections, then confirm the Acquire
 	// child deadline fires while the original request is still live.
 	func() {
