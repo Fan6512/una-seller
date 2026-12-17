@@ -77,6 +77,53 @@ jobs:
           for name in global merge same_app cross_app; do
             grep -Eq "^[[:space:]]*--- PASS: TestPERFB1A292A25Contracts/$name " "$report"
           done
+      - name: A25 PG17 topology and previous small regressions
+        env:
+          WH_PERF_292_A2: '1'
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/a25-topology.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292(A25PGTopology|A2SlowCommitIsolation|A2PoolExhaustion|A24IngressContracts)
+        run: |
+          set -euo pipefail
+          mkdir -p "$A25_RAW_DIR"
+          report="$RUNNER_TEMP/a25-hot.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A25ContentionHot$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          for percent in 80 95; do
+            for kind in merge new cross; do
+              for mode in fair global domain; do
+                name="hot${percent}_${kind}_${mode}"
+                grep -Eq "^[[:space:]]*--- PASS: TestPERFB1A292A25ContentionHot/$name " "$report"
+                test "$(grep -c "A25 hot_config=$name " "$report")" -eq 1
+                test "$(grep -c "A25 hot_case=$name " "$report")" -eq 2
+                test "$(grep -c "A25 hot_summary=$name " "$report")" -eq 1
+                test "$(wc -l < "$A25_RAW_DIR/$name.csv")" -eq 3001
+                hash="$(sha256sum "$A25_RAW_DIR/$name.csv" | cut -d' ' -f1)"
+                grep -Fq "A25 raw_case=$name rows=3000 sha256=$hash" "$report"
+                obs="$(sha256sum "$A25_RAW_DIR/$name-observer.csv" | cut -d' ' -f1)"
+                grep -E "A25 observer_case=$name .*sha256=$obs" "$report"
+              done
+            done
+          done
+          echo "A25 seed=$A25_SEED 18/18 executed under Race, raw evidence bound; safety only, not fairness exit"
+      - name: Preserve A25 raw evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wh-perf-292-a25-${{ matrix.seed }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wh-perf-292-a25-raw
+          if-no-files-found: warn
+          retention-days: 30
+ ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          for name in global merge same_app cross_app; do
+            grep -Eq "^[[:space:]]*--- PASS: TestPERFB1A292A25PGTopology/$name " "$report"
+            test "$(grep -c "A25 pg_case=$name " "$report")" -eq 1
+          done
+          for name in A2SlowCommitIsolation A2PoolExhaustion A24IngressContracts; do
+            grep -Eq "^--- PASS: TestPERFB1A292${name} " "$report"
+          done
       - name: A25 pre-registered contention cohort
         run: |
           set -euo pipefail

@@ -300,6 +300,9 @@ func TestPERFB1A292A25ContentionHot(t *testing.T) {
 					ctx, p := testDatabase(t)
 					cfg := p.DB.Config()
 					cfg.MaxConns = a2HotPool
+					if cfg.ConnConfig.RuntimeParams == nil {
+						cfg.ConnConfig.RuntimeParams = make(map[string]string)
+					}
 					cfg.ConnConfig.RuntimeParams["application_name"] = "a25-workload"
 					cfg.ConnConfig.RuntimeParams["track_wal_io_timing"] = "on"
 					db, err := pgxpool.NewWithConfig(ctx, cfg)
@@ -382,7 +385,7 @@ func TestPERFB1A292A25ContentionHot(t *testing.T) {
 							entry[i] = time.Since(begin)
 							if err != nil {
 								reason := "error"
-								if errors.Is(err, errA25IngressFull) {
+								if errors.Is(err, errA24IngressFull) {
 									reason = "slot"
 								} else if requestCtx.Err() != nil {
 									reason = "deadline"
@@ -427,5 +430,160 @@ func TestPERFB1A292A25ContentionHot(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestPERFB1A292A25PGTopology(t *testing.T) {
+	if os.Getenv("WH_PERF_292_A25") != "1" {
+		t.Skip("explicit isolated #292-A2.5 topology required")
+	}
+	perfRequireIsolation(t)
+	for _, tc := range []struct {
+		name, mode, kind string
+		leader, hot, cold a2Event
+		independent       bool
+	}{
+		{"global", "global", "merge", a2Event{1, 1, 1, 2}, a2Event{1, 1, 2, 2}, a2Event{1, 2, 4, 2}, false},
+		{"merge", "domain", "merge", a2Event{1, 1, 1, 2}, a2Event{1, 1, 2, 2}, a2Event{1, 2, 4, 2}, true},
+		{"same_app", "domain", "new", a2Event{1, 1, 100, 1}, a2Event{1, 1, 101, 1}, a2Event{1, 2, 102, 1}, false},
+		{"cross_app", "domain", "cross", a2Event{1, 1, 100, 1}, a2Event{1, 1, 101, 1}, a2Event{2, 2, 102, 1}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, p := testDatabase(t)
+			cfg := p.DB.Config()
+			cfg.MaxConns = a2HotPool
+			db, err := pgxpool.NewWithConfig(ctx, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(db.Close)
+			p.DB.Close()
+			p.DB = db
+			t.Cleanup(func() {
+				mustExec(t, ctx, p, "DROP TABLE IF EXISTS public.perf_a2_proof,public.perf_a2_receipt,public.perf_a2_job,public.perf_a2_budget,public.perf_a2_app")
+			})
+			a2Setup(t, ctx, p)
+			observer, err := pgx.ConnectConfig(ctx, cfg.ConnConfig.Copy())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer observer.Close(context.Background())
+			if _, err := observer.Exec(ctx, "SET default_transaction_read_only=on"); err != nil {
+				t.Fatal(err)
+			}
+			g := &a25Gate{}
+			holdCtx, cancel := context.WithTimeout(ctx, ackBudget)
+			defer cancel()
+			leaderRelease, err := g.acquire(holdCtx, a25Mask(tc.mode, tc.kind, tc.leader))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer leaderRelease()
+			conn, err := db.Acquire(holdCtx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var tx pgx.Tx
+			var wg sync.WaitGroup
+			defer func() {
+				cancel()
+				if conn != nil {
+					if tx != nil {
+						_ = tx.Rollback(context.Background())
+					}
+					conn.Release()
+					leaderRelease()
+				}
+				wg.Wait()
+			}()
+			tx, err = conn.Begin(holdCtx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := a2Prepare(holdCtx, tx, false, tc.leader); err != nil {
+				t.Fatal(err)
+			}
+			prepared := time.Now()
+			start := func(e a2Event) <-chan a25Result {
+				done := make(chan a25Result, 1)
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					done <- a25Do(ctx, db, nil, g, tc.mode, tc.kind, e, false)
+				}()
+				return done
+			}
+			waitQueued := func(n int) {
+				t.Helper()
+				for {
+					g.mu.Lock()
+					queued := len(g.queue)
+					g.mu.Unlock()
+					if queued == n {
+						return
+					}
+					select {
+					case <-holdCtx.Done():
+						t.Fatalf("A2.5 queued=%d want=%d", queued, n)
+					case <-time.After(time.Millisecond):
+					}
+				}
+			}
+			get := func(done <-chan a25Result) a25Result {
+				t.Helper()
+				select {
+				case r := <-done:
+					if r.kind != "ack" || r.overBudget {
+						t.Fatalf("A2.5 topology outcome=%+v", r)
+					}
+					return r
+				case <-holdCtx.Done():
+					t.Fatal("A2.5 topology deadline")
+					return a25Result{}
+				}
+			}
+			hotDone := start(tc.hot)
+			waitQueued(1)
+			if db.Stat().AcquiredConns() != 1 {
+				t.Fatal("A2.5 same-key waiter occupied a second connection")
+			}
+			a2Visible(t, holdCtx, observer, tc.hot, false)
+			coldDone := start(tc.cold)
+			var cold a25Result
+			if tc.independent {
+				cold = get(coldDone)
+				a2Visible(t, holdCtx, observer, tc.cold, true)
+				a2Visible(t, holdCtx, observer, tc.leader, false)
+			} else {
+				waitQueued(2)
+				if db.Stat().AcquiredConns() != 1 {
+					t.Fatal("A2.5 conflicting cross-bucket waiter acquired a connection")
+				}
+				a2Visible(t, holdCtx, observer, tc.cold, false)
+			}
+			if wait := time.Until(prepared.Add(a2Hold)); wait > 0 {
+				time.Sleep(wait)
+			}
+			held := time.Since(prepared)
+			if err := tx.Commit(holdCtx); err != nil {
+				t.Fatal(err)
+			}
+			conn.Release()
+			conn = nil
+			leaderRelease()
+			_ = get(hotDone)
+			if !tc.independent {
+				cold = get(coldDone)
+			}
+			wg.Wait()
+			a2Visible(t, ctx, observer, tc.leader, true)
+			a2Visible(t, ctx, observer, tc.hot, true)
+			a2Visible(t, ctx, observer, tc.cold, true)
+			a2Check(t, ctx, p, 7)
+			if g.active != 0 || g.used != 0 || len(g.queue) != 0 || db.Stat().AcquiredConns() != 0 {
+				t.Fatal("A2.5 topology resources leaked")
+			}
+			t.Logf("A25 pg_case=%s independent=%t hold=%s cold_elapsed=%s conflicting_waiters_pre_acquire=PASS exact_ledger=PASS confirmed=3 unknown=0", tc.name, tc.independent, held, cold.elapsed)
+		})
 	}
 }
