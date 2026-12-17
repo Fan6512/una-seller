@@ -69,6 +69,9 @@ type perfCommercialResult struct {
 	reason  string
 	latency time.Duration
 	lag     time.Duration
+	stage   string
+	failure string
+	phases  string
 }
 
 // A scheduled arrival is distinct from a sent request and a confirmed ACK.
@@ -120,7 +123,8 @@ func perfCommercialRun(t *testing.T, ctx context.Context, h http.Handler, reques
 				return
 			}
 			resp.Body.Close()
-			results[i] = perfCommercialResult{status: resp.StatusCode, reason: resp.Header.Get("X-Perf-Reason"), latency: elapsed, lag: began.Sub(scheduled)}
+			results[i] = perfCommercialResult{status: resp.StatusCode, reason: resp.Header.Get("X-Perf-Reason"), latency: elapsed, lag: began.Sub(scheduled),
+				stage: resp.Header.Get("X-Perf-Stage"), failure: resp.Header.Get("X-Perf-Error"), phases: resp.Header.Get("X-Perf-Phases")}
 		})
 	}
 	if rate == 0 {
@@ -141,8 +145,9 @@ func perfCommercialHandler(t *testing.T, p PostgresInbox) http.Handler {
 }
 
 // The expected set starts from measured fixture contents, then adds exactly
-// the successful new identities. Any unresolved transport/commit fails the
-// diagnostic rather than falsely asserting a rollback or an ACK.
+// the successful new identities. Read back uncertain outcomes under a fresh
+// admission fence, but keep the original uncertainty visible and fail the
+// existing zero-unresolved gate even when the durable state is recovered.
 func perfCommercialCheck(t *testing.T, ctx context.Context, p PostgresInbox, name string, requests []perfCommercialRequest, results []perfCommercialResult, expected map[perfIdentity]bool) {
 	t.Helper()
 	type tenant struct {
@@ -151,7 +156,8 @@ func perfCommercialCheck(t *testing.T, ctx context.Context, p PostgresInbox, nam
 	}
 	tenants := make(map[string]*tenant)
 	reasons := make(map[string]int)
-	var accepted, duplicate, rejected, dropped, unresolved int
+	var accepted, duplicate, rejected, dropped, transport, unresolved int
+	uncertain := make(map[int]bool)
 	var okLatency, duplicateLatency, rejectLatency, lag []time.Duration
 	for i, result := range results {
 		k := requests[i].identity
@@ -186,25 +192,60 @@ func perfCommercialCheck(t *testing.T, ctx context.Context, p PostgresInbox, nam
 			rejectLatency = append(rejectLatency, result.latency)
 			if result.reason == "persistence_unresolved" || result.reason == "" {
 				unresolved++
+				uncertain[i] = true
 			}
 		case -1:
 			dropped++
 			x.dropped++
-		default:
+		case -2:
+			transport++
 			unresolved++
+			uncertain[i] = true
+		default:
+			t.Errorf("unexpected HTTP status %d", result.status)
+			unresolved++
+			uncertain[i] = true
 		}
 		if result.status > 0 {
 			lag = append(lag, result.lag)
 		}
 	}
-	t.Logf("WH-PERF-01A commercial_accounting case=%s scheduled=%d sent=%d new=%d duplicate=%d rejected=%d client_drop=%d unresolved=%d reasons=%v",
-		name, len(requests), len(requests)-dropped, accepted, duplicate, rejected, dropped, unresolved, reasons)
+	t.Logf("WH-PERF-01A commercial_accounting case=%s scheduled=%d sent=%d new=%d duplicate=%d rejected=%d client_drop=%d transport_unresolved=%d unresolved=%d reasons=%v",
+		name, len(requests), len(requests)-dropped, accepted, duplicate, rejected, dropped, transport, unresolved, reasons)
 	t.Logf("WH-PERF-01A commercial_latency case=%s new=(%s) duplicate=(%s) rejected=(%s) launch_lag=(%s)",
 		name, perfLatency(okLatency), perfLatency(duplicateLatency), perfLatency(rejectLatency), perfLatency(lag))
-	if accepted+duplicate+rejected+dropped != len(requests) || unresolved != 0 || accepted+duplicate == 0 {
-		t.Fatal("unresolved or invalid load accounting")
+	if accepted+duplicate+rejected+dropped+transport != len(requests) || accepted+duplicate == 0 {
+		t.Error("invalid load accounting")
 	}
+	// A fresh fence is essential after a client-side COMMIT timeout.
+	// Never treat HTTP503 as a confirmed rollback. Keep exact acknowledged
+	// and unacknowledged durable sets distinct; no retries in this window.
+	actual := perfFencedReceiptSet(t, p)
+	var found, absent, preexisting int
+	for i := range uncertain {
+		k := requests[i].identity
+		result := results[i]
+		state := "absent_at_fence"
+		switch {
+		case expected[k]:
+			preexisting++
+			state = "already_expected"
+		case actual[k]:
+			found++
+			expected[k] = true
+			state = "present_without_ack"
+		default:
+			absent++
+		}
+		t.Logf("WH-PERF-01A uncertain_receipt case=%s request_index=%d synthetic_owner=%s event_key=%s status=%d stage=%s error_class=%s phases=%s readback=%s",
+			name, i, k.owner, k.key, result.status, result.stage, result.failure, result.phases, state)
+	}
+	t.Logf("WH-PERF-01A commercial_reconcile case=%s uncertain=%d present_without_ack=%d absent_at_fence=%d already_expected=%d",
+		name, unresolved, found, absent, preexisting)
 	perfAssertReceiptSet(t, ctx, p, expected)
+	if unresolved != 0 {
+		t.Error("original unresolved transport/persistence gate failed; fenced readback is diagnostic, not a successful ACK")
+	}
 	var zeroSuccess int
 	for owner, x := range tenants {
 		if x.ok == 0 {
@@ -243,12 +284,14 @@ func TestNotificationPostgresPerformanceCommercial(t *testing.T) {
 		{"uniform_100", 0, false, false},
 		{"near_full_100", 18000, false, false},
 		{"hot80_worker", 10000, true, true},
+		{"hot80_no_worker", 10000, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, p := testDatabase(t)
 			perfResetQueues(t, ctx, p)
 			mustExec(t, ctx, p, "TRUNCATE public.wh_perf_commercial_projection")
 			p.Observations = NewReceiptObservations()
+			p = perfTracedPool(t, ctx, p)
 			mustExec(t, ctx, p, `INSERT INTO app.meli_notification_inbox
 				(store_id,owner_user_id,parent_seller_id,application_id,notification_user_id,topic,resource_id,event_key,source_received_at,source)
 				SELECT $1,$2,'91000',$3,'92000','marketplace_orders',(1000000+n)::text,repeat('a',64),now(),'webhook'
@@ -345,7 +388,7 @@ func TestNotificationPostgresPerformanceCommercial(t *testing.T) {
 			monitorCtx, stopMonitor := context.WithCancel(ctx)
 			defer stopMonitor()
 			monitorDone := make(chan struct{})
-			var samples, blocked, maxWaiters int
+			var samples, blocked, maxWaiters, rowBlocked, ioWait, walWait int
 			go func() {
 				defer close(monitorDone)
 				ticker := time.NewTicker(10 * time.Millisecond)
@@ -355,9 +398,13 @@ func TestNotificationPostgresPerformanceCommercial(t *testing.T) {
 					case <-monitorCtx.Done():
 						return
 					case <-ticker.C:
-						var waiting int
-						err := monitor.QueryRow(monitorCtx, `SELECT count(*)::int FROM pg_stat_activity
-							WHERE datname=current_database() AND wait_event_type='Lock' AND wait_event='advisory'`).Scan(&waiting)
+						var waiting, rows, io, wal int
+						err := monitor.QueryRow(monitorCtx, `SELECT
+							count(*) FILTER (WHERE wait_event_type='Lock' AND wait_event='advisory')::int,
+							count(*) FILTER (WHERE wait_event_type='Lock' AND wait_event IN ('tuple','transactionid'))::int,
+							count(*) FILTER (WHERE wait_event_type='IO')::int,
+							count(*) FILTER (WHERE wait_event LIKE 'WAL%')::int
+							FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()`).Scan(&waiting, &rows, &io, &wal)
 						if err != nil {
 							if monitorCtx.Err() == nil {
 								t.Errorf("commercial lock sampler: %v", err)
@@ -369,6 +416,15 @@ func TestNotificationPostgresPerformanceCommercial(t *testing.T) {
 							blocked++
 						}
 						maxWaiters = max(maxWaiters, waiting)
+						if rows > 0 {
+							rowBlocked++
+						}
+						if io > 0 {
+							ioWait++
+						}
+						if wal > 0 {
+							walWait++
+						}
 					}
 				}
 			}()
@@ -382,7 +438,7 @@ func TestNotificationPostgresPerformanceCommercial(t *testing.T) {
 			if samples == 0 {
 				t.Fatal("commercial lock monitor did not run")
 			}
-			t.Logf("WH-PERF-01A commercial_lock case=%s samples=%d blocked_samples=%d max_advisory_waiters=%d", tc.name, samples, blocked, maxWaiters)
+			t.Logf("WH-PERF-01A commercial_lock case=%s samples=%d blocked_samples=%d max_advisory_waiters=%d row_lock_samples=%d io_samples=%d wal_samples=%d", tc.name, samples, blocked, maxWaiters, rowBlocked, ioWait, walWait)
 			perfCommercialCheck(t, ctx, p, tc.name, requests, results, expected)
 			if len(expected) > queueCapacity {
 				t.Fatal("receipt capacity exceeded")
