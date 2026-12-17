@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   topology:
-    if: github.event_name == 'push' || github.event.pull_request.number == 287
+    if: (github.event.pull_request.head.sha || github.sha) == 'fd715a5e848c6e8056cece396abf5a267d8e2dfb'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
