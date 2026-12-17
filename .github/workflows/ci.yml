@@ -131,6 +131,43 @@ jobs:
           go test -p 1 ./...
           go build ./...
 
+
+      - name: WH-PERF fourth slice isolated evidence
+        run: |
+          set -euo pipefail
+          : "${TEST_DATABASE_URL:?PG17 test database is required}"
+          echo "Evidence checkout: $(git rev-parse HEAD)"
+          echo "Event=$GITHUB_EVENT_NAME run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT"
+          verify_case() {
+            local pkg="$1" name="$2" report="$3"
+            go test -v -p 1 -count=1 -run "^${name}$" "$pkg" | tee "$report"
+            if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+              echo "Fourth slice evidence includes skipped or failed cases"
+              exit 1
+            fi
+            grep -Fq -- "--- PASS: $name (" "$report"
+          }
+          if [[ -f internal/notifications/perf_f1_queue_matrix_test.go ]]; then
+            report="$RUNNER_TEMP/wh-perf-f1-fourth.log"
+            verify_case ./internal/notifications TestPERFF1QueueConcurrencyMatrix "$report"
+            [[ "$(grep -c 'PERF-F1 queue_matrix slots=' "$report")" == 6 ]]
+            for slots in 1 2 4 8 16 32; do
+              grep -Fq -- "--- PASS: TestPERFF1QueueConcurrencyMatrix/slots_$slots (" "$report"
+              [[ "$(grep -c "PERF-F1 queue_matrix slots=$slots jobs=64 " "$report")" == 1 ]]
+            done
+          fi
+          if [[ -f internal/notifications/perf_c2_db_revision_fence_test.go ]]; then
+            report="$RUNNER_TEMP/wh-perf-c2-fourth.log"
+            verify_case ./internal/notifications TestPERFC2DBRevisionFence "$report"
+            grep -Fq 'PERF-C2 DB revision trigger: rollback, no-op, legacy writer, missing proof and FK cascade PASS' "$report"
+          fi
+          if [[ -f internal/meli/perf_f3a_discovery_cost_test.go ]]; then
+            report="$RUNNER_TEMP/wh-perf-f3a-fourth.log"
+            verify_case ./internal/meli TestPERFF3ADiscoveryPaginationCost "$report"
+            grep -Fq 'PERF-F3A discovery_enumeration samples=5 physical_gets=10 gets_per_task=2' "$report"
+            grep -Fq 'invalid_scope_gets=0 nearest_rank=true' "$report"
+          fi
+
       - name: WH-01B3 committed receipt and bounded topic evidence
         run: |
           set -euo pipefail
