@@ -33,8 +33,10 @@ export function parseGoJSON(raw) {
     if(!p.started||p.status){issue(line,"test-outside-package");continue}
     if(a==="run"){
       if(p.cases.has(t)){issue(line,"duplicate-test-run");continue}
-      const slash=t.lastIndexOf("/");
-      if(slash>=0&&(!p.cases.has(t.slice(0,slash))||p.cases.get(t.slice(0,slash)).status)){issue(line,"orphan-subtest");continue}
+      // A Go subtest name can itself contain slash characters. A real ancestor
+      // must exist, but intermediate slash segments need not be separate tests.
+      const parent=[...p.cases.keys()].filter(k=>t.startsWith(k+"/")).sort((a,b)=>b.length-a.length)[0];
+      if(t.includes("/")&&(!parent||p.cases.get(parent).status)){issue(line,"orphan-subtest");continue}
       p.cases.set(t,{test:t,state:"running",status:null,elapsed:null});continue;
     }
     const c=p.cases.get(t);
@@ -118,7 +120,8 @@ export function verifyEvidence(contract,evidence) {
       for(const [name,c] of cm){
         const slash=name.lastIndexOf("/");
         if(slash>=0){
-          const parent=cm.get(name.slice(0,slash));
+          const parentName=[...cm.keys()].filter(k=>name.startsWith(k+"/")).sort((a,b)=>b.length-a.length)[0];
+          const parent=cm.get(parentName);
           if(!parent||parent.status!=="pass")err("missing-or-nonpassing-parent",key);
         }
       }

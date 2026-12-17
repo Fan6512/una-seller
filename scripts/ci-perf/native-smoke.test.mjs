@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {verifyEvidence} from './evidence.mjs';
+import {scopeDigest,inventoryDigest,verifyBoundBundle} from './binding.mjs';
 
 const cli=fileURLToPath(new URL('./capture.mjs',import.meta.url));
 test('native Go inventory/capture, no-test package, actual failure, hash tamper and dirty checkout',{timeout:240000},()=>{
@@ -32,6 +33,12 @@ test('native Go inventory/capture, no-test package, actual failure, hash tamper 
   assert.deepEqual(inventory.packages.map(p=>[p.package,p.tests]),[['example.local/lab/empty',[]],['example.local/lab/p',['TestA']]]);
   const contract={schema:1,identity,invocations:[inventory]},evidence={schema:1,identity,invocations:[report]};
   assert.equal(verifyEvidence(contract,evidence).ok,true,JSON.stringify(verifyEvidence(contract,evidence)));
+  const boundIdentity={...identity,scopeHash:scopeDigest([inventory]),inventoryHash:inventoryDigest([inventory])};
+  const boundPlan={...plan,identity:boundIdentity},boundOut=join(root,'bound');
+  assert.equal(run('capture',boundPlan,boundOut).status,0);
+  const bundle={manifest:readFileSync(join(boundOut,'invocation.json')),manifestHash:readFileSync(join(boundOut,'invocation.sha256'),'utf8').trim(),raw:readFileSync(join(boundOut,'raw.private.jsonl')),stderr:readFileSync(join(boundOut,'stderr.private.log'))};
+  assert.equal(verifyBoundBundle(boundIdentity,[{...inventory,identity:boundIdentity}],[bundle]).ok,true);
+  assert.equal(verifyBoundBundle(boundIdentity,[{...inventory,identity:boundIdentity}],[{...bundle,raw:Buffer.concat([bundle.raw,Buffer.from(' ')])}]).ok,false);
   const hash=join(out,'invocation.sha256'),file=join(out,'invocation.json');
   assert.equal(cmd(process.execPath,[cli,'verify-hash',file,hash,join(root,'hash-pass.json')]).status,0);
   writeFileSync(file,readFileSync(file,'utf8')+' ');

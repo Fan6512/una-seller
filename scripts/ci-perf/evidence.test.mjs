@@ -49,6 +49,7 @@ function runFixtures(parse,verify) {
   test("orphan subtest",()=>parse(raw([ev("start"),ev("run","TestA/sub"),ev("pass","TestA/sub",0),ev("pass",null,1)])).issues.length>0);
   reject("fake no-test package",(e,c)=>{c.invocations[0].packages[0]={package:pkg,tests:[],noTests:true};e.invocations[0].report=parse(raw([ev("start"),ev("skip",null,0)]))});
   reject("no tests to run",(e,c)=>{e.invocations[0].report.packages[0].noTestsToRun=true});
+  test("slash inside subtest name",()=>verify(contract,mk([ev("start"),ev("run","TestA"),ev("run","TestA/path/part"),ev("pass","TestA/path/part",0),ev("pass","TestA",1),ev("pass",null,2)])).ok);
   return results;
 }
 

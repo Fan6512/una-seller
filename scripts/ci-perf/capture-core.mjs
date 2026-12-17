@@ -4,7 +4,7 @@ export function validatePlan(p) {
   if(!Array.isArray(p.flags))throw Error("invalid-flags");
   const names=new Set();
   for(const f of p.flags){
-    if(typeof f!=="string"||!/^(?:-race|-count=1|-p=[1-9]\d*|-timeout=[0-9]+(?:ms|s|m|h)|-tags=[A-Za-z0-9_,.-]+|-run=.+)$/.test(f))throw Error("unsupported-flag");
+    if(typeof f!=="string"||!/^(?:-v|-race|-count=1|-p=[1-9]\d*|-timeout=[0-9]+(?:ms|s|m|h)|-tags=[A-Za-z0-9_,.-]+|-run=.+)$/.test(f))throw Error("unsupported-flag");
     const key=f.split("=")[0];if(names.has(key))throw Error("duplicate-flag");names.add(key);
     if(key==="-run"&&(f.includes("/")||/[\r\n]/.test(f)))throw Error("unsupported-subtest-selection");
   }

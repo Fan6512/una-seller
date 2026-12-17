@@ -25,10 +25,12 @@ function checkCheckout(cwd,identity) {
   if(proc(cwd,'git',['ls-files','--others','--ignored','--exclude-standard']).trim())throw Error('ignored-files-in-checkout');
   if(process.env.GOFLAGS?.trim())throw Error('unexpected-goflags');
   if(!['','off'].includes(process.env.GOWORK||''))throw Error('unexpected-gowork');
+  if(!['','off'].includes(proc(cwd,'go',['env','GOWORK']).trim()))throw Error('effective-gowork');
+  if(proc(cwd,'go',['env','GOFLAGS']).trim())throw Error('effective-goflags');
 }
 function inventory(cwd,p) {
   validatePlan(p);checkCheckout(cwd,p.identity);
-  const tag=p.flags.filter(x=>x.startsWith('-tags='));
+  const tag=p.flags.filter(x=>x==='-race'||x.startsWith('-tags='));
   const rows=parsePackageList(proc(cwd,'go',['list',...tag,'-f','{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}',...p.packages]));
   const selection=p.flags.find(x=>x.startsWith('-run='))?.slice(5)||'.';
   for(const row of rows){

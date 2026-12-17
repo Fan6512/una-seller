@@ -33,3 +33,24 @@ jobs:
           node --version
           go version
           node --test scripts/ci-perf/*.test.mjs
+  observe-runtime:
+    needs: offline-smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.x'
+          package-manager-cache: false
+      - name: Verify exact GitHub run attempt and completed job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_PERF_WORKFLOW: .github/workflows/ci-perf-02a-smoke.yml
+          CI_PERF_REQUIRED_JOBS: '["offline-smoke"]'
+        run: node scripts/ci-perf/observe-runtime.mjs

@@ -1,0 +1,79 @@
+name: CI-PERF-02A real repository experiment
+on:
+  push:
+    branches: [docs/ci-perf-02a-contract]
+    paths: ['scripts/ci-perf/experiment-request.json']
+permissions:
+  contents: read
+concurrency:
+  group: ci-perf-02a-real-experiment-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  real-experiment:
+    if: github.ref == 'refs/heads/docs/ci-perf-02a-contract'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        mode: [normal, race, overhead]
+    name: real-${{ matrix.mode }}
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+      GOWORK: 'off'
+      GOFLAGS: ''
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.x'
+          package-manager-cache: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+      - name: Run isolated real repository experiment
+        env:
+          CI_PERF_MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          go version
+          node --version
+          node scripts/ci-perf/experiment.mjs "$CI_PERF_MODE"
+  observe-runtime:
+    needs: real-experiment
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.x'
+          package-manager-cache: false
+      - name: Verify real experiment GitHub job conclusions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_PERF_WORKFLOW: .github/workflows/ci-perf-02a-experiment.yml
+          CI_PERF_REQUIRED_JOBS: '["real-normal","real-race","real-overhead"]'
+        run: node scripts/ci-perf/observe-runtime.mjs
