@@ -1,0 +1,1629 @@
+{
+  "archive_policy": "Public-safe derivative of user-provided sanitized report; tenant URL, exact timestamp and request trace IDs omitted. Preserve original locally. No raw payloads.",
+  "audit_date": "2026-12-17",
+  "stage": "PUR-01A3",
+  "live": true,
+  "tests": [
+    {
+      "test": "A3 account",
+      "endpoint": "/customer/customer/fetch/get_customer_info",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_paths": {
+        "code": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.customer": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.customer.balance": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.customer.customerId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.customer.customerName": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "env": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "message": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "requestLogId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "result": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "version": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        }
+      }
+    },
+    {
+      "test": "A3 warehouse",
+      "endpoint": "/customer/warehouse/fetch/get_warehouse_list",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_paths": {
+        "code": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.list": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.list[].contactMobile": {
+          "types": [
+            "str"
+          ],
+          "present": 2,
+          "nonempty": 2
+        },
+        "data.list[].contactName": {
+          "types": [
+            "str"
+          ],
+          "present": 2,
+          "nonempty": 2
+        },
+        "data.list[].fullAddress": {
+          "types": [
+            "str"
+          ],
+          "present": 2,
+          "nonempty": 2
+        },
+        "data.list[].warehouseId": {
+          "types": [
+            "int"
+          ],
+          "present": 2,
+          "nonempty": 2
+        },
+        "data.list[].warehouseName": {
+          "types": [
+            "str"
+          ],
+          "present": 2,
+          "nonempty": 2
+        },
+        "env": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "message": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "requestLogId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "result": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "version": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        }
+      }
+    },
+    {
+      "test": "A3 site mapping",
+      "endpoint": "/customer/common/fetch/get_platform_and_site_info_list_map",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_paths": {
+        "code": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.platformAndSiteInfoListMap": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "env": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "message": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "requestLogId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "result": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "version": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        }
+      }
+    },
+    {
+      "test": "A3 history wait_submit",
+      "endpoint": "/customer/order/fetch/search_order_page",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_paths": {
+        "code": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.page": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.pageSize": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.total": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "env": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "message": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "requestLogId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "result": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "version": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        }
+      },
+      "response_list_path": "data.orderList",
+      "row_count": 0,
+      "exact_match_count": 0,
+      "total_reported": 0
+    },
+    {
+      "test": "A3 history part_submit",
+      "endpoint": "/customer/order/fetch/search_order_page",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_paths": {
+        "code": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.page": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.pageSize": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.total": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "env": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "message": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "requestLogId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "result": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "version": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        }
+      },
+      "response_list_path": "data.orderList",
+      "row_count": 0,
+      "exact_match_count": 0,
+      "total_reported": 0
+    },
+    {
+      "test": "A3 history wait_process",
+      "endpoint": "/customer/order/fetch/search_order_page",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_paths": {
+        "code": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].accountId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].appOrderStatus": {
+          "types": [
+            "NoneType"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].currency": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].customerExt": {
+          "types": [
+            "NoneType"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].customerId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].gmtCreate": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].gmtOrderStart": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].isAlibbServiceOrder": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].isCb": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items[].goodsSkuList": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].items[].headPackages": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items[].headPackages[].logisticsCompany": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items[].headPackages[].trackingNo": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items[].orderItemId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items[].platformOrderItemId": {
+          "types": [
+            "NoneType"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].items[].platformOuterSkuId": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items[].platformSkuId": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].items[].purchaseOrderList": {
+          "types": [
+            "NoneType"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].items[].quantity": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].logisticsCompany": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].orderId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].orderStatus": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].packages": {
+          "types": [
+            "NoneType"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].platform": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].platformOrderId": {
+          "types": [
+            "NoneType"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.orderList[].platformOrderSn": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].platformPackageId": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].platformShopId": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].processStatus": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].shopId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].shopName": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].site": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].siteName": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].stage": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tab": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tailPackageCostFeeDetail": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tailPackageCostFeeDetail.tailPackageCustomerPackageAddedServiceFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tailPackageCostFeeDetail.tailPackageExtraFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tailPackageCostFeeDetail.tailPackageForwarderPackAddedServiceFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tailPackageCostFeeDetail.tailPackageFreight": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tailPackageCostFeeDetail.tailPackageLogisticsFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].tailPackageCostFeeDetail.tailPackageOtherFee": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].trackingNo": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].warehouseId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList[].warehouseName": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.page": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.pageSize": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.total": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "env": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "message": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "requestLogId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "result": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "version": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        }
+      },
+      "response_list_path": "data.orderList",
+      "row_count": 1,
+      "exact_match_count": 1,
+      "total_reported": 1
+    },
+    {
+      "test": "A3 history has_process",
+      "endpoint": "/customer/order/fetch/search_order_page",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_paths": {
+        "code": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.page": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.pageSize": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.total": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "env": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "message": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "requestLogId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "result": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "version": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        }
+      },
+      "response_list_path": "data.orderList",
+      "row_count": 0,
+      "exact_match_count": 0,
+      "total_reported": 0
+    },
+    {
+      "test": "A3 history has_problem",
+      "endpoint": "/customer/order/fetch/search_order_page",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_paths": {
+        "code": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.page": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.pageSize": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.total": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "env": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "message": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "requestLogId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "result": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "version": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        }
+      },
+      "response_list_path": "data.orderList",
+      "row_count": 0,
+      "exact_match_count": 0,
+      "total_reported": 0
+    },
+    {
+      "test": "A3 history has_closed",
+      "endpoint": "/customer/order/fetch/search_order_page",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_paths": {
+        "code": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.orderList": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 0
+        },
+        "data.page": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.pageSize": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.total": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "env": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "message": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "requestLogId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "result": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "version": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        }
+      },
+      "response_list_path": "data.orderList",
+      "row_count": 0,
+      "exact_match_count": 0,
+      "total_reported": 0
+    },
+    {
+      "test": "A3 finance page 1",
+      "endpoint": "/customer/finance/fetch/consume_detail_list",
+      "status": "PASS",
+      "http_status": 200,
+      "business_result": "success",
+      "field_paths": {
+        "code": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data": {
+          "types": [
+            "dict"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.consumeDetailList": {
+          "types": [
+            "list"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.consumeDetailList[].accountId": {
+          "types": [
+            "int"
+          ],
+          "present": 9,
+          "nonempty": 9
+        },
+        "data.consumeDetailList[].afterBalance": {
+          "types": [
+            "int"
+          ],
+          "present": 9,
+          "nonempty": 9
+        },
+        "data.consumeDetailList[].amount": {
+          "types": [
+            "int"
+          ],
+          "present": 9,
+          "nonempty": 9
+        },
+        "data.consumeDetailList[].beforeBalance": {
+          "types": [
+            "int"
+          ],
+          "present": 9,
+          "nonempty": 9
+        },
+        "data.consumeDetailList[].bizRelatedId": {
+          "types": [
+            "int"
+          ],
+          "present": 9,
+          "nonempty": 9
+        },
+        "data.consumeDetailList[].customerId": {
+          "types": [
+            "int"
+          ],
+          "present": 9,
+          "nonempty": 9
+        },
+        "data.consumeDetailList[].gmtCreate": {
+          "types": [
+            "str"
+          ],
+          "present": 9,
+          "nonempty": 9
+        },
+        "data.consumeDetailList[].tabText": {
+          "types": [
+            "str"
+          ],
+          "present": 9,
+          "nonempty": 9
+        },
+        "data.consumeDetailList[].type": {
+          "types": [
+            "str"
+          ],
+          "present": 9,
+          "nonempty": 9
+        },
+        "data.consumeDetailList[].warehouseId": {
+          "types": [
+            "int"
+          ],
+          "present": 9,
+          "nonempty": 9
+        },
+        "data.consumeDetailList[].warehouseName": {
+          "types": [
+            "str"
+          ],
+          "present": 9,
+          "nonempty": 9
+        },
+        "data.page": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.pageSize": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "data.total": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "env": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "message": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "requestLogId": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "result": {
+          "types": [
+            "str"
+          ],
+          "present": 1,
+          "nonempty": 1
+        },
+        "version": {
+          "types": [
+            "int"
+          ],
+          "present": 1,
+          "nonempty": 1
+        }
+      },
+      "response_list_path": "data.consumeDetailList",
+      "row_count": 9,
+      "candidate_match_count": 0
+    }
+  ],
+  "targets": {
+    "pending": {
+      "provided": false
+    },
+    "history": {
+      "provided": true,
+      "miaoshou_origin_user_attested": true,
+      "tabs": [
+        {
+          "tab": "wait_submit",
+          "exact_match_count": 0,
+          "other_rows_count": 0,
+          "coverage_complete": true
+        },
+        {
+          "tab": "part_submit",
+          "exact_match_count": 0,
+          "other_rows_count": 0,
+          "coverage_complete": true
+        },
+        {
+          "tab": "wait_process",
+          "exact_match_count": 1,
+          "other_rows_count": 0,
+          "coverage_complete": true
+        },
+        {
+          "tab": "has_process",
+          "exact_match_count": 0,
+          "other_rows_count": 0,
+          "coverage_complete": true
+        },
+        {
+          "tab": "has_problem",
+          "exact_match_count": 0,
+          "other_rows_count": 0,
+          "coverage_complete": true
+        },
+        {
+          "tab": "has_closed",
+          "exact_match_count": 0,
+          "other_rows_count": 0,
+          "coverage_complete": true
+        }
+      ],
+      "matches": [
+        {
+          "tab": "wait_process",
+          "identity": {
+            "orderId": "orderId_ba7b75443097d45f0dc0",
+            "platformPackageId": "platformPackageId_2ae2718d1cfffd2871b6",
+            "platformShopId": "platformShopId_179d4e6825ee1b84a73e",
+            "shopId": "shopId_f75184b9fed89202963c",
+            "warehouseId": "warehouseId_26fa03bb7311561d1876",
+            "platformOrderSn": "platformOrderSn_717832a5123e9c05cc0d"
+          },
+          "platform_is_mercadolibre": true,
+          "crossborder_is_1": true,
+          "site": "BR",
+          "status_codes": {
+            "orderStatus": "wait_seller_send",
+            "processStatus": "wait_process",
+            "stage": "wait_process",
+            "tab": "wait_process"
+          },
+          "alibb_service_flag": "0",
+          "order_level_tracking_present": true,
+          "label_fields": {},
+          "packages": [],
+          "items": [
+            {
+              "identity": {
+                "orderItemId": "orderItemId_7a4f51bbe5d94a468ef3"
+              },
+              "domestic_tracking_count": 1,
+              "domestic_carrier_count": 1,
+              "purchase_number_count": 0,
+              "purchase_1688_count": 0,
+              "purchase_buyer_present_count": 0,
+              "quantity_present": true
+            }
+          ],
+          "fee_fields": {
+            "tailPackageCostFeeDetail": {
+              "types": [
+                "dict"
+              ],
+              "present": 1,
+              "nonempty": 1
+            },
+            "tailPackageCostFeeDetail.tailPackageCustomerPackageAddedServiceFee": {
+              "types": [
+                "int"
+              ],
+              "present": 1,
+              "nonempty": 1
+            },
+            "tailPackageCostFeeDetail.tailPackageExtraFee": {
+              "types": [
+                "int"
+              ],
+              "present": 1,
+              "nonempty": 1
+            },
+            "tailPackageCostFeeDetail.tailPackageForwarderPackAddedServiceFee": {
+              "types": [
+                "int"
+              ],
+              "present": 1,
+              "nonempty": 1
+            },
+            "tailPackageCostFeeDetail.tailPackageFreight": {
+              "types": [
+                "int"
+              ],
+              "present": 1,
+              "nonempty": 1
+            },
+            "tailPackageCostFeeDetail.tailPackageLogisticsFee": {
+              "types": [
+                "int"
+              ],
+              "present": 1,
+              "nonempty": 1
+            },
+            "tailPackageCostFeeDetail.tailPackageOtherFee": {
+              "types": [
+                "int"
+              ],
+              "present": 1,
+              "nonempty": 1
+            }
+          },
+          "local_crosscheck": {
+            "shop": "MATCH",
+            "shipment": "NOT_PROVIDED",
+            "purchase": "NO_VALUE",
+            "domestic": "MATCH"
+          }
+        }
+      ],
+      "identity_assessment": "EXACT_NUMBER_MATCH_SHOP_CONFIRMED"
+    }
+  },
+  "limits": {
+    "max_requests": 20,
+    "concurrency": 1,
+    "interval_seconds": 1,
+    "max_finance_pages": 3
+  },
+  "notes": [
+    "No writes, redirects, retries, label downloads or raw response retention.",
+    "Aliases are per-report keyed and not reversible without an ephemeral key; equality within report only.",
+    "Site and status codes retained; no monetary values or order numbers retained.",
+    "ID equality and balance arithmetic do not prove billing semantics or fee unit."
+  ],
+  "warehouses": {
+    "path": "data.list",
+    "count": 2,
+    "entries": [
+      {
+        "warehouse_alias": "warehouseId_49140dfeda28352575d0",
+        "name_present": true,
+        "address_present": true,
+        "contact_present": true
+      },
+      {
+        "warehouse_alias": "warehouseId_26fa03bb7311561d1876",
+        "name_present": true,
+        "address_present": true,
+        "contact_present": true
+      }
+    ]
+  },
+  "meli_sites": [
+    {
+      "site": "CBT",
+      "currency": "USD"
+    },
+    {
+      "site": "BR",
+      "currency": "BRL"
+    },
+    {
+      "site": "BO",
+      "currency": null
+    },
+    {
+      "site": "CU",
+      "currency": null
+    },
+    {
+      "site": "NI",
+      "currency": null
+    },
+    {
+      "site": "UY",
+      "currency": null
+    },
+    {
+      "site": "GT",
+      "currency": null
+    },
+    {
+      "site": "CL",
+      "currency": "CLP"
+    },
+    {
+      "site": "PE",
+      "currency": "PEN"
+    },
+    {
+      "site": "MX",
+      "currency": "MXN"
+    },
+    {
+      "site": "AR",
+      "currency": "ARS"
+    },
+    {
+      "site": "PA",
+      "currency": "USD"
+    },
+    {
+      "site": "VE",
+      "currency": null
+    },
+    {
+      "site": "DO",
+      "currency": null
+    },
+    {
+      "site": "HN",
+      "currency": null
+    },
+    {
+      "site": "PY",
+      "currency": null
+    },
+    {
+      "site": "EC",
+      "currency": "USD"
+    },
+    {
+      "site": "CO",
+      "currency": "COP"
+    },
+    {
+      "site": "SV",
+      "currency": null
+    },
+    {
+      "site": "CBT",
+      "currency": "USD"
+    },
+    {
+      "site": "BR",
+      "currency": "BRL"
+    },
+    {
+      "site": "BO",
+      "currency": null
+    },
+    {
+      "site": "CU",
+      "currency": null
+    },
+    {
+      "site": "NI",
+      "currency": null
+    },
+    {
+      "site": "UY",
+      "currency": null
+    },
+    {
+      "site": "GT",
+      "currency": null
+    },
+    {
+      "site": "CL",
+      "currency": "CLP"
+    },
+    {
+      "site": "PE",
+      "currency": "PEN"
+    },
+    {
+      "site": "MX",
+      "currency": "MXN"
+    },
+    {
+      "site": "AR",
+      "currency": "ARS"
+    },
+    {
+      "site": "PA",
+      "currency": "USD"
+    },
+    {
+      "site": "VE",
+      "currency": null
+    },
+    {
+      "site": "DO",
+      "currency": null
+    },
+    {
+      "site": "HN",
+      "currency": null
+    },
+    {
+      "site": "PY",
+      "currency": null
+    },
+    {
+      "site": "EC",
+      "currency": "USD"
+    },
+    {
+      "site": "CO",
+      "currency": "COP"
+    },
+    {
+      "site": "SV",
+      "currency": null
+    }
+  ],
+  "finance": {
+    "days": 30,
+    "candidate_matches": [],
+    "association_confirmed": false,
+    "fee_unit_confirmed": false
+  },
+  "request_count": 10,
+  "overall": "PARTIAL",
+  "pending_gates": [
+    "Independent order/shop/package identity and historical origin verification",
+    "Actual label availability and reuse",
+    "Finance unit/currency and unique transaction identifier",
+    "Submission/update behavior and callbacks (not tested)"
+  ]
+}
