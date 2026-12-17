@@ -1,7 +1,7 @@
-# WH-PERF-B0 / PERF-F0 联合架构设计 V1.1
+# WH-PERF-B0 / PERF-F0 联合架构设计 V1.2
 
-> 状态：DRAFT / DESIGN_REVIEW_V1_1_PENDING。本文是待裁决的设计，不是已批准的实现、迁移、生产参数或商用 SLA。  
-> 日期：2026-12-17。源码审查锚点：bfc2ccac43090e4f653d286fed880469593d64dd（V1.0）；V1.1 同步 main a24f620089a47111b2fc96089a5590b643258e81。  
+> 状态：DRAFT。第一批隔离研究设计有条件通过（CONDITIONAL_PASS），完整运行时契约暂缓冻结（HOLD）。§14.2 列出入场条件及各阶段必须验证的事项。
+> 日期：2026-12-17。源码审查锚点：bfc2ccac43090e4f653d286fed880469593d64dd（V1.0）；V1.1 同步 main a24f620089a47111b2fc96089a5590b643258e81。本轮复审基于 [V1.1 2f6dbf31](https://github.com/Fan6512/una-seller/blob/2f6dbf31411ef7042edca76310f1da0133c4d703/docs/architecture/WH-PERF-B0-F0-ARCHITECTURE.md)。
 > 关联：#281、#284、#285；REL-04、WB-06E、E1 和其他发布门禁独立保持。  
 > 本 PR 仅新增本文。禁止运行时代码、迁移、CI 配置、生产数据、配置、真实平台调用及订阅修改。PERF-A 已合并；实施仍须合并后完整验证证据、本设计独立复审及负责人批准。
 
@@ -81,9 +81,17 @@ flowchart TD
 
 所有 delta 同业务事务，回滚归零；新任务需同时具备收据、active、terminal 及必要结果证明预算；既有任务不能因新结果记录空间不足而永久不能完成，O 的上界/必要预留与回收由 B1A 验证。terminal 转换不再申请新 D 空间，不能早删死信或已 ACK 事件。容量估算 terminal_envelope >= active_peak + 30d*日均终止数 + 故障裕量；仅 sizing 假设，不是硬保证；完整 retention/极端故障测试验证。死信持续占满时拒绝新增、告警并优先保障核心预留，仍允许已存在 job 安全终止。
 
+**R02 · 结果证明容量。** 按操作预留，不能假设每个 active 一生只产生一条凭据。每个适用预算满足 `O_used + O_reserved <= O_limit`。能唯一证明本次操作的 Job、Dead 或业务版本优先复用（§10.1）。否则在准入时保障必要的终止/恢复空间，认领前按本轮最坏分支核验并随 claim 原子预留增量。完成、退避释放、终止和过期回收不得临时争抢余量。写入凭据时将对应预留转为 used，释放未使用部分，仍在活动的任务保留必要恢复保障。同一份预留只计一次，事务回滚不留增量。
+
+若 Retry 产生独立凭据，下一轮重新核验增量。空间不足时暂停相应新准入或认领、告警并保留未认领任务，不能挪用既有恢复保障。凭据到期且实际安全删除后才扣减 used，禁止为腾空间提前删除未决证据。B1A 验证多轮 Retry、并发耗尽、失联回收、清理后恢复和满载终止，证明已认领任务能退出、未认领任务不会因循环预留永久阻塞。
+
 ### 3.1 跨 generation 失败与年龄（第三份 P0-03）
 
-现行 postgres.go:240–245 合并会重置 attempts/pending_since/last_failure，worker.go:372–382 使用它们终止。V1.1 规定 first_pending_at（当前未解 episode，不随新 gen 重置）、generation_pending_at、generation_attempts、consecutive_failures、last_success_at、resource backoff/next_eligible_at 分开。新通知更新 generation/child，不解除共享 cooldown 或资源失败退避、不清零 episode 年龄/连续失败。暂保留每 gen 8 attempts 和现有24h deferred终止语义作对照，资源级连续失败/年龄上限需按错误分类定标；真正失败、可恢复授权/关联等待、429/本地无配额分别计数，禁止把健康平台限流直接记成不可恢复业务失败。旧 gen 的失败不得直接终止尚未尝试的新 gen；到 episode 上限时进入受控 terminal/复核策略，记录最后未处理 gen 与原因，后续合法新事件可启动新 episode，持续失败资源仍受冷却及新 episode 速率限制；禁止无限立即复活，也不永久封禁资源。仅确认成功投影才按语义重置失败 episode；旧 gen 成功但最新仍 pending 时保留未解决年龄。PG17 虚拟时钟/受控时间推进24h高频新 gen、间歇成功、429、授权恢复、终止后重投；断言 age、backoff、capacity、最新 gen 和死信守恒。
+现行 postgres.go:240–245 合并会重置 attempts/pending_since/last_failure，worker.go:372–382 使用它们终止。本设计规定 first_pending_at（当前未解 episode，不随新 gen 重置）、generation_pending_at、generation_attempts、consecutive_failures、last_success_at、resource backoff/next_eligible_at 分开。新通知更新 generation/child，不解除共享 cooldown 或资源失败退避、不清零 episode 年龄/连续失败。保留每 gen 8 attempts 和现有 24h deferred 终止语义作对照，资源级连续失败/年龄上限需按错误分类定标；真正失败、可恢复授权/关联等待、429/本地无配额分别计数，禁止把健康平台限流直接记成不可恢复业务失败。旧 gen 的失败不得直接终止尚未尝试的新 gen；到 episode 上限时进入受控 terminal/复核策略，记录最后未处理 gen 与原因，后续合法新事件可启动新 episode，持续失败资源仍受冷却及新 episode 速率限制；禁止无限立即复活，也不永久封禁资源。仅确认成功投影才按语义重置失败 episode；旧 gen 成功但最新仍 pending 时保留未解决年龄。PG17 虚拟时钟/受控时间推进24h高频新 gen、间歇成功、429、授权恢复、终止后重投；断言 age、backoff、capacity、最新 gen 和死信守恒。
+
+**R03 · 持续更新时的退出路径。** 达到资源级保护阈值后，在当前 job 锁下重读最新 G。若始终 G>g，进入有界保护，沿用 active/cooling，仍计 A，持久保存首次保护时间、截止时间、探测余量及最新未处理版本。新收据可合并，不延长截止时间、不补充探测次数。冷却后只允许有界探测；确认最新版本成功则正常完成。旧版本成功只能更新相应证据，不能无限重启保护窗口。
+
+截止或探测耗尽且问题仍未解决时，由维护事务锁定并重验当前版本，按资源级复核原因转入现有 Dead，原子执行 A−1、D+1，记录最后尝试与最新未处理版本，未尝试版本不标为执行失败或成功。该决定依据整个受保护周期，单次旧版本失败无权直接终止新版本。单纯无配额或 429 不计业务探测失败。重启和新建 job 按同一授权范围及资源身份继承仍有效的冷却，禁止立即反复复活。B1B 验证通知间隔短于处理耗时、每次 G>g、重启及终止后重投。
 
 ## 4. B0-02/03：硬容量、热域隔离与 Application 水位
 
@@ -101,6 +109,8 @@ used = actual rows at same fenced snapshot; no double accounting
 ```
 
 条件扣减/UPDATE RETURNING 与实际实体 delta 同事务；硬计数不可异步修补。若 mismatch 暂停受影响域，保留数据、栅栏重建。低频额度调拨只锁相关预算（供受桶 canonical order），版本更新与分配一致；所有热路径检查当前 epoch。不得以每次全局 sum 实现上限。测固定 vs override/子桶 vs 低频弹性，报告全局/最热桶利用率、空闲下拒绝、零服务 owner、锁等待 P99、长 COMMIT 扩散、分配浪费、调拨频度。初期能以简单配置达到目标就不开发自动借用。
+
+**R06 · 可调拨余量。** 每种资源单独核算。供方最多转出 `max(0, allocated − used − outstanding_reservations − protected_unused_floor)`，预留和核心/owner 未用保障按互不重叠的净额计算。调拨不能破坏 A+D、O 及任一子预算。历史归属与当前配置版本分离：旧行继续按原桶释放，事务在当前预算版本下锁定并重验该桶，不能因行的历史 epoch 较旧拒绝完成或重复扣减。归属仍有余额时不得退役对应账本。B1A 对照并发调拨与旧行完成、回滚、重放，首期不开发自动调拨控制器。
 
 ### 4.2 Application 32：设计冻结必须保留的既有契约（第三份 P0-01）
 
@@ -153,21 +163,23 @@ C2 规范化 app/owner/store/parent/child/site/logistic 映射与 B-Tree；现 r
 
 ### 6.2 锁顺序修订：不让账本覆盖慢 Apply
 
-V1.0 rank3账本→job→Apply 会长持热计数锁。V1.1 首选原型**资源先锁、账本最后短更新**，并非已证明无死锁。rank0 writer version fence；rank1 checkpoint/operation guard；rank2 alias/scope（稳定排序）；rank3 预声明 receipt identity / resource guard / job/lease（含不存在行的互斥键，统一全序）；rank4 本地 projection/业务行/必要 cooldown（所有前后台 Apply writer 同序，审计隐式 FK/unique）；rank5 app active guard、分域/子桶硬账本、结果证明预算（固定全序）。最后只修改已拥有的行/预声明唯一键并提交；任何新增 FK、索引冲突、proof insert、账本写入后才出现的低 rank 锁必须审计并重新排序/预锁，不能凭本文矩阵声称安全。外部 GET/等待额度/睡眠不在队列事务中；当前独立 order coordinator 兼容例外保留至 F3B 验收。数据库事务不能跨网络，最终替换门禁禁止持 DB tx/connection 调 HTTP。
+V1.0 rank3账本→job→Apply 会长持热计数锁。首选原型**资源先锁、账本最后短更新**，并非已证明无死锁。rank0 writer version fence；rank1 checkpoint/operation guard；rank2 alias/scope（稳定排序）；rank3 预声明 receipt identity / resource guard / job/lease（含不存在行的互斥键，统一全序）；rank4 本地 projection/业务行/必要 cooldown（所有前后台 Apply writer 同序，审计隐式 FK/unique）；rank5 app active guard、分域/子桶硬账本、结果证明预算（固定全序）。最后只修改已拥有的行/预声明唯一键并提交；任何新增 FK、索引冲突、proof insert、账本写入后才出现的低 rank 锁必须审计并重新排序/预锁，不能凭本文矩阵声称安全。外部 GET/等待额度/睡眠不在队列事务中；当前独立 order coordinator 兼容例外保留至 F3B 验收。数据库事务不能跨网络，最终替换门禁禁止持 DB tx/connection 调 HTTP。
+
+**R01 · 锁模式与隐式依赖。** 各路径首次锁定对象时即使用本事务所需的最强模式。授权读取及写入带外键的 cooldown、proof、业务投影等须先按 rank2 取得所需 alias/scope 和父行锁，覆盖 store、owner 等实际依赖。授权变更、解绑与删除先排他锁定旧新 alias 全集及必要父行。不得先锁 job 再由 FK 回头等待店铺。所有路径按同一 rank5 顺序取锁：application → class/保障 → 硬账本 → proof 预算；各组按同一稳定复合键排序，覆盖多桶 Replay、清理、维护和调拨。可能触发隐式锁的 DML 先执行或预锁全部依赖，进入 rank5 后禁止低阶锁升级或补锁，发现遗漏则整笔回滚。D1 以删除与 retry 写 cooldown、锁升级、多桶调拨交错验证。
 
 | 路径 | 候选锁/事务边界 |
 |---|---|
 | webhook/new/duplicate | version→scope→receipt/job guards→实际 delta→app/ledger 最后校验与提交；容量不足全 rollback，重复无 delta |
 | replay | checkpoint→全页 scope/guards 按全序→准备完整页变化→app guard 检查 pre-page active+len(page)<=32→ledger→checkpoint/已预锁行提交；全页 rollback |
-| compensation/discovery | scope/guards→covered/suppression 重验→app guard+必要 ledger；discovery 未覆盖且受阻不得推进 cursor |
+| compensation/discovery | 同事务涉及 operation/coverage 时 rank1 先锁，再 scope/guards→covered/suppression 重验→app guard+必要 ledger；保留已持久或已覆盖前缀，未覆盖且受阻的 ID 不得越过 |
 | claim | 无锁选候选→按统一顺序 guard/scope→job recheck SKIP LOCKED→inflight 账本最后 reserve；不提前领超过空闲槽；exhausted 转 dead 迁到 maintenance |
 | finish | scope→job/token/gen→短本地 Apply/业务新旧 fence→app/ledger delta+proof→提交；不持账本跨 Apply；最新完成才减 A |
-| retry/expired/terminal | scope（按必要性）→job→cooldown→app/ledger；旧 token 无效；terminal A-1/D+1 |
-| prune/repair | 选候选→预锁 receipt/dead 行→重验 retention→账本最后→DELETE/提交；实际 delta |
-| store delete/mapping | 旧新 alias→scope→全部受影响 resource/receipt/job/business locks→app/ledger→显式有序删除；RESTRICT 路线见§13 |
+| retry/expired/terminal（含 maintenance） | 先锁授权及 FK 所需父行→job→必要 cooldown→app/ledger/proof；旧 token 不得写，terminal A−1/D+1 |
+| prune/repair | 选候选→预锁必要父行及 receipt/dead 行→重验 retention→DELETE RETURNING→按实际 delta 更新账本→提交 |
+| store delete/mapping | 旧新 alias→scope→按批预锁受影响子资源与业务行→显式有序 DML→app/ledger→提交；分阶段与最终删除见 §13 |
 | quota | 单独短事务，绝不与业务锁交织 |
 
-后置预算意味着未准入事务可做少量最终回滚的本地工作，需测浪费、lock wait、400ms预算。用稳定资源 guard 和唯一索引保障不存在行；禁止锁账本后回头申请 job/业务锁。Replay 必须预声明全页所有 key、重新验证 app 计数及可见性（独立语句 snapshot），如发现新低 rank key 整页 rollback 并有界重试。app guard 只覆盖核验与实际 delta 最后提交，不覆盖 Apply/网络；在当前全局锁仍存在的过渡期不得混用反向锁序。若真实 SQL 隐式锁或前台 writer 无法遵守该候选顺序，D1 HOLD，比较持久 reservation/credit 原语后再裁决；不能通过非原子释放规避。PG17 屏障慢 Apply、慢 COMMIT、同域不同资源、同资源 late gen、replay 多域、OAuth alias phantom、store delete/FK 与前台交错，验证无死锁/错误ACK，量化实际锁持有时间和扩散；[PG锁说明](https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-DEADLOCKS)。
+后置预算意味着未准入事务可做少量最终回滚的本地工作，需测浪费、lock wait、400ms预算。用稳定资源 guard 和唯一索引保障不存在行；禁止锁账本后回头申请 job/业务锁。Replay 必须预声明全页所有 key、重新验证 app 计数及可见性（独立语句 snapshot），如发现新低 rank key 整页 rollback 并有界重试。app guard 只覆盖核验与实际 delta 最后提交，不覆盖 Apply/网络；在当前全局锁仍存在的过渡期不得混用反向锁序。若真实 SQL 隐式锁或前台 writer 无法遵守该候选顺序，D1 HOLD，比较持久 reservation/credit 原语后再裁决；不能通过非原子释放规避。PG17 屏障慢 Apply、慢 COMMIT、同域不同资源、同资源 late gen、replay 多域、OAuth alias phantom、store delete/FK 与前台交错，验证无死锁/错误ACK，量化实际锁持有时间和扩散；[PG锁说明](https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-DEADLOCKS)。 Discovery 当前认领、保存页面、逐项入队和推进覆盖分属不同事务；保存/推进先检查映射再更新进度。逐事务核对新锁序，不假设已有全程 coverage 锁。B1A 对比满载时后置拒绝的 WAL、死元组与预检成本，预检不得误拒可确认的重复或代替事务内硬校验。
 
 ## 7. F0-01/02：并行 Worker、版本 fence 与投影一致性
 
@@ -175,7 +187,9 @@ F1 首先保留现行 API coordinator，复用 SKIP LOCKED、lease token、gener
 
 ### 7.1 完成和重试 CAS
 
-在 scope recheck + job FOR UPDATE 下读取当前 generation G 与 token、lease、auth_revision，比较 claimed g。若 G=g：Apply通过业务版本规则后，以 id+token+generation=g+lease_until>DB clock 条件 delete，准确1行；业务、proof、容量同事务，否则全部rollback。若 G>g：不得用 g 的 CAS 删除；可按原语义做经版本保护的旧 Apply 或记 stale/no-op，然后按 id+token+generation=G+有效lease 条件释放旧 token，保持最新 child/G/新版本等待与 §3.1 资源 cooldown/失败状态，不覆盖新退避；0行 rollback。G<g/identity漂移/授权失效拒绝。retry 同样读取当前 G，旧失败仅按 episode 策略记录，不覆盖最新 gen 或直接将新 gen 标 dead；终止须符合当前版本/episode policy。CAS 不是单独 SQL 足够；最终业务写入、lease再检与证据同事务，过期 token 不得提交。跨资源批次若不能保持逐项边界则退回小事务。
+在 scope recheck + job FOR UPDATE 下读取当前 generation G 与 token、lease、auth_revision，比较 claimed g。若 G=g：Apply通过业务版本规则后，以 id+token+generation=g+lease_until>DB clock 条件 delete，准确1行；业务、proof、容量同事务，否则全部rollback。若 G>g：不得用 g 的 CAS 删除；可按原语义做经版本保护的旧 Apply 或记 stale/no-op，然后按 id+token+generation=G+有效lease 条件释放旧 token，保持最新 child/G/新版本等待与 §3.1 资源 cooldown/失败状态，不覆盖新退避；0行 rollback。G<g/identity漂移/授权失效拒绝。retry 同样读取当前 G，旧失败仅按 episode 策略记录，不覆盖最新 gen 或直接将新 gen 标 dead；终止须符合当前版本/episode policy。CAS 不是单独 SQL 足够；最终业务写入、lease再检与证据同事务，过期或被替代的 token 不得通过最终 CAS。跨资源批次若不能保持逐项边界则退回小事务。
+
+**R07 · 租约判定点。** 在同一事务持有 job 排他锁，完成所有可能等待的 guard/账本获取后，以 DB 时钟和当前 token、G 做最后一次受保护的条件变更。此步骤只操作已锁定且已排除隐式逆序的对象，校验失败回滚全部变更。锁保持至事务结束，禁止替代 token 建立后旧写生效。分别记录最终 CAS 到 COMMIT 的耗时、回包延迟和跨过租约截止的情况，不能用语句内时钟证明 WAL 提交时刻。F1 分别注入 CAS 前过期、CAS 后慢提交及 token 替换。
 
 ### 7.2 业务投影新旧顺序（第三份 P0-04）
 
@@ -183,7 +197,7 @@ F1 首先保留现行 API coordinator，复用 SKIP LOCKED、lease token、gener
 
 ## 8. F0-03：基础公平调度优先
 
-首期 **简单业务类 WRR + owner 轮转 + store in-flight 上限 + 最老 eligible job + Aging**，DRR 延后。业务类：订单/物流/索赔核心，客服高，商品普通，后台扫描低；source 与类分开，不自动启用新主题。核心最低保留，其他类有正权重与最低进展；空闲份额可借用，不能永久占用。实验60/25/15及替代权重，aging 提升有上界且不突破核心保留、quota、授权和 cooldown。定义 eligible 为可认领且相关预算可得；仅在持续可执行期间计算最大等待/零服务，另记录 cooldown/不可用年龄。每一轮为有资格 owner 保留服务机会；只在 free slot 时认领，不因固定 LIMIT 热 owner 永久垄断。多实例先单逻辑调度器/有界恢复或分域轮转对照；硬 in-flight 持久，不能以多个独立内存轮转承诺全局公平。若简单 WRR 在不同任务 GET 成本、冷热轮换、80%/95% hot 下仍有持续饥饿或前台退化，才比较 bounded DRR、cost-aware deficit 持久状态，避免全局调度单行锁。公平性测试轮换输入顺序、owner→domain 映射及随机种子，区分容量耗尽、slot reject、额度不足、调度饥饿。候选门禁：在声明的持续可执行窗口（实验先60s/300s）内零服务 owner=0，按业务类定最大年龄及最低份额；参数非生产承诺。
+首期 **简单业务类 WRR + owner 轮转 + store in-flight 上限 + 最老 eligible job + Aging**，DRR 延后。业务类：订单/物流/索赔核心，客服高，商品普通，后台扫描低；source 与类分开，不自动启用新主题。核心最低保留，其他类有正权重与最低进展；空闲份额可借用，不能永久占用。实验60/25/15及替代权重，aging 提升有上界且不突破核心保留、quota、授权和 cooldown。定义 eligible 为可认领且相关预算可得；仅在持续可执行期间计算最大等待/零服务，另记录 cooldown/不可用年龄。每一轮为有资格 owner 保留服务机会；只在 free slot 时认领，不因固定 LIMIT 热 owner 永久垄断。多实例先单逻辑调度器/有界恢复或分域轮转对照；硬 in-flight 持久，不能以多个独立内存轮转承诺全局公平。若简单 WRR 在不同任务 GET 成本、冷热轮换、80%/95% hot 下仍有持续饥饿或前台退化，才比较 bounded DRR、cost-aware deficit 持久状态，避免全局调度单行锁。公平性测试轮换输入顺序、owner→domain 映射及随机种子，区分容量耗尽、slot reject、额度不足、调度饥饿。候选门禁：在声明的持续可执行窗口（实验先60s/300s）内零服务 owner=0，按业务类定最大年龄及最低份额；参数非生产承诺。 分开统计业务就绪、授权或外部冷却阻塞、内部预算阻塞及实际获服务的租户数与等待年龄，不能靠排除预算受限租户掩盖饥饿。
 
 ## 9. F0-04：共享 API 配额、唯一权威与故障窗口
 
@@ -203,6 +217,8 @@ F3A 提前只读审计 caller/endpoint/credential、请求次数、P95、前后�
 
 429 Retry-After/旧 cooldown 单调 greatest、跨实例持久化；禁止承诺 start 检查与 HTTP 发出之间零竞态。A paused after reserve、B 429、A resumes：未 start 要复查；已 start 到 send 的竞态受短 start-to-send deadline、总 in-flight/reservations 上限约束，过期不发；正在途不能撤销。DB 不可用/冷却写入未知时本地熔断对应 app，并使各实例每次 start 必须实时访问权威；其他实例若 DB 可用但未得知 B 的429，不能声称即时全局暂停，必须量化在途/未发送上界并设计持久 uncertain barrier 或单逻辑发送权威，故障窗口不可接受则保留旧 coordinator。恢复需确认 cooldown/permit 状态，不能仅因 TTL 解禁。PG17 隔离模拟 A 暂停/崩溃、B 429、持久化失败/未知、DB不可达/部分实例可达、旧新实例并存；记录 post-429 overshoot 上界、额度守恒、前台优先及保守恢复。每(app,endpoint) 切换停旧 writer/调用者、drain在途、移交 next_at/retry_until/epoch，证明所有请求走唯一权威；未证明禁止双轨。
 
+**R07 · 不确定冷却窗口。** 从收到 429 到全体相关发送者停止新增发送，累计额外发送上界按“窗口开始时已获发送权且仍可能发出的请求数 + 检测与阻断窗口内可新增的发送次数”核算，包含所有实例、突发额度和补充速率。并发上限不能单独限制累计次数。F3B 须证明窗口有限、上界可接受，实测部分实例失联时其余实例持续尝试 start 的情况。无法证明则保留旧 coordinator，禁止切换。
+
 ### 9.2 吞吐推导与数据库资源
 
 可持续 completion/s <= min(并发/平均任务时长, 扣除其他业务后的可用 API rate/平均实际 calls, 本地 projection throughput)，另计重试/冷却/合并。示例32槽、0.5s/job、10 GET/s可用、3 GET/job，理论 <=3.33 jobs/s，不是平台配额。F3A 输出订单/物流/索赔/商品/客服逐路径 GET数(P50/P95)/调用耗时/共享scope/复用机会/前台占用；未知标UNKNOWN。DB ingress/foreground/worker/background 先 semaphore/资源预算对照，必要时独立 pool；所有实例连接总数有上界与前台保留。不能凭专项 pool=4推生产值。
@@ -221,7 +237,7 @@ Queue domain 唯一维护 receipt/job/账本；mapping domain 权威授权；quo
 | Complete/Retry/terminal | 同事务完成凭据或可严格证明本次 operation 的业务版本；job不存在不是成功 |
 | Permit | 持久 permit_id/epoch/state |
 
-仅无法用现有持久证据证明时新增轻量 operation outcome（不存原始payload/买家/Token），绑定 operation_id、完整 scope、job incarnation、claimed/current gen、token hash/版本、结果、DB commit时间与保留窗；在业务/账本/删除同事务，独立有界预算，保证已认领任务的必要结果证明可写；删除与保留期覆盖最长 recovery/replay，若结果已清理或证据不唯一仍 UNKNOWN，禁止猜成功。对账在 fresh bounded tx + writer fence 下进行，未完成的原事务必须先排除；absence 只有在 fence 证明原写已终止且证据仍应存在时才有意义。不能把其他消费者完成/级联删除/重建同资源视为本次成功。Webhook 未确认返回非200（保持当前503）；上游重投策略取决于平台，不承诺必然重投；自有调用方用退避/同 operation identity 幂等重试、先回查，不改写原响应。PG COMMIT前中断、成功后回包丢失、重启、delete/recreate/cascade、proof到期均验收；对真实网络故障使用隔离注入，不以模拟 sink 代替。
+仅无法用现有持久证据证明时新增轻量 operation outcome（不存原始payload/买家/Token），绑定 operation_id、完整 scope、job incarnation、claimed/current gen、token hash/版本、结果、DB 记录时间（不冒充实际提交时刻）与保留窗；在业务/账本/删除同事务，独立有界预算，保证已认领任务的必要结果证明可写；删除与保留期覆盖最长 recovery/replay，若结果已清理或证据不唯一仍 UNKNOWN，禁止猜成功。对账在 fresh bounded tx + writer fence 下进行，未完成的原事务必须先排除；absence 只有在 fence 证明原写已终止且证据仍应存在时才有意义。不能把其他消费者完成/级联删除/重建同资源视为本次成功。Webhook 未确认返回非200（保持当前503）；上游重投策略取决于平台，不承诺必然重投；自有调用方用退避/同 operation identity 幂等重试、先回查，不改写原响应。PG COMMIT前中断、成功后回包丢失、重启、delete/recreate/cascade、proof到期均验收；对真实网络故障使用隔离注入，不以模拟 sink 代替。
 
 ### 10.2 核心观测及告警
 
@@ -238,7 +254,7 @@ Queue domain 唯一维护 receipt/job/账本；mapping domain 权威授权；quo
 
 ## 11. 性能目标与验收（待评审数值）
 
-硬门禁：0 wrong ACK / cross-tenant write / lost confirmed receipt within retention / wrong duplicate generation / cap exceed / counter leak / expired token commit / unknown blind retry / unauthorized cursor advance。故障实验允许 unknown response，要求持久状态可核验、原响应不改写、正确恢复。任何 quota 超发、旧版本覆盖新数据、未经授权的真实平台调用、缩短 retention 或放松 durability 均阻断。
+硬门禁：0 wrong ACK / cross-tenant write / lost confirmed receipt within retention / wrong duplicate generation / cap exceed / counter leak / expired/superseded token passing final CAS / unknown blind retry / unauthorized cursor advance。故障实验允许 unknown response，要求持久状态可核验、原响应不改写、正确恢复。任何 quota 超发、旧版本覆盖新数据、未经授权的真实平台调用、缩短 retention 或放松 durability 均阻断。
 
 | 指标 | 当前诊断 | 候选研究/商用门禁 |
 |---|---|---|
@@ -260,7 +276,7 @@ Queue domain 唯一维护 receipt/job/账本；mapping domain 权威授权；quo
 
 | 阶段 | 允许范围及退出证据 |
 |---|---|
-| B0/F0 | V1.1 设计复审、决策冻结；#285合并后完整CI补证，不以文档CI替代 |
+| B0/F0 | V1.2 仅冻结第一批隔离研究边界（有条件通过）；完整运行时契约 HOLD。#285 合并后完整 CI 补证与负责人批准仍为开工条件 |
 | B1A | 默认关闭隔离容量原语：A+D envelope、receipt/proof预算、固定/override/子桶+必要弹性对照、exact counts、rollback |
 | F1 | 默认关闭 Worker 并发、小批/逐槽、现 coordinator 下收益、lease/未知证明/业务版本门禁；与B1A解耦，不独立接线 |
 | F3A | 提前只读 caller topology/成本/配额证据；与B1A/F1并行，不提高真实流量 |
@@ -280,7 +296,24 @@ Queue domain 唯一维护 receipt/job/账本；mapping domain 权威授权；quo
 
 首选短维护窗（当前历史诊断20k规模，不代表真实生产表规模），停旧 admission/claim/replay/compensation/discovery/prune/OAuth/delete/admin writers，drain/核验 leases、cursor、inflight；数据库强制拒绝旧 writer（角色权限/受保护写入入口或经过验证的 DB trigger/version fence，旧二进制不读 epoch，不能仅靠新代码开关），逐个识别后台与 CLI 连接/角色。若不能真实阻止旧 writer，则 HOLD；不假设“进程都停了”即可证明。兼容扩展→停写→有界事务backfill/校验→激活新 epoch→确认旧 writer失败→新 writer接线→旧结构退役另批。数据规模/维护窗不可接受才设计在线增量回填或双写，先证明 exact snapshot+delta 和写入栅栏。迁移禁止早删/降durability/覆盖已ACK数据。
 
-store FK ON DELETE CASCADE 当前可能先锁子行再触发账本逆序；目标优先 RESTRICT + queue domain 有序显式删除（scope/alias guard→预声明子资源/业务/FK→账本，§6），不使用事后计数触发器掩盖 cascade。必须盘点完整 FK/RLS/删除语义及其他引用、批量/权限、阻塞和失败恢复；未完成不启用新账本。store/owner/alias 转移与已有任务归属明确核验，不自动重绑已确认事件。
+**R04 · 店铺停用与删除。** 现有 store FK ON DELETE CASCADE 可能引入隐式逆序。目标优先 RESTRICT 和队列域有序显式处理。停用或解除授权不授予删除权限。按独立批准的删除策略分阶段执行：
+
+1. 锁定旧新 alias 和 scope，停用店铺并递增 auth_revision，拒绝新准入和认领。核对在途任务、租约与凭据，阻止撤销后的旧 Apply。
+2. 在允许清理的范围内按 §6 有界分批处理，实际行变更、账本增减与可重入进度同事务。批间释放锁，重启按持久进度重验。仍在保留期、未完成或归属不明的数据继续保留，不自动重绑。
+3. 核验全部业务 FK、RLS、账本和剩余引用。仅在保留义务解除、无阻塞引用且有明确授权时删除父行。否则维持停用，禁止级联绕过。B1B/D1 验证大店批间中断与重复恢复、并发解绑、删除与 retry 交错。
+
+**R05 · 持久状态归属。** 以下为逻辑清单，不要求每项新建表。启用前逐项核对容量、权限、历史初始化、回收条件及恢复责任。
+
+| 状态及责任域 | 容量、保留和回收 |
+|---|---|
+| 队列 receipt、job、dead、proof | 按 §3、§10.1 分域限额与到期回收，保留未决操作所需证据 |
+| 队列资源失败、退避和保护期限 | 优先复用 job/dead，按资源限制状态数量，覆盖重建后的有效冷却，失效且无未决引用才清理 |
+| 配额 permit、cooldown | 按 scope 限制预留、在途及历史结果，核实终止与恢复窗口后清理，不能仅靠 TTL 解禁 |
+| 业务观察版本 | 优先复用业务版本，仅不可比资源按需保留 fence，旧读取不再可能生效后才回收 |
+| 映射 alias、授权 revision 与资源互斥键 | 映射域维护授权，队列域维护资源互斥。按实际映射与活动资源约束，未知身份或被拒请求不得无限创建持久 guard，优先事务级互斥 |
+| 队列 app guard、桶分配、used 与 epoch | 按有效应用和受控配置限制，余额、预留、在途操作和历史引用清零后退役 |
+
+回填清单包含 app active、各桶分配及 used、alias/auth_revision、资源失败状态和已有恢复证据。新状态无历史依据时记录未知及保守处理策略，不能伪造历史成功。按域在同一写入栅栏下核对后才能激活。
 
 | 阶段 | 旧二进制 | 回滚边界 |
 |---|---|---|
@@ -306,22 +339,36 @@ store FK ON DELETE CASCADE 当前可能先锁子行再触发账本逆序；目�
 
 ### 14.1 三份评审归并与 Decision Log / Sign-off Matrix
 
-审查输入：第一份8项优化及Decision Log建议（负责人转交），第二份6 P1及P2（负责人转交），[第三份完整评论](https://github.com/Fan6512/una-seller/pull/286#issuecomment-7793485832) 5 P0、5 P1。原始等级保留，不把重叠问题重复统计。以下为设计提议，不是负责人签核或通过PG17实测；全部等待V1.1复审。
+审查输入：第一份8项优化及Decision Log建议（负责人转交），第二份6 P1及P2（负责人转交），[第三份完整评论](https://github.com/Fan6512/una-seller/pull/286#issuecomment-7793485832) 5 P0、5 P1。原始等级保留，不把重叠问题重复统计。以下为设计提议，不是负责人签核或通过PG17实测；V1.1 第二轮复审后的裁决与验证归属见 §14.2。
 
-| ID / 评审来源 | V1.1 推荐裁决与备选 | 责任线 / 退出证据 |
+| ID / 评审来源 | V1.2 裁决与备选 | 责任线 / 退出证据 |
 |---|---|---|
-| D01 热账本/静态倾斜（1-1/2；2-P1-1/2；3-P1-2） | 固定反例；硬额度+core/owner floor；override/预分配子桶；必要时低频弹性；软统计异步 | B1A；hot80/95、慢COMMIT、空闲拒绝、epoch守恒 |
+| D01 热账本/静态倾斜（1-1/2；2-P1-1/2；3-P1-2） | 固定反例；硬额度+core/owner floor；override/预分配子桶；必要时低频弹性；软统计异步，保障与历史释放见 R06 | B1A；hot80/95、慢COMMIT、空闲拒绝、epoch守恒 |
 | D02 终止容量（1-3；2-P2；3-P1-1） | 简化A：A+D envelope，无E；部分预留/terminal_blocked延后 | B1A/B1B；满载终止、回滚、dead30d、O预算 |
 | D03 app32（2-P1-6；3-P0-01） | 现行后台水位保留；app精确guard短事务；替换另批 | D1/D2；22+10+10反例、实时交错、cursor |
-| D04 锁序/删除（2-P1-2/3；1-1/5） | 资源/Apply先、账本最后；RESTRICT有序删除；隐式锁审计；不通过则保留旧锁 | B1B/D；慢Apply、replay、FK/cascade、跨writer死锁 |
+| D04 锁序/删除（2-P1-2/3；1-1/5） | 资源/Apply先、账本最后；锁模式及全序见 R01，分批删除见 R04；隐式锁审计；不通过则保留旧锁 | B1B/D；慢Apply、replay、FK/cascade、跨writer死锁 |
 | D05 来源/身份（2-P1-4；3-P1-4/5） | 前缀空间明确；默认不改expires_at；异常冲突拒绝/独立迁移；alias guard覆盖实际scope | C2/B2；全writer、跨日/phantom/撤销 |
-| D06 完成/未知（1-4/7；3-P0-02） | token+current gen CAS，proof或可验证版本；absence非成功 | F1/B1B；commit loss、delete/recreate、原503 |
-| D07 连续失败（3-P0-03） | episode age/连续失败与gen尝试分离；退避不被新事件重置 | B1B/F1；24h虚拟时钟、恢复与终止 |
+| D06 完成/未知（1-4/7；3-P0-02） | token+current gen CAS，proof或可验证版本；缺行非成功，见 R02/R07 | F1/B1B；commit loss、delete/recreate、原503 |
+| D07 连续失败（3-P0-03） | episode age/连续失败与gen尝试分离；退避不被新事件重置，保护到期按 R03 退出 | B1B/F1；24h虚拟时钟、恢复与终止 |
 | D08 投影顺序（2-P2；3-P0-04） | 官方版本或同资源跨writer协调；applied_generation非跨topic版本 | F1；前台/worker交错、合法回退 |
-| D09 quota（1-5；2-P1-5；3-P0-05） | F3A提前，F1保留旧coordinator；唯一权威+permit状态机，失败窗口实测后切换 | F3A/B；429/崩溃/旧新dual、额度/前台 |
+| D09 quota（1-5；2-P1-5；3-P0-05） | F3A提前，F1保留旧coordinator；唯一权威+permit状态机，按 R07 证明累计上界后才可切换 | F3A/B；429/崩溃/旧新dual、额度/前台 |
 | D10 公平（1-6；2-P2；3-P1-3） | WRR/owner轮转/老化优先，DRR证据驱动 | F2；轮换输入、eligible age/份额 |
 | D11 清理/观测（1-8；2-P2；3§5/6/8） | 普通表、自适应清理、指标/成本/积压恢复；分区仅对照 | B2/C1/F3A/G；长期到期×1.5候选、前台/资源 |
-| D12 栅栏与发布（2-P1-3；3§7） | DB强制旧writer fence、短维护窗、回滚矩阵 | B1B/D/G；旧二进制拒写、迁移/恢复 |
+| D12 栅栏与发布（2-P1-3；3§7） | DB强制旧writer fence、短维护窗、回滚矩阵、R04/R05 状态清单 | B1B/D/G；旧二进制拒写、迁移/恢复 |
 | D13 验收与拆分（三份） | 500店优先、F3A/C2提前、E后置；400ms总预算、L3远期 | B0/G；最终#285主线补证、独立复审、owner批准 |
 
-明确裁决边界：V1.1 已将第三份五个P0写成独立契约和可证伪实验，但未实测消除；第二份六个P1中的锁序、32水位、迁移栅栏、热域、source、permit 仍须复审；第一份建议不机械采纳部分escrow、异步硬计数或无证提高并发。静态容量与弹性之间不提前开发自动调拨，只有静态/手动override无法达到保障和利用率目标才启动低频调拨。所有参数、具体DDL/SQL、锁顺序证明、proof保留期限和容量、episode policy、quota故障窗口上限尚待定标。设计冻结要求确认不变量/责任/失败路径/验收，原语实验后再裁决运行时接线。无负责人实施批准，不合并、不部署。
+### 14.2 V1.2 第二轮复审裁决与退出条件
+
+**第一批隔离设计有条件通过，完整运行时契约 HOLD。** 认可 B1A 容量、F1 Worker、F3A 只读调用审计、C2 身份映射的研究范围。启动前仍按 §12 补齐 #285 合并后完整 CI 并取得负责人批准。四条线分别隔离、默认关闭、不接线、不提交生产参数、不增加真实平台请求。F1 继续使用现 coordinator。不得各自建立重复账本或状态机。
+
+| 修订 | 关联决策 | 最迟验证节点及退出证据 |
+|---|---|---|
+| R01 | D03/D04 | D1 接线前证明锁模式、FK、rank5 全序和维护路径一致，无逆序 |
+| R02 | D02/D06 | B1A 退出前验证多轮重试和耗尽时已认领任务仍可退出，恢复额度守恒 |
+| R03 | D07 | B1B 冻结前验证持续 G>g 时有限退出、未处理版本可追溯、跨 job 冷却有效 |
+| R04 | D04/D12 | B1B/D1 接线前验证停用隔离、分批恢复、保留义务与最终对账 |
+| R05 | D05/D06/D09/D12 | 各状态接线前确认容量、归属、回填、清理、权限及恢复边界 |
+| R06 | D01 | B1A 退出前验证保障不可调拨，旧 epoch 行按原归属正常释放 |
+| R07 | D06/D09 | F1 接线前验证最终 CAS 与慢提交；F3B 切换前验证 429 累计额外发送上界 |
+
+上述条目是后续验证要求，未声明 PG17 原型或真实故障验收已通过。仅对未满足的条目和受影响契约定向复核。后续接线、迁移、合并和发布分别审批，§13 约束不变。
