@@ -34,7 +34,7 @@ jobs:
       A_SHA: 073d7e498f03b0e184b31686e71a15cb69b3f72f
       B_SHA: ee3caf47a1f25355876106bfb3d893899dab9383
       CANDIDATE_HEAD: ${{ github.event.pull_request.head.sha }}
-      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable&pool_max_conns=4
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
       WH_PERF_01A: '1'
       WH_C8_DIAG: '1'
     steps:
@@ -50,9 +50,9 @@ jobs:
           # Run only for this exact diagnostic child of B; later fixes do not
           # automatically repeat the eight trials. A rerun is not a new sample.
           echo "C8DIAG scope candidate=$CANDIDATE_HEAD checkout=$(git rev-parse HEAD) attempt=$GITHUB_RUN_ATTEMPT"
-          # Initial diagnostic commit did not register a run; accept only
-          # its direct correction, with the same frozen B-to-head paths.
-          if [[ "$(git rev-list --parents -n1 "$CANDIDATE_HEAD")" != "$CANDIDATE_HEAD 3ddfa768ce24e8858abbf7a7dac464d54e8f121c" ]]; then
+          # Prior run 50065953376 failed all eight database initializations
+          # before sending any request. One corrected cohort, no sample reuse.
+          if [[ "$(git rev-list --parents -n1 "$CANDIDATE_HEAD")" != "$CANDIDATE_HEAD 53f47b5d6a8402c345a4ddd123996c4b8e2378cf" ]]; then
             echo 'run=false' >> "$GITHUB_OUTPUT"
             echo 'C8DIAG frozen cohort does not apply to this candidate'
             exit 0
@@ -118,6 +118,7 @@ jobs:
           round=0
           evidence_failed=0
           unresolved=0
+          valid_rounds=0
           for mode in A B B A A B B A; do
             round=$((round+1))
             if [[ "$mode" = A ]]; then sha="$A_SHA"; else sha="$B_SHA"; fi
@@ -135,12 +136,14 @@ jobs:
               valid=0
             fi
             # All 192 distinct numbered records must be present exactly once.
-            if ! diff -u <(seq 0 191) <(sed -n 's/.*C8DIAG request index=\([0-9]*\) .*/\1/p' "$report" | sort -n); then
+            if ! cmp -s <(seq 0 191) <(sed -n 's/.*C8DIAG request index=\([0-9]*\) .*/\1/p' "$report" | sort -n); then
+              echo "C8DIAG incomplete numbered evidence round=$round"
               valid=0
             fi
             unknown="$(sed -n 's/.*C8DIAG summary .* unknown=\([0-9]*\) .*/\1/p' "$report")"
             if [[ "$valid" = 1 && "$unknown" =~ ^[0-9]+$ ]]; then
               unresolved=$((unresolved+unknown))
+              valid_rounds=$((valid_rounds+1))
               status=collected
             else
               evidence_failed=1
@@ -150,8 +153,12 @@ jobs:
             printf '%s\t%s\t%s\t%s\t%s\n' "$round" "$mode" "$sha" "$unknown" "$status" | tee -a "$evidence/rounds.tsv"
             echo "C8DIAG end round=$round mode=$mode status=$status unknown=$unknown"
           done
+          total=NA
+          partial=NA
+          if [[ "$valid_rounds" -gt 0 ]]; then partial="$unresolved"; fi
+          if [[ "$valid_rounds" -eq 8 ]]; then total="$unresolved"; fi
           {
-            echo "C8DIAG rounds=8 evidence_failed=$evidence_failed total_original_unknown=$unresolved no_replacement_runs=true"
+            echo "C8DIAG rounds=8 valid_rounds=$valid_rounds evidence_failed=$evidence_failed total_original_unknown=$total collected_rounds_unknown=$partial no_replacement_runs=true"
             cat "$evidence/rounds.tsv"
           } | tee "$evidence/summary.txt"
           # Preserve all samples, including failures. Diagnostic completion
