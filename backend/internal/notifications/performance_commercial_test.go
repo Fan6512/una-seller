@@ -147,7 +147,7 @@ func perfCommercialCheck(t *testing.T, ctx context.Context, p PostgresInbox, nam
 	t.Helper()
 	type tenant struct {
 		offered, ok, rejected, dropped int
-		latency                       []time.Duration
+		latency                        []time.Duration
 	}
 	tenants := make(map[string]*tenant)
 	reasons := make(map[string]int)
@@ -321,7 +321,7 @@ func TestNotificationPostgresPerformanceCommercial(t *testing.T) {
 						child, topic, resource = 0, testOrder, "3999999"
 					} else {
 						// Cover all remaining 99 owners, not just early stores.
-						child = 25 + ((i/5)%99)*25 + ((i/495)%25)
+						child = 25 + ((i/5)%99)*25 + ((i / 495) % 25)
 					}
 				}
 				// Mix disabled and unsupported product-like events into the
