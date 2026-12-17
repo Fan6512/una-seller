@@ -3,7 +3,7 @@ package notifications
 import (
 	"go/ast"
 	"go/parser"
-	"go/token"
+	gotoken "go/token"
 	"io/fs"
 	"path/filepath"
 	"regexp"
@@ -17,7 +17,7 @@ import (
 // discovery aid cannot prove dynamic SQL, migration, external or role scope.
 func TestPERFC2FifthWriterInventory(t *testing.T) {
 	pattern := regexp.MustCompile(`(?i)\b(insert\s+into|update|delete\s+from)\s+(app\.)?meli_store_connections\b`)
-	files := token.NewFileSet()
+	files := gotoken.NewFileSet()
 	var findings []string
 	counts := make(map[string]int)
 	err := filepath.WalkDir("..", func(path string, entry fs.DirEntry, err error) error {
@@ -33,7 +33,7 @@ func TestPERFC2FifthWriterInventory(t *testing.T) {
 		}
 		ast.Inspect(f, func(node ast.Node) bool {
 			lit, ok := node.(*ast.BasicLit)
-			if !ok || lit.Kind != token.STRING {
+			if !ok || lit.Kind != gotoken.STRING {
 				return true
 			}
 			value, err := strconv.Unquote(lit.Value)
