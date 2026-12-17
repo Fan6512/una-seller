@@ -227,7 +227,7 @@ func a26F4Request(ctx context.Context, db *pgxpool.Pool, gate *a25CGate, rec *a2
 	waitCtx := ctx
 	if p, _ := a26F4Policy(mode, "webhook"); p != nil {
 		d, _ := ctx.Deadline()
-		child, cancel := context.WithDeadline(ctx, d.Add(-(p.acquire+p.prepare+p.commit+p.ack)))
+		child, cancel := context.WithDeadline(ctx, d.Add(-(p.acquire + p.prepare + p.commit + p.ack)))
 		defer cancel()
 		waitCtx = child
 	}
