@@ -373,6 +373,9 @@ func TestNotificationPostgresPerf292A1(t *testing.T) {
 	mustExec(t, ctx, p, "ANALYZE app.meli_notification_inbox")
 	p.Observations = NewReceiptObservations()
 	cfg := p.DB.Config()
+	// Set the pool limit on the pool config, not the DSN: the isolated
+	// database administrator parses the DSN as a plain pgx connection.
+	cfg.MaxConns = 4
 	cfg.ConnConfig.Tracer = perfAdmissionTracer{}
 	if enhanced {
 		cfg.ConnConfig.Tracer = a1Tracer{}
