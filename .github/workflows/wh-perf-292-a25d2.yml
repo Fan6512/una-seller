@@ -1,0 +1,124 @@
+name: WH-PERF-292-A25D2 microbatch cohort
+
+on:
+  push:
+    branches: [test/wh-perf-292-a2-staging]
+
+permissions:
+  contents: read
+
+jobs:
+  microbatch:
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [29251, 29252]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-retries 5
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+      WH_PERF_01A: '1'
+      WH_PERF_292_A25D: '1'
+      WH_PERF_292_A25D2: '1'
+      A25_SEED: ${{ matrix.seed }}
+      WH_PERF_292_A25: '1'
+      WH_PERF_292_A2: '1'
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+      - name: Freeze inputs, format and compile
+        run: |
+          set -euo pipefail
+          checkout="$(git rev-parse HEAD)"
+          test "$checkout" = "$GITHUB_SHA"
+          echo "A25D head=$GITHUB_SHA checkout=$checkout attempt=$GITHUB_RUN_ATTEMPT"
+          git rev-parse HEAD:backend/internal/notifications/perf_292_a25_microbatch_test.go HEAD:backend/internal/notifications/perf_292_a25_lifecycle_gate_test.go HEAD:backend/internal/notifications/perf_292_a25_lifecycle_test.go HEAD:backend/internal/notifications/perf_292_a2_test.go HEAD:backend/internal/notifications/perf_b1a_r02_exit_test.go HEAD:backend/internal/notifications/perf_292_a25_microbatch_scheduler_test.go HEAD:backend/internal/notifications/perf_292_a25_microbatch_load_test.go HEAD:.github/workflows/wh-perf-292-a25d2.yml
+          go version
+          gofmt -d internal/notifications/perf_292_a25_microbatch_test.go internal/notifications/perf_292_a25_microbatch_scheduler_test.go internal/notifications/perf_292_a25_microbatch_load_test.go
+          test -z "$(gofmt -l internal/notifications/perf_292_a25_microbatch_test.go internal/notifications/perf_292_a25_microbatch_scheduler_test.go internal/notifications/perf_292_a25_microbatch_load_test.go)"
+          go test -race -p 1 -run '^$' ./internal/notifications
+      - name: D1 microbatch selection and PG17 transaction contracts
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/a25d-contract.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A25D(Selection|BatchContracts)$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          grep -Fq 'A25D selection ready_only=PASS prefix=PASS limits=PASS incompatible=PASS cancelled=PASS' "$report"
+          for name in sizes partial_capacity invalid_scope member_error earliest_deadline member_cancel commit_before commit_after; do
+            grep -Eq "^[[:space:]]*--- PASS: TestPERFB1A292A25DBatchContracts/$name " "$report"
+            test "$(grep -c "A25D pg_case=$name transaction_contract=PASS exact_ledger=PASS" "$report")" -eq 1
+          done
+          echo 'A25D 8/8 PG17 cases under Race plus selection PASS; no microbatch throughput claim'
+      - name: A25 lifecycle and previous topology regressions
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/a25d-regression.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292(A25CLifecycle|A25Contracts|A25PGTopology|A2SlowCommitIsolation|A2PoolExhaustion|A24IngressContracts)$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          for name in A25CLifecycle A25Contracts A25PGTopology A2SlowCommitIsolation A2PoolExhaustion A24IngressContracts; do
+            grep -Eq "^--- PASS: TestPERFB1A292${name} " "$report"
+          done
+      - name: D2 bounded scheduler contracts
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/a25d2-scheduler.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A25D2Scheduler$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          grep -Eq '^--- PASS: TestPERFB1A292A25D2Scheduler ' "$report"
+          grep -Fq 'A25D2 scheduler no_fill_wait=PASS total_bound=PASS cold_turn=PASS prefix_cap=PASS queued_cancel=PASS full_reject=PASS drain=PASS' "$report"
+      - name: D2 pre-registered microbatch cohort
+        env:
+          A25_RAW_DIR: ${{ runner.temp }}/wh-perf-292-a25d2-raw
+        run: |
+          set -euo pipefail
+          mkdir -p "$A25_RAW_DIR"
+          report="$RUNNER_TEMP/a25d2-hot.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A25D2Hot$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          for percent in 80 95; do
+            for limit in 1 2 4; do
+              name="hot${percent}_new_batch${limit}"
+              grep -Eq "^[[:space:]]*--- PASS: TestPERFB1A292A25D2Hot/$name " "$report"
+              test "$(grep -c "A25 hot_config=$name " "$report")" -eq 1
+              test "$(grep -c "A25 hot_case=$name " "$report")" -eq 2
+              test "$(grep -c "A25 hot_summary=$name " "$report")" -eq 1
+              test "$(wc -l < "$A25_RAW_DIR/$name.csv")" -eq 3001
+              hash="$(sha256sum "$A25_RAW_DIR/$name.csv" | cut -d' ' -f1)"
+              grep -Fq "A25 raw_case=$name rows=3000 sha256=$hash" "$report"
+              obs="$(sha256sum "$A25_RAW_DIR/$name-observer.csv" | cut -d' ' -f1)"
+              grep -E "A25 observer_case=$name .*sha256=$obs" "$report"
+              batch="$(sha256sum "$A25_RAW_DIR/$name-batches.csv" | cut -d' ' -f1)"
+              grep -E "A25D2 batch_case=$name .*sha256=$batch" "$report"
+              test "$(grep -c '^member,' "$A25_RAW_DIR/$name-batches.csv")" -eq 3000
+            done
+          done
+          echo "A25D2 seed=$A25_SEED 6/6 executed under Race; safety only, no throughput claim"
+      - name: Preserve D2 raw evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wh-perf-292-a25d2-${{ matrix.seed }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wh-perf-292-a25d2-raw
+          if-no-files-found: warn
+          retention-days: 30

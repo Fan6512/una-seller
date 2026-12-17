@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   microbatch:
+    if: github.sha == 'a163801eb03e9ce688a0df72ab3aa63e9b85cecd'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
