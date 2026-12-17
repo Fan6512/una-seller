@@ -1,0 +1,360 @@
+package notifications
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Fan6512/una-seller/backend/migrations"
+	"github.com/jackc/pgx/v5"
+)
+
+const perfCommercialStores = 500
+const perfCommercialChildren = perfCommercialStores * 5
+
+func perfCommercialStore(store int) string {
+	return fmt.Sprintf("98000000-0000-4000-8000-%012d", 1000+store)
+}
+
+func perfCommercialOwner(store int) string {
+	return fmt.Sprintf("98000000-0000-4000-8000-%012d", 100+store/5)
+}
+
+func perfCommercialIdentity(child int, topic, resource, event string) perfIdentity {
+	store := child / 5
+	return perfEventIdentity(perfCommercialStore(store), perfCommercialOwner(store), fmt.Sprint(91000+store),
+		fmt.Sprint(92000+child), topic, resource, event)
+}
+
+func perfSeedCommercial(t *testing.T, ctx context.Context, p PostgresInbox) {
+	t.Helper()
+	if err := migrations.Apply(ctx, p.DB); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 100; i++ {
+		mustExec(t, ctx, p, "INSERT INTO app.users(id) VALUES($1)", perfCommercialOwner(i*5))
+	}
+	for i := 0; i < perfCommercialStores; i++ {
+		mustExec(t, ctx, p, `INSERT INTO app.meli_store_connections
+			(id,owner_user_id,seller_id,marketplaces,marketplaces_status,
+			 access_token_ciphertext,refresh_token_ciphertext,access_token_expires_at)
+			VALUES($1,$2,$3,(SELECT jsonb_agg(jsonb_build_object('user_id',($4::int+n)::text))
+			FROM generate_series(0,4) n),'verified',decode('aa','hex'),decode('aa','hex'),now()+interval '1 hour')`,
+			perfCommercialStore(i), perfCommercialOwner(i), fmt.Sprint(91000+i), 92000+i*5)
+	}
+	assertCount(t, ctx, p, 100, "SELECT count(DISTINCT owner_user_id) FROM app.meli_store_connections")
+	assertCount(t, ctx, p, 500, "SELECT count(*) FROM app.meli_store_connections")
+	assertCount(t, ctx, p, 2500, "SELECT sum(jsonb_array_length(marketplaces))::int FROM app.meli_store_connections")
+	mustExec(t, ctx, p, "ANALYZE app.meli_store_connections")
+	mustExec(t, ctx, p, `CREATE TABLE public.wh_perf_commercial_projection (
+		store_id text,owner_id text,parent_id text,application_id text,topic text,resource_id text,
+		finishes int NOT NULL DEFAULT 1,
+		PRIMARY KEY(store_id,owner_id,parent_id,application_id,topic,resource_id))`)
+}
+
+type perfCommercialRequest struct {
+	identity perfIdentity
+	event    string
+}
+
+type perfCommercialResult struct {
+	status  int
+	reason  string
+	latency time.Duration
+	lag     time.Duration
+}
+
+// A scheduled arrival is distinct from a sent request and a confirmed ACK.
+// At rate=0 all requests are released together, rather than fast rejection
+// replenishing the offered workload as in a closed-loop benchmark.
+func perfCommercialRun(t *testing.T, ctx context.Context, h http.Handler, requests []perfCommercialRequest, rate, maxClients int) ([]perfCommercialResult, time.Duration, time.Duration) {
+	t.Helper()
+	server := httptest.NewServer(h)
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = 2 * time.Second
+	results := make([]perfCommercialResult, len(requests))
+	slots := make(chan struct{}, maxClients)
+	var wg sync.WaitGroup
+	ready := make(chan struct{})
+	start := time.Now()
+	if rate > 0 {
+		close(ready)
+	}
+	for i, request := range requests {
+		scheduled := start
+		if rate > 0 {
+			scheduled = start.Add(time.Duration(i) * time.Second / time.Duration(rate))
+			if wait := time.Until(scheduled); wait > 0 {
+				time.Sleep(wait)
+			}
+		}
+		select {
+		case slots <- struct{}{}:
+		default:
+			results[i] = perfCommercialResult{status: -1, reason: "client_drop"}
+			continue
+		}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			<-ready
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+Path,
+				strings.NewReader(eventBody(request.identity.topic, request.identity.resource, request.identity.user, request.event)))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			req.Header.Set(ingressHeader, token)
+			began := time.Now()
+			resp, err := client.Do(req)
+			elapsed := time.Since(began)
+			if err != nil {
+				results[i] = perfCommercialResult{status: -2, reason: "transport_unresolved", latency: elapsed, lag: began.Sub(scheduled)}
+				return
+			}
+			resp.Body.Close()
+			results[i] = perfCommercialResult{status: resp.StatusCode, reason: resp.Header.Get("X-Perf-Reason"), latency: elapsed, lag: began.Sub(scheduled)}
+		})
+	}
+	if rate == 0 {
+		close(ready)
+	}
+	launch := time.Since(start)
+	wg.Wait()
+	return results, launch, time.Since(start)
+}
+
+func perfCommercialHandler(t *testing.T, p PostgresInbox) http.Handler {
+	t.Helper()
+	h, err := NewReceiverForTopics(testApp, token, perfTrackedSink{p}, []string{testOrder, testShipment, "marketplace_claims"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return perfTracked(h)
+}
+
+// The expected set starts from measured fixture contents, then adds exactly
+// the successful new identities. Any unresolved transport/commit fails the
+// diagnostic rather than falsely asserting a rollback or an ACK.
+func perfCommercialCheck(t *testing.T, ctx context.Context, p PostgresInbox, name string, requests []perfCommercialRequest, results []perfCommercialResult, expected map[perfIdentity]bool) {
+	t.Helper()
+	type tenant struct {
+		offered, ok, rejected, dropped int
+		latency                       []time.Duration
+	}
+	tenants := make(map[string]*tenant)
+	reasons := make(map[string]int)
+	var accepted, duplicate, rejected, dropped, unresolved int
+	var okLatency, duplicateLatency, rejectLatency, lag []time.Duration
+	for i, result := range results {
+		k := requests[i].identity
+		x := tenants[k.owner]
+		if x == nil {
+			x = &tenant{}
+			tenants[k.owner] = x
+		}
+		x.offered++
+		switch result.status {
+		case 200:
+			if result.reason != "committed" {
+				t.Errorf("ACK without confirmed receipt: %s", result.reason)
+			}
+			x.ok++
+			x.latency = append(x.latency, result.latency)
+			if expected[k] {
+				duplicate++
+				duplicateLatency = append(duplicateLatency, result.latency)
+			} else {
+				accepted++
+				okLatency = append(okLatency, result.latency)
+			}
+			expected[k] = true
+		case 400, 403, 503:
+			rejected++
+			x.rejected++
+			reasons[result.reason]++
+			rejectLatency = append(rejectLatency, result.latency)
+			if result.reason == "persistence_unresolved" || result.reason == "" {
+				unresolved++
+			}
+		case -1:
+			dropped++
+			x.dropped++
+		default:
+			unresolved++
+		}
+		if result.status > 0 {
+			lag = append(lag, result.lag)
+		}
+	}
+	t.Logf("WH-PERF-01A commercial_accounting case=%s scheduled=%d sent=%d new=%d duplicate=%d rejected=%d client_drop=%d unresolved=%d reasons=%v",
+		name, len(requests), len(requests)-dropped, accepted, duplicate, rejected, dropped, unresolved, reasons)
+	t.Logf("WH-PERF-01A commercial_latency case=%s new=(%s) duplicate=(%s) rejected=(%s) launch_lag=(%s)",
+		name, perfLatency(okLatency), perfLatency(duplicateLatency), perfLatency(rejectLatency), perfLatency(lag))
+	if accepted+duplicate+rejected+dropped != len(requests) || unresolved != 0 || accepted+duplicate == 0 {
+		t.Fatal("unresolved or invalid load accounting")
+	}
+	perfAssertReceiptSet(t, ctx, p, expected)
+	var zeroSuccess int
+	for owner, x := range tenants {
+		if x.ok == 0 {
+			zeroSuccess++
+		}
+		t.Logf("WH-PERF-01A tenant case=%s synthetic_owner=%s offered=%d ack=%d rejected=%d client_drop=%d ack_latency=(%s)",
+			name, owner, x.offered, x.ok, x.rejected, x.dropped, perfLatency(x.latency))
+	}
+	t.Logf("WH-PERF-01A tenant_summary case=%s owners=%d zero_success=%d", name, len(tenants), zeroSuccess)
+}
+
+func TestNotificationPostgresPerformanceCommercial(t *testing.T) {
+	perfRequireIsolation(t)
+	ctx, p := testDatabase(t)
+	perfSeedCommercial(t, ctx, p)
+	var version, fsync, fullPage, synchronous string
+	if err := p.DB.QueryRow(ctx, `SELECT current_setting('server_version'),current_setting('fsync'),
+		current_setting('full_page_writes'),current_setting('synchronous_commit')`).Scan(&version, &fsync, &fullPage, &synchronous); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(version, "17.") || fsync != "on" || fullPage != "on" || synchronous != "on" {
+		t.Fatalf("durability configuration %s %s %s %s", version, fsync, fullPage, synchronous)
+	}
+	t.Logf("WH-PERF-01A commercial_config owners=100 stores=500 mappings=2500 pg=%s fsync=%s full_page_writes=%s synchronous_commit=%s pool_max=%d",
+		version, fsync, fullPage, synchronous, p.DB.Config().MaxConns)
+
+	// TestDatabase creates a fresh one-minute context per subtest. The
+	// database is shared within this process, but physical queue relations
+	// are reset before each controlled experiment.
+	for _, tc := range []struct {
+		name   string
+		seed   int
+		hot    bool
+		worker bool
+	}{
+		{"uniform_100", 0, false, false},
+		{"near_full_100", 18000, false, false},
+		{"hot80_worker", 10000, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, p := testDatabase(t)
+			perfResetQueues(t, ctx, p)
+			mustExec(t, ctx, p, "TRUNCATE public.wh_perf_commercial_projection")
+			p.Observations = NewReceiptObservations()
+			mustExec(t, ctx, p, `INSERT INTO app.meli_notification_inbox
+				(store_id,owner_user_id,parent_seller_id,application_id,notification_user_id,topic,resource_id,event_key,source_received_at,source)
+				SELECT $1,$2,'91000',$3,'92000','marketplace_orders',(1000000+n)::text,repeat('a',64),now(),'webhook'
+				FROM generate_series(1,$4) n`, perfCommercialStore(0), perfCommercialOwner(0), testApp, tc.seed)
+			mustExec(t, ctx, p, "ANALYZE app.meli_notification_inbox")
+			expected := perfReceiptSet(t, ctx, p)
+			if len(expected) != tc.seed {
+				t.Fatal("invalid fixture receipt count")
+			}
+			// Full CTE plan at each initial occupancy, with a real transaction
+			// and rollback; not the timing of concurrent HTTP traffic.
+			tx, err := p.DB.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			if err := lockAdmission(ctx, tx, pgx.QueryExecModeExec); err != nil {
+				t.Fatal(err)
+			}
+			var plan string
+			if err := tx.QueryRow(ctx, "EXPLAIN (ANALYZE, BUFFERS, WAL, FORMAT JSON) "+webhookReceiptSQL,
+				pgx.QueryExecModeExec, "94499", testApp, testOrder, "8999999", strings.Repeat("c", 64), time.Now(), "webhook", queueCapacity-1).Scan(&plan); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			perfAssertReceiptSet(t, ctx, p, expected)
+			t.Logf("WH-PERF-01A commercial_plan case=%s initial_receipts=%d plan=%s", tc.name, tc.seed, strings.Join(strings.Fields(plan), " "))
+
+			// The production Run ticker uses only synthetic preparation.
+			// Projection keys and completion counts are committed in PG.
+			workerCtx, cancel := context.WithCancel(ctx)
+			done := make(chan struct{})
+			if tc.worker {
+				prepare := func(_ context.Context, j Job) (VerifiedResource, error) {
+					return VerifiedResource{Topic: j.Topic, ResourceID: j.ResourceID, SellerID: j.NotificationUserID,
+						Apply: func(ctx context.Context, w LocalWriter) error {
+							_, err := w.Exec(ctx, `INSERT INTO public.wh_perf_commercial_projection
+								(store_id,owner_id,parent_id,application_id,topic,resource_id)
+								VALUES($1,$2,$3,$4,$5,$6)
+								ON CONFLICT(store_id,owner_id,parent_id,application_id,topic,resource_id)
+								DO UPDATE SET finishes=wh_perf_commercial_projection.finishes+1`,
+								j.StoreID, j.OwnerID, j.ParentSellerID, j.ApplicationID, j.Topic, j.ResourceID)
+							return err
+						}}, nil
+				}
+				w := NewWorker(p, testApp, map[string]Prepare{testOrder: prepare, testShipment: prepare, "marketplace_claims": prepare})
+				go func() {
+					defer close(done)
+					w.Run(workerCtx, log.New(io.Discard, "", 0))
+				}()
+			} else {
+				close(done)
+			}
+			defer func() {
+				cancel()
+				<-done
+			}()
+
+			const rate, seconds = 100, 30
+			topics := []string{testOrder, testShipment, "marketplace_claims"}
+			requests := make([]perfCommercialRequest, rate*seconds)
+			for i := range requests {
+				child := i % perfCommercialChildren
+				topic := topics[i%len(topics)]
+				resource := fmt.Sprint(3000000 + i)
+				if tc.hot {
+					if i%5 != 4 {
+						child, topic, resource = 0, testOrder, "3999999"
+					} else {
+						// Cover all remaining 99 owners, not just early stores.
+						child = 25 + ((i/5)%99)*25 + ((i/495)%25)
+					}
+				}
+				event := fmt.Sprintf("commercial-%d", i)
+				requests[i] = perfCommercialRequest{perfCommercialIdentity(child, topic, resource, event), event}
+			}
+			before := p.DB.Stat()
+			results, launch, drain := perfCommercialRun(t, ctx, perfCommercialHandler(t, p), requests, rate, 32)
+			cancel()
+			<-done
+			after := p.DB.Stat()
+			perfCommercialCheck(t, ctx, p, tc.name, requests, results, expected)
+			if len(expected) > queueCapacity {
+				t.Fatal("receipt capacity exceeded")
+			}
+			// The union of pending/leased jobs and committed mock projections
+			// must match admitted resources, excluding historical seed receipts.
+			assertCount(t, ctx, p, 0, `WITH wanted AS (
+				SELECT DISTINCT store_id::text AS store_id,owner_user_id::text AS owner_id,parent_seller_id AS parent_id,application_id,topic,resource_id
+				FROM app.meli_notification_inbox WHERE resource_id::bigint>=3000000
+			), covered AS (
+				SELECT store_id::text,owner_user_id::text,parent_seller_id,application_id,topic,resource_id FROM app.meli_notification_jobs
+				UNION SELECT store_id,owner_id,parent_id,application_id,topic,resource_id FROM public.wh_perf_commercial_projection
+			), missing AS (SELECT * FROM wanted EXCEPT SELECT * FROM covered),
+			extra AS (SELECT * FROM covered EXCEPT SELECT * FROM wanted)
+			SELECT (SELECT count(*) FROM missing)+(SELECT count(*) FROM extra)`)
+			var jobs, projected, finishes int
+			if err := p.DB.QueryRow(ctx, `SELECT (SELECT count(*) FROM app.meli_notification_jobs),
+				count(*),coalesce(sum(finishes),0)::int FROM public.wh_perf_commercial_projection`).Scan(&jobs, &projected, &finishes); err != nil {
+				t.Fatal(err)
+			}
+			if tc.worker && finishes == 0 {
+				t.Fatal("worker coexistence did not commit any synthetic projections")
+			}
+			t.Logf("WH-PERF-01A commercial_result case=%s target_rate=%d scheduled_seconds=%d launch_wall=%s drain_wall=%s receipts=%d jobs=%d projected_resources=%d committed_finishes=%d pool_wait_delta=%s pool_empty_delta=%d external_requests=0",
+				tc.name, rate, seconds, launch, drain, len(expected), jobs, projected, finishes,
+				after.AcquireDuration()-before.AcquireDuration(), after.EmptyAcquireCount()-before.EmptyAcquireCount())
+		})
+	}
+}
