@@ -88,7 +88,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: backend/go.mod
-          cache: false
+          cache: true
+          cache-dependency-path: backend/go.sum
 
       - name: Verify Go module dependencies
         run: |
@@ -112,7 +113,7 @@ jobs:
           WB06_EXPECT_ISOLATED_BUILD=0 go test -count=1 -run '^TestBatchCopyStartup' ./cmd/api
           WB06_EXPECT_ISOLATED_BUILD=1 go test -tags wb06_isolated -count=1 -run '^TestBatchCopyStartup' ./cmd/api
           go vet ./...
-          go test -p 1 ./...
+          go test -p 1 -count=1 ./...
           go build ./...
 
   wh_claims:
@@ -148,7 +149,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: backend/go.mod
-          cache: false
+          cache: true
+          cache-dependency-path: backend/go.sum
 
       - name: WH-01B3 committed receipt and bounded topic evidence
         run: |
@@ -276,7 +278,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: backend/go.mod
-          cache: false
+          cache: true
+          cache-dependency-path: backend/go.sum
 
       - name: Race test Mercado Libre worker and integration package
         run: go test -race -p 1 -count=1 ./internal/meli
@@ -314,7 +317,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: backend/go.mod
-          cache: false
+          cache: true
+          cache-dependency-path: backend/go.sum
 
       - name: Measure WB-06 batch copy at default pacing
         if: needs.changes.outputs.wb06d34b == 'true'
@@ -362,7 +366,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: backend/go.mod
-          cache: false
+          cache: true
+          cache-dependency-path: backend/go.sum
 
       - name: Capture WB-06D3.3 isolated performance evidence
         if: needs.changes.outputs.wb06d33 == 'true'
@@ -458,7 +463,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: backend/go.mod
-          cache: false
+          cache: true
+          cache-dependency-path: backend/go.sum
 
       - name: Verify original asset immutability in PostgreSQL
         run: go test -v -count=1 -run '^TestIndependentMediaOwnerAndImmutability$' ./internal/collections
@@ -504,7 +510,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: backend/go.mod
-          cache: false
+          cache: true
+          cache-dependency-path: backend/go.sum
 
       - name: Verify migration serialization and lock release
         run: go test -v -count=1 -run '^TestMigrationApplySerializesAndReleasesLock$' ./migrations
@@ -551,7 +558,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: backend/go.mod
-          cache: false
+          cache: true
+          cache-dependency-path: backend/go.sum
 
       - name: Seed PostgreSQL restart persistence fixture
         if: needs.changes.outputs.persistence == 'true'
