@@ -36,6 +36,7 @@ type a26ServerTx struct {
 	mode                         string
 	checked, reused              int
 	installedLock, installedStmt int64
+	lockCap                      time.Duration
 }
 
 func a26ServerNew(ctx context.Context, tx pgx.Tx) (*a26ServerTx, error) {
@@ -45,6 +46,10 @@ func a26ServerNew(ctx context.Context, tx pgx.Tx) (*a26ServerTx, error) {
 }
 
 func a26ServerMillis(ctx context.Context, now time.Time) (int64, int64, error) {
+	return a26ServerMillisCap(ctx, now, a26ServerLockCap)
+}
+
+func a26ServerMillisCap(ctx context.Context, now time.Time, cap time.Duration) (int64, int64, error) {
 	d, ok := ctx.Deadline()
 	if !ok || ctx.Err() != nil {
 		return 0, 0, errA26ServerBudget
@@ -55,7 +60,7 @@ func a26ServerMillis(ctx context.Context, now time.Time) (int64, int64, error) {
 	if stmt < 2 {
 		return 0, 0, errA26ServerBudget
 	}
-	lock := min(a26ServerLockCap.Milliseconds(), stmt/2)
+	lock := min(cap.Milliseconds(), stmt/2)
 	if lock < 1 || lock >= stmt {
 		return 0, 0, errA26ServerBudget
 	}
@@ -68,7 +73,11 @@ func (s *a26ServerTx) arm(ctx context.Context) error {
 		return ctx.Err()
 	}
 	now := time.Now()
-	lock, stmt, err := a26ServerMillis(ctx, now)
+	cap := s.lockCap
+	if cap == 0 {
+		cap = a26ServerLockCap
+	}
+	lock, stmt, err := a26ServerMillisCap(ctx, now, cap)
 	if err != nil {
 		return err
 	}
