@@ -27,10 +27,10 @@ func (f b1aProofFixture) advance(k b1aProofKey) error {
 		if err != nil {
 			return err
 		}
-		if j.state != "ready" {
+		if j.state != "ready" && j.state != "leased" {
 			return errB1AProofFence
 		}
-		return f.execOne(tx, `UPDATE public.perf_r02_job SET gen=gen+1 WHERE scope=$1 AND job=$2 AND inc=$3 AND state='ready'`,
+		return f.execOne(tx, `UPDATE public.perf_r02_job SET gen=gen+1 WHERE scope=$1 AND job=$2 AND inc=$3 AND state IN ('ready','leased')`,
 			k.scope, k.job, k.inc)
 	})
 }
@@ -53,7 +53,9 @@ func TestPERFB1AR02IdentityLifecycle(t *testing.T) {
 	f := newB1AProofFixture(t, 6)
 	a := f.mustAdmit(b1aR02Key("identity", 1))
 	f.want(f.claim(a, 10, false), nil)
-	f.want(f.advance(a), errB1AProofFence)
+	wrongGen := a
+	wrongGen.gen++
+	f.want(f.advance(wrongGen), errB1AProofFence)
 	f.want(f.retire(a), errB1AProofFence)
 	f.want(f.finish(a, "retry", 11, false), nil)
 	f.want(f.advance(a), nil)
@@ -142,7 +144,7 @@ func TestPERFB1AR02ActiveTerminal(t *testing.T) {
 	f.want(f.prune(terminal, 111, false), errB1AProofFence)
 	f.want(f.prune(terminal, 112, false), nil)
 	f.wantProof(k, 112, "", errB1AProofUnknown)
-	f.want(f.finish(k, "terminal", 112, false), errB1AProofFence)
+	f.want(f.finish(k, "terminal", 112, false), errB1AProofUnknown)
 	f.wantBudget(3, 1, 0, 0)
 	f.want(f.prune(k, 112, false), nil)
 	f.wantProof(k, 112, "", errB1AProofUnknown)

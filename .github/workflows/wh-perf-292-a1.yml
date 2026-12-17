@@ -12,7 +12,12 @@ permissions:
 
 jobs:
   diagnostic:
-    if: github.event.pull_request.number == 287
+    # A1 is a bounded research experiment, not a recurring PR regression gate.
+    # Six rounds on 954024b2 and the automatic formatting-candidate run on
+    # af1f71bd are archived in #292. Freeze the last diagnostic candidate;
+    # later R02/main-only commits must not repeat the six-round experiment.
+    # A new diagnostic cohort requires an explicitly approved new freeze.
+    if: github.event.pull_request.number == 287 && github.event.pull_request.head.sha == 'af1f71bd8d245316b7d4c69212e8ce74ca985e62'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
