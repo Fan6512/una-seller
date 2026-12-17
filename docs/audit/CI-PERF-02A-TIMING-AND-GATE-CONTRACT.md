@@ -1,7 +1,8 @@
 # CI-PERF-02A — CI timing and validation contract (design candidate)
 
-Status: DESIGN / HOLD — no active CI changes; measurements NOT RUN.
-Frozen base: bfc2ccac43090e4f653d286fed880469593d64dd
+Status: historical design contract with R1 scope decision below. Isolated F5 experiment PASS; formal gate NOT ENABLED; performance optimization NOT RUN.
+Historical design baseline: bfc2ccac43090e4f653d286fed880469593d64dd
+R1 synchronized main: ad529a1b6767b68e265cedb02e7e483f393ff7bd
 Date: 2026-12-17
 
 ## 1. Scope and non-interference
@@ -55,6 +56,9 @@ Gate tests: all-pass, required fail, required cancel, missing job, scope fail, u
 02D: front-end performance separation and precise scope mapping, with existing mandatory gates and unknown path fail-closed.
 02E: controlled A/B, independent review, protection transition only by approval. Target <=10min first and <=7min eventual are hypotheses, not guarantees.
 
-## 7. Current decision
+## 7. Historical design decision (superseded for sequencing only)
 
 Design-only candidate; no claim that instrumentation, per-case inventory, gate implementation or parallel isolation has passed. No changes to active workflows, required checks, or production. No PR opened and no experiment triggered by this design. Next implementation must remain isolated and must not disturb active #285 or other business CI. 
+
+## 8. R1 scope decision (2026-12-17)
+The initial design and full acceptance criteria above are retained as history, not a statement that measurements have never run. [F1–F5 review](CI-PERF-02A-F1-F5-REVIEW.md) records the precise historical PASS and failed attempts. No unified aggregate gate or protected trust root is enabled; branch protection API 403 remains unresolved. Foundation closeout may merge only after its own smoke, existing checks and minimal incremental review. The original 02A formal gate condition in section 6 is superseded for isolated development only: PR 2 combines 02B/02C/02D (parallel jobs, caches, proven duplicate elimination, frontend scope and gate compatibility) in independently reviewable commits. No existing required check may be weakened; shadow until verified transition. PR 3 consolidates 02E A/B, coverage, runner cost, trust/protection and approved changeover/rollback. No further instrumentation work except necessary safety fixes. Targets <=10 min primary, <=7 min stretch, both unverified. No recurring diagnostic collector in ordinary CI.

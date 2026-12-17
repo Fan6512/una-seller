@@ -1,6 +1,6 @@
 # CI-PERF-02A offline prototype
 
-No active workflow uses these tools. They are not a branch protection check.
+No main/required business workflow uses these tools. The historical branch-only smoke and eight-lane experiment are archived; a path-scoped PR smoke validates offline tooling only. No protected gate is enabled. Historical increment descriptions below are preserved and superseded by the R1 status at the end.
 
 * `node --test scripts/ci-perf/evidence.test.mjs`
 * `node scripts/ci-perf/cli.mjs parse raw.jsonl invocation-manifest.json invocation.json`
@@ -23,3 +23,6 @@ The branch-only observer reads GitHub's exact run attempt and prior job results 
 Real-repository observation distinguishes strict gate failure from explicitly mapped specialist-pending SKIPs. It does not grant strict PASS. The experiment observer requires all five specialist jobs in addition to normal/race/overhead. The branch-only workflow remains diagnostic and cannot act as required check. See the review document.
 
 F5 candidate: the isolated experiment generates one redacted archive per lane and a final closure report (seven-day retention). It validates fixture digests and exact cross-job case/phase coverage; live bounded capture rejects resource failures. See docs/audit/CI-PERF-02A-F5-TRUST-AND-ARCHIVE.md. No protected Gate activation; exact-head revalidation is required.
+
+## R1 closeout
+Historical pinned integration and smoke passed at 2dd58bf48bf50666940a7ff576ed462921b05909; see [review](../../docs/audit/CI-PERF-02A-F1-F5-REVIEW.md). Archived workflow files in archive/ are byte-for-byte historical snapshots and will not trigger Actions. experiment-request.json preserves the historical request and separately records the final evidence. The new PR-only smoke runs syntax checks and offline Node/native Go fixture tests when this tooling or its smoke workflow changes; no observer, PG17, specialist lanes or required-check change. Do not use this as a trusted required gate. Formal protection, complete A/B and optimization remain deferred to 02BCD/02E.

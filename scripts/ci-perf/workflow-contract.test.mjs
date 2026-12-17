@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {specialistCases} from './specialist-contract.mjs';
 import {TOOLCHAIN} from './toolchain.mjs';
 const read=p=>readFileSync(new URL('../../'+p,import.meta.url),'utf8');
-const workflow=read('.github/workflows/ci-perf-02a-experiment.yml');
+const workflow=read('scripts/ci-perf/archive/ci-perf-02a-experiment.yml');
 const original=read('.github/workflows/wh-perf-01a.yml');
 test('experiment requires all observation and specialist jobs with independent PG and bounded concurrency',()=>{
  const modes=['normal','race','overhead','d33','media','s3','restart','wh'];
@@ -45,7 +45,7 @@ test('fixture and redacted exact-attempt archive workflow wiring',()=>{
 });
 
 test('isolated workflows pin exact Go, Node and PostgreSQL, no floating versions',()=>{
- const smoke=read('.github/workflows/ci-perf-02a-smoke.yml');
+ const smoke=read('scripts/ci-perf/archive/ci-perf-02a-smoke.yml');
  for(const w of [workflow,smoke]){
   assert.equal((w.match(/node-version: /g)||[]).length,2);
   assert.equal((w.match(new RegExp("node-version: '"+TOOLCHAIN.node.replaceAll('.','\\.')+"'","g"))||[]).length,2);

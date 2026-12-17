@@ -9,6 +9,7 @@ import {specialistFor,observeCompatibility} from './specialist-contract.mjs';
 import {readFixture} from './fixture.mjs';
 import {runBounded} from './bounded-process.mjs';
 import {archiveObservation,archiveOverhead,writeArchive} from './archive.mjs';
+import {diagnosticCode} from './diagnostic.mjs';
 const cli=fileURLToPath(new URL('./capture.mjs',import.meta.url));
 const env=process.env;
 const cwd=resolve('backend'),root=mkdtempSync(join(env.RUNNER_TEMP,'ci-perf-experiment-'));
@@ -102,5 +103,5 @@ try{
   writeArchive(env.RUNNER_TEMP,archiveOverhead(fixture,spec,pairs,captures));
   emit({kind:'overhead',identity:spec.identity,scope:'3 named notification tests including PG17 receipt',cache:'warm; test-result-cache-disabled',baseline:'verbose direct Go test plus checkout/coverage extraction',instrumented:'capture plus bound raw replay verification',pairs,medianDeltaMs:median(pairs.map(p=>p.deltaMs)),medianDeltaPercent:median(pairs.map(p=>p.deltaPercent)),note:'three pairs, not a tail or full-suite estimate'});
  }else throw Error('unknown-experiment-mode');
-}catch{console.error('CI-PERF experiment failed; no acceptance claim');process.exitCode=1}
+}catch(err){console.error('CI-PERF experiment failed; no acceptance claim: '+diagnosticCode(err));process.exitCode=1}
 finally{rmSync(root,{recursive:true,force:true})}
