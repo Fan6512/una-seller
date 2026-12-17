@@ -1,0 +1,76 @@
+name: WH-PERF-292-A2 isolated slow-commit topology
+
+on:
+  push:
+    branches: [test/wh-perf-292-a2-staging]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/internal/notifications/perf_292_a2_test.go'
+      - '.github/workflows/wh-perf-292-a2.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  topology:
+    if: github.event_name == 'push' || github.event.pull_request.number == 287
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+      WH_PERF_01A: '1'
+      WH_PERF_292_A2: '1'
+      CANDIDATE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      CANDIDATE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+      - name: Freeze A2 inputs and check formatting
+        run: |
+          set -euo pipefail
+          checkout="$(git rev-parse HEAD)"
+          test "$checkout" = "$GITHUB_SHA"
+          if test "$checkout" != "$CANDIDATE_HEAD"; then git cat-file -p "$checkout" | grep -Fx "parent $CANDIDATE_HEAD"; fi
+          echo "A2 head=$CANDIDATE_HEAD base=$CANDIDATE_BASE checkout=$checkout attempt=$GITHUB_RUN_ATTEMPT"
+          git rev-parse HEAD:backend/internal/notifications/perf_292_a2_test.go HEAD:backend/internal/notifications/postgres.go HEAD:backend/internal/notifications/perf_b1a_capacity_test.go HEAD:.github/workflows/wh-perf-292-a2.yml
+          go version
+          nproc
+          gofmt -d internal/notifications/perf_292_a2_test.go
+          test -z "$(gofmt -l internal/notifications/perf_292_a2_test.go)"
+      - name: Run fixed PG17 Race topology and safety matrix
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/wh-perf-292-a2.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A2SlowCommitIsolation$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          grep -Eq '^--- PASS: TestPERFB1A292A2SlowCommitIsolation ' "$report"
+          for name in global_merge_control bucket_merge_isolation bucket_new_same_app_control bucket_new_cross_app_isolation; do
+            grep -Eq "^[[:space:]]*--- PASS: TestPERFB1A292A2SlowCommitIsolation/$name " "$report"
+            for evidence in config topology safety; do
+              test "$(grep -c "A2 $evidence case=$name " "$report")" -eq 1
+            done
+          done
+          echo 'A2 four topology cases PASS under Race, no skips; artificial pre-COMMIT hold only; no B1A/PERF-D exit'
