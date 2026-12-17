@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "request": "F3-F4-specialist-remediation-real-experiment",
-  "baseMain": "a24f620089a47111b2fc96089a5590b643258e81",
-  "verifiedSmokeHead": "d335076ccb3dd5786137817191640c7359dafc29",
-  "verifiedSmokeRun": "49966639654",
-  "previousFailedRun": "49963555374",
+  "request": "F5-final-real-integration",
+  "baseMain": "ad529a1b6767b68e265cedb02e7e483f393ff7bd",
+  "verifiedSmokeHead": "161a096b3efcdf0df1efe3e0859dd47fa6b73853",
+  "verifiedSmokeRun": "49973769291",
+  "priorExperimentRun": "49966898160",
   "scope": [
     "normal",
     "race",
@@ -15,6 +15,6 @@
     "restart",
     "wh"
   ],
-  "purpose": "diagnostic validation only; no merge authority",
+  "purpose": "exact-attempt fixture and redacted cross-job evidence integration; no merge authority",
   "date": "2026-12-17"
 }
