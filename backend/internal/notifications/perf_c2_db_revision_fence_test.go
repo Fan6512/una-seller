@@ -2,9 +2,11 @@ package notifications
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Candidate DB-enforced revision for a limited authority-field set on the
@@ -63,12 +65,98 @@ func TestPERFC2DBRevisionFence(t *testing.T) {
 	mustExec(t, ctx, p, `UPDATE app.meli_store_connections SET status='disconnected' WHERE id=$1`, testStoreA)
 	assertCount(t, ctx, p, 1, `SELECT count(*) FROM public.perf_c2_db_revision WHERE store_id=$1 AND revision=2`, testStoreA)
 	assertCount(t, ctx, p, 1, `SELECT count(*) FROM public.perf_c2_db_revision WHERE store_id=$1 AND revision=1`, testStoreB)
+	// Two concurrent transactions: readers cannot see the uncommitted
+	// authorization transition, and a locking reader cannot use stale proof.
+	t.Run("concurrent_disconnect", func(t *testing.T) {
+		writer, err := p.DB.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer writer.Rollback(ctx)
+		if _, err := writer.Exec(ctx, `UPDATE app.meli_store_connections SET status='disconnected' WHERE id=$1`, testStoreB); err != nil {
+			t.Fatal(err)
+		}
+		reader, err := p.DB.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Rollback(ctx)
+		var status string
+		var revision int
+		if err := reader.QueryRow(ctx, `SELECT c.status,r.revision FROM app.meli_store_connections c
+			JOIN public.perf_c2_db_revision r ON r.store_id=c.id WHERE c.id=$1`, testStoreB).Scan(&status, &revision); err != nil || status != "connected" || revision != 1 {
+			t.Fatalf("uncommitted transition leaked: %s/%d err=%v", status, revision, err)
+		}
+		err = reader.QueryRow(ctx, `SELECT status FROM app.meli_store_connections WHERE id=$1 FOR SHARE NOWAIT`, testStoreB).Scan(&status)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+			t.Fatalf("expected lock_not_available, got %v", err)
+		}
+		if err := reader.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_store_connections c
+			JOIN public.perf_c2_db_revision r ON r.store_id=c.id WHERE c.id=$1 AND c.status='disconnected' AND r.revision=2`, testStoreB)
+	})
+	// Exercise a non-owner, non-bypass role on the candidate revision table.
+	// DDL and role creation are inside one rolled-back transaction. This
+	// demonstrates a candidate policy, not deployed application role/RLS.
+	t.Run("candidate_rls_role", func(t *testing.T) {
+		tx, err := p.DB.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		var pid int
+		if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		role := pgx.Identifier{fmt.Sprintf("perf_c2_reader_%d", pid)}.Sanitize()
+		for _, sql := range []string{
+			"CREATE ROLE " + role + " NOLOGIN NOSUPERUSER NOBYPASSRLS",
+			"GRANT USAGE ON SCHEMA public TO " + role,
+			"GRANT SELECT ON public.perf_c2_db_revision TO " + role,
+			"ALTER TABLE public.perf_c2_db_revision ENABLE ROW LEVEL SECURITY",
+			"CREATE POLICY perf_c2_reader_policy ON public.perf_c2_db_revision FOR SELECT TO " + role + " USING (store_id='" + testStoreA + "'::uuid)",
+			"SET LOCAL ROLE " + role,
+		} {
+			if _, err := tx.Exec(ctx, sql); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var visible int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM public.perf_c2_db_revision`).Scan(&visible); err != nil || visible != 1 {
+			t.Fatalf("RLS visible=%d err=%v", visible, err)
+		}
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM public.perf_c2_db_revision WHERE store_id=$1`, testStoreB).Scan(&visible); err != nil || visible != 0 {
+			t.Fatalf("foreign revision visible=%d err=%v", visible, err)
+		}
+		_, err = tx.Exec(ctx, `UPDATE public.perf_c2_db_revision SET revision=99 WHERE store_id=$1`, testStoreA)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+			t.Fatalf("expected insufficient_privilege, got %v", err)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		assertCount(t, ctx, p, 1, `SELECT count(*) FROM public.perf_c2_db_revision WHERE store_id=$1 AND revision=2`, testStoreA)
+	})
 	// Missing proof is not silently recreated by an authority change.
+	// Check exact error origin, and both source and proof before/after.
 	mustExec(t, ctx, p, `DELETE FROM public.perf_c2_db_revision WHERE store_id=$1`, testStoreB)
-	if _, err := p.DB.Exec(ctx, `UPDATE app.meli_store_connections SET status='disconnected' WHERE id=$1`, testStoreB); err == nil {
-		t.Fatal("authority change without revision was accepted")
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_store_connections WHERE id=$1 AND status='disconnected'`, testStoreB)
+	assertCount(t, ctx, p, 0, `SELECT count(*) FROM public.perf_c2_db_revision WHERE store_id=$1`, testStoreB)
+	_, err = p.DB.Exec(ctx, `UPDATE app.meli_store_connections SET status='connected' WHERE id=$1`, testStoreB)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "P0001" || pgErr.Message != "missing authorization revision" {
+		t.Fatalf("wrong missing-revision error: %v", err)
 	}
-	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_store_connections WHERE id=$1 AND status='disconnected'`, testStoreB)
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_store_connections WHERE id=$1 AND status='disconnected'`, testStoreB)
+	assertCount(t, ctx, p, 0, `SELECT count(*) FROM public.perf_c2_db_revision WHERE store_id=$1`, testStoreB)
+	t.Log("PERF-C2 missing_revision_sqlstate=P0001 source_unchanged=true proof_absent=true")
 	mustExec(t, ctx, p, `DELETE FROM app.meli_store_connections WHERE id=$1`, testStoreA)
 	assertCount(t, ctx, p, 0, `SELECT count(*) FROM public.perf_c2_db_revision WHERE store_id=$1`, testStoreA)
 	t.Log("PERF-C2 DB revision trigger: rollback, no-op, legacy writer, missing proof and FK cascade PASS")
