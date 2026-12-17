@@ -1,0 +1,69 @@
+#!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, openSync, closeSync, readFileSync, writeFileSync, statSync } from 'node:fs';
+import { resolve, join } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { validatePlan, parsePackageList, parseTestList, verifyJobs } from './capture-core.mjs';
+import { parseGoJSON } from './evidence.mjs';
+
+const MAX = 128 * 1024 * 1024;
+const sha = data => createHash('sha256').update(data).digest('hex');
+const json = p => JSON.parse(readFileSync(p,'utf8'));
+const encode = x => JSON.stringify(x,null,2)+'\n';
+const write = (p,data) => writeFileSync(p,data,{flag:'wx',mode:0o600});
+const proc = (cwd,cmd,args) => {
+  const r=spawnSync(cmd,args,{cwd,encoding:'utf8',maxBuffer:MAX,timeout:600000,windowsHide:true});
+  if(r.error||r.status!==0||r.signal)throw Error('subprocess-failed');
+  return r.stdout;
+};
+function checkCheckout(cwd,identity) {
+  if(!identity||!/^[0-9a-f]{40}$/.test(identity.checkoutSha))throw Error('invalid-checkout');
+  if(proc(cwd,'git',['rev-parse','HEAD']).trim()!==identity.checkoutSha)throw Error('checkout-mismatch');
+  // Refuse dirty tracked source, including staged changes. Untracked files require separate review.
+  if(proc(cwd,'git',['status','--porcelain','--untracked-files=no']).trim())throw Error('dirty-tracked-source');
+}
+function inventory(cwd,p) {
+  validatePlan(p);checkCheckout(cwd,p.identity);
+  const tag=p.flags.filter(x=>x.startsWith('-tags='));
+  const rows=parsePackageList(proc(cwd,'go',['list',...tag,'-f','{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}',...p.packages]));
+  const selection=p.flags.find(x=>x.startsWith('-run='))?.slice(5)||'.';
+  for(const row of rows){
+    if(row.noTests){row.tests=[];continue}
+    const flags=p.flags.filter(x=>x==='-race'||x.startsWith('-tags='));
+    row.tests=parseTestList(proc(cwd,'go',['test',...flags,'-count=1','-list',selection,row.package]),row.package);
+  }
+  return {schema:1,id:p.id,mode:p.mode,fixture:p.fixture,identity:p.identity,flags:p.flags,packages:rows};
+}
+function capture(cwd,p,out) {
+  validatePlan(p);checkCheckout(cwd,p.identity);
+  if(typeof p.id!=='string'||!p.id||typeof p.mode!=='string'||!p.mode||typeof p.fixture!=='string'||!p.fixture)throw Error('invalid-invocation');
+  mkdirSync(out,{mode:0o700});
+  const raw=join(out,'raw.private.jsonl'),stderr=join(out,'stderr.private.log');
+  const start=new Date().toISOString(),begin=performance.now();
+  const a=openSync(raw,'wx',0o600),b=openSync(stderr,'wx',0o600);
+  let r;
+  try{r=spawnSync('go',['test','-json',...p.flags,...p.packages],{cwd,stdio:['ignore',a,b],windowsHide:true});}
+  finally{closeSync(a);closeSync(b);}
+  const exitCode=Number.isInteger(r.status)?r.status:1;
+  const meta={schema:1,id:p.id,mode:p.mode,fixture:p.fixture,identity:p.identity,exitCode,signal:r.signal||null,spawnError:!!r.error,start,end:new Date().toISOString(),elapsedMs:performance.now()-begin,flags:p.flags,packageArgs:p.packages};
+  // Raw output remains private. No raw stderr/stdout is printed or copied into public reports.
+  if(statSync(raw).size>MAX||statSync(stderr).size>MAX){write(join(out,'failure.json'),encode({...meta,reason:'capture-size-limit'}));return exitCode||1;}
+  const buf=readFileSync(raw),report=parseGoJSON(buf.toString('utf8'));
+  const result=encode({...meta,rawSha256:sha(buf),stderrSha256:sha(readFileSync(stderr)),report});
+  write(join(out,'invocation.json'),result);
+  write(join(out,'invocation.sha256'),sha(result)+'\n');
+  return exitCode||(r.error||r.signal||report.issues.length?1:0);
+}
+const [mode,a,b,c,...extra]=process.argv.slice(2);
+try{
+  if(extra.length||!a||!b||!c)throw Error('usage');
+  if(mode==='inventory'){write(resolve(c),encode(inventory(resolve(a),json(b))));}
+  else if(mode==='capture'){process.exitCode=capture(resolve(a),json(b),resolve(c));}
+  else if(mode==='jobs'){const result=verifyJobs(json(a),json(b));write(resolve(c),encode(result));process.exitCode=result.ok?0:1;}
+  else if(mode==='verify-hash'){
+    const actual=sha(readFileSync(a)),expected=readFileSync(b,'utf8').trim();
+    const ok=/^[0-9a-f]{64}$/.test(expected)&&actual===expected;
+    write(resolve(c),encode({ok}));process.exitCode=ok?0:1;
+  }else throw Error('usage');
+}catch{console.error('ci-perf capture: invalid input, subprocess or I/O failure');process.exitCode=1;}
