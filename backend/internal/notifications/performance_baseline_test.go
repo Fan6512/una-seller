@@ -45,6 +45,7 @@ func TestNotificationPostgresPerformanceBaseline(t *testing.T) {
 			p.Observations = NewReceiptObservations()
 			seedStores(t, ctx, p)
 			defer cleanStores(t, ctx, p)
+			perfResetQueues(t, ctx, p)
 
 			// Seed only synthetic retained receipts and dead jobs. Fixture
 			// insertion is excluded from timing; the measured path is HTTP.
@@ -88,6 +89,7 @@ func TestNotificationPostgresPerformanceBaseline(t *testing.T) {
 			t.Logf("WH-PERF-01A storage receipts=%d dead=%d receipt_table_bytes=%d receipt_index_bytes=%d job_table_bytes=%d job_index_bytes=%d pool_max=%d pg=%s sync_commit=%s",
 				tc.receipts, tc.dead, receiptBytes, receiptIndexes, jobBytes, jobIndexes, p.DB.Config().MaxConns, version, syncCommit)
 
+			expected := perfReceiptSet(t, ctx, p)
 			server := httptest.NewServer(h)
 			defer server.Close()
 			client := server.Client()
@@ -95,6 +97,7 @@ func TestNotificationPostgresPerformanceBaseline(t *testing.T) {
 			const requests, concurrency = 96, 6
 			durations := make([]time.Duration, requests)
 			statuses := make([]int, requests)
+			identities := make([]perfIdentity, requests)
 			beforeNew, beforeDuplicate := p.Observations.totals(testOrder)
 			var wg sync.WaitGroup
 			start := time.Now()
@@ -113,6 +116,11 @@ func TestNotificationPostgresPerformanceBaseline(t *testing.T) {
 						case "hot":
 							resource = "999"
 						}
+						store, owner, parent := testStoreA, testOwnerA, testParentA
+						if seller == testChildB {
+							store, owner, parent = testStoreB, testOwnerB, testParentB
+						}
+						identities[i] = perfEventIdentity(store, owner, parent, seller, testOrder, resource, event)
 						req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+Path, strings.NewReader(eventBody(testOrder, resource, seller, event)))
 						if err != nil {
 							t.Error(err)
@@ -134,13 +142,14 @@ func TestNotificationPostgresPerformanceBaseline(t *testing.T) {
 			wg.Wait()
 			wall := time.Since(start)
 			var ok, rejected int
-			for _, status := range statuses {
+			for i, status := range statuses {
 				if status != tc.status {
 					t.Errorf("HTTP status=%d want=%d", status, tc.status)
 				}
 				switch status {
 				case 200:
 					ok++
+					expected[identities[i]] = true
 				case 503:
 					rejected++
 				}
@@ -161,8 +170,12 @@ func TestNotificationPostgresPerformanceBaseline(t *testing.T) {
 			if newCount != uint64(wantNew) || duplicateCount != uint64(wantDuplicate) || uint64(ok) != newCount+duplicateCount {
 				t.Fatalf("counter mismatch new=%d duplicate=%d HTTP200=%d", newCount, duplicateCount, ok)
 			}
+			perfAssertReceiptSet(t, ctx, p, expected)
 			assertCount(t, ctx, p, tc.receipts+wantNew, "SELECT count(*) FROM app.meli_notification_inbox")
 			assertCount(t, ctx, p, wantJobs, "SELECT count(*) FROM app.meli_notification_jobs")
+			if tc.mode == "duplicate" {
+				assertCount(t, ctx, p, 1, "SELECT count(*) FROM app.meli_notification_jobs WHERE store_id=$1 AND resource_id='999' AND generation=1", testStoreA)
+			}
 			if tc.mode == "hot" {
 				assertCount(t, ctx, p, 2, "SELECT count(*) FROM app.meli_notification_jobs WHERE generation=48 AND resource_id='999'")
 			}
@@ -170,6 +183,7 @@ func TestNotificationPostgresPerformanceBaseline(t *testing.T) {
 			t.Logf("WH-PERF-01A result case=%s n=%d concurrency=%d HTTP200=%d HTTP503=%d new=%d duplicate=%d offered_rps=%.2f confirmed_new_rps=%.2f wall=%s p50=%s p95=%s p99=%s max=%s",
 				tc.name, requests, concurrency, ok, rejected, newCount, duplicateCount, float64(requests)/wall.Seconds(), float64(newCount)/wall.Seconds(), wall,
 				durations[(requests*50+99)/100-1], durations[(requests*95+99)/100-1], durations[(requests*99+99)/100-1], durations[requests-1])
+			t.Logf("WH-PERF-01A baseline_identity case=%s exact_set=PASS", tc.name)
 			// Latencies are recorded, not used as a new optimization SLO.
 			// The existing ACKAndCapacity test retains its <500ms gate.
 		})
