@@ -439,7 +439,7 @@ func TestPERFB1A292A25PGTopology(t *testing.T) {
 	}
 	perfRequireIsolation(t)
 	for _, tc := range []struct {
-		name, mode, kind string
+		name, mode, kind  string
 		leader, hot, cold a2Event
 		independent       bool
 	}{
