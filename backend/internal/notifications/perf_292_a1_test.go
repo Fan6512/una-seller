@@ -21,24 +21,24 @@ import (
 
 // #292-A1 is a diagnostic only. The original PERF-A suite remains unchanged.
 const (
-	a1Rate = 100
-	a1Seconds = 30
-	a1Clients = 32
-	a1N = a1Rate * a1Seconds
+	a1Rate      = 100
+	a1Seconds   = 30
+	a1Clients   = 32
+	a1N         = a1Rate * a1Seconds
 	a1SampleCap = 3500
 	a1DetailCap = 256
 )
 
 type a1RequestTrace struct {
 	handlerStart, bodyStart, handlerEnd time.Duration
-	sinkStart, sinkEnd time.Duration
-	pid uint32
-	phases perfQueryTrace
+	sinkStart, sinkEnd                  time.Duration
+	pid                                 uint32
+	phases                              perfQueryTrace
 }
 
 type a1TraceKey struct{}
 
-type a1Tracer struct { perfAdmissionTracer }
+type a1Tracer struct{ perfAdmissionTracer }
 
 func (a1Tracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if r, ok := ctx.Value(a1TraceKey{}).(*a1RequestTrace); ok {
@@ -48,7 +48,7 @@ func (a1Tracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.Tr
 }
 
 type a1Sink struct {
-	p PostgresInbox
+	p      PostgresInbox
 	origin time.Time
 }
 
@@ -183,16 +183,16 @@ const a1EnhancedSQL = `SELECT
 	FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()`
 
 type a1DBSample struct {
-	at, elapsed time.Duration
+	at, elapsed            time.Duration
 	advisory, row, io, wal int
-	acquired, idle, total int32
-	detail string
+	acquired, idle, total  int32
+	detail                 string
 }
 
 type a1MonitorResult struct {
-	samples []a1DBSample
+	samples  []a1DBSample
 	overflow int
-	err error
+	err      error
 }
 
 func a1Monitor(ctx context.Context, conn *pgx.Conn, pool *pgxpool.Pool, origin time.Time, enhanced bool, ready chan<- struct{}, out chan<- a1MonitorResult) {
@@ -297,7 +297,7 @@ func a1Report(t *testing.T, enhanced bool, results []perfCommercialResult, clien
 			if r.status == 200 && (tr.sinkEnd == 0 || tr.phases.commit == 0 || tr.pid == 0) {
 				missingTrace++
 			}
-			values := []time.Duration{tr.phases.acquire, tr.phases.begin, tr.phases.admission, tr.phases.receipt, tr.phases.commit, tr.sinkEnd-tr.sinkStart, tr.handlerEnd-tr.bodyStart}
+			values := []time.Duration{tr.phases.acquire, tr.phases.begin, tr.phases.admission, tr.phases.receipt, tr.phases.commit, tr.sinkEnd - tr.sinkStart, tr.handlerEnd - tr.bodyStart}
 			for j, value := range values {
 				if value > 0 && (j != 6 || tr.bodyStart != 0) {
 					phaseSamples[j] = append(phaseSamples[j], value)
