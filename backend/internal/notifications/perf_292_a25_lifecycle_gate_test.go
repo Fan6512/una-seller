@@ -28,6 +28,8 @@ type a25CGate struct {
 	peak       int
 	waitPeak   int
 	activePeak int
+	counts     [2]int
+	domainPeak [2]int
 }
 
 func (g *a25CGate) dispatch() {
@@ -67,6 +69,8 @@ func (g *a25CGate) join(ctx context.Context, bucket int, mask uint8) (*a25CWaite
 	}
 	w := &a25CWaiter{bucket: bucket - 1, mask: mask, ready: make(chan struct{})}
 	g.total++
+	g.counts[w.bucket]++
+	g.domainPeak[w.bucket] = max(g.domainPeak[w.bucket], g.counts[w.bucket])
 	g.peak = max(g.peak, g.total)
 	g.queues[w.bucket] = append(g.queues[w.bucket], w)
 	g.dispatch()
@@ -89,6 +93,7 @@ func (g *a25CGate) remove(w *a25CWaiter) {
 		}
 	}
 	g.total--
+	g.counts[w.bucket]--
 	g.dispatch()
 }
 
@@ -111,7 +116,7 @@ func a25CState(t *testing.T, g *a25CGate, active, total int) {
 	t.Helper()
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.active != active || g.total != total || g.total != g.active+len(g.queues[0])+len(g.queues[1]) ||
+	if g.active != active || g.total != total || g.total != g.active+len(g.queues[0])+len(g.queues[1]) || g.total != g.counts[0]+g.counts[1] || g.counts[0] < 0 || g.counts[1] < 0 ||
 		g.active > a2HotPool || g.total > a2HotSlots || (g.active == 0 && g.used != 0) {
 		t.Fatalf("A2.5-C bad state active=%d total=%d queues=%d/%d keys=%d", g.active, g.total, len(g.queues[0]), len(g.queues[1]), g.used)
 	}

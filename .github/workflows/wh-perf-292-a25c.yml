@@ -1,0 +1,138 @@
+name: WH-PERF-292-A25C lifecycle fairness
+
+on:
+  push:
+    branches: [test/wh-perf-292-a2-staging]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/internal/notifications/perf_292_a25_gate_test.go'
+      - 'backend/internal/notifications/perf_292_a25_contention_test.go'
+      - 'backend/internal/notifications/perf_292_a25_lifecycle_gate_test.go'
+      - 'backend/internal/notifications/perf_292_a25_lifecycle_test.go'
+      - '.github/workflows/wh-perf-292-a25c.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  lifecycle:
+    if: github.event_name == 'push' || github.event.pull_request.number == 287
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [29251, 29252]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+      WH_PERF_01A: '1'
+      WH_PERF_292_A25: '1'
+      WH_PERF_292_A25C: '1'
+      A25_SEED: ${{ matrix.seed }}
+      CANDIDATE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      CANDIDATE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+      - name: Freeze inputs, format and compile
+        run: |
+          set -euo pipefail
+          checkout="$(git rev-parse HEAD)"
+          test "$checkout" = "$GITHUB_SHA"
+          if test "$checkout" != "$CANDIDATE_HEAD"; then git cat-file -p "$checkout" | grep -Fx "parent $CANDIDATE_HEAD"; fi
+          echo "A25 head=$CANDIDATE_HEAD base=$CANDIDATE_BASE checkout=$checkout attempt=$GITHUB_RUN_ATTEMPT seed=$A25_SEED"
+          git rev-parse HEAD:backend/internal/notifications/perf_292_a25_gate_test.go HEAD:backend/internal/notifications/perf_292_a25_contention_test.go HEAD:backend/internal/notifications/perf_292_a24_ingress_test.go HEAD:backend/internal/notifications/perf_292_a2_hot_test.go HEAD:backend/internal/notifications/perf_292_a2_test.go HEAD:backend/internal/notifications/postgres.go HEAD:backend/internal/notifications/perf_292_a25_lifecycle_gate_test.go HEAD:backend/internal/notifications/perf_292_a25_lifecycle_test.go HEAD:.github/workflows/wh-perf-292-a25c.yml
+          go version
+          gofmt -d internal/notifications/perf_292_a25_gate_test.go internal/notifications/perf_292_a25_contention_test.go internal/notifications/perf_292_a25_lifecycle_gate_test.go internal/notifications/perf_292_a25_lifecycle_test.go
+          test -z "$(gofmt -l internal/notifications/perf_292_a25_gate_test.go internal/notifications/perf_292_a25_contention_test.go internal/notifications/perf_292_a25_lifecycle_gate_test.go internal/notifications/perf_292_a25_lifecycle_test.go)"
+          go test -race -p 1 -run '^$' ./internal/notifications
+      - name: A25 classifier, seeds and gate contracts
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/a25-contract.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A25Contracts$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          grep -Fq 'A25 contracts classification=PASS seeded_quotas=PASS atomic_keys=PASS cancellation=PASS independent_progress=PASS' "$report"
+          for name in global merge same_app cross_app; do
+            grep -Eq "^[[:space:]]*--- PASS: TestPERFB1A292A25Contracts/$name " "$report"
+          done
+      - name: A25 PG17 topology and previous small regressions
+        env:
+          WH_PERF_292_A2: '1'
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/a25-topology.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292(A25PGTopology|A2SlowCommitIsolation|A2PoolExhaustion|A24IngressContracts)$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          for name in global merge same_app cross_app; do
+            grep -Eq "^[[:space:]]*--- PASS: TestPERFB1A292A25PGTopology/$name " "$report"
+            test "$(grep -c "A25 pg_case=$name " "$report")" -eq 1
+          done
+          for name in A2SlowCommitIsolation A2PoolExhaustion A24IngressContracts; do
+            grep -Eq "^--- PASS: TestPERFB1A292${name} " "$report"
+          done
+      - name: A25C lifecycle contracts
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/a25c-contract.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A25CLifecycle$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          grep -Eq '^--- PASS: TestPERFB1A292A25CLifecycle ' "$report"
+          grep -Fq 'A25C lifecycle total_bound=PASS full_reject=PASS round_robin=PASS independent_progress=PASS cancellation=PASS deadline=PASS idempotent_release=PASS concurrent_bound=PASS' "$report"
+      - name: A25C pre-registered lifecycle cohort
+        env:
+          A25_RAW_DIR: ${{ runner.temp }}/wh-perf-292-a25c-raw
+        run: |
+          set -euo pipefail
+          mkdir -p "$A25_RAW_DIR"
+          report="$RUNNER_TEMP/a25-hot.log"
+          go test -race -v -p 1 -count=1 -run '^TestPERFB1A292A25CLifecycleHot$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          for percent in 80 95; do
+            for kind in merge new cross; do
+              for mode in baseline unified; do
+                name="hot${percent}_${kind}_${mode}"
+                grep -Eq "^[[:space:]]*--- PASS: TestPERFB1A292A25CLifecycleHot/$name " "$report"
+                test "$(grep -c "A25 hot_config=$name " "$report")" -eq 1
+                test "$(grep -c "A25 hot_case=$name " "$report")" -eq 2
+                test "$(grep -c "A25 hot_summary=$name " "$report")" -eq 1
+                test "$(wc -l < "$A25_RAW_DIR/$name.csv")" -eq 3001
+                hash="$(sha256sum "$A25_RAW_DIR/$name.csv" | cut -d' ' -f1)"
+                grep -Fq "A25 raw_case=$name rows=3000 sha256=$hash" "$report"
+                obs="$(sha256sum "$A25_RAW_DIR/$name-observer.csv" | cut -d' ' -f1)"
+                grep -E "A25 observer_case=$name .*sha256=$obs" "$report"
+              done
+            done
+          done
+          echo "A25C seed=$A25_SEED 12/12 executed under Race, raw evidence bound; safety only, not fairness exit"
+      - name: Preserve A25 raw evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wh-perf-292-a25c-${{ matrix.seed }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wh-perf-292-a25c-raw
+          if-no-files-found: warn
+          retention-days: 30

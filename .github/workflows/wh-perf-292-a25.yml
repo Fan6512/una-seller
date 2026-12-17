@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   contention:
-    if: github.event_name == 'push' || github.event.pull_request.number == 287
+    if: (github.event.pull_request.head.sha || github.sha) == '0dad8f16cab4de9697675005930c1f90aa729e5d'
     strategy:
       fail-fast: false
       matrix:
