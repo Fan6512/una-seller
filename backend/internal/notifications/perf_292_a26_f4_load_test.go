@@ -16,13 +16,19 @@ import (
 
 func TestPERFB1A292A26F4Hot(t *testing.T) {
 	if os.Getenv("WH_PERF_292_A26F4") != "1" {
-		t.Skip("explicit isolated A2.6-B2a calibration required")
+		t.Skip("explicit isolated A2.6-F4 required")
 	}
 	perfRequireIsolation(t)
 	seed, err := strconv.ParseInt(os.Getenv("A25_SEED"), 10, 64)
 	if err != nil || (seed != 29271 && seed != 29272) {
 		t.Fatal("A2.6 F4 seed not pre-registered")
 	}
+	front, frontLock := a26F4Policy("reuse", "webhook")
+	backPolicy, backLock := a26F4Policy("reuse", "replay")
+	if !front.valid() || !backPolicy.valid() {
+		t.Fatal("F4 frozen policy invalid")
+	}
+	t.Logf("A26F4 frozen_policy foreground_acquire=%s foreground_prepare=%s commit_reserve=%s ack_reserve=%s foreground_lock=%s background_acquire=%s background_prepare=%s background_lock=%s", front.acquire, front.prepare, front.commit, front.ack, frontLock, backPolicy.acquire, backPolicy.prepare, backLock)
 	percents := []int{80, 95}
 	backgrounds := []string{"pure", "mixed"}
 	modes := []string{"control", "reuse"}
@@ -59,90 +65,90 @@ func TestPERFB1A292A26F4Hot(t *testing.T) {
 					p.DB = db
 					t.Cleanup(func() {
 						mustExec(t, ctx, p, "DROP TABLE IF EXISTS public.perf_a25e_shard,public.perf_a2_proof,public.perf_a2_receipt,public.perf_a2_job,public.perf_a2_budget,public.perf_a2_app")
-				})
-				var version int
-				var fsync, commit, pages, walTiming string
-				if err := db.QueryRow(ctx, "SELECT current_setting('server_version_num')::int,current_setting('fsync'),current_setting('synchronous_commit'),current_setting('full_page_writes'),current_setting('track_wal_io_timing')").Scan(&version, &fsync, &commit, &pages, &walTiming); err != nil {
-					t.Fatal(err)
-				}
-				if version/10000 != 17 || fsync != "on" || commit != "on" || pages != "on" || walTiming != "on" || ackBudget != 400*time.Millisecond || queueCapacity != 20000 || db.Config().MaxConns != 4 {
-					t.Fatal("A2.6 F4 frozen configuration mismatch")
-				}
-				a25ESetup(t, ctx, p, false)
-				a25ECheck(t, ctx, p, 4, 4, 20000)
-				seeds := []a2Event{{1, 1, 1, 1}, {1, 1, 2, 1}, {1, 1, 3, 1}, {1, 2, 4, 1}}
-				t.Logf("A26 calibration_config=%s pg=%d pool=4 slots=8 clients=32 deadline=%s rate=100 duration=30s total_capacity=20000 injection_hold=%s seed=%d policy=%s wal_timing=%s", name, version, ackBudget, a2Hold, seed, mode, walTiming)
-				events, selected := a25Requests(seed, percent, "new")
-				records := make([]a26F4Record, len(events))
-				for i, e := range events {
-					records[i].e, records[i].selected = e, selected[i]
-				}
-				gate := &a25CGate{}
-				clients := make(chan struct{}, a2HotClients)
-				var wg sync.WaitGroup
-				stop, sampleDone := make(chan struct{}), make(chan a24PoolSamples, 1)
-				observerConfig := cfg.ConnConfig.Copy()
-				observerConfig.RuntimeParams["application_name"] = "a25-observer"
-				observer, err := pgx.ConnectConfig(ctx, observerConfig)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer observer.Close(context.Background())
-				if _, err := observer.Exec(ctx, "SET default_transaction_read_only=on"); err != nil {
-					t.Fatal(err)
-				}
-				obsDone := make(chan a25Observation, 1)
-				origin := time.Now()
-				go a24SamplePool(db, stop, sampleDone)
-				go a26Observe(ctx, observer, db, origin, stop, obsDone)
-				backgroundDone := make(chan []a26F4Record, 1)
-				go a26F4Background(ctx, db, origin, background == "mixed", mode, backgroundDone)
-				for i := range events {
-					scheduled := origin.Add(time.Duration(i) * 10 * time.Millisecond)
-					records[i].scheduledNS = scheduled.Sub(origin).Nanoseconds()
-					if wait := time.Until(scheduled); wait > 0 {
-						time.Sleep(wait)
+					})
+					var version int
+					var fsync, commit, pages, walTiming string
+					if err := db.QueryRow(ctx, "SELECT current_setting('server_version_num')::int,current_setting('fsync'),current_setting('synchronous_commit'),current_setting('full_page_writes'),current_setting('track_wal_io_timing')").Scan(&version, &fsync, &commit, &pages, &walTiming); err != nil {
+						t.Fatal(err)
 					}
-					select {
-					case clients <- struct{}{}:
-					default:
-						records[i].r.kind = "client_drop"
-						records[i].outcome, records[i].stage = "NOT_COMMITTED", "client"
-						records[i].entered = time.Since(origin).Nanoseconds()
-						records[i].finished = records[i].entered
-						continue
+					if version/10000 != 17 || fsync != "on" || commit != "on" || pages != "on" || walTiming != "on" || ackBudget != 400*time.Millisecond || queueCapacity != 20000 || db.Config().MaxConns != 4 {
+						t.Fatal("A2.6 F4 frozen configuration mismatch")
 					}
-					wg.Add(1)
-					go func() {
-						defer wg.Done()
-						defer func() { <-clients }()
-						request, cancel := context.WithTimeout(ctx, ackBudget)
-						defer cancel()
-						a26F4Request(request, db, gate, &records[i], origin, mode)
-					}()
-				}
-				wg.Wait()
-				bg := <-backgroundDone
-				close(stop)
-				sampled := <-sampleDone
-				observed := <-obsDone
-				a25SaveObservation(t, name, observed)
-				a25CState(t, gate, 0, 0)
-				if len(clients) != 0 || gate.peak > a2HotSlots || gate.activePeak > 2 || db.Stat().AcquiredConns() != 0 || sampled.n < 2500 || sampled.peak > a2HotPool {
-					t.Error("A2.6 F4 lifecycle/pool bound or release failure")
-				}
-				if (background == "mixed" && len(bg) != 30) || (background == "pure" && len(bg) != 0) {
-					t.Error("A2.6 F4 background offer accounting")
-				}
-				// Preserve raw outcomes and independent fenced evidence before
-				// reconciling; never change an UNKNOWN into a synthetic ACK.
-				persisted, f := a26F4Save(t, ctx, db, name, "foreground", mode, records)
-				seeds = append(seeds, persisted...)
-				persisted, h := a26F4Save(t, ctx, db, name, "background", mode, bg)
-				seeds = append(seeds, persisted...)
-				fg[idx], back[idx] = f, h
-				a25E2Reconcile(t, ctx, p, "shard", nil, nil, seeds)
-				t.Logf("A26 calibration_summary=%s foreground=%d background=%d persisted_including_seeds=%d entry_peak=%d pool_samples=%d pool_peak=%d exact_ledger=CHECKED original_outcomes_preserved=true", name, len(records), len(bg), len(seeds), gate.peak, sampled.n, sampled.peak)
+					a25ESetup(t, ctx, p, false)
+					a25ECheck(t, ctx, p, 4, 4, 20000)
+					seeds := []a2Event{{1, 1, 1, 1}, {1, 1, 2, 1}, {1, 1, 3, 1}, {1, 2, 4, 1}}
+					t.Logf("A26 calibration_config=%s pg=%d pool=4 slots=8 clients=32 deadline=%s rate=100 duration=30s total_capacity=20000 injection_hold=%s seed=%d policy=%s wal_timing=%s", name, version, ackBudget, a2Hold, seed, mode, walTiming)
+					events, selected := a25Requests(seed, percent, "new")
+					records := make([]a26F4Record, len(events))
+					for i, e := range events {
+						records[i].e, records[i].selected = e, selected[i]
+					}
+					gate := &a25CGate{}
+					clients := make(chan struct{}, a2HotClients)
+					var wg sync.WaitGroup
+					stop, sampleDone := make(chan struct{}), make(chan a24PoolSamples, 1)
+					observerConfig := cfg.ConnConfig.Copy()
+					observerConfig.RuntimeParams["application_name"] = "a25-observer"
+					observer, err := pgx.ConnectConfig(ctx, observerConfig)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer observer.Close(context.Background())
+					if _, err := observer.Exec(ctx, "SET default_transaction_read_only=on"); err != nil {
+						t.Fatal(err)
+					}
+					obsDone := make(chan a25Observation, 1)
+					origin := time.Now()
+					go a24SamplePool(db, stop, sampleDone)
+					go a26Observe(ctx, observer, db, origin, stop, obsDone)
+					backgroundDone := make(chan []a26F4Record, 1)
+					go a26F4Background(ctx, db, origin, background == "mixed", mode, backgroundDone)
+					for i := range events {
+						scheduled := origin.Add(time.Duration(i) * 10 * time.Millisecond)
+						records[i].scheduledNS = scheduled.Sub(origin).Nanoseconds()
+						if wait := time.Until(scheduled); wait > 0 {
+							time.Sleep(wait)
+						}
+						select {
+						case clients <- struct{}{}:
+						default:
+							records[i].r.kind = "client_drop"
+							records[i].outcome, records[i].stage = "NOT_COMMITTED", "client"
+							records[i].entered = time.Since(origin).Nanoseconds()
+							records[i].finished = records[i].entered
+							continue
+						}
+						wg.Add(1)
+						go func() {
+							defer wg.Done()
+							defer func() { <-clients }()
+							request, cancel := context.WithTimeout(ctx, ackBudget)
+							defer cancel()
+							a26F4Request(request, db, gate, &records[i], origin, mode)
+						}()
+					}
+					wg.Wait()
+					bg := <-backgroundDone
+					close(stop)
+					sampled := <-sampleDone
+					observed := <-obsDone
+					a25SaveObservation(t, name, observed)
+					a25CState(t, gate, 0, 0)
+					if len(clients) != 0 || gate.peak > a2HotSlots || gate.activePeak > 2 || db.Stat().AcquiredConns() != 0 || sampled.n < 2500 || sampled.peak > a2HotPool {
+						t.Error("A2.6 F4 lifecycle/pool bound or release failure")
+					}
+					if (background == "mixed" && len(bg) != 30) || (background == "pure" && len(bg) != 0) {
+						t.Error("A2.6 F4 background offer accounting")
+					}
+					// Preserve raw outcomes and independent fenced evidence before
+					// reconciling; never change an UNKNOWN into a synthetic ACK.
+					persisted, f := a26F4Save(t, ctx, db, name, "foreground", mode, records)
+					seeds = append(seeds, persisted...)
+					persisted, h := a26F4Save(t, ctx, db, name, "background", mode, bg)
+					seeds = append(seeds, persisted...)
+					fg[idx], back[idx] = f, h
+					a25E2Reconcile(t, ctx, p, "shard", nil, nil, seeds)
+					t.Logf("A26 calibration_summary=%s foreground=%d background=%d persisted_including_seeds=%d entry_peak=%d pool_samples=%d pool_peak=%d exact_ledger=CHECKED original_outcomes_preserved=true", name, len(records), len(bg), len(seeds), gate.peak, sampled.n, sampled.peak)
 				})
 			}
 			for i, f := range fg {

@@ -184,6 +184,10 @@ func a26F4Measure(ctx context.Context, db *pgxpool.Pool, source, mode string, re
 		}
 		rec.restored = true
 	}
+	if err := prepareCtx.Err(); err != nil {
+		abort("deadline", a26Error(prepareCtx, err))
+		return
+	}
 	stopPrepare()
 	rec.stage = "pre_commit"
 	deadline, _ := ctx.Deadline()
@@ -253,7 +257,7 @@ func a26F4Request(ctx context.Context, db *pgxpool.Pool, gate *a25CGate, rec *a2
 	}
 	rec.finished = time.Since(origin).Nanoseconds()
 	rec.r.elapsed = time.Duration(rec.finished - rec.entered)
-	rec.r.overBudget = rec.r.elapsed > ackBudget
+	rec.r.overBudget = rec.r.elapsed > ackBudget || rec.finished > rec.deadlineNS
 	if rec.r.kind == "ack" && rec.r.overBudget {
 		rec.r.kind, rec.reason = "confirmed_no_ack", "late_release"
 	}
@@ -272,7 +276,7 @@ func a26F4Background(ctx context.Context, db *pgxpool.Pool, origin time.Time, mi
 			a26F4Measure(request, db, "replay", mode, &r, origin, []a2Event{r.e}, nil)
 			cancel()
 			r.r.elapsed = time.Duration(r.finished - r.entered)
-			r.r.overBudget = r.r.elapsed > ackBudget
+			r.r.overBudget = r.r.elapsed > ackBudget || r.finished > r.deadlineNS
 			if r.r.kind == "ack" && r.r.overBudget {
 				r.r.kind, r.reason = "confirmed_no_ack", "late_release"
 			}
@@ -284,8 +288,8 @@ func a26F4Background(ctx context.Context, db *pgxpool.Pool, origin time.Time, mi
 
 type a26F4Stats struct {
 	offered, rejected, ack, injected [2]int
-	p99                             [2]time.Duration
-	backgroundBad                   int
+	p99                              [2]time.Duration
+	backgroundBad                    int
 }
 
 func a26F4Save(t *testing.T, ctx context.Context, db *pgxpool.Pool, name, source, mode string, records []a26F4Record) ([]a2Event, a26F4Stats) {

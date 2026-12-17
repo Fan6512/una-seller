@@ -164,6 +164,7 @@ jobs:
             hash="$(sha256sum "$A25_RAW_DIR/eligible-$mode.csv" | cut -d' ' -f1)"
             grep -E "A26F4 eligible_summary mode=$mode episodes=6 .*sha256=$hash" "$report"
           done
+          grep -Fq "A26F4 frozen_policy foreground_acquire=25ms foreground_prepare=140ms commit_reserve=120ms ack_reserve=10ms foreground_lock=40ms background_acquire=25ms background_prepare=230ms background_lock=100ms" "$report"
           grep -Fq "A26F4 aggregate seed=$A25_SEED " "$report"
           if grep -Eq '^[[:space:]]*--- SKIP:' "$report"; then exit 1; fi
           echo "A26F4 seed=$A25_SEED 8/8 load evidence and 12/12 eligible episodes collected test_exit=$result"

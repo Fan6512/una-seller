@@ -138,7 +138,7 @@ func TestPERFB1A292A26F4Eligible(t *testing.T) {
 					}
 				}
 				n := len(persisted) - 1
-				if !blocked || result.outcome != "COMMITTED" || result.r.kind != "ack" || !result.attempted || n != 9 || result.r.elapsed > ackBudget ||
+				if !blocked || result.outcome != "COMMITTED" || result.r.kind != "ack" || !result.attempted || n != 9 || (result.r.elapsed > ackBudget || result.finished > result.deadlineNS) ||
 					(mode == "reuse" && (!result.restored || !result.clean || result.armed < 1 || result.armed+result.reused != result.checked)) {
 					t.Errorf("F4 eligible page gate mode=%s episode=%d blocked=%t original=%s result=%s persisted=%d", mode, episode, blocked, result.outcome, result.r.kind, n)
 				} else {
