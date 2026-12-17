@@ -106,14 +106,20 @@ type perfTrackedSink struct {
 }
 
 func (s perfTrackedSink) Enqueue(ctx context.Context, e Event) error {
+	return perfTrackEnqueue(ctx, e, s.p.Enqueue)
+}
+
+func perfTrackEnqueue(ctx context.Context, e Event, enqueue func(context.Context, Event) error) error {
 	trace := &perfQueryTrace{started: time.Now(), stage: "acquire"}
-	err := s.p.Enqueue(context.WithValue(ctx, perfQueryTraceKey{}, trace), e)
+	err := enqueue(context.WithValue(ctx, perfQueryTraceKey{}, trace), e)
+	if trace.stage == "acquire" {
+		trace.acquire = time.Since(trace.started)
+	}
 	if w, ok := ctx.Value(perfReasonKey{}).(*perfReasonWriter); ok {
 		if err != nil {
 			w.Header().Set("X-Perf-Stage", trace.stage)
 			w.Header().Set("X-Perf-Error", ackFailureClass(err))
-			w.Header().Set("X-Perf-Phases", fmt.Sprintf("acquire=%s;begin=%s;admission=%s;receipt_sql=%s;commit=%s",
-				trace.acquire, trace.begin, trace.admission, trace.receipt, trace.commit))
+			w.Header().Set("X-Perf-Phases", trace.format())
 		}
 		switch {
 		case err == nil:
@@ -144,6 +150,11 @@ func perfTracked(h http.Handler) http.Handler {
 // bound additional waiting requests, and consume the same 400ms total
 // deadline. No body is buffered and no response is acknowledged here.
 func perfWaitGate(h http.Handler, waiters int, wait time.Duration) http.Handler {
+	return perfWaitGateObserved(h, waiters, wait, nil)
+}
+
+// The optional callback is only used by deterministic gate contract tests.
+func perfWaitGateObserved(h http.Handler, waiters int, wait time.Duration, reserved func()) http.Handler {
 	active := make(chan struct{}, 8)
 	waiting := make(chan struct{}, waiters)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -161,6 +172,7 @@ func perfWaitGate(h http.Handler, waiters int, wait time.Duration) http.Handler 
 			w.Header().Set("Cache-Control", "no-store")
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
+		var waitDeadline time.Time
 		select {
 		case active <- struct{}{}:
 		default:
@@ -170,7 +182,11 @@ func perfWaitGate(h http.Handler, waiters int, wait time.Duration) http.Handler 
 				reject("wait_full")
 				return
 			}
-			timer := time.NewTimer(wait)
+			waitDeadline = time.Now().Add(wait)
+			timer := time.NewTimer(time.Until(waitDeadline))
+			if reserved != nil {
+				reserved()
+			}
 			select {
 			case active <- struct{}{}:
 				timer.Stop()
@@ -191,6 +207,10 @@ func perfWaitGate(h http.Handler, waiters int, wait time.Duration) http.Handler 
 			reject("wait_cancelled")
 			return
 		}
+		if !waitDeadline.IsZero() && !time.Now().Before(waitDeadline) {
+			reject("wait_timeout")
+			return
+		}
 		h.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -205,6 +225,17 @@ type perfQueryTrace struct {
 	started, queryStart                        time.Time
 	stage                                      string
 	acquire, begin, admission, receipt, commit time.Duration
+}
+
+func (t *perfQueryTrace) format() string {
+	phase := func(d time.Duration) string {
+		if d == 0 {
+			return "N/A"
+		}
+		return d.String()
+	}
+	return fmt.Sprintf("acquire=%s;begin=%s;admission=%s;receipt_sql=%s;commit=%s",
+		phase(t.acquire), phase(t.begin), phase(t.admission), phase(t.receipt), phase(t.commit))
 }
 
 type perfAdmissionTracer struct{}
@@ -256,6 +287,7 @@ func perfTracedPool(t *testing.T, ctx context.Context, p PostgresInbox) Postgres
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
+	p.DB.Close()
 	p.DB = db
 	return p
 }
