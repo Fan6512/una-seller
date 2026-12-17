@@ -38,6 +38,7 @@ type a26Calibration struct {
 	stage, reason, outcome, readback                                                    string
 	entered, granted, acquired, begun, prepared, held, commitStart, commitEnd, finished int64
 	remainingCommit                                                                     int64
+	deadlineNS                                                                          int64
 	rollbackConfirmed, attempted                                                        bool
 	selected                                                                            bool
 }
@@ -53,6 +54,9 @@ func a26Error(ctx context.Context, err error) string {
 func a26Measure(ctx context.Context, db *pgxpool.Pool, source string, rec *a26Calibration, origin time.Time, policy *a26BPolicy) {
 	ns := func() int64 { return time.Since(origin).Nanoseconds() }
 	rec.outcome, rec.stage, rec.reason = "NOT_COMMITTED", "pre_acquire", "budget"
+	if d, ok := ctx.Deadline(); ok {
+		rec.deadlineNS = d.Sub(origin).Nanoseconds()
+	}
 	defer func() { rec.finished = ns() }()
 	if policy != nil && (!policy.valid() || !a26BEnough(ctx, time.Now(), policy.acquire+policy.prepare+policy.commit+policy.ack)) {
 		rec.r.kind = "budget"
@@ -79,6 +83,10 @@ func a26Measure(ctx context.Context, db *pgxpool.Pool, source string, rec *a26Ca
 	}
 	defer c.Release()
 	rec.pid = int32(c.Conn().PgConn().PID())
+	if policy != nil && !a26BEnough(ctx, time.Now(), policy.prepare+policy.commit+policy.ack) {
+		rec.stage, rec.r.kind, rec.reason = "pre_begin", "budget", "remaining"
+		return
+	}
 	prepareCtx, stopPrepare := context.WithCancel(ctx)
 	if policy != nil {
 		stopPrepare()
@@ -176,6 +184,9 @@ func a26Measure(ctx context.Context, db *pgxpool.Pool, source string, rec *a26Ca
 
 func a26CalibrationRequest(ctx context.Context, db *pgxpool.Pool, gate *a25CGate, rec *a26Calibration, origin time.Time) {
 	rec.entered = time.Since(origin).Nanoseconds()
+	if d, ok := ctx.Deadline(); ok {
+		rec.deadlineNS = d.Sub(origin).Nanoseconds()
+	}
 	rec.outcome, rec.stage = "NOT_COMMITTED", "gate"
 	w, err := gate.join(ctx, rec.e.bucket, uint8(1<<(rec.e.bucket-1)))
 	var release func()
@@ -229,7 +240,7 @@ func a26CalibrationBackground(ctx context.Context, db *pgxpool.Pool, origin time
 func a26CalibrationSave(t *testing.T, ctx context.Context, db *pgxpool.Pool, name, source string, records []a26Calibration) []a2Event {
 	t.Helper()
 	var raw bytes.Buffer
-	raw.WriteString("index,app,bucket,resource,event,selected,injected,pid,original,result,stage,reason,rollback_confirmed,commit_attempted,entered_ns,granted_ns,acquire_end_ns,begin_end_ns,prepare_end_ns,hold_end_ns,commit_start_ns,commit_end_ns,finished_ns,acquire_ns,begin_ns,prepare_ns,hold_ns,commit_ns,remaining_commit_ns,readback\n")
+	raw.WriteString("index,app,bucket,resource,event,selected,injected,pid,original,result,stage,reason,rollback_confirmed,commit_attempted,entered_ns,granted_ns,acquire_end_ns,begin_end_ns,prepare_end_ns,hold_end_ns,commit_start_ns,commit_end_ns,finished_ns,acquire_ns,begin_ns,prepare_ns,hold_ns,commit_ns,remaining_commit_ns,deadline_ns,readback\n")
 	var persisted []a2Event
 	counts := make(map[string]int)
 	var acquire, prep, commit, incomplete, wait []int64
@@ -257,12 +268,13 @@ func a26CalibrationSave(t *testing.T, ctx context.Context, db *pgxpool.Pool, nam
 		} else if r.attempted {
 			incomplete = append(incomplete, r.r.commit.Nanoseconds())
 		}
-		if r.outcome == "UNKNOWN" || r.r.kind == "confirmed_no_ack" || r.r.kind == "error" || r.r.kind == "client_drop" || r.r.kind == "capacity" || (r.r.kind == "ack" && r.r.overBudget) {
+		safe := r.r.kind == "ack" || r.r.kind == "slot" || r.r.kind == "deadline" || r.r.kind == "budget" || (source == "background" && r.r.kind == "waterline")
+		if !safe || r.outcome == "UNKNOWN" || (r.r.kind == "ack" && (r.r.overBudget || r.outcome != "COMMITTED" || !r.attempted)) {
 			t.Errorf("A2.6 calibration hard gate %s index=%d outcome=%s result=%s readback=%s", source, i, r.outcome, r.r.kind, r.readback)
 		}
-		fmt.Fprintf(&raw, "%d,%d,%d,%d,%d,%t,%t,%d,%s,%s,%s,%s,%t,%t,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s\n",
+		fmt.Fprintf(&raw, "%d,%d,%d,%d,%d,%t,%t,%d,%s,%s,%s,%s,%t,%t,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s\n",
 			i, r.e.app, r.e.bucket, r.e.resource, r.e.event, r.selected, r.r.injected, r.pid, r.outcome, r.r.kind, r.stage, r.reason, r.rollbackConfirmed, r.attempted,
-			r.entered, r.granted, r.acquired, r.begun, r.prepared, r.held, r.commitStart, r.commitEnd, r.finished, r.r.acquire.Nanoseconds(), r.r.begin.Nanoseconds(), r.r.prepare.Nanoseconds(), r.r.hold.Nanoseconds(), r.r.commit.Nanoseconds(), r.remainingCommit, r.readback)
+			r.entered, r.granted, r.acquired, r.begun, r.prepared, r.held, r.commitStart, r.commitEnd, r.finished, r.r.acquire.Nanoseconds(), r.r.begin.Nanoseconds(), r.r.prepare.Nanoseconds(), r.r.hold.Nanoseconds(), r.r.commit.Nanoseconds(), r.remainingCommit, r.deadlineNS, r.readback)
 	}
 	dir := os.Getenv("A25_RAW_DIR")
 	if dir == "" {

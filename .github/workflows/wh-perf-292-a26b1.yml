@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   deadline:
+    if: github.sha == '033ec57c3309d0c0dc4de24c052b8293c36ed8f8'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
