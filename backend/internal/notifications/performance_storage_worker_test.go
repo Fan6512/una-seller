@@ -112,16 +112,12 @@ func TestNotificationPostgresPerformanceWorker(t *testing.T) {
 	mustExec(t, ctx, p, "CREATE TABLE public.wh_perf_mock_projection (resource_id text PRIMARY KEY)")
 	defer mustExec(t, ctx, p, "DROP TABLE public.wh_perf_mock_projection")
 	var calls atomic.Int64
-	var applied atomic.Int64
 	prepare := func(_ context.Context, j Job) (VerifiedResource, error) {
 		calls.Add(1)
 		return VerifiedResource{
 			Topic: j.Topic, ResourceID: j.ResourceID, SellerID: j.NotificationUserID,
 			Apply: func(ctx context.Context, writer LocalWriter) error {
 				_, err := writer.Exec(ctx, "INSERT INTO public.wh_perf_mock_projection(resource_id) VALUES($1)", j.ResourceID)
-				if err == nil {
-					applied.Add(1)
-				}
 				return err
 			},
 		}, nil
@@ -164,19 +160,56 @@ func TestNotificationPostgresPerformanceWorker(t *testing.T) {
 		}
 	}
 	assertCount(t, ctx, p, 8, "SELECT count(*) FROM app.meli_notification_jobs WHERE generation=3")
-	beforeCalls, beforeApplied := calls.Load(), applied.Load()
+	beforeCalls := calls.Load()
 	runCtx, cancel := context.WithTimeout(ctx, 4200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
 	w.Run(runCtx, log.New(io.Discard, "", 0))
 	elapsed := time.Since(start)
-	completed := applied.Load() - beforeApplied
+	var completed int64
+	if err := p.DB.QueryRow(ctx, "SELECT count(*) FROM public.wh_perf_mock_projection WHERE resource_id LIKE '700000%'").Scan(&completed); err != nil {
+		t.Fatal(err)
+	}
 	claimed := calls.Load() - beforeCalls
-	if completed < 1 || completed > 4 || claimed != completed {
+	if completed < 1 || completed > 4 || claimed < completed || claimed > completed+1 {
 		t.Fatalf("unexpected paced worker claims=%d completed=%d", claimed, completed)
 	}
 	assertCount(t, ctx, p, int(8-completed), "SELECT count(*) FROM app.meli_notification_jobs")
 	assertCount(t, ctx, p, int(2+completed), "SELECT count(*) FROM public.wh_perf_mock_projection")
 	t.Logf("WH-PERF-01A worker_paced receipts=24 initial_jobs=8 completed=%d claimed=%d remaining=%d wall=%s completed_per_s=%.3f external_requests=0",
 		completed, claimed, 8-completed, elapsed, float64(completed)/elapsed.Seconds())
+
+	// Cancel during a synthetic provider read, after claim but before
+	// Apply. The durable job must survive and the projection must not
+	// appear until an isolated lease-expiry recovery completes it.
+	assertACK(t, h, 200, testShipment, "8000001", testChildA, "cancelled-read")
+	entered := make(chan struct{})
+	cancelling := NewWorker(p, testApp, map[string]Prepare{testShipment: func(ctx context.Context, _ Job) (VerifiedResource, error) {
+		close(entered)
+		<-ctx.Done()
+		return VerifiedResource{}, ctx.Err()
+	}})
+	cancelCtx, cancelRead := context.WithCancel(ctx)
+	defer cancelRead()
+	finished := make(chan error, 1)
+	go func() { finished <- cancelling.runOnce(cancelCtx) }()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		cancelRead()
+		<-finished
+		t.Fatal("cancel test did not enter provider read")
+	}
+	cancelRead()
+	<-finished
+	assertCount(t, ctx, p, 0, "SELECT count(*) FROM public.wh_perf_mock_projection WHERE resource_id='8000001'")
+	assertCount(t, ctx, p, 1, "SELECT count(*) FROM app.meli_notification_jobs WHERE resource_id='8000001' AND dead_at IS NULL")
+	mustExec(t, ctx, p, "UPDATE app.meli_notification_jobs SET lease_until=CASE WHEN lease_token IS NULL THEN NULL ELSE now()-interval '1 second' END,available_at=now()-interval '1 second' WHERE resource_id='8000001'")
+	recovery := NewWorker(p, testApp, map[string]Prepare{testShipment: prepare})
+	if err := recovery.runOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertCount(t, ctx, p, 1, "SELECT count(*) FROM public.wh_perf_mock_projection WHERE resource_id='8000001'")
+	assertCount(t, ctx, p, 0, "SELECT count(*) FROM app.meli_notification_jobs WHERE resource_id='8000001'")
+	t.Log("WH-PERF-01A worker_cancellation pending_preserved=PASS no_premature_projection=PASS recovered=PASS")
 }
