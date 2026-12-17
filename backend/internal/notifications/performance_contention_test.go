@@ -201,7 +201,7 @@ func TestNotificationPostgresPerformanceLateGeneration(t *testing.T) {
 	h := perfCommercialHandler(t, p)
 	resource := "3999999"
 	first := perfCommercialIdentity(0, testOrder, resource, "generation-first")
-	late := perfCommercialIdentity(0, testOrder, resource, "generation-late")
+	late := perfCommercialIdentity(1, testOrder, resource, "generation-late")
 	assertACK(t, h, 200, testOrder, resource, first.user, "generation-first")
 	entered := make(chan Job, 1)
 	release := make(chan struct{})
@@ -245,7 +245,7 @@ func TestNotificationPostgresPerformanceLateGeneration(t *testing.T) {
 	assertACK(t, h, 200, testOrder, resource, late.user, "generation-late")
 	assertACK(t, h, 200, testOrder, resource, late.user, "generation-late")
 	perfAssertReceiptSet(t, ctx, p, map[perfIdentity]bool{first: true, late: true})
-	assertCount(t, ctx, p, 1, "SELECT count(*) FROM app.meli_notification_jobs WHERE resource_id=$1 AND generation=2 AND lease_token IS NOT NULL AND dead_at IS NULL", resource)
+	assertCount(t, ctx, p, 1, "SELECT count(*) FROM app.meli_notification_jobs WHERE resource_id=$1 AND generation=2 AND notification_user_id=$2 AND lease_token IS NOT NULL AND dead_at IS NULL", resource, late.user)
 	close(release)
 	err := <-done
 	waited = true
@@ -253,12 +253,13 @@ func TestNotificationPostgresPerformanceLateGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertCount(t, ctx, p, 1, "SELECT count(*) FROM public.wh_perf_generation WHERE generation=1 AND child_id=$1", first.user)
-	assertCount(t, ctx, p, 1, "SELECT count(*) FROM app.meli_notification_jobs WHERE resource_id=$1 AND generation=2 AND lease_token IS NULL AND dead_at IS NULL", resource)
+	assertCount(t, ctx, p, 1, "SELECT count(*) FROM app.meli_notification_jobs WHERE resource_id=$1 AND generation=2 AND notification_user_id=$2 AND lease_token IS NULL AND dead_at IS NULL", resource, late.user)
 	if err := worker.runOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
 	assertCount(t, ctx, p, 0, "SELECT count(*) FROM app.meli_notification_jobs")
-	assertCount(t, ctx, p, 2, "SELECT count(*) FROM public.wh_perf_generation WHERE store_id=$1 AND owner_id=$2 AND parent_id=$3 AND child_id=$4 AND resource_id=$5 AND generation IN (1,2)", first.store, first.owner, first.parent, first.user, resource)
+	assertCount(t, ctx, p, 1, "SELECT count(*) FROM public.wh_perf_generation WHERE store_id=$1 AND owner_id=$2 AND parent_id=$3 AND child_id=$4 AND resource_id=$5 AND generation=1", first.store, first.owner, first.parent, first.user, resource)
+	assertCount(t, ctx, p, 1, "SELECT count(*) FROM public.wh_perf_generation WHERE store_id=$1 AND owner_id=$2 AND parent_id=$3 AND child_id=$4 AND resource_id=$5 AND generation=2", late.store, late.owner, late.parent, late.user, resource)
 	assertCount(t, ctx, p, 2, "SELECT count(*) FROM public.wh_perf_generation")
 	perfAssertReceiptSet(t, ctx, p, map[perfIdentity]bool{first: true, late: true})
 	t.Log("WH-PERF-01A late_generation leased_v1=PASS late_v2=PASS duplicate=PASS pending_v2=PASS committed_v2=PASS exact_child=PASS")
