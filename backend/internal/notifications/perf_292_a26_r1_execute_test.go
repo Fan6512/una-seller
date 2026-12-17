@@ -100,6 +100,10 @@ func a26R1PrepareReplay(ctx context.Context, tx pgx.Tx, events []a2Event) error 
 // For these isolated small replay pages the same conservative estimate
 // is a test input; production page-size estimation is not established.
 func a26R1Measure(ctx context.Context, db *pgxpool.Pool, source string, rec *a26F4Record, origin time.Time, events []a2Event) {
+	a26R1MeasureMode(ctx, db, source, rec, origin, events, "reuse", nil)
+}
+
+func a26R1MeasureMode(ctx context.Context, db *pgxpool.Pool, source string, rec *a26F4Record, origin time.Time, events []a2Event, mode string, cost *a26R2Cost) {
 	policy, lockCap := a26F4Policy("reuse", source)
 	ns := func() int64 { return time.Since(origin).Nanoseconds() }
 	rec.outcome, rec.stage, rec.reason = "NOT_COMMITTED", "pre_acquire", "budget"
@@ -178,9 +182,8 @@ func a26R1Measure(ctx context.Context, db *pgxpool.Pool, source string, rec *a26
 	at = time.Now()
 	var writer pgx.Tx = tx
 	if policy != nil {
-		settings, err = a26ServerNew(prepareCtx, tx)
+		settings, err = a26ServerNewMode(prepareCtx, tx, mode, lockCap, cost)
 		if err == nil {
-			settings.mode, settings.lockCap = "reuse", lockCap
 			writer = settings
 			defer func() { rec.checked, rec.armed, rec.reused = settings.checked, settings.armed, settings.reused }()
 		}
@@ -273,7 +276,7 @@ func a26R1Measure(ctx context.Context, db *pgxpool.Pool, source string, rec *a26
 	if settings != nil {
 		rec.clean = a26ServerSession(c, settings)
 	}
-	if ctx.Err() != nil || (policy != nil && !a26BEnough(ctx, time.Now(), policy.ack)) {
+	if ctx.Err() != nil || (policy != nil && !a26BEnough(ctx, time.Now(), policy.ack)) || (mode == "compact" && !rec.clean) {
 		rec.r.kind, rec.reason = "confirmed_no_ack", "late_confirmation"
 	}
 }

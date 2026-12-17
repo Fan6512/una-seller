@@ -37,11 +37,25 @@ type a26ServerTx struct {
 	checked, reused              int
 	installedLock, installedStmt int64
 	lockCap                      time.Duration
+	cost                         *a26R2Cost
 }
 
 func a26ServerNew(ctx context.Context, tx pgx.Tx) (*a26ServerTx, error) {
-	s := &a26ServerTx{Tx: tx}
+	return a26ServerNewMode(ctx, tx, "", 0, nil)
+}
+
+func a26ServerNewMode(ctx context.Context, tx pgx.Tx, mode string, lockCap time.Duration, cost *a26R2Cost) (*a26ServerTx, error) {
+	s := &a26ServerTx{Tx: tx, mode: mode, lockCap: lockCap, cost: cost}
+	if mode == "compact" {
+		// Capture the actual original values in the first arm statement.
+		return s, nil
+	}
+	at := time.Now()
 	err := tx.QueryRow(ctx, "SELECT current_setting('lock_timeout'), current_setting('statement_timeout')").Scan(&s.lockOriginal, &s.stmtOriginal)
+	if cost != nil {
+		cost.readNS += time.Since(at).Nanoseconds()
+		cost.calls++
+	}
 	return s, err
 }
 
@@ -81,15 +95,24 @@ func (s *a26ServerTx) arm(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if s.mode == "reuse" {
+	if s.mode == "reuse" || s.mode == "compact" {
 		if a26F3Reusable(s.installedLock, s.installedStmt, lock, stmt) && a26BEnough(ctx, time.Now(), time.Duration(s.installedStmt)*time.Millisecond+a26ServerMargin) {
 			s.reused++
 			return nil
 		}
 		lock, stmt = a26F3Quantize(lock, stmt)
 	}
-	_, err = s.Tx.Exec(ctx, "SELECT set_config('lock_timeout',$1,true),set_config('statement_timeout',$2,true)",
-		strconv.FormatInt(lock, 10)+"ms", strconv.FormatInt(stmt, 10)+"ms")
+	at := time.Now()
+	if s.mode == "compact" {
+		err = a26R2Install(ctx, s, lock, stmt)
+	} else {
+		_, err = s.Tx.Exec(ctx, "SELECT set_config('lock_timeout',$1,true),set_config('statement_timeout',$2,true)",
+			strconv.FormatInt(lock, 10)+"ms", strconv.FormatInt(stmt, 10)+"ms")
+	}
+	if s.cost != nil {
+		s.cost.armNS += time.Since(at).Nanoseconds()
+		s.cost.calls++
+	}
 	if err != nil {
 		return err
 	}
@@ -116,13 +139,29 @@ func (s *a26ServerTx) QueryRow(ctx context.Context, sql string, args ...any) pgx
 }
 
 func (s *a26ServerTx) restore(ctx context.Context) error {
+	at := time.Now()
+	if s.cost != nil {
+		defer func() { s.cost.restoreNS += time.Since(at).Nanoseconds() }()
+	}
+	if s.mode == "compact" {
+		if s.cost != nil {
+			s.cost.calls++
+		}
+		return a26R2Restore(ctx, s)
+	}
 	// Remove the short preparation limits before entering COMMIT.
 	// Restore the actual previous values, not a hard-coded zero.
+	if s.cost != nil {
+		s.cost.calls++
+	}
 	_, err := s.Tx.Exec(ctx, "SELECT set_config('lock_timeout',$1,true),set_config('statement_timeout',$2,true)", s.lockOriginal, s.stmtOriginal)
 	if err != nil {
 		return err
 	}
 	var lock, stmt string
+	if s.cost != nil {
+		s.cost.calls++
+	}
 	if err := s.Tx.QueryRow(ctx, "SELECT current_setting('lock_timeout'), current_setting('statement_timeout')").Scan(&lock, &stmt); err != nil {
 		return err
 	}
@@ -156,13 +195,28 @@ func a26ServerCleanup(tx pgx.Tx) bool {
 	return tx.Rollback(ctx) == nil
 }
 
-func a26ServerSession(c *pgxpool.Conn, s *a26ServerTx) bool {
+func a26ServerSession(c *pgxpool.Conn, s *a26ServerTx) (clean bool) {
+	at := time.Now()
+	defer func() {
+		if s.cost != nil {
+			s.cost.sessionNS += time.Since(at).Nanoseconds()
+		}
+		if s.mode == "compact" && !clean {
+			// Never return an unverified session to the work pool.
+			closeCtx, stop := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer stop()
+			_ = c.Conn().Close(closeCtx)
+		}
+	}()
 	if c.Conn().PgConn().TxStatus() != 'I' {
 		return false
 	}
 	ctx, stop := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer stop()
 	var lock, stmt string
+	if s.cost != nil {
+		s.cost.calls++
+	}
 	return c.QueryRow(ctx, "SELECT current_setting('lock_timeout'), current_setting('statement_timeout')").Scan(&lock, &stmt) == nil &&
 		lock == s.lockOriginal && stmt == s.stmtOriginal
 }
@@ -177,7 +231,7 @@ func a26ServerExecuteMode(ctx context.Context, db *pgxpool.Pool, p a26BPolicy, e
 	start := time.Now()
 	defer func() { r.elapsed = time.Since(start) }()
 	r.outcome, r.stage, r.reason = "NOT_COMMITTED", "pre_acquire", "budget"
-	if (mode != "plain" && mode != "dynamic" && mode != "reuse") || !p.valid() || !a26BEnough(ctx, time.Now(), p.acquire+p.prepare+p.commit+p.ack) {
+	if (mode != "plain" && mode != "dynamic" && mode != "reuse" && mode != "compact") || !p.valid() || !a26BEnough(ctx, time.Now(), p.acquire+p.prepare+p.commit+p.ack) {
 		return
 	}
 	acquireCtx, stopAcquire := a26Phase(ctx, p.acquire, p.prepare+p.commit+p.ack)
@@ -208,8 +262,7 @@ func a26ServerExecuteMode(ctx context.Context, db *pgxpool.Pool, p a26BPolicy, e
 		}
 	}()
 	prepareStart := time.Now()
-	s, err := a26ServerNew(phase, tx)
-	s.mode = mode
+	s, err := a26ServerNewMode(phase, tx, mode, 0, nil)
 	defer func() {
 		r.checked, r.reused = s.checked, s.reused
 	}()
@@ -272,7 +325,7 @@ func a26ServerExecuteMode(ctx context.Context, db *pgxpool.Pool, p a26BPolicy, e
 	}
 	r.outcome, r.reason = "COMMITTED", "confirmed"
 	r.sessionClean = a26ServerSession(c, s)
-	r.ack = a26BEnough(ctx, time.Now(), p.ack)
+	r.ack = a26BEnough(ctx, time.Now(), p.ack) && (mode != "compact" || r.sessionClean)
 	if !r.ack {
 		r.reason = "confirmed_no_ack"
 	}
