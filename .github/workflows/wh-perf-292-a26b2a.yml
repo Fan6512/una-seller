@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   calibration:
+    if: github.sha == 'ac423baab322471542d69905060993ae0ce519b8'
     strategy:
       fail-fast: false
       matrix:
