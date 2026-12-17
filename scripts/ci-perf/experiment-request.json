@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "request": "F5-final-real-integration",
+  "request": "F5-final-pinned-toolchain-integration",
   "baseMain": "ad529a1b6767b68e265cedb02e7e483f393ff7bd",
-  "verifiedSmokeHead": "161a096b3efcdf0df1efe3e0859dd47fa6b73853",
-  "verifiedSmokeRun": "49973769291",
-  "priorExperimentRun": "49966898160",
+  "verifiedSmokeHead": "b057ff15efbbd8436e56eb103a35fc606070231e",
+  "verifiedSmokeRun": "49986809391",
+  "previousFailedRun": "49978027328",
   "scope": [
     "normal",
     "race",
@@ -15,6 +15,6 @@
     "restart",
     "wh"
   ],
-  "purpose": "exact-attempt fixture and redacted cross-job evidence integration; no merge authority",
+  "purpose": "final pinned-toolchain exact-attempt archive integration; diagnostic only; no merge authority",
   "date": "2026-12-17"
 }
