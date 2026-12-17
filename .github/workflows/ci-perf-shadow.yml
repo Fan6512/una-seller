@@ -70,7 +70,7 @@ jobs:
     timeout-minutes: 40
     services:
       postgres:
-        image: postgres:17
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -83,6 +83,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
+      GOTOOLCHAIN: 'local'
       TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
     defaults:
       run:
@@ -94,9 +95,24 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: backend/go.mod
-          cache: true
-          cache-dependency-path: backend/go.sum
+          go-version: '1.26.12'
+          cache: false
+
+      - name: Check toolchain and resolve Go cache paths
+        id: go_cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(go env GOVERSION)" == go1.26.12 ]]
+          printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore lane-specific Go build and module cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.go_cache.outputs.build }}
+            ${{ steps.go_cache.outputs.modules }}
+          key: ci-perf-v1-${{ runner.os }}-${{ runner.arch }}-go1.26.12-${{ github.job }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}
 
       - name: Verify Go module dependencies
         run: |
@@ -131,7 +147,7 @@ jobs:
     timeout-minutes: 40
     services:
       postgres:
-        image: postgres:17
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -144,6 +160,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
+      GOTOOLCHAIN: 'local'
       TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
     defaults:
       run:
@@ -155,9 +172,24 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: backend/go.mod
-          cache: true
-          cache-dependency-path: backend/go.sum
+          go-version: '1.26.12'
+          cache: false
+
+      - name: Check toolchain and resolve Go cache paths
+        id: go_cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(go env GOVERSION)" == go1.26.12 ]]
+          printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore lane-specific Go build and module cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.go_cache.outputs.build }}
+            ${{ steps.go_cache.outputs.modules }}
+          key: ci-perf-v1-${{ runner.os }}-${{ runner.arch }}-go1.26.12-${{ github.job }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}
 
       - name: WH-01B3 committed receipt and bounded topic evidence
         run: |
@@ -260,7 +292,7 @@ jobs:
     timeout-minutes: 40
     services:
       postgres:
-        image: postgres:17
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -273,6 +305,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
+      GOTOOLCHAIN: 'local'
       TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
     defaults:
       run:
@@ -284,9 +317,24 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: backend/go.mod
-          cache: true
-          cache-dependency-path: backend/go.sum
+          go-version: '1.26.12'
+          cache: false
+
+      - name: Check toolchain and resolve Go cache paths
+        id: go_cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(go env GOVERSION)" == go1.26.12 ]]
+          printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore lane-specific Go build and module cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.go_cache.outputs.build }}
+            ${{ steps.go_cache.outputs.modules }}
+          key: ci-perf-v1-${{ runner.os }}-${{ runner.arch }}-go1.26.12-${{ github.job }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}
 
       - name: Race test Mercado Libre worker and integration package
         run: go test -race -p 1 -count=1 ./internal/meli
@@ -299,7 +347,7 @@ jobs:
     timeout-minutes: 40
     services:
       postgres:
-        image: postgres:17
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -312,6 +360,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
+      GOTOOLCHAIN: 'local'
       TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
     defaults:
       run:
@@ -323,9 +372,24 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: backend/go.mod
-          cache: true
-          cache-dependency-path: backend/go.sum
+          go-version: '1.26.12'
+          cache: false
+
+      - name: Check toolchain and resolve Go cache paths
+        id: go_cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(go env GOVERSION)" == go1.26.12 ]]
+          printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore lane-specific Go build and module cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.go_cache.outputs.build }}
+            ${{ steps.go_cache.outputs.modules }}
+          key: ci-perf-v1-${{ runner.os }}-${{ runner.arch }}-go1.26.12-${{ github.job }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}
 
       - name: Measure WB-06 batch copy at default pacing
         if: needs.changes.outputs.wb06d34b == 'true'
@@ -348,7 +412,7 @@ jobs:
     timeout-minutes: 40
     services:
       postgres:
-        image: postgres:17
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -361,6 +425,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
+      GOTOOLCHAIN: 'local'
       TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
     defaults:
       run:
@@ -372,9 +437,24 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: backend/go.mod
-          cache: true
-          cache-dependency-path: backend/go.sum
+          go-version: '1.26.12'
+          cache: false
+
+      - name: Check toolchain and resolve Go cache paths
+        id: go_cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(go env GOVERSION)" == go1.26.12 ]]
+          printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore lane-specific Go build and module cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.go_cache.outputs.build }}
+            ${{ steps.go_cache.outputs.modules }}
+          key: ci-perf-v1-${{ runner.os }}-${{ runner.arch }}-go1.26.12-${{ github.job }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}
 
       - name: Capture WB-06D3.3 isolated performance evidence
         if: needs.changes.outputs.wb06d33 == 'true'
@@ -445,7 +525,7 @@ jobs:
     timeout-minutes: 40
     services:
       postgres:
-        image: postgres:17
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -458,6 +538,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
+      GOTOOLCHAIN: 'local'
       TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
     defaults:
       run:
@@ -469,9 +550,24 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: backend/go.mod
-          cache: true
-          cache-dependency-path: backend/go.sum
+          go-version: '1.26.12'
+          cache: false
+
+      - name: Check toolchain and resolve Go cache paths
+        id: go_cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(go env GOVERSION)" == go1.26.12 ]]
+          printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore lane-specific Go build and module cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.go_cache.outputs.build }}
+            ${{ steps.go_cache.outputs.modules }}
+          key: ci-perf-v1-${{ runner.os }}-${{ runner.arch }}-go1.26.12-${{ github.job }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}
 
       - name: Verify original asset immutability in PostgreSQL
         run: go test -v -count=1 -run '^TestIndependentMediaOwnerAndImmutability$' ./internal/collections
@@ -492,7 +588,7 @@ jobs:
     timeout-minutes: 40
     services:
       postgres:
-        image: postgres:17
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -505,6 +601,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
+      GOTOOLCHAIN: 'local'
       TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
     defaults:
       run:
@@ -516,9 +613,24 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: backend/go.mod
-          cache: true
-          cache-dependency-path: backend/go.sum
+          go-version: '1.26.12'
+          cache: false
+
+      - name: Check toolchain and resolve Go cache paths
+        id: go_cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(go env GOVERSION)" == go1.26.12 ]]
+          printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore lane-specific Go build and module cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.go_cache.outputs.build }}
+            ${{ steps.go_cache.outputs.modules }}
+          key: ci-perf-v1-${{ runner.os }}-${{ runner.arch }}-go1.26.12-${{ github.job }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}
 
       - name: Verify migration serialization and lock release
         run: go test -v -count=1 -run '^TestMigrationApplySerializesAndReleasesLock$' ./migrations
@@ -540,7 +652,7 @@ jobs:
     timeout-minutes: 40
     services:
       postgres:
-        image: postgres:17
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -553,6 +665,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
+      GOTOOLCHAIN: 'local'
       TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
     defaults:
       run:
@@ -564,9 +677,24 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: backend/go.mod
-          cache: true
-          cache-dependency-path: backend/go.sum
+          go-version: '1.26.12'
+          cache: false
+
+      - name: Check toolchain and resolve Go cache paths
+        id: go_cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(go env GOVERSION)" == go1.26.12 ]]
+          printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore lane-specific Go build and module cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.go_cache.outputs.build }}
+            ${{ steps.go_cache.outputs.modules }}
+          key: ci-perf-v1-${{ runner.os }}-${{ runner.arch }}-go1.26.12-${{ github.job }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}
 
       - name: Seed PostgreSQL restart persistence fixture
         if: needs.changes.outputs.persistence == 'true'
@@ -626,7 +754,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22.x'
+          node-version: '22.24.0'
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
 
@@ -725,7 +853,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22.x'
+          node-version: '22.24.0'
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
 
@@ -779,39 +907,10 @@ jobs:
       PG_GUARDS: ${{ needs.pg_guards.result }}
       RESTART: ${{ needs.restart.result }}
     steps:
+      - name: Check out candidate
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Require all applicable shadow jobs
         shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$SCOPE_RESULT" == success ]]
-          for scope in "$BACKEND" "$DESKTOP" "$WB_D33" "$WB_D34B" "$PERSISTENCE"; do
-            [[ "$scope" == true || "$scope" == false ]]
-          done
-          check() {
-            local name="$1" expected="$2" result="$3"
-            if [[ "$result" != "$expected" ]]; then
-              echo "$name: expected $expected, received $result" >&2
-              exit 1
-            fi
-          }
-          expected=skipped
-          if [[ "$BACKEND" == true ]]; then expected=success; fi
-          check core "$expected" "$CORE"
-          check wh_claims "$expected" "$WH_CLAIMS"
-          check meli_race "$expected" "$MELI_RACE"
-          check media_s3 "$expected" "$MEDIA_S3"
-          check pg_guards "$expected" "$PG_GUARDS"
-          expected=skipped
-          if [[ "$BACKEND" == true && "$WB_D34B" == true ]]; then expected=success; fi
-          check wb_pacing "$expected" "$WB_PACING"
-          expected=skipped
-          if [[ "$BACKEND" == true && ( "$WB_D33" == true || "$WB_D34B" == true ) ]]; then expected=success; fi
-          check wb_pg "$expected" "$WB_PG"
-          expected=skipped
-          if [[ "$BACKEND" == true && "$PERSISTENCE" == true ]]; then expected=success; fi
-          check restart "$expected" "$RESTART"
-          expected=skipped
-          if [[ "$DESKTOP" == true ]]; then expected=success; fi
-          check desktop_tests "$expected" "$DESKTOP_TESTS"
-          check desktop_build "$expected" "$DESKTOP_BUILD"
-          echo "Shadow scope and job results match; existing CI remains authoritative."
+        run: bash scripts/ci-perf/shadow-gate.sh
