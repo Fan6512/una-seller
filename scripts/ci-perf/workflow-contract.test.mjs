@@ -27,3 +27,18 @@ test('WH source acceptance shell blocks remain verbatim',()=>{
   assert.ok(workflow.includes(run),'WH source acceptance body drift');
  }
 });
+
+test('fixture and redacted exact-attempt archive workflow wiring',()=>{
+ assert.ok(workflow.includes('node scripts/ci-perf/fixture-cli.mjs record'));
+ assert.ok(workflow.includes('node scripts/ci-perf/fixture-cli.mjs verify'));
+ assert.ok(workflow.includes('node scripts/ci-perf/archive-specialist.mjs'));
+ assert.ok(workflow.includes('actions/upload-artifact@v4'));
+ assert.ok(workflow.includes('actions/download-artifact@v4'));
+ assert.ok(workflow.includes('ci-perf-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.mode }}'));
+ assert.ok(workflow.includes('ci-perf-${{ github.run_id }}-${{ github.run_attempt }}-*'));
+ assert.ok(workflow.includes('path: ${{ runner.temp }}/ci-perf-public/${{ matrix.mode }}.json'));
+ assert.ok(workflow.includes('path: ${{ runner.temp }}/ci-perf-closure.json'));
+ assert.ok(!workflow.includes('path: ${{ runner.temp }}/**'));
+ assert.equal((workflow.match(/retention-days: 7/g)||[]).length,2);
+ assert.ok(workflow.includes('if-no-files-found: error'));
+});

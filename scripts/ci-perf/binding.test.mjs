@@ -8,7 +8,7 @@ const inv={id:'normal',mode:'normal',fixture:'pg17',flags:['-count=1'],packageAr
 const identity={...base,scopeHash:scopeDigest([inv]),inventoryHash:inventoryDigest([inv])};
 const raw=Buffer.from([{Action:'start',Package:'p'},{Action:'run',Package:'p',Test:'TestA'},{Action:'pass',Package:'p',Test:'TestA',Elapsed:1},{Action:'pass',Package:'p',Elapsed:1}].map(JSON.stringify).join('\n'));
 const stderr=Buffer.alloc(0);
-const r={schema:1,id:inv.id,mode:inv.mode,fixture:inv.fixture,flags:inv.flags,packageArgs:inv.packageArgs,identity,rawSha256:digest(raw),stderrSha256:digest(stderr),report:parseGoJSON(raw.toString()),exitCode:0,signal:null,spawnError:false,postCheckoutClean:true,elapsedMs:1000};
+const r={schema:1,id:inv.id,mode:inv.mode,fixture:inv.fixture,flags:inv.flags,packageArgs:inv.packageArgs,identity,rawSha256:digest(raw),stderrSha256:digest(stderr),report:parseGoJSON(raw.toString()),exitCode:0,signal:null,spawnError:false,resourceFailure:null,postCheckoutClean:true,elapsedMs:1000};
 const wrap=(report=r,bytes=raw)=>{const manifest=Buffer.from(JSON.stringify(report));return {manifest,manifestHash:digest(manifest),raw:bytes,stderr}};
 const verify=(i={...inv,identity},c=wrap())=>verifyBoundBundle(identity,[i],[c]).ok;
 test('canonical hash order and valid bound evidence',()=>{assert.equal(canonical({b:2,a:1}),canonical({a:1,b:2}));assert.equal(verify(),true)});
@@ -22,6 +22,7 @@ test('rehashed fabricated report and mismatched argv rejected',()=>{
  assert.equal(verify(undefined,wrap({...r,report:{...r.report,packages:[]}})),false);
  assert.equal(verify(undefined,wrap({...r,flags:['-race']})),false);
  assert.equal(verify(undefined,wrap({...r,postCheckoutClean:false})),false);
+ assert.equal(verify(undefined,wrap({...r,resourceFailure:'output-limit'})),false);
 });
 const path='.github/workflows/ci-perf-02a-smoke.yml';
 const expected={...base,workflowPath:path,requiredJobs:['offline-smoke']};

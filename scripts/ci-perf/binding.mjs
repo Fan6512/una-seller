@@ -36,7 +36,7 @@ export function verifyBoundBundle(identity,inventories,captures){
    const r=JSON.parse(x.manifest.toString('utf8'));
    if(!ids.has(r.id)||digest(x.raw)!==r.rawSha256||digest(x.stderr)!==r.stderrSha256)throw Error('raw-hash-mismatch');
    if(canonical(parseGoJSON(x.raw.toString('utf8')))!==canonical(r.report))throw Error('raw-replay-mismatch');
-   if(r.schema!==1||r.exitCode!==0||r.signal!==null||r.spawnError!==false||r.postCheckoutClean!==true||typeof r.elapsedMs!=='number'||!Number.isFinite(r.elapsedMs)||r.elapsedMs<0)throw Error('invalid-process-evidence');
+   if(r.schema!==1||r.exitCode!==0||r.signal!==null||r.spawnError!==false||r.resourceFailure!==null||r.postCheckoutClean!==true||typeof r.elapsedMs!=='number'||!Number.isFinite(r.elapsedMs)||r.elapsedMs<0)throw Error('invalid-process-evidence');
    return r;
   });
   // Bind each independently generated inventory to the actual command and current identity.

@@ -36,6 +36,11 @@ jobs:
       TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
       GOWORK: 'off'
       GOFLAGS: ''
+      CI_PERF_MODE: ${{ matrix.mode }}
+      WB06D33_FULL_MATRIX: ${{ matrix.mode == 'd33' && '1' || '' }}
+      WB06D33_REQUIRE_PG: ${{ matrix.mode == 'd33' && '1' || '' }}
+      TEST_MEDIA_WORKER_COMMITTED: ${{ matrix.mode == 'media' && '1' || '' }}
+      WH_PERF_01A: ${{ matrix.mode == 'wh' && '1' || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -48,6 +53,10 @@ jobs:
         with:
           go-version-file: backend/go.mod
           cache: false
+      - name: Bind actual isolated fixture
+        env:
+          CI_PERF_PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: node scripts/ci-perf/fixture-cli.mjs record
       - name: Run isolated real repository experiment
         if: contains(fromJSON('["normal","race","overhead"]'), matrix.mode)
         env:
@@ -348,6 +357,20 @@ jobs:
           done
           test "$closure_failed" -eq 0
           echo "WH-PERF-01A closure 3 rounds, 4 commercial + 12 burst + 4 contract + 3 contention + 2 readback + 1 late-generation per round PASS; no skips"
+      - name: Verify fixture remained stable
+        env:
+          CI_PERF_PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: node scripts/ci-perf/fixture-cli.mjs verify
+      - name: Generate redacted specialist evidence
+        if: contains(fromJSON('["d33","media","s3","restart","wh"]'), matrix.mode)
+        run: node scripts/ci-perf/archive-specialist.mjs
+      - name: Upload only redacted lane evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-perf-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.mode }}
+          path: ${{ runner.temp }}/ci-perf-public/${{ matrix.mode }}.json
+          if-no-files-found: error
+          retention-days: 7
   observe-runtime:
     needs: real-experiment
     runs-on: ubuntu-latest
@@ -363,9 +386,23 @@ jobs:
         with:
           node-version: '22.x'
           package-manager-cache: false
-      - name: Verify real experiment GitHub job conclusions
+      - name: Retrieve exact attempt lane evidence
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ci-perf-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/ci-perf-download
+          merge-multiple: false
+      - name: Verify real experiment GitHub jobs and exact cross-job case evidence
         env:
           GH_TOKEN: ${{ github.token }}
           CI_PERF_WORKFLOW: .github/workflows/ci-perf-02a-experiment.yml
+          CI_PERF_ARCHIVE_DIR: ${{ runner.temp }}/ci-perf-download
           CI_PERF_REQUIRED_JOBS: '["real-normal","real-race","real-overhead","real-d33","real-media","real-s3","real-restart","real-wh"]'
         run: node scripts/ci-perf/observe-runtime.mjs
+      - name: Upload redacted closure report
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-perf-closure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-perf-closure.json
+          if-no-files-found: error
+          retention-days: 7
