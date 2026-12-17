@@ -15,7 +15,9 @@ func TestPERFF1DurableSlotAndProof(t *testing.T) {
 	mustExec(t, ctx, p, `CREATE TABLE public.perf_f1_slots (id integer PRIMARY KEY, used integer NOT NULL CHECK(used BETWEEN 0 AND 1))`)
 	mustExec(t, ctx, p, `CREATE TABLE public.perf_f1_jobs (id integer PRIMARY KEY, token text UNIQUE)`)
 	mustExec(t, ctx, p, `CREATE TABLE public.perf_f1_proof (operation text PRIMARY KEY, job_id integer NOT NULL, token text NOT NULL)`)
-	t.Cleanup(func() { mustExec(t, ctx, p, `DROP TABLE public.perf_f1_proof,public.perf_f1_jobs,public.perf_f1_slots`) })
+	t.Cleanup(func() {
+		mustExec(t, ctx, p, `DROP TABLE public.perf_f1_proof,public.perf_f1_jobs,public.perf_f1_slots`)
+	})
 	mustExec(t, ctx, p, `INSERT INTO public.perf_f1_slots VALUES(1,0)`)
 	mustExec(t, ctx, p, `INSERT INTO public.perf_f1_jobs(id) VALUES(1),(2)`)
 	busy := errors.New("durable execution slot exhausted")
