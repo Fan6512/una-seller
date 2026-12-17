@@ -148,8 +148,30 @@ func perfCommercialHandler(t *testing.T, p PostgresInbox) http.Handler {
 // the successful new identities. Read back uncertain outcomes under a fresh
 // admission fence, but keep the original uncertainty visible and fail the
 // existing zero-unresolved gate even when the durable state is recovered.
+type perfReconcileSummary struct {
+	uncertain, found, absent, preexisting int
+}
+
+func (s perfReconcileSummary) requireConfirmed() error {
+	if s.uncertain != 0 {
+		return fmt.Errorf("original unresolved transport/persistence gate failed: %d; readback is not an ACK", s.uncertain)
+	}
+	return nil
+}
+
 func perfCommercialCheck(t *testing.T, ctx context.Context, p PostgresInbox, name string, requests []perfCommercialRequest, results []perfCommercialResult, expected map[perfIdentity]bool) {
 	t.Helper()
+	summary := perfCommercialReconcile(t, ctx, p, name, requests, results, expected)
+	if err := summary.requireConfirmed(); err != nil {
+		t.Error(err)
+	}
+}
+
+func perfCommercialReconcile(t *testing.T, ctx context.Context, p PostgresInbox, name string, requests []perfCommercialRequest, results []perfCommercialResult, expected map[perfIdentity]bool) perfReconcileSummary {
+	t.Helper()
+	if len(requests) != len(results) {
+		t.Fatal("incomplete request results")
+	}
 	type tenant struct {
 		offered, ok, rejected, dropped int
 		latency                        []time.Duration
@@ -214,7 +236,7 @@ func perfCommercialCheck(t *testing.T, ctx context.Context, p PostgresInbox, nam
 		name, len(requests), len(requests)-dropped, accepted, duplicate, rejected, dropped, transport, unresolved, reasons)
 	t.Logf("WH-PERF-01A commercial_latency case=%s new=(%s) duplicate=(%s) rejected=(%s) launch_lag=(%s)",
 		name, perfLatency(okLatency), perfLatency(duplicateLatency), perfLatency(rejectLatency), perfLatency(lag))
-	if accepted+duplicate+rejected+dropped+transport != len(requests) || accepted+duplicate == 0 {
+	if accepted+duplicate+rejected+dropped+transport != len(requests) || (accepted+duplicate == 0 && unresolved == 0) {
 		t.Error("invalid load accounting")
 	}
 	// A fresh fence is essential after a client-side COMMIT timeout.
@@ -243,9 +265,6 @@ func perfCommercialCheck(t *testing.T, ctx context.Context, p PostgresInbox, nam
 	t.Logf("WH-PERF-01A commercial_reconcile case=%s uncertain=%d present_without_ack=%d absent_at_fence=%d already_expected=%d",
 		name, unresolved, found, absent, preexisting)
 	perfAssertReceiptSet(t, ctx, p, expected)
-	if unresolved != 0 {
-		t.Error("original unresolved transport/persistence gate failed; fenced readback is diagnostic, not a successful ACK")
-	}
 	var zeroSuccess int
 	for owner, x := range tenants {
 		if x.ok == 0 {
@@ -255,6 +274,7 @@ func perfCommercialCheck(t *testing.T, ctx context.Context, p PostgresInbox, nam
 			name, owner, x.offered, x.ok, x.rejected, x.dropped, perfLatency(x.latency))
 	}
 	t.Logf("WH-PERF-01A tenant_summary case=%s owners=%d zero_success=%d", name, len(tenants), zeroSuccess)
+	return perfReconcileSummary{uncertain: unresolved, found: found, absent: absent, preexisting: preexisting}
 }
 
 func TestNotificationPostgresPerformanceCommercial(t *testing.T) {
@@ -440,6 +460,38 @@ func TestNotificationPostgresPerformanceCommercial(t *testing.T) {
 			}
 			t.Logf("WH-PERF-01A commercial_lock case=%s samples=%d blocked_samples=%d max_advisory_waiters=%d row_lock_samples=%d io_samples=%d wal_samples=%d", tc.name, samples, blocked, maxWaiters, rowBlocked, ioWait, walWait)
 			perfCommercialCheck(t, ctx, p, tc.name, requests, results, expected)
+			// Validate the rejection contract separately from generic accounting.
+			// A pre-enqueue 503 on valid core traffic is overload, not capacity.
+			var disabled, unsupported, capacity, overload, unknown int
+			for i, result := range results {
+				topic := requests[i].identity.topic
+				switch {
+				case topic == "marketplace_items" && result.status == 503 && result.reason == "pre_enqueue_503":
+					disabled++
+				case topic == "user_products" && result.status == 400 && result.reason == "pre_enqueue_400":
+					unsupported++
+				case topic == "marketplace_items" || topic == "user_products":
+					unknown++
+				case result.status == 200 && result.reason == "committed":
+				case result.status == 503 && result.reason == "capacity":
+					capacity++
+				case result.status == 503 && result.reason == "pre_enqueue_503":
+					overload++
+				default:
+					unknown++
+				}
+			}
+			t.Logf("WH-PERF-01A commercial_rejections case=%s disabled=%d unsupported=%d capacity=%d core_pre_enqueue_503=%d unexpected=%d", tc.name, disabled, unsupported, capacity, overload, unknown)
+			wantCapacity, wantTopicRejects := 0, 0
+			if tc.seed == 18000 {
+				wantCapacity = 1000
+			}
+			if tc.hot {
+				wantTopicRejects = 150
+			}
+			if disabled != wantTopicRejects || unsupported != wantTopicRejects || capacity != wantCapacity || overload != 0 || unknown != 0 {
+				t.Error("commercial rejection distribution differs from controlled workload contract")
+			}
 			if len(expected) > queueCapacity {
 				t.Fatal("receipt capacity exceeded")
 			}
@@ -449,11 +501,12 @@ func TestNotificationPostgresPerformanceCommercial(t *testing.T) {
 				SELECT DISTINCT store_id::text AS store_id,owner_user_id::text AS owner_id,parent_seller_id AS parent_id,application_id,topic,resource_id
 				FROM app.meli_notification_inbox WHERE resource_id::bigint>=3000000
 			), covered AS (
-				SELECT store_id::text,owner_user_id::text,parent_seller_id,application_id,topic,resource_id FROM app.meli_notification_jobs
+				SELECT store_id::text,owner_user_id::text,parent_seller_id,application_id,topic,resource_id FROM app.meli_notification_jobs WHERE dead_at IS NULL
 				UNION SELECT store_id,owner_id,parent_id,application_id,topic,resource_id FROM public.wh_perf_commercial_projection
 			), missing AS (SELECT * FROM wanted EXCEPT SELECT * FROM covered),
 			extra AS (SELECT * FROM covered EXCEPT SELECT * FROM wanted)
 			SELECT (SELECT count(*) FROM missing)+(SELECT count(*) FROM extra)`)
+			assertCount(t, ctx, p, 0, "SELECT count(*) FROM app.meli_notification_jobs WHERE dead_at IS NOT NULL")
 			if !tc.worker {
 				assertCount(t, ctx, p, 0, `WITH r AS (
 					SELECT store_id,owner_user_id,parent_seller_id,application_id,topic,resource_id,count(*) AS generations
