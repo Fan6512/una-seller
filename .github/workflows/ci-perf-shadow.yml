@@ -1,5 +1,5 @@
 # CI-PERF-02BCD B1 candidate. Existing CI remains authoritative until 02E.
-name: CI-PERF shadow backend
+name: CI-PERF shadow candidate
 on:
   pull_request:
     branches: [main]
@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   changes:
-    name: Changed Files
+    name: Shadow Changed Files
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -41,6 +41,13 @@ jobs:
             printf 'backend=true\ndesktop=true\nextension=true\npersistence=true\nwb06d33=true\nwb06d34b=true\n' >> "$GITHUB_OUTPUT"
           else
             changed_files="$(git diff --name-only "$BASE_SHA" HEAD)"
+            # A change to this candidate workflow explicitly exercises all lanes.
+            # This is diagnostic full scope, not the original CI scope or an A/B result.
+            if grep -Fxq '.github/workflows/ci-perf-shadow.yml' <<< "$changed_files"; then
+              echo "Shadow workflow change: exercise every candidate lane"
+              printf 'backend=true\ndesktop=true\nextension=true\npersistence=true\nwb06d33=true\nwb06d34b=true\n' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             printf '%s\n' "$changed_files" | bash scripts/ci/changed-scopes.sh >> "$GITHUB_OUTPUT"
             if grep -Eq '^backend/internal/meli/(import_d3_3_performance_test|import_source(_gate)?|import_selected_segment|oauth|import_copy_api)\.go$' <<< "$changed_files"; then
               echo 'wb06d33=true' >> "$GITHUB_OUTPUT"
@@ -603,15 +610,163 @@ jobs:
           TEST_MEDIA_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-media-restart.json
         run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart|TestListingWorkerLeaseRestartPostgres|TestWB06CopyPostgresRestart|TestCopyImageWorkerPostgresRestart)$' ./internal/collections ./internal/meli ./internal/notifications ./internal/media
 
+  desktop_tests:
+    name: Shadow Desktop unit tests
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22.x'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify operation feedback state
+        run: node --experimental-strip-types --test tests/operationFeedback.test.mjs
+
+      - name: Verify after-sales logic
+        run: node --experimental-strip-types --test tests/afterSales.test.mjs
+
+      - name: Verify store display name precedence
+        run: node --experimental-strip-types --test tests/storeDisplayName.test.mjs tests/storeSiteVisibility.test.mjs
+
+      - name: Verify marketplace scope labels
+        run: node --experimental-strip-types --test tests/marketplaceLabels.test.mjs
+
+      - name: Verify original source material presentation
+        run: node --experimental-strip-types --test tests/sourceProductMaterials.test.mjs
+
+      - name: Verify order workbench scope switching
+        run: node --test tests/ordersScope.test.mjs
+
+      - name: Verify CBT category form
+        run: node --test tests/categoryAttributes.test.mjs
+
+      - name: Verify product-box workflow decisions
+        run: node --experimental-strip-types --test tests/workbenchRules.test.mjs
+
+      - name: Verify editable listing field defaults and validation
+        run: node --experimental-strip-types --test tests/listingFields.test.mjs
+
+      - name: Verify working-draft gallery and variant editor invariants
+        run: node --experimental-strip-types --test tests/editorUx.test.mjs
+
+      - name: Verify desktop version files agree
+        run: node ../../scripts/desktop-version.mjs --check
+
+      - name: Verify two-part version display
+        run: node --experimental-strip-types --test tests/desktopVersion.test.mjs
+
+      - name: Verify operations message card states
+        run: node --experimental-strip-types --test tests/operationsMessageDisplay.test.mjs
+
+      - name: Verify operations work-row deadline labels
+        run: node --experimental-strip-types --test tests/operationsWorkRowDisplay.test.mjs
+
+      - name: Verify readable and bounded API errors
+        run: node --experimental-strip-types --test tests/apiErrors.test.mjs
+
+      - name: Verify shared desktop motion invariants
+        run: node --test tests/motion.test.mjs
+
+      - name: Verify operations financial display
+        if: hashFiles('apps/desktop/tests/operationsFinancialDisplay.test.mjs') != ''
+        run: node --experimental-strip-types --test tests/operationsFinancialDisplay.test.mjs
+
+      - name: Verify pricing settings copy
+        if: hashFiles('apps/desktop/tests/productPricingUi.test.mjs') != ''
+        run: node --test tests/productPricingUi.test.mjs
+
+      - name: Verify listing sync progress
+        if: hashFiles('apps/desktop/tests/listingSyncProgress.test.mjs') != ''
+        run: node --experimental-strip-types --test tests/listingSyncProgress.test.mjs
+
+      - name: Verify SKU combination preview
+        if: hashFiles('apps/desktop/tests/variantCombinationPreview.test.mjs') != ''
+        run: node --experimental-strip-types --test tests/variantCombinationPreview.test.mjs
+
+      - name: Verify published image source selection
+        if: hashFiles('apps/desktop/tests/publishedImageSource.test.mjs') != ''
+        run: node --experimental-strip-types --test tests/publishedImageSource.test.mjs
+
+      - name: Verify same-group editor copy
+        if: hashFiles('apps/desktop/tests/productGroupsUiCopy.test.mjs') != ''
+        run: node --test tests/productGroupsUiCopy.test.mjs
+
+      - name: Verify product-box save copy
+        if: hashFiles('apps/desktop/tests/ownProductsUiCopy.test.mjs') != ''
+        run: node --test tests/ownProductsUiCopy.test.mjs
+
+  desktop_build:
+    name: Shadow Desktop browser and build
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22.x'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify Chrome executable discovery
+        run: node --test tests/chromeExecutable.test.mjs
+
+      - name: Verify after-sales conversation and CS-05 in Chrome
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/after-sales-ui.log"
+          node --test tests/afterSalesUi.test.mjs | tee "$report"
+          if grep -Eiq '^.*# (skip|todo)[[:space:]]+[1-9][0-9]*' "$report"; then
+            echo "After-sales browser evidence contains skipped/todo tests"
+            exit 1
+          fi
+          for name in 'disabled feature renders nothing and makes zero calls' 'explicit load and failed refresh revoke old permissions' 'late response cannot authorize another claim' 'amount confirmation, one dispatch and explicit offer conflict' 'ambiguous write persists identity across remount and only rechecks' 'missing receipt clears pending only after durable server seal' 'mismatched recovery keeps pending and prevents writes' 'unreachable recovery keeps pending and prevents writes'; do
+            grep -Eq "^[[:space:]]*ok [0-9]+ - $name$" "$report" || { echo "Missing browser PASS: $name"; exit 1; }
+          done
+
+      - name: TypeScript check and Vite build
+        run: npm run build
+
+      - name: Verify shared UI components and dev-only lab exclusion
+        if: hashFiles('apps/desktop/tests/uiComponents.test.mjs') != ''
+        run: node --test tests/uiComponents.test.mjs
+
   aggregate:
-    name: CI-PERF shadow backend gate
+    name: CI-PERF shadow aggregate gate
     if: always()
-    needs: [changes, core, wh_claims, meli_race, wb_pacing, wb_pg, media_s3, pg_guards, restart]
+    needs: [changes, core, wh_claims, meli_race, wb_pacing, wb_pg, media_s3, pg_guards, restart, desktop_tests, desktop_build]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       SCOPE_RESULT: ${{ needs.changes.result }}
       BACKEND: ${{ needs.changes.outputs.backend }}
+      DESKTOP: ${{ needs.changes.outputs.desktop }}
+      DESKTOP_TESTS: ${{ needs.desktop_tests.result }}
+      DESKTOP_BUILD: ${{ needs.desktop_build.result }}
       WB_D33: ${{ needs.changes.outputs.wb06d33 }}
       WB_D34B: ${{ needs.changes.outputs.wb06d34b }}
       PERSISTENCE: ${{ needs.changes.outputs.persistence }}
@@ -629,7 +784,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$SCOPE_RESULT" == success ]]
-          for scope in "$BACKEND" "$WB_D33" "$WB_D34B" "$PERSISTENCE"; do
+          for scope in "$BACKEND" "$DESKTOP" "$WB_D33" "$WB_D34B" "$PERSISTENCE"; do
             [[ "$scope" == true || "$scope" == false ]]
           done
           check() {
@@ -655,4 +810,8 @@ jobs:
           expected=skipped
           if [[ "$BACKEND" == true && "$PERSISTENCE" == true ]]; then expected=success; fi
           check restart "$expected" "$RESTART"
+          expected=skipped
+          if [[ "$DESKTOP" == true ]]; then expected=success; fi
+          check desktop_tests "$expected" "$DESKTOP_TESTS"
+          check desktop_build "$expected" "$DESKTOP_BUILD"
           echo "Shadow scope and job results match; existing CI remains authoritative."
