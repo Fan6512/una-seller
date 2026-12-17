@@ -163,6 +163,7 @@ jobs:
                         test "$(grep -c "WH-PERF-01A $evidence case=$name " "$report")" -eq 1 || return 1
                       done
                       test "$(grep -c "WH-PERF-01A tenant_summary case=$name owners=100 " "$report")" -eq 1 || return 1
+                      test "$(grep -Ec "WH-PERF-01A commercial_rejections case=$name .*classified=true zero_slot_target_met=(true|false)$" "$report")" -eq 1 || return 1
                     done
                     ;;
                   TestNotificationPostgresPerformanceBurst)
