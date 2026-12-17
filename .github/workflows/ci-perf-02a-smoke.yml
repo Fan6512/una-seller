@@ -15,17 +15,19 @@ jobs:
     if: github.ref == 'refs/heads/docs/ci-perf-02a-contract'
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    env:
+      GOTOOLCHAIN: 'local'
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
-          node-version: '22.x'
+          node-version: '22.24.0'
           package-manager-cache: false
       - uses: actions/setup-go@v7
         with:
-          go-version-file: backend/go.mod
+          go-version: '1.26.12'
           cache: false
       - name: Native offline evidence and Go fixture tests
         run: |
@@ -47,7 +49,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
-          node-version: '22.x'
+          node-version: '22.24.0'
           package-manager-cache: false
       - name: Verify exact GitHub run attempt and completed job
         env:

@@ -19,3 +19,6 @@ Only the generated redacted per-lane JSON files and closure report are uploaded 
 
 ## Revalidation
 F3/F4 historical run 49966898160 remains valid for ba2f5edc. S1/S3/S4/S5 alter executable evidence/measurement behavior, so new exact-head experiments must verify the modified path, including actual artifact upload/download, fixture parity and A/B overhead. No existing business CI modification. Independent review and admin evidence remain mandatory before protected rollout.
+
+### Toolchain freeze after actual runner drift
+For the F5 revalidation, pin Go 1.26.12 and Node 22.24.0, disable automatic Go toolchain switching, and pin the observed PG17.12 registry image digest. Verify effective versions and local container image ID against pinned reference before/after, then check cross-lane Go, Node, PG and runner parity. Drift and unknown exceptions remain fail-closed; diagnostic messages expose only an allowlisted static reason code. The earlier mixed-version integration run remains failed and cannot be promoted.

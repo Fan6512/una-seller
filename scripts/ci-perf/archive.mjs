@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {canonical,digest,hashObject,scopeDigest,inventoryDigest,checkIdentity} from './binding.mjs';
 import {specialistCases,specialistFor,observeCompatibility} from './specialist-contract.mjs';
 import {fixtureSwitches} from './fixture.mjs';
+import {verifyFixtureParity} from './toolchain.mjs';
 export const modes=['normal','race','overhead','d33','media','s3','restart','wh'];
 const prefix='github.com/Fan6512/una-seller/backend/';
 const fields=['repository','runId','attempt','headSha','checkoutSha','workflowSha'];
@@ -149,7 +150,7 @@ export function verifyArchives(identity,archives,jobs){
  }
  demand(modes.every(m=>checked.has(m)),'missing-lane');
  const fixtures=[...bodies.values()].map(x=>x.fixture.facts);
- demand(new Set(fixtures.map(x=>x.pgContainerHash)).size===modes.length&&new Set(fixtures.map(x=>x.pgImage+':'+x.pgVersion)).size===1&&new Set(fixtures.map(x=>canonical(x.runtime.go))).size===1,'fixture-isolation-or-drift');
+ verifyFixtureParity(fixtures);
  const resolved=[];
  for(const mode of ['normal','race'])for(const p of checked.get(mode)){
   const expectedRows=specialistPlan(p.specialist).flatMap(x=>x.cases.filter(c=>c.package===p.package&&c.test===p.test).map(c=>x.phase)).sort();

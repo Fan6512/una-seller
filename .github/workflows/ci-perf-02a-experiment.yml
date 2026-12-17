@@ -21,7 +21,7 @@ jobs:
     name: real-${{ matrix.mode }}
     services:
       postgres:
-        image: postgres:17
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -34,6 +34,7 @@ jobs:
           --health-retries 5
     env:
       TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+      GOTOOLCHAIN: 'local'
       GOWORK: 'off'
       GOFLAGS: ''
       CI_PERF_MODE: ${{ matrix.mode }}
@@ -47,11 +48,11 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
-          node-version: '22.x'
+          node-version: '22.24.0'
           package-manager-cache: false
       - uses: actions/setup-go@v7
         with:
-          go-version-file: backend/go.mod
+          go-version: '1.26.12'
           cache: false
       - name: Bind actual isolated fixture
         env:
@@ -384,7 +385,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
-          node-version: '22.x'
+          node-version: '22.24.0'
           package-manager-cache: false
       - name: Retrieve exact attempt lane evidence
         uses: actions/download-artifact@v4

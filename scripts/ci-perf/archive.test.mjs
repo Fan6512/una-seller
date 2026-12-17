@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {hashObject,scopeDigest,inventoryDigest} from './binding.mjs';
 import {fixtureSwitches} from './fixture.mjs';
+import {TOOLCHAIN} from './toolchain.mjs';
 import {specialistCases,specialistFor} from './specialist-contract.mjs';
 import {modes,archiveObservation,archiveOverhead,archiveSpecialist,specialistPlan,parseSpecialistLog,verifyArchives,readArchives} from './archive.mjs';
 const prefix='github.com/Fan6512/una-seller/backend/';
@@ -16,7 +17,7 @@ const copy=x=>JSON.parse(JSON.stringify(x));
 const seal=body=>({schema:1,body,sha256:hashObject(body)});
 function fixture(mode){
  const switchEnv={...env,...(mode==='d33'?{WB06D33_FULL_MATRIX:'1',WB06D33_REQUIRE_PG:'1'}:mode==='media'?{TEST_MEDIA_WORKER_COMMITTED:'1'}:mode==='wh'?{WH_PERF_01A:'1'}:{})};
- const facts={runtime:{mode,switches:fixtureSwitches(mode,switchEnv),go:{GOOS:'linux',GOARCH:'amd64',CGO_ENABLED:'1',GOFLAGS:'',GOWORK:'off',GOVERSION:'go1.26.11'},node:'v22.23.5',runnerOS:'Linux',runnerArch:'X64'},pgImage:'sha256:'+'b'.repeat(64),pgVersion:'PostgreSQL 17.11',pgContainerHash:String(modes.indexOf(mode)+1).repeat(64),db:'disposable-loopback-pg17',s3:mode==='s3'?'pinned-source-disposable-loopback':null};
+ const facts={runtime:{mode,switches:fixtureSwitches(mode,switchEnv),go:{GOOS:'linux',GOARCH:'amd64',CGO_ENABLED:'1',GOFLAGS:'',GOWORK:'off',GOVERSION:'go'+TOOLCHAIN.go},node:'v'+TOOLCHAIN.node,runnerOS:'Linux',runnerArch:'X64'},pgImage:'sha256:'+'b'.repeat(64),pgVersion:TOOLCHAIN.pgVersion,pgContainerHash:String(modes.indexOf(mode)+1).repeat(64),db:'disposable-loopback-pg17',s3:mode==='s3'?'pinned-source-disposable-loopback':null};
  return {schema:1,facts,hash:hashObject(facts)};
 }
 function observation(mode){
