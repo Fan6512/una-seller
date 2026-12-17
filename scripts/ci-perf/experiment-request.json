@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "request": "F3-F4-initial-real-experiment",
+  "baseMain": "a24f620089a47111b2fc96089a5590b643258e81",
+  "verifiedSmokeHead": "12d757361ee6a49ffa7232ae246e488157ec4584",
+  "verifiedSmokeRun": "49963065198",
+  "scope": [
+    "normal",
+    "race",
+    "overhead"
+  ],
+  "purpose": "diagnostic validation only; no merge authority",
+  "date": "2026-12-17"
+}
