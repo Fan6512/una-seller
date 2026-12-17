@@ -55,11 +55,7 @@ test('native Go inventory/capture, no-test package, actual failure, hash tamper 
   assert.notEqual(run('capture',plan,join(alias,'forbidden-dir')).status,0);
   assert.equal(existsSync(join(repo,'forbidden-dir')),false);
   const polluted=join(root,'polluted');
-  assert.notEqual(run('capture',{...plan,flags:['-count=1','-run=^TestPollute
-  assert.notEqual(run('inventory',plan,join(root,'dirty.json')).status,0);
- }finally{rmSync(root,{recursive:true,force:true})}
-});
-]},polluted).status,0);
+  assert.notEqual(run('capture',{...plan,flags:['-count=1','-run=^TestPollute$']},polluted).status,0);
   const bad=json(join(polluted,'invocation.json'));
   assert.equal(bad.exitCode,0);assert.equal(bad.postCheckoutClean,false);
   rmSync(join(repo,'p','polluted.txt'));
