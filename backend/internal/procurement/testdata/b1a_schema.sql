@@ -1,4 +1,4 @@
--- PUR-01B1A: isolated, read-only HXY persistence. Explicit migration only.
+-- PUR-01B1A: test-only candidate DDL; not in the production migration registry.
 CREATE TABLE IF NOT EXISTS app.procurement_accounts (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), owner_user_id uuid NOT NULL,
  provider text NOT NULL DEFAULT 'hxy' CHECK(provider='hxy'),
@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS app.warehouse_sku_mapping (
  logistic_type text NOT NULL CHECK(char_length(logistic_type) BETWEEN 1 AND 40),
  child_seller_id text NOT NULL CHECK(child_seller_id=btrim(child_seller_id) AND octet_length(child_seller_id) BETWEEN 1 AND 128),
  item_id text NOT NULL CHECK(item_id=btrim(item_id) AND octet_length(item_id) BETWEEN 1 AND 128),
- variant_key text NOT NULL CHECK(variant_key='single' OR (variant_key ~ '^variation:[0-9]+),
+ variant_key text NOT NULL CHECK(variant_key='single' OR (variant_key ~ '^variation:[0-9]+$' AND octet_length(variant_key)<=128)),
  goods_id text NOT NULL CHECK(goods_id=btrim(goods_id) AND octet_length(goods_id) BETWEEN 1 AND 128),
  goods_sku_id text NOT NULL CHECK(goods_sku_id=btrim(goods_sku_id) AND octet_length(goods_sku_id) BETWEEN 1 AND 128),
  spec_summary text NOT NULL DEFAULT '' CHECK(octet_length(spec_summary)<=1024), outer_id text CHECK(outer_id IS NULL OR (outer_id=btrim(outer_id) AND octet_length(outer_id) BETWEEN 1 AND 128)),
@@ -70,40 +70,6 @@ CREATE TABLE IF NOT EXISTS app.warehouse_stock_cache (
  goods_sku_id text NOT NULL CHECK(goods_sku_id=btrim(goods_sku_id) AND octet_length(goods_sku_id) BETWEEN 1 AND 128),
  goods_id text NOT NULL CHECK(goods_id=btrim(goods_id) AND octet_length(goods_id) BETWEEN 1 AND 128),
  outer_id text CHECK(outer_id IS NULL OR (outer_id=btrim(outer_id) AND octet_length(outer_id) BETWEEN 1 AND 128)), goods_sku_warehouse_id text CHECK(goods_sku_warehouse_id IS NULL OR (goods_sku_warehouse_id=btrim(goods_sku_warehouse_id) AND octet_length(goods_sku_warehouse_id) BETWEEN 1 AND 128)),
- stock bigint CHECK(stock IS NULL OR stock>=0), available bigint CHECK(available IS NULL OR available>=0),
- locked bigint CHECK(locked IS NULL OR locked>=0), on_way bigint CHECK(on_way IS NULL OR on_way>=0),
- observed_at timestamptz NOT NULL, sync_epoch bigint NOT NULL CHECK(sync_epoch>0),
- auth_revision bigint NOT NULL CHECK(auth_revision>0), warehouse_revision bigint NOT NULL CHECK(warehouse_revision>0),
- status text NOT NULL CHECK(status IN ('current','stale')),
- PRIMARY KEY(account_id,warehouse_id,goods_sku_id),
- FOREIGN KEY(account_id,warehouse_id) REFERENCES app.procurement_warehouses(account_id,warehouse_id) ON DELETE RESTRICT,
- CHECK(status<>'current' OR available IS NOT NULL)
-);
-CREATE INDEX IF NOT EXISTS warehouse_stock_cache_sku_warehouse ON app.warehouse_stock_cache(account_id,goods_sku_id,warehouse_id);
-ALTER TABLE app.procurement_accounts ENABLE ROW LEVEL SECURITY;
-ALTER TABLE app.procurement_warehouses ENABLE ROW LEVEL SECURITY;
-ALTER TABLE app.warehouse_sku_mapping ENABLE ROW LEVEL SECURITY;
-ALTER TABLE app.warehouse_stock_cache ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON app.procurement_accounts,app.procurement_warehouses,app.warehouse_sku_mapping,app.warehouse_stock_cache FROM PUBLIC;
-COMMENT ON TABLE app.warehouse_stock_cache IS 'Latest HXY stock observation only; not a reservation or inventory ledger.';
- AND octet_length(variant_key)<=128)),
- goods_id text NOT NULL CHECK(goods_id=btrim(goods_id) AND octet_length(goods_id) BETWEEN 1 AND 128),
- goods_sku_id text NOT NULL CHECK(goods_sku_id=btrim(goods_sku_id) AND octet_length(goods_sku_id) BETWEEN 1 AND 128),
- spec_summary text NOT NULL DEFAULT '', outer_id text,
- unit_ratio integer NOT NULL DEFAULT 1 CHECK(unit_ratio=1),
- unit_cost_cny numeric CHECK(unit_cost_cny IS NULL OR (unit_cost_cny BETWEEN 0 AND 99999999999999.99 AND unit_cost_cny=trunc(unit_cost_cny,2))),
- status text NOT NULL DEFAULT 'confirmed' CHECK(status IN ('confirmed','invalid')),
- confirmed_by uuid NOT NULL, confirmed_at timestamptz NOT NULL,
- revision bigint NOT NULL DEFAULT 1 CHECK(revision>0), auth_revision bigint NOT NULL CHECK(auth_revision>0)
-);
-CREATE UNIQUE INDEX IF NOT EXISTS warehouse_sku_mapping_active_sale_key ON app.warehouse_sku_mapping(account_id,parent_seller_id,site_id,logistic_type,child_seller_id,item_id,variant_key) WHERE status='confirmed';
-CREATE INDEX IF NOT EXISTS warehouse_sku_mapping_goods_sku ON app.warehouse_sku_mapping(account_id,goods_sku_id);
-
-CREATE TABLE IF NOT EXISTS app.warehouse_stock_cache (
- account_id uuid NOT NULL, warehouse_id text NOT NULL,
- goods_sku_id text NOT NULL CHECK(goods_sku_id=btrim(goods_sku_id) AND octet_length(goods_sku_id) BETWEEN 1 AND 128),
- goods_id text NOT NULL CHECK(goods_id=btrim(goods_id) AND octet_length(goods_id) BETWEEN 1 AND 128),
- outer_id text, goods_sku_warehouse_id text,
  stock bigint CHECK(stock IS NULL OR stock>=0), available bigint CHECK(available IS NULL OR available>=0),
  locked bigint CHECK(locked IS NULL OR locked>=0), on_way bigint CHECK(on_way IS NULL OR on_way>=0),
  observed_at timestamptz NOT NULL, sync_epoch bigint NOT NULL CHECK(sync_epoch>0),

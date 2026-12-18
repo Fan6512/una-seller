@@ -223,7 +223,7 @@ func (r *Repository) ConfirmMapping(ctx context.Context, owner, confirmedBy stri
 		}
 	}
 	var id string
-	e = tx.QueryRow(ctx, `INSERT INTO app.warehouse_sku_mapping(account_id,store_id,parent_seller_id,site_id,logistic_type,child_seller_id,item_id,variant_key,goods_id,goods_sku_id,spec_summary,outer_id,unit_ratio,unit_cost_cny,status,confirmed_by,confirmed_at,revision,auth_revision) VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,1,$13::text::numeric,'confirmed',$14::uuid,clock_timestamp(),$16,$15) RETURNING id::text`, in.AccountID, in.StoreID, in.ParentSellerID, in.SiteID, in.LogisticType, in.ChildSellerID, in.ItemID, in.VariantKey, in.GoodsID, in.GoodsSKUID, in.SpecSummary, in.OuterID, in.UnitCostCNY, confirmedBy, auth, rev+1)
+	e = tx.QueryRow(ctx, `INSERT INTO app.warehouse_sku_mapping(account_id,store_id,parent_seller_id,site_id,logistic_type,child_seller_id,item_id,variant_key,goods_id,goods_sku_id,spec_summary,outer_id,unit_ratio,unit_cost_cny,status,confirmed_by,confirmed_at,revision,auth_revision) VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,1,$13::text::numeric,'confirmed',$14::uuid,clock_timestamp(),$16,$15) RETURNING id::text`, in.AccountID, in.StoreID, in.ParentSellerID, in.SiteID, in.LogisticType, in.ChildSellerID, in.ItemID, in.VariantKey, in.GoodsID, in.GoodsSKUID, in.SpecSummary, in.OuterID, in.UnitCostCNY, confirmedBy, auth, rev+1).Scan(&id)
 	if e != nil {
 		return "", e
 	}

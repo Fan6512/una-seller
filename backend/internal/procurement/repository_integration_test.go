@@ -3,6 +3,7 @@ package procurement
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+//go:embed testdata/b1a_schema.sql
+var isolatedSchemaSQL string
 
 func TestPUR01B1ACredentialCipher(t *testing.T) {
 	c, err := NewCredentialCipher(make([]byte, 32), "test-key")
@@ -102,6 +106,22 @@ func TestPUR01B1APostgresFourTableContract(t *testing.T) {
 	}
 	must(migrations.Apply(ctx, db))
 	must(migrations.Apply(ctx, db))
+	var absent bool
+	must(db.QueryRow(ctx, "SELECT to_regclass('app.procurement_accounts') IS NULL AND to_regclass('app.procurement_warehouses') IS NULL AND to_regclass('app.warehouse_sku_mapping') IS NULL AND to_regclass('app.warehouse_stock_cache') IS NULL").Scan(&absent))
+	if !absent {
+		t.Fatal("production migration registry unexpectedly creates B1A tables")
+	}
+	// Only this disposable database receives the unnumbered candidate DDL.
+	conn, err := db.Acquire(ctx)
+	must(err)
+	_, err = conn.Conn().PgConn().Exec(ctx, isolatedSchemaSQL).ReadAll()
+	conn.Release()
+	must(err)
+	conn, err = db.Acquire(ctx)
+	must(err)
+	_, err = conn.Conn().PgConn().Exec(ctx, isolatedSchemaSQL).ReadAll()
+	conn.Release()
+	must(err)
 	cipher, err := NewCredentialCipher(make([]byte, 32), "test-key")
 	must(err)
 	repo, err := NewRepository(db, cipher)
