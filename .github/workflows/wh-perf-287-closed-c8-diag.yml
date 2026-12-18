@@ -1,0 +1,181 @@
+name: 'WH-PERF #287 closed_c8 paired diagnosis'
+
+on:
+  pull_request:
+    branches: [main]
+    types: [synchronize, opened, reopened]
+    paths:
+      - '.github/workflows/wh-perf-287-closed-c8-diag.yml'
+      - '.github/diagnostics/wh-perf-287-closed-c8.go.txt'
+
+permissions:
+  contents: read
+
+jobs:
+  paired:
+    if: github.event.pull_request.number == 287 && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      A_SHA: 073d7e498f03b0e184b31686e71a15cb69b3f72f
+      B_SHA: ee3caf47a1f25355876106bfb3d893899dab9383
+      CANDIDATE_HEAD: ${{ github.event.pull_request.head.sha }}
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+      WH_PERF_01A: '1'
+      WH_C8_DIAG: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Freeze one diagnostic cohort
+        id: scope
+        run: |
+          set -euo pipefail
+          # PR path filters cover the full PR diff, not only the last push.
+          # Run only for this exact diagnostic child of B; later fixes do not
+          # automatically repeat the eight trials. A rerun is not a new sample.
+          echo "C8DIAG scope candidate=$CANDIDATE_HEAD checkout=$(git rev-parse HEAD) attempt=$GITHUB_RUN_ATTEMPT"
+          # Prior run 50065953376 failed all eight database initializations
+          # before sending any request. One corrected cohort, no sample reuse.
+          if [[ "$(git rev-list --parents -n1 "$CANDIDATE_HEAD")" != "$CANDIDATE_HEAD 53f47b5d6a8402c345a4ddd123996c4b8e2378cf" ]]; then
+            echo 'run=false' >> "$GITHUB_OUTPUT"
+            echo 'C8DIAG frozen cohort does not apply to this candidate'
+            exit 0
+          fi
+          expected="$(printf '%s\n' .github/diagnostics/wh-perf-287-closed-c8.go.txt .github/workflows/wh-perf-287-closed-c8-diag.yml)"
+          test "$(git diff --name-only "$B_SHA" "$CANDIDATE_HEAD")" = "$expected"
+          echo 'run=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v7
+        if: steps.scope.outputs.run == 'true'
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Prepare matched frozen worktrees
+        if: steps.scope.outputs.run == 'true'
+        env:
+          PG_CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/c8diag-evidence"
+          mkdir -p "$evidence"
+          {
+            echo "candidate=$CANDIDATE_HEAD checkout=$(git rev-parse HEAD) A=$A_SHA B=$B_SHA"
+            echo "run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT runner=$RUNNER_NAME os=$RUNNER_OS arch=$RUNNER_ARCH"
+            go version
+            nproc
+            free -b
+            df -B1 .
+            docker inspect --format '{{.Image}}' "$PG_CONTAINER_ID"
+            echo "original A-to-B changed paths:"
+            git diff --name-status "$A_SHA" "$B_SHA"
+            for path in backend/go.mod backend/go.sum backend/internal/notifications/postgres.go backend/internal/notifications/receiver.go backend/internal/notifications/postgres_test.go backend/internal/notifications/performance_traffic_test.go backend/internal/notifications/performance_review_helpers_test.go .github/workflows/wh-perf-01a.yml; do
+              a="$(git rev-parse "$A_SHA:$path")"
+              b="$(git rev-parse "$B_SHA:$path")"
+              echo "matched path=$path A=$a B=$b"
+              test "$a" = "$b"
+            done
+          } | tee "$evidence/environment.txt"
+          overlay="$RUNNER_TEMP/c8diag-overlay.go"
+          git show "$CANDIDATE_HEAD:.github/diagnostics/wh-perf-287-closed-c8.go.txt" > "$overlay"
+          sha256sum "$overlay" | tee "$evidence/overlay-original.sha256"
+          gofmt -w "$overlay"
+          sha256sum "$overlay" | tee "$evidence/overlay-formatted.sha256"
+          cp "$overlay" "$evidence/overlay.go"
+          for mode in A B; do
+            if [[ "$mode" = A ]]; then sha="$A_SHA"; else sha="$B_SHA"; fi
+            tree="$RUNNER_TEMP/c8diag-tree-$mode"
+            git worktree add --detach "$tree" "$sha"
+            test "$(git -C "$tree" rev-parse HEAD)" = "$sha"
+            cp "$overlay" "$tree/backend/internal/notifications/perf_287_closed_c8_diag_test.go"
+            cmp "$overlay" "$tree/backend/internal/notifications/perf_287_closed_c8_diag_test.go"
+            (
+              cd "$tree/backend"
+              go test -c -p 1 -o "$RUNNER_TEMP/c8diag-$mode" ./internal/notifications
+            )
+            sha256sum "$RUNNER_TEMP/c8diag-$mode" | tee -a "$evidence/binaries.sha256"
+          done
+      - name: Fixed eight closed-loop trials AB BA AB BA
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/c8diag-evidence"
+          printf 'round\tmode\tsha\tunknown\tevidence_status\n' > "$evidence/rounds.tsv"
+          round=0
+          evidence_failed=0
+          unresolved=0
+          valid_rounds=0
+          for mode in A B B A A B B A; do
+            round=$((round+1))
+            if [[ "$mode" = A ]]; then sha="$A_SHA"; else sha="$B_SHA"; fi
+            report="$evidence/round-$round-$mode.log"
+            echo "C8DIAG begin round=$round mode=$mode sha=$sha"
+            valid=1
+            if ! (cd "$RUNNER_TEMP/c8diag-tree-$mode/backend" && "$RUNNER_TEMP/c8diag-$mode" -test.v -test.count=1 -test.timeout=90s -test.run '^TestNotificationPostgresClosedC8Diagnostic$') | tee "$report"; then
+              valid=0
+            fi
+            if [[ "$(grep -c 'C8DIAG request index=' "$report" || true)" != 192 ]] ||
+               [[ "$(grep -c 'C8DIAG summary offered=192 ' "$report" || true)" != 1 ]] ||
+               [[ "$(grep -c 'C8DIAG config pg=170012 pool=4 budget=400ms concurrency=8 offered=192 ' "$report" || true)" != 1 ]] ||
+               ! grep -Eq '^--- PASS: TestNotificationPostgresClosedC8Diagnostic ' "$report" ||
+               grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+              valid=0
+            fi
+            # All 192 distinct numbered records must be present exactly once.
+            if ! cmp -s <(seq 0 191) <(sed -n 's/.*C8DIAG request index=\([0-9]*\) .*/\1/p' "$report" | sort -n); then
+              echo "C8DIAG incomplete numbered evidence round=$round"
+              valid=0
+            fi
+            unknown="$(sed -n 's/.*C8DIAG summary .* unknown=\([0-9]*\) .*/\1/p' "$report")"
+            if [[ "$valid" = 1 && "$unknown" =~ ^[0-9]+$ ]]; then
+              unresolved=$((unresolved+unknown))
+              valid_rounds=$((valid_rounds+1))
+              status=collected
+            else
+              evidence_failed=1
+              status=incomplete
+              unknown=NA
+            fi
+            printf '%s\t%s\t%s\t%s\t%s\n' "$round" "$mode" "$sha" "$unknown" "$status" | tee -a "$evidence/rounds.tsv"
+            echo "C8DIAG end round=$round mode=$mode status=$status unknown=$unknown"
+          done
+          total=NA
+          partial=NA
+          if [[ "$valid_rounds" -gt 0 ]]; then partial="$unresolved"; fi
+          if [[ "$valid_rounds" -eq 8 ]]; then total="$unresolved"; fi
+          {
+            echo "C8DIAG rounds=8 valid_rounds=$valid_rounds evidence_failed=$evidence_failed total_original_unknown=$total collected_rounds_unknown=$partial no_replacement_runs=true"
+            cat "$evidence/rounds.tsv"
+          } | tee "$evidence/summary.txt"
+          # Preserve all samples, including failures. Diagnostic completion
+          # never converts an unresolved original response to an ACK.
+          test "$evidence_failed" -eq 0
+          test "$unresolved" -eq 0
+      - name: Hash all collected diagnostic evidence
+        if: always() && steps.scope.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/c8diag-evidence"
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.scope.outputs.run == 'true'
+        with:
+          name: wh-perf-287-closed-c8-diagnostic
+          path: ${{ runner.temp }}/c8diag-evidence
+          if-no-files-found: error
+          retention-days: 30

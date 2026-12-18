@@ -1,0 +1,298 @@
+package notifications
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Test-only overlay used identically on both frozen revisions. Keep the real
+// receiver, real Enqueue, original deadline and pool. The existing pgx tracer
+// measures actual SQL calls. Capture all phases even for successful requests,
+// independently of whether the HTTP response reaches the client.
+type c8DiagTrace struct {
+	stage, failure, phases string
+}
+
+type c8DiagSink struct {
+	p      PostgresInbox
+	mu     sync.Mutex
+	traces map[string]c8DiagTrace
+}
+
+func (s *c8DiagSink) Enqueue(ctx context.Context, e Event) error {
+	trace := &perfQueryTrace{started: time.Now(), stage: "acquire"}
+	err := s.p.Enqueue(context.WithValue(ctx, perfQueryTraceKey{}, trace), e)
+	if trace.stage == "acquire" {
+		trace.acquire = time.Since(trace.started)
+	}
+	stage, failure := trace.stage, "none"
+	if err == nil {
+		stage = "committed"
+	} else {
+		failure = ackFailureClass(err)
+	}
+	s.mu.Lock()
+	s.traces[e.Key] = c8DiagTrace{stage: stage, failure: failure, phases: trace.format()}
+	s.mu.Unlock()
+	if w, ok := ctx.Value(perfReasonKey{}).(*perfReasonWriter); ok {
+		switch {
+		case err == nil:
+			w.reason = "committed"
+		case errors.Is(err, ErrScope):
+			w.reason = "scope"
+		case errors.Is(err, ErrScopeUnavailable):
+			w.reason = "scope_unavailable"
+		case errors.Is(err, ErrCapacity):
+			w.reason = "capacity"
+		default:
+			w.reason = "persistence_unresolved"
+		}
+	}
+	return err
+}
+
+// A separate physical connection, fresh transaction, same admission fence,
+// then fresh READ COMMITTED statements. Never retry or repair a delivery.
+func c8DiagReadback(p PostgresInbox) (map[perfIdentity]bool, int, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := pgx.ConnectConfig(ctx, p.DB.Config().ConnConfig.Copy())
+	if err != nil {
+		return nil, 0, err
+	}
+	defer conn.Close(context.Background())
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockAdmission(ctx, tx, pgx.QueryExecModeExec); err != nil {
+		return nil, 0, err
+	}
+	rows, err := tx.Query(ctx, `SELECT store_id::text,owner_user_id::text,parent_seller_id,application_id,
+		notification_user_id,topic,resource_id,event_key FROM app.meli_notification_inbox`)
+	if err != nil {
+		return nil, 0, err
+	}
+	actual := make(map[perfIdentity]bool)
+	for rows.Next() {
+		var k perfIdentity
+		if err := rows.Scan(&k.store, &k.owner, &k.parent, &k.app, &k.user, &k.topic, &k.resource, &k.key); err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		if actual[k] {
+			rows.Close()
+			return nil, 0, errors.New("duplicate receipt identity")
+		}
+		actual[k] = true
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, 0, err
+	}
+	var mismatch int
+	err = tx.QueryRow(ctx, `WITH receipts AS (
+		SELECT store_id,owner_user_id,parent_seller_id,application_id,topic,resource_id,count(*) AS generations
+		FROM app.meli_notification_inbox GROUP BY 1,2,3,4,5,6
+	)
+	SELECT count(*) FROM receipts r FULL JOIN app.meli_notification_jobs j
+	USING(store_id,owner_user_id,parent_seller_id,application_id,topic,resource_id)
+	WHERE r.generations IS DISTINCT FROM j.generation`).Scan(&mismatch)
+	return actual, mismatch, err
+}
+
+func TestNotificationPostgresClosedC8Diagnostic(t *testing.T) {
+	perfRequireIsolation(t)
+	if os.Getenv("WH_C8_DIAG") != "1" {
+		t.Fatal("explicit diagnostic scope required")
+	}
+	ctx, p := testDatabase(t)
+	p = perfTracedPool(t, ctx, p)
+	var version int
+	var syncCommit, fsync string
+	if err := p.DB.QueryRow(ctx, `SELECT current_setting('server_version_num')::int,current_setting('synchronous_commit'),current_setting('fsync')`).
+		Scan(&version, &syncCommit, &fsync); err != nil {
+		t.Fatal(err)
+	}
+	if version != 170012 || syncCommit != "on" || fsync != "on" || p.DB.Config().MaxConns != 4 || ackBudget != 400*time.Millisecond {
+		t.Fatalf("unexpected frozen inputs PG=%d sync=%s fsync=%s pool=%d ack=%s", version, syncCommit, fsync, p.DB.Config().MaxConns, ackBudget)
+	}
+	perfSeedSevenStores(t, ctx, p)
+	perfResetQueues(t, ctx, p)
+	p.Observations = NewReceiptObservations()
+	sink := &c8DiagSink{p: p, traces: make(map[string]c8DiagTrace)}
+	topics := []string{testOrder, testShipment, "marketplace_claims"}
+	h, err := NewReceiverForTopics(testApp, token, sink, topics)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(perfTracked(h))
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = 2 * time.Second
+	const n = 192
+	type sample struct {
+		status   int
+		reason   string
+		latency  time.Duration
+		identity perfIdentity
+	}
+	results := make([]sample, n)
+	for i := range results {
+		child := i % 35
+		store := child / 5
+		topic := topics[(i/35)%len(topics)]
+		resource := fmt.Sprint(3000000 + i)
+		event := fmt.Sprintf("perf-%d", i)
+		results[i].identity = perfEventIdentity(fmt.Sprintf("99000000-0000-4000-8000-%012d", 200+store),
+			fmt.Sprintf("99000000-0000-4000-8000-%012d", 100+store), fmt.Sprint(81000+store), fmt.Sprint(82000+child), topic, resource, event)
+	}
+	monitor, err := pgx.ConnectConfig(ctx, p.DB.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer monitor.Close(context.Background())
+	monitorCtx, stopMonitor := context.WithCancel(ctx)
+	defer stopMonitor()
+	monitorDone := make(chan struct{})
+	var waitSamples, waitingSamples, maxWaiters int
+	go func() {
+		defer close(monitorDone)
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-monitorCtx.Done():
+				return
+			case <-ticker.C:
+				var waiting int
+				err := monitor.QueryRow(monitorCtx, `SELECT count(*)::int FROM pg_stat_activity
+					WHERE datname=current_database() AND wait_event_type='Lock' AND wait_event='advisory'`).Scan(&waiting)
+				if err != nil {
+					if monitorCtx.Err() == nil {
+						t.Error("diagnostic advisory monitor failed")
+					}
+					return
+				}
+				waitSamples++
+				if waiting > 0 {
+					waitingSamples++
+				}
+				maxWaiters = max(maxWaiters, waiting)
+			}
+		}
+	}()
+	before := p.DB.Stat()
+	start := time.Now()
+	slots := make(chan struct{}, 8)
+	var wg sync.WaitGroup
+	var inflight, peak atomic.Int64
+	for i := range results {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			active := inflight.Add(1)
+			defer inflight.Add(-1)
+			for old := peak.Load(); active > old && !peak.CompareAndSwap(old, active); old = peak.Load() {
+			}
+			r := &results[i]
+			k := r.identity
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+Path,
+				strings.NewReader(eventBody(k.topic, k.resource, k.user, fmt.Sprintf("perf-%d", i))))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			req.Header.Set(ingressHeader, token)
+			began := time.Now()
+			resp, err := client.Do(req)
+			r.latency = time.Since(began)
+			if err != nil {
+				r.status, r.reason = -2, "transport_unresolved"
+				return
+			}
+			resp.Body.Close()
+			r.status, r.reason = resp.StatusCode, resp.Header.Get("X-Perf-Reason")
+		})
+	}
+	wg.Wait()
+	wall := time.Since(start)
+	server.Close() // wait for all handlers, including abandoned HTTP clients
+	stopMonitor()
+	<-monitorDone
+	after := p.DB.Stat()
+	actual, mismatch, readErr := c8DiagReadback(p)
+	var ack, explicit, unknown, found, absent, readFailed int
+	expected := make(map[perfIdentity]bool)
+	for i, r := range results {
+		trace, entered := sink.traces[r.identity.key]
+		if !entered {
+			trace = c8DiagTrace{stage: "not_entered", failure: "N/A", phases: "acquire=N/A;begin=N/A;admission=N/A;receipt_sql=N/A;commit=N/A"}
+		}
+		uncertain := r.status == -2 || r.reason == "persistence_unresolved"
+		state := "absent_at_fence"
+		if readErr != nil {
+			state = "readback_failed"
+		} else if actual[r.identity] {
+			state = "present_without_ack"
+			expected[r.identity] = true
+		}
+		switch {
+		case r.status == 200:
+			ack++
+			if r.reason != "committed" || !entered || trace.stage != "committed" || (readErr == nil && !actual[r.identity]) {
+				t.Errorf("request %d invalid ACK evidence", i)
+			}
+			if readErr == nil && actual[r.identity] {
+				state = "confirmed_receipt"
+			}
+		case uncertain:
+			unknown++
+			switch state {
+			case "present_without_ack":
+				found++
+			case "absent_at_fence":
+				absent++
+			default:
+				readFailed++
+			}
+		case r.status == 503 && r.reason != "":
+			explicit++
+			if readErr == nil && actual[r.identity] {
+				t.Errorf("request %d explicit rejection has receipt", i)
+			}
+		default:
+			t.Errorf("request %d invalid response status=%d", i, r.status)
+		}
+		t.Logf("C8DIAG request index=%d key=%s store=%s owner=%s parent=%s app=%s user=%s topic=%s resource=%s status=%d reason=%s latency=%s stage=%s error_class=%s phases=%s readback=%s",
+			i, r.identity.key, r.identity.store, r.identity.owner, r.identity.parent, r.identity.app, r.identity.user, r.identity.topic, r.identity.resource, r.status, r.reason, r.latency, trace.stage, trace.failure, trace.phases, state)
+	}
+	if readErr != nil {
+		t.Errorf("independent fenced readback failed: class=%s", ackFailureClass(readErr))
+	}
+	if readErr == nil && (len(actual) != len(expected) || mismatch != 0) {
+		t.Errorf("receipt/job reconciliation mismatch actual=%d expected=%d generation_mismatch=%d", len(actual), len(expected), mismatch)
+	}
+	if ack+explicit+unknown != n || found+absent+readFailed != unknown {
+		t.Error("incomplete request accounting")
+	}
+	t.Logf("C8DIAG config pg=%d pool=4 budget=%s concurrency=8 offered=192 sync_commit=%s fsync=%s", version, ackBudget, syncCommit, fsync)
+	t.Logf("C8DIAG summary offered=192 ack=%d explicit=%d unknown=%d present_without_ack=%d absent_at_fence=%d readback_failed=%d receipts=%d generation_mismatch=%d peak=%d wall=%s pool_acquire_delta=%d pool_wait_delta=%s pool_empty_delta=%d advisory_samples=%d advisory_wait_samples=%d max_advisory_waiters=%d",
+		ack, explicit, unknown, found, absent, readFailed, len(actual), mismatch, peak.Load(), wall,
+		after.AcquireCount()-before.AcquireCount(), after.AcquireDuration()-before.AcquireDuration(), after.EmptyAcquireCount()-before.EmptyAcquireCount(), waitSamples, waitingSamples, maxWaiters)
+	// Evidence collection can complete even when the original response is
+	// unknown. The workflow keeps that result red after collecting all rounds.
+}
