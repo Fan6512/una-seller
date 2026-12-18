@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS app.procurement_accounts (
  CHECK(external_account_id IS NULL OR (external_account_id=btrim(external_account_id) AND octet_length(external_account_id) BETWEEN 1 AND 128)),
  CHECK((encrypted_credentials IS NULL)=(key_id IS NULL)),
  CHECK(key_id IS NULL OR char_length(key_id) BETWEEN 1 AND 64),
- CHECK(encrypted_credentials IS NULL OR octet_length(encrypted_credentials) BETWEEN 32 AND 8192),
+ CHECK(encrypted_credentials IS NULL OR octet_length(encrypted_credentials) BETWEEN 30 AND 8192),
  CHECK(status<>'active' OR (canonical_tenant IS NOT NULL AND encrypted_credentials IS NOT NULL)),
  CHECK(status<>'disconnected' OR encrypted_credentials IS NULL),
  CHECK((lease_token IS NULL)=(lease_until IS NULL)), CHECK(lease_token IS NULL OR status='active')
@@ -27,7 +27,7 @@ CREATE OR REPLACE FUNCTION app.guard_procurement_account_identity() RETURNS trig
 BEGIN
  IF NEW.id IS DISTINCT FROM OLD.id OR NEW.owner_user_id IS DISTINCT FROM OLD.owner_user_id OR NEW.provider IS DISTINCT FROM OLD.provider
  OR (OLD.canonical_tenant IS NOT NULL AND (NEW.canonical_tenant IS DISTINCT FROM OLD.canonical_tenant OR NEW.external_account_id IS DISTINCT FROM OLD.external_account_id))
- OR NEW.credential_revision<OLD.credential_revision OR NEW.auth_revision<OLD.auth_revision OR NEW.sync_epoch<OLD.sync_epoch THEN
+ OR NEW.base_url IS DISTINCT FROM OLD.base_url OR NEW.credential_revision<OLD.credential_revision OR NEW.auth_revision<OLD.auth_revision OR NEW.sync_epoch<OLD.sync_epoch THEN
  RAISE EXCEPTION 'immutable procurement identity or revision regression' USING ERRCODE='23514';
  END IF; RETURN NEW;
 END;
@@ -46,18 +46,52 @@ CREATE INDEX IF NOT EXISTS procurement_warehouses_account_status ON app.procurem
 
 CREATE TABLE IF NOT EXISTS app.warehouse_sku_mapping (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), account_id uuid NOT NULL REFERENCES app.procurement_accounts(id) ON DELETE RESTRICT,
- store_id uuid NOT NULL REFERENCES app.meli_store_connections(id) ON DELETE RESTRICT,
+ store_id uuid NOT NULL,
  parent_seller_id text NOT NULL CHECK(parent_seller_id=btrim(parent_seller_id) AND octet_length(parent_seller_id) BETWEEN 1 AND 128),
  site_id text NOT NULL CHECK(site_id ~ '^[A-Z]{3,8}$'),
  logistic_type text NOT NULL CHECK(char_length(logistic_type) BETWEEN 1 AND 40),
  child_seller_id text NOT NULL CHECK(child_seller_id=btrim(child_seller_id) AND octet_length(child_seller_id) BETWEEN 1 AND 128),
  item_id text NOT NULL CHECK(item_id=btrim(item_id) AND octet_length(item_id) BETWEEN 1 AND 128),
- variant_key text NOT NULL CHECK(variant_key='single' OR variant_key ~ '^variation:.{1,128}$'),
+ variant_key text NOT NULL CHECK(variant_key='single' OR (variant_key ~ '^variation:[0-9]+),
+ goods_id text NOT NULL CHECK(goods_id=btrim(goods_id) AND octet_length(goods_id) BETWEEN 1 AND 128),
+ goods_sku_id text NOT NULL CHECK(goods_sku_id=btrim(goods_sku_id) AND octet_length(goods_sku_id) BETWEEN 1 AND 128),
+ spec_summary text NOT NULL DEFAULT '' CHECK(octet_length(spec_summary)<=1024), outer_id text CHECK(outer_id IS NULL OR (outer_id=btrim(outer_id) AND octet_length(outer_id) BETWEEN 1 AND 128)),
+ unit_ratio integer NOT NULL DEFAULT 1 CHECK(unit_ratio=1),
+ unit_cost_cny numeric CHECK(unit_cost_cny IS NULL OR (unit_cost_cny BETWEEN 0 AND 99999999999999.99 AND unit_cost_cny=trunc(unit_cost_cny,2))),
+ status text NOT NULL DEFAULT 'confirmed' CHECK(status IN ('confirmed','invalid')),
+ confirmed_by uuid NOT NULL, confirmed_at timestamptz NOT NULL,
+ revision bigint NOT NULL DEFAULT 1 CHECK(revision>0), auth_revision bigint NOT NULL CHECK(auth_revision>0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS warehouse_sku_mapping_active_sale_key ON app.warehouse_sku_mapping(account_id,parent_seller_id,site_id,logistic_type,child_seller_id,item_id,variant_key) WHERE status='confirmed';
+CREATE INDEX IF NOT EXISTS warehouse_sku_mapping_goods_sku ON app.warehouse_sku_mapping(account_id,goods_sku_id);
+
+CREATE TABLE IF NOT EXISTS app.warehouse_stock_cache (
+ account_id uuid NOT NULL, warehouse_id text NOT NULL,
+ goods_sku_id text NOT NULL CHECK(goods_sku_id=btrim(goods_sku_id) AND octet_length(goods_sku_id) BETWEEN 1 AND 128),
+ goods_id text NOT NULL CHECK(goods_id=btrim(goods_id) AND octet_length(goods_id) BETWEEN 1 AND 128),
+ outer_id text CHECK(outer_id IS NULL OR (outer_id=btrim(outer_id) AND octet_length(outer_id) BETWEEN 1 AND 128)), goods_sku_warehouse_id text CHECK(goods_sku_warehouse_id IS NULL OR (goods_sku_warehouse_id=btrim(goods_sku_warehouse_id) AND octet_length(goods_sku_warehouse_id) BETWEEN 1 AND 128)),
+ stock bigint CHECK(stock IS NULL OR stock>=0), available bigint CHECK(available IS NULL OR available>=0),
+ locked bigint CHECK(locked IS NULL OR locked>=0), on_way bigint CHECK(on_way IS NULL OR on_way>=0),
+ observed_at timestamptz NOT NULL, sync_epoch bigint NOT NULL CHECK(sync_epoch>0),
+ auth_revision bigint NOT NULL CHECK(auth_revision>0), warehouse_revision bigint NOT NULL CHECK(warehouse_revision>0),
+ status text NOT NULL CHECK(status IN ('current','stale')),
+ PRIMARY KEY(account_id,warehouse_id,goods_sku_id),
+ FOREIGN KEY(account_id,warehouse_id) REFERENCES app.procurement_warehouses(account_id,warehouse_id) ON DELETE RESTRICT,
+ CHECK(status<>'current' OR available IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS warehouse_stock_cache_sku_warehouse ON app.warehouse_stock_cache(account_id,goods_sku_id,warehouse_id);
+ALTER TABLE app.procurement_accounts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app.procurement_warehouses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app.warehouse_sku_mapping ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app.warehouse_stock_cache ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON app.procurement_accounts,app.procurement_warehouses,app.warehouse_sku_mapping,app.warehouse_stock_cache FROM PUBLIC;
+COMMENT ON TABLE app.warehouse_stock_cache IS 'Latest HXY stock observation only; not a reservation or inventory ledger.';
+ AND octet_length(variant_key)<=128)),
  goods_id text NOT NULL CHECK(goods_id=btrim(goods_id) AND octet_length(goods_id) BETWEEN 1 AND 128),
  goods_sku_id text NOT NULL CHECK(goods_sku_id=btrim(goods_sku_id) AND octet_length(goods_sku_id) BETWEEN 1 AND 128),
  spec_summary text NOT NULL DEFAULT '', outer_id text,
  unit_ratio integer NOT NULL DEFAULT 1 CHECK(unit_ratio=1),
- unit_cost_cny numeric(16,2) CHECK(unit_cost_cny IS NULL OR (unit_cost_cny BETWEEN 0 AND 99999999999999.99 AND unit_cost_cny=trunc(unit_cost_cny,2))),
+ unit_cost_cny numeric CHECK(unit_cost_cny IS NULL OR (unit_cost_cny BETWEEN 0 AND 99999999999999.99 AND unit_cost_cny=trunc(unit_cost_cny,2))),
  status text NOT NULL DEFAULT 'confirmed' CHECK(status IN ('confirmed','invalid')),
  confirmed_by uuid NOT NULL, confirmed_at timestamptz NOT NULL,
  revision bigint NOT NULL DEFAULT 1 CHECK(revision>0), auth_revision bigint NOT NULL CHECK(auth_revision>0)
