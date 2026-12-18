@@ -14,6 +14,7 @@ import (
 // alias-lock protocol, RLS/role proof, or runtime reader integration.
 func TestPERFC2DBRevisionFence(t *testing.T) {
 	t.Run("unknown_failfast", TestPERFC2UnknownFailFastAdmission)
+	t.Run("unknown_commit_contention", perfC2UnknownCommitContention)
 	t.Run("writer_role_fence", perfC2WriterRoleFence)
 	t.Run("physical_protocol", perfC2PhysicalProtocol)
 	t.Run("intent_protocol", perfC2IntentProtocol)

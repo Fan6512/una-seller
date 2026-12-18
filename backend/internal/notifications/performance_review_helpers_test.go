@@ -250,7 +250,7 @@ func (perfAdmissionTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 		case data.SQL == "begin":
 			trace.acquire = now.Sub(trace.started)
 			trace.stage = "begin"
-		case strings.Contains(data.SQL, "pg_advisory_xact_lock"):
+		case strings.Contains(data.SQL, "pg_advisory_xact_lock") || strings.Contains(data.SQL, "pg_try_advisory_xact_lock"):
 			trace.stage = "admission"
 		case data.SQL == webhookReceiptSQL:
 			trace.stage = "receipt_sql"
