@@ -57,6 +57,24 @@ jobs:
           free -b
           df -B1 .
           test -z "$(gofmt -l internal/notifications/performance_*_test.go)"
+      - name: F1 controlled ACK deadline and fenced readback
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/wh-perf-f1-controlled.log"
+          echo "F1 diagnostic checkout=$(git rev-parse HEAD)"
+          go test -race -v -p 1 -count=1 -run '^TestPERFF1DiagnosticReproduction$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          grep -Eq '^--- PASS: TestPERFF1DiagnosticReproduction ' "$report"
+          for name in control pool admission_lock commit_delay lost_reply; do
+            grep -Fq -- "--- PASS: TestPERFF1DiagnosticReproduction/$name (" "$report"
+            test "$(grep -c "WH-PERF-F1 controlled case=$name " "$report")" -eq 1
+          done
+          grep -Fq 'controlled case=control status=200 reason=committed' "$report"
+          grep -Fq 'controlled case=pool status=503 reason=persistence_unresolved stage=acquire' "$report"
+          grep -Fq 'controlled case=admission_lock status=503 reason=persistence_unresolved stage=admission' "$report"
+          grep -Fq 'controlled case=commit_delay status=503 reason=persistence_unresolved stage=commit' "$report"
+          grep -Eq 'controlled case=lost_reply .*readback=present_without_ack generation=1 ' "$report"
+          echo "F1 controlled diagnostic 5/5 PASS; original ACK gate unchanged"
       - name: Run three isolated baseline rounds with evidence
         run: |
           set -euo pipefail
@@ -205,3 +223,36 @@ jobs:
           done
           test "$closure_failed" -eq 0
           echo "WH-PERF-01A closure 3 rounds, 4 commercial + 12 burst + 4 contract + 3 contention + 2 readback + 1 late-generation per round PASS; no skips"
+
+      - name: F1 paired open_r500 reproduction and monitor control
+        if: ${{ !cancelled() }}
+        env:
+          WH_PERF_F1_COMPARE: '1'
+        run: |
+          set -euo pipefail
+          failures=0
+          for round in 1 2 3; do
+            # Alternate order to avoid systematic warm-up bias.
+            cases=(open_r500 open_r500_no_monitor)
+            if [[ "$round" == 2 ]]; then cases=(open_r500_no_monitor open_r500); fi
+            for name in "${cases[@]}"; do
+              report="$RUNNER_TEMP/wh-perf-f1-compare-$round-$name.log"
+              echo "F1 reproduction round=$round case=$name checkout=$(git rev-parse HEAD)"
+              if ! go test -v -p 1 -count=1 -run "^TestNotificationPostgresPerformanceTraffic$/^$name$" ./internal/notifications | tee "$report"; then
+                failures=$((failures+1))
+                echo "F1 reproduction round=$round case=$name FAIL retained"
+                continue
+              fi
+              if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report" ||
+                 ! grep -Fq -- "--- PASS: TestNotificationPostgresPerformanceTraffic/$name (" "$report" ||
+                 [[ "$(grep -c "WH-PERF-F1 traffic_diagnostic case=$name " "$report")" != 1 ]] ||
+                 [[ "$(grep -c "WH-PERF-01A traffic_accounting case=$name " "$report")" != 1 ]]; then
+                failures=$((failures+1))
+                echo "F1 reproduction round=$round case=$name evidence missing FAIL"
+                continue
+              fi
+              echo "F1 reproduction round=$round case=$name PASS"
+            done
+          done
+          echo "F1 paired reproduction rounds=3 cases=6 failures=$failures; no failed round replaced"
+          test "$failures" -eq 0

@@ -131,6 +131,83 @@ jobs:
           go test -p 1 ./...
           go build ./...
 
+
+      - name: WH-PERF isolated evidence
+        env:
+          PERF_PR: ${{ github.event.pull_request.number }}
+          PERF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          : "${TEST_DATABASE_URL:?PG17 test database is required}"
+          echo "Evidence checkout: $(git rev-parse HEAD)"
+          echo "Event=$GITHUB_EVENT_NAME run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT"
+          base_known=false
+          if [[ "$PERF_BASE" =~ ^[0-9a-f]{40}$ ]] && git fetch --no-tags --depth=1 origin "$PERF_BASE"; then
+            base_known=true
+          fi
+          required() {
+            local number="$1" file="$2"
+            if [[ "$PERF_PR" == "$number" || -f "$file" ]] ||
+               { [[ "$base_known" == true ]] && git cat-file -e "$PERF_BASE:backend/$file" 2>/dev/null; }; then
+              [[ -f "$file" ]] || { echo "Missing required WH-PERF fixture: $file" >&2; exit 1; }
+              return 0
+            fi
+            return 1
+          }
+          verify_case() {
+            local pkg="$1" name="$2" report="$3"
+            shift 3
+            go test "$@" -v -p 1 -count=1 -run "^${name}$" "$pkg" | tee "$report"
+            if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+              echo "WH-PERF evidence includes skipped or failed cases"
+              exit 1
+            fi
+            grep -Fq -- "--- PASS: $name (" "$report"
+          }
+          if required 288 internal/notifications/perf_f1_queue_matrix_test.go; then
+            report="$RUNNER_TEMP/wh-perf-f1-matrix.log"
+            verify_case ./internal/notifications TestPERFF1QueueConcurrencyMatrix "$report"
+            [[ "$(grep -c 'PERF-F1 matrix_round slots=' "$report")" == 18 ]]
+            [[ "$(grep -c 'PERF-F1 queue_matrix slots=' "$report")" == 6 ]]
+            for slots in 1 2 4 8 16 32; do
+              grep -Fq -- "--- PASS: TestPERFF1QueueConcurrencyMatrix/slots_$slots (" "$report"
+              [[ "$(grep -c "PERF-F1 queue_matrix slots=$slots jobs=64 .*rounds=3 total_jobs=192 " "$report")" == 1 ]]
+              for round in 1 2 3; do
+                grep -Fq -- "--- PASS: TestPERFF1QueueConcurrencyMatrix/round_${round}_slots_$slots (" "$report"
+              done
+            done
+            verify_case ./internal/notifications TestPERFF1QueueConcurrencyMatrix "$RUNNER_TEMP/wh-perf-f1-race.log" -race
+            [[ -f internal/notifications/perf_f1_fifth_test.go ]]
+            verify_case ./internal/notifications TestPERFF1FifthRealFinishProof "$RUNNER_TEMP/wh-perf-f1-fifth.log" -race
+            grep -Fq 'PERF-F1 fifth real_finish_proof PASS' "$RUNNER_TEMP/wh-perf-f1-fifth.log"
+          fi
+          if required 289 internal/notifications/perf_c2_db_revision_fence_test.go; then
+            report="$RUNNER_TEMP/wh-perf-c2.log"
+            verify_case ./internal/notifications TestPERFC2DBRevisionFence "$report" -race
+            grep -Fq 'missing_revision_sqlstate=P0001 source_unchanged=true proof_absent=true' "$report"
+            for name in concurrent_disconnect candidate_rls_role; do
+              grep -Fq -- "--- PASS: TestPERFC2DBRevisionFence/$name (" "$report"
+            done
+            [[ -f internal/notifications/perf_c2_fifth_test.go ]]
+            verify_case ./internal/notifications TestPERFC2FifthWriterInventory "$RUNNER_TEMP/wh-perf-c2-fifth.log" -race
+            grep -Fq 'PERF-C2 fifth writer_inventory PASS' "$RUNNER_TEMP/wh-perf-c2-fifth.log"
+          fi
+          if required 290 internal/meli/perf_f3a_discovery_cost_test.go; then
+            report="$RUNNER_TEMP/wh-perf-f3a-discovery.log"
+            verify_case ./internal/meli TestPERFF3ADiscoveryPaginationCost "$report"
+            grep -Fq 'discovery_extended samples=20 physical_gets=40 gets_per_task=2' "$report"
+            grep -Fq 'pagination_faults empty_gets=1 shrink_gets=1 upstream_429_gets=1 cooldown_gets=0 PASS' "$report"
+            grep -Fq 'sweep_worker_task samples=1 physical_gets=3 search_gets=1 detail_gets=2 retry_gets=1' "$report"
+            [[ -f internal/meli/perf_f3a_mock_cost_test.go && -f internal/meli/perf_f3a_fifth_test.go ]]
+            verify_case ./internal/meli TestPERFF3AMockReadCosts "$RUNNER_TEMP/wh-perf-f3a-wrapper.log"
+            for spec in 'order_two_reads samples=5 physical_gets=10' 'import_two_reads samples=5 physical_gets=10' 'listing_direct_read samples=5 physical_gets=5'; do
+              grep -Fq "mock_wrapper=$spec" "$RUNNER_TEMP/wh-perf-f3a-wrapper.log"
+            done
+            grep -Fq 'local_busy_gets=0 upstream_429_gets=1 cooldown_gets=0 PASS' "$RUNNER_TEMP/wh-perf-f3a-wrapper.log"
+            verify_case ./internal/meli TestPERFF3AFifthCoordinatorContention "$RUNNER_TEMP/wh-perf-f3a-fifth.log" -race
+            grep -Fq 'PERF-F3A fifth shared_contention PASS' "$RUNNER_TEMP/wh-perf-f3a-fifth.log"
+          fi
+
       - name: WH-01B3 committed receipt and bounded topic evidence
         run: |
           set -euo pipefail
