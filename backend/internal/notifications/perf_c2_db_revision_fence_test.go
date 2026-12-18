@@ -15,9 +15,14 @@ import (
 func TestPERFC2DBRevisionFence(t *testing.T) {
 	t.Run("physical_protocol", perfC2PhysicalProtocol)
 	t.Run("intent_protocol", perfC2IntentProtocol)
+	t.Run("global_candidates", perfC2GlobalCandidates)
+	t.Run("attempt_evidence", perfC2AttemptEvidence)
 	ctx, p := testDatabase(t)
 	seedStores(t, ctx, p)
 	defer cleanStores(t, ctx, p)
+	t.Run("legacy_catalog", func(t *testing.T) {
+		perfC2Catalog(t, ctx, p)
+	})
 	mustExec(t, ctx, p, `CREATE TABLE public.perf_c2_db_revision (
 		store_id uuid PRIMARY KEY REFERENCES app.meli_store_connections(id) ON DELETE CASCADE,
 		revision bigint NOT NULL CHECK (revision>0))`)
@@ -41,6 +46,9 @@ func TestPERFC2DBRevisionFence(t *testing.T) {
 		FOR EACH ROW EXECUTE FUNCTION public.perf_c2_bump_revision()`)
 	t.Cleanup(func() {
 		mustExec(t, ctx, p, `DROP TRIGGER perf_c2_db_revision_trigger ON app.meli_store_connections`)
+	})
+	t.Run("page_revision", func(t *testing.T) {
+		perfC2PageRevision(t, ctx, p)
 	})
 	// A legacy writer which knows nothing about the protocol still bumps
 	// the revision for covered authority columns; rollback restores both.

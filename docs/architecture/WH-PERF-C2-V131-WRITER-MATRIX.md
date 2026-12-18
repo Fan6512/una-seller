@@ -49,4 +49,48 @@
 
 ## 4. 退出边界
 
-本批 Race 入口 TestPERFC2DBRevisionFence 下 physical_protocol 和 intent_protocol。须核对精确 HEAD 的原始日志与无跳过结果。锁 ID 为注入值，未执行真实 Claim、账本、跨进程故障或迁移。尚缺动态 SQL、运维与 CLI、全部投影及隐式锁、角色实物、连接调用者预算和 S-01～03 完整负控。保留 #290 只读、#287/#292 合成冻结。禁止把本批作为阶段1退出或联合实现批准。
+本批 Race 入口 TestPERFC2DBRevisionFence 下 physical_protocol、intent_protocol、global_candidates、page_revision、attempt_evidence。须核对精确 HEAD 的原始日志与无跳过结果。锁 ID 为注入值，未执行真实 Claim、账本、跨进程故障或迁移。尚缺动态 SQL、运维与 CLI、全部投影及隐式锁、角色实物、连接调用者预算和 S-01～03 完整负控。保留 #290 只读、#287/#292 合成冻结。禁止把本批作为阶段1退出或联合实现批准。
+
+### 补充反例的证据边界
+
+| 用例 | 隔离验证 | 仍须证明 |
+|---|---|---|
+| global_candidates | 回滚事务内两名非 owner 角色各自只见一条 shared。候选视图在全局判歧义，布尔输出均拒绝；同一 store 重复行仅正确租户通过 | 固定测试视图由建表者持有，仅示范可见性差异。实际受限函数、非特权身份和泄露负控另验 |
+| page_revision | 使用现有测试触发器与真实店铺表，在同一事务模拟断开重连，临时游标仅新世代能推进一次 | 旧 GET 与真实跨连接重绑交错、全页锁与回滚 |
+| attempt_evidence | savepoint 注入回滚和同事件重投，检查事件存在但原 attempt 未证实 | 两次真实提交、网络断链、过期证据与原 writer fence |
+
+全部新角色、关系及临时变更均限隔离测试，回滚清理。禁止将临时 proof 表的单行结构直接用于多次重复请求的生产凭据。
+
+## 5. 固定源码的隐式依赖证据
+
+backend/internal/notifications 下 worker.go:198–220 在 Claim 内同时包含过期清理与候选 UPDATE；目标先拆开过期维护，独立声明 operation。finish:294–308 先锁 job 再 Apply，需提前盘点每个 LocalWriter 触及的父行、冲突键和业务版本。retry:371/394 涉及 job 和 cooldown。discovery.go:62/149/180–182/204/230/260 涉及店铺读锁、进度创建、认领与更新。compensation.go:102 复用 enqueue。activation.go 的结构检查不作为写路径。postgres.go:330–341 清理三类对象都须复核旧世代和实际删除量。
+
+backend/migrations/0002:52 已启用连接表 RLS，仅凭此不能判断运行身份。以下按固定源码逐行提取 23 处直接外键声明（其中 21 处 CASCADE），包含复合键，可能存在后续替换。legacy_catalog 只读查询迁移后隔离库 pg_constraint，输出实际约束名、定义、校验状态并要求保留 0014 三项历史负控。文本计数不得冒充有效外键数量或生产权限。
+
+| 迁移及行号 | app 子表 | 删除动作 |
+|---|---|---|
+| 0003:2 | meli_published_listings | CASCADE |
+| 0003:11 | meli_listing_syncs | CASCADE |
+| 0004:3 | meli_orders | CASCADE |
+| 0004:38 | meli_order_syncs | CASCADE |
+| 0004:67 | meli_order_skips | CASCADE |
+| 0004:83 | meli_order_resets | CASCADE |
+| 0012:7 | meli_cbt_c0_evidence | CASCADE |
+| 0014:5 | meli_notification_inbox | CASCADE |
+| 0014:28 | meli_notification_jobs | CASCADE |
+| 0014:67 | meli_notification_cooldowns | CASCADE |
+| 0016:21 | meli_customer_notifications | CASCADE |
+| 0017:17 | meli_claim_notifications | CASCADE |
+| 0017:38 | meli_item_notifications | CASCADE |
+| 0019:4 | meli_order_discovery | CASCADE |
+| 0021:6 | cbt_publication_inputs | 默认 |
+| 0021:23 | cbt_publication_attempts | 默认 |
+| 0028:13 | meli_listing_tasks | CASCADE |
+| 0029:5 | meli_listing_sync_runs | CASCADE |
+| 0044:20 | user_hidden_store_sites | CASCADE |
+| 0045:4 | after_sales_replies | CASCADE |
+| 0046:8 | meli_claim_actions | CASCADE |
+| 0046:41 | meli_claim_actions | CASCADE |
+| 0046:102 | meli_claim_action_seals | CASCADE |
+
+删除控制须同时清点间接引用、用户父表、角色成员关系与表外运维入口；不可直接把所有业务级联统一替换。真实改动归后续独立迁移裁决。
