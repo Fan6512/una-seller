@@ -35,14 +35,17 @@ func TestPERFC2UnknownFailFastAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer contender.Rollback(ctx)
+	defer func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		_ = contender.Rollback(cleanup)
+	}()
 	var synchronous string
 	var acquired bool
 	err = contender.QueryRow(requestCtx, `SELECT
 		set_config('synchronous_commit','on',true),
 		pg_try_advisory_xact_lock($1)`, int64(queueAdmissionLock)).Scan(&synchronous, &acquired)
 	if err != nil {
-		_ = contender.Rollback(context.Background())
 		t.Fatalf("non-blocking admission probe failed: %v", err)
 	}
 	elapsed := time.Since(started)
@@ -50,11 +53,9 @@ func TestPERFC2UnknownFailFastAdmission(t *testing.T) {
 		t.Fatalf("synchronous_commit=%q", synchronous)
 	}
 	if acquired {
-		_ = contender.Rollback(context.Background())
 		t.Fatal("contender unexpectedly acquired the held admission lock")
 	}
 	if elapsed >= ackBudget {
-		_ = contender.Rollback(context.Background())
 		t.Fatalf("busy admission result consumed ACK budget: %s", elapsed)
 	}
 	if err := contender.Rollback(ctx); err != nil {
@@ -78,11 +79,11 @@ func TestPERFC2UnknownFailFastAdmission(t *testing.T) {
 	}
 	defer retry.Rollback(ctx)
 	var retryAcquired bool
-	if err := retry.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1)`,
-		int64(queueAdmissionLock)).Scan(&retryAcquired); err != nil {
+	if err := retry.QueryRow(ctx, `SELECT set_config('synchronous_commit','on',true), pg_try_advisory_xact_lock($1)`,
+		int64(queueAdmissionLock)).Scan(&synchronous, &retryAcquired); err != nil {
 		t.Fatal(err)
 	}
-	if !retryAcquired {
+	if !retryAcquired || synchronous != "on" {
 		t.Fatal("retry could not acquire released admission lock")
 	}
 	event := Event{
@@ -101,10 +102,14 @@ func TestPERFC2UnknownFailFastAdmission(t *testing.T) {
 	if err := retry.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// Explicit redelivery on the original path must dedupe, not advance again.
+	assertACK(t, testReceiver(t, p), 200, testOrder, resource, testChildA, "perf-c2-unknown-retry")
 	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_inbox
-		WHERE store_id=$1 AND resource_id=$2`, testStoreA, resource)
+		WHERE store_id=$1 AND owner_user_id=$2 AND parent_seller_id=$3 AND application_id=$4
+		AND notification_user_id=$5 AND topic=$6 AND resource_id=$7 AND event_key=$8`,
+		testStoreA, testOwnerA, testParentA, testApp, testChildA, testOrder, resource, event.Key)
 	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs
-		WHERE store_id=$1 AND resource_id=$2`, testStoreA, resource)
+		WHERE store_id=$1 AND resource_id=$2 AND generation=1`, testStoreA, resource)
 
-	t.Logf("PERF-C2 unknown fail-fast experiment PASS busy_result=%s retry=committed receipt_job_pair=1; production wiring NOT TESTED", elapsed)
+	t.Logf("PERF-C2 unknown fail-fast experiment PASS busy_result=%s retry=committed redelivery_generation=1 receipt_job_pair=1; production wiring NOT TESTED", elapsed)
 }

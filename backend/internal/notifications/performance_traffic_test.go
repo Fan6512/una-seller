@@ -80,9 +80,20 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 		{"open_r100_d50", 100, 32, 50},
 		{"open_r100_d90", 100, 32, 90},
 		{"open_r100_no_monitor", 100, 32, 0},
+		{"open_r100_traced", 100, 32, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			p := p
+			traced := tc.name == "open_r100_traced"
+			if traced {
+				// Separate pool, identical configuration; original baseline
+				// cases retain their uninstrumented pool and load parameters.
+				// This is the last case; close the old pool rather than
+				// retaining extra idle connections during the comparison.
+				p = perfTracedPool(t, ctx, p)
+				t.Log("C2 UNKNOWN trace comparison: new pool, original limits, 100 rps, 32 client slots, same receiver; cold-pool/order effects not isolated")
+			}
 			perfResetQueues(t, ctx, p)
 			p.Observations = NewReceiptObservations()
 			h, err := NewReceiverForTopics(testApp, token, perfTrackedSink{p}, topics)
@@ -111,6 +122,19 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 			if err := p.DB.QueryRow(ctx, "SELECT coalesce(sum(generation),0)::int FROM app.meli_notification_jobs").Scan(&beforeGeneration); err != nil {
 				t.Fatal(err)
 			}
+			// Server-side evidence survives a lost client response. Only the
+			// traced comparison uses this additional per-request observer.
+			var serverTrace sync.Map
+			if traced {
+				inner := h
+				h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					inner.ServeHTTP(w, r)
+					serverTrace.Store(r.Header.Get("X-Perf-Request"), [4]string{
+						w.Header().Get("X-Perf-Stage"), w.Header().Get("X-Perf-Error"),
+						w.Header().Get("X-Perf-Phases"), w.Header().Get("X-Perf-Backend"),
+					})
+				})
+			}
 			server := httptest.NewServer(h)
 			defer server.Close()
 			client := server.Client()
@@ -120,12 +144,13 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 				n = tc.rate * 2
 			}
 			type sample struct {
-				status    int
-				duplicate bool
-				latency   time.Duration
-				lag       time.Duration
-				identity  perfIdentity
-				reason    string
+				status                          int
+				duplicate                       bool
+				latency                         time.Duration
+				lag                             time.Duration
+				identity                        perfIdentity
+				reason                          string
+				stage, failure, phases, backend string
 			}
 			results := make([]sample, n)
 			slots := make(chan struct{}, tc.concurrency)
@@ -211,14 +236,18 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 						return
 					}
 					req.Header.Set(ingressHeader, token)
+					if traced {
+						req.Header.Set("X-Perf-Request", fmt.Sprint(i))
+					}
 					began := time.Now()
 					resp, err := client.Do(req)
 					if err != nil {
-						results[i] = sample{status: -2, latency: time.Since(began), lag: began.Sub(scheduled), reason: "transport_unresolved"}
+						results[i] = sample{status: -2, latency: time.Since(began), lag: began.Sub(scheduled), reason: "transport_unresolved", identity: identity(child, topic, resource, event), duplicate: duplicate}
 						return
 					}
 					resp.Body.Close()
-					results[i] = sample{status: resp.StatusCode, duplicate: duplicate, latency: time.Since(began), lag: began.Sub(scheduled), identity: identity(child, topic, resource, event), reason: resp.Header.Get("X-Perf-Reason")}
+					results[i] = sample{status: resp.StatusCode, duplicate: duplicate, latency: time.Since(began), lag: began.Sub(scheduled), identity: identity(child, topic, resource, event), reason: resp.Header.Get("X-Perf-Reason"),
+						stage: resp.Header.Get("X-Perf-Stage"), failure: resp.Header.Get("X-Perf-Error"), phases: resp.Header.Get("X-Perf-Phases"), backend: resp.Header.Get("X-Perf-Backend")}
 				})
 			}
 			launchWall := time.Since(start)
@@ -270,6 +299,54 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 			t.Logf("WH-PERF-01A traffic_accounting case=%s scheduled=%d sent=%d transport_unresolved=%d persistence_unresolved=%d client_drop=%d peak_client_inflight=%d launch_wall=%s drain_wall=%s rejected_reasons=%v", tc.name, n, n-dropped, transport, unresolved, dropped, peak.Load(), launchWall, wall, reasons)
 			t.Logf("WH-PERF-01A traffic_latency case=%s new=(%s) duplicate=(%s) rejected=(%s)", tc.name, perfLatency(newLatency), perfLatency(duplicateLatency), perfLatency(rejectedLatency))
 			if transport != 0 || unresolved != 0 {
+				// No redelivery or repair. Close waits for the HTTP handlers.
+				// The original UNKNOWN gate still fails even if a row is found.
+				server.Close()
+				for i, result := range results {
+					if result.status != -2 && result.reason != "persistence_unresolved" {
+						continue
+					}
+					if observed, ok := serverTrace.Load(fmt.Sprint(i)); ok {
+						phases := observed.([4]string)
+						result.stage, result.failure, result.phases, result.backend = phases[0], phases[1], phases[2], phases[3]
+						results[i] = result
+					}
+					if !traced {
+						result.stage, result.phases, result.backend = "untraced", "", ""
+					}
+					t.Logf("C2 UNKNOWN original case=%s request=%d status=%d reason=%s stage=%s error=%s phases=%s backend=%s identity=%+v", tc.name, i, result.status, result.reason, result.stage, result.failure, result.phases, result.backend, result.identity)
+				}
+				probeCtx, cancelProbe := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancelProbe()
+				probe, probeErr := pgx.ConnectConfig(probeCtx, p.DB.Config().ConnConfig.Copy())
+				if probeErr != nil {
+					t.Fatalf("UNKNOWN: independent observer unavailable: %v", probeErr)
+				}
+				defer probe.Close(probeCtx)
+				fence, fenceErr := probe.Begin(probeCtx)
+				if fenceErr != nil {
+					t.Fatalf("UNKNOWN: observer transaction unavailable: %v", fenceErr)
+				}
+				defer fence.Rollback(probeCtx)
+				if fenceErr = lockAdmission(probeCtx, fence, pgx.QueryExecModeExec); fenceErr != nil {
+					t.Fatalf("UNKNOWN: cannot establish original writer exclusion: %v", fenceErr)
+				}
+				actual := perfReadReceiptSet(t, probeCtx, fence)
+				for i, result := range results {
+					if result.status != -2 && result.reason != "persistence_unresolved" {
+						continue
+					}
+					// Presence is event evidence, not attempt commit proof. A
+					// reused backend PID is not the original transaction ID.
+					known := traced && result.backend != "" && result.backend != "0"
+					active := -1
+					if known {
+						if err := fence.QueryRow(probeCtx, "SELECT count(*)::int FROM pg_stat_activity WHERE datname=current_database() AND pid::text=$1 AND xact_start IS NOT NULL", result.backend).Scan(&active); err != nil {
+							t.Fatalf("UNKNOWN: backend activity evidence unavailable: %v", err)
+						}
+					}
+					t.Logf("C2 UNKNOWN readback case=%s request=%d original_status=%d present_at_fence=%t identity_already_expected=%t backend_active_tx=%d backend_known=%t pool_acquired_after_drain=%d", tc.name, i, result.status, actual[result.identity], expected[result.identity], active, known, p.DB.Stat().AcquiredConns())
+				}
 				t.Fatal("unresolved transport/persistence outcome; do not infer rollback or claim complete identity conservation")
 			}
 			perfAssertReceiptSet(t, ctx, p, expected)
