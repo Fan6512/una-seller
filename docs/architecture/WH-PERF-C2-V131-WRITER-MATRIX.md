@@ -94,3 +94,12 @@ backend/migrations/0002:52 已启用连接表 RLS，仅凭此不能判断运行�
 | 0046:102 | meli_claim_action_seals | CASCADE |
 
 删除控制须同时清点间接引用、用户父表、角色成员关系与表外运维入口；不可直接把所有业务级联统一替换。真实改动归后续独立迁移裁决。
+
+
+## 6. 阶段1增量证据与权限负控（2026-12-18）
+
+- 历史候选 `2e235ff7`：[常规 CI](https://github.com/Fan6512/una-seller/actions/runs/50204744321/job/154834689978) 在 WH-PERF Race 专项通过后取消，TestPERFC2DBRevisionFence 及8个子用例 PASS；迁移后目录直接外键23项（21 CASCADE），不代表已实施删除栅栏。[PG17 baseline](https://github.com/Fan6512/una-seller/actions/runs/50204744260/job/154834464990) open_r100 200 sent / 161 ACK / 37 pre_enqueue_503 / 2 persistence_unresolved；未记录逐请求最终真相，不推断回滚。完整 CI CANCELLED；历史失败保留。
+- 后续候选 `70ae1a07`：[PG17 baseline](https://github.com/Fan6512/una-seller/actions/runs/50206096644) SUCCESS，不冲抵上述失败；[Go Backend](https://github.com/Fan6512/una-seller/actions/runs/50206096596/job/154838967183) FAIL，TestPERFC2UnknownFailFastAdmission 重试使用非64字符 event_key，SQLSTATE 23514。修复为既有真实事件身份哈希；补充失败路径回滚、同步提交检查，沿用 ackBudget，非阻塞测试只验证已知未提交的安全分支，不做新的性能实验。
+- writer_role_fence：在隔离数据库回滚事务创建非登录候选角色、继承组、非表所有者 SECURITY DEFINER owner、FORCE RLS 和受限版本化函数；旧直接/继承/间接写先做正控，撤权后精确 42501，新角色无直接 DML，旧 epoch 零写、正确 epoch 仅一笔。实际生产角色、跨连接旧事务排空、真实旧二进制、全部 writer/FK/trigger 均未证明。候选角色与表仅 test-only，不是迁移。
+- 物流投影隐式锁反例：order notification 先 upsert 一个订单，再由同运单回退路径寻找其他订单，两个事务可能各自持有不同订单后再交叉等待。阶段1要求提前声明真实订单/运单全集、实际物理键最强模式全序，取锁后重新发现及比较全集；变化则整笔回滚，不允许在持有 Rank4 后扩展前序锁集。实际 LocalWriter/手工同步/物流回退路径的双连接验证尚待交付。
+- F-02/F-05 保持原责任阶段，真实持久化、连接预算、旧二进制拒写、全部 writer 及隐式锁仍 HOLD。无 R3、无性能调参、无生产接线。

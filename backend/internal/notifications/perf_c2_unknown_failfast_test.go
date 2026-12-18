@@ -21,19 +21,21 @@ func TestPERFC2UnknownFailFastAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer holder.Rollback(ctx)
 	if _, err := holder.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, int64(queueAdmissionLock)); err != nil {
 		t.Fatal(err)
 	}
 
 	// Match the receiver's hard deadline. A non-blocking lock attempt must
 	// return a definite busy result without entering receipt SQL or COMMIT.
-	requestCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	requestCtx, cancel := context.WithTimeout(ctx, ackBudget)
 	defer cancel()
 	started := time.Now()
 	contender, err := p.DB.Begin(requestCtx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer contender.Rollback(ctx)
 	var synchronous string
 	var acquired bool
 	err = contender.QueryRow(requestCtx, `SELECT
@@ -44,11 +46,14 @@ func TestPERFC2UnknownFailFastAdmission(t *testing.T) {
 		t.Fatalf("non-blocking admission probe failed: %v", err)
 	}
 	elapsed := time.Since(started)
+	if synchronous != "on" {
+		t.Fatalf("synchronous_commit=%q", synchronous)
+	}
 	if acquired {
 		_ = contender.Rollback(context.Background())
 		t.Fatal("contender unexpectedly acquired the held admission lock")
 	}
-	if elapsed >= 400*time.Millisecond {
+	if elapsed >= ackBudget {
 		_ = contender.Rollback(context.Background())
 		t.Fatalf("busy admission result consumed ACK budget: %s", elapsed)
 	}
@@ -85,7 +90,7 @@ func TestPERFC2UnknownFailFastAdmission(t *testing.T) {
 		UserID:        testChildA,
 		Topic:         testOrder,
 		ResourceID:    resource,
-		Key:           "perf-c2-unknown-retry",
+		Key:           perfEventIdentity(testStoreA, testOwnerA, testParentA, testChildA, testOrder, resource, "perf-c2-unknown-retry").key,
 		ReceivedAt:    time.Now().UTC(),
 	}
 	outcome, err := enqueueReceiptOutcome(ctx, retry, event, "webhook",
