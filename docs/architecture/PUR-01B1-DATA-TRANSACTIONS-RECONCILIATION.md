@@ -1,7 +1,9 @@
-# PUR-01B1 · 采购履约数据、事务、费用对账与迁移合同 V0.4（逻辑合同冻结版）
+# PUR-01B1 · 采购履约数据、事务、费用对账与迁移合同 V0.5（逻辑合同冻结版）
 
 状态：LOGICAL_CONTRACT_FROZEN / PHYSICAL_CONTRACT_HOLD / IMPLEMENTATION_HOLD。负责人批准 FINAL-R1 收尾并冻结 V1.5/B1 V0.4 的业务范围、逻辑数据与安全合同；物理列、约束、实际 writer/锁图、资源预算、fixture 与研发实施仍须分片复审批准。
-上游：[PUR-01B V1.5 冻结版](https://github.com/Fan6512/una-seller/blob/18bcc96fd3c1999e9bb576a05416c451ba3c64f7/docs/architecture/PUR-01B-PROCUREMENT-FULFILLMENT-ARCHITECTURE.md)；[V1.2 历史限定复审](PUR-01B-V1.2-FINAL-DESIGN-REVIEW.md) 保留；最终联合复审基线 25ad3e245b3af5bdda516c74cce0d33195920140，冻结记录见 PUR-01B-V1.5-FINAL-FREEZE.md。
+当前上游为 [V1.5.1 §9](PUR-01B-PROCUREMENT-FULFILLMENT-ARCHITECTURE.md#9-财务及状态投影)。2026-12-18 修订以 5b2b5f56 独立审核为依据，§5 为现行兼容合同，§8 及后续冻结记录保留历史结论。物理实现仍 HOLD。
+
+历史上游：[PUR-01B V1.5 冻结版](https://github.com/Fan6512/una-seller/blob/18bcc96fd3c1999e9bb576a05416c451ba3c64f7/docs/architecture/PUR-01B-PROCUREMENT-FULFILLMENT-ARCHITECTURE.md)；[V1.2 历史限定复审](PUR-01B-V1.2-FINAL-DESIGN-REVIEW.md) 保留；最终联合复审基线 25ad3e245b3af5bdda516c74cce0d33195920140，冻结记录见 PUR-01B-V1.5-FINAL-FREEZE.md。
 源码基线 main 9b210fe4503b77f77fbce005a3e0aea240b896d5。本轮审查基线 V1.4/B1 V0.3 HEAD 5eb3a2df743203eca7db7af3a55a08ad2c1ea822。只解决独立履约记录、单表采购账户、现有财务兼容及两项打包费用候选；保留其余安全合同，增加库存查询、SKU匹配、订单提示和人工库存发货；不建设 WMS。物理命名/类型为候选，不分配迁移号，不执行 DDL。
 
 ## 1. 现行合同与冲突边界
@@ -79,11 +81,33 @@ F-READ：按 canonical account 集中有界查询日期窗、串行分页，复�
 
 F-SAVE：短事务核对当前账号授权/绑定与同步 lease/generation、候选 revision，原子覆盖同一已核范围的两个金额及摘要；旧 worker 不覆盖新数据。首次未知用 NULL；若查询失败、不完整、范围不可比较或返回空，不以空或0覆盖上次可信金额，仅更新状态、原因及最近尝试时间（金额观察时间与尝试时间分开）。已提交成本不因候选变化而变动。只保留当前一行候选和必要摘要，原始流水不落库；本地 commit 未知先回查，重复计算不是追加扣费。
 
-F-CONFIRM：第一阶段只展示候选，两项金额、单位/币种及完整订单归属均已核实、候选状态允许确认时，经用户明确确认后才通过现有成本入口保存。不完整候选仅供查看，用户仍可独立录入自行核实的完整人工金额；禁止一键采用待核实或过期候选。请求包含 candidate revision 与现有财务/采购 revision；服务端按当前 owner/store/site/logistic/seller/order 校验授权，锁现有订单/采购及候选，核对版本与现有金额，拒绝陈旧确认。打包总额只写 meli_orders.packing_cost_cny；采购成本仍写 meli_order_purchases.cost_cny。人工已填成本（含0）保留，只有明确确认替换才改。旧预计/实际利润各自 revision 及净额确认 Hash、日汇率、计算公式不动；接线时若现有 expected revision 未覆盖采购变化等实际竞争，做最小成本 CAS 补强，不能只凭前端版本。现有非 NULL 金额无可靠来源区分时一律保护，不能把自动候选当人工值。M0/M1 不写财务字段。
+F-CONFIRM：第一阶段只展示候选，两项金额、单位/币种及完整订单归属均已核实、候选状态允许确认时，经用户明确确认后才通过现有成本入口保存。不完整候选仅供查看，用户仍可独立录入自行核实的完整人工金额；禁止一键采用待核实或过期候选。请求包含 candidate revision 与现有财务/采购 revision；服务端按当前 owner/store/site/logistic/seller/order 校验授权，锁现有订单/采购及候选，核对版本与现有金额，拒绝陈旧确认。打包总额只写 meli_orders.packing_cost_cny；采购成本仍写 meli_order_purchases.cost_cny。人工已填成本（含0）保留，只有明确确认替换才改。两个 revision 按下文扩展。净额确认 Hash、日汇率与利润公式保持不变。现有非 NULL 金额无可靠来源区分时一律保护，不能把自动候选当人工值。M0/M1 不写财务字段。
 
 自动生效另批：需核实实际币种/单位、稳定流水键或权威订单全量费用合同、完整归属、无重复和冲正语义，且具备明确自动来源及人工覆盖保护。无这些证明则保持候选+人工确认，不为自动化降低门禁。不阻断 D1 只读或经其他门禁验收的代打包。FIN-02A/02B 与 OPS 继续从原有成本字段读取，不新增独立财务投影。
 
 最小测试：重复读取金额不增加；同额合法记录不被随意去重；两类金额精确相加（仅完整核实）；缺项/空读/错误/不同窗口/旧 worker 不清零；异账户同 ID/冲正待核；人工金额并发修改、候选变更、旧客户端写入必须拒绝陈旧确认；旧净额确认、利润与 OPS 汇总保持兼容。
+
+### F-CONFIRM 修订与验收条件（V0.5）
+
+**P1-1 金额投影**。候选两项原值按精确 decimal 保存，验证完整归属、CNY 单位、去重和冲正后先求和，再校验现有列与 Go 输入范围。合计可无损表示为分才允许采用。1.005 + 0.005 可写 1.01，1.005 + 0 禁止采用，转独立人工核实录入。不得逐项舍入、截断或使用浮点数。缺项无确证时保持未知。商品报价 package_fee_cny 不参与任何订单计算。
+
+**P1-2 并发确认**。meli_orders 仅增可空 packing_cost_source，允许 manual、warehouse_confirmed 或 NULL。来源非空要求金额非空，历史 NULL 不回填。expectedProfitRevision 与 orderProfitRevision 均纳入来源和采购行存在标记、采购号、成本、cost_source、updated_at，保留原输入及实际利润汇率条件。expectedProfitEvidence 不变。
+
+预计与实际入口均须提交候选版本、对应财务版本和采购版本（含无行标记）。所有相关写入口先锁同 scope 订单作为共同串行点，依次锁采购行和候选，在同一事务重读并核对授权、有效期、版本、金额及来源。采购新增也须先锁订单，不能依赖锁不存在的行。任一变化返回 conflict，回滚并要求刷新。确认只替换一次打包总额与来源，不改采购金额。验收覆盖无行转有行、并发改采购、候选过期和同金额换来源。实际锁图待 B1B 核验。
+
+**P1-3 库存成本**。重建 0005 的组合约束，manual/extension 必须有 8–40 位数字采购号，仅 inventory 允许且要求 NULL 采购号，须关联已核实的库存履约。未知成本不创建零值行。GetOrderPurchase 返回带来源及可空采购号的库存成本。linked 仅匹配真实采购号，unlinked 仅匹配无采购关联且无库存履约的订单，库存履约单独筛选，成本未确认也归库存。旧人工采购入口遇非 manual 行或库存履约一律 conflict，匹配 updated_at 也不得覆盖。旧客户端无法表示时只读。验证库存有价、未知、普通采购及旧写入冲突，禁止伪造采购号。
+
+**P1-4 历史与旧客户端**。ConfirmExpectedOrderProfit、SetExpectedProfitPackingCost、SaveOrderProfit 共用写入判定。仅明确编辑完整金额才标 manual，仅服务端验证并确认候选才标 warehouse_confirmed。历史非空值含零及旧确认 JSON 独有金额均受保护。预计利润优先读列，列空才沿用原 JSON 回退，实际利润只读列。不得相加或从 JSON 静默回填。仅确认净回款时保留原金额、来源与必要的 JSON 回退值。旧 extra_cny 或预填同额不能证明编辑意图。无法区分意图时保留原值，若请求会改变受保护成本则拒绝并提示刷新。明确替换须展示旧值与新值并再次确认。验证仅 JSON、列与 JSON 并存、旧页保存、零值与净额单改。
+
+### 配套约束与退出条件
+
+- P2-1　B1A 的 procurement_accounts.owner_user_id 保存 UUID，不随用户级联删除。断开清密文并保留外部身份唯一登记，禁止跨 owner 自动重绑。
+- P2-2　修改 expectedProfitFields 时同步 scanArgs() 和 operations_sales.go，测试列序、NULL、零值及 OPS 与预计利润详情一致性。
+- P2-3　库存两份原报告未随 498a76d 入库，独立复审仅核对摘要。12/12、8/8 保留原取证口径，不能视为本次重验。
+- P2-4　consume_detail_list 的 bizRelatedId 仅供候选匹配，不能单独确认订单归属。
+- P2-5　实施前核对最新 main、开放 PR 与迁移登记，不预占编号或回填历史空号。
+
+B1A/D1 只读范围可独立推进评审。B1B DDL 前须逐项复审上述四项 P1 的物理约束、读写入口、锁图及测试方案。费用写入、库存成本接线及 D2 继续 HOLD，开放前须有对应隔离回归证据和阶段批准。本节用例均为待验证条件。
 
 ## 6. 兼容迁移及回退阶段
 
