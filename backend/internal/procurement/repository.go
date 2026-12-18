@@ -65,74 +65,7 @@ type StockRow struct {
 }
 
 var sitePattern = regexp.MustCompile(`^[A-Z]{3,8}$`)
-var variationPattern = regexp.MustCompile(`^variation:[0-9]+package procurement
-
-import (
-	"context"
-	"encoding/json"
-	"errors"
-	"net/url"
-	"regexp"
-	"sort"
-	"strings"
-	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
-)
-
-var (
-	ErrNotFound = errors.New("procurement record not found")
-	ErrConflict = errors.New("procurement record changed or is no longer authorized")
-	ErrInvalid  = errors.New("invalid procurement input")
-)
-
-type Repository struct {
-	db     *pgxpool.Pool
-	cipher *CredentialCipher
-}
-
-func NewRepository(db *pgxpool.Pool, cipher *CredentialCipher) (*Repository, error) {
-	if db == nil || cipher == nil || cipher.aead == nil {
-		return nil, errors.New("procurement repository requires PostgreSQL and credential cipher")
-	}
-	return &Repository{db: db, cipher: cipher}, nil
-}
-
-type Account struct {
-	ID, OwnerUserID, AccountName, BaseURL, Status string
-	CanonicalTenant, ExternalAccountID            *string
-	CredentialRevision, AuthRevision, SyncEpoch   int64
-}
-type Warehouse struct {
-	ID   string
-	Name *string
-}
-type MappingInput struct {
-	AccountID, StoreID, ParentSellerID, SiteID, LogisticType, ChildSellerID, ItemID, VariantKey, GoodsID, GoodsSKUID, SpecSummary string
-	OuterID, UnitCostCNY                                                                                                          *string
-	ExpectedRevision                                                                                                              int64
-	EvidenceVerified                                                                                                              bool
-}
-type Lease struct {
-	Token               string
-	Epoch, AuthRevision int64
-	Until               time.Time
-}
-type StockRow struct {
-	WarehouseID                                string
-	GoodsSKUID, GoodsID                        string
-	OuterID, GoodsSKUWarehouseID               *string
-	Stock, Available, Locked, OnWay            *int64
-	ObservedAt                                 time.Time
-	SyncEpoch, AuthRevision, WarehouseRevision int64
-	Status                                     string
-	UsableNow                                  bool
-}
-
-var sitePattern = regexp.MustCompile(`^[A-Z]{3,8}$`)
-)
+var variationPattern = regexp.MustCompile(`^variation:[0-9]+$`)
 var moneyPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,13})(\.[0-9]{1,2})?$`)
 
 func validID(s string) bool { return s != "" && s == strings.TrimSpace(s) && len([]byte(s)) <= 128 }
