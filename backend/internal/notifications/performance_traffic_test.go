@@ -82,10 +82,13 @@ func TestNotificationPostgresPerformanceTraffic(t *testing.T) {
 		{"open_r100_no_monitor", 100, 32, 0},
 		{"open_r100_traced", 100, 32, 0},
 	}
+	if os.Getenv("WH_PERF_R500_DIAGNOSTIC") == "1" {
+		cases = append(cases, load{"open_r500_traced", 500, 32, 0})
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			p := p
-			traced := tc.name == "open_r100_traced"
+			traced := tc.name == "open_r100_traced" || tc.name == "open_r500_traced"
 			if traced {
 				// Separate pool, identical configuration; original baseline
 				// cases retain their uninstrumented pool and load parameters.
