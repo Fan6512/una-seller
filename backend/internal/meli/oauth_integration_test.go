@@ -158,6 +158,121 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 	if autoTagCalls.Load() != 1 || store.PublicationEvidence == nil || store.PublicationMode != "undetermined" {
 		t.Fatalf("new grant did not automatically probe exactly once: calls=%d mode=%s", autoTagCalls.Load(), store.PublicationMode)
 	}
+	if store.OperationModeStatus != "verified" || store.OperationModeCheckedAt == nil {
+		t.Fatal("grant did not persist independent current evidence")
+	}
+	baselineStores, err := service.List(ctx, owner1)
+	if err != nil || len(baselineStores) != 1 || baselineStores[0].PublicationModeCheckedAt == nil {
+		t.Fatalf("missing persisted publication baseline: %+v %v", baselineStores, err)
+	}
+	if _, err := db.Exec(ctx, "DELETE FROM app.meli_store_mode_checks WHERE store_id=$1::uuid", store.ID); err != nil {
+		t.Fatal(err)
+	}
+	before := autoTagCalls.Load()
+	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "verified" {
+		t.Fatalf("historical store automatic verification: %s %v", got, err)
+	}
+	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "verified" || autoTagCalls.Load() != before+1 {
+		t.Fatalf("persisted evidence triggered another provider read: %s %v", got, err)
+	}
+	if _, err := service.EnsureStoreMode(ctx, owner2, store.ID); !errors.Is(err, ErrStoreNotFound) {
+		t.Fatalf("another owner could verify store: %v", err)
+	}
+	reloaded, err := service.List(ctx, owner1)
+	if err != nil || len(reloaded) != 1 || reloaded[0].OperationModeStatus != "verified" ||
+		reloaded[0].PublicationModeCheckedAt == nil || !reloaded[0].PublicationModeCheckedAt.Equal(*baselineStores[0].PublicationModeCheckedAt) {
+		t.Fatalf("automatic operating check changed original publication evidence: %+v %v", reloaded, err)
+	}
+	if _, err := db.Exec(ctx, "DELETE FROM app.meli_store_mode_checks WHERE store_id=$1::uuid", store.ID); err != nil {
+		t.Fatal(err)
+	}
+	failAuto.Store(true)
+	before = autoTagCalls.Load()
+	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "failed" {
+		t.Fatalf("failed read not persisted: %s %v", got, err)
+	}
+	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "failed" || autoTagCalls.Load() != before+1 {
+		t.Fatalf("failure backoff bypassed: %s %v", got, err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE app.meli_store_mode_checks SET retry_at=now()-interval '1 second' WHERE store_id=$1::uuid", store.ID); err != nil {
+		t.Fatal(err)
+	}
+	failAuto.Store(false)
+	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "verified" {
+		t.Fatalf("backoff recovery: %s %v", got, err)
+	}
+	// Two independently constructed services must share the same durable
+	// per-store admission and fencing; no provider request under a live lease.
+	if _, err := db.Exec(ctx, "DELETE FROM app.meli_store_mode_checks WHERE store_id=$1::uuid", store.ID); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := service.snapshot(ctx, owner1, store.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorized, err := service.accessFromSnapshot(owner1, snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := claimStoreMode(ctx, db, owner1, store.ID, authorized, nil)
+	if err != nil || lease == "" {
+		t.Fatalf("durable lease missing: %v", err)
+	}
+	otherService, err := NewService(db, service.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherService.apiURL = mock.URL
+	before = autoTagCalls.Load()
+	if got, err := otherService.EnsureStoreMode(ctx, owner1, strings.ToUpper(store.ID)); err != nil || got != "verifying" || autoTagCalls.Load() != before {
+		t.Fatalf("second service bypassed live lease: %s %v", got, err)
+	}
+	// An expired attempt can be recovered because all provider operations are GET.
+	if _, err := db.Exec(ctx, "UPDATE app.meli_store_mode_checks SET lease_until=now()-interval '1 second' WHERE store_id=$1::uuid", store.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := otherService.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "verified" || autoTagCalls.Load() != before+1 {
+		t.Fatalf("expired lease was not safely recovered: %s %v", got, err)
+	}
+	if err := service.finishStoreMode(ctx, owner1, store.ID, authorized, lease, *store.PublicationEvidence, nil); !errors.Is(err, ErrCBTProbeStale) {
+		t.Fatalf("old attempt overwrote recovered evidence: %v", err)
+	}
+	// Corrupted site coverage must not be treated as valid merely because
+	// scope and version happen to match.
+	if _, err := db.Exec(ctx, "UPDATE app.meli_store_mode_checks SET sites='[]'::jsonb WHERE store_id=$1::uuid", store.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "verified" {
+		t.Fatalf("invalid evidence could not be repaired: %s %v", got, err)
+	}
+	// Same number of sites but a different child ID invalidates the record.
+	if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET marketplaces=jsonb_set(marketplaces,'{0,user_id}','789012'::jsonb) WHERE id=$1::uuid", store.ID); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := service.List(ctx, owner1)
+	if err != nil || len(changed) != 1 || changed[0].OperationMode != "undetermined" || changed[0].OperationModeStatus != "pending" {
+		t.Fatalf("same-count changed child retained evidence: %+v %v", changed, err)
+	}
+	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "failed" {
+		t.Fatalf("mismatching provider mapping was accepted: %s %v", got, err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET marketplaces=$2::jsonb WHERE id=$1::uuid", store.ID, string(snapshot.marketsJSON)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "verified" {
+		t.Fatalf("restored exact mapping was not verified: %s %v", got, err)
+	}
+	// The automatic endpoint may not rotate an expired provider token.
+	if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET access_token_expires_at=now()-interval '1 second' WHERE id=$1::uuid", store.ID); err != nil {
+		t.Fatal(err)
+	}
+	before = autoTagCalls.Load()
+	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "unavailable" || autoTagCalls.Load() != before {
+		t.Fatalf("automatic mode check used expired provider credentials: %s %v", got, err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '3 hours' WHERE id=$1::uuid", store.ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := service.Complete(ctx, state, "code_test", ""); !errors.Is(err, ErrInvalidState) {
 		t.Fatalf("replayed state accepted: %v", err)
 	}
@@ -193,6 +308,7 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 		t.Fatalf("pre-reauthorization alias: %q %v", name, err)
 	}
 	failAuto.Store(true)
+	beforeReauth := autoTagCalls.Load()
 	relink, err := service.Start(ctx, owner1)
 	if err != nil {
 		t.Fatal(err)
@@ -207,13 +323,14 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 		t.Fatalf("optional C0 failure changed authorization: %+v err=%v", rebound, err)
 	}
 	current, err := service.List(ctx, owner1)
-	if err != nil || len(current) != 1 || current[0].PublicationEvidence != nil || autoTagCalls.Load() != 2 {
+	if err != nil || len(current) != 1 || current[0].PublicationEvidence != nil || autoTagCalls.Load() != beforeReauth+1 {
 		t.Fatalf("failed C0 retained old evidence or retried on List: %+v err=%v calls=%d", current, err, autoTagCalls.Load())
 	}
 
 	if rebound.OperationMode != "mixed" || rebound.ListingMode != "up" ||
-		current[0].OperationMode != "mixed" || current[0].ListingMode != "up" {
-		t.Fatal("optional C0 failure lost the independently persisted binding evidence")
+		current[0].OperationMode != "mixed" || current[0].ListingMode != "up" ||
+		rebound.OperationModeStatus != "verified" || current[0].OperationModeStatus != "verified" {
+		t.Fatal("optional C0 failure lost the independently persisted current operating evidence")
 	}
 
 	if _, err := service.UpdateDisplayName(ctx, owner2, store.ID, "other owner"); !errors.Is(err, ErrStoreNotFound) {

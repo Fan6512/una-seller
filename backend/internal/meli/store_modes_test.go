@@ -1,99 +1,91 @@
 package meli
 
 import (
-	"context"
-	"net/http"
-	"net/http/httptest"
+	"encoding/json"
 	"testing"
+	"time"
 )
 
-func TestStoreModesAreIndependentAndFailClosed(t *testing.T) {
+func TestStoreModesIndependentCurrentScope(t *testing.T) {
 	for _, tc := range []struct {
-		name, business, op, listing string
-		up                          *bool
+		model, logistics, flag, operation, listing string
 	}{
-		{"CN IDS vs FTI ambiguity", "CBT CN International Drop Shipping", "ids_or_fti", "up", storeModeBool(true)},
-		{"CN fulfillment", "CBT CN Fulfillment", "cn_fulfillment", "up", storeModeBool(true)},
-		{"managed UP", "CBT CN Fulfillment Managed", "fully_managed", "up", storeModeBool(true)},
-		{"managed non-UP", "CBT CN Fulfillment Managed", "fully_managed", "legacy_candidate", storeModeBool(false)},
-		{"managed absent UP", "CBT CN Fulfillment Managed", "fully_managed", "undetermined", nil},
-		{"US IDS", "CBT US International Drop Shipping", "self_shipping", "up", storeModeBool(true)},
-		{"local fulfillment", "CBT Local Fulfillment", "local_fulfillment", "up", storeModeBool(true)},
-		{"US fulfillment", "CBT US Fulfillment", "us_fulfillment", "up", storeModeBool(true)},
-		{"local cross dock", "CBT Local Cross Dock", "cross_dock", "up", storeModeBool(true)},
-		{"unknown model", "other", "undetermined", "up", storeModeBool(true)},
-		{"missing fields", "", "undetermined", "undetermined", nil},
+		{"CBT CN International Drop Shipping", "remote", "enabled", "self_shipping", "up"},
+		{"CBT US International Drop Shipping", "remote", "disabled", "self_shipping", "legacy_candidate"},
+		{"CBT CN International Drop Shipping", "fulfillment", "enabled", "undetermined", "up"},
+		{"CBT CN Fulfillment", "fulfillment", "enabled", "cn_fulfillment", "up"},
+		{"CBT CN Fulfillment Managed", "fulfillment", "unverified", "fully_managed", "undetermined"},
+		{"CBT Local Fulfillment", "fulfillment", "enabled", "local_fulfillment", "up"},
+		{"CBT US Fulfillment", "fulfillment", "enabled", "us_fulfillment", "up"},
+		{"CBT Local Cross Dock", "cross_docking", "enabled", "cross_dock", "up"},
+		{"unknown", "remote", "enabled", "undetermined", "up"},
+		{"unverified", "remote", "unverified", "undetermined", "undetermined"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := Store{Status: "connected", MarketsStatus: "verified", PublicationMode: "undetermined",
-				Marketplaces: []Marketplace{{BusinessModel: tc.business, UserProduct: tc.up}}}
-			applyStoreModes(&st)
-			if st.OperationMode != tc.op || st.ListingMode != tc.listing || st.PublicationMode != "undetermined" {
+		t.Run(tc.model+"/"+tc.flag, func(t *testing.T) {
+			st := Store{ID: "store", SellerID: "123", Status: "connected", MarketsStatus: "verified", PublicationMode: "undetermined",
+				Marketplaces: []Marketplace{{UserID: json.Number("456"), SiteID: "MLM", LogisticType: tc.logistics}}}
+			now := time.Now().Add(-time.Second)
+			sites, _ := json.Marshal([]storeModeSite{{"MLM", tc.logistics, tc.model, tc.flag}})
+			record := storeModeRecord{scopeKey: storeModeScope("owner", st.ID, st.SellerID, st.Marketplaces),
+				version: storeModeEvidenceVersion, state: "verified", checkedAt: &now, sitesJSON: sites}
+			applyStoreModes(&st, "owner", record)
+			if st.OperationMode != tc.operation || st.ListingMode != tc.listing || st.OperationModeStatus != "verified" ||
+				st.FTISubtype != "unknown" || st.PublicationMode != "undetermined" {
 				t.Fatalf("unexpected independent modes: %+v", st)
+			}
+			st.Marketplaces[0].UserID = json.Number("789")
+			applyStoreModes(&st, "owner", record)
+			if st.OperationModeStatus != "pending" || st.OperationMode != storeModeUnknown || st.ListingMode != storeModeUnknown {
+				t.Fatal("same-count changed child identity retained stale evidence")
 			}
 		})
 	}
 }
 
-func storeModeBool(value bool) *bool { return &value }
+func TestStoreModeScopeAndAggregate(t *testing.T) {
+	markets := []Marketplace{
+		{UserID: json.Number("1"), SiteID: "MLM", LogisticType: "remote"},
+		{UserID: json.Number("2"), SiteID: "MLB", LogisticType: "remote"},
+	}
+	scope := storeModeScope("owner", "store", "parent", markets)
+	markets[0], markets[1] = markets[1], markets[0]
+	if scope != storeModeScope("owner", "store", "parent", markets) ||
+		scope == storeModeScope("other", "store", "parent", markets) ||
+		scope == storeModeScope("owner", "other", "parent", markets) ||
+		scope == storeModeScope("owner", "store", "other", markets) {
+		t.Fatal("scope did not bind the complete identity independently of ordering")
+	}
+	cn := operationModeForBusinessModel("CBT CN International Drop Shipping", "remote")
+	us := operationModeForBusinessModel("CBT US International Drop Shipping", "remote")
+	if aggregateStoreModes([]string{cn, us}) != "self_shipping" ||
+		aggregateStoreModes([]string{cn, "fully_managed"}) != "mixed" ||
+		aggregateStoreModes([]string{cn, storeModeUnknown}) != storeModeUnknown {
+		t.Fatal("operation group aggregation drifted")
+	}
+	if validStoreModeSites(markets, []storeModeSite{{"MLM", "remote", "unknown", "enabled"}, {"MLM", "remote", "unknown", "enabled"}}) {
+		t.Fatal("duplicate evidence matched current scope")
+	}
+}
 
-func TestStoreModesMixedUnavailableAndRechecked(t *testing.T) {
-	st := Store{Status: "connected", MarketsStatus: "verified", Marketplaces: []Marketplace{
-		{BusinessModel: "CBT CN International Drop Shipping", UserProduct: storeModeBool(true)},
-		{BusinessModel: "CBT CN Fulfillment Managed", UserProduct: storeModeBool(false)},
-	}}
-	applyStoreModes(&st)
-	if st.OperationMode != "mixed" || st.ListingMode != "mixed" {
-		t.Fatalf("mixed modes collapsed: %+v", st)
+func TestStoreModeVersionAndFailure(t *testing.T) {
+	now := time.Now().Add(-time.Second)
+	retry := time.Now().Add(time.Minute)
+	st := Store{ID: "store", SellerID: "123", Status: "connected", MarketsStatus: "verified",
+		Marketplaces: []Marketplace{{UserID: json.Number("456"), SiteID: "MLM", LogisticType: "remote"}}}
+	scope := storeModeScope("owner", st.ID, st.SellerID, st.Marketplaces)
+	record := storeModeRecord{scopeKey: scope, version: storeModeEvidenceVersion + 1, state: "verified", checkedAt: &now}
+	applyStoreModes(&st, "owner", record)
+	if st.OperationModeStatus != "pending" {
+		t.Fatal("wrong version accepted")
 	}
-	st.PublicationEvidence = &PublicationEvidence{Sites: []PublicationSiteEvidence{
-		{BusinessModel: "CBT CN Fulfillment Managed", UserProduct: "enabled"},
-		{BusinessModel: "CBT CN Fulfillment Managed", UserProduct: "enabled"},
-	}}
-	applyStoreModes(&st)
-	if st.OperationMode != "fully_managed" || st.ListingMode != "up" {
-		t.Fatalf("new proof did not supersede grant: %+v", st)
-	}
-	st.PublicationEvidence.Sites[1].BusinessModel = "unverified"
-	applyStoreModes(&st)
-	if st.OperationMode != "undetermined" || st.ListingMode != "up" {
-		t.Fatalf("incomplete business model affected UP: %+v", st)
+	record.version, record.state, record.retryAt = storeModeEvidenceVersion, "failed", &retry
+	applyStoreModes(&st, "owner", record)
+	if st.OperationModeStatus != "failed" || st.OperationMode != storeModeUnknown {
+		t.Fatal("failed attempt manufactured a known mode")
 	}
 	st.Status = "disconnected"
-	applyStoreModes(&st)
-	if st.OperationMode != "undetermined" || st.ListingMode != "undetermined" {
-		t.Fatalf("disconnected account retained classified modes: %+v", st)
-	}
-}
-
-func TestKnownBusinessModelsDoNotOpenLegacyPublicationRouting(t *testing.T) {
-	for _, model := range []string{"CBT CN International Drop Shipping", "CBT CN Fulfillment", "CBT Local Fulfillment", "CBT US International Drop Shipping", "CBT US Fulfillment", "CBT Local Cross Dock"} {
-		proof := PublicationEvidence{SellAllowed: "enabled", UserProductSeller: "absent", Sites: []PublicationSiteEvidence{
-			{BusinessModel: publicationBusinessModel(model), LogisticType: "remote", UserProduct: "disabled"},
-		}}
-		if got := ClassifyPublicationEvidence(proof); got != publicationUnverified {
-			t.Fatalf("model %s unexpectedly opened publication route %s", model, got)
-		}
-	}
-}
-
-func TestBindingMarketplaceOptionalModeMetadata(t *testing.T) {
-	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/marketplace/users/123" || r.Header.Get("Authorization") != "Bearer synthetic" {
-			t.Error("marketplace read must use the authorized identity")
-		}
-		_, _ = w.Write([]byte(`{"user_id":123,"site_id":"CBT","marketplaces":[{"user_id":456,"site_id":"MLB","logistic_type":"remote","business_model":"CBT CN International Drop Shipping","user_product":false},{"user_id":789,"site_id":"MLM","logistic_type":"remote","business_model":{"unexpected":true},"user_product":"unknown"},{"user_id":987,"site_id":"MCO","logistic_type":"remote","business_model":"unreviewed-provider-string"}]}`))
-	}))
-	defer mock.Close()
-	s := Service{apiURL: mock.URL, client: mock.Client()}
-	markets, err := s.getMarketplaces(context.Background(), "123", "synthetic")
-	if err != nil || len(markets) != 3 {
-		t.Fatalf("optional metadata broke verified identity: %+v %v", markets, err)
-	}
-	if markets[0].BusinessModel != "CBT CN International Drop Shipping" || markets[0].UserProduct == nil || *markets[0].UserProduct {
-		t.Fatalf("missing explicit disabled UP flag: %+v", markets[0])
-	}
-	if markets[1].BusinessModel != "" || markets[1].UserProduct != nil || markets[2].BusinessModel != "other" {
-		t.Fatal("malformed or unreviewed optional fields were promoted to known modes")
+	applyStoreModes(&st, "owner", record)
+	if st.OperationModeStatus != "unavailable" {
+		t.Fatal("disconnected store retained a current mode")
 	}
 }

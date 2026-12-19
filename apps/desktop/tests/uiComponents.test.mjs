@@ -1456,7 +1456,7 @@ test("DS-05B actual scope outlet forwards controlled native filters, hides inact
   assert.equal(exports.toolbarStoreLabel({ ...store, publication_mode_checked_at: "2026-12-07" }), "UP · 测试店");
   assert.equal(exports.toolbarStoreLabel({ ...store, publication_mode: "legacy_candidate", publication_mode_checked_at: "2026-12-07" }), "Legacy待核 · 测试店");
   assert.equal(exports.toolbarStoreLabel({ ...store, operation_mode: "fully_managed", listing_mode: "up" }), "全托 · UP · 测试店");
-  assert.equal(exports.toolbarStoreLabel({ ...store, operation_mode: "ids_or_fti", listing_mode: "up" }), "自发货 · UP · 测试店");
+  assert.equal(exports.toolbarStoreLabel({ ...store, operation_mode: "self_shipping", listing_mode: "up" }), "自发货 · UP · 测试店");
   assert.equal(exports.toolbarStoreLabel({ ...store, operation_mode: "undetermined", listing_mode: "undetermined", publication_mode_checked_at: "2026-12-07" }), "测试店");
   assert.equal(exports.toolbarStoreLabel({ ...store, nickname: "", publication_mode: "undetermined", publication_mode_checked_at: "2026-12-07" }), "123");
 });
@@ -1584,4 +1584,46 @@ test("DS-06 published listing browser uses shared scope, search and view control
   assert.match(view, /label="商品查看方式"/);
   assert.match(view, /<Input type="search" aria-label="搜索当前页"/);
   assert.doesNotMatch(view, /published-view-switch" role="group"/);
+});
+
+// Render the actual store card, not a separately maintained classification.
+test("AUTH-02 actual StoresPage renders independent modes and automatic verification states", () => {
+  function loadTS(path, resolve) {
+    const output = ts.transpileModule(read(path), {
+      compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const exports = {};
+    compileFunction(output, ["require", "exports"])(resolve ?? require, exports);
+    return exports;
+  }
+  const base = {
+    id: "store", nickname: "测试店", seller_id: "123", status: "connected", marketplaces_status: "verified",
+    marketplaces: [{ site_id: "MLM", logistic_type: "remote", user_id: 456 }],
+    operation_mode: "self_shipping", listing_mode: "up", operation_mode_status: "verified", fti_subtype: "unknown",
+  };
+  const fixtures = [
+    base,
+    { ...base, id: "pending", seller_id: "124", operation_mode: "undetermined", listing_mode: "undetermined", operation_mode_status: "pending" },
+    { ...base, id: "active", seller_id: "125", operation_mode: "undetermined", listing_mode: "undetermined", operation_mode_status: "verifying" },
+    { ...base, id: "failed", seller_id: "126", operation_mode: "undetermined", listing_mode: "undetermined", operation_mode_status: "failed" },
+  ];
+  const page = loadTS("src/StoresPage.tsx", name => {
+    if (name === "./StoreSitePreferences") return { useStoreSitePreferences: () => ({ hidden: {}, ready: true, busy: false }) };
+    if (name === "./storeSiteVisibility") return { isStoreSiteVisible: () => true };
+    if (name === "./DevelopmentDiagnostics") return { recordCacheHit() {} };
+    if (name === "./stores") return { cachedStores: () => fixtures };
+    if (name === "./storeDisplayName") return loadTS("src/storeDisplayName.ts");
+    if (name === "./storeModes") return loadTS("src/storeModes.ts");
+    if (name === "./marketplaceLabels") return { sourceSiteLabel: value => value };
+    return require(name);
+  });
+  const html = markup(page.default, {});
+  assert.match(html, /aria-hidden="true">自发货<\/span>/);
+  assert.match(html, /aria-hidden="true">UP<\/span>/);
+  assert.match(html, /经营模式：自发货产品分组/);
+  assert.match(html, /FTI 独立身份仍待核实/);
+  assert.match(html, /aria-hidden="true">核实中<\/span>/);
+  assert.match(html, /aria-hidden="true">核实失败<\/span>/);
+  assert.match(html, /经营模式待自动核实/);
+  assert.doesNotMatch(html, />核实店铺模式<\/button>/);
 });

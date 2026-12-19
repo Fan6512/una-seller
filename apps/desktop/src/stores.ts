@@ -10,8 +10,6 @@ export type StoreMarketplace = {
   user_id: number | string;
   site_id: string;
   logistic_type: string;
-  business_model?: string;
-  user_product?: boolean;
 };
 
 export type StoreConnection = {
@@ -26,6 +24,10 @@ export type StoreConnection = {
   marketplaces: StoreMarketplace[];
   operation_mode?: "ids_or_fti" | "self_shipping" | "fti" | "cn_fulfillment" | "semi_managed" | "fully_managed" | "local_fulfillment" | "us_fulfillment" | "cross_dock" | "mixed" | "undetermined";
   listing_mode?: "up" | "legacy_candidate" | "mixed" | "undetermined";
+  operation_mode_status?: "unavailable" | "pending" | "verifying" | "verified" | "failed";
+  operation_mode_checked_at?: string | null;
+  operation_mode_retry_at?: string | null;
+  fti_subtype?: "unknown";
   // Compatibility route, not the two display dimensions above.
   publication_mode?: "fully_managed" | "standard_up" | "legacy_candidate" | "undetermined";
   publication_mode_checked_at?: string | null;
@@ -75,6 +77,7 @@ export type PublicationEvidence = {
     site_id: string;
     logistic_type: string;
     business_model: string;
+    official_business_model?: string;
     pricing_model: string;
     user_product: string;
   }[];
@@ -593,6 +596,15 @@ export async function startStoreAuthorization() {
 // Explicit C0-only probe. The backend uses the store's owner-scoped encrypted
 // OAuth connection and only makes official GET requests (plus token refresh).
 // No implicit retry after an uncertain local status write.
+// This endpoint uses only an already valid access token and a durable server lease.
+export async function ensureStoreOperatingMode(id: string, signal: AbortSignal) {
+  const lifetime = authLifetime();
+  return storeRequest<{ status: StoreConnection["operation_mode_status"] }>(
+    "/api/v1/stores/" + encodeURIComponent(id) + "/operating-mode/ensure",
+    "POST", AbortSignal.any([lifetime, signal, AbortSignal.timeout(15_000)]),
+  );
+}
+
 export async function probeStorePublicationMode(id: string): Promise<PublicationEvidence> {
   const lifetime = authLifetime();
   return storeRequest<PublicationEvidence>(

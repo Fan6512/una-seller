@@ -13,11 +13,9 @@ import (
 // Marketplace is a site-specific seller CHILD of one authenticated CBT parent.
 // It never owns its own OAuth token; the parent seller_id owns the token.
 type Marketplace struct {
-	UserID        json.Number `json:"user_id"`
-	SiteID        string      `json:"site_id"`
-	LogisticType  string      `json:"logistic_type"`
-	BusinessModel string      `json:"business_model,omitempty"`
-	UserProduct   *bool       `json:"user_product,omitempty"`
+	UserID       json.Number `json:"user_id"`
+	SiteID       string      `json:"site_id"`
+	LogisticType string      `json:"logistic_type"`
 }
 
 // getMarketplaces reads the account's real site mapping, without assuming every
@@ -39,13 +37,9 @@ func (s *Service) getMarketplaces(ctx context.Context, parentID, accessToken str
 		return nil, errors.New("marketplace mapping not available for this account")
 	}
 	var mapping struct {
-		UserID       json.Number `json:"user_id"`
-		SiteID       string      `json:"site_id"`
-		Marketplaces []struct {
-			Marketplace
-			BusinessModel json.RawMessage `json:"business_model"`
-			UserProduct   json.RawMessage `json:"user_product"`
-		} `json:"marketplaces"`
+		UserID       json.Number   `json:"user_id"`
+		SiteID       string        `json:"site_id"`
+		Marketplaces []Marketplace `json:"marketplaces"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<17)).Decode(&mapping); err != nil {
 		return nil, errors.New("invalid marketplace mapping response")
@@ -55,9 +49,7 @@ func (s *Service) getMarketplaces(ctx context.Context, parentID, accessToken str
 		return nil, errors.New("marketplace mapping does not match CBT parent")
 	}
 	seen := make(map[[2]string]bool, len(mapping.Marketplaces))
-	markets := make([]Marketplace, 0, len(mapping.Marketplaces))
-	for _, raw := range mapping.Marketplaces {
-		m := raw.Marketplace
+	for _, m := range mapping.Marketplaces {
 		site, mode := m.SiteID, m.LogisticType
 		key := [2]string{site, mode}
 		child := m.UserID.String()
@@ -67,17 +59,6 @@ func (s *Service) getMarketplaces(ctx context.Context, parentID, accessToken str
 			return nil, errors.New("invalid marketplace child identity")
 		}
 		seen[key] = true
-		// Optional mode metadata must never invalidate the verified child
-		// identity. Keep only recognized model values (or an unknown marker).
-		var business string
-		if json.Unmarshal(raw.BusinessModel, &business) == nil && business != "" {
-			m.BusinessModel = publicationBusinessModel(business)
-		}
-		var up *bool
-		if json.Unmarshal(raw.UserProduct, &up) == nil {
-			m.UserProduct = up
-		}
-		markets = append(markets, m)
 	}
-	return markets, nil
+	return mapping.Marketplaces, nil
 }
