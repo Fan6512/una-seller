@@ -78,6 +78,7 @@ jobs:
             TestWB06E1B1BatchClaimStoreBeforeBatch \
             TestWB06E1B1ActualThreeLaneGET \
             TestWB06E1B1UnknownCommitHTTP \
+            TestWB06E1B1PolicyHealthLossStopsInFlight \
             TestWB06E1B1LaneHealthBoundaries; do
             grep -Fq -- "--- PASS: $name (" "$report" || { echo "Missing named PASS: $name"; exit 1; }
           done

@@ -153,9 +153,26 @@ func TestWB06E1B1ActualThreeLaneGET(t *testing.T) {
 }
 
 func TestWB06E1B1UnknownCommitHTTP(t *testing.T) {
-	for _, name := range []string{"reserve_committed_ack_lost", "response_committed_ack_lost", "response_not_committed"} {
+	for _, name := range []string{"reserve_committed_ack_lost", "response_committed_ack_lost", "response_not_committed", "transport_response_lost"} {
 		t.Run(name, func(t *testing.T) {
-			f := wb06PrepareBatchShape(t, 2, 2, 4, 1, nil)
+			f := wb06PrepareBatchShape(t, 2, 2, 4, 1, func(_ *wb06BatchRun, w http.ResponseWriter, _ *http.Request) bool {
+				if name != "transport_response_lost" {
+					return false
+				}
+				hijacker, ok := w.(http.Hijacker)
+				if !ok {
+					t.Error("loopback transport did not expose HTTP/1 hijack")
+					w.WriteHeader(http.StatusInternalServerError)
+					return true
+				}
+				conn, _, err := hijacker.Hijack()
+				if err != nil {
+					t.Error(err)
+					return true
+				}
+				_ = conn.Close()
+				return true
+			})
 			task := enqueueWB06E1B1Single(t, f)
 			policy := armWB06E1B1Policy(t, f)
 			ctx := t.Context()
@@ -214,7 +231,7 @@ func TestWB06E1B1UnknownCommitHTTP(t *testing.T) {
 				if stepErr != nil || !injectedOnce || exists || receipts == 0 || receipts != int(f.calls.Load()) {
 					t.Fatalf("confirmed ack readback not exact: calls=%d receipts=%d pending=%t err=%v", f.calls.Load(), receipts, exists, stepErr)
 				}
-			case "response_not_committed":
+			case "response_not_committed", "transport_response_lost":
 				if stepErr == nil || !exists || pending.TaskID != task.ID || f.calls.Load() != 1 || receipts != 0 {
 					t.Fatalf("unconfirmed response escaped freeze: calls=%d receipts=%d pending=%t err=%v", f.calls.Load(), receipts, exists, stepErr)
 				}
@@ -231,6 +248,96 @@ func TestWB06E1B1UnknownCommitHTTP(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Kill the real dedicated PG17 session while a controlled HTTP request is
+// awaiting headers. The shared runtime must cancel the actual HTTP context,
+// join all lanes, keep the pending slot and reject takeover readiness.
+func TestWB06E1B1PolicyHealthLossStopsInFlight(t *testing.T) {
+	started := make(chan struct{}, 1)
+	finished := make(chan struct{}, 1)
+	f := wb06PrepareBatchShape(t, 2, 2, 4, 1, func(_ *wb06BatchRun, w http.ResponseWriter, r *http.Request) bool {
+		select {
+		case started <- struct{}{}:
+		default:
+			t.Error("second HTTP after lost health")
+		}
+		select {
+		case <-r.Context().Done():
+			select {
+			case finished <- struct{}{}:
+			default:
+				t.Error("multiple HTTP requests cancelled")
+			}
+		case <-time.After(12 * time.Second):
+			t.Error("health failure did not cancel actual HTTP")
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+		return true
+	})
+	task := enqueueWB06E1B1Single(t, f)
+	policy := armWB06E1B1Policy(t, f)
+	parent, stop := context.WithCancel(t.Context())
+	defer stop()
+	parent = context.WithValue(parent, copyWorkerEpochModeKey{}, copycontrol.SessionDirect)
+	parent = context.WithValue(parent, copyWorkerEpochPolicyKey{}, policy)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.s.RunCopyWorker(parent, nil)
+	}()
+	defer func() {
+		stop()
+		select {
+		case <-done:
+		case <-time.After(8 * time.Second):
+			t.Error("controlled runtime failed to join")
+		}
+	}()
+	select {
+	case <-started:
+	case <-done:
+		t.Fatal("runtime exited before real HTTP")
+	case <-time.After(8 * time.Second):
+		t.Fatal("no actual HTTP before health-loss injection")
+	}
+	ctx := t.Context()
+	var pid int32
+	var healthy bool
+	if err := f.s.db.QueryRow(ctx, "SELECT holder_pid,healthy_until>clock_timestamp() FROM app.meli_copy_worker_epoch WHERE singleton").Scan(&pid, &healthy); err != nil || !healthy {
+		t.Fatalf("no healthy owner before injection: %t %v", healthy, err)
+	}
+	var terminated bool
+	if err := f.s.db.QueryRow(ctx, "SELECT pg_terminate_backend($1)", pid).Scan(&terminated); err != nil || !terminated {
+		t.Fatalf("dedicated connection loss injection failed: %v", err)
+	}
+	select {
+	case <-finished:
+	case <-time.After(9 * time.Second):
+		t.Fatal("active GET was not cancelled on loss of owning session")
+	}
+	select {
+	case <-done:
+	case <-time.After(8 * time.Second):
+		t.Fatal("runtime did not retire all lanes")
+	}
+	pending, exists, err := copycontrol.ReadPendingSend(ctx, f.s.db)
+	if err != nil || !exists || pending.TaskID != task.ID || f.calls.Load() != 1 || f.s.CopyBatchAPIsEnabled() {
+		t.Fatalf("health-loss evidence not retained: calls=%d pending=%t err=%v", f.calls.Load(), exists, err)
+	}
+	var receipts, products int
+	if err := f.s.db.QueryRow(ctx, `SELECT (SELECT count(*) FROM app.meli_copy_worker_send_receipts),
+ (SELECT count(*) FROM app.own_products WHERE owner_user_id=$1::uuid)`, f.owner).Scan(&receipts, &products); err != nil || receipts != 0 || products != 0 {
+		t.Fatalf("unknown response produced business or receipt writes: %d %d %v", receipts, products, err)
+	}
+	session, err := copycontrol.AcquireWorkerSession(ctx, f.s.db, copycontrol.SessionDirect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	if err := session.StartPolicyHealth(ctx, policy, copyWorkerHealthTTL); !errors.Is(err, copycontrol.ErrWorkerPolicyStale) {
+		t.Fatalf("unknown request escaped takeover freeze: %v", err)
 	}
 }
 
