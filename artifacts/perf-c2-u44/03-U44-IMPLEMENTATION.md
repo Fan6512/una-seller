@@ -5,7 +5,7 @@
 - `backend/internal/notifications/perf_c2_u44_test.go`（新增，test-only）：U4.4-A 组合原型与 6 组子用例。
 - `backend/internal/notifications/perf_c2_u44_ab_test.go`（新增，test-only）：U4.4-B `open_r100_d50` A/B 实验。
 - `backend/internal/notifications/perf_c2_db_revision_fence_test.go`（+1 行）：在既有 `TestPERFC2DBRevisionFence` Race 入口注册 `u44_combined` 子用例。
-- `.github/workflows/wh-perf-01a.yml`（+26 行）：在既有隔离 PG17 workflow 内新增 U4.4 A/B 步骤、证据断言与原始日志 artifact 上传；未改公共 `ci.yml`、未放宽任何既有门禁。
+- `.github/workflows/wh-perf-01a.yml`（+32 行）：在既有隔离 PG17 workflow 内新增 U4.4 A/B 步骤、证据断言与原始日志 artifact 上传；未改公共 `ci.yml`、未放宽任何既有门禁。
 - `artifacts/perf-c2-u44/`（新增）：本轮证据目录。
 
 未修改：生产 `receiver.go` / `postgres.go` / `worker.go` 等运行时逻辑、数据库迁移、`go.mod`/`go.sum`、400ms ACK 超时、8 个接收槽、连接池参数、并发配置、历史文档与历史证据。
@@ -18,7 +18,7 @@
 2. **U4.3 服务端终止**：拿到 admission 锁后以事务级 `statement_timeout = 剩余至 cutoff - 50ms`、`lock_timeout = min(剩余, 150ms)` 执行真实 `webhookReceiptSQL`；仅当收到 SQLSTATE `57014`/`55P03`、原请求 `ctx` 仍存活、且显式 `ROLLBACK` 成功时才分类为 `precommit_budget`（503 明确拒绝）；COMMIT 前清除事务级 timeout 并重新核对 100ms 预留。
 3. **独立 attempt 凭据**：每次事务 attempt 分配唯一 `attempt_id`，先取 Rank1 `pg_advisory_xact_lock(131001, attempt_id)` 再取原有全局 admission 锁（`pg_try_advisory_xact_lock(queueAdmissionLock)`，语义与生产一致，只是非阻塞 + 有界重试）；在**同一事务**内于 receipt SQL 成功后写入 `public.perf_c2_u44_attempt`，以 `WHERE EXISTS` 绑定完整 receipt 身份（store/owner/parent/app/user/topic/resource/event_key）+ attempt + fixture epoch(1) + outcome；行数不等于 1 即回滚报错。任何回滚（busy/预算/服务端终止/COMMIT 前预算不足）都不会残留凭据。
 4. **独立核验**：`perfC2U44Verifier` 使用独立连接（非测量池）与独立事务，先 `pg_try_advisory_xact_lock(131001, attempt)` 排除在途原事务，再按 attempt+完整 scope+epoch 读取凭据；缺失返回 `absent_unknown`（不推断回滚），在途返回 `inflight_unknown`。核验结果只作证据，不回写原始 HTTP 分类。
-5. **分类保留**：COMMIT 返回任何错误均保留 `persistence_unresolved`（503 UNKNOWN）；事后即使凭据/receipt 可回查到也不改判为 ACK。
+5. **分类保留**：COMMIT 返回任何错误均保留 `persistence_unresolved`（503 UNKNOWN）；事后即使凭据/receipt 可回查到也不改判为 ACK。若预算在预写语句（BEGIN / attempt guard / try-lock）执行中到期且 `ROLLBACK` 无法确认，同样保留 UNKNOWN（不重分类为确定拒绝），账本记录 `rollback_unconfirmed_unknown` 并由独立核验确认无凭据残留。
 
 `u44_combined` 子用例（`TestPERFC2DBRevisionFence/u44_combined`，CI 中以 `-race` 执行）：
 

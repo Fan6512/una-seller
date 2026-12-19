@@ -375,11 +375,12 @@ func perfC2U44RunAB(t *testing.T, ctx context.Context, p PostgresInbox, arm, cac
 	}
 
 	credSummary := "NA"
-	serverTerminations, confirmedRollbacks := 0, 0
+	serverTerminations, confirmedRollbacks, unconfirmedRollbacks := 0, 0, 0
 	peakActiveText, peakWaitingText := "NA", "NA"
 	if candSink != nil {
 		serverTerminations = int(candSink.serverTerminations.Load())
 		confirmedRollbacks = int(candSink.busyRollbacks.Load() + candSink.budgetRollbacks.Load() + candSink.serverRollbacks.Load())
+		unconfirmedRollbacks = int(candSink.unconfirmedRollbacks.Load())
 		peakActiveText = fmt.Sprint(candSink.peakActive.Load())
 		peakWaitingText = fmt.Sprint(candSink.peakWaiting.Load())
 		verifier := newPerfC2U44Verifier(t, ctx, p)
@@ -405,7 +406,7 @@ func perfC2U44RunAB(t *testing.T, ctx context.Context, p PostgresInbox, arm, cac
 					copy := rec
 					firstCommitted = &copy
 				}
-			case "busy_rollback", "precommit_budget_rollback", "server_timeout_rollback":
+			case "busy_rollback", "precommit_budget_rollback", "server_timeout_rollback", "rollback_unconfirmed_unknown":
 				if state != "absent_unknown" {
 					t.Errorf("rolled back attempt %d left credential=%s", rec.Attempt, state)
 				}
@@ -452,7 +453,7 @@ func perfC2U44RunAB(t *testing.T, ctx context.Context, p PostgresInbox, arm, cac
 	}
 
 	poolWaitDelta := after.AcquireDuration() - before.AcquireDuration()
-	t.Logf("PERF-C2 U44 ab_run case=open_r100_d50 arm=%s cache=%s round=%d order=%d head=%s runner=%q go=%s pg=%q pool_max=%d seed=%d requests=%d sent=%d ack=%d new_ack=%d duplicate_ack=%d definite_reject=%d unknown=%d unknown_present_without_ack=%d unknown_absent_at_fence=%d transport_unresolved=%d client_drop=%d reasons=%v ack_latency=(%s) duplicate_latency=(%s) all_latency=(%s) pool_acquire_count_delta=%d pool_acquire_wait_delta=%s pool_empty_acquire_delta=%d pool_acquire_p50=%s pool_acquire_p95=%s gate_wait_p50=%s gate_wait_p95=%s admission_p50=%s admission_p95=%s receipt_sql_p50=%s receipt_sql_p95=%s credential_p50=%s commit_p50=%s commit_p95=%s server_terminations=%d confirmed_rollbacks=%d credential_verified=[%s] peak_active=%s peak_waiting=%s peak_db_advisory_waiters=%d peak_pool_acquired=%d wait_samples=%d waiting_samples=%d launch_wall=%s drain_wall=%s",
+	t.Logf("PERF-C2 U44 ab_run case=open_r100_d50 arm=%s cache=%s round=%d order=%d head=%s runner=%q go=%s pg=%q pool_max=%d seed=%d requests=%d sent=%d ack=%d new_ack=%d duplicate_ack=%d definite_reject=%d unknown=%d unknown_present_without_ack=%d unknown_absent_at_fence=%d transport_unresolved=%d client_drop=%d reasons=%v ack_latency=(%s) duplicate_latency=(%s) all_latency=(%s) pool_acquire_count_delta=%d pool_acquire_wait_delta=%s pool_empty_acquire_delta=%d pool_acquire_p50=%s pool_acquire_p95=%s gate_wait_p50=%s gate_wait_p95=%s admission_p50=%s admission_p95=%s receipt_sql_p50=%s receipt_sql_p95=%s credential_p50=%s commit_p50=%s commit_p95=%s server_terminations=%d confirmed_rollbacks=%d unconfirmed_rollbacks=%d credential_verified=[%s] peak_active=%s peak_waiting=%s peak_db_advisory_waiters=%d peak_pool_acquired=%d wait_samples=%d waiting_samples=%d launch_wall=%s drain_wall=%s",
 		arm, cache, round, order, head, runner, runtime.Version(), pgVersion, p.DB.Config().MaxConns, seed,
 		len(requests), len(requests)-clientDrop, ack, newAck, duplicateAck, definiteReject, unknown,
 		unknownPresent, unknownAbsent, transport, clientDrop, reasons,
@@ -464,6 +465,6 @@ func perfC2U44RunAB(t *testing.T, ctx context.Context, p PostgresInbox, arm, cac
 		perfC2U44Quantile(receiptT, 50), perfC2U44Quantile(receiptT, 95),
 		perfC2U44Quantile(credentialT, 50),
 		perfC2U44Quantile(commitT, 50), perfC2U44Quantile(commitT, 95),
-		serverTerminations, confirmedRollbacks, credSummary,
+		serverTerminations, confirmedRollbacks, unconfirmedRollbacks, credSummary,
 		peakActiveText, peakWaitingText, maxDBWaiters, maxPoolAcquired, waitSamples, waitingSamples, launchWall, drainWall)
 }
