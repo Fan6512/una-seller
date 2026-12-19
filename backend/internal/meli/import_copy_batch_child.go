@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Fan6512/una-seller/backend/internal/copycontrol"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -204,6 +205,15 @@ func (s *Service) readCopyBatchChild(ctx context.Context, c *copyBatchChild) err
 		return err
 	}
 	budget := copyBatchCoordinatorGETBudget{started: c.Started, reserve: func(ctx context.Context, _ copyBatchCoordinatorTask) error { return s.reserveCopyBatchChildGET(ctx, c) }}
+	if copyWorkerEpochFromContext(ctx) != nil {
+		ctx = withCopyWorkerSendBinding(ctx, &copyWorkerSendBinding{
+			reserve: func(sendCtx context.Context) (copycontrol.SendAttempt, error) {
+				return s.reserveCopyWorkerChildSend(sendCtx, c, row)
+			},
+			budget: &budget,
+			lease:  c.Lease,
+		})
+	}
 	fresh := retryIncompleteImportItem(budget.wrap(ctx, s.importSourceGetterWithRetry(ctx, auth.AccessToken, &c.Check.RetryUntil)))
 	return c.readAndProve(auth.Markets, fresh, &budget)
 }

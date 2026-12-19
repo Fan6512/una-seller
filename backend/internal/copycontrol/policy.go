@@ -60,6 +60,55 @@ func checkExecutionPolicy(ctx context.Context, tx pgx.Tx, policy ExecutionPolicy
 // Initial publication is separate from renewal; it is allowed only on a
 // never-published (NULL health) runtime row under its captured epoch.
 func (s *WorkerSession) PublishHealth(ctx context.Context, policy ExecutionPolicy, ttl time.Duration, initial bool) error {
+	return s.PublishHealthWithRetirement(ctx, policy, ttl, initial, nil)
+}
+
+// PublishHealthWithRetirement notifies the root before a possibly slow close.
+func (s *WorkerSession) PublishHealthWithRetirement(ctx context.Context, policy ExecutionPolicy, ttl time.Duration, initial bool, retire func(error)) error {
+	if !policy.valid() || ttl < time.Millisecond || ttl > 15*time.Second {
+		return ErrWorkerPolicyStale
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ErrWorkerLockLost
+	}
+	if err := VerifyWorkerLock(ctx, s.conn, s.epoch.Identity); err != nil {
+		s.closed = true
+		if retire != nil {
+			retire(err)
+		}
+		closeWorkerConnection(s.conn)
+		return err
+	}
+	tag, err := s.conn.Exec(ctx, `UPDATE app.meli_copy_worker_epoch
+ SET healthy_until=clock_timestamp()+$7::bigint*interval '1 millisecond'
+ WHERE singleton AND epoch=$1 AND holder_pid=$2 AND holder_backend_start=$3
+ AND NOT maintenance AND contract_version=$4
+ AND policy_version=$5 AND policy_digest=$6 AND mode=$8
+ AND (($9::boolean AND healthy_until IS NULL)
+      OR (NOT $9::boolean AND healthy_until>clock_timestamp()))`,
+		s.epoch.Number, s.epoch.Identity.PID, s.epoch.Identity.BackendStart,
+		WorkerContractVersion, policy.Version, policy.Digest, ttl.Milliseconds(), policy.Mode, initial)
+	if err != nil || tag.RowsAffected() != 1 {
+		s.closed = true
+		if err == nil {
+			err = ErrWorkerPolicyStale
+		}
+		if retire != nil {
+			retire(err)
+		}
+		closeWorkerConnection(s.conn)
+		return err
+	}
+	return nil
+}
+
+// StartPolicyHealth publishes the first readiness lease for the explicitly
+// armed, isolated runtime. The captured policy must have been independently
+// installed before acquisition; no policy is inferred from the runtime row.
+// Refuse unresolved prior sends. Production configuration never calls this.
+func (s *WorkerSession) StartPolicyHealth(ctx context.Context, policy ExecutionPolicy, ttl time.Duration) error {
 	if !policy.valid() || ttl < time.Millisecond || ttl > 15*time.Second {
 		return ErrWorkerPolicyStale
 	}
@@ -74,14 +123,12 @@ func (s *WorkerSession) PublishHealth(ctx context.Context, policy ExecutionPolic
 		return err
 	}
 	tag, err := s.conn.Exec(ctx, `UPDATE app.meli_copy_worker_epoch
- SET healthy_until=clock_timestamp()+$7::bigint*interval '1 millisecond'
+ SET mode=$7,healthy_until=clock_timestamp()+$8::bigint*interval '1 millisecond'
  WHERE singleton AND epoch=$1 AND holder_pid=$2 AND holder_backend_start=$3
- AND NOT maintenance AND contract_version=$4
- AND policy_version=$5 AND policy_digest=$6 AND mode=$8
- AND (($9::boolean AND healthy_until IS NULL)
-      OR (NOT $9::boolean AND healthy_until>clock_timestamp()))`,
+ AND NOT maintenance AND contract_version=$4 AND policy_version=$5 AND policy_digest=$6
+ AND mode='off' AND healthy_until IS NULL AND pending_attempt_id IS NULL`,
 		s.epoch.Number, s.epoch.Identity.PID, s.epoch.Identity.BackendStart,
-		WorkerContractVersion, policy.Version, policy.Digest, ttl.Milliseconds(), policy.Mode, initial)
+		WorkerContractVersion, policy.Version, policy.Digest, policy.Mode, ttl.Milliseconds())
 	if err != nil || tag.RowsAffected() != 1 {
 		s.closed = true
 		closeWorkerConnection(s.conn)

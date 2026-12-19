@@ -447,7 +447,11 @@ func (s *Service) runCopyTaskStep(parent context.Context) (bool, error) {
 	var next []byte
 	if err == nil {
 		var candidate importProductCandidate
-		candidate, next, err = s.readImportProductSegment(ctx, c.Owner, c.Store, c.Scope, c.Item, c.Checkpoint)
+		readCtx := ctx
+		if copyWorkerEpochFromContext(ctx) != nil {
+			readCtx = context.WithValue(ctx, copyWorkerSingleTaskKey{}, c)
+		}
+		candidate, next, err = s.readImportProductSegment(readCtx, c.Owner, c.Store, c.Scope, c.Item, c.Checkpoint)
 		if err == nil {
 			_, err = s.completeCopyTask(ctx, c, row, candidate)
 			if err != nil && parent.Err() == nil {

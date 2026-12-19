@@ -1,0 +1,165 @@
+package meli
+
+import (
+	"context"
+	"errors"
+	"log"
+	"sync"
+	"time"
+
+	"github.com/Fan6512/una-seller/backend/internal/copycontrol"
+)
+
+const (
+	copyWorkerHealthTTL = 15 * time.Second
+	copyWorkerStepLimit = 100 * time.Second
+)
+
+var errCopyWorkerLaneUnhealthy = errors.New("copy worker lane health deadline exceeded")
+
+type copyWorkerLaneHealth struct {
+	mu       sync.Mutex
+	lastOK   [3]time.Time
+	deadline [3]time.Time
+}
+
+func (h *copyWorkerLaneHealth) initialize(now time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i := range h.lastOK {
+		h.lastOK[i] = now
+	}
+}
+
+func (h *copyWorkerLaneHealth) start(lane int, now time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.lastOK[lane].IsZero() || now.Sub(h.lastOK[lane]) >= copyWorkerHealthTTL {
+		return false
+	}
+	h.deadline[lane] = now.Add(copyWorkerStepLimit)
+	return true
+}
+
+func (h *copyWorkerLaneHealth) finish(lane int, now time.Time, ok bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.deadline[lane] = time.Time{}
+	if ok {
+		h.lastOK[lane] = now
+	}
+}
+
+func (h *copyWorkerLaneHealth) healthy(now time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i, last := range h.lastOK {
+		if h.deadline[i].IsZero() {
+			if last.IsZero() || now.Sub(last) >= copyWorkerHealthTTL {
+				return false
+			}
+		} else if !now.Before(h.deadline[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// All three lanes must initialize behind a private barrier. Only after the
+// exact policy and unique owning session are confirmed may health be
+// published. This never sets the legacy public admission pointer.
+func (s *Service) runCopyWorkerPolicyLanes(parent context.Context, logger *log.Logger, session *copycontrol.WorkerSession, policy copycontrol.ExecutionPolicy) error {
+	client, err := newCopyWorkerOneShotClient(s.apiURL)
+	if err != nil {
+		return err
+	}
+	run, ctx := newCopyWorkerEpochPolicyRun(parent, session, policy)
+	run.client = client
+	defer run.stop(context.Canceled)
+
+	health := &copyWorkerLaneHealth{}
+	ready := make(chan struct{}, 3)
+	start := make(chan struct{})
+	var workers sync.WaitGroup
+	launch := func(lane int, poll time.Duration, step func(context.Context) (bool, error)) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			defer run.stop(context.Canceled)
+			ready <- struct{}{}
+			select {
+			case <-start:
+			case <-ctx.Done():
+				return
+			}
+			s.runCopyWorkerLane(ctx, logger, poll, func(parent context.Context) (bool, error) {
+				if !health.start(lane, time.Now()) {
+					run.stop(errCopyWorkerLaneUnhealthy)
+					return false, errCopyWorkerLaneUnhealthy
+				}
+				stepCtx, cancel := context.WithTimeout(parent, copyWorkerStepLimit)
+				retire := context.AfterFunc(stepCtx, func() {
+					if errors.Is(stepCtx.Err(), context.DeadlineExceeded) {
+						run.stop(errCopyWorkerLaneUnhealthy)
+					}
+				})
+				worked, stepErr := step(stepCtx)
+				if errors.Is(stepCtx.Err(), context.DeadlineExceeded) {
+					run.stop(errCopyWorkerLaneUnhealthy)
+				}
+				retire()
+				cancel()
+				health.finish(lane, time.Now(), stepErr == nil)
+				return worked, stepErr
+			})
+		}()
+	}
+	launch(0, 250*time.Millisecond, s.runCopyTaskStep)
+	launch(1, 500*time.Millisecond, s.runCopyBatchCoordinatorStep)
+	launch(2, 500*time.Millisecond, s.runCopyBatchChildStep)
+	for i := 0; i < 3; i++ {
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			workers.Wait()
+			return context.Cause(ctx)
+		}
+	}
+	publish, cancel := context.WithTimeout(ctx, 3*time.Second)
+	err = session.StartPolicyHealth(publish, policy, copyWorkerHealthTTL)
+	cancel()
+	if err != nil {
+		run.stop(err)
+		workers.Wait()
+		return err
+	}
+	health.initialize(time.Now())
+	close(start)
+
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if !health.healthy(time.Now()) {
+					run.stop(errCopyWorkerLaneUnhealthy)
+					return
+				}
+				probe, stop := context.WithTimeout(ctx, 3*time.Second)
+				err := session.PublishHealthWithRetirement(probe, policy, copyWorkerHealthTTL, false, run.stop)
+				stop()
+				if err != nil {
+					run.stop(err)
+					return
+				}
+			}
+		}
+	}()
+	workers.Wait()
+	return context.Cause(ctx)
+}

@@ -423,6 +423,15 @@ func (budget *copyBatchCoordinatorGETBudget) wrap(ctx context.Context, base impo
 		if budget.attempts >= copyBatchCoordinatorMaxStepGET || time.Since(budget.started) >= copyBatchCoordinatorStepTimeout {
 			return ErrCopyBatchCoordinatorStepYield
 		}
+		if copyWorkerEpochFromContext(ctx) != nil {
+			binding := copyWorkerSendBindingFromContext(ctx)
+			if binding == nil || binding.budget != budget {
+				return errCopyWorkerSendClosed
+			}
+			// The actual GET gate owner charges the budget together with
+			// its durable send slot. Do not charge the legacy budget twice.
+			return base(path, target)
+		}
 		reservation, cancel := context.WithDeadlineCause(ctx, budget.started.Add(copyBatchCoordinatorStepTimeout), ErrCopyBatchCoordinatorStepYield)
 		err := budget.reserve(reservation, budget.task)
 		cause := context.Cause(reservation)

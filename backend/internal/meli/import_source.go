@@ -171,8 +171,15 @@ func (s *Service) importSourceGetterWithRetry(ctx context.Context, token string,
 		requestStarted := time.Now()
 		var raw json.RawMessage
 		var timing listingGETTiming
-		status, err := s.listingGET(ctx, token, path, &raw, &timing)
-		s.importSourceRequests.releaseMeasured(status, timing.retryAfter, time.Since(requestStarted))
+		var status int
+		var err error
+		if copyWorkerEpochFromContext(ctx) != nil {
+			status, err = s.dispatchCopyWorkerGET(ctx, token, path, &raw, &timing)
+			s.importSourceRequests.releaseMeasured(status, timing.retryAfter, timing.request+timing.body+timing.decode)
+		} else {
+			status, err = s.listingGET(ctx, token, path, &raw, &timing)
+			s.importSourceRequests.releaseMeasured(status, timing.retryAfter, time.Since(requestStarted))
+		}
 		if err != nil {
 			if status == http.StatusTooManyRequests && retryUntil != nil {
 				*retryUntil = importSourceRetryDeadline(timing.retryAfter, time.Now())

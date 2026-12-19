@@ -70,8 +70,8 @@ func lockCopyWorkerClaimCandidate(ctx context.Context, q copyTaskReader, kind st
 
 // All three helpers below are isolation-only reservation adapters. They
 // charge the original budget (where there is one) and bind the precise
-// claimed task to the shared slot. The real GET dispatch remains closed
-// until full admission, readiness, scope and transport interlocks pass.
+// claimed task to the shared slot. Only the private one-shot GET mode
+// may use their committed permits.
 func (s *Service) reserveCopyWorkerSend(ctx context.Context, lane, task string, prepare func(context.Context, pgx.Tx) error) (copycontrol.SendAttempt, error) {
 	run := copyWorkerEpochFromContext(ctx)
 	if run == nil || run.session == nil || run.policy == nil {
@@ -80,7 +80,7 @@ func (s *Service) reserveCopyWorkerSend(ctx context.Context, lane, task string, 
 	if err := context.Cause(run.ctx); err != nil {
 		return copycontrol.SendAttempt{}, err
 	}
-	attempt, err := copycontrol.ReserveSend(ctx, s.db, run.session.Epoch(), *run.policy, lane, task, prepare)
+	attempt, err := copycontrol.ReserveSendWithCommit(ctx, s.db, run.session.Epoch(), *run.policy, lane, task, prepare, run.reserveCommit)
 	if err != nil && (errors.Is(err, copycontrol.ErrWorkerPolicyStale) || errors.Is(err, copycontrol.ErrWorkerEpochStale) ||
 		errors.Is(err, copycontrol.ErrWorkerLockLost) || errors.Is(err, copycontrol.ErrSendUnknown)) {
 		run.stop(err)

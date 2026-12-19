@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -34,6 +35,12 @@ type SendAttempt struct {
 // authorization, due time, lease and budget in THIS transaction. It must not
 // send HTTP, acquire another runtime lock, or perform external work.
 func ReserveSend(ctx context.Context, pool *pgxpool.Pool, epoch Epoch, policy ExecutionPolicy, lane, taskID string, prepare func(context.Context, pgx.Tx) error) (SendAttempt, error) {
+	return ReserveSendWithCommit(ctx, pool, epoch, policy, lane, taskID, prepare, nil)
+}
+
+// ReserveSendWithCommit exposes an internal fault-injection seam. Nil uses
+// the real transaction commit; a returned error never grants a permit.
+func ReserveSendWithCommit(ctx context.Context, pool *pgxpool.Pool, epoch Epoch, policy ExecutionPolicy, lane, taskID string, prepare func(context.Context, pgx.Tx) error, commit func(context.Context, pgx.Tx) error) (SendAttempt, error) {
 	if pool == nil || prepare == nil || taskID == "" ||
 		(lane != "single" && lane != "coordinator" && lane != "child") {
 		return SendAttempt{}, ErrSendMismatch
@@ -74,7 +81,10 @@ func ReserveSend(ctx context.Context, pool *pgxpool.Pool, epoch Epoch, policy Ex
 	if err != nil {
 		return SendAttempt{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if commit == nil {
+		commit = func(ctx context.Context, tx pgx.Tx) error { return tx.Commit(ctx) }
+	}
+	if err := commit(ctx, tx); err != nil {
 		// Do not infer a send permit from a readback or budget increment.
 		// A committed pending slot is discovered during recovery.
 		return SendAttempt{}, errors.Join(ErrSendUnknown, err)
@@ -93,6 +103,11 @@ func rollbackSend(tx pgx.Tx) {
 // even after policy/health revocation, but never after epoch takeover.
 // No body, token, URL or provider response content is persisted here.
 func AcknowledgeSend(ctx context.Context, pool *pgxpool.Pool, epoch Epoch, attempt SendAttempt, status int, retryAfter string) error {
+	return AcknowledgeSendWithCommit(ctx, pool, epoch, attempt, status, retryAfter, nil)
+}
+
+// AcknowledgeSendWithCommit is the corresponding isolation fault seam.
+func AcknowledgeSendWithCommit(ctx context.Context, pool *pgxpool.Pool, epoch Epoch, attempt SendAttempt, status int, retryAfter string, commit func(context.Context, pgx.Tx) error) error {
 	if pool == nil || attempt.Epoch != epoch.Number || status < 200 || status > 599 {
 		return ErrSendMismatch
 	}
@@ -107,7 +122,10 @@ func AcknowledgeSend(ctx context.Context, pool *pgxpool.Pool, epoch Epoch, attem
 	if err := settleSend(ctx, tx, epoch, attempt, "response", status, retryAfter, ""); err != nil {
 		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if commit == nil {
+		commit = func(ctx context.Context, tx pgx.Tx) error { return tx.Commit(ctx) }
+	}
+	if err := commit(ctx, tx); err != nil {
 		return errors.Join(ErrSendUnknown, err)
 	}
 	return nil
@@ -275,4 +293,48 @@ func ReadPendingSend(ctx context.Context, pool *pgxpool.Pool) (SendAttempt, bool
 		return SendAttempt{}, false, err
 	}
 	return a, pending, nil
+}
+
+// CheckSendPermit rechecks the exact committed attempt and active policy
+// immediately before dispatch. It cannot create or replace a permit.
+func CheckSendPermit(ctx context.Context, pool *pgxpool.Pool, epoch Epoch, policy ExecutionPolicy, attempt SendAttempt, lease string) error {
+	if pool == nil || attempt.Epoch != epoch.Number || attempt.ID == "" || lease == "" {
+		return ErrSendMismatch
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer rollbackSend(tx)
+	if err := LockExecution(ctx, tx, epoch, policy, false); err != nil {
+		return err
+	}
+	var matched bool
+	err = tx.QueryRow(ctx, `SELECT COALESCE(pending_attempt_id=$1::uuid AND pending_epoch=$2
+ AND pending_lane=$3 AND pending_task_id=$4::uuid,false)
+ AND EXISTS (SELECT 1 FROM app.meli_copy_tasks WHERE id=$4::uuid AND state='running'
+ AND lease_token=$5::uuid AND lease_until>clock_timestamp())
+ FROM app.meli_copy_worker_epoch WHERE singleton`,
+		attempt.ID, attempt.Epoch, attempt.Lane, attempt.TaskID, lease).Scan(&matched)
+	if err != nil {
+		return err
+	}
+	if !matched {
+		return ErrSendMismatch
+	}
+	return tx.Commit(ctx)
+}
+
+// ReadSendCooldown provides a scheduling hint only. The authoritative
+// cooldown check remains inside the exclusive reservation transaction.
+func ReadSendCooldown(ctx context.Context, pool *pgxpool.Pool) (time.Time, error) {
+	var until pgtype.Timestamptz
+	err := pool.QueryRow(ctx, "SELECT cooldown_until FROM app.meli_copy_worker_epoch WHERE singleton").Scan(&until)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if until.InfinityModifier == pgtype.Infinity {
+		return time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC), nil
+	}
+	return until.Time, nil
 }

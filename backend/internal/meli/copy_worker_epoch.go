@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net/http"
 	"sync"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 // production entry point require the remaining B1/F2 gates.
 type copyWorkerEpochModeKey struct{}
 type copyWorkerEpochRunKey struct{}
+type copyWorkerEpochPolicyKey struct{}
 
 var errCopyWorkerSendClosed = errors.New("copy worker durable send contract is closed")
 var errCopyWorkerEpochSchema = errors.New("copy worker epoch schema or privileges unavailable")
@@ -26,6 +28,11 @@ type copyWorkerEpochRun struct {
 	policy  *copycontrol.ExecutionPolicy
 	ctx     context.Context
 	stop    context.CancelCauseFunc
+
+	client *http.Client
+
+	reserveCommit func(context.Context, pgx.Tx) error
+	ackCommit     func(context.Context, pgx.Tx) error
 }
 
 func newCopyWorkerEpochRun(parent context.Context, session *copycontrol.WorkerSession) (*copyWorkerEpochRun, context.Context) {
@@ -124,10 +131,8 @@ func (s *Service) copyWorkerMutationExec(ctx context.Context, sql string, args .
 	return tag, nil
 }
 
-// F2 has not wired the durable request slot and acknowledgement protocol.
-// A controlled lane may exercise local fences in isolated databases, but may
-// not reserve a provider send or reach the HTTP transport. Existing D3.5
-// regression lanes retain their original path until the coordinated cutover.
+// An isolated run without an explicit, task-bound durable GET configuration
+// must never fall through to the legacy provider transport.
 func checkCopyWorkerSend(ctx context.Context) error {
 	run := copyWorkerEpochFromContext(ctx)
 	if run == nil {
@@ -136,8 +141,12 @@ func checkCopyWorkerSend(ctx context.Context) error {
 	if err := context.Cause(run.ctx); err != nil {
 		return err
 	}
-	run.stop(errCopyWorkerSendClosed)
-	return errCopyWorkerSendClosed
+	binding := copyWorkerSendBindingFromContext(ctx)
+	if run.policy == nil || run.session == nil || run.client == nil || binding == nil || binding.reserve == nil {
+		run.stop(errCopyWorkerSendClosed)
+		return errCopyWorkerSendClosed
+	}
+	return nil
 }
 
 // This is a foundation preflight, not the final F1 role/function-fingerprint
@@ -187,6 +196,12 @@ func (s *Service) runCopyWorkerWithEpoch(parent context.Context, logger *log.Log
 	}
 	defer session.Close()
 	cancel()
+	if policy, armed := parent.Value(copyWorkerEpochPolicyKey{}).(copycontrol.ExecutionPolicy); armed {
+		if !batch {
+			return copycontrol.ErrWorkerContractClosed
+		}
+		return s.runCopyWorkerPolicyLanes(parent, logger, session, policy)
+	}
 	run, ctx := newCopyWorkerEpochRun(parent, session)
 	defer run.stop(context.Canceled)
 
