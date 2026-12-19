@@ -16,9 +16,8 @@ import (
 	"github.com/Fan6512/una-seller/backend/internal/copycontrol"
 )
 
-// Exercise the actual embedded migration and replay on a disposable database.
-// This is a schema-foundation test, not proof of runtime worker fencing.
-func TestWB06E1B1EpochFoundationReplay(t *testing.T) {
+func newWB06E1B1MigrationDatabase(t *testing.T) (context.Context, *pgxpool.Config, *pgxpool.Pool) {
+	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		if os.Getenv("CI") != "" {
@@ -27,7 +26,7 @@ func TestWB06E1B1EpochFoundationReplay(t *testing.T) {
 		t.Skip("requires disposable PostgreSQL")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -39,26 +38,41 @@ func TestWB06E1B1EpochFoundationReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close(context.Background())
+	t.Cleanup(func() { _ = admin.Close(context.Background()) })
+	var version int
+	if err := admin.QueryRow(ctx, "SELECT current_setting('server_version_num')::int").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("CI") != "" && version/10000 != 17 {
+		t.Fatalf("CI requires PostgreSQL 17, got %d", version)
+	}
+	t.Logf("isolated PostgreSQL server_version_num=%d", version)
 	name := fmt.Sprintf("wb06e1b1_%d_test", time.Now().UnixNano())
 	ident := pgx.Identifier{name}.Sanitize()
 	if _, err := admin.Exec(ctx, "CREATE DATABASE "+ident); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
+	t.Cleanup(func() {
 		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
 		defer stop()
 		if _, err := admin.Exec(cleanup, "DROP DATABASE "+ident); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
 	target := cfg.Copy()
 	target.ConnConfig.Database = name
 	db, err := pgxpool.NewWithConfig(ctx, target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(db.Close)
+	return ctx, target, db
+}
+
+// Exercise the actual embedded migration and replay on a disposable database.
+// This is a schema-foundation test, not proof of runtime worker fencing.
+func TestWB06E1B1EpochFoundationReplay(t *testing.T) {
+	ctx, target, db := newWB06E1B1MigrationDatabase(t)
 	if err := Apply(ctx, db); err != nil {
 		t.Fatal(err)
 	}
@@ -237,4 +251,115 @@ func TestWB06E1B1EpochFoundationReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	fence(second.Epoch(), copycontrol.ErrWorkerEpochStale)
+}
+
+// Exercise an upgrade from the exact pre-0048 embedded SQL order, including
+// committed 0047 evidence and shared C0 lease. Never use Apply to seed 0047:
+// that would already install 0048 and invalidate the upgrade test.
+func TestWB06E1B1UpgradeFrom0047(t *testing.T) {
+	ctx, target, db := newWB06E1B1MigrationDatabase(t)
+	conn, err := pgx.ConnectConfig(ctx, target.ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+
+	for i, sql := range []string{
+		initialSQL,
+		meliOauthSQL,
+		publishedListingsSQL,
+		ordersSQL,
+		orderPurchasesSQL,
+		orderDispatchSLASQL,
+		collectionWorkingDraftSQL,
+		ownProductsSQL,
+		listingEditorFieldsSQL,
+		orderShipmentSnapshotSQL,
+		userServiceCredentialsSQL,
+		cbtC0EvidenceSQL,
+		orderBillingSnapshotSQL,
+		notificationInboxSQL,
+		orderReadCoordinationSQL,
+		customerNotificationSQL,
+		statusNotificationSQL,
+		compensationSourceSQL,
+		orderDiscoverySQL,
+		missedFeedReplaySQL,
+		cbtPublicationSQL,
+		cbtPublicationRecoverySQL,
+		dailyUSDCNYRatesSQL,
+		orderExpectedProfitSQL,
+		orderBillingEstimatesSQL,
+		orderProfitSQL,
+		claimResponsibilitySQL,
+		listingTasksSQL,
+		listingSyncRunsSQL,
+		billingEstimateResetSQL,
+		userProductPricingSettingsSQL,
+		productGroupsSQL,
+		ownProductCreatedAtFilterSQL,
+		wb06ImportIdentitiesSQL,
+		listingCursorLifecycleSQL,
+		financeImageEvidenceSQL,
+		mediaAssetsSQL,
+		wb06CopyTasksSQL,
+		copyImageWorkerSQL,
+		copyImageEditorSQL,
+		storeDisplayNameSQL,
+		wb06BatchSchemaSQL,
+		storeSiteVisibilitySQL,
+		afterSalesRepliesSQL,
+		meliClaimActionsSQL,
+		storeModeEvidenceSQL,
+	} {
+		if _, err := conn.PgConn().Exec(ctx, sql).ReadAll(); err != nil {
+			t.Fatalf("seed pre-0048 migration %d: %v", i+1, err)
+		}
+	}
+	var absent bool
+	if err := conn.QueryRow(ctx, "SELECT to_regclass('app.meli_copy_worker_epoch') IS NULL").Scan(&absent); err != nil || !absent {
+		t.Fatalf("expected 0047-only schema: %v", err)
+	}
+	var owner, store string
+	if err := conn.QueryRow(ctx, "INSERT INTO app.users(id) VALUES(gen_random_uuid()) RETURNING id::text").Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRow(ctx, `INSERT INTO app.meli_store_connections(owner_user_id,seller_id,status)
+ VALUES($1::uuid,'wb06e-upgrade-fixture','disconnected') RETURNING id::text`, owner).Scan(&store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `INSERT INTO app.meli_store_mode_checks
+ (store_id,owner_user_id,scope_key,evidence_version,state,attempt_count,checked_at,sites)
+ VALUES($1::uuid,$2::uuid,repeat('a',64),1,'verified',0,now(),'[]'::jsonb)`, store, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `INSERT INTO app.meli_cbt_read_leases(store_id,owner_user_id,lease_id,lease_until)
+ VALUES($1::uuid,$2::uuid,gen_random_uuid(),now()+interval '1 hour')`, store, owner); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func() string {
+		t.Helper()
+		var value string
+		if err := conn.QueryRow(ctx, `SELECT jsonb_build_array(to_jsonb(m),to_jsonb(l))::text
+ FROM app.meli_store_mode_checks m JOIN app.meli_cbt_read_leases l USING (store_id)
+ WHERE m.store_id=$1::uuid`, store).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	before := snapshot()
+	for i := 0; i < 2; i++ {
+		if err := Apply(ctx, db); err != nil {
+			t.Fatalf("0047 to 0048 Apply/replay %d: %v", i+1, err)
+		}
+		if after := snapshot(); after != before {
+			t.Fatal("0048 changed committed 0047 mode evidence or shared lease")
+		}
+		var inert bool
+		if err := conn.QueryRow(ctx, `SELECT singleton AND epoch=0 AND maintenance
+ AND contract_version=0 AND mode='off' AND healthy_until IS NULL AND pending_attempt_id IS NULL
+ FROM app.meli_copy_worker_epoch`).Scan(&inert); err != nil || !inert {
+			t.Fatalf("0048 did not remain inert after upgrade/replay: %v", err)
+		}
+	}
 }

@@ -146,7 +146,10 @@ var afterSalesRepliesSQL string
 //go:embed 0046_meli_claim_actions.sql
 var meliClaimActionsSQL string
 
-//go:embed 0047_wb06e_worker_control_foundation.sql
+//go:embed 0047_store_mode_evidence.sql
+var storeModeEvidenceSQL string
+
+//go:embed 0048_wb06e_worker_control_foundation.sql
 var wb06eWorkerControlFoundationSQL string
 
 // One database-wide session lock serializes all cooperating migration runners.
@@ -178,7 +181,7 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 		return fmt.Errorf("enter copy worker maintenance: %w", err)
 	}
 	// Commit maintenance before replay, so a failure in any later SQL file
-	// leaves the contract closed. A fresh database gets the inert row in 0047.
+	// leaves the contract closed. A fresh database gets the inert row in 0048.
 	// This B1 foundation intentionally does not publish a usable contract.
 	var hasControl bool
 	if err := conn.QueryRow(ctx, "SELECT to_regclass('app.meli_copy_worker_epoch') IS NOT NULL").Scan(&hasControl); err != nil {
@@ -374,6 +377,9 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	}
 	if _, err = conn.PgConn().Exec(ctx, meliClaimActionsSQL).ReadAll(); err != nil {
 		return fmt.Errorf("apply Mercado Libre claim action receipts: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, storeModeEvidenceSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply independent store mode evidence: %w", err)
 	}
 	if err := copycontrol.VerifyWorkerLock(ctx, conn, workerSession); err != nil {
 		return err

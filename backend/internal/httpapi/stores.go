@@ -450,6 +450,32 @@ func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if storeID, matched := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/stores/"), "/operating-mode/ensure"); matched && storeID != "" && !strings.Contains(storeID, "/") {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		owner, ok := a.requireOwner(w, r)
+		if !ok {
+			return
+		}
+		status, err := a.service.EnsureStoreMode(r.Context(), owner, storeID)
+		switch {
+		case errors.Is(err, meli.ErrStoreNotFound):
+			writeError(w, http.StatusNotFound, "store not found")
+		case errors.Is(err, meli.ErrReauthorizationRequired):
+			writeError(w, http.StatusForbidden, "store needs reauthorization")
+		case errors.Is(err, meli.ErrSiteNotAuthorized), errors.Is(err, meli.ErrCBTProbeStale):
+			writeError(w, http.StatusConflict, "store mode scope changed")
+		case err != nil:
+			writeError(w, http.StatusServiceUnavailable, "store mode verification unavailable")
+		default:
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, http.StatusOK, map[string]string{"status": status})
+		}
+		return
+	}
 	if storeID, matched := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/stores/"), "/publication-mode/probe"); matched && storeID != "" && !strings.Contains(storeID, "/") {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")

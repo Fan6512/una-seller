@@ -18,7 +18,8 @@ const (
 var ErrCapacity = errors.New("notification queue capacity reached")
 
 type PostgresInbox struct {
-	DB *pgxpool.Pool
+	DB           *pgxpool.Pool
+	Observations *ReceiptObservations
 }
 
 type storeScope struct {
@@ -66,7 +67,8 @@ func resolveScope(ctx context.Context, tx pgx.Tx, seller string) (storeScope, er
 // Enqueue atomically records a unique delivery and advances its resource job.
 func (p PostgresInbox) Enqueue(ctx context.Context, e Event) (err error) {
 	trace := newACKTrace()
-	defer func() { trace.report(err) }()
+	trace.topic = safeTopicCode(e.Topic)
+	defer func() { trace.report(err, p.Observations) }()
 	conn, err := p.DB.Acquire(ctx)
 	if err != nil {
 		return err
@@ -83,12 +85,14 @@ func (p PostgresInbox) Enqueue(ctx context.Context, e Event) (err error) {
 		return err
 	}
 	trace.next("receipt_sql")
-	if err = enqueueReceipt(ctx, tx, e, "webhook", webhookReceiptSQL, pgx.QueryExecModeExec); err != nil {
+	outcome, err := enqueueReceiptOutcome(ctx, tx, e, "webhook", webhookReceiptSQL, pgx.QueryExecModeExec)
+	if err != nil {
 		return err
 	}
 	trace.next("commit")
 	err = tx.Commit(ctx)
 	if err == nil {
+		trace.receipt = outcome
 		trace.next("committed")
 	}
 	return err
@@ -244,27 +248,43 @@ const receiptSQL = `,
 		WHEN (SELECT count(*) FROM candidates)<>1 THEN 'scope_rejected'
 		WHEN NOT EXISTS (SELECT 1 FROM scope) THEN 'scope_unavailable'
 		WHEN EXISTS (SELECT 1 FROM admission WHERE NOT duplicate AND at_capacity) THEN 'capacity'
-		ELSE 'accepted'
+		WHEN EXISTS (SELECT 1 FROM admission WHERE duplicate) THEN 'accepted_duplicate'
+		ELSE 'accepted_new'
 	END`
 
+type receiptAdmission string
+
+const (
+	receiptNew       receiptAdmission = "accepted_new"
+	receiptDuplicate receiptAdmission = "accepted_duplicate"
+)
+
+// Scoped compensation and replay retain their original error-only contract.
 func enqueueReceipt(ctx context.Context, tx pgx.Tx, e Event, source, query string, mode pgx.QueryExecMode, scope ...any) error {
+	_, err := enqueueReceiptOutcome(ctx, tx, e, source, query, mode, scope...)
+	return err
+}
+
+// The result describes the SQL admission, not a confirmed commit. Only the
+// live caller may report it as accepted, after Commit returns nil.
+func enqueueReceiptOutcome(ctx context.Context, tx pgx.Tx, e Event, source, query string, mode pgx.QueryExecMode, scope ...any) (receiptAdmission, error) {
 	args := append([]any{mode, e.UserID, e.ApplicationID, e.Topic, e.ResourceID,
 		e.Key, e.ReceivedAt, source, queueCapacity - 1}, scope...)
-	var status string
+	var status receiptAdmission
 	if err := tx.QueryRow(ctx, query, args...).Scan(&status); err != nil {
-		return err
+		return "", err
 	}
 	switch status {
 	case "scope_rejected":
-		return ErrScope
+		return "", ErrScope
 	case "scope_unavailable":
-		return ErrScopeUnavailable
+		return "", ErrScopeUnavailable
 	case "capacity":
-		return ErrCapacity
-	case "accepted":
-		return nil
+		return "", ErrCapacity
+	case receiptNew, receiptDuplicate:
+		return status, nil
 	default:
-		return errors.New("unknown notification admission result")
+		return "", errors.New("unknown notification admission result")
 	}
 }
 

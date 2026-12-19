@@ -1,9 +1,11 @@
 package notifications
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -356,8 +358,17 @@ func assertACK(t *testing.T, h http.Handler, want int, topic, resource, seller, 
 	}
 }
 
+func assertReceiptTotals(t *testing.T, observations *ReceiptObservations, topic string, wantNew, wantDuplicate uint64) {
+	t.Helper()
+	n, d := observations.totals(topic)
+	if n != wantNew || d != wantDuplicate {
+		t.Fatalf("receipt totals topic=%s new=%d duplicate=%d want=%d/%d", topic, n, d, wantNew, wantDuplicate)
+	}
+}
+
 func TestNotificationPostgresACKAndCapacity(t *testing.T) {
 	ctx, p := testDatabase(t)
+	p.Observations = NewReceiptObservations()
 	seedStores(t, ctx, p)
 	defer cleanStores(t, ctx, p)
 	h := testReceiver(t, p)
@@ -408,9 +419,12 @@ func TestNotificationPostgresACKAndCapacity(t *testing.T) {
 		}
 	}
 	measure("concurrent-retry", false)
+	assertReceiptTotals(t, p.Observations, testOrder, 1, 95)
 	measure("distinct-receipt", true)
+	assertReceiptTotals(t, p.Observations, testOrder, 97, 95)
 	assertACK(t, h, 200, testOrder, "999", testParentA, "parent")
 	assertACK(t, h, 200, testOrder, "999", testChildB, "concurrent-retry")
+	assertReceiptTotals(t, p.Observations, testOrder, 99, 95)
 	assertCount(t, ctx, p, 98, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1`, testStoreA)
 	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1`, testStoreB)
 	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs
@@ -438,6 +452,7 @@ func TestNotificationPostgresACKAndCapacity(t *testing.T) {
 	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='991'`, testStoreA)
 	assertACK(t, h, 200, testShipment, "991", testChildA, "admission-blocked")
 	assertACK(t, h, 200, testShipment, "991", testChildA, "admission-blocked")
+	assertReceiptTotals(t, p.Observations, testShipment, 1, 1)
 	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='991'`, testStoreA)
 	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs WHERE store_id=$1 AND resource_id='991' AND generation=1`, testStoreA)
 	// Keep the existing capacity fixture's baseline unchanged.
@@ -470,6 +485,7 @@ func TestNotificationPostgresACKAndCapacity(t *testing.T) {
 		testStoreA, testOwnerA, testApp, queueCapacity)
 	assertACK(t, h, 200, testOrder, "999", testChildA, "concurrent-retry")
 	assertACK(t, h, 503, testOrder, "998", testChildA, "over-capacity")
+	assertReceiptTotals(t, p.Observations, testOrder, 99, 96)
 	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_jobs WHERE store_id=$1 AND resource_id='998'`, testStoreA)
 	if err := p.prune(ctx); err != nil {
 		t.Fatal(err)
@@ -483,6 +499,7 @@ func TestNotificationPostgresACKAndCapacity(t *testing.T) {
 		testStoreA, testOwnerA, testApp, queueCapacity)
 	assertACK(t, h, 200, testOrder, "998", testChildA, "join-active-at-capacity")
 	assertACK(t, h, 503, testOrder, "997", testChildA, "new-job-over-capacity")
+	assertReceiptTotals(t, p.Observations, testOrder, 101, 96)
 	assertCount(t, ctx, p, queueCapacity, `SELECT count(*) FROM app.meli_notification_jobs`)
 	assertCount(t, ctx, p, queueCapacity-498, `SELECT count(*) FROM app.meli_notification_inbox`)
 }
@@ -1161,4 +1178,151 @@ func TestNotificationMessageFailureReasonsPostgres(t *testing.T) {
 WHERE store_id=$1 AND resource_id=$2 AND last_failure=$3 AND attempts=1 AND dead_at IS NULL AND lease_token IS NULL`,
 			testStoreA, tc.id, tc.reason)
 	}
+}
+
+func TestNotificationPostgresCommittedReceiptObservability(t *testing.T) {
+	ctx, p := testDatabase(t)
+	p.Observations = NewReceiptObservations()
+	seedStores(t, ctx, p)
+	defer cleanStores(t, ctx, p)
+	h := testReceiver(t, p)
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	defer log.SetOutput(previous)
+	check := func(want int, resource, seller, event string, wantNew, wantDuplicate uint64) {
+		t.Helper()
+		output.Reset()
+		assertACK(t, h, want, testOrder, resource, seller, event)
+		assertReceiptTotals(t, p.Observations, testOrder, wantNew, wantDuplicate)
+		got := output.String()
+		if want == 200 {
+			if got != "" {
+				t.Fatalf("confirmed receipt synchronously logged: %q", got)
+			}
+		} else if strings.Count(got, "notification admission ") != 1 ||
+			!strings.Contains(got, "topic=marketplace_orders") ||
+			strings.Contains(got, "receipt=") || strings.Contains(got, "outcome=committed") {
+			t.Fatalf("failed admission diagnostic: %q", got)
+		}
+		if strings.Contains(got, event) || strings.Contains(got, seller) {
+			t.Fatalf("admission diagnostic leaked identifiers: %q", got)
+		}
+	}
+	check(200, "965", testChildA, "synthetic-observation-first", 1, 0)
+	check(200, "965", testChildA, "synthetic-observation-first", 1, 1)
+	check(200, "965", testChildA, "synthetic-observation-second", 2, 1)
+	check(403, "965", "999999", "synthetic-observation-scope", 2, 1)
+	assertCount(t, ctx, p, 2, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='965'`, testStoreA)
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs WHERE store_id=$1 AND resource_id='965' AND generation=2`, testStoreA)
+
+	// A deferred constraint trigger fails at COMMIT, after the admission
+	// statement has returned a tentative new receipt. This is a definite
+	// rollback, not a simulated ambiguous network commit.
+	mustExec(t, ctx, p, `CREATE FUNCTION app.wh01b3_test_commit_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+	BEGIN
+		IF NEW.resource_id='966' THEN
+			RAISE EXCEPTION 'synthetic commit failure' USING ERRCODE='23514';
+		END IF;
+		RETURN NEW;
+	END;
+	$$`)
+	defer mustExec(t, ctx, p, `DROP FUNCTION app.wh01b3_test_commit_failure()`)
+	mustExec(t, ctx, p, `CREATE CONSTRAINT TRIGGER wh01b3_test_commit_failure
+	AFTER INSERT ON app.meli_notification_inbox DEFERRABLE INITIALLY DEFERRED
+	FOR EACH ROW EXECUTE FUNCTION app.wh01b3_test_commit_failure()`)
+	defer mustExec(t, ctx, p, `DROP TRIGGER wh01b3_test_commit_failure ON app.meli_notification_inbox`)
+	check(503, "966", testChildA, "synthetic-observation-rollback", 2, 1)
+	if !strings.Contains(output.String(), "final_stage=commit") {
+		t.Fatalf("expected commit-phase error: %q", output.String())
+	}
+	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='966'`, testStoreA)
+	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_jobs WHERE store_id=$1 AND resource_id='966'`, testStoreA)
+}
+
+func TestNotificationPostgresReceiptObservationBlockedLogger(t *testing.T) {
+	ctx, p := testDatabase(t)
+	p.Observations = NewReceiptObservations()
+	seedStores(t, ctx, p)
+	defer cleanStores(t, ctx, p)
+
+	// Force one successful admission past the legacy 200ms trace threshold,
+	// while keeping it inside the existing 400ms admission budget.
+	mustExec(t, ctx, p, `CREATE FUNCTION app.wh01b3_test_slow_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+	BEGIN
+		IF NEW.resource_id='968' THEN
+			PERFORM pg_sleep(0.22);
+		END IF;
+		RETURN NEW;
+	END;
+	$$`)
+	defer mustExec(t, ctx, p, `DROP FUNCTION app.wh01b3_test_slow_receipt()`)
+	mustExec(t, ctx, p, `CREATE TRIGGER wh01b3_test_slow_receipt BEFORE INSERT ON app.meli_notification_inbox
+	FOR EACH ROW EXECUTE FUNCTION app.wh01b3_test_slow_receipt()`)
+	defer mustExec(t, ctx, p, `DROP TRIGGER wh01b3_test_slow_receipt ON app.meli_notification_inbox`)
+
+	server := httptest.NewServer(testReceiver(t, p))
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = 500 * time.Millisecond
+	writer := newBlockedReceiptWriter()
+	previous := log.Writer()
+	log.SetOutput(writer)
+	defer log.SetOutput(previous)
+	reportCtx, cancel := context.WithCancel(ctx)
+	ticks := make(chan time.Time, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.Observations.run(reportCtx, log.New(writer, "", 0), ticks)
+	}()
+	defer func() {
+		cancel()
+		close(writer.release)
+		<-done
+	}()
+	ticks <- time.Now()
+	select {
+	case <-writer.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reporter did not reach blocked writer")
+	}
+
+	// More deliveries than the receiver's eight admission slots must finish
+	// before the writer is released. A synchronous success log would time out.
+	var durations []time.Duration
+	post := func(resource, event string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+Path,
+			strings.NewReader(eventBody(testOrder, resource, testChildA, event)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set(ingressHeader, token)
+		start := time.Now()
+		resp, err := client.Do(req)
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("ACK blocked by observation sink: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || elapsed >= 500*time.Millisecond {
+			t.Fatalf("ACK status=%d elapsed=%s", resp.StatusCode, elapsed)
+		}
+		durations = append(durations, elapsed)
+	}
+	for i := range 16 {
+		post("967", fmt.Sprintf("blocked-writer-%d", i))
+	}
+	post("967", "blocked-writer-0")
+	post("968", "blocked-writer-slow")
+	assertReceiptTotals(t, p.Observations, testOrder, 17, 1)
+	assertCount(t, ctx, p, 17, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id IN ('967','968')`, testStoreA)
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs WHERE store_id=$1 AND resource_id='967' AND generation=16`, testStoreA)
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs WHERE store_id=$1 AND resource_id='968' AND generation=1`, testStoreA)
+	if len(p.Observations.slow) == 0 {
+		t.Fatal("slow success did not enter the bounded diagnostic buffer")
+	}
+	slices.Sort(durations)
+	t.Logf("blocked observation writer: n=%d all HTTP 200 max=%s", len(durations), durations[len(durations)-1])
 }
