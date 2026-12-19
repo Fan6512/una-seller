@@ -503,7 +503,10 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 	}{
 		{"create", func() error { _, e := repo.CreatePendingAccount(ctx, owner, "blocked", origin); return e }},
 		{"get", func() error { _, e := repo.GetAccount(ctx, owner, account.ID); return e }},
-		{"activate", func() error { _, e := repo.ActivateAccount(ctx, owner, account.ID, active.CredentialRevision, "tenant-test", seller, "blocked"); return e }},
+		{"activate", func() error {
+			_, e := repo.ActivateAccount(ctx, owner, account.ID, active.CredentialRevision, "tenant-test", seller, "blocked")
+			return e
+		}},
 		{"disconnect", func() error { return repo.DisconnectAccount(ctx, owner, account.ID, active.CredentialRevision) }},
 		{"find", func() error { _, e := repo.FindBoundAccount(ctx, owner, "tenant-test", seller); return e }},
 		{"stock", func() error { _, e := repo.ListStock(ctx, owner, account.ID, "sku-1", time.Minute); return e }},
@@ -511,7 +514,10 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 		{"lease", func() error { _, e := repo.AcquireSyncLease(ctx, owner, account.ID, 20*time.Second); return e }},
 		{"lease receipt", func() error { return repo.ReadLease(ctx, owner, account.ID, lostLease) }},
 		{"mapping receipt", func() error { return repo.ReadMappingReceipt(ctx, owner, account.ID, replacement) }},
-		{"sync receipt", func() error { _, e := repo.ReadSyncReceipt(ctx, owner, account.ID, lostLease, "0007", "sku-1"); return e }},
+		{"sync receipt", func() error {
+			_, e := repo.ReadSyncReceipt(ctx, owner, account.ID, lostLease, "0007", "sku-1")
+			return e
+		}},
 	}
 	for _, check := range checks {
 		began := time.Now()
