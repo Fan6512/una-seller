@@ -69,7 +69,11 @@ func TestWB06E1B1ActualThreeLaneGET(t *testing.T) {
 	ctx := t.Context()
 	single := enqueueWB06E1B1Single(t, f)
 	f.input.Selections = f.input.Selections[4:]
+	// Seed the fixture via the internal record creator while the public
+	// batch feature is disabled. No legacy worker or readiness pointer runs.
+	f.s.cfg.BatchCopyTasksEnabled = false
 	batch, err := f.s.createCopyBatchRecord(ctx, f.owner, f.input)
+	f.s.cfg.BatchCopyTasksEnabled = true
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +241,7 @@ func TestWB06E1B1LaneHealthBoundaries(t *testing.T) {
 		t.Fatal("uninitialized lanes healthy")
 	}
 	h.initialize(now)
-	if !h.healthy(now.Add(14 * time.Second)) || h.healthy(now.Add(15 * time.Second)) {
+	if !h.healthy(now.Add(14*time.Second)) || h.healthy(now.Add(15*time.Second)) {
 		t.Fatal("idle health deadline not enforced")
 	}
 	h.initialize(now)
@@ -246,7 +250,7 @@ func TestWB06E1B1LaneHealthBoundaries(t *testing.T) {
 			t.Fatal("initialized lane rejected")
 		}
 	}
-	if !h.healthy(now.Add(99 * time.Second)) || h.healthy(now.Add(100 * time.Second)) {
+	if !h.healthy(now.Add(99*time.Second)) || h.healthy(now.Add(100*time.Second)) {
 		t.Fatal("absolute step deadline not enforced")
 	}
 }

@@ -139,7 +139,7 @@ func (s *Service) dispatchCopyWorkerGET(ctx context.Context, token, path string,
 	// Acknowledge under a short cleanup deadline, never a new business lease.
 	deadline := time.Now().Add(3 * time.Second)
 	if original, ok := ctx.Deadline(); ok {
-		deadline = copyWorkerMinTime(deadline, original.Add(10 * time.Second))
+		deadline = copyWorkerMinTime(deadline, original.Add(10*time.Second))
 	}
 	ackCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 	defer cancel()
