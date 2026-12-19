@@ -42,6 +42,68 @@ $$;
 
 ALTER TABLE app.meli_copy_worker_epoch ENABLE ROW LEVEL SECURITY;
 
+-- Settlement evidence is append-only and intentionally independent of Task
+-- deletion. No provider payload or credential is stored here.
+CREATE TABLE IF NOT EXISTS app.meli_copy_worker_send_receipts (
+    attempt_id uuid PRIMARY KEY,
+    pending_epoch bigint NOT NULL CHECK (pending_epoch > 0),
+    lane text NOT NULL CHECK (lane IN ('single','coordinator','child')),
+    task_id uuid NOT NULL,
+    started_at timestamptz NOT NULL,
+    resolved_epoch bigint NOT NULL CHECK (resolved_epoch >= pending_epoch),
+    outcome text NOT NULL CHECK (outcome IN ('response','verified_response','verified_unsent')),
+    http_status integer CHECK (http_status BETWEEN 200 AND 599),
+    evidence_ref uuid,
+    cooldown_until timestamptz NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    CHECK ((outcome='response' AND resolved_epoch=pending_epoch AND http_status IS NOT NULL AND evidence_ref IS NULL)
+        OR (outcome='verified_response' AND http_status IS NOT NULL AND evidence_ref IS NOT NULL)
+        OR (outcome='verified_unsent' AND http_status IS NULL AND evidence_ref IS NOT NULL))
+);
+ALTER TABLE app.meli_copy_worker_send_receipts ENABLE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION app.meli_copy_worker_send_receipt_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, app
+AS $
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='copy worker send receipt is immutable';
+    END IF;
+    -- Application callers own the runtime row lock before inserting. Match
+    -- exactly the pending request and current owning epoch; this is a
+    -- defensive DML guard, not a defense against a privileged object owner.
+    IF NOT EXISTS (
+        SELECT 1 FROM app.meli_copy_worker_epoch w
+        WHERE w.singleton AND w.epoch=NEW.resolved_epoch
+          AND w.pending_attempt_id=NEW.attempt_id
+          AND w.pending_epoch=NEW.pending_epoch AND w.pending_lane=NEW.lane
+          AND w.pending_task_id=NEW.task_id AND w.pending_started_at=NEW.started_at
+          AND NEW.cooldown_until>=w.cooldown_until
+          AND EXISTS (
+            SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid
+            WHERE a.pid=w.holder_pid AND a.backend_start=w.holder_backend_start
+              AND l.locktype='advisory' AND l.granted AND l.mode='ExclusiveLock'
+              AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database())
+              AND l.classid=1431191903::oid AND l.objid=1129271385::oid AND l.objsubid=1
+          )
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='copy worker send receipt must match current pending evidence';
+    END IF;
+    RETURN NEW;
+END;
+$;
+
+DROP TRIGGER IF EXISTS meli_copy_worker_send_receipt_guard ON app.meli_copy_worker_send_receipts;
+CREATE TRIGGER meli_copy_worker_send_receipt_guard
+    BEFORE INSERT OR UPDATE OR DELETE ON app.meli_copy_worker_send_receipts
+    FOR EACH ROW EXECUTE FUNCTION app.meli_copy_worker_send_receipt_guard();
+DROP TRIGGER IF EXISTS meli_copy_worker_send_receipt_no_truncate ON app.meli_copy_worker_send_receipts;
+CREATE TRIGGER meli_copy_worker_send_receipt_no_truncate
+    BEFORE TRUNCATE ON app.meli_copy_worker_send_receipts
+    FOR EACH STATEMENT EXECUTE FUNCTION app.meli_copy_worker_send_receipt_guard();
+
 CREATE OR REPLACE FUNCTION app.meli_copy_worker_epoch_guard()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -95,9 +157,19 @@ BEGIN
            ROW(OLD.pending_attempt_id,OLD.pending_epoch,OLD.pending_lane,OLD.pending_task_id,OLD.pending_started_at) THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='copy worker pending request cannot be replaced';
     END IF;
+    IF OLD.pending_attempt_id IS NOT NULL AND NEW.pending_attempt_id IS NULL
+       AND NOT EXISTS (
+          SELECT 1 FROM app.meli_copy_worker_send_receipts r
+          WHERE r.attempt_id=OLD.pending_attempt_id
+            AND r.pending_epoch=OLD.pending_epoch AND r.lane=OLD.pending_lane
+            AND r.task_id=OLD.pending_task_id AND r.started_at=OLD.pending_started_at
+            AND r.resolved_epoch=NEW.epoch AND r.cooldown_until<=NEW.cooldown_until
+       ) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='copy worker pending request requires matching durable receipt';
+    END IF;
     RETURN NEW;
 END;
-$$;
+$;
 
 DROP TRIGGER IF EXISTS meli_copy_worker_epoch_guard ON app.meli_copy_worker_epoch;
 CREATE TRIGGER meli_copy_worker_epoch_guard

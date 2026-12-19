@@ -563,6 +563,11 @@ func (s *Service) saveCopyBatchWorkWithCommit(parent context.Context, task copyB
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if copyWorkerEpochFromContext(ctx) != nil {
+		if _, err := lockCopyWorkerBatchStores(ctx, tx, task.Owner, task.BatchID); err != nil {
+			return err
+		}
+	}
 	var ids []string
 	partitions := map[string][]copyBatchPending{}
 	incomplete := map[string]bool{}

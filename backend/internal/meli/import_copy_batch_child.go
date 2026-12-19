@@ -33,10 +33,15 @@ func (s *Service) claimCopyBatchChild(ctx context.Context) (copyBatchChild, erro
 	var c copyBatchChild
 	c.Started = time.Now()
 	err := s.copyWorkerMutationRow(ctx, func(q copyTaskReader) error {
+		candidate, err := lockCopyWorkerClaimCandidate(ctx, q, "batch_group_copy")
+		if err != nil {
+			return err
+		}
 		return q.QueryRow(ctx, `WITH batch AS MATERIALIZED (
  SELECT b.id,b.owner_user_id,t.id AS task,t.batch_group_id AS gid,b.plan_revision
  FROM app.meli_copy_batches b JOIN app.meli_copy_tasks t ON t.batch_id=b.id AND t.owner_user_id=b.owner_user_id
  WHERE b.state IN ('resolving','copying') AND b.cancelled_at IS NULL AND t.task_kind='batch_group_copy'
+ AND ($2::uuid IS NULL OR t.id=$2::uuid)
  AND ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp()) OR
       (t.state='running' AND t.lease_until<=clock_timestamp()))
  ORDER BY CASE WHEN t.state='running' THEN t.lease_until ELSE t.next_due_at END,t.id LIMIT 1 FOR UPDATE OF b SKIP LOCKED
@@ -63,7 +68,7 @@ UPDATE app.meli_copy_tasks t SET state='running',lease_token=gen_random_uuid(),l
  FROM picked p WHERE t.id=p.id RETURNING t.id::text,t.owner_user_id::text,t.batch_id::text,t.batch_group_id::text,
  t.store_id::text,t.merchant_id,t.child_seller_id,t.item_id,t.site_id,t.logistic_type,t.lease_token::text,
  t.failures,t.attempts,t.created_at,t.checkpoint,t.error_code,t.provider_get_attempts_reserved,
- COALESCE(t.identity_recovery_state,''),COALESCE(t.settlement_reason,''),p.evidence_digest,p.plan_revision`, maxCopyFailures).Scan(
+ COALESCE(t.identity_recovery_state,''),COALESCE(t.settlement_reason,''),p.evidence_digest,p.plan_revision`, maxCopyFailures, candidate).Scan(
 			&c.ID, &c.Owner, &c.Batch, &c.Group, &c.Store, &c.Merchant, &c.Child, &c.Item, &c.Scope.Site, &c.Scope.Logistic, &c.Lease,
 			&c.Failures, &c.Attempts, &c.Created, &c.Checkpoint, &c.ErrorCode, &c.Reserved, &c.Recovery, &c.Settlement, &c.Digest, &c.PlanRevision)
 	})
@@ -72,11 +77,7 @@ UPDATE app.meli_copy_tasks t SET state='running',lease_token=gen_random_uuid(),l
 
 // A single autocommit statement takes compatible parent guards, then
 // increments exactly once on this lease. An uncertain result never sends HTTP.
-func (s *Service) reserveCopyBatchChildGET(ctx context.Context, c *copyBatchChild) error {
-	if c.Reserved >= copyBatchCoordinatorMaxGET {
-		return errCopyBatchGETCapacity
-	}
-	tag, err := s.copyWorkerMutationExec(ctx, `WITH b AS MATERIALIZED (
+const copyBatchChildGETReservationSQL = `WITH b AS MATERIALIZED (
  SELECT id,owner_user_id,sealed_merchant_partitions FROM app.meli_copy_batches WHERE owner_user_id=$1 AND id=$2
  AND state IN ('resolving','copying') AND cancelled_at IS NULL FOR SHARE
  ), g AS MATERIALIZED (
@@ -88,7 +89,15 @@ func (s *Service) reserveCopyBatchChildGET(ctx context.Context, c *copyBatchChil
  UPDATE app.meli_copy_tasks t SET identity_recovery_state='pending',provider_get_attempts_reserved=provider_get_attempts_reserved+1
  FROM g WHERE t.owner_user_id=$1 AND t.batch_id=$2 AND t.batch_group_id=g.id AND t.id=$4 AND t.lease_token=$5
  AND t.state='running' AND t.lease_until>clock_timestamp() AND t.task_kind='batch_group_copy' AND t.settlement_reason IS NULL
- AND t.identity_recovery_state IS DISTINCT FROM 'block_required' AND t.provider_get_attempts_reserved=$6`,
+ AND t.identity_recovery_state IS DISTINCT FROM 'block_required' AND t.provider_get_attempts_reserved=$6`
+
+// Legacy reservation remains separate; the isolated controlled primitive
+// reuses this statement within its exclusive slot transaction.
+func (s *Service) reserveCopyBatchChildGET(ctx context.Context, c *copyBatchChild) error {
+	if c.Reserved >= copyBatchCoordinatorMaxGET {
+		return errCopyBatchGETCapacity
+	}
+	tag, err := s.copyWorkerChildMutationExec(ctx, c, copyBatchChildGETReservationSQL,
 		c.Owner, c.Batch, c.Group, c.ID, c.Lease, c.Reserved, c.Digest)
 	if err != nil {
 		return errors.Join(errCopyBatchGETReservationUnknown, err)
@@ -639,6 +648,11 @@ func (s *Service) finishCopyBatchChild(ctx context.Context, c *copyBatchChild, c
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if copyWorkerEpochFromContext(ctx) != nil {
+		if _, err := lockCopyWorkerBatchStores(ctx, tx, c.Owner, c.Batch); err != nil {
+			return err
+		}
+	}
 	reason, index, total, err := c.lockPartition(ctx, tx)
 	if err != nil {
 		return err
@@ -741,7 +755,7 @@ func (s *Service) releaseCopyBatchChild(ctx context.Context, c *copyBatchChild, 
 	// Ordinary segment yields use a fixed fairness floor. Time spent in the
 	// previous segment is work already completed, not a reason to idle again.
 	delay = max(delay, time.Second)
-	tag, err := s.copyWorkerMutationExec(ctx, `WITH b AS MATERIALIZED (
+	tag, err := s.copyWorkerChildMutationExec(ctx, c, `WITH b AS MATERIALIZED (
  SELECT id,owner_user_id FROM app.meli_copy_batches WHERE owner_user_id=$1 AND id=$2 AND state IN ('resolving','copying')
  AND cancelled_at IS NULL FOR UPDATE), g AS MATERIALIZED (
  SELECT g.id FROM b JOIN app.meli_copy_batch_groups g ON g.owner_user_id=b.owner_user_id AND g.batch_id=b.id

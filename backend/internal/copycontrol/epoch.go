@@ -150,14 +150,28 @@ func (s *WorkerSession) Close() {
 // operations. No caller may substitute the currently observed epoch for its own.
 // Policy, readiness, pending-slot and task-lease checks are additional fences.
 func LockEpoch(ctx context.Context, tx pgx.Tx, expected Epoch) error {
+	return lockEpoch(ctx, tx, expected, false)
+}
+
+// LockEpochExclusive takes the same first lock in exclusive mode from the
+// outset. Never upgrade a shared runtime lock while holding store/task locks.
+func LockEpochExclusive(ctx context.Context, tx pgx.Tx, expected Epoch) error {
+	return lockEpoch(ctx, tx, expected, true)
+}
+
+func lockEpoch(ctx context.Context, tx pgx.Tx, expected Epoch, exclusive bool) error {
 	if expected.Number <= 0 || expected.Identity.PID <= 0 || expected.Identity.BackendStart.IsZero() {
 		return ErrWorkerEpochStale
 	}
 	var matched bool
+	lockClause := " FOR SHARE"
+	if exclusive {
+		lockClause = " FOR UPDATE"
+	}
 	err := tx.QueryRow(ctx, `SELECT epoch=$1 AND holder_pid IS NOT DISTINCT FROM $2::integer
  AND holder_backend_start IS NOT DISTINCT FROM $3::timestamptz
  AND NOT maintenance AND contract_version=$4
- FROM app.meli_copy_worker_epoch WHERE singleton FOR SHARE`,
+ FROM app.meli_copy_worker_epoch WHERE singleton`+lockClause,
 		expected.Number, expected.Identity.PID, expected.Identity.BackendStart, WorkerContractVersion).Scan(&matched)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrWorkerEpochStale

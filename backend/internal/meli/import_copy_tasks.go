@@ -327,6 +327,11 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if copyWorkerEpochFromContext(ctx) != nil {
+		if err := lockCopyWorkerSingleStore(ctx, tx, c); err != nil {
+			return err
+		}
+	}
 	if len(next) > 0 {
 		if err := lockCopyStore(ctx, tx, c.Owner, c.Store, row, 0); err != nil {
 			if !errors.Is(err, ErrListingAuthorizationChanged) {
@@ -431,7 +436,7 @@ func (s *Service) runCopyTaskStep(parent context.Context) (bool, error) {
 		}
 		cleanup, stop := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 		defer stop()
-		_, _ = s.copyWorkerMutationExec(cleanup, `UPDATE app.meli_copy_tasks SET state='retry_wait',
+		_, _ = s.copyWorkerSingleMutationExec(cleanup, c, `UPDATE app.meli_copy_tasks SET state='retry_wait',
  lease_token=NULL,lease_until=NULL,next_due_at=clock_timestamp(),updated_at=clock_timestamp()
  WHERE id=$1::uuid AND owner_user_id=$2::uuid AND task_kind='single_copy' AND state='running' AND lease_token=$3::uuid`, c.ID, c.Owner, c.Lease)
 	}()

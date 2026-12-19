@@ -23,6 +23,7 @@ var errCopyWorkerEpochSchema = errors.New("copy worker epoch schema or privilege
 
 type copyWorkerEpochRun struct {
 	session *copycontrol.WorkerSession
+	policy *copycontrol.ExecutionPolicy
 	ctx     context.Context
 	stop    context.CancelCauseFunc
 }
@@ -31,6 +32,14 @@ func newCopyWorkerEpochRun(parent context.Context, session *copycontrol.WorkerSe
 	ctx, stop := context.WithCancelCause(parent)
 	run := &copyWorkerEpochRun{session: session, ctx: ctx, stop: stop}
 	return run, context.WithValue(ctx, copyWorkerEpochRunKey{}, run)
+}
+
+// Used only by the isolated policy/send contract tests until the three-lane
+// readiness and policy admission orchestration is complete.
+func newCopyWorkerEpochPolicyRun(parent context.Context, session *copycontrol.WorkerSession, policy copycontrol.ExecutionPolicy) (*copyWorkerEpochRun, context.Context) {
+	run, ctx := newCopyWorkerEpochRun(parent, session)
+	run.policy = &policy
+	return run, ctx
 }
 
 func copyWorkerEpochFromContext(ctx context.Context) *copyWorkerEpochRun {
@@ -58,7 +67,11 @@ func (s *Service) beginCopyWorkerTx(ctx context.Context) (pgx.Tx, error) {
 		run.stop(err)
 		return nil, err
 	}
-	err = copycontrol.LockEpoch(ctx, tx, run.session.Epoch())
+	if run.policy != nil {
+		err = copycontrol.LockExecution(ctx, tx, run.session.Epoch(), *run.policy, false)
+	} else {
+		err = copycontrol.LockEpoch(ctx, tx, run.session.Epoch())
+	}
 	if err == nil {
 		err = context.Cause(run.ctx)
 	}
@@ -133,6 +146,12 @@ func (s *Service) checkCopyWorkerEpochSchema(ctx context.Context) error {
 	var ready bool
 	err := s.db.QueryRow(ctx, `SELECT COALESCE(
  EXISTS (SELECT 1 FROM pg_class WHERE oid=to_regclass('app.meli_copy_worker_epoch') AND relrowsecurity)
+ AND EXISTS (SELECT 1 FROM pg_class WHERE oid=to_regclass('app.meli_copy_worker_send_receipts') AND relrowsecurity)
+ AND has_table_privilege(to_regclass('app.meli_copy_worker_send_receipts'),'SELECT')
+ AND has_table_privilege(to_regclass('app.meli_copy_worker_send_receipts'),'INSERT')
+ AND (SELECT count(*)=2 FROM pg_trigger WHERE tgrelid=to_regclass('app.meli_copy_worker_send_receipts')
+  AND tgname IN ('meli_copy_worker_send_receipt_guard','meli_copy_worker_send_receipt_no_truncate')
+  AND NOT tgisinternal AND tgenabled IN ('O','A'))
  AND has_schema_privilege('app','USAGE')
  AND has_table_privilege(to_regclass('app.meli_copy_worker_epoch'),'SELECT')
  AND has_table_privilege(to_regclass('app.meli_copy_worker_epoch'),'UPDATE')

@@ -1,0 +1,94 @@
+package copycontrol
+
+import (
+	"context"
+	"errors"
+	"regexp"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+var ErrWorkerPolicyStale = errors.New("copy worker policy or health is no longer current")
+
+var policyDigestPattern = regexp.MustCompile("^[0-9a-f]{64}$")
+
+// ExecutionPolicy is the immutable version/digest/mode captured by an
+// initialized worker. It is a fence, not a substitute for store authorization.
+type ExecutionPolicy struct {
+	Version int64
+	Digest  string
+	Mode    string
+}
+
+func (p ExecutionPolicy) valid() bool {
+	return p.Version > 0 && policyDigestPattern.MatchString(p.Digest) &&
+		(p.Mode == "on" || p.Mode == "drain")
+}
+
+// LockExecution checks the runtime row before any business locks. A permit
+// transaction must take the exclusive lock from the outset.
+func LockExecution(ctx context.Context, tx pgx.Tx, epoch Epoch, policy ExecutionPolicy, exclusive bool) error {
+	if err := lockEpoch(ctx, tx, epoch, exclusive); err != nil {
+		return err
+	}
+	return checkExecutionPolicy(ctx, tx, policy)
+}
+
+func checkExecutionPolicy(ctx context.Context, tx pgx.Tx, policy ExecutionPolicy) error {
+	if !policy.valid() {
+		return ErrWorkerPolicyStale
+	}
+	var ok bool
+	err := tx.QueryRow(ctx, `SELECT COALESCE(policy_version=$1 AND policy_digest=$2
+ AND mode=$3 AND healthy_until>clock_timestamp(),false)
+ FROM app.meli_copy_worker_epoch WHERE singleton`,
+		policy.Version, policy.Digest, policy.Mode).Scan(&ok)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrWorkerPolicyStale
+	}
+	return nil
+}
+
+// PublishHealth is an isolation primitive for a caller that has already
+// established lane readiness. It cannot change mode or policy, cannot extend
+// the lease beyond 15 seconds, and an expired heartbeat cannot be resurrected
+// by renewal. The orchestrator must retire the entire run on any error.
+// Initial publication is separate from renewal; it is allowed only on a
+// never-published (NULL health) runtime row under its captured epoch.
+func (s *WorkerSession) PublishHealth(ctx context.Context, policy ExecutionPolicy, ttl time.Duration, initial bool) error {
+	if !policy.valid() || ttl < time.Millisecond || ttl > 15*time.Second {
+		return ErrWorkerPolicyStale
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ErrWorkerLockLost
+	}
+	if err := VerifyWorkerLock(ctx, s.conn, s.epoch.Identity); err != nil {
+		s.closed = true
+		closeWorkerConnection(s.conn)
+		return err
+	}
+	tag, err := s.conn.Exec(ctx, `UPDATE app.meli_copy_worker_epoch
+ SET healthy_until=clock_timestamp()+$7::bigint*interval '1 millisecond'
+ WHERE singleton AND epoch=$1 AND holder_pid=$2 AND holder_backend_start=$3
+ AND NOT maintenance AND contract_version=$4
+ AND policy_version=$5 AND policy_digest=$6 AND mode=$8
+ AND (($9::boolean AND healthy_until IS NULL)
+      OR (NOT $9::boolean AND healthy_until>clock_timestamp()))`,
+		s.epoch.Number, s.epoch.Identity.PID, s.epoch.Identity.BackendStart,
+		WorkerContractVersion, policy.Version, policy.Digest, ttl.Milliseconds(), policy.Mode, initial)
+	if err != nil || tag.RowsAffected() != 1 {
+		s.closed = true
+		closeWorkerConnection(s.conn)
+		if err != nil {
+			return err
+		}
+		return ErrWorkerPolicyStale
+	}
+	return nil
+}
