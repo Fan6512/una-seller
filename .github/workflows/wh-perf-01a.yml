@@ -205,3 +205,35 @@ jobs:
           done
           test "$closure_failed" -eq 0
           echo "WH-PERF-01A closure 3 rounds, 4 commercial + 12 burst + 4 contract + 3 contention + 2 readback + 1 late-generation per round PASS; no skips"
+      - name: Run U4.4 open_r100_d50 A/B isolated experiment
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/wh-perf-u44-ab.log"
+          echo "WH-PERF U44 A/B checkout=$(git rev-parse HEAD)"
+          go test -v -p 1 -count=1 -run '^TestPERFC2U44OpenR100D50AB$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+            echo "unexpected skipped or failed U4.4 A/B case"
+            exit 1
+          fi
+          grep -Eq '^--- PASS: TestPERFC2U44OpenR100D50AB \(' "$report"
+          test "$(grep -c 'PERF-C2 U44 ab_config case=open_r100_d50 ' "$report")" -eq 1
+          for arm in A B; do
+            for round in 1 2 3; do
+              grep -Eq "^[[:space:]]*--- PASS: TestPERFC2U44OpenR100D50AB/arm_${arm}_round_${round} " "$report"
+              for cache in cold warm; do
+                grep -Eq "^[[:space:]]*--- PASS: TestPERFC2U44OpenR100D50AB/arm_${arm}_round_${round}/${cache} " "$report"
+                test "$(grep -c "PERF-C2 U44 ab_run case=open_r100_d50 arm=$arm cache=$cache round=$round " "$report")" -eq 1
+              done
+            done
+          done
+          test "$(grep -c 'PERF-C2 U44 ab_request ' "$report")" -eq 2400
+          test "$(grep -c 'PERF-C2 U44 ab_attempt arm=B ' "$report")" -ge 1830
+          echo "WH-PERF U44 A/B 12/12 runs PASS; raw requests=2400"
+      - name: Upload U4.4 A/B raw log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wh-perf-u44-ab-${{ github.sha }}
+          path: ${{ runner.temp }}/wh-perf-u44-ab.log
+          if-no-files-found: ignore
+          retention-days: 30

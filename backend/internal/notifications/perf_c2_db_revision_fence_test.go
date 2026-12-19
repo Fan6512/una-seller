@@ -19,6 +19,7 @@ func TestPERFC2DBRevisionFence(t *testing.T) {
 	t.Run("bounded_receipt_budget", perfC2BoundedReceiptBudget)
 	t.Run("server_termination", perfC2ServerTermination)
 	t.Run("durable_attempt_proof", perfC2DurableAttemptProof)
+	t.Run("u44_combined", perfC2U44Combined)
 	t.Run("writer_role_fence", perfC2WriterRoleFence)
 	t.Run("physical_protocol", perfC2PhysicalProtocol)
 	t.Run("intent_protocol", perfC2IntentProtocol)
