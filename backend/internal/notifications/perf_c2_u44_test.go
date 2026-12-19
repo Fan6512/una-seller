@@ -637,8 +637,8 @@ func perfC2U44Combined(t *testing.T) {
 			{"credential", "public.perf_c2_u44_attempt", "49999592"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				mustExec(t, ctx, p, `CREATE FUNCTION public.perf_c2_p1_reject() RETURNS trigger LANGUAGE plpgsql AS $
-					BEGIN RAISE EXCEPTION 'P1 injected SQL exception'; END; $`)
+				mustExec(t, ctx, p, `CREATE FUNCTION public.perf_c2_p1_reject() RETURNS trigger LANGUAGE plpgsql AS $p1$
+					BEGIN RAISE EXCEPTION 'P1 injected SQL exception'; END; $p1$`)
 				defer mustExec(t, ctx, p, "DROP FUNCTION public.perf_c2_p1_reject()")
 				mustExec(t, ctx, p, "CREATE TRIGGER perf_c2_p1_reject BEFORE INSERT ON "+tc.table+
 					" FOR EACH ROW WHEN (NEW.resource_id='"+tc.resource+"') EXECUTE FUNCTION public.perf_c2_p1_reject()")
