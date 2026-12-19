@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { storeDisplayName } from "../src/storeDisplayName.ts";
-import { storeOperatingModeLabel } from "../src/storeOperatingMode.ts";
+import { storeOperatingModeDescription, storeOperatingModeLabel } from "../src/storeOperatingMode.ts";
 
 test("custom store display name takes precedence over official nickname", () => {
   assert.equal(storeDisplayName({ display_name: "巴西主店", nickname: "Long CBT Seller Nickname", seller_id: "123" }), "巴西主店");
@@ -42,6 +42,8 @@ test("both anonymized store samples show the same operating mode after a store-l
   for (const original of fixtures) {
     const store = JSON.parse(JSON.stringify(original));
     assert.equal(storeOperatingModeLabel(store), "自发货");
+    assert.match(storeOperatingModeDescription("自发货"), /产品分组/);
+    assert.match(storeOperatingModeDescription("自发货"), /FTI 独立身份仍待核实/);
     assert.equal(store.publication_mode, "standard_up");
     assert.deepEqual(store, original);
   }
@@ -66,4 +68,8 @@ test("missing, unknown, conflicting or stale store evidence stays unconfirmed", 
     mutate(store);
     assert.equal(storeOperatingModeLabel(store), "待确认", mutate.toString());
   }
+});
+
+test("unconfirmed operating mode has no misleading self-shipping assertion", () => {
+  assert.match(storeOperatingModeDescription("待确认"), /尚无完整/);
 });
