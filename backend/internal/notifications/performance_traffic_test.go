@@ -455,3 +455,5 @@ func TestNotificationPostgresPerformancePhases(t *testing.T) {
 	assertCount(t, ctx, p, 32, "SELECT count(*) FROM app.meli_notification_inbox")
 	assertCount(t, ctx, p, 32, "SELECT count(*) FROM app.meli_notification_jobs")
 }
+
+// R500 diagnostic push trigger: preserve original open_r500 case and evidence.
