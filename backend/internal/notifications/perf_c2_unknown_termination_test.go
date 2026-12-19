@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"testing"
 	"time"
 
@@ -27,7 +26,7 @@ func perfC2ServerTermination(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, p := testDatabase(t)
 			seedStores(t, ctx, p)
-			p = perfTracedPool(t, ctx, p)
+			p     = perfTracedPool(t, ctx, p)
 			defer cleanStores(t, ctx, p)
 			mustExec(t, ctx, p, fmt.Sprintf(`CREATE FUNCTION public.perf_c2_u43_delay() RETURNS trigger LANGUAGE plpgsql AS $$
 				BEGIN %s RETURN NEW; END; $$`, tc.body))
@@ -98,12 +97,12 @@ func perfC2ServerTermination(t *testing.T) {
 // The synthetic scope and epoch are fixtures, not production authorization.
 // Each new attempt obtains its Rank1 lock before the legacy admission guard.
 type perfC2ProofSink struct {
-	p       PostgresInbox
-	id      int32
-	scope   perfIdentity
-	epoch   int
-	abort   bool
-	lose    bool
+	p     PostgresInbox
+	id    int32
+	scope perfIdentity
+	epoch int
+	abort bool
+	lose  bool
 }
 
 func (s perfC2ProofSink) Enqueue(ctx context.Context, e Event) error {
@@ -209,7 +208,7 @@ func perfC2DurableAttemptProof(t *testing.T) {
 	defer mustExec(t, ctx, p, "DROP TABLE public.perf_c2_u43_proof")
 	for _, tc := range []struct {
 		name string
-		id int32
+		id    int32
 		abort bool
 	}{
 		{"rolled_back", 431, true},
@@ -219,7 +218,7 @@ func perfC2DurableAttemptProof(t *testing.T) {
 			resource := fmt.Sprint(49999400 + int(tc.id))
 			req := perfCommercialRequest{
 				perfEventIdentity(testStoreA, testOwnerA, testParentA, testChildA, testOrder, resource, "c2-u43-"+tc.name),
-				"c2-u43-"+tc.name,
+				"c2-u43-" + tc.name,
 			}
 			// In-flight negative control: proof absence is not read while
 			// the original operation guard is held by another transaction.
