@@ -70,6 +70,7 @@ export type PublicationEvidence = {
     site_id: string;
     logistic_type: string;
     business_model: string;
+    official_business_model?: string;
     pricing_model: string;
     user_product: string;
   }[];

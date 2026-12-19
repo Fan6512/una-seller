@@ -67,6 +67,8 @@ func TestCBTC0PublicationModeOwnerUpsertReauthAndDisconnectPG(t *testing.T) {
 			business := ""
 			if managed.Load() {
 				business = "CBT CN Fulfillment Managed"
+			} else if r.Header.Get("Authorization") == "Bearer synthetic-reauth-access" {
+				business = "CBT CN International Drop Shipping"
 			}
 			if disconnectDuringProbe.Load() {
 				if err := s.Disconnect(ctx, owner, storeID); err != nil {
@@ -223,6 +225,14 @@ func TestCBTC0PublicationModeOwnerUpsertReauthAndDisconnectPG(t *testing.T) {
 	stores, err = s.List(ctx, owner)
 	if err != nil || len(stores) != 1 || stores[0].PublicationMode != "standard_up" || stores[0].PublicationEvidence == nil {
 		t.Fatalf("reauth did not expose current C0: %+v err=%v", stores, err)
+	}
+	for _, proof := range []*PublicationEvidence{reauth.PublicationEvidence, stores[0].PublicationEvidence} {
+		if len(proof.Sites) != 1 || proof.Sites[0].OfficialBusinessModel != "CBT CN International Drop Shipping" {
+			t.Fatalf("reauth and reopened store list must retain self-shipping evidence: %+v", proof)
+		}
+	}
+	if other, err := s.List(ctx, ownerB); err != nil || len(other) != 0 {
+		t.Fatalf("owner B saw another owner's store operating-mode evidence: %+v err=%v", other, err)
 	}
 	if calls.Load()-beforeReauthCalls != 5 {
 		t.Fatal("reading the store list repeated the automatic C0 probe")

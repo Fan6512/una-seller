@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { recordCacheHit } from "./DevelopmentDiagnostics";
 import { cachedStores, checkStoreConnection, disconnectStore, ensureStoreConnection, listStores, probeStorePublicationMode, startStoreAuthorization, updateStoreDisplayName, readableStoreError, type StoreConnection } from "./stores";
 import { storeDisplayName } from "./storeDisplayName";
+import { storeOperatingModeLabel } from "./storeOperatingMode";
 import { sourceSiteLabel } from "./marketplaceLabels";
 
 const statusText: Record<StoreConnection["status"], string> = {
@@ -241,6 +242,7 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
         <div className="store-list">
           {items.map((item) => {
             const siteIds = [...new Set(item.marketplaces.map(site => site.site_id).filter(Boolean))];
+            const operatingMode = storeOperatingModeLabel(item);
             const siteError = siteErrors[item.id];
             const visibleCount = siteIds.filter(siteId => isStoreSiteVisible(hidden, item.id, siteId)).length;
             return <details key={item.id} className="store-card">
@@ -254,6 +256,10 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
                   <span className="store-type-label" title={item.publication_mode_checked_at ? publicationModeNames[item.publication_mode ?? "undetermined"] ?? "刊登类型待确认" : "尚未取得刊登类型证据"}>
                     <span aria-hidden="true">{item.publication_mode_checked_at ? publicationModeBadges[item.publication_mode ?? "undetermined"] ?? "待检测" : "待检测"}</span>
                     <span className="una-visually-hidden">{item.publication_mode_checked_at ? publicationModeNames[item.publication_mode ?? "undetermined"] ?? "刊登类型待确认" : "刊登类型待检测"}</span>
+                  </span>
+                  <span className="store-type-label" title={"经营模式：" + operatingMode}>
+                    <span aria-hidden="true">{operatingMode}</span>
+                    <span className="una-visually-hidden">经营模式：{operatingMode}</span>
                   </span>
                   <span className={"store-status " + (item.status === "connected" ? "store-connected" : "store-attention")}>{statusText[item.status] || "状态未知"}</span>
                 </span>
