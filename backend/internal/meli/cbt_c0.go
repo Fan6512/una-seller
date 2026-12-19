@@ -78,6 +78,12 @@ func (s *Service) ProbePublicationMode(ctx context.Context, owner, storeID strin
 	}
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
+	// Preserve the original manual deadline; the common lease outlives it.
+	lease, err := s.claimCBTReadLease(ctx, owner, storeID, auth, 60)
+	if err != nil {
+		return PublicationEvidence{}, err
+	}
+	defer s.releaseCBTReadLease(ctx, owner, storeID, lease)
 	return s.probeAuthorizedPublicationMode(ctx, owner, storeID, auth)
 }
 
@@ -89,7 +95,22 @@ func (s *Service) probeAfterAuthorization(ctx context.Context, owner, storeID st
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	return s.probeAuthorizedPublicationMode(ctx, owner, storeID, auth)
+	lease, err := s.claimCBTReadLease(ctx, owner, storeID, auth, 30)
+	if err != nil {
+		// Authorization remains successful. The independent publication
+		// diagnostic can recover when the existing C0 attempt finishes.
+		return PublicationEvidence{}, err
+	}
+	defer s.releaseCBTReadLease(ctx, owner, storeID, lease)
+	modeLease, modeErr := claimStoreMode(ctx, s.db, owner, storeID, auth, nil)
+	if modeErr != nil {
+		log.Print("independent store mode lease unavailable after grant")
+	}
+	proof, probeErr := s.probeAuthorizedPublicationMode(ctx, owner, storeID, auth)
+	if err := s.finishStoreMode(ctx, owner, storeID, auth, modeLease, proof, probeErr); err != nil {
+		log.Print("independent store mode completion unavailable after grant")
+	}
+	return proof, probeErr
 }
 
 func (s *Service) probeAuthorizedPublicationMode(ctx context.Context, owner, storeID string, auth AuthorizedStore) (PublicationEvidence, error) {

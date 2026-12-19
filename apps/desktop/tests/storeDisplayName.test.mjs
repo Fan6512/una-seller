@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { storeDisplayName } from "../src/storeDisplayName.ts";
-import { storeOperationLabel, storeListingLabel, shouldEnsureStoreMode, storeModeStatusLabel } from "../src/storeModes.ts";
+import { storeOperationLabel, storeListingLabel, shouldEnsureStoreMode, storeModeStatusLabel, canRecoverPublicationMode } from "../src/storeModes.ts";
 
 test("custom store display name takes precedence over official nickname", () => {
   assert.equal(storeDisplayName({ display_name: "巴西主店", nickname: "Long CBT Seller Nickname", seller_id: "123" }), "巴西主店");
@@ -74,4 +74,14 @@ test("automatic verification eligibility honors persisted state and retry deadli
   }
   assert.match(storeModeStatusLabel(pending, true), /正在核实/);
   assert.match(storeModeStatusLabel({ ...pending, operation_mode_status: "failed" }), /核实失败/);
+});
+
+test("paused retries never restart on refresh and publication recovery is independent", () => {
+  const store = storeFixture();
+  const paused = { ...store, operation_mode_status: "paused", operation_mode_retry_at: "2026-12-19T00:00:00Z" };
+  assert.equal(shouldEnsureStoreMode(paused), false);
+  assert.match(storeModeStatusLabel(paused), /已暂停/);
+  assert.equal(canRecoverPublicationMode({ ...store, publication_mode_checked_at: "2026-12-19T06:00:00Z" }), false);
+  assert.equal(canRecoverPublicationMode({ ...store, publication_mode: "undetermined" }), true);
+  assert.equal(canRecoverPublicationMode({ ...paused, status: "disconnected" }), false);
 });

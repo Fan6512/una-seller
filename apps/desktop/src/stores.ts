@@ -22,11 +22,12 @@ export type StoreConnection = {
   updated_at: string;
   marketplaces_status: "verified" | "unverified";
   marketplaces: StoreMarketplace[];
-  operation_mode?: "ids_or_fti" | "self_shipping" | "fti" | "cn_fulfillment" | "semi_managed" | "fully_managed" | "local_fulfillment" | "us_fulfillment" | "cross_dock" | "mixed" | "undetermined";
+  operation_mode?: "self_shipping" | "cn_fulfillment" | "semi_managed" | "fully_managed" | "local_fulfillment" | "us_fulfillment" | "cross_dock" | "mixed" | "undetermined";
   listing_mode?: "up" | "legacy_candidate" | "mixed" | "undetermined";
-  operation_mode_status?: "unavailable" | "pending" | "verifying" | "verified" | "failed";
+  operation_mode_status?: "unavailable" | "pending" | "verifying" | "verified" | "failed" | "paused";
   operation_mode_checked_at?: string | null;
   operation_mode_retry_at?: string | null;
+  // Reserved only: FTI subtype recognition is not implemented.
   fti_subtype?: "unknown";
   // Compatibility route, not the two display dimensions above.
   publication_mode?: "fully_managed" | "standard_up" | "legacy_candidate" | "undetermined";

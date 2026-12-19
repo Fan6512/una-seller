@@ -179,6 +179,26 @@ jobs:
           go test -p 1 -count=1 ./...
           go build ./...
 
+      - name: PUR-01B1A isolated PG17 per-case evidence
+        run: |
+          set -euo pipefail
+          : "${TEST_DATABASE_URL:?PG17 test database is required}"
+          report="$RUNNER_TEMP/pur-01b1a.log"
+          go test -p 1 -count=1 -v -run '^TestPUR01B1A' ./internal/procurement | tee "$report"
+          for key in TestPUR01B1ACredentialCipher TestPUR01B1APostgresFourTableContract TestPUR01B1AQuantityAndIdentifiers TestPUR01B1AIsolatedPageFaults; do
+            grep -Fq -- "--- PASS: $key (" "$report" || { echo "Missing procurement PASS: $key"; exit 1; }
+          done
+          for case_name in valid missing_page duplicate_page duplicate_sku page_budget byte_budget missing_available fraction duplicate_quantity_field duplicate_escaped_field case_alias overflow; do
+            grep -Fq -- "--- PASS: TestPUR01B1AIsolatedPageFaults/$case_name (" "$report" || { echo "Missing procurement page case: $case_name"; exit 1; }
+          done
+          for key in A01 A02 A03 A04 A05 A06 A07 A08; do
+            grep -Eq -- "$key .* PASS" "$report" || { echo "Missing procurement evidence: $key"; exit 1; }
+          done
+          if grep -Fq -- '--- SKIP:' "$report"; then
+            echo "Procurement acceptance cannot skip cases"
+            exit 1
+          fi
+
   wh_claims:
     name: CI lane · WH and CS-05
     needs: changes

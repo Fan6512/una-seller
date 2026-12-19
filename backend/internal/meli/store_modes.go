@@ -21,13 +21,14 @@ type storeModeSite struct {
 }
 
 type storeModeRecord struct {
-	scopeKey   string
-	version    int
-	state      string
-	leaseUntil *time.Time
-	retryAt    *time.Time
-	checkedAt  *time.Time
-	sitesJSON  []byte
+	scopeKey     string
+	version      int
+	state        string
+	attemptCount int
+	leaseUntil   *time.Time
+	retryAt      *time.Time
+	checkedAt    *time.Time
+	sitesJSON    []byte
 }
 
 // Fingerprint binds the evidence to the authenticated owner, store, seller and
@@ -163,6 +164,11 @@ func applyStoreModes(store *Store, owner string, record storeModeRecord) {
 		return
 	}
 	if record.scopeKey != scope || record.version != storeModeEvidenceVersion {
+		return
+	}
+	// A crashed fifth attempt also exhausts the budget after lease expiry.
+	if record.state == "paused" || (record.state == "verifying" && record.attemptCount >= 5) {
+		store.OperationModeStatus = "paused"
 		return
 	}
 	if record.state == "failed" && record.retryAt != nil && record.retryAt.After(now) {

@@ -1600,12 +1600,15 @@ test("AUTH-02 actual StoresPage renders independent modes and automatic verifica
     id: "store", nickname: "测试店", seller_id: "123", status: "connected", marketplaces_status: "verified",
     marketplaces: [{ site_id: "MLM", logistic_type: "remote", user_id: 456 }],
     operation_mode: "self_shipping", listing_mode: "up", operation_mode_status: "verified", fti_subtype: "unknown",
+    publication_mode: "standard_up", publication_mode_checked_at: "2026-12-19T06:00:00Z",
   };
   const fixtures = [
     base,
     { ...base, id: "pending", seller_id: "124", operation_mode: "undetermined", listing_mode: "undetermined", operation_mode_status: "pending" },
     { ...base, id: "active", seller_id: "125", operation_mode: "undetermined", listing_mode: "undetermined", operation_mode_status: "verifying" },
     { ...base, id: "failed", seller_id: "126", operation_mode: "undetermined", listing_mode: "undetermined", operation_mode_status: "failed" },
+    { ...base, id: "paused", seller_id: "127", operation_mode: "undetermined", listing_mode: "undetermined", operation_mode_status: "paused" },
+    { ...base, id: "publication-missing", seller_id: "128", publication_mode: "undetermined", publication_mode_checked_at: null },
   ];
   const page = loadTS("src/StoresPage.tsx", name => {
     if (name === "./StoreSitePreferences") return { useStoreSitePreferences: () => ({ hidden: {}, ready: true, busy: false }) };
@@ -1626,4 +1629,6 @@ test("AUTH-02 actual StoresPage renders independent modes and automatic verifica
   assert.match(html, /aria-hidden="true">核实失败<\/span>/);
   assert.match(html, /经营模式待自动核实/);
   assert.doesNotMatch(html, />核实店铺模式<\/button>/);
+  assert.match(html, /aria-hidden="true">已暂停<\/span>/);
+  assert.equal((html.match(/>核实刊登模式<\/button>/g) ?? []).length, 1);
 });

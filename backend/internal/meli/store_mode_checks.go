@@ -15,9 +15,9 @@ type storeModeQueryRower interface {
 
 func readStoreModeRecord(ctx context.Context, db storeModeQueryRower, owner, storeID string) (storeModeRecord, error) {
 	var rec storeModeRecord
-	err := db.QueryRow(ctx, `SELECT scope_key,evidence_version,state,lease_until,retry_at,checked_at,sites
+	err := db.QueryRow(ctx, `SELECT scope_key,evidence_version,state,attempt_count,lease_until,retry_at,checked_at,sites
  FROM app.meli_store_mode_checks WHERE store_id=$1::uuid AND owner_user_id=$2::uuid`,
-		storeID, owner).Scan(&rec.scopeKey, &rec.version, &rec.state, &rec.leaseUntil, &rec.retryAt, &rec.checkedAt, &rec.sitesJSON)
+		storeID, owner).Scan(&rec.scopeKey, &rec.version, &rec.state, &rec.attemptCount, &rec.leaseUntil, &rec.retryAt, &rec.checkedAt, &rec.sitesJSON)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storeModeRecord{}, nil
 	}
@@ -40,16 +40,20 @@ func claimStoreMode(ctx context.Context, db storeModeQueryRower, owner, storeID 
  FOR UPDATE
  )
  INSERT INTO app.meli_store_mode_checks AS m
- (store_id,owner_user_id,scope_key,evidence_version,state,lease_id,lease_until)
- SELECT id,owner_user_id,$6,$7,'verifying',gen_random_uuid(),clock_timestamp()+interval '30 seconds' FROM current_store
+ (store_id,owner_user_id,scope_key,evidence_version,state,attempt_count,lease_id,lease_until)
+ SELECT id,owner_user_id,$6,$7,'verifying',1,gen_random_uuid(),clock_timestamp()+interval '30 seconds' FROM current_store
  ON CONFLICT(store_id) DO UPDATE SET
  scope_key=EXCLUDED.scope_key,evidence_version=EXCLUDED.evidence_version,state='verifying',
+ attempt_count=CASE WHEN m.scope_key=EXCLUDED.scope_key AND m.evidence_version=EXCLUDED.evidence_version
+                    AND m.state<>'verified' THEN m.attempt_count+1 ELSE 1 END,
  lease_id=EXCLUDED.lease_id,lease_until=EXCLUDED.lease_until,retry_at=NULL,checked_at=NULL,sites=NULL
  WHERE m.owner_user_id=EXCLUDED.owner_user_id
  AND (m.state<>'verifying' OR m.lease_until<=clock_timestamp())
  AND (m.scope_key<>EXCLUDED.scope_key OR m.evidence_version<>EXCLUDED.evidence_version
-      OR (m.state<>'verified' AND (m.retry_at IS NULL OR m.retry_at<=clock_timestamp()))
-      OR (m.state='verified' AND m.checked_at=$8::timestamptz))
+      OR (m.state IN ('failed','verifying') AND m.attempt_count<5
+          AND (m.retry_at IS NULL OR m.retry_at<=clock_timestamp()))
+      -- Only a caller that observed a specific invalid verified record may replace it.
+      OR (m.state='verified' AND $8::timestamptz IS NOT NULL AND m.checked_at=$8::timestamptz))
  RETURNING lease_id::text`, storeID, owner, auth.SellerID, auth.accessCipher,
 		string(auth.marketsJSON), scope, storeModeEvidenceVersion, invalidAt).Scan(&lease)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -96,7 +100,7 @@ func (s *Service) finishStoreMode(ctx context.Context, owner, storeID string, au
  FOR UPDATE
  )
  UPDATE app.meli_store_mode_checks m
- SET state='verified',lease_id=NULL,lease_until=NULL,retry_at=NULL,checked_at=$8,sites=$9::jsonb
+ SET state='verified',attempt_count=0,lease_id=NULL,lease_until=NULL,retry_at=NULL,checked_at=$8,sites=$9::jsonb
  FROM current_store c
  WHERE m.store_id=c.id AND m.owner_user_id=c.owner_user_id AND m.scope_key=$6
  AND m.evidence_version=$7 AND m.state IN ('verified','failed')
@@ -115,8 +119,12 @@ func (s *Service) finishStoreMode(ctx context.Context, owner, storeID string, au
  FOR UPDATE
  )
  UPDATE app.meli_store_mode_checks m
- SET state=$8,lease_id=NULL,lease_until=NULL,
- retry_at=CASE WHEN $8='failed' THEN clock_timestamp()+interval '5 minutes' ELSE NULL END,
+ SET state=CASE WHEN $8='verified' THEN 'verified' WHEN m.attempt_count>=5 THEN 'paused' ELSE 'failed' END,
+ attempt_count=CASE WHEN $8='verified' THEN 0 ELSE m.attempt_count END,
+ lease_id=NULL,lease_until=NULL,
+ retry_at=CASE WHEN $8='failed' AND m.attempt_count<5 THEN clock_timestamp()+
+    CASE m.attempt_count WHEN 1 THEN interval '5 minutes' WHEN 2 THEN interval '15 minutes'
+         WHEN 3 THEN interval '30 minutes' ELSE interval '60 minutes' END ELSE NULL END,
  checked_at=$9,sites=$10::jsonb
  FROM current_store c
  WHERE m.store_id=c.id AND m.owner_user_id=c.owner_user_id AND m.lease_id=$6::uuid
@@ -168,11 +176,22 @@ func (s *Service) EnsureStoreMode(ctx context.Context, owner, storeID string) (s
 	default:
 		return "pending", nil
 	}
+	// Busy shared admission does not consume the operating retry budget.
+	probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	readLease, err := s.claimCBTReadLease(probeCtx, owner, storeID, auth, 30)
+	if errors.Is(err, ErrCBTProbeCooldown) {
+		return "pending", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer s.releaseCBTReadLease(ctx, owner, storeID, readLease)
 	var invalidAt *time.Time
 	if rec.state == "verified" {
 		invalidAt = rec.checkedAt
 	}
-	lease, err := claimStoreMode(ctx, s.db, owner, storeID, auth, invalidAt)
+	lease, err := claimStoreMode(probeCtx, s.db, owner, storeID, auth, invalidAt)
 	if err != nil {
 		return "", err
 	}
@@ -184,7 +203,6 @@ func (s *Service) EnsureStoreMode(ctx context.Context, owner, storeID string) (s
 		applyStoreModes(&st, owner, rec)
 		return st.OperationModeStatus, nil
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	proof, probeErr := s.collectPublicationEvidence(probeCtx, auth)
 	cancel()
 	if err := s.finishStoreMode(ctx, owner, storeID, auth, lease, proof, probeErr); err != nil {

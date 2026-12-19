@@ -26,7 +26,7 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 	if dsn == "" {
 		t.Skip("PostgreSQL integration requires TEST_DATABASE_URL")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 	db, err := pgxpool.New(ctx, dsn)
 	if err != nil {
@@ -201,6 +201,61 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "verified" {
 		t.Fatalf("backoff recovery: %s %v", got, err)
 	}
+	// A bounded series of real synthetic failures persists its attempt budget.
+	if _, err := db.Exec(ctx, "DELETE FROM app.meli_store_mode_checks WHERE store_id=$1::uuid", store.ID); err != nil {
+		t.Fatal(err)
+	}
+	failAuto.Store(true)
+	before = autoTagCalls.Load()
+	for i, minutes := range []int{5, 15, 30, 60, 0} {
+		want := "failed"
+		if minutes == 0 {
+			want = "paused"
+		}
+		if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != want {
+			t.Fatalf("attempt %d: status=%s err=%v", i+1, got, err)
+		}
+		var attempts int
+		var seconds *float64
+		if err := db.QueryRow(ctx, `SELECT attempt_count,extract(epoch FROM retry_at-clock_timestamp())::double precision
+ FROM app.meli_store_mode_checks WHERE store_id=$1::uuid`, store.ID).Scan(&attempts, &seconds); err != nil || attempts != i+1 {
+			t.Fatalf("persisted attempt %d: count=%d err=%v", i+1, attempts, err)
+		}
+		if minutes == 0 {
+			if seconds != nil {
+				t.Fatal("paused record has retry deadline")
+			}
+		} else {
+			if seconds == nil || *seconds > float64(minutes*60) || *seconds < float64(minutes*60-5) {
+				t.Fatalf("wrong backoff for attempt %d: %v", i+1, seconds)
+			}
+			if _, err := db.Exec(ctx, "UPDATE app.meli_store_mode_checks SET retry_at=now()-interval '1 second' WHERE store_id=$1::uuid", store.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "paused" || autoTagCalls.Load() != before+5 {
+		t.Fatalf("sixth attempt escaped persisted pause: %s %v", got, err)
+	}
+	// An actual new authorization, unlike a page refresh, resets the budget.
+	failAuto.Store(false)
+	resetLink, err := service.Start(ctx, owner1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resetURL, err := urlParse(resetLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	challenge.Store(resetURL.Query().Get("code_challenge"))
+	resetStore, err := service.Complete(ctx, resetURL.Query().Get("state"), "code_test", "")
+	if err != nil || resetStore.ID != store.ID || resetStore.OperationModeStatus != "verified" {
+		t.Fatalf("reauthorization did not reset paused state: %+v %v", resetStore, err)
+	}
+	var resetCount int
+	if err := db.QueryRow(ctx, "SELECT attempt_count FROM app.meli_store_mode_checks WHERE store_id=$1::uuid", store.ID).Scan(&resetCount); err != nil || resetCount != 0 {
+		t.Fatalf("successful grant did not reset attempt count: %d %v", resetCount, err)
+	}
 	// Two independently constructed services must share the same durable
 	// per-store admission and fencing; no provider request under a live lease.
 	if _, err := db.Exec(ctx, "DELETE FROM app.meli_store_mode_checks WHERE store_id=$1::uuid", store.ID); err != nil {
@@ -300,6 +355,78 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 	}
 	if _, err := service.cipher.Open(refreshCipher, tokenAAD(owner2, sellerID, "refresh")); err == nil {
 		t.Fatal("another owner's context decrypted the token")
+	}
+
+	// Hold common admission across two services and an actual reauthorization.
+	// Only grant identity/mapping GETs may proceed; no parallel C0 suite.
+	if _, err := db.Exec(ctx, "DELETE FROM app.meli_store_mode_checks WHERE store_id=$1::uuid", store.ID); err != nil {
+		t.Fatal(err)
+	}
+	liveAuth, err := service.RequireStoreConnection(ctx, owner1, store.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readLease, err := service.claimCBTReadLease(ctx, owner1, store.ID, liveAuth, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before = autoTagCalls.Load()
+	if got, err := otherService.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "pending" {
+		t.Fatalf("shared lease did not defer operating ensure: %s %v", got, err)
+	}
+	if _, err := otherService.ProbePublicationMode(ctx, owner1, store.ID); !errors.Is(err, ErrCBTProbeCooldown) {
+		t.Fatalf("shared lease did not fence manual probe: %v", err)
+	}
+	busyLink, err := service.Start(ctx, owner1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	busyURL, err := urlParse(busyLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	challenge.Store(busyURL.Query().Get("code_challenge"))
+	busyStore, err := service.Complete(ctx, busyURL.Query().Get("state"), "code_test", "")
+	if err != nil || busyStore.ID != store.ID || busyStore.Status != "connected" ||
+		busyStore.PublicationEvidence != nil || autoTagCalls.Load() != before {
+		t.Fatalf("grant must succeed without starting a parallel C0: %+v %v", busyStore, err)
+	}
+	if got, err := otherService.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "pending" || autoTagCalls.Load() != before {
+		t.Fatalf("reauthorization removed active common lease: %s %v", got, err)
+	}
+	// Expiry permits a replacement; a stale release may not delete it.
+	if _, err := db.Exec(ctx, "UPDATE app.meli_cbt_read_leases SET lease_until=now()-interval '1 second' WHERE store_id=$1::uuid", store.ID); err != nil {
+		t.Fatal(err)
+	}
+	freshAuth, err := service.RequireStoreConnection(ctx, owner1, store.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextLease, err := otherService.claimCBTReadLease(ctx, owner1, store.ID, freshAuth, 60)
+	if err != nil || nextLease == readLease {
+		t.Fatalf("expired common lease not replaced: %v", err)
+	}
+	service.releaseCBTReadLease(ctx, owner1, store.ID, readLease)
+	if _, err := service.claimCBTReadLease(ctx, owner1, store.ID, freshAuth, 30); !errors.Is(err, ErrCBTProbeCooldown) {
+		t.Fatalf("stale release removed successor: %v", err)
+	}
+	otherService.releaseCBTReadLease(ctx, owner1, store.ID, nextLease)
+	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "verified" {
+		t.Fatalf("operating mode recovery after contention: %s %v", got, err)
+	}
+	independent, err := service.List(ctx, owner1)
+	if err != nil || len(independent) != 1 || independent[0].PublicationEvidence != nil ||
+		independent[0].OperationModeStatus != "verified" || independent[0].OperationModeCheckedAt == nil {
+		t.Fatalf("automatic operating recovery changed publication evidence: %+v %v", independent, err)
+	}
+	// The restored manual publication path works without reauthorization.
+	if _, err := service.ProbePublicationMode(ctx, owner1, store.ID); err != nil {
+		t.Fatalf("independent publication recovery failed: %v", err)
+	}
+	recovered, err := service.List(ctx, owner1)
+	if err != nil || len(recovered) != 1 || recovered[0].PublicationEvidence == nil ||
+		recovered[0].OperationModeCheckedAt == nil || !recovered[0].OperationModeCheckedAt.Equal(*independent[0].OperationModeCheckedAt) {
+		t.Fatalf("publication recovery altered operating evidence: %+v %v", recovered, err)
 	}
 
 	// An optional C0 failure after reauthorization must keep the new

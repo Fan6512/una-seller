@@ -88,7 +88,7 @@ type Store struct {
 	OperationModeStatus      string               `json:"operation_mode_status"`
 	OperationModeCheckedAt   *time.Time           `json:"operation_mode_checked_at,omitempty"`
 	OperationModeRetryAt     *time.Time           `json:"operation_mode_retry_at,omitempty"`
-	FTISubtype               string               `json:"fti_subtype"`
+	FTISubtype               string               `json:"fti_subtype"` // Reserved: subtype recognition not implemented.
 	PublicationMode          string               `json:"publication_mode"`
 	PublicationModeCheckedAt *time.Time           `json:"publication_mode_checked_at,omitempty"`
 	PublicationEvidence      *PublicationEvidence `json:"publication_evidence,omitempty"`
@@ -358,23 +358,20 @@ func (s *Service) Complete(ctx context.Context, state, code, providerError strin
 		SellerID: sid, AccessToken: token.AccessToken, Markets: out.Marketplaces,
 		Verified: out.MarketsStatus == "verified", accessCipher: access, marketsJSON: marketplacesJSON,
 	}
-	// Reserve the independent evidence attempt before exposing the new grant.
-	// Savepoint failure must not invalidate the original successful authorization.
-	var modeLease string
-	if auth.Verified && len(auth.Markets) > 0 {
-		modeTx, modeErr := tx.Begin(ctx)
+	// New credentials fence old mode attempts and reset their retry budget.
+	// Keep valid evidence and NEVER remove the common live C0 read lease.
+	modeTx, modeErr := tx.Begin(ctx)
+	if modeErr == nil {
+		_, modeErr = modeTx.Exec(ctx, `DELETE FROM app.meli_store_mode_checks
+ WHERE store_id=$1::uuid AND owner_user_id=$2::uuid AND state<>'verified'`, out.ID, owner)
 		if modeErr == nil {
-			modeLease, modeErr = claimStoreMode(ctx, modeTx, owner, out.ID, auth, nil)
-			if modeErr == nil {
-				modeErr = modeTx.Commit(ctx)
-			} else {
-				_ = modeTx.Rollback(ctx)
-			}
+			modeErr = modeTx.Commit(ctx)
+		} else {
+			_ = modeTx.Rollback(ctx)
 		}
-		if modeErr != nil {
-			modeLease = ""
-			log.Print("independent store mode lease unavailable after grant")
-		}
+	}
+	if modeErr != nil {
+		log.Print("independent store mode retry reset unavailable after grant")
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Store{}, err
@@ -391,9 +388,6 @@ func (s *Service) Complete(ctx context.Context, state, code, providerError strin
 		} else {
 			log.Printf("CBT C0 automatic authorization probe failed: %v; original manual route remains available", probeErr)
 		}
-		if err := s.finishStoreMode(ctx, owner, out.ID, auth, modeLease, proof, probeErr); err != nil {
-			log.Print("independent store mode completion unavailable after grant")
-		}
 	}
 	record, modeErr := readStoreModeRecord(ctx, s.db, owner, out.ID)
 	if modeErr != nil {
@@ -407,7 +401,7 @@ func (s *Service) List(ctx context.Context, owner string) ([]Store, error) {
 	rows, err := s.db.Query(ctx, `SELECT c.id::text,c.seller_id,COALESCE(c.nickname,''),COALESCE(c.display_name,''),c.status,c.access_token_expires_at,
  c.updated_at,c.marketplaces_status,c.marketplaces,
  COALESCE(p.publication_mode,'undetermined'),p.checked_at,p.evidence,
- COALESCE(m.scope_key,''),COALESCE(m.evidence_version,0),COALESCE(m.state,''),m.lease_until,m.retry_at,m.checked_at,m.sites
+ COALESCE(m.scope_key,''),COALESCE(m.evidence_version,0),COALESCE(m.state,''),COALESCE(m.attempt_count,0),m.lease_until,m.retry_at,m.checked_at,m.sites
  FROM app.meli_store_connections c
  LEFT JOIN app.meli_cbt_c0_evidence p ON p.store_id=c.id AND p.owner_user_id=c.owner_user_id
  LEFT JOIN app.meli_store_mode_checks m ON m.store_id=c.id AND m.owner_user_id=c.owner_user_id
@@ -424,7 +418,7 @@ func (s *Service) List(ctx context.Context, owner string) ([]Store, error) {
 		if err = rows.Scan(&st.ID, &st.SellerID, &st.Nickname, &st.DisplayName, &st.Status,
 			&st.TokenExpiresAt, &st.UpdatedAt, &st.MarketsStatus, &marketJSON,
 			&st.PublicationMode, &st.PublicationModeCheckedAt, &proofJSON,
-			&modeRecord.scopeKey, &modeRecord.version, &modeRecord.state, &modeRecord.leaseUntil, &modeRecord.retryAt, &modeRecord.checkedAt, &modeRecord.sitesJSON); err != nil {
+			&modeRecord.scopeKey, &modeRecord.version, &modeRecord.state, &modeRecord.attemptCount, &modeRecord.leaseUntil, &modeRecord.retryAt, &modeRecord.checkedAt, &modeRecord.sitesJSON); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal(marketJSON, &st.Marketplaces); err != nil {

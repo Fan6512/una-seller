@@ -2,10 +2,10 @@ import { useStoreSitePreferences, type StoreSiteWriteResult } from "./StoreSiteP
 import { isStoreSiteVisible } from "./storeSiteVisibility";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { recordCacheHit } from "./DevelopmentDiagnostics";
-import { cachedStores, checkStoreConnection, disconnectStore, ensureStoreConnection, listStores, ensureStoreOperatingMode, startStoreAuthorization, updateStoreDisplayName, readableStoreError, type StoreConnection } from "./stores";
+import { cachedStores, checkStoreConnection, disconnectStore, ensureStoreConnection, listStores, ensureStoreOperatingMode, probeStorePublicationMode, startStoreAuthorization, updateStoreDisplayName, readableStoreError, type StoreConnection } from "./stores";
 import { storeDisplayName } from "./storeDisplayName";
 import { sourceSiteLabel } from "./marketplaceLabels";
-import { storeOperationLabel, storeListingLabel, shouldEnsureStoreMode, storeModeStatusLabel } from "./storeModes";
+import { storeOperationLabel, storeListingLabel, shouldEnsureStoreMode, storeModeStatusLabel, canRecoverPublicationMode } from "./storeModes";
 
 const statusText: Record<StoreConnection["status"], string> = {
   connected: "已连接",
@@ -172,6 +172,26 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
     }
   }
 
+  async function recoverPublicationMode(item: StoreConnection) {
+    if (!canRecoverPublicationMode(item) || busy || savingAliasId !== null) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await probeStorePublicationMode(item.id);
+      const signal = lifecycle.current?.signal;
+      const refreshed = await listStores(true);
+      if (!signal?.aborted) setItems(refreshed);
+      setNotice(result.publication_mode === "undetermined"
+        ? "刊登路由仍待确认；本次只读取证不代表写入权限。"
+        : "原刊登路由证据已重新核实；不代表写入权限。");
+    } catch (e) {
+      setError(readableStoreError(e, "刊登模式核实失败或其他核实正在进行，请稍后重试"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function saveAlias(item: StoreConnection, reset = false) {
     if (busy || aliasSaving.current) return;
     const raw = reset ? "" : aliasDrafts[item.id] ?? item.display_name ?? "";
@@ -264,7 +284,7 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
             const siteError = siteErrors[item.id];
             const operation = storeOperationLabel(item);
             const checking = modeChecking === item.id || item.operation_mode_status === "verifying";
-            const operationShort = checking ? "核实中" : item.operation_mode_status === "failed" ? "核实失败"
+            const operationShort = checking ? "核实中" : item.operation_mode_status === "paused" ? "已暂停" : item.operation_mode_status === "failed" ? "核实失败"
               : item.operation_mode_status === "verified" && item.operation_mode === "undetermined" ? "经营未知" : operation.short;
             const listing = storeListingLabel(item);
             const visibleCount = siteIds.filter(siteId => isStoreSiteVisible(hidden, item.id, siteId)).length;
@@ -382,6 +402,9 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
                   <div className="store-card-actions">
                     {item.status !== "disconnected" &&
                       <button type="button" className="refresh-button" disabled={busy || savingAliasId !== null} onClick={() => void check(item)}>检查授权</button>}
+                    {canRecoverPublicationMode(item) &&
+                      <button type="button" className="refresh-button" disabled={busy || savingAliasId !== null || checking}
+                        title="仅重新读取原刊登路由证据，不核实经营模式" onClick={() => void recoverPublicationMode(item)}>核实刊登模式</button>}
                     {item.status !== "disconnected" &&
                       <button type="button" className="refresh-button" disabled={busy || savingAliasId !== null} onClick={() => void disconnect(item)}>断开连接</button>}
                   </div>

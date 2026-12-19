@@ -83,6 +83,16 @@ func TestStoreModeVersionAndFailure(t *testing.T) {
 	if st.OperationModeStatus != "failed" || st.OperationMode != storeModeUnknown {
 		t.Fatal("failed attempt manufactured a known mode")
 	}
+	record.state, record.attemptCount = "paused", 5
+	applyStoreModes(&st, "owner", record)
+	if st.OperationModeStatus != "paused" || st.OperationModeRetryAt != nil {
+		t.Fatal("paused attempts became retryable")
+	}
+	record.state, record.leaseUntil = "verifying", &now
+	applyStoreModes(&st, "owner", record)
+	if st.OperationModeStatus != "paused" {
+		t.Fatal("expired final attempt did not exhaust retry budget")
+	}
 	st.Status = "disconnected"
 	applyStoreModes(&st, "owner", record)
 	if st.OperationModeStatus != "unavailable" {
