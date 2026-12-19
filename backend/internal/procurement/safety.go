@@ -78,6 +78,15 @@ func (r *Repository) beginBounded(parent context.Context) (pgx.Tx, context.Conte
 		conn.Release()
 		return nil, nil, nil, err
 	}
+	// Reserve database-side lock/statement time before the commit window.
+	if _, err = tx.Exec(ctx, "SET LOCAL lock_timeout = '700ms'; SET LOCAL statement_timeout = '700ms'"); err != nil {
+		rollback, stop := context.WithTimeout(context.Background(), 250*time.Millisecond)
+		_ = tx.Rollback(rollback)
+		stop()
+		cancel()
+		conn.Release()
+		return nil, nil, nil, err
+	}
 	cleanup := func() {
 		defer conn.Release()
 		defer cancel()
@@ -119,7 +128,7 @@ func (r *Repository) ReadLease(ctx context.Context, owner, accountID string, lea
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	var ok bool
-	err := r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app.procurement_accounts WHERE id=$1::uuid AND owner_user_id=$2::uuid AND status='active' AND lease_token=$3::uuid AND sync_epoch=$4 AND auth_revision=$5 AND lease_until>clock_timestamp() AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$2::uuid))`, accountID, owner, lease.Token, lease.Epoch, lease.AuthRevision).Scan(&ok)
+	err := r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app.procurement_accounts WHERE id=$1::uuid AND owner_user_id=$2::uuid AND status='active' AND lease_token=$3::uuid AND sync_epoch=$4 AND auth_revision=$5 AND credential_revision=$6 AND lease_until>clock_timestamp() AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$2::uuid))`, accountID, owner, lease.Token, lease.Epoch, lease.AuthRevision, lease.CredentialRevision).Scan(&ok)
 	if err != nil {
 		return err
 	}
@@ -185,8 +194,8 @@ func (r *Repository) ReadSyncReceipt(ctx context.Context, owner, accountID strin
 	err := r.db.QueryRow(ctx, `SELECT last_sync_receipt->>'outcome' FROM app.procurement_accounts
 WHERE id=$1::uuid AND owner_user_id=$2::uuid AND auth_revision=$4 AND last_sync_receipt->>'token'=$3::uuid::text
 AND (last_sync_receipt->>'auth_revision')::bigint=$4 AND (last_sync_receipt->>'epoch')::bigint=$5
-AND last_sync_receipt->>'warehouse'=$6 AND last_sync_receipt->>'sku'=$7
-AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$2::uuid)`, accountID, owner, lease.Token, lease.AuthRevision, lease.Epoch, warehouseID, sku).Scan(&outcome)
+AND last_sync_receipt->>'warehouse'=$6 AND last_sync_receipt->>'sku'=$7 AND credential_revision=$8 AND (last_sync_receipt->>'credential_revision')::bigint=$8
+AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$2::uuid)`, accountID, owner, lease.Token, lease.AuthRevision, lease.Epoch, warehouseID, sku, lease.CredentialRevision).Scan(&outcome)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrCommitUnknown
 	}

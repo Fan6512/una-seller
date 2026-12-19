@@ -22,6 +22,9 @@ func TestPUR01B1AIsolatedPageFaults(t *testing.T) {
 		{"byte_budget", []string{strings.Repeat(" ", (2<<20)+1)}},
 		{"missing_available", []string{`{"page":1,"total":1,"rows":[{"goodsId":"g","goodsSkuId":"s"}]}`}},
 		{"fraction", []string{`{"page":1,"total":1,"rows":[{"goodsId":"g","goodsSkuId":"s","available":1.5}]}`}},
+		{"duplicate_quantity_field", []string{`{"page":1,"total":1,"rows":[{"goodsId":"g","goodsSkuId":"s","available":7,"available":0}]}`}},
+		{"duplicate_escaped_field", []string{`{"page":1,"total":1,"rows":[{"goodsId":"g","goodsSkuId":"s","available":7,"availabl\u0065":0}]}`}},
+		{"case_alias", []string{`{"page":1,"total":1,"rows":[{"goodsId":"g","goodsSkuId":"s","available":7,"Available":0}]}`}},
 		{"overflow", []string{`{"page":1,"total":1,"rows":[{"goodsId":"g","goodsSkuId":"s","available":9223372036854775808}]}`}},
 	}
 	for _, tc := range cases {

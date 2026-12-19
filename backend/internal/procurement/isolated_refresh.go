@@ -49,8 +49,9 @@ func stageStockPages(ctx context.Context, read pageReader) ([]StockRow, error) {
 		}
 		raw, err := io.ReadAll(io.LimitReader(body, remaining+1))
 		_ = body.Close()
+		requestErr := req.Err()
 		cancel()
-		if err != nil || int64(len(raw)) > remaining {
+		if err != nil || requestErr != nil || int64(len(raw)) > remaining || ctx.Err() != nil || !uniqueJSONFields(raw) {
 			return nil, ErrInvalid
 		}
 		remaining -= int64(len(raw))
@@ -93,6 +94,9 @@ func stageStockPages(ctx context.Context, read pageReader) ([]StockRow, error) {
 			out = append(out, q)
 		}
 		if page == total {
+			if ctx.Err() != nil {
+				return nil, ErrInvalid
+			}
 			return out, nil
 		}
 	}
@@ -116,4 +120,70 @@ func (r *Repository) refreshIsolatedWarehouse(ctx context.Context, owner, accoun
 		return lease, errors.Join(err, r.PublishWarehouseSnapshot(cleanup, owner, accountID, warehouseID, lease, revision, nil, false))
 	}
 	return lease, r.PublishWarehouseSnapshot(ctx, owner, accountID, warehouseID, lease, revision, items, true)
+}
+
+// uniqueJSONFields rejects duplicate object members, including escaped aliases,
+// before typed decoding. Bounded depth protects the scanner from nesting bombs.
+func uniqueJSONFields(raw []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var value func(int) bool
+	value = func(depth int) bool {
+		if depth > 8 {
+			return false
+		}
+		token, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		switch token {
+		case json.Delim('{'):
+			seen := make(map[string]bool)
+			for dec.More() {
+				key, err := dec.Token()
+				k, ok := key.(string)
+				if err != nil || !ok || seen[k] || !allowedPageField(depth, k) {
+					return false
+				}
+				seen[k] = true
+				if !value(depth + 1) {
+					return false
+				}
+			}
+			end, err := dec.Token()
+			return err == nil && end == json.Delim('}')
+		case json.Delim('['):
+			for dec.More() {
+				if !value(depth + 1) {
+					return false
+				}
+			}
+			end, err := dec.Token()
+			return err == nil && end == json.Delim(']')
+		case json.Delim('}'), json.Delim(']'):
+			return false
+		default:
+			return true
+		}
+	}
+	if !value(0) {
+		return false
+	}
+	_, err := dec.Token()
+	return errors.Is(err, io.EOF)
+}
+
+// The normalized envelope accepts only exact field spellings at each level.
+// In particular, encoding/json's case-insensitive aliases cannot override stock.
+func allowedPageField(depth int, key string) bool {
+	switch depth {
+	case 0:
+		return key == "page" || key == "total" || key == "rows"
+	case 2:
+		switch key {
+		case "goodsId", "goodsSkuId", "stock", "available", "locked", "onWay":
+			return true
+		}
+	}
+	return false
 }

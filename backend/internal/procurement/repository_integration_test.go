@@ -170,6 +170,7 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 	if !((a == nil && errors.Is(b, ErrConflict)) || (b == nil && errors.Is(a, ErrConflict))) {
 		t.Fatalf("concurrent account binding: %v / %v", a, b)
 	}
+	t.Log("A01 concurrent identity uniqueness and owner isolation PASS")
 	var blob []byte
 	must(db.QueryRow(ctx, "SELECT encrypted_credentials FROM app.procurement_accounts WHERE id=$1::uuid", account.ID).Scan(&blob))
 	if got, err := cipher.Open(owner, account.ID, blob); err != nil || got != "synthetic-secret" {
@@ -247,6 +248,34 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 	crossSite.ExpectedMappingID = ""
 	crossSiteID, err := repo.ConfirmMapping(ctx, owner, owner, crossSite, evidenceFor(crossSite))
 	must(err)
+	// Reject evidence for a SKU already tied to a different parent, even with a new sales key.
+	badParent := crossSite
+	badParent.ItemID = "MLB-wrong-parent"
+	badParent.GoodsID = "wrong-parent"
+	_, err = repo.ConfirmMapping(ctx, owner, owner, badParent, evidenceFor(badParent))
+	expect(err, ErrConflict)
+	for _, kind := range []string{"spec", "variant", "ratio", "class", "ambiguous"} {
+		candidate := crossSite
+		candidate.ItemID = "MLB-invalid-" + kind
+		proof := evidenceFor(candidate)
+		switch kind {
+		case "spec":
+			proof.sale.SpecSummary = "wrong spec"
+		case "variant":
+			candidate.VariantKey = ""
+			proof.sale.VariantKey = ""
+		case "ratio":
+			proof.unitRatio = 2
+		case "class":
+			proof.goodsClass = 2
+		case "ambiguous":
+			proof.skuCount = 2
+		}
+		_, err = repo.ConfirmMapping(ctx, owner, owner, candidate, proof)
+		expect(err, ErrInvalid)
+	}
+	t.Log("A03 concurrent confirmation and atomic revision CAS PASS")
+	t.Log("A04 wrong parent, spec, missing variant, class, ratio and ambiguity rejection PASS")
 	lease1, err := repo.AcquireSyncLease(ctx, owner, account.ID, 20*time.Second)
 	must(err)
 	_, err = repo.AcquireSyncLease(ctx, owner, account.ID, 20*time.Second)
@@ -292,6 +321,7 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 	if count != 1 {
 		t.Fatal("cross-site mapping duplicated stock")
 	}
+	t.Log("A03 cross-site physical stock dedup PASS")
 	otherAccount, err := repo.CreatePendingAccount(ctx, other, "Separate stock", origin)
 	must(err)
 	_, err = repo.ActivateAccount(ctx, other, otherAccount.ID, 1, "tenant-other", "other-customer", "other-secret")
@@ -436,6 +466,29 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 	expect(err, ErrCommitUnknown)
 	_, err = repo.ReadSyncReceipt(ctx, other, account.ID, lostLease, "0007", "sku-1")
 	expect(err, ErrCommitUnknown)
+	t.Log("A05 explicit zero, missing and invalid quantities PASS")
+	t.Log("A06 exact SKU scope, expired lease and failed page history PASS")
+	// Hold the real account row lock from a different connection. The writer
+	// must fail within its SQL budget and must not commit a lease.
+	lockTx, err := db.Begin(ctx)
+	must(err)
+	_, err = lockTx.Exec(ctx, "SELECT id FROM app.procurement_accounts WHERE id=$1::uuid FOR UPDATE", account.ID)
+	if err != nil {
+		_ = lockTx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	lockStart := time.Now()
+	_, lockErr := repo.AcquireSyncLease(ctx, owner, account.ID, 20*time.Second)
+	lockElapsed := time.Since(lockStart)
+	must(lockTx.Rollback(ctx))
+	if lockErr == nil || lockElapsed > 1500*time.Millisecond {
+		t.Fatalf("SQL lock budget: %v after %v", lockErr, lockElapsed)
+	}
+	var idle bool
+	must(db.QueryRow(ctx, "SELECT lease_token IS NULL FROM app.procurement_accounts WHERE id=$1::uuid", account.ID).Scan(&idle))
+	if !idle {
+		t.Fatal("timed out transaction created lease")
+	}
 	// Both pool connections are occupied: acquire must time out rather than wait indefinitely.
 	hold1, err := db.Acquire(ctx)
 	must(err)
@@ -452,9 +505,21 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 	if !errors.Is(err, context.DeadlineExceeded) || elapsed > time.Second {
 		t.Fatalf("pool budget violated: %v after %v", err, elapsed)
 	}
+	t.Log("A07 HTTP pool isolation, SQL lock timeout, pool timeout and lost application receipt PASS")
+	oldLease, err := repo.AcquireSyncLease(ctx, owner, account.ID, 20*time.Second)
+	must(err)
+	rotated, err := repo.ActivateAccount(ctx, owner, account.ID, active.CredentialRevision, "tenant-test", seller, "rotated-secret")
+	must(err)
+	expect(repo.PublishWarehouseSnapshot(ctx, owner, account.ID, "0007", oldLease, 3, []StockRow{row}, true), ErrConflict)
+	expect(repo.UpsertWarehouses(ctx, owner, account.ID, oldLease, []Warehouse{{ID: "0007"}}), ErrConflict)
+	mapped, err = repo.ListMappedStock(ctx, owner, account.ID, replacement)
+	must(err)
+	if len(mapped) != 0 {
+		t.Fatal("old authorization mapping survived rotation")
+	}
 	lease4, err := repo.AcquireSyncLease(ctx, owner, account.ID, 20*time.Second)
 	must(err)
-	must(repo.DisconnectAccount(ctx, owner, account.ID, active.CredentialRevision))
+	must(repo.DisconnectAccount(ctx, owner, account.ID, rotated.CredentialRevision))
 	bound, err := repo.FindBoundAccount(ctx, owner, "tenant-test", seller)
 	must(err)
 	if bound.ID != account.ID || bound.Status != "disconnected" {
@@ -478,12 +543,15 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 	if reconnected.ID != account.ID || reconnected.AuthRevision <= active.AuthRevision {
 		t.Fatal("reconnect did not fence previous authorization")
 	}
+	t.Log("A02 rotation, disconnect and old lease fencing PASS")
+	t.Log("A08 cross-account, store child, freshness and disabled warehouse projection PASS")
 	var rlsCount int
 	must(db.QueryRow(ctx, `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
 WHERE n.nspname='app' AND c.relrowsecurity AND c.relname IN ('procurement_accounts','procurement_warehouses','warehouse_sku_mapping','warehouse_stock_cache')`).Scan(&rlsCount))
 	if rlsCount != 4 {
 		t.Fatalf("RLS enabled on %d of 4 tables", rlsCount)
 	}
+	t.Log("A01 disconnected identity retention, reconnect and RLS PASS")
 }
 
 // lostCommitAck exercises the real commit and the production commitBounded

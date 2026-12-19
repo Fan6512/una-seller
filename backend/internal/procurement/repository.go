@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -55,6 +54,8 @@ type Lease struct {
 	Token               string
 	Epoch, AuthRevision int64
 	Until               time.Time
+
+	CredentialRevision int64
 }
 type StockRow struct {
 	WarehouseID                                string
@@ -75,8 +76,7 @@ func validID(s string) bool {
 	return s != "" && len(s) <= 128 && utf8.ValidString(s) && strings.IndexFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
 }
 func validBaseURL(raw string) bool {
-	u, e := url.Parse(raw)
-	return e == nil && u.Scheme == "https" && u.Host == "jiahong.huoxiaoyi.com" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && u.Path == "/api/open/developer_platform"
+	return raw == "https://jiahong.huoxiaoyi.com/api/open/developer_platform"
 }
 func scanAccount(row pgx.Row) (Account, error) {
 	var a Account
@@ -127,7 +127,7 @@ func (r *Repository) DisconnectAccount(ctx context.Context, owner, id string, ex
 	return nil
 }
 func (r *Repository) UpsertWarehouses(ctx context.Context, owner, accountID string, lease Lease, items []Warehouse) error {
-	if lease.AuthRevision < 1 || lease.Epoch < 1 || lease.Token == "" || len(items) > 300 {
+	if lease.AuthRevision < 1 || lease.CredentialRevision < 1 || lease.Epoch < 1 || lease.Token == "" || len(items) > 300 {
 		return ErrInvalid
 	}
 	ws := append([]Warehouse(nil), items...)
@@ -144,7 +144,7 @@ func (r *Repository) UpsertWarehouses(ctx context.Context, owner, accountID stri
 	defer release()
 	var status string
 	var auth int64
-	e = tx.QueryRow(ctx, `SELECT status,auth_revision FROM app.procurement_accounts WHERE id=$1::uuid AND owner_user_id=$2::uuid AND lease_token=$3::uuid AND sync_epoch=$4 AND lease_until>clock_timestamp() AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$2::uuid) FOR UPDATE`, accountID, owner, lease.Token, lease.Epoch).Scan(&status, &auth)
+	e = tx.QueryRow(ctx, `SELECT status,auth_revision FROM app.procurement_accounts WHERE id=$1::uuid AND owner_user_id=$2::uuid AND lease_token=$3::uuid AND sync_epoch=$4 AND credential_revision=$5 AND lease_until>clock_timestamp() AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$2::uuid) FOR UPDATE`, accountID, owner, lease.Token, lease.Epoch, lease.CredentialRevision).Scan(&status, &auth)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return ErrConflict
 	}
@@ -209,6 +209,14 @@ func (r *Repository) ConfirmMapping(ctx context.Context, owner, confirmedBy stri
 	if status != "active" || auth != evidence.authRevision {
 		return "", ErrConflict
 	}
+	var identityConflict bool
+	e = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app.warehouse_stock_cache WHERE account_id=$1::uuid AND goods_sku_id=$2 AND goods_id<>$3 UNION ALL SELECT 1 FROM app.warehouse_sku_mapping WHERE account_id=$1::uuid AND goods_sku_id=$2 AND goods_id<>$3 AND status='confirmed')`, in.AccountID, in.GoodsSKUID, in.GoodsID).Scan(&identityConflict)
+	if e != nil {
+		return "", e
+	}
+	if identityConflict {
+		return "", ErrConflict
+	}
 	var oldID string
 	var rev int64
 	e = tx.QueryRow(ctx, `SELECT id::text,revision FROM app.warehouse_sku_mapping WHERE account_id=$1::uuid AND parent_seller_id=$2 AND site_id=$3 AND logistic_type=$4 AND child_seller_id=$5 AND item_id=$6 AND variant_key=$7 AND status='confirmed' FOR UPDATE`, in.AccountID, in.ParentSellerID, in.SiteID, in.LogisticType, in.ChildSellerID, in.ItemID, in.VariantKey).Scan(&oldID, &rev)
@@ -260,7 +268,7 @@ func (r *Repository) AcquireSyncLease(ctx context.Context, owner, accountID stri
 		}
 	}
 	var l Lease
-	e = tx.QueryRow(ctx, `UPDATE app.procurement_accounts SET lease_token=gen_random_uuid(),lease_until=clock_timestamp()+($3::bigint*interval '1 millisecond'),sync_epoch=sync_epoch+1,updated_at=clock_timestamp() WHERE id=$1::uuid AND owner_user_id=$2::uuid AND status='active' AND (lease_until IS NULL OR lease_until<=clock_timestamp()) RETURNING lease_token::text,sync_epoch,auth_revision,lease_until`, accountID, owner, ttl.Milliseconds()).Scan(&l.Token, &l.Epoch, &l.AuthRevision, &l.Until)
+	e = tx.QueryRow(ctx, `UPDATE app.procurement_accounts SET lease_token=gen_random_uuid(),lease_until=clock_timestamp()+($3::bigint*interval '1 millisecond'),sync_epoch=sync_epoch+1,updated_at=clock_timestamp() WHERE id=$1::uuid AND owner_user_id=$2::uuid AND status='active' AND (lease_until IS NULL OR lease_until<=clock_timestamp()) RETURNING lease_token::text,sync_epoch,auth_revision,lease_until,credential_revision`, accountID, owner, ttl.Milliseconds()).Scan(&l.Token, &l.Epoch, &l.AuthRevision, &l.Until, &l.CredentialRevision)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return Lease{}, ErrConflict
 	}
@@ -285,7 +293,7 @@ func (r *Repository) PublishSKU(ctx context.Context, owner, accountID, warehouse
 }
 
 func (r *Repository) publishSnapshot(ctx context.Context, owner, accountID, warehouseID, targetSKU string, lease Lease, warehouseRevision int64, items []StockRow, complete bool) error {
-	if !validID(warehouseID) || lease.Token == "" || lease.Epoch < 1 || lease.AuthRevision < 1 || warehouseRevision < 1 || len(items) > 300 {
+	if !validID(warehouseID) || lease.Token == "" || lease.Epoch < 1 || lease.AuthRevision < 1 || lease.CredentialRevision < 1 || warehouseRevision < 1 || len(items) > 300 {
 		return ErrInvalid
 	}
 	seen := map[string]bool{}
@@ -301,17 +309,17 @@ func (r *Repository) publishSnapshot(ctx context.Context, owner, accountID, ware
 	}
 	defer release()
 	var status string
-	var epoch, auth int64
+	var epoch, auth, credential int64
 	var token *string
 	var live bool
-	e = tx.QueryRow(ctx, `SELECT status,sync_epoch,auth_revision,lease_token::text,COALESCE(lease_until>clock_timestamp(),false) FROM app.procurement_accounts WHERE id=$1::uuid AND owner_user_id=$2::uuid AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$2::uuid) FOR UPDATE`, accountID, owner).Scan(&status, &epoch, &auth, &token, &live)
+	e = tx.QueryRow(ctx, `SELECT status,sync_epoch,auth_revision,lease_token::text,COALESCE(lease_until>clock_timestamp(),false),credential_revision FROM app.procurement_accounts WHERE id=$1::uuid AND owner_user_id=$2::uuid AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$2::uuid) FOR UPDATE`, accountID, owner).Scan(&status, &epoch, &auth, &token, &live, &credential)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
 	if e != nil {
 		return e
 	}
-	if status != "active" || token == nil || *token != lease.Token || epoch != lease.Epoch || auth != lease.AuthRevision || !live {
+	if status != "active" || token == nil || *token != lease.Token || epoch != lease.Epoch || auth != lease.AuthRevision || credential != lease.CredentialRevision || !live {
 		return ErrConflict
 	}
 	var whStatus string
@@ -368,7 +376,7 @@ func (r *Repository) publishSnapshot(ctx context.Context, owner, accountID, ware
 }
 
 func finishLease(ctx context.Context, tx pgx.Tx, accountID string, lease Lease, warehouseID, sku, outcome string) error {
-	tag, err := tx.Exec(ctx, `UPDATE app.procurement_accounts SET lease_token=NULL,lease_until=NULL,last_sync_receipt=jsonb_build_object('token',$2::uuid,'epoch',$3::bigint,'auth_revision',$4::bigint,'warehouse',$5::text,'sku',$6::text,'outcome',$7::text) WHERE id=$1::uuid AND lease_token=$2::uuid AND sync_epoch=$3 AND auth_revision=$4 AND lease_until>clock_timestamp()`, accountID, lease.Token, lease.Epoch, lease.AuthRevision, warehouseID, sku, outcome)
+	tag, err := tx.Exec(ctx, `UPDATE app.procurement_accounts SET lease_token=NULL,lease_until=NULL,last_sync_receipt=jsonb_build_object('token',$2::uuid,'epoch',$3::bigint,'auth_revision',$4::bigint,'warehouse',$5::text,'sku',$6::text,'outcome',$7::text,'credential_revision',$8::bigint) WHERE id=$1::uuid AND lease_token=$2::uuid AND sync_epoch=$3 AND auth_revision=$4 AND credential_revision=$8 AND lease_until>clock_timestamp()`, accountID, lease.Token, lease.Epoch, lease.AuthRevision, warehouseID, sku, outcome, lease.CredentialRevision)
 	if err != nil {
 		return err
 	}
