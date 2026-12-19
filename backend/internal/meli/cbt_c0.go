@@ -205,8 +205,8 @@ func (s *Service) collectPublicationEvidence(ctx context.Context, auth Authorize
 			SiteID: m.SiteID, LogisticType: m.LogisticType,
 			BusinessModel:         publicationBusinessModel(m.BusinessModel),
 			OfficialBusinessModel: officialBusinessModel(m.BusinessModel),
-			PricingModel:  publicationPricingModel(m.PricingModel),
-			UserProduct:   publicationCapability(m.UserProduct),
+			PricingModel:          publicationPricingModel(m.PricingModel),
+			UserProduct:           publicationCapability(m.UserProduct),
 		})
 	}
 	evidence.Mode = ClassifyPublicationEvidence(evidence)
@@ -267,6 +267,7 @@ func publicationBusinessModel(v string) string {
 	}
 	return "other"
 }
+
 // officialBusinessModel preserves only documented values, independently of routing.
 func officialBusinessModel(v string) string {
 	switch v {
