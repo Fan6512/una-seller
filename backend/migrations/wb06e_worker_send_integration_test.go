@@ -26,7 +26,8 @@ func TestWB06E1B1EqualRoleDurableSend(t *testing.T) {
 	role := pgx.Identifier{roleName}.Sanitize()
 	// Disposable synthetic credential; never a production secret.
 	password := roleName + "_test"
-	if _, err := admin.Exec(ctx, "CREATE ROLE "+role+" LOGIN BYPASSRLS PASSWORD '"+password+"'"); err != nil {
+	createRoleSQL := "CREATE ROLE " + role + " LOGIN BYPASSRLS PASSWORD '" + password + "'"
+	if _, err := admin.Exec(ctx, createRoleSQL); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -39,10 +40,11 @@ func TestWB06E1B1EqualRoleDurableSend(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if _, err := admin.Exec(ctx, "GRANT USAGE ON SCHEMA app TO "+role+
-		"; GRANT SELECT,INSERT,UPDATE,DELETE,TRUNCATE ON app.meli_copy_worker_epoch,app.meli_copy_worker_send_receipts TO "+role+
-		"; CREATE TABLE app.wb06_send_test_budget(n integer NOT NULL); INSERT INTO app.wb06_send_test_budget VALUES(0)"+
-		"; GRANT SELECT,UPDATE ON app.wb06_send_test_budget TO "+role); err != nil {
+	grantSQL := "GRANT USAGE ON SCHEMA app TO " + role +
+		"; GRANT SELECT,INSERT,UPDATE,DELETE,TRUNCATE ON app.meli_copy_worker_epoch,app.meli_copy_worker_send_receipts TO " + role +
+		"; CREATE TABLE app.wb06_send_test_budget(n integer NOT NULL); INSERT INTO app.wb06_send_test_budget VALUES(0)" +
+		"; GRANT SELECT,UPDATE ON app.wb06_send_test_budget TO " + role
+	if _, err := admin.Exec(ctx, grantSQL); err != nil {
 		t.Fatal(err)
 	}
 	cfg := target.Copy()

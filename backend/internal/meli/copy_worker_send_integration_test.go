@@ -182,10 +182,10 @@ func TestWB06E1B1BatchClaimStoreBeforeBatch(t *testing.T) {
 		_ = storeTx.Rollback(ctx)
 		select {
 		case <-done:
-		case <-time.After(3*time.Second):
+		case <-time.After(3 * time.Second):
 		}
 	}()
-	deadline := time.Now().Add(5*time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for {
 		var waiting bool
 		if err := f.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity
@@ -199,7 +199,7 @@ func TestWB06E1B1BatchClaimStoreBeforeBatch(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("controlled claim did not wait for Store lock")
 		}
-		time.Sleep(10*time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
 	batchTx, err := f.db.Begin(ctx)
 	if err != nil {
@@ -224,7 +224,7 @@ func TestWB06E1B1BatchClaimStoreBeforeBatch(t *testing.T) {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("paused candidate claimed after revalidation: %v", err)
 		}
-	case <-time.After(5*time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("claim did not finish")
 	}
 	var queued bool
