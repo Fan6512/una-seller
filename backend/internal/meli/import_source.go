@@ -158,6 +158,9 @@ func (s *Service) importSourceGetterWithRetry(ctx context.Context, token string,
 	// serializes source reads, paces requests and preserves Retry-After cooldown.
 	total, calls := 0, 0
 	return func(path string, target any) error {
+		if err := checkCopyWorkerSend(ctx); err != nil {
+			return err
+		}
 		if calls >= maxImportSourceCalls {
 			return ErrImportSourceBudgetExceeded
 		}

@@ -58,11 +58,16 @@ func (s *Service) claimCopyBatchCoordinatorTask(ctx context.Context) (copyBatchC
 	}
 	// Commit the marker first. A crash during local settlement only renews
 	// this lease on the next claim, never the provider work.
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {
 		return copyBatchCoordinatorTask{}, err
 	}
 	defer tx.Rollback(ctx)
+	if copyWorkerEpochFromContext(ctx) != nil {
+		if _, err := lockCopyWorkerBatchStores(ctx, tx, task.Owner, task.BatchID); err != nil {
+			return copyBatchCoordinatorTask{}, err
+		}
+	}
 	if err := settleExhaustedCoordinator(ctx, tx, task); err != nil {
 		return copyBatchCoordinatorTask{}, err
 	}
@@ -74,11 +79,17 @@ func (s *Service) claimCopyBatchCoordinatorTask(ctx context.Context) (copyBatchC
 
 func (s *Service) claimCopyBatchCoordinatorLease(ctx context.Context) (copyBatchCoordinatorTask, error) {
 	var task copyBatchCoordinatorTask
-	err := s.db.QueryRow(ctx, `WITH candidate_batch AS MATERIALIZED (
+	err := s.copyWorkerMutationRow(ctx, func(q copyTaskReader) error {
+		candidate, err := lockCopyWorkerClaimCandidate(ctx, q, "batch_resolve")
+		if err != nil {
+			return err
+		}
+		return q.QueryRow(ctx, `WITH candidate_batch AS MATERIALIZED (
  SELECT b.owner_user_id,b.id,t.id AS task_id,b.payload_digest,b.plan_revision,b.identity_evidence_bytes
  FROM app.meli_copy_batches b
  JOIN app.meli_copy_tasks t ON t.owner_user_id=b.owner_user_id AND t.batch_id=b.id
  WHERE t.task_kind='batch_resolve'
+   AND ($2::uuid IS NULL OR t.id=$2::uuid)
    AND ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp())
      OR (t.state='running' AND t.lease_until<=clock_timestamp()))
    AND b.state IN ('resolving','copying') AND b.cancelled_at IS NULL
@@ -104,9 +115,10 @@ UPDATE app.meli_copy_tasks t SET state='running',
 FROM candidate_task c WHERE t.id=c.id AND t.task_kind='batch_resolve'
 RETURNING t.id::text,t.owner_user_id::text,t.batch_id::text,t.lease_token::text,
  t.checkpoint,t.failures,t.attempts,t.error_code,t.state,COALESCE(t.settlement_reason,''),
- c.payload_digest,c.plan_revision,c.identity_evidence_bytes`, maxCopyFailures).Scan(
-		&task.ID, &task.Owner, &task.BatchID, &task.Lease, &task.Checkpoint, &task.Failures, &task.Attempts, &task.ErrorCode, &task.State, &task.SettlementReason,
-		&task.PayloadDigest, &task.PlanRevision, &task.EvidenceBytes)
+ c.payload_digest,c.plan_revision,c.identity_evidence_bytes`, maxCopyFailures, candidate).Scan(
+			&task.ID, &task.Owner, &task.BatchID, &task.Lease, &task.Checkpoint, &task.Failures, &task.Attempts, &task.ErrorCode, &task.State, &task.SettlementReason,
+			&task.PayloadDigest, &task.PlanRevision, &task.EvidenceBytes)
+	})
 	return task, err
 }
 
@@ -167,11 +179,16 @@ func (s *Service) retryCopyBatchCoordinatorFailure(ctx context.Context, task cop
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if copyWorkerEpochFromContext(ctx) != nil {
+		if _, err := lockCopyWorkerBatchStores(ctx, tx, task.Owner, task.BatchID); err != nil {
+			return err
+		}
+	}
 	var failures int
 	err = tx.QueryRow(ctx, `SELECT t.failures FROM app.meli_copy_batches b
  JOIN app.meli_copy_tasks t ON t.owner_user_id=b.owner_user_id AND t.batch_id=b.id
@@ -314,62 +331,20 @@ func (s *Service) reserveCopyBatchCoordinatorGETWithCommit(ctx context.Context, 
 	if !validUUID(task.ID) || !validUUID(task.Owner) || !validUUID(task.BatchID) || !validUUID(task.Lease) || commit == nil {
 		return errCopyBatchCoordinatorLeaseLost
 	}
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
 
-	var batchState string
-	var reserved int
-	var cancelledAt *time.Time
-	err = tx.QueryRow(ctx, `SELECT state,provider_get_attempts_reserved,cancelled_at
- FROM app.meli_copy_batches
- WHERE owner_user_id=$1::uuid AND id=$2::uuid
- FOR UPDATE`, task.Owner, task.BatchID).Scan(&batchState, &reserved, &cancelledAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return errCopyBatchCoordinatorLeaseLost
+	if copyWorkerEpochFromContext(ctx) != nil {
+		if _, err := lockCopyWorkerBatchStores(ctx, tx, task.Owner, task.BatchID); err != nil {
+			return err
+		}
 	}
+	reserved, err := reserveCopyBatchCoordinatorGETTx(ctx, tx, task)
 	if err != nil {
 		return err
-	}
-	if (batchState != "resolving" && batchState != "copying") || cancelledAt != nil {
-		return errCopyBatchCoordinatorLeaseLost
-	}
-
-	var taskState, lease, batchID string
-	var leaseActive bool
-	var settlement *string
-	err = tx.QueryRow(ctx, `SELECT state,COALESCE(lease_token::text,''),COALESCE(lease_until>clock_timestamp(),false),batch_id::text,
- settlement_reason
- FROM app.meli_copy_tasks
- WHERE id=$1::uuid AND owner_user_id=$2::uuid AND task_kind='batch_resolve'
-   AND batch_id=$3::uuid
- FOR UPDATE`, task.ID, task.Owner, task.BatchID).Scan(
-		&taskState, &lease, &leaseActive, &batchID, &settlement)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return errCopyBatchCoordinatorLeaseLost
-	}
-	if err != nil {
-		return err
-	}
-	if taskState != "running" || lease != task.Lease || batchID != task.BatchID ||
-		!leaseActive || settlement != nil {
-		return errCopyBatchCoordinatorLeaseLost
-	}
-	if reserved >= copyBatchCoordinatorMaxGET {
-		return errCopyBatchGETCapacity
-	}
-	tag, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches
- SET provider_get_attempts_reserved=provider_get_attempts_reserved+1,updated_at=clock_timestamp()
- WHERE owner_user_id=$1::uuid AND id=$2::uuid
-   AND provider_get_attempts_reserved=$3 AND provider_get_attempts_reserved<$4`,
-		task.Owner, task.BatchID, reserved, copyBatchCoordinatorMaxGET)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != 1 {
-		return errCopyBatchGETCapacity
 	}
 	if err := commit(ctx, tx); err != nil {
 		// A failed acknowledgement may still mean COMMIT succeeded. Close any
@@ -436,6 +411,9 @@ func copyBatchCoordinatorReservationError(err, cause error) error {
 
 func (budget *copyBatchCoordinatorGETBudget) wrap(ctx context.Context, base importGetter) importGetter {
 	return func(path string, target any) error {
+		if err := checkCopyWorkerSend(ctx); err != nil {
+			return err
+		}
 		if budget == nil || base == nil || budget.reserve == nil {
 			return errCopyBatchGETConfiguration
 		}
@@ -468,4 +446,61 @@ func (s *Service) newCopyBatchCoordinatorGETBudget(task copyBatchCoordinatorTask
 	return &copyBatchCoordinatorGETBudget{
 		task: task, reserve: s.reserveCopyBatchCoordinatorGET, started: time.Now(),
 	}
+}
+
+// The controlled send reservation shares this exact charge transaction body.
+// Its caller must hold the exclusive runtime and sorted store locks first.
+func reserveCopyBatchCoordinatorGETTx(ctx context.Context, tx pgx.Tx, task copyBatchCoordinatorTask) (int, error) {
+	var batchState string
+	var reserved int
+	var cancelledAt *time.Time
+	err := tx.QueryRow(ctx, `SELECT state,provider_get_attempts_reserved,cancelled_at
+ FROM app.meli_copy_batches
+ WHERE owner_user_id=$1::uuid AND id=$2::uuid
+ FOR UPDATE`, task.Owner, task.BatchID).Scan(&batchState, &reserved, &cancelledAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, errCopyBatchCoordinatorLeaseLost
+	}
+	if err != nil {
+		return 0, err
+	}
+	if (batchState != "resolving" && batchState != "copying") || cancelledAt != nil {
+		return 0, errCopyBatchCoordinatorLeaseLost
+	}
+
+	var taskState, lease, batchID string
+	var leaseActive bool
+	var settlement *string
+	err = tx.QueryRow(ctx, `SELECT state,COALESCE(lease_token::text,''),COALESCE(lease_until>clock_timestamp(),false),batch_id::text,
+ settlement_reason
+ FROM app.meli_copy_tasks
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND task_kind='batch_resolve'
+   AND batch_id=$3::uuid
+ FOR UPDATE`, task.ID, task.Owner, task.BatchID).Scan(
+		&taskState, &lease, &leaseActive, &batchID, &settlement)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, errCopyBatchCoordinatorLeaseLost
+	}
+	if err != nil {
+		return 0, err
+	}
+	if taskState != "running" || lease != task.Lease || batchID != task.BatchID ||
+		!leaseActive || settlement != nil {
+		return 0, errCopyBatchCoordinatorLeaseLost
+	}
+	if reserved >= copyBatchCoordinatorMaxGET {
+		return 0, errCopyBatchGETCapacity
+	}
+	tag, err := tx.Exec(ctx, `UPDATE app.meli_copy_batches
+ SET provider_get_attempts_reserved=provider_get_attempts_reserved+1,updated_at=clock_timestamp()
+ WHERE owner_user_id=$1::uuid AND id=$2::uuid
+   AND provider_get_attempts_reserved=$3 AND provider_get_attempts_reserved<$4`,
+		task.Owner, task.BatchID, reserved, copyBatchCoordinatorMaxGET)
+	if err != nil {
+		return 0, err
+	}
+	if tag.RowsAffected() != 1 {
+		return 0, errCopyBatchGETCapacity
+	}
+	return reserved, nil
 }

@@ -313,7 +313,7 @@ func (s *Service) runCopyBatchCoordinator(ctx context.Context, task copyBatchCoo
 	if len(task.Checkpoint) > 0 {
 		// Children may have transferred planning proofs to final evidence
 		// since the last checkpoint. Reconcile under the batch guard before I/O.
-		tx, err := s.db.Begin(step)
+		tx, err := s.beginCopyWorkerTx(step)
 		if err != nil {
 			return err
 		}
@@ -558,11 +558,16 @@ func (s *Service) saveCopyBatchWork(parent context.Context, task copyBatchCoordi
 func (s *Service) saveCopyBatchWorkWithCommit(parent context.Context, task copyBatchCoordinatorTask, pending []copyBatchPending, w copyBatchWork, code string, delay time.Duration, commit func(pgx.Tx, context.Context) error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 	defer cancel()
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if copyWorkerEpochFromContext(ctx) != nil {
+		if _, err := lockCopyWorkerBatchStores(ctx, tx, task.Owner, task.BatchID); err != nil {
+			return err
+		}
+	}
 	var ids []string
 	partitions := map[string][]copyBatchPending{}
 	incomplete := map[string]bool{}
