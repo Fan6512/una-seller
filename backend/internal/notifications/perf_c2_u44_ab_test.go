@@ -125,6 +125,17 @@ func TestPERFC2U44CredentialEvidenceClassification(t *testing.T) {
 // (same pool/connections) pass. UNKNOWN outcomes keep their original
 // classification; readback never rewrites an ACK.
 func TestPERFC2U44OpenR100D50AB(t *testing.T) {
+	perfC2RunLoadAB(t, "open_r100_d50", 100, 50)
+}
+
+// U4.5 diagnostic: retain the original baseline gate, compare the same
+// 1000 distinct requests at 500 rps with the U4.4 combined candidate.
+func TestPERFC2U45OpenR500AB(t *testing.T) {
+	perfC2RunLoadAB(t, "open_r500", 500, 0)
+}
+
+func perfC2RunLoadAB(t *testing.T, name string, rate, duplicateTarget int) {
+	t.Helper()
 	perfRequireIsolation(t)
 	ctx, p := testDatabase(t)
 	perfSeedSevenStores(t, ctx, p)
@@ -144,22 +155,24 @@ func TestPERFC2U44OpenR100D50AB(t *testing.T) {
 			fmt.Sprintf("99000000-0000-4000-8000-%012d", 100+store), fmt.Sprint(81000+store),
 			fmt.Sprint(82000+child), topic, resource, event)
 	}
-	const n = 200
+	n := rate * 2
 	requests := make([]perfCommercialRequest, n)
 	for i := 0; i < n; i++ {
 		child := i % 35
 		topic := topics[(i/35)%len(topics)]
 		resource := fmt.Sprint(3000000 + i)
 		event := fmt.Sprintf("perf-%d", i)
-		if i%100 < 50 {
+		if i%100 < duplicateTarget {
 			resource, event = "999", "perf-retry"
 		}
 		requests[i] = perfCommercialRequest{identity: identity(child, topic, resource, event), event: event}
 	}
 	seeds := make([]perfCommercialRequest, 0, 105)
-	for child := 0; child < 35; child++ {
-		for _, topic := range topics {
-			seeds = append(seeds, perfCommercialRequest{identity: identity(child, topic, "999", "perf-retry"), event: "perf-retry"})
+	if duplicateTarget != 0 {
+		for child := 0; child < 35; child++ {
+			for _, topic := range topics {
+				seeds = append(seeds, perfCommercialRequest{identity: identity(child, topic, "999", "perf-retry"), event: "perf-retry"})
+			}
 		}
 	}
 	scopes := make(map[perfC2U44ScopeKey]perfIdentity, len(seeds)+n)
@@ -179,9 +192,9 @@ func TestPERFC2U44OpenR100D50AB(t *testing.T) {
 	}
 	runner := strings.Join([]string{os.Getenv("RUNNER_NAME"), os.Getenv("RUNNER_OS"), os.Getenv("RUNNER_ARCH")}, "/")
 	seed := int64(28944)
-	t.Logf("PERF-C2 U44 ab_config case=open_r100_d50 head=%s runner=%q go=%s pg=%q pool_max=%d pool_min=%d seed=%d receiver_slots=8 ack_budget=%s rate=100 concurrency=32 duplicate_target=50 requests=200 rounds=3 cache_modes=cold,warm order=alternating reserve=%s backoff=%s server_timeout=true",
-		head, runner, runtime.Version(), pgVersion, p.DB.Config().MaxConns, p.DB.Config().MinConns, seed,
-		ackBudget, perfC2CommitReserve, perfC2ProbeBackoff)
+	t.Logf("PERF-C2 U44 ab_config case=%s head=%s runner=%q go=%s pg=%q pool_max=%d pool_min=%d seed=%d receiver_slots=8 ack_budget=%s rate=%d concurrency=32 duplicate_target=%d requests=%d rounds=3 cache_modes=cold,warm order=alternating reserve=%s backoff=%s server_timeout=true",
+		name, head, runner, runtime.Version(), pgVersion, p.DB.Config().MaxConns, p.DB.Config().MinConns, seed,
+		ackBudget, rate, duplicateTarget, n, perfC2CommitReserve, perfC2ProbeBackoff)
 
 	for round := 1; round <= 3; round++ {
 		arms := []string{"A", "B"}
@@ -196,7 +209,7 @@ func TestPERFC2U44OpenR100D50AB(t *testing.T) {
 				for ci, cache := range []string{"cold", "warm"} {
 					cache, ci := cache, ci
 					t.Run(cache, func(t *testing.T) {
-						perfC2U44RunAB(t, ctx, p, arm, cache, round, order, ci, seeds, requests, scopes, head, runner, pgVersion, seed)
+						perfC2U44RunAB(t, ctx, p, name, rate, duplicateTarget, arm, cache, round, order, ci, seeds, requests, scopes, head, runner, pgVersion, seed)
 					})
 				}
 			})
@@ -204,7 +217,7 @@ func TestPERFC2U44OpenR100D50AB(t *testing.T) {
 	}
 }
 
-func perfC2U44RunAB(t *testing.T, ctx context.Context, p PostgresInbox, arm, cache string, round, order, cacheIndex int, seeds, requests []perfCommercialRequest, scopes map[perfC2U44ScopeKey]perfIdentity, head, runner, pgVersion string, seed int64) {
+func perfC2U44RunAB(t *testing.T, ctx context.Context, p PostgresInbox, name string, rate, duplicateTarget int, arm, cache string, round, order, cacheIndex int, seeds, requests []perfCommercialRequest, scopes map[perfC2U44ScopeKey]perfIdentity, head, runner, pgVersion string, seed int64) {
 	t.Helper()
 	topics := []string{testOrder, testShipment, "marketplace_claims"}
 	perfResetQueues(t, ctx, p)
@@ -287,7 +300,7 @@ func perfC2U44RunAB(t *testing.T, ctx context.Context, p PostgresInbox, arm, cac
 	}()
 
 	before := p.DB.Stat()
-	results, launchWall, drainWall := perfCommercialRun(t, ctx, h, requests, 100, 32)
+	results, launchWall, drainWall := perfCommercialRun(t, ctx, h, requests, rate, 32)
 	stopMonitor()
 	<-monitorDone
 	after := p.DB.Stat()
@@ -297,9 +310,9 @@ func perfC2U44RunAB(t *testing.T, ctx context.Context, p PostgresInbox, arm, cac
 	var allLatency, ackLatency, duplicateLatency []time.Duration
 	for i, result := range results {
 		k := requests[i].identity
-		duplicate := i%100 < 50
-		t.Logf("PERF-C2 U44 ab_request arm=%s cache=%s round=%d index=%d status=%d reason=%s stage=%s phases=%s latency=%s duplicate=%t",
-			arm, cache, round, i, result.status, result.reason, result.stage, result.phases, result.latency, duplicate)
+		duplicate := i%100 < duplicateTarget
+		t.Logf("PERF-C2 U44 ab_request arm=%s cache=%s round=%d index=%d status=%d reason=%s stage=%s phases=%s latency=%s duplicate=%t identity=%+v",
+			arm, cache, round, i, result.status, result.reason, result.stage, result.phases, result.latency, duplicate, k)
 		switch result.status {
 		case http.StatusOK:
 			if result.reason != "committed" {
@@ -373,7 +386,7 @@ func perfC2U44RunAB(t *testing.T, ctx context.Context, p PostgresInbox, arm, cac
 		// A pre-seeded duplicate identity already has a receipt before the
 		// measured window; only a new identity must stay absent after a
 		// confirmed precommit rejection.
-		if result.reason == "precommit_budget" && i%100 >= 50 && actual[requests[i].identity] {
+		if result.reason == "precommit_budget" && i%100 >= duplicateTarget && actual[requests[i].identity] {
 			t.Errorf("precommit rejection persisted a new receipt: index=%d", i)
 		}
 	}
@@ -466,8 +479,8 @@ func perfC2U44RunAB(t *testing.T, ctx context.Context, p PostgresInbox, arm, cac
 			default:
 				t.Errorf("invalid attempt evidence attempt=%d kind=%s credential=%s class=%s", rec.Attempt, rec.Kind, state, class)
 			}
-			t.Logf("PERF-C2 U44 ab_attempt arm=%s cache=%s round=%d attempt=%d kind=%s outcome=%s credential=%s",
-				arm, cache, round, rec.Attempt, rec.Kind, rec.Outcome, state)
+			t.Logf("PERF-C2 U44 ab_attempt arm=%s cache=%s round=%d attempt=%d kind=%s outcome=%s credential=%s identity=%+v epoch=%d class=%s",
+				arm, cache, round, rec.Attempt, rec.Kind, rec.Outcome, state, rec.Identity, rec.Epoch, class)
 		}
 		if firstCommitted != nil {
 			wrong := firstCommitted.Identity
@@ -496,8 +509,8 @@ func perfC2U44RunAB(t *testing.T, ctx context.Context, p PostgresInbox, arm, cac
 	}
 
 	poolWaitDelta := after.AcquireDuration() - before.AcquireDuration()
-	t.Logf("PERF-C2 U44 ab_run case=open_r100_d50 arm=%s cache=%s round=%d order=%d head=%s runner=%q go=%s pg=%q pool_max=%d seed=%d requests=%d sent=%d ack=%d new_ack=%d duplicate_ack=%d definite_reject=%d unknown=%d unknown_present_without_ack=%d unknown_absent_at_fence=%d transport_unresolved=%d client_drop=%d reasons=%v ack_latency=(%s) duplicate_latency=(%s) all_latency=(%s) pool_acquire_count_delta=%d pool_acquire_wait_delta=%s pool_empty_acquire_delta=%d pool_acquire_p50=%s pool_acquire_p95=%s gate_wait_p50=%s gate_wait_p95=%s admission_p50=%s admission_p95=%s receipt_sql_p50=%s receipt_sql_p95=%s credential_p50=%s commit_p50=%s commit_p95=%s server_terminations=%d confirmed_rollbacks=%d unconfirmed_rollbacks=%d credential_verified=[%s] peak_active=%s peak_waiting=%s peak_db_advisory_waiters=%d peak_pool_acquired=%d wait_samples=%d waiting_samples=%d launch_wall=%s drain_wall=%s",
-		arm, cache, round, order, head, runner, runtime.Version(), pgVersion, p.DB.Config().MaxConns, seed,
+	t.Logf("PERF-C2 U44 ab_run case=%s arm=%s cache=%s round=%d order=%d head=%s runner=%q go=%s pg=%q pool_max=%d seed=%d requests=%d sent=%d ack=%d new_ack=%d duplicate_ack=%d definite_reject=%d unknown=%d unknown_present_without_ack=%d unknown_absent_at_fence=%d transport_unresolved=%d client_drop=%d reasons=%v ack_latency=(%s) duplicate_latency=(%s) all_latency=(%s) pool_acquire_count_delta=%d pool_acquire_wait_delta=%s pool_empty_acquire_delta=%d pool_acquire_p50=%s pool_acquire_p95=%s gate_wait_p50=%s gate_wait_p95=%s admission_p50=%s admission_p95=%s receipt_sql_p50=%s receipt_sql_p95=%s credential_p50=%s commit_p50=%s commit_p95=%s server_terminations=%d confirmed_rollbacks=%d unconfirmed_rollbacks=%d credential_verified=[%s] peak_active=%s peak_waiting=%s peak_db_advisory_waiters=%d peak_pool_acquired=%d wait_samples=%d waiting_samples=%d launch_wall=%s drain_wall=%s",
+		name, arm, cache, round, order, head, runner, runtime.Version(), pgVersion, p.DB.Config().MaxConns, seed,
 		len(requests), len(requests)-clientDrop, ack, newAck, duplicateAck, definiteReject, unknown,
 		unknownPresent, unknownAbsent, transport, clientDrop, reasons,
 		perfLatency(ackLatency), perfLatency(duplicateLatency), perfLatency(allLatency),
@@ -510,4 +523,10 @@ func perfC2U44RunAB(t *testing.T, ctx context.Context, p PostgresInbox, arm, cac
 		perfC2U44Quantile(commitT, 50), perfC2U44Quantile(commitT, 95),
 		serverTerminations, confirmedRollbacks, unconfirmedRollbacks, credSummary,
 		peakActiveText, peakWaitingText, maxDBWaiters, maxPoolAcquired, waitSamples, waitingSamples, launchWall, drainWall)
+	// Do not change the existing baseline's zero-UNKNOWN gate. The new
+	// diagnostic A arm records the original failures; the B arm must not
+	// claim exit with uncertainty or client-side load loss.
+	if name == "open_r500" && (clientDrop != 0 || transport != 0 || (arm == "B" && unknown != 0)) {
+		t.Errorf("U4.5 diagnostic gate arm=%s unknown=%d transport=%d client_drop=%d", arm, unknown, transport, clientDrop)
+	}
 }

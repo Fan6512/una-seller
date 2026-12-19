@@ -237,3 +237,35 @@ jobs:
           path: ${{ runner.temp }}/wh-perf-u44-ab.log
           if-no-files-found: ignore
           retention-days: 30
+
+      - name: Run U4.5 open_r500 targeted A/B diagnosis
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/wh-perf-u45-r500.log"
+          echo "WH-PERF U45 A/B checkout=$(git rev-parse HEAD)"
+          test -z "$(gofmt -l internal/notifications/perf_c2_u44_ab_test.go)"
+          go test -v -p 1 -count=1 -run '^TestPERFC2U45OpenR500AB$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+            exit 1
+          fi
+          grep -Eq '^--- PASS: TestPERFC2U45OpenR500AB \(' "$report"
+          test "$(grep -c 'PERF-C2 U44 ab_config case=open_r500 ' "$report")" -eq 1
+          for arm in A B; do
+            for round in 1 2 3; do
+              for cache in cold warm; do
+                grep -Eq "^[[:space:]]*--- PASS: TestPERFC2U45OpenR500AB/arm_${arm}_round_${round}/${cache} " "$report"
+                test "$(grep -c "PERF-C2 U44 ab_run case=open_r500 arm=$arm cache=$cache round=$round " "$report")" -eq 1
+              done
+            done
+          done
+          test "$(grep -c 'PERF-C2 U44 ab_request ' "$report")" -eq 12000
+          echo "WH-PERF U45 A/B 12/12 diagnostic runs complete; raw requests=12000"
+      - name: Upload U4.5 open_r500 raw log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wh-perf-u45-r500-${{ github.sha }}
+          path: ${{ runner.temp }}/wh-perf-u45-r500.log
+          if-no-files-found: ignore
+          retention-days: 30
