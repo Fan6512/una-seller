@@ -1456,7 +1456,7 @@ test("DS-05B actual scope outlet forwards controlled native filters, hides inact
   assert.equal(exports.toolbarStoreLabel({ ...store, publication_mode_checked_at: "2026-12-07" }), "UP · 测试店");
   assert.equal(exports.toolbarStoreLabel({ ...store, publication_mode: "legacy_candidate", publication_mode_checked_at: "2026-12-07" }), "Legacy待核 · 测试店");
   assert.equal(exports.toolbarStoreLabel({ ...store, operation_mode: "fully_managed", listing_mode: "up" }), "全托 · UP · 测试店");
-  assert.equal(exports.toolbarStoreLabel({ ...store, operation_mode: "ids_or_fti", listing_mode: "up" }), "IDS/FTI待核 · UP · 测试店");
+  assert.equal(exports.toolbarStoreLabel({ ...store, operation_mode: "ids_or_fti", listing_mode: "up" }), "自发货 · UP · 测试店");
   assert.equal(exports.toolbarStoreLabel({ ...store, operation_mode: "undetermined", listing_mode: "undetermined", publication_mode_checked_at: "2026-12-07" }), "测试店");
   assert.equal(exports.toolbarStoreLabel({ ...store, nickname: "", publication_mode: "undetermined", publication_mode_checked_at: "2026-12-07" }), "123");
 });
