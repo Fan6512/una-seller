@@ -13,6 +13,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+
 jobs:
   docs:
     name: Documentation consistency
@@ -22,11 +23,22 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Verify actual checkout identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          [[ "$actual" == "$GITHUB_SHA" ]]
+          printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
       - uses: actions/setup-node@v7
         with:
-          node-version: '22.x'
+          node-version: '22.24.0'
           package-manager-cache: false
       - run: node scripts/ci/check-docs.mjs
+      - name: Verify rollout reviewer negative controls
+        run: node --test scripts/ci/rollout-review.test.mjs
+      - name: Verify specialist fixture fail-closed scope
+        run: bash scripts/ci/test-specialist-scope.sh
 
   changes:
     name: Changed Files
@@ -44,6 +56,13 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 1
+      - name: Verify actual checkout identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          [[ "$actual" == "$GITHUB_SHA" ]]
+          printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
       - name: Validate changed-file rules
         run: bash scripts/ci/test-scopes.sh
       - name: Determine affected modules
@@ -56,7 +75,12 @@ jobs:
             echo 'Missing compare base: run all checks'
             printf 'backend=true\ndesktop=true\nextension=true\npersistence=true\nwb06d33=true\nwb06d34b=true\n' >> "$GITHUB_OUTPUT"
           else
-            changed_files="$(git diff --name-only "$BASE_SHA" HEAD)"
+            changed_files="$(git diff --no-renames --name-only "$BASE_SHA" HEAD)"
+            # Changed workflow or scope policy requires full specialist coverage.
+            if grep -Eq '^(\.github/workflows/ci\.yml|scripts/ci/(changed-scopes\.sh|test-scopes\.sh|rollout-review\.mjs|rollout-review\.test\.mjs|require-specialist\.sh|test-specialist-scope\.sh))$' <<< "$changed_files"; then
+              printf 'backend=true\ndesktop=true\nextension=true\npersistence=true\nwb06d33=true\nwb06d34b=true\n' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             printf '%s\n' "$changed_files" | bash scripts/ci/changed-scopes.sh >> "$GITHUB_OUTPUT"
             if grep -Eq '^backend/internal/meli/(import_d3_3_performance_test|import_source(_gate)?|import_selected_segment|oauth|import_copy_api)\.go$' <<< "$changed_files"; then
               echo 'wb06d33=true' >> "$GITHUB_OUTPUT"
@@ -71,15 +95,15 @@ jobs:
           fi
           cat "$GITHUB_OUTPUT"
 
-  backend:
-    name: Go Backend
+  core:
+    name: CI lane · Core
     needs: changes
     if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     services:
       postgres:
-        image: postgres:17
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -92,6 +116,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
+      GOTOOLCHAIN: 'local'
       TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
     defaults:
       run:
@@ -99,12 +124,35 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+      - name: Verify actual checkout identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          [[ "$actual" == "$GITHUB_SHA" ]]
+          printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
 
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: backend/go.mod
+          go-version: '1.26.12'
           cache: false
+
+      - name: Check toolchain and resolve Go cache paths
+        id: go_cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(go env GOVERSION)" == go1.26.12 ]]
+          printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore lane-specific Go build and module cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.go_cache.outputs.build }}
+            ${{ steps.go_cache.outputs.modules }}
+          key: ci-perf-rollout-v1-${{ runner.os }}-${{ runner.arch }}-go1.26.12-${{ github.job }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}
 
       - name: Verify Go module dependencies
         run: |
@@ -128,9 +176,67 @@ jobs:
           WB06_EXPECT_ISOLATED_BUILD=0 go test -count=1 -run '^TestBatchCopyStartup' ./cmd/api
           WB06_EXPECT_ISOLATED_BUILD=1 go test -tags wb06_isolated -count=1 -run '^TestBatchCopyStartup' ./cmd/api
           go vet ./...
-          go test -p 1 ./...
+          go test -p 1 -count=1 ./...
           go build ./...
 
+  wh_claims:
+    name: CI lane · WH and CS-05
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      GOTOOLCHAIN: 'local'
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Verify actual checkout identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          [[ "$actual" == "$GITHUB_SHA" ]]
+          printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+          cache: false
+
+      - name: Check toolchain and resolve Go cache paths
+        id: go_cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(go env GOVERSION)" == go1.26.12 ]]
+          printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore lane-specific Go build and module cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.go_cache.outputs.build }}
+            ${{ steps.go_cache.outputs.modules }}
+          key: ci-perf-rollout-v1-${{ runner.os }}-${{ runner.arch }}-go1.26.12-${{ github.job }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}
 
       - name: WH-PERF isolated evidence
         env:
@@ -141,19 +247,9 @@ jobs:
           : "${TEST_DATABASE_URL:?PG17 test database is required}"
           echo "Evidence checkout: $(git rev-parse HEAD)"
           echo "Event=$GITHUB_EVENT_NAME run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT"
-          base_known=false
-          if [[ "$PERF_BASE" =~ ^[0-9a-f]{40}$ ]] && git fetch --no-tags --depth=1 origin "$PERF_BASE"; then
-            base_known=true
-          fi
-          required() {
-            local number="$1" file="$2"
-            if [[ "$PERF_PR" == "$number" || -f "$file" ]] ||
-               { [[ "$base_known" == true ]] && git cat-file -e "$PERF_BASE:backend/$file" 2>/dev/null; }; then
-              [[ -f "$file" ]] || { echo "Missing required WH-PERF fixture: $file" >&2; exit 1; }
-              return 0
-            fi
-            return 1
-          }
+          source ../scripts/ci/require-specialist.sh
+          specialist_base_init "$PERF_BASE"
+          required() { specialist_required "$PERF_PR" "$1" "$2"; }
           verify_case() {
             local pkg="$1" name="$2" report="$3"
             shift 3
@@ -301,13 +397,126 @@ jobs:
           verify_cases ./internal/httpapi internal/httpapi/stores_after_sales_claim_actions_test.go 4 "$RUNNER_TEMP/cs05-http.log"
           verify_cases ./migrations migrations/claim_actions_migration_test.go 1 "$RUNNER_TEMP/cs05-migration.log"
 
-
-      - name: Capture WB-06D3.3 isolated performance evidence
-        if: needs.changes.outputs.wb06d33 == 'true'
+  meli_race:
+    name: CI lane · Meli Race
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
         env:
-          WB06D33_FULL_MATRIX: '1'
-          WB06D33_REQUIRE_PG: '1'
-        run: go test -v -p 1 -count=1 -run '^TestWB06D33Evidence' ./internal/meli
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      GOTOOLCHAIN: 'local'
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Verify actual checkout identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          [[ "$actual" == "$GITHUB_SHA" ]]
+          printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+          cache: false
+
+      - name: Check toolchain and resolve Go cache paths
+        id: go_cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(go env GOVERSION)" == go1.26.12 ]]
+          printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore lane-specific Go build and module cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.go_cache.outputs.build }}
+            ${{ steps.go_cache.outputs.modules }}
+          key: ci-perf-rollout-v1-${{ runner.os }}-${{ runner.arch }}-go1.26.12-${{ github.job }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}
+
+      - name: Race test Mercado Libre worker and integration package
+        run: go test -race -p 1 -count=1 ./internal/meli
+
+  wb_pacing:
+    name: CI lane · WB06 default pacing
+    needs: changes
+    if: needs.changes.outputs.backend == 'true' && needs.changes.outputs.wb06d34b == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      GOTOOLCHAIN: 'local'
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Verify actual checkout identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          [[ "$actual" == "$GITHUB_SHA" ]]
+          printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+          cache: false
+
+      - name: Check toolchain and resolve Go cache paths
+        id: go_cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(go env GOVERSION)" == go1.26.12 ]]
+          printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore lane-specific Go build and module cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.go_cache.outputs.build }}
+            ${{ steps.go_cache.outputs.modules }}
+          key: ci-perf-rollout-v1-${{ runner.os }}-${{ runner.arch }}-go1.26.12-${{ github.job }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}
 
       - name: Measure WB-06 batch copy at default pacing
         if: needs.changes.outputs.wb06d34b == 'true'
@@ -321,6 +530,72 @@ jobs:
           for key in TestWB06D35FHundredSelections TestWB06D35FHundredMemberFamilyWithin90Seconds TestWB06D35ECancelRunningGroup TestWB06D35FSinglePreemptsBatch TestWB06D35FFairSchedulerSingleP95WithinTwoPacingSlots TestWB06D35FSingleWaitBoundedByTwoPacingSlots TestWB06D35FFairSchedulerContinuousSingleLoad; do
             grep -Fq -- "--- PASS: $key (" "$report" || { echo "Missing default-pacing PASS: $key"; exit 1; }
           done
+
+  wb_pg:
+    name: CI lane · WB06 PG17 and D3.3
+    needs: changes
+    if: needs.changes.outputs.backend == 'true' && (needs.changes.outputs.wb06d33 == 'true' || needs.changes.outputs.wb06d34b == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      GOTOOLCHAIN: 'local'
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Verify actual checkout identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          [[ "$actual" == "$GITHUB_SHA" ]]
+          printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+          cache: false
+
+      - name: Check toolchain and resolve Go cache paths
+        id: go_cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(go env GOVERSION)" == go1.26.12 ]]
+          printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore lane-specific Go build and module cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.go_cache.outputs.build }}
+            ${{ steps.go_cache.outputs.modules }}
+          key: ci-perf-rollout-v1-${{ runner.os }}-${{ runner.arch }}-go1.26.12-${{ github.job }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}
+
+      - name: Capture WB-06D3.3 isolated performance evidence
+        if: needs.changes.outputs.wb06d33 == 'true'
+        env:
+          WB06D33_FULL_MATRIX: '1'
+          WB06D33_REQUIRE_PG: '1'
+        run: go test -v -p 1 -count=1 -run '^TestWB06D33Evidence' ./internal/meli
 
       - name: Capture WB-06D3.4B and D3.5A-F PostgreSQL evidence
         if: needs.changes.outputs.wb06d34b == 'true'
@@ -376,8 +651,64 @@ jobs:
           go test -v -p 1 -count=1 -run '^TestWB06D34BPopulatedLegacyMigrationReplay$' ./migrations | tee "$RUNNER_TEMP/wb06d34b-migration.log"
           grep -q '^--- PASS: TestWB06D34BPopulatedLegacyMigrationReplay ' "$RUNNER_TEMP/wb06d34b-migration.log"
 
-      - name: Verify migration serialization and lock release
-        run: go test -v -count=1 -run '^TestMigrationApplySerializesAndReleasesLock$' ./migrations
+  media_s3:
+    name: CI lane · Media Race and S3
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      GOTOOLCHAIN: 'local'
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Verify actual checkout identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          [[ "$actual" == "$GITHUB_SHA" ]]
+          printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+          cache: false
+
+      - name: Check toolchain and resolve Go cache paths
+        id: go_cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(go env GOVERSION)" == go1.26.12 ]]
+          printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore lane-specific Go build and module cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.go_cache.outputs.build }}
+            ${{ steps.go_cache.outputs.modules }}
+          key: ci-perf-rollout-v1-${{ runner.os }}-${{ runner.arch }}-go1.26.12-${{ github.job }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}
 
       - name: Verify original asset immutability in PostgreSQL
         run: go test -v -count=1 -run '^TestIndependentMediaOwnerAndImmutability$' ./internal/collections
@@ -385,22 +716,162 @@ jobs:
       - name: Verify actual disposable S3 and PG17 asset lifecycle
         run: bash ../scripts/ci/s3-acceptance.sh
 
-      - name: Verify finance image evidence and migration in PostgreSQL
-        run: go test -v -p 1 -count=1 -run '^TestFinanceEvidence' ./internal/meli
-
-      - name: Race test Mercado Libre worker and integration package
-        run: go test -race -p 1 -count=1 ./internal/meli
-
       - name: Race test media and independent committed image workers
         env:
           TEST_MEDIA_WORKER_COMMITTED: '1'
         run: go test -race -v -p 1 -count=1 ./internal/media
+
+  pg_guards:
+    name: CI lane · PG17 migration finance and guards
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      GOTOOLCHAIN: 'local'
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Verify actual checkout identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          [[ "$actual" == "$GITHUB_SHA" ]]
+          printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+          cache: false
+
+      - name: Check toolchain and resolve Go cache paths
+        id: go_cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(go env GOVERSION)" == go1.26.12 ]]
+          printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore lane-specific Go build and module cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.go_cache.outputs.build }}
+            ${{ steps.go_cache.outputs.modules }}
+          key: ci-perf-rollout-v1-${{ runner.os }}-${{ runner.arch }}-go1.26.12-${{ github.job }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}
+
+      - name: Procurement B1A PG17 evidence
+        env:
+          PUR_PR: ${{ github.event.pull_request.number }}
+          PUR_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          : "${TEST_DATABASE_URL:?PG17 test database is required}"
+          file=internal/procurement/repository_integration_test.go
+          source ../scripts/ci/require-specialist.sh
+          specialist_base_init "$PUR_BASE"
+          if ! specialist_required "$PUR_PR" 295 "$file"; then
+            echo 'B1A fixture not present in this source/base; no procurement acceptance claimed'
+            exit 0
+          fi
+          [[ -f "$file" && -f internal/procurement/testdata/b1a_schema.sql ]]
+          report="$RUNNER_TEMP/pur-b1a.log"
+          go test -v -p 1 -count=1 -run '^TestPUR01B1A(CredentialCipher|PostgresFourTableContract)$' ./internal/procurement | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          for name in TestPUR01B1ACredentialCipher TestPUR01B1APostgresFourTableContract; do
+            grep -Fq -- "--- PASS: $name (" "$report"
+          done
+
+      - name: Verify migration serialization and lock release
+        run: go test -v -count=1 -run '^TestMigrationApplySerializesAndReleasesLock$' ./migrations
+
+      - name: Verify finance image evidence and migration in PostgreSQL
+        run: go test -v -p 1 -count=1 -run '^TestFinanceEvidence' ./internal/meli
 
       - name: Verify worker cancellation and test database guards
         run: >-
           go test -v -p 1 -count=1
           -run '^(TestListingWorkerCancellationReleasesLeaseInPostgres|TestPlanIsolatedDatabase|TestIsolatedDatabaseGuardKeepsSentinelData|TestIsolatedDatabasePrepWaitsForConcurrentOwner|TestNotificationsPoolUsesDerivedDatabase)$'
           ./internal/meli ./internal/notifications
+
+  restart:
+    name: CI lane · PG17 restart
+    needs: changes
+    if: needs.changes.outputs.backend == 'true' && needs.changes.outputs.persistence == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      GOTOOLCHAIN: 'local'
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Verify actual checkout identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          [[ "$actual" == "$GITHUB_SHA" ]]
+          printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+          cache: false
+
+      - name: Check toolchain and resolve Go cache paths
+        id: go_cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(go env GOVERSION)" == go1.26.12 ]]
+          printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore lane-specific Go build and module cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.go_cache.outputs.build }}
+            ${{ steps.go_cache.outputs.modules }}
+          key: ci-perf-rollout-v1-${{ runner.os }}-${{ runner.arch }}-go1.26.12-${{ github.job }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}
 
       - name: Seed PostgreSQL restart persistence fixture
         if: needs.changes.outputs.persistence == 'true'
@@ -444,8 +915,8 @@ jobs:
           TEST_MEDIA_RESTART_EVIDENCE: ${{ runner.temp }}/wb06-media-restart.json
         run: go test -v -p 1 -count=1 -run '^(TestPostgresProcessRestartPersistence|TestBillingSnapshotPostgresRestartPersistence|TestNotificationPostgresRestart|TestListingWorkerLeaseRestartPostgres|TestWB06CopyPostgresRestart|TestCopyImageWorkerPostgresRestart)$' ./internal/collections ./internal/meli ./internal/notifications ./internal/media
 
-  desktop:
-    name: Desktop Frontend
+  desktop_tests:
+    name: CI lane · Desktop unit tests
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
     runs-on: ubuntu-latest
@@ -456,42 +927,49 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+      - name: Verify actual checkout identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          [[ "$actual" == "$GITHUB_SHA" ]]
+          printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22.x'
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
+          node-version: '22.24.0'
+          package-manager-cache: false
+
+      - name: Verify Node and resolve npm cache
+        id: npm_cache
+        run: |
+          set -euo pipefail
+          [[ "$(node --version)" == v22.24.0 ]]
+          npm --version
+          printf 'path=%s\n' "$(npm config get cache)" >> "$GITHUB_OUTPUT"
+      - name: Restore lane-specific npm cache
+        id: cohort_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.npm_cache.outputs.path }}
+          key: ci-perf-rollout-v1-node22.24.0-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/package-lock.json') }}
 
       - name: Install dependencies
         run: npm ci
 
       - name: Verify operation feedback state
         run: node --experimental-strip-types --test tests/operationFeedback.test.mjs
+
       - name: Verify after-sales logic
         run: node --experimental-strip-types --test tests/afterSales.test.mjs
-      - name: Verify Chrome executable discovery
-        run: node --test tests/chromeExecutable.test.mjs
-      - name: Verify after-sales conversation and CS-05 in Chrome
-        run: |
-          set -euo pipefail
-          report="$RUNNER_TEMP/after-sales-ui.log"
-          node --test tests/afterSalesUi.test.mjs | tee "$report"
-          if grep -Eiq '^.*# (skip|todo)[[:space:]]+[1-9][0-9]*' "$report"; then
-            echo "After-sales browser evidence contains skipped/todo tests"
-            exit 1
-          fi
-          for name in 'disabled feature renders nothing and makes zero calls' 'explicit load and failed refresh revoke old permissions' 'late response cannot authorize another claim' 'amount confirmation, one dispatch and explicit offer conflict' 'ambiguous write persists identity across remount and only rechecks' 'missing receipt clears pending only after durable server seal' 'mismatched recovery keeps pending and prevents writes' 'unreachable recovery keeps pending and prevents writes'; do
-            grep -Eq "^[[:space:]]*ok [0-9]+ - $name$" "$report" || { echo "Missing browser PASS: $name"; exit 1; }
-          done
-
 
       - name: Verify store display name precedence
         run: node --experimental-strip-types --test tests/storeDisplayName.test.mjs tests/storeSiteVisibility.test.mjs
 
       - name: Verify marketplace scope labels
         run: node --experimental-strip-types --test tests/marketplaceLabels.test.mjs
+
       - name: Verify original source material presentation
         run: node --experimental-strip-types --test tests/sourceProductMaterials.test.mjs
 
@@ -518,6 +996,7 @@ jobs:
 
       - name: Verify operations message card states
         run: node --experimental-strip-types --test tests/operationsMessageDisplay.test.mjs
+
       - name: Verify operations work-row deadline labels
         run: node --experimental-strip-types --test tests/operationsWorkRowDisplay.test.mjs
 
@@ -555,6 +1034,65 @@ jobs:
         if: hashFiles('apps/desktop/tests/ownProductsUiCopy.test.mjs') != ''
         run: node --test tests/ownProductsUiCopy.test.mjs
 
+  desktop_build:
+    name: CI lane · Desktop browser and build
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Verify actual checkout identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          [[ "$actual" == "$GITHUB_SHA" ]]
+          printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22.24.0'
+          package-manager-cache: false
+
+      - name: Verify Node and resolve npm cache
+        id: npm_cache
+        run: |
+          set -euo pipefail
+          [[ "$(node --version)" == v22.24.0 ]]
+          npm --version
+          printf 'path=%s\n' "$(npm config get cache)" >> "$GITHUB_OUTPUT"
+      - name: Restore lane-specific npm cache
+        id: cohort_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.npm_cache.outputs.path }}
+          key: ci-perf-rollout-v1-node22.24.0-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/package-lock.json') }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify Chrome executable discovery
+        run: node --test tests/chromeExecutable.test.mjs
+
+      - name: Verify after-sales conversation and CS-05 in Chrome
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/after-sales-ui.log"
+          node --test tests/afterSalesUi.test.mjs | tee "$report"
+          if grep -Eiq '^.*# (skip|todo)[[:space:]]+[1-9][0-9]*' "$report"; then
+            echo "After-sales browser evidence contains skipped/todo tests"
+            exit 1
+          fi
+          for name in 'disabled feature renders nothing and makes zero calls' 'explicit load and failed refresh revoke old permissions' 'late response cannot authorize another claim' 'amount confirmation, one dispatch and explicit offer conflict' 'ambiguous write persists identity across remount and only rechecks' 'missing receipt clears pending only after durable server seal' 'mismatched recovery keeps pending and prevents writes' 'unreachable recovery keeps pending and prevents writes'; do
+            grep -Eq "^[[:space:]]*ok [0-9]+ - $name$" "$report" || { echo "Missing browser PASS: $name"; exit 1; }
+          done
+
       - name: TypeScript check and Vite build
         run: npm run build
 
@@ -574,10 +1112,17 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+      - name: Verify actual checkout identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          [[ "$actual" == "$GITHUB_SHA" ]]
+          printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22.x'
+          node-version: '22.24.0'
       - name: Validate manifest, script syntax and parser
         run: |
           node --check amazon-core.js
@@ -598,3 +1143,79 @@ jobs:
           path: apps/browser-extension/una-seller-extension-v${{ steps.package.outputs.version }}.zip
           if-no-files-found: error
           retention-days: 14
+
+
+  backend:
+    name: Go Backend
+    if: always()
+    needs: [changes, core, wh_claims, meli_race, wb_pacing, wb_pg, media_s3, pg_guards, restart]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SCOPE_RESULT: ${{ needs.changes.result }}
+      BACKEND: ${{ needs.changes.outputs.backend }}
+      WB06D33: ${{ needs.changes.outputs.wb06d33 }}
+      WB06D34B: ${{ needs.changes.outputs.wb06d34b }}
+      PERSISTENCE: ${{ needs.changes.outputs.persistence }}
+      CORE: ${{ needs.core.result }}
+      WH_CLAIMS: ${{ needs.wh_claims.result }}
+      MELI_RACE: ${{ needs.meli_race.result }}
+      WB_PACING: ${{ needs.wb_pacing.result }}
+      WB_PG: ${{ needs.wb_pg.result }}
+      MEDIA_S3: ${{ needs.media_s3.result }}
+      PG_GUARDS: ${{ needs.pg_guards.result }}
+      RESTART: ${{ needs.restart.result }}
+    steps:
+      - name: Verify applicable backend lane results
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SCOPE_RESULT" == success ]]
+          for flag in "$BACKEND" "$WB06D33" "$WB06D34B" "$PERSISTENCE"; do
+            [[ "$flag" == true || "$flag" == false ]]
+          done
+          check() {
+            local actual="$1" required="$2" expected=skipped
+            if [[ "$required" == true ]]; then expected=success; fi
+            [[ "$actual" == "$expected" ]]
+          }
+          if [[ "$BACKEND" == false && ( "$WB06D33" == true || "$WB06D34B" == true || "$PERSISTENCE" == true ) ]]; then exit 1; fi
+          check "$CORE" "$BACKEND"
+          check "$WH_CLAIMS" "$BACKEND"
+          check "$MELI_RACE" "$BACKEND"
+          check "$MEDIA_S3" "$BACKEND"
+          check "$PG_GUARDS" "$BACKEND"
+          check "$WB_PACING" "$WB06D34B"
+          wb_pg=false; if [[ "$WB06D33" == true || "$WB06D34B" == true ]]; then wb_pg=true; fi
+          check "$WB_PG" "$wb_pg"
+          check "$RESTART" "$PERSISTENCE"
+          echo 'Applicable lane results match; independent trusted verification still required.'
+
+  desktop:
+    name: Desktop Frontend
+    if: always()
+    needs: [changes, desktop_tests, desktop_build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SCOPE_RESULT: ${{ needs.changes.result }}
+      DESKTOP: ${{ needs.changes.outputs.desktop }}
+      DESKTOP_TESTS: ${{ needs.desktop_tests.result }}
+      DESKTOP_BUILD: ${{ needs.desktop_build.result }}
+    steps:
+      - name: Verify applicable desktop lane results
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SCOPE_RESULT" == success ]]
+          for flag in "$DESKTOP"; do
+            [[ "$flag" == true || "$flag" == false ]]
+          done
+          check() {
+            local actual="$1" required="$2" expected=skipped
+            if [[ "$required" == true ]]; then expected=success; fi
+            [[ "$actual" == "$expected" ]]
+          }
+          check "$DESKTOP_TESTS" "$DESKTOP"
+          check "$DESKTOP_BUILD" "$DESKTOP"
+          echo 'Applicable lane results match; independent trusted verification still required.'
