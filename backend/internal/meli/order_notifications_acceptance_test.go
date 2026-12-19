@@ -14,6 +14,7 @@ import (
 
 	"github.com/Fan6512/una-seller/backend/internal/notifications"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -829,4 +830,73 @@ AND shipment_snapshot->>'status'='delivered' AND shipment_snapshot->>'tracking_n
 	if got := c.count(t, query, c.store); got != 3 {
 		t.Fatalf("late sibling missing snapshot: %d", got)
 	}
+}
+
+// Stage-1 negative control: exercise the real fallback after two transactions
+// already own different order rows of the same shipment. This reproduces the
+// existing lock-order hazard, not a new production writer or a performance test.
+func TestNotificationShipmentFallbackLockOrderNegativePostgres(t *testing.T) {
+	_, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	var parent string
+	if err := db.QueryRow(ctx, "SELECT seller_id FROM app.meli_store_connections WHERE id=$1::uuid", store).Scan(&parent); err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{"900001", "900002"}
+	for _, id := range ids {
+		if _, err := db.Exec(ctx, `INSERT INTO app.meli_orders(store_id,site_id,logistic_type,seller_id,order_id,status,currency_id,total_amount,date_created,last_updated,shipment_id)
+			VALUES($1::uuid,'MLB','remote','987654',$2,'paid','USD',10,clock_timestamp(),clock_timestamp(),'9000801')`, store, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	txs := make([]pgx.Tx, 2)
+	for i := range txs {
+		tx, err := db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		txs[i] = tx
+		defer tx.Rollback(context.Background())
+		var got string
+		if err := tx.QueryRow(ctx, "SELECT order_id FROM app.meli_orders WHERE store_id=$1::uuid AND order_id=$2 FOR UPDATE", store, ids[i]).Scan(&got); err != nil || got != ids[i] {
+			t.Fatalf("first order lock %d: id=%s err=%v", i, got, err)
+		}
+	}
+	job := notifications.Job{StoreID: store, OwnerID: owner, ParentSellerID: parent, NotificationUserID: "987654", Topic: "marketplace_shipments", ResourceID: "9000801"}
+	snapshot := OrderShipment{ID: "9000801", Status: "shipped", CheckedAt: time.Now().UTC()}
+	outcomes := make(chan error, 2)
+	for i, tx := range txs {
+		go func() {
+			order := notifiedOrder{scope: OrderScope{Site: "MLB", Logistic: "remote"}, seller: "987654", record: OrderRecord{ID: ids[i]}}
+			err := updateKnownShipmentOrders(ctx, tx, job, order, snapshot)
+			rollbackErr := tx.Rollback(context.Background())
+			if rollbackErr != nil {
+				outcomes <- fmt.Errorf("rollback failed: %w", rollbackErr)
+				return
+			}
+			outcomes <- err
+		}()
+	}
+	deadlock, success := 0, 0
+	for range txs {
+		err := <-outcomes
+		var pgErr *pgconn.PgError
+		switch {
+		case err == nil:
+			success++
+		case errors.As(err, &pgErr) && pgErr.Code == "40P01":
+			deadlock++
+		default:
+			t.Fatalf("unexpected fallback lock result: %v", err)
+		}
+	}
+	if deadlock != 1 || success != 1 {
+		t.Fatalf("expected one deadlock victim and one rollback-only success, got deadlock=%d success=%d", deadlock, success)
+	}
+	var untouched int
+	if err := db.QueryRow(ctx, "SELECT count(*) FROM app.meli_orders WHERE store_id=$1::uuid AND shipment_snapshot IS NULL", store).Scan(&untouched); err != nil || untouched != 2 {
+		t.Fatalf("rollback conservation rows=%d err=%v", untouched, err)
+	}
+	t.Log("C2 P1-03 real shipment fallback: opposite prior order locks reproduce 40P01; both transactions rolled back; snapshot unchanged")
 }

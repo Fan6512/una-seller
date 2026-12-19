@@ -120,6 +120,7 @@ func perfTrackEnqueue(ctx context.Context, e Event, enqueue func(context.Context
 			w.Header().Set("X-Perf-Stage", trace.stage)
 			w.Header().Set("X-Perf-Error", ackFailureClass(err))
 			w.Header().Set("X-Perf-Phases", trace.format())
+			w.Header().Set("X-Perf-Backend", fmt.Sprint(trace.backendPID))
 		}
 		switch {
 		case err == nil:
@@ -224,6 +225,7 @@ type perfQueryTraceKey struct{}
 type perfQueryTrace struct {
 	started, queryStart                        time.Time
 	stage                                      string
+	backendPID                                 uint32
 	acquire, begin, admission, receipt, commit time.Duration
 }
 
@@ -240,14 +242,15 @@ func (t *perfQueryTrace) format() string {
 
 type perfAdmissionTracer struct{}
 
-func (perfAdmissionTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (perfAdmissionTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if trace, ok := ctx.Value(perfQueryTraceKey{}).(*perfQueryTrace); ok {
 		now := time.Now()
+		trace.backendPID = conn.PgConn().PID()
 		switch {
 		case data.SQL == "begin":
 			trace.acquire = now.Sub(trace.started)
 			trace.stage = "begin"
-		case strings.Contains(data.SQL, "pg_advisory_xact_lock"):
+		case strings.Contains(data.SQL, "pg_advisory_xact_lock") || strings.Contains(data.SQL, "pg_try_advisory_xact_lock"):
 			trace.stage = "admission"
 		case data.SQL == webhookReceiptSQL:
 			trace.stage = "receipt_sql"
