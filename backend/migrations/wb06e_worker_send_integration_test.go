@@ -71,7 +71,7 @@ func TestWB06E1B1EqualRoleDurableSend(t *testing.T) {
 	reject("TRUNCATE " + table)
 	reject("INSERT INTO " + table + "(singleton) VALUES(true)")
 	reject("UPDATE " + table + " SET epoch=2")
-	reject("UPDATE "+table+" SET policy_digest=repeat('a',64)")
+	reject("UPDATE " + table + " SET policy_digest=repeat('a',64)")
 	// Fixture-only explicit contract and policy publication. The migration
 	// itself remains closed and no application route publishes this state.
 	if _, err := db.Exec(ctx, "UPDATE "+table+" SET contract_version=1,maintenance=false"); err != nil {
@@ -146,7 +146,7 @@ func TestWB06E1B1EqualRoleDurableSend(t *testing.T) {
 		if _, err := copycontrol.ReserveSend(ctx, db, first.Epoch(), policy, "coordinator", newID(), charge); !errors.Is(err, copycontrol.ErrSendPending) {
 			t.Fatalf("cross-lane pending bypass: %v", err)
 		}
-		reject("UPDATE "+table+" SET pending_attempt_id=NULL,pending_epoch=NULL,pending_lane=NULL,pending_task_id=NULL,pending_started_at=NULL")
+		reject("UPDATE " + table + " SET pending_attempt_id=NULL,pending_epoch=NULL,pending_lane=NULL,pending_task_id=NULL,pending_started_at=NULL")
 		if err := copycontrol.AcknowledgeSend(ctx, db, first.Epoch(), a, 200, ""); err != nil {
 			t.Fatal(err)
 		}
@@ -209,7 +209,7 @@ func TestWB06E1B1EqualRoleDurableSend(t *testing.T) {
 	if err != nil || receipt.Outcome != "verified_response" || receipt.Status != 429 || receipt.EvidenceRef != evidence || receipt.ResolvedEpoch != second.Epoch().Number {
 		t.Fatalf("recovered receipt: %+v %v", receipt, err)
 	}
-	reject("UPDATE "+table+" SET cooldown_until='-infinity'")
+	reject("UPDATE " + table + " SET cooldown_until='-infinity'")
 	reject("DELETE FROM app.meli_copy_worker_send_receipts")
 	reject("TRUNCATE app.meli_copy_worker_send_receipts")
 	for _, lane := range []string{"single", "coordinator", "child"} {

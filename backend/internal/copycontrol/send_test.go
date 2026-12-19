@@ -8,8 +8,8 @@ import (
 
 func TestWB06E1B1RetryAfterParts(t *testing.T) {
 	for _, tc := range []struct {
-		value string
-		delta int64
+		value    string
+		delta    int64
 		infinite bool
 	}{
 		{"", 0, false},

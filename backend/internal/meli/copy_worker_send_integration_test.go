@@ -118,9 +118,15 @@ func TestWB06E1B1ThreeLaneDurableReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, reserve := range []func() (copycontrol.SendAttempt, error){
-		func() (copycontrol.SendAttempt, error) { return s.reserveCopyWorkerSingleSend(fenced, single, row) },
-		func() (copycontrol.SendAttempt, error) { return s.reserveCopyWorkerCoordinatorSend(fenced, coordinator, selection, coordinatorRow) },
-		func() (copycontrol.SendAttempt, error) { return s.reserveCopyWorkerChildSend(fenced, &child, row) },
+		func() (copycontrol.SendAttempt, error) {
+			return s.reserveCopyWorkerSingleSend(fenced, single, row)
+		},
+		func() (copycontrol.SendAttempt, error) {
+			return s.reserveCopyWorkerCoordinatorSend(fenced, coordinator, selection, coordinatorRow)
+		},
+		func() (copycontrol.SendAttempt, error) {
+			return s.reserveCopyWorkerChildSend(fenced, &child, row)
+		},
 	} {
 		if _, err := reserve(); !errors.Is(err, copycontrol.ErrSendCooling) {
 			t.Fatalf("cross-lane cooldown bypass: %v", err)

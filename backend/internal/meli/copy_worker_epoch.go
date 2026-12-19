@@ -23,7 +23,7 @@ var errCopyWorkerEpochSchema = errors.New("copy worker epoch schema or privilege
 
 type copyWorkerEpochRun struct {
 	session *copycontrol.WorkerSession
-	policy *copycontrol.ExecutionPolicy
+	policy  *copycontrol.ExecutionPolicy
 	ctx     context.Context
 	stop    context.CancelCauseFunc
 }

@@ -66,7 +66,7 @@ CREATE OR REPLACE FUNCTION app.meli_copy_worker_send_receipt_guard()
 RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, app
-AS $
+AS $$
 BEGIN
     IF TG_OP <> 'INSERT' THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='copy worker send receipt is immutable';
@@ -93,7 +93,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$;
+$$;
 
 DROP TRIGGER IF EXISTS meli_copy_worker_send_receipt_guard ON app.meli_copy_worker_send_receipts;
 CREATE TRIGGER meli_copy_worker_send_receipt_guard
@@ -169,7 +169,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$;
+$$;
 
 DROP TRIGGER IF EXISTS meli_copy_worker_epoch_guard ON app.meli_copy_worker_epoch;
 CREATE TRIGGER meli_copy_worker_epoch_guard
