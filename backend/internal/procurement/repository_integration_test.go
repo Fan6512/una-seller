@@ -147,6 +147,25 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 	expect(err, ErrNotFound)
 	_, err = repo.ActivateAccount(ctx, other, second.ID, 1, "tenant-test", seller, "other-secret")
 	expect(err, ErrConflict)
+	// Two different owners attempt to bind a second identity at the same instant.
+	firstRace, err := repo.CreatePendingAccount(ctx, owner, "Race one", origin)
+	must(err)
+	secondRace, err := repo.CreatePendingAccount(ctx, other, "Race two", origin)
+	must(err)
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, a := range []Account{firstRace, secondRace} {
+		go func(a Account) {
+			<-start
+			_, err := repo.ActivateAccount(ctx, a.OwnerUserID, a.ID, 1, "tenant-race", "same-customer", "synthetic-secret")
+			results <- err
+		}(a)
+	}
+	close(start)
+	a, b := <-results, <-results
+	if !((a == nil && errors.Is(b, ErrConflict)) || (b == nil && errors.Is(a, ErrConflict))) {
+		t.Fatalf("concurrent account binding: %v / %v", a, b)
+	}
 	var blob []byte
 	must(db.QueryRow(ctx, "SELECT encrypted_credentials FROM app.procurement_accounts WHERE id=$1::uuid", account.ID).Scan(&blob))
 	if got, err := cipher.Open(owner, account.ID, blob); err != nil || got != "synthetic-secret" {
@@ -154,31 +173,66 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 	}
 	_, err = repo.ActivateAccount(ctx, owner, account.ID, 1, "tenant-test", seller, "stale-secret")
 	expect(err, ErrConflict)
-	must(repo.UpsertWarehouses(ctx, owner, account.ID, active.AuthRevision, []Warehouse{{ID: "0007"}}))
-	in := MappingInput{AccountID: account.ID, StoreID: storeID, ParentSellerID: seller, SiteID: "MLM", LogisticType: "remote", ChildSellerID: child, ItemID: "MLM123", VariantKey: "variation:98765", GoodsID: "goods-1", GoodsSKUID: "sku-1", EvidenceVerified: true}
-	mappingID, err := repo.ConfirmMapping(ctx, owner, owner, in)
+	directoryLease, err := repo.AcquireSyncLease(ctx, owner, account.ID, 20*time.Second)
+	must(err)
+	must(repo.UpsertWarehouses(ctx, owner, account.ID, directoryLease, []Warehouse{{ID: "0007"}}))
+	expect(repo.UpsertWarehouses(ctx, owner, account.ID, directoryLease, []Warehouse{{ID: "0007"}}), ErrConflict)
+	in := MappingInput{AccountID: account.ID, StoreID: storeID, ParentSellerID: seller, SiteID: "MLM", LogisticType: "remote", ChildSellerID: child, ItemID: "MLM123", VariantKey: "variation:98765", GoodsID: "goods-1", GoodsSKUID: "sku-1", SpecSummary: "Black"}
+	evidenceFor := func(in MappingInput) mappingEvidence {
+		return mappingEvidence{sale: in, authRevision: active.AuthRevision, goodsClass: 1, parentCount: 1, skuCount: 1, unitRatio: 1, stockGoodsID: in.GoodsID, stockSKUID: in.GoodsSKUID}
+	}
+	mappingID, err := repo.ConfirmMapping(ctx, owner, owner, in, evidenceFor(in))
 	must(err)
 	wrong := in
 	wrong.ChildSellerID = "not-authorized"
-	_, err = repo.ConfirmMapping(ctx, owner, owner, wrong)
+	_, err = repo.ConfirmMapping(ctx, owner, owner, wrong, evidenceFor(wrong))
 	expect(err, ErrConflict)
-	_, err = repo.ConfirmMapping(ctx, owner, other, in)
+	_, err = repo.ConfirmMapping(ctx, owner, other, in, evidenceFor(in))
 	expect(err, ErrInvalid)
-	_, err = repo.ConfirmMapping(ctx, owner, owner, in)
+	_, err = repo.ConfirmMapping(ctx, owner, owner, in, evidenceFor(in))
 	expect(err, ErrConflict)
 	in.ExpectedRevision = 1
+	in.ExpectedMappingID = mappingID
 	in.GoodsSKUID = "sku-2"
-	replacement, err := repo.ConfirmMapping(ctx, owner, owner, in)
+	replacement, err := repo.ConfirmMapping(ctx, owner, owner, in, evidenceFor(in))
 	must(err)
+	must(repo.ReadMappingReceipt(ctx, owner, account.ID, replacement))
+	expect(repo.ReadMappingReceipt(ctx, other, account.ID, replacement), ErrNotFound)
 	var rev int64
 	must(db.QueryRow(ctx, "SELECT revision FROM app.warehouse_sku_mapping WHERE id=$1::uuid AND status='confirmed'", replacement).Scan(&rev))
 	if rev != 2 || mappingID == replacement {
 		t.Fatal("mapping version did not advance")
 	}
-	_, err = repo.ConfirmMapping(ctx, owner, owner, in)
+	_, err = repo.ConfirmMapping(ctx, owner, owner, in, evidenceFor(in))
 	expect(err, ErrConflict)
 	if _, err = db.Exec(ctx, "UPDATE app.warehouse_sku_mapping SET unit_cost_cny=1.005 WHERE id=$1::uuid", replacement); err == nil {
 		t.Fatal("database rounded excessive monetary precision")
+	}
+	badEvidence := evidenceFor(in)
+	badEvidence.parentCount = 2
+	_, err = repo.ConfirmMapping(ctx, owner, owner, in, badEvidence)
+	expect(err, ErrInvalid)
+	badEvidence = evidenceFor(in)
+	badEvidence.stockGoodsID = "wrong-parent"
+	_, err = repo.ConfirmMapping(ctx, owner, owner, in, badEvidence)
+	expect(err, ErrInvalid)
+	// Concurrent confirmation of a new sales key must produce exactly one row.
+	raceMapping := in
+	raceMapping.ItemID = "MLM-race"
+	raceMapping.ExpectedRevision = 0
+	raceMapping.ExpectedMappingID = ""
+	start = make(chan struct{})
+	for i := 0; i < 2; i++ {
+		go func() {
+			<-start
+			_, err := repo.ConfirmMapping(ctx, owner, owner, raceMapping, evidenceFor(raceMapping))
+			results <- err
+		}()
+	}
+	close(start)
+	a, b = <-results, <-results
+	if !((a == nil && errors.Is(b, ErrConflict)) || (b == nil && errors.Is(a, ErrConflict))) {
+		t.Fatalf("concurrent mapping confirmation: %v / %v", a, b)
 	}
 	lease1, err := repo.AcquireSyncLease(ctx, owner, account.ID, 20*time.Second)
 	must(err)
@@ -188,13 +242,17 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 	must(err)
 	lease2, err := repo.AcquireSyncLease(ctx, owner, account.ID, 20*time.Second)
 	must(err)
+	must(repo.ReadLease(ctx, owner, account.ID, lease2))
+	expect(repo.ReadLease(ctx, owner, account.ID, lease1), ErrConflict)
 	if lease2.Epoch <= lease1.Epoch {
 		t.Fatal("lease epoch did not advance")
 	}
 	zero, locked, onWay := int64(0), int64(3), int64(5)
 	row := StockRow{GoodsSKUID: "sku-1", GoodsID: "goods-1", Available: &zero, Locked: &locked, OnWay: &onWay}
 	expect(repo.PublishWarehouseSnapshot(ctx, owner, account.ID, "0007", lease1, 1, []StockRow{row}, true), ErrConflict)
-	must(repo.PublishWarehouseSnapshot(ctx, owner, account.ID, "0007", lease2, 1, []StockRow{row}, true))
+	row2 := row
+	row2.GoodsSKUID = "sku-2"
+	must(repo.PublishWarehouseSnapshot(ctx, owner, account.ID, "0007", lease2, 1, []StockRow{row, row2}, true))
 	expect(repo.PublishWarehouseSnapshot(ctx, owner, account.ID, "0007", lease2, 1, []StockRow{row}, true), ErrConflict)
 	got, err := repo.ListStock(ctx, owner, account.ID, "sku-1", 5*time.Minute)
 	must(err)
@@ -206,6 +264,53 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 	if len(got) != 0 {
 		t.Fatal("cross-owner stock exposed")
 	}
+	mapped, err := repo.ListMappedStock(ctx, owner, account.ID, replacement)
+	must(err)
+	if len(mapped) != 1 || !mapped[0].UsableNow || mapped[0].GoodsSKUID != "sku-2" {
+		t.Fatal("mapping projection did not return exact current stock")
+	}
+	mapped, err = repo.ListMappedStock(ctx, other, account.ID, replacement)
+	must(err)
+	if len(mapped) != 0 {
+		t.Fatal("mapped stock crossed owner boundary")
+	}
+	_, err = db.Exec(ctx, "UPDATE app.meli_store_connections SET marketplaces='[]'::jsonb WHERE id=$1::uuid", storeID)
+	must(err)
+	mapped, err = repo.ListMappedStock(ctx, owner, account.ID, replacement)
+	must(err)
+	if len(mapped) != 0 {
+		t.Fatal("removed child still authorized")
+	}
+	_, err = db.Exec(ctx, "UPDATE app.meli_store_connections SET marketplaces=$2::jsonb WHERE id=$1::uuid", storeID, markets)
+	must(err)
+	_, err = db.Exec(ctx, "UPDATE app.warehouse_stock_cache SET observed_at=clock_timestamp()-interval '6 minutes' WHERE account_id=$1::uuid AND goods_sku_id='sku-2'", account.ID)
+	must(err)
+	mapped, err = repo.ListMappedStock(ctx, owner, account.ID, replacement)
+	must(err)
+	if len(mapped) != 1 || mapped[0].UsableNow {
+		t.Fatal("expired observation shown as usable")
+	}
+	exactLease, err := repo.AcquireSyncLease(ctx, owner, account.ID, 20*time.Second)
+	must(err)
+	must(repo.PublishSKU(ctx, owner, account.ID, "0007", "sku-2", exactLease, 1, []StockRow{row2}, true))
+	scopeLease, err := repo.AcquireSyncLease(ctx, owner, account.ID, 20*time.Second)
+	must(err)
+	must(repo.PublishSKU(ctx, owner, account.ID, "0007", "sku-1", scopeLease, 1, nil, false))
+	mapped, err = repo.ListMappedStock(ctx, owner, account.ID, replacement)
+	must(err)
+	if len(mapped) != 1 || !mapped[0].UsableNow {
+		t.Fatal("failed exact SKU refresh invalidated unrelated SKU")
+	}
+	_, err = db.Exec(ctx, "UPDATE app.procurement_warehouses SET status='disabled',revision=revision+1 WHERE account_id=$1::uuid AND warehouse_id='0007'", account.ID)
+	must(err)
+	mapped, err = repo.ListMappedStock(ctx, owner, account.ID, replacement)
+	must(err)
+	if len(mapped) != 1 || mapped[0].UsableNow {
+		t.Fatal("disabled warehouse remained usable")
+	}
+	// Restore the synthetic fixture for the following independent lease cases.
+	_, err = db.Exec(ctx, "UPDATE app.procurement_warehouses SET status='active',revision=revision+1 WHERE account_id=$1::uuid AND warehouse_id='0007'", account.ID)
+	must(err)
 	lease3, err := repo.AcquireSyncLease(ctx, owner, account.ID, 20*time.Second)
 	must(err)
 	got, err = repo.ListStock(ctx, owner, account.ID, "sku-1", 5*time.Minute)
@@ -216,20 +321,43 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 	negative := int64(-1)
 	bad := row
 	bad.Available = &negative
-	expect(repo.PublishWarehouseSnapshot(ctx, owner, account.ID, "0007", lease3, 1, []StockRow{bad}, true), ErrInvalid)
+	expect(repo.PublishWarehouseSnapshot(ctx, owner, account.ID, "0007", lease3, 3, []StockRow{bad}, true), ErrInvalid)
 	bad.Available = nil
-	expect(repo.PublishWarehouseSnapshot(ctx, owner, account.ID, "0007", lease3, 1, []StockRow{bad}, true), ErrInvalid)
-	expect(repo.PublishWarehouseSnapshot(ctx, owner, account.ID, "0007", lease3, 1, []StockRow{row, row}, true), ErrInvalid)
-	must(repo.PublishWarehouseSnapshot(ctx, owner, account.ID, "0007", lease3, 1, nil, false))
+	expect(repo.PublishWarehouseSnapshot(ctx, owner, account.ID, "0007", lease3, 3, []StockRow{bad}, true), ErrInvalid)
+	expect(repo.PublishWarehouseSnapshot(ctx, owner, account.ID, "0007", lease3, 3, []StockRow{row, row}, true), ErrInvalid)
+	must(repo.PublishWarehouseSnapshot(ctx, owner, account.ID, "0007", lease3, 3, nil, false))
 	got, err = repo.ListStock(ctx, owner, account.ID, "sku-1", 5*time.Minute)
 	must(err)
 	if len(got) != 1 || got[0].UsableNow || got[0].Available == nil || *got[0].Available != 0 {
 		t.Fatal("partial observation erased previous fact or marked it current")
 	}
+	// Both pool connections are occupied: acquire must time out rather than wait indefinitely.
+	hold1, err := db.Acquire(ctx)
+	must(err)
+	hold2, err := db.Acquire(ctx)
+	if err != nil {
+		hold1.Release()
+		t.Fatal(err)
+	}
+	began := time.Now()
+	_, err = repo.AcquireSyncLease(ctx, owner, account.ID, 20*time.Second)
+	elapsed := time.Since(began)
+	hold2.Release()
+	hold1.Release()
+	if !errors.Is(err, context.DeadlineExceeded) || elapsed > time.Second {
+		t.Fatalf("pool budget violated: %v after %v", err, elapsed)
+	}
 	lease4, err := repo.AcquireSyncLease(ctx, owner, account.ID, 20*time.Second)
 	must(err)
 	must(repo.DisconnectAccount(ctx, owner, account.ID, active.CredentialRevision))
-	expect(repo.PublishWarehouseSnapshot(ctx, owner, account.ID, "0007", lease4, 1, []StockRow{row}, true), ErrConflict)
+	bound, err := repo.FindBoundAccount(ctx, owner, "tenant-test", seller)
+	must(err)
+	if bound.ID != account.ID || bound.Status != "disconnected" {
+		t.Fatal("disconnected identity not retained for same-owner reconnect")
+	}
+	_, err = repo.FindBoundAccount(ctx, other, "tenant-test", seller)
+	expect(err, ErrNotFound)
+	expect(repo.PublishWarehouseSnapshot(ctx, owner, account.ID, "0007", lease4, 3, []StockRow{row}, true), ErrConflict)
 	_, err = repo.AcquireSyncLease(ctx, owner, account.ID, 20*time.Second)
 	expect(err, ErrConflict)
 	_, err = repo.ActivateAccount(ctx, other, second.ID, 1, "tenant-test", seller, "other-secret")
@@ -238,6 +366,12 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 	must(db.QueryRow(ctx, "SELECT encrypted_credentials IS NULL AND key_id IS NULL FROM app.procurement_accounts WHERE id=$1::uuid", account.ID).Scan(&cleared))
 	if !cleared {
 		t.Fatal("disconnect retained credentials")
+	}
+	// Reconnection keeps the identity, but invalidates observations under the old auth revision.
+	reconnected, err := repo.ActivateAccount(ctx, owner, bound.ID, bound.CredentialRevision, "tenant-test", seller, "new-secret")
+	must(err)
+	if reconnected.ID != account.ID || reconnected.AuthRevision <= active.AuthRevision {
+		t.Fatal("reconnect did not fence previous authorization")
 	}
 	var rlsCount int
 	must(db.QueryRow(ctx, `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace

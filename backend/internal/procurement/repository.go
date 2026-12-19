@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -46,7 +48,8 @@ type MappingInput struct {
 	AccountID, StoreID, ParentSellerID, SiteID, LogisticType, ChildSellerID, ItemID, VariantKey, GoodsID, GoodsSKUID, SpecSummary string
 	OuterID, UnitCostCNY                                                                                                          *string
 	ExpectedRevision                                                                                                              int64
-	EvidenceVerified                                                                                                              bool
+
+	ExpectedMappingID string
 }
 type Lease struct {
 	Token               string
@@ -68,7 +71,9 @@ var sitePattern = regexp.MustCompile(`^[A-Z]{3,8}$`)
 var variationPattern = regexp.MustCompile(`^variation:[0-9]+$`)
 var moneyPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,13})(\.[0-9]{1,2})?$`)
 
-func validID(s string) bool { return s != "" && s == strings.TrimSpace(s) && len([]byte(s)) <= 128 }
+func validID(s string) bool {
+	return s != "" && len(s) <= 128 && utf8.ValidString(s) && strings.IndexFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
+}
 func validBaseURL(raw string) bool {
 	u, e := url.Parse(raw)
 	return e == nil && u.Scheme == "https" && u.Host == "jiahong.huoxiaoyi.com" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && u.Path == "/api/open/developer_platform"
@@ -121,8 +126,8 @@ func (r *Repository) DisconnectAccount(ctx context.Context, owner, id string, ex
 	}
 	return nil
 }
-func (r *Repository) UpsertWarehouses(ctx context.Context, owner, accountID string, authRevision int64, items []Warehouse) error {
-	if authRevision < 1 || len(items) > 300 {
+func (r *Repository) UpsertWarehouses(ctx context.Context, owner, accountID string, lease Lease, items []Warehouse) error {
+	if lease.AuthRevision < 1 || lease.Epoch < 1 || lease.Token == "" || len(items) > 300 {
 		return ErrInvalid
 	}
 	ws := append([]Warehouse(nil), items...)
@@ -132,40 +137,40 @@ func (r *Repository) UpsertWarehouses(ctx context.Context, owner, accountID stri
 			return ErrInvalid
 		}
 	}
-	tx, e := r.db.Begin(ctx)
+	tx, ctx, release, e := r.beginBounded(ctx)
 	if e != nil {
 		return e
 	}
-	defer tx.Rollback(ctx)
+	defer release()
 	var status string
 	var auth int64
-	e = tx.QueryRow(ctx, `SELECT status,auth_revision FROM app.procurement_accounts WHERE id=$1::uuid AND owner_user_id=$2::uuid AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$2::uuid) FOR UPDATE`, accountID, owner).Scan(&status, &auth)
+	e = tx.QueryRow(ctx, `SELECT status,auth_revision FROM app.procurement_accounts WHERE id=$1::uuid AND owner_user_id=$2::uuid AND lease_token=$3::uuid AND sync_epoch=$4 AND lease_until>clock_timestamp() AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$2::uuid) FOR UPDATE`, accountID, owner, lease.Token, lease.Epoch).Scan(&status, &auth)
 	if errors.Is(e, pgx.ErrNoRows) {
-		return ErrNotFound
+		return ErrConflict
 	}
 	if e != nil {
 		return e
 	}
-	if status != "active" || auth != authRevision {
+	if status != "active" || auth != lease.AuthRevision {
 		return ErrConflict
 	}
 	for _, w := range ws {
-		_, e = tx.Exec(ctx, `INSERT INTO app.procurement_warehouses(account_id,warehouse_id,name,status,revision,observed_at,auth_revision) VALUES($1::uuid,$2,$3,'active',1,clock_timestamp(),$4) ON CONFLICT(account_id,warehouse_id) DO UPDATE SET name=EXCLUDED.name,status='active',revision=CASE WHEN (procurement_warehouses.name,procurement_warehouses.status,procurement_warehouses.auth_revision) IS DISTINCT FROM (EXCLUDED.name,'active',EXCLUDED.auth_revision) THEN procurement_warehouses.revision+1 ELSE procurement_warehouses.revision END,observed_at=EXCLUDED.observed_at,auth_revision=EXCLUDED.auth_revision`, accountID, w.ID, w.Name, auth)
+		_, e = tx.Exec(ctx, `INSERT INTO app.procurement_warehouses(account_id,warehouse_id,name,status,revision,observed_at,auth_revision) VALUES($1::uuid,$2,$3,'active',1,clock_timestamp(),$4) ON CONFLICT(account_id,warehouse_id) DO UPDATE SET name=EXCLUDED.name,status='active',revision=CASE WHEN (procurement_warehouses.status,procurement_warehouses.auth_revision) IS DISTINCT FROM ('active',EXCLUDED.auth_revision) THEN procurement_warehouses.revision+1 ELSE procurement_warehouses.revision END,observed_at=EXCLUDED.observed_at,auth_revision=EXCLUDED.auth_revision`, accountID, w.ID, w.Name, auth)
 		if e != nil {
 			return e
 		}
 	}
-	return tx.Commit(ctx)
+	return finishLease(ctx, tx, accountID, lease)
 }
-func (r *Repository) ConfirmMapping(ctx context.Context, owner, confirmedBy string, in MappingInput) (string, error) {
-	if confirmedBy != owner || !in.EvidenceVerified || in.ExpectedRevision < 0 || !sitePattern.MatchString(in.SiteID) || !validID(in.ParentSellerID) || !validID(in.ChildSellerID) || !validID(in.ItemID) || !validID(in.GoodsID) || !validID(in.GoodsSKUID) || !validID(in.VariantKey) || (in.VariantKey != "single" && !variationPattern.MatchString(in.VariantKey)) || !validID(in.LogisticType) || len(in.LogisticType) > 40 || len(in.SpecSummary) > 1024 || (in.OuterID != nil && !validID(*in.OuterID)) || (in.UnitCostCNY != nil && !moneyPattern.MatchString(*in.UnitCostCNY)) {
+func (r *Repository) ConfirmMapping(ctx context.Context, owner, confirmedBy string, in MappingInput, evidence mappingEvidence) (string, error) {
+	if confirmedBy != owner || !evidence.matches(in) || in.ExpectedRevision < 0 || (in.ExpectedRevision == 0) != (in.ExpectedMappingID == "") || !sitePattern.MatchString(in.SiteID) || !validID(in.ParentSellerID) || !validID(in.ChildSellerID) || !validID(in.ItemID) || !validID(in.GoodsID) || !validID(in.GoodsSKUID) || !validID(in.VariantKey) || (in.VariantKey != "single" && !variationPattern.MatchString(in.VariantKey)) || !validID(in.LogisticType) || len(in.LogisticType) > 40 || len(in.SpecSummary) > 1024 || (in.OuterID != nil && !validID(*in.OuterID)) || (in.UnitCostCNY != nil && !moneyPattern.MatchString(*in.UnitCostCNY)) {
 		return "", ErrInvalid
 	}
-	tx, e := r.db.Begin(ctx)
+	tx, ctx, release, e := r.beginBounded(ctx)
 	if e != nil {
 		return "", e
 	}
-	defer tx.Rollback(ctx)
+	defer release()
 	var raw []byte
 	e = tx.QueryRow(ctx, `SELECT marketplaces FROM app.meli_store_connections WHERE id=$1::uuid AND owner_user_id=$2::uuid AND seller_id=$3 AND status='connected' AND marketplaces_status='verified' AND access_token_expires_at>clock_timestamp() FOR UPDATE`, in.StoreID, owner, in.ParentSellerID).Scan(&raw)
 	if errors.Is(e, pgx.ErrNoRows) {
@@ -201,7 +206,7 @@ func (r *Repository) ConfirmMapping(ctx context.Context, owner, confirmedBy stri
 	if e != nil {
 		return "", e
 	}
-	if status != "active" {
+	if status != "active" || auth != evidence.authRevision {
 		return "", ErrConflict
 	}
 	var oldID string
@@ -215,7 +220,7 @@ func (r *Repository) ConfirmMapping(ctx context.Context, owner, confirmedBy stri
 			return "", ErrConflict
 		}
 	} else {
-		if rev != in.ExpectedRevision {
+		if rev != in.ExpectedRevision || oldID != in.ExpectedMappingID {
 			return "", ErrConflict
 		}
 		if _, e = tx.Exec(ctx, `UPDATE app.warehouse_sku_mapping SET status='invalid',revision=revision+1 WHERE id=$1::uuid`, oldID); e != nil {
@@ -227,8 +232,8 @@ func (r *Repository) ConfirmMapping(ctx context.Context, owner, confirmedBy stri
 	if e != nil {
 		return "", e
 	}
-	if e = tx.Commit(ctx); e != nil {
-		return "", e
+	if e = commitBounded(ctx, tx); e != nil {
+		return id, e
 	}
 	return id, nil
 }
@@ -236,11 +241,11 @@ func (r *Repository) AcquireSyncLease(ctx context.Context, owner, accountID stri
 	if ttl < time.Millisecond || ttl > 20*time.Second {
 		return Lease{}, ErrInvalid
 	}
-	tx, e := r.db.Begin(ctx)
+	tx, ctx, release, e := r.beginBounded(ctx)
 	if e != nil {
 		return Lease{}, e
 	}
-	defer tx.Rollback(ctx)
+	defer release()
 	var abandoned bool
 	e = tx.QueryRow(ctx, `SELECT lease_token IS NOT NULL FROM app.procurement_accounts WHERE id=$1::uuid AND owner_user_id=$2::uuid AND status='active' AND (lease_until IS NULL OR lease_until<=clock_timestamp()) AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$2::uuid) FOR UPDATE`, accountID, owner).Scan(&abandoned)
 	if errors.Is(e, pgx.ErrNoRows) {
@@ -262,28 +267,39 @@ func (r *Repository) AcquireSyncLease(ctx context.Context, owner, accountID stri
 	if e != nil {
 		return Lease{}, e
 	}
-	if e = tx.Commit(ctx); e != nil {
-		return Lease{}, e
+	if e = commitBounded(ctx, tx); e != nil {
+		return l, e
 	}
 	return l, nil
 }
 func qtyOK(v *int64) bool { return v == nil || *v >= 0 }
 func (r *Repository) PublishWarehouseSnapshot(ctx context.Context, owner, accountID, warehouseID string, lease Lease, warehouseRevision int64, items []StockRow, complete bool) error {
+	return r.publishSnapshot(ctx, owner, accountID, warehouseID, "", lease, warehouseRevision, items, complete)
+}
+
+func (r *Repository) PublishSKU(ctx context.Context, owner, accountID, warehouseID, sku string, lease Lease, warehouseRevision int64, items []StockRow, complete bool) error {
+	if !validID(sku) || len(items) > 1 {
+		return ErrInvalid
+	}
+	return r.publishSnapshot(ctx, owner, accountID, warehouseID, sku, lease, warehouseRevision, items, complete)
+}
+
+func (r *Repository) publishSnapshot(ctx context.Context, owner, accountID, warehouseID, targetSKU string, lease Lease, warehouseRevision int64, items []StockRow, complete bool) error {
 	if !validID(warehouseID) || lease.Token == "" || lease.Epoch < 1 || lease.AuthRevision < 1 || warehouseRevision < 1 || len(items) > 300 {
 		return ErrInvalid
 	}
 	seen := map[string]bool{}
 	for _, x := range items {
-		if !validID(x.GoodsSKUID) || !validID(x.GoodsID) || seen[x.GoodsSKUID] || (x.OuterID != nil && !validID(*x.OuterID)) || (x.GoodsSKUWarehouseID != nil && !validID(*x.GoodsSKUWarehouseID)) || !qtyOK(x.Stock) || !qtyOK(x.Available) || !qtyOK(x.Locked) || !qtyOK(x.OnWay) || (complete && x.Available == nil) {
+		if (targetSKU != "" && x.GoodsSKUID != targetSKU) || !validID(x.GoodsSKUID) || !validID(x.GoodsID) || seen[x.GoodsSKUID] || (x.OuterID != nil && !validID(*x.OuterID)) || (x.GoodsSKUWarehouseID != nil && !validID(*x.GoodsSKUWarehouseID)) || !qtyOK(x.Stock) || !qtyOK(x.Available) || !qtyOK(x.Locked) || !qtyOK(x.OnWay) || (complete && x.Available == nil) {
 			return ErrInvalid
 		}
 		seen[x.GoodsSKUID] = true
 	}
-	tx, e := r.db.Begin(ctx)
+	tx, ctx, release, e := r.beginBounded(ctx)
 	if e != nil {
 		return e
 	}
-	defer tx.Rollback(ctx)
+	defer release()
 	var status string
 	var epoch, auth int64
 	var token *string
@@ -311,13 +327,29 @@ func (r *Repository) PublishWarehouseSnapshot(ctx context.Context, owner, accoun
 		return ErrConflict
 	}
 	if !complete {
-		if _, e = tx.Exec(ctx, `UPDATE app.warehouse_stock_cache SET status='stale' WHERE account_id=$1::uuid AND warehouse_id=$2`, accountID, warehouseID); e != nil {
+		if _, e = tx.Exec(ctx, `UPDATE app.warehouse_stock_cache SET status='stale' WHERE account_id=$1::uuid AND warehouse_id=$2 AND ($3::text='' OR goods_sku_id=$3)`, accountID, warehouseID, targetSKU); e != nil {
 			return e
 		}
 		return finishLease(ctx, tx, accountID, lease)
 	}
 	ordered := append([]StockRow(nil), items...)
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].GoodsSKUID < ordered[j].GoodsSKUID })
+	for _, x := range ordered {
+		var conflict bool
+		e = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app.warehouse_stock_cache WHERE account_id=$1::uuid AND goods_sku_id=$2 AND goods_id<>$3 UNION ALL SELECT 1 FROM app.warehouse_sku_mapping WHERE account_id=$1::uuid AND goods_sku_id=$2 AND goods_id<>$3 AND status='confirmed')`, accountID, x.GoodsSKUID, x.GoodsID).Scan(&conflict)
+		if e != nil {
+			return e
+		}
+		if conflict {
+			if _, e = tx.Exec(ctx, `UPDATE app.warehouse_stock_cache SET status='stale' WHERE account_id=$1::uuid AND warehouse_id=$2 AND ($3::text='' OR goods_sku_id=$3)`, accountID, warehouseID, targetSKU); e != nil {
+				return e
+			}
+			if e = finishLease(ctx, tx, accountID, lease); e != nil {
+				return e
+			}
+			return ErrConflict
+		}
+	}
 	for _, x := range ordered {
 		_, e = tx.Exec(ctx, `INSERT INTO app.warehouse_stock_cache(account_id,warehouse_id,goods_sku_id,goods_id,outer_id,goods_sku_warehouse_id,stock,available,locked,on_way,observed_at,sync_epoch,auth_revision,warehouse_revision,status) VALUES($1::uuid,$2,$3,$4,$5,$6,$7,$8,$9,$10,clock_timestamp(),$11,$12,$13,'current') ON CONFLICT(account_id,warehouse_id,goods_sku_id) DO UPDATE SET goods_id=EXCLUDED.goods_id,outer_id=EXCLUDED.outer_id,goods_sku_warehouse_id=EXCLUDED.goods_sku_warehouse_id,stock=EXCLUDED.stock,available=EXCLUDED.available,locked=EXCLUDED.locked,on_way=EXCLUDED.on_way,observed_at=EXCLUDED.observed_at,sync_epoch=EXCLUDED.sync_epoch,auth_revision=EXCLUDED.auth_revision,warehouse_revision=EXCLUDED.warehouse_revision,status='current'`, accountID, warehouseID, x.GoodsSKUID, x.GoodsID, x.OuterID, x.GoodsSKUWarehouseID, x.Stock, x.Available, x.Locked, x.OnWay, lease.Epoch, auth, warehouseRevision)
 		if e != nil {
@@ -328,7 +360,7 @@ func (r *Repository) PublishWarehouseSnapshot(ctx context.Context, owner, accoun
 	for id := range seen {
 		ids = append(ids, id)
 	}
-	_, e = tx.Exec(ctx, `UPDATE app.warehouse_stock_cache SET status='stale' WHERE account_id=$1::uuid AND warehouse_id=$2 AND NOT(goods_sku_id=ANY($3::text[]))`, accountID, warehouseID, ids)
+	_, e = tx.Exec(ctx, `UPDATE app.warehouse_stock_cache SET status='stale' WHERE account_id=$1::uuid AND warehouse_id=$2 AND NOT(goods_sku_id=ANY($3::text[])) AND ($4::text='' OR goods_sku_id=$4)`, accountID, warehouseID, ids, targetSKU)
 	if e != nil {
 		return e
 	}
@@ -343,11 +375,12 @@ func finishLease(ctx context.Context, tx pgx.Tx, accountID string, lease Lease) 
 	if tag.RowsAffected() != 1 {
 		return ErrConflict
 	}
-	return tx.Commit(ctx)
+	return commitBounded(ctx, tx)
 }
 
+// ListStock is an account-scoped diagnostic read; order candidates must use ListMappedStock.
 func (r *Repository) ListStock(ctx context.Context, owner, accountID, sku string, maxAge time.Duration) ([]StockRow, error) {
-	if !validID(sku) || maxAge <= 0 || maxAge > 24*time.Hour {
+	if !validID(sku) || maxAge <= 0 || maxAge > 5*time.Minute {
 		return nil, ErrInvalid
 	}
 	rows, e := r.db.Query(ctx, `SELECT c.warehouse_id,c.goods_sku_id,c.goods_id,c.outer_id,c.goods_sku_warehouse_id,c.stock,c.available,c.locked,c.on_way,c.observed_at,c.sync_epoch,c.auth_revision,c.warehouse_revision,c.status,(c.status='current' AND a.status='active' AND a.lease_token IS NULL AND w.status='active' AND c.auth_revision=a.auth_revision AND c.auth_revision=w.auth_revision AND c.warehouse_revision=w.revision AND c.observed_at>=clock_timestamp()-($4::bigint*interval '1 millisecond')) FROM app.warehouse_stock_cache c JOIN app.procurement_accounts a ON a.id=c.account_id JOIN app.procurement_warehouses w ON w.account_id=c.account_id AND w.warehouse_id=c.warehouse_id WHERE a.owner_user_id=$1::uuid AND c.account_id=$2::uuid AND c.goods_sku_id=$3 AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$1::uuid) ORDER BY c.warehouse_id`, owner, accountID, sku, maxAge.Milliseconds())
