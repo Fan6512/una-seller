@@ -6,7 +6,7 @@ const unknownOperation: ModeLabel = { short: "经营待核", description: "店�
 const unknownListing: ModeLabel = { short: "刊登待核", description: "UP/Legacy 刊登模式待核实" };
 
 const operations: Readonly<Record<string, ModeLabel>> = {
-  ids_or_fti: { short: "IDS/FTI待核", description: "中国跨境自发货；普通 IDS 与 FTI 尚不能从官方枚举独立区分" },
+  ids_or_fti: { short: "自发货", description: "产品分组：包含中国跨境 IDS 与 FTI；官方枚举无法区分两者，FTI 独立身份仍待核实" },
   self_shipping: { short: "自发货", description: "自发货经营模式" },
   fti: { short: "FTI", description: "工贸一体经营模式" },
   cn_fulfillment: { short: "中国仓", description: "中国仓履约；半托管对应关系待真实店铺验证" },
