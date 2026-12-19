@@ -50,6 +50,33 @@ func (s *perfC2U44BaselineSink) snapshot() []perfC2U44RequestTiming {
 	return append([]perfC2U44RequestTiming(nil), s.timings...)
 }
 
+// perfC2U44CredentialEvidenceClass keeps confirmed rollback evidence separate
+// from attempts whose rollback was not confirmed. Readback is observational:
+// absence or an in-flight guard never upgrades UNKNOWN to a definite rejection.
+func perfC2U44CredentialEvidenceClass(kind, expected, state string) string {
+	switch kind {
+	case "committed":
+		if expected != "" && state == expected {
+			return "committed"
+		}
+	case "busy_rollback", "precommit_budget_rollback", "server_timeout_rollback":
+		if state == "absent_unknown" {
+			return "confirmed_rollback_absent"
+		}
+	case "rollback_unconfirmed_unknown", "commit_unknown", "server_error_client_deadline_unknown":
+		if expected != "" && state == expected {
+			return "unknown_present"
+		}
+		switch state {
+		case "absent_unknown":
+			return "unknown_absent"
+		case "inflight_unknown":
+			return "unknown_inflight"
+		}
+	}
+	return "invalid"
+}
+
 func perfC2U44Quantile(a []time.Duration, p int) string {
 	if len(a) == 0 {
 		return "NA"
@@ -64,6 +91,30 @@ func perfC2U44Quantile(a []time.Duration, p int) string {
 		idx = len(b) - 1
 	}
 	return b[idx].String()
+}
+
+func TestPERFC2U44CredentialEvidenceClassification(t *testing.T) {
+	cases := []struct {
+		kind, expected, state, want string
+	}{
+		{"committed", "accepted_new", "accepted_new", "committed"},
+		{"busy_rollback", "", "absent_unknown", "confirmed_rollback_absent"},
+		{"precommit_budget_rollback", "accepted_new", "absent_unknown", "confirmed_rollback_absent"},
+		{"rollback_unconfirmed_unknown", "", "absent_unknown", "unknown_absent"},
+		{"rollback_unconfirmed_unknown", "", "inflight_unknown", "unknown_inflight"},
+		{"rollback_unconfirmed_unknown", "accepted_new", "accepted_new", "unknown_present"},
+		{"commit_unknown", "accepted_new", "accepted_new", "unknown_present"},
+		{"commit_unknown", "accepted_new", "absent_unknown", "unknown_absent"},
+		{"server_error_client_deadline_unknown", "", "absent_unknown", "unknown_absent"},
+	}
+	for _, tc := range cases {
+		if got := perfC2U44CredentialEvidenceClass(tc.kind, tc.expected, tc.state); got != tc.want {
+			t.Errorf("kind=%s expected=%s state=%s: got %s want %s", tc.kind, tc.expected, tc.state, got, tc.want)
+		}
+	}
+	if got := perfC2U44CredentialEvidenceClass("rollback_unconfirmed_unknown", "", "absent_unknown"); got == "confirmed_rollback_absent" {
+		t.Fatal("unconfirmed rollback was misclassified as confirmed")
+	}
 }
 
 // U4.4-B: strict A/B comparison of the original open_r100_d50 load.
@@ -386,16 +437,14 @@ func perfC2U44RunAB(t *testing.T, ctx context.Context, p PostgresInbox, arm, cac
 		verifier := newPerfC2U44Verifier(t, ctx, p)
 		defer verifier.close(context.Background())
 		ledger := candSink.snapshotLedger()
-		var credCommitted, credRollbackAbsent, credUnknownPresent, credUnknownAbsent, credNew, credDup int
+		var credCommitted, credRollbackAbsent, credUnknownPresent, credUnknownAbsent, credUnknownInflight, credNew, credDup int
 		var firstCommitted *perfC2U44AttemptRecord
 		for i := range ledger {
 			rec := ledger[i]
 			state := verifier.readAttempt(t, ctx, rec.Attempt, rec.Identity, rec.Epoch)
-			switch rec.Kind {
+			class := perfC2U44CredentialEvidenceClass(rec.Kind, rec.CredentialOutcome, state)
+			switch class {
 			case "committed":
-				if state != rec.CredentialOutcome {
-					t.Errorf("committed attempt %d credential=%s want=%s", rec.Attempt, state, rec.CredentialOutcome)
-				}
 				credCommitted++
 				if rec.CredentialOutcome == string(receiptNew) {
 					credNew++
@@ -406,22 +455,16 @@ func perfC2U44RunAB(t *testing.T, ctx context.Context, p PostgresInbox, arm, cac
 					copy := rec
 					firstCommitted = &copy
 				}
-			case "busy_rollback", "precommit_budget_rollback", "server_timeout_rollback", "rollback_unconfirmed_unknown":
-				if state != "absent_unknown" {
-					t.Errorf("rolled back attempt %d left credential=%s", rec.Attempt, state)
-				}
+			case "confirmed_rollback_absent":
 				credRollbackAbsent++
-			case "commit_unknown", "server_error_client_deadline_unknown":
-				switch state {
-				case rec.CredentialOutcome:
-					credUnknownPresent++
-				case "absent_unknown":
-					credUnknownAbsent++
-				default:
-					t.Errorf("unknown attempt %d credential=%s", rec.Attempt, state)
-				}
+			case "unknown_present":
+				credUnknownPresent++
+			case "unknown_absent":
+				credUnknownAbsent++
+			case "unknown_inflight":
+				credUnknownInflight++
 			default:
-				t.Errorf("unexpected attempt kind %q", rec.Kind)
+				t.Errorf("invalid attempt evidence attempt=%d kind=%s credential=%s class=%s", rec.Attempt, rec.Kind, state, class)
 			}
 			t.Logf("PERF-C2 U44 ab_attempt arm=%s cache=%s round=%d attempt=%d kind=%s outcome=%s credential=%s",
 				arm, cache, round, rec.Attempt, rec.Kind, rec.Outcome, state)
@@ -449,7 +492,7 @@ func perfC2U44RunAB(t *testing.T, ctx context.Context, p PostgresInbox, arm, cac
 			t.Errorf("credential outcome conservation mismatch new=%d want=%d dup=%d want=%d", credNew, len(seeds)+newAck, credDup, duplicateAck)
 		}
 		candSink.assertEvidence(t, fmt.Sprintf("ab_%s_%s_round%d", arm, cache, round))
-		credSummary = fmt.Sprintf("committed=%d rollback_absent=%d unknown_present=%d unknown_absent=%d", credCommitted, credRollbackAbsent, credUnknownPresent, credUnknownAbsent)
+		credSummary = fmt.Sprintf("committed=%d confirmed_rollback_absent=%d unknown_present=%d unknown_absent=%d unknown_inflight=%d", credCommitted, credRollbackAbsent, credUnknownPresent, credUnknownAbsent, credUnknownInflight)
 	}
 
 	poolWaitDelta := after.AcquireDuration() - before.AcquireDuration()
