@@ -26,7 +26,7 @@ func perfC2ServerTermination(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, p := testDatabase(t)
 			seedStores(t, ctx, p)
-			p     = perfTracedPool(t, ctx, p)
+			p = perfTracedPool(t, ctx, p)
 			defer cleanStores(t, ctx, p)
 			mustExec(t, ctx, p, fmt.Sprintf(`CREATE FUNCTION public.perf_c2_u43_delay() RETURNS trigger LANGUAGE plpgsql AS $$
 				BEGIN %s RETURN NEW; END; $$`, tc.body))
@@ -207,7 +207,7 @@ func perfC2DurableAttemptProof(t *testing.T) {
 		epoch int NOT NULL, outcome text NOT NULL CHECK (outcome IN ('accepted_new','accepted_duplicate')))`)
 	defer mustExec(t, ctx, p, "DROP TABLE public.perf_c2_u43_proof")
 	for _, tc := range []struct {
-		name string
+		name  string
 		id    int32
 		abort bool
 	}{
