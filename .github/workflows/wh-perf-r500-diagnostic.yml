@@ -1,0 +1,87 @@
+name: WH-PERF R500 focused transaction diagnostic
+
+on:
+  push:
+    branches: [diag/wh-perf-r500-unknown]
+    paths:
+      - 'backend/internal/notifications/performance_traffic_test.go'
+      - '.github/workflows/wh-perf-r500-diagnostic.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wh-perf-r500-diagnostic
+  cancel-in-progress: false
+
+jobs:
+  r500-diagnostic:
+    name: PG17 open_r500 transaction trace
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+      WH_PERF_01A: '1'
+      WH_PERF_R500_DIAGNOSTIC: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+      - name: Record diagnostic environment
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          go version
+          nproc
+          free -b
+          test -z "$(gofmt -l internal/notifications/performance_traffic_test.go)"
+        working-directory: backend
+      - name: Run only open_r500 traced diagnostic three times
+        shell: bash
+        run: |
+          set -uo pipefail
+          failed=0
+          for round in 1 2 3; do
+            report="$RUNNER_TEMP/open-r500-traced-$round.log"
+            echo "R500-DIAG round=$round checkout=$(git rev-parse HEAD)"
+            if go test -v -p 1 -count=1 -run '^TestNotificationPostgresPerformanceTraffic/open_r500_traced$' ./internal/notifications 2>&1 | tee "$report"; then
+              if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report" || ! grep -Eq '^--- PASS: TestNotificationPostgresPerformanceTraffic/open_r500_traced ' "$report"; then
+                failed=1
+                echo "R500-DIAG round=$round missing PASS or found SKIP/FAIL"
+              else
+                echo "R500-DIAG round=$round PASS"
+              fi
+            else
+              failed=1
+              echo "R500-DIAG round=$round FAIL; evidence retained"
+            fi
+          done
+          exit "$failed"
+        working-directory: backend
+      - name: Upload focused diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wh-perf-r500-diagnostic-${{ github.sha }}
+          path: ${{ runner.temp }}/open-r500-traced-*.log
+          if-no-files-found: warn
+          retention-days: 30
