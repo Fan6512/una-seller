@@ -90,10 +90,28 @@ func (r *Repository) CreatePendingAccount(ctx context.Context, owner, name, base
 	if strings.TrimSpace(name) == "" || len(name) > 120 || !validBaseURL(baseURL) {
 		return Account{}, ErrInvalid
 	}
-	return scanAccount(r.db.QueryRow(ctx, `INSERT INTO app.procurement_accounts(owner_user_id,provider,account_name,base_url,status) SELECT id,'hxy',$2,$3,'pending' FROM app.users WHERE id=$1::uuid RETURNING id::text,owner_user_id::text,account_name,base_url,canonical_tenant,external_account_id,status,credential_revision,auth_revision,sync_epoch`, owner, name, baseURL))
+	tx, ctx, release, err := r.beginBounded(ctx)
+	if err != nil {
+		return Account{}, err
+	}
+	defer release()
+	a, err := scanAccount(tx.QueryRow(ctx, `INSERT INTO app.procurement_accounts(owner_user_id,provider,account_name,base_url,status) SELECT id,'hxy',$2,$3,'pending' FROM app.users WHERE id=$1::uuid RETURNING id::text,owner_user_id::text,account_name,base_url,canonical_tenant,external_account_id,status,credential_revision,auth_revision,sync_epoch`, owner, name, baseURL))
+	if err != nil {
+		return Account{}, err
+	}
+	if err = commitBounded(ctx, tx); err != nil {
+		return a, err
+	}
+	return a, nil
 }
 func (r *Repository) GetAccount(ctx context.Context, owner, id string) (Account, error) {
-	return scanAccount(r.db.QueryRow(ctx, `SELECT id::text,owner_user_id::text,account_name,base_url,canonical_tenant,external_account_id,status,credential_revision,auth_revision,sync_epoch FROM app.procurement_accounts WHERE owner_user_id=$1::uuid AND id=$2::uuid AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$1::uuid)`, owner, id))
+	tx, ctx, release, err := r.beginBounded(ctx)
+	if err != nil {
+		return Account{}, err
+	}
+	defer release()
+	a, err := scanAccount(tx.QueryRow(ctx, `SELECT id::text,owner_user_id::text,account_name,base_url,canonical_tenant,external_account_id,status,credential_revision,auth_revision,sync_epoch FROM app.procurement_accounts WHERE owner_user_id=$1::uuid AND id=$2::uuid AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$1::uuid)`, owner, id))
+	return a, err
 }
 func (r *Repository) ActivateAccount(ctx context.Context, owner, id string, expected int64, tenant, externalID, secret string) (Account, error) {
 	if !validID(tenant) || !validID(externalID) || len(secret) == 0 || len(secret) > 8000 || expected < 1 {
@@ -103,7 +121,12 @@ func (r *Repository) ActivateAccount(ctx context.Context, owner, id string, expe
 	if e != nil {
 		return Account{}, e
 	}
-	a, e := scanAccount(r.db.QueryRow(ctx, `UPDATE app.procurement_accounts SET canonical_tenant=COALESCE(canonical_tenant,$4),external_account_id=COALESCE(external_account_id,$5),encrypted_credentials=$6,key_id=$7,status='active',credential_revision=credential_revision+1,auth_revision=auth_revision+1,lease_token=NULL,lease_until=NULL,sync_epoch=sync_epoch+1,updated_at=clock_timestamp() WHERE id=$2::uuid AND owner_user_id=$1::uuid AND credential_revision=$3 AND (canonical_tenant IS NULL OR canonical_tenant=$4) AND (external_account_id IS NULL OR external_account_id=$5) AND status IN ('pending','active','disconnected') AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$1::uuid) RETURNING id::text,owner_user_id::text,account_name,base_url,canonical_tenant,external_account_id,status,credential_revision,auth_revision,sync_epoch`, owner, id, expected, tenant, externalID, ciphertext, r.cipher.keyID))
+	tx, ctx, release, e := r.beginBounded(ctx)
+	if e != nil {
+		return Account{}, e
+	}
+	defer release()
+	a, e := scanAccount(tx.QueryRow(ctx, `UPDATE app.procurement_accounts SET canonical_tenant=COALESCE(canonical_tenant,$4),external_account_id=COALESCE(external_account_id,$5),encrypted_credentials=$6,key_id=$7,status='active',credential_revision=credential_revision+1,auth_revision=auth_revision+1,lease_token=NULL,lease_until=NULL,sync_epoch=sync_epoch+1,updated_at=clock_timestamp() WHERE id=$2::uuid AND owner_user_id=$1::uuid AND credential_revision=$3 AND (canonical_tenant IS NULL OR canonical_tenant=$4) AND (external_account_id IS NULL OR external_account_id=$5) AND status IN ('pending','active','disconnected') AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$1::uuid) RETURNING id::text,owner_user_id::text,account_name,base_url,canonical_tenant,external_account_id,status,credential_revision,auth_revision,sync_epoch`, owner, id, expected, tenant, externalID, ciphertext, r.cipher.keyID))
 	var pgErr *pgconn.PgError
 	if errors.Is(e, ErrNotFound) || (errors.As(e, &pgErr) && pgErr.Code == "23505") {
 		return Account{}, ErrConflict
@@ -111,20 +134,28 @@ func (r *Repository) ActivateAccount(ctx context.Context, owner, id string, expe
 	if e != nil {
 		return Account{}, errors.New("procurement account activation failed")
 	}
+	if e = commitBounded(ctx, tx); e != nil {
+		return a, e
+	}
 	return a, nil
 }
 func (r *Repository) DisconnectAccount(ctx context.Context, owner, id string, expected int64) error {
 	if expected < 1 {
 		return ErrInvalid
 	}
-	tag, e := r.db.Exec(ctx, `UPDATE app.procurement_accounts SET status='disconnected',encrypted_credentials=NULL,key_id=NULL,credential_revision=credential_revision+1,auth_revision=auth_revision+1,lease_token=NULL,lease_until=NULL,sync_epoch=sync_epoch+1,updated_at=clock_timestamp() WHERE id=$2::uuid AND owner_user_id=$1::uuid AND credential_revision=$3`, owner, id, expected)
+	tx, ctx, release, e := r.beginBounded(ctx)
+	if e != nil {
+		return e
+	}
+	defer release()
+	tag, e := tx.Exec(ctx, `UPDATE app.procurement_accounts SET status='disconnected',encrypted_credentials=NULL,key_id=NULL,credential_revision=credential_revision+1,auth_revision=auth_revision+1,lease_token=NULL,lease_until=NULL,sync_epoch=sync_epoch+1,updated_at=clock_timestamp() WHERE id=$2::uuid AND owner_user_id=$1::uuid AND credential_revision=$3`, owner, id, expected)
 	if e != nil {
 		return e
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrConflict
 	}
-	return nil
+	return commitBounded(ctx, tx)
 }
 func (r *Repository) UpsertWarehouses(ctx context.Context, owner, accountID string, lease Lease, items []Warehouse) error {
 	if lease.AuthRevision < 1 || lease.CredentialRevision < 1 || lease.Epoch < 1 || lease.Token == "" || len(items) > 300 {
@@ -391,7 +422,12 @@ func (r *Repository) ListStock(ctx context.Context, owner, accountID, sku string
 	if !validID(sku) || maxAge <= 0 || maxAge > 5*time.Minute {
 		return nil, ErrInvalid
 	}
-	rows, e := r.db.Query(ctx, `SELECT c.warehouse_id,c.goods_sku_id,c.goods_id,c.outer_id,c.goods_sku_warehouse_id,c.stock,c.available,c.locked,c.on_way,c.observed_at,c.sync_epoch,c.auth_revision,c.warehouse_revision,c.status,(c.status='current' AND a.status='active' AND a.lease_token IS NULL AND w.status='active' AND c.auth_revision=a.auth_revision AND c.auth_revision=w.auth_revision AND c.warehouse_revision=w.revision AND c.observed_at>=clock_timestamp()-($4::bigint*interval '1 millisecond')) FROM app.warehouse_stock_cache c JOIN app.procurement_accounts a ON a.id=c.account_id JOIN app.procurement_warehouses w ON w.account_id=c.account_id AND w.warehouse_id=c.warehouse_id WHERE a.owner_user_id=$1::uuid AND c.account_id=$2::uuid AND c.goods_sku_id=$3 AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$1::uuid) ORDER BY c.warehouse_id`, owner, accountID, sku, maxAge.Milliseconds())
+	tx, ctx, release, e := r.beginBounded(ctx)
+	if e != nil {
+		return nil, e
+	}
+	defer release()
+	rows, e := tx.Query(ctx, `SELECT c.warehouse_id,c.goods_sku_id,c.goods_id,c.outer_id,c.goods_sku_warehouse_id,c.stock,c.available,c.locked,c.on_way,c.observed_at,c.sync_epoch,c.auth_revision,c.warehouse_revision,c.status,(c.status='current' AND a.status='active' AND a.lease_token IS NULL AND w.status='active' AND c.auth_revision=a.auth_revision AND c.auth_revision=w.auth_revision AND c.warehouse_revision=w.revision AND c.observed_at>=clock_timestamp()-($4::bigint*interval '1 millisecond')) FROM app.warehouse_stock_cache c JOIN app.procurement_accounts a ON a.id=c.account_id JOIN app.procurement_warehouses w ON w.account_id=c.account_id AND w.warehouse_id=c.warehouse_id WHERE a.owner_user_id=$1::uuid AND c.account_id=$2::uuid AND c.goods_sku_id=$3 AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$1::uuid) ORDER BY c.warehouse_id`, owner, accountID, sku, maxAge.Milliseconds())
 	if e != nil {
 		return nil, e
 	}

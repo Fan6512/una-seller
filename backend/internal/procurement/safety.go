@@ -117,18 +117,24 @@ func (r *Repository) FindBoundAccount(ctx context.Context, owner, tenant, extern
 	if !validID(tenant) || !validID(externalID) {
 		return Account{}, ErrInvalid
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	return scanAccount(r.db.QueryRow(ctx, `SELECT id::text,owner_user_id::text,account_name,base_url,canonical_tenant,external_account_id,status,credential_revision,auth_revision,sync_epoch FROM app.procurement_accounts WHERE owner_user_id=$1::uuid AND provider='hxy' AND canonical_tenant=$2 AND external_account_id=$3 AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$1::uuid)`, owner, tenant, externalID))
+	tx, ctx, release, err := r.beginBounded(ctx)
+	if err != nil {
+		return Account{}, err
+	}
+	defer release()
+	return scanAccount(tx.QueryRow(ctx, `SELECT id::text,owner_user_id::text,account_name,base_url,canonical_tenant,external_account_id,status,credential_revision,auth_revision,sync_epoch FROM app.procurement_accounts WHERE owner_user_id=$1::uuid AND provider='hxy' AND canonical_tenant=$2 AND external_account_id=$3 AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$1::uuid)`, owner, tenant, externalID))
 }
 
 // ReadLease confirms a still-live exact token after an uncertain acquisition.
 // A miss does not authorize repeating the operation with the old token.
 func (r *Repository) ReadLease(ctx context.Context, owner, accountID string, lease Lease) error {
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
+	tx, ctx, release, err := r.beginBounded(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	var ok bool
-	err := r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app.procurement_accounts WHERE id=$1::uuid AND owner_user_id=$2::uuid AND status='active' AND lease_token=$3::uuid AND sync_epoch=$4 AND auth_revision=$5 AND credential_revision=$6 AND lease_until>clock_timestamp() AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$2::uuid))`, accountID, owner, lease.Token, lease.Epoch, lease.AuthRevision, lease.CredentialRevision).Scan(&ok)
+	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app.procurement_accounts WHERE id=$1::uuid AND owner_user_id=$2::uuid AND status='active' AND lease_token=$3::uuid AND sync_epoch=$4 AND auth_revision=$5 AND credential_revision=$6 AND lease_until>clock_timestamp() AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$2::uuid))`, accountID, owner, lease.Token, lease.Epoch, lease.AuthRevision, lease.CredentialRevision).Scan(&ok)
 	if err != nil {
 		return err
 	}
@@ -141,10 +147,13 @@ func (r *Repository) ReadLease(ctx context.Context, owner, accountID string, lea
 // ReadMappingReceipt checks the exact generated ID, never a substitute mapping
 // with the same sales key. A miss is not proof of a rolled-back commit.
 func (r *Repository) ReadMappingReceipt(ctx context.Context, owner, accountID, id string) error {
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
+	tx, ctx, release, err := r.beginBounded(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	var ok bool
-	err := r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app.warehouse_sku_mapping m JOIN app.procurement_accounts a ON a.id=m.account_id WHERE m.id=$1::uuid AND m.account_id=$2::uuid AND a.owner_user_id=$3::uuid AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$3::uuid))`, id, accountID, owner).Scan(&ok)
+	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app.warehouse_sku_mapping m JOIN app.procurement_accounts a ON a.id=m.account_id WHERE m.id=$1::uuid AND m.account_id=$2::uuid AND a.owner_user_id=$3::uuid AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$3::uuid))`, id, accountID, owner).Scan(&ok)
 	if err != nil {
 		return err
 	}
@@ -157,9 +166,12 @@ func (r *Repository) ReadMappingReceipt(ctx context.Context, owner, accountID, i
 // ListMappedStock is a single local query. The exact mapping and current store
 // relationship are revalidated; no HXY request, order write or fee write occurs.
 func (r *Repository) ListMappedStock(ctx context.Context, owner, accountID, mappingID string) ([]StockRow, error) {
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	rows, err := r.db.Query(ctx, `SELECT c.warehouse_id,c.goods_sku_id,c.goods_id,c.outer_id,c.goods_sku_warehouse_id,c.stock,c.available,c.locked,c.on_way,c.observed_at,c.sync_epoch,c.auth_revision,c.warehouse_revision,c.status,
+	tx, ctx, release, err := r.beginBounded(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	rows, err := tx.Query(ctx, `SELECT c.warehouse_id,c.goods_sku_id,c.goods_id,c.outer_id,c.goods_sku_warehouse_id,c.stock,c.available,c.locked,c.on_way,c.observed_at,c.sync_epoch,c.auth_revision,c.warehouse_revision,c.status,
 (c.status='current' AND a.lease_token IS NULL AND w.status='active' AND c.auth_revision=a.auth_revision AND c.auth_revision=w.auth_revision AND c.warehouse_revision=w.revision AND c.observed_at>=clock_timestamp()-interval '5 minutes')
 FROM app.warehouse_sku_mapping m
 JOIN app.procurement_accounts a ON a.id=m.account_id AND a.status='active' AND a.auth_revision=m.auth_revision
@@ -188,10 +200,13 @@ ORDER BY c.warehouse_id`, owner, accountID, mappingID)
 // ReadSyncReceipt returns only a matching durable last completion. A missing or
 // superseded receipt is UNKNOWN, not permission to retry or infer rollback.
 func (r *Repository) ReadSyncReceipt(ctx context.Context, owner, accountID string, lease Lease, warehouseID, sku string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
+	tx, ctx, release, err := r.beginBounded(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	var outcome string
-	err := r.db.QueryRow(ctx, `SELECT last_sync_receipt->>'outcome' FROM app.procurement_accounts
+	err = tx.QueryRow(ctx, `SELECT last_sync_receipt->>'outcome' FROM app.procurement_accounts
 WHERE id=$1::uuid AND owner_user_id=$2::uuid AND auth_revision=$4 AND last_sync_receipt->>'token'=$3::uuid::text
 AND (last_sync_receipt->>'auth_revision')::bigint=$4 AND (last_sync_receipt->>'epoch')::bigint=$5
 AND last_sync_receipt->>'warehouse'=$6 AND last_sync_receipt->>'sku'=$7 AND credential_revision=$8 AND (last_sync_receipt->>'credential_revision')::bigint=$8

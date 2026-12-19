@@ -497,14 +497,35 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 		hold1.Release()
 		t.Fatal(err)
 	}
-	began := time.Now()
-	_, err = repo.AcquireSyncLease(ctx, owner, account.ID, 20*time.Second)
-	elapsed := time.Since(began)
+	checks := []struct {
+		name string
+		run  func() error
+	}{
+		{"create", func() error { _, e := repo.CreatePendingAccount(ctx, owner, "blocked", origin); return e }},
+		{"get", func() error { _, e := repo.GetAccount(ctx, owner, account.ID); return e }},
+		{"activate", func() error { _, e := repo.ActivateAccount(ctx, owner, account.ID, active.CredentialRevision, "tenant-test", seller, "blocked"); return e }},
+		{"disconnect", func() error { return repo.DisconnectAccount(ctx, owner, account.ID, active.CredentialRevision) }},
+		{"find", func() error { _, e := repo.FindBoundAccount(ctx, owner, "tenant-test", seller); return e }},
+		{"stock", func() error { _, e := repo.ListStock(ctx, owner, account.ID, "sku-1", time.Minute); return e }},
+		{"mapped", func() error { _, e := repo.ListMappedStock(ctx, owner, account.ID, replacement); return e }},
+		{"lease", func() error { _, e := repo.AcquireSyncLease(ctx, owner, account.ID, 20*time.Second); return e }},
+		{"lease receipt", func() error { return repo.ReadLease(ctx, owner, account.ID, lostLease) }},
+		{"mapping receipt", func() error { return repo.ReadMappingReceipt(ctx, owner, account.ID, replacement) }},
+		{"sync receipt", func() error { _, e := repo.ReadSyncReceipt(ctx, owner, account.ID, lostLease, "0007", "sku-1"); return e }},
+	}
+	for _, check := range checks {
+		began := time.Now()
+		err := check.run()
+		elapsed := time.Since(began)
+		if !errors.Is(err, context.DeadlineExceeded) || elapsed > 750*time.Millisecond {
+			hold2.Release()
+			hold1.Release()
+			t.Fatalf("pool budget %s: %v after %v", check.name, err, elapsed)
+		}
+	}
 	hold2.Release()
 	hold1.Release()
-	if !errors.Is(err, context.DeadlineExceeded) || elapsed > time.Second {
-		t.Fatalf("pool budget violated: %v after %v", err, elapsed)
-	}
+	t.Log("A07 R1 eleven pool acquisition paths PASS")
 	t.Log("A07 HTTP pool isolation, SQL lock timeout, pool timeout and lost application receipt PASS")
 	oldLease, err := repo.AcquireSyncLease(ctx, owner, account.ID, 20*time.Second)
 	must(err)
