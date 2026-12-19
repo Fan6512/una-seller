@@ -70,13 +70,15 @@ func (s perfC2TrySink) enqueue(ctx context.Context, e Event) error {
 func perfC2UnknownCommitContention(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		try  bool
+		mode string
 		hold time.Duration
 	}{
-		{"blocking_short", false, 80 * time.Millisecond},
-		{"try_short", true, 80 * time.Millisecond},
-		{"blocking_deadline", false, 600 * time.Millisecond},
-		{"try_deadline", true, 600 * time.Millisecond},
+		{"blocking_short", "blocking", 80 * time.Millisecond},
+		{"try_short", "try", 80 * time.Millisecond},
+		{"blocking_deadline", "blocking", 600 * time.Millisecond},
+		{"try_deadline", "try", 600 * time.Millisecond},
+		{"bounded_short", "bounded", 80 * time.Millisecond},
+		{"bounded_deadline", "bounded", 600 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, p := testDatabase(t)
@@ -100,8 +102,13 @@ func perfC2UnknownCommitContention(t *testing.T) {
 
 			p.Observations = NewReceiptObservations()
 			var sink Sink = perfTrackedSink{p}
-			if tc.try {
+			var bounded *perfC2BoundedSink
+			switch tc.mode {
+			case "try":
 				sink = perfC2TrySink{p}
+			case "bounded":
+				bounded = newPerfC2BoundedSink(p)
+				sink = bounded
 			}
 			h, err := NewReceiverForTopics(testApp, token, sink, []string{testOrder, testShipment})
 			if err != nil {
@@ -195,7 +202,7 @@ func perfC2UnknownCommitContention(t *testing.T) {
 			}
 			results := append([]perfCommercialResult{firstResult}, followers...)
 			summary := perfCommercialReconcile(t, ctx, p, "c2_"+tc.name, requests, results, initial)
-			var ack, busy, other503 int
+			var ack, busy, budget, other503 int
 			var busyA, busyB int
 			for i, result := range results {
 				t.Logf("C2 U4 request case=%s index=%d status=%d reason=%s stage=%s error=%s phases=%s latency=%s",
@@ -211,6 +218,8 @@ func perfC2UnknownCommitContention(t *testing.T) {
 						} else {
 							busyB++
 						}
+					} else if result.reason == "precommit_budget" && bounded != nil {
+						budget++
 					} else if result.reason != "persistence_unresolved" {
 						other503++
 					}
@@ -227,14 +236,27 @@ func perfC2UnknownCommitContention(t *testing.T) {
 			} else if firstResult.status != 200 || summary.requireConfirmed() != nil {
 				t.Fatalf("short control failed: first=%+v summary=%+v", firstResult, summary)
 			}
-			if !deadline && !tc.try && ack != len(requests) {
+			if !deadline && tc.mode != "try" && ack != len(requests) {
 				t.Fatalf("short blocking control did not preserve all ACKs: %d/%d", ack, len(requests))
 			}
-			if tc.try && busy == 0 {
+			if tc.mode == "try" && busy == 0 {
 				t.Fatal("try-lock comparison did not observe guard contention")
 			}
 			if other503 != 0 {
 				t.Fatalf("unexpected other rejection: %d", other503)
+			}
+			if bounded != nil {
+				bounded.assertEvidence(t, tc.name)
+				if bounded.peakWaiting.Load() < 2 {
+					t.Fatal("bounded comparison did not observe concurrent waiters")
+				}
+				if deadline && (summary.uncertain != 1 || budget != 7 || ack != 0 || bounded.commitStarted.Load() != 1) {
+					t.Fatalf("bounded long fault contract: ack=%d budget=%d unknown=%d commits=%d", ack, budget, summary.uncertain, bounded.commitStarted.Load())
+				}
+				if !deadline && (budget != 0 || bounded.commitStarted.Load() != 8) {
+					t.Fatal("bounded short control lost an ACK or commit")
+				}
+				t.Logf("C2 U42 result case=%s ack=%d budget_rejected=%d unknown=%d", tc.name, ack, budget, summary.uncertain)
 			}
 			// Conservation includes any receipt found after an original 503;
 			// it is not counted as an ACK. Distinct synthetic resources must
@@ -251,8 +273,8 @@ func perfC2UnknownCommitContention(t *testing.T) {
 					k.store, k.owner, k.parent, k.app, k.user, k.topic, k.resource)
 				assertCount(t, ctx, p, want, "SELECT count(*) FROM app.meli_notification_jobs WHERE store_id=$1 AND resource_id=$2", k.store, k.resource)
 			}
-			t.Logf("C2 U4 comparison case=%s ack=%d guard_busy=%d busy_store_a=%d busy_store_b=%d other_503=%d original_unknown=%d found=%d absent=%d original_gate_pass=%t",
-				tc.name, ack, busy, busyA, busyB, other503, summary.uncertain, summary.found, summary.absent, summary.requireConfirmed() == nil)
+			t.Logf("C2 U4 comparison case=%s ack=%d guard_busy=%d budget_rejected=%d busy_store_a=%d busy_store_b=%d other_503=%d original_unknown=%d found=%d absent=%d original_gate_pass=%t",
+				tc.name, ack, busy, budget, busyA, busyB, other503, summary.uncertain, summary.found, summary.absent, summary.requireConfirmed() == nil)
 		})
 	}
 }

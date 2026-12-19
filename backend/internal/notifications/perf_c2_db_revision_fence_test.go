@@ -15,6 +15,8 @@ import (
 func TestPERFC2DBRevisionFence(t *testing.T) {
 	t.Run("unknown_failfast", TestPERFC2UnknownFailFastAdmission)
 	t.Run("unknown_commit_contention", perfC2UnknownCommitContention)
+	t.Run("bounded_external_guard", perfC2BoundedExternalGuard)
+	t.Run("bounded_receipt_budget", perfC2BoundedReceiptBudget)
 	t.Run("writer_role_fence", perfC2WriterRoleFence)
 	t.Run("physical_protocol", perfC2PhysicalProtocol)
 	t.Run("intent_protocol", perfC2IntentProtocol)
