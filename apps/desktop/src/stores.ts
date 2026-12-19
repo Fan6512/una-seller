@@ -10,6 +10,8 @@ export type StoreMarketplace = {
   user_id: number | string;
   site_id: string;
   logistic_type: string;
+  business_model?: string;
+  user_product?: boolean;
 };
 
 export type StoreConnection = {
@@ -22,6 +24,9 @@ export type StoreConnection = {
   updated_at: string;
   marketplaces_status: "verified" | "unverified";
   marketplaces: StoreMarketplace[];
+  operation_mode?: "ids_or_fti" | "self_shipping" | "fti" | "cn_fulfillment" | "semi_managed" | "fully_managed" | "local_fulfillment" | "us_fulfillment" | "cross_dock" | "mixed" | "undetermined";
+  listing_mode?: "up" | "legacy_candidate" | "mixed" | "undetermined";
+  // Compatibility route, not the two display dimensions above.
   publication_mode?: "fully_managed" | "standard_up" | "legacy_candidate" | "undetermined";
   publication_mode_checked_at?: string | null;
   publication_evidence?: PublicationEvidence | null;

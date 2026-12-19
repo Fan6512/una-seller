@@ -101,8 +101,8 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 				"user_id": json.Number(sellerID),
 				"site_id": "CBT",
 				"marketplaces": []map[string]any{
-					{"user_id": 123456, "site_id": "MLM", "logistic_type": "remote"},
-					{"user_id": 345678, "site_id": "MLM", "logistic_type": "fulfillment"},
+					{"user_id": 123456, "site_id": "MLM", "logistic_type": "remote", "business_model": "CBT CN International Drop Shipping", "user_product": true},
+					{"user_id": 345678, "site_id": "MLM", "logistic_type": "fulfillment", "business_model": "CBT CN Fulfillment", "user_product": true},
 				},
 			})
 		default:
@@ -151,6 +151,9 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 		store.Marketplaces[0].SiteID != "MLM" || store.Marketplaces[0].UserID.String() != "123456" ||
 		store.Marketplaces[1].SiteID != "MLM" || store.Marketplaces[1].UserID.String() != "345678" {
 		t.Fatalf("CBT parent/child marketplace mapping missing: %+v", store)
+	}
+	if store.OperationMode != "mixed" || store.ListingMode != "up" {
+		t.Fatalf("binding did not separate operation and listing modes: %+v", store)
 	}
 	if autoTagCalls.Load() != 1 || store.PublicationEvidence == nil || store.PublicationMode != "undetermined" {
 		t.Fatalf("new grant did not automatically probe exactly once: calls=%d mode=%s", autoTagCalls.Load(), store.PublicationMode)
@@ -206,6 +209,11 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 	current, err := service.List(ctx, owner1)
 	if err != nil || len(current) != 1 || current[0].PublicationEvidence != nil || autoTagCalls.Load() != 2 {
 		t.Fatalf("failed C0 retained old evidence or retried on List: %+v err=%v calls=%d", current, err, autoTagCalls.Load())
+	}
+
+	if rebound.OperationMode != "mixed" || rebound.ListingMode != "up" ||
+		current[0].OperationMode != "mixed" || current[0].ListingMode != "up" {
+		t.Fatal("optional C0 failure lost the independently persisted binding evidence")
 	}
 
 	if _, err := service.UpdateDisplayName(ctx, owner2, store.ID, "other owner"); !errors.Is(err, ErrStoreNotFound) {

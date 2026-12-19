@@ -1421,6 +1421,11 @@ test("DS-05B actual scope outlet forwards controlled native filters, hides inact
       compileFunction(ts.transpileModule(read("src/storeDisplayName.ts"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, ["exports"])(names);
       return names;
     }
+    if (name === "./storeModes") {
+      const modes = {};
+      compileFunction(ts.transpileModule(read("src/storeModes.ts"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, ["exports"])(modes);
+      return modes;
+    }
     if (name === "./ui") return ui;
     return require(name);
   }, exports);
@@ -1449,7 +1454,10 @@ test("DS-05B actual scope outlet forwards controlled native filters, hides inact
   assert.equal(exports.toolbarStoreLabel(store), "测试店");
   assert.equal(exports.toolbarStoreLabel({ ...store, display_name: "主店", publication_mode_checked_at: "2026-12-07" }), "UP · 主店");
   assert.equal(exports.toolbarStoreLabel({ ...store, publication_mode_checked_at: "2026-12-07" }), "UP · 测试店");
-  assert.equal(exports.toolbarStoreLabel({ ...store, publication_mode: "legacy_candidate", publication_mode_checked_at: "2026-12-07" }), "传统待确认 · 测试店");
+  assert.equal(exports.toolbarStoreLabel({ ...store, publication_mode: "legacy_candidate", publication_mode_checked_at: "2026-12-07" }), "Legacy待核 · 测试店");
+  assert.equal(exports.toolbarStoreLabel({ ...store, operation_mode: "fully_managed", listing_mode: "up" }), "全托 · UP · 测试店");
+  assert.equal(exports.toolbarStoreLabel({ ...store, operation_mode: "ids_or_fti", listing_mode: "up" }), "IDS/FTI待核 · UP · 测试店");
+  assert.equal(exports.toolbarStoreLabel({ ...store, operation_mode: "undetermined", listing_mode: "undetermined", publication_mode_checked_at: "2026-12-07" }), "测试店");
   assert.equal(exports.toolbarStoreLabel({ ...store, nickname: "", publication_mode: "undetermined", publication_mode_checked_at: "2026-12-07" }), "123");
 });
 

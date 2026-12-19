@@ -82,6 +82,8 @@ type Store struct {
 	UpdatedAt                time.Time            `json:"updated_at"`
 	Marketplaces             []Marketplace        `json:"marketplaces"`
 	MarketsStatus            string               `json:"marketplaces_status"`
+	OperationMode            string               `json:"operation_mode"`
+	ListingMode              string               `json:"listing_mode"`
 	PublicationMode          string               `json:"publication_mode"`
 	PublicationModeCheckedAt *time.Time           `json:"publication_mode_checked_at,omitempty"`
 	PublicationEvidence      *PublicationEvidence `json:"publication_evidence,omitempty"`
@@ -366,6 +368,7 @@ func (s *Service) Complete(ctx context.Context, state, code, providerError strin
 			log.Printf("CBT C0 automatic authorization probe failed: %v; manual check remains available", probeErr)
 		}
 	}
+	applyStoreModes(&out)
 	return out, nil
 }
 
@@ -404,6 +407,7 @@ func (s *Service) List(ctx context.Context, owner string) ([]Store, error) {
 			st.PublicationModeCheckedAt = nil
 			st.PublicationEvidence = nil
 		}
+		applyStoreModes(&st)
 		if st.Status == "connected" && st.TokenExpiresAt != nil && !st.TokenExpiresAt.After(time.Now()) {
 			st.Status = "token_expired"
 		}

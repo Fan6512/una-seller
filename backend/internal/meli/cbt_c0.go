@@ -260,10 +260,14 @@ func publicationBusinessModel(v string) string {
 	if v == "" {
 		return "unverified"
 	}
-	if v == "CBT CN Fulfillment Managed" {
+	switch v {
+	case "CBT CN Fulfillment Managed", "CBT CN Fulfillment",
+		"CBT CN International Drop Shipping", "CBT US International Drop Shipping",
+		"CBT Local Fulfillment", "CBT US Fulfillment", "CBT Local Cross Dock":
 		return v
+	default:
+		return "other"
 	}
-	return "other"
 }
 func publicationPricingModel(v string) string {
 	switch v {
@@ -297,7 +301,10 @@ func ClassifyPublicationEvidence(e PublicationEvidence) string {
 		if site.BusinessModel == "CBT CN Fulfillment Managed" {
 			managedCount++
 		}
-		if site.BusinessModel == "other" {
+		// Before the display-only business model allowlist, every non-managed
+		// nonempty model was "other". Retain that routing gate exactly.
+		if site.BusinessModel != "" && site.BusinessModel != "unverified" &&
+			site.BusinessModel != "CBT CN Fulfillment Managed" {
 			hasUnknown = true
 		}
 		if site.UserProduct == "enabled" {

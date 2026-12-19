@@ -15,6 +15,26 @@
 | 图片 | 官方上传是 `POST /pictures/items/upload`，用 multipart 字段 `file` 取得官方图片 ID。UP 创建用 `pictures[].id`。格式与大小按官方规则及目标类目确认。 [图片] [User Products] | `UNVERIFIED` · 获批账号上传权限、处理状态、图片 ID 的复用范围。 |
 | 预检与错误 | `GET /categories/{id}`、`GET /categories/{id}/attributes`、`GET /marketplace/users/cap` 可检查类目、属性和站点额度。全托管文档把 `POST /global/items/validate` 标为仅 staging。发布验证错误含 `error`、`status`、`cause[]`，各 cause 可带 `cause_id/type/code/references/message`。公开示例显示顶层 200 可同时含成功和失败的 `site_items[]`。 [验证] [Legacy] [全托管] [站点结果] | `UNVERIFIED` · 获批测试环境中可用的无创建副作用预检端点、匹配当前账号的错误样本。 |
 
+## 店铺经营模式与商品刊登模式独立合同（AUTH-02 增量，候选）
+
+- 绑定时沿用已有的授权 `GET /marketplace/users/{merchant_id}`，只记录经过审查的 `business_model` 枚举和明确的布尔型 `user_product`，与既有子站点身份一起保存在 owner-scoped `marketplaces` JSONB 内；不增加迁移、不额外发起平台请求。未知值脱敏为 `other`，缺失和格式异常不改变身份核实结果。
+- `GET /api/v1/stores` 独立输出 `operation_mode`（经营方式）与 `listing_mode`（UP / Legacy 候选）。已有 C0 探针成功时使用重新核实的逐站点证据，探针失败时仍可使用当前 OAuth 绑定快照；老店铺可通过已有高级诊断入口手动核实，不在列表读取时增加平台调用。
+- 逐站点一致才输出具体店铺级模式；完全已知但不同则 `mixed`，任一不明或未验证则 `undetermined`。断开或非有效授权状态不把历史模式当成当前已核实信息。两维判断互不影响。
+- `publication_mode`、原 C0 `fully_managed / standard_up / legacy_candidate / undetermined` 继续作为原有安全路由兼容合同，不被新展示标签替代，也不放宽任何发布门禁。新维度不参与官方写权限判定。
+
+| 官方经营枚举 | 独立 operation_mode | 店铺标识 |
+| --- | --- | --- |
+| CBT CN International Drop Shipping | ids_or_fti | IDS/FTI 待区分 |
+| CBT CN Fulfillment | cn_fulfillment | 中国仓（半托对应待实测） |
+| CBT CN Fulfillment Managed | fully_managed | 全托 |
+| CBT US International Drop Shipping | self_shipping | 自发货 |
+| CBT Local Fulfillment | local_fulfillment | 海外仓 |
+| CBT US Fulfillment | us_fulfillment | 美国仓 |
+| CBT Local Cross Dock | cross_dock | 中转 |
+| 缺失、未知 | undetermined | 经营待核 |
+
+`user_product=true` 对应 `listing_mode=up`；显式 false 对应 `legacy_candidate`（不代表 Legacy 写入已获批准）；缺失为未核实。FTI 独立枚举与半托中文招商模式对应关系暂未取到真实账号证据，禁止使用 remote/fulfillment、昵称、UP 标签或猜测自动标记成确定 FTI/半托。界面在实际平台证据可用后可追加识别值，不需要同一店铺重复绑定或重新划分刊登模型。当前没有真实 FTI/半托/全托账号验证，也不启用其专用业务流程。
+
 ## C0 模式识别与店铺映射边界（2026-11-24）
 
 探针现会在脱敏 JSON 中输出 `publication_mode` 与 `mode_evidence_level`，供后续 UNA Seller 店铺模式配置使用：
