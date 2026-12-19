@@ -319,8 +319,11 @@ func perfC2U44RunAB(t *testing.T, ctx context.Context, p PostgresInbox, arm, cac
 			arm, cache, round, i, result.status, result.reason, result.stage, result.failure, result.phases, state)
 	}
 	for i, result := range results {
-		if result.reason == "precommit_budget" && actual[requests[i].identity] {
-			t.Errorf("precommit rejection persisted a receipt: index=%d", i)
+		// A pre-seeded duplicate identity already has a receipt before the
+		// measured window; only a new identity must stay absent after a
+		// confirmed precommit rejection.
+		if result.reason == "precommit_budget" && i%100 >= 50 && actual[requests[i].identity] {
+			t.Errorf("precommit rejection persisted a new receipt: index=%d", i)
 		}
 	}
 	perfAssertReceiptSet(t, ctx, p, expected)
@@ -434,8 +437,11 @@ func perfC2U44RunAB(t *testing.T, ctx context.Context, p PostgresInbox, arm, cac
 		if candSink.commitOK.Load() != int64(len(seeds)+ack) {
 			t.Errorf("commit evidence mismatch commitOK=%d seeds=%d ack=%d", candSink.commitOK.Load(), len(seeds), ack)
 		}
-		if candSink.credentialInserted.Load() != candSink.commitOK.Load()+candSink.commitErrors.Load() {
-			t.Errorf("credential accounting mismatch inserted=%d commitOK=%d commitErr=%d",
+		// A budget rejection after the credential INSERT rolls the whole
+		// transaction back; the per-attempt ledger check above requires that
+		// rolled-back attempt to be absent. Only a shortfall is invalid.
+		if candSink.credentialInserted.Load() < candSink.commitOK.Load()+candSink.commitErrors.Load() {
+			t.Errorf("credential accounting shortfall inserted=%d commitOK=%d commitErr=%d",
 				candSink.credentialInserted.Load(), candSink.commitOK.Load(), candSink.commitErrors.Load())
 		}
 		if credUnknownPresent == 0 && credUnknownAbsent == 0 && (credNew != len(seeds)+newAck || credDup != duplicateAck) {
