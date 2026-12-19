@@ -144,7 +144,7 @@ func TestWB06E1B1EqualRoleDurableSend(t *testing.T) {
 		if err != nil || a.ID == "" {
 			t.Fatalf("%s reserve: %v", lane, err)
 		}
-		count(i+1)
+		count(i + 1)
 		if _, err := copycontrol.ReserveSend(ctx, db, first.Epoch(), policy, "coordinator", newID(), charge); !errors.Is(err, copycontrol.ErrSendPending) {
 			t.Fatalf("cross-lane pending bypass: %v", err)
 		}
