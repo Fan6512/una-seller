@@ -66,6 +66,7 @@ type Service struct {
 	importSourceRequests    importSourceRequestGate
 	probeMu                 sync.Mutex
 	probeNext               map[string]time.Time
+	modeAutoSlots           chan struct{}
 	listingWorkerRequests   listingWorkerRequestGate
 	priceAutomationGate     listingWorkerRequestGate
 	priceAutomationReads    priceAutomationReadGroup
@@ -82,6 +83,12 @@ type Store struct {
 	UpdatedAt                time.Time            `json:"updated_at"`
 	Marketplaces             []Marketplace        `json:"marketplaces"`
 	MarketsStatus            string               `json:"marketplaces_status"`
+	OperationMode            string               `json:"operation_mode"`
+	ListingMode              string               `json:"listing_mode"`
+	OperationModeStatus      string               `json:"operation_mode_status"`
+	OperationModeCheckedAt   *time.Time           `json:"operation_mode_checked_at,omitempty"`
+	OperationModeRetryAt     *time.Time           `json:"operation_mode_retry_at,omitempty"`
+	FTISubtype               string               `json:"fti_subtype"`
 	PublicationMode          string               `json:"publication_mode"`
 	PublicationModeCheckedAt *time.Time           `json:"publication_mode_checked_at,omitempty"`
 	PublicationEvidence      *PublicationEvidence `json:"publication_evidence,omitempty"`
@@ -108,12 +115,13 @@ func NewService(db *pgxpool.Pool, cfg Config) (*Service, error) {
 		client = &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	return &Service{
-		db:           db,
-		cipher:       c,
-		cfg:          cfg,
-		client:       client,
-		authorizeURL: authorizeEndpoint,
-		apiURL:       apiEndpoint,
+		db:            db,
+		cipher:        c,
+		cfg:           cfg,
+		client:        client,
+		authorizeURL:  authorizeEndpoint,
+		apiURL:        apiEndpoint,
+		modeAutoSlots: make(chan struct{}, 4),
 	}, nil
 }
 
@@ -346,35 +354,63 @@ func (s *Service) Complete(ctx context.Context, state, code, providerError strin
 	if _, err := tx.Exec(ctx, `DELETE FROM app.meli_cbt_c0_evidence WHERE store_id=$1::uuid AND owner_user_id=$2::uuid`, out.ID, owner); err != nil {
 		return Store{}, err
 	}
+	auth := AuthorizedStore{
+		SellerID: sid, AccessToken: token.AccessToken, Markets: out.Marketplaces,
+		Verified: out.MarketsStatus == "verified", accessCipher: access, marketsJSON: marketplacesJSON,
+	}
+	// Reserve the independent evidence attempt before exposing the new grant.
+	// Savepoint failure must not invalidate the original successful authorization.
+	var modeLease string
+	if auth.Verified && len(auth.Markets) > 0 {
+		modeTx, modeErr := tx.Begin(ctx)
+		if modeErr == nil {
+			modeLease, modeErr = claimStoreMode(ctx, modeTx, owner, out.ID, auth, nil)
+			if modeErr == nil {
+				modeErr = modeTx.Commit(ctx)
+			} else {
+				_ = modeTx.Rollback(ctx)
+			}
+		}
+		if modeErr != nil {
+			modeLease = ""
+			log.Print("independent store mode lease unavailable after grant")
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Store{}, err
 	}
 	out.PublicationMode = publicationUnverified
-	// The grant is already committed. Optional C0 failure must not make
-	// authorization appear to have failed or cause code replay.
-	if out.MarketsStatus == "verified" && len(out.Marketplaces) > 0 {
-		proof, probeErr := s.probeAfterAuthorization(ctx, owner, out.ID, AuthorizedStore{
-			SellerID: sid, AccessToken: token.AccessToken,
-			Markets: out.Marketplaces, Verified: true,
-			accessCipher: access, marketsJSON: marketplacesJSON,
-		})
+	// Retain the original C0 publication probe contract. Its actual GET
+	// observation may also complete the independent lease without a fourth GET.
+	if auth.Verified && len(auth.Markets) > 0 {
+		proof, probeErr := s.probeAfterAuthorization(ctx, owner, out.ID, auth)
 		if probeErr == nil {
 			out.PublicationMode = proof.Mode
 			out.PublicationModeCheckedAt = &proof.CheckedAt
 			out.PublicationEvidence = &proof
 		} else {
-			log.Printf("CBT C0 automatic authorization probe failed: %v; manual check remains available", probeErr)
+			log.Printf("CBT C0 automatic authorization probe failed: %v; original manual route remains available", probeErr)
+		}
+		if err := s.finishStoreMode(ctx, owner, out.ID, auth, modeLease, proof, probeErr); err != nil {
+			log.Print("independent store mode completion unavailable after grant")
 		}
 	}
+	record, modeErr := readStoreModeRecord(ctx, s.db, owner, out.ID)
+	if modeErr != nil {
+		log.Print("independent store mode readback unavailable after grant")
+	}
+	applyStoreModes(&out, owner, record)
 	return out, nil
 }
 
 func (s *Service) List(ctx context.Context, owner string) ([]Store, error) {
 	rows, err := s.db.Query(ctx, `SELECT c.id::text,c.seller_id,COALESCE(c.nickname,''),COALESCE(c.display_name,''),c.status,c.access_token_expires_at,
  c.updated_at,c.marketplaces_status,c.marketplaces,
- COALESCE(p.publication_mode,'undetermined'),p.checked_at,p.evidence
+ COALESCE(p.publication_mode,'undetermined'),p.checked_at,p.evidence,
+ COALESCE(m.scope_key,''),COALESCE(m.evidence_version,0),COALESCE(m.state,''),m.lease_until,m.retry_at,m.checked_at,m.sites
  FROM app.meli_store_connections c
  LEFT JOIN app.meli_cbt_c0_evidence p ON p.store_id=c.id AND p.owner_user_id=c.owner_user_id
+ LEFT JOIN app.meli_store_mode_checks m ON m.store_id=c.id AND m.owner_user_id=c.owner_user_id
  WHERE c.owner_user_id=$1::uuid ORDER BY c.updated_at DESC,c.id`, owner)
 	if err != nil {
 		return nil, err
@@ -384,9 +420,11 @@ func (s *Service) List(ctx context.Context, owner string) ([]Store, error) {
 	for rows.Next() {
 		var st Store
 		var marketJSON, proofJSON []byte
+		var modeRecord storeModeRecord
 		if err = rows.Scan(&st.ID, &st.SellerID, &st.Nickname, &st.DisplayName, &st.Status,
 			&st.TokenExpiresAt, &st.UpdatedAt, &st.MarketsStatus, &marketJSON,
-			&st.PublicationMode, &st.PublicationModeCheckedAt, &proofJSON); err != nil {
+			&st.PublicationMode, &st.PublicationModeCheckedAt, &proofJSON,
+			&modeRecord.scopeKey, &modeRecord.version, &modeRecord.state, &modeRecord.leaseUntil, &modeRecord.retryAt, &modeRecord.checkedAt, &modeRecord.sitesJSON); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal(marketJSON, &st.Marketplaces); err != nil {
@@ -404,6 +442,7 @@ func (s *Service) List(ctx context.Context, owner string) ([]Store, error) {
 			st.PublicationModeCheckedAt = nil
 			st.PublicationEvidence = nil
 		}
+		applyStoreModes(&st, owner, modeRecord)
 		if st.Status == "connected" && st.TokenExpiresAt != nil && !st.TokenExpiresAt.After(time.Now()) {
 			st.Status = "token_expired"
 		}

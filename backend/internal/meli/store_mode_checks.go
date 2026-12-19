@@ -1,0 +1,199 @@
+package meli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type storeModeQueryRower interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func readStoreModeRecord(ctx context.Context, db storeModeQueryRower, owner, storeID string) (storeModeRecord, error) {
+	var rec storeModeRecord
+	err := db.QueryRow(ctx, `SELECT scope_key,evidence_version,state,lease_until,retry_at,checked_at,sites
+ FROM app.meli_store_mode_checks WHERE store_id=$1::uuid AND owner_user_id=$2::uuid`,
+		storeID, owner).Scan(&rec.scopeKey, &rec.version, &rec.state, &rec.leaseUntil, &rec.retryAt, &rec.checkedAt, &rec.sitesJSON)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return storeModeRecord{}, nil
+	}
+	return rec, err
+}
+
+// Reserve a short durable lease in the same database as the authorization.
+// No connection, row lock or transaction is retained during provider GETs.
+func claimStoreMode(ctx context.Context, db storeModeQueryRower, owner, storeID string, auth AuthorizedStore, invalidAt *time.Time) (string, error) {
+	scope := storeModeScope(owner, storeID, auth.SellerID, auth.Markets)
+	if !auth.Verified || scope == "" {
+		return "", ErrSiteNotAuthorized
+	}
+	var lease string
+	err := db.QueryRow(ctx, `WITH current_store AS (
+ SELECT id,owner_user_id FROM app.meli_store_connections
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND seller_id=$3 AND status='connected'
+ AND access_token_ciphertext=$4 AND marketplaces_status='verified' AND marketplaces=$5::jsonb
+ AND refresh_lock IS NULL AND access_token_expires_at>clock_timestamp()+interval '8 seconds'
+ FOR UPDATE
+ )
+ INSERT INTO app.meli_store_mode_checks AS m
+ (store_id,owner_user_id,scope_key,evidence_version,state,lease_id,lease_until)
+ SELECT id,owner_user_id,$6,$7,'verifying',gen_random_uuid(),clock_timestamp()+interval '30 seconds' FROM current_store
+ ON CONFLICT(store_id) DO UPDATE SET
+ scope_key=EXCLUDED.scope_key,evidence_version=EXCLUDED.evidence_version,state='verifying',
+ lease_id=EXCLUDED.lease_id,lease_until=EXCLUDED.lease_until,retry_at=NULL,checked_at=NULL,sites=NULL
+ WHERE m.owner_user_id=EXCLUDED.owner_user_id
+ AND (m.state<>'verifying' OR m.lease_until<=clock_timestamp())
+ AND (m.scope_key<>EXCLUDED.scope_key OR m.evidence_version<>EXCLUDED.evidence_version
+      OR (m.state<>'verified' AND (m.retry_at IS NULL OR m.retry_at<=clock_timestamp()))
+      OR (m.state='verified' AND m.checked_at=$8::timestamptz))
+ RETURNING lease_id::text`, storeID, owner, auth.SellerID, auth.accessCipher,
+		string(auth.marketsJSON), scope, storeModeEvidenceVersion, invalidAt).Scan(&lease)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return lease, err
+}
+
+// The lease is also a CAS fence. Changed authorization/mapping and expired or
+// superseded attempts cannot persist a success. A failed read leaves no fake evidence.
+func (s *Service) finishStoreMode(ctx context.Context, owner, storeID string, auth AuthorizedStore, lease string, proof PublicationEvidence, probeErr error) error {
+	if lease == "" && probeErr != nil {
+		return nil
+	}
+	var packed *string
+	var checkedAt *time.Time
+	state := "failed"
+	if probeErr == nil {
+		sites := make([]storeModeSite, 0, len(proof.Sites))
+		for _, site := range proof.Sites {
+			sites = append(sites, storeModeSite{site.SiteID, site.LogisticType, site.OfficialBusinessModel, site.UserProduct})
+		}
+		if validStoreModeSites(auth.Markets, sites) && !proof.CheckedAt.IsZero() {
+			raw, err := json.Marshal(sites)
+			if err == nil {
+				value := string(raw)
+				packed, checkedAt, state = &value, &proof.CheckedAt, "verified"
+			}
+		}
+	}
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	// A reauthorization always retains the original publication probe. If
+	// it returned fresh evidence for an already verified scope, use that
+	// observation without initiating another operating-mode request.
+	if lease == "" {
+		if state != "verified" {
+			return nil
+		}
+		_, err := s.db.Exec(finishCtx, `WITH current_store AS (
+ SELECT id,owner_user_id FROM app.meli_store_connections
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND seller_id=$3 AND status='connected'
+ AND access_token_ciphertext=$4 AND marketplaces_status='verified' AND marketplaces=$5::jsonb
+ FOR UPDATE
+ )
+ UPDATE app.meli_store_mode_checks m
+ SET state='verified',lease_id=NULL,lease_until=NULL,retry_at=NULL,checked_at=$8,sites=$9::jsonb
+ FROM current_store c
+ WHERE m.store_id=c.id AND m.owner_user_id=c.owner_user_id AND m.scope_key=$6
+ AND m.evidence_version=$7 AND m.state IN ('verified','failed')
+ AND (m.checked_at IS NULL OR m.checked_at<=$8)`,
+			storeID, owner, auth.SellerID, auth.accessCipher, string(auth.marketsJSON),
+			storeModeScope(owner, storeID, auth.SellerID, auth.Markets), storeModeEvidenceVersion, checkedAt, packed)
+		if err != nil {
+			return errors.New("could not refresh independent store mode evidence")
+		}
+		return nil
+	}
+	command, err := s.db.Exec(finishCtx, `WITH current_store AS (
+ SELECT id,owner_user_id FROM app.meli_store_connections
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND seller_id=$3 AND status='connected'
+ AND access_token_ciphertext=$4 AND marketplaces_status='verified' AND marketplaces=$5::jsonb
+ FOR UPDATE
+ )
+ UPDATE app.meli_store_mode_checks m
+ SET state=$8,lease_id=NULL,lease_until=NULL,
+ retry_at=CASE WHEN $8='failed' THEN clock_timestamp()+interval '5 minutes' ELSE NULL END,
+ checked_at=$9,sites=$10::jsonb
+ FROM current_store c
+ WHERE m.store_id=c.id AND m.owner_user_id=c.owner_user_id AND m.lease_id=$6::uuid
+ AND m.scope_key=$7 AND m.evidence_version=$11 AND m.state='verifying' AND m.lease_until>clock_timestamp()`,
+		storeID, owner, auth.SellerID, auth.accessCipher, string(auth.marketsJSON),
+		lease, storeModeScope(owner, storeID, auth.SellerID, auth.Markets), state, checkedAt, packed, storeModeEvidenceVersion)
+	if err != nil {
+		return errors.New("could not save independent store mode evidence")
+	}
+	if command.RowsAffected() != 1 {
+		return ErrCBTProbeStale
+	}
+	return nil
+}
+
+// EnsureStoreMode is called only for the store management screen, not generic
+// store-list reads. It does not rotate credentials, invoke a platform POST,
+// or update the original publication route/evidence.
+func (s *Service) EnsureStoreMode(ctx context.Context, owner, storeID string) (string, error) {
+	row, err := s.snapshot(ctx, owner, storeID)
+	if err != nil {
+		return "", err
+	}
+	if err := tokenStatusError(row.status); err != nil {
+		return "", err
+	}
+	if row.lock != nil || row.expires == nil || !row.expires.After(time.Now().Add(10*time.Second)) {
+		return "unavailable", nil
+	}
+	auth, err := s.accessFromSnapshot(owner, row)
+	if err != nil {
+		return "", err
+	}
+	if !auth.Verified || storeModeScope(owner, storeID, auth.SellerID, auth.Markets) == "" {
+		return "unavailable", nil
+	}
+	rec, err := readStoreModeRecord(ctx, s.db, owner, storeID)
+	if err != nil {
+		return "", err
+	}
+	st := Store{ID: storeID, SellerID: auth.SellerID, Status: "connected", MarketsStatus: "verified", Marketplaces: auth.Markets}
+	applyStoreModes(&st, owner, rec)
+	if st.OperationModeStatus != "pending" {
+		return st.OperationModeStatus, nil
+	}
+	select {
+	case s.modeAutoSlots <- struct{}{}:
+		defer func() { <-s.modeAutoSlots }()
+	default:
+		return "pending", nil
+	}
+	var invalidAt *time.Time
+	if rec.state == "verified" {
+		invalidAt = rec.checkedAt
+	}
+	lease, err := claimStoreMode(ctx, s.db, owner, storeID, auth, invalidAt)
+	if err != nil {
+		return "", err
+	}
+	if lease == "" {
+		rec, err = readStoreModeRecord(ctx, s.db, owner, storeID)
+		if err != nil {
+			return "", err
+		}
+		applyStoreModes(&st, owner, rec)
+		return st.OperationModeStatus, nil
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	proof, probeErr := s.collectPublicationEvidence(probeCtx, auth)
+	cancel()
+	if err := s.finishStoreMode(ctx, owner, storeID, auth, lease, proof, probeErr); err != nil {
+		return "", err
+	}
+	rec, err = readStoreModeRecord(ctx, s.db, owner, storeID)
+	if err != nil {
+		return "", err
+	}
+	applyStoreModes(&st, owner, rec)
+	return st.OperationModeStatus, nil
+}

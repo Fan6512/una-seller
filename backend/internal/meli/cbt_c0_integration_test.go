@@ -226,6 +226,11 @@ func TestCBTC0PublicationModeOwnerUpsertReauthAndDisconnectPG(t *testing.T) {
 	if err != nil || len(stores) != 1 || stores[0].PublicationMode != "standard_up" || stores[0].PublicationEvidence == nil {
 		t.Fatalf("reauth did not expose current C0: %+v err=%v", stores, err)
 	}
+	if reauth.OperationMode != "self_shipping" || reauth.ListingMode != "up" ||
+		reauth.OperationModeStatus != "verified" || reauth.FTISubtype != "unknown" ||
+		stores[0].OperationMode != "self_shipping" || stores[0].OperationModeStatus != "verified" {
+		t.Fatalf("joint backend classifier did not persist the self-shipping product group: %+v", reauth)
+	}
 	for _, proof := range []*PublicationEvidence{reauth.PublicationEvidence, stores[0].PublicationEvidence} {
 		if len(proof.Sites) != 1 || proof.Sites[0].OfficialBusinessModel != "CBT CN International Drop Shipping" {
 			t.Fatalf("reauth and reopened store list must retain self-shipping evidence: %+v", proof)

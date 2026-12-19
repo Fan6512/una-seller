@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { storeDisplayName } from "../src/storeDisplayName.ts";
-import { storeOperatingModeDescription, storeOperatingModeLabel } from "../src/storeOperatingMode.ts";
+import { storeOperationLabel, storeListingLabel, shouldEnsureStoreMode, storeModeStatusLabel } from "../src/storeModes.ts";
 
 test("custom store display name takes precedence over official nickname", () => {
   assert.equal(storeDisplayName({ display_name: "巴西主店", nickname: "Long CBT Seller Nickname", seller_id: "123" }), "巴西主店");
@@ -20,56 +20,58 @@ test("seller id is the final stable fallback", () => {
 });
 
 const remoteSites = ["MCO", "MLA", "MLB", "MLC", "MLM"];
-const model = "CBT CN International Drop Shipping";
 function storeFixture(source, flow) {
   return {
-    status: "connected",
-    marketplaces_status: "verified",
+    status: "connected", marketplaces_status: "verified",
     marketplaces: remoteSites.map(site_id => ({ site_id, logistic_type: "remote" })),
+    operation_mode: "self_shipping", listing_mode: "up",
+    operation_mode_status: "verified", fti_subtype: "unknown",
     publication_mode: "standard_up",
-    publication_evidence: {
-      sites: remoteSites.map(site_id => ({ site_id, logistic_type: "remote", official_business_model: model })),
-    },
+    publication_evidence: { sites: remoteSites.map(site_id => ({
+      site_id, logistic_type: "remote", official_business_model: "CBT CN International Drop Shipping",
+    })) },
     context: { source, flow },
   };
 }
 
-test("both anonymized store samples show the same operating mode after a store-list round trip", () => {
-  const fixtures = [
+test("both anonymized account fixtures consume the same independent backend product group", () => {
+  for (const fixture of [
     storeFixture("mercadolibre-cbt_open", "cbt-open_self_registration"),
     storeFixture("mercadolibre-cross_border_trade", "cbt-merchant_VIP_SELLER"),
-  ];
-  for (const original of fixtures) {
-    const store = JSON.parse(JSON.stringify(original));
-    assert.equal(storeOperatingModeLabel(store), "自发货");
-    assert.match(storeOperatingModeDescription("自发货"), /产品分组/);
-    assert.match(storeOperatingModeDescription("自发货"), /FTI 独立身份仍待核实/);
-    assert.equal(store.publication_mode, "standard_up");
-    assert.deepEqual(store, original);
+  ]) {
+    const store = JSON.parse(JSON.stringify(fixture));
+    assert.equal(storeOperationLabel(store).short, "自发货");
+    assert.match(storeOperationLabel(store).description, /FTI 独立身份仍待核实/);
+    assert.equal(storeListingLabel(store).short, "UP");
+    assert.equal(store.fti_subtype, "unknown");
+    assert.equal(shouldEnsureStoreMode(store), false);
+    assert.deepEqual(store, fixture);
   }
 });
 
-test("missing, unknown, conflicting or stale store evidence stays unconfirmed", () => {
-  const mutations = [
-    store => { delete store.publication_evidence; },
-    store => { delete store.publication_evidence.sites[0].official_business_model; },
-    store => { store.publication_evidence.sites[0].official_business_model = "unknown"; },
-    store => { store.publication_evidence.sites[0].official_business_model = "CBT CN Fulfillment Managed"; },
-    store => { store.publication_evidence.sites[0].logistic_type = "fulfillment"; },
-    store => { store.publication_evidence.sites[0].site_id = "MLU"; },
-    store => { store.publication_evidence.sites[0].site_id = store.publication_evidence.sites[1].site_id; },
-    store => { store.publication_evidence.sites.pop(); },
-    store => { store.marketplaces_status = "unverified"; },
-    store => { store.status = "disconnected"; },
-    store => { store.status = "token_expired"; },
-  ];
-  for (const mutate of mutations) {
-    const store = storeFixture();
-    mutate(store);
-    assert.equal(storeOperatingModeLabel(store), "待确认", mutate.toString());
-  }
+test("frontend never classifies from old raw C0 fields or registration context", () => {
+  const fixture = storeFixture("mercadolibre-cross_border_trade", "cbt-merchant_VIP_SELLER");
+  const old = { ...fixture, operation_mode: undefined, operation_mode_status: undefined };
+  assert.equal(storeOperationLabel(old).short, "经营待核");
+  assert.equal(shouldEnsureStoreMode(old), false, "old API has no automatic endpoint contract");
+  const unknown = { ...fixture, operation_mode: "undetermined", operation_mode_status: "verified" };
+  assert.equal(storeOperationLabel(unknown).short, "经营待核");
+  assert.equal(shouldEnsureStoreMode(unknown), false, "actual unknown enum is not guessed or repeatedly probed");
+  assert.equal(storeOperationLabel({ ...fixture, operation_mode: "fully_managed" }).short, "全托");
+  assert.equal(storeOperationLabel({ ...fixture, operation_mode: "mixed" }).short, "混合经营");
 });
 
-test("unconfirmed operating mode has no misleading self-shipping assertion", () => {
-  assert.match(storeOperatingModeDescription("待确认"), /尚无完整/);
+test("automatic verification eligibility honors persisted state and retry deadline", () => {
+  const store = storeFixture();
+  const now = Date.parse("2026-12-19T06:00:00Z");
+  const pending = { ...store, operation_mode: "undetermined", operation_mode_status: "pending" };
+  assert.equal(shouldEnsureStoreMode(pending, now), true);
+  assert.equal(shouldEnsureStoreMode({ ...pending, status: "token_expired" }, now), false);
+  assert.equal(shouldEnsureStoreMode({ ...pending, marketplaces_status: "unverified" }, now), false);
+  for (const state of ["verifying", "failed"]) {
+    assert.equal(shouldEnsureStoreMode({ ...pending, operation_mode_status: state, operation_mode_retry_at: "2026-12-19T06:01:00Z" }, now), false);
+    assert.equal(shouldEnsureStoreMode({ ...pending, operation_mode_status: state, operation_mode_retry_at: "2026-12-19T05:59:00Z" }, now), true);
+  }
+  assert.match(storeModeStatusLabel(pending, true), /正在核实/);
+  assert.match(storeModeStatusLabel({ ...pending, operation_mode_status: "failed" }), /核实失败/);
 });
