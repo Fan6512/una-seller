@@ -121,3 +121,28 @@ backend/migrations/0002:52 已启用连接表 RLS，仅凭此不能判断运行�
 隔离 attempt 账本补齐 Acquire失败、Begin不确定、已取得事务句柄的唯一终态；原 HTTP 语义不变，未确认回滚保持UNKNOWN，补充普通SQL异常负控与独立凭据行数核对。最终commit预算在timeout清除及复验之后采样。所有新增代码限_test.go。
 
 阶段1证据分类：P1-01 最新锚点和CI需回填；P1-02 候选已提交待精确CI；P1-03 上述定向盘点及目标合同已记录，完整共同矩阵仍缺动态SQL/外部运维、角色实物、全量投影与双连接反例以及全调用者预算签核。不能将静态源码盘点标为实际安全证明。F02/F05及真实联合写路径保留V1.3.1各自责任阶段。禁止生产接入、提高流量或以合成性能实验替代这些证据。
+
+## 8. P1-01～03 最终增量取证（2026-12-19）
+
+固定绿灯历史 HEAD bbf97915、实际 checkout 77ef8e77（#299 已合并的 c7ae6f3d + PR HEAD），CI 50481685293 / PG17 50481685401 / Windows 50481685296；15/15 常规 job success，两个 SQL 异常负控与 U44/U45 回归通过。最新 main a054e65b 仅在已测合并基线上更新台账，本轮同步并重跑精确候选。保留 ae3f6f6f 的 SQLSTATE 42601 失败证据和更早 UNKNOWN；不扩大性能实验。
+
+### #299 新增锁/删除/权限依赖
+
+| 源码入口 | 实际依赖 | 共同合同 |
+|---|---|---|
+| meli/store_mode_checks.go claimStoreMode | parent FOR UPDATE → mode evidence UPSERT；scope/cipher/mapping/lease CAS | Rank2 父行和授权世代优先；子证据与独立 scope 绑定，不参与刊登模式权限 |
+| 同文件 finishStoreMode（含无 lease 的重绑观察） | parent FOR UPDATE → evidence UPDATE；持久 lease 或旧 checked_at 条件 | 保留旧返回，不将模式证据当作授权世代；旧 lease 和重绑交错须在统一版本化 writer 中复验 |
+| meli/cbt_read_lease.go claim/release | claim parent FOR UPDATE → lease UPSERT；release 单表 owner/store/lease DELETE | 单独释放不反取父行；不得持有子行锁后返回 Rank2；生产角色与旧 lease 版本化合同待联合验证 |
+| meli/oauth.go Complete | 父行 UPSERT 后保存点内清理旧 mode scope | 旧 scope 清理须有删除/世代合同；同值重绑仍需不可复用授权世代 |
+| migrations/0047_store_mode_evidence.sql | 两个复合 FK (store_id,owner_user_id) CASCADE，RLS enabled，PUBLIC revoke | 纳入统一删除与角色矩阵；不得以 CASCADE 作为未来账本释放权威 |
+
+实际 CI 155765043678 已核对迁移后直接引用店铺的 FK 25 项（23 CASCADE、2 默认；旧 23/21 文本盘点不再代表最新目录）。直接店铺 DML 仍为七处；新增子表和父行锁不是直接店铺 DML。
+
+### P1-03 取证候选及保留边界
+
+- 在既有 Race 入口增加真实迁移表权限负控：复合 FK、RLS、PUBLIC、无策略检查，隔离 NOLOGIN 非 owner 角色直接 SELECT/UPDATE 42501，临时 grant 后 RLS 仍零行、管理员正控一行；事务回滚所有角色/授权/数据。
+- 在现有 meli 测试中增加两个真实事务控制反向订单锁后调用实际 updateKnownShipmentOrders 的负控：应复现 40P01 且两事务回滚保持原快照。这是旧路径风险证据，不是生产锁序已修复；正式共同合同仍要求 Rank2→3→4 完整集合声明、物理键全序及重验。
+- 扩展非测试 backend Go AST 调用点盘点到 cmd/migrations 等；分类 literal/nonliteral/other signature 和 Begin/Acquire/批量入口，仅记录源码位置，不输出 SQL 内容或凭据。非字面调用是待追踪候选，不等同已证明完整动态SQL/外部调用覆盖。
+- 上述新增验证均待新精确 CI；生产实际角色继承、外部脚本/DBA、真实部署总预算与旧进程 drain 无法从 GitHub 静态源码证明。生产只读目录取证需确认目标与授权身份：pg_roles/pg_auth_members、pg_class/pg_policy/pg_trigger/pg_proc 权限和依赖目录、实际运行池与调用者清单；不得读取密文/Token/订单数据或执行 DDL/DML。未取证前阶段1 HOLD。
+
+本轮仅 test-only 与矩阵文档，冻结 U44/U45，保持 400ms、8槽、原 CI 门禁及生产运行时不变。不得把隔离角色、受控反例或静态调用点统计宣称为生产切换已完成。

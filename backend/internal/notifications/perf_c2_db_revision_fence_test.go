@@ -31,6 +31,9 @@ func TestPERFC2DBRevisionFence(t *testing.T) {
 	t.Run("legacy_catalog", func(t *testing.T) {
 		perfC2Catalog(t, ctx, p)
 	})
+	t.Run("store_mode_migrated_privileges", func(t *testing.T) {
+		perfC2StoreModeMigratedPrivileges(t, ctx, p)
+	})
 	mustExec(t, ctx, p, `CREATE TABLE public.perf_c2_db_revision (
 		store_id uuid PRIMARY KEY REFERENCES app.meli_store_connections(id) ON DELETE CASCADE,
 		revision bigint NOT NULL CHECK (revision>0))`)

@@ -2,9 +2,10 @@ import { useStoreSitePreferences, type StoreSiteWriteResult } from "./StoreSiteP
 import { isStoreSiteVisible } from "./storeSiteVisibility";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { recordCacheHit } from "./DevelopmentDiagnostics";
-import { cachedStores, checkStoreConnection, disconnectStore, ensureStoreConnection, listStores, probeStorePublicationMode, startStoreAuthorization, updateStoreDisplayName, readableStoreError, type StoreConnection } from "./stores";
+import { cachedStores, checkStoreConnection, disconnectStore, ensureStoreConnection, listStores, ensureStoreOperatingMode, probeStorePublicationMode, startStoreAuthorization, updateStoreDisplayName, readableStoreError, type StoreConnection } from "./stores";
 import { storeDisplayName } from "./storeDisplayName";
 import { sourceSiteLabel } from "./marketplaceLabels";
+import { storeOperationLabel, storeListingLabel, shouldEnsureStoreMode, storeModeStatusLabel, canRecoverPublicationMode } from "./storeModes";
 
 const statusText: Record<StoreConnection["status"], string> = {
   connected: "已连接",
@@ -12,20 +13,6 @@ const statusText: Record<StoreConnection["status"], string> = {
   reauth_required: "需要重新授权",
   refresh_unknown: "续签状态待确认",
   disconnected: "已断开",
-};
-
-const publicationModeNames: Record<string, string> = {
-  fully_managed: "全托管店铺",
-  standard_up: "标准 UP 店铺",
-  legacy_candidate: "传统刊登店铺候选（待确认）",
-  undetermined: "刊登类型待确认",
-};
-
-const publicationModeBadges: Record<string, string> = {
-  standard_up: "UP",
-  legacy_candidate: "传统",
-  fully_managed: "全托",
-  undetermined: "待检测",
 };
 
 export default function StoresPage({ onConnectionChecked }: { onConnectionChecked?: (storeId: string) => void }) {
@@ -44,6 +31,32 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
   const lifecycle = useRef<AbortController>(null);
   const lastLoad = useRef(0);
   const cacheReported = useRef(false);
+  const modeAutoActive = useRef(false);
+  const [modeChecking, setModeChecking] = useState<string | null>(null);
+
+  const autoVerifyModes = useCallback(async (stores: StoreConnection[], signal: AbortSignal) => {
+    if (modeAutoActive.current || signal.aborted) return;
+    const candidates = stores.filter(item => shouldEnsureStoreMode(item));
+    if (!candidates.length) return;
+    modeAutoActive.current = true;
+    try {
+      // Sequential page-scoped checks; durable server admission protects other clients.
+      for (const item of candidates) {
+        if (signal.aborted) return;
+        setModeChecking(item.id);
+        try { await ensureStoreOperatingMode(item.id, signal); }
+        catch { if (signal.aborted) return; }
+      }
+      if (!signal.aborted) {
+        const updated = await listStores(true);
+        if (!signal.aborted) setItems(updated);
+      }
+    } catch { /* preserve the last known store snapshot; next eligible reload retries */ }
+    finally {
+      modeAutoActive.current = false;
+      if (!signal.aborted) setModeChecking(null);
+    }
+  }, []);
 
   const reload = useCallback(async (fresh = false) => {
     const signal = lifecycle.current?.signal;
@@ -60,17 +73,19 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
         void Promise.allSettled(expired.map((item) => ensureStoreConnection(item.id, signal))).then((outcomes) => {
           if (signal.aborted) return;
           const fresh = cachedStores();
-          if (fresh) setItems(fresh);
+          if (fresh) { setItems(fresh); void autoVerifyModes(fresh, signal); }
           const failure = outcomes.find((outcome) => outcome.status === "rejected");
           if (failure) setError(readableStoreError(failure.reason, "暂时无法自动续签"));
         });
+      } else {
+        void autoVerifyModes(result, signal);
       }
     } catch (e) {
       if (!signal?.aborted) setError(readableStoreError(e, "无法读取店铺"));
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
-  }, []);
+  }, [autoVerifyModes]);
 
   useEffect(() => {
     if (!cacheReported.current && cachedStores()) {
@@ -90,6 +105,25 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
     };
   }, [reload]);
 
+  // One page-scoped timer for all pending/retryable stores. Valid evidence
+  // schedules no refresh. Durable server backoff is the authority.
+  useEffect(() => {
+    if (loading || modeChecking !== null) return;
+    const now = Date.now();
+    const deadlines = items.flatMap(item => {
+      if (item.status !== "connected" || item.marketplaces_status !== "verified" || !item.marketplaces.length) return [];
+      if (item.operation_mode_status === "pending") return [now + 60_000];
+      if (item.operation_mode_status === "failed" || item.operation_mode_status === "verifying") {
+        const retryAt = Date.parse(item.operation_mode_retry_at ?? "");
+        return Number.isFinite(retryAt) ? [retryAt + 200] : [];
+      }
+      return [];
+    });
+    if (!deadlines.length) return;
+    const timer = window.setTimeout(() => void reload(true), Math.max(1000, Math.min(...deadlines) - now));
+    return () => window.clearTimeout(timer);
+  }, [items, loading, modeChecking, reload]);
+
   async function authorize() {
     setBusy(true);
     setError("");
@@ -98,7 +132,7 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
     try {
       const url = await startStoreAuthorization();
       setAuthorizationURL(url);
-      setNotice("请在系统浏览器打开下方官方链接，完成卖家授权后系统会自动核实刊登类型一次；返回此处刷新店铺。");
+      setNotice("请在系统浏览器打开下方官方链接，完成卖家授权后系统会自动识别店铺经营模式与 UP/Legacy 刊登模式；返回此处刷新店铺。");
     } catch (e) {
       setError(readableStoreError(e, "无法开始授权"));
     } finally {
@@ -129,24 +163,30 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
       setError(readableStoreError(e, "检查授权失败"));
     } finally {
       const fresh = cachedStores();
-      if (fresh) setItems(fresh);
+      if (fresh) {
+        setItems(fresh);
+        const signal = lifecycle.current?.signal;
+        if (signal && !signal.aborted) void autoVerifyModes(fresh, signal);
+      }
       setBusy(false);
     }
   }
 
-  async function probeMode(item: StoreConnection) {
+  async function recoverPublicationMode(item: StoreConnection) {
+    if (!canRecoverPublicationMode(item) || busy || savingAliasId !== null) return;
     setBusy(true);
     setError("");
     setNotice("");
     try {
       const result = await probeStorePublicationMode(item.id);
-      const fresh = await listStores(true);
-      setItems(fresh);
-      setNotice("完成 CBT C0 只读取证："
-        + (publicationModeNames[result.publication_mode] ?? "尚未确认")
-        + "。仅识别账号刊登模型，官方图片上传和真实发布权限仍需单独验收。");
+      const signal = lifecycle.current?.signal;
+      const refreshed = await listStores(true);
+      if (!signal?.aborted) setItems(refreshed);
+      setNotice(result.publication_mode === "undetermined"
+        ? "刊登路由仍待确认；本次只读取证不代表写入权限。"
+        : "原刊登路由证据已重新核实；不代表写入权限。");
     } catch (e) {
-      setError(readableStoreError(e, "CBT C0 只读取证失败；店铺模式未改变"));
+      setError(readableStoreError(e, "刊登模式核实失败或其他核实正在进行，请稍后重试"));
     } finally {
       setBusy(false);
     }
@@ -242,6 +282,11 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
           {items.map((item) => {
             const siteIds = [...new Set(item.marketplaces.map(site => site.site_id).filter(Boolean))];
             const siteError = siteErrors[item.id];
+            const operation = storeOperationLabel(item);
+            const checking = modeChecking === item.id || item.operation_mode_status === "verifying";
+            const operationShort = checking ? "核实中" : item.operation_mode_status === "paused" ? "已暂停" : item.operation_mode_status === "failed" ? "核实失败"
+              : item.operation_mode_status === "verified" && item.operation_mode === "undetermined" ? "经营未知" : operation.short;
+            const listing = storeListingLabel(item);
             const visibleCount = siteIds.filter(siteId => isStoreSiteVisible(hidden, item.id, siteId)).length;
             return <details key={item.id} className="store-card">
               <summary className="store-card-top">
@@ -251,9 +296,13 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
                     ? ready ? "显示 " + visibleCount + " / " + siteIds.length + " 个站点" : siteIds.length + " 个已核实站点" : "站点待核实"}</span>
                 </span>
                 <span className="store-card-badges">
-                  <span className="store-type-label" title={item.publication_mode_checked_at ? publicationModeNames[item.publication_mode ?? "undetermined"] ?? "刊登类型待确认" : "尚未取得刊登类型证据"}>
-                    <span aria-hidden="true">{item.publication_mode_checked_at ? publicationModeBadges[item.publication_mode ?? "undetermined"] ?? "待检测" : "待检测"}</span>
-                    <span className="una-visually-hidden">{item.publication_mode_checked_at ? publicationModeNames[item.publication_mode ?? "undetermined"] ?? "刊登类型待确认" : "刊登类型待检测"}</span>
+                  <span className="store-type-label" title={operation.description + " · " + storeModeStatusLabel(item, modeChecking === item.id)}>
+                    <span aria-hidden="true">{operationShort}</span>
+                    <span className="una-visually-hidden">经营模式：{operation.description}；{storeModeStatusLabel(item, modeChecking === item.id)}</span>
+                  </span>
+                  <span className="store-type-label" title={listing.description}>
+                    <span aria-hidden="true">{listing.short}</span>
+                    <span className="una-visually-hidden">刊登模式：{listing.description}</span>
                   </span>
                   <span className={"store-status " + (item.status === "connected" ? "store-connected" : "store-attention")}>{statusText[item.status] || "状态未知"}</span>
                 </span>
@@ -337,18 +386,25 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
                   <summary>高级诊断</summary>
                   <p className="store-note">
                     {item.marketplaces_status === "verified"
-                      ? "已核实子账号：" + item.marketplaces.map((site) => site.site_id + "（" + site.user_id + " · " + site.logistic_type + "）").join("、")
+                      ? "绑定时核实的子账号：" + item.marketplaces.map((site) => site.site_id + "（" + site.user_id + " · " + site.logistic_type + "）").join("、")
                       : "当前没有可用的站点映射证据。"}
                   </p>
                   <p className="store-note">
-                    {item.publication_mode_checked_at ? "最近取证：" + new Date(item.publication_mode_checked_at).toLocaleString() : "尚未取得有效刊登类型证据。"}
+                    经营模式：{operation.description} · 刊登模式：{listing.description}
+                  </p>
+                  <p className="store-note" role="status">
+                    {storeModeStatusLabel(item, modeChecking === item.id)}{item.operation_mode_checked_at ? " · " + new Date(item.operation_mode_checked_at).toLocaleString() : ""}
+                  </p>
+                  <p className="store-note">
+                    {item.publication_mode_checked_at ? "最近 C0 取证：" + new Date(item.publication_mode_checked_at).toLocaleString() : "尚未取得有效 C0 刊登路由证据。"}
                   </p>
                   <p className="store-note">C0 是官方只读账号模式识别，不代表具备商品创建或图片上传权限；软件不会修改官方店铺经营模式。</p>
                   <div className="store-card-actions">
                     {item.status !== "disconnected" &&
                       <button type="button" className="refresh-button" disabled={busy || savingAliasId !== null} onClick={() => void check(item)}>检查授权</button>}
-                    {item.status !== "disconnected" &&
-                      <button type="button" className="refresh-button" disabled={busy || savingAliasId !== null} onClick={() => void probeMode(item)}>核实刊登模式</button>}
+                    {canRecoverPublicationMode(item) &&
+                      <button type="button" className="refresh-button" disabled={busy || savingAliasId !== null || checking}
+                        title="仅重新读取原刊登路由证据，不核实经营模式" onClick={() => void recoverPublicationMode(item)}>核实刊登模式</button>}
                     {item.status !== "disconnected" &&
                       <button type="button" className="refresh-button" disabled={busy || savingAliasId !== null} onClick={() => void disconnect(item)}>断开连接</button>}
                   </div>

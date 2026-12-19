@@ -2,6 +2,7 @@ import { createContext, useContext, useState, type FocusEvent, type ReactNode } 
 import { createPortal } from "react-dom";
 import type { StoreConnection } from "./stores";
 import { storeDisplayName } from "./storeDisplayName";
+import { storeToolbarModes } from "./storeModes";
 
 // The toolbar owns layout only. Each business page still owns its selection,
 // authorization, query and draft guard. Standalone pages keep their inline controls.
@@ -14,14 +15,11 @@ export function DesktopToolbarScope({ children, visible = true, inlineClassName 
   return outlet.target ? createPortal(children, outlet.target) : null;
 }
 
-// No guessed UP badge: the mode must have existing read-only evidence.
+// No guessed mode badge: either dimension needs independent evidence.
 export function toolbarStoreLabel(store: StoreConnection) {
   const name = storeDisplayName(store);
-  if (!store.publication_mode_checked_at) return name;
-  const mode = store.publication_mode === "standard_up" ? "UP"
-    : store.publication_mode === "fully_managed" ? "全托"
-      : store.publication_mode === "legacy_candidate" ? "传统待确认" : "";
-  return mode ? mode + " · " + name : name;
+  const modes = storeToolbarModes(store);
+  return modes ? modes + " · " + name : name;
 }
 
 // Focus can land inside the viewport but underneath its sticky toolbar. Only
