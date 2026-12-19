@@ -26,11 +26,11 @@ CREATE TABLE app.wh_b1b_bucket (
     compensation_limit integer NOT NULL CHECK (compensation_limit BETWEEN 0 AND 20000),
     active_limit integer NOT NULL CHECK (active_limit BETWEEN 0 AND envelope),
     envelope integer NOT NULL CHECK (envelope BETWEEN 0 AND 20000),
-    official_used integer NOT NULL DEFAULT 0 CHECK (official_used BETWEEN 0 AND official_limit),
-    compensation_used integer NOT NULL DEFAULT 0 CHECK (compensation_used BETWEEN 0 AND compensation_limit),
-    active_used integer NOT NULL DEFAULT 0 CHECK (active_used BETWEEN 0 AND active_limit),
+    official_used integer NOT NULL DEFAULT 0 CONSTRAINT b1b_official_bound CHECK (official_used BETWEEN 0 AND official_limit),
+    compensation_used integer NOT NULL DEFAULT 0 CONSTRAINT b1b_compensation_bound CHECK (compensation_used BETWEEN 0 AND compensation_limit),
+    active_used integer NOT NULL DEFAULT 0 CONSTRAINT b1b_active_bound CHECK (active_used BETWEEN 0 AND active_limit),
     dead_used integer NOT NULL DEFAULT 0 CHECK (dead_used >= 0),
-    CHECK (active_used + dead_used <= envelope)
+    CONSTRAINT b1b_envelope_bound CHECK (active_used + dead_used <= envelope)
 );
 ALTER TABLE app.wh_b1b_bucket ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON app.wh_b1b_bucket FROM PUBLIC;
@@ -52,7 +52,21 @@ func b1bAdmit(ctx context.Context, tx pgx.Tx, store, owner, parent, child, resou
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp(),$9)
 		ON CONFLICT (store_id,owner_user_id,application_id,notification_user_id,topic,resource_id,event_key)
 		DO NOTHING`, store, owner, parent, testApp, child, testOrder, resource, key, source)
-	if err != nil || tag.RowsAffected() == 0 {
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		// Official and missed-feed share retention; the short-retention
+		// compensation namespace must not silently confirm a collision.
+		var sameClass bool
+		err = tx.QueryRow(ctx, `SELECT (source='compensation')=($8='compensation')
+			FROM app.meli_notification_inbox WHERE store_id=$1 AND owner_user_id=$2
+			  AND application_id=$3 AND notification_user_id=$4 AND topic=$5
+			  AND resource_id=$6 AND event_key=$7`,
+			store, owner, testApp, child, testOrder, resource, key, source).Scan(&sameClass)
+		if err == nil && !sameClass {
+			return errors.New("B1B candidate receipt retention conflict")
+		}
 		return err
 	}
 	tag, err = tx.Exec(ctx, `
@@ -142,7 +156,11 @@ func TestWHPerfB1BReceiptJobConservation(t *testing.T) {
 		err := b1bAdmit(ctx, tx, testStoreA, testOwnerA, testParentA, testChildA, resource, key, source)
 		if capacity {
 			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+			if !errors.As(err, &pgErr) || pgErr.Code != "23514" ||
+				(pgErr.ConstraintName != "b1b_official_bound" &&
+					pgErr.ConstraintName != "b1b_compensation_bound" &&
+					pgErr.ConstraintName != "b1b_active_bound" &&
+					pgErr.ConstraintName != "b1b_envelope_bound") {
 				t.Fatalf("expected ledger check violation, got %v", err)
 			}
 			exec("ROLLBACK TO SAVEPOINT b1b_admit")
@@ -173,23 +191,71 @@ func TestWHPerfB1BReceiptJobConservation(t *testing.T) {
 	want(testStoreB, 0, 0, 0, 0) // no implicit borrowing
 	admit("100", k3, "compensation", false)
 	want(testStoreA, 2, 1, 1, 0)
-	// Terminal conversion uses the UPDATE's affected row count.
-	exec(`WITH moved AS (
-		UPDATE app.meli_notification_jobs SET dead_at=clock_timestamp()
-		WHERE store_id=$1 AND application_id=$2 AND dead_at IS NULL AND resource_id='100'
-		RETURNING store_id,owner_user_id,application_id
-	) UPDATE app.wh_b1b_bucket b SET active_used=active_used-1,dead_used=dead_used+1
-		FROM moved m WHERE (b.store_id,b.owner_user_id,b.application_id)=(m.store_id,m.owner_user_id,m.application_id)`,
-		testStoreA, testApp)
+	// A cross-retention collision must not confirm a short-lived receipt
+	// as a durable official duplicate (or vice versa).
+	exec("SAVEPOINT b1b_source")
+	if err := b1bAdmit(ctx, tx, testStoreA, testOwnerA, testParentA, testChildA, "100", k1, "compensation"); err == nil {
+		t.Fatal("expected retention class conflict")
+	}
+	exec("ROLLBACK TO SAVEPOINT b1b_source")
+	exec("RELEASE SAVEPOINT b1b_source")
+	want(testStoreA, 2, 1, 1, 0)
+
+	// Two independent resources in bucket B expose UPDATE FROM's
+	// multiple-source-row trap. Group actual affected rows before debiting.
+	for _, resource := range []string{"100", "200"} {
+		if err := b1bAdmit(ctx, tx, testStoreB, testOwnerB, testParentB, testChildB, resource, k1, "webhook"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want(testStoreB, 2, 0, 2, 0)
+	terminal := func(store string) {
+		t.Helper()
+		var moved, recorded int
+		err := tx.QueryRow(ctx, `WITH moved AS (
+			UPDATE app.meli_notification_jobs SET dead_at=clock_timestamp(),lease_token=NULL,lease_until=NULL
+			WHERE store_id=$1 AND application_id=$2 AND dead_at IS NULL
+			RETURNING store_id,owner_user_id,application_id
+		), delta AS (
+			SELECT store_id,owner_user_id,application_id,count(*)::integer AS n FROM moved
+			GROUP BY store_id,owner_user_id,application_id
+		), recorded AS (
+			UPDATE app.wh_b1b_bucket b SET active_used=active_used-m.n,dead_used=dead_used+m.n
+			FROM delta m WHERE (b.store_id,b.owner_user_id,b.application_id)=(m.store_id,m.owner_user_id,m.application_id)
+			RETURNING m.n
+		) SELECT (SELECT count(*) FROM moved),COALESCE((SELECT sum(n) FROM recorded),0)`,
+			store, testApp).Scan(&moved, &recorded)
+		if err != nil || moved != recorded {
+			t.Fatalf("terminal moved=%d recorded=%d err=%v", moved, recorded, err)
+		}
+	}
+	terminal(testStoreA)
 	want(testStoreA, 2, 1, 0, 1)
-	// Idempotent terminal reapplication cannot debit active again.
-	exec(`WITH moved AS (
-		UPDATE app.meli_notification_jobs SET dead_at=clock_timestamp()
-		WHERE store_id=$1 AND application_id=$2 AND dead_at IS NULL AND resource_id='100'
-		RETURNING store_id,owner_user_id,application_id
-	) UPDATE app.wh_b1b_bucket b SET active_used=active_used-1,dead_used=dead_used+1
-		FROM moved m WHERE (b.store_id,b.owner_user_id,b.application_id)=(m.store_id,m.owner_user_id,m.application_id)`,
-		testStoreA, testApp)
+	terminal(testStoreA)
 	want(testStoreA, 2, 1, 0, 1)
+	terminal(testStoreB)
+	want(testStoreB, 2, 0, 0, 2)
+
+	// Only actual expired dead rows release the original bucket envelope.
+	exec(`UPDATE app.meli_notification_jobs SET dead_at=clock_timestamp()-interval '31 days'
+		WHERE store_id=$1 AND resource_id='100'`, testStoreB)
+	var removed, debited int
+	err = tx.QueryRow(ctx, `WITH removed AS (
+		DELETE FROM app.meli_notification_jobs
+		WHERE store_id=$1 AND application_id=$2 AND dead_at<clock_timestamp()-interval '30 days'
+		RETURNING store_id,owner_user_id,application_id
+	), delta AS (
+		SELECT store_id,owner_user_id,application_id,count(*)::integer AS n FROM removed
+		GROUP BY store_id,owner_user_id,application_id
+	), debited AS (
+		UPDATE app.wh_b1b_bucket b SET dead_used=dead_used-m.n FROM delta m
+		WHERE (b.store_id,b.owner_user_id,b.application_id)=(m.store_id,m.owner_user_id,m.application_id)
+		RETURNING m.n
+	) SELECT (SELECT count(*) FROM removed),COALESCE((SELECT sum(n) FROM debited),0)`,
+		testStoreB, testApp).Scan(&removed, &debited)
+	if err != nil || removed != 1 || debited != 1 {
+		t.Fatalf("dead prune removed=%d debited=%d err=%v", removed, debited, err)
+	}
+	want(testStoreB, 2, 0, 0, 1)
 	t.Log("B1B first slice: real migrated receipt/job rows; duplicate, merge, fixed bucket denial, rollback and A-to-D conservation")
 }
