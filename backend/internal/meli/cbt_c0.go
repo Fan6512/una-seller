@@ -25,11 +25,12 @@ type PublicationEvidence struct {
 }
 
 type PublicationSiteEvidence struct {
-	SiteID        string `json:"site_id"`
-	LogisticType  string `json:"logistic_type"`
-	BusinessModel string `json:"business_model"`
-	PricingModel  string `json:"pricing_model"`
-	UserProduct   string `json:"user_product"`
+	SiteID                string `json:"site_id"`
+	LogisticType          string `json:"logistic_type"`
+	BusinessModel         string `json:"business_model"`
+	OfficialBusinessModel string `json:"official_business_model,omitempty"`
+	PricingModel          string `json:"pricing_model"`
+	UserProduct           string `json:"user_product"`
 }
 
 const publicationUnverified = "undetermined"
@@ -202,7 +203,8 @@ func (s *Service) collectPublicationEvidence(ctx context.Context, auth Authorize
 		seen[key] = true
 		evidence.Sites = append(evidence.Sites, PublicationSiteEvidence{
 			SiteID: m.SiteID, LogisticType: m.LogisticType,
-			BusinessModel: publicationBusinessModel(m.BusinessModel),
+			BusinessModel:         publicationBusinessModel(m.BusinessModel),
+			OfficialBusinessModel: officialBusinessModel(m.BusinessModel),
 			PricingModel:  publicationPricingModel(m.PricingModel),
 			UserProduct:   publicationCapability(m.UserProduct),
 		})
@@ -265,6 +267,20 @@ func publicationBusinessModel(v string) string {
 	}
 	return "other"
 }
+// officialBusinessModel preserves only documented values, independently of routing.
+func officialBusinessModel(v string) string {
+	switch v {
+	case "CBT CN International Drop Shipping", "CBT US International Drop Shipping",
+		"CBT CN Fulfillment", "CBT CN Fulfillment Managed", "CBT US Fulfillment",
+		"CBT Local Fulfillment", "CBT Local Cross Dock":
+		return v
+	case "":
+		return "unverified"
+	default:
+		return "unknown"
+	}
+}
+
 func publicationPricingModel(v string) string {
 	switch v {
 	case "price", "listing_price", "net_proceeds":
