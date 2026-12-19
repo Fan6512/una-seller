@@ -261,7 +261,7 @@ func TestInferenceRequiresExplicitC0Evidence(t *testing.T) {
 		{"up_tag", "present", "enabled", []marketplaceEvidence{{BusinessModel: unverified, LogisticType: "remote", UserProduct: "enabled"}}, "standard_up"},
 		{"up_tag_without_marketplace_flag", "present", "enabled", []marketplaceEvidence{{BusinessModel: unverified, LogisticType: "remote", UserProduct: unverified}}, "undetermined"},
 		{"up_conflicting_disabled", "present", "enabled", []marketplaceEvidence{{BusinessModel: unverified, UserProduct: "disabled"}}, "undetermined"},
-		{"legacy_not_confirmed", "absent", "enabled", []marketplaceEvidence{{BusinessModel: unverified, UserProduct: "disabled"}}, "legacy_candidate"},
+		{"legacy_not_confirmed", "absent", "enabled", []marketplaceEvidence{{BusinessModel: unverified, UserProduct: "disabled"}}, "undetermined"},
 		{"unknown_business_model", "present", "enabled", []marketplaceEvidence{{BusinessModel: "unrecognized:CBT CN Unfamiliar", UserProduct: "enabled"}}, "undetermined"},
 		{"selling_disabled", "present", "disabled", []marketplaceEvidence{{BusinessModel: "CBT CN Fulfillment Managed"}}, "undetermined"},
 		{"selling_unverified", "present", unverified, []marketplaceEvidence{{BusinessModel: "CBT CN Fulfillment Managed"}}, "undetermined"},
