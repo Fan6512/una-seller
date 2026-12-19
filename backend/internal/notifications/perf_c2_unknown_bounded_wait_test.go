@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // U4.2 is a single-process, test-only candidate. The real receiver's eight
@@ -33,6 +34,9 @@ type perfC2BoundedSink struct {
 	busyProbes        atomic.Int64
 	commitStarted     atomic.Int64
 	minCommitBudgetNS atomic.Int64
+	serverTimeout     bool // U4.3 isolated arm only
+	statementAborts   atomic.Int64
+	lockAborts        atomic.Int64
 }
 
 func newPerfC2BoundedSink(p PostgresInbox) *perfC2BoundedSink {
@@ -142,7 +146,38 @@ func (s *perfC2BoundedSink) attempt(ctx, prep context.Context, cutoff time.Time,
 	if prep.Err() != nil || !time.Now().Before(cutoff) {
 		return rejectBudget()
 	}
+	if s.serverTimeout {
+		// Leave 50ms before the existing preparation cutoff for a server
+		// error to reach the client. This does not reset the outer deadline.
+		remaining := time.Until(cutoff) - 50*time.Millisecond
+		if remaining < time.Millisecond {
+			return rejectBudget()
+		}
+		lock := min(remaining, 150*time.Millisecond)
+		if _, err := tx.Exec(prep, `SELECT set_config('statement_timeout',$1,true),
+			set_config('lock_timeout',$2,true)`,
+			pgx.QueryExecModeExec, fmt.Sprint(remaining.Milliseconds())+"ms", fmt.Sprint(lock.Milliseconds())+"ms"); err != nil {
+			return false, err
+		}
+	}
 	if _, err := enqueueReceiptOutcome(prep, tx, e, "webhook", webhookReceiptSQL, pgx.QueryExecModeExec); err != nil {
+		var pgErr *pgconn.PgError
+		if s.serverTimeout && errors.As(err, &pgErr) && (pgErr.Code == "57014" || pgErr.Code == "55P03") {
+			// Require server error, still-live request context, and affirmative
+			// ROLLBACK. Missing evidence remains persistence_unresolved.
+			if ctx.Err() != nil {
+				return false, err
+			}
+			if rollbackErr := tx.Rollback(ctx); rollbackErr != nil {
+				return false, fmt.Errorf("U4.3 rollback unconfirmed: %w", rollbackErr)
+			}
+			if pgErr.Code == "57014" {
+				s.statementAborts.Add(1)
+			} else {
+				s.lockAborts.Add(1)
+			}
+			return false, errC2PrecommitBudget
+		}
 		if prep.Err() != nil {
 			return rejectBudget()
 		}
@@ -156,6 +191,17 @@ func (s *perfC2BoundedSink) attempt(ctx, prep context.Context, cutoff time.Time,
 	}
 	for old := s.minCommitBudgetNS.Load(); (old == 0 || remaining.Nanoseconds() < old) &&
 		!s.minCommitBudgetNS.CompareAndSwap(old, remaining.Nanoseconds()); old = s.minCommitBudgetNS.Load() {
+	}
+	if s.serverTimeout {
+		// Transaction-local statement timeout otherwise also applies to
+		// COMMIT. Remove it before rechecking the original reserve.
+		if _, err := tx.Exec(prep, "SELECT set_config('statement_timeout','0',true), set_config('lock_timeout','0',true)", pgx.QueryExecModeExec); err != nil {
+			return false, err
+		}
+		remaining = time.Until(cutoff.Add(perfC2CommitReserve))
+		if prep.Err() != nil || remaining < perfC2CommitReserve {
+			return rejectBudget()
+		}
 	}
 	s.commitStarted.Add(1)
 	return false, tx.Commit(ctx) // Any error here remains UNKNOWN.
