@@ -22,5 +22,5 @@ export function storeOperatingModeLabel(store: StoreModeEvidence): "自发货" |
 export function storeOperatingModeDescription(label: "自发货" | "待确认"): string {
   return label === "自发货"
     ? "产品分组：包含中国跨境 IDS 与 FTI；当前官方枚举无法区分普通 IDS 与 FTI，FTI 独立身份仍待核实"
-    : "尚无完整且匹配当前授权站点的经营模式证据；系统将在满足条件时自动核实";
+    : "尚无完整且匹配当前授权站点的经营模式证据";
 }
