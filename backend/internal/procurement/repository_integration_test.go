@@ -6,8 +6,12 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -130,7 +134,7 @@ func TestPUR01B1APostgresFourTableContract(t *testing.T) {
 	must(db.QueryRow(ctx, "INSERT INTO app.users(id) VALUES(gen_random_uuid()) RETURNING id::text").Scan(&owner))
 	must(db.QueryRow(ctx, "INSERT INTO app.users(id) VALUES(gen_random_uuid()) RETURNING id::text").Scan(&other))
 	const seller, child = "9000000000000000001", "9000000000000000002"
-	const markets = `[{"user_id":9000000000000000002,"site_id":"MLM","logistic_type":"remote"}]`
+	const markets = `[{"user_id":9000000000000000002,"site_id":"MLM","logistic_type":"remote"},{"user_id":9000000000000000003,"site_id":"MLB","logistic_type":"remote"}]`
 	must(db.QueryRow(ctx, `INSERT INTO app.meli_store_connections(owner_user_id,seller_id,status,access_token_ciphertext,refresh_token_ciphertext,access_token_expires_at,marketplaces,marketplaces_status)
 VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jsonb,'verified') RETURNING id::text`, owner, seller, []byte("synthetic-token"), markets).Scan(&storeID))
 	const origin = "https://jiahong.huoxiaoyi.com/api/open/developer_platform"
@@ -234,6 +238,15 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 	if !((a == nil && errors.Is(b, ErrConflict)) || (b == nil && errors.Is(a, ErrConflict))) {
 		t.Fatalf("concurrent mapping confirmation: %v / %v", a, b)
 	}
+	// A second sales site shares the same physical SKU without duplicating cache rows.
+	crossSite := in
+	crossSite.SiteID = "MLB"
+	crossSite.ChildSellerID = "9000000000000000003"
+	crossSite.ItemID = "MLB123"
+	crossSite.ExpectedRevision = 0
+	crossSite.ExpectedMappingID = ""
+	crossSiteID, err := repo.ConfirmMapping(ctx, owner, owner, crossSite, evidenceFor(crossSite))
+	must(err)
 	lease1, err := repo.AcquireSyncLease(ctx, owner, account.ID, 20*time.Second)
 	must(err)
 	_, err = repo.AcquireSyncLease(ctx, owner, account.ID, 20*time.Second)
@@ -268,6 +281,39 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 	must(err)
 	if len(mapped) != 1 || !mapped[0].UsableNow || mapped[0].GoodsSKUID != "sku-2" {
 		t.Fatal("mapping projection did not return exact current stock")
+	}
+	crossRows, err := repo.ListMappedStock(ctx, owner, account.ID, crossSiteID)
+	must(err)
+	if len(crossRows) != 1 || !crossRows[0].UsableNow || crossRows[0].GoodsSKUID != "sku-2" {
+		t.Fatal("cross-site mapping failed to share physical stock")
+	}
+	var count int
+	must(db.QueryRow(ctx, "SELECT count(*) FROM app.warehouse_stock_cache WHERE account_id=$1::uuid AND warehouse_id='0007' AND goods_sku_id='sku-2'", account.ID).Scan(&count))
+	if count != 1 {
+		t.Fatal("cross-site mapping duplicated stock")
+	}
+	otherAccount, err := repo.CreatePendingAccount(ctx, other, "Separate stock", origin)
+	must(err)
+	_, err = repo.ActivateAccount(ctx, other, otherAccount.ID, 1, "tenant-other", "other-customer", "other-secret")
+	must(err)
+	otherDirectory, err := repo.AcquireSyncLease(ctx, other, otherAccount.ID, 20*time.Second)
+	must(err)
+	must(repo.UpsertWarehouses(ctx, other, otherAccount.ID, otherDirectory, []Warehouse{{ID: "0007"}}))
+	otherLease, err := repo.AcquireSyncLease(ctx, other, otherAccount.ID, 20*time.Second)
+	must(err)
+	otherQty := int64(17)
+	otherRow := row2
+	otherRow.Available = &otherQty
+	must(repo.PublishWarehouseSnapshot(ctx, other, otherAccount.ID, "0007", otherLease, 1, []StockRow{otherRow}, true))
+	otherStock, err := repo.ListStock(ctx, other, otherAccount.ID, "sku-2", 5*time.Minute)
+	must(err)
+	if len(otherStock) != 1 || otherStock[0].Available == nil || *otherStock[0].Available != 17 {
+		t.Fatal("second account stock missing")
+	}
+	mapped, err = repo.ListMappedStock(ctx, owner, account.ID, replacement)
+	must(err)
+	if len(mapped) != 1 || mapped[0].Available == nil || *mapped[0].Available != 0 {
+		t.Fatal("second account overwrote first account")
 	}
 	mapped, err = repo.ListMappedStock(ctx, other, account.ID, replacement)
 	must(err)
@@ -331,6 +377,65 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 	if len(got) != 1 || got[0].UsableNow || got[0].Available == nil || *got[0].Available != 0 {
 		t.Fatal("partial observation erased previous fact or marked it current")
 	}
+	// Mock HTTP runs only after the short lease transaction releases the pool.
+	var held atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if db.Stat().AcquiredConns() != 0 {
+			held.Store(true)
+		}
+		if req.URL.Query().Get("page") == "1" {
+			_, _ = io.WriteString(w, `{"page":1,"total":2,"rows":[{"goodsId":"goods-1","goodsSkuId":"sku-1","available":9}]}`)
+			return
+		}
+		// Delay the second page until the caller's context expires.
+		<-req.Context().Done()
+	}))
+	defer server.Close()
+	readPage := func(ctx context.Context, page int) (io.ReadCloser, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s?page=%d", server.URL, page), nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			return nil, err
+		}
+		return resp.Body, nil
+	}
+	slow, stopSlow := context.WithTimeout(ctx, 400*time.Millisecond)
+	failedLease, err := repo.refreshIsolatedWarehouse(slow, owner, account.ID, "0007", 3, readPage)
+	stopSlow()
+	expect(err, ErrInvalid)
+	if held.Load() {
+		t.Fatal("database connection held during mock HTTP")
+	}
+	outcome, err := repo.ReadSyncReceipt(ctx, owner, account.ID, failedLease, "0007", "")
+	must(err)
+	if outcome != "stale" {
+		t.Fatal("partial network failure did not record stale receipt")
+	}
+	got, err = repo.ListStock(ctx, owner, account.ID, "sku-1", 5*time.Minute)
+	must(err)
+	if len(got) != 1 || got[0].UsableNow || got[0].Available == nil || *got[0].Available != 0 {
+		t.Fatal("partial page published or erased old observation")
+	}
+	// Simulate a lost application receipt AFTER a real PostgreSQL commit.
+	lostLease, err := repo.AcquireSyncLease(ctx, owner, account.ID, 20*time.Second)
+	must(err)
+	tx, txCtx, release, err := repo.beginBounded(ctx)
+	must(err)
+	err = finishLease(txCtx, lostCommitAck{Tx: tx}, account.ID, lostLease, "0007", "sku-1", "stale")
+	release()
+	expect(err, ErrCommitUnknown)
+	outcome, err = repo.ReadSyncReceipt(ctx, owner, account.ID, lostLease, "0007", "sku-1")
+	must(err)
+	if outcome != "stale" {
+		t.Fatal("lost commit receipt not resolved")
+	}
+	_, err = repo.ReadSyncReceipt(ctx, owner, account.ID, lostLease, "0007", "sku-2")
+	expect(err, ErrCommitUnknown)
+	_, err = repo.ReadSyncReceipt(ctx, other, account.ID, lostLease, "0007", "sku-1")
+	expect(err, ErrCommitUnknown)
 	// Both pool connections are occupied: acquire must time out rather than wait indefinitely.
 	hold1, err := db.Acquire(ctx)
 	must(err)
@@ -379,4 +484,15 @@ WHERE n.nspname='app' AND c.relrowsecurity AND c.relname IN ('procurement_accoun
 	if rlsCount != 4 {
 		t.Fatalf("RLS enabled on %d of 4 tables", rlsCount)
 	}
+}
+
+// lostCommitAck exercises the real commit and the production commitBounded
+// error classification, without claiming a network-level disconnect.
+type lostCommitAck struct{ pgx.Tx }
+
+func (tx lostCommitAck) Commit(ctx context.Context) error {
+	if err := tx.Tx.Commit(ctx); err != nil {
+		return err
+	}
+	return io.ErrUnexpectedEOF
 }

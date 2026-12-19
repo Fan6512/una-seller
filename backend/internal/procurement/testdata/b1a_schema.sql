@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS app.procurement_accounts (
  credential_revision bigint NOT NULL DEFAULT 1 CHECK(credential_revision>0),
  auth_revision bigint NOT NULL DEFAULT 1 CHECK(auth_revision>0),
  lease_token uuid, lease_until timestamptz, sync_epoch bigint NOT NULL DEFAULT 0 CHECK(sync_epoch>=0),
+ last_sync_receipt jsonb CHECK(last_sync_receipt IS NULL OR jsonb_typeof(last_sync_receipt)='object'),
  updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  CHECK((canonical_tenant IS NULL)=(external_account_id IS NULL)),
  CHECK(canonical_tenant IS NULL OR (canonical_tenant !~ '[[:space:][:cntrl:]]' AND octet_length(canonical_tenant) BETWEEN 1 AND 128)),

@@ -160,7 +160,7 @@ func (r *Repository) UpsertWarehouses(ctx context.Context, owner, accountID stri
 			return e
 		}
 	}
-	return finishLease(ctx, tx, accountID, lease)
+	return finishLease(ctx, tx, accountID, lease, "", "", "directory")
 }
 func (r *Repository) ConfirmMapping(ctx context.Context, owner, confirmedBy string, in MappingInput, evidence mappingEvidence) (string, error) {
 	if confirmedBy != owner || !evidence.matches(in) || in.ExpectedRevision < 0 || (in.ExpectedRevision == 0) != (in.ExpectedMappingID == "") || !sitePattern.MatchString(in.SiteID) || !validID(in.ParentSellerID) || !validID(in.ChildSellerID) || !validID(in.ItemID) || !validID(in.GoodsID) || !validID(in.GoodsSKUID) || !validID(in.VariantKey) || (in.VariantKey != "single" && !variationPattern.MatchString(in.VariantKey)) || !validID(in.LogisticType) || len(in.LogisticType) > 40 || len(in.SpecSummary) > 1024 || (in.OuterID != nil && !validID(*in.OuterID)) || (in.UnitCostCNY != nil && !moneyPattern.MatchString(*in.UnitCostCNY)) {
@@ -330,7 +330,7 @@ func (r *Repository) publishSnapshot(ctx context.Context, owner, accountID, ware
 		if _, e = tx.Exec(ctx, `UPDATE app.warehouse_stock_cache SET status='stale' WHERE account_id=$1::uuid AND warehouse_id=$2 AND ($3::text='' OR goods_sku_id=$3)`, accountID, warehouseID, targetSKU); e != nil {
 			return e
 		}
-		return finishLease(ctx, tx, accountID, lease)
+		return finishLease(ctx, tx, accountID, lease, warehouseID, targetSKU, "stale")
 	}
 	ordered := append([]StockRow(nil), items...)
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].GoodsSKUID < ordered[j].GoodsSKUID })
@@ -344,7 +344,7 @@ func (r *Repository) publishSnapshot(ctx context.Context, owner, accountID, ware
 			if _, e = tx.Exec(ctx, `UPDATE app.warehouse_stock_cache SET status='stale' WHERE account_id=$1::uuid AND warehouse_id=$2 AND ($3::text='' OR goods_sku_id=$3)`, accountID, warehouseID, targetSKU); e != nil {
 				return e
 			}
-			if e = finishLease(ctx, tx, accountID, lease); e != nil {
+			if e = finishLease(ctx, tx, accountID, lease, warehouseID, targetSKU, "identity_conflict"); e != nil {
 				return e
 			}
 			return ErrConflict
@@ -364,11 +364,11 @@ func (r *Repository) publishSnapshot(ctx context.Context, owner, accountID, ware
 	if e != nil {
 		return e
 	}
-	return finishLease(ctx, tx, accountID, lease)
+	return finishLease(ctx, tx, accountID, lease, warehouseID, targetSKU, "published")
 }
 
-func finishLease(ctx context.Context, tx pgx.Tx, accountID string, lease Lease) error {
-	tag, err := tx.Exec(ctx, `UPDATE app.procurement_accounts SET lease_token=NULL,lease_until=NULL WHERE id=$1::uuid AND lease_token=$2::uuid AND sync_epoch=$3 AND auth_revision=$4 AND lease_until>clock_timestamp()`, accountID, lease.Token, lease.Epoch, lease.AuthRevision)
+func finishLease(ctx context.Context, tx pgx.Tx, accountID string, lease Lease, warehouseID, sku, outcome string) error {
+	tag, err := tx.Exec(ctx, `UPDATE app.procurement_accounts SET lease_token=NULL,lease_until=NULL,last_sync_receipt=jsonb_build_object('token',$2::uuid,'epoch',$3::bigint,'auth_revision',$4::bigint,'warehouse',$5::text,'sku',$6::text,'outcome',$7::text) WHERE id=$1::uuid AND lease_token=$2::uuid AND sync_epoch=$3 AND auth_revision=$4 AND lease_until>clock_timestamp()`, accountID, lease.Token, lease.Epoch, lease.AuthRevision, warehouseID, sku, outcome)
 	if err != nil {
 		return err
 	}

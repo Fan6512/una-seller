@@ -175,3 +175,28 @@ ORDER BY c.warehouse_id`, owner, accountID, mappingID)
 	}
 	return out, rows.Err()
 }
+
+// ReadSyncReceipt returns only a matching durable last completion. A missing or
+// superseded receipt is UNKNOWN, not permission to retry or infer rollback.
+func (r *Repository) ReadSyncReceipt(ctx context.Context, owner, accountID string, lease Lease, warehouseID, sku string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	var outcome string
+	err := r.db.QueryRow(ctx, `SELECT last_sync_receipt->>'outcome' FROM app.procurement_accounts
+WHERE id=$1::uuid AND owner_user_id=$2::uuid AND auth_revision=$4 AND last_sync_receipt->>'token'=$3::uuid::text
+AND (last_sync_receipt->>'auth_revision')::bigint=$4 AND (last_sync_receipt->>'epoch')::bigint=$5
+AND last_sync_receipt->>'warehouse'=$6 AND last_sync_receipt->>'sku'=$7
+AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$2::uuid)`, accountID, owner, lease.Token, lease.AuthRevision, lease.Epoch, warehouseID, sku).Scan(&outcome)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrCommitUnknown
+	}
+	if err != nil {
+		return "", err
+	}
+	switch outcome {
+	case "directory", "published", "stale", "identity_conflict":
+		return outcome, nil
+	default:
+		return "", ErrCommitUnknown
+	}
+}
