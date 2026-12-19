@@ -81,6 +81,7 @@ type perfC2U44AttemptRecord struct {
 	Kind              string
 	Outcome           string
 	CredentialOutcome string
+	CredentialWritten bool
 }
 
 type perfC2U44RequestTiming struct {
@@ -117,6 +118,8 @@ type perfC2U44CombinedSink struct {
 	credentialFailures      atomic.Int64
 	minCommitBudgetNS       atomic.Int64
 	nextAttempt             atomic.Int32
+
+	issued, acquireFailed, beginFailed, begun atomic.Int64
 
 	mu      sync.Mutex
 	ledger  []perfC2U44AttemptRecord
@@ -212,24 +215,16 @@ func (s *perfC2U44CombinedSink) recordUnconfirmedRollback(attemptID int32, scope
 	})
 }
 
-func (s *perfC2U44CombinedSink) rejectBudget(ctx context.Context, tx pgx.Tx, attemptID int32, scope perfIdentity, outcome string, timing perfC2U44AttemptTiming) (bool, error, perfC2U44AttemptTiming) {
-	if err := tx.Rollback(ctx); err != nil {
-		// Without affirmative ROLLBACK, preserve UNKNOWN and record the attempt.
-		s.recordUnconfirmedRollback(attemptID, scope, outcome)
-		return false, fmt.Errorf("U4.4 precommit rollback not confirmed: %w", err), timing
-	}
-	s.budgetRollbacks.Add(1)
-	s.record(perfC2U44AttemptRecord{Attempt: attemptID, Identity: scope, Epoch: s.epoch, Kind: "precommit_budget_rollback", Outcome: outcome, CredentialOutcome: outcome})
-	return false, errC2PrecommitBudget, timing
-}
-
 func (s *perfC2U44CombinedSink) attempt(ctx, prep context.Context, cutoff time.Time, e Event, scope perfIdentity) (bool, error, perfC2U44AttemptTiming) {
 	var timing perfC2U44AttemptTiming
 	attemptID := s.nextAttempt.Add(1)
+	s.issued.Add(1)
 	acquireStart := time.Now()
 	conn, err := s.p.DB.Acquire(prep)
 	timing.Acquire = time.Since(acquireStart)
 	if err != nil {
+		s.acquireFailed.Add(1)
+		s.record(perfC2U44AttemptRecord{Attempt: attemptID, Identity: scope, Epoch: s.epoch, Kind: "acquire_no_connection"})
 		if prep.Err() != nil {
 			return false, errC2PrecommitBudget, timing // No connection, no write.
 		}
@@ -240,15 +235,62 @@ func (s *perfC2U44CombinedSink) attempt(ctx, prep context.Context, cutoff time.T
 	defer conn.Release()
 	tx, err := conn.Begin(prep)
 	if err != nil {
+		s.beginFailed.Add(1)
+		s.record(perfC2U44AttemptRecord{Attempt: attemptID, Identity: scope, Epoch: s.epoch, Kind: "begin_unconfirmed_unknown"})
 		return false, err, timing
 	}
-	defer tx.Rollback(ctx)
+	s.begun.Add(1)
+	terminal := false
+	credentialWritten := false
+	fallbackOutcome := ""
+	finish := func(kind, outcome string) {
+		if terminal {
+			panic("duplicate U4.4 attempt terminal record")
+		}
+		terminal = true
+		s.record(perfC2U44AttemptRecord{
+			Attempt: attemptID, Identity: scope, Epoch: s.epoch,
+			Kind: kind, Outcome: outcome, CredentialOutcome: outcome,
+			CredentialWritten: credentialWritten,
+		})
+	}
+	unconfirmed := func(outcome string) {
+		s.unconfirmedRollbacks.Add(1)
+		finish("rollback_unconfirmed_unknown", outcome)
+	}
+	// Every transaction with a returned handle has exactly one terminal
+	// record. Unexpected early errors keep their original HTTP outcome;
+	// affirmative rollback is evidence, not a new HTTP classification.
+	defer func() {
+		if terminal {
+			return
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			unconfirmed(fallbackOutcome)
+			return
+		}
+		finish("error_rollback_confirmed", fallbackOutcome)
+	}()
+	defer func() {
+		if terminal {
+			_ = tx.Rollback(ctx)
+		}
+	}()
+	rejectBudget := func(outcome string) (bool, error, perfC2U44AttemptTiming) {
+		if err := tx.Rollback(ctx); err != nil {
+			unconfirmed(outcome)
+			return false, fmt.Errorf("U4.4 precommit rollback not confirmed: %w", err), timing
+		}
+		s.budgetRollbacks.Add(1)
+		finish("precommit_budget_rollback", outcome)
+		return false, errC2PrecommitBudget, timing
+	}
 	// Per-attempt guard (Rank 1) is taken before the legacy global admission
 	// guard. The attempt id is unique, so this cannot contend with or invert
 	// the order of the existing admission lock.
 	if _, err := tx.Exec(prep, `SELECT pg_advisory_xact_lock($1,$2::int)`, int32(perfC2U44AttemptLockClass), attemptID); err != nil {
 		if prep.Err() != nil {
-			return s.rejectBudget(ctx, tx, attemptID, scope, "", timing)
+			return rejectBudget("")
 		}
 		return false, err, timing
 	}
@@ -261,7 +303,7 @@ func (s *perfC2U44CombinedSink) attempt(ctx, prep context.Context, cutoff time.T
 	timing.Admission = time.Since(admissionStart)
 	if err != nil {
 		if prep.Err() != nil {
-			return s.rejectBudget(ctx, tx, attemptID, scope, "", timing)
+			return rejectBudget("")
 		}
 		return false, err, timing
 	}
@@ -270,23 +312,23 @@ func (s *perfC2U44CombinedSink) attempt(ctx, prep context.Context, cutoff time.T
 	}
 	if !acquired {
 		if err := tx.Rollback(ctx); err != nil {
-			s.recordUnconfirmedRollback(attemptID, scope, "")
+			unconfirmed("")
 			return false, err, timing
 		}
 		s.busyProbes.Add(1)
 		s.busyRollbacks.Add(1)
-		s.record(perfC2U44AttemptRecord{Attempt: attemptID, Identity: scope, Epoch: s.epoch, Kind: "busy_rollback"})
+		finish("busy_rollback", "")
 		return true, nil, timing
 	}
 	if prep.Err() != nil || !time.Now().Before(cutoff) {
-		return s.rejectBudget(ctx, tx, attemptID, scope, "", timing)
+		return rejectBudget("")
 	}
 	if s.serverTimeout {
 		// Leave 50ms before the existing preparation cutoff for a server
 		// error to reach the client. This does not reset the outer deadline.
 		remaining := time.Until(cutoff) - 50*time.Millisecond
 		if remaining < time.Millisecond {
-			return s.rejectBudget(ctx, tx, attemptID, scope, "", timing)
+			return rejectBudget("")
 		}
 		lock := min(remaining, 150*time.Millisecond)
 		if _, err := tx.Exec(prep, `SELECT set_config('statement_timeout',$1,true),
@@ -311,24 +353,25 @@ func (s *perfC2U44CombinedSink) attempt(ctx, prep context.Context, cutoff time.T
 			}
 			if ctx.Err() != nil {
 				s.clientDeadlineDuringSQL.Add(1)
-				s.record(perfC2U44AttemptRecord{Attempt: attemptID, Identity: scope, Epoch: s.epoch, Kind: "server_error_client_deadline_unknown"})
+				finish("server_error_client_deadline_unknown", "")
 				return false, err, timing
 			}
 			if rollbackErr := tx.Rollback(ctx); rollbackErr != nil {
-				s.recordUnconfirmedRollback(attemptID, scope, "")
+				unconfirmed("")
 				return false, fmt.Errorf("U4.4 rollback unconfirmed: %w", rollbackErr), timing
 			}
 			s.serverRollbacks.Add(1)
-			s.record(perfC2U44AttemptRecord{Attempt: attemptID, Identity: scope, Epoch: s.epoch, Kind: "server_timeout_rollback"})
+			finish("server_timeout_rollback", "")
 			return false, errC2PrecommitBudget, timing
 		}
 		if prep.Err() != nil {
-			return s.rejectBudget(ctx, tx, attemptID, scope, "", timing)
+			return rejectBudget("")
 		}
 		return false, err, timing
 	}
 	// The independent attempt credential is written in the same transaction
 	// as the receipt/job. A rollback therefore leaves no partial credential.
+	fallbackOutcome = string(outcome)
 	credentialStart := time.Now()
 	tag, err := tx.Exec(prep, perfC2U44CredentialSQL,
 		attemptID, scope.store, scope.owner, scope.parent, scope.app, scope.user,
@@ -336,7 +379,7 @@ func (s *perfC2U44CombinedSink) attempt(ctx, prep context.Context, cutoff time.T
 	timing.Credential = time.Since(credentialStart)
 	if err != nil {
 		if prep.Err() != nil {
-			return s.rejectBudget(ctx, tx, attemptID, scope, "", timing)
+			return rejectBudget("")
 		}
 		return false, err, timing
 	}
@@ -344,15 +387,13 @@ func (s *perfC2U44CombinedSink) attempt(ctx, prep context.Context, cutoff time.T
 		s.credentialFailures.Add(1)
 		return false, errors.New("U4.4 credential scope mismatch"), timing
 	}
+	credentialWritten = true
 	s.credentialInserted.Add(1)
 	// Receipt SQL, credential and guard acquisition must fit before the
 	// cutoff. No fresh timeout is created for COMMIT.
 	remaining := time.Until(cutoff.Add(perfC2CommitReserve))
 	if prep.Err() != nil || remaining < perfC2CommitReserve {
-		return s.rejectBudget(ctx, tx, attemptID, scope, string(outcome), timing)
-	}
-	for old := s.minCommitBudgetNS.Load(); (old == 0 || remaining.Nanoseconds() < old) &&
-		!s.minCommitBudgetNS.CompareAndSwap(old, remaining.Nanoseconds()); old = s.minCommitBudgetNS.Load() {
+		return rejectBudget(string(outcome))
 	}
 	if s.serverTimeout {
 		// Transaction-local statement timeout otherwise also applies to
@@ -362,8 +403,11 @@ func (s *perfC2U44CombinedSink) attempt(ctx, prep context.Context, cutoff time.T
 		}
 		remaining = time.Until(cutoff.Add(perfC2CommitReserve))
 		if prep.Err() != nil || remaining < perfC2CommitReserve {
-			return s.rejectBudget(ctx, tx, attemptID, scope, string(outcome), timing)
+			return rejectBudget(string(outcome))
 		}
+	}
+	for old := s.minCommitBudgetNS.Load(); (old == 0 || remaining.Nanoseconds() < old) &&
+		!s.minCommitBudgetNS.CompareAndSwap(old, remaining.Nanoseconds()); old = s.minCommitBudgetNS.Load() {
 	}
 	commitStart := time.Now()
 	s.commitStarted.Add(1)
@@ -373,11 +417,11 @@ func (s *perfC2U44CombinedSink) attempt(ctx, prep context.Context, cutoff time.T
 		// Any COMMIT error remains UNKNOWN; the credential readback never
 		// rewrites the original classification.
 		s.commitErrors.Add(1)
-		s.record(perfC2U44AttemptRecord{Attempt: attemptID, Identity: scope, Epoch: s.epoch, Kind: "commit_unknown", Outcome: string(outcome), CredentialOutcome: string(outcome)})
+		finish("commit_unknown", string(outcome))
 		return false, err, timing
 	}
 	s.commitOK.Add(1)
-	s.record(perfC2U44AttemptRecord{Attempt: attemptID, Identity: scope, Epoch: s.epoch, Kind: "committed", Outcome: string(outcome), CredentialOutcome: string(outcome)})
+	finish("committed", string(outcome))
 	return false, nil, timing
 }
 
@@ -418,6 +462,45 @@ func (s *perfC2U44CombinedSink) assertEvidence(t *testing.T, name string) {
 	if s.busyRollbacks.Load() != s.busyProbes.Load() {
 		t.Fatalf("U4.4 busy probe rollback evidence mismatch: probes=%d rollbacks=%d", s.busyProbes.Load(), s.busyRollbacks.Load())
 	}
+	ledger := s.snapshotLedger()
+	seen := make(map[int32]bool, len(ledger))
+	var acquiredFailed, beginFailed, begun, committed, commitUnknown, credentialWritten int64
+	for _, rec := range ledger {
+		if seen[rec.Attempt] {
+			t.Fatalf("duplicate attempt terminal: %d", rec.Attempt)
+		}
+		seen[rec.Attempt] = true
+		switch rec.Kind {
+		case "acquire_no_connection":
+			acquiredFailed++
+		case "begin_unconfirmed_unknown":
+			beginFailed++
+		case "committed":
+			begun++
+			committed++
+		case "commit_unknown":
+			begun++
+			commitUnknown++
+		case "busy_rollback", "precommit_budget_rollback", "server_timeout_rollback",
+			"error_rollback_confirmed", "rollback_unconfirmed_unknown", "server_error_client_deadline_unknown":
+			begun++
+		default:
+			t.Fatalf("unknown attempt terminal: %q", rec.Kind)
+		}
+		if rec.CredentialWritten {
+			credentialWritten++
+		}
+	}
+	if int64(len(ledger)) != s.issued.Load() || acquiredFailed != s.acquireFailed.Load() ||
+		beginFailed != s.beginFailed.Load() || begun != s.begun.Load() ||
+		acquiredFailed+beginFailed+begun != s.issued.Load() ||
+		committed != s.commitOK.Load() || commitUnknown != s.commitErrors.Load() ||
+		committed+commitUnknown != s.commitStarted.Load() || credentialWritten != s.credentialInserted.Load() {
+		t.Fatalf("attempt ledger conservation: issued=%d rows=%d acquire_failed=%d begin_failed=%d begun=%d committed=%d commit_unknown=%d credential_written=%d",
+			s.issued.Load(), len(ledger), acquiredFailed, beginFailed, begun, committed, commitUnknown, credentialWritten)
+	}
+	t.Logf("C2 P1 attempt conservation issued=%d acquire_failed=%d begin_failed=%d begun=%d committed=%d commit_unknown=%d credential_written=%d",
+		s.issued.Load(), acquiredFailed, beginFailed, begun, committed, commitUnknown, credentialWritten)
 	minBudget := time.Duration(s.minCommitBudgetNS.Load())
 	if s.commitStarted.Load() > 0 && minBudget < perfC2CommitReserve {
 		t.Fatalf("U4.4 commit reserve violated: %s", minBudget)
@@ -544,6 +627,46 @@ func perfC2U44Combined(t *testing.T) {
 		}
 	})
 
+	// Real SQL exceptions before COMMIT must create exactly one terminal
+	// record and leave no receipt/job/credential residue.
+	t.Run("unexpected_sql_terminal", func(t *testing.T) {
+		for i, tc := range []struct {
+			name, table, resource string
+		}{
+			{"receipt", "app.meli_notification_inbox", "49999591"},
+			{"credential", "public.perf_c2_u44_attempt", "49999592"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				mustExec(t, ctx, p, `CREATE FUNCTION public.perf_c2_p1_reject() RETURNS trigger LANGUAGE plpgsql AS $
+					BEGIN RAISE EXCEPTION 'P1 injected SQL exception'; END; $`)
+				defer mustExec(t, ctx, p, "DROP FUNCTION public.perf_c2_p1_reject()")
+				mustExec(t, ctx, p, "CREATE TRIGGER perf_c2_p1_reject BEFORE INSERT ON "+tc.table+
+					" FOR EACH ROW WHEN (NEW.resource_id='"+tc.resource+"') EXECUTE FUNCTION public.perf_c2_p1_reject()")
+				defer mustExec(t, ctx, p, "DROP TRIGGER perf_c2_p1_reject ON "+tc.table)
+				event := "c2-p1-" + tc.name
+				req := perfCommercialRequest{perfEventIdentity(testStoreA, testOwnerA, testParentA, testChildA, testOrder, tc.resource, event), event}
+				sink := newPerfC2U44CombinedSink(p, perfC2U44SingleScope(req.identity), true, int32(800+i*50))
+				h, err := NewReceiverForTopics(testApp, token, sink, []string{testOrder})
+				if err != nil {
+					t.Fatal(err)
+				}
+				results, _, _ := perfCommercialRun(t, ctx, perfTracked(h), []perfCommercialRequest{req}, 0, 1)
+				if results[0].status != http.StatusServiceUnavailable || results[0].reason != "persistence_unresolved" {
+					t.Fatalf("unexpected SQL error changed original response: %+v", results[0])
+				}
+				ledger := sink.snapshotLedger()
+				if len(ledger) != 1 || ledger[0].Kind != "error_rollback_confirmed" || sink.commitStarted.Load() != 0 {
+					t.Fatalf("unexpected SQL terminal evidence: %+v", ledger)
+				}
+				if perfC2U44ReadAttempt(t, ctx, p, ledger[0].Attempt, req.identity, 1) != "absent_unknown" {
+					t.Fatal("failed transaction left attempt credential")
+				}
+				perfC2U44AssertReceiptJob(t, ctx, p, req.identity, 0)
+				sink.assertEvidence(t, "p1_"+tc.name)
+			})
+		}
+	})
+
 	// 1. External guard contention under the combined arm: short hold must
 	// recover and commit with a credential; long hold must exhaust the
 	// precommit budget without COMMIT, receipt, job or credential residue.
@@ -636,7 +759,7 @@ func perfC2U44Combined(t *testing.T) {
 						if state != "accepted_new" {
 							t.Fatalf("committed attempt credential=%s", state)
 						}
-					case "busy_rollback", "precommit_budget_rollback", "rollback_unconfirmed_unknown":
+					case "busy_rollback", "precommit_budget_rollback", "rollback_unconfirmed_unknown", "acquire_no_connection", "begin_unconfirmed_unknown", "error_rollback_confirmed":
 						if state != "absent_unknown" {
 							t.Fatalf("rolled back attempt left credential: %s", state)
 						}

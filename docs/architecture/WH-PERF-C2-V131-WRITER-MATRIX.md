@@ -103,3 +103,21 @@ backend/migrations/0002:52 已启用连接表 RLS，仅凭此不能判断运行�
 - writer_role_fence：在隔离数据库回滚事务创建非登录候选角色、继承组、非表所有者 SECURITY DEFINER owner、FORCE RLS 和受限版本化函数；旧直接/继承/间接写先做正控，撤权后精确 42501，新角色无直接 DML，旧 epoch 零写、正确 epoch 仅一笔。实际生产角色、跨连接旧事务排空、真实旧二进制、全部 writer/FK/trigger 均未证明。候选角色与表仅 test-only，不是迁移。
 - 物流投影隐式锁反例：order notification 先 upsert 一个订单，再由同运单回退路径寻找其他订单，两个事务可能各自持有不同订单后再交叉等待。阶段1要求提前声明真实订单/运单全集、实际物理键最强模式全序，取锁后重新发现及比较全集；变化则整笔回滚，不允许在持有 Rank4 后扩展前序锁集。实际 LocalWriter/手工同步/物流回退路径的双连接验证尚待交付。
 - F-02/F-05 保持原责任阶段，真实持久化、连接预算、旧二进制拒写、全部 writer 及隐式锁仍 HOLD。无 R3、无性能调参、无生产接线。
+
+## 7. P1 收口补充矩阵（固定 main b8797dc4，2026-12-19）
+
+状态：源码增量盘点完成于下列范围；阶段1 EXIT HOLD。沿用 V1.3.1，冻结 U4.4/U4.5 性能实验，不引入新生产参数。
+
+| 入口/实际依赖 | 固定源码证据 | 共同合同及缺口 |
+|---|---|---|
+| API HTTP、账户服务、媒体、Webhook、Worker、补偿 | cmd/api/main.go:248–327 共用 store.DB；collections/store.go Open 固定 MaxConns=3 | 纳入全调用者连接预算；不以实验4连接代替源码3连接；实际部署角色/连接拓扑待只读取证 |
+| orderGET 协调器 | meli/order_coordination.go:107–159，Begin 后 app advisory guard，官方 GET 生命周期持有事务，独立2s清理写 cooldown 后提交 | 保留现行权威；计入长连接占用；阶段4混合负载验证，禁止提前拆除 |
+| CLI migrate / missed-feeds-replay / billing probes | cmd/api/main.go:48–69 声明入口；migrate 另开 collections.Open/Apply；replay 共享真实 inbox | 迁移 owner 与运行角色分离；replay 进入同一 writer/epoch 合同；探针调用链和运维外部入口未全量验证 |
+| CBT scan probe | cmd/cbt-scan-probe/main.go:56–83 独立只读池 MaxConns=2 | 属额外调用者，不计为生产主池容量；真实角色与只读强制待核验 |
+| 订单/物流投影 | meli/order_notifications.go:163–173、291–309；updateKnownShipmentOrders 先锁定已有关联订单后逐个 UPDATE；order_shipment.go:233–269 FOR SHARE 父行后更新订单 | 确认现有反序风险；目标先声明全体父行、订单、运单/关联集合，按 Rank2→3→4 全序加锁并复验，发现新增依赖整笔回滚；双连接真实投影负控尚未执行 |
+| 采购映射（main 新增 #295） | procurement/repository.go:196–244，beginBounded 后 meli_store_connections FOR UPDATE，再采购账户 FOR UPDATE，再映射 | 不属于新增店铺直接 DML，仍是跨域父行锁调用者；纳入 Rank2 父行优先、采购子对象依赖与共享预算。B1A 隔离库测试不等于生产接线，本 PR 不改采购源码 |
+| 运维、动态SQL、数据库角色 | 仓库入口有 scripts/ops/issue57-remote-preflight.sh、deploy/una-seller、迁移目录；实际生产 DBA/外部脚本/GRANT/RLS/触发器执行身份无法由静态树排除 | 未受控调用者计入风险；不宣称完整 writer inventory；仅经授权只读目录证据和真实受限身份负控后关闭 |
+
+隔离 attempt 账本补齐 Acquire失败、Begin不确定、已取得事务句柄的唯一终态；原 HTTP 语义不变，未确认回滚保持UNKNOWN，补充普通SQL异常负控与独立凭据行数核对。最终commit预算在timeout清除及复验之后采样。所有新增代码限_test.go。
+
+阶段1证据分类：P1-01 最新锚点和CI需回填；P1-02 候选已提交待精确CI；P1-03 上述定向盘点及目标合同已记录，完整共同矩阵仍缺动态SQL/外部运维、角色实物、全量投影与双连接反例以及全调用者预算签核。不能将静态源码盘点标为实际安全证明。F02/F05及真实联合写路径保留V1.3.1各自责任阶段。禁止生产接入、提高流量或以合成性能实验替代这些证据。
