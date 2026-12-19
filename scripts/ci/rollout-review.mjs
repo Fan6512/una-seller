@@ -17,15 +17,26 @@ export function inventory(scope){
  result.set('CI lane · Desktop browser and build',scope.desktop);
  return result;
 }
+// Parse an actual output record, not the echoed shell command. Require exactly
+// one record, bound to the reviewed run, attempt and checkout.
+function checkoutRecord(log,expected){
+ assert(typeof log==='string','missing-checkout-log');
+ const records=log.split(/\r?\n/).map(line=>line.replace(/^\uFEFF?\d{4}-\d{2}-\d{2}T[\d:.]+Z /,'')).filter(line=>line.startsWith('ci_checkout='));
+ assert(records.length===1,'missing-or-duplicate-checkout-log');
+ const m=/^ci_checkout=([a-f0-9]{40}) run=([1-9]\d*) attempt=([1-9]\d*)$/.exec(records[0]);
+ assert(m&&m[1]===expected.checkout&&m[2]===String(expected.runId)&&m[3]===String(expected.attempt),'wrong-checkout-log-identity');
+}
 export function verify(expected,run,jobs,observation){
- assert(expected.repository===REPO&&id(expected.runId)&&id(expected.attempt)&&id(expected.workflowId)&&sha(expected.head)&&sha(expected.checkout)&&sha(expected.base)&&sha(expected.workflowBlob),'invalid-review-contract');
+ assert(expected.repository===REPO&&id(expected.runId)&&id(expected.attempt)&&id(expected.workflowId)&&sha(expected.head)&&sha(expected.checkout)&&sha(expected.base)&&sha(expected.workflowBlob)&&sha(expected.headTree),'invalid-review-contract');
  assert(['push','pull_request'].includes(expected.event),'invalid-event');
  assert(expected.event!=='push'||expected.checkout===expected.head,'push-checkout-mismatch');
  assert(observation?.workflowBlob===expected.workflowBlob,'workflow-bytes-mismatch');
  assert(observation?.latestAttempt===expected.attempt,'stale-attempt');
+ assert(observation.checkoutTree===expected.headTree,'checkout-tree-mismatch');
  assert(run.id===expected.runId&&run.run_attempt===expected.attempt&&run.workflow_id===expected.workflowId&&run.path==='.github/workflows/ci.yml'&&run.event===expected.event&&run.head_sha===expected.head&&run.repository?.full_name===REPO&&run.head_repository?.full_name===REPO&&run.status==='completed'&&run.conclusion==='success','run-identity-or-result');
  assert(expected.event!=='push'||run.head_branch==='main','not-main-push');
  if(expected.event==='pull_request'){
+   assert(Array.isArray(observation.checkoutParents)&&observation.checkoutParents.length===2&&observation.checkoutParents[0]===expected.base&&observation.checkoutParents[1]===expected.head,'checkout-parent-mismatch');
    assert(id(expected.pr)&&Array.isArray(run.pull_requests)&&run.pull_requests.some(p=>p.number===expected.pr&&p.head?.sha===expected.head&&p.base?.sha===expected.base&&p.base?.ref==='main'),'pr-base-head-mismatch');
  }
  const wanted=inventory(expected.scope);
@@ -38,14 +49,18 @@ export function verify(expected,run,jobs,observation){
    seen.add(j.name);
    const required=wanted.get(j.name);
    assert(j.conclusion===(required?'success':'skipped'),'job-result');
-   if(required&&!['Go Backend','Desktop Frontend'].includes(j.name)){
-     assert(Array.isArray(j.steps)&&j.steps.filter(s=>s.name==='Verify actual checkout identity'&&s.conclusion==='success').length===1,'missing-checkout-step');
-     assert(observation.checkoutEvidence?.[String(j.id)]===expected.checkout,'missing-or-wrong-checkout-log');
+   if(required){
+     const aggregate={'Go Backend':'Verify applicable backend lane results','Desktop Frontend':'Verify applicable desktop lane results'}[j.name];
+     const stepName=aggregate||'Verify actual checkout identity';
+     const steps=Array.isArray(j.steps)?j.steps.filter(s=>s.name===stepName):[];
+     assert(steps.length===1&&steps[0].status==='completed'&&steps[0].conclusion==='success','missing-or-invalid-required-step');
+     if(!aggregate)checkoutRecord(observation.jobLogs?.[String(j.id)],expected);
    }
  }
  return {ok:true,jobCount:seen.size,runId:expected.runId,attempt:expected.attempt};
 }
 // Inputs must come from an independent reviewer, not candidate JSON.
 // Obtain current attempt and jobs from GitHub API, actual logs and exact workflow blob at
-// checkout SHA; derive scope independently from reviewed base/head trees. Verify original
+// checkout SHA and Git tree/parents; pass raw job logs, not candidate-supplied SHA summaries.
+// Derive scope independently from reviewed base/head trees. Verify original
 // test commands and specialist logs separately. This function cannot attest input provenance.
