@@ -204,14 +204,18 @@ func (s *perfC2U44CombinedSink) enqueue(ctx context.Context, e Event) error {
 	}
 }
 
+func (s *perfC2U44CombinedSink) recordUnconfirmedRollback(attemptID int32, scope perfIdentity, outcome string) {
+	s.unconfirmedRollbacks.Add(1)
+	s.record(perfC2U44AttemptRecord{
+		Attempt: attemptID, Identity: scope, Epoch: s.epoch,
+		Kind: "rollback_unconfirmed_unknown", Outcome: outcome, CredentialOutcome: outcome,
+	})
+}
+
 func (s *perfC2U44CombinedSink) rejectBudget(ctx context.Context, tx pgx.Tx, attemptID int32, scope perfIdentity, outcome string, timing perfC2U44AttemptTiming) (bool, error, perfC2U44AttemptTiming) {
 	if err := tx.Rollback(ctx); err != nil {
-		// No COMMIT was sent on this branch, but without an affirmative
-		// ROLLBACK the attempt is reported as UNKNOWN rather than as a
-		// definite rejection. The ledger still records the attempt so the
-		// independent readback can prove no credential survived.
-		s.unconfirmedRollbacks.Add(1)
-		s.record(perfC2U44AttemptRecord{Attempt: attemptID, Identity: scope, Epoch: s.epoch, Kind: "rollback_unconfirmed_unknown", Outcome: outcome, CredentialOutcome: outcome})
+		// Without affirmative ROLLBACK, preserve UNKNOWN and record the attempt.
+		s.recordUnconfirmedRollback(attemptID, scope, outcome)
 		return false, fmt.Errorf("U4.4 precommit rollback not confirmed: %w", err), timing
 	}
 	s.budgetRollbacks.Add(1)
@@ -266,7 +270,7 @@ func (s *perfC2U44CombinedSink) attempt(ctx, prep context.Context, cutoff time.T
 	}
 	if !acquired {
 		if err := tx.Rollback(ctx); err != nil {
-			s.unconfirmedRollbacks.Add(1)
+			s.recordUnconfirmedRollback(attemptID, scope, "")
 			return false, err, timing
 		}
 		s.busyProbes.Add(1)
@@ -311,7 +315,7 @@ func (s *perfC2U44CombinedSink) attempt(ctx, prep context.Context, cutoff time.T
 				return false, err, timing
 			}
 			if rollbackErr := tx.Rollback(ctx); rollbackErr != nil {
-				s.unconfirmedRollbacks.Add(1)
+				s.recordUnconfirmedRollback(attemptID, scope, "")
 				return false, fmt.Errorf("U4.4 rollback unconfirmed: %w", rollbackErr), timing
 			}
 			s.serverRollbacks.Add(1)
@@ -516,6 +520,29 @@ func perfC2U44Combined(t *testing.T) {
 	defer cleanStores(t, ctx, p)
 	mustExec(t, ctx, p, perfC2U44CredentialTable)
 	defer mustExec(t, ctx, p, "DROP TABLE public.perf_c2_u44_attempt")
+
+	// A failed ROLLBACK must retain a complete attempt record and remain
+	// distinct from a confirmed rollback in downstream evidence classification.
+	t.Run("unconfirmed_rollback_ledger", func(t *testing.T) {
+		sink := newPerfC2U44CombinedSink(p, nil, true, 0)
+		scope := perfEventIdentity(testStoreA, testOwnerA, testParentA, testChildA, testOrder, "49999499", "c2-u44-unconfirmed-rollback")
+		sink.recordUnconfirmedRollback(77, scope, "")
+		ledger := sink.snapshotLedger()
+		if sink.unconfirmedRollbacks.Load() != 1 || len(ledger) != 1 {
+			t.Fatalf("unconfirmed rollback accounting: count=%d ledger=%+v", sink.unconfirmedRollbacks.Load(), ledger)
+		}
+		rec := ledger[0]
+		if rec.Attempt != 77 || rec.Identity != scope || rec.Epoch != perfC2U44Epoch ||
+			rec.Kind != "rollback_unconfirmed_unknown" || rec.Outcome != "" || rec.CredentialOutcome != "" {
+			t.Fatalf("incomplete unconfirmed rollback evidence: %+v", rec)
+		}
+		if class := perfC2U44CredentialEvidenceClass(rec.Kind, rec.CredentialOutcome, "absent_unknown"); class != "unknown_absent" {
+			t.Fatalf("missing credential must remain UNKNOWN, got %q", class)
+		}
+		if class := perfC2U44CredentialEvidenceClass(rec.Kind, rec.CredentialOutcome, "inflight_unknown"); class != "unknown_inflight" {
+			t.Fatalf("in-flight credential must remain UNKNOWN, got %q", class)
+		}
+	})
 
 	// 1. External guard contention under the combined arm: short hold must
 	// recover and commit with a credential; long hold must exhaust the
