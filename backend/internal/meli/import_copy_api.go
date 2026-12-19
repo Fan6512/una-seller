@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Fan6512/una-seller/backend/internal/copycontrol"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -223,6 +224,14 @@ func (s *Service) RunCopyWorker(ctx context.Context, logger *log.Logger) {
 	}
 	if logger == nil {
 		logger = log.Default()
+	}
+	// Only internal isolated callers can put this unexported mode key in
+	// the root context. No deployment configuration opens the new contract.
+	if mode, isolated := ctx.Value(copyWorkerEpochModeKey{}).(copycontrol.SessionMode); isolated {
+		if err := s.runCopyWorkerWithEpoch(ctx, logger, mode); err != nil && ctx.Err() == nil {
+			logger.Print("controlled copy worker stopped or unavailable")
+		}
+		return
 	}
 	batch := s.CopyBatchCoordinatorEnabled()
 	if batch {

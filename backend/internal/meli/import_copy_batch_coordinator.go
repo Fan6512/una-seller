@@ -58,7 +58,7 @@ func (s *Service) claimCopyBatchCoordinatorTask(ctx context.Context) (copyBatchC
 	}
 	// Commit the marker first. A crash during local settlement only renews
 	// this lease on the next claim, never the provider work.
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {
 		return copyBatchCoordinatorTask{}, err
 	}
@@ -74,7 +74,8 @@ func (s *Service) claimCopyBatchCoordinatorTask(ctx context.Context) (copyBatchC
 
 func (s *Service) claimCopyBatchCoordinatorLease(ctx context.Context) (copyBatchCoordinatorTask, error) {
 	var task copyBatchCoordinatorTask
-	err := s.db.QueryRow(ctx, `WITH candidate_batch AS MATERIALIZED (
+	err := s.copyWorkerMutationRow(ctx, func(q copyTaskReader) error {
+		return q.QueryRow(ctx, `WITH candidate_batch AS MATERIALIZED (
  SELECT b.owner_user_id,b.id,t.id AS task_id,b.payload_digest,b.plan_revision,b.identity_evidence_bytes
  FROM app.meli_copy_batches b
  JOIN app.meli_copy_tasks t ON t.owner_user_id=b.owner_user_id AND t.batch_id=b.id
@@ -105,8 +106,9 @@ FROM candidate_task c WHERE t.id=c.id AND t.task_kind='batch_resolve'
 RETURNING t.id::text,t.owner_user_id::text,t.batch_id::text,t.lease_token::text,
  t.checkpoint,t.failures,t.attempts,t.error_code,t.state,COALESCE(t.settlement_reason,''),
  c.payload_digest,c.plan_revision,c.identity_evidence_bytes`, maxCopyFailures).Scan(
-		&task.ID, &task.Owner, &task.BatchID, &task.Lease, &task.Checkpoint, &task.Failures, &task.Attempts, &task.ErrorCode, &task.State, &task.SettlementReason,
-		&task.PayloadDigest, &task.PlanRevision, &task.EvidenceBytes)
+			&task.ID, &task.Owner, &task.BatchID, &task.Lease, &task.Checkpoint, &task.Failures, &task.Attempts, &task.ErrorCode, &task.State, &task.SettlementReason,
+			&task.PayloadDigest, &task.PlanRevision, &task.EvidenceBytes)
+	})
 	return task, err
 }
 
@@ -167,7 +169,7 @@ func (s *Service) retryCopyBatchCoordinatorFailure(ctx context.Context, task cop
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -314,7 +316,7 @@ func (s *Service) reserveCopyBatchCoordinatorGETWithCommit(ctx context.Context, 
 	if !validUUID(task.ID) || !validUUID(task.Owner) || !validUUID(task.BatchID) || !validUUID(task.Lease) || commit == nil {
 		return errCopyBatchCoordinatorLeaseLost
 	}
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -436,6 +438,9 @@ func copyBatchCoordinatorReservationError(err, cause error) error {
 
 func (budget *copyBatchCoordinatorGETBudget) wrap(ctx context.Context, base importGetter) importGetter {
 	return func(path string, target any) error {
+		if err := checkCopyWorkerSend(ctx); err != nil {
+			return err
+		}
 		if budget == nil || base == nil || budget.reserve == nil {
 			return errCopyBatchGETConfiguration
 		}

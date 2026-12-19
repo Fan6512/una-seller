@@ -1,0 +1,213 @@
+package meli
+
+import (
+	"context"
+	"errors"
+	"log"
+	"sync"
+	"time"
+
+	"github.com/Fan6512/una-seller/backend/internal/copycontrol"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// The epoch runtime is a private isolation seam. No production configuration
+// can select it yet; publishing the execution contract and switching every
+// production entry point require the remaining B1/F2 gates.
+type copyWorkerEpochModeKey struct{}
+type copyWorkerEpochRunKey struct{}
+
+var errCopyWorkerSendClosed = errors.New("copy worker durable send contract is closed")
+var errCopyWorkerEpochSchema = errors.New("copy worker epoch schema or privileges unavailable")
+
+type copyWorkerEpochRun struct {
+	session *copycontrol.WorkerSession
+	ctx     context.Context
+	stop    context.CancelCauseFunc
+}
+
+func newCopyWorkerEpochRun(parent context.Context, session *copycontrol.WorkerSession) (*copyWorkerEpochRun, context.Context) {
+	ctx, stop := context.WithCancelCause(parent)
+	run := &copyWorkerEpochRun{session: session, ctx: ctx, stop: stop}
+	return run, context.WithValue(ctx, copyWorkerEpochRunKey{}, run)
+}
+
+func copyWorkerEpochFromContext(ctx context.Context) *copyWorkerEpochRun {
+	run, _ := ctx.Value(copyWorkerEpochRunKey{}).(*copyWorkerEpochRun)
+	return run
+}
+
+// Do not rely on the immediate caller's context for retirement: existing
+// recovery paths use WithoutCancel to resolve leases or unknown commits.
+// The captured run lifetime is still authoritative for new writes.
+func (s *Service) beginCopyWorkerTx(ctx context.Context) (pgx.Tx, error) {
+	run := copyWorkerEpochFromContext(ctx)
+	if run == nil {
+		return s.db.Begin(ctx)
+	}
+	if err := context.Cause(run.ctx); err != nil {
+		return nil, err
+	}
+	if run.session == nil {
+		run.stop(copycontrol.ErrWorkerContractClosed)
+		return nil, copycontrol.ErrWorkerContractClosed
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		run.stop(err)
+		return nil, err
+	}
+	err = copycontrol.LockEpoch(ctx, tx, run.session.Epoch())
+	if err == nil {
+		err = context.Cause(run.ctx)
+	}
+	if err != nil {
+		run.stop(err)
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = tx.Rollback(cleanup)
+		return nil, err
+	}
+	return tx, nil
+}
+
+// Existing single-statement claims return a row after performing a write.
+// In the isolation runtime the row lock, mutation and commit must be in one
+// transaction. A successful Scan is not a confirmed claim until Commit succeeds.
+func (s *Service) copyWorkerMutationRow(ctx context.Context, scan func(copyTaskReader) error) error {
+	if copyWorkerEpochFromContext(ctx) == nil {
+		return scan(s.db)
+	}
+	tx, err := s.beginCopyWorkerTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := scan(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// Keep the legacy SQL and unknown-commit semantics. Only the controlled
+// runtime wraps existing autocommit writes in a fenced transaction.
+func (s *Service) copyWorkerMutationExec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if copyWorkerEpochFromContext(ctx) == nil {
+		return s.db.Exec(ctx, sql, args...)
+	}
+	tx, err := s.beginCopyWorkerTx(ctx)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, sql, args...)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return tag, nil
+}
+
+// F2 has not wired the durable request slot and acknowledgement protocol.
+// A controlled lane may exercise local fences in isolated databases, but may
+// not reserve a provider send or reach the HTTP transport. Existing D3.5
+// regression lanes retain their original path until the coordinated cutover.
+func checkCopyWorkerSend(ctx context.Context) error {
+	run := copyWorkerEpochFromContext(ctx)
+	if run == nil {
+		return nil
+	}
+	if err := context.Cause(run.ctx); err != nil {
+		return err
+	}
+	run.stop(errCopyWorkerSendClosed)
+	return errCopyWorkerSendClosed
+}
+
+// This is a foundation preflight, not the final F1 role/function-fingerprint
+// or session-affinity proof. Missing relations or privileges fail closed.
+func (s *Service) checkCopyWorkerEpochSchema(ctx context.Context) error {
+	var ready bool
+	err := s.db.QueryRow(ctx, `SELECT COALESCE(
+ EXISTS (SELECT 1 FROM pg_class WHERE oid=to_regclass('app.meli_copy_worker_epoch') AND relrowsecurity)
+ AND has_schema_privilege('app','USAGE')
+ AND has_table_privilege(to_regclass('app.meli_copy_worker_epoch'),'SELECT')
+ AND has_table_privilege(to_regclass('app.meli_copy_worker_epoch'),'UPDATE')
+ AND (SELECT count(*)=2 FROM pg_trigger WHERE tgrelid=to_regclass('app.meli_copy_worker_epoch')
+  AND tgname IN ('meli_copy_worker_epoch_guard','meli_copy_worker_epoch_no_truncate')
+  AND NOT tgisinternal AND tgenabled IN ('O','A'))
+ AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('app.meli_copy_batches')
+  AND tgname='meli_copy_batches_control_guard' AND NOT tgisinternal AND tgenabled IN ('O','A'))
+ AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('app.meli_copy_batches')
+  AND conname='meli_copy_batches_control_shape' AND contype='c' AND convalidated),false)`).Scan(&ready)
+	if err != nil {
+		return errors.Join(errCopyWorkerEpochSchema, err)
+	}
+	if !ready {
+		return errCopyWorkerEpochSchema
+	}
+	return nil
+}
+
+func (s *Service) runCopyWorkerWithEpoch(parent context.Context, logger *log.Logger, mode copycontrol.SessionMode) error {
+	start, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	if err := s.CheckCopyTaskSchema(start); err != nil {
+		return err
+	}
+	if err := s.checkCopyWorkerEpochSchema(start); err != nil {
+		return err
+	}
+	batch := s.CopyBatchCoordinatorEnabled() && s.checkBatchWorkerSchema(start) == nil
+	session, err := copycontrol.AcquireWorkerSession(start, s.db, mode)
+	if err != nil {
+		return err
+	}
+	defer session.Close()
+	cancel()
+	run, ctx := newCopyWorkerEpochRun(parent, session)
+	defer run.stop(context.Canceled)
+
+	// All three lanes share one immutable reservation; a failed acquisition
+	// never falls back to the unfenced single-copy loop. Do not publish the
+	// old batchWorker readiness pointer in this unfinished runtime.
+	var workers sync.WaitGroup
+	startLane := func(poll time.Duration, step func(context.Context) (bool, error)) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			defer run.stop(context.Canceled)
+			s.runCopyWorkerLane(ctx, logger, poll, step)
+		}()
+	}
+	startLane(250*time.Millisecond, s.runCopyTaskStep)
+	if batch {
+		startLane(500*time.Millisecond, s.runCopyBatchCoordinatorStep)
+		startLane(500*time.Millisecond, s.runCopyBatchChildStep)
+	}
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				probe, stop := context.WithTimeout(ctx, 3*time.Second)
+				err := session.VerifyWithRetirement(probe, run.stop)
+				stop()
+				if err != nil {
+					run.stop(err)
+					return
+				}
+			}
+		}
+	}()
+	workers.Wait()
+	return context.Cause(ctx)
+}

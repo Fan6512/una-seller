@@ -106,13 +106,26 @@ func (s *WorkerSession) Epoch() Epoch {
 // session is retired; subsequent successful probes cannot revive it. The
 // orchestrator must cancel all lanes and isolate in-flight requests separately.
 func (s *WorkerSession) Verify(ctx context.Context) error {
+	return s.VerifyWithRetirement(ctx, nil)
+}
+
+// VerifyWithRetirement notifies the orchestrator immediately on an uncertain
+// lock observation, before a potentially slow physical connection close.
+// retire must be nonblocking and must not call methods on this session.
+func (s *WorkerSession) VerifyWithRetirement(ctx context.Context, retire func(error)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
+		if retire != nil {
+			retire(ErrWorkerLockLost)
+		}
 		return ErrWorkerLockLost
 	}
 	if err := VerifyWorkerLock(ctx, s.conn, s.epoch.Identity); err != nil {
 		s.closed = true
+		if retire != nil {
+			retire(err)
+		}
 		closeWorkerConnection(s.conn)
 		return err
 	}

@@ -32,7 +32,8 @@ type copyBatchChild struct {
 func (s *Service) claimCopyBatchChild(ctx context.Context) (copyBatchChild, error) {
 	var c copyBatchChild
 	c.Started = time.Now()
-	err := s.db.QueryRow(ctx, `WITH batch AS MATERIALIZED (
+	err := s.copyWorkerMutationRow(ctx, func(q copyTaskReader) error {
+		return q.QueryRow(ctx, `WITH batch AS MATERIALIZED (
  SELECT b.id,b.owner_user_id,t.id AS task,t.batch_group_id AS gid,b.plan_revision
  FROM app.meli_copy_batches b JOIN app.meli_copy_tasks t ON t.batch_id=b.id AND t.owner_user_id=b.owner_user_id
  WHERE b.state IN ('resolving','copying') AND b.cancelled_at IS NULL AND t.task_kind='batch_group_copy'
@@ -63,8 +64,9 @@ UPDATE app.meli_copy_tasks t SET state='running',lease_token=gen_random_uuid(),l
  t.store_id::text,t.merchant_id,t.child_seller_id,t.item_id,t.site_id,t.logistic_type,t.lease_token::text,
  t.failures,t.attempts,t.created_at,t.checkpoint,t.error_code,t.provider_get_attempts_reserved,
  COALESCE(t.identity_recovery_state,''),COALESCE(t.settlement_reason,''),p.evidence_digest,p.plan_revision`, maxCopyFailures).Scan(
-		&c.ID, &c.Owner, &c.Batch, &c.Group, &c.Store, &c.Merchant, &c.Child, &c.Item, &c.Scope.Site, &c.Scope.Logistic, &c.Lease,
-		&c.Failures, &c.Attempts, &c.Created, &c.Checkpoint, &c.ErrorCode, &c.Reserved, &c.Recovery, &c.Settlement, &c.Digest, &c.PlanRevision)
+			&c.ID, &c.Owner, &c.Batch, &c.Group, &c.Store, &c.Merchant, &c.Child, &c.Item, &c.Scope.Site, &c.Scope.Logistic, &c.Lease,
+			&c.Failures, &c.Attempts, &c.Created, &c.Checkpoint, &c.ErrorCode, &c.Reserved, &c.Recovery, &c.Settlement, &c.Digest, &c.PlanRevision)
+	})
 	return c, err
 }
 
@@ -74,7 +76,7 @@ func (s *Service) reserveCopyBatchChildGET(ctx context.Context, c *copyBatchChil
 	if c.Reserved >= copyBatchCoordinatorMaxGET {
 		return errCopyBatchGETCapacity
 	}
-	tag, err := s.db.Exec(ctx, `WITH b AS MATERIALIZED (
+	tag, err := s.copyWorkerMutationExec(ctx, `WITH b AS MATERIALIZED (
  SELECT id,owner_user_id,sealed_merchant_partitions FROM app.meli_copy_batches WHERE owner_user_id=$1 AND id=$2
  AND state IN ('resolving','copying') AND cancelled_at IS NULL FOR SHARE
  ), g AS MATERIALIZED (
@@ -632,7 +634,7 @@ func sameLegacyGroupLinks(a, b copyBatchAnchor) bool {
 func (s *Service) finishCopyBatchChild(ctx context.Context, c *copyBatchChild, code string, block bool) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -739,7 +741,7 @@ func (s *Service) releaseCopyBatchChild(ctx context.Context, c *copyBatchChild, 
 	// Ordinary segment yields use a fixed fairness floor. Time spent in the
 	// previous segment is work already completed, not a reason to idle again.
 	delay = max(delay, time.Second)
-	tag, err := s.db.Exec(ctx, `WITH b AS MATERIALIZED (
+	tag, err := s.copyWorkerMutationExec(ctx, `WITH b AS MATERIALIZED (
  SELECT id,owner_user_id FROM app.meli_copy_batches WHERE owner_user_id=$1 AND id=$2 AND state IN ('resolving','copying')
  AND cancelled_at IS NULL FOR UPDATE), g AS MATERIALIZED (
  SELECT g.id FROM b JOIN app.meli_copy_batch_groups g ON g.owner_user_id=b.owner_user_id AND g.batch_id=b.id

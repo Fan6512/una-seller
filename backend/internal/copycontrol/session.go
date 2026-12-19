@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// WorkerLockKey must match the bigint lock inspected by migration 0047.
+// WorkerLockKey must match the bigint lock inspected by migration 0048.
 const WorkerLockKey int64 = 0x554e415f434f5059
 
 var (

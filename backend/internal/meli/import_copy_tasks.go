@@ -124,7 +124,8 @@ func (s *Service) claimCopyTask(ctx context.Context) (copyTask, error) {
 	// the expired lease once on reclaim; the fifth failure closes the task
 	// without making another provider request. Normal UPTIN/429/segment releases
 	// are retry_wait, not expired leases, and do not consume this budget.
-	err := s.db.QueryRow(ctx, `WITH candidate AS (
+	err := s.copyWorkerMutationRow(ctx, func(q copyTaskReader) error {
+		return q.QueryRow(ctx, `WITH candidate AS (
  SELECT id,state='running' AS expired,
  (state='running' AND failures+1 >= $1) AS exhausted,
  (error_code='uptin_migrating' AND created_at+interval '24 hours'<=clock_timestamp()) AS migration_expired
@@ -148,6 +149,7 @@ func (s *Service) claimCopyTask(ctx context.Context) (copyTask, error) {
  FROM candidate c WHERE t.id=c.id AND t.task_kind='single_copy'
  RETURNING t.id::text,t.owner_user_id::text,t.store_id::text,t.merchant_id,t.child_seller_id,t.item_id,
  COALESCE(t.lease_token::text,''),t.site_id,t.logistic_type,t.checkpoint,t.failures,t.attempts,t.error_code,t.state`, maxCopyFailures).Scan(&c.ID, &c.Owner, &c.Store, &c.Merchant, &c.Child, &c.Item, &c.Lease, &c.Scope.Site, &c.Scope.Logistic, &c.Checkpoint, &c.Failures, &c.Attempts, &c.ErrorCode, &state)
+	})
 	if err == nil && state == "needs_review" {
 		return copyTask{}, pgx.ErrNoRows
 	}
@@ -179,7 +181,7 @@ type copyPendingImage struct {
 func (s *Service) completeCopyTask(ctx context.Context, c copyTask, row tokenSnapshot, candidate importProductCandidate) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -320,7 +322,7 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 	if state == "needs_review" {
 		next = nil
 	}
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -429,7 +431,7 @@ func (s *Service) runCopyTaskStep(parent context.Context) (bool, error) {
 		}
 		cleanup, stop := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 		defer stop()
-		_, _ = s.db.Exec(cleanup, `UPDATE app.meli_copy_tasks SET state='retry_wait',
+		_, _ = s.copyWorkerMutationExec(cleanup, `UPDATE app.meli_copy_tasks SET state='retry_wait',
  lease_token=NULL,lease_until=NULL,next_due_at=clock_timestamp(),updated_at=clock_timestamp()
  WHERE id=$1::uuid AND owner_user_id=$2::uuid AND task_kind='single_copy' AND state='running' AND lease_token=$3::uuid`, c.ID, c.Owner, c.Lease)
 	}()
