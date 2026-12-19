@@ -49,6 +49,7 @@
 - [1688 采购接入研究](architecture/1688-PURCHASE-INTEGRATION.md)
 
 ### Webhook、运营中心与客服
+- [Webhook 联合优化开发计划（V1.3.1 阶段 2–7）](architecture/WH-PERF-V131-DEVELOPMENT-PLAN.md)
 - [运营补偿](architecture/OPS-03-COMPENSATION.md) · [日销售额口径](architecture/OPS-05A-DAILY-SALES.md)
 - [索赔通知](architecture/WH-05-CLAIM-ITEM-NOTIFICATIONS.md) · [索赔操作与退款核验](architecture/CS-05-CLAIM-ACTIONS-AND-REFUND-RECONCILIATION.md)
 - [Webhook 启用条件](architecture/WH-06-ACTIVATION-GATES.md)
