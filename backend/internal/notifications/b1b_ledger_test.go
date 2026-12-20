@@ -18,8 +18,16 @@ import (
 
 func b1bSetup(t *testing.T) (context.Context, PostgresInbox) {
 	t.Helper()
+	return b1bSetupWithHistory(t, nil)
+}
+
+func b1bSetupWithHistory(t *testing.T, seed func(context.Context, PostgresInbox)) (context.Context, PostgresInbox) {
+	t.Helper()
 	ctx, p := testDatabase(t)
 	seedStores(t, ctx, p)
+	if seed != nil {
+		seed(ctx, p)
+	}
 	if err := b1bApplyCandidate(ctx, p.DB); err != nil {
 		t.Fatal(err)
 	}

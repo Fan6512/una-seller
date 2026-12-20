@@ -128,3 +128,12 @@
 - B1B-05 项目级取证 [#301 补充回执](https://github.com/Fan6512/una-seller/pull/301#issuecomment-7877777001)：负责人截图 Nano/Free，Pool Size 15 每 user+db，Max Client Connections 200；管理接口 PG17.11.0.019，pg_settings 60/3/0，普通理论上界57。单实例 API 3 + migrate 3 + replay 3 + billing 两探针6 + CBT probe2=17，若同一 Session Pooler 且同时启动则需求超过15，另有直连备份1。平台6为快照，非峰值。候选方案是共享主池保持3、维护互斥、实例数/滚动重启及人工入口受控；目前无强制执行及签核，不得认为已落实。
 - 旧精确 HEAD 7e4c07db：常规 CI 50570033934 SUCCESS、Windows 50570033976 SUCCESS（scope），WH-PERF-01A 50570033938 FAILURE（U4.4 open_r100_d50 A/B step；R1-R8、U4.5 step success），保留此前 50568879799 FAILURE。不得推断根因已知，不重跑取绿。
 - 本增量由连接器提交；git TLS 默认校验失败，使用环境提供 CA 后缺少 git 登录，未关闭校验。当前环境无 Go 编译器或 PG17，gofmt/本地测试/新增 Race NOT_RUN，待实际 CI。B1B-04/05/06 和 B1B_EXIT 保持 HOLD；没有正式迁移、生产改动或发布授权。
+
+
+## B1B-06 隔离回填候选（待 CI）
+
+- 旧数据先于候选 DDL 注入，使用实际通知表与已批准的固定 scope bucket；兼容 DDL 重入，空库保持全局未分配而非自动造桶。
+- b1bBackfillCandidateTx 先 try-exclusive writer fence，再维护专用 NOWAIT 表锁，拒绝尚未退出的旧事务（包括不遵守新 advisory fence 的旧写者）；该表锁仅覆盖本事务，不能代替实际生产角色撤权及持续停写。入口未接生产，未登记正式迁移。
+- 只对实际新绑定的 NULL attribution 记录按 R_o/R_c/A/D 计量，旧任务 generation/attempts/时间等业务属性保持不变，新增 active 仅预留恢复单元。不创建历史 Proof、不推断 UNKNOWN 已提交、不自动增加容量。跨已退休 scope 的归属歧义、未排空的旧 lease（含已过期 lease）、旧执行未决、无批准 bucket、资源不足或对账差异都整笔回滚；保留原历史。
+- 新增 TestWHPerfB1B06LegacyBackfill 和 TestWHPerfB1B06EmptyBackfill，预期覆盖空库、真实旧收据和 active/dead job、缺桶拒绝、F-05 余量不足、旧 lease、独立旧事务 NOWAIT 排空负控、中断前回滚再运行、重复回填、全局分配、历史 proof 不造假和差异不自动覆写。本地 Go/PG17/gofmt 未执行，等待精确 HEAD CI，不标为 PASS。
+- 仍缺真实角色和持续停写/激活合同、实际旧二进制拒写、历史无法归属的业务裁决、正式迁移协调及生产资源强制点。保持 B1B-04/05/06 HOLD、B1B_EXIT_HOLD。未登记 0048 或改变生产运行链路。

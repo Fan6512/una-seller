@@ -1,0 +1,137 @@
+package notifications
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Isolated stage-2 backfill contract. This deliberately has no production
+// caller or activation switch. The eventual migration must first revoke old
+// writers and drain them; a transaction fence alone cannot enforce that after
+// commit. No legacy lease or operation result is inferred from history.
+func b1bBackfillCandidateTx(ctx context.Context, tx pgx.Tx) error {
+	ok, err := b1bLockWriterExclusiveTry(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrB1BRecoveryFenceBusy
+	}
+	// Maintenance only: refuse rather than wait for a legacy writer, including
+	// one that does not yet participate in the advisory writer protocol.
+	if _, err := tx.Exec(ctx, `LOCK TABLE app.meli_store_connections,
+		app.meli_notification_inbox, app.meli_notification_jobs,
+		app.wh_b1b_global, app.wh_b1b_bucket, app.wh_b1b_bucket_version,
+		app.wh_b1b_proof IN ACCESS EXCLUSIVE MODE NOWAIT`); err != nil {
+		return err
+	}
+	var blocked bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM app.meli_notification_jobs
+		WHERE wh_b1b_bucket_id IS NULL AND
+			(lease_token IS NOT NULL OR lease_until IS NOT NULL OR
+			 wh_b1b_auth_revision IS NOT NULL OR
+			 (dead_at IS NULL AND attempts >= $1)))`, b1bMaxAttempts).Scan(&blocked); err != nil {
+		return err
+	}
+	if blocked {
+		return fmt.Errorf("%w: unresolved legacy execution", ErrB1BReconcileRequired)
+	}
+	// A null attribution in a previously retired scope is ambiguous. Never
+	// attach historical rows to a new epoch simply because it is active now.
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM app.meli_notification_inbox i
+		JOIN app.wh_b1b_bucket b USING (store_id,owner_user_id,application_id)
+		WHERE i.wh_b1b_bucket_id IS NULL AND b.status='retired'
+		UNION ALL
+		SELECT 1 FROM app.meli_notification_jobs j
+		JOIN app.wh_b1b_bucket b USING (store_id,owner_user_id,application_id)
+		WHERE j.wh_b1b_bucket_id IS NULL AND b.status='retired')`).Scan(&blocked); err != nil {
+		return err
+	}
+	if blocked {
+		return fmt.Errorf("%w: ambiguous historical bucket", ErrB1BReconcileRequired)
+	}
+	var buckets []string
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(array_agg(id::text ORDER BY id),'{}'::text[])
+		FROM app.wh_b1b_bucket`).Scan(&buckets); err != nil {
+		return err
+	}
+	for _, id := range buckets {
+		b, err := b1bGetBucket(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if b.Status == "active" {
+			var official, compensation, active, dead int
+			if err := tx.QueryRow(ctx, `WITH attached AS (
+				UPDATE app.meli_notification_inbox SET wh_b1b_bucket_id=$1
+				WHERE wh_b1b_bucket_id IS NULL AND
+					(store_id,owner_user_id,application_id)=($2::uuid,$3::uuid,$4::text)
+				RETURNING source)
+				SELECT count(*) FILTER (WHERE source<>'compensation'),
+					count(*) FILTER (WHERE source='compensation') FROM attached`,
+				b.ID, b.StoreID, b.OwnerID, b.AppID).Scan(&official, &compensation); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(ctx, `WITH attached AS (
+				UPDATE app.meli_notification_jobs SET wh_b1b_bucket_id=$1
+				WHERE wh_b1b_bucket_id IS NULL AND
+					(store_id,owner_user_id,application_id)=($2::uuid,$3::uuid,$4::text)
+				RETURNING dead_at)
+				SELECT count(*) FILTER (WHERE dead_at IS NULL),
+					count(*) FILTER (WHERE dead_at IS NOT NULL) FROM attached`,
+				b.ID, b.StoreID, b.OwnerID, b.AppID).Scan(&active, &dead); err != nil {
+				return err
+			}
+			// No existing counters are overwritten and no Proof is fabricated:
+			// only newly attached active jobs reserve future recovery space.
+			if official+compensation+active+dead > 0 {
+				tag, err := tx.Exec(ctx, `UPDATE app.wh_b1b_bucket SET
+					official_used=official_used+$2,compensation_used=compensation_used+$3,
+					active_used=active_used+$4,dead_used=dead_used+$5,
+					proof_recovery_reserved=proof_recovery_reserved+$4
+					WHERE id=$1 AND status='active'
+					  AND official_used+$2<=official_limit
+					  AND compensation_used+$3<=compensation_limit
+					  AND active_used+$4<=active_limit
+					  AND active_used+dead_used+$4+$5<=envelope
+					  AND proof_used+proof_normal_reserved+proof_recovery_reserved+$4+
+					    CASE WHEN proof_recovery_reserved+$4>0 THEN $6::integer ELSE 0 END<=proof_limit`,
+					b.ID, official, compensation, active, dead, b1bCMinUnits)
+				if err != nil {
+					return err
+				}
+				if tag.RowsAffected() != 1 {
+					return fmt.Errorf("%w: B1B legacy backfill exceeds approved allocation", ErrCapacity)
+				}
+			}
+		}
+		if err := b1bAssertBucketConsistent(ctx, tx, b.ID); err != nil {
+			return err
+		}
+	}
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM app.meli_notification_inbox WHERE wh_b1b_bucket_id IS NULL
+		UNION ALL
+		SELECT 1 FROM app.meli_notification_jobs WHERE wh_b1b_bucket_id IS NULL)`).Scan(&blocked); err != nil {
+		return err
+	}
+	if blocked {
+		return fmt.Errorf("%w: legacy rows lack approved bucket", ErrB1BReconcileRequired)
+	}
+	// Validate even an empty database with no buckets, where per-bucket
+	// reconciliation would not otherwise check the global allocation.
+	if err := tx.QueryRow(ctx, `SELECT count(*)<>3 OR COALESCE(sum(allocated),0)<>
+		(SELECT COALESCE(sum(official_limit+compensation_limit+envelope),0)
+		 FROM app.wh_b1b_bucket)
+		FROM app.wh_b1b_global`).Scan(&blocked); err != nil {
+		return err
+	}
+	if blocked {
+		return ErrB1BReconcileRequired
+	}
+	return nil
+}
