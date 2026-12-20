@@ -100,6 +100,9 @@ func (p *copyAccessPolicy) lockStoresMode(ctx context.Context, tx pgx.Tx, owner 
 		clause = " FOR UPDATE"
 	}
 	ids := slices.Clone(stores)
+	for i := range ids {
+		ids[i] = strings.ToLower(ids[i])
+	}
 	slices.Sort(ids)
 	for _, id := range slices.Compact(ids) {
 		if !p.allows(owner, id) {

@@ -556,7 +556,7 @@ func (s *Service) saveCopyBatchWork(parent context.Context, task copyBatchCoordi
 }
 
 func (s *Service) saveCopyBatchWorkWithCommit(parent context.Context, task copyBatchCoordinatorTask, pending []copyBatchPending, w copyBatchWork, code string, delay time.Duration, commit func(pgx.Tx, context.Context) error) error {
-	ctx, cancel := copyWorkerCleanupContext(parent, 5*time.Second)
+	ctx, cancel := copyWorkerLocalCleanupContext(parent, 5*time.Second)
 	defer cancel()
 	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {

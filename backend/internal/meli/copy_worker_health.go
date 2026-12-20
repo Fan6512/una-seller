@@ -21,6 +21,7 @@ const (
 // Claim waiting counts against the step; a read or recovery cannot restart it.
 // Legacy callers keep their original independent timeouts.
 type copyWorkerStepStartKey struct{}
+type copyWorkerLocalCleanupKey struct{}
 
 func copyWorkerStepContext(parent context.Context) (context.Context, context.CancelFunc) {
 	start, ok := parent.Value(copyWorkerStepStartKey{}).(time.Time)
@@ -50,7 +51,22 @@ func copyWorkerCleanupContext(parent context.Context, maximum time.Duration) (co
 	return context.WithDeadline(context.WithoutCancel(parent), deadline)
 }
 
+// Only explicit local settlement entry points may use the final 10s,
+// never a provider reservation, claim or fresh product read.
+func copyWorkerLocalCleanupContext(parent context.Context, maximum time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := copyWorkerCleanupContext(parent, maximum)
+	return context.WithValue(ctx, copyWorkerLocalCleanupKey{}, true), cancel
+}
+
+func copyWorkerDeadlineCleanup(ctx context.Context, run *copyWorkerEpochRun) bool {
+	local, _ := ctx.Value(copyWorkerLocalCleanupKey{}).(bool)
+	start, ok := ctx.Value(copyWorkerStepStartKey{}).(time.Time)
+	return local && ok && run.policy != nil && errors.Is(context.Cause(run.ctx), errCopyWorkerStepDeadline) &&
+		ctx.Err() == nil && time.Now().Before(start.Add(copyWorkerCleanupLimit))
+}
+
 var errCopyWorkerLaneUnhealthy = errors.New("copy worker lane health deadline exceeded")
+var errCopyWorkerStepDeadline = errors.New("copy worker step deadline exceeded")
 
 type copyWorkerLaneHealth struct {
 	mu       sync.Mutex
@@ -139,12 +155,12 @@ func (s *Service) runCopyWorkerPolicyLanes(parent context.Context, logger *log.L
 				stepCtx, cancel := copyWorkerStepContext(parent)
 				retire := context.AfterFunc(stepCtx, func() {
 					if errors.Is(stepCtx.Err(), context.DeadlineExceeded) {
-						run.stop(errCopyWorkerLaneUnhealthy)
+						run.stop(errCopyWorkerStepDeadline)
 					}
 				})
 				worked, stepErr := step(stepCtx)
 				if errors.Is(stepCtx.Err(), context.DeadlineExceeded) {
-					run.stop(errCopyWorkerLaneUnhealthy)
+					run.stop(errCopyWorkerStepDeadline)
 				}
 				retire()
 				cancel()
@@ -174,6 +190,19 @@ func (s *Service) runCopyWorkerPolicyLanes(parent context.Context, logger *log.L
 	}
 	health.initialize(time.Now())
 	close(start)
+
+	// On retirement the existing holder withdraws readiness. The separate
+	// bounded cleanup fence can still settle only a valid current lease.
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		<-ctx.Done()
+		stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := session.WithdrawPolicyHealth(stopCtx, policy); err != nil {
+			session.Close()
+		}
+	}()
 
 	workers.Add(1)
 	go func() {

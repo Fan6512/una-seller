@@ -53,6 +53,12 @@ type CopyTaskStatus struct {
 
 func (s *Service) CopyTasksEnabled() bool { return s != nil && s.cfg.CopyTasksEnabled }
 
+// CopyTaskLocalAPIsEnabled is independent of dispatch readiness only for
+// the controlled candidate; each read/control rechecks DB access policy.
+func (s *Service) CopyTaskLocalAPIsEnabled() bool {
+	return s.CopyTasksEnabled() || (s != nil && s.copyWorkerAccess != nil)
+}
+
 // DisableCopyTasks is a startup-only, monotonic downgrade. Call before the
 // HTTP handler serves requests or either copy worker is started.
 func (s *Service) DisableCopyTasks() {
@@ -102,7 +108,7 @@ func (s *Service) StartCopyTask(ctx context.Context, owner string, in CopyTaskIn
 }
 
 func (s *Service) GetCopyTask(ctx context.Context, owner, id string) (CopyTaskStatus, error) {
-	if !s.CopyTasksEnabled() {
+	if !s.CopyTaskLocalAPIsEnabled() {
 		return CopyTaskStatus{}, ErrCopyTasksDisabled
 	}
 	if !validUUID(owner) || !validUUID(id) {
@@ -149,7 +155,7 @@ func (s *Service) GetCopyTask(ctx context.Context, owner, id string) (CopyTaskSt
 }
 
 func (s *Service) CancelCopyTask(ctx context.Context, owner, id string) (CopyTaskStatus, error) {
-	if !s.CopyTasksEnabled() {
+	if !s.CopyTaskLocalAPIsEnabled() {
 		return CopyTaskStatus{}, ErrCopyTasksDisabled
 	}
 	current, err := s.GetCopyTask(ctx, owner, id)

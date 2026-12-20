@@ -77,7 +77,16 @@ func TestWB06E1B1ActualThreeLaneGET(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := armWB06E1B1Policy(t, f)
+	access, err := newCopyAccessPolicy(1, []copyAccessPair{{f.owner, f.input.Selections[0].StoreID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s.copyWorkerAccess = access
+	policy := copycontrol.ExecutionPolicy{Version: access.version, Digest: access.digest, Mode: "on"}
+	if _, err := f.s.db.Exec(ctx, `UPDATE app.meli_copy_worker_epoch
+ SET contract_version=1,maintenance=false,policy_version=$1,policy_digest=$2 WHERE singleton`, access.version, access.digest); err != nil {
+		t.Fatal(err)
+	}
 	parent, stop := context.WithCancel(ctx)
 	defer stop()
 	parent = context.WithValue(parent, copyWorkerEpochModeKey{}, copycontrol.SessionDirect)
@@ -119,7 +128,7 @@ func TestWB06E1B1ActualThreeLaneGET(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if f.s.CopyBatchAPIsEnabled() {
+	if f.s.batchWorker.Load() != nil {
 		t.Fatal("private controlled runtime opened legacy admission")
 	}
 	var healthy, empty bool
@@ -384,7 +393,7 @@ func TestWB06E1B1LaneHealthBoundaries(t *testing.T) {
 		if deadline, ok := again.Deadline(); !ok || !deadline.Equal(want) {
 			t.Fatal("nested cleanup extended the absolute deadline")
 		}
-		expired := context.WithValue(t.Context(), copyWorkerStepStartKey{}, time.Now().Add(-111 * time.Second))
+		expired := context.WithValue(t.Context(), copyWorkerStepStartKey{}, time.Now().Add(-111*time.Second))
 		late, end := copyWorkerCleanupContext(expired, 5*time.Second)
 		defer end()
 		if late.Err() == nil {

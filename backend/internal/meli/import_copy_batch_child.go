@@ -651,7 +651,7 @@ func sameLegacyGroupLinks(a, b copyBatchAnchor) bool {
 }
 
 func (s *Service) finishCopyBatchChild(ctx context.Context, c *copyBatchChild, code string, block bool) error {
-	ctx, cancel := copyWorkerCleanupContext(ctx, 5*time.Second)
+	ctx, cancel := copyWorkerLocalCleanupContext(ctx, 5*time.Second)
 	defer cancel()
 	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {

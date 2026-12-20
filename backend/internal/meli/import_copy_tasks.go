@@ -343,7 +343,7 @@ func insertCopyProduct(ctx context.Context, tx pgx.Tx, c copyTask, candidate imp
 }
 
 func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnapshot, next []byte, cause error) error {
-	ctx, cancel := copyWorkerCleanupContext(ctx, 5*time.Second)
+	ctx, cancel := copyWorkerLocalCleanupContext(ctx, 5*time.Second)
 	defer cancel()
 	state, code, delay, failures := "needs_review", "source_review", time.Duration(0), c.Failures+1
 	var remote ListingPlatformError
@@ -496,11 +496,11 @@ func (s *Service) runCopyTaskStep(parent context.Context) (bool, error) {
 		if parent.Err() == nil {
 			return
 		}
-		cleanup, stop := copyWorkerCleanupContext(parent, 5*time.Second)
+		cleanup, stop := copyWorkerLocalCleanupContext(ctx, 5*time.Second)
 		defer stop()
 		_, _ = s.copyWorkerSingleMutationExec(cleanup, c, `UPDATE app.meli_copy_tasks SET state='retry_wait',
  lease_token=NULL,lease_until=NULL,next_due_at=clock_timestamp(),updated_at=clock_timestamp()
- WHERE id=$1::uuid AND owner_user_id=$2::uuid AND task_kind='single_copy' AND state='running' AND lease_token=$3::uuid`, c.ID, c.Owner, c.Lease)
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND task_kind='single_copy' AND state='running' AND lease_token=$3::uuid AND lease_until>clock_timestamp()`, c.ID, c.Owner, c.Lease)
 	}()
 	row, child, err := s.listingScope(ctx, c.Owner, c.Store, c.Scope)
 	if err == nil && (row.sellerID != c.Merchant || child != c.Child || row.marketsStatus != "verified") {

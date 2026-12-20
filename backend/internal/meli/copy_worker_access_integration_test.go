@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,7 +25,7 @@ func TestWB06E1B1AccessRevocationAndLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newCopyAccessPolicy(1, []copyAccessPair{{f.owner, store}, {f.owner, store}}); err == nil {
+	if _, err := newCopyAccessPolicy(1, []copyAccessPair{{f.owner, store}, {strings.ToUpper(f.owner), strings.ToUpper(store)}}); err == nil {
 		t.Fatal("duplicate allowlist pair accepted")
 	}
 	f.s.copyWorkerAccess = p
@@ -277,5 +278,71 @@ func TestWB06E1B1AccessRevokedInFlight(t *testing.T) {
 	}
 	if _, exists, err := copycontrol.ReadPendingSend(ctx, f.s.db); err != nil || exists {
 		t.Fatalf("known response still pending: %t %v", exists, err)
+	}
+}
+
+// The 100s cutoff retires admission and sends, but a valid captured lease
+// may perform bounded local settlement until 110s. No new claim or send.
+func TestWB06E1B1DeadlineLocalCleanup(t *testing.T) {
+	f := wb06PrepareBatchShape(t, 2, 2, 4, 1, nil)
+	ctx := t.Context()
+	task := enqueueWB06E1B1Single(t, f)
+	p, err := newCopyAccessPolicy(1, []copyAccessPair{{f.owner, f.input.Selections[0].StoreID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s.copyWorkerAccess = p
+	policy := copycontrol.ExecutionPolicy{Version: p.version, Digest: p.digest, Mode: "on"}
+	if _, err := f.s.db.Exec(ctx, `UPDATE app.meli_copy_worker_epoch
+ SET contract_version=1,maintenance=false,policy_version=$1,policy_digest=$2 WHERE singleton`, p.version, p.digest); err != nil {
+		t.Fatal(err)
+	}
+	session, err := copycontrol.AcquireWorkerSession(ctx, f.s.db, copycontrol.SessionDirect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	if err := session.StartPolicyHealth(ctx, policy, 15*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	run, fenced := newCopyWorkerEpochPolicyRun(ctx, session, policy)
+	run.access = p
+	defer run.stop(context.Canceled)
+	claimed, err := f.s.claimCopyTask(fenced)
+	if err != nil || claimed.ID != task.ID {
+		t.Fatalf("claim: %v", err)
+	}
+	row, _, err := f.s.listingScope(ctx, f.owner, claimed.Store, claimed.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.stop(errCopyWorkerStepDeadline)
+	if err := session.WithdrawPolicyHealth(ctx, policy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.StartCopyBatch(ctx, f.owner, f.input); !errors.Is(err, ErrCopyBatchesDisabled) {
+		t.Fatalf("admission survived readiness withdrawal: %v", err)
+	}
+	if _, err := f.s.claimCopyTask(fenced); !errors.Is(err, errCopyWorkerStepDeadline) {
+		t.Fatalf("claim survived retirement: %v", err)
+	}
+	if _, err := f.s.reserveCopyWorkerSingleSend(fenced, claimed, row); !errors.Is(err, errCopyWorkerStepDeadline) {
+		t.Fatalf("send survived retirement: %v", err)
+	}
+	inWindow := context.WithValue(fenced, copyWorkerStepStartKey{}, time.Now().Add(-101*time.Second))
+	if err := f.s.finishCopyStep(inWindow, claimed, row, nil, context.Canceled); err != nil {
+		t.Fatalf("valid lease could not settle in cleanup window: %v", err)
+	}
+	f.s.cfg.CopyTasksEnabled = false
+	if _, err := f.s.GetCopyTask(ctx, f.owner, task.ID); err != nil {
+		t.Fatalf("local read requires worker feature: %v", err)
+	}
+	var released bool
+	if err := f.s.db.QueryRow(ctx, "SELECT state='retry_wait' AND lease_token IS NULL AND product_id IS NULL FROM app.meli_copy_tasks WHERE id=$1::uuid", task.ID).Scan(&released); err != nil || !released {
+		t.Fatalf("local cleanup not committed: %t %v", released, err)
+	}
+	afterWindow := context.WithValue(fenced, copyWorkerStepStartKey{}, time.Now().Add(-111*time.Second))
+	if err := f.s.finishCopyStep(afterWindow, claimed, row, nil, context.Canceled); err == nil {
+		t.Fatal("cleanup accepted after 110s")
 	}
 }

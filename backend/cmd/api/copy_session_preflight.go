@@ -66,7 +66,7 @@ func runCopySessionPreflight(dsn, mode string) error {
 		return errors.New("probe failed: dedicated connection")
 	}
 	holder := first.Hijack()
-	defer holder.Close(context.Background())
+	defer closeCopyProbeConnection(holder)
 	id, err := readCopyProbeIdentity(ctx, holder)
 	if err != nil {
 		return errors.New("probe failed: database role and identity")
@@ -93,7 +93,7 @@ func runCopySessionPreflight(dsn, mode string) error {
 		return errors.New("probe failed: competitor connection")
 	}
 	competitor := second.Hijack()
-	defer competitor.Close(context.Background())
+	defer closeCopyProbeConnection(competitor)
 	other, err := readCopyProbeIdentity(ctx, competitor)
 	if err != nil || other.Role != id.Role || other.Login != id.Login || other.Database != id.Database ||
 		other.PGVersion != id.PGVersion || other.PID == id.PID {
@@ -152,4 +152,10 @@ func runCopySessionPreflight(dsn, mode string) error {
 		Rounds   int               `json:"transaction_idle_competition_rounds"`
 		Released bool              `json:"disconnect_released"`
 	}{id, mode, 5, true})
+}
+
+func closeCopyProbeConnection(conn *pgx.Conn) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = conn.Close(ctx)
 }

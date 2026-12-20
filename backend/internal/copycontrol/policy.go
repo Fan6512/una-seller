@@ -139,3 +139,51 @@ func (s *WorkerSession) StartPolicyHealth(ctx context.Context, policy ExecutionP
 	}
 	return nil
 }
+
+// LockExecutionCleanup allows the explicitly bounded local settlement
+// transaction to use a still-live epoch and unchanged policy after readiness
+// withdrawal. The caller MUST validate the exact unexpired task lease.
+// It is not a claim, admission or send-permit function.
+func LockExecutionCleanup(ctx context.Context, tx pgx.Tx, epoch Epoch, policy ExecutionPolicy) error {
+	if err := LockEpoch(ctx, tx, epoch); err != nil {
+		return err
+	}
+	if !policy.valid() {
+		return ErrWorkerPolicyStale
+	}
+	var ok bool
+	err := tx.QueryRow(ctx, `SELECT policy_version=$1 AND policy_digest=$2 AND mode=$3
+ FROM app.meli_copy_worker_epoch WHERE singleton`, policy.Version, policy.Digest, policy.Mode).Scan(&ok)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrWorkerPolicyStale
+	}
+	return nil
+}
+
+// WithdrawPolicyHealth stops new admission without extending a task lease.
+// Never clear another policy's or epoch's health.
+func (s *WorkerSession) WithdrawPolicyHealth(ctx context.Context, policy ExecutionPolicy) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ErrWorkerLockLost
+	}
+	if err := VerifyWorkerLock(ctx, s.conn, s.epoch.Identity); err != nil {
+		return err
+	}
+	tag, err := s.conn.Exec(ctx, `UPDATE app.meli_copy_worker_epoch SET healthy_until=NULL
+ WHERE singleton AND epoch=$1 AND holder_pid=$2 AND holder_backend_start=$3
+ AND policy_version=$4 AND policy_digest=$5 AND mode=$6 AND NOT maintenance AND contract_version=$7`,
+		s.epoch.Number, s.epoch.Identity.PID, s.epoch.Identity.BackendStart,
+		policy.Version, policy.Digest, policy.Mode, WorkerContractVersion)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrWorkerPolicyStale
+	}
+	return nil
+}

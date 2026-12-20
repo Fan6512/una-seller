@@ -66,7 +66,8 @@ func (s *Service) beginCopyWorkerTx(ctx context.Context) (pgx.Tx, error) {
 		}
 		return s.db.Begin(ctx)
 	}
-	if err := context.Cause(run.ctx); err != nil {
+	cleanupOnly := copyWorkerDeadlineCleanup(ctx, run)
+	if err := context.Cause(run.ctx); err != nil && !cleanupOnly {
 		return nil, err
 	}
 	if run.session == nil || (s.copyWorkerAccess != nil && run.access != s.copyWorkerAccess) {
@@ -78,12 +79,14 @@ func (s *Service) beginCopyWorkerTx(ctx context.Context) (pgx.Tx, error) {
 		run.stop(err)
 		return nil, err
 	}
-	if run.policy != nil {
+	if cleanupOnly {
+		err = copycontrol.LockExecutionCleanup(ctx, tx, run.session.Epoch(), *run.policy)
+	} else if run.policy != nil {
 		err = copycontrol.LockExecution(ctx, tx, run.session.Epoch(), *run.policy, false)
 	} else {
 		err = copycontrol.LockEpoch(ctx, tx, run.session.Epoch())
 	}
-	if err == nil {
+	if err == nil && !cleanupOnly {
 		err = context.Cause(run.ctx)
 	}
 	if err != nil {

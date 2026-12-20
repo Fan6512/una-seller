@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var (
@@ -520,6 +521,27 @@ SELECT b.id::text,b.request_id::text,b.state,b.plan_revision,COALESCE(b.coordina
 FROM batch b CROSS JOIN stats CROSS JOIN group_stats`
 
 func (s *Service) getCopyBatch(ctx context.Context, owner, id string) (CopyBatchStatus, error) {
+	if s == nil || s.copyWorkerAccess == nil {
+		return s.getCopyBatchOnce(ctx, owner, id)
+	}
+	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	// The policy row can change while a repeatable-read snapshot waits
+	// for its share lock. Retry the whole authorized snapshot, never an
+	// individual query that would mix snapshots or reuse a stale policy.
+	var status CopyBatchStatus
+	var err error
+	for i := 0; i < 3; i++ {
+		status, err = s.getCopyBatchOnce(bounded, owner, id)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "40001" {
+			return status, err
+		}
+	}
+	return CopyBatchStatus{}, err
+}
+
+func (s *Service) getCopyBatchOnce(ctx context.Context, owner, id string) (CopyBatchStatus, error) {
 	if s == nil || s.db == nil || !validUUID(owner) || !validUUID(id) {
 		return CopyBatchStatus{}, ErrCopyBatchNotFound
 	}
