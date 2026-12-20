@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/Fan6512/una-seller/backend/internal/collections"
@@ -46,13 +47,83 @@ func copyProbeHeld(ctx context.Context, conn *pgx.Conn, key int64, id copyProbeI
 	return err == nil && held
 }
 
+// Inspect only a known Supabase endpoint shape. Do not infer that other
+// hosts, ports, or proxies are direct; the hint is not affinity evidence.
+func copyProbeEndpointHint(host string, port uint16) string {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	switch {
+	case strings.HasPrefix(host, "db.") && strings.HasSuffix(host, ".supabase.co") && port == 5432:
+		return "direct"
+	case strings.HasSuffix(host, ".pooler.supabase.com") && port == 5432:
+		return "verified_session"
+	case strings.HasSuffix(host, ".pooler.supabase.com") && port == 6543:
+		return "transaction"
+	default:
+		return "unknown"
+	}
+}
+
+// Inspect uses the same database resolver/pool as the API but never
+// acquires an advisory lock or discloses the configured endpoint or DSN.
+func inspectCopySessionPreflight(dsn string) error {
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return errors.New("inspect failed: API database configuration")
+	}
+	hint := copyProbeEndpointHint(cfg.Host, cfg.Port)
+	for _, fallback := range cfg.Fallbacks {
+		if copyProbeEndpointHint(fallback.Host, fallback.Port) != hint {
+			hint = "unknown"
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	db, err := collections.Open(ctx, dsn)
+	if err != nil {
+		return errors.New("inspect failed: API database connection")
+	}
+	defer db.DB.Close()
+	conn, err := db.DB.Acquire(ctx)
+	if err != nil {
+		return errors.New("inspect failed: API connection acquire")
+	}
+	defer conn.Release()
+	id, err := readCopyProbeIdentity(ctx, conn.Conn())
+	if err != nil {
+		return errors.New("inspect failed: database role and identity")
+	}
+	return json.NewEncoder(os.Stdout).Encode(struct {
+		Identity     copyProbeIdentity `json:"identity"`
+		EndpointHint string            `json:"endpoint_mode_hint"`
+		Affinity     string            `json:"affinity"`
+	}{id, hint, "not_tested"})
+}
+
 // Explicit operator-only probe, using the same configuration resolver and
 // pool constructor as the API. No migration, DDL, DML, Worker lock or HTTP.
 // Only a random, non-Worker advisory lock is taken; all connections are closed.
 // A successful sample is necessary, not proof of an unlimited future affinity.
 func runCopySessionPreflight(dsn, mode string) error {
+	if mode == "inspect" {
+		return inspectCopySessionPreflight(dsn)
+	}
 	if mode != string(copycontrol.SessionDirect) && mode != string(copycontrol.SessionVerified) {
 		return errors.New("probe denied: direct or verified_session declaration required")
+	}
+	// An explicit declaration cannot override a known incompatible endpoint.
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return errors.New("probe failed: API database configuration")
+	}
+	hint := copyProbeEndpointHint(cfg.Host, cfg.Port)
+	if hint != "unknown" && hint != mode {
+		return errors.New("probe denied: endpoint mode conflicts with declaration")
+	}
+	for _, fallback := range cfg.Fallbacks {
+		hint := copyProbeEndpointHint(fallback.Host, fallback.Port)
+		if hint != "unknown" && hint != mode {
+			return errors.New("probe denied: fallback endpoint conflicts with declaration")
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
