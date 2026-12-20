@@ -41,7 +41,7 @@ func (s *Service) claimCopyBatchChild(ctx context.Context) (copyBatchChild, erro
 		return q.QueryRow(ctx, `WITH batch AS MATERIALIZED (
  SELECT b.id,b.owner_user_id,t.id AS task,t.batch_group_id AS gid,b.plan_revision
  FROM app.meli_copy_batches b JOIN app.meli_copy_tasks t ON t.batch_id=b.id AND t.owner_user_id=b.owner_user_id
- WHERE b.state IN ('resolving','copying') AND b.cancelled_at IS NULL AND t.task_kind='batch_group_copy'
+ WHERE b.state IN ('resolving','copying') AND b.cancelled_at IS NULL AND b.paused_at IS NULL AND t.task_kind='batch_group_copy'
  AND ($2::uuid IS NULL OR t.id=$2::uuid)
  AND ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp()) OR
       (t.state='running' AND t.lease_until<=clock_timestamp()))
@@ -752,6 +752,8 @@ func (s *Service) finishCopyBatchChild(ctx context.Context, c *copyBatchChild, c
  ON g.owner_user_id=r.owner_user_id AND g.batch_id=r.batch_id AND g.id=r.group_id
  WHERE r.owner_user_id=$1 AND r.batch_id=$2)
  UPDATE app.meli_copy_batches SET state=result,finished_at=CASE WHEN result<>'copying' THEN clock_timestamp() END,
+ paused_at=CASE WHEN result='copying' THEN paused_at ELSE NULL END,
+ control_version=control_version+CASE WHEN result<>'copying' AND paused_at IS NOT NULL THEN 1 ELSE 0 END,
  identity_evidence_bytes=$3,updated_at=clock_timestamp() FROM stats WHERE owner_user_id=$1 AND id=$2`,
 		c.Owner, c.Batch, total); err != nil {
 		return err

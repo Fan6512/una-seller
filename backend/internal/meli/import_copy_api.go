@@ -246,6 +246,18 @@ func (s *Service) RunCopyWorker(ctx context.Context, logger *log.Logger) {
 	if logger == nil {
 		logger = log.Default()
 	}
+	// Formal deployment configuration selects the controlled runtime. It
+	// never falls through to the legacy worker on policy, schema or lock
+	// failure; batch-only schema failures keep the single lane running.
+	if s.copyControl != nil {
+		if s.copyControl.mode == "off" {
+			return
+		}
+		if err := s.runCopyWorkerFormal(ctx, logger); err != nil && ctx.Err() == nil {
+			logger.Print("controlled copy worker stopped or unavailable")
+		}
+		return
+	}
 	// Only internal isolated callers can put this unexported mode key in
 	// the root context. No deployment configuration opens the new contract.
 	if mode, isolated := ctx.Value(copyWorkerEpochModeKey{}).(copycontrol.SessionMode); isolated {

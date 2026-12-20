@@ -205,6 +205,39 @@ func (s *Service) checkCopyWorkerEpochSchema(ctx context.Context) error {
 	return nil
 }
 
+func (s *Service) runCopyWorkerFormal(parent context.Context, logger *log.Logger) error {
+	ctrl := s.copyControl
+	if ctrl == nil || ctrl.mode == "off" {
+		return nil
+	}
+	if s.copyWorkerAccess == nil || s.copyWorkerAccess != ctrl.access || !s.copyWorkerAccess.matches(copycontrol.ExecutionPolicy{
+		Version: ctrl.access.version, Digest: ctrl.access.digest, Mode: ctrl.mode,
+	}) {
+		return copycontrol.ErrWorkerPolicyStale
+	}
+	start, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	if err := s.CheckCopyTaskSchema(start); err != nil {
+		return err
+	}
+	if err := s.checkCopyWorkerEpochSchema(start); err != nil {
+		return err
+	}
+	batch := s.checkBatchWorkerSchema(start) == nil
+	s.copyBatchUnavailable.Store(!batch)
+	session, err := copycontrol.AcquireWorkerSession(start, s.db, ctrl.sessionMode)
+	if err != nil {
+		return err
+	}
+	defer session.Close()
+	policy := copycontrol.ExecutionPolicy{Version: ctrl.access.version, Digest: ctrl.access.digest, Mode: ctrl.mode}
+	if err := session.InstallPolicyVersion(start, policy.Version, policy.Digest); err != nil {
+		return err
+	}
+	cancel()
+	return s.runCopyWorkerPolicyLanes(parent, logger, session, policy, batch)
+}
+
 func (s *Service) runCopyWorkerWithEpoch(parent context.Context, logger *log.Logger, mode copycontrol.SessionMode) error {
 	if s.copyWorkerAccess != nil {
 		policy, armed := parent.Value(copyWorkerEpochPolicyKey{}).(copycontrol.ExecutionPolicy)
@@ -228,10 +261,10 @@ func (s *Service) runCopyWorkerWithEpoch(parent context.Context, logger *log.Log
 	defer session.Close()
 	cancel()
 	if policy, armed := parent.Value(copyWorkerEpochPolicyKey{}).(copycontrol.ExecutionPolicy); armed {
-		if !batch {
-			return copycontrol.ErrWorkerContractClosed
-		}
-		return s.runCopyWorkerPolicyLanes(parent, logger, session, policy)
+		// A batch-only schema failure may keep a healthy controlled instance
+		// running the single-copy lane under the shared lock/epoch. Never
+		// fall back to the legacy unfenced worker.
+		return s.runCopyWorkerPolicyLanes(parent, logger, session, policy, batch)
 	}
 	run, ctx := newCopyWorkerEpochRun(parent, session)
 	defer run.stop(context.Canceled)

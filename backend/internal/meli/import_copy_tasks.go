@@ -73,7 +73,7 @@ func (s *Service) enqueueCopyTask(ctx context.Context, owner, store, request str
 			return copyTaskResult{}, err
 		}
 		defer tx.Rollback(ctx)
-		if err := p.lock(ctx, tx, true, ErrCopyTasksDisabled); err != nil {
+		if err := p.lockExecution(ctx, tx, true, ErrCopyTasksDisabled); err != nil {
 			return copyTaskResult{}, err
 		}
 		ids := []string{store}

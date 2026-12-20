@@ -773,7 +773,10 @@ func (s *Service) saveCopyBatchWorkWithCommit(parent context.Context, task copyB
 		outcome = "partial"
 	}
 	if _, err = tx.Exec(ctx, `UPDATE app.meli_copy_batches SET identity_evidence_bytes=$3,state=$4,
- finished_at=CASE WHEN $4 IN ('resolving','copying') THEN NULL ELSE clock_timestamp() END,updated_at=clock_timestamp()
+ finished_at=CASE WHEN $4 IN ('resolving','copying') THEN NULL ELSE clock_timestamp() END,
+ paused_at=CASE WHEN $4 IN ('resolving','copying') THEN paused_at ELSE NULL END,
+ control_version=control_version+CASE WHEN $4 NOT IN ('resolving','copying') AND paused_at IS NOT NULL THEN 1 ELSE 0 END,
+ updated_at=clock_timestamp()
  WHERE owner_user_id=$1::uuid AND id=$2::uuid`, task.Owner, task.BatchID, total, outcome); err != nil {
 		return err
 	}

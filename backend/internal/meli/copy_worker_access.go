@@ -56,9 +56,21 @@ func (p *copyAccessPolicy) matches(policy copycontrol.ExecutionPolicy) bool {
 	return p.version == policy.Version && p.digest == policy.Digest && len(p.keys) > 0
 }
 
-// Lock the current policy row before any Store or Batch/Task lock. Reads and
-// local cancellation do not require an OAuth token or a live worker.
+// Lock the current policy row before any Store or Batch/Task lock. Reads,
+// pause and local cancellation do not require an OAuth token or a live worker.
+// admit=true preserves the original batch admission rule (ON only).
 func (p *copyAccessPolicy) lock(ctx context.Context, tx pgx.Tx, admit bool, disabled error) error {
+	return p.lockMode(ctx, tx, admit, false, disabled)
+}
+
+// lockExecution authorizes local execution under a healthy holding worker.
+// allowDrain keeps single-copy admission available in DRAIN mode; batch
+// admission always requires ON.
+func (p *copyAccessPolicy) lockExecution(ctx context.Context, tx pgx.Tx, allowDrain bool, disabled error) error {
+	return p.lockMode(ctx, tx, true, allowDrain, disabled)
+}
+
+func (p *copyAccessPolicy) lockMode(ctx context.Context, tx pgx.Tx, execution, allowDrain bool, disabled error) error {
 	var version, number int64
 	var digest, mode string
 	var healthy, ready bool
@@ -75,8 +87,11 @@ func (p *copyAccessPolicy) lock(ctx context.Context, tx pgx.Tx, admit bool, disa
 	if !ready || version != p.version || digest != p.digest {
 		return disabled
 	}
-	if admit {
-		if mode != "on" || !healthy || pid == nil || backendStart == nil || len(p.keys) == 0 {
+	if execution {
+		if !healthy || pid == nil || backendStart == nil || len(p.keys) == 0 {
+			return disabled
+		}
+		if mode != "on" && !(allowDrain && mode == "drain") {
 			return disabled
 		}
 		if err := copycontrol.LockExecution(ctx, tx, copycontrol.Epoch{Number: number, Identity: copycontrol.SessionIdentity{PID: *pid, BackendStart: *backendStart}},

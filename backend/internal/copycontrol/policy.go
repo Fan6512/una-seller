@@ -53,6 +53,57 @@ func checkExecutionPolicy(ctx context.Context, tx pgx.Tx, policy ExecutionPolicy
 	return nil
 }
 
+// InstallPolicyVersion publishes the exact configured policy version/digest
+// under the already-held exclusive worker session lock. Deployment config is
+// authoritative, but the runtime row stays monotonic: a stale version or a
+// digest change without the next version is rejected. It never changes mode,
+// health or the worker epoch.
+func (s *WorkerSession) InstallPolicyVersion(ctx context.Context, version int64, digest string) error {
+	if version <= 0 || !policyDigestPattern.MatchString(digest) {
+		return ErrWorkerPolicyStale
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ErrWorkerLockLost
+	}
+	if err := VerifyWorkerLock(ctx, s.conn, s.epoch.Identity); err != nil {
+		s.closed = true
+		closeWorkerConnection(s.conn)
+		return err
+	}
+	var currentVersion int64
+	var currentDigest string
+	err := s.conn.QueryRow(ctx, `SELECT policy_version,policy_digest FROM app.meli_copy_worker_epoch WHERE singleton`).Scan(&currentVersion, &currentDigest)
+	if err != nil {
+		return err
+	}
+	if currentVersion == version {
+		if currentDigest != digest {
+			return ErrWorkerPolicyStale
+		}
+		return nil
+	}
+	if version != currentVersion+1 {
+		return ErrWorkerPolicyStale
+	}
+	tag, err := s.conn.Exec(ctx, `UPDATE app.meli_copy_worker_epoch
+ SET policy_version=$1,policy_digest=$2
+ WHERE singleton AND epoch=$3 AND holder_pid=$4 AND holder_backend_start=$5
+ AND NOT maintenance AND contract_version=$6
+ AND policy_version=$7 AND policy_digest=$8 AND mode='off' AND healthy_until IS NULL
+ AND pending_attempt_id IS NULL`,
+		version, digest, s.epoch.Number, s.epoch.Identity.PID, s.epoch.Identity.BackendStart,
+		WorkerContractVersion, currentVersion, currentDigest)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrWorkerPolicyStale
+	}
+	return nil
+}
+
 // PublishHealth is an isolation primitive for a caller that has already
 // established lane readiness. It cannot change mode or policy, cannot extend
 // the lease beyond 15 seconds, and an expired heartbeat cannot be resurrected

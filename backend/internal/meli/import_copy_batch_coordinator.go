@@ -47,7 +47,7 @@ type copyBatchCoordinatorTask struct {
 }
 
 func (s *Service) CopyBatchCoordinatorEnabled() bool {
-	return s.CopyTasksEnabled() && s.cfg.BatchCopyTasksEnabled
+	return s.CopyTasksEnabled() && (s.cfg.BatchCopyTasksEnabled || (s.copyControl != nil && s.copyControl.mode != "off"))
 }
 
 // Claim only batch_resolve, never batch_group_copy or single_copy.
@@ -92,7 +92,7 @@ func (s *Service) claimCopyBatchCoordinatorLease(ctx context.Context) (copyBatch
    AND ($2::uuid IS NULL OR t.id=$2::uuid)
    AND ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp())
      OR (t.state='running' AND t.lease_until<=clock_timestamp()))
-   AND b.state IN ('resolving','copying') AND b.cancelled_at IS NULL
+   AND b.state IN ('resolving','copying') AND b.cancelled_at IS NULL AND b.paused_at IS NULL
  ORDER BY CASE WHEN t.state='running' THEN t.lease_until ELSE t.next_due_at END,t.id
  LIMIT 1 FOR UPDATE OF b SKIP LOCKED
 ), candidate_task AS MATERIALIZED (
@@ -310,7 +310,9 @@ func settleExhaustedCoordinator(ctx context.Context, tx pgx.Tx, task copyBatchCo
 		return errCopyBatchCoordinatorLeaseLost
 	}
 	_, err = tx.Exec(ctx, `UPDATE app.meli_copy_batches SET state=$3,updated_at=clock_timestamp(),
- finished_at=CASE WHEN $3='copying' THEN NULL ELSE clock_timestamp() END
+ finished_at=CASE WHEN $3='copying' THEN NULL ELSE clock_timestamp() END,
+ paused_at=CASE WHEN $3='copying' THEN paused_at ELSE NULL END,
+ control_version=control_version+CASE WHEN $3<>'copying' AND paused_at IS NOT NULL THEN 1 ELSE 0 END
  WHERE owner_user_id=$1::uuid AND id=$2::uuid`, task.Owner, task.BatchID, outcome)
 	return err
 }

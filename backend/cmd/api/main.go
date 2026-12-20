@@ -28,6 +28,12 @@ func main() {
 	if batchErr != nil {
 		log.Printf("batch copy remains disabled: %v", batchErr)
 	}
+	copyControl, copyControlErr := meli.ParseCopyControlConfig(os.Getenv, isolatedBatchBuild)
+	if copyControlErr != nil {
+		// Fixed, non-sensitive reason only; never echo configured values.
+		log.Printf("copy control disabled: %v", copyControlErr)
+	}
+	formalBatch := copyControlErr == nil && copyControl.Configured && copyControl.Mode != "off"
 	translator := configuredTranslator()
 	dictionaryDir := os.Getenv("CBT_CATEGORY_DICTIONARY_DIR")
 	if len(os.Args) > 1 && os.Args[1] == "cbt-categories" {
@@ -98,6 +104,12 @@ func main() {
 	}
 	var meliService *meli.Service
 	copyTasksRequested := os.Getenv("UNA_SELLER_COPY_TASKS_ENABLED") == "1"
+	if copyControlErr != nil || (copyControl.Configured && copyControl.Mode == "off") {
+		// Invalid formal configuration fails closed instead of starting a
+		// legacy worker without the shared mutex. OFF keeps local read/cancel
+		// through the installed policy but starts no execution worker.
+		copyTasksRequested = false
+	}
 	id, secret, redirect, key := os.Getenv("MELI_CLIENT_ID"), os.Getenv("MELI_CLIENT_SECRET"), os.Getenv("MELI_REDIRECT_URI"), os.Getenv("MELI_TOKEN_ENCRYPTION_KEY")
 	if strings.TrimSpace(id+secret+redirect+key) != "" {
 		if store == nil {
@@ -110,7 +122,7 @@ func main() {
 			TokenEncryptionKey:                key,
 			ListingTasksEnabled:               os.Getenv("MELI_LISTING_SYNC_WORKER_ENABLED") == "1",
 			CopyTasksEnabled:                  copyTasksRequested,
-			BatchCopyTasksEnabled:             batchRequested,
+			BatchCopyTasksEnabled:             batchRequested || formalBatch,
 			AfterSalesPackRepliesEnabled:      os.Getenv("MELI_AFTER_SALES_PACK_REPLIES_ENABLED") == "1",
 			AfterSalesClaimRepliesEnabled:     os.Getenv("MELI_AFTER_SALES_CLAIM_REPLIES_ENABLED") == "1",
 			AfterSalesAnswersEnabled:          os.Getenv("MELI_AFTER_SALES_ANSWERS_ENABLED") == "1",
@@ -121,6 +133,13 @@ func main() {
 		})
 		if err != nil {
 			log.Fatalf("invalid Mercado Libre OAuth config: %v", err)
+		}
+		if copyControlErr == nil && copyControl.Configured {
+			if err := meliService.ConfigureCopyControl(copyControl); err != nil {
+				log.Printf("copy control disabled: %v", err)
+				meliService.DisableCopyTasks()
+				copyTasksRequested = false
+			}
 		}
 	}
 	copyTasksSchemaReady := false

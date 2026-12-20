@@ -70,14 +70,22 @@ var errCopyWorkerStepDeadline = errors.New("copy worker step deadline exceeded")
 
 type copyWorkerLaneHealth struct {
 	mu       sync.Mutex
+	lanes    int
 	lastOK   [3]time.Time
 	deadline [3]time.Time
+}
+
+func (h *copyWorkerLaneHealth) activeLanes() int {
+	if h.lanes < 1 || h.lanes > len(h.lastOK) {
+		return len(h.lastOK)
+	}
+	return h.lanes
 }
 
 func (h *copyWorkerLaneHealth) initialize(now time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for i := range h.lastOK {
+	for i := 0; i < h.activeLanes(); i++ {
 		h.lastOK[i] = now
 	}
 }
@@ -85,7 +93,7 @@ func (h *copyWorkerLaneHealth) initialize(now time.Time) {
 func (h *copyWorkerLaneHealth) start(lane int, now time.Time) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.lastOK[lane].IsZero() || now.Sub(h.lastOK[lane]) >= copyWorkerHealthTTL {
+	if lane < 0 || lane >= h.activeLanes() || h.lastOK[lane].IsZero() || now.Sub(h.lastOK[lane]) >= copyWorkerHealthTTL {
 		return false
 	}
 	h.deadline[lane] = now.Add(copyWorkerStepLimit)
@@ -95,6 +103,9 @@ func (h *copyWorkerLaneHealth) start(lane int, now time.Time) bool {
 func (h *copyWorkerLaneHealth) finish(lane int, now time.Time, ok bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if lane < 0 || lane >= h.activeLanes() {
+		return
+	}
 	h.deadline[lane] = time.Time{}
 	if ok {
 		h.lastOK[lane] = now
@@ -108,12 +119,14 @@ func (h *copyWorkerLaneHealth) healthy(now time.Time) bool {
 func (h *copyWorkerLaneHealth) failure(now time.Time) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for i, last := range h.lastOK {
+	for i := 0; i < h.activeLanes(); i++ {
+		last := h.lastOK[i]
 		if h.deadline[i].IsZero() && (last.IsZero() || now.Sub(last) >= copyWorkerHealthTTL) {
 			return errCopyWorkerLaneUnhealthy
 		}
 	}
-	for _, deadline := range h.deadline {
+	for i := 0; i < h.activeLanes(); i++ {
+		deadline := h.deadline[i]
 		if !deadline.IsZero() && !now.Before(deadline) {
 			return errCopyWorkerStepDeadline
 		}
@@ -124,7 +137,7 @@ func (h *copyWorkerLaneHealth) failure(now time.Time) error {
 // All three lanes must initialize behind a private barrier. Only after the
 // exact policy and unique owning session are confirmed may health be
 // published. This never sets the legacy public admission pointer.
-func (s *Service) runCopyWorkerPolicyLanes(parent context.Context, logger *log.Logger, session *copycontrol.WorkerSession, policy copycontrol.ExecutionPolicy) error {
+func (s *Service) runCopyWorkerPolicyLanes(parent context.Context, logger *log.Logger, session *copycontrol.WorkerSession, policy copycontrol.ExecutionPolicy, batch bool) error {
 	client, err := newCopyWorkerOneShotClient(s.apiURL)
 	if err != nil {
 		return err
@@ -137,8 +150,12 @@ func (s *Service) runCopyWorkerPolicyLanes(parent context.Context, logger *log.L
 	run.client = client
 	defer run.stop(context.Canceled)
 
-	health := &copyWorkerLaneHealth{}
-	ready := make(chan struct{}, 3)
+	lanes := 1
+	if batch {
+		lanes = 3
+	}
+	health := &copyWorkerLaneHealth{lanes: lanes}
+	ready := make(chan struct{}, lanes)
 	start := make(chan struct{})
 	var workers sync.WaitGroup
 	launch := func(lane int, poll time.Duration, step func(context.Context) (bool, error)) {
@@ -175,9 +192,11 @@ func (s *Service) runCopyWorkerPolicyLanes(parent context.Context, logger *log.L
 		}()
 	}
 	launch(0, 250*time.Millisecond, s.runCopyTaskStep)
-	launch(1, 500*time.Millisecond, s.runCopyBatchCoordinatorStep)
-	launch(2, 500*time.Millisecond, s.runCopyBatchChildStep)
-	for i := 0; i < 3; i++ {
+	if batch {
+		launch(1, 500*time.Millisecond, s.runCopyBatchCoordinatorStep)
+		launch(2, 500*time.Millisecond, s.runCopyBatchChildStep)
+	}
+	for i := 0; i < lanes; i++ {
 		select {
 		case <-ready:
 		case <-ctx.Done():

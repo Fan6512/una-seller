@@ -53,6 +53,8 @@ type Config struct {
 type Service struct {
 	batchWorker             atomic.Pointer[context.Context]
 	copyWorkerAccess        *copyAccessPolicy
+	copyControl             *copyControlRuntime
+	copyBatchUnavailable    atomic.Bool
 	db                      *pgxpool.Pool
 	cipher                  *TokenCipher
 	cfg                     Config
