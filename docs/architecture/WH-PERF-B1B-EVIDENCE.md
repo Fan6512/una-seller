@@ -119,3 +119,12 @@
 - B1B-01/02/03 隔离候选实现、专项测试与 PG17 CI Core 证据通过；三项交付以本证据记录的实现/测试/CI/独立复审为准。
 - PR #301 保持 Draft；不合并、不部署、不迁移生产、不启用 Worker、不进入阶段3。
 - B1B-04（真实角色/RLS/接线）、B1B-05（生产资源签核）、B1B-06（迁移/回填/激活/停写）继续 HOLD；须在后续 B1B-04～06 集中完成后做整个阶段最终验收。CI 记录中 WH-PERF-01A 的既有性能门禁失败按上文原样保留，等待负责人裁决，不自行降低门禁。
+
+
+## B1B-04 初次增量与 B1B-05 资源基线（待实际 CI）
+
+- 在隔离候选保护触发器补齐 original_operation_id、parent_seller_id、notification_user_id、topic、resource_id、lease_until 的不可变校验；允许的 resolved 更新仍是单向。Allocate 先锁定并验证店铺父行，再获取全局额度锁，避免 Rank5c→Rank2 反序。
+- 新增 TestWHPerfB1B04ProofIdentityAndCandidatePermissions：真实候选 proof 篡改 23514、正常 resolution 正控、四张候选表的非特权角色直接 SELECT/DELETE 42501、临时 SELECT grant 后 RLS 仍隐藏实际 bucket。角色、临时 grant 和 proof 均在隔离回滚事务内。此用例不是新版 EXECUTE 入口、全部 writer 接线或真实生产角色切换验收。
+- B1B-05 项目级取证 [#301 补充回执](https://github.com/Fan6512/una-seller/pull/301#issuecomment-7877777001)：负责人截图 Nano/Free，Pool Size 15 每 user+db，Max Client Connections 200；管理接口 PG17.11.0.019，pg_settings 60/3/0，普通理论上界57。单实例 API 3 + migrate 3 + replay 3 + billing 两探针6 + CBT probe2=17，若同一 Session Pooler 且同时启动则需求超过15，另有直连备份1。平台6为快照，非峰值。候选方案是共享主池保持3、维护互斥、实例数/滚动重启及人工入口受控；目前无强制执行及签核，不得认为已落实。
+- 旧精确 HEAD 7e4c07db：常规 CI 50570033934 SUCCESS、Windows 50570033976 SUCCESS（scope），WH-PERF-01A 50570033938 FAILURE（U4.4 open_r100_d50 A/B step；R1-R8、U4.5 step success），保留此前 50568879799 FAILURE。不得推断根因已知，不重跑取绿。
+- 本增量由连接器提交；git TLS 默认校验失败，使用环境提供 CA 后缺少 git 登录，未关闭校验。当前环境无 Go 编译器或 PG17，gofmt/本地测试/新增 Race NOT_RUN，待实际 CI。B1B-04/05/06 和 B1B_EXIT 保持 HOLD；没有正式迁移、生产改动或发布授权。

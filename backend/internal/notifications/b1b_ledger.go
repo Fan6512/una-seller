@@ -425,10 +425,17 @@ BEGIN
         RETURN OLD;
     END IF;
     IF NEW.operation_id<>OLD.operation_id OR NEW.kind<>OLD.kind OR NEW.result<>OLD.result
+       OR NEW.original_operation_id IS DISTINCT FROM OLD.original_operation_id
        OR NEW.bucket_id<>OLD.bucket_id OR NEW.store_id<>OLD.store_id OR NEW.owner_user_id<>OLD.owner_user_id
-       OR NEW.application_id<>OLD.application_id OR NEW.job_id IS DISTINCT FROM OLD.job_id
+       OR NEW.application_id<>OLD.application_id
+       OR NEW.parent_seller_id IS DISTINCT FROM OLD.parent_seller_id
+       OR NEW.notification_user_id IS DISTINCT FROM OLD.notification_user_id
+       OR NEW.topic IS DISTINCT FROM OLD.topic
+       OR NEW.resource_id IS DISTINCT FROM OLD.resource_id
+       OR NEW.job_id IS DISTINCT FROM OLD.job_id
        OR NEW.job_generation IS DISTINCT FROM OLD.job_generation
        OR NEW.lease_token IS DISTINCT FROM OLD.lease_token
+       OR NEW.lease_until IS DISTINCT FROM OLD.lease_until
        OR NEW.recorded_at<>OLD.recorded_at OR NEW.expires_at<>OLD.expires_at THEN
         RAISE EXCEPTION 'B1B proof evidence is immutable' USING ERRCODE='23514';
     END IF;
@@ -481,15 +488,15 @@ func (p B1BAllocator) Allocate(ctx context.Context, req B1BAllocateRequest) (B1B
 			req.Envelope > b1bGlobalLimit || req.ProofLimit > b1bGlobalLimit {
 			return ErrB1BInvalidInput
 		}
-		globals, err := b1bLockGlobals(ctx, tx)
-		if err != nil {
-			return err
-		}
-		// Scope must exist and be authorized to create a bucket.
+		// Establish the parent scope (Rank 2) before the ledger (Rank 5c).
 		if err := b1bLockStoreShared(ctx, tx, req.Scope.StoreID, req.Scope.OwnerID); err != nil {
 			return err
 		}
 		if _, _, err := b1bStoreReady(ctx, tx, req.Scope, 0); err != nil {
+			return err
+		}
+		globals, err := b1bLockGlobals(ctx, tx)
+		if err != nil {
 			return err
 		}
 		if err := b1bApplyGlobalDelta(globals, req.OfficialLimit, req.CompensationLimit, req.Envelope); err != nil {
