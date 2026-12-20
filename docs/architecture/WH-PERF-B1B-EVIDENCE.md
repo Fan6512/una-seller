@@ -1,49 +1,121 @@
 # WH-PERF V1.3.1 · B1B 单一 PR 证据表
 
-2026-12-20 · 开工候选 · 固定 main 475e8bb7807d999c72af81b2bc72cf738fd92c14（#300）。正式范围及门禁见 [开发计划](WH-PERF-V131-DEVELOPMENT-PLAN.md)；不另建架构版本。当前不是退出验收。
+2026-12-20 · B1B-01～03 候选交付（隔离候选，统一 PR #301 保持 Draft）
 
-## 范围及冲突
+- 固定 main：`475e8bb7807d999c72af81b2bc72cf738fd92c14`（#300）。
+- 目标分支基线：`bc81a8da78c734998f9e4ebf8bd2bc6da0a2f9cb`（PR #301 HEAD）。
+- 候选实现提交：`234c2966083b83c00d4bf6c0365b786abbb11dec`（fast-forward，保留既有提交与首切片）。
+- 正式范围及门禁见 [开发计划](WH-PERF-V131-DEVELOPMENT-PLAN.md)；不另建架构版本。
 
-- main 正式迁移至 0047；#283 的 0048 与 migrations.go 仍在开放 PR 中，故本批隔离 DDL 不登记正式迁移号。同路径接线留待双方协调，不覆盖现有发送槽、冷却、授权锁。
-- #287/#288 历史原型只读引用，#292 合成实验冻结，#290 只读。公共 CI 不改，现行 Receiver/Worker/Replay/Discovery/Compensation/生产可执行 SQL 不改。
-- 当前新增代码限 notifications 测试；沿用现有 loopback testDatabase、迁移、店铺种子和 cleanup。不在生产配置中加入新表或新额度。
-- 环境直接 git 克隆因 TLS 校验失败，未跳过校验；没有本地 Go/PG17 实测。通过 GitHub 连接器提交，由精确 HEAD CI 取证。
+## 交付范围与隔离边界
 
-## B1B-01～06 开工状态
+- 新增 `backend/internal/notifications/b1b_ledger.go`：B1B-01 全局/桶容量账本、版本与调整 CAS；B1B-02 Admit/Claim/Retry/Finish/Expire/Repair/Prune/Recover 隔离候选与对账；B1B-03 持久操作/恢复凭据、Proof 预算与 UNKNOWN 核验。
+- `b1b_ledger_test.go` 保留首切片 `TestWHPerfB1BReceiptJobConservation`，并追加 B1B-01～03 的隔离集成测试。
+- 候选 DDL 仅由测试调用 `b1bApplyCandidate` 在隔离库创建，不登记正式迁移号（#283 的 0048 冲突保持）、不改 `migrations.go`、不接生产 Receiver/Worker/Replay/Discovery/Compensation、不改生产配置/角色/发送槽/冷却/授权锁。
+- 未新建 PR、未恢复 #287/#288/#292、未改 #290 只读范围、未修改公共 CI。
+- 候选 DDL 对新增表启用 RLS 并撤销 PUBLIC 权限；真实生产受限角色、策略、授权撤销与迁移回填仍属 B1B-04/06，保持 HOLD。
 
-| 项目 | 本切片及下一硬门禁 |
-|---|---|
-| 01 | 实际通知表关联隔离 bucket（app/store/owner，R_o/R_c 与 A/D，A+D 不另计）。合成分配 4+2 收据、3 job envelope 仅用于负控；总额度检查目前仅测试断言，不是可执行全局分配。版本唯一但无历史版本/调整 CAS；需完整持久分配、未分配、调整/退休、原桶归属。 |
-| 02 | 实际 INSERT/UPDATE/DELETE 影响数；重复、合并、跨类碰撞、满额拒绝、A→D 多行按桶聚合、到期 D 删除及同事务快照对账。回滚事务/savepoint 不替代真实跨连接提交/并发；Claim/Retry/Finish/Repair、授权及任务世代终检待实现。 |
-| 03 | F-05 未验收。Proof 使用每条持久操作结果为 1 计量单位候选，实际 claim/finish/recovery 最坏写入分支和期限尚未冻结；不得把 #287 fixture 的 2 用作实际 C_min。必须同时证明 used+normal+recovery≤limit，且扣除不可释放占用后还能容纳至少一个合法恢复认领；未决证明不得删除。 |
-| 04 | 复用 [阶段1 writer 矩阵](WH-PERF-C2-V131-WRITER-MATRIX.md)。新增 bucket 使用明确 store/owner 外键 RESTRICT、RLS、PUBLIC 撤权；目前仅候选 DDL，不代表生产角色已限制。须继续验证实际受限角色、版本入口、完整写入对象、所有隐式锁和旧权限撤销/排空。 |
-| 05 | 资源签核表见下；实际项目级配额、全调用者峰值、后台资格、清理与恢复空间未知，必须 HOLD。禁止按瞬时空闲推导分配或扩大主池。 |
-| 06 | 当前仅在已有 0047 迁移表的回滚事务创建候选账本；空库/旧数据回填、重入、激活开关、差异停写与删除合同尚未完成。 |
+## 实现摘要
 
-## 资源签核表（B1B-05；未签核）
+### B1B-01 完整容量账本
 
-历史证据：[12-19 单主机只读回执](https://github.com/Fan6512/una-seller/pull/289#issuecomment-7868172718)。生产当时 revision f0b67f4f，API 用 postgres（表 owner、BYPASSRLS），不是目标受限角色。未开展新的生产查询。
+- `app.wh_b1b_global` 持久化 official/compensation/job 三类全局额度（各 20000，`allocated + unallocated = limit`，收据两类合计 ≤20000）；全局行以 `FOR UPDATE` 加锁并按实际影响行更新，延迟约束触发器校验桶分配合计等于全局已分配。
+- `app.wh_b1b_bucket` 绑定 store/owner（复合外键 RESTRICT）与 application，分开记录 `official_used`、`compensation_used`、`active_used`、`dead_used`，`active + dead <= envelope`、`active <= active_limit` 等由 CHECK 与条件 UPDATE 双重约束；A 与 A+D 不重复计量，无跨桶借用。
+- `app.wh_b1b_bucket_version` 保存不可变历史版本；Adjust 必须携带 CAS 版本与桶锁、禁止调到低于现有合法占用；Retire 仅在零占用且无历史行引用时释放原桶额度；桶身份/epoch/权属列不可改、桶与历史不可删除/复用；退休后同 scope 新桶获得新 UUID/epoch。
+- 收据 `source` 合法值沿用 0020 已冻结检查（`webhook/compensation/missed_feed`）；same-class official/missed_feed 去重一致，compensation 与长期收据双向跨保留期碰撞均拒绝。
+- 所有账本增减按实际 INSERT/UPDATE/DELETE 影响行数同事务执行；满额/证明不足/业务失败整笔回滚，仓位不漂移。
 
-| 对象 | 已知来源和数量 | 强制点、待证明/签核 |
+### B1B-02 完整生命周期与事务一致性
+
+- 候选操作：`B1BAdmit`、`B1BClaim`、`B1BRetry`（含 24h deferred 终止、refund、cooldown、非终态重排）、`B1BFinish`、`B1BExpireExhaustedLeases`（多行按桶聚合）、`B1BRepair`、`B1BPrune`、`B1BRecoverOperation` 与 `B1BReconcile`。
+- 终检覆盖 store/owner/application、桶 ID/epoch、generation、lease token/DB clock 到期、授权 revision（Claim 强制 `ExpectedAuthRevision > 0`，Finish/Retry 终检）、冷区/订单读取协调（定向与非定向认领在持锁后均复核）。
+- 锁序遵循矩阵：writer(0) → operation(1) → store/scope(2) → job/receipt/resource(3) → bucket/ledger(5c)；Recovery 已修正为先锁 store/job 再取 bucket；Prune/Repair 先选候选/锁对象再按桶实际 delta。
+- 业务写入通过 `B1BFinish(... Apply func(ctx, pgx.Tx) error)` 与账本/proof 同事务提交；注入业务错误或提交前失败时整笔回滚。
+- 对账在 RepeatableRead 一致快照 + 桶行共享锁下比较实际行与账本，覆盖多计、少计/非法释放、错桶归属、孤立记录、证明 scope/历史版本归属、全局分配；发现差异拒绝相关安全操作，不自动覆盖账本。
+- 跨连接验证使用隔离 PG 独立连接池与独立连接，真实 TCP 代理在服务端 COMMIT 完成前/后切断 socket，验证 `COMMITTED`、`CONFIRMED_ROLLBACK`、`COMMIT_UNKNOWN` 区分；UNKNOWN 原结果保持 Unknown，须经 writer 排他 fence 核验后才允许重试/恢复。
+
+### B1B-03 持久恢复凭据与 F-05
+
+- `app.wh_b1b_proof` 每条持久操作结果计 1 单位；绑定 operation_id、original_operation_id（恢复）、完整 scope、bucket、job incarnation、generation、token、result、DB 记录时间与最长 30 天保留窗；已在业务/账本/删除同事务写入。
+- 预算不变量由表 CHECK `proof_used + proof_normal_reserved + proof_recovery_reserved <= proof_limit` 与所有条件 UPDATE 保证。普通新认领/新建活动任务/修复预留均保留至少 1 单位 `C_min` 恢复余量；恢复未决操作用尽该余量后暂停新认领，但已认领任务仍可 Finish 安全退出（新测试覆盖）。
+- `C_min = 1` 来自真实实现最坏合法恢复路径：有原 claim 证明的 Repaired/Requeue/Terminal 恢复由 claim 预留的结果单位支付（`normal_reserved→used`）；仅“原写者已 fence 且无已提交证明”的 UNKNOWN 恢复需要额外写 1 条 recovery 结果行，故额外最坏写入为 1 行（不是 #287 fixture 的 2）。
+- V1.3.1 保留的 7d/2h/30d、45s lease、8 attempts 与 24h deferred 语义保持。未决 proof 不可删除；Prune 仅删除已决且过期 proof 并按实际删除数扣减；过期/清理后缺失证明不再判定 `not_committed`，操作开始时间超出保留窗返回 `expired/UNKNOWN`。
+- 核验命令 `B1BVerifyOperation` / `B1BVerifyAdmission` 需排他 writer fence 成功才允许断定缺失（否则 `writer_active/UNKNOWN`），已过期证明返回 `expired`，不将清理后缺失误判为回滚。
+
+## 本地专项验证（PG18.6 替身；PG17 本地未执行）
+
+- 环境：Windows x64，Go `go1.27.4 windows/amd64`；本地隔离库 `una_seller_test @127.0.0.1:5432`，服务端 `PostgreSQL 18.6`（`max_connections=100`、`superuser_reserved_connections=3`，测试连接使用本地 loopback `postgres`）。**本机没有 PG17 二进制，本地 PG17 运行 NOT_RUN；PG17 证据由精确 HEAD CI 的 PG17 Core lane 补充。**
+- `gofmt -l backend/internal/notifications/b1b_ledger.go backend/internal/notifications/b1b_ledger_test.go`：空（已格式化）。
+- `go vet ./internal/notifications`：PASS（无输出）。
+- `TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable go test -v -p 1 -count=1 -run 'TestWHPerfB1B' ./internal/notifications`：**PASS（15/15 测试，27.709s）**
+  - `TestWHPerfB1B01AllocationAndAdmission`
+  - `TestWHPerfB1B01AllocationCASHistoryAndGlobalLimit`
+  - `TestWHPerfB1B01AdjustmentOwnershipAndHistory`
+  - `TestWHPerfB1B02LifecycleAndFinalChecks`
+  - `TestWHPerfB1B02MultiRowExpirePruneRepairAndReconcile`
+  - `TestWHPerfB1B02CrossConnectionUnknownAndRestart`
+  - `TestWHPerfB1B02ReconcileDetectsHistoryAttributionDrift`
+  - `TestWHPerfB1B02NewEpisodeWithDeadHistory`
+  - `TestWHPerfB1B02RetryCooldownRefundAndReceiptRepair`
+  - `TestWHPerfB1B03ProofBudgetAndF05`
+  - `TestWHPerfB1B03ClaimedExitAtZeroHeadroom`
+  - `TestWHPerfB1B03ConcurrentBudgetAndRecoveryTerminal`
+  - `TestWHPerfB1B03VerifyWriterActiveUnknown`
+  - `TestWHPerfB1B03RecoveryLiveLeaseAndSuperseded`
+  - `TestWHPerfB1BReceiptJobConservation`（保留的首切片历史测试）
+- `TEST_DATABASE_URL=... go test -p 1 -count=1 -timeout 600s ./internal/notifications`：**PASS（72.372s，全包回归；在同一 PG18.6 隔离库）**。
+- `go test -race ...`：**NOT_RUN**（本机 `CGO_ENABLED` 不可用且无 gcc；由 CI PG17 lane 的 race 覆盖既有目标，本批新增测试的 race 未在本机执行）。
+
+## 开发过程失败与修复记录
+
+- 候选开发期间 `B1BVerifyOperation/B1BVerifyAdmission` 曾在状态赋值后被 `b1bRun` 覆盖导致错误丢失；已改为在事务结果返回后根据状态设置 `COMMIT_UNKNOWN` 与错误，并由 `TestWHPerfB1B03VerifyWriterActiveUnknown` 覆盖。
+- `B1BRecoverOperation` 初版在读取原 proof 前先锁 bucket、再锁 store/job，逆锁序；已重排为 store(2)→job(3)→bucket(5c)，并以无证明/有证明两条路径重跑全部恢复测试。
+- 独立复审指出的“缺失 proof 可能只是已清理”问题：已在 `B1BVerifyOperation`/`B1BVerifyAdmission` 引入 operation 开始时间保留窗，过期返回 `expired/UNKNOWN`；`B1BRecoverOperation` 对无原 proof 且超出 30d 保留窗直接 `ErrB1BProofExpired` 回滚，不写 `not_committed`。
+- 独立复审指出的“writer 共享锁无法排除尚未取 op 锁的写者”问题：核验改为 try-exclusive writer fence，持有任意 writer SHARE 时返回 `writer_active/UNKNOWN`，并加 `writer SHARE only` 负控。
+- `B1BClaim` 定向/非定向路径补齐冷却与订单读取协调锁内复核，并强制 `ExpectedAuthRevision > 0`；`B1BAdjust` 使用净增量校验全局额度；`B1BRetry` 保留 24h deferred 终止；均新增对应测试。
+- 全局篡改测试改为真正触发延迟约束触发器（构造 `unallocated>=1` 的平衡篡改，Exec 成功、Commit 失败）。
+
+## 未执行/限制项
+
+- 本地 PG17：NOT_RUN（仅有 PG18.6）。
+- 新增测试的 `-race`：本地 NOT_RUN（无 CGO/gcc）；CI Core 不使用 `-race` 运行全包，现有 lock/并发语义由并发集成测试覆盖。
+- 真实 PostgreSQL 进程/服务重启：未在本机执行；`restart` 用同一隔离库上的新 `pgxpool`（新连接）验证持久化与恢复，不等价于真实服务进程重启。
+- 生产受限角色/RLS 策略、迁移回填与生产接线：未执行（B1B-04/B1B-06 范围，保持 HOLD）。
+- 真实平台/生产写入、部署、OTA：未执行，禁止执行。
+
+## B1B-01～06 状态与后续阻断
+
+| 项目 | 状态 | 依据/剩余阻断 |
 |---|---|---|
-| API 主池 | collections.Open MaxConns=3；现场单机一进程、3 条连接 | 按全实例数量 N×3；确认全拓扑、同时运行及前台/后台资格。不能把共享池按模块重复相加。 |
-| 隔离历史实验池 | 4（历史原型） | 与实际 3 分列；不进入生产预算 |
-| migrate / replay / billing 两探针 | 每个独立进程复用 MaxConns=3；现场未运行/部分关闭 | 禁止默认永久为0。启动控制、最大同时进程、故障释放及互斥窗口待签核。 |
-| CBT scan probe | 独立池 2，现场未部署 | 若允许启动必须计入；其他外部 CLI 及运维调用者仍待枚举。 |
-| Supavisor | 现场 Session Pooler；项目级客户端/后端限制 UNKNOWN | 通过 Dashboard 配额/项目设置与平台文档取得明确 cap、模式及映射；不能按空闲连接估算。 |
-| PostgreSQL | max_connections=60，superuser_reserved_connections=3，reserved_connections=0；普通连接理论上界 57 | 池化后端实际峰值 + 直连 + 平台峰值 +故障/维护储备≤min(57, 批准总预算, 平台限制)。6 条平台常驻只是快照，不是峰值。 |
-| 备份 | pg_dump 直连峰值1，现场每日运行 | 备份与迁移/回放/DBA 同时运行及故障储备待签核。 |
-| DBA / Dashboard | 人工 una-db 经 pooler，无只读默认/并发上限 | 确认入口、限制及维护互斥；实际 postgres 凭据不可视为 writer fence。 |
-| 容量与公平 | 8 槽、400ms、同步提交、App32 后台水位、20,000 收据/20,000 jobs 原硬上界 | 最长等待、轮转、合法后台页最低进展、持续唯一收据量与清理速率和 Proof 恢复余量待取证。全官方七日理论上限约 2857 条/天，不等于实测业务能力。 |
+| B1B-01 | PASS（隔离候选；PG17 CI Core 通过） | 全局/桶/历史/CAS/退休/守恒/对账与跨保留期碰撞测试通过；正式迁移号与生产角色未接入。 |
+| B1B-02 | PASS（隔离候选；PG17 CI Core 通过） | Admit/Claim/Retry/Finish/Expire/Repair/Prune/Recover、终检、跨连接 UNKNOWN/重启/对账全部覆盖；真实 PG 进程重启与生产接线未做。 |
+| B1B-03 | PASS（隔离候选；PG17 CI Core 通过） | Proof 身份/预算/C_min/F-05/UNKNOWN 过期与 writer fence/未决不可删/幂等/并发预留通过；race 与生产角色未做。 |
+| 04 | HOLD | 受限生产 DB 角色、RLS policy/GRANT、全部 writer 接线、alias 全局唯一/S-01、授权版本维护仍未实现；候选 DDL 的 RLS/撤权不代表生产权限已限制。 |
+| 05 | HOLD | 生产项目级配额、全调用者峰值、后台资格与清理/恢复空间签核未完成；不因本地测试通过而退出阶段2。 |
+| 06 | HOLD | 空库/旧数据迁移回填、激活开关、停写/排空演练、与 #283 的迁移号协调未完成；本批未登记正式迁移。 |
 
-池化客户端上限另行计算：所有运行 API、CLI、池化运维和其他项目调用者峰值之和≤实际项目客户端限制。数据库端不将 client 与对应 backend 重复计数，不将 57 当作当前可分配额度。没有真实项目限制与全部峰值、故障余量及负责人签核，禁止退出阶段2。
+## 精确 HEAD CI（候选实现 `234c2966083b83c00d4bf6c0365b786abbb11dec`）
 
-## B1B-06 预登记故障注入
+- **CI run [50568879805](https://github.com/Fan6512/una-seller/actions/runs/50568879805)：SUCCESS（checkout 核验 HEAD = `234c2966...`）**
+  - `CI lane · Core`（PG17 service，`go vet ./...`、`go test -p 1 -count=1 ./...`、`go build ./...`）：success；`internal/notifications` 全包在 PG17 上通过，覆盖本批新增 15 个 `TestWHPerfB1B*` 测试（本轮本地 PG18 验证后由该精确 HEAD CI 补足 PG17）。
+  - `CI lane · WH and CS-05`、`CI lane · Meli Race`、`CI lane · Media Race and S3`、`CI lane · PG17 restart`、`CI lane · PG17 migration finance and guards`、`Desktop Frontend`、`Documentation consistency`、`Changed Files`、`Go Backend`：success；`WB06*`/`Desktop unit tests`/`Desktop browser and build`：skipped（按 workflow 变更范围跳过，保持既有规则）。
+- **Windows Desktop Build run [50568879842](https://github.com/Fan6512/una-seller/actions/runs/50568879842)：SUCCESS**（PR 上实际 Windows 构建按 workflow 规则 skipped；仅 scope/previous-validation success）。
+- **WH-PERF-01A isolated baseline run [50568879799](https://github.com/Fan6512/una-seller/actions/runs/50568879799)：FAIL（保留原始失败，未改动门禁或重跑取绿）**
+  - 失败位置：既有 `TestNotificationPostgresPerformanceCommercial/near_full_100`（round 1，30s 级冻结基线），`uncertain_receipt ... request_index=1670 status=503 stage=commit error_class=deadline ... receipt_sql=2.407ms;commit=397.31853ms readback=present_without_ack`，以及后续 round 2 `hot80_worker`/`hot80_no_worker` 超时；`cumulative_failure=1`。
+  - 根因定位：本批改动只新增隔离候选文件与测试文件，未改 Receiver/Worker/Replay/Discovery/Compensation/生产可执行 SQL；失败发生在既有准入路径 COMMIT 阶段 397.3ms 超过既定 400ms 截止产生 `present_without_ack`（与文档记录的历史慢 COMMIT 同类），不是 B1B-01～03 行为断言失败。未通过延长超时/降门禁/重复运行来掩盖。
+  - 该失败保留为精确 HEAD 的 CI 记录，是否影响负责人对整体阶段的裁决不由本候选自行决定；B1B-01～03 的专项与 PG17 Core 证据为 PASS。
 
-阶段2：空库/已有历史收据及 active/dead job 的升级，中断回填后重入、对账失败保持停写、未知历史结果不造 proof。初始化不删除历史，也不按 CASCADE 释放容量。
+## 独立增量复审
 
-阶段3：真实共同 writer 先验：旧程序直写/继承/间接拒写、旧事务排空、授权 ABA、claim/finish 故障、提交前后断链、未知尝试独立证据，真实角色与跨连接事务下无漂移。阶段4：原期限内调度、冷热与前台混合。阶段5：多进程恢复及共享配额；阶段6：完整停写、排空、回填、对账、激活、故障恢复演练。
+- 另一模型只读复审（不修改文件）检查了容量守恒、锁序、Proof/UNKNOWN、对账与测试真实性，提出问题并逐项处置：
+  - P1 已修：Recovery 锁序逆序（改为 store→job→bucket）；UNKNOWN 缺失证明在清理/过期窗口后误判 `not_committed`（增加 operation 开始时间保留窗、proof 过期检查与 `expired/UNKNOWN`；核验改为 try-exclusive writer fence 排除 pre-op-lock 窗口）；Claim 强制授权 revision 并补齐锁内冷却/订单读取协调复核；Adjust 按净增量校验全局额度；新增恢复凭据 `original_operation_id` 绑定与冲突拒绝；`b1bCheckBudget` 空断言修复。
+  - P2 已处置：Retry 保留 24h deferred 终止语义；新增非终态 refund/cooldown、24h deferred、receipt Repair、Recovery live-lease/superseded 分支测试；代理断链匹配改为跨分包滚动缓冲；全局篡改测试改为真实触发延迟约束。
+  - 保留限制/残余风险：真实 PG 进程重启未做（新连接池模拟进程/连接状态）；新增测试 `-race` 本地未跑；候选 DDL 非生产角色/迁移；生产接线/资源签核留 B1B-04～06。独立复审未发现容量超配、回滚漂移或跨连接可见性绕过。
 
 ## 裁决
 
-首切片独立只读复审指出 multi-row terminal UPDATE FROM、跨保留期碰撞、过宽 23514，以及版本/权属与跨连接证据缺口。已纳入首切片整改；完整生命周期、Proof、安全角色、全局预算和迁移尚不通过。最终 CI 当前未取证；已有失败与跳过保留，禁止重复运行取绿。统一 PR 保持 Draft / B1B_EXIT_HOLD；不部署、不迁移生产、不启用 Worker、不进入阶段3。
+**B1B-01-03_PASS / B1B_EXIT_HOLD**
+
+- B1B-01/02/03 隔离候选实现、专项测试与 PG17 CI Core 证据通过；三项交付以本证据记录的实现/测试/CI/独立复审为准。
+- PR #301 保持 Draft；不合并、不部署、不迁移生产、不启用 Worker、不进入阶段3。
+- B1B-04（真实角色/RLS/接线）、B1B-05（生产资源签核）、B1B-06（迁移/回填/激活/停写）继续 HOLD；须在后续 B1B-04～06 集中完成后做整个阶段最终验收。CI 记录中 WH-PERF-01A 的既有性能门禁失败按上文原样保留，等待负责人裁决，不自行降低门禁。
