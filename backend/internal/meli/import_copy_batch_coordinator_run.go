@@ -849,7 +849,21 @@ func releaseCopyBatchMerchant(ctx context.Context, tx pgx.Tx, task copyBatchCoor
  WHERE owner_user_id=$1::uuid AND id=$2::uuid`, task.Owner, task.BatchID, p); err != nil {
 		return err
 	}
+	proofSet, proofErr := loadContinuationProofSet(ctx, tx, task.Owner, task.BatchID)
+	if proofErr != nil && !errors.Is(proofErr, ErrCopyBatchContinuationBlocked) {
+		return proofErr
+	}
 	for _, group := range plan.Groups {
+		for _, sel := range group.Selections {
+			a := w.Rows[ordinals[sel]].Anchor
+			proof := w.Proofs[merchant+"/"+a.Identity.Key.ID]
+			if err := errors.Join(proofErr, proofSet.check(a, proof)); err != nil {
+				if !errors.Is(err, ErrCopyBatchContinuationBlocked) {
+					return err
+				}
+				blockCopyBatchGroup(&group, "identity_conflict")
+			}
+		}
 		key := group.Key.Source
 		representative := ordinals[group.Representative]
 		proof := w.Proofs[merchant+"/"+key.ID]

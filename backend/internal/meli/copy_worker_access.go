@@ -137,10 +137,8 @@ func (p *copyAccessPolicy) lockStoresMode(ctx context.Context, tx pgx.Tx, owner 
 }
 
 func (p *copyAccessPolicy) lockBatch(ctx context.Context, tx pgx.Tx, owner, id string) error {
-	var stores []string
-	if err := tx.QueryRow(ctx, `SELECT array_agg(DISTINCT store_id::text ORDER BY store_id::text)
- FROM app.meli_copy_batch_selections WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid`,
-		owner, id).Scan(&stores); err != nil {
+	stores, err := copyBatchChainStoreIDs(ctx, tx, owner, id)
+	if err != nil {
 		return err
 	}
 	return p.lockStores(ctx, tx, owner, stores, ErrCopyBatchNotFound)

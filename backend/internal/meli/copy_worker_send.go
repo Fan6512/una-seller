@@ -14,10 +14,8 @@ import (
 // lock all the store rows in UUID order, then revalidate the candidate Batch.
 // Never wait for a Store while holding a Batch/Group/Task lock.
 func lockCopyWorkerBatchStores(ctx context.Context, tx pgx.Tx, owner, batch string) (map[string]tokenSnapshot, error) {
-	var ids []string
-	if err := tx.QueryRow(ctx, `SELECT array_agg(DISTINCT store_id::text ORDER BY store_id::text)
- FROM app.meli_copy_batch_selections WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid`,
-		owner, batch).Scan(&ids); err != nil {
+	ids, err := copyBatchChainStoreIDs(ctx, tx, owner, batch)
+	if err != nil {
 		return nil, err
 	}
 	if len(ids) == 0 {
@@ -57,8 +55,13 @@ func lockCopyWorkerClaimCandidate(ctx context.Context, q copyTaskReader, kind st
  WHERE t.task_kind=$1 AND b.state IN ('resolving','copying')
  AND b.cancelled_at IS NULL AND b.paused_at IS NULL
  AND ($2::text[] IS NULL OR NOT EXISTS (
- SELECT 1 FROM app.meli_copy_batch_selections s LEFT JOIN app.meli_store_connections c ON c.id=s.store_id AND c.owner_user_id=s.owner_user_id
- WHERE s.owner_user_id=b.owner_user_id AND s.batch_id=b.id
+ WITH RECURSIVE chain AS (
+ SELECT b.id,b.parent_batch_id,0 depth
+ UNION ALL SELECT ancestor.id,ancestor.parent_batch_id,ch.depth+1 FROM chain ch
+ JOIN app.meli_copy_batches ancestor ON ancestor.id=ch.parent_batch_id AND ancestor.owner_user_id=b.owner_user_id WHERE ch.depth<4
+ ) SELECT 1 FROM app.meli_copy_batch_selections s JOIN chain ch ON ch.id=s.batch_id
+ LEFT JOIN app.meli_store_connections c ON c.id=s.store_id AND c.owner_user_id=s.owner_user_id
+ WHERE s.owner_user_id=b.owner_user_id
  AND (c.id IS NULL OR NOT ((s.owner_user_id::text||'/'||s.store_id::text)=ANY($2::text[])))))
  AND ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp())
       OR (t.state='running' AND t.lease_until<=clock_timestamp()))

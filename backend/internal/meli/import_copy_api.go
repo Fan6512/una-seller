@@ -189,7 +189,9 @@ func (s *Service) checkBatchWorkerSchema(ctx context.Context) error {
  JOIN pg_trigger d ON d.tgrelid=g.tgrelid AND d.tgname=r.integrity
  WHERE g.tgenabled IN ('O','A') AND d.tgenabled IN ('O','A') AND d.tgdeferrable AND d.tginitdeferred
  AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid=to_regclass('app.meli_copy_tasks_one_coordinator_idx') AND i.indisvalid AND i.indisunique)
- AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid=to_regclass('app.meli_copy_tasks_one_group_child_idx') AND i.indisvalid AND i.indisunique)`).Scan(&ready)
+ AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid=to_regclass('app.meli_copy_tasks_one_group_child_idx') AND i.indisvalid AND i.indisunique)
+ AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid=to_regclass('app.meli_copy_batch_one_successor_idx') AND i.indisvalid AND i.indisunique)
+ AND EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgrelid=to_regclass('app.meli_copy_batches') AND g.tgname='meli_copy_batch_parent_immutable' AND g.tgenabled IN ('O','A'))`).Scan(&ready)
 	if err != nil {
 		return err
 	}

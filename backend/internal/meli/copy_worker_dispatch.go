@@ -47,17 +47,16 @@ func (s *Service) bindCopyWorkerSingle(ctx context.Context, owner, store string,
 	}), nil
 }
 
-// An isolation client never connects outside its explicit loopback test
-// origin. A fresh HTTP/1 connection per GET and no redirects prevent
-// automatic reuse/retry or forwarding to another provider. No production
-// configuration or HTTP endpoint can construct a controlled run.
-type copyWorkerLoopbackTransport struct {
+// A fresh HTTP/1 connection per GET and no redirects prevent transparent
+// retry or forwarding credentials outside the explicitly allowed origin.
+type copyWorkerOriginTransport struct {
 	origin    string
+	scheme    string
 	transport *http.Transport
 }
 
-func (t *copyWorkerLoopbackTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Method != http.MethodGet || req.URL.Scheme != "http" || req.URL.Host != t.origin || req.URL.User != nil {
+func (t *copyWorkerOriginTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method != http.MethodGet || req.URL.Scheme != t.scheme || req.URL.Host != t.origin || req.URL.User != nil {
 		return nil, errCopyWorkerSendClosed
 	}
 	return t.transport.RoundTrip(req)
@@ -69,18 +68,42 @@ func newCopyWorkerOneShotClient(base string) (*http.Client, error) {
 		net.ParseIP(u.Hostname()) == nil || !net.ParseIP(u.Hostname()).IsLoopback() {
 		return nil, errCopyWorkerSendClosed
 	}
+	return newCopyWorkerOriginClient(u), nil
+}
+
+// Production never accepts an operator-provided alternative API endpoint.
+func newCopyWorkerOfficialClient(base string) (*http.Client, error) {
+	if base != apiEndpoint {
+		return nil, errCopyWorkerSendClosed
+	}
+	u, err := url.Parse(apiEndpoint)
+	if err != nil {
+		return nil, err
+	}
+	return newCopyWorkerOriginClient(u), nil
+}
+
+func (s *Service) copyWorkerHTTPClient() (*http.Client, error) {
+	if s.copyControl != nil {
+		return newCopyWorkerOfficialClient(s.apiURL)
+	}
+	return newCopyWorkerOneShotClient(s.apiURL)
+}
+
+func newCopyWorkerOriginClient(u *url.URL) *http.Client {
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	transport := &http.Transport{
 		DialContext:           dialer.DialContext,
 		DisableKeepAlives:     true,
+		ForceAttemptHTTP2:     false,
 		ResponseHeaderTimeout: 80 * time.Second,
 	}
 	return &http.Client{
-		Transport: &copyWorkerLoopbackTransport{origin: u.Host, transport: transport},
+		Transport: &copyWorkerOriginTransport{origin: u.Host, scheme: u.Scheme, transport: transport},
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
-	}, nil
+	}
 }
 
 // The fair in-memory gate is held by the caller for this entire operation.

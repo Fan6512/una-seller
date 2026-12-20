@@ -138,7 +138,7 @@ func (h *copyWorkerLaneHealth) failure(now time.Time) error {
 // exact policy and unique owning session are confirmed may health be
 // published. This never sets the legacy public admission pointer.
 func (s *Service) runCopyWorkerPolicyLanes(parent context.Context, logger *log.Logger, session *copycontrol.WorkerSession, policy copycontrol.ExecutionPolicy, batch bool) error {
-	client, err := newCopyWorkerOneShotClient(s.apiURL)
+	client, err := s.copyWorkerHTTPClient()
 	if err != nil {
 		return err
 	}

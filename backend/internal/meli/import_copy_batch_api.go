@@ -63,33 +63,41 @@ type CopyBatchStats struct {
 }
 
 type CopyBatchSelectionStatus struct {
-	Ordinal    int     `json:"ordinal"`
-	StoreID    string  `json:"store_id"`
-	Site       string  `json:"site_id"`
-	Logistic   string  `json:"logistic_type"`
-	ItemID     string  `json:"item_id"`
-	State      string  `json:"state"`
-	ReasonCode string  `json:"reason_code,omitempty"`
-	GroupID    *string `json:"group_id,omitempty"`
-	GroupState *string `json:"group_state,omitempty"`
-	TaskState  *string `json:"task_state,omitempty"`
-	ProductID  *string `json:"product_id,omitempty"`
+	Ordinal              int     `json:"ordinal"`
+	StoreID              string  `json:"store_id"`
+	Site                 string  `json:"site_id"`
+	Logistic             string  `json:"logistic_type"`
+	ItemID               string  `json:"item_id"`
+	State                string  `json:"state"`
+	ReasonCode           string  `json:"reason_code,omitempty"`
+	ReasonMessage        string  `json:"reason_message,omitempty"`
+	SuggestedAction      string  `json:"suggested_action,omitempty"`
+	ContinuationEligible bool    `json:"continuation_eligible"`
+	GroupID              *string `json:"group_id,omitempty"`
+	GroupState           *string `json:"group_state,omitempty"`
+	TaskState            *string `json:"task_state,omitempty"`
+	ProductID            *string `json:"product_id,omitempty"`
 }
 
 type CopyBatchStatus struct {
-	ID               string                     `json:"id"`
-	RequestID        string                     `json:"request_id"`
-	State            string                     `json:"state"`
-	PlanRevision     int                        `json:"plan_revision"`
-	CoordinatorState string                     `json:"coordinator_state"`
-	Stats            CopyBatchStats             `json:"stats"`
-	Selections       []CopyBatchSelectionStatus `json:"selections"`
-	ControlVersion   int64                      `json:"control_version"`
-	PausedAt         *time.Time                 `json:"paused_at"`
-	CreatedAt        time.Time                  `json:"created_at"`
-	UpdatedAt        time.Time                  `json:"updated_at"`
-	FinishedAt       *time.Time                 `json:"finished_at,omitempty"`
-	CancelledAt      *time.Time                 `json:"cancelled_at,omitempty"`
+	Actions                []string                   `json:"actions"`
+	ContinuationCandidates int                        `json:"continuation_candidates"`
+	ID                     string                     `json:"id"`
+	ParentBatchID          *string                    `json:"parent_batch_id"`
+	SuccessorID            *string                    `json:"successor_id"`
+	DisplayState           string                     `json:"display_state"`
+	RequestID              string                     `json:"request_id"`
+	State                  string                     `json:"state"`
+	PlanRevision           int                        `json:"plan_revision"`
+	CoordinatorState       string                     `json:"coordinator_state"`
+	Stats                  CopyBatchStats             `json:"stats"`
+	Selections             []CopyBatchSelectionStatus `json:"selections"`
+	ControlVersion         int64                      `json:"control_version"`
+	PausedAt               *time.Time                 `json:"paused_at"`
+	CreatedAt              time.Time                  `json:"created_at"`
+	UpdatedAt              time.Time                  `json:"updated_at"`
+	FinishedAt             *time.Time                 `json:"finished_at,omitempty"`
+	CancelledAt            *time.Time                 `json:"cancelled_at,omitempty"`
 }
 
 // A configured process without a live dispatcher cannot accept new work.
@@ -258,9 +266,10 @@ func (s *Service) createCopyBatchRecordWithID(ctx context.Context, owner string,
 		// Replay precedes current authorization checks: an old request remains
 		// discoverable even if a store was disconnected after the first POST.
 		var existingID, existingDigest string
-		err = tx.QueryRow(writeCtx, `SELECT id::text,payload_digest
+		var existingParent *string
+		err = tx.QueryRow(writeCtx, `SELECT id::text,payload_digest,parent_batch_id::text
  FROM app.meli_copy_batches WHERE owner_user_id=$1::uuid AND request_id=$2::uuid`,
-			owner, requestID).Scan(&existingID, &existingDigest)
+			owner, requestID).Scan(&existingID, &existingDigest, &existingParent)
 		if err == nil {
 			if p := s.copyWorkerAccess; p != nil {
 				if err := p.lockBatch(writeCtx, tx, owner, existingID); err != nil {
@@ -269,7 +278,7 @@ func (s *Service) createCopyBatchRecordWithID(ctx context.Context, owner string,
 				}
 			}
 			rollback()
-			if existingDigest != digest {
+			if existingParent != nil || existingDigest != digest {
 				return "", ErrCopyBatchRequestConflict
 			}
 			return existingID, nil
@@ -415,51 +424,11 @@ func (s *Service) createCopyBatchRecordWithID(ctx context.Context, owner string,
 			return "", err
 		}
 
-		// Persist the complete normalized Selection set in one bounded batch.
-		// This avoids one network round trip per selected source coordinate.
-		selectionBatch := &pgx.Batch{}
-		for i, selection := range normalized {
-			admission := admissions[i]
-			state := "pending_identity"
-			if !admission.valid {
-				state = "rejected"
+		if err := insertCopyBatchSelectionsAndCoordinator(writeCtx, tx, owner, batchID, normalized, admissions, anchor); err != nil {
+			rollback()
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
 			}
-			selectionBatch.Queue(`INSERT INTO app.meli_copy_batch_selections
- (owner_user_id,batch_id,ordinal,store_id,site_id,logistic_type,item_id,state,merchant_id,reason_code)
- VALUES($1::uuid,$2::uuid,$3,$4::uuid,$5,$6,$7,$8,NULLIF($9,''),$10)`,
-				owner, batchID, i+1, selection.StoreID, selection.Site, selection.Logistic,
-				selection.ItemID, state, admission.merchant, admission.reason)
-		}
-		selectionResults := tx.SendBatch(writeCtx, selectionBatch)
-		for range normalized {
-			if _, err := selectionResults.Exec(); err != nil {
-				_ = selectionResults.Close()
-				rollback()
-				return "", err
-			}
-		}
-		if err := selectionResults.Close(); err != nil {
-			rollback()
-			return "", err
-		}
-
-		anchorSelection := normalized[anchor]
-		anchorAdmission := admissions[anchor]
-		var coordinatorID string
-		err = tx.QueryRow(writeCtx, `INSERT INTO app.meli_copy_tasks
- (owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id,task_kind,batch_id)
- VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,'batch_resolve',$2::uuid)
- ON CONFLICT DO NOTHING
- RETURNING id::text`, owner, batchID, anchorSelection.StoreID, anchorAdmission.merchant,
-			anchorAdmission.child, anchorSelection.Site, anchorSelection.Logistic, anchorSelection.ItemID).Scan(&coordinatorID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			// The generated Batch UUID collided with an existing task request
-			// UUID. Roll back every row and retry; never adopt the old task.
-			rollback()
-			continue
-		}
-		if err != nil {
-			rollback()
 			return "", err
 		}
 
@@ -486,8 +455,40 @@ func (s *Service) createCopyBatchRecordWithID(ctx context.Context, owner string,
 	return "", ErrCopyBatchIDUnavailable
 }
 
+func insertCopyBatchSelectionsAndCoordinator(ctx context.Context, tx pgx.Tx, owner, batchID string, normalized []copyBatchSelection, admissions []copyBatchSelectionAdmission, anchor int) error {
+	selectionBatch := &pgx.Batch{}
+	for i, selection := range normalized {
+		admission := admissions[i]
+		state := "pending_identity"
+		if !admission.valid {
+			state = "rejected"
+		}
+		selectionBatch.Queue(`INSERT INTO app.meli_copy_batch_selections
+ (owner_user_id,batch_id,ordinal,store_id,site_id,logistic_type,item_id,state,merchant_id,reason_code)
+ VALUES($1::uuid,$2::uuid,$3,$4::uuid,$5,$6,$7,$8,NULLIF($9,''),$10)`,
+			owner, batchID, i+1, selection.StoreID, selection.Site, selection.Logistic, selection.ItemID, state, admission.merchant, admission.reason)
+	}
+	results := tx.SendBatch(ctx, selectionBatch)
+	for range normalized {
+		if _, err := results.Exec(); err != nil {
+			_ = results.Close()
+			return err
+		}
+	}
+	if err := results.Close(); err != nil {
+		return err
+	}
+	selection, admission := normalized[anchor], admissions[anchor]
+	var coordinatorID string
+	return tx.QueryRow(ctx, `INSERT INTO app.meli_copy_tasks
+ (owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id,task_kind,batch_id)
+ VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,'batch_resolve',$2::uuid)
+ ON CONFLICT DO NOTHING RETURNING id::text`, owner, batchID, selection.StoreID, admission.merchant, admission.child, selection.Site, selection.Logistic, selection.ItemID).Scan(&coordinatorID)
+}
+
 func (s *Service) copyBatchIDByRequest(ctx context.Context, owner, requestID string) (string, string, error) {
 	var id, digest string
+	var parent *string
 	q := copyTaskReader(s.db)
 	var tx pgx.Tx
 	if p := s.copyWorkerAccess; p != nil {
@@ -502,12 +503,15 @@ func (s *Service) copyBatchIDByRequest(ctx context.Context, owner, requestID str
 		}
 		q = tx
 	}
-	err := q.QueryRow(ctx, `SELECT id::text,payload_digest FROM app.meli_copy_batches
- WHERE owner_user_id=$1::uuid AND request_id=$2::uuid`, owner, requestID).Scan(&id, &digest)
+	err := q.QueryRow(ctx, `SELECT id::text,payload_digest,parent_batch_id::text FROM app.meli_copy_batches
+ WHERE owner_user_id=$1::uuid AND request_id=$2::uuid`, owner, requestID).Scan(&id, &digest, &parent)
 	if err == nil && tx != nil {
 		if err := s.copyWorkerAccess.lockBatch(ctx, tx, owner, id); err != nil {
 			return "", "", err
 		}
+	}
+	if err == nil && parent != nil {
+		return "", "", ErrCopyBatchRequestConflict
 	}
 	return id, digest, err
 }
@@ -647,7 +651,7 @@ func (s *Service) getCopyBatchOnce(ctx context.Context, owner, id string) (CopyB
 	}
 
 	rows, err := tx.Query(readCtx, `SELECT s.ordinal,s.store_id::text,s.site_id,s.logistic_type,s.item_id,
- s.state,s.reason_code,s.group_id::text,g.state,child.state,child.product_id::text
+ s.state,COALESCE(NULLIF(s.reason_code,''),NULLIF(g.reason_code,''),NULLIF(child.error_code,''),''),s.group_id::text,g.state,child.state,child.product_id::text
  FROM app.meli_copy_batch_selections s
  LEFT JOIN app.meli_copy_batch_groups g
    ON g.owner_user_id=s.owner_user_id AND g.batch_id=s.batch_id AND g.id=s.group_id
@@ -668,6 +672,7 @@ func (s *Service) getCopyBatchOnce(ctx context.Context, owner, id string) (CopyB
 			rows.Close()
 			return CopyBatchStatus{}, err
 		}
+		selection.ReasonMessage, selection.SuggestedAction = copyBatchReason(selection.ReasonCode)
 		out.Selections = append(out.Selections, selection)
 	}
 	if err := rows.Err(); err != nil {
@@ -677,6 +682,53 @@ func (s *Service) getCopyBatchOnce(ctx context.Context, owner, id string) (CopyB
 	rows.Close()
 	if len(out.Selections) != distinctOrdinalCount {
 		return CopyBatchStatus{}, errors.New("copy batch selection snapshot is incomplete")
+	}
+	if err := tx.QueryRow(readCtx, `SELECT parent_batch_id::text,(SELECT id::text FROM app.meli_copy_batches child WHERE child.owner_user_id=b.owner_user_id AND child.parent_batch_id=b.id) FROM app.meli_copy_batches b WHERE owner_user_id=$1::uuid AND id=$2::uuid`, owner, id).Scan(&out.ParentBatchID, &out.SuccessorID); err != nil {
+		return CopyBatchStatus{}, err
+	}
+	out.DisplayState = copyBatchDisplay(out)
+	out.Actions = []string{}
+	if s.copyWorkerAccess != nil {
+		if out.FinishedAt == nil {
+			out.Actions = append(out.Actions, "cancel")
+			if out.PausedAt == nil {
+				out.Actions = append(out.Actions, "pause")
+			} else if !s.copyBatchUnavailable.Load() && s.copyWorkerAccess.lockExecution(readCtx, tx, true, ErrCopyBatchesDisabled) == nil {
+				var active bool
+				if err := tx.QueryRow(readCtx, `SELECT EXISTS(SELECT 1 FROM app.meli_copy_tasks WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid AND state='running' AND lease_until>clock_timestamp())`, owner, id).Scan(&active); err != nil {
+					return CopyBatchStatus{}, err
+				}
+				if !active {
+					out.Actions = append(out.Actions, "resume")
+				}
+			}
+		} else if out.SuccessorID == nil && out.Stats.CancelledRows > 0 && out.Stats.NeedsReviewRows == 0 && out.Stats.RejectedRows == 0 {
+			chain, err := copyBatchAncestors(readCtx, tx, owner, id)
+			if err != nil {
+				return CopyBatchStatus{}, err
+			}
+			if len(chain) < 4 {
+				anchors, err := readContinuationAnchors(readCtx, tx, owner, id)
+				if err == nil && len(anchors) == len(out.Selections) {
+					candidates := map[copyBatchSelection]bool{}
+					for _, a := range anchors {
+						if !a.completed {
+							candidates[a.anchor.Selection] = true
+						}
+					}
+					for i := range out.Selections {
+						row := &out.Selections[i]
+						row.ContinuationEligible = candidates[copyBatchSelection{row.StoreID, row.Site, row.Logistic, row.ItemID}]
+						if row.ContinuationEligible {
+							out.ContinuationCandidates++
+						}
+					}
+					if out.ContinuationCandidates > 0 && !s.copyBatchUnavailable.Load() && s.copyWorkerAccess.lock(readCtx, tx, true, ErrCopyBatchesDisabled) == nil {
+						out.Actions = append(out.Actions, "continue")
+					}
+				}
+			}
+		}
 	}
 	// This is a read-only snapshot. Rollback via the deferred cleanup rather
 	// than paying for an unnecessary COMMIT round trip.

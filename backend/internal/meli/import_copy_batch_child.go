@@ -682,6 +682,14 @@ func (s *Service) finishCopyBatchChild(ctx context.Context, c *copyBatchChild, c
 		}
 	}
 	if code == "" {
+		if err := checkCopyBatchContinuation(ctx, tx, c.Owner, c.Batch, c.Rep, c.Proof); err != nil {
+			if !errors.Is(err, ErrCopyBatchContinuationBlocked) {
+				return err
+			}
+			code = "identity_conflict"
+		}
+	}
+	if code == "" {
 		if c.Settlement != "" || c.Recovery != "pending" || c.FinalDigest == "" || c.CandidateDigest == "" {
 			return errCopyLeaseLost
 		}
