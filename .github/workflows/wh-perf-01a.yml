@@ -227,7 +227,64 @@ jobs:
             done
           done
           test "$(grep -c 'PERF-C2 U44 ab_request ' "$report")" -eq 2400
-          test "$(grep -c 'PERF-C2 U44 ab_attempt arm=B ' "$report")" -ge 1830
+          python3 - "$report" <<'PY'
+          import collections
+          import sys
+          
+          # The 105 seeded receipts per B cell must still have committed proof.
+          # Only observed pre-enqueue 503s have no opportunity to issue an attempt.
+          # Retries can add attempts; every issued attempt must have one logged terminal.
+          requests = collections.defaultdict(dict)
+          attempts = collections.defaultdict(dict)
+          summaries = {}
+          pending = None
+          def require(ok, message):
+              if not ok:
+                  raise SystemExit("U4.4 evidence: " + message)
+          
+          for line in open(sys.argv[1], encoding="utf-8"):
+              if "PERF-C2 U44 ab_request " in line:
+                  row = dict(x.split("=", 1) for x in line.split("ab_request ", 1)[1].split(" identity=", 1)[0].split() if "=" in x)
+                  cell = (row["arm"], row["cache"], int(row["round"]))
+                  if row["reason"] == "pre_enqueue_503":
+                      require(row["status"] == "503" and row["stage"] == "" and row["phases"] == "", f"{cell}: invalid pre-enqueue classification")
+                  index = int(row["index"])
+                  require(index not in requests[cell], f"{cell}: duplicate request {index}")
+                  requests[cell][index] = row
+              elif "PERF-C2 U44 ab_attempt " in line:
+                  row = dict(x.split("=", 1) for x in line.split("ab_attempt ", 1)[1].split() if "=" in x)
+                  cell = (row["arm"], row["cache"], int(row["round"]))
+                  attempt = int(row["attempt"])
+                  require(attempt not in attempts[cell], f"{cell}: duplicate terminal {attempt}")
+                  attempts[cell][attempt] = row["class"]
+              elif "C2 P1 attempt conservation issued=" in line:
+                  require(pending is None, "duplicate conservation summary")
+                  pending = dict(x.split("=", 1) for x in line.split("attempt conservation ", 1)[1].split())
+              elif "PERF-C2 U44 ab_run case=open_r100_d50 " in line:
+                  row = dict(x.split("=", 1) for x in line.split("ab_run ", 1)[1].split(" reasons=", 1)[0].split() if "=" in x)
+                  cell = (row["arm"], row["cache"], int(row["round"]))
+                  require(cell not in summaries, f"{cell}: duplicate run summary")
+                  require((pending is not None) == (cell[0] == "B"), f"{cell}: missing or unexpected attempt conservation")
+                  summaries[cell] = (row, pending)
+                  pending = None
+          
+          cells = {(arm, cache, rnd) for arm in ("A", "B") for cache in ("cold", "warm") for rnd in (1, 2, 3)}
+          require(pending is None and set(requests) == cells and set(summaries) == cells, "missing or unexpected cells")
+          require(set(attempts) == {cell for cell in cells if cell[0] == "B"}, "missing or unexpected attempt cells")
+          for cell in sorted(cells):
+              req, (summary, conservation) = requests[cell], summaries[cell]
+              require(set(req) == set(range(200)) and int(summary["sent"]) == 200, f"{cell}: incomplete request evidence")
+              ack = sum(r["status"] == "200" and r["reason"] == "committed" for r in req.values())
+              early = sum(r["reason"] == "pre_enqueue_503" for r in req.values())
+              require(ack == int(summary["ack"]) and early <= int(summary["definite_reject"]), f"{cell}: inconsistent request outcomes")
+              if cell[0] == "B":
+                  terminal = attempts[cell]
+                  issued = int(conservation["issued"])
+                  committed = sum(c == "committed" for c in terminal.values())
+                  require(issued == len(terminal) and issued >= 105 + 200 - early, f"{cell}: attempt conservation failed")
+                  require(committed == int(conservation["committed"]) == 105 + ack, f"{cell}: committed proof mismatch")
+                  print(f"U4.4 {cell}: sent=200 ack={ack} pre_enqueue_503={early} issued={issued} committed={committed}")
+          PY
           echo "WH-PERF U44 A/B 12/12 runs PASS; raw requests=2400"
       - name: Upload U4.4 A/B raw log
         if: always()

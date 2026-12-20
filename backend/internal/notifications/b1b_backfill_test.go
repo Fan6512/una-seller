@@ -164,3 +164,80 @@ func TestWHPerfB1B06MissingZeroGlobalRow(t *testing.T) {
 		t.Fatalf("missing zero-allocation class must block: %v", err)
 	}
 }
+
+func TestWHPerfB1B06SealRequiresBudgetAndRevokedRole(t *testing.T) {
+	ctx, p := b1bSetupWithHistory(t, func(ctx context.Context, p PostgresInbox) {
+		mustExec(t, ctx, p, `INSERT INTO app.meli_notification_jobs
+			(store_id,owner_user_id,parent_seller_id,application_id,notification_user_id,topic,resource_id)
+			VALUES($1,$2,$3,$4,$5,$6,'100')`,
+			testStoreA, testOwnerA, testParentA, testApp, testChildA, testOrder)
+	})
+	scope := b1bScope(testStoreA, testOwnerA, testParentA, testChildA, testApp)
+	bucketID, _ := b1bAllocate(t, ctx, p, scope, 1, 1, 1, 2, 10)
+	tx, err := p.DB.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	exec := func(q string) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	peak := func(n int) *int { return &n }
+	// Synthetic inputs, not approval of the actual production budget.
+	budget := b1bConnectionBudget{
+		PoolSize:            15,
+		MaxClients:          200,
+		MaxConnections:      60,
+		ReservedConnections: 3,
+		Pools:               []b1bSessionPoolBudget{{User: "fixture", Database: "fixture", Peak: peak(3)}},
+		DirectPeak:          peak(1),
+		PlatformPeak:        peak(6),
+		BackendReserve:      peak(4),
+	}
+	const role = "wh_b1b_seal_legacy"
+	exec("CREATE ROLE " + role + " NOLOGIN NOSUPERUSER NOBYPASSRLS")
+	exec("GRANT USAGE ON SCHEMA app TO " + role)
+	exec("GRANT UPDATE ON app.meli_notification_jobs TO " + role)
+	roles := []string{role}
+	incomplete := budget
+	incomplete.PlatformPeak = nil
+	if err := b1bSealBackfilledCandidateTx(ctx, tx, incomplete, roles); !errors.Is(err, ErrB1BInvalidInput) {
+		t.Fatalf("unknown budget must block seal: %v", err)
+	}
+	if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, nil); !errors.Is(err, ErrB1BInvalidInput) {
+		t.Fatalf("unknown legacy identity list must block seal: %v", err)
+	}
+	if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, roles); !errors.Is(err, ErrB1BReconcileRequired) {
+		t.Fatalf("legacy write grant must block seal: %v", err)
+	}
+	var count int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM app.meli_notification_jobs
+		WHERE wh_b1b_bucket_id IS NULL`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("preflight changed legacy attribution: count=%d err=%v", count, err)
+	}
+	exec("REVOKE UPDATE ON app.meli_notification_jobs FROM " + role)
+	for i := 0; i < 2; i++ {
+		if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, roles); err != nil {
+			t.Fatalf("seal/reentry %d: %v", i, err)
+		}
+	}
+	b, err := b1bGetBucket(ctx, tx, bucketID)
+	if err != nil || b.ActiveUsed != 1 || b.ProofRecovery != 1 {
+		t.Fatalf("seal changed ledger: bucket=%+v err=%v", b, err)
+	}
+	exec("SAVEPOINT untagged")
+	_, err = tx.Exec(ctx, `UPDATE app.meli_notification_jobs SET wh_b1b_bucket_id=NULL WHERE wh_b1b_bucket_id=$1`, bucketID)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23502" {
+		t.Fatalf("unattributed job must fail even for owner: %v", err)
+	}
+	exec("ROLLBACK TO SAVEPOINT untagged")
+	exec("RELEASE SAVEPOINT untagged")
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs WHERE wh_b1b_bucket_id IS NULL`)
+}

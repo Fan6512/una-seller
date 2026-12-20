@@ -140,3 +140,35 @@ func b1bBackfillCandidateTx(ctx context.Context, tx pgx.Tx) error {
 	}
 	return nil
 }
+
+// b1bSealBackfilledCandidateTx is an isolated final attribution step, not an
+// activation switch. The caller must independently certify the complete
+// resource inventory and revoke/drain every legacy writer (including
+// indirect function writers) before this maintenance transaction.
+// Any error requires rollback; never commit a partial backfill or seal.
+func b1bSealBackfilledCandidateTx(ctx context.Context, tx pgx.Tx, budget b1bConnectionBudget, legacyRoles []string) error {
+	if err := b1bValidateConnectionBudget(budget); err != nil {
+		return err
+	}
+	if len(legacyRoles) == 0 {
+		return ErrB1BInvalidInput
+	}
+	for _, role := range legacyRoles {
+		if err := b1bCheckLegacyRole(ctx, tx, role); err != nil {
+			return err
+		}
+	}
+	if err := b1bBackfillCandidateTx(ctx, tx); err != nil {
+		return err
+	}
+	// The exclusive writer/table locks acquired by backfill remain held.
+	// Reject old inserts without attribution even if a grant is accidentally
+	// restored; this is not sufficient to prevent legacy updates or deletes.
+	if _, err := tx.Exec(ctx, `ALTER TABLE app.meli_notification_inbox
+		ALTER COLUMN wh_b1b_bucket_id SET NOT NULL`); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `ALTER TABLE app.meli_notification_jobs
+		ALTER COLUMN wh_b1b_bucket_id SET NOT NULL`)
+	return err
+}
