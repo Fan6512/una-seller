@@ -53,7 +53,11 @@ type ListingPage struct {
 }
 
 func (s *Service) listingScope(ctx context.Context, owner, store string, scope ListingScope) (tokenSnapshot, string, error) {
-	row, err := s.snapshot(ctx, owner, store)
+	return listingScopeFromReader(ctx, s.db, owner, store, scope)
+}
+
+func listingScopeFromReader(ctx context.Context, q copyTaskReader, owner, store string, scope ListingScope) (tokenSnapshot, string, error) {
+	row, err := snapshotFromReader(ctx, q, owner, store)
 	if err != nil {
 		return row, "", err
 	}

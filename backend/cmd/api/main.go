@@ -43,6 +43,15 @@ func main() {
 		log.Fatalf("local API configuration: %v", err)
 	}
 	dsn := configValue("DATABASE_URL", local.DatabaseURL)
+	if len(os.Args) > 1 && os.Args[1] == "copy-session-preflight" {
+		if len(os.Args) != 3 {
+			log.Fatal("usage: api copy-session-preflight direct|verified_session")
+		}
+		if err := runCopySessionPreflight(dsn, os.Args[2]); err != nil {
+			log.Fatal(err) // probe reports only stage names, never connection errors or DSN
+		}
+		return
+	}
 	supabaseURL := configValue("SUPABASE_URL", local.SupabaseURL)
 	publishableKey := configValue("SUPABASE_PUBLISHABLE_KEY", local.SupabasePublishableKey)
 	if len(os.Args) > 1 && os.Args[1] == "migrate" {

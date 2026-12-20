@@ -89,6 +89,9 @@ type CopyBatchStatus struct {
 
 // A configured process without a live dispatcher cannot accept new work.
 func (s *Service) CopyBatchAPIsEnabled() bool {
+	if s != nil && s.copyWorkerAccess != nil {
+		return true // per-action policy/health checks run inside each transaction
+	}
 	if !s.CopyBatchCoordinatorEnabled() {
 		return false
 	}
@@ -211,6 +214,12 @@ func (s *Service) createCopyBatchRecordWithID(ctx context.Context, owner string,
 			return "", err
 		}
 		rollback := func() { _ = tx.Rollback(writeCtx) }
+		if p := s.copyWorkerAccess; p != nil {
+			if err := p.lock(writeCtx, tx, true, ErrCopyBatchesDisabled); err != nil {
+				rollback()
+				return "", err
+			}
+		}
 
 		// Replay precedes current authorization checks: an old request remains
 		// discoverable even if a store was disconnected after the first POST.
@@ -219,6 +228,12 @@ func (s *Service) createCopyBatchRecordWithID(ctx context.Context, owner string,
  FROM app.meli_copy_batches WHERE owner_user_id=$1::uuid AND request_id=$2::uuid`,
 			owner, requestID).Scan(&existingID, &existingDigest)
 		if err == nil {
+			if p := s.copyWorkerAccess; p != nil {
+				if err := p.lockBatch(writeCtx, tx, owner, existingID); err != nil {
+					rollback()
+					return "", err
+				}
+			}
 			rollback()
 			if existingDigest != digest {
 				return "", ErrCopyBatchRequestConflict
@@ -246,6 +261,12 @@ func (s *Service) createCopyBatchRecordWithID(ctx context.Context, owner string,
 			}
 		}
 		slices.Sort(storeIDs)
+		if p := s.copyWorkerAccess; p != nil {
+			if err := p.lockStores(writeCtx, tx, owner, storeIDs, ErrCopyBatchNotFound); err != nil {
+				rollback()
+				return "", err
+			}
+		}
 		stores := make(map[string]copyBatchLocalStore, len(storeIDs))
 		// Keep the deterministic store lock order while sending all bounded
 		// lookups in one PostgreSQL round trip (at most 100 stores).
@@ -423,8 +444,27 @@ func (s *Service) createCopyBatchRecordWithID(ctx context.Context, owner string,
 
 func (s *Service) copyBatchIDByRequest(ctx context.Context, owner, requestID string) (string, string, error) {
 	var id, digest string
-	err := s.db.QueryRow(ctx, `SELECT id::text,payload_digest FROM app.meli_copy_batches
+	q := copyTaskReader(s.db)
+	var tx pgx.Tx
+	if p := s.copyWorkerAccess; p != nil {
+		var err error
+		tx, err = s.db.Begin(ctx)
+		if err != nil {
+			return "", "", err
+		}
+		defer tx.Rollback(ctx)
+		if err := p.lock(ctx, tx, false, ErrCopyBatchesDisabled); err != nil {
+			return "", "", err
+		}
+		q = tx
+	}
+	err := q.QueryRow(ctx, `SELECT id::text,payload_digest FROM app.meli_copy_batches
  WHERE owner_user_id=$1::uuid AND request_id=$2::uuid`, owner, requestID).Scan(&id, &digest)
+	if err == nil && tx != nil {
+		if err := s.copyWorkerAccess.lockBatch(ctx, tx, owner, id); err != nil {
+			return "", "", err
+		}
+	}
 	return id, digest, err
 }
 
@@ -485,11 +525,23 @@ func (s *Service) getCopyBatch(ctx context.Context, owner, id string) (CopyBatch
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	tx, err := s.db.BeginTx(readCtx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	if s.copyWorkerAccess != nil {
+		options.AccessMode = pgx.ReadWrite
+	}
+	tx, err := s.db.BeginTx(readCtx, options)
 	if err != nil {
 		return CopyBatchStatus{}, err
 	}
 	defer tx.Rollback(readCtx)
+	if p := s.copyWorkerAccess; p != nil {
+		if err := p.lock(readCtx, tx, false, ErrCopyBatchesDisabled); err != nil {
+			return CopyBatchStatus{}, err
+		}
+		if err := p.lockBatch(readCtx, tx, owner, id); err != nil {
+			return CopyBatchStatus{}, err
+		}
+	}
 
 	var out CopyBatchStatus
 	err = tx.QueryRow(readCtx, copyBatchStatusQuery, owner, id).Scan(
@@ -574,6 +626,14 @@ func (s *Service) cancelCopyBatchRecord(ctx context.Context, owner, id string) e
 		return err
 	}
 	defer tx.Rollback(cancelCtx)
+	if p := s.copyWorkerAccess; p != nil {
+		if err := p.lock(cancelCtx, tx, false, ErrCopyBatchesDisabled); err != nil {
+			return err
+		}
+		if err := p.lockBatch(cancelCtx, tx, owner, id); err != nil {
+			return err
+		}
+	}
 
 	var state string
 	var cancelledAt *time.Time

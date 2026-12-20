@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Fan6512/una-seller/backend/internal/copycontrol"
+	"github.com/jackc/pgx/v5"
 )
 
 type copyWorkerSingleTaskKey struct{}
@@ -127,7 +128,20 @@ func (s *Service) dispatchCopyWorkerGET(ctx context.Context, token, path string,
 	probe, stop := context.WithTimeout(ctx, 3*time.Second)
 	err = run.session.VerifyWithRetirement(probe, run.stop)
 	if err == nil {
-		err = copycontrol.CheckSendPermit(probe, s.db, run.session.Epoch(), *run.policy, attempt, binding.lease)
+		err = copycontrol.CheckSendPermitWithAccess(probe, s.db, run.session.Epoch(), *run.policy, attempt, binding.lease, func(ctx context.Context, tx pgx.Tx) error {
+			if run.access == nil {
+				return nil
+			}
+			var owner string
+			var batch *string
+			if err := tx.QueryRow(ctx, "SELECT owner_user_id::text,batch_id::text FROM app.meli_copy_tasks WHERE id=$1::uuid", attempt.TaskID).Scan(&owner, &batch); err != nil {
+				return err
+			}
+			if batch != nil {
+				return run.access.lockBatch(ctx, tx, owner, *batch)
+			}
+			return run.access.lockSingle(ctx, tx, owner, attempt.TaskID)
+		})
 	}
 	stop()
 	if err == nil {

@@ -23,6 +23,11 @@ func lockCopyWorkerBatchStores(ctx context.Context, tx pgx.Tx, owner, batch stri
 	if len(ids) == 0 {
 		return nil, ErrListingAuthorizationChanged
 	}
+	for _, id := range ids {
+		if err := checkWorkerAccess(ctx, owner, id); err != nil {
+			return nil, err
+		}
+	}
 	stores, err := lockCopyBatchPartitionStores(ctx, tx, owner, ids)
 	if err != nil {
 		return nil, err
@@ -42,14 +47,22 @@ func lockCopyWorkerClaimCandidate(ctx context.Context, q copyTaskReader, kind st
 	if !ok {
 		return nil, copycontrol.ErrWorkerContractClosed
 	}
+	var keys []string
+	if p := workerAccess(ctx); p != nil {
+		keys = p.keys
+	}
 	var id, owner, batch string
 	err := tx.QueryRow(ctx, `SELECT t.id::text,b.owner_user_id::text,b.id::text
  FROM app.meli_copy_batches b JOIN app.meli_copy_tasks t ON t.owner_user_id=b.owner_user_id AND t.batch_id=b.id
  WHERE t.task_kind=$1 AND b.state IN ('resolving','copying')
  AND b.cancelled_at IS NULL AND b.paused_at IS NULL
+ AND ($2::text[] IS NULL OR NOT EXISTS (
+ SELECT 1 FROM app.meli_copy_batch_selections s LEFT JOIN app.meli_store_connections c ON c.id=s.store_id AND c.owner_user_id=s.owner_user_id
+ WHERE s.owner_user_id=b.owner_user_id AND s.batch_id=b.id
+ AND (c.id IS NULL OR NOT ((s.owner_user_id::text||'/'||s.store_id::text)=ANY($2::text[])))))
  AND ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp())
       OR (t.state='running' AND t.lease_until<=clock_timestamp()))
- ORDER BY CASE WHEN t.state='running' THEN t.lease_until ELSE t.next_due_at END,t.id LIMIT 1`, kind).Scan(&id, &owner, &batch)
+ ORDER BY CASE WHEN t.state='running' THEN t.lease_until ELSE t.next_due_at END,t.id LIMIT 1`, kind, keys).Scan(&id, &owner, &batch)
 	if err != nil {
 		return nil, err
 	}
@@ -184,6 +197,9 @@ func (s *Service) reserveCopyWorkerChildSend(ctx context.Context, c *copyBatchCh
 // legacy runtime still executes its original single autocommit statement.
 func (s *Service) copyWorkerChildMutationExec(ctx context.Context, c *copyBatchChild, sql string, args ...any) (pgconn.CommandTag, error) {
 	if copyWorkerEpochFromContext(ctx) == nil {
+		if s.copyWorkerAccess != nil {
+			return pgconn.CommandTag{}, copycontrol.ErrWorkerContractClosed
+		}
 		return s.db.Exec(ctx, sql, args...)
 	}
 	tx, err := s.beginCopyWorkerTx(ctx)
@@ -205,6 +221,9 @@ func (s *Service) copyWorkerChildMutationExec(ctx context.Context, c *copyBatchC
 }
 
 func lockCopyWorkerSingleStore(ctx context.Context, tx pgx.Tx, c copyTask) error {
+	if err := checkWorkerAccess(ctx, c.Owner, c.Store); err != nil {
+		return err
+	}
 	var id string
 	err := tx.QueryRow(ctx, `SELECT id::text FROM app.meli_store_connections
  WHERE owner_user_id=$1::uuid AND id=$2::uuid FOR UPDATE`, c.Owner, c.Store).Scan(&id)
@@ -216,6 +235,9 @@ func lockCopyWorkerSingleStore(ctx context.Context, tx pgx.Tx, c copyTask) error
 
 func (s *Service) copyWorkerSingleMutationExec(ctx context.Context, c copyTask, sql string, args ...any) (pgconn.CommandTag, error) {
 	if copyWorkerEpochFromContext(ctx) == nil {
+		if s.copyWorkerAccess != nil {
+			return pgconn.CommandTag{}, copycontrol.ErrWorkerContractClosed
+		}
 		return s.db.Exec(ctx, sql, args...)
 	}
 	tx, err := s.beginCopyWorkerTx(ctx)

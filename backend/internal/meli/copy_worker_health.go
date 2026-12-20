@@ -108,7 +108,11 @@ func (s *Service) runCopyWorkerPolicyLanes(parent context.Context, logger *log.L
 	if err != nil {
 		return err
 	}
+	if s.copyWorkerAccess != nil && !s.copyWorkerAccess.matches(policy) {
+		return copycontrol.ErrWorkerPolicyStale
+	}
 	run, ctx := newCopyWorkerEpochPolicyRun(parent, session, policy)
+	run.access = s.copyWorkerAccess
 	run.client = client
 	defer run.stop(context.Canceled)
 

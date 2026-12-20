@@ -298,6 +298,12 @@ func ReadPendingSend(ctx context.Context, pool *pgxpool.Pool) (SendAttempt, bool
 // CheckSendPermit rechecks the exact committed attempt and active policy
 // immediately before dispatch. It cannot create or replace a permit.
 func CheckSendPermit(ctx context.Context, pool *pgxpool.Pool, epoch Epoch, policy ExecutionPolicy, attempt SendAttempt, lease string) error {
+	return CheckSendPermitWithAccess(ctx, pool, epoch, policy, attempt, lease, nil)
+}
+
+// CheckSendPermitWithAccess rechecks scope under the same shared epoch lock.
+// The additional check must use the runtime -> Store -> Task lock order.
+func CheckSendPermitWithAccess(ctx context.Context, pool *pgxpool.Pool, epoch Epoch, policy ExecutionPolicy, attempt SendAttempt, lease string, access func(context.Context, pgx.Tx) error) error {
 	if pool == nil || attempt.Epoch != epoch.Number || attempt.ID == "" || lease == "" {
 		return ErrSendMismatch
 	}
@@ -308,6 +314,11 @@ func CheckSendPermit(ctx context.Context, pool *pgxpool.Pool, epoch Epoch, polic
 	defer rollbackSend(tx)
 	if err := LockExecution(ctx, tx, epoch, policy, false); err != nil {
 		return err
+	}
+	if access != nil {
+		if err := access(ctx, tx); err != nil {
+			return err
+		}
 	}
 	var matched bool
 	err = tx.QueryRow(ctx, `SELECT COALESCE(pending_attempt_id=$1::uuid AND pending_epoch=$2

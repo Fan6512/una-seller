@@ -108,8 +108,23 @@ func (s *Service) GetCopyTask(ctx context.Context, owner, id string) (CopyTaskSt
 	if !validUUID(owner) || !validUUID(id) {
 		return CopyTaskStatus{}, ErrCopyTaskNotFound
 	}
+	q := copyTaskReader(s.db)
+	if p := s.copyWorkerAccess; p != nil {
+		tx, err := s.db.Begin(ctx)
+		if err != nil {
+			return CopyTaskStatus{}, err
+		}
+		defer tx.Rollback(ctx)
+		if err := p.lock(ctx, tx, false, ErrCopyTasksDisabled); err != nil {
+			return CopyTaskStatus{}, err
+		}
+		if err := p.lockSingle(ctx, tx, owner, id); err != nil {
+			return CopyTaskStatus{}, err
+		}
+		q = tx
+	}
 	var out CopyTaskStatus
-	err := s.db.QueryRow(ctx, `SELECT t.id::text,t.state,t.product_id::text,t.error_code,t.publication_blocked,
+	err := q.QueryRow(ctx, `SELECT t.id::text,t.state,t.product_id::text,t.error_code,t.publication_blocked,
  (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id),
  (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.state='pending'),
  (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.state='ready'),
@@ -232,6 +247,9 @@ func (s *Service) RunCopyWorker(ctx context.Context, logger *log.Logger) {
 			logger.Print("controlled copy worker stopped or unavailable")
 		}
 		return
+	}
+	if s.copyWorkerAccess != nil {
+		return // controlled policy must never fall through to the old worker
 	}
 	batch := s.CopyBatchCoordinatorEnabled()
 	if batch {

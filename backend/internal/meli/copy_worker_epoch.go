@@ -26,6 +26,7 @@ var errCopyWorkerEpochSchema = errors.New("copy worker epoch schema or privilege
 type copyWorkerEpochRun struct {
 	session *copycontrol.WorkerSession
 	policy  *copycontrol.ExecutionPolicy
+	access  *copyAccessPolicy
 	ctx     context.Context
 	stop    context.CancelCauseFunc
 
@@ -60,12 +61,15 @@ func copyWorkerEpochFromContext(ctx context.Context) *copyWorkerEpochRun {
 func (s *Service) beginCopyWorkerTx(ctx context.Context) (pgx.Tx, error) {
 	run := copyWorkerEpochFromContext(ctx)
 	if run == nil {
+		if s.copyWorkerAccess != nil {
+			return nil, copycontrol.ErrWorkerContractClosed
+		}
 		return s.db.Begin(ctx)
 	}
 	if err := context.Cause(run.ctx); err != nil {
 		return nil, err
 	}
-	if run.session == nil {
+	if run.session == nil || (s.copyWorkerAccess != nil && run.access != s.copyWorkerAccess) {
 		run.stop(copycontrol.ErrWorkerContractClosed)
 		return nil, copycontrol.ErrWorkerContractClosed
 	}
@@ -97,6 +101,9 @@ func (s *Service) beginCopyWorkerTx(ctx context.Context) (pgx.Tx, error) {
 // transaction. A successful Scan is not a confirmed claim until Commit succeeds.
 func (s *Service) copyWorkerMutationRow(ctx context.Context, scan func(copyTaskReader) error) error {
 	if copyWorkerEpochFromContext(ctx) == nil {
+		if s.copyWorkerAccess != nil {
+			return copycontrol.ErrWorkerContractClosed
+		}
 		return scan(s.db)
 	}
 	tx, err := s.beginCopyWorkerTx(ctx)
@@ -114,6 +121,9 @@ func (s *Service) copyWorkerMutationRow(ctx context.Context, scan func(copyTaskR
 // runtime wraps existing autocommit writes in a fenced transaction.
 func (s *Service) copyWorkerMutationExec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	if copyWorkerEpochFromContext(ctx) == nil {
+		if s.copyWorkerAccess != nil {
+			return pgconn.CommandTag{}, copycontrol.ErrWorkerContractClosed
+		}
 		return s.db.Exec(ctx, sql, args...)
 	}
 	tx, err := s.beginCopyWorkerTx(ctx)
@@ -181,6 +191,12 @@ func (s *Service) checkCopyWorkerEpochSchema(ctx context.Context) error {
 }
 
 func (s *Service) runCopyWorkerWithEpoch(parent context.Context, logger *log.Logger, mode copycontrol.SessionMode) error {
+	if s.copyWorkerAccess != nil {
+		policy, armed := parent.Value(copyWorkerEpochPolicyKey{}).(copycontrol.ExecutionPolicy)
+		if !armed || !s.copyWorkerAccess.matches(policy) {
+			return copycontrol.ErrWorkerPolicyStale
+		}
+	}
 	start, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	if err := s.CheckCopyTaskSchema(start); err != nil {
