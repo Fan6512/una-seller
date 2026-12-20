@@ -87,6 +87,29 @@ func TestWHPerfB1B06LegacyBackfill(t *testing.T) {
 	if err := legacy.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// Independently exercise the two legacy write-only relations. A DELETE
+	// with a false predicate acquires ROW EXCLUSIVE without locking any
+	// parent or job row, so an unrelated table cannot mask a missing lock.
+	for _, table := range []string{"meli_notification_cooldowns", "meli_order_discovery"} {
+		func() {
+			legacy, err := p.DB.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer legacy.Rollback(ctx)
+			if _, err := legacy.Exec(ctx, "DELETE FROM app."+table+" WHERE false"); err != nil {
+				t.Fatal(err)
+			}
+			r := run()
+			var pgErr *pgconn.PgError
+			if r.State != B1BConfirmedRollback || !errors.As(r.Err, &pgErr) || pgErr.Code != "55P03" {
+				t.Fatalf("undrained %s writer must block backfill: %+v", table, r)
+			}
+			if err := legacy.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}()
+	}
 	tx, err := p.DB.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

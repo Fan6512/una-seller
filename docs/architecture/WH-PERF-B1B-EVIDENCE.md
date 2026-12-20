@@ -179,3 +179,11 @@
 B1B-05 当前现场已知：Nano/Free 15/user+db、200 客户端，PG17.11 60 总/3 保留/0 普通额外保留，普通理论上界 57。代码已知 API 共享池3；迁移3、回放3、两 billing probe 各3、CBT probe 2，直连备份1 为旧取证；同一池并发 17 > 15。建议运维合同为平时单 API、滚动最多两实例（6）及维护最多一个独立 CLI（<=3），则该组合峰值 9，余 6 并不是已签核或可自动借用的资源；须先证明进程数和相互排斥实际强制点，并单列人工/平台峰值与故障储备，不得与池峰值重复计量。前台保护、后台资格/轮转、保留与清理速率及恢复余量也须真实约束。没有现场证据不得以该建议值或瞬时 10 条连接替代真实上界。
 
 **退出裁决仍 HOLD**：新增提交待 CI；隔离候选是研发交付，不等于真实运行签核。当前真实 API 主机、全量 CLI/人工/平台并发上界、受控身份/间接函数清单、实际强制点与负责人资源批准未取得。需由能访问现场的执行方一次性回填脱敏回执（不含 DSN/password/token）；之后对最终提交做一次独立复审。未完成项不得虚构 PASS，不擅自增加池、修改生产、合并或开工阶段3。
+
+
+## 独立复审 P1 最小整改（2026-12-20）
+
+- 固定审查基线 `1821b6619ba7d9a76fb420407272df4ae87a2322`，独立只读复审及现场回执 [#301](https://github.com/Fan6512/una-seller/pull/301#issuecomment-7888186786)：P0=0，代码 P1=1，B1B-04/05/06 硬阻断与 P2 保留。基线 [CI 50630589297](https://github.com/Fan6512/una-seller/actions/runs/50630589297)、[WH-PERF 50630589278](https://github.com/Fan6512/una-seller/actions/runs/50630589278)、[Windows 50630589262](https://github.com/Fan6512/una-seller/actions/runs/50630589262) SUCCESS；不重复旧 CI。
+- 最小整改：b1bBackfillCandidateTx 的 ACCESS EXCLUSIVE NOWAIT 集合补齐 meli_notification_cooldowns 与 meli_order_discovery，现与 b1bCheckLegacyRole 九张保护关系一致。既有 TestWHPerfB1B06LegacyBackfill 中加入两个独立旧连接的零行 DELETE 负控（真实 ROW EXCLUSIVE，无父行/job row lock），分别要求 55P03 和确认回滚，复用后续正常排空/回填/重入/守恒正控。仅隔离候选，不能证明所有生产间接 writer 已被撤权，不能用它代替实际停写。未改公共 CI、生产 DDL、运行链、迁移号、其他 PR。新增负控待新精确 HEAD PG17 CI；不能沿用旧 HEAD 的绿灯签新增量。
+- 现场只读回执确认单审计主机单 API、现行 stop→start、Session Pooler、API 3、备份直连1；真实角色 postgres owner+BYPASSRLS，人工 psql 未受控；平台6为快照，跨主机/实例上界、维护并发、平台峰值、额外故障储备仍缺证。保留阶段2硬门禁。建议优先冻结单实例 stop→start、维护统一互斥、分别建立池化与直连预算及受限角色/间接入口合同，并请负责人批准明确数值和强制实施范围。无生产改动授权，未知不能填0。阶段3联合实现、阶段6实际隔离演练、阶段7单独生产切换不得提前。
+- 当前 `B1B_EXIT_HOLD`：只关闭候选 P1 代码遗漏，P2 与实际权限、预算、迁移激活未宣称完成；新 CI 通过后只需针对本 P1 增量复审。合并前等待完整硬门禁证据和负责人批准。

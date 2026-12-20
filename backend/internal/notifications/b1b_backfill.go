@@ -21,8 +21,11 @@ func b1bBackfillCandidateTx(ctx context.Context, tx pgx.Tx) error {
 	}
 	// Maintenance only: refuse rather than wait for a legacy writer, including
 	// one that does not yet participate in the advisory writer protocol.
+	// Cover the same protected relations as b1bCheckLegacyRole, including
+	// cooldown/discovery-only transactions that need not touch a job.
 	if _, err := tx.Exec(ctx, `LOCK TABLE app.meli_store_connections,
 		app.meli_notification_inbox, app.meli_notification_jobs,
+		app.meli_notification_cooldowns, app.meli_order_discovery,
 		app.wh_b1b_global, app.wh_b1b_bucket, app.wh_b1b_bucket_version,
 		app.wh_b1b_proof IN ACCESS EXCLUSIVE MODE NOWAIT`); err != nil {
 		return err
