@@ -144,3 +144,12 @@
 - 修复候选 Claim 重放：先比较原 operation 的应用、topic、scope、job、bucket，再按 store→job→bucket 顺序复验未决且未过期的 proof、当前授权 revision、真实 token/gen/epoch/lease 截止及冷却/读取协调状态；拒绝时不返回凭据。历史 Finish/Retry 重放校验原 scope/bucket/epoch 与 proof 保留期，Recovery 重放复验 epoch；历史 outcome 不重新授权 GET。新增 TestWHPerfB1B04ClaimReplayRequiresLiveIdentity，验证错误身份、授权变更、过期 lease、冷却、后续世代、已解决凭据拒绝及合法重放守恒。未接生产执行链；全局 alias/真实角色及 writer 撤权仍未关闭。
 - 新增 b1bValidateConnectionBudget 与 TestWHPerfB1B05SessionPoolBudget；按不同 user+database 的 Session Pooler 客户端峰值 1:1 保守计入服务器端，同时核对池上限、项目 Max Clients、PG 普通槽位（总数扣保留）、直连、平台峰值与额外故障储备。未知或重复 pool、缺失峰值、零额外储备和超限均 fail-closed；池内和额外储备必须由实际资源合同独立列项，不重复计量。测试的 Nano 15/200/60/3 是已知规格，需求数字为合成夹具，非实际峰值或签核。完整调用者清单、全实例/CLI/DBA 强制点与现场批准未取得，此 helper 非实际运行时限流器。
 - 旧 HEAD dad6c3f 常规 CI 50580998448、WH-PERF-01A 50580998490 SUCCESS，原始失败证据仍保留。当前基线 7dae4903 的 50588018438、50588018495 尚在运行；新候选不抢占执行中的 CI。无本地 Go 编译器/PG17，新增用例与格式检查未执行；不得判 PASS。持续停写、旧角色撤销、正式激活/迁移合同和阶段退出全部 HOLD。
+
+
+## B1B-04/06 切换前置增量（2026-12-20，待新 CI）
+
+- 精确 HEAD `d19033deff4715bc030f1fb4ecdaada6564baad9`：[CI 50590058525](https://github.com/Fan6512/una-seller/actions/runs/50590058525) SUCCESS（10 success / 5 skipped，Core format/vet/test/build 实际执行）；[WH-PERF 50590058628](https://github.com/Fan6512/una-seller/actions/runs/50590058628) SUCCESS（R1–R8/U4.4/U4.5 实际步骤通过）；[Windows 50590058522](https://github.com/Fan6512/una-seller/actions/runs/50590058522) SUCCESS（仅范围与历史验证，实际构建跳过）。前一候选 7dae4903 三套 CI 同样 SUCCESS，保留全部历史失败。全包绿灯不替代新增用例逐项日志、Race 或真实重启。
+- 04：新增 b1bCheckLegacyRole，在真实候选关系以及原通知/授权/冷却/发现表上，拒绝未知角色、直接/列级表写权、拥有者、NOINHERIT 可达角色及超级用户/BYPASSRLS/CREATEROLE/REPLICATION/app CREATE 权限。TestWHPerfB1B04LegacyRolePreflight 在回滚事务里用真实对象正反例覆盖继承组/SET ROLE、列级 UPDATE、TRUNCATE、BYPASSRLS 和撤权后的 42501。只是直接及成员关系权限预检，不证明 SECURITY DEFINER、旧二进制、生产动态 SQL/业务投影/全量角色及排空；没有生产接线，未执行角色撤销。
+- 06：回填末端按 official/compensation/job 各自守恒而非合计，缺失零额度全局行也拒绝；新增真实候选表隔离负控。保持空库/旧数据、重入、差异不覆写、旧事务 NOWAIT 合同。不登记迁移号，不启用持续停写/激活开关。
+- 05：真实签核仍需实际 API 主机与数据库运维记录，逐项提供最大同时运行实例数（包括滚动重启）、共享/独立池及维护互斥的强制位置、直接/平台峰值与额外故障储备，以及后台资格/清理恢复空间。不得把 10 条客户端快照、平台 6 条快照、Nano 15/200 或合成夹具当作全量需求。现有生产 postgres/BYPASSRLS 角色不可作为切换后受限角色。只允许脱敏统计，不需要 DSN/密码/Token。
+- 当前阶段 2 未退出；阶段 3 才接入实际写入链和旧程序负控，阶段 6 完整切换演练，阶段 7 单独授权生产变更。新增候选无可用 Go/gofmt/PG17 本地工具链，未执行本地测试，等待精确 HEAD CI；未改生产、CI workflow、其他 PR、迁移登记或功能台账。

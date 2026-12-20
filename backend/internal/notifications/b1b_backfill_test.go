@@ -147,3 +147,20 @@ func TestWHPerfB1B06EmptyBackfill(t *testing.T) {
 	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.wh_b1b_bucket`)
 	assertCount(t, ctx, p, 3, `SELECT count(*) FROM app.wh_b1b_global WHERE allocated=0 AND unallocated=global_limit`)
 }
+
+func TestWHPerfB1B06MissingZeroGlobalRow(t *testing.T) {
+	ctx, p := b1bSetup(t)
+	tx, err := p.DB.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	// Check before commit: a deferred trigger cannot substitute for
+	// explicit, fail-closed backfill preflight.
+	if _, err := tx.Exec(ctx, "DELETE FROM app.wh_b1b_global WHERE resource_kind='official'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b1bBackfillCandidateTx(ctx, tx); !errors.Is(err, ErrB1BReconcileRequired) {
+		t.Fatalf("missing zero-allocation class must block: %v", err)
+	}
+}

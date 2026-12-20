@@ -124,10 +124,15 @@ func b1bBackfillCandidateTx(ctx context.Context, tx pgx.Tx) error {
 	}
 	// Validate even an empty database with no buckets, where per-bucket
 	// reconciliation would not otherwise check the global allocation.
-	if err := tx.QueryRow(ctx, `SELECT count(*)<>3 OR COALESCE(sum(allocated),0)<>
-		(SELECT COALESCE(sum(official_limit+compensation_limit+envelope),0)
-		 FROM app.wh_b1b_bucket)
-		FROM app.wh_b1b_global`).Scan(&blocked); err != nil {
+	if err := tx.QueryRow(ctx, `WITH expected(kind,allocated) AS (
+		SELECT 'official',COALESCE(sum(official_limit),0) FROM app.wh_b1b_bucket
+		UNION ALL SELECT 'compensation',COALESCE(sum(compensation_limit),0) FROM app.wh_b1b_bucket
+		UNION ALL SELECT 'job',COALESCE(sum(envelope),0) FROM app.wh_b1b_bucket
+	)
+	SELECT EXISTS (SELECT 1 FROM expected e LEFT JOIN app.wh_b1b_global g
+		ON g.resource_kind=e.kind WHERE g.allocated IS DISTINCT FROM e.allocated)
+		OR (SELECT count(*) FROM app.wh_b1b_global)<>3
+		OR (SELECT sum(allocated) FROM app.wh_b1b_global WHERE resource_kind IN ('official','compensation'))>20000`).Scan(&blocked); err != nil {
 		return err
 	}
 	if blocked {
