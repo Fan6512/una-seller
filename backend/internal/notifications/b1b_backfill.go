@@ -149,15 +149,24 @@ func b1bBackfillCandidateTx(ctx context.Context, tx pgx.Tx) error {
 // resource inventory and revoke/drain every legacy writer (including
 // indirect function writers) before this maintenance transaction.
 // Any error requires rollback; never commit a partial backfill or seal.
-func b1bSealBackfilledCandidateTx(ctx context.Context, tx pgx.Tx, budget b1bConnectionBudget, legacyRoles []string) error {
+func b1bSealBackfilledCandidateTx(ctx context.Context, tx pgx.Tx, budget b1bConnectionBudget, runtimeRole string, legacyRoles []string) error {
 	if err := b1bValidateConnectionBudget(budget); err != nil {
 		return err
 	}
-	if len(legacyRoles) == 0 {
+	if len(legacyRoles) == 0 || runtimeRole == "" {
 		return ErrB1BInvalidInput
 	}
+	if err := b1bCheckSealedRuntimeRole(ctx, tx, runtimeRole); err != nil {
+		return err
+	}
 	for _, role := range legacyRoles {
+		if role == runtimeRole {
+			return ErrB1BInvalidInput
+		}
 		if err := b1bCheckLegacyRole(ctx, tx, role); err != nil {
+			return err
+		}
+		if err := b1bCheckNoIndirectDefiner(ctx, tx, role); err != nil {
 			return err
 		}
 	}

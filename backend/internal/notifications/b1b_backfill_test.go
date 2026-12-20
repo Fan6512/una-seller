@@ -215,25 +215,30 @@ func TestWHPerfB1B06SealRequiresBudgetAndRevokedRole(t *testing.T) {
 		MaxClients:          200,
 		MaxConnections:      60,
 		ReservedConnections: 3,
-		Pools:               []b1bSessionPoolBudget{{User: "fixture", Database: "fixture", Peak: peak(3)}},
 		DirectPeak:          peak(1),
 		PlatformPeak:        peak(6),
 		BackendReserve:      peak(4),
 	}
 	const role = "wh_b1b_seal_legacy"
+	const runtimeRole = "wh_b1b_seal_runtime"
+	budget, err = b1bSingleHostBudget(budget, runtimeRole, "maintenance", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec("CREATE ROLE " + runtimeRole + " LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB")
 	exec("CREATE ROLE " + role + " NOLOGIN NOSUPERUSER NOBYPASSRLS")
 	exec("GRANT USAGE ON SCHEMA app TO " + role)
 	exec("GRANT UPDATE ON app.meli_notification_jobs TO " + role)
 	roles := []string{role}
 	incomplete := budget
 	incomplete.PlatformPeak = nil
-	if err := b1bSealBackfilledCandidateTx(ctx, tx, incomplete, roles); !errors.Is(err, ErrB1BInvalidInput) {
+	if err := b1bSealBackfilledCandidateTx(ctx, tx, incomplete, runtimeRole, roles); !errors.Is(err, ErrB1BInvalidInput) {
 		t.Fatalf("unknown budget must block seal: %v", err)
 	}
-	if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, nil); !errors.Is(err, ErrB1BInvalidInput) {
+	if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, runtimeRole, nil); !errors.Is(err, ErrB1BInvalidInput) {
 		t.Fatalf("unknown legacy identity list must block seal: %v", err)
 	}
-	if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, roles); !errors.Is(err, ErrB1BReconcileRequired) {
+	if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, runtimeRole, roles); !errors.Is(err, ErrB1BReconcileRequired) {
 		t.Fatalf("legacy write grant must block seal: %v", err)
 	}
 	var count int
@@ -242,8 +247,24 @@ func TestWHPerfB1B06SealRequiresBudgetAndRevokedRole(t *testing.T) {
 		t.Fatalf("preflight changed legacy attribution: count=%d err=%v", count, err)
 	}
 	exec("REVOKE UPDATE ON app.meli_notification_jobs FROM " + role)
+	// A revoked old writer must also lose indirect executable write authority.
+	exec("CREATE FUNCTION app.wh_b1b_seal_probe() RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS 'DELETE FROM app.meli_notification_jobs WHERE false'")
+	exec("REVOKE ALL ON FUNCTION app.wh_b1b_seal_probe() FROM PUBLIC")
+	exec("GRANT EXECUTE ON FUNCTION app.wh_b1b_seal_probe() TO " + role)
+	exec("SET LOCAL ROLE " + role)
+	exec("SELECT app.wh_b1b_seal_probe()")
+	exec("RESET ROLE")
+	if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, runtimeRole, roles); !errors.Is(err, ErrB1BReconcileRequired) {
+		t.Fatalf("indirect legacy authority must block seal: %v", err)
+	}
+	exec("REVOKE EXECUTE ON FUNCTION app.wh_b1b_seal_probe() FROM " + role)
+	exec("ALTER ROLE " + runtimeRole + " NOLOGIN")
+	if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, runtimeRole, roles); !errors.Is(err, ErrB1BReconcileRequired) {
+		t.Fatalf("non-login runtime must block seal: %v", err)
+	}
+	exec("ALTER ROLE " + runtimeRole + " LOGIN")
 	for i := 0; i < 2; i++ {
-		if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, roles); err != nil {
+		if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, runtimeRole, roles); err != nil {
 			t.Fatalf("seal/reentry %d: %v", i, err)
 		}
 	}
