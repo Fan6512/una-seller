@@ -137,3 +137,10 @@
 - 只对实际新绑定的 NULL attribution 记录按 R_o/R_c/A/D 计量，旧任务 generation/attempts/时间等业务属性保持不变，新增 active 仅预留恢复单元。不创建历史 Proof、不推断 UNKNOWN 已提交、不自动增加容量。跨已退休 scope 的归属歧义、未排空的旧 lease（含已过期 lease）、旧执行未决、无批准 bucket、资源不足或对账差异都整笔回滚；保留原历史。
 - 新增 TestWHPerfB1B06LegacyBackfill 和 TestWHPerfB1B06EmptyBackfill，预期覆盖空库、真实旧收据和 active/dead job、缺桶拒绝、F-05 余量不足、旧 lease、独立旧事务 NOWAIT 排空负控、中断前回滚再运行、重复回填、全局分配、历史 proof 不造假和差异不自动覆写。本地 Go/PG17/gofmt 未执行，等待精确 HEAD CI，不标为 PASS。
 - 仍缺真实角色和持续停写/激活合同、实际旧二进制拒写、历史无法归属的业务裁决、正式迁移协调及生产资源强制点。保持 B1B-04/05/06 HOLD、B1B_EXIT_HOLD。未登记 0048 或改变生产运行链路。
+
+
+## B1B-04/05 增量候选（待 CI）
+
+- 修复候选 Claim 重放：先比较原 operation 的应用、topic、scope、job、bucket，再按 store→job→bucket 顺序复验未决且未过期的 proof、当前授权 revision、真实 token/gen/epoch/lease 截止及冷却/读取协调状态；拒绝时不返回凭据。历史 Finish/Retry 重放校验原 scope/bucket/epoch 与 proof 保留期，Recovery 重放复验 epoch；历史 outcome 不重新授权 GET。新增 TestWHPerfB1B04ClaimReplayRequiresLiveIdentity，验证错误身份、授权变更、过期 lease、冷却、后续世代、已解决凭据拒绝及合法重放守恒。未接生产执行链；全局 alias/真实角色及 writer 撤权仍未关闭。
+- 新增 b1bValidateConnectionBudget 与 TestWHPerfB1B05SessionPoolBudget；按不同 user+database 的 Session Pooler 客户端峰值 1:1 保守计入服务器端，同时核对池上限、项目 Max Clients、PG 普通槽位（总数扣保留）、直连、平台峰值与额外故障储备。未知或重复 pool、缺失峰值、零额外储备和超限均 fail-closed；池内和额外储备必须由实际资源合同独立列项，不重复计量。测试的 Nano 15/200/60/3 是已知规格，需求数字为合成夹具，非实际峰值或签核。完整调用者清单、全实例/CLI/DBA 强制点与现场批准未取得，此 helper 非实际运行时限流器。
+- 旧 HEAD dad6c3f 常规 CI 50580998448、WH-PERF-01A 50580998490 SUCCESS，原始失败证据仍保留。当前基线 7dae4903 的 50588018438、50588018495 尚在运行；新候选不抢占执行中的 CI。无本地 Go 编译器/PG17，新增用例与格式检查未执行；不得判 PASS。持续停写、旧角色撤销、正式激活/迁移合同和阶段退出全部 HOLD。

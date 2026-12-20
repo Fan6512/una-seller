@@ -1273,37 +1273,77 @@ func (p PostgresInbox) B1BClaim(ctx context.Context, req B1BClaimRequest) B1BCla
 			return err
 		}
 		if existing, err := b1bGetProof(ctx, tx, req.OpID); err == nil {
-			if existing.Kind != "claim" || existing.Result != "claimed" {
+			// Historical proof is not a renewed permission to fetch. Match the
+			// request first, then revalidate the actual live lease under the
+			// same scope/job/bucket lock order as a fresh claim.
+			scope := B1BScope{StoreID: existing.StoreID, OwnerID: existing.OwnerID,
+				ParentID: ptrVal(existing.ParentID), ChildID: ptrVal(existing.ChildID), ApplicationID: existing.AppID}
+			if existing.Kind != "claim" || existing.Result != "claimed" ||
+				existing.AppID != req.AppID ||
+				(req.JobID != "" && ptrVal(existing.JobID) != req.JobID) ||
+				(req.Scope != (B1BScope{}) && req.Scope != scope) ||
+				(req.BucketID != "" && req.BucketID != existing.BucketID) {
 				return ErrB1BOperationConflict
 			}
-			if req.JobID != "" && (existing.JobID == nil || *existing.JobID != req.JobID) {
-				return ErrB1BOperationConflict
-			}
-			out.JobID = ptrVal(existing.JobID)
-			out.BucketID = existing.BucketID
-			out.Epoch = ""
-			out.LeaseToken = ptrVal(existing.LeaseToken)
-			out.StoreID, out.OwnerID, out.AppID = existing.StoreID, existing.OwnerID, existing.AppID
-			out.ParentID = ptrVal(existing.ParentID)
-			out.ChildID = ptrVal(existing.ChildID)
-			out.Topic = ptrVal(existing.Topic)
-			out.ResourceID = ptrVal(existing.ResourceID)
-			out.Generation = ptrVal64(existing.JobGeneration)
-			if existing.LeaseUntil != nil {
-				out.LeaseUntil = *existing.LeaseUntil
-			}
-			var token string
-			var gen int64
-			out.OpID = req.OpID
-			out.Status = "idempotent"
-			if out.JobID != "" {
-				err := tx.QueryRow(ctx, `SELECT epoch::text,lease_token::text,generation
-					FROM app.wh_b1b_bucket b JOIN app.meli_notification_jobs j ON j.wh_b1b_bucket_id=b.id
-					WHERE j.id=$1 AND b.id=$2`, out.JobID, out.BucketID).Scan(&out.Epoch, &token, &gen)
-				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-					return err
+			topicAllowed := false
+			for _, topic := range req.Topics {
+				if topic == ptrVal(existing.Topic) {
+					topicAllowed = true
+					break
 				}
 			}
+			if !topicAllowed || (req.JobID != "" && req.Scope != scope) {
+				return ErrB1BOperationConflict
+			}
+			if existing.Resolved || existing.LeaseUntil == nil ||
+				!b1bValidUUID(ptrVal(existing.JobID)) || !b1bValidUUID(ptrVal(existing.LeaseToken)) {
+				return ErrB1BLeaseLost
+			}
+			live, err := b1bProofLive(ctx, tx, existing.ExpiresAt)
+			if err != nil {
+				return err
+			}
+			if !live {
+				return ErrB1BProofExpired
+			}
+			if err := b1bLockStoreShared(ctx, tx, scope.StoreID, scope.OwnerID); err != nil {
+				return err
+			}
+			b, job, auth, err := b1bLoadLeasedJob(ctx, tx, B1BLeaseRequest{
+				OpID: req.OpID, JobID: ptrVal(existing.JobID), LeaseToken: ptrVal(existing.LeaseToken),
+				BucketID: existing.BucketID, BucketEpoch: req.BucketEpoch, Scope: scope,
+				ClaimedGeneration: ptrVal64(existing.JobGeneration), ExpectedAuthRevision: req.ExpectedAuthRevision,
+			})
+			if err != nil {
+				return err
+			}
+			if job.Generation != ptrVal64(existing.JobGeneration) ||
+				job.Topic != ptrVal(existing.Topic) || job.ResourceID != ptrVal(existing.ResourceID) {
+				return ErrB1BStaleGeneration
+			}
+			var eligible bool
+			if err := tx.QueryRow(ctx, `SELECT j.lease_until=$2::timestamptz
+				AND j.lease_until > clock_timestamp()
+				AND NOT EXISTS (SELECT 1 FROM app.meli_order_read_coordination c
+					WHERE c.application_id=j.application_id AND c.retry_until > clock_timestamp())
+				AND NOT EXISTS (SELECT 1 FROM app.meli_notification_cooldowns c
+					WHERE (c.store_id,c.owner_user_id,c.parent_seller_id,c.application_id)
+						=(j.store_id,j.owner_user_id,j.parent_seller_id,j.application_id)
+					AND c.available_at > clock_timestamp())
+				FROM app.meli_notification_jobs j WHERE j.id=$1`, job.ID, *existing.LeaseUntil).Scan(&eligible); err != nil {
+				return err
+			}
+			if !eligible {
+				return ErrB1BLeaseLost
+			}
+			out.JobID, out.BucketID, out.Epoch = job.ID, b.ID, b.Epoch
+			out.OpID, out.LeaseToken = req.OpID, ptrVal(existing.LeaseToken)
+			out.StoreID, out.OwnerID, out.AppID = job.StoreID, job.OwnerID, job.AppID
+			out.ParentID, out.ChildID = job.ParentID, job.ChildID
+			out.Topic, out.ResourceID = job.Topic, job.ResourceID
+			out.Generation, out.Attempts, out.AuthRevision = job.Generation, int(job.Attempts), auth
+			out.LeaseUntil = *existing.LeaseUntil
+			out.Status = "idempotent"
 			return nil
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -1609,6 +1649,34 @@ func b1bLoadLeasedJob(ctx context.Context, tx pgx.Tx, req B1BLeaseRequest) (b1bB
 	return b, job, auth, nil
 }
 
+// A durable outcome confirms only the operation's original identity. Unlike
+// a replayed claim, it does not re-authorize work or require a live job.
+func b1bCheckOutcomeReplay(ctx context.Context, tx pgx.Tx, proof B1BProof, req B1BLeaseRequest) error {
+	scope := B1BScope{StoreID: proof.StoreID, OwnerID: proof.OwnerID,
+		ParentID: ptrVal(proof.ParentID), ChildID: ptrVal(proof.ChildID), ApplicationID: proof.AppID}
+	if !proof.Resolved || (req.Scope != (B1BScope{}) && req.Scope != scope) ||
+		(req.BucketID != "" && req.BucketID != proof.BucketID) {
+		return ErrB1BOperationConflict
+	}
+	live, err := b1bProofLive(ctx, tx, proof.ExpiresAt)
+	if err != nil {
+		return err
+	}
+	if !live {
+		return ErrB1BProofExpired
+	}
+	if req.BucketEpoch != "" {
+		b, err := b1bGetBucket(ctx, tx, proof.BucketID)
+		if err != nil {
+			return err
+		}
+		if b.Epoch != req.BucketEpoch {
+			return ErrB1BBucketState
+		}
+	}
+	return nil
+}
+
 func (p PostgresInbox) B1BFinish(ctx context.Context, req B1BFinishRequest) B1BFinishResult {
 	var out B1BFinishResult
 	out.B1BExecution = b1bRun(ctx, p.DB, func(tx pgx.Tx) error {
@@ -1626,6 +1694,9 @@ func (p PostgresInbox) B1BFinish(ctx context.Context, req B1BFinishRequest) B1BF
 			if existing.Kind != "finish" || ptrVal(existing.JobID) != req.JobID ||
 				ptrVal(existing.LeaseToken) != req.LeaseToken || ptrVal64(existing.JobGeneration) != req.ClaimedGeneration {
 				return ErrB1BOperationConflict
+			}
+			if err := b1bCheckOutcomeReplay(ctx, tx, existing, req.B1BLeaseRequest); err != nil {
+				return err
 			}
 			out.Status = "idempotent"
 			return nil
@@ -1779,6 +1850,9 @@ func (p PostgresInbox) B1BRetry(ctx context.Context, req B1BRetryRequest) B1BRet
 			if existing.Kind != "retry" || ptrVal(existing.JobID) != req.JobID ||
 				ptrVal(existing.LeaseToken) != req.LeaseToken || ptrVal64(existing.JobGeneration) != req.ClaimedGeneration {
 				return ErrB1BOperationConflict
+			}
+			if err := b1bCheckOutcomeReplay(ctx, tx, existing, req.B1BLeaseRequest); err != nil {
+				return err
 			}
 			out.Status = "idempotent"
 			return nil
@@ -2403,6 +2477,13 @@ func (p PostgresInbox) B1BRecoverOperation(ctx context.Context, req B1BRecoverRe
 			}
 			if !live {
 				return ErrB1BProofExpired
+			}
+			b, err := b1bGetBucket(ctx, tx, req.BucketID)
+			if err != nil {
+				return err
+			}
+			if b.Epoch != req.BucketEpoch {
+				return ErrB1BBucketState
 			}
 			out.Status = "idempotent"
 			out.Proof = &existing

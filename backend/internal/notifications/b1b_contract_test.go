@@ -78,3 +78,95 @@ func TestWHPerfB1B04ProofIdentityAndCandidatePermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestWHPerfB1B04ClaimReplayRequiresLiveIdentity(t *testing.T) {
+	ctx, p := b1bSetup(t)
+	scope := b1bScope(testStoreA, testOwnerA, testParentA, testChildA, testApp)
+	bucketID, epoch := b1bAllocate(t, ctx, p, scope, 5, 1, 2, 2, 40)
+	if r := p.B1BAdmit(ctx, b1bAdmission(scope, "100", b1bKey('a'), "webhook")); r.State != B1BCommitted {
+		t.Fatalf("admit=%+v", r)
+	}
+	req := B1BClaimRequest{OpID: b1bTestUUID(941), AppID: testApp, Topics: []string{testOrder},
+		JobID: b1bJobID(t, ctx, p, "100"), Scope: scope, BucketID: bucketID, BucketEpoch: epoch,
+		ExpectedAuthRevision: 1}
+	claim := p.B1BClaim(ctx, req)
+	if claim.State != B1BCommitted || claim.Status != "claimed" {
+		t.Fatalf("claim=%+v", claim)
+	}
+	reject := func(r B1BClaimRequest) {
+		t.Helper()
+		got := p.B1BClaim(ctx, r)
+		if got.State != B1BConfirmedRollback || got.Err == nil ||
+			got.JobID != "" || got.LeaseToken != "" || got.StoreID != "" {
+			t.Fatalf("unsafe claim replay=%+v", got)
+		}
+	}
+	// Wrong app, topic, scope, bucket, epoch or authorization generation
+	// must not reveal an existing lease even when operation ID is correct.
+	for _, mutate := range []func(*B1BClaimRequest){
+		func(r *B1BClaimRequest) { r.AppID = "123" },
+		func(r *B1BClaimRequest) { r.Topics = []string{testShipment} },
+		func(r *B1BClaimRequest) { r.Scope = b1bScope(testStoreB, testOwnerB, testParentB, testChildB, testApp) },
+		func(r *B1BClaimRequest) { r.Scope = B1BScope{} },
+		func(r *B1BClaimRequest) { r.BucketID = testStoreB },
+		func(r *B1BClaimRequest) { r.BucketEpoch = testStoreB },
+		func(r *B1BClaimRequest) { r.ExpectedAuthRevision = 2 },
+	} {
+		bad := req
+		mutate(&bad)
+		reject(bad)
+	}
+	mustExec(t, ctx, p, `UPDATE app.meli_store_connections SET wh_b1b_auth_revision=2 WHERE id=$1`, testStoreA)
+	reject(req)
+	bad := req
+	bad.ExpectedAuthRevision = 2
+	reject(bad)
+	// Restore the synthetic fixture revision; this is not a production rebind.
+	mustExec(t, ctx, p, `UPDATE app.meli_store_connections SET wh_b1b_auth_revision=1 WHERE id=$1`, testStoreA)
+	mustExec(t, ctx, p, `UPDATE app.meli_notification_jobs SET lease_until=clock_timestamp()-interval '1 second'
+		WHERE id=$1`, req.JobID)
+	reject(req)
+	mustExec(t, ctx, p, `UPDATE app.meli_notification_jobs SET lease_until=$2 WHERE id=$1`, req.JobID, claim.LeaseUntil)
+	mustExec(t, ctx, p, `INSERT INTO app.meli_notification_cooldowns
+		(store_id,owner_user_id,parent_seller_id,application_id,available_at)
+		VALUES($1,$2,$3,$4,clock_timestamp()+interval '1 minute')`,
+		testStoreA, testOwnerA, testParentA, testApp)
+	reject(req)
+	mustExec(t, ctx, p, `DELETE FROM app.meli_notification_cooldowns WHERE store_id=$1 AND application_id=$2`,
+		testStoreA, testApp)
+	if replay := p.B1BClaim(ctx, req); replay.State != B1BCommitted || replay.Status != "idempotent" ||
+		replay.LeaseToken != claim.LeaseToken || replay.AuthRevision != claim.AuthRevision ||
+		replay.Attempts != claim.Attempts {
+		t.Fatalf("valid replay=%+v", replay)
+	}
+	if r := p.B1BAdmit(ctx, b1bAdmission(scope, "100", b1bKey('b'), "webhook")); r.State != B1BCommitted || r.Generation != 2 {
+		t.Fatalf("superseding event=%+v", r)
+	}
+	reject(req)
+	finish := B1BFinishRequest{B1BLeaseRequest: B1BLeaseRequest{
+		OpID: b1bTestUUID(942), JobID: req.JobID, LeaseToken: claim.LeaseToken,
+		BucketID: bucketID, BucketEpoch: epoch, Scope: scope,
+		ClaimedGeneration: claim.Generation, ExpectedAuthRevision: 1,
+	}}
+	if r := p.B1BFinish(ctx, finish); r.State != B1BCommitted || r.Status != "superseded" {
+		t.Fatalf("retire superseded lease=%+v", r)
+	}
+	reject(req)
+	badFinish := finish
+	badFinish.Scope = b1bScope(testStoreB, testOwnerB, testParentB, testChildB, testApp)
+	if r := p.B1BFinish(ctx, badFinish); r.State != B1BConfirmedRollback || r.Err == nil {
+		t.Fatalf("wrong scope outcome replay=%+v", r)
+	}
+	badFinish = finish
+	badFinish.BucketEpoch = testStoreB
+	if r := p.B1BFinish(ctx, badFinish); r.State != B1BConfirmedRollback || r.Err == nil {
+		t.Fatalf("wrong epoch outcome replay=%+v", r)
+	}
+	if r := p.B1BFinish(ctx, finish); r.State != B1BCommitted || r.Status != "idempotent" {
+		t.Fatalf("valid outcome replay=%+v", r)
+	}
+	report, err := p.B1BReconcile(ctx, bucketID)
+	if err != nil || !report.Consistent() || report.Bucket.ProofUsed != 2 || report.Bucket.ActiveUsed != 1 {
+		t.Fatalf("replay drift report=%+v err=%v", report, err)
+	}
+}
