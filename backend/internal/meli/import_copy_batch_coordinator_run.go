@@ -262,7 +262,7 @@ func (p *copyBatchProbe) migrated(owner string, a importSelectionAnchors, get im
 func (s *Service) runCopyBatchCoordinator(ctx context.Context, task copyBatchCoordinatorTask) error {
 	ctx = withImportSourceLane(ctx, importSourceLaneCoordinator)
 	budget := s.newCopyBatchCoordinatorGETBudget(task)
-	step, cancel := context.WithTimeoutCause(ctx, copyBatchCoordinatorStepTimeout, ErrCopyBatchCoordinatorStepYield)
+	step, cancel := copyWorkerReadContext(ctx, time.Now().Add(copyBatchCoordinatorStepTimeout), ErrCopyBatchCoordinatorStepYield)
 	defer cancel()
 	var created time.Time
 	var reserved int
@@ -556,7 +556,7 @@ func (s *Service) saveCopyBatchWork(parent context.Context, task copyBatchCoordi
 }
 
 func (s *Service) saveCopyBatchWorkWithCommit(parent context.Context, task copyBatchCoordinatorTask, pending []copyBatchPending, w copyBatchWork, code string, delay time.Duration, commit func(pgx.Tx, context.Context) error) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+	ctx, cancel := copyWorkerCleanupContext(parent, 5*time.Second)
 	defer cancel()
 	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {
@@ -778,7 +778,7 @@ func (s *Service) saveCopyBatchWorkWithCommit(parent context.Context, task copyB
 		return err
 	}
 	if err = commit(tx, ctx); err != nil {
-		readCtx, stop := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+		readCtx, stop := copyWorkerCleanupContext(parent, 5*time.Second)
 		defer stop()
 		_ = tx.Rollback(readCtx)
 		var saved bool

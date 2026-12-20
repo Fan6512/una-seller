@@ -11,9 +11,44 @@ import (
 )
 
 const (
-	copyWorkerHealthTTL = 15 * time.Second
-	copyWorkerStepLimit = 100 * time.Second
+	copyWorkerHealthTTL    = 15 * time.Second
+	copyWorkerReadLimit    = 90 * time.Second
+	copyWorkerStepLimit    = 100 * time.Second
+	copyWorkerCleanupLimit = 110 * time.Second
 )
+
+// The controlled lane starts one conservative absolute clock before claim.
+// Claim waiting counts against the step; a read or recovery cannot restart it.
+// Legacy callers keep their original independent timeouts.
+type copyWorkerStepStartKey struct{}
+
+func copyWorkerStepContext(parent context.Context) (context.Context, context.CancelFunc) {
+	start, ok := parent.Value(copyWorkerStepStartKey{}).(time.Time)
+	if !ok {
+		run := copyWorkerEpochFromContext(parent)
+		if run == nil || run.policy == nil {
+			return context.WithTimeout(parent, copyWorkerStepLimit)
+		}
+		start = time.Now()
+		parent = context.WithValue(parent, copyWorkerStepStartKey{}, start)
+	}
+	return context.WithDeadline(parent, start.Add(copyWorkerStepLimit))
+}
+
+func copyWorkerReadContext(parent context.Context, deadline time.Time, cause error) (context.Context, context.CancelFunc) {
+	if start, ok := parent.Value(copyWorkerStepStartKey{}).(time.Time); ok {
+		deadline = copyWorkerMinTime(deadline, start.Add(copyWorkerReadLimit))
+	}
+	return context.WithDeadlineCause(parent, deadline, cause)
+}
+
+func copyWorkerCleanupContext(parent context.Context, maximum time.Duration) (context.Context, context.CancelFunc) {
+	deadline := time.Now().Add(maximum)
+	if start, ok := parent.Value(copyWorkerStepStartKey{}).(time.Time); ok {
+		deadline = copyWorkerMinTime(deadline, start.Add(copyWorkerCleanupLimit))
+	}
+	return context.WithDeadline(context.WithoutCancel(parent), deadline)
+}
 
 var errCopyWorkerLaneUnhealthy = errors.New("copy worker lane health deadline exceeded")
 
@@ -97,7 +132,7 @@ func (s *Service) runCopyWorkerPolicyLanes(parent context.Context, logger *log.L
 					run.stop(errCopyWorkerLaneUnhealthy)
 					return false, errCopyWorkerLaneUnhealthy
 				}
-				stepCtx, cancel := context.WithTimeout(parent, copyWorkerStepLimit)
+				stepCtx, cancel := copyWorkerStepContext(parent)
 				retire := context.AfterFunc(stepCtx, func() {
 					if errors.Is(stepCtx.Err(), context.DeadlineExceeded) {
 						run.stop(errCopyWorkerLaneUnhealthy)

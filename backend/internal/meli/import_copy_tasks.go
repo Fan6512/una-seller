@@ -281,7 +281,7 @@ func insertCopyProduct(ctx context.Context, tx pgx.Tx, c copyTask, candidate imp
 }
 
 func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnapshot, next []byte, cause error) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	ctx, cancel := copyWorkerCleanupContext(ctx, 5*time.Second)
 	defer cancel()
 	state, code, delay, failures := "needs_review", "source_review", time.Duration(0), c.Failures+1
 	var remote ListingPlatformError
@@ -384,7 +384,7 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 // A lost COMMIT response is not evidence of failure. The fenced state write
 // is safe even if the outcome changes between this read and the update.
 func (s *Service) resolveCopyCompletion(ctx context.Context, c copyTask, row tokenSnapshot, cause error) error {
-	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	check, cancel := copyWorkerCleanupContext(ctx, 5*time.Second)
 	defer cancel()
 	var state string
 	var lease *string
@@ -419,7 +419,7 @@ func (s *Service) resolveCopyCompletion(ctx context.Context, c copyTask, row tok
 // One cancellable step; the opt-in scheduler owns the parent context.
 func (s *Service) runCopyTaskStep(parent context.Context) (bool, error) {
 	parent = withImportSourceLane(parent, importSourceLaneSingle)
-	ctx, cancel := context.WithTimeout(parent, 100*time.Second)
+	ctx, cancel := copyWorkerStepContext(parent)
 	defer cancel()
 	c, err := s.claimCopyTask(ctx)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -434,7 +434,7 @@ func (s *Service) runCopyTaskStep(parent context.Context) (bool, error) {
 		if parent.Err() == nil {
 			return
 		}
-		cleanup, stop := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+		cleanup, stop := copyWorkerCleanupContext(parent, 5*time.Second)
 		defer stop()
 		_, _ = s.copyWorkerSingleMutationExec(cleanup, c, `UPDATE app.meli_copy_tasks SET state='retry_wait',
  lease_token=NULL,lease_until=NULL,next_due_at=clock_timestamp(),updated_at=clock_timestamp()
@@ -451,7 +451,13 @@ func (s *Service) runCopyTaskStep(parent context.Context) (bool, error) {
 		if copyWorkerEpochFromContext(ctx) != nil {
 			readCtx = context.WithValue(ctx, copyWorkerSingleTaskKey{}, c)
 		}
-		candidate, next, err = s.readImportProductSegment(readCtx, c.Owner, c.Store, c.Scope, c.Item, c.Checkpoint)
+		if start, ok := readCtx.Value(copyWorkerStepStartKey{}).(time.Time); ok {
+			bounded, stop := context.WithDeadline(readCtx, start.Add(copyWorkerReadLimit))
+			candidate, next, err = s.readImportProductSegment(bounded, c.Owner, c.Store, c.Scope, c.Item, c.Checkpoint)
+			stop()
+		} else {
+			candidate, next, err = s.readImportProductSegment(readCtx, c.Owner, c.Store, c.Scope, c.Item, c.Checkpoint)
+		}
 		if err == nil {
 			_, err = s.completeCopyTask(ctx, c, row, candidate)
 			if err != nil && parent.Err() == nil {

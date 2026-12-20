@@ -92,6 +92,16 @@ func (s *Service) dispatchCopyWorkerGET(ctx context.Context, token, path string,
 	if err := checkCopyWorkerSend(ctx); err != nil {
 		return 0, err
 	}
+	// Do not start a new reservation after the common read cutoff, even
+	// when a nested caller has constructed a longer local deadline.
+	if start, ok := ctx.Value(copyWorkerStepStartKey{}).(time.Time); ok {
+		readCtx, cancel := context.WithDeadline(ctx, start.Add(copyWorkerReadLimit))
+		defer cancel()
+		ctx = readCtx
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
 	attempt, err := binding.reserve(ctx)
 	if errors.Is(err, copycontrol.ErrSendCooling) {
 		until, readErr := copycontrol.ReadSendCooldown(ctx, s.db)
@@ -140,6 +150,9 @@ func (s *Service) dispatchCopyWorkerGET(ctx context.Context, token, path string,
 	deadline := time.Now().Add(3 * time.Second)
 	if original, ok := ctx.Deadline(); ok {
 		deadline = copyWorkerMinTime(deadline, original.Add(10*time.Second))
+	}
+	if start, ok := ctx.Value(copyWorkerStepStartKey{}).(time.Time); ok {
+		deadline = copyWorkerMinTime(deadline, start.Add(copyWorkerCleanupLimit))
 	}
 	ackCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 	defer cancel()

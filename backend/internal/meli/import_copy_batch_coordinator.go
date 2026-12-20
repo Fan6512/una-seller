@@ -177,7 +177,7 @@ func (s *Service) retryCopyBatchCoordinatorFailure(ctx context.Context, task cop
 		!(errors.As(cause, &remote) && remote >= 500 && remote < 600) {
 		return cause
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	ctx, cancel := copyWorkerCleanupContext(ctx, 5*time.Second)
 	defer cancel()
 	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {
@@ -350,10 +350,10 @@ func (s *Service) reserveCopyBatchCoordinatorGETWithCommit(ctx context.Context, 
 		// A failed acknowledgement may still mean COMMIT succeeded. Close any
 		// still-open transaction before authoritative readback; after a real
 		// successful COMMIT this rollback is harmless.
-		rollbackCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		rollbackCtx, stop := copyWorkerCleanupContext(ctx, 5*time.Second)
 		_ = tx.Rollback(rollbackCtx)
 		stop()
-		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		readCtx, cancel := copyWorkerCleanupContext(ctx, 5*time.Second)
 		defer cancel()
 		var readReserved int
 		var readState, readLease, readBatchState string
@@ -432,7 +432,7 @@ func (budget *copyBatchCoordinatorGETBudget) wrap(ctx context.Context, base impo
 			// its durable send slot. Do not charge the legacy budget twice.
 			return base(path, target)
 		}
-		reservation, cancel := context.WithDeadlineCause(ctx, budget.started.Add(copyBatchCoordinatorStepTimeout), ErrCopyBatchCoordinatorStepYield)
+		reservation, cancel := copyWorkerReadContext(ctx, budget.started.Add(copyBatchCoordinatorStepTimeout), ErrCopyBatchCoordinatorStepYield)
 		err := budget.reserve(reservation, budget.task)
 		cause := context.Cause(reservation)
 		cancel()

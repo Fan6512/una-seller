@@ -179,7 +179,7 @@ func (s *Service) checkBatchWorkerSchema(ctx context.Context) error {
 }
 
 func (s *Service) runCopyBatchCoordinatorStep(parent context.Context) (bool, error) {
-	ctx, cancel := context.WithTimeout(parent, 100*time.Second)
+	ctx, cancel := copyWorkerStepContext(parent)
 	defer cancel()
 	ctx = withImportSourceLane(ctx, importSourceLaneCoordinator)
 	task, err := s.claimCopyBatchCoordinatorTask(ctx)

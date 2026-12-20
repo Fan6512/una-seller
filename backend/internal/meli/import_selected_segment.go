@@ -297,7 +297,7 @@ func importSegmentRetryable(err error) bool {
 // Read one bounded pass. A checkpoint is returned only for resumable errors;
 // the source remains zero until all members and final anchors are verified.
 func (s *Service) readSelectedImportSegment(ctx context.Context, owner, store string, scope ListingScope, item string, checkpoint []byte) (ImportSource, []byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	ctx, cancel := copyWorkerReadContext(ctx, time.Now().Add(copyWorkerReadLimit), context.DeadlineExceeded)
 	defer cancel()
 	row, child, err := s.listingScope(ctx, owner, store, scope)
 	if err != nil {

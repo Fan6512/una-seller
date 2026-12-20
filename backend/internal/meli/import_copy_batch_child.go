@@ -651,7 +651,7 @@ func sameLegacyGroupLinks(a, b copyBatchAnchor) bool {
 }
 
 func (s *Service) finishCopyBatchChild(ctx context.Context, c *copyBatchChild, code string, block bool) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	ctx, cancel := copyWorkerCleanupContext(ctx, 5*time.Second)
 	defer cancel()
 	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {
@@ -760,7 +760,7 @@ func (s *Service) finishCopyBatchChild(ctx context.Context, c *copyBatchChild, c
 }
 
 func (s *Service) releaseCopyBatchChild(ctx context.Context, c *copyBatchChild, code string, delay time.Duration, next []byte, block bool) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	ctx, cancel := copyWorkerCleanupContext(ctx, 5*time.Second)
 	defer cancel()
 	// Ordinary segment yields use a fixed fairness floor. Time spent in the
 	// previous segment is work already completed, not a reason to idle again.
@@ -788,7 +788,7 @@ func (s *Service) releaseCopyBatchChild(ctx context.Context, c *copyBatchChild, 
 
 func (s *Service) processCopyBatchChild(parent context.Context) (bool, error) {
 	parent = withImportSourceLane(parent, importSourceLaneChild)
-	ctx, stop := context.WithTimeout(parent, 100*time.Second)
+	ctx, stop := copyWorkerStepContext(parent)
 	defer stop()
 	c, err := s.claimCopyBatchChild(ctx)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -801,7 +801,7 @@ func (s *Service) processCopyBatchChild(parent context.Context) (bool, error) {
 	var delay time.Duration
 	var next []byte
 	if !block && code == "" {
-		step, cancel := context.WithDeadlineCause(ctx, c.Started.Add(copyBatchCoordinatorStepTimeout), ErrCopyBatchCoordinatorStepYield)
+		step, cancel := copyWorkerReadContext(ctx, c.Started.Add(copyBatchCoordinatorStepTimeout), ErrCopyBatchCoordinatorStepYield)
 		cause := s.readCopyBatchChild(step, &c)
 		yielded := isCopyBatchCoordinatorStepYield(cause, step)
 		cancel()
@@ -870,7 +870,7 @@ func (s *Service) processCopyBatchChild(parent context.Context) (bool, error) {
 		return true, nil
 	}
 	// A lost commit response is not permission to retry a product insert.
-	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	check, cancel := copyWorkerCleanupContext(ctx, 5*time.Second)
 	defer cancel()
 	var live bool
 	if readErr := s.db.QueryRow(check, `SELECT state='running' AND lease_token=$4 AND lease_until>clock_timestamp()

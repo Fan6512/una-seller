@@ -59,6 +59,16 @@ func TestWB06E1B1ThreeLaneDurableReservation(t *testing.T) {
 	if err != nil || child.ID != childID {
 		t.Fatalf("child claim: %v", err)
 	}
+	// All actual claims retain the original 120-second database lease.
+	// The application cleanup ceiling must leave a safety margin before it.
+	var leases int
+	if err := f.db.QueryRow(ctx, `SELECT count(*) FROM app.meli_copy_tasks
+ WHERE id IN($1::uuid,$2::uuid,$3::uuid)
+ AND state='running' AND lease_until>clock_timestamp()+interval '110 seconds'
+ AND lease_until<=clock_timestamp()+interval '120 seconds'`,
+		single.ID, coordinator.ID, child.ID).Scan(&leases); err != nil || leases != 3 {
+		t.Fatalf("120-second claim lease boundary: count=%d err=%v", leases, err)
+	}
 	row, _, err := s.listingScope(ctx, f.owner, f.store, single.Scope)
 	if err != nil {
 		t.Fatal(err)

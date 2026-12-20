@@ -360,4 +360,35 @@ func TestWB06E1B1LaneHealthBoundaries(t *testing.T) {
 	if !h.healthy(now.Add(99*time.Second)) || h.healthy(now.Add(100*time.Second)) {
 		t.Fatal("absolute step deadline not enforced")
 	}
+	t.Run("shared_absolute_deadlines", func(t *testing.T) {
+		start := time.Now().Add(-108 * time.Second)
+		parent := context.WithValue(t.Context(), copyWorkerStepStartKey{}, start)
+		step, cancel := copyWorkerStepContext(parent)
+		defer cancel()
+		if deadline, ok := step.Deadline(); !ok || !deadline.Equal(start.Add(100*time.Second)) || step.Err() == nil {
+			t.Fatal("step restarted its clock")
+		}
+		read, stop := copyWorkerReadContext(parent, time.Now().Add(90*time.Second), ErrCopyBatchCoordinatorStepYield)
+		defer stop()
+		if deadline, ok := read.Deadline(); !ok || !deadline.Equal(start.Add(90*time.Second)) || read.Err() == nil {
+			t.Fatal("read restarted its clock")
+		}
+		cleanup, release := copyWorkerCleanupContext(step, 5*time.Second)
+		defer release()
+		want := start.Add(110 * time.Second)
+		if deadline, ok := cleanup.Deadline(); !ok || !deadline.Equal(want) {
+			t.Fatal("cleanup extended the absolute deadline")
+		}
+		again, finish := copyWorkerCleanupContext(cleanup, 5*time.Second)
+		defer finish()
+		if deadline, ok := again.Deadline(); !ok || !deadline.Equal(want) {
+			t.Fatal("nested cleanup extended the absolute deadline")
+		}
+		expired := context.WithValue(t.Context(), copyWorkerStepStartKey{}, time.Now().Add(-111 * time.Second))
+		late, end := copyWorkerCleanupContext(expired, 5*time.Second)
+		defer end()
+		if late.Err() == nil {
+			t.Fatal("cleanup started after cutoff")
+		}
+	})
 }
