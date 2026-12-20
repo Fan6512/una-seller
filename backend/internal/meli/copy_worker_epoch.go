@@ -76,7 +76,7 @@ func (s *Service) beginCopyWorkerTx(ctx context.Context) (pgx.Tx, error) {
 	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
-		run.stop(err)
+		stopCopyWorkerTxError(ctx, run, err)
 		return nil, err
 	}
 	if cleanupOnly {
@@ -90,13 +90,25 @@ func (s *Service) beginCopyWorkerTx(ctx context.Context) (pgx.Tx, error) {
 		err = context.Cause(run.ctx)
 	}
 	if err != nil {
-		run.stop(err)
+		stopCopyWorkerTxError(ctx, run, err)
 		cleanup, cancel := copyWorkerCleanupContext(ctx, 5*time.Second)
 		defer cancel()
 		_ = tx.Rollback(cleanup)
 		return nil, err
 	}
 	return tx, nil
+}
+
+// A task deadline can race the wrapper's AfterFunc. Preserve the explicit
+// timeout reason for bounded local settlement, but never convert lock,
+// policy or other database errors into cleanup authorization.
+func stopCopyWorkerTxError(ctx context.Context, run *copyWorkerEpochRun, err error) {
+	if start, ok := ctx.Value(copyWorkerStepStartKey{}).(time.Time); ok &&
+		errors.Is(err, context.DeadlineExceeded) && !time.Now().Before(start.Add(copyWorkerStepLimit)) {
+		run.stop(errCopyWorkerStepDeadline)
+		return
+	}
+	run.stop(err)
 }
 
 // Existing single-statement claims return a row after performing a write.

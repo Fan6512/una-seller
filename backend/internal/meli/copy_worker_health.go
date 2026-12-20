@@ -102,18 +102,23 @@ func (h *copyWorkerLaneHealth) finish(lane int, now time.Time, ok bool) {
 }
 
 func (h *copyWorkerLaneHealth) healthy(now time.Time) bool {
+	return h.failure(now) == nil
+}
+
+func (h *copyWorkerLaneHealth) failure(now time.Time) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for i, last := range h.lastOK {
-		if h.deadline[i].IsZero() {
-			if last.IsZero() || now.Sub(last) >= copyWorkerHealthTTL {
-				return false
-			}
-		} else if !now.Before(h.deadline[i]) {
-			return false
+		if h.deadline[i].IsZero() && (last.IsZero() || now.Sub(last) >= copyWorkerHealthTTL) {
+			return errCopyWorkerLaneUnhealthy
 		}
 	}
-	return true
+	for _, deadline := range h.deadline {
+		if !deadline.IsZero() && !now.Before(deadline) {
+			return errCopyWorkerStepDeadline
+		}
+	}
+	return nil
 }
 
 // All three lanes must initialize behind a private barrier. Only after the
@@ -214,11 +219,17 @@ func (s *Service) runCopyWorkerPolicyLanes(parent context.Context, logger *log.L
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if !health.healthy(time.Now()) {
-					run.stop(errCopyWorkerLaneUnhealthy)
+				if err := ctx.Err(); err != nil {
 					return
 				}
-				probe, stop := context.WithTimeout(ctx, 3*time.Second)
+				if err := health.failure(time.Now()); err != nil {
+					run.stop(err)
+					return
+				}
+				// The drain watcher withdraws readiness on the same session.
+				// Do not cancel a live probe merely because a step timed out:
+				// that could close a still-valid holder before local cleanup.
+				probe, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 				err := session.PublishHealthWithRetirement(probe, policy, copyWorkerHealthTTL, false, run.stop)
 				stop()
 				if err != nil {

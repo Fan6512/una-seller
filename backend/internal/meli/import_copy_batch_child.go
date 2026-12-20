@@ -760,7 +760,7 @@ func (s *Service) finishCopyBatchChild(ctx context.Context, c *copyBatchChild, c
 }
 
 func (s *Service) releaseCopyBatchChild(ctx context.Context, c *copyBatchChild, code string, delay time.Duration, next []byte, block bool) error {
-	ctx, cancel := copyWorkerCleanupContext(ctx, 5*time.Second)
+	ctx, cancel := copyWorkerLocalCleanupContext(ctx, 5*time.Second)
 	defer cancel()
 	// Ordinary segment yields use a fixed fairness floor. Time spent in the
 	// previous segment is work already completed, not a reason to idle again.

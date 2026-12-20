@@ -177,7 +177,7 @@ func (s *Service) retryCopyBatchCoordinatorFailure(ctx context.Context, task cop
 		!(errors.As(cause, &remote) && remote >= 500 && remote < 600) {
 		return cause
 	}
-	ctx, cancel := copyWorkerCleanupContext(ctx, 5*time.Second)
+	ctx, cancel := copyWorkerLocalCleanupContext(ctx, 5*time.Second)
 	defer cancel()
 	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {

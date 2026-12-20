@@ -287,7 +287,16 @@ func TestWB06E1B1DeadlineLocalCleanup(t *testing.T) {
 	f := wb06PrepareBatchShape(t, 2, 2, 4, 1, nil)
 	ctx := t.Context()
 	task := enqueueWB06E1B1Single(t, f)
-	p, err := newCopyAccessPolicy(1, []copyAccessPair{{f.owner, f.input.Selections[0].StoreID}})
+	childFixture, childCtx := newWB06D34BFixture(t)
+	_, childID := childFixture.releaseGroup(t, childCtx)
+	coordinatorFixture, _ := newWB06D34BFixture(t)
+	if _, err := f.s.db.Exec(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=clock_timestamp()+interval '1 hour'
+ WHERE id IN($1::uuid,$2::uuid)`, childFixture.store, coordinatorFixture.store); err != nil {
+		t.Fatal(err)
+	}
+	p, err := newCopyAccessPolicy(1, []copyAccessPair{
+		{f.owner, f.input.Selections[0].StoreID}, {childFixture.owner, childFixture.store}, {coordinatorFixture.owner, coordinatorFixture.store},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,6 +321,14 @@ func TestWB06E1B1DeadlineLocalCleanup(t *testing.T) {
 	if err != nil || claimed.ID != task.ID {
 		t.Fatalf("claim: %v", err)
 	}
+	coordinator, err := f.s.claimCopyBatchCoordinatorTask(fenced)
+	if err != nil || coordinator.ID != coordinatorFixture.coordinator {
+		t.Fatalf("coordinator claim: %v", err)
+	}
+	child, err := f.s.claimCopyBatchChild(fenced)
+	if err != nil || child.ID != childID {
+		t.Fatalf("child claim: %v", err)
+	}
 	row, _, err := f.s.listingScope(ctx, f.owner, claimed.Store, claimed.Scope)
 	if err != nil {
 		t.Fatal(err)
@@ -332,6 +349,16 @@ func TestWB06E1B1DeadlineLocalCleanup(t *testing.T) {
 	inWindow := context.WithValue(fenced, copyWorkerStepStartKey{}, time.Now().Add(-101*time.Second))
 	if err := f.s.finishCopyStep(inWindow, claimed, row, nil, context.Canceled); err != nil {
 		t.Fatalf("valid lease could not settle in cleanup window: %v", err)
+	}
+	if err := f.s.retryCopyBatchCoordinatorFailure(inWindow, coordinator, context.DeadlineExceeded, time.Second); err != nil {
+		t.Fatalf("coordinator local retry after retire: %v", err)
+	}
+	if err := f.s.releaseCopyBatchChild(inWindow, &child, "segment_pending", time.Second, nil, false); err != nil {
+		t.Fatalf("child local release after retire: %v", err)
+	}
+	var batchReleased int
+	if err := f.s.db.QueryRow(ctx, "SELECT count(*) FROM app.meli_copy_tasks WHERE id IN($1::uuid,$2::uuid) AND state='retry_wait' AND lease_token IS NULL", coordinator.ID, child.ID).Scan(&batchReleased); err != nil || batchReleased != 2 {
+		t.Fatalf("batch cleanup not committed: %d %v", batchReleased, err)
 	}
 	f.s.cfg.CopyTasksEnabled = false
 	if _, err := f.s.GetCopyTask(ctx, f.owner, task.ID); err != nil {

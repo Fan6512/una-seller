@@ -369,6 +369,9 @@ func TestWB06E1B1LaneHealthBoundaries(t *testing.T) {
 	if !h.healthy(now.Add(99*time.Second)) || h.healthy(now.Add(100*time.Second)) {
 		t.Fatal("absolute step deadline not enforced")
 	}
+	if !errors.Is(h.failure(now.Add(100*time.Second)), errCopyWorkerStepDeadline) {
+		t.Fatal("ticker step expiry retired with the wrong cause")
+	}
 	t.Run("shared_absolute_deadlines", func(t *testing.T) {
 		start := time.Now().Add(-108 * time.Second)
 		parent := context.WithValue(t.Context(), copyWorkerStepStartKey{}, start)
