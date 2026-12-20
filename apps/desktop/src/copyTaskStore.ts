@@ -12,7 +12,7 @@ export type CopyTaskEntry = CopyTaskSelection & {
 export type CopySource = Omit<CopyTaskSelection,"request_id">;
 export type CopyBatchRequest = { request_id:string; selections:CopySource[] };
 export type CopyBatchRow = CopySource & {
-  state:string; group_state?:string; reason_code?:string; product_id?:string;
+  state:string; group_state?:string; reason_code?:string; product_id?:string; reason_message?:string; suggested_action?:string; continuation_eligible?:boolean;
 };
 export type CopyBatchStatus = {
   id:string; request_id:string;
@@ -20,6 +20,9 @@ export type CopyBatchStatus = {
   stats:{selection_count:number;completed_rows:number;completed_products:number;deduplicated_rows:number;
     active_rows:number;needs_review_rows:number;rejected_rows:number;cancelled_rows:number};
   selections:CopyBatchRow[]; cancelled_at?:string;
+  created_at?:string; updated_at?:string; display_state?:string; paused_at?:string|null;
+  control_version?:number; actions?:string[]; execution_block?:string; next_due_at?:string|null;
+  parent_batch_id?:string|null; successor_id?:string|null; continuation_candidates?:number;
 };
 export type CopyBatchEntry = CopyBatchRequest & { id?:string; result?:CopyBatchStatus; stale?:boolean };
 export function batchActive(batch:CopyBatchEntry) {
@@ -65,9 +68,10 @@ export function batchReasonLabel(code?: string): string | undefined {
       return "复制结果待核实。请先检查产品库，不要直接重复复制。";
   }
 }
-export function batchSummary({stats:s,state,cancelled_at}:CopyBatchStatus) {
+export function batchSummary({stats:s,state,cancelled_at,display_state}:CopyBatchStatus) {
   const label={resolving:"识别中",copying:"进行中",partial:"部分成功",completed:"已完成",needs_review:"待核实",cancelled:"已取消"}[state];
-  return label+(state==="partial"&&cancelled_at?"（已取消剩余任务）":"")+" · 成功 "+s.completed_rows+"/"+s.selection_count+
+  const display:Record<string,string>={queued:"排队中",running:"复制中",retry_wait:"等待自动重试",paused:"已暂停",pausing:"正在暂停"};
+  return (display[display_state??""]??label)+(state==="partial"&&cancelled_at?"（已取消剩余任务）":"")+" · 成功 "+s.completed_rows+"/"+s.selection_count+
     " 行（入库 "+s.completed_products+" 件，去重 "+s.deduplicated_rows+" 行） · 进行中 "+s.active_rows+
     " · 失败 "+s.rejected_rows+" · 待核实 "+s.needs_review_rows+" · 已取消 "+s.cancelled_rows;
 }
@@ -162,7 +166,7 @@ function readEntries(accountId: string): CopyTaskEntry[] {
     return compactEntries(parsed.filter(validEntry));
   } catch { return []; }
 }
-function newRequestId(): string {
+export function newRequestId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
   if (typeof crypto === "undefined" || typeof crypto.getRandomValues !== "function")
     throw new Error("当前环境无法安全生成复制请求编号");

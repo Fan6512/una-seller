@@ -110,7 +110,7 @@ SELECT b.id::text,b.request_id::text,b.state,b.plan_revision,b.control_version,b
  (SELECT id::text FROM app.meli_copy_batches child WHERE child.owner_user_id=b.owner_user_id AND child.parent_batch_id=b.id),
  (SELECT count(*) FROM app.meli_copy_batch_selections a WHERE a.owner_user_id=b.owner_user_id AND a.batch_id=b.id)::int,
  counts.completed,counts.active,counts.review,counts.rejected,counts.cancelled,
- groups.completed,groups.active,groups.review
+ groups.completed,groups.active,groups.review, timing.running,timing.waiting,timing.active,timing.due
 FROM page b
 LEFT JOIN app.meli_copy_tasks coordinator ON coordinator.owner_user_id=b.owner_user_id AND coordinator.batch_id=b.id AND coordinator.task_kind='batch_resolve'
 CROSS JOIN LATERAL (
@@ -133,7 +133,14 @@ CROSS JOIN LATERAL (
  SELECT count(*) FILTER(WHERE state='completed')::int completed,count(*) FILTER(WHERE state='released')::int active,
  count(*) FILTER(WHERE state IN ('blocked','needs_review'))::int review
  FROM app.meli_copy_batch_groups WHERE owner_user_id=b.owner_user_id AND batch_id=b.id
-) groups ORDER BY b.created_at DESC,b.id`, owner, created, id, req, p.keys, limit+1)
+ ) groups
+CROSS JOIN LATERAL (
+ SELECT count(*) FILTER(WHERE state='running' AND lease_until>clock_timestamp())::int running,
+ count(*) FILTER(WHERE state='retry_wait' AND next_due_at>clock_timestamp() AND COALESCE(error_code,'')<>'segment_pending')::int waiting,
+ count(*) FILTER(WHERE state IN ('queued','running','retry_wait'))::int active,
+ min(next_due_at) FILTER(WHERE state='retry_wait' AND next_due_at>clock_timestamp() AND COALESCE(error_code,'')<>'segment_pending') due
+ FROM app.meli_copy_tasks WHERE owner_user_id=b.owner_user_id AND batch_id=b.id
+) timing ORDER BY b.created_at DESC,b.id`, owner, created, id, req, p.keys, limit+1)
 	if err != nil {
 		return out, err
 	}
@@ -142,7 +149,7 @@ CROSS JOIN LATERAL (
 	for rows.Next() {
 		var b CopyBatchStatus
 		st := &b.Stats
-		if err := rows.Scan(&b.ID, &b.RequestID, &b.State, &b.PlanRevision, &b.ControlVersion, &b.PausedAt, &b.CreatedAt, &b.UpdatedAt, &b.FinishedAt, &b.CancelledAt, &b.CoordinatorState, &b.ParentBatchID, &b.SuccessorID, &st.SelectionCount, &st.CompletedRows, &st.ActiveRows, &st.NeedsReviewRows, &st.RejectedRows, &st.CancelledRows, &st.CompletedProducts, &st.ActiveGroups, &st.NeedsReviewGroups); err != nil {
+		if err := rows.Scan(&b.ID, &b.RequestID, &b.State, &b.PlanRevision, &b.ControlVersion, &b.PausedAt, &b.CreatedAt, &b.UpdatedAt, &b.FinishedAt, &b.CancelledAt, &b.CoordinatorState, &b.ParentBatchID, &b.SuccessorID, &st.SelectionCount, &st.CompletedRows, &st.ActiveRows, &st.NeedsReviewRows, &st.RejectedRows, &st.CancelledRows, &st.CompletedProducts, &st.ActiveGroups, &st.NeedsReviewGroups, &b.RunningTasks, &b.WaitingTasks, &b.ActiveTasks, &b.NextDueAt); err != nil {
 			return CopyBatchHistory{}, err
 		}
 		st.DeduplicatedRows = st.CompletedRows - st.CompletedProducts
@@ -171,9 +178,18 @@ func copyBatchDisplay(b CopyBatchStatus) string {
 		return b.State
 	}
 	if b.PausedAt != nil {
+		if b.RunningTasks > 0 {
+			return "pausing"
+		}
 		return "paused"
 	}
-	return b.State
+	if b.RunningTasks > 0 {
+		return "running"
+	}
+	if b.ActiveTasks > 0 && b.WaitingTasks == b.ActiveTasks {
+		return "retry_wait"
+	}
+	return "queued"
 }
 func copyBatchReason(code string) (string, string) {
 	switch code {

@@ -65,6 +65,14 @@ func TestWB06E1CHistoryAndContinuation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer run.stop(context.Canceled)
+	caps, err := f.s.CopyBatchCapabilities(ctx, f.owner)
+	if err != nil || !caps.Admit || !caps.Execute || !caps.History || !caps.Control || len(caps.StoreIDs) != 1 {
+		t.Fatalf("capabilities %+v %v", caps, err)
+	}
+	other, err := f.s.CopyBatchCapabilities(ctx, "aa000000-0000-4000-8000-000000000899")
+	if err != nil || other.Admit || len(other.StoreIDs) != 0 {
+		t.Fatalf("cross owner capability %+v %v", other, err)
+	}
 	root, err := f.s.StartCopyBatch(ctx, f.owner, f.input)
 	if err != nil {
 		t.Fatal(err)
@@ -90,7 +98,7 @@ func TestWB06E1CHistoryAndContinuation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if root.Stats.CompletedRows != 2 || root.Stats.CancelledRows != 1 {
+	if root.Stats.CompletedRows != 2 || root.Stats.CancelledRows != 1 || root.ContinuationCandidates != 1 {
 		t.Fatalf("unexpected root state %+v", root)
 	}
 	req := "aa000000-0000-4000-8000-0000000008a1"

@@ -80,6 +80,11 @@ type CopyBatchSelectionStatus struct {
 }
 
 type CopyBatchStatus struct {
+	NextDueAt              *time.Time                 `json:"next_due_at"`
+	ExecutionBlock         string                     `json:"execution_block,omitempty"`
+	RunningTasks           int                        `json:"-"`
+	WaitingTasks           int                        `json:"-"`
+	ActiveTasks            int                        `json:"-"`
 	Actions                []string                   `json:"actions"`
 	ContinuationCandidates int                        `json:"continuation_candidates"`
 	ID                     string                     `json:"id"`
@@ -686,10 +691,20 @@ func (s *Service) getCopyBatchOnce(ctx context.Context, owner, id string) (CopyB
 	if err := tx.QueryRow(readCtx, `SELECT parent_batch_id::text,(SELECT id::text FROM app.meli_copy_batches child WHERE child.owner_user_id=b.owner_user_id AND child.parent_batch_id=b.id) FROM app.meli_copy_batches b WHERE owner_user_id=$1::uuid AND id=$2::uuid`, owner, id).Scan(&out.ParentBatchID, &out.SuccessorID); err != nil {
 		return CopyBatchStatus{}, err
 	}
+	if err := tx.QueryRow(readCtx, `SELECT count(*) FILTER(WHERE state='running' AND lease_until>clock_timestamp())::int,
+ count(*) FILTER(WHERE state='retry_wait' AND next_due_at>clock_timestamp() AND COALESCE(error_code,'')<>'segment_pending')::int,
+ count(*) FILTER(WHERE state IN ('queued','running','retry_wait'))::int,
+ min(next_due_at) FILTER(WHERE state='retry_wait' AND next_due_at>clock_timestamp() AND COALESCE(error_code,'')<>'segment_pending')
+ FROM app.meli_copy_tasks WHERE owner_user_id=$1::uuid AND batch_id=$2::uuid`, owner, id).Scan(&out.RunningTasks, &out.WaitingTasks, &out.ActiveTasks, &out.NextDueAt); err != nil {
+		return CopyBatchStatus{}, err
+	}
 	out.DisplayState = copyBatchDisplay(out)
 	out.Actions = []string{}
 	if s.copyWorkerAccess != nil {
 		if out.FinishedAt == nil {
+			if s.copyBatchUnavailable.Load() || s.copyWorkerAccess.lockExecution(readCtx, tx, true, ErrCopyBatchesDisabled) != nil {
+				out.ExecutionBlock = "copy_batch_execution_unavailable"
+			}
 			out.Actions = append(out.Actions, "cancel")
 			if out.PausedAt == nil {
 				out.Actions = append(out.Actions, "pause")

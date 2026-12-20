@@ -80,6 +80,7 @@ func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier,
 	mux.HandleFunc("/api/v1/stores/copy-tasks/{task}/cancel", api.copyTaskRoute(storeService, "cancel"))
 	mux.HandleFunc("POST /api/v1/stores/copy-batches", api.copyBatchRoute(storeService, "create"))
 	mux.HandleFunc("GET /api/v1/stores/copy-batches", api.copyBatchHistoryRoute(storeService))
+	mux.HandleFunc("GET /api/v1/stores/copy-batches/capabilities", api.copyBatchCapabilitiesRoute(storeService))
 	mux.HandleFunc("/api/v1/stores/copy-batches/{batch}", api.copyBatchRoute(storeService, "status"))
 	mux.HandleFunc("/api/v1/stores/copy-batches/{batch}/cancel", api.copyBatchRoute(storeService, "cancel"))
 	mux.HandleFunc("/api/v1/stores/copy-batches/{batch}/pause", api.copyBatchRoute(storeService, "pause"))

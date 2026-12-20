@@ -80,3 +80,19 @@ func (a collectionAPI) copyBatchContinueRoute(s *meli.Service) http.HandlerFunc 
 		}
 	}
 }
+
+func (a collectionAPI) copyBatchCapabilitiesRoute(s *meli.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		owner, ok := a.owner(w, r)
+		if !ok {
+			return
+		}
+		out, err := s.CopyBatchCapabilities(r.Context(), owner)
+		if err != nil {
+			writeCopyBatchError(w, http.StatusServiceUnavailable, "copy_batch_unavailable", "copy batch capabilities unavailable")
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
+}

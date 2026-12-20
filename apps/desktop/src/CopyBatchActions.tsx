@@ -1,7 +1,7 @@
-import { useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { authLifetime } from "./auth";
 import { batchActive, batchReasonLabel, batchRowState, batchSummary, sourceKey, type CopyBatchEntry, type CopySource, type CopyTaskStore } from "./copyTaskStore";
-import { CopyBatchError, requestCopyBatch, startCopyTask } from "./stores";
+import { CopyBatchError, getCopyBatchCapabilities, requestCopyBatch, startCopyTask, type CopyBatchCapabilities } from "./stores";
 import { Button, Checkbox } from "./ui";
 import { Dialog } from "./uiInteractions";
 import CopyToOwnProductAction from "./CopyToOwnProductAction";
@@ -19,28 +19,42 @@ export default function CopyBatchActions({store,disabled,openProduct,storeLabel}
   store:CopyTaskStore;disabled:boolean;openProduct:(id:string)=>void;storeLabel:(id:string)=>string;
 }) {
   const {selected,batch,batchError}=useSyncExternalStore(store.subscribe,store.getSnapshot);
-  const [confirm,setConfirm]=useState<"submit"|"cancel"|"reset">();
+  const [confirm,setConfirm]=useState<"submit"|"reset">();
   const [disabledRequest,setDisabledRequest]=useState<string>();
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
+  const [cap,setCap]=useState<CopyBatchCapabilities>();
+  useEffect(()=>{
+    if(selected.length<2)return;
+    const ctl=new AbortController();
+    const refresh=()=>{void getCopyBatchCapabilities(AbortSignal.any([ctl.signal,authLifetime(),AbortSignal.timeout(8000)]))
+      .then(value=>{if(!ctl.signal.aborted)setCap(value);},()=>{if(!ctl.signal.aborted)setCap(undefined);});};
+    refresh();
+    return()=>ctl.abort();
+  },[store,selected.length]);
   const focus=useRef<HTMLDivElement>(null);
   const result=batch?.result;
   const active=!!batch&&batchActive(batch);
-  const retryRows=result?.selections.filter(row=>batchRowState(row)==="rejected"||
-    batchRowState(row)==="needs_review"&&!!row.reason_code?.trim()&&!row.product_id)??[];
+
   const label=(row:CopySource)=>[storeLabel(row.store_id),row.site_id,row.logistic_type,row.item_id].join(" · ");
 
-  async function run(operation:"submit"|"cancel"|"recover") {
+  async function run(operation:"submit"|"recover") {
     if(busy||disabled)return;
     const lifetime=authLifetime();
     const signal=AbortSignal.any([lifetime,AbortSignal.timeout(12_000)]);
     setError("");setDisabledRequest(undefined);setBusy(true);
     let current:CopyBatchEntry|undefined;
     try {
+      if(operation==="submit") {
+        const capability=await getCopyBatchCapabilities(signal);
+        if(!capability.admit||!selected.every(row=>capability.store_ids.includes(row.store_id))) {
+          setError("当前暂不受理批量复制或所选店铺不可用。");return;
+        }
+      }
       current=operation==="submit"?store.beginBatch():batch;
       if(!current)return;
       try {
-        await store.requestBatch(current.request_id,entry=>requestCopyBatch(entry,signal,operation==="cancel"));
+        await store.requestBatch(current.request_id,entry=>requestCopyBatch(entry,signal));
       } catch(e) {
         if(lifetime.aborted)return;
         if(e instanceof CopyBatchError&&!current.id) {
@@ -83,19 +97,15 @@ export default function CopyBatchActions({store,disabled,openProduct,storeLabel}
         {selected.length===1?<CopyToOwnProductAction key={sourceKey(selected[0])} taskStore={store}
           selection={selected[0]} sourceTitle={selected[0].item_id} storeLabel={storeLabel(selected[0].store_id)}
           disabled={disabled||busy} onOpenProduct={openProduct}/>:
-          <Button size="compact" disabled={disabled||busy||active} onClick={()=>setConfirm("submit")}>复制到产品库</Button>}
+          <Button size="compact" disabled={disabled||busy||active||!cap?.admit||!selected.every(row=>cap.store_ids.includes(row.store_id))} onClick={()=>setConfirm("submit")}>复制到产品库</Button>}
+        {selected.length>1&&(!cap?.admit||!selected.every(row=>cap.store_ids.includes(row.store_id)))&&<span>批量受理暂不可用，请核对授权或稍后重新选择。</span>}
         <Button size="compact" variant="ghost" disabled={busy} onClick={()=>{store.selectSources([]);setError("");}}>清空选择</Button>
       </>}
       {batch&&<>
         <strong role="status">{busy?"正在确认批量复制…":batch.stale?"批量复制结果待刷新":result?batchSummary(result):batch.id?"正在读取批次…":"批量复制请求待确认"}</strong>
         {active&&(!batch.id||batch.stale)&&<Button size="compact" disabled={disabled||busy}
           onClick={()=>void run("recover")}>{batch.id?"刷新批次":"恢复原请求"}</Button>}
-        {active&&batch.id&&result&&<Button size="compact" variant="outline" disabled={disabled||busy} onClick={()=>setConfirm("cancel")}>取消批次</Button>}
-        {!active&&!!retryRows.length&&!selected.length&&<>
-          <span>请先核实未入库。仅重选失败项和有明确原因的待核实项，跨批复制不去重。</span>
-          <Button size="compact" variant="outline" disabled={disabled||busy}
-            onClick={()=>store.selectSources(retryRows.map(({store_id,site_id,logistic_type,item_id})=>({store_id,site_id,logistic_type,item_id})))}>
-            重新选择失败项（{retryRows.length}）</Button></>}
+        {batch.id&&result&&<span>暂停、继续、取消及安全续接请在顶部后台任务的批次历史中操作。</span>}
       </>}
     </div>
     {(batchError||error)&&<p role="alert">{error||batchError}</p>}
@@ -118,7 +128,7 @@ export default function CopyBatchActions({store,disabled,openProduct,storeLabel}
         </li>;
       })}</ul>
     </details>}
-    {confirm&&<Dialog open title={confirm==="reset"?"确认清除本机批次记录":confirm==="submit"?"确认批量复制":"确认取消批次"} closeDisabled={busy}
+    {confirm&&<Dialog open title={confirm==="reset"?"确认清除本机批次记录":"确认批量复制"} closeDisabled={busy}
       returnFocusFallbackRef={focus} onRequestClose={()=>setConfirm(undefined)}
       onUnavailable={()=>{setConfirm(undefined);setError("无法打开确认窗口，未提交请求");}}
       onCloseFailure={()=>setError("确认窗口无法关闭，请重试")}>
@@ -137,7 +147,7 @@ export default function CopyBatchActions({store,disabled,openProduct,storeLabel}
         <p>将按 {selected.length} 条刊登创建独立商品。同批按来源去重，跨批不去重，重复复制会新建副本。不会自动刊登。</p>
         <ul className="copy-batch-sources">{selected.map(row=><li key={sourceKey(row)}>{label(row)}</li>)}</ul>
       </>:<p>仅取消未完成的复制，已入库的商品将保留。</p>}
-      <Button disabled={disabled||busy} onClick={()=>void run(confirm)}>{confirm==="submit"?"确认复制":"确认取消"}</Button>
+      <Button disabled={disabled||busy} onClick={()=>void run(confirm)}>{"确认复制"}</Button>
       </>}
     </Dialog>}
   </div>;
