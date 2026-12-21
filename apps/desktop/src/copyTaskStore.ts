@@ -208,6 +208,7 @@ export function createCopyTaskStore(accountId: string) {
   const batchKey="una-seller:copy-batch:v1:"+encodeURIComponent(accountId);
   let selected:CopySource[]=[];
   let batch:CopyBatchEntry|undefined;
+  let batchAccessRevision=0;
   let recoveredBatches = new Map<string,CopyBatchStatus>();
   let batchError="";
   let raw:string|null|undefined;
@@ -295,8 +296,12 @@ export function createCopyTaskStore(accountId: string) {
       if(batch?.request_id!==requestId||batch.id)return;
       saveBatch(undefined,batch.selections);
     },
-    forgetConfirmedBatch(requestId:string) {
-      if(batch?.request_id!==requestId||!batch.id)return;
+    invalidateBatchAccess(requestId:string) {
+      if(batch?.request_id!==requestId)return;
+      // Invalidate both queued and in-flight reads/replays. An unconfirmed
+      // request keeps its durable idempotency key, but not its old response.
+      batchAccessRevision++;
+      if(!batch.id)return;
       try {
         if(window.localStorage.getItem(batchKey)!==raw)throw new Error("batch changed");
         saveBatch(undefined,[]);
@@ -309,16 +314,25 @@ export function createCopyTaskStore(accountId: string) {
       }
     },
     async requestBatch(requestId:string,load:(entry:CopyBatchEntry)=>Promise<CopyBatchStatus>) {
+      const accessRevision=batchAccessRevision;
+      const assertAccess=()=>{
+        if(accessRevision!==batchAccessRevision)throw new Error("批次授权已变化，请核实原请求");
+      };
       return serial("batch:"+requestId,async()=>{
+        assertAccess();
         if(!batch||batch.request_id!==requestId||!batchActive(batch))return;
         try {
           const result=await load(batch);
+          assertAccess();
           if(batch?.request_id!==requestId)return;
           if(!validBatchResult(batch,result))throw new Error("批次响应无法核实，请用原请求恢复");
           const updated={...batch,id:result.id,result,stale:false};
           if(!batch.id)saveBatch(updated,[]);
           else {batch=updated;publish();}
         } catch(error) {
+          // Do not forward stale structured errors (which may permit a
+          // fallback POST or discard the original request) to the caller.
+          assertAccess();
           if(batch?.request_id!==requestId)throw error;
           batch={...batch,stale:true};
           publish();

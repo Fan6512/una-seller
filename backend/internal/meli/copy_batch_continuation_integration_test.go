@@ -46,7 +46,17 @@ func TestWB06E1CHistoryAndContinuation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	legacy, err := f.s.CopyBatchCapabilities(ctx, f.owner)
+	if err != nil || legacy.History || legacy.Control || legacy.Admit || legacy.Execute || len(legacy.StoreIDs) != 0 || legacy.Reason != "copy_batch_legacy_isolated" {
+		t.Fatalf("legacy isolated capabilities %+v %v", legacy, err)
+	}
 	f.s.copyWorkerAccess = p
+	// Before the installed policy/contract is ready this is temporary,
+	// not a permanently disabled history capability.
+	unready, err := f.s.CopyBatchCapabilities(ctx, f.owner)
+	if err != nil || unready.History || unready.Admit || unready.Reason != "copy_batch_unavailable" {
+		t.Fatalf("unready formal capabilities %+v %v", unready, err)
+	}
 	if _, err = f.s.db.Exec(ctx, `UPDATE app.meli_copy_worker_epoch SET contract_version=1,maintenance=false,policy_version=$1,policy_digest=$2 WHERE singleton`, p.version, p.digest); err != nil {
 		t.Fatal(err)
 	}

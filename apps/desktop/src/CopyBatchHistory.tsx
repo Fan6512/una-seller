@@ -47,7 +47,12 @@ export default function CopyBatchHistory({accountId,disabled,onOpenProduct}:{acc
       const caps=await getCopyBatchCapabilities(sig);
       if(life.signal.aborted)return;
       setCap(caps);
-      if(!caps.history){setItems(undefined);setDetail(undefined);setError("批次历史暂不可用");return;}
+      if(!caps.history){
+        if(caps.reason_code==="copy_batch_api_disabled"||caps.reason_code==="copy_batch_legacy_isolated"){
+          setItems(undefined);setDetail(undefined);setCursor("");
+        } else setStale(true);
+        setError("批次历史暂不可用");return;
+      }
       const result=await getCopyBatchHistory(sig,next);
       if(life.signal.aborted)return;
       if(!Array.isArray(result.items))throw new Error("invalid history");

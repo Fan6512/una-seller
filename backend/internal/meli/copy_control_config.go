@@ -141,8 +141,9 @@ func ParseCopyControlConfig(getenv func(string) string, isolatedBuild bool) (Cop
 		return CopyControlConfig{}, configReason("policy version is required")
 	}
 	if mode == "off" && len(pairs) == 0 && version == 0 {
-		// Explicit OFF without an access set is a no-op configuration.
-		return CopyControlConfig{}, nil
+		// Explicit OFF without an access set installs no policy, but must
+		// still suppress the legacy single-copy startup switch.
+		return CopyControlConfig{Mode: "off"}, nil
 	}
 	access, err := newCopyAccessPolicy(version, pairs)
 	if err != nil {

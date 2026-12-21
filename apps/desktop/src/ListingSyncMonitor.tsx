@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { cachedStores, copyBatchEnabled, requestCopyBatch, getCopyBatchHistory, listingAccessDenied, getCopyTask, listingErrorMessage, storeRequest, watchStoreList, type ListingSyncTask, type StoreConnection } from "./stores";
+import { cachedStores, copyBatchEnabled, requestCopyBatch, getCopyBatchHistory, getCopyBatchCapabilities, listingAccessDenied, getCopyTask, listingErrorMessage, storeRequest, watchStoreList, type ListingSyncTask, type StoreConnection } from "./stores";
 import { storeDisplayName } from "./storeDisplayName";
 import { copyAttentionKey, copyImageNeedsAttention, copyTaskActive, copyTaskObservation, type CopyTaskStatus } from "./copyTaskModel";
 import { batchActive, batchSummary, validBatchSummary, type CopyBatchStatus, type CopyTaskStore } from "./copyTaskStore";
@@ -178,16 +178,43 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
     let controller: AbortController | undefined;
     const tracker = createRunNoticeTracker(readState(accountId));
     let copyPollAfter="";
+    let historyCapabilityKnown=false, historyDisabledUntil=0;
     const activeBatch=(item:CopyBatchStatus)=>item.state==="resolving"||item.state==="copying";
     // The existing monitor is the sole producer. Discover active summaries
     // from the authenticated server, including batches with no local key.
-    const recoverBatches=async(signal:AbortSignal,incomplete:string[],denied:Set<string>):Promise<boolean>=>{
+    const recoverBatches=async(signal:AbortSignal,incomplete:string[],deny:(requestId:string)=>void):Promise<boolean>=>{
       if(!copyBatchEnabled||!copyTaskStore)return true;
       const previous=copyTaskStore.getRecoveredBatches();
       const next=new Map<string,CopyBatchStatus>();
       const seenCursors=new Set<string>();
       const seenRequests=new Set<string>();
+      const unavailable=()=>{
+        for(const item of previous.values())incomplete.push("copy-batch:"+item.request_id);
+        const local=copyTaskStore.getSnapshot().batch;
+        if(local?.id)incomplete.push("copy-batch:"+local.request_id);
+        // A tracker-only ID after restart is not a confirmed snapshot.
+        // Explicitly disabled history must not synthesize stale placeholders.
+        const known=new Set([...previous.values()].map(item=>"copy-batch:"+item.request_id));
+        if(local)known.add("copy-batch:"+local.request_id);
+        for(const id of tracker.keys().active)if(id.startsWith("copy-batch:")&&!known.has(id))tracker.forget(id);
+        return !previous.size&&!local?.id;
+      };
       try {
+        if(historyDisabledUntil>Date.now())return unavailable();
+        if(!historyCapabilityKnown||historyDisabledUntil!==0) {
+          const caps=await getCopyBatchCapabilities(signal);
+          if(stopped)return false;
+          signal.throwIfAborted();
+          if(caps.history!==true) {
+            if(caps.history===false&&(caps.reason_code==="copy_batch_api_disabled"||caps.reason_code==="copy_batch_legacy_isolated")) {
+              historyDisabledUntil=Date.now()+30_000;
+              return unavailable();
+            }
+            throw new Error("copy batch history capability temporarily unavailable");
+          }
+          historyCapabilityKnown=true;
+          historyDisabledUntil=0;
+        }
         let cursor="";
         do {
           const page=await getCopyBatchHistory(signal,cursor,"",true);
@@ -205,10 +232,11 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         } while(cursor);
       } catch(e) {
         if(stopped)return false;
+        historyCapabilityKnown=false;
         if(listingAccessDenied(e)) {
-          for(const item of previous.values())denied.add(item.request_id);
+          for(const item of previous.values())deny(item.request_id);
           const local=copyTaskStore.getSnapshot().batch;
-          if(local?.id)denied.add(local.request_id);
+          if(local)deny(local.request_id);
           copyTaskStore.setRecoveredBatches(new Map());
         } else {
           for(const item of previous.values())incomplete.push("copy-batch:"+item.request_id);
@@ -226,12 +254,12 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           signal.throwIfAborted();
           if(!Array.isArray(page.items)||page.items.length>1)throw new Error("invalid batch lookup");
           const item=page.items[0];
-          if(!item){denied.add(old.request_id);continue;}
+          if(!item){deny(old.request_id);continue;}
           if(!validBatchSummary(item)||item.id!==old.id||item.request_id!==old.request_id)throw new Error("invalid batch identity");
           next.set(item.id,item);
         } catch(e) {
           if(stopped)return false;
-          if(listingAccessDenied(e))denied.add(old.request_id);
+          if(listingAccessDenied(e))deny(old.request_id);
           else {next.set(old.id,old);incomplete.push(id);}
         }
       }
@@ -291,14 +319,21 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         if(copyBatch.length)copyPollAfter=copyBatch[copyBatch.length-1]!.request_id;
         const copyIncomplete:string[]=[];
         const deniedBatches=new Set<string>();
+        const denyBatch=(requestId:string)=>{
+          if(stopped||deniedBatches.has(requestId))return;
+          deniedBatches.add(requestId);
+          // Fence the local replay as soon as a denial is observed, before
+          // waiting for other independent reads to finish.
+          copyTaskStore?.invalidateBatchAccess(requestId);
+        };
         const batch=copyBatchEnabled?copyTaskStore?.getSnapshot().batch:undefined;
         const batchPoll=batch?.id&&batchActive(batch)?copyTaskStore?.requestBatch(batch.request_id,
           entry=>requestCopyBatch(entry,AbortSignal.any([controller!.signal,AbortSignal.timeout(8_000)])))
           .catch(e=>{
-            if(listingAccessDenied(e))deniedBatches.add(batch.request_id);
+            if(listingAccessDenied(e))denyBatch(batch.request_id);
             else copyIncomplete.push("copy-batch:"+batch.request_id);
           }):undefined;
-        const discoveryPoll=recoverBatches(AbortSignal.any([controller.signal,AbortSignal.timeout(8_000)]),copyIncomplete,deniedBatches);
+        const discoveryPoll=recoverBatches(AbortSignal.any([controller.signal,AbortSignal.timeout(8_000)]),copyIncomplete,denyBatch);
         const copyPoll=Promise.all(copyBatch.map(async entry=>{
           try {
             await copyTaskStore?.requestStatus(entry.request_id,()=>getCopyTask(entry.task_id!,
@@ -337,7 +372,6 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           copyTaskStore.setRecoveredBatches(recovered);
           for(const requestId of deniedBatches) {
             tracker.forget("copy-batch:"+requestId);
-            copyTaskStore.forgetConfirmedBatch(requestId);
           }
         }
         const groups = new Map<string, ListingSyncTask[]>();
@@ -438,7 +472,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         const latest=copyBatchEnabled?copyTaskStore?.getSnapshot().batch:undefined;
         const discovered=Array.from(copyTaskStore?.getRecoveredBatches().values()??[]);
         const batchViews:{request_id:string;id?:string;result?:CopyBatchStatus;stale:boolean}[]=discovered.map(item=>({request_id:item.request_id,id:item.id,result:item,stale:false}));
-        if(latest&&!batchViews.some(item=>item.request_id===latest.request_id))batchViews.push({
+        if(latest&&!deniedBatches.has(latest.request_id)&&!batchViews.some(item=>item.request_id===latest.request_id))batchViews.push({
           request_id:latest.request_id,id:latest.id,result:latest.result,stale:!!latest.stale});
         for(const view of batchViews) {
           const id="copy-batch:"+view.request_id;

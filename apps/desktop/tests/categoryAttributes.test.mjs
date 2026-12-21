@@ -1527,6 +1527,75 @@ try {
     !localStorage.getItem(knownKey)&&batchPosts.length===2&&continuationPosts===1,"revoked batch survived or was replayed");
   renderBatch("MLB",false,false);
   assert(!createCopyTaskStore(batchOwner).getSnapshot().batch,"revoked batch resurrected on restart");
+
+  // Lost acknowledgement: discovery knows the batch, but the local durable
+  // request has no id. Hold the explicit recovery POST response across revoke.
+  localStorage.setItem(knownKey,batchPosts[0]);
+  taskStore=createCopyTaskStore(batchOwner);
+  let resolveReplay, replayPosts=0, revokePending=false, pendingLookups=0;
+  window.fetch=async(path,options)=>{
+    const u=new URL(path,location.href);
+    if(u.pathname.endsWith("/copy-batches")){
+      if(options.method==="POST"){
+        replayPosts++;
+        assert(options.body===batchPosts[0],"recovery changed idempotency key");
+        return new Promise(resolve=>{resolveReplay=resolve;});
+      }
+      assert(options.method==="GET","unexpected recovery method");
+      if(u.searchParams.get("request_id"))pendingLookups++;
+      return Response.json({items:revokePending?[]:[{...known,selections:null}]});
+    }
+    return existingFetch(path,options);
+  };
+  renderBatch("MLB",true,false);
+  await waitFor(()=>taskStore.getRecoveredBatches().has(known.id));
+  assert(taskStore.getRecoveredBatches().has(known.id)&&!taskStore.getSnapshot().batch?.id,"pending recovery setup failed");
+  await click(".copy-batch button","恢复原请求");
+  await waitFor(()=>!!resolveReplay);
+  assert(replayPosts===1&&resolveReplay,"manual recovery not in flight");
+  revokePending=true;
+  await waitFor(()=>pendingLookups===1&&!taskStore.getRecoveredBatches().size&&!knownTask());
+  assert(pendingLookups===1&&!taskStore.getRecoveredBatches().size&&!knownTask(),"pending revoke not observed");
+  resolveReplay(Response.json(known));
+  await loaded(".copy-batch [role=alert]","待确认");
+  assert(!taskStore.getSnapshot().batch?.id&&!taskStore.getSnapshot().batch?.result&&localStorage.getItem(knownKey)===batchPosts[0]&&
+    replayPosts===1&&!knownTask()&&!document.querySelector(".copy-batch").textContent.includes("成功 2/3"),"late replay resurrected denied batch or discarded key");
+  renderBatch("MLB",false,false);
+  // The legacy-only API cannot be reached by a pending desktop replay.
+  let legacyPosts=0;
+  window.fetch=async(path,options)=>{
+    if(new URL(path,location.href).pathname.endsWith("/copy-batches/capabilities"))
+      return Response.json({history:false,control:false,admit:false,execute:false,store_ids:[],reason_code:"copy_batch_legacy_isolated"});
+    if(options?.method==="POST")legacyPosts++;
+    return existingFetch(path,options);
+  };
+  await click(".copy-batch button","恢复原请求");
+  await loaded(".copy-batch [role=alert]","仅供隔离测试");
+  assert(legacyPosts===0&&localStorage.getItem(knownKey)===batchPosts[0]&&!taskStore.getSnapshot().batch?.id,"legacy replay submitted or discarded key");
+  localStorage.removeItem(knownKey);
+
+  // Explicitly unavailable history is not a failed listing-sync snapshot.
+  // The isolated legacy API remains QA-only and advertises no desktop history.
+  for(const reason of ["copy_batch_api_disabled","copy_batch_legacy_isolated"]){
+    taskStore=createCopyTaskStore(batchOwner);
+    let capReads=0, historyReads=0;
+    window.fetch=async(path,options)=>{
+      const u=new URL(path,location.href);
+      if(u.pathname.endsWith("/copy-batches/capabilities")){
+        capReads++;
+        return Response.json({history:false,control:false,admit:false,execute:false,store_ids:[],reason_code:reason});
+      }
+      if(u.pathname.endsWith("/copy-batches")){
+        historyReads++;
+        return Response.json({reason_code:"copy_batch_unavailable"},{status:503});
+      }
+      return existingFetch(path,options);
+    };
+    renderBatch("MLB",true,false);
+    await waitFor(()=>capReads===1&&background.getSnapshot().freshness!=="loading");
+    assert(capReads===1&&historyReads===0&&background.getSnapshot().freshness==="fresh"&&!background.getSnapshot().tasks.length,"disabled history poisoned listing monitor");
+    renderBatch("MLB",false,false);
+  }
   window.fetch=existingFetch;
   // A restored raw batch may normalize to one coordinate. Persist the hand-off before the single POST.
   const fallbackId=crypto.randomUUID(),sole={store_id:batchStoreId,site_id:"MLB",logistic_type:"remote",item_id:"MLB999"};
@@ -1549,7 +1618,7 @@ try {
     !fallbackRestart.getSnapshot().batch&&fallbackRestart.getEntries()[0].request_id===fallbackId,"single fallback lost its recovery key");
   localStorage.setItem("una-seller:copy-batch:v1:rejected",batchPosts[0]);
   taskStore=createCopyTaskStore("rejected");
-  window.fetch=async()=>Response.json({reason_code:"batch_anchor_unavailable"},{status:422});
+  window.fetch=async(path,options)=>new URL(path,location.href).pathname.endsWith("/capabilities")?existingFetch(path,options):Response.json({reason_code:"batch_anchor_unavailable"},{status:422});
   renderBatch("MLB");
   await click(".copy-batch button","恢复原请求");
   await loaded(".copy-batch strong","已选 3/100");
@@ -1578,7 +1647,9 @@ try {
   localStorage.setItem(key,batchPosts[0]);
   taskStore=createCopyTaskStore("broken");
   let disabledPosts=0;
-  window.fetch=async(_,options)=>{
+  window.fetch=async(path,options)=>{
+    if(new URL(path,location.href).pathname.endsWith("/capabilities"))
+      return Response.json({history:false,control:false,admit:false,execute:false,store_ids:[],reason_code:"copy_batch_api_disabled"});
     assert(options.body===batchPosts[0],"disabled recovery changed request");
     disabledPosts++;
     return Response.json({reason_code:"copy_batch_api_disabled"},{status:503});
@@ -1593,7 +1664,7 @@ try {
   await click(".copy-batch button","恢复原请求");
   await loaded(".copy-batch [role=alert]","待确认");
   assert(!document.querySelector(".copy-batch").textContent.includes("退出待确认批次")&&localStorage.getItem(key)===batchPosts[0],"stale 503 allowed reset");
-  window.fetch=async()=>Response.json({reason_code:"invalid_copy_batch"},{status:400});
+  window.fetch=async(path,options)=>new URL(path,location.href).pathname.endsWith("/capabilities")?existingFetch(path,options):Response.json({reason_code:"invalid_copy_batch"},{status:400});
   await click(".copy-batch button","恢复原请求");
   await loaded(".copy-batch [role=alert]","批次无效");
   await click(".copy-batch button","退出待确认批次");
@@ -1604,7 +1675,8 @@ try {
   taskStore=createCopyTaskStore("broken");
   const {request_id,selections}=JSON.parse(batchPosts[0]);
   let reviewPosts=0;
-  window.fetch=async(_path,options)=>{
+  window.fetch=async(path,options)=>{
+    if(new URL(path,location.href).pathname.endsWith("/capabilities"))return existingFetch(path,options);
     if(options?.method==="POST")reviewPosts++;
     return Response.json({id:batchId,request_id,state:"needs_review",
     stats:{selection_count:3,completed_rows:0,completed_products:0,deduplicated_rows:0,active_rows:0,

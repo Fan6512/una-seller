@@ -103,13 +103,9 @@ func main() {
 		defer store.DB.Close()
 	}
 	var meliService *meli.Service
-	copyTasksRequested := os.Getenv("UNA_SELLER_COPY_TASKS_ENABLED") == "1"
-	if copyControlErr != nil || (copyControl.Configured && copyControl.Mode == "off") {
-		// Invalid formal configuration fails closed instead of starting a
-		// legacy worker without the shared mutex. OFF keeps local read/cancel
-		// through the installed policy but starts no execution worker.
-		copyTasksRequested = false
-	}
+	// Formal ON/DRAIN own the request decision; OAuth/schema/runtime
+	// readiness still gate startup. Invalid formal config never falls back.
+	copyTasksRequested := copyTasksRequestedForControl(os.Getenv("UNA_SELLER_COPY_TASKS_ENABLED") == "1", copyControl, copyControlErr)
 	id, secret, redirect, key := os.Getenv("MELI_CLIENT_ID"), os.Getenv("MELI_CLIENT_SECRET"), os.Getenv("MELI_REDIRECT_URI"), os.Getenv("MELI_TOKEN_ENCRYPTION_KEY")
 	if strings.TrimSpace(id+secret+redirect+key) != "" {
 		if store == nil {

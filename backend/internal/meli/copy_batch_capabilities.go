@@ -20,7 +20,15 @@ type CopyBatchCapabilities struct {
 // every individual mutation repeats its own authorization and health checks.
 func (s *Service) CopyBatchCapabilities(ctx context.Context, owner string) (CopyBatchCapabilities, error) {
 	out := CopyBatchCapabilities{StoreIDs: []string{}, Reason: "copy_batch_api_disabled"}
-	if s == nil || s.db == nil || s.copyWorkerAccess == nil || !validUUID(owner) {
+	if s == nil || s.db == nil || !validUUID(owner) {
+		return out, nil
+	}
+	// Legacy isolated endpoints remain for QA, not the new desktop workflow.
+	// Do not advertise formal history/admission without a policy.
+	if s.copyWorkerAccess == nil {
+		if s.CopyBatchCoordinatorEnabled() {
+			out.Reason = "copy_batch_legacy_isolated"
+		}
 		return out, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -32,6 +40,7 @@ func (s *Service) CopyBatchCapabilities(ctx context.Context, owner string) (Copy
 	defer tx.Rollback(ctx)
 	p := s.copyWorkerAccess
 	if err := p.lock(ctx, tx, false, ErrCopyBatchesDisabled); err != nil {
+		out.Reason = "copy_batch_unavailable"
 		return out, nil
 	}
 	rows, err := tx.Query(ctx, `SELECT id::text FROM app.meli_store_connections

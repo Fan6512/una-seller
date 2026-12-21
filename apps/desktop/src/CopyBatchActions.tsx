@@ -53,6 +53,16 @@ export default function CopyBatchActions({store,disabled,openProduct,storeLabel}
       }
       current=operation==="submit"?store.beginBatch():batch;
       if(!current)return;
+      if(operation==="recover"&&!current.id) {
+        // An unconfirmed replay is a POST, not necessarily a readback.
+        // Legacy isolated execution is not a desktop admission path.
+        const capability=await getCopyBatchCapabilities(signal);
+        if(capability.reason_code==="copy_batch_legacy_isolated") {
+          setError("旧批量接口仅供隔离测试，请核实原请求后使用正式受控模式。");return;
+        }
+        if(capability.history!==true&&capability.reason_code!=="copy_batch_api_disabled")
+          throw new Error("批次能力待确认");
+      }
       try {
         await store.requestBatch(current.request_id,entry=>requestCopyBatch(entry,signal));
       } catch(e) {
