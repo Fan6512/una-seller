@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"sort"
 	"strings"
 	"sync"
@@ -298,6 +300,10 @@ func TestWHPerfD1Stage4PoolDiagnostic(t *testing.T) {
 					sort.Slice(bin.durations, func(i, j int) bool { return bin.durations[i] < bin.durations[j] })
 					t.Logf("diagnostic pool=%d scheduled=%t hot=%t ok=%d rejected=%d max=%v samples=%d", n, scheduled, hot, bin.ok, bin.rejected, bin.durations[len(bin.durations)-1], len(bin.durations))
 				}
+				if bins[true].ok != 4 || bins[false].ok != 2 {
+					t.Errorf("transient 60ms resource holder caused premature rejection: hot %d/4, cold %d/2",
+						bins[true].ok, bins[false].ok)
+				}
 				for _, id := range []string{ba, bb} {
 					reconciliation, err := fixture.B1BReconcile(ctx, id)
 					if err != nil || !reconciliation.Consistent() {
@@ -305,6 +311,149 @@ func TestWHPerfD1Stage4PoolDiagnostic(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+// Both OS processes run the real replay entry against the same isolated
+// database. Each source can keep supplying eligible pages without pushing
+// the joint application above App32. This is not the §11 mixed-load run.
+func TestWHPerfD1Stage4TwoProcessReplay(t *testing.T) {
+	const rawTopic = "marketplace_items"
+	const perSource = 12
+	stores := []string{testStoreA, testStoreB}
+	users := []string{testChildA, testChildB}
+	if lane := os.Getenv("UNA_D1_TEST_REPLAY_LANE"); lane != "" {
+		i := 0
+		if lane == "b" {
+			i = 1
+		} else if lane != "a" {
+			t.Fatal("invalid replay fixture lane")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		cfg, err := pgxpool.ParseConfig(os.Getenv("TEST_DATABASE_URL"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := planIsolatedDatabase(cfg.ConnConfig, os.Getenv("TEST_RESTART_PHASE"))
+		if err != nil || !plan.connect || plan.name != os.Getenv("UNA_D1_TEST_REPLAY_DATABASE") {
+			t.Fatalf("expected derived isolated notifications database: %v", err)
+		}
+		owned, err := isolatedDatabaseOwned(ctx, cfg.ConnConfig, plan)
+		if err != nil || !owned {
+			t.Fatalf("notifications database ownership not confirmed: %v", err)
+		}
+		cfg.ConnConfig.Database = plan.name
+		pool, err := pgxpool.NewWithConfig(ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
+		inbox := PostgresInbox{DB: pool}
+		for j := 0; j < perSource; {
+			page := d1Page(users[i], 12000+i*100+j)
+			progress, err := inbox.D1ReplayMissedFeedPage(ctx, testApp, rawTopic, stores[i],
+				func(context.Context, string, int) ([]byte, error) { return page, nil })
+			if errors.Is(err, ErrD1IntentBusy) {
+				select {
+				case <-ctx.Done():
+					t.Fatal("replay source starved")
+				case <-time.After(5 * time.Millisecond):
+				}
+				continue
+			}
+			if err != nil || progress.Records != 1 || !progress.CycleComplete {
+				t.Fatalf("lane %s page %d: %+v, %v", lane, j, progress, err)
+			}
+			if lane == "a" && j == 0 {
+				var firstB bool
+				err = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.meli_notification_inbox
+					WHERE store_id=$1 AND source='missed_feed')`, stores[1]).Scan(&firstB)
+				if err != nil || !firstB {
+					t.Fatalf("older process did not receive its first turn: %v", err)
+				}
+			}
+			j++
+		}
+		return
+	}
+	ctx, p := b1bSetup(t)
+	ba, _ := b1bAllocate(t, ctx, p, b1bScope(testStoreA, testOwnerA, testParentA, testChildA, testApp), 100, 0, 24, 24, 300)
+	bb, _ := b1bAllocate(t, ctx, p, b1bScope(testStoreB, testOwnerB, testParentB, testChildB, testApp), 100, 0, 24, 24, 300)
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	type result struct {
+		lane   string
+		output []byte
+		err    error
+	}
+	done := make(chan result, 2)
+	held, err := p.D1IntentRegister(runCtx, d1IntentRequest{
+		AppID: testApp, Owner: "replay", Operation: "fixture-hold", PageKey: "fixture", Window: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.D1IntentAbort(runCtx, testApp, held.Token, held.Epoch)
+	for _, lane := range []string{"b", "a"} {
+		go func(lane string) {
+			cmd := exec.CommandContext(runCtx, binary, "-test.run=^TestWHPerfD1Stage4TwoProcessReplay$", "-test.count=1")
+			cmd.Env = append(os.Environ(), "UNA_D1_TEST_REPLAY_LANE="+lane,
+				"UNA_D1_TEST_REPLAY_DATABASE="+p.DB.Config().ConnConfig.Database)
+			out, err := cmd.CombinedOutput()
+			done <- result{lane, out, err}
+		}(lane)
+		i := 0
+		if lane == "b" {
+			i = 1
+		}
+		for {
+			var waiting bool
+			err := p.DB.QueryRow(runCtx, `SELECT EXISTS (SELECT 1 FROM app.wh_b1b_intent_waiter w
+				JOIN app.wh_b1b_intent i USING (application_id)
+				WHERE w.application_id=$1 AND w.operation=$2 AND i.epoch=$3
+				AND i.state='PENDING' AND i.deadline>clock_timestamp())`,
+				testApp, "replay:"+rawTopic+":"+stores[i], held.Epoch).Scan(&waiting)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if waiting {
+				break
+			}
+			if time.Now().After(held.Deadline) {
+				t.Fatal("process did not wait behind the held grant before expiration")
+			}
+			select {
+			case got := <-done:
+				t.Fatalf("process %s exited before contention was established: %v %s", got.lane, got.err, got.output)
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}
+	if err := p.D1IntentAbort(runCtx, testApp, held.Token, held.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	for range stores {
+		if got := <-done; got.err != nil {
+			t.Errorf("process %s: %v\n%s", got.lane, got.err, got.output)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+	for _, store := range stores {
+		assertCount(t, ctx, p, perSource, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND source='missed_feed'`, store)
+		assertCount(t, ctx, p, perSource, `SELECT revision FROM app.meli_missed_feed_replay WHERE credential_store_id=$1 AND application_id=$2 AND topic=$3`, store, testApp, rawTopic)
+	}
+	for _, id := range []string{ba, bb} {
+		report, err := p.B1BReconcile(ctx, id)
+		if err != nil || !report.Consistent() {
+			t.Fatalf("replay accounting %s: %+v %v", id, report, err)
 		}
 	}
 }

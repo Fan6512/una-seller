@@ -88,6 +88,11 @@ func (g *d1ExecutionGate) acquire(ctx context.Context, domain string) (func(), e
 	}
 }
 
+// A process-local hint cannot observe release by another PostgreSQL writer.
+// Reserve time for the sole retry instead of probing twice in rapid succession.
+// This is an isolation policy, not a new timeout or a production SLA.
+const d1RerouteMaxDelay = 100 * time.Millisecond
+
 type d1Reroute struct{ domain string }
 
 func (d1Reroute) Error() string { return "candidate resource busy: reroute after rollback" }
@@ -118,9 +123,16 @@ func (s *d1ScheduledSink) Enqueue(ctx context.Context, event Event) error {
 			return err
 		}
 		domain = reroute.domain
-		// Yield briefly without holding any connection or permit, remaining
-		// under the original absolute deadline. Never start a fresh budget.
-		timer := time.NewTimer(5 * time.Millisecond)
+		// Release happened above. Leave at least two thirds of the remaining
+		// request budget for execution/commit, and never extend the deadline.
+		delay := d1RerouteMaxDelay
+		if deadline, ok := ctx.Deadline(); ok {
+			delay = min(delay, time.Until(deadline)/3)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
