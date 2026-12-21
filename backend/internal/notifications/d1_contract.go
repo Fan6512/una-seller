@@ -238,10 +238,13 @@ func d1LockCooldown(ctx context.Context, tx pgx.Tx, storeID, ownerID, parentID, 
 	return nil
 }
 
-func d1AddResourcePlan(plan *d1LockPlan, scope B1BScope, topic, resourceID string) {
-	key := "receipt:" + scope.StoreID + ":" + scope.OwnerID + ":" + scope.ParentID + ":" +
+func d1ResourceKey(scope B1BScope, topic, resourceID string) string {
+	return "receipt:" + scope.StoreID + ":" + scope.OwnerID + ":" + scope.ParentID + ":" +
 		scope.ApplicationID + ":" + topic + ":" + resourceID
-	plan.add(b1bRankResource, key, d1LockExclusive)
+}
+
+func d1AddResourcePlan(plan *d1LockPlan, scope B1BScope, topic, resourceID string) {
+	plan.add(b1bRankResource, d1ResourceKey(scope, topic, resourceID), d1LockExclusive)
 }
 
 func d1LockResource(ctx context.Context, tx pgx.Tx, scope B1BScope, topic, resourceID string) error {
@@ -481,7 +484,8 @@ type d1Intent struct {
 }
 
 func d1ValidateIntentRequest(req d1IntentRequest) (time.Duration, error) {
-	if !idPattern.MatchString(req.AppID) || req.Owner == "" || req.Operation == "" {
+	if !idPattern.MatchString(req.AppID) || (req.Owner != "replay" && req.Owner != "discovery" && req.Owner != "compensation") ||
+		len(req.Operation) == 0 || len(req.Operation) > 256 || len(req.PageKey) == 0 || len(req.PageKey) > 512 {
 		return 0, ErrB1BInvalidInput
 	}
 	w := req.Window
@@ -500,12 +504,16 @@ func d1ValidateIntentRequest(req d1IntentRequest) (time.Duration, error) {
 // the database clock before a new epoch/token may be registered.
 func (p PostgresInbox) D1IntentRegister(ctx context.Context, req d1IntentRequest) (d1Intent, error) {
 	var out d1Intent
+	var deferred bool
 	window, err := d1ValidateIntentRequest(req)
 	if err != nil {
 		return out, err
 	}
 	exec := b1bRun(ctx, p.DB, func(tx pgx.Tx) error {
 		if err := b1bLockWriter(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `SET LOCAL synchronous_commit=on`); err != nil {
 			return err
 		}
 		cfg, err := d1LoadAppConfig(ctx, tx, req.AppID)
@@ -524,9 +532,14 @@ func (p PostgresInbox) D1IntentRegister(ctx context.Context, req d1IntentRequest
 		var token *string
 		var deadline *time.Time
 		var cfgVersion int64
-		if err := tx.QueryRow(ctx, `SELECT state,epoch,token::text,deadline,config_version
-			FROM app.wh_b1b_intent WHERE application_id=$1 FOR UPDATE`, req.AppID).
-			Scan(&state, &epoch, &token, &deadline, &cfgVersion); err != nil {
+		var owner, operation string
+		if err := tx.QueryRow(ctx, `SELECT state,epoch,token::text,deadline,config_version,owner,operation
+			FROM app.wh_b1b_intent WHERE application_id=$1 FOR UPDATE NOWAIT`, req.AppID).
+			Scan(&state, &epoch, &token, &deadline, &cfgVersion, &owner, &operation); err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+				return ErrD1IntentBusy
+			}
 			return err
 		}
 		var active bool
@@ -534,8 +547,20 @@ func (p PostgresInbox) D1IntentRegister(ctx context.Context, req d1IntentRequest
 			state, deadline).Scan(&active); err != nil {
 			return err
 		}
-		if active {
+		// An executing operation cannot reserve a second turn, even with a different page.
+		if active && owner == req.Owner && operation == req.Operation {
 			return ErrD1IntentBusy
+		}
+		// Commit the waiting observation even when another intent is active.
+		// A busy caller must release its connection; it retries from its
+		// existing durable page/cursor rather than parking a DB transaction.
+		winner, err := d1RegisterEligibility(ctx, tx, req, cfg.Version)
+		if err != nil {
+			return err
+		}
+		if active || !winner {
+			deferred = true
+			return nil
 		}
 		if state == "PENDING" || state == "EXECUTING" {
 			// Expired by DB clock: recover before registering a new epoch.
@@ -557,11 +582,20 @@ func (p PostgresInbox) D1IntentRegister(ctx context.Context, req d1IntentRequest
 			Scan(&out.Token, &out.Epoch, &out.State, &out.ConfigVersion, &out.CreatedAt, &out.Deadline); err != nil {
 			return ErrD1IntentConflict
 		}
+		// Grant consumes this observation, so a subsequent eligible page
+		// joins the back of the waiting set instead of preserving old age.
+		if _, err := tx.Exec(ctx, `DELETE FROM app.wh_b1b_intent_waiter
+			WHERE application_id=$1 AND owner=$2 AND operation=$3`, req.AppID, req.Owner, req.Operation); err != nil {
+			return err
+		}
 		out.AppID = req.AppID
 		return nil
 	})
 	if exec.Err != nil {
 		return d1Intent{}, exec.Err
+	}
+	if deferred {
+		return d1Intent{}, ErrD1IntentBusy
 	}
 	return out, nil
 }

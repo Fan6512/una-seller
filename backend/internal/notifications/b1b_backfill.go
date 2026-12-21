@@ -26,8 +26,10 @@ func b1bBackfillCandidateTx(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `LOCK TABLE app.meli_store_connections,
 		app.meli_notification_inbox, app.meli_notification_jobs,
 		app.meli_notification_cooldowns, app.meli_order_discovery,
+		app.meli_missed_feed_replay, app.meli_order_read_coordination,
 		app.wh_b1b_global, app.wh_b1b_bucket, app.wh_b1b_bucket_version,
-		app.wh_b1b_proof IN ACCESS EXCLUSIVE MODE NOWAIT`); err != nil {
+		app.wh_b1b_proof, app.wh_b1b_app_config, app.wh_b1b_intent,
+		app.wh_b1b_intent_waiter IN ACCESS EXCLUSIVE MODE NOWAIT`); err != nil {
 		return err
 	}
 	var blocked bool

@@ -127,7 +127,7 @@ func (p PostgresInbox) D1ReplayMissedFeedPage(ctx context.Context, appID, topic,
 			return result, errors.New("missed feed offset requires operator review")
 		}
 	}
-	pageKey := fmt.Sprintf("%s:%d:%d", topic, result.Offset, revision)
+	pageKey := fmt.Sprintf("%s:%d:%d:%d:%x", topic, result.Offset, revision, binding.AuthRevision, sha256.Sum256(raw))
 	intent, err := p.D1IntentRegister(ctx, d1IntentRequest{AppID: appID, Owner: "replay",
 		Operation: "replay:" + topic + ":" + credentialStoreID, PageKey: pageKey, Window: 2 * time.Second})
 	if err != nil {
@@ -529,7 +529,7 @@ func (p PostgresInbox) D1DiscoverySweep(ctx context.Context, appID string, searc
 	key := sha256.Sum256([]byte("discovery:" + c.Site + ":" + c.Logistic + ":" + c.to.UTC().Format(time.RFC3339Nano)))
 	eventKey := hex.EncodeToString(key[:])
 	intent, err := p.D1IntentRegister(ctx, d1IntentRequest{AppID: appID, Owner: "discovery",
-		Operation: "discovery:" + c.StoreID, PageKey: d1DiscoveryKey(c.discoveryCursor), Window: 2 * time.Second})
+		Operation: d1DiscoveryKey(c.discoveryCursor), PageKey: fmt.Sprintf("%s:%d:%d:%d", d1DiscoveryKey(c.discoveryCursor), c.offset, c.revision, c.authRevision), Window: 2 * time.Second})
 	if err != nil {
 		return err
 	}
@@ -786,7 +786,7 @@ func (p PostgresInbox) D1CompensationSweep(ctx context.Context, appID string) er
 		event := Event{ApplicationID: appID, UserID: c.user, Topic: c.topic, ResourceID: c.resource,
 			Key: hex.EncodeToString(key[:]), ReceivedAt: now}
 		intent, err := p.D1IntentRegister(ctx, d1IntentRequest{AppID: appID, Owner: "compensation",
-			Operation: "compensation:" + c.topic + ":" + c.resource, PageKey: c.topic + ":" + c.resource,
+			Operation: "compensation:" + c.scope.storeID + ":" + c.topic + ":" + c.resource, PageKey: event.Key,
 			Window: 2 * time.Second})
 		if err != nil {
 			if errors.Is(err, ErrD1IntentBusy) || errors.Is(err, ErrD1IntentConflict) {

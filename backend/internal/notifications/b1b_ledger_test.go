@@ -32,7 +32,7 @@ func b1bSetupWithHistory(t *testing.T, seed func(context.Context, PostgresInbox)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, err := p.DB.Exec(ctx, `DROP TABLE IF EXISTS app.wh_b1b_proof, app.wh_b1b_bucket_version, app.wh_b1b_bucket, app.wh_b1b_global, app.wh_b1b_app_config, app.wh_b1b_intent CASCADE;
+		_, err := p.DB.Exec(ctx, `DROP TABLE IF EXISTS app.wh_b1b_proof, app.wh_b1b_bucket_version, app.wh_b1b_bucket, app.wh_b1b_global, app.wh_b1b_intent_waiter, app.wh_b1b_app_config, app.wh_b1b_intent CASCADE;
 			DROP TRIGGER IF EXISTS wh_b1b_auth_revision_guard ON app.meli_store_connections;
 			ALTER TABLE app.meli_notification_inbox DROP COLUMN IF EXISTS wh_b1b_bucket_id;
 			ALTER TABLE app.meli_notification_jobs DROP COLUMN IF EXISTS wh_b1b_bucket_id;

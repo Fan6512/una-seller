@@ -410,6 +410,23 @@ CREATE TABLE IF NOT EXISTS app.wh_b1b_intent (
     CHECK (state IN ('IDLE','DONE','DEFER','EXPIRED') OR (token IS NOT NULL AND created_at IS NOT NULL AND deadline IS NOT NULL)),
     CHECK (created_at IS NULL OR deadline IS NULL OR deadline > created_at)
 );
+-- Candidate-only eligibility hints. Serialize changes with the per-app
+-- intent row; never update this table from realtime admission.
+CREATE TABLE IF NOT EXISTS app.wh_b1b_intent_waiter (
+    application_id text NOT NULL REFERENCES app.wh_b1b_app_config(application_id) ON DELETE RESTRICT,
+    owner text NOT NULL CHECK (owner IN ('replay','discovery','compensation')),
+    operation text NOT NULL CHECK (length(operation) BETWEEN 1 AND 256),
+    page_key text NOT NULL CHECK (length(page_key) BETWEEN 1 AND 512),
+    eligible_since timestamptz NOT NULL,
+    observed_until timestamptz NOT NULL,
+    config_version bigint NOT NULL CHECK (config_version >= 1),
+    PRIMARY KEY(application_id,owner,operation),
+    CHECK (observed_until > eligible_since)
+);
+CREATE INDEX IF NOT EXISTS wh_b1b_intent_waiter_order
+    ON app.wh_b1b_intent_waiter(application_id,eligible_since,owner COLLATE "C",operation COLLATE "C");
+ALTER TABLE app.wh_b1b_intent_waiter ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON app.wh_b1b_intent_waiter FROM PUBLIC;
 ALTER TABLE app.wh_b1b_app_config ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.wh_b1b_intent ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON app.wh_b1b_app_config, app.wh_b1b_intent FROM PUBLIC;

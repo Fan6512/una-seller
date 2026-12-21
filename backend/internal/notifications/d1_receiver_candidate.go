@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -13,7 +14,8 @@ import (
 // registered in API startup. Until a restricted global scope resolver exists,
 // row_security=off must fail closed if the fixture role cannot see all candidates.
 type d1WebhookSink struct {
-	inbox PostgresInbox
+	inbox       PostgresInbox
+	tryResource bool // stage-4 isolated mode: release and reroute on busy resource
 }
 
 var _ Sink = (*d1WebhookSink)(nil)
@@ -96,11 +98,23 @@ func newD1Receiver(appID, ingressToken string, sink Sink) (http.Handler, error) 
 		return nil, err
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		// One deadline covers candidate setup, auth, body, queue, DB and
+		// response decision. NewReceiver's internal timeout is capped by it.
+		ctx, cancel := context.WithTimeout(req.Context(), ackBudget)
+		defer cancel()
+		deadline, _ := ctx.Deadline()
+		controller := http.NewResponseController(w)
+		if controller.SetReadDeadline(deadline) == nil {
+			defer controller.SetReadDeadline(time.Time{})
+		}
+		if controller.SetWriteDeadline(deadline) == nil {
+			defer controller.SetWriteDeadline(time.Time{})
+		}
 		attemptID := d1NewUUID()
 		w.Header().Set(d1AttemptResponseHeader, attemptID)
-		ctx := d1WithAttemptID(req.Context(), attemptID)
+		ctx = d1WithAttemptID(ctx, attemptID)
 		ctx = context.WithValue(ctx, d1AttemptTraceKey{}, &d1AttemptTrace{id: attemptID})
-		handler.ServeHTTP(w, req.WithContext(ctx))
+		handler.ServeHTTP(&d1DeadlineResponse{ResponseWriter: w, ctx: ctx}, req.WithContext(ctx))
 	}), nil
 }
 
@@ -140,7 +154,16 @@ func (s *d1WebhookSink) Enqueue(ctx context.Context, event Event) error {
 		if err != nil {
 			return err
 		}
-		if err := d1LockResource(ctx, tx, scope, event.Topic, event.ResourceID); err != nil {
+		if s.tryResource {
+			key := d1ResourceKey(scope, event.Topic, event.ResourceID)
+			ok, err := d1LockKey(ctx, tx, b1bRankResource, key, d1LockTryExclusive)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return d1Reroute{domain: key}
+			}
+		} else if err := d1LockResource(ctx, tx, scope, event.Topic, event.ResourceID); err != nil {
 			return err
 		}
 		prepared, err := d1PrepareBatch(ctx, tx, []B1BAdmission{{

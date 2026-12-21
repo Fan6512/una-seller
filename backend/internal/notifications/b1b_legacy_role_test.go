@@ -44,6 +44,11 @@ func TestWHPerfB1B04LegacyRolePreflight(t *testing.T) {
 	exec("GRANT TRUNCATE ON app.wh_b1b_proof TO wh_b1b_legacy_probe")
 	requireBlocked("wh_b1b_legacy_probe")
 	exec("REVOKE TRUNCATE ON app.wh_b1b_proof FROM wh_b1b_legacy_probe")
+	for _, rel := range []string{"meli_missed_feed_replay", "meli_order_read_coordination", "wh_b1b_intent_waiter"} {
+		exec("GRANT UPDATE ON app." + rel + " TO wh_b1b_legacy_probe")
+		requireBlocked("wh_b1b_legacy_probe")
+		exec("REVOKE UPDATE ON app." + rel + " FROM wh_b1b_legacy_probe")
+	}
 	exec("ALTER ROLE wh_b1b_legacy_probe BYPASSRLS")
 	requireBlocked("wh_b1b_legacy_probe")
 	exec("ALTER ROLE wh_b1b_legacy_probe NOBYPASSRLS")
