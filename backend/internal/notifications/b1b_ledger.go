@@ -96,10 +96,16 @@ func b1bRun(ctx context.Context, db b1bBeginner, fn func(pgx.Tx) error) B1BExecu
 		return B1BExecution{State: B1BConfirmedRollback, Err: err}
 	}
 	d1TraceStage(ctx, "tx_begin")
-	if err := fn(tx); err != nil {
+	err = fn(tx)
+	if err == nil {
+		// Do not send COMMIT with a deadline already exhausted. The transaction
+		// is still ours to roll back; only its confirmed rollback is retryable.
+		err = ctx.Err()
+	}
+	if err != nil {
 		rbCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if rbErr := tx.Rollback(rbCtx); rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
+		if rbErr := tx.Rollback(rbCtx); rbErr != nil {
 			d1TraceState(ctx, "rollback_unknown")
 			return B1BExecution{State: B1BCommitUnknown, Err: errors.Join(err, rbErr)}
 		}
@@ -107,17 +113,39 @@ func b1bRun(ctx context.Context, db b1bBeginner, fn func(pgx.Tx) error) B1BExecu
 		return B1BExecution{State: B1BConfirmedRollback, Err: err}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) {
+		if b1bCommitRejected(err) {
 			d1TraceState(ctx, "commit_rejected")
 			return B1BExecution{State: B1BConfirmedRollback, Err: err}
 		}
-		// A lost response or cancelled COMMIT cannot prove rollback.
+		// A lost response, cancelled COMMIT, or server-reported unknown
+		// outcome cannot prove rollback. Preserve the original operation.
 		d1TraceState(ctx, "commit_unknown")
 		return B1BExecution{State: B1BCommitUnknown, Err: err}
 	}
 	d1TraceState(ctx, "commit_ok")
 	return B1BExecution{State: B1BCommitted}
+}
+
+// COMMIT may return a PostgreSQL error that does not establish the result
+// (e.g. 40003 statement_completion_unknown or a fatal connection failure).
+// Only an explicit rollback outcome or a known transaction-aborting server
+// rejection can authorize the confirmed-rollback path. All others need proof.
+func b1bCommitRejected(err error) bool {
+	if errors.Is(err, pgx.ErrTxCommitRollback) {
+		return true
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	severity := pgErr.SeverityUnlocalized
+	if severity == "" {
+		severity = pgErr.Severity
+	}
+	if severity != "ERROR" {
+		return false
+	}
+	return pgErr.Code == "40001" || pgErr.Code == "40P01" || strings.HasPrefix(pgErr.Code, "23")
 }
 
 func b1bHashKey(s string) int32 {

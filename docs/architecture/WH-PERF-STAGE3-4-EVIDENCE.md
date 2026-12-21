@@ -69,3 +69,13 @@ go test ./internal/notifications -p 1 -count=1 -v -run '^(TestWHPerfD1Stage4|Tes
 只修测试夹具：独立应用标识贯穿载荷、容量桶、意图和查询；用例开始验证游标不存在，结束只清理自身两条游标；先到者凭据按应用、主题、店铺和准确商品验证。每进程仍要求 12 条收据、游标版本 12 及账本一致。不动业务代码、调度时限或性能门槛，不覆盖原始红灯，也不据此关闭 A2/A3 或阶段退出门禁。
 
 PG17.2 定向负对照只依次运行上述三例：原夹具复现 16/12，修正后 3/3、零跳过（0.818s）。额外在同进程 `-count=2` 诊断中，新双进程用例两次均过，但第 2 轮旧 App32 用例从其共享历史偏移 8 起步；未恢复或修改旧测试的同进程重跑语义。常规 CI 使用 `-count=1`，其整体结果单独核对。
+
+### 50831365335 · COMMIT 超时留档及候选安全收紧
+
+精确 HEAD `bc7533f9`，[Core/常规 CI](https://github.com/Fan6512/una-seller/actions/runs/50831365600) 成功，专项实际 checkout `57389004714a11fa627262e8e9a0235ca86c9492`。R1–R8 第1轮 `TestNotificationPostgresPerformanceCommercial/hot80_no_worker` 失败；原始 [request 1069](https://github.com/Fan6512/una-seller/actions/runs/50831365335/job/156879169041#step:8:2464) 的 COMMIT 阶段 398.103277ms，HTTP503、deadline、回读 present_without_ack；3000发出、2585 ACK、415拒绝、1 persistence_unresolved。保留原断言及红灯，不归因为 A2/A3 或数据库抖动。原商业基线走旧 Receiver/Enqueue，不是隔离候选。此前[同子场景定向复测](https://github.com/Fan6512/una-seller/pull/304#issuecomment-7917443242) 在本地 PG17.2、池4 中零 UNKNOWN、对账通过；与 CI PG17.12/负载不同，不消除原风险。
+
+本轮只修隔离候选 `b1bRun` 的明确合同缺口：回调结束后若原期限已经耗尽，直接走已有独立有界回滚，不发 COMMIT；只有明确回滚结果或已知事务中止的服务器 ERROR 才判定已回滚，连接异常、40003/08007、FATAL、未知错误和回滚未确认（包括仅有 ErrTxClosed）均保持 UNKNOWN。无新等待/重试、无延长 deadline、无关闭同步提交；不改旧 Receiver/Enqueue。此修复不是原始 398ms 的根因证明，不能把候选错误分类改进当成商业基线性能通过。
+
+定向无数据库单元测试 `TestWHPerfB1BCommitOutcomeClassification`、`TestWHPerfB1BExpiredBeforeCommit`：2个顶层用例、12个子项 PASS，包执行0.007s；覆盖明确结果、未知状态、期限已取消、回滚未确认。真实数据库故障场景仍以既有 PG17 自动门禁为准，未手动重跑完整专项。R1–R8 新增仅失败时上传已有原始日志的 artifact（30天，与现有专项一致），不新增任何测试轮次、不改变判断。YAML 解析及条件/路径检查通过。
+
+阶段3/4和生产继续 HOLD；精确候选自动 CI 与独立增量复审仍待完成。
