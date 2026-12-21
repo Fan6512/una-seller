@@ -15,11 +15,28 @@
 
 | 工作包 | 实现与必须验证的合同 | 状态 |
 |---|---|---|
-| D1 公共事务及 writer fence | Webhook、回放、发现、补偿使用同一物理键与完整最强锁声明，级内排序/碰撞合并；认领/恢复/清理操作锁先行；锁集合变化、部分取锁失败全回滚；F-03/F-04、物流反序锁反例 | NOT_RUN |
-| D1 授权与页原子性 | 全局店铺歧义拒绝，绑定授权世代及凭据；实际回放页（含空页、全重复页）复验；解绑、跨店、同店重绑拒绝且游标不推进；S-01/S-02 | NOT_RUN |
-| D2 容量及后台意图 | B1B 真实行数记账，App32 按活动任务净增量验证22+10/重复/部分合并/并发完成；版本、到期、单次消费与账本等待后终检；F-01 慢提交、崩溃、回收 | NOT_RUN |
-| D2 最小消费生命周期 | 隔离 Worker harness 预留退出空间、lease/实例/世代/授权 CAS；真实业务写入、账本、Proof 同事务，旧任务不可覆盖新工作；绝不启用现役 Worker | NOT_RUN |
-| D1/D2 联合故障验收 | 在真实迁移后的隔离 PG17 中复用 R02/R06/C2；真实旧二进制和 CLI 拒写、断链提交前后、未确认回滚、清理中断；S-03 按 attempt 独立核验 | NOT_RUN |
+| D1 公共事务及 writer fence | Webhook、回放、发现、补偿使用同一物理键与完整最强锁声明，级内排序/碰撞合并；认领/恢复/清理操作锁先行；锁集合变化、部分取锁失败全回滚；F-03/F-04、物流反序锁反例 | PASS（隔离） |
+| D1 授权与页原子性 | 全局店铺歧义拒绝，绑定授权世代及凭据；实际回放页（含空页、全重复页）复验；解绑、跨店、同店重绑拒绝且游标不推进；S-01/S-02 | PASS（隔离） |
+| D2 容量及后台意图 | B1B 真实行数记账，App32 按活动任务净增量验证22+10/重复/部分合并/并发完成；版本、到期、单次消费与账本等待后终检；F-01 慢提交、崩溃、回收 | PASS（隔离） |
+| D2 最小消费生命周期 | 隔离 Worker harness 预留退出空间、lease/实例/世代/授权 CAS；真实业务写入、账本、Proof 同事务，旧任务不可覆盖新工作；绝不启用现役 Worker | PASS（隔离） |
+| D1/D2 联合故障验收 | 在真实迁移后的隔离 PG17 中复用 R02/R06/C2；真实旧二进制和 CLI 拒写、断链提交前后、未确认回滚、清理中断；S-03 按 attempt 独立核验 | PASS（隔离） |
+
+> 状态更新（2026-12-21，隔离实现完成，未合并/未生产）：上表 PASS 仅指隔离 PG17 上新增候选入口与测试通过，不是生产迁移、角色切换、旧池排空、Worker 启用或阶段 3 整体退出批准。所有新入口仍只存在于 `d1_*_candidate.go` / `d1_contract.go` 及隔离测试中，未接入 API 启动、正式迁移或现役 Worker。
+
+## 阶段 3 隔离实现增量（2026-12-21）
+
+- 公共锁计划与授权世代：`d1_contract.go` 提供单一物理键计划（rank 0–5，级内全序、碰撞合并取最强模式、失败整笔回滚）、别名/店铺共享与排他锁、资源/冷却锁、授权世代触发器与 `d1AdvanceAuthRevision`、App32 后台意图状态机（PENDING/EXECUTING/DONE/DEFER/EXPIRED，数据库时钟到期、单次消费、配置版本校验、账本等待后终检）。
+- 写入口统一：`b1bAdmitInTxMode` 作为 Webhook、回放、发现、补偿共用的收据/任务/账本/Proof 原子写入；`d1_receiver_candidate.go` 绑定全局店铺歧义、授权世代与每次尝试独立凭据；`d1_background_candidate.go` 实现隔离 `D1ReplayMissedFeedPage`、`D1DiscoverySweep`、`D1CompensationSweep`，回放取页前绑定凭据店铺/授权世代/offset/revision，页内（含空页、全重复页）在 rank 2 复验，App32 以 pre-page A + 原始页长 ≤32 判定并整页提交；未覆盖且受阻时发现/补偿不越过游标、不伪造收据。
+- 最小 Worker：`d1_worker_candidate.go` 复用 B1BClaim/B1BFinish/B1BRetry 的 operation/lease/generation/auth CAS 与 Proof 预留，`B1BFinish` 的 Apply 在最终事务内执行真实业务写入；UNKNOWN 不盲目重试；旧世代完成只释放旧租约并记录 superseded，不覆盖新世代工作。
+- 验证用例（本地隔离 PG17，`TEST_DATABASE_URL` 指向本机测试实例）：
+  - `TestWHPerfD1D2IsolatedReceiverLedgerLifecycle`（接收→收据/任务→认领→业务 Apply→账本/Proof→对账）
+  - `TestWHPerfD1D2ReplayPageAtomicApp32AndReconnect`、`TestWHPerfD1D2ReplayApp32Water`（22+10、全重复页、空页、同店重连拒绝且游标不推进、超 32 整页回滚）
+  - `TestWHPerfD1D2IntentStateMachine`（版本失效、到期、单次消费、账本后终检、回收）
+  - `TestWHPerfD1D2DiscoveryAndCompensationWriters`（覆盖/抑制、合法无伪收据、游标原子性）
+  - `TestWHPerfD1D2AttemptVerifyIndependentOfLaterSuccess`（断链回滚 + 后续成功不追认首次尝试，S-03）
+  - `TestWHPerfD1D2OldGenerationCannotOverwriteNewWork`（旧世代 superseded 不覆盖新工作）
+  - `TestWHPerfD1D2IsolatedWorkerRealOrderWriter`（meli 包内真实通知 handler + 真实订单投影 writer + 账本/Proof 同事务）
+  - 既有 `TestWHPerfB1B*`（R02/R06/C2 联合、受限角色正反例、旧角色拒写、跨连接 UNKNOWN/重启）回归通过。
 
 先贯通一条实际完整的接收→持久收据/任务→认领→业务写入/完成→清理用例，再扩展其余写入口与故障边界。隔离迁移应用不占正式编号；隔离数据与角色使用测试专属凭据，禁止触及生产。
 

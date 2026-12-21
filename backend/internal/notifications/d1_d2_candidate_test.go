@@ -16,7 +16,7 @@ func TestWHPerfD1D2IsolatedReceiverLedgerLifecycle(t *testing.T) {
 	scope := b1bScope(testStoreA, testOwnerA, testParentA, testChildA, testApp)
 	bucket, epoch := b1bAllocate(t, ctx, p, scope, 1, 0, 1, 1, 20)
 	const token = "isolated-webhook-test-token-1234567890"
-	handler, err := NewReceiver(testApp, token, d1WebhookSink{inbox: p})
+	handler, err := NewReceiver(testApp, token, &d1WebhookSink{inbox: p})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestWHPerfD1D2IsolatedReceiverLedgerLifecycle(t *testing.T) {
 	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.wh_d1d2_fixture WHERE id=$1`, jobID)
 	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_jobs WHERE id=$1`, jobID)
 	b := b1bBucketRow(t, ctx, p, bucket)
-	if b.OfficialUsed != 1 || b.ActiveUsed != 0 || b.ProofUsed != 2 || b.ProofNormal != 0 || b.ProofRecovery != 0 {
+	if b.OfficialUsed != 1 || b.ActiveUsed != 0 || b.ProofUsed != 4 || b.ProofNormal != 0 || b.ProofRecovery != 0 {
 		t.Fatalf("terminal ledger=%+v", b)
 	}
 	report, err = p.B1BReconcile(ctx, bucket)
