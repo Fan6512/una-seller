@@ -17,12 +17,16 @@ import (
 type pgxTx = pgx.Tx
 
 func d1Page(user string, ids ...int) []byte {
+	return d1PageForApp(testApp, user, ids...)
+}
+
+func d1PageForApp(appID, user string, ids ...int) []byte {
 	raw := `{"messages":[`
 	for i, id := range ids {
 		if i > 0 {
 			raw += ","
 		}
-		raw += fmt.Sprintf(`{"_id":"p-%d","application_id":%q,"user_id":%q,"topic":"marketplace_items","resource":"/marketplace/resource/items/MLB%d/","received":"2026-11-20T00:00:00Z"}`, id, testApp, user, id)
+		raw += fmt.Sprintf(`{"_id":"p-%d","application_id":%q,"user_id":%q,"topic":"marketplace_items","resource":"/marketplace/resource/items/MLB%d/","received":"2026-11-20T00:00:00Z"}`, id, appID, user, id)
 	}
 	return []byte(raw + "]}")
 }

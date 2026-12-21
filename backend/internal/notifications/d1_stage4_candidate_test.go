@@ -319,6 +319,7 @@ func TestWHPerfD1Stage4PoolDiagnostic(t *testing.T) {
 // database. Each source can keep supplying eligible pages without pushing
 // the joint application above App32. This is not the §11 mixed-load run.
 func TestWHPerfD1Stage4TwoProcessReplay(t *testing.T) {
+	const replayApp = "2069392825113042"
 	const rawTopic = "marketplace_items"
 	const perSource = 12
 	stores := []string{testStoreA, testStoreB}
@@ -352,8 +353,8 @@ func TestWHPerfD1Stage4TwoProcessReplay(t *testing.T) {
 		defer pool.Close()
 		inbox := PostgresInbox{DB: pool}
 		for j := 0; j < perSource; {
-			page := d1Page(users[i], 12000+i*100+j)
-			progress, err := inbox.D1ReplayMissedFeedPage(ctx, testApp, rawTopic, stores[i],
+			page := d1PageForApp(replayApp, users[i], 12000+i*100+j)
+			progress, err := inbox.D1ReplayMissedFeedPage(ctx, replayApp, rawTopic, stores[i],
 				func(context.Context, string, int) ([]byte, error) { return page, nil })
 			if errors.Is(err, ErrD1IntentBusy) {
 				select {
@@ -369,7 +370,8 @@ func TestWHPerfD1Stage4TwoProcessReplay(t *testing.T) {
 			if lane == "a" && j == 0 {
 				var firstB bool
 				err = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.meli_notification_inbox
-					WHERE store_id=$1 AND source='missed_feed')`, stores[1]).Scan(&firstB)
+					WHERE store_id=$1 AND application_id=$2 AND topic=$3 AND source='missed_feed'
+					AND resource_id='MLB12100')`, stores[1], replayApp, rawTopic).Scan(&firstB)
 				if err != nil || !firstB {
 					t.Fatalf("older process did not receive its first turn: %v", err)
 				}
@@ -379,8 +381,22 @@ func TestWHPerfD1Stage4TwoProcessReplay(t *testing.T) {
 		return
 	}
 	ctx, p := b1bSetup(t)
-	ba, _ := b1bAllocate(t, ctx, p, b1bScope(testStoreA, testOwnerA, testParentA, testChildA, testApp), 100, 0, 24, 24, 300)
-	bb, _ := b1bAllocate(t, ctx, p, b1bScope(testStoreB, testOwnerB, testParentB, testChildB, testApp), 100, 0, 24, 24, 300)
+	// The replay cursor does not cascade on store deletion. Give this test
+	// its own application and remove only its own cursors on exit.
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if _, err := p.DB.Exec(cleanup, `DELETE FROM app.meli_missed_feed_replay
+			WHERE application_id=$1 AND topic=$2 AND credential_store_id IN ($3,$4)`,
+			replayApp, rawTopic, stores[0], stores[1]); err != nil {
+			t.Errorf("cleanup replay fixture cursors: %v", err)
+		}
+	})
+	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_missed_feed_replay
+		WHERE application_id=$1 AND topic=$2 AND credential_store_id IN ($3,$4)`,
+		replayApp, rawTopic, stores[0], stores[1])
+	ba, _ := b1bAllocate(t, ctx, p, b1bScope(testStoreA, testOwnerA, testParentA, testChildA, replayApp), 100, 0, 24, 24, 300)
+	bb, _ := b1bAllocate(t, ctx, p, b1bScope(testStoreB, testOwnerB, testParentB, testChildB, replayApp), 100, 0, 24, 24, 300)
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -394,12 +410,12 @@ func TestWHPerfD1Stage4TwoProcessReplay(t *testing.T) {
 	}
 	done := make(chan result, 2)
 	held, err := p.D1IntentRegister(runCtx, d1IntentRequest{
-		AppID: testApp, Owner: "replay", Operation: "fixture-hold", PageKey: "fixture", Window: 2 * time.Second,
+		AppID: replayApp, Owner: "replay", Operation: "fixture-hold", PageKey: "fixture", Window: 2 * time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer p.D1IntentAbort(runCtx, testApp, held.Token, held.Epoch)
+	defer p.D1IntentAbort(runCtx, replayApp, held.Token, held.Epoch)
 	for _, lane := range []string{"b", "a"} {
 		go func(lane string) {
 			cmd := exec.CommandContext(runCtx, binary, "-test.run=^TestWHPerfD1Stage4TwoProcessReplay$", "-test.count=1")
@@ -418,7 +434,7 @@ func TestWHPerfD1Stage4TwoProcessReplay(t *testing.T) {
 				JOIN app.wh_b1b_intent i USING (application_id)
 				WHERE w.application_id=$1 AND w.operation=$2 AND i.epoch=$3
 				AND i.state='PENDING' AND i.deadline>clock_timestamp())`,
-				testApp, "replay:"+rawTopic+":"+stores[i], held.Epoch).Scan(&waiting)
+				replayApp, "replay:"+rawTopic+":"+stores[i], held.Epoch).Scan(&waiting)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -435,7 +451,7 @@ func TestWHPerfD1Stage4TwoProcessReplay(t *testing.T) {
 			}
 		}
 	}
-	if err := p.D1IntentAbort(runCtx, testApp, held.Token, held.Epoch); err != nil {
+	if err := p.D1IntentAbort(runCtx, replayApp, held.Token, held.Epoch); err != nil {
 		t.Fatal(err)
 	}
 	for range stores {
@@ -447,8 +463,8 @@ func TestWHPerfD1Stage4TwoProcessReplay(t *testing.T) {
 		return
 	}
 	for _, store := range stores {
-		assertCount(t, ctx, p, perSource, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND source='missed_feed'`, store)
-		assertCount(t, ctx, p, perSource, `SELECT revision FROM app.meli_missed_feed_replay WHERE credential_store_id=$1 AND application_id=$2 AND topic=$3`, store, testApp, rawTopic)
+		assertCount(t, ctx, p, perSource, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND application_id=$2 AND topic=$3 AND source='missed_feed'`, store, replayApp, rawTopic)
+		assertCount(t, ctx, p, perSource, `SELECT revision FROM app.meli_missed_feed_replay WHERE credential_store_id=$1 AND application_id=$2 AND topic=$3`, store, replayApp, rawTopic)
 	}
 	for _, id := range []string{ba, bb} {
 		report, err := p.B1BReconcile(ctx, id)
