@@ -896,7 +896,7 @@ func b1bAdmitInTxMode(ctx context.Context, tx pgx.Tx, a B1BAdmission, out *B1BAd
 
 type d1PreparedAdmission struct {
 	admission B1BAdmission
-	outcome B1BAdmitResult
+	outcome   B1BAdmitResult
 }
 
 func d1PrepareBatch(ctx context.Context, tx pgx.Tx, admissions []B1BAdmission) ([]d1PreparedAdmission, error) {
@@ -1837,7 +1837,7 @@ type B1BLeaseRequest struct {
 type B1BFinishRequest struct {
 	B1BLeaseRequest
 	VerifiedSellerID string // required by D1 worker; legacy isolated callers may omit
-	Apply func(context.Context, pgx.Tx) error
+	Apply            func(context.Context, pgx.Tx) error
 }
 
 type B1BFinishResult struct {

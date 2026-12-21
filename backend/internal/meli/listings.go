@@ -53,7 +53,11 @@ type ListingPage struct {
 }
 
 func (s *Service) listingScope(ctx context.Context, owner, store string, scope ListingScope) (tokenSnapshot, string, error) {
-	row, err := s.snapshot(ctx, owner, store)
+	return listingScopeFromReader(ctx, s.db, owner, store, scope)
+}
+
+func listingScopeFromReader(ctx context.Context, q copyTaskReader, owner, store string, scope ListingScope) (tokenSnapshot, string, error) {
+	row, err := snapshotFromReader(ctx, q, owner, store)
 	if err != nil {
 		return row, "", err
 	}
@@ -378,6 +382,12 @@ func (timing listingGETTiming) attrs(ctx context.Context) []any {
 }
 
 func (s *Service) listingGET(ctx context.Context, token, path string, target any, timing *listingGETTiming) (int, error) {
+	return s.listingGETWithClient(ctx, s.client, token, path, target, timing)
+}
+
+// The copy-worker isolation caller supplies a one-shot HTTP client. The
+// normal listing/order paths retain the original configured client.
+func (s *Service) listingGETWithClient(ctx context.Context, client *http.Client, token, path string, target any, timing *listingGETTiming) (int, error) {
 	traceTiming := timing != nil
 	if timing == nil {
 		timing = &listingGETTiming{}
@@ -415,7 +425,7 @@ func (s *Service) listingGET(ctx context.Context, token, path string, target any
 	}
 	// Do includes connection setup or reuse and ends at response headers or an error.
 	started := time.Now()
-	resp, err := s.client.Do(req)
+	resp, err := client.Do(req)
 	timing.request = time.Since(started)
 	if err != nil {
 		timing.failedPhase = "request_transport"

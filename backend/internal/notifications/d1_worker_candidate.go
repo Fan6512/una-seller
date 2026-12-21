@@ -23,13 +23,17 @@ type D1Worker struct {
 }
 
 type D1WorkerResult struct {
-	Status string // none, finished, superseded, retried, unknown, claim_denied
-	ClaimOpID, FinishOpID, RetryOpID string
-	ClaimStartedAt, FinishStartedAt, RetryStartedAt time.Time
-	Claim  B1BClaimResult
-	Finish B1BFinishResult
-	Retry  B1BRetryResult
-	Err    error
+	Status          string // none, finished, superseded, retried, unknown, claim_denied
+	ClaimOpID       string
+	FinishOpID      string
+	RetryOpID       string
+	ClaimStartedAt  time.Time
+	FinishStartedAt time.Time
+	RetryStartedAt  time.Time
+	Claim           B1BClaimResult
+	Finish          B1BFinishResult
+	Retry           B1BRetryResult
+	Err             error
 }
 
 func NewD1Worker(inbox PostgresInbox, appID, instanceID string, handlers map[string]Prepare) *D1Worker {

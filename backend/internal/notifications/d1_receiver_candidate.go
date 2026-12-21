@@ -12,7 +12,6 @@ import (
 // row_security=off must fail closed if the fixture role cannot see all candidates.
 type d1WebhookSink struct {
 	inbox PostgresInbox
-
 }
 
 var _ Sink = (*d1WebhookSink)(nil)

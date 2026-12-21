@@ -294,8 +294,12 @@ func d1CheckDiscoveryAuth(ctx context.Context, tx pgx.Tx, appID string, c d1Disc
 // with an active candidate bucket. Take the complete bounded lock plan before writes.
 func (p PostgresInbox) d1InitializeDiscovery(ctx context.Context, appID string) error {
 	exec := b1bRun(ctx, p.DB, func(tx pgx.Tx) error {
-		if err := b1bLockWriter(ctx, tx); err != nil { return err }
-		if _, err := tx.Exec(ctx, `SET LOCAL row_security=off`); err != nil { return err }
+		if err := b1bLockWriter(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `SET LOCAL row_security=off`); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `SELECT DISTINCT c.id::text,c.owner_user_id::text,c.seller_id,
 			m.value->>'user_id',m.value->>'site_id',m.value->>'logistic_type'
 			FROM app.meli_store_connections c
@@ -312,29 +316,43 @@ func (p PostgresInbox) d1InitializeDiscovery(ctx context.Context, appID string) 
 			      AND d.application_id=$1 AND d.site_id=m.value->>'site_id'
 			      AND d.logistic_type=m.value->>'logistic_type' AND d.seller_id=m.value->>'user_id')
 			ORDER BY 1,2,3,4,5,6 LIMIT 64`, appID)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		var scopes []discoveryCursor
 		plan := newD1LockPlan()
 		for rows.Next() {
 			var c discoveryCursor
-			if err := rows.Scan(&c.StoreID,&c.OwnerID,&c.ParentID,&c.ChildID,&c.Site,&c.Logistic); err != nil {
-				rows.Close(); return err
+			if err := rows.Scan(&c.StoreID, &c.OwnerID, &c.ParentID, &c.ChildID, &c.Site, &c.Logistic); err != nil {
+				rows.Close()
+				return err
 			}
-			scopes = append(scopes,c)
-			plan.add(b1bRankOperation,d1DiscoveryKey(c),d1LockExclusive)
-			if err := d1AddAliasScopePlan(plan,[]string{c.ParentID,c.ChildID},c.StoreID,d1LockShared); err != nil {
-				rows.Close(); return err
+			scopes = append(scopes, c)
+			plan.add(b1bRankOperation, d1DiscoveryKey(c), d1LockExclusive)
+			if err := d1AddAliasScopePlan(plan, []string{c.ParentID, c.ChildID}, c.StoreID, d1LockShared); err != nil {
+				rows.Close()
+				return err
 			}
 		}
 		rows.Close()
-		if err := rows.Err(); err != nil { return err }
-		if ok,err := plan.apply(ctx,tx); err != nil { return err } else if !ok { return ErrScopeUnavailable }
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if ok, err := plan.apply(ctx, tx); err != nil {
+			return err
+		} else if !ok {
+			return ErrScopeUnavailable
+		}
 		for _, c := range scopes {
-			if err := checkDiscoveryMapping(ctx,tx,c.DiscoveryScope); err != nil { return err }
-			if _,err := tx.Exec(ctx,`INSERT INTO app.meli_order_discovery
+			if err := checkDiscoveryMapping(ctx, tx, c.DiscoveryScope); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO app.meli_order_discovery
 				(store_id,owner_user_id,parent_seller_id,application_id,site_id,logistic_type,seller_id)
 				VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
-				c.StoreID,c.OwnerID,c.ParentID,appID,c.Site,c.Logistic,c.ChildID); err != nil { return err }
+				c.StoreID, c.OwnerID, c.ParentID, appID, c.Site, c.Logistic, c.ChildID); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -343,7 +361,9 @@ func (p PostgresInbox) d1InitializeDiscovery(ctx context.Context, appID string) 
 
 func (p PostgresInbox) d1ReserveDiscovery(ctx context.Context, appID string) (d1DiscoveryCursor, error) {
 	var c d1DiscoveryCursor
-	if err := p.d1InitializeDiscovery(ctx, appID); err != nil { return c, err }
+	if err := p.d1InitializeDiscovery(ctx, appID); err != nil {
+		return c, err
+	}
 	exec := b1bRun(ctx, p.DB, func(tx pgx.Tx) error {
 		if err := b1bLockWriter(ctx, tx); err != nil {
 			return err
