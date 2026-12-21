@@ -2503,6 +2503,7 @@ func (p PostgresInbox) B1BPrune(ctx context.Context, req B1BPruneRequest) B1BPru
 		}
 		type delta struct{ official, compensation, dead, proof int }
 		deltas := map[string]*delta{}
+		var deadApps []string
 		get := func(id string) *delta {
 			d := deltas[id]
 			if d == nil {
@@ -2550,17 +2551,18 @@ func (p PostgresInbox) B1BPrune(ctx context.Context, req B1BPruneRequest) B1BPru
 			ORDER BY j.dead_at,j.id LIMIT $1 FOR UPDATE SKIP LOCKED
 		)
 		DELETE FROM app.meli_notification_jobs j USING doomed d WHERE j.id=d.id
-		RETURNING j.wh_b1b_bucket_id::text`, limit)
+		RETURNING j.wh_b1b_bucket_id::text,j.application_id`, limit)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
-			var bucketID string
-			if err := rows.Scan(&bucketID); err != nil {
+			var bucketID, appID string
+			if err := rows.Scan(&bucketID, &appID); err != nil {
 				rows.Close()
 				return err
 			}
 			get(bucketID).dead++
+			deadApps = append(deadApps, appID)
 			out.DeadDeleted++
 		}
 		rows.Close()
@@ -2593,6 +2595,9 @@ func (p PostgresInbox) B1BPrune(ctx context.Context, req B1BPruneRequest) B1BPru
 		ids := make([]string, 0, len(deltas))
 		for id := range deltas {
 			ids = append(ids, id)
+		}
+		if err := b1bGuardAppsShared(ctx, tx, deadApps); err != nil {
+			return err
 		}
 		sort.Strings(ids)
 		for _, id := range ids {
@@ -2700,6 +2705,11 @@ func (p PostgresInbox) B1BRepair(ctx context.Context, req B1BRepairRequest) B1BR
 			}
 			if !dead || targetBucket != req.BucketID {
 				return ErrB1BBucketState
+			}
+		}
+		if req.Kind == "dead_job" {
+			if err := b1bGuardAppShared(ctx, tx, b0.AppID); err != nil {
+				return err
 			}
 		}
 		b, err := b1bLockBucket(ctx, tx, req.BucketID)

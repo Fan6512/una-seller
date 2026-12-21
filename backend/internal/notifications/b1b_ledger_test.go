@@ -757,6 +757,19 @@ func TestWHPerfB1B02MultiRowExpirePruneRepairAndReconcile(t *testing.T) {
 	if _, err := p.DB.Exec(ctx, `DELETE FROM app.wh_b1b_proof WHERE operation_id=$1`, b1bTestUUID(202)); err == nil {
 		t.Fatal("unresolved proof deletion must be rejected")
 	}
+	intent, err := p.D1IntentRegister(ctx, d1IntentRequest{AppID: testApp, Owner: "replay",
+		Operation: "prune-fence", PageKey: "prune-fence", Window: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := p.B1BPrune(ctx, B1BPruneRequest{Batch: 10})
+	if blocked.State != B1BConfirmedRollback || !errors.Is(blocked.Err, ErrD1IntentYield) {
+		t.Fatalf("prune bypassed intent: %+v", blocked)
+	}
+	assertCount(t, ctx, p, 3, `SELECT count(*) FROM app.meli_notification_jobs WHERE wh_b1b_bucket_id=$1 AND dead_at IS NOT NULL`, bucketID)
+	if err := p.D1IntentAbort(ctx, testApp, intent.Token, intent.Epoch); err != nil {
+		t.Fatal(err)
+	}
 	pr := p.B1BPrune(ctx, B1BPruneRequest{Batch: 10})
 	if pr.State != B1BCommitted || pr.Err != nil {
 		t.Fatalf("prune=%+v", pr)
@@ -787,8 +800,22 @@ func TestWHPerfB1B02MultiRowExpirePruneRepairAndReconcile(t *testing.T) {
 	if _, err := p.DB.Exec(ctx, `UPDATE app.meli_notification_jobs SET dead_at=clock_timestamp()-interval '31 days' WHERE id=$1`, jobs["300"]); err != nil {
 		t.Fatal(err)
 	}
-	rep := p.B1BRepair(ctx, B1BRepairRequest{OpID: b1bTestUUID(210), Kind: "dead_job", TargetID: jobs["300"],
-		BucketID: bucketID, BucketEpoch: epoch, Reason: "operator_delete"})
+	repairReq := B1BRepairRequest{OpID: b1bTestUUID(210), Kind: "dead_job", TargetID: jobs["300"],
+		BucketID: bucketID, BucketEpoch: epoch, Reason: "operator_delete"}
+	intent, err = p.D1IntentRegister(ctx, d1IntentRequest{AppID: testApp, Owner: "replay",
+		Operation: "repair-fence", PageKey: "repair-fence", Window: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blockedRepair := p.B1BRepair(ctx, repairReq)
+	if blockedRepair.State != B1BConfirmedRollback || !errors.Is(blockedRepair.Err, ErrD1IntentYield) {
+		t.Fatalf("repair bypassed intent: %+v", blockedRepair)
+	}
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs WHERE id=$1`, jobs["300"])
+	if err := p.D1IntentAbort(ctx, testApp, intent.Token, intent.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	rep := p.B1BRepair(ctx, repairReq)
 	if rep.State != B1BCommitted || rep.Err != nil || rep.Status != "deleted" {
 		t.Fatalf("repair=%+v", rep)
 	}

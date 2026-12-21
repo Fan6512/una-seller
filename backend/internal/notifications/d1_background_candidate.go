@@ -595,6 +595,9 @@ func (p PostgresInbox) D1DiscoverySweep(ctx context.Context, appID string, searc
 			return ErrScopeUnavailable
 		}
 		if len(uncovered) > 0 {
+			if err := d1LockReadCoordination(ctx, tx); err != nil {
+				return err
+			}
 			if err := d1LockCooldown(ctx, tx, scope.StoreID, scope.OwnerID, scope.ParentID, appID); err != nil {
 				return err
 			}
@@ -798,9 +801,6 @@ func (p PostgresInbox) D1CompensationSweep(ctx context.Context, appID string) er
 			if _, err := tx.Exec(ctx, `SET LOCAL row_security=off`); err != nil {
 				return err
 			}
-			if err := d1LockAliases(ctx, tx, []string{c.scope.parentID, c.user}, d1LockShared); err != nil {
-				return err
-			}
 			scope, auth, err := d1ResolveScopeGuarded(ctx, tx, c.user, appID)
 			if err != nil {
 				if errors.Is(err, ErrScope) || errors.Is(err, ErrScopeUnavailable) {
@@ -812,6 +812,9 @@ func (p PostgresInbox) D1CompensationSweep(ctx context.Context, appID string) er
 				return ErrScope
 			}
 			if err := d1LockResource(ctx, tx, scope, c.topic, c.resource); err != nil {
+				return err
+			}
+			if err := d1LockReadCoordination(ctx, tx); err != nil {
 				return err
 			}
 			if err := d1LockCooldown(ctx, tx, scope.StoreID, scope.OwnerID, scope.ParentID, appID); err != nil {

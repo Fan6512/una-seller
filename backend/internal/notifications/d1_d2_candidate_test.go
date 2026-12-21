@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -16,7 +17,7 @@ func TestWHPerfD1D2IsolatedReceiverLedgerLifecycle(t *testing.T) {
 	scope := b1bScope(testStoreA, testOwnerA, testParentA, testChildA, testApp)
 	bucket, epoch := b1bAllocate(t, ctx, p, scope, 1, 0, 1, 1, 20)
 	const token = "isolated-webhook-test-token-1234567890"
-	handler, err := NewReceiver(testApp, token, &d1WebhookSink{inbox: p})
+	handler, err := newD1Receiver(testApp, token, &d1WebhookSink{inbox: p})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,5 +103,71 @@ func TestWHPerfD1D2IsolatedReceiverLedgerLifecycle(t *testing.T) {
 	report, err = p.B1BReconcile(ctx, bucket)
 	if err != nil || !report.Consistent() {
 		t.Fatalf("after finish: report=%+v err=%v", report, err)
+	}
+}
+
+type d1AttemptCaptureSink struct {
+	entered chan string
+	release chan struct{}
+}
+
+func (s d1AttemptCaptureSink) Enqueue(ctx context.Context, _ Event) error {
+	id, _ := ctx.Value(d1AttemptContextKey{}).(string)
+	select {
+	case s.entered <- id:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-s.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestWHPerfD1D2ConcurrentHTTPAttemptIdentity(t *testing.T) {
+	const token = "isolated-http-attempt-token-12345678"
+	sink := d1AttemptCaptureSink{entered: make(chan string, 2), release: make(chan struct{})}
+	handler, err := newD1Receiver(testApp, token, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"application_id":%q,"user_id":%q,"topic":%q,"resource":"/marketplace/orders/100","received":"2026-01-01T01:00:00Z"}`,
+		testApp, testChildA, testOrder)
+	done := make(chan *httptest.ResponseRecorder, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			req := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(body))
+			req.Header.Set(ingressHeader, token)
+			req.Header.Set(d1AttemptResponseHeader, "untrusted")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			done <- w
+		}()
+	}
+	first, second := "", ""
+	select {
+	case first = <-sink.entered:
+	case <-time.After(time.Second):
+		t.Fatal("first HTTP attempt never reached sink")
+	}
+	select {
+	case second = <-sink.entered:
+	case <-time.After(time.Second):
+		t.Fatal("second HTTP attempt never reached sink")
+	}
+	close(sink.release)
+	if !b1bValidUUID(first) || !b1bValidUUID(second) || first == second {
+		t.Fatalf("non-unique request context IDs: %q %q", first, second)
+	}
+	seen := map[string]bool{first: true, second: true}
+	for i := 0; i < 2; i++ {
+		w := <-done
+		id := w.Header().Get(d1AttemptResponseHeader)
+		if w.Code != http.StatusOK || !seen[id] {
+			t.Fatalf("HTTP=%d attempt=%q", w.Code, id)
+		}
+		delete(seen, id)
 	}
 }

@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -229,15 +231,54 @@ func d1LockResource(ctx context.Context, tx pgx.Tx, scope B1BScope, topic, resou
 	return nil
 }
 
-// d1ResolveScopeGuarded takes the shared alias guard before the global store
-// lookup. Ambiguity is decided over all stores, including unavailable rows,
-// before readiness/authorization is evaluated.
+// d1TentativeScope is deliberately nonlocking. The production resolver
+// includes FOR SHARE, which must not precede the rank-2 advisory plan.
+func d1TentativeScope(ctx context.Context, tx pgx.Tx, alias string) (storeScope, error) {
+	rows, err := tx.Query(ctx, strings.TrimSuffix(scopeCandidatesSQL, " FOR SHARE"), alias)
+	if err != nil {
+		return storeScope{}, err
+	}
+	matches, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (storeScope, error) {
+		var scope storeScope
+		var ready bool
+		err := row.Scan(&scope.storeID, &scope.ownerID, &scope.parentID, &ready)
+		return scope, err
+	})
+	if err != nil {
+		return storeScope{}, err
+	}
+	if len(matches) != 1 {
+		return storeScope{}, ErrScope
+	}
+	return matches[0], nil
+}
+
+// d1ResolveScopeGuarded uses a tentative lookup solely to construct the
+// complete rank-2 plan. The authorization decision is repeated under the
+// alias and store guards; a changed mapping rolls back rather than adding
+// a lower physical key to a partially acquired plan.
 func d1ResolveScopeGuarded(ctx context.Context, tx pgx.Tx, alias, appID string) (B1BScope, int64, error) {
-	if err := d1LockAlias(ctx, tx, alias, d1LockShared); err != nil {
+	tentative, err := d1TentativeScope(ctx, tx, alias)
+	if err != nil {
 		return B1BScope{}, 0, err
+	}
+	plan := newD1LockPlan()
+	if err := d1AddAliasScopePlan(plan, []string{alias, tentative.parentID}, tentative.storeID, d1LockShared); err != nil {
+		return B1BScope{}, 0, err
+	}
+	if ok, err := plan.apply(ctx, tx); err != nil {
+		return B1BScope{}, 0, err
+	} else if !ok {
+		return B1BScope{}, 0, ErrScopeUnavailable
 	}
 	scope, err := resolveScope(ctx, tx, alias)
 	if err != nil {
+		return B1BScope{}, 0, err
+	}
+	if scope != tentative {
+		return B1BScope{}, 0, ErrScopeUnavailable
+	}
+	if err := b1bLockStoreShared(ctx, tx, scope.storeID, scope.ownerID); err != nil {
 		return B1BScope{}, 0, err
 	}
 	full := B1BScope{StoreID: scope.storeID, OwnerID: scope.ownerID, ParentID: scope.parentID,
@@ -250,6 +291,20 @@ func d1ResolveScopeGuarded(ctx context.Context, tx pgx.Tx, alias, appID string) 
 		return B1BScope{}, 0, ErrScopeUnavailable
 	}
 	return full, auth, nil
+}
+
+// d1LockReadCoordination is an isolated, fail-closed rank-4 fence. SHARE
+// conflicts with every INSERT/UPDATE/DELETE, including insertion of a
+// previously absent app row. NOWAIT avoids extending admission waits.
+// Replace this conservative table-wide fence with a jointly enforced
+// per-app writer contract before production activation.
+func d1LockReadCoordination(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `LOCK TABLE app.meli_order_read_coordination IN SHARE MODE NOWAIT`)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		return ErrCapacity
+	}
+	return err
 }
 
 func d1StoreAliases(ctx context.Context, tx pgx.Tx, storeID string) ([]string, error) {
@@ -646,31 +701,42 @@ func (p PostgresInbox) D1IntentRecover(ctx context.Context, appID string) error 
 // It prechecks intent, takes a bounded try-S app guard, then rechecks intent
 // with an independent statement. Any conflict requires full rollback.
 func b1bGuardAppShared(ctx context.Context, tx pgx.Tx, appID string) error {
-	var active bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app.wh_b1b_intent
-		WHERE application_id=$1 AND state IN ('PENDING','EXECUTING')
-		  AND deadline > clock_timestamp())`, appID).Scan(&active); err != nil {
+	return b1bGuardAppsShared(ctx, tx, []string{appID})
+}
+
+// Acquire the full physical rank-5 plan before any bucket lock. Both sides
+// of the try-lock check the durable intent; rollback on any busy app.
+func b1bGuardAppsShared(ctx context.Context, tx pgx.Tx, appIDs []string) error {
+	if len(appIDs) == 0 {
+		return nil
+	}
+	check := func() error {
+		var active bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app.wh_b1b_intent
+			WHERE application_id=ANY($1::text[]) AND state IN ('PENDING','EXECUTING')
+			  AND deadline > clock_timestamp())`, appIDs).Scan(&active); err != nil {
+			return err
+		}
+		if active {
+			return ErrD1IntentYield
+		}
+		return nil
+	}
+	if err := check(); err != nil {
 		return err
 	}
-	if active {
-		return ErrD1IntentYield
+	plan := newD1LockPlan()
+	for _, appID := range appIDs {
+		plan.add(b1bRankAppGuard, "app:"+appID, d1LockTryShared)
 	}
-	ok, err := d1LockKey(ctx, tx, b1bRankAppGuard, "app:"+appID, d1LockTryShared)
+	ok, err := plan.apply(ctx, tx)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		return ErrD1AppGuardBusy
 	}
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app.wh_b1b_intent
-		WHERE application_id=$1 AND state IN ('PENDING','EXECUTING')
-		  AND deadline > clock_timestamp())`, appID).Scan(&active); err != nil {
-		return err
-	}
-	if active {
-		return ErrD1IntentYield
-	}
-	return nil
+	return check()
 }
 
 // d1ValidateAttemptID validates an optional per-attempt admission proof id.

@@ -3,6 +3,7 @@ package notifications
 import (
 	"context"
 	"errors"
+	"net/http"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -19,6 +20,22 @@ var _ Sink = (*d1WebhookSink)(nil)
 var errD1AdmissionUnconfirmed = errors.New("notification admission not confirmed")
 
 type d1AttemptContextKey struct{}
+
+const d1AttemptResponseHeader = "X-Una-Isolated-Attempt-ID"
+
+// newD1Receiver binds a server-generated, request-local ID to the real HTTP
+// attempt. This wrapper is candidate-only; the production receiver is unchanged.
+func newD1Receiver(appID, ingressToken string, sink Sink) (http.Handler, error) {
+	handler, err := NewReceiver(appID, ingressToken, sink)
+	if err != nil {
+		return nil, err
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		attemptID := d1NewUUID()
+		w.Header().Set(d1AttemptResponseHeader, attemptID)
+		handler.ServeHTTP(w, req.WithContext(d1WithAttemptID(req.Context(), attemptID)))
+	}), nil
+}
 
 // d1WithAttemptID binds an internally generated identifier to one request,
 // not to global sink state. Do not accept this identifier from HTTP headers.
@@ -56,12 +73,18 @@ func (s *d1WebhookSink) Enqueue(ctx context.Context, event Event) error {
 		if err != nil {
 			return err
 		}
-		var outcome B1BAdmitResult
-		return b1bAdmitInTxMode(ctx, tx, B1BAdmission{
+		if err := d1LockResource(ctx, tx, scope, event.Topic, event.ResourceID); err != nil {
+			return err
+		}
+		prepared, err := d1PrepareBatch(ctx, tx, []B1BAdmission{{
 			Scope: scope, Topic: event.Topic, ResourceID: event.ResourceID, EventKey: event.Key,
 			Source: "webhook", ReceivedAt: event.ReceivedAt, AttemptID: attemptID,
 			ExpectedAuthRevision: auth,
-		}, &outcome, b1bAdmitAppMode{})
+		}})
+		if err != nil {
+			return err
+		}
+		return d1ChargeBatch(ctx, tx, prepared, b1bAdmitAppMode{})
 	})
 	switch execution.State {
 	case B1BCommitted:

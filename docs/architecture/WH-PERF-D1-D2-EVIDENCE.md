@@ -53,3 +53,11 @@
 - 批量准入：先统一资源物理锁计划，再准备收据/任务，再取 App32 排他栅栏并更新单桶账本及对账；过期租约 A/D 变化补共享栅栏。补偿抑制先消费 intent 再 finalize，恢复现行 SLA 查询。
 - 接收 attempt 身份由请求 context 绑定，移除无界历史 map；Proof 旧候选表补 ALTER 升级语句。
 - 本增量未在本地运行 Go/PG17（工具链不可用）；原 S-03 用例已调整为明确请求身份。仍须验证完整 HTTP 身份接线、读取协调并发栅栏、Repair/Recover/Prune 的全部等价锁序，以及各 P1 专项反例、DDL 重入与新库初始化。不得将此候选当成已通过复审。
+
+## R3/R5 集中增量候选（2026-12-21）
+
+- 上一精确 HEAD `a1107934`：CI 50747095792 SUCCESS（Core PG17、Meli Race、WH/CS-05 等）；Windows 50747095807 SUCCESS；WH-PERF-01A 50747095794 **FAIL**，job 156595401570，step 7（A2/A3 isolated baseline rounds）exit 1。step 6 三轮 baseline PASS，step 8 R1–R8 closure 未执行，step 11 U4.5 PASS。原运行保留，不重跑覆盖。日志接口 Transport closed，页面仅显示 exit 1；具体失败 case、round、断言与根因均 **UNVERIFIED**，不得认定抖动或本候选回归。A2/A3 已有 workflow/生产性能路径未改。
+- R3：Webhook/Compensation tentative scope 不取行锁，完整 alias/store 物理计划后全局复验并锁 store；Webhook 走已锁资源的共同准备/记账。Prune 根据实际删除 D 行的 app 构造完整共享物理计划，Repair dead-job 先取共享栅栏，已有 Expire/Recover 共享栅栏保留。Discovery/Compensation 在最终未覆盖或抑制判断前使用 rank4 SHARE NOWAIT 表锁，覆盖现有行及缺失 coordination 行上的 DML。此为隔离保守栅栏，可能跨 app 互相阻塞，生产需独立设计并验证窄权限与共同 per-app writer 合同；候选 Claim 现存读取协调复核仍需审阅，不宣称全入口物理锁合同已闭合。
+- R5：隔离 HTTP wrapper 在请求 context 和响应 header 绑定内部 UUID，不接受客户头；真实 HTTP 503/200 分别核验证明，增加并发两请求与响应关联的反例，不保留 map。此前 Worker claim/finish/retry 操作 ID 与开始时间继续保留。
+- 新增 Prune/Repair intent 拒绝（含回滚后 D 行存在）、Discovery search 期间跨连接持有 coordination 写锁，以及 HTTP S-03 断链与并发身份专项。尚未在本环境执行 Go/gofmt/PG17（工具链不可用），必须以精确 HEAD CI 为准，不得把本候选当成审查 PASS。
+- `D1_D2_EXIT_HOLD / B1B-05_RESOURCE_HOLD / PRODUCTION_HOLD`，不合并或部署、不改现役 Receiver/Worker/正式迁移/生产权限。

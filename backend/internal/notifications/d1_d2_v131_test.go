@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -259,24 +262,40 @@ func TestWHPerfD1D2AttemptVerifyIndependentOfLaterSuccess(t *testing.T) {
 	_, proxyInbox := b1bStartCutProxy(t, ctx, p, "before_commit")
 	firstSink := &d1WebhookSink{inbox: proxyInbox}
 	started := time.Now().UTC()
-	firstAttempt := d1NewUUID()
-	err := firstSink.Enqueue(d1WithAttemptID(ctx, firstAttempt), Event{ApplicationID: testApp, UserID: testChildA, Topic: testOrder,
-		ResourceID: "100", Key: b1bKey('a'), ReceivedAt: started})
-	if !errors.Is(err, errD1AdmissionUnconfirmed) {
-		t.Fatalf("cut admission err=%v", err)
+	body := fmt.Sprintf(`{"application_id":%q,"user_id":%q,"topic":%q,"resource":"/marketplace/orders/100","received":%q}`,
+		testApp, testChildA, testOrder, started.Format(time.RFC3339Nano))
+	parsed, err := parse(strings.NewReader(body), testApp)
+	if err != nil {
+		t.Fatal(err)
 	}
+	send := func(sink *d1WebhookSink, want int) string {
+		t.Helper()
+		handler, err := newD1Receiver(testApp, token, sink)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(body))
+		req.Header.Set(ingressHeader, token)
+		req.Header.Set(d1AttemptResponseHeader, "untrusted-client-id")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		attempt := w.Header().Get(d1AttemptResponseHeader)
+		if w.Code != want || !b1bValidUUID(attempt) {
+			t.Fatalf("HTTP=%d want=%d attempt=%q", w.Code, want, attempt)
+		}
+		return attempt
+	}
+	firstAttempt := send(firstSink, http.StatusServiceUnavailable)
 	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1`, testStoreA)
-	secondSink := &d1WebhookSink{inbox: p}
-	secondAttempt := d1NewUUID()
-	if err := secondSink.Enqueue(d1WithAttemptID(ctx, secondAttempt), Event{ApplicationID: testApp, UserID: testChildA, Topic: testOrder,
-		ResourceID: "100", Key: b1bKey('a'), ReceivedAt: started}); err != nil {
-		t.Fatalf("retry admission err=%v", err)
+	secondAttempt := send(&d1WebhookSink{inbox: p}, http.StatusOK)
+	if firstAttempt == secondAttempt {
+		t.Fatal("HTTP attempts reused identity")
 	}
 	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1`, testStoreA)
 	verify := p.B1BVerifyAdmissionAttempt(ctx, B1BAdmissionAttemptVerifyRequest{
 		AttemptID: firstAttempt, StartedAt: started,
 		Admission: &B1BAdmission{Scope: scope, Topic: testOrder, ResourceID: "100",
-			EventKey: b1bKey('a'), Source: "webhook", ReceivedAt: started},
+			EventKey: parsed.Key, Source: "webhook", ReceivedAt: started},
 	})
 	if verify.State != B1BCommitted || verify.Status != "not_committed" {
 		t.Fatalf("first attempt verify=%+v", verify)
@@ -284,7 +303,7 @@ func TestWHPerfD1D2AttemptVerifyIndependentOfLaterSuccess(t *testing.T) {
 	secondVerify := p.B1BVerifyAdmissionAttempt(ctx, B1BAdmissionAttemptVerifyRequest{
 		AttemptID: secondAttempt, StartedAt: started,
 		Admission: &B1BAdmission{Scope: scope, Topic: testOrder, ResourceID: "100",
-			EventKey: b1bKey('a'), Source: "webhook", ReceivedAt: started},
+			EventKey: parsed.Key, Source: "webhook", ReceivedAt: started},
 	})
 	if secondVerify.State != B1BCommitted || secondVerify.Status != "committed" || secondVerify.Proof == nil {
 		t.Fatalf("second attempt verify=%+v", secondVerify)
@@ -293,12 +312,11 @@ func TestWHPerfD1D2AttemptVerifyIndependentOfLaterSuccess(t *testing.T) {
 	wrong := p.B1BVerifyAdmissionAttempt(ctx, B1BAdmissionAttemptVerifyRequest{
 		AttemptID: secondAttempt, StartedAt: started,
 		Admission: &B1BAdmission{Scope: scope, Topic: testOrder, ResourceID: "200",
-			EventKey: b1bKey('a'), Source: "webhook", ReceivedAt: started},
+			EventKey: parsed.Key, Source: "webhook", ReceivedAt: started},
 	})
 	if wrong.State != B1BConfirmedRollback || !errors.Is(wrong.Err, ErrB1BOperationConflict) {
 		t.Fatalf("wrong identity verify=%+v", wrong)
 	}
-	_ = token
 	report, err := p.B1BReconcile(ctx, bucket)
 	if err != nil || !report.Consistent() {
 		t.Fatalf("reconcile=%+v err=%v", report, err)
@@ -339,6 +357,55 @@ func TestWHPerfD1D2OldGenerationCannotOverwriteNewWork(t *testing.T) {
 	}
 	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.wh_d1d2_old_gen`)
 	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs WHERE id=$1 AND generation=2 AND dead_at IS NULL`, jobID)
+	report, err := p.B1BReconcile(ctx, bucket)
+	if err != nil || !report.Consistent() {
+		t.Fatalf("reconcile=%+v err=%v", report, err)
+	}
+}
+
+func TestWHPerfD1D2ReadCoordinationFence(t *testing.T) {
+	ctx, p := b1bSetup(t)
+	scope := b1bScope(testStoreA, testOwnerA, testParentA, testChildA, testApp)
+	bucket, _ := b1bAllocate(t, ctx, p, scope, 10, 10, 4, 4, 60)
+	mustExec(t, ctx, p, `UPDATE app.meli_store_connections SET marketplaces='[{"user_id":"99011","site_id":"MLB","logistic_type":"remote"}]'::jsonb WHERE id=$1`, testStoreA)
+	mustExec(t, ctx, p, `DELETE FROM app.meli_order_discovery WHERE application_id=$1`, testApp)
+	mustExec(t, ctx, p, `INSERT INTO app.meli_order_discovery
+		(store_id,owner_user_id,parent_seller_id,application_id,site_id,logistic_type,seller_id,completed_to,next_due_at)
+		VALUES($1,$2,$3,$4,'MLB','remote','99011',clock_timestamp()-interval '10 minutes',clock_timestamp()-interval '1 minute')`,
+		testStoreA, testOwnerA, testParentA, testApp)
+	var writer pgx.Tx
+	defer func() {
+		if writer != nil {
+			_ = writer.Rollback(ctx)
+		}
+	}()
+	err := p.D1DiscoverySweep(ctx, testApp, func(ctx context.Context, _ DiscoveryScope, _, _ time.Time, _ int) (DiscoveryPage, error) {
+		var err error
+		writer, err = p.DB.Begin(ctx)
+		if err != nil {
+			return DiscoveryPage{}, err
+		}
+		// A concurrent writer may insert a previously absent coordination row.
+		if _, err := writer.Exec(ctx, `LOCK TABLE app.meli_order_read_coordination IN ROW EXCLUSIVE MODE`); err != nil {
+			return DiscoveryPage{}, err
+		}
+		return DiscoveryPage{IDs: []string{"91009"}, Count: 1, Total: 1}, nil
+	})
+	if !errors.Is(err, ErrCapacity) {
+		t.Fatalf("discovery crossed coordination writer: %v", err)
+	}
+	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='91009'`, testStoreA)
+	assertCount(t, ctx, p, 1, `SELECT cardinality(pending_ids) FROM app.meli_order_discovery WHERE application_id=$1 AND store_id=$2`, testApp, testStoreA)
+	if err := writer.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, ctx, p, `UPDATE app.meli_order_discovery SET next_due_at=clock_timestamp()-interval '1 second' WHERE application_id=$1 AND store_id=$2`, testApp, testStoreA)
+	if err := p.D1DiscoverySweep(ctx, testApp, func(context.Context, DiscoveryScope, time.Time, time.Time, int) (DiscoveryPage, error) {
+		return DiscoveryPage{}, errors.New("durably pending suffix must not be fetched again")
+	}); err != nil {
+		t.Fatalf("after writer release: %v", err)
+	}
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='91009'`, testStoreA)
 	report, err := p.B1BReconcile(ctx, bucket)
 	if err != nil || !report.Consistent() {
 		t.Fatalf("reconcile=%+v err=%v", report, err)
