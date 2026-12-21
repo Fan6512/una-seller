@@ -32,7 +32,8 @@ func b1bSetupWithHistory(t *testing.T, seed func(context.Context, PostgresInbox)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, err := p.DB.Exec(ctx, `DROP TABLE IF EXISTS app.wh_b1b_proof, app.wh_b1b_bucket_version, app.wh_b1b_bucket, app.wh_b1b_global CASCADE;
+		_, err := p.DB.Exec(ctx, `DROP TABLE IF EXISTS app.wh_b1b_proof, app.wh_b1b_bucket_version, app.wh_b1b_bucket, app.wh_b1b_global, app.wh_b1b_app_config, app.wh_b1b_intent CASCADE;
+			DROP TRIGGER IF EXISTS wh_b1b_auth_revision_guard ON app.meli_store_connections;
 			ALTER TABLE app.meli_notification_inbox DROP COLUMN IF EXISTS wh_b1b_bucket_id;
 			ALTER TABLE app.meli_notification_jobs DROP COLUMN IF EXISTS wh_b1b_bucket_id;
 			ALTER TABLE app.meli_notification_jobs DROP COLUMN IF EXISTS wh_b1b_auth_revision;
@@ -756,6 +757,19 @@ func TestWHPerfB1B02MultiRowExpirePruneRepairAndReconcile(t *testing.T) {
 	if _, err := p.DB.Exec(ctx, `DELETE FROM app.wh_b1b_proof WHERE operation_id=$1`, b1bTestUUID(202)); err == nil {
 		t.Fatal("unresolved proof deletion must be rejected")
 	}
+	intent, err := p.D1IntentRegister(ctx, d1IntentRequest{AppID: testApp, Owner: "replay",
+		Operation: "prune-fence", PageKey: "prune-fence", Window: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := p.B1BPrune(ctx, B1BPruneRequest{Batch: 10})
+	if blocked.State != B1BConfirmedRollback || !errors.Is(blocked.Err, ErrD1IntentYield) {
+		t.Fatalf("prune bypassed intent: %+v", blocked)
+	}
+	assertCount(t, ctx, p, 3, `SELECT count(*) FROM app.meli_notification_jobs WHERE wh_b1b_bucket_id=$1 AND dead_at IS NOT NULL`, bucketID)
+	if err := p.D1IntentAbort(ctx, testApp, intent.Token, intent.Epoch); err != nil {
+		t.Fatal(err)
+	}
 	pr := p.B1BPrune(ctx, B1BPruneRequest{Batch: 10})
 	if pr.State != B1BCommitted || pr.Err != nil {
 		t.Fatalf("prune=%+v", pr)
@@ -786,8 +800,22 @@ func TestWHPerfB1B02MultiRowExpirePruneRepairAndReconcile(t *testing.T) {
 	if _, err := p.DB.Exec(ctx, `UPDATE app.meli_notification_jobs SET dead_at=clock_timestamp()-interval '31 days' WHERE id=$1`, jobs["300"]); err != nil {
 		t.Fatal(err)
 	}
-	rep := p.B1BRepair(ctx, B1BRepairRequest{OpID: b1bTestUUID(210), Kind: "dead_job", TargetID: jobs["300"],
-		BucketID: bucketID, BucketEpoch: epoch, Reason: "operator_delete"})
+	repairReq := B1BRepairRequest{OpID: b1bTestUUID(210), Kind: "dead_job", TargetID: jobs["300"],
+		BucketID: bucketID, BucketEpoch: epoch, Reason: "operator_delete"}
+	intent, err = p.D1IntentRegister(ctx, d1IntentRequest{AppID: testApp, Owner: "replay",
+		Operation: "repair-fence", PageKey: "repair-fence", Window: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blockedRepair := p.B1BRepair(ctx, repairReq)
+	if blockedRepair.State != B1BConfirmedRollback || !errors.Is(blockedRepair.Err, ErrD1IntentYield) {
+		t.Fatalf("repair bypassed intent: %+v", blockedRepair)
+	}
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs WHERE id=$1`, jobs["300"])
+	if err := p.D1IntentAbort(ctx, testApp, intent.Token, intent.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	rep := p.B1BRepair(ctx, repairReq)
 	if rep.State != B1BCommitted || rep.Err != nil || rep.Status != "deleted" {
 		t.Fatalf("repair=%+v", rep)
 	}
@@ -808,9 +836,9 @@ func TestWHPerfB1B02MultiRowExpirePruneRepairAndReconcile(t *testing.T) {
 	if err != nil || report.Consistent() || !strings.Contains(strings.Join(report.Issues, ","), "official_under_count_or_illegal_release") {
 		t.Fatalf("under-count reconcile err=%v report=%+v", err, report)
 	}
-	blocked := p.B1BAdmit(ctx, b1bAdmission(scope, "500", b1bKey('q'), "webhook"))
-	if blocked.State != B1BConfirmedRollback || !errors.Is(blocked.Err, ErrB1BReconcileRequired) {
-		t.Fatalf("mismatch admission not blocked=%+v", blocked)
+	blockedAdmit := p.B1BAdmit(ctx, b1bAdmission(scope, "500", b1bKey('q'), "webhook"))
+	if blockedAdmit.State != B1BConfirmedRollback || !errors.Is(blockedAdmit.Err, ErrB1BReconcileRequired) {
+		t.Fatalf("mismatch admission not blocked=%+v", blockedAdmit)
 	}
 	if _, err := p.DB.Exec(ctx, `UPDATE app.wh_b1b_bucket SET official_used=2 WHERE id=$1`, bucketID); err != nil {
 		t.Fatal(err)

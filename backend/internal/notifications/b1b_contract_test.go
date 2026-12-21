@@ -121,8 +121,10 @@ func TestWHPerfB1B04ClaimReplayRequiresLiveIdentity(t *testing.T) {
 	bad := req
 	bad.ExpectedAuthRevision = 2
 	reject(bad)
-	// Restore the synthetic fixture revision; this is not a production rebind.
-	mustExec(t, ctx, p, `UPDATE app.meli_store_connections SET wh_b1b_auth_revision=1 WHERE id=$1`, testStoreA)
+	// The fixture keeps the advanced non-reusable generation and moves the
+	// claimed job to it; a real reconnect would have claimed under revision 2.
+	mustExec(t, ctx, p, `UPDATE app.meli_notification_jobs SET wh_b1b_auth_revision=2 WHERE id=$1`, req.JobID)
+	req.ExpectedAuthRevision = 2
 	mustExec(t, ctx, p, `UPDATE app.meli_notification_jobs SET lease_until=clock_timestamp()-interval '1 second'
 		WHERE id=$1`, req.JobID)
 	reject(req)
@@ -135,7 +137,7 @@ func TestWHPerfB1B04ClaimReplayRequiresLiveIdentity(t *testing.T) {
 	mustExec(t, ctx, p, `DELETE FROM app.meli_notification_cooldowns WHERE store_id=$1 AND application_id=$2`,
 		testStoreA, testApp)
 	if replay := p.B1BClaim(ctx, req); replay.State != B1BCommitted || replay.Status != "idempotent" ||
-		replay.LeaseToken != claim.LeaseToken || replay.AuthRevision != claim.AuthRevision ||
+		replay.LeaseToken != claim.LeaseToken || replay.AuthRevision != 2 ||
 		replay.Attempts != claim.Attempts {
 		t.Fatalf("valid replay=%+v", replay)
 	}
@@ -146,7 +148,7 @@ func TestWHPerfB1B04ClaimReplayRequiresLiveIdentity(t *testing.T) {
 	finish := B1BFinishRequest{B1BLeaseRequest: B1BLeaseRequest{
 		OpID: b1bTestUUID(942), JobID: req.JobID, LeaseToken: claim.LeaseToken,
 		BucketID: bucketID, BucketEpoch: epoch, Scope: scope,
-		ClaimedGeneration: claim.Generation, ExpectedAuthRevision: 1,
+		ClaimedGeneration: claim.Generation, ExpectedAuthRevision: 2,
 	}}
 	if r := p.B1BFinish(ctx, finish); r.State != B1BCommitted || r.Status != "superseded" {
 		t.Fatalf("retire superseded lease=%+v", r)
