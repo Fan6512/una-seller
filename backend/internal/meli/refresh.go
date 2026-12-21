@@ -45,11 +45,15 @@ type tokenSnapshot struct {
 }
 
 func (s *Service) snapshot(ctx context.Context, owner, storeID string) (tokenSnapshot, error) {
+	return snapshotFromReader(ctx, s.db, owner, storeID)
+}
+
+func snapshotFromReader(ctx context.Context, q copyTaskReader, owner, storeID string) (tokenSnapshot, error) {
 	if !validUUID(storeID) {
 		return tokenSnapshot{}, ErrStoreNotFound
 	}
 	var row tokenSnapshot
-	err := s.db.QueryRow(ctx, `SELECT seller_id,status,access_token_ciphertext,refresh_token_ciphertext,
+	err := q.QueryRow(ctx, `SELECT seller_id,status,access_token_ciphertext,refresh_token_ciphertext,
  access_token_expires_at,refresh_lock::text,refresh_lease_until,marketplaces,marketplaces_status
  FROM app.meli_store_connections WHERE id=$1::uuid AND owner_user_id=$2::uuid`,
 		storeID, owner).Scan(&row.sellerID, &row.status, &row.accessCipher, &row.refreshCipher,

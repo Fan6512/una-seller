@@ -12,7 +12,7 @@ export type CopyTaskEntry = CopyTaskSelection & {
 export type CopySource = Omit<CopyTaskSelection,"request_id">;
 export type CopyBatchRequest = { request_id:string; selections:CopySource[] };
 export type CopyBatchRow = CopySource & {
-  state:string; group_state?:string; reason_code?:string; product_id?:string;
+  state:string; group_state?:string; reason_code?:string; product_id?:string; reason_message?:string; suggested_action?:string; continuation_eligible?:boolean;
 };
 export type CopyBatchStatus = {
   id:string; request_id:string;
@@ -20,6 +20,9 @@ export type CopyBatchStatus = {
   stats:{selection_count:number;completed_rows:number;completed_products:number;deduplicated_rows:number;
     active_rows:number;needs_review_rows:number;rejected_rows:number;cancelled_rows:number};
   selections:CopyBatchRow[]; cancelled_at?:string;
+  created_at?:string; updated_at?:string; display_state?:string; paused_at?:string|null;
+  control_version?:number; actions?:string[]; execution_block?:string; next_due_at?:string|null;
+  parent_batch_id?:string|null; successor_id?:string|null; continuation_candidates?:number;
 };
 export type CopyBatchEntry = CopyBatchRequest & { id?:string; result?:CopyBatchStatus; stale?:boolean };
 export function batchActive(batch:CopyBatchEntry) {
@@ -65,9 +68,10 @@ export function batchReasonLabel(code?: string): string | undefined {
       return "复制结果待核实。请先检查产品库，不要直接重复复制。";
   }
 }
-export function batchSummary({stats:s,state,cancelled_at}:CopyBatchStatus) {
+export function batchSummary({stats:s,state,cancelled_at,display_state}:CopyBatchStatus) {
   const label={resolving:"识别中",copying:"进行中",partial:"部分成功",completed:"已完成",needs_review:"待核实",cancelled:"已取消"}[state];
-  return label+(state==="partial"&&cancelled_at?"（已取消剩余任务）":"")+" · 成功 "+s.completed_rows+"/"+s.selection_count+
+  const display:Record<string,string>={queued:"排队中",running:"复制中",retry_wait:"等待自动重试",paused:"已暂停",pausing:"正在暂停"};
+  return (display[display_state??""]??label)+(state==="partial"&&cancelled_at?"（已取消剩余任务）":"")+" · 成功 "+s.completed_rows+"/"+s.selection_count+
     " 行（入库 "+s.completed_products+" 件，去重 "+s.deduplicated_rows+" 行） · 进行中 "+s.active_rows+
     " · 失败 "+s.rejected_rows+" · 待核实 "+s.needs_review_rows+" · 已取消 "+s.cancelled_rows;
 }
@@ -75,6 +79,17 @@ export function sourceKey(source:CopySource) {
   return JSON.stringify([source.store_id.toLowerCase(),source.site_id,source.logistic_type,source.item_id]);
 }
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function validBatchSummary(value:CopyBatchStatus):boolean {
+  if(!value||!uuid.test(value.id)||!uuid.test(value.request_id)||
+    !["resolving","copying","completed","partial","needs_review","cancelled"].includes(value.state)||!value.stats)return false;
+  const s=value.stats;
+  return [s.selection_count,s.completed_rows,s.completed_products,s.deduplicated_rows,s.active_rows,s.needs_review_rows,s.rejected_rows,s.cancelled_rows]
+    .every(n=>Number.isSafeInteger(n)&&n>=0)&&s.selection_count>=1&&s.selection_count<=100&&
+    s.selection_count===s.completed_rows+s.active_rows+s.needs_review_rows+s.rejected_rows+s.cancelled_rows&&
+    s.completed_rows===s.completed_products+s.deduplicated_rows&&
+    (s.completed_rows===0?s.completed_products===0:s.completed_products>0)&&
+    (value.state==="resolving"||value.state==="copying"||s.active_rows===0);
+}
 function validBatchResult(entry:CopyBatchEntry,result:CopyBatchStatus) {
   if(!result||!uuid.test(result.id)||result.request_id!==entry.request_id||entry.id&&entry.id!==result.id||
     !["resolving","copying","completed","partial","needs_review","cancelled"].includes(result.state))return false;
@@ -162,7 +177,7 @@ function readEntries(accountId: string): CopyTaskEntry[] {
     return compactEntries(parsed.filter(validEntry));
   } catch { return []; }
 }
-function newRequestId(): string {
+export function newRequestId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
   if (typeof crypto === "undefined" || typeof crypto.getRandomValues !== "function")
     throw new Error("当前环境无法安全生成复制请求编号");
@@ -193,6 +208,8 @@ export function createCopyTaskStore(accountId: string) {
   const batchKey="una-seller:copy-batch:v1:"+encodeURIComponent(accountId);
   let selected:CopySource[]=[];
   let batch:CopyBatchEntry|undefined;
+  let batchAccessRevision=0;
+  let recoveredBatches = new Map<string,CopyBatchStatus>();
   let batchError="";
   let raw:string|null|undefined;
   try {
@@ -279,16 +296,44 @@ export function createCopyTaskStore(accountId: string) {
       if(batch?.request_id!==requestId||batch.id)return;
       saveBatch(undefined,batch.selections);
     },
+    invalidateBatchAccess(requestId:string) {
+      if(batch?.request_id!==requestId)return;
+      // Invalidate both queued and in-flight reads/replays. An unconfirmed
+      // request keeps its durable idempotency key, but not its old response.
+      batchAccessRevision++;
+      if(!batch.id)return;
+      try {
+        if(window.localStorage.getItem(batchKey)!==raw)throw new Error("batch changed");
+        saveBatch(undefined,[]);
+      } catch {
+        // A storage failure must not leave denied business data visible or
+        // permit a new submission before the original local key is checked.
+        batch=undefined;selected=[];
+        batchError="无法清除本机批次记录，请重新打开核实。";
+        publish();
+      }
+    },
     async requestBatch(requestId:string,load:(entry:CopyBatchEntry)=>Promise<CopyBatchStatus>) {
+      const accessRevision=batchAccessRevision;
+      const assertAccess=()=>{
+        if(accessRevision!==batchAccessRevision)throw new Error("批次授权已变化，请核实原请求");
+      };
       return serial("batch:"+requestId,async()=>{
+        assertAccess();
         if(!batch||batch.request_id!==requestId||!batchActive(batch))return;
         try {
           const result=await load(batch);
+          assertAccess();
+          if(batch?.request_id!==requestId)return;
           if(!validBatchResult(batch,result))throw new Error("批次响应无法核实，请用原请求恢复");
           const updated={...batch,id:result.id,result,stale:false};
           if(!batch.id)saveBatch(updated,[]);
           else {batch=updated;publish();}
         } catch(error) {
+          // Do not forward stale structured errors (which may permit a
+          // fallback POST or discard the original request) to the caller.
+          assertAccess();
+          if(batch?.request_id!==requestId)throw error;
           batch={...batch,stale:true};
           publish();
           throw error;
@@ -311,6 +356,9 @@ export function createCopyTaskStore(accountId: string) {
       return replace(entries.map(e=>e.request_id===entry.request_id?{...e,dismissed_attention:key}:e),true);
     },
     subscribe(listener: () => void) {listeners.add(listener);return()=>listeners.delete(listener);},
+    // Account-scoped in-memory server summaries; never persisted as requests.
+    getRecoveredBatches: () => recoveredBatches,
+    setRecoveredBatches(next:Map<string,CopyBatchStatus>) { recoveredBatches=next; },
     getSnapshot: () => snapshot,
     getEntries: () => snapshot.entries,
     getStatus: (id: string) => snapshot.statuses[id],

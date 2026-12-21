@@ -742,6 +742,25 @@ export function listingAccessDenied(error: unknown) {
 // that interprets 202 as unknown. The caller owns request_id across retries.
 export const copyBatchEnabled=import.meta.env.VITE_COPY_BATCH_ENABLED==="true";
 
+export type CopyBatchCapabilities={history:boolean;control:boolean;admit:boolean;execute:boolean;store_ids:string[];reason_code?:string};
+export type CopyBatchHistory={items:CopyBatchStatus[];next_cursor?:string};
+const copyBatchPath="/api/v1/stores/copy-batches";
+export function getCopyBatchCapabilities(signal:AbortSignal) {
+  return storeRequest<CopyBatchCapabilities>(copyBatchPath+"/capabilities","GET",signal);
+}
+export function getCopyBatchHistory(signal:AbortSignal,cursor="",requestId="",active=false) {
+  const query=new URLSearchParams({limit:"20"});
+  if(cursor)query.set("cursor",cursor);
+  if(requestId)query.set("request_id",requestId);
+  if(active)query.set("active","true");
+  return storeRequest<CopyBatchHistory>(copyBatchPath+"?"+query,"GET",signal);
+}
+export function getCopyBatchDetail(id:string,signal:AbortSignal) {
+  return storeRequest<CopyBatchStatus>(copyBatchPath+"/"+encodeURIComponent(id),"GET",signal);
+}
+export function controlCopyBatch(id:string,action:"pause"|"resume"|"cancel"|"continue",body:{control_version:number}|{request_id:string},signal:AbortSignal) {
+  return storeRequest<CopyBatchStatus>(copyBatchPath+"/"+encodeURIComponent(id)+"/"+action,"POST",signal,false,JSON.stringify(body));
+}
 export class CopyBatchError extends StoreRequestError {
   selection?:CopySource;
 }

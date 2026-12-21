@@ -227,3 +227,6 @@ html.una-desktop-toolbar-document { scroll-padding-top: var(--desktop-toolbar-sa
 .background-task-popover p.background-task-stale { color: var(--ui-warning); }
 .background-task-popover ul.background-task-scopes { padding-inline-start: var(--ui-space-8); margin-block: var(--ui-space-8); border-inline-start: 1px solid var(--ui-outline); }
 .background-task-popover footer { border-top: 1px solid var(--ui-outline); padding-top: var(--ui-space-8); color: var(--ui-muted); font-size: 12px; }
+.copy-batch-history { border-top: 1px solid var(--ui-outline); padding-top: var(--ui-space-8); margin-top: var(--ui-space-8); }
+.copy-batch-history-actions { display: flex; flex-wrap: wrap; gap: var(--ui-space-4); }
+.copy-batch-history ul li { overflow-wrap: anywhere; }
