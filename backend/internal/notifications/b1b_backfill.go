@@ -149,19 +149,36 @@ func b1bBackfillCandidateTx(ctx context.Context, tx pgx.Tx) error {
 // resource inventory and revoke/drain every legacy writer (including
 // indirect function writers) before this maintenance transaction.
 // Any error requires rollback; never commit a partial backfill or seal.
-func b1bSealBackfilledCandidateTx(ctx context.Context, tx pgx.Tx, budget b1bConnectionBudget, runtimeRole string, legacyRoles []string) error {
-	if err := b1bValidateConnectionBudget(budget); err != nil {
+func b1bSealBackfilledCandidateTx(ctx context.Context, tx pgx.Tx, budget b1bConnectionBudget, runtimeRole, maintenanceRole string, legacyRoles []string) error {
+	var database string
+	if err := tx.QueryRow(ctx, "SELECT current_database()").Scan(&database); err != nil {
 		return err
 	}
-	if len(legacyRoles) == 0 || runtimeRole == "" {
-		return ErrB1BInvalidInput
-	}
-	if err := b1bCheckSealedRuntimeRole(ctx, tx, runtimeRole); err != nil {
+	if err := b1bValidateCutoverBudget(budget, runtimeRole, maintenanceRole, database, legacyRoles); err != nil {
 		return err
+	}
+	for _, role := range []string{runtimeRole, maintenanceRole} {
+		if err := b1bCheckSealedRuntimeRole(ctx, tx, role); err != nil {
+			return err
+		}
 	}
 	for _, role := range legacyRoles {
-		if role == runtimeRole {
-			return ErrB1BInvalidInput
+		// A zero bound must not contradict even the current database state.
+		// This negative check does not prove future non-reconnect or pool drain.
+		for _, pool := range budget.Pools {
+			if pool.User != role || pool.Database != database || *pool.BackendPeak != 0 {
+				continue
+			}
+			var present bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (
+				SELECT 1 FROM pg_stat_activity
+				WHERE datname=current_database() AND usename=$1 AND backend_type='client backend'
+			)`, role).Scan(&present); err != nil {
+				return err
+			}
+			if present {
+				return fmt.Errorf("%w: legacy zero budget contradicts live backend", ErrB1BReconcileRequired)
+			}
 		}
 		if err := b1bCheckLegacyRole(ctx, tx, role); err != nil {
 			return err

@@ -84,7 +84,8 @@ func b1bCheckNoIndirectDefiner(ctx context.Context, tx pgx.Tx, role string) erro
 
 // b1bCheckSealedRuntimeRole requires an actual separate LOGIN that cannot
 // acquire the current migration identity or directly/indirectly write the
-// protected tables during phase 2. It does not grant runtime write access.
+// protected tables during phase 2 and has a positive connection limit <=3.
+// It does not grant runtime write access.
 func b1bCheckSealedRuntimeRole(ctx context.Context, tx pgx.Tx, role string) error {
 	if err := b1bCheckLegacyRole(ctx, tx, role); err != nil {
 		return err
@@ -93,13 +94,14 @@ func b1bCheckSealedRuntimeRole(ctx context.Context, tx pgx.Tx, role string) erro
 	err := tx.QueryRow(ctx, `SELECT EXISTS (
 		SELECT 1 FROM pg_roles r
 		WHERE r.rolname=$1 AND r.rolcanlogin AND NOT r.rolcreatedb
+			AND r.rolconnlimit BETWEEN 1 AND 3
 			AND r.rolname<>current_user AND NOT pg_has_role(r.oid,current_user::regrole,'MEMBER')
 	)`, role).Scan(&safe)
 	if err != nil {
 		return err
 	}
 	if !safe {
-		return fmt.Errorf("%w: runtime login is not separate from migration", ErrB1BReconcileRequired)
+		return fmt.Errorf("%w: runtime/maintenance login is not separate from migration or is unbounded", ErrB1BReconcileRequired)
 	}
 	return b1bCheckNoIndirectDefiner(ctx, tx, role)
 }

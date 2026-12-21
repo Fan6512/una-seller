@@ -221,24 +221,42 @@ func TestWHPerfB1B06SealRequiresBudgetAndRevokedRole(t *testing.T) {
 	}
 	const role = "wh_b1b_seal_legacy"
 	const runtimeRole = "wh_b1b_seal_runtime"
-	budget, err = b1bSingleHostBudget(budget, runtimeRole, "maintenance", "fixture")
+	const maintenanceRole = "wh_b1b_seal_maintenance"
+	var database string
+	if err := tx.QueryRow(ctx, "SELECT current_database()").Scan(&database); err != nil {
+		t.Fatal(err)
+	}
+	// Explicitly certify the synthetic NOLOGIN legacy fixture has no pool.
+	budget.Pools = []b1bSessionPoolBudget{{User: role, Database: database, Peak: peak(0), BackendPeak: peak(0)}}
+	budget, err = b1bSingleHostBudget(budget, runtimeRole, maintenanceRole, database)
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec("CREATE ROLE " + runtimeRole + " LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB")
+	exec("CREATE ROLE " + runtimeRole + " LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB CONNECTION LIMIT 3")
+	exec("CREATE ROLE " + maintenanceRole + " LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB CONNECTION LIMIT 3")
 	exec("CREATE ROLE " + role + " NOLOGIN NOSUPERUSER NOBYPASSRLS")
 	exec("GRANT USAGE ON SCHEMA app TO " + role)
 	exec("GRANT UPDATE ON app.meli_notification_jobs TO " + role)
 	roles := []string{role}
+	omitted := budget
+	omitted.Pools = budget.Pools[1:]
+	if err := b1bSealBackfilledCandidateTx(ctx, tx, omitted, runtimeRole, maintenanceRole, roles); !errors.Is(err, ErrB1BInvalidInput) {
+		t.Fatalf("missing legacy pool inventory must block seal: %v", err)
+	}
+	exec("ALTER ROLE " + maintenanceRole + " CONNECTION LIMIT -1")
+	if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, runtimeRole, maintenanceRole, roles); !errors.Is(err, ErrB1BReconcileRequired) {
+		t.Fatalf("unbounded maintenance login must block seal: %v", err)
+	}
+	exec("ALTER ROLE " + maintenanceRole + " CONNECTION LIMIT 3")
 	incomplete := budget
 	incomplete.PlatformPeak = nil
-	if err := b1bSealBackfilledCandidateTx(ctx, tx, incomplete, runtimeRole, roles); !errors.Is(err, ErrB1BInvalidInput) {
+	if err := b1bSealBackfilledCandidateTx(ctx, tx, incomplete, runtimeRole, maintenanceRole, roles); !errors.Is(err, ErrB1BInvalidInput) {
 		t.Fatalf("unknown budget must block seal: %v", err)
 	}
-	if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, runtimeRole, nil); !errors.Is(err, ErrB1BInvalidInput) {
+	if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, runtimeRole, maintenanceRole, nil); !errors.Is(err, ErrB1BInvalidInput) {
 		t.Fatalf("unknown legacy identity list must block seal: %v", err)
 	}
-	if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, runtimeRole, roles); !errors.Is(err, ErrB1BReconcileRequired) {
+	if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, runtimeRole, maintenanceRole, roles); !errors.Is(err, ErrB1BReconcileRequired) {
 		t.Fatalf("legacy write grant must block seal: %v", err)
 	}
 	var count int
@@ -254,17 +272,17 @@ func TestWHPerfB1B06SealRequiresBudgetAndRevokedRole(t *testing.T) {
 	exec("SET LOCAL ROLE " + role)
 	exec("SELECT app.wh_b1b_seal_probe()")
 	exec("RESET ROLE")
-	if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, runtimeRole, roles); !errors.Is(err, ErrB1BReconcileRequired) {
+	if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, runtimeRole, maintenanceRole, roles); !errors.Is(err, ErrB1BReconcileRequired) {
 		t.Fatalf("indirect legacy authority must block seal: %v", err)
 	}
 	exec("REVOKE EXECUTE ON FUNCTION app.wh_b1b_seal_probe() FROM " + role)
 	exec("ALTER ROLE " + runtimeRole + " NOLOGIN")
-	if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, runtimeRole, roles); !errors.Is(err, ErrB1BReconcileRequired) {
+	if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, runtimeRole, maintenanceRole, roles); !errors.Is(err, ErrB1BReconcileRequired) {
 		t.Fatalf("non-login runtime must block seal: %v", err)
 	}
 	exec("ALTER ROLE " + runtimeRole + " LOGIN")
 	for i := 0; i < 2; i++ {
-		if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, runtimeRole, roles); err != nil {
+		if err := b1bSealBackfilledCandidateTx(ctx, tx, budget, runtimeRole, maintenanceRole, roles); err != nil {
 			t.Fatalf("seal/reentry %d: %v", i, err)
 		}
 	}

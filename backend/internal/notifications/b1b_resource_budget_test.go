@@ -81,3 +81,37 @@ func TestWHPerfB1B05SingleHostBudget(t *testing.T) {
 		t.Fatalf("unknown platform peak must block: %v", err)
 	}
 }
+
+func TestWHPerfB1B05CutoverRetainedLegacyPool(t *testing.T) {
+	peak := func(n int) *int { return &n }
+	// Approved target allocation; not evidence that the platform peak is 18.
+	b := b1bConnectionBudget{
+		PoolSize:            15,
+		MaxClients:          200,
+		MaxConnections:      60,
+		ReservedConnections: 3,
+		DirectPeak:          peak(1),
+		PlatformPeak:        peak(18),
+		BackendReserve:      peak(8),
+	}
+	budget, err := b1bSingleHostBudget(b, "runtime", "maintenance", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(b b1bConnectionBudget, want error) {
+		t.Helper()
+		if err := b1bValidateCutoverBudget(b, "runtime", "maintenance", "fixture", []string{"postgres"}); !errors.Is(err, want) {
+			t.Fatalf("cutover budget error=%v want=%v", err, want)
+		}
+	}
+	check(budget, ErrB1BInvalidInput)
+	legacy := b1bSessionPoolBudget{User: "postgres", Database: "fixture", Peak: peak(0), BackendPeak: peak(15)}
+	budget.Pools = append(budget.Pools, legacy)
+	check(budget, ErrCapacity) // zero clients still leave retained backends
+	budget.Pools[2].BackendPeak = peak(0)
+	check(budget, nil) // only when independently certified drained/no reconnect
+	budget.Pools[2].BackendPeak = peak(1)
+	check(budget, ErrCapacity)
+	budget.PlatformPeak = peak(8)
+	check(budget, ErrB1BInvalidInput) // a partial retained-pool bound is not accepted
+}

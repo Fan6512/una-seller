@@ -69,12 +69,53 @@ func b1bSingleHostBudget(b b1bConnectionBudget, apiRole, maintenanceRole, databa
 		b.DirectPeak == nil || *b.DirectPeak < 1 || b.PoolSize < 3 {
 		return b1bConnectionBudget{}, ErrB1BInvalidInput
 	}
-	clients, servers := 3, b.PoolSize
-	b.Pools = append(append([]b1bSessionPoolBudget(nil), b.Pools...),
-		b1bSessionPoolBudget{User: apiRole, Database: database, Peak: &clients, BackendPeak: &servers},
-		b1bSessionPoolBudget{User: maintenanceRole, Database: database, Peak: &clients, BackendPeak: &servers})
+	pool := func(role string) b1bSessionPoolBudget {
+		clients, servers := 3, b.PoolSize
+		return b1bSessionPoolBudget{User: role, Database: database, Peak: &clients, BackendPeak: &servers}
+	}
+	b.Pools = append(append([]b1bSessionPoolBudget(nil), b.Pools...), pool(apiRole), pool(maintenanceRole))
 	if err := b1bValidateConnectionBudget(b); err != nil {
 		return b1bConnectionBudget{}, err
 	}
 	return b, nil
+}
+
+// b1bValidateCutoverBudget requires the approved runtime and maintenance
+// pools, and an explicit entry for each old writer identity in this database.
+// Zero legacy backend demand is a certified drain/no-reconnect assertion by
+// the caller, not an inference from a disconnected client or a snapshot.
+// Until that assertion can be made, charge the entire retained pool.
+func b1bValidateCutoverBudget(b b1bConnectionBudget, runtimeRole, maintenanceRole, database string, legacyRoles []string) error {
+	if err := b1bValidateConnectionBudget(b); err != nil {
+		return err
+	}
+	if runtimeRole == "" || maintenanceRole == "" || runtimeRole == maintenanceRole || database == "" || len(legacyRoles) == 0 {
+		return ErrB1BInvalidInput
+	}
+	find := func(role string) *b1bSessionPoolBudget {
+		for i := range b.Pools {
+			if b.Pools[i].User == role && b.Pools[i].Database == database {
+				return &b.Pools[i]
+			}
+		}
+		return nil
+	}
+	for _, role := range []string{runtimeRole, maintenanceRole} {
+		pool := find(role)
+		if pool == nil || *pool.Peak != 3 || *pool.BackendPeak != b.PoolSize {
+			return fmt.Errorf("%w: missing approved runtime or maintenance pool", ErrB1BInvalidInput)
+		}
+	}
+	seen := make(map[string]bool, len(legacyRoles))
+	for _, role := range legacyRoles {
+		if role == "" || role == runtimeRole || role == maintenanceRole || seen[role] {
+			return ErrB1BInvalidInput
+		}
+		seen[role] = true
+		pool := find(role)
+		if pool == nil || (*pool.BackendPeak != 0 && *pool.BackendPeak != b.PoolSize) {
+			return fmt.Errorf("%w: missing or uncertified legacy retained-pool bound", ErrB1BInvalidInput)
+		}
+	}
+	return nil
 }
