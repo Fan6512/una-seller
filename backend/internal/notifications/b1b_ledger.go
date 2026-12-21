@@ -2997,8 +2997,21 @@ func (p PostgresInbox) B1BRecoverOperation(ctx context.Context, req B1BRecoverRe
 			!b1bValidUUID(req.BucketID) || !b1bValidUUID(req.BucketEpoch) {
 			return ErrB1BInvalidInput
 		}
-		if err := b1bLockOperation(ctx, tx, req.OpID); err != nil {
+		// Acquire both rank-1 keys in physical order before reading either
+		// proof. A collision must retain the original operation's non-blocking
+		// fence, even though the new operation can normally wait.
+		newKey, originalKey := "op:"+req.OpID, "op:"+req.OriginalOperationID
+		opPlan := newD1LockPlan()
+		if b1bHashKey(newKey) != b1bHashKey(originalKey) {
+			opPlan.add(b1bRankOperation, newKey, d1LockExclusive)
+		}
+		opPlan.add(b1bRankOperation, originalKey, d1LockTryExclusive)
+		ok, err := opPlan.apply(ctx, tx)
+		if err != nil {
 			return err
+		}
+		if !ok {
+			return ErrB1BRecoveryFenceBusy
 		}
 		if existing, err := b1bGetProof(ctx, tx, req.OpID); err == nil {
 			if existing.Kind != "recovery" ||
@@ -3028,19 +3041,6 @@ func (p PostgresInbox) B1BRecoverOperation(ctx context.Context, req B1BRecoverRe
 			return nil
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
-		}
-		// Declare both rank-1 operation keys in one sorted plan before any
-		// rank-2/3 target lock: the new recovery op may wait, the original op
-		// stays a non-blocking fence so an in-flight writer is never waited on.
-		opPlan := newD1LockPlan()
-		opPlan.add(b1bRankOperation, "op:"+req.OpID, d1LockExclusive)
-		opPlan.add(b1bRankOperation, "op:"+req.OriginalOperationID, d1LockTryExclusive)
-		ok, err := opPlan.apply(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return ErrB1BRecoveryFenceBusy
 		}
 		// The original operation is now fenced. Read its proof to discover the
 		// lock keys, then acquire store (rank 2), job (rank 3), and only then

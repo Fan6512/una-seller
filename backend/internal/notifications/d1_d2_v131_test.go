@@ -457,9 +457,8 @@ func d1HoldOpLock(t *testing.T, ctx context.Context, p PostgresInbox, opID strin
 	return tx
 }
 
-// R5: a successful HTTP attempt records its pool acquisition, advisory lock
-// sequence, durable attempt proof and commit result in request-local state and
-// binds the durable proof to the exact request identity and outcome.
+// R5: request-local diagnostics mark attempted stages, not wait durations
+// or successful lock acquisitions. Check the durable proof separately.
 func TestWHPerfD1D2AttemptStageTraceAndRequestBinding(t *testing.T) {
 	ctx, p := b1bSetup(t)
 	scope := b1bScope(testStoreA, testOwnerA, testParentA, testChildA, testApp)
@@ -884,6 +883,53 @@ func TestWHPerfD1D2RecoverFenceBeforeTargetLock(t *testing.T) {
 	report, err := p.B1BReconcile(ctx, bucket)
 	if err != nil || !report.Consistent() {
 		t.Fatalf("reconcile=%+v err=%v", report, err)
+	}
+}
+
+func TestWHPerfD1D2RecoverPhysicalKeyCollision(t *testing.T) {
+	ctx, p := b1bSetup(t)
+	scope := b1bScope(testStoreA, testOwnerA, testParentA, testChildA, testApp)
+	bucket, epoch := b1bAllocate(t, ctx, p, scope, 5, 1, 2, 2, 40)
+	// Distinct fixture UUIDs that share the same physical rank-1 key.
+	const original = "7b0c1980-c011-4000-8000-000000000000"
+	const recovery = "6d591070-c011-4000-8000-000000000000"
+	if original == recovery || b1bHashKey("op:"+original) != b1bHashKey("op:"+recovery) {
+		t.Fatal("fixture does not exercise a physical key collision")
+	}
+	req := B1BRecoverRequest{OpID: recovery, OriginalOperationID: original, OriginalStartedAt: time.Now(),
+		BucketID: bucket, BucketEpoch: epoch}
+	holder := d1HoldOpLock(t, ctx, p, original)
+	defer func() { _ = holder.Rollback(ctx) }()
+	before := b1bBucketRow(t, ctx, p, bucket)
+	// Keep the original lock held throughout the call. A blocking X would
+	// hit the test deadline, not return the required busy sentinel.
+	busyCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	first := p.B1BRecoverOperation(busyCtx, req)
+	cancel()
+	if first.State != B1BConfirmedRollback || !errors.Is(first.Err, ErrB1BRecoveryFenceBusy) || first.Proof != nil {
+		t.Fatalf("recovery did not fail fast on the original fence: %+v", first)
+	}
+	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.wh_b1b_proof WHERE operation_id=$1 OR operation_id=$2`,
+		recovery, original)
+	if got := b1bBucketRow(t, ctx, p, bucket); got != before {
+		t.Fatalf("busy recovery changed the bucket: before=%+v after=%+v", before, got)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	done := p.B1BRecoverOperation(ctx, req)
+	if done.State != B1BCommitted || done.Status != "not_committed" ||
+		done.Proof == nil || ptrVal(done.Proof.OriginalOperationID) != original {
+		t.Fatalf("recovery after releasing fence: %+v", done)
+	}
+	replay := p.B1BRecoverOperation(ctx, req)
+	if replay.State != B1BCommitted || replay.Status != "idempotent" || replay.Proof == nil {
+		t.Fatalf("idempotent replay after releasing fence: %+v", replay)
+	}
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.wh_b1b_proof WHERE operation_id=$1 AND original_operation_id=$2`,
+		recovery, original)
+	if got := b1bBucketRow(t, ctx, p, bucket); got.ProofUsed != before.ProofUsed+1 {
+		t.Fatalf("recovery must charge exactly one proof unit, before=%+v after=%+v", before, got)
 	}
 }
 

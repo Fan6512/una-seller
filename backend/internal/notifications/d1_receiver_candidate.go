@@ -28,10 +28,9 @@ const d1AttemptTraceLimit = 64
 
 type d1AttemptTraceKey struct{}
 
-// d1AttemptTrace records the request-local lifecycle of one isolated HTTP
-// attempt: pool acquisition, advisory locks, durable attempt proof and commit
-// result. It lives only in the request context (fixed 64-entry bound) and is
-// never shared between requests or retained after the handler returns.
+// d1AttemptTrace marks stages of one isolated HTTP attempt, not wait durations,
+// acquired locks or durable proof. It lives only in the request context (fixed
+// 64-entry bound) and is not shared between requests.
 type d1AttemptTrace struct {
 	mu     sync.Mutex
 	id     string

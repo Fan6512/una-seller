@@ -68,11 +68,19 @@
 - F-03 锁序：`B1BExpireExhaustedLeases` 与 `B1BPrune` 先无锁发现候选并一次性声明全部被引用 operation（rank 1，含删除 proof 的 operation_id/original_operation_id 及待删 dead job 的 proof 引用），再锁/删 job(rank 3)、proof、app 栅栏(5a)、桶账本(5c)；DELETE RETURNING 与声明集合不一致时整笔回滚（`ErrB1BReconcileRequired`），不在持有低阶锁后回取 rank 1。`B1BRecoverOperation` 将新操作与原操作放入同一排序物理键计划（原操作为 try-exclusive 非阻塞栅栏，失败返回 `ErrB1BRecoveryFenceBusy`），不再在后续单独取第二个 rank 1。`B1BRepair` 保持先声明单 operation 再锁 job、guard、桶。
 - 读取协调：`B1BClaim` 在新认领与幂等重放两条路径上均在 job 行锁(rank 3)之后、桶锁(5c)之前取 `d1LockReadCoordination`（表 SHARE NOWAIT，冲突 55P03→`ErrCapacity`），并在该栅栏下复核 coordination/cooldown；表 SHARE 保守栅栏跨 app 互斥的生产窄化合同仍未批准。
 - R3 App 栅栏：Expire/Recover 终态/Prune dead job/Repair dead job/Finish/Retry terminal/Admit 新任务的 A/D 变更均取 app shared try-S 并前后双检 intent（既有保持），本轮补 Expire/Recover 的跨连接 intent 拒绝反例。
-- R5 HTTP attempt：`newD1Receiver` 为每个请求生成 UUID，同时绑定请求 context 的 ID 与固定上限 64 段的 request-local trace（记录连接池获取/事务开始、advisory lock 各 rank、attempt proof 结果、commit/rollback 终态）；proof 行在业务同事务内以 `operation_id=attemptID` 写入并绑定 store/owner/parent/child/app/topic/resource/event_key/source/result（new/merged/duplicate），每 attempt 消耗 1 单位 proof 预算且随 30 天过期由 Prune 释放，无全局 map；`d1WebhookSink.Enqueue` 对缺失/非法请求凭据 fail-closed，不再自造脱离响应的 UUID。UNKNOWN（含超时、writer_active、窗口外缺失）保持原 HTTP 结果，不盲目重发、不被后续成功追认。
+- R5 HTTP attempt：`newD1Receiver` 为每个请求生成 UUID，同时绑定请求 context 的 ID 与固定上限 64 段的请求内阶段标记（进入取连接、事务已开始、尝试各 rank 的 advisory lock、执行到 proof 阶段、commit/rollback 返回）。这些标记不量化等待时长，也不独立证明某把锁已取得或 proof 已提交；proof 行在业务同事务内以 `operation_id=attemptID` 写入并绑定 store/owner/parent/child/app/topic/resource/event_key/source/result（new/merged/duplicate），每 attempt 消耗 1 单位 proof 预算且随 30 天过期由 Prune 释放，无全局 map；`d1WebhookSink.Enqueue` 对缺失/非法请求凭据 fail-closed，不再自造脱离响应的 UUID。UNKNOWN（含超时、writer_active、窗口外缺失）保持原 HTTP 结果，不盲目重发、不被后续成功追认。
 - 本地 PostgreSQL 17.2（EDB/zonky 二进制，127.0.0.1:55432，仅隔离测试库）定向执行并通过：
   - `TestWHPerfD1D2*`（含既有 11 项及新增 `TestWHPerfD1D2AttemptStageTraceAndRequestBinding`、`AttemptAdvisoryTimeoutUnknown`、`AttemptMissingCredential`、`ConcurrentAttemptIdentityBoundToEvent`、`MaintenanceDeclaresOperations`、`RecoverFenceBeforeTargetLock`、`ExpireRecoverAppFence`、`ClaimReadCoordinationFence`），全部非跳过；
   - `TestWHPerfB1B*` 全量既有淘汰/维修/恢复/跨连接 UNKNOWN 回归通过；
   - `internal/meli TestWHPerfD1D2IsolatedWorkerRealOrderWriter` 通过。
-  - 未在本地重复运行整包全部测试、性能门禁与 A2/A3 基准；不计入 CI 替代。精确最终 HEAD 的 CI 结果待回填，禁止视为复审 PASS。
+  - 未在本地重复运行整包全部测试、性能门禁与 A2/A3 基准；不计入 CI 替代。该轮精确 HEAD `c2574ed8`：[常规 CI](https://github.com/Fan6512/una-seller/actions/runs/50764711513)、[WH-PERF](https://github.com/Fan6512/una-seller/actions/runs/50764711529)（A2/A3 步骤成功）与 [Windows 工作流](https://github.com/Fan6512/una-seller/actions/runs/50764711511)成功；不适用于后续增量，不是生产或原生验收。
 - 遗留限制：读取协调栅栏为隔离保守表锁；清理类维护路径不授予读取租约，租约资格仍由 Claim 在 rank-4 栅栏下终检；生产迁移/角色/旧池排空/Worker 启用仍未授权。
 - `D1_D2_EXIT_HOLD / B1B-05_RESOURCE_HOLD / PRODUCTION_HOLD`，不合并、不部署、不做生产迁移、不切换权限、不排空旧池、不启用 Worker，等待负责人批准。
+
+## Recover 物理键冲突复审整改
+
+- Recover 在读取新操作或原操作的凭据前，仅按一份物理排序计划取得 rank-1 锁。异键仍保留新操作阻塞排他、原操作非阻塞排他；同键（不同 UUID 在相同 rank 哈希碰撞）只取一次非阻塞排他，不降级成阻塞等待。冲突时整笔回滚并返回 `ErrB1BRecoveryFenceBusy`；原操作锁被占用期间，已完成恢复的重放也可能暂时返回该状态，释放后仍按原凭据幂等重放。
+- 定向 PG17 反例 `TestWHPerfD1D2RecoverPhysicalKeyCollision`：两条不同 UUID 固定碰撞，另一连接持有原操作锁时返回 busy，不写凭据、不变账本；释放后同请求成功，重放不重复消耗额度。
+- R5 只保留现有请求内阶段诊断，不扩展监控或采集等待时长；对账以绑定本次尝试的持久凭据为准。
+- [A2/A3 历史失败 50747095794](https://github.com/Fan6512/una-seller/actions/runs/50747095794) 原样保留；具体失败断言和根因仍未确认。后续同阶段成功不冲抵历史失败。
+- 本增量只用于隔离验收；仍需本次精确 HEAD CI 与独立增量复审。生产权限、迁移、Worker、合并及阶段退出均未获授权。
