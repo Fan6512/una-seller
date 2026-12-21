@@ -44,4 +44,12 @@
 
 沿用开发计划阶段3验收：已确认事件零丢失，零错误成功响应、跨店写入、旧授权写入、超额、账本漂移、资源泄漏；正常负载零 UNKNOWN。故障 UNKNOWN 保留原 HTTP 结果，按本次尝试独立核验，禁止盲目重试。测试按增量必要范围运行，保留原失败证据；完成联合实现后执行一次精确 HEAD CI 及独立复审，等待负责人合并批准。不因隔离测试成功绕过 B1B-05、真实角色/旧池、生产激活或阶段4开工审批。
 
-当前裁决：`D1_D2_ISOLATED_DEV_AUTHORIZED / D1_D2_EXIT_NOT_RUN / B1B-05_RESOURCE_HOLD / PRODUCTION_HOLD`。本提交仅登记开工范围，未改运行时代码、未运行专项测试、未生产迁移/部署/切权/排空/启用 Worker。
+当前裁决：`D1_D2_EXIT_HOLD / B1B-05_RESOURCE_HOLD / PRODUCTION_HOLD`。历史隔离实现和测试证据保留；以下增量修正须重新核验精确 HEAD，不构成阶段退出批准。
+
+## 独立复审 7903628744 整改候选
+
+- Worker：新增返回 seller 的最终全局 scope 校验，缩窄 Apply writer，返回 claim/finish/retry 操作身份及开始时间；未确认 claim 单列 UNKNOWN。
+- Discovery：取页前绑定授权世代，持久 pending 页绑定世代，旧页/空页/rewind 终检；为有效候选桶初始化缺失检查点，并在未覆盖准入时复验冷却及读取协调。
+- 批量准入：先统一资源物理锁计划，再准备收据/任务，再取 App32 排他栅栏并更新单桶账本及对账；过期租约 A/D 变化补共享栅栏。补偿抑制先消费 intent 再 finalize，恢复现行 SLA 查询。
+- 接收 attempt 身份由请求 context 绑定，移除无界历史 map；Proof 旧候选表补 ALTER 升级语句。
+- 本增量未在本地运行 Go/PG17（工具链不可用）；原 S-03 用例已调整为明确请求身份。仍须验证完整 HTTP 身份接线、读取协调并发栅栏、Repair/Recover/Prune 的全部等价锁序，以及各 P1 专项反例、DDL 重入与新库初始化。不得将此候选当成已通过复审。

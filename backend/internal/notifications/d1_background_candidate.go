@@ -144,6 +144,9 @@ func (p PostgresInbox) D1ReplayMissedFeedPage(ctx context.Context, appID, topic,
 		if err := b1bLockWriter(ctx, tx); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `SET LOCAL row_security=off`); err != nil {
+			return err
+		}
 		plan := newD1LockPlan()
 		plan.add(b1bRankOperation, "replay:"+appID+":"+topic+":"+credentialStoreID, d1LockExclusive)
 		if err := d1AddAliasScopePlan(plan, aliases, binding.StoreID, d1LockShared); err != nil {
@@ -193,11 +196,8 @@ func (p PostgresInbox) D1ReplayMissedFeedPage(ctx context.Context, appID, topic,
 		if offset != result.Offset || current != revision {
 			return errors.New("missed feed checkpoint changed")
 		}
-		type resolvedEvent struct {
-			event Event
-			scope B1BScope
-		}
-		resolved := make([]resolvedEvent, 0, len(events))
+		admissions := make([]B1BAdmission, 0, len(events))
+		resourcePlan := newD1LockPlan()
 		for _, e := range events {
 			scope, err := resolveScope(ctx, tx, e.UserID)
 			if err != nil {
@@ -208,10 +208,21 @@ func (p PostgresInbox) D1ReplayMissedFeedPage(ctx context.Context, appID, topic,
 			if full.StoreID != binding.StoreID || full.OwnerID != binding.OwnerID || full.ParentID != binding.ParentID {
 				return ErrScope
 			}
-			if err := d1LockResource(ctx, tx, full, e.Topic, e.ResourceID); err != nil {
-				return err
-			}
-			resolved = append(resolved, resolvedEvent{event: e, scope: full})
+			d1AddResourcePlan(resourcePlan, full, e.Topic, e.ResourceID)
+			admissions = append(admissions, B1BAdmission{
+				Scope: full, Topic: e.Topic, ResourceID: e.ResourceID,
+				EventKey: e.Key, Source: "missed_feed", ReceivedAt: e.ReceivedAt,
+				ExpectedAuthRevision: binding.AuthRevision,
+			})
+		}
+		if ok, err := resourcePlan.apply(ctx, tx); err != nil {
+			return err
+		} else if !ok {
+			return ErrD1AppGuardBusy
+		}
+		prepared, err := d1PrepareBatch(ctx, tx, admissions)
+		if err != nil {
+			return err
 		}
 		water, err := b1bAcquireAppExclusive(ctx, tx, appID, intent.Token, intent.Epoch)
 		if err != nil {
@@ -220,15 +231,8 @@ func (p PostgresInbox) D1ReplayMissedFeedPage(ctx context.Context, appID, topic,
 		if water.PreActive+len(events) > water.ActiveLimit {
 			return ErrD1Water
 		}
-		for _, item := range resolved {
-			var outcome B1BAdmitResult
-			if err := b1bAdmitInTxMode(ctx, tx, B1BAdmission{
-				Scope: item.scope, Topic: item.event.Topic, ResourceID: item.event.ResourceID,
-				EventKey: item.event.Key, Source: "missed_feed", ReceivedAt: item.event.ReceivedAt,
-				ExpectedAuthRevision: binding.AuthRevision,
-			}, &outcome, b1bAdmitAppMode{Exclusive: true, IntentToken: intent.Token, IntentEpoch: intent.Epoch}); err != nil {
-				return err
-			}
+		if err := d1ChargeBatch(ctx, tx, prepared, b1bAdmitAppMode{Exclusive: true, IntentToken: intent.Token, IntentEpoch: intent.Epoch}); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE app.meli_missed_feed_replay SET next_offset=$4,
 			revision=revision+1,updated_at=clock_timestamp()
@@ -269,10 +273,82 @@ func d1LockDiscoveryScope(ctx context.Context, tx pgx.Tx, c discoveryCursor, pag
 
 // d1ReserveDiscovery selects one due checkpoint without holding locks across
 // the external search, then reserves it under the writer fence and rank order.
-func (p PostgresInbox) d1ReserveDiscovery(ctx context.Context, appID string) (discoveryCursor, error) {
-	var c discoveryCursor
+type d1DiscoveryCursor struct {
+	discoveryCursor
+	authRevision int64
+}
+
+// d1CheckDiscoveryAuth binds a fetched or persisted page to its original
+// authority, including the empty-page and rewind paths.
+func d1CheckDiscoveryAuth(ctx context.Context, tx pgx.Tx, appID string, c d1DiscoveryCursor) error {
+	if err := checkDiscoveryMapping(ctx, tx, c.DiscoveryScope); err != nil {
+		return err
+	}
+	scope := B1BScope{StoreID: c.StoreID, OwnerID: c.OwnerID, ParentID: c.ParentID,
+		ChildID: c.ChildID, ApplicationID: appID}
+	_, _, err := b1bStoreReady(ctx, tx, scope, c.authRevision)
+	return err
+}
+
+// d1InitializeDiscovery creates missing checkpoints only for verified mappings
+// with an active candidate bucket. Take the complete bounded lock plan before writes.
+func (p PostgresInbox) d1InitializeDiscovery(ctx context.Context, appID string) error {
+	exec := b1bRun(ctx, p.DB, func(tx pgx.Tx) error {
+		if err := b1bLockWriter(ctx, tx); err != nil { return err }
+		if _, err := tx.Exec(ctx, `SET LOCAL row_security=off`); err != nil { return err }
+		rows, err := tx.Query(ctx, `SELECT DISTINCT c.id::text,c.owner_user_id::text,c.seller_id,
+			m.value->>'user_id',m.value->>'site_id',m.value->>'logistic_type'
+			FROM app.meli_store_connections c
+			JOIN app.wh_b1b_bucket b ON b.store_id=c.id AND b.owner_user_id=c.owner_user_id
+			 AND b.application_id=$1 AND b.status='active'
+			CROSS JOIN LATERAL jsonb_array_elements(c.marketplaces) m(value)
+			WHERE c.status='connected' AND c.marketplaces_status='verified'
+			  AND c.seller_id ~ '^[1-9][0-9]{0,29}$'
+			  AND m.value->>'user_id' ~ '^[1-9][0-9]{0,29}$'
+			  AND m.value->>'site_id' ~ '^[A-Z]{3,8}$' AND m.value->>'site_id'<>'CBT'
+			  AND m.value->>'logistic_type' ~ '^[a-z_]{1,40}$'
+			  AND NOT EXISTS (SELECT 1 FROM app.meli_order_discovery d
+			    WHERE d.store_id=c.id AND d.owner_user_id=c.owner_user_id AND d.parent_seller_id=c.seller_id
+			      AND d.application_id=$1 AND d.site_id=m.value->>'site_id'
+			      AND d.logistic_type=m.value->>'logistic_type' AND d.seller_id=m.value->>'user_id')
+			ORDER BY 1,2,3,4,5,6 LIMIT 64`, appID)
+		if err != nil { return err }
+		var scopes []discoveryCursor
+		plan := newD1LockPlan()
+		for rows.Next() {
+			var c discoveryCursor
+			if err := rows.Scan(&c.StoreID,&c.OwnerID,&c.ParentID,&c.ChildID,&c.Site,&c.Logistic); err != nil {
+				rows.Close(); return err
+			}
+			scopes = append(scopes,c)
+			plan.add(b1bRankOperation,d1DiscoveryKey(c),d1LockExclusive)
+			if err := d1AddAliasScopePlan(plan,[]string{c.ParentID,c.ChildID},c.StoreID,d1LockShared); err != nil {
+				rows.Close(); return err
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil { return err }
+		if ok,err := plan.apply(ctx,tx); err != nil { return err } else if !ok { return ErrScopeUnavailable }
+		for _, c := range scopes {
+			if err := checkDiscoveryMapping(ctx,tx,c.DiscoveryScope); err != nil { return err }
+			if _,err := tx.Exec(ctx,`INSERT INTO app.meli_order_discovery
+				(store_id,owner_user_id,parent_seller_id,application_id,site_id,logistic_type,seller_id)
+				VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
+				c.StoreID,c.OwnerID,c.ParentID,appID,c.Site,c.Logistic,c.ChildID); err != nil { return err }
+		}
+		return nil
+	})
+	return exec.Err
+}
+
+func (p PostgresInbox) d1ReserveDiscovery(ctx context.Context, appID string) (d1DiscoveryCursor, error) {
+	var c d1DiscoveryCursor
+	if err := p.d1InitializeDiscovery(ctx, appID); err != nil { return c, err }
 	exec := b1bRun(ctx, p.DB, func(tx pgx.Tx) error {
 		if err := b1bLockWriter(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `SET LOCAL row_security=off`); err != nil {
 			return err
 		}
 		err := tx.QueryRow(ctx, `SELECT d.store_id::text,d.owner_user_id::text,d.parent_seller_id,d.seller_id,
@@ -301,19 +377,33 @@ func (p PostgresInbox) d1ReserveDiscovery(ctx context.Context, appID string) (di
 		if err != nil {
 			return err
 		}
-		if err := d1LockDiscoveryScope(ctx, tx, c, true); err != nil {
+		if err := d1LockDiscoveryScope(ctx, tx, c.discoveryCursor, true); err != nil {
 			return err
 		}
+		if err := checkDiscoveryMapping(ctx, tx, c.DiscoveryScope); err != nil {
+			return err
+		}
+		scope := B1BScope{StoreID: c.StoreID, OwnerID: c.OwnerID, ParentID: c.ParentID, ChildID: c.ChildID, ApplicationID: appID}
+		auth, _, err := b1bStoreReady(ctx, tx, scope, 0)
+		if err != nil {
+			return err
+		}
+		c.authRevision = auth
 		return tx.QueryRow(ctx, `UPDATE app.meli_order_discovery d SET
 			window_from=COALESCE(d.window_from,d.completed_to-interval '30 minutes'),
 			window_to=COALESCE(d.window_to,least(d.completed_to+interval '24 hours',
 			  date_trunc('second',clock_timestamp())-interval '2 minutes')),
-			next_due_at=clock_timestamp()+interval '2 minutes',revision=d.revision+1
+			next_due_at=clock_timestamp()+interval '2 minutes',revision=d.revision+1,
+			next_offset=CASE WHEN d.wh_d1_auth_revision IS DISTINCT FROM $9::bigint THEN 0 ELSE d.next_offset END,
+			pending_ids=CASE WHEN d.wh_d1_auth_revision IS DISTINCT FROM $9::bigint THEN '{}' ELSE d.pending_ids END,
+			pending_count=CASE WHEN d.wh_d1_auth_revision IS DISTINCT FROM $9::bigint THEN 0 ELSE d.pending_count END,
+			pending_more=CASE WHEN d.wh_d1_auth_revision IS DISTINCT FROM $9::bigint THEN false ELSE d.pending_more END,
+			wh_d1_auth_revision=$9
 			WHERE d.store_id=$1 AND d.owner_user_id=$2 AND d.parent_seller_id=$3 AND d.application_id=$4
 			  AND d.site_id=$5 AND d.logistic_type=$6 AND d.seller_id=$7 AND d.revision=$8
 			RETURNING d.window_from,d.window_to,d.next_offset,d.pending_ids,d.pending_count,
 			  d.pending_more,d.revision`,
-			c.StoreID, c.OwnerID, c.ParentID, appID, c.Site, c.Logistic, c.ChildID, c.revision).
+			c.StoreID, c.OwnerID, c.ParentID, appID, c.Site, c.Logistic, c.ChildID, c.revision, auth).
 			Scan(&c.from, &c.to, &c.offset, &c.ids, &c.count, &c.more, &c.revision)
 	})
 	if exec.Err != nil {
@@ -324,15 +414,18 @@ func (p PostgresInbox) d1ReserveDiscovery(ctx context.Context, appID string) (di
 
 // d1DiscoveryAdvance updates the checkpoint only for an already durable prefix
 // under the same rank order; any concurrent revision change fails closed.
-func (p PostgresInbox) d1DiscoveryAdvance(ctx context.Context, appID string, c discoveryCursor, n int, pageOnly bool) error {
+func (p PostgresInbox) d1DiscoveryAdvance(ctx context.Context, appID string, c d1DiscoveryCursor, n int, pageOnly bool) error {
 	exec := b1bRun(ctx, p.DB, func(tx pgx.Tx) error {
 		if err := b1bLockWriter(ctx, tx); err != nil {
 			return err
 		}
-		if err := d1LockDiscoveryScope(ctx, tx, c, true); err != nil {
+		if _, err := tx.Exec(ctx, `SET LOCAL row_security=off`); err != nil {
 			return err
 		}
-		if err := checkDiscoveryMapping(ctx, tx, c.DiscoveryScope); err != nil {
+		if err := d1LockDiscoveryScope(ctx, tx, c.discoveryCursor, true); err != nil {
+			return err
+		}
+		if err := d1CheckDiscoveryAuth(ctx, tx, appID, c); err != nil {
 			return err
 		}
 		remaining := c.ids[n:]
@@ -416,7 +509,7 @@ func (p PostgresInbox) D1DiscoverySweep(ctx context.Context, appID string, searc
 	key := sha256.Sum256([]byte("discovery:" + c.Site + ":" + c.Logistic + ":" + c.to.UTC().Format(time.RFC3339Nano)))
 	eventKey := hex.EncodeToString(key[:])
 	intent, err := p.D1IntentRegister(ctx, d1IntentRequest{AppID: appID, Owner: "discovery",
-		Operation: "discovery:" + c.StoreID, PageKey: d1DiscoveryKey(c), Window: 2 * time.Second})
+		Operation: "discovery:" + c.StoreID, PageKey: d1DiscoveryKey(c.discoveryCursor), Window: 2 * time.Second})
 	if err != nil {
 		return err
 	}
@@ -424,10 +517,13 @@ func (p PostgresInbox) D1DiscoverySweep(ctx context.Context, appID string, searc
 		if err := b1bLockWriter(ctx, tx); err != nil {
 			return err
 		}
-		if err := d1LockDiscoveryScope(ctx, tx, c, true); err != nil {
+		if _, err := tx.Exec(ctx, `SET LOCAL row_security=off`); err != nil {
 			return err
 		}
-		if err := checkDiscoveryMapping(ctx, tx, c.DiscoveryScope); err != nil {
+		if err := d1LockDiscoveryScope(ctx, tx, c.discoveryCursor, true); err != nil {
+			return err
+		}
+		if err := d1CheckDiscoveryAuth(ctx, tx, appID, c); err != nil {
 			return err
 		}
 		var currentRevision int64
@@ -442,6 +538,15 @@ func (p PostgresInbox) D1DiscoverySweep(ctx context.Context, appID string, searc
 		}
 		scope := B1BScope{StoreID: c.StoreID, OwnerID: c.OwnerID, ParentID: c.ParentID,
 			ChildID: c.ChildID, ApplicationID: appID}
+		resourcePlan := newD1LockPlan()
+		for _, id := range batch {
+			d1AddResourcePlan(resourcePlan, scope, "marketplace_orders", id)
+		}
+		if ok, err := resourcePlan.apply(ctx, tx); err != nil {
+			return err
+		} else if !ok {
+			return ErrD1AppGuardBusy
+		}
 		var uncovered []string
 		for _, id := range batch {
 			var covered bool
@@ -461,16 +566,41 @@ func (p PostgresInbox) D1DiscoverySweep(ctx context.Context, appID string, searc
 				continue
 			}
 			uncovered = append(uncovered, id)
-			if err := d1LockResource(ctx, tx, scope, "marketplace_orders", id); err != nil {
-				return err
-			}
 		}
-		auth, ready, err := b1bStoreReady(ctx, tx, scope, 0)
+		auth, ready, err := b1bStoreReady(ctx, tx, scope, c.authRevision)
 		if err != nil {
 			return err
 		}
 		if !ready {
 			return ErrScopeUnavailable
+		}
+		if len(uncovered) > 0 {
+			if err := d1LockCooldown(ctx, tx, scope.StoreID, scope.OwnerID, scope.ParentID, appID); err != nil {
+				return err
+			}
+			var blocked bool
+			if err := tx.QueryRow(ctx, `SELECT
+				EXISTS (SELECT 1 FROM app.meli_order_read_coordination WHERE application_id=$1 AND retry_until>clock_timestamp())
+				OR EXISTS (SELECT 1 FROM app.meli_notification_cooldowns WHERE store_id=$2 AND owner_user_id=$3
+					AND parent_seller_id=$4 AND application_id=$1 AND available_at>clock_timestamp())`,
+				appID, scope.StoreID, scope.OwnerID, scope.ParentID).Scan(&blocked); err != nil {
+				return err
+			}
+			if blocked {
+				return ErrCapacity
+			}
+		}
+		admissions := make([]B1BAdmission, 0, len(uncovered))
+		now := time.Now().UTC()
+		for _, id := range uncovered {
+			admissions = append(admissions, B1BAdmission{
+				Scope: scope, Topic: "marketplace_orders", ResourceID: id, EventKey: eventKey,
+				Source: "compensation", ReceivedAt: now, ExpectedAuthRevision: auth,
+			})
+		}
+		prepared, err := d1PrepareBatch(ctx, tx, admissions)
+		if err != nil {
+			return err
 		}
 		water, err := b1bAcquireAppExclusive(ctx, tx, appID, intent.Token, intent.Epoch)
 		if err != nil {
@@ -479,15 +609,8 @@ func (p PostgresInbox) D1DiscoverySweep(ctx context.Context, appID string, searc
 		if water.PreActive+len(uncovered) > water.ActiveLimit {
 			return ErrD1Water
 		}
-		now := time.Now().UTC()
-		for _, id := range uncovered {
-			var outcome B1BAdmitResult
-			if err := b1bAdmitInTxMode(ctx, tx, B1BAdmission{
-				Scope: scope, Topic: "marketplace_orders", ResourceID: id, EventKey: eventKey,
-				Source: "compensation", ReceivedAt: now, ExpectedAuthRevision: auth,
-			}, &outcome, b1bAdmitAppMode{Exclusive: true, IntentToken: intent.Token, IntentEpoch: intent.Epoch}); err != nil {
-				return err
-			}
+		if err := d1ChargeBatch(ctx, tx, prepared, b1bAdmitAppMode{Exclusive: true, IntentToken: intent.Token, IntentEpoch: intent.Epoch}); err != nil {
+			return err
 		}
 		remaining := c.ids[len(batch):]
 		if remaining == nil {
@@ -521,15 +644,18 @@ func (p PostgresInbox) D1DiscoverySweep(ctx context.Context, appID string, searc
 	return nil
 }
 
-func (p PostgresInbox) d1DiscoveryRewind(ctx context.Context, appID string, c discoveryCursor) error {
+func (p PostgresInbox) d1DiscoveryRewind(ctx context.Context, appID string, c d1DiscoveryCursor) error {
 	exec := b1bRun(ctx, p.DB, func(tx pgx.Tx) error {
 		if err := b1bLockWriter(ctx, tx); err != nil {
 			return err
 		}
-		if err := d1LockDiscoveryScope(ctx, tx, c, true); err != nil {
+		if _, err := tx.Exec(ctx, `SET LOCAL row_security=off`); err != nil {
 			return err
 		}
-		if err := checkDiscoveryMapping(ctx, tx, c.DiscoveryScope); err != nil {
+		if err := d1LockDiscoveryScope(ctx, tx, c.discoveryCursor, true); err != nil {
+			return err
+		}
+		if err := d1CheckDiscoveryAuth(ctx, tx, appID, c); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `UPDATE app.meli_order_discovery
@@ -558,16 +684,27 @@ func (p PostgresInbox) D1CompensationSweep(ctx context.Context, appID string) er
 	}
 	rows, err := p.DB.Query(ctx, `WITH eligible AS (
 		SELECT c.id AS store_id,c.owner_user_id,c.seller_id AS parent_id,
-		       o.seller_id AS child_id,o.order_id,o.shipment_id,o.updated_at,o.shipment_snapshot,o.status,o.logistic_type
+		       o.seller_id AS child_id,o.order_id,o.shipment_id,o.updated_at,o.shipment_snapshot,o.status,o.logistic_type,
+		       CASE WHEN sla.shipment_id=o.shipment_id THEN sla.checked_at END AS sla_checked,
+		       CASE WHEN sla.shipment_id=o.shipment_id THEN sla.sla_status END AS sla_status
 		FROM app.meli_orders o JOIN app.meli_store_connections c ON c.id=o.store_id
-		WHERE c.status='connected' AND c.marketplaces_status='verified'
-		  AND o.status IN ('paid','payment_required','payment_in_process','confirmed')
+		LEFT JOIN app.meli_order_dispatch_sla sla ON
+		  (sla.store_id,sla.site_id,sla.logistic_type,sla.seller_id,sla.order_id)=
+		  (o.store_id,o.site_id,o.logistic_type,o.seller_id,o.order_id)
+		WHERE c.status='connected' AND c.marketplaces_status='verified' AND o.status IN ('paid','payment_required','payment_in_process','confirmed')
 		  AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.marketplaces) m(value)
 		    WHERE m.value->>'user_id'=o.seller_id AND m.value->>'site_id'=o.site_id
 		      AND m.value->>'logistic_type'=o.logistic_type)
 	), candidates AS (
 		SELECT store_id,owner_user_id,parent_id,child_id,'marketplace_orders' AS topic,
-		       order_id AS resource,updated_at AS checked,interval '30 minutes' AS cadence FROM eligible
+		       order_id AS resource,
+		       CASE WHEN status='paid' AND logistic_type='remote'
+		         AND shipment_id ~ '^[1-9][0-9]{0,29}$' AND shipment_snapshot->>'shipment_id'=shipment_id
+		         AND shipment_snapshot->>'status' IN ('pending','handling','ready_to_ship')
+		         AND COALESCE(shipment_snapshot->>'shipped_at','')=''
+		         THEN CASE WHEN sla_status='unavailable' AND sla_checked>=clock_timestamp()-interval '24 hours'
+		           THEN updated_at ELSE least(updated_at,COALESCE(sla_checked,updated_at)) END
+		         ELSE updated_at END AS checked,interval '30 minutes' AS cadence FROM eligible
 		UNION ALL
 		SELECT store_id,owner_user_id,parent_id,child_id,'marketplace_shipments',shipment_id,
 		       CASE WHEN shipment_snapshot->>'shipment_id'=shipment_id
@@ -593,8 +730,7 @@ func (p PostgresInbox) D1CompensationSweep(ctx context.Context, appID string) er
 		ORDER BY store_id,owner_user_id,parent_id,topic,resource,checked ASC NULLS FIRST,child_id
 	)
 	SELECT store_id::text,owner_user_id::text,parent_id,child_id,topic,resource FROM due
-	WHERE NOT EXISTS (SELECT 1 FROM app.meli_order_read_coordination
-		WHERE application_id=$1 AND retry_until>clock_timestamp())
+	WHERE NOT EXISTS (SELECT 1 FROM app.meli_order_read_coordination WHERE application_id=$1 AND retry_until>clock_timestamp())
 	  AND (SELECT count(*) FROM app.meli_notification_jobs WHERE application_id=$1 AND dead_at IS NULL)<32
 	ORDER BY checked ASC NULLS FIRST,store_id,topic,resource LIMIT 8`, appID)
 	if err != nil {
@@ -639,6 +775,12 @@ func (p PostgresInbox) D1CompensationSweep(ctx context.Context, appID string) er
 			if err := b1bLockWriter(ctx, tx); err != nil {
 				return err
 			}
+			if _, err := tx.Exec(ctx, `SET LOCAL row_security=off`); err != nil {
+				return err
+			}
+			if err := d1LockAliases(ctx, tx, []string{c.scope.parentID, c.user}, d1LockShared); err != nil {
+				return err
+			}
 			scope, auth, err := d1ResolveScopeGuarded(ctx, tx, c.user, appID)
 			if err != nil {
 				if errors.Is(err, ErrScope) || errors.Is(err, ErrScopeUnavailable) {
@@ -674,22 +816,27 @@ func (p PostgresInbox) D1CompensationSweep(ctx context.Context, appID string) er
 				scope.StoreID, scope.OwnerID, scope.ParentID, appID, c.topic, c.resource).Scan(&suppress); err != nil {
 				return err
 			}
-			if suppress {
-				return b1bFinalizeIntentTx(ctx, tx, appID, intent.Token, intent.Epoch, "DONE")
+			var prepared []d1PreparedAdmission
+			if !suppress {
+				prepared, err = d1PrepareBatch(ctx, tx, []B1BAdmission{{
+					Scope: scope, Topic: c.topic, ResourceID: c.resource, EventKey: event.Key,
+					Source: "compensation", ReceivedAt: event.ReceivedAt, ExpectedAuthRevision: auth,
+				}})
+				if err != nil {
+					return err
+				}
 			}
 			water, err := b1bAcquireAppExclusive(ctx, tx, appID, intent.Token, intent.Epoch)
 			if err != nil {
 				return err
 			}
-			if water.PreActive+1 > water.ActiveLimit {
-				return ErrD1Water
-			}
-			var outcome B1BAdmitResult
-			if err := b1bAdmitInTxMode(ctx, tx, B1BAdmission{
-				Scope: scope, Topic: c.topic, ResourceID: c.resource, EventKey: event.Key,
-				Source: "compensation", ReceivedAt: event.ReceivedAt, ExpectedAuthRevision: auth,
-			}, &outcome, b1bAdmitAppMode{Exclusive: true, IntentToken: intent.Token, IntentEpoch: intent.Epoch}); err != nil {
-				return err
+			if !suppress {
+				if water.PreActive+1 > water.ActiveLimit {
+					return ErrD1Water
+				}
+				if err := d1ChargeBatch(ctx, tx, prepared, b1bAdmitAppMode{Exclusive: true, IntentToken: intent.Token, IntentEpoch: intent.Epoch}); err != nil {
+					return err
+				}
 			}
 			return b1bFinalizeIntentTx(ctx, tx, appID, intent.Token, intent.Epoch, "DONE")
 		})

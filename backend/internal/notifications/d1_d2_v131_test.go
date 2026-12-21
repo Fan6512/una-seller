@@ -259,18 +259,16 @@ func TestWHPerfD1D2AttemptVerifyIndependentOfLaterSuccess(t *testing.T) {
 	_, proxyInbox := b1bStartCutProxy(t, ctx, p, "before_commit")
 	firstSink := &d1WebhookSink{inbox: proxyInbox}
 	started := time.Now().UTC()
-	err := firstSink.Enqueue(ctx, Event{ApplicationID: testApp, UserID: testChildA, Topic: testOrder,
+	firstAttempt := d1NewUUID()
+	err := firstSink.Enqueue(d1WithAttemptID(ctx, firstAttempt), Event{ApplicationID: testApp, UserID: testChildA, Topic: testOrder,
 		ResourceID: "100", Key: b1bKey('a'), ReceivedAt: started})
 	if !errors.Is(err, errD1AdmissionUnconfirmed) {
 		t.Fatalf("cut admission err=%v", err)
 	}
-	firstAttempt := firstSink.LastAttemptID()
-	if firstAttempt == "" {
-		t.Fatal("missing attempt id")
-	}
 	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1`, testStoreA)
 	secondSink := &d1WebhookSink{inbox: p}
-	if err := secondSink.Enqueue(ctx, Event{ApplicationID: testApp, UserID: testChildA, Topic: testOrder,
+	secondAttempt := d1NewUUID()
+	if err := secondSink.Enqueue(d1WithAttemptID(ctx, secondAttempt), Event{ApplicationID: testApp, UserID: testChildA, Topic: testOrder,
 		ResourceID: "100", Key: b1bKey('a'), ReceivedAt: started}); err != nil {
 		t.Fatalf("retry admission err=%v", err)
 	}
@@ -284,7 +282,7 @@ func TestWHPerfD1D2AttemptVerifyIndependentOfLaterSuccess(t *testing.T) {
 		t.Fatalf("first attempt verify=%+v", verify)
 	}
 	secondVerify := p.B1BVerifyAdmissionAttempt(ctx, B1BAdmissionAttemptVerifyRequest{
-		AttemptID: secondSink.LastAttemptID(), StartedAt: started,
+		AttemptID: secondAttempt, StartedAt: started,
 		Admission: &B1BAdmission{Scope: scope, Topic: testOrder, ResourceID: "100",
 			EventKey: b1bKey('a'), Source: "webhook", ReceivedAt: started},
 	})
@@ -293,7 +291,7 @@ func TestWHPerfD1D2AttemptVerifyIndependentOfLaterSuccess(t *testing.T) {
 	}
 	// Wrong event identity on the same attempt must not be reported as proof.
 	wrong := p.B1BVerifyAdmissionAttempt(ctx, B1BAdmissionAttemptVerifyRequest{
-		AttemptID: secondSink.LastAttemptID(), StartedAt: started,
+		AttemptID: secondAttempt, StartedAt: started,
 		Admission: &B1BAdmission{Scope: scope, Topic: testOrder, ResourceID: "200",
 			EventKey: b1bKey('a'), Source: "webhook", ReceivedAt: started},
 	})

@@ -24,6 +24,8 @@ type D1Worker struct {
 
 type D1WorkerResult struct {
 	Status string // none, finished, superseded, retried, unknown, claim_denied
+	ClaimOpID, FinishOpID, RetryOpID string
+	ClaimStartedAt, FinishStartedAt, RetryStartedAt time.Time
 	Claim  B1BClaimResult
 	Finish B1BFinishResult
 	Retry  B1BRetryResult
@@ -53,12 +55,17 @@ func (w *D1Worker) RunOnce(ctx context.Context, expectedAuth int64) D1WorkerResu
 		return result
 	}
 	claimOp := d1NewUUID()
+	result.ClaimOpID, result.ClaimStartedAt = claimOp, time.Now().UTC()
 	claim := w.inbox.B1BClaim(ctx, B1BClaimRequest{
 		OpID: claimOp, AppID: w.appID, Topics: w.topics, ExpectedAuthRevision: expectedAuth,
 	})
 	result.Claim = claim
 	if claim.State != B1BCommitted {
-		result.Status = "claim_denied"
+		if claim.State == B1BCommitUnknown {
+			result.Status = "unknown"
+		} else {
+			result.Status = "claim_denied"
+		}
 		result.Err = claim.Err
 		return result
 	}
@@ -79,20 +86,22 @@ func (w *D1Worker) RunOnce(ctx context.Context, expectedAuth int64) D1WorkerResu
 	resource, prepareErr := w.handlers[job.Topic](workCtx, job)
 	if prepareErr == nil {
 		if resource.Topic != job.Topic || resource.ResourceID != job.ResourceID ||
-			!ValidResourceID(job.Topic, resource.ResourceID) || resource.Apply == nil {
+			!idPattern.MatchString(resource.SellerID) || !ValidResourceID(job.Topic, resource.ResourceID) || resource.Apply == nil {
 			prepareErr = ErrScope
 		}
 	}
 	if prepareErr == nil {
+		result.FinishOpID, result.FinishStartedAt = d1NewUUID(), time.Now().UTC()
 		finish := w.inbox.B1BFinish(workCtx, B1BFinishRequest{
+			VerifiedSellerID: resource.SellerID,
 			B1BLeaseRequest: B1BLeaseRequest{
-				OpID: d1NewUUID(), JobID: claim.JobID, LeaseToken: claim.LeaseToken,
+				OpID: result.FinishOpID, JobID: claim.JobID, LeaseToken: claim.LeaseToken,
 				BucketID: claim.BucketID, BucketEpoch: claim.Epoch, Scope: B1BScope{
 					StoreID: claim.StoreID, OwnerID: claim.OwnerID, ParentID: claim.ParentID,
 					ChildID: claim.ChildID, ApplicationID: claim.AppID},
 				ClaimedGeneration: claim.Generation, ExpectedAuthRevision: claim.AuthRevision,
 			},
-			Apply: func(ctx context.Context, tx pgx.Tx) error { return resource.Apply(ctx, tx) },
+			Apply: func(ctx context.Context, tx pgx.Tx) error { return resource.Apply(ctx, struct{ LocalWriter }{tx}) },
 		})
 		result.Finish = finish
 		switch finish.State {
@@ -121,9 +130,10 @@ func (w *D1Worker) RunOnce(ctx context.Context, expectedAuth int64) D1WorkerResu
 		result.Err = prepareErr
 		return result
 	}
+	result.RetryOpID, result.RetryStartedAt = d1NewUUID(), time.Now().UTC()
 	req := B1BRetryRequest{
 		B1BLeaseRequest: B1BLeaseRequest{
-			OpID: d1NewUUID(), JobID: claim.JobID, LeaseToken: claim.LeaseToken,
+			OpID: result.RetryOpID, JobID: claim.JobID, LeaseToken: claim.LeaseToken,
 			BucketID: claim.BucketID, BucketEpoch: claim.Epoch, Scope: B1BScope{
 				StoreID: claim.StoreID, OwnerID: claim.OwnerID, ParentID: claim.ParentID,
 				ChildID: claim.ChildID, ApplicationID: claim.AppID},

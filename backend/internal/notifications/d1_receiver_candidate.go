@@ -3,7 +3,6 @@ package notifications
 import (
 	"context"
 	"errors"
-	"sync"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -14,21 +13,18 @@ import (
 type d1WebhookSink struct {
 	inbox PostgresInbox
 
-	mu         sync.Mutex
-	attemptIDs []string
 }
 
 var _ Sink = (*d1WebhookSink)(nil)
 
 var errD1AdmissionUnconfirmed = errors.New("notification admission not confirmed")
 
-func (s *d1WebhookSink) LastAttemptID() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.attemptIDs) == 0 {
-		return ""
-	}
-	return s.attemptIDs[len(s.attemptIDs)-1]
+type d1AttemptContextKey struct{}
+
+// d1WithAttemptID binds an internally generated identifier to one request,
+// not to global sink state. Do not accept this identifier from HTTP headers.
+func d1WithAttemptID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, d1AttemptContextKey{}, id)
 }
 
 func (s *d1WebhookSink) Enqueue(ctx context.Context, event Event) error {
@@ -37,10 +33,13 @@ func (s *d1WebhookSink) Enqueue(ctx context.Context, event Event) error {
 		event.ReceivedAt.IsZero() {
 		return ErrB1BInvalidInput
 	}
-	attemptID := d1NewUUID()
-	s.mu.Lock()
-	s.attemptIDs = append(s.attemptIDs, attemptID)
-	s.mu.Unlock()
+	attemptID, _ := ctx.Value(d1AttemptContextKey{}).(string)
+	if attemptID == "" {
+		attemptID = d1NewUUID()
+	}
+	if !b1bValidUUID(attemptID) {
+		return ErrB1BInvalidInput
+	}
 
 	execution := b1bRun(ctx, s.inbox.DB, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SET LOCAL synchronous_commit=on`); err != nil {

@@ -356,6 +356,13 @@ CREATE TABLE IF NOT EXISTS app.wh_b1b_proof (
     expires_at timestamptz NOT NULL,
     CHECK (expires_at > recorded_at)
 );
+-- Upgrade the stage-2 candidate table in place, preserving existing proofs.
+ALTER TABLE app.wh_b1b_proof
+    ADD COLUMN IF NOT EXISTS event_key text CHECK (event_key IS NULL OR length(event_key)=64),
+    ADD COLUMN IF NOT EXISTS source text CHECK (source IS NULL OR source IN ('webhook','compensation','missed_feed'));
+ALTER TABLE app.wh_b1b_proof DROP CONSTRAINT IF EXISTS wh_b1b_proof_kind_check;
+ALTER TABLE app.wh_b1b_proof ADD CONSTRAINT wh_b1b_proof_kind_check
+    CHECK (kind IN ('claim','finish','retry','repair','recovery','admission'));
 CREATE INDEX IF NOT EXISTS wh_b1b_proof_bucket_idx ON app.wh_b1b_proof(bucket_id);
 CREATE INDEX IF NOT EXISTS wh_b1b_proof_expiry_idx ON app.wh_b1b_proof(resolved,expires_at);
 ALTER TABLE app.meli_notification_inbox
@@ -363,6 +370,8 @@ ALTER TABLE app.meli_notification_inbox
 ALTER TABLE app.meli_notification_jobs
     ADD COLUMN IF NOT EXISTS wh_b1b_bucket_id uuid REFERENCES app.wh_b1b_bucket(id) ON DELETE RESTRICT,
     ADD COLUMN IF NOT EXISTS wh_b1b_auth_revision bigint CHECK (wh_b1b_auth_revision IS NULL OR wh_b1b_auth_revision > 0);
+ALTER TABLE app.meli_order_discovery
+    ADD COLUMN IF NOT EXISTS wh_d1_auth_revision bigint CHECK (wh_d1_auth_revision IS NULL OR wh_d1_auth_revision > 0);
 ALTER TABLE app.meli_store_connections
     ADD COLUMN IF NOT EXISTS wh_b1b_auth_revision bigint NOT NULL DEFAULT 1
         CHECK (wh_b1b_auth_revision > 0);
@@ -873,6 +882,63 @@ func b1bAdmitInTx(ctx context.Context, tx pgx.Tx, a B1BAdmission, out *B1BAdmitR
 // new active job. Never report the returned SQL outcome as an ACK before
 // confirmed COMMIT.
 func b1bAdmitInTxMode(ctx context.Context, tx pgx.Tx, a B1BAdmission, out *B1BAdmitResult, appMode b1bAdmitAppMode) error {
+	if err := b1bPrepareAdmission(ctx, tx, a, out, false); err != nil {
+		return err
+	}
+	if err := b1bChargeAdmission(ctx, tx, a, out, appMode); err != nil {
+		return err
+	}
+	if out.Status == "duplicate" && a.AttemptID == "" {
+		return nil
+	}
+	return b1bAssertBucketConsistent(ctx, tx, out.BucketID)
+}
+
+type d1PreparedAdmission struct {
+	admission B1BAdmission
+	outcome B1BAdmitResult
+}
+
+func d1PrepareBatch(ctx context.Context, tx pgx.Tx, admissions []B1BAdmission) ([]d1PreparedAdmission, error) {
+	prepared := make([]d1PreparedAdmission, 0, len(admissions))
+	for _, a := range admissions {
+		item := d1PreparedAdmission{admission: a}
+		if err := b1bPrepareAdmission(ctx, tx, a, &item.outcome, true); err != nil {
+			return nil, err
+		}
+		prepared = append(prepared, item)
+	}
+	return prepared, nil
+}
+
+func d1ChargeBatch(ctx context.Context, tx pgx.Tx, prepared []d1PreparedAdmission, mode b1bAdmitAppMode) error {
+	// Pages are scoped to one store/app. Refuse a changed bucket set rather
+	// than taking additional ledger locks after the first.
+	bucketID := ""
+	dirty := false
+	for _, item := range prepared {
+		dirty = dirty || item.outcome.Status != "duplicate" || item.admission.AttemptID != ""
+		if bucketID == "" {
+			bucketID = item.outcome.BucketID
+		} else if item.outcome.BucketID != bucketID {
+			return ErrB1BReconcileRequired
+		}
+	}
+	for _, item := range prepared {
+		if err := b1bChargeAdmission(ctx, tx, item.admission, &item.outcome, mode); err != nil {
+			return err
+		}
+	}
+	if bucketID != "" && dirty {
+		return b1bAssertBucketConsistent(ctx, tx, bucketID)
+	}
+	return nil
+}
+
+// b1bPrepareAdmission performs all lower-rank receipt/job mutations before the
+// app guard. For a page, the caller already holds the entire sorted resource
+// plan plus the store/alias set. It must charge all deltas and reconcile before commit.
+func b1bPrepareAdmission(ctx context.Context, tx pgx.Tx, a B1BAdmission, out *B1BAdmitResult, locksHeld bool) error {
 	if err := b1bValidateScope(a.Scope); err != nil {
 		return err
 	}
@@ -888,16 +954,20 @@ func b1bAdmitInTxMode(ctx context.Context, tx pgx.Tx, a B1BAdmission, out *B1BAd
 	if a.ReceivedAt.IsZero() {
 		a.ReceivedAt = time.Now().UTC()
 	}
-	if err := d1LockAliases(ctx, tx, []string{a.Scope.ParentID, a.Scope.ChildID}, d1LockShared); err != nil {
-		return err
-	}
-	if err := b1bLockStoreShared(ctx, tx, a.Scope.StoreID, a.Scope.OwnerID); err != nil {
-		return err
-	}
-	if _, _, err := b1bStoreReady(ctx, tx, a.Scope, a.ExpectedAuthRevision); err != nil {
-		return err
-	}
-	if err := d1LockResource(ctx, tx, a.Scope, a.Topic, a.ResourceID); err != nil {
+	if !locksHeld {
+		if err := d1LockAliases(ctx, tx, []string{a.Scope.ParentID, a.Scope.ChildID}, d1LockShared); err != nil {
+			return err
+		}
+		if err := b1bLockStoreShared(ctx, tx, a.Scope.StoreID, a.Scope.OwnerID); err != nil {
+			return err
+		}
+		if _, _, err := b1bStoreReady(ctx, tx, a.Scope, a.ExpectedAuthRevision); err != nil {
+			return err
+		}
+		if err := d1LockResource(ctx, tx, a.Scope, a.Topic, a.ResourceID); err != nil {
+			return err
+		}
+	} else if _, _, err := b1bStoreReady(ctx, tx, a.Scope, a.ExpectedAuthRevision); err != nil {
 		return err
 	}
 	var bucketID, epoch string
@@ -912,31 +982,6 @@ func b1bAdmitInTxMode(ctx context.Context, tx pgx.Tx, a B1BAdmission, out *B1BAd
 	}
 	out.BucketID, out.Epoch = bucketID, epoch
 	out.NotificationID = a.Scope.ChildID
-
-	attemptUnit := 0
-	if a.AttemptID != "" {
-		attemptUnit = 1
-	}
-	insertAttemptProof := func(result string, b b1bBucket, jobID string, generation int64) error {
-		if a.AttemptID == "" {
-			return nil
-		}
-		var jobArg any
-		if jobID != "" {
-			jobArg = jobID
-		}
-		var genArg any
-		if generation > 0 {
-			genArg = generation
-		}
-		_, err := tx.Exec(ctx, `INSERT INTO app.wh_b1b_proof
-			(operation_id,kind,result,bucket_id,store_id,owner_user_id,application_id,parent_seller_id,
-			 notification_user_id,topic,resource_id,job_id,job_generation,event_key,source,resolved,expires_at)
-			VALUES($1,'admission',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,true,clock_timestamp()+interval '30 days')`,
-			a.AttemptID, result, b.ID, b.StoreID, b.OwnerID, b.AppID, a.Scope.ParentID,
-			a.Scope.ChildID, a.Topic, a.ResourceID, jobArg, genArg, a.EventKey, a.Source)
-		return err
-	}
 
 	tag, err := tx.Exec(ctx, `INSERT INTO app.meli_notification_inbox
 		(store_id,owner_user_id,parent_seller_id,application_id,notification_user_id,
@@ -965,37 +1010,7 @@ func b1bAdmitInTxMode(ctx context.Context, tx pgx.Tx, a B1BAdmission, out *B1BAd
 		if existingBucket != bucketID {
 			return ErrB1BReconcileRequired
 		}
-		if a.AttemptID != "" {
-			b, err := b1bLockBucket(ctx, tx, bucketID)
-			if err != nil {
-				return err
-			}
-			if b.Status != "active" || b.Epoch != epoch {
-				return ErrB1BBucketState
-			}
-			if appMode.Exclusive {
-				if err := b1bRecheckIntentLedger(ctx, tx, a.Scope.ApplicationID, appMode.IntentToken, appMode.IntentEpoch); err != nil {
-					return err
-				}
-			}
-			tag, err = tx.Exec(ctx, `UPDATE app.wh_b1b_bucket SET proof_used=proof_used+1
-				WHERE id=$1 AND status='active' AND epoch=$2
-				  AND proof_limit >= proof_used + proof_normal_reserved + proof_recovery_reserved + 1
-				      + CASE WHEN proof_recovery_reserved > 0 THEN $3::integer ELSE 0 END`,
-				b.ID, b.Epoch, b1bCMinUnits)
-			if err != nil {
-				return err
-			}
-			if tag.RowsAffected() != 1 {
-				return ErrB1BProofCapacity
-			}
-			if err := insertAttemptProof("duplicate", b, "", 0); err != nil {
-				return err
-			}
-			if err := b1bAssertBucketConsistent(ctx, tx, bucketID); err != nil {
-				return err
-			}
-		}
+
 		out.Status = "duplicate"
 		return nil
 	}
@@ -1033,6 +1048,68 @@ func b1bAdmitInTxMode(ctx context.Context, tx pgx.Tx, a B1BAdmission, out *B1BAd
 		}
 		out.Status = "merged"
 	}
+	return nil
+}
+
+func b1bChargeAdmission(ctx context.Context, tx pgx.Tx, a B1BAdmission, out *B1BAdmitResult, appMode b1bAdmitAppMode) error {
+	bucketID, epoch := out.BucketID, out.Epoch
+	attemptUnit := 0
+	if a.AttemptID != "" {
+		attemptUnit = 1
+	}
+	insertAttemptProof := func(result string, b b1bBucket, jobID string, generation int64) error {
+		if a.AttemptID == "" {
+			return nil
+		}
+		var jobArg any
+		if jobID != "" {
+			jobArg = jobID
+		}
+		var genArg any
+		if generation > 0 {
+			genArg = generation
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO app.wh_b1b_proof
+			(operation_id,kind,result,bucket_id,store_id,owner_user_id,application_id,parent_seller_id,
+			 notification_user_id,topic,resource_id,job_id,job_generation,event_key,source,resolved,expires_at)
+			VALUES($1,'admission',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,true,clock_timestamp()+interval '30 days')`,
+			a.AttemptID, result, b.ID, b.StoreID, b.OwnerID, b.AppID, a.Scope.ParentID,
+			a.Scope.ChildID, a.Topic, a.ResourceID, jobArg, genArg, a.EventKey, a.Source)
+		return err
+	}
+
+	if out.Status == "duplicate" {
+		if a.AttemptID != "" {
+			b, err := b1bLockBucket(ctx, tx, bucketID)
+			if err != nil {
+				return err
+			}
+			if b.Status != "active" || b.Epoch != epoch {
+				return ErrB1BBucketState
+			}
+			if appMode.Exclusive {
+				if err := b1bRecheckIntentLedger(ctx, tx, a.Scope.ApplicationID, appMode.IntentToken, appMode.IntentEpoch); err != nil {
+					return err
+				}
+			}
+			tag, err := tx.Exec(ctx, `UPDATE app.wh_b1b_bucket SET proof_used=proof_used+1
+				WHERE id=$1 AND status='active' AND epoch=$2
+				  AND proof_limit >= proof_used + proof_normal_reserved + proof_recovery_reserved + 1
+				      + CASE WHEN proof_recovery_reserved > 0 THEN $3::integer ELSE 0 END`,
+				b.ID, b.Epoch, b1bCMinUnits)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return ErrB1BProofCapacity
+			}
+			if err := insertAttemptProof("duplicate", b, "", 0); err != nil {
+				return err
+			}
+
+		}
+		return nil
+	}
 	newJob := 0
 	if out.JobNew {
 		newJob = 1
@@ -1063,7 +1140,7 @@ func b1bAdmitInTxMode(ctx context.Context, tx pgx.Tx, a B1BAdmission, out *B1BAd
 	} else {
 		officialDelta = 1
 	}
-	tag, err = tx.Exec(ctx, `UPDATE app.wh_b1b_bucket SET
+	tag, err := tx.Exec(ctx, `UPDATE app.wh_b1b_bucket SET
 		official_used=official_used+$2,
 		compensation_used=compensation_used+$3,
 		active_used=active_used+$4,
@@ -1111,9 +1188,7 @@ func b1bAdmitInTxMode(ctx context.Context, tx pgx.Tx, a B1BAdmission, out *B1BAd
 	if err := insertAttemptProof(out.Status, b, jobID, generation); err != nil {
 		return err
 	}
-	if err := b1bAssertBucketConsistent(ctx, tx, bucketID); err != nil {
-		return err
-	}
+
 	return nil
 }
 
@@ -1761,6 +1836,7 @@ type B1BLeaseRequest struct {
 
 type B1BFinishRequest struct {
 	B1BLeaseRequest
+	VerifiedSellerID string // required by D1 worker; legacy isolated callers may omit
 	Apply func(context.Context, pgx.Tx) error
 }
 
@@ -1898,7 +1974,7 @@ func b1bCheckOutcomeReplay(ctx context.Context, tx pgx.Tx, proof B1BProof, req B
 // leased job before any rank-4/5 lock: alias guards and parent row, resource
 // guard, then the job row itself. It returns metadata read without a lock for
 // planning; the locked loader revalidates every identity field.
-func b1bLockJobOrder(ctx context.Context, tx pgx.Tx, req B1BLeaseRequest) (b1bClaimedRow, error) {
+func b1bLockJobOrder(ctx context.Context, tx pgx.Tx, req B1BLeaseRequest, verifiedSeller ...string) (b1bClaimedRow, error) {
 	meta, err := b1bJobMetadata(ctx, tx, req.JobID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -1911,17 +1987,35 @@ func b1bLockJobOrder(ctx context.Context, tx pgx.Tx, req B1BLeaseRequest) (b1bCl
 	if req.Scope.StoreID != "" && req.Scope != scope {
 		return meta, ErrScope
 	}
-	plan := newD1LockPlan()
-	plan.add(b1bRankScope, "alias:"+meta.ParentID, d1LockShared)
-	plan.add(b1bRankScope, "alias:"+meta.ChildID, d1LockShared)
-	plan.add(b1bRankResource, "receipt:"+meta.StoreID+":"+meta.OwnerID+":"+meta.ParentID+":"+
-		meta.AppID+":"+meta.Topic+":"+meta.ResourceID, d1LockExclusive)
-	if ok, err := plan.apply(ctx, tx); err != nil {
+	aliases := []string{meta.ParentID, meta.ChildID}
+	if len(verifiedSeller) > 0 && verifiedSeller[0] != "" {
+		if !idPattern.MatchString(verifiedSeller[0]) {
+			return meta, ErrScope
+		}
+		aliases = append(aliases, verifiedSeller[0])
+	}
+	if err := d1LockAliases(ctx, tx, aliases, d1LockShared); err != nil {
 		return meta, err
-	} else if !ok {
-		return meta, ErrD1AppGuardBusy
+	}
+	if len(verifiedSeller) > 0 && verifiedSeller[0] != "" {
+		// Fail closed if the isolated role cannot see all candidate scopes.
+		if _, err := tx.Exec(ctx, `SET LOCAL row_security=off`); err != nil {
+			return meta, err
+		}
+		for _, seller := range []string{meta.ChildID, verifiedSeller[0]} {
+			found, err := resolveScope(ctx, tx, seller)
+			if err != nil {
+				return meta, err
+			}
+			if found != (storeScope{meta.StoreID, meta.OwnerID, meta.ParentID}) {
+				return meta, ErrScope
+			}
+		}
 	}
 	if err := b1bLockStoreShared(ctx, tx, meta.StoreID, meta.OwnerID); err != nil {
+		return meta, err
+	}
+	if err := d1LockResource(ctx, tx, scope, meta.Topic, meta.ResourceID); err != nil {
 		return meta, err
 	}
 	return meta, nil
@@ -1953,7 +2047,7 @@ func (p PostgresInbox) B1BFinish(ctx context.Context, req B1BFinishRequest) B1BF
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if _, err := b1bLockJobOrder(ctx, tx, req.B1BLeaseRequest); err != nil {
+		if _, err := b1bLockJobOrder(ctx, tx, req.B1BLeaseRequest, req.VerifiedSellerID); err != nil {
 			return err
 		}
 		job, _, err := b1bLoadLeasedJobMeta(ctx, tx, req.B1BLeaseRequest)
@@ -2304,6 +2398,9 @@ func (p PostgresInbox) B1BExpireExhaustedLeases(ctx context.Context, req B1BExpi
 		}
 		if len(jobs) == 0 {
 			return nil
+		}
+		if err := b1bGuardAppShared(ctx, tx, req.AppID); err != nil {
+			return err
 		}
 		bucketIDs := make([]string, 0, len(bucketSet))
 		for id := range bucketSet {
@@ -2799,6 +2896,11 @@ func (p PostgresInbox) B1BRecoverOperation(ctx context.Context, req B1BRecoverRe
 				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 					return err
 				}
+			}
+		}
+		if origErr == nil && original.Kind == "claim" && !original.Resolved {
+			if err := b1bGuardAppShared(ctx, tx, original.AppID); err != nil {
+				return err
 			}
 		}
 		b, err := b1bLockBucket(ctx, tx, req.BucketID)

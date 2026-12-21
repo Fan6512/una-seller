@@ -210,10 +210,16 @@ func d1LockCooldown(ctx context.Context, tx pgx.Tx, storeID, ownerID, parentID, 
 	return nil
 }
 
-func d1LockResource(ctx context.Context, tx pgx.Tx, scope B1BScope, topic, resourceID string) error {
+func d1AddResourcePlan(plan *d1LockPlan, scope B1BScope, topic, resourceID string) {
 	key := "receipt:" + scope.StoreID + ":" + scope.OwnerID + ":" + scope.ParentID + ":" +
 		scope.ApplicationID + ":" + topic + ":" + resourceID
-	ok, err := d1LockKey(ctx, tx, b1bRankResource, key, d1LockExclusive)
+	plan.add(b1bRankResource, key, d1LockExclusive)
+}
+
+func d1LockResource(ctx context.Context, tx pgx.Tx, scope B1BScope, topic, resourceID string) error {
+	plan := newD1LockPlan()
+	d1AddResourcePlan(plan, scope, topic, resourceID)
+	ok, err := plan.apply(ctx, tx)
 	if err != nil {
 		return err
 	}
