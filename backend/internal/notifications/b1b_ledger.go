@@ -787,164 +787,171 @@ func (p PostgresInbox) B1BAdmit(ctx context.Context, a B1BAdmission) B1BAdmitRes
 		if err := b1bLockWriter(ctx, tx); err != nil {
 			return err
 		}
-		if err := b1bValidateScope(a.Scope); err != nil {
-			return err
-		}
-		if !b1bValidSource(a.Source) {
-			return ErrB1BInvalidSource
-		}
-		if !ValidResourceID(a.Topic, a.ResourceID) || len(a.EventKey) != 64 {
-			return ErrB1BInvalidInput
-		}
-		if a.ReceivedAt.IsZero() {
-			a.ReceivedAt = time.Now().UTC()
-		}
-		if err := b1bLockStoreShared(ctx, tx, a.Scope.StoreID, a.Scope.OwnerID); err != nil {
-			return err
-		}
-		if _, _, err := b1bStoreReady(ctx, tx, a.Scope, 0); err != nil {
-			return err
-		}
-		if _, err := b1bLock(ctx, tx, b1bRankResource,
-			"receipt:"+a.Scope.StoreID+":"+a.Scope.OwnerID+":"+a.Scope.ParentID+":"+a.Scope.ApplicationID+":"+a.Topic+":"+a.ResourceID, "exclusive"); err != nil {
-			return err
-		}
-		var bucketID, epoch string
-		err := tx.QueryRow(ctx, `SELECT id::text,epoch::text FROM app.wh_b1b_bucket
-			WHERE store_id=$1 AND owner_user_id=$2 AND application_id=$3 AND status='active'`,
-			a.Scope.StoreID, a.Scope.OwnerID, a.Scope.ApplicationID).Scan(&bucketID, &epoch)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrB1BNoBucket
-		}
-		if err != nil {
-			return err
-		}
-		out.BucketID, out.Epoch = bucketID, epoch
-		out.NotificationID = a.Scope.ChildID
-
-		tag, err := tx.Exec(ctx, `INSERT INTO app.meli_notification_inbox
-			(store_id,owner_user_id,parent_seller_id,application_id,notification_user_id,
-			 topic,resource_id,event_key,source_received_at,source,wh_b1b_bucket_id)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-			ON CONFLICT (store_id,owner_user_id,application_id,notification_user_id,topic,resource_id,event_key)
-			DO NOTHING`, a.Scope.StoreID, a.Scope.OwnerID, a.Scope.ParentID, a.Scope.ApplicationID,
-			a.Scope.ChildID, a.Topic, a.ResourceID, a.EventKey, a.ReceivedAt, a.Source, bucketID)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
-			var existingSource, existingBucket string
-			err := tx.QueryRow(ctx, `SELECT source,COALESCE(wh_b1b_bucket_id::text,'')
-				FROM app.meli_notification_inbox
-				WHERE store_id=$1 AND owner_user_id=$2 AND application_id=$3
-				  AND notification_user_id=$4 AND topic=$5 AND resource_id=$6 AND event_key=$7`,
-				a.Scope.StoreID, a.Scope.OwnerID, a.Scope.ApplicationID, a.Scope.ChildID,
-				a.Topic, a.ResourceID, a.EventKey).Scan(&existingSource, &existingBucket)
-			if err != nil {
-				return err
-			}
-			if (existingSource == "compensation") != (a.Source == "compensation") {
-				return ErrB1BRetentionConflict
-			}
-			if existingBucket != bucketID {
-				return ErrB1BReconcileRequired
-			}
-			out.Status = "duplicate"
-			return nil
-		}
-		out.ReceiptNew = true
-
-		tag, err = tx.Exec(ctx, `INSERT INTO app.meli_notification_jobs
-			(store_id,owner_user_id,parent_seller_id,application_id,notification_user_id,
-			 topic,resource_id,wh_b1b_bucket_id)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8)
-			ON CONFLICT (store_id,owner_user_id,parent_seller_id,application_id,topic,resource_id)
-			WHERE dead_at IS NULL DO NOTHING`, a.Scope.StoreID, a.Scope.OwnerID, a.Scope.ParentID,
-			a.Scope.ApplicationID, a.Scope.ChildID, a.Topic, a.ResourceID, bucketID)
-		if err != nil {
-			return err
-		}
-		jobNew := tag.RowsAffected()
-		if jobNew == 1 {
-			out.JobNew = true
-			out.Status = "new"
-			out.Generation = 1
-		} else {
-			err = tx.QueryRow(ctx, `UPDATE app.meli_notification_jobs
-				SET generation=generation+1,notification_user_id=$5,attempts=0,
-				    pending_since=clock_timestamp(),last_failure=NULL
-				WHERE store_id=$1 AND owner_user_id=$2 AND parent_seller_id=$3
-				  AND application_id=$4 AND topic=$6 AND resource_id=$7
-				  AND dead_at IS NULL AND wh_b1b_bucket_id=$8
-				RETURNING generation`, a.Scope.StoreID, a.Scope.OwnerID, a.Scope.ParentID,
-				a.Scope.ApplicationID, a.Scope.ChildID, a.Topic, a.ResourceID, bucketID).Scan(&out.Generation)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrB1BReconcileRequired
-			}
-			if err != nil {
-				return err
-			}
-			out.Status = "merged"
-		}
-		b, err := b1bLockBucket(ctx, tx, bucketID)
-		if err != nil {
-			return err
-		}
-		if b.Status != "active" || b.Epoch != epoch {
-			return ErrB1BBucketState
-		}
-		officialDelta := 0
-		compDelta := 0
-		if a.Source == "compensation" {
-			compDelta = 1
-		} else {
-			officialDelta = 1
-		}
-		newJob := 0
-		if out.JobNew {
-			newJob = 1
-		}
-		tag, err = tx.Exec(ctx, `UPDATE app.wh_b1b_bucket SET
-			official_used=official_used+$2,
-			compensation_used=compensation_used+$3,
-			active_used=active_used+$4,
-			proof_recovery_reserved=proof_recovery_reserved+$4
-			WHERE id=$1 AND status='active' AND epoch=$5
-			  AND official_limit >= official_used + $2
-			  AND compensation_limit >= compensation_used + $3
-			  AND active_limit >= active_used + $4
-			  AND envelope >= active_used + dead_used + $4
-			  AND proof_limit >= proof_used + proof_normal_reserved + proof_recovery_reserved + $4
-			      + CASE WHEN $4 > 0 THEN $6::integer ELSE 0 END`,
-			bucketID, officialDelta, compDelta, newJob, epoch, b1bCMinUnits)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() != 1 {
-			bNow, gerr := b1bGetBucket(ctx, tx, bucketID)
-			if gerr != nil {
-				return gerr
-			}
-			if bNow.Status != "active" || bNow.Epoch != epoch {
-				return ErrB1BBucketState
-			}
-			if officialDelta == 1 && bNow.OfficialUsed >= bNow.OfficialLimit {
-				return fmt.Errorf("%w: B1B official receipt capacity", ErrCapacity)
-			}
-			if compDelta == 1 && bNow.CompensationUsed >= bNow.CompensationLimit {
-				return fmt.Errorf("%w: B1B compensation receipt capacity", ErrCapacity)
-			}
-			if newJob == 1 && (bNow.ActiveUsed >= bNow.ActiveLimit || bNow.ActiveUsed+bNow.DeadUsed >= bNow.Envelope) {
-				return fmt.Errorf("%w: B1B active/envelope capacity", ErrCapacity)
-			}
-			return ErrB1BProofCapacity
-		}
-		if err := b1bAssertBucketConsistent(ctx, tx, bucketID); err != nil {
-			return err
-		}
-		return nil
+		return b1bAdmitInTx(ctx, tx, a, &out)
 	})
 	return out
+}
+
+// b1bAdmitInTx is the single receipt/job/ledger mutation used by the isolated
+// joint candidate. Caller owns the transaction and holds the writer fence.
+// Never report the returned SQL outcome as an ACK before confirmed COMMIT.
+func b1bAdmitInTx(ctx context.Context, tx pgx.Tx, a B1BAdmission, out *B1BAdmitResult) error {
+	if err := b1bValidateScope(a.Scope); err != nil {
+		return err
+	}
+	if !b1bValidSource(a.Source) {
+		return ErrB1BInvalidSource
+	}
+	if !ValidResourceID(a.Topic, a.ResourceID) || len(a.EventKey) != 64 {
+		return ErrB1BInvalidInput
+	}
+	if a.ReceivedAt.IsZero() {
+		a.ReceivedAt = time.Now().UTC()
+	}
+	if err := b1bLockStoreShared(ctx, tx, a.Scope.StoreID, a.Scope.OwnerID); err != nil {
+		return err
+	}
+	if _, _, err := b1bStoreReady(ctx, tx, a.Scope, 0); err != nil {
+		return err
+	}
+	if _, err := b1bLock(ctx, tx, b1bRankResource,
+		"receipt:"+a.Scope.StoreID+":"+a.Scope.OwnerID+":"+a.Scope.ParentID+":"+a.Scope.ApplicationID+":"+a.Topic+":"+a.ResourceID, "exclusive"); err != nil {
+		return err
+	}
+	var bucketID, epoch string
+	err := tx.QueryRow(ctx, `SELECT id::text,epoch::text FROM app.wh_b1b_bucket
+		WHERE store_id=$1 AND owner_user_id=$2 AND application_id=$3 AND status='active'`,
+		a.Scope.StoreID, a.Scope.OwnerID, a.Scope.ApplicationID).Scan(&bucketID, &epoch)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrB1BNoBucket
+	}
+	if err != nil {
+		return err
+	}
+	out.BucketID, out.Epoch = bucketID, epoch
+	out.NotificationID = a.Scope.ChildID
+
+	tag, err := tx.Exec(ctx, `INSERT INTO app.meli_notification_inbox
+		(store_id,owner_user_id,parent_seller_id,application_id,notification_user_id,
+		 topic,resource_id,event_key,source_received_at,source,wh_b1b_bucket_id)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+		ON CONFLICT (store_id,owner_user_id,application_id,notification_user_id,topic,resource_id,event_key)
+		DO NOTHING`, a.Scope.StoreID, a.Scope.OwnerID, a.Scope.ParentID, a.Scope.ApplicationID,
+		a.Scope.ChildID, a.Topic, a.ResourceID, a.EventKey, a.ReceivedAt, a.Source, bucketID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		var existingSource, existingBucket string
+		err := tx.QueryRow(ctx, `SELECT source,COALESCE(wh_b1b_bucket_id::text,'')
+			FROM app.meli_notification_inbox
+			WHERE store_id=$1 AND owner_user_id=$2 AND application_id=$3
+			  AND notification_user_id=$4 AND topic=$5 AND resource_id=$6 AND event_key=$7`,
+			a.Scope.StoreID, a.Scope.OwnerID, a.Scope.ApplicationID, a.Scope.ChildID,
+			a.Topic, a.ResourceID, a.EventKey).Scan(&existingSource, &existingBucket)
+		if err != nil {
+			return err
+		}
+		if (existingSource == "compensation") != (a.Source == "compensation") {
+			return ErrB1BRetentionConflict
+		}
+		if existingBucket != bucketID {
+			return ErrB1BReconcileRequired
+		}
+		out.Status = "duplicate"
+		return nil
+	}
+	out.ReceiptNew = true
+
+	tag, err = tx.Exec(ctx, `INSERT INTO app.meli_notification_jobs
+		(store_id,owner_user_id,parent_seller_id,application_id,notification_user_id,
+		 topic,resource_id,wh_b1b_bucket_id)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+		ON CONFLICT (store_id,owner_user_id,parent_seller_id,application_id,topic,resource_id)
+		WHERE dead_at IS NULL DO NOTHING`, a.Scope.StoreID, a.Scope.OwnerID, a.Scope.ParentID,
+		a.Scope.ApplicationID, a.Scope.ChildID, a.Topic, a.ResourceID, bucketID)
+	if err != nil {
+		return err
+	}
+	jobNew := tag.RowsAffected()
+	if jobNew == 1 {
+		out.JobNew = true
+		out.Status = "new"
+		out.Generation = 1
+	} else {
+		err = tx.QueryRow(ctx, `UPDATE app.meli_notification_jobs
+			SET generation=generation+1,notification_user_id=$5,attempts=0,
+			    pending_since=clock_timestamp(),last_failure=NULL
+			WHERE store_id=$1 AND owner_user_id=$2 AND parent_seller_id=$3
+			  AND application_id=$4 AND topic=$6 AND resource_id=$7
+			  AND dead_at IS NULL AND wh_b1b_bucket_id=$8
+			RETURNING generation`, a.Scope.StoreID, a.Scope.OwnerID, a.Scope.ParentID,
+			a.Scope.ApplicationID, a.Scope.ChildID, a.Topic, a.ResourceID, bucketID).Scan(&out.Generation)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrB1BReconcileRequired
+		}
+		if err != nil {
+			return err
+		}
+		out.Status = "merged"
+	}
+	b, err := b1bLockBucket(ctx, tx, bucketID)
+	if err != nil {
+		return err
+	}
+	if b.Status != "active" || b.Epoch != epoch {
+		return ErrB1BBucketState
+	}
+	officialDelta := 0
+	compDelta := 0
+	if a.Source == "compensation" {
+		compDelta = 1
+	} else {
+		officialDelta = 1
+	}
+	newJob := 0
+	if out.JobNew {
+		newJob = 1
+	}
+	tag, err = tx.Exec(ctx, `UPDATE app.wh_b1b_bucket SET
+		official_used=official_used+$2,
+		compensation_used=compensation_used+$3,
+		active_used=active_used+$4,
+		proof_recovery_reserved=proof_recovery_reserved+$4
+		WHERE id=$1 AND status='active' AND epoch=$5
+		  AND official_limit >= official_used + $2
+		  AND compensation_limit >= compensation_used + $3
+		  AND active_limit >= active_used + $4
+		  AND envelope >= active_used + dead_used + $4
+		  AND proof_limit >= proof_used + proof_normal_reserved + proof_recovery_reserved + $4
+		      + CASE WHEN $4 > 0 THEN $6::integer ELSE 0 END`,
+		bucketID, officialDelta, compDelta, newJob, epoch, b1bCMinUnits)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		bNow, gerr := b1bGetBucket(ctx, tx, bucketID)
+		if gerr != nil {
+			return gerr
+		}
+		if bNow.Status != "active" || bNow.Epoch != epoch {
+			return ErrB1BBucketState
+		}
+		if officialDelta == 1 && bNow.OfficialUsed >= bNow.OfficialLimit {
+			return fmt.Errorf("%w: B1B official receipt capacity", ErrCapacity)
+		}
+		if compDelta == 1 && bNow.CompensationUsed >= bNow.CompensationLimit {
+			return fmt.Errorf("%w: B1B compensation receipt capacity", ErrCapacity)
+		}
+		if newJob == 1 && (bNow.ActiveUsed >= bNow.ActiveLimit || bNow.ActiveUsed+bNow.DeadUsed >= bNow.Envelope) {
+			return fmt.Errorf("%w: B1B active/envelope capacity", ErrCapacity)
+		}
+		return ErrB1BProofCapacity
+	}
+	if err := b1bAssertBucketConsistent(ctx, tx, bucketID); err != nil {
+		return err
+	}
+	return nil
 }
 
 // b1bAssertBucketConsistent verifies actual rows against the bucket ledger
