@@ -181,7 +181,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
     const activeBatch=(item:CopyBatchStatus)=>item.state==="resolving"||item.state==="copying";
     // The existing monitor is the sole producer. Discover active summaries
     // from the authenticated server, including batches with no local key.
-    const recoverBatches=async(signal:AbortSignal,incomplete:string[]):Promise<boolean>=>{
+    const recoverBatches=async(signal:AbortSignal,incomplete:string[],denied:Set<string>):Promise<boolean>=>{
       if(!copyBatchEnabled||!copyTaskStore)return true;
       const previous=copyTaskStore.getRecoveredBatches();
       const next=new Map<string,CopyBatchStatus>();
@@ -206,7 +206,9 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
       } catch(e) {
         if(stopped)return false;
         if(listingAccessDenied(e)) {
-          for(const item of previous.values())tracker.forget("copy-batch:"+item.request_id);
+          for(const item of previous.values())denied.add(item.request_id);
+          const local=copyTaskStore.getSnapshot().batch;
+          if(local?.id)denied.add(local.request_id);
           copyTaskStore.setRecoveredBatches(new Map());
         } else {
           for(const item of previous.values())incomplete.push("copy-batch:"+item.request_id);
@@ -224,12 +226,12 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           signal.throwIfAborted();
           if(!Array.isArray(page.items)||page.items.length>1)throw new Error("invalid batch lookup");
           const item=page.items[0];
-          if(!item){tracker.forget(id);continue;}
+          if(!item){denied.add(old.request_id);continue;}
           if(!validBatchSummary(item)||item.id!==old.id||item.request_id!==old.request_id)throw new Error("invalid batch identity");
           next.set(item.id,item);
         } catch(e) {
           if(stopped)return false;
-          if(listingAccessDenied(e))tracker.forget(id);
+          if(listingAccessDenied(e))denied.add(old.request_id);
           else {next.set(old.id,old);incomplete.push(id);}
         }
       }
@@ -288,11 +290,15 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         const copyBatch=Array.from({length:Math.min(4,copyEntries.length)},(_,i)=>copyEntries[(start+i)%copyEntries.length]!);
         if(copyBatch.length)copyPollAfter=copyBatch[copyBatch.length-1]!.request_id;
         const copyIncomplete:string[]=[];
+        const deniedBatches=new Set<string>();
         const batch=copyBatchEnabled?copyTaskStore?.getSnapshot().batch:undefined;
         const batchPoll=batch?.id&&batchActive(batch)?copyTaskStore?.requestBatch(batch.request_id,
           entry=>requestCopyBatch(entry,AbortSignal.any([controller!.signal,AbortSignal.timeout(8_000)])))
-          .catch(()=>{copyIncomplete.push("copy-batch:"+batch.request_id);}):undefined;
-        const discoveryPoll=recoverBatches(AbortSignal.any([controller.signal,AbortSignal.timeout(8_000)]),copyIncomplete);
+          .catch(e=>{
+            if(listingAccessDenied(e))deniedBatches.add(batch.request_id);
+            else copyIncomplete.push("copy-batch:"+batch.request_id);
+          }):undefined;
+        const discoveryPoll=recoverBatches(AbortSignal.any([controller.signal,AbortSignal.timeout(8_000)]),copyIncomplete,deniedBatches);
         const copyPoll=Promise.all(copyBatch.map(async entry=>{
           try {
             await copyTaskStore?.requestStatus(entry.request_id,()=>getCopyTask(entry.task_id!,
@@ -323,6 +329,17 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         await batchPoll;
         const discoveryOK=await discoveryPoll;
         if (stopped) return;
+        // Explicit invisibility wins over concurrent reads and stale local
+        // snapshots. Never retain a denied ID through the incomplete path.
+        if(deniedBatches.size&&copyTaskStore) {
+          const recovered=new Map(copyTaskStore.getRecoveredBatches());
+          for(const [id,item] of recovered)if(deniedBatches.has(item.request_id))recovered.delete(id);
+          copyTaskStore.setRecoveredBatches(recovered);
+          for(const requestId of deniedBatches) {
+            tracker.forget("copy-batch:"+requestId);
+            copyTaskStore.forgetConfirmedBatch(requestId);
+          }
+        }
         const groups = new Map<string, ListingSyncTask[]>();
         for (const task of lastListingItems) {
           const key = task.run_id || "task:" + task.id;
@@ -437,7 +454,8 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         }
         const notices = tracker.reconcile(observations);
         const listingIncomplete=listingFailed?[...groups].filter(([,group])=>group.some(tracked)).map(([id])=>id):[];
-        const incompleteIds = [...tracker.incompleteIds(),...listingIncomplete,...copyIncomplete];
+        const incompleteIds = [...tracker.incompleteIds(),...listingIncomplete,...copyIncomplete]
+          .filter(id=>!id.startsWith("copy-batch:")||!deniedBatches.has(id.slice("copy-batch:".length)));
         const incompleteSet = new Set(incompleteIds);
         // publish retains previous confirmed data for incomplete IDs. Keep its
         // corresponding label sources rather than replacing them with partial membership.

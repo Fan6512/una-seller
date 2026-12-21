@@ -295,16 +295,31 @@ export function createCopyTaskStore(accountId: string) {
       if(batch?.request_id!==requestId||batch.id)return;
       saveBatch(undefined,batch.selections);
     },
+    forgetConfirmedBatch(requestId:string) {
+      if(batch?.request_id!==requestId||!batch.id)return;
+      try {
+        if(window.localStorage.getItem(batchKey)!==raw)throw new Error("batch changed");
+        saveBatch(undefined,[]);
+      } catch {
+        // A storage failure must not leave denied business data visible or
+        // permit a new submission before the original local key is checked.
+        batch=undefined;selected=[];
+        batchError="无法清除本机批次记录，请重新打开核实。";
+        publish();
+      }
+    },
     async requestBatch(requestId:string,load:(entry:CopyBatchEntry)=>Promise<CopyBatchStatus>) {
       return serial("batch:"+requestId,async()=>{
         if(!batch||batch.request_id!==requestId||!batchActive(batch))return;
         try {
           const result=await load(batch);
+          if(batch?.request_id!==requestId)return;
           if(!validBatchResult(batch,result))throw new Error("批次响应无法核实，请用原请求恢复");
           const updated={...batch,id:result.id,result,stale:false};
           if(!batch.id)saveBatch(updated,[]);
           else {batch=updated;publish();}
         } catch(error) {
+          if(batch?.request_id!==requestId)throw error;
           batch={...batch,stale:true};
           publish();
           throw error;

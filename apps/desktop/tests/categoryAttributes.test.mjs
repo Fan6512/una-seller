@@ -1488,6 +1488,45 @@ try {
   assert(switchedReads===1&&background.getSnapshot().tasks.length===0&&otherStore.getRecoveredBatches().size===0&&
     taskStore.getRecoveredBatches().size===0,"old account response leaked into new account");
   renderBatch("MLB",false,false);
+  // Same-account revocation must remove a confirmed local batch, not keep
+  // it as incomplete or resurrect it from localStorage. Network failures
+  // still retain the last confirmed view until access is definitively denied.
+  const known={...parentSnapshot(),state:"copying",stats:{...parentSnapshot().stats,active_rows:1,cancelled_rows:0},
+    selections:parentSnapshot().selections.map(row=>row.state==="cancelled"?{...row,state:"pending_identity"}:row)};
+  const knownKey="una-seller:copy-batch:v1:"+batchOwner;
+  localStorage.setItem(knownKey,JSON.stringify({...JSON.parse(batchPosts[0]),id:known.id}));
+  taskStore=createCopyTaskStore(batchOwner);
+  let visibility="allowed", exactReads=0;
+  const knownTaskId="copy-batch:"+known.request_id;
+  window.fetch=async(path,options)=>{
+    const u=new URL(path,location.href);
+    if(u.pathname.endsWith("/copy-batches")&&options.method==="GET") {
+      if(visibility==="offline")throw new TypeError("temporary network failure");
+      if(u.searchParams.get("request_id"))exactReads++;
+      return Response.json({items:visibility==="revoked"?[]:[{...known,selections:null}]});
+    }
+    if(u.pathname.endsWith("/copy-batches/"+known.id)) {
+      assert(options.method==="GET","revocation attempted a mutation");
+      if(visibility==="offline")throw new TypeError("temporary network failure");
+      if(visibility==="revoked")return Response.json({reason_code:"copy_batch_not_found"},{status:404});
+      return Response.json(known);
+    }
+    return existingFetch(path,options);
+  };
+  const knownTask=()=>background.getSnapshot().tasks.find(t=>t.id===knownTaskId);
+  const waitFor=async(predicate)=>{for(let i=0;i<350&&!predicate();i++)await new Promise(resolve=>setTimeout(resolve,20));};
+  renderBatch("MLB",true,false);
+  await waitFor(()=>!!knownTask()&&!!taskStore.getSnapshot().batch?.result);
+  assert(knownTask()&&!knownTask().stale&&taskStore.getSnapshot().batch?.result,"confirmed local batch not recovered");
+  visibility="offline";
+  await waitFor(()=>knownTask()?.stale);
+  assert(knownTask()?.stale&&taskStore.getSnapshot().batch?.result&&localStorage.getItem(knownKey),"network failure discarded confirmed batch");
+  visibility="revoked";
+  await waitFor(()=>!knownTask());
+  assert(exactReads===1&&!knownTask()&&!taskStore.getSnapshot().batch&&!taskStore.getRecoveredBatches().size&&
+    !localStorage.getItem(knownKey)&&batchPosts.length===2&&continuationPosts===1,"revoked batch survived or was replayed");
+  renderBatch("MLB",false,false);
+  assert(!createCopyTaskStore(batchOwner).getSnapshot().batch,"revoked batch resurrected on restart");
   window.fetch=existingFetch;
   // A restored raw batch may normalize to one coordinate. Persist the hand-off before the single POST.
   const fallbackId=crypto.randomUUID(),sole={store_id:batchStoreId,site_id:"MLB",logistic_type:"remote",item_id:"MLB999"};
