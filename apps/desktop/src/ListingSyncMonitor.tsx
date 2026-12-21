@@ -462,7 +462,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         const activeListing=islandTasks.some(task=>!task.id.startsWith("copy"));
         const activeCopy=copyEntries.some(entry=>entry.task_id&&(entry.state===undefined||copyTaskActive(entry.state)))&&copyIncomplete.length===0;
         const pendingImages=copyEntries.some(entry=>entry.state==="completed"&&(entry.last_status?.pending_images??0)>0)&&copyIncomplete.length===0;
-        timer = setTimeout(poll, listingFailed||!discoveryOK||copyIncomplete.length>0 ? 5_000 :
+        timer = setTimeout(poll, !discoveryOK||listingFailed||copyIncomplete.length>0 ? 5_000 :
           activeListing||activeCopy||discovered.some(activeBatch) ? 2_000 : pendingImages ? 10_000 : 5_000);
       } catch {
         if (!stopped && !controller?.signal.aborted) {
