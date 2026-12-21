@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -406,6 +407,602 @@ func TestWHPerfD1D2ReadCoordinationFence(t *testing.T) {
 		t.Fatalf("after writer release: %v", err)
 	}
 	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='91009'`, testStoreA)
+	report, err := p.B1BReconcile(ctx, bucket)
+	if err != nil || !report.Consistent() {
+		t.Fatalf("reconcile=%+v err=%v", report, err)
+	}
+}
+
+type d1TraceSnapshot struct {
+	id     string
+	stages []string
+	proof  string
+	state  string
+}
+
+type d1TracingSink struct {
+	inner *d1WebhookSink
+	done  chan d1TraceSnapshot
+}
+
+func (s *d1TracingSink) Enqueue(ctx context.Context, ev Event) error {
+	err := s.inner.Enqueue(ctx, ev)
+	if tr := d1TraceFrom(ctx); tr != nil {
+		id, stages, proof, state := tr.snapshot()
+		s.done <- d1TraceSnapshot{id: id, stages: stages, proof: proof, state: state}
+	}
+	return err
+}
+
+func d1StageIndex(stages []string, want string) int {
+	for i, s := range stages {
+		if s == want {
+			return i
+		}
+	}
+	return -1
+}
+
+func d1HoldOpLock(t *testing.T, ctx context.Context, p PostgresInbox, opID string) pgx.Tx {
+	t.Helper()
+	tx, err := p.DB.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1::int,$2::int)`,
+		b1bAdvisoryNamespace+b1bRankOperation, b1bHashKey("op:"+opID)); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	return tx
+}
+
+// R5: a successful HTTP attempt records its pool acquisition, advisory lock
+// sequence, durable attempt proof and commit result in request-local state and
+// binds the durable proof to the exact request identity and outcome.
+func TestWHPerfD1D2AttemptStageTraceAndRequestBinding(t *testing.T) {
+	ctx, p := b1bSetup(t)
+	scope := b1bScope(testStoreA, testOwnerA, testParentA, testChildA, testApp)
+	bucket, _ := b1bAllocate(t, ctx, p, scope, 10, 0, 4, 4, 100)
+	const token = "isolated-attempt-trace-token-123456"
+	sink := &d1TracingSink{inner: &d1WebhookSink{inbox: p}, done: make(chan d1TraceSnapshot, 4)}
+	handler, err := newD1Receiver(testApp, token, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	received := time.Now().UTC().Format(time.RFC3339Nano)
+	send := func(id string) (string, d1TraceSnapshot, []byte) {
+		t.Helper()
+		body := fmt.Sprintf(`{"_id":%q,"application_id":%q,"user_id":%q,"topic":%q,"resource":"/marketplace/orders/100","received":%q}`,
+			id, testApp, testChildA, testOrder, received)
+		req := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(body))
+		req.Header.Set(ingressHeader, token)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("delivery %s HTTP=%d", id, w.Code)
+		}
+		attempt := w.Header().Get(d1AttemptResponseHeader)
+		if !b1bValidUUID(attempt) {
+			t.Fatalf("attempt header=%q", attempt)
+		}
+		snap := <-sink.done
+		if snap.id != attempt {
+			t.Fatalf("trace id=%q header=%q", snap.id, attempt)
+		}
+		return attempt, snap, []byte(body)
+	}
+	first, snap, body := send("trace-first")
+	if snap.state != "commit_ok" || snap.proof != "new" {
+		t.Fatalf("first trace=%+v", snap)
+	}
+	order := []string{"pool_acquire", "pool_wait", "tx_begin", "lock:0", "lock:2", "lock:3", "lock:5", "proof:new"}
+	last := -1
+	for _, want := range order {
+		idx := d1StageIndex(snap.stages, want)
+		if idx <= last {
+			t.Fatalf("stage %q missing or out of order in %v", want, snap.stages)
+		}
+		last = idx
+	}
+	parsed, err := parse(strings.NewReader(string(body)), testApp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kind, result, resource, eventKey, source string
+	if err := p.DB.QueryRow(ctx, `SELECT kind,result,resource_id,event_key,source
+		FROM app.wh_b1b_proof WHERE operation_id=$1`, first).Scan(&kind, &result, &resource, &eventKey, &source); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "admission" || result != snap.proof || resource != "100" ||
+		eventKey != parsed.Key || source != "webhook" {
+		t.Fatalf("proof binding kind=%s result=%s resource=%s source=%s", kind, result, resource, source)
+	}
+	// A second HTTP request gets a new credential; its own proof records the
+	// duplicate outcome and the first attempt proof is unchanged.
+	second, snap2, _ := send("trace-first")
+	if second == first || snap2.state != "commit_ok" || snap2.proof != "duplicate" {
+		t.Fatalf("second attempt=%q trace=%+v", second, snap2)
+	}
+	var secondResult string
+	if err := p.DB.QueryRow(ctx, `SELECT result FROM app.wh_b1b_proof WHERE operation_id=$1`, second).Scan(&secondResult); err != nil {
+		t.Fatal(err)
+	}
+	if secondResult != "duplicate" {
+		t.Fatalf("second proof result=%q", secondResult)
+	}
+	if err := p.DB.QueryRow(ctx, `SELECT result FROM app.wh_b1b_proof WHERE operation_id=$1`, first).Scan(&result); err != nil {
+		t.Fatal(err)
+	}
+	if result != "new" {
+		t.Fatalf("first proof changed to %q", result)
+	}
+	report, err := p.B1BReconcile(ctx, bucket)
+	if err != nil || !report.Consistent() {
+		t.Fatalf("reconcile=%+v err=%v", report, err)
+	}
+}
+
+// R5 timeout: an HTTP attempt that times out waiting for an advisory lock must
+// keep its own credential and remain UNKNOWN while a writer is active, then
+// verify as not_committed without being retroactively confirmed by retry.
+func TestWHPerfD1D2AttemptAdvisoryTimeoutUnknown(t *testing.T) {
+	ctx, p := b1bSetup(t)
+	scope := b1bScope(testStoreA, testOwnerA, testParentA, testChildA, testApp)
+	bucket, _ := b1bAllocate(t, ctx, p, scope, 10, 0, 4, 4, 100)
+	const token = "isolated-attempt-timeout-token-1234"
+	sink := &d1TracingSink{inner: &d1WebhookSink{inbox: p}, done: make(chan d1TraceSnapshot, 4)}
+	handler, err := newD1Receiver(testApp, token, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now().UTC()
+	body := fmt.Sprintf(`{"_id":"timeout-first","application_id":%q,"user_id":%q,"topic":%q,"resource":"/marketplace/orders/100","received":%q}`,
+		testApp, testChildA, testOrder, started.Format(time.RFC3339Nano))
+	parsed, err := parse(strings.NewReader(body), testApp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Hold the writer fence exclusively in another connection so the HTTP
+	// attempt blocks at the first advisory lock.
+	blocker, err := p.DB.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = blocker.Rollback(ctx) }()
+	if _, err := blocker.Exec(ctx, `SELECT pg_advisory_xact_lock($1::int,$2::int)`,
+		b1bAdvisoryNamespace+b1bRankWriter, b1bHashKey("wh-perf-v131-writer")); err != nil {
+		t.Fatal(err)
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	req := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(body)).WithContext(reqCtx)
+	req.Header.Set(ingressHeader, token)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	cancel()
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("timeout HTTP=%d", w.Code)
+	}
+	attempt := w.Header().Get(d1AttemptResponseHeader)
+	if !b1bValidUUID(attempt) {
+		t.Fatalf("timeout attempt header=%q", attempt)
+	}
+	snap := <-sink.done
+	if snap.id != attempt || snap.state == "commit_ok" || snap.proof != "" ||
+		d1StageIndex(snap.stages, "pool_acquire") < 0 || d1StageIndex(snap.stages, "tx_begin") < 0 ||
+		d1StageIndex(snap.stages, "lock:0") < 0 {
+		t.Fatalf("timeout trace=%+v", snap)
+	}
+	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.wh_b1b_proof WHERE operation_id=$1`, attempt)
+	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1`, testStoreA)
+	// While the writer fence is held, absence cannot be proven: UNKNOWN.
+	inFlight := p.B1BVerifyAdmissionAttempt(ctx, B1BAdmissionAttemptVerifyRequest{
+		AttemptID: attempt, StartedAt: started,
+		Admission: &B1BAdmission{Scope: scope, Topic: testOrder, ResourceID: "100",
+			EventKey: parsed.Key, Source: "webhook", ReceivedAt: started},
+	})
+	if inFlight.State != B1BCommitUnknown || inFlight.Status != "writer_active" ||
+		!errors.Is(inFlight.Err, ErrB1BRecoveryFenceBusy) {
+		t.Fatalf("in-flight verify=%+v", inFlight)
+	}
+	if err := blocker.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	notCommitted := p.B1BVerifyAdmissionAttempt(ctx, B1BAdmissionAttemptVerifyRequest{
+		AttemptID: attempt, StartedAt: started,
+		Admission: &B1BAdmission{Scope: scope, Topic: testOrder, ResourceID: "100",
+			EventKey: parsed.Key, Source: "webhook", ReceivedAt: started},
+	})
+	if notCommitted.State != B1BCommitted || notCommitted.Status != "not_committed" {
+		t.Fatalf("timeout verify=%+v", notCommitted)
+	}
+	// A separate later attempt succeeds, but the timed-out attempt stays
+	// not_committed and never inherits the later proof.
+	okReq := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(body))
+	okReq.Header.Set(ingressHeader, token)
+	okW := httptest.NewRecorder()
+	handler.ServeHTTP(okW, okReq)
+	if okW.Code != http.StatusOK {
+		t.Fatalf("retry HTTP=%d", okW.Code)
+	}
+	okAttempt := okW.Header().Get(d1AttemptResponseHeader)
+	<-sink.done
+	if okAttempt == attempt {
+		t.Fatal("retry reused attempt identity")
+	}
+	firstAgain := p.B1BVerifyAdmissionAttempt(ctx, B1BAdmissionAttemptVerifyRequest{
+		AttemptID: attempt, StartedAt: started,
+		Admission: &B1BAdmission{Scope: scope, Topic: testOrder, ResourceID: "100",
+			EventKey: parsed.Key, Source: "webhook", ReceivedAt: started},
+	})
+	if firstAgain.State != B1BCommitted || firstAgain.Status != "not_committed" {
+		t.Fatalf("timed-out attempt changed after later success: %+v", firstAgain)
+	}
+	okVerify := p.B1BVerifyAdmissionAttempt(ctx, B1BAdmissionAttemptVerifyRequest{
+		AttemptID: okAttempt, StartedAt: started,
+		Admission: &B1BAdmission{Scope: scope, Topic: testOrder, ResourceID: "100",
+			EventKey: parsed.Key, Source: "webhook", ReceivedAt: started},
+	})
+	if okVerify.State != B1BCommitted || okVerify.Status != "committed" || okVerify.Proof == nil {
+		t.Fatalf("retry verify=%+v", okVerify)
+	}
+	report, err := p.B1BReconcile(ctx, bucket)
+	if err != nil || !report.Consistent() {
+		t.Fatalf("reconcile=%+v err=%v", report, err)
+	}
+}
+
+// R5 negative controls: missing credential inside the retention window is
+// not_committed, outside it is UNKNOWN/expired, and an admission without a
+// request-bound credential is rejected by the sink.
+func TestWHPerfD1D2AttemptMissingCredential(t *testing.T) {
+	ctx, p := b1bSetup(t)
+	scope := b1bScope(testStoreA, testOwnerA, testParentA, testChildA, testApp)
+	_, _ = b1bAllocate(t, ctx, p, scope, 10, 0, 4, 4, 100)
+	started := time.Now().UTC()
+	missing := p.B1BVerifyAdmissionAttempt(ctx, B1BAdmissionAttemptVerifyRequest{
+		AttemptID: d1NewUUID(), StartedAt: started,
+		Admission: &B1BAdmission{Scope: scope, Topic: testOrder, ResourceID: "100",
+			EventKey: b1bKey('z'), Source: "webhook", ReceivedAt: started},
+	})
+	if missing.State != B1BCommitted || missing.Status != "not_committed" {
+		t.Fatalf("missing in-window verify=%+v", missing)
+	}
+	expired := p.B1BVerifyAdmissionAttempt(ctx, B1BAdmissionAttemptVerifyRequest{
+		AttemptID: d1NewUUID(), StartedAt: started.Add(-31 * 24 * time.Hour),
+		Admission: &B1BAdmission{Scope: scope, Topic: testOrder, ResourceID: "100",
+			EventKey: b1bKey('z'), Source: "webhook", ReceivedAt: started},
+	})
+	if expired.State != B1BCommitUnknown || expired.Status != "expired" || !errors.Is(expired.Err, ErrB1BProofExpired) {
+		t.Fatalf("missing out-of-window verify=%+v", expired)
+	}
+	// The sink must not self-generate a detached credential.
+	sink := &d1WebhookSink{inbox: p}
+	ev := Event{ApplicationID: testApp, UserID: testChildA, Topic: testOrder,
+		ResourceID: "/marketplace/orders/100", Key: b1bKey('z'), ReceivedAt: started}
+	if err := sink.Enqueue(ctx, ev); !errors.Is(err, ErrB1BInvalidInput) {
+		t.Fatalf("sink without request credential err=%v", err)
+	}
+}
+
+// R5 concurrent counterexample: two real HTTP attempts for different events
+// must each carry a distinct identity whose durable proof binds only its own
+// resource/event and rejects the other request's identity.
+func TestWHPerfD1D2ConcurrentAttemptIdentityBoundToEvent(t *testing.T) {
+	ctx, p := b1bSetup(t)
+	scope := b1bScope(testStoreA, testOwnerA, testParentA, testChildA, testApp)
+	bucket, _ := b1bAllocate(t, ctx, p, scope, 10, 0, 5, 5, 120)
+	const token = "isolated-attempt-concurrent-token-12"
+	sink := &d1TracingSink{inner: &d1WebhookSink{inbox: p}, done: make(chan d1TraceSnapshot, 8)}
+	handler, err := newD1Receiver(testApp, token, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	received := time.Now().UTC()
+	resources := []string{"600", "601"}
+	bodies := make([]string, len(resources))
+	events := make([]Event, len(resources))
+	for i, res := range resources {
+		bodies[i] = fmt.Sprintf(`{"_id":"conc-%s","application_id":%q,"user_id":%q,"topic":%q,"resource":"/marketplace/orders/%s","received":%q}`,
+			res, testApp, testChildA, testOrder, res, received.Format(time.RFC3339Nano))
+		ev, err := parse(strings.NewReader(bodies[i]), testApp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events[i] = ev
+	}
+	recs := make([]*httptest.ResponseRecorder, len(resources))
+	var wg sync.WaitGroup
+	for i := range resources {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(bodies[i]))
+			req.Header.Set(ingressHeader, token)
+			req.Header.Set(d1AttemptResponseHeader, "client-supplied-ignored")
+			recs[i] = httptest.NewRecorder()
+			handler.ServeHTTP(recs[i], req)
+		}(i)
+	}
+	wg.Wait()
+	snaps := map[string]d1TraceSnapshot{}
+	for i := 0; i < len(resources); i++ {
+		snap := <-sink.done
+		snaps[snap.id] = snap
+	}
+	seen := map[string]bool{}
+	for i, res := range resources {
+		if recs[i].Code != http.StatusOK {
+			t.Fatalf("request %s HTTP=%d", res, recs[i].Code)
+		}
+		attempt := recs[i].Header().Get(d1AttemptResponseHeader)
+		if !b1bValidUUID(attempt) || seen[attempt] {
+			t.Fatalf("attempt %q invalid or reused", attempt)
+		}
+		seen[attempt] = true
+		snap, ok := snaps[attempt]
+		if !ok || snap.state != "commit_ok" || snap.proof != "new" {
+			t.Fatalf("request %s trace=%+v", res, snap)
+		}
+		own := p.B1BVerifyAdmissionAttempt(ctx, B1BAdmissionAttemptVerifyRequest{
+			AttemptID: attempt, StartedAt: received,
+			Admission: &B1BAdmission{Scope: scope, Topic: testOrder, ResourceID: res,
+				EventKey: events[i].Key, Source: "webhook", ReceivedAt: received},
+		})
+		if own.State != B1BCommitted || own.Status != "committed" || own.Proof == nil ||
+			ptrVal(own.Proof.ResourceID) != res || ptrVal(own.Proof.EventKey) != events[i].Key {
+			t.Fatalf("own verify %s=%+v", res, own)
+		}
+		other := p.B1BVerifyAdmissionAttempt(ctx, B1BAdmissionAttemptVerifyRequest{
+			AttemptID: attempt, StartedAt: received,
+			Admission: &B1BAdmission{Scope: scope, Topic: testOrder, ResourceID: resources[1-i],
+				EventKey: events[1-i].Key, Source: "webhook", ReceivedAt: received},
+		})
+		if other.State != B1BConfirmedRollback || !errors.Is(other.Err, ErrB1BOperationConflict) {
+			t.Fatalf("swapped identity verify %s=%+v", res, other)
+		}
+	}
+	report, err := p.B1BReconcile(ctx, bucket)
+	if err != nil || !report.Consistent() {
+		t.Fatalf("reconcile=%+v err=%v", report, err)
+	}
+}
+
+// F-03: Expire and Prune must declare referenced rank-1 operations before
+// touching job/proof rows; holding one of those operations in another
+// connection blocks the whole maintenance transaction without partial deletes.
+func TestWHPerfD1D2MaintenanceDeclaresOperations(t *testing.T) {
+	ctx, p := b1bSetup(t)
+	scope := b1bScope(testStoreA, testOwnerA, testParentA, testChildA, testApp)
+	bucket, epoch := b1bAllocate(t, ctx, p, scope, 10, 2, 4, 4, 100)
+	if r := p.B1BAdmit(ctx, b1bAdmission(scope, "100", b1bKey('a'), "webhook")); r.State != B1BCommitted || r.Status != "new" {
+		t.Fatalf("admit=%+v", r)
+	}
+	jobID := b1bJobID(t, ctx, p, "100")
+	claimOp := b1bTestUUID(4101)
+	claim := p.B1BClaim(ctx, B1BClaimRequest{OpID: claimOp, AppID: testApp, Topics: []string{testOrder},
+		JobID: jobID, Scope: scope, BucketID: bucket, BucketEpoch: epoch, ExpectedAuthRevision: 1})
+	if claim.State != B1BCommitted || claim.Status != "claimed" {
+		t.Fatalf("claim=%+v", claim)
+	}
+	if _, err := p.DB.Exec(ctx, `UPDATE app.meli_notification_jobs SET attempts=8,lease_until=clock_timestamp()-interval '1 second' WHERE id=$1`, jobID); err != nil {
+		t.Fatal(err)
+	}
+	holder := d1HoldOpLock(t, ctx, p, claimOp)
+	ectx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	exp := p.B1BExpireExhaustedLeases(ectx, B1BExpireRequest{AppID: testApp, Topics: []string{testOrder}, Limit: 10})
+	cancel()
+	if exp.State == B1BCommitted || exp.Expired != 0 {
+		t.Fatalf("expire crossed held operation: %+v", exp)
+	}
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs WHERE id=$1 AND dead_at IS NULL AND lease_token IS NOT NULL`, jobID)
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.wh_b1b_proof WHERE operation_id=$1 AND resolved=false`, claimOp)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	exp = p.B1BExpireExhaustedLeases(ctx, B1BExpireRequest{AppID: testApp, Topics: []string{testOrder}, Limit: 10})
+	if exp.State != B1BCommitted || exp.Expired != 1 {
+		t.Fatalf("expire after release=%+v", exp)
+	}
+	// Prune: age the dead job/receipt and add an expired resolved proof.
+	proofOp := b1bTestUUID(4102)
+	if _, err := p.DB.Exec(ctx, `UPDATE app.meli_notification_jobs SET dead_at=clock_timestamp()-interval '31 days' WHERE id=$1`, jobID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.DB.Exec(ctx, `UPDATE app.meli_notification_inbox SET enqueued_at=clock_timestamp()-interval '8 days' WHERE store_id=$1`, testStoreA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.DB.Exec(ctx, `INSERT INTO app.wh_b1b_proof
+		(operation_id,kind,result,bucket_id,store_id,owner_user_id,application_id,resolved,recorded_at,expires_at)
+		VALUES($1,'recovery','old_resolved',$2,$3,$4,$5,true,clock_timestamp()-interval '31 days',clock_timestamp()-interval '30 days')`,
+		proofOp, bucket, testStoreA, testOwnerA, testApp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.DB.Exec(ctx, `UPDATE app.wh_b1b_bucket SET proof_used=proof_used+1 WHERE id=$1`, bucket); err != nil {
+		t.Fatal(err)
+	}
+	holder = d1HoldOpLock(t, ctx, p, proofOp)
+	ectx, cancel = context.WithTimeout(ctx, 250*time.Millisecond)
+	pr := p.B1BPrune(ectx, B1BPruneRequest{Batch: 10})
+	cancel()
+	if pr.State == B1BCommitted || pr.ProofsDeleted != 0 || pr.DeadDeleted != 0 || pr.ReceiptsDeleted != 0 {
+		t.Fatalf("prune crossed held operation: %+v", pr)
+	}
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.wh_b1b_proof WHERE operation_id=$1`, proofOp)
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs WHERE id=$1`, jobID)
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1`, testStoreA)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pr = p.B1BPrune(ctx, B1BPruneRequest{Batch: 10})
+	if pr.State != B1BCommitted || pr.ProofsDeleted != 1 || pr.DeadDeleted != 1 || pr.ReceiptsDeleted != 1 {
+		t.Fatalf("prune after release=%+v", pr)
+	}
+	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.wh_b1b_proof WHERE operation_id=$1`, proofOp)
+	report, err := p.B1BReconcile(ctx, bucket)
+	if err != nil || !report.Consistent() {
+		t.Fatalf("reconcile=%+v err=%v", report, err)
+	}
+}
+
+// F-03: Recovery declares both rank-1 operations in one sorted plan and keeps
+// the original operation as a non-blocking fence before lower-rank locks.
+func TestWHPerfD1D2RecoverFenceBeforeTargetLock(t *testing.T) {
+	ctx, p := b1bSetup(t)
+	scope := b1bScope(testStoreA, testOwnerA, testParentA, testChildA, testApp)
+	bucket, epoch := b1bAllocate(t, ctx, p, scope, 5, 1, 2, 2, 40)
+	if r := p.B1BAdmit(ctx, b1bAdmission(scope, "100", b1bKey('a'), "webhook")); r.State != B1BCommitted {
+		t.Fatalf("admit=%+v", r)
+	}
+	jobID := b1bJobID(t, ctx, p, "100")
+	claimOp := b1bTestUUID(4201)
+	claim := p.B1BClaim(ctx, B1BClaimRequest{OpID: claimOp, AppID: testApp, Topics: []string{testOrder},
+		JobID: jobID, Scope: scope, BucketID: bucket, BucketEpoch: epoch, ExpectedAuthRevision: 1})
+	if claim.State != B1BCommitted || claim.Status != "claimed" {
+		t.Fatalf("claim=%+v", claim)
+	}
+	if _, err := p.DB.Exec(ctx, `UPDATE app.meli_notification_jobs SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1`, jobID); err != nil {
+		t.Fatal(err)
+	}
+	holder := d1HoldOpLock(t, ctx, p, claimOp)
+	recOp := b1bTestUUID(4202)
+	req := B1BRecoverRequest{OpID: recOp, OriginalOperationID: claimOp, OriginalStartedAt: time.Now(),
+		BucketID: bucket, BucketEpoch: epoch, JobID: jobID, JobGeneration: claim.Generation, LeaseToken: claim.LeaseToken}
+	rec := p.B1BRecoverOperation(ctx, req)
+	if rec.State != B1BConfirmedRollback || !errors.Is(rec.Err, ErrB1BRecoveryFenceBusy) {
+		t.Fatalf("recover crossed held operation: %+v", rec)
+	}
+	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.wh_b1b_proof WHERE operation_id=$1`, recOp)
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.wh_b1b_proof WHERE operation_id=$1 AND resolved=false`, claimOp)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rec = p.B1BRecoverOperation(ctx, req)
+	if rec.State != B1BCommitted || rec.Status != "expired_requeued" {
+		t.Fatalf("recover after release=%+v", rec)
+	}
+	report, err := p.B1BReconcile(ctx, bucket)
+	if err != nil || !report.Consistent() {
+		t.Fatalf("reconcile=%+v err=%v", report, err)
+	}
+}
+
+// R3: every ledger A/D change (Expire and terminal Recover) takes the App S
+// fence after lower-rank locks and yields to an active background intent.
+func TestWHPerfD1D2ExpireRecoverAppFence(t *testing.T) {
+	ctx, p := b1bSetup(t)
+	scope := b1bScope(testStoreA, testOwnerA, testParentA, testChildA, testApp)
+	bucket, epoch := b1bAllocate(t, ctx, p, scope, 10, 2, 4, 4, 100)
+	for i, res := range []string{"100", "200"} {
+		if r := p.B1BAdmit(ctx, b1bAdmission(scope, res, b1bKey(byte('a'+i)), "webhook")); r.State != B1BCommitted || r.Status != "new" {
+			t.Fatalf("admit %s=%+v", res, r)
+		}
+	}
+	claimReq := func(n int, job string) B1BClaimRequest {
+		return B1BClaimRequest{OpID: b1bTestUUID(n), AppID: testApp, Topics: []string{testOrder},
+			JobID: job, Scope: scope, BucketID: bucket, BucketEpoch: epoch, ExpectedAuthRevision: 1}
+	}
+	job1, job2 := b1bJobID(t, ctx, p, "100"), b1bJobID(t, ctx, p, "200")
+	c1 := p.B1BClaim(ctx, claimReq(4301, job1))
+	c2 := p.B1BClaim(ctx, claimReq(4302, job2))
+	if c1.State != B1BCommitted || c2.State != B1BCommitted {
+		t.Fatalf("claims=%+v %+v", c1, c2)
+	}
+	if _, err := p.DB.Exec(ctx, `UPDATE app.meli_notification_jobs SET attempts=8,lease_until=clock_timestamp()-interval '1 second' WHERE id IN ($1,$2)`, job1, job2); err != nil {
+		t.Fatal(err)
+	}
+	intent, err := p.D1IntentRegister(ctx, d1IntentRequest{AppID: testApp, Owner: "replay",
+		Operation: "ad-fence", PageKey: "ad-fence", Window: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp := p.B1BExpireExhaustedLeases(ctx, B1BExpireRequest{AppID: testApp, Topics: []string{testOrder}, Limit: 10})
+	if exp.State != B1BConfirmedRollback || !errors.Is(exp.Err, ErrD1IntentYield) {
+		t.Fatalf("expire bypassed app fence: %+v", exp)
+	}
+	recReq := B1BRecoverRequest{OpID: b1bTestUUID(4303), OriginalOperationID: c2.OpID, OriginalStartedAt: time.Now(),
+		BucketID: bucket, BucketEpoch: epoch, JobID: job2, JobGeneration: c2.Generation, LeaseToken: c2.LeaseToken}
+	rec := p.B1BRecoverOperation(ctx, recReq)
+	if rec.State != B1BConfirmedRollback || !errors.Is(rec.Err, ErrD1IntentYield) {
+		t.Fatalf("terminal recover bypassed app fence: %+v", rec)
+	}
+	assertCount(t, ctx, p, 2, `SELECT count(*) FROM app.meli_notification_jobs WHERE dead_at IS NULL AND lease_token IS NOT NULL`)
+	if err := p.D1IntentAbort(ctx, testApp, intent.Token, intent.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	rec = p.B1BRecoverOperation(ctx, recReq)
+	if rec.State != B1BCommitted || rec.Status != "expired_terminal" {
+		t.Fatalf("recover after abort=%+v", rec)
+	}
+	row := b1bBucketRow(t, ctx, p, bucket)
+	if row.ActiveUsed != 1 || row.DeadUsed != 1 {
+		t.Fatalf("after terminal recover=%+v", row)
+	}
+	exp = p.B1BExpireExhaustedLeases(ctx, B1BExpireRequest{AppID: testApp, Topics: []string{testOrder}, Limit: 10})
+	if exp.State != B1BCommitted || exp.Expired != 1 {
+		t.Fatalf("expire after abort=%+v", exp)
+	}
+	row = b1bBucketRow(t, ctx, p, bucket)
+	if row.ActiveUsed != 0 || row.DeadUsed != 2 {
+		t.Fatalf("after expire=%+v", row)
+	}
+	report, err := p.B1BReconcile(ctx, bucket)
+	if err != nil || !report.Consistent() {
+		t.Fatalf("reconcile=%+v err=%v", report, err)
+	}
+}
+
+// R3/read coordination: Claim takes the rank-4 SHARE fence after locking the
+// job in both fresh-claim and idempotent replay paths. A concurrent writer on
+// the coordination table blocks the claim instead of allowing a lease.
+func TestWHPerfD1D2ClaimReadCoordinationFence(t *testing.T) {
+	ctx, p := b1bSetup(t)
+	scope := b1bScope(testStoreA, testOwnerA, testParentA, testChildA, testApp)
+	bucket, epoch := b1bAllocate(t, ctx, p, scope, 10, 0, 4, 4, 100)
+	if r := p.B1BAdmit(ctx, b1bAdmission(scope, "100", b1bKey('a'), "webhook")); r.State != B1BCommitted {
+		t.Fatalf("admit=%+v", r)
+	}
+	jobID := b1bJobID(t, ctx, p, "100")
+	req := B1BClaimRequest{OpID: b1bTestUUID(4401), AppID: testApp, Topics: []string{testOrder},
+		JobID: jobID, Scope: scope, BucketID: bucket, BucketEpoch: epoch, ExpectedAuthRevision: 1}
+	writer, err := p.DB.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Exec(ctx, `LOCK TABLE app.meli_order_read_coordination IN ROW EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	blocked := p.B1BClaim(ctx, req)
+	if blocked.State != B1BConfirmedRollback || !errors.Is(blocked.Err, ErrCapacity) {
+		t.Fatalf("fresh claim crossed coordination writer: %+v", blocked)
+	}
+	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.wh_b1b_proof WHERE operation_id=$1`, req.OpID)
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs WHERE id=$1 AND lease_token IS NULL AND attempts=0`, jobID)
+	if err := writer.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	claim := p.B1BClaim(ctx, req)
+	if claim.State != B1BCommitted || claim.Status != "claimed" {
+		t.Fatalf("claim after release=%+v", claim)
+	}
+	writer, err = p.DB.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Exec(ctx, `LOCK TABLE app.meli_order_read_coordination IN ROW EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	replayBlocked := p.B1BClaim(ctx, req)
+	if replayBlocked.State != B1BConfirmedRollback || !errors.Is(replayBlocked.Err, ErrCapacity) {
+		t.Fatalf("replay claim crossed coordination writer: %+v", replayBlocked)
+	}
+	if err := writer.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	replay := p.B1BClaim(ctx, req)
+	if replay.State != B1BCommitted || replay.Status != "idempotent" || replay.LeaseToken != claim.LeaseToken {
+		t.Fatalf("replay after release=%+v", replay)
+	}
 	report, err := p.B1BReconcile(ctx, bucket)
 	if err != nil || !report.Consistent() {
 		t.Fatalf("reconcile=%+v err=%v", report, err)

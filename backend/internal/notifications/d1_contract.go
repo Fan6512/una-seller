@@ -138,6 +138,7 @@ func (p *d1LockPlan) apply(ctx context.Context, tx pgx.Tx) (bool, error) {
 	for _, k := range keys {
 		mode := p.modes[k]
 		ns := int32(b1bAdvisoryNamespace + k.Rank)
+		d1TraceStage(ctx, fmt.Sprintf("lock:%d", k.Rank))
 		var ok bool
 		var err error
 		switch mode {
@@ -196,6 +197,31 @@ func d1LockAliases(ctx context.Context, tx pgx.Tx, aliases []string, mode d1Lock
 	}
 	if !ok {
 		return ErrScopeUnavailable
+	}
+	return nil
+}
+
+// d1LockOperationIDs declares the complete rank-1 operation set before any
+// lower-rank target row is locked. Callers must pass every referenced
+// operation up front; never acquire another rank-1 key after this call.
+func d1LockOperationIDs(ctx context.Context, tx pgx.Tx, opIDs []string) error {
+	plan := newD1LockPlan()
+	seen := map[string]bool{}
+	for _, id := range opIDs {
+		if id == "" || seen[id] {
+			continue
+		}
+		if !b1bValidUUID(id) {
+			return ErrB1BInvalidInput
+		}
+		seen[id] = true
+		plan.add(b1bRankOperation, "op:"+id, d1LockExclusive)
+	}
+	if len(plan.modes) == 0 {
+		return nil
+	}
+	if _, err := plan.apply(ctx, tx); err != nil {
+		return err
 	}
 	return nil
 }

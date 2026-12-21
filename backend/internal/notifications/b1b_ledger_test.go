@@ -836,9 +836,9 @@ func TestWHPerfB1B02MultiRowExpirePruneRepairAndReconcile(t *testing.T) {
 	if err != nil || report.Consistent() || !strings.Contains(strings.Join(report.Issues, ","), "official_under_count_or_illegal_release") {
 		t.Fatalf("under-count reconcile err=%v report=%+v", err, report)
 	}
-	blocked := p.B1BAdmit(ctx, b1bAdmission(scope, "500", b1bKey('q'), "webhook"))
-	if blocked.State != B1BConfirmedRollback || !errors.Is(blocked.Err, ErrB1BReconcileRequired) {
-		t.Fatalf("mismatch admission not blocked=%+v", blocked)
+	blockedAdmit := p.B1BAdmit(ctx, b1bAdmission(scope, "500", b1bKey('q'), "webhook"))
+	if blockedAdmit.State != B1BConfirmedRollback || !errors.Is(blockedAdmit.Err, ErrB1BReconcileRequired) {
+		t.Fatalf("mismatch admission not blocked=%+v", blockedAdmit)
 	}
 	if _, err := p.DB.Exec(ctx, `UPDATE app.wh_b1b_bucket SET official_used=2 WHERE id=$1`, bucketID); err != nil {
 		t.Fatal(err)

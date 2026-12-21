@@ -61,3 +61,18 @@
 - R5：隔离 HTTP wrapper 在请求 context 和响应 header 绑定内部 UUID，不接受客户头；真实 HTTP 503/200 分别核验证明，增加并发两请求与响应关联的反例，不保留 map。此前 Worker claim/finish/retry 操作 ID 与开始时间继续保留。
 - 新增 Prune/Repair intent 拒绝（含回滚后 D 行存在）、Discovery search 期间跨连接持有 coordination 写锁，以及 HTTP S-03 断链与并发身份专项。尚未在本环境执行 Go/gofmt/PG17（工具链不可用），必须以精确 HEAD CI 为准，不得把本候选当成审查 PASS。
 - `D1_D2_EXIT_HOLD / B1B-05_RESOURCE_HOLD / PRODUCTION_HOLD`，不合并或部署、不改现役 Receiver/Worker/正式迁移/生产权限。
+
+## R3/R5 最终整改候选（2026-12-21，本地 PG17 定向验证）
+
+- 历史失败保留：上一精确 HEAD `a1107934` 的 WH-PERF-01A run `50747095794`（step 7 A2/A3 exit 1，具体 case 仍 UNVERIFIED）与 `0ba50d7c` 的 CI run `50750728658` / WH-PERF-01A `50750728818`（`b1b_ledger_test.go:839` 重复声明 `blocked :=` 导致测试编译失败）均保留，不改写为成功；后者在本候选修复为 `blockedAdmit`（该失败不是业务断言失败，但原 run 仍按失败记录）。
+- F-03 锁序：`B1BExpireExhaustedLeases` 与 `B1BPrune` 先无锁发现候选并一次性声明全部被引用 operation（rank 1，含删除 proof 的 operation_id/original_operation_id 及待删 dead job 的 proof 引用），再锁/删 job(rank 3)、proof、app 栅栏(5a)、桶账本(5c)；DELETE RETURNING 与声明集合不一致时整笔回滚（`ErrB1BReconcileRequired`），不在持有低阶锁后回取 rank 1。`B1BRecoverOperation` 将新操作与原操作放入同一排序物理键计划（原操作为 try-exclusive 非阻塞栅栏，失败返回 `ErrB1BRecoveryFenceBusy`），不再在后续单独取第二个 rank 1。`B1BRepair` 保持先声明单 operation 再锁 job、guard、桶。
+- 读取协调：`B1BClaim` 在新认领与幂等重放两条路径上均在 job 行锁(rank 3)之后、桶锁(5c)之前取 `d1LockReadCoordination`（表 SHARE NOWAIT，冲突 55P03→`ErrCapacity`），并在该栅栏下复核 coordination/cooldown；表 SHARE 保守栅栏跨 app 互斥的生产窄化合同仍未批准。
+- R3 App 栅栏：Expire/Recover 终态/Prune dead job/Repair dead job/Finish/Retry terminal/Admit 新任务的 A/D 变更均取 app shared try-S 并前后双检 intent（既有保持），本轮补 Expire/Recover 的跨连接 intent 拒绝反例。
+- R5 HTTP attempt：`newD1Receiver` 为每个请求生成 UUID，同时绑定请求 context 的 ID 与固定上限 64 段的 request-local trace（记录连接池获取/事务开始、advisory lock 各 rank、attempt proof 结果、commit/rollback 终态）；proof 行在业务同事务内以 `operation_id=attemptID` 写入并绑定 store/owner/parent/child/app/topic/resource/event_key/source/result（new/merged/duplicate），每 attempt 消耗 1 单位 proof 预算且随 30 天过期由 Prune 释放，无全局 map；`d1WebhookSink.Enqueue` 对缺失/非法请求凭据 fail-closed，不再自造脱离响应的 UUID。UNKNOWN（含超时、writer_active、窗口外缺失）保持原 HTTP 结果，不盲目重发、不被后续成功追认。
+- 本地 PostgreSQL 17.2（EDB/zonky 二进制，127.0.0.1:55432，仅隔离测试库）定向执行并通过：
+  - `TestWHPerfD1D2*`（含既有 11 项及新增 `TestWHPerfD1D2AttemptStageTraceAndRequestBinding`、`AttemptAdvisoryTimeoutUnknown`、`AttemptMissingCredential`、`ConcurrentAttemptIdentityBoundToEvent`、`MaintenanceDeclaresOperations`、`RecoverFenceBeforeTargetLock`、`ExpireRecoverAppFence`、`ClaimReadCoordinationFence`），全部非跳过；
+  - `TestWHPerfB1B*` 全量既有淘汰/维修/恢复/跨连接 UNKNOWN 回归通过；
+  - `internal/meli TestWHPerfD1D2IsolatedWorkerRealOrderWriter` 通过。
+  - 未在本地重复运行整包全部测试、性能门禁与 A2/A3 基准；不计入 CI 替代。精确最终 HEAD 的 CI 结果待回填，禁止视为复审 PASS。
+- 遗留限制：读取协调栅栏为隔离保守表锁；清理类维护路径不授予读取租约，租约资格仍由 Claim 在 rank-4 栅栏下终检；生产迁移/角色/旧池排空/Worker 启用仍未授权。
+- `D1_D2_EXIT_HOLD / B1B-05_RESOURCE_HOLD / PRODUCTION_HOLD`，不合并、不部署、不做生产迁移、不切换权限、不排空旧池、不启用 Worker，等待负责人批准。

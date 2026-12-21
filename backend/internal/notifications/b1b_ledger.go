@@ -89,26 +89,34 @@ type B1BExecution struct {
 }
 
 func b1bRun(ctx context.Context, db b1bBeginner, fn func(pgx.Tx) error) B1BExecution {
+	d1TraceStage(ctx, "pool_wait")
 	tx, err := db.Begin(ctx)
 	if err != nil {
+		d1TraceStage(ctx, "begin_error")
 		return B1BExecution{State: B1BConfirmedRollback, Err: err}
 	}
+	d1TraceStage(ctx, "tx_begin")
 	if err := fn(tx); err != nil {
 		rbCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if rbErr := tx.Rollback(rbCtx); rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
+			d1TraceState(ctx, "rollback_unknown")
 			return B1BExecution{State: B1BCommitUnknown, Err: errors.Join(err, rbErr)}
 		}
+		d1TraceState(ctx, "rollback")
 		return B1BExecution{State: B1BConfirmedRollback, Err: err}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {
+			d1TraceState(ctx, "commit_rejected")
 			return B1BExecution{State: B1BConfirmedRollback, Err: err}
 		}
 		// A lost response or cancelled COMMIT cannot prove rollback.
+		d1TraceState(ctx, "commit_unknown")
 		return B1BExecution{State: B1BCommitUnknown, Err: err}
 	}
+	d1TraceState(ctx, "commit_ok")
 	return B1BExecution{State: B1BCommitted}
 }
 
@@ -122,6 +130,7 @@ func b1bHashKey(s string) int32 {
 }
 
 func b1bLock(ctx context.Context, tx pgx.Tx, rank int, key string, mode string) (bool, error) {
+	d1TraceStage(ctx, fmt.Sprintf("lock:%d", rank))
 	keyHash := b1bHashKey(key)
 	switch mode {
 	case "shared":
@@ -1075,6 +1084,9 @@ func b1bChargeAdmission(ctx context.Context, tx pgx.Tx, a B1BAdmission, out *B1B
 			VALUES($1,'admission',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,true,clock_timestamp()+interval '30 days')`,
 			a.AttemptID, result, b.ID, b.StoreID, b.OwnerID, b.AppID, a.Scope.ParentID,
 			a.Scope.ChildID, a.Topic, a.ResourceID, jobArg, genArg, a.EventKey, a.Source)
+		if err == nil {
+			d1TraceProof(ctx, result)
+		}
 		return err
 	}
 
@@ -1568,7 +1580,7 @@ func (p PostgresInbox) B1BClaim(ctx context.Context, req B1BClaimRequest) B1BCla
 			if err := b1bLockStoreShared(ctx, tx, scope.StoreID, scope.OwnerID); err != nil {
 				return err
 			}
-			b, job, auth, err := b1bLoadLeasedJob(ctx, tx, B1BLeaseRequest{
+			job, auth, err := b1bLoadLeasedJobMeta(ctx, tx, B1BLeaseRequest{
 				OpID: req.OpID, JobID: ptrVal(existing.JobID), LeaseToken: ptrVal(existing.LeaseToken),
 				BucketID: existing.BucketID, BucketEpoch: req.BucketEpoch, Scope: scope,
 				ClaimedGeneration: ptrVal64(existing.JobGeneration), ExpectedAuthRevision: req.ExpectedAuthRevision,
@@ -1579,6 +1591,17 @@ func (p PostgresInbox) B1BClaim(ctx context.Context, req B1BClaimRequest) B1BCla
 			if job.Generation != ptrVal64(existing.JobGeneration) ||
 				job.Topic != ptrVal(existing.Topic) || job.ResourceID != ptrVal(existing.ResourceID) {
 				return ErrB1BStaleGeneration
+			}
+			if err := d1LockReadCoordination(ctx, tx); err != nil {
+				return err
+			}
+			b, err := b1bLockLeasedBucket(ctx, tx, B1BLeaseRequest{
+				OpID: req.OpID, JobID: ptrVal(existing.JobID), LeaseToken: ptrVal(existing.LeaseToken),
+				BucketID: existing.BucketID, BucketEpoch: req.BucketEpoch, Scope: scope,
+				ClaimedGeneration: ptrVal64(existing.JobGeneration), ExpectedAuthRevision: req.ExpectedAuthRevision,
+			}, job)
+			if err != nil {
+				return err
 			}
 			var eligible bool
 			if err := tx.QueryRow(ctx, `SELECT j.lease_until=$2::timestamptz
@@ -1710,6 +1733,26 @@ func (p PostgresInbox) B1BClaim(ctx context.Context, req B1BClaimRequest) B1BCla
 				return nil
 			}
 			return cancelErr
+		}
+		// Read coordination is a rank-4 dependency. Take its SHARE fence only
+		// after the job row (rank 3) is locked, then re-check cooldown/current
+		// retry window under that fence before issuing a lease.
+		if err := d1LockReadCoordination(ctx, tx); err != nil {
+			return err
+		}
+		var claimBlocked bool
+		if err := tx.QueryRow(ctx, `SELECT
+			EXISTS (SELECT 1 FROM app.meli_order_read_coordination
+			  WHERE application_id=$1 AND retry_until > clock_timestamp())
+			OR EXISTS (SELECT 1 FROM app.meli_notification_cooldowns
+			  WHERE store_id=$2 AND owner_user_id=$3 AND parent_seller_id=$4
+			    AND application_id=$1 AND available_at > clock_timestamp())`,
+			job.AppID, job.StoreID, job.OwnerID, job.ParentID).Scan(&claimBlocked); err != nil {
+			return err
+		}
+		if claimBlocked {
+			out.Status = "none"
+			return nil
 		}
 		// Final scope/auth verification while holding scope SHARE and job X.
 		scope := B1BScope{StoreID: job.StoreID, OwnerID: job.OwnerID, ParentID: job.ParentID,
@@ -2360,9 +2403,58 @@ func (p PostgresInbox) B1BExpireExhaustedLeases(ctx context.Context, req B1BExpi
 		if limit <= 0 || limit > 500 {
 			limit = 500
 		}
+		// F-03: declare every referenced operation (rank 1) before locking
+		// job rows (rank 3). Discovery is non-locking; after locking, any drift
+		// from the declared candidate set rolls back the whole transaction
+		// instead of acquiring another rank-1 key late.
+		type expiredCandidate struct {
+			generation int64
+			token      string
+			opID       string
+		}
+		declared := map[string]expiredCandidate{}
+		var declaredOps []string
+		drows, err := tx.Query(ctx, `SELECT j.id::text,j.generation,j.lease_token::text,
+			COALESCE((SELECT p.operation_id::text FROM app.wh_b1b_proof p
+			  WHERE p.job_id=j.id AND p.job_generation=j.generation AND p.lease_token=j.lease_token
+			    AND p.kind='claim' AND NOT p.resolved
+			  ORDER BY p.recorded_at DESC LIMIT 1),'')
+			FROM app.meli_notification_jobs j
+			JOIN app.wh_b1b_bucket b ON b.id=j.wh_b1b_bucket_id
+			WHERE j.application_id=$1 AND j.topic=ANY($2::text[]) AND j.dead_at IS NULL
+			  AND j.attempts >= $3 AND j.lease_token IS NOT NULL AND j.lease_until <= clock_timestamp()
+			  AND b.status='active'
+			ORDER BY j.lease_until,j.id LIMIT $4`,
+			req.AppID, req.Topics, b1bMaxAttempts, limit)
+		if err != nil {
+			return err
+		}
+		for drows.Next() {
+			var id, token, opID string
+			var gen int64
+			if err := drows.Scan(&id, &gen, &token, &opID); err != nil {
+				drows.Close()
+				return err
+			}
+			declared[id] = expiredCandidate{generation: gen, token: token, opID: opID}
+			if opID != "" {
+				declaredOps = append(declaredOps, opID)
+			}
+		}
+		drows.Close()
+		if err := drows.Err(); err != nil {
+			return err
+		}
+		if err := d1LockOperationIDs(ctx, tx, declaredOps); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `SELECT j.id::text,j.wh_b1b_bucket_id::text,j.store_id::text,
 			j.owner_user_id::text,j.application_id,j.parent_seller_id,j.notification_user_id,
-			j.topic,j.resource_id,j.generation,j.lease_token::text
+			j.topic,j.resource_id,j.generation,j.lease_token::text,
+			COALESCE((SELECT p.operation_id::text FROM app.wh_b1b_proof p
+			  WHERE p.job_id=j.id AND p.job_generation=j.generation AND p.lease_token=j.lease_token
+			    AND p.kind='claim' AND NOT p.resolved
+			  ORDER BY p.recorded_at DESC LIMIT 1),'')
 			FROM app.meli_notification_jobs j
 			JOIN app.wh_b1b_bucket b ON b.id=j.wh_b1b_bucket_id
 			WHERE j.application_id=$1 AND j.topic=ANY($2::text[]) AND j.dead_at IS NULL
@@ -2381,13 +2473,19 @@ func (p PostgresInbox) B1BExpireExhaustedLeases(ctx context.Context, req B1BExpi
 		bucketSet := map[string]bool{}
 		for rows.Next() {
 			var e expiredRow
-			var bucketID string
+			var bucketID, currentOp string
 			if err := rows.Scan(&e.job.ID, &bucketID, &e.job.StoreID, &e.job.OwnerID,
 				&e.job.AppID, &e.job.ParentID, &e.job.ChildID, &e.job.Topic, &e.job.ResourceID,
-				&e.job.Generation, &e.token); err != nil {
+				&e.job.Generation, &e.token, &currentOp); err != nil {
 				rows.Close()
 				return err
 			}
+			dc, ok := declared[e.job.ID]
+			if !ok || dc.generation != e.job.Generation || dc.token != e.token || dc.opID != currentOp {
+				rows.Close()
+				return ErrB1BReconcileRequired
+			}
+			delete(declared, e.job.ID)
 			e.job.BucketID = bucketID
 			jobs = append(jobs, e)
 			bucketSet[bucketID] = true
@@ -2395,6 +2493,9 @@ func (p PostgresInbox) B1BExpireExhaustedLeases(ctx context.Context, req B1BExpi
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			return err
+		}
+		if len(declared) != 0 {
+			return ErrB1BReconcileRequired
 		}
 		if len(jobs) == 0 {
 			return nil
@@ -2512,6 +2613,69 @@ func (p PostgresInbox) B1BPrune(ctx context.Context, req B1BPruneRequest) B1BPru
 			}
 			return d
 		}
+		// F-03: declare every operation referenced by the cleanup set (rank 1)
+		// before deleting job/proof rows. The DELETE statements below recheck
+		// the same predicates and reject any drift outside the declared set.
+		deadJobIDs := map[string]bool{}
+		expiredProofOps := map[string]bool{}
+		opAdded := map[string]bool{}
+		var declaredOps []string
+		addOp := func(id string) {
+			if id == "" || opAdded[id] {
+				return
+			}
+			opAdded[id] = true
+			declaredOps = append(declaredOps, id)
+		}
+		drows, err := tx.Query(ctx, `SELECT d.id::text, COALESCE(p.operation_id::text,''),
+			COALESCE(p.original_operation_id::text,'')
+			FROM (SELECT j.id FROM app.meli_notification_jobs j
+			      WHERE j.wh_b1b_bucket_id IS NOT NULL AND j.dead_at IS NOT NULL
+			        AND j.dead_at < clock_timestamp()-interval '30 days'
+			        AND NOT EXISTS (SELECT 1 FROM app.wh_b1b_proof q WHERE q.job_id=j.id AND NOT q.resolved)
+			      ORDER BY j.dead_at,j.id LIMIT $1) d
+			LEFT JOIN app.wh_b1b_proof p ON p.job_id=d.id`, limit)
+		if err != nil {
+			return err
+		}
+		for drows.Next() {
+			var jobID, opID, origOpID string
+			if err := drows.Scan(&jobID, &opID, &origOpID); err != nil {
+				drows.Close()
+				return err
+			}
+			deadJobIDs[jobID] = true
+			addOp(opID)
+			addOp(origOpID)
+		}
+		drows.Close()
+		if err := drows.Err(); err != nil {
+			return err
+		}
+		prows, err := tx.Query(ctx, `SELECT operation_id::text,COALESCE(original_operation_id::text,'')
+			FROM app.wh_b1b_proof
+			WHERE resolved AND expires_at <= clock_timestamp()
+			ORDER BY expires_at,operation_id LIMIT $1`, limit)
+		if err != nil {
+			return err
+		}
+		for prows.Next() {
+			var opID, origOpID string
+			if err := prows.Scan(&opID, &origOpID); err != nil {
+				prows.Close()
+				return err
+			}
+			expiredProofOps[opID] = true
+			addOp(opID)
+			addOp(origOpID)
+		}
+		prows.Close()
+		if err := prows.Err(); err != nil {
+			return err
+		}
+		if err := d1LockOperationIDs(ctx, tx, declaredOps); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `WITH doomed AS (
 			SELECT id FROM app.meli_notification_inbox
 			WHERE wh_b1b_bucket_id IS NOT NULL
@@ -2551,16 +2715,21 @@ func (p PostgresInbox) B1BPrune(ctx context.Context, req B1BPruneRequest) B1BPru
 			ORDER BY j.dead_at,j.id LIMIT $1 FOR UPDATE SKIP LOCKED
 		)
 		DELETE FROM app.meli_notification_jobs j USING doomed d WHERE j.id=d.id
-		RETURNING j.wh_b1b_bucket_id::text,j.application_id`, limit)
+		RETURNING j.id::text,j.wh_b1b_bucket_id::text,j.application_id`, limit)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
-			var bucketID, appID string
-			if err := rows.Scan(&bucketID, &appID); err != nil {
+			var jobID, bucketID, appID string
+			if err := rows.Scan(&jobID, &bucketID, &appID); err != nil {
 				rows.Close()
 				return err
 			}
+			if !deadJobIDs[jobID] {
+				rows.Close()
+				return ErrB1BReconcileRequired
+			}
+			delete(deadJobIDs, jobID)
 			get(bucketID).dead++
 			deadApps = append(deadApps, appID)
 			out.DeadDeleted++
@@ -2569,28 +2738,39 @@ func (p PostgresInbox) B1BPrune(ctx context.Context, req B1BPruneRequest) B1BPru
 		if err := rows.Err(); err != nil {
 			return err
 		}
+		if len(deadJobIDs) != 0 {
+			return ErrB1BReconcileRequired
+		}
 		rows, err = tx.Query(ctx, `WITH doomed AS (
 			SELECT operation_id FROM app.wh_b1b_proof
 			WHERE resolved AND expires_at <= clock_timestamp()
 			ORDER BY expires_at,operation_id LIMIT $1 FOR UPDATE SKIP LOCKED
 		)
 		DELETE FROM app.wh_b1b_proof p USING doomed d WHERE p.operation_id=d.operation_id
-		RETURNING p.bucket_id::text`, limit)
+		RETURNING p.operation_id::text,p.bucket_id::text`, limit)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
-			var bucketID string
-			if err := rows.Scan(&bucketID); err != nil {
+			var opID, bucketID string
+			if err := rows.Scan(&opID, &bucketID); err != nil {
 				rows.Close()
 				return err
 			}
+			if !expiredProofOps[opID] {
+				rows.Close()
+				return ErrB1BReconcileRequired
+			}
+			delete(expiredProofOps, opID)
 			get(bucketID).proof++
 			out.ProofsDeleted++
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			return err
+		}
+		if len(expiredProofOps) != 0 {
+			return ErrB1BReconcileRequired
 		}
 		ids := make([]string, 0, len(deltas))
 		for id := range deltas {
@@ -2849,7 +3029,13 @@ func (p PostgresInbox) B1BRecoverOperation(ctx context.Context, req B1BRecoverRe
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		ok, err := b1bLock(ctx, tx, b1bRankOperation, "op:"+req.OriginalOperationID, "try")
+		// Declare both rank-1 operation keys in one sorted plan before any
+		// rank-2/3 target lock: the new recovery op may wait, the original op
+		// stays a non-blocking fence so an in-flight writer is never waited on.
+		opPlan := newD1LockPlan()
+		opPlan.add(b1bRankOperation, "op:"+req.OpID, d1LockExclusive)
+		opPlan.add(b1bRankOperation, "op:"+req.OriginalOperationID, d1LockTryExclusive)
+		ok, err := opPlan.apply(ctx, tx)
 		if err != nil {
 			return err
 		}
