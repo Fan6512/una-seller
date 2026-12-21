@@ -11,6 +11,9 @@ END;
 $$;
 CREATE UNIQUE INDEX IF NOT EXISTS meli_copy_batch_one_successor_idx
     ON app.meli_copy_batches(owner_user_id,parent_batch_id) WHERE parent_batch_id IS NOT NULL;
+-- Active recovery reads this bounded-by-owner subset instead of scanning history.
+CREATE INDEX IF NOT EXISTS meli_copy_batches_owner_active_idx
+    ON app.meli_copy_batches(owner_user_id,created_at DESC,id) WHERE state IN ('resolving','copying');
 CREATE OR REPLACE FUNCTION app.meli_copy_batch_parent_immutable()
 RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,app AS $$
 BEGIN
@@ -50,6 +53,39 @@ BEGIN
         chain := array_append(chain,current_id);
         current_id := prior;
     END LOOP;
+    -- A successor is permitted only when every ancestor row has a proven
+    -- terminal outcome. Missing/unknown siblings must not consume the one
+    -- allowed successor, even when a direct DML writer supplies a valid row.
+    IF EXISTS (
+        SELECT 1 FROM app.meli_copy_batch_selections src
+        LEFT JOIN app.meli_copy_batch_groups g
+          ON g.owner_user_id=src.owner_user_id AND g.batch_id=src.batch_id AND g.id=src.group_id
+        LEFT JOIN app.meli_copy_tasks t
+          ON t.owner_user_id=src.owner_user_id AND t.batch_id=src.batch_id AND t.batch_group_id=src.group_id AND t.task_kind='batch_group_copy'
+        LEFT JOIN app.meli_copy_batch_group_evidence e
+          ON e.owner_user_id=g.owner_user_id AND e.batch_id=g.batch_id AND e.group_id=g.id
+        WHERE src.owner_user_id=p_owner AND src.batch_id=ANY(chain[2:4])
+          AND NOT COALESCE((
+            src.evidence_version=1 AND src.identity_evidence IS NOT NULL AND src.evidence_digest IS NOT NULL
+            AND g.evidence_digest IS NOT NULL
+            AND COALESCE(g.planning_evidence_version,e.evidence_version)=1
+            AND COALESCE(g.planning_identity_evidence,e.identity_evidence) IS NOT NULL
+            AND (
+                (src.state='grouped' AND g.state='completed' AND t.state='completed')
+                OR (src.state='cancelled' AND src.reason_code='user_cancelled'
+                    AND g.state='cancelled' AND t.state='cancelled' AND t.product_id IS NULL
+                    AND app.meli_copy_batch_partition_is_active(p_owner,src.batch_id,src.merchant_id))
+            )
+          ),false)
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='copy batch continuation has unproven ancestor rows';
+    END IF;
+    -- Membership is already checked below in the child-to-parent direction.
+    -- The reverse cardinality check disallows omitting a safe cancelled row.
+    IF (SELECT count(*) FROM app.meli_copy_batch_selections WHERE owner_user_id=p_owner AND batch_id=p_batch)
+       <> (SELECT count(*) FROM app.meli_copy_batch_selections WHERE owner_user_id=p_owner AND batch_id=parent AND state='cancelled') THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='copy batch continuation must cover all cancelled parent rows';
+    END IF;
     IF EXISTS (
         SELECT 1 FROM app.meli_copy_tasks t WHERE t.owner_user_id=p_owner AND t.batch_id=ANY(chain[2:4])
         AND (t.state IN ('queued','running','retry_wait') OR t.settlement_reason IS NOT NULL OR t.lease_token IS NOT NULL)

@@ -117,7 +117,7 @@ export function createRunNoticeTracker(initial: Partial<RunNoticeState> = {}, no
     }
     return notices;
   }
-  return {reconcile,incompleteIds:()=>[...missing.keys()],keys:():RunNoticeState=>({
+  return {reconcile,forget:retire,incompleteIds:()=>[...missing.keys()],keys:():RunNoticeState=>({
     active:[...active],terminal:[...terminal],attention:[...attention],
     members:[...members].map(([id,ids])=>[id,[...ids]]),missingSince:[...missing],
   })};

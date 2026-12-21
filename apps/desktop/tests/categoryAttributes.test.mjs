@@ -1350,9 +1350,12 @@ try {
     }
     if(route.endsWith("/copy-batches/capabilities"))return Response.json({history:true,control:true,admit:true,execute:true,store_ids:[batchStoreId]});
     if(route.endsWith("/copy-batches")&&options.method==="GET") {
-      const key=new URL(path,location.href).searchParams.get("request_id");
-      if(key)return Response.json({items:child?.request_id===key?[child]:[]});
-      return Response.json({items:[{...parentSnapshot(),selections:null}]});
+      const params=new URL(path,location.href).searchParams;
+      const key=params.get("request_id");
+      const parent={...parentSnapshot(),selections:null};
+      if(key)return Response.json({items:child?.request_id===key?[child]:parent.request_id===key?[parent]:[]});
+      if(params.get("active")==="true")return Response.json({items:[...(!cancelPosts?[parent]:[]),...(child?[{...child,selections:null}]:[])]});
+      return Response.json({items:[parent]});
     }
     if(route.endsWith("/"+childId)&&child)return Response.json(child);
     if(route.endsWith("/"+batchId+"/continue")){
@@ -1439,6 +1442,53 @@ try {
   await click(".copy-batch-history button:not(:disabled)","上一批次");
   await loaded(".copy-batch-history button","后继批次");
   assert(continuationPosts===1&&singlePosts.length===0,"history jump submitted another copy");
+  // A clean device discovers all active pages without submitting a request.
+  renderBatch("MLB",false,false);
+  localStorage.removeItem("una-seller:copy-batch:v1:"+batchOwner);
+  taskStore=createCopyTaskStore(batchOwner);
+  const existingFetch=window.fetch;
+  const other={...child,id:crypto.randomUUID(),request_id:crypto.randomUUID(),parent_batch_id:null};
+  let pages=0;
+  window.fetch=async(path,options)=>{
+    const u=new URL(path,location.href);
+    if(u.pathname.endsWith("/copy-batches")&&u.searchParams.get("active")==="true") {
+      assert(options.method==="GET","active discovery submitted a mutation");
+      pages++;
+      return Response.json(u.searchParams.get("cursor")==="page2"?{items:[other]}:{items:[child],next_cursor:"page2"});
+    }
+    return existingFetch(path,options);
+  };
+  renderBatch("MLB",true,false);
+  for(let i=0;i<100&&background.getSnapshot().tasks.filter(t=>t.id.startsWith("copy-batch:")).length!==2;i++)
+    await new Promise(resolve=>setTimeout(resolve,20));
+  assert(pages===2&&[child,other].every(item=>background.getSnapshot().tasks.some(t=>t.id==="copy-batch:"+item.request_id))&&
+    !taskStore.getSnapshot().batch&&continuationPosts===1&&batchPosts.length===2,"clean device did not recover all active pages");
+  renderBatch("MLB",false,false);
+  assert(background.getSnapshot().tasks.length===0&&taskStore.getRecoveredBatches().size===0,"old session cache survives teardown");
+  // Switch to another account while an old request is outstanding.
+  let lateResolve, switchedReads=0;
+  window.fetch=async(path,options)=>{
+    const u=new URL(path,location.href);
+    if(u.pathname.endsWith("/copy-batches")&&u.searchParams.get("active")==="true") {
+      if(!lateResolve)return new Promise(resolve=>{lateResolve=resolve;});
+      switchedReads++;
+      return Response.json({items:[]});
+    }
+    return existingFetch(path,options);
+  };
+  renderBatch("MLB",true,false);
+  for(let i=0;i<100&&!lateResolve;i++)await new Promise(resolve=>setTimeout(resolve,20));
+  assert(lateResolve,"old session did not start discovery");
+  const otherStore=createCopyTaskStore("different-account");
+  flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+    React.createElement(ListingSyncMonitor,{accountId:"different-account",taskStore:background,copyTaskStore:otherStore}))));
+  lateResolve(Response.json({items:[child]}));
+  for(let i=0;i<100&&(!switchedReads||background.getSnapshot().freshness==="loading");i++)
+    await new Promise(resolve=>setTimeout(resolve,20));
+  assert(switchedReads===1&&background.getSnapshot().tasks.length===0&&otherStore.getRecoveredBatches().size===0&&
+    taskStore.getRecoveredBatches().size===0,"old account response leaked into new account");
+  renderBatch("MLB",false,false);
+  window.fetch=existingFetch;
   // A restored raw batch may normalize to one coordinate. Persist the hand-off before the single POST.
   const fallbackId=crypto.randomUUID(),sole={store_id:batchStoreId,site_id:"MLB",logistic_type:"remote",item_id:"MLB999"};
   localStorage.setItem("una-seller:copy-batch:v1:fallback",JSON.stringify({request_id:fallbackId,selections:[sole,sole]}));

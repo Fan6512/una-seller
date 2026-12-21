@@ -79,6 +79,17 @@ export function sourceKey(source:CopySource) {
   return JSON.stringify([source.store_id.toLowerCase(),source.site_id,source.logistic_type,source.item_id]);
 }
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function validBatchSummary(value:CopyBatchStatus):boolean {
+  if(!value||!uuid.test(value.id)||!uuid.test(value.request_id)||
+    !["resolving","copying","completed","partial","needs_review","cancelled"].includes(value.state)||!value.stats)return false;
+  const s=value.stats;
+  return [s.selection_count,s.completed_rows,s.completed_products,s.deduplicated_rows,s.active_rows,s.needs_review_rows,s.rejected_rows,s.cancelled_rows]
+    .every(n=>Number.isSafeInteger(n)&&n>=0)&&s.selection_count>=1&&s.selection_count<=100&&
+    s.selection_count===s.completed_rows+s.active_rows+s.needs_review_rows+s.rejected_rows+s.cancelled_rows&&
+    s.completed_rows===s.completed_products+s.deduplicated_rows&&
+    (s.completed_rows===0?s.completed_products===0:s.completed_products>0)&&
+    (value.state==="resolving"||value.state==="copying"||s.active_rows===0);
+}
 function validBatchResult(entry:CopyBatchEntry,result:CopyBatchStatus) {
   if(!result||!uuid.test(result.id)||result.request_id!==entry.request_id||entry.id&&entry.id!==result.id||
     !["resolving","copying","completed","partial","needs_review","cancelled"].includes(result.state))return false;
@@ -197,6 +208,7 @@ export function createCopyTaskStore(accountId: string) {
   const batchKey="una-seller:copy-batch:v1:"+encodeURIComponent(accountId);
   let selected:CopySource[]=[];
   let batch:CopyBatchEntry|undefined;
+  let recoveredBatches = new Map<string,CopyBatchStatus>();
   let batchError="";
   let raw:string|null|undefined;
   try {
@@ -315,6 +327,9 @@ export function createCopyTaskStore(accountId: string) {
       return replace(entries.map(e=>e.request_id===entry.request_id?{...e,dismissed_attention:key}:e),true);
     },
     subscribe(listener: () => void) {listeners.add(listener);return()=>listeners.delete(listener);},
+    // Account-scoped in-memory server summaries; never persisted as requests.
+    getRecoveredBatches: () => recoveredBatches,
+    setRecoveredBatches(next:Map<string,CopyBatchStatus>) { recoveredBatches=next; },
     getSnapshot: () => snapshot,
     getEntries: () => snapshot.entries,
     getStatus: (id: string) => snapshot.statuses[id],

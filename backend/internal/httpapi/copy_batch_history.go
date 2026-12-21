@@ -21,7 +21,7 @@ func (a collectionAPI) copyBatchHistoryRoute(s *meli.Service) http.HandlerFunc {
 		}
 		q := r.URL.Query()
 		for k, v := range q {
-			if len(v) != 1 || (k != "limit" && k != "cursor" && k != "request_id") {
+			if len(v) != 1 || (k != "limit" && k != "cursor" && k != "request_id" && k != "active") {
 				writeCopyBatchError(w, http.StatusBadRequest, "invalid_copy_batch", "invalid query")
 				return
 			}
@@ -35,7 +35,17 @@ func (a collectionAPI) copyBatchHistoryRoute(s *meli.Service) http.HandlerFunc {
 				return
 			}
 		}
-		out, err := s.ListCopyBatches(r.Context(), owner, limit, q.Get("cursor"), q.Get("request_id"))
+		var out meli.CopyBatchHistory
+		var err error
+		if q.Has("active") {
+			if q.Get("active") != "true" || q.Has("request_id") {
+				writeCopyBatchError(w, http.StatusBadRequest, "invalid_copy_batch", "invalid active history query")
+				return
+			}
+			out, err = s.ListActiveCopyBatches(r.Context(), owner, limit, q.Get("cursor"))
+		} else {
+			out, err = s.ListCopyBatches(r.Context(), owner, limit, q.Get("cursor"), q.Get("request_id"))
+		}
 		switch {
 		case errors.Is(err, meli.ErrCopyBatchInvalid):
 			writeCopyBatchError(w, http.StatusBadRequest, "invalid_copy_batch", "invalid history query")

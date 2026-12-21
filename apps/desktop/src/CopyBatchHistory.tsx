@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { authLifetime } from "./auth";
-import { batchReasonLabel, batchRowState, batchSummary, newRequestId, sourceKey, type CopyBatchStatus } from "./copyTaskStore";
+import { batchReasonLabel, batchRowState, batchSummary, copyTimestamp, newRequestId, sourceKey, type CopyBatchStatus } from "./copyTaskStore";
 import { controlCopyBatch, getCopyBatchCapabilities, getCopyBatchDetail, getCopyBatchHistory, listingAccessDenied, type CopyBatchCapabilities } from "./stores";
 import { Button } from "./ui";
 
@@ -95,7 +95,11 @@ export default function CopyBatchHistory({accountId,disabled,onOpenProduct}:{acc
       }
       if(life.signal.aborted)return;
       setDetail(result);setSelected(result.id);setStale(false);
-      setItems(prev=>[result,...(prev??[]).filter(x=>x.id!==result.id)]);
+      setItems(prev=>[result,...(prev??[]).filter(x=>x.id!==result.id)].sort((a,b)=>{
+        const at=copyTimestamp(a.created_at??""),bt=copyTimestamp(b.created_at??"");
+        if(at!==null&&bt!==null&&at!==bt)return at>bt?-1:1;
+        return a.id.localeCompare(b.id);
+      }));
     } catch(e) {
       if(life.signal.aborted)return;
       setStale(true);

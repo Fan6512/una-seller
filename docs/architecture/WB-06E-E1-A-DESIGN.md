@@ -128,7 +128,7 @@ child.go:675–679 将 planning_identity_evidence 写入不可变组证据，另
 |---|---|
 |GET /capabilities|当前账号可见的受理、执行、历史与控制能力及阻断原因，按已授权店铺给出可选范围，无其他 owner 名单|
 |POST 根路径|保留 request_id 和 selections（store_id、site_id、logistic_type、item_id）。相同 owner、独立根、相同规范摘要返回原快照。停收期间按 request_id 走只读找回，禁止插入|
-|GET 根路径|limit 默认 20，范围 1–50，cursor 可选。返回 items 摘要和 next_cursor。精确 request_id 查询与游标互斥，只返回已授权的匹配项|
+|GET 根路径|limit 默认 20，范围 1–50，cursor 可选。返回 items 摘要和 next_cursor。精确 request_id 查询与游标互斥，只返回已授权的匹配项。active=true 仅返回活动批次，先过滤再分页，与 request_id 互斥，游标绑定 active 范围|
 |GET /{batch}|保留 CopyBatchStatus 和最多 100 条 selections，增加下述展示字段、关联与 actions|
 |POST /{batch}/pause、/resume、/cancel|control_version，取消兼容原请求。成功返回最新详情，动作对应 §3|
 |POST /{batch}/continue|仅接收新的 request_id，路径固定直接父批次。服务端选择全部可安全续接项，返回关联子批详情及排除原因。不能指定商品、店铺或成功覆盖范围|

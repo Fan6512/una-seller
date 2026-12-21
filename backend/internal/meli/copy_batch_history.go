@@ -18,6 +18,7 @@ type CopyBatchHistory struct {
 type copyBatchHistoryCursor struct {
 	CreatedAt time.Time
 	ID        string
+	Active    bool
 }
 
 func (s *Service) encodeCopyBatchHistoryCursor(owner string, c copyBatchHistoryCursor) (string, error) {
@@ -57,6 +58,16 @@ func (s *Service) decodeCopyBatchHistoryCursor(owner, value string) (copyBatchHi
 // Select authorized batches before pagination, then aggregate the bounded
 // page within the same snapshot. Never read each batch via another API call.
 func (s *Service) ListCopyBatches(ctx context.Context, owner string, limit int, cursor, requestID string) (CopyBatchHistory, error) {
+	return s.listCopyBatches(ctx, owner, limit, cursor, requestID, false)
+}
+
+// Active batches use the same authorization and pagination as history, but
+// omit terminal rows before pagination. The cursor is bound to this scope.
+func (s *Service) ListActiveCopyBatches(ctx context.Context, owner string, limit int, cursor string) (CopyBatchHistory, error) {
+	return s.listCopyBatches(ctx, owner, limit, cursor, "", true)
+}
+
+func (s *Service) listCopyBatches(ctx context.Context, owner string, limit int, cursor, requestID string, active bool) (CopyBatchHistory, error) {
 	var out CopyBatchHistory
 	if s == nil || s.db == nil || s.copyWorkerAccess == nil {
 		return out, ErrCopyBatchesDisabled
@@ -67,6 +78,9 @@ func (s *Service) ListCopyBatches(ctx context.Context, owner string, limit int, 
 	c, err := s.decodeCopyBatchHistoryCursor(owner, cursor)
 	if err != nil {
 		return out, err
+	}
+	if cursor != "" && c.Active != active {
+		return out, ErrCopyBatchInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -93,6 +107,7 @@ func (s *Service) ListCopyBatches(ctx context.Context, owner string, limit int, 
  SELECT b.* FROM app.meli_copy_batches b WHERE b.owner_user_id=$1::uuid
  AND ($2::timestamptz IS NULL OR b.created_at<$2 OR (b.created_at=$2 AND b.id>$3::uuid))
  AND ($4::uuid IS NULL OR b.request_id=$4)
+ AND (NOT $7::boolean OR b.state IN ('resolving','copying'))
  AND EXISTS (SELECT 1 FROM app.meli_copy_batch_selections a WHERE a.owner_user_id=b.owner_user_id AND a.batch_id=b.id)
  AND NOT EXISTS (
  WITH RECURSIVE chain AS (
@@ -140,7 +155,7 @@ CROSS JOIN LATERAL (
  count(*) FILTER(WHERE state IN ('queued','running','retry_wait'))::int active,
  min(next_due_at) FILTER(WHERE state='retry_wait' AND next_due_at>clock_timestamp() AND COALESCE(error_code,'')<>'segment_pending') due
  FROM app.meli_copy_tasks WHERE owner_user_id=b.owner_user_id AND batch_id=b.id
-) timing ORDER BY b.created_at DESC,b.id`, owner, created, id, req, p.keys, limit+1)
+) timing ORDER BY b.created_at DESC,b.id`, owner, created, id, req, p.keys, limit+1, active)
 	if err != nil {
 		return out, err
 	}
@@ -165,7 +180,7 @@ CROSS JOIN LATERAL (
 	if len(out.Items) > limit {
 		out.Items = out.Items[:limit]
 		last := out.Items[limit-1]
-		out.NextCursor, err = s.encodeCopyBatchHistoryCursor(owner, copyBatchHistoryCursor{CreatedAt: last.CreatedAt, ID: last.ID})
+		out.NextCursor, err = s.encodeCopyBatchHistoryCursor(owner, copyBatchHistoryCursor{CreatedAt: last.CreatedAt, ID: last.ID, Active: active})
 		if err != nil {
 			return CopyBatchHistory{}, err
 		}

@@ -748,10 +748,11 @@ const copyBatchPath="/api/v1/stores/copy-batches";
 export function getCopyBatchCapabilities(signal:AbortSignal) {
   return storeRequest<CopyBatchCapabilities>(copyBatchPath+"/capabilities","GET",signal);
 }
-export function getCopyBatchHistory(signal:AbortSignal,cursor="",requestId="") {
+export function getCopyBatchHistory(signal:AbortSignal,cursor="",requestId="",active=false) {
   const query=new URLSearchParams({limit:"20"});
   if(cursor)query.set("cursor",cursor);
   if(requestId)query.set("request_id",requestId);
+  if(active)query.set("active","true");
   return storeRequest<CopyBatchHistory>(copyBatchPath+"?"+query,"GET",signal);
 }
 export function getCopyBatchDetail(id:string,signal:AbortSignal) {

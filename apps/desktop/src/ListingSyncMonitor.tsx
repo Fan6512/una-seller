@@ -1,8 +1,8 @@
 import { useEffect } from "react";
-import { cachedStores, copyBatchEnabled, requestCopyBatch, getCopyTask, listingErrorMessage, storeRequest, watchStoreList, type ListingSyncTask, type StoreConnection } from "./stores";
+import { cachedStores, copyBatchEnabled, requestCopyBatch, getCopyBatchHistory, listingAccessDenied, getCopyTask, listingErrorMessage, storeRequest, watchStoreList, type ListingSyncTask, type StoreConnection } from "./stores";
 import { storeDisplayName } from "./storeDisplayName";
 import { copyAttentionKey, copyImageNeedsAttention, copyTaskActive, copyTaskObservation, type CopyTaskStatus } from "./copyTaskModel";
-import { batchActive, batchSummary, type CopyTaskStore } from "./copyTaskStore";
+import { batchActive, batchSummary, validBatchSummary, type CopyBatchStatus, type CopyTaskStore } from "./copyTaskStore";
 import { listingSyncAggregateProgress, listingSyncCountLabel, listingSyncGroupTitle } from "./listingSyncProgress";
 import { useOperationFeedback } from "./operationFeedbackContext";
 import { createRunNoticePersistence, createRunNoticeTracker, writeRunNoticeState, type BackgroundTaskStore, type BackgroundTaskSnapshot, type RunObservation, type RunNoticeState } from "./backgroundTaskStore";
@@ -178,6 +178,64 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
     let controller: AbortController | undefined;
     const tracker = createRunNoticeTracker(readState(accountId));
     let copyPollAfter="";
+    const activeBatch=(item:CopyBatchStatus)=>item.state==="resolving"||item.state==="copying";
+    // The existing monitor is the sole producer. Discover active summaries
+    // from the authenticated server, including batches with no local key.
+    const recoverBatches=async(signal:AbortSignal,incomplete:string[]):Promise<boolean>=>{
+      if(!copyBatchEnabled||!copyTaskStore)return true;
+      const previous=copyTaskStore.getRecoveredBatches();
+      const next=new Map<string,CopyBatchStatus>();
+      const seenCursors=new Set<string>();
+      const seenRequests=new Set<string>();
+      try {
+        let cursor="";
+        do {
+          const page=await getCopyBatchHistory(signal,cursor,"",true);
+          if(stopped)return false;
+          signal.throwIfAborted();
+          if(!Array.isArray(page.items))throw new Error("invalid active batches");
+          for(const item of page.items) {
+            if(!validBatchSummary(item)||!activeBatch(item)||next.has(item.id)||seenRequests.has(item.request_id))
+              throw new Error("invalid active batch summary");
+            next.set(item.id,item);seenRequests.add(item.request_id);
+          }
+          cursor=page.next_cursor??"";
+          if(cursor&&seenCursors.has(cursor))throw new Error("repeated active cursor");
+          seenCursors.add(cursor);
+        } while(cursor);
+      } catch(e) {
+        if(stopped)return false;
+        if(listingAccessDenied(e)) {
+          for(const item of previous.values())tracker.forget("copy-batch:"+item.request_id);
+          copyTaskStore.setRecoveredBatches(new Map());
+        } else {
+          for(const item of previous.values())incomplete.push("copy-batch:"+item.request_id);
+        }
+        return false;
+      }
+      // A missing active row is not proof of completion. Look up the same
+      // request only on disappearance, never issue a new POST or read all history.
+      for(const old of previous.values()) {
+        if(!activeBatch(old)||next.has(old.id))continue;
+        const id="copy-batch:"+old.request_id;
+        try {
+          const page=await getCopyBatchHistory(signal,"",old.request_id);
+          if(stopped)return false;
+          signal.throwIfAborted();
+          if(!Array.isArray(page.items)||page.items.length>1)throw new Error("invalid batch lookup");
+          const item=page.items[0];
+          if(!item){tracker.forget(id);continue;}
+          if(!validBatchSummary(item)||item.id!==old.id||item.request_id!==old.request_id)throw new Error("invalid batch identity");
+          next.set(item.id,item);
+        } catch(e) {
+          if(stopped)return false;
+          if(listingAccessDenied(e))tracker.forget(id);
+          else {next.set(old.id,old);incomplete.push(id);}
+        }
+      }
+      if(!stopped)copyTaskStore.setRecoveredBatches(next);
+      return !signal.aborted;
+    };
     const persistNoticeState = createRunNoticePersistence(serialized => writeState(accountId, serialized));
     let lastListingItems: ListingSyncTask[] = [];
     let storeNames: Record<string, string> = Object.fromEntries(
@@ -234,6 +292,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         const batchPoll=batch?.id&&batchActive(batch)?copyTaskStore?.requestBatch(batch.request_id,
           entry=>requestCopyBatch(entry,AbortSignal.any([controller!.signal,AbortSignal.timeout(8_000)])))
           .catch(()=>{copyIncomplete.push("copy-batch:"+batch.request_id);}):undefined;
+        const discoveryPoll=recoverBatches(AbortSignal.any([controller.signal,AbortSignal.timeout(8_000)]),copyIncomplete);
         const copyPoll=Promise.all(copyBatch.map(async entry=>{
           try {
             await copyTaskStore?.requestStatus(entry.request_id,()=>getCopyTask(entry.task_id!,
@@ -262,6 +321,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         }
         await copyPoll;
         await batchPoll;
+        const discoveryOK=await discoveryPoll;
         if (stopped) return;
         const groups = new Map<string, ListingSyncTask[]>();
         for (const task of lastListingItems) {
@@ -359,17 +419,21 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
           }
         }
         const latest=copyBatchEnabled?copyTaskStore?.getSnapshot().batch:undefined;
-        if(latest) {
-          const id="copy-batch:"+latest.request_id;
-          const active=batchActive(latest);
+        const discovered=Array.from(copyTaskStore?.getRecoveredBatches().values()??[]);
+        const batchViews:{request_id:string;id?:string;result?:CopyBatchStatus;stale:boolean}[]=discovered.map(item=>({request_id:item.request_id,id:item.id,result:item,stale:false}));
+        if(latest&&!batchViews.some(item=>item.request_id===latest.request_id))batchViews.push({
+          request_id:latest.request_id,id:latest.id,result:latest.result,stale:!!latest.stale});
+        for(const view of batchViews) {
+          const id="copy-batch:"+view.request_id;
+          const active=!view.result||activeBatch(view.result);
           const title="批量复制到产品库";
-          const description=latest.result?batchSummary(latest.result):"请前往已刊登商品确认原请求";
-          const success=latest.result?.state==="completed";
-          observations.push({id,members:[latest.request_id],expectedMembers:1,active,attention:false,label:title,
-            terminal:{kind:success?"success":latest.result?.state==="cancelled"?"info":"warning",
+          const description=view.result?batchSummary(view.result):"请前往已刊登商品确认原请求";
+          const success=view.result?.state==="completed";
+          observations.push({id,members:[view.request_id],expectedMembers:1,active,attention:false,label:title,
+            terminal:{kind:success?"success":view.result?.state==="cancelled"?"info":"warning",
               title:success?"批量复制已入库":"批量复制已结束",description}});
-          if(active)islandTasks.push({id,title,description,progress:null,status:latest.stale||!latest.id?"attention":"running",
-            scopes:[{id,label:"商品资料",status:latest.stale||!latest.id?"待确认":"进行中",description,progress:null}]});
+          if(active)islandTasks.push({id,title,description,progress:null,status:view.stale||!view.id?"attention":"running",
+            scopes:[{id,label:"商品资料",status:view.stale||!view.id?"待确认":"进行中",description,progress:null}]});
         }
         const notices = tracker.reconcile(observations);
         const listingIncomplete=listingFailed?[...groups].filter(([,group])=>group.some(tracked)).map(([id])=>id):[];
@@ -380,7 +444,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         for (const [id, group] of groups) {
           if (!incompleteSet.has(id) || !labelSources.has(id)) labelSources.set(id, group);
         }
-        taskStore.publish(islandTasks, incompleteIds, listingFailed?"stale":"fresh");
+        taskStore.publish(islandTasks, incompleteIds, listingFailed||!discoveryOK?"stale":"fresh");
         const displayedIds = new Set(taskStore.getSnapshot().tasks.map(task => task.id));
         for (const id of labelSources.keys()) if (!displayedIds.has(id)) labelSources.delete(id);
         relabel();
@@ -398,8 +462,8 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
         const activeListing=islandTasks.some(task=>!task.id.startsWith("copy"));
         const activeCopy=copyEntries.some(entry=>entry.task_id&&(entry.state===undefined||copyTaskActive(entry.state)))&&copyIncomplete.length===0;
         const pendingImages=copyEntries.some(entry=>entry.state==="completed"&&(entry.last_status?.pending_images??0)>0)&&copyIncomplete.length===0;
-        timer = setTimeout(poll, listingFailed||copyIncomplete.length>0 ? 5_000 :
-          activeListing||activeCopy ? 2_000 : pendingImages ? 10_000 : 5_000);
+        timer = setTimeout(poll, listingFailed||!discoveryOK||copyIncomplete.length>0 ? 5_000 :
+          activeListing||activeCopy||discovered.some(activeBatch) ? 2_000 : pendingImages ? 10_000 : 5_000);
       } catch {
         if (!stopped && !controller?.signal.aborted) {
           for(const entry of copyTaskStore?.activeEntries()??[])
@@ -417,6 +481,7 @@ export default function ListingSyncMonitor({accountId, taskStore, copyTaskStore}
       // Persist the final tracker snapshot; a failed prior write gets one last attempt.
       try { persistNoticeState(tracker.keys()); } catch { /* Keep teardown best-effort. */ }
       try { feedback.flushNotices(); } catch { /* Cleanup must still release resources. */ }
+      copyTaskStore?.setRecoveredBatches(new Map());
       taskStore.clear();
     };
   }, [feedback,accountId,taskStore,copyTaskStore]);
