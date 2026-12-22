@@ -89,3 +89,14 @@ PG17.2 定向负对照只依次运行上述三例：原夹具复现 16/12，修�
 本地仅执行 `TestWHPerfD1UnknownNeverBecomesRetryable`、`TestWHPerfB1BCommitOutcomeClassification`、`TestWHPerfB1BExpiredBeforeCommit`，3项通过、包执行0.014s；新用例覆盖7种业务原因与回滚未确认组合，以及提交成功、确认回滚后释放、释放未确认三种边界。此为就地单元反例，真实数据库联合验收依靠现有自动 CI，未手动重跑完整专项，也未变更性能阈值。
 
 **研发裁决**：即便本次自动 CI 全绿，仍仅可评价隔离源码交付；不等同 §11 实际候选同环境混合负载、48合法页/冷热分桶/持续公平验收，更不等同 B1B-05资源签核或真实旧程序及 CLI 全入口拒写。剩余证据集中核对，非阻断历史诊断不额外轮跑；正式阶段退出及生产保持 HOLD，合并前等待负责人批准。
+
+
+### 50931184553 · 旧 Receiver 定向整改（负责人授权范围扩展）
+
+精确 HEAD `b64c15dc`，[常规 CI](https://github.com/Fan6512/una-seller/actions/runs/50931184850) 成功，[WH-PERF](https://github.com/Fan6512/una-seller/actions/runs/50931184553) R1–R8 失败，A2/A3、R500 通过；[定位回执](https://github.com/Fan6512/una-seller/pull/304#issuecomment-7931619055)。原始 artifact 17493732413，24 份日志中 23 份 PASS。第2轮 near_full_100：8 UNKNOWN（7 admission absent_at_fence、1 commit present_without_ack）；hot80_worker：5 UNKNOWN（3 admission absent_at_fence、2 commit present_without_ack）。原失败仍有效；未证明 PostgreSQL/宿主机底层延迟原因。
+
+2026-12-22 负责人明确批准扩展至旧 Receiver 定向修复。旧 live Enqueue 原来用同一个 400ms 期限等待连接、全局锁、SQL 和 COMMIT，可能在临近期限时才提交。现在在原期限内为同步 COMMIT 保留至少 100ms（检查时），准备阶段 SQL 使用动态 transaction-local statement_timeout，额外留 50ms 以接收服务器错误；保持更严的已有数据库超时，提交前恢复原设置。未获取连接或明确回滚才可返回 precommit_budget；回滚未确认、COMMIT 错误仍 UNKNOWN，不延长 ACK 期限、不重试、不把 readback 变成 ACK。原全局锁、同步提交、收据/任务原子性、去重、授权、容量及后台入口不变。预留只能避免准备阶段挤占提交时间，不能保证实际磁盘/网络 COMMIT 延迟小于期限。
+
+测试只调整旧路径三种受控阻塞的预期（验证明确回滚和原有不存在、重放、generation 合同），新增回滚未确认单元反例和实际延迟 COMMIT 的 UNKNOWN/重放反例。商业负载独立报告 precommit_budget 拒绝，现有零 UNKNOWN、容量、严格对账及场景/种子保持；不把提前拒绝计为 ACK 或 slot 拒绝。U4.4/U4.5 A 臂读取当前旧链路，历史未修基线仅以冻结 SHA 和旧证据比较。实际拒绝率、P99、阶段4混合负载门禁仍须独立核对。
+
+当前编辑环境缺少 Go 工具链和隔离 PG17，未声称本地执行成功；仅作 diff 静态校验，依赖原 PR 的自动 CI，不手动重跑整套。研发和生产保持 HOLD，待精确 HEAD CI 及独立复审，合并另行审批。不部署、不迁移生产、不启用 Worker。

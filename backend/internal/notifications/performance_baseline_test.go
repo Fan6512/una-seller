@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// This opt-in baseline exercises the unchanged receiver and its real PG17
+// This opt-in baseline exercises the current legacy receiver and its real PG17
 // admission transaction. It never calls a provider or starts a live worker.
 // testDatabase validates loopback, dedicated database name and ownership.
 func TestNotificationPostgresPerformanceBaseline(t *testing.T) {

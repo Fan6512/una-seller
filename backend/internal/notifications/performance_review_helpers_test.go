@@ -131,6 +131,8 @@ func perfTrackEnqueue(ctx context.Context, e Event, enqueue func(context.Context
 			w.reason = "scope_unavailable"
 		case errors.Is(err, ErrCapacity):
 			w.reason = "capacity"
+		case errors.Is(err, ErrAdmissionBudget):
+			w.reason = "precommit_budget"
 		default:
 			// A deadline or transport failure at COMMIT is not evidence of
 			// rollback. Keep it unresolved, never classify it as rejected-new.

@@ -502,7 +502,7 @@ func TestNotificationPostgresPerformanceCommercial(t *testing.T) {
 			// offered disabled/unsupported topic can receive a slot 503
 			// instead of its usual topic rejection. Reconcile HTTP outcomes
 			// against actual receiver logs; do not infer an unlogged cause.
-			var disabled503, unsupported400, unsupported503, capacity, core503, unknown int
+			var disabled503, unsupported400, unsupported503, capacity, core503, budget503, unknown int
 			for i, result := range results {
 				topic := requests[i].identity.topic
 				switch {
@@ -519,6 +519,8 @@ func TestNotificationPostgresPerformanceCommercial(t *testing.T) {
 					capacity++
 				case result.status == 503 && result.reason == "pre_enqueue_503":
 					core503++
+				case result.status == 503 && result.reason == "precommit_budget":
+					budget503++
 				default:
 					unknown++
 				}
@@ -537,8 +539,8 @@ func TestNotificationPostgresPerformanceCommercial(t *testing.T) {
 				unsupported400+unsupported503 == wantTopic && disabledLogs <= disabled503 &&
 				unsupportedLogs == unsupported400 &&
 				slots == core503+unsupported503+disabled503-disabledLogs && capacityOK
-			t.Logf("WH-PERF-01A commercial_rejections case=%s disabled=%d unsupported=%d capacity=%d slot_exhausted=%d core_pre_enqueue_503=%d topic_slot_503=%d unexpected_http=%d unexpected_receiver_logs=%d classified=%t zero_slot_target_met=%t",
-				tc.name, disabledLogs, unsupportedLogs, capacity, slots, core503, unsupported503+disabled503-disabledLogs, unknown, otherLogs, classified, slots == 0)
+			t.Logf("WH-PERF-01A commercial_rejections case=%s disabled=%d unsupported=%d capacity=%d slot_exhausted=%d core_pre_enqueue_503=%d precommit_budget_503=%d topic_slot_503=%d unexpected_http=%d unexpected_receiver_logs=%d classified=%t zero_slot_target_met=%t",
+				tc.name, disabledLogs, unsupportedLogs, capacity, slots, core503, budget503, unsupported503+disabled503-disabledLogs, unknown, otherLogs, classified, slots == 0)
 			if !classified {
 				t.Error("commercial HTTP rejection distribution does not reconcile with receiver evidence and capacity contract")
 			}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -16,6 +17,15 @@ const (
 )
 
 var ErrCapacity = errors.New("notification queue capacity reached")
+
+// A retryable rejection is exposed only when no transaction was acquired or
+// when pre-COMMIT rollback was confirmed. It is never returned by COMMIT.
+var ErrAdmissionBudget = errors.New("notification admission budget exhausted")
+
+const (
+	legacyCommitReserve = 100 * time.Millisecond
+	legacyServerMargin  = 50 * time.Millisecond
+)
 
 type PostgresInbox struct {
 	DB           *pgxpool.Pool
@@ -69,26 +79,65 @@ func (p PostgresInbox) Enqueue(ctx context.Context, e Event) (err error) {
 	trace := newACKTrace()
 	trace.topic = safeTopicCode(e.Topic)
 	defer func() { trace.report(err, p.Observations) }()
-	conn, err := p.DB.Acquire(ctx)
+	// Keep the original request deadline; direct callers are bounded too.
+	ctx, cancel := context.WithTimeout(ctx, ackBudget)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	cutoff := deadline.Add(-legacyCommitReserve)
+	prep, stopPrep := context.WithDeadline(ctx, cutoff)
+	defer stopPrep()
+
+	conn, err := p.DB.Acquire(prep)
 	if err != nil {
+		if prep.Err() != nil {
+			return ErrAdmissionBudget // No transaction and no write.
+		}
 		return err
 	}
 	defer conn.Release()
 	trace.next("begin")
-	tx, err := conn.Begin(ctx)
+	tx, err := conn.Begin(prep)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	precommitFailure := func(cause error) error {
+		var serverErr *pgconn.PgError
+		if errors.Is(cause, ErrAdmissionBudget) || prep.Err() != nil ||
+			(errors.As(cause, &serverErr) && (serverErr.Code == "57014" || serverErr.Code == "55P03")) {
+			return legacyRejectBudget(ctx, tx)
+		}
+		return cause
+	}
+
+	// Put a server-side ceiling on each potentially blocking SQL statement,
+	// ahead of the client cutoff, so PostgreSQL can reply and roll back.
+	// Preserve a stricter existing database statement_timeout.
 	trace.next("admission")
-	if err = lockAdmission(ctx, tx, pgx.QueryExecModeExec); err != nil {
-		return err
+	previousTimeout, err := legacySetPreparationTimeout(prep, tx, cutoff)
+	if err != nil {
+		return precommitFailure(err)
+	}
+	if err = lockAdmission(prep, tx, pgx.QueryExecModeExec); err != nil {
+		return precommitFailure(err)
 	}
 	trace.next("receipt_sql")
-	outcome, err := enqueueReceiptOutcome(ctx, tx, e, "webhook", webhookReceiptSQL, pgx.QueryExecModeExec)
-	if err != nil {
-		return err
+	if _, err = legacySetPreparationTimeout(prep, tx, cutoff); err != nil {
+		return precommitFailure(err)
 	}
+	outcome, err := enqueueReceiptOutcome(prep, tx, e, "webhook", webhookReceiptSQL, pgx.QueryExecModeExec)
+	if err != nil {
+		return precommitFailure(err)
+	}
+	// The preparation timeout is transaction-local, but would also apply
+	// to COMMIT. Restore the original setting, then check the reserve again.
+	if _, err = tx.Exec(prep, "SELECT set_config('statement_timeout',$1,true)", pgx.QueryExecModeExec, previousTimeout); err != nil {
+		return precommitFailure(err)
+	}
+	if prep.Err() != nil || !time.Now().Before(cutoff) {
+		return legacyRejectBudget(ctx, tx)
+	}
+
 	trace.next("commit")
 	err = tx.Commit(ctx)
 	if err == nil {
@@ -96,6 +145,35 @@ func (p PostgresInbox) Enqueue(ctx context.Context, e Event) (err error) {
 		trace.next("committed")
 	}
 	return err
+}
+
+// A server timeout alone is not rollback evidence. Only a confirmed rollback
+// may produce the retryable sentinel. A closed or broken transaction remains
+// uncertain; never join the sentinel with a rollback error.
+func legacyRejectBudget(ctx context.Context, tx pgx.Tx) error {
+	if err := tx.Rollback(ctx); err != nil {
+		return fmt.Errorf("notification precommit rollback not confirmed: %w", err)
+	}
+	return ErrAdmissionBudget
+}
+
+// pg_settings exposes statement_timeout in milliseconds, unlike the formatted
+// current_setting value. Capture the original value and never increase a
+// nonzero limit. This does not change connection or session settings.
+func legacySetPreparationTimeout(ctx context.Context, tx pgx.Tx, cutoff time.Time) (string, error) {
+	ms := (time.Until(cutoff) - legacyServerMargin).Milliseconds()
+	if ms < 1 {
+		return "", ErrAdmissionBudget
+	}
+	var previous, applied string
+	err := tx.QueryRow(ctx, `WITH previous AS MATERIALIZED (
+		SELECT current_setting('statement_timeout') AS value, setting::bigint AS ms
+		FROM pg_settings WHERE name='statement_timeout'
+	)
+	SELECT value, set_config('statement_timeout', LEAST($1::bigint,
+		COALESCE(NULLIF(ms,0),$1::bigint))::text,true) FROM previous`,
+		pgx.QueryExecModeExec, ms).Scan(&previous, &applied)
+	return previous, err
 }
 
 func (p PostgresInbox) enqueue(ctx context.Context, e Event, expected *storeScope) error {

@@ -113,3 +113,23 @@ func TestWHPerfD1UnknownNeverBecomesRetryable(t *testing.T) {
 		})
 	}
 }
+
+func TestLegacyAdmissionBudgetRequiresConfirmedRollback(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"confirmed", nil},
+		{"closed", pgx.ErrTxClosed},
+		{"connection_lost", errors.New("connection lost")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := &b1bCommitResultTx{rollbackErr: tc.err}
+			err := legacyRejectBudget(context.Background(), tx)
+			if errors.Is(err, ErrAdmissionBudget) != (tc.err == nil) ||
+				tx.rollbacks != 1 || tx.commits != 0 {
+				t.Fatalf("rollback=%d commit=%d error=%v", tx.rollbacks, tx.commits, err)
+			}
+		})
+	}
+}

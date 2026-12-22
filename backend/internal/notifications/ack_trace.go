@@ -67,6 +67,8 @@ func ackFailureClass(err error) string {
 	switch {
 	case err == nil:
 		return "committed"
+	case errors.Is(err, ErrAdmissionBudget):
+		return "precommit_budget"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "deadline"
 	case errors.Is(err, context.Canceled):

@@ -85,15 +85,18 @@ func TestNotificationPostgresPerformanceContention(t *testing.T) {
 			release()
 			release = func() {}
 			result := results[0]
-			if result.status != http.StatusServiceUnavailable || result.reason != "persistence_unresolved" || result.stage != tc.stage {
+			if result.status != http.StatusServiceUnavailable || result.reason != "precommit_budget" || result.stage != tc.stage {
 				t.Fatalf("unexpected blocker result: %+v expected_stage=%s", result, tc.stage)
 			}
-			if result.failure != "deadline" && result.failure != "driver_timeout" && result.failure != "query_cancelled" {
+			if wall >= 500*time.Millisecond {
+				t.Fatalf("bounded rejection exceeded the 500ms target: %s", wall)
+			}
+			if result.failure != "precommit_budget" {
 				t.Fatalf("unexpected failure class: %s", result.failure)
 			}
 			if tc.name == "pool" {
 				acquire, err := time.ParseDuration(strings.Split(strings.TrimPrefix(result.phases, "acquire="), ";")[0])
-				if err != nil || acquire < 300*time.Millisecond || !strings.Contains(result.phases, "begin=N/A;admission=N/A;receipt_sql=N/A;commit=N/A") {
+				if err != nil || acquire < ackBudget-legacyCommitReserve-legacyServerMargin || !strings.Contains(result.phases, "begin=N/A;admission=N/A;receipt_sql=N/A;commit=N/A") {
 					t.Fatalf("failed acquisition timing incomplete: %s", result.phases)
 				}
 			}
