@@ -135,7 +135,7 @@ jobs:
           go test -v -race -p 1 -count=1 -timeout 20m ./internal/meli 2>&1 | tee "$out/race-meli.log"
           go test -v -race -p 1 -count=1 -timeout 15m ./migrations 2>&1 | tee "$out/race-migrations.log"
           go test -v -race -p 1 -count=1 -timeout 15m ./internal/media 2>&1 | tee "$out/race-media.log"
-      - name: Rehearse PG17 fresh, replay, 0036/0039 upgrades, backup restore, roles and lock timeout
+      - name: Rehearse PG17 fresh, replay, 0036/0039/0046 upgrades, backup restore, roles and lock timeout
         shell: bash
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
@@ -151,7 +151,7 @@ jobs:
           }
           migrate() {
             local db="$1"
-            case "$db" in fresh_test|synthetic_0036|synthetic_0039|restore_test|lock_test) ;; *) echo "refusing unsafe database name: $db" >&2; return 1 ;; esac
+            case "$db" in fresh_test|synthetic_0036|synthetic_0039|synthetic_0046|restore_test|lock_test) ;; *) echo "refusing unsafe database name: $db" >&2; return 1 ;; esac
             local start end rc
             start="$(date +%s%N)"
             set +e
@@ -205,7 +205,18 @@ jobs:
             local db="$1"
             pg -d "$db" -Atc "SELECT (SELECT count(*)=11 FROM information_schema.tables
               WHERE table_schema='app' AND table_name IN ('media_assets','media_refs','meli_copy_tasks','meli_copy_batches','meli_copy_batch_groups','meli_copy_batch_selections','meli_copy_batch_group_evidence','user_hidden_store_sites','after_sales_replies','meli_claim_actions','meli_claim_action_seals'))
-              AND (SELECT count(*)=0 FROM information_schema.role_table_grants WHERE table_schema='app' AND grantee IN ('anon','authenticated','service_role','PUBLIC'))
+              AND (SELECT count(*)=3 FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role'))
+              AND NOT EXISTS (
+                SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='app' AND c.relkind IN ('r','p','f') AND (
+                  EXISTS (
+                    SELECT 1 FROM aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a WHERE a.grantee=0
+                  ) OR EXISTS (
+                    SELECT 1 FROM pg_roles r WHERE r.rolname IN ('anon','authenticated','service_role')
+                    AND has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+                  )
+                )
+              )
               AND (SELECT count(*)=0 FROM pg_policies WHERE schemaname='app')
               AND (SELECT bool_and(c.relrowsecurity) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='app' AND c.relname IN ('media_assets','media_refs','meli_copy_tasks','meli_copy_batches','meli_copy_batch_groups','meli_copy_batch_selections','meli_copy_batch_group_evidence','user_hidden_store_sites','after_sales_replies','meli_claim_actions','meli_claim_action_seals'))
               AND (SELECT count(*)=22 FROM information_schema.columns WHERE table_schema='app' AND (
@@ -315,6 +326,12 @@ jobs:
           {
             printf 'PG server: '; pg -d postgres -Atc 'SHOW server_version'
             printf 'Candidate: '; cat "$out/source-sha.txt"
+            pg -d postgres -q -c "DO \$\$ BEGIN
+              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon NOLOGIN; END IF;
+              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
+              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN BYPASSRLS; END IF;
+              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='limited_app') THEN CREATE ROLE limited_app NOLOGIN; END IF;
+            END \$\$"
             pg -d postgres -q -c 'CREATE DATABASE fresh_test'
             migrate fresh_test
             first_hash="$(schema_hash fresh_test)"
@@ -362,6 +379,52 @@ jobs:
               AND (SELECT count(*)=1 FROM app.media_assets WHERE id='99999999-9999-4999-8999-999999999999')" | grep -qx 't'
             printf 'Synthetic 0039 upgrade preserved media_refs and copy task\n'
 
+            # 0043 requires at least two normalized selections and exactly one coordinator.
+            # Seed after 0046 and before the new Worker/continuation columns exist.
+            pg -d postgres -q -c 'CREATE DATABASE synthetic_0046'
+            apply_through synthetic_0046 46 0046_meli_claim_actions.sql
+            seed_0036 synthetic_0046
+            pg -d synthetic_0046 -q <<'SQL'
+          BEGIN;
+          INSERT INTO app.meli_copy_batches (id,owner_user_id,request_id,payload_digest) VALUES
+            ('dddddddd-dddd-4ddd-8ddd-dddddddddddd','11111111-1111-4111-8111-111111111111',
+             'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',repeat('a',64));
+          INSERT INTO app.meli_copy_batch_selections
+            (id,owner_user_id,batch_id,ordinal,store_id,site_id,logistic_type,item_id) VALUES
+            ('ffffffff-ffff-4fff-8fff-fffffffffff1','11111111-1111-4111-8111-111111111111',
+             'dddddddd-dddd-4ddd-8ddd-dddddddddddd',1,'77777777-7777-4777-8777-777777777777','MLM','remote','MLM126'),
+            ('ffffffff-ffff-4fff-8fff-fffffffffff2','11111111-1111-4111-8111-111111111111',
+             'dddddddd-dddd-4ddd-8ddd-dddddddddddd',2,'77777777-7777-4777-8777-777777777777','MLM','remote','MLM127');
+          INSERT INTO app.meli_copy_tasks
+            (id,owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id,state,task_kind,batch_id) VALUES
+            ('cccccccc-cccc-4ccc-8ccc-cccccccccccc','11111111-1111-4111-8111-111111111111',
+             'dddddddd-dddd-4ddd-8ddd-dddddddddddd','77777777-7777-4777-8777-777777777777',
+             '123456','123456','MLM','remote','MLM126','queued','batch_resolve','dddddddd-dddd-4ddd-8ddd-dddddddddddd');
+          COMMIT;
+          SQL
+            legacy_rows() {
+              pg -d synthetic_0046 -At <<'SQL'
+          SELECT to_jsonb(b)-ARRAY['paused_at','control_version','parent_batch_id']
+            FROM app.meli_copy_batches b WHERE id='dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+          SELECT to_jsonb(s) FROM app.meli_copy_batch_selections s WHERE batch_id='dddddddd-dddd-4ddd-8ddd-dddddddddddd' ORDER BY ordinal;
+          SELECT to_jsonb(t) FROM app.meli_copy_tasks t WHERE batch_id='dddddddd-dddd-4ddd-8ddd-dddddddddddd' ORDER BY id;
+          SQL
+            }
+            legacy_rows >"$private/legacy-before.txt"
+            test "$(wc -l <"$private/legacy-before.txt")" -eq 4
+            migrate synthetic_0046
+            upgraded_hash="$(schema_hash synthetic_0046)"
+            migrate synthetic_0046
+            test "$upgraded_hash" = "$(schema_hash synthetic_0046)"
+            legacy_rows >"$private/legacy-after.txt"
+            cmp -s "$private/legacy-before.txt" "$private/legacy-after.txt"
+            pg -d synthetic_0046 -Atc "SELECT paused_at IS NULL AND control_version=0 AND parent_batch_id IS NULL
+              FROM app.meli_copy_batches WHERE id='dddddddd-dddd-4ddd-8ddd-dddddddddddd'" | grep -qx 't'
+            verify_migrated synthetic_0046
+            verify_schema synthetic_0046
+            verify_migrations_0047_0049 synthetic_0046
+            printf 'Synthetic 0046 upgrade and replay preserved legacy batch, selections and coordinator with safe control defaults\n'
+
             pg -d postgres -q -c 'CREATE DATABASE lock_test'
             apply_through lock_test 36 0036_finance_image_evidence.sql
             seed_0036 lock_test
@@ -386,13 +449,6 @@ jobs:
             verify_migrations_0047_0049 lock_test
             printf 'Lock wait timeout failed closed and recovered after lock release\n'
 
-            pg -d postgres -q -c "DO \$\$ BEGIN
-              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon NOLOGIN; END IF;
-              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
-              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN BYPASSRLS; END IF;
-              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='limited_app') THEN CREATE ROLE limited_app NOLOGIN; END IF;
-            END \$\$"
-            verify_migrations_0047_0049 synthetic_0036
             pg -d synthetic_0036 -q -c 'GRANT USAGE ON SCHEMA app TO limited_app; GRANT SELECT ON app.own_products TO limited_app;'
             if pg -d synthetic_0036 -q -c 'SET ROLE anon; SELECT count(*) FROM app.own_products;'; then echo 'anon unexpectedly read app data' >&2; exit 1; fi
             if pg -d synthetic_0036 -q -c 'SET ROLE authenticated; SELECT count(*) FROM app.own_products;'; then echo 'authenticated unexpectedly read app data' >&2; exit 1; fi
@@ -402,9 +458,27 @@ jobs:
             printf '%s\n' 'Isolated synthetic rehearsal only; no production data, real platform access or Windows native acceptance.'
           } 2>&1 | tee "$out/rehearsal.txt"
       - name: Upload candidate artifact and limited evidence
+        if: ${{ success() }}
         uses: actions/upload-artifact@v4
         with:
           name: una-seller-linux-amd64-candidate-${{ github.event.inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/una-release-candidate/
           if-no-files-found: error
           retention-days: 7
+      - name: Upload failure-only rehearsal diagnostics
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: una-seller-backend-rehearsal-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/una-release-candidate/source-*.txt
+            ${{ runner.temp }}/una-release-candidate/migration-source-sha256.txt
+            ${{ runner.temp }}/una-release-candidate/toolchain.txt
+            ${{ runner.temp }}/una-release-candidate/build-info.txt
+            ${{ runner.temp }}/una-release-candidate/SHA256SUMS
+            ${{ runner.temp }}/una-release-candidate/*.log
+            ${{ runner.temp }}/una-release-candidate/rehearsal.txt
+            ${{ runner.temp }}/una-release-private/migrate-*.log
+            ${{ runner.temp }}/una-release-private/lock-holder.log
+          if-no-files-found: warn
+          retention-days: 30
