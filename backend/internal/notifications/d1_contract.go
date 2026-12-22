@@ -28,6 +28,7 @@ const (
 )
 
 var (
+	ErrD1OutcomeUnknown = errors.New("D1 transaction outcome or intent cleanup unconfirmed")
 	ErrD1IntentBusy     = errors.New("D1 background intent is already active")
 	ErrD1IntentYield    = errors.New("D1 realtime write yields to active background intent")
 	ErrD1AppGuardBusy   = errors.New("D1 application guard is busy")
@@ -35,6 +36,30 @@ var (
 	ErrD1IntentExpired  = errors.New("D1 background intent deadline expired")
 	ErrD1Water          = fmt.Errorf("%w: App32 background water level", ErrCapacity)
 )
+
+// A joined rollback error can contain a retryable business cause. Never
+// let an unconfirmed transaction cross an error-only boundary as that cause.
+func d1ExecutionError(exec B1BExecution) error {
+	switch exec.State {
+	case B1BCommitted:
+		return nil
+	case B1BConfirmedRollback:
+		return exec.Err
+	default:
+		return ErrD1OutcomeUnknown
+	}
+}
+
+// Abort only after a confirmed rollback; an uncertain outcome must retain
+// its original intent for fenced recovery/expiry, not release it to retries.
+func d1PageExecutionError(exec B1BExecution, abort func() error) error {
+	if exec.State == B1BConfirmedRollback {
+		if err := abort(); err != nil {
+			return ErrD1OutcomeUnknown
+		}
+	}
+	return d1ExecutionError(exec)
+}
 
 type d1LockMode uint8
 
@@ -434,8 +459,8 @@ func d1AdvanceAuthRevision(ctx context.Context, p PostgresInbox, storeID string,
 		}
 		return err
 	})
-	if exec.Err != nil {
-		return 0, exec.Err
+	if err := d1ExecutionError(exec); err != nil {
+		return 0, err
 	}
 	return out, nil
 }
@@ -591,8 +616,8 @@ func (p PostgresInbox) D1IntentRegister(ctx context.Context, req d1IntentRequest
 		out.AppID = req.AppID
 		return nil
 	})
-	if exec.Err != nil {
-		return d1Intent{}, exec.Err
+	if err := d1ExecutionError(exec); err != nil {
+		return d1Intent{}, err
 	}
 	if deferred {
 		return d1Intent{}, ErrD1IntentBusy
@@ -735,7 +760,7 @@ func (p PostgresInbox) D1IntentAbort(ctx context.Context, appID, token string, e
 			appID, token, epoch)
 		return err
 	})
-	return exec.Err
+	return d1ExecutionError(exec)
 }
 
 // D1IntentRecover runs bounded control-plane recovery: expired active intents
@@ -754,7 +779,7 @@ func (p PostgresInbox) D1IntentRecover(ctx context.Context, appID string) error 
 			WHERE application_id=$1`, appID)
 		return err
 	})
-	return exec.Err
+	return d1ExecutionError(exec)
 }
 
 // b1bGuardAppShared is used by realtime transactions that actually change A.

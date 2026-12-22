@@ -79,3 +79,37 @@ func TestWHPerfB1BExpiredBeforeCommit(t *testing.T) {
 		})
 	}
 }
+
+func TestWHPerfD1UnknownNeverBecomesRetryable(t *testing.T) {
+	for _, cause := range []error{ErrD1IntentBusy, ErrD1IntentConflict, ErrScope, ErrScopeUnavailable, ErrCapacity, ErrD1Water, pgx.ErrNoRows} {
+		tx := &b1bCommitResultTx{rollbackErr: errors.New("rollback response lost")}
+		exec := b1bRun(context.Background(), tx, func(pgx.Tx) error { return cause })
+		aborted := 0
+		err := d1PageExecutionError(exec, func() error { aborted++; return nil })
+		if !errors.Is(err, ErrD1OutcomeUnknown) || errors.Is(err, cause) || aborted != 0 {
+			t.Fatalf("unknown %v: got %v, aborts=%d", cause, err, aborted)
+		}
+		if err := d1ExecutionError(exec); !errors.Is(err, ErrD1OutcomeUnknown) || errors.Is(err, cause) {
+			t.Fatalf("control boundary exposed %v: %v", cause, err)
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		exec     B1BExecution
+		abortErr error
+		want     error
+		aborts   int
+	}{
+		{"committed", B1BExecution{State: B1BCommitted}, nil, nil, 0},
+		{"rollback_and_abort_confirmed", B1BExecution{State: B1BConfirmedRollback, Err: ErrCapacity}, nil, ErrCapacity, 1},
+		{"abort_unconfirmed", B1BExecution{State: B1BConfirmedRollback, Err: ErrCapacity}, ErrD1OutcomeUnknown, ErrD1OutcomeUnknown, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			aborts := 0
+			got := d1PageExecutionError(tc.exec, func() error { aborts++; return tc.abortErr })
+			if !errors.Is(got, tc.want) || aborts != tc.aborts || tc.want == ErrD1OutcomeUnknown && errors.Is(got, ErrCapacity) {
+				t.Fatalf("error=%v, aborts=%d", got, aborts)
+			}
+		})
+	}
+}

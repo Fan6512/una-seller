@@ -79,3 +79,13 @@ PG17.2 定向负对照只依次运行上述三例：原夹具复现 16/12，修�
 定向无数据库单元测试 `TestWHPerfB1BCommitOutcomeClassification`、`TestWHPerfB1BExpiredBeforeCommit`：2个顶层用例、12个子项 PASS，包执行0.007s；覆盖明确结果、未知状态、期限已取消、回滚未确认。真实数据库故障场景仍以既有 PG17 自动门禁为准，未手动重跑完整专项。R1–R8 新增仅失败时上传已有原始日志的 artifact（30天，与现有专项一致），不新增任何测试轮次、不改变判断。YAML 解析及条件/路径检查通过。
 
 阶段3/4和生产继续 HOLD；精确候选自动 CI 与独立增量复审仍待完成。
+
+### 阶段收口 · 事务结果跨后台入口传播
+
+截至 2026-12-22，精确 HEAD `d5be9882` 的[常规 CI](https://github.com/Fan6512/una-seller/actions/runs/50837849021) 13成功/2范围跳过、[WH-PERF 专项](https://github.com/Fan6512/una-seller/actions/runs/50837849067) A2/A3、R1–R8、U4.5 R500均通过，[Windows](https://github.com/Fan6512/una-seller/actions/runs/50837849078) 范围检查成功/原生构建未执行。历史失败原样保留。
+
+收口源码检查发现：`b1bRun` 的未确认回滚可同时包含业务拒绝和回滚错误；此前 D1 后台入口直接返回联合错误，补偿可能按容量/授权拒绝吞掉 UNKNOWN，意图注册也可能暴露可重试 busy。回放、发现、补偿此前对任意错误均尝试 abort。现在统一按事务 State 传播；未确认结果只返回 `ErrD1OutcomeUnknown`（不向 errors.Is 暴露业务拒绝），不主动 abort、不推进游标、不继续该轮补偿。仅确认回滚才能尝试释放旧意图，释放未确认同样保留 UNKNOWN。控制事务在未确认时不返回暂态游标或授权版本。原 token/epoch/数据库到期围栏不变；没有接入现役入口。
+
+本地仅执行 `TestWHPerfD1UnknownNeverBecomesRetryable`、`TestWHPerfB1BCommitOutcomeClassification`、`TestWHPerfB1BExpiredBeforeCommit`，3项通过、包执行0.014s；新用例覆盖7种业务原因与回滚未确认组合，以及提交成功、确认回滚后释放、释放未确认三种边界。此为就地单元反例，真实数据库联合验收依靠现有自动 CI，未手动重跑完整专项，也未变更性能阈值。
+
+**研发裁决**：即便本次自动 CI 全绿，仍仅可评价隔离源码交付；不等同 §11 实际候选同环境混合负载、48合法页/冷热分桶/持续公平验收，更不等同 B1B-05资源签核或真实旧程序及 CLI 全入口拒写。剩余证据集中核对，非阻断历史诊断不额外轮跑；正式阶段退出及生产保持 HOLD，合并前等待负责人批准。
