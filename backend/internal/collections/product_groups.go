@@ -152,14 +152,26 @@ type productGroupQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-type productGroupSourceInput struct {
+type ProductGroupSourceInput struct {
 	ID           string          `json:"id"`
 	Title        string          `json:"title"`
 	Description  string          `json:"description"`
 	BulletPoints json.RawMessage `json:"bullet_points"`
 }
 
-func productGroupInputDigest(ctx context.Context, queryer productGroupQuerier, owner, groupID string) (string, error) {
+type ProductGroupFacts struct {
+	Name    string
+	RawText string
+	Facts   json.RawMessage
+	Weight  *string
+	Length  *string
+	Width   *string
+	Height  *string
+	Cost    *string
+	Members []ProductGroupSourceInput
+}
+
+func readProductGroupFacts(ctx context.Context, queryer productGroupQuerier, owner, groupID string) (ProductGroupFacts, error) {
 	var name, rawText string
 	var facts []byte
 	var weight, length, width, height, cost *string
@@ -170,10 +182,10 @@ func productGroupInputDigest(ctx context.Context, queryer productGroupQuerier, o
 		FROM app.product_groups WHERE id=$1::uuid AND owner_user_id=$2::uuid
 	`, groupID, owner).Scan(&name, &rawText, &facts, &weight, &length, &width, &height, &cost)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrNotFound
+		return ProductGroupFacts{}, ErrNotFound
 	}
 	if err != nil {
-		return "", err
+		return ProductGroupFacts{}, err
 	}
 
 	rows, err := queryer.Query(ctx, `
@@ -186,14 +198,14 @@ func productGroupInputDigest(ctx context.Context, queryer productGroupQuerier, o
 		ORDER BY p.id
 	`, groupID, owner)
 	if err != nil {
-		return "", err
+		return ProductGroupFacts{}, err
 	}
 	defer rows.Close()
-	members := make([]productGroupSourceInput, 0)
+	members := make([]ProductGroupSourceInput, 0)
 	for rows.Next() {
-		var member productGroupSourceInput
+		var member ProductGroupSourceInput
 		if err = rows.Scan(&member.ID, &member.Title, &member.Description, &member.BulletPoints); err != nil {
-			return "", err
+			return ProductGroupFacts{}, err
 		}
 		if len(member.BulletPoints) == 0 {
 			member.BulletPoints = json.RawMessage("[]")
@@ -201,20 +213,22 @@ func productGroupInputDigest(ctx context.Context, queryer productGroupQuerier, o
 		members = append(members, member)
 	}
 	if err = rows.Err(); err != nil {
-		return "", err
+		return ProductGroupFacts{}, err
 	}
 
-	payload, err := json.Marshal(struct {
-		Name    string
-		RawText string
-		Facts   json.RawMessage
-		Weight  *string
-		Length  *string
-		Width   *string
-		Height  *string
-		Cost    *string
-		Members []productGroupSourceInput
-	}{name, rawText, facts, weight, length, width, height, cost, members})
+	return ProductGroupFacts{name, rawText, facts, weight, length, width, height, cost, members}, nil
+}
+
+func productGroupInputDigest(ctx context.Context, queryer productGroupQuerier, owner, groupID string) (string, error) {
+	facts, err := readProductGroupFacts(ctx, queryer, owner, groupID)
+	if err != nil {
+		return "", err
+	}
+	return facts.digest()
+}
+
+func (facts ProductGroupFacts) digest() (string, error) {
+	payload, err := json.Marshal(facts)
 	if err != nil {
 		return "", err
 	}
@@ -366,12 +380,16 @@ func (s *Store) CreateProductGroup(ctx context.Context, owner string, in Product
 }
 
 func (s *Store) GetProductGroup(ctx context.Context, owner, groupID string) (ProductGroup, error) {
+	return getProductGroup(ctx, s.DB, owner, groupID)
+}
+
+func getProductGroup(ctx context.Context, q productGroupQuerier, owner, groupID string) (ProductGroup, error) {
 	if !ValidUserID(owner) || !ValidUserID(groupID) {
 		return ProductGroup{}, ErrNotFound
 	}
 	var group ProductGroup
 	var facts, candidates []byte
-	err := s.DB.QueryRow(ctx, `SELECT id::text,name,procurement_raw_text,procurement_confirmed_facts,
+	err := q.QueryRow(ctx, `SELECT id::text,name,procurement_raw_text,procurement_confirmed_facts,
 		package_weight_g::text,package_length_cm::text,package_width_cm::text,package_height_cm::text,
 		purchase_cost_cny::text,candidates,input_digest,revision,facts_version,created_at,updated_at
 		FROM app.product_groups WHERE id=$1::uuid AND owner_user_id=$2::uuid`,
@@ -387,7 +405,7 @@ func (s *Store) GetProductGroup(ctx context.Context, owner, groupID string) (Pro
 	}
 	group.ProcurementConfirmedFacts = json.RawMessage(facts)
 	group.Candidates = json.RawMessage(candidates)
-	group.Members, _, err = groupMembers(ctx, s.DB, owner, groupID)
+	group.Members, _, err = groupMembers(ctx, q, owner, groupID)
 	return group, err
 }
 

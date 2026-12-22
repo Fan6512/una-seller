@@ -84,7 +84,11 @@ async function tokenRequest(grantType: "password" | "refresh_token", payload: ob
   if (!response.ok) {
     if (response.status === 429) throw new Error("登录请求过于频繁，请稍后重试");
     if (grantType === "password") throw new Error("邮箱或密码错误，或账号尚未完成验证");
-    throw new Error("登录已过期，请重新登录");
+    if (response.status === 400 || response.status === 401 || response.status === 403) {
+      throw new Error("登录已过期，请重新登录");
+    }
+    // A temporary or unexpected upstream response is not a revoked refresh token.
+    throw new Error("登录服务暂时不可用，请稍后重试");
   }
   const data = (await response.json()) as TokenResponse;
   if (!data.access_token || !data.refresh_token || !data.user?.id || !Number.isFinite(data.expires_in)) {
