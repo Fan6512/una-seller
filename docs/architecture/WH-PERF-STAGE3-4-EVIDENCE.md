@@ -114,3 +114,11 @@ PG17.2 定向负对照只依次运行上述三例：原夹具复现 16/12，修�
 - 回归反例在旧代码实际失败：真实 PG17 驱动在 BEGIN 等到准备期限时，HTTP 503 被标作 `persistence_unresolved`，无后续业务 SQL；真实 HTTP 连接即时 flush 时，超时及迟到成功均收到 EOF 而非 503。修复后同例通过：失败 BEGIN 是确认无业务写入的 `precommit_budget`，无收据及任务；两种场景客户端均收到 503。只为状态写回留 50 ms，处理/读入/成功判定仍为 400 ms。原真实 COMMIT 超时用例仍判未知。
 - Go 1.26.0、隔离 PG17.2、连接池 4、同步提交开启：定向重复投递为 96/96 HTTP 200、0 新记录、96 重复，精确集合对账通过；保留逐条取连接、等锁、COMMIT、HTTP 结果。R500 只运行 B 第 1 轮（cold 为同池预热前置，warm 为复验目标）：warm 1000/1000 发出、987 ACK、13 明确拒绝、0 UNKNOWN、0 传输未决/客户端丢失；取连接/准入/COMMIT P95 分别约 1.16/134.82/105.51 µs，端到端 P99 26.41 ms。原门槛未改。
 - 本地通过未证明历史长尾消失，亦非阶段退出、生产资源预算或实际 Worker 验收。最终候选仅运行一次精确 CI 和增量独立复审；失败则保留并停止，不用重复运行覆盖。阶段 3/4 与生产仍 HOLD。
+
+### 2026-12-22 · 最终候选范围收窄（隔离研发，不是生产启用）
+
+- 依据负责人确认，从 #304 移出旧 Receiver 的准备截止时间、预留 COMMIT 时间及其专属错误分类。标准入口的 `receiver.go`、`postgres.go` 与 `ack_trace.go` 字节等于本轮 main `514838b1`。保留隔离 D1/D2/B1B 编排、事务结果分类、调度和仅 D1 的响应写回余量；未改程序启动、注册迁移、环境开关或生产配置。
+- 上述旧 Receiver 试验与对应边界证据固定在历史提交 [10736168](https://github.com/Fan6512/una-seller/commit/10736168a38db159418eeacad3e7fc38389feba1)。本候选继承 main 的旧入口测试和判定（去掉仅对应已移出实现的测试预期），保留真实 COMMIT 超时不得记作 ACK 及独立 D1 的 HTTP 回执检查。没有放宽 400 ms、零 UNKNOWN、对账或原 R1–R8/U4.4/U4.5 的 workflow 判定；新增的失败日志归档继续保留。
+- [原始红灯 50950091856](https://github.com/Fan6512/una-seller/actions/runs/50950091856/job/157287044990)：旧 Receiver 的 hot80_no_worker 前两轮各 1 条，第三轮 uniform_100 和 hot80_worker 各 1 条；共 4 条 COMMIT UNKNOWN，原始 HTTP503，事后找到收据不改变 ACK。COMMIT 阶段约 214–396 ms，未证实 fsync 或 runner 是根因。
+- [独立诊断分支 50955493141](https://github.com/Fan6512/una-seller/actions/runs/50955493141)：同一 GitHub runner，PG17.12、池 4、同步提交启用，main / `10736168` 的 hot80_no_worker 各发出 3000，2700 ACK、300 已知拒绝、零 UNKNOWN、零传输未决。只证明该次未复现，不能覆盖旧红灯及整组基线。
+- 本次仅进行一次精确候选 CI 和独立复审，待负责人审批才可合并；若原专项仍失败，冻结本 PR，不用反复跑绿灯掩盖失败。阶段 3/4 以及 B1B-05 / 生产迁移、部署、权限切换和 Worker 仍 HOLD。

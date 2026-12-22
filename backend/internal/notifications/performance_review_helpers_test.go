@@ -86,8 +86,7 @@ func perfLatency(a []time.Duration) string {
 // production. Unwrap preserves the actual receiver's read-deadline support.
 type perfReasonWriter struct {
 	http.ResponseWriter
-	reason               string
-	includeSuccessPhases bool
+	reason string
 }
 
 func (w *perfReasonWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -118,10 +117,8 @@ func perfTrackEnqueue(ctx context.Context, e Event, enqueue func(context.Context
 	}
 	if w, ok := ctx.Value(perfReasonKey{}).(*perfReasonWriter); ok {
 		if err != nil {
-			w.Header().Set("X-Perf-Error", ackFailureClass(err))
-		}
-		if err != nil || w.includeSuccessPhases {
 			w.Header().Set("X-Perf-Stage", trace.stage)
+			w.Header().Set("X-Perf-Error", ackFailureClass(err))
 			w.Header().Set("X-Perf-Phases", trace.format())
 			w.Header().Set("X-Perf-Backend", fmt.Sprint(trace.backendPID))
 		}
@@ -134,8 +131,6 @@ func perfTrackEnqueue(ctx context.Context, e Event, enqueue func(context.Context
 			w.reason = "scope_unavailable"
 		case errors.Is(err, ErrCapacity):
 			w.reason = "capacity"
-		case errors.Is(err, ErrAdmissionBudget):
-			w.reason = "precommit_budget"
 		default:
 			// A deadline or transport failure at COMMIT is not evidence of
 			// rollback. Keep it unresolved, never classify it as rejected-new.

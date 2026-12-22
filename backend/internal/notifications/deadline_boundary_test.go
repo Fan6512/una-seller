@@ -8,65 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
-
-// Stall only BEGIN until the preparation context expires. The real PG driver
-// still runs; no receipt statement or COMMIT may follow the failed BEGIN.
-type beginDeadlineTracer struct {
-	perfAdmissionTracer
-	begins, afterBegin int
-}
-
-func (tr *beginDeadlineTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	ctx = tr.perfAdmissionTracer.TraceQueryStart(ctx, conn, data)
-	if data.SQL == "begin" {
-		tr.begins++
-		<-ctx.Done()
-	} else {
-		tr.afterBegin++
-	}
-	return ctx
-}
-
-func TestNotificationPostgresLegacyBeginDeadlineIsKnownNoWrite(t *testing.T) {
-	ctx, p := testDatabase(t)
-	seedStores(t, ctx, p)
-	defer cleanStores(t, ctx, p)
-
-	tracer := &beginDeadlineTracer{}
-	cfg := p.DB.Config()
-	cfg.ConnConfig.Tracer = tracer
-	db, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	// Warm a connection so this proves BEGIN timing, not pool acquisition.
-	if err := db.Ping(ctx); err != nil {
-		t.Fatal(err)
-	}
-	tracer.afterBegin = 0
-
-	raw, err := NewReceiver(testApp, token, perfTrackedSink{PostgresInbox{DB: db}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(eventBody(testOrder, "976", testChildA, "legacy-begin-deadline")))
-	req.Header.Set(ingressHeader, token)
-	w := httptest.NewRecorder()
-	perfTracked(raw).ServeHTTP(w, req)
-	if w.Code != 503 || w.Header().Get("X-Perf-Reason") != "precommit_budget" || w.Header().Get("X-Perf-Stage") != "begin" {
-		t.Errorf("HTTP=%d reason=%s stage=%s phases=%s", w.Code, w.Header().Get("X-Perf-Reason"), w.Header().Get("X-Perf-Stage"), w.Header().Get("X-Perf-Phases"))
-	}
-	if tracer.begins != 1 || tracer.afterBegin != 0 {
-		t.Errorf("begin=%d other SQL=%d; want one BEGIN and no subsequent SQL", tracer.begins, tracer.afterBegin)
-	}
-	assertCount(t, ctx, p, 0, "SELECT count(*) FROM app.meli_notification_inbox WHERE resource_id='976'")
-	assertCount(t, ctx, p, 0, "SELECT count(*) FROM app.meli_notification_jobs WHERE resource_id='976'")
-}
 
 type d1DeadlineSinkFunc func(context.Context, Event) error
 

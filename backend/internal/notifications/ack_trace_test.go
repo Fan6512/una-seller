@@ -26,7 +26,6 @@ func TestACKFailureClass(t *testing.T) {
 		{ErrScope, "scope_rejected"},
 		{ErrScopeUnavailable, "scope_unavailable"},
 		{ErrCapacity, "capacity"},
-		{ErrAdmissionBudget, "precommit_budget"},
 		{errors.New("private driver message"), "storage_error"},
 	} {
 		if got := ackFailureClass(tc.err); got != tc.want {

@@ -1,7 +1,6 @@
 package notifications
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +12,7 @@ import (
 	"time"
 )
 
-// This opt-in baseline exercises the current legacy receiver and its real PG17
+// This opt-in baseline exercises the unchanged receiver and its real PG17
 // admission transaction. It never calls a provider or starts a live worker.
 // testDatabase validates loopback, dedicated database name and ownership.
 func TestNotificationPostgresPerformanceBaseline(t *testing.T) {
@@ -43,12 +42,6 @@ func TestNotificationPostgresPerformanceBaseline(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, p := testDatabase(t)
-			// Explicit tracing for the focused retry only; leave the ordinary
-			// CI baseline's workload and assertions unchanged.
-			detailed := tc.name == "full_inbox_duplicate" && os.Getenv("WH_PERF_TRACE_DUPLICATE") == "1"
-			if detailed {
-				p = perfTracedPool(t, ctx, p)
-			}
 			p.Observations = NewReceiptObservations()
 			seedStores(t, ctx, p)
 			defer cleanStores(t, ctx, p)
@@ -57,16 +50,6 @@ func TestNotificationPostgresPerformanceBaseline(t *testing.T) {
 			// Seed only synthetic retained receipts and dead jobs. Fixture
 			// insertion is excluded from timing; the measured path is HTTP.
 			h := testReceiver(t, p)
-			if detailed {
-				raw, err := NewReceiver(testApp, token, perfTrackedSink{p})
-				if err != nil {
-					t.Fatal(err)
-				}
-				h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					wrapped := &perfReasonWriter{ResponseWriter: w, includeSuccessPhases: true}
-					raw.ServeHTTP(wrapped, r.WithContext(context.WithValue(r.Context(), perfReasonKey{}, wrapped)))
-				})
-			}
 			if tc.mode == "duplicate" {
 				assertACK(t, h, 200, testOrder, "999", testChildA, "perf-retry")
 			}
@@ -114,7 +97,6 @@ func TestNotificationPostgresPerformanceBaseline(t *testing.T) {
 			const requests, concurrency = 96, 6
 			durations := make([]time.Duration, requests)
 			statuses := make([]int, requests)
-			details := make([]string, requests)
 			identities := make([]perfIdentity, requests)
 			beforeNew, beforeDuplicate := p.Observations.totals(testOrder)
 			var wg sync.WaitGroup
@@ -154,10 +136,6 @@ func TestNotificationPostgresPerformanceBaseline(t *testing.T) {
 						}
 						resp.Body.Close()
 						statuses[i] = resp.StatusCode
-						if detailed {
-							details[i] = fmt.Sprintf("reason=%s stage=%s phases=%s",
-								resp.Header.Get("X-Perf-Reason"), resp.Header.Get("X-Perf-Stage"), resp.Header.Get("X-Perf-Phases"))
-						}
 					}
 				})
 			}
@@ -165,9 +143,6 @@ func TestNotificationPostgresPerformanceBaseline(t *testing.T) {
 			wall := time.Since(start)
 			var ok, rejected int
 			for i, status := range statuses {
-				if detailed {
-					t.Logf("WH-PERF-01A duplicate_request index=%d status=%d latency=%s %s", i, status, durations[i], details[i])
-				}
 				if status != tc.status {
 					t.Errorf("HTTP status=%d want=%d", status, tc.status)
 				}

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -219,11 +218,7 @@ func perfC2UnknownCommitContention(t *testing.T) {
 						} else {
 							busyB++
 						}
-					} else if result.reason == "precommit_budget" && (tc.mode == "blocking" || bounded != nil) {
-						// A confirmed pre-COMMIT rejection is distinct from UNKNOWN.
-						if i == 0 || result.stage == "commit" || !strings.Contains(result.phases, "commit=N/A") {
-							t.Fatalf("budget rejection must be a follower without COMMIT: %+v", result)
-						}
+					} else if result.reason == "precommit_budget" && bounded != nil {
 						budget++
 					} else if result.reason != "persistence_unresolved" {
 						other503++
@@ -249,12 +244,6 @@ func perfC2UnknownCommitContention(t *testing.T) {
 			}
 			if other503 != 0 {
 				t.Fatalf("unexpected other rejection: %d", other503)
-			}
-			// The current legacy receiver now reserves COMMIT time, just as
-			// the isolated bounded candidate does. Keep the original first
-			// COMMIT fault UNKNOWN and require every follower to reject safely.
-			if tc.mode == "blocking" && deadline && (summary.uncertain != 1 || budget != len(requests)-1 || ack != 0) {
-				t.Fatalf("legacy long fault contract: ack=%d budget=%d unknown=%d", ack, budget, summary.uncertain)
 			}
 			if bounded != nil {
 				bounded.assertEvidence(t, tc.name)
