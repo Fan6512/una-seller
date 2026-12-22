@@ -41,10 +41,11 @@ type AfterSalesItem struct {
 }
 
 type AfterSalesPage struct {
-	Items      []AfterSalesItem `json:"items"`
-	NextCursor string           `json:"next_cursor,omitempty"`
-	CanRefresh bool             `json:"can_refresh,omitempty"`
-	CanOpen    bool             `json:"can_open,omitempty"`
+	Items       []AfterSalesItem       `json:"items"`
+	NextCursor  string                 `json:"next_cursor,omitempty"`
+	CanRefresh  bool                   `json:"can_refresh,omitempty"`
+	CanOpen     bool                   `json:"can_open,omitempty"`
+	UnreadHints []AfterSalesUnreadHint `json:"unread_hints,omitempty"`
 }
 
 type afterSalesCursor struct {
@@ -115,7 +116,11 @@ func validAfterSalesSiteID(siteID string) bool {
 // ListAfterSales reads only locally persisted, owner-scoped webhook projections.
 // It never calls Mercado Libre and does not mark messages or questions as read.
 func (s *Service) ListAfterSales(ctx context.Context, owner, storeID, siteID, kind, status string, limit int, cursor string) (AfterSalesPage, error) {
-	return s.listAfterSales(ctx, owner, storeID, siteID, kind, status, "", "", limit, cursor)
+	page, err := s.listAfterSales(ctx, owner, storeID, siteID, kind, status, "", "", limit, cursor)
+	if err == nil && s.cfg.AfterSalesExplicitOpenEnabled && kind == "message" && cursor == "" {
+		page.UnreadHints, err = s.listAfterSalesUnreadHints(ctx, owner, storeID, siteID)
+	}
+	return page, err
 }
 
 // ListAfterSalesConversation reads only an exact local seller/site/pack slice.

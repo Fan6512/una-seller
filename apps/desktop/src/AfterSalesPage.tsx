@@ -9,7 +9,7 @@ import { storeDisplayName } from "./storeDisplayName";
 import { visibleStoreMarkets } from "./storeSiteVisibility";
 import {
   recheckAfterSalesReply, submitAfterSalesReply, claimReplyLocked, StoreRequestError, readClaimThread, type ClaimThread, cachedStores, listAfterSales, listStores, refreshAfterSalesConversation, openAfterSalesConversation, watchStoreList,
-  type AfterSalesConversation, type AfterSalesItem, type AfterSalesKind, type AfterSalesPage, type StoreConnection,
+  type AfterSalesConversation, type AfterSalesItem, type AfterSalesKind, type AfterSalesPage, type AfterSalesUnreadHint, type StoreConnection,
 } from "./stores";
 
 const kindLabels: Record<AfterSalesKind, string> = {
@@ -257,6 +257,7 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
   const [refreshState, setRefreshState] = useState<RefreshState>({ kind: "local" });
   const [items, setItems] = useState<AfterSalesItem[]>([]);
   const [canOpen, setCanOpen] = useState(false);
+  const [unreadHints, setUnreadHints] = useState<AfterSalesUnreadHint[]>([]);
   const [nextCursor, setNextCursor] = useState("");
   const [loading, setLoading] = useState(true);
   const [requestScope, setRequestScope] = useState("");
@@ -317,6 +318,7 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
       presentedScope.current = "";
       setItems([]);
       setCanOpen(false);
+      setUnreadHints([]);
       setNextCursor("");
     }
     const read = () => listAfterSales({ ...query, limit: 50 },
@@ -327,6 +329,7 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
         presentedScope.current = scopeKey;
         setItems(page.items);
         setCanOpen(Boolean(page.can_open));
+        setUnreadHints(page.unread_hints ?? []);
         setNextCursor(page.next_cursor ?? "");
       },
       complete: (result: AfterSalesRefreshResult) => setRefreshState({ kind: "success", result }),
@@ -432,6 +435,14 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
           : "列表仅显示已接收的索赔通知，不含索赔沟通记录。授权后可单独查看对话。详情责任和期限须经核验；平台资源中已确认的卖家强制动作与期限仍会保留。空列表不代表平台没有索赔。"}
       页面不会自动标记已读。主动读取平台会话可能将平台消息标为已读；回复、调解和退款操作均需单独核验平台权限、二次确认，并回查平台结果。
     </p>
+    {!reading && !conversation && kind === "message" && unreadHints.length > 0 && <section className="after-sales-record-list" aria-label="上次观察的未读消息提示">
+      <p className="after-sales-data-note">最近 50 个已核实订单包的未读提示（不代表当前未读状态）。后台不读取正文，也不自动标记已读。</p>
+      {unreadHints.map(hint => <div className="after-sales-record-scope" key={JSON.stringify([hint.store_id, hint.site_id, hint.seller_id, hint.pack_id])}>
+        <span>{storeNames.get(hint.store_id) ?? hint.store_id} · {siteLabels[hint.site_id] || hint.site_id} · 订单包 {hint.pack_id}</span>
+        <span>上次观察 {hint.unread_count} 条未读 · {formatBeijing(hint.observed_at)}</span>
+        <button type="button" className="refresh-button" onClick={() => setConversation({ storeId: hint.store_id, siteId: hint.site_id, sellerId: hint.seller_id, packId: hint.pack_id })}>查看本单消息</button>
+      </div>)}
+    </section>}
     {conversation && <div className="after-sales-record-scope" role="group" aria-label="当前订单包">
       <button type="button" className="refresh-button" onClick={() => setConversation(null)}>返回消息列表</button>
       <span>{storeNames.get(conversation.storeId) ?? conversation.storeId} · {siteLabels[conversation.siteId] || conversation.siteId}
@@ -444,9 +455,9 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
           : refreshState.kind === "readback_failed" ? "已同步到 UNA Seller，但未能重新读取；仍显示上次记录"
           : "仅已保存记录，不是完整平台会话"}
       </span>}
-      {!reading && !updating && canOpen && refreshState.kind === "local" &&
+      {!reading && !updating && canOpen && (refreshState.kind === "local" || refreshState.kind === "success") &&
         <button type="button" className="refresh-button" onClick={() => setAttempt({ scopeKey, kind: "open" })}>
-          读取美客多会话（可能标为已读）
+          {refreshState.kind === "success" ? "更新美客多会话（可能标为已读）" : "读取美客多会话（可能标为已读）"}
         </button>}
       {!reading && refreshState.kind === "refresh_failed" && !canOpen &&
         <button type="button" className="refresh-button" onClick={() => setAttempt({ scopeKey, kind: "refresh" })}>

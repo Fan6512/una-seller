@@ -84,8 +84,23 @@ func (s *Service) OpenAfterSalesConversation(ctx context.Context, owner, store, 
 		len(*page.Messages) != min(limit, total) {
 		return AfterSalesRefreshResult{}, ErrOrderInvalidResponse
 	}
-	// CBT examples need not include conversation_status.path. Every body
-	// must independently prove the exact pack, site, seller and participant.
+	// CBT examples need not include conversation_status.path. If present,
+	// reject explicit contradiction rather than silently trusting the URL.
+	if len(page.Conversation) > 0 {
+		var conversation struct {
+			Path string `json:"path"`
+		}
+		if json.Unmarshal(page.Conversation, &conversation) != nil {
+			return AfterSalesRefreshResult{}, ErrOrderInvalidResponse
+		}
+		path := conversation.Path
+		if path != "" && path != "/packs/"+pack && path != "/packs/"+pack+"/seller/"+seller &&
+			path != "/packs/"+pack+"/sellers/"+seller && path != "/packs/"+pack+"/seller/"+parent &&
+			path != "/packs/"+pack+"/sellers/"+parent {
+			return AfterSalesRefreshResult{}, notifications.ErrScope
+		}
+	}
+	// Every body must independently prove the exact pack, site, seller and participant.
 	seen := make(map[string]bool)
 	var notices []customerNotice
 	for _, raw := range *page.Messages {

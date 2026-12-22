@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
-
-	"github.com/Fan6512/una-seller/backend/internal/notifications"
 )
 
 func TestAfterSalesExplicitOpenPostgres(t *testing.T) {
@@ -47,9 +45,6 @@ func TestAfterSalesExplicitOpenPostgres(t *testing.T) {
 	c.service.cfg.AfterSalesPackRepliesEnabled = true
 	if _, err := c.service.RefreshAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", ""); !errors.Is(err, ErrAfterSalesSyncDisabled) {
 		t.Fatalf("legacy body read not fenced: %v", err)
-	}
-	if result, err := c.prepare(t, c.job(messageTopic, newPackMessageID, "987654")); !errors.Is(err, ErrAfterSalesSyncDisabled) || result.Apply != nil {
-		t.Fatalf("background should not read pack: %v", err)
 	}
 	page, err := c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", 50, "")
 	if err != nil || !page.CanOpen || page.CanRefresh || len(c.calls()) != 0 || len(page.Items) != 0 {

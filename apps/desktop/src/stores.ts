@@ -66,7 +66,8 @@ export type AfterSalesItem = {
   claim_evidence: string;
   evidence_current: boolean;
 };
-export type AfterSalesPage = { items: AfterSalesItem[]; next_cursor?: string; can_refresh?: boolean; can_open?: boolean };
+export type AfterSalesUnreadHint = { store_id: string; site_id: string; seller_id: string; pack_id: string; unread_count: number; observed_at: string };
+export type AfterSalesPage = { items: AfterSalesItem[]; next_cursor?: string; can_refresh?: boolean; can_open?: boolean; unread_hints?: AfterSalesUnreadHint[] };
 
 export type PublicationEvidence = {
   publication_mode: "fully_managed" | "standard_up" | "legacy_candidate" | "undetermined";

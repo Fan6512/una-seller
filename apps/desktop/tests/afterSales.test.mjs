@@ -204,3 +204,10 @@ test("explicit platform-open capability never dispatches on conversation navigat
   assert.match(api, /after-sales\/open", "POST"/);
   assert.match(api, /confirmed_platform_read: true/);
 });
+
+test("unread hints remain separate from cached message records", () => {
+  assert.match(page, /上次观察 .*条未读/);
+  assert.match(page, /不代表当前未读状态/);
+  assert.match(page, /setUnreadHints\(page.unread_hints \?\? \[\]\)/);
+  assert.match(page, /packId: hint.pack_id/);
+});

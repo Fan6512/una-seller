@@ -155,6 +155,9 @@ var wb06eWorkerControlFoundationSQL string
 //go:embed 0049_wb06e_batch_continuation.sql
 var wb06eBatchContinuationSQL string
 
+//go:embed 0050_after_sales_unread_hints.sql
+var afterSalesUnreadHintsSQL string
+
 // One database-wide session lock serializes all cooperating migration runners.
 const migrationLockKey int64 = 0x554e415f4d494752
 
@@ -392,6 +395,9 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	}
 	if _, err = conn.PgConn().Exec(ctx, wb06eBatchContinuationSQL).ReadAll(); err != nil {
 		return fmt.Errorf("apply WB-06E continuation schema: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, afterSalesUnreadHintsSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply after-sales unread hints: %w", err)
 	}
 	return copycontrol.VerifyWorkerLock(ctx, conn, workerSession)
 }
