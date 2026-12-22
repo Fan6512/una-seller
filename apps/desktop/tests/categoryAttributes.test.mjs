@@ -28,6 +28,7 @@ import { createCopyTaskStore } from "/src/copyTaskStore.ts";
 import { createBackgroundTaskStore } from "/src/backgroundTaskStore.ts";
 import ListingSyncMonitor from "/src/ListingSyncMonitor.tsx";
 import CopyBatchActions from "/src/CopyBatchActions.tsx";
+import BackgroundTaskIsland from "/src/BackgroundTaskIsland.tsx";
 import { initialListingFields, validateListingFields } from "/src/listingFields.ts";
 import { setSiteTitleMode } from "/src/titleModePreference.ts";
 import OwnProductsPage from "/src/OwnProductsPage.tsx";
@@ -1330,10 +1331,12 @@ try {
   // Cross-site selections use exact coordinates. A lost POST may only replay the durable request.
   const beforeBatchFetch=window.fetch, batchOwner="batch-test";
   const batchStoreId=crypto.randomUUID(), batchId=crypto.randomUUID(), batchProduct=crypto.randomUUID();
-  let taskStore=createCopyTaskStore(batchOwner), batchPosts=[], batchGets=0, cancelPosts=0, singlePosts=[], canOpen=false;
+  let taskStore=createCopyTaskStore(batchOwner), batchPosts=[], batchGets=0, cancelPosts=0, singlePosts=[], canOpen=false, paused=false, version=0, continuationPosts=0, child=null;
+  const childId=crypto.randomUUID();
   const background=createBackgroundTaskStore();
-  const renderBatch=(site,monitor=false)=>flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+  const renderBatch=(site,monitor=false,history=false)=>flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
     monitor&&React.createElement(ListingSyncMonitor,{accountId:batchOwner,taskStore:background,copyTaskStore:taskStore}),
+    history&&React.createElement(BackgroundTaskIsland,{accountId:batchOwner,store:background,onOpenListings:()=>{},copyDisabled:false,onOpenProduct:id=>{if(canOpen)openedProduct=id;}}),
     window.fixtureMode==="batch"&&React.createElement(CopyBatchActions,{store:taskStore,storeLabel:id=>id,openProduct:id=>{if(canOpen)openedProduct=id;}}),
     React.createElement(PublishedListingView,{key:site,mode:"listing",items:[{...published,id:site+"123"}],
       site,logistic:"remote",store:batchStoreId,selectedId:"",copyTaskStore:taskStore}))));
@@ -1345,20 +1348,45 @@ try {
       return Response.json({id:crypto.randomUUID(),state:"queued",publication_blocked:true,product_id:null,image_count:0,
         pending_images:0,ready_images:0,failed_images:0,unresolved_images:0,review_count:0,updated_at:"2026-12-11T00:00:00Z"});
     }
+    if(route.endsWith("/copy-batches/capabilities"))return Response.json({history:true,control:true,admit:true,execute:true,store_ids:[batchStoreId]});
+    if(route.endsWith("/copy-batches")&&options.method==="GET") {
+      const params=new URL(path,location.href).searchParams;
+      const key=params.get("request_id");
+      const parent={...parentSnapshot(),selections:null};
+      if(key)return Response.json({items:child?.request_id===key?[child]:parent.request_id===key?[parent]:[]});
+      if(params.get("active")==="true")return Response.json({items:[...(!cancelPosts?[parent]:[]),...(child?[{...child,selections:null}]:[])]});
+      return Response.json({items:[parent]});
+    }
+    if(route.endsWith("/"+childId)&&child)return Response.json(child);
+    if(route.endsWith("/"+batchId+"/continue")){
+      const request=JSON.parse(options.body);continuationPosts++;
+      assert(Object.keys(request).join()==="request_id","unsafe continuation body");
+      const row=JSON.parse(batchPosts[0]).selections[2];
+      child={id:childId,request_id:request.request_id,parent_batch_id:batchId,state:"copying",actions:["pause","cancel"],control_version:0,
+         stats:{selection_count:1,completed_rows:0,completed_products:0,deduplicated_rows:0,active_rows:1,rejected_rows:0,needs_review_rows:0,cancelled_rows:0},selections:[{...row,state:"pending_identity"}]};
+      throw new TypeError("lost continuation acknowledgement");
+    }
+    if(route.endsWith("/"+batchId+"/pause")||route.endsWith("/"+batchId+"/resume")){
+      assert(JSON.parse(options.body).control_version===version,"control version mismatch");version++;
+      paused=route.endsWith("/pause");return Response.json(parentSnapshot());
+    }
     if(route.endsWith("/copy-batches")) {
       batchPosts.push(options.body);
       if(batchPosts.length===1)throw new TypeError("lost response");
-    } else if(route.endsWith("/copy-batches/"+batchId+"/cancel"))cancelPosts++;
+    } else if(route.endsWith("/copy-batches/"+batchId+"/cancel")){assert(JSON.parse(options.body).control_version===version,"cancel version mismatch");version++;cancelPosts++;}
     else if(route.endsWith("/copy-batches/"+batchId))batchGets++;
     else throw Error("unexpected batch route: "+route);
-    const {request_id,selections}=JSON.parse(batchPosts[0]);
-    return Response.json({id:batchId,request_id,state:cancelPosts?"partial":"copying",cancelled_at:cancelPosts?"2026-12-11T00:00:00Z":undefined,
-      stats:{selection_count:3,completed_rows:1,completed_products:1,deduplicated_rows:0,active_rows:cancelPosts?0:1,
-        rejected_rows:1,needs_review_rows:0,cancelled_rows:cancelPosts?1:0},
-      selections:[{...selections[1],state:"rejected",reason_code:"site_not_authorized"},
-        {...selections[0],state:"grouped",group_state:"completed",product_id:batchProduct},
-        {...selections[2],state:cancelPosts?"cancelled":"pending_identity"}]});
+    return Response.json(parentSnapshot());
   };
+  function parentSnapshot() {
+    const {request_id,selections}=JSON.parse(batchPosts[0]);
+    return {id:batchId,request_id,control_version:version,actions:cancelPosts?(child?[]:["continue"]):[paused?"resume":"pause","cancel"],successor_id:child?.id,continuation_candidates:cancelPosts?1:0,display_state:paused?"paused":undefined,state:cancelPosts?"partial":"copying",cancelled_at:cancelPosts?"2026-12-11T00:00:00Z":undefined,
+      stats:{selection_count:3,completed_rows:2,completed_products:1,deduplicated_rows:1,active_rows:cancelPosts?0:1,
+        rejected_rows:0,needs_review_rows:0,cancelled_rows:cancelPosts?1:0},
+      selections:[{...selections[1],state:"grouped",group_state:"completed",product_id:batchProduct},
+        {...selections[0],state:"grouped",group_state:"completed",product_id:batchProduct},
+        {...selections[2],state:cancelPosts?"cancelled":"pending_identity",reason_code:cancelPosts?"user_cancelled":"rate_limited",reason_message:cancelPosts?"用户已取消":"平台限流",continuation_eligible:!!cancelPosts}]};
+  }
   if(window.fixtureMode==="off") {
     window.fetch=async()=>Response.json({items:[]});
     flushSync(()=>root.render(React.createElement(PublishedListingsPage,{copyTaskStore:taskStore})));
@@ -1372,7 +1400,7 @@ try {
     check.focus();assert(document.activeElement===check,"batch selection not keyboard focusable");
     flushSync(()=>check.click());
   }
-  const startBatch=await loaded(".copy-batch button","复制到产品库");
+  const startBatch=await loaded(".copy-batch button:not(:disabled)","复制到产品库");
   startBatch.focus();flushSync(()=>startBatch.click());
   assert(document.activeElement.closest("dialog")&&document.querySelector("dialog").textContent.includes("MLB123"),"cross-site confirmation missing");
   await click("dialog button","确认复制");
@@ -1381,30 +1409,194 @@ try {
   taskStore=createCopyTaskStore(batchOwner);
   renderBatch("MLB");
   await click(".copy-batch button","恢复原请求");
-  await loaded(".copy-batch strong","成功 1/3");
+  await loaded(".copy-batch strong","成功 2/3");
   assert(batchPosts.length===2&&batchPosts[0]===batchPosts[1]&&JSON.parse(batchPosts[0]).selections.map(r=>r.item_id).join()==="MLB123,MLM123,MLC123","replay changed coordinates");
   taskStore=createCopyTaskStore(batchOwner);
   renderBatch("MLB",true);
   await loaded(".copy-batch strong","进行中 1");
   assert(batchGets===1&&background.getSnapshot().tasks.some(task=>task.id.startsWith("copy-batch:")),"restart did not recover known batch through Ding");
-  await click(".copy-batch button","取消批次");
-  await click("dialog button","确认取消");
-  await loaded(".copy-batch strong","已取消剩余任务");
-  assert(cancelPosts===1&&batchPosts.length===2&&openedProduct===null,"cancel restarted or auto-opened batch");
-  await click(".copy-batch summary","查看最近批次");
-  await loaded(".copy-batch details[open] li","所选站点或物流模式未获授权");
-  assert(!document.querySelector(".copy-batch").textContent.includes("site_not_authorized"),"raw site rejection shown");
-  assert(taskStore.getSnapshot().batch.result.selections.some(row=>row.reason_code==="site_not_authorized"),"diagnostic code lost");
-  await click(".copy-batch button","查看产品库");
-  assert(openedProduct===null,"open bypassed guard");
-  canOpen=true;
-  await click(".copy-batch button","查看产品库");
+  renderBatch("MLB",true,true);
+  flushSync(()=>document.querySelector(".background-task-trigger").click());
+  await click(".copy-batch-history button:not(:disabled)",batchId);
+  await click(".copy-batch-history button:not(:disabled)","暂停");
+  await click(".copy-batch-history button:not(:disabled)","确认暂停");
+  await loaded(".copy-batch-history [role=status]","已暂停");
+  await click(".copy-batch-history button:not(:disabled)","继续");
+  await click(".copy-batch-history button:not(:disabled)","确认继续");
+  await click(".copy-batch-history button:not(:disabled)","取消");
+  await click(".copy-batch-history button:not(:disabled)","确认取消");
+  await loaded(".copy-batch-history [role=status]","已取消剩余任务");
+  assert(cancelPosts===1&&batchPosts.length===2&&openedProduct===null,"control restarted or auto-opened batch");
+  await loaded(".copy-batch-history li","用户已取消");
+  assert(!document.querySelector(".copy-batch-history").textContent.includes("user_cancelled"),"raw cancellation code shown");
+  canOpen=true;await click(".copy-batch-history button:not(:disabled)","查看产品库");
   assert(openedProduct===batchProduct,"wrong batch product opened");
-  await click(".copy-batch button","重新选择失败项");
-  await click(".copy-batch button","复制到产品库");
-  await click("dialog button","确认复制");
-  await loaded(".copy-batch strong","复制任务排队中");
-  assert(singlePosts.length===1&&singlePosts[0].item_id==="MLM123"&&batchPosts.length===2,"retry included completed or cancelled rows");
+  flushSync(()=>document.querySelector(".background-task-trigger").click());
+  await click(".copy-batch-history button:not(:disabled)",batchId);
+  await click(".copy-batch-history button:not(:disabled)","安全续接");
+  await click(".copy-batch-history button:not(:disabled)","确认安全续接");
+  await loaded(".copy-batch-history button","后继批次");
+  assert(continuationPosts===1&&child.parent_batch_id===batchId&&child.selections.length===1,"continuation duplicated or lost parent");
+  await click(".copy-batch-history button:not(:disabled)","后继批次");
+  await loaded(".copy-batch-history button","上一批次");
+  await click(".copy-batch-history button:not(:disabled)","上一批次");
+  await loaded(".copy-batch-history button","后继批次");
+  assert(continuationPosts===1&&singlePosts.length===0,"history jump submitted another copy");
+  // A clean device discovers all active pages without submitting a request.
+  renderBatch("MLB",false,false);
+  localStorage.removeItem("una-seller:copy-batch:v1:"+batchOwner);
+  taskStore=createCopyTaskStore(batchOwner);
+  const existingFetch=window.fetch;
+  const other={...child,id:crypto.randomUUID(),request_id:crypto.randomUUID(),parent_batch_id:null};
+  let pages=0;
+  window.fetch=async(path,options)=>{
+    const u=new URL(path,location.href);
+    if(u.pathname.endsWith("/copy-batches")&&u.searchParams.get("active")==="true") {
+      assert(options.method==="GET","active discovery submitted a mutation");
+      pages++;
+      return Response.json(u.searchParams.get("cursor")==="page2"?{items:[other]}:{items:[child],next_cursor:"page2"});
+    }
+    return existingFetch(path,options);
+  };
+  renderBatch("MLB",true,false);
+  for(let i=0;i<100&&background.getSnapshot().tasks.filter(t=>t.id.startsWith("copy-batch:")).length!==2;i++)
+    await new Promise(resolve=>setTimeout(resolve,20));
+  assert(pages===2&&[child,other].every(item=>background.getSnapshot().tasks.some(t=>t.id==="copy-batch:"+item.request_id))&&
+    !taskStore.getSnapshot().batch&&continuationPosts===1&&batchPosts.length===2,"clean device did not recover all active pages");
+  renderBatch("MLB",false,false);
+  assert(background.getSnapshot().tasks.length===0&&taskStore.getRecoveredBatches().size===0,"old session cache survives teardown");
+  // Switch to another account while an old request is outstanding.
+  let lateResolve, switchedReads=0;
+  window.fetch=async(path,options)=>{
+    const u=new URL(path,location.href);
+    if(u.pathname.endsWith("/copy-batches")&&u.searchParams.get("active")==="true") {
+      if(!lateResolve)return new Promise(resolve=>{lateResolve=resolve;});
+      switchedReads++;
+      return Response.json({items:[]});
+    }
+    return existingFetch(path,options);
+  };
+  renderBatch("MLB",true,false);
+  for(let i=0;i<100&&!lateResolve;i++)await new Promise(resolve=>setTimeout(resolve,20));
+  assert(lateResolve,"old session did not start discovery");
+  const otherStore=createCopyTaskStore("different-account");
+  flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+    React.createElement(ListingSyncMonitor,{accountId:"different-account",taskStore:background,copyTaskStore:otherStore}))));
+  lateResolve(Response.json({items:[child]}));
+  for(let i=0;i<100&&(!switchedReads||background.getSnapshot().freshness==="loading");i++)
+    await new Promise(resolve=>setTimeout(resolve,20));
+  assert(switchedReads===1&&background.getSnapshot().tasks.length===0&&otherStore.getRecoveredBatches().size===0&&
+    taskStore.getRecoveredBatches().size===0,"old account response leaked into new account");
+  renderBatch("MLB",false,false);
+  // Same-account revocation must remove a confirmed local batch, not keep
+  // it as incomplete or resurrect it from localStorage. Network failures
+  // still retain the last confirmed view until access is definitively denied.
+  const known={...parentSnapshot(),state:"copying",stats:{...parentSnapshot().stats,active_rows:1,cancelled_rows:0},
+    selections:parentSnapshot().selections.map(row=>row.state==="cancelled"?{...row,state:"pending_identity"}:row)};
+  const knownKey="una-seller:copy-batch:v1:"+batchOwner;
+  localStorage.setItem(knownKey,JSON.stringify({...JSON.parse(batchPosts[0]),id:known.id}));
+  taskStore=createCopyTaskStore(batchOwner);
+  let visibility="allowed", exactReads=0;
+  const knownTaskId="copy-batch:"+known.request_id;
+  window.fetch=async(path,options)=>{
+    const u=new URL(path,location.href);
+    if(u.pathname.endsWith("/copy-batches")&&options.method==="GET") {
+      if(visibility==="offline")throw new TypeError("temporary network failure");
+      if(u.searchParams.get("request_id"))exactReads++;
+      return Response.json({items:visibility==="revoked"?[]:[{...known,selections:null}]});
+    }
+    if(u.pathname.endsWith("/copy-batches/"+known.id)) {
+      assert(options.method==="GET","revocation attempted a mutation");
+      if(visibility==="offline")throw new TypeError("temporary network failure");
+      if(visibility==="revoked")return Response.json({reason_code:"copy_batch_not_found"},{status:404});
+      return Response.json(known);
+    }
+    return existingFetch(path,options);
+  };
+  const knownTask=()=>background.getSnapshot().tasks.find(t=>t.id===knownTaskId);
+  const waitFor=async(predicate)=>{for(let i=0;i<350&&!predicate();i++)await new Promise(resolve=>setTimeout(resolve,20));};
+  renderBatch("MLB",true,false);
+  await waitFor(()=>!!knownTask()&&!!taskStore.getSnapshot().batch?.result);
+  assert(knownTask()&&!knownTask().stale&&taskStore.getSnapshot().batch?.result,"confirmed local batch not recovered");
+  visibility="offline";
+  await waitFor(()=>knownTask()?.stale);
+  assert(knownTask()?.stale&&taskStore.getSnapshot().batch?.result&&localStorage.getItem(knownKey),"network failure discarded confirmed batch");
+  visibility="revoked";
+  await waitFor(()=>!knownTask());
+  assert(exactReads===1&&!knownTask()&&!taskStore.getSnapshot().batch&&!taskStore.getRecoveredBatches().size&&
+    !localStorage.getItem(knownKey)&&batchPosts.length===2&&continuationPosts===1,"revoked batch survived or was replayed");
+  renderBatch("MLB",false,false);
+  assert(!createCopyTaskStore(batchOwner).getSnapshot().batch,"revoked batch resurrected on restart");
+
+  // Lost acknowledgement: discovery knows the batch, but the local durable
+  // request has no id. Hold the explicit recovery POST response across revoke.
+  localStorage.setItem(knownKey,batchPosts[0]);
+  taskStore=createCopyTaskStore(batchOwner);
+  let resolveReplay, replayPosts=0, revokePending=false, pendingLookups=0;
+  window.fetch=async(path,options)=>{
+    const u=new URL(path,location.href);
+    if(u.pathname.endsWith("/copy-batches")){
+      if(options.method==="POST"){
+        replayPosts++;
+        assert(options.body===batchPosts[0],"recovery changed idempotency key");
+        return new Promise(resolve=>{resolveReplay=resolve;});
+      }
+      assert(options.method==="GET","unexpected recovery method");
+      if(u.searchParams.get("request_id"))pendingLookups++;
+      return Response.json({items:revokePending?[]:[{...known,selections:null}]});
+    }
+    return existingFetch(path,options);
+  };
+  renderBatch("MLB",true,false);
+  await waitFor(()=>taskStore.getRecoveredBatches().has(known.id));
+  assert(taskStore.getRecoveredBatches().has(known.id)&&!taskStore.getSnapshot().batch?.id,"pending recovery setup failed");
+  await click(".copy-batch button","恢复原请求");
+  await waitFor(()=>!!resolveReplay);
+  assert(replayPosts===1&&resolveReplay,"manual recovery not in flight");
+  revokePending=true;
+  await waitFor(()=>pendingLookups===1&&!taskStore.getRecoveredBatches().size&&!knownTask());
+  assert(pendingLookups===1&&!taskStore.getRecoveredBatches().size&&!knownTask(),"pending revoke not observed");
+  resolveReplay(Response.json(known));
+  await loaded(".copy-batch [role=alert]","待确认");
+  assert(!taskStore.getSnapshot().batch?.id&&!taskStore.getSnapshot().batch?.result&&localStorage.getItem(knownKey)===batchPosts[0]&&
+    replayPosts===1&&!knownTask()&&!document.querySelector(".copy-batch").textContent.includes("成功 2/3"),"late replay resurrected denied batch or discarded key");
+  renderBatch("MLB",false,false);
+  // The legacy-only API cannot be reached by a pending desktop replay.
+  let legacyPosts=0;
+  window.fetch=async(path,options)=>{
+    if(new URL(path,location.href).pathname.endsWith("/copy-batches/capabilities"))
+      return Response.json({history:false,control:false,admit:false,execute:false,store_ids:[],reason_code:"copy_batch_legacy_isolated"});
+    if(options?.method==="POST")legacyPosts++;
+    return existingFetch(path,options);
+  };
+  await click(".copy-batch button","恢复原请求");
+  await loaded(".copy-batch [role=alert]","仅供隔离测试");
+  assert(legacyPosts===0&&localStorage.getItem(knownKey)===batchPosts[0]&&!taskStore.getSnapshot().batch?.id,"legacy replay submitted or discarded key");
+  localStorage.removeItem(knownKey);
+
+  // Explicitly unavailable history is not a failed listing-sync snapshot.
+  // The isolated legacy API remains QA-only and advertises no desktop history.
+  for(const reason of ["copy_batch_api_disabled","copy_batch_legacy_isolated"]){
+    taskStore=createCopyTaskStore(batchOwner);
+    let capReads=0, historyReads=0;
+    window.fetch=async(path,options)=>{
+      const u=new URL(path,location.href);
+      if(u.pathname.endsWith("/copy-batches/capabilities")){
+        capReads++;
+        return Response.json({history:false,control:false,admit:false,execute:false,store_ids:[],reason_code:reason});
+      }
+      if(u.pathname.endsWith("/copy-batches")){
+        historyReads++;
+        return Response.json({reason_code:"copy_batch_unavailable"},{status:503});
+      }
+      return existingFetch(path,options);
+    };
+    renderBatch("MLB",true,false);
+    await waitFor(()=>capReads===1&&background.getSnapshot().freshness!=="loading");
+    assert(capReads===1&&historyReads===0&&background.getSnapshot().freshness==="fresh"&&!background.getSnapshot().tasks.length,"disabled history poisoned listing monitor");
+    renderBatch("MLB",false,false);
+  }
+  window.fetch=existingFetch;
   // A restored raw batch may normalize to one coordinate. Persist the hand-off before the single POST.
   const fallbackId=crypto.randomUUID(),sole={store_id:batchStoreId,site_id:"MLB",logistic_type:"remote",item_id:"MLB999"};
   localStorage.setItem("una-seller:copy-batch:v1:fallback",JSON.stringify({request_id:fallbackId,selections:[sole,sole]}));
@@ -1422,11 +1614,11 @@ try {
   await click(".copy-batch button","恢复原请求");
   await loaded(".copy-batch strong","复制任务排队中");
   const fallbackRestart=createCopyTaskStore("fallback");
-  assert(smallPosts===1&&singlePosts.length===2&&singlePosts[1].request_id===fallbackId&&singlePosts[1].item_id===sole.item_id&&
+  assert(smallPosts===1&&singlePosts.length===1&&singlePosts[0].request_id===fallbackId&&singlePosts[0].item_id===sole.item_id&&
     !fallbackRestart.getSnapshot().batch&&fallbackRestart.getEntries()[0].request_id===fallbackId,"single fallback lost its recovery key");
   localStorage.setItem("una-seller:copy-batch:v1:rejected",batchPosts[0]);
   taskStore=createCopyTaskStore("rejected");
-  window.fetch=async()=>Response.json({reason_code:"batch_anchor_unavailable"},{status:422});
+  window.fetch=async(path,options)=>new URL(path,location.href).pathname.endsWith("/capabilities")?existingFetch(path,options):Response.json({reason_code:"batch_anchor_unavailable"},{status:422});
   renderBatch("MLB");
   await click(".copy-batch button","恢复原请求");
   await loaded(".copy-batch strong","已选 3/100");
@@ -1455,7 +1647,9 @@ try {
   localStorage.setItem(key,batchPosts[0]);
   taskStore=createCopyTaskStore("broken");
   let disabledPosts=0;
-  window.fetch=async(_,options)=>{
+  window.fetch=async(path,options)=>{
+    if(new URL(path,location.href).pathname.endsWith("/capabilities"))
+      return Response.json({history:false,control:false,admit:false,execute:false,store_ids:[],reason_code:"copy_batch_api_disabled"});
     assert(options.body===batchPosts[0],"disabled recovery changed request");
     disabledPosts++;
     return Response.json({reason_code:"copy_batch_api_disabled"},{status:503});
@@ -1470,7 +1664,7 @@ try {
   await click(".copy-batch button","恢复原请求");
   await loaded(".copy-batch [role=alert]","待确认");
   assert(!document.querySelector(".copy-batch").textContent.includes("退出待确认批次")&&localStorage.getItem(key)===batchPosts[0],"stale 503 allowed reset");
-  window.fetch=async()=>Response.json({reason_code:"invalid_copy_batch"},{status:400});
+  window.fetch=async(path,options)=>new URL(path,location.href).pathname.endsWith("/capabilities")?existingFetch(path,options):Response.json({reason_code:"invalid_copy_batch"},{status:400});
   await click(".copy-batch button","恢复原请求");
   await loaded(".copy-batch [role=alert]","批次无效");
   await click(".copy-batch button","退出待确认批次");
@@ -1481,7 +1675,8 @@ try {
   taskStore=createCopyTaskStore("broken");
   const {request_id,selections}=JSON.parse(batchPosts[0]);
   let reviewPosts=0;
-  window.fetch=async(_path,options)=>{
+  window.fetch=async(path,options)=>{
+    if(new URL(path,location.href).pathname.endsWith("/capabilities"))return existingFetch(path,options);
     if(options?.method==="POST")reviewPosts++;
     return Response.json({id:batchId,request_id,state:"needs_review",
     stats:{selection_count:3,completed_rows:0,completed_products:0,deduplicated_rows:0,active_rows:0,
@@ -1499,8 +1694,7 @@ try {
   assert(!detail.includes("authorization_changed")&&!detail.includes("identity_unknown"),"raw diagnostics shown");
   const writesBeforeReselect=reviewPosts;
   assert(writesBeforeReselect===1,"fixture did not observe recovery POST");
-  await click(".copy-batch button","重新选择失败项");
-  assert(selectedIds()==="MLB123,MLM123","review retry scope incorrect");
+  assert(!document.querySelector(".copy-batch").textContent.includes("重新选择失败项")&&!selectedIds(),"unknown rows offered independent retry");
   await new Promise(resolve=>setTimeout(resolve,0));
   assert(reviewPosts===writesBeforeReselect,"row review issued an extra batch POST");
   }
@@ -1512,7 +1706,7 @@ try {
 
 for(const [mode,title] of [
   ["editor","listing editor keeps official CBT data with partial translations and explicitly adopted AI copy"],
-  ["batch","WB-06 batch copy selection, recovery, cancellation and targeted retry"],
+  ["batch","WB-06 batch copy selection, recovery, versioned control and safe continuation"],
   ["off","WB-06 batch copy disabled hides actions and checkboxes"],
 ])test(title, { timeout: 45_000 }, async () => {
   const profile = await mkdtemp(join(tmpdir(), "una-cbt-attrs-"));

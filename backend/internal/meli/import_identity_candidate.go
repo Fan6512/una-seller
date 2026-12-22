@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/Fan6512/una-seller/backend/internal/copycontrol"
 )
 
 // isCopyBatchCoordinatorStepYield accepts only an unambiguous step deadline.
@@ -499,6 +501,15 @@ func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, s
 				result.Identity = &candidate
 				return result, nil
 			}
+		}
+		if copyWorkerEpochFromContext(ctx) != nil {
+			ctx = withCopyWorkerSendBinding(ctx, &copyWorkerSendBinding{
+				reserve: func(sendCtx context.Context) (copycontrol.SendAttempt, error) {
+					return s.reserveCopyWorkerCoordinatorSend(sendCtx, probe.budget.task, selection, row)
+				},
+				budget: probe.budget,
+				lease:  probe.budget.task.Lease,
+			})
 		}
 		get = probe.getter(retryIncompleteImportItem(probe.budget.wrap(ctx, s.importSourceGetterWithRetry(ctx, auth.AccessToken, &probe.retryUntil))))
 	}

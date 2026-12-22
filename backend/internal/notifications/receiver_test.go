@@ -238,3 +238,41 @@ func TestCustomerNotificationResourceAllowlist(t *testing.T) {
 		}
 	}
 }
+
+func TestObservationLabelsNeverExpandAdmission(t *testing.T) {
+	s := &captureSink{}
+	h, err := NewReceiver(testApp, token, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, topic := range []string{
+		"items", "marketplace_item_competition", "marketplace_cbt_item_uptin",
+		"up_migration", "marketplace_price_suggestion", "price_suggestion",
+		"marketplace_orders_on_site", "fbm_stock_operations", "marketplace_fbm_stock",
+		"public_offers", "public_candidates", "user_products", "marketplace_user_products",
+		"user_products_families", "marketplace_user_products_families",
+	} {
+		t.Run(topic, func(t *testing.T) {
+			body := strings.Replace(sample, "marketplace_orders", topic, 1)
+			_, err := parse(strings.NewReader(body), testApp)
+			if err == nil || parseRejectCode(err) != "unsupported_topic" || parseRejectTopic(err) != topic {
+				t.Fatalf("unexpected rejection: %v label=%q", err, parseRejectTopic(err))
+			}
+			r := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(body))
+			r.Header.Set(ingressHeader, token)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != 400 || len(s.events) != 0 {
+				t.Fatalf("observed topic admitted: %d", w.Code)
+			}
+			if _, err := ParseEnabledTopics(topic); err == nil {
+				t.Fatal("observation label allowed activation")
+			}
+		})
+	}
+	for _, topic := range []string{"private-value", "items\nforged=1", "marketplace_orders_on_site.mlm", "MARKETPLACE_ORDERS", strings.Repeat("x", 1000)} {
+		if safeTopicCode(topic) != "other" {
+			t.Fatal("unrecognized label escaped fixed set")
+		}
+	}
+}

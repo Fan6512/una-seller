@@ -28,6 +28,12 @@ func main() {
 	if batchErr != nil {
 		log.Printf("batch copy remains disabled: %v", batchErr)
 	}
+	copyControl, copyControlErr := meli.ParseCopyControlConfig(os.Getenv, isolatedBatchBuild)
+	if copyControlErr != nil {
+		// Fixed, non-sensitive reason only; never echo configured values.
+		log.Printf("copy control disabled: %v", copyControlErr)
+	}
+	formalBatch := copyControlErr == nil && copyControl.Configured && copyControl.Mode != "off"
 	translator := configuredTranslator()
 	dictionaryDir := os.Getenv("CBT_CATEGORY_DICTIONARY_DIR")
 	if len(os.Args) > 1 && os.Args[1] == "cbt-categories" {
@@ -43,6 +49,15 @@ func main() {
 		log.Fatalf("local API configuration: %v", err)
 	}
 	dsn := configValue("DATABASE_URL", local.DatabaseURL)
+	if len(os.Args) > 1 && os.Args[1] == "copy-session-preflight" {
+		if len(os.Args) != 3 {
+			log.Fatal("usage: api copy-session-preflight inspect|direct|verified_session")
+		}
+		if err := runCopySessionPreflight(dsn, os.Args[2]); err != nil {
+			log.Fatal(err) // probe reports only stage names, never connection errors or DSN
+		}
+		return
+	}
 	supabaseURL := configValue("SUPABASE_URL", local.SupabaseURL)
 	publishableKey := configValue("SUPABASE_PUBLISHABLE_KEY", local.SupabasePublishableKey)
 	if len(os.Args) > 1 && os.Args[1] == "migrate" {
@@ -88,7 +103,9 @@ func main() {
 		defer store.DB.Close()
 	}
 	var meliService *meli.Service
-	copyTasksRequested := os.Getenv("UNA_SELLER_COPY_TASKS_ENABLED") == "1"
+	// Formal ON/DRAIN own the request decision; OAuth/schema/runtime
+	// readiness still gate startup. Invalid formal config never falls back.
+	copyTasksRequested := copyTasksRequestedForControl(os.Getenv("UNA_SELLER_COPY_TASKS_ENABLED") == "1", copyControl, copyControlErr)
 	id, secret, redirect, key := os.Getenv("MELI_CLIENT_ID"), os.Getenv("MELI_CLIENT_SECRET"), os.Getenv("MELI_REDIRECT_URI"), os.Getenv("MELI_TOKEN_ENCRYPTION_KEY")
 	if strings.TrimSpace(id+secret+redirect+key) != "" {
 		if store == nil {
@@ -101,7 +118,7 @@ func main() {
 			TokenEncryptionKey:                key,
 			ListingTasksEnabled:               os.Getenv("MELI_LISTING_SYNC_WORKER_ENABLED") == "1",
 			CopyTasksEnabled:                  copyTasksRequested,
-			BatchCopyTasksEnabled:             batchRequested,
+			BatchCopyTasksEnabled:             batchRequested || formalBatch,
 			AfterSalesPackRepliesEnabled:      os.Getenv("MELI_AFTER_SALES_PACK_REPLIES_ENABLED") == "1",
 			AfterSalesClaimRepliesEnabled:     os.Getenv("MELI_AFTER_SALES_CLAIM_REPLIES_ENABLED") == "1",
 			AfterSalesAnswersEnabled:          os.Getenv("MELI_AFTER_SALES_ANSWERS_ENABLED") == "1",
@@ -112,6 +129,13 @@ func main() {
 		})
 		if err != nil {
 			log.Fatalf("invalid Mercado Libre OAuth config: %v", err)
+		}
+		if copyControlErr == nil && copyControl.Configured {
+			if err := meliService.ConfigureCopyControl(copyControl); err != nil {
+				log.Printf("copy control disabled: %v", err)
+				meliService.DisableCopyTasks()
+				copyTasksRequested = false
+			}
 		}
 	}
 	copyTasksSchemaReady := false
@@ -277,7 +301,8 @@ func main() {
 		if err != nil {
 			log.Fatal("shared order coordination unavailable: ", err)
 		}
-		inbox := notifications.PostgresInbox{DB: db}
+		observations := notifications.NewReceiptObservations()
+		inbox := notifications.PostgresInbox{DB: db, Observations: observations}
 		topics, err := notifications.ParseEnabledTopics(os.Getenv("MELI_WEBHOOK_TOPICS"))
 		if err != nil {
 			log.Fatal(err)
@@ -309,6 +334,9 @@ func main() {
 		mux.Handle(notifications.Path, receiver)
 		mux.Handle("/", handler)
 		handler = mux
+		// The receipt reporter is independent of admission and resource work.
+		// A separate logger avoids sharing the default logger's mutex.
+		go observations.Run(context.Background(), log.New(log.Writer(), log.Prefix(), log.Flags()))
 		go worker.Run(context.Background(), log.Default())
 		if os.Getenv("MELI_COMPENSATION_ENABLED") == "1" {
 			checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
