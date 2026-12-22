@@ -317,8 +317,8 @@ jobs:
           (github.event_name == 'workflow_dispatch' && inputs.signed_smoke && !inputs.check_only) ||
           (github.event_name == 'pull_request' && needs.scope.outputs.windows_mode == 'signed_smoke')
         env:
-          # Protected test-tag builds only, with separate explicit environment approval.
-          VITE_COPY_BATCH_ENABLED: ${{ github.event_name == 'push' && startsWith(github.ref_name, 'desktop-test-v') && vars.WB06_COPY_BATCH_PILOT == 'true' && 'true' || 'false' }}
+          # One exact protected test tag, with separate explicit environment approval.
+          VITE_COPY_BATCH_ENABLED: ${{ github.event_name == 'push' && startsWith(github.ref_name, 'desktop-test-v') && vars.WB06_COPY_BATCH_PILOT_TAG == github.ref_name && 'true' || 'false' }}
           SIGNED_SMOKE: ${{ (github.event_name == 'workflow_dispatch' && inputs.signed_smoke) || (github.event_name == 'pull_request' && needs.scope.outputs.windows_mode == 'signed_smoke') }}
           UPDATER_PUBLIC_KEY: ${{ github.event_name == 'push' && vars.TAURI_UPDATER_PUBLIC_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name == 'push' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}

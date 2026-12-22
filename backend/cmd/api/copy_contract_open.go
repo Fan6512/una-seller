@@ -10,15 +10,19 @@ import (
 	"github.com/Fan6512/una-seller/backend/internal/meli"
 )
 
-// This command is offline only. The explicit apply argument is an operator
+// These commands are offline only. The explicit apply argument is an operator
 // attestation that deployment isolation, backup and approval were checked.
 // The existing session probe is rerun using the actual configured database.
-func runInitialCopyContract(dsn, action string, cfg meli.CopyControlConfig, cfgErr error) error {
-	if isolatedBatchBuild || cfgErr != nil || !cfg.Configured || cfg.Mode != "on" || cfg.PolicyVersion != 1 {
-		return errors.New("initial copy contract requires standard build and valid formal ON policy version one")
+func runCopyContract(dsn, command, action string, cfg meli.CopyControlConfig, cfgErr error) error {
+	reopen := command == "copy-contract-reopen"
+	if command != "copy-contract-open" && !reopen {
+		return errors.New("unknown copy contract command")
+	}
+	if isolatedBatchBuild || cfgErr != nil || !cfg.Configured || cfg.Mode != "on" || cfg.PolicyVersion <= 0 || (!reopen && cfg.PolicyVersion != 1) {
+		return errors.New("copy contract requires standard build and valid exact formal ON policy")
 	}
 	if action != "check" && action != "apply-after-offline-approval" {
-		return errors.New("usage: api copy-contract-open check|apply-after-offline-approval")
+		return errors.New("usage: api copy-contract-open|copy-contract-reopen check|apply-after-offline-approval")
 	}
 	if err := runCopySessionPreflight(dsn, string(cfg.SessionMode)); err != nil {
 		return err
@@ -27,17 +31,23 @@ func runInitialCopyContract(dsn, action string, cfg meli.CopyControlConfig, cfgE
 	defer cancel()
 	db, err := collections.Open(ctx, dsn)
 	if err != nil {
-		return errors.New("initial copy contract: database unavailable")
+		return errors.New("copy contract: database unavailable")
 	}
 	defer db.DB.Close()
 	apply := action == "apply-after-offline-approval"
-	if err := meli.PublishInitialCopyContract(ctx, db.DB, cfg, apply); err != nil {
+	operation := "initial copy contract"
+	run := meli.PublishInitialCopyContract
+	if reopen {
+		operation = "copy contract maintenance reopen"
+		run = meli.ReopenDrainedCopyContract
+	}
+	if err := run(ctx, db.DB, cfg, apply); err != nil {
 		return err
 	}
 	if apply {
-		log.Print("initial copy contract published; runtime mode remains OFF until a healthy authorized Worker starts")
+		log.Printf("%s applied; runtime mode remains OFF until a healthy authorized Worker starts", operation)
 	} else {
-		log.Print("initial copy contract check passed; no contract or policy changes")
+		log.Printf("%s check passed; no contract or policy changes", operation)
 	}
 	return nil
 }

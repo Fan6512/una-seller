@@ -58,11 +58,11 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) > 1 && os.Args[1] == "copy-contract-open" {
+	if len(os.Args) > 1 && (os.Args[1] == "copy-contract-open" || os.Args[1] == "copy-contract-reopen") {
 		if len(os.Args) != 3 {
-			log.Fatal("usage: api copy-contract-open check|apply-after-offline-approval")
+			log.Fatal("usage: api copy-contract-open|copy-contract-reopen check|apply-after-offline-approval")
 		}
-		if err := runInitialCopyContract(dsn, os.Args[2], copyControl, copyControlErr); err != nil {
+		if err := runCopyContract(dsn, os.Args[1], os.Args[2], copyControl, copyControlErr); err != nil {
 			log.Fatal(err)
 		}
 		return
