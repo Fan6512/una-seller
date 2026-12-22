@@ -967,6 +967,7 @@ function AuthenticatedWorkspace(props: Omit<ComponentProps<typeof CollectionWork
 export default function App() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [restoring, setRestoring] = useState(true);
+  const [loginNotice, setLoginNotice] = useState("");
   const activity = useRef({ syncs: 0, installing: false });
   const [syncCount, setSyncCount] = useState(0);
   const updates = useDesktopUpdates(activity);
@@ -979,7 +980,7 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    const sessionLost = () => { if (active) setSession(null); };
+    const sessionLost = () => { if (active) { setLoginNotice("登录状态已失效，请重新登录"); setSession(null); } };
     window.addEventListener("una-seller:auth-lost", sessionLost);
     void restoreSession().then((saved) => {
       if (active) setSession(saved);
@@ -995,7 +996,7 @@ export default function App() {
   if (restoring) {
     return <div className="login-page"><div className="loading-state" role="status"><span className="spinner" />正在恢复登录…</div></div>;
   }
-  if (!session) return <Login onSignedIn={setSession} />;
+  if (!session) return <Login notice={loginNotice} onSignedIn={next => { setLoginNotice(""); setSession(next); }} />;
   return <AuthenticatedWorkspace key={session.user.id} accountId={session.user.id} email={session.user.email}
     updates={updates} beginSync={beginSync} syncCount={syncCount} onLogout={() => {
     setSession(null);

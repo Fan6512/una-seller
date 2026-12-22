@@ -27,6 +27,7 @@ const groupCopyFixture = String.raw`
 import React from "react";
 import { createRoot } from "react-dom/client";
 import ProductGroupsPage from "/src/ProductGroupsPage.tsx";
+import { updateGroupCopy } from "/src/collections.ts";
 
 const group = {id:"group-a", name:"Sample", procurement_raw_text:"confirmed glass",
   procurement_confirmed_facts:{}, candidates:{}, input_digest:"input-a", revision:1, facts_version:1,
@@ -38,9 +39,12 @@ const titles = name => ({english:"English " + name, spanish:"Spanish " + name, p
 const english = {description:"A glass cup.",missing_facts:["Capacity unknown"]};
 const translation = {spanish:"Vaso de vidrio.",portuguese:"Copo de vidro.",source_digest:"english-a"};
 const calls = [];
-let failMember = true, conflict = true, authFailure = false;
+let failMember = true, conflict = true, authFailure = false, holdGeneration;
+const confirms = [];
+let confirmResult = true;
+const auth = window.__groupAuth;
 const getGroup = () => Response.json({group:structuredClone(group)});
-window.confirm = () => true;
+window.confirm = message => { confirms.push(message); return confirmResult; };
 window.fetch = async (input, init) => {
   const path = new URL(input).pathname;
   if (init.method === "GET" && path === "/api/v1/product-groups") return Response.json({items:[structuredClone(group)]});
@@ -57,12 +61,19 @@ window.fetch = async (input, init) => {
   if (body.operation === "save" && body.step === "english" && conflict) {
     conflict = false; group.revision++; return Response.json({}, {status:409});
   }
-  const set = group.candidates.ai03 ??= {input_digest:group.input_digest, facts_version:group.facts_version, titles:{}};
+  if (holdGeneration && body.operation === "generate") {
+    await holdGeneration.promise; holdGeneration = undefined;
+  }
+  if (group.candidates.ai03?.input_digest !== group.input_digest) {
+    group.candidates.ai03 = {input_digest:group.input_digest, facts_version:group.facts_version, titles:{}};
+  }
+  const set = group.candidates.ai03;
   const slot = body.step === "translate" ? "translation" : body.step;
   if (body.step === "titles") {
     const id = body.source_product_id;
     if (body.operation === "generate") set.titles[id] = titles(id);
     if (body.operation === "adopt") set.titles[id].adopted = true;
+    if (body.operation === "save") set.titles[id] = body.value;
   } else if (body.operation === "generate") set[slot] = structuredClone(body.step === "english" ? english : translation);
   else if (body.operation === "save") {
     set[slot] = body.value;
@@ -85,7 +96,15 @@ const choose = async (index, value) => {
   await wait(()=>panel().querySelectorAll("select")[index]?.value===value, "selection "+value);
 };
 const root = createRoot(document.querySelector("main"));
-const props = {onRegisterSave:()=>{}, onRequestLeave:action=>action()};
+let registeredSave;
+const props = {onRegisterSave:save=>{registeredSave=save}, onRequestLeave:action=>action()};
+const changeText = (input,text) => {
+  Object.getOwnPropertyDescriptor(input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype,"value").set.call(input,text);
+  input.dispatchEvent(new Event("input",{bubbles:true}));
+};
+const saveKey = (input,meta=false)=>input.dispatchEvent(new KeyboardEvent("keydown",{
+  key:"s", ctrlKey:!meta, metaKey:meta, bubbles:true, cancelable:true
+}));
 const mount = () => root.render(React.createElement(ProductGroupsPage,props));
 const textValue = value => [...(panel()?.querySelectorAll("input,textarea") ?? [])].some(el=>el.value===value);
 async function run() {
@@ -96,6 +115,24 @@ async function run() {
   await wait(()=>textValue("English a") && btn("采纳当前候选"),"title a");
   btn("采纳当前候选").click();
   await wait(()=>panel().innerText.includes("已采纳 · 可手动复制") && group.candidates.ai03.titles.a.adopted,"adoption");
+  btn("编辑候选").click();
+  await wait(()=>panel().querySelectorAll("input:not([readonly])").length===3,"title editing");
+  const regional = panel().querySelectorAll("input:not([readonly])")[1];
+  const beforeInvalid = calls.length;
+  changeText(regional,"x".repeat(61));
+  await wait(()=>panel().innerText.includes("61 / 60") && regional.getAttribute("aria-invalid")==="true","regional length limit");
+  if (btn("保存候选编辑")) throw Error("overlimit save offered");
+  saveKey(regional);
+  if (await registeredSave()) throw Error("invalid leave save allowed");
+  await new Promise(resolve=>setTimeout(resolve,30));
+  if (calls.length!==beforeInvalid || !textValue("x".repeat(61))) throw Error("invalid Ctrl+S submitted or lost edit");
+  const accented = "e\u0301".repeat(60);
+  changeText(regional,accented);
+  await wait(()=>panel().innerText.includes("60 / 60") && btn("保存候选编辑") && regional.getAttribute("aria-invalid")==="false","NFC count");
+  saveKey(regional);
+  await wait(()=>group.candidates.ai03.titles.a.spanish===accented && btn("采纳当前候选"),"Ctrl+S saved candidate");
+  btn("采纳当前候选").click();
+  await wait(()=>group.candidates.ai03.titles.a.adopted && btn("复制当前文案"),"readopt edited title");
   await choose(1,"b");
   btn("生成三语标题").click();
   await wait(()=>btn("重新读取云端候选"),"failed generation");
@@ -126,24 +163,77 @@ async function run() {
   btn("重新读取云端候选").click();
   await wait(()=>btn("保存候选编辑"),"edit retained after readback");
   if (!textValue("A glass drinking cup.")) throw Error("readback discarded edit");
-  btn("保存候选编辑").click();
+  saveKey([...panel().querySelectorAll("textarea")].find(x=>!x.readOnly),true);
   await wait(()=>group.candidates.ai03.english.description==="A glass drinking cup." && !group.candidates.ai03.translation && btn("编辑候选"),"save clears translation");
   await choose(0,"translate");
   await wait(()=>btn("生成西语及葡语详情") && !textValue(translation.spanish),"translation invalidation");
   authFailure = true;
   btn("生成西语及葡语详情").click();
-  await wait(()=>panel().querySelector('[role="alert"]'),"auth failure");
-  if (calls.filter(x=>x==="generate:translate:").length!==2) throw Error("401 replay");
+  await wait(()=>btn("重新读取云端候选") && panel().innerText.includes("登录状态已刷新"),"401 refreshed without replay");
+  if (calls.filter(x=>x==="generate:translate:").length!==2 || auth.refreshes!==1 || auth.rejects!==0) throw Error("401 replay or incorrect refresh");
   root.render(null);
   await wait(()=>!panel(),"close");
   mount();
   await wait(()=>textValue("English a") && panel().innerText.includes("已采纳 · 可手动复制"),"reopen persisted title");
   if (!group.candidates.ai03.titles.b) throw Error("partial success lost");
+
+  authFailure = false;
+  group.input_digest="input-b"; group.facts_version++; group.revision++;
+  btn("刷新").click();
+  await wait(()=>btn("复制参考文案") && panel().innerText.includes("过期参考候选"),"stale candidate visible");
+  if (!textValue("English a") || btn("编辑候选") || btn("采纳当前候选") ||
+      [...panel().querySelectorAll("input,textarea")].some(el=>!el.readOnly)) throw Error("stale not reference-only");
+  confirmResult=false;
+  const beforeRegenerate=calls.length;
+  btn("重新生成三语标题").click();
+  if (calls.length!==beforeRegenerate || !confirms.at(-1).includes("替换过期候选")) throw Error("stale replacement unconfirmed");
+  confirmResult=true;
+  holdGeneration=Promise.withResolvers();
+  const delayed=holdGeneration;
+  btn("重新生成三语标题").click();
+  await wait(()=>btn("停止等待"),"local cancellation offered");
+  await wait(()=>calls.length>beforeRegenerate,"write delivered before cancellation");
+  btn("停止等待").click();
+  await wait(()=>btn("重新读取云端候选") && panel().innerText.includes("云端请求可能仍在处理"),"cancelled unknown");
+  if (btn("重新生成三语标题")) throw Error("replay allowed before readback");
+  delayed.resolve();
+  await wait(()=>group.candidates.ai03.input_digest==="input-b","late cloud result persisted");
+  if (!panel().innerText.includes("过期参考候选")) throw Error("late result bypassed cancelled wait");
+  btn("重新读取云端候选").click();
+  await wait(()=>btn("编辑候选") && !panel().innerText.includes("过期参考候选") && panel().innerText.includes("原请求仍可能完成"),"cancel readback");
+
+  authFailure=true;
+  const request = () => updateGroupCopy(group.id,{operation:"generate",step:"english",expected_revision:group.revision},new AbortController().signal);
+  let message="";
+  const beforeAuthCall=calls.length;
+  const activeLifetime=auth.controller.signal;
+  for (const mode of ["transport", "server"]) {
+    auth.mode=mode;
+    try { await request(); } catch(error) { message=error.message; }
+    if (activeLifetime.aborted || auth.rejects!==0 || !message.includes("暂时无法刷新登录")) {
+      throw Error("transient refresh lost session or failed to explain: "+mode);
+    }
+  }
+  if (auth.refreshes!==3 || calls.length!==beforeAuthCall+2) throw Error("transient refresh replayed POST");
+  auth.mode="revoked";
+  try { await request(); } catch(error) { message=error.message; }
+  if (auth.refreshes!==4 || auth.rejects!==1 || calls.length!==beforeAuthCall+3 || !activeLifetime.aborted) {
+    throw Error("confirmed session expiry did not log out safely");
+  }
+  auth.mode="wait";
+  auth.barrier=Promise.withResolvers();
+  const oldLifetime=auth.controller.signal;
+  const pending=request().catch(error=>error);
+  await wait(()=>auth.refreshes===5,"refresh pending");
+  auth.controller.abort(); auth.controller=new AbortController();
+  auth.barrier.resolve();
+  await pending;
+  if (!oldLifetime.aborted || auth.rejects!==1 || auth.controller.signal.aborted || calls.length!==beforeAuthCall+4) throw Error("old refresh affected new session or replayed "+JSON.stringify({old:oldLifetime.aborted,rejects:auth.rejects,current:auth.controller.signal.aborted,actual:calls.length,expected:beforeAuthCall+4,refreshes:auth.refreshes,calls}));
 }
 run().then(()=>document.body.dataset.result="group-copy").catch(error=>{document.body.innerText=error.stack});
 `;
 
-test("AI-03 group page persists explicit steps, retains conflict edits and does not replay POST", async (t) => {
+test("AI-03 group page preserves edit/key guards, read-only references, cancellation and auth refresh without replay", async (t) => {
   const chrome = requireChrome();
   if (!chrome) return t.skip("NOT_RUN: Chrome 未找到");
   const server = await createServer({
@@ -154,7 +244,14 @@ test("AI-03 group page persists explicit steps, retains conflict edits and does 
       resolveId(id){if(id==="./auth")return "\0mock-auth"; if(id==="/group-copy.js")return "\0group-copy.js";},
       load(id){
         if(id==="\0group-copy.js")return groupCopyFixture;
-        if(id==="\0mock-auth")return "const lifetime=new AbortController().signal; export const authLifetime=()=>lifetime; export const getAccessToken=async()=>\"fixture\"; export const rejectSession=()=>{throw Error(\"unexpected rejection\")};";
+        if(id==="\0mock-auth")return `const auth=window.__groupAuth={controller:new AbortController(),refreshes:0,rejects:0,mode:"success"};
+          export const authLifetime=()=>auth.controller.signal;
+          export async function getAccessToken(force){if(force){auth.refreshes++;
+            if(auth.mode==="transport")throw Error("无法连接登录服务，请检查网络后重试");
+            if(auth.mode==="server")throw Error("登录服务暂时不可用，请稍后重试");
+            if(auth.mode==="revoked"){rejectSession();throw Error("登录已过期，请重新登录");}
+            if(auth.mode==="wait")await auth.barrier.promise;}return "fixture";}
+          export function rejectSession(){auth.rejects++;auth.controller.abort();auth.controller=new AbortController();}`;
       },
       configureServer(server){server.middlewares.use(async(req,res,next)=>{
         if(req.url!=="/group-copy")return next();

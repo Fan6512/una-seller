@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { signIn, type AuthSession } from "./auth";
 
-export default function Login({ onSignedIn }: { onSignedIn: (session: AuthSession) => void }) {
+export default function Login({ onSignedIn, notice }: { onSignedIn: (session: AuthSession) => void; notice?: string }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -38,7 +38,7 @@ export default function Login({ onSignedIn }: { onSignedIn: (session: AuthSessio
             <input id="login-password" type={showPassword ? "text" : "password"} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" placeholder="请输入密码" required disabled={pending} />
             <button type="button" aria-label={showPassword ? "隐藏密码" : "显示密码"} onClick={() => setShowPassword((v) => !v)} disabled={pending}>{showPassword ? "隐藏" : "显示"}</button>
           </div>
-          {error && <p className="login-error" role="alert">{error}</p>}
+          {(error || notice) && <p className="login-error" role="alert">{error || notice}</p>}
           <button type="submit" className="login-submit" disabled={pending || !email.trim() || !password}>{pending ? "正在登录…" : "登录"}</button>
         </form>
         <p className="login-footer">首期仅支持管理员创建的账号</p>

@@ -75,9 +75,16 @@ func TestAIGroupWorkflow(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		ids = append(ids, saveHTTPProductGroupSource(t, ctx, store, owner, i).ID)
 	}
+	const privateTitle = "HTTP synthetic source 2 联系人：private-cn-title"
+	const privateDescription = "联系人: private-cn-desc"
+	const privateBullets = `["微信：private-cn-bullet","支持微信支付"]`
+	if _, err = store.DB.Exec(ctx, "UPDATE app.source_products SET title=$1, description=$2, bullet_points=$3::jsonb WHERE id=$4::uuid",
+		privateTitle, privateDescription, privateBullets, ids[1]); err != nil {
+		t.Fatal(err)
+	}
 	foreign := saveHTTPProductGroupSource(t, ctx, store, other, 9)
 	group, err := store.CreateProductGroup(ctx, owner, collections.ProductGroupInput{
-		Name: "Synthetic AI group", ProcurementRawText: "Supplier says steel\nContact someone@example.com\nSupplier password: synthetic-raw-password\nOAuth_token=synthetic-oauth-token", ProcurementConfirmedFacts: json.RawMessage(`{"material":"steel","specifications":["2 litre",{"api_key":"synthetic-nested-secret"},"password: synthetic-fact-password"],"dimensions":12.5,"api_key":"synthetic-api-credential","supplier_password":"synthetic-supplier-credential","customer_name":"synthetic-customer-name"}`), SourceProductIDs: ids,
+		Name: "Synthetic AI group", ProcurementRawText: "Supplier says steel\nContact someone@example.com\nSupplier password: synthetic-raw-password\nOAuth_token=synthetic-oauth-token\n供应商密码：private-cn-raw\n包裝規格：可堆疊", ProcurementConfirmedFacts: json.RawMessage(`{"material":"steel","specifications":["2 litre",{"api_key":"synthetic-nested-secret"},"password: synthetic-fact-password","聯系方式：private-cn-fact","材料：不鏽鋼"],"color":"手機號＝private-cn-scalar","dimensions":12.5,"api_key":"synthetic-api-credential","supplier_password":"synthetic-supplier-credential","customer_name":"synthetic-customer-name"}`), SourceProductIDs: ids,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -92,23 +99,43 @@ func TestAIGroupWorkflow(t *testing.T) {
 		if strings.Contains(string(got), foreign.ID) || strings.Contains(string(got), ids[0]) || strings.Contains(string(got), owner) || strings.Contains(string(got), "someone@example.com") {
 			t.Fatal("private metadata or contact field sent to mock")
 		}
-		for _, excluded := range []string{"synthetic-oauth-token", "synthetic-raw-password", "synthetic-nested-secret", "synthetic-fact-password", "synthetic-api-credential", "synthetic-supplier-credential", "synthetic-customer-name", "api_key", "supplier_password", "customer_name"} {
+		for _, excluded := range []string{"private-cn-title", "private-cn-desc", "private-cn-bullet", "private-cn-raw", "private-cn-fact", "private-cn-scalar", "synthetic-oauth-token", "synthetic-raw-password", "synthetic-nested-secret", "synthetic-fact-password", "synthetic-api-credential", "synthetic-supplier-credential", "synthetic-customer-name", "api_key", "supplier_password", "customer_name"} {
 			if strings.Contains(string(got), excluded) {
 				t.Errorf("provider received private field or value %q", excluded)
 			}
 		}
 		if req.SystemPrompt != aiCopyTranslationPrompt {
-			for _, required := range []string{`"material":"steel"`, `"dimensions":12.5`, `"specifications":["2 litre"]`} {
+			for _, required := range []string{`"material":"steel"`, `"dimensions":12.5`, `"specifications":["2 litre","材料：不鏽鋼"]`, "包裝規格：可堆疊"} {
 				if !strings.Contains(string(got), required) {
 					t.Errorf("provider missing approved product facts %q: %s", required, got)
 				}
 			}
+		}
+		if req.SystemPrompt == aiGroupEnglishPrompt && !strings.Contains(string(got), "支持微信支付") {
+			t.Error("nonprivate product fact mentioning WeChat was dropped")
 		}
 		if req.SystemPrompt == aiCopyTitlesPrompt && (!strings.Contains(string(got), "HTTP synthetic source 1") || strings.Contains(string(got), "HTTP synthetic source 2")) {
 			t.Fatalf("title prompt sent unrelated group members: %s", got)
 		}
 		if req.SystemPrompt == aiCopyTranslationPrompt && string(got) != `{"english_description":"This container is made of steel."}` {
 			t.Fatalf("translation source mismatch: %s", got)
+		}
+		if calls == 1 {
+			snap, err := store.ReadProductGroupAI(ctx, owner, group.ID)
+			if err != nil || !strings.Contains(snap.Facts.RawText, "private-cn-raw") ||
+				!strings.Contains(string(snap.Facts.Facts), "private-cn-fact") {
+				t.Fatal("provider filtering altered the local procurement facts")
+			}
+			found := false
+			for _, source := range snap.Facts.Members {
+				if source.ID == ids[1] {
+					found = source.Title == privateTitle && source.Description == privateDescription &&
+						strings.Contains(string(source.BulletPoints), "private-cn-bullet")
+				}
+			}
+			if !found {
+				t.Fatal("provider filtering altered the local source snapshot")
+			}
 		}
 		if repeat != nil {
 			repeat()
@@ -238,6 +265,18 @@ func TestAIGroupWorkflow(t *testing.T) {
 	after, err := store.GetOwnProduct(ctx, owner, own.ID)
 	if err != nil || after.Title != own.Title || after.Description != own.Description || after.Revision != own.Revision {
 		t.Fatalf("adoption modified a transferred product: %v", err)
+	}
+	// Keep user text local and fail before model resolution, without
+	// associating a translation with a redacted English digest.
+	const sensitiveEnglish = "The cup is made of steel. 供应商密码：private-cn-translation"
+	value, err := json.Marshal(aiGroupEnglish{Description: sensitiveEnglish, MissingFacts: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post(api, 200, "save", "english", "", value)
+	post(api, 422, "generate", "translate", "", nil)
+	if st := read(); st.English.Description != sensitiveEnglish || st.Translation != nil {
+		t.Fatal("private translation input was changed locally or gained a translation")
 	}
 	if calls != 7 {
 		t.Fatalf("provider was called unexpectedly: %d", calls)

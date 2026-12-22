@@ -112,6 +112,7 @@ class CollectionRequestError extends Error {
 
 async function requestJSON<T>(path: string, signal: AbortSignal, requiresAuth = true,
   method: "GET" | "DELETE" | "PUT" | "POST" = "GET", body?: string, retryUnauthorized = true): Promise<T> {
+  const lifetime = requiresAuth && !retryUnauthorized ? authLifetime() : undefined;
   let response: Response;
   const fetchWithToken = (token: string | null) => fetch(apiBase + path, {
     method,
@@ -123,8 +124,30 @@ async function requestJSON<T>(path: string, signal: AbortSignal, requiresAuth = 
   });
 
   try {
+    if (lifetime) signal.throwIfAborted();
     const token = requiresAuth ? await getAccessToken() : null;
+    if (lifetime) {
+      lifetime.throwIfAborted();
+      signal.throwIfAborted();
+    }
     response = await fetchWithToken(token);
+    if (lifetime && response.status === 401) {
+      // Refresh the session once, but never replay a potentially paid POST.
+      lifetime.throwIfAborted();
+      signal.throwIfAborted();
+      try {
+        await getAccessToken(true);
+        lifetime.throwIfAborted();
+      } catch {
+        // Auth owns confirmed session expiry. Temporary failures keep the
+        // existing session and unsaved edits; never reject a newer session.
+        lifetime.throwIfAborted();
+        signal.throwIfAborted();
+        throw new CollectionRequestError(401, "暂时无法刷新登录，请稍后重新读取云端候选；本次请求未自动重发");
+      }
+      signal.throwIfAborted();
+      throw new CollectionRequestError(401, "登录状态已刷新，本次请求未自动重发");
+    }
     if (requiresAuth && response.status === 401 && retryUnauthorized) {
       // Retry once with a fresh session; never fall back to the legacy fixed owner.
       const renewed = await getAccessToken(true);
@@ -199,7 +222,7 @@ export type GroupCopyRequest = {
 };
 
 export function updateGroupCopy(id: string, input: GroupCopyRequest, signal: AbortSignal) {
-  // AI generation may consume quota. Do not replay the POST after a 401.
+  // AI generation may consume quota. Refresh session on 401 without replaying the POST.
   return requestJSON<{ group: ProductGroup }>(
     "/api/v1/product-groups/" + encodeURIComponent(id) + "/ai-copy",
     AbortSignal.any([signal, authLifetime()]), true, "POST", JSON.stringify(input), false);

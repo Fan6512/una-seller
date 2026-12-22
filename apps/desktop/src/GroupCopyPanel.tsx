@@ -33,6 +33,9 @@ function withoutAdopted(value: GroupCopyCandidate): GroupCopyCandidate {
   return rest;
 }
 const count = (value: string) => Array.from(value.normalize("NFC")).length;
+const invalidTitle = (value: GroupCopyCandidate) => "english" in value &&
+  (!value.english.trim() || !value.spanish.trim() || !value.portuguese.trim() ||
+    count(value.spanish) > 60 || count(value.portuguese) > 60);
 const label = (target: Target) => target.step === "titles" ? "三语标题" : target.step === "english" ? "英文详情" : "西语及葡语详情";
 const statusOf = (error: unknown) => typeof error === "object" && error && "status" in error ? Number(error.status) : undefined;
 
@@ -42,6 +45,8 @@ export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange
   const [edit, setEdit] = useState<Edit | null>(null);
   const [busy, setBusy] = useState(false);
   const [readback, setReadback] = useState(false);
+  const [cancelledWait, setCancelledWait] = useState(false);
+  const [writePending, setWritePending] = useState(false);
   const [notice, setNotice] = useState("");
   const [failure, setFailure] = useState("");
   const active = useRef<AbortController | null>(null);
@@ -49,13 +54,16 @@ export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange
   const source = members.some(member => member.source_product_id === selectedSource)
     ? selectedSource : members[0]?.source_product_id ?? "";
   const target: Target = { step, source: step === "titles" ? source : undefined };
+  const retained = group.candidates?.ai03 as GroupCopyCandidates | undefined;
   const candidates = candidateSet(group);
   const candidate = candidateFor(candidates, target);
-  const stale = !!group.candidates?.ai03 && !candidates;
+  const stale = !!retained && !candidates;
+  const reference = stale ? candidateFor(retained, target) : undefined;
   const editFresh = !!edit && edit.digest === group.input_digest && edit.facts === group.facts_version &&
     (edit.step !== "titles" || members.some(member => member.source_product_id === edit.source)) &&
     (edit.step !== "translate" || candidates?.translation?.source_digest === (edit.value as {source_digest?: string}).source_digest);
   const changed = !!edit && JSON.stringify(edit.value) !== JSON.stringify(edit.original);
+  const editInvalid = !!edit && invalidTitle(edit.value);
 
   useEffect(() => () => {
     active.current?.abort();
@@ -69,7 +77,7 @@ export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange
     const controller = new AbortController();
     const session = authLifetime();
     active.current = controller;
-    setBusy(true); onBusyChange(true); setFailure(""); setNotice("");
+    setBusy(true); onBusyChange(true); setWritePending(true); setCancelledWait(false); setFailure(""); setNotice("");
     try {
       const result = await updateGroupCopy(group.id, {
         operation, step: nextTarget.step, expected_revision: group.revision,
@@ -85,16 +93,26 @@ export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange
     } catch (error) {
       if (controller.signal.aborted || session.aborted) return false;
       const code = statusOf(error);
-      const needsReadback = code === undefined || code === 409 || code === 404 || code >= 500;
+      const needsReadback = code === undefined || code === 401 || code === 409 || code === 404 || code >= 500;
       setReadback(needsReadback);
       const detail = error instanceof Error ? error.message : "操作未完成，请稍后再试";
       setFailure(needsReadback ? detail + "。请重新读取云端候选，保留当前编辑，不要重复生成。" : detail);
       return false;
     } finally {
       if (active.current === controller) {
-        active.current = null; setBusy(false); onBusyChange(false);
+        active.current = null; setBusy(false); setWritePending(false); onBusyChange(false);
       }
     }
+  }
+
+  function cancelWait() {
+    if (!writePending || !active.current) return;
+    const controller = active.current;
+    active.current = null;
+    controller.abort();
+    setBusy(false); setWritePending(false); onBusyChange(false);
+    setCancelledWait(true); setReadback(true); setNotice("");
+    setFailure("已停止本地等待，云端请求可能仍在处理。请先重新读取云端候选；无法确认上游已取消。");
   }
 
   async function reload() {
@@ -108,6 +126,7 @@ export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange
       onGroup(result.group);
       setReadback(false);
       setNotice(edit ? "已读取最新云端候选，本地编辑保留。请核对两个版本；只有继续保存才会更新云端。"
+        : cancelledWait ? "已读取云端候选，原请求仍可能完成。请核对结果，不要急于重复生成。"
         : "已读取最新云端候选，请核对结果后决定下一步。");
     } catch (error) {
       if (!controller.signal.aborted && !session.aborted) setFailure(error instanceof Error ? error.message : "云端候选读取失败");
@@ -119,6 +138,7 @@ export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange
   }
   const save = async () => {
     if (!edit || readback || busy) return false;
+    if (editInvalid) { setFailure("请填写完整标题，并将西语、葡语标题分别缩短至 60 字符以内。"); return false; }
     if (!changed) { setEdit(null); return true; }
     if (!editFresh) return false;
     const latest = candidateFor(candidates, edit);
@@ -148,8 +168,12 @@ export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange
     </>;
     if ("english" in value) return <>
       {(["english", "spanish", "portuguese"] as const).map(language => <label className="product-group-field" key={language}>
-        {{ english: "英语 EN", spanish: "西语 MX", portuguese: "葡语 BR" }[language]} · {count(value[language])} 字符
-        <input value={value[language]} readOnly={!editable} onChange={event => patch({ [language]: event.target.value })}/>
+        {{ english: "英语 EN", spanish: "西语 MX", portuguese: "葡语 BR" }[language]} · {count(value[language])}{language !== "english" ? " / 60" : ""} 字符
+        <input value={value[language]} readOnly={!editable}
+          aria-invalid={editable && (!value[language].trim() || language !== "english" && count(value[language]) > 60)}
+          onChange={event => patch({ [language]: event.target.value })}/>
+        {language !== "english" && count(value[language]) > 60 && <small role="alert">超出 60 字符，无法保存，请缩短标题。</small>}
+        {editable && !value[language].trim() && <small role="alert">标题不能为空。</small>}
       </label>)}
     </>;
     return <>
@@ -160,14 +184,13 @@ export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange
       {!!value.review_terms?.length && <p className="product-group-note">{value.review_terms.join("；")}</p>}
     </>;
   };
-  const copyAdopted = async () => {
-    if (!candidate?.adopted) return;
-    const text = "description" in candidate ? candidate.description
-      : "english" in candidate ? ["EN: " + candidate.english, "MX: " + candidate.spanish, "BR: " + candidate.portuguese].join("\n")
-      : ["MX:\n" + candidate.spanish, "BR:\n" + candidate.portuguese].join("\n\n");
+  const copyText = async (value: GroupCopyCandidate, referenceOnly = false) => {
+    const text = "description" in value ? value.description
+      : "english" in value ? ["EN: " + value.english, "MX: " + value.spanish, "BR: " + value.portuguese].join("\n")
+      : ["MX:\n" + value.spanish, "BR:\n" + value.portuguese].join("\n\n");
     try {
       await navigator.clipboard.writeText(text);
-      setNotice("已复制采纳文案，请手动粘贴到需要的商品工作稿。");
+      setNotice(referenceOnly ? "已复制过期参考文案。请人工核对事实，不代表已采纳。" : "已复制采纳文案，请手动粘贴到需要的商品工作稿。");
     } catch { setNotice("复制未完成，请手动选择云端候选文本复制。"); }
   };
   const locked = disabled || busy || readback;
@@ -185,12 +208,17 @@ export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange
         onChange={event => { setSource(event.target.value); setNotice(""); setFailure(""); }}>
         {members.map(member => <option value={member.source_product_id!} key={member.id}>{member.source_title}</option>)}
       </select></label>}
-      {stale && <p role="alert">输入事实已变化，旧候选不再有效。请重新生成。</p>}
+      {stale && <p role="alert">输入事实已变化，旧候选只供参考，不可编辑或采纳。重新生成将替换过期候选。</p>}
       {step === "translate" && !candidates?.english && <p>请先生成或保存有效英文详情。</p>}
       <div className="detail-actions">
         <button type="button" className="refresh-button" disabled={locked || !!edit || (step === "translate" && !candidates?.english)}
-          onClick={() => { if (!candidate || window.confirm("确定重新生成并替换此步骤的已保存候选？")) void request("generate", target); }}>
-          {candidate ? "重新生成" : "生成"}{label(target)}
+          onClick={() => {
+            const warning = stale ? "重新生成将以当前事实替换过期候选。确定继续？"
+              : candidate ? "确定重新生成并替换此步骤的已保存候选？"
+              : cancelledWait ? "原请求仍可能完成。重新生成可能消耗额外 AI 额度，确定继续？" : "";
+            if (!warning || window.confirm(warning)) void request("generate", target);
+          }}>
+          {candidate || reference ? "重新生成" : "生成"}{label(target)}
         </button>
         {candidate && !edit && <>
           <button type="button" className="refresh-button" disabled={locked}
@@ -198,8 +226,9 @@ export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange
           <button type="button" className="refresh-button" disabled={locked || !!candidate.adopted}
             onClick={() => void request("adopt", target)}>{candidate.adopted ? "已采纳" : "采纳当前候选"}</button>
           {candidate.adopted && <button type="button" className="refresh-button" disabled={locked}
-            onClick={() => void copyAdopted()}>复制当前文案</button>}
+            onClick={() => void copyText(candidate)}>复制当前文案</button>}
         </>}
+        {writePending && <button type="button" className="refresh-button" onClick={cancelWait}>停止等待</button>}
         {readback && <button type="button" className="refresh-button" disabled={busy} onClick={() => void reload()}>重新读取云端候选</button>}
       </div>
       {busy && <p role="status">正在处理，请勿重复操作…</p>}
@@ -207,12 +236,17 @@ export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange
         <span className="detail-eyebrow">{candidate.adopted ? "已采纳 · 可手动复制" : "云端已保存候选"}</span>
         {fields(candidate, false)}
       </>}
+      {reference && <>
+        <span className="detail-eyebrow">过期参考候选 · 未按当前事实确认</span>
+        {fields(reference, false)}
+        <button type="button" className="refresh-button" disabled={busy} onClick={() => void copyText(reference, true)}>复制参考文案</button>
+      </>}
       {edit && <fieldset className="product-group-procurement">
         <legend>本地候选编辑</legend>
         {!editFresh && <p role="alert">事实或英文版本已变化。当前编辑仅供手动复制，不可保存到新版候选。</p>}
-        {fields(edit.value, !busy)}
+        {fields(edit.value, !busy && editFresh)}
         <div className="detail-actions">
-          <button type="button" className="refresh-button" disabled={locked || !editFresh || !changed} onClick={() => void save()}>保存候选编辑</button>
+          <button type="button" className="refresh-button" disabled={locked || !editFresh || !changed || editInvalid} onClick={() => void save()}>保存候选编辑</button>
           <button type="button" className="refresh-button" disabled={busy} onClick={() => {
             if (!changed || window.confirm("放弃当前候选编辑？")) setEdit(null);
           }}>结束编辑</button>

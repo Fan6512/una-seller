@@ -501,7 +501,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
         {detailError ? <div className="load-error" role="alert"><h2>同款组暂时无法打开</h2><p>{detailError}</p><button type="button" onClick={refresh}>重新加载</button></div>
           : detailLoading ? <div className="loading-state">正在读取同款组…</div>
           : !group ? <div className="empty-state"><h2>选择一个同款组</h2><p>也可以新建同款组，从采集箱选择 3–5 个商品。</p></div>
-          : <div className="product-detail product-group-editor" onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),!dirty||!valid||saving||unknown||aiDirty||aiBusy)}>
+          : <div className="product-detail product-group-editor" onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void saveAction.current(), aiDirty ? aiBusy||saving||unknown : !dirty||!valid||saving||unknown||aiBusy)}>
             <div className="detail-toolbar">
               <span className="detail-eyebrow">同款组 · {activeMembers} / 5 个有效来源</span>
               <div className="detail-actions">

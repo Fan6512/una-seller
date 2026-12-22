@@ -168,12 +168,20 @@ func (c *aiGroupCopyCandidates) apply(in aiGroupCopyRequest, modelOutput string)
 // is filtered here remains stored untouched and still participates in the CAS.
 var aiGroupPrivateLabel = regexp.MustCompile(`(?i)\b(?:api[_ -]?key|authorization|password|access[_ -]?token|refresh[_ -]?token|secret|(?:supplier|customer)[_ -]?(?:name|contact|phone|email|address|password))\b|\b(?:oauth[_ -]?)?(?:token|credentials?)\s*"?\s*[:=]`)
 
+// Chinese labels use an explicit separator rather than a Unicode word
+// boundary. A label such as "微信：" is private; "支持微信支付" is not.
+var aiGroupPrivateLabelZH = regexp.MustCompile(`(?:密[码碼]|口令|密[钥鑰]|令牌|[凭憑][证證]|[联聯][系繫]人|[联聯][系繫]方式|[联聯]絡人|微信(?:号|號)?|微訊(?:號)?|手机(?:号|号码)?|手機(?:號|號碼)?|[电電][话話]|[邮郵]箱|[邮郵]件地址|(?:收件|寄件|客[户戶]|供[应應]商)(?:姓名|地址|[电電][话話]))[\s\x{3000}]*"?[\s\x{3000}]*[:：=＝]`)
+
+func groupCopyPrivateText(value string) bool {
+	return aiGroupPrivateLabel.MatchString(value) || aiGroupPrivateLabelZH.MatchString(value)
+}
+
 func groupCopySafeText(value string, limit int) string {
 	var kept []string
 	size := 0
 	for _, line := range strings.Split(value, "\n") {
 		line = aiCopyFact(line, 1500)
-		if line == "" || aiGroupPrivateLabel.MatchString(line) {
+		if line == "" || groupCopyPrivateText(line) {
 			continue
 		}
 		size += len(line) + 1
@@ -196,11 +204,11 @@ func groupCopyModelInput(facts collections.ProductGroupFacts, members []collecti
 		var bullets []string
 		_ = json.Unmarshal(m.BulletPoints, &bullets)
 		v := source{Description: groupCopySafeText(m.Description, 8000)}
-		if !aiGroupPrivateLabel.MatchString(m.Title) {
+		if !groupCopyPrivateText(m.Title) {
 			v.Title = aiCopyFact(m.Title, 500)
 		}
 		for _, bullet := range bullets {
-			if safe := aiCopyFact(bullet, 500); safe != "" && !aiGroupPrivateLabel.MatchString(safe) && len(v.BulletPoints) < 20 {
+			if safe := aiCopyFact(bullet, 500); safe != "" && !groupCopyPrivateText(safe) && len(v.BulletPoints) < 20 {
 				v.BulletPoints = append(v.BulletPoints, safe)
 			}
 		}
@@ -263,7 +271,7 @@ func groupCopyFactValues(raw json.RawMessage) any {
 func groupCopyFactScalar(raw json.RawMessage) any {
 	var text string
 	if len(raw) > 0 && raw[0] == '"' && json.Unmarshal(raw, &text) == nil {
-		if text := aiCopyFact(text, 500); text != "" && !aiGroupPrivateLabel.MatchString(text) {
+		if text := aiCopyFact(text, 500); text != "" && !groupCopyPrivateText(text) {
 			return text
 		}
 		return nil
@@ -345,6 +353,12 @@ func (a collectionAPI) productGroupAICopy(w http.ResponseWriter, r *http.Request
 			}
 			data = groupCopyModelInput(s.Facts, members)
 		case "translate":
+			// Do not translate a redacted copy then certify it with the digest
+			// of different text. The user must edit the saved English first.
+			if groupCopyPrivateText(state.English.Description) {
+				writeError(w, 422, "英文详情含疑似凭据或联系方式，请先人工移除后再翻译")
+				return
+			}
 			prompt = aiCopyTranslationPrompt
 			data = map[string]string{"english_description": state.English.Description}
 		}
