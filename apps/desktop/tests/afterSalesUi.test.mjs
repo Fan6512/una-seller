@@ -21,6 +21,7 @@ const messages = Array.from({ length: 16 }, (_, i) => ({
 }));
 const saved = messages.slice(2);
 const scenario = location.hash.slice(1);
+const explicit = scenario.startsWith("open-");
 let refreshSignal;
 const calls = [];
 const unexpected = [];
@@ -42,8 +43,18 @@ window.fetch = async (input, init) => {
     if (searchParams.size === Object.keys(query).length && Object.entries(query).every(([k,v]) => searchParams.get(k) === v)) {
       calls.push("read");
       if (scenario === "retry" && calls.length === 3) return Response.json({}, { status: 503 });
-      return Response.json({ can_refresh: scenario !== "local", items: calls.length === 1 ? saved : messages });
+      return Response.json({ can_refresh: !explicit && scenario !== "local", can_open: explicit, items: calls.length === 1 ? saved : messages });
     }
+  }
+  if (explicit && method === "POST" && pathname === sales + "/open" && !search &&
+      init.body === JSON.stringify({ ...scope, confirmed_platform_read: true })) {
+    calls.push("open");
+    if (calls.length === 2) {
+      return Response.json({ error: scenario === "open-preflight" ? "after_sales_open_not_dispatched" : "after_sales_open_unknown" },
+        { status: 429, headers: { "Retry-After": "1" } });
+    }
+    if (scenario !== "open-preflight") throw Error("unknown outcome automatically resent");
+    return Response.json({ status: "refreshed" });
   }
   if (method === "POST" && pathname === sales + "/refresh" && !search &&
       init.body === JSON.stringify(scope)) {
@@ -76,6 +87,27 @@ async function run() {
   button("售后消息").click();
   await expectState(() => button("查看本单消息"), "", "list");
   button("查看本单消息").click();
+  if (explicit) {
+    const label = "读取美客多会话（可能标为已读）";
+    const retryLabel = "重试读取美客多会话（可能标为已读）";
+    await expectState(() => showing(saved) && button(label), "read", "explicit navigation must remain local");
+    button(label).click();
+    if (scenario === "open-preflight") {
+      await expectState(() => showing(saved) && document.body.innerText.includes("未向美客多发起会话读取") &&
+        button(retryLabel), "read,open", "confirmed local admission failure permits manual retry");
+      await new Promise(resolve => setTimeout(resolve, 50));
+      await expectState(() => showing(saved) && button(retryLabel), "read,open", "no automatic safe retry");
+      button(retryLabel).click();
+      await expectState(() => showing(messages) && document.body.innerText.includes("已从美客多更新"),
+        "read,open,open,read", "explicit retry reads once");
+    } else {
+      await expectState(() => showing(saved) && document.body.innerText.includes("平台可能已将消息标为已读") &&
+        !button(retryLabel) && !button(label) && !button("重试更新"), "read,open", "same HTTP 429 with unknown dispatch is not safe to retry");
+      await new Promise(resolve => setTimeout(resolve, 50));
+      await expectState(() => showing(saved) && !button(retryLabel) && !button(label), "read,open", "unknown does not resend");
+    }
+    return;
+  }
   if (scenario === "local") {
     await expectState(() => showing(saved) && document.body.innerText.includes("仅已保存记录"),
       "read", "local only");
@@ -161,6 +193,8 @@ test("CS-02 conversation page", async (t) => {
       retry: "failed readback keeps saved messages and retries only the GET",
       success: "successful refresh reads back new messages once",
       local: "disabled refresh and active tab preserve local conversation",
+      "open-preflight": "explicit open pre-dispatch refusal permits only a manual retry",
+      "open-unknown": "explicit open unknown result never offers or performs a safe retry",
       leave: "returning to list cancels refresh and ignores late success",
     })) {
       await t.test(label, async () => {

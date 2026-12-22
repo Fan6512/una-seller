@@ -290,11 +290,11 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF || !input.Confirmed {
-			writeError(w, http.StatusBadRequest, "after_sales_invalid")
+			writeError(w, http.StatusBadRequest, "after_sales_open_not_dispatched")
 			return
 		}
 		result, err := a.service.OpenAfterSalesConversation(r.Context(), owner, input.Store, input.Site, input.Seller, input.Pack)
-		writeAfterSalesResult(w, result, err)
+		writeAfterSalesOpenResult(w, result, err)
 		return
 	}
 	var input struct {
@@ -313,6 +313,34 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 	result, err := a.service.RefreshAfterSalesConversation(r.Context(), owner, input.Store, input.Site, input.Seller, input.Pack, input.HistoryCursor)
 	writeAfterSalesResult(w, result, err)
 }
+// Open has possible official side effects, unlike the legacy refresh.
+// Never infer dispatch certainty from an HTTP status (including 429/503).
+func writeAfterSalesOpenResult(w http.ResponseWriter, result meli.AfterSalesRefreshResult, err error) {
+	if err == nil {
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	var limited *meli.OrderRateLimitError
+	status := http.StatusServiceUnavailable
+	code := "after_sales_open_unknown"
+	if errors.Is(err, meli.ErrAfterSalesOpenNotDispatched) && !errors.Is(err, meli.ErrAfterSalesOpenUnknown) {
+		code = "after_sales_open_not_dispatched"
+		switch {
+		case errors.Is(err, meli.ErrInvalidAfterSalesFilter):
+			status = http.StatusBadRequest
+		case errors.Is(err, meli.ErrSiteNotAuthorized), errors.Is(err, meli.ErrStoreNotFound), errors.Is(err, notifications.ErrScope):
+			status = http.StatusNotFound
+		case errors.Is(err, meli.ErrOrderBusy), errors.Is(err, meli.ErrReauthorizationRequired), errors.Is(err, meli.ErrRefreshUnknown):
+			status = http.StatusConflict
+		}
+	}
+	if errors.As(err, &limited) {
+		w.Header().Set("Retry-After", limited.RetryAfter())
+		status = http.StatusTooManyRequests
+	}
+	writeError(w, status, code)
+}
+
 func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 	var limited *meli.OrderRateLimitError
 	switch {

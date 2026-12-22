@@ -1,4 +1,4 @@
-import type { AfterSalesRefreshResult } from "./afterSalesConversation";
+import { explicitOpenFailure, type AfterSalesRefreshResult } from "./afterSalesConversation";
 import { copyTaskPath, copyTaskPayload, type CopyTaskSelection, type CopyTaskStatus } from "./copyTaskModel";
 import { authLifetime, getAccessToken, rejectSession } from "./auth";
 import { apiBase } from "./collections";
@@ -477,12 +477,19 @@ export function readClaimThread({ store_id, site_id, seller_id, resource_id }: A
     code => code === "after_sales_limited" ? "平台限流，请稍后再试" : "无法读取索赔对话，请检查授权及读取开关");
 }
 
-export function openAfterSalesConversation(conversation: AfterSalesConversation, signal: AbortSignal) {
-  return storeRequest<AfterSalesRefreshResult>(
-    "/api/v1/stores/after-sales/open", "POST", signal, false, JSON.stringify({
-      store_id: conversation.storeId, site_id: conversation.siteId,
-      seller_id: conversation.sellerId, pack_id: conversation.packId, confirmed_platform_read: true,
-    }), () => "未能确认读取结果，平台可能已将消息标为已读；请核实后再操作");
+export async function openAfterSalesConversation(conversation: AfterSalesConversation, signal: AbortSignal) {
+  let requestStarted = false;
+  try {
+    return await storeRequest<AfterSalesRefreshResult>(
+      "/api/v1/stores/after-sales/open", "POST", signal, false, JSON.stringify({
+        store_id: conversation.storeId, site_id: conversation.siteId,
+        seller_id: conversation.sellerId, pack_id: conversation.packId, confirmed_platform_read: true,
+      }), code => explicitOpenFailure(code).error, () => { requestStarted = true; });
+  } catch (error) {
+    const response = error instanceof StoreRequestError ? error : undefined;
+    const failure = explicitOpenFailure(response?.code ?? "", requestStarted);
+    throw new StoreRequestError(failure.error, response?.status ?? 0, failure.code, response?.retryAfter ?? null);
+  }
 }
 
 export async function refreshAfterSalesConversation(

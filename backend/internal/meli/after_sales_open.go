@@ -5,20 +5,45 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/Fan6512/una-seller/backend/internal/notifications"
 	"github.com/jackc/pgx/v5"
 )
 
+var (
+	ErrAfterSalesOpenNotDispatched = errors.New("after-sales conversation GET not dispatched")
+	ErrAfterSalesOpenUnknown       = errors.New("after-sales conversation read outcome unknown")
+)
+
+// Set the boundary only when net/http enters the restricted one-shot
+// transport. Local admission, pacing, advisory locks and cooldowns happen
+// before this point. Once attempted, even errors without response headers
+// cannot prove that the platform did not read/mark the conversation.
+type afterSalesOpenTransport struct {
+	next      http.RoundTripper
+	attempted *atomic.Bool
+}
+
+func (t afterSalesOpenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	t.attempted.Store(true)
+	return t.next.RoundTrip(req)
+}
+
 // A parent-token pack read has no child seller in its URL. Require an
 // unambiguous locally synchronized order pack before sending any request.
 func exactAfterSalesOrderPack(ctx context.Context, q notifications.LocalWriter, owner, store string, p packScope) (string, error) {
+	if !validUUID(owner) || !validUUID(store) || !p.valid() {
+		return "", ErrInvalidAfterSalesFilter
+	}
 	var parent string
 	err := q.QueryRow(ctx, `SELECT c.seller_id
 	FROM app.meli_store_connections c
 	WHERE c.id=$2::uuid AND c.owner_user_id=$1::uuid
 	AND c.status='connected' AND c.marketplaces_status='verified'
+	AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.marketplaces) m WHERE m->>'user_id'=$4 AND m->>'site_id'=$3)
+	AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(c.marketplaces) m WHERE m->>'user_id'=$4 AND m->>'site_id' IS DISTINCT FROM $3)
 	AND EXISTS (SELECT 1 FROM app.meli_orders o WHERE o.store_id=c.id
 		AND o.site_id=$3 AND o.seller_id=$4 AND o.pack_id=$5)
 	AND NOT EXISTS (SELECT 1 FROM app.meli_orders o WHERE o.store_id=c.id AND o.pack_id=$5
@@ -34,7 +59,18 @@ func exactAfterSalesOrderPack(ctx context.Context, q notifications.LocalWriter, 
 // documented CBT endpoint may mark platform messages read, including when
 // the response is lost. Never call this from a background worker or retry it
 // automatically. Read at most one page per action and never enable replies.
-func (s *Service) OpenAfterSalesConversation(ctx context.Context, owner, store, site, seller, pack string) (AfterSalesRefreshResult, error) {
+func (s *Service) OpenAfterSalesConversation(ctx context.Context, owner, store, site, seller, pack string) (result AfterSalesRefreshResult, err error) {
+	var attempted atomic.Bool
+	defer func() {
+		if err == nil {
+			return
+		}
+		if attempted.Load() {
+			err = errors.Join(ErrAfterSalesOpenUnknown, err)
+		} else {
+			err = errors.Join(ErrAfterSalesOpenNotDispatched, err)
+		}
+	}()
 	if !s.cfg.AfterSalesExplicitOpenEnabled {
 		return AfterSalesRefreshResult{}, ErrAfterSalesSyncDisabled
 	}
@@ -68,6 +104,7 @@ func (s *Service) OpenAfterSalesConversation(ctx context.Context, owner, store, 
 	if err != nil {
 		return AfterSalesRefreshResult{}, err
 	}
+	client.Transport = afterSalesOpenTransport{next: client.Transport, attempted: &attempted}
 	job := notifications.Job{OwnerID: owner, StoreID: store, ParentSellerID: parent, NotificationUserID: seller, Topic: messageTopic}
 	started := time.Now().UTC().Truncate(time.Microsecond)
 	var page packMessagePage

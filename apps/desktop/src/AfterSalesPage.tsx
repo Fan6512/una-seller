@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import "./afterSales.css";
 import { ClaimActions } from "./ClaimActions";
-import { readRefreshedAfterSales, readThenRefreshAfterSales, refreshAndReadAfterSales,
+import { explicitOpenFailure, readRefreshedAfterSales, readThenRefreshAfterSales, refreshAndReadAfterSales,
   type AfterSalesRefreshResult } from "./afterSalesConversation";
 import { Button, Select } from "./ui";
 import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSitePreferences";
@@ -238,7 +238,8 @@ function AfterSalesRecord({ item, storeName, onOpenConversation, packReady }: {
 type RefreshState =
   | { kind: "local" | "syncing" | "rereading" }
   | { kind: "success" | "readback_failed"; result: AfterSalesRefreshResult }
-  | { kind: "refresh_failed"; error: string; history: boolean };
+  | { kind: "refresh_failed"; error: string; history: boolean }
+  | { kind: "open_not_dispatched" | "open_unknown"; error: string };
 
 type ConversationAttempt = { scopeKey: string } & (
   | { kind: "initial" }
@@ -343,6 +344,8 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
       } else if (scope) {
         if (retry?.kind === "open") {
           if (dispatchedOpen.current === retry) {
+            // A prior attempt's effect was retired; only local readback is safe.
+            setRefreshState(explicitOpenFailure(""));
             const page = await read();
             if (!controller.signal.aborted) options.present(page);
             return;
@@ -356,10 +359,11 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
             ? openAfterSalesConversation(scope, AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
             : refreshAfterSalesConversation(scope, AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]), historyCursor),
           syncing: () => { setRefreshState({ kind: "syncing" }); setLoading(false); },
-          refreshFailed: (e: unknown) => setRefreshState({
-            kind: "refresh_failed", history: Boolean(historyCursor),
-            error: e instanceof Error ? e.message : "未能从美客多更新会话",
-          }),
+          refreshFailed: (e: unknown) => setRefreshState(
+            retry?.kind === "open" ? explicitOpenFailure(e instanceof StoreRequestError ? e.code : "") : {
+              kind: "refresh_failed", history: Boolean(historyCursor),
+              error: e instanceof Error ? e.message : "未能从美客多更新会话",
+            }),
         };
         if (retry?.kind === "refresh" || retry?.kind === "open") await refreshAndReadAfterSales(flow);
         else await readThenRefreshAfterSales({ ...flow, isConversation: true });
@@ -452,12 +456,17 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
           : refreshState.kind === "rereading" ? "正在重新读取本地消息"
           : refreshState.kind === "success" ? (refreshState.result.history_partial ? "已补齐部分消息，仍有历史待补" : "已从美客多更新")
           : refreshState.kind === "refresh_failed" ? (refreshState.history ? "历史补齐失败：" : "") + refreshState.error + "；已保留本地记录"
+          : refreshState.kind === "open_not_dispatched" || refreshState.kind === "open_unknown" ? refreshState.error + "；已保留本地记录"
           : refreshState.kind === "readback_failed" ? "已同步到 UNA Seller，但未能重新读取；仍显示上次记录"
           : "仅已保存记录，不是完整平台会话"}
       </span>}
       {!reading && !updating && canOpen && (refreshState.kind === "local" || refreshState.kind === "success") &&
         <button type="button" className="refresh-button" onClick={() => setAttempt({ scopeKey, kind: "open" })}>
           {refreshState.kind === "success" ? "更新美客多会话（可能标为已读）" : "读取美客多会话（可能标为已读）"}
+        </button>}
+      {!reading && !updating && canOpen && refreshState.kind === "open_not_dispatched" &&
+        <button type="button" className="refresh-button" onClick={() => setAttempt({ scopeKey, kind: "open" })}>
+          重试读取美客多会话（可能标为已读）
         </button>}
       {!reading && refreshState.kind === "refresh_failed" && !canOpen &&
         <button type="button" className="refresh-button" onClick={() => setAttempt({ scopeKey, kind: "refresh" })}>
