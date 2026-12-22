@@ -1,0 +1,187 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { readRefreshedAfterSales, readThenRefreshAfterSales, refreshAndReadAfterSales } from "../src/afterSalesConversation.ts";
+
+const page = readFileSync(new URL("../src/AfterSalesPage.tsx", import.meta.url), "utf8");
+const api = readFileSync(new URL("../src/stores.ts", import.meta.url), "utf8");
+const actions = readFileSync(new URL("../src/ClaimActions.tsx", import.meta.url), "utf8");
+
+test("after-sales page explains cached results without claiming unread state", () => {
+  assert.match(page, /listAfterSales\(/);
+  assert.match(page, /暂未观测到记录/);
+  assert.match(page, /请勿将空列表理解为平台没有待处理事项/);
+  assert.match(page, /页面不会自动标记已读/);
+  assert.match(page, /setConversation\(null\); setStoreId\(event\.currentTarget\.value\)/);
+  assert.match(page, /setConversation\(null\); setSiteId\(event\.currentTarget\.value\)/);
+  assert.match(page, /visibleStoreMarkets\(hidden, store\.id, store\.marketplaces\)/);
+  assert.match(page, /storeDisplayName\(store\)/);
+  assert.match(page, /平台记录的回复/);
+  assert.match(page, /item\.direction === "outgoing" \? "卖家发出"/);
+  assert.match(page, /不含索赔沟通记录/);
+  assert.match(page, /item.can_read_claim && <ClaimMessages/);
+  assert.match(page, /读取可能改变平台已读状态/);
+  assert.match(api, /claim-messages", "POST"/);
+  assert.match(page, /error && items\.length === 0[\s\S]*重试读取/);
+  assert.match(page, /item\.time_kind === "updated"/);
+  assert.match(page, /item\.claim_evidence !== "verified"/);
+  assert.match(page, /if \(item\.seller_mandatory\)/);
+  assert.match(page, /item\.due_kind === "resource"/);
+  assert.match(page, /平台资源中已确认的卖家强制动作与期限仍会保留/);
+  assert.match(page, /未收到事件时，空列表不代表平台没有买家消息/);
+  assert.match(page, /item\.evidence_current && item\.claim_evidence === "verified"/);
+  assert.match(page, /回复、调解和退款操作均需单独核验平台权限/);
+  assert.match(page, /ClaimActions item=\{item\}/);
+  assert.doesNotMatch(page, /refreshSignal/);
+  assert.match(actions, /window\.confirm\(/);
+  assert.match(actions, /核验平台结果/);
+  assert.match(actions, /买家接受后才会实际退款/);
+  assert.match(actions, /禁止重复提交/);
+  assert.match(api, /available_offers/);
+  assert.match(actions, /request_id: crypto\.randomUUID\(\)/);
+  assert.match(page, /item.can_claim_actions && <ClaimActions/);
+  assert.match(api, /\.\.\.intent, confirmed: true/);
+  assert.match(api, /claim-actions\/recheck/);
+  assert.match(page, /submitted.current \|\| step !== "review"/);
+  assert.match(page, /item.kind === "question" && item.can_reply/);
+  assert.match(api, /after-sales\/reply", "POST"/);
+  assert.match(api, /confirmed: true/);
+  assert.doesNotMatch(page, /mark_as_read|sendMessage|replyToQuestion|resolveClaim/);
+});
+
+test("question confirmation reports platform observation, never request attribution or re-arm", () => {
+  assert.match(page, /已在美客多核实相同答复，无需重发/);
+  assert.match(page, /setMessage\(verifiedQuestionReply\)/);
+  assert.match(page, /response.status === "accepted" \? \(item.kind === "claim" \? verifiedClaimReply : verifiedQuestionReply\)/);
+  assert.match(page, /item.reply_state === "accepted" \? \(item.kind === "claim" \? verifiedClaimReply : verifiedQuestionReply\)/);
+  assert.match(page, /thread\?\.can_reply && thread.receiver_role/);
+  assert.match(api, /revision: thread\?\.revision, receiver_role: thread\?\.receiver_role/);
+  assert.doesNotMatch(page, /平台已接收|replyRetry/);
+  assert.doesNotMatch(api, /retry_attempt|replyRetry/);
+});
+
+test("local GET and refresh POST remain separately scoped", () => {
+  assert.match(api, /\/api\/v1\/stores\/after-sales/);
+  assert.match(api, /"GET"/);
+  assert.match(api, /query\.set\("pack_id", options\.conversation\.packId\)/);
+  assert.match(api, /query\.set\("seller_id", options\.conversation\.sellerId\)/);
+  assert.match(page, /查看本单消息/);
+  assert.match(page, /item.kind === "message" && packReady && item.can_reply/);
+  assert.match(api, /after_sales_translation_pending[^\n]*正在翻译/);
+  assert.match(page, /这笔订单有回复待确认，先不要重发[^\n]*美客多卖家中心确认原回复是否已发出/);
+  assert.match(page, /当前订单包会话较长[\s\S]*暂不提供回复[\s\S]*美客多卖家中心处理/);
+  assert.match(page, /refreshState.kind === "success" && !refreshState.result.history_partial/);
+  assert.match(page, /仅已保存记录，不是完整平台会话/);
+  assert.match(api, /\/api\/v1\/stores\/after-sales\/refresh", "POST"/);
+  assert.match(api, /history_cursor: historyCursor/);
+  assert.match(page, /kind: "readback", result: refreshState\.result[\s\S]*重试读取本地消息/);
+  assert.match(page, /refreshState\.kind === "success" && refreshState\.result\.history_cursor[\s\S]*补更多历史/);
+  assert.match(page, /仍有历史待补/);
+});
+
+
+test("open presents local records before background refresh and then reads fresh data", async () => {
+  const events = [];
+  let reads = 0;
+  await readThenRefreshAfterSales({
+    isConversation: true, signal: new AbortController().signal,
+    read: async () => (++reads === 1 ? { can_refresh: true, items: ["cached"] } : { items: ["cached", "new"] }),
+    present: (page) => events.push(page.items.join(",")),
+    syncing: () => events.push("syncing"),
+    refresh: async () => { events.push("fetch"); return { status: "refreshed" }; },
+    complete: () => events.push("complete"),
+    refreshFailed: () => assert.fail("unexpected refresh failure"),
+    readbackFailed: () => assert.fail("unexpected readback failure"),
+  });
+  assert.deepEqual(events, ["cached", "syncing", "fetch", "cached,new", "complete"]);
+});
+
+test("provider failure keeps cached content; disabled mode never dispatches", async () => {
+  const events = [];
+  const options = {
+    isConversation: true, signal: new AbortController().signal,
+    read: async () => ({ can_refresh: true, items: ["cached"] }),
+    present: (page) => events.push(page.items.join(",")),
+    syncing: () => events.push("syncing"),
+    refresh: async () => { throw new Error("provider"); },
+    complete: () => assert.fail("unexpected refresh success"),
+    refreshFailed: (e) => events.push(e.message),
+    readbackFailed: () => assert.fail("refresh failure mislabeled as readback failure"),
+  };
+  await readThenRefreshAfterSales(options);
+  assert.deepEqual(events, ["cached", "syncing", "provider"]);
+  events.length = 0;
+  await readThenRefreshAfterSales({ ...options, read: async () => ({ items: ["cached"] }) });
+  assert.deepEqual(events, ["cached"]);
+});
+
+test("switching conversation discards refresh completion", async () => {
+  const controller = new AbortController();
+  let reads = 0;
+  await readThenRefreshAfterSales({
+    isConversation: true, signal: controller.signal,
+    read: async () => { reads++; return { can_refresh: true }; },
+    present: () => {},
+    syncing: () => {},
+    refresh: async () => { controller.abort(); return { status: "refreshed" }; },
+    complete: () => assert.fail("stale completion"),
+    refreshFailed: () => assert.fail("stale refresh error"),
+    readbackFailed: () => assert.fail("stale readback error"),
+  });
+  assert.equal(reads, 1);
+});
+
+
+test("confirmed refresh with failed local GET preserves cache and retries only the GET", async () => {
+  const events = [];
+  let reads = 0;
+  let postCount = 0;
+  const result = { status: "refreshed", history_partial: true, history_cursor: "next-history" };
+  const options = {
+    isConversation: true, signal: new AbortController().signal,
+    read: async () => {
+      reads++;
+      if (reads === 2) throw new Error("Local store temporarily unavailable");
+      return { can_refresh: true, items: reads === 1 ? ["cached"] : ["cached", "new"] };
+    },
+    present: (page) => events.push(page.items.join(",")),
+    syncing: () => events.push("syncing"),
+    refresh: async () => { postCount++; return result; },
+    complete: (info) => events.push(["read back", info]),
+    refreshFailed: () => assert.fail("successful POST mislabeled as failed"),
+    readbackFailed: (info) => events.push(["readback unavailable", info]),
+  };
+  await readThenRefreshAfterSales(options);
+  assert.deepEqual(events, ["cached", "syncing", ["readback unavailable", result]]);
+  await readRefreshedAfterSales(options, result);
+  assert.deepEqual(events, ["cached", "syncing", ["readback unavailable", result], "cached,new", ["read back", result]]);
+  assert.equal(postCount, 1);
+  assert.equal(reads, 3);
+});
+
+test("manual history sync stays bounded to one POST and retains the server continuation", async () => {
+  const events = [];
+  const result = { status: "refreshed", history_partial: true, history_cursor: "further-history" };
+  await refreshAndReadAfterSales({
+    signal: new AbortController().signal,
+    read: async () => { events.push("GET"); return { items: ["previous", "history"] }; },
+    present: (page) => events.push(page.items),
+    syncing: () => events.push("syncing"),
+    refresh: async () => { events.push("POST"); return result; },
+    complete: (info) => events.push(info),
+    refreshFailed: () => assert.fail("unexpected refresh failure"),
+    readbackFailed: () => assert.fail("unexpected readback failure"),
+  });
+  assert.deepEqual(events, ["syncing", "POST", "GET", ["previous", "history"], result]);
+});
+
+test("aborted local readback never publishes or reports a stale failure", async () => {
+  const controller = new AbortController();
+  await readRefreshedAfterSales({
+    signal: controller.signal,
+    read: async () => { controller.abort(); throw new Error("canceled"); },
+    present: () => assert.fail("stale data"),
+    complete: () => assert.fail("stale completion"),
+    readbackFailed: () => assert.fail("stale readback error"),
+  }, { status: "refreshed" });
+});

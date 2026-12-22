@@ -1,6 +1,9 @@
+import { visibleStoreMarkets } from "./storeSiteVisibility";
+import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSitePreferences";
+import Icon from "./Icon";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { cachedStores, listStores, watchStoreList, StoreRequestError, type StoreConnection } from "./stores";
+import { cachedStores, listStores, watchStoreList, StoreRequestError, type AfterSalesConversation, type StoreConnection } from "./stores";
 import {
   getOrder, getOrderSyncState, listShipmentRefreshCandidates, listOrders, searchOrders, orderRecordScope, orderRecordKey, orderDate, orderUSD, officialTrackingURL,
   OrderRequestError, refreshOrderImage, refreshOneOrder, refreshOrderLogistics, resetOrderCursor, skipOrder, syncOrders,
@@ -11,15 +14,13 @@ import { loadPurchase, savePurchase, type OrderPurchase } from "./orderPurchases
 import OrderProfitCard from "./OrderProfitCard";
 import TranslatedOrderTitle, { useOrderTitleTranslations } from "./TranslatedOrderTitle";
 import { useOperationFeedback } from "./operationFeedbackContext";
+import { DesktopToolbarScope, toolbarStoreLabel } from "./DesktopToolbar";
+import { Button, Select } from "./ui";
+import { storeDisplayName } from "./storeDisplayName";
+import { SITE_NAMES, logisticLabel, marketplaceScopeLabel } from "./marketplaceLabels";
 import "./orders.css";
 
 const PAGE_SIZE = 20;
-const SITE_NAMES: Record<string, string> = {
-  MLB: "巴西", MLM: "墨西哥", MLA: "阿根廷", MLC: "智利", MCO: "哥伦比亚",
-};
-function logisticLabel(value?: string) {
-  return value === "remote" ? "自发货" : value === "fulfillment" ? "海外仓" : value || "—";
-}
 const FILTERS = [
   { value: "", label: "全部订单" },
   { value: "business_unpurchased", label: "未采购" },
@@ -44,10 +45,15 @@ function displayError(error: unknown) {
 function orderCount(order: OrderRecord) {
   return order.order_items_review_required ? "件数待核实" : order.order_items.reduce((sum, item) => sum + item.quantity, 0) + " 件";
 }
-function safeOrderStatus(order: OrderRecord) {
+export function safeOrderStatus(order: OrderRecord) {
+  // Presentation only: keep business status, labels, filters and finance unchanged.
   const status = orderBusinessStatus(order);
-  return status === "delivered" ? "paid" : ["cancelled", "refunded", "logistics_exception"].includes(status) ? "cancelled" :
-    status === "shipped" ? "shipped" : status === "unpurchased" ? "unpurchased" : "other";
+  switch (status) {
+    case "delivered": return "paid";
+    case "cancelled": case "refunded": case "logistics_exception":
+    case "shipped": case "unpurchased": case "purchased": return status;
+    default: return "other";
+  }
 }
 function trustedOrderImage(src?: string) {
   if (!src) return false;
@@ -132,11 +138,14 @@ function ProductThumbnail({ src, title, size = "list" }: {
   </span>;
 }
 
-export default function OrdersPage({ beginSync, installingUpdate, visible = true }: {
+export default function OrdersPage({ beginSync, installingUpdate, visible = true, onOpenStoreSettings, onOpenAfterSales }: {
   beginSync: BeginSync;
   installingUpdate: boolean;
   visible?: boolean;
+  onOpenStoreSettings: () => void;
+  onOpenAfterSales?: (value: AfterSalesConversation) => void;
 }) {
+  const { hidden } = useStoreSitePreferences();
   const [stores, setStores] = useState<StoreConnection[]>(() => cachedStores() ?? []);
   const [storeError, setStoreError] = useState("");
   const [storeChoice, setStoreChoice] = useState("");
@@ -170,37 +179,63 @@ export default function OrdersPage({ beginSync, installingUpdate, visible = true
   const allStores = storeChoice === "all";
   const store = allStores ? undefined : availableStores.find((item) => item.id === storeChoice) ?? availableStores[0];
   const marketplaces = useMemo(() => {
-    if (!allStores) return store?.marketplaces ?? [];
+    if (!allStores) return store ? visibleStoreMarkets(hidden, store.id, store.marketplaces) : [];
     const unique = new Map<string, StoreConnection["marketplaces"][number]>();
-    for (const item of availableStores) for (const market of item.marketplaces)
+    for (const item of availableStores) for (const market of visibleStoreMarkets(hidden, item.id, item.marketplaces))
       unique.set(market.site_id + "|" + market.logistic_type, market);
     return [...unique.values()];
-  }, [allStores, store, availableStores]);
-  const scopeKey = scopeChoice === "all" || allStores && scopeChoice === "" ? "all"
-    : marketplaces.some((m) => m.site_id + "|" + m.logistic_type === scopeChoice)
-      ? scopeChoice : marketplaces[0] ? marketplaces[0].site_id + "|" + marketplaces[0].logistic_type : "";
+  }, [allStores, store, availableStores, hidden]);
+  const hasMarkets = allStores ? availableStores.length > 0 : !!store?.marketplaces.length;
+  const choiceIsVisible = marketplaces.some((m) => m.site_id + "|" + m.logistic_type === scopeChoice);
+  const scopeKey = !hasMarkets ? "" : scopeChoice === "all" || allStores && !scopeChoice ? "all"
+    : choiceIsVisible ? scopeChoice
+      : !scopeChoice && marketplaces[0] ? marketplaces[0].site_id + "|" + marketplaces[0].logistic_type : "all";
+  useEffect(() => {
+    if (hasMarkets && scopeChoice && scopeChoice !== "all" && !choiceIsVisible) setScopeChoice("all");
+  }, [choiceIsVisible, hasMarkets, scopeChoice]);
   const selectedMarket = marketplaces.find((m) => m.site_id + "|" + m.logistic_type === scopeKey);
   const scope = useMemo<OrderScope | null>(() => store && selectedMarket
     ? { storeId: store.id, site: selectedMarket.site_id, logistic: selectedMarket.logistic_type } : null,
     [store?.id, selectedMarket?.site_id, selectedMarket?.logistic_type]);
 
-  return <ScopedOrders key={JSON.stringify([scope, selectedMarket?.user_id, scopeKey, allStores])}
+  // Keep native scope controls outside the keyed data subtree. Switching a
+  // scope must abort the old business work without destroying keyboard focus.
+  const storeFilter = allStores ? "all" : store?.id ?? "";
+  return <>
+    <DesktopToolbarScope visible={visible} inlineClassName="orders-filters orders-scope-inline">
+      <label><span>店铺</span>
+        <Select size="compact" aria-label="订单店铺" value={storeFilter} onChange={(event) => { const id = event.target.value; setStoreChoice(id); setScopeChoice(id === "all" ? "all" : ""); }}>
+          {availableStores.length > 1 && <option value="all">所有店铺</option>}
+          {availableStores.map((item) => <option key={item.id} value={item.id}>{toolbarStoreLabel(item)}</option>)}
+        </Select>
+      </label>
+      <label><span>站点 / 物流模式</span>
+        <Select size="compact" aria-label="站点和物流模式" value={scopeKey} onChange={(event) => setScopeChoice(event.target.value)}>
+          {hasMarkets && <option value="all">所有站点</option>}
+          {marketplaces.map((market) => <option key={market.site_id + market.logistic_type} value={market.site_id + "|" + market.logistic_type}>
+            {marketplaceScopeLabel(market.site_id, market.logistic_type)}
+          </option>)}
+        </Select>
+      </label>
+    </DesktopToolbarScope>
+    <StoreSitePreferenceStatus />
+    <ScopedOrders key={JSON.stringify([scope, selectedMarket?.user_id, scopeKey, allStores])}
     scope={scope} scopeKey={scopeKey} store={store} stores={availableStores} storeError={storeError}
     statusFilter={statusFilter} setStatusFilter={setStatusFilter}
     searchText={searchText} setSearchText={setSearchText} activeQuery={activeQuery} setActiveQuery={setActiveQuery}
-    storeFilter={allStores ? "all" : store?.id ?? ""}
+    storeFilter={storeFilter}
     siteFilter={scopeKey === "all" ? "*" : selectedMarket?.site_id ?? "*"}
     logisticFilter={scopeKey === "all" ? "*" : selectedMarket?.logistic_type ?? "*"}
     marketplaces={marketplaces}
-    selectStore={(id) => { setStoreChoice(id); setScopeChoice(id === "all" ? "all" : ""); }}
     selectScope={setScopeChoice}
     beginSync={beginSync} installingUpdate={installingUpdate} visible={visible}
-    reloadStores={reloadStores} />;
+    reloadStores={reloadStores} onOpenStoreSettings={onOpenStoreSettings} onOpenAfterSales={onOpenAfterSales} />
+  </>;
 }
 
 function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter, setStatusFilter,
   searchText, setSearchText, activeQuery, setActiveQuery, storeFilter, siteFilter, logisticFilter, marketplaces,
-  selectStore, selectScope, beginSync, installingUpdate, visible, reloadStores }: {
+  selectScope, beginSync, installingUpdate, visible, reloadStores, onOpenStoreSettings, onOpenAfterSales }: {
   scope: OrderScope | null;
   scopeKey: string;
   store: StoreConnection | undefined;
@@ -216,12 +251,13 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   siteFilter: string;
   logisticFilter: string;
   marketplaces: StoreConnection["marketplaces"];
-  selectStore: (id: string) => void;
   selectScope: (key: string) => void;
   beginSync: BeginSync;
   installingUpdate: boolean;
   visible: boolean;
   reloadStores: () => Promise<void>;
+  onOpenStoreSettings: () => void;
+  onOpenAfterSales?: (value: AfterSalesConversation) => void;
 }) {
   const feedback = useOperationFeedback();
   const feedbackScope = JSON.stringify([scope, storeFilter, siteFilter, logisticFilter]);
@@ -247,6 +283,16 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   const [trackingProvider, setTrackingProvider] = useState<"track718" | "17track">("track718");
   const [detailLoading, setDetailLoading] = useState(false);
   const [selectedRowScope, setSelectedRowScope] = useState<OrderScope | null>(null);
+  const conversationScope = selectedRowScope ?? scope;
+  const conversationStore = stores.find(s => s.id === conversationScope?.storeId &&
+    s.status === "connected" && s.marketplaces_status === "verified");
+  const conversationSellers = Array.from(new Set(conversationStore?.marketplaces
+    .filter(m => m.site_id === conversationScope?.site && m.logistic_type === conversationScope?.logistic)
+    .map(m => String(m.user_id)) ?? []));
+  const orderConversation = detail?.order_id === selectedId && detail?.pack_id && conversationScope &&
+    conversationSellers.length === 1 && /^[1-9][0-9]{0,29}$/.test(conversationSellers[0])
+    ? { storeId: conversationScope.storeId, siteId: conversationScope.site, sellerId: conversationSellers[0], packId: detail.pack_id }
+    : null;
   const billingKey = detail ? JSON.stringify([orderRecordKey(detail, selectedRowScope ?? scope), detail.last_updated, detail.shipment_id]) : "";
   const [purchaseRowScope, setPurchaseRowScope] = useState<OrderScope | null>(null);
   const [running, setRunning] = useState(false);
@@ -855,6 +901,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
       } else {
         const detail = error instanceof OrderRequestError
           ? "（HTTP " + error.status + " · " + error.code + "）" : "";
+        if (error instanceof OrderRequestError) saved += error.progress?.saved ?? 0;
         task.finish("error", "订单同步中断");
         setNotice("本轮已保存约 " + saved + " 笔。同步中断：" + displayError(error) + detail +
           "。如请求结果未知，请先刷新确认，不要连续重试。");
@@ -974,9 +1021,10 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
     connected: "已连接", token_expired: "访问令牌已到期",
     reauth_required: "需要重新授权", refresh_unknown: "续签状态待确认", disconnected: "已断开",
   };
-  const disabledReason = !scope ? "请先选择已验证的店铺、站点和物流类型"
-    : store?.status === "reauth_required" ? "店铺需要重新授权，请到店铺管理处理"
-      : store?.status === "refresh_unknown" ? "令牌续签状态未知，请到店铺管理核实"
+  const allSitesHidden = Boolean(store?.marketplaces.length && !marketplaces.length);
+  const disabledReason = !scope ? allSitesHidden ? "该店铺没有显示的站点" : "请先选择已验证的店铺、站点和物流类型"
+    : store?.status === "reauth_required" ? "店铺需要重新授权"
+      : store?.status === "refresh_unknown" ? "令牌续签状态未知，请核实连接"
         : installingUpdate ? "正在安装应用更新" : "当前店铺暂不可同步，请检查连接状态";
 
   return (
@@ -998,37 +1046,29 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
       </div>
 
       <p className="orders-filter-note" role="status">
-        {store ? "当前店铺：" + (store.nickname || store.seller_id) + " · " +
+        {store ? "当前店铺：" + storeDisplayName(store) + " · " +
           (storeStatusText[store.status] ?? "状态未知") : "当前查看：所有已验证店铺"}
-        {" · "}{marketplaces.length ? "已核实站点 / 物流组合 " + marketplaces.length + " 个" : "无可选站点"}
+        {" · "}{marketplaces.length ? "可选站点 / 物流组合 " + marketplaces.length + " 个" : "无可选站点"}
       </p>
       {store?.status === "token_expired" && <p className="orders-filter-note" role="status">
-        美客多访问令牌已到期。点击「同步订单」后服务端将尝试续签；若失败，请到「店铺管理」验证连接。
+        美客多访问令牌已到期。点击「同步订单」后服务端将尝试续签；若失败，请验证连接。{" "}
+        <Button variant="ghost" size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button>
       </p>}
-      {scope && !canSync && !installingUpdate && <p className="orders-filter-note" role="status">{disabledReason}</p>}
+      {allSitesHidden && <p className="orders-filter-note" role="status">
+        该店铺没有显示的站点。仍可查看全部站点的历史订单。{" "}
+        <Button variant="ghost" size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button>
+      </p>}
+      {scope && !canSync && !installingUpdate && <p className="orders-filter-note" role="status">{disabledReason}{" "}
+        <Button variant="ghost" size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button>
+      </p>}
       <div className="orders-filters">
-        <label>店铺
-          <select aria-label="订单店铺" value={storeFilter} onChange={(event) => selectStore(event.target.value)}>
-            {stores.length > 1 && <option value="all">所有店铺</option>}
-            {stores.map((item) => <option key={item.id} value={item.id}>{item.nickname || item.seller_id}</option>)}
-          </select>
-        </label>
-        <label>站点 / 物流模式
-          <select aria-label="站点和物流模式" value={scopeKey} onChange={(event) => selectScope(event.target.value)}>
-            {marketplaces.length > 0 && <option value="all">所有站点</option>}
-            {marketplaces.map((market) => <option key={market.site_id + market.logistic_type} value={market.site_id + "|" + market.logistic_type}>
-              {(SITE_NAMES[market.site_id] ?? market.site_id) + " · " +
-                logisticLabel(market.logistic_type)}
-            </option>)}
-          </select>
-        </label>
         <label className="orders-filter-search">搜索订单或商品标题
           <span className="orders-search-inner">
             <input type="search" value={searchText} placeholder="完整销售订单号 / 商品标题（全部订单）"
               onChange={(event) => { setSearchText(event.target.value);
                 if (!event.target.value) { setActiveQuery(""); setOffset(0); }
               }}
-              onKeyDown={(event) => { if (event.key === "Enter") searchOrder(); }} />
+              onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && !event.repeat) searchOrder(); }} />
             <button type="button" onClick={searchOrder} title="在所选店铺的全部已同步订单中查找">搜索</button>
           </span>
         </label>
@@ -1037,7 +1077,8 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
       {storeError && <p className="orders-alert" role="alert">{storeError}</p>}
       {!stores.length && <div className="orders-empty">
         <strong>还没有可查看订单的店铺</strong>
-        <p>请先在“店铺管理”完成美客多 OAuth 授权并验证站点映射。</p>
+        <p>请先完成美客多 OAuth 授权并验证站点映射。</p>
+        <Button size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button>
       </div>}
 
       {stores.length > 0 && <>
@@ -1117,9 +1158,10 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                         selectedRowScope?.logistic ?? scope?.logistic ?? "", selectedId].join("|") ? "selected" : ""}>
                     <td><button type="button" className="orders-id" title={order.pack_id ? "销售订单号" : "内部 Order ID"} onClick={() =>
                         openOrder(order.order_id, orderRecordScope(order, scope))}>{order.pack_id || order.order_id}</button>
-                      <span className="orders-subline">{(
-                        stores.find((item) => item.id === (order.store_id ?? scope?.storeId))?.nickname ||
-                        store?.nickname || "店铺").trim().slice(0, 12)}（{
+                      <span className="orders-subline" title={(
+                        storeDisplayName(stores.find((item) => item.id === (order.store_id ?? scope?.storeId)) ?? store ?? { seller_id: "" })).trim()}>
+                        {Array.from(storeDisplayName(stores.find((item) => item.id === (order.store_id ?? scope?.storeId)) ?? store ?? { seller_id: "" }).trim()).slice(0, 12).join("")}
+                        {Array.from(storeDisplayName(stores.find((item) => item.id === (order.store_id ?? scope?.storeId)) ?? store ?? { seller_id: "" }).trim()).length > 12 ? "…" : ""}（{
                         SITE_NAMES[order.site_id ?? scope?.site ?? ""] ?? order.site_id ?? scope?.site
                       }） · {logisticLabel(order.logistic_type ?? scope?.logistic)}</span>
                     </td>
@@ -1178,11 +1220,14 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
               <header className="orders-detail-head"><div><small>订单详情 · {SITE_NAMES[selectedRowScope?.site ?? scope?.site ?? ""] ?? selectedRowScope?.site ?? scope?.site}</small>
                 <h2 id="orders-detail-title">{detail?.pack_id || selectedId || "订单详情"}</h2></div>
                 <div className="orders-detail-head-actions">
+                  {orderConversation && onOpenAfterSales && <button type="button" className="orders-detail-refresh"
+                    disabled={Boolean(logisticsAction) || installingUpdate}
+                    onClick={() => { closeOrder(); onOpenAfterSales(orderConversation); }}>查看本单消息</button>}
                   <button type="button" className="orders-detail-refresh" disabled={refreshingOrder || running || Boolean(logisticsAction) || installingUpdate}
                     onClick={() => void refreshSelectedOrder()}>
                     {refreshingOrder ? "读取中…" : "更新订单状态"}
                   </button>
-                  <button type="button" aria-label="关闭订单详情" onClick={closeOrder}>×</button>
+                  <button type="button" aria-label="关闭订单详情" onClick={closeOrder}><Icon name="close" size={16}/></button>
                 </div>
               </header>
               <div className="orders-modal-scroll">
@@ -1195,6 +1240,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                 <small>下单：{orderDate(detail.date_created)}</small>
                 <small>更新：{orderDate(detail.last_updated)}</small>
               </div>
+              <div className="orders-detail-column orders-detail-left">
               <section className="orders-detail-block">
                 <h3>商品清单 <small>{orderCount(detail)}</small></h3>
                 {detail.order_items_review_required && <p className="orders-alert">存在无法确认是否重复的商品行。请更新订单状态后核实销售金额与件数，不自动删除商品行。</p>}
@@ -1210,6 +1256,11 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                     </div>
                   </div>)}
               </section>
+              <OrderProfitCard key={billingKey} rateLimit={billingCooldown.current}
+                order={detail} scope={selectedRowScope ?? scope}
+                disabled={running || Boolean(logisticsAction) || refreshingOrder || installingUpdate}/>
+              </div>
+              <div className="orders-detail-column orders-detail-right">
               <section className="orders-detail-block">
                 <h3>订单与物流</h3>
                 <dl className="orders-detail-fields">
@@ -1273,9 +1324,6 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                 </ol> : <p className="orders-muted">{detail.shipment.details.history
                   ? "平台暂无物流事件。" : "平台未提供物流历史。"}</p>}
               </section>}
-              <OrderProfitCard key={billingKey} rateLimit={billingCooldown.current}
-                order={detail} scope={selectedRowScope ?? scope}
-                disabled={running || Boolean(logisticsAction) || refreshingOrder || installingUpdate}/>
               <section className="orders-detail-block">
                 <div className="orders-detail-block-title">
                   <h3>采购</h3>
@@ -1287,28 +1335,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                   detail.purchase_cost_cny == null ? "待补录" : "¥" + detail.purchase_cost_cny
                 }（CNY）；货代签收及采购快递状态需另行核实。</p>
               </section>
-              <section className="orders-detail-block">
-                <h3>订单履约流程</h3>
-                <div className="orders-purchase-followup">
-                  <strong>采购代发货流程 · 两张订单关联</strong>
-                  <span>一张是美客多买家的销售订单，一张是向 1688 厂家采购的订单。中间由货代仓接收，再交接官方或指定承运商扫描发货。</span>
-                  <ol className="orders-fulfillment-steps" aria-label="采购至买家签收的履约流程">
-                    <li>
-                      <b>1688 厂家采购</b>
-                      <small>{purchase ? "采购单号已关联；付款与发货状态待同步" : "采购单号尚未关联"}</small>
-                    </li>
-                    <li><b>国内快递运输</b><small>厂家发货及国内物流状态待接入</small></li>
-                    <li><b>货代仓库签收</b><small>货代仓入库状态待接入</small></li>
-                    <li><b>官方物流扫描交接</b><small>{detail.shipment?.shipped_at
-                      ? "官方发货：" + orderDate(detail.shipment.shipped_at)
-                      : (detail.shipment ? "平台状态：" + shipmentStatusLabel(detail.shipment) + "；交接扫描时间待核实" : "官方物流尚未读取")}</small></li>
-                    <li><b>海外买家签收</b><small>{detail.shipment?.status === "delivered"
-                      ? (detail.shipment.delivered_at ? orderDate(detail.shipment.delivered_at) : "平台确认已签收，未提供时间")
-                      : (detail.shipment ? "平台状态：" + shipmentStatusLabel(detail.shipment) + "；尚无签收确认" : "官方物流尚未读取")}</small></li>
-                  </ol>
-                  <span>货代仓签收、官方物流接收、买家签收是三个不同事件；当前没有实时状态数据时不显示为已完成。</span>
-                </div>
-              </section>
+              </div>
             </>}
               </div>
             </div>
@@ -1321,14 +1348,14 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
             <div><small>手动采购信息 · 不自动推送货代仓</small>
               <h2>关联 1688 采购</h2></div>
             <button type="button" aria-label="关闭采购关联" disabled={purchaseBusy}
-              onClick={closePurchase}>×</button>
+              onClick={closePurchase}><Icon name="close" size={16}/></button>
           </header>
           <div className="orders-purchase-compact">
             <p className="orders-muted">美客多订单：{purchaseSelectedId}</p>
             <p className="orders-muted" data-testid="purchase-target-scope">
               店铺：{(() => {
                 const current = stores.find((item) => item.id === (purchaseRowScope?.storeId ?? scope?.storeId));
-                return current?.nickname || current?.seller_id || "未知店铺";
+                return current ? storeDisplayName(current) : "未知店铺";
               })()} · 站点：{SITE_NAMES[purchaseRowScope?.site ?? scope?.site ?? ""] ??
                 purchaseRowScope?.site ?? scope?.site ?? "未知站点"} · 物流：{
                 logisticLabel(purchaseRowScope?.logistic ?? scope?.logistic)}

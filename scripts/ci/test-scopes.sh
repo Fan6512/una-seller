@@ -20,7 +20,8 @@ expect() {
 }
 
 expect 'docs/architecture/DELIVERY.md' $'backend=false\ndesktop=false\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
-expect 'apps/desktop/src/App.tsx' $'backend=false\ndesktop=true\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
+expect 'apps/desktop/src/App.tsx' $'backend=false\ndesktop=true\nextension=false\npersistence=false\nwindows=true\nwindows_mode=test_nsis'
+expect 'apps/desktop/src/WorkingDraftEditor.tsx' $'backend=false\ndesktop=true\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
 expect 'apps/desktop/src/PublishedListingsPage.tsx' $'backend=false\ndesktop=true\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
 expect 'apps/desktop/src/publishedListings.css' $'backend=false\ndesktop=true\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
 expect 'backend/internal/httpapi/orders.go' $'backend=true\ndesktop=false\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
@@ -45,6 +46,9 @@ expect '.github/workflows/windows-desktop.yml' $'backend=true\ndesktop=true\next
 expect 'deploy/una-seller/desktop.env.example' $'backend=true\ndesktop=false\nextension=false\npersistence=false\nwindows=true\nwindows_mode=signed_smoke'
 expect $'apps/desktop/src-tauri/src/lib.rs\napps/desktop/src-tauri/tauri.conf.json' $'backend=false\ndesktop=true\nextension=false\npersistence=false\nwindows=true\nwindows_mode=test_nsis'
 expect $'apps/desktop/src-tauri/src/lib.rs\n.github/workflows/windows-desktop.yml' $'backend=true\ndesktop=true\nextension=true\npersistence=false\nwindows=true\nwindows_mode=signed_smoke'
+
+expect 'backend/internal/media/copy_worker.go' $'backend=true\ndesktop=false\nextension=false\npersistence=true\nwindows=false\nwindows_mode=none'
+expect 'backend/internal/media/copy_worker_committed_test.go' $'backend=true\ndesktop=false\nextension=false\npersistence=true\nwindows=false\nwindows_mode=none'
 
 expect 'backend/cmd/api/main.go' $'backend=true\ndesktop=false\nextension=false\npersistence=false\nwindows=false\nwindows_mode=none'
 

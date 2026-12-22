@@ -16,14 +16,16 @@ import (
 )
 
 var (
-	ErrListingAuthorizationChanged = errors.New("listing authorization snapshot changed")
-	ErrListingReviewChanged        = errors.New("listing review changed or cannot be skipped")
-	ErrListingIdentity             = errors.New("marketplace listing identity mismatch")
-	ErrListingTransport            = errors.New("marketplace listing transport failed")
-	ErrListingTokenExpired         = errors.New("store Access Token expired")
-	ErrListingResponse             = errors.New("unexpected marketplace listing response")
-	listingID                      = regexp.MustCompile(`^[A-Z]{3}[0-9]{1,30}$`)
-	sellerID                       = regexp.MustCompile(`^[0-9]{1,30}$`)
+	ErrListingAuthorizationChanged         = errors.New("listing authorization snapshot changed")
+	ErrListingReviewChanged                = errors.New("listing review changed or cannot be skipped")
+	ErrListingIdentity                     = errors.New("marketplace listing identity mismatch")
+	ErrListingTransport                    = errors.New("marketplace listing transport failed")
+	ErrListingTokenExpired                 = errors.New("store Access Token expired")
+	ErrListingResponse                     = errors.New("unexpected marketplace listing response")
+	ErrListingPriceAutomationNotFound      = errors.New("marketplace item has no price automation")
+	ErrListingPriceAutomationNotApplicable = errors.New("marketplace item does not support price automation")
+	listingID                              = regexp.MustCompile(`^[A-Z]{3}[0-9]{1,30}$`)
+	sellerID                               = regexp.MustCompile(`^[0-9]{1,30}$`)
 )
 
 type ListingPlatformError int
@@ -51,7 +53,11 @@ type ListingPage struct {
 }
 
 func (s *Service) listingScope(ctx context.Context, owner, store string, scope ListingScope) (tokenSnapshot, string, error) {
-	row, err := s.snapshot(ctx, owner, store)
+	return listingScopeFromReader(ctx, s.db, owner, store, scope)
+}
+
+func listingScopeFromReader(ctx context.Context, q copyTaskReader, owner, store string, scope ListingScope) (tokenSnapshot, string, error) {
+	row, err := snapshotFromReader(ctx, q, owner, store)
 	if err != nil {
 		return row, "", err
 	}
@@ -319,18 +325,49 @@ type listingDetail struct {
 	Status         *string         `json:"status,omitempty"`
 	LastUpdated    *string         `json:"last_updated,omitempty"`
 	Thumbnail      *string         `json:"secure_thumbnail,omitempty"`
-	SKU            json.RawMessage `json:"seller_custom_field,omitempty"`
-	Pictures       json.RawMessage `json:"pictures,omitempty"`
-	Attributes     json.RawMessage `json:"attributes,omitempty"`
-	Variations     json.RawMessage `json:"variations,omitempty"`
-	Markets        json.RawMessage `json:"marketplace_items,omitempty"`
+	// No omitempty: nil -> null preserves prior evidence; [] explicitly clears.
+	// Auxiliary tag shape drift must not invalidate the primary item detail.
+	Tags       listingTags     `json:"tags"`
+	SKU        json.RawMessage `json:"seller_custom_field,omitempty"`
+	Pictures   json.RawMessage `json:"pictures,omitempty"`
+	Attributes json.RawMessage `json:"attributes,omitempty"`
+	Variations json.RawMessage `json:"variations,omitempty"`
+	Markets    json.RawMessage `json:"marketplace_items,omitempty"`
+}
+
+// listingTags accepts only affirmative strings from malformed arrays. A mixed
+// array without a positive automation marker is inconclusive, not a clear.
+type listingTags []string
+
+func (tags *listingTags) UnmarshalJSON(data []byte) error {
+	*tags = nil
+	var entries []json.RawMessage
+	if json.Unmarshal(data, &entries) != nil || entries == nil {
+		return nil
+	}
+	values := make(listingTags, 0, len(entries))
+	complete, positive := true, false
+	for _, entry := range entries {
+		var value string
+		if len(entry) == 0 || entry[0] != '"' || json.Unmarshal(entry, &value) != nil {
+			complete = false
+			continue
+		}
+		values = append(values, value)
+		positive = positive || value == "dynamic_standard_price"
+	}
+	if complete || positive {
+		*tags = values
+	}
+	return nil
 }
 
 type listingGETTiming struct {
-	request, body, decode time.Duration
-	failedPhase           string
-	retryAfter            string
-	httpStatus            int
+	request, body, decode, gateWait time.Duration
+	failedPhase                     string
+	retryAfter                      string
+	httpStatus                      int
+	contentRange                    bool
 }
 
 func (timing listingGETTiming) attrs(ctx context.Context) []any {
@@ -338,13 +375,32 @@ func (timing listingGETTiming) attrs(ctx context.Context) []any {
 	remaining := time.Until(deadline)
 	return []any{
 		"request_to_headers_or_error_ms", timing.request.Milliseconds(), "body_read_ms", timing.body.Milliseconds(),
-		"json_decode_ms", timing.decode.Milliseconds(), "failed_phase", timing.failedPhase,
+		"json_decode_ms", timing.decode.Milliseconds(), "worker_gate_wait_ms", timing.gateWait.Milliseconds(), "failed_phase", timing.failedPhase,
 		"platform_budget_remaining_ms", max(0, remaining.Milliseconds()),
 		"platform_budget_exhausted", remaining <= 0,
 	}
 }
 
 func (s *Service) listingGET(ctx context.Context, token, path string, target any, timing *listingGETTiming) (int, error) {
+	return s.listingGETWithClient(ctx, s.client, token, path, target, timing)
+}
+
+// The copy-worker isolation caller supplies a one-shot HTTP client. The
+// normal listing/order paths retain the original configured client.
+func (s *Service) listingGETWithClient(ctx context.Context, client *http.Client, token, path string, target any, timing *listingGETTiming) (int, error) {
+	traceTiming := timing != nil
+	if timing == nil {
+		timing = &listingGETTiming{}
+	}
+	if isListingWorkerRequest(ctx) {
+		release, waited, gateErr := s.listingWorkerRequests.acquire(ctx)
+		timing.gateWait = waited
+		if gateErr != nil {
+			timing.failedPhase = "worker_request_gate"
+			return 0, gateErr
+		}
+		defer release()
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.apiURL+path, nil)
 	if err != nil {
 		return 0, ErrListingResponse
@@ -362,16 +418,14 @@ func (s *Service) listingGET(ctx context.Context, token, path string, target any
 		req.Header.Set("X-New-Domain", "true")
 	}
 	var written atomic.Bool
-	if timing == nil {
-		timing = &listingGETTiming{}
-	} else {
+	if traceTiming {
 		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
 			WroteRequest: func(info httptrace.WroteRequestInfo) { written.Store(info.Err == nil) },
 		}))
 	}
 	// Do includes connection setup or reuse and ends at response headers or an error.
 	started := time.Now()
-	resp, err := s.client.Do(req)
+	resp, err := client.Do(req)
 	timing.request = time.Since(started)
 	if err != nil {
 		timing.failedPhase = "request_transport"
@@ -382,10 +436,53 @@ func (s *Service) listingGET(ctx context.Context, token, path string, target any
 	}
 	defer resp.Body.Close()
 	timing.httpStatus = resp.StatusCode
+	timing.contentRange = resp.Header.Get("Content-Range") != ""
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		timing.failedPhase = "http_status"
+		// Only the two documented 404 codes are definitive automation outcomes.
+		if resp.StatusCode == http.StatusNotFound &&
+			strings.HasPrefix(path, "/marketplace/items/") && strings.HasSuffix(path, "/prices/automate") {
+			const maxAutomationErrorBody = 16 << 10
+			data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxAutomationErrorBody+1))
+			var envelope struct {
+				Error string `json:"error"`
+			}
+			if readErr == nil && len(data) <= maxAutomationErrorBody &&
+				json.Unmarshal(data, &envelope) == nil {
+				switch envelope.Error {
+				case "automation_not_found":
+					return resp.StatusCode, ErrListingPriceAutomationNotFound
+				case "item_not_found":
+					return resp.StatusCode, ErrListingPriceAutomationNotApplicable
+				}
+			}
+		}
 		if resp.StatusCode == http.StatusTooManyRequests {
 			timing.retryAfter = resp.Header.Get("Retry-After")
+			if isListingWorkerRequest(ctx) {
+				s.listingWorkerRequests.cooldown(timing.retryAfter)
+			}
+		}
+		// Only claim-action preflight/readback opts into the bounded Model 6
+		// classifier. Other GET callers retain the generic status contract.
+		if resp.StatusCode == http.StatusForbidden && ctx.Value(claimActionReadKey{}) == true &&
+			strings.HasPrefix(path, "/marketplace/v2/claims/") {
+			const maxClaimErrorBody = 8192
+			data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxClaimErrorBody+1))
+			if readErr == nil && len(data) <= maxClaimErrorBody && claimModel6Forbidden(data) {
+				return resp.StatusCode, ErrClaimActionRestricted
+			}
+		}
+		// UPTIN migration pending is a narrow source-specific 400, not a
+		// generic retryable platform response. Do not retain the remote body.
+		if resp.StatusCode == http.StatusBadRequest && isImportMigrationPath(path) {
+			const maxMigrationErrorBody = 16 << 10
+			data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxMigrationErrorBody+1))
+			if readErr == nil && len(data) <= maxMigrationErrorBody {
+				if pending := classifyImportMigrationWait(path, resp.StatusCode, data, resp.Header.Get("Retry-After"), time.Now()); pending != nil {
+					return resp.StatusCode, pending
+				}
+			}
 		}
 		// CBT Billing can wrap its own upstream 429 in HTTP 400. Recognize
 		// only the observed endpoint-specific marker, never expose the body.

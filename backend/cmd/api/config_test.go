@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Fan6512/una-seller/backend/internal/meli"
 )
 
 func TestPersistentLocalAPIConfig(t *testing.T) {
@@ -75,5 +77,89 @@ func TestLocalConfigFileEncoding(t *testing.T) {
 	}
 	if _, err := readAPIConfig(path); err == nil || !strings.Contains(err.Error(), "UTF-8") {
 		t.Fatalf("UTF-16LE config should explain required UTF-8 encoding: %v", err)
+	}
+}
+
+func TestBatchCopyStartupGateRequiresExplicitOptIn(t *testing.T) {
+	if expected := os.Getenv("WB06_EXPECT_ISOLATED_BUILD"); expected != "" && isolatedBatchBuild != (expected == "1") {
+		t.Fatalf("unexpected batch build mode: isolated=%t, expected %s", isolatedBatchBuild, expected)
+	}
+	for _, value := range []string{"", "  ", "0", " 0 ", "false", " FALSE ", "off", " OFF ", "no", " No "} {
+		if enabled, err := batchCopyRequested(value); enabled || err != nil {
+			t.Fatalf("disabled gate %q rejected: %v", value, err)
+		}
+	}
+	for _, value := range []string{"1", " 1 ", "true", "TRUE", "on", "yes"} {
+		enabled, err := batchCopyRequested(value)
+		want := isolatedBatchBuild && strings.TrimSpace(value) == "1"
+		if enabled != want || (err == nil) != want {
+			t.Fatalf("unexpected batch gate %q: %v, %v", value, enabled, err)
+		}
+	}
+	for _, value := range []string{"invalid", "2", "enabled"} {
+		if enabled, err := batchCopyRequested(value); enabled || err == nil {
+			t.Fatalf("invalid value %q did not fail closed", value)
+		}
+	}
+}
+
+func TestCopyTasksStartupRequiresExplicitConfigAndSchema(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		requested, service, schema bool
+		want                       bool
+	}{
+		{"all ready", true, true, true, true},
+		{"not requested", false, true, true, false},
+		{"OAuth unavailable", true, false, true, false},
+		{"schema unavailable", true, true, false, false},
+		{"nothing configured", false, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			disabled := false
+			var disable func()
+			if tc.service {
+				disable = func() { disabled = true }
+			}
+			got := applyCopyTasksStartupGate(tc.requested, tc.service, tc.schema, disable)
+			if got != tc.want {
+				t.Fatalf("startup enabled=%t want=%t", got, tc.want)
+			}
+			if disabled != (tc.service && !tc.want) {
+				t.Fatalf("service downgraded=%t want=%t", disabled, tc.service && !tc.want)
+			}
+		})
+	}
+}
+
+func TestFormalCopyTasksStartupMode(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mode   string
+		legacy bool
+		policy bool
+		want   bool
+	}{
+		{"default disabled", "", false, false, false},
+		{"legacy single unchanged", "", true, false, true},
+		{"formal on alone", "on", false, true, true},
+		{"formal drain alone", "drain", false, true, true},
+		{"explicit off without policy", "off", true, false, false},
+		{"off with read policy", "off", true, true, false},
+		{"invalid formal mode", "invalid", true, true, false},
+		{"on missing policy", "on", true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := map[string]string{meli.CopyControlModeEnv: tc.mode}
+			if tc.policy {
+				values[meli.CopyControlSessionModeEnv] = "direct"
+				values[meli.CopyControlPolicyVersionEnv] = "1"
+				values[meli.CopyControlAccessPolicyEnv] = "aa000000-0000-4000-8000-000000000123:aa000000-0000-4000-8000-000000000124"
+			}
+			control, err := meli.ParseCopyControlConfig(func(key string) string { return values[key] }, false)
+			if got := copyTasksRequestedForControl(tc.legacy, control, err); got != tc.want {
+				t.Fatalf("request=%t want=%t parse error=%v", got, tc.want, err)
+			}
+		})
 	}
 }

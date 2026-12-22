@@ -25,11 +25,12 @@ type PublicationEvidence struct {
 }
 
 type PublicationSiteEvidence struct {
-	SiteID        string `json:"site_id"`
-	LogisticType  string `json:"logistic_type"`
-	BusinessModel string `json:"business_model"`
-	PricingModel  string `json:"pricing_model"`
-	UserProduct   string `json:"user_product"`
+	SiteID                string `json:"site_id"`
+	LogisticType          string `json:"logistic_type"`
+	BusinessModel         string `json:"business_model"`
+	OfficialBusinessModel string `json:"official_business_model,omitempty"`
+	PricingModel          string `json:"pricing_model"`
+	UserProduct           string `json:"user_product"`
 }
 
 const publicationUnverified = "undetermined"
@@ -77,6 +78,12 @@ func (s *Service) ProbePublicationMode(ctx context.Context, owner, storeID strin
 	}
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
+	// Preserve the original manual deadline; the common lease outlives it.
+	lease, err := s.claimCBTReadLease(ctx, owner, storeID, auth, 60)
+	if err != nil {
+		return PublicationEvidence{}, err
+	}
+	defer s.releaseCBTReadLease(ctx, owner, storeID, lease)
 	return s.probeAuthorizedPublicationMode(ctx, owner, storeID, auth)
 }
 
@@ -88,7 +95,22 @@ func (s *Service) probeAfterAuthorization(ctx context.Context, owner, storeID st
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	return s.probeAuthorizedPublicationMode(ctx, owner, storeID, auth)
+	lease, err := s.claimCBTReadLease(ctx, owner, storeID, auth, 30)
+	if err != nil {
+		// Authorization remains successful. The independent publication
+		// diagnostic can recover when the existing C0 attempt finishes.
+		return PublicationEvidence{}, err
+	}
+	defer s.releaseCBTReadLease(ctx, owner, storeID, lease)
+	modeLease, modeErr := claimStoreMode(ctx, s.db, owner, storeID, auth, nil)
+	if modeErr != nil {
+		log.Print("independent store mode lease unavailable after grant")
+	}
+	proof, probeErr := s.probeAuthorizedPublicationMode(ctx, owner, storeID, auth)
+	if err := s.finishStoreMode(ctx, owner, storeID, auth, modeLease, proof, probeErr); err != nil {
+		log.Print("independent store mode completion unavailable after grant")
+	}
+	return proof, probeErr
 }
 
 func (s *Service) probeAuthorizedPublicationMode(ctx context.Context, owner, storeID string, auth AuthorizedStore) (PublicationEvidence, error) {
@@ -202,9 +224,10 @@ func (s *Service) collectPublicationEvidence(ctx context.Context, auth Authorize
 		seen[key] = true
 		evidence.Sites = append(evidence.Sites, PublicationSiteEvidence{
 			SiteID: m.SiteID, LogisticType: m.LogisticType,
-			BusinessModel: publicationBusinessModel(m.BusinessModel),
-			PricingModel:  publicationPricingModel(m.PricingModel),
-			UserProduct:   publicationCapability(m.UserProduct),
+			BusinessModel:         publicationBusinessModel(m.BusinessModel),
+			OfficialBusinessModel: officialBusinessModel(m.BusinessModel),
+			PricingModel:          publicationPricingModel(m.PricingModel),
+			UserProduct:           publicationCapability(m.UserProduct),
 		})
 	}
 	evidence.Mode = ClassifyPublicationEvidence(evidence)
@@ -265,6 +288,21 @@ func publicationBusinessModel(v string) string {
 	}
 	return "other"
 }
+
+// officialBusinessModel preserves only documented values, independently of routing.
+func officialBusinessModel(v string) string {
+	switch v {
+	case "CBT CN International Drop Shipping", "CBT US International Drop Shipping",
+		"CBT CN Fulfillment", "CBT CN Fulfillment Managed", "CBT US Fulfillment",
+		"CBT Local Fulfillment", "CBT Local Cross Dock":
+		return v
+	case "":
+		return "unverified"
+	default:
+		return "unknown"
+	}
+}
+
 func publicationPricingModel(v string) string {
 	switch v {
 	case "price", "listing_price", "net_proceeds":

@@ -1,0 +1,328 @@
+name: WH-PERF-01A isolated baseline
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/internal/notifications/**'
+      - '.github/workflows/wh-perf-01a.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wh-perf-01a-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  baseline:
+    name: PG17 Webhook admission baseline
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+      WH_PERF_01A: '1'
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+      - name: Record isolated runner and source
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          go version
+          nproc
+          free -b
+          df -B1 .
+          test -z "$(gofmt -l internal/notifications/performance_*_test.go)"
+      - name: Run three isolated baseline rounds with evidence
+        run: |
+          set -euo pipefail
+          cases=(empty_distinct half_distinct near_full_distinct full_inbox_duplicate full_inbox_new full_dead_jobs_new hot_resource)
+          for round in 1 2 3; do
+            report="$RUNNER_TEMP/wh-perf-01a-$round.log"
+            echo "WH-PERF-01A round=$round checkout=$(git rev-parse HEAD)"
+            go test -v -p 1 -count=1 -run '^TestNotificationPostgresPerformanceBaseline$' ./internal/notifications | tee "$report"
+            if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+              echo "unexpected skipped or failed case"
+              exit 1
+            fi
+            grep -Eq '^--- PASS: TestNotificationPostgresPerformanceBaseline \(' "$report"
+            for name in "${cases[@]}"; do
+              grep -Eq "^[[:space:]]*--- PASS: TestNotificationPostgresPerformanceBaseline/$name " "$report"
+              test "$(grep -c "WH-PERF-01A result case=$name " "$report")" -eq 1
+            done
+            test "$(grep -c 'WH-PERF-01A offset table=' "$report")" -eq 14
+            test "$(grep -c 'WH-PERF-01A storage receipts=' "$report")" -eq 7
+            test "$(grep -c 'WH-PERF-01A baseline_identity case=' "$report")" -eq 7
+            echo "WH-PERF-01A round=$round 7/7 PASS; no skips"
+          done
+      - name: Run A2 and A3 isolated baseline rounds
+        run: |
+          set -euo pipefail
+          traffic=(closed_c1 closed_c6 closed_c8 closed_c16 closed_c32 open_r10 open_r50 open_r100 open_r500 open_r100_d50 open_r100_d90 open_r100_no_monitor)
+          for round in 1 2 3; do
+            for test in TestNotificationPostgresPerformanceTraffic TestNotificationPostgresPerformancePhases TestNotificationPostgresPerformanceStorage TestNotificationPostgresPerformanceWorker; do
+              report="$RUNNER_TEMP/wh-perf-01a-$test-$round.log"
+              echo "WH-PERF-01A extended round=$round test=$test checkout=$(git rev-parse HEAD)"
+              go test -v -p 1 -count=1 -run "^${test}$" ./internal/notifications | tee "$report"
+              if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+                echo "unexpected skipped or failed extended case"
+                exit 1
+              fi
+              grep -Eq "^--- PASS: $test " "$report"
+              case "$test" in
+                TestNotificationPostgresPerformanceTraffic)
+                  for name in "${traffic[@]}"; do
+                    grep -Eq "^[[:space:]]*--- PASS: $test/$name " "$report"
+                    test "$(grep -c "WH-PERF-01A traffic case=$name " "$report")" -eq 1
+                    test "$(grep -c "WH-PERF-01A traffic_accounting case=$name " "$report")" -eq 1
+                    test "$(grep -c "WH-PERF-01A traffic_latency case=$name " "$report")" -eq 1
+                  done
+                  ;;
+                TestNotificationPostgresPerformancePhases)
+                  test "$(grep -c 'WH-PERF-01A phase name=' "$report")" -eq 5
+                  test "$(grep -c 'WH-PERF-01A admission_plan=' "$report")" -eq 1
+                  ;;
+                TestNotificationPostgresPerformanceStorage)
+                  for evidence in compact_storage live_wal prune; do
+                    test "$(grep -c "WH-PERF-01A $evidence " "$report")" -eq 1
+                  done
+                  ;;
+                TestNotificationPostgresPerformanceWorker)
+                  for evidence in worker_cooldown worker_paced worker_cancellation; do
+                    test "$(grep -c "WH-PERF-01A $evidence " "$report")" -eq 1
+                  done
+                  ;;
+              esac
+            done
+            echo "WH-PERF-01A extended round=$round 12 traffic + 3 diagnostic cases PASS; no skips"
+          done
+      - name: Run R1-R8 commercial and bounded-wait closure rounds
+        run: |
+          set -euo pipefail
+          closure_failed=0
+          for round in 1 2 3; do
+            for test in TestPerformanceWaitGateContract TestNotificationPostgresPerformanceCommercial TestNotificationPostgresPerformanceBurst TestNotificationPostgresPerformanceCommercialScope TestNotificationPostgresPerformanceContention TestNotificationPostgresPerformanceReadback TestPerformanceWaitGateBoundaries TestNotificationPostgresPerformanceLateGeneration; do
+              report="$RUNNER_TEMP/wh-perf-01a-$test-$round.log"
+              echo "WH-PERF-01A closure round=$round test=$test checkout=$(git rev-parse HEAD)"
+              # Collect all independent rounds even after a test failure. A
+              # failure remains a red workflow; no rerun replaces its result.
+              if ! go test -v -p 1 -count=1 -run "^${test}$" ./internal/notifications | tee "$report"; then
+                closure_failed=1
+                echo "WH-PERF-01A closure_test round=$round test=$test FAIL"
+                continue
+              fi
+              if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+                closure_failed=1
+                echo "WH-PERF-01A closure_test round=$round test=$test unexpected skip or fail"
+                continue
+              fi
+              check_closure_evidence() {
+                grep -Eq "^--- PASS: $test " "$report" || return 1
+                case "$test" in
+                  TestPerformanceWaitGateBoundaries)
+                    for state in false true; do
+                      grep -Eq "^[[:space:]]*--- PASS: $test/expired_$state " "$report" || return 1
+                      test "$(grep -c "WH-PERF-01A wait_boundary expired=$state " "$report")" -eq 1 || return 1
+                    done
+                    ;;
+                  TestNotificationPostgresPerformanceLateGeneration)
+                    test "$(grep -c 'WH-PERF-01A late_generation ' "$report")" -eq 1 || return 1
+                    ;;
+                  TestPerformanceWaitGateContract)
+                    test "$(grep -c 'WH-PERF-01A wait_gate ' "$report")" -eq 1 || return 1
+                    ;;
+                  TestNotificationPostgresPerformanceCommercial)
+                    test "$(grep -c 'WH-PERF-01A commercial_config owners=100 stores=500 mappings=2500 ' "$report")" -eq 1 || return 1
+                    for name in uniform_100 near_full_100 hot80_worker hot80_no_worker; do
+                      grep -Eq "^[[:space:]]*--- PASS: $test/$name " "$report" || return 1
+                      for evidence in commercial_accounting commercial_latency commercial_reconcile commercial_rejections commercial_plan commercial_lock commercial_result; do
+                        test "$(grep -c "WH-PERF-01A $evidence case=$name " "$report")" -eq 1 || return 1
+                      done
+                      test "$(grep -c "WH-PERF-01A tenant_summary case=$name owners=100 " "$report")" -eq 1 || return 1
+                      test "$(grep -Ec "WH-PERF-01A commercial_rejections case=$name .*classified=true zero_slot_target_met=(true|false)$" "$report")" -eq 1 || return 1
+                    done
+                    ;;
+                  TestNotificationPostgresPerformanceBurst)
+                    for burst in 16 32 64; do
+                      for mode in fail_fast wait8_10ms wait16_25ms wait32_50ms; do
+                        name="burst${burst}_$mode"
+                        grep -Eq "^[[:space:]]*--- PASS: $test/$name " "$report" || return 1
+                        for evidence in burst_result commercial_accounting commercial_latency commercial_reconcile; do
+                          test "$(grep -c "WH-PERF-01A $evidence case=$name " "$report")" -eq 1 || return 1
+                        done
+                      done
+                    done
+                    ;;
+                  TestNotificationPostgresPerformanceCommercialScope)
+                    test "$(grep -c 'WH-PERF-01A commercial_scope ' "$report")" -eq 1 || return 1
+                    ;;
+                  TestNotificationPostgresPerformanceContention)
+                    for name in pool admission_lock job_row_lock; do
+                      grep -Eq "^[[:space:]]*--- PASS: $test/$name " "$report" || return 1
+                      test "$(grep -c "WH-PERF-01A controlled_contention case=$name " "$report")" -eq 1 || return 1
+                    done
+                    ;;
+                  TestNotificationPostgresPerformanceReadback)
+                    for state in false true; do
+                      grep -Eq "^[[:space:]]*--- PASS: $test/persist_$state " "$report" || return 1
+                      test "$(grep -c "WH-PERF-01A readback_contract synthetic_persist=$state " "$report")" -eq 1 || return 1
+                    done
+                    ;;
+                esac
+              }
+              if ! check_closure_evidence; then
+                closure_failed=1
+                echo "WH-PERF-01A closure_test round=$round test=$test missing evidence FAIL"
+                continue
+              fi
+              echo "WH-PERF-01A closure_test round=$round test=$test PASS"
+            done
+            echo "WH-PERF-01A closure round=$round collected; cumulative_failure=$closure_failed"
+          done
+          test "$closure_failed" -eq 0
+          echo "WH-PERF-01A closure 3 rounds, 4 commercial + 12 burst + 4 contract + 3 contention + 2 readback + 1 late-generation per round PASS; no skips"
+      - name: Run U4.4 open_r100_d50 A/B isolated experiment
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/wh-perf-u44-ab.log"
+          echo "WH-PERF U44 A/B checkout=$(git rev-parse HEAD)"
+          go test -v -p 1 -count=1 -run '^TestPERFC2U44OpenR100D50AB$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+            echo "unexpected skipped or failed U4.4 A/B case"
+            exit 1
+          fi
+          grep -Eq '^--- PASS: TestPERFC2U44OpenR100D50AB \(' "$report"
+          test "$(grep -c 'PERF-C2 U44 ab_config case=open_r100_d50 ' "$report")" -eq 1
+          for arm in A B; do
+            for round in 1 2 3; do
+              grep -Eq "^[[:space:]]*--- PASS: TestPERFC2U44OpenR100D50AB/arm_${arm}_round_${round} " "$report"
+              for cache in cold warm; do
+                grep -Eq "^[[:space:]]*--- PASS: TestPERFC2U44OpenR100D50AB/arm_${arm}_round_${round}/${cache} " "$report"
+                test "$(grep -c "PERF-C2 U44 ab_run case=open_r100_d50 arm=$arm cache=$cache round=$round " "$report")" -eq 1
+              done
+            done
+          done
+          test "$(grep -c 'PERF-C2 U44 ab_request ' "$report")" -eq 2400
+          python3 - "$report" <<'PY'
+          import collections
+          import sys
+          
+          # The 105 seeded receipts per B cell must still have committed proof.
+          # Only observed pre-enqueue 503s have no opportunity to issue an attempt.
+          # Retries can add attempts; every issued attempt must have one logged terminal.
+          requests = collections.defaultdict(dict)
+          attempts = collections.defaultdict(dict)
+          summaries = {}
+          pending = None
+          def require(ok, message):
+              if not ok:
+                  raise SystemExit("U4.4 evidence: " + message)
+          
+          for line in open(sys.argv[1], encoding="utf-8"):
+              if "PERF-C2 U44 ab_request " in line:
+                  row = dict(x.split("=", 1) for x in line.split("ab_request ", 1)[1].split(" identity=", 1)[0].split() if "=" in x)
+                  cell = (row["arm"], row["cache"], int(row["round"]))
+                  if row["reason"] == "pre_enqueue_503":
+                      require(row["status"] == "503" and row["stage"] == "" and row["phases"] == "", f"{cell}: invalid pre-enqueue classification")
+                  index = int(row["index"])
+                  require(index not in requests[cell], f"{cell}: duplicate request {index}")
+                  requests[cell][index] = row
+              elif "PERF-C2 U44 ab_attempt " in line:
+                  row = dict(x.split("=", 1) for x in line.split("ab_attempt ", 1)[1].split() if "=" in x)
+                  cell = (row["arm"], row["cache"], int(row["round"]))
+                  attempt = int(row["attempt"])
+                  require(attempt not in attempts[cell], f"{cell}: duplicate terminal {attempt}")
+                  attempts[cell][attempt] = row["class"]
+              elif "C2 P1 attempt conservation issued=" in line:
+                  require(pending is None, "duplicate conservation summary")
+                  pending = dict(x.split("=", 1) for x in line.split("attempt conservation ", 1)[1].split())
+              elif "PERF-C2 U44 ab_run case=open_r100_d50 " in line:
+                  row = dict(x.split("=", 1) for x in line.split("ab_run ", 1)[1].split(" reasons=", 1)[0].split() if "=" in x)
+                  cell = (row["arm"], row["cache"], int(row["round"]))
+                  require(cell not in summaries, f"{cell}: duplicate run summary")
+                  require((pending is not None) == (cell[0] == "B"), f"{cell}: missing or unexpected attempt conservation")
+                  summaries[cell] = (row, pending)
+                  pending = None
+          
+          cells = {(arm, cache, rnd) for arm in ("A", "B") for cache in ("cold", "warm") for rnd in (1, 2, 3)}
+          require(pending is None and set(requests) == cells and set(summaries) == cells, "missing or unexpected cells")
+          require(set(attempts) == {cell for cell in cells if cell[0] == "B"}, "missing or unexpected attempt cells")
+          for cell in sorted(cells):
+              req, (summary, conservation) = requests[cell], summaries[cell]
+              require(set(req) == set(range(200)) and int(summary["sent"]) == 200, f"{cell}: incomplete request evidence")
+              ack = sum(r["status"] == "200" and r["reason"] == "committed" for r in req.values())
+              early = sum(r["reason"] == "pre_enqueue_503" for r in req.values())
+              require(ack == int(summary["ack"]) and early <= int(summary["definite_reject"]), f"{cell}: inconsistent request outcomes")
+              if cell[0] == "B":
+                  terminal = attempts[cell]
+                  issued = int(conservation["issued"])
+                  committed = sum(c == "committed" for c in terminal.values())
+                  require(issued == len(terminal) and issued >= 105 + 200 - early, f"{cell}: attempt conservation failed")
+                  require(committed == int(conservation["committed"]) == 105 + ack, f"{cell}: committed proof mismatch")
+                  print(f"U4.4 {cell}: sent=200 ack={ack} pre_enqueue_503={early} issued={issued} committed={committed}")
+          PY
+          echo "WH-PERF U44 A/B 12/12 runs PASS; raw requests=2400"
+      - name: Upload U4.4 A/B raw log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wh-perf-u44-ab-${{ github.sha }}
+          path: ${{ runner.temp }}/wh-perf-u44-ab.log
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Run U4.5 open_r500 targeted A/B diagnosis
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/wh-perf-u45-r500.log"
+          echo "WH-PERF U45 A/B checkout=$(git rev-parse HEAD)"
+          test -z "$(gofmt -l internal/notifications/perf_c2_u44_ab_test.go)"
+          go test -v -p 1 -count=1 -run '^TestPERFC2U45OpenR500AB$' ./internal/notifications | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then
+            exit 1
+          fi
+          grep -Eq '^--- PASS: TestPERFC2U45OpenR500AB \(' "$report"
+          test "$(grep -c 'PERF-C2 U44 ab_config case=open_r500 ' "$report")" -eq 1
+          for arm in A B; do
+            for round in 1 2 3; do
+              for cache in cold warm; do
+                grep -Eq "^[[:space:]]*--- PASS: TestPERFC2U45OpenR500AB/arm_${arm}_round_${round}/${cache} " "$report"
+                test "$(grep -c "PERF-C2 U44 ab_run case=open_r500 arm=$arm cache=$cache round=$round " "$report")" -eq 1
+              done
+            done
+          done
+          test "$(grep -c 'PERF-C2 U44 ab_request ' "$report")" -eq 12000
+          echo "WH-PERF U45 A/B 12/12 diagnostic runs complete; raw requests=12000"
+      - name: Upload U4.5 open_r500 raw log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wh-perf-u45-r500-${{ github.sha }}
+          path: ${{ runner.temp }}/wh-perf-u45-r500.log
+          if-no-files-found: ignore
+          retention-days: 30

@@ -46,7 +46,7 @@ UNA Seller 聚焦 Mercado Libre CBT 业务，目标是把商品采集、商品�
 | 浏览器扩展 | Chrome / Edge Manifest V3 |
 | AI 能力 | 通过后端服务接入和管理 |
 
-采用**单一 Go 后端 + PostgreSQL** 的主体架构。桌面端和浏览器扩展通过 API 访问业务数据；桌面客户端不直接连接数据库。业务能力按领域模块化，按真实需求逐步拆分，浏览器扩展与桌面端内置业务模块是两种不同的扩展形态。
+采用**单一 Go 后端 + PostgreSQL** 的主体架构。桌面端和浏览器扩展通过 API 访问业务数据；桌面客户端不直接连接数据库。核心 ERP 紧密集成，商品复制、售后、采购物流及 AI 等额外能力按需独立模块化，共用基础设施；不强制拆分既有核心业务。详见[模块架构 V2](docs/architecture/MODULE-ARCHITECTURE-V2.md)。浏览器扩展与桌面端内置业务模块是两种不同的扩展形态。
 
 ## 项目结构
 
@@ -79,6 +79,8 @@ UNA Seller 聚焦 Mercado Libre CBT 业务，目标是把商品采集、商品�
 ### 产品与规划
 
 - [产品工作流与编辑器](docs/product/PRODUCT-WORKFLOW-AND-EDITOR.md)
+- [UNA Design System V1.0](docs/product/UNA-DESIGN-SYSTEM-V1.0.md)
+- [AI 开发约束](AGENTS.md)
 - [功能状态总台账](docs/product/FEATURE-STATUS.md)
 - [精简开发路线（Delivery）](docs/architecture/DELIVERY.md)
 - [产品与技术原则（Foundation）](docs/architecture/FOUNDATION.md)

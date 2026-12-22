@@ -662,7 +662,7 @@ PUB-05A 已合并，CBT-02 因真实可销售商品尚未准备好而暂停，�
 - 回滚材料就绪：`cbt-categories rollback -active-sha256 b3b9f46d… -backup-sha256 be52b174…`（默认 dry-run，另行批准才 `-apply`）。
 
 
-| 2026-11-30 | WH-05 索赔字段复核：官方 Manage Claims 文档确认 claim resource 的 `players[].available_actions[].mandatory/due_date`，并发现独立只读 `GET /marketplace/v2/claims/{id}/detail` 返回 `due_date` + `action_responsible`（seller/buyer/mediator）。现有代码只解析 claim resource，不读取 detail；生产 `meli_claim_notifications` 当前 0 行，先前 MLB search total=15 的回执未保留全部 ID/动作明细，不能声称已核实真实 seller deadline。新增只读审计方案，待本地 AI 复取完整15条并逐条 detail 对照；不启用主题、不回放、不执行官方动作、不改业务代码。 | [官方文档](https://global-selling.mercadolibre.com/devsite/api-docs/manage-claims)、[WH-05 parser](../../backend/internal/meli/status_notifications.go)、[联合部署回执](JOINT-137-138-PRODUCTION-DEPLOY-20261130.md) |
+| 2026-11-30 | WH-05 索赔字段复核：官方 Manage Claims 文档确认 claim resource 的 `players[].available_actions[].mandatory/due_date`，并发现独立只读 `GET /marketplace/v2/claims/{id}/detail` 返回 `due_date` + `action_responsible`（seller/buyer/mediator）。现有代码只解析 claim resource，不读取 detail；生产 `meli_claim_notifications` 当前 0 行，先前 MLB search total=15 的回执未保留全部 ID/动作明细，不能声称已核实真实 seller deadline。新增只读审计方案，待本地 AI 复取完整15条并逐条 detail 对照；不启用主题、不回放、不执行官方动作、不改业务代码。 | [官方文档](https://global-selling.mercadolibre.com/devsite/api-docs/manage-claims)、[WH-05 parser](../../backend/internal/meli/status_notifications.go)、[联合部署回执](../architecture/JOINT-137-138-PRODUCTION-DEPLOY-20261130.md) |
 
 ### 2026-11-29 FIN-02A + OPS-05 生产只读联合核查
 

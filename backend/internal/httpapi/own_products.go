@@ -149,6 +149,10 @@ func (a collectionAPI) ownProductDetail(w http.ResponseWriter, r *http.Request) 
 		}
 		p, err := a.store.UpdateOwnProduct(r.Context(), owner, id, input)
 		var constraint *pgconn.PgError
+		if errors.As(err, &constraint) && constraint.ConstraintName == "copy_product_managed_images" {
+			writeError(w, 409, "复制商品图片请使用独立图片编辑入口")
+			return
+		}
 		if errors.As(err, &constraint) && constraint.ConstraintName == "cbt_publication_variant_identity" {
 			writeError(w, 409, "已关联或待核实的刊登规格必须保留")
 			return

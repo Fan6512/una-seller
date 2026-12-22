@@ -2,7 +2,6 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { orderDate, orderUSD, type OrderRecord, type OrderScope } from "./orders";
 import { StoreRequestError, storeRequest } from "./stores";
 import ExpectedProfitPanel from "./ExpectedProfitPanel";
-import OrderActualProfitPanel from "./OrderActualProfitPanel";
 
 type BillingPreview = {
   items: Array<{
@@ -189,7 +188,6 @@ export default function OrderProfitCard({ order, scope, disabled, rateLimit }: {
       {preview && preview.checked === null && billing?.available && <><dt>账单保存状态</dt><dd>本次预览未保存</dd></>}
     </dl>
     <ExpectedProfitPanel order={order} scope={scope} disabled={disabled || busy || loadingCache} billingChecked={preview?.checked ?? null}/>
-    <OrderActualProfitPanel order={order} scope={scope} disabled={disabled || busy || loadingCache}/>
     {billing?.available && <>
       <h4>官方费用、退款及冲正明细</h4>
       {!otherCharges.length && !billing.taxes.length && !hasUnverifiedUSDCharges && <p className="orders-muted">平台未返回其他费用或税务明细。</p>}

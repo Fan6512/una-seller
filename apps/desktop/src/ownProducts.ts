@@ -2,6 +2,7 @@ import { getAccessToken, rejectSession } from "./auth";
 import { readAPIError } from "./apiErrors";
 import { apiBase, type CollectionImage, type CollectionVariant } from "./collections";
 import type { ListingFields } from "./listingFields";
+import { validateCopyImageState, type CopyImageEdit, type CopyImageState } from "./copyImageModel";
 
 export type OwnProductSummary = {
   id: string;
@@ -26,15 +27,17 @@ export type OwnProduct = OwnProductSummary & {
   variants: CollectionVariant[];
   listing_fields: Partial<ListingFields>;
   revision: number;
+  managed_copy_images?: boolean;
 };
 export class ProductRequestError extends Error {
   constructor(public readonly status: number, message: string) {
     super(message);
   }
 }
-async function request<T>(path:string,signal:AbortSignal,method:"GET"|"POST"|"PUT"="GET",body?:unknown):Promise<T>{
+async function request<T>(path:string,signal:AbortSignal,method:"GET"|"POST"|"PUT"="GET",body?:unknown,readOnly=method==="GET"):Promise<T>{
   const fetchToken=async(force=false)=>{
     const token=await getAccessToken(force);
+    signal.throwIfAborted();
     return fetch(apiBase+path,{
       method,signal,cache:"no-store",
       headers:{Authorization:"Bearer "+token,...(body===undefined?{}:{"Content-Type":"application/json"})},
@@ -44,11 +47,11 @@ async function request<T>(path:string,signal:AbortSignal,method:"GET"|"POST"|"PU
   let res:Response;
   try {
     res=await fetchToken();
-    if(res.status===401&&method==="GET") {
+    if(res.status===401&&readOnly) {
       res=await fetchToken(true);
       if(res.status===401) {rejectSession();throw new Error("登录已失效，请重新登录");}
     }
-    if(res.status===401&&method!=="GET") {
+    if(res.status===401&&!readOnly) {
       // A lost POST/PUT must be read back before the user retries.
       throw new ProductRequestError(401,"登录状态已刷新或写入结果未知，请重新读取后确认");
     }
@@ -98,14 +101,26 @@ export type ProductPublicationTarget = {
   store_name: string;
   site_id: string;
   listing_type_id?: string;
-  state?: "submitting" | "pending_verify" | "success";
+  state?: "submitting" | "pending_verify" | "success" | "rejected";
+  platform_http_status?: number;
+  platform_error_code?: string;
 };
 type ProductPublicationResult = {
   request_id: string;
+  site_id: string;
+  platform_http_status?: number;
+  platform_error_code?: string;
   state: NonNullable<ProductPublicationTarget["state"]>;
   pending: string[];
   variants: { Key: string; TitleVerified: boolean; Listing: { SKU: string; ItemID: string } }[];
 };
+// Only expose allowlisted provider codes, never arbitrary response text.
+export function publicationRejectionReason(result: Pick<ProductPublicationResult,"state"|"platform_http_status"|"platform_error_code"> | ProductPublicationTarget): string {
+  const status=result.platform_http_status??0,code=result.platform_error_code??"";
+  if(result.state==="success"||status<400||status>=500)return "";
+  const labels:Record<string,string>={"body.required_fields":"平台确认缺少请求必填字段","body.invalid_fields":"平台确认请求字段无效",validation_error:"商品资料校验未通过",bad_request:"平台拒绝请求参数",invalid_token:"店铺授权无效",forbidden:"平台拒绝操作权限","user.quota_exceeded":"刊登额度已用完","item.max_limit_publish":"达到平台刊登数量上限"};
+  return Object.prototype.hasOwnProperty.call(labels,code)?labels[code]+"（HTTP "+status+" · "+code+"）":"HTTP "+status+"（平台未提供可展示的具体原因）";
+}
 const publicationPath = (id: string) => "/api/v1/products/" + encodeURIComponent(id) + "/publication";
 export function getPublicationTargets(id: string, signal: AbortSignal) {
   return request<{ targets: ProductPublicationTarget[] }>(publicationPath(id), signal);
@@ -115,4 +130,19 @@ export function confirmPublication(id: string, target: ProductPublicationTarget,
   return request<ProductPublicationResult>(publicationPath(id), signal, "POST", {
     store_id: target.store_id, site_id: target.site_id, ...(confirmation ?? { verify: true }),
   });
+}
+
+const copyImagePath=(id:string)=>"/api/v1/products/"+encodeURIComponent(id)+"/copy-images";
+export async function getCopyImageState(id:string,signal:AbortSignal):Promise<CopyImageState>{
+  return validateCopyImageState(await request<unknown>(copyImagePath(id),signal));
+}
+export async function editCopyImages(id:string,edit:CopyImageEdit,signal:AbortSignal):Promise<CopyImageState>{
+  return validateCopyImageState(await request<unknown>(copyImagePath(id),signal,"PUT",edit));
+}
+export async function getAssetSignedRead(assetId:string,signal:AbortSignal){
+  const result=await request<{url:string;expires_in_seconds:number}>("/api/v1/products/media-assets/"+encodeURIComponent(assetId)+"/signed-read",signal,"POST",undefined,true);
+  const url=new URL(result.url);
+  if(url.protocol!=="https:"||url.username||url.password||!Number.isFinite(result.expires_in_seconds)||result.expires_in_seconds<=0)
+    throw new Error("图片预览地址无法核实");
+  return result.url;
 }

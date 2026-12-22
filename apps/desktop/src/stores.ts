@@ -1,7 +1,10 @@
+import type { AfterSalesRefreshResult } from "./afterSalesConversation";
+import { copyTaskPath, copyTaskPayload, type CopyTaskSelection, type CopyTaskStatus } from "./copyTaskModel";
 import { authLifetime, getAccessToken, rejectSession } from "./auth";
 import { apiBase } from "./collections";
 import { beginRequestDiagnostic } from "./DevelopmentDiagnostics";
 import type { Listing } from "./PublishedListingView";
+import type { CopyBatchEntry, CopyBatchStatus, CopySource } from "./copyTaskStore";
 
 export type StoreMarketplace = {
   user_id: number | string;
@@ -13,15 +16,57 @@ export type StoreConnection = {
   id: string;
   seller_id: string;
   nickname: string;
+  display_name?: string;
   status: "connected" | "token_expired" | "reauth_required" | "refresh_unknown" | "disconnected";
   token_expires_at?: string | null;
   updated_at: string;
   marketplaces_status: "verified" | "unverified";
   marketplaces: StoreMarketplace[];
+  operation_mode?: "self_shipping" | "cn_fulfillment" | "semi_managed" | "fully_managed" | "local_fulfillment" | "us_fulfillment" | "cross_dock" | "mixed" | "undetermined";
+  listing_mode?: "up" | "legacy_candidate" | "mixed" | "undetermined";
+  operation_mode_status?: "unavailable" | "pending" | "verifying" | "verified" | "failed" | "paused";
+  operation_mode_checked_at?: string | null;
+  operation_mode_retry_at?: string | null;
+  // Reserved only: FTI subtype recognition is not implemented.
+  fti_subtype?: "unknown";
+  // Compatibility route, not the two display dimensions above.
   publication_mode?: "fully_managed" | "standard_up" | "legacy_candidate" | "undetermined";
   publication_mode_checked_at?: string | null;
   publication_evidence?: PublicationEvidence | null;
 };
+
+export type AfterSalesConversation = { storeId: string; siteId: string; sellerId: string; packId: string };
+export type AfterSalesKind = "question" | "message" | "claim";
+export type AfterSalesItem = {
+  can_read_claim?: boolean;
+  can_claim_actions?: boolean;
+  can_reply?: boolean;
+  reply_state?: "reserved" | "verifying" | "unknown" | "accepted" | "rejected";
+  kind: AfterSalesKind;
+  store_id: string;
+  site_id: string;
+  seller_id: string;
+  resource_id: string;
+  related_id: string;
+  status: string;
+  stage: string;
+  claim_type: string;
+  reason_code: string;
+  body: string;
+  translated_body: string;
+  answer: string;
+  direction: string;
+  created_at: string;
+  checked_at: string;
+  time_kind: "created" | "updated";
+  due_at?: string | null;
+  due_kind: "" | "resource" | "detail";
+  seller_mandatory: boolean;
+  action_responsible: string;
+  claim_evidence: string;
+  evidence_current: boolean;
+};
+export type AfterSalesPage = { items: AfterSalesItem[]; next_cursor?: string; can_refresh?: boolean };
 
 export type PublicationEvidence = {
   publication_mode: "fully_managed" | "standard_up" | "legacy_candidate" | "undetermined";
@@ -33,6 +78,7 @@ export type PublicationEvidence = {
     site_id: string;
     logistic_type: string;
     business_model: string;
+    official_business_model?: string;
     pricing_model: string;
     user_product: string;
   }[];
@@ -44,6 +90,7 @@ export type ListingPage = { items: Listing[]; has_more: boolean; synced_at: stri
 export type ListingSyncTask = {
   id: string;
   run_id?: string;
+  run_total_scopes?: number;
   store_id?: string;
   store_nickname?: string;
   site_id?: string;
@@ -148,6 +195,8 @@ export function listingErrorMessage(code: string, platformStatus?: number): stri
     case "listing_scope_changed": return "店铺站点/卖家映射已变化，请等待旧任务结束后重新初始化";
     case "listing_task_not_found": return "商品同步任务不存在或已被重建，请刷新任务状态";
     case "listing_scan_incomplete": return "平台报告的商品总数尚未全部发现，扫描已重新开始；多次仍不一致会暂停等待核实";
+    case "listing_scan_restarted": return "扫描游标已过期，正在重新扫描，已发现的商品不会丢失";
+    case "listing_scan_restart_limit": return "扫描游标多次过期，已暂停自动同步，请核实后重新扫描";
     case "listing_scan_cursor_rejected": return "平台拒绝了当前扫描游标，可重新开始扫描，已保存的商品不会丢失";
     case "listing_rate_limited": return "美客多限制请求频率，请稍后继续";
     case "listing_timeout": return "商品请求超时，请稍后查看后台任务状态或重试读取";
@@ -167,8 +216,8 @@ export function readableStoreError(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-export async function storeRequest<T>(path: string, method: "GET" | "POST", signal?: AbortSignal, listing = false, body?: string,
-  errorLabel?: (code: string, status: number) => string): Promise<T> {
+export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PATCH" | "PUT", signal?: AbortSignal, listing = false, body?: string,
+  errorLabel?: (code: string, status: number, detail?: {reason_code?:string; normalized_selection?:CopySource}) => string, onDispatch?: () => void): Promise<T> {
   const lifetime = authLifetime();
   const diagnostic = beginRequestDiagnostic(path, method);
   const assertActive = () => {
@@ -177,6 +226,7 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST", sign
   };
   const unreadable = () => new Error(method === "POST"
     ? "未收到可读取的任务响应，请刷新任务状态确认服务器是否已接收"
+    : method === "PATCH" ? "店铺名称保存结果未能确认，请刷新店铺列表核实"
     : "无法读取服务端已保存商品，请重试读取");
   const request = async (refresh = false) => {
     let duringPreflight = true;
@@ -186,6 +236,7 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST", sign
         ? (cached) => diagnostic("token_preflight", undefined, undefined, cached) : undefined);
       duringPreflight = false;
       assertActive();
+      onDispatch?.();
       const response = await fetch(apiBase + path, {
         method,
         signal,
@@ -204,7 +255,7 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST", sign
         lifetime.aborted || signal?.aborted ? "aborted" :
         duringPreflight ? "token_preflight" : "network");
       assertActive();
-      if (listing && error instanceof TypeError) throw unreadable();
+      if ((listing || (method === "PATCH" && !duringPreflight)) && error instanceof TypeError) throw unreadable();
       if (error instanceof TypeError) throw new Error("无法连接店铺服务，请检查网络后重试");
       throw error;
     }
@@ -212,19 +263,25 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST", sign
   let response = await request();
   assertActive();
   if (response.status === 401) {
-    if (method === "POST") {
-      // A POST cannot be retried automatically after an unknown commit.
+    if (method === "POST" || (method === "PUT" && path !== "/api/v1/account/store-site-visibility")) {
+      // Keep non-idempotent operations on the explicit recovery path.
       diagnostic?.("failed", response);
       await getAccessToken(true, diagnostic
         ? (cached) => diagnostic("token_preflight", undefined, undefined, cached) : undefined);
       assertActive();
       throw new StoreRequestError("登录令牌已刷新，请确认状态后重新发起操作", 401);
     }
+    // The site preference handler returns 401 before writing. A definitive
+    // refusal can retry once with the same authenticated account; transport
+    // failures never replay the mutation.
     response = await request(true);
     assertActive();
     if (response.status === 401) {
       diagnostic?.("failed", response);
       rejectSession();
+      if (method === "PUT" && path === "/api/v1/account/store-site-visibility") {
+        throw new StoreRequestError("登录已过期，请重新登录", 401, "session_expired");
+      }
       throw new Error("登录已过期，请重新登录");
     }
   }
@@ -242,11 +299,11 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST", sign
       throw new StoreRequestError(detail?.skipped ? reason + "，该批已跳过 " + detail.skipped + " 条" : reason, response.status);
     }
     if (errorLabel) {
-      const detail = await response.json().catch(() => null) as { error?: string } | null;
+      const detail = await response.json().catch(() => null) as { error?: string; reason_code?:string; normalized_selection?:CopySource } | null;
       assertActive();
       diagnostic?.("failed", response, detail?.error);
       const code = detail?.error || "order_unavailable";
-      throw new StoreRequestError(errorLabel(code, response.status), response.status, code, response.headers.get("Retry-After"));
+      throw new StoreRequestError(errorLabel(code, response.status, detail??undefined), response.status, code, response.headers.get("Retry-After"));
     }
     diagnostic?.("failed", response);
     const reason = ({
@@ -287,6 +344,182 @@ export function watchStoreList(listener: (items: StoreConnection[]) => void) {
   return () => { storeListeners.delete(listener); };
 }
 
+export function recheckAfterSalesReply(item: AfterSalesItem) {
+  return storeRequest<{ status: "accepted" }>("/api/v1/stores/after-sales/recheck", "POST",
+    AbortSignal.timeout(20000), false,
+    JSON.stringify({ kind: item.kind, store_id: item.store_id, site_id: item.site_id,
+      seller_id: item.seller_id, ...(item.kind === "message" ? { pack_id: item.related_id } : { resource_id: item.resource_id }) }),
+    () => "尚未确认发送结果，请核对平台或稍后重新核验；不会重发");
+}
+
+export const claimReplyLocked = "发送结果待确认，此索赔已暂停在工作台回复。请先到美客多核对，勿重复发送。";
+
+export function submitAfterSalesReply(item: AfterSalesItem, text: string, thread?: ClaimThread) {
+  const { kind, store_id, site_id, seller_id, resource_id, checked_at } = item;
+  return storeRequest<{ status: "accepted" }>("/api/v1/stores/after-sales/reply", "POST",
+    AbortSignal.timeout(20000), false,
+    JSON.stringify({ kind, store_id, site_id, seller_id, resource_id, checked_at, text, confirmed: true,
+      revision: thread?.revision, receiver_role: thread?.receiver_role }),
+    code => {
+      if (code === "after_sales_conversation_blocked") return "美客多已限制此会话回复，仍可查看已同步消息。";
+      if (code === "after_sales_conversation_unverified") return "暂时无法确认美客多会话状态，未发送。请重新更新会话。";
+      if (code === "after_sales_reply_history_too_long") return "会话超过工作台的回复范围，仍可补齐和查看历史。";
+      if (code === "after_sales_translation_pending") return "这笔订单有消息正在翻译，暂不能核验回复。请稍后再试，或到美客多卖家中心回复。";
+      if (code === "after_sales_history_changed" || code === "after_sales_scope") return "记录或权限已变化，请重新读取后核实";
+      if (code === "after_sales_disabled") return "发送功能未启用";
+      if (code === "after_sales_invalid") return "回复内容或目标无效";
+      if (code === "after_sales_claim_rejected") return "美客多明确拒绝了此次发送。请检查店铺授权，再更新索赔对话。";
+      return kind === "claim" ? claimReplyLocked : "发送结果待确认，请先到平台查看，勿重复发送";
+    });
+}
+
+export type ClaimThread = {
+  reply_state?: AfterSalesItem["reply_state"] | "rejected";
+  ambiguous_messages?: boolean;
+  can_reply?: boolean;
+  revision: string; seller_role: string; receiver_role?: string;
+  messages: { sender_role: string; receiver_role: string; date_created: string; message: string; translated_message: string }[];
+};
+
+export type ClaimActionTarget = Pick<AfterSalesItem, "store_id" | "site_id" | "seller_id" | "resource_id">;
+
+export type ClaimActionOperation = {
+  request_id: string;
+  action: "open_dispute" | "partial_refund" | "refund";
+  state: "reserved" | "verifying" | "unknown" | "submitted" | "accepted" | "rejected";
+  percentage?: string;
+  amount?: string;
+  currency_id?: string;
+  claim_status?: string;
+  claim_stage?: string;
+  resolution_reason?: string;
+  expected_resolution?: string;
+  expected_resolution_status?: string;
+  check_reason?: string;
+  created_at: string;
+  last_checked_at?: string;
+};
+
+export type ClaimActionOptions = {
+  claim_status: string;
+  stage: string;
+  claim_type: string;
+  reason_code: string;
+  resolution_reason?: string;
+  allowed_actions: string[];
+  currency_id?: string;
+  available_offers?: { amount: string; percentage: string }[];
+  can_open_dispute: boolean;
+  can_partial_refund: boolean;
+  can_refund: boolean;
+  operation?: ClaimActionOperation;
+};
+
+function claimActionError(code: string) {
+  if (code === "after_sales_claim_action_unknown") return "操作结果尚未确认。请先核验平台状态，勿重复执行。";
+  if (code === "after_sales_claim_action_rejected") return "美客多未接受此次操作。请重新读取索赔状态后再决定。";
+  if (code === "after_sales_claim_action_conflict") return "退款确认内容已变化，请重新读取并确认。";
+  if (code === "after_sales_claim_action_unavailable") return "美客多当前未开放此操作，未执行。";
+  if (code === "after_sales_claim_action_restricted") return "当前卖家类型受美客多接口限制，不能通过此接口处理索赔。";
+  if (code === "after_sales_claim_action_not_found") return "没有找到待核验的索赔操作。";
+  if (code === "after_sales_disabled") return "索赔处理操作尚未启用。";
+  if (code === "after_sales_limited") return "平台限流，请稍后再核验。";
+  return "索赔操作暂不可用，请检查店铺授权及平台状态。";
+}
+
+export function readClaimActionOptions(item: ClaimActionTarget, signal: AbortSignal = AbortSignal.timeout(25000)) {
+  return storeRequest<ClaimActionOptions>("/api/v1/stores/after-sales/claim-actions/options", "POST", signal, false,
+    JSON.stringify({ store_id: item.store_id, site_id: item.site_id, seller_id: item.seller_id, resource_id: item.resource_id }),
+    claimActionError);
+}
+
+export type ClaimActionIntent = {
+  request_id: string;
+  action: ClaimActionOperation["action"];
+  percentage?: string;
+  amount?: string;
+  currency_id?: string;
+};
+
+export function submitClaimAction(item: ClaimActionTarget, intent: ClaimActionIntent) {
+  return storeRequest<ClaimActionOperation>("/api/v1/stores/after-sales/claim-actions", "POST",
+    AbortSignal.timeout(60000), false,
+    JSON.stringify({
+      store_id: item.store_id, site_id: item.site_id, seller_id: item.seller_id, resource_id: item.resource_id,
+      ...intent, confirmed: true,
+    }), claimActionError);
+}
+
+export type ClaimActionRecovery = {
+  request_id: string;
+  sealed: boolean;
+  operation?: ClaimActionOperation;
+};
+
+export function recoverClaimAction(item: ClaimActionTarget, requestID: string) {
+  return storeRequest<ClaimActionRecovery>("/api/v1/stores/after-sales/claim-actions/recover", "POST",
+    AbortSignal.timeout(35000), false,
+    JSON.stringify({ store_id: item.store_id, site_id: item.site_id, seller_id: item.seller_id, resource_id: item.resource_id, request_id: requestID }),
+    claimActionError);
+}
+
+export function recheckClaimAction(item: ClaimActionTarget) {
+  return storeRequest<ClaimActionOperation>("/api/v1/stores/after-sales/claim-actions/recheck", "POST",
+    AbortSignal.timeout(35000), false,
+    JSON.stringify({ store_id: item.store_id, site_id: item.site_id, seller_id: item.seller_id, resource_id: item.resource_id }),
+    claimActionError);
+}
+
+export function readClaimThread({ store_id, site_id, seller_id, resource_id }: AfterSalesItem, signal: AbortSignal) {
+  return storeRequest<ClaimThread>("/api/v1/stores/after-sales/claim-messages", "POST", signal, false,
+    JSON.stringify({ store_id, site_id, seller_id, resource_id }),
+    code => code === "after_sales_limited" ? "平台限流，请稍后再试" : "无法读取索赔对话，请检查授权及读取开关");
+}
+
+export async function refreshAfterSalesConversation(
+  conversation: AfterSalesConversation, signal: AbortSignal, historyCursor?: string,
+): Promise<AfterSalesRefreshResult> {
+  return storeRequest<AfterSalesRefreshResult>(
+    "/api/v1/stores/after-sales/refresh", "POST", signal, false, JSON.stringify({
+      store_id: conversation.storeId, site_id: conversation.siteId,
+      seller_id: conversation.sellerId, pack_id: conversation.packId,
+      history_cursor: historyCursor,
+    }), (code) => {
+      if (code === "after_sales_platform_access") return "平台未授权读取该会话";
+      if (code === "after_sales_limited") return "平台限流，请稍后再试";
+      if (code === "after_sales_cursor_expired") return "历史补齐进度已失效，请重新更新会话";
+      if (code === "after_sales_history_changed") return "平台会话有变化，请重新更新后再补历史";
+      return "未能从美客多更新会话";
+    });
+}
+
+export async function listAfterSales(options: {
+  storeId?: string;
+  siteId?: string;
+  kind?: AfterSalesKind;
+  conversation?: { packId: string; sellerId: string };
+  status?: string;
+  cursor?: string;
+  limit?: number;
+}, signal: AbortSignal): Promise<AfterSalesPage> {
+  const query = new URLSearchParams();
+  if (options.storeId) query.set("store_id", options.storeId);
+  if (options.siteId) query.set("site_id", options.siteId);
+  if (options.kind) query.set("kind", options.kind);
+  if (options.conversation) {
+    query.set("pack_id", options.conversation.packId);
+    query.set("seller_id", options.conversation.sellerId);
+  }
+  if (options.status) query.set("status", options.status);
+  if (options.cursor) query.set("cursor", options.cursor);
+  if (options.limit) query.set("limit", String(options.limit));
+  return storeRequest<AfterSalesPage>(
+    "/api/v1/stores/after-sales?" + query.toString(),
+    "GET",
+    signal,
+  );
+}
+
 export function listStores(fresh = false): Promise<StoreConnection[]> {
   const lifetime = authLifetime();
   const session = storeSession(lifetime);
@@ -316,6 +549,42 @@ export function listStores(fresh = false): Promise<StoreConnection[]> {
   return session.storesRead;
 }
 
+export async function updateStoreDisplayName(id: string, displayName: string): Promise<string> {
+  const lifetime = authLifetime();
+  const deadline = AbortSignal.timeout(10_000);
+  const result = await storeRequest<{ display_name: string }>(
+    "/api/v1/stores/" + encodeURIComponent(id) + "/display-name",
+    "PATCH",
+    AbortSignal.any([lifetime, deadline]),
+    false,
+    JSON.stringify({ display_name: displayName }),
+    (_code, status) => {
+      if (status === 405 || status === 501) return "当前店铺服务暂不支持自定义名称";
+      if (status === 404) return "未找到此店铺或无权修改，请刷新店铺列表核实";
+      if (status === 400) return "自定义名称不符合要求，请检查是否超过 32 个字符";
+      return "未能保存店铺名称（HTTP " + status + "），请刷新店铺列表核实";
+    },
+  ).catch((error: unknown) => {
+    lifetime.throwIfAborted();
+    if (deadline.aborted || error instanceof SyntaxError) {
+      throw new Error("店铺名称保存结果未能确认，请刷新店铺列表核实");
+    }
+    throw error;
+  });
+  lifetime.throwIfAborted();
+  if (typeof result?.display_name !== "string") throw new Error("店铺名称保存结果未能确认，请刷新店铺列表核实");
+  const session = storeSession(lifetime);
+  session.storesRevision++;
+  session.storesRead = undefined;
+  if (session.stores) {
+    const items = session.stores.items.map((item) => item.id === id
+      ? { ...item, display_name: result.display_name } : item);
+    session.stores = { items, expires: Date.now() + cacheTTL };
+    for (const listener of session.storeListeners) listener(items);
+  }
+  return result.display_name;
+}
+
 export async function startStoreAuthorization() {
   const response = await storeRequest<{ authorization_url: string }>("/api/v1/stores/oauth/start", "POST");
   const url = new URL(response.authorization_url);
@@ -328,6 +597,15 @@ export async function startStoreAuthorization() {
 // Explicit C0-only probe. The backend uses the store's owner-scoped encrypted
 // OAuth connection and only makes official GET requests (plus token refresh).
 // No implicit retry after an uncertain local status write.
+// This endpoint uses only an already valid access token and a durable server lease.
+export async function ensureStoreOperatingMode(id: string, signal: AbortSignal) {
+  const lifetime = authLifetime();
+  return storeRequest<{ status: StoreConnection["operation_mode_status"] }>(
+    "/api/v1/stores/" + encodeURIComponent(id) + "/operating-mode/ensure",
+    "POST", AbortSignal.any([lifetime, signal, AbortSignal.timeout(15_000)]),
+  );
+}
+
 export async function probeStorePublicationMode(id: string): Promise<PublicationEvidence> {
   const lifetime = authLifetime();
   return storeRequest<PublicationEvidence>(
@@ -458,4 +736,76 @@ export function invalidateListingPages(id: string, lifetime = authLifetime()) {
 
 export function listingAccessDenied(error: unknown) {
   return error instanceof StoreRequestError && (error.status === 403 || error.status === 404);
+}
+
+// 202 is a successful enqueue/readback; do not use the product-save helper
+// that interprets 202 as unknown. The caller owns request_id across retries.
+export const copyBatchEnabled=import.meta.env.VITE_COPY_BATCH_ENABLED==="true";
+
+export type CopyBatchCapabilities={history:boolean;control:boolean;admit:boolean;execute:boolean;store_ids:string[];reason_code?:string};
+export type CopyBatchHistory={items:CopyBatchStatus[];next_cursor?:string};
+const copyBatchPath="/api/v1/stores/copy-batches";
+export function getCopyBatchCapabilities(signal:AbortSignal) {
+  return storeRequest<CopyBatchCapabilities>(copyBatchPath+"/capabilities","GET",signal);
+}
+export function getCopyBatchHistory(signal:AbortSignal,cursor="",requestId="",active=false) {
+  const query=new URLSearchParams({limit:"20"});
+  if(cursor)query.set("cursor",cursor);
+  if(requestId)query.set("request_id",requestId);
+  if(active)query.set("active","true");
+  return storeRequest<CopyBatchHistory>(copyBatchPath+"?"+query,"GET",signal);
+}
+export function getCopyBatchDetail(id:string,signal:AbortSignal) {
+  return storeRequest<CopyBatchStatus>(copyBatchPath+"/"+encodeURIComponent(id),"GET",signal);
+}
+export function controlCopyBatch(id:string,action:"pause"|"resume"|"cancel"|"continue",body:{control_version:number}|{request_id:string},signal:AbortSignal) {
+  return storeRequest<CopyBatchStatus>(copyBatchPath+"/"+encodeURIComponent(id)+"/"+action,"POST",signal,false,JSON.stringify(body));
+}
+export class CopyBatchError extends StoreRequestError {
+  selection?:CopySource;
+}
+export async function requestCopyBatch(entry:CopyBatchEntry,signal:AbortSignal,cancel=false):Promise<CopyBatchStatus> {
+  if(!copyBatchEnabled||cancel&&!entry.id)throw new Error("批量复制未启用或批次待确认");
+  const path="/api/v1/stores/copy-batches"+(entry.id?"/"+encodeURIComponent(entry.id)+(cancel?"/cancel":""):"");
+  try {
+    return await storeRequest<CopyBatchStatus>(path,entry.id&&!cancel?"GET":"POST",signal,false,
+      entry.id?undefined:JSON.stringify({request_id:entry.request_id,selections:entry.selections}),
+      (_,status,detail)=>{
+        const code=detail?.reason_code;
+        const error=new CopyBatchError(code==="copy_batch_api_disabled"?"服务端暂未启用批量复制":
+          code==="batch_anchor_unavailable"?"所选店铺授权不可用，请核对店铺和站点":
+          code==="invalid_copy_batch"?"批次无效，请重新选择刊登":
+          code==="request_id_payload_conflict"?"请求编号与原批次不一致，请先核实":
+          "批量复制结果待确认，请恢复原请求",status,code);
+        error.selection=detail?.normalized_selection;
+        throw error;
+      });
+  } catch(error) {
+    if(cancel&&error instanceof CopyBatchError&&error.status===409)return requestCopyBatch(entry,signal);
+    throw error;
+  }
+}
+
+function copyTaskError(code: string, status: number): string {
+  if (code === "product copy disabled") return "商品复制暂未启用";
+  if (code === "copy task already terminal") return "复制任务已结束，正在核实最终状态";
+  if (status === 409) return "复制请求或来源授权发生冲突，请核对原请求和店铺授权";
+  if (status === 404) return "复制任务或来源店铺不存在，或无权访问";
+  if (status === 400) return "复制商品选择无效";
+  return "复制任务状态未确认，请使用原请求编号核实，不要重复创建";
+}
+
+export function startCopyTask(selection: CopyTaskSelection, signal?: AbortSignal) {
+  return storeRequest<CopyTaskStatus>(copyTaskPath(), "POST", signal, false,
+    JSON.stringify(copyTaskPayload(selection)), copyTaskError);
+}
+
+export function getCopyTask(id: string, signal?: AbortSignal) {
+  return storeRequest<CopyTaskStatus>(copyTaskPath(id), "GET", signal, false,
+    undefined, copyTaskError);
+}
+
+export function cancelCopyTask(id: string, signal?: AbortSignal) {
+  return storeRequest<CopyTaskStatus>(copyTaskPath(id, true), "POST", signal, false,
+    undefined, copyTaskError);
 }

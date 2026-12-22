@@ -1,0 +1,225 @@
+import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
+import { authLifetime } from "./auth";
+import {
+  getProductGroup, updateGroupCopy, type ProductGroup, type GroupCopyCandidates,
+  type GroupCopyCandidate, type GroupCopyStep, type GroupCopyRequest, type GroupCopyValue,
+} from "./collections";
+import type { WorkbenchSaveAction } from "./workbenchGuard";
+
+type Target = { step: GroupCopyStep; source?: string };
+type Edit = Target & { value: GroupCopyCandidate; original: GroupCopyCandidate; digest: string; facts: number };
+type Props = {
+  group: ProductGroup;
+  disabled: boolean;
+  onGroup: (group: ProductGroup) => void;
+  onDirtyChange: (dirty: boolean) => void;
+  onBusyChange: (busy: boolean) => void;
+  saveRef: MutableRefObject<WorkbenchSaveAction | null>;
+};
+
+function candidateSet(group: ProductGroup): GroupCopyCandidates | undefined {
+  const value = group.candidates?.ai03 as GroupCopyCandidates | undefined;
+  if (!value || value.input_digest !== group.input_digest || value.facts_version !== group.facts_version) return undefined;
+  return value;
+}
+
+function candidateFor(candidates: GroupCopyCandidates | undefined, target: Target): GroupCopyCandidate | undefined {
+  return target.step === "titles" ? candidates?.titles?.[target.source ?? ""]
+    : target.step === "english" ? candidates?.english : candidates?.translation;
+}
+
+function withoutAdopted(value: GroupCopyCandidate): GroupCopyCandidate {
+  const { adopted: _adopted, ...rest } = value;
+  return rest;
+}
+const count = (value: string) => Array.from(value.normalize("NFC")).length;
+const label = (target: Target) => target.step === "titles" ? "三语标题" : target.step === "english" ? "英文详情" : "西语及葡语详情";
+const statusOf = (error: unknown) => typeof error === "object" && error && "status" in error ? Number(error.status) : undefined;
+
+export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange, onBusyChange, saveRef }: Props) {
+  const [selectedSource, setSource] = useState("");
+  const [step, setStep] = useState<GroupCopyStep>("titles");
+  const [edit, setEdit] = useState<Edit | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [readback, setReadback] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [failure, setFailure] = useState("");
+  const active = useRef<AbortController | null>(null);
+  const members = group.members.filter(member => member.lifecycle === "active" && member.source_product_id);
+  const source = members.some(member => member.source_product_id === selectedSource)
+    ? selectedSource : members[0]?.source_product_id ?? "";
+  const target: Target = { step, source: step === "titles" ? source : undefined };
+  const candidates = candidateSet(group);
+  const candidate = candidateFor(candidates, target);
+  const stale = !!group.candidates?.ai03 && !candidates;
+  const editFresh = !!edit && edit.digest === group.input_digest && edit.facts === group.facts_version &&
+    (edit.step !== "titles" || members.some(member => member.source_product_id === edit.source)) &&
+    (edit.step !== "translate" || candidates?.translation?.source_digest === (edit.value as {source_digest?: string}).source_digest);
+  const changed = !!edit && JSON.stringify(edit.value) !== JSON.stringify(edit.original);
+
+  useEffect(() => () => {
+    active.current?.abort();
+    onBusyChange(false);
+    onDirtyChange(false);
+  }, [onBusyChange, onDirtyChange]);
+  useLayoutEffect(() => { onDirtyChange(!!edit || readback); }, [edit, readback, onDirtyChange]);
+
+  async function request(operation: GroupCopyRequest["operation"], nextTarget: Target, value?: GroupCopyValue) {
+    if (disabled || active.current || readback || !members.length || (nextTarget.step === "titles" && !nextTarget.source)) return false;
+    const controller = new AbortController();
+    const session = authLifetime();
+    active.current = controller;
+    setBusy(true); onBusyChange(true); setFailure(""); setNotice("");
+    try {
+      const result = await updateGroupCopy(group.id, {
+        operation, step: nextTarget.step, expected_revision: group.revision,
+        ...(nextTarget.source ? { source_product_id: nextTarget.source } : {}),
+        ...(value ? { value } : {}),
+      }, AbortSignal.any([controller.signal, session, AbortSignal.timeout(60_000)]));
+      if (controller.signal.aborted || session.aborted) return false;
+      onGroup(result.group);
+      setEdit(null);
+      setNotice(operation === "adopt" ? "已在同款组采纳，并未修改来源或产品箱商品。"
+        : operation === "generate" ? "候选已生成并保存。" : "编辑已保存；可重新核对并采纳。");
+      return true;
+    } catch (error) {
+      if (controller.signal.aborted || session.aborted) return false;
+      const code = statusOf(error);
+      const needsReadback = code === undefined || code === 409 || code === 404 || code >= 500;
+      setReadback(needsReadback);
+      const detail = error instanceof Error ? error.message : "操作未完成，请稍后再试";
+      setFailure(needsReadback ? detail + "。请重新读取云端候选，保留当前编辑，不要重复生成。" : detail);
+      return false;
+    } finally {
+      if (active.current === controller) {
+        active.current = null; setBusy(false); onBusyChange(false);
+      }
+    }
+  }
+
+  async function reload() {
+    if (active.current) return;
+    const controller = new AbortController();
+    const session = authLifetime();
+    active.current = controller; setBusy(true); onBusyChange(true); setFailure(""); setNotice("");
+    try {
+      const result = await getProductGroup(group.id, AbortSignal.any([controller.signal, session, AbortSignal.timeout(20_000)]));
+      if (controller.signal.aborted || session.aborted) return;
+      onGroup(result.group);
+      setReadback(false);
+      setNotice(edit ? "已读取最新云端候选，本地编辑保留。请核对两个版本；只有继续保存才会更新云端。"
+        : "已读取最新云端候选，请核对结果后决定下一步。");
+    } catch (error) {
+      if (!controller.signal.aborted && !session.aborted) setFailure(error instanceof Error ? error.message : "云端候选读取失败");
+    } finally {
+      if (active.current === controller) {
+        active.current = null; setBusy(false); onBusyChange(false);
+      }
+    }
+  }
+  const save = async () => {
+    if (!edit || readback || busy) return false;
+    if (!changed) { setEdit(null); return true; }
+    if (!editFresh) return false;
+    const latest = candidateFor(candidates, edit);
+    if (JSON.stringify(latest && withoutAdopted(latest)) !== JSON.stringify(edit.original) &&
+        !window.confirm("此候选已被其他操作更新。确定以当前编辑替换最新云端候选？")) return false;
+    let value: GroupCopyValue;
+    if ("missing_facts" in edit.value) value = {
+      description: edit.value.description, missing_facts: edit.value.missing_facts.map(fact => fact.trim()).filter(Boolean),
+    };
+    else if ("source_digest" in edit.value) value = {
+      spanish: edit.value.spanish, portuguese: edit.value.portuguese, review_terms: edit.value.review_terms,
+    };
+    else value = { english: edit.value.english, spanish: edit.value.spanish, portuguese: edit.value.portuguese };
+    return request("save", edit, value);
+  };
+  useLayoutEffect(() => { saveRef.current = save; return () => { saveRef.current = null; }; });
+  const patch = (value: Partial<GroupCopyCandidate>) => setEdit(previous => previous ?
+    { ...previous, value: { ...previous.value, ...value } as GroupCopyCandidate } : null);
+  const fields = (value: GroupCopyCandidate, editable: boolean) => {
+    if ("description" in value) return <>
+      <label className="product-group-field">组级英文详情<textarea rows={7} value={value.description}
+        readOnly={!editable} onChange={event => patch({ description: event.target.value })}/></label>
+      <label className="product-group-field">缺失或冲突事实（请人工核对，每行一条）
+        <textarea rows={3} value={value.missing_facts.join("\n")} readOnly={!editable}
+          onChange={event => patch({ missing_facts: event.target.value.split("\n") })}/>
+      </label>
+    </>;
+    if ("english" in value) return <>
+      {(["english", "spanish", "portuguese"] as const).map(language => <label className="product-group-field" key={language}>
+        {{ english: "英语 EN", spanish: "西语 MX", portuguese: "葡语 BR" }[language]} · {count(value[language])} 字符
+        <input value={value[language]} readOnly={!editable} onChange={event => patch({ [language]: event.target.value })}/>
+      </label>)}
+    </>;
+    return <>
+      <label className="product-group-field">西语 MX 详情<textarea rows={6} value={value.spanish}
+        readOnly={!editable} onChange={event => patch({ spanish: event.target.value })}/></label>
+      <label className="product-group-field">葡语 BR 详情<textarea rows={6} value={value.portuguese}
+        readOnly={!editable} onChange={event => patch({ portuguese: event.target.value })}/></label>
+      {!!value.review_terms?.length && <p className="product-group-note">{value.review_terms.join("；")}</p>}
+    </>;
+  };
+  const copyAdopted = async () => {
+    if (!candidate?.adopted) return;
+    const text = "description" in candidate ? candidate.description
+      : "english" in candidate ? ["EN: " + candidate.english, "MX: " + candidate.spanish, "BR: " + candidate.portuguese].join("\n")
+      : ["MX:\n" + candidate.spanish, "BR:\n" + candidate.portuguese].join("\n\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      setNotice("已复制采纳文案，请手动粘贴到需要的商品工作稿。");
+    } catch { setNotice("复制未完成，请手动选择云端候选文本复制。"); }
+  };
+  const locked = disabled || busy || readback;
+  return <fieldset className="product-group-procurement" aria-label="同款组 AI 文案">
+    <legend>同款组 AI 文案</legend>
+    <p className="product-group-note">每次只生成所选步骤，可能消耗 AI 额度。候选独立保存；人工采纳仅标记组内版本，不会覆盖商品。</p>
+    {disabled && <p className="product-group-note">请先保存采购信息并核实当前组版本。</p>}
+    {!members.length ? <p>暂无有效来源。</p> : <>
+      <label className="product-group-field">文案步骤<select value={step} disabled={locked || !!edit}
+        onChange={event => { setStep(event.target.value as GroupCopyStep); setFailure(""); setNotice(""); }}>
+        <option value="titles">1. 成员三语标题</option><option value="english">2. 组级英文详情</option>
+        <option value="translate">3. 西语及葡语详情</option>
+      </select></label>
+      {step === "titles" && <label className="product-group-field">有效来源<select value={source} disabled={locked || !!edit}
+        onChange={event => { setSource(event.target.value); setNotice(""); setFailure(""); }}>
+        {members.map(member => <option value={member.source_product_id!} key={member.id}>{member.source_title}</option>)}
+      </select></label>}
+      {stale && <p role="alert">输入事实已变化，旧候选不再有效。请重新生成。</p>}
+      {step === "translate" && !candidates?.english && <p>请先生成或保存有效英文详情。</p>}
+      <div className="detail-actions">
+        <button type="button" className="refresh-button" disabled={locked || !!edit || (step === "translate" && !candidates?.english)}
+          onClick={() => { if (!candidate || window.confirm("确定重新生成并替换此步骤的已保存候选？")) void request("generate", target); }}>
+          {candidate ? "重新生成" : "生成"}{label(target)}
+        </button>
+        {candidate && !edit && <>
+          <button type="button" className="refresh-button" disabled={locked}
+            onClick={() => setEdit({ ...target, value: withoutAdopted(candidate), original: withoutAdopted(candidate), digest: group.input_digest, facts: group.facts_version })}>编辑候选</button>
+          <button type="button" className="refresh-button" disabled={locked || !!candidate.adopted}
+            onClick={() => void request("adopt", target)}>{candidate.adopted ? "已采纳" : "采纳当前候选"}</button>
+          {candidate.adopted && <button type="button" className="refresh-button" disabled={locked}
+            onClick={() => void copyAdopted()}>复制当前文案</button>}
+        </>}
+        {readback && <button type="button" className="refresh-button" disabled={busy} onClick={() => void reload()}>重新读取云端候选</button>}
+      </div>
+      {busy && <p role="status">正在处理，请勿重复操作…</p>}
+      {candidate && <>
+        <span className="detail-eyebrow">{candidate.adopted ? "已采纳 · 可手动复制" : "云端已保存候选"}</span>
+        {fields(candidate, false)}
+      </>}
+      {edit && <fieldset className="product-group-procurement">
+        <legend>本地候选编辑</legend>
+        {!editFresh && <p role="alert">事实或英文版本已变化。当前编辑仅供手动复制，不可保存到新版候选。</p>}
+        {fields(edit.value, !busy)}
+        <div className="detail-actions">
+          <button type="button" className="refresh-button" disabled={locked || !editFresh || !changed} onClick={() => void save()}>保存候选编辑</button>
+          <button type="button" className="refresh-button" disabled={busy} onClick={() => {
+            if (!changed || window.confirm("放弃当前候选编辑？")) setEdit(null);
+          }}>结束编辑</button>
+        </div>
+      </fieldset>}
+    </>}
+    {failure && <p role="alert" className="workspace-feedback">{failure}</p>}
+    {notice && <p role="status" className="workspace-feedback">{notice}</p>}
+  </fieldset>;
+}

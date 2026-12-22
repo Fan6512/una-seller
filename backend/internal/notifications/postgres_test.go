@@ -1,12 +1,15 @@
 package notifications
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -32,6 +35,20 @@ const (
 	testChildB   = "99012"
 )
 
+var (
+	isolatedDBOnce  sync.Once
+	isolatedDBName  string
+	isolatedDBErr   error
+	isolatedDBAdmin *pgx.Conn
+)
+
+type isolatedDatabasePlan struct {
+	base     string
+	name     string
+	recreate bool
+	connect  bool
+}
+
 func testDatabase(t *testing.T) (context.Context, PostgresInbox) {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
@@ -40,12 +57,226 @@ func testDatabase(t *testing.T) (context.Context, PostgresInbox) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	t.Cleanup(cancel)
-	db, err := pgxpool.New(ctx, dsn)
+	isolated, err := isolatedTestDatabase(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// ConnConfig.ConnString() replays the string parsed by ParseConfig, so a
+	// changed Database field never reaches the pool through it. Copy the parsed
+	// configuration instead and build the pool from the modified config.
+	poolCfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poolCfg.ConnConfig.Database = isolated
+	db, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
 	return ctx, PostgresInbox{DB: db}
+}
+
+const (
+	isolatedDatabaseSuffix = "_notifications"
+	isolatedDatabaseMaxLen = 63
+	isolatedDatabaseLock   = "una_seller_notifications_test_guard"
+	isolatedDatabaseOwner  = "public.una_seller_test_database"
+)
+
+var (
+	isolatedDatabaseNamePattern  = regexp.MustCompile(`^[a-z][a-z0-9_]*_test$`)
+	isolatedMaintenanceDatabases = map[string]bool{
+		"postgres": true, "template0": true, "template1": true,
+	}
+)
+
+// The discovery scheduler scans every store in the database it opens, so this
+// package must not share the CI database with other packages. Build a private
+// database from TEST_DATABASE_URL once per test process and recreate it on a
+// normal run. Restart phases reuse the fixtures seeded before the outage.
+func isolatedTestDatabase(ctx context.Context, dsn string) (string, error) {
+	isolatedDBOnce.Do(func() {
+		cfg, err := pgx.ParseConfig(dsn)
+		if err != nil {
+			isolatedDBErr = errors.New("TEST_DATABASE_URL cannot be parsed")
+			return
+		}
+		plan, err := planIsolatedDatabase(cfg, os.Getenv("TEST_RESTART_PHASE"))
+		if err != nil {
+			isolatedDBErr = err
+			return
+		}
+		isolatedDBName = plan.name
+		// The down phase runs while PostgreSQL is stopped: never connect here.
+		if !plan.connect {
+			return
+		}
+		adminCfg := cfg.Copy()
+		adminCfg.Database = "postgres"
+		admin, err := pgx.ConnectConfig(ctx, adminCfg)
+		if err != nil {
+			isolatedDBErr = fmt.Errorf("connect isolated test administrator: %v", err)
+			return
+		}
+		if err = prepareIsolatedDatabase(ctx, admin, adminCfg, plan); err != nil {
+			admin.Close(context.Background())
+			isolatedDBErr = err
+			return
+		}
+		// The lock stays held for the process lifetime so a second test process
+		// cannot drop this database underneath a running suite, and the after
+		// phase keeps the same protection while it only reuses fixtures.
+		isolatedDBAdmin = admin
+	})
+	return isolatedDBName, isolatedDBErr
+}
+
+// planIsolatedDatabase validates the target before any destructive statement.
+// Only a loopback PostgreSQL instance and a dedicated "<name>_test" database
+// may own the derived database.
+func planIsolatedDatabase(cfg *pgx.ConnConfig, phase string) (isolatedDatabasePlan, error) {
+	if cfg == nil {
+		return isolatedDatabasePlan{}, errors.New("TEST_DATABASE_URL is required")
+	}
+	if !localDatabaseHost(cfg.Host) {
+		return isolatedDatabasePlan{}, fmt.Errorf("TEST_DATABASE_URL must target a local PostgreSQL instance, got host %q", cfg.Host)
+	}
+	for _, fallback := range cfg.Fallbacks {
+		if !localDatabaseHost(fallback.Host) {
+			return isolatedDatabasePlan{}, fmt.Errorf("TEST_DATABASE_URL fallback must target a local PostgreSQL instance, got host %q", fallback.Host)
+		}
+	}
+	if phase != "" && phase != "before" && phase != "down" && phase != "after" {
+		return isolatedDatabasePlan{}, fmt.Errorf("invalid TEST_RESTART_PHASE %q", phase)
+	}
+	name, err := isolatedDatabaseName(cfg.Database)
+	if err != nil {
+		return isolatedDatabasePlan{}, err
+	}
+	return isolatedDatabasePlan{base: cfg.Database, name: name,
+		recreate: phase != "down" && phase != "after", connect: phase != "down"}, nil
+}
+
+func localDatabaseHost(host string) bool {
+	switch host {
+	case "", "127.0.0.1", "::1", "localhost":
+		return true
+	}
+	// PostgreSQL treats a leading slash as a local Unix socket directory.
+	return strings.HasPrefix(host, "/")
+}
+
+func isolatedDatabaseName(base string) (string, error) {
+	if base == "" {
+		return "", errors.New("TEST_DATABASE_URL must name a dedicated test database")
+	}
+	if isolatedMaintenanceDatabases[base] {
+		return "", fmt.Errorf("refusing to use PostgreSQL maintenance database %q for tests", base)
+	}
+	if strings.HasSuffix(base, isolatedDatabaseSuffix) {
+		return "", fmt.Errorf("database %q already carries the notifications suffix", base)
+	}
+	if strings.Contains(base, "prod") {
+		return "", fmt.Errorf("refusing to use production-looking database %q for tests", base)
+	}
+	if !isolatedDatabaseNamePattern.MatchString(base) {
+		return "", fmt.Errorf("database %q must match [a-z][a-z0-9]*_test", base)
+	}
+	name := base + isolatedDatabaseSuffix
+	if name == base {
+		return "", fmt.Errorf("derived database name duplicates %q", base)
+	}
+	if len(name) > isolatedDatabaseMaxLen {
+		return "", fmt.Errorf("derived database name for %q exceeds %d bytes", base, isolatedDatabaseMaxLen)
+	}
+	return name, nil
+}
+
+// prepareIsolatedDatabase owns the destructive lifecycle. Every guard runs
+// before DROP or CREATE, and a failure leaves the target untouched.
+func prepareIsolatedDatabase(ctx context.Context, admin *pgx.Conn, adminCfg *pgx.ConnConfig, plan isolatedDatabasePlan) error {
+	expected, err := isolatedDatabaseName(plan.base)
+	if err != nil {
+		return err
+	}
+	if plan.name != expected {
+		return fmt.Errorf("refusing database %q: not derived from %q", plan.name, plan.base)
+	}
+	quoted := pgx.Identifier{plan.name}.Sanitize()
+	if _, err = admin.Exec(ctx, "SELECT pg_advisory_lock(hashtext($1),hashtext($2))",
+		isolatedDatabaseLock, plan.name); err != nil {
+		return fmt.Errorf("lock isolated test database: %v", err)
+	}
+	var exists bool
+	if err = admin.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname=$1)",
+		plan.name).Scan(&exists); err != nil {
+		return fmt.Errorf("inspect isolated test database: %v", err)
+	}
+	if !plan.recreate {
+		if !exists {
+			return fmt.Errorf("restart phase requires existing database %q", plan.name)
+		}
+		owned, err := isolatedDatabaseOwned(ctx, adminCfg, plan)
+		if err != nil {
+			return err
+		}
+		if !owned {
+			return fmt.Errorf("refusing to reuse database %q: not owned by this test harness", plan.name)
+		}
+		return nil
+	}
+	if exists {
+		owned, err := isolatedDatabaseOwned(ctx, adminCfg, plan)
+		if err != nil {
+			return err
+		}
+		if !owned {
+			return fmt.Errorf("refusing to drop database %q: not owned by this test harness", plan.name)
+		}
+		if _, err = admin.Exec(ctx, "DROP DATABASE "+quoted+" WITH (FORCE)"); err != nil {
+			return fmt.Errorf("drop isolated test database: %v", err)
+		}
+	}
+	if _, err = admin.Exec(ctx, "CREATE DATABASE "+quoted); err != nil {
+		return fmt.Errorf("create isolated test database: %v", err)
+	}
+	return markIsolatedDatabase(ctx, adminCfg, plan)
+}
+
+func isolatedDatabaseOwned(ctx context.Context, adminCfg *pgx.ConnConfig, plan isolatedDatabasePlan) (bool, error) {
+	cfg := adminCfg.Copy()
+	cfg.Database = plan.name
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return false, fmt.Errorf("inspect isolated database ownership: %v", err)
+	}
+	defer conn.Close(ctx)
+	var owned bool
+	err = conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM "+isolatedDatabaseOwner+" WHERE owner=$1)",
+		plan.base).Scan(&owned)
+	if err != nil {
+		// A missing marker table means the database predates this harness.
+		return false, nil
+	}
+	return owned, nil
+}
+
+func markIsolatedDatabase(ctx context.Context, adminCfg *pgx.ConnConfig, plan isolatedDatabasePlan) error {
+	cfg := adminCfg.Copy()
+	cfg.Database = plan.name
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return fmt.Errorf("mark isolated test database: %v", err)
+	}
+	defer conn.Close(ctx)
+	if _, err = conn.Exec(ctx, "CREATE TABLE IF NOT EXISTS "+isolatedDatabaseOwner+" (owner text PRIMARY KEY)"); err != nil {
+		return fmt.Errorf("mark isolated test database: %v", err)
+	}
+	if _, err = conn.Exec(ctx, "INSERT INTO "+isolatedDatabaseOwner+" (owner) VALUES($1) ON CONFLICT DO NOTHING", plan.base); err != nil {
+		return fmt.Errorf("mark isolated test database: %v", err)
+	}
+	return nil
 }
 
 func seedStores(t *testing.T, ctx context.Context, p PostgresInbox) {
@@ -127,8 +358,17 @@ func assertACK(t *testing.T, h http.Handler, want int, topic, resource, seller, 
 	}
 }
 
+func assertReceiptTotals(t *testing.T, observations *ReceiptObservations, topic string, wantNew, wantDuplicate uint64) {
+	t.Helper()
+	n, d := observations.totals(topic)
+	if n != wantNew || d != wantDuplicate {
+		t.Fatalf("receipt totals topic=%s new=%d duplicate=%d want=%d/%d", topic, n, d, wantNew, wantDuplicate)
+	}
+}
+
 func TestNotificationPostgresACKAndCapacity(t *testing.T) {
 	ctx, p := testDatabase(t)
+	p.Observations = NewReceiptObservations()
 	seedStores(t, ctx, p)
 	defer cleanStores(t, ctx, p)
 	h := testReceiver(t, p)
@@ -179,9 +419,12 @@ func TestNotificationPostgresACKAndCapacity(t *testing.T) {
 		}
 	}
 	measure("concurrent-retry", false)
+	assertReceiptTotals(t, p.Observations, testOrder, 1, 95)
 	measure("distinct-receipt", true)
+	assertReceiptTotals(t, p.Observations, testOrder, 97, 95)
 	assertACK(t, h, 200, testOrder, "999", testParentA, "parent")
 	assertACK(t, h, 200, testOrder, "999", testChildB, "concurrent-retry")
+	assertReceiptTotals(t, p.Observations, testOrder, 99, 95)
 	assertCount(t, ctx, p, 98, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1`, testStoreA)
 	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1`, testStoreB)
 	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs
@@ -209,6 +452,7 @@ func TestNotificationPostgresACKAndCapacity(t *testing.T) {
 	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='991'`, testStoreA)
 	assertACK(t, h, 200, testShipment, "991", testChildA, "admission-blocked")
 	assertACK(t, h, 200, testShipment, "991", testChildA, "admission-blocked")
+	assertReceiptTotals(t, p.Observations, testShipment, 1, 1)
 	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='991'`, testStoreA)
 	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs WHERE store_id=$1 AND resource_id='991' AND generation=1`, testStoreA)
 	// Keep the existing capacity fixture's baseline unchanged.
@@ -241,6 +485,7 @@ func TestNotificationPostgresACKAndCapacity(t *testing.T) {
 		testStoreA, testOwnerA, testApp, queueCapacity)
 	assertACK(t, h, 200, testOrder, "999", testChildA, "concurrent-retry")
 	assertACK(t, h, 503, testOrder, "998", testChildA, "over-capacity")
+	assertReceiptTotals(t, p.Observations, testOrder, 99, 96)
 	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_jobs WHERE store_id=$1 AND resource_id='998'`, testStoreA)
 	if err := p.prune(ctx); err != nil {
 		t.Fatal(err)
@@ -254,6 +499,7 @@ func TestNotificationPostgresACKAndCapacity(t *testing.T) {
 		testStoreA, testOwnerA, testApp, queueCapacity)
 	assertACK(t, h, 200, testOrder, "998", testChildA, "join-active-at-capacity")
 	assertACK(t, h, 503, testOrder, "997", testChildA, "new-job-over-capacity")
+	assertReceiptTotals(t, p.Observations, testOrder, 101, 96)
 	assertCount(t, ctx, p, queueCapacity, `SELECT count(*) FROM app.meli_notification_jobs`)
 	assertCount(t, ctx, p, queueCapacity-498, `SELECT count(*) FROM app.meli_notification_inbox`)
 }
@@ -746,6 +992,32 @@ FROM app.meli_notification_jobs WHERE id=$1`, j.ID).Scan(&wait); err != nil {
 	}
 }
 
+func TestMessageSyncDisabledDefersWithoutBurningAttemptsPostgres(t *testing.T) {
+	ctx, p := testDatabase(t)
+	seedStores(t, ctx, p)
+	defer cleanStores(t, ctx, p)
+	const topic = "marketplace_messages"
+	const id = "a35cf79864a845ca9a3bf6aee59bb4d7"
+	h := testReceiver(t, p)
+	assertACK(t, h, 200, topic, id, testChildA, "sync-disabled")
+	worker := NewWorker(p, testApp, map[string]Prepare{topic: func(context.Context, Job) (VerifiedResource, error) {
+		return VerifiedResource{}, &Deferred{Reason: DeferMessageSyncDisabled, Delay: time.Minute}
+	}})
+	if err := worker.runOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs
+WHERE store_id=$1 AND resource_id=$2 AND attempts=0 AND lease_token IS NULL
+AND dead_at IS NULL AND last_failure='message_sync_disabled' AND available_at>now()`, testStoreA, id)
+	mustExec(t, ctx, p, `UPDATE app.meli_notification_jobs SET pending_since=now()-interval '25 hours',
+available_at=now() WHERE store_id=$1 AND resource_id=$2`, testStoreA, id)
+	if err := worker.runOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs
+WHERE store_id=$1 AND resource_id=$2 AND attempts=0 AND dead_at IS NOT NULL AND last_failure='message_sync_disabled'`, testStoreA, id)
+}
+
 func TestNotificationPermanentScopeDeadLettersImmediately(t *testing.T) {
 	ctx, p := testDatabase(t)
 	seedStores(t, ctx, p)
@@ -879,4 +1151,178 @@ func TestNotificationNewGenerationSurvivesOldFailurePostgres(t *testing.T) {
 			assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_jobs WHERE id=$1`, old.ID)
 		})
 	}
+}
+
+func TestNotificationMessageFailureReasonsPostgres(t *testing.T) {
+	ctx, p := testDatabase(t)
+	seedStores(t, ctx, p)
+	t.Cleanup(func() { cleanStores(t, ctx, p) })
+	h := testReceiver(t, p)
+	for _, tc := range []struct {
+		id     string
+		reason string
+		err    error
+	}{
+		{"aaaaaaaaaaaaaaaa", "message_order_unresolved", ErrMessageOrderUnresolved},
+		{"bbbbbbbbbbbbbbbb", "message_platform_read_failed", errors.Join(ErrMessagePlatformRead, errors.New("synthetic upstream detail"))},
+		{"cccccccccccccccc", "message_event_not_found", ErrMessageEventNotFound},
+	} {
+		assertACK(t, h, 200, "marketplace_messages", tc.id, testChildA, tc.id)
+		w := NewWorker(p, testApp, map[string]Prepare{"marketplace_messages": func(context.Context, Job) (VerifiedResource, error) {
+			return VerifiedResource{}, tc.err
+		}})
+		if err := w.runOnce(ctx); err != nil {
+			t.Fatalf("message job did not retry: %v", err)
+		}
+		assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs
+WHERE store_id=$1 AND resource_id=$2 AND last_failure=$3 AND attempts=1 AND dead_at IS NULL AND lease_token IS NULL`,
+			testStoreA, tc.id, tc.reason)
+	}
+}
+
+func TestNotificationPostgresCommittedReceiptObservability(t *testing.T) {
+	ctx, p := testDatabase(t)
+	p.Observations = NewReceiptObservations()
+	seedStores(t, ctx, p)
+	defer cleanStores(t, ctx, p)
+	h := testReceiver(t, p)
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	defer log.SetOutput(previous)
+	check := func(want int, resource, seller, event string, wantNew, wantDuplicate uint64) {
+		t.Helper()
+		output.Reset()
+		assertACK(t, h, want, testOrder, resource, seller, event)
+		assertReceiptTotals(t, p.Observations, testOrder, wantNew, wantDuplicate)
+		got := output.String()
+		if want == 200 {
+			if got != "" {
+				t.Fatalf("confirmed receipt synchronously logged: %q", got)
+			}
+		} else if strings.Count(got, "notification admission ") != 1 ||
+			!strings.Contains(got, "topic=marketplace_orders") ||
+			strings.Contains(got, "receipt=") || strings.Contains(got, "outcome=committed") {
+			t.Fatalf("failed admission diagnostic: %q", got)
+		}
+		if strings.Contains(got, event) || strings.Contains(got, seller) {
+			t.Fatalf("admission diagnostic leaked identifiers: %q", got)
+		}
+	}
+	check(200, "965", testChildA, "synthetic-observation-first", 1, 0)
+	check(200, "965", testChildA, "synthetic-observation-first", 1, 1)
+	check(200, "965", testChildA, "synthetic-observation-second", 2, 1)
+	check(403, "965", "999999", "synthetic-observation-scope", 2, 1)
+	assertCount(t, ctx, p, 2, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='965'`, testStoreA)
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs WHERE store_id=$1 AND resource_id='965' AND generation=2`, testStoreA)
+
+	// A deferred constraint trigger fails at COMMIT, after the admission
+	// statement has returned a tentative new receipt. This is a definite
+	// rollback, not a simulated ambiguous network commit.
+	mustExec(t, ctx, p, `CREATE FUNCTION app.wh01b3_test_commit_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+	BEGIN
+		IF NEW.resource_id='966' THEN
+			RAISE EXCEPTION 'synthetic commit failure' USING ERRCODE='23514';
+		END IF;
+		RETURN NEW;
+	END;
+	$$`)
+	defer mustExec(t, ctx, p, `DROP FUNCTION app.wh01b3_test_commit_failure()`)
+	mustExec(t, ctx, p, `CREATE CONSTRAINT TRIGGER wh01b3_test_commit_failure
+	AFTER INSERT ON app.meli_notification_inbox DEFERRABLE INITIALLY DEFERRED
+	FOR EACH ROW EXECUTE FUNCTION app.wh01b3_test_commit_failure()`)
+	defer mustExec(t, ctx, p, `DROP TRIGGER wh01b3_test_commit_failure ON app.meli_notification_inbox`)
+	check(503, "966", testChildA, "synthetic-observation-rollback", 2, 1)
+	if !strings.Contains(output.String(), "final_stage=commit") {
+		t.Fatalf("expected commit-phase error: %q", output.String())
+	}
+	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id='966'`, testStoreA)
+	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_jobs WHERE store_id=$1 AND resource_id='966'`, testStoreA)
+}
+
+func TestNotificationPostgresReceiptObservationBlockedLogger(t *testing.T) {
+	ctx, p := testDatabase(t)
+	p.Observations = NewReceiptObservations()
+	seedStores(t, ctx, p)
+	defer cleanStores(t, ctx, p)
+
+	// Force one successful admission past the legacy 200ms trace threshold,
+	// while keeping it inside the existing 400ms admission budget.
+	mustExec(t, ctx, p, `CREATE FUNCTION app.wh01b3_test_slow_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+	BEGIN
+		IF NEW.resource_id='968' THEN
+			PERFORM pg_sleep(0.22);
+		END IF;
+		RETURN NEW;
+	END;
+	$$`)
+	defer mustExec(t, ctx, p, `DROP FUNCTION app.wh01b3_test_slow_receipt()`)
+	mustExec(t, ctx, p, `CREATE TRIGGER wh01b3_test_slow_receipt BEFORE INSERT ON app.meli_notification_inbox
+	FOR EACH ROW EXECUTE FUNCTION app.wh01b3_test_slow_receipt()`)
+	defer mustExec(t, ctx, p, `DROP TRIGGER wh01b3_test_slow_receipt ON app.meli_notification_inbox`)
+
+	server := httptest.NewServer(testReceiver(t, p))
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = 500 * time.Millisecond
+	writer := newBlockedReceiptWriter()
+	previous := log.Writer()
+	log.SetOutput(writer)
+	defer log.SetOutput(previous)
+	reportCtx, cancel := context.WithCancel(ctx)
+	ticks := make(chan time.Time, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.Observations.run(reportCtx, log.New(writer, "", 0), ticks)
+	}()
+	defer func() {
+		cancel()
+		close(writer.release)
+		<-done
+	}()
+	ticks <- time.Now()
+	select {
+	case <-writer.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reporter did not reach blocked writer")
+	}
+
+	// More deliveries than the receiver's eight admission slots must finish
+	// before the writer is released. A synchronous success log would time out.
+	var durations []time.Duration
+	post := func(resource, event string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+Path,
+			strings.NewReader(eventBody(testOrder, resource, testChildA, event)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set(ingressHeader, token)
+		start := time.Now()
+		resp, err := client.Do(req)
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("ACK blocked by observation sink: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || elapsed >= 500*time.Millisecond {
+			t.Fatalf("ACK status=%d elapsed=%s", resp.StatusCode, elapsed)
+		}
+		durations = append(durations, elapsed)
+	}
+	for i := range 16 {
+		post("967", fmt.Sprintf("blocked-writer-%d", i))
+	}
+	post("967", "blocked-writer-0")
+	post("968", "blocked-writer-slow")
+	assertReceiptTotals(t, p.Observations, testOrder, 17, 1)
+	assertCount(t, ctx, p, 17, `SELECT count(*) FROM app.meli_notification_inbox WHERE store_id=$1 AND resource_id IN ('967','968')`, testStoreA)
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs WHERE store_id=$1 AND resource_id='967' AND generation=16`, testStoreA)
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs WHERE store_id=$1 AND resource_id='968' AND generation=1`, testStoreA)
+	if len(p.Observations.slow) == 0 {
+		t.Fatal("slow success did not enter the bounded diagnostic buffer")
+	}
+	slices.Sort(durations)
+	t.Logf("blocked observation writer: n=%d all HTTP 200 max=%s", len(durations), durations[len(durations)-1])
 }

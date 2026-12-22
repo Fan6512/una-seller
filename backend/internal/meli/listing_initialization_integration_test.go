@@ -84,8 +84,8 @@ func TestListingInitializationCreatesOneChildPerVerifiedSiteScope(t *testing.T) 
 	}
 	completed, active := 0, 0
 	for _, item := range monitorItems {
-		if item.RunID != runID {
-			t.Fatalf("global monitor lost parent run identity: got %q want %q", item.RunID, runID)
+		if item.RunID != runID || item.RunTotalScopes != 3 {
+			t.Fatalf("global monitor lost parent run evidence: got run=%q scopes=%d want run=%q scopes=3", item.RunID, item.RunTotalScopes, runID)
 		}
 		if item.State == "completed" {
 			completed++
@@ -96,6 +96,24 @@ func TestListingInitializationCreatesOneChildPerVerifiedSiteScope(t *testing.T) 
 	}
 	if completed != 1 || active != 2 {
 		t.Fatalf("unexpected parent child states in Ding feed: completed=%d queued=%d", completed, active)
+	}
+
+	// A capped or otherwise partial response must still carry the original
+	// immutable parent scope count, never the number of returned children.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_sync_runs SET total_scopes=4 WHERE id=$1::uuid`, runID); err != nil {
+		t.Fatal(err)
+	}
+	incomplete, err := s.ListListingTaskStatuses(ctx, owner)
+	if err != nil || len(incomplete) != 3 {
+		t.Fatalf("partial monitor evidence: %+v err=%v", incomplete, err)
+	}
+	for _, item := range incomplete {
+		if item.RunTotalScopes != 4 {
+			t.Fatalf("parent count was inferred from returned rows: %+v", item)
+		}
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_sync_runs SET total_scopes=3 WHERE id=$1::uuid`, runID); err != nil {
+		t.Fatal(err)
 	}
 
 	// A reverified mapping change must not silently reuse an old parent run
@@ -218,6 +236,15 @@ func TestListingInitializationWorkerCompletesAllScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Seed prior positive evidence on both listings. A full malformed tag
+	// response must preserve it; an explicit [] on another listing clears it.
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_published_listings
+		(store_id,site_id,logistic_type,listing_id,details) VALUES
+		($1::uuid,'MLB','remote','MLB100','{"id":"MLB100","seller_id":987654,"tags":["dynamic_standard_price"]}'),
+		($1::uuid,'MLM','remote','MLM100','{"id":"MLM100","seller_id":987656,"tags":["dynamic_standard_price"]}')`, store); err != nil {
+		t.Fatal(err)
+	}
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer synthetic_old_access" {
 			t.Error("unexpected method or authorization")
@@ -254,7 +281,11 @@ func TestListingInitializationWorkerCompletesAllScopes(t *testing.T) {
 				return
 			}
 			if scope.item != "" && r.URL.Path == "/marketplace/items/"+scope.item {
-				fmt.Fprintf(w, `{"id":%q,"site_id":%q,"seller_id":%s,"user_logistic_type":"remote","title":"Synthetic item","status":"active"}`, scope.item, scope.site, scope.seller)
+				tags := `[]`
+				if scope.site == "MLB" {
+					tags = `[null,123,{"unexpected":true}]`
+				}
+				fmt.Fprintf(w, `{"id":%q,"site_id":%q,"seller_id":%s,"user_logistic_type":"remote","title":"Synthetic item","status":"active","tags":%s}`, scope.item, scope.site, scope.seller, tags)
 				return
 			}
 		}
@@ -296,6 +327,20 @@ func TestListingInitializationWorkerCompletesAllScopes(t *testing.T) {
 		page, err := s.ListPublished(ctx, owner, store, ListingScope{Site: item.Site, Logistic: item.Logistic}, 0)
 		if err != nil || len(page.Items) != want || page.SyncedAt == nil {
 			t.Fatalf("persisted site %s: items=%d want=%d synced=%v err=%v", item.Site, len(page.Items), want, page.SyncedAt, err)
+		}
+		if want == 1 {
+			var tags string
+			if err := db.QueryRow(ctx, `SELECT (details->'tags')::text FROM app.meli_published_listings
+				WHERE store_id=$1::uuid AND site_id=$2 AND logistic_type=$3`, store, item.Site, item.Logistic).Scan(&tags); err != nil {
+				t.Fatal(err)
+			}
+			wantTags := "[]"
+			if item.Site == "MLB" {
+				wantTags = `["dynamic_standard_price"]`
+			}
+			if tags != wantTags {
+				t.Fatalf("full detail sync %s lost tag semantics: got %s want %s", item.Site, tags, wantTags)
+			}
 		}
 	}
 }

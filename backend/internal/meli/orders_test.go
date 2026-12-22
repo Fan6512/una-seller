@@ -687,7 +687,7 @@ func TestOrderPostgresReviewAndSkip(t *testing.T) {
 	firstFailure.Store(0)
 	result, err := s.SyncOrders(ctx, owner, store, scope)
 	var review *OrderReview
-	if !errors.As(err, &review) || result.Saved != 1 || result.NextOffset != 0 ||
+	if !errors.As(err, &review) || result.Saved != 0 || result.NextOffset != 0 ||
 		review.OrderID != "102" || review.Reason != "invalid_detail" || review.Offset != 0 || !validUUID(review.ReviewID) {
 		t.Fatalf("first review=%+v result=%+v error=%v", review, result, err)
 	}
@@ -836,5 +836,93 @@ func TestOrderPageReusesScopedPublishedThumbnail(t *testing.T) {
 	order, err := svc.GetOrder(ctx, owner, store, scope, "10001")
 	if err != nil || len(order.Items) != 1 || order.Items[0].ImageURL != "" {
 		t.Fatalf("cross-seller image leaked: order=%+v err=%v", order, err)
+	}
+}
+
+func TestOrderPostgresDetailPause(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		revoke bool
+	}{{429, false}, {503, false}, {429, true}, {503, true}} {
+		t.Run(fmt.Sprintf("%d/revoke=%t", tc.status, tc.revoke), func(t *testing.T) {
+			s, db, owner, store := setupRefreshTest(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			scope := OrderScope{Site: "MLB", Logistic: "remote"}
+			if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET marketplaces='[{"user_id":987654,"site_id":"MLB","logistic_type":"remote"}]', access_token_expires_at=now()+interval '30 minutes' WHERE id=$1`, store); err != nil {
+				t.Fatal(err)
+			}
+			var search, a, b, c atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				id := strings.TrimPrefix(r.URL.Path, "/marketplace/orders/")
+				switch id {
+				case "search":
+					search.Add(1)
+					fmt.Fprint(w, `{"results":[{"orders":[{"id":101},{"id":102},{"id":103}]}],"paging":{"total":2}}`)
+					return
+				case "101":
+					a.Add(1)
+				case "102":
+					b.Add(1)
+				case "103":
+					if c.Add(1) == 1 {
+						if tc.revoke {
+							if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET marketplaces='[]' WHERE id=$1", store); err != nil {
+								t.Error(err)
+							}
+						}
+						w.Header().Set("Retry-After", "60")
+						w.WriteHeader(tc.status)
+						return
+					}
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+					w.WriteHeader(400)
+					return
+				}
+				fmt.Fprint(w, orderTestDetail(id, "987654", "MLB"))
+			}))
+			defer server.Close()
+			s.apiURL = server.URL
+			paused, err := s.SyncOrders(ctx, owner, store, scope)
+			var saved, offset, count int
+			var pending string
+			var more, review, leased bool
+			if scanErr := db.QueryRow(ctx, `SELECT (SELECT count(*) FROM app.meli_orders WHERE store_id=$1),
+next_offset,array_to_string(pending_order_ids,','),pending_page_count,pending_has_more,review_id IS NOT NULL,lease_id IS NOT NULL
+FROM app.meli_order_syncs WHERE store_id=$1`, store).Scan(&saved, &offset, &pending, &count, &more, &review, &leased); scanErr != nil {
+				t.Fatal(scanErr)
+			}
+			t.Logf("pause search/A/B/C=%d/%d/%d/%d saved=%d offset=%d pending=%q count=%d more=%t err=%v", search.Load(), a.Load(), b.Load(), c.Load(), saved, offset, pending, count, more, err)
+			if offset != 0 || review || leased || c.Load() != 1 {
+				t.Fatal("unexpected cursor or failure point")
+			}
+			if tc.revoke {
+				if paused != (OrderSyncResult{}) || !errors.Is(err, ErrOrderAuthorizationChanged) || saved != 0 || pending != "" || count != 0 || more {
+					t.Fatal("authorization change must reject batch")
+				}
+				return
+			}
+			if tc.status == 429 {
+				var limited *OrderRateLimitError
+				if !errors.As(err, &limited) || limited.RetryAfter() == "0" {
+					t.Fatalf("lost cooldown: %v", err)
+				}
+				s.orderRetryUntil = time.Time{} // Simulate cooldown expiry.
+			} else if !errors.Is(err, ListingPlatformError(503)) {
+				t.Fatalf("lost provider error: %v", err)
+			}
+			if paused != (OrderSyncResult{Saved: 2, HasMore: true}) {
+				t.Fatalf("unexpected pause progress: %+v", paused)
+			}
+			if saved != 2 || pending != "103" || count != 1 || !more {
+				t.Error("missing prefix or pending page")
+			}
+			result, err := s.SyncOrders(ctx, owner, store, scope)
+			t.Logf("resume cumulative search/A/B/C=%d/%d/%d/%d result=%+v err=%v", search.Load(), a.Load(), b.Load(), c.Load(), result, err)
+			if err != nil || result.NextOffset != 1 || result.Saved != 1 || !result.HasMore || search.Load() != 1 || a.Load() != 1 || b.Load() != 1 || c.Load() != 2 {
+				t.Fatal("resume must fetch only C and advance one pack")
+			}
+		})
 	}
 }

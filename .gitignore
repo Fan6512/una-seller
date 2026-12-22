@@ -4,6 +4,7 @@
 /research/zying/*
 !/research/zying/README.md
 /analysis/
+/docs/audit/evidence/
 /target/
 .workbuddy/
 

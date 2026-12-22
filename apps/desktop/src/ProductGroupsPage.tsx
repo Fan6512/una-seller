@@ -5,9 +5,13 @@ import {
   removeProductGroupMember, updateProductGroup,
   type CollectionSummary, type ProductGroup, type ProductGroupInput,
 } from "./collections";
-import { useWorkbenchSplit, WorkbenchSplitter } from "./workbenchSplit";
+import GroupCopyPanel from "./GroupCopyPanel";
+import { useWorkbenchSplit, WorkbenchSplitter, WorkbenchViewControls } from "./workbenchSplit";
+import { WorkbenchSaveBar, handleWorkbenchSaveKey } from "./WorkbenchSaveBar";
 import { workbenchGridTemplateColumns } from "./workbenchSplitLayout";
+import { effectiveWorkbenchView } from "./workbenchPresentation";
 import type { WorkbenchLeaveRequest, WorkbenchSaveAction, WorkbenchSaveRegistration } from "./workbenchGuard";
+import { saveFailureMessage, saveNeedsReadback, WORKBENCH_SAVE_TIMEOUT_MS } from "./workbenchRules";
 
 type GroupEditor = {
   name: string;
@@ -118,6 +122,9 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
   const workspaceRef = useRef<HTMLDivElement>(null);
   const split = useWorkbenchSplit("una-seller:workbench-split:groups");
   const saveAction = useRef<WorkbenchSaveAction>(async () => false);
+  const aiSaveAction = useRef<WorkbenchSaveAction | null>(null);
+  const [aiDirty, setAiDirty] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
   const currentGroupRef = useRef<ProductGroup | null>(null);
   const setCurrentGroup = (value: ProductGroup | null) => {
     currentGroupRef.current = value;
@@ -125,7 +132,8 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
   };
 
   const dirty = !!group && JSON.stringify(editor) !== JSON.stringify(editorFromGroup(group));
-  useLayoutEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange]);
+  const hasDirty = dirty || aiDirty || aiBusy;
+  useLayoutEffect(() => onDirtyChange?.(hasDirty), [hasDirty, onDirtyChange]);
   useLayoutEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
   useEffect(() => {
@@ -215,7 +223,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
   }, [pickerMode, pickerQuery, pickerOffset, pickerReload]);
 
   const save = async (): Promise<boolean> => {
-    if (!group || saving || unknown || !dirty || !valid) return false;
+    if (!group || saving || unknown || aiBusy || aiDirty || !dirty || !valid) return false;
     setSaving(true);
     setStatus("");
     try {
@@ -230,7 +238,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
         purchase_cost_cny: nullableNumber(editor.purchase_cost_cny),
         expected_revision: group.revision,
       };
-      const result = await updateProductGroup(group.id, input, new AbortController().signal);
+      const result = await updateProductGroup(group.id, input, AbortSignal.timeout(WORKBENCH_SAVE_TIMEOUT_MS));
       setCurrentGroup(result.group);
       setEditor(editorFromGroup(result.group));
       setGroups(previous => previous.map(item => item.id === result.group.id ? result.group : item));
@@ -243,9 +251,9 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
         setStatus(code === 409
           ? "同款组已被其他操作更新，请重新读取服务器版本后再继续。"
           : "同款组已不存在或不可访问，请重新读取服务器状态。");
-      } else if (code === undefined || code >= 500) {
+      } else if (saveNeedsReadback(code)) {
         setUnknown(true);
-        setStatus("保存结果未确认，请重新读取服务器状态，勿重复提交。");
+        setStatus(saveFailureMessage(error) ?? "保存结果未确认，请重新读取服务器状态，勿重复提交。");
       } else {
         setStatus(error instanceof Error ? error.message : "同款组保存失败");
       }
@@ -254,7 +262,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
       setSaving(false);
     }
   };
-  saveAction.current = save;
+  saveAction.current = () => aiBusy ? Promise.resolve(false) : aiDirty ? aiSaveAction.current?.() ?? Promise.resolve(false) : save();
   useEffect(() => {
     const invoke = () => saveAction.current();
     onRegisterSave(invoke);
@@ -273,6 +281,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
   const valid = !validation;
 
   const refresh = () => {
+    if (aiBusy) return;
     const reloadFromServer = () => {
       setUnknown(false);
       setReload(value => value + 1);
@@ -282,13 +291,15 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
       reloadFromServer();
       return;
     }
-    onRequestLeave(reloadFromServer, dirty);
+    onRequestLeave(reloadFromServer, hasDirty);
   };
   const selectGroup = (id: string) => {
-    if (id === selectedID) return;
-    onRequestLeave(() => setSelectedID(id), dirty);
+    if (aiBusy) return;
+    if (id === selectedID) { split.revealDetail(); return; }
+    onRequestLeave(() => { setSelectedID(id); split.revealDetail(); }, hasDirty);
   };
   const openPicker = (mode: PickerMode) => {
+    if (aiBusy || aiDirty) return;
     const action = () => {
       const latest = currentGroupRef.current;
       if (latest) setEditor(editorFromGroup(latest));
@@ -302,7 +313,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
       setNewGroupName("");
       setPickerReload(value => value + 1);
     };
-    onRequestLeave(action, dirty);
+    onRequestLeave(action, hasDirty);
   };
 
   const togglePickerItem = (id: string) => {
@@ -382,7 +393,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
   };
 
   const removeMember = (memberID: string) => {
-    if (!group || saving || unknown) return;
+    if (!group || saving || unknown || aiBusy || aiDirty) return;
     const action = async () => {
       const latest = currentGroupRef.current;
       if (!latest) return;
@@ -420,11 +431,11 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
         setSaving(false);
       }
     };
-    onRequestLeave(() => { void action(); }, dirty);
+    onRequestLeave(() => { void action(); }, hasDirty);
   };
 
   const deleteGroup = () => {
-    if (!group || saving || unknown) return;
+    if (!group || saving || unknown || aiBusy || aiDirty) return;
     const action = async () => {
       const latest = currentGroupRef.current;
       if (!latest) return;
@@ -452,19 +463,21 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
         setSaving(false);
       }
     };
-    onRequestLeave(() => { void action(); }, dirty);
+    onRequestLeave(() => { void action(); }, hasDirty);
   };
 
   const activeMembers = group ? effectiveCount(group) : 0;
   const visibleMembers = group ? group.members.filter(member => member.lifecycle !== "transferred") : [];
 
   return (
-    <div ref={workspaceRef} className="workspace product-groups-workspace"
+    <>
+    <WorkbenchViewControls view={split.view} onChange={split.setView} detailAvailable={selectedID!==null&&!listError} />
+    <div ref={workspaceRef} className="workspace product-groups-workspace" data-workbench-view={effectiveWorkbenchView(split.view,selectedID!==null&&!listError)}
       style={{ gridTemplateColumns: workbenchGridTemplateColumns(split.ratio, 250, 320), columnGap: 0, rowGap: 0 }}>
       <section className="list-pane" aria-label="同款组列表">
         <div className="list-toolbar product-groups-list-toolbar">
           <div><strong>同款整理组</strong><small>{listLoading ? "读取中…" : groups.length + " 个组"}</small></div>
-          <button type="button" className="primary-button" onClick={() => openPicker("create")} disabled={saving || unknown}>新建同款组</button>
+          <button type="button" className="primary-button" onClick={() => openPicker("create")} disabled={saving || unknown || aiBusy || aiDirty}>新建同款组</button>
         </div>
         {listError ? <p role="alert" className="workspace-feedback">{listError} <button type="button" onClick={refresh}>重试</button></p>
           : listLoading && !groups.length ? <div className="loading-state">正在加载同款组…</div>
@@ -488,17 +501,17 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
         {detailError ? <div className="load-error" role="alert"><h2>同款组暂时无法打开</h2><p>{detailError}</p><button type="button" onClick={refresh}>重新加载</button></div>
           : detailLoading ? <div className="loading-state">正在读取同款组…</div>
           : !group ? <div className="empty-state"><h2>选择一个同款组</h2><p>也可以新建同款组，从采集箱选择 3–5 个商品。</p></div>
-          : <div className="product-detail product-group-editor">
+          : <div className="product-detail product-group-editor" onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),!dirty||!valid||saving||unknown||aiDirty||aiBusy)}>
             <div className="detail-toolbar">
               <span className="detail-eyebrow">同款组 · {activeMembers} / 5 个有效来源</span>
               <div className="detail-actions">
-                <button type="button" className="refresh-button" onClick={refresh} disabled={saving}>{unknown ? "重新读取核实" : "刷新"}</button>
-                <button type="button" className="refresh-button" onClick={() => openPicker("add")} disabled={saving || unknown || activeMembers >= 5}>添加来源</button>
-                <button type="button" className="delete-source-button" onClick={deleteGroup} disabled={saving || unknown}>删除组</button>
+                <button type="button" className="refresh-button" onClick={refresh} disabled={saving || aiBusy}>{unknown ? "重新读取核实" : "刷新"}</button>
+                <button type="button" className="refresh-button" onClick={() => openPicker("add")} disabled={saving || unknown || aiBusy || aiDirty || activeMembers >= 5}>添加来源</button>
+                <button type="button" className="delete-source-button" onClick={deleteGroup} disabled={saving || unknown || aiBusy || aiDirty}>删除组</button>
               </div>
             </div>
             <label className="product-group-field">同款组名称
-              <input value={editor.name} maxLength={120} onChange={event => setEditor(value => ({ ...value, name: event.target.value }))} disabled={saving || unknown} />
+              <input value={editor.name} maxLength={120} onChange={event => setEditor(value => ({ ...value, name: event.target.value }))} disabled={saving || unknown || aiBusy || aiDirty} />
             </label>
             <section className="product-group-members">
               <div className="product-group-section-heading"><h3>组内来源</h3><span>{visibleMembers.length} 条记录</span></div>
@@ -506,7 +519,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
                 {visibleMembers.map(member => <article key={member.id} className={"product-group-member " + member.lifecycle}>
                   {member.main_image_url ? <img src={member.main_image_url} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <span className="product-group-member-image">暂无图片</span>}
                   <div className="product-group-member-copy"><strong>{member.source_title}</strong><small>{lifecycleLabel(member.lifecycle)}</small></div>
-                  {member.lifecycle !== "removed" && <button type="button" onClick={() => removeMember(member.id)} disabled={saving || unknown}>移除</button>}
+                  {member.lifecycle !== "removed" && <button type="button" onClick={() => removeMember(member.id)} disabled={saving || unknown || aiBusy || aiDirty}>移除</button>}
                 </article>)}
               </div>
             </section>
@@ -515,35 +528,39 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
               <label className="product-group-field">供应商原始信息
                 <textarea rows={5} maxLength={20000} value={editor.procurement_raw_text}
                   onChange={event => setEditor(value => ({ ...value, procurement_raw_text: event.target.value }))}
-                  disabled={saving || unknown} placeholder="粘贴供应商提供的产品资料、规格、材质、包装说明等原始信息" />
+                  disabled={saving || unknown || aiBusy || aiDirty} placeholder="粘贴供应商提供的产品资料、规格、材质、包装说明等原始信息" />
                 <small>{count(editor.procurement_raw_text)} / 20000</small>
               </label>
               <p className="product-group-note">保存原始资料与包装/成本字段；缺失参数不自动推断。</p>
               <div className="product-group-fields-grid">
                 <label className="product-group-field">包装重量（g）
-                  <input inputMode="decimal" value={editor.package_weight_g} onChange={event => setEditor(value => ({ ...value, package_weight_g: event.target.value }))} disabled={saving || unknown} placeholder="例如 850" />
+                  <input inputMode="decimal" value={editor.package_weight_g} onChange={event => setEditor(value => ({ ...value, package_weight_g: event.target.value }))} disabled={saving || unknown || aiBusy || aiDirty} placeholder="例如 850" />
                 </label>
                 <label className="product-group-field">包装长度（cm）
-                  <input inputMode="decimal" value={editor.package_length_cm} onChange={event => setEditor(value => ({ ...value, package_length_cm: event.target.value }))} disabled={saving || unknown} placeholder="例如 30" />
+                  <input inputMode="decimal" value={editor.package_length_cm} onChange={event => setEditor(value => ({ ...value, package_length_cm: event.target.value }))} disabled={saving || unknown || aiBusy || aiDirty} placeholder="例如 30" />
                 </label>
                 <label className="product-group-field">包装宽度（cm）
-                  <input inputMode="decimal" value={editor.package_width_cm} onChange={event => setEditor(value => ({ ...value, package_width_cm: event.target.value }))} disabled={saving || unknown} placeholder="例如 20" />
+                  <input inputMode="decimal" value={editor.package_width_cm} onChange={event => setEditor(value => ({ ...value, package_width_cm: event.target.value }))} disabled={saving || unknown || aiBusy || aiDirty} placeholder="例如 20" />
                 </label>
                 <label className="product-group-field">包装高度（cm）
-                  <input inputMode="decimal" value={editor.package_height_cm} onChange={event => setEditor(value => ({ ...value, package_height_cm: event.target.value }))} disabled={saving || unknown} placeholder="例如 10" />
+                  <input inputMode="decimal" value={editor.package_height_cm} onChange={event => setEditor(value => ({ ...value, package_height_cm: event.target.value }))} disabled={saving || unknown || aiBusy || aiDirty} placeholder="例如 10" />
                 </label>
                 <label className="product-group-field">组级采购成本（CNY）
-                  <input inputMode="decimal" value={editor.purchase_cost_cny} onChange={event => setEditor(value => ({ ...value, purchase_cost_cny: event.target.value }))} disabled={saving || unknown} placeholder="例如 16.80" />
+                  <input inputMode="decimal" value={editor.purchase_cost_cny} onChange={event => setEditor(value => ({ ...value, purchase_cost_cny: event.target.value }))} disabled={saving || unknown || aiBusy || aiDirty} placeholder="例如 16.80" />
                 </label>
               </div>
             </fieldset>
             {validation && <p className="working-draft-error" role="alert">{validation}</p>}
-            <div className="own-editor-actions">
-              <span>{dirty ? "有未保存修改" : "已保存"}</span>
-              <button type="button" className="primary-button" disabled={!dirty || !valid || saving || unknown} onClick={() => void save()}>
-                {saving ? "保存中…" : "保存采购信息"}
-              </button>
-            </div>
+            <WorkbenchSaveBar status={unknown?"保存状态待核实":dirty ? "有未保存修改" : "已保存"} label="保存采购信息"
+              saving={saving} disabled={!dirty||!valid||unknown||aiDirty||aiBusy} onSave={()=>void save()}/>
+            <GroupCopyPanel key={group.id + ":" + reload} group={group}
+              disabled={dirty || saving || unknown} onDirtyChange={setAiDirty} onBusyChange={setAiBusy}
+              saveRef={aiSaveAction} onGroup={updated => {
+                if (currentGroupRef.current?.id !== updated.id) return;
+                setCurrentGroup(updated);
+                setEditor(editorFromGroup(updated));
+                setGroups(previous => previous.map(item => item.id === updated.id ? updated : item));
+              }} />
             {status && <p role="status" className="workspace-feedback">{status}</p>}
             {unknown && <p role="alert" className="workspace-feedback">当前操作需要重新读取服务器状态。请先点击“重新读取核实”，勿重复提交。</p>}
             <p className="product-group-note">删除组会删除组内采购信息与快照，来源商品保留。</p>
@@ -556,7 +573,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
           <div className="product-group-picker-header">
             <div><h2 id="product-group-picker-title">{pickerMode === "create" ? "新建同款组" : "添加同款来源"}</h2>
               <p>{pickerMode === "create" ? "选择 3–5 个 Amazon 商品建立同款关系；原商品不会合并或删除。" : "选择仍在采集箱、未转库且未加入其他同款组的 Amazon 商品。"}</p></div>
-            <button type="button" onClick={() => setPickerMode(null)} disabled={saving || unknown}>关闭</button>
+            <button type="button" onClick={() => setPickerMode(null)} disabled={saving || unknown || aiBusy || aiDirty}>关闭</button>
           </div>
           {pickerMode === "create" && <label className="product-group-field">同款组名称
             <input value={newGroupName} maxLength={120} onChange={event => setNewGroupName(event.target.value)} placeholder="例如：不锈钢厨房置物架" />
@@ -603,7 +620,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
               setUnknown(false);
               setReload(value => value + 1);
             }} disabled={saving}>刷新核实</button>}
-              <button type="button" onClick={() => setPickerMode(null)} disabled={saving || unknown}>取消</button>
+              <button type="button" onClick={() => setPickerMode(null)} disabled={saving || unknown || aiBusy || aiDirty}>取消</button>
               <button type="button" className="primary-button" onClick={() => void submitPicker()}
                 disabled={saving || unknown || pickerLoading || (pickerMode === "create" ? pickerSelected.size < 3 || pickerSelected.size > 5 : pickerSelected.size !== 1)}>
                 {saving ? "处理中…" : pickerMode === "create" ? "创建同款组" : "添加到同款组"}
@@ -611,6 +628,6 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
           </div>
         </section>
       </div>}
-    </div>
+    </div></>
   );
 }

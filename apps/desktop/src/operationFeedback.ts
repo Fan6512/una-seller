@@ -7,6 +7,8 @@ export type FeedbackView = {
   description?: string;
   count?: number;
   progress?: number;
+  // Presentation-only updates may refresh a live notice without reopening a dismissed toast.
+  presentationOnly?: boolean;
 };
 type Outcome = "success" | "failed" | "skipped";
 type Identity = { scope: string; key: string };
@@ -18,6 +20,9 @@ export function createFeedback(render: (view: FeedbackView | null) => void, now 
   let sequence = 0;
   let active: { view: FeedbackView; identity: Identity; at: number; single: boolean } | null = null;
   let pendingNotice: Identity | null = null;
+  let deferred: {identity:Identity;view:Omit<FeedbackView,"id">;count:number} | null = null;
+  let foregroundAt = -Infinity;
+  let foregroundId: number | null = null;
   function present(view: FeedbackView | null) {
     try {
       render(view);
@@ -33,12 +38,14 @@ export function createFeedback(render: (view: FeedbackView | null) => void, now 
     }
     const id = ++sequence;
     active = { view: { ...view, id }, identity, at: now(), single };
+    foregroundId = id; foregroundAt = now();
     present(active.view);
     return id;
   }
   function update(id: number, view: Omit<FeedbackView, "id">) {
     if (active?.view.id !== id) return;
     active.view = { ...view, id };
+    if (foregroundId === id) foregroundAt = now();
     present(active.view);
   }
   function notify(identity: Identity, kind: FeedbackKind, title: string): void;
@@ -61,6 +68,38 @@ export function createFeedback(render: (view: FeedbackView | null) => void, now 
       return;
     }
     start(identity, { kind, title }, true);
+  }
+  // One bounded deferred summary, serviced by the existing monitor poll.
+  // Never invalidate foreground task handles or async notification tickets.
+  function flushNotices() {
+    if (!deferred || (active && active.view.id === foregroundId && active.view.kind === "loading") ||
+        now() - foregroundAt < 5_000) return;
+    const next = deferred; deferred = null;
+    const id = ++sequence;
+    active = {view:{...next.view,id},identity:next.identity,at:now(),single:false};
+    present(active.view);
+  }
+  function notice(identity: Identity, kind: Exclude<FeedbackKind, "loading">, title: string, description?: string) {
+    const weight = {info:0,success:1,warning:2,error:3,loading:0};
+    if (!deferred) deferred={identity,view:{kind,title,description},count:1};
+    else {
+      const previous=deferred;
+      const priority=weight[kind]>=weight[previous.view.kind]?kind:previous.view.kind;
+      deferred={identity,view:{kind:priority,title:"后台任务状态更新",description:(previous.count+1)+" 项状态变化 · "+title},count:previous.count+1};
+    }
+    flushNotices();
+  }
+  function relabelNotice(identity: Identity, title: string, description?: string) {
+    if (deferred?.count === 1 && deferred.identity.scope === identity.scope &&
+        deferred.identity.key === identity.key) {
+      deferred = {...deferred,view:{...deferred.view,title,description}};
+    }
+    if (active && !active.single && active.identity.scope === identity.scope &&
+        active.identity.key === identity.key && active.view.kind !== "loading" &&
+        active.view.title !== "后台任务状态更新" &&
+        (active.view.title !== title || active.view.description !== description)) {
+      update(active.view.id,{...active.view,title,description,presentationOnly:true});
+    }
   }
   function task(identity: Identity, title: string) {
     const id = start(identity, { kind: "loading", title });
@@ -104,8 +143,8 @@ export function createFeedback(render: (view: FeedbackView | null) => void, now 
   }
   function clear() {
     active = null;
-    pendingNotice = null;
+    pendingNotice = null; deferred = null; foregroundId = null; foregroundAt = -Infinity;
     present(null);
   }
-  return { notify, task, batch, clear };
+  return { notify, notice, relabelNotice, flushNotices, task, batch, clear };
 }

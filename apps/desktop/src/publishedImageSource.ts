@@ -1,6 +1,12 @@
 type PictureSource = { secure_url?: string; url?: string };
 type ListingImageSource = { secure_thumbnail?: string; pictures?: PictureSource[] };
 
+// The platform may return picture records whose URLs are missing or unusable.
+// Preserve that evidence separately from the filtered display candidates.
+export function hasPublishedImageRecord(item: ListingImageSource): boolean {
+  return Boolean(item.pictures?.length || item.secure_thumbnail);
+}
+
 export function securePictureUrl(picture: PictureSource | undefined): string | undefined {
   if (picture?.secure_url?.startsWith("https://")) return picture.secure_url;
   if (picture?.url?.startsWith("https://")) return picture.url;

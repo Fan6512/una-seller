@@ -28,7 +28,7 @@ func TestCollectorStartupPhaseOffset(t *testing.T) {
 			}
 			return nil
 		})
-		want := []time.Duration{0, 2*time.Hour + 37*time.Second, 4*time.Hour + 37*time.Second}
+		want := []time.Duration{0, 5*time.Minute + 37*time.Second, 10*time.Minute + 37*time.Second}
 		if !reflect.DeepEqual(starts, want) {
 			t.Fatalf("pass start offsets = %v, want %v", starts, want)
 		}
@@ -51,6 +51,29 @@ func TestCollectorCancelBeforeScheduledPass(t *testing.T) {
 		})
 		if calls != 1 || time.Since(start) != time.Minute {
 			t.Fatalf("cancel did not stop waiting: calls=%d elapsed=%v", calls, time.Since(start))
+		}
+	})
+}
+
+func TestCollectorFailedPassDoesNotDelayNormalSchedule(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		start := time.Now()
+		calls := 0
+		Run(ctx, log.New(io.Discard, "", 0), func(pass context.Context, now time.Time) error {
+			calls++
+			if calls == 1 {
+				return context.DeadlineExceeded
+			}
+			if now.Sub(start) != 5*time.Minute+37*time.Second {
+				t.Fatalf("failure delayed due-work check: %v", now.Sub(start))
+			}
+			cancel()
+			return nil
+		})
+		if calls != 2 {
+			t.Fatalf("normal schedule stopped after failure: %d", calls)
 		}
 	})
 }

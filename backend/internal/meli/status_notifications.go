@@ -26,8 +26,10 @@ type marketplaceStatusNotice struct {
 
 	subStatus *string
 
-	dueAt *time.Time
-	claim claimResponsibility
+	dueAt               *time.Time
+	claim               claimResponsibility
+	otherID, mediatorID string // transient reply scope, never stored
+	mediatorCount       int
 
 	updated, checked time.Time
 }
@@ -92,6 +94,18 @@ func decodeMarketplaceStatusNotice(raw json.RawMessage, job notifications.Job, a
 		}
 		n.claim.sellerRole = p.Players[selected].Role
 		for i, player := range p.Players {
+			if player.Role == "mediator" {
+				n.mediatorCount++
+				id := player.ID.String()
+				if orderNumber(id) && id != "0" && id != n.sourceSeller && id != auth.SellerID && id != n.seller {
+					n.mediatorID = id
+					for _, market := range auth.Markets {
+						if market.UserID.String() == id {
+							n.mediatorID = ""
+						}
+					}
+				}
+			}
 			if player.Role == n.claim.sellerRole {
 				n.claim.sellerRoleCount++
 			}
@@ -99,6 +113,7 @@ func decodeMarketplaceStatusNotice(raw json.RawMessage, job notifications.Job, a
 				n.claim.otherRoleCount++
 				if orderNumber(player.ID.String()) && player.ID.String() != "0" && player.ID.String() != n.sourceSeller {
 					n.claim.otherRole = player.Role
+					n.otherID = player.ID.String()
 				}
 			}
 		}

@@ -1,15 +1,21 @@
-# Una Seller 桌面端：登录与采集箱
+# UNA Seller 桌面端
 
-桌面端使用 **Supabase Auth** 登录，通过 Go API 读取 **PostgreSQL 中当前登录用户的来源商品**；不包含假数据、页面爬虫或 Mercado Libre 店铺授权。
+桌面端通过 **Supabase Auth** 登录，通过 Go API 访问当前用户的业务数据。登录后可在店铺管理中发起 Mercado Libre 官方 OAuth 授权。登录桌面端和授权店铺是两个独立步骤。
+
+商品采集、编辑与刊登流程见[商品工作流](../../docs/product/PRODUCT-WORKFLOW-AND-EDITOR.md)。订单、财务、售后等功能的部署和验收范围见[功能台账](../../docs/product/FEATURE-STATUS.md)。
 
 ## 本地运行
 
 1. 确认 Go 1.26、Node.js 22+、当前 Rust stable 和 Tauri 2 系统依赖已安装。桌面包声明 Rust 1.90 为最低版本，CI 使用 stable 并以 `--locked` 构建。
-2. Windows 首次在 `%LOCALAPPDATA%\\UnaSeller\\api-config.json` 保存 `DATABASE_URL`、`SUPABASE_URL`、`SUPABASE_PUBLISHABLE_KEY`（参考[后端说明](../../backend/README.md)）；以后重新下载 Go API 不再重填。执行 `go run ./cmd/api migrate`（仅未迁移时），然后 `go run ./cmd/api`。
+2. Windows 首次在 `%LOCALAPPDATA%\\UnaSeller\\api-config.json` 保存 `DATABASE_URL`、`SUPABASE_URL`、`SUPABASE_PUBLISHABLE_KEY`（参考[后端说明](../../backend/README.md)）；以后重新下载 Go API 不再重填。在 `backend/` 下确认连接的是隔离开发库。需要初始化该库时执行 `go run ./cmd/api migrate`，然后执行 `go run ./cmd/api` 启动服务。
 3. 在 Supabase Dashboard 的 **Authentication → Users** 创建/邀请一个允许登录的邮箱账号，确认邮箱和密码可用。桌面端内置的 `VITE_SUPABASE_URL` 和 `VITE_SUPABASE_PUBLISHABLE_KEY` 默认指向本仓库的 Supabase 项目，切换项目时必须同时修改构建环境与 CSP。
 4. 在 `apps/desktop/` 执行 `npm ci`、`npm run tauri:dev`（仅源码开发时需要 Rust/Tauri 工具链；使用 CI 产物时不需要）；用邮箱密码登录后进入采集箱。
 5. 桌面采集箱请求 `GET /api/v1/collections` 和详情 `GET /api/v1/collections/{id}`；列表如果为空会明确显示“这里还没有商品”，**不会伪造演示记录**。
 6. **开发模式**（`tauri:dev`）默认访问 `http://127.0.0.1:8787`；**正式打包版本**默认访问 `https://mkd.186512.xyz`（云端上线后才可用）。可用 `VITE_API_BASE_URL` 在构建时显式覆盖；这是**构建时**选项，不是安装后动态设置。Tauri CSP 只放行本地 API 和准确的云 API 域名，更换域名仍需同步修改 CSP 与 Go CORS。不要将数据库 URL、密码、服务端 owner ID 或密钥放进 Vite 环境变量。
+
+## UNA UI Lab（仅开发预览）
+
+在 `apps/desktop` 执行 `npm ci`、`npm run dev`，打开 http://127.0.0.1:1420/ui-lab.html 。无需启动Go API、登录或连接真实店铺；只操作虚构示例状态。可检查基础Token、按钮、表单、状态、图标、窄容器与键盘焦点/减少动效。此页面独立于正式入口，`npm run build` 不产出UI Lab；构建后可运行 `node --test tests/uiComponents.test.mjs` 验证组件和产物隔离。DS-04B新增 IconButton、Tooltip、Tabs、SegmentedControl、Dialog 与焦点管理示例：可测试悬停/聚焦、Esc、方向键及Enter/Space、草稿保留、阻止关闭与安全默认焦点。自动测试采用真实组件函数与模拟生命周期/原生API，不能替代真实WebView键盘、焦点约束、读屏、IME和DPI验收。
 
 ## Issue #14 登录说明
 

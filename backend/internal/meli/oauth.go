@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -31,31 +32,47 @@ var ErrSellerOwned = errors.New("seller account already belongs to another user"
 var ErrStoreNotFound = errors.New("store not found")
 
 type Config struct {
-	ClientID            string
-	ClientSecret        string
-	RedirectURI         string
-	PKCE                bool
-	TokenEncryptionKey  string
-	ListingTasksEnabled bool
+	ClientID                          string
+	ClientSecret                      string
+	RedirectURI                       string
+	PKCE                              bool
+	TokenEncryptionKey                string
+	ListingTasksEnabled               bool
+	CopyTasksEnabled                  bool
+	BatchCopyTasksEnabled             bool
+	AfterSalesConversationSyncEnabled bool
+	AfterSalesPackRepliesEnabled      bool
+	AfterSalesClaimRepliesEnabled     bool
+	AfterSalesAnswersEnabled          bool
+	AfterSalesClaimMessagesEnabled    bool
+	AfterSalesClaimActionsEnabled     bool
 	// HTTPClient is optional. A nil value uses the standard restricted client.
 	HTTPClient *http.Client
 }
 
 type Service struct {
-	db               *pgxpool.Pool
-	cipher           *TokenCipher
-	cfg              Config
-	client           *http.Client
-	authorizeURL     string
-	apiURL           string
-	refreshGroup     singleflight.Group
-	orderRequests    orderRequestGate
-	orderNextRequest time.Time
-	orderNextSearch  time.Time
-	orderRetryUntil  time.Time
-	probeMu          sync.Mutex
-	probeNext        map[string]time.Time
-
+	batchWorker             atomic.Pointer[context.Context]
+	copyWorkerAccess        *copyAccessPolicy
+	copyControl             *copyControlRuntime
+	copyBatchUnavailable    atomic.Bool
+	db                      *pgxpool.Pool
+	cipher                  *TokenCipher
+	cfg                     Config
+	client                  *http.Client
+	authorizeURL            string
+	apiURL                  string
+	refreshGroup            singleflight.Group
+	orderRequests           orderRequestGate
+	orderNextRequest        time.Time
+	orderNextSearch         time.Time
+	orderRetryUntil         time.Time
+	importSourceRequests    importSourceRequestGate
+	probeMu                 sync.Mutex
+	probeNext               map[string]time.Time
+	modeAutoSlots           chan struct{}
+	listingWorkerRequests   listingWorkerRequestGate
+	priceAutomationGate     listingWorkerRequestGate
+	priceAutomationReads    priceAutomationReadGroup
 	sharedOrderCoordination bool
 }
 
@@ -63,11 +80,18 @@ type Store struct {
 	ID                       string               `json:"id"`
 	SellerID                 string               `json:"seller_id"`
 	Nickname                 string               `json:"nickname"`
+	DisplayName              string               `json:"display_name"`
 	Status                   string               `json:"status"`
 	TokenExpiresAt           *time.Time           `json:"token_expires_at,omitempty"`
 	UpdatedAt                time.Time            `json:"updated_at"`
 	Marketplaces             []Marketplace        `json:"marketplaces"`
 	MarketsStatus            string               `json:"marketplaces_status"`
+	OperationMode            string               `json:"operation_mode"`
+	ListingMode              string               `json:"listing_mode"`
+	OperationModeStatus      string               `json:"operation_mode_status"`
+	OperationModeCheckedAt   *time.Time           `json:"operation_mode_checked_at,omitempty"`
+	OperationModeRetryAt     *time.Time           `json:"operation_mode_retry_at,omitempty"`
+	FTISubtype               string               `json:"fti_subtype"` // Reserved: subtype recognition not implemented.
 	PublicationMode          string               `json:"publication_mode"`
 	PublicationModeCheckedAt *time.Time           `json:"publication_mode_checked_at,omitempty"`
 	PublicationEvidence      *PublicationEvidence `json:"publication_evidence,omitempty"`
@@ -94,12 +118,13 @@ func NewService(db *pgxpool.Pool, cfg Config) (*Service, error) {
 		client = &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	return &Service{
-		db:           db,
-		cipher:       c,
-		cfg:          cfg,
-		client:       client,
-		authorizeURL: authorizeEndpoint,
-		apiURL:       apiEndpoint,
+		db:            db,
+		cipher:        c,
+		cfg:           cfg,
+		client:        client,
+		authorizeURL:  authorizeEndpoint,
+		apiURL:        apiEndpoint,
+		modeAutoSlots: make(chan struct{}, 4),
 	}, nil
 }
 
@@ -315,10 +340,10 @@ func (s *Service) Complete(ctx context.Context, state, code, providerError strin
  marketplaces_checked_at=EXCLUDED.marketplaces_checked_at,
  refresh_lock=NULL,refresh_lease_until=NULL
  WHERE app.meli_store_connections.owner_user_id=EXCLUDED.owner_user_id
- RETURNING id::text,seller_id,COALESCE(nickname,''),status,access_token_expires_at,
+ RETURNING id::text,seller_id,COALESCE(nickname,''),COALESCE(display_name,''),status,access_token_expires_at,
  updated_at,marketplaces_status,marketplaces`,
 		owner, sid, seller.Nickname, access, refresh, token.ExpiresIn, string(marketplacesJSON), mappingStatus).Scan(
-		&out.ID, &out.SellerID, &out.Nickname, &out.Status,
+		&out.ID, &out.SellerID, &out.Nickname, &out.DisplayName, &out.Status,
 		&out.TokenExpiresAt, &out.UpdatedAt, &out.MarketsStatus, &marketplacesJSON)
 	if err == nil {
 		err = json.Unmarshal(marketplacesJSON, &out.Marketplaces)
@@ -332,35 +357,57 @@ func (s *Service) Complete(ctx context.Context, state, code, providerError strin
 	if _, err := tx.Exec(ctx, `DELETE FROM app.meli_cbt_c0_evidence WHERE store_id=$1::uuid AND owner_user_id=$2::uuid`, out.ID, owner); err != nil {
 		return Store{}, err
 	}
+	auth := AuthorizedStore{
+		SellerID: sid, AccessToken: token.AccessToken, Markets: out.Marketplaces,
+		Verified: out.MarketsStatus == "verified", accessCipher: access, marketsJSON: marketplacesJSON,
+	}
+	// New credentials fence old mode attempts and reset their retry budget.
+	// Keep valid evidence and NEVER remove the common live C0 read lease.
+	modeTx, modeErr := tx.Begin(ctx)
+	if modeErr == nil {
+		_, modeErr = modeTx.Exec(ctx, `DELETE FROM app.meli_store_mode_checks
+ WHERE store_id=$1::uuid AND owner_user_id=$2::uuid AND state<>'verified'`, out.ID, owner)
+		if modeErr == nil {
+			modeErr = modeTx.Commit(ctx)
+		} else {
+			_ = modeTx.Rollback(ctx)
+		}
+	}
+	if modeErr != nil {
+		log.Print("independent store mode retry reset unavailable after grant")
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Store{}, err
 	}
 	out.PublicationMode = publicationUnverified
-	// The grant is already committed. Optional C0 failure must not make
-	// authorization appear to have failed or cause code replay.
-	if out.MarketsStatus == "verified" && len(out.Marketplaces) > 0 {
-		proof, probeErr := s.probeAfterAuthorization(ctx, owner, out.ID, AuthorizedStore{
-			SellerID: sid, AccessToken: token.AccessToken,
-			Markets: out.Marketplaces, Verified: true,
-			accessCipher: access, marketsJSON: marketplacesJSON,
-		})
+	// Retain the original C0 publication probe contract. Its actual GET
+	// observation may also complete the independent lease without a fourth GET.
+	if auth.Verified && len(auth.Markets) > 0 {
+		proof, probeErr := s.probeAfterAuthorization(ctx, owner, out.ID, auth)
 		if probeErr == nil {
 			out.PublicationMode = proof.Mode
 			out.PublicationModeCheckedAt = &proof.CheckedAt
 			out.PublicationEvidence = &proof
 		} else {
-			log.Printf("CBT C0 automatic authorization probe failed: %v; manual check remains available", probeErr)
+			log.Printf("CBT C0 automatic authorization probe failed: %v; original manual route remains available", probeErr)
 		}
 	}
+	record, modeErr := readStoreModeRecord(ctx, s.db, owner, out.ID)
+	if modeErr != nil {
+		log.Print("independent store mode readback unavailable after grant")
+	}
+	applyStoreModes(&out, owner, record)
 	return out, nil
 }
 
 func (s *Service) List(ctx context.Context, owner string) ([]Store, error) {
-	rows, err := s.db.Query(ctx, `SELECT c.id::text,c.seller_id,COALESCE(c.nickname,''),c.status,c.access_token_expires_at,
+	rows, err := s.db.Query(ctx, `SELECT c.id::text,c.seller_id,COALESCE(c.nickname,''),COALESCE(c.display_name,''),c.status,c.access_token_expires_at,
  c.updated_at,c.marketplaces_status,c.marketplaces,
- COALESCE(p.publication_mode,'undetermined'),p.checked_at,p.evidence
+ COALESCE(p.publication_mode,'undetermined'),p.checked_at,p.evidence,
+ COALESCE(m.scope_key,''),COALESCE(m.evidence_version,0),COALESCE(m.state,''),COALESCE(m.attempt_count,0),m.lease_until,m.retry_at,m.checked_at,m.sites
  FROM app.meli_store_connections c
  LEFT JOIN app.meli_cbt_c0_evidence p ON p.store_id=c.id AND p.owner_user_id=c.owner_user_id
+ LEFT JOIN app.meli_store_mode_checks m ON m.store_id=c.id AND m.owner_user_id=c.owner_user_id
  WHERE c.owner_user_id=$1::uuid ORDER BY c.updated_at DESC,c.id`, owner)
 	if err != nil {
 		return nil, err
@@ -370,9 +417,11 @@ func (s *Service) List(ctx context.Context, owner string) ([]Store, error) {
 	for rows.Next() {
 		var st Store
 		var marketJSON, proofJSON []byte
-		if err = rows.Scan(&st.ID, &st.SellerID, &st.Nickname, &st.Status,
+		var modeRecord storeModeRecord
+		if err = rows.Scan(&st.ID, &st.SellerID, &st.Nickname, &st.DisplayName, &st.Status,
 			&st.TokenExpiresAt, &st.UpdatedAt, &st.MarketsStatus, &marketJSON,
-			&st.PublicationMode, &st.PublicationModeCheckedAt, &proofJSON); err != nil {
+			&st.PublicationMode, &st.PublicationModeCheckedAt, &proofJSON,
+			&modeRecord.scopeKey, &modeRecord.version, &modeRecord.state, &modeRecord.attemptCount, &modeRecord.leaseUntil, &modeRecord.retryAt, &modeRecord.checkedAt, &modeRecord.sitesJSON); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal(marketJSON, &st.Marketplaces); err != nil {
@@ -390,6 +439,7 @@ func (s *Service) List(ctx context.Context, owner string) ([]Store, error) {
 			st.PublicationModeCheckedAt = nil
 			st.PublicationEvidence = nil
 		}
+		applyStoreModes(&st, owner, modeRecord)
 		if st.Status == "connected" && st.TokenExpiresAt != nil && !st.TokenExpiresAt.After(time.Now()) {
 			st.Status = "token_expired"
 		}

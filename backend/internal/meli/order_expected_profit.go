@@ -1,9 +1,6 @@
 package meli
 
-import (
-	"math/big"
-	"time"
-)
+import "time"
 
 // ConfirmedExpectedUSDNet is the observed order-level expected net in Seller
 // Center, never a settlement receipt or a number derived from a fee subtotal.
@@ -48,18 +45,12 @@ func EstimateProfitFromBillingNet(net BillingEstimatedUSDNet, fx ProfitFXRate, p
 }
 
 func estimateProfitWithSource(amount, source, risk string, observedAt time.Time, kind string, fx ProfitFXRate, purchaseCNY, packingCNY string) (ExpectedOrderProfitUSD, error) {
-	profit, err := calculateProfitUSD(amount, fx, purchaseCNY, packingCNY)
+	profit, profitCNY, err := calculateProfitAmounts(amount, fx, purchaseCNY, packingCNY)
 	if err != nil {
 		return ExpectedOrderProfitUSD{}, err
 	}
-	// Calculate directly in CNY before rounding, not from rounded USD profit.
-	usd, _ := ratOf(amount)
-	rate, _ := ratOf(fx.CNYPerUSD)
-	purchase, _ := ratOf(purchaseCNY)
-	packing, _ := ratOf(packingCNY)
-	cny := new(big.Rat).Sub(new(big.Rat).Mul(usd, rate), new(big.Rat).Add(purchase, packing))
 	return ExpectedOrderProfitUSD{
-		ProfitCNY:          fixedPoint(roundRatio(cny, 100), 2),
+		ProfitCNY:          profitCNY,
 		EstimatedProfitUSD: profit,
 		NetSource:          source,
 		NetRisk:            risk,

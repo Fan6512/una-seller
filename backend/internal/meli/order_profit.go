@@ -125,25 +125,36 @@ type OrderProfitCalculation struct {
 	FX            ProfitFXRate `json:"fx"`
 }
 
-// CalculateOrderProfit calculates net USD converted at the order's locked
-// accounting rate, less the verified procurement and packing costs.
-func CalculateOrderProfit(net ConfirmedOrderProfitUSDNet, fx ProfitFXRate, purchaseCNY, packingCNY string) (OrderProfitCalculation, error) {
-	if net.Source != OrderProfitNetSellerCenter || net.ObservedAt.IsZero() {
-		return OrderProfitCalculation{}, ErrProfitInputsInvalid
-	}
-	base, err := calculateProfitUSD(net.Amount, fx, purchaseCNY, packingCNY)
+// calculateProfitAmounts is the shared exact arithmetic core for FIN-02A and
+// FIN-02B. Evidence validation remains in each caller; arithmetic and rounding
+// must not diverge between expected and Seller Center-confirmed order totals.
+func calculateProfitAmounts(amount string, fx ProfitFXRate, purchaseCNY, packingCNY string) (EstimatedProfitUSD, string, error) {
+	base, err := calculateProfitUSD(amount, fx, purchaseCNY, packingCNY)
 	if err != nil {
-		return OrderProfitCalculation{}, err
+		return EstimatedProfitUSD{}, "", err
 	}
-	usd, _ := ratOf(net.Amount)
+	usd, _ := ratOf(amount)
 	rate, _ := ratOf(fx.CNYPerUSD)
 	purchase, _ := ratOf(purchaseCNY)
 	packing, _ := ratOf(packingCNY)
 	cny := new(big.Rat).Sub(new(big.Rat).Mul(usd, rate), new(big.Rat).Add(purchase, packing))
+	return base, fixedPoint(roundRatio(cny, 100), 2), nil
+}
+
+// CalculateOrderProfit validates the legacy Seller Center net evidence, then
+// delegates all profit arithmetic to the shared FIN-02A/FIN-02B core.
+func CalculateOrderProfit(net ConfirmedOrderProfitUSDNet, fx ProfitFXRate, purchaseCNY, packingCNY string) (OrderProfitCalculation, error) {
+	if net.Source != OrderProfitNetSellerCenter || net.ObservedAt.IsZero() {
+		return OrderProfitCalculation{}, ErrProfitInputsInvalid
+	}
+	base, profitCNY, err := calculateProfitAmounts(net.Amount, fx, purchaseCNY, packingCNY)
+	if err != nil {
+		return OrderProfitCalculation{}, err
+	}
 	return OrderProfitCalculation{
 		NetUSD:        base.NetUSD,
 		ProfitUSD:     base.ProfitUSD,
-		ProfitCNY:     fixedPoint(roundRatio(cny, 100), 2),
+		ProfitCNY:     profitCNY,
 		MarginPercent: base.MarginPercent,
 		FX:            fx,
 	}, nil

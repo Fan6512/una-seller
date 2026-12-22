@@ -13,6 +13,7 @@ import (
 	"github.com/Fan6512/una-seller/backend/internal/aicore"
 	"github.com/Fan6512/una-seller/backend/internal/cbtcategory"
 	"github.com/Fan6512/una-seller/backend/internal/collections"
+	"github.com/Fan6512/una-seller/backend/internal/media"
 	"github.com/Fan6512/una-seller/backend/internal/meli"
 )
 
@@ -40,6 +41,10 @@ func HandlerWithCategoryDictionary(store *collections.Store, verifier IdentityVe
 }
 
 func HandlerWithAccountServices(store *collections.Store, verifier IdentityVerifier, storeService *meli.Service, translator *TranslationService, dictionary *cbtcategory.Reader, aiCopy *AICopyService, accounts *AccountServices) http.Handler {
+	return HandlerWithMediaAssets(store, verifier, storeService, translator, dictionary, aiCopy, accounts, nil)
+}
+
+func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier, storeService *meli.Service, translator *TranslationService, dictionary *cbtcategory.Reader, aiCopy *AICopyService, accounts *AccountServices, assets *media.AssetService) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/healthz", Handler())
 	// Public, read-only signed updater manifest. No account or store tokens involved.
@@ -51,6 +56,9 @@ func HandlerWithAccountServices(store *collections.Store, verifier IdentityVerif
 	mux.HandleFunc("/api/v1/products", api.ownProducts)
 	mux.HandleFunc("/api/v1/products/", api.ownProductDetail)
 	mux.HandleFunc("/api/v1/products/{id}/publication", api.productPublication(storeService))
+	mux.HandleFunc("/api/v1/products/{id}/copy-images", api.copyImageRoute(storeService, assets, false))
+	mux.HandleFunc("/api/v1/products/{id}/copy-images/upload", api.copyImageRoute(storeService, assets, true))
+	mux.HandleFunc("/api/v1/products/media-assets/{asset}/signed-read", api.mediaSignedRead(assets))
 	mux.HandleFunc("/api/v1/products/ai-copy", api.aiCopyHandler())
 	mux.HandleFunc("/api/v1/account/service-configs", api.accountServiceConfigs(accounts))
 	mux.HandleFunc("/api/v1/account/service-configs/", api.accountServiceConfigAction(accounts))
@@ -58,6 +66,7 @@ func HandlerWithAccountServices(store *collections.Store, verifier IdentityVerif
 	mux.HandleFunc("/api/v1/product-groups", api.productGroups)
 	mux.HandleFunc("/api/v1/product-groups/", api.productGroups)
 	s := storeAPI{auth: api, service: storeService, translator: translator, categoryDictionary: dictionary, accounts: accounts}
+	mux.HandleFunc("/api/v1/account/store-site-visibility", s.storeSiteVisibility)
 	if translator != nil {
 		s.localizeCategoryAttributes = func(ctx context.Context, rules meli.CategoryRules) map[string]string {
 			return translator.translateCategoryRules(ctx, rules)
@@ -66,6 +75,17 @@ func HandlerWithAccountServices(store *collections.Store, verifier IdentityVerif
 	mux.HandleFunc("/api/v1/stores/order-title-translations", s.orderTitleTranslations)
 	mux.HandleFunc("/api/v1/categories/predict", s.predictCBTCategory)
 	mux.HandleFunc("/api/v1/stores/cbt-category-attributes", s.cbtCategoryRules)
+	mux.HandleFunc("/api/v1/stores/copy-tasks", api.copyTaskRoute(storeService, "start"))
+	mux.HandleFunc("/api/v1/stores/copy-tasks/{task}", api.copyTaskRoute(storeService, "status"))
+	mux.HandleFunc("/api/v1/stores/copy-tasks/{task}/cancel", api.copyTaskRoute(storeService, "cancel"))
+	mux.HandleFunc("POST /api/v1/stores/copy-batches", api.copyBatchRoute(storeService, "create"))
+	mux.HandleFunc("GET /api/v1/stores/copy-batches", api.copyBatchHistoryRoute(storeService))
+	mux.HandleFunc("GET /api/v1/stores/copy-batches/capabilities", api.copyBatchCapabilitiesRoute(storeService))
+	mux.HandleFunc("/api/v1/stores/copy-batches/{batch}", api.copyBatchRoute(storeService, "status"))
+	mux.HandleFunc("/api/v1/stores/copy-batches/{batch}/cancel", api.copyBatchRoute(storeService, "cancel"))
+	mux.HandleFunc("/api/v1/stores/copy-batches/{batch}/pause", api.copyBatchRoute(storeService, "pause"))
+	mux.HandleFunc("/api/v1/stores/copy-batches/{batch}/resume", api.copyBatchRoute(storeService, "resume"))
+	mux.HandleFunc("POST /api/v1/stores/copy-batches/{batch}/continue", api.copyBatchContinueRoute(storeService))
 	mux.HandleFunc("/api/v1/stores", s.stores)
 	mux.HandleFunc("/api/v1/stores/operations-summary", s.operationsSummary)
 	mux.HandleFunc("/api/v1/stores/oauth/start", s.start)
@@ -91,6 +111,10 @@ func HandlerWithAccountServices(store *collections.Store, verifier IdentityVerif
 				if (strings.HasPrefix(r.URL.Path, "/api/v1/collections") && allowedAppOrigin(origin)) ||
 					strings.HasPrefix(r.URL.Path, "/api/v1/products") || strings.HasPrefix(r.URL.Path, "/api/v1/product-groups") || strings.HasPrefix(r.URL.Path, "/api/v1/account/") {
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+				} else if isStoreDisplayNamePath(r.URL.Path) {
+					// Store aliases are a desktop-only write; extension origins were
+					// rejected above and must never receive PATCH permission.
+					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
 				} else {
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 				}
@@ -107,6 +131,15 @@ func HandlerWithAccountServices(store *collections.Store, verifier IdentityVerif
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func isStoreDisplayNamePath(path string) bool {
+	part, ok := strings.CutPrefix(path, "/api/v1/stores/")
+	if !ok {
+		return false
+	}
+	parts := strings.Split(part, "/")
+	return len(parts) == 2 && parts[0] != "" && parts[1] == "display-name"
 }
 
 func timedStoreRoute(method, path string) bool {

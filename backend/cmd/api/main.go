@@ -7,13 +7,16 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Fan6512/una-seller/backend/internal/cbtcategory"
 	"github.com/Fan6512/una-seller/backend/internal/collections"
 	"github.com/Fan6512/una-seller/backend/internal/httpapi"
+	"github.com/Fan6512/una-seller/backend/internal/media"
 	"github.com/Fan6512/una-seller/backend/internal/meli"
 	"github.com/Fan6512/una-seller/backend/internal/notifications"
 	"github.com/Fan6512/una-seller/backend/migrations"
@@ -21,6 +24,16 @@ import (
 )
 
 func main() {
+	batchRequested, batchErr := batchCopyRequested(os.Getenv("UNA_SELLER_BATCH_COPY_TASKS_ENABLED"))
+	if batchErr != nil {
+		log.Printf("batch copy remains disabled: %v", batchErr)
+	}
+	copyControl, copyControlErr := meli.ParseCopyControlConfig(os.Getenv, isolatedBatchBuild)
+	if copyControlErr != nil {
+		// Fixed, non-sensitive reason only; never echo configured values.
+		log.Printf("copy control disabled: %v", copyControlErr)
+	}
+	formalBatch := copyControlErr == nil && copyControl.Configured && copyControl.Mode != "off"
 	translator := configuredTranslator()
 	dictionaryDir := os.Getenv("CBT_CATEGORY_DICTIONARY_DIR")
 	if len(os.Args) > 1 && os.Args[1] == "cbt-categories" {
@@ -36,6 +49,15 @@ func main() {
 		log.Fatalf("local API configuration: %v", err)
 	}
 	dsn := configValue("DATABASE_URL", local.DatabaseURL)
+	if len(os.Args) > 1 && os.Args[1] == "copy-session-preflight" {
+		if len(os.Args) != 3 {
+			log.Fatal("usage: api copy-session-preflight inspect|direct|verified_session")
+		}
+		if err := runCopySessionPreflight(dsn, os.Args[2]); err != nil {
+			log.Fatal(err) // probe reports only stage names, never connection errors or DSN
+		}
+		return
+	}
 	supabaseURL := configValue("SUPABASE_URL", local.SupabaseURL)
 	publishableKey := configValue("SUPABASE_PUBLISHABLE_KEY", local.SupabasePublishableKey)
 	if len(os.Args) > 1 && os.Args[1] == "migrate" {
@@ -81,23 +103,60 @@ func main() {
 		defer store.DB.Close()
 	}
 	var meliService *meli.Service
+	// Formal ON/DRAIN own the request decision; OAuth/schema/runtime
+	// readiness still gate startup. Invalid formal config never falls back.
+	copyTasksRequested := copyTasksRequestedForControl(os.Getenv("UNA_SELLER_COPY_TASKS_ENABLED") == "1", copyControl, copyControlErr)
 	id, secret, redirect, key := os.Getenv("MELI_CLIENT_ID"), os.Getenv("MELI_CLIENT_SECRET"), os.Getenv("MELI_REDIRECT_URI"), os.Getenv("MELI_TOKEN_ENCRYPTION_KEY")
 	if strings.TrimSpace(id+secret+redirect+key) != "" {
 		if store == nil {
 			log.Fatal("Mercado Libre OAuth needs configured database and Supabase Auth")
 		}
 		meliService, err = meli.NewService(store.DB, meli.Config{
-			ClientID:            id,
-			ClientSecret:        secret,
-			RedirectURI:         redirect,
-			TokenEncryptionKey:  key,
-			ListingTasksEnabled: os.Getenv("MELI_LISTING_SYNC_WORKER_ENABLED") == "1",
-			PKCE:                os.Getenv("MELI_PKCE_ENABLED") == "1",
+			ClientID:                          id,
+			ClientSecret:                      secret,
+			RedirectURI:                       redirect,
+			TokenEncryptionKey:                key,
+			ListingTasksEnabled:               os.Getenv("MELI_LISTING_SYNC_WORKER_ENABLED") == "1",
+			CopyTasksEnabled:                  copyTasksRequested,
+			BatchCopyTasksEnabled:             batchRequested || formalBatch,
+			AfterSalesPackRepliesEnabled:      os.Getenv("MELI_AFTER_SALES_PACK_REPLIES_ENABLED") == "1",
+			AfterSalesClaimRepliesEnabled:     os.Getenv("MELI_AFTER_SALES_CLAIM_REPLIES_ENABLED") == "1",
+			AfterSalesAnswersEnabled:          os.Getenv("MELI_AFTER_SALES_ANSWERS_ENABLED") == "1",
+			AfterSalesClaimMessagesEnabled:    os.Getenv("MELI_AFTER_SALES_CLAIM_MESSAGES_ENABLED") == "1",
+			AfterSalesClaimActionsEnabled:     os.Getenv("MELI_AFTER_SALES_CLAIM_ACTIONS_ENABLED") == "1",
+			AfterSalesConversationSyncEnabled: os.Getenv("MELI_AFTER_SALES_CONVERSATION_SYNC_ENABLED") == "1",
+			PKCE:                              os.Getenv("MELI_PKCE_ENABLED") == "1",
 		})
 		if err != nil {
 			log.Fatalf("invalid Mercado Libre OAuth config: %v", err)
 		}
+		if copyControlErr == nil && copyControl.Configured {
+			if err := meliService.ConfigureCopyControl(copyControl); err != nil {
+				log.Printf("copy control disabled: %v", err)
+				meliService.DisableCopyTasks()
+				copyTasksRequested = false
+			}
+		}
 	}
+	copyTasksSchemaReady := false
+	if copyTasksRequested && meliService != nil {
+		check, stopCheck := context.WithTimeout(context.Background(), 5*time.Second)
+		schemaErr := meliService.CheckCopyTaskSchema(check)
+		stopCheck()
+		if schemaErr != nil {
+			log.Printf("product copy disabled: required schema preflight failed: %v", schemaErr)
+		} else {
+			copyTasksSchemaReady = true
+		}
+	} else if copyTasksRequested {
+		log.Print("product copy disabled: Mercado Libre OAuth service is unavailable")
+	}
+	var disableCopyTasks func()
+	if meliService != nil {
+		disableCopyTasks = meliService.DisableCopyTasks
+	}
+	copyTasksEnabled := applyCopyTasksStartupGate(copyTasksRequested, meliService != nil, copyTasksSchemaReady, disableCopyTasks)
+
 	if billingPackGroupCommand {
 		if store == nil || os.Getenv("UNA_SELLER_BILLING_PACK_GROUP_PROBE_ENABLED") != "1" {
 			log.Fatal("pack group diagnostic requires configured database and explicit operator enablement")
@@ -195,25 +254,10 @@ func main() {
 	}
 	if meliService != nil && meliService.ListingTasksEnabled() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		var ready bool
-		err := store.DB.QueryRow(ctx, `SELECT to_regclass('app.meli_listing_tasks') IS NOT NULL
-			AND to_regclass('app.meli_listing_task_items') IS NOT NULL
-			AND to_regclass('app.meli_listing_sync_runs') IS NOT NULL
-			AND to_regclass('app.meli_listing_sync_run_tasks') IS NOT NULL
-			AND EXISTS (
-				SELECT 1 FROM information_schema.columns
-				WHERE table_schema='app' AND table_name='meli_listing_tasks'
-				AND column_name='incomplete_scan_retries' AND data_type='integer'
-			)
-			AND NOT EXISTS (
-				SELECT 1 FROM pg_constraint
-				WHERE conrelid=to_regclass('app.meli_listing_tasks') AND contype='c'
-				AND pg_get_constraintdef(oid) ILIKE '%scan_restarts%'
-				AND (pg_get_constraintdef(oid) ILIKE '%<= 3%' OR pg_get_constraintdef(oid) ILIKE '%BETWEEN 0 AND 3%')
-			)`).Scan(&ready)
+		err := meliService.CheckListingTaskSchema(ctx)
 		cancel()
-		if err != nil || !ready {
-			log.Fatal("background listing sync enabled but migrations 0028/0029 final schema is not ready; reset unpublished task tables before migrate if needed")
+		if err != nil {
+			log.Fatal("background listing sync enabled but required migrations 0028/0029/0035 final schema is not ready")
 		}
 		go meliService.RunListingWorker(context.Background(), log.Default())
 	}
@@ -239,7 +283,11 @@ func main() {
 	if accounts == nil && os.Getenv("UNA_SELLER_CLOUD") == "1" {
 		log.Print("WARNING: account AI/translation key management is disabled: UNA_SELLER_SERVICE_CREDENTIALS_KEY is not configured")
 	}
-	handler := httpapi.HandlerWithAccountServices(store, verifier, meliService, translator, dictionary, aiCopy, accounts)
+	mediaAssets, err := configuredMediaAssets(db)
+	if err != nil {
+		log.Fatalf("media storage startup rejected: %v", err)
+	}
+	handler := httpapi.HandlerWithMediaAssets(store, verifier, meliService, translator, dictionary, aiCopy, accounts, mediaAssets)
 	if os.Getenv("MELI_COMPENSATION_ENABLED") == "1" && os.Getenv("MELI_WEBHOOK_ENABLED") != "1" {
 		log.Fatal("compensation requires the enabled notification worker")
 	}
@@ -253,7 +301,8 @@ func main() {
 		if err != nil {
 			log.Fatal("shared order coordination unavailable: ", err)
 		}
-		inbox := notifications.PostgresInbox{DB: db}
+		observations := notifications.NewReceiptObservations()
+		inbox := notifications.PostgresInbox{DB: db, Observations: observations}
 		topics, err := notifications.ParseEnabledTopics(os.Getenv("MELI_WEBHOOK_TOPICS"))
 		if err != nil {
 			log.Fatal(err)
@@ -285,6 +334,9 @@ func main() {
 		mux.Handle(notifications.Path, receiver)
 		mux.Handle("/", handler)
 		handler = mux
+		// The receipt reporter is independent of admission and resource work.
+		// A separate logger avoids sharing the default logger's mutex.
+		go observations.Run(context.Background(), log.New(log.Writer(), log.Prefix(), log.Flags()))
 		go worker.Run(context.Background(), log.Default())
 		if os.Getenv("MELI_COMPENSATION_ENABLED") == "1" {
 			checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -299,6 +351,34 @@ func main() {
 			go inbox.RunCompensation(context.Background(), id, log.Default(), meliService.SearchDiscoveryOrders)
 		}
 	}
+	// Receipt recovery is independent of notification ingestion and send switches.
+	recoveryEnabled := os.Getenv("MELI_AFTER_SALES_RECEIPT_RECOVERY_ENABLED") == "1"
+	if (os.Getenv("MELI_AFTER_SALES_ANSWERS_ENABLED") == "1" || os.Getenv("MELI_AFTER_SALES_PACK_REPLIES_ENABLED") == "1" || os.Getenv("MELI_AFTER_SALES_CLAIM_REPLIES_ENABLED") == "1" || os.Getenv("MELI_AFTER_SALES_CLAIM_ACTIONS_ENABLED") == "1") && !recoveryEnabled {
+		log.Fatal("after-sales sending requires receipt recovery")
+	}
+	if recoveryEnabled {
+		if db == nil || meliService == nil {
+			log.Fatal("receipt recovery requires database and Mercado Libre OAuth")
+		}
+		checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, err := db.Exec(checkCtx, "SELECT state,attempt,checks,source_hash,content_hash,retry_at,check_reason,manual_checks,last_manual_check_at,last_manual_check_state FROM app.after_sales_replies LIMIT 0")
+		if err == nil && os.Getenv("MELI_WEBHOOK_ENABLED") != "1" {
+			err = meliService.EnableSharedOrderCoordination(checkCtx)
+		}
+		checkCancel()
+		if err != nil {
+			log.Fatal("receipt recovery schema or coordination unavailable")
+		}
+		go func() {
+			ticker := time.NewTicker(time.Minute)
+			defer ticker.Stop()
+			for range ticker.C {
+				if err := meliService.RecoverReply(context.Background()); err != nil && !errors.Is(err, meli.ErrReplyUnknown) {
+					log.Print("after-sales receipt recovery failed")
+				}
+			}
+		}()
+	}
 	// Independent public reference data; never on the notification ACK path.
 	if db != nil && os.Getenv("UNA_SELLER_DAILY_FX_ENABLED") == "1" {
 		go meli.RunDailyFX(context.Background(), db, log.Default())
@@ -311,6 +391,63 @@ func main() {
 			log.Print("billing collector disabled: Mercado Libre OAuth unavailable")
 		}
 	}
+	var imageWorker *media.CopyImageWorker
+	if os.Getenv("UNA_SELLER_COPY_IMAGE_WORKER_ENABLED") == "1" {
+		switch {
+		case !copyTasksEnabled:
+			log.Print("copy image worker disabled: product copy service is unavailable")
+		case mediaAssets == nil:
+			log.Print("copy image worker disabled: media storage is unavailable")
+		default:
+			candidate, workerErr := media.NewCopyImageWorker(db, mediaAssets)
+			if workerErr != nil {
+				log.Printf("copy image worker disabled: configuration rejected: %v", workerErr)
+				break
+			}
+			checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			workerErr = candidate.CheckSchema(checkCtx)
+			checkCancel()
+			if workerErr != nil {
+				log.Printf("copy image worker disabled: required image schema unavailable: %v", workerErr)
+			} else {
+				imageWorker = candidate
+			}
+		}
+	}
 	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
-	log.Fatal(server.ListenAndServe())
+	// Copy stays opt-in until image processing and product readiness are
+	// delivered. A normal startup never creates a copy task.
+	if !copyTasksEnabled {
+		log.Print("product copy workers not started: copy is disabled or required schema is unavailable")
+		log.Fatal(server.ListenAndServe())
+	}
+	workerCtx, stopWorker := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopWorker()
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		meliService.RunCopyWorker(workerCtx, log.Default())
+	}()
+	imageDone := make(chan struct{})
+	if imageWorker != nil {
+		go func() {
+			defer close(imageDone)
+			imageWorker.Run(workerCtx, log.Default())
+		}()
+	} else {
+		close(imageDone)
+	}
+	go func() {
+		<-workerCtx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdown)
+	}()
+	serveErr := server.ListenAndServe()
+	stopWorker()
+	<-workerDone
+	<-imageDone
+	if !errors.Is(serveErr, http.ErrServerClosed) {
+		log.Fatal(serveErr)
+	}
 }

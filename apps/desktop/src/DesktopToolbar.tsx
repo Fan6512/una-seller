@@ -1,0 +1,56 @@
+import { createContext, useContext, useState, type FocusEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import type { StoreConnection } from "./stores";
+import { storeDisplayName } from "./storeDisplayName";
+import { storeToolbarModes } from "./storeModes";
+
+// The toolbar owns layout only. Each business page still owns its selection,
+// authorization, query and draft guard. Standalone pages keep their inline controls.
+const ScopeOutlet = createContext<{ target: HTMLDivElement | null } | null>(null);
+
+export function DesktopToolbarScope({ children, visible = true, inlineClassName }: { children: ReactNode; visible?: boolean; inlineClassName?: string }) {
+  const outlet = useContext(ScopeOutlet);
+  if (!visible) return null;
+  if (!outlet) return inlineClassName ? <div className={inlineClassName}>{children}</div> : <>{children}</>;
+  return outlet.target ? createPortal(children, outlet.target) : null;
+}
+
+// No guessed mode badge: either dimension needs independent evidence.
+export function toolbarStoreLabel(store: StoreConnection) {
+  const name = storeDisplayName(store);
+  const modes = storeToolbarModes(store);
+  return modes ? modes + " · " + name : name;
+}
+
+// Focus can land inside the viewport but underneath its sticky toolbar. Only
+// correct actual business DOM focus; a portaled select, native modal or other
+// overlay must retain its own focus/scroll contract.
+export function revealToolbarFocus(event: FocusEvent<HTMLElement>) {
+  const target = event.target;
+  if (!(target instanceof HTMLElement) || !event.currentTarget.contains(target) ||
+      target.closest("dialog, [role=dialog]")) return;
+  const toolbar = event.currentTarget.closest(".desktop-content")?.querySelector(".desktop-toolbar");
+  if (!toolbar) return;
+  const header = toolbar.getBoundingClientRect(), rect = target.getBoundingClientRect();
+  if (rect.width > 0 && rect.height > 0 && rect.top < header.bottom && rect.bottom > header.top &&
+      rect.left < header.right && rect.right > header.left) {
+    target.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+  }
+}
+
+export default function DesktopToolbar({ pageLabel, task, children }: {
+  pageLabel: string; task?: ReactNode; children: ReactNode;
+}) {
+  const [target, setTarget] = useState<HTMLDivElement | null>(null);
+  return <ScopeOutlet.Provider value={{ target }}>
+    <header className="desktop-toolbar" aria-label="全局工具栏" data-has-task={Boolean(task)}>
+      <div className="desktop-toolbar-context">
+        <div className="desktop-toolbar-scope" ref={setTarget}/>
+        <span key={pageLabel} className="desktop-toolbar-page">{pageLabel}</span>
+      </div>
+      {/* DS-05C / #187 mounts its single real task island here, in normal flow. */}
+      <div className="desktop-toolbar-task">{task}</div>
+    </header>
+    {children}
+  </ScopeOutlet.Provider>;
+}

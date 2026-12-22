@@ -16,6 +16,13 @@ export type ProductPricingFX = {
   observation_day?: string;
 };
 
+export class ProductPricingConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ProductPricingConflictError";
+  }
+}
+
 export type ProductPricingSettings = {
   package_fee_cny: string;
   fx_mode: "auto" | "manual";
@@ -62,7 +69,7 @@ async function request<T>(method: "GET" | "PUT", body?: unknown, signal?: AbortS
   const data = await response.json().catch(() => null) as (T & { error?: string }) | null;
   if (!response.ok) {
     if (response.status === 409) {
-      throw new Error(data?.error || "商品定价设置已在其他位置更新，请重新读取后再保存。");
+      throw new ProductPricingConflictError(data?.error || "商品定价设置已在其他位置更新，请重新读取后再保存。");
     }
     throw new Error(data?.error || "商品定价设置请求失败（HTTP " + response.status + "）");
   }

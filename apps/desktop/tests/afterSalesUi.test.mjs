@@ -1,0 +1,394 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { promisify } from "node:util";
+import { createServer } from "vite";
+import { requireChrome } from "./chromeExecutable.mjs";
+
+const fixture = String.raw`
+import React from "react";
+import { createRoot } from "react-dom/client";
+import AfterSalesPage from "/src/AfterSalesPage.tsx";
+
+const scope = { store_id: "store-a", site_id: "MLM", seller_id: "345", pack_id: "67890" };
+const messages = Array.from({ length: 16 }, (_, i) => ({
+  store_id: scope.store_id, site_id: scope.site_id, seller_id: scope.seller_id,
+  related_id: scope.pack_id, kind: "message", resource_id: String(100 + i),
+  direction: i % 2 || i === 0 ? "incoming" : "outgoing", can_reply: i === 0, body: "模拟消息 " + i,
+}));
+const saved = messages.slice(2);
+const scenario = location.hash.slice(1);
+let refreshSignal;
+const calls = [];
+const unexpected = [];
+const refresh = Promise.withResolvers();
+const api = "/api/v1/stores";
+const sales = api + "/after-sales";
+window.fetch = async (input, init) => {
+  const { pathname, search, searchParams } = new URL(input);
+  const method = init.method;
+  if (method === "GET" && pathname === api && !search) return Response.json({ items: [] });
+  if (method === "GET" && pathname === sales) {
+    if (!calls.length && search === "?kind=claim&limit=50") return Response.json({ items: [] });
+    if (!calls.length && search === "?kind=message&limit=50") return Response.json({ items: [saved[0]] });
+    if (scenario === "leave" && search === "?kind=message&limit=50") {
+      calls.push("list");
+      return Response.json({ items: [saved[0]] });
+    }
+    const query = { ...scope, kind: "message", limit: "50" };
+    if (searchParams.size === Object.keys(query).length && Object.entries(query).every(([k,v]) => searchParams.get(k) === v)) {
+      calls.push("read");
+      if (scenario === "retry" && calls.length === 3) return Response.json({}, { status: 503 });
+      return Response.json({ can_refresh: scenario !== "local", items: calls.length === 1 ? saved : messages });
+    }
+  }
+  if (method === "POST" && pathname === sales + "/refresh" && !search &&
+      init.body === JSON.stringify(scope)) {
+    calls.push("refresh");
+    refreshSignal = init.signal;
+    await refresh.promise;
+    return Response.json(scenario === "blocked"
+      ? { status: "refreshed", reply_unavailable_reason: "conversation_blocked" }
+      : scenario === "partial" ? { status: "refreshed", history_partial: true, history_cursor: "fixture" }
+      : { status: "refreshed" });
+  }
+  unexpected.push(method + " " + pathname + search);
+  throw Error("Unexpected request");
+};
+
+const button = label => [...document.querySelectorAll("button:enabled")]
+  .find(el => el.innerText === label && el.checkVisibility());
+const showing = items => {
+  const rows = [...document.querySelectorAll(".after-sales-record-body")];
+  return rows.length === items.length && rows.every((row,i) => row.checkVisibility() && row.innerText === items[i].body);
+};
+async function expectState(check, sequence, step) {
+  for (let i = 0; i < 150 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  if (!check() || calls.join() !== sequence || unexpected.length)
+    throw Error([step, calls, unexpected, document.body.innerText].join(" | "));
+}
+async function run() {
+  createRoot(document.querySelector("main")).render(React.createElement(AfterSalesPage));
+  await expectState(() => button("售后消息"), "", "tabs");
+  button("售后消息").click();
+  await expectState(() => button("查看本单消息"), "", "list");
+  button("查看本单消息").click();
+  if (scenario === "local") {
+    await expectState(() => showing(saved) && document.body.innerText.includes("仅已保存记录"),
+      "read", "local only");
+    button("售后消息").click();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    await expectState(() => showing(saved) && button("返回消息列表") && !button("补更多历史") &&
+      !button("重试更新"), "read", "active tab keeps local conversation");
+    return;
+  }
+  await expectState(() => showing(saved) && document.body.innerText.includes("正在从美客多补齐"),
+    "read,refresh", "local results during refresh");
+  if (scenario === "leave") {
+    button("返回消息列表").click();
+    const back = () => showing([saved[0]]) && button("查看本单消息") && !button("返回消息列表");
+    await expectState(() => back() && refreshSignal.aborted, "read,refresh,list", "return cancels refresh");
+    refresh.resolve();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    await expectState(() => back() && !document.body.innerText.includes("已从美客多更新"),
+      "read,refresh,list", "late refresh cannot replace list");
+    return;
+  }
+  refresh.resolve();
+  if (scenario === "blocked" || scenario === "partial") {
+    const note = scenario === "blocked" ? "美客多已限制此会话回复" : "暂不提供回复";
+    await expectState(() => showing(messages) && document.body.innerText.includes(note) &&
+      !button("回复") && !document.querySelector('[aria-label="回复编辑"]'),
+      "read,refresh,read", "readable messages without unsafe reply entry");
+    return;
+  }
+  if (scenario === "success") {
+    await expectState(() => showing(messages) && document.body.innerText.includes("已从美客多更新") &&
+      !button("重试读取本地消息"), "read,refresh,read", "successful readback");
+    return;
+  }
+  await expectState(() => showing(saved) && document.body.innerText.includes("仍显示上次记录") &&
+    button("重试读取本地消息"), "read,refresh,read", "failed readback");
+  button("重试读取本地消息").click();
+  await expectState(() => showing(messages) && document.body.innerText.includes("已从美客多更新") &&
+    !button("重试读取本地消息"), "read,refresh,read,read", "read-only retry");
+}
+run().then(() => { document.body.dataset.result = scenario; }).catch(error => { document.body.innerText = error.stack; });
+`;
+
+test("CS-02 conversation page", async (t) => {
+  const chrome = requireChrome();
+  if (!chrome) return t.skip("NOT_RUN: Chrome 未找到，请安装 Chrome 或设置 CHROME_BIN 指向可执行文件");
+  t.diagnostic("Chrome executable: " + chrome);
+  const server = await createServer({
+    server: { host: "127.0.0.1", port: 0, hmr: false },
+    define: { "import.meta.env.VITE_API_BASE_URL": JSON.stringify("http://127.0.0.1") },
+    plugins: [{
+      name: "after-sales-fixture", enforce: "pre",
+      resolveId(id) {
+        if (id === "./auth") return "\0mock-auth";
+        if (id === "/conversation.js") return "\0conversation.js";
+      },
+      load(id) {
+        if (id === "\0conversation.js") return fixture;
+        if (id === "\0mock-auth") return `
+          const signal = new AbortController().signal;
+          export const authLifetime = () => signal;
+          export const getAccessToken = async () => "fixture";
+          export const rejectSession = () => { throw Error("unexpected rejection"); };
+        `;
+      },
+      configureServer(server) {
+        server.middlewares.use(async (req, res, next) => {
+          if (req.url !== "/conversation") return next();
+          res.setHeader("Content-Type", "text/html; charset=utf-8");
+          res.setHeader("Content-Security-Policy", "default-src 'self' 'unsafe-inline' data:; connect-src 'self'");
+          res.end(await server.transformIndexHtml(req.url,
+            '<!doctype html><html><head></head><body><main></main><script type="module" src="/conversation.js"></script></body></html>'));
+        });
+      },
+    }],
+  });
+  const profile = await mkdtemp(join(tmpdir(), "una-after-sales-"));
+  try {
+    await server.listen();
+    for (const [scenario, label] of Object.entries({
+      blocked: "blocked conversation is readable without a reply entry",
+      partial: "partial conversation hides reply and keeps history available",
+      retry: "failed readback keeps saved messages and retries only the GET",
+      success: "successful refresh reads back new messages once",
+      local: "disabled refresh and active tab preserve local conversation",
+      leave: "returning to list cancels refresh and ignores late success",
+    })) {
+      await t.test(label, async () => {
+        const { stdout, stderr } = await promisify(execFile)(chrome, [
+          "--headless", ...(process.platform === "linux" ? ["--no-sandbox"] : []), "--disable-background-networking", "--user-data-dir=" + profile,
+          "--enable-logging=stderr", "--dump-dom", "--virtual-time-budget=10000",
+          "http://127.0.0.1:" + server.httpServer.address().port + "/conversation#" + scenario,
+        ], { timeout: 30000 }).catch(error => {
+          throw new Error("Chrome process failed (" + scenario + "): " + error.message, { cause: error });
+        });
+        assert.ok(stdout.includes('data-result="' + scenario + '"'), stdout.slice(stdout.indexOf("<body"), stdout.indexOf("<body")+600) + stderr.slice(-1200));
+      });
+    }
+  } finally {
+    await server.close();
+    await rm(profile, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+const claimFixture = String.raw`
+import React from "react";
+import { createRoot } from "react-dom/client";
+import { ClaimActions } from "/src/ClaimActions.tsx";
+
+const scenario = location.hash.slice(1);
+const item = { store_id: "store-claim", site_id: "MLM", seller_id: "345", resource_id: "900", kind: "claim", can_claim_actions: scenario !== "disabled" };
+const scope = { store_id: item.store_id, site_id: item.site_id, seller_id: item.seller_id, resource_id: item.resource_id };
+const key = "una.claim-action.v1:" + JSON.stringify([item.store_id, item.site_id, item.seller_id, item.resource_id]);
+localStorage.clear();
+const root = createRoot(document.querySelector("main"));
+const options = {
+  claim_status: "opened", stage: "claim", claim_type: "PDD", reason_code: "PDD9000",
+  allowed_actions: ["allow_partial_refund", "refund"], can_refund: true, can_partial_refund: true,
+  can_open_dispute: false, currency_id: "USD", available_offers: [{ percentage: "50.125", amount: "10.10125" }],
+};
+let receipt, intent, allowConfirm = false, failRead = false, confirmCount = 0;
+const calls = [];
+const unexpected = [];
+const postBarrier = Promise.withResolvers();
+const oldRead = Promise.withResolvers();
+window.confirm = message => {
+  confirmCount++;
+  if (!message.includes("50.125%") || !message.includes("10.10125 USD")) unexpected.push("confirmation differs");
+  return allowConfirm;
+};
+window.fetch = async (input, init) => {
+  const path = new URL(input).pathname;
+  const body = JSON.parse(init.body);
+  if (init.method !== "POST") throw Error("unexpected method");
+  if (body.resource_id !== item.resource_id && !(scenario === "scope" && body.resource_id === "901")) throw Error("wrong target");
+  if (path.endsWith("/claim-actions/options")) {
+    calls.push("options:" + body.resource_id);
+    if (scenario === "scope" && body.resource_id === "900") {
+      await oldRead.promise;
+      return Response.json(options);
+    }
+    if (failRead) return Response.json({ error: "after_sales_incomplete" }, { status: 503 });
+    if (receipt) return Response.json({ ...options, claim_status: receipt.state === "accepted" ? "closed" : "opened", can_refund: false, can_partial_refund: false, operation: receipt });
+    return Response.json(options);
+  }
+  if (path.endsWith("/claim-actions/recover")) {
+    calls.push("recover:" + body.resource_id);
+    if (body.request_id !== intent.request_id) throw Error("wrong recovery identity");
+    if (scenario === "missing") return Response.json({ request_id: body.request_id, sealed: true });
+    if (scenario === "mismatch") return Response.json({ request_id: "different", sealed: true });
+    if (scenario === "unreachable") return Response.json({ error: "after_sales_incomplete" }, { status: 503 });
+    receipt = { ...receipt, state: "accepted" };
+    return Response.json({ request_id: body.request_id, sealed: false, operation: receipt });
+  }
+  if (path.endsWith("/claim-actions")) {
+    calls.push("submit:" + body.resource_id);
+    intent = body;
+    if (body.action !== "partial_refund" || body.percentage !== "50.125" || body.amount !== "10.10125" ||
+        body.currency_id !== "USD" || body.confirmed !== true || localStorage.getItem(key) !== body.request_id) {
+      unexpected.push("intent was not durably bound before dispatch");
+    }
+    await postBarrier.promise;
+    if (scenario === "drift") return Response.json({ error: "after_sales_claim_action_conflict" }, { status: 409 });
+    if (!["missing","mismatch","unreachable"].includes(scenario)) receipt = { request_id: body.request_id, action: body.action, percentage: body.percentage, amount: body.amount, currency_id: body.currency_id, state: "unknown" };
+    throw new TypeError("mock connection lost");
+  }
+  unexpected.push(path);
+  throw Error("unexpected request");
+};
+const button = label => [...document.querySelectorAll("button:enabled")].find(el => el.innerText === label && el.checkVisibility());
+const tick = () => new Promise(resolve => setTimeout(resolve, 10));
+async function wait(check, label) {
+  for (let i = 0; i < 200 && !check(); i++) await tick();
+  if (!check() || unexpected.length) throw Error([label, calls, unexpected, document.body.innerText].join(" | "));
+}
+function expectCalls(sequence) {
+  if (calls.join() !== sequence) throw Error("unexpected call sequence " + calls.join() + ", want " + sequence);
+}
+async function run() {
+  root.render(React.createElement(ClaimActions, { item }));
+  if (scenario === "disabled") {
+    await tick(); await tick(); await tick();
+    if (document.querySelector('[aria-label="索赔处理操作"]')) throw Error("default-off panel rendered");
+    expectCalls("");
+    return;
+  }
+  await wait(() => button("读取可用操作"), "explicit entry");
+  expectCalls("");
+  button("读取可用操作").click();
+  if (scenario === "scope") {
+    await wait(() => calls.length === 1, "old read started");
+    root.render(React.createElement(ClaimActions, { item: { ...item, resource_id: "901" } }));
+    await wait(() => button("读取可用操作"), "new claim requires explicit read");
+    oldRead.resolve();
+    await tick(); await tick();
+    if (button("全额退款")) throw Error("old permissions leaked into new claim");
+    expectCalls("options:900");
+    button("读取可用操作").click();
+    await wait(() => button("全额退款"), "new permissions");
+    expectCalls("options:900,options:901");
+    return;
+  }
+  await wait(() => button("全额退款"), "live options");
+  expectCalls("options:900");
+  if (scenario === "readfail") {
+    failRead = true;
+    button("刷新操作权限").click();
+    await wait(() => document.querySelector('[role="alert"]') && !button("全额退款"), "stale permissions removed");
+    expectCalls("options:900,options:900");
+    return;
+  }
+  const select = document.querySelector('select[aria-label="选择平台允许的部分退款比例和金额"]');
+  select.value = "50.125";
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  await wait(() => button("部分退款"), "exact offer selected");
+  button("部分退款").click();
+  await tick();
+  if (confirmCount !== 1) throw Error("missing user confirmation");
+  expectCalls("options:900");
+  allowConfirm = true;
+  const submit = button("部分退款");
+  submit.click();
+  submit.click();
+  await wait(() => !!intent, "one dispatch");
+  expectCalls("options:900,submit:900");
+  postBarrier.resolve();
+  if (scenario === "drift") {
+    await wait(() => button("全额退款") && !localStorage.getItem(key), "explicit conflict refreshed options");
+    expectCalls("options:900,submit:900,options:900");
+    if (button("部分退款")) throw Error("old offer selection retained");
+    return;
+  }
+  await wait(() => button("核验平台结果") && !button("全额退款"), "unknown operation fenced");
+  expectCalls("options:900,submit:900,options:900");
+  if (localStorage.getItem(key) !== intent.request_id) throw Error("ambiguous receipt lost");
+  root.render(null);
+  await tick();
+  root.render(React.createElement(ClaimActions, { item }));
+  await wait(() => button("核验平台结果"), "persisted across remount");
+  expectCalls("options:900,submit:900,options:900");
+  button("核验平台结果").click();
+  if (scenario === "missing") {
+    await wait(() => document.body.innerText.includes("服务端已封存原请求") && !localStorage.getItem(key) && button("全额退款"), "sealed missing request safely re-arms");
+  } else if (scenario === "mismatch" || scenario === "unreachable") {
+    await wait(() => button("核验平台结果") && button("刷新操作权限"), "recovery error finished");
+    if (localStorage.getItem(key) !== intent.request_id || button("全额退款")) throw Error("ambiguous recovery cleared pending");
+  } else {
+    await wait(() => document.body.innerText.includes("平台已确认部分退款完成") && !localStorage.getItem(key) && button("刷新操作权限"), "recheck terminal");
+  }
+  expectCalls("options:900,submit:900,options:900,recover:900,options:900");
+}
+run().then(() => { document.body.dataset.result = scenario; }).catch(error => { document.body.innerText = error.stack; });
+`;
+
+test("CS-05 claim actions browser behavior", async (t) => {
+  const chrome = requireChrome();
+  if (!chrome) return t.skip("NOT_RUN: Chrome 未找到，请安装 Chrome 或设置 CHROME_BIN 指向可执行文件");
+  t.diagnostic("Chrome executable: " + chrome);
+  const server = await createServer({
+    server: { host: "127.0.0.1", port: 0, hmr: false },
+    define: { "import.meta.env.VITE_API_BASE_URL": JSON.stringify("http://127.0.0.1") },
+    plugins: [{
+      name: "claim-action-fixture", enforce: "pre",
+      resolveId(id) {
+        if (id === "./auth") return "\0mock-claim-auth";
+        if (id === "/claim-actions.js") return "\0claim-actions.js";
+      },
+      load(id) {
+        if (id === "\0claim-actions.js") return claimFixture;
+        if (id === "\0mock-claim-auth") return `
+          const signal = new AbortController().signal;
+          export const authLifetime = () => signal;
+          export const getAccessToken = async () => "fixture";
+          export const rejectSession = () => { throw Error("unexpected rejection"); };
+        `;
+      },
+      configureServer(server) {
+        server.middlewares.use(async (req, res, next) => {
+          if (req.url !== "/claim-actions") return next();
+          res.setHeader("Content-Type", "text/html; charset=utf-8");
+          res.setHeader("Content-Security-Policy", "default-src 'self' 'unsafe-inline' data:; connect-src 'self'");
+          res.end(await server.transformIndexHtml(req.url,
+            '<!doctype html><html><head></head><body><main></main><script type="module" src="/claim-actions.js"></script></body></html>'));
+        });
+      },
+    }],
+  });
+  const profile = await mkdtemp(join(tmpdir(), "una-claim-actions-"));
+  try {
+    await server.listen();
+    for (const [scenario, label] of Object.entries({
+      disabled: "disabled feature renders nothing and makes zero calls",
+      readfail: "explicit load and failed refresh revoke old permissions",
+      scope: "late response cannot authorize another claim",
+      drift: "amount confirmation, one dispatch and explicit offer conflict",
+      unknown: "ambiguous write persists identity across remount and only rechecks",
+      missing: "missing receipt clears pending only after durable server seal",
+      mismatch: "mismatched recovery keeps pending and prevents writes",
+      unreachable: "unreachable recovery keeps pending and prevents writes",
+    })) {
+      await t.test(label, async () => {
+        const { stdout, stderr } = await promisify(execFile)(chrome, [
+          "--headless", ...(process.platform === "linux" ? ["--no-sandbox"] : []), "--disable-background-networking", "--user-data-dir=" + profile,
+          "--enable-logging=stderr", "--dump-dom", "--virtual-time-budget=10000",
+          "http://127.0.0.1:" + server.httpServer.address().port + "/claim-actions#" + scenario,
+        ], { timeout: 30000 }).catch(error => {
+          throw new Error("Chrome process failed (" + scenario + "): " + error.message, { cause: error });
+        });
+        assert.ok(stdout.includes('data-result="' + scenario + '"'), stdout.slice(stdout.indexOf("<body"), stdout.indexOf("<body")+1200) + stderr.slice(-1200));
+      });
+    }
+  } finally {
+    await server.close();
+    await rm(profile, { recursive: true, force: true, maxRetries: 5 });
+  }
+});

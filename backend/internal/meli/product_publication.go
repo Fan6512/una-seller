@@ -37,34 +37,56 @@ type PublicationConfirmation struct {
 }
 
 type PublicationTarget struct {
-	StoreID     string `json:"store_id"`
-	StoreName   string `json:"store_name"`
-	Site        string `json:"site_id"`
-	ListingType string `json:"listing_type_id,omitempty"`
-	State       string `json:"state,omitempty"`
+	StoreID            string `json:"store_id"`
+	StoreName          string `json:"store_name"`
+	Site               string `json:"site_id"`
+	ListingType        string `json:"listing_type_id,omitempty"`
+	State              string `json:"state,omitempty"`
+	PlatformHTTPStatus int    `json:"platform_http_status,omitempty"`
+	PlatformErrorCode  string `json:"platform_error_code,omitempty"`
 }
 
 type PublicationResult struct {
-	RequestID string                       `json:"request_id"`
-	Site      string                       `json:"site_id"`
-	State     string                       `json:"state"`
-	Variants  []publication.MatchedVariant `json:"variants"`
-	Pending   []string                     `json:"pending"`
+	RequestID          string                       `json:"request_id"`
+	Site               string                       `json:"site_id"`
+	State              string                       `json:"state"`
+	Variants           []publication.MatchedVariant `json:"variants"`
+	Pending            []string                     `json:"pending"`
+	PlatformHTTPStatus int                          `json:"platform_http_status,omitempty"`
+	PlatformErrorCode  string                       `json:"platform_error_code,omitempty"`
 }
 
 func (s *Service) PublicationTargets(ctx context.Context, owner string, p collections.OwnProduct) ([]PublicationTarget, error) {
 	rows, err := s.db.Query(ctx, `
- SELECT i.store_id::text,c.nickname,i.site_id,i.listing_type_id,'' FROM app.cbt_publication_inputs i
+ SELECT i.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),i.site_id,i.listing_type_id,'',0,'' FROM app.cbt_publication_inputs i
  JOIN app.meli_store_connections c ON c.id=i.store_id AND c.owner_user_id=i.owner_user_id
  WHERE i.owner_user_id=$1::uuid AND i.own_product_id=$2::uuid AND i.product_revision=$3
  AND i.approved_until>now() AND c.seller_id=i.parent_seller_id AND c.status='connected' AND c.marketplaces_status='verified'
  AND NOT EXISTS (SELECT 1 FROM app.cbt_publication_attempts a
  WHERE a.owner_user_id=i.owner_user_id AND a.own_product_id=i.own_product_id AND a.store_id=i.store_id AND a.released_at IS NULL)
  UNION ALL
- SELECT a.store_id::text,c.nickname,a.site_id,'',CASE WHEN a.state='submitting'
- AND a.active_request_deadline<=now() THEN 'pending_verify' ELSE a.state END
+ SELECT a.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),a.site_id,'',CASE WHEN a.state='submitting'
+ AND a.active_request_deadline<=now() THEN 'pending_verify' ELSE a.state END,
+ COALESCE(a.platform_http_status,0),COALESCE(a.platform_error_code,'')
  FROM app.cbt_publication_attempts a JOIN app.meli_store_connections c ON c.id=a.store_id AND c.owner_user_id=a.owner_user_id
- WHERE a.owner_user_id=$1::uuid AND a.own_product_id=$2::uuid AND a.released_at IS NULL ORDER BY 2,3,1`, owner, p.ID, p.Revision)
+ WHERE a.owner_user_id=$1::uuid AND a.own_product_id=$2::uuid AND a.released_at IS NULL
+ UNION ALL
+ SELECT h.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),h.site_id,'','rejected',
+ COALESCE(h.platform_http_status,0),COALESCE(h.platform_error_code,'')
+ FROM (
+ SELECT DISTINCT ON (a.store_id,a.site_id) a.*
+ FROM app.cbt_publication_attempts a
+ WHERE a.owner_user_id=$1::uuid AND a.own_product_id=$2::uuid AND a.released_at IS NOT NULL
+ AND a.recovery_audit @> '[{"action":"confirmed_not_created","operator":"service_global_rejection"}]'::jsonb
+ ORDER BY a.store_id,a.site_id,a.released_at DESC,a.request_id DESC
+ ) h JOIN app.meli_store_connections c ON c.id=h.store_id AND c.owner_user_id=h.owner_user_id
+ WHERE NOT EXISTS (SELECT 1 FROM app.cbt_publication_attempts a WHERE a.owner_user_id=h.owner_user_id
+ AND a.own_product_id=h.own_product_id AND a.store_id=h.store_id AND a.released_at IS NULL)
+ AND NOT EXISTS (SELECT 1 FROM app.cbt_publication_inputs i WHERE i.owner_user_id=h.owner_user_id
+ AND i.own_product_id=h.own_product_id AND i.store_id=h.store_id AND i.site_id=h.site_id
+ AND i.product_revision=$3 AND i.approved_until>now() AND c.seller_id=i.parent_seller_id
+ AND c.status='connected' AND c.marketplaces_status='verified')
+ ORDER BY 2,3,1`, owner, p.ID, p.Revision)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +94,7 @@ func (s *Service) PublicationTargets(ctx context.Context, owner string, p collec
 	targets := []PublicationTarget{}
 	for rows.Next() {
 		var t PublicationTarget
-		if err := rows.Scan(&t.StoreID, &t.StoreName, &t.Site, &t.ListingType, &t.State); err != nil {
+		if err := rows.Scan(&t.StoreID, &t.StoreName, &t.Site, &t.ListingType, &t.State, &t.PlatformHTTPStatus, &t.PlatformErrorCode); err != nil {
 			return nil, err
 		}
 		targets = append(targets, t)
@@ -81,10 +103,12 @@ func (s *Service) PublicationTargets(ctx context.Context, owner string, p collec
 }
 
 type publicationAttempt struct {
-	id, state string
-	scope     publication.ReadbackScope
-	prepared  publication.Prepared
-	hints     publication.CreateHints
+	id, state          string
+	scope              publication.ReadbackScope
+	prepared           publication.Prepared
+	hints              publication.CreateHints
+	platformHTTPStatus int
+	platformErrorCode  string
 }
 
 func (s *Service) publicationAttempt(ctx context.Context, owner, product, store string) (publicationAttempt, error) {
@@ -92,10 +116,11 @@ func (s *Service) publicationAttempt(ctx context.Context, owner, product, store 
 	var hints []byte
 	err := s.db.QueryRow(ctx, `SELECT request_id::text,
  CASE WHEN state='submitting' AND active_request_deadline<=now() THEN 'pending_verify' ELSE state END,
- parent_seller_id,site_seller_id,site_id,logistic_type,title_mode,site_family_name,candidates
+ parent_seller_id,site_seller_id,site_id,logistic_type,title_mode,site_family_name,candidates,
+ COALESCE(platform_http_status,0),COALESCE(platform_error_code,'')
  FROM app.cbt_publication_attempts WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid AND store_id=$3::uuid AND released_at IS NULL`,
 		owner, product, store).Scan(&a.id, &a.state, &a.scope.ParentSellerID, &a.scope.SiteSellerID, &a.scope.Site,
-		&a.scope.Logistic, &a.prepared.Copy.Mode, &a.prepared.Copy.SiteFamilyName, &hints)
+		&a.scope.Logistic, &a.prepared.Copy.Mode, &a.prepared.Copy.SiteFamilyName, &hints, &a.platformHTTPStatus, &a.platformErrorCode)
 	if err != nil {
 		return a, err
 	}
@@ -110,7 +135,8 @@ func (s *Service) publicationAttempt(ctx context.Context, owner, product, store 
 
 func (s *Service) publicationResult(ctx context.Context, owner string, a publicationAttempt) (PublicationResult, error) {
 	result := PublicationResult{RequestID: a.id, Site: a.scope.Site, State: a.state,
-		Variants: []publication.MatchedVariant{}, Pending: []string{}}
+		Variants: []publication.MatchedVariant{}, Pending: []string{},
+		PlatformHTTPStatus: a.platformHTTPStatus, PlatformErrorCode: a.platformErrorCode}
 	rows, err := s.db.Query(ctx, `SELECT i.variant_key,i.verified_listing,i.title_verified
  FROM app.cbt_publication_identities i JOIN app.cbt_publication_attempts a USING (request_id,store_id)
  WHERE a.request_id=$1::uuid AND a.owner_user_id=$2::uuid ORDER BY i.variant_key`, a.id, owner)
@@ -190,6 +216,9 @@ func (s *Service) SubmitPublication(ctx context.Context, owner string, p collect
 	if auth.SellerID != approval.parent || child != approval.child {
 		return PublicationResult{}, ErrPublicationNotReady
 	}
+	if err := validatePublicationDraft(p.ListingFields, in); err != nil {
+		return PublicationResult{}, err
+	}
 	scope := publication.ReadbackScope{ParentSellerID: auth.SellerID, SiteSellerID: child, Site: in.Site, Logistic: remote}
 	evidence, err := s.collectPublicationEvidence(preflight, auth)
 	if err != nil {
@@ -223,9 +252,12 @@ func (s *Service) SubmitPublication(ctx context.Context, owner string, p collect
 
 	// The only creation call. The durable reservation survives cancellation,
 	// process exit and any response that could have created remote identities.
-	status, platformCode, hints := s.createProductPublication(ctx, auth.AccessToken, a)
+	status, platformCode, hints, proof := s.createProductPublication(ctx, auth.AccessToken, a)
 	finish, cancelFinish := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancelFinish()
+	if proof != nil && len(hints.Candidates) == 0 {
+		return s.releaseGlobalPublicationRejection(finish, owner, p.ID, in.StoreID, a, *proof, hints)
+	}
 	encoded, err := json.Marshal(hints)
 	if err != nil {
 		return PublicationResult{}, ErrPublicationReadback
@@ -237,6 +269,7 @@ func (s *Service) SubmitPublication(ctx context.Context, owner string, p collect
 		return PublicationResult{}, ErrPublicationReadback
 	}
 	a.state, a.hints = "pending_verify", hints
+	a.platformHTTPStatus, a.platformErrorCode = status, platformCode
 	return s.readProductPublication(ctx, owner, in.StoreID, a, auth)
 }
 
@@ -249,6 +282,20 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 		return publicationAttempt{}, err
 	}
 	defer tx.Rollback(ctx)
+	// Match import and listing-worker transactions: lock the merchant row first,
+	// then the product. Never acquire these locks in the opposite order.
+	var lockedStore string
+	err = tx.QueryRow(ctx, `SELECT id::text FROM app.meli_store_connections
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND seller_id=$3 AND status='connected'
+ AND access_token_ciphertext=$4 AND marketplaces_status='verified' AND marketplaces=$5::jsonb
+ AND access_token_expires_at>clock_timestamp()
+ FOR UPDATE`, in.StoreID, owner, scope.ParentSellerID, auth.accessCipher, string(auth.marketsJSON)).Scan(&lockedStore)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return publicationAttempt{}, ErrPublicationConflict
+	}
+	if err != nil {
+		return publicationAttempt{}, err
+	}
 	var revision int64
 	err = tx.QueryRow(ctx, `SELECT revision FROM app.own_products
  WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`, product, owner).Scan(&revision)
@@ -259,6 +306,18 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 		return publicationAttempt{}, err
 	}
 
+	// Imported drafts are intentionally blocked until the asset/review
+	// handoff has been verified. This guard cannot be bypassed by edits or
+	// manually supplying a target Picture ID.
+	var blocked bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.meli_copy_tasks
+ WHERE owner_user_id=$1::uuid AND product_id=$2::uuid AND publication_blocked)`, owner, product).Scan(&blocked); err != nil {
+		return publicationAttempt{}, err
+	}
+	if blocked {
+		return publicationAttempt{}, ErrPublicationNotReady
+	}
+
 	digest := p.PayloadSHA256()
 	a := publicationAttempt{state: "submitting", scope: scope, prepared: p}
 	err = tx.QueryRow(ctx, `WITH approved AS (
@@ -266,7 +325,8 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
  WHERE c.id=$3::uuid AND c.owner_user_id=$1::uuid AND c.seller_id=$7 AND c.status='connected'
  AND c.access_token_ciphertext=$13 AND c.marketplaces_status='verified' AND c.marketplaces=$14::jsonb
  AND i.own_product_id=$2::uuid AND i.product_revision=$4 AND i.site_id=$5 AND i.parent_seller_id=$7 AND i.site_seller_id=$8
- AND i.listing_type_id=$15 AND i.pictures_by_variant=$16::jsonb AND i.approved_until>clock_timestamp() FOR UPDATE OF c,i
+ AND i.listing_type_id=$15 AND i.pictures_by_variant=$16::jsonb AND i.approved_until>clock_timestamp()
+ FOR UPDATE OF i
  )
  INSERT INTO app.cbt_publication_attempts (owner_user_id,own_product_id,store_id,product_revision,site_id,logistic_type,
  parent_seller_id,site_seller_id,title_mode,site_family_name,payload,payload_sha256)
@@ -315,13 +375,13 @@ func (s *Service) publicationCapacity(ctx context.Context, token string, scope p
 	return matches == 1 && allowed
 }
 
-func (s *Service) createProductPublication(ctx context.Context, token string, a publicationAttempt) (int, string, publication.CreateHints) {
+func (s *Service) createProductPublication(ctx context.Context, token string, a publicationAttempt) (int, string, publication.CreateHints, *globalPublicationRejection) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	incomplete := publication.CreateHints{Incomplete: true}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.apiURL+a.prepared.Path, bytes.NewReader(a.prepared.Body))
 	if err != nil {
-		return 0, "", incomplete
+		return 0, "", incomplete, nil
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
@@ -333,29 +393,30 @@ func (s *Service) createProductPublication(ctx context.Context, token string, a 
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, "", incomplete
+		return 0, "", incomplete, nil
 	}
 	defer resp.Body.Close()
 	const maxBody = 2 << 20
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil || len(body) > maxBody {
-		return resp.StatusCode, "", incomplete
+		return resp.StatusCode, "", incomplete, nil
 	}
+	proof := classifyGlobalPublicationRejection(a.prepared.Path, resp.StatusCode, resp.Header.Get("Content-Type"), body)
 	var rejected struct {
 		Code string `json:"error"`
 	}
 	if resp.StatusCode >= 400 && json.Unmarshal(body, &rejected) == nil {
 		switch rejected.Code {
-		case "validation_error", "bad_request", "invalid_token", "forbidden", "user.quota_exceeded", "item.max_limit_publish":
+		case "validation_error", "bad_request", "invalid_token", "forbidden", "user.quota_exceeded", "item.max_limit_publish", "body.required_fields", "body.invalid_fields":
 		default:
 			rejected.Code = ""
 		}
 	}
 	hints, err := publication.ExtractCreateHints(a.prepared, a.scope, body)
 	if err != nil {
-		return resp.StatusCode, rejected.Code, incomplete
+		return resp.StatusCode, rejected.Code, incomplete, proof
 	}
-	return resp.StatusCode, rejected.Code, hints
+	return resp.StatusCode, rejected.Code, hints, proof
 }
 
 type publicationAttributeRule struct {
@@ -525,6 +586,51 @@ func formatPackageRational(value *big.Rat) string {
 
 var publicationDecimal = regexp.MustCompile(`^-?[0-9]+(?:\.[0-9]+)?$`)
 var publicationNumericID = regexp.MustCompile(`^[1-9][0-9]{0,29}$`)
+
+// validatePublicationDraft checks completeness only at explicit publication time.
+// Approval, current category rules, capacity, durable reservation and readback
+// are still mandatory; this never grants permission to create.
+func validatePublicationDraft(f collections.ListingFields, in PublicationConfirmation) error {
+	var missing []string
+	if strings.TrimSpace(f.Titles.English) == "" {
+		missing = append(missing, "缺少英文商品标题")
+	}
+	if f.Descriptions == nil || strings.TrimSpace(f.Descriptions.English) == "" {
+		missing = append(missing, "缺少英文商品描述")
+	}
+	if in.TitleMode == publication.Localized {
+		if in.Site == "MLB" && strings.TrimSpace(f.Titles.Portuguese) == "" {
+			missing = append(missing, "缺少葡语站点标题")
+		} else if in.Site != "MLB" && strings.TrimSpace(f.Titles.Spanish) == "" {
+			missing = append(missing, "缺少西语站点标题")
+		}
+	}
+	if strings.TrimSpace(f.CategoryID) == "" {
+		missing = append(missing, "缺少类目")
+	}
+	check := func(label, sku string, quantity *int, net *string) {
+		if strings.TrimSpace(sku) == "" {
+			missing = append(missing, label+"缺少 SKU")
+		}
+		if quantity == nil {
+			missing = append(missing, label+"缺少库存")
+		}
+		if net == nil || strings.TrimSpace(*net) == "" {
+			missing = append(missing, label+"缺少目标净回款")
+		}
+	}
+	if f.Variants == nil || len(*f.Variants) == 0 {
+		check("", f.SellerSKU, f.AvailableQuantity, f.TargetNetProceedsUSD)
+	} else {
+		for i, row := range *f.Variants {
+			check(fmt.Sprintf("规格 %d：", i+1), row.SellerSKU, row.AvailableQuantity, row.TargetNetProceedsUSD)
+		}
+	}
+	if len(missing) > 0 {
+		return PublicationInputError{errors.New(strings.Join(missing, "；"))}
+	}
+	return nil
+}
 
 func (s *Service) prepareProductPublication(ctx context.Context, token string, f collections.ListingFields,
 	in PublicationConfirmation, approval publicationApproval) (publication.Prepared, error) {

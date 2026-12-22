@@ -31,6 +31,11 @@ while IFS= read -r path; do
   [[ -n "$path" ]] || continue
   case "$path" in
     backend/*) backend=true ;;
+    # The root shell owns Tauri window lifecycle wiring; validate it in the Windows host.
+    apps/desktop/src/App.tsx)
+      desktop=true
+      mark_windows test_nsis
+      ;;
     apps/desktop/src/*|apps/desktop/tests/*) desktop=true ;;
     apps/desktop/src-tauri/src/*|apps/desktop/src-tauri/Cargo.toml|apps/desktop/src-tauri/Cargo.lock|apps/desktop/src-tauri/build.rs|apps/desktop/package.json|apps/desktop/package-lock.json)
       desktop=true
@@ -85,7 +90,7 @@ while IFS= read -r path; do
       ;;
   esac
   case "$path" in
-    backend/migrations/*|backend/internal/collections/*|backend/internal/notifications/*|backend/internal/meli/order_notifications*|backend/internal/meli/order_coordination*|backend/internal/meli/order_write*|backend/internal/meli/order_shipment*|backend/internal/meli/orders.go|backend/internal/meli/order_billing*) persistence=true ;;
+    backend/migrations/*|backend/internal/collections/*|backend/internal/notifications/*|backend/internal/meli/order_notifications*|backend/internal/meli/order_coordination*|backend/internal/meli/order_write*|backend/internal/meli/order_shipment*|backend/internal/meli/orders.go|backend/internal/meli/order_billing*|backend/internal/meli/listing_lease_restart_integration_test.go|backend/internal/meli/import_copy*|backend/internal/meli/import_selected_segment*|backend/internal/media/*) persistence=true ;;
   esac
 done
 

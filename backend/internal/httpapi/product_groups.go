@@ -92,6 +92,10 @@ func (a collectionAPI) productGroups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := parts[0]
+	if len(parts) == 2 && parts[1] == "ai-copy" {
+		a.productGroupAICopy(w, r, owner, id)
+		return
+	}
 	if len(parts) == 1 {
 		switch r.Method {
 		case http.MethodGet:

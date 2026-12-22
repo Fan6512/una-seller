@@ -19,13 +19,153 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+func TestPublicationReservationLocksStoreBeforeProduct(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+
+	var parent string
+	var accessCipher, marketsJSON []byte
+	if err := db.QueryRow(ctx, `UPDATE app.meli_store_connections
+ SET access_token_expires_at=now()+interval '2 hours'
+ WHERE id=$1::uuid RETURNING seller_id,access_token_ciphertext,marketplaces`, store).
+		Scan(&parent, &accessCipher, &marketsJSON); err != nil {
+		t.Fatal(err)
+	}
+	const child = "987654"
+	pictures := []byte(`{"single":["photo"]}`)
+	var product string
+	var revision int64
+	if err := db.QueryRow(ctx, `INSERT INTO app.own_products
+ (owner_user_id,source_platform,source_site,source_url,source_title,title)
+ VALUES ($1::uuid,'mercadolibre','MLB','https://example.invalid/lock-order','source','saved')
+ RETURNING id::text,revision`, owner).Scan(&product, &revision); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		c, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		for _, query := range []string{
+			`DELETE FROM app.cbt_publication_identities i USING app.cbt_publication_attempts a
+ WHERE i.request_id=a.request_id AND a.own_product_id=$1::uuid`,
+			`DELETE FROM app.cbt_publication_attempts WHERE own_product_id=$1::uuid`,
+			`DELETE FROM app.cbt_publication_inputs WHERE own_product_id=$1::uuid`,
+			`DELETE FROM app.own_products WHERE id=$1::uuid`,
+		} {
+			if _, err := db.Exec(c, query, product); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	if _, err := db.Exec(ctx, `INSERT INTO app.cbt_publication_inputs
+ (owner_user_id,own_product_id,store_id,product_revision,site_id,parent_seller_id,site_seller_id,
+  listing_type_id,pictures_by_variant,approved_until)
+ VALUES ($1::uuid,$2::uuid,$3::uuid,$4,'MLB',$5,$6,'gold_pro',$7::jsonb,now()+interval '1 hour')`,
+		owner, product, store, revision, parent, child, string(pictures)); err != nil {
+		t.Fatal(err)
+	}
+
+	blocker, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback(ctx)
+	var lockedStore string
+	if err := blocker.QueryRow(ctx, `SELECT id::text FROM app.meli_store_connections
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`, store, owner).Scan(&lockedStore); err != nil {
+		t.Fatal(err)
+	}
+
+	auth := AuthorizedStore{SellerID: parent, accessCipher: accessCipher, marketsJSON: marketsJSON}
+	scope := publication.ReadbackScope{ParentSellerID: parent, SiteSellerID: child, Site: "MLB", Logistic: "remote"}
+	approval := publicationApproval{parent: parent, child: child, listingType: "gold_pro"}
+	prepared := publication.Prepared{
+		Body:     []byte(`{}`),
+		Variants: []publication.ExpectedVariant{{Key: publication.SingleKey, SKU: "SKU"}},
+	}
+	input := PublicationConfirmation{StoreID: store, Site: "MLB", Revision: revision, TitleMode: publication.PlatformAuto}
+	type reservationResult struct {
+		attempt publicationAttempt
+		err     error
+	}
+	done := make(chan reservationResult, 1)
+	go func() {
+		attempt, err := s.reservePublication(ctx, owner, product, input, auth, scope, approval, pictures, prepared)
+		done <- reservationResult{attempt: attempt, err: err}
+	}()
+
+	// Wait until the reservation is blocked on the store row. With the old
+	// product -> store order, it already owns FOR UPDATE on own_products here.
+	var waitingQuery string
+	deadline := time.Now().Add(2 * time.Second)
+	for waitingQuery == "" && time.Now().Before(deadline) {
+		qctx, qcancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		err := db.QueryRow(qctx, `SELECT query FROM pg_stat_activity
+ WHERE wait_event_type='Lock' AND pid<>pg_backend_pid()
+ AND query ILIKE '%meli_store_connections%' AND query ILIKE '%FOR UPDATE%'
+ ORDER BY query_start DESC LIMIT 1`).Scan(&waitingQuery)
+		qcancel()
+		if err == nil {
+			break
+		}
+		select {
+		case result := <-done:
+			t.Fatalf("reservation returned before waiting on the merchant lock: %v", result.err)
+		default:
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if waitingQuery == "" {
+		_ = blocker.Rollback(ctx)
+		t.Fatal("reservation never waited on the locked merchant connection")
+	}
+
+	if _, err := blocker.Exec(ctx, `SET LOCAL lock_timeout='500ms'`); err != nil {
+		t.Fatal(err)
+	}
+	var lockedProduct string
+	err = blocker.QueryRow(ctx, `SELECT id::text FROM app.own_products
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR KEY SHARE`, product, owner).Scan(&lockedProduct)
+	if err != nil {
+		_ = blocker.Rollback(ctx)
+		var reservationErr error
+		select {
+		case result := <-done:
+			reservationErr = result.err
+		case <-time.After(2 * time.Second):
+		}
+		t.Fatalf("publication acquired the product before the store lock (reverse lock order): %v; reservation error: %v",
+			err, reservationErr)
+	}
+	if err := blocker.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-done:
+		if result.err != nil {
+			t.Fatalf("publication reservation failed after the store lock was released: %v", result.err)
+		}
+		if result.attempt.id == "" {
+			t.Fatal("publication reservation returned an empty request ID")
+		}
+	case <-ctx.Done():
+		t.Fatalf("publication reservation did not finish: %v", ctx.Err())
+	}
+}
+
 func TestProductPublicationPostgresHTTP(t *testing.T) {
 	for _, scenario := range []struct {
-		name                  string
-		mode                  publication.TitleMode
-		family, partial, lost bool
+		name                    string
+		mode                    publication.TitleMode
+		family, partial, lost   bool
+		rejectedRetry, timedOut bool
+		globalRejected          bool
 	}{
 		{name: "single_auto", mode: publication.PlatformAuto},
+		{name: "single_rejected_then_retry", mode: publication.PlatformAuto, lost: true, rejectedRetry: true},
+		{name: "single_global_rejected_then_retry", mode: publication.PlatformAuto, globalRejected: true, rejectedRetry: true},
+		{name: "family_global_rejected_then_retry", mode: publication.PlatformAuto, family: true, globalRejected: true, rejectedRetry: true},
+		{name: "single_timeout_no_resend", mode: publication.PlatformAuto, lost: true, timedOut: true},
 		{name: "family_auto", mode: publication.PlatformAuto, family: true},
 		{name: "family_localized", mode: publication.Localized, family: true},
 		{name: "partial", mode: publication.PlatformAuto, family: true, partial: true},
@@ -106,22 +246,26 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET nickname='Official publication store',display_name='巴西主店' WHERE id=$1::uuid`, store); err != nil {
+				t.Fatal(err)
+			}
 			targets, err := s.PublicationTargets(ctx, owner, p)
-			if err != nil || len(targets) != 1 || targets[0].ListingType != "gold_pro" {
+			if err != nil || len(targets) != 1 || targets[0].ListingType != "gold_pro" || targets[0].StoreName != "巴西主店" {
 				t.Fatalf("targets=%+v err=%v", targets, err)
 			}
 
 			const globalFamily = "9007199254740993"
 			const siteFamily = "9007199254740995"
 			var posts atomic.Int32
-			var resolved atomic.Bool
+			var resolved, retryApproved atomic.Bool
 			postStarted, release := make(chan struct{}), make(chan struct{})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer synthetic_old_access" {
 					t.Error("missing scoped OAuth token")
 				}
 				if r.Method == http.MethodPost {
-					if posts.Add(1) != 1 {
+					post := posts.Add(1)
+					if post != 1 && !(post == 2 && scenario.rejectedRetry && retryApproved.Load()) {
 						t.Error("duplicate official POST")
 						http.Error(w, "duplicate", 500)
 						return
@@ -153,18 +297,32 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						(strings.Contains(string(body), `"family_name":"Camisa de algodão"`) != (scenario.mode == publication.Localized)) {
 						t.Errorf("unexpected wire payload: %s", body)
 					}
-					close(postStarted)
-					select {
-					case <-release:
-					case <-r.Context().Done():
+					if post == 1 {
+						close(postStarted)
+						select {
+						case <-release:
+						case <-r.Context().Done():
+							return
+						}
+					}
+					if scenario.timedOut {
+						// The request reached the platform; delay the reply beyond the HTTP
+						// deadline. A timeout is not evidence that no listing was created.
+						<-r.Context().Done()
 						return
 					}
-					if scenario.name == "confirmed_absent" {
+					if post == 1 && scenario.globalRejected {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusBadRequest)
+						fmt.Fprint(w, `{"error":"body.required_fields","status":400,"message":"Missing fields","cause":[]}`)
+						return
+					}
+					if post == 1 && (scenario.name == "confirmed_absent" || scenario.rejectedRetry) {
 						w.WriteHeader(http.StatusBadRequest)
 						fmt.Fprint(w, `{"error":"validation_error","message":"private response"}`)
 						return
 					}
-					if scenario.lost {
+					if scenario.lost && post == 1 {
 						conn, _, err := w.(http.Hijacker).Hijack()
 						if err != nil {
 							t.Error(err)
@@ -243,6 +401,9 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			}))
 			defer server.Close()
 			s.apiURL, s.client = server.URL, server.Client()
+			if scenario.timedOut {
+				s.client.Timeout = 2 * time.Second
+			}
 			in := PublicationConfirmation{StoreID: store, Site: "MLB", Revision: 1, TitleMode: scenario.mode}
 			if _, err := s.SubmitPublication(ctx, owner, p, PublicationConfirmation{StoreID: store, Site: "MLB", Revision: 2, TitleMode: scenario.mode}); !errors.Is(err, ErrPublicationConflict) {
 				t.Fatalf("stale revision: %v", err)
@@ -251,6 +412,35 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				t.Fatalf("unapproved site: %v", err)
 			}
 			if scenario.name == "single_auto" {
+				// A missing field on the saved revision must fail before any create
+				// request or durable creation reservation, not merely in the UI.
+				for _, missing := range []struct {
+					path []string
+					want string
+				}{
+					{[]string{"category_id"}, "缺少类目"},
+					{[]string{"target_net_proceeds_usd"}, "缺少目标净回款"},
+					{[]string{"titles", "en"}, "缺少英文商品标题"},
+				} {
+					if _, err := db.Exec(ctx, `UPDATE app.own_products SET listing_fields=jsonb_set($2::jsonb,$3::text[],'""') WHERE id=$1::uuid`, product, string(fields), missing.path); err != nil {
+						t.Fatal(err)
+					}
+					bad, err := box.GetOwnProduct(ctx, owner, product)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var invalid PublicationInputError
+					if _, err = s.SubmitPublication(ctx, owner, bad, in); !errors.As(err, &invalid) || !strings.Contains(err.Error(), missing.want) {
+						t.Fatalf("missing field %v: %v", missing.path, err)
+					}
+					var attempts int
+					if err := db.QueryRow(ctx, `SELECT count(*) FROM app.cbt_publication_attempts WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid`, owner, product).Scan(&attempts); err != nil || attempts != 0 || posts.Load() != 0 {
+						t.Fatalf("missing field created attempt=%d posts=%d err=%v", attempts, posts.Load(), err)
+					}
+				}
+				if _, err := db.Exec(ctx, `UPDATE app.own_products SET listing_fields=$2::jsonb WHERE id=$1::uuid`, product, string(fields)); err != nil {
+					t.Fatal(err)
+				}
 				if _, err = db.Exec(ctx, `UPDATE app.own_products SET listing_fields=jsonb_set(listing_fields,'{category_attributes,2,unit_id}','"fake"') WHERE id=$1::uuid`, product); err != nil {
 					t.Fatal(err)
 				}
@@ -285,6 +475,49 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				t.Fatalf("concurrent duplicate=%+v err=%v", duplicate, err)
 			}
 			got := <-done
+			if scenario.globalRejected {
+				if got.err != nil || got.result.State != "rejected" || got.result.RequestID != duplicate.RequestID || got.result.PlatformErrorCode != "body.required_fields" || len(got.result.Pending) != 0 || posts.Load() != 1 {
+					t.Fatalf("definite rejection: %+v %v posts=%d", got.result, got.err, posts.Load())
+				}
+				var released, audited bool
+				if err := db.QueryRow(ctx, `SELECT released_at IS NOT NULL, recovery_audit->0->>'action'='confirmed_not_created' AND length(recovery_audit->0->>'response_sha256')=64
+ FROM app.cbt_publication_attempts WHERE request_id=$1::uuid`, duplicate.RequestID).Scan(&released, &audited); err != nil || !released || !audited {
+					t.Fatalf("release audit %t %t %v", released, audited, err)
+				}
+				next, err := box.GetOwnProduct(ctx, owner, product)
+				if err != nil || next.Revision != p.Revision+1 {
+					t.Fatalf("new revision %d %v", next.Revision, err)
+				}
+				history, err := s.PublicationTargets(ctx, owner, next)
+				if err != nil || len(history) != 1 || history[0].State != "rejected" || history[0].PlatformErrorCode != "body.required_fields" {
+					t.Fatalf("reopened rejection history: %+v %v", history, err)
+				}
+				if _, err := s.SubmitPublication(ctx, owner, next, in); !errors.Is(err, ErrPublicationConflict) || posts.Load() != 1 {
+					t.Fatalf("stale confirmation accepted: %v", err)
+				}
+				in.Revision = next.Revision
+				if _, err := s.SubmitPublication(ctx, owner, next, in); !errors.Is(err, ErrPublicationNotReady) || posts.Load() != 1 {
+					t.Fatalf("old approval reused: %v", err)
+				}
+				if _, err := db.Exec(ctx, `UPDATE app.cbt_publication_inputs SET product_revision=$2
+ WHERE own_product_id=$1::uuid AND store_id=$3::uuid AND site_id='MLB'`, product, next.Revision, store); err != nil {
+					t.Fatal(err)
+				}
+				approved, err := s.PublicationTargets(ctx, owner, next)
+				if err != nil || len(approved) != 1 || approved[0].State != "" {
+					t.Fatalf("new approval shadowed by released attempt: %+v %v", approved, err)
+				}
+				retryApproved.Store(true)
+				retried, err := s.SubmitPublication(ctx, owner, next, in)
+				if err != nil || retried.State != "success" || retried.RequestID == duplicate.RequestID || len(retried.Variants) != len(pictures) || posts.Load() != 2 {
+					t.Fatalf("fresh approval retry %+v %v posts=%d", retried, err, posts.Load())
+				}
+				replay, err := s.SubmitPublication(ctx, owner, next, in)
+				if err != nil || replay.RequestID != retried.RequestID || posts.Load() != 2 {
+					t.Fatalf("retry replay %+v %v posts=%d", replay, err, posts.Load())
+				}
+				return
+			}
 			wantMatched := len(pictures)
 			if scenario.partial {
 				wantMatched = 1
@@ -331,11 +564,36 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					_, err := db.Exec(ctx, `SELECT app.cbt_recover_publication($1,$2,$3,$4,'case-123',$5)`, read.RequestID, owner, product, store, up)
 					return err
 				}
-				if scenario.name == "confirmed_absent" {
+				if scenario.timedOut {
+					var noReceipt, active bool
+					if err := db.QueryRow(ctx, `SELECT platform_http_status IS NULL AND platform_error_code IS NULL, released_at IS NULL
+ FROM app.cbt_publication_attempts WHERE request_id=$1::uuid`, read.RequestID).Scan(&noReceipt, &active); err != nil || !noReceipt || !active {
+						t.Fatalf("timed-out attempt lost its active reservation: receiptAbsent=%t active=%t err=%v", noReceipt, active, err)
+					}
+					targets, err := s.PublicationTargets(ctx, owner, p)
+					if err != nil || len(targets) != 1 || targets[0].Site != "MLB" || targets[0].State != "pending_verify" {
+						t.Fatalf("reopened target should offer readback only: %+v, %v", targets, err)
+					}
+					reopened, err := s.SubmitPublication(ctx, owner, p, in)
+					if err != nil || reopened.RequestID != read.RequestID || reopened.State != "pending_verify" || posts.Load() != 1 {
+						t.Fatalf("timeout should not permit resend even after deadline: %+v, %v; posts=%d", reopened, err, posts.Load())
+					}
+					return
+				}
+				if scenario.name == "confirmed_absent" || scenario.rejectedRetry {
 					var status int
 					var code string
 					if err := db.QueryRow(ctx, `SELECT platform_http_status,platform_error_code FROM app.cbt_publication_attempts WHERE request_id=$1::uuid`, read.RequestID).Scan(&status, &code); err != nil || status != 400 || code != "validation_error" {
 						t.Fatalf("official error evidence: %d %q %v", status, code, err)
+					}
+					if read.PlatformHTTPStatus != 400 || read.PlatformErrorCode != "validation_error" {
+						t.Fatalf("readback lost rejection evidence: %+v", read)
+					}
+					// Even an explicit 400 does not independently prove no creation.
+					// The fixture's operator has that evidence; the service does not.
+					beforeRecovery, err := s.SubmitPublication(ctx, owner, p, in)
+					if err != nil || beforeRecovery.RequestID != read.RequestID || posts.Load() != 1 {
+						t.Fatalf("rejection was blindly resent: %+v %v posts=%d", beforeRecovery, err, posts.Load())
 					}
 					if err := recoverAttempt(nil); err != nil {
 						t.Fatal(err)
@@ -364,6 +622,34 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				if err := db.QueryRow(ctx, `SELECT recovery_audit->0->>'action' FROM app.cbt_publication_attempts WHERE request_id=$1::uuid`, read.RequestID).Scan(&action); err != nil || action == "" || posts.Load() != 1 {
 					t.Fatalf("recovery audit=%q posts=%d err=%v", action, posts.Load(), err)
 				}
+				if scenario.rejectedRetry {
+					// Only this fixture knows no creation occurred (its first POST
+					// returned before creating anything). A 400/code alone did not
+					// release the real reservation. Simulate the documented operator
+					// recovery and issue a new approval for the new product revision.
+					next, err := box.GetOwnProduct(ctx, owner, product)
+					if err != nil {
+						t.Fatal(err)
+					}
+					in.Revision = next.Revision
+					if _, err := s.SubmitPublication(ctx, owner, next, in); !errors.Is(err, ErrPublicationNotReady) || posts.Load() != 1 {
+						t.Fatalf("recovery reused stale approval: %v; posts=%d", err, posts.Load())
+					}
+					if _, err := db.Exec(ctx, `UPDATE app.cbt_publication_inputs SET product_revision=$2
+ WHERE own_product_id=$1::uuid AND store_id=$3::uuid AND site_id='MLB'`, product, next.Revision, store); err != nil {
+						t.Fatal(err)
+					}
+					retryApproved.Store(true)
+					retried, err := s.SubmitPublication(ctx, owner, next, in)
+					if err != nil || retried.RequestID == read.RequestID || retried.Site != "MLB" || retried.State != "success" ||
+						len(retried.Variants) != 1 || retried.Variants[0].Listing.ItemID != "MLB1" || len(retried.Pending) != 0 || posts.Load() != 2 {
+						t.Fatalf("new approval did not produce one verified retry: %+v, %v; posts=%d", retried, err, posts.Load())
+					}
+					replay, err := s.SubmitPublication(ctx, owner, next, in)
+					if err != nil || replay.RequestID != retried.RequestID || replay.State != "success" || posts.Load() != 2 {
+						t.Fatalf("successful retry was not idempotent: %+v, %v; posts=%d", replay, err, posts.Load())
+					}
+				}
 				return
 			}
 			if read.State != "success" || len(read.Variants) != len(pictures) || len(read.Pending) != 0 {
@@ -375,5 +661,24 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPublicationDraftMissingFields(t *testing.T) {
+	f := collections.ListingFields{}
+	in := PublicationConfirmation{Site: "MLB", TitleMode: publication.Localized}
+	var invalid PublicationInputError
+	err := validatePublicationDraft(f, in)
+	if !errors.As(err, &invalid) {
+		t.Fatalf("expected explicit missing-field error, got %v", err)
+	}
+	for _, want := range []string{"缺少英文商品标题", "缺少英文商品描述", "缺少葡语站点标题", "缺少类目", "缺少 SKU", "缺少库存", "缺少目标净回款"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("missing reason %s in %v", want, err)
+		}
+	}
+	in.Site = "MLM"
+	if err = validatePublicationDraft(f, in); !strings.Contains(err.Error(), "缺少西语站点标题") || strings.Contains(err.Error(), "缺少葡语站点标题") {
+		t.Fatalf("wrong target reason: %v", err)
 	}
 }
