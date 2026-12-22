@@ -100,3 +100,10 @@ PG17.2 定向负对照只依次运行上述三例：原夹具复现 16/12，修�
 测试只调整旧路径三种受控阻塞的预期（验证明确回滚和原有不存在、重放、generation 合同），新增回滚未确认单元反例和实际延迟 COMMIT 的 UNKNOWN/重放反例。商业负载独立报告 precommit_budget 拒绝，现有零 UNKNOWN、容量、严格对账及场景/种子保持；不把提前拒绝计为 ACK 或 slot 拒绝。U4.4/U4.5 A 臂读取当前旧链路，历史未修基线仅以冻结 SHA 和旧证据比较。实际拒绝率、P99、阶段4混合负载门禁仍须独立核对。
 
 当前编辑环境缺少 Go 工具链和隔离 PG17，未声称本地执行成功；仅作 diff 静态校验，依赖原 PR 的自动 CI，不手动重跑整套。研发和生产保持 HOLD，待精确 HEAD CI 及独立复审，合并另行审批。不部署、不迁移生产、不启用 Worker。
+
+
+### e1234f8d · 实际故障注入证据与断言同步
+
+[WH-PERF 50941841459](https://github.com/Fan6512/una-seller/actions/runs/50941841459) 全绿（A2/A3、R1–R8 三轮、U4.4、U4.5 R500）。[常规 CI 50941841552](https://github.com/Fan6512/una-seller/actions/runs/50941841552) 的 [WH/CS-05](https://github.com/Fan6512/una-seller/actions/runs/50941841552/job/157259717697) 与 [Core](https://github.com/Fan6512/una-seller/actions/runs/50941841552/job/157259717813) 均仅报同一断言：`TestPERFC2DBRevisionFence/unknown_commit_contention/blocking_deadline` 的 unexpected other rejection: 7。真实故障注入结果两次一致：首请求 HTTP503、COMMIT、persistence_unresolved（约401ms）；7 个后继均 HTTP503、precommit_budget、COMMIT=N/A（约251–253ms），首请求仍按 UNKNOWN 回读，未发现凭据；短阻塞对照 8/8 ACK。旧测试仅允许隔离 bounded 模式使用新拒绝分类，未同步本次已批准的 legacy 合同。
+
+仅同步该故障注入断言：legacy 长阻塞必须恰有 1 UNKNOWN、7 个确定性准备阶段拒绝、0 ACK；预算拒绝必须是后继且未进入 COMMIT。保留首请求原始 UNKNOWN 门禁、短阻塞 8/8、完整收据集合及 generation 对账；不改变业务代码、测试场景、容量、时限或实际性能阈值。现有工作环境无 Go/PG17，未手动重跑；提交后核对自动 CI，不能以历史绿灯替代当前 HEAD。
