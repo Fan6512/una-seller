@@ -279,6 +279,24 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 		writeAfterSalesResult(w, result, err)
 		return
 	}
+	if r.URL.Path == "/api/v1/stores/after-sales/open" {
+		var input struct {
+			Store     string `json:"store_id"`
+			Site      string `json:"site_id"`
+			Seller    string `json:"seller_id"`
+			Pack      string `json:"pack_id"`
+			Confirmed bool   `json:"confirmed_platform_read"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF || !input.Confirmed {
+			writeError(w, http.StatusBadRequest, "after_sales_invalid")
+			return
+		}
+		result, err := a.service.OpenAfterSalesConversation(r.Context(), owner, input.Store, input.Site, input.Seller, input.Pack)
+		writeAfterSalesResult(w, result, err)
+		return
+	}
 	var input struct {
 		Store         string `json:"store_id"`
 		Site          string `json:"site_id"`
@@ -349,7 +367,7 @@ func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 // storeAction is a reusable ownership/status gate for store-scoped operations.
 // The platform Access Token never leaves Go, including on a successful check.
 func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/api/v1/stores/after-sales/recheck" || r.URL.Path == "/api/v1/stores/after-sales/reply" || r.URL.Path == "/api/v1/stores/after-sales/refresh" || r.URL.Path == "/api/v1/stores/after-sales/claim-messages" ||
+	if r.URL.Path == "/api/v1/stores/after-sales/recheck" || r.URL.Path == "/api/v1/stores/after-sales/reply" || r.URL.Path == "/api/v1/stores/after-sales/refresh" || r.URL.Path == "/api/v1/stores/after-sales/open" || r.URL.Path == "/api/v1/stores/after-sales/claim-messages" ||
 		r.URL.Path == "/api/v1/stores/after-sales/claim-actions/options" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions/recheck" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions/recover" {
 		a.refreshAfterSales(w, r)
 		return

@@ -66,7 +66,7 @@ export type AfterSalesItem = {
   claim_evidence: string;
   evidence_current: boolean;
 };
-export type AfterSalesPage = { items: AfterSalesItem[]; next_cursor?: string; can_refresh?: boolean };
+export type AfterSalesPage = { items: AfterSalesItem[]; next_cursor?: string; can_refresh?: boolean; can_open?: boolean };
 
 export type PublicationEvidence = {
   publication_mode: "fully_managed" | "standard_up" | "legacy_candidate" | "undetermined";
@@ -474,6 +474,14 @@ export function readClaimThread({ store_id, site_id, seller_id, resource_id }: A
   return storeRequest<ClaimThread>("/api/v1/stores/after-sales/claim-messages", "POST", signal, false,
     JSON.stringify({ store_id, site_id, seller_id, resource_id }),
     code => code === "after_sales_limited" ? "平台限流，请稍后再试" : "无法读取索赔对话，请检查授权及读取开关");
+}
+
+export function openAfterSalesConversation(conversation: AfterSalesConversation, signal: AbortSignal) {
+  return storeRequest<AfterSalesRefreshResult>(
+    "/api/v1/stores/after-sales/open", "POST", signal, false, JSON.stringify({
+      store_id: conversation.storeId, site_id: conversation.siteId,
+      seller_id: conversation.sellerId, pack_id: conversation.packId, confirmed_platform_read: true,
+    }), () => "未能确认读取结果，平台可能已将消息标为已读；请核实后再操作");
 }
 
 export async function refreshAfterSalesConversation(

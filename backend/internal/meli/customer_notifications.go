@@ -231,7 +231,7 @@ func (s *Service) prepareCustomerNotification(ctx context.Context, job notificat
 	case "marketplace_questions":
 		prefix = "/marketplace/questions/"
 	case messageTopic:
-		if !s.cfg.AfterSalesConversationSyncEnabled {
+		if !s.cfg.AfterSalesConversationSyncEnabled || s.cfg.AfterSalesExplicitOpenEnabled {
 			// Never fall back to an upstream read with unknown read-receipt behavior.
 			return notifications.VerifiedResource{}, &notifications.Deferred{Cause: ErrAfterSalesSyncDisabled, Reason: notifications.DeferMessageSyncDisabled, Delay: time.Minute}
 		}

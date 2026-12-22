@@ -43,12 +43,12 @@ export async function refreshAndReadAfterSales<P>(options: RefreshFlow<P>) {
 }
 
 // Present local data before optionally updating it from the platform.
-export async function readThenRefreshAfterSales<P extends { can_refresh?: boolean }>(
+export async function readThenRefreshAfterSales<P extends { can_refresh?: boolean; can_open?: boolean }>(
   options: RefreshFlow<P> & { isConversation: boolean },
 ) {
   const cached = await options.read();
   if (options.signal.aborted) return;
   options.present(cached);
-  if (!options.isConversation || !cached.can_refresh) return;
+  if (!options.isConversation || !cached.can_refresh || cached.can_open) return;
   await refreshAndReadAfterSales(options);
 }

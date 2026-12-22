@@ -185,3 +185,22 @@ test("aborted local readback never publishes or reports a stale failure", async 
     readbackFailed: () => assert.fail("stale readback error"),
   }, { status: "refreshed" });
 });
+
+test("explicit platform-open capability never dispatches on conversation navigation", async () => {
+  let localReads = 0;
+  await readThenRefreshAfterSales({
+    isConversation: true, signal: new AbortController().signal,
+    read: async () => { localReads++; return { can_open: true, can_refresh: true }; },
+    present: () => {},
+    syncing: () => assert.fail("automatic platform read"),
+    refresh: async () => assert.fail("automatic platform read"),
+    complete: () => assert.fail("unexpected result"),
+    refreshFailed: () => assert.fail("unexpected result"),
+    readbackFailed: () => assert.fail("unexpected result"),
+  });
+  assert.equal(localReads, 1);
+  assert.match(page, /读取美客多会话（可能标为已读）/);
+  assert.match(page, /dispatchedOpen\.current === retry/);
+  assert.match(api, /after-sales\/open", "POST"/);
+  assert.match(api, /confirmed_platform_read: true/);
+});
