@@ -28,6 +28,10 @@ const d1AttemptResponseHeader = "X-Una-Isolated-Attempt-ID"
 
 const d1AttemptTraceLimit = 64
 
+// Reserve a bounded transport-only window to send the decided HTTP status.
+// The sink, request body and 200 decision remain bound to ackBudget.
+const d1ResponseWriteGrace = 50 * time.Millisecond
+
 type d1AttemptTraceKey struct{}
 
 // d1AttemptTrace marks stages of one isolated HTTP attempt, not wait durations,
@@ -107,7 +111,7 @@ func newD1Receiver(appID, ingressToken string, sink Sink) (http.Handler, error) 
 		if controller.SetReadDeadline(deadline) == nil {
 			defer controller.SetReadDeadline(time.Time{})
 		}
-		if controller.SetWriteDeadline(deadline) == nil {
+		if controller.SetWriteDeadline(deadline.Add(d1ResponseWriteGrace)) == nil {
 			defer controller.SetWriteDeadline(time.Time{})
 		}
 		attemptID := d1NewUUID()

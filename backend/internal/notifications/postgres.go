@@ -98,6 +98,10 @@ func (p PostgresInbox) Enqueue(ctx context.Context, e Event) (err error) {
 	trace.next("begin")
 	tx, err := conn.Begin(prep)
 	if err != nil {
+		if prep.Err() != nil {
+			// BEGIN alone cannot write a receipt/job and COMMIT was not sent.
+			return ErrAdmissionBudget
+		}
 		return err
 	}
 	defer tx.Rollback(ctx)

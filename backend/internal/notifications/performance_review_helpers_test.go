@@ -86,7 +86,8 @@ func perfLatency(a []time.Duration) string {
 // production. Unwrap preserves the actual receiver's read-deadline support.
 type perfReasonWriter struct {
 	http.ResponseWriter
-	reason string
+	reason               string
+	includeSuccessPhases bool
 }
 
 func (w *perfReasonWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -117,8 +118,10 @@ func perfTrackEnqueue(ctx context.Context, e Event, enqueue func(context.Context
 	}
 	if w, ok := ctx.Value(perfReasonKey{}).(*perfReasonWriter); ok {
 		if err != nil {
-			w.Header().Set("X-Perf-Stage", trace.stage)
 			w.Header().Set("X-Perf-Error", ackFailureClass(err))
+		}
+		if err != nil || w.includeSuccessPhases {
+			w.Header().Set("X-Perf-Stage", trace.stage)
 			w.Header().Set("X-Perf-Phases", trace.format())
 			w.Header().Set("X-Perf-Backend", fmt.Sprint(trace.backendPID))
 		}

@@ -107,3 +107,10 @@ PG17.2 定向负对照只依次运行上述三例：原夹具复现 16/12，修�
 [WH-PERF 50941841459](https://github.com/Fan6512/una-seller/actions/runs/50941841459) 全绿（A2/A3、R1–R8 三轮、U4.4、U4.5 R500）。[常规 CI 50941841552](https://github.com/Fan6512/una-seller/actions/runs/50941841552) 的 [WH/CS-05](https://github.com/Fan6512/una-seller/actions/runs/50941841552/job/157259717697) 与 [Core](https://github.com/Fan6512/una-seller/actions/runs/50941841552/job/157259717813) 均仅报同一断言：`TestPERFC2DBRevisionFence/unknown_commit_contention/blocking_deadline` 的 unexpected other rejection: 7。真实故障注入结果两次一致：首请求 HTTP503、COMMIT、persistence_unresolved（约401ms）；7 个后继均 HTTP503、precommit_budget、COMMIT=N/A（约251–253ms），首请求仍按 UNKNOWN 回读，未发现凭据；短阻塞对照 8/8 ACK。旧测试仅允许隔离 bounded 模式使用新拒绝分类，未同步本次已批准的 legacy 合同。
 
 仅同步该故障注入断言：legacy 长阻塞必须恰有 1 UNKNOWN、7 个确定性准备阶段拒绝、0 ACK；预算拒绝必须是后继且未进入 COMMIT。保留首请求原始 UNKNOWN 门禁、短阻塞 8/8、完整收据集合及 generation 对账；不改变业务代码、测试场景、容量、时限或实际性能阈值。现有工作环境无 Go/PG17，未手动重跑；提交后核对自动 CI，不能以历史绿灯替代当前 HEAD。
+
+### 2026-12-22 · 截止时间边界与两项定向复验
+
+- 原失败保持不变：[adfd54e6 专项 50945204853](https://github.com/Fan6512/una-seller/actions/runs/50945204853/job/157270856808) 的满容量重复投递 91/96（5 次准备阶段 503）；R500 B 第 1 轮 warm 1 次 COMMIT UNKNOWN（COMMIT 369.32 ms，总计 400.91 ms）。凭据回读没有改写原 ACK。证据不足以归因到 fsync、共享 runner 或调度。
+- 回归反例在旧代码实际失败：真实 PG17 驱动在 BEGIN 等到准备期限时，HTTP 503 被标作 `persistence_unresolved`，无后续业务 SQL；真实 HTTP 连接即时 flush 时，超时及迟到成功均收到 EOF 而非 503。修复后同例通过：失败 BEGIN 是确认无业务写入的 `precommit_budget`，无收据及任务；两种场景客户端均收到 503。只为状态写回留 50 ms，处理/读入/成功判定仍为 400 ms。原真实 COMMIT 超时用例仍判未知。
+- Go 1.26.0、隔离 PG17.2、连接池 4、同步提交开启：定向重复投递为 96/96 HTTP 200、0 新记录、96 重复，精确集合对账通过；保留逐条取连接、等锁、COMMIT、HTTP 结果。R500 只运行 B 第 1 轮（cold 为同池预热前置，warm 为复验目标）：warm 1000/1000 发出、987 ACK、13 明确拒绝、0 UNKNOWN、0 传输未决/客户端丢失；取连接/准入/COMMIT P95 分别约 1.16/134.82/105.51 µs，端到端 P99 26.41 ms。原门槛未改。
+- 本地通过未证明历史长尾消失，亦非阶段退出、生产资源预算或实际 Worker 验收。最终候选仅运行一次精确 CI 和增量独立复审；失败则保留并停止，不用重复运行覆盖。阶段 3/4 与生产仍 HOLD。
