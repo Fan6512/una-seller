@@ -58,6 +58,15 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "copy-contract-open" {
+		if len(os.Args) != 3 {
+			log.Fatal("usage: api copy-contract-open check|apply-after-offline-approval")
+		}
+		if err := runInitialCopyContract(dsn, os.Args[2], copyControl, copyControlErr); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	supabaseURL := configValue("SUPABASE_URL", local.SupabaseURL)
 	publishableKey := configValue("SUPABASE_PUBLISHABLE_KEY", local.SupabasePublishableKey)
 	if len(os.Args) > 1 && os.Args[1] == "migrate" {
