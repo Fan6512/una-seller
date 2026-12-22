@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/Fan6512/una-seller/backend/internal/meli"
 )
 
 // Local settings are outside Git, Windows installers, and extracted artifacts.
@@ -93,4 +95,16 @@ func applyCopyTasksStartupGate(requested, serviceAvailable, schemaReady bool, di
 		disable()
 	}
 	return enabled
+}
+
+// Formal mode is authoritative when configured. Legacy single-copy opt-in
+// remains available only when formal deployment configuration is absent.
+func copyTasksRequestedForControl(legacy bool, control meli.CopyControlConfig, configErr error) bool {
+	if configErr != nil || control.Mode == "off" {
+		return false
+	}
+	if !control.Configured {
+		return legacy
+	}
+	return control.Mode == "on" || control.Mode == "drain"
 }

@@ -22,6 +22,14 @@ export type StoreConnection = {
   updated_at: string;
   marketplaces_status: "verified" | "unverified";
   marketplaces: StoreMarketplace[];
+  operation_mode?: "self_shipping" | "cn_fulfillment" | "semi_managed" | "fully_managed" | "local_fulfillment" | "us_fulfillment" | "cross_dock" | "mixed" | "undetermined";
+  listing_mode?: "up" | "legacy_candidate" | "mixed" | "undetermined";
+  operation_mode_status?: "unavailable" | "pending" | "verifying" | "verified" | "failed" | "paused";
+  operation_mode_checked_at?: string | null;
+  operation_mode_retry_at?: string | null;
+  // Reserved only: FTI subtype recognition is not implemented.
+  fti_subtype?: "unknown";
+  // Compatibility route, not the two display dimensions above.
   publication_mode?: "fully_managed" | "standard_up" | "legacy_candidate" | "undetermined";
   publication_mode_checked_at?: string | null;
   publication_evidence?: PublicationEvidence | null;
@@ -70,6 +78,7 @@ export type PublicationEvidence = {
     site_id: string;
     logistic_type: string;
     business_model: string;
+    official_business_model?: string;
     pricing_model: string;
     user_product: string;
   }[];
@@ -588,6 +597,15 @@ export async function startStoreAuthorization() {
 // Explicit C0-only probe. The backend uses the store's owner-scoped encrypted
 // OAuth connection and only makes official GET requests (plus token refresh).
 // No implicit retry after an uncertain local status write.
+// This endpoint uses only an already valid access token and a durable server lease.
+export async function ensureStoreOperatingMode(id: string, signal: AbortSignal) {
+  const lifetime = authLifetime();
+  return storeRequest<{ status: StoreConnection["operation_mode_status"] }>(
+    "/api/v1/stores/" + encodeURIComponent(id) + "/operating-mode/ensure",
+    "POST", AbortSignal.any([lifetime, signal, AbortSignal.timeout(15_000)]),
+  );
+}
+
 export async function probeStorePublicationMode(id: string): Promise<PublicationEvidence> {
   const lifetime = authLifetime();
   return storeRequest<PublicationEvidence>(
@@ -724,6 +742,25 @@ export function listingAccessDenied(error: unknown) {
 // that interprets 202 as unknown. The caller owns request_id across retries.
 export const copyBatchEnabled=import.meta.env.VITE_COPY_BATCH_ENABLED==="true";
 
+export type CopyBatchCapabilities={history:boolean;control:boolean;admit:boolean;execute:boolean;store_ids:string[];reason_code?:string};
+export type CopyBatchHistory={items:CopyBatchStatus[];next_cursor?:string};
+const copyBatchPath="/api/v1/stores/copy-batches";
+export function getCopyBatchCapabilities(signal:AbortSignal) {
+  return storeRequest<CopyBatchCapabilities>(copyBatchPath+"/capabilities","GET",signal);
+}
+export function getCopyBatchHistory(signal:AbortSignal,cursor="",requestId="",active=false) {
+  const query=new URLSearchParams({limit:"20"});
+  if(cursor)query.set("cursor",cursor);
+  if(requestId)query.set("request_id",requestId);
+  if(active)query.set("active","true");
+  return storeRequest<CopyBatchHistory>(copyBatchPath+"?"+query,"GET",signal);
+}
+export function getCopyBatchDetail(id:string,signal:AbortSignal) {
+  return storeRequest<CopyBatchStatus>(copyBatchPath+"/"+encodeURIComponent(id),"GET",signal);
+}
+export function controlCopyBatch(id:string,action:"pause"|"resume"|"cancel"|"continue",body:{control_version:number}|{request_id:string},signal:AbortSignal) {
+  return storeRequest<CopyBatchStatus>(copyBatchPath+"/"+encodeURIComponent(id)+"/"+action,"POST",signal,false,JSON.stringify(body));
+}
 export class CopyBatchError extends StoreRequestError {
   selection?:CopySource;
 }

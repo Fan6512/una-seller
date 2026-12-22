@@ -64,11 +64,39 @@ func (s *Service) enqueueCopyTask(ctx context.Context, owner, store, request str
 		!strings.HasPrefix(item, scope.Site) || scope.Site == "CBT" || scope.Logistic == "" {
 		return copyTaskResult{}, ErrListingIdentity
 	}
-	result, err := readCopyRequest(ctx, s.db, owner, store, request, scope, item)
+	var tx pgx.Tx
+	q := copyTaskReader(s.db)
+	if p := s.copyWorkerAccess; p != nil {
+		var err error
+		tx, err = s.db.Begin(ctx)
+		if err != nil {
+			return copyTaskResult{}, err
+		}
+		defer tx.Rollback(ctx)
+		if err := p.lockExecution(ctx, tx, true, ErrCopyTasksDisabled); err != nil {
+			return copyTaskResult{}, err
+		}
+		ids := []string{store}
+		var priorStore, kind string
+		err = tx.QueryRow(ctx, "SELECT store_id::text,task_kind FROM app.meli_copy_tasks WHERE owner_user_id=$1::uuid AND request_id=$2::uuid", owner, request).Scan(&priorStore, &kind)
+		if err == nil {
+			if kind != "single_copy" {
+				return copyTaskResult{}, ErrCopyTaskNotFound
+			}
+			ids = append(ids, priorStore)
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return copyTaskResult{}, err
+		}
+		if err := p.lockStoresMode(ctx, tx, owner, ids, ErrCopyTaskNotFound, true); err != nil {
+			return copyTaskResult{}, err
+		}
+		q = tx
+	}
+	result, err := readCopyRequest(ctx, q, owner, store, request, scope, item)
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return result, err
 	}
-	row, child, err := s.listingScope(ctx, owner, store, scope)
+	row, child, err := listingScopeFromReader(ctx, q, owner, store, scope)
 	if err != nil {
 		return copyTaskResult{}, err
 	}
@@ -78,11 +106,13 @@ func (s *Service) enqueueCopyTask(ctx context.Context, owner, store, request str
 	if row.expires == nil || !row.expires.After(time.Now().Add(importSegmentMinTokenLifetime)) {
 		return copyTaskResult{}, ErrListingTokenExpired
 	}
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return copyTaskResult{}, err
+	if tx == nil {
+		tx, err = s.db.Begin(ctx)
+		if err != nil {
+			return copyTaskResult{}, err
+		}
+		defer tx.Rollback(ctx)
 	}
-	defer tx.Rollback(ctx)
 	if err := lockCopyStore(ctx, tx, owner, store, row, importSegmentMinTokenLifetime); err != nil {
 		return copyTaskResult{}, err
 	}
@@ -90,6 +120,15 @@ func (s *Service) enqueueCopyTask(ctx context.Context, owner, store, request str
  VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,'single_copy') ON CONFLICT(owner_user_id,request_id) DO NOTHING`, owner, request, store, row.sellerID, child, scope.Site, scope.Logistic, item)
 	if err != nil {
 		return copyTaskResult{}, err
+	}
+	if s.copyWorkerAccess != nil {
+		var winnerStore, winnerKind string
+		if err := tx.QueryRow(ctx, "SELECT store_id::text,task_kind FROM app.meli_copy_tasks WHERE owner_user_id=$1::uuid AND request_id=$2::uuid", owner, request).Scan(&winnerStore, &winnerKind); err != nil {
+			return copyTaskResult{}, err
+		}
+		if winnerKind != "single_copy" || !strings.EqualFold(winnerStore, store) {
+			return copyTaskResult{}, ErrCopyTaskNotFound
+		}
 	}
 	result, err = readCopyRequest(ctx, tx, owner, store, request, scope, item)
 	if err != nil {
@@ -102,6 +141,9 @@ func (s *Service) enqueueCopyTask(ctx context.Context, owner, store, request str
 }
 
 func lockCopyStore(ctx context.Context, tx pgx.Tx, owner, store string, row tokenSnapshot, minValidity time.Duration) error {
+	if err := checkWorkerAccess(ctx, owner, store); err != nil {
+		return err
+	}
 	var id string
 	err := tx.QueryRow(ctx, `SELECT id::text FROM app.meli_store_connections
  WHERE id=$1::uuid AND owner_user_id=$2::uuid AND seller_id=$3 AND status='connected' AND marketplaces_status='verified'
@@ -124,11 +166,32 @@ func (s *Service) claimCopyTask(ctx context.Context) (copyTask, error) {
 	// the expired lease once on reclaim; the fifth failure closes the task
 	// without making another provider request. Normal UPTIN/429/segment releases
 	// are retry_wait, not expired leases, and do not consume this budget.
-	err := s.db.QueryRow(ctx, `WITH candidate AS (
+	err := s.copyWorkerMutationRow(ctx, func(q copyTaskReader) error {
+		var candidate *string
+		if p := workerAccess(ctx); p != nil {
+			tx, ok := q.(pgx.Tx)
+			if !ok {
+				return ErrCopyTasksDisabled
+			}
+			var id, owner, store string
+			err := tx.QueryRow(ctx, `SELECT t.id::text,t.owner_user_id::text,t.store_id::text
+ FROM app.meli_copy_tasks t JOIN app.meli_store_connections s ON s.id=t.store_id AND s.owner_user_id=t.owner_user_id
+ WHERE t.task_kind='single_copy' AND (t.owner_user_id::text||'/'||t.store_id::text)=ANY($1::text[])
+ AND ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp()) OR (t.state='running' AND t.lease_until<=clock_timestamp()))
+ ORDER BY t.next_due_at,t.id LIMIT 1`, p.keys).Scan(&id, &owner, &store)
+			if err != nil {
+				return err
+			}
+			if err := p.lockStores(ctx, tx, owner, []string{store}, ErrListingAuthorizationChanged); err != nil {
+				return err
+			}
+			candidate = &id
+		}
+		return q.QueryRow(ctx, `WITH candidate AS (
  SELECT id,state='running' AS expired,
  (state='running' AND failures+1 >= $1) AS exhausted,
  (error_code='uptin_migrating' AND created_at+interval '24 hours'<=clock_timestamp()) AS migration_expired
- FROM app.meli_copy_tasks WHERE task_kind='single_copy' AND
+ FROM app.meli_copy_tasks WHERE task_kind='single_copy' AND ($2::uuid IS NULL OR id=$2::uuid) AND
  ((state IN ('queued','retry_wait') AND next_due_at<=clock_timestamp()) OR
  (state='running' AND lease_until<=clock_timestamp()))
  ORDER BY next_due_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
@@ -147,7 +210,8 @@ func (s *Service) claimCopyTask(ctx context.Context) (copyTask, error) {
  updated_at=clock_timestamp()
  FROM candidate c WHERE t.id=c.id AND t.task_kind='single_copy'
  RETURNING t.id::text,t.owner_user_id::text,t.store_id::text,t.merchant_id,t.child_seller_id,t.item_id,
- COALESCE(t.lease_token::text,''),t.site_id,t.logistic_type,t.checkpoint,t.failures,t.attempts,t.error_code,t.state`, maxCopyFailures).Scan(&c.ID, &c.Owner, &c.Store, &c.Merchant, &c.Child, &c.Item, &c.Lease, &c.Scope.Site, &c.Scope.Logistic, &c.Checkpoint, &c.Failures, &c.Attempts, &c.ErrorCode, &state)
+ COALESCE(t.lease_token::text,''),t.site_id,t.logistic_type,t.checkpoint,t.failures,t.attempts,t.error_code,t.state`, maxCopyFailures, candidate).Scan(&c.ID, &c.Owner, &c.Store, &c.Merchant, &c.Child, &c.Item, &c.Lease, &c.Scope.Site, &c.Scope.Logistic, &c.Checkpoint, &c.Failures, &c.Attempts, &c.ErrorCode, &state)
+	})
 	if err == nil && state == "needs_review" {
 		return copyTask{}, pgx.ErrNoRows
 	}
@@ -179,7 +243,7 @@ type copyPendingImage struct {
 func (s *Service) completeCopyTask(ctx context.Context, c copyTask, row tokenSnapshot, candidate importProductCandidate) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -279,7 +343,7 @@ func insertCopyProduct(ctx context.Context, tx pgx.Tx, c copyTask, candidate imp
 }
 
 func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnapshot, next []byte, cause error) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	ctx, cancel := copyWorkerLocalCleanupContext(ctx, 5*time.Second)
 	defer cancel()
 	state, code, delay, failures := "needs_review", "source_review", time.Duration(0), c.Failures+1
 	var remote ListingPlatformError
@@ -320,11 +384,16 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 	if state == "needs_review" {
 		next = nil
 	}
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if copyWorkerEpochFromContext(ctx) != nil {
+		if err := lockCopyWorkerSingleStore(ctx, tx, c); err != nil {
+			return err
+		}
+	}
 	if len(next) > 0 {
 		if err := lockCopyStore(ctx, tx, c.Owner, c.Store, row, 0); err != nil {
 			if !errors.Is(err, ErrListingAuthorizationChanged) {
@@ -377,7 +446,7 @@ func (s *Service) finishCopyStep(ctx context.Context, c copyTask, row tokenSnaps
 // A lost COMMIT response is not evidence of failure. The fenced state write
 // is safe even if the outcome changes between this read and the update.
 func (s *Service) resolveCopyCompletion(ctx context.Context, c copyTask, row tokenSnapshot, cause error) error {
-	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	check, cancel := copyWorkerCleanupContext(ctx, 5*time.Second)
 	defer cancel()
 	var state string
 	var lease *string
@@ -412,7 +481,7 @@ func (s *Service) resolveCopyCompletion(ctx context.Context, c copyTask, row tok
 // One cancellable step; the opt-in scheduler owns the parent context.
 func (s *Service) runCopyTaskStep(parent context.Context) (bool, error) {
 	parent = withImportSourceLane(parent, importSourceLaneSingle)
-	ctx, cancel := context.WithTimeout(parent, 100*time.Second)
+	ctx, cancel := copyWorkerStepContext(parent)
 	defer cancel()
 	c, err := s.claimCopyTask(ctx)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -427,11 +496,11 @@ func (s *Service) runCopyTaskStep(parent context.Context) (bool, error) {
 		if parent.Err() == nil {
 			return
 		}
-		cleanup, stop := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+		cleanup, stop := copyWorkerLocalCleanupContext(ctx, 5*time.Second)
 		defer stop()
-		_, _ = s.db.Exec(cleanup, `UPDATE app.meli_copy_tasks SET state='retry_wait',
+		_, _ = s.copyWorkerSingleMutationExec(cleanup, c, `UPDATE app.meli_copy_tasks SET state='retry_wait',
  lease_token=NULL,lease_until=NULL,next_due_at=clock_timestamp(),updated_at=clock_timestamp()
- WHERE id=$1::uuid AND owner_user_id=$2::uuid AND task_kind='single_copy' AND state='running' AND lease_token=$3::uuid`, c.ID, c.Owner, c.Lease)
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND task_kind='single_copy' AND state='running' AND lease_token=$3::uuid AND lease_until>clock_timestamp()`, c.ID, c.Owner, c.Lease)
 	}()
 	row, child, err := s.listingScope(ctx, c.Owner, c.Store, c.Scope)
 	if err == nil && (row.sellerID != c.Merchant || child != c.Child || row.marketsStatus != "verified") {
@@ -440,7 +509,17 @@ func (s *Service) runCopyTaskStep(parent context.Context) (bool, error) {
 	var next []byte
 	if err == nil {
 		var candidate importProductCandidate
-		candidate, next, err = s.readImportProductSegment(ctx, c.Owner, c.Store, c.Scope, c.Item, c.Checkpoint)
+		readCtx := ctx
+		if copyWorkerEpochFromContext(ctx) != nil {
+			readCtx = context.WithValue(ctx, copyWorkerSingleTaskKey{}, c)
+		}
+		if start, ok := readCtx.Value(copyWorkerStepStartKey{}).(time.Time); ok {
+			bounded, stop := context.WithDeadline(readCtx, start.Add(copyWorkerReadLimit))
+			candidate, next, err = s.readImportProductSegment(bounded, c.Owner, c.Store, c.Scope, c.Item, c.Checkpoint)
+			stop()
+		} else {
+			candidate, next, err = s.readImportProductSegment(readCtx, c.Owner, c.Store, c.Scope, c.Item, c.Checkpoint)
+		}
 		if err == nil {
 			_, err = s.completeCopyTask(ctx, c, row, candidate)
 			if err != nil && parent.Err() == nil {
@@ -459,8 +538,28 @@ func (s *Service) cancelCopyTask(ctx context.Context, owner, id string) (bool, e
 	if !validUUID(owner) || !validUUID(id) {
 		return false, ErrStoreNotFound
 	}
-	tag, err := s.db.Exec(ctx, `UPDATE app.meli_copy_tasks SET state='cancelled',checkpoint=NULL,
+	q := s.db.Exec
+	var tx pgx.Tx
+	if p := s.copyWorkerAccess; p != nil {
+		var err error
+		tx, err = s.db.Begin(ctx)
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback(ctx)
+		if err := p.lock(ctx, tx, false, ErrCopyTasksDisabled); err != nil {
+			return false, err
+		}
+		if err := p.lockSingle(ctx, tx, owner, id); err != nil {
+			return false, err
+		}
+		q = tx.Exec
+	}
+	tag, err := q(ctx, `UPDATE app.meli_copy_tasks SET state='cancelled',checkpoint=NULL,
  lease_token=NULL,lease_until=NULL,finished_at=clock_timestamp(),updated_at=clock_timestamp()
  WHERE id=$1::uuid AND owner_user_id=$2::uuid AND task_kind='single_copy' AND state IN ('queued','running','retry_wait')`, id, owner)
+	if err == nil && tx != nil {
+		err = tx.Commit(ctx)
+	}
 	return tag.RowsAffected() == 1, err
 }

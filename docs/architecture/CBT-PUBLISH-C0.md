@@ -15,6 +15,15 @@
 | 图片 | 官方上传是 `POST /pictures/items/upload`，用 multipart 字段 `file` 取得官方图片 ID。UP 创建用 `pictures[].id`。格式与大小按官方规则及目标类目确认。 [图片] [User Products] | `UNVERIFIED` · 获批账号上传权限、处理状态、图片 ID 的复用范围。 |
 | 预检与错误 | `GET /categories/{id}`、`GET /categories/{id}/attributes`、`GET /marketplace/users/cap` 可检查类目、属性和站点额度。全托管文档把 `POST /global/items/validate` 标为仅 staging。发布验证错误含 `error`、`status`、`cause[]`，各 cause 可带 `cause_id/type/code/references/message`。公开示例显示顶层 200 可同时含成功和失败的 `site_items[]`。 [验证] [Legacy] [全托管] [站点结果] | `UNVERIFIED` · 获批测试环境中可用的无创建副作用预检端点、匹配当前账号的错误样本。 |
 
+## 店铺经营模式与商品刊登模式独立合同（AUTH-02 / STORE-MODE-01 候选）
+
+- 原 C0 的 routing `business_model` / `ClassifyPublicationEvidence` 和 CLI 保持 main 原合同。独立 `official_business_model` 只保留七项允许枚举，缺失为 unverified，未识别为 unknown；不记录原始未知字符串。
+- 私有 PG17 `app.meli_store_mode_checks` 独立保存经营证据、版本、完整 owner/store/seller/site/logistics/child identity 指纹、核实时间、尝试 lease 与失败退避。候选迁移 0047 只在隔离 CI 验证；生产迁移、部署另待审批。
+- 新授权复用既有三次 C0 GET；同身份及映射下已经有效的经营证据独立保留，旧刊登证据仍按原授权安全合同失效及重取。历史店铺由店铺管理页面调用 `POST /api/v1/stores/{id}/operating-mode/ensure`，仅使用已有效的 access token，绝不触发 OAuth refresh 或平台 POST，不修改原刊登证据。普通列表 GET 不触发任何平台读写。
+- 共享 C0 准入表 `app.meli_cbt_read_leases` 串行化历史 ensure、授权后 C0、原手动刊登探针；自动 30 秒租约 / 8 秒调用，原手动 60 秒租约 / 40 秒调用，旧手动 10 秒冷却保留。租约忙不消耗经营尝试预算；授权本身的身份/映射 GET 不属于 C0 准入范围。回写 CAS 匹配当前授权密文、映射、owner、seller、版本、lease；网络调用期间不占用数据库事务/连接。经营模式失败按 5/15/30/60 分钟退避，第五次暂停；同 scope 的崩溃/过期尝试也消耗预算，成功或重新授权/身份映射/版本变化恢复。持久化有效证据再次打开页面不请求平台。历史自动检查每进程最多四个，页面逐店串行，不新增后台 Worker。
+- `operation_mode` 与 `listing_mode` 独立显示。CN/US Drop Shipping 且 remote 统一为 self_shipping；中国 IDS/FTI 细分仍 UNKNOWN，不使用入驻渠道字段。CN Fulfillment 为中国仓，半托仍待权威证据。全托/本地仓/美国仓/中转只按对应官方枚举识别。不同已知组为 mixed，未知不默认自发货。显式 user_product=true 为 UP，false 为 Legacy 候选，缺失待核。字段未知或缺失是实际观察时保持未知，不反复自动猜测；身份、映射、证据版本改变或证据无效时补核。所有展示模式不代表任何刊登写入权限。
+- UI 显示待核实/核实中/失败退避/已暂停/已取证，经营模式无需手动按钮；仅在原刊登证据缺失或路由未知时保留高级诊断的「核实刊登模式」入口。原刊登证据与经营证据独立持久化。此次仍为 Draft/HOLD；真实平台、联合 CI、PG17 反例、实际 UI 独立验收尚待完成。
+
 ## C0 模式识别与店铺映射边界（2026-11-24）
 
 探针现会在脱敏 JSON 中输出 `publication_mode` 与 `mode_evidence_level`，供后续 UNA Seller 店铺模式配置使用：
@@ -44,7 +53,7 @@
 
 **待独立核实**：原始 business_model 已被既有生产探针归为 other，无法由持久化证据还原，不能断言其原始值一定是非全托管枚举，也未独立核验该账号卖家后台的 UP/全托管状态。只观察到一个真实账号，标准 UP 规则是基于一致证据的保守本地识别候选。后续在受控授权环境中核对原始业务枚举（仅记录已审查、无敏感内容的枚举），并与卖家后台或官方资料交叉确认；不向日志、公开仓库输出未知原始值或响应。C1 实际写入前必须完成此独立核验和逐站点能力验收，不能仅凭本地分类器输出选路。修订后的 #87 已于 2026-11-24 部署生产并完成现有账号真实 C0 复验；见 [生产升级与真实 C0 验收摘要](GO-API-PR87-DEPLOY-REPORT-20261124.md)。原始枚举及独立后台核实仍未执行，禁止由 C0 自动推导写权限。
 
-新授权或重新授权成功提交后，由 Go 服务基于该次授权的凭据和已验证映射自动尝试一次 C0（额外最多 8 秒；映射未核实则不发起请求）。失败不回滚已成功授权、不自动重试，客户端显示待检测并保留手动核实入口。普通 Token 续签、打开或刷新店铺列表不重复取证。回写锁定连接记录并匹配授权密文及映射快照，拒绝断开、授权替换、映射变化及过时并发取证。店铺卡片右上角统一显示 UP、传统、全托、待检测四种短标签；legacy_candidate 显示传统，但悬停及无障碍名称仍标明候选、尚未确认，不能据此使用 Legacy 写接口。undetermined 与无证据均显示待检测，由悬停说明及最近取证时间区分，C0 仍不代表写入授权。
+新授权或重新授权成功提交后，由 Go 服务基于该次授权的凭据和已验证映射自动尝试一次 C0（额外最多 8 秒；映射未核实或同店 C0 准入忙则不发起请求；可经原刊登诊断恢复）。失败不回滚已成功授权。原刊登证据的普通 Token 续签、打开或刷新店铺列表不重复取证；独立经营模式自动补核另见 AUTH-02 合同，不写入原刊登证据。回写锁定连接记录并匹配授权密文及映射快照，拒绝断开、授权替换、映射变化及过时并发取证。旧版店铺卡片曾使用 UP、传统、全托、待检测四种兼容标签；AUTH-02 候选改为独立经营与刊登双维度。legacy_candidate 始终是待确认候选，不能据此使用 Legacy 写接口。undetermined 与无证据均显示待检测，由悬停说明及最近取证时间区分，C0 仍不代表写入授权。
 
 ## 负责人只读验证
 

@@ -74,6 +74,15 @@ func wb06StartBatch(t *testing.T, families int, intercept func(*wb06BatchRun, ht
 
 func wb06StartBatchShape(t *testing.T, skuCount, siteCount, maxRows, families int, intercept func(*wb06BatchRun, http.ResponseWriter, *http.Request) bool) *wb06BatchRun {
 	t.Helper()
+	f := wb06PrepareBatchShape(t, skuCount, siteCount, maxRows, families, intercept)
+	f.start(t)
+	return f
+}
+
+// Prepare the real synthetic source and DB fixture without starting a
+// worker. E1-B1 uses the same provider shapes through the isolated epoch.
+func wb06PrepareBatchShape(t *testing.T, skuCount, siteCount, maxRows, families int, intercept func(*wb06BatchRun, http.ResponseWriter, *http.Request) bool) *wb06BatchRun {
+	t.Helper()
 	useWB06D35AIsolatedTestDatabase(t)
 	s, db, owner, store := setupRefreshTest(t)
 	t.Cleanup(func() {
@@ -142,7 +151,6 @@ func wb06StartBatchShape(t *testing.T, skuCount, siteCount, maxRows, families in
 	}))
 	t.Cleanup(server.Close)
 	s.apiURL, s.client = server.URL, server.Client()
-	f.start(t)
 	return f
 }
 

@@ -34,7 +34,13 @@ func (a collectionAPI) copyTaskRoute(service copyTaskService, action string) htt
 		if !ok {
 			return
 		}
-		if service == nil || !service.CopyTasksEnabled() {
+		enabled := service != nil && service.CopyTasksEnabled()
+		if action == "status" || action == "cancel" {
+			if local, ok := service.(interface{ CopyTaskLocalAPIsEnabled() bool }); ok {
+				enabled = local.CopyTaskLocalAPIsEnabled()
+			}
+		}
+		if !enabled {
 			writeError(w, http.StatusServiceUnavailable, "product copy disabled")
 			return
 		}

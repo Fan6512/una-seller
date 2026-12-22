@@ -57,10 +57,14 @@ jobs:
           git status --porcelain=v1 > "$out/source-status.txt"
           test ! -s "$out/source-status.txt"
           sha256sum backend/migrations/*.sql > "$out/migration-source-sha256.txt"
+          for migration in 0047_store_mode_evidence.sql 0048_wb06e_worker_control_foundation.sql 0049_wb06e_batch_continuation.sql; do
+            grep -Eq "  backend/migrations/$migration$" "$out/migration-source-sha256.txt"
+          done
+          sha256sum -c "$out/migration-source-sha256.txt" >/dev/null
           git diff --exit-code
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26.11'
+          go-version-file: backend/go.mod
           cache: false
       - name: Verify Go module and formatting
         working-directory: backend
@@ -213,6 +217,101 @@ jobs:
               AND (SELECT count(*)=2 FROM information_schema.triggers WHERE trigger_schema='app' AND trigger_name IN ('copy_product_image_edit_guard','meli_claim_action_update_guard'))
               AND (SELECT to_regclass('app.meli_claim_actions_one_active') IS NOT NULL AND to_regclass('app.meli_claim_action_seals') IS NOT NULL)" | grep -qx 't'
           }
+          verify_migrations_0047_0049() {
+            local db="$1"
+            # Explicit per-object requirements, with schema and relation identity.
+            # Missing, invalid, disabled or granted objects fail the rehearsal.
+            pg -d "$db" -At <<'SQL' | grep -qx 't'
+          WITH new_tables(name) AS (VALUES
+            ('meli_store_mode_checks'), ('meli_cbt_read_leases'),
+            ('meli_copy_worker_epoch'), ('meli_copy_worker_send_receipts')
+          ), tables AS (
+            SELECT c.oid, c.relname, c.relowner, c.relacl, c.relrowsecurity
+            FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            JOIN new_tables t ON t.name=c.relname
+            WHERE n.nspname='app' AND c.relkind='r'
+          ), columns(table_name, column_name, type_name, required) AS (VALUES
+            ('meli_copy_batches','paused_at','timestamp with time zone',false),
+            ('meli_copy_batches','control_version','bigint',true),
+            ('meli_copy_batches','parent_batch_id','uuid',false),
+            ('meli_store_mode_checks','scope_key','text',true),
+            ('meli_store_mode_checks','evidence_version','integer',true),
+            ('meli_store_mode_checks','state','text',true),
+            ('meli_store_mode_checks','sites','jsonb',false),
+            ('meli_cbt_read_leases','lease_id','uuid',true),
+            ('meli_cbt_read_leases','lease_until','timestamp with time zone',true),
+            ('meli_copy_worker_epoch','contract_version','integer',true),
+            ('meli_copy_worker_epoch','maintenance','boolean',true),
+            ('meli_copy_worker_epoch','mode','text',true),
+            ('meli_copy_worker_epoch','epoch','bigint',true),
+            ('meli_copy_worker_epoch','pending_attempt_id','uuid',false),
+            ('meli_copy_worker_send_receipts','attempt_id','uuid',true),
+            ('meli_copy_worker_send_receipts','resolved_epoch','bigint',true),
+            ('meli_copy_worker_send_receipts','recorded_at','timestamp with time zone',true)
+          ), guards(table_name, trigger_name) AS (VALUES
+            ('meli_copy_worker_send_receipts','meli_copy_worker_send_receipt_guard'),
+            ('meli_copy_worker_send_receipts','meli_copy_worker_send_receipt_no_truncate'),
+            ('meli_copy_worker_epoch','meli_copy_worker_epoch_guard'),
+            ('meli_copy_worker_epoch','meli_copy_worker_epoch_no_truncate'),
+            ('meli_copy_batches','meli_copy_batches_control_guard'),
+            ('meli_copy_batches','meli_copy_batch_parent_immutable')
+          ), indexes(index_name, is_unique) AS (VALUES
+            ('meli_copy_batch_one_successor_idx',true),
+            ('meli_copy_batches_owner_active_idx',false)
+          )
+          SELECT
+            (SELECT count(*)=4 AND bool_and(relrowsecurity) FROM tables)
+            AND NOT EXISTS (
+              SELECT 1 FROM tables t CROSS JOIN LATERAL aclexplode(COALESCE(t.relacl,acldefault('r',t.relowner))) g
+              WHERE g.grantee=0 OR g.grantee IN (SELECT oid FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role'))
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM tables t, pg_roles r
+              WHERE r.rolname IN ('anon','authenticated','service_role') AND
+                has_table_privilege(r.oid,t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM columns expected
+              WHERE NOT EXISTS (
+                SELECT 1 FROM information_schema.columns actual
+                WHERE actual.table_schema='app' AND actual.table_name=expected.table_name
+                  AND actual.column_name=expected.column_name AND actual.data_type=expected.type_name
+                  AND (actual.is_nullable='NO')=expected.required
+              )
+            )
+            AND (SELECT count(*)=4 FROM pg_constraint c JOIN tables t ON t.oid=c.conrelid WHERE c.contype='p' AND c.convalidated)
+            AND (SELECT count(*)=2 FROM pg_constraint c JOIN tables t ON t.oid=c.conrelid
+              WHERE t.relname IN ('meli_store_mode_checks','meli_cbt_read_leases') AND c.contype='f' AND c.convalidated
+                AND c.confrelid='app.meli_store_connections'::regclass AND c.confdeltype='c'
+                AND pg_get_constraintdef(c.oid) LIKE 'FOREIGN KEY (store_id, owner_user_id)%')
+            AND (SELECT count(*)=1 FROM pg_constraint WHERE conrelid='app.meli_copy_batches'::regclass
+              AND conname='meli_copy_batches_control_shape' AND contype='c' AND convalidated)
+            AND (SELECT count(*)=1 FROM pg_constraint WHERE conrelid='app.meli_copy_batches'::regclass
+              AND conname='meli_copy_batch_parent_fk' AND contype='f' AND convalidated AND condeferrable AND condeferred
+              AND confrelid=conrelid AND pg_get_constraintdef(oid) LIKE 'FOREIGN KEY (owner_user_id, parent_batch_id)%')
+            AND NOT EXISTS (
+              SELECT 1 FROM guards g WHERE NOT EXISTS (
+                SELECT 1 FROM pg_trigger t WHERE t.tgrelid=to_regclass('app.'||g.table_name)
+                  AND t.tgname=g.trigger_name AND NOT t.tgisinternal AND t.tgenabled IN ('O','A')
+              )
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM indexes x WHERE NOT EXISTS (
+                SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
+                WHERE i.indrelid='app.meli_copy_batches'::regclass AND c.relname=x.index_name
+                  AND i.indisvalid AND i.indisready AND i.indisunique=x.is_unique AND i.indpred IS NOT NULL
+              )
+            )
+            AND to_regprocedure('app.meli_copy_batch_continuation_assert(uuid,uuid)') IS NOT NULL
+            AND (SELECT count(*)=1 AND bool_and(singleton AND epoch=0 AND contract_version=0 AND mode='off' AND maintenance AND healthy_until IS NULL AND pending_attempt_id IS NULL)
+                 FROM app.meli_copy_worker_epoch)
+            AND (SELECT count(*)=0 FROM app.meli_copy_worker_send_receipts)
+            AND (SELECT count(*)=0 FROM app.meli_store_mode_checks)
+            AND (SELECT count(*)=0 FROM app.meli_cbt_read_leases)
+            AND (SELECT count(*)=0 FROM pg_policies WHERE schemaname='app');
+          SQL
+            printf '0047–0049 schema, active guards, permissions and worker-off verified: %s\n' "$db"
+          }
           {
             printf 'PG server: '; pg -d postgres -Atc 'SHOW server_version'
             printf 'Candidate: '; cat "$out/source-sha.txt"
@@ -223,6 +322,7 @@ jobs:
             second_hash="$(schema_hash fresh_test)"
             test "$first_hash" = "$second_hash"
             verify_schema fresh_test
+            verify_migrations_0047_0049 fresh_test
             printf 'Fresh/replay schema identical sha256=%s\n' "$first_hash"
 
             pg -d postgres -q -c 'CREATE DATABASE synthetic_0036'
@@ -234,11 +334,16 @@ jobs:
             docker exec -i "$PG_CONTAINER" pg_restore -U postgres --exit-on-error -d restore_test < "$private/synthetic-0036-before.dump"
             verify_preserved restore_test
             migrate synthetic_0036
+            upgraded_hash="$(schema_hash synthetic_0036)"
+            migrate synthetic_0036
+            test "$upgraded_hash" = "$(schema_hash synthetic_0036)"
             verify_migrated synthetic_0036
             verify_schema synthetic_0036
+            verify_migrations_0047_0049 synthetic_0036
             migrate restore_test
             verify_migrated restore_test
             verify_schema restore_test
+            verify_migrations_0047_0049 restore_test
             printf 'Synthetic 0036 upgrade, replay and backup restore passed\n'
 
             pg -d postgres -q -c 'CREATE DATABASE synthetic_0039'
@@ -246,8 +351,12 @@ jobs:
             seed_0036 synthetic_0039
             seed_0039_extra synthetic_0039
             migrate synthetic_0039
+            upgraded_hash="$(schema_hash synthetic_0039)"
+            migrate synthetic_0039
+            test "$upgraded_hash" = "$(schema_hash synthetic_0039)"
             verify_migrated synthetic_0039
             verify_schema synthetic_0039
+            verify_migrations_0047_0049 synthetic_0039
             pg -d synthetic_0039 -Atc "SELECT (SELECT id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' AND state='queued' AND task_kind='single_copy' AND copy_reviewed_revision=0 FROM app.meli_copy_tasks)
               AND (SELECT owner_user_id='11111111-1111-4111-8111-111111111111' AND state='ready' AND asset_id='99999999-9999-4999-8999-999999999999' AND copy_attempts=0 FROM app.media_refs)
               AND (SELECT count(*)=1 FROM app.media_assets WHERE id='99999999-9999-4999-8999-999999999999')" | grep -qx 't'
@@ -274,6 +383,7 @@ jobs:
             migrate lock_test
             verify_migrated lock_test
             verify_schema lock_test
+            verify_migrations_0047_0049 lock_test
             printf 'Lock wait timeout failed closed and recovered after lock release\n'
 
             pg -d postgres -q -c "DO \$\$ BEGIN
@@ -282,6 +392,7 @@ jobs:
               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN BYPASSRLS; END IF;
               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='limited_app') THEN CREATE ROLE limited_app NOLOGIN; END IF;
             END \$\$"
+            verify_migrations_0047_0049 synthetic_0036
             pg -d synthetic_0036 -q -c 'GRANT USAGE ON SCHEMA app TO limited_app; GRANT SELECT ON app.own_products TO limited_app;'
             if pg -d synthetic_0036 -q -c 'SET ROLE anon; SELECT count(*) FROM app.own_products;'; then echo 'anon unexpectedly read app data' >&2; exit 1; fi
             if pg -d synthetic_0036 -q -c 'SET ROLE authenticated; SELECT count(*) FROM app.own_products;'; then echo 'authenticated unexpectedly read app data' >&2; exit 1; fi

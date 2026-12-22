@@ -174,3 +174,68 @@ func TestCBTC0RemoteUPWithUnknownBusinessModel(t *testing.T) {
 		})
 	}
 }
+
+func TestCBTC0OfficialModelEndToEnd(t *testing.T) {
+	for _, tc := range []struct {
+		raw, official, routing string
+	}{
+		{"CBT CN International Drop Shipping", "CBT CN International Drop Shipping", "other"},
+		{"CBT US International Drop Shipping", "CBT US International Drop Shipping", "other"},
+		{"CBT CN Fulfillment", "CBT CN Fulfillment", "other"},
+		{"CBT CN Fulfillment Managed", "CBT CN Fulfillment Managed", "CBT CN Fulfillment Managed"},
+		{"CBT US Fulfillment", "CBT US Fulfillment", "other"},
+		{"CBT Local Fulfillment", "CBT Local Fulfillment", "other"},
+		{"CBT Local Cross Dock", "CBT Local Cross Dock", "other"},
+		{"private-provider-value", "unknown", "other"},
+		{"", "unverified", "unverified"},
+	} {
+		t.Run(tc.official, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer synthetic-token" {
+					t.Error("expected authenticated GET")
+				}
+				switch r.URL.Path {
+				case "/users/me":
+					fmt.Fprint(w, `{"id":7000,"site_id":"CBT","status":{"sell":{"allow":true}}}`)
+				case "/users/7000":
+					fmt.Fprint(w, `{"id":7000,"site_id":"CBT","tags":["user_product_seller"]}`)
+				case "/marketplace/users/7000":
+					fmt.Fprintf(w, `{"user_id":7000,"site_id":"CBT","marketplaces":[{"user_id":8000,"site_id":"MLM","logistic_type":"remote","business_model":%q,"user_product":true}]}`, tc.raw)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			service := &Service{client: server.Client(), apiURL: server.URL}
+			auth := AuthorizedStore{SellerID: "7000", AccessToken: "synthetic-token", Verified: true, Markets: []Marketplace{{UserID: json.Number("8000"), SiteID: "MLM", LogisticType: "remote"}}}
+			e, err := service.collectPublicationEvidence(context.Background(), auth)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(e.Sites) != 1 || e.Sites[0].OfficialBusinessModel != tc.official || e.Sites[0].BusinessModel != tc.routing {
+				t.Fatalf("unexpected evidence: %+v", e)
+			}
+			wantMode := "standard_up"
+			if tc.routing == "CBT CN Fulfillment Managed" {
+				wantMode = "fully_managed"
+			}
+			if e.Mode != wantMode {
+				t.Fatalf("routing changed: got %q, want %q", e.Mode, wantMode)
+			}
+			raw, err := json.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(raw), "private-provider-value") || strings.Contains(string(raw), "synthetic-token") {
+				t.Fatal("private value leaked")
+			}
+			var decoded PublicationEvidence
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(e.Sites, decoded.Sites) {
+				t.Fatal("site evidence lost in JSON round trip")
+			}
+		})
+	}
+}
