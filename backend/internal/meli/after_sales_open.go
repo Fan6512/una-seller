@@ -128,7 +128,19 @@ func (s *Service) OpenAfterSalesConversation(ctx context.Context, owner, store, 
 		if err != nil || current != parent {
 			return notifications.ErrScope
 		}
-		return applyPackMessages(ctx, tx, job, p, notices)
+		if err := applyPackMessages(ctx, tx, job, p, notices); err != nil {
+			return err
+		}
+		if len(notices) == total {
+			// A complete user-open acknowledges only earlier local hints.
+			// Preserve newer observations and never infer a platform unread zero.
+			_, err := tx.Exec(ctx, `UPDATE app.meli_after_sales_unread_hints SET handled_at=$6
+			WHERE owner_user_id=$1::uuid AND store_id=$2::uuid AND site_id=$3 AND seller_id=$4 AND pack_id=$5
+			AND parent_seller_id=$7 AND observed_at<=$6 AND (handled_at IS NULL OR handled_at<$6)`,
+				owner, store, site, seller, pack, started, parent)
+			return err
+		}
+		return nil
 	}); err != nil {
 		return AfterSalesRefreshResult{}, err
 	}

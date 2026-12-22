@@ -9,6 +9,8 @@ CREATE TABLE IF NOT EXISTS app.meli_after_sales_unread_hints (
     pack_id text NOT NULL CHECK (pack_id ~ '^[1-9][0-9]{0,29}$'),
     unread_count integer NOT NULL CHECK (unread_count BETWEEN 1 AND 1000000),
     observed_at timestamptz NOT NULL,
+    -- Local viewing acknowledgement only; never a platform read receipt.
+    handled_at timestamptz,
     PRIMARY KEY (store_id,site_id,seller_id,pack_id),
     FOREIGN KEY (store_id,owner_user_id)
         REFERENCES app.meli_store_connections(id,owner_user_id) ON DELETE CASCADE

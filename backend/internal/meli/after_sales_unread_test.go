@@ -95,7 +95,21 @@ func TestAfterSalesUnreadHintsPostgres(t *testing.T) {
 		}
 		assertHints()
 	}
-	if len(c.calls()) != 5 {
+	// A newer positive observation reappears after local acknowledgement.
+	if _, err := c.db.Exec(ctx, "UPDATE app.meli_after_sales_unread_hints SET handled_at=observed_at WHERE store_id=$1", c.store); err != nil {
+		t.Fatal(err)
+	}
+	page, err := c.service.ListAfterSales(ctx, c.owner, "", "", "message", "", 50, "")
+	if err != nil || len(page.UnreadHints) != 0 {
+		t.Fatalf("handled local hint should be hidden: %+v %v", page, err)
+	}
+	mode.Store(0)
+	result, err := c.prepare(t, job)
+	if err != nil || c.apply(t, result) != nil {
+		t.Fatalf("new positive hint not applied: %v", err)
+	}
+	assertHints()
+	if len(c.calls()) != 6 {
 		t.Fatalf("readback or retry issued unexpected provider calls: %d", len(c.calls()))
 	}
 }

@@ -126,6 +126,7 @@ func (s *Service) listAfterSalesUnreadHints(ctx context.Context, owner, store, s
 	FROM app.meli_after_sales_unread_hints h
 	JOIN app.meli_store_connections c ON c.id=h.store_id AND c.owner_user_id=h.owner_user_id AND c.seller_id=h.parent_seller_id
 	WHERE h.owner_user_id=$1::uuid AND ($2='' OR h.store_id::text=$2) AND ($3='' OR h.site_id=$3)
+	AND (h.handled_at IS NULL OR h.handled_at<h.observed_at)
 	AND c.status='connected' AND c.marketplaces_status='verified'
 	AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.marketplaces) m WHERE m->>'site_id'=h.site_id AND m->>'user_id'=h.seller_id)
 	AND EXISTS (SELECT 1 FROM app.meli_orders o WHERE o.store_id=c.id AND o.site_id=h.site_id AND o.seller_id=h.seller_id AND o.pack_id=h.pack_id)

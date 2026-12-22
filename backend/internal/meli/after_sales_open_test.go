@@ -33,6 +33,10 @@ func TestAfterSalesExplicitOpenPostgres(t *testing.T) {
 	})
 	seedMessageOrder(t, c, "MLB", "700")
 	ctx := t.Context()
+	if _, err := c.db.Exec(ctx, `INSERT INTO app.meli_after_sales_unread_hints(store_id,owner_user_id,parent_seller_id,site_id,seller_id,pack_id,unread_count,observed_at)
+	VALUES($1,$2,$3,'MLB','987654','700',3,now()-interval '1 minute')`, c.store, c.owner, c.parent); err != nil {
+		t.Fatal(err)
+	}
 	open := func() (AfterSalesRefreshResult, error) {
 		return c.service.OpenAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700")
 	}
@@ -70,12 +74,18 @@ func TestAfterSalesExplicitOpenPostgres(t *testing.T) {
 			t.Fatalf("bad response triggered retry or exposed messages: %d", i)
 		}
 	}
+	if c.count(t, "SELECT count(*) FROM app.meli_after_sales_unread_hints WHERE store_id=$1 AND handled_at IS NULL", c.store) != 1 {
+		t.Fatal("uncertain reads hid an unread hint")
+	}
 	mode.Store(0)
 	for i := 0; i < 2; i++ {
 		result, err := open()
 		if err != nil || result.ReplyPreflightEligible || result.HistoryPartial {
 			t.Fatalf("manual open: %+v %v", result, err)
 		}
+	}
+	if c.count(t, "SELECT count(*) FROM app.meli_after_sales_unread_hints WHERE store_id=$1 AND handled_at IS NOT NULL AND unread_count=3", c.store) != 1 {
+		t.Fatal("successful open must acknowledge only the local hint without changing its observed count")
 	}
 	page, err = c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", 50, "")
 	if err != nil || len(c.calls()) != 6 || len(page.Items) != 2 || page.Items[0].CanReply || page.Items[1].CanReply {

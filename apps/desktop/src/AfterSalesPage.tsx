@@ -436,7 +436,7 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
       页面不会自动标记已读。主动读取平台会话可能将平台消息标为已读；回复、调解和退款操作均需单独核验平台权限、二次确认，并回查平台结果。
     </p>
     {!reading && !conversation && kind === "message" && unreadHints.length > 0 && <section className="after-sales-record-list" aria-label="上次观察的未读消息提示">
-      <p className="after-sales-data-note">最近 50 个已核实订单包的未读提示（不代表当前未读状态）。后台不读取正文，也不自动标记已读。</p>
+      <p className="after-sales-data-note">最近 50 个已核实订单包的未读提示（上次观察，未读状态待确认；不代表当前未读状态）。后台不读取正文，也不自动标记已读。</p>
       {unreadHints.map(hint => <div className="after-sales-record-scope" key={JSON.stringify([hint.store_id, hint.site_id, hint.seller_id, hint.pack_id])}>
         <span>{storeNames.get(hint.store_id) ?? hint.store_id} · {siteLabels[hint.site_id] || hint.site_id} · 订单包 {hint.pack_id}</span>
         <span>上次观察 {hint.unread_count} 条未读 · {formatBeijing(hint.observed_at)}</span>
