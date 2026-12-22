@@ -1,0 +1,83 @@
+name: 'WH-PERF #304 hot80 COMMIT trace (one-off)'
+
+on:
+  push:
+    branches: [diagnostics/wh304-hot80-wait-20261222]
+    paths:
+      - '.github/workflows/wh304-hot80-trace.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wh304-hot80-trace
+  cancel-in-progress: false
+
+jobs:
+  hot80:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+    env:
+      WH_PERF_01A: '1'
+      TEST_DATABASE_URL: 'postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable'
+      PIN_MAIN: 514838b1e3ef99119e4ad0a420b824873fb10bf9
+      PIN_CANDIDATE: 10736168a38db159418eeacad3e7fc38389feba1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+      - name: Run exactly one hot80 arm per pinned tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/wh304-hot80-evidence"
+          dir="$RUNNER_TEMP/wh304-hot80-evidence"
+          { echo "harness=$(git rev-parse HEAD)"; go version; uname -a; nproc; } > "$dir/identity.txt"
+          cpus="$(python3 -c 'import os; c=sorted(os.sched_getaffinity(0)); assert len(c)>=4; print(",".join(map(str,c[:4])))')"
+          echo "cpus=$cpus" >> "$dir/identity.txt"
+          total=0
+          for arm in main candidate; do
+            if [[ $arm == main ]]; then sha=$PIN_MAIN; else sha=$PIN_CANDIDATE; fi
+            checkout="$RUNNER_TEMP/wh304-$arm"
+            git worktree add --detach "$checkout" "$sha"
+            test "$(git -C "$checkout" rev-parse HEAD)" = "$sha"
+            echo "$arm=$sha" >> "$dir/identity.txt"
+            python3 .github/diagnostics/wh304-hot80-trace.py "$checkout"
+            gofmt -w "$checkout/backend/internal/notifications/performance_commercial_test.go" "$checkout/backend/internal/notifications/performance_review_helpers_test.go"
+            git -C "$checkout" diff --check
+            git -C "$checkout" diff > "$dir/$arm-overlay.diff"
+            rc=0
+            (cd "$checkout/backend"; taskset -c "$cpus" go test -v -p 1 -count=1 -run '^TestNotificationPostgresPerformanceCommercial$/^hot80_no_worker$' ./internal/notifications) > "$dir/$arm.log" 2>&1 || rc=$?
+            grep -E 'commercial_config|commercial_accounting|commercial_reconcile|WH304_TRACE|--- (PASS|FAIL|SKIP)' "$dir/$arm.log" || true
+            grep -q 'commercial_config .*pg=17.12 .*fsync=on full_page_writes=on synchronous_commit=on pool_max=4' "$dir/$arm.log" || rc=1
+            grep -q 'WH304_TRACE sampled_active_commit_windows=' "$dir/$arm.log" || rc=1
+            grep -q -- '--- PASS: TestNotificationPostgresPerformanceCommercial/hot80_no_worker' "$dir/$arm.log" || rc=1
+            echo "$arm exit=$rc" | tee -a "$dir/results.txt"
+            if [[ $rc != 0 ]]; then total=1; fi
+          done
+          exit "$total"
+      - name: Preserve both original outcomes and correlation
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wh304-hot80-wait-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/wh304-hot80-evidence
+          if-no-files-found: error
+          retention-days: 30
