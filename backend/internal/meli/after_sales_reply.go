@@ -94,7 +94,7 @@ func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSale
 	}
 	topic, enabled := "marketplace_questions", s.cfg.AfterSalesAnswersEnabled
 	if r.Kind == "message" {
-		topic, enabled = messageTopic, s.cfg.AfterSalesPackRepliesEnabled && s.cfg.AfterSalesConversationSyncEnabled
+		topic, enabled = messageTopic, s.cfg.AfterSalesPackRepliesEnabled && s.cfg.AfterSalesConversationSyncEnabled && !s.cfg.AfterSalesExplicitOpenEnabled
 	} else if r.Kind != "question" {
 		return ErrInvalidAfterSalesFilter
 	}
@@ -332,6 +332,9 @@ func (s *Service) RecheckAfterSalesReply(ctx context.Context, owner, kind string
 			return ErrInvalidAfterSalesFilter
 		}
 	case "message":
+		if s.cfg.AfterSalesExplicitOpenEnabled {
+			return ErrAfterSalesSyncDisabled
+		}
 		scope := packScope{target.Site, target.Seller, target.Resource}
 		if !validUUID(owner) || !validUUID(target.Store) || !scope.valid() {
 			return ErrInvalidAfterSalesFilter
@@ -360,12 +363,13 @@ func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind stri
 		"manual_checks=manual_checks+CASE WHEN $1 THEN 1 ELSE 0 END," +
 		"last_manual_check_state=CASE WHEN $1 THEN 'verifying' WHEN last_manual_check_state='verifying' THEN 'unknown' ELSE last_manual_check_state END" +
 		" WHERE ctid=(SELECT ctid FROM app.after_sales_replies WHERE kind IN ('question','message')" +
+		" AND (NOT $8 OR kind<>'message')" +
 		" AND state IN ('reserved','unknown','verifying') AND content_hash IS NOT NULL AND source_hash IS NOT NULL" +
 		" AND (NOT $1 AND retry_at<=now() OR $1 AND owner_user_id::text=$2 AND kind=$3 AND store_id::text=$4 AND site_id=$5 AND seller_id=$6 AND conversation_id=$7" +
 		" AND state='unknown' AND (last_manual_check_at IS NULL OR last_manual_check_at<=now()-interval '1 minute'))" +
 		" ORDER BY retry_at NULLS LAST LIMIT 1 FOR UPDATE SKIP LOCKED)" +
 		" RETURNING owner_user_id::text,store_id::text,site_id,seller_id,kind,conversation_id,revision,attempt,checks,source_hash,content_hash"
-	err := s.db.QueryRow(ctx, query, manual, manualOwner, manualKind, target.Store, target.Site, target.Seller, target.Resource).Scan(&owner, &r.Store, &r.Site, &r.Seller, &r.Kind, &conversation, &r.Resource, &attempt, &checks, &r.sourceHash, &content)
+	err := s.db.QueryRow(ctx, query, manual, manualOwner, manualKind, target.Store, target.Site, target.Seller, target.Resource, s.cfg.AfterSalesExplicitOpenEnabled).Scan(&owner, &r.Store, &r.Site, &r.Seller, &r.Kind, &conversation, &r.Resource, &attempt, &checks, &r.sourceHash, &content)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if manual {
 			return ErrReplyUnknown

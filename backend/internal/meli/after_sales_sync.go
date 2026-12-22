@@ -126,7 +126,7 @@ func (s *Service) RefreshAfterSalesConversation(ctx context.Context, owner, stor
 	if err != nil {
 		return AfterSalesRefreshResult{}, err
 	}
-	if !s.cfg.AfterSalesConversationSyncEnabled {
+	if !s.cfg.AfterSalesConversationSyncEnabled || s.cfg.AfterSalesExplicitOpenEnabled {
 		return AfterSalesRefreshResult{}, ErrAfterSalesSyncDisabled
 	}
 	ctx, cancel := context.WithTimeout(ctx, 11*time.Second)

@@ -1,5 +1,20 @@
 export type AfterSalesRefreshResult = { status: "refreshed"; history_partial?: boolean; history_cursor?: string; reply_preflight_eligible?: boolean; reply_unavailable_reason?: "conversation_blocked" | "conversation_unverified" | "history_too_long" };
 
+export function explicitOpenFailure(code: string, requestStarted = true) {
+  // The server's explicit pre-dispatch code (or a locally proven absence
+  // of API dispatch) is the only evidence safe enough to offer retry.
+  if (!requestStarted || code === "after_sales_open_not_dispatched") {
+    return {
+      kind: "open_not_dispatched" as const, code: "after_sales_open_not_dispatched",
+      error: "未向美客多发起会话读取；请检查店铺授权、等待限流解除或稍后手动重试",
+    };
+  }
+  return {
+    kind: "open_unknown" as const, code: "after_sales_open_unknown",
+    error: "未能确认读取结果，平台可能已将消息标为已读；请先核实平台状态，不要重复读取",
+  };
+}
+
 type LocalReadback<P> = {
   signal: AbortSignal;
   read: () => Promise<P>;
@@ -43,12 +58,12 @@ export async function refreshAndReadAfterSales<P>(options: RefreshFlow<P>) {
 }
 
 // Present local data before optionally updating it from the platform.
-export async function readThenRefreshAfterSales<P extends { can_refresh?: boolean }>(
+export async function readThenRefreshAfterSales<P extends { can_refresh?: boolean; can_open?: boolean }>(
   options: RefreshFlow<P> & { isConversation: boolean },
 ) {
   const cached = await options.read();
   if (options.signal.aborted) return;
   options.present(cached);
-  if (!options.isConversation || !cached.can_refresh) return;
+  if (!options.isConversation || !cached.can_refresh || cached.can_open) return;
   await refreshAndReadAfterSales(options);
 }
