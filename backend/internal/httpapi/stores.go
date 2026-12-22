@@ -313,6 +313,7 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 	result, err := a.service.RefreshAfterSalesConversation(r.Context(), owner, input.Store, input.Site, input.Seller, input.Pack, input.HistoryCursor)
 	writeAfterSalesResult(w, result, err)
 }
+
 // Open has possible official side effects, unlike the legacy refresh.
 // Never infer dispatch certainty from an HTTP status (including 429/503).
 func writeAfterSalesOpenResult(w http.ResponseWriter, result meli.AfterSalesRefreshResult, err error) {
