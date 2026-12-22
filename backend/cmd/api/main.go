@@ -120,6 +120,20 @@ func main() {
 		if store == nil {
 			log.Fatal("Mercado Libre OAuth needs configured database and Supabase Auth")
 		}
+		explicitOpenRequested := os.Getenv("MELI_AFTER_SALES_EXPLICIT_OPEN_ENABLED") == "1"
+		explicitOpenReady := false
+		if explicitOpenRequested {
+			check, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			checkErr := store.DB.QueryRow(check, `SELECT relrowsecurity
+				AND has_table_privilege(oid,'SELECT') AND has_table_privilege(oid,'INSERT')
+				AND has_table_privilege(oid,'UPDATE')
+				FROM pg_class WHERE oid=to_regclass('app.meli_after_sales_unread_hints')`).Scan(&explicitOpenReady)
+			stop()
+			if checkErr != nil || !explicitOpenReady {
+				explicitOpenReady = false
+				log.Print("after-sales explicit open disabled: unread hint schema or role preflight failed")
+			}
+		}
 		meliService, err = meli.NewService(store.DB, meli.Config{
 			ClientID:                          id,
 			ClientSecret:                      secret,
@@ -133,7 +147,8 @@ func main() {
 			AfterSalesAnswersEnabled:          os.Getenv("MELI_AFTER_SALES_ANSWERS_ENABLED") == "1",
 			AfterSalesClaimMessagesEnabled:    os.Getenv("MELI_AFTER_SALES_CLAIM_MESSAGES_ENABLED") == "1",
 			AfterSalesClaimActionsEnabled:     os.Getenv("MELI_AFTER_SALES_CLAIM_ACTIONS_ENABLED") == "1",
-			AfterSalesConversationSyncEnabled: os.Getenv("MELI_AFTER_SALES_CONVERSATION_SYNC_ENABLED") == "1",
+			AfterSalesConversationSyncEnabled: os.Getenv("MELI_AFTER_SALES_CONVERSATION_SYNC_ENABLED") == "1" && !explicitOpenRequested,
+			AfterSalesExplicitOpenEnabled:     explicitOpenReady,
 			PKCE:                              os.Getenv("MELI_PKCE_ENABLED") == "1",
 		})
 		if err != nil {

@@ -40,13 +40,17 @@ type Job struct {
 func (j Job) Attempt() int { return max(j.attempts, 1) }
 
 // Prepare must use the connected store's current OAuth authorization to GET the
-// official resource. Return identity from that response and only local writes
-// in Apply. The worker runs Apply in the fenced PostgreSQL transaction.
+// official resource. Return identity from that response (or explicitly use
+// HintOnly for message inventory triggers) and only local writes in Apply.
+// The worker runs Apply in the fenced PostgreSQL transaction.
 type Prepare func(context.Context, Job) (VerifiedResource, error)
 
 type VerifiedResource struct {
 	Topic, ResourceID, SellerID string
 	Apply                       func(context.Context, LocalWriter) error
+	// HintOnly processes an authenticated message notification as a scoped
+	// unread-index trigger, not as confirmation that its body was ingested.
+	HintOnly bool
 }
 
 // LocalWriter keeps transaction completion under the worker's control.
@@ -272,8 +276,11 @@ func (j Job) checkScope(ctx context.Context, tx pgx.Tx, seller string) error {
 }
 
 func (w *Worker) finish(ctx context.Context, j Job, resource VerifiedResource) error {
-	if resource.Topic != j.Topic || resource.ResourceID != j.ResourceID ||
-		!idPattern.MatchString(resource.SellerID) || !ValidResourceID(j.Topic, resource.ResourceID) || resource.Apply == nil {
+	identityOK := resource.ResourceID == j.ResourceID && ValidResourceID(j.Topic, resource.ResourceID)
+	if resource.HintOnly {
+		identityOK = j.Topic == "marketplace_messages" && ValidResourceID(j.Topic, j.ResourceID) && resource.ResourceID == "" && resource.SellerID == j.NotificationUserID
+	}
+	if resource.Topic != j.Topic || !identityOK || !idPattern.MatchString(resource.SellerID) || resource.Apply == nil {
 		return ErrScope
 	}
 	return pgx.BeginFunc(ctx, w.inbox.DB, func(tx pgx.Tx) error {

@@ -142,7 +142,11 @@ func orderReadResource(path string) string {
 
 // Pace order reads across scopes in this process and apply upstream cooldowns
 // before another request can start, including concurrent syncs from other stores.
-func (s *Service) orderGET(ctx context.Context, token, path string, target any) (status int, err error) {
+func (s *Service) orderGET(ctx context.Context, token, path string, target any) (int, error) {
+	return s.orderGETWithClient(ctx, s.client, token, path, target)
+}
+
+func (s *Service) orderGETWithClient(ctx context.Context, client *http.Client, token, path string, target any) (status int, err error) {
 	if s.sharedOrderCoordination {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
@@ -202,7 +206,7 @@ func (s *Service) orderGET(ctx context.Context, token, path string, target any) 
 	}
 	var response listingGETTiming
 	markBillingRequest(ctx)
-	status, err = s.listingGET(ctx, token, path, target, &response)
+	status, err = s.listingGETWithClient(ctx, client, token, path, target, &response)
 	if status == http.StatusTooManyRequests {
 		now := time.Now()
 		until, dateErr := http.ParseTime(response.retryAfter)

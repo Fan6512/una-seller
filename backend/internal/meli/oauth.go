@@ -41,6 +41,7 @@ type Config struct {
 	CopyTasksEnabled                  bool
 	BatchCopyTasksEnabled             bool
 	AfterSalesConversationSyncEnabled bool
+	AfterSalesExplicitOpenEnabled     bool
 	AfterSalesPackRepliesEnabled      bool
 	AfterSalesClaimRepliesEnabled     bool
 	AfterSalesAnswersEnabled          bool

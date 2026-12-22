@@ -41,9 +41,11 @@ type AfterSalesItem struct {
 }
 
 type AfterSalesPage struct {
-	Items      []AfterSalesItem `json:"items"`
-	NextCursor string           `json:"next_cursor,omitempty"`
-	CanRefresh bool             `json:"can_refresh,omitempty"`
+	Items       []AfterSalesItem       `json:"items"`
+	NextCursor  string                 `json:"next_cursor,omitempty"`
+	CanRefresh  bool                   `json:"can_refresh,omitempty"`
+	CanOpen     bool                   `json:"can_open,omitempty"`
+	UnreadHints []AfterSalesUnreadHint `json:"unread_hints,omitempty"`
 }
 
 type afterSalesCursor struct {
@@ -114,7 +116,11 @@ func validAfterSalesSiteID(siteID string) bool {
 // ListAfterSales reads only locally persisted, owner-scoped webhook projections.
 // It never calls Mercado Libre and does not mark messages or questions as read.
 func (s *Service) ListAfterSales(ctx context.Context, owner, storeID, siteID, kind, status string, limit int, cursor string) (AfterSalesPage, error) {
-	return s.listAfterSales(ctx, owner, storeID, siteID, kind, status, "", "", limit, cursor)
+	page, err := s.listAfterSales(ctx, owner, storeID, siteID, kind, status, "", "", limit, cursor)
+	if err == nil && s.cfg.AfterSalesExplicitOpenEnabled && kind == "message" && cursor == "" {
+		page.UnreadHints, err = s.listAfterSalesUnreadHints(ctx, owner, storeID, siteID)
+	}
+	return page, err
 }
 
 // ListAfterSalesConversation reads only an exact local seller/site/pack slice.
@@ -125,7 +131,11 @@ func (s *Service) ListAfterSalesConversation(ctx context.Context, owner, storeID
 		return AfterSalesPage{}, ErrInvalidAfterSalesFilter
 	}
 	page, err := s.listAfterSales(ctx, owner, storeID, siteID, "message", "", sellerID, packID, limit, cursor)
-	page.CanRefresh = s.cfg.AfterSalesConversationSyncEnabled
+	page.CanRefresh = s.cfg.AfterSalesConversationSyncEnabled && !s.cfg.AfterSalesExplicitOpenEnabled
+	if err == nil && s.cfg.AfterSalesExplicitOpenEnabled {
+		_, proofErr := exactAfterSalesOrderPack(ctx, s.db, owner, storeID, packScope{siteID, sellerID, packID})
+		page.CanOpen = proofErr == nil
+	}
 	return page, err
 }
 
@@ -232,7 +242,7 @@ LIMIT $12`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterSite
 		item.CanClaimActions = item.Kind == "claim" && s.cfg.AfterSalesClaimActionsEnabled
 		item.CanReply = item.Kind == "question" && s.cfg.AfterSalesAnswersEnabled && item.Status == "UNANSWERED" && item.Answer == "" && item.Body != ""
 		if packID != "" && after == nil && len(items) == 0 && item.Direction == "incoming" && item.Status == "available" && item.Body != "" {
-			item.CanReply = s.cfg.AfterSalesPackRepliesEnabled && s.cfg.AfterSalesConversationSyncEnabled
+			item.CanReply = s.cfg.AfterSalesPackRepliesEnabled && s.cfg.AfterSalesConversationSyncEnabled && !s.cfg.AfterSalesExplicitOpenEnabled
 		}
 		if item.ReplyState != "" {
 			item.CanReply = false
