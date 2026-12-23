@@ -368,7 +368,7 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
                       </button>;
                     })}
                   </div>
-                  {item.operations_enabled===false&&<p className="store-note">已暂停全部同步及业务操作。保留授权、任务和历史。接受消息选项在重新启用店铺后生效。</p>}
+                  {item.operations_enabled===false&&<p className="store-note">已暂停新的同步及业务操作，已获许可的在途请求可能继续完成。保留授权、任务和历史。接受消息选项在重新启用店铺后生效。</p>}
                   {item.operations_enabled!==false&&item.messages_enabled===true&&<p className="store-note">接收消息还需服务端消息功能与官方订阅可用。</p>}
                   {item.operations_enabled!==false&&item.messages_enabled===false&&<p className="store-note">不接收新订单消息，历史仍可查看。恢复后新通知继续接收，暂停期间可能存在缺口。</p>}
                   {operationUnknown[item.id]&&<div className="store-card-actions"><p className="store-row-feedback store-error" role="alert">云端修改结果未确认，请重新读取再操作。</p><button type="button" className="refresh-button" disabled={operationBusy[item.id]} onClick={()=>void readOperation(item)}>重新读取</button></div>}

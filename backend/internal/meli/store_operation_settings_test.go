@@ -121,13 +121,15 @@ func TestStoreReadPermitAtActualDispatchPostgres(t *testing.T) {
 	if _, err := c.service.updateStoreOperationPreference(ctx, c.owner, c.store, false, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.service.orderGET(orderCtx, "synthetic", "/marketplace/orders/702", &data); !errors.Is(err, ErrStoreOperationsPaused) || len(c.calls()) != 2 {
+	var sent bool
+	billingCtx := withBillingRequestMarker(orderCtx, &sent)
+	if _, err := c.service.orderGET(billingCtx, "synthetic", "/marketplace/orders/702", &data); !errors.Is(err, ErrStoreOperationsPaused) || len(c.calls()) != 2 || sent {
 		t.Fatalf("paused store sent: %v calls=%d", err, len(c.calls()))
 	}
 	if _, err := c.service.updateStoreOperationPreference(ctx, c.owner, c.store, false, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.service.orderGET(orderCtx, "synthetic", "/marketplace/orders/702", &data); err != nil || len(c.calls()) != 3 {
+	if _, err := c.service.orderGET(billingCtx, "synthetic", "/marketplace/orders/702", &data); err != nil || len(c.calls()) != 3 || !sent {
 		t.Fatalf("resumed order failed: %v calls=%d", err, len(c.calls()))
 	}
 	if _, err := c.service.orderGET(withStoreOperationScope(ctx, "9f25a96b-321b-411b-bc4a-99fa9c65bf42", c.store, false), "synthetic", "/marketplace/orders/703", &data); !errors.Is(err, ErrStoreNotFound) || len(c.calls()) != 3 {

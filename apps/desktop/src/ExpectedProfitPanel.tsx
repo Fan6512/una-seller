@@ -24,7 +24,7 @@ const reasons: Record<string, string> = {
   ready: "已核算（非实际结算）",
 };
 
-const collectionReasons: Record<string, string> = {attempts_exhausted:"采集重试已耗尽",provider_read_failed:"平台读取失败",request_busy:"请求繁忙",rate_limited:"平台限流",request_interrupted:"请求中断",billing_unavailable:"账单尚不可用",invalid_saved_preview:"缓存证据无效",estimate_gate_rejected:"费用或归属证据不足"};
+const collectionReasons: Record<string, string> = {attempts_exhausted:"采集重试已耗尽",provider_read_failed:"平台读取失败",store_paused:"店铺已暂停",request_busy:"请求繁忙",rate_limited:"平台限流",request_interrupted:"请求中断",billing_unavailable:"账单尚不可用",invalid_saved_preview:"缓存证据无效",estimate_gate_rejected:"费用或归属证据不足"};
 
 export default function ExpectedProfitPanel({order, scope, disabled, billingChecked}: {
   order: OrderRecord; scope: OrderScope | null; disabled: boolean; billingChecked: number | null;

@@ -496,6 +496,8 @@ func billingCollectionFailureReason(cause error) (reason string, refundable bool
 	busy := errors.Is(cause, ErrOrderBusy)
 	limited := errors.As(cause, &rateLimit)
 	switch {
+	case errors.Is(cause, ErrStoreOperationsPaused):
+		return "store_paused", true
 	case errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, context.Canceled):
 		return "request_interrupted", true
 	case busy:

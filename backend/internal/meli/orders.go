@@ -205,7 +205,6 @@ func (s *Service) orderGETWithClient(ctx context.Context, client *http.Client, t
 		s.orderNextSearch = now.Add(orderSearchRequestInterval)
 	}
 	var response listingGETTiming
-	markBillingRequest(ctx)
 	status, err = s.listingGETWithClient(ctx, client, token, path, target, &response)
 	if status == http.StatusTooManyRequests {
 		now := time.Now()

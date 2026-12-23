@@ -430,6 +430,8 @@ func (s *Service) listingGETWithClient(ctx context.Context, client *http.Client,
 			return 0, err
 		}
 	}
+	// Only admitted calls spend a billing attempt. Keep any earlier sent marker.
+	markBillingRequest(ctx)
 	// Do includes connection setup or reuse and ends at response headers or an error.
 	started := time.Now()
 	resp, err := client.Do(req)
