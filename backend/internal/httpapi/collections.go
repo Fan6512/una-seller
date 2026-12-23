@@ -44,9 +44,18 @@ func HandlerWithAccountServices(store *collections.Store, verifier IdentityVerif
 	return HandlerWithMediaAssets(store, verifier, storeService, translator, dictionary, aiCopy, accounts, nil)
 }
 
-func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier, storeService *meli.Service, translator *TranslationService, dictionary *cbtcategory.Reader, aiCopy *AICopyService, accounts *AccountServices, assets *media.AssetService) http.Handler {
+func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier, storeService *meli.Service, translator *TranslationService, dictionary *cbtcategory.Reader, aiCopy *AICopyService, accounts *AccountServices, assets *media.AssetService, lifecycle ...context.Context) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/healthz", Handler())
+	var ping func(context.Context) error
+	if store != nil && store.DB != nil {
+		ping = store.DB.Ping
+	}
+	var runtime context.Context
+	if len(lifecycle) > 0 {
+		runtime = lifecycle[0]
+	}
+	mux.HandleFunc("/readyz", readinessHandler(ping, runtime))
 	// Public, read-only signed updater manifest. No account or store tokens involved.
 	mux.HandleFunc("/api/v1/desktop/updates", desktopUpdaterHandler(nil, desktopReleasesURL))
 	aiCore := newAccountAICore(accounts, aiCopy, translator)
@@ -93,7 +102,10 @@ func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier,
 	mux.HandleFunc("/api/v1/stores/", s.storeAction)
 	mux.HandleFunc(meli.CallbackPath, s.callback)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/api/v1/account/") || strings.HasPrefix(r.URL.Path, "/api/v1/collections") || strings.HasPrefix(r.URL.Path, "/api/v1/stores") || strings.HasPrefix(r.URL.Path, "/api/v1/products") || strings.HasPrefix(r.URL.Path, "/api/v1/product-groups") || r.URL.Path == "/api/v1/categories/predict" {
+		if r.URL.Path == "/readyz" {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" || strings.HasPrefix(r.URL.Path, "/api/v1/account/") || strings.HasPrefix(r.URL.Path, "/api/v1/collections") || strings.HasPrefix(r.URL.Path, "/api/v1/stores") || strings.HasPrefix(r.URL.Path, "/api/v1/products") || strings.HasPrefix(r.URL.Path, "/api/v1/product-groups") || r.URL.Path == "/api/v1/categories/predict" {
 			// Chrome MV3 IDs are per-install; only accept syntactically valid
 			// extension origins, and only for the collection API. Store and OAuth
 			// routes stay Tauri-only. API access still requires a Bearer token.
@@ -109,7 +121,9 @@ func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier,
 				}
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Vary", "Origin")
-				if (strings.HasPrefix(r.URL.Path, "/api/v1/collections") && allowedAppOrigin(origin)) ||
+				if r.URL.Path == "/readyz" {
+					w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+				} else if (strings.HasPrefix(r.URL.Path, "/api/v1/collections") && allowedAppOrigin(origin)) ||
 					strings.HasPrefix(r.URL.Path, "/api/v1/products") || strings.HasPrefix(r.URL.Path, "/api/v1/product-groups") || strings.HasPrefix(r.URL.Path, "/api/v1/account/") {
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 				} else if isStoreDisplayNamePath(r.URL.Path) {

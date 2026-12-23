@@ -33,6 +33,7 @@ go run ./cmd/api migrate
 go run ./cmd/api
 ```
 
+- `GET /readyz` is available only on server loopback (`curl -i http://127.0.0.1:8787/readyz`); public Nginx does not proxy it. It is independent of the liveness endpoint: a configured PostgreSQL pool must answer a Ping within one second, otherwise it returns 503 (including shutdown). Response is non-cacheable and never exposes database errors or credentials. It does not check migration versions or certify every optional Worker or upstream API.
 - `GET /healthz` is available with or without a database. **All collection GET/POST/DELETE routes require `Authorization: Bearer <Supabase Auth access_token>`**; missing/invalid sessions return HTTP 401. The backend verifies the token via `/auth/v1/user` and uses the verified `user.id` as the owner; `UNA_SELLER_LOCAL_USER_ID` is no longer used.
 - `POST /api/v1/collections` accepts only structured JSON, returns 201 (new), 200 (recapture), or an error (not saved).
 - `GET /api/v1/collections?q=...&limit=30&offset=0` and `GET /api/v1/collections/{uuid}` read persisted source data.
@@ -93,3 +94,10 @@ go run ./cmd/api cbt-categories update -max-batches 50
 ```
 
 分类预测与编辑器读取服务端词典。已刊登站点商品只有在本地已同步并验证 CBT 父商品归属时，才附带 CBT 类目路径。属性和技术规格继续读取现有官方规则。机器及人工中文名称只供阅读，客户端保存官方分类 ID 和原文。
+
+
+### Normal API shutdown and gateway template
+
+SIGTERM/SIGINT use the same HTTP drain and cancellable Worker lifecycle whether product copy is enabled or disabled. The shared shutdown budget is 10 seconds (below systemd's 15-second stop timeout). Stop admitting new HTTP connections, cancel background workers, allow in-flight HTTP and workers to finish, then close the PostgreSQL pool. Timeout reports an incomplete shutdown, forces HTTP close and exits nonzero; it does not mark unfinished operations as successful. Existing durable retry/recovery and authorization contracts still apply.
+
+The repository Nginx template includes the account prefix, suppresses public liveness probe access logs, and deliberately leaves `/readyz` unproxied (public 404). Only the canonical UUID `/api/v1/products/{uuid}/copy-images/upload` path overrides the general 1 MiB request limit to 16 MiB, matching Go's raw original-image limit, with a 90-second upstream read/send timeout. The existing Bearer/origin checks, no-store headers and notification fail-closed template remain in place. **Template changes are not evidence of a deployed vhost.** Inspect, back up and separately approve any actual gateway configuration change; never replace an existing production vhost automatically.
