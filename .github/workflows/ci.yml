@@ -1054,6 +1054,9 @@ jobs:
         if: hashFiles('apps/desktop/tests/ownProductsUiCopy.test.mjs') != ''
         run: node --test tests/ownProductsUiCopy.test.mjs
 
+      - name: Verify publication target record and uncertainty decisions
+        run: node --experimental-strip-types --test tests/publicationRecords.test.mjs
+
   desktop_build:
     name: CI lane · Desktop browser and build
     needs: changes
@@ -1112,6 +1115,9 @@ jobs:
           for name in 'disabled feature renders nothing and makes zero calls' 'explicit load and failed refresh revoke old permissions' 'late response cannot authorize another claim' 'amount confirmation, one dispatch and explicit offer conflict' 'ambiguous write persists identity across remount and only rechecks' 'missing receipt clears pending only after durable server seal' 'mismatched recovery keeps pending and prevents writes' 'unreachable recovery keeps pending and prevents writes'; do
             grep -Eq "^[[:space:]]*ok [0-9]+ - $name$" "$report" || { echo "Missing browser PASS: $name"; exit 1; }
           done
+
+      - name: Verify publication target records and safe hold in Chrome
+        run: node --test tests/publicationRecordsUi.test.mjs
 
       - name: TypeScript check and Vite build
         run: npm run build

@@ -10,7 +10,8 @@ import ListingFieldsEditor from "./ListingFieldsEditor";
 import { initialListingFields,listingTextCount,validateDraftListingFields,type ListingFields } from "./listingFields";
 import { formatMoney } from "./collections";
 import { getOwnProduct, getOwnProductPage, updateOwnProduct, OWN_PRODUCT_PAGE_SIZE, ProductRequestError, type OwnProduct, type OwnProductSummary } from "./ownProducts";
-import { confirmPublication, getPublicationTargets, publicationRejectionReason, type ProductPublicationTarget } from "./ownProducts";
+import { confirmPublication, getPublicationTargets, publicationRejectionReason, type ProductPublicationTarget, type ProductPublicationRecord } from "./ownProducts";
+import { publicationTargetKey, publicationStoreUncertain, publicationRecordLabel } from "./publicationRecords";
 import { getSiteTitleMode, type SiteTitleMode } from "./titleModePreference";
 import { formatOwnProductAddedAt, resolveOwnProductDateRange, type OwnProductDatePreset, type OwnProductSort } from "./productDateFilters";
 import { emptyProductPageFallback, saveFailureMessage, saveNeedsReadback, WORKBENCH_SAVE_TIMEOUT_MS } from "./workbenchRules";
@@ -323,9 +324,10 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   </div></>;
 }
 
-function ProductPublication({product,disabled}: {product:OwnProduct;disabled:boolean}) {
+export function ProductPublication({product,disabled}: {product:OwnProduct;disabled:boolean}) {
   const [open,setOpen]=useState(false);
   const [targets,setTargets]=useState<ProductPublicationTarget[]>([]);
+  const [records,setRecords]=useState<ProductPublicationRecord[]>([]);
   const [selection,setSelection]=useState("");
   const [mode,setMode]=useState<SiteTitleMode>(getSiteTitleMode);
   const [loading,setLoading]=useState(false);
@@ -334,31 +336,26 @@ function ProductPublication({product,disabled}: {product:OwnProduct;disabled:boo
   const [messages,setMessages]=useState<Record<string,string>>({});
   const [refresh,setRefresh]=useState(0);
   const [results,setResults]=useState<Record<string,Awaited<ReturnType<typeof confirmPublication>>|null>>({});
-  const [uncertainStores,setUncertainStores]=useState<Record<string,boolean>>({});
+  const [uncertainTargets,setUncertainTargets]=useState<Record<string,boolean>>({});
   const [staleRevision,setStaleRevision]=useState(false);
-  const key=(target: ProductPublicationTarget)=>target.store_id+":"+target.site_id;
+  const key=(target: ProductPublicationTarget)=>publicationTargetKey(target.store_id,target.site_id);
   const target=targets.find(t=>key(t)===selection);
   const targetKey=target?key(target):"";
   const result=results[targetKey]??null;
   const message=messages[targetKey]||loadMessage;
   // Feedback belongs to the site; the durable creation reservation belongs
   // to the product/store. An unresolved create must still block sibling sites.
-  const uncertain=Boolean(target&&uncertainStores[target.store_id]);
+  const uncertain=Boolean(target&&publicationStoreUncertain(uncertainTargets,target.store_id));
   const siblingReserved=Boolean(target&&!target.state&&targets.some(t=>t.store_id===target.store_id&&t.site_id!==target.site_id&&t.state&&t.state!=="rejected"));
   useEffect(()=>{
     if(!open)return;
     const controller=new AbortController();
     setLoading(true);
-    void getPublicationTargets(product.id,controller.signal).then(({targets:next})=>{
+    void getPublicationTargets(product.id,controller.signal).then(({targets:next,records:history})=>{
       if(controller.signal.aborted)return;
       setTargets(next);
-      // A lost client reply can be reconciled by durable rejection history.
-      const recovered=next.filter(t=>t.state==="rejected"&&uncertainStores[t.store_id]);
-      if(recovered.length){
-        setStaleRevision(true);
-        setUncertainStores(old=>{const updated={...old};for(const t of recovered)delete updated[t.store_id];return updated;});
-        setMessages(old=>{const updated={...old};for(const t of recovered)delete updated[key(t)];return updated;});
-      }
+      setRecords(history??[]);
+      // Historical records never unlock a locally uncertain request.
       setSelection(current=>next.some(t=>key(t)===current)?current:next[0]?key(next[0]):"");
     }).catch(e=>{
       if(!controller.signal.aborted)setLoadMessage(e instanceof Error?e.message:"读取刊登目标失败");
@@ -386,12 +383,13 @@ function ProductPublication({product,disabled}: {product:OwnProduct;disabled:boo
         // Release invalidated the saved revision. Do not submit again from
         // this stale editor; the user must reload and obtain new approval.
         setStaleRevision(true);
-        setUncertainStores(old=>({...old,[target.store_id]:false}));
+        setUncertainTargets(old=>({...old,[selectedKey]:false}));
         setTargets(old=>old.map(t=>key(t)===selectedKey?{...t,state:"rejected",platform_http_status:next.platform_http_status,platform_error_code:next.platform_error_code}:t));
         setMessages(old=>({...old,[selectedKey]:""}));
+        setRefresh(n=>n+1);
         return;
       }
-      setUncertainStores(old=>({...old,[target.store_id]:false}));
+      setUncertainTargets(old=>({...old,[selectedKey]:false}));
       const state=next.state;
       setTargets(old=>old.map(t=>key(t)===key(target)?{...t,state}:t));
       setRefresh(n=>n+1);
@@ -399,7 +397,7 @@ function ProductPublication({product,disabled}: {product:OwnProduct;disabled:boo
       const detail=e instanceof Error?e.message:"无法确认刊登结果";
       const definiteInputRejection=!target.state&&e instanceof ProductRequestError&&[400,403,404,415,422].includes(e.status);
       if(!target.state&&!definiteInputRejection){
-        setUncertainStores(old=>({...old,[target.store_id]:true}));
+        setUncertainTargets(old=>({...old,[selectedKey]:true}));
         setRefresh(n=>n+1);
       }
       setMessages(old=>({...old,[selectedKey]:(definiteInputRejection?"刊登失败：":"刊登结果待核实：")+detail.replace("missing required attribute ","缺少必填属性 ")}));
@@ -407,6 +405,17 @@ function ProductPublication({product,disabled}: {product:OwnProduct;disabled:boo
   };
   if(!open)return <button type="button" disabled={disabled} onClick={()=>{setMode(getSiteTitleMode());setOpen(true);}}>准备刊登</button>;
   return <div className="working-draft">
+    {records.length>0&&<section aria-label="刊登记录">
+      <strong>各站点刊登记录（只读）</strong>
+      <p>记录不等于刊登授权；同一店铺的新建锁仍然生效。</p>
+      <ul>{records.map(record=><li key={record.request_id}>
+        <strong>{record.store_name} · {record.site_id} / {record.logistic_type}</strong>{" · "}{publicationRecordLabel(record)}
+        {!record.scope_current&&" · 当前授权范围不一致，请核实"}
+        {publicationRejectionReason({state:record.state==="success"?"success":"pending_verify",platform_http_status:record.platform_http_status,platform_error_code:record.platform_error_code})&&<p>{publicationRejectionReason({state:record.state==="success"?"success":"pending_verify",platform_http_status:record.platform_http_status,platform_error_code:record.platform_error_code})}</p>}
+        {record.state!=="success"&&record.platform_http_status!=null&&record.platform_http_status>=500&&<p>平台服务异常（HTTP {record.platform_http_status}），不代表未创建。</p>}
+        <small>提交时间：{new Date(record.submitted_at).toLocaleString()} · 请求 ID：{record.request_id}</small>
+      </li>)}</ul>
+    </section>}
     <label>刊登目标
       <select value={selection} disabled={busy||loading} onChange={e=>setSelection(e.target.value)}>
         {!targets.length&&<option value="">{loading?"读取中…":"暂无获批目标"}</option>}

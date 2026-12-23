@@ -264,7 +264,7 @@ func (a collectionAPI) productPublication(service *meli.Service) http.HandlerFun
 		}
 		if service == nil {
 			if r.Method == http.MethodGet {
-				writeJSON(w, 200, map[string]any{"targets": []meli.PublicationTarget{}})
+				writeJSON(w, 200, map[string]any{"targets": []meli.PublicationTarget{}, "records": []meli.PublicationRecord{}})
 			} else {
 				writeError(w, 503, "刊登服务不可用")
 			}
@@ -286,7 +286,12 @@ func (a collectionAPI) productPublication(service *meli.Service) http.HandlerFun
 				writeError(w, 503, "刊登状态暂时不可用")
 				return
 			}
-			writeJSON(w, 200, map[string]any{"targets": targets})
+			records, err := service.PublicationRecords(ctx, owner, p.ID)
+			if err != nil {
+				writeError(w, 503, "刊登记录暂不可用")
+				return
+			}
+			writeJSON(w, 200, map[string]any{"targets": targets, "records": records})
 			return
 		}
 		if origin := r.Header.Get("Origin"); origin != "" && !allowedAppOrigin(origin) {
