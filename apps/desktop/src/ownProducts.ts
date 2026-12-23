@@ -2,6 +2,7 @@ import { getAccessToken, rejectSession } from "./auth";
 import { readAPIError } from "./apiErrors";
 import { apiBase, type CollectionImage, type CollectionVariant } from "./collections";
 import type { ListingFields } from "./listingFields";
+import { confirmLocalImage } from "./copyImageUpload";
 import { validateCopyImageState, type CopyImageEdit, type CopyImageState } from "./copyImageModel";
 
 export type OwnProductSummary = {
@@ -144,6 +145,14 @@ export async function getCopyImageState(id:string,signal:AbortSignal):Promise<Co
 }
 export async function editCopyImages(id:string,edit:CopyImageEdit,signal:AbortSignal):Promise<CopyImageState>{
   return validateCopyImageState(await request<unknown>(copyImagePath(id),signal,"PUT",edit));
+}
+export async function uploadCopyImage(id:string,file:File,signal:AbortSignal){
+  return confirmLocalImage(copyImagePath(id)+"/upload",file,signal,async(path,body,kind,signal)=>{
+    const token=await getAccessToken();
+    signal.throwIfAborted();
+    return fetch(apiBase+path,{method:"POST",signal,cache:"no-store",
+      headers:{Authorization:"Bearer "+token,"Content-Type":kind},body});
+  });
 }
 export async function getAssetSignedRead(assetId:string,signal:AbortSignal){
   const result=await request<{url:string;expires_in_seconds:number}>("/api/v1/products/media-assets/"+encodeURIComponent(assetId)+"/signed-read",signal,"POST",undefined,true);

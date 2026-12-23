@@ -16,6 +16,7 @@ import OrdersPage, { dispatchDeadlineLabel, safeOrderStatus } from "/src/OrdersP
 import PublishedListingsPage from "/src/PublishedListingsPage.tsx";
 import { StoreSitePreferences, useStoreSitePreferences } from "/src/StoreSitePreferences.tsx";
 import StoresPage from "/src/StoresPage.tsx";
+import CopyImageWall from "/src/CopyImageWall.tsx";
 import DesktopToolbar, { revealToolbarFocus } from "/src/DesktopToolbar.tsx";
 import "/src/styles.css";
 import "/src/desktopShell.css";
@@ -1401,6 +1402,70 @@ try {
   } finally {
     monitorRoot.unmount();window.fetch=oldFetch;window.setTimeout=oldSetTimeout;window.clearTimeout=oldClearTimeout;
   }
+  }
+  // Use the actual managed image wall, real File bytes and request adapter.
+  {
+    const host=document.createElement("div");document.body.append(host);
+    const imageRoot=createRoot(host), originalFetch=window.fetch;
+    const ids=["11111111-1111-1111-1111-111111111111","22222222-2222-2222-2222-222222222222","33333333-3333-3333-3333-333333333333"];
+    let state={revision:1,slots:[],source_review:[],review_confirmed:true,local_ready:false,publication_blocked:true,reasons:["images_not_ready"]};
+    let product={id:"fixture-copy",revision:1,listing_fields:{variants:[]}};
+    let mode="hit",disabled=false,unknown=false;
+    const intake=[],edits=[];
+    window.fetch=async (path,options)=>{
+      const {pathname,searchParams}=new URL(path,location.href);
+      if(pathname.endsWith("/copy-images/upload")){
+        const kind=options.headers["Content-Type"];
+        intake.push({kind,body:options.body,hash:searchParams.get("sha256")});
+        if(kind==="application/json"){
+          assert(/^[0-9a-f]{64}$/.test(JSON.parse(options.body).sha256),"missing digest");
+          if(mode==="hit")return Response.json({asset_id:ids[0]});
+          if(mode==="unknown")return Response.json({asset_id:ids[2]});
+          if(mode==="denied")return Response.json({error:"copied product not found"},{status:404});
+          return Response.json({error:"media asset not found"},{status:404});
+        }
+        assert(options.body instanceof File&&options.body.size>0&&/^[0-9a-f]{64}$/.test(searchParams.get("sha256")),"miss did not upload real bytes with declared hash");
+        return Response.json({asset_id:ids[1]},{status:201});
+      }
+      if(pathname.endsWith("/copy-images"))return Response.json(state);
+      if(pathname.endsWith("/signed-read"))return Response.json({url:"https://example.invalid/image.png",expires_in_seconds:60});
+      throw new Error("unexpected picture fixture request");
+    };
+    const render=()=>flushSync(()=>imageRoot.render(React.createElement(CopyImageWall,{product,active:true,disabled,busy:false,onEdit:async edit=>{
+      edits.push(edit);
+      assert(edit.expected_revision===state.revision&&edit.action==="set_group","attachment was not revision fenced");
+      if(unknown){disabled=true;render();throw new Error("图片编辑结果待核实，请重新加载商品后继续。");}
+      const added=edit.slots.at(-1).asset_id;
+      assert(ids.includes(added),"unconfirmed original attached");
+      state={...state,revision:state.revision+1,slots:[...state.slots,{variant_key:"",position:state.slots.length,state:"ready",asset_id:added,error_code:"",attempts:0,can_retry:false}]};
+      product={...product,revision:state.revision};render();return state;
+    }})));
+    const canvas=document.createElement("canvas");canvas.width=2;canvas.height=2;
+    canvas.getContext("2d").fillRect(0,0,2,2);
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/png"));
+    const pick=async ()=>{
+      await waitFor(()=>host.querySelector('input[type="file"]')&&!host.querySelector('input[type="file"]').disabled,"image upload control unavailable");
+      const transfer=new DataTransfer();transfer.items.add(new File([blob],"fixture.png",{type:"image/png"}));
+      const input=host.querySelector('input[type="file"]');input.files=transfer.files;
+      flushSync(()=>input.dispatchEvent(new Event("change",{bubbles:true})));
+    };
+    try{
+      render();await pick();
+      await waitFor(()=>edits.length===1&&host.textContent.includes("图片已保存到商品"),"hit did not attach via CAS");
+      assert(intake.length===1&&typeof intake[0].body==="string","digest hit sent original bytes");
+      await pick();
+      await waitFor(()=>host.textContent.includes("该图片已在当前图片组中"),"same group duplicate not suppressed");
+      assert(edits.length===1&&intake.length===2,"duplicate replay attached or uploaded");
+      mode="miss";await pick();
+      await waitFor(()=>edits.length===2&&host.textContent.includes("图片已保存到商品"),"miss not attached after confirmation");
+      assert(intake.length===4&&intake[3].body instanceof File,"miss did not send original exactly once");
+      mode="denied";await pick();
+      await waitFor(()=>host.textContent.includes("商品或图片权限已变化"),"wrong 404 did not fail closed");
+      assert(intake.length===5&&edits.length===2,"authorization miss replayed original");
+      unknown=true;mode="unknown";await pick();
+      await waitFor(()=>host.textContent.includes("图片编辑结果待核实"),"unknown CAS not shown");
+      assert(edits.length===3&&host.querySelector('input[type="file"]').disabled,"unknown CAS allowed automatic replay");
+    }finally{imageRoot.unmount();host.remove();window.fetch=originalFetch;}
   }
   document.body.dataset.result = "pass";
 } catch (error) {
