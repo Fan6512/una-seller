@@ -206,6 +206,10 @@ func decodeMarketplaceStatusNotice(raw json.RawMessage, job notifications.Job, a
 			n.subStatus = &subStatus
 			n.subStatuses = p.SubStatus
 		}
+		// Reject impossible platform times before the shared projection can advance.
+		if p.Updated.After(time.Now().UTC()) {
+			return n, ErrOrderInvalidResponse
+		}
 		n.logistic = p.Logistic
 		n.sourceSeller, n.site, n.status, n.updated, n.quantity = p.SellerID.String(), p.SiteID, p.Status, p.Updated, p.Quantity
 	default:

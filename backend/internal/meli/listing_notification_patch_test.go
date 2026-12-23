@@ -63,6 +63,59 @@ func TestListingNotificationPatchPostgres(t *testing.T) {
 	if got["status"] != "paused" || got["available_quantity"] != float64(0) || got["price"] != float64(12) || len(got["sub_status"].([]any)) != 0 || len(got["pictures"].([]any)) != 1 {
 		t.Fatalf("wrong overlay: %+v", got)
 	}
+	// A read paused or reauthorized between its first snapshot and SELECT
+	// must return local full-cache fields, not the now-ineligible overlay.
+	row, seller, err := c.service.listingScope(t.Context(), c.owner, c.store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleRead := func() {
+		t.Helper()
+		page, err := c.service.listPublishedFromSnapshot(t.Context(), c.owner, c.store, scope, 0, row, seller)
+		if err != nil || len(page.Items) != 1 {
+			t.Fatalf("stale read: %+v %v", page, err)
+		}
+		var x map[string]any
+		if json.Unmarshal(page.Items[0], &x) != nil || x["status"] != "active" {
+			t.Fatal("stale snapshot overlaid")
+		}
+	}
+	exec(`UPDATE app.meli_store_connections SET operations_enabled=false WHERE id=$1`, c.store)
+	staleRead()
+	if read()["status"] != "active" {
+		t.Fatal("paused local cache not readable")
+	}
+	replacement, err := c.service.cipher.Seal("synthetic_new_access", tokenAAD(c.owner, c.parent, "access"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE app.meli_store_connections SET operations_enabled=true,access_token_ciphertext=$2 WHERE id=$1`, c.store, replacement)
+	staleRead()
+	if read()["status"] != "paused" {
+		t.Fatal("current authorized read lost patch")
+	}
+	// Prepare an ambiguous event under a different mapping; restoring the
+	// original mapping and token before Apply cannot authorize clearing.
+	exec(`UPDATE app.meli_store_connections SET marketplaces='[{"user_id":987654,"site_id":"MLB","logistic_type":"remote"},{"user_id":987654,"site_id":"MLB","logistic_type":"fulfillment"}]' WHERE id=$1`, c.store)
+	response.Store(`{"id":"MLB123","site_id":"MLB","seller_id":987654,"status":"closed","last_updated":"2026-11-24T00:00:00Z"}`)
+	staleEvent, err := c.prepare(t, job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE app.meli_store_connections SET marketplaces=$2::jsonb,access_token_ciphertext=$3 WHERE id=$1`, c.store, string(row.marketsJSON), row.accessCipher)
+	if err = c.apply(t, staleEvent); !errors.Is(err, notifications.ErrScope) {
+		t.Fatalf("old ambiguous event applied: %v", err)
+	}
+	if read()["status"] != "paused" {
+		t.Fatal("old ambiguous event cleared current patch")
+	}
+	response.Store(`{"id":"MLB123","site_id":"MLB","seller_id":987654,"status":"closed","last_updated":"2099-01-01T00:00:00Z"}`)
+	if _, err = c.prepare(t, job); !errors.Is(err, ErrOrderInvalidResponse) {
+		t.Fatalf("future notice accepted: %v", err)
+	}
+	if read()["status"] != "paused" {
+		t.Fatal("future event changed projection")
+	}
 	response.Store(`{"id":"MLB123","site_id":"MLB","seller_id":987654,"status":"closed","last_updated":"2026-11-23T00:00:00Z"}`)
 	apply()
 	response.Store(`{"id":"MLB123","site_id":"MLB","seller_id":987654,"status":"active","available_quantity":99,"last_updated":"2026-11-21T00:00:00Z"}`)

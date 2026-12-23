@@ -51,13 +51,6 @@ func listingNoticeScope(auth AuthorizedStore, n marketplaceStatusNotice) string 
 
 func writeListingNoticePatch(ctx context.Context, tx notifications.LocalWriter, job notifications.Job, n marketplaceStatusNotice, auth AuthorizedStore) error {
 	scope := listingNoticeScope(auth, n)
-	if scope == "" || n.updated.After(n.checked) {
-		// An accepted newer event with insufficient scope evidence cannot keep
-		// an older patch alive if that mapping later returns. A stale event
-		// cannot clear the patch because it did not win the projection upsert.
-		_, err := tx.Exec(ctx, `UPDATE app.meli_item_notifications SET listing_patch=NULL WHERE store_id=$1 AND owner_user_id=$2 AND parent_seller_id=$3 AND seller_id=$4 AND site_id=$5 AND item_id=$6 AND last_updated=$7 AND checked_at=$8`, job.StoreID, job.OwnerID, job.ParentSellerID, n.seller, n.site, n.id, n.updated, n.checked)
-		return err
-	}
 	var currentMarkets, currentToken []byte
 	var enabled bool
 	var expires *time.Time
@@ -73,6 +66,13 @@ func writeListingNoticePatch(ctx context.Context, tx notifications.LocalWriter, 
 	}
 	if expires == nil || !expires.After(time.Now()) || !bytes.Equal(currentToken, auth.accessCipher) || !bytes.Equal(currentMarkets, auth.marketsJSON) {
 		return notifications.ErrScope
+	}
+	if scope == "" {
+		// An accepted newer event with insufficient scope evidence cannot keep
+		// an older patch alive if that mapping later returns. A stale event
+		// cannot clear the patch because it did not win the projection upsert.
+		_, err := tx.Exec(ctx, `UPDATE app.meli_item_notifications SET listing_patch=NULL WHERE store_id=$1 AND owner_user_id=$2 AND parent_seller_id=$3 AND seller_id=$4 AND site_id=$5 AND item_id=$6 AND last_updated=$7 AND checked_at=$8`, job.StoreID, job.OwnerID, job.ParentSellerID, n.seller, n.site, n.id, n.updated, n.checked)
+		return err
 	}
 	var previous []byte
 	// Existing status upsert serializes the row. Only its accepted exact event
