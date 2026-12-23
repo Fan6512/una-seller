@@ -234,6 +234,9 @@ func (s *Service) SubmitPublication(ctx context.Context, owner string, p collect
 		return PublicationResult{}, ErrPublicationNotReady
 	}
 
+	if err := s.checkPublicationCategory(preflight, owner, in.StoreID, auth, scope, evidence, p.ListingFields.CategoryID); err != nil {
+		return PublicationResult{}, err
+	}
 	prepared, err := s.prepareProductPublication(preflight, auth.AccessToken, p.ListingFields, in, approval)
 	if err != nil {
 		return PublicationResult{}, err
