@@ -74,7 +74,7 @@ func (s *Service) claimOrderListingBackfill(ctx context.Context) (orderListingBa
 
 // At provider admission, after the existing request gate, recheck the exact
 // mapping and token used to prepare this request. Never hold SQL locks over GET.
-func (s *Service) checkOrderListingReadPermit(ctx context.Context, c orderListingBackfillClaim, original tokenSnapshot) error {
+func (s *Service) checkOrderListingReadPermit(ctx context.Context, c orderListingBackfillClaim, original tokenSnapshot, auth AuthorizedStore) error {
 	row, child, err := s.listingScope(ctx, c.Owner, c.Store, c.Scope)
 	if err != nil {
 		return err
@@ -82,7 +82,8 @@ func (s *Service) checkOrderListingReadPermit(ctx context.Context, c orderListin
 	if row.operationsPaused {
 		return ErrStoreOperationsPaused
 	}
-	if child != c.Seller || row.sellerID != c.ParentSeller || !bytes.Equal(row.marketsJSON, original.marketsJSON) ||
+	if !auth.Verified || auth.SellerID != c.ParentSeller || !bytes.Equal(auth.accessCipher, original.accessCipher) ||
+		!bytes.Equal(auth.marketsJSON, original.marketsJSON) || child != c.Seller || row.sellerID != c.ParentSeller || !bytes.Equal(row.marketsJSON, original.marketsJSON) ||
 		!bytes.Equal(row.accessCipher, original.accessCipher) || row.expires == nil || original.expires == nil ||
 		!row.expires.Equal(*original.expires) || !row.expires.After(time.Now()) {
 		return ErrListingAuthorizationChanged
@@ -146,25 +147,37 @@ func (s *Service) runOrderListingBackfillStep(parent context.Context) (worked bo
 	if e != nil {
 		return true, s.finishOrderListingFailure(parent, c, e, "", nil)
 	}
-	if e = s.checkOrderListingReadPermit(ctx, c, row); e != nil {
-		return true, s.finishOrderListingFailure(parent, c, e, "", nil)
+	return true, s.runAuthorizedOrderListingBackfill(ctx, parent, c, row, auth)
+}
+
+// The independently obtained token and row must describe the same authorization.
+func (s *Service) runAuthorizedOrderListingBackfill(ctx, parent context.Context, c orderListingBackfillClaim, row tokenSnapshot, auth AuthorizedStore) error {
+	if e := s.checkOrderListingReadPermit(ctx, c, row, auth); e != nil {
+		return s.finishOrderListingFailure(parent, c, e, "", nil)
 	}
 	exists, e := s.orderListingCached(ctx, c)
 	if e != nil {
-		return true, e
+		return e
 	}
 	if exists {
-		return true, s.persistOrderListingBackfill(ctx, c, row, nil)
+		return s.persistOrderListingBackfill(ctx, c, row, nil)
 	}
 	ctx = context.WithValue(ctx, listingReadPermitKey{}, listingReadPermit(func(ctx context.Context) error {
-		return s.checkOrderListingReadPermit(ctx, c, row)
+		return s.checkOrderListingReadPermit(ctx, c, row, auth)
 	}))
 	var timing listingGETTiming
 	detail, reason, e := s.fetchListingDetail(ctx, auth.AccessToken, c.Seller, c.Scope, c.ItemID, &timing)
 	if e != nil {
-		return true, s.finishOrderListingFailure(parent, c, e, reason, &timing)
+		return s.finishOrderListingFailure(parent, c, e, reason, &timing)
 	}
-	return true, s.persistOrderListingBackfill(ctx, c, row, &detail)
+	if detail.Logistic == "" {
+		for _, market := range auth.Markets {
+			if market.SiteID == c.Scope.Site && market.UserID.String() == c.Seller && market.LogisticType != c.Scope.Logistic {
+				return s.finishOrderListingFailure(parent, c, ErrListingIdentity, "detail_logistic_unverified", &timing)
+			}
+		}
+	}
+	return s.persistOrderListingBackfill(ctx, c, row, &detail)
 }
 
 func (s *Service) finishOrderListingFailure(parent context.Context, c orderListingBackfillClaim, cause error, reason string, timing *listingGETTiming) error {

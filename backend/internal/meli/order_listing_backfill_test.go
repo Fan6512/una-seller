@@ -149,3 +149,70 @@ func TestOrderListingBackfillNotificationPostgres(t *testing.T) {
 		t.Fatal("revoked mapping dispatched")
 	}
 }
+
+func TestOrderListingBackfillAuthorizationBoundariesPostgres(t *testing.T) {
+	var itemCalls atomic.Int32
+	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+		itemCalls.Add(1)
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer synthetic_reauthorized_access" || r.URL.Path != "/marketplace/items/MLB202" {
+			t.Error("unexpected item dispatch")
+			http.Error(w, "unexpected", 403)
+			return
+		}
+		fmt.Fprint(w, `{"id":"MLB202","site_id":"MLB","seller_id":987654,"title":"No logistic evidence"}`)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := c.db.Exec(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enqueue := func(item string) {
+		t.Helper()
+		err := pgx.BeginFunc(ctx, c.db, func(tx pgx.Tx) error {
+			return enqueueOrderListingBackfills(ctx, tx, c.store, OrderScope{Site: "MLB", Logistic: "remote"}, "987654", OrderRecord{Items: []OrderLine{{ItemID: item}}})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	enqueue("MLB201")
+	claim, err := c.service.claimOrderListingBackfill(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Reproduce the precise interleaving: authorization A is returned, then a
+	// same-parent/child reauthorization replaces its ciphertext before row B.
+	authA, _, err := c.service.RequireSiteConnection(ctx, c.owner, c.store, "MLB", "remote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := c.service.cipher.Seal("synthetic_reauthorized_access", tokenAAD(c.owner, c.parent, "access"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE app.meli_store_connections SET access_token_ciphertext=$2, access_token_expires_at=now()+interval '2 hours' WHERE id=$1`, c.store, replacement)
+	rowB, _, err := c.service.listingScope(ctx, c.owner, c.store, claim.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.service.runAuthorizedOrderListingBackfill(ctx, ctx, claim, rowB, authA); err != nil {
+		t.Fatal(err)
+	}
+	if itemCalls.Load() != 0 || c.count(t, `SELECT count(*) FROM app.meli_order_listing_backfills WHERE store_id=$1 AND listing_id='MLB201' AND state='failed'`, c.store) != 1 || c.count(t, `SELECT count(*) FROM app.meli_published_listings WHERE store_id=$1 AND listing_id='MLB201'`, c.store) != 0 {
+		t.Fatal("stale authorization dispatched or persisted")
+	}
+	// Identical site+child can legitimately have two different logistics scopes.
+	// A detail response without the discriminator cannot prove either one.
+	exec(`UPDATE app.meli_store_connections SET marketplaces='[{"user_id":987654,"site_id":"MLB","logistic_type":"remote"},{"user_id":987654,"site_id":"MLB","logistic_type":"fulfillment"}]' WHERE id=$1`, c.store)
+	enqueue("MLB202")
+	worked, err := c.service.runOrderListingBackfillStep(ctx)
+	if err != nil || !worked {
+		t.Fatalf("ambiguous step: %t %v", worked, err)
+	}
+	if itemCalls.Load() != 1 || c.count(t, `SELECT count(*) FROM app.meli_order_listing_backfills WHERE store_id=$1 AND listing_id='MLB202' AND state='failed' AND error_code='detail_logistic_unverified'`, c.store) != 1 || c.count(t, `SELECT count(*) FROM app.meli_published_listings WHERE store_id=$1 AND listing_id='MLB202'`, c.store) != 0 {
+		t.Fatal("ambiguous logistics response persisted")
+	}
+}
