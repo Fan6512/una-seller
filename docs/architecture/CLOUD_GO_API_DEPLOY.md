@@ -7,7 +7,7 @@
 ## 目标与范围
 - 现有 Ubuntu 服务器（不改变同机其他服务）+ 现有 Nginx + Cloudflare `mkd.186512.xyz` + 一个 Go API + 已有 Supabase Auth/PostgreSQL。
 - 本地 `tauri:dev` 仍默认 `http://127.0.0.1:8787`，正式 Windows 打包默认 `https://mkd.186512.xyz`；`VITE_API_BASE_URL` 是编译时覆盖选项。**部署完成前不要把新包作为可用的云端客户端**。
-- Go 服务在云端仍只监听 `127.0.0.1:8787`，Nginx 暴露 HTTPS；仅允许 `/healthz` 和 `/api/v1/collections...` 路由。使用已验证的 Supabase Auth Access Token；不得直接开放 8787。
+- Go 服务在云端仍只监听 `127.0.0.1:8787`，Nginx 暴露 HTTPS；公网仅开放 `/healthz` 探活、已批准的鉴权业务 API（包括采集、店铺、产品、账号等）及既有特殊公开入口（OAuth 回调、签名更新清单；通知入口按独立批准启用，模板默认关闭）。`/readyz` 只在服务器本机直接访问，不经公网代理。使用已验证的 Supabase Auth Access Token；不得直接开放 8787。
 - 不建新数据库、不引入 Redis、Caddy、K8s 或自动 SSH 部署；**绝不修改或重启其他业务容器**。
 
 ### ORD-04 官方物流升级兼容顺序
@@ -87,9 +87,10 @@ Supabase 数据库已建立 `app` schema，无需重新执行 migrate。连接�
 **本机验证：**
 ```sh
 curl -i http://127.0.0.1:8787/healthz
+curl -i http://127.0.0.1:8787/readyz
 curl -i http://127.0.0.1:8787/api/v1/collections
 ```
-预期分别 **200** 和 **401**（第二条故意不带 Token）。若 `503` 或启动失败，先看 `sudo systemctl status una-seller-api` 与 `sudo journalctl -u una-seller-api -n 50 --no-pager`（分享前删去私密信息）。`UNA_SELLER_CLOUD=1` 会拒绝缺少 DB/Auth 环境配置的启动。
+正常预期分别 **200 / 200 / 401**（第三条故意不带 Token）。`/readyz` 已实现，仅检查 1 秒内 PG 连接池 Ping，未配置、不可用或关闭中返回 503；不核实迁移版本，不代表全部 Worker 或上游已就绪。若 `503` 或启动失败，先看 `sudo systemctl status una-seller-api` 与 `sudo journalctl -u una-seller-api -n 50 --no-pager`（分享前删去私密信息）。`UNA_SELLER_CLOUD=1` 会拒绝缺少 DB/Auth 环境配置的启动。
 
 ## 4. 为独立域名取得证书，随后启用 Nginx 反代
 **先确认** `mkd.186512.xyz` 的 DNS 与 80/443 安全组、以及服务器没有同名 `server_name`。在初次签证书前，可以先为该域名创建一个只在 80 返回 404 的独立 Nginx vhost，运行 `sudo nginx -t` 后再重载；不能覆盖已有业务配置。使用 `sudo certbot --nginx -d mkd.186512.xyz` 签发 Let's Encrypt 证书；如果 Cloudflare 阻断 HTTP-01，则改用 DNS-01，不停止 Nginx。
@@ -101,14 +102,15 @@ sudo install -m 0644 deploy/una-seller/nginx-mkd.conf /etc/nginx/sites-available
 sudo nginx -t && sudo systemctl reload nginx
 sudo certbot renew --dry-run
 ```
-以上路径是假设 vhost 使用 `sites-available/mkd.186512.xyz.conf`；**必须先核对实际文件路径及 Certbot 编辑结果**再执行，不能盲目复制。确认证书文件路径与模板一致，Cloudflare 到源站的 TLS 使用 Full (strict)。模板的未知路径返回 404，敏感列表加 `Cache-Control: no-store`。
+以上路径是假设 vhost 使用 `sites-available/mkd.186512.xyz.conf`；**必须先核对实际文件路径及 Certbot 编辑结果**再执行，不能盲目复制。确认证书文件路径与模板一致，Cloudflare 到源站的 TLS 使用 Full (strict)。模板的未知路径返回 404，敏感列表加 `Cache-Control: no-store`；`/healthz` 探针关闭 access log，`/readyz` 不设置公网代理 Location，按未知路径返回 404。实际线上 vhost 可能不同，受控升级时另行核对并执行 `nginx -t`，不可假定模板已部署。
 
 ## 5. 真正的外部验收（所有检查都需对准同一部署版本）
 ```sh
 curl -i https://mkd.186512.xyz/healthz
+curl -i https://mkd.186512.xyz/readyz
 curl -i https://mkd.186512.xyz/api/v1/collections
 ```
-预期 **200 / 401**。然后从新的 Windows 构建登录账号，检查右上角“服务正常”、采集箱空列表响应 **200**；不需要为了本轮验收创建测试商品或第二个账号。该登录后请求通过云端 API 获取商品，不能只凭 `/healthz` 200 宣称 DB/Auth 已通。
+预期 **200 / 404 / 401**（公网 readiness 404 是预期的隔离边界；PG readiness 只使用上述本机请求）。然后从新的 Windows 构建登录账号，检查右上角“服务正常”、采集箱空列表响应 **200**；不需要为了本轮验收创建测试商品或第二个账号。该登录后请求通过云端 API 获取商品，不能只凭 `/healthz` 200 宣称 DB/Auth 已通。
 
 - 无 Token 不能读写；已验证登录后能看到属于自己的列表；Go 8787 不监听公网地址。
 - 不影响既有 RSS 站点，Cloudflare 不缓存含认证的响应。

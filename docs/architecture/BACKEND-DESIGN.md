@@ -48,7 +48,7 @@ PostgreSQL 同时承担持久化和轻量任务队列；Mercado Libre、AI、对
 Windows/macOS 桌面端 ─┐
 Chrome/Edge 插件 ─────┼─ HTTPS ─→ Cloudflare ─→ Nginx 443 ─→ Go API 127.0.0.1:8787 ─→ Supabase PostgreSQL (TLS)
 Mercado Libre OAuth ──┘                              │
-                                                     └─ /healthz 公开；其余路径按鉴权放行
+                                                     └─ /healthz 公开探活；仅转发已批准的鉴权业务路由与特殊公开入口
 
 Go API ─→ Supabase Auth（验证桌面及插件的登录 token）
        ├→ Mercado Libre 官方 API（M1-D）
@@ -56,7 +56,7 @@ Go API ─→ Supabase Auth（验证桌面及插件的登录 token）
        └→ 对象存储（M1-C）
 ```
 
-- Go 进程只监听 loopback，由 systemd 以非 root 用户托管；Nginx 负责 TLS 和路径转发。
+- Go 进程只监听 loopback，由 systemd 以非 root 用户托管；Nginx 负责 TLS 和路径转发。`/readyz` 仅通过服务器本机 `http://127.0.0.1:8787/readyz` 查询，不经公网 Nginx。
 - **当前 CLI 仅支持** `api`（默认）与 `api migrate`；`version`、`worker` 是未来候选，尚不可执行。用户由 Supabase Auth 管理，Go 不提供建管理员或重置密码子命令。
 - 迁移**不在启动时自动执行**；部署步骤显式 `api migrate`，失败则停止发布。
 - 构建静态二进制（`CGO_ENABLED=0`），产物带版本号；保留上一版二进制用于回滚。
@@ -170,8 +170,8 @@ backend/
 
 ### 5.5 健康检查
 
-- `GET /healthz`：进程存活，不查数据库，可供 Nginx/Cloudflare 探活。
-- `GET /readyz`：**未来候选，当前尚未实现**。如新增则检查数据库 Ping 与迁移版本，并限制本机/内网访问。
+- `GET /healthz`：进程存活，不查数据库，可供 Nginx/Cloudflare 公开探活；模板关闭该探针的 access log。
+- `GET /readyz`：已实现，仅本机访问 `http://127.0.0.1:8787/readyz`；1 秒有界 PostgreSQL 连接池 Ping，未配置、不可用或关闭中返回 503。它不检查迁移版本，也不代表所有 Worker 或上游服务已就绪。公网 Nginx 不代理该路径，模板默认返回 404。
 - 不在健康响应里返回 DSN、版本库地址、环境变量等敏感信息。
 
 ### 5.6 文档与 SDK
@@ -199,7 +199,7 @@ backend/
 
 ### 6.3 鉴权边界
 
-- `GET /healthz` 公开；当前 `GET/POST /api/v1/collections` 需要有效的 Supabase Bearer Token。插件与桌面端复用 Go 验证链，所有业务 SQL 的 `owner_user_id` 必须来自已验证用户身份，不接受请求体里的 user id。
+- `GET /healthz` 公开探活，`/readyz` 仅本机访问，不经公网 Nginx。公网只转发已批准的鉴权业务路由及既有特殊公开入口（OAuth 回调、签名更新清单；通知入口按独立批准启用，模板默认关闭）。`GET/POST /api/v1/collections` 需要有效的 Supabase Bearer Token。插件与桌面端复用 Go 验证链，所有业务 SQL 的 `owner_user_id` 必须来自已验证用户身份，不接受请求体里的 user id。
 - 未登录返回 401；有效凭据无相应权限时返回 403；跨用户资源统一按 404 处理。未来店铺、刊登、OAuth 路由在对应实施 PR 内定义权限与回调 state。
 - 已部署的 HTTPS 和 Bearer 读回已有现场执行报告；CORS/CSP 与开放路由仍须保持最小范围。Supabase 公开注册状态需单独核对；独立插件配对非当前前置条件。
 
@@ -384,7 +384,7 @@ SourceProduct（采集来源快照）
 4. **放置新版本**：上传到 `/opt/una-seller/releases/<version>/api`，设置属主与 `0755`，不要直接覆盖正在运行的 `current/api`。
 5. **执行迁移**：运行 `releases/<version>/api migrate`；失败则停止，不动当前进程。
 6. **原子切换**：创建临时符号链接指向新 release，再用 `mv -T` 原子替换 `current`，然后 `systemctl restart una-seller-api`；不要用“先删后传”的覆盖方式。
-7. **就绪检查**：当前可检查 `/healthz` 与登录后采集列表读回；未来实现 `/readyz` 后再纳入就绪探测。按实际变更范围观察日志和错误率，不以文档代替现场验收。
+7. **就绪检查**：公网 `/healthz` 探活、本机 `curl -i http://127.0.0.1:8787/readyz` 检查 1 秒有界 PG Ping（就绪 200、不可用 503），另做登录后采集列表读回及本次批准范围内的业务检查。PG Ping 不检查迁移版本或所有 Worker/上游；不要通过公网访问 `/readyz`。按实际变更范围观察日志和错误率，不以文档代替现场验收。
 8. **回滚**：把 `current` 切回上一版本并重启；因迁移已按 expand/contract 验证，旧二进制应能继续读取。若迁移是破坏性的，只能用第 2 步备份恢复，不能靠切二进制。
 9. Nginx 只新增独立 server block；每次 `nginx -t` 通过后再 reload，不覆盖同机其他业务服务。
 10. 保留最近 3 个 release 目录；确认新版本稳定后再清理旧产物，不在发布当时删。
@@ -397,7 +397,7 @@ SourceProduct（采集来源快照）
 
 ### 10.6 观测
 
-单用户阶段不引入 Prometheus/Grafana。当前以 `/healthz`、结构化日志和数据库慢查询日志为主；`/readyz` 为未来候选。出现真实性能问题再加指标，不提前部署监控栈。
+单用户阶段不引入 Prometheus/Grafana。当前以公网 `/healthz`（不查数据库，模板关闭探针 access log）、本机 `/readyz`（仅 1 秒有界 PG Ping）、结构化日志和数据库慢查询日志为主。无需将就绪探测暴露到公网；出现真实性能问题再加指标，不提前部署监控栈。
 
 ## 11. 测试策略
 

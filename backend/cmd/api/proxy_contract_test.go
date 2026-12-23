@@ -65,10 +65,14 @@ func TestRuntimeProxyContract(t *testing.T) {
 		!strings.Contains(image, "proxy_read_timeout 90s;") {
 		t.Fatal("image location no longer matches Go upload budget")
 	}
-	ready := block("location = /readyz")
-	if !strings.Contains(ready, "proxy_pass http://127.0.0.1:8787;") || !strings.Contains(ready, "proxy_read_timeout 3s;") ||
-		!strings.Contains(ready, `add_header Cache-Control "no-store" always;`) ||
+	// PG readiness is loopback-only; public requests must hit default 404.
+	live := block("location = /healthz")
+	if regexp.MustCompile(`(?m)^\s*location\b[^\n]*\breadyz\b`).MatchString(config) ||
+		!strings.Contains(block("location / {"), "return 404;") ||
+		!strings.Contains(live, "access_log off;") ||
+		!strings.Contains(live, "proxy_pass http://127.0.0.1:8787;") ||
+		!strings.Contains(live, `add_header Cache-Control "no-store" always;`) ||
 		!strings.Contains(block("location = /api/v1/mercadolibre/notifications"), "return 404;") {
-		t.Fatal("readiness or existing fail-closed gateway contract changed")
+		t.Fatal("public liveness, private readiness or existing fail-closed gateway contract changed")
 	}
 }
