@@ -109,7 +109,9 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		defer store.DB.Close()
+		if replayCommand || billingProbeCommand || billingPackGroupCommand {
+			defer store.DB.Close()
+		}
 	}
 	var meliService *meli.Service
 	// Formal ON/DRAIN own the request decision; OAuth/schema/runtime
@@ -276,14 +278,19 @@ func main() {
 		log.Printf("missed feed replay offset=%d next_offset=%d records=%d cycle_complete=%t", result.Offset, result.NextOffset, result.Records, result.CycleComplete)
 		return
 	}
+	// All normal HTTP startup modes share one lifecycle. Register workers
+	// without starting them until all startup checks have passed.
+	workerCtx, stopWorker := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopWorker()
+	var workers []func(context.Context)
 	if meliService != nil && meliService.ListingTasksEnabled() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(workerCtx, 5*time.Second)
 		err := meliService.CheckListingTaskSchema(ctx)
 		cancel()
 		if err != nil {
 			log.Fatal("background listing sync enabled but required migrations 0028/0029/0035 final schema is not ready")
 		}
-		go meliService.RunListingWorker(context.Background(), log.Default())
+		workers = append(workers, func(ctx context.Context) { meliService.RunListingWorker(ctx, log.Default()) })
 	}
 	log.Printf("Una Seller API at http://%s (collections configured: %t; Mercado Libre OAuth configured: %t)", addr, store != nil, meliService != nil)
 	dictionary := cbtcategory.NewReader(dictionaryDir)
@@ -311,7 +318,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("media storage startup rejected: %v", err)
 	}
-	handler := httpapi.HandlerWithMediaAssets(store, verifier, meliService, translator, dictionary, aiCopy, accounts, mediaAssets)
+	handler := httpapi.HandlerWithMediaAssets(store, verifier, meliService, translator, dictionary, aiCopy, accounts, mediaAssets, workerCtx)
 	if os.Getenv("MELI_COMPENSATION_ENABLED") == "1" && os.Getenv("MELI_WEBHOOK_ENABLED") != "1" {
 		log.Fatal("compensation requires the enabled notification worker")
 	}
@@ -319,7 +326,7 @@ func main() {
 		if db == nil || meliService == nil {
 			log.Fatal("notifications need configured database and Mercado Libre OAuth")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(workerCtx, 5*time.Second)
 		err := meliService.EnableSharedOrderCoordination(ctx)
 		cancel()
 		if err != nil {
@@ -340,7 +347,7 @@ func main() {
 			(enabled["marketplace_orders"] == nil || enabled["marketplace_shipments"] == nil) {
 			log.Fatal("compensation requires order and shipment topics")
 		}
-		checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		checkCtx, checkCancel := context.WithTimeout(workerCtx, 5*time.Second)
 		err = inbox.CheckActivationSchema(checkCtx)
 		checkCancel()
 		if err != nil {
@@ -360,10 +367,10 @@ func main() {
 		handler = mux
 		// The receipt reporter is independent of admission and resource work.
 		// A separate logger avoids sharing the default logger's mutex.
-		go observations.Run(context.Background(), log.New(log.Writer(), log.Prefix(), log.Flags()))
-		go worker.Run(context.Background(), log.Default())
+		workers = append(workers, func(ctx context.Context) { observations.Run(ctx, log.New(log.Writer(), log.Prefix(), log.Flags())) })
+		workers = append(workers, func(ctx context.Context) { worker.Run(ctx, log.Default()) })
 		if os.Getenv("MELI_COMPENSATION_ENABLED") == "1" {
-			checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			checkCtx, checkCancel := context.WithTimeout(workerCtx, 5*time.Second)
 			var ready bool
 			err := db.QueryRow(checkCtx, `SELECT to_regclass('app.meli_order_discovery') IS NOT NULL
 				AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='app'
@@ -372,7 +379,9 @@ func main() {
 			if err != nil || !ready {
 				log.Fatal("order compensation migrations required")
 			}
-			go inbox.RunCompensation(context.Background(), id, log.Default(), meliService.SearchDiscoveryOrders)
+			workers = append(workers, func(ctx context.Context) {
+				inbox.RunCompensation(ctx, id, log.Default(), meliService.SearchDiscoveryOrders)
+			})
 		}
 	}
 	// Receipt recovery is independent of notification ingestion and send switches.
@@ -384,7 +393,7 @@ func main() {
 		if db == nil || meliService == nil {
 			log.Fatal("receipt recovery requires database and Mercado Libre OAuth")
 		}
-		checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		checkCtx, checkCancel := context.WithTimeout(workerCtx, 5*time.Second)
 		_, err := db.Exec(checkCtx, "SELECT state,attempt,checks,source_hash,content_hash,retry_at,check_reason,manual_checks,last_manual_check_at,last_manual_check_state FROM app.after_sales_replies LIMIT 0")
 		if err == nil && os.Getenv("MELI_WEBHOOK_ENABLED") != "1" {
 			err = meliService.EnableSharedOrderCoordination(checkCtx)
@@ -393,24 +402,32 @@ func main() {
 		if err != nil {
 			log.Fatal("receipt recovery schema or coordination unavailable")
 		}
-		go func() {
+		workers = append(workers, func(ctx context.Context) {
 			ticker := time.NewTicker(time.Minute)
 			defer ticker.Stop()
-			for range ticker.C {
-				if err := meliService.RecoverReply(context.Background()); err != nil && !errors.Is(err, meli.ErrReplyUnknown) {
-					log.Print("after-sales receipt recovery failed")
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if ctx.Err() != nil {
+						return
+					}
+					if err := meliService.RecoverReply(ctx); err != nil && ctx.Err() == nil && !errors.Is(err, meli.ErrReplyUnknown) {
+						log.Print("after-sales receipt recovery failed")
+					}
 				}
 			}
-		}()
+		})
 	}
 	// Independent public reference data; never on the notification ACK path.
 	if db != nil && os.Getenv("UNA_SELLER_DAILY_FX_ENABLED") == "1" {
-		go meli.RunDailyFX(context.Background(), db, log.Default())
+		workers = append(workers, func(ctx context.Context) { meli.RunDailyFX(ctx, db, log.Default()) })
 	}
 	// Billing reconciliation is independent and disabled unless explicitly enabled.
 	if os.Getenv("UNA_SELLER_BILLING_COLLECTOR_ENABLED") == "1" {
 		if meliService != nil {
-			go meliService.RunBillingCollector(context.Background(), log.Default())
+			workers = append(workers, func(ctx context.Context) { meliService.RunBillingCollector(ctx, log.Default()) })
 		} else {
 			log.Print("billing collector disabled: Mercado Libre OAuth unavailable")
 		}
@@ -428,7 +445,7 @@ func main() {
 				log.Printf("copy image worker disabled: configuration rejected: %v", workerErr)
 				break
 			}
-			checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			checkCtx, checkCancel := context.WithTimeout(workerCtx, 5*time.Second)
 			workerErr = candidate.CheckSchema(checkCtx)
 			checkCancel()
 			if workerErr != nil {
@@ -443,35 +460,20 @@ func main() {
 	// delivered. A normal startup never creates a copy task.
 	if !copyTasksEnabled {
 		log.Print("product copy workers not started: copy is disabled or required schema is unavailable")
-		log.Fatal(server.ListenAndServe())
-	}
-	workerCtx, stopWorker := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stopWorker()
-	workerDone := make(chan struct{})
-	go func() {
-		defer close(workerDone)
-		meliService.RunCopyWorker(workerCtx, log.Default())
-	}()
-	imageDone := make(chan struct{})
-	if imageWorker != nil {
-		go func() {
-			defer close(imageDone)
-			imageWorker.Run(workerCtx, log.Default())
-		}()
 	} else {
-		close(imageDone)
+		workers = append(workers, func(ctx context.Context) { meliService.RunCopyWorker(ctx, log.Default()) })
+		if imageWorker != nil {
+			workers = append(workers, func(ctx context.Context) { imageWorker.Run(ctx, log.Default()) })
+		}
 	}
-	go func() {
-		<-workerCtx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = server.Shutdown(shutdown)
-	}()
-	serveErr := server.ListenAndServe()
-	stopWorker()
-	<-workerDone
-	<-imageDone
-	if !errors.Is(serveErr, http.ErrServerClosed) {
-		log.Fatal(serveErr)
+	var closeDB func()
+	if db != nil {
+		closeDB = db.Close
+	}
+	if err := runHTTPServer(workerCtx, stopWorker, server, server.ListenAndServe, workers, closeDB, shutdownBudget); err != nil {
+		// A timed-out drain is not successful. Existing persistence and
+		// recovery contracts decide the fate of unfinished operations.
+		log.Printf("API shutdown failed: %v", err)
+		os.Exit(1)
 	}
 }
