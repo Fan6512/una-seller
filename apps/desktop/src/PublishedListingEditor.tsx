@@ -554,10 +554,10 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
         <span className="published-char-counter">{charCount(draft.description)} 字符</span>
       </div>
       <div role="status">
-        {descriptionState === "error" && <p className="published-form-warning">{descriptionError}。本地草稿不受影响。</p>}
+        {descriptionState === "error" && <p className="published-form-warning">描述读取失败：{descriptionError}。不代表商品下架；保留上次平台状态和本地草稿。</p>}
       </div>
       {descriptionState === "error" &&
-        <button type="button" className="published-inline-action" onClick={() => setDescriptionReload((v) => v + 1)}>重新读取</button>
+        <button type="button" className="published-inline-action" onClick={() => setDescriptionReload((v) => v + 1)}>仅重试描述读取</button>
       }
       {remoteDescription && remoteDescription !== draft.description && <button type="button"
         className="published-inline-action" onClick={() => {

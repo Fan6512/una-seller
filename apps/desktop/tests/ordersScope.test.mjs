@@ -50,6 +50,7 @@ const stores = ["one", "two"].map((id) => ({
   marketplaces_status: "verified", marketplaces: markets, operations_enabled: true, messages_enabled: true, read_only_protection:false, publication_enabled:true,
 }));
 const deferred = [];
+const lifecycleDescriptionRequests = [];
 const purchaseRequests = [];
 const purchaseFilters = [];
 const searchRequests = [];
@@ -143,9 +144,13 @@ window.fetch = (path, options) => {
       : importRequests.length===2 ? Response.json({error:"listing_import_unverified",code:"listing_import_unverified"}, {status:403})
       : Response.json({product_id:"imported-draft",created:false}));
   }
+  if (pathname.endsWith("/published-listings/MLB123/description")) {
+    lifecycleDescriptionRequests.push({pathname, method:options.method, site:searchParams.get("site"), logistic:searchParams.get("logistic_type")});
+    return Promise.resolve(lifecycleDescriptionRequests.length===1 ? Response.json({error:"listing_platform_unavailable"},{status:503}) : Response.json({description:"Fixture description"}));
+  }
   if (pathname.endsWith("/published-listings/sync")) return Promise.resolve(Response.json({}, {status: 404}));
   if (pathname.endsWith("/published-listings")) return Promise.resolve(Response.json({
-    items: [{id: "MLB123", title: "Fixture listing", description: "Fixture description", price: 12, currency_id: "USD", available_quantity: 10}],
+    items: [{id: "MLB123", title: "Fixture listing", status: "active", sub_status: ["warning"], price: 12, currency_id: "USD", available_quantity: 10}],
     has_more: false, synced_at: null,
   }));
   if (decodeURIComponent(pathname).endsWith("/image-refresh")) {
@@ -1107,6 +1112,14 @@ try {
     !document.querySelector(".published-top-filters select"), "duplicate published scope");
   flushSync(() => document.querySelector(".published-cover-button").click());
   await waitFor(() => document.querySelector("textarea.published-edit-textarea"), "listing editor not mounted");
+  const platformState=()=>document.querySelector(".published-state");
+  assert(platformState()?.textContent.includes("在售")&&document.body.textContent.includes("warning"),"platform lifecycle state missing");
+  const retryDescription=()=>[...document.querySelectorAll("button")].find(b=>b.textContent==="仅重试描述读取");
+  await waitFor(()=>retryDescription(),"description read failure not independently retryable");
+  assert(platformState()?.textContent.includes("在售"),"description read failure changed platform status");
+  flushSync(()=>retryDescription().click());
+  await waitFor(()=>lifecycleDescriptionRequests.length===2&&!retryDescription(),"description retry did not resolve");
+  assert(platformState()?.textContent.includes("在售")&&lifecycleDescriptionRequests.every(req=>req.method==="GET"&&req.site==="MLB"&&req.logistic==="remote"),"retry was not isolated to exact item read");
   const importButton=()=>[...document.querySelectorAll("button")].find(b=>b.textContent==="导入产品库");
   await waitFor(()=>importButton()&&!importButton().disabled,"import draft action missing");
   flushSync(()=>importButton().click());
