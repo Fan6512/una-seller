@@ -1128,11 +1128,11 @@ func TestWHPerfB1B03ConcurrentBudgetAndRecoveryTerminal(t *testing.T) {
 
 	// Recovery failure rollback: inject proof insert failure, verify zero drift,
 	// then retry the same recovery identity successfully.
-	claimJob := b1bJobID(t, ctx, p, "100")
-	var token string
-	var originalOp string
-	if err := p.DB.QueryRow(ctx, `SELECT operation_id::text,lease_token::text FROM app.wh_b1b_proof
-		WHERE job_id=$1 AND kind='claim' AND NOT resolved`, claimJob).Scan(&originalOp, &token); err != nil {
+	// Any two of the four concurrent contenders may win. Select one of
+	// the actual committed claim proofs, rather than assuming resource 100 won.
+	var claimJob, token, originalOp string
+	if err := p.DB.QueryRow(ctx, `SELECT job_id::text,operation_id::text,lease_token::text FROM app.wh_b1b_proof
+		WHERE bucket_id=$1 AND kind='claim' AND NOT resolved ORDER BY operation_id LIMIT 1`, bucketID).Scan(&claimJob, &originalOp, &token); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := p.DB.Exec(ctx, `UPDATE app.meli_notification_jobs SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1`, claimJob); err != nil {
@@ -1176,7 +1176,7 @@ func TestWHPerfB1B03ConcurrentBudgetAndRecoveryTerminal(t *testing.T) {
 	// releases the job's recovery obligation atomically.
 	var job, token2, op2 string
 	if err := p.DB.QueryRow(ctx, `SELECT job_id::text,operation_id::text,lease_token::text FROM app.wh_b1b_proof
-		WHERE kind='claim' AND NOT resolved AND job_id<>$1 ORDER BY operation_id LIMIT 1`, claimJob).Scan(&job, &op2, &token2); err != nil {
+		WHERE bucket_id=$2 AND kind='claim' AND NOT resolved AND job_id<>$1 ORDER BY operation_id LIMIT 1`, claimJob, bucketID).Scan(&job, &op2, &token2); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := p.DB.Exec(ctx, `UPDATE app.meli_notification_jobs SET attempts=8,lease_until=clock_timestamp()-interval '1 second' WHERE id=$1`, job); err != nil {
