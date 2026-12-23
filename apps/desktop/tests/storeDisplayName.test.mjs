@@ -85,3 +85,19 @@ test("paused retries never restart on refresh and publication recovery is indepe
   assert.equal(canRecoverPublicationMode({ ...store, publication_mode: "undetermined" }), true);
   assert.equal(canRecoverPublicationMode({ ...paused, status: "disconnected" }), false);
 });
+
+
+test("store performance distinguishes unknown, true zero, ratio units and unlimited capacity", async () => {
+  const {performanceCount, performanceRate, performancePeriod, performanceCapacity, performanceLevel}=await import("../src/storePerformance.ts");
+  assert.equal(performanceCount(null),"待核实");
+  assert.equal(performanceCount(0),"0");
+  assert.equal(performanceRate(0),"0%");
+  assert.equal(performanceRate(0.0166),"1.66%");
+  assert.equal(performanceRate(1.1),"待核实");
+  assert.equal(performancePeriod("historic"),"历史累计");
+  assert.equal(performancePeriod("60 days"),"近 60 天");
+  assert.equal(performanceCapacity(null),"待核实");
+  assert.equal(performanceCapacity({quota:0,used:3,remaining:null}),"不限额 · 已使用 3");
+  assert.equal(performanceCapacity({quota:5,used:5,remaining:0}),"总额度 5 · 已使用 5 · 剩余 0");
+  assert.equal(performanceLevel(null,null),"待核实 · 勋章待核实");
+});

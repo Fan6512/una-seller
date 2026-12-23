@@ -427,6 +427,12 @@ func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	// Explicit read-only performance/capacity; no polling or listing mutation.
+	performancePath := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/stores/"), "/")
+	if len(performancePath) == 2 && performancePath[0] != "" && performancePath[1] == "performance" {
+		a.storePerformance(w, r, performancePath[0])
+		return
+	}
 	// Orders stay isolated from listing sync and desktop diagnostics.
 	orderPath := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/stores/"), "/")
 	if len(orderPath) == 3 && orderPath[0] != "" && orderPath[1] == "orders" && orderPath[2] == "billing-preview" {

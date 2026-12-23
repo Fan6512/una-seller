@@ -1,4 +1,5 @@
 import { authLifetime } from "./auth";
+import StorePerformancePanel from "./StorePerformancePanel";
 import { useStoreSitePreferences, type StoreSiteWriteResult } from "./StoreSitePreferences";
 import { isStoreSiteVisible } from "./storeSiteVisibility";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -454,6 +455,7 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
                 {(item.status === "reauth_required" || item.status === "refresh_unknown" || item.status === "disconnected") &&
                   <div className="store-card-actions"><button type="button" className="refresh-button"
                     disabled={busy || savingAliasId !== null} onClick={() => void authorize()}>重新授权</button></div>}
+                <StorePerformancePanel item={item} key={JSON.stringify([item.id, item.seller_id, item.status, item.token_expires_at, item.updated_at, item.marketplaces_status, item.operations_enabled, item.marketplaces])}/>
                 <details className="store-evidence-details">
                   <summary>高级诊断</summary>
                   <p className="store-note">
