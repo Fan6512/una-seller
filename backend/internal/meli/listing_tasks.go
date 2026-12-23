@@ -20,6 +20,7 @@ type listingTaskSchemaQuerier interface {
 
 const listingTaskSchemaPreflightSQL = `SELECT to_regclass('app.meli_listing_tasks') IS NOT NULL
 	AND to_regclass('app.meli_listing_task_items') IS NOT NULL
+	AND to_regclass('app.meli_order_listing_backfills') IS NOT NULL
 	AND to_regclass('app.meli_listing_sync_runs') IS NOT NULL
 	AND to_regclass('app.meli_listing_sync_run_tasks') IS NOT NULL
 	AND EXISTS (
