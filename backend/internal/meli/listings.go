@@ -90,7 +90,7 @@ func (s *Service) ListPublished(ctx context.Context, owner, store string, scope 
 	}
 	page := ListingPage{Items: []json.RawMessage{}}
 	// Recheck the connection in the same SQL statement that reads its private rows.
-	rows, err := s.db.Query(ctx, `SELECT sync.synced_at, item.details,
+	rows, err := s.db.Query(ctx, `SELECT sync.synced_at, item.details, notice.listing_patch,
         CASE WHEN $3='CBT' THEN item.details->>'category_id' ELSE parent.details->>'category_id' END
       FROM app.meli_store_connections c
       LEFT JOIN app.meli_listing_syncs sync ON (sync.store_id,sync.site_id,sync.logistic_type,sync.seller_id)=(c.id,$3,$4,$9)
@@ -101,6 +101,7 @@ func (s *Service) ListPublished(ctx context.Context, owner, store string, scope 
           AND details->>'seller_id'=$9
         ORDER BY listing_id OFFSET $5 LIMIT $6
       ) item ON true
+      LEFT JOIN app.meli_item_notifications notice ON (notice.store_id,notice.owner_user_id,notice.parent_seller_id,notice.site_id,notice.seller_id,notice.item_id)=(c.id,c.owner_user_id,c.seller_id,$3,$9,item.listing_id)
       LEFT JOIN app.meli_published_listings parent
         ON $3<>'CBT' AND item.details->>'detail_unavailable_at' IS NULL
         AND (parent.store_id,parent.site_id,parent.logistic_type)=(c.id,'CBT','')
@@ -117,14 +118,14 @@ func (s *Service) ListPublished(ctx context.Context, owner, store string, scope 
 	defer rows.Close()
 	found := false
 	for rows.Next() {
-		var detail json.RawMessage
+		var detail, noticePatch json.RawMessage
 		var cbtCategoryID *string
-		if err = rows.Scan(&page.SyncedAt, &detail, &cbtCategoryID); err != nil {
+		if err = rows.Scan(&page.SyncedAt, &detail, &noticePatch, &cbtCategoryID); err != nil {
 			return ListingPage{}, err
 		}
 		found = true
 		if detail != nil {
-			page.Items = append(page.Items, detail)
+			page.Items = append(page.Items, overlayListingNotice(detail, noticePatch, row, scope, seller))
 			categoryID := ""
 			if cbtCategoryID != nil {
 				categoryID = *cbtCategoryID
