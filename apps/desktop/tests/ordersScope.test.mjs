@@ -97,6 +97,7 @@ let cloudHiddenSites = [];
 let cloudSiteUnavailable = false;
 const cloudSiteWrites = [];
 const operationWrites = [];
+const performanceReads = [];
 const importRequests = [];
 let holdSiteWrite = false;
 let denySiteWrite = false;
@@ -123,6 +124,10 @@ window.fetch = (path, options) => {
     if(body.setting==="read_only")item.read_only_protection=body.enabled;
     if(body.setting==="publication")item.publication_enabled=body.enabled;
     return Promise.resolve(Response.json({operations_enabled:item.operations_enabled,messages_enabled:item.messages_enabled,read_only_protection:item.read_only_protection,publication_enabled:item.publication_enabled}));
+  }
+  if (pathname.endsWith("/performance")) {
+    performanceReads.push({pathname, method:options.method});
+    return Promise.resolve(Response.json({items:[{site_id:"MLB",logistic_type:"remote",reputation:null,capacity:{quota:0,used:3,remaining:null}}],reputation_checked_at:null,capacity_checked_at:"2026-12-23T09:30:00Z"}));
   }
   if (pathname === "/api/v1/stores") return Promise.resolve(Response.json({ items: stores }));
   if (pathname.endsWith("/display-name") && options.method === "PATCH") {
@@ -1179,6 +1184,11 @@ try {
   await waitFor(() => document.querySelectorAll(".store-card").length === 2, "store rows missing");
   const [firstStoreRow, secondStoreRow] = document.querySelectorAll(".store-card");
   flushSync(() => { firstStoreRow.open = true; secondStoreRow.open = true; });
+  const performanceButton = row => Array.from(row.querySelectorAll("button")).find(b=>b.textContent.includes("同步绩效 / 额度"));
+  assert(performanceReads.length===0 && !performanceButton(firstStoreRow).disabled && !performanceButton(secondStoreRow).disabled,"performance should be manual for connected verified stores");
+  flushSync(()=>performanceButton(secondStoreRow).click());
+  await waitFor(()=>secondStoreRow.textContent.includes("不限额 · 已使用 3"),"manual store performance result missing");
+  assert(performanceReads.length===1 && performanceReads[0].pathname==="/api/v1/stores/two/performance" && performanceReads[0].method==="GET" && !firstStoreRow.textContent.includes("不限额 · 已使用 3"),"performance scope crossed stores or repeated GET");
   const toggles=()=>firstStoreRow.querySelectorAll(".store-operation-toggle");
   await waitFor(()=>toggles().length===4&&toggles()[1].getAttribute("aria-pressed")==="true"&&toggles()[2].getAttribute("aria-pressed")==="false"&&toggles()[3].getAttribute("aria-pressed")==="true","operation settings did not read cloud fields");
   flushSync(()=>toggles()[1].click());
@@ -1188,6 +1198,7 @@ try {
   flushSync(()=>toggles()[0].click());
   await waitFor(()=>operationWrites.length===2&&toggles()[0].getAttribute("aria-pressed")==="false","whole store pause not saved");
   assert(toggles()[1].getAttribute("aria-pressed")==="false"&&stores[1].operations_enabled,"store pause affected other store or message selection");
+  assert(performanceButton(firstStoreRow).disabled && !performanceButton(secondStoreRow).disabled && performanceReads.length===1,"paused store must not fetch performance or affect other store");
   flushSync(()=>toggles()[0].click());
   await waitFor(()=>operationWrites.length===3&&toggles()[0].getAttribute("aria-pressed")==="true","store resume not saved");
   assert(toggles()[1].getAttribute("aria-pressed")==="false","resume overwrote stored message preference");
