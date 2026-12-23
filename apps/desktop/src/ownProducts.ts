@@ -112,6 +112,12 @@ export type ProductPublicationTarget = {
   platform_http_status?: number;
   platform_error_code?: string;
 };
+export type ProductPublicationRecord = {
+  request_id:string; store_id:string; store_name:string; site_id:string; logistic_type:string;
+  parent_seller_id:string; site_seller_id:string; product_revision:number; state:string; guidance:string;
+  scope_current:boolean; platform_http_status?:number; platform_error_code?:string;
+  submitted_at:string; completed_at?:string;
+};
 type ProductPublicationResult = {
   request_id: string;
   site_id: string;
@@ -130,7 +136,7 @@ export function publicationRejectionReason(result: Pick<ProductPublicationResult
 }
 const publicationPath = (id: string) => "/api/v1/products/" + encodeURIComponent(id) + "/publication";
 export function getPublicationTargets(id: string, signal: AbortSignal) {
-  return request<{ targets: ProductPublicationTarget[] }>(publicationPath(id), signal);
+  return request<{ targets: ProductPublicationTarget[]; records?:ProductPublicationRecord[] }>(publicationPath(id), signal);
 }
 export function confirmPublication(id: string, target: ProductPublicationTarget, signal: AbortSignal,
   confirmation?: { expected_revision: number; title_mode: import("./titleModePreference").SiteTitleMode }) {

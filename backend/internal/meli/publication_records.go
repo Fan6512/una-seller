@@ -1,0 +1,78 @@
+package meli
+
+import (
+	"context"
+	"time"
+)
+
+// PublicationRecord is read-only historical evidence, never a submission
+// target. The active product/store reservation is deliberately unchanged.
+type PublicationRecord struct {
+	RequestID          string     `json:"request_id"`
+	StoreID            string     `json:"store_id"`
+	StoreName          string     `json:"store_name"`
+	Site               string     `json:"site_id"`
+	Logistic           string     `json:"logistic_type"`
+	ParentSeller       string     `json:"parent_seller_id"`
+	SiteSeller         string     `json:"site_seller_id"`
+	Revision           int64      `json:"product_revision"`
+	State              string     `json:"state"`
+	Guidance           string     `json:"guidance"`
+	ScopeCurrent       bool       `json:"scope_current"`
+	PlatformHTTPStatus int        `json:"platform_http_status,omitempty"`
+	PlatformErrorCode  string     `json:"platform_error_code,omitempty"`
+	SubmittedAt        time.Time  `json:"submitted_at"`
+	CompletedAt        *time.Time `json:"completed_at,omitempty"`
+}
+
+// Latest durable record per exact target. A currently active attempt wins over
+// released history even if a prior revision had a different timestamp.
+func (s *Service) PublicationRecords(ctx context.Context, owner, product string) ([]PublicationRecord, error) {
+	rows, err := s.db.Query(ctx, `SELECT a.request_id::text,a.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),a.site_id,a.logistic_type,a.parent_seller_id,a.site_seller_id,a.product_revision,
+ CASE WHEN a.released_at IS NOT NULL THEN CASE WHEN a.recovery_audit @> '[{"action":"confirmed_not_created"}]'::jsonb THEN 'confirmed_not_created' ELSE 'unknown' END
+ WHEN a.state='submitting' AND a.active_request_deadline<=now() THEN 'pending_verify' ELSE a.state END,
+ c.status='connected' AND c.marketplaces_status='verified' AND c.seller_id=a.parent_seller_id
+ AND (SELECT count(*) FROM jsonb_array_elements(c.marketplaces) m WHERE m->>'site_id'=a.site_id AND m->>'logistic_type'=a.logistic_type)=1
+ AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.marketplaces) m WHERE m->>'site_id'=a.site_id AND m->>'logistic_type'=a.logistic_type AND m->>'user_id'=a.site_seller_id),
+ COALESCE(a.platform_http_status,0),COALESCE(a.platform_error_code,''),a.submitted_at,a.completed_at
+ FROM (SELECT DISTINCT ON (store_id,site_id,logistic_type) * FROM app.cbt_publication_attempts
+ WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid
+ ORDER BY store_id,site_id,logistic_type,(released_at IS NULL) DESC,submitted_at DESC,request_id DESC) a
+ JOIN app.own_products p ON p.id=a.own_product_id AND p.owner_user_id=a.owner_user_id
+ JOIN app.meli_store_connections c ON c.id=a.store_id AND c.owner_user_id=a.owner_user_id
+ ORDER BY 3,4,5,2`, owner, product)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	records := []PublicationRecord{}
+	for rows.Next() {
+		var r PublicationRecord
+		if err = rows.Scan(&r.RequestID, &r.StoreID, &r.StoreName, &r.Site, &r.Logistic, &r.ParentSeller, &r.SiteSeller, &r.Revision, &r.State, &r.ScopeCurrent, &r.PlatformHTTPStatus, &r.PlatformErrorCode, &r.SubmittedAt, &r.CompletedAt); err != nil {
+			return nil, err
+		}
+		// Guidance is informational; even confirmed absence is not an approval.
+		switch r.State {
+		case "success":
+			r.Guidance = "do_not_resend"
+		case "confirmed_not_created":
+			r.Guidance = "new_approval_required"
+		case "submitting":
+			r.Guidance = "wait"
+		case "pending_verify":
+			r.Guidance = "verify_only"
+		default:
+			r.Guidance = "operator_review"
+		}
+		if !r.ScopeCurrent && r.State != "success" {
+			r.Guidance = "operator_review"
+		}
+		switch r.PlatformErrorCode {
+		case "body.required_fields", "body.invalid_fields", "validation_error", "bad_request", "invalid_token", "forbidden", "user.quota_exceeded", "item.max_limit_publish":
+		default:
+			r.PlatformErrorCode = ""
+		}
+		records = append(records, r)
+	}
+	return records, rows.Err()
+}
