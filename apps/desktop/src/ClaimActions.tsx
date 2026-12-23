@@ -158,7 +158,7 @@ function ClaimActionPanel({ item }: { item: AfterSalesItem }) {
         if (mounted.current) setNotice(e instanceof StoreRequestError ? e.message : "操作结果待核验，请勿重复提交。");
         // Only explicit pre-write refusals can clear the local request fence.
         // Transport/unknown/rejected outcomes must be verified by receipt.
-        if (e instanceof StoreRequestError && ["store_operations_paused", "store_messages_paused", "after_sales_invalid", "after_sales_claim_action_unavailable", "after_sales_claim_action_conflict", "after_sales_claim_action_restricted", "after_sales_platform_access", "after_sales_disabled", "after_sales_scope"].includes(e.code)) clearPending(intent.request_id);
+        if (e instanceof StoreRequestError && ["store_operations_paused", "store_messages_paused", "store_read_only", "after_sales_invalid", "after_sales_claim_action_unavailable", "after_sales_claim_action_conflict", "after_sales_claim_action_restricted", "after_sales_platform_access", "after_sales_disabled", "after_sales_scope"].includes(e.code)) clearPending(intent.request_id);
       }
       if (mounted.current) await readOptions();
     } finally {

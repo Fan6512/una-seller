@@ -23,6 +23,8 @@ export type StoreConnection = {
   marketplaces_status: "verified" | "unverified";
   operations_enabled?: boolean;
   messages_enabled?: boolean;
+  read_only_protection?: boolean;
+  publication_enabled?: boolean;
   marketplaces: StoreMarketplace[];
   operation_mode?: "self_shipping" | "cn_fulfillment" | "semi_managed" | "fully_managed" | "local_fulfillment" | "us_fulfillment" | "cross_dock" | "mixed" | "undetermined";
   listing_mode?: "up" | "legacy_candidate" | "mixed" | "undetermined";
@@ -370,6 +372,7 @@ export function submitAfterSalesReply(item: AfterSalesItem, text: string, thread
       if (code === "after_sales_reply_history_too_long") return "会话超过工作台的回复范围，仍可补齐和查看历史。";
       if (code === "after_sales_translation_pending") return "这笔订单有消息正在翻译，暂不能核验回复。请稍后再试，或到美客多卖家中心回复。";
       if (code === "after_sales_history_changed" || code === "after_sales_scope") return "记录或权限已变化，请重新读取后核实";
+      if (code === "store_read_only") return "店铺已开启只读保护，本次未执行。";
       if (code === "store_operations_paused" || code === "store_messages_paused") return "店铺或消息接收已暂停，请在店铺管理重新启用";
       if (code === "after_sales_disabled") return "发送功能未启用";
       if (code === "after_sales_invalid") return "回复内容或目标无效";
@@ -427,7 +430,8 @@ function claimActionError(code: string) {
   if (code === "after_sales_claim_action_unavailable") return "美客多当前未开放此操作，未执行。";
   if (code === "after_sales_claim_action_restricted") return "当前卖家类型受美客多接口限制，不能通过此接口处理索赔。";
   if (code === "after_sales_claim_action_not_found") return "没有找到待核验的索赔操作。";
-  if (code === "store_operations_paused" || code === "store_messages_paused") return "店铺或消息接收已暂停，请在店铺管理重新启用";
+  if (code === "store_read_only") return "店铺已开启只读保护，本次未执行。";
+      if (code === "store_operations_paused" || code === "store_messages_paused") return "店铺或消息接收已暂停，请在店铺管理重新启用";
   if (code === "after_sales_disabled") return "索赔处理操作尚未启用。";
   if (code === "after_sales_limited") return "平台限流，请稍后再核验。";
   return "索赔操作暂不可用，请检查店铺授权及平台状态。";
@@ -606,8 +610,17 @@ export async function updateStoreDisplayName(id: string, displayName: string): P
   return result.display_name;
 }
 
-export type StoreOperationSetting = "operations" | "messages";
-export type StoreOperationSettings = { operations_enabled: boolean; messages_enabled: boolean };
+export const storeOperationFields = {
+  operations: "operations_enabled",
+  messages: "messages_enabled",
+  read_only: "read_only_protection",
+  publication: "publication_enabled",
+} as const;
+export type StoreOperationSetting = keyof typeof storeOperationFields;
+export type StoreOperationSettings = Record<(typeof storeOperationFields)[StoreOperationSetting], boolean>;
+export function completeStoreOperationSettings(row: Partial<StoreOperationSettings> | undefined): row is StoreOperationSettings {
+  return !!row && Object.values(storeOperationFields).every(field => typeof row[field] === "boolean");
+}
 export async function setStoreOperationPreference(id: string, setting: StoreOperationSetting, enabled: boolean): Promise<StoreOperationSettings> {
   const lifetime = authLifetime();
   const result = await storeRequest<StoreOperationSettings>(
@@ -617,7 +630,7 @@ export async function setStoreOperationPreference(id: string, setting: StoreOper
     (_code,status) => status===404 ? "店铺不存在或无权限" : "未能确认云端店铺设置，请重新读取。",
   );
   lifetime.throwIfAborted();
-  if (typeof result?.operations_enabled !== "boolean" || typeof result?.messages_enabled !== "boolean") {
+  if (!completeStoreOperationSettings(result)) {
     throw new Error("未能确认云端店铺设置，请重新读取。");
   }
   const session=storeSession(lifetime);

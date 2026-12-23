@@ -55,6 +55,8 @@ func (a storeAPI) orderPurchase(w http.ResponseWriter, r *http.Request, store, o
 			request.PurchaseTrackingNumber, request.UpdatedAt)
 	}
 	switch {
+	case errors.Is(err, meli.ErrStoreReadOnly):
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "store_read_only"})
 	case errors.Is(err, meli.ErrOrderPurchaseConflict):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "order_purchase_conflict"})
 	case errors.Is(err, meli.ErrOrderPurchaseInvalid):

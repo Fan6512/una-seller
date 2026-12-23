@@ -3,7 +3,7 @@ import { useStoreSitePreferences, type StoreSiteWriteResult } from "./StoreSiteP
 import { isStoreSiteVisible } from "./storeSiteVisibility";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { recordCacheHit } from "./DevelopmentDiagnostics";
-import { cachedStores, checkStoreConnection, disconnectStore, ensureStoreConnection, listStores, ensureStoreOperatingMode, probeStorePublicationMode, startStoreAuthorization, updateStoreDisplayName, readableStoreError, setStoreOperationPreference, type StoreOperationSetting, type StoreConnection } from "./stores";
+import { cachedStores, checkStoreConnection, disconnectStore, ensureStoreConnection, listStores, ensureStoreOperatingMode, probeStorePublicationMode, startStoreAuthorization, updateStoreDisplayName, readableStoreError, setStoreOperationPreference, storeOperationFields, completeStoreOperationSettings, type StoreOperationSetting, type StoreConnection } from "./stores";
 import { storeDisplayName } from "./storeDisplayName";
 import { sourceSiteLabel } from "./marketplaceLabels";
 import { storeOperationLabel, storeListingLabel, shouldEnsureStoreMode, storeModeStatusLabel, canRecoverPublicationMode } from "./storeModes";
@@ -33,9 +33,14 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
   const [operationBusy, setOperationBusy] = useState<Record<string, boolean>>({});
   const [operationUnknown, setOperationUnknown] = useState<Record<string, boolean>>({});
 
+  const operationLabels: Record<StoreOperationSetting,string> = {
+    operations:"启用店铺", messages:"接收消息", read_only:"只读保护", publication:"允许刊登",
+  };
+
   async function changeOperation(item: StoreConnection, setting: StoreOperationSetting, enabled: boolean) {
     if(operationWriting.current.has(item.id) || operationUnknown[item.id]) return;
     if(setting==="operations" && !enabled && !window.confirm("暂停此店铺的全部同步、复制、刊登及售后操作？已授权和历史保留。暂停期间可能错过新订单和索赔时限。")) return;
+    if(setting==="read_only" && enabled && !window.confirm("开启只读保护？商品、订单等可继续同步和查看；禁止刊登、回复、退款及可能改变已读状态的主动操作。已获许可的在途请求可能继续完成。")) return;
     const life=authLifetime();
     operationWriting.current.add(item.id);
     setOperationBusy(current=>({...current,[item.id]:true}));
@@ -51,7 +56,7 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
         if(life.aborted)return;
         setItems(latest);
         const row=latest.find(x=>x.id===item.id);
-        if (!row || (setting==="operations"?row.operations_enabled:row.messages_enabled)!==enabled)
+        if (!row || row[storeOperationFields[setting]]!==enabled)
           setOperationUnknown(current=>({...current,[item.id]:true}));
       } catch { setOperationUnknown(current=>({...current,[item.id]:true})); }
     } finally {
@@ -70,7 +75,7 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
       if(life.aborted)return;
       setItems(latest);
       const row=latest.find(x=>x.id===item.id);
-      if(row&&typeof row.operations_enabled==="boolean"&&typeof row.messages_enabled==="boolean")
+      if(completeStoreOperationSettings(row))
         setOperationUnknown(current=>({...current,[item.id]:false}));
     } catch {setOperationUnknown(current=>({...current,[item.id]:true}));}
     finally {operationWriting.current.delete(item.id);setOperationBusy(current=>({...current,[item.id]:false}));}
@@ -343,7 +348,7 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
                     ? ready ? "显示 " + visibleCount + " / " + siteIds.length + " 个站点" : siteIds.length + " 个已核实站点" : "站点待核实"}</span>
                 </span>
                 <span className="store-card-badges">
-                  {item.operations_enabled===false&&<span className="store-status store-attention">已停用</span>}
+                  {item.operations_enabled===false?<span className="store-status store-attention">已停用</span>:item.read_only_protection===true?<span className="store-status store-attention">只读保护</span>:item.publication_enabled===false?<span className="store-status store-attention">禁止刊登</span>:null}
                   <span className="store-type-label" title={operation.description + " · " + storeModeStatusLabel(item, modeChecking === item.id)}>
                     <span aria-hidden="true">{operationShort}</span>
                     <span className="una-visually-hidden">经营模式：{operation.description}；{storeModeStatusLabel(item, modeChecking === item.id)}</span>
@@ -358,19 +363,21 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
               <div className="store-card-body">
                 <div className="store-operation-settings">
                   <div className="store-site-chips" role="group" aria-label={"店铺业务设置 "+storeDisplayName(item)}>
-                    {(["operations", "messages"] as const).map(setting=>{
-                      const enabled=setting==="operations"?item.operations_enabled:item.messages_enabled;
+                    {(Object.keys(storeOperationFields) as StoreOperationSetting[]).map(setting=>{
+                      const enabled=item[storeOperationFields[setting]];
                       return <button key={setting} type="button" className="store-operation-toggle"
                         aria-pressed={enabled===true}
                         disabled={typeof enabled!=="boolean"||!!operationBusy[item.id]||!!operationUnknown[item.id]}
                         onClick={()=>void changeOperation(item,setting,!enabled)}>
-                        {setting==="operations"?"启用店铺":"接受消息"} · {typeof enabled==="boolean"?(enabled?"开启":"关闭"):"待读取"}
+                        {operationLabels[setting]} · {typeof enabled==="boolean"?(enabled?"开启":"关闭"):"待读取"}
                       </button>;
                     })}
                   </div>
                   {item.operations_enabled===false&&<p className="store-note">已暂停新的同步及业务操作，已获许可的在途请求可能继续完成。保留授权、任务和历史。接受消息选项在重新启用店铺后生效。</p>}
                   {item.operations_enabled!==false&&item.messages_enabled===true&&<p className="store-note">接收消息还需服务端消息功能与官方订阅可用。</p>}
                   {item.operations_enabled!==false&&item.messages_enabled===false&&<p className="store-note">不接收新订单消息，历史仍可查看。恢复后新通知继续接收，暂停期间可能存在缺口。</p>}
+                  {item.operations_enabled!==false&&item.read_only_protection===true&&<p className="store-note">只读保护生效：允许无副作用的同步和查看，禁止新刊登、回复、退款及可能标记已读的读取。刊登偏好仍保留，当前不可刊登。</p>}
+                  {item.operations_enabled!==false&&item.read_only_protection!==true&&item.publication_enabled===false&&<p className="store-note">允许刊登已关闭，不能发起新刊登，其他授权业务不受影响。</p>}
                   {operationUnknown[item.id]&&<div className="store-card-actions"><p className="store-row-feedback store-error" role="alert">云端修改结果未确认，请重新读取再操作。</p><button type="button" className="refresh-button" disabled={operationBusy[item.id]} onClick={()=>void readOperation(item)}>重新读取</button></div>}
                 </div>
                 <p className="store-note">官方昵称：{item.nickname || "未提供"} · CBT 主账号 ID：{item.seller_id}</p>

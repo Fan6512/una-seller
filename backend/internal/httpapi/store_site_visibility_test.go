@@ -150,14 +150,18 @@ VALUES ($1,gen_random_uuid()::text,'[{"site_id":"MLB"}]'::jsonb,'verified','disc
 				}
 			}
 		}
-		put(h, "messages", false, 200, meli.StoreOperationSettings{OperationsEnabled: true, MessagesEnabled: false})
-		put(h, "operations", false, 200, meli.StoreOperationSettings{OperationsEnabled: false, MessagesEnabled: false})
-		put(h, "operations", false, 200, meli.StoreOperationSettings{OperationsEnabled: false, MessagesEnabled: false})
+		put(h, "messages", false, 200, meli.StoreOperationSettings{OperationsEnabled: true, MessagesEnabled: false, PublicationEnabled: true})
+		put(h, "operations", false, 200, meli.StoreOperationSettings{OperationsEnabled: false, MessagesEnabled: false, PublicationEnabled: true})
+		put(h, "operations", false, 200, meli.StoreOperationSettings{OperationsEnabled: false, MessagesEnabled: false, PublicationEnabled: true})
 		other := HandlerWithCollections(&collections.Store{}, stubVerifier{id: "9f25a96b-321b-411b-bc4a-99fa9c65bf42"}, svc)
 		put(other, "messages", true, 404, meli.StoreOperationSettings{})
-		put(h, "operations", true, 200, meli.StoreOperationSettings{OperationsEnabled: true, MessagesEnabled: false})
+		put(h, "operations", true, 200, meli.StoreOperationSettings{OperationsEnabled: true, MessagesEnabled: false, PublicationEnabled: true})
+		put(h, "read_only", true, 200, meli.StoreOperationSettings{OperationsEnabled: true, ReadOnlyProtection: true, PublicationEnabled: true})
+		put(h, "publication", false, 200, meli.StoreOperationSettings{OperationsEnabled: true, ReadOnlyProtection: true, PublicationEnabled: false})
+		put(other, "read_only", false, 404, meli.StoreOperationSettings{})
+		put(h, "read_only", true, 200, meli.StoreOperationSettings{OperationsEnabled: true, ReadOnlyProtection: true, PublicationEnabled: false})
 		stores, err := svc.List(ctx, owner)
-		if err != nil || len(stores) != 1 || !stores[0].OperationsEnabled || stores[0].MessagesEnabled || stores[0].Status != "disconnected" {
+		if err != nil || len(stores) != 1 || !stores[0].OperationsEnabled || stores[0].MessagesEnabled || !stores[0].ReadOnlyProtection || stores[0].PublicationEnabled || stores[0].Status != "disconnected" {
 			t.Fatalf("list did not read back preferences: %+v %v", stores, err)
 		}
 	})

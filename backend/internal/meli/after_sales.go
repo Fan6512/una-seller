@@ -133,7 +133,7 @@ func (s *Service) ListAfterSalesConversation(ctx context.Context, owner, storeID
 	page, err := s.listAfterSales(ctx, owner, storeID, siteID, "message", "", sellerID, packID, limit, cursor)
 	messageAllowed := err == nil && s.requireStoreMessages(ctx, owner, storeID) == nil
 	page.CanRefresh = messageAllowed && s.cfg.AfterSalesConversationSyncEnabled && !s.cfg.AfterSalesExplicitOpenEnabled
-	if messageAllowed && s.cfg.AfterSalesExplicitOpenEnabled {
+	if messageAllowed && s.cfg.AfterSalesExplicitOpenEnabled && s.requireStoreAction(ctx, owner, storeID, storePlatformSideEffect, true) == nil {
 		_, proofErr := exactAfterSalesOrderPack(ctx, s.db, owner, storeID, packScope{siteID, sellerID, packID})
 		page.CanOpen = proofErr == nil
 	}
@@ -216,7 +216,7 @@ SELECT kind,store_id,site_id,seller_id,resource_id,related_id,status,stage,claim
  AND a.conversation_id=CASE WHEN e.kind='message' THEN e.related_id ELSE e.resource_id END
  AND (a.revision=e.resource_id OR a.state IN ('unknown','reserved','verifying'))
  ORDER BY (a.state IN ('unknown','reserved','verifying')) DESC,a.created_at DESC LIMIT 1),''),
- COALESCE((SELECT c.operations_enabled AND (e.kind<>'message' OR c.messages_enabled) FROM app.meli_store_connections c WHERE c.owner_user_id=e.owner_user_id AND c.id=e.store_id::uuid),false)
+ COALESCE((SELECT c.operations_enabled AND NOT c.read_only_protection AND (e.kind<>'message' OR c.messages_enabled) FROM app.meli_store_connections c WHERE c.owner_user_id=e.owner_user_id AND c.id=e.store_id::uuid),false)
 FROM events e
 WHERE owner_user_id=$1::uuid
   AND ($2='' OR store_id=$2)

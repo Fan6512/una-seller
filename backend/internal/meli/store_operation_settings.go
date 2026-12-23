@@ -12,12 +12,16 @@ import (
 var (
 	ErrStoreOperationsPaused        = errors.New("store operations paused")
 	ErrStoreMessagesPaused          = errors.New("store message intake paused")
+	ErrStoreReadOnly                = errors.New("store read-only protection enabled")
+	ErrStorePublicationDisabled     = errors.New("store publication disabled")
 	ErrInvalidStoreOperationSetting = errors.New("invalid store operation setting")
 )
 
 type StoreOperationSettings struct {
-	OperationsEnabled bool `json:"operations_enabled"`
-	MessagesEnabled   bool `json:"messages_enabled"`
+	OperationsEnabled  bool `json:"operations_enabled"`
+	MessagesEnabled    bool `json:"messages_enabled"`
+	ReadOnlyProtection bool `json:"read_only_protection"`
+	PublicationEnabled bool `json:"publication_enabled"`
 }
 
 // readStoreOperationSettings reads the durable preferences even when the
@@ -27,9 +31,9 @@ func (s *Service) readStoreOperationSettings(ctx context.Context, owner, store s
 	if !validUUID(owner) || !validUUID(store) {
 		return out, ErrStoreNotFound
 	}
-	err := s.db.QueryRow(ctx, `SELECT operations_enabled,messages_enabled
+	err := s.db.QueryRow(ctx, `SELECT operations_enabled,messages_enabled,read_only_protection,publication_enabled
 FROM app.meli_store_connections WHERE owner_user_id=$1::uuid AND id=$2::uuid`,
-		owner, store).Scan(&out.OperationsEnabled, &out.MessagesEnabled)
+		owner, store).Scan(&out.OperationsEnabled, &out.MessagesEnabled, &out.ReadOnlyProtection, &out.PublicationEnabled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, ErrStoreNotFound
 	}
@@ -41,30 +45,84 @@ FROM app.meli_store_connections WHERE owner_user_id=$1::uuid AND id=$2::uuid`,
 // The operation is an explicit desired state, never a read-modify-toggle.
 func (s *Service) SetStoreOperationPreference(ctx context.Context, owner, store, setting string, enabled bool) (StoreOperationSettings, error) {
 	switch setting {
-	case "operations":
-		return s.updateStoreOperationPreference(ctx, owner, store, false, enabled)
-	case "messages":
-		return s.updateStoreOperationPreference(ctx, owner, store, true, enabled)
+	case "operations", "messages", "read_only", "publication":
 	default:
 		return StoreOperationSettings{}, ErrInvalidStoreOperationSetting
 	}
-}
-
-// updateStoreOperationPreference changes only the chosen column.
-func (s *Service) updateStoreOperationPreference(ctx context.Context, owner, store string, messagesOnly, enabled bool) (StoreOperationSettings, error) {
 	var out StoreOperationSettings
 	if !validUUID(owner) || !validUUID(store) {
 		return out, ErrStoreNotFound
 	}
 	err := s.db.QueryRow(ctx, `UPDATE app.meli_store_connections
-SET operations_enabled=CASE WHEN $3::boolean THEN operations_enabled ELSE $4::boolean END,
-    messages_enabled=CASE WHEN $3::boolean THEN $4::boolean ELSE messages_enabled END
+SET operations_enabled=CASE WHEN $3='operations' THEN $4::boolean ELSE operations_enabled END,
+    messages_enabled=CASE WHEN $3='messages' THEN $4::boolean ELSE messages_enabled END,
+    read_only_protection=CASE WHEN $3='read_only' THEN $4::boolean ELSE read_only_protection END,
+    publication_enabled=CASE WHEN $3='publication' THEN $4::boolean ELSE publication_enabled END
 WHERE owner_user_id=$1::uuid AND id=$2::uuid
-RETURNING operations_enabled,messages_enabled`, owner, store, messagesOnly, enabled).Scan(&out.OperationsEnabled, &out.MessagesEnabled)
+RETURNING operations_enabled,messages_enabled,read_only_protection,publication_enabled`, owner, store, setting, enabled).Scan(&out.OperationsEnabled, &out.MessagesEnabled, &out.ReadOnlyProtection, &out.PublicationEnabled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, ErrStoreNotFound
 	}
 	return out, err
+}
+
+// Keep existing internal callers of the two original independent preferences.
+func (s *Service) updateStoreOperationPreference(ctx context.Context, owner, store string, messagesOnly, enabled bool) (StoreOperationSettings, error) {
+	setting := "operations"
+	if messagesOnly {
+		setting = "messages"
+	}
+	return s.SetStoreOperationPreference(ctx, owner, store, setting, enabled)
+}
+
+// Store policy is a capability ceiling. The authenticated owner remains the
+// subject today; future member authorization must further restrict this action
+// against the store/site/resource, not replace this store-wide policy.
+type storeBusinessAction uint8
+
+const (
+	storeSafeRead storeBusinessAction = iota
+	storePlatformSideEffect
+	storeManualBusinessChange
+	storePublish
+)
+
+func (p StoreOperationSettings) permit(action storeBusinessAction, messages bool) error {
+	if !p.OperationsEnabled {
+		return ErrStoreOperationsPaused
+	}
+	if action != storeSafeRead && p.ReadOnlyProtection {
+		return ErrStoreReadOnly
+	}
+	if action == storePublish && !p.PublicationEnabled {
+		return ErrStorePublicationDisabled
+	}
+	if messages && !p.MessagesEnabled {
+		return ErrStoreMessagesPaused
+	}
+	return nil
+}
+
+// Reuse the caller's owner/store scope; at write reservations use a row lock
+// before the existing resource/idempotency lock. Never hold over network I/O.
+func checkLockedStoreAction(ctx context.Context, q copyTaskReader, owner, store string, action storeBusinessAction, messages bool) error {
+	var p StoreOperationSettings
+	err := q.QueryRow(ctx, `SELECT operations_enabled,messages_enabled,read_only_protection,publication_enabled
+FROM app.meli_store_connections WHERE owner_user_id=$1::uuid AND id=$2::uuid FOR SHARE`, owner, store).Scan(&p.OperationsEnabled, &p.MessagesEnabled, &p.ReadOnlyProtection, &p.PublicationEnabled)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrStoreNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return p.permit(action, messages)
+}
+func (s *Service) requireStoreAction(ctx context.Context, owner, store string, action storeBusinessAction, messages bool) error {
+	p, err := s.readStoreOperationSettings(ctx, owner, store)
+	if err != nil {
+		return err
+	}
+	return p.permit(action, messages)
 }
 
 // A mixed batch waits as a unit while one of its current source stores is
@@ -137,10 +195,14 @@ type storeOperationScopeKey struct{}
 type storeOperationScope struct {
 	owner, store string
 	messages     bool
+	action       storeBusinessAction
 }
 
 func withStoreOperationScope(ctx context.Context, owner, store string, messages bool) context.Context {
-	return context.WithValue(ctx, storeOperationScopeKey{}, storeOperationScope{owner, store, messages})
+	return withStoreActionScope(ctx, owner, store, storeSafeRead, messages)
+}
+func withStoreActionScope(ctx context.Context, owner, store string, action storeBusinessAction, messages bool) context.Context {
+	return context.WithValue(ctx, storeOperationScopeKey{}, storeOperationScope{owner: owner, store: store, messages: messages, action: action})
 }
 func (s *Service) checkStoreReadPermit(ctx context.Context) error {
 	scope, ok := ctx.Value(storeOperationScopeKey{}).(storeOperationScope)
@@ -151,13 +213,7 @@ func (s *Service) checkStoreReadPermit(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !settings.OperationsEnabled {
-		return ErrStoreOperationsPaused
-	}
-	if scope.messages && !settings.MessagesEnabled {
-		return ErrStoreMessagesPaused
-	}
-	return nil
+	return settings.permit(scope.action, scope.messages)
 }
 
 // requireStoreMessages blocks fetching new platform message content or hints.

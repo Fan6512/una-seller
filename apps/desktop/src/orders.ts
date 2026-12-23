@@ -94,6 +94,7 @@ const messages: Record<string, string> = {
   order_purchase_conflict: "采购关联已被修改，请重新读取后再保存。",
   order_purchase_filter_invalid: "采购关联筛选无效，请选择全部、待关联或已关联。",
   order_image_unavailable: "官方未返回可信的商品主图；请先在已刊登商品中同步该商品。",
+  store_read_only: "店铺已开启只读保护，不能修改订单经营资料",
   store_operations_paused: "店铺已停用，请在店铺管理重新启用。",
   order_unavailable: "订单服务暂不可用，请稍后重新读取。",
   order_not_found: "当前订单不存在，或此店铺无权访问。",

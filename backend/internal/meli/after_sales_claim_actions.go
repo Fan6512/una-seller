@@ -355,6 +355,9 @@ func (s *Service) ClaimActionOptions(ctx context.Context, owner string, target A
 	if operation != nil && claimActionBlocking(operation.State) {
 		return ClaimActionOptions{ClaimStatus: operation.ClaimStatus, Stage: operation.ClaimStage, Operation: operation, AllowedActions: []string{}}, nil
 	}
+	if err := s.requireStoreAction(ctx, owner, target.Store, storePlatformSideEffect, false); err != nil {
+		return ClaimActionOptions{}, err
+	}
 	snapshot, err := s.readClaimActionSnapshot(ctx, owner, target)
 	if err != nil {
 		return ClaimActionOptions{}, err
@@ -457,12 +460,8 @@ func (s *Service) reserveClaimAction(ctx context.Context, owner string, request 
 	var operation ClaimActionOperation
 	created := false
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		var enabled bool
-		if err := tx.QueryRow(ctx, `SELECT operations_enabled FROM app.meli_store_connections WHERE owner_user_id=$1::uuid AND id=$2::uuid FOR SHARE`, owner, request.Store).Scan(&enabled); err != nil {
+		if err := checkLockedStoreAction(ctx, tx, owner, request.Store, storePlatformSideEffect, false); err != nil {
 			return err
-		}
-		if !enabled {
-			return ErrStoreOperationsPaused
 		}
 		var parent string
 		err := tx.QueryRow(ctx, `SELECT parent_seller_id FROM app.meli_claim_notifications
@@ -686,6 +685,9 @@ func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request 
 	}
 	if active != nil && claimActionBlocking(active.State) {
 		return ClaimActionOperation{}, ErrClaimActionUnknown
+	}
+	if err := s.requireStoreAction(ctx, owner, request.Store, storePlatformSideEffect, false); err != nil {
+		return ClaimActionOperation{}, err
 	}
 	snapshot, err := s.readClaimActionSnapshot(ctx, owner, request.AfterSalesTarget)
 	if err != nil {

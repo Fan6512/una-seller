@@ -259,6 +259,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   onOpenStoreSettings: () => void;
   onOpenAfterSales?: (value: AfterSalesConversation) => void;
 }) {
+  const manualProtected = (target:OrderScope|null|undefined) => !!target && stores.some(row=>row.id===target.storeId&&(row.read_only_protection===true||row.operations_enabled===false));
   const feedback = useOperationFeedback();
   const feedbackScope = JSON.stringify([scope, storeFilter, siteFilter, logisticFilter]);
   const mounted = useRef(false);
@@ -590,7 +591,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   const savePurchaseInfo = async () => {
     const signal = purchaseRequest.current?.signal;
     const target = purchaseRowScope ?? scope;
-    if (!target || !purchaseSelectedId || !purchaseReady || purchaseBusy || !purchaseNumber || !signal) return;
+    if (!target || manualProtected(target) || !purchaseSelectedId || !purchaseReady || purchaseBusy || !purchaseNumber || !signal) return;
     setPurchaseBusy(true);
     setPurchaseError("");
     setPurchaseMessage("");
@@ -1199,7 +1200,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                     <td><div className="orders-row-actions">
                       <button className="orders-table-action" type="button"
                         onClick={() => openOrder(order.order_id, orderRecordScope(order, scope))}>订单详情</button>
-                      <button className="orders-table-action orders-row-purchase" type="button"
+                      <button className="orders-table-action orders-row-purchase" type="button" disabled={manualProtected(orderRecordScope(order, scope))}
                         onClick={() => openPurchase(order.order_id, orderRecordScope(order, scope))}>{order.purchase_order_id ? "编辑采购" : "采购"}</button>
                     </div></td>
                   </tr>)}
@@ -1257,7 +1258,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                   </div>)}
               </section>
               <OrderProfitCard key={billingKey} rateLimit={billingCooldown.current}
-                order={detail} scope={selectedRowScope ?? scope}
+                order={detail} scope={selectedRowScope ?? scope} protectedManual={manualProtected(selectedRowScope ?? scope)}
                 disabled={running || Boolean(logisticsAction) || refreshingOrder || installingUpdate}/>
               </div>
               <div className="orders-detail-column orders-detail-right">
@@ -1328,7 +1329,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                 <div className="orders-detail-block-title">
                   <h3>采购</h3>
                   <button type="button" className="orders-table-action"
-                    onClick={() => openPurchase(detail.order_id, selectedRowScope ?? scope)}>
+                    disabled={manualProtected(selectedRowScope ?? scope)} onClick={() => openPurchase(detail.order_id, selectedRowScope ?? scope)}>
                     {detail.purchase_order_id ? "编辑采购" : "采购"}</button>
                 </div>
                 <p className="orders-muted">采购单：{detail.purchase_order_id || "待关联"}；采购成本：{
@@ -1399,7 +1400,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                 {purchase.cost_cny !== null ? " · ¥" + purchase.cost_cny : " · 金额待补"}</p>}
               <div className="orders-purchase-actions">
                 <button type="button" className="orders-main-button"
-                  disabled={!purchaseReady || purchaseBusy || !/^\d{8,40}$/.test(purchaseNumber)}
+                  disabled={manualProtected(purchaseRowScope ?? scope) || !purchaseReady || purchaseBusy || !/^\d{8,40}$/.test(purchaseNumber)}
                   onClick={() => void savePurchaseInfo()}>{purchaseBusy ? "保存中…" : "保存采购关联"}</button>
                 {!purchaseReady && purchaseError && <button type="button"
                   onClick={() => setPurchaseReload((n) => n + 1)}>重新读取采购关联</button>}

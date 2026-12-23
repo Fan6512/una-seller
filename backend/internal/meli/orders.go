@@ -1155,6 +1155,8 @@ func OrderErrorCode(err error) string {
 	switch {
 	case errors.Is(err, ErrStoreOperationsPaused):
 		return "store_operations_paused"
+	case errors.Is(err, ErrStoreReadOnly):
+		return "store_read_only"
 	case errors.As(err, &review):
 		return "order_needs_review"
 	case errors.Is(err, ErrOrderReviewConflict):

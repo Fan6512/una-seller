@@ -331,6 +331,9 @@ func writeAfterSalesOpenResult(w http.ResponseWriter, result meli.AfterSalesRefr
 			status = http.StatusBadRequest
 		case errors.Is(err, meli.ErrSiteNotAuthorized), errors.Is(err, meli.ErrStoreNotFound), errors.Is(err, notifications.ErrScope):
 			status = http.StatusNotFound
+		case errors.Is(err, meli.ErrStoreReadOnly):
+			status = http.StatusConflict
+			code = "store_read_only"
 		case errors.Is(err, meli.ErrStoreOperationsPaused), errors.Is(err, meli.ErrStoreMessagesPaused), errors.Is(err, meli.ErrOrderBusy), errors.Is(err, meli.ErrReauthorizationRequired), errors.Is(err, meli.ErrRefreshUnknown):
 			status = http.StatusConflict
 		}
@@ -351,6 +354,8 @@ func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 		writeError(w, http.StatusConflict, "store_operations_paused")
 	case errors.Is(err, meli.ErrStoreMessagesPaused):
 		writeError(w, http.StatusConflict, "store_messages_paused")
+	case errors.Is(err, meli.ErrStoreReadOnly):
+		writeError(w, http.StatusConflict, "store_read_only")
 	case errors.Is(err, meli.ErrClaimReplyRejected):
 		writeError(w, http.StatusConflict, "after_sales_claim_rejected")
 	case errors.Is(err, meli.ErrClaimActionUnknown):

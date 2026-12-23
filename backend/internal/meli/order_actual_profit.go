@@ -161,13 +161,13 @@ func (s *Service) SaveOrderProfit(ctx context.Context, owner, store string, scop
 		(packingCostCNY != "" && !purchaseCostPattern.MatchString(packingCostCNY)) {
 		return OrderProfit{}, ErrOrderProfitInvalid
 	}
-	if err := s.checkStoreReadPermit(withStoreOperationScope(ctx, owner, store, false)); err != nil {
+	if err := s.requireStoreAction(ctx, owner, store, storeManualBusinessChange, false); err != nil {
 		return OrderProfit{}, err
 	}
 	var id string
 	err := s.db.QueryRow(ctx, `WITH authorized AS (
 		SELECT c.* FROM app.meli_store_connections c
-		WHERE c.id=$1::uuid AND c.owner_user_id=$2::uuid AND c.operations_enabled FOR SHARE
+		WHERE c.id=$1::uuid AND c.owner_user_id=$2::uuid AND c.operations_enabled AND NOT c.read_only_protection FOR SHARE
 	)
 	UPDATE app.meli_orders o SET
 		order_profit_confirmation=CASE

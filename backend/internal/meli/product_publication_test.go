@@ -405,6 +405,27 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				s.client.Timeout = 2 * time.Second
 			}
 			in := PublicationConfirmation{StoreID: store, Site: "MLB", Revision: 1, TitleMode: scenario.mode}
+			if scenario.name == "single_auto" {
+				for _, gate := range []struct {
+					setting string
+					block   bool
+					want    error
+				}{{"read_only", true, ErrStoreReadOnly}, {"publication", false, ErrStorePublicationDisabled}} {
+					if _, err := s.SetStoreOperationPreference(ctx, owner, store, gate.setting, gate.block); err != nil {
+						t.Fatal(err)
+					}
+					targets, err := s.PublicationTargets(ctx, owner, p)
+					if err != nil || len(targets) != 0 {
+						t.Fatalf("protected target still offered: %+v %v", targets, err)
+					}
+					if _, err := s.SubmitPublication(ctx, owner, p, in); !errors.Is(err, gate.want) || posts.Load() != 0 {
+						t.Fatalf("protected publication: %v posts=%d", err, posts.Load())
+					}
+					if _, err := s.SetStoreOperationPreference(ctx, owner, store, gate.setting, !gate.block); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 			if _, err := s.SubmitPublication(ctx, owner, p, PublicationConfirmation{StoreID: store, Site: "MLB", Revision: 2, TitleMode: scenario.mode}); !errors.Is(err, ErrPublicationConflict) {
 				t.Fatalf("stale revision: %v", err)
 			}

@@ -108,7 +108,7 @@ func (s *Service) SaveOrderPurchaseWithShipping(ctx context.Context, owner, stor
 		if err != nil {
 			return err
 		}
-		if err := checkLockedStoreOperations(ctx, tx, owner, store); err != nil {
+		if err := checkLockedStoreAction(ctx, tx, owner, store, storeManualBusinessChange, false); err != nil {
 			return err
 		}
 		err = tx.QueryRow(ctx, `WITH supplied AS (

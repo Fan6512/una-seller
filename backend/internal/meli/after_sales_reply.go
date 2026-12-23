@@ -44,7 +44,7 @@ type AfterSalesReply struct {
 }
 
 func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSalesReply) error {
-	ctx = withStoreOperationScope(ctx, owner, r.Store, r.Kind == "message")
+	ctx = withStoreActionScope(ctx, owner, r.Store, storePlatformSideEffect, r.Kind == "message")
 	if !r.Confirmed || strings.TrimSpace(r.Text) == "" || strings.ContainsRune(r.Text, 0) || strings.ContainsRune(r.Text, utf8.RuneError) || utf8.RuneCountInString(r.Text) > 2000 {
 		return ErrInvalidAfterSalesFilter
 	}
@@ -220,17 +220,8 @@ func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesR
 		if err := recheckNotificationSiteSeller(ctx, tx, job, r.Seller, r.Seller, r.Site); err != nil {
 			return err
 		}
-		if err := checkLockedStoreOperations(ctx, tx, owner, r.Store); err != nil {
+		if err := checkLockedStoreAction(ctx, tx, owner, r.Store, storePlatformSideEffect, r.Kind == "message"); err != nil {
 			return err
-		}
-		if r.Kind == "message" {
-			var enabled bool
-			if err := tx.QueryRow(ctx, `SELECT messages_enabled FROM app.meli_store_connections WHERE id=$1::uuid AND owner_user_id=$2::uuid`, r.Store, owner).Scan(&enabled); err != nil {
-				return err
-			}
-			if !enabled {
-				return ErrStoreMessagesPaused
-			}
 		}
 		var current bool
 		var lockErr error

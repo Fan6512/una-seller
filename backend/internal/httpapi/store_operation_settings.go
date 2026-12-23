@@ -27,7 +27,7 @@ func (a storeAPI) storeOperationSettings(w http.ResponseWriter, r *http.Request)
 	}
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 	d.DisallowUnknownFields()
-	if err := d.Decode(&body); err != nil || body.Enabled == nil || !collections.ValidUserID(body.StoreID) || (body.Setting != "operations" && body.Setting != "messages") {
+	if err := d.Decode(&body); err != nil || body.Enabled == nil || !collections.ValidUserID(body.StoreID) || (body.Setting != "operations" && body.Setting != "messages" && body.Setting != "read_only" && body.Setting != "publication") {
 		writeError(w, http.StatusBadRequest, "invalid store operation setting")
 		return
 	}

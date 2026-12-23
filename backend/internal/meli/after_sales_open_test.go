@@ -76,6 +76,19 @@ func TestAfterSalesExplicitOpenPostgres(t *testing.T) {
 	if _, err := c.service.updateStoreOperationPreference(ctx, c.owner, c.store, true, true); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := c.service.SetStoreOperationPreference(ctx, c.owner, c.store, "read_only", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := open(); !errors.Is(err, ErrStoreReadOnly) || !errors.Is(err, ErrAfterSalesOpenNotDispatched) || errors.Is(err, ErrAfterSalesOpenUnknown) || len(c.calls()) != 0 {
+		t.Fatalf("protected open sent: %v", err)
+	}
+	protected, err := c.service.ListAfterSalesConversation(ctx, c.owner, c.store, "MLB", "987654", "700", 50, "")
+	if err != nil || protected.CanOpen || len(c.calls()) != 0 {
+		t.Fatalf("protected local list: %+v %v", protected, err)
+	}
+	if _, err := c.service.SetStoreOperationPreference(ctx, c.owner, c.store, "read_only", false); err != nil {
+		t.Fatal(err)
+	}
 	for i := int32(1); i <= 4; i++ {
 		mode.Store(i)
 		if _, err := open(); err == nil {

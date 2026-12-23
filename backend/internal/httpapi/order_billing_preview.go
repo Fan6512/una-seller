@@ -83,7 +83,7 @@ func writeOrderBillingError(w http.ResponseWriter, err error) {
 		code = "order_billing_invalid"
 	case code == "order_not_found":
 		status = http.StatusNotFound
-	case code == "order_site_not_authorized" || code == "order_reauth_required":
+	case code == "order_site_not_authorized" || code == "order_reauth_required" || code == "store_read_only":
 		status = http.StatusForbidden
 	case code == "order_rate_limited":
 		status = http.StatusTooManyRequests

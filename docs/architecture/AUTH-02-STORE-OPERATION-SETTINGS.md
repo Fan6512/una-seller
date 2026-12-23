@@ -3,6 +3,8 @@
 >
 > 复用现有 AUTH-02、CS-02/WH-04、WB-06 和 DS-06 店铺管理合同，不增加固定功能 ID，不改变 #228 的站点显示偏好、#305 的复制白名单或 #306 的显式读取设计。
 
+> **09:49 范围更新：** 原 #309 只读保护、允许刊登并入本 #308；现行四项开关补充见 [只读保护与刊登许可](AUTH-02-STORE-WRITE-PROTECTION.md)，以两份合同共同约束最终候选。旧两开关阶段证据仅保留历史。
+
 ## 1. 面向用户的行为
 
 店铺管理每张卡片增加两个紧凑的开关，使用现有设计系统控件（不新增页面、主题或复杂配置）：
@@ -77,3 +79,7 @@
 
 
 - 2026-12-23 09:30 CST: fixed candidate 0f5a3e93 [exact CI 51216521045](https://github.com/Fan6512/una-seller/actions/runs/51216521045) and [WH-PERF 51216520931](https://github.com/Fan6512/una-seller/actions/runs/51216520931) SUCCESS; Core PG database supplied, meli/notifications packages PASS; Windows 51216520801 scope/previous-validation only PASS, native NOT RUN. Independent review HOLD: three P2 pause-after-claim boundary findings, no P1 found. This follow-up moves billing sent accounting after the actual GET permit and refunds only provably unsent paused attempts; reply recovery refunds the unspent readback check with the exact lease-expiry CAS even if the count is reused, retaining the original unknown POST and prior evidence; claim supplemental reads denied by a pause return Deferred instead of completing the job with partial evidence. In-flight admitted requests may finish, as the UI now states. The existing notification aging window is wall-clock-based (24h) and remains bounded: a long-paused accepted pending job may later reach the existing dead-letter limit on ordinary deferral after resume, and pre-pause physical backlog can still reach the existing 20,000 cap. No false ACK, deletion, blanket retry, or guarantee of gap-free recovery. These limits are explicit, not claims that external history is preserved indefinitely. Added tests for marker/attempt refunds, stale reply lease rejection and resume, and claim detail pause/resume. Targeted local non-PG tests and TS typecheck PASS; PG cases compile but require exact CI. No production changes. Future read-only protection and publication permission are a separate [Draft #309](https://github.com/Fan6512/una-seller/pull/309), not included in this PR.
+
+- 2026-12-23 09:49 CST: 负责人明确改为同一 #308 集中四项开关；[只读保护与刊登许可补充契约](AUTH-02-STORE-WRITE-PROTECTION.md) 随本 Draft 合入，#309 不再单独交付。最终验收须覆盖四开关真实业务入口，不以此前两开关 CI 代替。
+
+- 2026-12-23 四开关集中实现：9c6d3615 [常规 CI 51220924279](https://github.com/Fan6512/una-seller/actions/runs/51220924279) 和 [WH-PERF 51220924300](https://github.com/Fan6512/una-seller/actions/runs/51220924300) 均 SUCCESS，原暂停恢复整改有独立历史证据；Windows scope-only PASS、native NOT RUN。新四开关把 #309 唯一需求文档迁入原 Draft，复用 0051 幂等新增字段、owner/store 单项更新及动作许可（safe read / side-effect / manual business / publication）；实际刊登、回复和索赔写预留及显式订单/索赔会话副作用读取受保护，现有允许的读取、同步、本地合法复制源与产品草稿、在途核验仍可执行。手工采购及利润编辑受只读保护，账单自动读与历史不受影响。列出真实外部请求边界，OAuth 凭据刷新为认证维护并非平台经营写入。客户端四开关按独立值保存并显示有效状态；禁止刊登/只读归为明确未送达而非未知，未扩大授权或业务开关。新增 PG 反例检查优先级/零实际请求、HTTP 四字段、跨 owner、实际刊登目标/回复/索赔/显式打开、订单采购和利润手工写入；本地受影响 Go 定向非PG（meli 3.131s/httpapi 0.666s）PASS，新增 PG 用例本地仅编译，TS/Vite PASS；实际 Chromium + 售后回归 13/13 PASS（模拟执行八次独立 PUT、两个店铺）。首次 TS 作用域错误已修后验证通过。最终精确 CI 与独立增量复审均待完成；不部署、无真实平台操作、无原生 Windows 实测。

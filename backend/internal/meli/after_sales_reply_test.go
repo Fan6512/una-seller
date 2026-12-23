@@ -423,6 +423,17 @@ func TestAfterSalesQuestionReplyRecoveryPostgres(t *testing.T) {
 				c.service.client = &http.Client{Timeout: 250 * time.Millisecond}
 			}
 			reply := AfterSalesReply{AfterSalesTarget: AfterSalesTarget{c.store, "MLB", "987654", "123"}, Kind: "question", Text: " one\r\ntwo ", Confirmed: true, Checked: checked}
+			if failure == "503" {
+				if _, err := c.service.SetStoreOperationPreference(ctx, c.owner, c.store, "read_only", true); err != nil {
+					t.Fatal(err)
+				}
+				if err := c.service.ReplyAfterSales(ctx, c.owner, reply); !errors.Is(err, ErrStoreReadOnly) || posts.Load() != 0 {
+					t.Fatalf("protected reply sent: %v posts=%d", err, posts.Load())
+				}
+				if _, err := c.service.SetStoreOperationPreference(ctx, c.owner, c.store, "read_only", false); err != nil {
+					t.Fatal(err)
+				}
+			}
 			clients := 2
 			if failure == "202" {
 				clients = 1

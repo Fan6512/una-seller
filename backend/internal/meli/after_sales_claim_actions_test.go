@@ -245,6 +245,15 @@ func TestClaimActionOptionsAndPartialRefundUsesExactPlatformOfferPostgres(t *tes
 	}
 	valid := claimActionRequest(c, "partial_refund", "22222222-2222-4222-8222-222222222222")
 	valid.Percentage, valid.Amount, valid.CurrencyID = "50.125", "10.10125", "USD"
+	if _, err := c.service.SetStoreOperationPreference(ctx, c.owner, c.store, "read_only", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.service.ExecuteClaimAction(ctx, c.owner, valid); !errors.Is(err, ErrStoreReadOnly) || state.posts.Load() != 0 {
+		t.Fatalf("protected refund sent: %v posts=%d", err, state.posts.Load())
+	}
+	if _, err := c.service.SetStoreOperationPreference(ctx, c.owner, c.store, "read_only", false); err != nil {
+		t.Fatal(err)
+	}
 	result, err := c.service.ExecuteClaimAction(ctx, c.owner, valid)
 	if err != nil || result.State != "submitted" || result.Amount == "" || result.Percentage == "" || state.posts.Load() != 1 {
 		t.Fatalf("partial offer should be submitted, not marked refunded: %+v err=%v posts=%d", result, err, state.posts.Load())

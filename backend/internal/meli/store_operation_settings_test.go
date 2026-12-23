@@ -54,18 +54,18 @@ VALUES ($1,gen_random_uuid()::text,'disconnected') RETURNING id::text`, owner).S
 			t.Fatalf("settings=%+v want=%+v err=%v", got, want, err)
 		}
 	}
-	assert(StoreOperationSettings{true, true})
+	assert(StoreOperationSettings{true, true, false, true})
 	if _, err := s.updateStoreOperationPreference(ctx, owner, store, true, false); err != nil {
 		t.Fatal(err)
 	}
-	assert(StoreOperationSettings{true, false})
+	assert(StoreOperationSettings{true, false, false, true})
 	if err := s.requireStoreMessages(ctx, owner, store); !errors.Is(err, ErrStoreMessagesPaused) {
 		t.Fatalf("disabled message gate: %v", err)
 	}
 	if _, err := s.updateStoreOperationPreference(ctx, owner, store, false, false); err != nil {
 		t.Fatal(err)
 	}
-	assert(StoreOperationSettings{false, false})
+	assert(StoreOperationSettings{false, false, false, true})
 	if _, err := s.RequireStoreConnection(ctx, owner, store); !errors.Is(err, ErrStoreOperationsPaused) {
 		t.Fatalf("paused store connection: %v", err)
 	}
@@ -78,7 +78,7 @@ VALUES ($1,gen_random_uuid()::text,'disconnected') RETURNING id::text`, owner).S
 	if _, err := s.updateStoreOperationPreference(ctx, owner, store, false, true); err != nil {
 		t.Fatal(err)
 	}
-	assert(StoreOperationSettings{true, false})
+	assert(StoreOperationSettings{true, false, false, true})
 	var other string
 	if err := db.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&other); err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ VALUES ($1,gen_random_uuid()::text,'disconnected') RETURNING id::text`, owner).S
 	if err := migrations.Apply(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	assert(StoreOperationSettings{true, false})
+	assert(StoreOperationSettings{true, false, false, true})
 	var status string
 	if err := db.QueryRow(ctx, "SELECT status FROM app.meli_store_connections WHERE id=$1::uuid", store).Scan(&status); err != nil || status != "disconnected" {
 		t.Fatalf("OAuth state modified: status=%q err=%v", status, err)
@@ -134,5 +134,60 @@ func TestStoreReadPermitAtActualDispatchPostgres(t *testing.T) {
 	}
 	if _, err := c.service.orderGET(withStoreOperationScope(ctx, "9f25a96b-321b-411b-bc4a-99fa9c65bf42", c.store, false), "synthetic", "/marketplace/orders/703", &data); !errors.Is(err, ErrStoreNotFound) || len(c.calls()) != 3 {
 		t.Fatalf("cross owner dispatch: %v calls=%d", err, len(c.calls()))
+	}
+}
+
+func TestStoreActionPriority(t *testing.T) {
+	for _, row := range []struct {
+		p        StoreOperationSettings
+		action   storeBusinessAction
+		messages bool
+		want     error
+	}{
+		{StoreOperationSettings{false, false, true, false}, storePublish, false, ErrStoreOperationsPaused},
+		{StoreOperationSettings{true, false, true, false}, storePublish, false, ErrStoreReadOnly},
+		{StoreOperationSettings{true, true, false, false}, storePublish, false, ErrStorePublicationDisabled},
+		{StoreOperationSettings{true, true, true, false}, storeSafeRead, true, nil},
+		{StoreOperationSettings{true, false, true, false}, storeSafeRead, true, ErrStoreMessagesPaused},
+		{StoreOperationSettings{true, true, true, true}, storePlatformSideEffect, true, ErrStoreReadOnly},
+		{StoreOperationSettings{true, true, false, false}, storePlatformSideEffect, true, nil},
+		{StoreOperationSettings{true, true, false, true}, storePublish, false, nil},
+	} {
+		if err := row.p.permit(row.action, row.messages); !errors.Is(err, row.want) {
+			t.Fatalf("%+v: got %v want %v", row, err, row.want)
+		}
+	}
+}
+
+func TestStoreReadOnlyActualDispatchPostgres(t *testing.T) {
+	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(`{"ok":true}`)) })
+	ctx := t.Context()
+	safe := withStoreOperationScope(ctx, c.owner, c.store, false)
+	side := withStoreActionScope(ctx, c.owner, c.store, storePlatformSideEffect, true)
+	publish := withStoreActionScope(ctx, c.owner, c.store, storePublish, false)
+	var data json.RawMessage
+	if _, err := c.service.SetStoreOperationPreference(ctx, c.owner, c.store, "read_only", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.service.SetStoreOperationPreference(ctx, c.owner, c.store, "publication", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.service.orderGET(safe, "synthetic", "/marketplace/orders/700", &data); err != nil || len(c.calls()) != 1 {
+		t.Fatal("safe sync blocked", err)
+	}
+	if _, err := c.service.orderGET(side, "synthetic", "/marketplace/messages/packs/700", &data); !errors.Is(err, ErrStoreReadOnly) || len(c.calls()) != 1 {
+		t.Fatal("side effect escaped", err)
+	}
+	if _, err := c.service.orderGET(publish, "synthetic", "/marketplace/items/MLB123", &data); !errors.Is(err, ErrStoreReadOnly) || len(c.calls()) != 1 {
+		t.Fatal("publish policy precedence", err)
+	}
+	if _, err := c.service.SetStoreOperationPreference(ctx, c.owner, c.store, "read_only", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.service.orderGET(publish, "synthetic", "/marketplace/items/MLB123", &data); !errors.Is(err, ErrStorePublicationDisabled) || len(c.calls()) != 1 {
+		t.Fatal("publication off ignored", err)
+	}
+	if _, err := c.service.orderGET(side, "synthetic", "/marketplace/messages/packs/700", &data); err != nil || len(c.calls()) != 2 {
+		t.Fatal("publication off blocked other authorized actions", err)
 	}
 }
