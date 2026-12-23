@@ -98,6 +98,56 @@ func normalizeReputationRate(metric StoreReputationRate) StoreReputationRate {
 	return metric
 }
 
+// The official protection-only fields must have valid values. Excluded may be
+// returned as an empty placeholder; only a structure with actual data is evidence.
+func hasReputationProtection(realLevel, endDate *string, excluded json.RawMessage) bool {
+	if realLevel != nil {
+		switch *realLevel {
+		case "1_red", "2_orange", "3_yellow", "4_light_green", "5_green":
+			return true
+		}
+	}
+	if endDate != nil {
+		for _, layout := range []string{time.RFC3339, time.DateOnly} {
+			if parsed, err := time.Parse(layout, *endDate); err == nil && !parsed.IsZero() {
+				return true
+			}
+		}
+	}
+	var value any
+	if json.Unmarshal(excluded, &value) != nil {
+		return false
+	}
+	switch value.(type) {
+	case map[string]any, []any:
+		return hasExcludedReputationData(value)
+	default:
+		return false
+	}
+}
+
+func hasExcludedReputationData(value any) bool {
+	switch value := value.(type) {
+	case map[string]any:
+		for _, entry := range value {
+			if hasExcludedReputationData(entry) {
+				return true
+			}
+		}
+	case []any:
+		for _, entry := range value {
+			if hasExcludedReputationData(entry) {
+				return true
+			}
+		}
+	case float64:
+		return true // A documented metric can legitimately equal zero.
+	case string:
+		return strings.TrimSpace(value) != ""
+	}
+	return false
+}
+
 func reputationFor(response reputationResponse, market Marketplace) *StoreReputation {
 	var result *StoreReputation
 	matches := 0
@@ -121,7 +171,7 @@ func reputationFor(response reputationResponse, market Marketplace) *StoreReputa
 		default:
 			r.PowerSeller = ""
 		}
-		r.Protected = (len(row.Reputation.Excluded) > 0 && string(row.Reputation.Excluded) != "null") || row.Reputation.ProtectionEndDate != nil || row.Reputation.RealLevel != nil
+		r.Protected = hasReputationProtection(row.Reputation.RealLevel, row.Reputation.ProtectionEndDate, row.Reputation.Excluded)
 		r.Transactions.Period = boundedPeriod(r.Transactions.Period)
 		r.Transactions.Total = nonnegativeCount(r.Transactions.Total)
 		r.Transactions.Completed = nonnegativeCount(r.Transactions.Completed)

@@ -100,3 +100,32 @@ func TestStorePerformanceUnverifiedSourcePostgres(t *testing.T) {
 		t.Fatalf("unverified source rendered as known: %+v %v", out, err)
 	}
 }
+
+func TestStorePerformanceProtection(t *testing.T) {
+	empty, blank, invalid, level, date := "", " ", "unknown", "4_light_green", "2026-12-31T00:00:00Z"
+	for _, tc := range []struct {
+		name, excluded string
+		level, date    *string
+		want           bool
+	}{
+		{"absent", "", nil, nil, false},
+		{"whitespace", " \t\n", nil, nil, false},
+		{"null", " null ", nil, nil, false},
+		{"empty_array", " [ ] ", nil, nil, false},
+		{"empty_object", " { } ", nil, nil, false},
+		{"empty_string", "\"\"", nil, nil, false},
+		{"blank_nested", `{"metrics":[{},null," "]}`, nil, nil, false},
+		{"invalid_explicit", "null", &invalid, &blank, false},
+		{"empty_explicit", "{}", &empty, &empty, false},
+		{"level", "null", &level, nil, true},
+		{"date", "[]", nil, &date, true},
+		{"excluded_data", `{"metrics":{"claims":{"rate":0}}}`, nil, nil, true},
+		{"excluded_scalar", "0", nil, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hasReputationProtection(tc.level, tc.date, json.RawMessage(tc.excluded)); got != tc.want {
+				t.Fatalf("protected=%v want %v", got, tc.want)
+			}
+		})
+	}
+}
