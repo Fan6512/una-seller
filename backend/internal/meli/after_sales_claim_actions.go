@@ -184,6 +184,13 @@ func (s *Service) claimActionGET(ctx context.Context, token, path string, target
 }
 
 func (s *Service) readClaimActionSnapshot(ctx context.Context, owner string, target AfterSalesTarget) (claimActionSnapshot, error) {
+	return s.readClaimActionSnapshotFor(ctx, owner, target, storePlatformSideEffect)
+}
+
+// Existing receipt reconciliation only reads claim state and action evidence.
+// It is distinct from new-action preflight and must work under read-only protection.
+func (s *Service) readClaimActionSnapshotFor(ctx context.Context, owner string, target AfterSalesTarget, action storeBusinessAction) (claimActionSnapshot, error) {
+	ctx = withStoreActionScope(ctx, owner, target.Store, action, false)
 	if !target.valid(owner, "marketplace_claims") {
 		return claimActionSnapshot{}, ErrInvalidAfterSalesFilter
 	}
@@ -195,6 +202,11 @@ func (s *Service) readClaimActionSnapshot(ctx context.Context, owner string, tar
 		return claimActionSnapshot{}, ErrSiteNotAuthorized
 	}
 	if err != nil {
+		return claimActionSnapshot{}, err
+	}
+	// Preserve the exact local claim scope contract before consulting the
+	// store's execution policy. A foreign owner must not learn store state.
+	if err := s.requireStoreAction(ctx, owner, target.Store, action, false); err != nil {
 		return claimActionSnapshot{}, err
 	}
 	auth, err := s.RequireStoreConnection(ctx, owner, target.Store)
@@ -338,6 +350,7 @@ func expectedResolutionDetail(item *claimExpectedResolution, key string) string 
 }
 
 func (s *Service) ClaimActionOptions(ctx context.Context, owner string, target AfterSalesTarget) (ClaimActionOptions, error) {
+	ctx = withStoreOperationScope(ctx, owner, target.Store, false)
 	if !s.cfg.AfterSalesClaimActionsEnabled {
 		return ClaimActionOptions{}, ErrClaimActionsDisabled
 	}
@@ -455,6 +468,9 @@ func (s *Service) reserveClaimAction(ctx context.Context, owner string, request 
 	var operation ClaimActionOperation
 	created := false
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if err := checkLockedStoreAction(ctx, tx, owner, request.Store, storePlatformSideEffect, false); err != nil {
+			return err
+		}
 		var parent string
 		err := tx.QueryRow(ctx, `SELECT parent_seller_id FROM app.meli_claim_notifications
  WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4 AND claim_id=$5
@@ -634,6 +650,7 @@ func (s *Service) readClaimActionHistory(ctx context.Context, auth AuthorizedSto
 }
 
 func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request ClaimActionRequest) (ClaimActionOperation, error) {
+	ctx = withStoreOperationScope(ctx, owner, request.Store, false)
 	if !request.Confirmed || !validUUID(request.RequestID) ||
 		(request.Action != "open_dispute" && request.Action != "partial_refund" && request.Action != "refund") ||
 		!request.AfterSalesTarget.valid(owner, "marketplace_claims") {
@@ -777,6 +794,11 @@ func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request 
 	readCtx, readCancel := context.WithTimeout(context.WithoutCancel(ctx), 18*time.Second)
 	state, reason, notice, resolution, expectedValue, expectedStatus, seen, verifyErr := s.reconcileClaimAction(readCtx, owner, request.AfterSalesTarget, operation)
 	readCancel()
+	if errors.Is(verifyErr, ErrStoreOperationsPaused) {
+		// The POST already happened. Keep original durable receipt and fence;
+		// paused readback is not a confirmed failure or a new write permit.
+		return operation, ErrClaimActionUnknown
+	}
 	if verifyErr != nil {
 		state, reason = "unknown", "readback_failed"
 	}
@@ -829,6 +851,9 @@ func (s *Service) recheckClaimActionLocked(ctx context.Context, owner string, ta
 		}
 	} else {
 		state, reason, notice, resolution, expectedValue, expectedStatus, seen, verifyErr := s.reconcileClaimAction(ctx, owner, target, operation)
+		if errors.Is(verifyErr, ErrStoreOperationsPaused) {
+			return operation, verifyErr
+		}
 		if verifyErr != nil {
 			state, reason = "unknown", "readback_failed"
 		}

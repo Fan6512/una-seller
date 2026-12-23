@@ -60,6 +60,7 @@ func exactAfterSalesOrderPack(ctx context.Context, q notifications.LocalWriter, 
 // the response is lost. Never call this from a background worker or retry it
 // automatically. Read at most one page per action and never enable replies.
 func (s *Service) OpenAfterSalesConversation(ctx context.Context, owner, store, site, seller, pack string) (result AfterSalesRefreshResult, err error) {
+	ctx = withStoreActionScope(ctx, owner, store, storePlatformSideEffect, true)
 	var attempted atomic.Bool
 	defer func() {
 		if err == nil {
@@ -82,6 +83,9 @@ func (s *Service) OpenAfterSalesConversation(ctx context.Context, owner, store, 
 	defer cancel()
 	parent, err := exactAfterSalesOrderPack(ctx, s.db, owner, store, p)
 	if err != nil {
+		return AfterSalesRefreshResult{}, err
+	}
+	if err := s.requireStoreAction(ctx, owner, store, storePlatformSideEffect, true); err != nil {
 		return AfterSalesRefreshResult{}, err
 	}
 	auth, err := s.RequireStoreConnection(ctx, owner, store)

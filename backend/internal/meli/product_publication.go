@@ -61,7 +61,7 @@ func (s *Service) PublicationTargets(ctx context.Context, owner string, p collec
  SELECT i.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),i.site_id,i.listing_type_id,'',0,'' FROM app.cbt_publication_inputs i
  JOIN app.meli_store_connections c ON c.id=i.store_id AND c.owner_user_id=i.owner_user_id
  WHERE i.owner_user_id=$1::uuid AND i.own_product_id=$2::uuid AND i.product_revision=$3
- AND i.approved_until>now() AND c.seller_id=i.parent_seller_id AND c.status='connected' AND c.marketplaces_status='verified'
+ AND i.approved_until>now() AND c.seller_id=i.parent_seller_id AND c.status='connected' AND c.marketplaces_status='verified' AND c.operations_enabled AND NOT c.read_only_protection AND c.publication_enabled
  AND NOT EXISTS (SELECT 1 FROM app.cbt_publication_attempts a
  WHERE a.owner_user_id=i.owner_user_id AND a.own_product_id=i.own_product_id AND a.store_id=i.store_id AND a.released_at IS NULL)
  UNION ALL
@@ -85,7 +85,7 @@ func (s *Service) PublicationTargets(ctx context.Context, owner string, p collec
  AND NOT EXISTS (SELECT 1 FROM app.cbt_publication_inputs i WHERE i.owner_user_id=h.owner_user_id
  AND i.own_product_id=h.own_product_id AND i.store_id=h.store_id AND i.site_id=h.site_id
  AND i.product_revision=$3 AND i.approved_until>now() AND c.seller_id=i.parent_seller_id
- AND c.status='connected' AND c.marketplaces_status='verified')
+ AND c.status='connected' AND c.marketplaces_status='verified' AND c.operations_enabled AND NOT c.read_only_protection AND c.publication_enabled)
  ORDER BY 2,3,1`, owner, p.ID, p.Revision)
 	if err != nil {
 		return nil, err
@@ -190,7 +190,10 @@ func (s *Service) SubmitPublication(ctx context.Context, owner string, p collect
 		return PublicationResult{}, ErrPublicationConflict
 	}
 
-	preflight, cancel := context.WithTimeout(ctx, 20*time.Second)
+	if err := s.requireStoreAction(ctx, owner, in.StoreID, storePublish, false); err != nil {
+		return PublicationResult{}, err
+	}
+	preflight, cancel := context.WithTimeout(withStoreActionScope(ctx, owner, in.StoreID, storePublish, false), 20*time.Second)
 	defer cancel()
 	var approval publicationApproval
 	var pictures []byte
@@ -294,6 +297,9 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 		return publicationAttempt{}, ErrPublicationConflict
 	}
 	if err != nil {
+		return publicationAttempt{}, err
+	}
+	if err := checkLockedStoreAction(ctx, tx, owner, in.StoreID, storePublish, false); err != nil {
 		return publicationAttempt{}, err
 	}
 	var revision int64
@@ -845,6 +851,7 @@ func (s *Service) VerifyPublication(ctx context.Context, owner, product, store, 
 }
 
 func (s *Service) readProductPublication(ctx context.Context, owner, store string, a publicationAttempt, auth AuthorizedStore) (PublicationResult, error) {
+	ctx = withStoreOperationScope(ctx, owner, store, false)
 	if len(a.hints.Candidates) == 0 {
 		finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()

@@ -42,7 +42,7 @@ func (s *Service) claimCopyBatchChild(ctx context.Context) (copyBatchChild, erro
  SELECT b.id,b.owner_user_id,t.id AS task,t.batch_group_id AS gid,b.plan_revision
  FROM app.meli_copy_batches b JOIN app.meli_copy_tasks t ON t.batch_id=b.id AND t.owner_user_id=b.owner_user_id
  WHERE b.state IN ('resolving','copying') AND b.cancelled_at IS NULL AND b.paused_at IS NULL AND t.task_kind='batch_group_copy'
- AND ($2::uuid IS NULL OR t.id=$2::uuid)
+ AND ($2::uuid IS NULL OR t.id=$2::uuid) AND `+copyBatchStoresEnabledSQL+`
  AND ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp()) OR
       (t.state='running' AND t.lease_until<=clock_timestamp()))
  ORDER BY CASE WHEN t.state='running' THEN t.lease_until ELSE t.next_due_at END,t.id LIMIT 1 FOR UPDATE OF b SKIP LOCKED
@@ -98,9 +98,22 @@ func (s *Service) reserveCopyBatchChildGET(ctx context.Context, c *copyBatchChil
 	if c.Reserved >= copyBatchCoordinatorMaxGET {
 		return errCopyBatchGETCapacity
 	}
-	tag, err := s.copyWorkerChildMutationExec(ctx, c, copyBatchChildGETReservationSQL,
-		c.Owner, c.Batch, c.Group, c.ID, c.Lease, c.Reserved, c.Digest)
+	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := s.lockCopyBatchOperationStores(ctx, tx, c.Owner, c.Batch); err != nil {
+		return err
+	}
+	if err := requireLockedCopyBatchOperations(ctx, tx, c.Owner, c.Batch); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, copyBatchChildGETReservationSQL, c.Owner, c.Batch, c.Group, c.ID, c.Lease, c.Reserved, c.Digest)
+	if err != nil {
+		return errors.Join(errCopyBatchGETReservationUnknown, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return errors.Join(errCopyBatchGETReservationUnknown, err)
 	}
 	if tag.RowsAffected() != 1 {
@@ -178,6 +191,9 @@ func (s *Service) readCopyBatchChild(ctx context.Context, c *copyBatchChild) err
 		}
 		return copyBatchChildLocalReadError(ctx, err)
 	}
+	if row.operationsPaused {
+		return ErrStoreOperationsPaused
+	}
 	if child != c.Child || row.sellerID != c.Merchant || row.marketsStatus != "verified" {
 		return ErrListingAuthorizationChanged
 	}
@@ -237,7 +253,7 @@ func (c *copyBatchChild) readAndProve(markets []Marketplace, fresh importGetter,
 			if err == nil && (dst.Plain != nil || dst.Translated != nil || dst.Text != nil) {
 				return nil
 			}
-			if err != nil && (importSegmentRetryable(err) || errors.Is(err, ErrCopyBatchCoordinatorStepYield) || errors.Is(err, errCopyBatchGETReservationUnknown) || errors.Is(err, ErrCopyBatchCapacityExceeded) || errors.Is(err, ErrImportCheckpointLimit)) {
+			if err != nil && (errors.Is(err, ErrStoreOperationsPaused) || importSegmentRetryable(err) || errors.Is(err, ErrCopyBatchCoordinatorStepYield) || errors.Is(err, errCopyBatchGETReservationUnknown) || errors.Is(err, ErrCopyBatchCapacityExceeded) || errors.Is(err, ErrImportCheckpointLimit)) {
 				return err
 			}
 			// A broken description changes no identity links.
@@ -823,6 +839,9 @@ func (s *Service) processCopyBatchChild(parent context.Context) (bool, error) {
 		case errors.Is(cause, errCopyBatchGETReservationUnknown):
 			// Only a new, fenced claim can recover an unconfirmed reservation.
 			return true, cause
+		case errors.Is(cause, ErrStoreOperationsPaused):
+			// Preserve the last durable checkpoint and original migration/retry reason.
+			return true, s.releaseCopyBatchChild(ctx, &c, c.ErrorCode, time.Second, c.Checkpoint, false)
 		case errors.Is(cause, errCopyLeaseLost):
 			return true, nil
 		case waiting:

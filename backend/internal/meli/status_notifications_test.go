@@ -247,3 +247,49 @@ AND last_updated='2026-11-24T00:00:00Z'::timestamptz`, c.store); got != 1 {
 		t.Fatalf("oversized sub_status reached database write path: %v", err)
 	}
 }
+
+func TestStorePauseDefersClaimSupplementPostgres(t *testing.T) {
+	var c notificationCase
+	var pause atomic.Bool
+	pause.Store(true)
+	c = newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/marketplace/v2/claims/123" {
+			if pause.Load() {
+				if _, err := c.db.Exec(r.Context(), "UPDATE app.meli_store_connections SET operations_enabled=false WHERE id=$1", c.store); err != nil {
+					http.Error(w, "fixture", 500)
+					return
+				}
+			}
+			fmt.Fprint(w, `{"id":123,"resource_id":700,"resource":"shipment","status":"opened","stage":"dispute","type":"mediations","reason_id":"PDD9939","site_id":"MLB","last_updated":"2026-11-21T00:00:00Z","players":[{"type":"sender","role":"respondent","user_id":987654,"available_actions":[{"action":"refund","mandatory":true,"due_date":"2026-11-23T09:00:00.000Z"}]},{"type":"receiver","role":"complainant","user_id":111}]}`)
+			return
+		}
+		if r.URL.Path == "/marketplace/v2/claims/123/detail" {
+			fmt.Fprint(w, `{"action_responsible":"respondent","due_date":"2026-11-23T09:00:00.000Z"}`)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	job := c.job("marketplace_claims", "123", "987654")
+	_, err := c.prepare(t, job)
+	var deferred *notifications.Deferred
+	if !errors.As(err, &deferred) || deferred.Reason != notifications.DeferStorePaused || len(c.calls()) != 1 {
+		t.Fatalf("supplement not safely deferred: %v calls=%d", err, len(c.calls()))
+	}
+	if got := c.count(t, "SELECT count(*) FROM app.meli_claim_notifications WHERE store_id=$1", c.store); got != 0 {
+		t.Fatal("partial claim committed", got)
+	}
+	pause.Store(false)
+	if _, err = c.service.updateStoreOperationPreference(t.Context(), c.owner, c.store, false, true); err != nil {
+		t.Fatal(err)
+	}
+	result, err := c.prepare(t, job)
+	if err != nil || len(c.calls()) != 3 {
+		t.Fatalf("resumed detail missing: %v calls=%d", err, len(c.calls()))
+	}
+	if err := c.apply(t, result); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.count(t, "SELECT count(*) FROM app.meli_claim_notifications WHERE store_id=$1 AND claim_id='123'", c.store); got != 1 {
+		t.Fatal(got)
+	}
+}

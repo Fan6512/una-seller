@@ -93,8 +93,17 @@ func (s *Service) runListingTaskStepWithLogger(parent context.Context, logger *l
 			persistDuration.Milliseconds(), time.Since(started).Milliseconds(), timing.failedPhase)
 	}()
 
+	if err := parent.Err(); err != nil {
+		return false, err
+	}
 	claimStarted := time.Now()
-	claim, claimErr := s.claimListingTask(parent)
+	// An already-started claim must be allowed to return its exact lease, even
+	// if shutdown races its autocommit. Otherwise a second worker slot can
+	// acquire a just-released row but lose the lease token to parent cancellation.
+	// This bounded DB-only admission does not extend any provider request.
+	claimCtx, stopClaim := context.WithTimeout(context.WithoutCancel(parent), listingWorkerPersistReserve)
+	claim, claimErr := s.claimListingTask(claimCtx)
+	stopClaim()
 	claimDuration = time.Since(claimStarted)
 	if errors.Is(claimErr, pgx.ErrNoRows) {
 		return false, nil
@@ -115,15 +124,22 @@ func (s *Service) runListingTaskStepWithLogger(parent context.Context, logger *l
 			logger.Printf("listing sync shutdown lease cleanup failed: %s", listingWorkerErrorCode(cleanupErr))
 		}
 	}()
+	if err := parent.Err(); err != nil {
+		return true, err
+	}
 	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
 	defer cancel()
-	ctx = withListingWorkerRequestGate(ctx)
+	ctx = withStoreOperationScope(withListingWorkerRequestGate(ctx), claim.Owner, claim.Store, false)
 
 	phase = "authorize"
 	authorizeStarted := time.Now()
 	row, auth, authErr := s.authorizeListingTask(ctx, claim)
 	authorizeDuration = time.Since(authorizeStarted)
 	if authErr != nil {
+		if errors.Is(authErr, ErrStoreOperationsPaused) {
+			phase, result = "store_paused", "retry_wait"
+			return true, s.releaseListingTaskBeforeSend(ctx, claim)
+		}
 		if permanentListingTaskAuthError(authErr) {
 			phase = "authorization_failure"
 			result = "failed"
@@ -277,6 +293,11 @@ func (s *Service) releaseListingTaskLeaseForShutdown(ctx context.Context, c list
 // Admission failures are local, not provider failures. Use a short cleanup
 // context from the worker parent so an exhausted step cannot strand its lease.
 func (s *Service) finishListingWorkerRequest(parent, ctx context.Context, c listingTaskClaim, row tokenSnapshot, cause error, timing *listingGETTiming) (string, error) {
+	if errors.Is(cause, ErrStoreOperationsPaused) {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(parent), listingWorkerPersistReserve)
+		defer cancel()
+		return "retry_wait", s.releaseListingTaskBeforeSend(cleanup, c)
+	}
 	if timing != nil && timing.failedPhase == "worker_request_gate" {
 		if err := parent.Err(); err != nil {
 			return "", err
@@ -351,4 +372,20 @@ func listingRetryDelay(failures int, retryAfter string) time.Duration {
 		failures = 9
 	}
 	return time.Duration(1<<failures) * time.Second
+}
+
+// Before-send suspension releases only the existing lease and leaves scan
+// cursor, completed items and failure budget intact. A stale cursor will be
+// handled by the normal restart guard when the store is resumed.
+func (s *Service) releaseListingTaskBeforeSend(ctx context.Context, c listingTaskClaim) error {
+	tag, err := s.db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',
+ next_due_at=clock_timestamp(),error_code='store_paused',lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
+ WHERE id=$1::uuid AND state='running' AND lease_token=$2::uuid`, c.ID, c.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errListingTaskLease
+	}
+	return nil
 }

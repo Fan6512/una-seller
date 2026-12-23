@@ -67,6 +67,7 @@ func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier,
 	mux.HandleFunc("/api/v1/product-groups/", api.productGroups)
 	s := storeAPI{auth: api, service: storeService, translator: translator, categoryDictionary: dictionary, accounts: accounts}
 	mux.HandleFunc("/api/v1/account/store-site-visibility", s.storeSiteVisibility)
+	mux.HandleFunc("/api/v1/account/store-operation-settings", s.storeOperationSettings)
 	if translator != nil {
 		s.localizeCategoryAttributes = func(ctx context.Context, rules meli.CategoryRules) map[string]string {
 			return translator.translateCategoryRules(ctx, rules)

@@ -118,6 +118,7 @@ func (s *Service) hasLocalPack(ctx context.Context, owner, store string, p packS
 // RefreshAfterSalesConversation writes only to UNA's customer message cache.
 // The local list GET stays side-effect-free, including pagination and prefetch.
 func (s *Service) RefreshAfterSalesConversation(ctx context.Context, owner, store, site, seller, pack, historyCursor string) (AfterSalesRefreshResult, error) {
+	ctx = withStoreOperationScope(ctx, owner, store, true)
 	p := packScope{site, seller, pack}
 	if !validUUID(owner) || !validUUID(store) || !p.valid() {
 		return AfterSalesRefreshResult{}, ErrInvalidAfterSalesFilter
@@ -137,6 +138,9 @@ func (s *Service) RefreshAfterSalesConversation(ctx context.Context, owner, stor
 	}
 	if !known {
 		return AfterSalesRefreshResult{}, ErrSiteNotAuthorized
+	}
+	if err := s.requireStoreMessages(ctx, owner, store); err != nil {
+		return AfterSalesRefreshResult{}, err
 	}
 	auth, err := s.RequireStoreConnection(ctx, owner, store)
 	if err != nil {
@@ -229,6 +233,7 @@ func (s *Service) newPackMessageReader(job notifications.Job, auth AuthorizedSto
 }
 
 func (r *packMessageReader) page(ctx context.Context, offset, requestLimit int) ([]customerNotice, error) {
+	ctx = withStoreOperationScope(ctx, r.job.OwnerID, r.job.StoreID, true)
 	query := url.Values{"tag": {"post_sale"}, "mark_as_read": {"false"},
 		"limit": {strconv.Itoa(requestLimit)}, "offset": {strconv.Itoa(offset)}}
 	var page packMessagePage
@@ -525,6 +530,7 @@ func messagePlatformFailure(err error) error {
 }
 
 func (s *Service) notificationPackCandidates(ctx context.Context, job notifications.Job, auth AuthorizedStore) ([]packScope, error) {
+	ctx = withStoreOperationScope(ctx, job.OwnerID, job.StoreID, true)
 	rows, err := s.db.Query(ctx, `SELECT DISTINCT site_id,seller_id,related_id
 	FROM app.meli_customer_notifications WHERE owner_user_id=$1::uuid AND store_id=$2::uuid
 	AND parent_seller_id=$3 AND topic='marketplace_messages' AND resource_id=$4

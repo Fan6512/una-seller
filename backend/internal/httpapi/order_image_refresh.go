@@ -49,7 +49,7 @@ func (a storeAPI) orderImageRefresh(w http.ResponseWriter, r *http.Request, stor
 		if errors.As(err, &limit) {
 			w.Header().Set("Retry-After", limit.RetryAfter())
 		}
-	case code == "order_busy" || code == "order_auth_changed" || code == "order_refresh_unknown":
+	case code == "order_busy" || code == "order_auth_changed" || code == "order_refresh_unknown" || code == "store_operations_paused":
 		status = http.StatusConflict
 	case code == "order_timeout":
 		status = http.StatusGatewayTimeout

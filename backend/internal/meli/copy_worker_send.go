@@ -53,7 +53,7 @@ func lockCopyWorkerClaimCandidate(ctx context.Context, q copyTaskReader, kind st
 	err := tx.QueryRow(ctx, `SELECT t.id::text,b.owner_user_id::text,b.id::text
  FROM app.meli_copy_batches b JOIN app.meli_copy_tasks t ON t.owner_user_id=b.owner_user_id AND t.batch_id=b.id
  WHERE t.task_kind=$1 AND b.state IN ('resolving','copying')
- AND b.cancelled_at IS NULL AND b.paused_at IS NULL
+ AND b.cancelled_at IS NULL AND b.paused_at IS NULL AND `+copyBatchStoresEnabledSQL+`
  AND ($2::text[] IS NULL OR NOT EXISTS (
  WITH RECURSIVE chain AS (
  SELECT b.id,b.parent_batch_id,0 depth
@@ -73,9 +73,9 @@ func lockCopyWorkerClaimCandidate(ctx context.Context, q copyTaskReader, kind st
 		return nil, err
 	}
 	var locked string
-	err = tx.QueryRow(ctx, `SELECT id::text FROM app.meli_copy_batches
- WHERE owner_user_id=$1::uuid AND id=$2::uuid AND state IN ('resolving','copying')
- AND cancelled_at IS NULL AND paused_at IS NULL FOR UPDATE SKIP LOCKED`, owner, batch).Scan(&locked)
+	err = tx.QueryRow(ctx, `SELECT b.id::text FROM app.meli_copy_batches b
+ WHERE b.owner_user_id=$1::uuid AND b.id=$2::uuid AND b.state IN ('resolving','copying')
+ AND b.cancelled_at IS NULL AND b.paused_at IS NULL AND `+copyBatchStoresEnabledSQL+` FOR UPDATE SKIP LOCKED`, owner, batch).Scan(&locked)
 	if err != nil {
 		return nil, err
 	}
@@ -119,6 +119,9 @@ func (s *Service) reserveCopyWorkerSingleSend(ctx context.Context, c copyTask, r
 		if err := lockCopyStore(ctx, tx, c.Owner, c.Store, row, time.Second); err != nil {
 			return err
 		}
+		if err := checkLockedStoreOperations(ctx, tx, c.Owner, c.Store); err != nil {
+			return err
+		}
 		return lockCopyLease(ctx, tx, c)
 	})
 }
@@ -133,6 +136,9 @@ func (s *Service) reserveCopyWorkerCoordinatorSend(ctx context.Context, task cop
 			return ErrListingAuthorizationChanged
 		}
 		if err := lockCopyStore(ctx, tx, task.Owner, selection.StoreID, row, time.Second); err != nil {
+			return err
+		}
+		if err := requireLockedCopyBatchOperations(ctx, tx, task.Owner, task.BatchID); err != nil {
 			return err
 		}
 		// Bind actual selected coordinate before reserving the original
@@ -165,6 +171,9 @@ func (s *Service) reserveCopyWorkerChildSend(ctx context.Context, c *copyBatchCh
 			return ErrListingAuthorizationChanged
 		}
 		if err := lockCopyStore(ctx, tx, c.Owner, c.Store, row, time.Second); err != nil {
+			return err
+		}
+		if err := requireLockedCopyBatchOperations(ctx, tx, c.Owner, c.Batch); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, copyBatchChildGETReservationSQL,

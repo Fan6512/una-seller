@@ -39,7 +39,7 @@ func (a storeAPI) orderRefresh(w http.ResponseWriter, r *http.Request, store, id
 		status = http.StatusNotFound
 	case "order_site_not_authorized", "order_reauth_required":
 		status = http.StatusForbidden
-	case "order_auth_changed", "order_refresh_unknown", "order_busy":
+	case "order_auth_changed", "order_refresh_unknown", "order_busy", "store_operations_paused":
 		status = http.StatusConflict
 	case "order_rate_limited":
 		status = http.StatusTooManyRequests

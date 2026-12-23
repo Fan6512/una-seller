@@ -14,6 +14,7 @@ import (
 // FetchMissedFeedPage uses only an explicitly selected, current stored token.
 // This operator command never refreshes credentials or changes subscriptions.
 func (s *Service) FetchMissedFeedPage(ctx context.Context, owner, store, topic string, offset int) ([]byte, error) {
+	ctx = withStoreOperationScope(ctx, owner, store, topic == "marketplace_messages")
 	if !validUUID(owner) || !validUUID(store) || !notifications.ValidReplayTopic(topic) || offset < 0 || offset > 100000 {
 		return nil, ErrOrderInvalidResponse
 	}

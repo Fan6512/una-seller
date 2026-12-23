@@ -37,6 +37,7 @@ type ListingPriceAutomationResult struct {
 // directly with Mercado Libre. The endpoint is read-only; only the two exact
 // documented 404 codes are treated as definitive non-automation outcomes.
 func (s *Service) GetPublishedPriceAutomation(ctx context.Context, owner, store string, scope ListingScope, listing string) (ListingPriceAutomationResult, error) {
+	ctx = withStoreOperationScope(ctx, owner, store, false)
 	if !listingID.MatchString(listing) || scope.Site == "" || !strings.HasPrefix(listing, scope.Site) ||
 		(scope.Site == "CBT" && scope.Logistic != "") ||
 		(scope.Site != "CBT" && scope.Logistic == "") {
@@ -111,7 +112,7 @@ func (s *Service) GetPublishedPriceAutomation(ctx context.Context, owner, store 
 		if !row.expires.After(time.Now()) {
 			return ListingPriceAutomationResult{}, ErrListingTokenExpired
 		}
-		return s.readPriceAutomation(requestCtx, auth.AccessToken, listing)
+		return s.readPriceAutomation(withStoreOperationScope(requestCtx, owner, store, false), auth.AccessToken, listing)
 	})
 	if err != nil {
 		return ListingPriceAutomationResult{}, err

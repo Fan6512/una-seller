@@ -160,7 +160,7 @@ func (a storeAPI) orders(w http.ResponseWriter, r *http.Request, store, tail str
 		status = http.StatusNotFound
 	case "order_site_not_authorized", "order_reauth_required":
 		status = http.StatusForbidden
-	case "order_busy", "order_refresh_unknown", "order_auth_changed", "order_review_conflict", "order_reset_conflict":
+	case "store_operations_paused", "order_busy", "order_refresh_unknown", "order_auth_changed", "order_review_conflict", "order_reset_conflict":
 		status = http.StatusConflict
 	case "order_invalid_response", "order_platform_unavailable":
 		status = http.StatusBadGateway

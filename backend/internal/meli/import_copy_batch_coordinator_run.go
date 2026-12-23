@@ -376,6 +376,11 @@ func (s *Service) runCopyBatchCoordinator(ctx context.Context, task copyBatchCoo
 		p := copyBatchProbe{work: &w, budget: budget, reserved: reserved, remaining: len(pending) - i - 1, merchant: r.merchant}
 		previous := w.Progress
 		result, err := s.readCopyBatchIdentityMode(step, task.Owner, r.selection, &w.Progress, nil, &p)
+		if errors.Is(err, ErrStoreOperationsPaused) {
+			w.Progress = previous
+			code = "store_paused"
+			break
+		}
 		if err != nil {
 			return err
 		}
@@ -383,6 +388,11 @@ func (s *Service) runCopyBatchCoordinator(ctx context.Context, task copyBatchCoo
 		var remote ListingPlatformError
 		if errors.Is(cause, errCopyBatchCoordinatorLeaseLost) || errors.Is(cause, errCopyBatchGETReservationUnknown) {
 			return cause
+		}
+		if errors.Is(cause, ErrStoreOperationsPaused) {
+			w.Progress = previous
+			code = "store_paused"
+			break
 		}
 		if errors.Is(cause, ErrCopyBatchCapacityExceeded) {
 			code = "batch_capacity_exceeded"

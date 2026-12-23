@@ -21,6 +21,10 @@ export type StoreConnection = {
   token_expires_at?: string | null;
   updated_at: string;
   marketplaces_status: "verified" | "unverified";
+  operations_enabled?: boolean;
+  messages_enabled?: boolean;
+  read_only_protection?: boolean;
+  publication_enabled?: boolean;
   marketplaces: StoreMarketplace[];
   operation_mode?: "self_shipping" | "cn_fulfillment" | "semi_managed" | "fully_managed" | "local_fulfillment" | "us_fulfillment" | "cross_dock" | "mixed" | "undetermined";
   listing_mode?: "up" | "legacy_candidate" | "mixed" | "undetermined";
@@ -186,6 +190,7 @@ export function listingErrorMessage(code: string, platformStatus?: number): stri
     case "listing_method": return "此接口不支持当前请求方式";
     case "category_invalid": return "类目 ID 与当前站点不匹配";
     case "category_unavailable": return "无法读取该类目的平台属性规则，请核对分类或稍后重试";
+    case "store_operations_paused": return "店铺已停用，请在店铺管理重新启用";
     case "listing_store_missing": return "店铺不存在或无权访问";
     case "listing_site_unverified": return "该站点尚未验证";
     case "listing_reauthorization": return "此店铺需要重新授权";
@@ -297,7 +302,7 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PA
       const reason = detail?.code ? listingErrorMessage(detail.code, detail.platform_status)
         : "商品请求失败（HTTP " + response.status + "）";
       assertActive();
-      throw new StoreRequestError(detail?.skipped ? reason + "，该批已跳过 " + detail.skipped + " 条" : reason, response.status);
+      throw new StoreRequestError(detail?.skipped ? reason + "，该批已跳过 " + detail.skipped + " 条" : reason, response.status, detail?.code);
     }
     if (errorLabel) {
       const detail = await response.json().catch(() => null) as { error?: string; reason_code?:string; normalized_selection?:CopySource } | null;
@@ -305,6 +310,15 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PA
       diagnostic?.("failed", response, detail?.error);
       const code = detail?.error || "order_unavailable";
       throw new StoreRequestError(errorLabel(code, response.status, detail??undefined), response.status, code, response.headers.get("Retry-After"));
+    }
+    if (response.status === 409) {
+      const detail = await response.json().catch(() => null) as {error?:string; code?:string} | null;
+      assertActive();
+      const code=detail?.code??detail?.error;
+      if (code==="store_operations_paused") {
+        diagnostic?.("failed",response,code);
+        throw new StoreRequestError(listingErrorMessage(code),response.status,code);
+      }
     }
     diagnostic?.("failed", response);
     const reason = ({
@@ -367,6 +381,8 @@ export function submitAfterSalesReply(item: AfterSalesItem, text: string, thread
       if (code === "after_sales_reply_history_too_long") return "会话超过工作台的回复范围，仍可补齐和查看历史。";
       if (code === "after_sales_translation_pending") return "这笔订单有消息正在翻译，暂不能核验回复。请稍后再试，或到美客多卖家中心回复。";
       if (code === "after_sales_history_changed" || code === "after_sales_scope") return "记录或权限已变化，请重新读取后核实";
+      if (code === "store_read_only") return "店铺已开启只读保护，本次未执行。";
+      if (code === "store_operations_paused" || code === "store_messages_paused") return "店铺或消息接收已暂停，请在店铺管理重新启用";
       if (code === "after_sales_disabled") return "发送功能未启用";
       if (code === "after_sales_invalid") return "回复内容或目标无效";
       if (code === "after_sales_claim_rejected") return "美客多明确拒绝了此次发送。请检查店铺授权，再更新索赔对话。";
@@ -423,6 +439,8 @@ function claimActionError(code: string) {
   if (code === "after_sales_claim_action_unavailable") return "美客多当前未开放此操作，未执行。";
   if (code === "after_sales_claim_action_restricted") return "当前卖家类型受美客多接口限制，不能通过此接口处理索赔。";
   if (code === "after_sales_claim_action_not_found") return "没有找到待核验的索赔操作。";
+  if (code === "store_read_only") return "店铺已开启只读保护，本次未执行。";
+      if (code === "store_operations_paused" || code === "store_messages_paused") return "店铺或消息接收已暂停，请在店铺管理重新启用";
   if (code === "after_sales_disabled") return "索赔处理操作尚未启用。";
   if (code === "after_sales_limited") return "平台限流，请稍后再核验。";
   return "索赔操作暂不可用，请检查店铺授权及平台状态。";
@@ -601,6 +619,40 @@ export async function updateStoreDisplayName(id: string, displayName: string): P
   return result.display_name;
 }
 
+export const storeOperationFields = {
+  operations: "operations_enabled",
+  messages: "messages_enabled",
+  read_only: "read_only_protection",
+  publication: "publication_enabled",
+} as const;
+export type StoreOperationSetting = keyof typeof storeOperationFields;
+export type StoreOperationSettings = Record<(typeof storeOperationFields)[StoreOperationSetting], boolean>;
+export function completeStoreOperationSettings(row: Partial<StoreOperationSettings> | undefined): row is StoreOperationSettings {
+  return !!row && Object.values(storeOperationFields).every(field => typeof row[field] === "boolean");
+}
+export async function setStoreOperationPreference(id: string, setting: StoreOperationSetting, enabled: boolean): Promise<StoreOperationSettings> {
+  const lifetime = authLifetime();
+  const result = await storeRequest<StoreOperationSettings>(
+    "/api/v1/account/store-operation-settings", "PUT",
+    AbortSignal.any([lifetime, AbortSignal.timeout(10_000)]), false,
+    JSON.stringify({store_id:id, setting, enabled}),
+    (_code,status) => status===404 ? "店铺不存在或无权限" : "未能确认云端店铺设置，请重新读取。",
+  );
+  lifetime.throwIfAborted();
+  if (!completeStoreOperationSettings(result)) {
+    throw new Error("未能确认云端店铺设置，请重新读取。");
+  }
+  const session=storeSession(lifetime);
+  session.storesRevision++;
+  session.storesRead=undefined;
+  if(session.stores) {
+    const items=session.stores.items.map(item=>item.id===id?{...item,...result}:item);
+    session.stores={items,expires:Date.now()+cacheTTL};
+    for(const listener of session.storeListeners) listener(items);
+  }
+  return result;
+}
+
 export async function startStoreAuthorization() {
   const response = await storeRequest<{ authorization_url: string }>("/api/v1/stores/oauth/start", "POST");
   const url = new URL(response.authorization_url);
@@ -675,9 +727,11 @@ export function checkStoreConnection(id: string, manual = true) {
       lifetime.throwIfAborted();
       requestError = error;
     }
+    if (requestError instanceof StoreRequestError && requestError.code==="store_operations_paused") throw requestError;
     session.unconfirmedChecks.add(id);
     const item = await read().catch(() => undefined);
     lifetime.throwIfAborted();
+    if (item?.operations_enabled===false) assertStoreCanRenew(item);
     if (item?.status === "connected" &&
         Date.parse(item.token_expires_at ?? "") > Date.now() + (confirmedResponse ? 10_000 : refreshAhead)) {
       session.unconfirmedChecks.delete(id);
@@ -692,6 +746,7 @@ export function checkStoreConnection(id: string, manual = true) {
 }
 
 function assertStoreCanRenew(item: StoreConnection | undefined): asserts item is StoreConnection {
+  if (item?.operations_enabled===false) throw new StoreRequestError(listingErrorMessage("store_operations_paused"),409,"store_operations_paused");
   if (!item || item.status === "disconnected") throw new Error("店铺已断开或无权访问");
   if (item.status === "reauth_required") throw new Error(listingErrorMessage("listing_reauthorization"));
   if (item.status === "refresh_unknown") throw new Error(listingErrorMessage("listing_refresh_unknown"));

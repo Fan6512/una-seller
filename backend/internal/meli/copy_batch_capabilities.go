@@ -44,7 +44,7 @@ func (s *Service) CopyBatchCapabilities(ctx context.Context, owner string) (Copy
 		return out, nil
 	}
 	rows, err := tx.Query(ctx, `SELECT id::text FROM app.meli_store_connections
-      WHERE owner_user_id=$1::uuid AND status='connected' AND marketplaces_status='verified'
+      WHERE owner_user_id=$1::uuid AND status='connected' AND marketplaces_status='verified' AND operations_enabled
       AND (owner_user_id::text||'/'||id::text)=ANY($2::text[]) ORDER BY id`, owner, p.keys)
 	if err != nil {
 		return out, err

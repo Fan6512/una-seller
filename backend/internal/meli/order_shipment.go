@@ -95,6 +95,7 @@ ORDER BY checked ASC NULLS FIRST, order_id LIMIT $5`, store, owner, scope.Site, 
 }
 
 func (s *Service) RefreshOrderShipment(ctx context.Context, owner, store string, scope OrderScope, orderID string, withDetails bool) (OrderRecord, error) {
+	ctx = withStoreOperationScope(ctx, owner, store, false)
 	checkedAt := time.Now().UTC().Truncate(time.Microsecond)
 	if !validUUID(store) || !orderScopeValid(scope) || !orderNumber(orderID) {
 		return OrderRecord{}, ErrOrderNotFound

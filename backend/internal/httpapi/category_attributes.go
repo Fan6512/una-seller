@@ -112,6 +112,8 @@ func (a storeAPI) categoryRules(w http.ResponseWriter, r *http.Request, owner, s
 	var platform meli.ListingPlatformError
 	status, code := http.StatusBadGateway, "category_unavailable"
 	switch {
+	case errors.Is(err, meli.ErrStoreOperationsPaused):
+		status, code = http.StatusConflict, "store_operations_paused"
 	case errors.Is(err, meli.ErrCategoryInvalid):
 		status, code = http.StatusBadRequest, "category_invalid"
 	case errors.Is(err, meli.ErrSiteNotAuthorized):

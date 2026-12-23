@@ -55,7 +55,7 @@ func (s *Service) billingCollectionTargets(ctx context.Context, now time.Time) (
 		`+expectedProfitEvidence+` AS evidence,`+expectedProfitRevision+` AS revision,
 		o.billing_snapshot,o.expected_profit_billing_attempt AS attempt
 	FROM app.meli_orders o JOIN app.meli_store_connections c ON c.id=o.store_id
-	WHERE c.status='connected' AND c.marketplaces_status='verified'
+	WHERE c.status='connected' AND c.marketplaces_status='verified' AND c.operations_enabled
 	  AND o.expected_profit_confirmation IS NULL AND `+expectedProfitEstimateEligible+`
 	  AND o.date_created BETWEEN $1::timestamptz-interval '60 days' AND $1::timestamptz-interval '1 hour'
 	  AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.marketplaces) m(value)
@@ -496,6 +496,8 @@ func billingCollectionFailureReason(cause error) (reason string, refundable bool
 	busy := errors.Is(cause, ErrOrderBusy)
 	limited := errors.As(cause, &rateLimit)
 	switch {
+	case errors.Is(cause, ErrStoreOperationsPaused):
+		return "store_paused", true
 	case errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, context.Canceled):
 		return "request_interrupted", true
 	case busy:

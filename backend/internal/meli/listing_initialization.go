@@ -118,6 +118,9 @@ func (s *Service) StartListingInitialization(ctx context.Context, owner, store s
 	if err := lockListingTaskScope(ctx, tx, owner, store, row); err != nil {
 		return "", err
 	}
+	if err := checkLockedStoreOperations(ctx, tx, owner, store); err != nil {
+		return "", err
+	}
 
 	var latest string
 	err = tx.QueryRow(ctx, `SELECT id::text FROM app.meli_listing_sync_runs

@@ -249,11 +249,14 @@ func (s *Service) ConfirmExpectedOrderProfit(ctx context.Context, owner, store s
 		(!clear && (!moneyUSDPattern.MatchString(netUSD) || !purchaseCostPattern.MatchString(packingCostCNY))) {
 		return OrderExpectedProfit{}, ErrOrderBillingInvalid
 	}
+	if err := s.requireStoreAction(ctx, owner, store, storeManualBusinessChange, false); err != nil {
+		return OrderExpectedProfit{}, err
+	}
 	// Lock the connection; the UPDATE rechecks evidence and revision.
 	var id string
 	err := s.db.QueryRow(ctx, `WITH authorized AS (
 		SELECT c.* FROM app.meli_store_connections c
-		WHERE c.id=$1::uuid AND c.owner_user_id=$2::uuid FOR SHARE
+		WHERE c.id=$1::uuid AND c.owner_user_id=$2::uuid AND c.operations_enabled AND NOT c.read_only_protection FOR SHARE
 	)
 	UPDATE app.meli_orders o SET expected_profit_confirmation=CASE WHEN $9::boolean THEN NULL ELSE
 		jsonb_build_object('net_usd',$7::text,'packing_cost_cny',$8::text,'extra_cny',$8::text,'source',$10::text,
@@ -278,10 +281,13 @@ func (s *Service) SetExpectedProfitPackingCost(ctx context.Context, owner, store
 		!purchaseCostPattern.MatchString(packingCostCNY) {
 		return OrderExpectedProfit{}, ErrOrderBillingInvalid
 	}
+	if err := s.requireStoreAction(ctx, owner, store, storeManualBusinessChange, false); err != nil {
+		return OrderExpectedProfit{}, err
+	}
 	var id string
 	err := s.db.QueryRow(ctx, `WITH authorized AS (
 		SELECT c.* FROM app.meli_store_connections c
-		WHERE c.id=$1::uuid AND c.owner_user_id=$2::uuid FOR SHARE
+		WHERE c.id=$1::uuid AND c.owner_user_id=$2::uuid AND c.operations_enabled AND NOT c.read_only_protection FOR SHARE
 	)
 	UPDATE app.meli_orders o SET packing_cost_cny=$7::numeric
 	FROM authorized c WHERE o.store_id=c.id AND `+expectedProfitScope+`

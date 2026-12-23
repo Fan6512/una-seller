@@ -70,6 +70,8 @@ func (a collectionAPI) copyTaskRoute(service copyTaskService, action string) htt
 			return
 		}
 		switch {
+		case errors.Is(err, meli.ErrStoreOperationsPaused):
+			writeError(w, http.StatusConflict, "store_operations_paused")
 		case errors.Is(err, meli.ErrCopyTaskNotFound), errors.Is(err, meli.ErrStoreNotFound):
 			writeError(w, http.StatusNotFound, "copy task or store not found")
 		case errors.Is(err, meli.ErrListingIdentity):

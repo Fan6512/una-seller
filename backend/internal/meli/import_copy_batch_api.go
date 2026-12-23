@@ -170,10 +170,11 @@ func (s *Service) ResumeCopyBatch(ctx context.Context, owner, id string, expecte
 }
 
 type copyBatchLocalStore struct {
-	sellerID      string
-	status        string
-	marketsJSON   []byte
-	marketsStatus string
+	operationsPaused bool
+	sellerID         string
+	status           string
+	marketsJSON      []byte
+	marketsStatus    string
 }
 
 type copyBatchSelectionAdmission struct {
@@ -330,7 +331,7 @@ func (s *Service) createCopyBatchRecordWithID(ctx context.Context, owner string,
 		// lookups in one PostgreSQL round trip (at most 100 stores).
 		storeBatch := &pgx.Batch{}
 		for _, storeID := range storeIDs {
-			storeBatch.Queue(`SELECT seller_id,status,marketplaces,marketplaces_status
+			storeBatch.Queue(`SELECT seller_id,status,marketplaces,marketplaces_status,NOT operations_enabled
  FROM app.meli_store_connections
  WHERE owner_user_id=$1::uuid AND id=$2::uuid
  FOR SHARE`, owner, storeID)
@@ -338,7 +339,7 @@ func (s *Service) createCopyBatchRecordWithID(ctx context.Context, owner string,
 		storeResults := tx.SendBatch(writeCtx, storeBatch)
 		for _, storeID := range storeIDs {
 			var row copyBatchLocalStore
-			err = storeResults.QueryRow().Scan(&row.sellerID, &row.status, &row.marketsJSON, &row.marketsStatus)
+			err = storeResults.QueryRow().Scan(&row.sellerID, &row.status, &row.marketsJSON, &row.marketsStatus, &row.operationsPaused)
 			if errors.Is(err, pgx.ErrNoRows) {
 				continue
 			}
@@ -354,6 +355,24 @@ func (s *Service) createCopyBatchRecordWithID(ctx context.Context, owner string,
 			return "", err
 		}
 
+		// Preserve replay-first semantics even if another identical request
+		// committed immediately before suspension acquired its store lock.
+		for _, row := range stores {
+			if row.operationsPaused {
+				rollback()
+				id, priorDigest, readErr := s.copyBatchIDByRequest(writeCtx, owner, requestID)
+				if readErr == nil {
+					if priorDigest != digest {
+						return "", ErrCopyBatchRequestConflict
+					}
+					return id, nil
+				}
+				if !errors.Is(readErr, pgx.ErrNoRows) {
+					return "", readErr
+				}
+				return "", ErrStoreOperationsPaused
+			}
+		}
 		admissions := make([]copyBatchSelectionAdmission, len(normalized))
 		anchor := -1
 		for i, selection := range normalized {
@@ -952,6 +971,10 @@ func (s *Service) controlCopyBatchRecord(ctx context.Context, owner, id string, 
 		if err := p.lockBatch(controlCtx, tx, owner, id); err != nil {
 			return err
 		}
+	} else if action == "resume" {
+		if err := s.lockCopyBatchOperationStores(controlCtx, tx, owner, id); err != nil {
+			return err
+		}
 	}
 	var state string
 	var pausedAt *time.Time
@@ -992,6 +1015,9 @@ func (s *Service) controlCopyBatchRecord(ctx context.Context, owner, id string, 
 	}
 	if pausedAt == nil {
 		return tx.Commit(controlCtx)
+	}
+	if err := requireLockedCopyBatchOperations(controlCtx, tx, owner, id); err != nil {
+		return err
 	}
 	var active bool
 	if err := tx.QueryRow(controlCtx, `SELECT EXISTS (SELECT 1 FROM app.meli_copy_tasks

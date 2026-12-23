@@ -102,7 +102,7 @@ function ReplyEditor({ item, recipient, thread }: { item: AfterSalesItem; recipi
       const response = await submitAfterSalesReply(item, text, thread);
       setResult(response.status === "accepted" ? (item.kind === "claim" ? verifiedClaimReply : verifiedQuestionReply) : unknown);
     } catch (e) {
-      setResult(e instanceof StoreRequestError && e.code.startsWith("after_sales_") ? e.message : unknown);
+      setResult(e instanceof StoreRequestError && (e.code.startsWith("after_sales_") || ["store_read_only","store_operations_paused","store_messages_paused"].includes(e.code)) ? e.message : unknown);
     }
     setStep("done");
   }

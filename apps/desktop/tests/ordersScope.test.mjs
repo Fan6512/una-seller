@@ -47,7 +47,7 @@ const markets = [
 ];
 const stores = ["one", "two"].map((id) => ({
   id, nickname: id, status: id === "one" ? "token_expired" : "connected",
-  marketplaces_status: "verified", marketplaces: markets,
+  marketplaces_status: "verified", marketplaces: markets, operations_enabled: true, messages_enabled: true, read_only_protection:false, publication_enabled:true,
 }));
 const deferred = [];
 const purchaseRequests = [];
@@ -96,6 +96,7 @@ let cloudSiteReads = 0;
 let cloudHiddenSites = [];
 let cloudSiteUnavailable = false;
 const cloudSiteWrites = [];
+const operationWrites = [];
 let holdSiteWrite = false;
 let denySiteWrite = false;
 let pendingSiteFailure;
@@ -111,6 +112,16 @@ window.fetch = (path, options) => {
     if (denySiteWrite) return Promise.resolve(Response.json({}, { status: 401 }));
     if (holdSiteWrite) return new Promise((_, reject) => { pendingSiteFailure = reject; });
     return Promise.resolve(Response.json({ visible: body.visible }));
+  }
+  if (pathname === "/api/v1/account/store-operation-settings" && options?.method === "PUT") {
+    const body=JSON.parse(options.body);operationWrites.push(body);
+    const item=stores.find(s=>s.id===body.store_id);
+    if(!item)return Promise.resolve(Response.json({}, {status:404}));
+    if(body.setting==="operations")item.operations_enabled=body.enabled;
+    if(body.setting==="messages")item.messages_enabled=body.enabled;
+    if(body.setting==="read_only")item.read_only_protection=body.enabled;
+    if(body.setting==="publication")item.publication_enabled=body.enabled;
+    return Promise.resolve(Response.json({operations_enabled:item.operations_enabled,messages_enabled:item.messages_enabled,read_only_protection:item.read_only_protection,publication_enabled:item.publication_enabled}));
   }
   if (pathname === "/api/v1/stores") return Promise.resolve(Response.json({ items: stores }));
   if (pathname.endsWith("/display-name") && options.method === "PATCH") {
@@ -1145,6 +1156,32 @@ try {
   await waitFor(() => document.querySelectorAll(".store-card").length === 2, "store rows missing");
   const [firstStoreRow, secondStoreRow] = document.querySelectorAll(".store-card");
   flushSync(() => { firstStoreRow.open = true; secondStoreRow.open = true; });
+  const toggles=()=>firstStoreRow.querySelectorAll(".store-operation-toggle");
+  await waitFor(()=>toggles().length===4&&toggles()[1].getAttribute("aria-pressed")==="true"&&toggles()[2].getAttribute("aria-pressed")==="false"&&toggles()[3].getAttribute("aria-pressed")==="true","operation settings did not read cloud fields");
+  flushSync(()=>toggles()[1].click());
+  await waitFor(()=>operationWrites.length===1&&toggles()[1].getAttribute("aria-pressed")==="false","message setting not saved");
+  assert(toggles()[0].getAttribute("aria-pressed")==="true"&&operationWrites[0].setting==="messages"&&stores[1].messages_enabled,"message switch changed other state");
+  const confirmOperation=window.confirm;window.confirm=()=>true;
+  flushSync(()=>toggles()[0].click());
+  await waitFor(()=>operationWrites.length===2&&toggles()[0].getAttribute("aria-pressed")==="false","whole store pause not saved");
+  assert(toggles()[1].getAttribute("aria-pressed")==="false"&&stores[1].operations_enabled,"store pause affected other store or message selection");
+  flushSync(()=>toggles()[0].click());
+  await waitFor(()=>operationWrites.length===3&&toggles()[0].getAttribute("aria-pressed")==="true","store resume not saved");
+  assert(toggles()[1].getAttribute("aria-pressed")==="false","resume overwrote stored message preference");
+  flushSync(()=>toggles()[1].click());
+  await waitFor(()=>operationWrites.length===4&&toggles()[1].getAttribute("aria-pressed")==="true","message resume not saved");
+  flushSync(()=>toggles()[2].click());
+  await waitFor(()=>operationWrites.length===5&&toggles()[2].getAttribute("aria-pressed")==="true","read-only protection not saved");
+  assert(toggles()[3].getAttribute("aria-pressed")==="true"&&stores[1].read_only_protection===false&&operationWrites[4].setting==="read_only","read-only overwrote another setting");
+  flushSync(()=>toggles()[3].click());
+  await waitFor(()=>operationWrites.length===6&&toggles()[3].getAttribute("aria-pressed")==="false","publication permission not saved");
+  assert(toggles()[2].getAttribute("aria-pressed")==="true"&&stores[1].publication_enabled,"publication switch changed other protection");
+  flushSync(()=>toggles()[2].click());
+  await waitFor(()=>operationWrites.length===7&&toggles()[2].getAttribute("aria-pressed")==="false","read-only protection not cleared");
+  assert(toggles()[3].getAttribute("aria-pressed")==="false","clearing read-only must not enable publication");
+  flushSync(()=>toggles()[3].click());
+  await waitFor(()=>operationWrites.length===8&&toggles()[3].getAttribute("aria-pressed")==="true","publication permission not restored");
+  window.confirm=confirmOperation;
   const siteButton = row => row.querySelector(".store-site-chip");
   holdSiteWrite = true;
   flushSync(() => siteButton(firstStoreRow).click());
@@ -1169,6 +1206,18 @@ try {
     siteButton(firstStoreRow).disabled && firstStoreRow.textContent.includes("未能确认云端保存"),
     "expired session changed preferences, retried too many times, or cleared an independent uncertain write");
   denySiteWrite = false;
+  // The real listing renderer must not confuse cloud store pause with an updater.
+  cloudHiddenSites=[];siteSession++;
+  stores[0].operations_enabled=false;
+  stores[0].status="connected";
+  renderShell("published",true);
+  await listStores(true);
+  await waitFor(()=>document.querySelector('select[aria-label="刊登店铺"]'),"listing shop selector missing");
+  if(document.querySelector('select[aria-label="刊登店铺"]').value!==stores[0].id) select("刊登店铺",stores[0].id);
+  await waitFor(()=>document.querySelector(".published-page")?.textContent.includes("店铺已停用")&&document.querySelector('select[aria-label="刊登站点和物流模式"]')?.value,"paused listing scoped status missing");
+  assert(!document.body.textContent.includes("正在启动更新安装"),"paused store incorrectly reported updater");
+  stores[0].operations_enabled=true;
+  await listStores(true);
   renderShell("published", true);
   // Empty states must provide a direct action without restoring the global shortcut.
   for (const item of stores) item.status="disconnected";

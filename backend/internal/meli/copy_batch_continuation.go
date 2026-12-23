@@ -343,6 +343,9 @@ func (s *Service) ContinueCopyBatch(ctx context.Context, owner, parent, requestI
 	}
 	admissions := make([]copyBatchSelectionAdmission, len(candidates))
 	for i, sel := range candidates {
+		if err := checkLockedStoreOperations(ctx, tx, owner, sel.StoreID); err != nil {
+			return empty, err
+		}
 		old := known[sel]
 		var st copyBatchLocalStore
 		if err := tx.QueryRow(ctx, `SELECT seller_id,status,marketplaces,marketplaces_status FROM app.meli_store_connections WHERE owner_user_id=$1::uuid AND id=$2::uuid`, owner, sel.StoreID).Scan(&st.sellerID, &st.status, &st.marketsJSON, &st.marketsStatus); err != nil {

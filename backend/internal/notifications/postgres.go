@@ -26,6 +26,13 @@ type storeScope struct {
 	storeID, ownerID, parentID string
 }
 
+// Paused jobs remain durable but do not consume the active discovery/compensation
+// scheduling allowance. The original physical queue cap remains unchanged.
+const activeNotificationJobSQL = `NOT EXISTS (
+ SELECT 1 FROM app.meli_store_connections c
+ WHERE c.id=j.store_id AND c.owner_user_id=j.owner_user_id
+ AND (NOT c.operations_enabled OR (j.topic='marketplace_messages' AND NOT c.messages_enabled)))`
+
 // Lock candidate mappings through admission or the final scoped write. A known
 // but unavailable account is retryable; an unknown/ambiguous identity is not.
 const scopeCandidatesSQL = `
@@ -147,8 +154,8 @@ func (p PostgresInbox) enqueueInTx(ctx context.Context, tx pgx.Tx, e Event, expe
 				    AND application_id=$4 AND topic=$5 AND resource_id=$6
 				    AND notification_user_id IN ($3,$9)
 				    AND (dead_at IS NULL OR dead_at>now()-interval '24 hours')),
-				(SELECT count(*) FROM app.meli_notification_jobs
-				  WHERE application_id=$4 AND dead_at IS NULL)>=32
+				(SELECT count(*) FROM app.meli_notification_jobs j
+				  WHERE j.application_id=$4 AND j.dead_at IS NULL AND `+activeNotificationJobSQL+`)>=32
 				OR EXISTS (SELECT 1 FROM app.meli_order_read_coordination
 				  WHERE application_id=$4 AND retry_until>now())
 				OR EXISTS (SELECT 1 FROM app.meli_notification_cooldowns
@@ -177,8 +184,8 @@ func (p PostgresInbox) enqueueInTx(ctx context.Context, tx pgx.Tx, e Event, expe
 				    AND application_id=$4 AND topic=$5 AND resource_id=$6
 				    AND enqueued_at>now()-CASE WHEN $5='marketplace_orders'
 				      THEN interval '30 minutes' ELSE interval '60 minutes' END)
-				OR (SELECT count(*) FROM app.meli_notification_jobs
-				  WHERE application_id=$4 AND dead_at IS NULL)>=32
+				OR (SELECT count(*) FROM app.meli_notification_jobs j
+				  WHERE j.application_id=$4 AND j.dead_at IS NULL AND `+activeNotificationJobSQL+`)>=32
 				OR EXISTS (SELECT 1 FROM app.meli_order_read_coordination
 				  WHERE application_id=$4 AND retry_until>now())
 				OR EXISTS (SELECT 1 FROM app.meli_notification_cooldowns
@@ -211,6 +218,10 @@ const receiptSQL = `,
 		WHERE ready AND (SELECT count(*) FROM candidates)=1
 	), admission AS MATERIALIZED (
 		SELECT scope.*, EXISTS (
+            SELECT 1 FROM app.meli_store_connections c
+            WHERE c.id=scope.store_id AND c.owner_user_id=scope.owner_id AND
+            (NOT c.operations_enabled OR ($3='marketplace_messages' AND NOT c.messages_enabled))
+        ) AS paused, EXISTS (
 			SELECT 1 FROM app.meli_notification_inbox i
 			WHERE i.store_id=scope.store_id AND i.owner_user_id=scope.owner_id AND i.application_id=$2
 			  AND i.topic=$3 AND i.resource_id=$4 AND i.notification_user_id=$1
@@ -232,7 +243,7 @@ const receiptSQL = `,
 		    (store_id,owner_user_id,parent_seller_id,application_id,topic,resource_id,
 		     notification_user_id,event_key,source_received_at,source)
 		SELECT store_id,owner_id,parent_id,$2,$3,$4,$1,$5,$6::timestamptz,$7
-		FROM admission WHERE NOT duplicate AND NOT at_capacity
+		FROM admission WHERE NOT duplicate AND NOT paused AND NOT at_capacity
 		RETURNING store_id,owner_user_id,parent_seller_id,application_id,topic,
 		          resource_id,notification_user_id
 	), job AS (
@@ -247,6 +258,7 @@ const receiptSQL = `,
 	SELECT CASE
 		WHEN (SELECT count(*) FROM candidates)<>1 THEN 'scope_rejected'
 		WHEN NOT EXISTS (SELECT 1 FROM scope) THEN 'scope_unavailable'
+		WHEN EXISTS (SELECT 1 FROM admission WHERE NOT duplicate AND paused) THEN 'scope_unavailable'
 		WHEN EXISTS (SELECT 1 FROM admission WHERE NOT duplicate AND at_capacity) THEN 'capacity'
 		WHEN EXISTS (SELECT 1 FROM admission WHERE duplicate) THEN 'accepted_duplicate'
 		ELSE 'accepted_new'

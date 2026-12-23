@@ -222,6 +222,7 @@ func validateCustomerNotice(n customerNotice) (customerNotice, error) {
 }
 
 func (s *Service) prepareCustomerNotification(ctx context.Context, job notifications.Job) (notifications.VerifiedResource, error) {
+	ctx = withStoreOperationScope(ctx, job.OwnerID, job.StoreID, job.Topic == messageTopic)
 	ctx = backgroundOrderRead(ctx)
 	if !notifications.ValidResourceID(job.Topic, job.ResourceID) {
 		return notifications.VerifiedResource{}, notifications.ErrScope
@@ -237,6 +238,11 @@ func (s *Service) prepareCustomerNotification(ctx context.Context, job notificat
 		}
 	default:
 		return notifications.VerifiedResource{}, notifications.ErrScope
+	}
+	if job.Topic == messageTopic {
+		if err := s.requireStoreMessages(ctx, job.OwnerID, job.StoreID); err != nil {
+			return notifications.VerifiedResource{}, notificationAuthError(err)
+		}
 	}
 	auth, err := s.RequireStoreConnection(ctx, job.OwnerID, job.StoreID)
 	if err != nil {

@@ -388,6 +388,7 @@ func (s *Service) readOrderBilling(ctx context.Context, owner, store string, sco
 // for each eligible order. Manual previews retain their existing behavior.
 func (s *Service) readOrderBillingMode(ctx context.Context, owner, store string, scope OrderScope,
 	ids []string, persist, includeShipping bool) (BillingPreviewPage, error) {
+	ctx = withStoreOperationScope(ctx, owner, store, false)
 	if !validUUID(store) || !orderScopeValid(scope) || !billingIDsValid(ids) {
 		return BillingPreviewPage{}, ErrOrderBillingInvalid
 	}

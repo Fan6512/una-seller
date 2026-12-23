@@ -39,10 +39,11 @@ function signedUSD(value: string | undefined, sign = "") {
   return (cents === 0n ? "" : negative ? "-" : sign) + amount;
 }
 
-export default function OrderProfitCard({ order, scope, disabled, rateLimit }: {
+export default function OrderProfitCard({ order, scope, disabled, rateLimit, protectedManual=false }: {
   order: OrderRecord;
   scope: OrderScope | null;
   disabled: boolean;
+  protectedManual?: boolean;
   rateLimit: {until:number};
 }) {
   const [preview, setPreview] = useState<BillingEntry | null>(null);
@@ -118,6 +119,7 @@ export default function OrderProfitCard({ order, scope, disabled, rateLimit }: {
       const response = await storeRequest<BillingPreview>(
         "/api/v1/stores/" + encodeURIComponent(scope.storeId) + "/orders/billing-preview?" + query,
         "POST", signal, false, JSON.stringify({ order_ids: [order.order_id] }), (code, status) => {
+          if (code==="store_operations_paused") return "店铺已停用，当前不能拉取账单，历史账单仍可查看。";
           if (status === 429) return "平台暂时限流，请稍后手动读取账单";
           if (status === 403) return "账单权限不足，请核对店铺授权";
           if (code === "order_auth_changed") return "店铺映射已变化，请重新打开订单";
@@ -187,7 +189,7 @@ export default function OrderProfitCard({ order, scope, disabled, rateLimit }: {
       {preview?.checked != null && <><dt>账单最近成功保存</dt><dd title="北京时间">{orderDate(new Date(preview.checked).toISOString())}</dd></>}
       {preview && preview.checked === null && billing?.available && <><dt>账单保存状态</dt><dd>本次预览未保存</dd></>}
     </dl>
-    <ExpectedProfitPanel order={order} scope={scope} disabled={disabled || busy || loadingCache} billingChecked={preview?.checked ?? null}/>
+    <ExpectedProfitPanel order={order} scope={scope} disabled={disabled || busy || loadingCache} protectedManual={protectedManual} billingChecked={preview?.checked ?? null}/>
     {billing?.available && <>
       <h4>官方费用、退款及冲正明细</h4>
       {!otherCharges.length && !billing.taxes.length && !hasUnverifiedUSDCharges && <p className="orders-muted">平台未返回其他费用或税务明细。</p>}

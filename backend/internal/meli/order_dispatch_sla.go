@@ -23,6 +23,7 @@ var orderSLAStatus = regexp.MustCompile(`^[a-z_]{1,40}$`)
 // This is an explicit operation, separate from bulk order sync and the buyer
 // delivery estimate. It never marks a shipment dispatched.
 func (s *Service) RefreshOrderDispatchSLA(ctx context.Context, owner, store string, scope OrderScope, orderID string) (OrderRecord, error) {
+	ctx = withStoreOperationScope(ctx, owner, store, false)
 	if !validUUID(store) || !orderScopeValid(scope) || !orderNumber(orderID) {
 		return OrderRecord{}, ErrOrderNotFound
 	}

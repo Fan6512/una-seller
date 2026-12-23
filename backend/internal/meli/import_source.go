@@ -113,6 +113,7 @@ type ImportSource struct {
 // product, source mapping, image asset, job or publication. The caller must
 // supply an authenticated UNA owner. Missing evidence is not a legacy fallback.
 func (s *Service) ReadImportSource(ctx context.Context, owner, store string, scope ListingScope, itemID string) (ImportSource, error) {
+	ctx = withStoreOperationScope(ctx, owner, store, false)
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	row, child, err := s.listingScope(ctx, owner, store, scope)

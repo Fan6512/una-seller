@@ -32,8 +32,9 @@ func TestCBTCategorySuggestionRejectsSiteIDs(t *testing.T) {
 func TestPreferredCBTStoreRefreshesExpiredAccessToken(t *testing.T) {
 	stores := []Store{
 		{ID: "disconnected-id", Status: "disconnected"},
-		{ID: "expired-id", Status: "token_expired"},
-		{ID: "connected-id", Status: "connected"},
+		{ID: "paused-id", Status: "connected", OperationsEnabled: false},
+		{ID: "expired-id", Status: "token_expired", OperationsEnabled: true},
+		{ID: "connected-id", Status: "connected", OperationsEnabled: true},
 	}
 	if got := preferredCBTStore(stores); got != "expired-id" {
 		t.Fatalf("expected first refreshable CBT store, got %q", got)

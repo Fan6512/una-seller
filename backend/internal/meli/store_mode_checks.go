@@ -144,6 +144,7 @@ func (s *Service) finishStoreMode(ctx context.Context, owner, storeID string, au
 // store-list reads. It does not rotate credentials, invoke a platform POST,
 // or update the original publication route/evidence.
 func (s *Service) EnsureStoreMode(ctx context.Context, owner, storeID string) (string, error) {
+	ctx = withStoreOperationScope(ctx, owner, storeID, false)
 	row, err := s.snapshot(ctx, owner, storeID)
 	if err != nil {
 		return "", err
