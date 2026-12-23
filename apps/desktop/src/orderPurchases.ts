@@ -76,6 +76,7 @@ export async function savePurchase(scope: OrderScope, orderId: string, purchaseI
   timedSignal.throwIfAborted();
   if (!response.ok) {
     diagnostic?.("failed", response, result?.error);
+    if (result?.error==="store_operations_paused" || result?.error==="store_read_only") throw new OrderRequestError(result.error,response.status);
     if (response.status === 409) throw new OrderRequestError("order_purchase_conflict", 409);
     if (response.status === 401) {
       await getAccessToken(true);

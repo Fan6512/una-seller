@@ -334,7 +334,13 @@ func writeAfterSalesOpenResult(w http.ResponseWriter, result meli.AfterSalesRefr
 		case errors.Is(err, meli.ErrStoreReadOnly):
 			status = http.StatusConflict
 			code = "store_read_only"
-		case errors.Is(err, meli.ErrStoreOperationsPaused), errors.Is(err, meli.ErrStoreMessagesPaused), errors.Is(err, meli.ErrOrderBusy), errors.Is(err, meli.ErrReauthorizationRequired), errors.Is(err, meli.ErrRefreshUnknown):
+		case errors.Is(err, meli.ErrStoreOperationsPaused):
+			status = http.StatusConflict
+			code = "store_operations_paused"
+		case errors.Is(err, meli.ErrStoreMessagesPaused):
+			status = http.StatusConflict
+			code = "store_messages_paused"
+		case errors.Is(err, meli.ErrOrderBusy), errors.Is(err, meli.ErrReauthorizationRequired), errors.Is(err, meli.ErrRefreshUnknown):
 			status = http.StatusConflict
 		}
 	}
@@ -544,6 +550,8 @@ func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
 		}
 		evidence, err := a.service.ProbePublicationMode(r.Context(), owner, storeID)
 		switch {
+		case errors.Is(err, meli.ErrStoreOperationsPaused):
+			writeError(w, http.StatusConflict, "store_operations_paused")
 		case errors.Is(err, meli.ErrStoreNotFound):
 			writeError(w, http.StatusNotFound, "store not found")
 		case errors.Is(err, meli.ErrSiteNotAuthorized):
@@ -597,6 +605,8 @@ func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
 	if pieces[1] == "connection-check" {
 		authorized, err := a.service.RequireStoreConnection(r.Context(), owner, id)
 		switch {
+		case errors.Is(err, meli.ErrStoreOperationsPaused):
+			writeError(w, http.StatusConflict, "store_operations_paused")
 		case errors.Is(err, meli.ErrStoreNotFound):
 			writeError(w, http.StatusNotFound, "store not found")
 		case errors.Is(err, meli.ErrReauthorizationRequired):
@@ -787,6 +797,8 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 				state = current.State
 			}
 			writeJSON(w, http.StatusAccepted, map[string]string{"run_id": runID, "state": state})
+		case errors.Is(err, meli.ErrStoreOperationsPaused):
+			writeListingError(w, http.StatusConflict, "store_operations_paused", "store operations paused")
 		case errors.Is(err, meli.ErrStoreNotFound):
 			writeError(w, http.StatusNotFound, "store not found")
 		case errors.Is(err, meli.ErrSiteNotAuthorized):
@@ -832,7 +844,9 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 		}
 		id, err := a.service.RestartListingTask(r.Context(), owner, store, scope)
 		if err != nil {
-			if errors.Is(err, meli.ErrListingTaskNotFound) {
+			if errors.Is(err, meli.ErrStoreOperationsPaused) {
+				writeListingError(w, http.StatusConflict, "store_operations_paused", "store operations paused")
+			} else if errors.Is(err, meli.ErrListingTaskNotFound) {
 				writeListingError(w, http.StatusNotFound, "listing_task_not_found", "listing sync task not found")
 			} else if errors.Is(err, meli.ErrListingReviewChanged) {
 				writeError(w, http.StatusConflict, "listing task cannot be restarted before review")
@@ -860,6 +874,8 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 		}
 		if err := a.service.RetryListingTaskReview(r.Context(), owner, store, scope, body.ListingID); err != nil {
 			switch {
+			case errors.Is(err, meli.ErrStoreOperationsPaused):
+				writeListingError(w, http.StatusConflict, "store_operations_paused", "store operations paused")
 			case errors.Is(err, meli.ErrListingReviewChanged):
 				writeError(w, http.StatusConflict, "listing review changed or is no longer pending")
 			case errors.Is(err, meli.ErrListingTaskNotFound):
@@ -891,7 +907,9 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 			return
 		}
 		if err := a.service.SkipListingTaskItem(r.Context(), owner, store, scope, body.ListingID); err != nil {
-			if errors.Is(err, meli.ErrListingTaskNotFound) {
+			if errors.Is(err, meli.ErrStoreOperationsPaused) {
+				writeListingError(w, http.StatusConflict, "store_operations_paused", "store operations paused")
+			} else if errors.Is(err, meli.ErrListingTaskNotFound) {
 				writeListingError(w, http.StatusNotFound, "listing_task_not_found", "listing sync task not found")
 			} else if errors.Is(err, meli.ErrListingReviewChanged) {
 				writeError(w, http.StatusConflict, "listing review changed or cannot be skipped")

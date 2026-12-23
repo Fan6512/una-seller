@@ -60,7 +60,7 @@ func (a storeAPI) orderLogistics(w http.ResponseWriter, r *http.Request, store, 
 		status = http.StatusNotFound
 	case code == "order_site_not_authorized" || code == "order_reauth_required":
 		status = http.StatusForbidden
-	case code == "order_auth_changed" || code == "order_refresh_unknown" || code == "order_busy":
+	case code == "order_auth_changed" || code == "order_refresh_unknown" || code == "order_busy" || code == "store_operations_paused":
 		status = http.StatusConflict
 	case code == "order_rate_limited":
 		status = http.StatusTooManyRequests

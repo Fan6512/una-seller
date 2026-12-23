@@ -94,7 +94,7 @@ func writeOrderBillingError(w http.ResponseWriter, err error) {
 		if errors.As(err, &cooldown) {
 			w.Header().Set("Retry-After", cooldown.RetryAfter())
 		}
-	case code == "order_busy" || code == "order_refresh_unknown" || code == "order_auth_changed":
+	case code == "order_busy" || code == "order_refresh_unknown" || code == "order_auth_changed" || code == "store_operations_paused":
 		status = http.StatusConflict
 	case code == "order_timeout":
 		status = http.StatusGatewayTimeout

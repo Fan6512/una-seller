@@ -78,7 +78,7 @@ export default function ExpectedProfitPanel({order, scope, disabled, billingChec
     try {
       const value=await storeRequest<ExpectedProfit>(path,"POST",AbortSignal.any([request.signal,AbortSignal.timeout(10000)]),false,
         JSON.stringify({revision:data.revision,net_usd:clear||onlyCost?"":net,packing_cost_cny:clear?"":extra,clear,confirmed:true,...(onlyCost?{packing_cost_only:true}:{})}),
-        (_code,status)=>status===409?"订单、账单或确认记录已变化，请刷新核对":"预计净额保存未确认，请刷新核对");
+        (code,status)=>code==="store_operations_paused"?"店铺已停用，本次未保存":code==="store_read_only"?"店铺处于只读保护，本次未保存": status===409?"订单、账单或确认记录已变化，请刷新核对":"预计净额保存未确认，请刷新核对");
       if (!request.signal.aborted) {setData(value);setEditing(false);setCostOnly(false);}
     } catch(problem) {
       if (!request.signal.aborted) {setError(problem instanceof Error?problem.message:"保存结果未确认，请刷新核对");setNeedsRefresh(true);}

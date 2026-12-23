@@ -1206,6 +1206,18 @@ try {
     siteButton(firstStoreRow).disabled && firstStoreRow.textContent.includes("未能确认云端保存"),
     "expired session changed preferences, retried too many times, or cleared an independent uncertain write");
   denySiteWrite = false;
+  // The real listing renderer must not confuse cloud store pause with an updater.
+  cloudHiddenSites=[];siteSession++;
+  stores[0].operations_enabled=false;
+  stores[0].status="connected";
+  renderShell("published",true);
+  await listStores(true);
+  await waitFor(()=>document.querySelector('select[aria-label="刊登店铺"]'),"listing shop selector missing");
+  if(document.querySelector('select[aria-label="刊登店铺"]').value!==stores[0].id) select("刊登店铺",stores[0].id);
+  await waitFor(()=>document.querySelector(".published-page")?.textContent.includes("店铺已停用")&&document.querySelector('select[aria-label="刊登站点和物流模式"]')?.value,"paused listing scoped status missing");
+  assert(!document.body.textContent.includes("正在启动更新安装"),"paused store incorrectly reported updater");
+  stores[0].operations_enabled=true;
+  await listStores(true);
   renderShell("published", true);
   // Empty states must provide a direct action without restoring the global shortcut.
   for (const item of stores) item.status="disconnected";

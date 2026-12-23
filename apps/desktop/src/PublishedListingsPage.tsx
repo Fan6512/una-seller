@@ -140,7 +140,7 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
       {store.operations_enabled===false&&<p className="published-filter-hint">店铺已停用，历史商品仍可查看；请在店铺管理重新启用后继续操作。</p>}
       {scopeValue
         ? <ListingScope key={store.id + ":" + scopeValue} store={store.id} storeLabel={toolbarStoreLabel(store)} scope={scopeValue}
-            beginSync={beginSync} installingUpdate={installingUpdate || store.operations_enabled===false} allowDiscard={allowDiscard}
+            beginSync={beginSync} installingUpdate={installingUpdate} storePaused={store.operations_enabled===false} allowDiscard={allowDiscard}
             onDirtyChange={onDirtyChange} hasUnsaved={hasUnsaved} copyTaskStore={copyTaskStore} onOpenOwnProduct={onOpenOwnProduct} />
         : <div className="published-empty"><p>{verifiedMarkets.length ? "该店铺没有显示的站点，可在店铺管理中重新打开。" : "该店铺尚无已验证的站点，请检查站点关联。"}</p><Button size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button></div>}
     </>}
@@ -211,7 +211,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
   }, [path, refresh, store.id, verified]);
 
   async function start() {
-    if (busy || !verified || active || needsReview || installingUpdate) return;
+    if (store.operations_enabled===false || busy || !verified || active || needsReview || installingUpdate) return;
     if (hasUnsaved() && !allowDiscard()) return;
     if (status && !window.confirm("这将重新扫描当前店铺全部 " + markets.length +
       " 个已验证站点/物流范围，并更新本地商品数据。已保存的商品不会删除。确认重新初始化全部站点吗？")) return;
@@ -226,7 +226,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
       setRefresh(value => value + 1);
     } catch (e) {
       setError(message(e));
-      setNotice("提交结果未确认，请刷新进度核实。");
+      setNotice(e instanceof StoreRequestError && e.code==="store_operations_paused" ? "店铺已停用，本次未提交，历史任务仍可查看。" : "提交结果未确认，请刷新进度核实。");
       setRefresh(value => value + 1);
     } finally {
       finish();
@@ -316,8 +316,8 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
   </section>;
 }
 
-function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, allowDiscard, onDirtyChange, hasUnsaved, copyTaskStore, onOpenOwnProduct }: {
-  store: string; storeLabel: string; scope: string; beginSync: BeginSync; installingUpdate: boolean;
+function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, storePaused, allowDiscard, onDirtyChange, hasUnsaved, copyTaskStore, onOpenOwnProduct }: {
+  store: string; storeLabel: string; scope: string; beginSync: BeginSync; installingUpdate: boolean; storePaused:boolean;
   allowDiscard: () => boolean; onDirtyChange: (dirty: boolean) => void; hasUnsaved: () => boolean;
   copyTaskStore: CopyTaskStore; onOpenOwnProduct: (id:string, guard:()=>boolean)=>void;
 }) {
@@ -420,7 +420,7 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, a
   }, [pagePath, revision, store]);
 
   async function sync(restart = false, skip?: Review, retryReview?: Review) {
-    if (active.current) return;
+    if (storePaused || installingUpdate || active.current) return;
     if (hasUnsaved() && !allowDiscard()) return;
     const finishSync = beginSync();
     if (!finishSync) return;
@@ -448,7 +448,7 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, a
       setTaskRefresh((value) => value + 1);
     } catch (e) {
       setError(message(e));
-      setNotice("提交结果未确认，请刷新进度核实。");
+      setNotice(e instanceof StoreRequestError && e.code==="store_operations_paused" ? "店铺已停用，本次未提交，历史任务仍可查看。" : "提交结果未确认，请刷新进度核实。");
       setTaskRefresh((value) => value + 1);
     } finally {
       finishSync();
@@ -468,11 +468,11 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, a
     <div className="published-sync-bar">
     <p className="page-actions">
       {canRestart && <button className="primary-action" type="button" onClick={() => void sync(true)}
-        disabled={installingUpdate || busy || reading || taskLoading || !!readError || !!taskActive}>
+        disabled={storePaused || installingUpdate || busy || reading || taskLoading || !!readError || !!taskActive}>
         {taskNeedsReview ? "重新开始此站点扫描" : "重新扫描此站点"}
       </button>}
       {task?.state === "needs_review" && task.review?.listing_id &&
-        <button type="button" disabled={installingUpdate || busy || reading || taskLoading || !!readError}
+        <button type="button" disabled={storePaused || installingUpdate || busy || reading || taskLoading || !!readError}
           onClick={() => {
             const current = task.review;
             if (current && window.confirm("请先在 Mercado Libre 后台核实刊登 " + current.listing_id +
@@ -481,7 +481,7 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, a
             }
           }}>重新读取此商品</button>}
       {task?.state === "needs_review" && task.review?.skippable && task.review.listing_id &&
-        <button type="button" disabled={installingUpdate || busy || reading || taskLoading || !!readError}
+        <button type="button" disabled={storePaused || installingUpdate || busy || reading || taskLoading || !!readError}
           onClick={() => {
             const current = task.review;
             if (current && window.confirm("若刊登 " + current.listing_id + " 复核后仍有格式异常，将记录跳过并继续。确认吗？")) {
@@ -523,7 +523,7 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, a
     {!reading && page?.items.length === 0 && <p>此范围暂无已保存商品。</p>}
     {!!page?.items.length && <PublishedListingView
       key={pagePath} items={page.items} selectedId={selectedId} onSelect={setSelectedId} mode={mode} onModeChange={setMode} site={site} logistic={logistic} store={store} storeLabel={storeLabel}
-      copyTaskStore={copyTaskStore} onOpenOwnProduct={onOpenOwnProduct} copyDisabled={installingUpdate || busy || reading || hasUnsaved()}
+      copyTaskStore={copyTaskStore} onOpenOwnProduct={onOpenOwnProduct} copyDisabled={storePaused || installingUpdate || busy || reading || hasUnsaved()}
       allowDiscard={allowDiscard} onDirtyChange={onDirtyChange} selectionDisabled={busy || reading}
     />}
     {(offset > 0 || page?.has_more) && <p className="page-actions">

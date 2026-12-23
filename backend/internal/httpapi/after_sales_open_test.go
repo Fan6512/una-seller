@@ -18,6 +18,9 @@ func TestAfterSalesOpenHTTPDispatchCertainty(t *testing.T) {
 	}{
 		{errors.Join(meli.ErrAfterSalesOpenNotDispatched, meli.ErrSiteNotAuthorized), http.StatusNotFound, "after_sales_open_not_dispatched"},
 		{errors.Join(meli.ErrAfterSalesOpenNotDispatched, meli.ErrOrderBusy), http.StatusConflict, "after_sales_open_not_dispatched"},
+		{errors.Join(meli.ErrAfterSalesOpenNotDispatched, meli.ErrStoreOperationsPaused), http.StatusConflict, "store_operations_paused"},
+		{errors.Join(meli.ErrAfterSalesOpenNotDispatched, meli.ErrStoreMessagesPaused), http.StatusConflict, "store_messages_paused"},
+		{errors.Join(meli.ErrAfterSalesOpenUnknown, meli.ErrAfterSalesOpenNotDispatched, meli.ErrStoreOperationsPaused), http.StatusServiceUnavailable, "after_sales_open_unknown"},
 		{errors.Join(meli.ErrAfterSalesOpenUnknown, meli.ErrSiteNotAuthorized), http.StatusServiceUnavailable, "after_sales_open_unknown"},
 		{errors.Join(meli.ErrAfterSalesOpenUnknown, meli.ListingPlatformError(http.StatusServiceUnavailable)), http.StatusServiceUnavailable, "after_sales_open_unknown"},
 		{errors.New("unexpected failure"), http.StatusServiceUnavailable, "after_sales_open_unknown"},

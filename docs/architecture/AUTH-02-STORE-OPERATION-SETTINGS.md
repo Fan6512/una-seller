@@ -7,21 +7,23 @@
 
 ## 1. 面向用户的行为
 
-店铺管理每张卡片增加两个紧凑的开关，使用现有设计系统控件（不新增页面、主题或复杂配置）：
+店铺管理每张卡片增加四个紧凑的开关，使用现有设计系统控件（不新增页面、主题或复杂配置）：
 
 | 选项 | 开启 | 关闭 |
 | --- | --- | --- |
 | 店铺启用 | 正常执行已授权且已开通的业务 | 暂停全部同步与业务操作；保留历史、授权、站点偏好、名称和任务，不解绑、不删除商品、不改变平台刊登状态 |
 | 接收消息 | 未读通知可由后台接收并形成提示；正文只在用户确认点开时读取 | 不从美客多拉取该店消息、不新增未读提示；历史可看，其他同步不受影响 |
+| 只读保护 | 安全读取及同步正常，禁止新增刊登、平台写入、有副作用的读取及人工店铺经营修改 | 在其他开关和全局授权许可下恢复正常经营能力 |
+| 允许刊登 | 在店铺已启用且未开启只读保护的前提下可新增刊登 | 不再接受新刊登；历史结果、安全核验及合法复制来源保留 |
 
-店铺停用优先于消息开关；再次启用时恢复此前设置，不强制打开消息。对现有店铺、新绑定和重新授权，迁移默认保持升级前行为（店铺启用、消息接收开启；部署级全局开关仍是上限）。停用的店铺仍在店铺管理显示「已停用」，其他页面保留历史数据的查询范围但不得作为主动业务操作目标；历史指标显示最后同步时间/暂停状态，不把未知当零。开启/停用前提示「停用期间不会同步新订单、物流、索赔或消息，请在美客多后台及时处理；不会在平台关闭店铺」。不将站点隐藏作为业务停用。
+只读保护与允许刊登是两个独立偏好；具体规则见[四开关补充契约](AUTH-02-STORE-WRITE-PROTECTION.md)。店铺停用优先级最高。店铺停用优先于消息开关；再次启用时恢复此前设置，不强制打开消息。对现有店铺、新绑定和重新授权，迁移默认保持升级前行为（店铺启用、消息接收、允许刊登均默认开启，只读保护默认关闭；部署级全局开关仍是上限）。停用的店铺仍在店铺管理显示「已停用」，其他页面保留历史数据的查询范围但不得作为主动业务操作目标；历史指标显示最后同步时间/暂停状态，不把未知当零。开启/停用前提示「停用期间不会同步新订单、物流、索赔或消息，请在美客多后台及时处理；不会在平台关闭店铺」。不将站点隐藏作为业务停用。
 
 按账号和店铺云端持久化，跨设备重开/重新登录读回；当前客户端写回获确认后即更新；旧设备即使仍显示可操作，服务器也必须拒绝，不得等客户端重开才执行授权变化。后台运行以云端当前状态为准；停用不影响其他店铺或其他 owner。
 
 ## 2. 数据与接口
 
-- 一处权威店铺级运行设置（建议在 `app.meli_store_connections` 追加 `operations_enabled`、`messages_enabled`，二者 NOT NULL DEFAULT true；具体命名以实施为准）。不能复用 OAuth `status`、`marketplaces_status`、经营模式或站点显示偏好。默认值兼容旧数据，幂等迁移，实际迁移编号须在开工时从最新 main 唯一分配（本基线最新 0050）。授权恢复不得默默重置两项偏好。
-- 使用现有店铺列表读模型返回两项设置及有效状态，新增窄的 owner-scoped 单项设置写入（显式设置目标布尔值，不发 toggle、不全表覆盖），复用已有账号鉴权、UUID、CORS、错误分类、读回机制；如涉及 in-flight fence 则使用现有短事务版本/锁机制，不另建通用授权平台。跨 owner/不存在的店铺不可读写，不泄漏他人设置，服务端 SQL 必含 owner+store。
+- 一处权威店铺级运行设置（建议在 `app.meli_store_connections` 由 0051 幂等追加四个 NOT NULL 布尔值：operations_enabled、messages_enabled、publication_enabled 默认 true，read_only_protection 默认 false）。不能复用 OAuth `status`、`marketplaces_status`、经营模式或站点显示偏好。默认值兼容旧数据，幂等迁移，实际迁移编号须在开工时从最新 main 唯一分配（本基线最新 0050）。授权恢复不得默默重置四项偏好。
+- 使用现有店铺列表读模型返回四项独立偏好及有效状态，新增窄的 owner-scoped 单项设置写入（显式设置目标布尔值，不发 toggle、不全表覆盖），复用已有账号鉴权、UUID、CORS、错误分类、读回机制；如涉及 in-flight fence 则使用现有短事务版本/锁机制，不另建通用授权平台。跨 owner/不存在的店铺不可读写，不泄漏他人设置，服务端 SQL 必含 owner+store。
 - 写入结果未知只锁该店、读回权威状态再解锁；不自动重放。停用和解绑、改名、站点显示互不替代。启用店铺也不扩大 WB-06 正式 policy v1 白名单，不改变全局消息/回复/退款/刊登/Worker 部署开关。
 - OAuth 元数据与本地配置管理允许读取；主动重新授权/解绑仍走独立明示操作。停用期间不因后台业务刷新 Token；重新启用时如果 OAuth 已过期，沿用既有安全刷新或重授权提示，不清除历史，不假定恢复成功。
 
@@ -86,3 +88,6 @@
 
 
 - 2026-12-23 10:10 CST: fixed four-control candidate 0d8ba5da [CI 51223357901](https://github.com/Fan6512/una-seller/actions/runs/51223357901) FAIL, [WH-PERF 51223357974](https://github.com/Fan6512/una-seller/actions/runs/51223357974) SUCCESS, Windows 51223357900 scope-only SUCCESS (native NOT RUN). Independent read-only review HOLD, no P1 or actual disallowed write/side-effect GET bypass found; prior three pause/recovery fixes verified. Core, Meli Race and WH/CS-05 reproduced the same deterministic legacy cross-owner error contract regression (TestClaimActionOtherOwnerCannotAccessOrWritePostgres): the policy check preceded exact local claim scope, returning StoreNotFound instead of SiteNotAuthorized. The fix moves both action options and execute to the shared claim snapshot function, confirms local owner/store/site/seller/claim scope first, then checks the operation policy and uses a side-effect scope at actual GET; existing store-lock write gate remains. Desktop browser/build's old SSR test module did not export the new field registry; fixed only its isolated mock and added a four-toggle-per-card assertion. Desktop unit ordersScope Chrome produced no DOM or business assertion after 30s (last diagnostic Vite connecting); no proven environment root cause, timeout and coverage unchanged. Targeted local SSR 1/1 PASS, existing actual headless Chromium standalone PASS (8.30s, fixture 5.09s), non-PG Go claim and priority PASS (2.157s). No alternate production data or mock path in shipping client. PG migration/restart, WB06/default pacing, Media, docs passed at old SHA; only the above root causes found in raw failing CI. Final exact candidate CI and narrow independent recheck still required. No production operations.
+
+
+- 2026-12-23 10:39 CST: additional DeepSeek review [issuecomment-7976573475](https://github.com/Fan6512/una-seller/pull/308#issuecomment-7976573475) at de7b96c8 HOLD with two P2 UX/HTTP-classification findings and four P3, no P1/actual authorization bypass. The candidate's prior exact [CI 51225481259](https://github.com/Fan6512/una-seller/actions/runs/51225481259) and [WH-PERF 51225481188](https://github.com/Fan6512/una-seller/actions/runs/51225481188) passed; Windows native and production NOT RUN. Narrow correction: store pause and updater are separate UI state; paused shops remain browseable, no automatic image lookup to known paused stores; explicit paused refusals use 409/store_operations_paused across order refresh/images/SLA/shipment, billing and profit/purchase, listing init/restart/review/skip, connection and publication-mode, price/description/category routes; frontend displays a specific non-network, definite refusal and preserves other errors. Paused message receipt refunds preserve the exact pause cause; explicit open distinguishes truly not-dispatched paused/read-only from unknown; safe existing claim reconciliation permits read-only but respects complete pause, preserving the already-dispatched durable receipt without falsely recording a readback failure or permitting replay. Publication refusals retain 403, Chinese message plus machine code. Prior gates and global authorization unchanged. Added targeted PG route/readback tests and actual Chromium paused listing scope assertion; local Go targeted non-PG meli/httpapi PASS 2.395s/4.572s, TS+Vite PASS, Chromium and after-sales fixture 13/13 PASS after correcting test selector; PG on new HEAD pending CI. Stop feature expansion.

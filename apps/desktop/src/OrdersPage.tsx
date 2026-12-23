@@ -639,7 +639,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
     const snapshot = page.items.flatMap((order) => {
       const target = orderRecordScope(order, scope);
       const first = order.order_items[0];
-      if (!target || !first || trustedOrderImage(first.image_url) ||
+      if (!target || stores.some(row=>row.id===target.storeId&&row.operations_enabled===false) || !first || trustedOrderImage(first.image_url) ||
           !new RegExp("^" + target.site + "\\d+$").test(first.item_id)) return [];
       const key = JSON.stringify([target.storeId, target.site, target.logistic, first.item_id]);
       if (seen.has(key) || (!manual && imageAttempts.current.has(key))) return [];
@@ -689,8 +689,8 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
           completed++;
         } catch (error) {
           if (controller.signal.aborted) break;
-          if (error instanceof StoreRequestError && [404, 422].includes(error.status) &&
-              ["order_not_found", "order_image_unavailable"].includes(error.code)) {
+          if (error instanceof StoreRequestError && ((error.status===409 && error.code==="store_operations_paused") || ([404, 422].includes(error.status) &&
+              ["order_not_found", "order_image_unavailable"].includes(error.code)))) {
             batch?.record(key, "skipped");
             continue;
           }
@@ -709,7 +709,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
         setImageBusy(false);
       }
     }
-  }, [scope, imageView, page.items, running, logisticsAction, refreshingOrder, installingUpdate, loading, feedback, feedbackScope]);
+  }, [scope, stores, imageView, page.items, running, logisticsAction, refreshingOrder, installingUpdate, loading, feedback, feedbackScope]);
   useEffect(() => {
     if (loading || imageBusy || running || logisticsAction || refreshingOrder || installingUpdate ||
         autoImageView.current === imageView || loadedImageView.current !== imageView) return;
@@ -739,7 +739,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
     }
     const snapshot = page.items.slice(0, PAGE_SIZE).flatMap((item) => {
       const target = orderRecordScope(item, scope);
-      if (!target || !/^[1-9]\d{0,29}$/.test(item.shipment_id ?? "") ||
+      if (!target || stores.some(row=>row.id===target.storeId&&row.operations_enabled===false) || !/^[1-9]\d{0,29}$/.test(item.shipment_id ?? "") ||
           (isSLA && ["cancelled", "cancellation_requested", "refunded"].includes(item.status))) return [];
       return [{ item, target }];
     });

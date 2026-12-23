@@ -30,6 +30,8 @@ func (a storeAPI) publishedDescription(w http.ResponseWriter, r *http.Request, o
 	status, code := http.StatusBadGateway, "listing_unavailable"
 	var platform meli.ListingPlatformError
 	switch {
+	case errors.Is(err, meli.ErrStoreOperationsPaused):
+		status, code = http.StatusConflict, "store_operations_paused"
 	case errors.Is(err, meli.ErrListingResponse):
 		status, code = http.StatusBadRequest, "listing_invalid_response"
 	case errors.Is(err, meli.ErrListingDescriptionMissing), errors.Is(err, meli.ErrStoreNotFound):

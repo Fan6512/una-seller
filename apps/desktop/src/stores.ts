@@ -302,7 +302,7 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PA
       const reason = detail?.code ? listingErrorMessage(detail.code, detail.platform_status)
         : "商品请求失败（HTTP " + response.status + "）";
       assertActive();
-      throw new StoreRequestError(detail?.skipped ? reason + "，该批已跳过 " + detail.skipped + " 条" : reason, response.status);
+      throw new StoreRequestError(detail?.skipped ? reason + "，该批已跳过 " + detail.skipped + " 条" : reason, response.status, detail?.code);
     }
     if (errorLabel) {
       const detail = await response.json().catch(() => null) as { error?: string; reason_code?:string; normalized_selection?:CopySource } | null;
@@ -310,6 +310,15 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PA
       diagnostic?.("failed", response, detail?.error);
       const code = detail?.error || "order_unavailable";
       throw new StoreRequestError(errorLabel(code, response.status, detail??undefined), response.status, code, response.headers.get("Retry-After"));
+    }
+    if (response.status === 409) {
+      const detail = await response.json().catch(() => null) as {error?:string; code?:string} | null;
+      assertActive();
+      const code=detail?.code??detail?.error;
+      if (code==="store_operations_paused") {
+        diagnostic?.("failed",response,code);
+        throw new StoreRequestError(listingErrorMessage(code),response.status,code);
+      }
     }
     diagnostic?.("failed", response);
     const reason = ({
@@ -718,9 +727,11 @@ export function checkStoreConnection(id: string, manual = true) {
       lifetime.throwIfAborted();
       requestError = error;
     }
+    if (requestError instanceof StoreRequestError && requestError.code==="store_operations_paused") throw requestError;
     session.unconfirmedChecks.add(id);
     const item = await read().catch(() => undefined);
     lifetime.throwIfAborted();
+    if (item?.operations_enabled===false) assertStoreCanRenew(item);
     if (item?.status === "connected" &&
         Date.parse(item.token_expires_at ?? "") > Date.now() + (confirmedResponse ? 10_000 : refreshAhead)) {
       session.unconfirmedChecks.delete(id);
@@ -735,6 +746,7 @@ export function checkStoreConnection(id: string, manual = true) {
 }
 
 function assertStoreCanRenew(item: StoreConnection | undefined): asserts item is StoreConnection {
+  if (item?.operations_enabled===false) throw new StoreRequestError(listingErrorMessage("store_operations_paused"),409,"store_operations_paused");
   if (!item || item.status === "disconnected") throw new Error("店铺已断开或无权访问");
   if (item.status === "reauth_required") throw new Error(listingErrorMessage("listing_reauthorization"));
   if (item.status === "refresh_unknown") throw new Error(listingErrorMessage("listing_refresh_unknown"));

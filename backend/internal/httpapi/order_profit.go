@@ -50,6 +50,8 @@ func (a storeAPI) orderProfit(w http.ResponseWriter, r *http.Request, store, ord
 			input.Revision, input.NetUSD, input.PackingCostCNY, input.ClearNet, input.Confirmed)
 	}
 	switch {
+	case errors.Is(err, meli.ErrStoreOperationsPaused):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "store_operations_paused"})
 	case errors.Is(err, meli.ErrStoreReadOnly):
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "store_read_only"})
 	case errors.Is(err, meli.ErrOrderProfitInvalid):

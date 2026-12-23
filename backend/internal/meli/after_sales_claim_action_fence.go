@@ -151,7 +151,7 @@ func (s *Service) reconcileClaimAction(ctx context.Context, owner string, target
 	if operation.dispatchedAt == nil || operation.postReturnedAt == nil {
 		return "unknown", "sender_return_unproven", nil, "", "", "", false, nil
 	}
-	snapshot, err := s.readClaimActionSnapshot(ctx, owner, target)
+	snapshot, err := s.readClaimActionSnapshotFor(ctx, owner, target, storeSafeRead)
 	if err != nil {
 		return "unknown", "claim_readback_failed", nil, "", "", "", false, err
 	}

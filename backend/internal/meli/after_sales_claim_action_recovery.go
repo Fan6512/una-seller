@@ -82,7 +82,7 @@ func (s *Service) RecoverClaimAction(ctx context.Context, owner string, target A
 		return ClaimActionRecovery{}, ErrClaimActionUnknown
 	}
 	checked, err := s.recheckClaimActionLocked(ctx, owner, target, *operation)
-	if err != nil && !errors.Is(err, ErrClaimActionUnknown) && !errors.Is(err, ErrClaimActionRejected) {
+	if err != nil && !errors.Is(err, ErrClaimActionUnknown) && !errors.Is(err, ErrClaimActionRejected) && !errors.Is(err, ErrStoreOperationsPaused) {
 		return ClaimActionRecovery{}, err
 	}
 	if checked.RequestID != requestID {

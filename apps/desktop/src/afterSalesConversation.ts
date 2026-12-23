@@ -3,6 +3,7 @@ export type AfterSalesRefreshResult = { status: "refreshed"; history_partial?: b
 export function explicitOpenFailure(code: string, requestStarted = true) {
   // The server's explicit pre-dispatch code (or a locally proven absence
   // of API dispatch) is the only evidence safe enough to offer retry.
+  if (code === "store_operations_paused" || code === "store_messages_paused") return {kind:"open_not_dispatched" as const,code,error:"店铺或消息接收已暂停，本次未读取平台会话，未标记已读。"};
   if (code === "store_read_only") return {kind:"open_not_dispatched" as const,code:"store_read_only",error:"店铺已开启只读保护，本次未读取平台会话，未标记已读。"};
   if (!requestStarted || code === "after_sales_open_not_dispatched") {
     return {

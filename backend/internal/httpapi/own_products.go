@@ -326,11 +326,11 @@ func (a collectionAPI) productPublication(service *meli.Service) http.HandlerFun
 		case errors.Is(err, meli.ErrPublicationConflict):
 			writeError(w, 409, "产品修订或目标已变化，请重新加载核对")
 		case errors.Is(err, meli.ErrStoreReadOnly):
-			writeError(w, 403, "店铺已开启只读保护，禁止刊登")
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "店铺已开启只读保护，禁止刊登", "code": "store_read_only"})
 		case errors.Is(err, meli.ErrStorePublicationDisabled):
-			writeError(w, 403, "店铺已关闭允许刊登")
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "店铺已关闭允许刊登", "code": "store_publication_disabled"})
 		case errors.Is(err, meli.ErrStoreOperationsPaused):
-			writeError(w, 403, "店铺已停用，禁止刊登")
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "店铺已停用，禁止刊登", "code": "store_operations_paused"})
 		case errors.Is(err, meli.ErrPublicationNotReady):
 			writeError(w, 422, "目标授权、刊登额度、官方图片或类目规则尚未核实")
 		case errors.Is(err, meli.ErrStoreNotFound), errors.Is(err, meli.ErrSiteNotAuthorized), errors.Is(err, meli.ErrReauthorizationRequired):

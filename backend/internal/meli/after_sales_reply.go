@@ -385,11 +385,11 @@ func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind stri
 	state := "unknown"
 	if manual || checks <= 6 {
 		if err := s.checkStoreReadPermit(withStoreOperationScope(ctx, owner, r.Store, r.Kind == "message")); errors.Is(err, ErrStoreOperationsPaused) || errors.Is(err, ErrStoreMessagesPaused) {
-			return s.deferPausedReplyCheck(ctx, owner, r, conversation, attempt, checks)
+			return s.deferPausedReplyCheck(ctx, owner, r, conversation, attempt, checks, err)
 		}
 		row, err := s.snapshot(ctx, owner, r.Store)
 		if err == nil && row.operationsPaused {
-			return s.deferPausedReplyCheck(ctx, owner, r, conversation, attempt, checks)
+			return s.deferPausedReplyCheck(ctx, owner, r, conversation, attempt, checks, ErrStoreOperationsPaused)
 		}
 		if err != nil || tokenStatusError(row.status) != nil || row.lock != nil || row.expires == nil || !row.expires.After(time.Now()) {
 			return s.finishReply(ctx, owner, r, conversation, r.Resource, attempt, checks, state)
@@ -411,8 +411,12 @@ func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind stri
 			}
 			// Both verification paths issue at most one GET; this reason means
 			// the new permit was denied before any request was admitted.
-			if r.checkReason == "store_paused" {
-				return s.deferPausedReplyCheck(ctx, owner, r, conversation, attempt, checks)
+			if r.checkReason == "store_paused" || r.checkReason == "store_messages_paused" {
+				cause := ErrStoreOperationsPaused
+				if r.checkReason == "store_messages_paused" {
+					cause = ErrStoreMessagesPaused
+				}
+				return s.deferPausedReplyCheck(ctx, owner, r, conversation, attempt, checks, cause)
 			}
 		}
 	}
@@ -423,7 +427,7 @@ func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind stri
 // attempt after a proven pre-GET pause; the fenced CAS cannot undo another check
 // or a terminal receipt. Lease expiry also fences reused check counts.
 // Preserve the older check_reason and manual cooldown.
-func (s *Service) deferPausedReplyCheck(ctx context.Context, owner string, r AfterSalesReply, conversation string, attempt int64, checks int) error {
+func (s *Service) deferPausedReplyCheck(ctx context.Context, owner string, r AfterSalesReply, conversation string, attempt int64, checks int, cause error) error {
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	tag, err := s.db.Exec(finish, `UPDATE app.after_sales_replies SET state='unknown',checks=checks-1,
@@ -435,7 +439,7 @@ func (s *Service) deferPausedReplyCheck(ctx context.Context, owner string, r Aft
 	if err != nil || tag.RowsAffected() != 1 {
 		return ErrReplyUnknown
 	}
-	return ErrStoreOperationsPaused
+	return cause
 }
 
 func (s *Service) verifiedQuestionReplyReadback(ctx context.Context, auth AuthorizedStore, job notifications.Job, r AfterSalesReply, source, content []byte) string {
@@ -484,8 +488,10 @@ func (s *Service) verifiedPackReply(ctx context.Context, job notifications.Job, 
 	}
 	notices, err := reader.replyPage(ctx, packMessagePageSize)
 	switch {
-	case errors.Is(err, ErrStoreOperationsPaused) || errors.Is(err, ErrStoreMessagesPaused):
+	case errors.Is(err, ErrStoreOperationsPaused):
 		return "store_paused"
+	case errors.Is(err, ErrStoreMessagesPaused):
+		return "store_messages_paused"
 	case reader.lastStatus == 429:
 		return "rate_limited"
 	case reader.lastStatus >= 500:

@@ -65,6 +65,7 @@ func TestBillingPreviewErrorMapping(t *testing.T) {
 		{meli.ErrSiteNotAuthorized, http.StatusForbidden, "order_site_not_authorized"},
 		{meli.ErrOrderAuthorizationChanged, http.StatusConflict, "order_auth_changed"},
 		{meli.ErrOrderBusy, http.StatusConflict, "order_busy"},
+		{meli.ErrStoreOperationsPaused, http.StatusConflict, "store_operations_paused"},
 		{meli.ListingPlatformError(http.StatusTooManyRequests), http.StatusTooManyRequests, "order_rate_limited"},
 		{meli.ListingPlatformError(http.StatusNotFound), http.StatusBadGateway, "order_platform_unavailable"},
 	} {
@@ -256,6 +257,29 @@ func TestOrderBillingHTTPReadsPersistedSnapshotWithoutUpstream(t *testing.T) {
 		t.Fatalf("foreign owner read billing cache: status=%d body=%s", foreign.Code, foreign.Body.String())
 	}
 
+	if _, err := service.SetStoreOperationPreference(ctx, owner, store, "operations", false); err != nil {
+		t.Fatal(err)
+	}
+	for _, req := range []struct{ path, body string }{
+		{base + "/billing-preview" + scope, `{"order_ids":["10001"]}`},
+		{base + "/10001/refresh" + scope, ""},
+		{base + "/10001/shipment" + scope, ""},
+		{base + "/10001/sla" + scope, ""},
+		{base + "/10001/purchase" + scope, `{"purchase_order_id":"1234567890123456","cost_cny":"1"}`},
+		{"/api/v1/stores/" + store + "/connection-check", ""},
+		{"/api/v1/stores/" + store + "/publication-mode/probe", ""},
+	} {
+		w := do(handler, http.MethodPost, req.path, req.body)
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "store_operations_paused") {
+			t.Fatalf("pause not mapped: %s status=%d body=%s", req.path, w.Code, w.Body.String())
+		}
+	}
+	if w := do(handler, http.MethodGet, base+"/10001/billing-cache"+scope, ""); w.Code != http.StatusOK || billingCalls.Load() != callsAfterPreview {
+		t.Fatalf("pause lost cached read or contacted upstream: %d calls=%d", w.Code, billingCalls.Load())
+	}
+	if _, err := service.SetStoreOperationPreference(ctx, owner, store, "operations", true); err != nil {
+		t.Fatal(err)
+	}
 	limited.Store(true)
 	limitedRec := do(handler, http.MethodPost, base+"/billing-preview"+scope, `{"order_ids":["10001"]}`)
 	if limitedRec.Code != http.StatusTooManyRequests || limitedRec.Header().Get("Retry-After") == "" ||

@@ -576,7 +576,7 @@ func TestStorePauseRefundsReplyRecoveryLeasePostgres(t *testing.T) {
 	if _, err := c.service.updateStoreOperationPreference(ctx, c.owner, c.store, false, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.service.deferPausedReplyCheck(ctx, c.owner, r, "123", 1, 6); !errors.Is(err, ErrStoreOperationsPaused) {
+	if err := c.service.deferPausedReplyCheck(ctx, c.owner, r, "123", 1, 6, ErrStoreOperationsPaused); !errors.Is(err, ErrStoreOperationsPaused) {
 		t.Fatal(err)
 	}
 	var state, reason string
@@ -589,7 +589,7 @@ func TestStorePauseRefundsReplyRecoveryLeasePostgres(t *testing.T) {
 	if _, err := c.db.Exec(ctx, "UPDATE app.after_sales_replies SET state='verifying',checks=6,retry_at=$2::timestamptz+interval '1 minute' WHERE store_id=$1", c.store, lease); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.service.deferPausedReplyCheck(ctx, c.owner, r, "123", 1, 6); !errors.Is(err, ErrReplyUnknown) {
+	if err := c.service.deferPausedReplyCheck(ctx, c.owner, r, "123", 1, 6, ErrStoreOperationsPaused); !errors.Is(err, ErrReplyUnknown) {
 		t.Fatal("stale refund", err)
 	}
 	if err := c.service.finishReply(ctx, c.owner, r, "123", "123", 1, 6, "accepted"); !errors.Is(err, ErrReplyUnknown) {

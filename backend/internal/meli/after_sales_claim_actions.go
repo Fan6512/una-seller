@@ -184,7 +184,13 @@ func (s *Service) claimActionGET(ctx context.Context, token, path string, target
 }
 
 func (s *Service) readClaimActionSnapshot(ctx context.Context, owner string, target AfterSalesTarget) (claimActionSnapshot, error) {
-	ctx = withStoreActionScope(ctx, owner, target.Store, storePlatformSideEffect, false)
+	return s.readClaimActionSnapshotFor(ctx, owner, target, storePlatformSideEffect)
+}
+
+// Existing receipt reconciliation only reads claim state and action evidence.
+// It is distinct from new-action preflight and must work under read-only protection.
+func (s *Service) readClaimActionSnapshotFor(ctx context.Context, owner string, target AfterSalesTarget, action storeBusinessAction) (claimActionSnapshot, error) {
+	ctx = withStoreActionScope(ctx, owner, target.Store, action, false)
 	if !target.valid(owner, "marketplace_claims") {
 		return claimActionSnapshot{}, ErrInvalidAfterSalesFilter
 	}
@@ -200,7 +206,7 @@ func (s *Service) readClaimActionSnapshot(ctx context.Context, owner string, tar
 	}
 	// Preserve the exact local claim scope contract before consulting the
 	// store's execution policy. A foreign owner must not learn store state.
-	if err := s.requireStoreAction(ctx, owner, target.Store, storePlatformSideEffect, false); err != nil {
+	if err := s.requireStoreAction(ctx, owner, target.Store, action, false); err != nil {
 		return claimActionSnapshot{}, err
 	}
 	auth, err := s.RequireStoreConnection(ctx, owner, target.Store)
@@ -788,6 +794,11 @@ func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request 
 	readCtx, readCancel := context.WithTimeout(context.WithoutCancel(ctx), 18*time.Second)
 	state, reason, notice, resolution, expectedValue, expectedStatus, seen, verifyErr := s.reconcileClaimAction(readCtx, owner, request.AfterSalesTarget, operation)
 	readCancel()
+	if errors.Is(verifyErr, ErrStoreOperationsPaused) {
+		// The POST already happened. Keep original durable receipt and fence;
+		// paused readback is not a confirmed failure or a new write permit.
+		return operation, ErrClaimActionUnknown
+	}
 	if verifyErr != nil {
 		state, reason = "unknown", "readback_failed"
 	}
@@ -840,6 +851,9 @@ func (s *Service) recheckClaimActionLocked(ctx context.Context, owner string, ta
 		}
 	} else {
 		state, reason, notice, resolution, expectedValue, expectedStatus, seen, verifyErr := s.reconcileClaimAction(ctx, owner, target, operation)
+		if errors.Is(verifyErr, ErrStoreOperationsPaused) {
+			return operation, verifyErr
+		}
 		if verifyErr != nil {
 			state, reason = "unknown", "readback_failed"
 		}
