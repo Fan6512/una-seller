@@ -1,4 +1,5 @@
 import Icon from "./Icon";
+import { listingLifecycle } from "./listingLifecycle";
 import { Input } from "./ui";
 import { SegmentedControl } from "./uiInteractions";
 import { ProductImage } from "./ProductImage";
@@ -25,7 +26,7 @@ type Variation = {
   picture_ids?: string[];
 };
 export type Listing = {
-  id: string; title?: string; category_id?: string; status?: string;
+  id: string; title?: string; category_id?: string; status?: string | null; sub_status?: unknown;
   family_id?: number | string | null; siteless_family_id?: number | string | null; family_name?: string;
   detail_unavailable_at?: string; partial?: boolean;
   price?: number | null; currency_id?: string | null; available_quantity?: number | null;
@@ -94,11 +95,6 @@ function skuRows(items: Listing[]): SkuRow[] {
   });
 }
 
-const STATUS_LABELS: Record<string, string> = { active: "已发布", paused: "已暂停", closed: "已关闭", under_review: "审核中" };
-function statusName(status?: string): string {
-  return status ? STATUS_LABELS[status] || status : "状态未返回";
-}
-
 function thumb(item: Listing): string | undefined {
   return publishedCardImageUrl(item);
 }
@@ -139,6 +135,7 @@ function SkuGallery({ members }: { members: Listing[] }) {
 }
 
 function Detail({ group, selected, site, logistic, store, familyMode, onDirtyChange }: { group: Group; selected: Listing; site: string; logistic: string; store: string; familyMode: boolean; onDirtyChange: (dirty: boolean) => void }) {
+  const lifecycle = listingLifecycle(selected.status, selected.sub_status, site);
   return <article className="published-detail-card">
     <header className="published-detail-header">
       <div><span className="published-eyebrow">{site} · 已刊登商品</span>
@@ -146,7 +143,10 @@ function Detail({ group, selected, site, logistic, store, familyMode, onDirtyCha
         {familyMode && <p>{group.key.startsWith("siteless-family:") ? "Siteless Family ID" : "Family ID"}：{group.familyId || "平台未返回"} · 本页 {group.members.length} 条刊登</p>}
         <p>刊登 ID：{selected.id}</p>
       </div>
-      <span className={"published-state " + (selected.status === "active" ? "is-active" : "")}>{statusName(selected.status)}</span>
+      <div>
+        <span className={"published-state " + (lifecycle.active ? "is-active" : "")} title={lifecycle.raw ?? undefined}>平台状态（缓存）：{lifecycle.label}</span>
+        <p>子状态：{lifecycle.sub}</p>
+      </div>
     </header>
     {selected.detail_unavailable_at && <p className="published-warning">平台当前无法取得详情，下方展示上次保存的信息。</p>}
     <SkuGallery members={[selected]}/>

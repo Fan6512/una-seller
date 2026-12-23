@@ -323,6 +323,7 @@ type listingDetail struct {
 	Currency       json.RawMessage `json:"currency_id,omitempty"`
 	Stock          json.RawMessage `json:"available_quantity,omitempty"`
 	Status         *string         `json:"status,omitempty"`
+	SubStatus      json.RawMessage `json:"sub_status,omitempty"`
 	LastUpdated    *string         `json:"last_updated,omitempty"`
 	Thumbnail      *string         `json:"secure_thumbnail,omitempty"`
 	// No omitempty: nil -> null preserves prior evidence; [] explicitly clears.
