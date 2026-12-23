@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -54,23 +56,81 @@ func TestPublishedListingDraftImportPostgres(t *testing.T) {
 			}
 		}
 	}()
+	key := base64.StdEncoding.EncodeToString([]byte("01234567890123456789012345678901"))
+	cipher, err := meli.NewTokenCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i, id := range []*string{&store, &secondStore} {
 		seller := []string{"678901", "678902"}[i]
+		access, err := cipher.Seal("synthetic-"+seller, []byte("meli|"+owner+"|"+seller+"|access"))
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err = db.QueryRow(ctx, `INSERT INTO app.meli_store_connections(owner_user_id,seller_id,status,access_token_ciphertext,refresh_token_ciphertext,access_token_expires_at,marketplaces,marketplaces_status,read_only_protection,publication_enabled)
-   VALUES($1::uuid,$2,'connected',decode('01','hex'),decode('02','hex'),now()+interval '1 hour','[{"user_id":678903,"site_id":"MLB","logistic_type":"remote"},{"user_id":678904,"site_id":"MLM","logistic_type":"remote"}]'::jsonb,'verified',true,false) RETURNING id::text`, owner, seller).Scan(id); err != nil {
+   VALUES($1::uuid,$2,'connected',$3,$3,now()+interval '1 hour','[{"user_id":678903,"site_id":"MLB","logistic_type":"remote"},{"user_id":678904,"site_id":"MLM","logistic_type":"remote"}]'::jsonb,'verified',true,false) RETURNING id::text`, owner, seller, access).Scan(id); err != nil {
 			t.Fatal(err)
 		}
 		if _, err = db.Exec(ctx, `INSERT INTO app.meli_published_listings(store_id,site_id,logistic_type,listing_id,details)
    VALUES ($1::uuid,'MLB','remote','MLB1','{"id":"MLB1","site_id":"MLB","seller_id":678903,"partial":true,"title":"Source title","category_id":"MLB123","price":123.45,"currency_id":"BRL","available_quantity":7,"pictures":[{"id":"PIC","secure_url":"https://example.invalid/pic.jpg"}],"attributes":[{"id":"BRAND","value_name":"Example"}],"variations":[{"id":99,"seller_custom_field":"SKU1","attribute_combinations":[{"id":"COLOR","value_name":"Black"}]}]}'::jsonb),
    ($1::uuid,'MLM','remote','MLM2','{"id":"MLM2","site_id":"MLM","seller_id":678904,"partial":true}'::jsonb),
-   ($1::uuid,'MLB','remote','MLB3','{"id":"MLB3","site_id":"MLB","seller_id":999999}'::jsonb)`, *id); err != nil {
+   ($1::uuid,'MLB','remote','MLB3','{"id":"MLB3","site_id":"MLB","seller_id":999999}'::jsonb),
+   ($1::uuid,'MLB','remote','MLB5','{"id":"MLB5","site_id":"MLB","seller_id":678903}'::jsonb),
+   ($1::uuid,'MLB','remote','MLB6','{"id":"MLB6","site_id":"MLB","seller_id":678903}'::jsonb),
+   ($1::uuid,'MLB','remote','MLB4','{"id":"MLB4","site_id":"MLB","seller_id":678903}'::jsonb)`, *id); err != nil {
 			t.Fatal(err)
 		}
 	}
-	var outgoing atomic.Int32
+	var reads, posts atomic.Int32
 	service, err := meli.NewService(db, meli.Config{ClientID: "synthetic", ClientSecret: "synthetic", RedirectURI: "https://example.invalid" + meli.CallbackPath,
-		TokenEncryptionKey: base64.StdEncoding.EncodeToString([]byte("01234567890123456789012345678901")),
-		HTTPClient:         &http.Client{Transport: listingTestTransport(func(*http.Request) (*http.Response, error) { outgoing.Add(1); return nil, context.Canceled })}})
+		TokenEncryptionKey: key, HTTPClient: &http.Client{Transport: listingTestTransport(func(req *http.Request) (*http.Response, error) {
+			if req.Method != http.MethodGet {
+				posts.Add(1)
+				return nil, context.Canceled
+			}
+			reads.Add(1)
+			parent := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer synthetic-")
+			if parent != "678901" && parent != "678902" {
+				t.Errorf("wrong bearer")
+				return nil, context.Canceled
+			}
+			status, body := 200, ""
+			switch req.URL.Path {
+			case "/marketplace/items/MLB1":
+				body = `{"id":"MLB1","site_id":"MLB","seller_id":678903,"user_logistic_type":"remote","title":"Source title","category_id":"MLB123","cbt_item_id":"CBT1","price":123.45,"currency_id":"BRL","available_quantity":7,"pictures":[{"id":"PIC","secure_url":"https://example.invalid/pic.jpg"}],"attributes":[{"id":"BRAND","value_name":"Example"},{"id":"PACKAGE_WEIGHT","value_name":"0.2 kg"},{"id":"PACKAGE_LENGTH","value_name":"10 cm"},{"id":"PACKAGE_WIDTH","value_name":"8 cm"},{"id":"PACKAGE_HEIGHT","value_name":"4 cm"}],"variations":[{"id":99,"seller_custom_field":"SKU1","attribute_combinations":[{"id":"COLOR","value_name":"Black"}],"picture_ids":["PIC"]}]}`
+			case "/marketplace/items/CBT1":
+				body = fmt.Sprintf(`{"id":"CBT1","site_id":"CBT","seller_id":%s,"category_id":"CBT416197","variations":[]}`, parent)
+			case "/marketplace/items/CBT1/description":
+				if req.URL.Query().Get("site_id") != "MLB" || req.URL.Query().Get("logistic_type") != "remote" {
+					t.Error("wrong description scope")
+				}
+				body = `{"plain_text":"Original source details","translated_plain_text":"Descrição certa"}`
+			case "/marketplace/items/MLB4":
+				body = `{"id":"MLB4","site_id":"MLB","seller_id":678903,"user_logistic_type":"remote","title":"Selected site title","category_id":"MLB123","cbt_item_id":"CBT4","siteless_user_product_id":"U4","price":24,"currency_id":"BRL","pictures":[{"id":"PIC","secure_url":"https://example.invalid/up.jpg"}],"attributes":[]}`
+			case "/marketplace/items/CBT4":
+				body = fmt.Sprintf(`{"id":"CBT4","site_id":"CBT","seller_id":%s,"category_id":"CBT416197","siteless_user_product_id":"U4","variations":[]}`, parent)
+			case "/user-products/U4":
+				body = fmt.Sprintf(`{"id":"U4","user_id":%s,"family_id":44,"family_name":"Verified English family title","category_id":"CBT416197","locale":"en-US","attributes":[{"id":"SELLER_SKU","value_name":"SELECTED-SKU"},{"id":"PACKAGE_WEIGHT","value_name":"150 g"},{"id":"PACKAGE_LENGTH","value_name":"5 cm"},{"id":"PACKAGE_WIDTH","value_name":"6 cm"},{"id":"PACKAGE_HEIGHT","value_name":"7 cm"}]}`, parent)
+			case "/marketplace/items/CBT4/description":
+				body = `{"translated_plain_text":"Detalhes confirmados"}`
+			case "/marketplace/items/MLB5":
+				body = `{"id":"MLB5","site_id":"MLB","seller_id":999999,"user_logistic_type":"remote"}`
+			case "/marketplace/items/MLB6":
+				// The import must release its store lock before this provider
+				// boundary; after a pause it may not persist a new draft.
+				if _, e := db.Exec(req.Context(), "UPDATE app.meli_store_connections SET operations_enabled=false WHERE id=$1::uuid", store); e != nil {
+					t.Error(e)
+					return nil, e
+				}
+				body = `{"id":"MLB6","site_id":"MLB","seller_id":678903,"user_logistic_type":"remote","title":"In flight"}`
+			case "/marketplace/items/MLM2", "/items/MLM2/description":
+				status, body = 404, `{"error":"not_found"}`
+			default:
+				t.Errorf("unexpected GET %s", req.URL.Path)
+				status, body = 404, `{}`
+			}
+			return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+		})}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,19 +181,23 @@ func TestPublishedListingDraftImportPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Title != "Source title" || p.Price != nil || p.Currency != nil || p.ListingFields.CategoryID != "" || p.ListingFields.Titles.Preferred() != "" ||
+	if p.Title != "Source title" || p.Price != nil || p.Currency != nil || p.ListingFields.CategoryID != "CBT416197" || p.ListingFields.Titles.Preferred() != "" ||
 		p.PublishedListingSource == nil || p.PublishedListingSource.ListingID != "MLB1" || p.PublishedListingSource.SourcePrice != "123.45" ||
-		len(p.Images) != 0 || len(p.PublishedListingSource.SourceImages) != 1 || p.ManagedCopyImages || p.ListingFields.Variants == nil || len(*p.ListingFields.Variants) != 1 {
+		len(p.Images) != 1 || len(p.PublishedListingSource.SourceImages) != 1 || p.ListingFields.WeightG != "200" || p.ListingFields.LengthCM != "10" || p.Description != "Original source details" || p.ListingFields.Descriptions == nil || p.ListingFields.Descriptions.Portuguese != "Descrição certa" || p.PublishedListingSource.OfficialReads != 3 || p.ManagedCopyImages || p.ListingFields.Variants == nil || len(*p.ListingFields.Variants) != 1 || len((*p.ListingFields.Variants)[0].ImageURLs) != 1 {
 		t.Fatalf("imported product projection: %+v", p)
 	}
 	if _, err = cs.UpdateOwnProduct(ctx, owner, id, collections.OwnProductEdit{Title: "My edit", Notes: "Preserve", ExpectedRevision: p.Revision}); err != nil {
 		t.Fatal(err)
 	}
+	beforeReplay := reads.Load()
 	if status, result := call(h, "POST", url, body); status != 200 || result["product_id"] != id || result["created"] != false {
 		t.Fatalf("replay %d %v", status, result)
 	}
 	if status, result := call(h, "POST", path(strings.ToUpper(store), "MLB1"), body); status != 200 || result["product_id"] != id || result["created"] != false {
 		t.Fatalf("canonical UUID replay %d %v", status, result)
+	}
+	if beforeReplay != reads.Load() {
+		t.Fatalf("already imported draft read provider again: %d→%d", beforeReplay, reads.Load())
 	}
 	p, err = cs.GetOwnProduct(ctx, owner, id)
 	if err != nil || p.Title != "My edit" || p.Notes != "Preserve" || p.Revision != 2 {
@@ -145,6 +209,27 @@ func TestPublishedListingDraftImportPostgres(t *testing.T) {
 	if status, result := call(h, "POST", path(store, "MLM2"), `{"site_id":"MLM","logistic_type":"remote"}`); status != 200 || result["product_id"] == id {
 		t.Fatalf("incomplete draft %d %v", status, result)
 	}
+	if status, result := call(h, "POST", path(store, "MLB5"), body); status != 400 || result["code"] != "listing_import_identity" {
+		t.Fatalf("provider identity mismatch %d %v", status, result)
+	}
+	if status, result := call(h, "POST", path(store, "MLB6"), body); status != 409 || result["code"] != "store_operations_paused" {
+		t.Fatalf("pause during provider read %d %v", status, result)
+	}
+	if _, err = db.Exec(ctx, "UPDATE app.meli_store_connections SET operations_enabled=true WHERE id=$1::uuid", store); err != nil {
+		t.Fatal(err)
+	}
+	beforeUP := reads.Load()
+	if status, result := call(h, "POST", path(store, "MLB4"), body); status != 200 {
+		t.Fatalf("selected UP import %d %v", status, result)
+	} else {
+		product, err := cs.GetOwnProduct(ctx, owner, result["product_id"].(string))
+		if err != nil || product.PublishedListingSource == nil || !product.PublishedListingSource.SelectedUPOnly || product.PublishedListingSource.OfficialReads != 4 ||
+			product.ListingFields.Titles.English != "Verified English family title" || product.ListingFields.SellerSKU != "SELECTED-SKU" ||
+			product.ListingFields.WeightG != "150" || product.ListingFields.Descriptions == nil || product.ListingFields.Descriptions.Portuguese != "Detalhes confirmados" ||
+			reads.Load()-beforeUP != 4 || len(product.Images) != 1 {
+			t.Fatalf("selected UP projection %+v %v calls=%d", product, err, reads.Load()-beforeUP)
+		}
+	}
 	if _, err = db.Exec(ctx, "UPDATE app.meli_store_connections SET operations_enabled=false WHERE id=$1::uuid", store); err != nil {
 		t.Fatal(err)
 	}
@@ -152,15 +237,15 @@ func TestPublishedListingDraftImportPostgres(t *testing.T) {
 		t.Fatalf("paused import %d %v", status, result)
 	}
 	var count, tasks int
-	if err = db.QueryRow(ctx, "SELECT count(*) FROM app.own_products WHERE owner_user_id=$1::uuid", owner).Scan(&count); err != nil || count != 3 {
+	if err = db.QueryRow(ctx, "SELECT count(*) FROM app.own_products WHERE owner_user_id=$1::uuid", owner).Scan(&count); err != nil || count != 4 {
 		t.Fatalf("draft count %d %v", count, err)
 	}
 	if err = db.QueryRow(ctx, "SELECT count(*) FROM app.meli_copy_tasks WHERE owner_user_id=$1::uuid", owner).Scan(&tasks); err != nil || tasks != 0 {
 		t.Fatalf("Worker task count %d %v", tasks, err)
 	}
 	var originalTitle string
-	if err = db.QueryRow(ctx, "SELECT details->>'title' FROM app.meli_published_listings WHERE store_id=$1::uuid AND listing_id='MLB1'", store).Scan(&originalTitle); err != nil || originalTitle != "Source title" || outgoing.Load() != 0 {
-		t.Fatalf("source changed or provider invoked: %s %d %v", originalTitle, outgoing.Load(), err)
+	if err = db.QueryRow(ctx, "SELECT details->>'title' FROM app.meli_published_listings WHERE store_id=$1::uuid AND listing_id='MLB1'", store).Scan(&originalTitle); err != nil || originalTitle != "Source title" || posts.Load() != 0 {
+		t.Fatalf("source changed or provider invoked: %s %d %v", originalTitle, posts.Load(), err)
 	}
 	if err = migrations.Apply(ctx, db); err != nil {
 		t.Fatal(err)

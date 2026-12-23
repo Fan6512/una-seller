@@ -1,6 +1,7 @@
 package meli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,42 +19,40 @@ type PublishedListingDraftResult struct {
 	Created   bool   `json:"created"`
 }
 
-// ImportPublishedListingDraft only reads the persisted, authorized site snapshot.
-// It never contacts the platform, reads Worker policy or modifies the source.
-func (s *Service) ImportPublishedListingDraft(ctx context.Context, owner, store string, scope ListingScope, item string) (PublishedListingDraftResult, error) {
-	if !validUUID(owner) || !validUUID(store) || !listingID.MatchString(item) || scope.Site == "CBT" || scope.Site != item[:3] || scope.Logistic == "" || len(scope.Logistic) > 80 {
-		return PublishedListingDraftResult{}, ErrListingIdentity
-	}
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return PublishedListingDraftResult{}, err
-	}
-	defer tx.Rollback(ctx)
-	// Serialize source imports with settings changes and each other. All work is
-	// local; the store row lock is never held over an upstream request.
+// publishedDraftSnapshot is a short, local read of the currently authorized
+// selection. It is never held across provider I/O.
+type publishedDraftSnapshot struct {
+	row            tokenSnapshot
+	source         collections.PublishedListingSource
+	raw            json.RawMessage
+	detail         listingDetail
+	parentCategory *string
+	prior          string
+}
+
+func (s *Service) readPublishedDraftSnapshot(ctx context.Context, tx pgx.Tx, owner, store string, scope ListingScope, item string) (publishedDraftSnapshot, error) {
+	var snap publishedDraftSnapshot
 	var found string
-	err = tx.QueryRow(ctx, `SELECT id::text FROM app.meli_store_connections
+	err := tx.QueryRow(ctx, `SELECT id::text FROM app.meli_store_connections
  WHERE owner_user_id=$1::uuid AND id=$2::uuid FOR UPDATE`, owner, store).Scan(&found)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return PublishedListingDraftResult{}, ErrStoreNotFound
+		return snap, ErrStoreNotFound
 	}
 	if err != nil {
-		return PublishedListingDraftResult{}, err
+		return snap, err
 	}
-	store = found // canonical UUID prevents case-variant source keys
+	store = found
 	row, child, err := listingScopeFromReader(ctx, tx, owner, store, scope)
 	if err != nil {
-		return PublishedListingDraftResult{}, err
+		return snap, err
 	}
 	if !sellerID.MatchString(row.sellerID) || !sellerID.MatchString(child) {
-		return PublishedListingDraftResult{}, ErrListingIdentity
+		return snap, ErrListingIdentity
 	}
 	if err = checkLockedStoreAction(ctx, tx, owner, store, storeSafeRead, false); err != nil {
-		return PublishedListingDraftResult{}, err
+		return snap, err
 	}
-	var raw json.RawMessage
 	var synced, unavailable *time.Time
-	var parentCategory *string
 	err = tx.QueryRow(ctx, `SELECT item.details,sync.synced_at,item.detail_unavailable_at,
  (SELECT parent.details->>'category_id' FROM app.meli_published_listings parent
  WHERE parent.store_id=item.store_id AND parent.site_id='CBT' AND parent.logistic_type=''
@@ -68,32 +67,81 @@ func (s *Service) ImportPublishedListingDraft(ctx context.Context, owner, store 
  ON (sync.store_id,sync.site_id,sync.logistic_type,sync.seller_id)=(item.store_id,item.site_id,item.logistic_type,$5)
  WHERE (item.store_id,item.site_id,item.logistic_type,item.listing_id)=($1::uuid,$2,$3,$4)
  AND item.details->>'seller_id'=$5 FOR SHARE OF item`,
-		store, scope.Site, scope.Logistic, item, child, row.sellerID).Scan(&raw, &synced, &unavailable, &parentCategory)
+		store, scope.Site, scope.Logistic, item, child, row.sellerID).Scan(&snap.raw, &synced, &unavailable, &snap.parentCategory)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return PublishedListingDraftResult{}, ErrListingDescriptionMissing
+		return snap, ErrListingDescriptionMissing
 	}
 	if err != nil {
-		return PublishedListingDraftResult{}, err
+		return snap, err
 	}
-	var d listingDetail
-	if json.Unmarshal(raw, &d) != nil || d.ID != item || d.Site != scope.Site || d.Seller.String() != child ||
-		(d.Logistic != "" && d.Logistic != scope.Logistic) {
-		return PublishedListingDraftResult{}, ErrListingIdentity
+	if json.Unmarshal(snap.raw, &snap.detail) != nil || snap.detail.ID != item || snap.detail.Site != scope.Site || snap.detail.Seller.String() != child ||
+		(snap.detail.Logistic != "" && snap.detail.Logistic != scope.Logistic) {
+		return snap, ErrListingIdentity
 	}
-	source := collections.PublishedListingSource{StoreID: store, SiteID: scope.Site, LogisticType: scope.Logistic, MerchantID: row.sellerID, SellerID: child, ListingID: item,
-		SyncedAt: synced, Partial: d.Partial || unavailable != nil}
-	var prior string
+	snap.row = row
+	snap.source = collections.PublishedListingSource{StoreID: store, SiteID: scope.Site, LogisticType: scope.Logistic, MerchantID: row.sellerID, SellerID: child, ListingID: item,
+		SyncedAt: synced, Partial: snap.detail.Partial || unavailable != nil}
 	err = tx.QueryRow(ctx, `SELECT id::text FROM app.own_products WHERE owner_user_id=$1::uuid AND published_listing_source IS NOT NULL
  AND published_listing_source->>'store_id'=$2 AND published_listing_source->>'site_id'=$3
  AND published_listing_source->>'logistic_type'=$4 AND published_listing_source->>'merchant_id'=$5
- AND published_listing_source->>'seller_id'=$6 AND published_listing_source->>'listing_id'=$7`, owner, store, scope.Site, scope.Logistic, row.sellerID, child, item).Scan(&prior)
-	if err == nil {
-		return PublishedListingDraftResult{ProductID: prior}, nil
+ AND published_listing_source->>'seller_id'=$6 AND published_listing_source->>'listing_id'=$7`, owner, store, scope.Site, scope.Logistic, row.sellerID, child, item).Scan(&snap.prior)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return snap, err
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	return snap, nil
+}
+
+// ImportPublishedListingDraft performs at most one bounded selected-source
+// read, outside the transaction. A same-source replay never consults the provider.
+func (s *Service) ImportPublishedListingDraft(ctx context.Context, owner, store string, scope ListingScope, item string) (PublishedListingDraftResult, error) {
+	if !validUUID(owner) || !validUUID(store) || !listingID.MatchString(item) || scope.Site == "CBT" || scope.Site != item[:3] || scope.Logistic == "" || len(scope.Logistic) > 80 {
+		return PublishedListingDraftResult{}, ErrListingIdentity
+	}
+	ctx, cancel := context.WithTimeout(ctx, 17*time.Second)
+	defer cancel()
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
 		return PublishedListingDraftResult{}, err
 	}
-	product := projectPublishedListingDraft(d, raw, source, parentCategory)
+	first, err := s.readPublishedDraftSnapshot(ctx, tx, owner, store, scope, item)
+	rollbackErr := tx.Rollback(ctx)
+	if err != nil {
+		return PublishedListingDraftResult{}, err
+	}
+	if rollbackErr != nil {
+		return PublishedListingDraftResult{}, rollbackErr
+	}
+	if first.prior != "" {
+		return PublishedListingDraftResult{ProductID: first.prior}, nil
+	}
+	product, err := s.enrichPublishedDraft(ctx, owner, first, scope)
+	if err != nil {
+		return PublishedListingDraftResult{}, err
+	}
+
+	// Repeat the same local authorization/identity/operations check under the
+	// store lock. A concurrent importer wins without any overwrite.
+	tx, err = s.db.Begin(ctx)
+	if err != nil {
+		return PublishedListingDraftResult{}, err
+	}
+	defer tx.Rollback(ctx)
+	current, err := s.readPublishedDraftSnapshot(ctx, tx, owner, store, scope, item)
+	if err != nil {
+		return PublishedListingDraftResult{}, err
+	}
+	if current.source.StoreID != first.source.StoreID || current.source.MerchantID != first.source.MerchantID || current.source.SellerID != first.source.SellerID ||
+		!bytes.Equal(current.row.marketsJSON, first.row.marketsJSON) || !bytes.Equal(current.row.accessCipher, first.row.accessCipher) {
+		return PublishedListingDraftResult{}, ErrListingAuthorizationChanged
+	}
+	if current.prior != "" {
+		return PublishedListingDraftResult{ProductID: current.prior}, nil
+	}
+	// Source is a snapshot, not an editable platform listing. It cannot point
+	// to a changed local resource even if fresh network evidence was obtained.
+	if current.detail.Global != first.detail.Global || current.detail.Parent != first.detail.Parent {
+		return PublishedListingDraftResult{}, ErrListingAuthorizationChanged
+	}
 	result, err := collections.InsertPublishedListingDraft(ctx, tx, owner, product)
 	if err != nil {
 		return PublishedListingDraftResult{}, err
@@ -205,10 +253,26 @@ func projectPublishedListingDraft(d listingDetail, raw json.RawMessage, source c
 		}
 	}
 	pictures, err := decodeImportPictures(d.Pictures)
+	images := []collections.Image{}
+	byID := map[string]string{}
 	if err == nil {
 		for _, p := range pictures {
-			if u := importPictureURL(p); u != "" && !slices.Contains(source.SourceImages, u) && len(source.SourceImages) < 60 {
-				source.SourceImages = append(source.SourceImages, u)
+			if u := importPictureURL(p); u != "" && len(u) <= 2000 {
+				if p.ID != "" {
+					if previous, exists := byID[p.ID]; exists && previous != u {
+						byID[p.ID] = ""
+					} else {
+						byID[p.ID] = u
+					}
+				}
+				if !slices.Contains(source.SourceImages, u) && len(source.SourceImages) < 60 {
+					source.SourceImages = append(source.SourceImages, u)
+					kind := "additional"
+					if len(images) == 0 {
+						kind = "main"
+					}
+					images = append(images, collections.Image{URL: u, Type: kind})
+				}
 			}
 		}
 	}
@@ -217,11 +281,16 @@ func projectPublishedListingDraft(d listingDetail, raw json.RawMessage, source c
 	} else {
 		missing("independent_images")
 	}
+	f.Images = &images
+	if source.SourcePrice == "" || source.SourceCurrency == "" {
+		missing("price")
+	}
 	var variants []struct {
 		ID         json.Number     `json:"id"`
 		SKU        *string         `json:"seller_custom_field"`
 		Attributes json.RawMessage `json:"attributes"`
 		Options    json.RawMessage `json:"attribute_combinations"`
+		PictureIDs []string        `json:"picture_ids"`
 	}
 	rows := []collections.ListingVariant{}
 	legacy := []collections.Variant{}
@@ -274,8 +343,17 @@ func projectPublishedListingDraft(d listingDetail, raw json.RawMessage, source c
 				missing("variants")
 				continue
 			}
-			rows = append(rows, collections.ListingVariant{SellerSKU: rowSKU, Attributes: local, ImageURLs: []string{}})
-			legacy = append(legacy, collections.Variant{Attributes: local, ImageURLs: []string{}})
+			urls := []string{}
+			for _, id := range v.PictureIDs {
+				u := byID[id]
+				if u != "" && !slices.Contains(urls, u) && slices.Contains(source.SourceImages, u) && len(urls) < 30 {
+					urls = append(urls, u)
+				} else {
+					missing("variant_pictures")
+				}
+			}
+			rows = append(rows, collections.ListingVariant{SellerSKU: rowSKU, Attributes: local, ImageURLs: urls})
+			legacy = append(legacy, collections.Variant{Attributes: local, ImageURLs: slices.Clone(urls)})
 		}
 	}
 	// Reuse exact unit conversion; conflicting or incomplete variant evidence
@@ -293,5 +371,5 @@ func projectPublishedListingDraft(d listingDetail, raw json.RawMessage, source c
 		category = &f.CategoryID
 	}
 	return collections.OwnProduct{SourcePlatform: "mercadolibre", SourceSite: source.SiteID, SourceURL: permalink, SourceTitle: title,
-		Title: label, Description: description, Category: category, BulletPoints: []string{}, Images: []collections.Image{}, Variants: legacy, ListingFields: f, PublishedListingSource: &source}
+		Title: label, Description: description, Category: category, BulletPoints: []string{}, Images: images, Variants: legacy, ListingFields: f, PublishedListingSource: &source}
 }

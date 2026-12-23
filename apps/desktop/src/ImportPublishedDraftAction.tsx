@@ -23,7 +23,7 @@ export default function ImportPublishedDraftAction({store,site,logistic,item,dis
     const lifetime=authLifetime();
     try{
       const value=await storeRequest<Result>("/api/v1/stores/"+encodeURIComponent(store)+"/published-listings/"+encodeURIComponent(item)+"/import-draft",
-        "POST",AbortSignal.any([lifetime,AbortSignal.timeout(12000)]),false,JSON.stringify({site_id:site,logistic_type:logistic}),
+        "POST",AbortSignal.any([lifetime,AbortSignal.timeout(18000)]),false,JSON.stringify({site_id:site,logistic_type:logistic}),
         (code)=>errors[code]??errors.listing_import_unavailable);
       lifetime.throwIfAborted();
       if(typeof value.product_id!=="string"||!value.product_id)throw new Error("未能取得产品库草稿编号，请按原商品重新查找。");
@@ -35,7 +35,7 @@ export default function ImportPublishedDraftAction({store,site,logistic,item,dis
   return <div>
     {result ? <><Button size="compact" disabled={disabled} onClick={()=>onOpenProduct(result.product_id)}>查看草稿</Button>
       <span role="status">{result.created?"已导入产品库":"已存在草稿，未覆盖人工修改"}</span></>
-      : <Button size="compact" disabled={disabled||busy} onClick={()=>void submit()}>{busy?"导入中…":"导入产品库"}</Button>}
+      : <Button size="compact" disabled={disabled||busy} onClick={()=>void submit()}>{busy?"读取并导入中…":"导入产品库"}</Button>}
     {error&&<p role="alert">{error}</p>}
   </div>
 }

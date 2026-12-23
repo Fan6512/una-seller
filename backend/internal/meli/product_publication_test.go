@@ -162,6 +162,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 		globalRejected          bool
 	}{
 		{name: "single_auto", mode: publication.PlatformAuto},
+		{name: "published_snapshot_import", mode: publication.PlatformAuto},
 		{name: "single_rejected_then_retry", mode: publication.PlatformAuto, lost: true, rejectedRetry: true},
 		{name: "single_global_rejected_then_retry", mode: publication.PlatformAuto, globalRejected: true, rejectedRetry: true},
 		{name: "family_global_rejected_then_retry", mode: publication.PlatformAuto, family: true, globalRejected: true, rejectedRetry: true},
@@ -214,7 +215,29 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = db.QueryRow(ctx, `INSERT INTO app.own_products(owner_user_id,source_platform,source_site,source_url,source_title,title,notes,listing_fields)
+			if scenario.name == "published_snapshot_import" {
+				if _, err = db.Exec(ctx, `INSERT INTO app.meli_published_listings(store_id,site_id,logistic_type,listing_id,details)
+                VALUES($1::uuid,'MLB','remote','MLB999',jsonb_build_object('id','MLB999','site_id','MLB','seller_id',$2::text,'partial',true,'title','Existing site title','category_id','MLB999','price',88,'available_quantity',3,'variations','[]'::jsonb))`, store, child); err != nil {
+					t.Fatal(err)
+				}
+				// Even if import accidentally added an upstream call, the
+				// fixture is bound to loopback, never the real marketplace.
+				var calls atomic.Int32
+				denied := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					if r.Method != http.MethodGet {
+						t.Error("unexpected provider write during import")
+					}
+					http.Error(w, "fixture has no fresh source evidence", 404)
+				}))
+				s.apiURL, s.client = denied.URL, denied.Client()
+				imported, e := s.ImportPublishedListingDraft(ctx, owner, store, ListingScope{Site: "MLB", Logistic: "remote"}, "MLB999")
+				denied.Close()
+				if e != nil || !imported.Created || imported.ProductID == "" || calls.Load() < 1 || calls.Load() > publishedDraftMaxGET {
+					t.Fatalf("local import %+v %v calls=%d", imported, e, calls.Load())
+				}
+				product = imported.ProductID
+			} else if err = db.QueryRow(ctx, `INSERT INTO app.own_products(owner_user_id,source_platform,source_site,source_url,source_title,title,notes,listing_fields)
  VALUES($1::uuid,'amazon','US','https://example.invalid/product','source','saved','中文备注',$2::jsonb) RETURNING id::text`, owner, string(fields)).Scan(&product); err != nil {
 				t.Fatal(err)
 			}
@@ -232,6 +255,13 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					}
 				}
 			})
+			if scenario.name == "published_snapshot_import" {
+				var approvals, attempts int
+				if err = db.QueryRow(ctx, `SELECT (SELECT count(*) FROM app.cbt_publication_inputs WHERE own_product_id=$1::uuid),
+                (SELECT count(*) FROM app.cbt_publication_attempts WHERE own_product_id=$1::uuid)`, product).Scan(&approvals, &attempts); err != nil || approvals != 0 || attempts != 0 {
+					t.Fatalf("import inherited target approval or attempt %d %d %v", approvals, attempts, err)
+				}
+			}
 			img, err := json.Marshal(pictures)
 			if err != nil {
 				t.Fatal(err)
@@ -405,6 +435,38 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				s.client.Timeout = 2 * time.Second
 			}
 			in := PublicationConfirmation{StoreID: store, Site: "MLB", Revision: 1, TitleMode: scenario.mode}
+			if scenario.name == "published_snapshot_import" {
+				// The synthetic approval below is a test-only prerequisite
+				// of the ordinary publication service, not imported authority.
+				// Missing fields must still reject before create reservation.
+				if p.PublishedListingSource == nil || p.PublishedListingSource.ListingID != "MLB999" || p.ListingFields.Titles.Preferred() != "" {
+					t.Fatalf("import source/projection missing: %+v", p)
+				}
+				var invalid PublicationInputError
+				if _, err = s.SubmitPublication(ctx, owner, p, in); !errors.As(err, &invalid) || !strings.Contains(err.Error(), "缺少英文商品标题") || !strings.Contains(err.Error(), "缺少类目") {
+					t.Fatalf("incomplete imported draft not rejected with specific reasons: %v", err)
+				}
+				var attempts int
+				if err = db.QueryRow(ctx, `SELECT count(*) FROM app.cbt_publication_attempts WHERE own_product_id=$1::uuid`, product).Scan(&attempts); err != nil || attempts != 0 || posts.Load() != 0 {
+					t.Fatalf("incomplete draft reserved or POSTed %d %d %v", attempts, posts.Load(), err)
+				}
+				// Fill the same draft via the real CAS-protected product edit
+				// path and renew the existing simulated approval to its revision.
+				variants := []collections.ListingVariant{}
+				f.Variants = &variants
+				f.VariantIdentityVersion = 1
+				f.Pricing = &collections.ProductPricingState{Mode: "manual"}
+				p, err = box.UpdateOwnProduct(ctx, owner, product, collections.OwnProductEdit{
+					Title: f.Titles.English, Notes: "中文备注", ListingFields: &f, ExpectedRevision: p.Revision,
+				})
+				if err != nil || p.ID != product || p.Revision != 2 || p.PublishedListingSource == nil || p.PublishedListingSource.ListingID != "MLB999" {
+					t.Fatalf("saved same imported draft %+v %v", p, err)
+				}
+				if _, err = db.Exec(ctx, `UPDATE app.cbt_publication_inputs SET product_revision=$2 WHERE own_product_id=$1::uuid AND store_id=$3::uuid AND site_id='MLB'`, product, p.Revision, store); err != nil {
+					t.Fatal(err)
+				}
+				in.Revision = p.Revision
+			}
 			if scenario.name == "single_auto" {
 				for _, gate := range []struct {
 					setting string
@@ -426,10 +488,10 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					}
 				}
 			}
-			if _, err := s.SubmitPublication(ctx, owner, p, PublicationConfirmation{StoreID: store, Site: "MLB", Revision: 2, TitleMode: scenario.mode}); !errors.Is(err, ErrPublicationConflict) {
+			if _, err := s.SubmitPublication(ctx, owner, p, PublicationConfirmation{StoreID: store, Site: "MLB", Revision: p.Revision + 1, TitleMode: scenario.mode}); !errors.Is(err, ErrPublicationConflict) {
 				t.Fatalf("stale revision: %v", err)
 			}
-			if _, err := s.SubmitPublication(ctx, owner, p, PublicationConfirmation{StoreID: store, Site: "MLM", Revision: 1, TitleMode: scenario.mode}); !errors.Is(err, ErrPublicationNotReady) {
+			if _, err := s.SubmitPublication(ctx, owner, p, PublicationConfirmation{StoreID: store, Site: "MLM", Revision: p.Revision, TitleMode: scenario.mode}); !errors.Is(err, ErrPublicationNotReady) {
 				t.Fatalf("unapproved site: %v", err)
 			}
 			if scenario.name == "single_auto" {
@@ -675,6 +737,12 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			}
 			if read.State != "success" || len(read.Variants) != len(pictures) || len(read.Pending) != 0 {
 				t.Fatalf("verified=%+v", read)
+			}
+			if scenario.name == "published_snapshot_import" {
+				var sourceTitle string
+				if err = db.QueryRow(ctx, `SELECT details->>'title' FROM app.meli_published_listings WHERE store_id=$1::uuid AND listing_id='MLB999'`, store).Scan(&sourceTitle); err != nil || sourceTitle != "Existing site title" || read.Variants[0].Listing.ItemID != "MLB1" || posts.Load() != 1 {
+					t.Fatalf("source changed or new listing not verified: %q %+v %v posts=%d", sourceTitle, read, err, posts.Load())
+				}
 			}
 			for _, v := range read.Variants {
 				if !v.TitleVerified {

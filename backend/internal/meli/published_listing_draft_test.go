@@ -16,7 +16,7 @@ func TestPublishedListingDraftProjection(t *testing.T) {
 	}
 	p := projectPublishedListingDraft(d, raw, collections.PublishedListingSource{SiteID: "MLB"}, nil)
 	if p.Title != "Found title" || p.Description != "Original text" || p.SourceURL != "" || p.PublishedListingSource.SourceCategory != "MLB100" || len(p.PublishedListingSource.SourceImages) != 1 || p.Price != nil || p.Currency != nil ||
-		p.ListingFields.Titles.Preferred() != "" || p.ListingFields.CategoryID != "" || p.ListingFields.TargetNetProceedsUSD != nil || p.ListingFields.AvailableQuantity != nil || p.ListingFields.Images != nil || p.ListingFields.Brand != "Example" || p.ListingFields.WeightG != "200" {
+		p.ListingFields.Titles.Preferred() != "" || p.ListingFields.CategoryID != "" || p.ListingFields.TargetNetProceedsUSD != nil || p.ListingFields.AvailableQuantity != nil || (p.ListingFields.Images == nil || len(*p.ListingFields.Images) != 1 || len(p.Images) != 1) || p.ListingFields.Brand != "Example" || p.ListingFields.WeightG != "200" {
 		t.Fatalf("unsafe projection: %+v", p)
 	}
 	if err := p.ListingFields.ValidateDraft(); err != nil {

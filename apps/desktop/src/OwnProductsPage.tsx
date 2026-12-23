@@ -44,6 +44,8 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   const [selected,setSelected]=useState<string|null>(null);
   const pendingInitialSelection=useRef<string|null>(initialSelectedId??null);
   const [product,setProduct]=useState<OwnProduct|null>(null);
+  const [sourceLanguage,setSourceLanguage]=useState<""|"en"|"es"|"pt">("");
+  useEffect(()=>setSourceLanguage(""),[product?.id]);
   const [detailError,setDetailError]=useState("");
   const [detailLoading,setDetailLoading]=useState(false);
   const [store]=useState(()=>createProductDraftStore(BLANK));
@@ -274,14 +276,23 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
                 <small>刊登 {product.published_listing_source.listing_id} · {product.published_listing_source.site_id} · {product.published_listing_source.logistic_type}</small>
                 <small>店铺 {product.published_listing_source.store_id} · 卖家 {product.published_listing_source.seller_id}</small>
                 <small>同步时间：{product.published_listing_source.synced_at??"未记录"} · {product.published_listing_source.partial?"部分或历史快照":"同步快照"}</small>
+                {product.published_listing_source.enriched_at&&<small>已按选定商品补读：{product.published_listing_source.enriched_at}（{product.published_listing_source.official_reads??0} 次）</small>}
+                {product.published_listing_source.selected_up_only&&<small>仅导入选定 UP 规格，不代表整 Family 完整资料。</small>}
                 <small>来源类目：{product.published_listing_source.source_category??"未获取"} · 来源库存：{product.published_listing_source.source_stock??"未获取"}（均非目标刊登资料）</small>
                 <small>待核实：{product.published_listing_source.missing.map(code=>({
                    title:"标题",title_language:"标题语言",description:"描述",description_language:"描述语言",
-                   category:"CBT 类目",attributes:"属性",pictures:"来源图片",independent_images:"独立刊登图片",variants:"规格",package:"包装尺寸或重量"
+                   category:"CBT 类目",attributes:"属性",pictures:"来源图片",independent_images:"独立刊登图片",variants:"规格",package:"包装尺寸或重量",price:"来源价格或货币",variant_pictures:"部分规格图片",source_read_limited:"官方补读有缺项"
                  } as Record<string,string>)[code]??code).join("、")||"无快照缺项"}。缺失资料可先保存，刊登时校验。</small>
-                <small>来源图片：{product.published_listing_source.source_images.length} 张（仅供参考，不是可刊登图片）</small>
-                <div>{product.published_listing_source.source_images.map((url,i)=><small key={url}>图片 {i+1}：{url}</small>)}</div>
+                <small>来源图片：{product.published_listing_source.source_images.length} 张（已进入普通草稿图片墙，可编辑；URL 候选尚未转存独立原图或获目标刊登图片 ID）</small>
                 <small>原始描述：{product.published_listing_source.source_description||"未获取"}</small>
+                <label>原文使用语言<select aria-label="来源原文语言" value={sourceLanguage}
+                   onChange={e=>setSourceLanguage(e.target.value as typeof sourceLanguage)} disabled={saving||unknown||imageBusy}>
+                    <option value="">请选择实际语言</option><option value="en">英文</option><option value="es">西语</option><option value="pt">葡语</option>
+                  </select></label>
+                <button type="button" disabled={!sourceLanguage||!product.source_title||saving||unknown||imageBusy||!!(sourceLanguage&&fields.listing_fields.titles[sourceLanguage])}
+                   onClick={()=>{const lang=sourceLanguage;if(lang)store.updateBase(v=>({...v,listing_fields:{...v.listing_fields,titles:{...v.listing_fields.titles,[lang]:product.source_title}}}));}}>采用原始标题</button>
+                <button type="button" disabled={!sourceLanguage||!product.published_listing_source.source_description||saving||unknown||imageBusy||!!(sourceLanguage&&fields.listing_fields.descriptions?.[sourceLanguage])}
+                   onClick={()=>{const lang=sourceLanguage;const value=product.published_listing_source?.source_description;if(lang&&value)store.updateBase(v=>({...v,listing_fields:{...v.listing_fields,descriptions:{en:"",es:"",pt:"",...v.listing_fields.descriptions,[lang]:value}}}));}}>采用原始描述</button>
               </details>}</div>
           </div>
           <div className="working-draft" onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),!dirty||!valid||saving||unknown||imageBusy)}>
